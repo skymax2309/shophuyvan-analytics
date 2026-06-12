@@ -1,5 +1,8 @@
 (() => {
   const WHATSAPP_HELPER = (window.SHOPHUYVAN_WHATSAPP_HELPER_BASE || "http://127.0.0.1:8796").replace(/\/+$/, "");
+  const WHATSAPP_START_URL = window.SHOPHUYVAN_WHATSAPP_START_URL || "shophuyvan-whatsapp://start";
+  const PROFILE_ROOT_HINT = "E:\\shophuyvan-python-automation\\profiles\\browser\\shophuyvan-runner-whatsapp";
+  const MANUAL_START_COOLDOWN_MS = 5000;
   const state = { loadingQr: new Set() };
   const $ = (id) => document.getElementById(id);
 
@@ -93,6 +96,76 @@
     if (ready?.account_id) accountInput.value = ready.account_id;
   }
 
+  function syncManualStartButton(status = {}) {
+    const button = $("startWhatsappLocalBtn");
+    if (!button) return;
+    button.dataset.startUrl = status.manual_start_url || WHATSAPP_START_URL;
+    button.textContent = status.ok ? "Mở lại WhatsApp local" : "Bật WhatsApp local";
+    button.classList.toggle("primary", !status.ok);
+  }
+
+  function folderStatus(folder, account) {
+    if (account?.ready) return ["ok", "Đã đăng nhập"];
+    if (account?.qr_ready) return ["warn", "Chờ quét QR"];
+    if (account?.status === "initializing") return ["warn", "Đang mở"];
+    if (account?.status === "stopped") return ["warn", "Đã tắt tạm"];
+    if (account?.last_error_message) return ["bad", "Cần kiểm tra"];
+    return folder ? ["warn", "Có hồ sơ"] : ["warn", "Chưa có hồ sơ"];
+  }
+
+  function accountForFolder(folder, accounts) {
+    const folderDigits = String(folder || "").replace(/\D+/g, "");
+    return accounts.find((account) => {
+      const accountDigits = String(account.account_id || "").replace(/\D+/g, "");
+      return accountDigits && accountDigits === folderDigits;
+    });
+  }
+
+  function profileFrame(status = {}, offlineMessage = "") {
+    const accounts = Array.isArray(status.accounts) ? status.accounts : [];
+    const folders = Array.isArray(status.profile_folders) && status.profile_folders.length
+      ? status.profile_folders
+      : accounts.map((account) => account.account_id).filter(Boolean);
+    const uniqueFolders = [...new Set(folders.filter(Boolean))];
+    const profileRoot = status.profile_root || PROFILE_ROOT_HINT;
+    const rows = uniqueFolders.map((folder) => {
+      const account = accountForFolder(folder, accounts);
+      const [tone, label] = folderStatus(folder, account);
+      return `
+        <div class="settings-whatsapp-profile-row">
+          <div>
+            <b>${escapeHtml(folder)}</b>
+            <span>${escapeHtml(accountDisplayName(account || { account_id: folder }))}</span>
+          </div>
+          <span class="badge ${tone}">${escapeHtml(label)}</span>
+        </div>
+      `;
+    }).join("");
+    const startTone = status.manual_start_installed ? "ok" : "warn";
+    const startText = status.manual_start_installed ? "Có nút bật thủ công" : "Cần mở local một lần để cài nút bật";
+    return `
+      <section>
+        <div class="settings-whatsapp-profile-head">
+          <div>
+            <h3>Hồ sơ Chrome WhatsApp</h3>
+            <p>Nơi lưu hồ sơ: <span>${escapeHtml(profileRoot)}</span></p>
+          </div>
+          <span class="badge ${startTone}">${escapeHtml(startText)}</span>
+        </div>
+        ${offlineMessage ? `
+          <div class="settings-whatsapp-start-card">
+            <b>Máy local chưa phản hồi</b>
+            <p>${escapeHtml(offlineMessage)}</p>
+            <button class="btn primary" type="button" data-whatsapp-start="1">Bật WhatsApp local</button>
+          </div>
+        ` : ""}
+        <div class="settings-whatsapp-profile-list">
+          ${rows || '<div class="settings-empty">Chưa đọc được thư mục hồ sơ. Bấm Bật WhatsApp local rồi Làm mới.</div>'}
+        </div>
+      </section>
+    `;
+  }
+
   function helperSummary(status = {}) {
     const accounts = Array.isArray(status.accounts) ? status.accounts : [];
     const readyCount = accounts.filter((account) => account.ready).length;
@@ -174,11 +247,13 @@
 
   function renderWhatsapp(status = {}) {
     const accounts = Array.isArray(status.accounts) ? status.accounts : [];
+    syncManualStartButton(status);
     setHtml(
       "whatsappLocalStatus",
       status.ok ? '<span class="badge ok">WhatsApp local đang chạy</span>' : '<span class="badge bad">WhatsApp local chưa chạy</span>'
     );
     setHtml("whatsappHelperSummary", helperSummary(status));
+    setHtml("whatsappProfileFrame", profileFrame(status));
     setHtml(
       "whatsappAccountRows",
       accounts.length
@@ -201,8 +276,10 @@
       renderWhatsapp(status);
       if (showToast) toast("Đã làm mới WhatsApp", "ok");
     } catch (error) {
+      syncManualStartButton({ ok: false, manual_start_url: WHATSAPP_START_URL });
       setHtml("whatsappLocalStatus", '<span class="badge bad">WhatsApp local chưa chạy</span>');
       setHtml("whatsappHelperSummary", helperSummary({ ok: false, accounts: [] }));
+      setHtml("whatsappProfileFrame", profileFrame({ ok: false, accounts: [] }, error.message));
       setHtml("whatsappAccountRows", '<div class="settings-empty">Mở chương trình WhatsApp trên máy rồi bấm Làm mới.</div>');
       setText("whatsappResult", error.message);
       if (showToast) toast(error.message, "bad");
@@ -222,6 +299,22 @@
       button.disabled = false;
       button.textContent = oldText;
     }
+  }
+
+  function requestManualStart(button) {
+    if (!button || button.disabled) return;
+    const oldText = button.textContent;
+    const startUrl = button.dataset.startUrl || WHATSAPP_START_URL;
+    button.disabled = true;
+    button.textContent = "Đang yêu cầu Windows mở...";
+    window.location.href = startUrl;
+    setText("whatsappResult", "Nếu trình duyệt hỏi quyền mở ứng dụng, chọn Mở. Chờ vài giây rồi bấm Làm mới.");
+    toast("Đã gửi yêu cầu bật WhatsApp local", "ok");
+    window.setTimeout(() => {
+      button.disabled = false;
+      button.textContent = oldText;
+      refreshWhatsapp(false);
+    }, MANUAL_START_COOLDOWN_MS);
   }
 
   async function sendWhatsappMessage() {
@@ -245,6 +338,11 @@
   }
 
   document.addEventListener("click", async (event) => {
+    const startButton = event.target.closest("[data-whatsapp-start]");
+    if (startButton) {
+      requestManualStart(startButton);
+      return;
+    }
     const pollAccount = event.target.dataset.whatsappPoll;
     if (pollAccount) {
       await withPending(event.target, async () => {

@@ -258,6 +258,18 @@ button {
 .settings-whatsapp-login { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) auto; gap: 12px; align-items: end; margin: 14px 0; }
 .settings-whatsapp-login .field { margin-bottom: 0; }
 .settings-whatsapp-list { display: grid; gap: 12px; margin-top: 12px; }
+.settings-whatsapp-profile-frame { border: 1px solid var(--shv-border, #2d3139); border-radius: 12px; background: rgba(47, 109, 246, 0.055); padding: 14px; margin: 12px 0 14px; }
+.settings-whatsapp-profile-head { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 12px; align-items: start; margin-bottom: 10px; }
+.settings-whatsapp-profile-head h3 { margin: 0 0 6px; font-size: 15px; }
+.settings-whatsapp-profile-head p { margin: 0; color: var(--shv-text-muted, #9ca3af); font-size: 12px; line-height: 1.5; overflow-wrap: anywhere; }
+.settings-whatsapp-profile-head p span { color: var(--shv-text-main, #f3f4f6); font-variant-numeric: tabular-nums; }
+.settings-whatsapp-profile-list { display: grid; gap: 8px; max-height: 214px; overflow: auto; padding-right: 4px; scrollbar-width: thin; }
+.settings-whatsapp-profile-row { border: 1px solid rgba(148, 163, 184, 0.16); border-radius: 10px; background: rgba(255, 255, 255, 0.025); padding: 10px 12px; display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 10px; align-items: center; }
+.settings-whatsapp-profile-row b { display: block; color: var(--shv-text-main, #f3f4f6); font-size: 14px; font-variant-numeric: tabular-nums; }
+.settings-whatsapp-profile-row span:not(.badge) { display: block; margin-top: 2px; color: var(--shv-text-muted, #9ca3af); font-size: 12px; overflow-wrap: anywhere; }
+.settings-whatsapp-start-card { border: 1px solid rgba(245, 158, 11, 0.24); border-radius: 10px; background: rgba(245, 158, 11, 0.08); padding: 12px; margin-bottom: 10px; display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 10px; align-items: center; }
+.settings-whatsapp-start-card b { color: #fbbf24; font-size: 14px; }
+.settings-whatsapp-start-card p { margin: 4px 0 0; color: var(--shv-text-main, #f3f4f6); font-size: 13px; line-height: 1.45; }
 .settings-whatsapp-send { border: 1px solid var(--shv-border, #2d3139); border-radius: 12px; background: rgba(255, 255, 255, 0.02); padding: 14px; margin-top: 14px; display: grid; grid-template-columns: minmax(160px, 0.8fr) minmax(160px, 0.8fr) minmax(240px, 1.4fr) auto; gap: 12px; align-items: end; }
 .settings-whatsapp-send .field { margin-bottom: 0; }
 .settings-whatsapp-send textarea { width: 100%; min-height: 74px; resize: vertical; }
@@ -346,10 +358,14 @@ button {
   .settings-kb-actions .btn { flex: 1 1 120px; }
   .settings-whatsapp-login,
   .settings-whatsapp-send,
-  .settings-whatsapp-account { grid-template-columns: 1fr; }
+  .settings-whatsapp-account,
+  .settings-whatsapp-profile-head,
+  .settings-whatsapp-profile-row,
+  .settings-whatsapp-start-card { grid-template-columns: 1fr; }
   .settings-whatsapp-login .btn,
   .settings-whatsapp-send .btn,
-  .settings-whatsapp-account .btn { width: 100%; }
+  .settings-whatsapp-account .btn,
+  .settings-whatsapp-start-card .btn { width: 100%; }
 }
 
 @media (max-width: 860px) {
