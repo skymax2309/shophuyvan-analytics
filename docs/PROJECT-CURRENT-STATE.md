@@ -1,3 +1,1311 @@
+### 2026-06-12 - Chat/CSKH: mở rộng hai panel, sửa sort TikTok và kiểm lịch sử shop API
+
+- Scope/Core owner:
+  - Chat Core sở hữu thứ tự conversation, lịch sử message và trạng thái sync.
+  - FE Chat chỉ render read-model, tự gọi lại sync đọc lịch sử khi mở conversation API đang rỗng.
+- Files changed:
+  - `apps/chat-worker-api/src/core/conversation-core.js`
+  - `apps/chat-worker-api/src/core/sync-core.js`
+  - `apps/fe/css/dashboard/chat-redesign.css`
+  - `apps/fe/pages/chat-cskh.html`
+  - `apps/fe/js/dashboard/chat/{index,data,render,events,deep-link,realtime,context,auto-send,detail-panels,state}.js`
+- What changed:
+  - Desktop sidebar trái và detail panel phải cùng tăng lên `360px`; khung chat giữa còn `646px` ở viewport `1366px`.
+  - Tên shop trong danh sách được ưu tiên không co; tên sản phẩm bên phải bỏ line-clamp và hiển thị đủ nhiều dòng.
+  - Card sản phẩm chuyển nút thao tác xuống hàng dưới phần tên để không ép chiều ngang.
+  - TikTok `browser_helper` sort theo `last_message_timestamp` thật, fallback `created_at`; không dùng giờ kéo/sync để nhảy lên đầu.
+  - Frontend không dùng `updated_at` của TikTok helper làm tie-break.
+  - `knownConversationTimestamps()` chỉ coi conversation đã có history khi D1 thật sự có `chat_messages`; metadata `pulled_messages` không còn làm conversation rỗng bị skip.
+  - Khi mở conversation API có `0` message, UI tự sync riêng một lần với `force_history=true`; nếu sàn vẫn trả `0`, UI hiện rõ `Sàn chưa trả lịch sử tin nhắn` và nút `Cập nhật lại`.
+  - Mobile composer tools đổi thành lưới `2x2`, không còn nút `Chẩn đoán` bị khuất trong scroll ngang.
+- API/data verification:
+  - D1 production: Lazada API `306` messages / `126` threads; Shopee API lần lượt `552/111`, `815/159`, `428/97` messages/threads cho ba shop API chính.
+  - Có `24` polling API conversation chưa có message row: Lazada `2`, Shopee shop `166563639` có `12`, shop `178449745` có `10`.
+  - Với thread Shopee `715395046186953701` (`tamcnktgt`), endpoint đã kiểm: `/api/v2/sellerchat/get_conversation_list`, `/api/v2/sellerchat/get_one_conversation`, `/api/v2/sellerchat/get_message`, `/api/v2/push/get_lost_push_message`.
+  - `get_one_conversation` trả đúng metadata khách; `get_message` trả `message_rows_count=0`; lost-push 3 ngày trả `0`. Đây là giới hạn dữ liệu sàn cho thread này, không phải UI bỏ message.
+  - Một lượt sync read-only production sau deploy: `pulled_conversations=10`, `pulled_messages=44`, `saved_messages=0`, `skipped_duplicates=44`, không gửi tin hoặc thao tác đơn.
+- Deploy:
+  - Chat Worker `shophuyvan-chat-api`: version `cbdf40db-0770-46aa-8039-9d599e036ddf`.
+  - Static Worker `shophuyvan-analytics`: version cuối `5016b6a6-ec02-4717-a038-af5ec5312ff7`.
+- Validation:
+  - `npm test` trong `apps/chat-worker-api` pass.
+  - `node --check` pass cho Chat Core và toàn bộ module FE đã chạm.
+  - UI design-system guard và `git diff --check` pass.
+  - File trong scope dưới `30KB`; không phát hiện mojibake mới trong file thay đổi.
+- Production verification:
+  - Desktop `1366x900`: sidebar `360`, thread `646`, detail `360`, `overflowX=false`; shop `GIA DỤNG HUY VÂN` đầy đủ; product name có `clientHeight=scrollHeight`, không bị cắt.
+  - Thứ tự đầu danh sách production: Shopee/WhatsApp/Zalo theo tin thật; TikTok đầu tiên ở `8h`, không còn đứng đầu vì giờ kéo.
+  - Tablet `820x1180`: sidebar/thread chia đôi khoảng `403px`, detail ẩn, `overflowX=false`.
+  - Mobile `390x844`: `layout=mobile`, `overflowX=false`; bốn composer tools đều nằm trong viewport, `scrollWidth=clientWidth=360`.
+  - Evidence: `E:\shophuyvan-runtime\verification\chat-side-panels-sort-20260612a\`.
+- Open:
+  - Các conversation API cũ mà Shopee/Lazada không còn trả message history sẽ tiếp tục hiện trạng thái nguồn sàn không trả lịch sử; không tạo message giả hoặc nguồn dữ liệu thứ hai.
+  - Worktree có nhiều thay đổi Chat/docs tồn tại trước task; không stage/stash/commit/revert các phần ngoài scope.
+
+### 2026-06-12 - WhatsApp sidecar: chuẩn hoá profile theo số điện thoại và loại legacy
+
+- Scope/Core owner:
+  - Local WhatsApp sidecar/profile only; Chat Core vẫn sở hữu conversation/message/send state.
+  - Không đụng D1, không xoá dữ liệu Chat Core, không dùng `taskkill chrome.exe` toàn cục.
+- Root cause:
+  - `whatsapp-web.js` `LocalAuth` luôn tạo folder dạng `session-<clientId>`, nên root profile có 8 folder gồm 7 số điện thoại và 1 legacy `session-shophuyvan-whatsapp`.
+  - Tên legacy làm khó quản lý và có rủi ro sidecar tạo lại profile không phải số điện thoại.
+- Architecture review:
+  - Claude/ChatGPT local trả `400`, đã fallback Gemini theo rule.
+  - Phương án chọn: custom auth strategy đặt thẳng `userDataDir = PROFILE_ROOT\<số điện thoại>`.
+  - Không chọn junction/alias vì vẫn để lại prefix `session-`, khó cleanup và dễ nhầm khi xoá.
+- Files changed:
+  - `E:\tool whatsapp\profile-auth.js`
+  - `E:\tool whatsapp\server.js`
+  - `E:\tool whatsapp\start-whatsapp-sidecar.bat`
+  - `E:\tool whatsapp\.env.local`
+  - `AGENTS.md`
+  - `docs/SHOPHUYVAN-PROJECT-SNAPSHOT.md`
+  - `docs/features/automation.md`
+  - `docs/changelog.md`
+- Migration:
+  - Dừng mềm 7 account qua `/api/stop/:accountId`, sau đó dừng đúng sidecar PID `16788`.
+  - Backup trước khi đổi tên: `E:\shophuyvan-runtime\whatsapp-profile-backups\20260612-103637`.
+  - Backup verified: `1946` file, `733657594` bytes, source/backup khớp.
+  - Startup migration đổi `session-<số>` thành `<số>` và đưa legacy ra khỏi active root:
+    `E:\shophuyvan-runtime\whatsapp-sidecar\legacy-profiles\session-shophuyvan-whatsapp-2026-06-12T03-41-59-338Z`.
+- Current active profile root:
+  - `E:\shophuyvan-python-automation\profiles\browser\shophuyvan-runner-whatsapp`
+  - Chỉ còn 7 folder: `0786789000`, `0848881111`, `0901854485`, `0909128999`, `0923726641`, `0936237837`, `0989336600`.
+- Validation:
+  - Sidecar restarted on `http://127.0.0.1:8796`, `headless=false`, autostart vẫn installed.
+  - `/api/status` trả đúng 7 accounts, account IDs khớp 7 folder active.
+  - Chrome process readback dùng `--user-data-dir=...\shophuyvan-runner-whatsapp\<số điện thoại>`, không còn `session-`.
+  - 6 account ready: `0786789000`, `0848881111`, `0909128999`, `0923726641`, `0936237837`, `0989336600`.
+  - `0901854485` vẫn QR như trước, không phải lỗi migration.
+  - `node --check` pass cho `server.js`, `ui.js`, `profile-auth.js`; `npm run check` pass.
+  - File size: `server.js=27577`, `profile-auth.js=2616`, `ui.js=6547`, đều dưới 30KB.
+- Open:
+  - Legacy chưa xoá vĩnh viễn theo cleanup guard; đã loại khỏi active root và giữ ở runtime quarantine để rollback. Nếu user xác nhận sau khi vận hành ổn định, có thể xoá quarantine sau.
+
+### 2026-06-12 - Docs cleanup: gom tài liệu theo tính năng
+
+- Scope:
+  - Dọn toàn bộ `docs/`; user xác nhận file tài liệu không giới hạn kích thước.
+  - Không đụng D1, dữ liệu production, Chrome profile, queue hoặc source runtime ngoài các reference docs/script.
+- Search/caller audit:
+  - Dùng `rg 15.1.0`.
+  - Kiểm caller ngoài `docs/` và cập nhật `AGENTS.md`, Core/UI Skills, UI guard test và script Shopee audit sang đường dẫn mới.
+- KEEP:
+  - `docs/PROJECT-CURRENT-STATE.md`, `docs/SHOPHUYVAN-PROJECT-SNAPSHOT.md`, `docs/changelog.md`, `docs/handoff/LATEST.md`.
+  - SQL migration/audit, machine-readable contract và generated report giữ riêng theo loại.
+- CONSOLIDATE:
+  - Core/Warehouse → `docs/features/core-warehouse.md`.
+  - Marketplace API → `docs/features/marketplace-api.md`.
+  - Chat/CSKH → `docs/features/chat-cskh.md`.
+  - UI/UX → `docs/features/ui-ux.md`.
+  - Automation → `docs/features/automation.md`.
+  - Facebook CRM → `docs/features/facebook-crm.md`.
+  - Git/worktree → `docs/features/repository-operations.md`.
+  - Cleanup và handoff cũ → `docs/archive/cleanup-history.md`, `docs/archive/handoff-history.md`.
+- MOVE:
+  - Contract JSON → `docs/contracts/chat/` và `docs/contracts/facebook-crm/`.
+  - Shopee live audit generated → `docs/generated/shopee-live-api-audit.md`.
+- DELETE:
+  - Xoá các file nguồn cũ sau khi nội dung đã được hợp nhất nguyên vẹn theo từng section và reference active đã chuyển sang file mới.
+- Docs entry:
+  - Tạo `docs/README.md` làm index duy nhất và mapping đường dẫn cũ.
+- Verification:
+  - `rg` không còn active caller ngoài `docs/` trỏ vào đường dẫn đã xoá; repo Python automation cũng không có reference cũ.
+  - Đối chiếu từng source tracked từ `git show HEAD:<path>` xác nhận toàn bộ nội dung đã nằm trong file hợp nhất.
+  - JSON contract parse thành công; `node --check` cho hai script docs/UI pass.
+  - `node scripts/test-ui-design-system-guard.mjs` pass.
+  - `node scripts/shopee-live-api-audit.mjs` ghi đúng `docs/generated/shopee-live-api-audit.md`.
+  - `git diff --check` theo scope docs/Skill/script pass; toàn worktree còn một warning blank line ở Chat file ngoài scope cleanup này.
+- Result:
+  - Từ 66 tracked docs path cũ, đã loại 51 source path sau khi merge/move; cấu trúc hiện còn 30 file gồm docs điều phối, 7 feature docs, contract/generated, SQL và archive.
+
+### 2026-06-12 - Cleanup: di chuyển prompt/tmp AI review khỏi repo
+
+- Scope:
+  - Cleanup worktree sau các lượt Chat/WhatsApp/UI; không xoá source code, không xoá Chrome profile, không đụng D1/data thật.
+- Cleanup guard:
+  - Đã đọc `shophuyvan-cleanup-guard`.
+  - Search tool: `rg 15.1.0` hoạt động.
+- Classification:
+  - DELETE/MOVE-RUNTIME: 49 file prompt/tmp/generated AI review trong `docs/` có prefix `chat-ui-*`, `tmp-*`, `whatsapp-chat-core-*`, `gemini-chat-ui-review-*`.
+  - KEEP-CORE/source: `apps/chat-worker-api/src/adapters/whatsapp.js`, `apps/fe/css/dashboard/chat-redesign.css`, `apps/fe/js/dashboard/chat-settings-marketplace-automation.js`, `apps/fe/js/dashboard/chat-settings-whatsapp.js`, `apps/fe/js/dashboard/chat/settings-channels.js`.
+  - KEEP-UNKNOWN: `docs/changelog.md` chưa rõ owner/caller nên chưa đụng.
+  - File modified ngoài scope còn giữ nguyên, không stage/stash/revert.
+- Audit:
+  - Với 49 file đã move, `rg --fixed-strings <filename> . -g '!docs/**' -g '!node_modules/**' -g '!tmp-verification/**' -g '!artifacts/**'` trả `0` reference ngoài docs.
+  - Sau move, `rg` lại các marker file tạm chính không còn hit trong repo.
+- Moved to runtime:
+  - `E:\shophuyvan-runtime\repo-cleanup\20260612-chat-ai-doc-artifacts`
+  - Moved count: `49`.
+- Open:
+  - Worktree vẫn có nhiều modified Chat files từ các lượt trước; cần chốt/stage/commit theo nhóm logic hoặc stash có chọn lọc trước khi refactor lớn tiếp theo.
+
+### 2026-06-12 - WhatsApp sidecar: nhận/gửi realtime vào Chat Core và gắn nhãn cửa sổ theo số
+
+- Scope/Core owner:
+  - Chat Core tiếp tục sở hữu conversation/message; WhatsApp local sidecar chỉ là browser-helper ingest/send bridge.
+  - FE Chat chỉ gọi đúng local helper WhatsApp khi Sync kênh WhatsApp, không tạo nguồn dữ liệu thứ hai.
+- Files changed:
+  - `E:\tool whatsapp\server.js`
+  - `E:\tool whatsapp\ui.js`
+  - `apps/fe/js/dashboard/chat/api.js`
+  - `apps/fe/js/dashboard/chat/data.js`
+  - `apps/fe/js/dashboard/chat/events.js`
+- Root cause fixed:
+  - WhatsApp client có thể báo `ready` nhưng Puppeteer frame đã detached; gửi lỗi `Attempted to use detached Frame` và không push vào Chat Core.
+  - Nút restart account cũ không destroy/recreate client nếu client object còn tồn tại, nên phiên stale vẫn giữ nguyên.
+  - Chat UI Sync WhatsApp đang đi nhầm helper Python `/chat-sync` thay vì sidecar `127.0.0.1:8796`.
+  - Cửa sổ WhatsApp Web đều có title `WhatsApp`, khó biết account nào; sidecar hiện gắn title `SHV WA +84...` theo số đăng nhập.
+- What changed:
+  - Sidecar tự đánh dấu lỗi và restart account khi gặp lỗi frame/session/target recoverable.
+  - `restartAccount` thật sự destroy client hiện tại rồi tạo lại bằng LocalAuth session đã lưu, không xoá session.
+  - Bắt thêm `message_create` cho tin shop gửi thủ công trên WhatsApp Web; inbound/outbound đều push qua `/api/chat/browser-helper/push`.
+  - Chuẩn hoá số Việt Nam `0...` thành `84...`; `shop_id/display_name` theo số đăng nhập thật `+84...`.
+  - Dùng chat id thật WhatsApp trả về (`@lid` nếu có) để tránh tạo thêm conversation `@c.us` cho tin gửi mới.
+  - Tách HTML sidecar sang `E:\tool whatsapp\ui.js` để `server.js` dưới 30KB.
+  - FE Chat thêm `whatsappHelperApi()` và Sync WhatsApp gọi `/api/poll-once` của sidecar.
+- Deploy:
+  - Static Worker `shophuyvan-analytics` version `3712fc3d-5e82-47ff-a2b6-c97313a6a246`.
+  - Sidecar local restarted on `http://127.0.0.1:8796`, autostart file remains installed.
+- Validation:
+  - `node --check` pass for `E:\tool whatsapp\server.js`, `E:\tool whatsapp\ui.js`, `apps/fe/js/dashboard/chat/api.js`, `apps/fe/js/dashboard/chat/data.js`, `apps/fe/js/dashboard/chat/events.js`.
+  - File sizes: `server.js=26966`, `ui.js=6547`, `api.js=5802`, `data.js=20917`, `events.js=28872`, all under 30KB.
+  - Mojibake marker scan on changed files passed.
+  - Production asset fetch confirmed `whatsappHelperApi`, `postWhatsappHelperSync`, queued WhatsApp toast text are deployed.
+- Real verification:
+  - Before fix: direct send `0909128999 -> 84848881111` failed with `Attempted to use detached Frame`; no new Chat Core WhatsApp message.
+  - After fix: sidecar received inbound events and pushed WhatsApp conversations into Chat Core.
+  - Test send `0909128999 -> 84989336600` returned platform message id `true_99966135628005@lid_3EB05A2DC59C3AC018E870`.
+  - Recipient `0989336600` showed `inbound_count=1`, `last_push_at` set, and Chat Core returned `conv_whatsapp_84989336600_34111351734322_lid` with text `SHV final WhatsApp sync test 2026-06-12 09:10:20`.
+  - Windows title readback shows `SHV WA +84848881111`, `SHV WA +84909128999`, `SHV WA +84989336600`, plus QR windows for non-ready accounts.
+- Open:
+  - One-container visual dock for multiple WhatsApp Web sessions is not implemented yet. Chrome/whatsapp-web.js uses separate persistent profiles per account, so true single-window embedding needs a separate Electron/BrowserView style container or a larger sidecar architecture change.
+  - Existing test/legacy WhatsApp conversations created during verification remain in Chat Core; future sends should use `@lid` and avoid new `@c.us` duplicate.
+  - Account `0901854485` and legacy `shophuyvan-whatsapp` are still QR/non-ready unless the operator scans or removes those saved sessions.
+
+### 2026-06-12 - Chat/CSKH: noi cot hoi thoai de hien ten shop
+
+- Scope/Core owner:
+  - FE Chat only. Chat Core van giu conversation/message/capability; UI chi render read-model co san.
+- Files changed:
+  - `apps/fe/css/dashboard/chat-redesign.css`
+  - `apps/fe/pages/chat-cskh.html`
+- What changed:
+  - Tang desktop sidebar tu `248px` len `320px` de cot danh sach co cho hien shop/channel.
+  - Giam detail panel tu `292px` xuong `280px` de thu gon khung hoi thoai giua.
+  - Them CSS cho `.conversation-title` va `.shop-inline` de shop text khong bi che boi ten khach dai.
+  - Bump CSS cache key `chat-sidebar-shop-20260612a`.
+- Deploy:
+  - Static Worker `shophuyvan-analytics` version `54b1c2ff-489b-4186-bc21-4442d8c2b10f`.
+- Validation:
+  - `node scripts/test-ui-design-system-guard.mjs --files apps/fe/pages/chat-cskh.html apps/fe/css/dashboard/chat-redesign.css` pass.
+  - Changed file sizes: `chat-redesign.css=16753`, `chat-cskh.html=4895`, both under 30KB.
+  - Mojibake marker scan on changed files pass.
+- Production verification:
+  - URL `https://shophuyvan-analytics.nghiemchihuy.workers.dev/pages/chat-cskh.html?verify=chat-sidebar-shop-20260612a`.
+  - Initial Playwright fallback was used because in-app Browser timed out; then opened real Chrome profile `E:\codex-chrome-profiles\shophuyvan-test` with CDP `127.0.0.1:9333` and closed it via CDP `Browser.close` after verification.
+  - Wide `1920x900`: sidebar `320`, thread `1320`, detail `280`, `overflowX=false`.
+  - Desktop `1366x900`: sidebar `320`, thread `766`, detail `280`, `overflowX=false`.
+  - Tablet `820x1180`: `overflowX=false`.
+  - Mobile `390x844`: `layout=mobile`, `overflowX=false`.
+  - Row readback: `nghihng160 | GIA DUNG HUY VAN` shop text visible in Playwright; real Chrome profile readback shows TikTok/WhatsApp shop labels visible in the title line.
+  - Evidence: `E:\shophuyvan-runtime\verification\chat-sidebar-shop-20260612a\summary.json` plus real profile evidence in `E:\shophuyvan-runtime\verification\chat-sidebar-shop-20260612a\real-chrome-profile\summary.json`.
+- Open:
+  - Worktree had many pre-existing dirty Chat/docs files before this fix; not staged/stashed/committed in this layout-only pass.
+
+### 2026-06-12 - Chat/CSKH: sort h?i tho?i theo th?i gian th?t + b? header d? + g?i manual-only kh?ng b?o l?i
+
+- Scope/Core owner:
+  - Chat Core s? h?u th? t? h?i tho?i, capability g?i v? tr?ng th?i message.
+  - FE Chat ch? render read-model, gi? layout compact PC/tablet/mobile v? kh?ng t?o ngu?n d? li?u ph?.
+- Files changed:
+  - `apps/chat-worker-api/src/core/conversation-core.js`
+  - `apps/fe/js/dashboard/chat/render.js`
+  - `apps/fe/js/dashboard/chat/state.js`
+  - `apps/fe/css/dashboard/chat-redesign.css`
+  - `apps/fe/pages/chat-cskh.html`
+- What changed:
+  - Backend list conversation ch?n message m?i nh?t b?ng `unixepoch(created_at)` thay v? so chu?i ISO l?n timezone, r?i sort theo timestamp th?t.
+  - Frontend c?ng sort l?i b?ng `Date.parse()` nh? l?p b?o v? cu?i, tr?nh TikTok batch c?ng timestamp ??y sai v? tr?.
+  - Zalo/WhatsApp/browser-helper ch? g?i local bridge khi `send_capability=bridge`; shop/Zalo `manual_only` b?m g?i s? l?u `manual_pending`, kh?ng b?o l?i adapter.
+  - B? header ph? trong panel ph?i (`x`, ti?u ??, gear, AI) ?? panel b?t r?i; ch? gi? tab ??n/S?n ph?m/Voucher/Tr? l?i nhanh.
+  - Gi? composer compact: desktop kho?ng 98px sau deploy, tablet 137px, mobile 212px, kh?ng tr?n ngang.
+- Deploy:
+  - Chat Worker `shophuyvan-chat-api` version `210dbbeb-00e2-4225-af96-b5dfe117e8ec`.
+  - Static Worker `shophuyvan-analytics` version `6e43ed9a-c8f2-4f4f-ba51-5a5a1f938f2d`.
+- Production verification:
+  - Opened real Chrome visible profile `E:\codex-chrome-profiles\shophuyvan-test` on `https://shophuyvan-analytics.nghiemchihuy.workers.dev/pages/chat-cskh.html?verify=chat-time-manual-20260612a`.
+  - API top rows after deploy: Lazada 18:21Z, Shopee 18:20Z, TikTok 18:18Z, Zalo 17:55Z; no longer sorted by TikTok batch first.
+  - Detail header count `0`; PC/tablet/mobile `overflowX=false`.
+  - Manual send tested with content `ok`: TikTok manual-only and Zalo manual-only both save draft/manual_pending and show saved-draft toast, not adapter error.
+  - Evidence: `E:\shophuyvan-runtime\chat-verify-20260612	ime-manual-send\summary.json` and screenshots in same folder.
+- Open:
+  - Product panel search can still take many seconds on Core route; separate optimization if operator needs instant product suggestions.
+
+### 2026-06-11 - Chat K?nh: kh?i ph?c Shopee/TikTok automation + fix Shopee helper import
+
+- Scope/Core owner:
+  - Chat Core ti?p t?c l? ngu?n chu?n cho conversation/message; browser helper Shopee/TikTok ch? l?m nhi?m v? ingest tin th?t v?o Chat Core.
+  - Automation runner n?m ? `E:\shophuyvan-python-automation\oms_python\features\chat`, UI Settings ch? ?i?u khi?n local helper `127.0.0.1:8765`, kh?ng t?o runner th? hai.
+- Files changed:
+  - `apps/fe/settings.html`
+  - `apps/fe/css/dashboard/chat-settings.css`
+  - `apps/fe/js/dashboard/chat-settings-marketplace-automation.js`
+  - `apps/chat-worker-api/src/core/message-normalize.js`
+  - `apps/chat-worker-api/src/core/conversation-core.js`
+  - `E:\shophuyvan-python-automation\oms_python\features\chat\automation_browser_shopee_nav.py`
+- What changed:
+  - Kh?i ph?c workspace `Shopee Automation` v? `TikTok Automation` trong tab `K?nh chat`, c? badge tr?ng th?i, l?ch t? k?o tin, n?t `L?y tin ... ngay`, n?t m? s?n c?a s? v? tr?ng th?i l?n ch?y cu?i/l?n k? ti?p.
+  - UI Settings g?i ??ng local helper: `GET /scheduler/status`, `GET/POST /scheduler/config`, `POST /chat-sync`, `POST /chat-warm` v?i `targetAddressSpace=loopback` v? Chrome visible/headful.
+  - L?u l?ch automation b?ng c?ch merge config c?, ch? ??i `auto_chat_enabled`, `auto_start_python`, `chat_min_minutes`, `chat_max_minutes`; kh?ng ghi ?? order/status/detail/finance/label/customer automation.
+  - Fix Shopee helper import: `automation_browser_shopee_nav.py` import `ensure_shopee_context` t? `automation_browser_shopee_scan.py`; l?i c? `name 'ensure_shopee_context' is not defined` ?? h?t.
+  - T?ch `parseTimestampSafe()` sang `message-normalize.js` ?? `conversation-core.js` v? d??i ng??ng 30KB.
+- Local runtime state:
+  - `GET http://127.0.0.1:8765/scheduler/status`: `radar_running=true`, `auto_chat_enabled=true`, `shops_to_run=[tiktok:0909128999, shopee:khogiadungcona]`.
+  - Scheduler v?n gi? khung gi? an to?n `05:00-23:00`; sau 23:00 tr?ng th?i l? `outside_active_window`, l?n k? ti?p `2026-06-12T05:00:00+07:00`.
+  - Runtime status `E:\shophuyvan-runtime\auto-order-scheduler\status.json` ?? c?p nh?t k?t qu? ki?m th?t th? c?ng ?? kh?ng gi? l?i Shopee c?.
+- Validation before deploy:
+  - `python -m py_compile E:\shophuyvan-python-automation\oms_python\features\chat\automation_browser_shopee_nav.py E:\shophuyvan-python-automation\oms_python\features\chat\automation_browser.py` pass.
+  - `POST http://127.0.0.1:8765/chat-sync` Shopee `khogiadungcona`: `status=ok`, `accepted_messages=24`, `saved_messages=24`, URL `https://banhang.shopee.vn/new-webchat/conversations`.
+  - `POST http://127.0.0.1:8765/chat-sync` TikTok `0909128999`: `status=ok`, `accepted_messages=15`, `saved_messages=0`, `skipped_duplicates=15`, URL `https://seller-vn.tiktok.com/chat/inbox/current`.
+  - `node --check` pass cho `chat-settings-marketplace-automation.js`, `chat-settings.js`, `settings-channels.js`, `conversation-core.js`, `message-normalize.js`.
+  - File-size scope pass: `chat-settings-marketplace-automation.js=13393`, `chat-settings.js=25511`, `settings-channels.js=7057`, `conversation-core.js=29923`, `message-normalize.js=11183`, `automation_browser_shopee_nav.py=20460`.
+- Deploy:
+  - Pending: static Worker `shophuyvan-analytics` c?n deploy ?? Settings UI m?i xu?t hi?n production.
+  - Chat Worker deploy ch? c?n n?u g?m c?c thay ??i Chat Core/AI ?ang n?m trong scope c?ng l??t.
+- Open:
+  - Last scheduled chat result c? t?ng c? Shopee `chat_helper_not_ok` do import l?i; l??t manual verify ?? pass, l??t scheduler ti?p theo s? ch?y l?i trong khung gi? `05:00-23:00`.
+
+### 2026-06-11 - Chat UI rebuild follow-up: compact PC/mobile + product/send cleanup + timestamp sort
+
+- Scope/Core owner:
+  - Chat Core tiếp tục giữ ownership cho `conversation sort`, `last_message_at`, `message timestamps`.
+  - FE Chat chỉ render read-model và tối ưu lại layout PC/mobile theo patch plan đã chốt từ Claude; không thêm nguồn dữ liệu mới, không vá sort ở UI.
+- Files changed:
+  - `apps/fe/pages/chat-cskh.html`
+  - `apps/fe/css/dashboard/chat-redesign.css`
+  - `apps/fe/js/dashboard/chat/render.js`
+  - `apps/fe/js/dashboard/chat/detail-panels.js`
+  - `apps/fe/js/dashboard/chat/context.js`
+  - `apps/fe/js/dashboard/chat/data.js`
+  - `apps/chat-worker-api/src/core/conversation-core.js`
+- What changed:
+  - Bỏ `syncStatusBar` cũ, thay bằng `sidebarSummary` ngắn gọn (`Chờ xử lý | Chưa đọc | Cập nhật`).
+  - Tách rõ `data-layout="pc"` và `data-layout="mobile"` cho shell chat.
+  - Thu gọn typography/spacing toàn màn hình chat: title thread xuống `14px/600`, composer `11px`, row hội thoại desktop `50px`, mobile `60px`.
+  - Chặn override cũ từ `chat.css` bằng `min-height` mới để row chat không còn đội lên `76px`.
+  - Tablet `820px` không còn rơi vào layout xếp dọc dài bất thường; giữ lane `pc` với detail panel overlay.
+  - Panel sản phẩm bỏ hiển thị SKU-first; panel đơn cũng bỏ dòng SKU, ưu tiên tên/phân loại/link sàn nếu có.
+  - Product summary fallback trong composer tiếp tục dùng `tên + giá + tồn + link`, không chèn SKU thô.
+  - FE snapshot không còn fallback `updated_at` cho sort/display hội thoại.
+  - Chat Core sort dùng `last_message_at` làm source of truth; `updated_at` không còn được dùng để đẩy hội thoại cũ lên đầu.
+- Deploy:
+  - Static Worker `shophuyvan-analytics` version `cdcdfa2c-8357-4682-8fd7-d426ff62e5ef`
+  - Chat Worker `shophuyvan-chat-api` version `02e4b350-16ba-4208-8426-c2292f17fe37`
+- Validation:
+  - `node --check apps/fe/js/dashboard/chat/render.js` pass
+  - `node --check apps/fe/js/dashboard/chat/detail-panels.js` pass
+  - `node --check apps/chat-worker-api/src/core/conversation-core.js` pass
+  - File size guard pass:
+    - `apps/fe/js/dashboard/chat/render.js` = `29526`
+    - `apps/fe/js/dashboard/chat/detail-panels.js` = `23948`
+    - `apps/chat-worker-api/src/core/conversation-core.js` = `29914`
+  - Production verify qua CDP profile `E:\codex-chrome-profiles\shophuyvan-test`:
+    - Desktop `1366x900`: `layout=pc`, `conversationHeight=50`, `threadTitle=14px/600`, `overflowOk=true`, detail width `300`
+    - Tablet `820x1180`: `layout=pc`, `conversationHeight=50`, `overflowOk=true`, detail width `420`
+    - Mobile `390x844`: `layout=mobile`, `conversationHeight=60`, `overflowOk=true`, detail width `390`
+- Open:
+  - Một số product result từ Product Core chưa có `platform_url`, nên card hiện đúng `tên/giá/gửi` nhưng chưa luôn có nút link sàn. Nếu cần bắt buộc link ở mọi card thì phải bổ sung field URL từ Product Core/search read-model trước.
+
+### 2026-06-11 - WhatsApp autostart visible corner mode
+
+- Scope/Core owner:
+  - WhatsApp vẫn là browser-helper local, không chuyển sang hidden mode. Lượt này chỉ harden auto-start + auto-restore + UI status để gần như không cần bật/tắt tay.
+- Local runtime changes:
+  - `E:\tool whatsapp\server.js`: thêm `autostart_installed` vào `/api/status`, tự tạo startup launcher `ShopHuyVan-WhatsApp-Sidecar.cmd`, và ép Chrome chạy visible với `--window-position`.
+  - `E:\tool whatsapp\start-whatsapp-sidecar.bat`: nếu `http://127.0.0.1:8796/health` đã sống thì thoát sớm; nếu chưa thì nạp `.env.local`, dùng preset cửa sổ nhỏ `390x760`, viewport phone và vị trí góc màn hình.
+  - `E:\tool whatsapp\.env.local`: preset local đổi sang kích thước nhỏ/góc phải trên (`390x760`, `1510x90`) để đỡ vướng mắt nhưng vẫn visible/headful.
+  - `E:\tool whatsapp\README.md`: ghi rõ cơ chế Startup folder và biến vị trí/kích thước.
+- FE change:
+  - `apps/fe/js/dashboard/chat-settings-whatsapp.js`: bỏ `targetAddressSpace: "loopback"` ở fetch helper local và thêm badge `Tự chạy cùng Windows` từ `/api/status`.
+- Deploy:
+  - Static Worker `shophuyvan-analytics` version `0e70d262-db82-4214-a829-63a26242c0aa` để đọc lane WhatsApp settings mới.
+- Validation:
+  - `node --check E:\tool whatsapp\server.js` pass.
+  - `node --check apps/fe/js/dashboard/chat-settings-whatsapp.js` pass.
+  - `E:\tool whatsapp\server.js` size `29670 bytes`, vẫn dưới ngưỡng `30KB`.
+  - `GET http://127.0.0.1:8796/api/status` sau restart trả `autostart_installed=true`, `headless=false`, `3/3` account `ready=true`.
+  - Production `settings.html?verify=whatsapp-autostart-20260611#channels` qua Chrome/CDP hiển thị `WhatsApp local đang chạy` và `TỰ CHẠY CÙNG WINDOWS / Đã cài tự chạy`.
+- Open:
+  - Cơ chế này vẫn có thể cần user cấp quyền Chrome đọc `127.0.0.1` một lần trên màn hình Settings nếu browser còn cache deny cũ; auto-start chỉ giải quyết việc helper luôn chạy nền visible, không thể tự vượt chính sách Local Network Access của Chrome.
+
+### 2026-06-11 - WhatsApp Chat Core lane + settings workspace verify
+
+- Scope/Core owner:
+  - Chat Core tiếp tục giữ ownership của `conversation/message/send/sync state`; lượt này nối nốt lane WhatsApp browser-helper → Chat Core và gom lại workspace vận hành trong `settings.html`.
+  - UI lane bám patch plan đã lấy từ Claude; Codex chỉ implement theo Core/Worker hiện có, không tạo endpoint UI riêng hay nguồn dữ liệu thứ hai.
+- Files changed:
+  - `apps/chat-worker-api/src/adapters/whatsapp.js`
+  - `apps/chat-worker-api/src/core/browser-helper-core.js`
+  - `apps/chat-worker-api/src/core/capability-core.js`
+  - `apps/chat-worker-api/src/core/conversation-core.js`
+  - `apps/fe/settings.html`
+  - `apps/fe/css/dashboard/chat-settings.css`
+  - `apps/fe/js/dashboard/chat-settings.js`
+  - `apps/fe/js/dashboard/chat/sync-bar.js`
+  - `apps/fe/js/dashboard/chat/render.js`
+  - `apps/fe/js/dashboard/chat/events.js`
+  - `apps/fe/js/dashboard/chat/state.js`
+  - `apps/fe/css/dashboard/chat-redesign.css`
+- Backend/Core changes:
+  - `whatsapp.js` map lại đúng identity/message fields cho Chat Core: `customer_id`, `customer_name`, `platform_conversation_id`, `platform_message_id`, `sender_type`, `sent_at`, `attachments[]`.
+  - `browser-helper-core.js` thêm nhận diện system-message cho WhatsApp, tăng độ ổn định fallback message id khi tin không có text, và ghi `sync_cursor` vào conversation + sync state để lane helper không đẩy trùng mù.
+  - `capability-core.js` thêm chẩn đoán WhatsApp-specific khi helper local chưa sẵn sàng.
+  - `conversation-core.js` hỗ trợ merge `channel_config` theo kênh qua route `/api/chat/settings`, không cần tạo route mới cho WhatsApp AI config.
+- FE/UI changes:
+  - `settings.html` tách `Kênh chat` thành workspace riêng theo từng kênh; WhatsApp có panel riêng, giữ nguyên `#whatsappLocalCard` để không gãy runtime cũ.
+  - Tab `AI` gom provider/model/actions thành một strip ngắn hơn, panel key ẩn mặc định.
+  - `chat-cskh` rút gọn composer, đưa detail actions thành `⚙ / AI`, và sync bar chuyển sang kiểu collapse/expand thay vì đổ cả cột trạng thái.
+  - `chat-settings.js` load/save cấu hình AI WhatsApp qua `channel_config.whatsapp`, đồng thời sau `loadAll()` sẽ refill panel nếu workspace WhatsApp đang mở.
+- Endpoint / capability status:
+  - Shopee chat bridge: vẫn qua bridge/API cũ, không đổi endpoint trong lượt này.
+  - Lazada chat bridge: không đổi endpoint; tình trạng token/scope vẫn đọc từ diagnostics hiện có.
+  - TikTok/Zalo: không đổi endpoint.
+  - WhatsApp: lane local/browser-helper, không phải official API; send capability vẫn fail-closed theo helper local, không fake `sent`.
+- Deploy:
+  - Static Worker `shophuyvan-analytics` version `20d54ffe-8e49-482b-a96b-8010228f4c9c`, account `efe50fab1dd644088d681fb14a4838ae`.
+  - Chat Worker `shophuyvan-chat-api` version `f2ac0d3c-e2fb-477a-befb-55905f552516`, account `39cf0fe9b3eda88bda53e369770cabeb`.
+- Validation:
+  - `node --check` pass cho `apps/chat-worker-api/src/adapters/whatsapp.js`, `browser-helper-core.js`, `capability-core.js`, `conversation-core.js`, `apps/fe/js/dashboard/chat/state.js`, `events.js`, `sync-bar.js`, `render.js`, `chat-settings.js`.
+  - ECC hook `after-edit` pass; chỉ còn warning cũ `console_log` trong `scripts/check-chat-core-local.mjs`, không phát sinh secret/debugger mới.
+  - `npx wrangler whoami` pass với account analytics `efe50fab1dd644088d681fb14a4838ae` và chat account `39cf0fe9b3eda88bda53e369770cabeb`.
+- Production verification:
+  - Dùng Chrome visible/profile `E:\codex-chrome-profiles\shophuyvan-test` + CDP `127.0.0.1:9333` vì session Playwright trong Codex bị treo timeout.
+  - `settings.html`: desktop `1366x900`, tablet `820x1180`, mobile `390x844` đều `overflowX=false`; tab `Kênh chat` mở được workspace WhatsApp (`activeChannel=channel-whatsapp`), tab `AI` hiển thị strip provider mới và `geminiKeyPanel` ẩn mặc định.
+  - `chat-cskh`: desktop/tablet/mobile đều `overflowX=false`; sync bar có nút expand, detail head có `⚙` và `AI`, composer không còn dải nút dài như trước.
+  - Artifact verify: `E:\shophuyvan-runtime\verification\chat-whatsapp-20260611\summary.json` và 6 screenshot `settings-*.png`, `chat-*.png`.
+- Open:
+  - Lane WhatsApp hiện đã map đúng hơn vào Chat Core, nhưng vẫn phụ thuộc helper local thực sự đẩy payload vào `/api/chat/browser-helper/*`; nếu helper local không chạy hoặc thiếu secret thì unread/sync state vẫn không tăng.
+  - Chưa chạy live inbound/outbound WhatsApp với khách thật trong lượt này; mới xác nhận mapping + UI + deploy + readback layout.
+
+### 2026-06-11 - Chat/CSKH UI redesign production verify
+
+- Scope/Core owner:
+  - Chat Core vẫn giữ conversation/message/send/sync state; lượt này chỉ đổi FE render/layout của `chat-cskh`.
+  - UI lane bám patch plan từ Claude, tách rõ `Danh sách -> Thread -> Chi tiết`, giữ AI settings tách khỏi panel vận hành.
+- Files changed:
+  - `apps/fe/pages/chat-cskh.html`
+  - `apps/fe/css/dashboard/chat-redesign.css`
+  - `apps/fe/js/dashboard/chat/render.js`
+  - `apps/fe/js/dashboard/chat/events.js`
+  - `apps/fe/js/dashboard/chat/detail-panels.js`
+  - `apps/fe/js/dashboard/chat/data.js`
+  - `apps/fe/js/dashboard/chat/index.js`
+  - `apps/fe/js/dashboard/chat/context.js`
+  - `apps/fe/js/dashboard/chat/deep-link.js`
+  - `apps/fe/js/dashboard/chat/auto-send.js`
+  - `apps/fe/js/dashboard/chat/realtime.js`
+  - `apps/fe/js/dashboard/chat/state.js`
+- FE/UI changes:
+  - Sync sidebar đổi sang compact summary + channel strip, bỏ block `sync-row` dày.
+  - Composer đổi sang 1 khối chính: cảnh báo gộp 1 strip, CTA `Gửi/Lưu bản nháp` nổi hơn, tool row rút còn `Đính kèm/Emoji/Trả lời nhanh/Đơn hàng/Sản phẩm/Voucher/Chẩn đoán`.
+  - Detail panel chỉ còn tab vận hành; nút `Chẩn đoán` và `Cài đặt AI` được đẩy sang utility strip riêng.
+  - Mobile đổi thành flow một màn hình một thời điểm: list -> thread -> detail, không còn sidebar/thread chồng lớp.
+  - Đồng bộ toàn bộ cache-bust suffix chat sang `chat-redesign-20260611b` để tránh load 2 instance module/state làm nút `Chi tiết` không mở panel.
+- Deploy:
+  - Static Worker `shophuyvan-analytics` version `81cf8c1d-d8f3-406d-ad56-be324c4874a4`, account `efe50fab1dd644088d681fb14a4838ae`.
+- Production verification:
+  - URL: `https://shophuyvan-analytics.nghiemchihuy.workers.dev/pages/chat-cskh?verify=chat-ui-20260611a`
+  - Desktop `1366x900`: shell 3 cột `273 / 765 / 328`, `sync-summary-compact=true`, `syncRows=0`, không tràn ngang.
+  - Tablet `820x1180`: mở hội thoại thật được, shell 1 cột, panel detail ẩn đúng khi chưa mở, không tràn ngang (`scrollWidth=805`, `viewport=820`).
+  - Mobile `390x844`: flow `Danh sách -> Thread -> Chi tiết -> Đóng` pass; `detailOpen=true` khi bấm `Chi tiết`, đóng lại được; `primaryHeight=52`, `toolButtonHeight=44`, `scrollWidth=375`, không tràn ngang.
+  - Verify chạy qua Chrome visible/profile `E:\codex-chrome-profiles\shophuyvan-test` + CDP `127.0.0.1:9333`.
+- Validation:
+  - `npx wrangler whoami` trong `apps/fe` khớp account analytics `efe50fab1dd644088d681fb14a4838ae`.
+  - `node --check` pass cho `render.js`, `events.js`, `detail-panels.js`, `index.js`, `data.js`, `deep-link.js`, `realtime.js`, `auto-send.js`, `context.js`, `state.js`, `sync-bar.js`.
+- Open:
+  - Nút `Cài đặt AI` hiện vẫn mở `settings.html` tab riêng; nếu muốn gom thành drawer nội tuyến thì cần phase tiếp theo.
+
+### 2026-06-11 - WhatsApp phone identity + direct send from Chat settings
+
+- Scope/Core owner:
+  - Chat Core vẫn sở hữu message status và chỉ chấp nhận `sent` khi sidecar trả `platform_message_id` thật.
+  - Sidecar local `E:\tool whatsapp\server.js` chỉ làm QR/session/send/push readback; UI settings chỉ gọi sidecar và render trạng thái.
+- Window/UI runtime:
+  - WhatsApp sidecar Chrome window defaults changed to a much narrower phone-like frame: `WHATSAPP_CHROME_WIDTH=332`, `WHATSAPP_CHROME_HEIGHT=640`, with mobile-style viewport flags enabled.
+  - Sidecar restarted successfully after the resize change; both stored accounts still came back `ready=true`.
+- Session behavior:
+  - Added `POST /api/stop/:accountId` to stop a running WhatsApp client but keep `LocalAuth` session on disk.
+  - `POST /api/logout/:accountId` remains the destructive action that logs out and forces a future QR login.
+  - Sidecar startup now scans `PROFILE_ROOT` and auto-loads every stored `session-*` folder instead of only auto-starting the default account.
+  - Local verification after clean restart: both stored sessions `0909128999` and `shophuyvan-whatsapp` returned `ready=true` without QR.
+- Changes:
+  - Sidecar status now returns `phone_number` và `display_name`; tài khoản đang đăng nhập hiện số thật `+84901854485` thay vì chỉ hiện `shophuyvan-whatsapp`.
+  - Added local route `POST http://127.0.0.1:8796/api/send-message` with validation for account/phone/text, light rate limit, and fail-closed success rule: only `ok=true` when WhatsApp Web returns a real `platform_message_id`.
+  - Added send form in `settings.html` tab `Kênh chat`: account send, customer phone, message text, and result state.
+  - `apps/fe/js/dashboard/chat-settings-whatsapp.js` now prefers `display_name/phone_number` for UI labels, keeps internal `account_id` only as session key, and wires the new send action.
+  - WhatsApp UI actions now split into `Tắt tạm giữ phiên` and `Đăng xuất xoá phiên`.
+- Validation:
+  - `GET /api/status` local returned `display_name=+84901854485`, `phone_number=84901854485`, `helper_secret_configured=true`, `ready=1`.
+  - `POST /api/send-message` with empty body returned `400`, confirming input validation path.
+  - `node --check E:\tool whatsapp\server.js` pass.
+  - `node --check apps/fe/js/dashboard/chat-settings-whatsapp.js` pass.
+  - `node scripts/test-ui-design-system-guard.mjs --files apps/fe/settings.html apps/fe/js/dashboard/chat-settings-whatsapp.js apps/fe/css/dashboard/chat-settings.css` pass.
+  - `git diff --check` pass.
+- Deploy/verification open:
+  - Static Worker `shophuyvan-analytics` redeployed from temp package with version `fcb81f2b-7b3b-4c3e-864b-06b33167eaed`.
+  - Production verified at `settings.html?verify=whatsapp-phone-send-20260611#channels` on desktop `1366x900`, tablet `820x1180`, mobile `390x844`: primary account title is `+84901854485`, send form is visible, `Tên lưu phiên: shophuyvan-whatsapp` stays secondary only, and `overflowX=false`.
+  - Verification artifacts: `E:\shophuyvan-runtime\verification\whatsapp-phone-send-20260611\production-granted\summary.json` plus screenshots `desktop.png`, `tablet.png`, `mobile.png`.
+  - No real outbound WhatsApp message has been sent in this pass; end-to-end live send still needs a safe recipient chosen by the operator.
+  - Production verified again at `settings.html?verify=whatsapp-session-20260611b#channels`: button split is visible as `Tắt tạm giữ phiên` and `Đăng xuất xoá phiên`, `overflowX=false`, artifact `E:\shophuyvan-runtime\verification\whatsapp-phone-send-20260611\production-session\summary-v2.json`.
+
+### 2026-06-11 - WhatsApp settings cleanup + production deploy
+
+- Cleanup/worktree:
+  - Đã dùng `rg --version` xác nhận ripgrep hoạt động trước cleanup.
+  - Đã stash toàn bộ worktree bẩn ngoài scope vào `stash@{0}: cleanup-before-whatsapp-scope-20260611`.
+  - Backup scope lưu ngoài repo tại `E:\shophuyvan-runtime\cleanup-backup-whatsapp-20260611`.
+  - Worktree hiện chỉ giữ scope WhatsApp/settings/docs/test; Product/Income/Worker API ngoài scope nằm trong stash, không xoá file, không xoá data, không xoá Chrome profile.
+- Scope deployed:
+  - Chat Worker deploy từ temp package `E:\shophuyvan-runtime\deploy-whatsapp-settings-20260611\apps\chat-worker-api`, overlay chỉ các file Chat/WhatsApp cần thiết.
+  - Static deploy từ temp package `E:\shophuyvan-runtime\deploy-whatsapp-settings-20260611\apps\fe`, overlay settings + WhatsApp labels cần thiết, tránh kéo theo file bẩn ngoài scope.
+- Deploy:
+  - Chat Worker `shophuyvan-chat-api` version `516b3eda-a067-4f9e-80f7-afcb4b184786`, account `39cf0fe9b3eda88bda53e369770cabeb`.
+  - Static Worker `shophuyvan-analytics` version `8f36d6a0-7c3b-4e19-853d-6fb762f12030`, account `efe50fab1dd644088d681fb14a4838ae`.
+  - Deploy logs: `E:\shophuyvan-runtime\verification\whatsapp-settings-20260611\chat-deploy.log`, `static-deploy.log`.
+- Local secret/runtime:
+  - Đã đọc `BROWSER_HELPER_SECRET` từ config local hợp lệ và ghi vào `E:\tool whatsapp\.env.local` ngoài repo, không log token.
+  - Sidecar restarted; `GET http://127.0.0.1:8796/api/status` trả `helper_secret_configured=true`, account `shophuyvan-whatsapp` ready.
+- Production verification:
+  - Production settings URL: `https://shophuyvan-analytics.nghiemchihuy.workers.dev/settings.html?verify=whatsapp-settings-20260611c#channels`.
+  - Khi browser có quyền Local Network Access: card WhatsApp đọc được sidecar thật, hiện `WhatsApp local đang chạy`, `Đã sẵn sàng`, `1/1 đã đăng nhập`, account `shophuyvan-whatsapp`, không lộ từ kỹ thuật thô.
+  - Desktop `1366x900`, tablet `820x1180`, mobile `390x844`: `overflowX=false`, không console/page error khi đã cấp quyền local-network.
+  - Artifact: `E:\shophuyvan-runtime\verification\whatsapp-settings-20260611\production-granted\`.
+  - Không có quyền Local Network Access thì UI hiển thị fallback rõ: cần cho phép quyền mạng nội bộ rồi bấm làm mới.
+- Chat Worker readback:
+  - `GET /api/chat/browser-helper/poll?channel=whatsapp&shop_id=shophuyvan-whatsapp&limit=5` production trả `ok=true`, có trường `send_queue`, queue hiện `0`; không gửi tin thật.
+- Validation:
+  - `npm --prefix apps/chat-worker-api run check` pass.
+  - `node scripts/check-chat-core-local.mjs` pass, gồm WhatsApp queue/readback.
+  - `node scripts/test-ui-design-system-guard.mjs --files apps/fe/settings.html apps/fe/js/dashboard/chat-settings-whatsapp.js apps/fe/css/dashboard/chat-settings.css` pass.
+  - `git diff --check` pass.
+- Open:
+  - Cần bấm thử với một tin WhatsApp thật nếu muốn xác nhận end-to-end inbound vào Chat UI; hiện đã xác nhận route/poll/readiness, chưa tạo tin test production để tránh bẩn dữ liệu.
+
+### 2026-06-11 - Đưa WhatsApp local bridge vào trang Cài đặt Chat
+
+- Scope/Core owner:
+  - Chat Core vẫn sở hữu conversation/message/send state.
+  - Trang Cài đặt Chat chỉ hiển thị trạng thái local WhatsApp và gọi sidecar trên máy để mở QR/thêm tài khoản; không tự ghi trạng thái gửi thành công.
+  - Local sidecar vẫn là nguồn thao tác WhatsApp Web, chạy visible/headful.
+- Files changed:
+  - `apps/fe/settings.html`: thêm card `Kết nối WhatsApp` trong tab `Kênh chat`, có trạng thái, thêm tài khoản, mở QR, mở cửa sổ quản lý.
+  - `apps/fe/js/dashboard/chat-settings-whatsapp.js`: module riêng cho WhatsApp settings để không làm `chat-settings.js` vượt 30KB.
+  - `apps/fe/css/dashboard/chat-settings.css`: thêm layout responsive cho card WhatsApp.
+  - `E:\tool whatsapp\server.js`: thêm CORS/PNA cho trang settings production/local gọi `127.0.0.1:8796`.
+- Routes/contracts:
+  - Sidecar status: `GET http://127.0.0.1:8796/api/status`.
+  - Sidecar QR: `GET http://127.0.0.1:8796/api/qr/:accountId`.
+  - Sidecar login: `POST http://127.0.0.1:8796/api/login`.
+  - Sidecar send-now: `POST http://127.0.0.1:8796/api/poll-once/:accountId`.
+- Endpoint checked/used:
+  - WhatsApp Cloud API/Meta webhook: không dùng.
+  - Browser-helper route vẫn cần mã kết nối an toàn; local hiện `helper_secret_configured=false`, nên UI báo chưa tự đồng bộ vào Chat chung.
+- Validation:
+  - `node --check apps/fe/js/dashboard/chat-settings-whatsapp.js` pass.
+  - `node --check apps/fe/js/dashboard/chat-settings.js` pass.
+  - `node --check E:\tool whatsapp\server.js` pass.
+  - `npm --prefix E:\tool whatsapp run check` pass.
+  - Kiểm encoding scope mới không có mojibake match.
+  - Touched repo files đều dưới 30KB; `chat-settings.js` giữ nguyên 30090 bytes.
+  - Local sidecar restarted; CORS preflight trả `Access-Control-Allow-Origin=*` và `Access-Control-Allow-Private-Network=true`.
+- Verification:
+  - Local static `http://127.0.0.1:8788/settings.html`, tab `Kênh chat`.
+  - Desktop `1366x900`, tablet `820x1180`, mobile `390x844`: card WhatsApp hiện đủ, có ô thêm tài khoản, nút mở QR, nút làm mới, nút mở quản lý, `overflowX=false`.
+  - Artifact ngoài repo: `E:\shophuyvan-runtime\verification\whatsapp-settings-20260611\`.
+- Deploy:
+  - Chưa deploy static/Chat Worker trong entry này vì worktree đang có nhiều thay đổi ngoài scope; cần deploy tách đúng profile khi chốt.
+- Open:
+  - Cần cấp `BROWSER_HELPER_SECRET` cho `E:\tool whatsapp\.env.local` hoặc env Windows để tin WhatsApp tự đẩy vào Chat chung.
+  - Sau khi có mã kết nối và deploy Chat Worker/static, kiểm thử nhận/gửi một tin an toàn và readback trong Chat UI.
+
+### 2026-06-11 - WhatsApp Web local bridge scaffold (không dùng Cloud API)
+
+- Scope/Core owner:
+  - Chat Core owns WhatsApp conversations/messages and send queue state.
+  - Local WhatsApp sidecar owns QR session, WhatsApp Web connection, inbound read, outbound send, and platform message id readback.
+  - No Meta webhook, no WhatsApp Cloud API, no official adapter in this phase.
+- Files changed:
+  - `apps/chat-worker-api/src/core/message-normalize.js`: added channel `whatsapp`.
+  - `apps/chat-worker-api/src/core/capability-core.js`: default WhatsApp capability is `shop_chat_mode=browser_helper`, `send_capability=none`, `sync_capability=browser_helper`.
+  - `apps/chat-worker-api/src/adapters/whatsapp.js`: fail-closed adapter stub documenting browser-helper requirement.
+  - `apps/chat-worker-api/src/core/send-core.js`: registers WhatsApp adapter/capability.
+  - `apps/chat-worker-api/src/core/browser-helper-core.js`: added outbound queue polling and WhatsApp sent readback merge support by `client_temp_id`.
+  - `apps/chat-worker-api/src/routes/browser-helper.js`: `GET /api/chat/browser-helper/poll` now returns `send_queue`.
+  - `apps/fe/js/dashboard/chat/state.js`, `data.js`, `render.js`, `ai-defaults.js`: UI recognizes WhatsApp browser-helper conversations and labels.
+  - `E:\tool whatsapp\server.js`: local `whatsapp-web.js` sidecar with headful Chrome, QR login, inbound push, queue poll/send, sent readback push.
+  - `E:\tool whatsapp\README.md`, `start-whatsapp-sidecar.bat`, `package.json`: local run scaffold.
+  - `AGENTS.md`: added mandatory read rule for `C:\Users\Admin\Downloads\CODEX_AGENT_RULES.md`.
+  - `docs/changelog.md`: added system changelog entry.
+- Routes/contracts:
+  - Existing Chat Worker used: `POST /api/chat/messages/send` creates `queued_for_browser_helper` for WhatsApp.
+  - Existing helper route extended: `GET /api/chat/browser-helper/poll?channel=whatsapp&shop_id=...` returns `send_queue`.
+  - Existing helper push used: `POST /api/chat/browser-helper/push` merges inbound messages and sent readback.
+  - Sidecar local status: `GET http://127.0.0.1:8796/api/status`.
+  - Sidecar QR: `GET http://127.0.0.1:8796/api/qr/shophuyvan-whatsapp`.
+- Endpoint checked/used:
+  - WhatsApp Cloud API: intentionally not used per user direction.
+  - Meta webhook: intentionally not used.
+  - Browser helper token route: Chat Worker `BROWSER_HELPER_SECRET` is required; missing secret fails closed.
+- Validation:
+  - `npm --prefix apps/chat-worker-api run check` pass.
+  - `node scripts/check-chat-core-local.mjs` pass; WhatsApp queue returned `whatsapp_queue_count=1` and sent readback merged `platform_message_id=wa_out_123`.
+  - `node --check E:\tool whatsapp\server.js` pass.
+  - `npm install` in `E:\tool whatsapp` pass, audit found `0` vulnerabilities.
+  - Hook Bridge `after-edit` pass; warnings only for `console.log` in existing files and the local check script output.
+- Deploy:
+  - Not deployed yet in this entry.
+- Production/local verification:
+  - Not yet verified with a real WhatsApp QR session; requires `npm install`, `BROWSER_HELPER_SECRET`, and manual QR scan.
+- Open:
+  - Need deploy Chat Worker/static if user wants production.
+  - Need start sidecar with real `BROWSER_HELPER_SECRET`, scan WhatsApp QR, send/receive one safe test message, and verify DB/UI readback.
+
+### 2026-06-11 - Chat sync Lazada renew token v? Zalo local route
+
+- Scope/Core owner:
+  - Chat Core owns sync state/conversation/message storage.
+  - Main Worker `huyvan-worker-api` only owns Lazada official IM bridge/token refresh.
+  - Zalo local helper owns browser/ZCA bridge; Chat Worker only ingests normalized browser-helper payload.
+- Root cause:
+  - Lazada shop `kinhdoanhonlinegiasoc@gmail.com` had expired `chat_access_token` (`2026-06-06T08:43:54.476Z`), while `/api/auth/lazada/chat/url` is intentionally disabled as legacy.
+  - `apps/worker-api/src/routes/marketplace-chat/lazada-bridge.js` used stored token directly and did not renew `chat_refresh_token` before `/im/session/list`/`/im/message/list`.
+  - Zalo local route existed, but `E:\tool zalo\data\store.json` had empty `accounts`, so `POST http://127.0.0.1:8794/api/shophuyvan-chat/sync-history` returned `zalo_account_not_found` 404 even though ZCA watchdog account was configured and running.
+- Files changed:
+  - `apps/worker-api/src/routes/marketplace-chat/lazada-bridge.js`: added automatic Lazada chat token refresh before IM calls and one retry when Lazada returns token errors.
+  - `E:\tool zalo\server.js`: local helper now falls back to enabled/session-available ZCA watchdog accounts for sync target resolution and Chat Core push.
+- Endpoint checked/used:
+  - Lazada used: `/auth/token/refresh`, `/im/session/list`, `/im/session/get`, `/im/message/list`.
+  - Chat Worker used: `POST /api/chat/sync`.
+  - Zalo local used: `GET /api/shophuyvan-chat/bridge/status`, `POST /api/shophuyvan-chat/sync-history`.
+  - Missing permission: none after refresh. Endpoint unavailable: none. Seller Center fallback: none.
+- Deploy:
+  - Main Worker `huyvan-worker-api` version `622b0ca3-ad33-4600-a052-9126842af093`.
+  - Chat Worker/static UI not deployed in this step.
+  - Local Zalo helper restarted only PID on port `8794`; current PID `32244`. ZCA listener PID `15232` left running.
+- Production/local verification:
+  - Lazada Chat sync returned `ok=true`, `status=synced`, `pulled_conversations=3`, `pulled_messages=3`, `saved_messages=3`; attempts all HTTP `200`, error `0`.
+  - Lazada token readback: `chat_token_expire_at=2026-07-11T04:12:37.752Z`, `chat_last_api_refresh_at=2026-06-11T04:12:37.752Z`, `chat_api_refresh_expire_at=2026-11-03T08:43:54.752Z`.
+  - Zalo local sync returned `ok=true`, `accounts=1`, `conversations_scanned=3`, `messages_synced=18`, `chat_core_push_count=3`, `errors=[]`.
+  - Zalo Chat Core push readback: `ok=true`, `pulled_messages=15`, `skipped_duplicates=15`, `saved_messages=0`, `shop_id=zalo_nghiem_chi_huy_0848881111`.
+- Validation:
+  - `node --check apps/worker-api/src/routes/marketplace-chat/lazada-bridge.js` pass.
+  - `node --check E:\tool zalo\server.js` pass.
+  - Hook Bridge `after-edit` pass; existing warnings only in unrelated files `apps/chat-worker-api/src/core/sync-core.js` and `apps/worker-api/src/routes/products/products-handler.js`.
+- Open:
+  - Zalo local helper account list UI still reads `store.accounts`; current fix targets sync route fallback. If the operator UI must show ZCA accounts, add a separate UI-safe account source display.
+
+### 2026-06-11 - Số dư doanh thu Shopee: làm rõ 19,9 tỷ và trạng thái Chờ Shopee chuyển
+
+- Scope/Core owner:
+  - Finance Core/Shopee Payment owns `get_income_overview` and `get_income_detail`; UI only renders fields returned by Core.
+  - `0` remains a real value; if Shopee does not support a field for local shops, Core returns `null` + capability flag, not `0`.
+- Root cause:
+  - UI showed `Chờ Shopee chuyển = 0đ`, making it look like an amount endpoint was missing.
+  - Production API probe `income_status=0` against `/api/v2/payment/get_income_overview` and `/api/v2/payment/get_income_detail` returned Shopee’s local-shop limitation: To Release is not available for local shops.
+  - `19,9 tỷ` is `released_amount` from Shopee Payment overview across selected Shopee shops; it is not wallet balance and not all immediately withdrawable money.
+- Files changed:
+  - `apps/worker-api/src/routes/api-sync/shopee/finance/income.js`: probes To Release capability, returns `to_release_applicable=false` for local shops and keeps missing data as `null`.
+  - `scripts/test-shopee-income-capability.mjs`: regression test for local-shop To Release unsupported vs cross-border real `0`.
+  - `apps/fe/js/dashboard/income/income-render-overview-shops.js`: 4 operator groups, 19,9 tỷ explanation, `Không áp dụng` display for local To Release.
+  - `apps/fe/js/dashboard/income/income-core-query.js`, `income-operator-ui.js`, `income-actions-*.js`, `income-render-marketplace-docs.js`: user-facing Vietnamese copy, no raw technical wording.
+  - `apps/fe/css/dashboard/base-income.css`, `apps/fe/css/dashboard/dashboard.css`, `apps/fe/pages/profit-dashboard.html`: responsive layout and cache keys.
+- Endpoint checked/used:
+  - Used: Shopee `/api/v2/payment/get_income_overview`.
+  - Used/probed: Shopee `/api/v2/payment/get_income_detail` with `income_status=0`.
+  - Result: 3/3 Shopee API shops are local shops for To Release; `to_release_applicable=false`, `to_release_amount=null`.
+  - Missing permission: none. Endpoint unavailable: none. Seller Center fallback: none.
+- AI review:
+  - Claude review was sent and applied from `E:\shophuyvan-runtime\claude-review\income-balance-20260611\CLAUDE-RESPONSE-account-4.txt`.
+  - Claude recommended removing duplicate total, explaining the 19,9 tỷ value, hiding technical request/API wording, and grouping functions for operators.
+- Deploy:
+  - Worker API `huyvan-worker-api` version `ff731721-bdff-4ba3-8fbe-7e8445b771f9`.
+  - Static UI `shophuyvan-analytics` version `03306571-3cc3-49c3-9f4d-4f7325925726`.
+- Production verification:
+  - API readback: overview `ok_count=3`, `to_release_amount=null`, `to_release_applicable=false`, `to_release_unsupported_count=3`; detail status `0` returns `ok_count=3`, `total_rows=0`, `to_release_applicable=false`.
+  - UI production `profit-dashboard#income`: 4 groups only (`Tổng quan`, `Theo từng đơn`, `Ví & chuyển tiền`, `Báo cáo`).
+  - Desktop `1366x900`, tablet `820x1180`, mobile `390x844`: `overflowX=false`; mobile clicked all 4 groups; no visible raw terms `endpoint/request id/raw json/billing transaction/payout cross border/income_report_id/income_statement_id`.
+  - Evidence screenshots: `E:\shophuyvan-runtime\verification\income-dashboard-20260611\desktop-overview-final.png`, `mobile-overview-final.png`.
+- Validation:
+  - `node scripts/test-shopee-income-capability.mjs` pass.
+  - `node --check` pass for changed Worker/UI JS.
+  - `git diff --check` pass for changed scope.
+  - Changed files remain below `30KB`.
+- Open:
+  - Cross-border Shopee shop, if added later, should keep `0` as a real number when Shopee returns To Release successfully.
+
+### 2026-06-11 - Fix Shopee Product sync báo thành công nhưng website giữ ảnh/nội dung cũ
+
+- Scope/Core owner:
+  - Shopee Product API ghi `marketplace_product_knowledge` và catalog snapshot trước, sau đó Product Core projector cập nhật read-model `products/product_variations`.
+  - UI chỉ refresh danh sách và hiển thị số SKU đã cập nhật thật; không tự ghép nội dung/ảnh.
+- Root cause production:
+  - `POST /api/products/sync-api-products` trước đây trả thành công khi knowledge/snapshot/variation đã ghi, nhưng không chiếu `description/images/video_url/image_url` sang bảng `products` mà website đọc.
+  - Variation không có ảnh model riêng có thể giữ ảnh cũ thay vì dùng ảnh listing mới.
+  - Trước fix, batch `chihuy2309` có `78/78` mô tả và `77/78` ảnh Product Master khác snapshot mới.
+- Files changed:
+  - `apps/worker-api/src/core/products/product-content-projection-core.js`: projector mới, map listing + variation đã liên kết vào `products` và cập nhật ảnh `product_variations`.
+  - `apps/worker-api/src/routes/api-sync/shopee/products/sync.js`: chạy projector sau sync Shopee API.
+  - `apps/worker-api/src/routes/api-sync/lazada/products/sync.js`: dùng cùng projector cho luồng Lazada API.
+  - `apps/worker-api/src/routes/api-sync/common/handlers.js`: trả `projected_products/projected_variations`.
+  - `apps/fe/js/admin/variations/publish-workspace.js`: báo số SKU website được cập nhật và gọi lại `loadSkus()`.
+  - `apps/fe/pages/admin-products.html`: bump cache key `product-content-sync-20260611c`.
+- Endpoint checked/used:
+  - Used: Shopee `/api/v2/product/get_item_list`, `/api/v2/product/get_item_base_info`, `/api/v2/product/get_model_list`.
+  - Internal used: `POST /api/products/sync-api-products`.
+  - Missing permission: none. Endpoint unavailable: none. Seller Center fallback: none.
+- Deploy:
+  - Worker API `huyvan-worker-api` version `30befa84-fadc-4c77-a0a5-77eb103cc182`.
+  - Static UI `shophuyvan-analytics` version `6677da45-b509-46ff-97f4-4360da89de59`.
+- Production verification:
+  - Actual click on `chihuy2309` returned `40` listings, `67` variations, `75` website SKUs and `89` projected variation images.
+  - D1 readback examples `10_MIENG_MAU_TRANGK55`, `K239ONG90MMTOT`, `K259_PHICHCAM90DO`: description now matches Shopee knowledge, `products.image_url` matches mapped variation image, gallery count `8/9/5`.
+  - One internal SKU can map several marketplace variations; its single Product Master cover cannot equal every variation image simultaneously. Variation rows retain their own correct image.
+  - Production UI cache key loaded at desktop `1366x900`, tablet `820x1180`, mobile `390x844`; sync button visible and no horizontal overflow.
+  - Evidence: `E:\shophuyvan-runtime\verification\product-sync-bug-20260611` and `E:\shophuyvan-runtime\verification\product-sync-fixed-20260611`.
+- Validation:
+  - `node --check` passed for all changed JS files.
+  - `git diff --check` passed for changed scope.
+  - Changed files remain below `30KB`.
+- Open:
+  - Direct legacy `/api/sync-variations` callers outside API Product sync still use the old oversized handler. Do not modify/delete it until caller audit and module split are handled in a separate cleanup phase.
+
+### 2026-06-11 - Shopee Product live executor restored with idempotent replay
+
+- Scope/Core owner:
+  - Product Content Core owns approved target, locked content hash, action state, idempotency and readback.
+  - Shopee adapter only executes after Core guard; UI still has no live-create button.
+- Files changed:
+  - `apps/worker-api/src/features/shopee/api/product.js`: restored `get_brand_list`, `add_item`, `update_item` client mappings.
+  - `apps/worker-api/src/routes/products/publish-live-canary-routes.js`: restored admin-only preflight/create routes with exact target/shop/SKU/hash, policy blocks, same-shop duplicate guard, exact confirmation, `keep_live` rollback policy, strict readback policy and idempotent replay before every Shopee call.
+  - `apps/worker-api/src/routes/products/products-handler.js` and `apps/worker-api/src/worker-router/primary-routes.js`: registered live canary routes.
+  - Shopee docs reference `product-endpoints.md`: recorded the verified create/brand/media/readback contract and hard guards.
+- Routes:
+  - `POST /api/products/publish-live-canary-preflight`
+  - `POST /api/products/publish-live-canary-create`
+- Shopee endpoints checked/mapped:
+  - Create: `POST /api/v2/product/add_item`.
+  - Brand: `GET /api/v2/product/get_brand_list` with `status=1`.
+  - Readback: `GET /api/v2/product/get_item_base_info`.
+  - Product images remain MediaSpace `image_id` values from `/api/v2/media_space/upload_image`.
+- Deploy:
+  - Worker API `huyvan-worker-api` version `b8393325-7e29-4c18-88eb-83e2604752bf`.
+- Production verification:
+  - Admin preflight target `#3` returned `already_verified=true`, item `53961983012`, `sent_to_shopee=false`, `can_execute_live=false`, image IDs `15`, policy blocks empty.
+  - Create route was called only with target `#3` exact confirmation to verify idempotency. It returned `idempotent_replay=true`, `sent_to_shopee=false`, action `#5`, state `verified`, item `53961983012`.
+  - D1 before/after remained unchanged: action `#5` attempt count `4`, state `verified`, same `updated_at`; no Shopee retry occurred.
+- AI review:
+  - ImageFlow Claude/ChatGPT review request was attempted according to routing policy, but the runtime call timed out/terminated without a usable response. No unverified AI advice was applied.
+- Open:
+  - No new live listing was created in this phase.
+  - A new live call requires a new approved target with exact shop/SKU/action plus confirmed rollback/readback policy. Existing target `#3` must not be reused for another create.
+
+### 2026-06-11 - Product publish target Core/readback restored
+
+- Scope/Core owner:
+  - Product Content Core remains owner of publish target approval, capability probe, action preview/idempotency and marketplace readback state.
+  - Existing verified action is reused; system must not call Shopee `add_item` again for an already verified target.
+- Recovery source:
+  - The missing Product publish implementation was located in `stash@{0}`.
+  - Production D1 still contained target `#3`, action `#5`, state `verified`, Shopee item `53961983012`.
+- Files changed:
+  - `apps/worker-api/src/routes/products/publish-target-routes.js`: restored admin-only target list, capability probe, target approval and idempotent action preview around existing Core tables.
+  - `apps/worker-api/src/routes/products/publish-live-preflight.js`: now resolves `product_publish_targets` and latest action; an existing verified action returns `already_verified=true` and does not request a live retry.
+  - `apps/worker-api/src/routes/products/products-handler.js` and `apps/worker-api/src/worker-router/primary-routes.js`: route registration for target/capability/approval/action-preview.
+  - `apps/fe/js/admin/variations/publish-workspace.js`: approval queue now shows target shop, SKU, approval/action state and verified marketplace item; “Xem readback” calls fail-closed preflight.
+- Routes restored:
+  - `GET /api/products/publish-targets`
+  - `GET /api/products/publish-capabilities`
+  - `POST /api/products/publish-target-approval`
+  - `POST /api/products/publish-target-action-preview`
+  - Existing `POST /api/products/publish-live-preflight` now reads target/action Core.
+- Deploy/version:
+  - Worker API `huyvan-worker-api` version `a21cb40b-f3e8-4791-b47a-58937a38eef3`.
+  - Static UI Worker `shophuyvan-analytics` version `24959d80-3e5f-4fe8-a487-f11dea35c9d9`.
+- Production verification:
+  - Target `#3`: source `chihuy2309/8560918853`, target `phambich2312`, SKU `DAYRUT_K36`, approval `approved`, action `verified`, marketplace item `53961983012`.
+  - Desktop `1366x900`, tablet `820x1180`, mobile `390x844`: target and item visible, one “Xem readback” action, summary confirms verified item, no horizontal overflow.
+  - Evidence: `E:\shophuyvan-runtime\verification\product-target-core-desktop-20260611.png`, tablet and mobile variants in the same folder.
+- Safety:
+  - No Shopee write endpoint was called in this phase.
+  - Live executor for a new target remains locked until the operator supplies a new exact target/shop/SKU/action and confirms rollback/readback policy.
+
+### 2026-06-11 - Product Content live preflight fail-closed deployed
+
+- Scope/Core owner:
+  - Product Content Core owns draft validation, marketplace policy blocks, live-write preflight and readback requirements.
+  - UI only calls Product Core preflight; it does not call Shopee live-write directly.
+- AI routing rules added:
+  - `AGENTS.md` now records routing: code asks Claude + ChatGPT; UI/UX asks Claude + Gemini; listing content asks Gemini with marketplace-policy guard; product image render asks ChatGPT; Chat AI asks ChatGPT + Gemini but must stay grounded in Product/Chat/Warehouse Core data.
+  - Chat AI/Product content must not invent specs, exaggerate claims, or promise unsupported warranty/promotion/shipping.
+- Files changed in this phase:
+  - `apps/worker-api/src/routes/products/products-handler.js`: Product route entry now delegates promo routes and exposes `publish-live-preflight`.
+  - `apps/worker-api/src/routes/products/promo-routes.js`: extracted promo price/upload result routes so `products-handler.js` stays under 30KB.
+  - `apps/worker-api/src/routes/products/publish-live-preflight.js`: new fail-closed live preflight for draft/action/shop; checks draft summary, policy blocks, required Shopee endpoints and returns `can_execute_live=false`.
+  - `apps/worker-api/src/routes/products/publish-helpers.js`: added marketplace policy block detection for phone, website/link, Zalo, Facebook/Messenger and off-platform contact.
+  - `apps/worker-api/src/worker-router/primary-routes.js`: allowlisted `POST /api/products/publish-live-preflight`.
+  - `apps/fe/js/admin/variations/publish-workspace.js`: live-write button now calls backend preflight and shows blockers instead of local-only warning.
+  - `AGENTS.md`: added AI runtime/provider routing and Chat AI grounding rules.
+- Endpoint checked/used:
+  - Production used: `GET /api/products/publish-drafts`.
+  - Production used: `POST /api/products/publish-live-preflight` with draft `#4`, action `create_item`, target `shopee/chihuy2309`.
+  - Shopee endpoints checked as required before live route restoration: `/api/v2/product/add_item`, `/api/v2/product/get_item_base_info`, `/api/v2/product/get_brand_list`, `/api/v2/media_space/upload_image`.
+  - No Seller Center/browser fallback used.
+- Deploy/version:
+  - Worker API `huyvan-worker-api` deployed version `5ece994a-ecff-4cb3-8e71-6062e2a21f6b`.
+  - Static UI Worker `shophuyvan-analytics` deployed version `a043863f-b7d4-4291-a668-d54a32f2902a`.
+- Validation:
+  - `node --check` passed for `products-handler.js`, `promo-routes.js`, `publish-live-preflight.js`, `publish-helpers.js`, `primary-routes.js`, `publish-workspace.js`.
+  - Touched files remain under 30KB: `products-handler.js` `23330`, `promo-routes.js` `10407`, `publish-live-preflight.js` `4578`, `publish-helpers.js` `20308`, `publish-workspace.js` `11624`.
+  - Existing Product legacy files still over 30KB and need later split if touched: `marketplace-preview.js`, `cost-variations-handler.js`.
+- Production verification:
+  - `POST /api/products/publish-live-preflight` returned `status=ok`, `safe_mode=fail_closed`, `can_execute_live=false`, `draft.listing_count=1`, `draft.sku_count=1`, `policy_blocks=[]`, blocker `live_write_route_missing_in_current_tree`.
+  - Chrome production UI check with profile `E:\codex-chrome-profiles\shophuyvan-test` passed desktop `1366x900`, tablet `820x1180`, mobile `390x844`: publish tab visible, 4 preflight buttons, backend blocker shown, no horizontal overflow.
+  - Evidence screenshots moved outside repo to `E:\shophuyvan-runtime\verification\product-content-preflight-20260611`.
+- Open:
+  - Product live-create route is not restored in current tree, so UI remains fail-closed. Next phase should restore Shopee `add_item` live route with preview -> approval -> live-write -> `get_item_base_info` readback -> action log -> Core writeback.
+
+### 2026-06-11 - Product Content UI surfaced with Claude review rule
+
+- Scope/Core owner:
+  - Product Content/Product Core owns sync, draft, approval queue, live-write/readback state.
+  - Product UI only renders Product Core read-models and calls existing Product endpoints; it does not create a second data source or call marketplace live-write directly.
+- Claude UI review:
+  - Claude CDP runtime was restored through ImageFlow and probe passed on account rotation.
+  - Account `2` hit `provider_limited` until `2026-06-11 05:50:00`; account `8` returned the UI rules used for this pass.
+  - `AGENTS.md` now records the project rule: any UI work should send a brief/screenshot/function goal to Claude first, then Codex implements the returned guidance under ShopHuyVan guards.
+  - `AGENTS.md` also records the broader AI runtime rule: ImageFlow Claude/ChatGPT/Gemini may be used for UI review, product content drafts, image-edit briefs and AI chat-agent suggestions, but input data must come from Product/Chat/Warehouse Core and AI output stays draft/pending approval until operator confirmation.
+- Files changed in this phase:
+  - `apps/fe/pages/admin-products.html`: sidebar publish action now opens `#publish`; added Product Content workspace with sync, editor entry and approval queue.
+  - `apps/fe/js/features/admin-products/admin-products-inline-1.js`: hash routing now loads the publish tab and workspace.
+  - `apps/fe/js/admin/variations/publish-workspace.js`: loads API-connected shops, calls sync, renders draft queue badges, and guards live-write behind a two-step warning without calling the marketplace.
+  - `apps/fe/css/admin/admin-products-page.css`: added responsive workspace, queue cards, status badges and danger live-write action styling.
+- Routes/endpoints used by UI:
+  - Existing read/sync/draft paths: `POST /api/products/sync-api-products`, `GET /api/products/publish-drafts`, `POST /api/products/publish-draft-preview`, `POST /api/products/publish-draft`, `POST /api/products/publish-content-variants`.
+  - Existing shop config path: `GET /api/shops/api-configs`.
+  - Marketplace live-write endpoint is intentionally not called from UI because the current repo tree does not contain the live-canary core/route files referenced by older Product pilot notes.
+- Validation:
+  - `node --check apps\fe\js\admin\variations\publish-workspace.js` passed.
+  - `node --check apps\fe\js\features\admin-products\admin-products-inline-1.js` passed.
+  - Touched file sizes remain under `30KB`: `publish-workspace.js` `9969`, `admin-products-page.css` `29833`, `admin-products.html` `26418`, `admin-products-inline-1.js` `1738`.
+  - Mock UI verification passed for desktop `1440`, tablet `820`, mobile `390`: publish tab visible, 3 panels present, 2 draft cards, 2 danger live-write buttons, status badges visible, no horizontal overflow.
+  - Evidence screenshots: `tmp-verification/product-content-ui-desktop-20260611c.png`, `tmp-verification/product-content-ui-tablet-20260611c.png`, `tmp-verification/product-content-ui-mobile-20260611c.png`.
+- Deploy/version:
+  - Static UI Worker `shophuyvan-analytics` deployed from `apps/fe`, version `a99cbf65-d2f2-4cdc-a96d-f9e57c5511d8`.
+  - Worker API and Chat Worker were not deployed in this UI-only phase.
+- Production verification:
+  - `GET https://shophuyvan-analytics.nghiemchihuy.workers.dev/pages/admin-products.html?v=verify-product-content-20260611b` returned `200`, included `tab-publish` and cache key `product-content-ui-20260611b`.
+  - Chrome production verification with profile `E:\codex-chrome-profiles\shophuyvan-test` passed desktop `1366x900`, tablet `820x1180`, mobile `390x844`: not redirected to login, publish tab visible, 3 panels present, sync button present, cache key loaded, no horizontal overflow.
+  - Production screenshots: `tmp-verification/product-content-prod-desktop-20260611b.png`, `tmp-verification/product-content-prod-tablet-20260611b.png`, `tmp-verification/product-content-prod-mobile-20260611b.png`.
+- Open:
+  - Live publish queue should remain fail-closed until the current repo tree has the Product live-write/readback route restored and verified again.
+
+### 2026-06-10 - Chat auto-send Phase 4 audit/cancel guard deployed and verified
+
+- Scope/Core owner:
+  - Chat Core owns AI auto-send/cancel audit, message status writeback, and marketplace send-result evidence.
+  - Chat UI only renders `auto_send_readiness` and calls Chat Core; it does not mark `sent` or fake cancel success.
+- Files changed in this phase:
+  - `apps/chat-worker-api/src/core/ai-knowledge-core.js`: extended `ai_learning_audit_logs` compat schema with `send_result`, `cancel_reason`, `delay_seconds`, `auto_send_started_at`, `auto_send_finished_at`; added `recordAiDeliveryAudit()`.
+  - `apps/chat-worker-api/src/core/send-core.js`: records `auto_send` audit after adapter success/failure; `chat_messages.status` remains `sending -> sent` only after adapter `ok`, otherwise `failed`.
+  - `apps/chat-worker-api/src/core/sync-core.js`: backend auto-reply passes `suggestion_id` into the same audit path when explicitly enabled by env/settings.
+  - `apps/chat-worker-api/src/routes/ai.js` and `apps/chat-worker-api/src/index.js`: added `POST /api/chat/ai/cancel-auto-send`.
+  - `apps/fe/js/dashboard/chat/auto-send.js`, `events.js`, `render.js`: countdown cancel now records `auto_send_cancel` before clearing UI state; send countdown passes `suggestion_id`, delay and start time.
+  - Chat UI cache key bumped to `chat-auto-send-20260610a`.
+  - `apps/chat-worker-api/src/adapters/lazada.js`: maps Lazada invalid/expired access token errors to `token_scope_missing` and permission failures to `api_permission_missing`.
+- Endpoint checked:
+  - Shopee send/sync production path used: `/api/internal/chat-bridge/shopee/messages/send`, `/api/v2/sellerchat/get_conversation_list`, `/api/v2/sellerchat/get_one_conversation`, `/api/v2/sellerchat/get_message`, `/api/v2/push/get_lost_push_message`.
+  - Lazada official docs checked: IM API lists `/im/session/list`, `/im/session/get`, `/im/message/list`, `/im/message/send`, `/im/session/read`; current repo already has Lazada bridge for inbound sync and guarded send by `session_id`.
+  - Lazada runtime sync reached the bridge but failed with `token_scope_missing` because the configured access token is invalid or expired.
+- Validation:
+  - `npm run check` in `apps/chat-worker-api` passed.
+  - `node --check` passed for changed Chat UI modules `auto-send.js`, `events.js`, `render.js`.
+  - `scripts/test-ui-design-system-guard.mjs` passed for the changed Chat UI files and page.
+  - File size check for touched Chat Worker/UI modules remains under `30KB`.
+- Worktree cleanup:
+  - Unrelated dirty changes were isolated in stash `stash@{0}` named `codex-unrelated-before-chat-autosend-deploy-20260610`; only Chat/guard/docs scope remained for deploy.
+- Deploy/version:
+  - Chat Worker `shophuyvan-chat-api` deployed on Chat account, version `4e26fa77-23ab-4fa0-a517-6448e7a37830`.
+  - Static UI Worker `shophuyvan-analytics` deployed on main analytics account, version `c96f2218-f2a0-4b6f-a302-116745fa750b`.
+- Production verification:
+  - `GET /api/chat/health` returned `ok=true`, service `shophuyvan-chat-api`, mode `d1`.
+  - `GET /api/chat/ai/status` returned Gemini active with model `gemini-2.5-flash` and two configured Gemini keys.
+  - `GET /pages/chat-cskh.html?v=verify-20260610a` returned `200` and included cache key `chat-auto-send-20260610a`.
+  - `GET /api/chat/ai/learning-audit?limit=3` created the compat columns in D1 and returned rows including `send_result`, `cancel_reason`, `delay_seconds`, `auto_send_started_at`, `auto_send_finished_at`.
+  - `POST /api/chat/ai/cancel-auto-send` wrote audit row `learn_audit_f4bb2ffb-0d10-41b0-bdb0-8a55c5514e94` with `send_result=cancelled`, `cancel_reason=codex_production_cancel_audit_probe`, `delay_seconds=15`.
+  - Shopee live send used safe UTF-8 text and returned `status=sent`, `platform_message_id=2418193758930010481`; D1 readback kept the same id, no error, no duplicate after SellerChat polling sync.
+  - Shopee sync read back the target conversation from SellerChat and diagnostic `message_text_preview` matched `Dạ shop đã nhận tin và sẽ hỗ trợ mình trong khung chat này ạ.`.
+  - Lazada sync returned `status=failed`, `last_error_code=token_scope_missing`, `last_error_message=The specified access token is invalid or expired`; no Seller Center fallback was used.
+  - Responsive production check at `1366x900`, `820x1180`, `390x844` returned HTTP `200`, Chat shell/composer present, cache key present, and no horizontal overflow. Evidence: `tmp-verification/chat-autosend-responsive-20260610a.json` plus desktop/tablet/mobile screenshots.
+- Open:
+  - Auto-send remains locked to suggest-only until the operator explicitly enables a channel/shop after safety review.
+  - Lazada needs a refreshed access token or corrected Open Platform scope before runtime sync/send can pass.
+  - The first PowerShell Shopee probe had mojibake caused by the shell request; the corrected Node UTF-8 live probe passed and is the valid production evidence for this phase.
+
+### 2026-06-10 - OMS automation autostart repaired
+
+- Scope/Core owner:
+  - Python automation/Radar owns local scheduler, browser helper and no-API shop runner.
+  - Worker/API shops remain API-first; no Seller Center fallback was added for API shops.
+- Root cause:
+  - `start_autostart.py` failed during Radar UI import because `automation_browser.py` facade no longer exported `close_shop_browser_context`, `open_shop_browser_context` and `select_shop_page` for legacy Radar callers.
+  - Scheduled Task `HuyVan OMS Radar Watchdog` was stuck in an old `Running` task instance with last result `-2147020576`.
+- Files/runtime changed:
+  - `E:\shophuyvan-python-automation\oms_python\features\chat\automation_browser.py` now re-exports the runtime browser context helpers used by `sync_order_tab.py`.
+  - Added Windows Startup fallback: `C:\Users\Admin\AppData\Roaming\Microsoft\Windows\Start Menu\Programs\Startup\ShopHuyVan OMS Radar Watchdog.lnk`.
+- Verification:
+  - `python -m py_compile` passed for `automation_browser.py`, `automation_browser_runtime.py`, `sync_order_tab.py`, and `start_autostart.py`.
+  - Manual watchdog run started Radar process `start_autostart.py` and local helper stayed on `127.0.0.1:8765`.
+  - Scheduled Task was reset and now reports `Last Result: 0`.
+  - Live runner evidence after fix:
+    - TikTok job `14306` completed: `pull_orders`, scanned/created/updated `24`, `core_readback_ok=true`, `headless=false`.
+    - Shopee no-API `khogiadungcona` job `14310` completed: `pull_orders`, scanned/created/updated `9`, `core_readback_ok=true`, `headless=false`.
+- Open:
+  - Helper health can show `radar_online_scheduler_stale` while Radar is inside a long runner cycle because `status.json` heartbeat is only written after the cycle returns. Do not edit `local_helper/server.py` directly without first splitting it; the file is currently over 30KB.
+
+### 2026-06-10 - Product Shopee create_item pilot completed for phambich2312
+
+- Scope/Core owner:
+  - Product Content Core owns the approved target, Shopee live-create guard, action log and readback state.
+  - Pilot moved from duplicate-risk shop `chihuy2309` to target API shop `phambich2312` as requested.
+- Deploy/version:
+  - Worker `huyvan-worker-api` version `f96285ab-6c41-4a2c-96bd-c9f15acf002e`.
+- Live result:
+  - Target `#3`, source shop `chihuy2309`, source item `8560918853`, SKU `DAYRUT_K36`.
+  - Target shop `phambich2312`, action `create_item`, rollback policy `keep_live`.
+  - Shopee `/api/v2/product/add_item` returned item id `53961983012`.
+  - Route readback via Shopee product base-info returned `readback_ok=true`, action state `verified`.
+- Fixes needed during pilot:
+  - Shopee `/api/v2/product/get_brand_list` requires `status=1`; Worker now sends it before resolving the no-brand mapping.
+  - No Seller Center/browser fallback was used.
+- Production evidence:
+  - `tmp-verification/product-phambich2312-live-create-retry-brand-status.json`.
+  - `tmp-verification/product-phambich2312-live-create-idempotent-replay.json`: replay returned `sent_to_shopee=false`, `idempotent_replay=true`.
+  - D1 `product_publish_actions.publish_target_id=3`: `state=verified`, `marketplace_item_id=53961983012`, `error_code=''`.
+- Endpoint status:
+  - Checked/used: `/api/v2/media_space/upload_image`, `/api/v2/product/get_brand_list`, `/api/v2/product/add_item`, `/api/v2/product/get_item_base_info`.
+  - Missing permission/token: none detected for this pilot.
+  - Endpoint not available: none.
+  - Fallback: none.
+- Open:
+  - Product publish UI can now surface target/action state from Product Content Core instead of requiring manual D1 checks.
+
+### 2026-06-10 - Product Shopee create_item keep-live attempt blocked by duplicate risk
+
+- Scope/Core owner:
+  - Product Content Core owns live-create guard and action log.
+  - Shopee `add_item` was attempted only after user confirmed keep-live policy, but Shopee did not create an item.
+- Deploy/version:
+  - Worker `huyvan-worker-api` version `6ce58ffa-58d1-4064-be40-2a6f081c06ae`.
+- What happened:
+  - First create attempt reached Shopee and failed with `product.error_param`: missing `seller_stock`; no `item_id` returned.
+  - Payload was patched to include `seller_stock`.
+  - Retry reached Shopee and failed with `product.error_invalid_brand`; Shopee debug also reported `logistics.channel.exist` and `item.duplicated`.
+  - D1 confirmed target `#2` has `source_shop=chihuy2309`, `target_shop=chihuy2309`, `source_item_id=8560918853`, so `create_item` is duplicating an item inside the same shop.
+- Current guard:
+  - Preflight now returns `can_execute_live=false` with blocker `source_target_same_shop_duplicate_risk`.
+  - Live-create route now returns `409 source_target_same_shop_duplicate_risk` before calling Shopee.
+- Production evidence:
+  - `tmp-verification/product-create-item-live-keep-live.json`
+  - `tmp-verification/product-create-item-live-keep-live-retry.json`
+  - `tmp-verification/product-create-item-duplicate-risk-guard.json`
+- Endpoint status:
+  - Used: Shopee `/api/v2/product/add_item` twice; both failed validation and returned no `item_id`.
+  - Not created: no marketplace item id was persisted.
+  - Readback `/api/v2/product/get_item_base_info` was not called because create never returned an item id.
+  - Fallback: none.
+- Open:
+  - To complete a real `create_item` pilot, choose a different target shop that does not already contain the same source item/SKU, or create a new target draft whose source and target shop are different.
+  - Do not bypass duplicate guard by changing title only unless the operator explicitly wants a duplicate product in the same shop.
+
+### 2026-06-10 - Product Shopee target #2 MediaSpace images uploaded
+
+- Scope/Core owner:
+  - Product Content Core owns the target media readiness for Shopee create-item canary.
+  - This phase uploaded media only; Shopee `add_item` was not called.
+- Files changed:
+  - `apps/worker-api/src/core/products/product-publish-live-canary-core.js`
+  - `apps/worker-api/src/routes/products/publish-ai.js`
+  - `apps/worker-api/src/routes/products/products-handler.js`
+  - `apps/worker-api/src/worker-router/primary-routes.js`
+- Done:
+  - Added admin-only `POST /api/products/publish-target-media-upload`.
+  - Route requires exact target id/hash and `confirm_upload=UPLOAD_SHOPEE_MEDIA_TARGET_2_DAYRUT_K36`.
+  - Uploaded all 15 target images for Shopee `chihuy2309` / SKU `DAYRUT_K36` to Shopee MediaSpace and persisted returned `image_id` values into `product_publish_targets.target_content.media.uploaded_images`.
+  - Re-running the upload route is idempotent: production readback returned `sent_to_shopee=false`, `uploaded_count=15`, `skipped_existing_count=15`.
+- Deploy/version:
+  - Worker `huyvan-worker-api` version `5c868d58-ef72-4455-b706-8293b4c70b32`.
+- Production verification:
+  - D1 target `#2`: `image_count=15`, `uploaded_count=15`, `uploaded_ids_count=15`.
+  - Admin preflight after media returned `can_execute_live=true`, `image_id_count=15`, `blockers=[]`.
+  - Evidence:
+    - `tmp-verification/product-target-2-media-upload.json`
+    - `tmp-verification/product-create-item-canary-preflight-after-media.json`
+- Endpoint status:
+  - Checked/used: Shopee MediaSpace `/api/v2/media_space/upload_image`.
+  - Checked/not used yet: Shopee product create `/api/v2/product/add_item`; readback `/api/v2/product/get_item_base_info`.
+  - Missing permission/token: none detected for media upload; create-item write scope remains unproven until the actual canary.
+  - Fallback: none.
+- Open:
+  - Before calling `add_item`, operator must confirm rollback/readback policy. Recommended default: create one item, readback by returned `item_id`, then immediately unlist/delete if Shopee returns an item id and the item is visible.
+
+### 2026-06-10 - Product Shopee create_item pilot preflight deployed
+
+- Scope/Core owner:
+  - Product Content Core owns the approved target and canary preflight.
+  - Shopee Product API client now maps `add_item` and `update_item`, but no product live-write was executed.
+- Files changed:
+  - `apps/worker-api/src/core/products/product-publish-live-canary-core.js`
+  - `apps/worker-api/src/features/shopee/api/product.js`
+  - `apps/worker-api/src/routes/products/publish-ai.js`
+  - `apps/worker-api/src/routes/products/products-handler.js`
+  - `apps/worker-api/src/worker-router/primary-routes.js`
+  - `scripts/test-product-content-publish-core.mjs`
+- Pilot requested:
+  - Platform/shop/SKU/action: Shopee `chihuy2309`, SKU `DAYRUT_K36`, `create_item`.
+  - Target: `product_publish_targets.id=2`, approved hash `7b779ed60a5b82fb03ac1a0b88f2f38d03bcf8e058b46b5928671dcc63a4a05c`.
+- Done:
+  - Added admin-only `POST /api/products/publish-live-canary-preflight`.
+  - Route requires exact `confirm_apply=CREATE_SHOPEE_PRODUCT_CANARY`, shop `chihuy2309`, SKU `DAYRUT_K36`, action `create_item`, target id and content hash.
+  - Route returns sanitized contract readiness only; it does not return raw payload and does not call Shopee.
+  - Official Shopee guide confirms product images/videos must be pre-stored in Shopee MediaSpace before create product.
+- Endpoint status:
+  - Checked: Shopee `/api/v2/product/add_item`, `/api/v2/product/get_item_base_info`, `/api/v2/media_space/upload_image`.
+  - Used: internal preflight route only.
+  - Not used: Shopee `add_item` was not called.
+  - Missing permission/token: none detected by capability probe; write scope still unproven because no mutating product call ran.
+  - Endpoint not available: none concluded.
+  - Fallback: none.
+- Deploy/version:
+  - Worker `huyvan-worker-api` version `2272208f-fc90-43ac-a42b-ad55db7e7bff`.
+  - Static UI unchanged from Product capability phase.
+- Production verification:
+  - Unauth `POST /api/products/publish-live-canary-preflight` returned `401`.
+  - Admin Chrome profile called preflight on production and got `200`.
+  - Result: `shop_api_mode=api`, `token_status=access_token_present`, `endpoint_status=official_docs_checked`, `category_ready=true`, `shipping_dimension_ready=true`, `image_count=15`, `image_id_count=0`, `can_execute_live=false`.
+  - Blocker: `image_upload_required`.
+  - Evidence: `tmp-verification/product-create-item-canary-preflight.json`.
+- Open:
+  - Next required phase is MediaSpace image upload pipeline for the 15 target images, then rerun preflight.
+  - Do not call Shopee `add_item` until all target images have MediaSpace `image_id` values and operator confirms rollback/readback policy.
+
+### 2026-06-10 - Product publish permission/write-scope probe design locked
+
+- Scope/Core owner:
+  - Product Content Core keeps live-write locked.
+  - Permission probe design is now documented as a non-mutating gate before live pilot.
+- Files changed:
+  - `docs/PRODUCT-PUBLISH-PERMISSION-PROBE-DESIGN.md`
+  - `docs/README.md`
+  - `docs/PRODUCT-CONTENT-SYNC-PUBLISH-CORE-ROADMAP.md`
+  - `docs/PROJECT-CURRENT-STATE.md`
+- Decision:
+  - Write scope cannot be safely proven by calling create/update endpoints because those endpoints mutate marketplace listings.
+  - Probe levels L0-L3 are non-mutating only: official docs, local token/shop config, read-only marketplace endpoint, manual/sandbox permission evidence.
+  - L4 live pilot requires explicit operator confirmation of platform, shop, SKU, action type, rollback/readback and stop condition.
+- Endpoint status:
+  - Shopee create/update/readback paths remain checked; non-mutating probe can verify read scope only.
+  - Lazada create/update/readback paths remain checked; non-mutating probe can verify read scope only.
+  - TikTok remains exact-path/permission pending.
+- Live-write status:
+  - Still locked. No create/update product call allowed until user confirms exact safe shop/SKU.
+- Next prompt to user:
+  - Confirm whether to prepare the first live canary for Shopee `chihuy2309`, SKU `DAYRUT_K36`, or choose another safer SKU/shop.
+
+### 2026-06-10 - Product publish capability probe deployed
+
+- Scope/Core owner:
+  - Product Content Core owns target approval and action preview state.
+  - Product Publish Capability Core reads shop API/token presence as a read-only capability probe; it never returns token values and never calls marketplace write endpoints.
+- Files changed:
+  - `apps/worker-api/src/core/products/product-publish-capability-core.js`
+  - `apps/worker-api/src/core/products/product-content-publish-core.js`
+  - `apps/worker-api/src/routes/products/publish-ai.js`
+  - `apps/worker-api/src/routes/products/products-handler.js`
+  - `apps/worker-api/src/worker-router/primary-routes.js`
+  - `apps/fe/js/admin/variations/publish-actions.js`
+  - `apps/fe/js/admin/variations/publish-render.js`
+  - `apps/fe/css/admin/admin.css`
+- Done:
+  - Added `GET /api/products/publish-capabilities` with admin session required.
+  - Capability read-model returns only operational status: API mode, endpoint checked status, token status label, permission check requirement, preview readiness and live-write locked status.
+  - Product Master approval panel now shows `API ?? k?t n?i` / missing-token state per target and keeps live-write locked.
+- Endpoint status:
+  - Checked: Shopee `/api/v2/product/add_item` and readback `/api/v2/product/get_item_base_info`; Lazada create/update/readback remains in endpoint matrix; TikTok exact path still pending.
+  - Used: internal capability route and target/action preview routes.
+  - Missing permission/token: write permission still not probed by marketplace write call; capability reports `permission_check_required`.
+  - Endpoint not available: none concluded.
+  - Fallback: none.
+- Deploy/version:
+  - Worker `huyvan-worker-api` version `dc318b35-6abd-4290-a9c1-9fdfce3afa1f`.
+  - Static `shophuyvan-analytics` version `97afe9aa-b8da-4917-bd70-b912dffb334c`.
+- Production verification:
+  - Direct unauth capability route returned `401 authentication_required`.
+  - Admin Chrome profile read `GET /api/products/publish-capabilities?target_id=2`: `target_count=1`, `api_ready_count=1`, `preview_ready_count=1`, `live_write_ready_count=0`, `token_status=access_token_present`, `can_live_write=false`.
+  - Product Master modal for draft `#3` shows approved Shopee target `chihuy2309`, `API ?? k?t n?i`, `C?n ki?m quy?n ghi tr??c khi ??ng th?t`, and no horizontal overflow on mobile/tablet/desktop.
+  - Evidence saved: `tmp-verification/product-capability-panel-*.png`, `tmp-verification/product-capability-responsive-results.json`.
+- Open:
+  - Next phase is permission/write-scope probe design. Do not call live create/update product until user confirms safe shop/SKU and rollback/readback plan.
+
+### 2026-06-10 - Product Content approval UI + preview-only action route
+
+- Scope/Core owner:
+  - Product Content Core owns content versions, target drafts, approval and publish action state.
+  - UI only renders target read-model and calls guarded admin routes.
+- Files changed:
+  - `apps/fe/pages/admin-products.html`
+  - `apps/fe/js/admin/variations/publish-render.js`
+  - `apps/fe/js/admin/variations/publish-actions.js`
+  - `apps/fe/css/admin/admin.css`
+  - `apps/worker-api/src/core/products/product-content-publish-core.js`
+  - `apps/worker-api/src/routes/products/publish-ai.js`
+  - `apps/worker-api/src/routes/products/products-handler.js`
+  - `apps/worker-api/src/worker-router/primary-routes.js`
+  - `scripts/test-product-content-publish-core.mjs`
+  - `docs/PRODUCT-CONTENT-SYNC-PUBLISH-CORE-ROADMAP.md`
+  - `docs/marketplace-endpoint-progress.md`
+- Done:
+  - Added Product Master target review panel for draft target approval.
+  - Added frontend calls to `GET /api/products/publish-targets`, `POST /api/products/publish-target-approval`, and preview-only `POST /api/products/publish-target-action-preview`.
+  - Added `previewProductPublishTargetAction()` with idempotency key, endpoint plan and `product_publish_actions` draft upsert.
+  - Added endpoint plan matrix for Shopee/Lazada and locked TikTok as pending exact path.
+- Endpoint status:
+  - Checked: Shopee add/update/readback, Lazada create/update/readback, TikTok products API family.
+  - Used: internal target approval and action preview-only route; no marketplace API call.
+  - Missing permission/token: marketplace write scope not production-tested.
+  - Endpoint not available: no conclusion for Shopee/Lazada; TikTok exact path pending.
+  - Fallback: none.
+- Tests:
+  - `node scripts/test-product-content-publish-core.mjs` pass.
+  - `node scripts/test-product-core-search.mjs` pass.
+  - `node --check` pass for changed Product backend/frontend JS files.
+- Deploy/version:
+  - Worker `huyvan-worker-api` version `df3a02cd-1d7a-4abf-b92f-de27ff33bd26`.
+  - Static `shophuyvan-analytics` version `8959c3b3-9ffc-4890-aaec-1b51dd359ef6`.
+- Production verification:
+  - Unauth `POST /api/products/publish-target-action-preview` returned `401 authentication_required`.
+  - Product Master opened with Chrome profile `E:\codex-chrome-profiles\shophuyvan-test`; mobile/tablet/desktop all logged in, approval panel present, no horizontal overflow.
+  - Modal target readback draft `#2` showed blocked Lazada target, both approve/action buttons disabled because package dimensions were missing.
+  - Smoke draft-only `#3` for SKU `DAYRUT_K36` created Shopee target `#2`, `validation_status=ready_for_approval`, approved by `admin`, action preview returned `state=draft`, endpoint `/api/v2/product/add_item`, `image_count=15`. No marketplace live-write was called.
+  - Screenshots/results saved under `tmp-verification/product-approval-*.png` and `tmp-verification/product-approval-*.json`.
+- Open:
+  - Need permission/token probe for Shopee/Lazada write scope before any live-write.
+  - Need safe SKU/shop confirmation from user before opening a narrow live-write pilot.
+
+### 2026-06-10 - Product Content Core backend phase deployed + AGENTS.md realigned
+
+- Scope:
+  - `AGENTS.md`
+  - `apps/worker-api/src/core/products/product-content-publish-core.js`
+  - `apps/worker-api/src/core/products/product-route-helpers.js`
+  - `apps/worker-api/src/routes/products/publish-ai.js`
+  - `apps/worker-api/src/routes/products/publish-helpers.js`
+  - `apps/worker-api/src/routes/products/products-handler.js`
+  - `apps/worker-api/src/worker-router/primary-routes.js`
+  - `apps/worker-api/migrations/20260610_product_content_publish_core.sql`
+  - `scripts/test-product-content-publish-core.mjs`
+  - `docs/PRODUCT-CONTENT-DOC-AUDIT.md`
+  - `docs/PRODUCT-CONTENT-SYNC-PUBLISH-CORE-ROADMAP.md`
+  - `docs/README.md`
+  - `docs/SHOPHUYVAN-PROJECT-SNAPSHOT.md`
+- Done:
+  - Added Product Content Core runtime/schema for `product_content_versions`, `product_publish_targets`, and `product_publish_actions`.
+  - Existing publish routes remain compatible: preview returns `core_preview`; save draft writes normalized content version + target draft beside legacy `product_publish_drafts`.
+  - Added `GET /api/products/publish-targets` and admin-only `POST /api/products/publish-target-approval` guarded by exact `expected_content_hash`.
+  - Added idempotency/state-machine helpers for future publish actions; marketplace live-write remains disabled.
+  - Split product route helpers from `products-handler.js`; changed files stay under 30KB.
+  - Rebuilt `AGENTS.md` into a 13.9KB project-realistic guard file and added Product docs audit source `docs/PRODUCT-CONTENT-DOC-AUDIT.md`.
+- Deploy:
+  - Worker `huyvan-worker-api` version `9dd9a398-8457-409a-962e-1e6f025642fb`.
+  - Static UI not deployed; no UI files changed.
+- Production verification:
+  - `POST /api/products/publish-draft-preview` variation `11248` returned `core_preview.summary.target_count=1`, `blocked_target_count=1`, hash `553e5df6d26f196590c9d722692418468c360a6d44dabc176ea060b9f3bfe304`.
+  - `POST /api/products/publish-draft` created internal draft `#2`, `publish_action=draft_only`, no marketplace call.
+  - `GET /api/products/publish-targets?draft_id=2` returned target `#1`, `primary_sku=DAYRUT_K36`, `approval_status=pending`, `validation_status=blocked`.
+  - `POST /api/products/publish-target-approval` without admin session returned `401 Unauthorized`.
+  - `GET /api/products/publish-drafts` returned draft `#2` with Core summary.
+- Tests:
+  - `node scripts/test-product-content-publish-core.mjs` pass.
+  - `node scripts/test-product-core-search.mjs` pass.
+  - `node --check` pass for changed Worker/Product files.
+  - SQLite migration idempotency check pass.
+  - `npx wrangler deploy --dry-run` pass before deploy.
+- Endpoint status:
+  - Checked/used: internal Product draft/target routes.
+  - Not used: marketplace create/update product endpoint; no Shopee/Lazada/TikTok live-write.
+  - Missing permission/token: not tested for marketplace write.
+  - Endpoint unavailable: no conclusion; official endpoint audit remains Phase 0 before any live-write.
+  - Fallback: no Seller Center fallback used.
+- Open:
+  - Need admin UI for target approval and operator review before enabling any publish action.
+  - Need official endpoint/permission matrix for Shopee/Lazada/TikTok create/update product.
+  - Need reattached DOCX to diff original requirement.
+  - Existing draft `#1` remains legacy-only with no Core target; can be migrated later if needed.
+
+### 2026-06-10 - Product Content/Publish roadmap and docs cleanup
+
+- Scope:
+  - `docs/README.md`
+  - `docs/PRODUCT-CONTENT-SYNC-PUBLISH-CORE-ROADMAP.md`
+  - `docs/SHOPHUYVAN-PROJECT-SNAPSHOT.md`
+  - `docs/marketplace-endpoint-progress.md`
+  - `docs/handoff/`
+- Đã hoàn thành:
+  - Tạo một điểm vào tài liệu duy nhất cho AI/agent và quy định thứ tự đọc.
+  - Đối chiếu code hiện hành của Product Core, publish draft, marketplace preview và External Product API.
+  - Hoàn thiện roadmap Core-first: content version, target draft, approval, action state machine, adapter, readback, retry và pilot theo từng sàn.
+  - Phân loại `marketplace-endpoint-master-checklist.md` là tài liệu tra cứu lịch sử; trạng thái mới chỉ ghi vào `marketplace-endpoint-progress.md`.
+  - Xoá prompt/file snapshot một lần và handoff cũ sau khi kiểm không còn caller trực tiếp; giữ `handoff/LATEST.md` và handoff nguồn đang hoạt động.
+- Trạng thái endpoint:
+  - Đã kiểm từ code/docs: External Product API, marketplace product read/snapshot, publish draft và preview listing/model.
+  - Đã dùng: read/snapshot, preview và draft nội bộ.
+  - Chưa dùng: live create/update marketplace product.
+  - Thiếu quyền/token: chưa kiểm production trong lượt docs này.
+  - Endpoint không có: chưa kết luận; Phase 0 phải tra official Open Platform trước khi code.
+  - Fallback Seller Center: không áp dụng cho shop API.
+- Khoảng trống:
+  - Hai file DOCX `Product Content Sync & Publish Core*.docx` không còn tại đường dẫn Downloads được cung cấp ngày 2026-06-10.
+  - Cần đính kèm lại DOCX để lập requirement diff trước khi triển khai live-write.
+- Deploy: không deploy; lượt này chỉ thay đổi tài liệu và dọn dữ liệu repo.
+- Verification: kiểm reference bằng `rg`, kiểm danh sách handoff, file size và hook bridge; không có UI/API production change.
+
+### 2026-06-09 - Zalo zca sidecar watchdog + Settings controls deployed
+
+- Scope:
+  - `E:\tool zalo\src\services\zcaWatchdogConfig.js`
+  - `E:\tool zalo\scripts\zalo-zca-watchdog.mjs`
+  - `E:\tool zalo\scripts\start-zca-watchdog.ps1`
+  - `E:\tool zalo\start-zalo-zca-watchdog.bat`
+  - `E:\tool zalo\server.js`
+  - `apps/fe/settings.html`
+  - `apps/fe/js/dashboard/chat-settings.js`
+  - `apps/fe/js/dashboard/chat-settings-agent.js`
+  - `apps/fe/css/dashboard/chat-settings.css`
+  - `scripts/test-ui-design-system-guard.mjs`
+- Done:
+  - Added local watchdog config/readback for Zalo zca sidecar at `E:\tool zalo\data\zca-sidecar\watchdog-config.json`.
+  - Added long-running watchdog that adopts an existing healthy zca listener, restarts only its own managed listener when PID dies or config hash changes, and never kills global Chrome.
+  - Added local helper endpoints:
+    - `GET /api/zalo-zca/watchdog/config`
+    - `PATCH /api/zalo-zca/watchdog/config`
+    - `GET /api/zalo-zca/auto-unfriend/candidates`
+  - Added Settings UI controls under Chat/AI -> Kênh chat -> Tự trả lời Zalo for auto-friend, auto-unfriend, keep-days, whitelist, candidate preview, and real-delete gate.
+  - Real auto-unfriend deletion remains off by default: `autoUnfriendApply=false`. The operator must preview the candidate list before the real-delete toggle is enabled.
+  - Added Windows login startup fallback via shortcut: `C:\Users\Admin\AppData\Roaming\Microsoft\Windows\Start Menu\Programs\Startup\ShopHuyVan Zalo ZCA Watchdog.lnk`.
+  - Windows Scheduled Task registration was attempted but blocked by local Windows permissions (`Access is denied`), so the Startup shortcut is the active no-admin startup path.
+  - Restarted local helper on port `8794`; current helper PID observed during verification: `33664`.
+  - Started watchdog PID `38772`; it adopted current zca listener PID `41108` for `zalo_nghiem_chi_huy_0848881111`.
+  - `zalo_shop_huy_van_0909128999` remains disabled in watchdog config because no zca session file exists yet.
+- Deploy:
+  - Static Pages deployed to `shophuyvan-analytics` with version `b1d31b20-dd43-4869-9739-595c35e6f232`.
+  - No Chat Worker deploy was required for this Settings/watchdog control pass.
+- Verification:
+  - Local helper `GET /api/automation/slots` returned `zcaSidecar.config/status`, `watchdogRunning=true`, watchdog PID `38772`, listener PID `41108`, and one enabled/running account.
+  - Local helper config GET/PATCH readback passed for auto-friend on, auto-unfriend on, keep-days `30`, whitelist empty, and real-delete off.
+  - Auto-unfriend preview returned `scanned=0`, `count=0`, `applyEnabled=false`, candidates `[]`.
+  - Production Settings page opened through the real Chrome profile `E:\codex-chrome-profiles\shophuyvan-test`.
+  - Verified desktop `1366x900`, tablet `820x1180`, and mobile `390x844`: no horizontal overflow, controls render, preview button works, and real-delete stays unchecked.
+  - Screenshots saved under `tmp-verification/zalo-sidecar-settings-final-*.png`.
+- Tests:
+  - `node --check apps/fe/js/dashboard/chat-settings-agent.js` passed.
+  - `node --check apps/fe/js/dashboard/chat-settings.js` passed.
+  - `node --check E:\tool zalo\src\services\zcaWatchdogConfig.js` passed.
+  - `node --check E:\tool zalo\scripts\zalo-zca-watchdog.mjs` passed.
+  - `node --check E:\tool zalo\server.js` passed.
+  - `npm run test:zca` in `E:\tool zalo` passed.
+  - `npm run test:bridge` in `E:\tool zalo` passed.
+  - `node scripts/test-ui-design-system-guard.mjs` passed.
+- Open:
+  - Need one fresh inbound message to `zalo_nghiem_chi_huy_0848881111` after watchdog startup to fully prove auto-reply and auto-friend end-to-end after restart.
+  - Need QR/login session for `zalo_shop_huy_van_0909128999` before enabling that account in watchdog.
+  - Keep auto-unfriend real deletion off until the operator reviews candidates and explicitly turns on deletion.
+
+### 2026-06-09 - Zalo zca-js push listener + auto-reply/friend/unfriend guard enabled
+
+- Scope:
+  - `E:\tool zalo\src\services\zcaFriendActions.js`
+  - `E:\tool zalo\src\services\zcaSidecar.js`
+  - `E:\tool zalo\scripts\zalo-zca-pilot.mjs`
+  - `E:\tool zalo\scripts\test-zca-sidecar.mjs`
+  - `E:\tool zalo\start-zalo-zca-listen-nghiem-chi-huy-push.bat`
+  - `E:\tool zalo\start-zalo-zca-listen-shop-huy-van-push.bat`
+  - `apps/chat-worker-api/src/core/capability-core.js`
+  - `apps/chat-worker-api/src/adapters/zalo.js`
+  - `scripts/test-chat-zalo-capability.mjs`
+- Done:
+  - Verified real `zca-js` session for `zalo_nghiem_chi_huy_0848881111`; reused session file `E:\tool zalo\data\zca-sidecar\zalo_nghiem_chi_huy_0848881111.session.json`.
+  - Corrected Zalo `shop_id` to `zalo_nghiem_chi_huy_0848881111` so Chat Core no longer stores the account under a shortened wrong id.
+  - Started live zca listener with `--push --auto-reply --auto-reply-delay 12 --auto-friend --auto-unfriend`; current PID is stored at `E:\tool zalo\data\zca-sidecar\push-0848881111.pid`.
+  - Auto-reply now only reacts to new realtime direct-user messages, never old history batches and never group chats.
+  - Added guarded auto-friend branch: `--auto-friend` accepts incoming Zalo friend requests and sends a friend request to direct-user threads that message the shop, with a separate dedupe file `*.friend-actions.json`.
+  - Auto-friend only runs on new realtime direct-user messages and `friend_event`; it does not process old history batches to avoid bulk friend-request spam.
+  - Added guarded auto-unfriend branch: `--auto-unfriend` scans only contacts created by sidecar `friend:send` or `friend:accept` actions, skips whitelist/recent contacts, and defaults to audit-only (`auto_unfriend_apply=false`). Real removal requires explicit `--auto-unfriend-apply`.
+  - Sidecar asks Chat Core `/api/chat/ai/suggest`, requires Gemini output, skips blocked policy results, skips empty text, and skips low-quality/incomplete suggestions such as text ending with `co the`, `de`, `va`, `voi`, `cho`.
+  - After a successful Zalo send, sidecar pushes the outbound shop message back to `/api/chat/browser-helper/push` so Chat UI and D1 stay in sync.
+  - Production Chat settings now record `zalo_reply_config.sidecar_auto_reply_enabled=true`, `sidecar_auto_friend_enabled=true`, `sidecar_friend_scope=new_direct_inbound_only`, `sidecar_transport=zca_js_sidecar`, and `sidecar_account_id=zalo_nghiem_chi_huy_0848881111`; global `allow_auto_send` remains `false` so Shopee/Lazada are not affected.
+  - A bad PowerShell settings write briefly mojibaked `zalo_reply_config`; immediately corrected with Node UTF-8 write and codepoint readback for Vietnamese text.
+- Verification:
+  - Real inbound realtime push proved earlier on production: thread `1052493037802799051` message `hi` reached Chat Core under conversation `conv_zalo_zalo_nghiem_chi_huy_0848881111_1052493037802799051`.
+  - Listener readback: `auto_reply_enabled=true`, `auto_friend_enabled=true`, `auto_unfriend_enabled=true`, `auto_unfriend_apply=false`, `push_enabled=true`, `dry_run=false`, stderr empty.
+  - Current listener PID after restart: `41108`; startup auto-unfriend audit logged `scanned=0 candidates=0 apply=false`.
+  - Production `/api/chat/settings` readback: `allow_auto_send=false`, `ai_mode=suggest_only`, Zalo sidecar auto-reply/auto-friend metadata present and Vietnamese config text has valid Unicode codepoints.
+  - AI suggestion smoke on the real Zalo test conversation returned Gemini provider but an incomplete sentence; new low-quality guard would skip it instead of sending bad content.
+- Tests:
+  - `node --check E:\tool zalo\src\services\zcaSidecar.js` passed.
+  - `node --check E:\tool zalo\src\services\zcaFriendActions.js` passed.
+  - `node --check E:\tool zalo\scripts\zalo-zca-pilot.mjs` passed.
+  - `npm run test:zca` in `E:\tool zalo` passed, including auto-reply, auto-friend, and auto-unfriend guard tests.
+  - `npm run test:bridge` in `E:\tool zalo` passed.
+  - `node scripts/test-chat-zalo-capability.mjs` passed.
+  - Previous Chat Worker capability tests and deploy are still current for `shophuyvan-chat-api` version `e47ecf30-dc50-4f44-8b26-8625f2dde17b`.
+- Open:
+  - Need one fresh inbound test message from the logged-in secondary Zalo contact to verify the full automatic reply and friend-request paths end-to-end without sending into an unknown customer thread.
+  - Auto-unfriend is intentionally audit-only until the candidate list is reviewed; do not add `--auto-unfriend-apply` until user explicitly accepts real deletion.
+  - Do not change Chat Worker Zalo `send_capability` to `bridge` until there is a real backend/local bridge endpoint for manual UI sends; current manual send UI still uses the existing Zalo local-helper special case.
+
+### 2026-06-09 - Zalo zca-js pilot sidecar scaffold
+
+- Scope:
+  - `E:\tool zalo\package.json`
+  - `E:\tool zalo\package-lock.json`
+  - `E:\tool zalo\src\services\shophuyvanChatBridge.js`
+  - `E:\tool zalo\src\services\zcaSidecar.js`
+  - `E:\tool zalo\scripts\zalo-zca-pilot.mjs`
+  - `E:\tool zalo\scripts\test-zca-sidecar.mjs`
+  - `E:\tool zalo\start-zalo-zca-login-shop-huy-van.bat`
+  - `E:\tool zalo\start-zalo-zca-listen-shop-huy-van-dry-run.bat`
+  - `E:\tool zalo\start-zalo-zca-login-nghiem-chi-huy.bat`
+  - `E:\tool zalo\start-zalo-zca-listen-nghiem-chi-huy-dry-run.bat`
+- Done:
+  - Installed `zca-js@2.1.2` with `--ignore-scripts`; `npm audit --ignore-scripts` returned 0 vulnerabilities.
+  - Added a separate `zalo_zca_sidecar` pilot module without editing the large legacy `server.js` runtime.
+  - The pilot keeps Zalo personal out of Chrome/CDP automation, but defaults to dry-run unless `--push` is explicitly passed.
+  - Auto-send is not implemented in this pilot. It only normalizes/pushes messages into Chat Core.
+  - Added one-click login and dry-run batch files for `Shop Huy Van 0909128999` and `Nghiem Chi Huy 0848881111`.
+  - Added raw payload push support in the existing bridge so `zca-js` can preserve Zalo `msgId/cliMsgId/ts` as `platform_message_id`.
+  - Added dedupe and chronological ordering based on Zalo source ids and timestamps before pushing to `/api/chat/browser-helper/push`.
+- Tests:
+  - `node --check E:\tool zalo\src\services\zcaSidecar.js` passed.
+  - `node --check E:\tool zalo\scripts\zalo-zca-pilot.mjs` passed.
+  - `node --check E:\tool zalo\scripts\test-zca-sidecar.mjs` passed.
+  - `node --check E:\tool zalo\src\services\shophuyvanChatBridge.js` passed.
+  - `npm run test:zca` passed.
+  - `npm run zca:pilot -- --help` and idle `npm run zca:pilot` passed without starting login/listener unexpectedly.
+- Open:
+  - Pilot has not logged into a real Zalo account yet. Next step is QR login for one secondary account, then run `--listen` dry-run first and inspect Chat Core payload before enabling `--push`.
+  - Current browser-helper remains the rollback path until `zca-js` listener proves no duplicate, no wrong-thread mapping, no WebSocket session conflict, and stable ordering.
+
 ### 2026-06-09 - Facebook official chat transport + Zalo zca-js audit
 
 - Scope:
@@ -18,20 +1326,29 @@
   - Audited Chatwoot, `diendh/zca-bridge`, and `zca-js`; saved decision/risk note in `docs/chat-social-transport-audit-20260609.md`.
 - Zalo decision:
   - `zca-js` does remove Chrome/CDP automation for Zalo personal, but it is unofficial and has active duplicate/session-risk issues.
-  - Do not replace the current Zalo browser-helper globally yet. Next safe step is a separate `zalo-zca-sidecar` pilot for one secondary account, with browser-helper kept as rollback.
+  - Do not replace the current Zalo browser-helper globally yet. A separate `zalo-zca-sidecar` scaffold now exists under `E:\tool zalo`, with browser-helper kept as rollback.
 - Open:
   - Facebook cannot be tested against real Meta until Cloudflare secrets are set: `FACEBOOK_VERIFY_TOKEN`, `FACEBOOK_APP_SECRET`, and `FACEBOOK_PAGE_ACCESS_TOKEN` or `FACEBOOK_PAGE_TOKENS_JSON`.
   - Need Meta app/Page subscription and permission approval before production Facebook inbound/outbound can be verified.
-  - Zalo `zca-js` pilot is not implemented in this pass; it needs explicit sidecar scope, QR/session storage, duplicate guard, and account-risk acceptance.
+  - Zalo `zca-js` pilot still needs real QR login/readback on one secondary account before production push can be trusted.
 - Tests:
   - `node --check apps/chat-worker-api/src/adapters/facebook.js`
   - `node --check apps/chat-worker-api/src/routes/webhook-ingest.js`
   - `node --check apps/chat-worker-api/src/core/capability-core.js`
   - `node --check scripts/test-chat-facebook-adapter.mjs`
   - `node scripts/test-chat-facebook-adapter.mjs` passed.
+  - `npm --prefix apps/chat-worker-api run check` passed.
   - `npm --prefix apps/chat-worker-api test` passed.
 - Deploy:
-  - Not deployed yet in this checkpoint. Deploy requires Chat Worker auth check and then production verify with Meta webhook secrets or at least no-secret health/capability readback.
+  - Chat Worker `shophuyvan-chat-api` deployed to Cloudflare account `39cf0fe9b3eda88bda53e369770cabeb`.
+  - Current version: `9088ab9e-27ef-48a6-9f31-5bf6dffd1614`.
+  - `npx wrangler whoami` matched `Zacha030596@gmail.com's Account`.
+- Production verify:
+  - `GET https://shophuyvan-chat-api.zacha030596.workers.dev/api/chat/health` returned `ok=true`, `mode=d1`.
+  - `GET /api/chat/webhook/facebook` with wrong verify token returned `403 facebook_webhook_verify_failed`.
+  - `POST /api/chat/webhook/facebook` without valid `X-Hub-Signature-256` returned `401 webhook_auth_failed`.
+  - `GET /api/chat/settings` readback: `facebook.mode=adapter_not_configured`, `send_message=false`, `webhook=false`, `send_capability=none`, `sync_capability=none`, expected because Meta secrets are not configured yet.
+  - Chrome profile `E:\codex-chrome-profiles\shophuyvan-test` via CDP `9333`: production `/pages/chat-cskh.html?verify=facebook-transport-9088ab9e-ui` loaded, title `ShopHuyVan - Chat/CSKH`, `overflowX=false`, send button present, no HTTP failures and no runtime/log events captured.
 - Endpoint report:
   - Checked/used docs: Meta Messenger webhook docs, Chatwoot Facebook channel setup, `diendh/zca-bridge`, `RFS-ADRENO/zca-js`.
   - Implemented endpoint path: `GET/POST /api/chat/webhook/facebook`.
@@ -2646,7 +3963,9 @@ Mục này supersede phần OMS resync panel ở mục 20. Theo phản hồi UI 
 - Time: 2026-05-31 19:50 +07
 - Scope: kiểm tra lại lỗi "không cập nhật đơn và trạng thái" cho 2 shop non-API 	iktok/0909128999 và shopee/khogiadungcona.
 - Live runtime check:
-  - http://127.0.0.1:8765/health: adar_running=true, eport_worker_running=true, scheduler enabled.
+  - http://127.0.0.1:8765/health:
+adar_running=true,
+eport_worker_running=true, scheduler enabled.
   - Readback GET /api/orders xác nhận source_updated_at mới:
     - TikTok: fresh tới khoảng 2026-05-31 18:28:21.
     - Shopee: fresh tới khoảng 2026-05-31 19:25:15.
@@ -2950,3 +4269,219 @@ Mục này supersede phần OMS resync panel ở mục 20. Theo phản hồi UI 
   - `node --check` pending in this section until run after patch.
 - Deploy:
   - Pending.
+### 2026-06-11 - Fix H148 cover image and connect full listing editor
+
+- Scope/Core owner:
+  - Shopee Product API vẫn ghi nội dung vào `marketplace_product_knowledge`; Product Core projector cập nhật `products` và `product_variations`.
+  - UI `Bài đăng/model` chỉ mở lại trình soạn Product Content hiện có và lưu nháp; không tạo nguồn dữ liệu thứ hai, không tự ghi live.
+- Production root cause:
+  - Item Shopee `chihuy2309/3124379936` đã có mô tả `2024` ký tự, `7` ảnh và video trong Product Core, nhưng listing một model bị `variation_image` cũ ghi đè `main_image`.
+  - Màn `Bài đăng/model` chỉ có ô đổi tên nên operator không thấy trình sửa mô tả/ảnh/video đã tồn tại.
+- Claude review:
+  - Đã gửi file code gốc và ba ảnh production qua ImageFlow Claude account `2`.
+  - Artifact review chốt: listing một model ưu tiên ảnh chính; nhiều model ưu tiên ảnh variation; nối từng item sang trình soạn hiện có; tách đồng bộ → lưu nháp → duyệt → ghi live/readback.
+  - Evidence: `E:\shophuyvan-runtime\claude-review\h148-20260611`.
+- Files changed:
+  - `apps/worker-api/src/core/products/product-content-projection-core.js`: single-model dùng `main_image`, multi-model giữ `variation_image` rồi fallback.
+  - `apps/fe/js/admin/shops/catalog-listing-content-editor.js`: thêm nút `Chỉnh sửa nội dung`, chọn đúng shop/item/SKU và nạp trình soạn Product Content hiện có.
+  - `apps/fe/js/admin/variations/publish-actions.js`: thẻ bài đăng nguồn dùng preview chi tiết để hiện đúng số ảnh/video sau khi tải.
+  - `apps/fe/js/admin/shops/catalog-preview.js`: bỏ text kỹ thuật `Preview/guard`, `payload` khỏi kết quả listing.
+  - `apps/fe/pages/admin-products.html`: nạp module editor mới, làm rõ ba bước cập nhật → lưu nháp → duyệt/đăng.
+- Endpoint checked/used:
+  - Shopee read: `/api/v2/product/get_item_base_info`, `/api/v2/product/get_model_list`.
+  - Internal read/preview: `POST /api/products/sync-api-products`, `POST /api/products/publish-draft-preview`.
+  - Không gọi `update_item` hoặc live-write trong phase này.
+- Open:
+  - Không còn blocker trong phạm vi H148.
+- Deploy:
+  - Worker API `huyvan-worker-api` version `4b71cf7d-7bf8-4953-a280-8b02e5daebf2`.
+  - Static UI `shophuyvan-analytics` version `4e355134-0668-4b63-a494-31c73a7c4992`.
+- Production verification:
+  - Click đồng bộ thật cho `chihuy2309` trả `40` bài đăng, `75` SKU website, `67` phân loại.
+  - D1 H148 readback: `products.image_url` và `product_variations.image_url` cùng bằng ảnh chính mới `vn-11134207-81ztc-mo7kd3fvhjib8a`; gallery `7`, description `2024`, video URL có dữ liệu.
+  - UI lọc H148 hiện thumbnail mới và nút `Chỉnh sửa nội dung`.
+  - Click nút mở modal, nạp title, description `2028` ký tự trong editor, `7` ảnh, video, ngành `101235`, `5` thuộc tính.
+  - Desktop `1366x900`, tablet `820x1180`, mobile `390x844`: không tràn ngang, modal không tràn, không còn `Preview/guard`/`payload` trong flow kiểm.
+  - Evidence: `E:\shophuyvan-runtime\verification\h148-product-content-20260611-final`.
+
+### 2026-06-11 - Product Content approval UI cleanup
+
+- Scope/Core owner:
+  - UI chỉ hiển thị hàng chờ duyệt và gọi route Product Publish hiện có; không thêm nguồn dữ liệu mới và không gọi marketplace live-write.
+  - Dữ liệu bản nháp/shop đích vẫn đi qua `/api/products/publish-drafts`, `/api/products/publish-targets`, `/api/products/publish-target-approval`, `/api/products/publish-live-preflight`.
+- Files changed:
+  - `apps/fe/js/admin/variations/publish-workspace.js`: đổi copy operator-facing từ `live-write/readback/Core/target/blocker` sang `kiểm tra điều kiện đăng`, `shop đích`, `đã kiểm tra`; không render mã blocker thô nếu backend trả mã lạ; sanitize tiêu đề nháp cũ có chữ kỹ thuật trước khi hiển thị.
+  - `apps/fe/js/admin/variations/publish-actions.js`: sau khi tạo bản nháp thì quay về tab Product Content, tải lại hàng chờ duyệt và cuộn tới panel chờ duyệt.
+  - `apps/fe/pages/admin-products.html`: đổi mô tả kỹ thuật `Product Core/live-write` thành kho dữ liệu sản phẩm và xác nhận trước khi đăng thật.
+  - `apps/fe/css/admin/admin-products-page.css`: Product Content dùng một cột sớm hơn trên tablet; card hàng chờ duyệt co theo khung trên mobile/tablet, không làm tràn tab.
+- Endpoint checked/used:
+  - Internal read/approval only: `GET /api/products/publish-drafts`, `GET /api/products/publish-targets`, `POST /api/products/publish-target-approval`, `POST /api/products/publish-live-preflight`.
+  - Không gọi Shopee `add_item`/`update_item` trong phase này.
+- Deploy:
+  - Static UI `shophuyvan-analytics` version `cd6b48f7-164e-4f96-ab96-713d516432fd`.
+  - Không deploy Worker API trong phase này vì chỉ sửa UI/docs.
+- Production verification:
+  - Production `admin-products.html#publish` có `4` bản nháp trong hàng chờ duyệt.
+  - Desktop `1366x900`, tablet `820x1180`, mobile `390x844`: `bodyOverflow=false`, `tabOverflow=false`; mobile không còn phần tử wide.
+  - Không còn text kỹ thuật `live-write`, `readback`, `Product Core`, `Product Content Core`, `target Core`, `Preflight`, `blocker từ backend` trong panel chờ duyệt.
+  - Draft cũ hiển thị `Nội dung sản phẩm` thay cho `Product Content Core`; nút operator là `Kiểm tra điều kiện đăng`, `Duyệt shop đích`, `Xem kết quả đã đăng`.
+  - Evidence: `E:\shophuyvan-runtime\verification\product-approval-ui-20260611-final2`.
+
+### 2026-06-11 - Shopee-like Product Publish editor and Gemini policy guard
+
+- Scope/Core owner:
+  - Product Publish editor vẫn lưu nháp qua Product Publish Core; không gọi marketplace live-write.
+  - AI tạo nội dung dùng route Worker `POST /api/products/publish-content-variants`, ưu tiên Gemini; nếu Gemini thiếu key/quota thì fallback mẫu an toàn.
+- Files changed:
+  - `apps/worker-api/src/routes/products/publish-ai.js`: bổ sung prompt và sanitizer chặn website, URL, số điện thoại, hotline, Zalo, Facebook/fanpage, nội dung kéo khách ra ngoài sàn; chỉ dùng facts từ bài nguồn.
+  - `apps/fe/js/admin/variations/publish-actions.js`: nút hiển thị `Tạo nội dung bằng Gemini`, trạng thái nói rõ Gemini/fallback và policy guard.
+  - `apps/fe/js/admin/variations/publish-core.js`: reset/normalize copy Gemini không bị ghi đè về `AI` chung chung.
+  - `apps/fe/pages/admin-products.html`: copy modal theo hướng Seller Center/Shopee-like, PC/mobile riêng.
+  - `apps/fe/css/admin/product-publish-workspace.css`: tách CSS Product Publish riêng; PC dùng modal một màn hình với 3 cột scroll nội bộ, mobile/tablet xếp từng bước.
+  - `apps/fe/css/admin/admin-products-page.css`: giảm còn dưới 30KB sau khi tách CSS.
+- Endpoint checked/used:
+  - Internal AI route: `POST /api/products/publish-content-variants`.
+  - Gemini upstream: `models/gemini-2.5-flash:generateContent`.
+  - Không gọi Shopee `add_item`/`update_item` trong phase này.
+- Validation:
+  - `node --check` pass cho `publish-ai.js`, `publish-actions.js`, `publish-core.js`.
+  - `node scripts/test-ui-design-system-guard.mjs` pass.
+  - `git diff --check` pass trong scope.
+  - File size pass: CSS/JS/Worker touched files đều dưới 30KB.
+- Deploy:
+  - Pending Worker + Static deploy.
+- Production verification:
+  - Pending desktop/tablet/mobile and Gemini button smoke.
+
+### 2026-06-11 - Product Publish runtime fallback correction
+
+- Scope/Core owner:
+  - Product Publish AI chỉ tạo bản nháp chờ duyệt; không gọi Shopee/Lazada/TikTok live-write.
+  - Worker Gemini API vẫn là tuyến chính; khi API key/quota lỗi hoặc Worker trả `local-fallback`, frontend thử ImageFlow local runtime theo thứ tự Gemini rồi ChatGPT.
+- Files changed:
+  - `AGENTS.md`: bổ sung luật bắt buộc Claude tư vấn thiết kế UI trước nếu runtime dùng được; Claude quota thì Gemini UI/UX; API key/quota lỗi thì fallback runtime local Gemini rồi ChatGPT; đóng đúng runtime/profile/tab sau khi dùng.
+  - `apps/fe/js/admin/variations/publish-actions.js`: thêm fallback gọi `http://127.0.0.1:7096/api/local-ai-gateway/chat`, yêu cầu JSON bản nháp, lọc website/URL/số điện thoại/Zalo/Facebook trước khi đưa vào editor.
+- Endpoint checked/used:
+  - Internal AI route: `POST /api/products/publish-content-variants`.
+  - Local runtime route checked: `GET http://127.0.0.1:7096/api/local-ai-gateway/providers` currently timed out, so runtime is not online in this verification turn.
+  - Runtime fallback contract wired to `POST http://127.0.0.1:7096/api/local-ai-gateway/chat` with provider order `gemini`, `chatgpt`.
+  - No marketplace live-write endpoint used.
+- Validation:
+  - `node --check apps/fe/js/admin/variations/publish-actions.js` pass.
+  - `node --check apps/fe/js/admin/variations/publish-core.js` pass.
+  - `node --check apps/worker-api/src/routes/products/publish-ai.js` pass.
+  - ECC Hook Bridge `before-edit` and `after-edit` pass; existing console findings remain outside this scope.
+- Deploy:
+  - Worker API for Gemini policy guard: `huyvan-worker-api` version `a47cc23b-165d-4e66-847b-4e8f08d922cc`.
+  - Static UI final: `shophuyvan-analytics` version `fc3795e5-c0d7-4f31-ad78-c5745e3af28e`.
+- Production verification:
+  - Production `admin-products.html#shops` opened by CDP profile `E:\codex-chrome-profiles\shophuyvan-test`; modal `Đăng sản phẩm đa sàn` opened by real page function.
+  - Desktop `1366x900`: panel fits viewport, 3 columns `300px 390px 561px`, `bodyOverflowX=false`, `modalOverflowX=false`.
+  - Tablet `820x1180` and mobile `390x844`: stacked layout fits viewport, `bodyOverflowX=false`, `modalOverflowX=false`.
+  - AI button text is `Tạo nội dung bằng Gemini`; policy text mentions blocking website, phone, Zalo, Facebook; no operator-facing `payload/endpoint/read-model/raw response/JSON`.
+  - Evidence: `E:\shophuyvan-runtime\verification\product-publish-runtime-20260611\summary.json` and screenshots.
+
+### 2026-06-11 - Chat sync and operator-first UI redesign
+
+- Scope/Core owner:
+  - Chat conversations, messages, sync health and capabilities remain owned by `shophuyvan-chat-api` and Chat Core.
+  - Frontend only renders Chat Core state and calls existing safe sync/read routes; no fake sent/synced state and no marketplace write action added.
+- Design routing:
+  - Claude runtime was configured but not live, so UI/UX advice was requested from ImageFlow Gemini runtime.
+  - Adopted desktop three-zone workspace and mobile split-screen flow; primary actions are large and status colors use green/yellow/red.
+- Files changed:
+  - `AGENTS.md`: allows different PC/mobile layouts and requires clear actions, simple grouping and semantic warning colors for non-technical operators.
+  - `apps/fe/pages/chat-cskh.html`: loads `chat-operator-redesign.css`; renames `Sync ngay` to `Cập nhật tin nhắn`.
+  - `apps/fe/css/dashboard/chat-operator-redesign.css`: separate operator-first desktop/mobile layouts, larger controls, clear status panels, responsive composer and full-width mobile detail.
+  - `apps/fe/js/dashboard/chat/state.js`: stores friendly sync summary state.
+  - `apps/fe/js/dashboard/chat/data.js`: updates busy/success/warning/error sync state while preserving existing API/browser-helper routing.
+  - `apps/fe/js/dashboard/chat/render.js`: renders sync summary, channel status actions and uses matching virtual conversation row height.
+  - All Chat ES module cache versions changed to `chat-redesign-20260611a`.
+- Endpoints checked/used:
+  - `GET https://shophuyvan-chat-api.zacha030596.workers.dev/health`: `ok`, D1 mode.
+  - `GET /api/chat/conversations?limit=5`: returned real Shopee conversations and Chat Core sync fields.
+  - Production UI action `Cập nhật tin nhắn` called existing `POST /api/chat/sync`.
+  - No Chat Worker code changed or deployed in this phase.
+- Real sync readback:
+  - Shopee update completed for `3` shops, `133` conversations, `268` messages read, `0` new messages saved.
+  - UI changed to green `Đã cập nhật Shopee`; channels requiring attention remain red/yellow instead of showing a vague status.
+- Validation:
+  - `node --check` passed for all files in `apps/fe/js/dashboard/chat` and `apps/chat-worker-api/src/core/sync-core.js`.
+  - `node scripts/test-ui-design-system-guard.mjs` passed.
+  - Touched JS/CSS/HTML files are below `30KB`.
+  - ECC Hook Bridge `before-edit` and `after-edit` passed; existing console findings are outside this scope.
+- Deploy:
+  - Static UI final version `shophuyvan-analytics` `6ac624eb-bfb2-42b1-8b32-5d592ec15979`.
+  - Chat Worker unchanged.
+- Production verification:
+  - Desktop `1366x900`, tablet `820x1180`, mobile `390x844`: no page horizontal overflow and no operator-facing technical text.
+  - Mobile opens list -> conversation -> detail panel; update button height `44px`, send button `48px`, detail width `390px`.
+  - Mobile quick actions and detail tabs use three-column grids with no internal horizontal overflow.
+  - Evidence: `E:\shophuyvan-runtime\verification\chat-redesign-20260611-final2`.
+
+### 2026-06-11 - Chat sync follow-up: helper auth and operator states
+
+- Scope/Core owner:
+  - Chat Core remains `shophuyvan-chat-api`; frontend only renders status and calls existing sync routes.
+  - TikTok no-API remains browser-helper sync through local helper `http://127.0.0.1:8765/chat-sync`.
+- Claude review:
+  - Claude `account_2` was quota-limited until `2026-06-11 13:00:00`, so account rotation used `account_3`.
+  - Artifact: `E:\shophuyvan-runtime\claude-review\chat-redesign-20260611-followup\claude-review.md`.
+  - Valid adopted items: clear loading/empty state and stronger warning color for `Có vấn đề`; false findings caused by clipped prompt were rejected after code readback.
+- Files changed:
+  - `apps/fe/js/dashboard/chat/render.js`: list now shows operator-friendly loading/empty states instead of a blank area.
+  - `apps/fe/css/dashboard/chat-operator-redesign.css`: `Có vấn đề` filter uses warning/danger styling; list loading state has spinner and readable copy.
+  - `apps/fe/pages/chat-cskh.html`: cache version bumped to `chat-redesign-20260611b`.
+  - `E:\shophuyvan-python-automation\oms_python\features\chat\automation_browser.py`: browser-helper sync now returns error when Chat Core ingest fails, preventing fake green success.
+  - `E:\shophuyvan-python-automation\oms_python\features\local_helper\server.py`: local helper reads browser helper secret from `E:\shophuyvan-python-automation\data\config`, not `E:\data\config`.
+- Endpoint checked/used:
+  - Shopee: previous production UI sync passed via `POST /api/chat/sync`.
+  - Lazada: `POST /api/chat/sync` returns `token_scope_missing` / expired access token for shop `200166591213`; UI must show red and cannot sync until token is renewed.
+  - TikTok: local `/chat-sync` now reads visible/headful browser, accepted `15` messages and Chat Core accepted route; first direct run saved `15`, later route run skipped `15` duplicates, proving ingest works.
+  - Zalo: port `8794` bridge status is configured, but `POST /api/shophuyvan-chat/sync-history` currently returns `404` from the running local service; route mapping remains open.
+- Deploy:
+  - Static UI `shophuyvan-analytics` version `55b404b3-a512-45e0-9eb4-280a60e9a3a7`.
+  - Chat Worker secret `BROWSER_HELPER_SECRET` rotated on account `39cf0fe9b3eda88bda53e369770cabeb`; no Chat Worker source deploy in this step.
+- Validation:
+  - `node --check` passed for all `apps/fe/js/dashboard/chat/*.js`.
+  - `node scripts/test-ui-design-system-guard.mjs` passed.
+  - `python -m py_compile` passed for the two Python helper files changed.
+  - Production asset readback confirmed new CSS/JS markers.
+- Open:
+  - Renew Lazada chat token/scope.
+  - Reconcile Zalo local service route so UI sync button calls the running bridge route, not a stale endpoint.
+### 2026-06-11 - Claude UI review lane notes (must remember)
+
+- Scope/Core owner:
+  - Ghi chú vận hành lane AI review cho Chat/UI để lần sau không phải dò lại từ đầu; không thay đổi Core logic trong mục này.
+- Confirmed lane behavior:
+  - `GET http://127.0.0.1:7096/api/local-ai-gateway/providers` là điểm kiểm trạng thái nhanh.
+  - `POST http://127.0.0.1:7096/api/local-ai-gateway/chat` chỉ là lane text-only. Lane này dùng tốt để hỏi code/UI bằng prompt text, nhưng **không upload binary file/ảnh thật** cho Claude.
+  - Nếu user yêu cầu “gửi file + hình thật cho Claude”, phải dùng Claude web/CDP visible upload `.txt/.png` thật; không được coi lane text là đủ.
+- Claude quota / rotation:
+  - Với Claude free runtime, mặc định mỗi profile/account chỉ nên dùng **1 prompt lớn** rồi xoay account khác. Không follow-up nhiều prompt trên cùng profile vì quota cạn rất nhanh.
+  - Đợt kiểm ngày `2026-06-11`: `account_39` báo `provider_limited`; `account_24` trả text lane OK.
+- Prompt / font issue:
+  - Prompt tiếng Việt dán trực tiếp vào Claude web có thể hiện lỗi font/mojibake trong composer.
+  - Cách an toàn: để nội dung dài trong file `.txt` UTF-8 upload kèm; prompt trong composer chỉ giữ ngắn, ít dấu, chủ yếu yêu cầu Claude đọc file đã upload và trả theo format.
+- UI review rule learned:
+  - Với task layout/UI/UX, không chỉ gửi text mô tả. Phải kèm screenshot current UI + screenshot reference + code bundle thật.
+  - Claude cần được yêu cầu click/soi vùng wireframe/reference chính để bám đúng mật độ layout, typography, spacing, panel logic và thói quen thao tác kiểu Shopee/Duoke.
+- Current chat-specific notes from user:
+  - Chat PC hiện tại còn quá to: font, sticker/image bubble, row height, spacing đều phải giảm mạnh.
+  - Giao diện mobile và PC phải tách riêng; user đã chốt hướng rebuild chat UI, không chỉnh nhẹ.
+  - Product panel phải ưu tiên product card/link/send flow, không SKU-first.
+  - Conversation sort phải dùng source-of-truth theo thời gian message mới nhất; không để TikTok nhảy đầu danh sách chỉ vì `updated_at`.
+
+### 2026-06-11 - Runtime discipline correction after Claude lane mistake
+
+- Incident vừa xảy ra:
+  - Đã lỡ dùng `profile 2` khi profile này đang chạy lane khác.
+  - Đã lỡ dùng GUI/UIA automation chiếm chuột và bàn phím để thử gửi Claude.
+- Rule bắt buộc từ thời điểm này:
+  - Không dùng profile/account đang active ở job khác.
+  - Không dùng lane chiếm chuột/phím cho tác vụ hỏi AI review UI/code.
+  - Chỉ dùng lane CDP/HTTP không chiếm input của user; nếu không có lane phù hợp thì phải dừng và báo user trước.
+- Scope áp dụng:
+  - Claude/Gemini/ChatGPT review flow cho ShopHuyVan UI/code.
+  - ImageFlow provider runtime selection khi cần hỏi provider ngoài.

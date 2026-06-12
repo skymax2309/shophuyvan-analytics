@@ -42,7 +42,7 @@ const agents = read('AGENTS.md')
 assert(agents.includes('shophuyvan-ui-design-system-guard'), 'AGENTS.md phải bắt buộc đọc skill UI Design System Guard.')
 assert(agents.includes('không báo UI pass nếu chưa kiểm đủ desktop/tablet/mobile'), 'AGENTS.md phải khóa pass UI khi chưa kiểm đủ breakpoint.')
 
-for (const path of ['docs/ui-design-system.md', 'docs/ui-production-checklist.md']) {
+for (const path of ['docs/features/ui-ux.md']) {
   assert(existsSync(path), `Thiếu tài liệu UI bắt buộc: ${path}`)
   const text = read(path)
   for (const phrase of ['desktop', 'tablet', 'mobile', 'dark theme', 'empty', 'error']) {

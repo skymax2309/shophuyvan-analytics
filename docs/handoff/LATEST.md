@@ -28,7 +28,7 @@
 - apps/fe/pages/chat-cskh.html
 - scripts/test-chat-ai-policy.mjs
 - docs/PROJECT-CURRENT-STATE.md
-- docs/chat-ai-agent-core-integration-plan.md
+- docs/features/chat-cskh.md
 
 ## Tests
 - node --check changed Chat Worker core files: pass

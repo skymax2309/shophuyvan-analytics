@@ -1,6 +1,6 @@
 # Shopee Live API Audit
 
-- Generated: 2026-05-15T07:19:10.241Z
+- Generated: 2026-06-12T03:23:01.050Z
 - API base: https://huyvan-worker-api.nghiemchihuy.workers.dev
 - Shop filter: not provided
 - Live mutation mode: disabled

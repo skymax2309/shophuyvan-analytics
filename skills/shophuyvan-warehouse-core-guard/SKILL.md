@@ -11,14 +11,13 @@ Thiếu gì thì nhập vào Nhà Kho trước. Màn hình chỉ lấy từ Nhà
 
 ## Required pass
 
-1. Đọc `AGENTS.md`, `docs/PROJECT-CURRENT-STATE.md`, `docs/warehouse-core-map.md`, `docs/core-data-map.md`, `docs/shop-order-product-core-plan.md` và docs refactor liên quan trước khi sửa. Nếu `docs/PROJECT-CURRENT-STATE.md` chưa tồn tại, tạo file này trước khi sửa code.
+1. Đọc `AGENTS.md`, `docs/PROJECT-CURRENT-STATE.md`, `docs/features/core-warehouse.md` và docs refactor liên quan trước khi sửa. Nếu `docs/PROJECT-CURRENT-STATE.md` chưa tồn tại, tạo file này trước khi sửa code.
 2. Trace runtime bằng `rg` trước khi đụng code: route registration, imports, helper calls, frontend fetches, schema/migrations và docs.
 3. Xác định write path vào Warehouse/Core và read path từ Warehouse/Core. Nếu UI/API/export đang tính từ raw hoặc legacy table, chuyển về Core/Warehouse reader phù hợp.
 4. Trước khi xoá legacy, kiểm caller/import/route/network/test. Nếu chưa chắc, cắt khỏi runtime và ghi rõ lý do chưa xoá.
 Khi đọc các file trên, xác định cụ thể:
 - `PROJECT-CURRENT-STATE.md`: phần nào đã chốt không làm lại, phần nào còn mở.
-- `warehouse-core-map.md` và `core-data-map.md`: write path và read path đang dùng cho domain đang sửa.
-- `shop-order-product-core-plan.md`: migration nào đã xong, migration nào chưa.
+- `docs/features/core-warehouse.md`: write path, read path và migration đang dùng cho domain đang sửa.
 - Docs refactor liên quan: caller/import nào còn active, cái nào đã deprecated.
 ## API Endpoint First Guard
 

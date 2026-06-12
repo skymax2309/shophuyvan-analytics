@@ -1,4 +1,25 @@
-# Cập nhật 2026-05-28 - Zalo local send bridge
+# Python Automation và Browser Helper
+
+## Quy ước profile WhatsApp 2026-06-12
+
+- Root: `E:\shophuyvan-python-automation\profiles\browser\shophuyvan-runner-whatsapp`.
+- Mỗi account dùng đúng một folder tên số điện thoại dạng `0xxxxxxxxx`.
+- Không tạo lại prefix `session-` hoặc account legacy `shophuyvan-whatsapp`.
+- Migration phải dừng đúng sidecar/Puppeteer PID, backup trước, đổi tên khi không còn lock và khởi động lại để xác nhận session.
+
+Tài liệu vận hành Python automation, profile, runner, job flow và browser helper.
+
+> Tài liệu này được hợp nhất ngày 2026-06-12. Nội dung nguồn được giữ nguyên theo từng mục để không mất lịch sử.
+
+## Danh sách nguồn cũ
+
+- `docs/python-automation.md`
+
+---
+
+## 1. Nguồn đã gộp: `python-automation.md`
+
+### Cập nhật 2026-05-28 - Zalo local send bridge
 
 - Zalo Chat Core dùng local helper `E:\tool zalo` chạy headful/visible với 2 profile chuẩn trong `E:\shophuyvan-python-automation\profiles\browser`: `Zalo_Shop_Huy_Van_0909128999` và `Zalo_Nghiem_Chi_Huy_0848881111`.
 - Endpoint gửi từ Chat/CSKH vào helper: `POST http://127.0.0.1:8794/api/shophuyvan-chat/send`. Helper map `shop_id` về account Zalo, gửi qua CDP, lưu local message, rồi push lại Chat Core bằng `/api/chat/browser-helper/push`.
@@ -6,7 +27,7 @@
 - Kiểm thật 2026-05-28: `GET /api/automation/slots` trả `port=8794`, 2 slot connected, `autoSendEnabled=true`, `aiRuntimeReady=true`, `shophuyvanChatBridge.configured=true`; Chrome profile Zalo vẫn `headless=false`, cửa sổ 520x760 ở góc trên.
 - Zalo/Facebook là kênh social riêng, không áp dụng restricted keyword policy kéo khách ra ngoài sàn. Shopee/Lazada/TikTok vẫn giữ policy marketplace.
 
-# Cập nhật 2026-05-27 - Chat no-API scheduled sync
+### Cập nhật 2026-05-27 - Chat no-API scheduled sync
 
 - Scheduler local helper/Radar đã có nhánh `sync_chat` cho Chat no-API. Cấu hình chuẩn sau kiểm: `auto_order_enabled`, `auto_status_enabled`, `auto_detail_enabled`, `auto_finance_enabled`, `auto_label_enabled`, `auto_chat_enabled` đều bật; `chat_min_minutes=10`, `chat_max_minutes=20`.
 - TikTok no-API `0909128999` dùng profile `E:\shophuyvan-python-automation\profiles\browser\shophuyvan-runner-tiktok`; Shopee no-API `khogiadungcona` dùng profile `E:\shophuyvan-python-automation\profiles\browser\HuyVan_Bot_Data_khogiadungcona`.
@@ -15,28 +36,28 @@
 - Kiểm thật ngày 2026-05-27: scheduler last chat `status=ok`, TikTok accepted `20` messages, Shopee `status=no_messages`, errors `0`; heartbeat đang chạy và next schedules được ghi trong `E:\shophuyvan-runtime\auto-order-scheduler\status.json`.
 - TikTok preview parser local có thể nhận text tóm tắt chưa đủ hướng người gửi; Chat Worker là điểm chuẩn hóa cuối trước khi ghi Core. Production đã sửa `sender_type` cho message preview shop/hệ thống và repair `9` rows cũ; runner vẫn chỉ chạy headful/profile chuẩn.
 
-# Cập nhật 2026-05-26 - Chat Shopee API và shop no-API
+### Cập nhật 2026-05-26 - Chat Shopee API và shop no-API
 
 - Chat Core production đã tách rõ: Shopee shop có API sync qua SellerChat bridge/polling API; Shopee no-API `khogiadungcona` trả `manual_required/shop_api_not_configured` và chỉ dùng import/helper tay.
 - Browser helper không chạy cho Shopee shop có API. Nếu cần xử lý `khogiadungcona`, vẫn dùng profile chuẩn `E:\shophuyvan-python-automation\profiles\browser\HuyVan_Bot_Data_khogiadungcona`, headful/visible theo guard.
 - Nút Sync trên UI Chat không còn báo `HTTP 501` cho shop no-API; helper/import tay phải được vận hành qua luồng riêng, không giả lập API sync.
 
-# Cập nhật 2026-05-26 - Secret production cho Chat browser helper
+### Cập nhật 2026-05-26 - Secret production cho Chat browser helper
 
 - Worker production đã set `BROWSER_HELPER_SECRET`; local helper đọc cùng secret từ `E:\shophuyvan-python-automation\data\config\browser_helper.local.json` nếu request UI không truyền `automation_token`.
 - `features\local_helper\server.py` tự truyền secret này vào biến môi trường `CHAT_AUTOMATION_TOKEN` cho tiến trình chat con; không ghi secret ra command line/log.
 - Sau deploy, browser-helper production đã kiểm bằng push có token và WebSocket broadcast; smoke data `codex_*` đã xoá khỏi D1 Chat.
 
-# Cập nhật 2026-05-26 - Chat browser helper endpoint mới
+### Cập nhật 2026-05-26 - Chat browser helper endpoint mới
 
 - Chat helper cũ không còn post vào `/api/chat/automation-ingest`; route này đã xoá hẳn khỏi Chat Worker để tránh logic trùng. Hai caller thật `oms_python\features\chat\automation_browser.py` và `automation_ingest.py` đã chuyển sang `/api/chat/browser-helper/push`.
 - Token gửi Worker dùng header `X-Helper-Token`, lấy từ `--automation-token` hoặc biến `CHAT_AUTOMATION_TOKEN`. Giá trị production phải khớp secret Worker `BROWSER_HELPER_SECRET` và dài tối thiểu 32 ký tự.
 - Skeleton helper mới nằm ngoài repo chính ở `E:\shophuyvan-python-automation\oms_python\features\chat_helper\`: `tiktok_helper.py`, `scraper.py`, `pusher.py`, `config.py`, `config.example.yml`, `requirements.txt`. Helper dùng Playwright async, chạy headful với profile riêng, poll `/api/chat/browser-helper/poll` mỗi 90 giây, scrape DOM theo YAML rồi push về Worker.
 - Shop có API không chạy browser helper; Shopee/Lazada API đi webhook/polling Chat Worker. TikTok/manual mới dùng browser helper hoặc import tay.
 
-# Python automation local
+### Python automation local
 
-## Cập nhật 2026-05-24
+#### Cập nhật 2026-05-24
 
 - TikTok no-API `0909128999` upload giá KM đã nối e2e qua `oms_python\platforms\tiktok\promotion\upload.py`. Runner mở Chrome visible/headful profile `E:\shophuyvan-python-automation\profiles\browser\shophuyvan-runner-tiktok`, đi đúng Seller Center discount edit, tải mẫu/ID sản phẩm, điền file `Product Discount.xlsx`, upload lại, nhập và đăng.
 - Link chương trình TikTok lấy từ payload job hoặc Product Catalog settings `tiktok_promotion_urls`; vận hành đổi link trên Product Master khi TikTok đổi chương trình mỗi 3 tháng, không sửa code runner.
@@ -50,14 +71,14 @@
 - Runner post trạng thái từng dòng về Worker `/api/products/promo-upload-results` để Product Master hiển thị badge theo SKU/model: `Đã up sàn`, `Hết hàng`, `Lỗi upload`, `Bỏ qua`.
 - Source file selection của runner bỏ qua file sinh ra `_oms_gia_km` và file lọc `_skip_het_hang` để lần upload lại dùng file nguồn Shopee đầy đủ.
 
-## Cập nhật 2026-05-25
+#### Cập nhật 2026-05-25
 
 - Chat no-API dùng exact target, không chạy filter rộng: Shopee `khogiadungcona` dùng profile `E:\shophuyvan-python-automation\profiles\browser\HuyVan_Bot_Data_khogiadungcona`, TikTok `0909128999` dùng profile `E:\shophuyvan-python-automation\profiles\browser\shophuyvan-runner-tiktok`.
 - `oms_python\features\chat\automation_browser.py` bỏ qua mọi shop có API trong `API_SHOP_KEYS` trước khi chọn profile Chrome; shop API phải đi SellerChat/Open Platform hoặc Lazada IM, không dùng Chrome helper.
 - Chrome helper Chat kiểm thật đều visible/headful, không headless: Shopee port `9319`, TikTok port `9509`.
 - 2026-05-25 production verification: Shopee no-API chạy `ok` và không mở nhầm shop API; TikTok no-API chạy `ok`, ingest 1 tin lần đầu và duplicate-safe khi bấm lại từ UI.
 
-## Cập nhật 2026-05-28 - Flash Sale tự động
+#### Cập nhật 2026-05-28 - Flash Sale tự động
 
 - Flash Sale tự động Shopee mới chạy trong Worker API/Core, không tạo Python runner mới trong repo chính.
 - Shop API phải đi Open Platform/Worker API trước; không dùng Seller Center fallback cho `chihuy1984`, `chihuy2309`, `phambich2312` khi endpoint Flashdeal chưa được xác minh xong.
@@ -65,27 +86,27 @@
 
 Python automation local đã tách khỏi repo web/worker chính để tránh commit nhầm log, profile Chrome, PDF, XLSX và cache runtime.
 
-## Đường dẫn chuẩn
+#### Đường dẫn chuẩn
 
 - Repo chính: `E:\shophuyvan-analytics`
 - Python automation: `E:\shophuyvan-python-automation`
 - Runtime/log/cache: `E:\shophuyvan-runtime`
 
-## Biến môi trường
+#### Biến môi trường
 
 - `SHOPHUYVAN_PYTHON_AUTOMATION_DIR`: mặc định `E:\shophuyvan-python-automation`
 - `SHOPHUYVAN_RUNTIME_DIR`: mặc định `E:\shophuyvan-runtime`
 
 Các script trong repo chính phải đọc hai biến này trước, không trỏ cứng về `auto OMS Python` trong repo.
 
-## Script vận hành còn giữ trong repo
+#### Script vận hành còn giữ trong repo
 
 - `scripts/ensure-oms-radar.ps1`: mở local helper và radar từ thư mục Python automation mới, log vào runtime.
 - `scripts/start-telegram-control.ps1`: mở Telegram control bot từ thư mục Python automation mới, log vào runtime.
 
 Không lưu token, cookie, OTP, profile Chrome, PDF, XLSX hoặc cache thật trong repo chính.
 
-## Cập nhật 2026-05-23
+#### Cập nhật 2026-05-23
 
 - R2 upload: `oms_python/core/utils.py` dùng `SHV_LOCAL_RUNNER_TOKEN` nếu process có sẵn; nếu không có thì xin signed upload URL từ Worker `/api/upload-url`. Đã kiểm thật upload file test lên R2 thành công, không in token ra log.
 - TikTok promotion scrape: script chuẩn `E:\shophuyvan-python-automation\oms_python\platforms\tiktok\promotion\tiktok_promo_scrape.py` kết nối Chrome visible qua CDP, đọc cột `Giá ưu đãi` trên trang Seller Center discount edit và ghi `discount_price` về Product/Warehouse Core.
@@ -95,17 +116,17 @@ Không lưu token, cookie, OTP, profile Chrome, PDF, XLSX hoặc cache thật tr
 - TikTok no-API `0909128999` hiện đã có scraper giá KM về Core, nhưng upload giá KM lên Seller Center chưa có e2e terminal pass trong Auto-run tab; không ghi completed nếu chỉ tạo file/template hoặc scrape read-only.
 - Shopee no-API profile kiểm tra: `E:\shophuyvan-python-automation\profiles\browser\HuyVan_Bot_Data_khogiadungcona`, CDP port hiện dùng `9319`.
 - Product sync retry: `oms_python/core/products/product_core_hub.py` retry HTTP `429/500/502/503/504`; job TikTok không còn báo hoàn tất đủ nếu có lô sync lỗi.
-## Cập nhật 2026-05-25 - Chat thread detail hotfix
+#### Cập nhật 2026-05-25 - Chat thread detail hotfix
 
 - Nút `Tin mới` trên production Chat/CSKH gọi TikTok helper với `scan_mode=browser_thread_detail`, `browser_width=1380`, `browser_height=860`, `expand_browser_viewport=true` để đọc thread thật thay vì chỉ preview; readback Core có cả `sender_type=customer` và `sender_type=shop`.
 - Shopee no-API `khogiadungcona`: CDP trên profile `HuyVan_Bot_Data_khogiadungcona` mở `https://banhang.shopee.vn/new-webchat/conversations` và Shopee trả empty state `Không Tìm Thấy Cuộc Hội Thoại Nào`; helper giữ `status=no_messages`.
-### 2026-05-27 - Auto Customer Database
+##### 2026-05-27 - Auto Customer Database
 
 - Radar local có action `customer` qua setting `auto_customer_enabled`.
 - Chu kỳ này kéo Lazada bằng Open Platform API, queue TikTok `sync_detail` bằng Chrome visible/headful trong profile automation riêng, rồi gọi `/api/customers/marketplace/rebuild`.
 - 2026-05-28: `/api/customers/marketplace/rebuild` chỉ append/merge Customer Core, không xóa contact cũ trước khi quét lại; runner có thể gọi lặp mà không làm mất khách ngoài batch mới.
 - Không dùng `E:\codex-chrome-profiles\shophuyvan-test` cho automation. Nếu TikTok profile chưa đăng nhập, job phải dừng ở `runner_requires_login` và mở profile automation cho operator đăng nhập.
-# Cập nhật 2026-05-28 - Zalo Chat browser-helper local
+### Cập nhật 2026-05-28 - Zalo Chat browser-helper local
 
 - Zalo Chat dùng 2 profile chuẩn trong `E:\shophuyvan-python-automation\profiles\browser`: `Zalo_Shop_Huy_Van_0909128999` CDP `9241` và `Zalo_Nghiem_Chi_Huy_0848881111` CDP `9242`.
 - Profile phải chạy visible/headful, không headless. Khi cần đổi tên folder theo tài khoản, đóng đúng PID đang listen trên port CDP rồi mới rename; không rename khi Chrome còn giữ profile.
@@ -119,7 +140,7 @@ Không lưu token, cookie, OTP, profile Chrome, PDF, XLSX hoặc cache thật tr
 - Cài đặt quét tự động nằm trong dialog Cài đặt AI của Zalo tool: `automation.scanIntervalSeconds`, mặc định 30 giây, giới hạn 15-3600 giây; server đọc setting động giữa các vòng background sync.
 - Cửa sổ Zalo mở gọn ở góc trên theo setting: mặc định `520x760`, slot 1 tại `0,0`, slot 2 tại `540,0`. Launcher ưu tiên Chrome trước Edge để giữ đúng session profile Chrome.
 - AI auto-reply Zalo đang bật điều kiện kỹ thuật: `aiRuntimeReady=true`, account `aiEnabled=true`, `ZALO_AUTO_SEND_ENABLED=1`; guard vẫn chặn group/family/system/stranger/risk-sensitive trước khi gửi.
-# Cập nhật 2026-05-28 - Zalo scan setting và sync lịch sử
+### Cập nhật 2026-05-28 - Zalo scan setting và sync lịch sử
 
 - Kiểm trực tiếp Zalo Web bằng CDP 9241/9242: slot 1 `Shop Huy Vân` thấy hội thoại `Kỹ Thuật Hoàng Nhân`, 2 tin shop `dạ` và `khách đấu được chưa ạ`, giờ Zalo `20:40`; slot 2 `Nghiem Chi Huy` thấy hội thoại `严千欣（nta)`, tin inbound `bá oi kêu má lát 4h30 chở zín nha bá`, ngày `T6 22/05/2026`, giờ `16:11`.
 - `zaloAutomation.syncMessages()` hiện đọc thêm `.chat-date` và tự kế thừa giờ cho bubble cùng nhóm bị Zalo ẩn giờ; `shophuyvanChatBridge` chuyển giờ Zalo local UTC+7 sang ISO trước khi push Chat Core.
@@ -131,7 +152,7 @@ Không lưu token, cookie, OTP, profile Chrome, PDF, XLSX hoặc cache thật tr
 - Đồng bộ lịch sử Zalo dùng `POST /api/shophuyvan-chat/sync-history`; route này chỉ sync/push Chat Core, đặt `allowAutoReply=false` để backfill lịch sử không tự trả lời.
 - Kiểm thật hội thoại `Kỹ Thuật Hoàng Nhân / 8195779656939267821`: sync 2 tin, push Chat Core ok; lần sync lặp sau fix khóa stable trả `saved_messages=0`, `skipped_duplicates=2`.
 - Test gửi nội dung `ok` đã chạy qua `POST /api/shophuyvan-chat/send`, nhưng Zalo Web trả `zalo_requires_friend` vì hội thoại là người lạ/chưa kết bạn. Automation không được ép gửi khi Zalo chặn chính sách hội thoại.
-## Cap nhat 2026-05-30 - compact window + one-tab-per-feature for TikTok/Shopee no-API
+#### Cap nhat 2026-05-30 - compact window + one-tab-per-feature for TikTok/Shopee no-API
 
 - Da sua runtime de tranh mo tab moi lien tuc tren cung tinh nang:
   - `E:\shophuyvan-python-automation\oms_python\features\reports\run_report_jobs.py`
@@ -150,7 +171,7 @@ Không lưu token, cookie, OTP, profile Chrome, PDF, XLSX hoặc cache thật tr
   - tab count CDP on 2 profiles giu on dinh sau khi chay lap: TikTok `2->2`, Shopee `2->2`.
   - Chua chay production deploy trong luot nay.
 
-# Cap nhat 2026-05-31 - Zalo helper chong lap noi dung
+### Cap nhat 2026-05-31 - Zalo helper chong lap noi dung
 
 - Da kiem truc tiep Zalo Web that qua CDP `9241/9242`, khong ket luan chi tu log helper.
 - `E:\tool zalo\server.js` reconcile alias local theo snapshot DOM hien tai va giu khoa `direction + text + visible minute + attachments`; nhan ngay tuong doi duoc canonical hoa truoc khi luu.
@@ -163,7 +184,7 @@ Không lưu token, cookie, OTP, profile Chrome, PDF, XLSX hoặc cache thật tr
   - Race test `Cau Hoang`: 2 request sync-history dong thoi deu `messages_synced=15`, `saved_messages=0`, `skipped_duplicates=15`.
 - Da snapshot runtime va xoa dung `2` D1 row nhiem cheo thread phat sinh truoc race-lock; SQL readback `remaining=0`. Khong cleanup rong legacy alias.
 
-# Cap nhat 2026-05-31 - Zalo helper Local Network Access va bounded cleanup
+### Cap nhat 2026-05-31 - Zalo helper Local Network Access va bounded cleanup
 
 - Xac nhan truc tiep 2 profile Chrome Zalo visible/headful dang dung dung folder:
   - `E:\shophuyvan-python-automation\profiles\browser\Zalo_Shop_Huy_Van_0909128999`, CDP `9241`.
@@ -176,7 +197,7 @@ Không lưu token, cookie, OTP, profile Chrome, PDF, XLSX hoặc cache thật tr
   - `messages_synced=2`, `saved_messages=0`, `skipped_duplicates=2`.
 - Bounded cleanup da xoa dung `6` message alias cu va `1` conversation alias rong cua thread tren. Khong cleanup rong alias Zalo khac trong luot nay.
 
-# Cap nhat 2026-05-31 12:47 - Zalo Cậu Hoàng source cleanup verified
+### Cap nhat 2026-05-31 12:47 - Zalo Cậu Hoàng source cleanup verified
 
 - `E:\tool zalo\src\services\shophuyvanChatBridge.js` chi push message khi co ca ngay hien thi explicit va gio hien thi; row `date_unknown`, `time_unknown`, `_pos_` khong con duoc day len Chat Core.
 - `E:\tool zalo\src\services\zaloAutomation.js` kiem tra active conversation id truoc khi sync va truoc khi send, chan scheduler hoac tab switch lam lay nham noi dung hoi thoai khac.
@@ -187,7 +208,7 @@ Không lưu token, cookie, OTP, profile Chrome, PDF, XLSX hoặc cache thật tr
 - Production readback sau mot chu ky scheduler 30 giay: `count=15`, `badHits=0` voi `date_unknown|time_unknown|_pos_|STORE DETAILING|0908094790`.
 - Zalo van la social/browser-helper fallback, khong gan nhan official API. Auto-send van bat, nhung helper phai xac nhan dung hoi thoai truoc khi type/send.
 
-# Cap nhat 2026-05-31 13:55 - Zalo local helper origin hardening
+### Cap nhat 2026-05-31 13:55 - Zalo local helper origin hardening
 
 - Helper `E:\tool zalo` da doi CORS tu `Access-Control-Allow-Origin: *` sang allowlist origin trong `src\services\localHelperSecurity.js`.
 - Origin duoc phep: ShopHuyVan production, `shophuyvan-analytics.pages.dev`, va loopback (`127.0.0.1`, `localhost`).
@@ -196,7 +217,7 @@ Không lưu token, cookie, OTP, profile Chrome, PDF, XLSX hoặc cache thật tr
 - Helper bind mac dinh `127.0.0.1`; muon LAN phai set ro `ZALO_HELPER_ALLOW_LAN=1` hoac `ZALO_HELPER_HOST`.
 - Sau restart: PID `20284`, listen `127.0.0.1:8794`, 2 profile CDP `9241/9242` ok, scheduler pass, production `Cau Hoang` van `count=15`, `badHits=0`.
 
-# Cap nhat 2026-05-31 19:50 - Non-API order/status queue recovery (TikTok + Shopee)
+### Cap nhat 2026-05-31 19:50 - Non-API order/status queue recovery (TikTok + Shopee)
 
 - Runtime live check: GET http://127.0.0.1:8765/health cho thay radar/report-worker dang chay, scheduler enabled.
 - Readback production: GET /api/orders?platform=tiktok&shop=0909128999 va GET /api/orders?platform=shopee&shop=khogiadungcona deu co source_updated_at moi (TikTok ~18:28, Shopee ~19:25).
@@ -210,7 +231,7 @@ Không lưu token, cookie, OTP, profile Chrome, PDF, XLSX hoặc cache thật tr
 - Con mo:
   - Cac job requeue Shopee con lai dang queued (worker dang xu ly FIFO, co batch TikTok finance phia truoc).
 
-# Cap nhat 2026-06-01 - Zalo helper/profile autostart va tat auto-send
+### Cap nhat 2026-06-01 - Zalo helper/profile autostart va tat auto-send
 
 - Nguyen nhan Zalo khong hien de chay: sau restart khong co autostart rieng cho ShopHuyVan Zalo helper/profiles; Windows Startup chi co `Zalo.lnk` thuong, Scheduled Task khong co muc `Zalo|ShopHuyVan|shophuyvan|Chat`.
 - Da them launcher tong: `E:\tool zalo\start-zalo-all.ps1`.
@@ -240,7 +261,7 @@ Không lưu token, cookie, OTP, profile Chrome, PDF, XLSX hoặc cache thật tr
   - Bat rieng profile 2: `E:\tool zalo\start-zalo-browser.bat 2`.
   - Bat rieng helper: `E:\tool zalo\start-zalo-tool.bat 8794`.
 
-# Cap nhat 2026-06-02 - Zalo send bridge va thu tu tin cung phut
+### Cap nhat 2026-06-02 - Zalo send bridge va thu tu tin cung phut
 
 - FE Chat/CSKH khong con gui `targetAddressSpace: 'local'` khi goi Zalo helper, vi Chrome production da chan `POST /api/shophuyvan-chat/send` voi `InvalidLocalNetworkAccess`. Helper van tra CORS/PNA allowlist va UI van xoay port `8794..8799`.
 - `E:\tool zalo\src\services\zaloAutomation.js` khong chan hoi thoai chi vi co banner `NGUOI LA`/`Gui ket ban` neu Zalo Web van co composer `#richInput` editable. Chi chan khi co hard cannot-send signal hoac khong co composer gui duoc.

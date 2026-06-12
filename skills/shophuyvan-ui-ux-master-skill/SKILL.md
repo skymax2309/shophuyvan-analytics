@@ -12,9 +12,7 @@ Before changing any ShopHuyVan UI, read:
 - `AGENTS.md`
 - `shophuyvan-ui-design-system-guard`
 - `shophuyvan-ui-end-user-guard`
-- `docs/ui-design-system.md`
-- `docs/ui-production-checklist.md`
-- `docs/shophuyvan-ui-master-prompt .md`
+- `docs/features/ui-ux.md`
 - `apps/fe/css/theme/shophuyvan-design-tokens.css`
 - `scripts/test-ui-design-system-guard.mjs`
 

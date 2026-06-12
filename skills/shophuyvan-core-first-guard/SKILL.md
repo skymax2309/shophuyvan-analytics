@@ -12,8 +12,8 @@ description: Guard chung cho ShopHuyVan Core-first work. Dùng trước mọi ta
 1. `AGENTS.md`
 2. Skill tương ứng với domain đang sửa (xem bảng Domain Routing bên dưới)
 3. `docs/PROJECT-CURRENT-STATE.md`
-4. `docs/warehouse-core-map.md`, `docs/core-data-map.md`
-5. Nếu task liên quan endpoint sàn → đọc thêm `docs/marketplace-endpoint-master-checklist.md`, `docs/marketplace-endpoint-progress.md`
+4. `docs/features/core-warehouse.md`
+5. Nếu task liên quan endpoint sàn → đọc thêm `docs/features/marketplace-api.md`
 6. Feature docs/checklist của domain đang được động vào
 
 ---

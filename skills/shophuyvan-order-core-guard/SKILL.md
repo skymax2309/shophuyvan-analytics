@@ -18,7 +18,7 @@ Order Core sở hữu order id, date fields, marketplace status, normalized stat
 
 ## Required Read
 
-Trước khi sửa, đọc `AGENTS.md`, `shophuyvan-core-first-guard`, `shophuyvan-warehouse-core-guard`, `shophuyvan-automation-guard`, `docs/PROJECT-CURRENT-STATE.md`, `docs/warehouse-core-map.md`, `docs/core-data-map.md`, `docs/marketplace-endpoint-master-checklist.md`, và `docs/marketplace-endpoint-progress.md`.
+Trước khi sửa, đọc `AGENTS.md`, `shophuyvan-core-first-guard`, `shophuyvan-warehouse-core-guard`, `shophuyvan-automation-guard`, `docs/PROJECT-CURRENT-STATE.md`, `docs/features/core-warehouse.md`, và `docs/features/marketplace-api.md`.
 
 ## Order Core Contract
 

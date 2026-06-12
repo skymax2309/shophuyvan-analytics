@@ -1,7 +1,8 @@
 # ShopHuyVan — Project Master Snapshot
 
 > **Mục đích:** File này là tài liệu tổng hợp duy nhất bạn cần gửi Claude để nhận phương án nhanh nhất.
-> Cập nhật cuối: 2026-06-09. Gộp từ 20 docs nguồn.
+> Cập nhật cuối: 2026-06-12. WhatsApp local sidecar đã nhận/gửi qua Chat Core, window title gắn theo số `SHV WA +84...`; chi tiết ở `docs/PROJECT-CURRENT-STATE.md`.
+> Profile WhatsApp được quản lý tại `E:\shophuyvan-python-automation\profiles\browser\shophuyvan-runner-whatsapp`, mỗi folder mang đúng số điện thoại đăng nhập.
 
 ---
 
@@ -281,33 +282,24 @@ Repo: `E:\shophuyvan-python-automation\`
 
 ---
 
-## 9. Tài liệu docs/ — Phân loại sau gộp
+## 9. Tài liệu docs/ — Cấu trúc chuẩn sau cleanup
 
-Sau khi gộp, các file docs được tổ chức như sau. **Chỉ cần giữ file này + 3 file live:**
+Điểm vào là `docs/README.md`. Tài liệu feature được gom thành một file lớn theo tính năng; file trong `docs/` không áp giới hạn 30KB.
 
-| File | Trạng thái | Dùng để |
-|---|---|---|
-| **SHOPHUYVAN-PROJECT-SNAPSHOT.md** (file này) | ✅ Mới — Gộp tất cả | Gửi Claude, điểm bắt đầu duy nhất |
-| `AGENTS.md` | ✅ Giữ | Luật gốc, routing skill, safety rules |
-| `PROJECT-CURRENT-STATE.md` | ✅ Giữ | Changelog deploy theo ngày (append-only) |
-| `marketplace-endpoint-progress.md` | ✅ Giữ | Log endpoint/verify theo từng lượt |
-| `core-data-map.md` | 🔶 Có thể archive | Nội dung đã gộp vào snapshot này (Mục 4, 5A-5C) |
-| `warehouse-core-map.md` | 🔶 Có thể archive | Nội dung đã gộp vào snapshot này (Mục 4, 5B) |
-| `chat-refactor-map.md` | 🔶 Có thể archive | Nội dung đã gộp vào snapshot này (Mục 5E) |
-| `shop-order-product-core-plan.md` | 🔶 Có thể archive | Nội dung đã gộp vào snapshot này (Mục 5A, 5B) |
-| `chat-cskh-deploy-strategy.md` | 🔶 Có thể archive | Nội dung đã gộp vào snapshot này (Mục 5E) |
-| `chat-ai-agent-core-integration-plan.md` | 🔶 Có thể archive | Nội dung đã gộp vào snapshot này (Mục 5F) |
-| `chat-core-schema.md` | ✅ Giữ làm reference | Schema JSON chuẩn Message/Conversation/AI |
-| `facebook-crm-api.md` | ✅ Giữ | API spec đầy đủ cho Facebook CRM dev |
-| `shopee-required-permissions.md` | ✅ Giữ | Bảng quyền chi tiết từng endpoint Shopee |
-| `shopee-live-api-audit.md` | 🔶 Có thể archive | Đã lỗi thời (dry-run chưa chạy); thay bằng diagnostics live |
-| `shopee-real-action-audit.md` | ✅ Giữ | Audit table trạng thái thật từng tính năng |
-| `ui-design-system.md` | ✅ Giữ | Design tokens, rules layout, ví dụ chuẩn |
-| `ui-production-checklist.md` | ✅ Giữ | Checklist nghiệm thu UI |
-| `shophuyvan-ui-master-prompt_.md` | ✅ Giữ | Master prompt cho UI mới |
-| `marketplace-endpoint-master-checklist.md` | 🔶 Xem xét merge vào progress | Phần lớn trùng với `marketplace-endpoint-progress.md` |
-| `python-automation.md` | ✅ Giữ | Chi tiết Python runner, profile, job flow |
-| `prompt_codex_api_webhook_tmdt.md` | 🔶 Có thể archive | Prompt tạo API ban đầu, đã xong — thay bằng `facebook-crm-api.md` |
+| File | Dùng để |
+|---|---|
+| `README.md` | Index và mapping đường dẫn cũ |
+| `PROJECT-CURRENT-STATE.md` | Trạng thái, deploy, test và phần còn mở |
+| `SHOPHUYVAN-PROJECT-SNAPSHOT.md` | Snapshot kiến trúc và roadmap |
+| `features/core-warehouse.md` | Core/Warehouse, ownership, read/write path và migration |
+| `features/marketplace-api.md` | Endpoint progress/checklist, quyền và audit marketplace |
+| `features/chat-cskh.md` | Chat Core, AI CSKH, schema, deploy và transport |
+| `features/ui-ux.md` | UI master prompt, design system và production checklist |
+| `features/automation.md` | Python automation, runner, profile và browser helper |
+| `features/facebook-crm.md` | External API và webhook Facebook CRM |
+| `features/repository-operations.md` | Git workflow và cleanup worktree |
+| `contracts/`, `generated/`, `migrations/`, `audits/` | File cho tool/script hoặc SQL, không gộp vào prose |
+| `archive/` | Lịch sử đã đóng, không phải nguồn trạng thái hiện tại |
 
 ---
 
@@ -326,8 +318,7 @@ Sau khi gộp, các file docs được tổ chức như sau. **Chỉ cần giữ
 8. **Purchase Core — ghi thật production:** Dữ liệu lô nhập an toàn cần xác nhận trước khi confirm vào Core.
 
 ### Ưu tiên thấp — Tech debt
-9. **`marketplace-endpoint-master-checklist.md` merge vào progress:** Tránh 2 file trùng lặp.
-10. **`core-data-map.md`, `warehouse-core-map.md`, `chat-refactor-map.md` archive:** Sau khi snapshot này được confirm đủ.
+9. **Docs cleanup:** Đã gộp endpoint checklist/progress và các tài liệu feature ngày 2026-06-12.
 
 ---
 
@@ -338,7 +329,7 @@ Sau khi gộp, các file docs được tổ chức như sau. **Chỉ cần giữ
 ```
 Gửi cùng: file này (SHOPHUYVAN-PROJECT-SNAPSHOT.md)
 + PROJECT-CURRENT-STATE.md (nếu task liên quan deploy/changelog)
-+ file spec liên quan (vd: facebook-crm-api.md nếu task liên quan CRM)
++ file feature liên quan (vd: docs/features/facebook-crm.md nếu task liên quan CRM)
 
 Sau đó đặt câu hỏi cụ thể, ví dụ:
 - "Tôi muốn bật Shopee Voucher live-write. Cần làm gì theo thứ tự?"
@@ -354,4 +345,10 @@ Sau đó đặt câu hỏi cụ thể, ví dụ:
 
 ---
 
-*Snapshot này được tổng hợp từ: AGENTS.md, PROJECT-CURRENT-STATE.md, core-data-map.md, warehouse-core-map.md, chat-refactor-map.md, shop-order-product-core-plan.md, chat-cskh-deploy-strategy.md, chat-ai-agent-core-integration-plan.md, chat-core-schema.md, facebook-crm-api.md, shopee-live-api-audit.md, shopee-real-action-audit.md, shopee-required-permissions.md, ui-design-system.md, marketplace-endpoint-progress.md, marketplace-endpoint-master-checklist.md, python-automation.md, prompt_codex_api_webhook_tmdt.md, shophuyvan-ui-master-prompt_.md, ui-production-checklist.md*
+*Snapshot này dùng cùng bộ tài liệu feature tại `docs/features/`; mapping nguồn cũ nằm trong `docs/README.md`.*
+> **Claude / UI lane note 2026-06-11:**
+> - `POST http://127.0.0.1:7096/api/local-ai-gateway/chat` chỉ là lane text-only, không upload binary file/ảnh thật.
+> - Nếu cần Claude review UI từ screenshot/code file thật, phải dùng Claude web/CDP visible để upload `.txt/.png` thật.
+> - Mặc định 1 profile Claude free = 1 prompt lớn, sau đó xoay profile khác vì quota rất ít.
+> - Prompt tiếng Việt dán trực tiếp vào Claude web có thể lỗi font/mojibake; nội dung dài nên để trong file `.txt` UTF-8 upload kèm, composer chỉ ghi nhắc việc ngắn.
+> - Khi review UI, phải yêu cầu Claude soi/click các vùng wireframe/reference chính để bám đúng layout, density, typography, spacing và flow UX.

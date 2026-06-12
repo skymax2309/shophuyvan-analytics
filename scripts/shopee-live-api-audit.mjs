@@ -139,6 +139,7 @@ const report = [
 ].join('\n')
 
 const scriptDir = path.dirname(fileURLToPath(import.meta.url))
-const outPath = path.resolve(scriptDir, '..', 'docs', 'shopee-live-api-audit.md')
+const outPath = path.resolve(scriptDir, '..', 'docs', 'generated', 'shopee-live-api-audit.md')
+fs.mkdirSync(path.dirname(outPath), { recursive: true })
 fs.writeFileSync(outPath, report, 'utf8')
 console.log(`Wrote ${outPath}`)

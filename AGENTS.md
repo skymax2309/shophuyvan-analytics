@@ -1,481 +1,361 @@
-# Hướng Dẫn Cho Codex / Agent
+# ShopHuyVan — Hướng Dẫn Cho Codex / Agent
 
-> UTF-8. PowerShell: chạy `chcp 65001` trước khi làm việc với file tiếng Việt.
+> File UTF-8. PowerShell: chạy `chcp 65001` trước khi xử lý tiếng Việt.
 
----
+## 1. Vai trò của AGENTS.md
 
-## 0A. Luật file AGENTS
+`AGENTS.md` chỉ giữ luật nền móng, routing Skill, ranh giới project, quy tắc an toàn, deploy và điều kiện hoàn thành.
 
-`AGENTS.md` chỉ giữ: luật gốc, quy tắc an toàn, profile, deploy, nguyên tắc bắt buộc.
+- Workflow nhiều bước hoặc checklist chi tiết → Skill.
+- Trạng thái, kiến trúc, mapping, endpoint progress → `docs/`.
+- Kiểm tra lặp lại → script/test.
+- Không đưa secret, token, cookie, session hoặc trạng thái đăng nhập vào AGENTS/Skill/docs.
+- File này phải dưới `30KB`.
 
-**Không nhồi** workflow dài, checklist chi tiết, template báo cáo hoặc kiến trúc vào đây.
+Thứ tự ưu tiên khi có xung đột:
 
-Quy tắc phân loại:
-1. Luật an toàn tối quan trọng → giữ trong `AGENTS.md`.
-2. Workflow nhiều bước dùng lại → tạo hoặc cập nhật Skill.
-3. Trạng thái dự án, mapping, endpoint progress → để trong `docs/`.
-4. Kiểm tra tự động → viết script/test.
-5. Nội dung dài hơn 30 dòng mà không phải luật gốc → tách Skill hoặc docs.
-6. **File không được vượt 30KB.**
+1. Yêu cầu trực tiếp hiện tại của user.
+2. `AGENTS.md`.
+3. Skill đúng domain.
+4. `docs/PROJECT-CURRENT-STATE.md`.
+5. Tài liệu lịch sử.
 
-Khi phát hiện quy trình dùng lại từ 2 lần trở lên → tạo hoặc cập nhật Skill, thêm một dòng tham chiếu ở đây.
+## 2. Luật nền móng — Warehouse/Core First
 
----
+**Thiếu gì thì nhập vào Nhà Kho trước. Màn hình chỉ lấy từ Nhà Kho. Không vá màn hình, không tạo nguồn dữ liệu thứ hai.**
 
-## 0B. Luật nền móng — Routing Skill
-
-Câu luật gốc: **"Thiếu gì thì nhập vào Nhà Kho trước. Màn hình chỉ lấy từ Nhà Kho. Không vá màn hình, không tạo nguồn dữ liệu thứ hai."**
-
-Luồng bắt buộc:
-```
+```text
 Sàn / API / import / browser helper / nhập tay
 → Warehouse Core / Nhà Kho Chuẩn
-→ Chat / OMS / Product / Dashboard / Profit / Export / CRM chỉ đọc lại từ Warehouse
+→ Chat / OMS / Product / Dashboard / Profit / Export / CRM chỉ đọc read-model
 ```
 
-| Khi làm... | Dùng Skill |
-|---|---|
-| Warehouse / Nhà Kho / bất kỳ Core nào | `shophuyvan-warehouse-core-guard` |
-| OMS / Core-first / read-model | `shophuyvan-core-first-guard` |
-| Python automation / Radar / runner / Seller Center | `shophuyvan-automation-guard` |
-| Label / tem / PDF / tracking / timeline | `shophuyvan-label-tracking-core-guard` |
-| Chat / CSKH / conversation / AI trả lời / gửi-sync tin sàn | `shophuyvan-chat-core-guard` |
-| Finance / phí / settlement / cost setting | `shophuyvan-finance-core-guard` |
-| Order / status / bucket / date scan | `shophuyvan-order-core-guard` |
-| Product Master / SKU / combo / variation / giá / tồn | `shophuyvan-product-core-guard` |
-| ADS / quảng cáo / campaign / adgroup / bid / budget | `shophuyvan-ads-core-guard` |
-| Sửa giao diện bất kỳ | `shophuyvan-ui-design-system-guard` |
-| UI / UX / layout / responsive / settings panel | `shophuyvan-ui-master-prompt` |
-| Giao diện vận hành / ADS UI / mobile-first | `shophuyvan-ui-end-user-guard` + `shophuyvan-ui-ux-master-skill` |
-| Dọn worktree / xóa file / cleanup legacy / audit code thừa | `shophuyvan-cleanup-guard` |
+Ownership bắt buộc:
 
-Routing Core bắt buộc:
-- Product/SKU/vốn/combo/purchase cost → Product/Warehouse Core.
-- Order/status/bucket → Order/Status Core.
+- Product/SKU/combo/giá/tồn/vốn/nội dung → Product/Warehouse Core.
+- Order/status/bucket/date → Order/Status Core.
 - Finance/phí/doanh thu/settlement → Finance Core.
 - Tem/PDF/chứng từ → Label Core.
 - Tracking/mã vận đơn/timeline → Tracking Core.
-- Chat/conversation → Chat Core.
-- Python runner/profile → Automation Guard.
+- Chat/conversation/message/send state → Chat Core.
+- ADS/campaign/bid/budget → ADS Core.
+- Python runner/profile/browser helper → Automation Guard.
 
-UI chỉ render read-model từ Core, **không tự tính nghiệp vụ**. Số `0` là dữ liệu thật; `null` là thiếu dữ liệu. Không ép `null` → `0`.
+UI chỉ render read-model. UI không tự tính business status, finance, cost, combo, capability hoặc marketplace mapping.
 
----
+`0` là dữ liệu thật. `null` là thiếu dữ liệu. Không dùng `value || 0` hoặc copy field khác để che dữ liệu thiếu.
 
-## 0C. Marketplace Endpoint Rule — BẮT BUỘC
+## 3. Đọc bắt buộc trước khi sửa
 
-**Shop có API thì phải dùng API. Không được báo "thiếu endpoint" rồi dừng.**
+1. `C:\Users\Admin\Downloads\CODEX_AGENT_RULES.md` — bắt buộc đọc trước mỗi phiên xử lý.
+2. `AGENTS.md`.
+3. Skill đúng domain trong bảng routing.
+4. `docs/README.md` nếu file tồn tại.
+5. `docs/PROJECT-CURRENT-STATE.md`.
+6. `docs/SHOPHUYVAN-PROJECT-SNAPSHOT.md`.
+7. `docs/features/core-warehouse.md` khi chạm Core/Warehouse.
+8. Tài liệu feature/endpoint đúng phạm vi.
 
-Shops API hiện tại:
-- Shopee: `chihuy1984`, `chihuy2309`, `phambich2312`
-- Lazada: `kinhdoanhonlinegiasoc@gmail.com`
+Không làm lại phần đã chốt trong `PROJECT-CURRENT-STATE.md`.
 
-**Luật không được vi phạm:**
-1. Thiếu endpoint → **mở Shopee/Lazada Open Platform tìm và nối vào**, không báo thiếu mà dừng.
-2. Endpoint tồn tại → thêm allowlist, adapter, preview, live-write, readback, log, Core writeback.
-3. Endpoint có nhưng thiếu quyền/token → ghi `api_permission_missing` hoặc `token_scope_missing`.
-4. Sau khi kiểm docs mà thật sự không có endpoint → mới ghi `endpoint_not_available`.
-5. Không dùng Seller Center fallback khi chưa chứng minh endpoint không tồn tại.
+## 4. Routing Skill
 
-Profile kiểm Open Platform: `E:\codex-chrome-profiles\shophuyvan-test`
+| Phạm vi | Skill bắt buộc |
+|---|---|
+| Warehouse / bất kỳ Core nào | `shophuyvan-warehouse-core-guard` |
+| OMS / Core-first / read-model | `shophuyvan-core-first-guard` |
+| Product/SKU/combo/giá/tồn/nội dung/listing | `shophuyvan-product-core-guard` |
+| Order/status/bucket/date scan | `shophuyvan-order-core-guard` |
+| Finance/phí/settlement/profit | `shophuyvan-finance-core-guard` |
+| Label/PDF/tracking/timeline | `shophuyvan-label-tracking-core-guard` |
+| Chat/CSKH/conversation/AI/send-sync | `shophuyvan-chat-core-guard` |
+| ADS/campaign/adgroup/bid/budget | `shophuyvan-ads-core-guard` |
+| Python/Radar/runner/browser helper/repo hygiene | `shophuyvan-automation-guard` |
+| Xoá file/cleanup/legacy/dirty data | `shophuyvan-cleanup-guard` |
+| Sửa UI/CSS/layout/copy/responsive | `shophuyvan-ui-design-system-guard` + `shophuyvan-ui-master-prompt` |
+| UI vận hành/mobile-first | `shophuyvan-ui-end-user-guard` + `shophuyvan-ui-ux-master-skill` |
+| Tiếp tục việc dở/handoff | `shophuyvan-progress-handoff` |
 
-Báo cáo cuối bắt buộc ghi: endpoint đã kiểm | đã dùng | thiếu quyền | không có | lý do fallback nếu có.
+Nguyên tắc UI bổ sung: cứ đụng đến giao diện thì phải đưa brief/ảnh/chức năng cho Claude tư vấn thiết kế trước nếu runtime Claude đang dùng được; nếu Claude hết quota thì chuyển Gemini tư vấn UI/UX, sau đó Codex mới copy/chỉnh theo Core/Warehouse guard và verify thật.
 
----
+Lane chạy AI local bắt buộc ghi nhớ để khỏi dò lại:
+- Status provider: `GET http://127.0.0.1:7096/api/local-ai-gateway/providers`
+- Chat lane tư vấn UI/code: `POST http://127.0.0.1:7096/api/local-ai-gateway/chat`
+- Nếu hỏi `Claude` hoặc `ChatGPT` qua lane local thì phải truyền `account_id` và `close_after=true` để runtime tự đóng tab/browser sau khi xong.
+- Nếu response trả `provider_session_unusable` hoặc báo session/quota lỗi ở Claude thì fallback sang `Gemini` ngay, không dừng ở mức báo lỗi.
+- Mỗi request phải gửi kèm: mục tiêu sửa, ràng buộc, file code liên quan, DOM/state hiện tại, vấn đề user phản ánh, output format mong muốn.
+- Với task UI/UX: ưu tiên `Claude`; nếu Claude không dùng được thì dùng `Gemini` ở local gateway, lấy patch plan ngắn gọn rồi mới implement.
+- Với task UI/UX: chỉ cần lấy tư vấn từ **một** nguồn là đủ; mặc định lấy `Claude` trước, chỉ fallback `Gemini` khi `Claude` lỗi session/quota/send hoặc không trả được phương án usable.
+- Khi hỏi AI về UI phải gửi **code thật/bundle code thật hoặc file đính kèm thật**, không chỉ gửi đường dẫn; trình tự chuẩn là gom bundle + ảnh màn hình → hỏi `Claude` trước bằng tool/runtime sẵn có của `ImageFlow` → chỉ fallback `Gemini` nếu `Claude` fail → copy phương án về repo để implement → đóng đúng runtime/profile đã mở sau khi xong.
+- Không mở lane Playwright/browser mới nếu `local-ai-gateway/chat` đang online và đủ dùng cho tác vụ text tư vấn, trừ khi user yêu cầu phải thấy trình duyệt thật.
+- Với task UI/UX hoặc tác vụ cần user quan sát AI runtime: bắt buộc mở trình duyệt visible/headful cho Claude/Gemini/ChatGPT. Không dùng hidden/headless/minimized để review UI; chỉ dùng gateway/API ẩn cho kiểm status hoặc khi user cho phép rõ.
+- Nếu buộc phải mở runtime CDP/browser cho Claude/Gemini/ChatGPT thì chỉ dùng chế độ visible/headful; không hidden, không minimized, không để user hiểu nhầm là agent đang chạy ẩn.
+- `POST /api/local-ai-gateway/chat` là lane text-only: gửi được prompt text, không upload binary file/ảnh thật. Nếu task UI cần Claude xem screenshot/code file thật thì phải dùng Claude web/CDP visible để upload file `.txt/.png` thật, không chỉ nêu đường dẫn local.
+- Với Claude free quota: mặc định coi mỗi profile/account chỉ dùng cho **một prompt lớn**. Không spam follow-up nhiều lần trên cùng profile; nếu cần hỏi tiếp thì xoay sang profile Claude khác trước, hết vòng mới fallback Gemini.
+- Khi dùng Claude để review UI/UX, phải bám đúng screenshot reference/wireframe: mở ảnh, click/soi các vùng layout chính của reference rồi mới kết luận patch plan. Không chỉ nhìn tổng quan rồi trả lời chung chung.
+- Prompt tiếng Việt dán trực tiếp vào Claude web có thể bị lỗi font/mojibake trong composer. Ưu tiên đính kèm file UTF-8 (`.txt`) chứa brief/code bundle, còn prompt gõ trong composer phải ngắn, ít dấu, chỉ dùng để hướng dẫn Claude đọc file đã upload và trả đúng format.
 
-## 0D. Project Current State Rule
+Nguyên tắc UI cho người vận hành: được phép thiết kế giao diện PC và mobile khác nhau nếu giúp thao tác rõ hơn. Mọi nút chính phải dễ thấy, dễ bấm với người không rành máy tính; trạng thái thành công/cảnh báo/lỗi phải có màu xanh/vàng/đỏ rõ ràng; bố cục phải phân nhóm, ít rối, không dồn quá nhiều chức năng vào một vùng.
 
-Trước khi sửa code, phải đọc theo thứ tự:
-1. `AGENTS.md` (file này)
-2. Skill tương ứng với task (xem bảng 0B)
-3. `docs/PROJECT-CURRENT-STATE.md` — bộ nhớ điều phối chính, **không làm lại phần đã chốt**
-4. `docs/SHOPHUYVAN-PROJECT-SNAPSHOT.md` — bản đồ tổng thể kiến trúc, shop map, Core map
+Nguyên tắc AI runtime bổ sung: có thể dùng ImageFlow local runtime Claude/ChatGPT/Gemini; dữ liệu đầu vào phải lấy từ Product/Chat/Warehouse Core, output AI chỉ là nháp/chờ duyệt cho tới khi operator xác nhận. Nếu API key hết quota/lỗi quyền thì fallback sang runtime local ưu tiên Gemini, sau đó ChatGPT, không fake kết quả.
 
-Sau mỗi lượt sửa phải cập nhật `PROJECT-CURRENT-STATE.md`: phần đã xong | phần còn mở | route/file chuẩn | deploy version | test pass/fail | lỗi còn lại | tài nguyên đã xóa | legacy cần audit | cấm kỵ mới.
+Runtime cleanup bắt buộc: sau khi dùng xong Claude/Gemini/ChatGPT runtime hoặc Chrome profile phụ để hỏi/verify, phải đóng đúng tab/profile/runtime do lượt đó mở; không để profile chạy nền gây nặng RAM.
 
-Sau mỗi lượt cleanup/dọn worktree: ghi thêm docs nào đã archive, nhánh nào đã xóa, `.gitignore` đã cập nhật chưa.
+Rule vận hành AI runtime — bắt buộc, không được vi phạm:
+- Không dùng profile/account đang có job khác chạy dở hoặc đang online ở lane khác.
+- Trước khi mở Claude/Gemini/ChatGPT runtime phải kiểm tra account/profile active; nếu đang bận thì xoay sang account/profile khác.
+- Không dùng lane UIA/desktop automation nếu nó chiếm chuột hoặc bàn phím của máy user.
+- Với tác vụ hỏi AI để review UI/code, phải ưu tiên lane CDP/DOM/file-input không chiếm input của user; browser vẫn phải visible/headful nếu user yêu cầu thấy trình duyệt.
+- Browser AI runtime visible vẫn không được chiếm chuột/bàn phím; cấm UIA click/type nếu làm mất quyền điều khiển máy của user.
+- Khi mở Claude/Gemini/ChatGPT visible, phải chờ trang load xong và xác định rõ trạng thái cuối (`ready`, `login_required`, `quota_limited`, hoặc `session_unusable`) trước khi đóng/chuyển profile. Không được vừa mở chưa load xong đã tắt.
+- Nếu chưa chắc tab đã load xong, giữ nguyên trình duyệt visible và báo trạng thái cho user; chỉ đóng sau khi đã lưu kết quả hoặc user cho phép đóng.
+- Nếu chỉ còn cách chiếm chuột/phím mới làm được thì phải dừng và xin user xác nhận trước, không tự ý chạy.
 
----
+Routing AI bắt buộc:
+- Vấn đề cần giải pháp code: hỏi Claude và ChatGPT.
+- Vấn đề giao diện UI/UX: hỏi Claude và Gemini.
+- Nội dung đăng bài/listing: hỏi Gemini, bắt buộc kiểm chuẩn chính sách sàn và tự khóa website, số điện thoại, Zalo, Facebook hoặc thông tin kéo khách ra ngoài sàn.
+- Render/chỉnh ảnh sản phẩm: hỏi ChatGPT.
+- Chat AI/CSKH: hỏi ChatGPT và Gemini, nhưng prompt/context bắt buộc lấy từ Product Core/Chat Core/Warehouse Core; chỉ trả lời theo hình ảnh, nội dung, thông số, tồn/giá và chính sách thật đang có, không nói quá, không bịa đặt, không tự hứa ngoài dữ liệu.
 
-## 0E. Automation Browser Safety
+Nếu task thuộc nhiều domain, dùng tất cả guard liên quan nhưng chỉ đọc phần cần thiết.
 
-- Mọi profile automation chỉ nằm trong `E:\shophuyvan-python-automation\profiles\browser`.
-- **Chrome automation phải chạy visible/headful — không `--headless`, không minimized.** Log phải ghi `headless=false`.
-- **Kiểm automation thao tác phải log vào Codex browser extension. Nếu lỗi thì fix đến khi hết lỗi mới báo xong.**
-- Profile automation theo sàn:
-  - TikTok: `E:\shophuyvan-python-automation\profiles\browser\shophuyvan-runner-tiktok`
-  - Shopee no-API: `E:\shophuyvan-python-automation\profiles\browser\HuyVan_Bot_Data_khogiadungcona`
-  - Lazada manual: `E:\shophuyvan-python-automation\profiles\browser\HuyVan_Bot_Data_lazada_kinhdoanhonlinegiasoc`
-- Không dùng `E:\codex-chrome-profiles\shophuyvan-test` cho automation.
-- **Không `taskkill chrome.exe` toàn cục.** Chỉ đóng đúng PID do runner tạo, PID phải nằm trong lock file.
-- Runner phải có: lock/PID/heartbeat/pause/stop/cooldown/retry limit/backoff/`next_retry_at`.
-- TikTok không loop liên tục; chạy theo lịch nếu an toàn.
-- Tách riêng: `pull_orders`, `refresh_status`, `sync_detail`, `sync_finance`, `retry_label`.
-- Shop API không chạy Seller Center fallback; phải đi Open Platform/Worker API trước.
+## 5. Marketplace Endpoint First
 
----
+Shop có API phải đi Open Platform chính thức:
 
-## 0F. Code Hygiene
+- Shopee: `chihuy1984`, `chihuy2309`, `phambich2312`.
+- Lazada: `kinhdoanhonlinegiasoc@gmail.com`.
 
-Trước khi sửa: `git status`, phân biệt file đã bẩn từ trước và file sẽ sửa trong lượt này.
+Quy tắc:
 
-Không revert/xóa thay đổi cũ nếu không được yêu cầu. Không xóa file chưa rõ owner/caller.
+1. Thiếu endpoint → tra official Open Platform trước khi kết luận.
+2. Endpoint tồn tại → adapter → preview → approval → live-write → readback → action log → Core writeback.
+3. Có endpoint nhưng thiếu quyền → `api_permission_missing`.
+4. Token thiếu scope → `token_scope_missing`.
+5. Chỉ ghi `endpoint_not_available` sau khi đã kiểm official docs.
+6. Không dùng Seller Center/browser fallback cho shop API khi chưa chứng minh endpoint không tồn tại.
+7. Không dùng dữ liệu shop khác làm fallback.
 
-Code cũ không chạy song song với Core mới. Sau khi sửa phải dọn file thừa liên quan trực tiếp.
+Shop không API phải có luồng riêng: import/browser helper/manual. Không gắn nhãn “API sync”.
 
-Chỉ xóa file khi đã kiểm: không còn import, route registration, HTML/script load, service binding, scheduled/local helper gọi, test phụ thuộc, và `rg` toàn repo không còn caller.
+Profile kiểm Open Platform thủ công: `E:\codex-chrome-profiles\shophuyvan-test`.
 
-**Worktree policy:** Khi bắt đầu task, nếu `git status` có file ngoài scope → stage và commit file đã hoàn chỉnh theo nhóm logic, stash file dở dang không liên quan, chỉ sau khi worktree sạch mới bắt đầu làm việc.
+Sau mỗi phase marketplace, cập nhật `docs/features/marketplace-api.md`.
 
----
+## 6. Ranh giới project và thư mục
 
-## 0G. Cloudflare Resource Cleanup
+| Thành phần | Vị trí chuẩn |
+|---|---|
+| Frontend | `apps/fe/` |
+| Worker API chính | `apps/worker-api/` |
+| Chat Worker | `apps/chat-worker-api/` |
+| Python automation | `E:\shophuyvan-python-automation\oms_python` |
+| Chrome automation profiles | `E:\shophuyvan-python-automation\profiles\browser` |
+| Runtime/log/debug/screenshot | `E:\shophuyvan-runtime` |
+| Docs điều phối | `docs/` |
 
-Tài nguyên production — **không được đụng nếu không có yêu cầu rõ**:
+Không tạo Python automation trong repo analytics. Không để runtime artifact trong repo.
+
+Facebook CRM là project riêng tại `E:\FBSHV-CRM`. CRM chỉ đọc ShopHuyVan qua:
+
+`https://huyvan-worker-api.nghiemchihuy.workers.dev/api/external/*`
+
+Không copy Product Master sang CRM, không tự quyết giá cuối, không tự trừ tồn.
+
+## 7. Code và worktree hygiene
+
+Trước khi sửa:
+
+```powershell
+git status --short
+git diff --stat
+```
+
+- Phân biệt file bẩn có sẵn và file thuộc scope hiện tại.
+- Không stage, stash, commit, revert hoặc xoá thay đổi ngoài scope nếu user chưa yêu cầu.
+- Không sửa “tiện tay” lỗi không liên quan.
+- Không tạo implementation cũ và Core mới chạy song song.
+- Caller đang đi sai Core → chuyển caller trước, xoá legacy sau.
+- Không xoá file chưa rõ owner/caller.
+
+Chỉ xoá sau khi `shophuyvan-cleanup-guard` xác nhận không còn:
+
+- import/require/from
+- route registration
+- HTML/script/fetch/import động
+- binding/config
+- cron/queue/local helper
+- test/assert
+- production request/read path
+- reference trong cả analytics và Python automation
+
+Tài liệu trùng/legacy: chuyển nội dung duy nhất sang nguồn chuẩn trước khi xoá. Sổ audit Product: `docs/PRODUCT-CONTENT-DOC-AUDIT.md`.
+
+## 8. Cấu trúc và kích thước file
+
+Mọi file JS/TS/Python/Worker do agent tạo hoặc sửa phải dưới `30KB`.
+
+- File đang vượt `30KB` và nằm trong scope sửa → tách theo core logic / route / adapter / UI / helper.
+- Ngoại lệ duy nhất: generated/minified; phải có ghi chú generated.
+- Có từ hai file cùng prefix/feature → đặt trong folder feature.
+- Không tạo wrapper mỏng chỉ để re-export.
+- Không tạo file `*_new`, `*_fix`, `*_final`, `*_clean` nếu không có migration plan và xoá file cũ trong cùng lượt.
+
+## 9. Automation Browser Safety
+
+- Chrome automation phải visible/headful, không headless, không minimized; log `headless=false`.
+- Không dùng profile `E:\codex-chrome-profiles\shophuyvan-test` cho automation.
+- Không `taskkill chrome.exe`; chỉ đóng PID do runner tạo và có trong lock/status.
+- Runner phải có lock, PID, heartbeat, pause, stop, cooldown, retry limit, backoff, `next_retry_at`.
+- TikTok không loop liên tục.
+- Tách action: `pull_orders`, `refresh_status`, `sync_detail`, `sync_finance`, `retry_label`.
+- `queued` hoặc `running` không được tính là pass.
+- Không gọi ship/arrange/confirm/cancel/refund/handover nếu user chưa cho phép rõ và chưa có guard.
+
+Profile automation:
+
+- TikTok: `E:\shophuyvan-python-automation\profiles\browser\shophuyvan-runner-tiktok`.
+- Shopee no-API: `E:\shophuyvan-python-automation\profiles\browser\HuyVan_Bot_Data_khogiadungcona`.
+- Lazada manual: `E:\shophuyvan-python-automation\profiles\browser\HuyVan_Bot_Data_lazada_kinhdoanhonlinegiasoc`.
+- WhatsApp: `E:\shophuyvan-python-automation\profiles\browser\shophuyvan-runner-whatsapp`; mỗi account dùng đúng một folder tên số điện thoại dạng `0xxxxxxxxx`, không dùng prefix `session-` hoặc tên legacy.
+
+## 10. Auth profile và deploy
+
+Secret local nằm trong `profiles.local.json`; không commit hoặc log.
+
+| Profile | Project path | GitHub repo | Cloudflare account |
+|---|---|---|---|
+| `DuAn_shophuyvan-analytics` | `E:\shophuyvan-analytics` | `skymax2309/shophuyvan-analytics` | `efe50fab1dd644088d681fb14a4838ae` |
+| `DuAn_FBSHV_CRM` | `E:\FBSHV-CRM` | `FacebookSHV/FBSHV-CRM` | `3d1e8c3bd1f4f9ace7388e60dd11fbed` |
+| `DuAn_shophuyvan.vn` | `E:\WEB\website shop huy van\shophuyvan` | `shophuyvan/shophuyvan` | `7f99645b54f99e54fbdc5189dc6309d1` |
+| `shophuyvan-chat-api` | `E:\shophuyvan-analytics\apps` | `skymax2309/shophuyvan-analytics` | `39cf0fe9b3eda88bda53e369770cabeb` |
+
+Trước push/deploy:
+
+```powershell
+git remote -v
+git branch --show-current
+git config user.name
+git config user.email
+npx wrangler whoami
+```
+
+- CWD, remote và profile phải khớp.
+- Account Cloudflare không khớp hoặc auth lỗi → dừng deploy.
+- Chat deploy riêng bằng profile `shophuyvan-chat-api`.
+- Không deploy Worker chính khi chỉ sửa Chat.
+- Không deploy Chat Worker khi chỉ sửa Worker chính.
+
+## 11. Tài nguyên production không được tự xoá
+
 - D1: `huyvan-analytics-db`
-- Worker: `huyvan-worker-api`
-- Worker/static: `shophuyvan-analytics`
+- Worker API: `huyvan-worker-api`
+- Static Worker: `shophuyvan-analytics`
 - Chat Worker: `shophuyvan-chat-api`
 - R2: `huyvan-storage`
 
-Nếu phát hiện tài nguyên tạo nhầm: ghi tên → chỉ xóa khi user xác nhận → list lại sau xóa → `rg` repo xóa reference → cập nhật `docs/PROJECT-CURRENT-STATE.md`.
+Chỉ xoá khi user xác nhận rõ. Sau xoá phải list lại tài nguyên, xoá reference trong repo và cập nhật `PROJECT-CURRENT-STATE.md`.
 
----
+## 12. Encoding
 
-## 1. Nguyên Tắc Hoàn Thành — KHÔNG ĐƯỢC VI PHẠM
-
-**Không được báo đã xong nếu chưa kiểm tra thật.**
-
-| Loại việc | Điều kiện "xong" |
-|---|---|
-| Sửa code/logic | Deploy + mở đúng màn hình + bấm đúng nút/flow vừa sửa + không còn lỗi |
-| Sửa UI | Mở giao diện thật + kiểm mobile/tablet/PC + tất cả pass |
-| Fix lỗi do user báo | Vào đúng chỗ báo lỗi + bấm chạy + thấy chạy được mọi tính năng + không còn lỗi |
-| Automation | Log Codex extension hiện đúng từng thao tác + không còn lỗi |
-| ADS live-write | Readback từ sàn khớp + ghi `ads_action_logs` + OMS production hiện đúng |
-| Deploy | `wrangler whoami` khớp profile + kiểm production thật |
-
-**Khi sửa UI:** phải mở giao diện thật, kiểm mobile first → tablet → PC. Không pass nếu bất kỳ thiết bị nào còn lỗi layout/tràn ngang/khó bấm.
-
----
-
-## 2. Chrome Profile
-
-Không dùng profile mặc định. Không dùng lẫn profile giữa các project.
-
-| Profile | Path | Dùng cho |
-|---|---|---|
-| ShopHuyVan chính | `E:\codex-chrome-profiles\shophuyvan-test` | OMS, admin web, ShipXanh, GitHub SHV, Cloudflare SHV, Shopee/Lazada Open Platform |
-| Facebook CRM | `E:\codex-chrome-profiles\fbshv-meta` | Facebook CRM, Meta tools, GitHub FBSHV, Cloudflare FBSHV |
-
-Nếu profile chưa đăng nhập → dừng, yêu cầu user đăng nhập thủ công.
-
----
-
-## 2A. Auth Profile — Đa Dự Án
-
-Secret local: `profiles.local.json` — chỉ trên máy local, không commit, không log token.
-
-| Profile name | GitHub | Repo | Project path | CF account |
-|---|---|---|---|---|
-| DuAn_shophuyvan-analytics | `skymax2309` | `skymax2309/shophuyvan-analytics` | `E:\shophuyvan-analytics` | `efe50fab1dd644088d681fb14a4838ae` |
-| DuAn_FBSHV_CRM | `FacebookSHV` | `FacebookSHV/FBSHV-CRM` | `E:\FBSHV-CRM` | `3d1e8c3bd1f4f9ace7388e60dd11fbed` |
-| DuAn_shophuyvan.vn | `shophuyvan` | `shophuyvan/shophuyvan` | `E:\WEB\website shop huy van\shophuyvan` | `7f99645b54f99e54fbdc5189dc6309d1` |
-| shophuyvan-chat-api | `shophuyvan-chat` | `skymax2309/shophuyvan-analytics` (mono-repo) | `E:\shophuyvan-analytics\apps` | `39cf0fe9b3eda88bda53e369770cabeb` |
-
-Trước khi deploy phải xác định profile theo thứ tự:
-1. So khớp CWD với `project_path` / `wrangler_path`.
-2. So khớp `git remote -v` với `git_repo`.
-3. Nếu mơ hồ → dừng và hỏi user.
-
-Token Cloudflare chỉ đọc từ `profiles.local.json`, set vào env process hiện tại. Sau đó kiểm:
-```bash
-npx wrangler whoami
-```
-Nếu lỗi auth hoặc account id không khớp → **dừng deploy**.
-
-Trước mỗi push/deploy:
-```bash
-git remote -v && git branch --show-current && git config user.name && git config user.email
-```
-
----
-
-## 2B. Encoding UTF-8
-
-Mọi file phải UTF-8. Nếu thấy `Ã`, `áº`, `Ä`, `â€` → file bị mojibake, dừng không commit.
-
-PowerShell: `chcp 65001` trước khi làm việc với file tiếng Việt.
-
-Kiểm sau khi sửa: `rg "Ã|áº|Ä" --type md --type js --type html --type py`
-
----
-
-## 2C. Deploy Chat/CSKH
-
-Chat là service riêng — Worker `shophuyvan-chat-api`, D1 `shophuyvan-chat-db`, R2 `shophuyvan-chat-files`.
-
-Không deploy Chat bằng profile Worker chính. Không deploy Worker chính khi chỉ làm Chat.
-
-Khi path mơ hồ: `apps/chat-worker-api`, `apps/chat-admin-ui`, `apps/fe/js/dashboard/chat`, `/api/chat/*` → profile `shophuyvan-chat-api`. Còn lại → profile `DuAn_shophuyvan-analytics`.
-
-Sau deploy Chat phải kiểm thật: mở Chrome `shophuyvan-test` → gửi tin an toàn → không duplicate → trạng thái đúng → kiểm mobile/tablet/PC.
-
----
-
-## 3. Tách Project ShopHuyVan / Facebook CRM
-
-2 project khác nhau, **không bao giờ deploy lẫn**.
-
-Facebook CRM chỉ đọc ShopHuyVan qua External API `https://huyvan-worker-api.nghiemchihuy.workers.dev/api/external/*`. Không tự copy Product Master, không tự quyết giá cuối, không tự trừ tồn.
-
----
-
-## 4. Deploy & Kiểm Thật
-
-Sau sửa code:
-1. `node --check` / `python -m py_compile` tương ứng.
-2. Deploy đúng phần bị ảnh hưởng (Pages/static hoặc Worker API).
-3. **Mở web thật → bấm nút thật → xem kết quả thật.**
-4. Báo: đã sửa gì | deploy phần nào | kiểm tra thực tế gì | kết quả | phần chưa kiểm và lý do.
-
-**Không được báo ổn định nếu mới test local.**
-
----
-
-## 5. UI Responsive
-
-Mọi giao diện mới hoặc sửa phải pass **mobile → tablet → PC**.
-
-- Mobile first. Dễ bấm, chữ rõ, nút đủ lớn, không tràn ngang.
-- Mobile: card/list thay table. Tablet: table co giãn hoặc scroll ngang rõ. PC: table đầy đủ.
-- Bảng số liệu phải căn phải/tabular. Badge phải nói vấn đề thật. Action phải là nút riêng.
-- Không lạm dụng tooltip/icon `?`.
-- Tham khảo ShipXanh bằng profile `shophuyvan-test` khi cần chuẩn UI.
-- **Không báo UI pass nếu chưa kiểm đủ desktop/tablet/mobile.**
-
-Chi tiết token/color/spacing/UX: đọc Skill `shophuyvan-ui-master-prompt` và `shophuyvan-ui-design-system-guard`.
-
----
-
-## 6. ADS UI — Vận Hành Ra Quyết Định
-
-ADS UI phải theo hướng vận hành, **không hiển thị module kỹ thuật**.
-
-Người dùng mở màn hình phải thấy ngay: tổng chi ADS kỳ này, hiệu quả tổng (ROAS/ACOS/lãi sau ADS), SKU nào cần giảm/dừng + lý do, nút hành động rõ.
-
-Không được render: `payload`, `endpoint`, `route`, `request_id`, `cache`, `guard`, `read-model`, `Core`, `raw response`, `JSON`.
-
-Chi tiết ADS Core contract/live-write: đọc Skill `shophuyvan-ads-core-guard`.
-
----
-
-## 7. Finance Core
-
-Mọi luồng phải dùng cùng nguồn số liệu:
-```
-API sàn → Finance Core chuẩn hóa → Snapshot D1 → Dashboard/OMS/Chat/Profit/Export đọc lại
-```
-
-Giá vốn **không phải số cố định theo SKU**. Mỗi lần nhập tạo lô có `landed_cost_per_unit` riêng. Warehouse Core tính `current_cost` theo tồn còn lại.
-
-Taxonomy bắt buộc:
-- `shop_discount` không thuộc `Phí sàn`.
-- `marketplace_fee_total` chỉ gồm khoản sàn thu.
-- `actual_income` / settlement: không trừ lại phí đã nằm trong settlement; chỉ trừ giá vốn, ADS, PiShip, phí ngoài ví.
-- Số `0` là dữ liệu thật; `null` là thiếu. Không ép missing thành `0`.
-- Shop có API → dùng số liệu API. Shop chưa có API → fallback cost setting, UI phải hiện badge `Fallback`/`Estimated`.
-- Nếu số liệu lệch giữa các trang → sửa Core trước, không patch riêng từng page.
-
-Chi tiết taxonomy/fee-breakdown/TikTok settlement: đọc Skill `shophuyvan-finance-core-guard`.
-
----
-
-## 8. Product Master
-
-Product/SKU/giá/tồn/combo/ảnh/trạng thái phải đi qua Product Master.
-
-```
-API sàn / import / nhập tay → Product Master → Snapshot D1 → Dashboard/OMS/Chat/Facebook CRM đọc lại
-```
-
-Facebook CRM chỉ đọc qua `/api/external/*`, không tự quyết giá cuối, không tự trừ tồn.
-
-Nếu SKU/giá/tồn lệch → sửa Product Master trước. Chi tiết: Skill `shophuyvan-product-core-guard`.
-
----
-
-## 9. Shop API vs Shop Không API
-
-Tách luồng ngay từ đầu — không dùng chung một luồng mơ hồ.
-
-**Shop có API:** ưu tiên API, lưu snapshot, hiển thị source rõ. Thiếu endpoint → tra Open Platform, không báo thiếu mà dừng.
-
-**Shop không có API:** dùng luồng riêng (import/browser helper/thao tác tay/cost setting). Không gắn nhãn "đồng bộ API" cho shop chưa có API.
-
-Mọi màn hình phải hiện rõ shop đang ở chế độ nào.
-
----
-
-## 10. Marketplace Endpoint Checklist
-
-Sau mỗi phase Shopee/Lazada/TikTok, cập nhật bắt buộc:
-- `docs/marketplace-endpoint-progress.md`
-
-Phải ghi: trạng thái đã xong/đang làm/chưa làm/bị khóa | shop có API làm được gì | shop không API fallback thế nào | bước tiếp theo.
-
-Không được chỉ báo trong chat mà không cập nhật repo.
-
----
-
-## 11. Chat Sàn
-
-Chat là luồng vận hành chính — không chấp nhận "loading mãi, lâu lâu mới lên".
-
-Mỗi shop/kênh chat phải có đủ:
-- `shop_chat_mode`: `api` / `browser_helper` / `manual` / `disabled`
-- `send_capability`: `official_api` / `bridge` / `manual_only` / `none`
-- `sync_capability`: `webhook` / `polling_api` / `browser_helper` / `manual_import` / `none`
-
-Gửi tin phải append ngay với `status=sending`, lưu DB trước, gọi adapter sau. Chỉ ghi `sent` khi API/bridge trả thành công thật.
-
-AI auto-send chỉ bật khi `send_capability = official_api` hoặc `bridge` và có rule an toàn đã verify production.
-
-Chi tiết Chat Core/sync/duplicate/AI an toàn: đọc Skill `shophuyvan-chat-core-guard`.
-
----
-
-## 12. Cấu Trúc Code
-
-| Phần | Vị trí |
-|---|---|
-| Frontend tĩnh | `apps/fe/` — pages: `apps/fe/pages`, logic: `apps/fe/js/dashboard|modules|admin` |
-| Worker API | `apps/worker-api/` — routes: `src/routes`, DB helper: `src/utils`, Core: `src/core` |
-| Chat Worker | `apps/chat-worker-api/` |
-| Python automation | `E:\shophuyvan-python-automation\oms_python` — không tạo Python mới trong repo chính |
-
-Frontend chỉ hiển thị và gọi API. Backend/Core giữ nghiệp vụ và chuẩn hóa.
-
----
-
-## 12A. Giới Hạn Kích Thước File — BẮT BUỘC
-
-**Mọi file JS/TS/Python/Worker không được vượt 30KB.**
-
-| Tình huống | Hành động bắt buộc |
-|---|---|
-| File đang tạo mới sắp vượt 30KB | Phải tách thành module nhỏ hơn ngay |
-| File hiện có đã vượt 30KB | Phải tách trong cùng phạm vi đang sửa, không để nợ |
-| Không biết tách theo hướng nào | Tách theo nhóm chức năng: core logic / UI handlers / API calls / helpers |
-
-Kiểm sau mỗi lần tạo/sửa file lớn:
-```bash
-find apps -name "*.js" -size +30k -not -path "*/node_modules/*"
-```
-
-File vượt 30KB **không được commit** nếu chưa tách. Ngoại lệ: file generated tự động phải ghi `// generated, do not edit`.
-
----
-
-## 12B. Tổ Chức Folder
-
-File thuộc tính năng nào thì nằm trong folder của tính năng đó.
-
-Luật áp dụng:
-1. Nếu có ≥ 2 file cùng prefix (`sku-*`, `var-*`, `chat-*`...) → phải có folder riêng chứa chúng.
-2. Khi tạo file mới, kiểm xem đã có folder tính năng tương ứng chưa. Có rồi → bỏ vào đó. Chưa → tạo folder trước.
-3. Khi sửa file trong một tính năng → dọn file rác cùng tính năng còn nằm ngoài folder nếu phạm vi cho phép.
-4. Không tạo "wrapper mỏng" chỉ để import rồi re-export.
-5. Không để file debug/test/generated lẫn vào folder production.
-
----
-
-## 13. Báo Cáo Cuối Mỗi Lần Làm
-
-Không được chỉ nói "đã xong" chung chung. Phải ghi:
-
-1. Đã làm được gì / đang khóa gì.
-2. Shop có API chạy theo cách nào / shop không API fallback thế nào.
-3. Endpoint đã kiểm | đã dùng | thiếu quyền | không có.
-4. Deploy môi trường nào / version nào.
-5. Đã kiểm mobile/tablet/PC thật chưa — kết quả.
-6. Còn thiếu endpoint/quyền gì.
-7. Bước tiếp theo.
-
----
-
-## 14. Quy Tắc Dữ Liệu Bẩn
-
-Nếu phát hiện dữ liệu bẩn/lệch/trùng → ưu tiên làm sạch trước rồi mới tiếp tục. Không để nợ kéo dài.
-
-Khi làm sạch phải ghi: nguyên nhân | phạm vi shop/sàn | cách làm sạch | đã sửa thật gì | chờ xử lý tiếp gì.
-
----
-
-## 15. Tính Năng Mới — Tư Vấn Trước
-
-Với tính năng ảnh hưởng rộng (finance, chat, AI auto-reply, automation, kiến trúc): đưa ra nhiều phương án (ưu/nhược/request/rủi ro/maintain) và **hỏi/chốt với user trước khi làm**.
-
-Luôn ưu tiên: một Core chuẩn hóa → một nơi đồng bộ → nhiều màn hình chỉ đọc lại.
-
----
-
-## 16. Tạo Skill Mới
-
-Tạo Skill khi: quy trình dùng lại ≥ 2 lần, nội dung dài hơn 30 dòng, không phải luật gốc.
-
-Skill phải có: `SKILL.md`, điều kiện tự kích hoạt, checklist báo cáo cuối nếu workflow cần, test/browser verification nếu liên quan code/deploy.
-
-Không đưa vào Skill: secret/token/cookie/session, dữ liệu tạm, trạng thái login, nội dung chưa ổn định.
-
-Sau khi tạo Skill → thêm một dòng tham chiếu vào `AGENTS.md`, xóa nội dung chi tiết khỏi đây.
-
----
-
-## 17. Mode Gọi Nhanh (Không cần nhớ tên kỹ thuật)
-
-User chỉ cần nói theo "loại việc", Codex tự map skill + agent phù hợp.
-
-| User nói | Codex map |
-|---|---|
-| "Sửa UI", "bố cục", "responsive", "mobile" | UI mode: `shophuyvan-ui-design-system-guard` + `shophuyvan-ui-master-prompt` + `shophuyvan-ui-end-user-guard` |
-| "OMS/Core/read-model", "order/status/bucket" | Core mode: `shophuyvan-core-first-guard` + `shophuyvan-order-core-guard` |
-| "Product/SKU/combo/giá/tồn" | Product mode: `shophuyvan-product-core-guard` + `shophuyvan-warehouse-core-guard` |
-| "Finance/phí/settlement/profit" | Finance mode: `shophuyvan-finance-core-guard` + `shophuyvan-warehouse-core-guard` |
-| "Chat/CSKH/conversation/sync" | Chat mode: `shophuyvan-chat-core-guard` + `shophuyvan-core-first-guard` |
-| "ADS/campaign/bid/budget" | ADS mode: `shophuyvan-ads-core-guard` + `shophuyvan-ui-end-user-guard` |
-| "Automation/runner/cron/browser helper" | Automation mode: `shophuyvan-automation-guard` |
-| "Kiểm tra API/endpoint/docs trước" | API-doc mode: docs_researcher trước, implement sau |
-| "Review trước deploy" | Review mode: security-review + verification-loop |
-| "Dọn code/cleanup/worktree" | Cleanup mode: `shophuyvan-cleanup-guard` |
-| "Tiếp tục việc đang dở/handoff" | Đọc `PROJECT-CURRENT-STATE.md` trước, sau đó tiếp tục |
-
-Mẫu lệnh nhanh:
-- `"UI mode + Review mode cho task này"`
-- `"Core mode cho OMS, sau đó Review mode"`
-- `"API mode trước, xong mới implement"`
-- `"Cleanup mode, dọn worktree sạch"`
-
----
-
-## 18. ECC Hook Bridge — Auto Chạy Mọi Task Sửa Code
-
-Script:
-- `C:\Users\Admin\.codex\scripts\ecc-hook-bridge\run-ecc-mode.ps1`
-
-**Bắt buộc chạy 3 pha cho mọi task có sửa code** (không cần user nhắc):
+- Mọi file UTF-8.
+- Không commit chuỗi mojibake mới.
+- Sau khi sửa tiếng Việt, kiểm scope thay đổi bằng marker mojibake phổ biến theo Skill UI/encoding. Không để literal marker xuất hiện trong tài liệu hướng dẫn nếu không phải fixture test.
 
 ```powershell
-# 1. Trước khi sửa file
-powershell -NoProfile -ExecutionPolicy Bypass -File C:\Users\Admin\.codex\scripts\ecc-hook-bridge\run-ecc-mode.ps1 -Mode before-edit -RepoPath <repo-path> -Profile standard
-
-# 2. Sau khi sửa file
-powershell -NoProfile -ExecutionPolicy Bypass -File C:\Users\Admin\.codex\scripts\ecc-hook-bridge\run-ecc-mode.ps1 -Mode after-edit -RepoPath <repo-path> -Profile standard
-
-# 3. Trước khi báo xong/deploy
-powershell -NoProfile -ExecutionPolicy Bypass -File C:\Users\Admin\.codex\scripts\ecc-hook-bridge\run-ecc-mode.ps1 -Mode before-final -RepoPath <repo-path> -Profile standard
+rg "<mojibake-marker-pattern>" <changed-files>
 ```
 
-Profile: `minimal` (cảnh báo nhẹ) | `standard` (chặn secret-like pattern) | `strict` (chặn thêm debugger/console.log).
+Kết quả toàn repo có thể chứa fixture hoặc lỗi legacy; phải phân biệt lỗi mới với dữ liệu test/historical.
 
-Nếu `before-edit` hoặc `before-final` trả về non-zero → **dừng**, báo cáo finding, xin hướng xử lý trước khi tiếp tục.
+## 13. Điều kiện hoàn thành
+
+Không báo “xong” nếu chưa kiểm thật.
+
+| Loại việc | Điều kiện hoàn thành |
+|---|---|
+| Backend/Core | Test/syntax pass, deploy đúng Worker, API/Core readback thật |
+| UI | Deploy static, mở màn hình thật, thao tác đúng flow, mobile → tablet → desktop pass |
+| Fix lỗi user báo | Tái hiện đúng lỗi, sửa, chạy lại đúng nút/flow, lỗi không còn |
+| Automation | Job chạy thật, business log đủ, Core readback, OMS production đúng |
+| Marketplace live-write | Preview, admin approval, API response, readback sàn, action log, Core writeback |
+| ADS live-write | Readback sàn khớp và có `ads_action_logs` |
+| Deploy | Profile/account đúng và production verification pass |
+
+Không gọi hành động marketplace nguy hiểm chỉ để “test”. Dùng SKU/order/campaign an toàn và phạm vi nhỏ.
+
+## 14. UI và domain invariants
+
+- UI phải mobile-first và không tràn ngang.
+- Mobile ưu tiên card/list; tablet co giãn/scroll rõ; desktop hiển thị đầy đủ.
+- không báo UI pass nếu chưa kiểm đủ desktop/tablet/mobile.
+- Số liệu căn phải/tabular; action là nút rõ ràng.
+- Không render payload, endpoint, route, request ID, raw JSON hoặc tên module kỹ thuật cho operator.
+- ADS UI phải giúp quyết định tăng/giảm/dừng, không phải màn debug.
+- Finance: `shop_discount` không thuộc `marketplace_fee_total`; không trừ phí/voucher hai lần.
+- Product: combo price/cost/stock tính tại Product Core; không vá trong UI.
+- Chat: lưu message `sending` trước, chỉ `sent` khi adapter trả thành công thật; không fake success.
+
+Chi tiết domain nằm trong Skill tương ứng, không lặp lại ở đây.
+
+## 15. Project state và docs
+
+Sau mỗi lượt sửa code phải cập nhật đầu `docs/PROJECT-CURRENT-STATE.md`:
+
+- scope và Core owner
+- file/route/field chuẩn
+- phần đã xong và còn mở
+- endpoint đã kiểm/đã dùng/thiếu quyền/không có
+- test pass/fail
+- deploy version
+- production verification
+- tài nguyên/file đã xoá
+- legacy còn audit
+
+Nguồn docs:
+
+- Điểm vào: `docs/README.md`.
+- Trạng thái: `docs/PROJECT-CURRENT-STATE.md`.
+- Snapshot: `docs/SHOPHUYVAN-PROJECT-SNAPSHOT.md`.
+- Core/Warehouse: `docs/features/core-warehouse.md`.
+- Endpoint marketplace: `docs/features/marketplace-api.md`.
+- Chat/CSKH: `docs/features/chat-cskh.md`.
+- UI/UX: `docs/features/ui-ux.md`.
+- Automation: `docs/features/automation.md`.
+
+Không tạo thêm file “current state”, “snapshot” hoặc “progress” cạnh tranh.
+
+## 16. Hook Bridge bắt buộc khi sửa code
+
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File C:\Users\Admin\.codex\scripts\ecc-hook-bridge\run-ecc-mode.ps1 -Mode before-edit -RepoPath E:\shophuyvan-analytics -Profile standard
+powershell -NoProfile -ExecutionPolicy Bypass -File C:\Users\Admin\.codex\scripts\ecc-hook-bridge\run-ecc-mode.ps1 -Mode after-edit -RepoPath E:\shophuyvan-analytics -Profile standard
+powershell -NoProfile -ExecutionPolicy Bypass -File C:\Users\Admin\.codex\scripts\ecc-hook-bridge\run-ecc-mode.ps1 -Mode before-final -RepoPath E:\shophuyvan-analytics -Profile standard
+```
+
+`before-edit` hoặc `before-final` non-zero → dừng và báo finding.
+
+## 17. Thay đổi phạm vi rộng
+
+Finance, Chat auto-send, AI auto-reply, automation, live-write marketplace hoặc kiến trúc rộng phải:
+
+1. Nêu phương án và trade-off.
+2. Chốt nguồn chuẩn/Core owner.
+3. Chốt risk, rollback và verification.
+4. Được user xác nhận trước khi mở live-write hoặc refactor diện rộng.
+
+Mặc định triển khai an toàn: schema/read-model/preview/dry-run trước, live-write sau.
+
+## 18. Báo cáo cuối
+
+Báo cáo phải nêu ngắn gọn:
+
+1. Đã làm gì và Core nào sở hữu.
+2. Route/file/field thay đổi.
+3. Shop API và shop không API đi theo đường nào.
+4. Endpoint đã kiểm | đã dùng | thiếu quyền | không có | fallback.
+5. Test, deploy, readback và production verification.
+6. Mobile/tablet/desktop nếu có UI.
+7. File legacy đã xoá/deprecate và bằng chứng caller audit.
+8. Phần còn mở và bước tiếp theo.

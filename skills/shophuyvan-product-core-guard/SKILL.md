@@ -25,9 +25,7 @@ Use this skill before editing Product Master, SKU, variation mapping, combo, sto
 
 - `AGENTS.md`
 - `docs/PROJECT-CURRENT-STATE.md`
-- `docs/warehouse-core-map.md`
-- `docs/core-data-map.md`
-- `docs/shop-order-product-core-plan.md`
+- `docs/features/core-warehouse.md`
 
 ## Verification
 
