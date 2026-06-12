@@ -154,8 +154,10 @@
         </div>
         ${offlineMessage ? `
           <div class="settings-whatsapp-start-card">
-            <b>Máy local chưa phản hồi</b>
-            <p>${escapeHtml(offlineMessage)}</p>
+            <div>
+              <b>Máy local chưa phản hồi</b>
+              <p>${escapeHtml(offlineMessage)}</p>
+            </div>
             <button class="btn primary" type="button" data-whatsapp-start="1">Bật WhatsApp local</button>
           </div>
         ` : ""}

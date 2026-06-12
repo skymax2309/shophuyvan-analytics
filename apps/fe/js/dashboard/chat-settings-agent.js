@@ -100,7 +100,7 @@
     runtime.setText(
       "zaloConfigStatus",
       config.updated_at
-        ? `Đã lưu cấu hình Zalo AI lúc ${runtime.fmtTime(config.updated_at)}. Tự gửi vẫn cần bật riêng sau kiểm duyệt.`
+        ? `Đã lưu cấu hình Zalo AI lúc ${runtime.fmtTime(config.updated_at)}. ${config.mode === "reviewed_auto_ready" ? "Đã bật chế độ tự động có kiểm tra." : "Đang ở chế độ chỉ soạn gợi ý."}`
         : "Đang dùng mẫu an toàn mặc định. Hãy chỉnh nội dung rồi lưu để AI học đúng cách trả lời Zalo."
     );
   }

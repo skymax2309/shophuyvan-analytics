@@ -1,5 +1,13 @@
 # Python Automation và Browser Helper
 
+## WhatsApp local autostart và nút bật thủ công 2026-06-12
+
+- Startup Windows dùng launcher thật `E:\tool whatsapp\start-whatsapp-sidecar.bat`; không được ghi đường dẫn URL-encoded chứa `%20`.
+- Protocol theo user `shophuyvan-whatsapp://start` là đường bật thủ công từ Chat Settings khi trình duyệt chặn Local Network Access tới `127.0.0.1:8796`.
+- Protocol chỉ gọi launcher có khóa cổng/tiến trình, không tạo sidecar trùng khi local đã chạy.
+- `GET /api/status` là nguồn hiển thị `profile_root`, `profile_folders`, trạng thái autostart và trạng thái manual protocol.
+- UI có khung profile cố định, cuộn nội bộ và hiển thị folder số điện thoại; không copy session hoặc tạo thư mục profile ngoài root chuẩn.
+
 ## Quy ước profile WhatsApp 2026-06-12
 
 - Root: `E:\shophuyvan-python-automation\profiles\browser\shophuyvan-runner-whatsapp`.

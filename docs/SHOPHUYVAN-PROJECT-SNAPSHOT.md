@@ -1,7 +1,7 @@
 # ShopHuyVan — Project Master Snapshot
 
 > **Mục đích:** File này là tài liệu tổng hợp duy nhất bạn cần gửi Claude để nhận phương án nhanh nhất.
-> Cập nhật cuối: 2026-06-12. WhatsApp local sidecar đã nhận/gửi qua Chat Core, window title gắn theo số `SHV WA +84...`; chi tiết ở `docs/PROJECT-CURRENT-STATE.md`.
+> Cập nhật cuối: 2026-06-12. WhatsApp local sidecar đã sửa autostart Windows, có nút bật thủ công bằng `shophuyvan-whatsapp://start`, nhận/gửi qua Chat Core và window title gắn theo số `SHV WA +84...`; chi tiết ở `docs/PROJECT-CURRENT-STATE.md`.
 > Profile WhatsApp được quản lý tại `E:\shophuyvan-python-automation\profiles\browser\shophuyvan-runner-whatsapp`, mỗi folder mang đúng số điện thoại đăng nhập.
 
 ---

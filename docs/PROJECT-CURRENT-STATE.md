@@ -1,3 +1,71 @@
+### 2026-06-12 - WhatsApp local: sửa autostart và thêm nút bật thủ công
+
+- Scope/Core owner:
+  - WhatsApp local sidecar sở hữu tiến trình Chrome/profile/session; Chat Core vẫn sở hữu conversation, message và send state.
+  - UI chỉ đọc trạng thái sidecar và danh sách folder profile, không tạo nguồn session thứ hai.
+- Root cause:
+  - File Startup Windows cũ chứa đường dẫn `E:\tool%20whatsapp\start-whatsapp-sidecar.bat` do lấy `URL.pathname`, nên Windows không khởi động được sidecar sau đăng nhập.
+- Files changed:
+  - `apps/fe/settings.html`
+  - `apps/fe/js/dashboard/chat-settings-whatsapp.js`
+  - `apps/fe/css/dashboard/chat-settings.css`
+  - Local runtime: `E:\tool whatsapp\server.js`, `E:\tool whatsapp\windows-start-protocol.js`, `E:\tool whatsapp\package.json`.
+- What changed:
+  - Chuyển đường dẫn launcher sang `fileURLToPath(import.meta.url)` để Startup ghi đúng `E:\tool whatsapp\start-whatsapp-sidecar.bat`.
+  - Đăng ký protocol Windows theo user `shophuyvan-whatsapp://start`; nút `Bật WhatsApp local` trên UI gọi protocol này khi trình duyệt không truy cập được máy local.
+  - `/api/status` trả thêm `manual_start_url`, `manual_start_installed`, `manager_url`, `profile_root` và `profile_folders`.
+  - Khung profile WhatsApp hiển thị root và 7 folder theo số điện thoại; khi local bị chặn, UI vẫn hiện hướng dẫn và nút bật thủ công.
+- Local verification:
+  - Sidecar đang nghe `127.0.0.1:8796`, `headless=false`, helper secret đã cấu hình, autostart và manual protocol đều đã cài.
+  - Đã kiểm 7 folder: `0786789000`, `0848881111`, `0901854485`, `0909128999`, `0923726641`, `0936237837`, `0989336600`.
+  - Gọi protocol khi sidecar đang chạy không tạo tiến trình trùng; PID nghe cổng giữ nguyên.
+- Validation:
+  - `npm run check` của sidecar pass; `node --check` frontend pass; UI design-system guard pass.
+  - File JS trong scope dưới `30KB`; desktop `1366x900`, tablet `820x1180`, mobile `390x844` không tràn ngang.
+- Deploy/production verification:
+  - Static Worker `shophuyvan-analytics` version cuối `5a900049-fbde-4d7e-8075-7dd95fadb050`.
+  - Production hiển thị đúng nút bật và khung cứu hộ khi Local Network Access của trình duyệt chặn `127.0.0.1`; bấm nút chuyển sang trạng thái yêu cầu Windows mở ứng dụng rồi tự phục hồi.
+  - Không deploy Chat Worker hoặc Main Worker.
+  - Evidence: `E:\shophuyvan-runtime\verification\whatsapp-local-start-profile-20260612\`.
+- Endpoint:
+  - Đã dùng local sidecar `GET /api/status` và Windows protocol; không liên quan marketplace Open Platform.
+
+### 2026-06-12 - Zalo settings: bật toàn bộ automation và hiển thị tài khoản thật
+
+- Scope/Core owner:
+  - Chat Core giữ cấu hình AI/training; Zalo local helper và ZCA watchdog giữ runtime account/session/process.
+  - UI chỉ đọc `/api/automation/slots`, không tự suy đoán số tài khoản.
+- Files changed:
+  - `apps/fe/settings.html`
+  - `apps/fe/css/dashboard/chat-settings.css`
+  - `apps/fe/js/dashboard/chat-settings.js`
+  - `apps/fe/js/dashboard/chat/settings-channels.js`
+  - Local runtime startup: `E:\tool zalo\start-zalo-tool.bat`, `E:\tool zalo\start-zalo-all.ps1`.
+- What changed:
+  - Khối Kết nối Zalo hiển thị số tài khoản đã cấu hình, đã đăng nhập, đang chạy và trạng thái watchdog.
+  - Danh sách tài khoản đọc trực tiếp `zcaSidecar.status.accounts[]`, hiện tên, số điện thoại, session và trạng thái process.
+  - Thêm nút `Thêm tài khoản Zalo`, mở đúng Zalo helper local có form tạo tài khoản và mở QR.
+  - Hai nút lưu Zalo bật đồng thời AI local, bộ gửi tự động, chào bạn mới, chào tin đầu và ZCA auto reply.
+  - Startup helper đổi `ZALO_AUTO_SEND_ENABLED=1` và `ZALO_LOCAL_AI_REPLY_ENABLED=1` để không tắt lại sau restart.
+- Local readback:
+  - Helper `http://127.0.0.1:8794`: `autoSendEnabled=true`, `localAiReplyEnabled=true`.
+  - `autoWelcomeOnNewFriend=true`, `autoGreetOnFirstInbound=true`.
+  - ZCA: `2` tài khoản đã cấu hình, `1` có session, `1` đang chạy; watchdog đang chạy.
+  - Helper được restart bằng đúng PID nghe cổng `8794`; không kill Chrome toàn cục.
+- Validation:
+  - `node --check` pass cho hai module JS Zalo settings.
+  - UI design-system guard pass; `git diff --check` pass; không có mojibake mới trong file scope.
+  - File JS đã sửa đều dưới `30KB`.
+- Deploy/production verification:
+  - Static Worker `shophuyvan-analytics` deploy version `cbb83f3f-286e-4f81-acd3-5fb183f32b33`; không deploy Chat Worker hoặc Worker chính.
+  - Production desktop `1366x900`, tablet `820x1180`, mobile `390x844`: không tràn ngang; nút thêm tài khoản hiển thị và luôn bấm được.
+  - Chrome profile thật `E:\codex-chrome-profiles\shophuyvan-test` đọc đúng `2` tài khoản cấu hình, `1` đã đăng nhập, `1` đang chạy; cả bốn feature đều hiện `Đang bật`.
+  - Bấm thật `Thêm tài khoản Zalo` mở đúng `http://127.0.0.1:8794/`; chưa tạo account, chưa gửi tin.
+  - Evidence: `E:\shophuyvan-runtime\verification\zalo-settings-20260612b\desktop-zalo-accounts.png`.
+- Endpoint:
+  - Đã dùng local helper: `GET /api/automation/slots`, `PATCH /api/settings`, `PATCH /api/zalo-zca/watchdog/config`.
+  - Nút thêm tài khoản dùng giao diện local helper và các route account/automation sẵn có; không liên quan endpoint Open Platform sàn.
+
 ### 2026-06-12 - Chat/CSKH: mở rộng hai panel, sửa sort TikTok và kiểm lịch sử shop API
 
 - Scope/Core owner:

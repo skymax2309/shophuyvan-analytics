@@ -10,7 +10,7 @@
   <link rel="manifest" href="/manifest.json">
   <link rel="icon" href="/icons/shophuyvan-icon.svg" type="image/svg+xml">
   <link rel="stylesheet" href="/css/theme/shophuyvan-design-tokens.css">
-  <link rel="stylesheet" href="/css/dashboard/chat-settings.css?v=whatsapp-phone-send-20260611a">
+  <link rel="stylesheet" href="/css/dashboard/chat-settings.css?v=zalo-accounts-enable-20260612a">
   <title>Cài đặt Chat/AI - Shop Huy Vân</title>
 </head>
 <body>
@@ -157,7 +157,7 @@
               <div class="grid">
                 <div class="card">
                   <h2>Tự trả lời Zalo</h2>
-                  <p class="muted">Cấu hình cách AI soạn câu trả lời cho Zalo tại đây. Tự gửi vẫn khóa an toàn cho tới khi bộ nhớ đã được kiểm duyệt.</p>
+                  <p class="muted">Cấu hình nội dung AI và bật các luồng tự động cho Zalo tại đây.</p>
                   <div id="zaloAutoRuleStatus" class="settings-status-grid"></div>
                   <div class="settings-zalo-config">
                     <div class="field"><span>Chế độ dùng AI Zalo</span><select id="zaloReplyMode"><option value="suggest_only">Chỉ soạn gợi ý để nhân viên gửi</option><option value="reviewed_auto_ready">Đã sẵn sàng bật tự gửi sau kiểm duyệt</option></select></div>
@@ -172,7 +172,7 @@
                     </div>
                     <p id="zaloConfigStatus" class="settings-note">Chưa đọc cấu hình Zalo AI.</p>
                     <div class="row">
-                      <button class="btn primary" id="saveZaloAiConfigBtn">Lưu cách trả lời & train AI Zalo</button>
+                      <button class="btn primary" id="saveZaloAiConfigBtn">Lưu và bật toàn bộ Zalo</button>
                     </div>
                   </div>
                   <div id="zaloAccountAiRows" class="settings-zalo-list"></div>
@@ -200,11 +200,12 @@
                 <div class="card" id="zaloLocalCard">
                   <h2>Kết nối Zalo</h2>
                   <p id="zaloLocalStatus" class="muted">Đang kiểm tra Zalo local...</p>
+                  <div id="zaloAccountSummary" class="settings-status-grid"></div>
                   <div id="zaloSchedulerStatus" class="settings-status-grid"></div>
                   <div id="zaloSafeMode" class="settings-zalo-mode"></div>
                   <div class="field"><span>Quét Zalo tự động: <b id="zaloScanValue">--</b> giây</span><input id="zaloScanSeconds" type="range" min="15" max="3600" step="5" value="30"></div>
                   <div id="zaloSlotStatus" class="chips settings-spaced"></div>
-                  <div class="row"><button class="btn primary" id="saveZaloLocalBtn">Lưu Zalo helper</button><button class="btn" id="syncZaloHistoryBtn">Đồng bộ lịch sử Zalo</button></div>
+                  <div class="row"><button class="btn primary" id="saveZaloLocalBtn">Lưu và bật Zalo</button><button class="btn" id="addZaloAccountBtn" type="button">Thêm tài khoản Zalo</button><button class="btn" id="syncZaloHistoryBtn">Đồng bộ lịch sử Zalo</button></div>
                   <p id="zaloHistoryResult" class="muted"></p>
                 </div>
               </div>
@@ -220,15 +221,15 @@
               <div id="whatsappLocalStatus"><span class="badge warn">Đang kiểm tra</span></div>
             </div>
             <div id="whatsappHelperSummary" class="settings-status-grid"></div>
-            <div class="settings-whatsapp-login">
-              <label class="field"><span>Số điện thoại WhatsApp</span><input id="whatsappAccountId" inputmode="tel" placeholder="Ví dụ: 84901234567"></label>
-              <label class="field"><span>Tên shop trong Chat</span><input id="whatsappShopId" placeholder="Để trống nếu dùng cùng số điện thoại"></label>
-              <button class="btn primary" id="loginWhatsappBtn" type="button">Mở QR đăng nhập</button>
-            </div>
             <div class="row settings-spaced">
               <button class="btn primary" id="startWhatsappLocalBtn" type="button" data-whatsapp-start="1">Bật WhatsApp local</button>
               <button class="btn" id="refreshWhatsappLocalBtn" type="button">Làm mới WhatsApp</button>
               <button class="btn" id="openWhatsappLocalBtn" type="button">Mở cửa sổ quản lý</button>
+            </div>
+            <div class="settings-whatsapp-login">
+              <label class="field"><span>Số điện thoại WhatsApp</span><input id="whatsappAccountId" inputmode="tel" placeholder="Ví dụ: 84901234567"></label>
+              <label class="field"><span>Tên shop trong Chat</span><input id="whatsappShopId" placeholder="Để trống nếu dùng cùng số điện thoại"></label>
+              <button class="btn primary" id="loginWhatsappBtn" type="button">Mở QR đăng nhập</button>
             </div>
             <div id="whatsappProfileFrame" class="settings-whatsapp-profile-frame"></div>
             <div class="settings-whatsapp-send" aria-label="Gửi tin nhắn WhatsApp">
@@ -396,12 +397,12 @@
     </main>
   </div>
   <div id="toast" class="toast" hidden></div>
-  <script src="/js/dashboard/chat-settings-agent.js?v=chat-ai-learning-20260603a" defer></script>
+  <script src="/js/dashboard/chat-settings-agent.js?v=zalo-accounts-enable-20260612b" defer></script>
   <script src="/js/dashboard/chat-settings-knowledge.js?v=chat-ai-learning-20260603a" defer></script>
   <script src="/js/dashboard/chat-settings-automation-browser.js?v=automation-window-20260604a" defer></script>
   <script src="/js/dashboard/chat-settings-whatsapp.js?v=whatsapp-autostart-20260611b" defer></script>
   <script src="/js/dashboard/chat-settings-marketplace-automation.js?v=marketplace-chat-automation-20260611a" defer></script>
-  <script src="/js/dashboard/chat/settings-channels.js?v=chat-channel-settings-20260611a" defer></script>
-  <script src="/js/dashboard/chat-settings.js?v=chat-channel-settings-20260611a" defer></script>
+  <script src="/js/dashboard/chat/settings-channels.js?v=zalo-accounts-enable-20260612b" defer></script>
+  <script src="/js/dashboard/chat-settings.js?v=zalo-accounts-enable-20260612b" defer></script>
 </body>
 </html>

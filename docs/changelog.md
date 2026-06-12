@@ -1,5 +1,12 @@
 # ShopHuyVan Changelog
 
+## 2026-06-12 - WhatsApp local autostart and manual launcher
+
+- Fixed the encoded-space launcher path that prevented the WhatsApp sidecar from starting with Windows.
+- Added the per-user `shophuyvan-whatsapp://start` Windows protocol and a manual start button in Chat settings.
+- Added a compact profile frame showing the WhatsApp profile root and seven phone-number folders.
+- Deployed static Worker version `5a900049-fbde-4d7e-8075-7dd95fadb050` and verified desktop, tablet, and mobile layouts.
+
 ## 2026-06-12 - WhatsApp profile folders normalized by phone number
 
 - Replaced the `LocalAuth` folder convention `session-<account>` with direct phone-number profile folders.

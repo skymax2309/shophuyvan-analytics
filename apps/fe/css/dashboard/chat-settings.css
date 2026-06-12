@@ -219,6 +219,8 @@ button {
 .settings-spaced { margin-bottom: 16px; }
 .settings-zalo-mode { border: 1px solid rgba(245, 158, 11, 0.22); border-radius: 10px; background: rgba(245, 158, 11, 0.08); color: var(--shv-text-main, #f3f4f6); padding: 12px; margin: 12px 0 16px; font-size: 13px; line-height: 1.5; }
 .settings-zalo-mode strong { display: block; margin-bottom: 4px; color: #fbbf24; }
+.settings-zalo-mode.is-active { border-color: rgba(16, 185, 129, 0.24); background: rgba(16, 185, 129, 0.08); }
+.settings-zalo-mode.is-active strong { color: #34d399; }
 .settings-zalo-config { border: 1px solid var(--shv-border, #2d3139); border-radius: 12px; padding: 14px; margin: 14px 0 16px; background: rgba(47, 109, 246, 0.06); }
 .settings-zalo-config .field:last-of-type { margin-bottom: 12px; }
 .settings-browser-grid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 10px; }
@@ -230,6 +232,7 @@ button {
 .settings-zalo-account { border: 1px solid var(--shv-border, #2d3139); border-radius: 10px; background: rgba(255, 255, 255, 0.02); padding: 12px; display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 10px; align-items: center; }
 .settings-zalo-account b { display: block; font-size: 14px; overflow-wrap: anywhere; }
 .settings-zalo-account span { display: block; margin-top: 4px; color: var(--shv-text-muted, #9ca3af); font-size: 12px; }
+.settings-zalo-account .badge { margin-top: 0; color: inherit; }
 .settings-card-head { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 14px; align-items: start; margin-bottom: 16px; }
 .settings-card-head h2 { margin-bottom: 6px; }
 .settings-agent-card { border-color: rgba(45, 189, 114, 0.24); background: linear-gradient(180deg, rgba(45, 189, 114, 0.055), rgba(22, 25, 32, 0.96)); }

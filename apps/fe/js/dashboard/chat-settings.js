@@ -421,6 +421,7 @@ async function disableZaloAutoReply() {
 }
 
 async function saveZaloAiConfig() {
+  if ($("zaloReplyMode")) $("zaloReplyMode").value = "reviewed_auto_ready";
   const runtime = settingsRuntime();
   const config = chatAgentSettings.collectZaloReplyConfig(runtime, { stamp: true });
   const agentConfig = chatAgentSettings.collectAgentConfig(runtime);
@@ -444,17 +445,26 @@ async function saveZaloAiConfig() {
       body: JSON.stringify({
         welcomeMessageTemplate: config.welcome_template,
         firstInboundGreetingTemplate: config.first_inbound_template,
-        autoWelcomeOnNewFriend: false,
-        autoGreetOnFirstInbound: false
+        autoWelcomeOnNewFriend: true,
+        autoGreetOnFirstInbound: true
       })
     });
+    await zaloApi("/api/zalo-zca/watchdog/config", {
+      method: "PATCH",
+      body: JSON.stringify({ enabled: true, startOnBoot: true, autoReplyEnabled: true })
+    });
+    const accounts = Array.isArray(state.zaloHelper?.aiAutoReplyAccounts) ? state.zaloHelper.aiAutoReplyAccounts : [];
+    await Promise.all(accounts.filter((account) => !account.aiEnabled).map((account) => zaloApi(`/api/accounts/${encodeURIComponent(account.id)}/ai`, {
+      method: "PATCH",
+      body: JSON.stringify({ enabled: true })
+    })));
   } catch {
     mirrored = false;
   }
 
   toast(
     mirrored
-      ? "Đã lưu cách trả lời và train AI Zalo. Tự gửi vẫn đang khóa an toàn."
+      ? "Đã lưu nội dung và bật toàn bộ tính năng Zalo."
       : "Đã lưu trên website. Mở Zalo local rồi bấm lưu lại để đồng bộ mẫu câu.",
     mirrored ? "ok" : "warn"
   );
@@ -597,13 +607,22 @@ $("saveZaloLocalBtn").onclick = () => withPending($("saveZaloLocalBtn"), async (
     method: "PATCH",
     body: JSON.stringify({
       automationScanIntervalSeconds: Number($("zaloScanSeconds").value),
-      autoWelcomeOnNewFriend: false,
-      autoGreetOnFirstInbound: false
+      autoWelcomeOnNewFriend: true,
+      autoGreetOnFirstInbound: true
     })
   });
-  toast("Đã lưu chu kỳ quét Zalo và giữ chế độ an toàn");
+  await zaloApi("/api/zalo-zca/watchdog/config", {
+    method: "PATCH",
+    body: JSON.stringify({ enabled: true, startOnBoot: true, autoReplyEnabled: true })
+  });
+  toast("Đã lưu chu kỳ quét và bật các tính năng Zalo");
   await loadAll();
 });
+
+$("addZaloAccountBtn").onclick = () => {
+  const opened = window.open(`${ZALO_HELPER}/`, "_blank", "noopener,noreferrer");
+  toast(opened ? "Đã mở trình quản lý để thêm tài khoản Zalo" : "Trình duyệt đang chặn cửa sổ thêm tài khoản Zalo", opened ? "ok" : "warn");
+};
 
 $("syncZaloHistoryBtn").onclick = () => withPending($("syncZaloHistoryBtn"), async () => {
   const result = await zaloApi("/api/shophuyvan-chat/sync-history", {
