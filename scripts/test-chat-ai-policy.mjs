@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { DEFAULT_RESTRICTED_KEYWORDS, normalizeAiSettings, normalizeGeminiKeys } from '../apps/chat-worker-api/src/core/ai-settings-defaults.js'
 import { applyAgentEvidencePolicy, buildAgentEvidence, normalizeChatAiAgentConfig } from '../apps/chat-worker-api/src/core/ai-agent-evidence-core.js'
-import { applyAiDeliveryModePolicy, evaluateAiSuggestionPolicy, evaluateRestrictedKeywordPolicy } from '../apps/chat-worker-api/src/core/ai-policy-core.js'
+import { applyAiDeliveryModePolicy, evaluateAiSuggestionPolicy, evaluateRestrictedKeywordPolicy, isCompleteSuggestedReply } from '../apps/chat-worker-api/src/core/ai-policy-core.js'
 import { backendAutoReplyGuardState } from '../apps/chat-worker-api/src/core/sync-core.js'
 
 const settings = normalizeAiSettings({}, {
@@ -29,6 +29,11 @@ assert.equal(evaluateRestrictedKeywordPolicy('Dạ shop kiểm tra đơn và ph�
 assert.equal(evaluateAiSuggestionPolicy('Dạ shop kiểm tra đơn và phản hồi mình ngay ạ.', { ...settings, allow_auto_send: true }).policy_status, 'approved')
 assert.equal(evaluateAiSuggestionPolicy('Dạ mình nhắn zalo nhé', { ...settings, allow_auto_send: true }).policy_status, 'blocked')
 assert.equal(evaluateAiSuggestionPolicy('Dạ mình nhắn Zalo nhé', { ...settings, allow_auto_send: true, channel: 'zalo' }).policy_status, 'approved')
+assert.equal(isCompleteSuggestedReply('Dạ em đã nhận tin nhắn. Anh/chị'), false)
+assert.equal(isCompleteSuggestedReply('Dạ em đã nhận tin nhắn. Anh/'), false)
+assert.equal(isCompleteSuggestedReply('Dạ em đã nhận tin nhắn. Anh/chị cần'), false)
+assert.equal(isCompleteSuggestedReply('cần shop hỗ trợ sản phẩm hay đơn hàng ạ?'), false)
+assert.equal(isCompleteSuggestedReply('Dạ em đã nhận tin nhắn. Anh/chị cần shop hỗ trợ sản phẩm hay đơn hàng ạ?'), true)
 const suggestOnlyPolicy = applyAiDeliveryModePolicy(
   evaluateAiSuggestionPolicy('Dạ shop kiểm tra đơn và phản hồi mình ngay ạ.', { ...settings, allow_auto_send: true }),
   { CHAT_AI_MODE: 'suggest_only' },
@@ -84,12 +89,12 @@ assert.deepEqual(appendedKeys.gemini_api_keys, [
 ])
 assert.equal(normalizeAiSettings(twoSavedKeys, { gemini_api_keys_input: '' }).gemini_api_keys.length, 2)
 assert.equal(normalizeAiSettings(twoSavedKeys, { gemini_api_keys: [] }).gemini_api_keys.length, 0)
-const staleAutoSendSettings = normalizeAiSettings(
+const preservedAutoSendSettings = normalizeAiSettings(
   { allow_auto_send: true, ai_mode: 'auto_send_guarded' },
   { chat_ai_agent_config: { mode: 'suggest_only' } }
 )
-assert.equal(staleAutoSendSettings.allow_auto_send, false)
-assert.equal(staleAutoSendSettings.ai_mode, 'suggest_only')
+assert.equal(preservedAutoSendSettings.allow_auto_send, true)
+assert.equal(preservedAutoSendSettings.ai_mode, 'auto_send_guarded')
 const guardedAutoSendSettings = normalizeAiSettings({}, {
   allow_auto_send: true,
   ai_mode: 'auto_send_guarded',

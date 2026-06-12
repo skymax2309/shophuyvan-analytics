@@ -1,3 +1,34 @@
+### 2026-06-12 - Zalo auto-reply: chặn câu AI bị cắt và dùng mẫu đầy đủ
+
+- Scope/Core owner:
+  - Chat Core sở hữu nội dung AI suggestion và quality fallback; Zalo ZCA sidecar chỉ gửi nội dung đã qua guard.
+- Root cause:
+  - Gemini nhiều lần trả mảnh câu như `Dạ em đã nhận tin nhắn. Anh/chị`, `Anh/`, hoặc kết thúc bằng `cần`.
+  - Chat Worker trước đây lưu thẳng suggestion thiếu; ZCA guard chưa nhận diện các đuôi câu này nên đã gửi đúng mảnh câu thiếu sang Zalo.
+- Files changed:
+  - `apps/chat-worker-api/src/core/ai-policy-core.js`
+  - `scripts/test-chat-ai-policy.mjs`
+  - Local runtime: `E:\tool zalo\src\services\zcaSidecar.js`, `E:\tool zalo\scripts\test-zca-sidecar.mjs`.
+- What changed:
+  - Tăng giới hạn output Gemini từ `320` lên `1024`.
+  - Thêm `isCompleteSuggestedReply()` để loại câu quá ngắn, kết thúc bằng dấu/cụm từ dang dở, đại từ đứng riêng sau dấu câu hoặc mở đầu bằng chữ thường.
+  - Suggestion không đạt sẽ dùng `zalo_reply_config.first_inbound_template`; nếu mẫu cấu hình cũng không đạt mới dùng fallback đầy đủ của Chat Core.
+  - Bản ghi `ai_suggestions.prompt_context` có thêm `reply_quality_fallback` và source `chat_core_quality_fallback` khi guard thay câu AI.
+  - ZCA sidecar có cùng lớp chặn phòng thủ, nên câu thiếu không được gửi kể cả khi Worker trả sai.
+- Validation:
+  - `npm test` trong `apps/chat-worker-api` pass.
+  - `node scripts/test-chat-ai-policy.mjs` pass.
+  - `node --check` và `node scripts/test-zca-sidecar.mjs` tại `E:\tool zalo` pass.
+  - Regression pass cho đúng các mảnh câu `Anh/chị`, `Anh/`, `Anh/chị cần`, câu mở đầu chữ thường và mẫu đầy đủ.
+- Deploy/production verification:
+  - Chat Worker `shophuyvan-chat-api` version `dc50fd08-c3a8-41b6-bd2c-9c23764ec72c`.
+  - ZCA account `0848881111` restart đúng PID, hiện chạy PID `8676`; watchdog vẫn chạy, không kill Chrome toàn cục.
+  - Gọi production `POST /api/chat/ai/suggest` trên đúng conversation Zalo chỉ tạo suggestion, không gửi khách.
+  - D1 readback mới nhất: `Dạ em đã nhận tin nhắn. Anh/chị cần shop hỗ trợ sản phẩm hay đơn hàng ạ?`, `72` ký tự, không còn bị cắt.
+- Endpoint:
+  - Đã dùng Chat Worker `POST /api/chat/ai/suggest`, D1 `ai_suggestions`, local helper `GET /api/zalo-zca/watchdog/config`.
+  - Không liên quan marketplace Open Platform; không có endpoint thiếu quyền hoặc fallback Seller Center.
+
 ### 2026-06-12 - WhatsApp local: sửa autostart và thêm nút bật thủ công
 
 - Scope/Core owner:

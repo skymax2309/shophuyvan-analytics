@@ -240,7 +240,7 @@ async function callGemini(key, model, prompt) {
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
         contents: [{ role: 'user', parts: [{ text: prompt }] }],
-        generationConfig: { temperature: 0.35, maxOutputTokens: 320 }
+        generationConfig: { temperature: 0.35, maxOutputTokens: 1024 }
       })
     })
   } finally {
@@ -263,7 +263,27 @@ function cleanSuggestedReply(text = '') {
   return filtered.join('\n').trim()
 }
 
-function fallbackSuggestedReply(latestCustomer = {}) {
+export function isCompleteSuggestedReply(text = '') {
+  const value = cleanText(text)
+  if (value.length < 12 || value.split(/\s+/).filter(Boolean).length < 4) return false
+  if (/[/,:;-]\s*$/.test(value)) return false
+  const firstLetter = value.match(/\p{L}/u)?.[0] || ''
+  if (firstLetter && firstLetter === firstLetter.toLocaleLowerCase('vi-VN')) return false
+  const normalized = value
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase()
+    .replace(/[.!?。！？\s]+$/g, '')
+    .trim()
+  if (/(?:^|[.!?]\s+)(anh\/chi|anh chi|anh|chi|em|minh|ban|khach)$/.test(normalized)) return false
+  return !/(^|\s)(co the|de|va|voi|cho|can|se|neu|ho tro|thong tin)$/.test(normalized)
+}
+
+function fallbackSuggestedReply(latestCustomer = {}, settings = {}, channel = '') {
+  const configured = cleanText(channel).toLowerCase() === 'zalo'
+    ? cleanText(settings?.zalo_reply_config?.first_inbound_template)
+    : ''
+  if (isCompleteSuggestedReply(configured)) return configured
   return cleanText(latestCustomer?.text)
     ? `Dạ shop đã nhận thông tin: "${cleanText(latestCustomer.text)}". Shop sẽ kiểm tra dữ liệu đơn/sản phẩm liên quan rồi phản hồi mình ạ.`
     : 'Dạ shop hỗ trợ mình. Mình gửi giúp shop mã đơn hoặc sản phẩm cần kiểm tra để shop phản hồi chính xác hơn ạ.'
@@ -389,13 +409,15 @@ export async function suggestChatReply(env, input = {}) {
     error_message: error?.message || String(error)
   }))
   const aiStatus = await saveAiStatus(env, statusFromGeminiResult(gemini))
-  const rawBase = gemini.text || (latestCustomer?.text
-    ? `Dạ shop đã nhận thông tin: "${latestCustomer.text}". Shop sẽ kiểm tra dữ liệu đơn/sản phẩm liên quan rồi phản hồi mình ạ.`
-    : 'Dạ shop hỗ trợ mình. Mình gửi giúp shop mã đơn hoặc sản phẩm cần kiểm tra để shop phản hồi chính xác hơn ạ.')
-  const base = cleanSuggestedReply(rawBase) || fallbackSuggestedReply(latestCustomer)
+  const channel = conversation?.channel || input.channel
+  const cleanedGeminiReply = cleanSuggestedReply(gemini.text)
+  const replyQualityFallback = Boolean(cleanedGeminiReply) && !isCompleteSuggestedReply(cleanedGeminiReply)
+  const base = isCompleteSuggestedReply(cleanedGeminiReply)
+    ? cleanedGeminiReply
+    : fallbackSuggestedReply(latestCustomer, settings, channel)
   const basePolicy = applyAiDeliveryModePolicy(evaluateAiSuggestionPolicy(base, {
     ...settings,
-    channel: conversation?.channel || input.channel
+    channel
   }), env, { ...input, ai_mode: agentEvidence.agent_mode || settings.ai_mode }, aiContext)
   const contextPolicy = aiContext.risk_flags?.length
     ? {
@@ -415,7 +437,10 @@ export async function suggestChatReply(env, input = {}) {
     suggested_text: base,
     prompt_context: {
       mode: policy.mode,
-      source: gemini.provider === 'gemini' ? 'gemini_generate_content' : 'chat_core_fallback',
+      source: replyQualityFallback
+        ? 'chat_core_quality_fallback'
+        : gemini.provider === 'gemini' ? 'gemini_generate_content' : 'chat_core_fallback',
+      reply_quality_fallback: replyQualityFallback,
       message_count: messages.length,
       product_master_required: true,
       order_context_required: true,
