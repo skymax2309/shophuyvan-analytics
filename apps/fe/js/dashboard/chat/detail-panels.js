@@ -1,14 +1,12 @@
-﻿import { DEFAULT_AI_LEARNING_NOTES, restrictedKeywordsText as defaultRestrictedKeywordsText } from './ai-defaults.js?v=chat-auto-send-20260603a'
-import { state } from './state.js?v=chat-auto-send-20260603a'
+import { DEFAULT_AI_LEARNING_NOTES, restrictedKeywordsText as defaultRestrictedKeywordsText } from './ai-defaults.js?v=chat-side-panels-sort-20260612a'
+import { state } from './state.js?v=chat-side-panels-sort-20260612a'
 import { escapeHtml } from './toast.js'
 
 export const DETAIL_TABS = [
   ['orders', 'Đơn'],
   ['products', 'Sản phẩm'],
   ['voucher', 'Voucher'],
-  ['ai', 'Cài đặt AI'],
-  ['quick', 'Trả lời nhanh'],
-  ['sync', 'Chẩn đoán']
+  ['quick', 'Trả lời nhanh']
 ]
 
 const QUICK_REPLIES = [
@@ -121,7 +119,17 @@ function completeTime(order = {}) {
 }
 
 function productName(product = {}) {
-  return text(firstValue(product, ['name', 'product_name', 'item_name', 'title', 'sku']), 'Sản phẩm')
+  return text(firstValue(product, [
+    'name',
+    'product_name',
+    'item_name',
+    'title',
+    'display_name',
+    'listing_title',
+    'product_title',
+    'item_title',
+    'canonical_name'
+  ]), 'Sản phẩm chưa có tên')
 }
 
 function productVariation(product = {}) {
@@ -145,6 +153,16 @@ function productStock(product = {}) {
   if (raw === '') return ''
   if (typeof raw === 'object') return text(raw.available ?? raw.normal_stock ?? raw.stock ?? raw.total ?? raw.sellable_stock)
   return text(raw)
+}
+
+function productUrl(product = {}) {
+  const direct = text(firstValue(product, ['platform_url', 'product_url', 'item_url', 'offer_url', 'share_url', 'url', 'link']))
+  if (direct) return direct
+  const channel = text(product.channel || product.platform || state.activeConversation?.channel).toLowerCase()
+  const itemId = text(product.platform_item_id || product.platform_product_id || product.item_id || product.product_id)
+  const numericShopId = text(product.platform_shop_id || product.shop_platform_id || product.shopid || product.shop_id_numeric)
+  if (channel === 'shopee' && itemId && numericShopId) return `https://shopee.vn/product/${numericShopId}/${itemId}`
+  return ''
 }
 
 function orderNotes(order = {}) {
@@ -226,13 +244,14 @@ function renderOrderItem(item = {}) {
   const price = productPrice(item)
   const qty = item.quantity ?? item.qty ?? item.item_quantity ?? 1
   const variation = productVariation(item)
+  const link = productUrl(item)
   return `
     <div class="order-product-row duoke-product-line">
       <div class="product-thumb">${image ? `<img src="${escapeHtml(image)}" alt="">` : '<span>SP</span>'}</div>
       <div>
         <strong>${escapeHtml(productName(item))}</strong>
         ${variation ? `<small>Phân loại: ${escapeHtml(variation)}</small>` : ''}
-        <small>SKU: ${escapeHtml(productSku(item) || 'Chưa có SKU')}</small>
+        ${link ? `<a class="product-card-link" href="${escapeHtml(link)}" target="_blank" rel="noopener">Xem trên sàn ↗</a>` : ''}
       </div>
       <div class="order-item-side">
         ${price !== '' ? `<strong>${escapeHtml(currency(price))}</strong>` : ''}
@@ -247,14 +266,14 @@ function renderProductPanel() {
   return `
     <section class="detail-section">
       <div class="product-tool-row">
-        <button class="chat-btn ghost" type="button">Tên/SKU</button>
-        <input id="productSearch" value="${escapeHtml(state.context.productSearch || '')}" placeholder="Tìm tên sản phẩm, SKU">
+        <span class="product-tool-label">Tìm sản phẩm</span>
+        <input id="productSearch" value="${escapeHtml(state.context.productSearch || '')}" placeholder="Nhập tên sản phẩm hoặc SKU">
         <button class="icon-btn" type="button" title="Làm mới sản phẩm" data-action="refresh-products">↻</button>
         <button class="icon-btn" type="button" title="Sắp xếp">☰</button>
       </div>
       ${state.context.productLoading ? '<div class="empty-state compact">Đang tìm sản phẩm...</div>' : ''}
       <div class="product-result-list duoke-product-list">
-        ${products.length ? products.map((product, index) => renderProductCard(product, index)).join('') : '<div class="empty-state">Chưa có sản phẩm phù hợp. Nhập tên/SKU để tìm trong Product Core.</div>'}
+        ${products.length ? products.map((product, index) => renderProductCard(product, index)).join('') : '<div class="empty-state">Chưa có sản phẩm phù hợp. Nhập tên sản phẩm để tìm trong Product Core.</div>'}
       </div>
     </section>
   `
@@ -264,22 +283,23 @@ function renderProductCard(product = {}, index = 0) {
   const image = productImage(product)
   const price = productPrice(product)
   const stock = productStock(product)
+  const link = productUrl(product)
   const recent = product.source === 'order' || Number(product.recent_inquiries || product.inquiry_count || 0) > 0
   return `
     <article class="product-context-card duoke-product-card">
       <div class="product-thumb">${image ? `<img src="${escapeHtml(image)}" alt="">` : '<span>SP</span>'}</div>
       <div class="product-context-main">
         <strong>${escapeHtml(productName(product))}</strong>
-        <small>SKU: ${escapeHtml(productSku(product) || product.platform_product_id || product.item_id || 'Chưa có')}</small>
         ${price !== '' ? `<b class="product-price">${escapeHtml(currency(price))}</b>` : ''}
         <div class="tag-list">
           ${recent ? '<span class="tag warn">Recent inquiries</span>' : ''}
           ${stock ? `<span class="tag">Tồn ${escapeHtml(stock)}</span>` : ''}
         </div>
+        ${link ? `<a class="product-card-link" href="${escapeHtml(link)}" target="_blank" rel="noopener">Xem trên sàn ↗</a>` : ''}
       </div>
       <div class="product-actions">
         <button class="icon-btn" type="button" data-action="preview-product-card" data-product-index="${index}" title="Kiểm tra gửi">↻</button>
-        <button class="chat-btn primary" type="button" data-action="send-product-card" data-product-index="${index}">Gửi</button>
+        <button class="chat-btn primary" type="button" data-action="send-product-card" data-product-index="${index}">Gửi thẻ</button>
       </div>
     </article>
   `

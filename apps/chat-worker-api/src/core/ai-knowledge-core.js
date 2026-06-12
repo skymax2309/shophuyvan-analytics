@@ -63,9 +63,24 @@ async function ensureAiKnowledgeSchema(env) {
       question_preview TEXT DEFAULT '',
       answer_preview TEXT DEFAULT '',
       pii_redacted_count INTEGER DEFAULT 0,
+      send_result TEXT DEFAULT '',
+      cancel_reason TEXT DEFAULT '',
+      delay_seconds INTEGER DEFAULT 0,
+      auto_send_started_at TEXT DEFAULT '',
+      auto_send_finished_at TEXT DEFAULT '',
       created_at TEXT DEFAULT ''
     )
   `).run()
+  const auditColumns = [
+    ['send_result', "TEXT DEFAULT ''"],
+    ['cancel_reason', "TEXT DEFAULT ''"],
+    ['delay_seconds', 'INTEGER DEFAULT 0'],
+    ['auto_send_started_at', "TEXT DEFAULT ''"],
+    ['auto_send_finished_at', "TEXT DEFAULT ''"]
+  ]
+  for (const [name, definition] of auditColumns) {
+    await ensureColumn(env, 'ai_learning_audit_logs', name, definition)
+  }
   await env.DB.prepare('CREATE INDEX IF NOT EXISTS idx_ai_knowledge_status ON ai_knowledge_base(status, updated_at)').run()
   await env.DB.prepare("CREATE UNIQUE INDEX IF NOT EXISTS idx_ai_knowledge_dedupe ON ai_knowledge_base(dedupe_key) WHERE dedupe_key <> ''").run().catch(() => null)
   await env.DB.prepare('CREATE INDEX IF NOT EXISTS idx_ai_learning_audit_created ON ai_learning_audit_logs(created_at)').run()
@@ -162,6 +177,11 @@ async function recordLearningAudit(env, input = {}) {
     question_preview: auditPreview(input.question_preview),
     answer_preview: auditPreview(input.answer_preview),
     pii_redacted_count: Math.max(Number(input.pii_redacted_count || 0) || 0, 0),
+    send_result: cleanText(input.send_result),
+    cancel_reason: cleanText(input.cancel_reason),
+    delay_seconds: Math.max(Number(input.delay_seconds || 0) || 0, 0),
+    auto_send_started_at: cleanText(input.auto_send_started_at),
+    auto_send_finished_at: cleanText(input.auto_send_finished_at),
     created_at: nowIso()
   }
   if (!env?.DB) {
@@ -172,8 +192,9 @@ async function recordLearningAudit(env, input = {}) {
     INSERT INTO ai_learning_audit_logs
       (id, knowledge_id, action, source, actor, channel, shop_id, suggestion_id,
        conversation_id, source_message_id, question_preview, answer_preview,
-       pii_redacted_count, created_at)
-    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+       pii_redacted_count, send_result, cancel_reason, delay_seconds,
+       auto_send_started_at, auto_send_finished_at, created_at)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
   `).bind(
     row.id,
     row.knowledge_id,
@@ -188,9 +209,33 @@ async function recordLearningAudit(env, input = {}) {
     row.question_preview,
     row.answer_preview,
     row.pii_redacted_count,
+    row.send_result,
+    row.cancel_reason,
+    row.delay_seconds,
+    row.auto_send_started_at,
+    row.auto_send_finished_at,
     row.created_at
   ).run()
   return row
+}
+
+export async function recordAiDeliveryAudit(env, input = {}) {
+  return recordLearningAudit(env, {
+    action: cleanText(input.action || 'auto_send'),
+    source: cleanText(input.source || 'ai_auto_send'),
+    actor: cleanText(input.actor || 'system'),
+    channel: cleanText(input.channel),
+    shop_id: cleanText(input.shop_id),
+    suggestion_id: cleanText(input.suggestion_id),
+    conversation_id: cleanText(input.conversation_id),
+    source_message_id: cleanText(input.source_message_id),
+    answer_preview: cleanText(input.answer_preview),
+    send_result: cleanText(input.send_result),
+    cancel_reason: cleanText(input.cancel_reason),
+    delay_seconds: Math.max(Number(input.delay_seconds || 0) || 0, 0),
+    auto_send_started_at: cleanText(input.auto_send_started_at),
+    auto_send_finished_at: cleanText(input.auto_send_finished_at)
+  })
 }
 
 async function getKnowledgeEntry(env, id) {

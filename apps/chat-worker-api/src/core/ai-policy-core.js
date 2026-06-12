@@ -218,6 +218,8 @@ async function latestCustomerPrompt(env, messages = [], settings = {}, conversat
     'Luôn tuân thủ chính sách Shopee, Lazada, TikTok Shop: không kéo khách ra ngoài sàn, không xin/gửi số điện thoại, Zalo, Facebook, web, QR, tài khoản ngân hàng, không chửi thề, không spam, không hứa chính sách ngoài sàn.',
     knowledge ? `Kiến thức và luật AI phải học:\n${knowledge}` : '',
     exampleText ? `Ví dụ câu trả lời tốt trước đây:\n${exampleText}` : '',
+    'Khi khách hỏi về sản phẩm, chỉ dùng dữ liệu đã lấy từ Product Core, Order Core và Chat Core trong phần ngữ cảnh. Không tự bịa chất liệu, kích thước, công suất, bảo hành, tồn kho, giá, link, video, hình ảnh hoặc ưu đãi nếu ngữ cảnh không có.',
+    'Nếu ngữ cảnh chưa đủ dữ liệu sản phẩm thì hỏi rõ sản phẩm/mã đơn hoặc nói shop sẽ kiểm tra lại; không đoán và không nói quá công dụng.',
     buildAgentInstructionBlock(settings, conversation),
     'Không ghi các dòng Nguồn, Căn cứ, Rủi ro hoặc giải thích nội bộ trong nội dung trả lời khách; hệ thống sẽ hiển thị phần đó riêng cho nhân viên.',
     formatAiReplyContext(aiContext),

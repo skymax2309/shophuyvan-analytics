@@ -24,7 +24,7 @@ async function knownConversationTimestamps(env, channel, input = {}) {
     `).bind(channel, shopId, shopId).all()
     const map = {}
     for (const row of result.results || []) {
-      const hasMessageHistory = Number(row.message_count || 0) > 0 || Number(row.pulled_messages || 0) > 0 || Number(row.saved_messages || 0) > 0
+      const hasMessageHistory = Number(row.message_count || 0) > 0
       const key = cleanText(row.platform_conversation_id || row.id)
       const timestamp = cleanText(row.last_message_timestamp)
       if (key && timestamp && hasMessageHistory) map[key] = timestamp

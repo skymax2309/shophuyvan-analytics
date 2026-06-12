@@ -1,9 +1,9 @@
-﻿import { channelColorClass, healthTone, isManualOnly, isSocialLocalBridge, state } from './state.js?v=chat-auto-send-20260603a'
+import { activeCanWrite, channelColorClass, healthTone, isManualOnly, isSocialLocalBridge, state } from './state.js?v=chat-side-panels-sort-20260612a'
 import { attachmentType, attachmentUrl, orderIdFromMessage, orderMatchesMessage, productIdsFromMessage, productMatchesMessage } from './message-context.js'
-import { DETAIL_TABS, detailTitle, normalizeDetailTab, renderDetailBody } from './detail-panels.js?v=chat-auto-send-20260603a'
+import { DETAIL_TABS, detailTitle, normalizeDetailTab, renderDetailBody } from './detail-panels.js?v=chat-side-panels-sort-20260612a'
 import { escapeHtml } from './toast.js'
 
-const ITEM_HEIGHT = 76
+const ITEM_HEIGHT = 52
 const BUFFER = 5
 
 function text(value, fallback = '') {
@@ -55,6 +55,10 @@ function fullTime(value) {
   return date.toLocaleString('vi-VN', { hour: '2-digit', minute: '2-digit', day: '2-digit', month: '2-digit' })
 }
 
+function currentLayout() {
+  return window.matchMedia?.('(max-width: 760px)')?.matches ? 'mobile' : 'pc'
+}
+
 function channelLabel(channel = '') {
   return {
     shopee: 'Shopee',
@@ -62,8 +66,13 @@ function channelLabel(channel = '') {
     tiktok: 'TikTok',
     facebook: 'Facebook',
     zalo: 'Zalo',
+    whatsapp: 'WhatsApp',
     internal: 'Nội bộ'
   }[String(channel).toLowerCase()] || 'Nội bộ'
+}
+
+function isWhatsappHelper(conversation = {}) {
+  return text(conversation.channel).toLowerCase() === 'whatsapp' && text(conversation.sync_capability).toLowerCase() === 'browser_helper'
 }
 
 function currency(value) {
@@ -76,6 +85,7 @@ function capabilityLabel(conversation = {}) {
   const sync = text(conversation.sync_capability).toLowerCase()
   const send = text(conversation.send_capability).toLowerCase()
   if (isSocialLocalBridge(conversation)) return 'Bridge local'
+  if (isWhatsappHelper(conversation)) return 'WhatsApp helper'
   if (sync === 'webhook') return 'Tự nhận realtime'
   if (sync === 'polling_api') return 'Tự kéo định kỳ'
   if (sync === 'browser_helper') return 'Helper trình duyệt'
@@ -87,6 +97,7 @@ function capabilityLabel(conversation = {}) {
 function sendLabel(conversation = {}) {
   const send = text(conversation.send_capability).toLowerCase()
   if (isSocialLocalBridge(conversation)) return 'Gửi qua helper local'
+  if (isWhatsappHelper(conversation)) return 'Chờ WhatsApp helper'
   if (send === 'official_api') return 'Gửi bằng API'
   if (send === 'bridge') return 'Gửi qua bridge'
   if (send === 'manual_only') return 'Lưu bản nháp'
@@ -96,6 +107,7 @@ function sendLabel(conversation = {}) {
 function syncLabel(conversation = {}) {
   const sync = text(conversation.sync_capability).toLowerCase()
   if (isSocialLocalBridge(conversation)) return 'Helper local đang xử lý'
+  if (isWhatsappHelper(conversation)) return 'WhatsApp helper'
   if (sync === 'webhook') return 'Tin đến tức thời'
   if (sync === 'polling_api') return 'Tự đồng bộ'
   if (sync === 'browser_helper') return 'Cần helper chạy'
@@ -122,6 +134,20 @@ function productImage(product = {}) {
   return text(product.image_url || product.image || product.thumbnail_url || product.cover_url)
 }
 
+function timeValue(value) {
+  const parsed = Date.parse(text(value))
+  return Number.isFinite(parsed) ? parsed : 0
+}
+
+function isTikTokHelper(row = {}) {
+  return text(row.channel).toLowerCase() === 'tiktok' && text(row.sync_capability).toLowerCase() === 'browser_helper'
+}
+
+function conversationTime(row = {}) {
+  if (isTikTokHelper(row)) return timeValue(row.last_message_timestamp) || timeValue(row.created_at) || timeValue(row.last_message_at)
+  return timeValue(row.last_message_at || row.last_message_timestamp || row.updated_at || row.created_at)
+}
+
 export function filteredConversations() {
   const q = state.search.toLowerCase()
   return state.conversations.filter(item => {
@@ -133,13 +159,37 @@ export function filteredConversations() {
     if (state.filter === 'issues' && !['stale', 'critical', 'unknown'].includes(item.sync_health)) return false
     if (!q) return true
     return `${displayCustomerName(item)} ${rawCustomerId(item)} ${item.platform_conversation_id} ${previewText(item.last_message_text, '')} ${displayShopName(item)} ${item.shop_id}`.toLowerCase().includes(q)
-  })
+  }).sort((a, b) => (
+    conversationTime(b) - conversationTime(a) ||
+    (isTikTokHelper(b) ? 0 : timeValue(b.updated_at)) - (isTikTokHelper(a) ? 0 : timeValue(a.updated_at)) ||
+    displayCustomerName(a).localeCompare(displayCustomerName(b), 'vi')
+  ))
 }
 
 export function renderConversationList() {
   const box = document.getElementById('conversationList')
   if (!box) return
   const rows = filteredConversations()
+  if (state.loading) {
+    box.innerHTML = `
+      <div class="conversation-list-state" role="status" aria-live="polite">
+        <span class="conversation-loading-spinner" aria-hidden="true"></span>
+        <strong>Đang tải hội thoại</strong>
+        <span>Hệ thống đang lấy danh sách mới nhất, vui lòng chờ.</span>
+      </div>
+    `
+    return
+  }
+  if (!rows.length) {
+    const filtered = Boolean(state.search.trim()) || state.filter !== 'all'
+    box.innerHTML = `
+      <div class="conversation-list-state">
+        <strong>${filtered ? 'Không có hội thoại phù hợp' : 'Chưa có hội thoại'}</strong>
+        <span>${filtered ? 'Thử đổi từ khóa hoặc chọn bộ lọc Tất cả.' : 'Bấm Cập nhật tin nhắn để lấy dữ liệu mới từ các kênh.'}</span>
+      </div>
+    `
+    return
+  }
   const visibleHeight = box.clientHeight || 480
   const scrollTop = box.scrollTop || 0
   const start = Math.max(Math.floor(scrollTop / ITEM_HEIGHT) - BUFFER, 0)
@@ -162,7 +212,7 @@ export function renderConversationList() {
           <div class="conversation-meta">${escapeHtml(channelLabel(conversation.channel))}${rawCustomerId(conversation) ? ` · ${escapeHtml(rawCustomerId(conversation))}` : ''}</div>
         </div>
         <div class="conversation-side">
-          <span class="mono">${escapeHtml(relativeTime(conversation.last_message_at || conversation.updated_at))}</span>
+          <span class="mono">${escapeHtml(relativeTime(conversation.last_message_at))}</span>
           <span class="health-dot health-${healthClass}" title="${escapeHtml(syncTooltip(conversation))}"></span>
           ${unread ? `<span class="status-pill danger unread-count-badge">Chưa đọc ${Number(conversation.unread_count)}</span>` : '<span class="conversation-read-state">Đã đọc</span>'}
         </div>
@@ -170,6 +220,21 @@ export function renderConversationList() {
     `
   }).join('')
   box.innerHTML = `<div class="conversation-spacer" style="height:${rows.length * ITEM_HEIGHT}px">${html}</div>`
+}
+
+export function renderSidebarSummary() {
+  const box = document.getElementById('sidebarSummary')
+  if (!box) return
+  const rows = Array.isArray(state.conversations) ? state.conversations : []
+  const unread = rows.reduce((sum, row) => sum + Math.max(Number(row.unread_count || 0) || 0, 0), 0)
+  const pending = rows.filter(row => String(row.last_sender_type || '').toLowerCase() === 'customer' || Number(row.unread_count || 0) > 0).length
+  box.innerHTML = `
+    <div class="sidebar-queue-copy">
+      <strong>Chờ xử lý: ${pending}</strong>
+      <span>Chưa đọc: ${unread}</span>
+    </div>
+    <button class="chat-btn ghost" type="button" data-action="sync-current-channel" ${state.syncBusy ? 'disabled' : ''}>Cập nhật</button>
+  `
 }
 
 function highlight(value = '') {
@@ -206,6 +271,7 @@ export function renderThreadHeader() {
     </div>
     <div class="thread-actions">
       <button class="chat-btn ghost" type="button" data-action="back-list">Danh sách</button>
+      <button class="chat-btn ghost" type="button" data-action="open-ai-settings">Cài đặt AI</button>
       <button class="chat-btn ghost" type="button" data-action="toggle-detail">Chi tiết</button>
     </div>
   `
@@ -312,12 +378,19 @@ export function renderMessages() {
     return
   }
   if (!state.messages.length) {
-    box.innerHTML = '<div class="empty-state">Hội thoại này chưa có tin nhắn.</div>'
+    const apiSync = ['polling_api', 'webhook'].includes(text(state.activeConversation.sync_capability).toLowerCase())
+    box.innerHTML = apiSync
+      ? `<div class="empty-state chat-message-empty">
+          <strong>Sàn chưa trả lịch sử tin nhắn</strong>
+          <span>Hệ thống đã lưu hội thoại và sẽ thử lấy lại lịch sử từ API của sàn.</span>
+          <button class="chat-btn ghost" type="button" data-action="sync-active" ${state.syncBusy ? 'disabled' : ''}>${state.syncBusy ? 'Đang cập nhật...' : 'Cập nhật lại'}</button>
+        </div>`
+      : '<div class="empty-state">Hội thoại này chưa có tin nhắn.</div>'
     return
   }
   let day = ''
   box.innerHTML = state.messages.map(message => {
-    const created = new Date(message.created_at || message.updated_at)
+    const created = new Date(message.created_at)
     const nextDay = Number.isNaN(created.getTime()) ? '' : created.toLocaleDateString('vi-VN')
     const dateLine = nextDay && nextDay !== day ? (day = nextDay, `<div class="date-separator">${escapeHtml(nextDay)}</div>`) : ''
     const sender = displaySenderType(message)
@@ -447,14 +520,15 @@ function renderAiAutoSendCountdown() {
   const left = Math.max(Number(run.seconds_left || 0) || 0, 0)
   const progress = Math.max(Math.min(((total - left) / total) * 100, 100), 0)
   const sending = run.status === 'sending'
+  const cancelling = run.status === 'cancelling'
   return `
     <section class="ai-auto-send-countdown" aria-live="assertive">
       <div class="ai-auto-send-copy">
-        <strong>${sending ? 'AI đang gửi tin' : `AI sẽ tự gửi sau ${escapeHtml(left)} giây`}</strong>
+        <strong>${sending ? 'AI đang gửi tin' : cancelling ? 'Đang hủy tự gửi' : `AI sẽ tự gửi sau ${escapeHtml(left)} giây`}</strong>
         <span>${escapeHtml(run.reason || 'Bạn có thể hủy trước khi gửi.')}</span>
       </div>
       <div class="ai-auto-send-bar" aria-hidden="true"><i style="width:${progress}%"></i></div>
-      <button class="chat-btn danger" type="button" data-action="cancel-ai-auto-send" ${sending ? 'disabled' : ''}>Hủy gửi</button>
+      <button class="chat-btn danger" type="button" data-action="cancel-ai-auto-send" ${sending || cancelling ? 'disabled' : ''}>Hủy gửi</button>
     </section>
   `
 }
@@ -467,33 +541,37 @@ export function renderComposer() {
     box.innerHTML = ''
     return
   }
-  const disabled = String(conversation.send_capability || '').toLowerCase() === 'none'
+  const disabled = !activeCanWrite(conversation)
   const manual = isManualOnly(conversation)
+  const sending = state.sending === true
+  const suggesting = state.aiSuggesting === true
   const policyWarning = state.composerPolicyWarning
+  const warningText = [
+    disabled ? 'Shop này chưa có quyền gửi tin từ hệ thống.' : '',
+    manual ? 'Shop này cần gửi tay trên sàn. Nút gửi sẽ lưu bản nháp để nhân viên thao tác.' : '',
+    policyWarning?.message ? `Từ khóa cần kiểm tra: ${policyWarning.message}` : ''
+  ].filter(Boolean).join(' · ')
   box.innerHTML = `
-    ${disabled ? '<div class="composer-warning">Shop này chưa có quyền gửi tin từ hệ thống.</div>' : ''}
-    ${manual ? '<div class="composer-warning">Shop này cần gửi tay trên sàn. Nút gửi sẽ lưu bản nháp để nhân viên thao tác.</div>' : ''}
+    ${warningText ? `<div class="composer-warning composer-warning-strip">${escapeHtml(warningText)}</div>` : ''}
     ${aiContextEvidence()}
     ${renderAiAutoSendCountdown()}
-    <textarea id="chatInput" class="composer-input" rows="1" ${disabled ? 'disabled' : ''} placeholder="${manual ? 'Nhập bản nháp phản hồi...' : 'Nhập tin nhắn cho khách...'}">${escapeHtml(state.composerText || '')}</textarea>
     <div id="restrictedKeywordWarning" class="composer-warning keyword-warning" ${policyWarning ? '' : 'hidden'}>${policyWarning ? `⚠️ ${escapeHtml(policyWarning.message)}` : ''}</div>
-    ${renderEmojiPicker(conversation)}
-    <div class="composer-shortcuts">
-      <button class="shortcut-btn" type="button" data-action="insert-emoji" ${disabled ? 'disabled' : ''}>Emoji</button>
-      <button class="shortcut-btn" type="button" data-action="open-quick-replies">Trả lời nhanh</button>
-      <button class="shortcut-btn" type="button" data-action="open-orders">Đơn hàng</button>
-      <button class="shortcut-btn" type="button" data-action="open-products">Sản phẩm</button>
-      <button class="shortcut-btn" type="button" data-action="open-vouchers">Voucher</button>
-    </div>
-    <div class="composer-tools">
-      <input id="chatAttachment" type="file" hidden multiple>
-      <button class="chat-btn ghost" type="button" data-action="pick-file" ${disabled ? 'disabled' : ''}>Đính kèm</button>
-      <div id="attachmentPreview" class="attachment-preview"></div>
+    <div class="composer-main">
+      <textarea id="chatInput" class="composer-input" rows="1" ${disabled ? 'disabled' : ''} placeholder="${manual ? 'Nhập bản nháp phản hồi...' : 'Nhập tin nhắn cho khách...'}">${escapeHtml(state.composerText || '')}</textarea>
       <div class="composer-actions">
-        <button class="chat-btn ghost" type="button" data-action="ai-suggest" ${disabled ? 'disabled' : ''}>Gợi ý AI</button>
-        <button class="chat-btn primary" type="button" data-action="send-message" ${disabled ? 'disabled' : ''}>${manual ? 'Lưu bản nháp' : 'Gửi'}</button>
+        <button class="chat-btn ghost" type="button" data-action="ai-suggest" ${suggesting || sending ? 'disabled' : ''}>${suggesting ? 'AI đang soạn...' : 'Gợi ý AI'}</button>
+        <button class="chat-btn primary" type="button" data-action="send-message" ${disabled || sending ? 'disabled' : ''}>${sending ? 'Đang gửi...' : manual ? 'Lưu bản nháp' : 'Gửi'}</button>
       </div>
     </div>
+    ${renderEmojiPicker(conversation)}
+    <div class="composer-tools composer-tools-compact">
+      <input id="chatAttachment" type="file" hidden multiple>
+      <button class="chat-btn ghost" type="button" data-action="pick-file" ${disabled ? 'disabled' : ''}>Đính kèm</button>
+      <button class="shortcut-btn" type="button" data-action="insert-emoji" ${disabled ? 'disabled' : ''}>Emoji</button>
+      <button class="shortcut-btn" type="button" data-action="open-quick-replies">Trả lời nhanh</button>
+      <button class="shortcut-btn" type="button" data-action="open-sync-diagnostics">Chẩn đoán</button>
+    </div>
+    <div id="attachmentPreview" class="attachment-preview"></div>
   `
 }
 
@@ -508,10 +586,6 @@ export function renderDetail() {
   const activeTab = normalizeDetailTab(state.detailTab)
   state.detailTab = activeTab
   box.innerHTML = `
-    <header class="detail-head">
-      <button class="icon-btn detail-close" type="button" data-action="close-detail" aria-label="Đóng chi tiết">×</button>
-      <strong>${escapeHtml(detailTitle(activeTab))}</strong>
-    </header>
     <nav class="detail-tabs" aria-label="Chi tiết hội thoại">
       ${DETAIL_TABS.map(([id, label]) => `<button class="detail-tab ${activeTab === id ? 'active' : ''}" type="button" data-detail-tab="${id}">${escapeHtml(label)}</button>`).join('')}
     </nav>
@@ -519,27 +593,6 @@ export function renderDetail() {
   `
 }
 
-
-export function renderSyncBar() {
-  const box = document.getElementById('syncStatusBar')
-  if (!box) return
-  const channels = ['shopee', 'lazada', 'tiktok', 'zalo']
-  box.innerHTML = channels.map(channel => {
-    const rows = state.conversations.filter(item => item.channel === channel)
-    const critical = rows.some(item => item.sync_health === 'critical')
-    const stale = rows.some(item => item.sync_health === 'stale' || item.sync_health === 'unknown')
-    const tone = !rows.length ? 'warn' : critical ? 'danger' : stale ? 'warn' : 'ok'
-    const label = !rows.length ? 'chưa có dữ liệu' : critical ? 'cần kiểm tra' : stale ? 'chưa mới' : 'đang ổn'
-    const action = `<button type="button" data-sync-channel="${channel}">Sync</button>${channel === 'tiktok' && (critical || stale) ? '<button type="button" data-action="helper-guide">Hướng dẫn</button>' : ''}`
-    return `
-      <div class="sync-row">
-        <strong>${escapeHtml(channelLabel(channel))}</strong>
-        <span><i class="health-dot health-${tone === 'danger' ? 'critical' : tone === 'warn' ? 'stale' : 'ok'}"></i> ${label}</span>
-        ${action}
-      </div>
-    `
-  }).join('')
-}
 
 export function renderFilters() {
   document.querySelectorAll('[data-filter]').forEach(button => {
@@ -549,16 +602,19 @@ export function renderFilters() {
 
 export function renderAll() {
   const app = document.getElementById('chatApp')
+  const shell = document.querySelector('.chat-shell')
+  const layout = currentLayout()
+  app?.setAttribute('data-layout', layout)
+  shell?.setAttribute('data-layout', layout)
   app?.classList.toggle('thread-open', Boolean(state.threadOpen))
   app?.classList.toggle('detail-open', Boolean(state.detailOpen))
-  app?.classList.toggle('ai-settings-open', state.detailOpen && state.detailTab === 'ai')
+  app?.classList.remove('ai-settings-open')
   renderFilters()
   renderConversationList()
+  renderSidebarSummary()
   renderThreadHeader()
   renderMessages()
   renderComposer()
   renderDetail()
-  renderSyncBar()
   document.getElementById('realtimeBanner')?.toggleAttribute('hidden', state.realtime.status !== 'offline')
 }
-

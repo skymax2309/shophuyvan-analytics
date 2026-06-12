@@ -1,7 +1,7 @@
-﻿import { chatApi, coreApi } from './api.js'
+import { chatApi, coreApi } from './api.js'
 import { extractOrderIdsFromMessages, extractProductIdsFromMessages } from './message-context.js'
-import { renderAll } from './render.js?v=chat-auto-send-20260603a'
-import { setState, state } from './state.js?v=chat-auto-send-20260603a'
+import { renderAll } from './render.js?v=chat-side-panels-sort-20260612a'
+import { setState, state } from './state.js?v=chat-side-panels-sort-20260612a'
 import { escapeHtml, openModal, showToast } from './toast.js'
 
 const QUICK_REPLIES = [
@@ -73,14 +73,15 @@ function productFromOrderItem(item = {}, order = {}) {
     source: 'order',
     order_sn: order.order_sn || order.id || '',
     sku: text(item.sku || item.platform_sku || item.model_sku || item.seller_sku),
-    name: text(item.name || item.product_name || item.item_name || item.title || item.sku, 'Sản phẩm'),
+    name: text(item.name || item.product_name || item.item_name || item.title || item.display_name || item.listing_title || item.product_title, 'Sản phẩm chưa có tên'),
     image_url: text(item.image_url || item.image || item.thumbnail_url || item.cover_url || item.main_image),
     price: item.price ?? item.sale_price ?? item.current_price ?? item.final_price ?? item.original_price ?? null,
     quantity: item.quantity ?? item.qty ?? item.item_quantity ?? null,
     stock: item.stock ?? item.available_stock ?? item.stock_info ?? null,
     variation_name: text(item.variation_name || item.model_name || item.classification || item.option_name),
     platform_product_id: text(item.platform_product_id || item.item_id || item.product_id),
-    platform_item_id: text(item.platform_item_id || item.item_id || item.product_id)
+    platform_item_id: text(item.platform_item_id || item.item_id || item.product_id),
+    platform_url: text(item.platform_url || item.product_url || item.item_url || item.offer_url || item.share_url)
   }
 }
 
@@ -301,7 +302,6 @@ export function insertOrderSummary(order = {}) {
     text(order.order_sn || order.platform_order_id || order.order_id) ? `Mã đơn: ${text(order.order_sn || order.platform_order_id || order.order_id)}` : '',
     text(order.display_status_vi || order.status_label_vi || order.workflow_status || order.status) ? `Trạng thái: ${text(order.display_status_vi || order.status_label_vi || order.workflow_status || order.status)}` : '',
     firstItem ? `Sản phẩm: ${text(firstItem.name || firstItem.product_name || firstItem.item_name || firstItem.title)}` : '',
-    firstItem && text(firstItem.sku || firstItem.platform_sku || firstItem.model_sku) ? `SKU: ${text(firstItem.sku || firstItem.platform_sku || firstItem.model_sku)}` : '',
     currency(order.buyer_total_amount ?? order.total_amount ?? order.payment?.total) ? `Thanh toán: ${currency(order.buyer_total_amount ?? order.total_amount ?? order.payment?.total)}` : '',
     text(order.payment_method) ? `Phương thức thanh toán: ${text(order.payment_method)}` : '',
     dateText(order.payment_time) ? `Thời gian thanh toán: ${dateText(order.payment_time)}` : '',
@@ -379,14 +379,14 @@ export async function openOrderTimeline(order = {}) {
 }
 
 export function insertProductSummary(product = {}) {
-  const name = text(product.name || product.product_name || product.item_name || product.title || product.sku, 'Sản phẩm')
-  const sku = text(product.sku || product.platform_sku || product.model_sku || product.item_sku || product.seller_sku)
+  const name = text(product.name || product.product_name || product.item_name || product.title || product.display_name || product.listing_title || product.product_title, 'Sản phẩm chưa có tên')
   const price = product.price ?? product.sale_price ?? product.current_price ?? product.final_price
+  const link = text(product.platform_url || product.product_url || product.item_url || product.offer_url || product.share_url)
   const lines = [
     name ? `Sản phẩm: ${name}` : '',
-    sku ? `SKU: ${sku}` : '',
     price != null ? `Giá: ${currency(price)}` : '',
-    text(product.stock ?? product.available_stock) ? `Tồn: ${text(product.stock ?? product.available_stock)}` : ''
+    text(product.stock ?? product.available_stock) ? `Tồn: ${text(product.stock ?? product.available_stock)}` : '',
+    link ? `Link: ${link}` : ''
   ].filter(Boolean)
   insertTextToComposer(lines.join('\n'))
 }
@@ -427,9 +427,9 @@ export async function sendProductCard(product = {}) {
         dry_run: false
       })
     })
-    if (result.ok === false && result.error_code === 'product_card_not_supported' && state.activeConversation.channel === 'tiktok') {
+    if (result.ok === false && result.error_code === 'product_card_not_supported') {
       insertProductSummary(result.product || product)
-      return showToast('Đã chèn sản phẩm vào bản nháp. TikTok cần gửi tay trên sàn.', 'ok')
+      return showToast('Đã chèn tên, giá và link sản phẩm vào bản nháp để gửi tay.', 'ok')
     }
     if (result.ok === false) return showToast(result.error_message || 'Chưa gửi được thẻ sản phẩm.', 'error')
     showToast('Đã gửi thẻ sản phẩm.', 'ok')

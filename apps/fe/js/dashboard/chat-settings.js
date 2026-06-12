@@ -35,6 +35,7 @@ const $ = (id) => document.getElementById(id);
 const chatAgentSettings = window.ShopHuyVanChatAgentSettings;
 const chatKnowledgeSettings = window.ShopHuyVanChatKnowledgeSettings;
 const automationBrowserSettings = window.ShopHuyVanAutomationBrowserSettings;
+const chatChannelSettings = window.ShopHuyVanChatSettingsChannels;
 
 async function api(path, opt = {}) {
   const response = await fetch(API + path, {
@@ -128,16 +129,17 @@ function setText(id, text) {
   if (el) el.textContent = text;
 }
 
-function settingsRuntime() {
-  return { $, state, setHtml, setText, fmtTime, api, toast, withPending, loadAll };
+function setVal(id, value) {
+  const el = $(id);
+  if (el) el.value = value ?? "";
 }
 
-function setZaloControls(enabled) {
-  ["zaloScanSeconds", "saveZaloLocalBtn", "syncZaloHistoryBtn", "disableZaloAutoReplyBtn", "saveZaloAiConfigBtn"].forEach((id) => {
-    const el = $(id);
-    if (el) el.disabled = !enabled;
-  });
-  $("zaloLocalCard")?.classList.toggle("settings-offline", !enabled);
+function getVal(id) {
+  return $(id)?.value?.trim?.() || "";
+}
+
+function settingsRuntime() {
+  return { $, state, setHtml, setText, setVal, getVal, fmtTime, escapeHtml, api, toast, withPending, loadAll };
 }
 
 async function withPending(button, work, label = "Đang xử lý...") {
@@ -211,6 +213,10 @@ async function loadAll() {
 
   fillSettings(aiStatus || {}, notifications || {});
   renderAll();
+  const activeChannel = document.querySelector(".channel-workspace.active")?.id;
+  if (activeChannel === "channel-whatsapp") {
+    chatChannelSettings?.loadWhatsappAiConfig(settingsRuntime());
+  }
 }
 
 function fillSettings(aiStatus, notifications) {
@@ -248,7 +254,7 @@ function renderAll() {
   renderStatus();
   renderStats();
   renderSyncRows();
-  renderZaloLocal();
+  chatChannelSettings?.renderZaloLocal(settingsRuntime());
   renderKeywords();
   renderKnowledge();
 }
@@ -259,7 +265,8 @@ function renderStatus() {
     lazada: ["warn", "cần kiểm tra"],
     tiktok: ["warn", "cần kiểm tra"],
     facebook: ["ok", "social riêng"],
-    zalo: ["ok", "helper local"]
+    zalo: ["ok", "helper local"],
+    whatsapp: ["warn", "helper local"]
   };
   setHtml(
     "channelStatus",
@@ -310,97 +317,19 @@ function renderSyncRows() {
 }
 
 function renderZaloLocal() {
-  const data = state.zaloHelper || {};
-  if (data.ok === false) {
-    setZaloControls(false);
-    setText("zaloScanValue", "--");
-    setHtml(
-      "zaloLocalStatus",
-      `<span class="badge bad">Zalo trên máy chưa kết nối</span><p class="settings-note">${escapeHtml(data.error_message || "Mở chương trình kết nối Zalo rồi bấm Làm mới để đọc lại cấu hình thật.")}</p>`
-    );
-    setHtml("zaloSchedulerStatus", "");
-    setHtml("zaloSlotStatus", "");
-    setHtml("zaloSafeMode", "");
-    setHtml("zaloAutoRuleStatus", "");
-    setHtml("zaloAccountAiRows", "");
-    return;
-  }
+  return chatChannelSettings?.renderZaloLocal(settingsRuntime());
+}
 
-  setZaloControls(true);
-  const settings = data.automationSettings || {};
-  const scheduler = data.automationScheduler || {};
-  const scanSeconds = Number(settings.scanIntervalSeconds || 30) || 30;
-  const slots = Array.isArray(data.slots) ? data.slots : [];
-  const accounts = Array.isArray(data.aiAutoReplyAccounts) ? data.aiAutoReplyAccounts : [];
-  const autoRules = data.autoRules || {};
-  const hasAccountAi = accounts.some((account) => account.aiEnabled);
-  const hasUnsafeAutoRule = Boolean(autoRules.autoWelcomeOnNewFriend || autoRules.autoGreetOnFirstInbound);
-  const localAutoReplyEnabled = Boolean(data.autoSendEnabled && data.localAiReplyEnabled && hasAccountAi);
-  const safeMode = !localAutoReplyEnabled && !hasUnsafeAutoRule;
+function initChannelWorkspace() {
+  return chatChannelSettings?.initChannelWorkspace(settingsRuntime());
+}
 
-  $("zaloScanSeconds").value = scanSeconds;
-  setText("zaloScanValue", scanSeconds);
+function loadWhatsappAiConfig() {
+  return chatChannelSettings?.loadWhatsappAiConfig(settingsRuntime());
+}
 
-  const port = data.server?.port || 8794;
-  const bridgeText = data.shophuyvanChatBridge?.configured ? "đã nối Chat chung" : "chưa nối Chat chung";
-  setHtml(
-    "zaloLocalStatus",
-    `<span class="badge ${data.shophuyvanChatBridge?.configured ? "ok" : "warn"}">Đang chạy cổng ${port}</span><p>${bridgeText} · AI trên máy ${data.localAiReplyEnabled ? "đang bật" : "đang tắt"} · Tự gửi ${data.autoSendEnabled ? "đang bật" : "đang tắt"}</p>`
-  );
-
-  const schedulerOk = scheduler.running && !scheduler.lastError;
-  setHtml(
-    "zaloSchedulerStatus",
-    [
-      `<div class="settings-stat"><b>Scheduler</b><span class="${schedulerOk ? "ok" : "warn"}">${scheduler.busy ? "Đang quét" : scheduler.running ? "Đang bật" : "Chưa bật"}</span></div>`,
-      `<div class="settings-stat"><b>Lần quét cuối</b><span>${fmtTime(scheduler.lastFinishedAt || scheduler.lastStartedAt)}</span></div>`,
-      `<div class="settings-stat"><b>Lần kế tiếp</b><span>${fmtTime(scheduler.nextRunAt)}</span></div>`,
-      `<div class="settings-stat"><b>Lỗi cuối</b><span>${scheduler.lastError ? escapeHtml(scheduler.lastError) : "Không có"}</span></div>`
-    ].join("")
-  );
-
-  setHtml(
-    "zaloSlotStatus",
-    slots.length
-      ? slots.map((slot, index) => `<span class="badge ${slot.ok || slot.loggedIn ? "ok" : "warn"}">Profile ${index + 1}: ${slot.ok || slot.loggedIn ? "đang mở" : "cần kiểm tra"}</span>`).join("")
-      : `<span class="badge warn">Chưa thấy profile Zalo</span>`
-  );
-
-  setHtml(
-    "zaloSafeMode",
-    safeMode
-      ? `<strong>Chế độ an toàn đang bật</strong>Zalo trên máy chỉ đồng bộ và gửi tay. AI trên máy không được tự gửi tin cho khách.`
-      : `<strong>Cần kiểm tra tự động</strong>Đang còn ít nhất một rule hoặc tài khoản có thể tự phản hồi. Bấm "Tắt tự trả lời Zalo" để khóa lại.`
-  );
-
-  setHtml(
-    "zaloAutoRuleStatus",
-    [
-      `<div class="settings-stat"><b>AI trên máy</b><span class="${data.localAiReplyEnabled ? "warn" : "ok"}">${data.localAiReplyEnabled ? "Đang bật" : "Đang tắt"}</span></div>`,
-      `<div class="settings-stat"><b>Bộ gửi tự động</b><span class="${data.autoSendEnabled ? "warn" : "ok"}">${data.autoSendEnabled ? "Đang bật" : "Đang tắt"}</span></div>`,
-      `<div class="settings-stat"><b>Chào bạn mới</b><span class="${autoRules.autoWelcomeOnNewFriend ? "warn" : "ok"}">${autoRules.autoWelcomeOnNewFriend ? "Đang bật" : "Đang tắt"}</span></div>`,
-      `<div class="settings-stat"><b>Chào tin đầu</b><span class="${autoRules.autoGreetOnFirstInbound ? "warn" : "ok"}">${autoRules.autoGreetOnFirstInbound ? "Đang bật" : "Đang tắt"}</span></div>`
-    ].join("")
-  );
-
-  setHtml(
-    "zaloAccountAiRows",
-    accounts.length
-      ? accounts.map((account) => `
-        <div class="settings-zalo-account">
-          <div>
-            <b>${escapeHtml(account.name || account.id)}</b>
-            <span>${account.connected ? "Đang kết nối" : "Cần kiểm tra"} · AI ${account.aiEnabled ? "đang bật" : "đang tắt"}</span>
-          </div>
-          ${
-            account.aiEnabled
-              ? `<button class="btn danger" data-zalo-account-ai-off="${escapeHtml(account.id)}">Tắt AI</button>`
-              : `<span class="badge ok">Đang tắt</span>`
-          }
-        </div>
-      `).join("")
-      : `<p class="muted">Chưa có tài khoản Zalo automation.</p>`
-  );
+async function saveWhatsappAiConfig() {
+  return chatChannelSettings?.saveWhatsappAiConfig(settingsRuntime());
 }
 
 function renderKeywords() {
@@ -570,6 +499,12 @@ document.addEventListener("input", (event) => {
 
 document.addEventListener("change", (event) => {
   if (["kbSearch", "kbStatusFilter"].includes(event.target.id)) renderKnowledge();
+  if (event.target.id === "allowAutoSend") {
+    $("aiMode").value = event.target.checked ? "auto_send_guarded" : "suggest_only";
+  }
+  if (event.target.id === "aiMode") {
+    $("allowAutoSend").checked = event.target.value === "auto_send_guarded";
+  }
 });
 
 document.addEventListener("click", async (event) => {
@@ -608,7 +543,7 @@ $("saveGeminiBtn").onclick = () => withPending($("saveGeminiBtn"), async () => {
   await loadAll();
 });
 
-$("toggleKeysBtn").onclick = () => $("geminiKeys").classList.toggle("masked");
+$("toggleKeysBtn").onclick = () => $("geminiKeyPanel")?.toggleAttribute("hidden");
 
 $("testGeminiBtn").onclick = () => withPending($("testGeminiBtn"), async () => {
   const result = await api("/api/chat/ai/test", {
@@ -649,6 +584,11 @@ $("saveChannelBtn").onclick = () => withPending($("saveChannelBtn"), async () =>
   toast("Đã lưu cài đặt kênh");
   await loadAll();
 });
+
+const saveWhatsappAiConfigBtn = $("saveWhatsappAiConfigBtn");
+if (saveWhatsappAiConfigBtn) {
+  saveWhatsappAiConfigBtn.onclick = () => withPending(saveWhatsappAiConfigBtn, saveWhatsappAiConfig);
+}
 
 automationBrowserSettings?.bind(settingsRuntime());
 
@@ -762,5 +702,9 @@ $("resetBtn").onclick = () => withPending($("resetBtn"), async () => {
 if ("serviceWorker" in navigator) {
   navigator.serviceWorker.register("/sw.js", { scope: "/" }).catch(() => null);
 }
+
+window.addEventListener("DOMContentLoaded", () => {
+  initChannelWorkspace();
+});
 
 loadAll().catch((error) => toast(error.message, "bad"));

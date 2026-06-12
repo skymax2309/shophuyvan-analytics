@@ -1,4 +1,4 @@
-﻿<!DOCTYPE html>
+<!DOCTYPE html>
 <html lang="vi">
 <head>
   <meta charset="UTF-8">
@@ -14,8 +14,9 @@
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link href="https://fonts.googleapis.com/css2?family=DM+Sans:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600&display=swap" rel="stylesheet">
   <link rel="stylesheet" href="../css/theme/shophuyvan-design-tokens.css">
-  <link rel="stylesheet" href="../css/dashboard/chat.css?v=chat-auto-send-20260603a">
-  <link rel="stylesheet" href="../css/dashboard/chat-ai-settings.css?v=chat-auto-send-20260603a">
+  <link rel="stylesheet" href="../css/dashboard/chat.css?v=chat-side-panels-sort-20260612a">
+  <link rel="stylesheet" href="../css/dashboard/chat-redesign.css?v=chat-side-panels-sort-20260612c">
+  <link rel="stylesheet" href="../css/dashboard/chat-ai-settings.css?v=chat-side-panels-sort-20260612a">
   <script>
     window.SHOPHUYVAN_CHAT_API_BASE = 'https://shophuyvan-chat-api.zacha030596.workers.dev'
     window.SHOPHUYVAN_CORE_API_BASE = window.SHV_API || 'https://huyvan-worker-api.nghiemchihuy.workers.dev'
@@ -46,7 +47,7 @@
       </div>
     </header>
 
-    <main class="chat-shell" aria-live="polite">
+    <main class="chat-shell" data-layout="pc" aria-live="polite">
       <aside class="chat-sidebar" aria-label="Danh sách hội thoại">
         <section class="chat-search">
           <label class="chat-field">
@@ -61,7 +62,7 @@
           </div>
         </section>
         <section id="conversationList" class="conversation-list" tabindex="0" aria-label="Hội thoại"></section>
-        <footer id="syncStatusBar" class="sync-status-bar" aria-label="Trạng thái đồng bộ"></footer>
+        <div id="sidebarSummary" class="sidebar-queue-summary" aria-label="Tóm tắt hội thoại"></div>
       </aside>
 
       <section class="chat-thread-panel" aria-label="Nội dung hội thoại">
@@ -81,7 +82,7 @@
     <button type="button" data-action="dismiss-ios-install">Đóng</button>
   </div>
   <div id="chatModalRoot"></div>
-    <script type="module" src="../js/dashboard/chat/index.js?v=chat-auto-send-20260603a"></script>
+    <script type="module" src="../js/dashboard/chat/index.js?v=chat-side-panels-sort-20260612a"></script>
 </body>
 </html>
 

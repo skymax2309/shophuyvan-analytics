@@ -4,6 +4,7 @@ import {
   normalizeChatConversation,
   normalizeChatMessage,
   normalizeStringArray,
+  parseTimestampSafe,
   safeJsonParse,
   safeJsonStringify,
   nowIso
@@ -17,13 +18,7 @@ const DEFAULT_SETTINGS = DEFAULT_AI_SETTINGS
 
 function memoryStore(env) {
   if (!env.__CHAT_CORE_MEMORY) {
-    env.__CHAT_CORE_MEMORY = {
-      conversations: [],
-      messages: [],
-      settings: { ...DEFAULT_SETTINGS },
-      ai_suggestions: [],
-      ai_knowledge_base: []
-    }
+    env.__CHAT_CORE_MEMORY = { conversations: [], messages: [], settings: { ...DEFAULT_SETTINGS }, ai_suggestions: [], ai_knowledge_base: [] }
   }
   return env.__CHAT_CORE_MEMORY
 }
@@ -168,6 +163,7 @@ export async function ensureChatCoreTables(env) {
       PRIMARY KEY(channel, shop_id)
     )`,
     `CREATE INDEX IF NOT EXISTS idx_chat_conversations_scope ON chat_conversations(channel, shop_id, updated_at)`,
+    `CREATE INDEX IF NOT EXISTS idx_chat_conversations_last_message ON chat_conversations(last_message_at)`,
     `CREATE INDEX IF NOT EXISTS idx_chat_messages_thread ON chat_messages(conversation_id, created_at, id)`,
     `CREATE INDEX IF NOT EXISTS idx_chat_messages_platform_id ON chat_messages(channel, shop_id, platform_message_id)`,
     `CREATE INDEX IF NOT EXISTS idx_chat_messages_client_temp ON chat_messages(channel, shop_id, client_temp_id)`,
@@ -187,7 +183,6 @@ async function ensureTableColumn(env, tableName, columnName, definition) {
     try {
       await env.DB.prepare(`ALTER TABLE ${tableName} ADD COLUMN ${columnName} ${definition}`).run()
     } catch (error) {
-      // D1 có thể nhận hai request migration cùng lúc sau deploy; duplicate column lúc này là trạng thái đã đạt.
       if (/duplicate column name/i.test(String(error?.message || error))) return
       throw error
     }
@@ -195,24 +190,27 @@ async function ensureTableColumn(env, tableName, columnName, definition) {
 }
 
 async function ensureConversationCapabilityColumns(env) {
-  await ensureTableColumn(env, 'chat_conversations', 'shop_display_name', "TEXT DEFAULT ''")
-  await ensureTableColumn(env, 'chat_conversations', 'shop_name_source', "TEXT DEFAULT ''")
-  await ensureTableColumn(env, 'chat_conversations', 'shop_profile_source', "TEXT DEFAULT ''")
-  await ensureTableColumn(env, 'chat_conversations', 'shop_name_missing', 'INTEGER DEFAULT 0')
-  await ensureTableColumn(env, 'chat_conversations', 'customer_name', "TEXT DEFAULT ''")
-  await ensureTableColumn(env, 'chat_conversations', 'shop_chat_mode', "TEXT DEFAULT ''")
-  await ensureTableColumn(env, 'chat_conversations', 'send_capability', "TEXT DEFAULT ''")
-  await ensureTableColumn(env, 'chat_conversations', 'sync_capability', "TEXT DEFAULT ''")
-  await ensureTableColumn(env, 'chat_conversations', 'last_synced_at', "TEXT DEFAULT ''")
-  await ensureTableColumn(env, 'chat_conversations', 'last_success_at', "TEXT DEFAULT ''")
-  await ensureTableColumn(env, 'chat_conversations', 'last_error_code', "TEXT DEFAULT ''")
-  await ensureTableColumn(env, 'chat_conversations', 'last_error_message', "TEXT DEFAULT ''")
-  await ensureTableColumn(env, 'chat_conversations', 'pulled_conversations', 'INTEGER DEFAULT 0')
-  await ensureTableColumn(env, 'chat_conversations', 'pulled_messages', 'INTEGER DEFAULT 0')
-  await ensureTableColumn(env, 'chat_conversations', 'saved_messages', 'INTEGER DEFAULT 0')
-  await ensureTableColumn(env, 'chat_conversations', 'skipped_duplicates', 'INTEGER DEFAULT 0')
-  await ensureTableColumn(env, 'chat_conversations', 'last_message_timestamp', "TEXT DEFAULT ''")
-  await ensureTableColumn(env, 'chat_conversations', 'sync_cursor', "TEXT DEFAULT ''")
+  const columns = [
+    ['shop_display_name', "TEXT DEFAULT ''"],
+    ['shop_name_source', "TEXT DEFAULT ''"],
+    ['shop_profile_source', "TEXT DEFAULT ''"],
+    ['shop_name_missing', 'INTEGER DEFAULT 0'],
+    ['customer_name', "TEXT DEFAULT ''"],
+    ['shop_chat_mode', "TEXT DEFAULT ''"],
+    ['send_capability', "TEXT DEFAULT ''"],
+    ['sync_capability', "TEXT DEFAULT ''"],
+    ['last_synced_at', "TEXT DEFAULT ''"],
+    ['last_success_at', "TEXT DEFAULT ''"],
+    ['last_error_code', "TEXT DEFAULT ''"],
+    ['last_error_message', "TEXT DEFAULT ''"],
+    ['pulled_conversations', 'INTEGER DEFAULT 0'],
+    ['pulled_messages', 'INTEGER DEFAULT 0'],
+    ['saved_messages', 'INTEGER DEFAULT 0'],
+    ['skipped_duplicates', 'INTEGER DEFAULT 0'],
+    ['last_message_timestamp', "TEXT DEFAULT ''"],
+    ['sync_cursor', "TEXT DEFAULT ''"]
+  ]
+  for (const [name, definition] of columns) await ensureTableColumn(env, 'chat_conversations', name, definition)
 }
 
 export async function getChatSettings(env) {
@@ -225,12 +223,29 @@ export async function getChatSettings(env) {
 export async function saveChatSettings(env, settings = {}) {
   await ensureChatCoreTables(env)
   const current = await getChatSettings(env)
-  const normalized = normalizeAiSettings(current, settings)
+  const incoming = { ...(settings || {}) }
+  const channelConfig = incoming.channel_config && typeof incoming.channel_config === 'object'
+    ? incoming.channel_config
+    : null
+  if (channelConfig?.channel) {
+    const channel = cleanText(channelConfig.channel).toLowerCase()
+    incoming.channel_configs = {
+      ...(current.channel_configs || {}),
+      ...(incoming.channel_configs || {}),
+      [channel]: {
+        ...(current.channel_configs?.[channel] || {}),
+        ...channelConfig,
+        channel
+      }
+    }
+    delete incoming.channel_config
+  }
+  const normalized = normalizeAiSettings(current, incoming)
   const next = {
     ...normalized,
     allow_auto_send: normalized.allow_auto_send === true,
-    force_history: Object.prototype.hasOwnProperty.call(settings, 'force_history')
-      ? settings.force_history === true
+    force_history: Object.prototype.hasOwnProperty.call(incoming, 'force_history')
+      ? incoming.force_history === true
       : current.force_history === true
   }
   const stamp = nowIso()
@@ -442,7 +457,7 @@ export async function listConversations(env, filters = {}) {
       .filter(item => !shopId || item.shop_id === shopId)
       .filter(item => !customerId || cleanText(item.customer_id) === customerId)
       .filter(item => !q || `${item.customer_name} ${item.customer_id} ${item.shop_display_name} ${item.platform_conversation_id} ${item.last_message_text}`.toLowerCase().includes(q))
-      .sort((a, b) => String(b.last_message_at || b.updated_at).localeCompare(String(a.last_message_at || a.updated_at)))
+      .sort((a, b) => (parseTimestampSafe(b.last_message_at) || -1) - (parseTimestampSafe(a.last_message_at) || -1))
       .slice(0, limit)
       .map(item => rowToConversation(item, env))
   }
@@ -475,14 +490,30 @@ export async function listConversations(env, filters = {}) {
   }
   binds.push(limit)
   const sql = `
-    SELECT * FROM chat_conversations
+    SELECT chat_conversations.*,
+      CASE WHEN chat_conversations.channel = 'tiktok' AND chat_conversations.sync_capability = 'browser_helper'
+        THEN COALESCE(NULLIF(chat_conversations.last_message_timestamp, ''), NULLIF(chat_conversations.created_at, ''), NULLIF(chat_conversations.last_message_at, ''), '')
+        ELSE COALESCE(
+          (SELECT NULLIF(chat_messages.created_at, '')
+           FROM chat_messages
+           WHERE chat_messages.conversation_id = chat_conversations.id
+           ORDER BY unixepoch(chat_messages.created_at) DESC, chat_messages.created_at DESC
+           LIMIT 1),
+          NULLIF(chat_conversations.last_message_at, ''),
+          ''
+        )
+      END AS effective_last_message_at
+    FROM chat_conversations
     ${where.length ? `WHERE ${where.join(' AND ')}` : ''}
-    ORDER BY COALESCE(last_message_at, updated_at, created_at) DESC
+    ORDER BY unixepoch(effective_last_message_at) DESC, effective_last_message_at DESC
     LIMIT ?
   `
   const result = await env.DB.prepare(sql).bind(...binds).all()
   const rows = await fillMissingCustomerNames(env, result.results || [])
-  return rows.map(row => rowToConversation(row, env))
+  return rows.map(row => rowToConversation({
+    ...row,
+    last_message_at: row.effective_last_message_at || row.last_message_at
+  }, env))
 }
 
 export async function findStoredMessageByDedupe(env, input = {}) {
@@ -674,20 +705,18 @@ export async function touchConversationFromMessage(env, messageInput = {}, optio
     platform_conversation_id: message.conversation_id,
     status: 'open'
   })
-  // Tin cũ được kéo lại khi đồng bộ chỉ cập nhật nội dung hiển thị, không được làm sống lại badge chưa đọc.
   const unreadDelta = options.incrementUnread !== false && message.sender_type === 'customer' && message.status !== 'deleted' ? 1 : 0
-  const messageTime = Date.parse(cleanText(message.created_at))
-  const currentLastTime = Date.parse(cleanText(base.last_message_at))
-  // Bridge có thể trả lịch sử không theo thứ tự; tin cũ không được ghi đè phần xem trước mới nhất.
-  const updatesLastMessage = !cleanText(base.last_message_at) ||
-    !Number.isFinite(currentLastTime) ||
-    (Number.isFinite(messageTime) && messageTime >= currentLastTime)
+  const rawTs = cleanText(message.created_at || message.timestamp)
+  const messageTime = parseTimestampSafe(rawTs)
+  const currentLastTime = parseTimestampSafe(base.last_message_at)
+  const updatesLastMessage = !cleanText(base.last_message_at) || !Number.isFinite(currentLastTime) || (Number.isFinite(messageTime) && messageTime >= currentLastTime)
   return saveConversation(env, {
     ...base,
     last_message_text: updatesLastMessage
       ? (message.text || (message.attachments?.length ? 'Đã gửi tệp đính kèm' : base.last_message_text))
       : base.last_message_text,
-    last_message_at: updatesLastMessage ? (message.created_at || nowIso()) : base.last_message_at,
+    last_message_at: updatesLastMessage ? rawTs : base.last_message_at,
+    last_message_timestamp: updatesLastMessage ? rawTs : base.last_message_timestamp,
     unread_count: Math.max(Number(base.unread_count || 0) + unreadDelta, 0),
     updated_at: nowIso()
   })

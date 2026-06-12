@@ -164,6 +164,26 @@ button {
 .knob { display: block; width: 20px; height: 20px; border-radius: 50%; background: #fff; transition: transform 0.15s ease; }
 .switch input:checked + .track { background: #10b981; }
 .switch input:checked + .track .knob { transform: translateX(20px); }
+.settings-toggle-row {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  align-items: center;
+  gap: 8px 12px;
+  padding: 10px 12px;
+  border: 1px solid rgba(148, 163, 184, 0.18);
+  border-radius: 14px;
+  cursor: pointer;
+}
+.settings-toggle-row b {
+  font-size: 14px;
+  line-height: 1.25;
+}
+.settings-toggle-row small {
+  grid-column: 2;
+  color: #94a3b8;
+  font-size: 12px;
+  line-height: 1.35;
+}
 
 /* Specialized Boxes */
 .toast { position: fixed; right: 24px; bottom: 24px; z-index: 20; max-width: 360px; border-radius: 10px; padding: 14px 20px; box-shadow: 0 20px 25px -5px rgba(0,0,0,0.3); font-weight: 500; background: #161920; border: 1px solid var(--shv-border,#22252d); }
@@ -174,6 +194,24 @@ button {
 .settings-stat { border: 1px solid var(--shv-border, #2d3139); border-radius: 8px; background: rgba(255, 255, 255, 0.02); padding: 10px; }
 .settings-stat b { display: block; font-size: 11px; text-transform: uppercase; color: var(--shv-text-muted, #9ca3af); margin-bottom: 4px; }
 .settings-stat span { display: block; font-weight: 600; overflow-wrap: anywhere; font-size: 14px; }
+.settings-automation-result {
+  display: grid;
+  gap: 4px;
+  border: 1px solid var(--shv-border, #2d3139);
+  border-radius: 10px;
+  background: rgba(255, 255, 255, 0.03);
+  margin: 12px 0;
+  padding: 10px 12px;
+}
+.settings-automation-result strong { font-size: 14px; }
+.settings-automation-result span {
+  color: var(--shv-text-muted, #9ca3af);
+  font-size: 13px;
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+}
+.marketplace-automation-card .settings-status-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+.marketplace-scheduler-card .settings-toggle-row { margin-top: 10px; }
 .settings-note { margin: 8px 0 0; color: var(--shv-text-muted, #9ca3af); font-size: 13px; }
 .settings-offline { opacity: .5; pointer-events: none; }
 .settings-check { display: flex; align-items: center; gap: 8px; margin-bottom: 16px; color: var(--shv-text-main, #f3f4f6); }
@@ -217,6 +255,35 @@ button {
 .settings-audit-item span { display: block; margin-top: 4px; color: var(--shv-text-muted, #9ca3af); font-size: 12px; }
 .settings-audit-item p { margin: 8px 0 0; color: var(--shv-text-main, #f3f4f6); font-size: 13px; overflow-wrap: anywhere; }
 .settings-empty { border: 1px dashed var(--shv-border, #2d3139); border-radius: 10px; padding: 18px; color: var(--shv-text-muted, #9ca3af); text-align: center; }
+.settings-whatsapp-login { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) auto; gap: 12px; align-items: end; margin: 14px 0; }
+.settings-whatsapp-login .field { margin-bottom: 0; }
+.settings-whatsapp-list { display: grid; gap: 12px; margin-top: 12px; }
+.settings-whatsapp-send { border: 1px solid var(--shv-border, #2d3139); border-radius: 12px; background: rgba(255, 255, 255, 0.02); padding: 14px; margin-top: 14px; display: grid; grid-template-columns: minmax(160px, 0.8fr) minmax(160px, 0.8fr) minmax(240px, 1.4fr) auto; gap: 12px; align-items: end; }
+.settings-whatsapp-send .field { margin-bottom: 0; }
+.settings-whatsapp-send textarea { width: 100%; min-height: 74px; resize: vertical; }
+.settings-whatsapp-send .settings-note { grid-column: 1 / -1; margin: 0; }
+.settings-whatsapp-account { border: 1px solid var(--shv-border, #2d3139); border-radius: 12px; background: rgba(255, 255, 255, 0.025); padding: 14px; display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 14px; align-items: start; }
+.settings-whatsapp-account h3 { margin: 4px 0 6px; overflow-wrap: anywhere; }
+.settings-whatsapp-account p { margin: 0 0 8px; color: var(--shv-text-muted, #9ca3af); overflow-wrap: anywhere; }
+.settings-whatsapp-counts { display: flex; flex-wrap: wrap; gap: 8px; color: var(--shv-text-muted, #9ca3af); font-size: 12px; font-variant-numeric: tabular-nums; }
+.settings-whatsapp-counts span { border: 1px solid var(--shv-border, #2d3139); border-radius: 999px; padding: 3px 8px; }
+.settings-whatsapp-qr { border: 1px solid rgba(245, 158, 11, 0.24); border-radius: 10px; background: rgba(245, 158, 11, 0.08); padding: 10px; margin-top: 10px; max-width: 260px; }
+.settings-whatsapp-qr img { display: block; width: 100%; max-width: 220px; height: auto; border-radius: 8px; background: #fff; padding: 8px; }
+.settings-danger-text { color: #fca5a5; }
+.channels-workspace { display: grid; grid-template-columns: 180px minmax(0, 1fr); min-height: 0; border: 1px solid var(--shv-border, #22252d); border-radius: 14px; background: var(--shv-bg-panel, #161920); overflow: hidden; }
+.channels-selector { display: grid; align-content: start; gap: 4px; border-right: 1px solid var(--shv-border, #22252d); padding: 12px 0; background: rgba(0, 0, 0, 0.12); }
+.channel-selector-btn { display: flex; align-items: center; gap: 10px; width: 100%; min-height: 44px; padding: 0 16px; border: 0; background: transparent; color: var(--shv-text-muted, #9ca3af); font-size: 14px; font-weight: 600; text-align: left; }
+.channel-selector-btn.active { color: var(--shv-text-main, #f3f4f6); background: rgba(238, 77, 45, 0.08); border-right: 2px solid #ee4d2d; }
+.channel-dot { width: 10px; height: 10px; border-radius: 999px; flex: 0 0 auto; }
+.channel-dot.ok { background: #10b981; }
+.channel-dot.warn { background: #f59e0b; }
+.channel-dot.bad { background: #ef4444; }
+.channels-workspace-panel { padding: 20px; overflow: auto; }
+.channel-workspace { display: none; }
+.channel-workspace.active { display: block; }
+.ai-provider-strip { display: grid; grid-template-columns: 1fr 1fr auto auto auto; gap: 12px; align-items: end; border: 1px solid var(--shv-border, #22252d); border-radius: 12px; background: var(--shv-bg-panel, #161920); padding: 16px 20px; margin-bottom: 20px; }
+.ai-provider-strip .field { margin: 0; }
+.ai-behavior-grid { margin-bottom: 20px; }
 
 /* Header Brand */
 .top { display: flex; align-items: center; justify-content: space-between; gap: 16px; border-bottom: 1px solid var(--shv-border, #22252d); background: rgba(15, 17, 21, 0.85); backdrop-filter: blur(12px); -webkit-backdrop-filter: blur(12px); position: sticky; top: 0; z-index: 10; }
@@ -277,4 +344,20 @@ button {
   .settings-kb-item { grid-template-columns: 1fr; }
   .settings-kb-actions { justify-content: stretch; }
   .settings-kb-actions .btn { flex: 1 1 120px; }
+  .settings-whatsapp-login,
+  .settings-whatsapp-send,
+  .settings-whatsapp-account { grid-template-columns: 1fr; }
+  .settings-whatsapp-login .btn,
+  .settings-whatsapp-send .btn,
+  .settings-whatsapp-account .btn { width: 100%; }
+}
+
+@media (max-width: 860px) {
+  .channels-workspace { grid-template-columns: 1fr; }
+  .channels-selector { display: flex; flex-direction: row; overflow-x: auto; border-right: 0; border-bottom: 1px solid var(--shv-border, #22252d); padding: 0 12px; gap: 0; scrollbar-width: none; }
+  .channels-selector::-webkit-scrollbar { display: none; }
+  .channel-selector-btn { white-space: nowrap; min-height: 46px; padding: 0 14px; border-right: 0; border-bottom: 2px solid transparent; }
+  .channel-selector-btn.active { border-right: 0; border-bottom-color: #ee4d2d; background: transparent; }
+  .channels-workspace-panel { padding: 16px 12px; }
+  .ai-provider-strip { grid-template-columns: 1fr; }
 }

@@ -1,6 +1,7 @@
 ﻿const DEFAULT_TIMEOUT_MS = 10000
 const DEFAULT_CORE_API_BASE = 'https://huyvan-worker-api.nghiemchihuy.workers.dev'
 const ZALO_HELPER_DEFAULT_TIMEOUT_MS = 120000
+const WHATSAPP_HELPER_DEFAULT_TIMEOUT_MS = 30000
 const ZALO_HELPER_PORTS = [8794, 8795, 8796, 8797, 8798, 8799]
 
 export function chatApiBase() {
@@ -17,6 +18,10 @@ export function localHelperBase() {
 
 export function zaloHelperBase() {
   return (window.SHOPHUYVAN_ZALO_HELPER_BASE || window.SHOPHUYVAN_ZALO_HELPER_DISCOVERED_BASE || 'http://127.0.0.1:8794').replace(/\/+$/, '')
+}
+
+export function whatsappHelperBase() {
+  return (window.SHOPHUYVAN_WHATSAPP_HELPER_BASE || 'http://127.0.0.1:8796').replace(/\/+$/, '')
 }
 
 function uniqueBases(values = []) {
@@ -147,6 +152,27 @@ export async function zaloHelperApi(path, options = {}) {
     path
   })
   throw lastError || new Error('zalo_helper_unreachable')
+}
+
+export async function whatsappHelperApi(path, options = {}) {
+  try {
+    return await fetchJson(path, {
+      ...options,
+      base: whatsappHelperBase(),
+      timeoutMs: options.timeoutMs || WHATSAPP_HELPER_DEFAULT_TIMEOUT_MS
+    })
+  } catch (error) {
+    if (!options.__retried && shouldRetry(error)) {
+      await sleep(350)
+      return whatsappHelperApi(path, { ...options, __retried: true })
+    }
+    console.error('[whatsapp_helper_error]', {
+      error_code: error?.data?.error_code || error?.data?.error || 'network_error',
+      error_message: readableError(error),
+      path
+    })
+    throw error
+  }
 }
 
 export function readableError(error) {

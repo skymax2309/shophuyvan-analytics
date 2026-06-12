@@ -1,7 +1,7 @@
-﻿import { chatApi, localHelperApi, zaloHelperApi } from './api.js'
-import { isSocialLocalBridge, mergeMessages, setState, state } from './state.js?v=chat-auto-send-20260603a'
-import { renderAll } from './render.js?v=chat-auto-send-20260603a'
-import { registerChatServiceWorker, shouldShowChatNotification } from './notifications.js?v=chat-auto-send-20260603a'
+import { chatApi, localHelperApi, whatsappHelperApi, zaloHelperApi } from './api.js'
+import { isSocialLocalBridge, mergeMessages, setState, state } from './state.js?v=chat-side-panels-sort-20260612a'
+import { renderAll } from './render.js?v=chat-side-panels-sort-20260612a'
+import { registerChatServiceWorker, shouldShowChatNotification } from './notifications.js?v=chat-side-panels-sort-20260612a'
 import { showToast } from './toast.js'
 
 let conversationSnapshotReady = false
@@ -18,6 +18,7 @@ function channelLabel(value) {
   if (key === 'lazada') return 'Lazada'
   if (key === 'tiktok') return 'TikTok'
   if (key === 'zalo') return 'Zalo'
+  if (key === 'whatsapp') return 'WhatsApp'
   if (key === 'facebook') return 'Facebook'
   return key ? key.charAt(0).toUpperCase() + key.slice(1) : 'Chat'
 }
@@ -29,7 +30,7 @@ function snapshotKey(row = {}) {
 function snapshotValue(row = {}) {
   return {
     unread: Number(row.unread_count || 0) || 0,
-    last: text(row.last_message_at || row.updated_at || ''),
+    last: text(row.last_message_at || ''),
     message: text(row.last_message_text || ''),
     customer: text(row.customer_name || row.buyer_name || row.display_name || 'Tin nhắn mới')
   }
@@ -110,22 +111,26 @@ export async function saveChatSettings(settings = {}) {
 export async function openConversation(id, { silent = false } = {}) {
   const data = await chatApi(`/api/chat/conversations/${encodeURIComponent(id)}/messages?limit=120`)
   const conversation = data.conversation || state.conversations.find(item => item.id === id)
+  const messages = Array.isArray(data.messages) ? data.messages : []
   const conversations = state.conversations.map(item => item.id === id ? { ...item, unread_count: 0 } : item)
   if (conversation) conversationSnapshot.set(snapshotKey(conversation), { ...snapshotValue(conversation), unread: 0 })
   setState({
     conversations,
     activeId: id,
     activeConversation: conversation ? { ...conversation, unread_count: 0 } : conversation,
-    messages: Array.isArray(data.messages) ? data.messages : [],
+    messages,
     composerText: state.activeId === id ? state.composerText : '',
     aiSuggestion: null,
-    detailTab: ['orders', 'products', 'voucher', 'ai', 'quick', 'sync'].includes(state.detailTab) ? state.detailTab : 'orders',
+    detailTab: ['orders', 'products', 'voucher', 'quick', 'ai', 'sync'].includes(state.detailTab) ? state.detailTab : 'orders',
     threadOpen: silent ? state.threadOpen : true
   })
   renderAll()
   window.dispatchEvent(new CustomEvent('chat:conversation-opened', { detail: { conversation } }))
   markConversationRead(id).catch(error => console.warn('[chat_mark_read_failed]', error))
   loadDiagnostic(id).catch(() => {})
+  if (!silent && conversation && messages.length === 0 && canSyncViaApi(conversation)) {
+    void syncConversation(conversation, { silent: true, refresh: true })
+  }
 }
 
 async function markConversationRead(id) {
@@ -156,6 +161,10 @@ function canSyncViaApi(conversation = {}) {
 
 function canSyncViaBrowserHelper(conversation = {}) {
   return String(conversation.sync_capability || '').toLowerCase() === 'browser_helper'
+}
+
+function isWhatsappConversation(conversation = {}) {
+  return String(conversation.channel || '').toLowerCase() === 'whatsapp'
 }
 
 function clampNumber(value, min, max, fallback) {
@@ -191,6 +200,17 @@ function syncSuccessMessage(result = {}) {
 
 function syncBusinessMessage(result = {}) {
   return result.last_error_message || result.error_message || result.message || 'Shop này cần helper/import tay, không gọi API tự động.'
+}
+
+function syncSummaryStatus(tone, title, message) {
+  return {
+    syncStatus: {
+      tone,
+      title,
+      message,
+      updatedAt: new Date().toISOString()
+    }
+  }
 }
 
 function syncRequestBody(conversation = {}) {
@@ -238,6 +258,23 @@ async function postBrowserHelperSync(conversation = {}) {
   })
 }
 
+async function postWhatsappHelperSync(conversation = {}) {
+  const account = conversation.shop_id || conversation.account_id || ''
+  const path = account ? `/api/poll-once/${encodeURIComponent(account)}` : '/api/poll-once'
+  const result = await whatsappHelperApi(path, {
+    method: 'POST',
+    allowBusinessError: true,
+    timeoutMs: 45000
+  })
+  return {
+    ...result,
+    pulled_conversations: result.accounts_checked || (result.account ? 1 : 0),
+    pulled_messages: 0,
+    saved_messages: 0,
+    helper_status: result.ok === false ? 'failed' : 'ready'
+  }
+}
+
 async function postZaloHistorySync(conversation = {}, { accountWide = false } = {}) {
   return zaloHelperApi('/api/shophuyvan-chat/sync-history', {
     method: 'POST',
@@ -261,24 +298,34 @@ function chatApiBaseForHelper() {
 
 export async function syncConversation(conversation = state.activeConversation, { silent = false, refresh = true } = {}) {
   if (!conversation || state.syncBusy) return
-  setState({ syncBusy: true })
+  setState({
+    syncBusy: true,
+    ...syncSummaryStatus('busy', 'Đang cập nhật hội thoại', 'Đang lấy tin nhắn mới cho hội thoại đang mở.')
+  })
   renderAll()
   try {
     const result = isSocialLocalBridge(conversation)
       ? await postZaloHistorySync(conversation)
+      : isWhatsappConversation(conversation)
+      ? await postWhatsappHelperSync(conversation)
       : canSyncViaBrowserHelper(conversation)
       ? await postBrowserHelperSync(conversation)
       : await postSync(conversation)
     if (result?.ok === false) {
+      setState(syncSummaryStatus('danger', 'Cần kiểm tra cập nhật', syncBusinessMessage(result)))
       if (!silent) showToast(syncBusinessMessage(result), 'error')
     } else if (!silent) {
+      setState(syncSummaryStatus('ok', 'Đã cập nhật tin nhắn', syncSuccessMessage(result)))
       showToast(syncSuccessMessage(result), 'ok')
+    } else {
+      setState(syncSummaryStatus('ok', 'Đã cập nhật tin nhắn', syncSuccessMessage(result)))
     }
     if (refresh) {
       await loadConversations()
       if (state.activeId) await openConversation(state.activeId, { silent: true })
     }
   } catch (error) {
+    setState(syncSummaryStatus('danger', 'Cập nhật chưa thành công', error.message || 'Không lấy được tin nhắn mới.'))
     if (!silent) showToast(`Sync lỗi: ${error.message}`, 'error')
   } finally {
     setState({ syncBusy: false })
@@ -299,7 +346,10 @@ export async function syncChannel(channel) {
     if (state.activeConversation?.channel === 'zalo' && isSocialLocalBridge(state.activeConversation)) {
       targets.set(`zalo:${state.activeConversation.shop_id || state.activeConversation.shop || state.activeConversation.id}`, state.activeConversation)
     }
-    setState({ syncBusy: true })
+    setState({
+      syncBusy: true,
+      ...syncSummaryStatus('busy', 'Đang cập nhật Zalo', 'Đang lấy tin nhắn mới từ Zalo.')
+    })
     renderAll()
     try {
       let scanned = 0
@@ -320,8 +370,10 @@ export async function syncChannel(channel) {
       await loadConversations()
       if (state.activeId) await openConversation(state.activeId, { silent: true })
       const suffix = failed ? `, ${failed} mục cần kiểm tra` : ''
+      setState(syncSummaryStatus(failed ? 'warn' : 'ok', failed ? 'Có mục cần kiểm tra' : 'Đã cập nhật Zalo', `Đã quét ${scanned} hội thoại, đọc ${pulled} tin, lưu ${saved} tin mới${suffix}.`))
       showToast(`Đã đồng bộ Zalo: ${scanned} hội thoại, đọc ${pulled} tin, lưu ${saved} tin mới${suffix}.`, failed ? 'error' : 'ok')
     } catch (error) {
+      setState(syncSummaryStatus('danger', 'Cập nhật Zalo lỗi', error.message || 'Không lấy được tin nhắn Zalo.'))
       showToast(`Sync Zalo lỗi: ${error.message}`, 'error')
     } finally {
       setState({ syncBusy: false })
@@ -339,7 +391,10 @@ export async function syncChannel(channel) {
   if (state.activeConversation?.channel === channel && (canSyncViaApi(state.activeConversation) || canSyncViaBrowserHelper(state.activeConversation))) {
     targets.set(`${channel}:${state.activeConversation.shop_id || state.activeConversation.shop || state.activeConversation.id}`, state.activeConversation)
   }
-  setState({ syncBusy: true })
+  setState({
+    syncBusy: true,
+    ...syncSummaryStatus('busy', `Đang cập nhật ${channelLabel(channel)}`, 'Đang quét các shop thuộc kênh này để lấy tin nhắn mới.')
+  })
   renderAll()
   try {
     let scanned = 0
@@ -347,7 +402,7 @@ export async function syncChannel(channel) {
     let saved = 0
     let failed = 0
     for (const target of targets.values()) {
-      const result = await (canSyncViaBrowserHelper(target) ? postBrowserHelperSync(target) : postSync(target))
+      const result = await (isWhatsappConversation(target) ? postWhatsappHelperSync(target) : canSyncViaBrowserHelper(target) ? postBrowserHelperSync(target) : postSync(target))
         .catch(error => ({ ok: false, error_message: error.message }))
       if (result?.ok === false) {
         failed += 1
@@ -361,8 +416,10 @@ export async function syncChannel(channel) {
     await loadConversations()
     if (state.activeId) await openConversation(state.activeId, { silent: true })
     const suffix = failed ? `, ${failed} shop lỗi` : ''
+    setState(syncSummaryStatus(failed ? 'warn' : 'ok', failed ? 'Có shop cần kiểm tra' : `Đã cập nhật ${channelLabel(channel)}`, `Đã quét ${targets.size} shop, ${scanned} hội thoại, đọc ${pulled} tin, lưu ${saved} tin mới${suffix}.`))
     showToast(`Đã quét ${targets.size} shop, ${scanned} hội thoại, đọc ${pulled} tin, lưu ${saved} tin mới${suffix}.`, failed ? 'error' : 'ok')
   } catch (error) {
+    setState(syncSummaryStatus('danger', 'Cập nhật chưa thành công', error.message || 'Không lấy được tin nhắn mới.'))
     showToast(`Sync lỗi: ${error.message}`, 'error')
   } finally {
     setState({ syncBusy: false })
@@ -421,4 +478,3 @@ function notifyIncomingMessage(message = {}, rowOverride = null) {
       .catch(() => new Notification(title, { body, data }))
   }
 }
-

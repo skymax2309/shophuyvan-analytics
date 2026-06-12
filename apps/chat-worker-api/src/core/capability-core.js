@@ -54,6 +54,14 @@ export function diagnoseCapabilityIssue(env = {}, conversation = {}) {
     ], { capability, last_error_code: lastErrorCode, last_error_message: lastErrorMessage })
   }
   if (capability.sync_capability === 'browser_helper' && (lastSyncedMinutesAgo === null || lastSyncedMinutesAgo > 5)) {
+    if (channel === 'whatsapp') {
+      return diagnostic(channel, 'browser_helper_not_running', lastSyncedMinutesAgo, 'Kiểm tra chương trình WhatsApp local và cầu nối Chat chung trên máy đang bật.', [
+        'Mở Cài đặt Chat/AI > Kênh chat > WhatsApp.',
+        'Kiểm tra trạng thái WhatsApp local, Kết nối Chat chung và tài khoản đã đăng nhập.',
+        'Nếu cần thì bấm Mở QR đăng nhập hoặc Làm mới WhatsApp.',
+        'Bấm Sync ngay sau khi helper local hoạt động ổn định.'
+      ], { capability })
+    }
     return diagnostic(channel, 'browser_helper_not_running', lastSyncedMinutesAgo, 'Kiểm tra script Python đang chạy trên máy nhân viên.', [
       'Mở terminal.',
       'cd E:\\shophuyvan-python-automation\\oms_python',
@@ -119,6 +127,13 @@ export function defaultChatCapability(env = {}, channelValue = '') {
     return {
       shop_chat_mode: 'browser_helper',
       send_capability: 'manual_only',
+      sync_capability: 'browser_helper'
+    }
+  }
+  if (channel === 'whatsapp') {
+    return {
+      shop_chat_mode: 'browser_helper',
+      send_capability: 'none',
       sync_capability: 'browser_helper'
     }
   }

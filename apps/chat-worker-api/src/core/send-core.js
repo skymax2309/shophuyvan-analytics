@@ -7,14 +7,17 @@ import * as lazadaAdapter from '../adapters/lazada.js'
 import * as tiktokAdapter from '../adapters/tiktok.js'
 import * as facebookAdapter from '../adapters/facebook.js'
 import * as zaloAdapter from '../adapters/zalo.js'
+import * as whatsappAdapter from '../adapters/whatsapp.js'
 import { evaluateOutboundMessagePolicy } from './ai-policy-core.js'
+import { recordAiDeliveryAudit } from './ai-knowledge-core.js'
 
 const CHANNEL_ADAPTERS = {
   shopee: shopeeAdapter,
   lazada: lazadaAdapter,
   tiktok: tiktokAdapter,
   facebook: facebookAdapter,
-  zalo: zaloAdapter
+  zalo: zaloAdapter,
+  whatsapp: whatsappAdapter
 }
 
 export function adapterForChannel(channel) {
@@ -58,6 +61,30 @@ function adapterFailureResult(errorCode, errorMessage) {
     error_code: cleanText(errorCode || 'adapter_error'),
     error_message: cleanText(errorMessage || 'Adapter gửi tin lỗi.')
   }
+}
+
+function shouldAuditAiDelivery(input = {}) {
+  const source = cleanText(input.source)
+  return Boolean(cleanText(input.suggestion_id) && ['ai_auto_countdown', 'ai_auto_reply'].includes(source))
+}
+
+async function auditAiDelivery(env, input = {}, message = {}, result = 'failed') {
+  if (!shouldAuditAiDelivery(input)) return null
+  return recordAiDeliveryAudit(env, {
+    action: 'auto_send',
+    source: cleanText(input.source),
+    actor: cleanText(input.source) === 'ai_auto_reply' ? 'backend_auto_reply' : 'ui_countdown',
+    channel: cleanText(message.channel || input.channel),
+    shop_id: cleanText(message.shop_id || input.shop_id),
+    suggestion_id: cleanText(input.suggestion_id),
+    conversation_id: cleanText(message.conversation_id || input.conversation_id),
+    source_message_id: cleanText(message.id),
+    answer_preview: cleanText(message.text || input.text),
+    send_result: result,
+    delay_seconds: Math.max(Number(input.delay_seconds || 0) || 0, 0),
+    auto_send_started_at: cleanText(input.auto_send_started_at),
+    auto_send_finished_at: nowIso()
+  }).catch(() => null)
 }
 
 async function sendViaAdapter(env, conversation, message, input = {}) {
@@ -121,6 +148,7 @@ export async function sendChatMessage(env, input = {}) {
       error_message: unavailable.error_message,
       updated_at: nowIso()
     })
+    await auditAiDelivery(env, input, pending.message, 'failed')
     return {
       ok: false,
       status: unavailable.status,
@@ -152,7 +180,7 @@ export async function sendChatMessage(env, input = {}) {
       error_message: '',
       updated_at: nowIso()
     })
-    return {
+    const response = {
       ok: true,
       status: 'sent',
       saved_message: saved.message,
@@ -164,6 +192,8 @@ export async function sendChatMessage(env, input = {}) {
       },
       capability
     }
+    await auditAiDelivery(env, input, sent.message, 'sent')
+    return response
   }
 
   const failed = await mergeMessageIntoStore(env, {
@@ -173,6 +203,7 @@ export async function sendChatMessage(env, input = {}) {
     error_message: cleanText(adapterResult?.error_message || adapterResult?.message || 'Không gửi được tin nhắn qua adapter.'),
     updated_at: nowIso()
   })
+  await auditAiDelivery(env, input, failed.message, 'failed')
   return {
     ok: false,
     status: 'failed',
@@ -195,6 +226,7 @@ export function listAdapterCapabilities(env = {}) {
     tiktok: { ...tiktokAdapter.getCapabilities(env), ...resolveChatCapability(env, { channel: 'tiktok' }) },
     facebook: { ...facebookAdapter.getCapabilities(env), ...resolveChatCapability(env, { channel: 'facebook' }) },
     zalo: { ...zaloAdapter.getCapabilities(env), ...resolveChatCapability(env, { channel: 'zalo' }) },
+    whatsapp: { ...whatsappAdapter.getCapabilities(env), ...resolveChatCapability(env, { channel: 'whatsapp' }) },
     internal: { channel: 'internal', send_message: true, mode: 'internal_only', ...resolveChatCapability(env, { channel: 'internal' }) }
   }
 }

@@ -1,11 +1,11 @@
-﻿import { chatApi, zaloHelperApi } from './api.js'
-import { DEFAULT_AI_LEARNING_NOTES, DEFAULT_RESTRICTED_KEYWORDS } from './ai-defaults.js?v=chat-auto-send-20260603a'
-import { insertOrderSummary, insertProductSummary, insertTextToComposer, openOrderTimeline, previewProductCard, searchProducts, sendOrderCard, sendProductCard } from './context.js?v=chat-auto-send-20260603a'
-import { loadConversations, openConversation, saveChatSettings, syncChannel, syncConversation } from './data.js?v=chat-auto-send-20260603a'
-import { toggleChatNotifications } from './notifications.js?v=chat-auto-send-20260603a'
-import { renderAll, renderConversationList } from './render.js?v=chat-auto-send-20260603a'
-import { activeCanWrite, isSocialLocalBridge, mergeMessages, optimisticMessage, setState, state } from './state.js?v=chat-auto-send-20260603a'
-import { cancelAiAutoSend, scheduleAiAutoSend } from './auto-send.js?v=chat-auto-send-20260603a'
+import { chatApi, zaloHelperApi } from './api.js'
+import { DEFAULT_AI_LEARNING_NOTES, DEFAULT_RESTRICTED_KEYWORDS } from './ai-defaults.js?v=chat-side-panels-sort-20260612a'
+import { insertOrderSummary, insertProductSummary, insertTextToComposer, openOrderTimeline, previewProductCard, searchProducts, sendOrderCard, sendProductCard } from './context.js?v=chat-side-panels-sort-20260612a'
+import { loadConversations, openConversation, saveChatSettings, syncChannel, syncConversation } from './data.js?v=chat-side-panels-sort-20260612a'
+import { toggleChatNotifications } from './notifications.js?v=chat-side-panels-sort-20260612a'
+import { renderAll, renderConversationList } from './render.js?v=chat-side-panels-sort-20260612a'
+import { activeCanWrite, isSocialLocalBridge, mergeMessages, optimisticMessage, setState, state } from './state.js?v=chat-side-panels-sort-20260612a'
+import { cancelAiAutoSend, scheduleAiAutoSend } from './auto-send.js?v=chat-side-panels-sort-20260612a'
 import { openModal, showToast } from './toast.js'
 
 let searchTimer = null
@@ -210,6 +210,11 @@ function runAction(action, node) {
     setState({ detailOpen: !state.detailOpen })
     renderAll()
   }
+  if (action === 'toggle-sync-bar') {
+    setState({ syncBarExpanded: !state.syncBarExpanded })
+    renderAll()
+  }
+  if (action === 'open-ai-settings') window.open('/settings.html', '_blank', 'noopener')
   if (action === 'close-detail') {
     setState({ detailOpen: false })
     renderAll()
@@ -219,6 +224,7 @@ function runAction(action, node) {
   if (action === 'open-products') setState({ detailTab: 'products', detailOpen: true })
   if (action === 'open-vouchers') setState({ detailTab: 'voucher', detailOpen: true })
   if (action === 'open-quick-replies') setState({ detailTab: 'quick', detailOpen: true })
+  if (action === 'open-sync-diagnostics') setState({ detailTab: 'sync', detailOpen: true })
   if (action === 'refresh-products') searchProducts(document.getElementById('productSearch')?.value?.trim() || '')
   if (action === 'copy-order-id') copyOrderId(Number(node.dataset.orderIndex))
   if (action === 'insert-emoji') {
@@ -248,7 +254,7 @@ function runAction(action, node) {
   if (action === 'ai-reject-learning') rejectAiLearning()
   if (action === 'retry-message') retryMessage(node.dataset.messageId)
   if (action === 'helper-guide') showHelperGuide()
-  if (['open-orders', 'open-products', 'open-vouchers', 'open-quick-replies'].includes(action)) renderAll()
+  if (['open-orders', 'open-products', 'open-vouchers', 'open-quick-replies', 'open-sync-diagnostics'].includes(action)) renderAll()
 }
 
 function insertEmojiOption(node) {
@@ -520,7 +526,8 @@ async function sendMessage(options = {}) {
       })
       showToast(result.error_message || 'Không gửi được tin nhắn.', 'error')
     } else {
-      showToast(result.ok === false ? 'Đã lưu bản nháp, cần gửi tay trên sàn.' : 'Đã gửi tin nhắn.', 'ok')
+      const queued = result.status === 'queued_for_browser_helper'
+      showToast(result.ok === false ? (queued ? 'Đã đưa vào hàng đợi WhatsApp, helper sẽ gửi khi account online.' : 'Đã lưu bản nháp, cần gửi tay trên sàn.') : 'Đã gửi tin nhắn.', 'ok')
       if (result.ok !== false) rememberAiReply(text, result.message || result.saved_message)
     }
   } catch (error) {
@@ -600,9 +607,14 @@ async function retryMessage(id) {
 
 async function suggestAi() {
   if (!state.activeConversation) return
+  if (state.aiSuggesting) return
+  setState({ aiSuggesting: true })
+  renderAll()
   try {
     const data = await chatApi('/api/chat/ai/suggest', {
       method: 'POST',
+      allowBusinessError: true,
+      timeoutMs: 30000,
       body: JSON.stringify({ conversation_id: state.activeConversation.id, messages: state.messages.slice(-12) })
     })
     const suggestion = data.suggestion || data
@@ -624,6 +636,9 @@ async function suggestAi() {
     }
   } catch (error) {
     showToast(`AI chưa gợi ý được: ${error.message}`, 'error')
+  } finally {
+    setState({ aiSuggesting: false })
+    renderAll()
   }
 }
 

@@ -1,4 +1,4 @@
-export const CHAT_CHANNELS = new Set(['shopee', 'lazada', 'tiktok', 'facebook', 'zalo', 'internal'])
+export const CHAT_CHANNELS = new Set(['shopee', 'lazada', 'tiktok', 'facebook', 'zalo', 'whatsapp', 'internal'])
 export const CHAT_SENDER_TYPES = new Set(['customer', 'shop', 'ai', 'system'])
 export const CHAT_MESSAGE_STATUSES = new Set(['sending', 'sent', 'failed', 'synced', 'deleted', 'manual_pending', 'queued_for_browser_helper'])
 export const SHOP_CHAT_MODES = new Set(['api', 'browser_helper', 'manual', 'disabled'])
@@ -54,6 +54,18 @@ export function cleanText(value) {
 
 export function nowIso() {
   return new Date().toISOString()
+}
+
+export function parseTimestampSafe(value) {
+  const plain = cleanText(value)
+  if (!plain) return NaN
+  if (/^\d+$/.test(plain)) {
+    const number = Number(plain)
+    if (!Number.isFinite(number)) return NaN
+    return plain.length <= 10 ? number * 1000 : number
+  }
+  const parsed = Date.parse(plain)
+  return Number.isFinite(parsed) ? parsed : NaN
 }
 
 export function newChatId(prefix = 'chat') {

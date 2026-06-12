@@ -1,5 +1,5 @@
 import { saveConversation, listConversations, listMessagesByConversation, markConversationRead } from '../apps/chat-worker-api/src/core/conversation-core.js'
-import { pushBrowserHelperPayload } from '../apps/chat-worker-api/src/core/browser-helper-core.js'
+import { listBrowserHelperSendQueue, pushBrowserHelperPayload } from '../apps/chat-worker-api/src/core/browser-helper-core.js'
 import { mergeMessageIntoStore, mergeMessageList } from '../apps/chat-worker-api/src/core/message-merge.js'
 import { sendChatMessage } from '../apps/chat-worker-api/src/core/send-core.js'
 import { handleSyncRoute } from '../apps/chat-worker-api/src/routes/sync.js'
@@ -126,6 +126,57 @@ const helperMessages = await listMessagesByConversation(env, helperConversation.
 if (!helperMessages.some(item => item.order_id === '584128214410102531')) throw new Error('browser_helper_order_id_missing')
 if (!helperMessages.some(item => (item.product_ids || []).includes('1730655569230465831'))) throw new Error('browser_helper_product_id_missing')
 
+const whatsappConversation = await saveConversation(env, {
+  id: 'conv_whatsapp_helper',
+  channel: 'whatsapp',
+  shop_id: 'whatsapp_main',
+  customer_id: '84901234567',
+  customer_name: 'Khach WhatsApp',
+  platform_conversation_id: '84901234567@c.us',
+  shop_chat_mode: 'browser_helper',
+  send_capability: 'none',
+  sync_capability: 'browser_helper',
+  last_message_text: 'Seed WhatsApp',
+  last_message_at: now
+})
+const whatsappQueued = await sendChatMessage(env, {
+  channel: 'whatsapp',
+  shop_id: whatsappConversation.shop_id,
+  conversation_id: whatsappConversation.id,
+  customer_id: whatsappConversation.customer_id,
+  text: 'Tin WhatsApp chờ helper',
+  client_temp_id: 'tmp_whatsapp_1'
+})
+if (whatsappQueued.ok || whatsappQueued.message.status !== 'queued_for_browser_helper') {
+  throw new Error('whatsapp_send_must_queue_for_browser_helper')
+}
+const whatsappQueue = await listBrowserHelperSendQueue(env, { channel: 'whatsapp', shop_id: 'whatsapp_main' })
+if (whatsappQueue.length !== 1 || whatsappQueue[0].client_temp_id !== 'tmp_whatsapp_1') {
+  throw new Error('whatsapp_send_queue_missing')
+}
+await pushBrowserHelperPayload(env, {
+  channel: 'whatsapp',
+  shop_id: 'whatsapp_main',
+  conversations: [{
+    platform_conversation_id: '84901234567@c.us',
+    customer_name: 'Khach WhatsApp',
+    messages: [{
+      sender_type: 'shop',
+      sender_name: 'Shop Huy Van',
+      content: 'Tin WhatsApp chờ helper',
+      status: 'sent',
+      client_temp_id: 'tmp_whatsapp_1',
+      platform_message_id: 'wa_out_123',
+      sent_at: now
+    }]
+  }]
+}, { source: 'whatsapp_browser_helper' })
+const whatsappMessages = await listMessagesByConversation(env, whatsappConversation.id)
+if (whatsappMessages.length !== 1) throw new Error(`whatsapp_sent_dedupe_failed_${whatsappMessages.length}`)
+if (whatsappMessages[0].status !== 'sent' || whatsappMessages[0].platform_message_id !== 'wa_out_123') {
+  throw new Error('whatsapp_sent_readback_not_merged')
+}
+
 await saveConversation(env, {
   id: 'conv_read_lock',
   channel: 'shopee',
@@ -192,6 +243,8 @@ console.log(JSON.stringify({
   helper_sync_status: helperSyncResponse.status,
   browser_helper_customer_name: helperConversation.customer_name,
   browser_helper_order_id: helperMessages.find(item => item.order_id)?.order_id,
+  whatsapp_queue_count: whatsappQueue.length,
+  whatsapp_sent_platform_message_id: whatsappMessages[0]?.platform_message_id,
   duplicate_sync_after_read_unread: duplicateSyncUnread,
   new_inbound_after_read_unread: readLockConversation.unread_count,
   latest_message_guard: readLockConversation.last_message_text

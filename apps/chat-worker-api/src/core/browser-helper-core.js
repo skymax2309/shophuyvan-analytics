@@ -1,5 +1,7 @@
 import {
   findStoredMessageByDedupe,
+  getConversationByPlatform,
+  listMessagesByConversation,
   listConversations,
   getChatSettings,
   saveChatSyncState,
@@ -35,7 +37,9 @@ export function browserHelperConversationId(channel, shop, platformConversationI
 
 export function browserHelperMessageId(channel, shop, conversationId, message = {}) {
   const platformMessageId = cleanText(message.platform_message_id || message.message_id)
-  const stable = platformMessageId || stableHash(`${conversationId}|${message.sender_type}|${message.content || message.text}|${message.sent_at}`)
+  const stableContent = cleanText(message.content || message.text || message.body)
+    || cleanText(message.mimetype || message.mime_type || message.mediaKey || message.media_key || firstMediaText(message, ['mimetype', 'mime_type', 'mediaKey', 'media_key']))
+  const stable = platformMessageId || stableHash(`${conversationId}|${message.sender_type}|${stableContent}|${message.sent_at}`)
   return `msg_${compactKey(channel)}_${compactKey(shop)}_${compactKey(stable)}`
 }
 
@@ -56,8 +60,20 @@ function normalizedKeyword(value) {
 
 function inferBrowserSenderType(channel, message = {}) {
   const base = senderType(message.sender_type)
-  if (channel !== 'tiktok') return base
   const body = normalizedKeyword(message.content || message.text)
+  if (channel === 'whatsapp') {
+    if (!body) return base
+    if (
+      body.includes('tin nhan nay da bi xoa') ||
+      body.includes('missed voice call') ||
+      body.includes('missed video call') ||
+      body.includes('cuoc goi nho') ||
+      body.includes('da thay doi ma bao mat') ||
+      body.includes('messages and calls are end-to-end encrypted')
+    ) return 'system'
+    return base
+  }
+  if (channel !== 'tiktok') return base
   if (!body) return base
   if (
     body.includes('da het thoi gian cho cuoc tro chuyen') ||
@@ -143,6 +159,10 @@ function messageProductIds(message = {}) {
   return ids
 }
 
+function browserHelperSendCapability(channel) {
+  return channel === 'whatsapp' ? 'none' : 'manual_only'
+}
+
 export async function pushBrowserHelperPayload(env, body = {}, options = {}) {
   const channel = cleanText(body.channel || body.platform).toLowerCase()
   const shop = cleanText(body.shop_id || body.shop)
@@ -177,8 +197,14 @@ export async function pushBrowserHelperPayload(env, body = {}, options = {}) {
     pulledMessages += messages.length
     conversationsTouched += 1
     const last = latestMessage(messages)
-    const convId = browserHelperConversationId(channel, shop, platformConversationId)
+    const existingConversation = await getConversationByPlatform(env, {
+      channel,
+      shop_id: shop,
+      platform_conversation_id: platformConversationId
+    }).catch(() => null)
+    const convId = existingConversation?.id || browserHelperConversationId(channel, shop, platformConversationId)
     await saveConversation(env, {
+      ...(existingConversation || {}),
       id: convId,
       channel,
       shop_id: shop,
@@ -189,10 +215,11 @@ export async function pushBrowserHelperPayload(env, body = {}, options = {}) {
       last_message_at: cleanText(last.sent_at || last.created_at) || stamp,
       status: 'open',
       shop_chat_mode: 'browser_helper',
-      send_capability: 'manual_only',
+      send_capability: browserHelperSendCapability(channel),
       sync_capability: 'browser_helper',
       last_synced_at: stamp,
       last_success_at: stamp,
+      sync_cursor: cleanText(conversation.sync_cursor || body.sync_cursor || last.platform_message_id || last.message_id || last.sent_at),
       pulled_conversations: 1,
       pulled_messages: messages.length,
       updated_at: stamp
@@ -212,8 +239,9 @@ export async function pushBrowserHelperPayload(env, body = {}, options = {}) {
           : (inferredSenderType === 'system' ? 'Hệ thống TikTok' : cleanText(message.sender_name || message.buyer_name)),
         text: cleanText(message.content || message.text),
         attachments: message.attachments || message.media_items || [],
-        status: 'synced',
+        status: cleanText(message.status || message.delivery_status) || (inferredSenderType === 'shop' && cleanText(message.platform_message_id || message.message_id) ? 'sent' : 'synced'),
         platform_message_id: cleanText(message.platform_message_id || message.message_id),
+        client_temp_id: cleanText(message.client_temp_id),
         order_id: messageOrderId(message),
         product_ids: messageProductIds(message),
         created_at: cleanText(message.sent_at || message.created_at) || stamp,
@@ -241,7 +269,8 @@ export async function pushBrowserHelperPayload(env, body = {}, options = {}) {
     pulled_conversations: conversations.length,
     pulled_messages: pulledMessages,
     saved_messages: savedMessages,
-    skipped_duplicates: skippedDuplicates
+    skipped_duplicates: skippedDuplicates,
+    sync_cursor: cleanText(body.sync_cursor || conversations.at(-1)?.sync_cursor || newMessages.at(-1)?.platform_message_id || conversations.at(-1)?.messages?.at(-1)?.platform_message_id || conversations.at(-1)?.messages?.at(-1)?.message_id)
   })
 
   const pushResult = await notifyNewChatMessages(env, newMessages).catch(error => ({
@@ -261,6 +290,73 @@ export async function pushBrowserHelperPayload(env, body = {}, options = {}) {
     new_messages: newMessages,
     push_notifications: pushResult
   }
+}
+
+function queueRow(row = {}) {
+  return {
+    message_id: cleanText(row.message_id || row.id),
+    id: cleanText(row.message_id || row.id),
+    channel: cleanText(row.channel),
+    shop_id: cleanText(row.shop_id),
+    conversation_id: cleanText(row.conversation_id),
+    platform_conversation_id: cleanText(row.platform_conversation_id),
+    customer_id: cleanText(row.customer_id),
+    customer_name: cleanText(row.customer_name),
+    text: cleanText(row.text),
+    client_temp_id: cleanText(row.client_temp_id),
+    created_at: cleanText(row.created_at),
+    updated_at: cleanText(row.updated_at),
+    status: cleanText(row.status || 'queued_for_browser_helper')
+  }
+}
+
+export async function listBrowserHelperSendQueue(env, filters = {}) {
+  const shopId = cleanText(filters.shop_id || filters.shop)
+  const channel = cleanText(filters.channel || filters.platform).toLowerCase()
+  const limit = Math.min(Math.max(Number(filters.limit || 20) || 20, 1), 50)
+  if (env?.DB) {
+    const where = [`m.status = 'queued_for_browser_helper'`, `c.shop_chat_mode = 'browser_helper'`]
+    const binds = []
+    if (channel) {
+      where.push('m.channel = ?')
+      binds.push(channel)
+    }
+    if (shopId) {
+      where.push('m.shop_id = ?')
+      binds.push(shopId)
+    }
+    binds.push(limit)
+    const result = await env.DB.prepare(`
+      SELECT m.id AS message_id, m.channel, m.shop_id, m.conversation_id, m.customer_id,
+             m.text, m.client_temp_id, m.created_at, m.updated_at, m.status,
+             c.platform_conversation_id, c.customer_name
+      FROM chat_messages m
+      JOIN chat_conversations c ON c.id = m.conversation_id
+      WHERE ${where.join(' AND ')}
+      ORDER BY m.created_at ASC
+      LIMIT ?
+    `).bind(...binds).all()
+    return (result.results || []).map(queueRow)
+  }
+
+  const conversations = await listConversations(env, { shop_id: shopId, channel, limit: 200 }).catch(() => [])
+  const rows = []
+  for (const conversation of conversations || []) {
+    if (conversation.shop_chat_mode !== 'browser_helper') continue
+    const messages = await listMessagesByConversation(env, conversation.id).catch(() => [])
+    for (const message of messages || []) {
+      if (message.status !== 'queued_for_browser_helper') continue
+      rows.push(queueRow({
+        ...message,
+        message_id: message.id,
+        platform_conversation_id: conversation.platform_conversation_id,
+        customer_name: conversation.customer_name
+      }))
+    }
+  }
+  return rows
+    .sort((a, b) => cleanText(a.created_at).localeCompare(cleanText(b.created_at)))
+    .slice(0, limit)
 }
 
 export async function listBrowserHelperPollTargets(env, filters = {}) {

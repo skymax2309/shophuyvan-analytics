@@ -115,7 +115,12 @@ export function normalizeAiSettings(current = {}, incoming = {}) {
     chat_ai_agent_config: incoming.chat_ai_agent_config ?? current.chat_ai_agent_config ?? DEFAULT_CHAT_AI_AGENT_CONFIG
   })
   const requestedAutoSend = hasAllowAutoSend ? incoming.allow_auto_send === true : current.allow_auto_send === true
-  const allowAutoSend = chatAiAgentConfig.mode === 'auto_send_guarded' && requestedAutoSend
+  const requestedAiMode = String(incoming.ai_mode ?? current.ai_mode ?? DEFAULT_AI_SETTINGS.ai_mode).trim()
+  const configAllowsAutoSend = ['auto_send_guarded', 'reviewed_auto_ready'].includes(chatAiAgentConfig.mode)
+  const allowAutoSend = requestedAutoSend && (requestedAiMode === 'auto_send_guarded' || configAllowsAutoSend)
+  const effectiveAgentConfig = allowAutoSend
+    ? { ...chatAiAgentConfig, mode: 'auto_send_guarded' }
+    : chatAiAgentConfig
   return {
     ...current,
     ...incoming,
@@ -144,7 +149,7 @@ export function normalizeAiSettings(current = {}, incoming = {}) {
     sync_limit: Math.min(Math.max(Number(incoming.sync_limit ?? current.sync_limit ?? DEFAULT_AI_SETTINGS.sync_limit) || 30, 10), 50),
     force_history: incoming.force_history === true,
     allow_auto_send: allowAutoSend,
-    chat_ai_agent_config: chatAiAgentConfig
+    chat_ai_agent_config: effectiveAgentConfig
   }
 }
 

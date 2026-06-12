@@ -1,4 +1,4 @@
-﻿import { DEFAULT_AI_LEARNING_NOTES, DEFAULT_RESTRICTED_KEYWORDS } from './ai-defaults.js?v=chat-auto-send-20260603a'
+import { DEFAULT_AI_LEARNING_NOTES, DEFAULT_RESTRICTED_KEYWORDS } from './ai-defaults.js?v=chat-side-panels-sort-20260612a'
 
 export const state = {
   conversations: [],
@@ -37,6 +37,7 @@ export const state = {
   },
   realtime: { status: 'idle', retry: 0 },
   aiSuggestion: null,
+  aiSuggesting: false,
   aiAutoSend: null,
   diagnostics: new Map(),
   context: {
@@ -49,6 +50,13 @@ export const state = {
     voucher: null
   },
   syncBusy: false,
+  syncBarExpanded: false,
+  syncStatus: {
+    tone: 'idle',
+    title: 'Sẵn sàng cập nhật tin nhắn',
+    message: 'Bấm Cập nhật tin nhắn để lấy hội thoại mới nhất từ sàn.',
+    updatedAt: ''
+  },
   virtual: { start: 0, end: 0 }
 }
 
@@ -110,18 +118,25 @@ export function mergeMessages(current = [], incoming = []) {
 
 export function activeCanWrite(conversation = state.activeConversation) {
   const send = String(conversation?.send_capability || '').toLowerCase()
-  if (isSocialLocalBridge(conversation)) return true
+  if (isBrowserHelperWritable(conversation)) return true
   return send === 'official_api' || send === 'bridge' || send === 'manual_only'
+}
+
+function isBrowserHelperWritable(conversation = state.activeConversation) {
+  const channel = String(conversation?.channel || '').toLowerCase()
+  const send = String(conversation?.send_capability || '').toLowerCase()
+  const sync = String(conversation?.sync_capability || '').toLowerCase()
+  return ['zalo', 'whatsapp'].includes(channel) && sync === 'browser_helper' && send !== 'manual_only'
 }
 
 export function isSocialLocalBridge(conversation = state.activeConversation) {
   const channel = String(conversation?.channel || '').toLowerCase()
+  const send = String(conversation?.send_capability || '').toLowerCase()
   const sync = String(conversation?.sync_capability || '').toLowerCase()
-  return channel === 'zalo' && sync === 'browser_helper'
+  return channel === 'zalo' && sync === 'browser_helper' && send === 'bridge'
 }
 
 export function isManualOnly(conversation = state.activeConversation) {
-  if (isSocialLocalBridge(conversation)) return false
   return String(conversation?.send_capability || '').toLowerCase() === 'manual_only'
 }
 
@@ -146,4 +161,3 @@ export function optimisticMessage(text, attachments = []) {
     source: 'frontend_optimistic'
   }
 }
-

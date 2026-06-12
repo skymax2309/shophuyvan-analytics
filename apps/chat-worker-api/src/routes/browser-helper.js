@@ -1,4 +1,4 @@
-import { listBrowserHelperPollTargets, pushBrowserHelperPayload } from '../core/browser-helper-core.js'
+import { listBrowserHelperPollTargets, listBrowserHelperSendQueue, pushBrowserHelperPayload } from '../core/browser-helper-core.js'
 import { cleanText } from '../core/message-normalize.js'
 import { broadcastToWebSocket } from '../realtime/ws-server.js'
 import { sendJson } from './settings.js'
@@ -40,7 +40,12 @@ export async function handleBrowserHelperRoute(request, env) {
       shop_id: url.searchParams.get('shop_id'),
       channel: url.searchParams.get('channel')
     })
-    return sendJson({ ok: true, conversations: targets, count: targets.length })
+    const sendQueue = await listBrowserHelperSendQueue(env, {
+      shop_id: url.searchParams.get('shop_id'),
+      channel: url.searchParams.get('channel'),
+      limit: url.searchParams.get('limit')
+    })
+    return sendJson({ ok: true, conversations: targets, send_queue: sendQueue, count: targets.length, send_queue_count: sendQueue.length })
   }
 
   if (request.method !== 'POST' || !url.pathname.endsWith('/push')) {

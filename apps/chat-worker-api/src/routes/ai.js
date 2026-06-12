@@ -4,6 +4,7 @@ import {
   deleteKnowledgeEntry,
   listKnowledgeEntries,
   listLearningAuditLogs,
+  recordAiDeliveryAudit,
   rejectAiSuggestion,
   saveKnowledgeEntry,
   updateKnowledgeEntry
@@ -62,6 +63,24 @@ export async function handleAiRoute(request, env, params = {}) {
   if (params.approve) {
     const result = await approveAiSuggestion(env, body)
     return sendJson(result, result.ok ? 200 : 400)
+  }
+  if (params.cancel_auto_send) {
+    const result = await recordAiDeliveryAudit(env, {
+      action: 'auto_send_cancel',
+      source: body.source || 'ui_countdown',
+      actor: body.actor || 'operator',
+      channel: body.channel,
+      shop_id: body.shop_id,
+      suggestion_id: body.suggestion_id,
+      conversation_id: body.conversation_id,
+      answer_preview: body.answer_preview,
+      send_result: 'cancelled',
+      cancel_reason: body.cancel_reason || body.reason,
+      delay_seconds: body.delay_seconds,
+      auto_send_started_at: body.auto_send_started_at,
+      auto_send_finished_at: new Date().toISOString()
+    })
+    return sendJson({ ok: true, audit: result })
   }
   if (params.reject) {
     const result = await rejectAiSuggestion(env, body)

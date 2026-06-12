@@ -1,11 +1,11 @@
-﻿import { loadChatSettings, loadConversations, openConversation } from './data.js?v=chat-auto-send-20260603a'
-import { loadConversationContext } from './context.js?v=chat-auto-send-20260603a'
-import { openInitialDeepLinkConversation } from './deep-link.js?v=chat-auto-send-20260603a'
-import { bindEvents } from './events.js?v=chat-auto-send-20260603a'
-import { connectRealtime } from './realtime.js?v=chat-auto-send-20260603a'
-import { prepareChatNotifications, updateNotificationToggle } from './notifications.js?v=chat-auto-send-20260603a'
-import { renderAll } from './render.js?v=chat-auto-send-20260603a'
-import { state } from './state.js?v=chat-auto-send-20260603a'
+import { loadChatSettings, loadConversations, openConversation } from './data.js?v=chat-side-panels-sort-20260612a'
+import { loadConversationContext } from './context.js?v=chat-side-panels-sort-20260612a'
+import { openInitialDeepLinkConversation } from './deep-link.js?v=chat-side-panels-sort-20260612a'
+import { bindEvents } from './events.js?v=chat-side-panels-sort-20260612a'
+import { connectRealtime } from './realtime.js?v=chat-side-panels-sort-20260612a'
+import { prepareChatNotifications, updateNotificationToggle } from './notifications.js?v=chat-side-panels-sort-20260612a'
+import { renderAll } from './render.js?v=chat-side-panels-sort-20260612a'
+import { state } from './state.js?v=chat-side-panels-sort-20260612a'
 import { showToast } from './toast.js'
 
 let pollTimer = null
@@ -33,6 +33,7 @@ async function init() {
     updateNotificationToggle()
     if (document.visibilityState === 'visible') loadConversations().catch(() => {})
   })
+  window.addEventListener('resize', () => renderAll())
   const pollMs = Math.min(Math.max(Number(state.aiSettings?.poll_interval_seconds || 15) || 15, 10), 120) * 1000
   pollTimer = setInterval(() => loadConversations({ keepActive: true, notify: true }).catch(() => {}), pollMs)
 }
