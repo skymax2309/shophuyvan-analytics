@@ -1,14 +1,16 @@
 import { cleanText, newChatId, nowIso } from './message-normalize.js'
 import { getChatSettings, getConversationById, listMessagesByConversation, saveChatSettings } from './conversation-core.js'
 import { canSendLive, resolveChatCapability } from './capability-core.js'
-import { DEFAULT_AI_LEARNING_NOTES, DEFAULT_RESTRICTED_KEYWORDS, normalizeAiSettings, normalizeGeminiKeys, normalizeKeywordList } from './ai-settings-defaults.js'
-import { incrementKnowledgeUseCount, listKnowledgeEntries, saveAiSuggestion } from './ai-knowledge-core.js'
-import { buildAiReplyContext, formatAiReplyContext } from './ai-context-core.js'
-import { applyAgentEvidencePolicy, buildAgentEvidence, buildAgentInstructionBlock, normalizeChatAiAgentConfig } from './ai-agent-evidence-core.js'
-import { formatProductContextForPrompt, productContextControlledReply, resolveProductContext } from './product-context-core.js'
+import { DEFAULT_RESTRICTED_KEYWORDS, normalizeAiSettings, normalizeKeywordList } from './ai-settings-defaults.js'
+import { saveAiSuggestion } from './ai-knowledge-core.js'
+import { buildAiReplyContext } from './ai-context-core.js'
+import { applyAgentEvidencePolicy, buildAgentEvidence } from './ai-agent-evidence-core.js'
+import { productContextControlledReply, resolveProductContext } from './product-context-core.js'
 import { saveAiAnswerEvidence } from './ai-answer-evidence-core.js'
+import { buildChatAiProviderPrompt, geminiKeys, statusFromGeminiResult, suggestWithGemini } from './ai-gemini-provider-core.js'
+import { createChatAiJob } from './chat-ai-job-core.js'
 
-const GEMINI_TIMEOUT_MS = 10000
+export { testGeminiConnection } from './ai-gemini-provider-core.js'
 
 function normalizeKeyword(value = '') {
   return cleanText(value).toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '')
@@ -173,105 +175,6 @@ async function saveAiStatus(env, aiStatus) {
   return status
 }
 
-function statusFromGeminiResult(gemini = {}) {
-  if (gemini.provider === 'gemini') return 'active'
-  if (gemini.error_code === 'gemini_key_missing') return 'unconfigured'
-  if (cleanText(gemini.error_code).includes('failed') || cleanText(gemini.error_code).includes('error')) return 'error'
-  return 'fallback'
-}
-
-function envGeminiKeys(env = {}) {
-  return normalizeGeminiKeys([
-    env.GEMINI_API_KEYS,
-    env.GEMINI_API_KEY,
-    env.GOOGLE_GEMINI_API_KEY,
-    env.GOOGLE_AI_API_KEY
-  ].filter(Boolean).join('\n'))
-}
-
-function geminiKeys(env = {}, settings = {}) {
-  return normalizeGeminiKeys([
-    ...normalizeGeminiKeys(settings.gemini_api_keys),
-    ...envGeminiKeys(env)
-  ])
-}
-
-function keyOrder(keys = [], cursor = 0) {
-  if (!keys.length) return []
-  const start = Math.max(Number(cursor) || 0, 0) % keys.length
-  return keys.map((_, offset) => {
-    const index = (start + offset) % keys.length
-    return { key: keys[index], index }
-  })
-}
-
-async function latestCustomerPrompt(env, messages = [], settings = {}, conversation = {}, aiContext = {}) {
-  const transcript = messages.slice(-12).map(item => {
-    const speaker = item.sender_type === 'customer' ? 'Khách' : item.sender_type === 'shop' ? 'Shop' : 'Hệ thống'
-    return `${speaker}: ${cleanText(item.text)}`
-  }).filter(line => !line.endsWith(':')).join('\n')
-  const knowledge = cleanText(settings.ai_learning_notes || settings.knowledge_notes || DEFAULT_AI_LEARNING_NOTES)
-  const agentConfig = normalizeChatAiAgentConfig(settings)
-  const examples = agentConfig.sources.approved_replies === false
-    ? []
-    : await listKnowledgeEntries(env, {
-      channel: conversation?.channel,
-      shop_id: conversation?.shop_id,
-      limit: 5
-    }).catch(() => [])
-  for (const entry of examples) {
-    await incrementKnowledgeUseCount(env, entry.id).catch(() => null)
-  }
-  const exampleText = examples.map(item => [
-    `Khách: ${cleanText(item.question)}`,
-    `Shop: ${cleanText(item.answer)}`,
-    '---'
-  ].join('\n')).join('\n')
-  return [
-    'Bạn là trợ lý CSKH cho Shop Huy Vân. Viết câu trả lời tiếng Việt có dấu, ngắn gọn, lịch sự, không dùng emoji nếu không được yêu cầu.',
-    'Luôn tuân thủ chính sách Shopee, Lazada, TikTok Shop: không kéo khách ra ngoài sàn, không xin/gửi số điện thoại, Zalo, Facebook, web, QR, tài khoản ngân hàng, không chửi thề, không spam, không hứa chính sách ngoài sàn.',
-    knowledge ? `Kiến thức và luật AI phải học:\n${knowledge}` : '',
-    exampleText ? `Ví dụ câu trả lời tốt trước đây:\n${exampleText}` : '',
-    'Khi khách hỏi về sản phẩm, chỉ dùng dữ liệu đã lấy từ Product Core, Order Core và Chat Core trong phần ngữ cảnh. Không tự bịa chất liệu, kích thước, công suất, bảo hành, tồn kho, giá, link, video, hình ảnh hoặc ưu đãi nếu ngữ cảnh không có.',
-    'Nếu ngữ cảnh chưa đủ dữ liệu sản phẩm thì hỏi rõ sản phẩm/mã đơn hoặc nói shop sẽ kiểm tra lại; không đoán và không nói quá công dụng.',
-    buildAgentInstructionBlock(settings, conversation),
-    'Không ghi các dòng Nguồn, Căn cứ, Rủi ro hoặc giải thích nội bộ trong nội dung trả lời khách; hệ thống sẽ hiển thị phần đó riêng cho nhân viên.',
-    formatAiReplyContext(aiContext),
-    formatProductContextForPrompt(aiContext.product_context),
-    `Hội thoại gần nhất:\n${transcript || 'Chưa có tin khách.'}`,
-    'Chỉ trả về nội dung tin nhắn đề xuất. Nếu thiếu dữ liệu đơn/sản phẩm thì xin mã đơn hoặc nói shop sẽ kiểm tra, không tự bịa.'
-  ].filter(Boolean).join('\n\n')
-}
-
-async function callGemini(key, model, prompt) {
-  const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(key)}`
-  const controller = new AbortController()
-  const timeout = setTimeout(() => controller.abort('gemini_timeout'), GEMINI_TIMEOUT_MS)
-  let res
-  try {
-    res = await fetch(url, {
-      method: 'POST',
-      signal: controller.signal,
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        contents: [{ role: 'user', parts: [{ text: prompt }] }],
-        generationConfig: { temperature: 0.35, maxOutputTokens: 1024 }
-      })
-    })
-  } finally {
-    clearTimeout(timeout)
-  }
-  const data = await res.json().catch(() => ({}))
-  if (!res.ok) {
-    const message = cleanText(data?.error?.message || data?.message || `Gemini HTTP ${res.status}`)
-    const error = new Error(message)
-    error.status = res.status
-    error.code = cleanText(data?.error?.status || data?.error?.code || 'gemini_request_failed')
-    throw error
-  }
-  return cleanText(data.candidates?.[0]?.content?.parts?.map(part => part.text).join('\n'))
-}
-
 function cleanSuggestedReply(text = '') {
   const lines = cleanText(text).split(/\n+/).map(line => cleanText(line)).filter(Boolean)
   const filtered = lines.filter(line => !/^(nguon|nguồn|can cu|căn cứ|du lieu|dữ liệu|rui ro|rủi ro|evidence|source|risk)\s*[:：-]/i.test(line))
@@ -304,75 +207,221 @@ function fallbackSuggestedReply(latestCustomer = {}, settings = {}, channel = ''
     : 'Dạ shop hỗ trợ mình. Mình gửi giúp shop mã đơn hoặc sản phẩm cần kiểm tra để shop phản hồi chính xác hơn ạ.'
 }
 
-async function suggestWithGemini(env, messages = [], settings = {}, conversation = {}, aiContext = {}) {
-  if (settings.ai_provider !== 'gemini') return { text: '', provider: 'fallback', key_count: geminiKeys(env, settings).length }
-  const keys = geminiKeys(env, settings)
-  if (!keys.length) return { text: '', provider: 'fallback', key_count: 0, error_code: 'gemini_key_missing' }
-  const model = cleanText(settings.ai_model || env.GEMINI_MODEL || 'gemini-2.5-flash')
-  const prompt = await latestCustomerPrompt(env, messages, settings, conversation, aiContext)
-  let lastError = null
-  for (const candidate of keyOrder(keys, settings.gemini_key_cursor)) {
-    try {
-      const text = await callGemini(candidate.key, model, prompt)
-      await saveChatSettings(env, { gemini_key_cursor: candidate.index + 1 }).catch(() => null)
-      return { text, provider: 'gemini', key_count: keys.length, key_index: candidate.index }
-    } catch (error) {
-      lastError = error
-    }
-  }
+function chatAiDeliveryMode(env = {}, input = {}) {
+  return cleanText(input.chat_ai_delivery || input.ai_generation_mode || env.CHAT_AI_DELIVERY || 'direct_gemini').toLowerCase()
+}
+
+function shouldUseChatAiPool(env = {}, input = {}, controlledMode = false) {
+  if (controlledMode || input.__skip_pool_scheduler || input.__ai_generation) return false
+  return ['pool_scheduler', 'pool', 'job_queue', 'queued'].includes(chatAiDeliveryMode(env, input))
+}
+
+function safeSettingsSnapshot(settings = {}) {
+  const {
+    gemini_api_keys: _keys,
+    gemini_api_keys_input: _input,
+    ...safe
+  } = settings || {}
+  return safe
+}
+
+function publicMessageSnapshot(messages = []) {
+  return messages.slice(-12).map(item => ({
+    id: cleanText(item.id),
+    sender_type: cleanText(item.sender_type),
+    text: cleanText(item.text).slice(0, 4000),
+    created_at: cleanText(item.created_at)
+  }))
+}
+
+function providerResultText(value = {}) {
+  return cleanText(
+    value.text ||
+    value.content ||
+    value.answer ||
+    value.message ||
+    value?.choices?.[0]?.message?.content
+  ).slice(0, 12000)
+}
+
+function chatAiUiJob(job = {}) {
   return {
-    text: '',
-    provider: 'fallback',
-    key_count: keys.length,
-    error_code: lastError?.code || 'gemini_all_keys_failed',
-    error_message: lastError?.message || 'Tất cả API Gemini đều lỗi.'
+    id: cleanText(job.id),
+    status: cleanText(job.status || 'queued'),
+    conversation_id: cleanText(job.conversation_id),
+    message_id: cleanText(job.message_id),
+    channel: cleanText(job.channel),
+    shop_id: cleanText(job.shop_id),
+    attempt_count: Number(job.attempt_count || 0),
+    max_attempts: Number(job.max_attempts || 3),
+    error_code: cleanText(job.error_code),
+    error_message: cleanText(job.error_message),
+    suggestion_id: cleanText(job.suggestion_id),
+    suggestion: job.suggestion || null,
+    created_at: cleanText(job.created_at),
+    updated_at: cleanText(job.updated_at),
+    completed_at: cleanText(job.completed_at),
+    result: {
+      provider: cleanText(job.result?.provider)
+    }
   }
 }
 
-export async function testGeminiConnection(env, settingsInput = {}) {
-  const current = await getChatSettings(env)
-  const settings = normalizeAiSettings(current, settingsInput)
-  const keys = geminiKeys(env, settings)
-  if (!keys.length) {
-    await saveAiStatus(env, 'unconfigured')
+async function enqueueChatAiSuggestionJob(env, context = {}) {
+  const {
+    input = {},
+    settings = {},
+    conversation = {},
+    conversationId = '',
+    messages = [],
+    latestCustomer = {},
+    aiContext = {},
+    productContext = {},
+    agentEvidence = {},
+    capability = {}
+  } = context
+  const messageId = cleanText(latestCustomer?.id || input.message_id)
+  if (!conversationId || !messageId) {
+    return { ok: false, status: 400, error: 'customer_message_required', message: 'Chua co tin khach hop le de tao goi y AI.' }
+  }
+  const prompt = await buildChatAiProviderPrompt(env, messages, settings, conversation || input, aiContext)
+  const channel = conversation?.channel || input.channel
+  const jobResult = await createChatAiJob(env, {
+    conversation_id: conversationId,
+    message_id: messageId,
+    channel,
+    shop_id: conversation?.shop_id || input.shop_id || input.shop,
+    customer_message_created_at: latestCustomer?.created_at || '',
+    idempotency_key: `chat-ai:${conversationId}:${messageId}`,
+    provider_order: ['chatgpt', 'claude'],
+    payload: {
+      conversation_id: conversationId,
+      message_id: messageId,
+      channel,
+      shop_id: conversation?.shop_id || input.shop_id || input.shop,
+      latest_customer: {
+        id: messageId,
+        text: cleanText(latestCustomer?.text || input.text || input.message || input.question).slice(0, 6000),
+        created_at: cleanText(latestCustomer?.created_at)
+      },
+      conversation: {
+        id: conversationId,
+        channel,
+        shop_id: conversation?.shop_id || input.shop_id || input.shop,
+        customer_id: conversation?.customer_id || input.customer_id,
+        customer_name: conversation?.customer_name || input.customer_name
+      },
+      messages: publicMessageSnapshot(messages),
+      settings: safeSettingsSnapshot(settings),
+      ai_context: {
+        source: aiContext.source,
+        orders: aiContext.orders || [],
+        products: aiContext.products || [],
+        order_codes: aiContext.order_codes || [],
+        product_queries: aiContext.product_queries || [],
+        warnings: aiContext.warnings || [],
+        risk_flags: aiContext.risk_flags || [],
+        simple_intent: aiContext.simple_intent || {}
+      },
+      product_context: productContext,
+      agent_evidence: agentEvidence,
+      capability,
+      prompt_messages: [{ role: 'user', content: prompt }],
+      provider_order: ['chatgpt', 'claude'],
+      output_contract: {
+        result_field: 'text',
+        operator_must_review: true,
+        auto_send: false
+      }
+    }
+  }, { type: 'service', id: 'chat_ai_pool_scheduler' })
+  if (jobResult.ok === false) return jobResult
+  const job = jobResult.job
+  const publicJob = chatAiUiJob(job)
+  if (job.status === 'done' && job.suggestion?.id) {
+    return {
+      ok: true,
+      status: 'done',
+      pending: false,
+      job_id: job.id,
+      job: publicJob,
+      suggestion: job.suggestion,
+      ai_status: 'ready',
+      ai_status_message: 'Gợi ý AI đã sẵn sàng để nhân viên duyệt.',
+      provider: cleanText(job.result?.provider || 'pool_scheduler'),
+      auto_send: false,
+      auto_send_readiness: {
+        eligible: false,
+        suggestion_id: job.suggestion.id,
+        cancel_on_customer_message: true,
+        reason: 'Chế độ suggest-only: nhân viên phải duyệt và tự gửi.'
+      }
+    }
+  }
+  const aiStatus = await saveAiStatus(env, 'pending')
+  return {
+    ok: true,
+    status: 'pending',
+    pending: true,
+    job_id: job.id,
+    job: publicJob,
+    suggestion: {
+      id: `pending-${job.id}`,
+      conversation_id: conversationId,
+      message_id: messageId,
+      suggested_text: '',
+      policy_status: 'pending',
+      final_state: 'pending',
+      prompt_context: {
+        pending: true,
+        source: 'pool_scheduler',
+        job_id: job.id,
+        delivery_mode: 'pool_scheduler',
+        message_count: messages.length,
+        answer_mode: productContext.answer_mode,
+        ...agentEvidence
+      }
+    },
+    ai_status: aiStatus,
+    ai_status_message: 'AI dang tao goi y qua Pool Scheduler.',
+    provider: 'pool_scheduler',
+    auto_send: false,
+    auto_send_readiness: {
+      eligible: false,
+      suggestion_id: '',
+      cancel_on_customer_message: true,
+      reason: 'AI dang tao goi y qua Pool Scheduler; nhan vien phai duyet truoc khi gui.'
+    }
+  }
+}
+
+export async function materializeQueuedChatAiSuggestion(env, job = {}, runnerResult = {}, completeInput = {}) {
+  const payload = job.payload || {}
+  const conversationId = cleanText(job.conversation_id || payload.conversation_id)
+  const expectedMessageId = cleanText(job.message_id || payload.message_id || payload.latest_customer?.id)
+  if (!conversationId || !expectedMessageId) return { ok: false, status: 400, error: 'job_payload_invalid' }
+  const messages = await listMessagesByConversation(env, conversationId, { limit: 20 })
+  const latestCustomer = [...messages].reverse().find(item => item.sender_type === 'customer')
+  if (latestCustomer?.id && latestCustomer.id !== expectedMessageId) {
     return {
       ok: false,
-      provider: 'gemini',
-      key_count: 0,
-      error_code: 'gemini_key_missing',
-      error_message: 'Chưa lưu API key Gemini. Nhập 1-5 key, mỗi dòng một key.'
+      status: 409,
+      error: 'conversation_changed',
+      message: 'Khach da gui tin moi hon; goi y AI cu da bi huy de tranh tra loi sai ngu canh.'
     }
   }
-  const model = cleanText(settings.ai_model || env.GEMINI_MODEL || 'gemini-2.5-flash')
-  let lastError = null
-  for (const candidate of keyOrder(keys, settings.gemini_key_cursor)) {
-    try {
-      await callGemini(candidate.key, model, 'Trả lời đúng một chữ: OK')
-      await saveChatSettings(env, {
-        gemini_key_cursor: candidate.index + 1,
-        ai_provider: 'gemini',
-        ai_status: 'active'
-      }).catch(() => null)
-      return {
-        ok: true,
-        provider: 'gemini',
-        model,
-        key_count: keys.length,
-        active_key_position: candidate.index + 1
-      }
-    } catch (error) {
-      lastError = error
+  const text = providerResultText(runnerResult)
+  if (!text) return { ok: false, status: 422, error: 'result_invalid', message: 'AI khong tra ve noi dung goi y.' }
+  return suggestChatReply(env, {
+    conversation_id: conversationId,
+    message_id: expectedMessageId,
+    __skip_pool_scheduler: true,
+    __ai_generation: {
+      text,
+      provider: cleanText(completeInput.provider || runnerResult.provider || 'pool_scheduler'),
+      account_id: cleanText(completeInput.account_id || runnerResult.account_id)
     }
-  }
-  await saveAiStatus(env, 'error')
-  return {
-    ok: false,
-    provider: 'gemini',
-    model,
-    key_count: keys.length,
-    error_code: lastError?.code || 'gemini_all_keys_failed',
-    error_message: lastError?.message || 'Tất cả API Gemini đều lỗi.'
-  }
+  })
 }
 
 export async function getAiStatus(env) {
@@ -456,9 +505,33 @@ export async function suggestChatReply(env, input = {}) {
   })
   const controlledMode = productContext.answer_mode !== 'normal_draft'
   const controlledReply = productContextControlledReply(productContext)
+  if (shouldUseChatAiPool(env, input, controlledMode)) {
+    return enqueueChatAiSuggestionJob(env, {
+      input,
+      settings,
+      conversation: conversation || input,
+      conversationId,
+      messages,
+      latestCustomer,
+      aiContext,
+      productContext,
+      agentEvidence,
+      capability
+    })
+  }
+  const providedGeneration = input.__ai_generation && typeof input.__ai_generation === 'object'
+    ? input.__ai_generation
+    : null
   const gemini = controlledMode
     ? { text: '', provider: 'product_core', key_count: 0 }
-    : await suggestWithGemini(env, messages, settings, conversation || input, aiContext).catch(error => ({
+    : providedGeneration
+      ? {
+        text: providerResultText(providedGeneration),
+        provider: cleanText(providedGeneration.provider || 'pool_scheduler'),
+        key_count: 0,
+        account_id: cleanText(providedGeneration.account_id)
+      }
+      : await suggestWithGemini(env, messages, settings, conversation || input, aiContext).catch(error => ({
       text: '',
       provider: 'fallback',
       error_code: error?.code || 'gemini_exception',
@@ -517,7 +590,11 @@ export async function suggestChatReply(env, input = {}) {
       policy,
       risk_flags: aiContext.risk_flags || [],
       context_warnings: aiContext.warnings || [],
-      generated_by: controlledMode ? 'product_core_controlled_reply' : 'chat_ai_suggest_only'
+      generated_by: controlledMode
+        ? 'product_core_controlled_reply'
+        : ['chatgpt', 'claude', 'pool_scheduler'].includes(gemini.provider)
+          ? `chat_ai_pool_scheduler:${gemini.provider}`
+          : 'chat_ai_suggest_only'
     })
   } catch (error) {
     return {
@@ -542,7 +619,9 @@ export async function suggestChatReply(env, input = {}) {
         ? 'product_core_controlled_reply'
         : replyQualityFallback
         ? 'chat_core_quality_fallback'
-        : gemini.provider === 'gemini' ? 'gemini_generate_content' : 'chat_core_fallback',
+        : gemini.provider === 'gemini' ? 'gemini_generate_content'
+          : ['chatgpt', 'claude', 'pool_scheduler'].includes(gemini.provider) ? 'pool_scheduler'
+            : 'chat_core_fallback',
       reply_quality_fallback: replyQualityFallback,
       message_count: messages.length,
       product_master_required: true,

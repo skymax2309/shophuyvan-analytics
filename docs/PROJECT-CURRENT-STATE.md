@@ -1,3 +1,41 @@
+### 2026-06-13 - Chat AI Pool Scheduler production rollout
+
+- Scope/Core owner:
+  - Chat Core owns conversation/message snapshots, AI job state, suggestion materialization, evidence, policy, and suggest-only delivery.
+  - Product/Warehouse Core remains the only product fact/price/stock/approved Knowledge source used in Chat prompts.
+  - ImageFlow local owns only the outbound runner and Pool Scheduler account lease. Cloudflare Worker never calls localhost.
+- Architecture now live:
+  - `normal_draft` Chat AI requests use D1 `chat_ai_jobs` and ImageFlow Pool Scheduler with provider order `ChatGPT -> Claude`.
+  - Product Core controlled modes `ask_clarification`, `handoff`, and `approved_verbatim` remain synchronous and do not enter the pool.
+  - Completion materializes through the existing Chat Core policy/evidence path; all output remains `needs_review`, `final_state=draft`, `auto_send=false`.
+  - Feature flag/rollback: `CHAT_AI_DELIVERY=pool_scheduler`; direct Gemini remains code-level rollback only.
+- Files/routes:
+  - Migration: `apps/chat-worker-api/migrations/20260613_chat_ai_jobs.sql`, mirror `docs/migrations/015_chat_ai_jobs.sql`.
+  - Core/routes: `src/core/chat-ai-job-core.js`, `src/core/ai-gemini-provider-core.js`, `src/core/ai-policy-core.js`, `src/routes/ai-jobs.js`.
+  - UI polling: `apps/fe/js/dashboard/chat/ai-suggest.js`.
+  - Runner outside repo: `D:\codex_manager_v3.1\tools\imageflow\pipeline_helpers\core\prompt_core\chat_ai_job_runner.py`.
+  - Runner routes: `POST /api/chat/ai-jobs/claim`, `POST /api/chat/ai-jobs/:id/heartbeat`, `POST /api/chat/ai-jobs/:id/complete` require runner token.
+  - UI route: `GET /api/chat/ai-jobs/:id` returns only status/suggestion fields. `GET /api/chat/ai-jobs` now requires runner token and no longer exposes prompts publicly.
+- Production deploy:
+  - Chat Worker `https://shophuyvan-chat-api.zacha030596.workers.dev`, version `90108a53-9973-434d-8c6b-773e106947f3`.
+  - Static Worker `https://shophuyvan-analytics.nghiemchihuy.workers.dev`, version `d9c69cd6-9d21-4aa8-b86b-2347fc1a6658`.
+  - Chat D1 migrations `20260612_ai_answer_evidence.sql` and `20260613_chat_ai_jobs.sql` applied; D1 size returned to `14,221,312` bytes after test cleanup.
+- Production verification:
+  - Real queue job `caij_e0faa573e99247ca94541a965622a051` completed once with provider `chatgpt`, account `4`, suggestion `ai_2edafa0c-51e4-4f0f-ab4d-8d5cd4746e70`, evidence `evidence_2068d185-f7a4-4c4c-8bbc-e809ed456ae9`.
+  - Product match was SKU `MẠCH QUẠT K242`, model `1 Bộ Mạch + Remote`, confidence `0.94`; result used Product Core price/stock and stayed `needs_review`/`draft`.
+  - Repeating the same conversation/message reused the same idempotency key; no duplicate suggestion or outbound message was created.
+  - Public job list without token returns `401`; public job detail and suggest response do not expose `payload_json` or prompt content.
+  - ImageFlow `/api/status.chat_ai_runner`: `enabled=true`, `running=true`, `completed=1`, `retried=0`, `failed=0` after the production job.
+  - All isolated production E2E conversation/message/job/suggestion/evidence rows were deleted after readback; cleanup counts are all `0`.
+  - UI production flow: clicking `Gợi ý AI` inserted the completed draft into the composer while `send_capability=none` kept Send disabled.
+  - Responsive verification passed at desktop `1366x900`, tablet `820x1180`, mobile `390x844`; `overflowX=false`, console errors `[]`.
+- Tests:
+  - `npm --prefix apps/chat-worker-api run check`: pass.
+  - `node scripts/test-chat-ai-jobs.mjs`, `test-chat-ai-policy.mjs`, `test-chat-product-context.mjs`: pass.
+  - ImageFlow runner `py_compile` and targeted Product runner/provider scheduler tests: pass.
+- Endpoint report:
+  - No Shopee/Lazada/TikTok marketplace live-write endpoint was used, missing, or bypassed. No Seller Center fallback was used.
+
 ### 2026-06-13 - D1 cleanup and Product AI production verification
 
 - Scope/Core owner:

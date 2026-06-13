@@ -1,7 +1,7 @@
 import { loadChatSettings, loadConversations, openConversation } from './data.js?v=chat-side-panels-sort-20260612a'
 import { loadConversationContext } from './context.js?v=chat-side-panels-sort-20260612a'
 import { openInitialDeepLinkConversation } from './deep-link.js?v=chat-side-panels-sort-20260612a'
-import { bindEvents } from './events.js?v=chat-side-panels-sort-20260612a'
+import { bindEvents } from './events.js?v=chat-ai-pool-20260613a'
 import { connectRealtime } from './realtime.js?v=chat-side-panels-sort-20260612a'
 import { prepareChatNotifications, updateNotificationToggle } from './notifications.js?v=chat-side-panels-sort-20260612a'
 import { renderAll } from './render.js?v=chat-side-panels-sort-20260612a'

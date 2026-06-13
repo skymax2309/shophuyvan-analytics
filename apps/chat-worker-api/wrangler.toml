@@ -31,6 +31,7 @@ crons = ["*/2 * * * *"]
 [vars]
 APP_NAME = "ShopHuyVan Chat API"
 CHAT_AI_MODE = "suggest_only"
+CHAT_AI_DELIVERY = "pool_scheduler"
 CHAT_DEFAULT_POLL_SECONDS = "12"
 FACEBOOK_GRAPH_API_VERSION = "v23.0"
 SHOPEE_CHAT_BRIDGE_URL = "https://huyvan-worker-api.nghiemchihuy.workers.dev/api/internal/chat-bridge/shopee"

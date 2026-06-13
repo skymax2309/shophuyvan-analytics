@@ -1,5 +1,16 @@
 # ShopHuyVan Changelog
 
+## 2026-06-13 - Chat AI normal drafts moved to ImageFlow Pool Scheduler
+
+- Added Chat D1 `chat_ai_jobs` with idempotency, lease, heartbeat, retry/backoff, and exactly-once suggestion materialization.
+- Routed only `normal_draft` requests through ImageFlow Pool Scheduler (`ChatGPT -> Claude`); Product Core controlled replies remain synchronous.
+- Added token-protected claim/heartbeat/complete routes and sanitized UI job-status responses; unauthenticated job listing now returns `401`.
+- Added frontend job polling and immediate reuse of already-completed idempotent jobs without exposing prompt payloads.
+- Kept every generated answer as `needs_review`, `draft`, `auto_send=false` and preserved Product/Chat Core evidence.
+- Verified production queue job `caij_e0faa573e99247ca94541a965622a051` through ChatGPT account `4`, then removed all isolated E2E rows.
+- Deployed Chat Worker version `90108a53-9973-434d-8c6b-773e106947f3` and static Worker version `d9c69cd6-9d21-4aa8-b86b-2347fc1a6658`.
+- Verified the real `Gợi ý AI` button and responsive layouts at desktop, tablet, and mobile with no horizontal overflow or console errors.
+
 ## 2026-06-13 - D1 webhook cleanup and Product AI production verification
 
 - Backed up production D1 schema and `marketplace_webhook_events` before cleanup under `E:\shophuyvan-runtime\backups\d1\20260613-173551-webhook-cleanup`.

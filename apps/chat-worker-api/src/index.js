@@ -5,6 +5,7 @@ import { handleMessagesRoute } from './routes/messages.js'
 import { handleSendRoute } from './routes/send.js'
 import { handleSyncRoute } from './routes/sync.js'
 import { handleAiRoute } from './routes/ai.js'
+import { handleAiJobRoute } from './routes/ai-jobs.js'
 import { handleAttachmentsRoute } from './routes/attachments.js'
 import { handleProductCardsRoute } from './routes/product-cards.js'
 import { handleOrderCardsRoute } from './routes/order-cards.js'
@@ -37,6 +38,12 @@ function routeParams(pathname) {
   if (pathname === '/api/chat/ai/approve') return { ai_approve: true }
   if (pathname === '/api/chat/ai/reject') return { ai_reject: true }
   if (pathname === '/api/chat/ai/test') return { ai_test: true }
+  if (pathname === '/api/chat/ai-jobs') return { ai_jobs: true }
+  if (pathname === '/api/chat/ai-jobs/claim') return { ai_jobs: true, ai_jobs_claim: true }
+  const aiJobActionMatch = pathname.match(/^\/api\/chat\/ai-jobs\/([^/]+)\/(heartbeat|complete)$/)
+  if (aiJobActionMatch) return { ai_jobs: true, id: decodeURIComponent(aiJobActionMatch[1]), ai_job_action: aiJobActionMatch[2] }
+  const aiJobMatch = pathname.match(/^\/api\/chat\/ai-jobs\/([^/]+)$/)
+  if (aiJobMatch) return { ai_jobs: true, id: decodeURIComponent(aiJobMatch[1]) }
   if (pathname === '/api/chat/policy/check') return { policy_check: true }
   if (pathname === '/api/chat/notifications/status') return { notifications_status: true }
   if (pathname === '/api/chat/notifications/subscribe') return { notifications_subscribe: true }
@@ -81,6 +88,14 @@ async function dispatch(request, env, ctx) {
   if (params.customer_contacts_backfill) return handleCustomerContactsRoute(request, env)
   if (pathname === '/api/chat/realtime/connect') return handleRealtimeConnectRoute(request, env)
   if (pathname === '/api/chat/product-context/resolve') return handleProductContextRoute(request, env)
+  if (params.ai_jobs) {
+    return handleAiJobRoute(request, env, {
+      list: params.ai_jobs && !params.id && !params.ai_jobs_claim,
+      claim: params.ai_jobs_claim,
+      id: params.id,
+      action: params.ai_job_action
+    })
+  }
   if (pathname === '/api/chat/ai/suggest' || params.ai_test || params.ai_status || params.ai_knowledge || params.ai_learning_audit || params.ai_approve || params.ai_reject || params.policy_check) {
     return handleAiRoute(request, env, {
       test: params.ai_test,

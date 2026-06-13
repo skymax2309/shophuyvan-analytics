@@ -16,6 +16,33 @@ Tài liệu hợp nhất cho Chat Core, schema, AI support, deploy, refactor và
 
 ---
 
+## Update 2026-06-13 - Chat AI Pool Scheduler production lane
+
+- Normal Chat AI drafts no longer depend on a direct Worker-to-provider gateway. Chat Core writes `chat_ai_jobs` to Chat D1; ImageFlow local polls outbound and uses the existing Pool Scheduler account lease.
+- Queue ownership and boundaries:
+  - Chat Core owns job/idempotency/lease state, conversation snapshot, final policy, evidence, and `ai_suggestions`.
+  - Product/Warehouse Core owns product facts, price, stock, Visual DNA, and approved Knowledge.
+  - ImageFlow local owns provider execution only; it does not become a second Chat database or business Core.
+- Controlled Product Core answers remain synchronous:
+  - `approved_verbatim` must remain exact.
+  - `ask_clarification` and `handoff` do not spend a pool account.
+  - Only `normal_draft` enters provider order `chatgpt`, then `claude`.
+- Routes:
+  - UI status: `GET /api/chat/ai-jobs/:id` returns sanitized status and suggestion only.
+  - Runner: `POST /api/chat/ai-jobs/claim`, `POST /api/chat/ai-jobs/:id/heartbeat`, `POST /api/chat/ai-jobs/:id/complete` require `CHAT_AI_JOBS_TOKEN` or the existing browser-helper service secret.
+  - Job list requires runner auth. Prompt payload, settings snapshot, lease token, and internal result details are not returned to the public UI.
+- Safety invariants:
+  - Dedupe key is `chat-ai:<conversation_id>:<message_id>`.
+  - Completion moves `running -> completing -> done` before materialization; duplicate completion cannot create a second suggestion.
+  - A newer customer message causes `conversation_changed` instead of inserting a stale draft.
+  - All pool output remains `needs_review`, `draft`, `auto_send=false`; UI never sends automatically from this lane.
+- Production proof:
+  - Job `caij_e0faa573e99247ca94541a965622a051` completed through ChatGPT account `4` and materialized one suggestion/evidence row from Product Core K242 data.
+  - Repeated suggest reused the same job. No outbound `chat_messages` row was created.
+  - Isolated test rows were deleted after readback; Chat D1 returned to the pre-test row counts.
+  - Production UI `Gợi ý AI` inserted the completed draft into the composer with Send disabled for `send_capability=none`.
+  - Desktop `1366x900`, tablet `820x1180`, mobile `390x844`: no horizontal overflow and no console errors.
+
 ## Update 2026-06-12 - SHV-7 K242 production answer audit
 
 - Chat Worker production remains a separate runtime at `https://shophuyvan-chat-api.zacha030596.workers.dev`; source code remains in `apps/chat-worker-api` inside this monorepo. Do not move Chat code to a second repo/domain just for runtime alignment.

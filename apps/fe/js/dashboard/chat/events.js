@@ -5,7 +5,8 @@ import { loadConversations, openConversation, saveChatSettings, syncChannel, syn
 import { toggleChatNotifications } from './notifications.js?v=chat-side-panels-sort-20260612a'
 import { renderAll, renderConversationList } from './render.js?v=chat-side-panels-sort-20260612a'
 import { activeCanWrite, isSocialLocalBridge, mergeMessages, optimisticMessage, setState, state } from './state.js?v=chat-side-panels-sort-20260612a'
-import { cancelAiAutoSend, scheduleAiAutoSend } from './auto-send.js?v=chat-side-panels-sort-20260612a'
+import { cancelAiAutoSend } from './auto-send.js?v=chat-side-panels-sort-20260612a'
+import { suggestAi, useAiSuggestion } from './ai-suggest.js?v=chat-ai-pool-20260613a'
 import { openModal, showToast } from './toast.js'
 
 let searchTimer = null
@@ -239,7 +240,7 @@ function runAction(action, node) {
   }
   if (action === 'send-message') sendMessage()
   if (action === 'cancel-ai-auto-send') cancelAiAutoSend('operator_cancel')
-  if (action === 'ai-suggest') suggestAi()
+  if (action === 'ai-suggest') suggestAi(sendMessage)
   if (action === 'save-ai-settings') saveAiSettings()
   if (action === 'save-ai-gemini-keys') saveAiSettings('Đã lưu API Gemini.')
   if (action === 'save-ai-keywords') saveAiSettings('Đã lưu từ khóa hạn chế.')
@@ -603,52 +604,6 @@ async function retryMessage(id) {
   document.getElementById('chatInput').value = message.text || ''
   setState({ composerText: message.text || '' })
   await sendMessage()
-}
-
-async function suggestAi() {
-  if (!state.activeConversation) return
-  if (state.aiSuggesting) return
-  setState({ aiSuggesting: true })
-  renderAll()
-  try {
-    const data = await chatApi('/api/chat/ai/suggest', {
-      method: 'POST',
-      allowBusinessError: true,
-      timeoutMs: 30000,
-      body: JSON.stringify({ conversation_id: state.activeConversation.id, messages: state.messages.slice(-12) })
-    })
-    const suggestion = data.suggestion || data
-    setState({ aiSuggestion: suggestion })
-    if (suggestion?.policy_status === 'blocked') {
-      renderAll()
-      showToast('AI đã chặn gợi ý này, cần nhân viên tự xử lý.', 'error')
-    } else if (suggestion?.suggested_text) {
-      insertTextToComposer(suggestion.suggested_text)
-      renderAll()
-      const scheduled = scheduleAiAutoSend(data, sendMessage)
-      if (!scheduled) {
-        showToast(suggestion.prompt_context?.agent_handoff_required
-          ? 'Đã chèn gợi ý AI. Cần đọc căn cứ trước khi gửi.'
-          : 'Đã chèn gợi ý AI vào khung chat.', 'ok')
-      }
-    } else {
-      showToast('AI chưa trả về nội dung để chèn.', 'error')
-    }
-  } catch (error) {
-    showToast(`AI chưa gợi ý được: ${error.message}`, 'error')
-  } finally {
-    setState({ aiSuggesting: false })
-    renderAll()
-  }
-}
-
-function useAiSuggestion() {
-  const input = document.getElementById('chatInput')
-  const suggestion = state.aiSuggestion?.suggested_text || ''
-  if (input && suggestion) {
-    input.value = suggestion
-    input.focus()
-  }
 }
 
 export function showHelperGuide() {

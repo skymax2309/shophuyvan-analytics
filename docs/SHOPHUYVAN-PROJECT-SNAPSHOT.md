@@ -1,7 +1,7 @@
 # ShopHuyVan — Project Master Snapshot
 
 > **Mục đích:** File này là tài liệu tổng hợp duy nhất bạn cần gửi Claude để nhận phương án nhanh nhất.
-> Cập nhật cuối: 2026-06-12. WhatsApp local sidecar đã sửa autostart Windows, có nút bật thủ công bằng `shophuyvan-whatsapp://start`, nhận/gửi qua Chat Core và window title gắn theo số `SHV WA +84...`; chi tiết ở `docs/PROJECT-CURRENT-STATE.md`.
+> Cập nhật cuối: 2026-06-13. Chat AI `normal_draft` đã chạy production qua Chat D1 job queue và ImageFlow Pool Scheduler; Product Core controlled replies vẫn synchronous, mọi output vẫn suggest-only.
 > Profile WhatsApp được quản lý tại `E:\shophuyvan-python-automation\profiles\browser\shophuyvan-runner-whatsapp`, mỗi folder mang đúng số điện thoại đăng nhập.
 
 > Product Master UI 2026-06-12: `apps/fe/pages/admin-products.html` is now a compact Product/Warehouse Core read workspace. Product page-specific ShipXanh reference UI and `Đơn âm tiền` tab/menu were removed; shared Finance/Order Analytics logic remains owned outside Product Master. Final static deploy: `50deedf2-8ae0-4c94-bb1f-c3f83ee5c713`.
@@ -9,6 +9,7 @@
 > Product Knowledge compact UI 2026-06-12: `apps/fe/pages/product-knowledge.html` is now a one-screen PC workspace for queue, editor, source upload, Visual DNA, and unmatched candidates. Source image upload no longer requires manual draft save first; the UI auto-saves a draft by SKU/model before uploading.
 > SHV-0 2026-06-12: Product Core schema added visual DNA, approved product knowledge, source/audit, unmatched product candidates; Chat Core added AI answer evidence snapshots.
 > Product Core AI Pool 2026-06-13: `product_ai_jobs` lets Product Core queue Product Knowledge draft generation while ImageFlow local polls outbound and uses Pool Scheduler-leased Claude/ChatGPT accounts. Worker does not call localhost; AI writes stay `draft` only.
+> Chat AI Pool 2026-06-13: `chat_ai_jobs` routes normal Chat drafts through ImageFlow local (`ChatGPT -> Claude`) with idempotency/lease/heartbeat/exactly-once materialization. Public UI sees sanitized status only; all suggestions remain `needs_review`, `auto_send=false`.
 > SHV-1/2 2026-06-12: Product Core now has internal APIs for approved ImageFlow visual DNA sync and Product Knowledge review workflow, plus operator page `apps/fe/pages/product-knowledge.html`.
 > Hotfix 2026-06-12: Product Core Visual DNA sync now accepts ImageFlow `dna-vN` versions, preserves IF-0 top-level DNA fields, and requires admin/service-token auth on `/api/product-core/*`.
 > SHV-4/5 2026-06-12: Chat resolves Product Context through Product/Warehouse Core, records unmatched candidates, uses approved-verbatim technical answers, snapshots `ai_answer_evidence`, and is hard-locked to suggest-only.

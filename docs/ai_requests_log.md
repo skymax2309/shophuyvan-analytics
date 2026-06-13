@@ -1,5 +1,22 @@
 # AI Requests Log
 
+## 2026-06-13 - Chat AI Pool Scheduler production smoke
+
+- Provider/runtime:
+  - ChatGPT web through ImageFlow Pool Scheduler account lease.
+  - Successful account: `account_4`.
+- Purpose:
+  - Verify the production Chat AI `normal_draft` lane after replacing direct provider execution with Chat D1 jobs plus the ImageFlow outbound runner.
+- Input/context:
+  - Isolated Chat conversation with `send_capability=none` and question `MACH QUAT K242 con hang khong?`.
+  - Product/price/stock/Knowledge context came from Product/Warehouse Core; no marketplace write or customer send was used.
+- Output:
+  - Job `caij_e0faa573e99247ca94541a965622a051` completed with provider `chatgpt`.
+  - Materialized suggestion `ai_2edafa0c-51e4-4f0f-ab4d-8d5cd4746e70` and evidence `evidence_2068d185-f7a4-4c4c-8bbc-e809ed456ae9` as `needs_review`, `draft`, `auto_send=false`.
+  - UI production inserted the draft into the composer; Send remained disabled.
+- Cleanup:
+  - All isolated E2E conversation/message/job/suggestion/evidence rows were deleted after readback; no test data was retained.
+
 ## 2026-06-13 - Product AI Pool Scheduler production smoke
 
 - Provider/runtime:
