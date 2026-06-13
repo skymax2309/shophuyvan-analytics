@@ -29,6 +29,14 @@ assert.equal(evaluateRestrictedKeywordPolicy('Dạ shop kiểm tra đơn và ph�
 assert.equal(evaluateAiSuggestionPolicy('Dạ shop kiểm tra đơn và phản hồi mình ngay ạ.', { ...settings, allow_auto_send: true }).policy_status, 'approved')
 assert.equal(evaluateAiSuggestionPolicy('Dạ mình nhắn zalo nhé', { ...settings, allow_auto_send: true }).policy_status, 'blocked')
 assert.equal(evaluateAiSuggestionPolicy('Dạ mình nhắn Zalo nhé', { ...settings, allow_auto_send: true, channel: 'zalo' }).policy_status, 'approved')
+assert.equal(evaluateAiSuggestionPolicy('Dạ shop kiểm tra đúng hướng dẫn ạ.', {
+  ...settings,
+  restricted_keywords: ['đụ']
+}).policy_status, 'needs_review')
+assert.equal(evaluateAiSuggestionPolicy('đụ', {
+  ...settings,
+  restricted_keywords: ['đụ']
+}).policy_status, 'blocked')
 assert.equal(isCompleteSuggestedReply('Dạ em đã nhận tin nhắn. Anh/chị'), false)
 assert.equal(isCompleteSuggestedReply('Dạ em đã nhận tin nhắn. Anh/'), false)
 assert.equal(isCompleteSuggestedReply('Dạ em đã nhận tin nhắn. Anh/chị cần'), false)
@@ -142,7 +150,7 @@ assert.equal(blockedByEvidence.context_review_required, true)
 
 assert.deepEqual(backendAutoReplyGuardState({}, { allow_auto_send: false }), {
   enabled: false,
-  reason: 'auto_send_disabled'
+  reason: 'suggest_only_locked'
 })
 assert.deepEqual(backendAutoReplyGuardState({}, {
   allow_auto_send: true,
@@ -150,15 +158,15 @@ assert.deepEqual(backendAutoReplyGuardState({}, {
   chat_ai_agent_config: { mode: 'auto_send_guarded' }
 }), {
   enabled: false,
-  reason: 'auto_send_requires_ui_countdown'
+  reason: 'suggest_only_locked'
 })
 assert.deepEqual(backendAutoReplyGuardState({ CHAT_AI_BACKEND_AUTO_SEND: 'enabled' }, {
   allow_auto_send: true,
   ai_mode: 'auto_send_guarded',
   chat_ai_agent_config: { mode: 'auto_send_guarded' }
 }), {
-  enabled: true,
-  reason: 'backend_auto_send_explicitly_enabled'
+  enabled: false,
+  reason: 'suggest_only_locked'
 })
 
 console.log('chat AI policy guard passed')

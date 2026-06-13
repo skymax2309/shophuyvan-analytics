@@ -1012,3 +1012,22 @@ Checklist này bắt buộc cho mọi giao diện user-facing của ShopHuyVan: 
 
 - `apps/fe/js/dashboard/ads/ads-promotion-browser-detail.js` còn 29.4KB, dưới ngưỡng 30KB nhưng nằm trong nhóm cần theo dõi trước lần mở rộng tiếp theo.
 - Kiểm responsive trên production cần chạy lại sau deploy. Lần local này xác nhận layout và font của code mới, chưa thay thế live UI verification sau deploy.
+## 0. Product/Operator UI standard - bat buoc tu 2026-06-12
+
+Rule nay duoc chot sau khi hoi Gemini ve bo chuan font, kich thuoc chu, tong mau, nut, sidebar va table/list cho man hinh van hanh ShopHuyVan. Bang chung phan hoi luu ngoai repo tai `E:\shophuyvan-runtime\verification\ui-standard-20260612\gemini-ui-standard-response.txt`.
+
+Tat ca man hinh van hanh moi hoac dang redesign phai dung chung rule font/mau/layout sau, khong duoc tu tao thang font va bang mau rieng theo tung trang:
+
+- CSS token nguon chuan: `apps/fe/css/theme/shophuyvan-design-tokens.css`.
+- CSS contract dung lai: `apps/fe/css/theme/shv-operator-standard.css`.
+- Trang van hanh nen khai bao `body` theo contract `.shv-operator-page` hoac dung feature shell da map ve cung token, vi du Product pages dang dung `apps/fe/css/product-ui/product-shell.css`.
+- Font family chuan cho operator dense UI: `Arial, "Helvetica Neue", sans-serif`.
+- Nen sang chuan cho Product/Warehouse/operator workspace: page `#f1f5f9`, surface `#ffffff`, surface soft `#f8fafc`, border `#cbd5e1`, border strong `#94a3b8`.
+- Semantic color chuan: primary `#2563eb`, primary hover `#1d4ed8`, success `#16a34a`, warning `#ca8a04`, danger `#dc2626`.
+- Font scale chuan: page title `14px`; section/card title `12px`; body/nav/button/input `11px`; label/meta/badge `10px`; ten san pham `10px`, weight `500`, line-height compact `1.2`.
+- Control density chuan: input/select height `28px`, button height `28px`, compact row `32px`, row co anh toi da `40px`, thumbnail `32px`.
+- Sidebar van hanh chuan: rong `200px`, nen trang, group ro bang label nho uppercase, active nav nen xanh nhat + left bar xanh.
+- Button hierarchy bat buoc: primary, secondary, success, danger, ghost. Khong tao mau nut rieng neu token da co.
+- Page khong duoc tron dark/light trong cung mot domain van hanh.
+- Khong sua font bang inline style cho ten san pham; tao class/selector trong shell feature va map lai ve token tren.
+- Khi sua UI phai verify desktop/tablet/mobile va do computed style cho page title, nav active, product row name, body background, overflowX.

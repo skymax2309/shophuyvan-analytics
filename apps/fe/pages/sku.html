@@ -5,10 +5,11 @@
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>Quản lý Sản phẩm & SKU</title>
 <link rel="stylesheet" href="../css/admin/admin.css">
-<link rel="stylesheet" href="../css/sku/sku.css">
+<link rel="stylesheet" href="../css/sku/sku.css?v=product-workspace-20260612a">
+<link rel="stylesheet" href="../css/product-ui/product-shell.css?v=operator-ui-standard-20260612e">
 <script src="../js/auth/auth-guard.js?v=account-widget-20260504"></script>
 </head>
-<body>
+<body class="product-page product-page-sku">
 
 <template id="tpl-parent-card">
 <article class="stock-product-card shopee-parent-card">
@@ -101,22 +102,25 @@
 <div class="mobile-header sku-mobile-header">
   <button class="mobile-menu-btn" type="button" onclick="document.querySelector('.side-nav').style.left='0px'; document.querySelector('.side-nav').classList.add('open'); document.querySelector('.sidebar-overlay').classList.add('show');" aria-label="Mở menu">☰</button>
   <a class="mobile-back-btn" href="admin-products.html#variations" aria-label="Quay về quản lý sản phẩm">←</a>
-  <span>📦 Sản phẩm kho</span>
+  <span>Sản phẩm kho</span>
 </div>
 <div class="sidebar-overlay" onclick="document.querySelector('.side-nav').style.left='-282px'; document.querySelector('.side-nav').classList.remove('open'); document.querySelector('.sidebar-overlay').classList.remove('show');"></div>
 
 <div class="app-wrapper">
   <aside class="side-nav">
     <div class="side-header">
-      <a href="admin-products.html#variations">← Trở về</a>
-      <span>📦 Quản lý Hệ thống</span>
+      <a href="profit-dashboard.html" aria-label="Trở về bảng điều khiển">‹</a>
+      <span>Sản phẩm</span>
     </div>
-    <div class="side-menu">
-      <a href="sku.html" class="tab-btn active"><span>📦 Sản phẩm kho</span></a>
-      <a href="admin-products.html#variations" class="tab-btn"><span>🔗 Kết nối SKU đa sàn</span></a>
-      <a href="admin-products.html#shops" class="tab-btn"><span>🏪 Kết nối Shop & phân kho</span></a>
-      <a href="admin-products.html#publish" class="tab-btn"><span>🚀 Đăng sản phẩm đa sàn</span></a>
-      <a href="sku.html#combo" class="tab-btn"><span>📦 Tạo combo</span></a>
+    <div class="side-menu product-nav-menu">
+      <div class="product-nav-section">Kho hàng</div>
+      <a href="sku.html" class="tab-btn active"><span>Sản phẩm kho</span></a>
+      <a href="admin-products.html#variations" class="tab-btn"><span>Kết nối SKU đa sàn</span></a>
+      <a href="product-knowledge.html" class="tab-btn"><span>Kho tri thức sản phẩm</span></a>
+      <div class="product-nav-section">Vận hành</div>
+      <a href="admin-products.html#publish" class="tab-btn"><span>Đăng sản phẩm đa sàn</span></a>
+      <a href="sku.html#combo" class="tab-btn"><span>Tạo combo</span></a>
+      <a href="admin-products.html#shops" class="tab-btn"><span>Kết nối & đồng bộ</span></a>
     </div>
   </aside>
 
@@ -125,9 +129,8 @@
       <div>
         <span>Kho sản phẩm</span>
         <h1>Sản phẩm kho</h1>
-        <p>Quản lý tồn kho, giá vốn, combo và mapping SKU đa sàn theo một danh sách gọn để thao tác nhanh trên điện thoại. Khi core đang khóa tồn kho vì tham chiếu ShipXanh, màn hình này chỉ cho xem và đối soát.</p>
+        <p>Quản lý tồn kho, giá vốn, combo và mapping SKU đa sàn theo một danh sách gọn, dùng chung màu sắc và điều hướng với Dashboard.</p>
       </div>
-      <button type="button" onclick="openShipXanhReference()">Mở ShipXanh tham chiếu</button>
     </section>
     
     <div id="shopee-dropzone" style="border: 2px dashed #3b82f6; border-radius: 10px; padding: 24px; text-align: center; background: #f8fafc; cursor: pointer; transition: 0.2s; margin-bottom: 16px;" 
@@ -140,14 +143,6 @@
         <div style="font-weight: 700; color: #1d4ed8; font-size: 15px;">Kéo thả 3 file Excel/CSV Shopee (Sales, Media, Basic) vào khung này</div>
         <div style="font-size: 13px; color: #64748b; margin-top: 6px;">Hoặc bấm vào đây để mở cửa sổ chọn file</div>
         <input type="file" id="shopee-files-input" accept=".csv, .xlsx" multiple style="display:none" onchange="processShopeeFiles(this.files)">
-    </div>
-
-    <div class="sku-reference-strip">
-      <div>
-        <strong>Tham chiếu Sản phẩm kho ShipXanh</strong>
-        <span>Bạn đăng nhập trực tiếp ở tab riêng để mình xem giao diện kho, hệ thống này không lưu tài khoản hay mật khẩu ShipXanh.</span>
-      </div>
-      <button type="button" onclick="openShipXanhReference()">Mở cửa sổ ShipXanh</button>
     </div>
 
     <div class="card sku-management-card">

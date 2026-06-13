@@ -166,7 +166,7 @@ window.renderVariations = function(page = 1) {
         return `
           <div class="variation-child-row">
             <div onclick="event.stopPropagation()">
-              <input type="checkbox" class="var-checkbox" data-id="${v.id}" onchange="updateVarBulkDeleteUI(); updateShipXanhButtonsUI();" style="transform:scale(1.08);cursor:pointer;">
+              <input type="checkbox" class="var-checkbox" data-id="${v.id}" onchange="updateVarBulkDeleteUI(); updateVariationBulkButtonsUI();" style="transform:scale(1.08);cursor:pointer;">
             </div>
             <div>
               <div class="variation-name">${escapeHtml(v.variation_name) || 'Mặc định'}</div>
@@ -265,8 +265,8 @@ window.switchTab = function(tab) {
   if (tab === 'shops' && typeof window.loadShopWarehouses === 'function') window.loadShopWarehouses();
 };
 
-window.switchShipXanhTab = function(status, btnElement) {
-  document.querySelectorAll('.shipxanh-tab').forEach(btn => btn.classList.remove('active'));
+window.switchVariationStatusTab = function(status, btnElement) {
+  document.querySelectorAll('.variation-status-tab').forEach(btn => btn.classList.remove('active'));
   if (btnElement) btnElement.classList.add('active');
   const statusInput = document.getElementById('var_filter_status');
   if (statusInput) statusInput.value = status;
@@ -275,7 +275,7 @@ window.switchShipXanhTab = function(status, btnElement) {
   if (btnCopy) btnCopy.style.display = 'none';
 };
 
-window.updateShipXanhButtonsUI = function() {
+window.updateVariationBulkButtonsUI = function() {
   const count = selectedVariationIds().length;
   const btnCopy = document.getElementById('btnBulkCopyToWarehouse');
   const countSpan = document.getElementById('selectedCopyCount');
@@ -286,7 +286,7 @@ window.updateShipXanhButtonsUI = function() {
 document.addEventListener('change', function(e) {
   const target = e.target;
   if ((target && target.classList && target.classList.contains('var-checkbox')) || target?.id === 'selectAllVarChk') {
-    setTimeout(window.updateShipXanhButtonsUI, 50);
+    setTimeout(window.updateVariationBulkButtonsUI, 50);
   }
 });
 

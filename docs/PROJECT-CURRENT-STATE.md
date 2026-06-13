@@ -1,3 +1,587 @@
+### 2026-06-13 - D1 cleanup and Product AI production verification
+
+- Scope/Core owner:
+  - D1 cleanup stayed in Warehouse/Core hygiene scope. No order, finance, ADS, Product Core, action log, queue, Chrome profile, R2, or marketplace live-write data was deleted.
+  - Product/Warehouse Core remains owner of Product AI jobs and Product Knowledge drafts. ImageFlow local remains the outbound runner and Pool Scheduler account lease client.
+- D1 cleanup completed:
+  - Backup folder: `E:\shophuyvan-runtime\backups\d1\20260613-173551-webhook-cleanup`.
+  - Backup files: `huyvan-analytics-schema.sql` (102,523 bytes), `marketplace_webhook_events.sql` (97,881,343 bytes), `time-travel-info.txt`.
+  - Time Travel bookmark before cleanup: `00001da1-0000031c-00005089-c3e971075449f495d8bf8096d4af3853`.
+  - Deleted only `marketplace_webhook_events` rows where `processed_at < 2026-05-14 10:36:57`.
+  - Rows deleted: 9,902 in 21 capped batches (500 max per delete batch, 500 ms delay).
+  - Before targeted payload bytes: 72,689,426. After cleanup retained webhook payload bytes: 16,587,672.
+  - Immediate post-cleanup webhook rows retained: 9,893. Old matching rows after cleanup: 0.
+  - Latest readback after new webhook arrivals: total `marketplace_webhook_events=9,906`, old matching rows `0`, retained window `2026-05-14 10:37:56` to `2026-06-13 18:06:25`, payload bytes `16,613,124`.
+  - D1 size moved from about 499,998,720 bytes to about 418,009,088 bytes after cleanup, migrations, verification jobs, draft write, and new webhook arrivals.
+- Migration/deploy:
+  - Remote migrations applied/reconciled: `20260528_flash_auto.sql`, `20260612_product_core_ai_schema.sql`, `20260612_product_core_api_workflow.sql`, `20260613_product_core_ai_jobs.sql`.
+  - Migration ledger was reconciled only after verifying the runtime-created schema columns/indexes already existed for workflow/jobs.
+  - `npx wrangler d1 migrations apply huyvan-analytics-db --remote`: no pending migrations after reconciliation.
+  - Main Worker deployed: `https://huyvan-worker-api.nghiemchihuy.workers.dev`, version `71d6d039-494c-45aa-8b20-64e77c0c3869`.
+  - Worker secret `PRODUCT_CORE_VISUAL_DNA_SYNC_TOKEN` exists; no-token job route check returns 401.
+- Product AI Pool Scheduler production verification:
+  - ImageFlow local runner patched to avoid per-job live preflight storms, rotate away from failed provider accounts, and apply hard provider-call timeout.
+  - ImageFlow files changed outside this repo:
+    - `D:\codex_manager_v3.1\tools\imageflow\pipeline_helpers\ui\ui_provider_preflight.py`
+    - `D:\codex_manager_v3.1\tools\imageflow\pipeline_helpers\ui\routes\local_ai_gateway_chat_scheduler.py`
+    - `D:\codex_manager_v3.1\tools\imageflow\pipeline_helpers\core\prompt_core\product_knowledge_job_runner.py`
+  - Production job pass: `paij_bf701e4f3bc94772a8ed2fcda613806d`, SKU `BOMACHPROK242`, model `1 Mach Pro + Remote`, provider `chatgpt`, account `1`, status `done`.
+  - D1 readback: `product_knowledge.id=10`, `sku=BOMACHPROK242`, `knowledge_type=usage`, `approval_status=draft`, `approved_verbatim=0`, `created_by=ai_pool:chatgpt`, title `Hướng dẫn sử dụng mạch Pro K242`.
+  - Earlier verification jobs that exposed runtime/provider failures were closed as failed: Claude account `16` timeout, ChatGPT account `13` temporary-chat block, stale runner timeout, and an account-pool lock error. None wrote approved content.
+  - ImageFlow UI server restarted on port `7096`; `/api/status.product_core_ai_runner` reports `enabled=true`, `running=true`, `current_job_id=""`.
+  - Queue-owned ImageFlow Chrome runtimes opened during verification were closed by CDP/exact PID; no global Chrome kill was used.
+- Validation:
+  - `rg --version`: pass (`ripgrep 15.1.0`).
+  - ImageFlow targeted tests after patch: Product Knowledge runner + provider scheduler tests pass.
+  - Product AI production create/claim/complete/readback pass through Worker API and D1.
+- Endpoint:
+  - No Shopee/Lazada/TikTok marketplace endpoint was used, missing, bypassed, or fallbacked in this cleanup/AI verification pass.
+  - No UI was changed, so mobile/tablet/desktop UI verification is not applicable.
+
+### 2026-06-13 - Product Core AI Pool Scheduler integration
+
+- Scope/Core owner:
+  - Product/Warehouse Core owns Product Knowledge AI jobs, source context, draft materialization, and review state.
+  - ImageFlow local owns only the outbound runner that polls Product Core and leases Claude/ChatGPT accounts through the existing Pool Scheduler.
+  - Chat/CSKH remains on the existing direct/suggest-only path in this phase; no Chat Worker route or auto-send behavior changed.
+- Architecture decision:
+  - Do not replace the local AI Gateway with Pool Scheduler. Scheduler is an account lease layer, not a Cloudflare-callable gateway.
+  - Cloudflare Worker must not fetch localhost. Product Core stores jobs in D1; ImageFlow local polls outbound and completes jobs back to Product Core.
+  - AI output is always stored as `product_knowledge.approval_status=draft`; no AI-generated content is auto-approved.
+- Files/routes changed:
+  - `apps/worker-api/migrations/20260613_product_core_ai_jobs.sql`
+  - `docs/migrations/014_product_core_ai_jobs.sql`
+  - `apps/worker-api/src/core/products/product-ai-job-core.js`
+  - `apps/worker-api/src/routes/product-core/index.js`
+  - `scripts/test-product-ai-jobs.mjs`
+  - ImageFlow local runner: `D:\codex_manager_v3.1\tools\imageflow\pipeline_helpers\core\prompt_core\product_knowledge_job_runner.py`
+  - ImageFlow local server/status/config: `D:\codex_manager_v3.1\tools\imageflow\pipeline_helpers\ui\server.py`, `D:\codex_manager_v3.1\tools\imageflow\pipeline_config.json`, `D:\codex_manager_v3.1\tools\imageflow\pipeline_config.example.json`
+- Product Core job routes:
+  - `POST /api/product-core/ai-jobs` creates an authenticated draft job from approved Product Core context.
+  - `GET /api/product-core/ai-jobs` and `GET /api/product-core/ai-jobs/:id` expose runner/operator status without `lease_token`.
+  - `POST /api/product-core/ai-jobs/claim`, `POST /api/product-core/ai-jobs/:id/heartbeat`, and `POST /api/product-core/ai-jobs/:id/complete` require service-token actor auth.
+  - Completion now atomically moves `running -> completing -> done` before writing Product Knowledge, so duplicate complete callbacks cannot create duplicate drafts.
+- Validation so far:
+  - `node scripts/test-product-ai-jobs.mjs`: pass.
+  - `node --check` on Product AI job core, Product Core route, and primary routes: pass.
+  - ImageFlow targeted Python tests for Product Knowledge runner and Pool Scheduler/provider scheduler: 36 pass.
+  - `python -B -m py_compile` on new ImageFlow runner and server: pass.
+  - Worker dry-run bundle: pass.
+  - Local Worker smoke on port `8799`: create idempotent job, claim, complete, duplicate-complete `409`, draft created, and GET job hides `lease_token`.
+- Deploy/production verification:
+  - Blocked: remote D1 migration could not apply because Cloudflare returned `Exceeded maximum DB size [code: 7500]` for `huyvan-analytics-db`.
+  - `npx wrangler d1 info huyvan-analytics-db --config wrangler.toml`: account verified, `database_size=500 MB`, `num_tables=118`.
+  - Read-only size probe showed `size_after=499998720`, leaving effectively no room for the new table/index migration.
+  - Main Worker deploy was intentionally not run after the migration failed, so production endpoints are not advertised as live.
+  - Read-only cleanup audit candidates by row count: `marketplace_ads_campaign_snapshots=27817`, `marketplace_webhook_events=19795`, `ads_action_logs=3027`, `api_integration_logs=1691`, `marketplace_product_catalog_daily_history=1986`.
+  - Next required action before production enablement: user-approved D1 cleanup/archival or Cloudflare plan/storage upgrade, then rerun remote migration, deploy Worker, restart ImageFlow local runner, and verify one production draft job.
+- Endpoint:
+  - No Shopee/Lazada/TikTok marketplace endpoint used, missing, or bypassed. No Seller Center fallback.
+
+### 2026-06-12 - Product UI shared shell/font hotfix final
+
+- Scope/Core owner:
+  - UI-only hotfix for Product operator screens. Product/Warehouse Core remains the owner of Product Master, SKU, stock, variation mapping, Product Knowledge, Visual DNA, and source data.
+  - No Product Core schema/API, Chat Worker, Main Worker route, marketplace endpoint, or database data changed.
+- User issue fixed:
+  - Product pages had inconsistent sidebar presence, light/dark palettes, and font scale.
+  - Product row names still looked too large because the previous page-specific styles used heavier font weight/family.
+- Files changed in this pass:
+  - `apps/fe/css/theme/shophuyvan-design-tokens.css` extended with operator UI token variables for future pages.
+  - `apps/fe/css/theme/shv-operator-standard.css` added as the reusable operator UI contract.
+  - `docs/features/ui-ux.md` now records the mandatory font/color/sidebar rule for Product/operator UI.
+  - `apps/fe/css/product-ui/product-shell.css` added as the shared Product UI shell/font layer.
+  - `apps/fe/pages/admin-products.html` now loads the shared Product shell and keeps the Product sidebar active for `Kết nối SKU đa sàn`.
+  - `apps/fe/pages/sku.html` now loads the shared Product shell and keeps the Product sidebar active for `Sản phẩm kho`.
+  - `apps/fe/pages/product-knowledge.html` now uses the same Product sidebar/light shell as the other Product pages.
+- UI rules now enforced:
+  - Product pages use the same light background, white sidebar, blue active nav, compact controls, and grouped sidebar.
+  - Product page title is capped at `16px`.
+  - Product names use `Arial, Helvetica Neue, sans-serif`, `10px`, `font-weight=500`, `line-height=12px`.
+  - Navigation/buttons remain around `12px`; secondary metadata is reduced to `9.5px`.
+  - Future operator pages must use the same token/contract instead of page-local font/color systems.
+- Validation:
+  - `git diff --check` on touched Product UI files: pass.
+  - `node scripts/test-ui-design-system-guard.mjs`: pass.
+  - New shared CSS file size: ~14.7KB, under the 30KB limit.
+- Deploy/production verification:
+  - Static Worker `shophuyvan-analytics` deployed from `apps/fe`.
+  - Product font UI version: `662bd060-5c88-4099-aec3-d19d5a75c715`.
+  - Final static assets version after publishing shared operator token/contract CSS: `d31dabca-39c7-49d5-8074-89aa05849bb0`.
+  - Production URLs:
+    - `https://shophuyvan-analytics.nghiemchihuy.workers.dev/pages/admin-products.html?v=product-ui-system-20260612d#variations`
+    - `https://shophuyvan-analytics.nghiemchihuy.workers.dev/pages/sku.html?v=product-ui-system-20260612d`
+    - `https://shophuyvan-analytics.nghiemchihuy.workers.dev/pages/product-knowledge.html?v=product-ui-system-20260612d`
+  - Verified with Chrome profile `E:\codex-chrome-profiles\shophuyvan-test`.
+  - Desktop/tablet/mobile checks: `overflowX=false`; all three Product pages have the shared sidebar/light palette; Product Knowledge no longer uses the dark standalone shell.
+  - Production computed style for Product names:
+    - `admin-products.html .variation-name`: `font-family=Arial, "Helvetica Neue", sans-serif`, `font-size=10px`, `font-weight=500`, `line-height=12px`.
+    - `sku.html .stock-card-body h3`: `font-family=Arial, "Helvetica Neue", sans-serif`, `font-size=10px`, `font-weight=500`, `line-height=12px`.
+  - Evidence screenshots:
+    - `E:\shophuyvan-runtime\verification\product-ui-system-20260612-font-family\admin-products-desktop.png`
+    - `E:\shophuyvan-runtime\verification\product-ui-system-20260612-font-family\sku-desktop.png`
+    - `E:\shophuyvan-runtime\verification\product-ui-system-20260612-final\knowledge-desktop.png`
+- Endpoint:
+  - No marketplace endpoint used, missing, or bypassed. No Seller Center fallback. Static UI-only deploy.
+
+### 2026-06-12 - Product pages unified UI pass via Gemini
+
+- Scope/Core owner:
+  - Product/Warehouse Core continues to own Product Master, SKU, stock, variation mapping, and Product Knowledge data.
+  - This change is UI-only for Product pages; no Product Core, Chat Worker, Main Worker, marketplace write path, or database schema changed.
+- User issue being fixed:
+  - User reported Product page fonts were still too large, colors were not synchronized with Dashboard, `Sản phẩm kho` navigation felt like returning to `Kết nối SKU`, and the sidebar was confusing.
+  - Sent the full issue brief, Dashboard reference screenshot, two user screenshots, and real page/CSS/JS files to Gemini visible/headful runtime.
+- AI review/runtime:
+  - Gemini account `account_10` received four attachments: code bundle, Dashboard screenshot, and two user screenshots.
+  - Gemini output was a generic standalone prototype, not a repo-specific patch; Codex adopted the usable UI direction while preserving existing Product/Warehouse Core wiring.
+  - Runtime artifacts saved outside repo:
+    - `E:\shophuyvan-runtime\verification\product-ui-gemini-redesign-20260612\gemini-product-ui-redesign-brief-and-code.txt`
+    - `E:\shophuyvan-runtime\verification\product-ui-gemini-redesign-20260612\source-files.zip`
+    - `E:\shophuyvan-runtime\verification\product-ui-gemini-redesign-20260612\dashboard-reference.png`
+    - `E:\shophuyvan-runtime\verification\product-ui-gemini-redesign-20260612\gemini-product-ui-redesign-response.txt`
+- Files changed so far:
+  - `apps/fe/pages/admin-products.html`
+  - `apps/fe/pages/sku.html`
+  - `apps/fe/css/admin-products/workspace.css`
+  - `apps/fe/css/sku/workspace-compact.css`
+  - `apps/fe/css/sku/sku.css`
+- UI changes so far:
+  - Unified Product sidebar into `Kho hàng` and `Vận hành` groups across `admin-products.html` and `sku.html`.
+  - `Sản phẩm kho` now stays active on `sku.html`; `Kết nối SKU đa sàn` stays active on `admin-products.html`.
+  - Removed visible ShipXanh reference UI from `sku.html` and removed unused `sku-reference-strip` styles.
+  - Reduced product row typography and image/row density for both variation rows and stock rows.
+  - Cache-busted SKU CSS imports so production can pick up the new `workspace-compact.css`.
+- Validation so far:
+  - `node scripts/test-ui-design-system-guard.mjs`: pass.
+  - Scoped `git diff --check`: pass, only LF/CRLF warnings on edited legacy files.
+  - Touched frontend files remain under 30KB.
+  - Scoped search shows no visible `ShipXanh`, `shipxanh`, `sku-reference-strip`, or `Đơn âm tiền` in the edited page files/CSS except the intentional new `product-nav-section` selectors.
+- Deploy/production verification:
+  - Static Worker `shophuyvan-analytics` deployed from `apps/fe`.
+  - Version `b31d910c-696f-4de0-b669-8e9505339e50`: uploaded `admin-products.html`, `sku.html`, `admin-products/workspace.css`, `sku/workspace-compact.css`, and `sku.css`.
+  - Final version `4c24221a-ccdc-48dc-9875-da3310173618`: uploaded final `sku.css` override so desktop SKU names also shrink below the old 14px styling.
+  - Production URL: `https://shophuyvan-analytics.nghiemchihuy.workers.dev/pages/admin-products.html?verify=product-ui-final-20260612d#variations`
+  - Production URL: `https://shophuyvan-analytics.nghiemchihuy.workers.dev/pages/sku.html?verify=product-ui-final-20260612d`
+  - Verified with Chrome profile `E:\codex-chrome-profiles\shophuyvan-test`.
+  - Desktop `1366x900`: `overflowX=false`; Product variation row names `11.5px`; SKU stock row names `12.5px`; `ShipXanh=false`; `Đơn âm tiền=false`.
+  - Tablet `820x1180`: `overflowX=false`; Product variation row names `11.5px`; SKU stock row names `12.5px`; active sidebar state correct.
+  - Mobile `390x844`: `overflowX=false`; Product variation row names `11.5px`; SKU stock row names `12.5px`; active sidebar state correct.
+  - Navigation smoke: clicking `Sản phẩm kho` from Product page opens `/pages/sku` with H1 `Sản phẩm kho` and active `Sản phẩm kho`; clicking `Kết nối SKU đa sàn` returns `/pages/admin-products#variations` with active `Kết nối SKU đa sàn`.
+  - Evidence:
+    - `E:\shophuyvan-runtime\verification\product-ui-gemini-redesign-20260612\production-ui-verify-final-result.json`
+    - `E:\shophuyvan-runtime\verification\product-ui-gemini-redesign-20260612\variations-desktop-1366x900-final.png`
+    - `E:\shophuyvan-runtime\verification\product-ui-gemini-redesign-20260612\sku-desktop-1366x900-final.png`
+    - `E:\shophuyvan-runtime\verification\product-ui-gemini-redesign-20260612\variations-tablet-820x1180-final.png`
+    - `E:\shophuyvan-runtime\verification\product-ui-gemini-redesign-20260612\sku-tablet-820x1180-final.png`
+    - `E:\shophuyvan-runtime\verification\product-ui-gemini-redesign-20260612\variations-mobile-390x844-final.png`
+    - `E:\shophuyvan-runtime\verification\product-ui-gemini-redesign-20260612\sku-mobile-390x844-final.png`
+- Endpoint:
+  - No marketplace Open Platform endpoint used, missing, or bypassed. No Seller Center fallback. This is static UI work over existing Product/Warehouse Core reads.
+
+### 2026-06-12 - Product Master UI compact rebuild via Gemini full files
+
+- Scope/Core owner:
+  - Product/Warehouse Core owns Product Master SKU, variation mapping, stock, and knowledge entry points.
+  - This change is UI-only for `admin-products.html`; no Product Core, Main Worker, Chat Worker, or marketplace write path changed.
+- User issue fixed:
+  - Removed the Product Master ShipXanh reference banner, `Mở cửa sổ ShipXanh` button, page-specific ShipXanh helper function, and page-specific ShipXanh styles.
+  - Removed the Product Master `Đơn âm tiền` sidebar entry and the Product page `tab-loss`/loss table UI.
+  - Kept shared Order Analytics/Finance code untouched because those flows still own negative-profit/order finance reporting outside this Product Master screen.
+  - Rebuilt the Product Master page into a compact operator workspace: smaller font, denser filters, smaller rows, clearer page header, and no page-level horizontal overflow on PC/tablet/mobile.
+- AI review/runtime:
+  - Claude visible/headful received the real code bundle and screenshots but hit free quota before producing usable full files. Account Core was marked `quota_limited` for `account_2` until `2026-06-13 01:30:00`.
+  - Gemini visible/headful received `gemini-create-full-ui-files.txt` plus the two user screenshots, then generated full HTML/CSS output.
+  - Gemini artifacts saved outside repo:
+    - `E:\shophuyvan-runtime\verification\admin-products-redesign-20260612\gemini-full-files-response.txt`
+    - `E:\shophuyvan-runtime\verification\admin-products-redesign-20260612\gemini-admin-products.html`
+    - `E:\shophuyvan-runtime\verification\admin-products-redesign-20260612\gemini-workspace.css`
+  - Gemini CSS matched the implemented `workspace.css`; Gemini HTML kept the same functional IDs/scripts, so Codex applied the useful DOM closing/structure cleanup without copying over unrelated formatting churn.
+- Files changed:
+  - `apps/fe/pages/admin-products.html`
+  - `apps/fe/css/admin/admin.css`
+  - `apps/fe/css/admin-products/workspace.css`
+  - `apps/fe/js/admin/var-core.js`
+  - `apps/fe/js/admin/var-actions.js`
+  - `apps/fe/js/features/admin-products/admin-products-inline-1.js`
+- Validation:
+  - `node --check apps/fe/js/admin/var-core.js`: pass.
+  - `node --check apps/fe/js/admin/var-actions.js`: pass.
+  - `node --check apps/fe/js/features/admin-products/admin-products-inline-1.js`: pass.
+  - `node scripts/test-ui-design-system-guard.mjs`: pass.
+  - Scoped `git diff --check`: pass, only LF/CRLF warnings on edited legacy files.
+  - Scoped search found no Product Master references to `ShipXanh`, `shipxanh`, `Đơn âm tiền`, `tab-loss`, `lossTable`, `openShipXanhReference`, `switchShipXanhTab`, or `updateShipXanhButtonsUI`.
+  - Touched frontend files remain under the 30KB limit.
+- Deploy:
+  - Static Worker `shophuyvan-analytics` version `50deedf2-8ae0-4c94-bb1f-c3f83ee5c713`.
+  - No Main Worker `huyvan-worker-api` deploy and no Chat Worker deploy.
+- Production verification:
+  - URL: `https://shophuyvan-analytics.nghiemchihuy.workers.dev/pages/admin-products.html?verify=product-workspace-20260612c#variations`
+  - Desktop `1366x900`: `overflow=false`, `shipxanh=false`, `loss=false`, rows rendered, status tab filter works, `Đăng đa sàn` modal opens.
+  - Tablet `820x1180`: `overflow=false`, `shipxanh=false`, `loss=false`, rows rendered.
+  - Mobile `390x844`: `overflow=false`, `shipxanh=false`, `loss=false`, header/filter/list visible without the previous blank sticky gap.
+  - Evidence screenshots:
+    - `E:\shophuyvan-runtime\verification\admin-products-redesign-20260612\production-desktop-final.png`
+    - `E:\shophuyvan-runtime\verification\admin-products-redesign-20260612\production-tablet-final.png`
+    - `E:\shophuyvan-runtime\verification\admin-products-redesign-20260612\production-mobile-final.png`
+- Endpoint:
+  - No marketplace Open Platform endpoint used, missing, or bypassed. No Seller Center fallback. This was static UI cleanup over existing Product/Warehouse Core reads.
+
+### 2026-06-12 - Product Knowledge UI compact one-screen + upload fix
+
+- Scope/Core owner:
+  - Product/Warehouse Core tiếp tục sở hữu Visual DNA, Product Knowledge, source ảnh/sơ đồ và unmatched candidates.
+  - UI chỉ đổi bố cục vận hành và sửa luồng tải ảnh; không tạo nguồn dữ liệu thứ hai và không đổi API Product Core/Chat Core.
+- User issue fixed:
+  - Bỏ layout nhiều tab/wizard cho PC; trang `product-knowledge.html` chuyển sang workspace 3 cột trên cùng một màn hình: danh sách/ca chưa khớp bên trái, editor ở giữa, ảnh hướng dẫn + Visual DNA bên phải.
+  - Trên viewport PC `1366x900`, header, tất cả nút xử lý editor, vùng tải ảnh, metadata ảnh và Visual DNA đều nằm trong viewport; body không tràn ngang/dọc.
+  - `pkSourceFileInput` không còn bị khóa khi chưa có nháp. Khi operator chọn file rồi bấm `Tải lên`, UI tự tạo nháp nếu đã có SKU/model, sau đó upload ảnh vào Product Core/R2.
+- Claude review:
+  - Đã gửi Claude web visible/headful brief + code thật + ảnh user báo lỗi: `E:\shophuyvan-runtime\verification\product-knowledge\compact-redesign-20260612\claude-compact-redesign-brief.txt`, `user-current-screen.png`.
+  - Claude trả HTML/CSS compact tại `claude-product-knowledge.html` và `claude-product-knowledge.css`; Codex dùng làm đầu vào, sau đó chỉnh lại để bỏ hẳn wizard/tab theo yêu cầu mới.
+- Files:
+  - `apps/fe/pages/product-knowledge.html`
+  - `apps/fe/css/product-knowledge/product-knowledge.css`
+  - `apps/fe/js/product-knowledge/product-knowledge.js`
+  - `apps/fe/js/product-knowledge/product-knowledge-ui.js`
+- Validation so far:
+  - `node --check apps/fe/js/product-knowledge/product-knowledge.js`: pass.
+  - `node --check apps/fe/js/product-knowledge/product-knowledge-ui.js`: pass.
+  - File sizes: `product-knowledge.js=29894`, `product-knowledge-ui.js=1536`, `product-knowledge.html=10640`, `product-knowledge.css=15071`.
+  - Local browser render with mocked Product Core APIs at `1366x900`: `overflowX=false`, `overflowY=false`, upload button visible, editor actions visible, file input enabled.
+  - Local upload flow with user screenshot file: before click `fileInputDisabled=false`, `uploadDisabled=false`; after click UI auto-created draft then called `/api/product-core/knowledge/101/sources/upload`, cleared preview, no upload error.
+- Deploy:
+  - Static Worker `shophuyvan-analytics` version `a66e9546-4156-4f9a-8a07-5460992b7d57`.
+  - Không deploy Main Worker `huyvan-worker-api` và không deploy Chat Worker.
+- Production verification:
+  - Opened production with Chrome profile `E:\codex-chrome-profiles\shophuyvan-test`.
+  - PC `1366x900`: login=false, title `Kho tri thức sản phẩm`, `overflowX=false`, `overflowY=false`, `fileInputDisabled=false`, editor actions visible, upload button visible.
+  - Tablet `820x1180`: `overflowX=false`, title/editor/upload visible, `fileInputDisabled=false`.
+  - Mobile `390x844`: `overflowX=false`, title/editor/upload visible, `fileInputDisabled=false`.
+  - Real upload smoke on production used SKU `SHV_UI_UPLOAD_SMOKE_20260612B`, model `ONE_SCREEN_UPLOAD`: selecting user screenshot file enabled upload, click auto-created draft `product_knowledge.id=9`, uploaded source `product_knowledge_sources.id=7`, source status `pending_review`, no UI error.
+  - Cleanup: deleted R2 object `product-knowledge/9/ba97101b82652b6e09ebb27e-codex-clipboard-adab67bf-2ee9-43e5-99bd-fe74f6862bc5.png`; deleted exact smoke Product Knowledge/source/events rows. Final D1 counts: `knowledge=0`, `sources=0`, `events=0`.
+  - Evidence screenshots: `E:\shophuyvan-runtime\verification\product-knowledge\compact-redesign-20260612\prod-desktop-1366x900.png`, `prod-tablet.png`, `prod-mobile.png`, `prod-upload-smoke.png`.
+- Endpoint:
+  - No marketplace Open Platform endpoint used, missing, or bypassed. No Seller Center fallback. This is internal Product Core UI over existing APIs.
+
+### 2026-06-12 - Product Knowledge UI redesign after Claude review
+
+- Scope/Core owner:
+  - Product/Warehouse Core vẫn sở hữu Visual DNA, Product Knowledge, source ảnh/sơ đồ và unmatched candidates.
+  - UI chỉ đổi cách vận hành/hiển thị, không tạo nguồn dữ liệu thứ hai và không đổi API Product Core/Chat Core.
+- Claude review:
+  - Đã gửi Claude web visible/headful bộ brief thật gồm code + ảnh chụp current UI: `E:\shophuyvan-runtime\verification\product-knowledge\redesign-brief-20260612\claude-product-knowledge-redesign-brief.txt`, `product-knowledge-current-desktop.png`, `product-knowledge-current-mobile.png`, `admin-products-entry-desktop.png`.
+  - Claude đề xuất tách trang thành 3 mode: `Cần duyệt`, `Soạn nội dung`, `Tra DNA & ca chưa khớp`; đưa entry rõ hơn từ dashboard/admin; form soạn thành wizard 3 bước.
+- Files:
+  - `apps/fe/pages/product-knowledge.html`
+  - `apps/fe/css/product-knowledge/product-knowledge.css`
+  - `apps/fe/js/product-knowledge/product-knowledge-ui.js`
+  - `apps/fe/js/dashboard-home.js`
+  - `apps/fe/pages/admin-products.html`
+- UI changes:
+  - `product-knowledge.html` mặc định vào queue `Cần duyệt`, không còn trộn editor/DNA/unmatched trên cùng một mặt phẳng.
+  - Form soạn chia 3 bước: `Thông tin`, `Nội dung`, `Ảnh hướng dẫn`; checkbox nguyên văn chỉ hiện cho `installation` và `wiring_diagram`.
+  - `Tra DNA & ca chưa khớp` gom Visual DNA và unmatched queue vào một mode riêng.
+  - Dashboard home có shortcut `Kho tri thức`; Product Master đổi link thành `Kho tri thức sản phẩm`.
+  - Thêm account slot để widget đăng nhập không nổi đè nút `Tạo nháp mới`.
+- Deploy:
+  - Static Worker `shophuyvan-analytics` version `dafcadfe-d3a2-474a-a210-9e3f79b72a54`.
+  - Không deploy Main Worker `huyvan-worker-api` và không deploy Chat Worker.
+- Validation:
+  - `node --check apps/fe/js/product-knowledge/product-knowledge.js`: pass.
+  - `node --check apps/fe/js/product-knowledge/product-knowledge-ui.js`: pass.
+  - `node --check apps/fe/js/dashboard-home.js`: pass.
+  - `node scripts/test-ui-design-system-guard.mjs`: pass.
+  - `git diff --check` scoped to changed UI files: pass, only existing LF/CRLF warnings on legacy files.
+  - JS size: `product-knowledge.js=29162`, `product-knowledge-ui.js=4614`, `dashboard-home.js=5170`, all under 30KB.
+- Production verification:
+  - Opened production with Chrome profile `E:\codex-chrome-profiles\shophuyvan-test`.
+  - Product Knowledge desktop `1366x900`, tablet `820x1180`, mobile `390x844`: login=false, active default mode `Cần duyệt`, switch `Soạn nội dung` -> step `3. Ảnh hướng dẫn`, switch `Tra DNA & ca chưa khớp` -> `Ca chưa khớp`, `overflowX=false`, account widget not floating.
+  - Dashboard shortcut click from `/` opened `/pages/product-knowledge` and showed `Kho tri thức sản phẩm`, `overflowX=false`.
+  - Product Master production has link text `Kho tri thức sản phẩm` with `href=product-knowledge.html`, `overflowX=false`.
+  - Evidence screenshots: `E:\shophuyvan-runtime\verification\product-knowledge\redesign-production-20260612\`.
+- Endpoint:
+  - No marketplace Open Platform endpoint used, missing, or bypassed. No Seller Center fallback. This is UI-only over existing Product/Warehouse Core APIs.
+
+### 2026-06-12 - Product Knowledge source image editor
+
+- Scope/Core owner:
+  - Product/Warehouse Core owns source images, OCR/extracted text, source notes, and AI-redrawn reference diagrams through `product_knowledge_sources`.
+  - The Product Knowledge UI only writes source metadata to Product Core. It does not create a second image/knowledge store.
+- Operator workflow:
+  - Go to `https://shophuyvan-analytics.nghiemchihuy.workers.dev/pages/product-knowledge.html`.
+  - Open or create a Knowledge row, then use the `Ảnh hướng dẫn` section in the editor.
+  - Supported source types are `original_wiring_image`, `original_installation_image`, `ai_reference_diagram`, and `source_document`.
+  - Original wiring/installation images remain evidence. AI-redrawn diagrams are stored separately and should stay `pending_review` until approved.
+  - This phase stores URL/file-key metadata, OCR/extracted text, and notes. Direct binary upload to R2 is still open.
+- API/runtime:
+  - Added `GET /api/product-core/knowledge/:id/sources`.
+  - Added `POST /api/product-core/knowledge/:id/sources`.
+  - Writes are deduped by `product_knowledge_id + source_type + source_hash`.
+- Files:
+  - `apps/worker-api/src/core/products/product-core-sources.js`
+  - `apps/worker-api/src/routes/product-core/index.js`
+  - `apps/fe/pages/product-knowledge.html`
+  - `apps/fe/js/product-knowledge/product-knowledge.js`
+  - `apps/fe/css/product-knowledge/product-knowledge.css`
+- Deploy:
+  - Main Worker `huyvan-worker-api` version `957d0bb4-f3c3-4c78-8bbe-18726f06ebf4`.
+  - Static Worker `shophuyvan-analytics` version `e8a0528a-6818-490c-8263-70b55c72e6da`.
+- Production verification:
+  - API smoke created temporary Knowledge `SHV_SOURCE_UI_SMOKE_20260612::SOURCE_UI_MODEL`, wrote source row `#3`, read it back through `GET /api/product-core/knowledge/5/sources`, then deleted smoke rows/events by exact `product_key`; final counts were `0`.
+  - Authenticated production browser verification used profile `E:\codex-chrome-profiles\shophuyvan-test`.
+  - Desktop `1366x900`, tablet `820x1180`, and mobile `390x844` all showed the `Ảnh hướng dẫn` section, save button, all four source-type options, and `overflowX=false`.
+  - Screenshots are stored outside the repo under `E:\shophuyvan-runtime\verification\product-knowledge\`.
+- Validation:
+  - `node --check apps/worker-api/src/core/products/product-core-sources.js`: pass.
+  - `node --check apps/worker-api/src/routes/product-core/index.js`: pass.
+  - `node --check apps/fe/js/product-knowledge/product-knowledge.js`: pass.
+  - `node scripts/test-product-core-ai-schema.mjs`: pass.
+  - `node scripts/test-product-core-workflow.mjs`: pass.
+  - `node scripts/test-product-core-search.mjs`: pass.
+  - `node scripts/test-ui-design-system-guard.mjs`: pass.
+  - Full `apps/worker-api npm test` still reaches Product Core tests and then stops at the pre-existing `test-endpoint-first-guard.mjs` assertion about the old AGENTS heading.
+- Endpoint:
+  - No marketplace Open Platform endpoint is used, missing, or bypassed. No Seller Center fallback.
+
+### 2026-06-12 - Product Core DNA + installation/wiring source bundle
+
+- Scope/Core owner:
+  - Product/Warehouse Core owns Visual DNA, original guide images, AI-redrawn reference diagrams, and approved installation/wiring Knowledge.
+  - Chat Core must keep reading approved Knowledge through Product Core; Chat must not treat AI-redrawn images as usable until their source row/Knowledge is approved.
+- Direction:
+  - Original wiring/installation images must be retained as evidence in `product_knowledge_sources` (`source_type=original_wiring_image` or similar).
+  - AI-redrawn diagrams are allowed as cleaner reference assets, but they must be stored separately as `source_type=ai_reference_diagram` and should start as `source_status=pending_review` unless an operator has approved them.
+  - The redrawn diagram does not replace the original image. It is a derived reference linked back to the same Product Core Knowledge.
+- API/runtime:
+  - `POST /api/product-core/visual-dna/sync` now accepts optional `knowledge_items`, `installation_items`, or `wiring_diagram_items`.
+  - Supported bundled Knowledge types are only `installation` and `wiring_diagram`.
+  - Bundled approved Knowledge still goes through `draft -> pending_review -> approved`; it is not inserted directly as approved.
+  - Bundled source assets are persisted in `product_knowledge_sources`.
+- Files:
+  - `apps/worker-api/src/core/products/product-core-visual-dna-bundle.js`
+  - `apps/worker-api/src/routes/product-core/index.js`
+  - `scripts/test-product-core-workflow.mjs`
+- Deploy:
+  - Main Worker `huyvan-worker-api` version `549002b6-315d-4907-a145-e6311b108a28`.
+- Production verification:
+  - Smoke sync with SKU `SHV_DNA_BUNDLE_SMOKE_20260612`, model `K102_TEST_MODEL` inserted Visual DNA `#5`, approved `wiring_diagram` Knowledge `#3`, approved `installation` Knowledge `#4`, and source rows `original_wiring_image` + `ai_reference_diagram`.
+  - Readback confirmed both Knowledge rows were `approved`, `approved_verbatim=1`, and linked to `source_visual_dna_id=5`.
+  - D1 cleanup dry-run/readback confirmed exactly 1 DNA row, 2 Knowledge rows, and 2 source rows. Cleanup deleted smoke rows/events by exact `product_key`; final counts all `0`.
+- Validation:
+  - `node --check apps/worker-api/src/core/products/product-core-visual-dna-bundle.js`: pass.
+  - `node --check apps/worker-api/src/routes/product-core/index.js`: pass.
+  - `node scripts/test-product-core-ai-schema.mjs`: pass.
+  - `node scripts/test-product-core-workflow.mjs`: pass.
+  - `node scripts/test-product-core-search.mjs`: pass.
+  - Full `apps/worker-api npm test` still reaches Product Core tests and then stops at the pre-existing `test-endpoint-first-guard.mjs` assertion about the old AGENTS heading.
+- Endpoint:
+  - No marketplace Open Platform endpoint is used, missing, or bypassed. No Seller Center fallback.
+
+### 2026-06-12 - SHV-7 K242 production end-to-end verification
+
+- Scope/Core owner:
+  - Product/Warehouse Core owns K242 Visual DNA, approved Knowledge, and `unmatched_product_candidates` on Main D1.
+  - Chat Core owns suggest-only draft generation and immutable `ai_answer_evidence` on Chat D1.
+  - Chat source code stays in this monorepo under `apps/chat-worker-api`; only runtime/deploy target is the separate Chat Worker domain `https://shophuyvan-chat-api.zacha030596.workers.dev`.
+- Production data created for K242:
+  - Matched Product Master key: SKU `MẠCH QUẠT K242`, model `1 Bộ Mạch + Remote`, shop `phambich2312`.
+  - ImageFlow-style approved DNA synced through `POST /api/product-core/visual-dna/sync`: `product_visual_dna.id=4`, `dna_version=dna-v242`, `knowledge_review_required=false`.
+  - Approved Knowledge created through workflow `draft -> pending_review -> approved`: `product_knowledge.id=2`, type `wiring_diagram`, `approved_verbatim=true`, linked to Visual DNA `#4`.
+- Fix found during production verification:
+  - Chat recognized `đấu điện` but not the common phrase `đấu dây`; production initially returned `normal_draft`.
+  - Fixed `apps/chat-worker-api/src/core/product-context-core.js` to classify `dau day` and `noi day` as technical wiring questions.
+  - Added regression in `scripts/test-chat-product-context.mjs` for `SKU1234 đấu dây thế nào?`.
+- Deploy:
+  - Chat Worker `shophuyvan-chat-api` deployed on account `39cf0fe9b3eda88bda53e369770cabeb`, version `83b697da-1d05-4220-9067-77f6354d65da`.
+  - Main Worker/Product Core was not redeployed in this step; existing Product Core APIs were used.
+- Production verification:
+  - `POST /api/chat/ai/suggest` with `K242 đấu dây thế nào?` returned `answer_mode=approved_verbatim`, `provider=product_core`, `auto_send=false`, `policy_status=needs_review`.
+  - Suggested text exactly matched the approved Knowledge block; Gemini was bypassed.
+  - Matched product: SKU `MẠCH QUẠT K242`, model `1 Bộ Mạch + Remote`, confidence `0.92`.
+  - Evidence audit row kept: `ai_answer_evidence.evidence_id=evidence_82dd6700-74eb-49f2-b760-e2b00732709f`, `answer_mode=approved_verbatim`, `visual_dna_id=4`, `product_knowledge_ids_json=["2"]`, `generated_by=product_core_controlled_reply`.
+  - Draft row kept: `ai_suggestions.id=ai_67a62d89-4d7d-4a64-96f6-fb1f05f8aa5b`, final state `draft`, `approved_verbatim=1`.
+  - Blurry/no-model image case returned `answer_mode=handoff`, risk flags `technical_or_wiring_question`, `customer_image_present`, `product_match_below_threshold`, and wrote `unmatched_product_candidates.candidate_id=unmatched_037148d8-4c1b-4518-b983-1693ef68f114`.
+  - D1 readback confirmed final unmatched row has `match_status=new`, confidence `0.57`, image URL `https://example.invalid/shv7-blurry-k242.jpg`.
+- Cleanup:
+  - Removed two failed intermediate probe evidence/suggestion rows and two intermediate unmatched candidates by exact IDs.
+  - Kept the final passing evidence and unmatched candidate for audit.
+- Validation:
+  - `node --check apps/chat-worker-api/src/core/product-context-core.js`: pass.
+  - `node scripts/test-chat-product-context.mjs`: pass.
+  - `npm test` in `apps/chat-worker-api`: pass.
+- Endpoint:
+  - No marketplace Open Platform endpoint was used, missing, or bypassed. No Seller Center fallback. This is internal Product/Warehouse Core + Chat Core verification.
+
+### 2026-06-12 - SHV-4/5 Chat Product Context and suggest-only evidence
+
+- Scope/Core owner:
+  - Product/Warehouse Core owns SKU/model matching facts, approved Visual DNA, approved Product Knowledge, and `unmatched_product_candidates`.
+  - Chat Core resolves answer context and owns immutable `ai_answer_evidence`; it does not copy Product Knowledge into a second source of truth.
+- API and runtime:
+  - Added authenticated `POST /api/chat/product-context/resolve` on Chat Worker.
+  - Added protected internal `POST/GET /api/product-core/unmatched-candidates` on Main Worker.
+  - Chat resolves products through `/api/core/products/by-sku/:sku` and `/api/core/products/search`, then reads approved DNA/Knowledge through `/api/product-core/products/:sku/*`.
+  - Default match threshold is `0.72`, configurable by `CHAT_PRODUCT_MATCH_CONFIDENCE_THRESHOLD`.
+  - Below-threshold matches are persisted to `unmatched_product_candidates`; the response uses `ask_clarification` or `handoff`.
+  - Technical/electrical questions bypass Gemini. Chat returns only approved-verbatim `installation`/`wiring_diagram` text and exposes approved diagram metadata without paraphrasing.
+  - Every returned suggestion writes `ai_answer_evidence` before `ai_suggestions`; an evidence write failure returns `503 ai_answer_evidence_save_failed` and no successful answer response.
+  - Chat is hard-locked to `suggest_only`: policy always has `allowed_to_send=false`, `auto_send=false`, and the backend auto-reply queue returns `suggest_only_locked`.
+- Files:
+  - `apps/chat-worker-api/src/core/product-context-core.js`
+  - `apps/chat-worker-api/src/core/ai-answer-evidence-core.js`
+  - `apps/chat-worker-api/src/core/ai-policy-core.js`
+  - `apps/chat-worker-api/src/core/sync-core.js`
+  - `apps/chat-worker-api/src/routes/product-context.js`
+  - `apps/chat-worker-api/src/index.js`
+  - `apps/worker-api/src/core/products/product-core-unmatched.js`
+  - `apps/worker-api/src/routes/product-core/index.js`
+  - `scripts/test-chat-product-context.mjs`
+  - `scripts/test-chat-ai-policy.mjs`
+  - `scripts/test-product-core-workflow.mjs`
+- Validation:
+  - `npm test` in `apps/chat-worker-api`: pass.
+  - `node scripts/test-chat-product-context.mjs`: pass for exact SKU match, direct image input, approved-verbatim wiring answer, approved diagram metadata, unmatched write, evidence snapshot, and `auto_send=false`.
+  - Product Core schema/workflow/search tests: pass.
+  - Full `apps/worker-api npm test` reaches the Product Core tests successfully, then stops at the pre-existing `test-endpoint-first-guard.mjs` assertion that expects an old `AGENTS.md` heading.
+  - New/edited Worker modules remain below `30KB`.
+- Deploy/production verification:
+  - Pending in this work session.
+- Endpoint:
+  - No marketplace Open Platform endpoint is used, missing, or bypassed. No Seller Center fallback. This is an internal Product/Warehouse Core and Chat Core flow.
+
+### 2026-06-12 - Product Core Visual DNA sync hotfix: dna-vN contract and auth gate
+
+- Scope/Core owner:
+  - Product/Warehouse Core owns the ImageFlow Visual DNA receiver and Product Knowledge workflow.
+- Fixes:
+  - Product Core now accepts ImageFlow `dna_version` as `dna-vN` text while still reading old numeric rows as aliases.
+  - ImageFlow payload with `approved_by` + `approved_at` is treated as approved; ImageFlow does not need to send an extra `approval_status` field.
+  - Top-level IF-0 Visual DNA fields (`shape_anchor`, `color_anchor`, `material_anchor`, `size_anchor`, `visible_text`, `must_preserve_parts`, `do_not_list`, `reference_images`) are preserved into `visual_dna_json/source_assets_json`.
+  - `/api/product-core/*` now requires either a valid admin session token or a service token from `PRODUCT_CORE_VISUAL_DNA_SYNC_TOKEN`, `IMAGEFLOW_PRODUCT_CORE_SYNC_TOKEN`, or `PRODUCT_CORE_API_TOKEN`.
+- Files changed:
+  - `apps/worker-api/src/core/products/product-core-workflow.js`
+  - `apps/worker-api/src/routes/product-core/index.js`
+  - `apps/worker-api/migrations/20260612_product_core_ai_schema.sql`
+  - `docs/migrations/011_product_core_ai_schema.sql`
+  - `scripts/test-product-core-workflow.mjs`
+  - `docs/PROJECT-CURRENT-STATE.md`
+  - `docs/changelog.md`
+  - `docs/features/core-warehouse.md`
+  - `docs/SHOPHUYVAN-PROJECT-SNAPSHOT.md`
+- Validation:
+  - `node scripts/test-product-core-workflow.mjs` pass.
+  - `node --check` pass for the changed Product Core route/core/test files.
+- Deploy:
+  - Main Worker `huyvan-worker-api` version `40ec0901-a8ab-4f7a-a8b5-5680c311d0d9`.
+- Production verification:
+  - `GET /api/product-core/products/SHV_TEST_NOT_FOUND_20260612/knowledge?status=all` without token now returns `401 product_core_auth_required`.
+  - `POST /api/product-core/knowledge` without token now returns `401 product_core_auth_required`.
+  - `POST /api/product-core/visual-dna/sync` with `dna_version="dna-v1"` but no token now returns `401 product_core_auth_required`, proving auth blocks before business validation.
+  - Same sync route with a bad bearer token returns `403 product_core_auth_forbidden`.
+  - Cloudflare secret `PRODUCT_CORE_VISUAL_DNA_SYNC_TOKEN` configured; Windows user env `PRODUCT_CORE_VISUAL_DNA_SYNC_TOKEN` and `PRODUCT_CORE_VISUAL_DNA_SYNC_URL` configured for ImageFlow restarts.
+  - Unmatched-product candidate handling is split into `product-core-unmatched.js`; edited Product Core Worker modules stay below 30KB.
+  - IF-3 support: protected `GET /api/product-core/unmatched-candidates` lists unresolved Chat/Core product-match cases for ImageFlow operator review.
+  - ImageFlow client smoke inserted `SHV_IMAGEFLOW_CLIENT_SMOKE_20260612` with `dna_version=dna-v1`, then exact test rows/events were deleted; readback confirmed `visual_count=0`, `event_count=0`.
+- Open:
+  - Restart ImageFlow local server/launcher before expecting operator approvals to use the new Windows user environment token.
+
+### 2026-06-12 - SHV-1/2 Product Core visual DNA sync and Knowledge workflow
+
+- Scope/Core owner:
+  - Product/Warehouse Core owns ImageFlow-approved visual DNA and Product Knowledge workflow on Main D1 `huyvan-analytics-db`.
+  - Knowledge is attached to `sku + model`, not locked to one `dna_version`; Chat/CSKH will read approved knowledge later and may snapshot evidence in Chat-owned `ai_answer_evidence`.
+- Files changed:
+  - `apps/worker-api/src/core/products/product-core-workflow.js`
+  - `apps/worker-api/src/routes/product-core/index.js`
+  - `apps/worker-api/src/worker-router/primary-routes.js`
+  - `apps/worker-api/migrations/20260612_product_core_api_workflow.sql`
+  - `docs/migrations/013_product_core_api_workflow.sql`
+  - `apps/fe/pages/product-knowledge.html`
+  - `apps/fe/css/product-knowledge/product-knowledge.css`
+  - `apps/fe/js/product-knowledge/product-knowledge.js`
+  - `apps/fe/js/auth/auth-guard.js`
+  - `apps/fe/pages/admin-products.html`
+  - `scripts/test-product-core-workflow.mjs`
+- API added:
+  - `POST /api/product-core/visual-dna/sync`
+  - `GET /api/product-core/products/:sku/visual-dna`
+  - `GET /api/product-core/visual-dna/:id/events`
+  - `POST /api/product-core/knowledge`
+  - `PATCH /api/product-core/knowledge/:id`
+  - `POST /api/product-core/knowledge/:id/submit-review`
+  - `POST /api/product-core/knowledge/:id/approve`
+  - `POST /api/product-core/knowledge/:id/reject`
+  - `GET /api/product-core/products/:sku/knowledge`
+  - Internal queue helper: `GET /api/product-core/knowledge?status=&sku=&model=`
+- Rules implemented:
+  - Visual DNA sync accepts only `approval_status=approved`.
+  - Idempotency key is `sku + model_key + dna_version`; identical repeat returns idempotent success.
+  - Same `sku + dna_version` with another model returns `sku_model_conflict`.
+  - Same key with different content hash returns `dna_version_content_conflict`.
+  - Important visual changes in `must_preserve_parts`, `shape_anchor`, `critical_dimensions`, `brand_marks` or `color_constraints` set `knowledge_review_required=true`.
+  - Each sync/reject/conflict/update writes append-only `product_knowledge_events`.
+  - Knowledge state machine: `draft -> pending_review -> approved`, with `pending_review -> rejected` and older approved row becoming `superseded`.
+  - Knowledge types: `usage`, `compatibility`, `installation`, `wiring_diagram`, `safety_warning`, `faq`, `troubleshooting`.
+  - `approved_verbatim` is allowed only for `installation` and `wiring_diagram`.
+- Production migration/readback:
+  - Main D1 migration executed, 20 queries, bookmark `00001cfc-000009ce-00005088-ac83b8f5ec7e3b1a3b77505a91939a1e`.
+  - Readback confirmed `product_visual_dna.model_key/content_hash/important_parts_hash/knowledge_review_required`, `product_knowledge.model_key/knowledge_type/content_text/content_json/approved_verbatim/source_visual_dna_id/superseded_by_id/rejection_reason/submitted_at/reviewed_by/reviewed_at/content_hash`, and indexes `uq_product_visual_dna_sku_model_version`, `idx_product_visual_dna_review`, `idx_product_knowledge_workflow`, `idx_product_knowledge_review`.
+- Deploy:
+  - Main Worker `huyvan-worker-api` version `43ae5f6c-234a-4dd7-b0b3-abfff91096bc`.
+  - Static Worker `shophuyvan-analytics` version `bcae6681-b441-45b3-aecb-f66575e2365e`.
+- Verification:
+  - API production read-only smoke: `GET /api/product-core/knowledge?status=pending_review&limit=1`, `GET /api/product-core/products/SHV_TEST_NOT_FOUND_20260612/knowledge?status=all`.
+  - Invalid Knowledge POST returned structured `400 sku_model_required`.
+  - Dirty audit rows caused by a bad local curl quoting test were deleted by exact id/condition; readback `dirty_count=0`.
+  - Static production UI `product-knowledge.html` verified with Playwright auth stub at desktop `1366x900`, tablet `820x1180`, mobile `390x844`: no horizontal overflow, no console errors, no failed requests, main action buttons `42px` high on mobile.
+  - A no-session browser opens the production login page as expected before auth.
+- Endpoint:
+  - No marketplace Open Platform endpoint used, missing or bypassed. No Seller Center fallback. This phase only exposes internal Product Core API and UI.
+- Open:
+  - Restart ImageFlow local server/launcher so the approved-DNA flow can pick up the configured service token.
+  - Next Chat AI phase should read approved Knowledge and persist answer evidence in `ai_answer_evidence`.
+
+### 2026-06-12 - SHV-0 Product Core schema: visual DNA, product knowledge and Chat evidence
+
+- Scope/Core owner:
+  - Product/Warehouse Core owns `product_visual_dna`, `product_knowledge`, `product_knowledge_sources`, `product_knowledge_events`, and `unmatched_product_candidates` on Main D1 `huyvan-analytics-db`.
+  - Chat Core owns `ai_answer_evidence` on Chat D1 `shophuyvan-chat-db`; this table stores immutable answer evidence snapshots only, not a second product store.
+- Architecture decision:
+  - Existing `marketplace_product_knowledge` remains the marketplace listing/API snapshot. Approved product knowledge uses the new Product Core tables and references sources through `product_knowledge_sources`.
+  - Existing `ai_suggestions.prompt_context` remains the current running evidence payload. `ai_answer_evidence` is the durable audit target for the next Chat AI phase.
+  - Claude local runtime returned a usable architecture review; ChatGPT local runtime timed out, and no further account rotation was needed.
+- Files changed:
+  - `apps/worker-api/migrations/20260612_product_core_ai_schema.sql`
+  - `apps/chat-worker-api/migrations/20260612_ai_answer_evidence.sql`
+  - `docs/migrations/011_product_core_ai_schema.sql`
+  - `docs/migrations/012_chat_ai_answer_evidence.sql`
+  - `scripts/test-product-core-ai-schema.mjs`
+  - `.gitignore`
+  - `docs/PROJECT-CURRENT-STATE.md`
+  - `docs/features/core-warehouse.md`
+  - `docs/features/chat-cskh.md`
+  - `docs/SHOPHUYVAN-PROJECT-SNAPSHOT.md`
+  - `docs/changelog.md`
+- Production migration/readback:
+  - Main D1 `huyvan-analytics-db`: remote migration executed, 20 queries, bookmark `00001cfc-000008ec-00005088-be1d5e4a0bfc51643c7f4f2f70f084db`.
+  - Main D1 readback confirmed tables `product_visual_dna`, `product_knowledge`, `product_knowledge_sources`, `product_knowledge_events`, `unmatched_product_candidates` and key indexes.
+  - Chat D1 `shophuyvan-chat-db`: remote migration executed, 4 queries, bookmark `00001c6d-0000457e-00005088-dad7e5e7e24b5df89e7b7119e01ed2bb`.
+  - Chat D1 readback confirmed table `ai_answer_evidence` and indexes `idx_ai_answer_evidence_conversation`, `idx_ai_answer_evidence_suggestion`, `idx_ai_answer_evidence_product`.
+- Validation:
+  - `node scripts/test-product-core-ai-schema.mjs` pass.
+  - `node --check scripts/test-product-core-ai-schema.mjs` pass.
+  - `git diff --check` pass.
+  - ECC Hook Bridge `before-edit` pass before code edit.
+  - Repo still has pre-existing JS files above 30KB outside this scope; no new/edited production JS file was added.
+- Deploy/UI:
+  - No Worker source deploy and no static UI deploy in this schema-only phase.
+  - No UI changed, so mobile/tablet/desktop verification is not applicable.
+- Endpoint:
+  - No marketplace Open Platform endpoint used or missing. No Seller Center fallback. Only Cloudflare D1 remote migration/readback was used.
+- Open:
+  - Next phase should add Product Knowledge read/write helpers and wire Chat AI suggestion generation to persist `ai_answer_evidence`.
+
 ### 2026-06-12 - Zalo auto-reply: chặn câu AI bị cắt và dùng mẫu đầy đủ
 
 - Scope/Core owner:

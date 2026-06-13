@@ -16,6 +16,70 @@ Tài liệu hợp nhất cho Chat Core, schema, AI support, deploy, refactor và
 
 ---
 
+## Update 2026-06-12 - SHV-7 K242 production answer audit
+
+- Chat Worker production remains a separate runtime at `https://shophuyvan-chat-api.zacha030596.workers.dev`; source code remains in `apps/chat-worker-api` inside this monorepo. Do not move Chat code to a second repo/domain just for runtime alignment.
+- K242 production test uses Product Core data:
+  - SKU `MẠCH QUẠT K242`
+  - model `1 Bộ Mạch + Remote`
+  - Visual DNA `product_visual_dna.id=4`
+  - approved Knowledge `product_knowledge.id=2`, type `wiring_diagram`, `approved_verbatim=true`
+- Chat AI production result for `K242 đấu dây thế nào?`:
+  - `answer_mode=approved_verbatim`
+  - `provider=product_core`
+  - `auto_send=false`
+  - `policy_status=needs_review`
+  - answer text exactly equals the approved Knowledge block.
+- Audit row retained in Chat D1:
+  - `ai_answer_evidence.evidence_id=evidence_82dd6700-74eb-49f2-b760-e2b00732709f`
+  - `suggestion_id=ai_67a62d89-4d7d-4a64-96f6-fb1f05f8aa5b`
+  - `answer_mode=approved_verbatim`
+  - `visual_dna_id=4`
+  - `product_knowledge_ids_json=["2"]`
+  - `generated_by=product_core_controlled_reply`
+- Blurry/no-model technical question returns `handoff` and writes Main D1 `unmatched_product_candidates.candidate_id=unmatched_037148d8-4c1b-4518-b983-1693ef68f114`.
+- Regression fixed: `đấu dây` now maps to a technical wiring intent; the test is in `scripts/test-chat-product-context.mjs`.
+- Deployed Chat Worker version `83b697da-1d05-4220-9067-77f6354d65da`.
+
+## Update 2026-06-12 - SHV-4/5 Product Context and suggest-only lock
+
+- `POST /api/chat/product-context/resolve` accepts customer text, optional image metadata, `shop/channel`, and `conversation_id`.
+- Resolution flow is Core-first:
+  - exact/search match through Main Worker `/api/core/products/*`;
+  - approved DNA and Knowledge through protected `/api/product-core/products/:sku/*`;
+  - below-threshold cases written through `/api/product-core/unmatched-candidates`.
+- Response includes matched SKU/model and confidence, approved Visual DNA, approved Knowledge, approved diagram metadata, risk flags, and one of:
+  - `normal_draft`
+  - `approved_verbatim`
+  - `ask_clarification`
+  - `handoff`
+- Electrical, wiring, and installation questions do not call Gemini when controlled content is required. The draft is built from the exact approved-verbatim text; approved diagram metadata stays attached to the context/evidence snapshot.
+- Every suggestion persists `ai_answer_evidence` before the answer is returned successfully. Stored evidence includes matched product keys, Knowledge IDs, unmatched candidate IDs, Visual DNA snapshot, approved-verbatim blocks, approved diagrams, policy, warnings, risks, and answer hash.
+- `suggest_only` is now a backend invariant:
+  - `policy.allowed_to_send=false`
+  - `auto_send=false`
+  - backend auto-reply guard returns `suggest_only_locked`
+  - prior UI/settings values cannot re-enable backend sending.
+- Direct Product Context API calls require an Authorization or Product Core service-token header. Internal Chat AI calls use `CHAT_PRODUCT_CORE_API_TOKEN` or the shared Product Core token.
+
+## Update 2026-06-12 - AI answer evidence snapshot
+
+- Chat D1 `shophuyvan-chat-db` now has `ai_answer_evidence` for immutable snapshots of the data used when Chat AI creates an answer.
+- Ownership remains split:
+  - Product facts, visual DNA, product instructions, warnings and FAQ live in Product/Warehouse Core on Main D1.
+  - Chat stores only evidence snapshots linked by `conversation_id`, `message_id`, `suggestion_id`, `product_keys_json`, `product_knowledge_ids_json` and `unmatched_candidate_ids_json`.
+- This does not replace `ai_suggestions.prompt_context` yet. The new table is the audit target for the next phase that wires AI suggestion generation to durable evidence.
+- Migration path: `apps/chat-worker-api/migrations/20260612_ai_answer_evidence.sql`, mirrored at `docs/migrations/012_chat_ai_answer_evidence.sql`.
+
+## Update 2026-06-12 - Product Knowledge source for Chat AI
+
+- Product Core now exposes approved Knowledge through `GET /api/product-core/products/:sku/knowledge`. Chat AI must treat this as the canonical source for usage, compatibility, installation, wiring diagrams, safety warnings, FAQ, and troubleshooting.
+- Chat must not infer or rewrite `approved_verbatim` Knowledge. For `installation` and `wiring_diagram`, approved-verbatim content is shown/sent exactly as approved, or the answer must ask for human review.
+- Product Knowledge is attached to `sku + model`, not to a specific visual DNA version. Visual DNA changes can mark `knowledge_review_required=true`; Chat should prefer approved Knowledge and surface review-needed state instead of guessing.
+- Next implementation phase should persist `product_knowledge_ids_json`, `product_keys_json`, and any unmatched SKU/model candidates into `ai_answer_evidence` when an AI answer is generated.
+
+---
+
 ## 1. Nguồn đã gộp: `ai-support-policy.md`
 
 ### AI Support Chat - Bộ Quy Tắc Huấn Luyện

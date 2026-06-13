@@ -12,6 +12,7 @@ import { handleBrowserHelperRoute } from './routes/browser-helper.js'
 import { handleWebhookIngestRoute } from './routes/webhook-ingest.js'
 import { handleNotificationsRoute } from './routes/notifications.js'
 import { handleCustomerContactsRoute } from './routes/customer-contacts.js'
+import { handleProductContextRoute } from './routes/product-context.js'
 import { scheduledSync } from './core/sync-core.js'
 import { ChatRealtimeRoom, handleRealtimeConnectRoute } from './realtime/ws-server.js'
 
@@ -79,6 +80,7 @@ async function dispatch(request, env, ctx) {
   })
   if (params.customer_contacts_backfill) return handleCustomerContactsRoute(request, env)
   if (pathname === '/api/chat/realtime/connect') return handleRealtimeConnectRoute(request, env)
+  if (pathname === '/api/chat/product-context/resolve') return handleProductContextRoute(request, env)
   if (pathname === '/api/chat/ai/suggest' || params.ai_test || params.ai_status || params.ai_knowledge || params.ai_learning_audit || params.ai_approve || params.ai_reject || params.policy_check) {
     return handleAiRoute(request, env, {
       test: params.ai_test,

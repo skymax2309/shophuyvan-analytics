@@ -1,3 +1,5 @@
+import { handleProductCore } from '../routes/product-core/index.js'
+
 async function responseJsonSafe(response) {
   try {
     return await response.json()
@@ -131,6 +133,10 @@ export async function handlePrimaryWorkerRoutes(request, env, ctx, cors, url, de
 
   if (url.pathname.startsWith("/api/external/")) {
     return handleExternalApi(request, env, cors, ctx)
+  }
+
+  if (url.pathname === "/api/product-core" || url.pathname.startsWith("/api/product-core/")) {
+    return handleProductCore(request, env, cors, getAdminUserFromRequest)
   }
 
   if (url.pathname === "/api/core" || url.pathname.startsWith("/api/core/")) {

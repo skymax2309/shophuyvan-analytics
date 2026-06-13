@@ -380,18 +380,8 @@ async function listAutoReplyCandidates(env, settings = {}) {
   return result.results || []
 }
 
-export function backendAutoReplyGuardState(env = {}, settings = {}) {
-  const allowAutoSend = settings.allow_auto_send === true
-  if (!allowAutoSend) return { enabled: false, reason: 'auto_send_disabled' }
-  const agentMode = cleanText(settings.chat_ai_agent_config?.mode || settings.ai_mode).toLowerCase()
-  if (agentMode !== 'auto_send_guarded') {
-    return { enabled: false, reason: 'auto_send_requires_guarded_agent_mode' }
-  }
-  const runtimeFlag = cleanText(env.CHAT_AI_BACKEND_AUTO_SEND || env.CHAT_AI_BACKEND_AUTO_REPLY).toLowerCase()
-  if (!['1', 'true', 'enabled'].includes(runtimeFlag)) {
-    return { enabled: false, reason: 'auto_send_requires_ui_countdown' }
-  }
-  return { enabled: true, reason: 'backend_auto_send_explicitly_enabled' }
+export function backendAutoReplyGuardState() {
+  return { enabled: false, reason: 'suggest_only_locked' }
 }
 
 export async function runAutoReplyQueue(env, settings = {}) {

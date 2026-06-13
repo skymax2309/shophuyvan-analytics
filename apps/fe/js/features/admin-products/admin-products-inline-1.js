@@ -8,15 +8,9 @@
       setTimeout(() => t.classList.remove("show"), 2500);
     }
 
-    function openShipXanhReference() {
-      const url = "https://app.shipxanh.com/dashboard/stock/products";
-      const ref = window.open(url, "shipxanh_reference", "noopener,noreferrer,width=1500,height=900,left=60,top=40");
-      if (!ref) window.open(url, "_blank", "noopener,noreferrer");
-    }
-
     function applyAdminProductsHash() {
       const hash = (location.hash || "").replace("#", "").split("?")[0];
-      const target = ["shops", "invoice", "loss"].includes(hash) ? hash : "variations";
+      const target = ["shops", "invoice"].includes(hash) ? hash : "variations";
       if (typeof switchTab === "function") switchTab(target);
       if (hash === "shops" && typeof setShopApiView === "function") setShopApiView("overview");
       if (hash === "publish" && typeof openMultiPublishDraft === "function") {

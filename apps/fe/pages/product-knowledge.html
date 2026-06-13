@@ -1,0 +1,209 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Kho tri thức sản phẩm</title>
+  <link rel="stylesheet" href="../css/product-knowledge/product-knowledge.css?v=shv-knowledge-compact-20260612b">
+  <link rel="stylesheet" href="../css/product-ui/product-shell.css?v=operator-ui-standard-20260612e">
+  <script src="../js/auth/auth-guard.js?v=product-knowledge-20260612"></script>
+</head>
+<body class="product-page product-page-knowledge">
+  <div class="mobile-header">
+    <button class="mobile-menu-btn" aria-label="Mở menu" onclick="document.querySelector('.side-nav').classList.add('open'); document.querySelector('.sidebar-overlay').classList.add('show');">
+      <span aria-hidden="true">☰</span>
+    </button>
+    <span>Kho tri thức</span>
+  </div>
+  <div class="sidebar-overlay" onclick="document.querySelector('.side-nav').classList.remove('open'); document.querySelector('.sidebar-overlay').classList.remove('show');"></div>
+
+  <div class="app-wrapper product-knowledge-wrapper">
+    <aside class="side-nav">
+      <div class="side-header">
+        <a href="profit-dashboard.html" aria-label="Trở về bảng điều khiển">‹</a>
+        <span>Sản phẩm</span>
+      </div>
+      <div class="side-menu product-nav-menu">
+        <div class="product-nav-section">Kho hàng</div>
+        <a href="sku.html" class="tab-btn"><span>Sản phẩm kho</span></a>
+        <a href="admin-products.html#variations" class="tab-btn"><span>Kết nối SKU đa sàn</span></a>
+        <a href="product-knowledge.html" class="tab-btn active"><span>Kho tri thức sản phẩm</span></a>
+        <div class="product-nav-section">Vận hành</div>
+        <a href="admin-products.html#publish" class="tab-btn"><span>Đăng sản phẩm đa sàn</span></a>
+        <a href="sku.html#combo" class="tab-btn"><span>Tạo combo</span></a>
+        <a href="admin-products.html#shops" class="tab-btn"><span>Kết nối & đồng bộ</span></a>
+      </div>
+    </aside>
+
+    <main class="pk-shell">
+    <header class="pk-header">
+      <div class="pk-brand">
+        <a class="pk-back" href="admin-products.html#variations">← Sản phẩm</a>
+        <div>
+          <h1>Kho tri thức</h1>
+          <p>Soạn, duyệt, tải ảnh và kiểm tra DNA trên cùng một màn hình.</p>
+        </div>
+      </div>
+
+      <section class="pk-summary" aria-label="Tổng quan">
+        <button type="button" data-pk-jump="pending"><b id="pkPendingCount">0</b><span>Chờ duyệt</span></button>
+        <button type="button" data-pk-jump="draft"><b id="pkDraftCount">0</b><span>Nháp</span></button>
+        <button type="button" data-pk-jump="approved"><b id="pkApprovedCount">0</b><span>Đã duyệt</span></button>
+        <button type="button" data-pk-jump="unmatched"><b id="pkUnmatchedCount">0</b><span>Chưa khớp</span></button>
+      </section>
+
+      <div class="pk-header-actions">
+        <button id="pkRefreshBtn" class="pk-btn ghost icon-btn" type="button" title="Làm mới" aria-label="Làm mới">↻</button>
+        <button id="pkHeaderNewBtn" class="pk-btn primary" type="button">+ Nháp mới</button>
+        <div class="topbar-right pk-account-slot" aria-label="Tài khoản"></div>
+      </div>
+    </header>
+
+    <div class="pk-workspace">
+      <aside class="pk-left-column">
+        <section id="queue" class="pk-panel pk-queue-panel">
+          <div class="pk-panel-head compact">
+            <div><h2>Nội dung</h2><p>Chọn dòng để mở và xử lý.</p></div>
+            <button id="pkSearchBtn" class="pk-btn ghost" type="button">Lọc</button>
+          </div>
+          <div class="pk-filter pk-queue-filter">
+            <label><span>SKU</span><input id="pkSkuFilter" type="search" placeholder="Tìm SKU"></label>
+            <label><span>Mẫu</span><input id="pkModelFilter" type="search" placeholder="Tìm mẫu"></label>
+            <label class="wide"><span>Trạng thái</span>
+              <select id="pkStatusFilter">
+                <option value="pending_review">Chờ duyệt</option>
+                <option value="draft">Nháp</option>
+                <option value="approved">Đã duyệt</option>
+                <option value="rejected">Bị từ chối</option>
+                <option value="all">Tất cả</option>
+              </select>
+            </label>
+          </div>
+          <div id="pkQueue" class="pk-list" aria-live="polite"></div>
+        </section>
+
+        <section id="unmatched" class="pk-panel pk-unmatched-panel">
+          <div class="pk-panel-head compact">
+            <div><h2>Ca chưa khớp</h2><p>Chat cần nối SKU/mẫu.</p></div>
+            <button id="pkUnmatchedRefreshBtn" class="pk-btn ghost icon-btn" type="button" title="Tải lại" aria-label="Tải lại">↻</button>
+          </div>
+          <div class="pk-filter pk-unmatched-filter">
+            <label><span>Tìm</span><input id="pkUnmatchedQuery" type="search" placeholder="Câu hỏi, SKU"></label>
+            <label><span>Kênh</span><input id="pkUnmatchedChannel" type="search" placeholder="Kênh"></label>
+            <label><span>Trạng thái</span>
+              <select id="pkUnmatchedStatus"><option value="new">Chưa xử lý</option><option value="all">Tất cả</option></select>
+            </label>
+            <button id="pkUnmatchedSearchBtn" class="pk-btn ghost" type="button">Lọc</button>
+          </div>
+          <div id="pkUnmatchedList" class="pk-case-list" aria-live="polite"></div>
+        </section>
+      </aside>
+
+      <form id="pkForm" class="pk-panel pk-editor" autocomplete="off">
+        <div class="pk-editor-head">
+          <div>
+            <h2>Soạn tri thức</h2>
+            <span id="pkEditingBadge" class="pk-badge muted">Nháp mới</span>
+          </div>
+          <div class="pk-actions">
+            <button id="pkNewBtn" class="pk-btn ghost" type="button">Tạo mới</button>
+            <button id="pkSaveBtn" class="pk-btn primary" type="submit">Lưu nháp</button>
+            <button id="pkSubmitBtn" class="pk-btn secondary" type="button">Gửi duyệt</button>
+            <button id="pkApproveBtn" class="pk-btn good" type="button">Phê duyệt</button>
+            <button id="pkRejectBtn" class="pk-btn danger" type="button">Từ chối</button>
+          </div>
+        </div>
+
+        <div class="pk-form-grid pk-product-fields">
+          <label><span>SKU</span><input id="pkSkuInput" required placeholder="VD: K242"></label>
+          <label><span>Mẫu</span><input id="pkModelInput" required placeholder="Mã model"></label>
+          <label><span>Loại nội dung</span>
+            <select id="pkTypeInput">
+              <option value="usage">Công dụng</option>
+              <option value="compatibility">Tương thích</option>
+              <option value="installation">Lắp đặt</option>
+              <option value="wiring_diagram">Sơ đồ đấu nối</option>
+              <option value="safety_warning">Cảnh báo an toàn</option>
+              <option value="faq">Câu hỏi thường gặp</option>
+              <option value="troubleshooting">Xử lý lỗi</option>
+            </select>
+          </label>
+          <label><span>Tiêu đề</span><input id="pkTitleInput" placeholder="Tên ngắn"></label>
+        </div>
+
+        <label class="pk-wide-field"><span>Tóm tắt</span><input id="pkSummaryInput" placeholder="Một dòng mô tả nội dung chính"></label>
+        <label class="pk-wide-field pk-content-field"><span>Nội dung chi tiết</span><textarea id="pkContentInput" rows="8" placeholder="Nhập hướng dẫn, cảnh báo hoặc nội dung trả lời khách"></textarea></label>
+
+        <div class="pk-editor-options">
+          <label class="pk-check pk-verbatim-field">
+            <input id="pkVerbatimInput" type="checkbox">
+            <span>Giữ nguyên văn nội dung lắp đặt/đấu nối đã duyệt</span>
+          </label>
+          <label class="pk-reject-field"><span>Lý do từ chối</span><input id="pkRejectReasonInput" placeholder="Nhập khi từ chối"></label>
+        </div>
+
+        <section class="pk-inline-help">
+          <strong>Luồng duyệt:</strong> lưu nháp → gửi duyệt → phê duyệt. Ảnh được lưu làm bằng chứng và duyệt riêng ở cột bên phải.
+        </section>
+      </form>
+
+      <aside class="pk-right-column">
+        <section class="pk-panel pk-source-box" aria-label="Ảnh hướng dẫn">
+          <div class="pk-panel-head compact">
+            <div><h2>Ảnh hướng dẫn</h2><p>Chọn file ngay; hệ thống tự lưu nháp trước khi tải.</p></div>
+            <button id="pkSourceSaveBtn" class="pk-btn ghost" type="button">Lưu link</button>
+          </div>
+
+          <div class="pk-source-upload-box">
+            <label class="pk-source-file-picker" for="pkSourceFileInput">
+              <input id="pkSourceFileInput" type="file" accept=".jpg,.jpeg,.png,.webp,.pdf,image/jpeg,image/png,image/webp,application/pdf">
+              <span>Chọn ảnh / PDF</span><small>JPG, PNG, WebP, PDF · tối đa 10MB</small>
+            </label>
+            <div id="pkSourcePreview" class="pk-source-preview">Chưa chọn file.</div>
+            <button id="pkSourceUploadBtn" class="pk-btn primary" type="button" disabled>Tải lên</button>
+            <div id="pkSourceUploadError" class="pk-source-upload-error" role="status" aria-live="polite"></div>
+          </div>
+
+          <div class="pk-source-fields">
+            <label><span>Loại ảnh</span>
+              <select id="pkSourceTypeInput">
+                <option value="original_wiring_image">Ảnh gốc đấu nối</option>
+                <option value="original_installation_image">Ảnh gốc lắp đặt</option>
+                <option value="ai_reference_diagram">Sơ đồ AI vẽ lại</option>
+                <option value="source_document">Tài liệu nguồn</option>
+              </select>
+            </label>
+            <label><span>Trạng thái</span>
+              <select id="pkSourceStatusInput">
+                <option value="pending_review">Chờ duyệt</option><option value="approved">Đã duyệt</option>
+                <option value="active">Đang lưu</option><option value="rejected">Không dùng</option>
+              </select>
+            </label>
+            <label><span>Tên ảnh</span><input id="pkSourceTitleInput" placeholder="Sơ đồ đấu dây K242"></label>
+            <label><span>Link / mã file</span><input id="pkSourceUriInput" placeholder="Link ảnh hoặc mã file"></label>
+            <label class="wide"><span>OCR / chữ trên ảnh</span><textarea id="pkSourceTextInput" rows="2" placeholder="Nội dung đọc từ ảnh"></textarea></label>
+            <label class="wide"><span>Ghi chú nguồn</span><input id="pkSourceNotesInput" placeholder="Nguồn ảnh và lưu ý"></label>
+          </div>
+          <div id="pkSourceList" class="pk-source-list">Chưa có ảnh hướng dẫn.</div>
+        </section>
+
+        <section id="visual" class="pk-panel pk-visual">
+          <div class="pk-panel-head compact"><div><h2>Visual DNA</h2><p>Bản đã duyệt theo SKU/mẫu.</p></div></div>
+          <div class="pk-filter pk-visual-lookup">
+            <label><span>SKU</span><input id="pkVisualSkuInput" type="search" placeholder="SKU"></label>
+            <label><span>Mẫu</span><input id="pkVisualModelInput" type="search" placeholder="Mẫu"></label>
+            <button id="pkVisualLookupBtn" class="pk-btn ghost" type="button">Tải DNA</button>
+          </div>
+          <div id="pkVisualCard" class="pk-visual-card">Nhập SKU và mẫu để kiểm tra DNA.</div>
+          <div class="pk-events"><h3>Lịch sử đồng bộ</h3><div id="pkEventList" class="pk-event-list">Chưa chọn DNA.</div></div>
+        </section>
+      </aside>
+    </div>
+    </main>
+  </div>
+
+  <div id="pkToast" class="pk-toast" role="status" aria-live="polite"></div>
+  <script src="../js/product-knowledge/product-knowledge.js?v=shv-knowledge-compact-20260612b"></script>
+  <script src="../js/product-knowledge/product-knowledge-ui.js?v=shv-knowledge-compact-20260612b"></script>
+</body>
+</html>

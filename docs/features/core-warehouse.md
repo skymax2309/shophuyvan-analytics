@@ -1,5 +1,22 @@
 # Core và Warehouse
 
+## Update 2026-06-13 - Product Core AI jobs with ImageFlow Pool Scheduler
+
+- Product/Warehouse Core now owns the Product Knowledge AI job queue in `product_ai_jobs`.
+- Job write path:
+  - Admin/service creates a draft job through `POST /api/product-core/ai-jobs`.
+  - Product Core builds the source context from approved Product Core data only.
+  - ImageFlow local polls `POST /api/product-core/ai-jobs/claim`, runs Claude/ChatGPT through the existing Pool Scheduler account lease, heartbeats, then completes the job.
+  - Completion writes `product_knowledge` with `approval_status=draft` and `approved_verbatim=false`.
+- Runner endpoints `claim`, `heartbeat`, and `complete` require service-token auth and never expose `lease_token` through normal GET/list responses.
+- Duplicate prevention:
+  - Job create is idempotent by `idempotency_key`.
+  - Job completion uses `running -> completing -> done` so repeated callbacks cannot create duplicate Product Knowledge drafts.
+- Boundary:
+  - Cloudflare Worker does not call localhost.
+  - ImageFlow local does not write Main D1 directly.
+  - No Chat/CSKH auto-send path changed in this phase.
+
 Nguồn chuẩn cho ownership dữ liệu, write path, read-model và kế hoạch Shop/Order/Product/Finance Core.
 
 > Tài liệu này được hợp nhất ngày 2026-06-12. Nội dung nguồn được giữ nguyên theo từng mục để không mất lịch sử.
@@ -9,6 +26,87 @@ Nguồn chuẩn cho ownership dữ liệu, write path, read-model và kế hoạ
 - `docs/warehouse-core-map.md`
 - `docs/core-data-map.md`
 - `docs/shop-order-product-core-plan.md`
+
+---
+
+## Update 2026-06-12 - DNA bundle with installation and wiring sources
+
+- Product Knowledge UI now has an `Ảnh hướng dẫn` editor for source images and diagrams tied to the selected Knowledge row.
+- Source writes use Product Core APIs:
+  - `GET /api/product-core/knowledge/:id/sources`
+  - `POST /api/product-core/knowledge/:id/sources`
+- Supported source types are `original_wiring_image`, `original_installation_image`, `ai_reference_diagram`, and `source_document`.
+- The original wiring/installation image stays as evidence. AI-redrawn diagrams are separate derived references and should remain under review until approved.
+- This phase stores URL/file-key metadata, extracted/OCR text, and notes. Binary upload to R2 remains open.
+- Production deployed versions: Main Worker `957d0bb4-f3c3-4c78-8bbe-18726f06ebf4`; Static Worker `e8a0528a-6818-490c-8263-70b55c72e6da`.
+
+- Product Core supports a bundle-style `POST /api/product-core/visual-dna/sync` payload with optional `knowledge_items`, `installation_items`, or `wiring_diagram_items`.
+- This is only a write convenience. Storage remains normalized:
+  - `product_visual_dna` stores the approved visual identity.
+  - `product_knowledge` stores approved `installation` and `wiring_diagram` content.
+  - `product_knowledge_sources` stores original images, OCR/extracted text, files, links, and derived diagrams.
+- Original guide images should be stored as evidence, for example `source_type=original_wiring_image`.
+- AI-redrawn diagrams are allowed as cleaner reference assets, for example `source_type=ai_reference_diagram`, but they must not replace the original evidence image and should remain `pending_review` until an operator approves them.
+- Bundled approved Knowledge still uses the state machine `draft -> pending_review -> approved`; Product Core does not bypass review state.
+- Production smoke on `huyvan-worker-api` version `549002b6-315d-4907-a145-e6311b108a28` inserted and then cleaned a bundle with Visual DNA, `wiring_diagram`, `installation`, original image source, and AI reference diagram source.
+
+## Update 2026-06-12 - SHV-7 K242 Product Core production verification
+
+- Product/Warehouse Core now has production-approved K242 data for Chat grounding:
+  - `product_visual_dna.id=4`, SKU `MẠCH QUẠT K242`, model `1 Bộ Mạch + Remote`, `dna_version=dna-v242`.
+  - `product_knowledge.id=2`, type `wiring_diagram`, `approval_status=approved`, `approved_verbatim=true`, linked to Visual DNA `#4`.
+- Knowledge was created through the required state machine: `draft -> pending_review -> approved`.
+- Chat production reads this data through protected Product Core APIs and stores only answer evidence snapshots in Chat D1.
+- The final SHV-7 unmatched/no-model case is retained for ImageFlow/operator review:
+  - `unmatched_product_candidates.candidate_id=unmatched_037148d8-4c1b-4518-b983-1693ef68f114`
+  - `match_status=new`
+  - confidence `0.57`
+  - image URL `https://example.invalid/shv7-blurry-k242.jpg`
+- Intermediate failed probe rows were deleted by exact IDs; the final pass rows remain for audit.
+- No marketplace endpoint or Seller Center fallback participates in this flow.
+
+## Update 2026-06-12 - Chat Product Context read/write boundary
+
+- Product/Warehouse Core remains the canonical source for Chat product answers.
+- Chat reads product candidates from `/api/core/products/by-sku/:sku` and `/api/core/products/search`.
+- Chat reads approved Visual DNA and approved Product Knowledge from protected `/api/product-core/products/:sku/visual-dna` and `/api/product-core/products/:sku/knowledge`.
+- Main Worker now exposes protected `POST/GET /api/product-core/unmatched-candidates` so Chat can persist below-threshold SKU/model cases and ImageFlow can read the operator review queue without writing Main D1 directly.
+- `unmatched_product_candidates` writes are deduplicated by candidate hash while `match_status='new'`.
+- Chat stores only immutable evidence snapshots in Chat D1 `ai_answer_evidence`; Product facts remain owned by Product/Warehouse Core.
+- No marketplace endpoint or Seller Center fallback participates in this flow.
+
+## Update 2026-06-12 - Product Core Visual DNA sync hotfix
+
+- Product Core now treats ImageFlow `dna_version` as text in the `dna-vN` format. Old numeric D1 values are still read as aliases to avoid duplicate sync rows after the hotfix.
+- Product Core Visual DNA sync accepts IF-0 approved payloads using `approved_by` and `approved_at`; an additional `approval_status` field is no longer required from ImageFlow.
+- IF-0 top-level fields are stored in Product Core: `shape_anchor`, `color_anchor`, `material_anchor`, `size_anchor`, `visible_text`, `must_preserve_parts`, `do_not_list`, and `reference_images`.
+- `/api/product-core/*` is no longer public. Requests need an admin session token or a service token configured as `PRODUCT_CORE_VISUAL_DNA_SYNC_TOKEN`, `IMAGEFLOW_PRODUCT_CORE_SYNC_TOKEN`, or `PRODUCT_CORE_API_TOKEN`.
+- Deployed Main Worker version `f9a4a3ed-aed1-403e-80ae-824463e7b04a`. Production no-auth read/write checks now return `401`; bad service token returns `403`; the shared ImageFlow service token is configured. ImageFlow client smoke sync was inserted and then cleaned from D1.
+
+## Update 2026-06-12 - SHV-0 Product Core AI schema
+
+- Product/Warehouse Core now has canonical schema for approved visual/product knowledge:
+  - `product_visual_dna`: approved ImageFlow visual DNA by `product_key` and version.
+  - `product_knowledge`: approved uses, compatibility, instructions, diagrams, warnings and FAQ by `product_key`, locale and version.
+  - `product_knowledge_sources`: source documents, images, diagrams, files, links and notes with unique source hash/URI guards.
+  - `product_knowledge_events`: append-only audit events for Product Knowledge entities.
+  - `unmatched_product_candidates`: Chat/product-matching cases that could not map to SKU/model.
+- `marketplace_product_knowledge` remains the marketplace listing/API snapshot. It should be referenced as a source, not treated as the same table as approved Product Knowledge.
+- Chat answer snapshots are Chat-owned in `shophuyvan-chat-db.ai_answer_evidence`; Chat still reads Product Core through `/api/core/products/*` and stores only immutable evidence snapshots.
+- Production D1 migrations:
+  - Main D1: `apps/worker-api/migrations/20260612_product_core_ai_schema.sql`, mirrored in `docs/migrations/011_product_core_ai_schema.sql`.
+  - Chat D1: `apps/chat-worker-api/migrations/20260612_ai_answer_evidence.sql`, mirrored in `docs/migrations/012_chat_ai_answer_evidence.sql`.
+
+## Update 2026-06-12 - SHV-1/2 Product Core workflow APIs
+
+- Product Core now exposes internal workflow APIs for ImageFlow and operator Knowledge review:
+  - Visual DNA: `POST /api/product-core/visual-dna/sync`, `GET /api/product-core/products/:sku/visual-dna`, `GET /api/product-core/visual-dna/:id/events`.
+  - Knowledge: `POST /api/product-core/knowledge`, `PATCH /api/product-core/knowledge/:id`, `POST /api/product-core/knowledge/:id/submit-review`, `POST /api/product-core/knowledge/:id/approve`, `POST /api/product-core/knowledge/:id/reject`, `GET /api/product-core/products/:sku/knowledge`.
+- ImageFlow DNA sync is idempotent by `sku + model_key + dna_version` and only accepts approved DNA. Same version with another model returns `sku_model_conflict`; same key with changed content returns `dna_version_content_conflict`.
+- Important visual changes set `product_visual_dna.knowledge_review_required=true` so operators know Product Knowledge needs review after visual DNA changes.
+- Product Knowledge is keyed by `sku + model`, not by `dna_version`. Supported types are `usage`, `compatibility`, `installation`, `wiring_diagram`, `safety_warning`, `faq`, and `troubleshooting`.
+- Knowledge workflow is `draft -> pending_review -> approved`, with `pending_review -> rejected` and superseding of older approved rows. `approved_verbatim` is allowed only for `installation` and `wiring_diagram`.
+- Operator UI lives at `apps/fe/pages/product-knowledge.html` and reads/writes only these Product Core APIs.
 
 ---
 

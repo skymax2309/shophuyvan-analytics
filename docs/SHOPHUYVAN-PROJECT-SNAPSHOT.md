@@ -4,6 +4,19 @@
 > Cập nhật cuối: 2026-06-12. WhatsApp local sidecar đã sửa autostart Windows, có nút bật thủ công bằng `shophuyvan-whatsapp://start`, nhận/gửi qua Chat Core và window title gắn theo số `SHV WA +84...`; chi tiết ở `docs/PROJECT-CURRENT-STATE.md`.
 > Profile WhatsApp được quản lý tại `E:\shophuyvan-python-automation\profiles\browser\shophuyvan-runner-whatsapp`, mỗi folder mang đúng số điện thoại đăng nhập.
 
+> Product Master UI 2026-06-12: `apps/fe/pages/admin-products.html` is now a compact Product/Warehouse Core read workspace. Product page-specific ShipXanh reference UI and `Đơn âm tiền` tab/menu were removed; shared Finance/Order Analytics logic remains owned outside Product Master. Final static deploy: `50deedf2-8ae0-4c94-bb1f-c3f83ee5c713`.
+> Product pages UI follow-up 2026-06-12: `admin-products.html` and `sku.html` now share a compact Product sidebar grouped by `Kho hàng` and `Vận hành`; Product row fonts were reduced, SKU page ShipXanh reference UI/CSS was removed, and static deploy `4c24221a-ccdc-48dc-9875-da3310173618` was verified desktop/tablet/mobile.
+> Product Knowledge compact UI 2026-06-12: `apps/fe/pages/product-knowledge.html` is now a one-screen PC workspace for queue, editor, source upload, Visual DNA, and unmatched candidates. Source image upload no longer requires manual draft save first; the UI auto-saves a draft by SKU/model before uploading.
+> SHV-0 2026-06-12: Product Core schema added visual DNA, approved product knowledge, source/audit, unmatched product candidates; Chat Core added AI answer evidence snapshots.
+> Product Core AI Pool 2026-06-13: `product_ai_jobs` lets Product Core queue Product Knowledge draft generation while ImageFlow local polls outbound and uses Pool Scheduler-leased Claude/ChatGPT accounts. Worker does not call localhost; AI writes stay `draft` only.
+> SHV-1/2 2026-06-12: Product Core now has internal APIs for approved ImageFlow visual DNA sync and Product Knowledge review workflow, plus operator page `apps/fe/pages/product-knowledge.html`.
+> Hotfix 2026-06-12: Product Core Visual DNA sync now accepts ImageFlow `dna-vN` versions, preserves IF-0 top-level DNA fields, and requires admin/service-token auth on `/api/product-core/*`.
+> SHV-4/5 2026-06-12: Chat resolves Product Context through Product/Warehouse Core, records unmatched candidates, uses approved-verbatim technical answers, snapshots `ai_answer_evidence`, and is hard-locked to suggest-only.
+> SHV-7 2026-06-12: K242 production E2E pass. Product Core has Visual DNA `#4` and approved-verbatim Knowledge `#2`; Chat Worker `https://shophuyvan-chat-api.zacha030596.workers.dev` returns exact approved text and stores evidence `evidence_82dd6700-74eb-49f2-b760-e2b00732709f`.
+> Product Core bundle 2026-06-12: `POST /api/product-core/visual-dna/sync` can receive DNA plus `installation`/`wiring_diagram` Knowledge and source assets. Original guide images stay as evidence; AI-redrawn diagrams are separate reference assets that require review.
+> Product Knowledge UI redesign 2026-06-12: entry is visible from dashboard `Kho tri th?c` and Product Master `Kho tri th?c s?n ph?m`; the page is split into review queue, compose wizard, and DNA/unmatched lookup.
+> Product Knowledge source UI 2026-06-12: operator page `product-knowledge.html` now has `?nh h??ng d?n` source editor backed by `GET/POST /api/product-core/knowledge/:id/sources`; direct R2 binary upload is now implemented through the compact UI.
+
 ---
 
 ## 1. Cấu trúc thư mục dự án
@@ -352,3 +365,4 @@ Sau đó đặt câu hỏi cụ thể, ví dụ:
 > - Mặc định 1 profile Claude free = 1 prompt lớn, sau đó xoay profile khác vì quota rất ít.
 > - Prompt tiếng Việt dán trực tiếp vào Claude web có thể lỗi font/mojibake; nội dung dài nên để trong file `.txt` UTF-8 upload kèm, composer chỉ ghi nhắc việc ngắn.
 > - Khi review UI, phải yêu cầu Claude soi/click các vùng wireframe/reference chính để bám đúng layout, density, typography, spacing và flow UX.
+> Product/Operator UI standard 2026-06-12: all new or redesigned operator pages must use shared tokens from `apps/fe/css/theme/shophuyvan-design-tokens.css` and the reusable contract `apps/fe/css/theme/shv-operator-standard.css`. Dense Product row names use Arial/Helvetica `10px`, weight `500`, line-height `12px`; Product pages now use shared light sidebar shell via `apps/fe/css/product-ui/product-shell.css`.

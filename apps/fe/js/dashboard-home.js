@@ -8,6 +8,7 @@
     { title: 'Quét mã', sub: 'QR đóng gói/hủy/hoàn', href: 'pages/scan-qr.html', icon: 'scan-line', tone: 'slate' },
     { title: 'Sản phẩm', sub: 'SKU', href: 'pages/sku.html', icon: 'shopping-basket', tone: 'blue' },
     { title: 'Chat/CSKH', sub: 'Shopee', href: 'pages/chat-cskh.html', icon: 'messages-square', tone: 'green' },
+    { title: 'Kho tri thức', sub: 'Duyệt hướng dẫn sản phẩm', href: 'pages/product-knowledge.html', icon: 'book-open', tone: 'blue' },
     { title: 'Cài đặt Chat', sub: 'AI, thông báo', href: 'settings', icon: 'settings', tone: 'blue' },
     { title: 'ADS', sub: 'Quảng cáo', href: 'pages/ads.html', icon: 'megaphone', tone: 'orange' },
     { title: 'Trung tâm video', sub: 'Shopee/Lazada', href: 'pages/dashboard_video.html', icon: 'film', tone: 'red' },

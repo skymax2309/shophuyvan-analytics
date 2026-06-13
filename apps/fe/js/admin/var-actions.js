@@ -1,7 +1,7 @@
 window.toggleAllVarCheck = function(checked) {
   document.querySelectorAll('.var-checkbox').forEach(cb => cb.checked = checked);
   updateVarBulkDeleteUI();
-  if (typeof window.updateShipXanhButtonsUI === 'function') window.updateShipXanhButtonsUI();
+  if (typeof window.updateVariationBulkButtonsUI === 'function') window.updateVariationBulkButtonsUI();
 }
 
 window.updateVarBulkDeleteUI = function() {

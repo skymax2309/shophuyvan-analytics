@@ -9,6 +9,7 @@ node_modules
 .DS_Store
 *.sql
 !apps/worker-api/migrations/*.sql
+!apps/chat-worker-api/migrations/*.sql
 !docs/audits/*.sql
 !docs/migrations/*.sql
 cau_truc_thu_muc.txt

@@ -66,43 +66,6 @@ tr:hover td { background: #fafafa; }
 .combo-row select:focus, .combo-row input:focus { border-color: #4f46e5; }
 #comboItemsBuilder { margin: 12px 0; }
 
-.shipxanh-reference-strip {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-  margin: 0 0 14px;
-  padding: 10px 14px;
-  border: 1px solid #dbeafe;
-  border-radius: 8px;
-  background: #f8fbff;
-  color: #334155;
-}
-.shipxanh-reference-strip strong {
-  display: block;
-  color: #0f172a;
-  font-size: 13px;
-}
-.shipxanh-reference-strip span {
-  display: block;
-  margin-top: 2px;
-  color: #64748b;
-  font-size: 12px;
-  line-height: 1.45;
-}
-.shipxanh-reference-strip button {
-  flex-shrink: 0;
-  min-height: 34px;
-  padding: 0 14px;
-  border: 1px solid #2563eb;
-  border-radius: 7px;
-  background: #2563eb;
-  color: #fff;
-  font-size: 13px;
-  font-weight: 800;
-  cursor: pointer;
-}
-
 /* ── Orders table ── */
 .order-filter { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; margin-bottom: 14px; }
 .order-filter input, .order-filter select { border: 1.5px solid #e0e0e0; border-radius: 7px; padding: 7px 10px; font-size: 13px; outline: none; }
@@ -183,7 +146,7 @@ tr:hover td { background: #fafafa; }
     .sku-col-stats .label { display: inline-block; margin-right: 6px; margin-bottom: 0; }
 }
 
-/* ===== Variation da san: compact ShipXanh-like list ===== */
+/* ===== Variation da san: compact operator list ===== */
 .admin-action-row,
 .variation-toolbar {
   display: flex;
@@ -253,7 +216,7 @@ tr:hover td { background: #fafafa; }
   overflow-x: auto;
 }
 
-.shipxanh-tab {
+.variation-status-tab {
   height: 42px;
   padding: 0 14px !important;
   border: 0 !important;
@@ -266,7 +229,7 @@ tr:hover td { background: #fafafa; }
   white-space: nowrap;
 }
 
-.shipxanh-tab.active {
+.variation-status-tab.active {
   color: #2563eb !important;
   border-bottom-color: #2563eb !important;
 }
