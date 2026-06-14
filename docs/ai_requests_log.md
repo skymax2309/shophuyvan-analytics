@@ -1,5 +1,21 @@
 # AI Requests Log
 
+## 2026-06-14 - Pool Scheduler account boundary cleanup
+
+- Provider/runtime:
+  - No external AI provider was prompted in this implementation pass.
+  - ImageFlow local Pool Scheduler and provider-session status endpoints were exercised directly.
+- Purpose:
+  - Finish the original integration requirement that Chat AI and Product Knowledge gateway modules must not read `accounts_pool.json` directly.
+- Result:
+  - Gateway account/session metadata now comes from `account_pool_scheduler.account_snapshot()`.
+  - Snapshot output excludes active runtime locks and lease hashes.
+  - Targeted Python tests passed `35/35`.
+  - Runtime provider counts remained ChatGPT `17` saved sessions and Claude `16`.
+  - Lease smoke `pool-boundary-smoke-1781400796` acquired `account_2`, heartbeat and release passed, with `0` active leases afterward.
+- Safety:
+  - No AI content was generated, no customer message was sent, no marketplace endpoint was called, and no D1 row was changed.
+
 ## 2026-06-13 - Chat AI Pool Scheduler production smoke
 
 - Provider/runtime:

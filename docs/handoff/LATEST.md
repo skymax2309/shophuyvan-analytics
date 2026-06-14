@@ -1,52 +1,48 @@
-# Chat AI guarded auto-send readiness deployed
+# Pool Scheduler integration - Chat AI and Product Knowledge
 
 - Status: done
-- Updated: 2026-06-03T08:44:22.264Z
+- Updated: 2026-06-14T08:34:09+07:00
 - Repo: E:\shophuyvan-analytics
-- Source file: 20260603-154422-chat-ai-guarded-auto-send-readiness.md
+- Runtime: D:\codex_manager_v3.1\tools\imageflow
 
 ## Summary
-- Backend scheduled auto-send is blocked by default and requires explicit env + guarded settings.
-- AI suggest now returns auto_send_readiness with visible countdown and cancel requirements.
-- Chat composer includes guarded countdown shell, but production remains suggest_only so current AI drafts only.
-- Deployed Chat Worker shophuyvan-chat-api version 681fc9c6-a396-4f7f-a427-1a690b353d72.
-- Deployed static shophuyvan-analytics final version 708784cb-a7e7-481f-a133-5cf14a4ab1f2.
 
-## Next Actions
-- Keep Zalo/Facebook/marketplace AI in suggest_only unless guarded auto-send is explicitly enabled and verified per channel.
-- If enabling auto-send later, verify countdown, cancel on edit/new customer message, bridge send result, and audit logs in production before allowing it.
-
-## Files
-- apps/chat-worker-api/src/core/ai-agent-evidence-core.js
-- apps/chat-worker-api/src/core/ai-policy-core.js
-- apps/chat-worker-api/src/core/sync-core.js
-- apps/fe/js/dashboard/chat/auto-send.js
-- apps/fe/js/dashboard/chat/events.js
-- apps/fe/js/dashboard/chat/render.js
-- apps/fe/js/dashboard/chat/state.js
-- apps/fe/css/dashboard/chat.css
-- apps/fe/pages/chat-cskh.html
-- scripts/test-chat-ai-policy.mjs
-- docs/PROJECT-CURRENT-STATE.md
-- docs/features/chat-cskh.md
-
-## Tests
-- node --check changed Chat Worker core files: pass
-- node --check changed Chat frontend files: pass
-- node scripts/test-chat-ai-policy.mjs: pass
-- npm run check in apps/chat-worker-api: pass
-- node scripts/test-ui-design-system-guard.mjs for changed Chat UI files: pass
-- ECC before-edit/after-edit hooks: pass
+- Chat AI `normal_draft` and Product Knowledge generation already run through D1 queues plus ImageFlow Pool Scheduler.
+- The remaining direct account-pool reads were removed from the scoped ImageFlow gateway rotation/provider-status paths.
+- Gateway consumers now use `account_pool_scheduler.account_snapshot()`, which removes runtime locks and lease hashes.
+- The shadowed legacy ChatGPT/Claude handler that bypassed the scheduler wrapper was deleted.
+- Added a regression test preventing direct pool-file access from returning in Chat/Product gateway and runner modules.
 
 ## Verification
-- Production /api/chat/settings: ai_mode=suggest_only, allow_auto_send=false, agent mode suggest_only.
-- Production /api/chat/ai/status: active with 2 Gemini keys.
-- Production /api/chat/ai/suggest on real Lazada bridge conversation: auto_send=false, readiness eligible=false, visible countdown required; test suggestion rejected.
-- Chrome CDP 127.0.0.1:9333 production /pages/chat-cskh?v=chat-auto-send-20260603a&verify=708784cb: clicked Goi y AI, draft/evidence appeared, shop message count unchanged, countdown false, sending false, no Failed to fetch.
-- Responsive production readback: desktop 1366x900, tablet 820x1180, mobile 390x844 all overflowX=false, controls visible, no console warnings/errors.
+
+- Python compile: pass.
+- Targeted ImageFlow tests: 35 pass.
+- Direct-read scan: 0 matches in scoped gateway/runner files.
+- Final ImageFlow UI runtime: one server only, PID 18876, listening on `127.0.0.1:7096`.
+- ChatGPT saved sessions: 17; Claude saved sessions: 16.
+- ChatGPT account snapshot: 41 total, 10 available, 10 runtime-busy, 9 selectable; recommended account: `account_2`.
+- Pool smoke job `pool-boundary-smoke-1781400796`: acquire `account_2`, heartbeat, release pass; active leases after test: 0.
+- Chat and Product runners: running, no active job, no error.
+
+## Files
+
+- D:\codex_manager_v3.1\tools\imageflow\pipeline_helpers\core\account_pool_scheduler.py
+- D:\codex_manager_v3.1\tools\imageflow\pipeline_helpers\ui\routes\local_ai_gateway_account_catalog.py
+- D:\codex_manager_v3.1\tools\imageflow\pipeline_helpers\ui\routes\local_ai_gateway_rotation.py
+- D:\codex_manager_v3.1\tools\imageflow\pipeline_helpers\ui\routes\local_ai_gateway_routes.py
+- D:\codex_manager_v3.1\tools\imageflow\pipeline_helpers\ui\routes\tests\test_pool_scheduler_routes.py
+- D:\codex_manager_v3.1\tools\imageflow\pipeline_helpers\ui\routes\tests\test_pool_scheduler_integration_boundary.py
+- docs/PROJECT-CURRENT-STATE.md
+- docs/changelog.md
+- docs/ai_requests_log.md
+- docs/features/automation.md
+- docs/features/chat-cskh.md
+- docs/SHOPHUYVAN-PROJECT-SNAPSHOT.md
 
 ## Blockers
-- None for this phase. Auto-send remains intentionally locked by settings/env until a separate guarded channel verification is requested.
+
+- None for the Pool Scheduler integration scope.
 
 ## Resume Prompt
-Continue "Chat AI guarded auto-send readiness deployed" from this handoff. Re-read AGENTS.md, the relevant ShopHuyVan guards, and verify any drift-prone facts before editing or reporting pass.
+
+Continue from the completed Pool Scheduler integration. Re-read AGENTS.md and the relevant Chat/Automation/Cleanup guards before changing provider routing or removing the separate Gemini gateway used by unrelated ImageFlow features.

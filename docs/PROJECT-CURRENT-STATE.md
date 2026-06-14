@@ -1,3 +1,31 @@
+### 2026-06-14 - Pool Scheduler owns Chat/Product gateway account snapshots
+
+- Scope/Core owner:
+  - Chat Core and Product/Warehouse Core continue to own D1 jobs, prompt context, draft materialization, review state, and evidence.
+  - ImageFlow Pool Scheduler is now the only account-selection boundary used by the Chat AI and Product Knowledge gateway modules.
+  - No marketplace write, customer send, D1 cleanup, UI change, or production Worker deploy was performed.
+- Legacy cleanup:
+  - Removed direct `accounts_pool.json` reads from ImageFlow `local_ai_gateway_rotation.py`.
+  - Removed direct Account Core pool loading from `local_ai_gateway_routes.py`.
+  - Added `account_pool_scheduler.account_snapshot()`; active runtime locks and lease hashes are stripped before gateway consumers receive metadata.
+  - Added `local_ai_gateway_account_catalog.py` so provider/session listing reads the scheduler snapshot and keeps `local_ai_gateway_rotation.py` below 30KB.
+  - Removed the shadowed legacy `_handle_chat` implementation that called ChatGPT/Claude browser execution without the scheduler wrapper.
+  - Added a regression test that fails if Chat/Product gateway or runner modules reintroduce direct pool-file reads.
+- Runtime verification:
+  - Final runtime has exactly one ImageFlow UI server, PID `18876`, listening on `127.0.0.1:7096`; no competing `MAIN.py` launcher remains.
+  - `/api/local-ai-gateway/providers`: pass; ChatGPT `17` saved sessions, Claude `16`.
+  - `/api/local-ai-gateway/provider-sessions?provider=chatgpt`: pass; `count=41`, `available_count=10`, `busy_count=10`, `selectable_count=9`, recommended `account_2`.
+  - Pool smoke job `pool-boundary-smoke-1781400796` acquired ChatGPT `account_2`, heartbeat passed, release passed, and active leases returned to `0`.
+  - Chat/Product background runners resumed with `running=true` and empty `current_job_id`.
+- Validation:
+  - Python compile: pass.
+  - ImageFlow targeted suite: `35` tests pass.
+  - Direct-read scan over Chat/Product gateway/runner files: `0` matches for `accounts_pool.json`, `load_accounts_pool(`, and `save_accounts_pool(`.
+  - Touched Python files are all below 30KB.
+- Deploy/endpoint:
+  - Local ImageFlow runtime only; no Cloudflare deploy was required because Worker contracts and production versions did not change.
+  - No Shopee/Lazada/TikTok endpoint was used, missing, or bypassed. No Seller Center fallback was used.
+
 ### 2026-06-13 - Chat AI Pool Scheduler production rollout
 
 - Scope/Core owner:

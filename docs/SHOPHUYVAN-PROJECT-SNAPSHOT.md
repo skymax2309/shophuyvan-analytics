@@ -1,7 +1,7 @@
 # ShopHuyVan — Project Master Snapshot
 
 > **Mục đích:** File này là tài liệu tổng hợp duy nhất bạn cần gửi Claude để nhận phương án nhanh nhất.
-> Cập nhật cuối: 2026-06-13. Chat AI `normal_draft` đã chạy production qua Chat D1 job queue và ImageFlow Pool Scheduler; Product Core controlled replies vẫn synchronous, mọi output vẫn suggest-only.
+> Cập nhật cuối: 2026-06-14. Chat/Product AI gateway account metadata now comes from a sanitized Pool Scheduler snapshot; the scoped gateway/runner modules no longer read `accounts_pool.json` directly.
 > Profile WhatsApp được quản lý tại `E:\shophuyvan-python-automation\profiles\browser\shophuyvan-runner-whatsapp`, mỗi folder mang đúng số điện thoại đăng nhập.
 
 > Product Master UI 2026-06-12: `apps/fe/pages/admin-products.html` is now a compact Product/Warehouse Core read workspace. Product page-specific ShipXanh reference UI and `Đơn âm tiền` tab/menu were removed; shared Finance/Order Analytics logic remains owned outside Product Master. Final static deploy: `50deedf2-8ae0-4c94-bb1f-c3f83ee5c713`.

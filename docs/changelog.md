@@ -1,5 +1,15 @@
 # ShopHuyVan Changelog
 
+## 2026-06-14 - Removed direct account-pool reads from Chat/Product AI gateway
+
+- Added a Pool Scheduler account snapshot API that strips runtime locks and lease hashes.
+- Moved ImageFlow gateway account/session listing into `local_ai_gateway_account_catalog.py`.
+- Removed direct pool-file reads from the gateway rotation and provider-session paths used by Chat AI and Product Knowledge.
+- Removed a shadowed legacy chat handler that bypassed the scheduled provider wrapper.
+- Added a regression test that blocks direct `accounts_pool.json` access in the Chat/Product gateway and runner modules.
+- Split the gateway account catalog so every touched Python file remains below 30KB.
+- Restarted only the ImageFlow UI server and verified provider status, provider sessions, runner polling, and an acquire/heartbeat/release smoke with zero residual leases.
+
 ## 2026-06-13 - Chat AI normal drafts moved to ImageFlow Pool Scheduler
 
 - Added Chat D1 `chat_ai_jobs` with idempotency, lease, heartbeat, retry/backoff, and exactly-once suggestion materialization.

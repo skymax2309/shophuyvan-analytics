@@ -1,5 +1,13 @@
 # Python Automation và Browser Helper
 
+## ImageFlow Pool Scheduler account boundary 2026-06-14
+
+- Chat AI and Product Knowledge runners continue to execute provider jobs through `run_scheduled_provider_text_chat`.
+- Gateway rotation and provider-session listing no longer read `accounts_pool.json` directly; they consume `account_pool_scheduler.account_snapshot()`.
+- The scheduler snapshot strips runtime locks and lease hashes before returning account metadata to gateway consumers.
+- Regression test: `pipeline_helpers/ui/routes/tests/test_pool_scheduler_integration_boundary.py`.
+- Runtime verification after exact-PID restart: provider/session routes pass, both D1 runners poll normally, and acquire/heartbeat/release leaves zero active leases.
+
 ## WhatsApp local autostart và nút bật thủ công 2026-06-12
 
 - Startup Windows dùng launcher thật `E:\tool whatsapp\start-whatsapp-sidecar.bat`; không được ghi đường dẫn URL-encoded chứa `%20`.

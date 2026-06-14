@@ -4,6 +4,14 @@ Tài liệu hợp nhất cho Chat Core, schema, AI support, deploy, refactor và
 
 > Tài liệu này được hợp nhất ngày 2026-06-12. Nội dung nguồn được giữ nguyên theo từng mục để không mất lịch sử.
 
+## Update 2026-06-14 - Pool Scheduler account boundary cleanup
+
+- Chat AI `normal_draft` still uses Chat D1 jobs and the ImageFlow outbound runner; no Worker-to-localhost call was introduced.
+- ImageFlow gateway account/session listing now consumes a sanitized Pool Scheduler snapshot instead of reading the account pool file directly.
+- Active lease hashes and runtime locks are not exposed to gateway consumers.
+- A regression test blocks direct pool-file reads in the Chat/Product gateway and runner modules.
+- No Chat Worker/static deploy was needed; production Worker contracts and suggest-only behavior are unchanged.
+
 ## Danh sách nguồn cũ
 
 - `docs/ai-support-policy.md`
