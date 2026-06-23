@@ -1,3 +1,119 @@
+### 2026-06-23 - Shopee no-API chat moved toward structured Core import lane
+
+- Scope/Core owner:
+  - Chat no-API Shopee `khogiadungcona` is being moved away from default deep browser-helper sync and toward structured import into Chat Core.
+  - Main ownership remains:
+    - capture/import caller: `E:\shophuyvan-python-automation\oms_python`
+    - conversation/message capability + read-model: `E:\shophuyvan-analytics\apps\chat-worker-api`
+    - OMS/open-chat target routing: `E:\shophuyvan-analytics\apps\worker-api`
+    - Chat UI sync trigger: `E:\shophuyvan-analytics\apps\fe`
+- Root issue handled:
+  - Current scheduler and Chat UI were still forcing Shopee no-API chat through `browser_thread_detail` with `process_timeout=300`, which keeps browser open too long before importing into Core.
+  - The old lane already imported payload into Core, but conversations were still being saved back as `browser_helper`, so OMS/UI could misread the source-of-truth lane.
+- Files changed:
+  - Analytics repo:
+    - `E:\shophuyvan-analytics\apps\chat-worker-api\src\core\browser-helper-core.js`
+    - `E:\shophuyvan-analytics\apps\worker-api\src\core\shared-data\order-chat-target-core.js`
+    - `E:\shophuyvan-analytics\apps\fe\js\dashboard\chat\data.js`
+    - `E:\shophuyvan-analytics\apps\fe\js\dashboard\chat-settings-marketplace-automation.js`
+  - External automation repo:
+    - `E:\shophuyvan-python-automation\oms_python\features\chat\automation_browser_post.py`
+    - `E:\shophuyvan-python-automation\oms_python\ui\tabs\oms_radar_tab.py`
+- Implementation:
+  - `automation_browser_post.py` now stamps Shopee `khogiadungcona` imports with:
+    - `shop_chat_mode=manual`
+    - `send_capability=manual_only`
+    - `sync_capability=manual_import`
+  - `browser-helper-core.js` now accepts capability overrides from the import payload instead of always forcing imported conversations to `browser_helper`.
+  - `order-chat-target-core.js` no longer upgrades every non-API Shopee/TikTok shop into `browser_helper`; it now only treats shops with real `sync_capability=browser_helper` as helper candidates.
+  - Chat UI `data.js` now has a dedicated manual-import sync path:
+    - `manual_import` conversations call local helper `/chat-sync`
+    - Shopee manual-import path uses `scan_mode=browser_inbox_summary`
+    - timeout lowered from `300s` to `120s`
+  - Chat settings automation page now sends Shopee manual sync via summary import instead of deep thread detail.
+  - Radar auto-chat cycle now sends Shopee no-API sync as `browser_inbox_summary` with shorter timeout, while TikTok keeps the old deep lane.
+- Validation:
+  - PASS: `node --check`
+    - `apps/chat-worker-api/src/core/browser-helper-core.js`
+    - `apps/worker-api/src/core/shared-data/order-chat-target-core.js`
+    - `apps/fe/js/dashboard/chat/data.js`
+    - `apps/fe/js/dashboard/chat-settings-marketplace-automation.js`
+  - PASS: `python -m py_compile`
+    - `E:\shophuyvan-python-automation\oms_python\features\chat\automation_browser_post.py`
+    - `E:\shophuyvan-python-automation\oms_python\ui\tabs\oms_radar_tab.py`
+  - PASS: dry-run structured import payload readback
+    - `pushBrowserHelperPayload(...)` accepted a Shopee manual-import payload with `accepted_messages=2`
+- Endpoint / fallback status:
+  - Shopee `khogiadungcona` stays no-API, but chat lane is now modeled as `manual_import` into Chat Core instead of defaulting to `browser_helper` semantics.
+  - TikTok `0909128999` remains `browser_helper`.
+  - Lazada API lane unchanged.
+- Open notes:
+  - This pass changed the lane and the callers, but has not yet been production-verified through a real visible Shopee sync run after deploy.
+  - If operators still need deep thread detail for one specific conversation, that should become a separate on-demand action instead of the default scheduled sync path.
+
+### 2026-06-23 - Shopee no-API chat moved from deep browser helper sync to structured Core import lane
+
+- Scope/Core owner:
+  - Chat conversation/message ownership remains in `apps/chat-worker-api`.
+  - Local Python browser helper remains only as capture/import sidecar under `E:\shophuyvan-python-automation\oms_python`.
+  - Shopee no-API `khogiadungcona` is no longer treated as a realtime `browser_helper` chat lane for default sync; it is now a structured `manual_import` lane into Chat Core.
+- User issue handled:
+  - Scheduled/local chat sync for Shopee no-API kept using `browser_thread_detail` and `process_timeout=300`, causing long blocking scans and periodic timeout errors even though the real target was only to get structured messages into Chat Core.
+- Root cause:
+  - Existing import path was already correct at the Core boundary:
+    - browser sidecar -> `automation_browser_post.py` -> `POST /api/chat/browser-helper/push` -> Chat Core
+  - The unstable part was the caller policy:
+    - Radar and Chat UI still forced deep thread scan mode by default
+    - Imported Shopee no-API conversations were still persisted as `shop_chat_mode=browser_helper`, `sync_capability=browser_helper`, so OMS/Chat UI kept routing them like a realtime helper lane instead of an import lane
+    - Order Chat target fallback still upgraded non-API Shopee rows to `browser_helper`
+- Files changed:
+  - Analytics repo:
+    - `E:\shophuyvan-analytics\apps\chat-worker-api\src\core\browser-helper-core.js`
+    - `E:\shophuyvan-analytics\apps\worker-api\src\core\shared-data\order-chat-target-core.js`
+    - `E:\shophuyvan-analytics\apps\fe\js\dashboard\chat\data.js`
+    - `E:\shophuyvan-analytics\apps\fe\js\dashboard\chat-settings-marketplace-automation.js`
+  - External automation repo:
+    - `E:\shophuyvan-python-automation\oms_python\features\chat\automation_browser_post.py`
+    - `E:\shophuyvan-python-automation\oms_python\ui\tabs\oms_radar_tab.py`
+- Implementation:
+  - `automation_browser_post.py` now attaches capability metadata to imported browser payloads:
+    - Shopee `khogiadungcona` -> `shop_chat_mode=manual`, `send_capability=manual_only`, `sync_capability=manual_import`
+    - TikTok remains `browser_helper`
+  - `browser-helper-core.js` now honors capability fields from helper payloads instead of forcing every imported conversation to `browser_helper`.
+  - `order-chat-target-core.js` now only promotes a chat target to `browser_helper` when Shop Core itself says `sync_capability=browser_helper`; Shopee no-API manual-import rows no longer get upgraded by platform guess alone.
+  - Chat UI `data.js` now has a dedicated manual-import sync path:
+    - local helper `/chat-sync`
+    - `scan_mode=browser_inbox_summary`
+    - `process_timeout=120`
+  - Chat settings automation panel now uses summary import defaults for Shopee instead of deep thread scan.
+  - Radar auto-chat scheduler now uses summary import defaults for Shopee:
+    - `scan_mode=browser_inbox_summary`
+    - request timeout `150s`
+    - process timeout `120s`
+  - TikTok Duoke lane remains deep/browser-helper as before.
+- Validation:
+  - PASS: `node --check`
+    - `apps/chat-worker-api/src/core/browser-helper-core.js`
+    - `apps/worker-api/src/core/shared-data/order-chat-target-core.js`
+    - `apps/fe/js/dashboard/chat/data.js`
+    - `apps/fe/js/dashboard/chat-settings-marketplace-automation.js`
+  - PASS: `python -m py_compile`
+    - `E:\shophuyvan-python-automation\oms_python\features\chat\automation_browser_post.py`
+    - `E:\shophuyvan-python-automation\oms_python\ui\tabs\oms_radar_tab.py`
+  - PASS: direct dry-run import payload check
+    - `pushBrowserHelperPayload(...)` accepted a Shopee payload carrying `manual/manual_only/manual_import` metadata without error
+- Endpoint / fallback status:
+  - Shopee `khogiadungcona`: no-API, now `manual_import` into Chat Core for inbound sync; outbound stays `manual_only`
+  - TikTok `0909128999`: unchanged `browser_helper`
+  - Lazada API shops: unchanged official API / polling lane
+- Open notes:
+  - This pass changes the lane semantics and default caller behavior, but it has **not** yet been production-click verified in the real Chat UI or scheduler run after deploy.
+  - If the next pass is verification, the required check is:
+    - open Chat UI production
+    - verify Shopee `khogiadungcona` shows import/manual semantics instead of helper semantics
+    - trigger Sync now
+    - confirm browser sidecar imports summary into Chat Core without a 300-second deep-scan timeout
+
 ### 2026-06-23 - Shopee runtime artifacts cleaned at shared lock and UI alert layer
 
 - Scope/Core owner:

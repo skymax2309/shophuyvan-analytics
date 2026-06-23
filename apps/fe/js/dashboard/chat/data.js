@@ -163,6 +163,10 @@ function canSyncViaBrowserHelper(conversation = {}) {
   return String(conversation.sync_capability || '').toLowerCase() === 'browser_helper'
 }
 
+function canSyncViaManualImport(conversation = {}) {
+  return String(conversation.sync_capability || '').toLowerCase() === 'manual_import'
+}
+
 function isWhatsappConversation(conversation = {}) {
   return String(conversation.channel || '').toLowerCase() === 'whatsapp'
 }
@@ -258,6 +262,27 @@ async function postBrowserHelperSync(conversation = {}) {
   })
 }
 
+async function postManualImportSync(conversation = {}) {
+  const platform = conversation.channel || conversation.platform || ''
+  const shop = conversation.shop_id || conversation.shop || ''
+  return localHelperApi('/chat-sync', {
+    method: 'POST',
+    allowBusinessError: true,
+    timeoutMs: 150000,
+    body: JSON.stringify({
+      platform,
+      shop,
+      max_shops: 1,
+      limit: 10,
+      scan_mode: 'browser_inbox_summary',
+      ...automationWindowSettings(platform),
+      reuse_browser: true,
+      api: chatApiBaseForHelper(),
+      process_timeout: 120
+    })
+  })
+}
+
 async function postWhatsappHelperSync(conversation = {}) {
   const account = conversation.shop_id || conversation.account_id || ''
   const path = account ? `/api/poll-once/${encodeURIComponent(account)}` : '/api/poll-once'
@@ -308,6 +333,8 @@ export async function syncConversation(conversation = state.activeConversation, 
       ? await postZaloHistorySync(conversation)
       : isWhatsappConversation(conversation)
       ? await postWhatsappHelperSync(conversation)
+      : canSyncViaManualImport(conversation)
+      ? await postManualImportSync(conversation)
       : canSyncViaBrowserHelper(conversation)
       ? await postBrowserHelperSync(conversation)
       : await postSync(conversation)

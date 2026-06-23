@@ -213,19 +213,20 @@
 
   function chatBody(platform) {
     const config = PLATFORMS[platform];
+    const summaryImport = platform === "shopee";
     return {
       platform,
       shop: config.shop,
       limit: 10,
       max_shops: 1,
-      scan_mode: "browser_thread_detail",
+      scan_mode: summaryImport ? "browser_inbox_summary" : "browser_thread_detail",
       reuse_browser: true,
       headless: false,
       browser_width: 620,
       browser_height: 480,
       browser_left: config.left,
       browser_top: config.top,
-      process_timeout: 300,
+      process_timeout: summaryImport ? 120 : 300,
       api: CHAT_API
     };
   }
@@ -255,7 +256,7 @@
       const data = await localApi("/chat-sync", {
         method: "POST",
         body: JSON.stringify(chatBody(platform)),
-        timeoutMs: 320000
+        timeoutMs: platform === "shopee" ? 150000 : 320000
       });
       state.lastManual[platform] = normalizeRunResult(platform, data);
       renderPlatform(platform);

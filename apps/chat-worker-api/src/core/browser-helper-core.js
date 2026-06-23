@@ -168,6 +168,9 @@ export async function pushBrowserHelperPayload(env, body = {}, options = {}) {
   const shop = cleanText(body.shop_id || body.shop)
   const conversations = Array.isArray(body.conversations) ? body.conversations : []
   const stamp = nowIso()
+  const importedShopChatMode = cleanText(body.shop_chat_mode)
+  const importedSendCapability = cleanText(body.send_capability)
+  const importedSyncCapability = cleanText(body.sync_capability)
   if (!channel || !shop) {
     return { ok: false, status: 400, error_code: 'channel_shop_required', error_message: 'Thiếu kênh hoặc shop.' }
   }
@@ -214,9 +217,9 @@ export async function pushBrowserHelperPayload(env, body = {}, options = {}) {
       last_message_text: cleanText(last.content || last.text),
       last_message_at: cleanText(last.sent_at || last.created_at) || stamp,
       status: 'open',
-      shop_chat_mode: 'browser_helper',
-      send_capability: browserHelperSendCapability(channel),
-      sync_capability: 'browser_helper',
+      shop_chat_mode: importedShopChatMode || 'browser_helper',
+      send_capability: importedSendCapability || browserHelperSendCapability(channel),
+      sync_capability: importedSyncCapability || 'browser_helper',
       last_synced_at: stamp,
       last_success_at: stamp,
       sync_cursor: cleanText(conversation.sync_cursor || body.sync_cursor || last.platform_message_id || last.message_id || last.sent_at),

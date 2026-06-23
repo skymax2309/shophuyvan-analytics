@@ -154,7 +154,10 @@ export async function resolveCoreOrderChatTarget(env, orderId) {
   if (!shopId) missingFields.push('shop_id_missing')
   if (!customerId || (platform === 'lazada' && isMaskedCustomer(customerId))) missingFields.push('buyer_id_missing')
   if (platform === 'lazada' && !lazadaSynced?.conversation_id) missingFields.push('conversation_id_missing')
-  const browserHelperCandidate = !enabled && ['tiktok', 'shopee'].includes(platform) && Boolean(shopId || customerName || customerId)
+  const browserHelperCandidate = !enabled
+    && lowerText(shop?.sync_capability) === 'browser_helper'
+    && ['tiktok', 'shopee'].includes(platform)
+    && Boolean(shopId || customerName || customerId)
   const lazadaConversationMissing = platform === 'lazada' && enabled && !lazadaSynced?.conversation_id
   const manualRequired = lazadaConversationMissing || (!enabled && !browserHelperCandidate) || missingFields.length > 0
   const chatOpenStatus = lazadaConversationMissing
