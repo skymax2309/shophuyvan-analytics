@@ -2,7 +2,7 @@
 import { getFilters, buildWhere }        from './utils/filters.js'
 import { getCostSettings, calcProfit }   from './utils/db.js'
 import { handleProducts, handleCostSettings, handleVariations } from './routes/products/index.js'
-import { autoRefreshShopeeTokens, handleShopsWarehouse } from './routes/shops/index.js'
+import { handleShopsWarehouse } from './routes/shops/index.js'
 import { exportOrders, recalcCost, cleanupOrderFeePhase1, handleTiktokSellerCenterFinance, handleShopeeSellerCenterDetail, handleManualOrderBackfill, importOrdersV2, normalizeOrderWorkflowStatuses, getOrders, getOrderFilterOptions, getOrderChanges, updateOmsStatus, normalizeOmsStatusPair } from './routes/orders/index.js'
 import { dashboard, revenueByDay, profitByDay } from './routes/dashboard/index.js'
 import { uniqueSkus, topSku, topProduct, topShop, topPlatform,
@@ -15,25 +15,25 @@ import { getApiShops, handleApiOrderSync, handleApiStatusSync, handleApiProductS
 import { backfillEligibleLabels, getOrderLabel, getLabelStatus, refreshOrderLabel, recordLabelFile } from './routes/labels/index.js'
 import { listShopeeSellerCenterDetailEligibleOrders, queueShopeeSellerCenterDetailJobs } from './core/orders/shopee-seller-center-detail-core.js'
 import { listTiktokSellerCenterFinanceEligibleOrders, queueTiktokSellerCenterFinanceJobs } from './core/orders/tiktok-seller-center-finance-core.js'
-import { handleShopeeMarketplaceWebhook, handleLazadaMarketplaceWebhook, handleWebhookEventsStatus, handleWebhookSyncQueue, runMarketplacePushSyncQueueBatch } from './routes/marketplace/index.js'
+import { handleShopeeMarketplaceWebhook, handleLazadaMarketplaceWebhook, handleWebhookEventsStatus, handleWebhookSyncQueue } from './routes/marketplace/index.js'
 import { handleAdvancedApiFeatures } from './routes/api/features.js'
 import { handleAdvancedModules } from './routes/api/modules.js'
 import { handleChat } from './routes/marketplace-chat/index.js'
 import { handleAds } from './routes/ads/index.js'
 import { handleIncome } from './routes/finance/income.js'
-import { handleOrderAnalytics, rebuildOrderAnalytics } from './routes/order-analytics/index.js'
+import { handleOrderAnalytics } from './routes/order-analytics/index.js'
 import { handleReturns } from './routes/returns/index.js'
 import { handleReviews } from './routes/reviews/index.js'
-import { handleTopPicks, syncShopeeTopPicks } from './routes/top-picks/index.js'
-import { handleDiscounts, syncShopeeDiscounts, runPromotionDeepCacheBatch } from './routes/discounts/index.js'
+import { handleTopPicks } from './routes/top-picks/index.js'
+import { handleDiscounts } from './routes/discounts/index.js'
 import { handleOperations } from './routes/operations/index.js'
-import { handleVideo, runVideoUploadQueueBatch } from './routes/video/index.js'
+import { handleVideo } from './routes/video/index.js'
 import { handleLogisticsWatch } from './routes/logistics/index.js'
 import { handleCustomerRisk } from './routes/customer/index.js'
 import { handleAdminAuth, getAdminUserFromRequest } from './routes/admin/index.js'
 import { handleExternalApi } from './routes/external/index.js'
 import { handleCoreData } from './routes/core-data/index.js'
-import { runAdsAutomationCron } from './cron/ads-automation.js'
+import { runWorkerScheduledJobs } from './cron/worker-scheduled-jobs.js'
 import { handleShopeeDiagnostics } from './features/shopee/api/diagnostics.js'
 import { buildPublicShopRows } from './core/shops/display-core.js'
 import { parseInvoiceLocal, saveInvoice, listInvoices, getInvoiceFile,
@@ -192,14 +192,6 @@ async function blockReviewerWriteAccess(request, env, url, cors) {
 
 function cleanText(value) {
   return String(value ?? '').replace(/\u00a0/g, ' ').trim()
-}
-
-function localJsonRequest(path, body = {}) {
-  return new Request(`https://worker.local${path}`, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(body)
-  })
 }
 
 const PACKING_SCAN_FIELD_HINTS = new Set([
@@ -564,167 +556,7 @@ async function handlePackingScanOrder(request, env, cors) {
 export default {
   // ── Tự động chạy mỗi 24h (Cron Trigger) ─────────────────
   async scheduled(event, env, ctx) {
-    try {
-      if (event.cron === "0 0 * * *") {
-        // 1. Lấy dữ liệu từ các bảng cốt lõi (bạn có thể thêm orders, products nếu cần)
-        const { results: users } = await env.DB.prepare("SELECT * FROM users").all()
-        const { results: shops } = await env.DB.prepare("SELECT * FROM shops").all()
-        const { results: jobs } = await env.DB.prepare("SELECT * FROM jobs").all()
-
-        // 2. Đóng gói dữ liệu
-        const backupData = JSON.stringify({
-          timestamp: new Date().toISOString(),
-          users,
-          shops,
-          jobs
-        })
-
-        // 3. Đặt tên file theo ngày và lưu vào R2
-        const dateStr = new Date().toISOString().split('T')[0]
-        const fileName = `backups/db-backup-${dateStr}.json`
-
-        await env.STORAGE.put(fileName, backupData)
-        console.log(`[CRON] Backup thành công: ${fileName}`)
-      }
-      const refreshed = await autoRefreshShopeeTokens(env)
-      console.log(`[CRON] Tự động làm mới ${refreshed} token Shopee`)
-      if (event.cron === "*/15 * * * *") {
-        const adsAutomation = await runAdsAutomationCron(env)
-        console.log(`[CRON] ADS automation: shops=${adsAutomation.shops_processed}, evaluated=${adsAutomation.campaigns_evaluated}, executed=${adsAutomation.actions_executed}, skipped=${adsAutomation.actions_skipped}, errors=${adsAutomation.errors}`)
-      }
-      if (event.cron === "*/5 * * * *" || event.cron === "*/30 * * * *") {
-        const minute = new Date(event.scheduledTime || Date.now()).getUTCMinutes()
-        const realtimePlatforms = ['shopee', 'lazada']
-        const platform = realtimePlatforms[Math.floor(minute / 5) % realtimePlatforms.length]
-        // NEO: Cron realtime chỉ chạy một sàn mỗi lượt để không vượt quota subrequest; TikTok chưa có shop API nên không đưa vào polling API.
-        const imported = await syncApiOrders(env, {}, {
-          platform,
-          days: platform === 'lazada' ? 7 : 7,
-          limit: platform === 'lazada' ? 2 : 20,
-          offset: 0,
-          fetch_fees: '0',
-          fetch_tracking: platform === 'shopee' ? '0' : '',
-          fetch_trace: platform === 'lazada' ? '0' : '',
-          trace_budget: platform === 'lazada' ? 0 : undefined,
-          suppress_push: true,
-          statuses: 'PENDING,READY_TO_SHIP,PROCESSED,SHIPPED,COMPLETED,CANCELLED,IN_CANCEL'
-        })
-        console.log(`[CRON] Kéo đơn API ${platform}/all-shops: fetched=${imported.fetched}, imported=${imported.imported_orders}, status=${imported.status}`)
-        const synced = await syncApiOrderStatuses(env, {
-          platform,
-          limit: platform === 'lazada' ? 2 : 10,
-          offset: 0,
-          days: 30,
-          fetch_fees: '0',
-          fetch_tracking: platform === 'shopee' ? '0' : '',
-          fetch_trace: platform === 'lazada' ? '0' : '',
-          suppress_push: true
-        })
-        console.log(`[CRON] Đồng bộ trạng thái ${platform}/all-shops: checked=${synced.checked}, updated=${synced.updated}, status=${synced.status}`)
-        const labels = await backfillEligibleLabels(localJsonRequest('/api/label/retry-failed', {
-          platform,
-          limit: platform === 'lazada' ? 2 : 4,
-          trigger: 'cron_after_status_sync',
-          dry_run: false
-        }), env, {})
-          .then(res => res.json())
-          .catch(error => ({ error: error.message || String(error) }))
-        console.log(`[CRON] Tải tem tự động ${platform}: eligible=${labels.eligible || 0}, downloaded=${labels.downloaded || 0}, manual=${labels.manual_required || 0}, errors=${labels.errors || 0}`)
-        // Shop không API do Radar/local scheduler đọc cấu hình auto điều phối; Worker cron không tự queue Chrome fallback.
-        console.log('[CRON] Bỏ qua Chrome fallback no-API trong Worker cron; Radar/local scheduler sẽ chạy theo auto_order/status config.')
-        const adsToday = new Date(Date.now() + 7 * 60 * 60 * 1000).toISOString().slice(0, 10)
-        const ads = await syncAdsCampaignSnapshots(env, {
-          platform,
-          from: adsToday,
-          to: adsToday,
-          performance_date: adsToday,
-          days: 1,
-          limit: 80,
-          shopLimit: 20
-        })
-        console.log(`[CRON] Keo campaign ADS realtime ${platform}/${adsToday}: fetched=${ads.fetched_campaigns}, saved=${ads.saved}, warnings=${ads.warnings?.length || 0}`)
-        const promotionTasks = [
-          'shopee_vouchers',
-          'shopee_bundle',
-          'shopee_add_on',
-          'shopee_flash',
-          'lazada_vouchers',
-          'lazada_free_shipping',
-          'lazada_flexicombo'
-        ]
-        const promotionTask = promotionTasks[Math.floor(minute / 5) % promotionTasks.length]
-        const promotionPlatform = promotionTask.startsWith('lazada') ? 'lazada' : 'shopee'
-        const promotionShops = await getApiShops(env, promotionPlatform)
-        const promotionShop = promotionShops.length
-          ? promotionShops[Math.floor(minute / 5) % promotionShops.length].shop_name
-          : ''
-        if (promotionShop) {
-          // Cron chỉ chạy một lát cắt nhỏ mỗi lượt để cache promotion sâu dần mà không vượt quota subrequest.
-          const promo = await runPromotionDeepCacheBatch(env, {
-            task: promotionTask,
-            shop: promotionShop,
-            max_jobs: 1,
-            shop_limit: 1
-          })
-          console.log(`[CRON] Promotion ${promotionTask}/${promotionShop}: jobs=${promo.selected_jobs}, available=${promo.available_jobs}`)
-        }
-        // Hàng đợi push chạy một việc nhỏ mỗi lát cắt để retry event lỗi mà không làm webhook bị chậm hoặc vượt quota Worker.
-        const pushQueue = await runMarketplacePushSyncQueueBatch(env, {}, {
-          max_jobs: 1,
-          include_failed: false
-        })
-        if (pushQueue.selected_jobs) {
-          console.log(`[CRON] Push queue incremental: jobs=${pushQueue.selected_jobs}, done=${pushQueue.done}, failed=${pushQueue.failed}`)
-        }
-        // Hàng đợi video chỉ chạy job đã đến giờ, mỗi lát cắt tối đa một video để tránh đăng nhầm hàng loạt khi Shopee trả lỗi.
-        const videoQueue = await runVideoUploadQueueBatch(env, {
-          max_jobs: 1
-        })
-        if (videoQueue.selected_jobs) {
-          console.log(`[CRON] Video upload queue: jobs=${videoQueue.selected_jobs}, done=${videoQueue.done}, failed=${videoQueue.failed}`)
-        }
-      }
-      if (event.cron === "0 0 * * *") {
-        const ads = await syncAdsCampaignSnapshots(env, {
-          days: 30,
-          limit: 150
-        })
-        console.log(`[CRON] Snapshot campaign ADS 30 ngay: fetched=${ads.fetched_campaigns}, saved=${ads.saved}, warnings=${ads.warnings?.length || 0}`)
-        const returns = await syncShopeeReturns(env, {
-          hours: 24,
-          page_size: 100,
-          max_pages: 10,
-          include_detail: true
-        })
-        console.log(`[CRON] Returns Shopee 24h: fetched=${returns.fetched_returns}, saved=${returns.saved}, closed=${returns.closed_returns}, refund=${returns.refund_amount}`)
-        const lazadaReverse = await syncLazadaReverseOrders(env, {
-          days: 30,
-          page_size: 80,
-          max_pages: 4
-        })
-        console.log(`[CRON] Reverse Lazada 30 ngay: fetched=${lazadaReverse.fetched_returns}, ledger=${lazadaReverse.ledger_saved}, warnings=${lazadaReverse.warnings?.length || 0}`)
-        const topPicks = await syncShopeeTopPicks(env, {
-          shopLimit: 100
-        })
-        console.log(`[CRON] TopPicks Shopee: collections=${topPicks.total_collections}, active=${topPicks.active_collections}, saved=${topPicks.saved_collections}`)
-        const discounts = await syncShopeeDiscounts(env, {
-          discount_status: 'ongoing',
-          include_detail: 1,
-          shopLimit: 100
-        })
-        console.log(`[CRON] Discount Shopee: discounts=${discounts.total_discounts}, items=${discounts.total_items}, saved=${discounts.saved_discounts}`)
-        const analytics = await rebuildOrderAnalytics(env, {
-          days: 30,
-          sync_payment: false,
-          income_statuses: ['1', '2'],
-          page_size: 30,
-          shopLimit: 100
-        })
-        console.log(`[CRON] Order analytics 30 ngay: orders=${analytics.orders}, saved=${analytics.saved}, payment=${analytics.payment_sync?.saved || 0}`)
-      }
-    } catch (error) {
-      console.error("[CRON] Lỗi khi backup D1:", error)
-    }
+    return runWorkerScheduledJobs(event, env, ctx)
   },
 
   async fetch(request, env, ctx) {

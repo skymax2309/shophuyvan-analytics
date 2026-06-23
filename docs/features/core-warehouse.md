@@ -1,5 +1,137 @@
 # Core và Warehouse
 
+## Update 2026-06-23 - Lightweight backup now uses a true lite snapshot
+
+- The lightweight `backups/` lane is now owned by Warehouse/Core maintenance and no longer dumps the full `jobs` table blindly.
+- Root cause from live production:
+  - Old path tried to read `SELECT * FROM jobs`.
+  - Production returned `D1_ERROR: Memory limit exceeded before EOF`.
+  - `jobs` currently carries heavy history:
+    - `18,224` rows
+    - about `10.5 MB` in `payload`
+    - about `130.7 MB` in `log_text`
+- Core fix:
+  - `apps/worker-api/src/core/operations/lightweight-backup-core.js`
+  - `apps/worker-api/src/cron/worker-scheduled-jobs.js`
+  - `apps/worker-api/src/routes/maintenance/index.js`
+  - `apps/worker-api/src/worker-router/primary-routes.js`
+- New guarded maintenance route:
+  - `POST /api/maintenance/lightweight-backup`
+- New backup contract:
+  - full `users`
+  - full `shops`
+  - `jobs.summary`
+  - `jobs.status_counts`
+  - `jobs.task_type_counts`
+  - `jobs.active_jobs` with payload kept only for active rows
+  - `jobs.recent_job_meta` without heavy `log_text`
+  - marker `snapshot_type=lightweight_ops_backup_v2`
+- Production result on 2026-06-23:
+  - Created `backups/db-backup-2026-06-23.json`
+  - bytes `259,925`
+  - row counts:
+    - users `5`
+    - shops `6`
+    - jobs_total `18,224`
+    - jobs_active `76`
+    - jobs_recent_meta `500`
+  - Follow-up retention deleted `backups/db-backup-2026-05-08.json`
+  - `backups/` now advances again with newest day `2026-06-23` while still staying at `14` kept objects.
+  - Final Worker deploy version: `5c09f5b2-c1a5-4adb-a332-474318623fb5`
+
+## Update 2026-06-23 - D1 retention belongs to Warehouse/Core maintenance
+
+- D1 capacity is now handled at the maintenance/Core layer, not by patching UI screens.
+- New files:
+  - `apps/worker-api/src/core/operations/d1-retention-core.js`
+  - `apps/worker-api/src/cron/worker-scheduled-jobs.js`
+  - `apps/worker-api/src/routes/maintenance/index.js`
+- Daily Worker cron now:
+  - Archives `marketplace_webhook_events` older than `21` days to R2, then deletes those rows from D1.
+  - Archives `marketplace_ads_campaign_snapshots.raw_data` older than `45` days to R2, then compacts `raw_data` in D1 to `{}`.
+  - Keeps ADS metric columns in D1 so dashboards can still read historical campaign performance without loading heavy raw payloads.
+  - Records archive objects in `d1_retention_archive_objects` only after the matching D1 mutation succeeds.
+- Production-safe SQL bind limit:
+  - Batch size was reduced to `100` rows per D1 mutation after preview runtime exposed `too many SQL variables` with the earlier `500`-row bind list.
+- Failure semantics:
+  - If a retention attempt uploads a cold archive payload to R2 but the D1 delete/compact mutation fails, the payload can remain in R2 for manual audit, but Warehouse/Core will not write misleading success metadata into `d1_retention_archive_objects`.
+- Manual runtime lane:
+  - Guarded maintenance route exists for controlled runtime execution:
+    - `POST /api/maintenance/d1-retention`
+    - `GET /api/maintenance/d1-retention-status`
+  - This route is intended for admin/service maintenance and was used through preview runtime because the available account token lacked direct D1 CLI permission.
+- Current production sizing before deploy/run:
+  - D1 approx size: `492,167,168` bytes.
+  - ADS snapshot raw payload total: about `67,427,275` bytes.
+  - ADS snapshot raw payload older than `45` days: about `32,323,452` bytes.
+- R2 is used only as cold archive for historical payloads. Live modules continue to read normalized Core/read-model data from D1/Warehouse.
+- Verified result after cleanup:
+  - `marketplace_ads_campaign_snapshots.total_rows = 30,597`
+  - `raw_bytes_total = 35,133,727`
+  - `old_rows = 0`
+  - `old_raw_bytes = 0`
+  - `marketplace_webhook_events old_rows = 0`
+  - Main Worker deploy version: `171589be-1e3d-4e54-a52c-c08b1a8b5f68`
+  - Public unauthenticated calls to the guarded maintenance routes now return `maintenance_auth_required`, confirming the route remains protected after the redeploy.
+- Follow-up audit on 2026-06-23:
+  - `ads_action_logs.payload_bytes_total = 13,264,961`, `old_rows (>90 days) = 0`
+  - `order_fee_details.raw_bytes_total = 12,046,441`, `old_rows (>90 days) = 0`
+  - Result: no additional retention action was taken in this pass; `order_fee_details` remains protected finance evidence.
+
+## Update 2026-06-23 - Packing video evidence retention is 30 days
+
+- `packing_videos` evidence is not kept indefinitely anymore.
+- New Core operation:
+  - `apps/worker-api/src/core/operations/packing-video-retention-core.js`
+- Daily Worker cron now also:
+  - Finds `packing_videos` rows older than `30` days.
+  - Deletes the matching R2 object under `packing_videos/...`.
+  - Deletes the matching `packing_videos` row from D1 after the storage delete step.
+- Current defaults:
+  - retention window: `30` days
+  - batch size: `50`
+  - max batches per run: `20`
+- Scope note:
+  - This retention only applies to CCTV/video đóng gói evidence in `packing_videos`.
+  - It does not change product video libraries, video upload queue storage, or other R2 feature buckets.
+- Main Worker deploy version:
+  - `7a88154a-d35f-47e2-b598-d27811eb39d0`
+
+## Update 2026-06-23 - API order item repair stays in Order Core write-path
+
+- Root rule enforced: missing OMS items were repaired by writing back to Order Core, not by patching `/api/orders` to fetch or fake item rows at read time.
+- Write path now used in production:
+  - `POST /api/orders/backfill-missing-items`
+  - Shopee: `/api/v2/order/get_order_detail` -> normalize -> `importOrdersV2()` -> `orders_v2/order_items`
+  - Lazada: `/order/items/get` + existing order snapshot -> normalize -> `importOrdersV2()` -> `orders_v2/order_items`
+- Route file: `apps/worker-api/src/routes/api-sync/shopee/orders/backfill-missing-items.js`
+  - Supports `platform=shopee|lazada`
+  - Supports focused `order_id` repair for low-risk production backfill
+  - Keeps `preserve_finance=true`, `skip_inventory=true`, `suppress_push=true`, `suppress_post_import_jobs=true`
+- Production result on 2026-06-23:
+  - Shopee API shops `chihuy1984`, `chihuy2309`, `phambich2312` and Lazada API shop `kinhdoanhonlinegiasoc@gmail.com` all returned final `missing_before=0` / `missing_after=0`.
+  - OMS read-model samples now return `item_data_status=ok` with real `items[]` rows again, including Lazada order `526583218744227`.
+- D1 capacity note:
+  - Production backfill was initially blocked by D1 max-size.
+  - Safe non-Core cleanup deleted only historical `marketplace_webhook_events` rows older than `21` days after backup at `E:\shophuyvan-runtime\backups\d1\20260623-081445-webhook-retention-21d`.
+  - No `orders_v2`, `order_items`, `order_fee_details`, finance rows, or chat rows were deleted in this repair.
+
+## Update 2026-06-15 - Duoke browser-helper context enters Order/Product Core
+
+- Duoke browser-helper is not a second data source for Chat UI. It is a fallback input path for TikTok no-API shop `0909128999`.
+- Write path:
+  - Duoke selected conversation/order panel -> `POST /api/import-orders-v2` -> `orders_v2` / `order_items` / Order Core read-model.
+  - Duoke visible product cards -> `POST /api/sync-variations` -> `product_variations` / Product Core search.
+  - Chat stores attachment evidence only after the Core writes.
+- Read path:
+  - Chat `Đơn` -> `/api/core/orders/by-conversation/*`.
+  - Chat `Sản phẩm` -> `/api/core/products/search` and Product Master/Product variation matches.
+- Guard fields:
+  - `preserve_finance=true` prevents detail/browser-helper imports from overwriting existing Finance Core values.
+  - `suppress_post_import_jobs=true` prevents context-only imports from queuing finance/detail/label jobs.
+  - Product variation sync normalizes missing image fields to empty strings before D1 bind.
+- Production proof: order `584488509231957303` and SKU `remoteK242K102` read back from Core after Duoke import; Main Worker version `fb650764-17a0-4be4-a3fb-0a2863b624da`.
+
 ## Update 2026-06-13 - Product Core AI jobs with ImageFlow Pool Scheduler
 
 - Product/Warehouse Core now owns the Product Knowledge AI job queue in `product_ai_jobs`.
@@ -1657,3 +1789,42 @@ Field thiếu trả `badge=Missing`, không để UI tự cộng trừ.
 - Shopee no-API `260520VPM23704`: Finance Core fixture bắt buộc `product_after_discount=99.000`, `buyer_shipping_paid=8.000`, `platform_voucher=21.780`, `seller_cofunded_voucher=6.534`, `buyer_paid=85.220`, `actual_income=70.030`. Không lấy `85.220` làm doanh thu sản phẩm.
 - Retry label sample TikTok `584123080227784403`: đường đúng là `retry_label -> taitem.py -> Label Core`; kết quả pass khi dry-run eligible, job live completed, PDF hợp lệ và readback `label_status=downloaded`.
 - Lazada API tiếp tục dùng Worker/Open Platform order/status/trace/label; finance chưa có settlement confirmed thì giữ `Lãi tạm tính`, không gọi Chrome fallback.
+## Update 2026-06-23 - R2 storage maintenance belongs to Warehouse/Core
+
+- Cold archive/report storage is now handled by Warehouse/Core maintenance, not by operator screens.
+- New Core operation:
+  - `apps/worker-api/src/core/operations/r2-storage-maintenance-core.js`
+- Guarded maintenance runtime:
+  - `GET /api/maintenance/r2-usage-status`
+  - `POST /api/maintenance/r2-retention`
+- Daily Worker cron now also:
+  - removes old `archives/d1/full-db/` backups using a retention rule
+  - removes old `archives/d1/...` archive payloads
+  - deletes matching `d1_retention_archive_objects.archive_key` rows after old archive objects are removed
+  - logs grouped R2 usage so operators can see which prefix is growing
+- Current retention defaults:
+  - `archives/d1/full-db/`: keep newest `3`, and only delete backups older than `14` days
+  - `archives/d1/...` except `full-db`: delete when older than `45` days
+- Current grouped usage prefixes:
+  - `archives/d1/full-db/`
+  - `archives/d1/marketplace_webhook_events/`
+  - `archives/d1/marketplace_ads_campaign_snapshots/`
+  - `backups/`
+  - `packing_videos/`
+  - `labels/`
+  - `product-knowledge/`
+  - `video-upload-queue/`
+  - `video-upload-campaign/`
+  - and `untracked_other`
+- Root rule:
+  - D1 archive metadata must stay aligned with storage reality. Old archive objects are not cleaned from R2 without also cleaning the matching metadata rows in Core.
+- Validation/deploy:
+  - `node scripts/test-r2-storage-maintenance-core.mjs` pass
+  - Main Worker deploy version: `38c06912-41db-4e65-a003-15c231eb448f`
+  - Production guarded routes now return `maintenance_auth_required` on:
+    - `GET /api/maintenance/r2-usage-status`
+    - `POST /api/maintenance/r2-retention`
+  - Production live cleanup proof:
+    - `packing_videos` had `25` D1 rows and `25` matching R2 objects older than `30` days.
+    - A production probe executed the same retention logic against real `DB` + `STORAGE` bindings and deleted all `25` rows plus `25` R2 objects in one batch.
+    - Post-readback confirmed `packing_videos.total_rows = 0` and `packing_videos/` R2 object count = `0`.

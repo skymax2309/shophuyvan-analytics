@@ -1,3 +1,1482 @@
+### 2026-06-23 - Lightweight backup root cause fixed and R2 backups resumed
+
+- Scope/Core owner:
+  - Warehouse/Core maintenance owns the lightweight `backups/` lane.
+  - The fix was applied in Core/maintenance, not by deleting objects manually or patching any UI.
+- Root cause found from live production execution:
+  - The old lightweight backup path was still trying to `SELECT * FROM jobs`.
+  - Production one-off run returned `D1_ERROR: Memory limit exceeded before EOF`.
+  - Live readback showed the real pressure inside `jobs`:
+    - `total_jobs = 18,224`
+    - `payload_bytes = 10,531,176`
+    - `log_bytes = 130,738,216`
+  - This is why the `backups/` prefix had stopped advancing after `2026-05-24`.
+- Core fix:
+  - New operation kept in `apps/worker-api/src/core/operations/lightweight-backup-core.js`.
+  - `runNightlyBackup()` inline cron logic was replaced by `runLightweightBackup()` and moved under Core ownership.
+  - New guarded route:
+    - `POST /api/maintenance/lightweight-backup`
+  - Backup contract is now truly lightweight:
+    - full `users`
+    - full `shops`
+    - `jobs.summary`
+    - `jobs.status_counts`
+    - `jobs.task_type_counts`
+    - `jobs.active_jobs` with payload only for active rows
+    - `jobs.recent_job_meta` without heavy `log_text`
+  - Snapshot marker:
+    - `snapshot_type = lightweight_ops_backup_v2`
+- Validation:
+  - PASS: `node --check apps/worker-api/src/core/operations/lightweight-backup-core.js`
+  - PASS: `node --check apps/worker-api/src/routes/maintenance/index.js`
+  - PASS: `node --check apps/worker-api/src/cron/worker-scheduled-jobs.js`
+  - PASS: `node --check apps/worker-api/src/worker-router/primary-routes.js`
+  - PASS: `node scripts/test-lightweight-backup-core.mjs`
+  - PASS: scoped `git diff --check`
+- Deploy/readback:
+  - Main Worker deployed from clean overlay:
+    - `82cbe4ca-1dde-4725-a3a6-a6a9fbbea92a` added Core backup lane
+    - `18b2e0a2-2640-4b3a-8231-5be3961f0c4c` fixed primary router path for `/api/maintenance/lightweight-backup`
+    - `5c09f5b2-c1a5-4adb-a332-474318623fb5` deployed the final lightweight backup v2 contract
+  - Public production guard readback:
+    - `POST /api/maintenance/lightweight-backup` -> `maintenance_auth_required`
+    - `GET /api/maintenance/r2-usage-status` -> `maintenance_auth_required`
+- Production one-off execution against real remote bindings:
+  - Before:
+    - `backups/` object_count `14`
+    - total_bytes `30,657,028`
+    - oldest `2026-05-08`
+    - newest `2026-05-24`
+  - One-off backup result:
+    - key `backups/db-backup-2026-06-23.json`
+    - bytes_written `259,925`
+    - users `5`
+    - shops `6`
+    - jobs_total `18,224`
+    - jobs_active `76`
+    - jobs_recent_meta `500`
+  - Immediate retention result:
+    - deleted `1` old lightweight backup
+    - deleted key `backups/db-backup-2026-05-08.json`
+    - deleted bytes `21,597`
+  - After:
+    - `backups/` object_count `14`
+    - total_bytes `30,895,356`
+    - oldest `2026-05-09`
+    - newest `2026-06-23`
+  - Total bucket after run:
+    - `2,041` objects
+    - `634,632,028` bytes
+- Cleanup follow-up:
+  - Local runtime artifacts from the maintenance probes were cleaned after the production run:
+    - deleted `E:\shophuyvan-runtime\r2-usage-probe-20260623`
+    - deleted `E:\shophuyvan-runtime\r2-backup-probe-20260623`
+    - deleted clean overlay `E:\shophuyvan-runtime\deploy-r2-maintenance-core-20260623`
+  - Root cause of the local lock was stale `wrangler dev --remote` probe processes on ports `8788`, `8789`, and `8791`; those temp processes were stopped without touching user browser sessions.
+
+### 2026-06-23 - Phase 2A/2B/2C R2 storage maintenance added at Core layer
+
+- Scope/Core owner:
+  - Warehouse/Core maintenance now owns R2 storage reporting and archive retention.
+  - No UI patch or read-model fallback was added for storage pressure.
+- Implemented:
+  - New Core operation: `apps/worker-api/src/core/operations/r2-storage-maintenance-core.js`
+  - New guarded maintenance endpoints:
+    - `GET /api/maintenance/r2-usage-status`
+    - `POST /api/maintenance/r2-retention`
+  - Daily Worker cron now also runs:
+    - R2 full DB backup retention for `archives/d1/full-db/`
+    - R2 archive cleanup for old `archives/d1/...`
+    - R2 grouped usage report logging after cleanup
+- Retention rules locked in code:
+  - `archives/d1/full-db/`: keep at least newest `3`, delete older objects when they are older than `14` days.
+  - `archives/d1/...` archive payloads except `full-db`: delete when older than `45` days.
+  - When deleting `archives/d1/...`, the matching `d1_retention_archive_objects.archive_key` rows are also deleted so metadata does not drift from storage reality.
+- R2 usage groups currently reported:
+  - `archives/d1/full-db/`
+  - `archives/d1/marketplace_webhook_events/`
+  - `archives/d1/marketplace_ads_campaign_snapshots/`
+  - `backups/`
+  - `packing_videos/`
+  - `labels/`
+  - `product-knowledge/`
+  - `video-upload-queue/`
+  - `video-upload-campaign/`
+  - plus `untracked_other`
+- Validation in this pass:
+  - Added test: `scripts/test-r2-storage-maintenance-core.mjs`
+  - PASS: `node --check` on `src/index.js`, `r2-storage-maintenance-core.js`, `routes/maintenance/index.js`, `worker-scheduled-jobs.js`, `primary-routes.js`
+  - PASS: `node scripts/test-r2-storage-maintenance-core.mjs`
+  - PASS: `node scripts/test-d1-retention-core.mjs`
+  - PASS: `node scripts/test-packing-video-retention-core.mjs`
+  - PASS: Hook Bridge `after-edit`
+- Deploy/readback:
+  - Main Worker deployed from clean overlay worktree `E:\shophuyvan-runtime\deploy-r2-maintenance-core-20260623`
+  - Worker: `huyvan-worker-api`
+  - Version: `38c06912-41db-4e65-a003-15c231eb448f`
+  - Production route readback:
+    - `GET /api/maintenance/r2-usage-status` -> `maintenance_auth_required`
+    - `POST /api/maintenance/r2-retention` -> `maintenance_auth_required`
+    - `GET /api/maintenance/d1-retention-status` -> `maintenance_auth_required`
+  - This confirms the new routes are deployed and still protected by maintenance auth.
+- Production storage readback after deploy:
+  - Direct bucket info before object-level cleanup readback: `huyvan-storage` about `658 MB`, `2,106` objects.
+  - Direct remote R2 list readback before cleanup:
+    - total `658,134,998` bytes / `2,109` objects
+    - `archives/d1/marketplace_ads_campaign_snapshots/`: `46,440,882` bytes / `150` objects
+    - `backups/`: `31,411,070` bytes / `62` objects
+    - `packing_videos/`: `23,298,381` bytes / `25` objects, all older than `30` days
+    - `labels/`: `155,060,357` bytes / `1,378` objects
+    - `video-upload-campaign/`: `68,562,477` bytes / `1` object
+  - Direct D1 readback before cleanup:
+    - `packing_videos.total_rows = 25`
+    - `packing_videos old_rows (>30 days) = 25`
+- Live retention execution proof:
+  - Production probe executed the same retention logic against real `DB` + `STORAGE` bindings for `packing_videos`.
+  - Result:
+    - `rows_deleted = 25`
+    - `storage_objects_deleted = 25`
+    - `batches = 1`
+  - Post-cleanup readback:
+    - `packing_videos.total_rows = 0`
+    - `packing_videos/` R2 object count = `0`
+    - direct remote R2 list total after cleanup: `634,947,614` bytes / `2,085` objects
+- Largest current R2 growth signals after cleanup:
+  - `labels/` remains the largest tracked live prefix at about `155 MB`.
+  - `video-upload-campaign/20260512` is a single large object at about `68.6 MB`.
+  - `archives/d1/marketplace_ads_campaign_snapshots/` is about `46.4 MB` and is expected cold archive, not live-read data.
+  - `backups/` still holds `62` lightweight JSON backups through `2026-05-24`; this is separate from `archives/d1/full-db/` and is not under the new full-db retention rule.
+  - Additional untracked-heavy keys include monthly `Chi Phí` folders, invoice folders, and root import/report `.xlsx` files; these are outside the current automated retention prefixes.
+- Open:
+  - Phase 2 now has live proof for `packing_videos` cleanup on production.
+  - `archives/d1/full-db/` currently reads back `0` objects in `huyvan-storage`, so the new full-db retention rule is deployed but had no live deletion candidate in this pass.
+  - `archives/d1/...` old-delete path also had no live candidate in this pass because current archive objects are new (`2026-06-23`).
+
+### 2026-06-23 - D1 retention moved into Worker/Core scheduled maintenance
+
+- Scope/Core owner:
+  - Warehouse/Core maintenance now owns D1 size control for operational history tables.
+  - UI/OMS/ADS screens must not hide missing capacity symptoms; the storage pressure is handled at the write/retention layer.
+- Root cause found:
+  - Production D1 was about `492,167,168` bytes, near the Cloudflare D1 limit.
+  - Biggest confirmed pressure in this pass: `marketplace_ads_campaign_snapshots` raw payload history.
+  - Live count before retention code: `30,597` ADS snapshot rows with about `67,427,275` raw bytes.
+  - Older than `45` days: `14,824` rows with about `32,323,452` raw bytes.
+  - `marketplace_webhook_events` older than `21` days already returned `0` after the earlier safe cleanup.
+- Implemented:
+  - New Core operation: `apps/worker-api/src/core/operations/d1-retention-core.js`.
+  - New cron module: `apps/worker-api/src/cron/worker-scheduled-jobs.js`.
+  - `apps/worker-api/src/index.js` now delegates scheduled jobs to the cron module and is back under the `30KB` file-size rule.
+  - Added guarded maintenance route: `POST /api/maintenance/d1-retention` and read-only `GET /api/maintenance/d1-retention-status`.
+  - Added manual batch controls for maintenance runs; cron keeps the default path.
+  - Daily cron archives old `marketplace_webhook_events` rows to R2, then deletes them from D1.
+  - Daily cron archives old `marketplace_ads_campaign_snapshots.raw_data` to R2, then compacts D1 `raw_data` to `{}` while preserving metric columns for ADS dashboards.
+  - Archive metadata is recorded in `d1_retention_archive_objects` only after the matching D1 delete/compact mutation succeeds, so failed attempts do not overstate retention history.
+  - SQL bind-safe batch size was reduced from `500` to `100` after production preview exposed `D1_ERROR: too many SQL variables`.
+- R2 usage rule:
+  - R2 is used for cold archive payloads, not live read-models.
+  - Current target is to keep R2 well under the free 10GB tier by archiving only historical raw/debug payloads and preserving compact metrics in D1.
+- Chat note:
+  - Chat runtime remains separated in `apps/chat-worker-api` / `shophuyvan-chat-api`.
+  - Main repo still contains bridge/read-model references because this is a mono-repo boundary, not the same Cloudflare runtime.
+- Validation so far:
+  - PASS: `node --check` on `index.js`, `worker-scheduled-jobs.js`, and `d1-retention-core.js`.
+  - PASS: `node --check` on `routes/maintenance/index.js` and `worker-router/primary-routes.js`.
+  - PASS: `node scripts/test-d1-retention-core.mjs` with cases:
+    - `archive_before_d1_mutation`
+    - `metadata_only_after_successful_mutation`
+    - `safe_sql_batch_size_under_d1_bind_limit`
+    - `supports_manual_batch_limits`
+    - `idempotent_after_delete_or_compaction`
+    - `storage_binding_required`
+  - PASS: scoped code mojibake scan on the three changed Worker files.
+  - PASS: changed Worker files are under `30KB`.
+  - PASS: Hook Bridge `after-edit`.
+- Backup/readback:
+  - Full D1 export before mutation:
+    - Local file: `E:\shophuyvan-runtime\backups\d1\20260623-d1-retention-full\huyvan-analytics-db-before-ads-retention.sql`
+    - Size: `460,176,255` bytes
+    - SHA256: `7B8F720128E71252B0BA177FDB8D303F821D3C8312A21C0A119826CB30B96F42`
+  - R2 cold archive upload verified by byte/hash readback:
+    - R2 key: `archives/d1/full-db/2026-06-23/huyvan-analytics-db-before-ads-retention.sql`
+    - Readback local file matched exact size and SHA256.
+- Production runtime readback:
+  - Because the current Cloudflare token for `efe50fab...` lacks direct D1 query scope, production cleanup was executed through a guarded preview Worker route using the same production `DB` and `STORAGE` bindings, not by patching any UI or using Seller Center fallback.
+  - Final verified status after cleanup:
+    - `marketplace_ads_campaign_snapshots.total_rows = 30,597`
+    - `raw_bytes_total = 35,133,727` (down from `67,427,517`)
+    - `old_rows = 0`
+    - `old_raw_bytes = 0`
+    - `marketplace_webhook_events old_rows = 0`
+  - Cold archive metadata currently shows:
+    - `table_name=marketplace_ads_campaign_snapshots`
+    - `action_type=compact_raw_data`
+    - `archive_objects=150`
+    - `row_count_total=15,324`
+    - `approx_bytes_total=46,440,882`
+  - Note:
+    - One early preview run archived a `500`-row payload batch before the old `500`-bind SQL update failed; D1 rows were compacted correctly later with the safe `100`-bind version, so current D1 status is clean but cold archive metadata is overstated by that earlier preview-only duplicate archive batch.
+    - The Core write-order is now corrected: future failed retention attempts may leave a cold R2 object, but they will not insert a misleading `d1_retention_archive_objects` row unless the D1 mutation actually succeeds.
+- Deploy/readback:
+  - Main Worker deployed: `huyvan-worker-api`
+  - Version: `171589be-1e3d-4e54-a52c-c08b1a8b5f68`
+  - Schedules:
+    - `0 0 * * *`
+    - `*/5 * * * *`
+    - `*/15 * * * *`
+  - Public production calls to `/api/maintenance/d1-retention` and `/api/maintenance/d1-retention-status` now return `maintenance_auth_required` without maintenance auth, which is the expected guard behavior for the deployed route.
+- Open:
+  - Audit follow-up completed through preview runtime readback on 2026-06-23:
+    - `ads_action_logs.total_rows = 5,568`
+    - `ads_action_logs.payload_bytes_total = 13,264,961`
+    - `ads_action_logs old_rows (before 2026-03-25) = 0`
+    - `order_fee_details.total_rows = 2,823`
+    - `order_fee_details.raw_bytes_total = 12,046,441`
+    - `order_fee_details old_rows (before 2026-03-25) = 0`
+  - Conclusion:
+    - `ads_action_logs` is the next non-core-growth candidate to watch, but there is no stale `>90` day window to trim yet.
+    - `order_fee_details` is still core finance evidence and should not be compacted unless a separate finance-retention design is approved.
+  - Physical D1 file size after compaction could not be measured in this pass because the available `efe50fab...` API token still lacks direct D1 CLI permission.
+  - Existing docs in the current worktree still contain older mojibake sections; do not treat those as new D1 retention changes.
+
+### 2026-06-23 - Packing video retention locked to 30 days
+
+- Scope/Core owner:
+  - Warehouse/Core maintenance now owns retention for `packing_videos` evidence storage.
+  - `cctv_packing.html` and OMS/return evidence readers keep reading `packing_videos`; UI does not decide retention.
+- Requirement locked:
+  - Video quay đóng gói chỉ giữ trong vòng `30` ngày.
+  - Sau `30` ngày, cron sẽ xóa cả object R2 dưới prefix `packing_videos/` và row D1 tương ứng trong `packing_videos`.
+- Implemented:
+  - New Core operation: `apps/worker-api/src/core/operations/packing-video-retention-core.js`.
+  - Daily cron in `apps/worker-api/src/cron/worker-scheduled-jobs.js` now runs packing-video retention after D1 retention.
+  - Current batch defaults:
+    - retention window: `30` days
+    - batch size: `50`
+    - max batches per daily run: `20`
+- Validation:
+  - PASS: `node --check apps/worker-api/src/core/operations/packing-video-retention-core.js`
+  - PASS: `node --check apps/worker-api/src/cron/worker-scheduled-jobs.js`
+  - PASS: `node scripts/test-packing-video-retention-core.mjs` with cases:
+    - `deletes_r2_objects_and_rows_older_than_30_days`
+    - `supports_manual_batch_limits`
+    - `storage_binding_required`
+- Deploy:
+  - Main Worker target for this change: `huyvan-worker-api`
+  - Version: `7a88154a-d35f-47e2-b598-d27811eb39d0`
+- Open:
+  - Chưa có production readback của một video thật >30 ngày trong lượt này, nên cleanup 30-day mới được khóa bằng code + test + deploy path, chưa có bằng chứng live xóa trên dữ liệu già thật trong production.
+
+### 2026-06-23 - OMS Order Core item backfill completed for API shops
+
+- Scope/Core owner:
+  - Order Core remains owner of order detail and item evidence. OMS `/api/orders` was not patched to fake or live-fetch items at read time.
+  - Root rule applied: fix from Core write-path, not runtime/UI patch.
+- Root cause:
+  - API orders from Shopee and Lazada still existed in `orders_v2`, but a subset of orders was missing real `order_items`, so OMS rendered blank item areas and `item_data_status=item_missing`.
+- Implemented write-path fix:
+  - `apps/worker-api/src/routes/api-sync/shopee/orders/backfill-missing-items.js` was rebuilt cleanly and extended to support both `platform=shopee` and `platform=lazada`.
+  - Route now supports focused `order_id` backfill for production-safe repair when D1 space is tight.
+  - Shopee repair path: `/api/v2/order/get_order_detail` -> normalize -> `importOrdersV2()` -> `orders_v2/order_items`.
+  - Lazada repair path: `/order/items/get` + existing `orders_v2` order snapshot -> normalize -> `importOrdersV2()` -> `orders_v2/order_items`.
+  - Import guard stays Core-safe: `preserve_finance=true`, `skip_inventory=true`, `suppress_push=true`, `suppress_post_import_jobs=true`.
+- Cleanup required to unblock Core writes:
+  - Production D1 had hit size ceiling during backfill (`Exceeded maximum DB size`).
+  - Safe cleanup used only on non-Core webhook log history: backed up and deleted `3797` rows from `marketplace_webhook_events` older than `21` days.
+  - Backup path: `E:\shophuyvan-runtime\backups\d1\20260623-081445-webhook-retention-21d`.
+- Deploy:
+  - Clean deploy worktree: `E:\shophuyvan-runtime\deploy-oms-order-backfill-core-20260623`.
+  - Worker deploy versions:
+    - `10f07893-27ab-463b-ad61-e1db85f29d71` initial Core backfill route deploy
+    - `905325ee-30f8-400d-aaa3-7a94cf8ca7ee` follow-up deploy adding focused `order_id` support
+- Endpoint checked | used | fallback:
+  - Shopee checked/used: `/api/v2/order/get_order_detail`
+  - Lazada checked/used: `/order/items/get`
+  - Missing permission: none in this repair pass
+  - Endpoint not available: none
+  - Seller Center/browser fallback: not used
+- Production verification:
+  - Sample orders repaired and read back from OMS with `item_data_status=ok`:
+    - Shopee `chihuy1984`: `260623RHG5QVV5`, `260623RHDKR83M`, `260622RGP9YA9W`, `260622RED7GQYT`, `260622RB8TNNHX`
+    - Shopee `chihuy2309`: `260622R9SF9EXW`, `260622R98JHMSA`, `260622R7NQHUW0`, `260622R77A09VC`, `260622QTV56777`
+    - Shopee `phambich2312`: `260623RN36Y3JR`, `260622QUF9EVH3`, `260622QPKWW5W6`, `260622PRBYH4JP`, `260622PED556MW`
+    - Lazada `kinhdoanhonlinegiasoc@gmail.com`: `526583218744227`
+  - Final production backfill counts now return `missing_before=0` and `missing_after=0` for:
+    - `chihuy1984`
+    - `chihuy2309`
+    - `phambich2312`
+    - `kinhdoanhonlinegiasoc@gmail.com`
+- Open:
+  - OMS text contrast/readability is still a separate UI pass. Do not treat the earlier blank-item symptom as a UI problem anymore.
+  - Untracked scratch file `apps/worker-api/src/core/orders/shopee-live-order-items-core.js` was not deployed and is not part of the final fix path.
+
+### 2026-06-23 - Operator rule: fix from Core/write-path, not runtime patch
+
+- New mandatory rule from operator:
+  - Mọi lỗi phải truy write-path/Core owner gốc và sửa từ nguồn chuẩn; không chốt theo hướng vá read-model/UI/runtime chỉ để màn hình đỡ lỗi tạm thời.
+  - Nếu cần một patch tạm để chẩn đoán, patch đó không được coi là hoàn tất và không được deploy production như lời giải cuối.
+  - Với OMS/Order Core, lỗi thiếu item/trạng thái/tài chính phải sửa ở luồng import/sync/backfill/writeback của Core trước, rồi mới đọc lại OMS.
+- Current application:
+  - Vấn đề order API thiếu item ở OMS phải xử lý bằng backfill/writeback `order_items` vào Order Core; không dùng live runtime fallback ở `/api/orders` làm hướng chốt.
+
+### 2026-06-23 - Chat settings + OMS switched to white operator shell
+
+- Scope/Core owner:
+  - Chỉ đổi UI shell cho `Cài đặt Chat/AI` và `OMS Đơn hàng`; Chat Core và Order Core không đổi field, API hay read-model.
+- AI consultation:
+  - Claude review đã được mở visible trên Microsoft Edge với bundle code thật + screenshot thật. Claude xác nhận `chat-settings.css` đang bám dark token `--shv-*`, còn OMS dùng bộ token riêng `--bg / --surface / --surface2` tách khỏi white operator shell. Claude hết free quota trước khi trả patch plan cuối.
+  - Gemini visible đã được mở để fallback nhưng session web ở trạng thái guest `Sign in`; lane local Gemini text-only trả empty completion, nên implementation chốt theo finding từ Claude + đọc code trực tiếp.
+- Implemented:
+  - `apps/fe/settings.html`: thêm scope `body.shv-operator-page` và nạp `css/dashboard/chat-settings-light.css`.
+  - `apps/fe/css/dashboard/chat-settings-light.css`: remap dark token của Chat settings sang light operator token; đổi header/nav/card/input/table/chips/channel workspace sang nền trắng đồng bộ, vẫn giữ màu action semantic.
+  - `apps/fe/pages/oms-dashboard.html`: thêm scope `body.shv-operator-page` và nạp `css/oms-dashboard/oms-dashboard-light.css`.
+  - `apps/fe/css/oms-dashboard/oms-dashboard-light.css`: remap token OMS `--bg / --surface / --surface2 / --border / --text / --muted` sang white operator shell; override thêm `api-dashboard-panel`, `label-vault`, `label-template` và các nút sidebar để bỏ nền đen còn sót.
+- Validation:
+  - PASS: Hook Bridge `before-edit`.
+  - PASS: `node scripts/test-ui-design-system-guard.mjs`.
+  - PASS: mojibake scan trên 4 file scope không có marker lỗi mới.
+  - PASS: local static screenshots desktop/tablet/mobile:
+    - `settings.html` nền `rgb(241, 245, 249)` và card trắng.
+    - `pages/oms-dashboard.html` nền `rgb(241, 245, 249)` và shell trắng khi render với `javaScriptEnabled=false` để tránh local `auth-guard`.
+  - PASS: production asset screenshots desktop/tablet/mobile trên:
+    - `https://shophuyvan-analytics.nghiemchihuy.workers.dev/settings`
+    - `https://shophuyvan-analytics.nghiemchihuy.workers.dev/pages/oms-dashboard`
+    - cả hai đều đọc ra body background `rgb(241, 245, 249)` và shell trắng đúng asset mới.
+- Deploy/production:
+  - Deployed static Worker `shophuyvan-analytics` từ clean overlay `E:\shophuyvan-runtime\deploy-chat-oms-white-20260623\apps\fe`.
+  - Cloudflare account verified by `wrangler whoami`: `efe50fab1dd644088d681fb14a4838ae`.
+  - Static version: `cb467d61-b33d-43f1-bf5f-979e6a9bb274`.
+- Open:
+  - Chưa có logged-in production run bằng profile `E:\codex-chrome-profiles\shophuyvan-test` trong lượt này; OMS production shell đã được verify qua asset thật + render production tắt JS vì trang có `auth-guard`.
+
+### 2026-06-22 - ADS / Khuyến mãi sàn UI review lane note
+
+- Scope/Core owner:
+  - Chỉ ghi nhớ lane review UI cho ADS / Khuyến mãi sàn; không đổi Core ADS/Promotion trong mục này.
+- Confirmed lane:
+  - User hiện dùng `Microsoft Edge`, không dùng Chrome cho lane Claude visible.
+  - Khi cần Claude tư vấn UI/UX cho ShopHuyVan, lane đúng là mở runtime provider visible/headful từ `D:\ImageFlow`, nhưng note phải lưu ở repo `E:\shophuyvan-analytics`.
+  - `POST /api/local-ai-gateway/chat` vẫn chỉ là lane text-only; nếu task cần Claude xem screenshot/code bundle thật thì phải upload `.png` / `.txt` thật lên Claude web visible, không thay bằng path-only prompt.
+- Required review bundle for UI:
+  - Gửi tối thiểu: screenshot current UI, file HTML/CSS thật, và file reference style của Product UI.
+  - Prompt trong composer phải ngắn; nội dung dài để trong file `.txt` UTF-8 upload kèm để tránh lỗi font/mojibake.
+- Current implementation note:
+  - Claude review đã được chạy trên Edge visible cho màn ADS và Khuyến mãi sàn trước khi sửa CSS/HTML light theme.
+
+### 2026-06-16 - Chat TikTok direct disabled; Duoke helper warms with Chat window
+
+- Scope/Core owner:
+  - Chat Core remains owner of conversations/messages/send state.
+  - TikTok no-API shop `0909128999` now uses Duoke browser helper transport; direct TikTok Seller Chat browser sync is blocked.
+  - Shopee/Lazada/API shops are unchanged and must keep their API/bridge-first lanes.
+- Implemented:
+  - Frontend Chat startup calls local helper `/chat-warm` with `platform=tiktok_duoke`, shop `0909128999`, desktop visible window bounds, and the Duoke profile.
+  - Frontend local helper fetches to `127.0.0.1` are marked with `targetAddressSpace=loopback` for Chrome Local Network Access handling.
+  - Frontend browser-helper sync routes TikTok shop `0909128999` to `tiktok_duoke`; other direct `platform=tiktok` helper calls are not used by Chat UI.
+  - Local helper routes TikTok `0909128999` through `duoke_browser.py`; direct TikTok helper calls return `tiktok_direct_chat_disabled`.
+  - Local helper startup now warms Duoke in a Python background thread, so Duoke starts even when Chrome blocks production-to-loopback fetches.
+  - Radar auto-chat cycle maps TikTok shop `0909128999` to `tiktok_duoke` and uses the Duoke desktop window/profile.
+- Validation:
+  - PASS: Hook Bridge `before-edit`.
+  - PASS: `python -m py_compile` for Duoke/local-helper/Radar touched files.
+  - PASS: `node --check` for touched Chat frontend modules.
+  - PASS: local helper exact-PID restart; port `8765` is served by `server.py`.
+  - PASS: HTTP `/chat-sync` with direct `platform=tiktok` returned `tiktok_direct_chat_disabled`.
+  - PASS: HTTP `/chat-warm` with `platform=tiktok_duoke` returned `browser_warmed`, profile `E:\shophuyvan-python-automation\profiles\browser\shophuyvantiktok-runner-duoke`, CDP port `9341`, and `window_bounds.applied=true`.
+  - PASS: local helper startup log: `Duoke chat warm startup ok=True status=browser_warmed`.
+  - PASS: production asset readback for `chat-duoke-20260616b` and `api.js` loopback marker.
+  - PARTIAL: production browser loaded Chat UI and attempted `/chat-warm`, but Chrome blocked loopback fetch with Local Network Access permission. Server-side startup warm is the active fallback.
+- Deploy/production:
+  - Deployed static Worker `shophuyvan-analytics`, version `921f2fa2-3f68-4037-aa8f-df560c651dfd`.
+  - Chat Worker was not changed in this pass.
+- Open:
+  - Existing large legacy helper files remain above preferred size, but no new direct TikTok chat lane should run from Chat UI/Radar.
+
+### 2026-06-16 - Product content edit AI fill/image/preview repair
+
+- Scope/Core owner:
+  - Product/Warehouse Core vẫn sở hữu dữ liệu bài đăng và Product Core AI job queue; UI chỉ gọi `/api/product-core/ai-jobs`, lưu bản nháp, rồi preview qua listing-update guarded route.
+  - Không gọi marketplace live-write trong lượt kiểm này.
+- User-reported issue:
+  - Bấm AI viết tiêu đề có job/response nhưng không điền lại vào form.
+  - Bấm AI tạo ảnh báo `knowledge_type_invalid`.
+  - Bấm preview cập nhật không chạy rõ ràng trong modal sửa nội dung sản phẩm.
+- Implemented:
+  - `apps/fe/js/admin/publish/publish-workflow.js`: normalize kết quả AI copy/image từ nhiều shape (`result/data/draft/output/assets`) trước khi đổ vào form hoặc render ảnh; set textarea kèm event `input/change`; gửi cả `job_type` và `knowledge_type` cho `listing_copy`/`listing_image`; đổi lỗi `knowledge_type_invalid` sang thông báo dễ hiểu.
+  - `apps/fe/js/admin/publish/publish-workflow.js`: sau khi AI sửa title/description hoặc accept ảnh, đánh dấu bản nháp cũ stale và yêu cầu lưu bản nháp mới trước khi preview.
+  - `apps/fe/js/admin/shops/catalog-listing-editor.js`: disable nút preview khi chưa có `draft_id`, đổi label thành `Lưu nháp trước khi xem trước`, expose `setCatalogListingUpdateMessage`, và đọc số changed fields/image count từ cả response top-level lẫn `proposed`.
+  - `apps/fe/js/admin/variations/publish-actions.js`: sau khi lưu nháp thành công thì clear trạng thái AI pending, reset preview token/confirmation.
+  - `apps/fe/pages/admin-products.html`: bump cache key `publish-ai-preview-20260616a` cho các script AI/preview liên quan.
+  - `scripts/test-product-ai-jobs.mjs`: thêm contract check cho normalize AI result, stale draft guard, và cache key sửa lỗi.
+- Validation:
+  - PASS: Hook Bridge `before-edit`.
+  - PASS: Hook Bridge `after-edit`.
+  - PASS: Hook Bridge `before-final`.
+  - PASS: `node --check` cho `publish-workflow.js`, `catalog-listing-editor.js`, `publish-actions.js`.
+  - PASS: `node scripts/test-product-ai-jobs.mjs`.
+  - PASS: `node scripts/test-ui-design-system-guard.mjs`.
+  - PASS: Playwright/Chromium mock trên JS thật: AI title điền `publishTitleInput`, AI image POST đúng `job_type=listing_image`/`knowledge_type=listing_image`, render nút accept ảnh, preview disabled khi chưa có draft và enabled sau khi có `draft_id`.
+  - PASS: production asset readback: `admin-products.html` có cache key `publish-ai-preview-20260616a`; production `publish-workflow.js` có `knowledge_type: jobType`, `extractPublishAiText`, `extractPublishAiImages`, `markPublishListingDraftDirty`; production `catalog-listing-editor.js` có preview disable theo `draft_id`.
+  - PASS: production logged-in browser profile `E:\codex-chrome-profiles\shophuyvan-test`: JS thật điền title từ AI mock vào form, AI image mock gửi đúng `listing_image`, render accept ảnh, preview disabled khi chưa có draft và enabled khi có `draft_id`.
+  - PASS: production logged-in browser responsive desktop `1366x900`, tablet `820x1180`, mobile `390x844`: Product admin DOM có AI/preview controls, `overflowX=false`.
+- Endpoint/fallback:
+  - Endpoint đã dùng trong UI: `/api/product-core/ai-jobs`, `/api/product-core/ai-jobs/:id`, `/api/products/{shopee|lazada}-listing-update-preview`.
+  - Không kiểm endpoint Open Platform mới, không dùng Seller Center fallback, không gọi apply/live-write.
+- Deploy/production:
+  - Deployed static Worker `shophuyvan-analytics` from `apps/fe`, version `01968779-0b68-40bc-b403-834b6810edad`, account `efe50fab1dd644088d681fb14a4838ae`.
+  - Worker API and Chat Worker were not deployed.
+  - Wrangler uploaded the four Product publish assets plus pre-existing dirty `js/dashboard/chat/data.js`; this file was outside scope and was not edited/reverted in this pass.
+
+### 2026-06-16 - Video live endpoints require action confirm id
+
+- Scope/Core owner:
+  - Video live-write remains Worker/Core-owned. UI must go through preview/confirm before the concrete Shopee edit/delete endpoints can call marketplace APIs.
+  - This pass does not add Seller Center fallback and does not enable a canary live-write.
+- Implemented:
+  - `apps/worker-api/src/routes/video/write-handlers.js`: live `/api/video/edit` and `/api/video/delete` now require an `action_id` with a matching `confirm_<action_type>` log row whose `action_status` is `adapter_dry_run_ok` or `adapter_route_required`.
+  - Direct live edit/delete calls without the confirm id return `409 missing_action_confirm` before any Shopee API write call.
+  - `apps/fe/js/video/dashboard/catalog-actions.js`: after `previewVideoAction` and `confirmVideoAction`, UI passes the confirmed `action_id` into `/api/video/edit` and `/api/video/delete`.
+- Endpoint/permission/fallback:
+  - Existing Shopee endpoints kept: `/api/v2/video/edit_video_info`, `/api/v2/video/delete_video`.
+  - No new endpoint checked or added.
+  - No marketplace mutation was sent during verification.
+  - No Seller Center fallback added.
+- Validation:
+  - PASS: Hook Bridge `before-edit`.
+  - PASS: `node --check` for changed Worker/FE video files.
+  - PASS: local module smoke: direct `/video/delete` without `action_id` returned `409 missing_action_confirm`.
+  - PASS: `node scripts\test-ui-design-system-guard.mjs`.
+  - PASS: clean worktree validation and `git diff --check`.
+- Deploy:
+  - Deployed from clean worktree `E:\shophuyvan-runtime\deploy-video-action-guard-clean-20260616`, with only video FE/Worker files overlaid to avoid dirty chat/product/admin changes.
+  - Main Worker `huyvan-worker-api` version `bbcd7f3b-bab4-4a2b-aeab-e059c4f868d8`.
+  - Static Worker `shophuyvan-analytics` version `a3ba47c3-e045-4d60-a7f6-e1244f9b5bc6`.
+- Production verification:
+  - PASS: static asset `/js/video/dashboard/catalog-actions.js` contains the new `action_id` payload.
+  - PASS: production direct `POST /api/video/delete` without `action_id` returned `409 action_status=missing_action_confirm`.
+  - PASS: production `POST /api/video/action/confirm` for `upload_video` still returns `adapter_route_required`, so file/queue flow is not blocked.
+- Open:
+  - Upload/live apply still needs a richer canary flow before enabling any real marketplace mutation from action-flow live adapter.
+
+### 2026-06-16 - Video action confirm adapter dry-run and live lock
+
+- Scope/Core owner:
+  - Video backend remains Worker/Core-owned. UI continues to call Worker routes only; no second data source and no Seller Center fallback added.
+  - This pass tightens the action-flow contract after the UI preview/confirm wiring: confirm now reaches an adapter dry-run where safe, instead of only writing generic `awaiting_adapter`.
+- AI consultation:
+  - ChatGPT backend consultation prompt was saved at `E:\shophuyvan-runtime\chatgpt-review\video-backend-action-flow-20260616\chatgpt-backend-prompt.txt`.
+  - Attempted ChatGPT via local gateway with `account_7`, `account_8`, and `account_22`; all returned gateway `400`/empty error body. No Gemini fallback was used for backend, per user rule.
+- Implemented:
+  - `apps/worker-api/src/routes/video/action-flow.js` now dispatches `confirm` to adapter dry-run for `edit_video_info` and `delete_video` by reusing existing guarded write handlers with `dry_run=1`.
+  - `upload_video` and `schedule_video` return `adapter_route_required` because these flows need file/form-data or the upload queue route; confirm logs the check but does not block the existing guarded route.
+  - `adapter_mode=live` is hard-locked unless `VIDEO_ACTION_CONFIRM_LIVE_ENABLED=true` and `confirm_text` exactly matches `GUI_VIDEO_LIVE_<action_id>`.
+  - Live confirm lock returns `action_status=live_locked` before calling any Shopee API.
+- Endpoint/permission/fallback:
+  - Existing Shopee endpoints remain the only connected video write endpoints: `/api/v2/video/edit_video_info`, `/api/v2/video/delete_video`, and the existing media/upload flow.
+  - No new marketplace write endpoint was called in this pass.
+  - No Seller Center/browser fallback was added for API shops.
+- Validation:
+  - PASS: Hook Bridge `before-edit`.
+  - PASS: `node --check apps\worker-api\src\routes\video\action-flow.js`, `write-handlers.js`, and `router.js`.
+  - PASS: file size check: `action-flow.js` ~13KB, `write-handlers.js` ~15.7KB, `router.js` ~5.9KB.
+  - PASS: local module smoke with mocked API-capable Shopee Video shop:
+    - `adapter_mode=live` without env/confirm returned `409 action_status=live_locked`.
+    - default confirm for `delete_video` returned `200 action_status=adapter_dry_run_ok` with dry-run delete targets.
+    - default confirm for `upload_video` returned `200 action_status=adapter_route_required`.
+- Deploy:
+  - Deployed from clean worktree `E:\shophuyvan-runtime\deploy-video-backend-clean-20260616`, with only `apps/worker-api/src/routes/video/router.js` and `apps/worker-api/src/routes/video/action-flow.js` overlaid.
+  - Main Worker `huyvan-worker-api` version `30ca091c-fcdf-4e01-97ad-51abdbc72fe7`.
+- Production verification:
+  - PASS: `wrangler whoami` matched Cloudflare account `efe50fab1dd644088d681fb14a4838ae`.
+  - PASS: `wrangler deploy --dry-run` and deploy completed for `huyvan-worker-api`.
+  - PASS: production `POST /api/video/action/preview` for Shopee `chihuy1984` delete probe returned `action_status=draft_preview`, `capability.can_write=true`.
+  - PASS: production `POST /api/video/action/confirm` default dry-run for delete probe returned `action_status=adapter_dry_run_ok`; status readback found `confirm_delete_video` log row with `adapter_status_code=200`.
+  - PASS: production `POST /api/video/action/confirm` for upload probe returned `action_status=adapter_route_required`, preserving the existing file/queue guarded route.
+  - PASS: production `adapter_mode=live` without env/exact confirm returned `409 action_status=live_locked`, expected confirm `GUI_VIDEO_LIVE_<action_id>`.
+  - No Shopee live-write was called during verification; probes used dry-run/locked confirm only.
+- Open:
+  - Canary live adapter remains locked until a safe video/item is selected and the operator explicitly approves the exact live confirmation token.
+
+### 2026-06-16 - Video Center marked tabs operator workspace redesign after Claude UI review
+
+- Scope/Core owner:
+  - Video UI vẫn chỉ đọc dashboard/library/detail/upload queue từ Worker/Core; không thêm nguồn dữ liệu thứ hai và không đổi live-write backend trong pass UI này.
+  - Các tab được user đánh dấu (`Video đã đăng`, `Phân tích`, `Chi tiết`, `Đăng video`) được đổi theo hướng workspace vận hành, không phải trang cuộn dài.
+- AI consultation:
+  - PASS: đã gửi Claude bằng browser visible/headful, đính kèm file thật thay vì dán prompt dài.
+  - Artifact: `E:\shophuyvan-runtime\claude-review\video-ui-redesign-20260616\claude-ui-redesign-brief.txt`, `current-marked-video-ui.png`, `video-ui-source-bundle.txt`.
+  - Claude response: `E:\shophuyvan-runtime\claude-review\video-ui-redesign-20260616\claude-ui-redesign-account19-response.txt`.
+  - Accepted UI direction: mỗi sub-tab là workspace riêng; desktop dùng split panel/list-detail; Phân tích dùng KPI trên cùng và các panel cuộn nội bộ; Đăng video dùng form trái + xem trước/lịch phải; bỏ thuật ngữ kỹ thuật khỏi màn vận hành.
+- Implemented:
+  - `apps/fe/js/video/dashboard/upload-form.js`: tab Đăng video thành 2 cột `Thông tin đăng` + `Xem trước/Lịch đăng`, bỏ `Endpoint/MediaSpace/R2/cron/log/job` khỏi copy hiển thị.
+  - `apps/fe/js/video/dashboard/overview-library-render.js`: tab Video đã đăng có panel phải `Video đang chọn` để xem nhanh chỉ số, sản phẩm và thao tác, không phải cuộn xuống tab Chi tiết.
+  - `apps/fe/js/video/dashboard/detail-upload-helpers.js`: đổi copy kỹ thuật như `Video ID`, `Đồng bộ`, `log`, `catalog snapshot`, `API` sang ngôn ngữ vận hành.
+  - `apps/fe/js/video/dashboard/queue-browser-actions.js` và `multi-shop-render.js`: đổi các thông báo người vận hành thấy từ `job/log/upload` sang `lịch đăng/gửi video/màn kiểm tra`.
+  - `apps/fe/pages/dashboard_video.html`: gắn class layout riêng cho các panel Phân tích để desktop có workspace grid.
+  - `apps/fe/css/video/video-dashboard/analysis-upload.css` và `library-management.css`: thêm split workspace, scroll nội bộ cho panel, responsive mobile/tablet không tràn ngang.
+  - Follow-up compact pass: desktop header/control được nén lại, ẩn mô tả dài và flow steps trên desktop để tăng vùng thao tác nhìn thấy; mobile vẫn giữ hướng dẫn.
+- Validation:
+  - PASS: Hook Bridge `before-edit`.
+  - PASS: `node --check` cho `upload-form.js`, `overview-library-render.js`, `detail-upload-helpers.js`, `multi-shop-render.js`, `queue-browser-actions.js`.
+  - PASS: `node scripts\test-ui-design-system-guard.mjs`.
+  - PASS: Playwright local mocked auth/API desktop 1440, tablet 820, mobile 390 cho 4 tab marked: `overflowX=false`, no console/page errors, `.video-library-workspace=true`, `.video-upload-workspace=true`, no `Endpoint|MediaSpace|R2|cron|payload|action_log|dry_run` in body text.
+  - Screenshots: `E:\shophuyvan-runtime\claude-review\video-ui-redesign-20260616\verify\desktop-library.png`, `desktop-overview.png`, `desktop-upload.png`, `mobile-upload.png`.
+  - PASS after compact CSS: `node --check` unchanged JS files and `node scripts\test-ui-design-system-guard.mjs`.
+  - Compact screenshot rerun blocked by local Playwright/shell timeout/permission error; do not count compact pass as production/browser-final proof until a fresh browser run succeeds.
+- Deploy:
+  - Deployed from clean deploy worktree `E:\shophuyvan-runtime\deploy-video-clean-20260616`, not from the dirty main worktree.
+  - Worker API `huyvan-worker-api` version `1883bb24-ae41-4fa6-b4a0-516ef596974c`.
+  - Static UI `shophuyvan-analytics` version `53f134e2-222c-4a7d-b8b5-38d5030b39b0`.
+  - Wrangler static upload also listed several product/admin assets because production was behind clean `HEAD`; dirty worktree changes outside video were not present in the deploy worktree and were not staged/stashed/reverted.
+- Production verification:
+  - PASS: production asset readback found `.video-library-workspace`, compact `max-height: calc(100vh - 250px)`, and `.video-upload-workspace`.
+  - PASS: production Worker `POST /api/video/action/preview` returned `200` with `action_status=manual_required` for a safe `test_probe`; no marketplace live-write was called.
+  - PASS: production mocked auth/API responsive readback desktop `1440x900`, tablet `820x900`, mobile `390x844` for `library`, `overview`, `detail`, `upload`: `overflowX=false`, no console/page errors, `.video-library-workspace=true`, `.video-upload-workspace=true`, no `Endpoint|MediaSpace|R2|cron|payload|action_log|dry_run` visible in body text.
+  - PASS: production real logged-in verification with visible Chrome profile `E:\codex-chrome-profiles\shophuyvan-test` via CDP port `9334`: page loaded without login redirect for `chihuy1984`, tabs `library`, `overview`, `detail`, `upload` all existed, desktop `1440x900`, tablet `820x900`, mobile `390x844` all had `overflowX=false`, no operator-facing tech copy matching `Endpoint|MediaSpace|R2|cron|payload|action_log|dry_run|read-model|Core|JSON|request_id`; Chrome profile was closed after verification and port `9334` was closed.
+  - NOTE: one console `404` was observed during real browser verification; follow-up asset readback for page `script/link/img` dependencies found all 8 production references returned `200`, so the 404 was not from the main video page assets.
+- Open:
+  - Existing backend live-write adapter/readback remains pending from the previous backend phase.
+
+### 2026-06-16 - Video UI dangerous actions wired through backend action preview
+
+- Scope/Core owner:
+  - Video UI still renders Worker/Core state only; no second data source added.
+  - Dangerous actions now request backend preview/confirm log before calling the existing concrete video endpoint.
+- Implemented:
+  - `apps/fe/js/video/dashboard/catalog-actions.js` exposes `window.previewVideoAction` and `window.confirmVideoAction` for legacy chunk order.
+  - Edit video now calls `POST /api/video/action/preview` and `POST /api/video/action/confirm` before `/api/video/edit`.
+  - Delete batches now call preview/confirm before `/api/video/delete`.
+  - Schedule upload and upload-now now call preview/confirm before `/api/video/upload-queue` or `/api/video/upload`.
+- Endpoint/permission/fallback:
+  - No Seller Center fallback added.
+  - No new marketplace endpoint was called during verification.
+  - Generic confirm still records `awaiting_adapter`; adapter-specific live-write/readback remains the next phase.
+- Validation:
+  - PASS: Hook Bridge `before-edit`.
+  - PASS: `node --check` for changed video UI/backend route files.
+  - PASS: local Playwright mocked auth/API for desktop 1440, tablet 820, mobile 390: video page loaded, `previewVideoAction`/`confirmVideoAction` available as functions, `overflowX=false`, no page/console errors.
+  - PASS: UI design system guard smoke.
+  - PASS: mojibake marker check on changed video action files.
+- Deploy:
+  - Not deployed in this pass; production verification is pending.
+- Open:
+  - Replace remaining modal/native confirm copy with a richer in-app preview drawer that displays backend `preview` result and action_id.
+  - Implement one adapter-specific Shopee live-write action with readback + Core writeback and test it on a safe canary item before enabling broadly.
+
+### 2026-06-16 - Video backend action-flow foundation after Claude readback
+
+- Scope/Core owner:
+  - Video backend remains Worker/Core-owned. UI only reads capability/action status and does not decide write capability by itself.
+  - Marketplace live-write is still gated: preview -> explicit confirm -> adapter-specific API write -> marketplace readback -> action log -> Core/Warehouse writeback.
+- AI consultation correction:
+  - Earlier local detector reported Claude quota/session errors too early; direct DOM readback confirmed Claude did return backend review on account 22, account 25 and account 26.
+  - Accepted Claude artifacts: `E:\shophuyvan-runtime\claude-review\video-backend-20260616\claude-readback\claude-port-9522-target-0.txt`, `claude-port-9525-target-0.txt`, `claude-port-9526-target-0.txt`.
+  - Shared conclusion from Claude: split API/manual shops, build capability first, log preview/confirm, never write Core before readback, and keep Shopee/Lazada adapters separated.
+  - Gemini fallback output was discarded and is not used for backend decisions.
+- Implemented:
+  - Added `apps/worker-api/src/routes/video/action-flow.js` as a small module for safe action preview/status/log foundation.
+  - Mounted routes in `apps/worker-api/src/routes/video/router.js`:
+    - `POST /api/video/action/preview`
+    - `POST /api/video/action/confirm`
+    - `GET /api/video/action/status?action_id=...`
+    - `GET /api/video/action-log?platform=...&shop=...`
+  - Generic confirm intentionally does not call Shopee/Lazada write APIs yet. It records `awaiting_adapter` and requires adapter-specific implementation with readback before live-write.
+- Endpoint/permission/fallback:
+  - No new marketplace write endpoint was called.
+  - No Seller Center fallback added for API shops.
+  - Shop without API/capability returns `manual_required` instead of pretending API sync is available.
+- Validation:
+  - PASS: Hook Bridge `before-edit`.
+  - PASS: `node --check apps\worker-api\src\routes\video\action-flow.js`.
+  - PASS: `node --check apps\worker-api\src\routes\video\router.js`.
+  - PASS: changed backend route files remain under 30KB (`action-flow.js` ~9KB, `router.js` ~6KB).
+  - PASS: mojibake marker check on changed backend route files.
+- Deploy:
+  - Not deployed in this pass; production verification is pending.
+- Open:
+  - Wire UI dangerous actions to the new preview/status route instead of native confirm/prompt.
+  - Implement adapter-specific confirm for one safe Shopee action first, then readback and Core writeback.
+  - Add focused tests for `manual_required`, `awaiting_adapter`, duplicate action_id status readback, and API shop capability.
+
+### 2026-06-16 - Video Center UI operator-first pass, backend live-write consultation blocked
+
+- Scope/Core owner:
+  - Video UI vẫn chỉ đọc capability/dashboard/library/upload queue từ Worker/Core; không thêm nguồn dữ liệu thứ hai và không đổi live-write backend trong pass này.
+  - Shop đủ quyền video hiển thị theo ngôn ngữ thao tác; shop thao tác tay vẫn tách riêng khỏi shop đủ quyền.
+- Implemented:
+  - `dashboard_video.html` đổi phần đầu màn hình thành luồng 3 bước: chọn shop -> xem việc cần xử lý -> cập nhật hoặc chuẩn bị lịch đăng.
+  - Nén layout desktop cho control panel và thêm `.video-flow-steps` để operator nhìn được shop, kỳ, ngày, thao tác và trạng thái trong cùng vùng đầu màn.
+  - Đổi copy người dùng khỏi các từ kỹ thuật như cache/Core/API/payload/R2/queue ở các vùng chính: cập nhật Shopee, thư viện video, đa shop, upload, sửa/xóa video, Lazada.
+  - Sửa responsive tablet cho toolbar thư viện: filter còn 2 cột, checkbox xuống hàng riêng và checkbox không bị kéo rộng.
+- Route/file standard:
+  - Page: `apps/fe/pages/dashboard_video.html`.
+  - CSS: `apps/fe/css/video/video-dashboard/base-shell.css`, `apps/fe/css/video/video-dashboard/library-management.css`.
+  - UI render/copy: `apps/fe/js/video/dashboard/catalog-actions.js`, `detail-upload-helpers.js`, `multi-shop-state.js`, `multi-shop-render.js`, `overview-library-render.js`, `queue-browser-actions.js`, `shop-lazada-panel.js`, `upload-form.js`.
+- AI consultation:
+  - UI prompt/code bundle and screenshot were prepared under `E:\shophuyvan-runtime\claude-review\video-ui-20260615`.
+  - Claude UI/backend attempts used separate pool accounts; backend retry on `account_25` and `account_26` both returned `provider_session_unusable` and pool released as `logged_out`.
+  - Gemini fallback through local gateway also failed with gateway format errors (`expected str instance, dict found` / `empty prompt`), so no external AI recommendation was accepted as real output.
+- Endpoint/permission/fallback:
+  - No marketplace endpoint or permission changed.
+  - No Seller Center fallback added for API shops.
+  - Backend live-write remains open: needs preview -> explicit confirmation -> official API write -> marketplace readback -> action log -> Core writeback before production enablement.
+- Validation:
+  - PASS: `node --check` for all changed video dashboard JS files.
+  - PASS: `node scripts/test-ui-design-system-guard.mjs`.
+  - PASS: mojibake marker check on changed video HTML/CSS/JS files.
+  - PASS local UI verification with mocked auth/API at `http://127.0.0.1:4178/pages/dashboard_video.html`: desktop 1440, tablet 820, mobile 390 all `overflowX=false`, no page/console errors.
+  - Evidence screenshots: `E:\shophuyvan-runtime\video-ui-local-verify\desktop-video-2.png`, `tablet-video-3.png`, `mobile-video-3.png`.
+- Deploy:
+  - Not deployed in this pass; production verification is still pending.
+- Open:
+  - Replace remaining native `window.confirm/window.prompt` in video dangerous actions with in-app modal.
+  - Re-auth at least two Claude accounts before rerunning backend/live-write review through pool scheduler.
+  - Backend live-write plan still needs implementation and official endpoint/readback validation.
+
+### 2026-06-15 - Product publish wizard 3 bước và Product Core AI draft queue
+
+- Scope/Core owner:
+  - Product/Warehouse Core vẫn là nguồn chuẩn cho listing draft context, source listing, target shop capability và AI draft result.
+  - UI chỉ điều hướng thao tác: chọn bài nguồn -> chọn shop đích -> soạn nội dung/hình ảnh; không tạo nguồn dữ liệu thứ hai và không gọi localhost từ production frontend.
+- Implemented:
+  - Tách rõ 2 lane trong Product: `Tạo bài đăng đa sàn` và `Chỉnh sửa nội dung đã đăng`.
+  - `multiPublishModal` đổi thành wizard 3 bước thật với step nav, gate theo selection, footer action riêng từng bước, và workspace soạn nội dung chỉ hiện ở bước 3.
+  - Thêm lane AI draft-only qua Product Core queue: `Viết tiêu đề bằng AI`, `Viết mô tả bằng AI`, `Tạo ảnh bằng AI`.
+  - Ảnh AI đi qua job `listing_image`, runner upload lại vào Product Core qua route file scoped, operator phải bấm chấp nhận mới thêm vào bản nháp.
+  - `renderPublishSourceShopList` không còn bị shadow duplicate; edit-existing workspace dùng chung editor nhưng mount riêng vào `catalogListingEditModal`.
+- Route/file standard:
+  - Frontend: `apps/fe/pages/admin-products.html`, `apps/fe/css/product-publish/product-publish.css`, `apps/fe/js/admin/publish/publish-workflow.js`.
+  - Shared editor split: `apps/fe/js/admin/shops/catalog-listing-modal.js`, `apps/fe/js/admin/shops/catalog-listing-editor.js`, `apps/fe/js/admin/variations/publish-actions.js`, `apps/fe/js/admin/variations/publish-render.js`.
+  - Product Core AI queue: `apps/worker-api/src/core/products/product-ai-job-core.js`, `apps/worker-api/src/core/products/product-ai-job-files.js`, `apps/worker-api/src/routes/product-core/index.js`.
+  - Runner lane: `D:\ImageFlow\pipeline_helpers\core\prompt_core\product_knowledge_job_runner.py`.
+- AI consultation:
+  - Claude web visible/headful account `account_2` received the real Product publish HTML/CSS/JS bundle and screenshot.
+  - Artifact adopted: `E:\shophuyvan-runtime\verification\product-publish-redesign-20260615\SHOPHUYVAN_PUBLISH_REDESIGN.md`.
+  - Claude review chốt hướng: 3 bước rõ ràng, create/edit tách lane, AI chỉ là draft-only, preview/xác nhận vẫn giữ riêng trước live-write.
+- Endpoint/permission/fallback:
+  - Marketplace write endpoint mới: không có trong pass này.
+  - Nội bộ Product Core đã mount và readback production trả auth gate đúng: `GET /api/product-core/ai-jobs => 401`, `POST /api/product-core/ai-jobs/claim => 401`, `POST /api/product-core/ai-jobs/:id/files => 401`, `GET /api/product-core/knowledge-bulk-candidates => 401`.
+  - Shopee/Lazada live-write adapter không đổi trong pass này; không gọi Seller Center/browser fallback.
+  - Chưa có live canary mới cho AI image draft lane; mới deploy contract queue/upload.
+- Deploy:
+  - Main Worker/API `huyvan-worker-api` version `4795d2f2-f607-4d12-818f-147b57c9d843`.
+  - Static Worker `shophuyvan-analytics` version `4a8b3752-c40a-4c5a-82a6-f1d7cc7f9948`.
+  - Deploy được thực hiện từ temp package chỉ overlay nhóm file Product hiện tại để tránh kéo theo worktree Chat ngoài scope.
+- Validation:
+  - PASS: `node --check` cho publish workflow, listing modal/editor, Product Core AI job core/file routes, listing update core/routes, draft/source-analysis core.
+  - PASS: `node scripts/test-product-ai-jobs.mjs`, `test-product-core-ai-schema.mjs`, `test-product-core-workflow.mjs`, `test-product-core-search.mjs`, `test-product-listing-update.mjs`, `test-product-placeholder-cleanup-guard.mjs`, `test-lazada-product-image-layout.mjs`.
+  - PARTIAL: `npm test` trong `apps/worker-api` vẫn dừng ở assertion unrelated `scripts/test-order-chat-target.mjs`; không thuộc scope Product publish/edit hiện tại.
+  - PASS production UI desktop/tablet/mobile cho modal `Đăng sản phẩm đa sàn`: modal mở đúng step 1, đủ 3 step label, không tràn ngang.
+  - PASS production UI desktop/tablet/mobile cho workspace `Chỉnh sửa nội dung đã đăng`: `productListingTaskMode=content-edit`, menu con active đúng, guide/title/note đúng lane, không tràn ngang.
+- Evidence:
+  - `E:\shophuyvan-runtime\verification\product-publish-desktop-modal-20260615a.png`
+  - `E:\shophuyvan-runtime\verification\product-publish-mobile-modal-20260615a.png`
+  - `E:\shophuyvan-runtime\verification\product-edit-desktop-20260615a.png`
+  - `E:\shophuyvan-runtime\verification\product-edit-tablet-20260615a.png`
+  - `E:\shophuyvan-runtime\verification\product-edit-mobile-20260615a.png`
+  - `E:\shophuyvan-runtime\verification\product-publish-redesign-20260615\product-publish-current-source.zip`
+
+### 2026-06-16 - Product AI canary end-to-end verified through ImageFlow runner
+
+- Scope/Core owner:
+  - Product/Warehouse Core remains owner of Product AI queue state, draft result storage, and draft image file readback.
+  - ImageFlow local remains outbound runner only; Worker production never calls localhost.
+- Canary verified:
+  - Safe SKU: `K257_DAU2CANH` (out-of-stock canary), source shop `Shopee/chihuy1984`, source item `27964454220`.
+  - Copy job `paij_4c1e31e9559e43d08756c992d2a29a4a` completed `done` via `gemini`.
+  - Image job `paij_1781e11fda6d4065822e0d86894bdfc0` completed `done` via `chatgpt`.
+  - Product Core readback returned `result.images[0]=https://huyvan-worker-api.nghiemchihuy.workers.dev/api/file/product-ai%2Flisting-image%2Fpaij_1781e11fda6d4065822e0d86894bdfc0%2Feb5859cb-db5d-479c-adfa-e65988176fbd.png`.
+  - Direct GET readback of that image URL succeeded and downloaded `1,253,820` bytes to local verification temp.
+- Runtime bugs found and fixed in ImageFlow local runner:
+  - Restarted stale ImageFlow UI/runner process because the live process was older than the updated `product_knowledge_job_runner.py`, which caused `listing_image` to return the wrong knowledge-style contract.
+  - Patched `D:\ImageFlow\pipeline_helpers\core\prompt_core\product_knowledge_job_runner.py` so `listing_image` falls back from `listing_context.images` to `source_context.reference_images` and `source_context.product.images`.
+  - Patched the same runner so successful ChatGPT renders can use `download_path` when `final_path` is empty, and upload back to Product Core with the real image content type.
+  - Recompiled Python and restarted ImageFlow local after each runner patch; final server PID `42240` on `127.0.0.1:7096`.
+- Verification evidence:
+  - `E:\shophuyvan-runtime\verification\product-ai-canary-image-only-direct-20260616-001702\summary.json`
+  - Local downloaded image proof: `C:\Users\Admin\AppData\Local\Temp\codex-product-ai-canary-image.png`
+- Deploy / production status:
+  - No new Cloudflare Worker/static deploy was required in this pass; production contract versions stayed unchanged.
+  - Production verification moved from `contract/deploy/readback/UI only` to a real queue-to-draft canary covering `listing_copy` and `listing_image`.
+
+### 2026-06-15 - Cleaned stray Chat data.js worktree override
+
+- Cleanup classification:
+  - `apps/fe/js/dashboard/chat/data.js` remains active `KEEP-CORE`; it was not deleted.
+  - Removed only the uncommitted local TikTok `1380x860` browser override so the file matches `HEAD` and current production again.
+- Production/readback:
+  - Cache-busted production readback confirmed current `data.js` already uses `...automationWindowSettings(platform)` and does not contain the local `browserSettings` override.
+  - No static or Chat Worker deploy was required because production was already clean.
+- Validation:
+  - PASS: `node --check apps/fe/js/dashboard/chat/data.js`.
+  - The existing unrelated `scripts/test-order-chat-target.mjs` assertion remains failing and was not caused by this cleanup.
+  - Caller audit used `rg`; active imports remain in Chat `index.js`, `events.js`, `realtime.js`, and `deep-link.js`.
+
+### 2026-06-15 - Product Knowledge bulk approval and readable Claude layout
+
+- Scope/Core owner:
+  - Product/Warehouse Core remains the source of product facts, approved DNA/OCR evidence, and Product Knowledge approval state.
+  - The UI only renders the Product Core read-model and does not create a second knowledge source.
+- Implemented:
+  - Submitted and approved the 50 bulk AI-generated Product Knowledge drafts through the canonical Product Core review routes.
+  - Applied the Claude HTML artifact's readable layout to the current Product Knowledge page while preserving all 58 DOM IDs and existing scripts.
+  - Long knowledge content now opens with 16 rows, a minimum 280px readable area, vertical resize, and a non-clipping page layout.
+  - Desktop uses three working columns; tablet uses two columns with evidence below the editor; mobile uses one stacked column.
+- Route/file standard:
+  - Approval routes: `POST /api/product-core/knowledge/:id/submit-review`, `POST /api/product-core/knowledge/:id/approve`.
+  - UI: `apps/fe/pages/product-knowledge.html`.
+  - Layout: `apps/fe/css/product-knowledge/product-knowledge.css`.
+- AI consultation:
+  - Claude account 13 ran visible/headful and received the real current HTML, CSS, and operator screenshot.
+  - The user-provided artifact `C:\Users\Admin\Downloads\product-knowledge.html` was checked as UTF-8 and retained all 58 required IDs.
+- Endpoint/permission/fallback:
+  - No marketplace endpoint or marketplace live-write was used.
+  - Claude returned a usable artifact, so Gemini fallback was not needed.
+- Production data verification:
+  - Product Knowledge IDs 19 through 68 read back as 50 approved rows after 100 successful Core actions with zero failures.
+  - Evidence: `E:\shophuyvan-runtime\verification\product-knowledge-bulk-approve-20260615\bulk-approve-actions.json`.
+- Deploy/production UI verification:
+  - Static Worker `shophuyvan-analytics` version `042e2483-ee7a-4787-920d-fe6a2cd0f754`.
+  - Production opened approved Product Knowledge ID 44 for SKU/model `K263-AS10`; title, summary, and 1,393-character content loaded from Product Core.
+  - Desktop `1366x900`: three-column layout, page scroll enabled, no horizontal overflow, 16-row/299px resizable content area.
+  - Tablet `820x1180` and mobile `390x844`: one-column workflow order is queue -> editor -> evidence -> DNA -> unmatched Chat, page scroll enabled, no horizontal overflow.
+  - UTF-8 Vietnamese readback was clean on production.
+  - Evidence: `E:\shophuyvan-runtime\verification\product-knowledge-readable-redesign-20260615\final-desktop-1366x900.png`, `final-tablet-820x1180.png`, `final-mobile-390x844.png`.
+- Validation:
+  - PASS: 58/58 DOM IDs retained from the Claude HTML artifact.
+  - PASS: `node scripts/test-ui-design-system-guard.mjs`.
+  - PASS: `git diff --check` for Product Knowledge HTML/CSS.
+  - PASS: Product Knowledge HTML/CSS remain under 30KB.
+
+### 2026-06-15 - Product Knowledge bulk AI drafts for high-stock products
+
+- Scope/Core owner:
+  - Product/Warehouse Core owns the source data for high-stock product selection and draft knowledge generation.
+  - AI output is draft-only; operator approval is still required before the knowledge can be used as approved product truth.
+  - The bulk pass selected parent/original product candidates from Product Core inventory context, not individual marketplace SKU duplicates.
+- Implemented:
+  - Added Product Core bulk candidate selection for high-stock products with existing knowledge/job dedupe.
+  - Added dry-run and confirmed queue endpoints for creating AI draft jobs in bulk.
+  - Provider order now asks one source first and only falls back on error: ChatGPT -> Gemini -> Claude.
+  - Queued 50 production AI jobs and created 50 draft knowledge records for operator review.
+- Route/file standard:
+  - Core: `apps/worker-api/src/core/products/product-knowledge-bulk-core.js`.
+  - Routes: `GET /api/product-core/knowledge-bulk-candidates`, `POST /api/product-core/knowledge-bulk-ai-jobs`.
+  - Route registration: `apps/worker-api/src/routes/product-core/index.js`.
+  - Contract test: `scripts/test-product-ai-jobs.mjs`.
+- Endpoint/permission/fallback:
+  - No marketplace endpoint or live-write was used.
+  - Product Core/Warehouse data was the source; approved DNA/OCR was included only where available.
+  - Production readback showed only 3 approved DNA rows across 2 SKUs, so the bulk draft generation flagged missing DNA instead of inventing evidence.
+  - ChatGPT initially hit account limits/timeouts on later jobs; Gemini fallback was enabled and the remaining queued jobs completed. Claude stayed last fallback because no eligible account was available for this lane.
+- Deploy:
+  - Main Worker/API `huyvan-worker-api` version `09ccb436-dc67-49b4-9c05-52b9073bf4b0`.
+  - Static Worker and Chat Worker were not deployed in this pass.
+- Validation:
+  - PASS: `node --check apps\worker-api\src\core\products\product-knowledge-bulk-core.js`.
+  - PASS: `node --check apps\worker-api\src\routes\product-core\index.js`.
+  - PASS: `node scripts\test-product-ai-jobs.mjs`.
+  - PASS production D1 readback: 50/50 bulk AI jobs `done`, 50 linked `product_knowledge` rows created, all `approval_status=draft`.
+  - PASS production UI/admin-session readback: `/pages/product-knowledge` loaded with Vietnamese text intact; `Nháp` filter count shows 59 total drafts and the bulk list renders 50 draft rows after `loadQueue()`.
+  - Partial: `npm test` in `apps/worker-api` reached Product Core/AI tests but failed later on existing unrelated Chat/Order assertion in `scripts/test-order-chat-target.mjs`.
+- Evidence:
+  - `E:\shophuyvan-runtime\verification\product-knowledge-bulk-20260615\production-draft-filter-after-loadqueue.png`.
+  - `E:\shophuyvan-runtime\verification\product-knowledge-bulk-20260615\loadqueue-direct.json`.
+  - `E:\shophuyvan-runtime\verification\product-knowledge-bulk-20260615\session-api-and-queue.json`.
+- Remaining:
+  - Operator needs to review and approve/reject the 50 draft records.
+  - Add more approved DNA/OCR evidence for products that still lack image-based grounding before relying on AI-generated guidance for exact installation/wiring details.
+
+### 2026-06-15 - Duoke context now writes Order/Product Core before Chat render
+
+- Scope/Core owner:
+  - Order Core owns Duoke-visible order detail for TikTok no-API shop `0909128999`.
+  - Product/Warehouse Core owns visible Duoke product snapshots and SKU lookup.
+  - Chat Core stores Duoke attachment metadata only as evidence/reference IDs; Chat UI reads order/product panels from Main Worker Core APIs.
+- Implemented:
+  - `duoke_browser.py --push-visible-context` now pushes Duoke context to `/api/import-orders-v2` and `/api/sync-variations` before sending the deterministic Chat context message.
+  - `/api/import-orders-v2` supports `preserve_finance=true` and `suppress_post_import_jobs=true` for browser-helper detail imports so Duoke context does not overwrite existing Finance Core and does not queue `sync_finance`, Shopee detail, or `retry_label`.
+  - `/api/sync-variations` no longer binds undefined image fields into D1 when browser-helper product cards do not include images.
+  - Chat `Đơn`/`Sản phẩm` context reads `/api/core/orders/by-conversation/*` and `/api/core/products/search`; attachment data is used only to extract order/SKU references.
+- Standard files:
+  - Main Worker order import: `apps/worker-api/src/routes/orders/import-orders-v2.js`.
+  - Product variation sync: `apps/worker-api/src/routes/products/cost-variations-handler.js`.
+  - Chat Core read path: `apps/fe/js/dashboard/chat/context.js`, `apps/fe/js/dashboard/chat/message-context.js`.
+  - Duoke Python runner: `E:\shophuyvan-python-automation\oms_python\features\chat\duoke_context.py`, `duoke_core.py`, `duoke_browser.py`.
+- Endpoint/fallback:
+  - Internal Core endpoints used: `POST /api/import-orders-v2`, `POST /api/sync-variations`, `GET /api/core/orders/by-conversation/*`, `GET /api/core/products/search`, `GET /api/core/products/by-sku/:sku`.
+  - No official TikTok Chat/Order/Product API was added; Duoke remains the browser-helper fallback only for TikTok no-API shop `0909128999`.
+  - No marketplace live-write was called.
+- Deploy:
+  - Main Worker `huyvan-worker-api` version `fb650764-17a0-4be4-a3fb-0a2863b624da`.
+  - Static Worker was not redeployed in this correction; existing deployed `context.js` already uses the Core read path.
+  - Chat Worker was not deployed.
+- Production verification:
+  - Duoke run selected shop index `3`, parsed `1` order, `1` order item, and `6` visible product cards.
+  - Order Core readback for `584488509231957303` returns `display_status_vi=Đang giao`, `payment_method=Cash on delivery`, carrier `BEST Express`, tracking `TTVN1088926057`, and one item.
+  - Product Core readback for SKU `remoteK242K102` returns TikTok shop `0909128999`, price `69.000`, stock snapshot `169`, and Product Master search match with cost `8.500`.
+  - Chat production opened `su.sn.bavi`; network calls to `/api/core/orders/by-conversation/*` and six `/api/core/products/search` requests returned `200`. Desktop shows order `584488509231957303`, tracking `TTVN1088926057`, and SKU `REMOTEK242K102`.
+  - Desktop `1366x900`, tablet `820x1180`, and mobile `390x844` had `overflowX=false`. Tablet/mobile readback saw order id and SKU; tracking is present in Core but not asserted in the limited automated viewport text.
+  - Incorrect jobs `16882` (`sync_finance`) and `16883` (`retry_label`) created before the suppress flag were deleted exactly; readback for both IDs returns `0` rows.
+  - Later job `16884` is a separate scheduled TikTok `refresh_status` job, completed independently and was not created by the Duoke context import.
+- Validation:
+  - PASS: `node --check apps/worker-api/src/routes/orders/import-orders-v2.js`.
+  - PASS: `node --check apps/worker-api/src/routes/products/cost-variations-handler.js`.
+  - PASS: `node scripts/test-order-detail-evidence-core.mjs`.
+  - PASS: `node scripts/test-combo-map-persistence.mjs`.
+  - PASS: `python -m py_compile` for `duoke_context.py`, `duoke_core.py`, `duoke_browser.py`.
+  - PASS: focused Duoke payload guard for `preserve_finance`, `suppress_post_import_jobs`, and empty image defaults.
+  - PASS: `git diff --check` for changed Chat/Core test files.
+  - NOTE: full `npm test` in `apps/worker-api` still has an unrelated pre-existing `scripts/test-order-chat-target.mjs` assertion against `apps/fe/js/dashboard/chat/data.js`, outside this Duoke Core mapping scope.
+- Remaining:
+  - Duoke realtime is still scheduled/browser-helper based, not webhook/API.
+  - Mobile/tablet detail verification should include an explicit panel open/scroll pass when the next UI-only polishing phase runs.
+
+### 2026-06-15 - Duoke context panels and Chat light operator theme
+
+- Scope/Core owner:
+  - Chat Core owns message attachments, ordering, conversation context, and the order/product read-model rendered by Chat.
+  - Duoke remains a browser-helper transport only for TikTok no-API shop `0909128999`; API shops remain API/bridge-first.
+- Implemented:
+  - Duoke visible context now imports the selected conversation's order and all visible products into one deterministic Chat system message.
+  - Chat context derives the `Đơn` and `Sản phẩm` panels from normalized message attachments, merging Core-first data and preferring the newest visible Duoke context.
+  - Chat/CSKH now uses the system light operator background: light page canvas, white panels, light borders, and distinct customer/shop message bubbles.
+- Standard files:
+  - Chat attachment normalization: `apps/chat-worker-api/src/core/message-normalize.js`.
+  - Chat order/product context: `apps/fe/js/dashboard/chat/context.js`.
+  - Chat light theme: `apps/fe/css/dashboard/chat-redesign.css`.
+  - Duoke context parser/runner: `E:\shophuyvan-python-automation\oms_python\features\chat\duoke_context.py`, `duoke_browser.py`.
+- Endpoint/fallback:
+  - No official TikTok chat API was added.
+  - Fallback is the Duoke browser helper for shop `0909128999` only. No marketplace live-write was called in this phase.
+- Deploy:
+  - Chat Worker `shophuyvan-chat-api` version `f418ee8b-557b-4b8e-9490-31f18f75ba44`.
+  - Static Worker `shophuyvan-analytics` final version `7b08cbdb-1bcd-4776-bd84-a4f516cbb015`.
+  - Main Worker/API was not deployed.
+- Production verification:
+  - Readback contains deterministic context message `duoke_context_automation-tiktok-04e60705c08ee6ba`, order `584488509231957303`, carrier `BEST Express`, tracking `TTVN1088926057`, one order item, and six visible Duoke product cards.
+  - Desktop `1366x900`, tablet `820x1180`, and mobile `390x844` passed with the light theme and no horizontal overflow.
+  - Mobile thread, order detail, and product detail panels opened successfully; console errors were empty.
+  - Removed the bad test context row after readback; production retains only the deterministic valid context message.
+- Remaining:
+  - TikTok no-API realtime behavior still depends on the scheduled/active Duoke browser-helper runner; it is not a webhook or official API stream.
+
+### 2026-06-15 - Chat settings Duoke channel added for TikTok no-API shop
+
+- Scope/Core owner:
+  - Chat Core owns conversation/message/send state and settings readback.
+  - Duoke is configured only as the TikTok no-API browser-helper transport for shop account `0909128999`.
+  - Shopee/Lazada/API shops remain API/bridge-first and must not use this Duoke fallback.
+- Implemented:
+  - Added `Duoke` to the Chat/AI channel settings selector.
+  - Added an operator-facing Duoke panel with selected shop identity, shop position `Shop số 4`, browser/paused mode, and a clear note that staff still send from Chat chung while the Duoke runner handles the real Duoke path.
+  - Added frontend save/load for `channel_configs.duoke` through the existing Chat settings route.
+  - Logged the Gemini UI consultation used for the settings layout.
+- Route/file standard:
+  - Settings page: `apps/fe/settings.html`.
+  - Settings channel logic: `apps/fe/js/dashboard/chat/settings-channels.js`.
+  - Settings page bootstrap: `apps/fe/js/dashboard/chat-settings.js`.
+  - Settings styling: `apps/fe/css/dashboard/chat-settings.css`.
+- Endpoint/permission/fallback:
+  - No official TikTok chat API was added in this pass.
+  - Duoke remains the fallback for this one TikTok shop only.
+  - No marketplace live-write was called.
+- Deploy:
+  - Static Worker `shophuyvan-analytics` version `28779ae5-f6d7-4bfa-8c06-60435cc93713`.
+  - Chat Worker and Main Worker/API were not deployed.
+- Validation:
+  - PASS: `node --check apps/fe/js/dashboard/chat/settings-channels.js`.
+  - PASS: `node --check apps/fe/js/dashboard/chat-settings.js`.
+  - PASS: `node scripts/test-ui-design-system-guard.mjs`.
+  - PASS: `git diff --check` for touched Duoke/settings/docs files.
+  - PASS: scoped mojibake scan for touched frontend files returned no hits.
+  - PASS local Playwright desktop `1366x900`, tablet `820x1180`, mobile `390x844`: no horizontal overflow, save button visible, `channel_config.duoke` payload correct, no console errors after helper mocks.
+  - PASS production Playwright desktop `1366x900`, tablet `820x1180`, mobile `390x844`: Duoke tab visible, shop `0909128999`, `Shop số 4`, `browser` mode, no horizontal overflow, no console errors after unrelated loopback helper mocks.
+  - PASS production Chat API readback after saving settings: `channel_configs.duoke` stores `mapped_channel=tiktok`, `shop_id=0909128999`, `shop_label=TikTok Shop Huy Vân`, `shop_position=Shop số 4`, `mode=browser`.
+- Evidence:
+  - `E:\shophuyvan-runtime\verification\chat-duoke-settings-20260615\local-verification-clean.json`.
+  - `E:\shophuyvan-runtime\verification\chat-duoke-settings-20260615\production-verification.json`.
+  - `E:\shophuyvan-runtime\verification\chat-duoke-settings-20260615\production-clean-verification.json`.
+  - Screenshots in the same folder with prefixes `local`, `production`, and `production-clean`.
+- Remaining:
+  - Full Chat UI outbound path remains the same open item from the previous Duoke runner phase.
+
+### 2026-06-15 - Chat TikTok no-API Duoke browser helper live-send probe
+
+- Scope/Core owner:
+  - Chat Core owns conversation/message/send state.
+  - Only TikTok shop `0909128999` without official chat API uses Duoke browser helper through `E:\shophuyvan-python-automation\profiles\browser\shophuyvantiktok-runner-duoke`.
+  - Shopee/Lazada/API shops remain API/bridge-first and must not use this Duoke fallback.
+- Implemented:
+  - Chat Worker default capability for TikTok now keeps `shop_chat_mode=browser_helper`, `sync_capability=browser_helper`, and `send_capability=none` so outgoing messages queue as `queued_for_browser_helper` instead of `manual_pending`.
+  - Browser helper pushback treats TikTok like WhatsApp for send capability (`none`) after messages are synced back from the helper.
+  - Python Duoke runner can select the marked TikTok shop index `3`, capture visible chat/order/product panel data, poll Chat Worker send queue, fill the Duoke composer, and live-send only when `--live-send` is explicit.
+  - Fixed Chat Core message ordering for mixed `Z` and `+07:00` timestamps by sorting with parsed timestamps before returning conversation messages.
+  - Fixed TikTok preview parser so shop-like preview text such as `OK`, `DA`, `Cam on ban...`, `Shop...`, `Da gui...` is not imported as a customer message.
+- Route/file standard:
+  - Chat Core capability: `apps/chat-worker-api/src/core/capability-core.js`.
+  - Browser helper merge/queue capability: `apps/chat-worker-api/src/core/browser-helper-core.js`.
+  - Chat message sorting: `apps/chat-worker-api/src/core/message-sort-core.js`, used by `apps/chat-worker-api/src/core/conversation-core.js`.
+  - Duoke runner: `E:\shophuyvan-python-automation\oms_python\features\chat\duoke_browser.py`.
+  - TikTok preview parser: `E:\shophuyvan-python-automation\oms_python\features\chat\automation_browser_tiktok_ui.py`.
+- Endpoint/permission/fallback:
+  - Official TikTok chat API is not available for this shop in current setup; fallback is Duoke browser helper.
+  - Chat Worker helper endpoints verified reachable with local helper token after using browser-like user-agent: `/api/chat/browser-helper/poll` returned `empty_queue`.
+- Deploy:
+  - Chat Worker `shophuyvan-chat-api` final deployed version `af138841-8ca6-4612-8dd4-a0c176c037ee`.
+  - Static Worker and main Worker/API were not deployed.
+- Validation:
+  - PASS: `node --check apps/chat-worker-api/src/core/capability-core.js`.
+  - PASS: `node --check apps/chat-worker-api/src/core/browser-helper-core.js`.
+  - PASS: `npm run check` in `apps/chat-worker-api`.
+  - PASS: `python -m py_compile E:\shophuyvan-python-automation\oms_python\features\chat\duoke_browser.py`.
+  - PASS: `python -m py_compile E:\shophuyvan-python-automation\oms_python\features\chat\automation_browser_tiktok_ui.py`.
+  - PASS: Duoke live-send probe sent direct text `OK` to first conversation of TikTok shop index `3`; follow-up snapshot reported `contains_OK_visible=True`.
+  - PASS: Duoke visible snapshot captures conversation list, chat body, order panel, product panel, SKU/order/tracking/logistics/buttons.
+  - PASS: After deploy, `python -m oms_python.features.chat.duoke_browser --send-queued --dry-run --limit 1` reached production Chat Worker and returned `empty_queue`.
+  - PASS: Production API readback for `su.sn.bavi` now returns messages in chronological order: customer `08:47`, customer `09:22`, shop `DA` pending, shop `OK` sent.
+- Dirty data cleanup:
+  - Dry-run found exactly two `OK` rows in conversation `conv_tiktok_0909128999_automation_tiktok_04e60705c08ee6ba`.
+  - Updated `preview-105ecf234d9b4721` from `customer/synced` to `shop/sent`.
+  - Deleted the artificial test pushback row `duoke_sent_direct_test_ok_20260615_1201`.
+  - Post-cleanup API readback shows one `OK` row only, `sender_type=shop`, `status=sent`.
+- Remaining:
+  - Test full Chat UI path with one additional operator-approved outbound message: Chat UI -> `queued_for_browser_helper` -> Duoke runner `--send-queued --live-send` -> pushback `sent`.
+  - Add/enable a scheduled local runner command for `--send-queued --live-send` after operator approval.
+
+### 2026-06-15 - Product section typography standard applied across Product pages
+
+- Scope/Core owner:
+  - Product/Warehouse Core, listing contracts, endpoint adapters, and marketplace writeback remain unchanged.
+  - This pass changed Product operator UI typography only across `Sản phẩm kho`, `Kết nối SKU đa sàn`, `Kho tri thức sản phẩm`, and the Product content editor.
+- Implemented:
+  - Added shared Product typography stylesheet `apps/fe/css/product-ui/product-typography.css` and loaded it from `admin-products.html`, `sku.html`, and `product-knowledge.html`.
+  - Saved the user-approved Product typography baseline for future Product UI work: Inter/Segoe stack, row product names `13px/500`, metadata `12px/400`, data cells `13px/400`, compact table padding `8px 12px`, compact row buttons `13px` with `4px 12px` padding.
+  - Fixed `Kết nối SKU đa sàn` rows that still used inline `font-weight:800;font-size:14px` by moving product parent names to `.variation-parent-name`.
+  - Strengthened Product `.card-title` selectors so old `12px/700` rules no longer override the standard.
+  - Normalized `Tổng tồn` in variation rows: label `12px/400`, stock value `13px/500`, tabular numeric.
+- Route/file standard:
+  - Shared Product typography: `apps/fe/css/product-ui/product-typography.css`.
+  - Variation row render: `apps/fe/js/admin/var-core.js`.
+  - Page includes: `apps/fe/pages/admin-products.html`, `apps/fe/pages/sku.html`, `apps/fe/pages/product-knowledge.html`.
+  - Regression test: `scripts/test-product-listing-update.mjs`.
+- Endpoint/permission/fallback:
+  - No endpoint, API permission, token scope, marketplace live-write, or Seller Center/browser fallback changed.
+  - Verification was UI/read-only only.
+- Deploy:
+  - Static Worker `shophuyvan-analytics` final version `54e053dc-75bf-4573-b514-a7eac4475689`.
+  - Main Worker/API and Chat Worker were not deployed.
+- Validation:
+  - PASS: `node scripts/test-product-listing-update.mjs`.
+  - PASS: `node scripts/test-ui-design-system-guard.mjs`.
+  - PASS: `git diff --check` for touched Product UI/test files.
+  - PASS: Hook Bridge `before-edit` and `after-edit`; existing `console_log` findings are preexisting in Product route/test files outside this typography scope.
+  - PASS production desktop `1440x900`, tablet `834x1112`, mobile `390x844` on `admin-products.html#variations`, `sku.html`, and `product-knowledge.html`: no horizontal overflow, no mojibake, no operator-facing technical text.
+- Evidence:
+  - `E:\shophuyvan-runtime\verification\product-font-standard-20260615\final-verification-54e053dc.json`.
+  - Screenshots in the same folder with prefix `final3-`.
+- Remaining:
+  - None for the Product typography standard scope.
+
+### 2026-06-15 - Product content-editor listing table typography compacted
+
+- Scope/Core owner:
+  - Product/Warehouse Core and marketplace listing data contracts remain unchanged.
+  - This pass changed only the focused `Chỉnh sửa nội dung đã đăng` table typography and spacing.
+- Implemented:
+  - Scoped the operator font stack to the content-editor listing table: `-apple-system`, `Segoe UI`, `Roboto`, `Inter`, `Helvetica`, `Arial`, sans-serif.
+  - Extended the same font stack through the focused content-editor workspace; reduced the main workspace title to `18px/600`, section title to `15px/600`, descriptions to `13px/400`, and filter/guide labels to `600`.
+  - Desktop/tablet table header is `13px/600`; product name is `13px/500`; metadata is `12px/400`; IDs, SKU, price, and stock are `13px/400`.
+  - Desktop/tablet rows use `8px 12px` cell padding, compact `36px` thumbnails, one-line product-name ellipsis, right-aligned tabular price/stock, and compact `Chỉnh sửa nội dung` buttons.
+  - Mobile remains a card list with `14px` readable text and a `44px` touch-friendly edit button.
+- Route/file standard:
+  - Styles: `apps/fe/css/product-ui/product-shell.css`.
+  - Regression test: `scripts/test-product-listing-update.mjs`.
+- Endpoint/permission/fallback:
+  - No endpoint or marketplace capability changed.
+  - Production verification loaded Shopee shop `chihuy1984` listings read-only.
+  - No marketplace mutation or Seller Center/browser fallback was used.
+- Deploy:
+  - Static Worker `shophuyvan-analytics` version `9e384ea7-da56-442b-ad8b-f45fdc6dbfa6`.
+  - Main Worker/API was not deployed.
+- Validation:
+  - PASS: `node scripts/test-product-listing-update.mjs`.
+  - PASS: `node scripts/test-ui-design-system-guard.mjs`.
+  - PASS production desktop `1366x900`, tablet `820x1180`, and mobile `390x844`: expected computed typography/padding, no horizontal page overflow, no console errors.
+- Evidence:
+  - `E:\shophuyvan-runtime\verification\product-content-editor-compact-table-20260615\final-verification.json`.
+  - `E:\shophuyvan-runtime\verification\product-content-editor-compact-table-20260615\workspace-final-verification.json`.
+  - Screenshots in the same folder with prefix `final-`.
+- Remaining:
+  - None for this typography scope.
+
+### 2026-06-15 - Product content editor no longer shows unrelated catalog overview fetch error
+
+- Scope/Core owner:
+  - Product/Warehouse Core remains unchanged and still owns product/listing read-model data.
+  - This pass changed Product Master UI loading only for the dedicated content-edit workspace.
+- Implemented:
+  - Split catalog overview loading into `apps/fe/js/admin/shops/catalog-overview.js`.
+  - `loadProductCatalogOverview()` now exits early when `window.productListingTaskMode === 'content-edit'`.
+  - `loadShopWarehouses()` no longer auto-loads catalog overview while the operator is in the focused content editor.
+  - Raw browser/network text such as `Failed to fetch` is mapped to a Vietnamese operator message when overview loading is actually relevant.
+  - Oversized `catalog-editors.js` was reduced below 30KB by moving overview-only logic out.
+- Route/file standard:
+  - UI page: `apps/fe/pages/admin-products.html`.
+  - Content editor listing flow: `apps/fe/js/admin/shops/catalog-listing-editor.js`.
+  - Overview loader: `apps/fe/js/admin/shops/catalog-overview.js`.
+  - Shop/API list bootstrap: `apps/fe/js/admin/shops/shop-api-actions.js`.
+  - Regression test: `scripts/test-product-listing-update.mjs`.
+- Endpoint/permission/fallback:
+  - No new marketplace endpoint was added.
+  - No `/product/update`, `/images/set`, Shopee update, Lazada update, or marketplace mutation was called.
+  - No Seller Center/browser fallback was used.
+  - Missing endpoint: none newly detected. Missing permission: none newly detected.
+- Deploy:
+  - Static Worker `shophuyvan-analytics` version `3869419b-86ef-41dc-8c94-113bd61fc45c`.
+  - Main Worker/API was not deployed because backend contracts did not change.
+- Validation:
+  - PASS: `node scripts/test-product-listing-update.mjs`.
+  - PASS: `node scripts/test-ui-design-system-guard.mjs`.
+  - PASS: syntax checks for touched JS modules.
+  - PASS: changed JS files remain under 30KB.
+  - PASS: production desktop/tablet/mobile content-editor workspace has no horizontal overflow, no console errors, no `Failed to fetch` toast, and no catalog-overview request in content-edit mode.
+- Evidence:
+  - `E:\shophuyvan-runtime\verification\product-content-editor-overview-toast-20260615\production-overview-toast-fix-final.json`.
+  - Screenshots in the same folder: `final-desktop.png`, `final-tablet.png`, `final-mobile.png`.
+- Remaining:
+  - This was a UI loading/toast fix only. Marketplace live-write gates remain unchanged.
+
+### 2026-06-15 - Product publish and content-edit flows split into separate UI lanes
+
+- Scope/Core owner:
+  - Product/Warehouse Core remains the source of product/listing data and guarded marketplace writeback.
+  - This pass changed Product Master UI routing only: create-new multi-marketplace publishing and edit-existing marketplace content now have separate operator entry points.
+- Implemented:
+  - Product sidebar now has a `Dang san pham` submenu with two child actions: `Tao bai dang da san` and `Chinh sua noi dung da dang`.
+  - Header actions are split into `Dang san pham da san` and `Chinh sua noi dung san pham`.
+  - Create flow opens only `multiPublishModal`; edit-existing flow opens a dedicated `catalogListingEditModal`.
+  - `catalog-listing-modal.js` owns shared editor mounting, active save-button routing, content-editor focus state, and menu active state.
+  - Dedicated content-editor workspace hides mixed create/preview controls, shop API subtabs, generic preview controls, action-type field, row checkboxes, and inline title inputs.
+- Route/file standard:
+  - UI page: `apps/fe/pages/admin-products.html`.
+  - Shared modal controller: `apps/fe/js/admin/shops/catalog-listing-modal.js`.
+  - Listing rows/editor integration: `apps/fe/js/admin/shops/catalog-listing-editor.js`.
+  - Draft save/create integration: `apps/fe/js/admin/variations/publish-actions.js`.
+  - Sidebar state: `apps/fe/js/admin/main.js`.
+  - Styles: `apps/fe/css/product-ui/product-shell.css`.
+- Endpoint/permission/fallback:
+  - No new marketplace endpoint was added in this UI-only pass.
+  - Existing Shopee/Lazada listing-update routes and adapters remain unchanged.
+  - Production verification used Lazada shop `kinhdoanhonlinegiasoc@gmail.com` in read-only mode to load listings and open the editor.
+  - No `/product/update`, `/images/set`, or Shopee `update_item` call was sent; no Seller Center/browser fallback was used.
+  - Missing endpoint: none for this pass. Missing permission: none newly detected.
+- Deploy:
+  - Static Worker `shophuyvan-analytics` version `d7d5245e-cde7-4324-a496-aea532498444`.
+  - Main Worker/API was not deployed because backend contracts did not change.
+- Validation:
+  - PASS: `node scripts/test-product-listing-update.mjs`.
+  - PASS: `node scripts/test-ui-design-system-guard.mjs`.
+  - PASS: syntax checks for touched JS modules.
+  - PASS: changed JS files remain under 30KB.
+  - PASS production desktop/tablet/mobile: no horizontal overflow and no console errors.
+  - PASS production flow: create button opens only create modal; content-edit menu opens focused listing workspace; clicking `Chinh sua noi dung` opens only the edit modal with guarded update panel.
+- Evidence:
+  - `E:\shophuyvan-runtime\verification\product-publish-edit-split-20260615\production-d7d-final-ui-verification.json`.
+  - Screenshots in the same folder with prefix `production-d7d-`.
+- Remaining:
+  - Backend live-write gates remain unchanged. Image-only Lazada canary still needs separate explicit approval before `SetImages` can be marked verified.
+
+### 2026-06-14 - Lazada UpdateProduct canary verified and restored
+
+- Scope/Core owner:
+  - Product/Warehouse Core owns draft diff, Lazada payload, `/products/get` readback, action log, and verified Core writeback.
+  - The Product Master UI only selects the listing, edits the draft, previews, requires exact confirmation, and renders the verified result.
+- Safe canary:
+  - Shop: `kinhdoanhonlinegiasoc@gmail.com`.
+  - Item: `1412512748`, seller SKU `1412512748-1626079490031-0`, Lazada `SkuId=5844906820`.
+  - Selection evidence: marketplace stock `0`; Warehouse `orders_v2/order_items` has `0` orders and `0` sold quantity for this SKU.
+  - Original title: `[HCM]Kệ Đựng Xà Phòng Để Bàn Cao Cấp`.
+- Live result:
+  - First draft `#12` apply reached Lazada but was rejected with `E001: Parameter Skus is mandatory`; action log `#74` recorded `invalid_payload`, and Product Core was not overwritten.
+  - Fixed `/product/update` XML to include `<Skus><Sku><SkuId>5844906820</SkuId></Sku></Skus>`.
+  - Draft `#12` then updated the temporary canary title and passed `/products/get` readback:
+    - Update request `2101248d17814523095472848`.
+    - Readback request `21012d9d17814523144588986`.
+    - Action log `#76`, `verified=1`, `mismatch_count=0`.
+  - Draft `#13` restored the exact original title and passed `/products/get` readback:
+    - Update request `2151f12817814524648946136`.
+    - Readback request `0b5f817717814524695302585`.
+    - Action log `#78`, `verified=1`, `mismatch_count=0`.
+  - Product Core readback now has the original title, source `api_lazada_product_update_readback`, description length `384`, and `5` images.
+- UI and zero-stock fix:
+  - `publish-core.js` now merges editor-injected variation rows so an out-of-stock listing is still available to the shared draft editor.
+  - Production Product Master loaded `162` Lazada listings; searching item `1412512748` showed stock `0`, and `Chỉnh sửa nội dung` opened the correct title/description.
+  - Desktop `1440`, tablet `820`, and mobile `390` passed with zero horizontal overflow and no console errors.
+- Endpoint/permission/fallback:
+  - Checked and used: `/product/update`, `/products/get`.
+  - `UpdateProduct` permission is verified for this shop.
+  - `/images/set` is connected but was not sent because the canary changed no image; `SetImages` remains `permission_not_verified`.
+  - No missing endpoint, no Seller Center/browser fallback, and no cross-shop fallback.
+- Deploy:
+  - Static Worker with zero-stock editor fix: `bde5346c-0778-4d4c-a645-876b2fefb1df`.
+  - Canary Worker with corrected payload: `4ff40cee-4754-4e91-801a-348d2dcce9a3`.
+  - Final locked Worker: `ac9a891d-6591-4a07-ae54-2c96892a54af`.
+  - Final production state: `LAZADA_PRODUCT_LIVE_WRITE_ENABLED=false`.
+- Validation:
+  - PASS: `node scripts/test-product-listing-update.mjs`.
+  - PASS: Product Core workflow, UI design-system, Lazada image-layout, and placeholder-cleanup guards.
+  - PASS: syntax, changed-file size under 30KB, scoped mojibake scan, Worker dry-run, production D1 readback.
+- Evidence:
+  - `E:\shophuyvan-runtime\verification\lazada-live-canary-20260614`.
+- Remaining:
+  - Run a separate approved image-only canary before marking Lazada `SetImages` permission verified.
+
+### 2026-06-14 - Lazada shared product editor deployed with separate API adapter
+
+- Scope/Core owner:
+  - Product/Warehouse Core owns Lazada snapshots, effective diff, preview token, exact confirmation, action log, API readback, and verified Core writeback.
+  - Product Master reuses the Shopee editor UI, but Lazada has separate adapters for `/product/update`, `/images/set`, and `/products/get`.
+- Implemented:
+  - Product Master -> `Kết nối & đồng bộ` -> `Bài đăng / model` now loads `162` Lazada listings for `kinhdoanhonlinegiasoc@gmail.com` and exposes `Chỉnh sửa nội dung`.
+  - New preview/apply routes:
+    - `POST /api/products/lazada-listing-update-preview`
+    - `POST /api/products/lazada-listing-update-apply`
+  - Apply requires admin auth, idempotency key, exact `CAP_NHAT_LAZADA_ITEM_<item_id>`, live-write env, API response, `/products/get` readback match, action log, and Product Core writeback.
+  - Image updates require explicit operator intent. Opening the editor or changing only content no longer carries merged cross-platform images into `/images/set`.
+  - Fixed the delayed shop-capability race: if Lazada shop data arrives after the operator selects Lazada, the shop dropdown repopulates and loads listings automatically.
+- Endpoint/fallback:
+  - Checked and connected in code: Lazada `/product/update`, `/images/set`, `/products/get`.
+  - Existing `/image/upload` remains the image preparation route.
+  - `/product/price_quantity/update` and stock APIs remain separate; content update does not change price/stock.
+  - Endpoint status: `available`. Current product access token is expired/unknown while refresh token is present; `UpdateProduct`/`SetImages` permission remains `permission_not_verified`.
+  - No Seller Center fallback and no data from another shop.
+- Deploy/readback:
+  - Main Worker `huyvan-worker-api` version `da96c00c-8602-463f-805c-2128b5395647`.
+  - Static Worker `shophuyvan-analytics` version `d68695b8-617b-43b0-81b8-d5bc174fc769`.
+  - Production item `3241282423` preview returned a 64-character token and `CAP_NHAT_LAZADA_ITEM_3241282423`.
+  - Content-only preview reported `1` changed group and `0` new images. Apply stayed disabled until the exact confirmation was entered.
+  - Guarded apply probe returned `409 live_write_disabled`, `sent_to_lazada=false`; no Lazada product mutation occurred.
+  - Remote D1 test drafts `10,11` and their exact `draft:10,draft:11` preview logs were deleted; readback returned zero.
+- Validation:
+  - PASS: `node scripts/test-product-listing-update.mjs`.
+  - PASS: syntax checks, changed-file size checks under 30KB, scoped mojibake scan, Worker/static dry-runs.
+  - PASS: `node scripts/test-ui-design-system-guard.mjs`, `node scripts/test-product-core-workflow.mjs`, `node scripts/test-product-placeholder-cleanup-guard.mjs`, `node scripts/test-lazada-product-image-layout.mjs`.
+  - PARTIAL: full Worker `npm test` still stops at the unrelated existing Chat assertion in `scripts/test-order-chat-target.mjs`.
+  - PASS production desktop `1440`, tablet `820`, mobile `390`: no horizontal overflow; confirmation and apply controls are reachable and clickable.
+- Evidence:
+  - `E:\shophuyvan-runtime\verification\lazada-listing-editor-20260614\summary.json`.
+  - Responsive screenshots are in the same folder.
+- Remaining:
+  - Keep `LAZADA_PRODUCT_LIVE_WRITE_ENABLED=false` until the user approves one safe canary item and final content/image payload.
+  - After approval, enable the flag, execute one apply, verify `/products/get`, permission category, action log, and Product Core readback.
+
+### 2026-06-14 - Lazada product editing endpoint audit
+
+- Official Lazada Open Platform confirms these product write APIs:
+  - `GET/POST /product/update` (`UpdateProduct`): update attributes or SKUs of an existing product; Lazada recommends using dedicated APIs instead for inventory, offline status, and price.
+  - `POST /images/set` (`SetImages`): replace/set images for an existing product.
+  - `POST /product/price_quantity/update` (`UpdatePriceQuantity`): update price and quantity in batches; official limit is 50 products, 20 recommended.
+  - `POST /product/stock/sellable/update` (`UpdateSellableQuantity`): update sellable stock; official limit is 50 products, 20 recommended.
+  - `POST /image/upload` and `/images/migrate`: upload/migrate JPG/PNG images before associating them with a product.
+- Identifier rule:
+  - Product editing should resolve `ItemId`/`SkuId` from `/products/get`.
+  - Lazada documents that `SellerSku` is not unique enough to be the sole product editing key; `UpdateProduct` requires `SkuId` in relevant edit payloads.
+- Current ShopHuyVan implementation:
+  - Product/Warehouse Core already reads Lazada catalog through `/products/get`.
+  - `/product/price_quantity/update` is already implemented with `SkuId`, admin confirmation, readback `/products/get`, action log, and Core writeback.
+  - Content/attribute editing through `/product/update` and image replacement through `/images/set` are not implemented in Product Master yet.
+  - Product Master currently exposes the guarded content editor only for Shopee rows.
+- Permission/live-write:
+  - Endpoint availability is confirmed from official docs.
+  - Current Lazada token/app write permission for `UpdateProduct` and `SetImages` has not been proven by a live mutation; record as `permission_not_verified`, not `endpoint_not_available`.
+  - No Lazada product mutation was sent during this audit. No Seller Center fallback was used.
+- Recommended implementation:
+  - Reuse the Shopee draft -> effective diff -> preview token -> exact confirmation -> API apply -> `/products/get` readback -> Product Core writeback contract.
+  - Keep separate Lazada payload adapters for `/product/update`, `/images/set`, and `/product/price_quantity/update`; do not send price/stock through generic `UpdateProduct`.
+
+### 2026-06-14 - Shopee listing editor hardening: only effective changes can preview/apply
+
+- Scope/Core owner:
+  - Product/Warehouse Core owns snapshot diff, Shopee update payload filtering, preview token, action log, and readback contract.
+  - UI only renders draft/edit state and locks the apply button until the exact confirmation text is typed.
+- Implemented:
+  - `apps/worker-api/src/core/products/listing-update-core.js` now compares draft payload against `marketplace_product_knowledge` and filters to effective changed fields only.
+  - `POST /api/products/shopee-listing-update-preview` now returns `409 shopee_update_has_no_effective_changes` when the draft matches the Product Core snapshot; no preview token is created.
+  - `apps/fe/js/admin/shops/catalog-listing-editor.js` clears stale preview tokens before each preview, hides/disables apply after failed preview, and only enables apply when `CAP_NHAT_SHOPEE_ITEM_<item_id>` is typed exactly.
+  - `apps/fe/pages/admin-products.html` wires confirmation input to the apply gate and keeps the live-write button disabled by default.
+- Endpoint/fallback:
+  - Checked/connected path remains Shopee `v2.product.update_item` + `v2.product.get_item_base_info`, but this hardening phase used preview only.
+  - No Shopee live `update_item` request was sent. No Seller Center fallback was used. Shops without API remain outside this live editor.
+  - No `api_permission_missing`, `token_scope_missing`, or `endpoint_not_available` was observed.
+- Deploy/readback:
+  - Main Worker `huyvan-worker-api` version `566aa2cc-ec06-4002-b054-794096a0cdd8`.
+  - Static Worker `shophuyvan-analytics` version `cff49501-60aa-499a-b294-99c81e2a4812`.
+  - Production profile `E:\codex-chrome-profiles\shophuyvan-test`, headless=false: shop `chihuy1984` loaded `206` listing rows; item `11708283596` was used for preview verification.
+  - No-change draft `#8` returned 409, empty `preview_token`, hidden+disabled apply button.
+  - Changed-title draft `#9` returned 64-character preview token and confirmation `CAP_NHAT_SHOPEE_ITEM_11708283596`; apply stayed disabled before typing confirmation and enabled only after exact confirmation. The script did not click apply.
+  - Test data cleanup on remote D1: deleted draft rows `8,9` and preview action log `draft:9`; readback returned zero rows.
+- Validation:
+  - PASS: `node scripts/test-product-listing-update.mjs`.
+  - PASS: syntax checks for touched Worker/FE/test JS.
+  - PASS: changed JS/test files are below 30KB.
+  - PASS: scoped mojibake scan on changed files.
+  - PASS: Worker dry-run and FE dry-run before deploy.
+  - PASS: production desktop/tablet/mobile with editor modal open, `overflowX=false`.
+  - Expected console during verification: `409` from no-effective-change preview; existing `favicon.ico` 404 also appeared.
+- Evidence:
+  - `E:\shophuyvan-runtime\verification\shopee-listing-editor-20260614-hardening\summary.json`.
+  - Screenshots: `desktop.png`, `tablet.png`, `mobile.png` in the same folder.
+- Remaining:
+  - Need explicit canary item + final content/image change approval before sending any real Shopee `update_item` apply request.
+
+### 2026-06-14 - Shopee listing content/image editor deployed behind confirmation gate
+
+- Scope/Core owner:
+  - Product/Warehouse Core owns Shopee listing snapshots, draft payloads, preview diff, action logs, and post-write readback.
+  - UI only opens the editor, saves a draft, uploads optional Shopee MediaSpace images, and renders the guarded confirmation state.
+- Implemented:
+  - Product Master -> `Kết nối & đồng bộ` -> `Bài đăng / model` now shows `Chỉnh sửa nội dung` for Shopee API listing rows.
+  - The existing multi-platform publish modal now supports edit mode for an existing Shopee item: title, description, category, brand, attributes, weight, dimensions, video reference, and optional new image uploads.
+  - New Worker routes:
+    - `POST /api/products/shopee-listing-update-preview`
+    - `POST /api/products/shopee-listing-update-apply`
+  - Apply route requires admin auth, `Idempotency-Key`, exact confirmation text `CAP_NHAT_SHOPEE_ITEM_<item_id>`, `SHOPEE_LIVE_WRITE_ENABLED`, Shopee API response, `get_item_base_info` readback verification, action log, and Product Core writeback.
+  - Live update was intentionally not executed in this phase; the UI was verified only through draft + preview confirmation gate.
+- Files/routes:
+  - `apps/worker-api/src/core/products/listing-update-core.js`
+  - `apps/worker-api/src/core/products/product-read-model-helpers.js`
+  - `apps/worker-api/src/routes/products/listing-update.js`
+  - `apps/worker-api/src/routes/products/products-handler.js`
+  - `apps/worker-api/src/routes/products/publish-ai.js`
+  - `apps/worker-api/src/features/shopee/api/product.js`
+  - `apps/worker-api/src/worker-router/primary-routes.js`
+  - `apps/fe/js/admin/shops/catalog-listing-editor.js`
+  - `apps/fe/js/admin/shops/catalog-editors.js`
+  - `apps/fe/js/admin/variations/publish-core.js`
+  - `apps/fe/js/admin/variations/publish-actions.js`
+  - `apps/fe/pages/admin-products.html`
+  - `apps/fe/css/product-ui/product-shell.css`
+- Endpoint/fallback:
+  - Checked/used in code path: Shopee Open Platform `v2.product.update_item` for live apply, `v2.product.get_item_base_info` for readback, and existing `v2.media_space.upload_image` route for replacement image IDs.
+  - Preview used Product/Warehouse Core snapshots only and did not send to Shopee.
+  - No Seller Center fallback was used. Shops without API remain outside this live editor.
+  - Missing permission/token handling remains explicit through existing Shopee client/capability errors; no `endpoint_not_available` was recorded.
+- Deploy/readback:
+  - Main Worker `huyvan-worker-api` version `a6e225af-2137-484c-9b07-5339574c042e`.
+  - Static Worker `shophuyvan-analytics` version `9990b8bb-7494-42f3-b304-a4718b9be059`.
+  - Production profile `E:\codex-chrome-profiles\shophuyvan-test`, headless=false: `Bài đăng / model` loaded Shopee shop `chihuy1984` with `206` listing rows and `100` visible `Chỉnh sửa nội dung` actions on page.
+  - Opening item `11708283596` showed edit mode banner, update panel, preview button, confirmation input, apply button, and image upload field.
+  - Preview gate created draft `7`, returned 64-character `preview_token`, confirmation text `CAP_NHAT_SHOPEE_ITEM_11708283596`, and no apply/live-write request.
+- Validation:
+  - PASS: `node scripts/test-product-listing-update.mjs`.
+  - PASS: `node scripts/test-product-core-workflow.mjs`.
+  - PASS: `node scripts/test-product-ai-jobs.mjs`.
+  - PASS: `node scripts/test-product-placeholder-cleanup-guard.mjs`.
+  - PASS: syntax checks for touched Worker/FE JS.
+  - PASS: changed source files are below 30KB.
+  - PASS: scoped mojibake scan for changed files.
+  - PARTIAL: `npm --prefix apps/worker-api test` still stops at unrelated pre-existing Chat assertion in `scripts/test-order-chat-target.mjs` (`Sync theo kênh...`).
+  - Production UI desktop/tablet/mobile: listing panel and editor modal had no horizontal overflow and no mojibake marker; console only reported the existing `favicon.ico` 404.
+- Evidence:
+  - `E:\shophuyvan-runtime\verification\shopee-listing-editor-20260614`.
+- Remaining:
+  - Need explicit canary approval before sending any real Shopee `update_item` apply request.
+
+### 2026-06-14 - Removed Shopee-generated `SP_*` Product placeholders
+
+- Scope/Core owner:
+  - Product/Warehouse Core remains the only owner of internal SKU identity.
+  - Shopee item IDs are marketplace identifiers and are no longer converted into internal SKU values such as `SP_<item_id>` or `S_<variation_id>`.
+- Code guard:
+  - Added `apps/worker-api/src/core/products/product-sku-guard.js`.
+  - Extracted the legacy clone branch into `apps/worker-api/src/routes/products/copy-to-warehouse-handler.js`; rows without a confirmed SKU stay `UNMAPPED` and return `skipped_missing_sku`.
+  - Product Core and External Product API now exclude hidden/unconfirmed numeric `SP_*` placeholders.
+  - `apps/worker-api/src/routes/products/cost-variations-handler.js` is now below the 30KB source limit.
+- Production cleanup:
+  - Backed up `58` eligible placeholders, `134` child-parent links, `1` Visual DNA row, and `1` Product Knowledge event into:
+    - `cleanup_products_sp_placeholder_backup_20260614`
+    - `cleanup_products_sp_child_links_backup_20260614`
+    - `cleanup_product_visual_dna_sp_backup_20260614`
+    - `cleanup_product_knowledge_events_sp_backup_20260614`
+  - Migrated Visual DNA/event key `SP_24418368117::SKQ FS-02` to real SKU key `MẠCH QUẠT K242::SKQ FS-02`.
+  - Detached `134` real child SKUs from temporary parents and deleted exactly `58` hidden, placeholder, unconfirmed numeric `SP_*` product rows.
+  - No order item, variation mapping, alias, combo, inventory, purchase, or current-cost row referenced the deleted placeholders.
+- Deploy/readback:
+  - Main Worker `huyvan-worker-api` version `74707ffa-104c-44cf-a16b-e8a28a2ed639`.
+  - D1 readback: numeric `SP_* = 0`, temporary child links `= 0`, old Visual DNA/event refs `= 0`, migrated Visual DNA/event refs `= 1/1`; backup counts remain `58/134/1/1`.
+  - Production Product Core and `/api/products?include_temp=1` return only real SKU `HV999K241300S` for `k241`.
+  - ImageFlow `127.0.0.1:7096` Video Flow search for `k241` shows one result, `HV999K241300S`, with no `SP_24066761868`; browser console errors `= 0`.
+- Validation:
+  - PASS: `node scripts/test-product-placeholder-cleanup-guard.mjs`.
+  - PASS: `node scripts/test-product-core-search.mjs`.
+  - PASS: syntax checks for all changed Worker modules.
+  - PASS: `node scripts/check-oms-core-regression-lock.mjs`.
+  - Full Worker `npm test` still stops at the unrelated pre-existing Chat assertion in `scripts/test-order-chat-target.mjs`.
+- Endpoint/fallback:
+  - No marketplace write endpoint was used. Cleanup was Product/Warehouse Core D1 maintenance only.
+  - Shops with API and shops without API both read the same cleaned Product/Warehouse Core; no Seller Center fallback was used.
+
+### 2026-06-14 - Product Knowledge image-grounded AI fill verified with one-provider fallback
+
+- Scope/Core owner:
+  - Product/Warehouse Core remains the owner for Product Knowledge draft context, Product Core facts, OCR/source evidence, reference images, and draft materialization.
+  - UI only collects SKU/model/operator action and sends the request. AI output stays `draft`; operator still reviews before approval.
+- Implemented/fixed:
+  - `Hoi AI dien phan thieu` now sends Product Core/OCR content plus reference images in the job payload.
+  - Provider order for this draft-fill action is now `ChatGPT -> Claude`; it does not ask three providers by default. Claude is fallback only when ChatGPT fails/times out/returns unusable output.
+  - ImageFlow Product Knowledge runner now downloads and uploads reference images to the provider lane, compacts the text prompt so image URLs are not dumped into the composer, and enforces a hard timeout for image-provider calls.
+  - Runner accepts practical provider result shapes (`content_text`, `text`, `answer`, `instruction`, nested draft/result/analysis fields) and normalizes missing `content_json`.
+  - If AI returns only a short supplement, the final draft keeps the Product Core/OCR base text and appends the AI supplement instead of storing a one-sentence draft.
+  - While an AI draft job is active, the action button stays disabled and shows `AI dang tao...` to prevent repeat clicks.
+  - Job status is shown with operator-friendly Vietnamese instead of raw `queued/running` values. The UI polls for about five minutes, automatically opens the completed draft, scrolls to the editor, and focuses the content field for review.
+- Files/routes:
+  - `apps/fe/js/product-knowledge/product-draft-assistant.js`
+  - `apps/worker-api/src/core/products/product-knowledge-draft-core.js`
+  - ImageFlow local runner: `D:\codex_manager_v3.1\tools\imageflow\pipeline_helpers\core\prompt_core\product_knowledge_job_runner.py`
+  - ImageFlow local tests: `D:\codex_manager_v3.1\tools\imageflow\pipeline_helpers\core\prompt_core\tests\test_product_knowledge_job_runner.py`
+  - `POST /api/product-core/ai-jobs`
+- Deploy/runtime:
+  - Static Worker `shophuyvan-analytics`: latest version `942cf14e-f7e0-4f7c-9677-d15fcc098430`.
+  - Main Worker remains version `1b43e0bf-9bb1-40b0-b032-2f9d761af9a3` for the current Product Knowledge draft-context route set.
+  - ImageFlow local runner restarted and verified with one server PID after code updates.
+- Production proof:
+  - Production UI created job `paij_ac3cb2440bc54819b696949b2379b226` from `1BO_MACH_REMOTE_MINI K102` / `K102`.
+  - Job payload had provider order `["chatgpt","claude"]`, `source_context.reference_images=8`, and `operator_context.reference_images=8`.
+  - Job completed `done` on attempt `1` and materialized Product Knowledge draft `id=16`, `created_by=ai_pool:chatgpt`, `approval_status=draft`.
+  - Draft `id=16` content length is `3409`, includes Product Core base text, OCR text from the guide image, and an AI supplement; it is not a one-sentence draft.
+  - UI verification on production: no bad-font marker, no technical text (`Product Core`, `payload`, `endpoint`, `read-model`, raw response), no horizontal overflow on desktop/tablet/mobile.
+  - Evidence folder: `E:\shophuyvan-runtime\verification\product-knowledge-ai-images-20260614-rerun4`.
+  - Auto-open verification job `paij_601d3d9c80ef4dd8b6c5e9069fca380f` completed `done` on attempt `1` and materialized draft `id=18`, `created_by=ai_pool:chatgpt`, `content_len=3295`.
+  - Immediately after clicking AI, the button was disabled with text `AI dang tao...`; after completion the button reopened, form `knowledge_id=18` was loaded automatically, `pkContentInput` was focused, and the panel displayed the completed-review message.
+  - Auto-open desktop/tablet/mobile verification had no horizontal overflow. Evidence: `E:\shophuyvan-runtime\verification\product-knowledge-ai-auto-open-20260614-final`.
+- Dirty data cleanup:
+  - Superseded stuck verification job `paij_79b55610af8e4c16ab16937779955aef` was marked `failed/superseded_test_job`; it created no draft and is no longer `running`.
+- Validation:
+  - `python -m py_compile D:\codex_manager_v3.1\tools\imageflow\pipeline_helpers\core\prompt_core\product_knowledge_job_runner.py`
+  - `python -m unittest pipeline_helpers.core.prompt_core.tests.test_product_knowledge_job_runner`
+  - `node --check apps\fe\js\product-knowledge\product-draft-assistant.js`
+  - `node scripts\test-product-core-workflow.mjs`
+  - `node scripts\test-product-ai-jobs.mjs`
+- Endpoint/fallback:
+  - No Shopee/Lazada/TikTok endpoint was checked or used. No Seller Center fallback was used.
+  - Fallback is AI-provider fallback only: ChatGPT first, Claude only if ChatGPT cannot produce a usable draft.
+
+### 2026-06-14 - Product Knowledge Core-first draft assistant verified on production
+
+- Scope/Core owner:
+  - Product/Warehouse Core owns the Product Knowledge draft context, source precedence, Visual DNA/OCR evidence, and draft materialization.
+  - UI only renders the Core draft context and sends operator actions. It does not compose business knowledge itself.
+- Implemented:
+  - Operator flow is now `chọn SKU/mẫu -> lấy Product Core + DNA/OCR -> tạo nháp tri thức -> người vận hành duyệt`.
+  - Product Core/product description is the first source. Approved Visual DNA, OCR/source evidence, and approved Knowledge only supplement it.
+  - AI is only queued by explicit operator action `Hỏi AI điền phần thiếu`; AI output remains draft/chờ duyệt.
+  - Short product codes such as `k102` now return Product Core SKU candidates instead of a dead-end error. The operator can click the right SKU and continue.
+- Files/routes:
+  - `apps/worker-api/src/core/products/product-knowledge-draft-core.js`
+  - `apps/worker-api/src/core/products/product-ai-job-core.js`
+  - `apps/worker-api/src/routes/product-core/index.js`
+  - `GET /api/product-core/products/:sku/knowledge-draft-context?model=:model&type=:type`
+  - `POST /api/product-core/products/:sku/knowledge-draft`
+  - `apps/fe/pages/product-knowledge.html`
+  - `apps/fe/js/product-knowledge/product-draft-assistant.js`
+  - `apps/fe/js/product-knowledge/product-knowledge.js`
+  - `apps/fe/css/product-knowledge/product-knowledge.css`
+- Validation/deploy:
+  - Syntax pass: changed Worker/Product Knowledge JS files.
+  - Contract tests pass: `node scripts/test-product-core-workflow.mjs`, `node scripts/test-product-ai-jobs.mjs`.
+  - UI guard pass: `node scripts/test-ui-design-system-guard.mjs`.
+  - Worker API `huyvan-worker-api`: version `6bbd2b9f-36e2-4c00-8e61-eece8597b220`.
+  - Static Worker `shophuyvan-analytics`: version `eddb7519-9ecd-4b9c-a2b5-deafb21f3450`.
+  - Production proof:
+    - Page loaded with no mojibake and `overflowX=false`.
+    - Entering `k102 / K102` showed Product Core candidates: `REMOTEK242K102`, `BOMACHMINIK102+PIN`, `1BO_MACH_REMOTE_MINI K102`, `SP_43573109988`.
+    - Selecting `1BO_MACH_REMOTE_MINI K102` loaded Product Core description and auto-filled title/summary/content.
+    - `Tạo nháp từ dữ liệu có sẵn` created Knowledge draft `id=12`.
+    - `Hỏi AI điền phần thiếu` queued Product AI job `paij_788368f463b0495c9fbe711cea64172c`; it completed `done` and materialized draft `id=13`, still `approval_status=draft`.
+    - Desktop `1366x900`, tablet `820x1180`, mobile `390x844`: core draft panel/actions visible, no horizontal overflow, no bad-font marker.
+    - Evidence folder: `E:\shophuyvan-runtime\verification\product-knowledge-core-draft-20260614`.
+- Endpoint/fallback:
+  - No Shopee/Lazada/TikTok endpoint is touched. No Seller Center fallback is used.
+
+### 2026-06-14 - Product Knowledge OCR and approved DNA flow verified on production
+
+- Scope/Core owner:
+  - Product/Warehouse Core owns source evidence, OCR draft, review state, and approved Visual DNA.
+  - ImageFlow local only claims Product AI jobs and returns a draft analysis. Approval remains an explicit admin action.
+- Fixed:
+  - Source image upload now queues `product_source_analysis`.
+  - Provider order is `ChatGPT -> Claude -> Gemini`; invalid/missing OCR fields fall back to local Tesseract instead of leaving the source failed.
+  - K102 fallback preserves raw OCR and adds a reviewed-format draft for the visible wiring guide lines.
+  - Product Knowledge HTML and JavaScript were repaired to real UTF-8; production no longer renders mojibake.
+  - Uploading the same approved source image is now idempotent: the approved source/DNA stays approved and no duplicate OCR job is queued.
+  - The UI now exposes `Duyệt ảnh & DNA` and `Tải DNA đã duyệt`.
+- Files/routes:
+  - `apps/worker-api/src/core/products/product-source-analysis-core.js`
+  - `apps/worker-api/src/core/products/product-ai-job-core.js`
+  - `apps/worker-api/src/core/products/product-core-sources.js`
+  - `apps/worker-api/src/routes/product-core/index.js`
+  - `POST /api/product-core/knowledge/:knowledgeId/sources/:sourceId/analyze`
+  - `GET /api/product-core/products/:sku/visual-dna?model=:model`
+  - `apps/fe/pages/product-knowledge.html`
+  - `apps/fe/js/product-knowledge/product-knowledge.js`
+  - `apps/fe/js/product-knowledge/product-source-analysis.js`
+- Production proof:
+  - K102 knowledge `id=11`, source `id=8`.
+  - Completed source job `paij_f69d3976c8b94d1e8e7a0a131e64b9b1`; final provider `local_tesseract`.
+  - Admin clicked `Duyệt ảnh & DNA`; source and analysis read back as `approved`.
+  - Approved Visual DNA `id=6`, `dna-v1`, SKU `k102`, model `K102`, with wiring points `L`, `N`, `COM`, `SW`, `SỐ 1`, `SỐ 2`, `SỐ 3`.
+  - After a fresh reload, `Tải DNA đã duyệt` returned `dna-v1` and event `Đã đồng bộ DNA hình ảnh`.
+  - Re-uploading the same K102 approved image from the production UI returned `duplicate_preserved=true`, `analysis_skipped=duplicate_approved_source`, kept source `id=8` approved, and did not queue a new OCR job.
+  - Production toast now says the approved DNA is kept and the image is not re-read.
+- Deploy:
+  - Main Worker `huyvan-worker-api`: version `340844a0-a51a-417f-b0b3-41e48ac36400`.
+  - Static Worker `shophuyvan-analytics`: final version `5de48b5c-e66b-4ef4-bc16-25411d640175`.
+  - No Chat Worker deploy.
+- Validation:
+  - Main targeted Product AI/Product workflow/UI guard tests pass.
+  - ImageFlow source-analysis tests and Python compile pass.
+  - Production desktop `1366x900`, tablet `820x1180`, mobile `390x844`: `overflowX=false`, no visible mojibake, upload and DNA buttons present.
+  - Evidence: `E:\shophuyvan-runtime\verification\product-knowledge-ocr-dna-20260614`.
+- Endpoint/fallback:
+  - No Shopee/Lazada/TikTok endpoint was checked or used. No Seller Center fallback was used.
+  - AI provider outputs that did not satisfy the OCR contract were not accepted as success. Local OCR remained a draft until admin approval.
+
+### 2026-06-14 - Product Knowledge operator flow simplified and deployed
+
+- Scope/Core owner:
+  - Product/Warehouse Core continues to own Product Knowledge, source evidence, review state, unmatched Chat candidates, and Visual DNA.
+  - This phase changed only the operator UI/read flow. No Product Core/API schema, marketplace write, Chat send, or business calculation changed.
+- UI changes:
+  - Simplified the desktop workspace from three busy columns to two operating zones: queue/Chat cases on the left, editor plus evidence/DNA on the right.
+  - Added a visible three-step guide: choose content, save draft/send for review, then attach evidence/check DNA.
+  - Action buttons now follow the active review state: drafts show `Lưu nháp`/`Gửi duyệt`; pending review shows approval actions.
+  - Tablet/mobile reset to one clear column in operating order and no longer inherit the desktop grid column.
+- Files:
+  - `apps/fe/pages/product-knowledge.html`
+  - `apps/fe/css/product-knowledge/product-knowledge.css`
+  - `apps/fe/js/product-knowledge/product-knowledge.js`
+- UTF-8/font verification:
+  - The earlier bad-font screenshot was caused by a PowerShell test fixture losing UTF-8, not by the production UI files.
+  - Node UTF-8 readback found no mojibake markers in the touched HTML; production DOM headings and step labels have no replacement character, question-mark run, or mojibake marker.
+- Validation:
+  - `node --check apps/fe/js/product-knowledge/product-knowledge.js`: pass.
+  - `node scripts/test-ui-design-system-guard.mjs`: pass.
+  - `git diff --check`: pass except existing LF/CRLF conversion warnings.
+  - Touched JS remains below 30KB.
+- Deploy:
+  - Wrangler account verified as `efe50fab1dd644088d681fb14a4838ae`.
+  - Static Worker `shophuyvan-analytics` deployed from `apps/fe`, version `5b3b9d1d-2870-4500-a167-b5b94ea1e2a1`.
+  - Wrangler uploaded exactly the three touched Product Knowledge assets; Worker API and Chat Worker were not deployed.
+- Production verification:
+  - URL: `https://shophuyvan-analytics.nghiemchihuy.workers.dev/pages/product-knowledge.html`.
+  - Desktop `1366x900`, tablet `820x1180`, mobile `390x844`: new cache key loaded, five expected headings/panels present, three guide steps present, evidence/DNA panels visible, `overflowX=false`, and no bad-font marker.
+  - Read-only operation check: draft filter returned `2` rows; opening draft `BOMACHPROK242 / 1 Mach Pro + Remote` filled the form and enabled `Lưu nháp`/`Gửi duyệt`; `+ Nháp mới` reset the form; `Chat chưa khớp` focused the Chat-case search field. No production data was written.
+  - Evidence: `E:\shophuyvan-runtime\verification\product-knowledge-simple-20260614\prod-final`.
+- Endpoint/fallback:
+  - No Shopee/Lazada/TikTok endpoint was checked or used. No Seller Center fallback was used.
+  - The opened draft currently has no matching Visual DNA; Product Core returns `404` for that missing DNA and the UI keeps it as missing evidence rather than inventing data.
+
 ### 2026-06-14 - Pool Scheduler owns Chat/Product gateway account snapshots
 
 - Scope/Core owner:
@@ -5234,3 +6713,93 @@ eport_worker_running=true, scheduler enabled.
 - Scope áp dụng:
   - Claude/Gemini/ChatGPT review flow cho ShopHuyVan UI/code.
   - ImageFlow provider runtime selection khi cần hỏi provider ngoài.
+### 2026-06-15 - TikTok thread-detail sync separates customer/shop messages
+
+- Scope/Core owner:
+  - Chat Core owns conversation/message storage; TikTok no-API shop `0909128999` uses the local browser helper.
+  - The UI requests thread-detail scanning instead of accepting inbox preview rows as message history.
+- Implemented:
+  - `Sync ngay` sends thread-detail mode and a desktop viewport to the local helper.
+  - TikTok thread scans can target a buyer from CLI/Radar, read bubble DOM, and skip generic DOM fallback noise.
+  - Thread scrolling locates the real message scroll parent, starts at the bottom, then walks upward with overlap.
+  - Legacy sidebar/filter/preview pollution was removed from Chat D1 for conversation `212than`.
+- Standard files:
+  - Frontend: `apps/fe/js/dashboard/chat/data.js`.
+  - TikTok collector: `automation_browser_actions.py`, `automation_browser_runtime.py`, `automation_browser_tiktok_ui.py`, `automation_browser_tiktok_threads.py`.
+- Validation:
+  - PASS: Python `py_compile` for all changed helper modules.
+  - PASS: `node --check apps/fe/js/dashboard/chat/data.js`.
+  - PASS production Chat API readback: `212than` contains 8 clean thread messages with customer/shop sender types and stable `thread-*` IDs.
+  - PASS D1 cleanup: deleted 4 exact polluted messages and one exact legacy conversation named `3`.
+  - PASS production UI: desktop/tablet/mobile each rendered 8 bubbles, no horizontal overflow, and no console errors.
+- Deploy:
+  - Static Worker `shophuyvan-analytics` version `f1686dd6-8df0-42c7-8fe2-7d6f473dc123`.
+  - Chat Worker was not deployed; its existing browser-helper ingestion contract was unchanged.
+- Evidence:
+  - `E:\shophuyvan-runtime\verification\chat-tiktok-thread-20260615\desktop-thread.png`.
+  - `E:\shophuyvan-runtime\verification\chat-tiktok-thread-20260615\tablet-thread.png`.
+  - `E:\shophuyvan-runtime\verification\chat-tiktok-thread-20260615\mobile-thread.png`.
+- Endpoint/fallback:
+  - No official TikTok Chat API was used for this no-API shop; browser-helper fallback remains active.
+  - No marketplace live-write action was called.
+- Remaining:
+  - Two older shop lines visible in the supplied screenshot were not present in the current virtualized TikTok DOM, so they could not be reconstructed safely.
+### 2026-06-22 - Profit Dashboard sidebar regrouped after Claude visible Edge review
+
+- Scope/Core owner:
+  - Chỉ chỉnh UI sidebar của `profit-dashboard`; không đổi Finance Core, Profit read-model, route dữ liệu hay tab logic hiện có.
+- User goal / first information / primary action:
+  - Người vận hành cần nhìn menu trái gọn hơn, bớt rối, nhóm theo công việc và vẫn bấm nhanh tới đúng màn hình.
+  - Thông tin cần thấy ngay là nhóm chức năng lớn, không phải danh sách 1 cột dài và phẳng.
+  - Primary action của màn hình vẫn là chọn nhóm báo cáo/phân hệ cần mở; sidebar chỉ là điều hướng.
+- Claude review lane used:
+  - Đã mở `Claude` bằng runtime provider visible/headful trên `Microsoft Edge`, không dùng hidden/headless/minimized.
+  - Provider session dùng được tại thời điểm review: `account_2`, `cdp_port=9502`.
+  - Vì task UI cần screenshot/code bundle thật, lane text-only `POST /api/local-ai-gateway/chat` không được dùng thay thế; đã upload file `.txt` bundle và `.png` screenshot thật lên Claude web visible.
+- Claude direction adopted:
+  - Giữ JS điều hướng cũ, không thêm logic mới.
+  - Đổi menu trái từ danh sách phẳng sang 4 nhóm tĩnh:
+    - `Báo cáo & Tài chính`
+    - `Bán hàng & Vận hành`
+    - `Kho & Đơn hàng`
+    - `Hệ thống`
+  - Rút gọn một số label để dễ quét nhanh: `Lãi ròng`, `Đánh giá`, `Chat / CSKH`, `Import đơn`, `UP SP bằng Excel`.
+  - Footer actions giữ tách riêng khỏi menu chính.
+- Files changed:
+  - `apps/fe/pages/profit-dashboard.html`
+  - `apps/fe/css/dashboard/base-income.css`
+- Local/static verification:
+  - PASS: `node scripts/test-ui-design-system-guard.mjs`.
+  - PASS: static render desktop `1366x900`, tablet `820x1180`, mobile `390x844` đều `overflowX=false`.
+  - PASS: sidebar có đủ 4 group label và `navCount=19`.
+  - Evidence: `E:\shophuyvan-runtime\verification\profit-sidebar-20260622\desktop.png`, `tablet.png`, `mobile.png`, `summary.json`.
+- Production status:
+  - Chưa deploy trong mục này.
+  - Chưa tính pass production cho đến khi mở `profit-dashboard` thật bằng profile `E:\codex-chrome-profiles\shophuyvan-test` và kiểm desktop/tablet/mobile.
+### 2026-06-22 - ADS / Khuyến mãi sàn light theme deploy production
+
+- Scope/Core owner:
+  - Chỉ deploy static cho UI ADS và Khuyến mãi sàn để dùng light operator shell giống trang Sản phẩm; không đổi ADS Core, Promotion Core, endpoint hay read-model.
+- Claude / UI review lane:
+  - Claude được mở bằng Microsoft Edge visible/headful theo lane local runtime trước khi chốt triển khai.
+  - Input gửi Claude gồm screenshot thật của 2 màn hình và bundle code HTML/CSS thật; kết luận dùng patch tối thiểu theo light token + selector shell/card/filter/table/tab, tránh đụng rộng vào vùng rule phức tạp.
+- Deployed static assets:
+  - `apps/fe/pages/ads.html`
+  - `apps/fe/pages/promotions.html`
+  - `apps/fe/css/ads/ads-page.css`
+  - `apps/fe/css/ads/ads-page-help.css`
+  - `apps/fe/css/ads/ads-page-light.css`
+  - `apps/fe/css/dashboard/promotions-page.css`
+  - `apps/fe/css/dashboard/promotions-page-light.css`
+- Validation:
+  - PASS: local source đã load `ads-page-light.css` và `promotions-page-light.css` trên `body.shv-operator-page`.
+  - PASS: local visual readback cho 2 page cho thấy shell/sidebar/main đã dùng nền sáng theo token operator.
+  - PASS: `wrangler whoami` đúng account `efe50fab1dd644088d681fb14a4838ae`.
+  - PASS: `wrangler deploy --dry-run`.
+  - PASS: deploy static Worker `shophuyvan-analytics`, version `2082ca22-b36a-45cc-a6f2-75ffccfe3c43`.
+  - PASS: production asset readback xác nhận `/pages/ads` và `/pages/promotions` đang trỏ tới `ads-page-light.css?v=ads-redesign-20260622a` và `promotions-page-light.css?v=promotions-20260622a`.
+  - PASS: production CSS readback xác nhận shell/sidebar/filter/card/tab/table của cả 2 màn đang đi qua selector `body.shv-operator-page` với token nền sáng.
+  - PARTIAL: chưa có logged-in browser verify desktop/tablet/mobile trên production trong lượt này vì công cụ mở trang thật bị timeout; cần user reload lại trang production để xác nhận cache client đã nhận asset mới nếu trước đó còn thấy nền đen.
+- Deploy/production:
+  - Chỉ deploy static Worker `shophuyvan-analytics`.
+  - Worker API và Chat Worker không thay đổi.

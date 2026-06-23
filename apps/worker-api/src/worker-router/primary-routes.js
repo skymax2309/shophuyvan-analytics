@@ -1,4 +1,5 @@
 import { handleProductCore } from '../routes/product-core/index.js'
+import { handleMaintenance } from '../routes/maintenance/index.js'
 
 async function responseJsonSafe(response) {
   try {
@@ -139,6 +140,14 @@ export async function handlePrimaryWorkerRoutes(request, env, ctx, cors, url, de
     return handleProductCore(request, env, cors, getAdminUserFromRequest)
   }
 
+  if (url.pathname === "/api/maintenance/d1-retention" ||
+      url.pathname === "/api/maintenance/d1-retention-status" ||
+      url.pathname === "/api/maintenance/lightweight-backup" ||
+      url.pathname === "/api/maintenance/r2-retention" ||
+      url.pathname === "/api/maintenance/r2-usage-status") {
+    return handleMaintenance(request, env, cors, getAdminUserFromRequest)
+  }
+
   if (url.pathname === "/api/core" || url.pathname.startsWith("/api/core/")) {
     return handleCoreData(request, env, cors)
   }
@@ -179,6 +188,7 @@ url.pathname === "/api/products/catalog-listing-preview" ||
 url.pathname === "/api/products/publish-content-variants" ||
 url.pathname === "/api/products/publish-draft-preview" ||
 url.pathname === "/api/products/publish-draft" ||
+/^\/api\/products\/(?:shopee|lazada)-listing-update-(?:preview|apply)$/.test(url.pathname) ||
     url.pathname === "/api/products/publish-drafts" ||
       url.pathname === "/api/products/shopee-import" ||
       url.pathname === "/api/products/group-parent" ||

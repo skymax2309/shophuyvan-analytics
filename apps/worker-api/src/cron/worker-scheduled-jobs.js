@@ -1,0 +1,212 @@
+import { autoRefreshShopeeTokens } from '../routes/shops/index.js'
+import {
+  getApiShops,
+  syncApiOrders,
+  syncApiOrderStatuses,
+  syncAdsCampaignSnapshots,
+  syncLazadaReverseOrders,
+  syncShopeeReturns
+} from '../routes/api/index.js'
+import { backfillEligibleLabels } from '../routes/labels/index.js'
+import { runMarketplacePushSyncQueueBatch } from '../routes/marketplace/index.js'
+import { rebuildOrderAnalytics } from '../routes/order-analytics/index.js'
+import { syncShopeeTopPicks } from '../routes/top-picks/index.js'
+import { syncShopeeDiscounts, runPromotionDeepCacheBatch } from '../routes/discounts/index.js'
+import { runVideoUploadQueueBatch } from '../routes/video/index.js'
+import { runAdsAutomationCron } from './ads-automation.js'
+import { runD1RetentionMaintenance } from '../core/operations/d1-retention-core.js'
+import { runPackingVideoRetentionMaintenance } from '../core/operations/packing-video-retention-core.js'
+import { buildR2UsageReport, runR2RetentionMaintenance } from '../core/operations/r2-storage-maintenance-core.js'
+import { runLightweightBackup } from '../core/operations/lightweight-backup-core.js'
+
+function localJsonRequest(path, body = {}) {
+  return new Request(`https://worker.local${path}`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(body || {})
+  })
+}
+
+async function runRealtimeMarketplaceJobs(event, env) {
+  const minute = new Date(event.scheduledTime || Date.now()).getUTCMinutes()
+  const realtimePlatforms = ['shopee', 'lazada']
+  const platform = realtimePlatforms[Math.floor(minute / 5) % realtimePlatforms.length]
+  const imported = await syncApiOrders(env, {}, {
+    platform,
+    days: platform === 'lazada' ? 7 : 7,
+    limit: platform === 'lazada' ? 2 : 20,
+    offset: 0,
+    fetch_fees: '0',
+    fetch_tracking: platform === 'shopee' ? '0' : '',
+    fetch_trace: platform === 'lazada' ? '0' : '',
+    trace_budget: platform === 'lazada' ? 0 : undefined,
+    suppress_push: true,
+    statuses: 'PENDING,READY_TO_SHIP,PROCESSED,SHIPPED,COMPLETED,CANCELLED,IN_CANCEL'
+  })
+  console.log(`[CRON] API order pull ${platform}/all-shops: fetched=${imported.fetched}, imported=${imported.imported_orders}, status=${imported.status}`)
+
+  const synced = await syncApiOrderStatuses(env, {
+    platform,
+    limit: platform === 'lazada' ? 2 : 10,
+    offset: 0,
+    days: 30,
+    fetch_fees: '0',
+    fetch_tracking: platform === 'shopee' ? '0' : '',
+    fetch_trace: platform === 'lazada' ? '0' : '',
+    suppress_push: true
+  })
+  console.log(`[CRON] API status sync ${platform}/all-shops: checked=${synced.checked}, updated=${synced.updated}, status=${synced.status}`)
+
+  const labels = await backfillEligibleLabels(localJsonRequest('/api/label/retry-failed', {
+    platform,
+    limit: platform === 'lazada' ? 2 : 4,
+    trigger: 'cron_after_status_sync',
+    dry_run: false
+  }), env, {})
+    .then(res => res.json())
+    .catch(error => ({ error: error.message || String(error) }))
+  console.log(`[CRON] Auto label retry ${platform}: eligible=${labels.eligible || 0}, downloaded=${labels.downloaded || 0}, manual=${labels.manual_required || 0}, errors=${labels.errors || 0}`)
+  console.log('[CRON] Skipped no-API Chrome fallback in Worker cron; Radar/local scheduler owns browser jobs.')
+
+  const adsToday = new Date(Date.now() + 7 * 60 * 60 * 1000).toISOString().slice(0, 10)
+  const ads = await syncAdsCampaignSnapshots(env, {
+    platform,
+    from: adsToday,
+    to: adsToday,
+    performance_date: adsToday,
+    days: 1,
+    limit: 80,
+    shopLimit: 20
+  })
+  console.log(`[CRON] ADS realtime snapshot ${platform}/${adsToday}: fetched=${ads.fetched_campaigns}, saved=${ads.saved}, warnings=${ads.warnings?.length || 0}`)
+
+  const promotionTasks = [
+    'shopee_vouchers',
+    'shopee_bundle',
+    'shopee_add_on',
+    'shopee_flash',
+    'lazada_vouchers',
+    'lazada_free_shipping',
+    'lazada_flexicombo'
+  ]
+  const promotionTask = promotionTasks[Math.floor(minute / 5) % promotionTasks.length]
+  const promotionPlatform = promotionTask.startsWith('lazada') ? 'lazada' : 'shopee'
+  const promotionShops = await getApiShops(env, promotionPlatform)
+  const promotionShop = promotionShops.length
+    ? promotionShops[Math.floor(minute / 5) % promotionShops.length].shop_name
+    : ''
+  if (promotionShop) {
+    const promo = await runPromotionDeepCacheBatch(env, {
+      task: promotionTask,
+      shop: promotionShop,
+      max_jobs: 1,
+      shop_limit: 1
+    })
+    console.log(`[CRON] Promotion ${promotionTask}/${promotionShop}: jobs=${promo.selected_jobs}, available=${promo.available_jobs}`)
+  }
+
+  const pushQueue = await runMarketplacePushSyncQueueBatch(env, {}, {
+    max_jobs: 1,
+    include_failed: false
+  })
+  if (pushQueue.selected_jobs) {
+    console.log(`[CRON] Push queue incremental: jobs=${pushQueue.selected_jobs}, done=${pushQueue.done}, failed=${pushQueue.failed}`)
+  }
+
+  const videoQueue = await runVideoUploadQueueBatch(env, {
+    max_jobs: 1
+  })
+  if (videoQueue.selected_jobs) {
+    console.log(`[CRON] Video upload queue: jobs=${videoQueue.selected_jobs}, done=${videoQueue.done}, failed=${videoQueue.failed}`)
+  }
+}
+
+async function runDailyWarehouseJobs(env, scheduledAt) {
+  const ads = await syncAdsCampaignSnapshots(env, {
+    days: 30,
+    limit: 150
+  })
+  console.log(`[CRON] ADS 30-day snapshot: fetched=${ads.fetched_campaigns}, saved=${ads.saved}, warnings=${ads.warnings?.length || 0}`)
+
+  const returns = await syncShopeeReturns(env, {
+    hours: 24,
+    page_size: 100,
+    max_pages: 10,
+    include_detail: true
+  })
+  console.log(`[CRON] Returns Shopee 24h: fetched=${returns.fetched_returns}, saved=${returns.saved}, closed=${returns.closed_returns}, refund=${returns.refund_amount}`)
+
+  const lazadaReverse = await syncLazadaReverseOrders(env, {
+    days: 30,
+    page_size: 80,
+    max_pages: 4
+  })
+  console.log(`[CRON] Reverse Lazada 30-day sync: fetched=${lazadaReverse.fetched_returns}, ledger=${lazadaReverse.ledger_saved}, warnings=${lazadaReverse.warnings?.length || 0}`)
+
+  const topPicks = await syncShopeeTopPicks(env, {
+    shopLimit: 100
+  })
+  console.log(`[CRON] TopPicks Shopee: collections=${topPicks.total_collections}, active=${topPicks.active_collections}, saved=${topPicks.saved_collections}`)
+
+  const discounts = await syncShopeeDiscounts(env, {
+    discount_status: 'ongoing',
+    include_detail: 1,
+    shopLimit: 100
+  })
+  console.log(`[CRON] Discount Shopee: discounts=${discounts.total_discounts}, items=${discounts.total_items}, saved=${discounts.saved_discounts}`)
+
+  const analytics = await rebuildOrderAnalytics(env, {
+    days: 30,
+    sync_payment: false,
+    income_statuses: ['1', '2'],
+    page_size: 30,
+    shopLimit: 100
+  })
+  console.log(`[CRON] Order analytics 30-day rebuild: orders=${analytics.orders}, saved=${analytics.saved}, payment=${analytics.payment_sync?.saved || 0}`)
+
+  const retention = await runD1RetentionMaintenance(env, { now: scheduledAt })
+  console.log(`[CRON] D1 retention: status=${retention.status}, archives=${retention.archive_objects || 0}, webhook_deleted=${retention.webhook?.rows_deleted || 0}, ads_compacted=${retention.ads_snapshots?.rows_compacted || 0}, bytes_freed=${retention.approx_bytes_freed || 0}`)
+
+  const packingVideoRetention = await runPackingVideoRetentionMaintenance(env, { now: scheduledAt })
+  console.log(`[CRON] Packing video retention: status=${packingVideoRetention.status}, rows_deleted=${packingVideoRetention.rows_deleted || 0}, storage_deleted=${packingVideoRetention.storage_objects_deleted || 0}, batches=${packingVideoRetention.batches || 0}`)
+
+  const r2Retention = await runR2RetentionMaintenance(env, { now: scheduledAt })
+  console.log(`[CRON] R2 retention: status=${r2Retention.status}, full_db_deleted=${r2Retention.full_db?.objects_deleted || 0}, archive_deleted=${r2Retention.archives?.objects_deleted || 0}, archive_metadata_deleted=${r2Retention.archives?.metadata_rows_deleted || 0}, lightweight_backup_deleted=${r2Retention.lightweight_backups?.objects_deleted || 0}`)
+
+  const r2Usage = await buildR2UsageReport(env)
+  const heaviestGroup = [...(r2Usage.groups || []), r2Usage.untracked_other || {}]
+    .sort((left, right) => (Number(right.total_bytes || 0) || 0) - (Number(left.total_bytes || 0) || 0))[0]
+  console.log(`[CRON] R2 usage: status=${r2Usage.status}, total_bytes=${r2Usage.total?.total_bytes || 0}, total_objects=${r2Usage.total?.object_count || 0}, heaviest_group=${heaviestGroup?.key || 'none'}, heaviest_bytes=${heaviestGroup?.total_bytes || 0}`)
+}
+
+export async function runWorkerScheduledJobs(event, env, ctx) {
+  void ctx
+  try {
+    const scheduledAt = new Date(event.scheduledTime || Date.now())
+    if (event.cron === '0 0 * * *') {
+      const backup = await runLightweightBackup(env, {
+        now: scheduledAt,
+        source: 'worker_cron'
+      })
+      console.log(`[CRON] Lightweight backup: status=${backup.status}, key=${backup.key || ''}, bytes=${backup.bytes_written || 0}, replaced=${backup.replaced_existing ? 1 : 0}`)
+    }
+
+    const refreshed = await autoRefreshShopeeTokens(env)
+    console.log(`[CRON] Shopee token auto-refresh: refreshed=${refreshed}`)
+
+    if (event.cron === '*/15 * * * *') {
+      const adsAutomation = await runAdsAutomationCron(env)
+      console.log(`[CRON] ADS automation: shops=${adsAutomation.shops_processed}, evaluated=${adsAutomation.campaigns_evaluated}, executed=${adsAutomation.actions_executed}, skipped=${adsAutomation.actions_skipped}, errors=${adsAutomation.errors}`)
+    }
+
+    if (event.cron === '*/5 * * * *' || event.cron === '*/30 * * * *') {
+      await runRealtimeMarketplaceJobs(event, env)
+    }
+
+    if (event.cron === '0 0 * * *') {
+      await runDailyWarehouseJobs(env, scheduledAt)
+    }
+  } catch (error) {
+    console.error('[CRON] Scheduled worker job failed:', error)
+  }
+}
