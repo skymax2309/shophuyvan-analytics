@@ -1,3 +1,56 @@
+### 2026-06-23 - Shopee runtime artifacts cleaned at shared lock and UI alert layer
+
+- Scope/Core owner:
+  - Cleanup was done at shared automation runtime helpers in `E:\shophuyvan-python-automation\oms_python`.
+  - No OMS UI patch, no Worker API patch, and no browser profile/session data was deleted.
+  - Lazada current lane remained official API/customer-sync; no new browser helper was added for Lazada.
+- User issue handled:
+  - Runtime still contained stale marketplace artifacts even when no Shopee job was actively using them:
+    - stale `automation-locks/*/*.lock.json`
+    - old Shopee `debug-payloads/ui-change-alerts/UI-*`
+    - old Shopee `print-jobs/telegram-error-inbox/TG-AUTO-*`
+  - User requested cleanup must be done from the root and must not kill active runtime blindly.
+- Root cause:
+  - `automation_locks.py` only created and released locks for the current process; it had no generic stale-lock prune for dead PID / expired heartbeat files left behind by older jobs.
+  - `ui_change_alerts.py` kept writing screenshot/html/ticket bundles but had no retention cleanup for expired UI-change evidence folders.
+- Files changed:
+  - External automation repo:
+    - `E:\shophuyvan-python-automation\oms_python\core\automation_locks.py`
+    - `E:\shophuyvan-python-automation\oms_python\core\browser\ui_change_alerts.py`
+- Implementation:
+  - Added `prune_stale_lock_files()` in `automation_locks.py`.
+  - `acquire_job_locks()` now prunes dead lock files before taking new locks, so stale Shopee/TikTok/Lazada lock residue does not accumulate across runs.
+  - Added `cleanup_old_ui_change_artifacts()` in `ui_change_alerts.py`.
+  - Marketplace UI-change bundles now use a `30-day` retention policy for:
+    - `E:\shophuyvan-runtime\debug-payloads\ui-change-alerts`
+    - `E:\shophuyvan-runtime\print-jobs\telegram-error-inbox\TG-AUTO-*`
+  - `capture_marketplace_ui_change()` now performs safe retention cleanup before saving new evidence, so the runtime no longer depends on manual folder cleanup.
+- Validation:
+  - PASS: `python -m py_compile E:\shophuyvan-python-automation\oms_python\core\automation_locks.py E:\shophuyvan-python-automation\oms_python\core\browser\ui_change_alerts.py`
+  - PASS: direct cleanup execution result
+    - removed `12` stale lock files
+    - removed `82` old Shopee UI alert folders
+    - removed `81` old Shopee Telegram error ticket folders
+  - PASS: runtime readback after cleanup
+    - `E:\shophuyvan-runtime\debug-payloads\ui-change-alerts` is now empty
+    - `E:\shophuyvan-runtime\automation-locks` only contains live TikTok locks recreated by the active worker
+    - `E:\shophuyvan-runtime\print-jobs\telegram-error-inbox` keeps only older non-`TG-AUTO-*` legacy ticket folders plus `.codex-seen.json`
+  - PASS: health readback `GET http://127.0.0.1:8765/health`
+    - scheduler loop still running
+    - radar PID `14744` still running
+    - report worker PID `28452` still running
+    - Shopee visible Chrome profile `HuyVan_Bot_Data_khogiadungcona` remained alive on CDP port `9332`
+  - PASS: size reduction
+    - `ui-change-alerts` from about `152.144 MB` to `0 MB`
+    - `telegram-error-inbox` from about `0.834 MB` to about `0.42 MB`
+- Endpoint / fallback status:
+  - Shopee `khogiadungcona` remains browser-helper/manual lane for no-API automation.
+  - Lazada `kinhdoanhonlinegiasoc@gmail.com` remains official API lane in current scheduler/customer sync.
+  - No fake API layer was added in this pass.
+- Open notes:
+  - Current helper health still shows a separate open issue unrelated to cleanup: Shopee chat browser sync last timed out after `300` seconds.
+  - If browserless operation is required later, the correct direction is official Open Platform/API or structured import into Core; a mock/fake API would not replace the real source-of-truth browser lane for no-API shops.
+
 ### 2026-06-23 - TikTok runner runtime cleaned at control layer
 
 - Scope/Core owner:
