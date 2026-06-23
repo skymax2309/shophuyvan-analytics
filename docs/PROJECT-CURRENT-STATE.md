@@ -1,3 +1,53 @@
+### 2026-06-23 - TikTok runner runtime cleaned at control layer
+
+- Scope/Core owner:
+  - Cleanup was done at the TikTok runner control layer in `E:\shophuyvan-python-automation\oms_python\core\automation_safety\tiktok_runner_control.py`.
+  - No OMS UI patch, no Worker route patch, and no fake runtime reset file was added.
+- User issue handled:
+  - Runtime state under `E:\shophuyvan-runtime\runner-control\tiktok` was still dirty after one-shot runs:
+    - `/tiktok-runner/status` kept reporting `one_shot_batch_completed`
+    - `status.json` still carried stale `pid`, `job_id`, `browser_pids`, `paused_at`, `closed_browser_pids`
+    - `heartbeat.json` still carried old `current_order_no` / `job_id`
+    - `retries.json` still contained many expired retry rows from May and early June
+- Root cause:
+  - Idle cleanup logic mutated the in-memory payload but persisted it via merge-style `write_status()`, so stale keys were never truly removed from `status.json`.
+  - Retry cleanup existed only as raw file content; old retry rows were not being pruned from the persisted registry until the control module executed directly.
+- Files changed:
+  - External automation repo:
+    - `E:\shophuyvan-python-automation\oms_python\core\automation_safety\tiktok_runner_control.py`
+- Implementation:
+  - Added `replace_status()` so terminal / idle snapshots overwrite `status.json` instead of merging into stale state.
+  - `record_one_shot_batch_completed()` now writes a clean terminal snapshot.
+  - `normalize_idle_runtime_state()` now builds a canonical idle status payload and rewrites `status.json` / `heartbeat.json` without transient keys.
+  - `prune_retry_state()` remains the source-of-truth cleanup for `retries.json`; after execution only the recent `2026-06-23` failure set remains instead of the old month-long registry.
+  - Reloaded the local helper on port `8765`, then sent a safe `resume allow_run=true` so the helper reloaded the new control module but did not open browser automation.
+- Validation:
+  - PASS: `python -m py_compile E:\shophuyvan-python-automation\oms_python\core\automation_safety\tiktok_runner_control.py`
+  - PASS: direct Python readback of `build_status()` now returns:
+    - `state = not_running`
+    - `runner_state = not_running`
+    - `next_retry_at = ""`
+    - `pid = ""`
+    - `browser_pids = []`
+  - PASS: local helper readback `GET http://127.0.0.1:8765/tiktok-runner/status`
+    - `state = not_running`
+    - `paused = false`
+    - `queue_processing = 0`
+    - `stop_requested = false`
+  - PASS: runtime file readback
+    - `E:\shophuyvan-runtime\runner-control\tiktok\status.json` now only keeps canonical idle fields plus `last_result` / `last_state`
+    - `E:\shophuyvan-runtime\runner-control\tiktok\heartbeat.json` no longer keeps stale `job_id` / `current_order_no`
+    - `E:\shophuyvan-runtime\runner-control\tiktok\retries.json` shrank from about `48 KB` to about `12.7 KB`
+- Deploy / runtime status:
+  - No Cloudflare deploy in this pass.
+  - Local helper process on `127.0.0.1:8765` was restarted cleanly and is now owned by Python PID `33220`.
+- Endpoint / fallback status:
+  - TikTok shop `0909128999` remains `browser_helper/manual` mode; no official Open Platform endpoint changed here.
+  - No Seller Center fallback was added.
+- Notes:
+  - `queue_failed = 1` is still real queue state from `/api/jobs?mode=monitor`, not stale runtime residue.
+  - This pass follows the user rule `fix from root, not patch around the symptom`: the runtime now self-cleans from the control module instead of relying on manual file edits.
+
 ### 2026-06-23 - TikTok OMS missing item fixed at Seller Detail runner root
 
 - Scope/Core owner:
