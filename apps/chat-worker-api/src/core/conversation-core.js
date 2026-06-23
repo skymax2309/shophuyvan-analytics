@@ -661,13 +661,17 @@ export async function listMessagesByConversation(env, conversationId, options = 
       .slice(-limit)
   }
   const queryLimit = Math.min(Math.max(limit * 4, limit), 1000)
+  // Read the newest window first so policy checks use the real latest turn on long conversations.
   const result = await env.DB.prepare(`
     SELECT * FROM chat_messages
     WHERE conversation_id = ?
-    ORDER BY created_at ASC, id ASC
+    ORDER BY created_at DESC, id DESC
     LIMIT ?
   `).bind(id, queryLimit).all()
-  return compactLegacyZaloBrowserAliases((result.results || []).map(rowToMessage)).slice(-limit)
+  return compactLegacyZaloBrowserAliases((result.results || [])
+    .map(rowToMessage)
+    .sort((a, b) => String(a.created_at).localeCompare(String(b.created_at)) || String(a.id).localeCompare(String(b.id))))
+    .slice(-limit)
 }
 
 export async function getConversationSyncDiagnostic(env, conversationId) {

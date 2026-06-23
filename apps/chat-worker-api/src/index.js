@@ -37,6 +37,7 @@ function routeParams(pathname) {
   if (pathname === '/api/chat/ai/learning-audit') return { ai_learning_audit: true }
   if (pathname === '/api/chat/ai/approve') return { ai_approve: true }
   if (pathname === '/api/chat/ai/reject') return { ai_reject: true }
+  if (pathname === '/api/chat/ai/cancel-auto-send') return { ai_cancel_auto_send: true }
   if (pathname === '/api/chat/ai/test') return { ai_test: true }
   if (pathname === '/api/chat/ai-jobs') return { ai_jobs: true }
   if (pathname === '/api/chat/ai-jobs/claim') return { ai_jobs: true, ai_jobs_claim: true }
@@ -96,7 +97,7 @@ async function dispatch(request, env, ctx) {
       action: params.ai_job_action
     })
   }
-  if (pathname === '/api/chat/ai/suggest' || params.ai_test || params.ai_status || params.ai_knowledge || params.ai_learning_audit || params.ai_approve || params.ai_reject || params.policy_check) {
+  if (pathname === '/api/chat/ai/suggest' || params.ai_test || params.ai_status || params.ai_knowledge || params.ai_learning_audit || params.ai_approve || params.ai_reject || params.ai_cancel_auto_send || params.policy_check) {
     return handleAiRoute(request, env, {
       test: params.ai_test,
       status: params.ai_status,
@@ -104,6 +105,7 @@ async function dispatch(request, env, ctx) {
       learning_audit: params.ai_learning_audit,
       approve: params.ai_approve,
       reject: params.ai_reject,
+      cancel_auto_send: params.ai_cancel_auto_send,
       policy_check: params.policy_check,
       id: params.id
     })

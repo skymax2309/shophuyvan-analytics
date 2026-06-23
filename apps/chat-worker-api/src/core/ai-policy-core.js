@@ -267,6 +267,22 @@ function chatAiUiJob(job = {}) {
   }
 }
 
+function suggestionAutoSendState(suggestion = {}) {
+  const promptContext = suggestion?.prompt_context || {}
+  const readiness = promptContext.auto_send_readiness || {}
+  return {
+    auto_send: promptContext.auto_send === true,
+    auto_send_readiness: {
+      eligible: readiness.eligible === true,
+      suggestion_id: cleanText(readiness.suggestion_id || suggestion?.id),
+      delay_seconds: Math.min(Math.max(Number(readiness.delay_seconds || promptContext.agent_auto_send_delay_seconds || 15) || 15, 10), 60),
+      requires_visible_countdown: readiness.requires_visible_countdown !== false,
+      cancel_on_customer_message: readiness.cancel_on_customer_message !== false,
+      reason: cleanText(readiness.reason)
+    }
+  }
+}
+
 async function enqueueChatAiSuggestionJob(env, context = {}) {
   const {
     input = {},
@@ -339,6 +355,7 @@ async function enqueueChatAiSuggestionJob(env, context = {}) {
   const job = jobResult.job
   const publicJob = chatAiUiJob(job)
   if (job.status === 'done' && job.suggestion?.id) {
+    const autoSendState = suggestionAutoSendState(job.suggestion)
     return {
       ok: true,
       status: 'done',
@@ -349,13 +366,7 @@ async function enqueueChatAiSuggestionJob(env, context = {}) {
       ai_status: 'ready',
       ai_status_message: 'Gợi ý AI đã sẵn sàng để nhân viên duyệt.',
       provider: cleanText(job.result?.provider || 'pool_scheduler'),
-      auto_send: false,
-      auto_send_readiness: {
-        eligible: false,
-        suggestion_id: job.suggestion.id,
-        cancel_on_customer_message: true,
-        reason: 'Chế độ suggest-only: nhân viên phải duyệt và tự gửi.'
-      }
+      ...autoSendState
     }
   }
   const aiStatus = await saveAiStatus(env, 'pending')
@@ -446,6 +457,7 @@ export async function suggestChatReply(env, input = {}) {
   const capability = resolveChatCapability(env, conversation || input)
   const messages = conversationId ? await listMessagesByConversation(env, conversationId, { limit: 20 }) : []
   const latestCustomer = [...messages].reverse().find(item => item.sender_type === 'customer')
+  const latestMessage = messages.length ? messages[messages.length - 1] : null
   const baseAiContext = await buildAiReplyContext(env, {
     conversation: conversation || input,
     messages,
@@ -546,10 +558,11 @@ export async function suggestChatReply(env, input = {}) {
     : isCompleteSuggestedReply(cleanedGeminiReply)
       ? cleanedGeminiReply
       : fallbackSuggestedReply(latestCustomer, settings, channel)
+  const requestedDeliveryMode = cleanText(input.ai_mode || settings.ai_mode || settings.chat_ai_agent_config?.mode || env.CHAT_AI_MODE || 'suggest_only').toLowerCase()
   const basePolicy = applyAiDeliveryModePolicy(evaluateAiSuggestionPolicy(base, {
     ...settings,
     channel
-  }), env, { ...input, ai_mode: 'suggest_only' }, aiContext)
+  }), env, { ...input, ai_mode: requestedDeliveryMode }, aiContext)
   const contextPolicy = aiContext.risk_flags?.length
     ? {
       ...basePolicy,
@@ -560,17 +573,38 @@ export async function suggestChatReply(env, input = {}) {
     }
     : basePolicy
   const evidencePolicy = applyAgentEvidencePolicy(contextPolicy, agentEvidence)
+  const latestMessageIsCustomer = latestMessage?.sender_type === 'customer'
   const policy = {
     ...evidencePolicy,
-    mode: 'suggest_only',
-    delivery_mode: 'suggest_only',
-    allowed_to_send: false,
-    policy_status: evidencePolicy.policy_status === 'blocked' ? 'blocked' : 'needs_review',
-    context_review_required: true,
+    mode: evidencePolicy.mode || requestedDeliveryMode,
+    delivery_mode: evidencePolicy.delivery_mode || evidencePolicy.mode || requestedDeliveryMode,
+    allowed_to_send: evidencePolicy.allowed_to_send === true && evidencePolicy.context_review_required !== true && latestMessageIsCustomer,
+    policy_status: evidencePolicy.policy_status === 'blocked'
+      ? 'blocked'
+      : (evidencePolicy.allowed_to_send === true && evidencePolicy.context_review_required !== true && latestMessageIsCustomer ? 'approved' : 'needs_review'),
+    context_review_required: evidencePolicy.context_review_required === true || !latestMessageIsCustomer,
     answer_mode: productContext.answer_mode
   }
   const canSendByCapability = canSendLive(capability)
   const suggestionId = newChatId('ai')
+  const autoSend = canSendByCapability && policy.allowed_to_send === true && policy.policy_status === 'approved'
+  const autoSendReason = policy.policy_status === 'blocked'
+    ? 'AI đã chặn nội dung, cần nhân viên xử lý.'
+    : !latestMessageIsCustomer
+      ? 'Hội thoại đã có tin mới hơn từ shop, không tự gửi thêm.'
+      : !canSendByCapability
+        ? 'Kênh này chưa có quyền gửi tự động thật từ Chat Core.'
+        : autoSend
+          ? 'Đủ điều kiện tự gửi sau countdown hiển thị cho nhân viên.'
+          : 'Cần nhân viên duyệt trước khi gửi.'
+  const autoSendReadiness = {
+    eligible: autoSend,
+    suggestion_id: suggestionId,
+    delay_seconds: Math.min(Math.max(Number(agentEvidence.agent_auto_send_delay_seconds || 15) || 15, 10), 60),
+    requires_visible_countdown: true,
+    cancel_on_customer_message: true,
+    reason: autoSendReason
+  }
   let answerEvidence
   try {
     answerEvidence = await saveAiAnswerEvidence(env, {
@@ -649,6 +683,8 @@ export async function suggestChatReply(env, input = {}) {
         productContext.unmatched_candidate?.id
       ].filter(Boolean),
       approved_verbatim: productContext.answer_mode === 'approved_verbatim',
+      auto_send: autoSend,
+      auto_send_readiness: autoSendReadiness,
       ...agentEvidence
     },
     policy_status: policy.policy_status,
@@ -657,10 +693,6 @@ export async function suggestChatReply(env, input = {}) {
     updated_at: nowIso()
   })
   await saveChatSettings(env, { last_suggestion_at: nowIso() }).catch(() => null)
-  const autoSend = false
-  const autoSendReason = policy.policy_status === 'blocked'
-    ? 'AI đã chặn nội dung, cần nhân viên xử lý.'
-    : 'Chế độ suggest-only: nhân viên phải duyệt và tự gửi.'
   return {
     ok: true,
     suggestion,
@@ -689,14 +721,7 @@ export async function suggestChatReply(env, input = {}) {
       simple_intent: aiContext.simple_intent || {}
     },
     agent_evidence: agentEvidence,
-    auto_send_readiness: {
-      eligible: false,
-      suggestion_id: suggestion.id,
-      delay_seconds: Math.min(Math.max(Number(agentEvidence.agent_auto_send_delay_seconds || 15) || 15, 10), 60),
-      requires_visible_countdown: false,
-      cancel_on_customer_message: true,
-      reason: autoSendReason
-    },
+    auto_send_readiness: { ...autoSendReadiness, suggestion_id: suggestion.id },
     auto_send: autoSend
   }
 }

@@ -512,6 +512,7 @@ async function sendMessage(options = {}) {
           channel: state.activeConversation.channel,
           shop_id: state.activeConversation.shop_id,
           order_id: activeOrderIdForSend(),
+          ...(options || {}),
           ...(composerMeta || {})
         })
       })

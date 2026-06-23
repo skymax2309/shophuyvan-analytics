@@ -148,6 +148,32 @@ assert.equal(blockedByEvidence.policy_status, 'needs_review')
 assert.equal(blockedByEvidence.allowed_to_send, false)
 assert.equal(blockedByEvidence.context_review_required, true)
 
+const guardedEvidence = buildAgentEvidence({
+  settings: {
+    chat_ai_agent_config: {
+      mode: 'auto_send_guarded',
+      evidence_required: true,
+      sources: {
+        product_data: true,
+        order_data: true,
+        shop_policy: true,
+        approved_replies: true
+      }
+    }
+  },
+  conversation: { channel: 'shopee' },
+  messages: [{ sender_type: 'customer', text: 'Đơn của mình đến đâu rồi ạ?' }],
+  aiContext: {
+    orders: [{ order_id: '260525BY4BCTM7' }],
+    products: [],
+    warnings: [],
+    risk_flags: [],
+    simple_intent: { intent: 'order_status_simple', simple: true }
+  }
+})
+assert.equal(guardedEvidence.agent_handoff_required, false)
+assert.equal(guardedEvidence.agent_review_badge, 'Đủ căn cứ để tự gửi có kiểm soát')
+
 assert.deepEqual(backendAutoReplyGuardState({}, { allow_auto_send: false }), {
   enabled: false,
   reason: 'suggest_only_locked'
@@ -168,5 +194,3 @@ assert.deepEqual(backendAutoReplyGuardState({ CHAT_AI_BACKEND_AUTO_SEND: 'enable
   enabled: false,
   reason: 'suggest_only_locked'
 })
-
-console.log('chat AI policy guard passed')

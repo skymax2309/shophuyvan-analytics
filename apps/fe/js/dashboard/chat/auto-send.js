@@ -1,3 +1,4 @@
+import { chatApi } from './api.js?v=chat-side-panels-sort-20260612a'
 import { renderAll } from './render.js?v=chat-side-panels-sort-20260612a'
 import { setState, state } from './state.js?v=chat-side-panels-sort-20260612a'
 import { showToast } from './toast.js'
@@ -15,22 +16,52 @@ function latestCustomerSignature() {
   return latest ? `${latest.id || ''}|${latest.platform_message_id || ''}|${latest.created_at || ''}` : ''
 }
 
+function autoSendMeta(data = {}, suggestion = {}) {
+  const promptContext = suggestion.prompt_context || {}
+  return {
+    autoSend: data.auto_send === true || promptContext.auto_send === true,
+    readiness: data.auto_send_readiness || promptContext.auto_send_readiness || {}
+  }
+}
+
 function stopTimer() {
   if (countdownTimer) clearInterval(countdownTimer)
   countdownTimer = null
 }
 
+function recordAutoSendCancel(run = {}, reason = '') {
+  if (!run?.suggestion_id) return
+  void chatApi('/api/chat/ai/cancel-auto-send', {
+    method: 'POST',
+    allowBusinessError: true,
+    body: JSON.stringify({
+      source: 'ui_countdown',
+      actor: 'operator',
+      channel: run.channel,
+      shop_id: run.shop_id,
+      suggestion_id: run.suggestion_id,
+      conversation_id: run.conversation_id,
+      answer_preview: run.text,
+      cancel_reason: reason,
+      delay_seconds: run.total_seconds,
+      auto_send_started_at: run.started_at
+    })
+  }).catch(() => null)
+}
+
 export function cancelAiAutoSend(reason = 'operator_cancel', options = {}) {
-  if (!state.aiAutoSend) return false
+  const run = state.aiAutoSend
+  if (!run) return false
   stopTimer()
   setState({ aiAutoSend: null })
   renderAll()
+  if (!options.skipAudit) recordAutoSendCancel(run, reason)
   if (!options.silent) {
     const message = reason === 'new_customer_message'
-      ? 'ÄÃ£ há»§y tá»± gá»­i vÃ¬ khÃ¡ch vá»«a nháº¯n thÃªm.'
+      ? 'Đã hủy tự gửi vì khách vừa nhắn thêm.'
       : reason === 'operator_edit'
-        ? 'ÄÃ£ há»§y tá»± gá»­i vÃ¬ báº£n nhÃ¡p Ä‘Ã£ Ä‘Æ°á»£c chá»‰nh sá»­a.'
-        : 'ÄÃ£ há»§y tá»± gá»­i AI.'
+        ? 'Đã hủy tự gửi vì bản nháp đã được chỉnh sửa.'
+        : 'Đã hủy tự gửi AI.'
     showToast(message, reason === 'operator_cancel' ? 'ok' : 'error')
   }
   return true
@@ -48,8 +79,8 @@ function shouldCancelForChange() {
 
 export function scheduleAiAutoSend(data = {}, sendFn = async () => {}) {
   const suggestion = data.suggestion || data
-  const readiness = data.auto_send_readiness || {}
-  if (!data.auto_send || readiness.eligible !== true || !suggestion?.id || !suggestion?.suggested_text) return false
+  const { autoSend, readiness } = autoSendMeta(data, suggestion)
+  if (!autoSend || readiness.eligible !== true || !suggestion?.id || !suggestion?.suggested_text) return false
   stopTimer()
   const seconds = clampSeconds(readiness.delay_seconds || suggestion.prompt_context?.agent_auto_send_delay_seconds)
   setState({
@@ -57,16 +88,18 @@ export function scheduleAiAutoSend(data = {}, sendFn = async () => {}) {
       status: 'counting',
       suggestion_id: suggestion.id,
       conversation_id: state.activeId,
+      channel: state.activeConversation?.channel || '',
+      shop_id: state.activeConversation?.shop_id || '',
       text: String(suggestion.suggested_text || '').trim(),
       total_seconds: seconds,
       seconds_left: seconds,
       customer_signature: latestCustomerSignature(),
-      reason: readiness.reason || 'Äá»§ Ä‘iá»u kiá»‡n tá»± gá»­i cÃ³ kiá»ƒm soÃ¡t.',
+      reason: readiness.reason || 'Đủ điều kiện tự gửi có kiểm soát.',
       started_at: new Date().toISOString()
     }
   })
   renderAll()
-  showToast(`AI sáº½ tá»± gá»­i sau ${seconds} giÃ¢y náº¿u khÃ´ng há»§y.`, 'ok')
+  showToast(`AI sẽ tự gửi sau ${seconds} giây nếu không hủy.`, 'ok')
   countdownTimer = setInterval(async () => {
     const cancelReason = shouldCancelForChange()
     if (cancelReason) return cancelAiAutoSend(cancelReason, { silent: cancelReason === 'conversation_changed' })
@@ -82,7 +115,12 @@ export function scheduleAiAutoSend(data = {}, sendFn = async () => {}) {
     setState({ aiAutoSend: { ...run, status: 'sending', seconds_left: 0 } })
     renderAll()
     try {
-      await sendFn({ source: 'ai_auto_countdown', suggestion_id: run.suggestion_id })
+      await sendFn({
+        source: 'ai_auto_countdown',
+        suggestion_id: run.suggestion_id,
+        delay_seconds: run.total_seconds,
+        auto_send_started_at: run.started_at
+      })
     } finally {
       if (state.aiAutoSend?.suggestion_id === run.suggestion_id) setState({ aiAutoSend: null })
       renderAll()
@@ -92,4 +130,3 @@ export function scheduleAiAutoSend(data = {}, sendFn = async () => {}) {
 }
 
 window.addEventListener('chat:conversation-opened', () => cancelAiAutoSend('conversation_changed', { silent: true }))
-

@@ -162,14 +162,16 @@ export function buildAgentEvidence(input = {}) {
   contextRiskFlags.forEach(flag => riskLabels.push(friendlyRiskLabel(flag)))
   if (warnings.length) riskLabels.push(RISK_LABELS.core_context_warning)
   if (missingContext.length) riskLabels.push(...missingContext)
-  if (config.evidence_required) riskLabels.push(RISK_LABELS.evidence_required)
+  const evidenceSatisfied = !config.evidence_required ||
+    (sourceLabels.length > 0 && evidenceLines.length > 0 && missingContext.length === 0)
+  if (config.evidence_required && !evidenceSatisfied) riskLabels.push(RISK_LABELS.evidence_required)
 
   const hardRisk = contextRiskFlags.length > 0 || warnings.length > 0 || missingContext.length > 0
-  const handoffRequired = hardRisk || config.evidence_required === true || config.mode !== 'auto_send_guarded'
+  const handoffRequired = hardRisk || !evidenceSatisfied || config.mode !== 'auto_send_guarded'
   const handoffReason = hardRisk
     ? uniqueCleanList([...missingContext, ...contextRiskFlags.map(friendlyRiskLabel), friendlyRiskLabel(warnings[0])]).slice(0, 2).join('; ')
-    : config.evidence_required
-      ? 'Cấu hình yêu cầu nhân viên đọc căn cứ trước khi gửi.'
+    : !evidenceSatisfied
+      ? 'Chưa đủ căn cứ kiểm chứng để tự gửi.'
       : config.mode !== 'auto_send_guarded'
         ? 'Chế độ hiện tại yêu cầu nhân viên duyệt trước khi gửi.'
         : ''
@@ -186,7 +188,7 @@ export function buildAgentEvidence(input = {}) {
     agent_risk_labels: uniqueCleanList(riskLabels).slice(0, 6),
     agent_handoff_required: handoffRequired,
     agent_handoff_reason: cleanText(handoffReason),
-    agent_review_badge: handoffRequired ? 'Cần nhân viên duyệt' : 'Đủ căn cứ để soạn nháp'
+    agent_review_badge: handoffRequired ? 'Cần nhân viên duyệt' : 'Đủ căn cứ để tự gửi có kiểm soát'
   }
 }
 

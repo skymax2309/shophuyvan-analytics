@@ -4,6 +4,31 @@ Tài liệu hợp nhất cho Chat Core, schema, AI support, deploy, refactor và
 
 > Tài liệu này được hợp nhất ngày 2026-06-12. Nội dung nguồn được giữ nguyên theo từng mục để không mất lịch sử.
 
+## Update 2026-06-23 - Guarded auto-send production unlock
+
+- Production settings had already been switched to `ai_mode=auto_send_guarded`, but Chat Worker code still hard-forced every suggestion into `suggest_only`.
+- This phase removed that hard lock in `apps/chat-worker-api/src/core/ai-policy-core.js` and `apps/chat-worker-api/src/core/ai-agent-evidence-core.js`.
+- Guardrails kept in place:
+  - only channels with real send capability (`official_api` or `bridge`) can be considered,
+  - latest message must still be from customer,
+  - missing evidence, low-confidence product match, image-only ambiguity, complaints, and other handoff risks still keep `auto_send=false`.
+- UI countdown path is now live again through `apps/fe/js/dashboard/chat/auto-send.js`:
+  - readiness can be read from the immediate suggest response or the stored suggestion `prompt_context`,
+  - cancel posts to `POST /api/chat/ai/cancel-auto-send`,
+  - send audit carries `suggestion_id`, `delay_seconds`, and `auto_send_started_at`.
+- Root-cause fix kept in Chat Core:
+  - `listMessagesByConversation()` now reads the newest message window first, then sorts back to ascending for render/policy,
+  - this prevents guarded auto-send from inspecting the wrong "latest message" on long threads that have more than the UI fetch limit.
+- Backend cron/pool auto-reply remains intentionally locked in `sync-core.js`; this rollout only re-enabled the visible guarded UI send path.
+- Production deploy/readback:
+  - Chat Worker `shophuyvan-chat-api`: `72cc718f-bf04-4e54-8334-817309a1822e`
+  - Static `shophuyvan-analytics`: `2813ec85-d2b9-4c31-8364-fe1366e1e5a2`
+  - `POST /api/chat/ai/suggest` now returns `mode=auto_send_guarded` instead of forced `suggest_only`
+  - real Shopee bridge conversations inspected in this pass still stayed blocked with explicit reasons when the latest message was already from shop or when product evidence was below threshold
+  - production asset readback for `/js/dashboard/chat/auto-send.js` confirms the shipped bundle contains `requires_visible_countdown`, `ai_auto_countdown`, and `POST /api/chat/ai/cancel-auto-send`
+- Remaining verification gap:
+  - production browser-level open/snapshot for `chat-cskh.html` could not be completed in this turn because the Playwright browser tool timed out while opening the page
+
 ## Update 2026-06-14 - Pool Scheduler account boundary cleanup
 
 - Chat AI `normal_draft` still uses Chat D1 jobs and the ImageFlow outbound runner; no Worker-to-localhost call was introduced.
