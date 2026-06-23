@@ -39,9 +39,8 @@
   - PASS: local runner state returned to `one_shot_batch_completed` / `running=false` after stop-and-readback.
 - Production verification:
   - PASS: OMS Core now returns the missing TikTok item for the reported order instead of a blank item column.
-  - OPEN:
-    - `/api/jobs?ids=18876&mode=monitor` still shows stale historical `running` data even after the runner finished and Core readback is correct.
-    - Need a follow-up pass on the job-monitor/update route to reconcile stale historical job rows cleanly, but this no longer blocks OMS item rendering for the reported order.
+  - PASS: `/api/jobs?ids=18876&mode=monitor` now returns `status = completed` after manual reconcile + runner cleanup.
+  - PASS: local helper status now reports `running = false`, `stop_requested = false`, `queue_processing = 0`.
 - Endpoint / fallback status:
   - TikTok shop `0909128999` remains `browser_helper/manual` mode; no official Open Platform endpoint was introduced here.
   - No Seller Center UI patch/fake item fallback was added.
