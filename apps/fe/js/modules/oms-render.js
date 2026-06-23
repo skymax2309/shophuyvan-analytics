@@ -99,53 +99,10 @@ function renderCarrierName(o) {
   return 'Chưa rõ ĐVVC'
 }
 
-function shortStatusSource(value) {
-  const source = String(value || '').trim().toLowerCase()
-  if (!source) return 'Chưa có nguồn'
-  if (source.includes('api')) return 'API'
-  if (source.includes('seller_center')) return 'Seller Center'
-  if (source.includes('browser')) return 'Browser'
-  if (source.includes('import')) return 'Import'
-  return value
-}
-
 function formatSyncTime(value) {
   const text = String(value || '').trim()
   if (!text) return 'Chưa chạy'
   return text.replace('T', ' ').replace(/\.\d+Z?$/, '').slice(0, 16)
-}
-
-function formatDiagnosticStatus(value) {
-  const status = String(value || '').trim()
-  if (!status) return 'Chưa có'
-  const labels = {
-    ok: 'OK',
-    success: 'OK',
-    error: 'Lỗi',
-    skipped: 'Bỏ qua',
-    running: 'Đang chạy',
-    pending: 'Đang chờ'
-  }
-  return labels[status.toLowerCase()] || status
-}
-
-function isApiOrderSource(o = {}) {
-  const text = String([o.source_label, o.status_source, o.source_priority, o.raw_source?.source_mode].filter(Boolean).join('|')).toLowerCase()
-  return text.includes('api') || text.includes('open_platform') || o.source_priority === 'official_api_first'
-}
-
-function shortStatusDiagnosticError(error, o = {}) {
-  const raw = String(error || '').trim()
-  if (!raw) return ''
-  const lower = raw.toLowerCase()
-  const isApiSource = isApiOrderSource(o)
-  if (isApiSource && (lower.includes('seller_center_detail_url_not_found') || lower.includes('seller_center'))) {
-    return ''
-  }
-  if (lower.includes('seller_center_detail_url_not_found')) return 'Không tìm thấy link Seller Center'
-  if (lower.includes('source_mismatch') || String(o.source_mismatch || '').trim()) return 'Đang kiểm endpoint API chính thức'
-  if (raw.length > 72) return 'Có lỗi đồng bộ, xem chi tiết kỹ thuật'
-  return raw
 }
 
 function shortLabelDiagnosticError(error) {
@@ -160,68 +117,6 @@ function shortLabelDiagnosticError(error) {
   }
   if (raw.length > 72) return 'Không tải được tem, xem chi tiết'
   return raw
-}
-
-function renderStatusAutomationMeta(o = {}) {
-  const source = shortStatusSource(o.source_label || o.status_source || o.source_detail || o.source_mode)
-  const last = formatSyncTime(o.last_status_sync_at || o.source_updated_at || o.updated_at)
-  const status = formatDiagnosticStatus(o.last_status_sync_status)
-  const error = String(o.last_status_sync_error || '').trim()
-  const publicError = shortStatusDiagnosticError(error, o)
-  const stale = o.status_stale === true || (!o.last_status_sync_at && !o.terminal_status)
-  const detailUrl = String(o.seller_center_detail_url || '').trim()
-  const detailStatus = detailUrl
-    ? `Đã verify${o.detail_url_verified_at ? ` ${formatSyncTime(o.detail_url_verified_at)}` : ''}`
-    : (!isApiOrderSource(o) && o.detail_url_source === 'seller_center_detail_url_not_found' ? 'Không tìm thấy URL detail' : '')
-  const retry = String(o.next_retry_at || '').trim()
-  return `
-    <div class="order-status-automation${publicError ? ' has-error' : stale ? ' is-stale' : ''}">
-      <span>Nguồn: ${escapeHtml(source)}</span>
-      <span>Cập nhật: ${escapeHtml(last)}</span>
-      <span>Kết quả: ${escapeHtml(status)}</span>
-      ${detailStatus ? `<span>Detail: ${escapeHtml(detailStatus)}</span>` : ''}
-      ${retry ? `<span>Retry: ${escapeHtml(formatSyncTime(retry))}</span>` : ''}
-      ${publicError ? `<span title="${escapeHtml(error)}">Lỗi: ${escapeHtml(publicError)}</span>` : stale ? `<span>Cần đồng bộ</span>` : ''}
-      ${detailUrl ? `<a href="${escapeHtml(detailUrl)}" target="_blank" rel="noopener">Detail</a>` : ''}
-    </div>
-  `
-}
-
-function renderStatusAutomationMetaV2(o = {}) {
-  const source = shortStatusSource(o.source_label || o.status_source || o.source_detail || o.source_mode)
-  const last = formatSyncTime(o.last_status_sync_at || o.source_updated_at || o.updated_at)
-  const completeness = o.order_sync_completeness || {}
-  const completenessLabel = String(o.sync_completeness_label || completeness.label || '').trim()
-  const completenessStatus = String(o.sync_completeness_status || completeness.status || '').trim()
-  const completenessReason = String(o.sync_completeness_reason || completeness.reason || '').trim()
-  const completenessTone = String(o.sync_completeness_tone || completeness.tone || '').trim()
-  const status = completenessLabel || formatDiagnosticStatus(o.last_status_sync_status)
-  const error = String(o.last_status_sync_error || '').trim()
-  const publicError = shortStatusDiagnosticError(error, o)
-  const stale = o.status_stale === true || (!o.last_status_sync_at && !o.terminal_status)
-  const needsAttention = publicError || completenessStatus === 'error' || completenessTone === 'bad'
-  const pendingAttention = !needsAttention && (
-    ['needs_sync', 'missing_tracking', 'missing_finance', 'pending_settlement', 'seller_center_detail_missing', 'manual_required', 'api_permission_missing', 'missing_label'].includes(completenessStatus)
-    || completenessTone === 'warn'
-  )
-  const detailUrl = String(o.seller_center_detail_url || '').trim()
-  const detailStatus = detailUrl
-    ? `Đã verify${o.detail_url_verified_at ? ` ${formatSyncTime(o.detail_url_verified_at)}` : ''}`
-    : (!isApiOrderSource(o) && o.detail_url_source === 'seller_center_detail_url_not_found' ? 'Không tìm thấy URL detail' : '')
-  const retry = String(o.next_retry_at || '').trim()
-  const reason = completenessReason.length > 72 ? `${completenessReason.slice(0, 72)}...` : completenessReason
-  return `
-    <div class="order-status-automation${needsAttention ? ' has-error' : pendingAttention || (!completenessLabel && stale) ? ' is-stale' : ''}">
-      <span>Nguồn: ${escapeHtml(source)}</span>
-      <span>Cập nhật: ${escapeHtml(last)}</span>
-      <span>Kết quả: ${escapeHtml(status)}</span>
-      ${detailStatus ? `<span>Detail: ${escapeHtml(detailStatus)}</span>` : ''}
-      ${retry ? `<span>Retry: ${escapeHtml(formatSyncTime(retry))}</span>` : ''}
-      ${reason ? `<span title="${escapeHtml(completenessReason)}">${escapeHtml(reason)}</span>` : ''}
-      ${publicError ? `<span title="${escapeHtml(error)}">Lỗi: ${escapeHtml(publicError)}</span>` : (!completenessLabel && stale ? `<span>Cần đồng bộ</span>` : '')}
-      ${detailUrl ? `<a href="${escapeHtml(detailUrl)}" target="_blank" rel="noopener">Detail</a>` : ''}
-    </div>
-  `
 }
 
 function renderFinanceSyncBadge(o = {}) {
@@ -259,8 +154,13 @@ function renderLabelStateMeta(o = {}) {
   const last = String(o.last_label_download_at || '').trim()
   const error = String(o.last_label_error || '').trim()
   const publicError = shortLabelDiagnosticError(error)
-  const title = [o.label_reason || '', last ? `Cập nhật tem: ${formatSyncTime(last)}` : '', error ? `Lỗi tem: ${error}` : ''].filter(Boolean).join(' · ')
-  return `<div class="order-label-state ${cls}" title="${escapeHtml(title)}"><span>${escapeHtml(labels[status] || status)}</span>${last ? `<span>${escapeHtml(formatSyncTime(last))}</span>` : ''}${publicError ? `<span>Lỗi: ${escapeHtml(publicError)}</span>` : ''}</div>`
+  const title = [
+    labels[status] || status,
+    o.label_reason || '',
+    last ? `Cập nhật tem: ${formatSyncTime(last)}` : '',
+    publicError ? `Lỗi tem: ${publicError}` : ''
+  ].filter(Boolean).join(' · ')
+  return `<div class="order-label-state ${cls}" title="${escapeHtml(title)}"><span>${escapeHtml(labels[status] || status)}</span></div>`
 }
 
 function hasTrackingSignal(o = {}) {
@@ -453,7 +353,6 @@ export function renderTable(omsCache) {
       <td data-label="Mã đơn hàng">
         <div class="order-id">${o.order_id}<span class="order-id-copy" onclick="copyText('${o.order_id}')">⎘</span></div>
         ${isRealtimeUpdated ? `<div class="realtime-row-badge">Vừa cập nhật realtime</div>` : ''}
-        ${renderStatusAutomationMetaV2(o)}
         ${o.tracking_number ? `<div style="font-size:10px;color:var(--teal);margin-top:3px;font-family:'IBM Plex Mono',monospace">${o.tracking_number}</div>` : ''}
         ${(o.label_valid === true && o.label_status === 'downloaded' && (o.shipping_label_url || o.label_file_path)) ? `
         <div style="margin-top: 6px;">

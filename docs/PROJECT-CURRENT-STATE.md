@@ -1,3 +1,119 @@
+### 2026-06-23 - TikTok OMS missing item fixed at Seller Detail runner root
+
+- Scope/Core owner:
+  - Root cause fixed in the TikTok no-API Seller Center detail runner under `E:\shophuyvan-python-automation\oms_python`.
+  - OMS list / white-shell UI did not get a new fallback; the order row now reads item data written back from the existing Order Core snapshot.
+  - No marketplace API contract was changed in this pass.
+- User issue handled:
+  - Order `584670799035008118` on shop TikTok `0909128999` rendered without product item in OMS because Core snapshot still had `item_data_status = item_missing`.
+  - Previous runner evidence showed the browser opened the correct TikTok order detail URL, then got stuck after `wait_load_state`, leaving the job row stale and not writing item data back.
+- Root cause:
+  - The runner lifecycle log was serializing the full nested `lifecycle_events` history into every `PATCH /api/jobs/:id`, causing the `log_text` payload to grow aggressively and increasing the chance of the runner stalling in status-update I/O instead of continuing the parse flow.
+  - `run_report_jobs.py` also closed `context` in `finally` without a guard, so a browser/target close error could mask the real action result and leave a stale `running` state behind.
+  - TikTok item extraction in `parser_chitiet.py` depended on a brittle literal `SKU người bán` line match instead of normalized text.
+- Files changed:
+  - External automation repo:
+    - `E:\shophuyvan-python-automation\oms_python\features\reports\run_report_jobs.py`
+    - `E:\shophuyvan-python-automation\oms_python\platforms\tiktok\orders\parser_chitiet.py`
+    - `E:\shophuyvan-python-automation\oms_python\features\local_helper\server.py`
+- Implementation:
+  - Added `clamp_job_log_text()` in `run_report_jobs.py` to cap per-job `log_text` size before `PATCH /api/jobs/:id`.
+  - Replaced recursive `lifecycle_events` embedding with a compact tail summary (`lifecycle_event_count`, `recent_events`) so each event stays bounded instead of self-expanding.
+  - Wrapped `await context.close()` in a guard and preserved cleanup errors as diagnostics instead of letting them break final status handling.
+  - Changed TikTok item parsing to detect `sku nguoi ban` via normalized text rather than one exact literal line.
+  - Added post-load/body-capture diagnostics in `parse_seller_detail_page()` to expose whether the parser actually reached body text and SKU anchors.
+  - Local helper `server.py` now accepts numeric `job_id` in `/report-run`, preventing the helper from silently ignoring `--job-id` and picking the wrong queued job.
+- Validation:
+  - PASS: `python -m py_compile E:\shophuyvan-python-automation\oms_python\features\reports\run_report_jobs.py`
+  - PASS: `python -m py_compile E:\shophuyvan-python-automation\oms_python\platforms\tiktok\orders\parser_chitiet.py`
+  - PASS: production Core readback `GET /api/orders?search=584670799035008118&limit=20`
+  - PASS result:
+    - `item_data_status = ok`
+    - `items_count = 1`
+    - item sample:
+      - `sku = 305410_5_mieng_hinh_vuong`
+      - `variation_name = COMBO 5 MIẾNG K237`
+      - `qty = 1`
+    - `source_detail = tiktok_seller_center_detail`
+    - `detail_url_source = finance_transactions_xem_chi_tiet`
+  - PASS: local runner state returned to `one_shot_batch_completed` / `running=false` after stop-and-readback.
+- Production verification:
+  - PASS: OMS Core now returns the missing TikTok item for the reported order instead of a blank item column.
+  - OPEN:
+    - `/api/jobs?ids=18876&mode=monitor` still shows stale historical `running` data even after the runner finished and Core readback is correct.
+    - Need a follow-up pass on the job-monitor/update route to reconcile stale historical job rows cleanly, but this no longer blocks OMS item rendering for the reported order.
+- Endpoint / fallback status:
+  - TikTok shop `0909128999` remains `browser_helper/manual` mode; no official Open Platform endpoint was introduced here.
+  - No Seller Center UI patch/fake item fallback was added.
+- Notes:
+  - This pass follows the user rule `fix from root, not patch around the symptom`: the item now comes from the Seller Detail runner writing back into Core, not from OMS frontend fallback rendering.
+
+### 2026-06-23 - OMS order list root-cause fix for fetch failure + lighter white-shell row UI
+
+- Scope/Core owner:
+  - Root cause fixed at OMS Order read-model / list route in `apps/worker-api/src/routes/orders`.
+  - UI cleanup only consumes the slimmer Order read-model; no UI-only fallback data source was added.
+  - No marketplace live-write path, Chat Core, Finance Core taxonomy, or Warehouse write path was changed in this pass.
+- User issue handled:
+  - OMS list intermittently showed `Không tải được danh sách đơn. Đang giữ dữ liệu lần trước.` with browser detail `Failed to fetch`.
+  - The order row was also too noisy: a long diagnostic block under order ID and a multi-line label block under shipping status made the white shell hard to read.
+  - Fix direction stayed core-first: reduce `/api/orders` payload at source, then simplify operator row rendering.
+- Claude/Gemini consultation:
+  - Claude runtime was not available in local gateway.
+  - Gemini local gateway had already been used earlier in the same pass for a short UI direction: remove long metadata from list rows, compress label state, and improve contrast on the white shell.
+- Files changed:
+  - `apps/worker-api/src/routes/orders/read-update-webhook.js`
+  - `apps/worker-api/src/routes/orders/index.js`
+  - `apps/worker-api/src/routes/orders/orders-route-shared.js`
+  - `apps/worker-api/src/routes/orders/read-update-webhook-support.js`
+  - `apps/worker-api/src/routes/orders/orders-list-route-helpers.js`
+  - `apps/worker-api/src/core/orders/oms-list-read-model.js`
+  - `apps/fe/js/modules/oms-render.js`
+  - `apps/fe/css/oms-dashboard/oms-dashboard-light.css`
+- Implementation:
+  - Split shared OMS route helpers into dedicated modules so `read-update-webhook.js` now stays under the 30KB guard.
+  - Added `toOmsListRow()` to strip list-only payload from heavy fields before JSON response leaves the Worker.
+  - Slimmed `items[]` for OMS list rows to display-only fields instead of returning the broader item payload.
+  - Removed heavy list fields from `/api/orders` rows, including `order_sync_completeness`, `tracking_events_json`, `fee_display_note`, and `dirty_item_markers`.
+  - Kept the core fields still needed by OMS actions, fee popup, tracking, label checks, and finance badges.
+  - Removed the verbose status diagnostic block under order ID from the OMS table render.
+  - Compressed label state to one clear badge with tooltip instead of a multi-line inline block.
+  - Increased contrast for white-shell OMS text/badges (`order-id`, label badge, logistics badge, shop/customer text, chat button).
+- Validation:
+  - PASS: Hook Bridge `before-edit`
+  - PASS: Hook Bridge `after-edit`
+  - PASS: `node --check apps/worker-api/src/routes/orders/read-update-webhook.js`
+  - PASS: `node --check apps/worker-api/src/routes/orders/read-update-webhook-support.js`
+  - PASS: `node --check apps/worker-api/src/routes/orders/orders-list-route-helpers.js`
+  - PASS: `node --check apps/worker-api/src/core/orders/oms-list-read-model.js`
+  - PASS: `node --check apps/fe/js/modules/oms-render.js`
+  - PASS: `npx wrangler whoami` đúng account analytics `efe50fab1dd644088d681fb14a4838ae`
+  - PASS: `npx wrangler deploy --dry-run` cho `apps/worker-api`
+  - PASS: `npx wrangler deploy --dry-run` cho `apps/fe`
+- Deploy/readback:
+  - Worker production `huyvan-worker-api` deploy version `2c33fe12-0045-42da-aa26-9df3209883d8`
+  - Static production `shophuyvan-analytics` deploy version `48b127e9-803f-4b6c-bf8f-714b9ad8240f`
+  - Production API readback after deploy:
+    - `GET /api/orders?page=1&limit=200` -> `200 OK`
+    - payload size now `2,552,807` bytes
+    - response time in live fetch probe about `1,843 ms`
+    - row count `200`
+    - confirmed heavy list fields removed: `order_sync_completeness`, `tracking_events_json`, `fee_display_note`, `dirty_item_markers`
+  - Production static asset readback after deploy:
+    - `/js/modules/oms-render.js` served updated file and no longer contains `renderStatusAutomationMetaV2`
+    - `/css/oms-dashboard/oms-dashboard-light.css` served updated contrast overrides for OMS white shell
+- Production verification:
+  - PASS: Worker/API readback on production route `/api/orders`
+  - PASS: Static asset readback for OMS JS/CSS on production
+  - OPEN:
+    - signed-in OMS table on production still needs one real browser pass with authenticated session on desktop/tablet/mobile
+    - Playwright MCP `browser_navigate` timed out when trying to open the OMS route directly in this session, so visual verification is still partial
+- Endpoint / fallback status:
+  - No marketplace endpoint contract changed in this pass.
+  - No new endpoint missing/permission/fallback case introduced.
+- Notes:
+  - This pass follows the user rule `fix from root, not patch around the symptom`: the fetch failure was addressed by shrinking the list read-model at the Worker route instead of hiding the frontend error or masking missing data.
+
 ### 2026-06-23 - OMS + Chat settings moved back to white operator shell
 
 - Scope/Core owner:
