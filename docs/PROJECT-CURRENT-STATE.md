@@ -1,3 +1,49 @@
+### 2026-06-23 - OMS + Chat settings moved back to white operator shell
+
+- Scope/Core owner:
+  - This pass only touched FE operator shell rendering in `apps/fe`.
+  - No Order Core, Chat Core, Warehouse Core, or marketplace write path was patched.
+- User issue handled:
+  - OMS and `settings.html` were still rendering with dark shell / low-contrast text while Product pages already used the white operator standard.
+  - Fix direction stayed at root UI shell level by remapping the page token layer, not by recoloring one badge or one cell at a time.
+- Claude/Gemini consultation:
+  - Claude runtime was not online in local gateway.
+  - Gemini local gateway was used for a short UI patch plan before editing.
+- Files changed:
+  - `apps/fe/pages/oms-dashboard.html`
+  - `apps/fe/settings.html`
+  - `apps/fe/css/oms-dashboard/oms-dashboard-light.css`
+  - `apps/fe/css/dashboard/chat-settings-light.css`
+- Implementation:
+  - Re-enabled `body.shv-operator-page` on OMS and Chat settings.
+  - Added dedicated light-shell CSS files that import `apps/fe/css/theme/shv-operator-standard.css`.
+  - OMS light shell now remaps the legacy dark page variables (`--bg`, `--surface`, `--text`, `--muted`, ...) onto the shared operator light tokens so the page changes at the shell layer instead of per-widget patching.
+  - Chat settings light shell now remaps the legacy chat settings tokens (`--shv-bg-page`, `--shv-bg-panel`, `--shv-text-main`, ...) onto the same operator light token set.
+  - Button/status meaning was preserved; the pass only changed operator shell, contrast, and navigation/card/table readability.
+- Validation:
+  - PASS: Hook Bridge `before-edit`
+  - PASS: Hook Bridge `after-edit`
+  - PASS: `node scripts/test-ui-design-system-guard.mjs --files apps/fe/pages/oms-dashboard.html apps/fe/settings.html apps/fe/css/oms-dashboard/oms-dashboard-light.css apps/fe/css/dashboard/chat-settings-light.css`
+  - PASS: no new mojibake marker in the changed files from scoped `rg`
+- Deploy/readback:
+  - Static FE deployed to `shophuyvan-analytics`
+  - Version: `8f1ca09a-30f8-43ea-859e-92ee88d319dd`
+  - Uploaded assets:
+    - `/pages/oms-dashboard.html`
+    - `/settings.html`
+    - `/css/oms-dashboard/oms-dashboard-light.css`
+    - `/css/dashboard/chat-settings-light.css`
+- Production verification:
+  - PASS desktop/tablet/mobile screenshot readback for `https://shophuyvan-analytics.nghiemchihuy.workers.dev/settings.html`:
+    - shell is white
+    - nav/cards/table use operator light tokens
+    - primary/secondary actions remain readable
+  - PASS desktop/tablet/mobile readback for OMS route auth shell:
+    - `https://shophuyvan-analytics.nghiemchihuy.workers.dev/pages/oms-dashboard.html` now serves the white operator login/auth shell instead of dark shell
+  - OPEN:
+    - logged-in OMS interior with real operator session was not auto-verified in this pass because the headless run hit the auth guard and Edge profile replay did not complete in time.
+    - Need one real signed-in pass on the order table screen to confirm no remaining light-on-light chips inside the authenticated OMS content.
+
 ### 2026-06-23 - Lightweight backup root cause fixed and R2 backups resumed
 
 - Scope/Core owner:
