@@ -203,7 +203,7 @@ function renderOrderCard(order = {}, index = 0) {
   const total = paymentAmount(order)
   return `
     <article class="order-operational-card">
-      <div class="order-card-top duoke-order-head">
+      <div class="order-card-top order-card-operational-head">
         <span class="status-pill warn">${escapeHtml(orderStatus(order))}</span>
         <strong class="order-code">${escapeHtml(orderId(order))}</strong>
         <button class="icon-btn compact" type="button" title="Sao chép mã đơn" data-action="copy-order-id" data-order-index="${index}">⧉</button>
@@ -213,7 +213,7 @@ function renderOrderCard(order = {}, index = 0) {
       <div class="order-product-list">
         ${items.length ? items.slice(0, 8).map(renderOrderItem).join('') : '<div class="empty-state compact">Đơn chưa có dòng sản phẩm trong read-model.</div>'}
       </div>
-      <div class="order-facts duoke-facts">
+      <div class="order-facts order-facts-operational">
         <span>Số tiền thanh toán của người mua</span><strong>${escapeHtml(currency(total) || 'Chưa có')}</strong>
         <span>Phương thức thanh toán</span><strong>${escapeHtml(paymentMethod(order))}</strong>
         <span>Thời gian thanh toán</span><strong>${escapeHtml(paymentTime(order) || 'Chưa có')}</strong>
@@ -221,7 +221,7 @@ function renderOrderCard(order = {}, index = 0) {
         <span>Thời gian hoàn thành</span><strong>${escapeHtml(completeTime(order) || 'Chưa có')}</strong>
         ${text(order.tracking_number) ? `<span>Mã vận đơn</span><strong class="mono">${escapeHtml(order.tracking_number)}</strong>` : ''}
       </div>
-      <div class="order-note-box duoke-note-box">
+      <div class="order-note-box order-note-box-operational">
         <strong>Ghi chú</strong>
         ${orderNotes(order).map(([label, value], noteIndex) => `
           <div class="note-row">
@@ -230,7 +230,7 @@ function renderOrderCard(order = {}, index = 0) {
           </div>
         `).join('')}
       </div>
-      <div class="context-actions duoke-actions">
+      <div class="context-actions context-actions-operational">
         <button class="chat-btn ghost" type="button" data-action="insert-order-summary" data-order-index="${index}">Hóa đơn</button>
         <button class="chat-btn ghost" type="button" data-action="open-order-timeline" data-order-index="${index}">Chi tiết</button>
         <button class="chat-btn primary" type="button" data-action="send-order-card" data-order-index="${index}">Gửi</button>
@@ -246,7 +246,7 @@ function renderOrderItem(item = {}) {
   const variation = productVariation(item)
   const link = productUrl(item)
   return `
-    <div class="order-product-row duoke-product-line">
+    <div class="order-product-row order-product-row-operational">
       <div class="product-thumb">${image ? `<img src="${escapeHtml(image)}" alt="">` : '<span>SP</span>'}</div>
       <div>
         <strong>${escapeHtml(productName(item))}</strong>
@@ -272,7 +272,7 @@ function renderProductPanel() {
         <button class="icon-btn" type="button" title="Sắp xếp">☰</button>
       </div>
       ${state.context.productLoading ? '<div class="empty-state compact">Đang tìm sản phẩm...</div>' : ''}
-      <div class="product-result-list duoke-product-list">
+      <div class="product-result-list product-result-list-operational">
         ${products.length ? products.map((product, index) => renderProductCard(product, index)).join('') : '<div class="empty-state">Chưa có sản phẩm phù hợp. Nhập tên sản phẩm để tìm trong Product Core.</div>'}
       </div>
     </section>
@@ -286,7 +286,7 @@ function renderProductCard(product = {}, index = 0) {
   const link = productUrl(product)
   const recent = product.source === 'order' || Number(product.recent_inquiries || product.inquiry_count || 0) > 0
   return `
-    <article class="product-context-card duoke-product-card">
+    <article class="product-context-card product-context-card-operational">
       <div class="product-thumb">${image ? `<img src="${escapeHtml(image)}" alt="">` : '<span>SP</span>'}</div>
       <div class="product-context-main">
         <strong>${escapeHtml(productName(product))}</strong>

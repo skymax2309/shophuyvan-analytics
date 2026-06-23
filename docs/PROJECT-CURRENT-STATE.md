@@ -1,3 +1,208 @@
+### 2026-06-23 - Chat AI guarded auto-send unlocked from suggest-only hard lock
+
+- Scope/Core owner:
+  - Chat AI policy, evidence, send audit, and guarded auto-send readiness remain owned by `E:\shophuyvan-analytics\apps\chat-worker-api`.
+  - Chat/CSKH UI countdown + cancel flow remains owned by `E:\shophuyvan-analytics\apps\fe\js\dashboard\chat`.
+  - No second Chat data source was introduced; Product/Order evidence still comes from Core.
+- Root issue handled:
+  - Production `GET /api/chat/settings` had already been configured with `ai_mode=auto_send_guarded` and `allow_auto_send=true`, but backend code still hard-forced every AI suggestion into `suggest_only`.
+  - Because of that hard lock, `/api/chat/ai/suggest` always returned `auto_send=false` and `reason=suggest_only`, so the UI never had a real chance to start the guarded countdown flow.
+- Files changed:
+  - `apps/chat-worker-api/src/core/ai-agent-evidence-core.js`
+  - `apps/chat-worker-api/src/core/ai-policy-core.js`
+  - `apps/chat-worker-api/src/core/conversation-core.js`
+  - `apps/chat-worker-api/src/index.js`
+  - `apps/fe/js/dashboard/chat/auto-send.js`
+  - `apps/fe/js/dashboard/chat/events.js`
+  - `scripts/test-chat-ai-policy.mjs`
+  - `scripts/test-chat-message-window.mjs`
+- Implementation:
+  - Removed the hardcoded `suggest_only` response path in Chat AI policy and now honor `settings.ai_mode` / `chat_ai_agent_config.mode` when evaluating guarded auto-send eligibility.
+  - Preserved Core-first safety gates:
+    - only `send_capability=official_api|bridge` can ever be considered,
+    - latest message must still be from customer,
+    - evidence/risk/handoff state can still force review and block auto-send.
+  - `conversation-core.js` now reads the newest message window first, then sorts back to ascending for render/read-model consumers so guarded auto-send evaluates the real latest turn on long conversations.
+  - Stored `auto_send` and `auto_send_readiness` inside `prompt_context` so both synchronous suggest results and queued/polled results can drive the same UI countdown logic.
+  - Frontend countdown now reads readiness from either top-level response or saved suggestion context, and cancel flow posts back to `POST /api/chat/ai/cancel-auto-send`.
+  - Send requests now carry `source`, `suggestion_id`, `delay_seconds`, and `auto_send_started_at` into the existing send/audit path.
+  - Backend cron/pool auto-reply lane in `sync-core.js` intentionally remains locked; this pass only re-enabled the visible guarded UI auto-send path.
+- Endpoint / capability status:
+  - Checked/used:
+    - `GET https://shophuyvan-chat-api.zacha030596.workers.dev/api/chat/settings`
+    - `POST https://shophuyvan-chat-api.zacha030596.workers.dev/api/chat/ai/suggest`
+    - `POST https://shophuyvan-chat-api.zacha030596.workers.dev/api/chat/ai/cancel-auto-send`
+    - `GET https://shophuyvan-chat-api.zacha030596.workers.dev/api/chat/health`
+  - Shopee/Lazada API shops still run `send_capability=bridge`, `sync_capability=polling_api`.
+  - TikTok/Facebook/Zalo/WhatsApp are not auto-send eligible in this phase because they do not expose a production-safe send capability here.
+- Validation:
+  - PASS: `node --check apps/chat-worker-api/src/core/ai-agent-evidence-core.js`
+  - PASS: `node --check apps/chat-worker-api/src/core/ai-policy-core.js`
+  - PASS: `node --check apps/chat-worker-api/src/core/conversation-core.js`
+  - PASS: `node --check apps/chat-worker-api/src/index.js`
+  - PASS: `node --check apps/fe/js/dashboard/chat/auto-send.js`
+  - PASS: `node --check apps/fe/js/dashboard/chat/events.js`
+  - PASS: `node scripts/test-chat-ai-policy.mjs`
+  - PASS: `node scripts/test-chat-message-window.mjs`
+  - PASS: `node scripts/test-chat-product-context.mjs`
+  - PASS: `npm run check` in `apps/chat-worker-api`
+  - PASS: `npx wrangler whoami` in `apps/chat-worker-api` with profile `shophuyvan-chat-api` returned account `39cf0fe9b3eda88bda53e369770cabeb`
+  - PASS: `npx wrangler deploy --dry-run` in `apps/chat-worker-api`
+  - PASS: `npx wrangler deploy --dry-run` in `apps/fe`
+  - PASS: deployed Chat Worker `shophuyvan-chat-api` version `72cc718f-bf04-4e54-8334-817309a1822e`
+  - PASS: deployed static `shophuyvan-analytics` version `2813ec85-d2b9-4c31-8364-fe1366e1e5a2`
+  - PASS: production readback after deploy
+    - `/api/chat/health` returned `ok=true`, `mode=d1`
+    - `/api/chat/ai/suggest` for Shopee bridge conversations now returns `mode=auto_send_guarded` instead of forced `suggest_only`
+    - blocked real cases correctly remained `auto_send=false` with concrete readiness reasons such as `Hội thoại đã có tin mới hơn từ shop, không tự gửi thêm.`
+  - PASS: production UI opened with visible Chrome profile `E:\codex-chrome-profiles\shophuyvan-test` over CDP on `/pages/chat-cskh.html?verify=chat-auto-send-20260623a`
+    - title `ShopHuyVan - Chat/CSKH`
+    - mobile `390x844`: `overflowX=false`
+    - tablet `820x1180`: `overflowX=false`
+    - desktop `1366x900`: `overflowX=false`
+    - button `Gợi ý AI` present and clickable
+    - clicking `Gợi ý AI` on a live Shopee thread filled the composer with the generated draft
+    - countdown did not appear on that thread, matching backend gate `eligible=false`
+- Open notes:
+  - I did not force a live outbound auto-send to a real customer because no production conversation inspected in this pass met the guarded eligibility bar, and broad live-write behavior still needs explicit user confirmation if the next step is to relax those gates.
+  - UI production still logged a pre-existing `core_api_error` / `chat_voucher_context_failed` fetch warning while loading side context; AI draft generation still completed, but that side-panel fetch path remains separate follow-up work.
+
+### 2026-06-23 - Chat AI guarded auto-send re-enabled on production suggestion flow
+
+- Scope/Core owner:
+  - Chat AI suggestion and send policy remain owned by `E:\shophuyvan-analytics\apps\chat-worker-api`.
+  - Chat countdown/cancel UI caller remains owned by `E:\shophuyvan-analytics\apps\fe`.
+  - Product/Order facts still come from Product Core and Order Core; Chat UI does not invent missing evidence.
+- Root issue handled:
+  - Production settings already exposed `ai_mode=auto_send_guarded` and `allow_auto_send=true`, but Chat Worker still hard-locked every suggestion to `suggest_only`.
+  - Because of that mismatch, real `POST /api/chat/ai/suggest` responses never surfaced guarded auto-send readiness and the frontend countdown could not activate from production data.
+- Files changed:
+  - `apps/chat-worker-api/src/core/ai-agent-evidence-core.js`
+  - `apps/chat-worker-api/src/core/ai-policy-core.js`
+  - `apps/chat-worker-api/src/index.js`
+  - `apps/fe/js/dashboard/chat/auto-send.js`
+  - `apps/fe/js/dashboard/chat/events.js`
+  - `scripts/test-chat-ai-policy.mjs`
+- Implementation:
+  - `ai-policy-core.js` no longer forces `suggest_only`; it now respects `settings.ai_mode` / `chat_ai_agent_config.mode` and returns real `auto_send` + `auto_send_readiness`.
+  - Guarded auto-send only stays eligible when:
+    - channel capability allows live send (`official_api` or `bridge`);
+    - evidence policy is satisfied;
+    - the latest message is still from the customer;
+    - no review-required risk is active.
+  - `ai-agent-evidence-core.js` now treats `evidence_required=true` as satisfied when source labels, evidence lines, and missing-context checks all pass; it no longer forces handoff only because evidence is required.
+  - Frontend countdown now reads both top-level API fields and saved `prompt_context.auto_send*`, so completed AI jobs can trigger the same guarded send UX.
+  - Countdown send now forwards `source=ai_auto_countdown`, `suggestion_id`, delay, and start timestamp into `/api/chat/messages/send`.
+  - `POST /api/chat/ai/cancel-auto-send` is now wired through `index.js` so operator cancel is audited consistently.
+  - Backend cron/Pool Scheduler auto-reply lane remains intentionally locked; no blind background auto-send was enabled in this phase.
+- Endpoint / fallback status:
+  - Checked and used:
+    - `GET https://shophuyvan-chat-api.zacha030596.workers.dev/api/chat/health`
+    - `GET https://shophuyvan-chat-api.zacha030596.workers.dev/api/chat/settings`
+    - `POST https://shophuyvan-chat-api.zacha030596.workers.dev/api/chat/ai/suggest`
+    - `GET https://shophuyvan-chat-api.zacha030596.workers.dev/api/chat/conversations`
+    - `GET https://shophuyvan-chat-api.zacha030596.workers.dev/api/chat/conversations/:id/messages`
+  - Shopee/Lazada API shops stay on `send_capability=bridge`.
+  - TikTok/Facebook/Zalo/WhatsApp are still not eligible for live Chat AI auto-send because they do not expose a live send lane in Chat Core.
+- Validation:
+  - PASS: `node --check apps/chat-worker-api/src/core/ai-agent-evidence-core.js`
+  - PASS: `node --check apps/chat-worker-api/src/core/ai-policy-core.js`
+  - PASS: `node --check apps/chat-worker-api/src/index.js`
+  - PASS: `node --check apps/fe/js/dashboard/chat/auto-send.js`
+  - PASS: `node --check apps/fe/js/dashboard/chat/events.js`
+  - PASS: `npm run check` in `apps/chat-worker-api`
+  - PASS: `node scripts/test-chat-ai-policy.mjs`
+  - PASS: `node scripts/test-chat-product-context.mjs`
+  - PASS: Chat Worker dry-run `npx wrangler deploy --dry-run`
+  - PASS: Frontend dry-run `npx wrangler deploy --dry-run`
+  - PASS: Chat Worker deploy `shophuyvan-chat-api` version `72cc718f-bf04-4e54-8334-817309a1822e`
+  - PASS: Static deploy `shophuyvan-analytics` version `2813ec85-d2b9-4c31-8364-fe1366e1e5a2`
+  - PASS: post-deploy `GET /api/chat/health` returned `ok=true`, `mode=d1`
+  - PASS: post-deploy `POST /api/chat/ai/suggest` on Shopee bridge conversations now returns `policy.mode=auto_send_guarded` instead of the old forced `suggest_only`
+  - PASS: production asset readback for `/js/dashboard/chat/auto-send.js` includes `requires_visible_countdown`, `/api/chat/ai/cancel-auto-send`, and `ai_auto_countdown`
+  - BLOCKED: production browser open/snapshot for `pages/chat-cskh.html` could not be completed in this turn because the Playwright browser tool timed out twice while opening the page
+- Production readback notes:
+  - Safe product inquiry `shopee_170044686_665616761640629829` still returns `eligible=false` because product match confidence stayed below threshold and the thread already has a newer shop reply.
+  - Complaint/escalation thread `shopee_170044686_3602017442510405` also remains `eligible=false`, which is the intended fail-safe behavior.
+  - Result: guarded auto-send is now enabled in production, but real sends only arm when a conversation is genuinely safe; no live customer message was auto-sent in this verification pass.
+- Open notes:
+  - Shop/message text readback still shows legacy mojibake in several production rows; this is pre-existing data/output and was not changed in this pass.
+  - A full desktop/tablet/mobile screen verification for `chat-cskh.html` still needs a browser tool run that can load the production page successfully.
+
+### 2026-06-23 - TikTok chat returned to direct browser-helper lane; Duoke transport removed
+
+- Scope/Core owner:
+  - Chat Core ownership stays unchanged:
+    - capture/import caller: `E:\shophuyvan-python-automation\oms_python`
+    - conversation/message capability + read-model: `E:\shophuyvan-analytics\apps\chat-worker-api`
+    - OMS/read-model routing: `E:\shophuyvan-analytics\apps\worker-api`
+    - Chat UI caller: `E:\shophuyvan-analytics\apps\fe`
+  - This pass removes the temporary Duoke transport instead of patching around its side effects.
+- Root issue handled:
+  - TikTok shop `0909128999` still had a hidden second transport:
+    - local helper forced `platform=tiktok` into `tiktok_duoke`
+    - helper startup auto-warmed Duoke on boot
+    - Radar auto-chat rewrote TikTok sync to the Duoke desktop lane
+  - Because of that forced routing, the real direct browser-helper path for TikTok could not be exercised cleanly or debugged from source.
+- Files changed:
+  - External automation repo:
+    - `E:\shophuyvan-python-automation\oms_python\features\local_helper\chat_bridge.py`
+    - `E:\shophuyvan-python-automation\oms_python\features\local_helper\server.py`
+    - `E:\shophuyvan-python-automation\oms_python\ui\tabs\oms_radar_tab.py`
+    - `E:\shophuyvan-python-automation\oms_python\core\automation_profiles.py`
+  - Deleted legacy Duoke transport files:
+    - `E:\shophuyvan-python-automation\oms_python\features\chat\duoke_browser.py`
+    - `E:\shophuyvan-python-automation\oms_python\features\chat\duoke_context.py`
+    - `E:\shophuyvan-python-automation\oms_python\features\chat\duoke_core.py`
+- Implementation:
+  - `chat_bridge.py` no longer contains any Duoke command runner.
+  - Requests with `platform=duoke` or `platform=tiktok_duoke` now fail fast with `error=duoke_removed`.
+  - Direct TikTok sync/warm now falls back to the existing standard `automation_browser.py` lane with `platform=tiktok`.
+  - TikTok outbound helper-send is explicitly blocked at source with `manual_send_required`; no fake helper live-send path remains.
+  - `server.py` no longer auto-warms Duoke at helper startup.
+  - `oms_radar_tab.py` no longer rewrites TikTok to `tiktok_duoke`; TikTok now uses compact `platform=tiktok` browser-helper sync directly.
+  - `automation_profiles.py` no longer registers the Duoke-only profile mapping.
+- Endpoint / fallback status:
+  - TikTok `0909128999`: `shop_chat_mode=browser_helper`, `send_capability=manual_only`, `sync_capability=browser_helper`
+  - Shopee no-API `khogiadungcona`: unchanged `manual_import` lane from the previous phase
+  - Lazada API shop: unchanged API-only lane, no browser chat automation
+- Validation:
+  - PASS: `python -m py_compile`
+    - `E:\shophuyvan-python-automation\oms_python\features\local_helper\chat_bridge.py`
+    - `E:\shophuyvan-python-automation\oms_python\features\local_helper\server.py`
+    - `E:\shophuyvan-python-automation\oms_python\ui\tabs\oms_radar_tab.py`
+    - `E:\shophuyvan-python-automation\oms_python\core\automation_profiles.py`
+  - PASS: code caller audit
+    - active Duoke callers/modules removed from `oms_python`; only explicit rejection guard remains in `chat_bridge.py`
+  - PASS: visible/headful TikTok helper warm
+    - `POST http://127.0.0.1:8765/chat-warm` with `platform=tiktok`, shop `0909128999`
+    - returned `script=...automation_browser.py`, `status=ok`, `port=9331`, `window_bounds.applied=true`, `620x480`
+  - PASS: direct TikTok helper sync now runs on the standard lane
+    - `POST http://127.0.0.1:8765/chat-sync` with `platform=tiktok`, shop `0909128999`
+    - returned `script=...automation_browser.py`, `status=ok`, `accepted_messages=18`, `saved_messages=2`
+    - shop result: `messages=18`, `ingest.saved_messages=2`, `skipped_duplicates=16`, `conversations_touched=15`
+    - this confirms the request no longer rewrites to `tiktok_duoke`
+  - PASS: legacy lane rejection
+    - `POST http://127.0.0.1:8765/chat-warm` with `platform=tiktok_duoke` now returns `error=duoke_removed`
+  - PASS: TikTok outbound helper guard
+    - `POST http://127.0.0.1:8765/chat-send` with `platform=tiktok` returns `error=manual_send_required`
+  - PASS: helper restarted and Radar process reloaded after cleanup
+- Cleanup notes:
+  - Code references to Duoke transport are removed in this phase.
+  - Runtime artifacts removed:
+    - `E:\shophuyvan-runtime\chat-browser-locks\shophuyvantiktok-runner-duoke.lock.json`
+    - `E:\shophuyvan-runtime\duoke\*`
+    - `E:\shophuyvan-runtime\verification\chat-duoke-settings-20260615\*`
+    - `E:\shophuyvan-runtime\verification\duoke-core-map-chat-*.png`
+    - `E:\shophuyvan-runtime\ui-white-live-logged-20260623\settings-channels-duoke.png`
+  - The old Chrome profile folder `E:\shophuyvan-python-automation\profiles\browser\shophuyvantiktok-runner-duoke` is intentionally not deleted here because browser profiles are treated as operator/runtime data, not disposable code artifacts.
+  - Active app code no longer uses `duoke-*` UI class names; those selectors were renamed to generic operational names.
+  - One historical read fallback remains in Chat UI: `duoke_note` is still accepted only to avoid losing old OMS note data already written before cleanup.
+- Open notes:
+  - Historical Duoke entries remain below as audit history only and are superseded by this entry.
+  - Direct TikTok helper lane is now rerun from the cleaned path and has confirmed message ingestion again.
+  - If a later TikTok chat issue reappears, the next root-cause lane is the direct TikTok parser/runtime state, not Duoke routing.
+
 ### 2026-06-23 - Shopee no-API chat moved toward structured Core import lane
 
 - Scope/Core owner:

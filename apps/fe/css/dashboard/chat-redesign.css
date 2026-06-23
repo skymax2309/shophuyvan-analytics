@@ -459,16 +459,16 @@
   object-fit: contain;
 }
 
-.chat-app .duoke-order-head,
-.chat-app .duoke-facts,
-.chat-app .duoke-note-box,
-.chat-app .duoke-product-card,
-.chat-app .duoke-product-line {
+.chat-app .order-card-operational-head,
+.chat-app .order-facts-operational,
+.chat-app .order-note-box-operational,
+.chat-app .product-context-card-operational,
+.chat-app .order-product-row-operational {
   font-size: 11px;
 }
 
-.chat-app .duoke-product-card strong,
-.chat-app .duoke-product-line strong,
+.chat-app .product-context-card-operational strong,
+.chat-app .order-product-row-operational strong,
 .chat-app .product-context-main strong {
   font-size: 12px;
   line-height: 1.3;
@@ -785,12 +785,12 @@
 }
 
 .chat-app .order-card-top,
-.chat-app .duoke-order-head {
+.chat-app .order-card-operational-head {
   gap: 5px;
 }
 
 .chat-app .order-product-row,
-.chat-app .duoke-product-line {
+.chat-app .order-product-row-operational {
   grid-template-columns: 42px minmax(0, 1fr) auto;
   gap: 7px;
   min-height: 46px;
@@ -802,25 +802,25 @@
 }
 
 .chat-app .order-facts,
-.chat-app .duoke-facts {
+.chat-app .order-facts-operational {
   grid-template-columns: minmax(0, 1fr) auto;
   gap: 5px 8px;
   font-size: 10.5px;
 }
 
 .chat-app .order-note-box,
-.chat-app .duoke-note-box {
+.chat-app .order-note-box-operational {
   padding: 7px;
   font-size: 10.5px;
 }
 
 .chat-app .context-actions,
-.chat-app .duoke-actions {
+.chat-app .context-actions-operational {
   gap: 6px;
 }
 
 .chat-app .context-actions .chat-btn,
-.chat-app .duoke-actions .chat-btn {
+.chat-app .context-actions-operational .chat-btn {
   min-height: 32px;
 }
 

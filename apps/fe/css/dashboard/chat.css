@@ -1005,7 +1005,7 @@ button {
   align-items: center;
 }
 
-.duoke-order-head {
+.order-card-operational-head {
   grid-template-columns: auto minmax(0, 1fr) auto auto;
 }
 
@@ -1068,7 +1068,7 @@ button {
   font-size: 12px;
 }
 
-.duoke-facts {
+.order-facts-operational {
   grid-template-columns: minmax(148px, auto) minmax(0, 1fr);
   padding-top: 6px;
   border-top: 1px dashed var(--chat-border);
@@ -1088,7 +1088,7 @@ button {
   background: var(--chat-bg-input);
 }
 
-.duoke-note-box {
+.order-note-box-operational {
   gap: 8px;
   background: rgba(232, 230, 223, .04);
 }
@@ -1107,7 +1107,7 @@ button {
   overflow-wrap: anywhere;
 }
 
-.duoke-actions {
+.context-actions-operational {
   display: grid;
   grid-template-columns: 1fr 1fr 1fr;
   gap: 8px;
@@ -1191,12 +1191,12 @@ button {
   outline: none;
 }
 
-.duoke-product-card {
+.product-context-card-operational {
   grid-template-columns: 58px minmax(0, 1fr) auto;
   align-items: center;
 }
 
-.duoke-product-card .product-actions {
+.product-context-card-operational .product-actions {
   grid-column: auto;
   grid-template-columns: 38px 64px;
   align-items: center;
@@ -1609,7 +1609,7 @@ button {
     display: none;
   }
 
-  .duoke-product-card {
+  .product-context-card-operational {
     grid-template-columns: 46px minmax(0, 1fr);
   }
 
@@ -1618,7 +1618,7 @@ button {
     grid-column: 1 / -1;
   }
 
-  .duoke-product-card .product-actions {
+  .product-context-card-operational .product-actions {
     grid-column: 1 / -1;
     grid-template-columns: 48px minmax(0, 1fr);
   }
@@ -1632,11 +1632,11 @@ button {
     text-align: left;
   }
 
-  .duoke-order-head {
+  .order-card-operational-head {
     grid-template-columns: auto minmax(0, 1fr) auto auto;
   }
 
-  .duoke-facts,
+  .order-facts-operational,
   .note-row {
     grid-template-columns: 1fr;
   }
