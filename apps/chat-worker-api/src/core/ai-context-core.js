@@ -283,28 +283,47 @@ function riskFlags(messages = [], input = {}) {
   return flags
 }
 
-function classifySimpleIntent(messages = [], input = {}, context = {}) {
+function detectIntentHints(messages = [], input = {}) {
   const latest = latestCustomerMessage(messages)
   const normalized = noAccent([latest?.text, input.text, input.message, input.question].join(' '))
+  return {
+    normalized,
+    orderIntent: /\b(don|don hang|ma don|order|van don|giao|ship|tracking|trang thai|toi dau|bao gio nhan|khi nao nhan)\b/.test(normalized),
+    productIntent: /\b(san pham|sp|sku|hang|con hang|het hang|gia|mau|size|kich thuoc|loai nao|tu van)\b/.test(normalized),
+    risky: /\b(khieu nai|tra hang|hoan hang|hoan tien|doi tra|huy don|bao hanh|boi thuong|den bu|danh gia|1 sao|lua dao|zalo|sdt|so dien thoai|chuyen khoan|ngan hang)\b/.test(normalized)
+  }
+}
+
+function keepOrderWarning(warning = '', { orderIntent = false, orderContext = {} } = {}) {
+  const text = cleanText(warning)
+  if (!text) return false
+  if (orderIntent || (orderContext.order_codes || []).length || (orderContext.orders || []).length) return true
+  return !/theo hoi thoai|chua noi duoc hoi thoai voi order core|chua thay ma don ro rang|no_order_match/i.test(noAccent(text))
+}
+
+function classifySimpleIntent(messages = [], input = {}, context = {}) {
+  const { normalized, orderIntent, productIntent, risky } = detectIntentHints(messages, input)
   const hasOrder = (context.orders || []).length > 0 || (context.order_codes || []).length > 0
   const hasProduct = (context.products || []).length > 0 || (context.product_queries || []).length > 0
-  const orderIntent = /\b(don|don hang|ma don|order|van don|giao|ship|tracking|trang thai|toi dau|bao gio nhan|khi nao nhan)\b/.test(normalized)
-  const productIntent = /\b(san pham|sp|sku|hang|con hang|het hang|gia|mau|size|kich thuoc|loai nao|tu van)\b/.test(normalized)
-  const risky = /\b(khieu nai|tra hang|hoan hang|hoan tien|doi tra|huy don|bao hanh|boi thuong|den bu|danh gia|1 sao|lua dao|zalo|sdt|so dien thoai|chuyen khoan|ngan hang)\b/.test(normalized)
+  const shortProductFollowup = hasProduct &&
+    normalized.length <= 80 &&
+    /\b(sp nay|san pham nay|mau nay|loai nay|cai nay|hang nay|ko|khong|dung|vua|duoc khong)\b/.test(normalized)
   if (risky) return { intent: 'needs_review', simple: false, reason: 'risk_keyword' }
   if (hasOrder && orderIntent) return { intent: 'order_status_simple', simple: true, reason: 'matched_order_core' }
   if (hasProduct && productIntent) return { intent: 'product_info_simple', simple: true, reason: 'matched_product_core' }
+  if (shortProductFollowup) return { intent: 'product_info_simple', simple: true, reason: 'matched_product_followup' }
   return { intent: 'needs_review', simple: false, reason: hasOrder || hasProduct ? 'unclear_question' : 'missing_core_context' }
 }
 
 export async function buildAiReplyContext(env, { conversation = {}, messages = [], input = {} } = {}) {
   const orderContext = await loadOrders(env, conversation, messages, input)
   const productContext = await loadProducts(env, conversation, messages, input, orderContext.orders)
+  const { orderIntent, productIntent } = detectIntentHints(messages, input)
   const warnings = uniqueLimited([
-    ...orderContext.warnings,
+    ...orderContext.warnings.filter(item => keepOrderWarning(item, { orderIntent, orderContext })),
     ...productContext.warnings,
-    !orderContext.order_codes.length && !orderContext.orders.length ? 'Chưa thấy mã đơn rõ ràng trong hội thoại.' : '',
-    !productContext.product_queries.length && !productContext.products.length ? 'Chưa thấy SKU hoặc tên sản phẩm rõ ràng trong hội thoại.' : ''
+    orderIntent && !orderContext.order_codes.length && !orderContext.orders.length ? 'Chưa thấy mã đơn rõ ràng trong hội thoại.' : '',
+    productIntent && !productContext.product_queries.length && !productContext.products.length ? 'Chưa thấy SKU hoặc tên sản phẩm rõ ràng trong hội thoại.' : ''
   ], 8)
   const context = {
     source: 'chat_core_plus_worker_core',

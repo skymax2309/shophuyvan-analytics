@@ -4,6 +4,48 @@ Tài liệu hợp nhất cho Chat Core, schema, AI support, deploy, refactor và
 
 > Tài liệu này được hợp nhất ngày 2026-06-12. Nội dung nguồn được giữ nguyên theo từng mục để không mất lịch sử.
 
+## Update 2026-06-24 - Chat product-card gate now reads Product Core outlet eligibility before click
+
+- Scope:
+  - Shopee product-card send/preview in `pages/chat-cskh.html`.
+  - Product Core remains the single owner of mart/outlet eligibility.
+- Root behavior:
+  - When a Shopee conversation opens, Chat now calls `POST /api/products/shopee-outlet-eligibility` immediately.
+  - Chat sends canonical shop identity first: `shop`, `shop_id`, `shop_display_name`, `api_shop_id`.
+  - Product Core resolver now accepts `shop_display_name` and maps it through `shop_core_profiles` before resolving the capability row.
+  - UI reads the returned Product Core fact and shows the blocker before the operator tries preview/send.
+- UI result:
+  - Blocked/unknown product-card rows render `product-card-blocked`.
+  - Product-card action wrapper renders `product-actions is-disabled`.
+  - Product-card preview/send buttons render `disabled=true` when `eligible != true`.
+  - Action handlers also reject when `eligible != true`, so UI state and send behavior stay aligned.
+- Production readback:
+  - Real thread `shopee_170044686_730346498541464166` now resolves the live shop `170044686` instead of the display label `GIA DỤNG HUY VÂN`.
+  - Product Core response on production is no longer `shop_not_found`; it returns the real blocker:
+    - `block_code=shop_not_mart_or_outlet`
+    - `block_message=Shopee Shop API xac nhan shop nay khong phai Instant Mart mart/outlet.`
+  - Chrome profile `E:\codex-chrome-profiles\shophuyvan-test` verified desktop/tablet/mobile:
+    - no horizontal overflow,
+    - blocked card present,
+    - disabled action wrapper present.
+
+## Update 2026-06-24 - Shopee bridge no longer asks for SKU again after product match
+
+- Root fix lives in `apps/chat-worker-api/src/core/product-context-core.js`.
+- Before this pass, a Shopee thread could already match the exact Product Core row from `product_ids`, but if approved knowledge was empty the same turn still fell into `ask_clarification`.
+- That produced a mechanical reply asking for `SKU/model` again even though Product Core had already matched the product at high confidence.
+- This pass changes the core classification:
+  - bundle / included-accessory questions such as `có bán kèm`, `có kèm bóng đèn`, `phụ kiện` now classify as matched-product follow-up facts,
+  - `ask_clarification` is kept only for true product-identity ambiguity,
+  - the controlled reply stays grounded to the exact matched variation instead of asking for `SKU/model` again.
+- Regression coverage:
+  - `scripts/test-chat-product-context.mjs` now includes a Shopee product-card case with `product_ids=['2907252325']`,
+  - expected result: `answer_mode=product_core_fact`, no `approved_knowledge_missing`, and controlled reply does not contain `sku|model|ảnh rõ`.
+- Production readback after deploy `c8136f77-76eb-4c3a-bf8e-591a8b184727`:
+  - `POST /api/chat/ai/suggest` for `shopee_170044686_730346498541464166` returned `matched_product.sku=1_DUI_DEN_DK_K84`, `matched_product.confidence=0.995`, `answer_mode=product_core_fact`, `context_risk_flags=[]`, and `agent_handoff_required=false`.
+  - suggestion text no longer asks the customer for `SKU/model`.
+  - `auto_send_readiness.eligible=false` remains only because the latest message in that production thread is already from `shop`, which is still the intended final send gate.
+
 ## Update 2026-06-23 - Guarded auto-send production unlock
 
 - Production settings had already been switched to `ai_mode=auto_send_guarded`, but Chat Worker code still hard-forced every suggestion into `suggest_only`.
@@ -1355,3 +1397,8 @@ Không xóa trong phase này. Danh sách chờ xóa chỉ được chuyển thà
 - GitHub mono-repo `skymax2309/shophuyvan-analytics` được phép ở phase hiện tại; vẫn phải chặn nếu deploy nhầm Worker chính `DuAn_shophuyvan-analytics`.
 
 Kết quả 2026-05-18: production UI mới pass 390/820/1366px với đủ badge capability, safe send `sending -> failed`, retry button và sync không duplicate. Production đã kiểm thêm `manual_pending` và `queued_for_browser_helper`; test data prefix `codex_cap_` đã dọn khỏi D1. Chưa xóa legacy vì chưa nối live Shopee bridge và chưa đủ parity tất cả tab cũ.
+## Update 2026-06-24 - Chat reads Product Core bundle_contents facts directly
+
+- Product Core now treats combo/included-accessory facts as approved Product Knowledge with `knowledge_type=bundle_contents` and normalized `structured_facts_json`.
+- Chat Product Context reads that fact after product match and answers direct yes/no for included/excluded accessory questions such as `có kèm bóng đèn không`.
+- If Product Core has not been populated for that SKU/model yet, Chat keeps the existing safe matched-product reply and does not invent combo contents.

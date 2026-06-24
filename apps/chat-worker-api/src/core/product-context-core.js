@@ -2,7 +2,8 @@ import {
   cleanText,
   newChatId,
   normalizeAttachments,
-  normalizeChannel
+  normalizeChannel,
+  normalizeStringArray
 } from './message-normalize.js'
 import { getConversationById, listMessagesByConversation } from './conversation-core.js'
 
@@ -10,6 +11,7 @@ const DEFAULT_CORE_API_BASE = 'https://huyvan-worker-api.nghiemchihuy.workers.de
 const CORE_TIMEOUT_MS = 5000
 const DEFAULT_MATCH_THRESHOLD = 0.72
 const SKU_PATTERN = /\b(?=[A-Z0-9._+-]*\d)[A-Z0-9][A-Z0-9._+-]{3,48}\b/gi
+const BUNDLE_CONTENTS_TYPE = 'bundle_contents'
 
 function coreApiBase(env = {}) {
   return cleanText(env.SHOP_CORE_API_BASE || env.CORE_API_BASE || env.SHOPHUYVAN_CORE_API_BASE || DEFAULT_CORE_API_BASE).replace(/\/+$/, '')
@@ -123,7 +125,18 @@ function customerImages(messages = [], input = {}) {
     .slice(0, 6)
 }
 
-function queryCandidates(text, input = {}) {
+function productReferenceIds(messages = [], input = {}) {
+  return uniqueTexts([
+    ...(Array.isArray(input.product_ids) ? input.product_ids : normalizeStringArray(input.product_ids)),
+    input.product_id,
+    input.platform_product_id,
+    input.platform_item_id,
+    input.item_id,
+    ...messages.flatMap(item => normalizeStringArray(item.product_ids))
+  ], 8)
+}
+
+function queryCandidates(text, input = {}, messages = []) {
   const skuMatches = cleanText(text).match(SKU_PATTERN) || []
   return uniqueTexts([
     input.sku,
@@ -131,6 +144,7 @@ function queryCandidates(text, input = {}) {
     input.model,
     input.model_key,
     input.product_name,
+    ...productReferenceIds(messages, input),
     ...skuMatches,
     text
   ])
@@ -145,25 +159,154 @@ function safeProduct(product = {}) {
     variation_name: cleanText(product.variation_name || product.model_name),
     platform: cleanText(product.platform),
     shop_id: cleanText(product.shop_id || product.shop),
+    platform_product_id: cleanText(product.platform_product_id || product.platform_item_id || product.item_id || product.product_id),
+    price: cleanText(product.price),
+    stock: Number.isFinite(Number(product.stock)) ? Number(product.stock) : null,
     source: cleanText(product.source),
     source_confidence: cleanText(product.confidence)
   }
 }
 
+function productFactIntent(text = '', hasReference = false) {
+  const normalized = noAccent(text)
+  if (!normalized) return hasReference
+  if (technicalQuestion(normalized)) return false
+  if (/\b(khieu nai|tra hang|hoan hang|hoan tien|doi tra|huy don|bao hanh|boi thuong|den bu|zalo|facebook|sdt|so dien thoai|website|web|qr|ngan hang|chuyen khoan)\b/.test(normalized)) return false
+  if (bundleOrIncludedQuestion(normalized)) return true
+  if (/\b(con hang|het hang|gia|bao nhieu|mau|size|kich thuoc|loai nao|combo|bo khong|ban le|ban kg|sp nay|san pham nay)\b/.test(normalized)) return true
+  return hasReference && normalized.length <= 40
+}
+
+function bundleOrIncludedQuestion(text = '') {
+  const normalized = noAccent(text)
+  return /\b(kem|ban kem|co kem|trong bo|tron bo|day du bo|co bong|kem bong|kem bong den|kem remote|kem pin|kem phu kien|phu kien)\b/.test(normalized)
+}
+
+function splitLooseList(value) {
+  if (Array.isArray(value)) return value
+  if (typeof value === 'string') return value.split(/\r?\n|[,;|]/g)
+  return []
+}
+
+function uniqueItemList(values = [], limit = 20) {
+  const seen = new Set()
+  const result = []
+  for (const value of values) {
+    const text = cleanText(value, 200)
+    const key = text.toLowerCase()
+    if (!text || seen.has(key)) continue
+    seen.add(key)
+    result.push(text)
+    if (result.length >= limit) break
+  }
+  return result
+}
+
+function normalizeBundleFacts(value = {}) {
+  const source = value && typeof value === 'object' && !Array.isArray(value) ? value : {}
+  return {
+    fact_type: BUNDLE_CONTENTS_TYPE,
+    included_items: uniqueItemList([
+      ...splitLooseList(source.included_items),
+      ...splitLooseList(source.included),
+      ...splitLooseList(source.bundle_items)
+    ]),
+    excluded_items: uniqueItemList([
+      ...splitLooseList(source.excluded_items),
+      ...splitLooseList(source.excluded),
+      ...splitLooseList(source.not_included)
+    ]),
+    operator_note: cleanText(source.operator_note || source.note || source.notes, 1000)
+  }
+}
+
+function formatListText(items = []) {
+  if (!items.length) return ''
+  if (items.length === 1) return items[0]
+  if (items.length === 2) return `${items[0]} và ${items[1]}`
+  return `${items.slice(0, -1).join(', ')} và ${items[items.length - 1]}`
+}
+
+function bundleItemMatches(text = '', item = '') {
+  const question = noAccent(text)
+  const target = noAccent(item)
+  if (!question || !target) return false
+  if (question.includes(target)) return true
+  const tokens = [...tokenSet(item)]
+  if (!tokens.length) return false
+  const strongTokens = tokens.filter(token => token.length >= 3)
+  return (strongTokens.length ? strongTokens : tokens).every(token => question.includes(token))
+}
+
+function bundleFactForKnowledge(knowledge = []) {
+  const row = knowledge.find(item => item.knowledge_type === BUNDLE_CONTENTS_TYPE)
+  if (!row) return null
+  const facts = normalizeBundleFacts(row.structured_facts || row.content_json)
+  if (!facts.included_items.length && !facts.excluded_items.length && !facts.operator_note) return null
+  return { knowledge_id: row.id, ...facts }
+}
+
+function bundleFactDecision(text = '', bundleFact = null) {
+  if (!bundleFact || !bundleOrIncludedQuestion(text)) return null
+  const included = bundleFact.included_items.find(item => bundleItemMatches(text, item))
+  if (included) return { decision: 'included', item: included }
+  const excluded = bundleFact.excluded_items.find(item => bundleItemMatches(text, item))
+  if (excluded) return { decision: 'excluded', item: excluded }
+  return null
+}
+
+function productFactReply(context = {}) {
+  const text = noAccent(context.input_snapshot?.text || '')
+  const name = cleanText(context.match?.variation_name || context.match?.name || 'sản phẩm này')
+  const price = cleanText(context.match?.price)
+  const stock = Number.isFinite(Number(context.match?.stock)) ? Number(context.match.stock) : null
+  if (bundleOrIncludedQuestion(text)) {
+    const bundleFact = context.bundle_fact || null
+    const bundleDecision = bundleFactDecision(text, bundleFact)
+    if (bundleDecision?.decision === 'included') {
+      return `Dạ mẫu ${name} có kèm ${bundleDecision.item} ạ.`
+    }
+    if (bundleDecision?.decision === 'excluded') {
+      return `Dạ mẫu ${name} không kèm ${bundleDecision.item} ạ.`
+    }
+    if (bundleFact && (bundleFact.included_items.length || bundleFact.excluded_items.length)) {
+      const parts = []
+      if (bundleFact.included_items.length) parts.push(`gồm ${formatListText(bundleFact.included_items)}`)
+      if (bundleFact.excluded_items.length) parts.push(`không kèm ${formatListText(bundleFact.excluded_items)}`)
+      const note = cleanText(bundleFact.operator_note)
+      return `Dạ mẫu ${name} ${parts.join('; ')}${note ? `. ${note}` : ''} ạ.`
+    }
+    return `Dạ shop đã xác định đúng mẫu ${name} rồi ạ. Shop đang kiểm tra lại đúng combo của mẫu này để báo chính xác ngay cho mình việc có kèm bóng đèn hoặc phụ kiện hay không ạ.`
+  }
+  if (/\b(gia|bao nhieu)\b/.test(text) && price) return `Dạ ${name} hiện trên hệ thống là ${price} ạ.`
+  if (/\b(con hang|het hang)\b/.test(text) && stock !== null) {
+    return stock > 0
+      ? `Dạ ${name} hiện hệ thống vẫn đang còn hàng ạ.`
+      : `Dạ ${name} hiện hệ thống đang báo hết hàng ạ.`
+  }
+  if (/\b(mau|size|kich thuoc|loai nao|combo|bo khong|ban le|ban kg)\b/.test(text)) {
+    return `Dạ mình đang hỏi mẫu ${name} ạ. Shop hỗ trợ tiếp theo đúng mẫu này cho mình.`
+  }
+  return `Dạ đây là mẫu ${name} ạ. Mình cần shop kiểm tra thêm giá, tồn hay quy cách nào để shop hỗ trợ đúng ngay ạ?`
+}
+
 function confidenceFor(product, query, fullText) {
   const sku = noAccent(product.sku)
   const model = noAccent(product.model_key || product.variation_name)
+  const platformProductId = noAccent(product.platform_product_id)
   const queryText = noAccent(query)
   const source = noAccent(product.source_confidence)
   if (sku && queryText === sku) return 0.99
+  if (platformProductId && queryText === platformProductId) return 0.995
   if (sku && noAccent(fullText).includes(sku)) return model && noAccent(fullText).includes(model) ? 0.98 : 0.94
+  if (platformProductId && noAccent(fullText).includes(platformProductId)) return 0.96
   const overlap = overlapScore(query, [product.sku, product.model_key, product.name, product.variation_name].filter(Boolean).join(' '))
   const sourceBoost = /confirmed|verified|core/.test(source) ? 0.08 : 0
   return Math.min(0.92, 0.45 + overlap * 0.4 + sourceBoost)
 }
 
-async function loadProductCandidates(env, input, conversation, text) {
-  const queries = queryCandidates(text, input)
+async function loadProductCandidates(env, input, conversation, text, messages = []) {
+  const queries = queryCandidates(text, input, messages)
   const candidates = []
   for (const query of queries) {
     if (SKU_PATTERN.test(query)) {
@@ -182,7 +325,7 @@ async function loadProductCandidates(env, input, conversation, text) {
   }
   const deduped = new Map()
   for (const candidate of candidates) {
-    const key = [candidate.product.sku, candidate.product.model_key, candidate.product.shop_id].join('|')
+    const key = [candidate.product.sku, candidate.product.model_key, candidate.product.shop_id, candidate.product.platform_product_id].join('|')
     const confidence = confidenceFor(candidate.product, candidate.query, text)
     if (!key.trim() || (deduped.has(key) && deduped.get(key).confidence >= confidence)) continue
     deduped.set(key, { ...candidate.product, confidence })
@@ -207,6 +350,7 @@ function knowledgeRows(data = {}) {
       summary: cleanText(item.summary),
       content_text: cleanText(item.content_text),
       content_json: item.content_json && typeof item.content_json === 'object' ? item.content_json : {},
+      structured_facts: item.structured_facts && typeof item.structured_facts === 'object' ? item.structured_facts : {},
       instructions: Array.isArray(item.instructions) ? item.instructions.slice(0, 20) : [],
       diagrams: Array.isArray(item.diagrams) ? item.diagrams.slice(0, 20) : [],
       warnings: Array.isArray(item.warnings) ? item.warnings.slice(0, 20) : [],
@@ -259,15 +403,18 @@ async function recordUnmatched(env, context, input) {
   return result.ok ? result.data?.candidate || null : { error: result.error }
 }
 
-function decideAnswerMode({ match, knowledge, technical, riskFlags }) {
+function decideAnswerMode({ match, knowledge, technical, riskFlags, text, hasReference }) {
   if (!match) return technical ? 'handoff' : 'ask_clarification'
   const verbatim = knowledge.filter(item =>
     item.approved_verbatim &&
     ['installation', 'wiring_diagram'].includes(item.knowledge_type) &&
     item.content_text
   )
+  const bundleFact = bundleFactForKnowledge(knowledge)
   if (technical && verbatim.length) return 'approved_verbatim'
   if (technical) return 'handoff'
+  if (bundleFact && bundleOrIncludedQuestion(text)) return 'product_core_fact'
+  if (!knowledge.length && productFactIntent(text, hasReference)) return 'product_core_fact'
   if (!knowledge.length) return 'ask_clarification'
   if (riskFlags.includes('product_core_access_failed')) return 'handoff'
   return 'normal_draft'
@@ -281,9 +428,12 @@ export async function resolveProductContext(env, input = {}) {
     : conversationId ? await listMessagesByConversation(env, conversationId, { limit: 20 }).catch(() => []) : []
   const text = customerText(messages, input)
   const images = customerImages(messages, input)
+  const productRefs = productReferenceIds(messages, input)
   const threshold = Math.max(Math.min(Number(input.match_threshold || env.CHAT_PRODUCT_MATCH_CONFIDENCE_THRESHOLD || DEFAULT_MATCH_THRESHOLD) || DEFAULT_MATCH_THRESHOLD, 0.99), 0.5)
   const hasProductHint = Boolean(text || input.sku || input.product_sku || input.model || input.model_key || input.product_name)
-  const candidates = hasProductHint ? await loadProductCandidates(env, input, conversation, text) : []
+  const candidates = hasProductHint || productRefs.length
+    ? await loadProductCandidates(env, input, conversation, text, messages)
+    : []
   const best = candidates[0] || null
   const match = best && best.confidence >= threshold ? best : null
   const approvedData = await loadApprovedProductData(env, match, input)
@@ -292,10 +442,17 @@ export async function resolveProductContext(env, input = {}) {
   if (technical) riskFlags.push('technical_or_wiring_question')
   if (images.length) riskFlags.push('customer_image_present')
   if (!match) riskFlags.push('product_match_below_threshold')
-  if (match && !approvedData.knowledge.length) riskFlags.push('approved_knowledge_missing')
-  if (match && !approvedData.visual_dna) riskFlags.push('approved_visual_dna_missing')
   if (approvedData.warnings.some(item => /auth|forbidden|401|403/i.test(item))) riskFlags.push('product_core_access_failed')
-  const answerMode = decideAnswerMode({ match, knowledge: approvedData.knowledge, technical, riskFlags })
+  const answerMode = decideAnswerMode({
+    match,
+    knowledge: approvedData.knowledge,
+    technical,
+    riskFlags,
+    text,
+    hasReference: productRefs.length > 0
+  })
+  if (match && !approvedData.knowledge.length && answerMode !== 'product_core_fact') riskFlags.push('approved_knowledge_missing')
+  if (match && images.length && !approvedData.visual_dna) riskFlags.push('approved_visual_dna_missing')
   const context = {
     text,
     images,
@@ -322,6 +479,7 @@ export async function resolveProductContext(env, input = {}) {
       diagram
     }))
   )
+  const bundleFact = bundleFactForKnowledge(approvedData.knowledge)
   return {
     ok: true,
     match: match ? {
@@ -332,6 +490,8 @@ export async function resolveProductContext(env, input = {}) {
       name: match.name,
       variation_name: match.variation_name,
       confidence: match.confidence,
+      price: match.price,
+      stock: match.stock,
       threshold
     } : {
       matched: false,
@@ -342,6 +502,7 @@ export async function resolveProductContext(env, input = {}) {
     approved_knowledge: approvedData.knowledge,
     approved_verbatim: approvedVerbatim,
     approved_diagrams: approvedDiagrams,
+    bundle_fact: bundleFact,
     risk_flags: uniqueTexts(riskFlags, 12),
     warnings: approvedData.warnings,
     answer_mode: answerMode,
@@ -363,15 +524,17 @@ export function formatProductContextForPrompt(context = {}) {
     return 'Product Knowledge: chưa match được SKU/model đủ confidence. Phải hỏi thêm SKU/model hoặc ảnh rõ; không đoán sản phẩm.'
   }
   const knowledge = (context.approved_knowledge || []).slice(0, 12).map(item => {
-    const mode = item.approved_verbatim ? 'NGUYÊN VĂN, KHÔNG PARAPHRASE' : 'được diễn giải trong phạm vi nội dung'
+    const mode = item.approved_verbatim ? 'NGUYEN VAN, KHONG PARAPHRASE' : 'duoc dien giai trong pham vi noi dung'
     return `- [${item.id}] ${item.knowledge_type} (${mode}): ${item.content_text || item.summary || item.title}`
   })
+  const bundleFact = context.bundle_fact
   return [
-    `Product match: SKU ${context.match.sku}; model ${context.match.model_key || 'chưa rõ'}; confidence ${context.match.confidence}.`,
-    knowledge.length ? `Approved Knowledge:\n${knowledge.join('\n')}` : 'Approved Knowledge: chưa có.',
-    `Answer mode bắt buộc: ${context.answer_mode}.`,
+    `Product match: SKU ${context.match.sku}; model ${context.match.model_key || 'chua ro'}; confidence ${context.match.confidence}.`,
+    knowledge.length ? `Approved Knowledge:\n${knowledge.join('\n')}` : 'Approved Knowledge: chua co.',
+    bundleFact ? `Bundle fact: included=${bundleFact.included_items.join(', ') || 'none'}; excluded=${bundleFact.excluded_items.join(', ') || 'none'}.` : '',
+    `Answer mode bat buoc: ${context.answer_mode}.`,
     context.answer_mode === 'approved_verbatim'
-      ? 'Chỉ dùng nguyên văn các block approved_verbatim; không thêm, rút gọn hoặc diễn giải lại hướng dẫn kỹ thuật/đấu điện.'
+      ? 'Chi dung nguyen van cac block approved_verbatim; khong them, rut gon hoac dien giai lai huong dan ky thuat/dau dien.'
       : ''
   ].filter(Boolean).join('\n')
 }
@@ -382,6 +545,9 @@ export function productContextControlledReply(context = {}) {
   }
   if (context.answer_mode === 'handoff') {
     return 'Dạ nội dung này liên quan đến lắp đặt hoặc đấu điện nhưng shop chưa có đủ tài liệu đã duyệt để hướng dẫn an toàn. Shop chuyển nhân viên kỹ thuật kiểm tra và phản hồi mình ạ.'
+  }
+  if (context.answer_mode === 'product_core_fact') {
+    return productFactReply(context)
   }
   if (context.answer_mode === 'ask_clarification') {
     return context.input_snapshot?.images?.length

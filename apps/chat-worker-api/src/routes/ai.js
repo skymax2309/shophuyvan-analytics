@@ -82,6 +82,15 @@ export async function handleAiRoute(request, env, params = {}) {
     })
     return sendJson({ ok: true, audit: result })
   }
+  if (params.eligibility_probe) {
+    const result = await suggestChatReply(env, {
+      ...body,
+      __probe_only: true,
+      __probe_pretend_latest_customer: body.pretend_latest_customer !== false,
+      probe_message_id: body.probe_message_id || body.message_id
+    })
+    return sendJson(result, result.ok ? 200 : 409)
+  }
   if (params.reject) {
     const result = await rejectAiSuggestion(env, body)
     return sendJson(result, result.ok ? 200 : 400)

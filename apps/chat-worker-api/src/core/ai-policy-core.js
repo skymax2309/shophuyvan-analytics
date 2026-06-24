@@ -9,6 +9,7 @@ import { productContextControlledReply, resolveProductContext } from './product-
 import { saveAiAnswerEvidence } from './ai-answer-evidence-core.js'
 import { buildChatAiProviderPrompt, geminiKeys, statusFromGeminiResult, suggestWithGemini } from './ai-gemini-provider-core.js'
 import { createChatAiJob } from './chat-ai-job-core.js'
+import { buildCoreContextSummary, buildEligibilityProbeResult } from './ai-probe-core.js'
 
 export { testGeminiConnection } from './ai-gemini-provider-core.js'
 
@@ -452,10 +453,16 @@ export async function getAiStatus(env) {
 
 export async function suggestChatReply(env, input = {}) {
   const conversationId = cleanText(input.conversation_id)
+  const probeOnly = input.__probe_only === true
+  const probePretendLatestCustomer = probeOnly && input.__probe_pretend_latest_customer !== false
   const settings = await getChatSettings(env)
   const conversation = conversationId ? await getConversationById(env, conversationId) : null
   const capability = resolveChatCapability(env, conversation || input)
-  const messages = conversationId ? await listMessagesByConversation(env, conversationId, { limit: 20 }) : []
+  const allMessages = conversationId ? await listMessagesByConversation(env, conversationId, { limit: 20 }) : []
+  const allLatestCustomer = [...allMessages].reverse().find(item => item.sender_type === 'customer')
+  const probeMessageId = probeOnly ? cleanText(input.probe_message_id || input.message_id || allLatestCustomer?.id) : ''
+  const probeIndex = probeMessageId ? allMessages.findIndex(item => item.id === probeMessageId) : -1
+  const messages = probeOnly && probePretendLatestCustomer && probeIndex >= 0 ? allMessages.slice(0, probeIndex + 1) : allMessages
   const latestCustomer = [...messages].reverse().find(item => item.sender_type === 'customer')
   const latestMessage = messages.length ? messages[messages.length - 1] : null
   const baseAiContext = await buildAiReplyContext(env, {
@@ -549,7 +556,7 @@ export async function suggestChatReply(env, input = {}) {
       error_code: error?.code || 'gemini_exception',
       error_message: error?.message || String(error)
     }))
-  const aiStatus = await saveAiStatus(env, statusFromGeminiResult(gemini))
+  const aiStatus = probeOnly ? statusFromGeminiResult(gemini) : await saveAiStatus(env, statusFromGeminiResult(gemini))
   const channel = conversation?.channel || input.channel
   const cleanedGeminiReply = controlledMode ? '' : cleanSuggestedReply(gemini.text)
   const replyQualityFallback = !controlledMode && Boolean(cleanedGeminiReply) && !isCompleteSuggestedReply(cleanedGeminiReply)
@@ -573,7 +580,8 @@ export async function suggestChatReply(env, input = {}) {
     }
     : basePolicy
   const evidencePolicy = applyAgentEvidencePolicy(contextPolicy, agentEvidence)
-  const latestMessageIsCustomer = latestMessage?.sender_type === 'customer'
+  const actualLatestMessage = allMessages.length ? allMessages[allMessages.length - 1] : null
+  const latestMessageIsCustomer = probeOnly && probePretendLatestCustomer && latestCustomer ? true : latestMessage?.sender_type === 'customer'
   const policy = {
     ...evidencePolicy,
     mode: evidencePolicy.mode || requestedDeliveryMode,
@@ -604,6 +612,29 @@ export async function suggestChatReply(env, input = {}) {
     requires_visible_countdown: true,
     cancel_on_customer_message: true,
     reason: autoSendReason
+  }
+  if (probeOnly) {
+    return buildEligibilityProbeResult({
+      conversationId,
+      probeMessageId,
+      latestCustomer,
+      actualLatestMessage,
+      probePretendLatestCustomer,
+      suggestionId,
+      base,
+      productContext,
+      aiStatus,
+      aiStatusMessage: aiStatusMessage(aiStatus),
+      policy,
+      canSendByCapability,
+      capability,
+      provider: gemini.provider || 'fallback',
+      aiContext,
+      agentEvidence,
+      autoSendReadiness,
+      autoSend,
+      evidencePolicy
+    })
   }
   let answerEvidence
   try {
@@ -712,14 +743,7 @@ export async function suggestChatReply(env, input = {}) {
       error_code: gemini.error_code || '',
       error_message: gemini.error_message || ''
     },
-    core_context: {
-      source: aiContext.source,
-      order_count: aiContext.orders?.length || 0,
-      product_count: aiContext.products?.length || 0,
-      warnings: aiContext.warnings || [],
-      risk_flags: aiContext.risk_flags || [],
-      simple_intent: aiContext.simple_intent || {}
-    },
+    core_context: buildCoreContextSummary(aiContext),
     agent_evidence: agentEvidence,
     auto_send_readiness: { ...autoSendReadiness, suggestion_id: suggestion.id },
     auto_send: autoSend
