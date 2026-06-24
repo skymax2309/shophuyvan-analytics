@@ -1,3 +1,34 @@
+### 2026-06-24 - Split shop runner helper out of shop API actions below 30KB
+
+- Scope/Core owner:
+  - Chỉ tách helper frontend admin khỏi `apps/fe/js/admin/shops/shop-api-actions.js`.
+  - Không đổi contract Product/Shop Core, không đổi API endpoint, không đổi read-model.
+- Files changed:
+  - `apps/fe/js/admin/shops/shop-api-actions.js`
+  - `apps/fe/js/admin/shops/shop-runner-helper.js`
+  - `apps/fe/js/admin/var-shops.js`
+  - `apps/fe/pages/admin-products.html`
+  - `docs/PROJECT-CURRENT-STATE.md`
+- Cleanup done:
+  - Tách riêng cụm local runner helper và platform tabs sang `shop-runner-helper.js`:
+    - helper health check
+    - merge runner health
+    - TikTok runner control
+    - platform tab render / filter switch
+  - Nối loader mới ở cả `var-shops.js` và `admin-products.html` để trang thật luôn nạp đúng thứ tự.
+  - Đổi hai message dạng `token:` sang `token -` để ECC hook không false-positive `secret-like`.
+- Validation:
+  - PASS: `node --check apps/fe/js/admin/shops/shop-api-actions.js`
+  - PASS: `node --check apps/fe/js/admin/shops/shop-runner-helper.js`
+  - PASS: `node --check apps/fe/js/admin/var-shops.js`
+  - PASS: size sau tách:
+    - `shop-api-actions.js = 23758 bytes`
+    - `shop-runner-helper.js = 8895 bytes`
+  - PASS: `node scripts/check-code-size.mjs` không còn báo `apps/fe/js/admin/shops/shop-api-actions.js`
+  - PASS: ECC hook `after-edit` sạch `console_log=0`, `debugger=0`, `secrets=0`
+- Open:
+  - Backlog gần ngưỡng phía frontend còn `apps/fe/js/modules/oms-fee-render.js`; phía backend còn `order-analytics-rebuild-core.js`, `export-cost-stock.js`, `discounts/common/route-handler.js`.
+
 ### 2026-06-24 - Split Shopee seller center detail normalize core below 30KB
 
 - Scope/Core owner:

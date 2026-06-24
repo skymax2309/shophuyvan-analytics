@@ -7,6 +7,7 @@
         'shops/catalog-preview-outlet.js',
         'shops/catalog-editors.js',
         'shops/shop-status-render.js',
+        'shops/shop-runner-helper.js',
         'shops/shop-api-actions.js'
     ];
     if (document.readyState === 'loading') {
