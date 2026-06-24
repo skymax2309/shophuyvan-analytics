@@ -1,3 +1,35 @@
+### 2026-06-24 - Split oversized OMS regression lock script below 30KB
+
+- Scope/Core owner:
+  - Chỉ refactor script verify `scripts/check-oms-core-regression-lock.mjs`.
+  - Không đổi business logic production, không đổi route/runtime ngoài regression script.
+- Files changed:
+  - `scripts/check-oms-core-regression-lock.mjs`
+  - `scripts/check-oms-core-regression-lock/shared.mjs`
+  - `scripts/check-oms-core-regression-lock/order-finance-locks.mjs`
+  - `scripts/check-oms-core-regression-lock/manual-sync-ui-locks.mjs`
+  - `scripts/check-oms-core-regression-lock/marketplace-live-locks.mjs`
+  - `docs/PROJECT-CURRENT-STATE.md`
+- Cleanup done:
+  - Giữ nguyên entrypoint `scripts/check-oms-core-regression-lock.mjs` để không phá reference hiện có trong docs/skill.
+  - Tách ruột script theo 3 cụm nghiệp vụ:
+    - `order-finance-locks.mjs`
+    - `manual-sync-ui-locks.mjs`
+    - `marketplace-live-locks.mjs`
+  - Thêm `shared.mjs` cho collector/result helper và readback JSON helper dùng chung.
+  - Gỡ các assertion quá mong manh đang bám literal cũ trong parser TikTok, runner Python và owner cũ của `show_update_*`; thay bằng invariant đúng owner hiện tại.
+- Validation:
+  - PASS: `node --check` cho toàn bộ 5 file script sau refactor.
+  - PASS: `node scripts/check-oms-core-regression-lock.mjs` chạy thật, trả `ok=true`, pass đủ 23 case.
+  - PASS: file size sau tách:
+    - `check-oms-core-regression-lock.mjs = 644 bytes`
+    - `order-finance-locks.mjs = 18411 bytes`
+    - `manual-sync-ui-locks.mjs = 14103 bytes`
+    - `marketplace-live-locks.mjs = 5598 bytes`
+    - `shared.mjs = 735 bytes`
+- Open:
+  - Chưa có open item mới trong cụm regression lock này.
+
 ### 2026-06-24 - Historical UTF-8 cleanup, manual CDP audit, and OMS hotfix legacy removal
 
 - Scope/Core owner:
