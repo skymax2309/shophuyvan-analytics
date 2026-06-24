@@ -13,7 +13,8 @@ const KNOWLEDGE_TYPES = new Set([
   'wiring_diagram',
   'safety_warning',
   'faq',
-  'troubleshooting'
+  'troubleshooting',
+  'bundle_contents'
 ])
 const PROVIDERS = new Set(['claude', 'chatgpt'])
 let schemaReady = false

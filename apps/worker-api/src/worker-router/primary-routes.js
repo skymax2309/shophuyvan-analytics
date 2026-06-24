@@ -1,5 +1,6 @@
 import { handleProductCore } from '../routes/product-core/index.js'
 import { handleMaintenance } from '../routes/maintenance/index.js'
+import { handleShopeeOutletRoutes } from '../routes/products/shopee-outlet-routes.js'
 
 async function responseJsonSafe(response) {
   try {
@@ -168,6 +169,7 @@ export async function handlePrimaryWorkerRoutes(request, env, ctx, cors, url, de
     return handleShopsWarehouse(request, env, cors)
   }
 
+
 // ── Products ──────────────────────────────────────────────────
   // ── Shops & Warehouse ─────────────────────────────────────────────
   if (url.pathname === "/api/products/shops-warehouse-list" ||
@@ -176,6 +178,9 @@ export async function handlePrimaryWorkerRoutes(request, env, ctx, cors, url, de
     return handleShopsWarehouse(request, env, cors)
 
 // ── Products ──────────────────────────────────────────────────────
+  const shopeeOutletResponse = await handleShopeeOutletRoutes(request, env, cors)
+  if (shopeeOutletResponse) return shopeeOutletResponse
+
   if (url.pathname === "/api/products" ||
 url.pathname === "/api/products/promo-prices" ||
 url.pathname === "/api/products/update-promo-prices" ||

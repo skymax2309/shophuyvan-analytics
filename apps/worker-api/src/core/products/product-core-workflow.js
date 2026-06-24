@@ -1,3 +1,10 @@
+import {
+  BUNDLE_CONTENTS_TYPE,
+  bundleContentsText,
+  bundleFactsPresent,
+  normalizeBundleFacts
+} from './product-knowledge-fact-core.js'
+
 const KNOWLEDGE_TYPES = new Set([
   'usage',
   'compatibility',
@@ -5,7 +12,8 @@ const KNOWLEDGE_TYPES = new Set([
   'wiring_diagram',
   'safety_warning',
   'faq',
-  'troubleshooting'
+  'troubleshooting',
+  BUNDLE_CONTENTS_TYPE
 ])
 
 const VERBATIM_TYPES = new Set(['installation', 'wiring_diagram'])
@@ -428,6 +436,7 @@ function normalizeKnowledgeInput(input = {}, base = {}) {
   const knowledgeType = cleanText(input.knowledge_type ?? input.type ?? base.knowledge_type ?? 'usage', 80).toLowerCase()
   const contentValue = input.content_json ?? input.content ?? parseJson(base.content_json, {})
   const contentText = cleanText(input.content_text ?? (typeof input.content === 'string' ? input.content : base.content_text), 30000)
+  const normalizedBundleFacts = knowledgeType === BUNDLE_CONTENTS_TYPE ? normalizeBundleFacts(contentValue) : null
   return {
     product_key: productKeyFor(sku, modelKey, input.product_key ?? base.product_key),
     sku,
@@ -436,8 +445,8 @@ function normalizeKnowledgeInput(input = {}, base = {}) {
     knowledge_type: knowledgeType,
     title: cleanText(input.title ?? base.title, 500),
     summary: cleanText(input.summary ?? base.summary, 2000),
-    content_text: contentText,
-    content_json: contentValue || {},
+    content_text: knowledgeType === BUNDLE_CONTENTS_TYPE ? cleanText(contentText || bundleContentsText(normalizedBundleFacts), 30000) : contentText,
+    content_json: normalizedBundleFacts || contentValue || {},
     approved_verbatim: input.approved_verbatim ?? base.approved_verbatim,
     source_visual_dna_id: input.source_visual_dna_id ?? base.source_visual_dna_id ?? null,
     created_by: cleanText(input.created_by ?? base.created_by, 160)
@@ -449,12 +458,14 @@ function validateKnowledgeInput(row) {
   if (!KNOWLEDGE_TYPES.has(row.knowledge_type)) return 'knowledge_type_invalid'
   const verbatim = row.approved_verbatim === true || row.approved_verbatim === 1 || row.approved_verbatim === '1'
   if (verbatim && !VERBATIM_TYPES.has(row.knowledge_type)) return 'approved_verbatim_type_not_supported'
+  if (row.knowledge_type === BUNDLE_CONTENTS_TYPE && !bundleFactsPresent(normalizeBundleFacts(row.content_json))) return 'bundle_contents_empty'
   return ''
 }
 
 function typePayloadColumns(type, contentJson) {
   const blankArray = '[]'
   const asArray = Array.isArray(contentJson) ? contentJson : [contentJson].filter(Boolean)
+  const bundleFacts = type === BUNDLE_CONTENTS_TYPE ? normalizeBundleFacts(contentJson) : null
   return {
     uses_json: type === 'usage' ? jsonText(asArray, []) : blankArray,
     compatibility_json: type === 'compatibility' ? jsonText(asArray, []) : blankArray,
@@ -462,7 +473,11 @@ function typePayloadColumns(type, contentJson) {
     diagrams_json: type === 'wiring_diagram' ? jsonText(asArray, []) : blankArray,
     warnings_json: type === 'safety_warning' ? jsonText(asArray, []) : blankArray,
     faq_json: type === 'faq' ? jsonText(asArray, []) : blankArray,
-    structured_facts_json: type === 'troubleshooting' ? jsonText({ troubleshooting: asArray }) : '{}'
+    structured_facts_json: type === 'troubleshooting'
+      ? jsonText({ troubleshooting: asArray })
+      : type === BUNDLE_CONTENTS_TYPE
+        ? jsonText(bundleFacts)
+        : '{}'
   }
 }
 

@@ -1,5 +1,6 @@
 import { syncProductKnowledgeFromVariationPayload } from '../../core/product/product-knowledge-sync-core.js'
 import { cleanProductText, ensureProductVariationWriteColumns, filterProductPayloadByStock, filterVariationPayloadByStock, getApiManagedShopKeys, getInventoryMovementAdjustments, productBooleanOption, productStockNumber } from './marketplace-preview.js'
+import { productRouteDebug, productRouteError } from './product-route-logger.js'
 
 function normalizePromotionMatchText(value = '') {
   return cleanProductText(value)
@@ -437,7 +438,13 @@ export async function handleVariations(request, env, cors) {
 
     // 🌟 LUỒNG QUICK MAP: Xử lý Map nóng trực tiếp từ màn hình Đơn hàng
     if (platform_sku && !id) {
-        console.log(`[API QUICK MAP] Đang xử lý map: ${platform_sku} -> ${internal_sku}`);
+        productRouteDebug(env, 'quick_map_started', {
+          platform: quickPlatform || null,
+          shop: quickShop || null,
+          platform_sku,
+          internal_sku,
+          order_id: quickOrderId || null
+        })
         await ensureProductVariationWriteColumns(env)
         const mappedItemsJson = mapped_items || JSON.stringify([{ sku: internal_sku, qty: 1 }])
         
@@ -471,7 +478,11 @@ export async function handleVariations(request, env, cors) {
               updated_at = datetime('now')
           `).bind(quickPlatform, quickShop, quickProductName, quickVariationName, platform_sku, internal_sku, mappedItemsJson).run()
         }
-        console.log(`[API QUICK MAP] Đã update ${resVar.meta?.changes || 0} dòng trong bảng product_variations`);
+        productRouteDebug(env, 'quick_map_variations_updated', {
+          platform_sku,
+          internal_sku,
+          variation_rows_updated: Number(resVar.meta?.changes || 0)
+        })
 
         // 2. Chữa cháy: Cập nhật ngược lại toàn bộ các Đơn hàng cũ đang bị trống SKU
         const resOrder = quickOrderId
@@ -484,7 +495,12 @@ export async function handleVariations(request, env, cors) {
               UPDATE order_items SET sku = ?
               WHERE variation_name = ? OR sku = ? OR product_name = ?
           `).bind(internal_sku, platform_sku, platform_sku, platform_sku).run();
-        console.log(`[API QUICK MAP] Đã update ${resOrder.meta?.changes || 0} dòng trong bảng order_items`);
+        productRouteDebug(env, 'quick_map_order_items_updated', {
+          platform_sku,
+          internal_sku,
+          order_rows_updated: Number(resOrder.meta?.changes || 0),
+          order_id: quickOrderId || null
+        })
 
         // 3. Đưa vào sổ tay bí kíp (sku_alias) để lần sau auto-map
         await env.DB.prepare(`CREATE TABLE IF NOT EXISTS sku_alias (platform_sku TEXT PRIMARY KEY, internal_sku TEXT)`).run();
@@ -548,7 +564,7 @@ export async function handleVariations(request, env, cors) {
         const { ids } = await request.json();
         if (!ids || !ids.length) return Response.json({ error: 'Không có ID nào được chọn' }, { status: 400, headers: cors });
 
-        console.log(`[API COPY TO WAREHOUSE] Bắt đầu tạo Bài Đăng cho ${ids.length} phân loại...`);
+        productRouteDebug(env, 'copy_to_warehouse_started', { variation_count: ids.length })
 
         const placeholders = ids.map(() => '?').join(',');
         const query = `SELECT * FROM product_variations WHERE id IN (${placeholders}) AND map_status = 'UNMAPPED'`;
@@ -658,7 +674,7 @@ export async function handleVariations(request, env, cors) {
         }
         return Response.json({ status: 'ok', copied }, { headers: cors });
     } catch (error) {
-        console.error("Lỗi Copy to Warehouse:", error.message);
+        productRouteError('copy_to_warehouse_failed', error)
         return Response.json({ success: false, error: error.message }, { status: 500, headers: cors });
     }
   }

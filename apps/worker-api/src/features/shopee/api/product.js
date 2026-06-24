@@ -8,7 +8,11 @@ export const SHOPEE_PRODUCT_ENDPOINTS = {
   model_list: '/api/v2/product/get_model_list',
   search_item: '/api/v2/product/search_item',
   update_price: '/api/v2/product/update_price',
-  update_stock: '/api/v2/product/update_stock'
+  update_stock: '/api/v2/product/update_stock',
+  publish_item_to_outlet_shop: '/api/v2/product/publish_item_to_outlet_shop',
+  get_mart_item_by_outlet_item_id: '/api/v2/product/get_mart_item_by_outlet_item_id',
+  batch_publish_item_to_outlet_shop: '/api/v2/product/batch_publish_item_to_outlet_shop',
+  get_batch_task_result: '/api/v2/product/get_batch_task_result'
 }
 
 export function getShopeeProductClient(env, options = {}) {
@@ -21,6 +25,10 @@ export function getShopeeProductClient(env, options = {}) {
     getModelList: params => callShopeeApiWithAutoRefresh(env, { ...base, path: SHOPEE_PRODUCT_ENDPOINTS.model_list, params }),
     searchItem: params => callShopeeApiWithAutoRefresh(env, { ...base, path: SHOPEE_PRODUCT_ENDPOINTS.search_item, params }),
     updatePrice: body => callShopeeApiWithAutoRefresh(env, { ...base, path: SHOPEE_PRODUCT_ENDPOINTS.update_price, method: 'POST', body }),
-    updateStock: body => callShopeeApiWithAutoRefresh(env, { ...base, path: SHOPEE_PRODUCT_ENDPOINTS.update_stock, method: 'POST', body })
+    updateStock: body => callShopeeApiWithAutoRefresh(env, { ...base, path: SHOPEE_PRODUCT_ENDPOINTS.update_stock, method: 'POST', body }),
+    publishItemToOutletShop: body => callShopeeApiWithAutoRefresh(env, { ...base, path: SHOPEE_PRODUCT_ENDPOINTS.publish_item_to_outlet_shop, method: 'POST', body }),
+    getMartItemByOutletItemId: params => callShopeeApiWithAutoRefresh(env, { ...base, path: SHOPEE_PRODUCT_ENDPOINTS.get_mart_item_by_outlet_item_id, params }),
+    batchPublishItemToOutletShop: body => callShopeeApiWithAutoRefresh(env, { ...base, path: SHOPEE_PRODUCT_ENDPOINTS.batch_publish_item_to_outlet_shop, method: 'POST', body }),
+    getBatchTaskResult: params => callShopeeApiWithAutoRefresh(env, { ...base, path: SHOPEE_PRODUCT_ENDPOINTS.get_batch_task_result, params })
   }
 }

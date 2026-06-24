@@ -6,6 +6,7 @@ import {
   summarizeMarketplaceCapabilities
 } from '../marketplace/shop-capability-core.js'
 import { ensureProductKnowledgeTables } from './product-knowledge-core.js'
+export { saveProductActionLog } from './product-action-log-core.js'
 
 const PRODUCT_CATALOG_SETTINGS_KEY = 'product_catalog_runtime_settings'
 
@@ -505,28 +506,6 @@ export async function saveProductShopLimit(env, input = {}) {
     limits.dimension_mandatory ? 1 : 0,
     limits.weight_mandatory ? 1 : 0,
     jsonText(limits)
-  ).run()
-  return { saved: 1 }
-}
-
-export async function saveProductActionLog(env, input = {}) {
-  await ensureProductCatalogTables(env)
-  await env.DB.prepare(`
-    INSERT INTO marketplace_product_action_logs
-      (platform, shop, shop_id, action_type, action_scope, action_status,
-       request_payload, preview_payload, result_payload, note, created_at, updated_at)
-    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, datetime('now', '+7 hours'), datetime('now', '+7 hours'))
-  `).bind(
-    compactText(input.platform).toLowerCase(),
-    compactText(input.shop),
-    compactText(input.shop_id || input.shopId || input.api_shop_id),
-    compactText(input.action_type),
-    compactText(input.action_scope),
-    compactText(input.action_status || 'preview'),
-    jsonText(input.request_payload || {}),
-    jsonText(input.preview_payload || {}),
-    jsonText(input.result_payload || {}),
-    compactText(input.note)
   ).run()
   return { saved: 1 }
 }

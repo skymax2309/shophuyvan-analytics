@@ -1,5 +1,10 @@
 # Core và Warehouse
 
+## Update 2026-06-24 - Product Core bundle_contents fact for combo included/excluded items
+
+- Product Knowledge now supports `knowledge_type=bundle_contents` for approved facts such as `included_items`, `excluded_items`, and a short operator note.
+- Canonical storage lives in `product_knowledge.structured_facts_json`; Product Knowledge UI writes the normalized structure and Chat only reads the approved fact back from Product Core.
+
 ## Update 2026-06-23 - Lightweight backup now uses a true lite snapshot
 
 - The lightweight `backups/` lane is now owned by Warehouse/Core maintenance and no longer dumps the full `jobs` table blindly.
@@ -77,6 +82,44 @@
   - `ads_action_logs.payload_bytes_total = 13,264,961`, `old_rows (>90 days) = 0`
   - `order_fee_details.raw_bytes_total = 12,046,441`, `old_rows (>90 days) = 0`
   - Result: no additional retention action was taken in this pass; `order_fee_details` remains protected finance evidence.
+
+## Update 2026-06-24 - Retention lanes added for ads_action_logs and order_analytics
+
+- Warehouse/Core maintenance now owns 2 thêm lane archive-before-compact:
+  - `ads_action_logs`
+  - `order_analytics.source_json`
+- Core rule remains unchanged:
+  - archive full historical payload to R2 first
+  - compact only the heavy evidence fields in D1
+  - keep the read-model fields that downstream routes still read
+- `ads_action_logs` compact policy:
+  - move full payload history to R2 archive
+  - compact D1 payload columns `before_payload`, `proposed_payload`, `write_payload`, `response_payload`, `readback_payload`
+  - keep `status`, `error_code`, `error_message`, `user_facing_result`, `created_at`, `applied_at`, `readback_at`
+- `order_analytics` compact policy:
+  - move full `source_json` to R2 archive
+  - keep `taxonomy`, `source_marker`, `calc_version`, selected top-level finance facts, and archive markers in D1
+  - remove heavy duplicated evidence such as `items`, `ads_cpo_components`, formula strings, and partial `payment_detail`
+- Maintenance route contract now accepts and reports:
+  - `ads_action_logs_retention_days`
+  - `ads_action_logs_max_batches`
+  - `ads_action_logs_batch_size`
+  - `ads_action_logs_dry_run`
+  - `order_analytics_retention_days`
+  - `order_analytics_max_batches`
+  - `order_analytics_batch_size`
+  - `order_analytics_dry_run`
+- Production deploy:
+  - Main Worker version `d109d9e2-68dd-4233-b6eb-17de68d37f3e`
+- Production readback on 2026-06-24:
+  - public `GET /api/maintenance/d1-retention-status` -> `401 maintenance_auth_required`
+  - public `POST /api/maintenance/d1-retention` -> `401 maintenance_auth_required`
+  - remote D1 audit:
+    - `ads_action_logs`: `5,884` rows, about `14,003,319` bytes, `old_rows (>90 days)=0`
+    - `order_analytics`: `5,256` rows, about `18,570,299` bytes, `old_rows (>90 days)=0`
+- Current meaning:
+  - the new lanes are deployed and ready
+  - production does not yet have >90-day rows in these 2 groups, so there was no live compaction to execute in this pass
 
 ## Update 2026-06-23 - Packing video evidence retention is 30 days
 
@@ -236,7 +279,7 @@ Nguồn chuẩn cho ownership dữ liệu, write path, read-model và kế hoạ
   - Knowledge: `POST /api/product-core/knowledge`, `PATCH /api/product-core/knowledge/:id`, `POST /api/product-core/knowledge/:id/submit-review`, `POST /api/product-core/knowledge/:id/approve`, `POST /api/product-core/knowledge/:id/reject`, `GET /api/product-core/products/:sku/knowledge`.
 - ImageFlow DNA sync is idempotent by `sku + model_key + dna_version` and only accepts approved DNA. Same version with another model returns `sku_model_conflict`; same key with changed content returns `dna_version_content_conflict`.
 - Important visual changes set `product_visual_dna.knowledge_review_required=true` so operators know Product Knowledge needs review after visual DNA changes.
-- Product Knowledge is keyed by `sku + model`, not by `dna_version`. Supported types are `usage`, `compatibility`, `installation`, `wiring_diagram`, `safety_warning`, `faq`, and `troubleshooting`.
+- Product Knowledge is keyed by `sku + model`, not by `dna_version`. Supported types are `usage`, `compatibility`, `installation`, `wiring_diagram`, `safety_warning`, `faq`, `troubleshooting`, and `bundle_contents`.
 - Knowledge workflow is `draft -> pending_review -> approved`, with `pending_review -> rejected` and superseding of older approved rows. `approved_verbatim` is allowed only for `installation` and `wiring_diagram`.
 - Operator UI lives at `apps/fe/pages/product-knowledge.html` and reads/writes only these Product Core APIs.
 

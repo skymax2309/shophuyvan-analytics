@@ -1,7 +1,10 @@
 import { listLazadaAdvancedInventory } from '../../core/inventory/stock-core.js'
 import { ensureProductCatalogTables, getProductCatalogOverview, getProductCatalogSettings, saveProductCatalogSettings } from '../../core/products/catalog-core.js'
+import { attachShopeeWriteLanePreview } from '../../core/products/shopee-write-preview-core.js'
 import { getExistingProductRow, hasManualStockDelta, previewMarketplaceListingAction, previewMarketplaceWriteAction, productStockNumber } from './marketplace-preview.js'
 import { createPublishContentVariants, createPublishDraft, listPublishDrafts, previewPublishDraft } from './publish-ai.js'
+import { productRouteDebug, productRouteError } from './product-route-logger.js'
+import { handlePromoPriceRoutes } from './promo-price-routes.js'
 
 async function addProductColumnIfMissing(env, definition) {
   try {
@@ -133,7 +136,7 @@ export async function handleProducts(request, env, cors) {
   if (request.method === "POST" && url.pathname.endsWith('/catalog-write-preview')) {
     const body = await request.json().catch(() => ({}))
     const preview = await previewMarketplaceWriteAction(env, body || {})
-    return Response.json(preview, { headers: cors })
+    return Response.json(await attachShopeeWriteLanePreview(env, preview, body || {}), { headers: cors })
   }
 
   if (request.method === "POST" && url.pathname.endsWith('/catalog-listing-preview')) {
@@ -142,128 +145,9 @@ export async function handleProducts(request, env, cors) {
     return Response.json(preview, { headers: cors })
   }
 
+  const promoPriceResponse = await handlePromoPriceRoutes(request, env, cors)
+  if (promoPriceResponse) return promoPriceResponse
 
-  // ==========================================
-  // THÊM MỚI 1: API LẤY GIÁ KHUYẾN MÃI (/api/products/promo-prices)
-  if (request.method === "GET" && url.pathname.endsWith('/promo-prices')) {
-    try {
-      const platform = url.searchParams.get('platform') || 'shopee';
-      // Mở rộng bắt thêm user_name
-      const shop = url.searchParams.get('user_name') || url.searchParams.get('shop');
-      if (!shop) return Response.json({ success: false, error: "Missing shop/user_name parameter" }, { status: 400, headers: cors });
-      const query = `SELECT platform_sku, discount_price FROM product_variations WHERE platform = ? AND shop = ? AND discount_price > 0`;
-      const { results } = await env.DB.prepare(query).bind(platform, shop).all();
-      return Response.json({ success: true, data: results }, { headers: cors });
-    } catch (error) {
-      return Response.json({ success: false, error: error.message }, { status: 500, headers: cors });
-    }
-  }
-
-  // ==========================================
-  // THÊM MỚI 2: API NHẬN GIÁ KHUYẾN MÃI (/api/products/update-promo-prices)
-  // ==========================================
-  if (request.method === "POST" && url.pathname.endsWith('/update-promo-prices')) {
-    try {
-      const body = await request.json();
-      const platform = body.platform;
-      // Bắt chuẩn định danh mới
-      const shop = body.user_name || body.shop; 
-      const items = body.items;
-      if (!platform || !shop || !items || !Array.isArray(items)) {
-        return Response.json({ success: false, error: "Dữ liệu không hợp lệ" }, { status: 400, headers: cors });
-      }
-      const statements = [];
-      const readbackKeys = [];
-      const readbackModels = [];
-      const readbackItems = [];
-      for (const item of items) {
-        const sku = item.sku || item.platform_sku;
-        const modelId = item.model_id || item.sku_id;
-        const platformItemId = item.platform_item_id || item.product_id || item.item_id;
-        const price = Number(item.price ?? item.discount_price ?? item.promotion_price ?? 0);
-        if (price > 0 && (sku || modelId || platformItemId)) {
-          if (sku) {
-            statements.push(
-              env.DB.prepare(`UPDATE product_variations SET discount_price = ?, updated_at = datetime('now') WHERE platform = ? AND shop = ? AND platform_sku = ?`)
-              .bind(price, platform, shop, sku)
-            );
-            readbackKeys.push(String(sku));
-          } else if (modelId) {
-            statements.push(
-              env.DB.prepare(`UPDATE product_variations SET discount_price = ?, updated_at = datetime('now') WHERE platform = ? AND shop = ? AND model_id = ?`)
-              .bind(price, platform, shop, modelId)
-            );
-            readbackModels.push(String(modelId));
-          } else {
-            statements.push(
-              env.DB.prepare(`UPDATE product_variations SET discount_price = ?, updated_at = datetime('now') WHERE platform = ? AND shop = ? AND platform_item_id = ?`)
-              .bind(price, platform, shop, platformItemId)
-            );
-            readbackItems.push(String(platformItemId));
-          }
-        }
-      }
-      let changedRows = 0;
-      if (statements.length > 0) {
-        // D1 giới hạn số statement/biến trong một batch, nên chia nhỏ file Shopee lớn để không kẹt sync Core.
-        const batchSize = 20;
-        for (let index = 0; index < statements.length; index += batchSize) {
-          const batchResults = await env.DB.batch(statements.slice(index, index + batchSize));
-          changedRows += (batchResults || []).reduce((sum, result) => sum + Number(result?.meta?.changes || 0), 0);
-        }
-      }
-      let readback = [];
-      if (readbackKeys.length) {
-        const uniqueKeys = [...new Set(readbackKeys)].slice(0, 200);
-        for (let index = 0; index < uniqueKeys.length; index += 20) {
-          const group = uniqueKeys.slice(index, index + 20);
-          const placeholders = group.map(() => '?').join(',');
-          const { results } = await env.DB.prepare(`
-            SELECT platform_sku, discount_price, updated_at
-            FROM product_variations
-            WHERE platform = ? AND shop = ? AND platform_sku IN (${placeholders})
-          `).bind(platform, shop, ...group).all();
-          readback = readback.concat(results || []);
-        }
-      }
-      if (readbackModels.length) {
-        const uniqueModels = [...new Set(readbackModels)].slice(0, 200);
-        for (let index = 0; index < uniqueModels.length; index += 20) {
-          const group = uniqueModels.slice(index, index + 20);
-          const placeholders = group.map(() => '?').join(',');
-          const { results } = await env.DB.prepare(`
-            SELECT platform_sku, model_id, discount_price, updated_at
-            FROM product_variations
-            WHERE platform = ? AND shop = ? AND model_id IN (${placeholders})
-          `).bind(platform, shop, ...group).all();
-          readback = readback.concat(results || []);
-        }
-      }
-      if (readbackItems.length) {
-        const uniqueItems = [...new Set(readbackItems)].slice(0, 200);
-        for (let index = 0; index < uniqueItems.length; index += 20) {
-          const group = uniqueItems.slice(index, index + 20);
-          const placeholders = group.map(() => '?').join(',');
-          const { results } = await env.DB.prepare(`
-            SELECT platform_sku, platform_item_id, discount_price, updated_at
-            FROM product_variations
-            WHERE platform = ? AND shop = ? AND platform_item_id IN (${placeholders})
-          `).bind(platform, shop, ...group).all();
-          readback = readback.concat(results || []);
-        }
-      }
-      return Response.json({
-        success: true,
-        accepted: statements.length,
-        updated: changedRows,
-        core: 'Product/Warehouse Core',
-        readback_count: readback.length,
-        readback
-      }, { headers: cors });
-    } catch (error) {
-      return Response.json({ success: false, error: error.message }, { status: 500, headers: cors });
-    }
-  }
 
   if (request.method === "POST" && url.pathname.endsWith('/promo-upload-results')) {
     try {
@@ -482,7 +366,7 @@ export async function handleProducts(request, env, cors) {
             const { items } = bodyData;
             if (!items || !items.length) return Response.json({ error: "Dữ liệu trống" }, { status: 400, headers: cors });
 
-            console.log("🗄️ [API IMPORT EXCEL] Bắt đầu Ghi Đè", items.length, "sản phẩm...");
+            productRouteDebug(env, 'bulk_import_started', { item_count: items.length })
             const stmts = [];
 
             for (const p of items) {
@@ -528,7 +412,7 @@ stmts.push(env.DB.prepare(`
 
             return Response.json({ status: "ok", imported: items.length }, { headers: cors });
         } catch (e) {
-            console.error("Lỗi Import Excel:", e.message);
+            productRouteError('bulk_import_failed', e)
             return Response.json({ error: e.message }, { status: 500, headers: cors });
         }
       }
@@ -556,7 +440,12 @@ if (request.method === "POST" && !url.pathname.includes("/shopee-import") && !ur
     if (blockedNames.has(b.product_name.toLowerCase())) {
       return Response.json({ error: "Tên sản phẩm đang là dữ liệu mặc định, vui lòng nhập tên thật." }, { status: 400, headers: cors })
     }
-    console.log("🗄️ [API PRODUCTS POST DÒ MÌN] Đang lưu SKU:", b.sku, "| Giá Vốn HĐ:", b.cost_invoice, "| Giá Thực:", b.cost_real);
+    productRouteDebug(env, 'product_upsert_requested', {
+      sku: b.sku,
+      cost_invoice: Number(b.cost_invoice) || 0,
+      cost_real: Number(b.cost_real) || 0,
+      parent_sku: b.parent_sku || null
+    })
     const catalogSettings = await getProductCatalogSettings(env)
     const manualStockLocked = Number(catalogSettings.manual_internal_stock_edit_enabled || 0) !== 1
     const existingRow = await getExistingProductRow(env, b.sku)

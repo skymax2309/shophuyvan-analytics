@@ -1,3 +1,77 @@
+#### 2026-06-24 - Product Core now owns Shopee mart/outlet eligibility fact
+
+- New Product Core endpoint:
+  - `POST /api/products/shopee-outlet-eligibility`
+- New Core behavior:
+  - Shopee `catalog-write-preview` now carries `write_lane.outlet_eligibility` instead of leaving mart/outlet support as an implicit operator assumption.
+  - `shopee-outlet-mapping`, `shopee-outlet-publish`, and `shopee-batch-task-result` now attach the same `outlet_eligibility` block in response payloads.
+  - Failed official probes are now logged into `marketplace_product_action_logs` with `action_status=error`, so Product Core keeps the permission evidence.
+- Production readback:
+  - `POST /api/products/shopee-outlet-eligibility` for `chihuy1984` returns:
+    - `snapshot_status=confirmed`
+    - `shop_structure=standard_shop`
+    - `mapping_permission_status=api_permission_missing`
+    - `block_code=shop_not_mart_or_outlet`
+  - Product Core resolver now also accepts `shop_display_name` from Chat/Product UI by mapping it through `shop_core_profiles` before resolving the live capability row.
+  - `POST /api/products/catalog-write-preview` for Shopee now returns:
+    - `summary.outlet_eligibility_status`
+    - `summary.outlet_eligible`
+    - `summary.outlet_block_code`
+    - `write_lane.outlet_eligibility`
+- Current meaning:
+  - Product Core can now say directly:
+    - shop nay khong phai mart/outlet
+    - app nay chua co quyen mapping mart/outlet
+  - This is now data-backed in Core, not only a note in docs or a transient API error.
+
+#### 2026-06-24 - Shopee mart/outlet official lane is now wired in Product Core
+
+- New Product Core routes:
+  - `POST /api/products/shopee-outlet-mapping`
+  - `POST /api/products/shopee-outlet-publish`
+  - `POST /api/products/shopee-batch-task-result`
+- Official endpoints wired:
+  - `v2.product.get_mart_item_by_outlet_item_id`
+  - `v2.product.publish_item_to_outlet_shop`
+  - `v2.product.batch_publish_item_to_outlet_shop`
+  - `v2.product.get_batch_task_result`
+- Core normalization:
+  - `dry_run=true` remains the default.
+  - Live submit requires `confirm_write=true`.
+  - `seller_stock` is stripped from outlet publish payload because Shopee ignores stock on outlet publish.
+  - Route writes compact action logs into existing `marketplace_product_action_logs`; no new heavy D1 storage lane was added.
+- Production readback on 2026-06-24:
+  - `batch_publish_item_to_outlet_shop` dry-run returned normalized payload and confirmed stock stripping.
+  - Live probe with fake IDs hit official endpoint and returned `product no found`, proving the worker lane reaches Shopee.
+  - `get_batch_task_result` hit official endpoint and returned `task ID invalid` for probe `task_id=1`.
+  - `get_mart_item_by_outlet_item_id` hit official endpoint and returned `error_api_permission` for current app/shop probe.
+- Current endpoint matrix:
+  - `batch_publish_item_to_outlet_shop`: `available_and_wired`
+  - `get_batch_task_result`: `available_and_wired`
+  - `get_mart_item_by_outlet_item_id`: `wired_but_api_permission_missing`
+  - `publish_item_to_outlet_shop`: `wired_in_client_not_opened_as_primary_lane`; Product Core uses batch publish lane to match task-result/readback flow.
+
+#### 2026-06-24 - Shopee Finance support field + Product Core write-lane update
+
+- Shopee Finance Core now treats platform-funded customer support as the combined raw set `voucher_from_shopee + shopee_discount + coins + ads_voucher_discount`.
+- New Finance Core fact: `ads_voucher_discount_amount` with source/confidence metadata.
+- `POST /api/income/shopee/fee-discounts` now returns:
+  - `ads_voucher_discount`
+  - `ads_voucher_discount_orders`
+  - `shopee_support_total` including `ads_voucher_discount`
+- `POST /api/products/catalog-write-preview` for Shopee now returns top-level `write_lane` contract from Product Core so the system can distinguish:
+  - `single_item_direct_call`
+  - `grouped_direct_calls_required`
+  - `mapping_resolution_required`
+  - `outlet_batch_task_required`
+- Official Shopee outlet contract now documented directly in Product Core preview metadata:
+  - `v2.product.get_mart_item_by_outlet_item_id`
+  - `v2.product.batch_publish_item_to_outlet_shop`
+  - `v2.product.get_batch_task_result`
+  - stock rule on outlet publish: request stock is ignored by Shopee during outlet publish.
+- Repo hygiene in this phase:
+  - extracted promo-price route logic to `apps/worker-api/src/routes/products/promo-price-routes.js`
+  - `apps/worker-api/src/routes/products/products-handler.js` is back under `30KB`
 # Marketplace API và Endpoint
 
 Tài liệu hợp nhất cho endpoint progress, checklist, quyền Shopee và audit hành động thật.
@@ -10193,3 +10267,8 @@ Kết luận: key Ads hiện được tách vào `SHOPEE_ADS_*`. Phần Ads dùn
 - Cần refresh token để tự làm mới access token; nếu thiếu refresh token thì diagnostics/action sẽ trả auth error và không retry bừa.
 - Live/sandbox phải khóa bằng `SHOPEE_ENV`; hiện mặc định live nhưng write thật vẫn bị `SHOPEE_LIVE_WRITE_ENABLED=false` chặn.
 - Endpoint nào diagnostics trả `permission_error` hoặc `unsupported_api` thì phải khóa UI theo endpoint đó, không tạo UI giả.
+## Update 2026-06-24 - Product catalog write preview logs are compacted before D1 write
+
+- `POST /api/products/catalog-write-preview` vẫn trả preview rows cho UI như cũ.
+- Product Core không còn ghi nguyên mảng `items[]` của preview nhiều SKU vào `marketplace_product_action_logs`.
+- Trước khi ghi D1, payload lớn được rút gọn thành `*_count + *_sample`, nên vẫn audit được nhưng không làm D1 phình lên do thao tác preview lặp lại.
