@@ -1,3 +1,34 @@
+### 2026-06-24 - Split marketplace webhook route index below 30KB
+
+- Scope/Core owner:
+  - Chỉ tách helper thuần khỏi `apps/worker-api/src/routes/marketplace/index.js`.
+  - Không đổi contract route public, không đổi business logic webhook/sync queue.
+- Files changed:
+  - `apps/worker-api/src/routes/marketplace/index.js`
+  - `apps/worker-api/src/routes/marketplace/webhook-utils.js`
+  - `docs/PROJECT-CURRENT-STATE.md`
+- Cleanup done:
+  - Tách khối helper thuần của webhook sang `webhook-utils.js`:
+    - parse body/challenge
+    - normalize text
+    - nhận diện shop/order/entity
+    - map Shopee push meta
+  - Giữ nguyên các export public trong `index.js`:
+    - `handleShopeeMarketplaceWebhook`
+    - `handleLazadaMarketplaceWebhook`
+    - `handleWebhookEventsStatus`
+    - `handleWebhookSyncQueue`
+    - `runMarketplacePushSyncQueueBatch`
+- Validation:
+  - PASS: `node --check apps/worker-api/src/routes/marketplace/index.js`
+  - PASS: `node --check apps/worker-api/src/routes/marketplace/webhook-utils.js`
+  - PASS: file size sau tách:
+    - `index.js = 23267 bytes`
+    - `webhook-utils.js = 7687 bytes`
+  - PASS: `node scripts/check-code-size.mjs` không còn báo `apps/worker-api/src/routes/marketplace/index.js` trong danh sách >30KB.
+- Open:
+  - Backlog 30KB còn lại vẫn ưu tiên nhóm sát ngưỡng hoặc helper thuần trước khi đụng các file production lớn như ADS/Purchase/Labels.
+
 ### 2026-06-24 - Code-size guard cleanup: ignore vendor/minified and expose real oversized source files
 
 - Scope/Core owner:
