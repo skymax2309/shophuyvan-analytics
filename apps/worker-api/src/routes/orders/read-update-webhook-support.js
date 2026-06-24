@@ -165,7 +165,8 @@ export async function cleanupOrderFeePhase1(request, env, cors) {
       ${feeRawNumberSql('$.order_income.seller_discount')} AS fee_detail_seller_discount,
       ${feeRawNumberSql('$.order_income.voucher_from_shopee')} AS fee_detail_voucher_from_shopee,
       ${feeRawNumberSql('$.order_income.shopee_discount')} AS fee_detail_shopee_discount,
-      ${feeRawNumberSql('$.order_income.coins')} AS fee_detail_coins
+      ${feeRawNumberSql('$.order_income.coins')} AS fee_detail_coins,
+      ${feeRawNumberSql('$.order_income.ads_voucher_discount')} AS fee_detail_ads_voucher_discount
     FROM orders_v2 o
     LEFT JOIN order_fee_details f ON f.order_id = o.order_id
     WHERE ${conds.join(' AND ')}

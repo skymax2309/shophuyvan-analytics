@@ -256,7 +256,8 @@ function buildBreakdownGroups(order = {}, cfg = {}, capability = null) {
     'fee_detail_seller_discount',
     'fee_detail_voucher_from_shopee',
     'fee_detail_shopee_discount',
-    'fee_detail_coins'
+    'fee_detail_coins',
+    'fee_detail_ads_voucher_discount'
   ].some(column => optionalApiValue(order, column) !== undefined)
   // Nếu đơn đã có bucket phí thật lưu sẵn trong D1 thì vẫn phải ưu tiên API,
   // kể cả khi bảng capability của shop chưa refresh kịp. Nếu không OMS sẽ

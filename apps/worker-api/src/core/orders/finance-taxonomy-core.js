@@ -60,6 +60,10 @@ function rawSource(raw, path) {
   return isPresent(current) ? `order_fee_details.raw_data:$.${path}` : ''
 }
 
+function joinSources(...sources) {
+  return sources.filter(Boolean).join('+')
+}
+
 function sourceMeta(value, source, confidence = 'confirmed') {
   const hasValue = value !== null && value !== undefined && Number.isFinite(Number(value))
   return {
@@ -151,10 +155,19 @@ export function buildOrderFinanceTaxonomy(order = {}, orderItems = []) {
     order.fee_detail_voucher_from_seller,
     income.voucher_from_seller
   )
-  const platformFundedVoucherRaw = absFirst(
+  const adsVoucherDiscountAmount = absFirst(
+    order.ads_voucher_discount_amount,
+    order.fee_detail_ads_voucher_discount,
+    income.ads_voucher_discount
+  )
+  const platformFundedVoucherRaw = firstPositive(
     order.platform_funded_voucher_amount,
-    order.fee_detail_voucher_from_shopee,
-    income.voucher_from_shopee
+    sumPositive(
+      absFirst(order.fee_detail_voucher_from_shopee, income.voucher_from_shopee),
+      absFirst(order.fee_detail_shopee_discount, income.shopee_discount, income.original_shopee_discount),
+      absFirst(order.fee_detail_coins, income.coins),
+      adsVoucherDiscountAmount
+    )
   )
   const platformVoucherTotal = firstPositive(
     buyerVoucherTotal,
@@ -332,8 +345,20 @@ export function buildOrderFinanceTaxonomy(order = {}, orderItems = []) {
   const actualIncomeConfidence = actualIncomeAvailable ? 'confirmed' : 'none'
 
   const platformFundedSource = platformFundedVoucherRaw > 0
-    ? rawSource(raw, 'order_income.voucher_from_shopee')
+    ? (
+      firstNumber(order.platform_funded_voucher_amount) !== undefined
+        ? 'orders_v2.platform_funded_voucher_amount'
+        : joinSources(
+          rawSource(raw, 'order_income.voucher_from_shopee'),
+          rawSource(raw, 'order_income.shopee_discount'),
+          rawSource(raw, 'order_income.original_shopee_discount'),
+          rawSource(raw, 'order_income.coins'),
+          rawSource(raw, 'order_income.ads_voucher_discount')
+        )
+    )
     : (platformFundedVoucher > 0 ? 'derived:platform_voucher_total-seller_cofunded_voucher_amount' : '')
+  const adsVoucherDiscountSource = rawSource(raw, 'order_income.ads_voucher_discount')
+    || (adsVoucherDiscountAmount > 0 ? 'order_fee_details.fee_detail_ads_voucher_discount' : '')
   const sellerCofundSource = rawSource(raw, 'order_income.voucher_from_seller')
     || (sellerCofundedVoucher > 0 ? 'order_fee_details.fee_detail_voucher_from_seller' : '')
   const platformVoucherSource = rawSource(raw, 'buyer_payment_info.shopee_voucher')
@@ -350,6 +375,9 @@ export function buildOrderFinanceTaxonomy(order = {}, orderItems = []) {
     platform_voucher_total: platformVoucherTotal,
     seller_cofunded_voucher_amount: sellerCofundedVoucher,
     platform_funded_voucher_amount: platformFundedVoucher,
+    ads_voucher_discount_amount: adsVoucherDiscountAmount,
+    ads_voucher_discount_source: adsVoucherDiscountSource,
+    ads_voucher_discount_confidence: adsVoucherDiscountSource ? (adsVoucherDiscountAmount === 0 ? 'observed_zero' : 'confirmed') : 'missing',
     platform_funded_voucher_source: platformFundedSource,
     platform_funded_voucher_confidence: platformFundedVoucherRaw > 0 ? 'confirmed' : (platformFundedVoucher > 0 ? 'derived' : 'missing'),
     seller_cofunded_voucher_source: sellerCofundSource,
@@ -393,6 +421,7 @@ export function buildOrderFinanceTaxonomy(order = {}, orderItems = []) {
       platform_voucher_total: sourceMeta(platformVoucherTotal, platformVoucherSource, platformVoucherSource ? 'confirmed' : 'missing'),
       seller_cofunded_voucher_amount: sourceMeta(sellerCofundedVoucher, sellerCofundSource, sellerCofundSource ? 'confirmed' : 'missing'),
       platform_funded_voucher_amount: sourceMeta(platformFundedVoucher, platformFundedSource, platformFundedVoucherRaw > 0 ? 'confirmed' : 'derived'),
+      ads_voucher_discount_amount: sourceMeta(adsVoucherDiscountAmount, adsVoucherDiscountSource, adsVoucherDiscountSource ? (adsVoucherDiscountAmount === 0 ? 'observed_zero' : 'confirmed') : 'missing'),
       actual_income: sourceMeta(actualIncome, rawEscrow !== undefined && !isTiktokSellerDetail ? 'order_fee_details.raw_data' : (tiktokActualIncomeConfirmed ? 'tiktok_seller_center_detail' : 'missing'), actualIncomeConfidence),
       estimated_income: sourceMeta(estimatedIncome, actualIncomeAvailable ? 'missing' : estimatedIncomeSource, actualIncomeAvailable ? 'missing' : 'estimated'),
       actual_income_settlement: sourceMeta(actualIncomeSettlement, rawEscrow !== undefined && !isTiktokSellerDetail ? 'order_fee_details.raw_data' : (tiktokActualIncomeConfirmed ? 'tiktok_seller_center_detail' : 'missing'), rawEscrow !== undefined ? 'confirmed' : 'missing'),

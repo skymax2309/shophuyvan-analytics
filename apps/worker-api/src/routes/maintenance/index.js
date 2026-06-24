@@ -92,6 +92,8 @@ async function retentionStatus(env, now) {
   const adsCutoffDate = subtractDays(bangkokDateString(now), 45)
   const webhookCutoffDate = subtractDays(bangkokDateString(now), 21)
   const historyCutoffDate = subtractDays(bangkokDateString(now), 90)
+  const analyticsCutoffDate = subtractDays(bangkokDateString(now), 90)
+  const jobHistoryCutoffDate = subtractDays(bangkokDateString(now), 14)
   const ads = await env.DB.prepare(`
     SELECT COUNT(*) AS total_rows,
            SUM(LENGTH(COALESCE(raw_data, ''))) AS raw_bytes_total,
@@ -155,6 +157,38 @@ async function retentionStatus(env, now) {
              THEN LENGTH(COALESCE(raw_data, '')) ELSE 0 END) AS old_raw_bytes
     FROM order_fee_details
   `).bind(historyCutoffDate, historyCutoffDate).first()
+  const orderAnalytics = await env.DB.prepare(`
+    SELECT COUNT(*) AS total_rows,
+           SUM(LENGTH(COALESCE(source_json, ''))) AS source_json_bytes_total,
+           SUM(CASE
+             WHEN computed_at <> ''
+               AND date(computed_at) < date(?)
+               AND COALESCE(source_json, '') NOT LIKE '%"payload_compacted":true%'
+             THEN 1 ELSE 0 END) AS old_rows,
+           SUM(CASE
+             WHEN computed_at <> ''
+               AND date(computed_at) < date(?)
+               AND COALESCE(source_json, '') NOT LIKE '%"payload_compacted":true%'
+             THEN LENGTH(COALESCE(source_json, '')) ELSE 0 END) AS old_source_json_bytes
+    FROM order_analytics
+  `).bind(analyticsCutoffDate, analyticsCutoffDate).first()
+  const jobHistory = await env.DB.prepare(`
+    SELECT COUNT(*) AS total_rows,
+           SUM(LENGTH(COALESCE(payload, '')) + LENGTH(COALESCE(log_text, ''))) AS payload_bytes_total,
+           SUM(CASE
+             WHEN created_at <> ''
+               AND date(created_at) < date(?)
+               AND status IN ('completed', 'completed_no_change', 'failed', 'runner_timeout', 'runner_requires_login')
+               AND COALESCE(payload, '') NOT LIKE '%"payload_compacted":true%'
+             THEN 1 ELSE 0 END) AS old_rows,
+           SUM(CASE
+             WHEN created_at <> ''
+               AND date(created_at) < date(?)
+               AND status IN ('completed', 'completed_no_change', 'failed', 'runner_timeout', 'runner_requires_login')
+               AND COALESCE(payload, '') NOT LIKE '%"payload_compacted":true%'
+             THEN LENGTH(COALESCE(payload, '')) + LENGTH(COALESCE(log_text, '')) ELSE 0 END) AS old_payload_bytes
+    FROM jobs
+  `).bind(jobHistoryCutoffDate, jobHistoryCutoffDate).first()
   const archives = await env.DB.prepare(`
     SELECT table_name, action_type, COUNT(*) AS archive_objects,
            SUM(row_count) AS row_count_total,
@@ -169,12 +203,16 @@ async function retentionStatus(env, now) {
     cutoffs: {
       ads_raw_before: adsCutoffDate,
       webhook_before: webhookCutoffDate,
-      history_before: historyCutoffDate
+      history_before: historyCutoffDate,
+      order_analytics_before: analyticsCutoffDate,
+      job_history_before: jobHistoryCutoffDate
     },
     ads_snapshots: ads || {},
     webhook_events: webhook || {},
     ads_action_logs: adsActionLogs || {},
     order_fee_details: orderFeeDetails || {},
+    order_analytics: orderAnalytics || {},
+    job_history: jobHistory || {},
     archives: archives.results || []
   }
 }
@@ -232,11 +270,35 @@ export async function handleMaintenance(request, env, cors, getAdminUserFromRequ
   const adsMaxBatches = positiveInt(body.ads_max_batches)
   const webhookBatchSize = positiveInt(body.webhook_batch_size)
   const adsBatchSize = positiveInt(body.ads_batch_size)
+  const tiktokFinanceRetentionDays = positiveInt(body.tiktok_finance_retention_days)
+  const tiktokFinanceMaxBatches = positiveInt(body.tiktok_finance_max_batches)
+  const tiktokFinanceBatchSize = positiveInt(body.tiktok_finance_batch_size)
+  const tiktokFinanceDryRun = body.tiktok_finance_dry_run === true
+  const adsActionLogsRetentionDays = positiveInt(body.ads_action_logs_retention_days)
+  const adsActionLogsMaxBatches = positiveInt(body.ads_action_logs_max_batches)
+  const adsActionLogsBatchSize = positiveInt(body.ads_action_logs_batch_size)
+  const adsActionLogsDryRun = body.ads_action_logs_dry_run === true
+  const orderAnalyticsRetentionDays = positiveInt(body.order_analytics_retention_days)
+  const orderAnalyticsMaxBatches = positiveInt(body.order_analytics_max_batches)
+  const orderAnalyticsBatchSize = positiveInt(body.order_analytics_batch_size)
+  const orderAnalyticsDryRun = body.order_analytics_dry_run === true
+  const jobHistoryRetentionDays = positiveInt(body.job_history_retention_days)
+  const jobHistoryMaxBatches = positiveInt(body.job_history_max_batches)
+  const jobHistoryBatchSize = positiveInt(body.job_history_batch_size)
+  const jobHistoryDryRun = body.job_history_dry_run === true
   const fullDbRetentionDays = positiveInt(body.full_db_retention_days)
   const fullDbMinKeep = positiveInt(body.full_db_min_keep)
   const archiveRetentionDays = positiveInt(body.archive_retention_days)
   const backupRetentionDays = positiveInt(body.backup_retention_days)
   const backupMinKeep = positiveInt(body.backup_min_keep)
+  const hasExplicitD1Lane = Boolean(
+    webhookMaxBatches || webhookBatchSize ||
+    adsMaxBatches || adsBatchSize ||
+    tiktokFinanceRetentionDays || tiktokFinanceMaxBatches || tiktokFinanceBatchSize || tiktokFinanceDryRun ||
+    adsActionLogsRetentionDays || adsActionLogsMaxBatches || adsActionLogsBatchSize || adsActionLogsDryRun ||
+    orderAnalyticsRetentionDays || orderAnalyticsMaxBatches || orderAnalyticsBatchSize || orderAnalyticsDryRun ||
+    jobHistoryRetentionDays || jobHistoryMaxBatches || jobHistoryBatchSize || jobHistoryDryRun
+  )
 
   if (url.pathname === '/api/maintenance/lightweight-backup') {
     try {
@@ -304,11 +366,44 @@ export async function handleMaintenance(request, env, cors, getAdminUserFromRequ
   try {
     const retention = await runD1RetentionMaintenance(env, {
       now: requestedNow,
+      default_lanes: !hasExplicitD1Lane,
       webhook: (webhookMaxBatches || webhookBatchSize)
         ? { max_batches: webhookMaxBatches, batch_size: webhookBatchSize }
         : undefined,
       ads_snapshots: (adsMaxBatches || adsBatchSize)
         ? { max_batches: adsMaxBatches, batch_size: adsBatchSize }
+        : undefined,
+      ads_action_logs: (adsActionLogsRetentionDays || adsActionLogsMaxBatches || adsActionLogsBatchSize || adsActionLogsDryRun)
+        ? {
+            retention_days: adsActionLogsRetentionDays,
+            max_batches: adsActionLogsMaxBatches,
+            batch_size: adsActionLogsBatchSize,
+            dry_run: adsActionLogsDryRun
+          }
+        : undefined,
+      job_history: (jobHistoryRetentionDays || jobHistoryMaxBatches || jobHistoryBatchSize || jobHistoryDryRun)
+        ? {
+            retention_days: jobHistoryRetentionDays,
+            max_batches: jobHistoryMaxBatches,
+            batch_size: jobHistoryBatchSize,
+            dry_run: jobHistoryDryRun
+          }
+        : undefined,
+      order_analytics: (orderAnalyticsRetentionDays || orderAnalyticsMaxBatches || orderAnalyticsBatchSize || orderAnalyticsDryRun)
+        ? {
+            retention_days: orderAnalyticsRetentionDays,
+            max_batches: orderAnalyticsMaxBatches,
+            batch_size: orderAnalyticsBatchSize,
+            dry_run: orderAnalyticsDryRun
+          }
+        : undefined,
+      tiktok_finance: (tiktokFinanceRetentionDays || tiktokFinanceMaxBatches || tiktokFinanceBatchSize || tiktokFinanceDryRun)
+        ? {
+            retention_days: tiktokFinanceRetentionDays,
+            max_batches: tiktokFinanceMaxBatches,
+            batch_size: tiktokFinanceBatchSize,
+            dry_run: tiktokFinanceDryRun
+          }
         : undefined
     })
     return json({
@@ -321,6 +416,22 @@ export async function handleMaintenance(request, env, cors, getAdminUserFromRequ
         ads_max_batches: adsMaxBatches,
         webhook_batch_size: webhookBatchSize,
         ads_batch_size: adsBatchSize,
+        ads_action_logs_retention_days: adsActionLogsRetentionDays,
+        ads_action_logs_max_batches: adsActionLogsMaxBatches,
+        ads_action_logs_batch_size: adsActionLogsBatchSize,
+        ads_action_logs_dry_run: adsActionLogsDryRun,
+        order_analytics_retention_days: orderAnalyticsRetentionDays,
+        order_analytics_max_batches: orderAnalyticsMaxBatches,
+        order_analytics_batch_size: orderAnalyticsBatchSize,
+        order_analytics_dry_run: orderAnalyticsDryRun,
+        tiktok_finance_retention_days: tiktokFinanceRetentionDays,
+        tiktok_finance_max_batches: tiktokFinanceMaxBatches,
+        tiktok_finance_batch_size: tiktokFinanceBatchSize,
+        tiktok_finance_dry_run: tiktokFinanceDryRun,
+        job_history_retention_days: jobHistoryRetentionDays,
+        job_history_max_batches: jobHistoryMaxBatches,
+        job_history_batch_size: jobHistoryBatchSize,
+        job_history_dry_run: jobHistoryDryRun,
         full_db_retention_days: fullDbRetentionDays,
         full_db_min_keep: fullDbMinKeep,
         archive_retention_days: archiveRetentionDays,

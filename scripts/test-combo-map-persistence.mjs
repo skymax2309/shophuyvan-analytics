@@ -11,9 +11,9 @@ assert.ok(variationRoute.includes('ON CONFLICT(platform, shop, platform_sku)'), 
 assert.ok(variationRoute.includes("product_variations.map_status = 'MAPPED' THEN product_variations.internal_sku"), 'Catalog sync must preserve existing MAPPED internal_sku')
 assert.ok(variationRoute.includes("product_variations.map_status = 'MAPPED' THEN product_variations.mapped_items"), 'Catalog sync must preserve existing MAPPED combo components')
 
-const orderRoute = readFileSync(repoFile('apps/worker-api/src/routes/orders/read-update-webhook.js'), 'utf8')
-assert.ok(orderRoute.includes('show_update_cost_button: !hasCost'), 'Order read model must suppress update-cost button when any valid cost exists')
-assert.ok(orderRoute.includes("mapping_status: hasProductCore ? 'mapped' : (hasCost ? 'combo_mapped' : 'unmapped')"), 'Order read model must expose combo_mapped for cost snapshots without product_core')
+const orderReadModelHelper = readFileSync(repoFile('apps/worker-api/src/routes/orders/orders-list-route-helpers.js'), 'utf8')
+assert.ok(orderReadModelHelper.includes('show_update_cost_button: !hasCost'), 'Order read model must suppress update-cost button when any valid cost exists')
+assert.ok(orderReadModelHelper.includes("mapping_status: hasProductCore ? 'mapped' : (hasCost ? 'combo_mapped' : 'unmapped')"), 'Order read model must expose combo_mapped for cost snapshots without product_core')
 
 const omsRender = readFileSync(repoFile('apps/fe/js/modules/oms-render.js'), 'utf8')
 assert.ok(omsRender.includes('show_update_cost_button === true'), 'OMS must render cost button only from Core show_update_cost_button')

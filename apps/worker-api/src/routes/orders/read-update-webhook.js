@@ -382,6 +382,7 @@ if (shipping) {
       ${feeRawNumberSql('$.order_income.voucher_from_shopee')} AS fee_detail_voucher_from_shopee,
       ${feeRawNumberSql('$.order_income.shopee_discount')} AS fee_detail_shopee_discount,
       ${feeRawNumberSql('$.order_income.coins')} AS fee_detail_coins,
+      ${feeRawNumberSql('$.order_income.ads_voucher_discount')} AS fee_detail_ads_voucher_discount,
       CASE WHEN f.order_id IS NOT NULL
          AND (
            f.fee_commission IS NOT NULL OR f.fee_payment IS NOT NULL OR

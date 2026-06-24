@@ -60,6 +60,7 @@ async function listShopeeEscrowFeeDiscounts(env, options = {}) {
       ${escrowNumberExpr('$.order_income.voucher_from_shopee')} AS voucher_from_shopee,
       ${escrowNumberExpr('$.order_income.shopee_discount')} AS shopee_discount,
       ${escrowNumberExpr('$.order_income.coins')} AS coins,
+      ${escrowNumberExpr('$.order_income.ads_voucher_discount')} AS ads_voucher_discount,
       ${escrowNumberExpr('$.buyer_payment_info.shopee_voucher')} AS buyer_shopee_voucher,
       ${escrowNumberExpr('$.buyer_payment_info.shopee_coins_redeemed')} AS buyer_shopee_coins,
       COALESCE(CASE WHEN json_valid(f.raw_data) THEN json_extract(f.raw_data, '$.buyer_user_name') ELSE '' END, '') AS buyer_user_name,
@@ -95,8 +96,9 @@ async function listShopeeEscrowFeeDiscounts(env, options = {}) {
     has_voucher_shopee: `voucher_from_shopee > 0`,
     has_shopee_discount: `shopee_discount > 0`,
     has_coins: `coins > 0`,
-    has_shopee_support: `(voucher_from_shopee + shopee_discount + coins) > 0`,
-    has_any: `(fee_affiliate > 0 OR voucher_from_shopee > 0 OR shopee_discount > 0 OR coins > 0)`,
+    has_ads_voucher_discount: `ads_voucher_discount > 0`,
+    has_shopee_support: `(voucher_from_shopee + shopee_discount + coins + ads_voucher_discount) > 0`,
+    has_any: `(fee_affiliate > 0 OR voucher_from_shopee > 0 OR shopee_discount > 0 OR coins > 0 OR ads_voucher_discount > 0)`,
     all: `1=1`
   }
   conds.push(filterMap[filter] || filterMap.has_any)
@@ -111,12 +113,14 @@ async function listShopeeEscrowFeeDiscounts(env, options = {}) {
       SUM(COALESCE(voucher_from_shopee, 0)) AS voucher_from_shopee,
       SUM(COALESCE(shopee_discount, 0)) AS shopee_discount,
       SUM(COALESCE(coins, 0)) AS coins,
+      SUM(COALESCE(ads_voucher_discount, 0)) AS ads_voucher_discount,
       SUM(COALESCE(settlement, 0)) AS settlement,
       SUM(COALESCE(revenue, 0)) AS revenue,
       SUM(CASE WHEN COALESCE(fee_affiliate, 0) > 0 THEN 1 ELSE 0 END) AS affiliate_orders,
       SUM(CASE WHEN COALESCE(voucher_from_shopee, 0) > 0 THEN 1 ELSE 0 END) AS shopee_voucher_orders,
       SUM(CASE WHEN COALESCE(shopee_discount, 0) > 0 THEN 1 ELSE 0 END) AS shopee_discount_orders,
-      SUM(CASE WHEN COALESCE(coins, 0) > 0 THEN 1 ELSE 0 END) AS coins_orders
+      SUM(CASE WHEN COALESCE(coins, 0) > 0 THEN 1 ELSE 0 END) AS coins_orders,
+      SUM(CASE WHEN COALESCE(ads_voucher_discount, 0) > 0 THEN 1 ELSE 0 END) AS ads_voucher_discount_orders
     FROM (${wrapped}) s
   `).bind(...params).first()
 
@@ -129,7 +133,7 @@ async function listShopeeEscrowFeeDiscounts(env, options = {}) {
   const rows = (results || []).map(row => ({
     ...row,
     voucher_shop: Number(row.voucher_from_seller || 0) + Number(row.seller_discount || 0),
-    shopee_support_total: Number(row.voucher_from_shopee || 0) + Number(row.shopee_discount || 0) + Number(row.coins || 0)
+    shopee_support_total: Number(row.voucher_from_shopee || 0) + Number(row.shopee_discount || 0) + Number(row.coins || 0) + Number(row.ads_voucher_discount || 0)
   }))
 
   return {
@@ -148,13 +152,15 @@ async function listShopeeEscrowFeeDiscounts(env, options = {}) {
       voucher_from_shopee: Number(summary?.voucher_from_shopee || 0),
       shopee_discount: Number(summary?.shopee_discount || 0),
       coins: Number(summary?.coins || 0),
-      shopee_support_total: Number(summary?.voucher_from_shopee || 0) + Number(summary?.shopee_discount || 0) + Number(summary?.coins || 0),
+      ads_voucher_discount: Number(summary?.ads_voucher_discount || 0),
+      shopee_support_total: Number(summary?.voucher_from_shopee || 0) + Number(summary?.shopee_discount || 0) + Number(summary?.coins || 0) + Number(summary?.ads_voucher_discount || 0),
       settlement: Number(summary?.settlement || 0),
       revenue: Number(summary?.revenue || 0),
       affiliate_orders: Number(summary?.affiliate_orders || 0),
       shopee_voucher_orders: Number(summary?.shopee_voucher_orders || 0),
       shopee_discount_orders: Number(summary?.shopee_discount_orders || 0),
-      coins_orders: Number(summary?.coins_orders || 0)
+      coins_orders: Number(summary?.coins_orders || 0),
+      ads_voucher_discount_orders: Number(summary?.ads_voucher_discount_orders || 0)
     },
     rows
   }
