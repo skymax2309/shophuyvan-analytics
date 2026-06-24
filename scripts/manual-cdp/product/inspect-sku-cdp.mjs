@@ -1,9 +1,9 @@
 import fs from "node:fs/promises";
 import path from "node:path";
+import { manualCdpOutputDir } from "../shared/manual-cdp-paths.mjs";
 
 const DEBUG_BASE = "http://127.0.0.1:9333";
-const REPO_ROOT = path.resolve(import.meta.dirname, "..");
-const OUT_DIR = path.join(REPO_ROOT, ".browser-profiles", "shipxanh", "reference");
+const OUT_DIR = manualCdpOutputDir("product");
 const SKU_URL = "shophuyvan-analytics.nghiemchihuy.workers.dev/pages/sku";
 const SKU_URL_MATCH = process.env.SKU_URL_MATCH || SKU_URL;
 

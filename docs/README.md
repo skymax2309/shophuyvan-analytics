@@ -1,6 +1,6 @@
 # ShopHuyVan Docs
 
-Đây là điểm vào duy nhất cho tài liệu dự án. File trong `docs/` không áp giới hạn 30KB; tài liệu được gom theo tính năng để tránh nhiều nguồn cạnh tranh.
+Đây là điểm vào duy nhất cho tài liệu dự án. File trong `docs/` không bị ép giới hạn `30KB`; tài liệu được gom theo tính năng để tránh nhiều nguồn cạnh tranh.
 
 ## Tài liệu điều phối
 

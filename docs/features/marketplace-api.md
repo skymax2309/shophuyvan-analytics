@@ -7100,7 +7100,7 @@ Tài liệu hợp nhất cho endpoint progress, checklist, quyền Shopee và au
 - TikTok Seller Center finance không còn trộn cost setting khi đã có source Seller Center. Production `584123080227784403` giữ `estimated_income=67.755`, `actual_income=null`; legacy `1.620đ` ở `584117718394898329` và `584116980455670898` chuyển thành `sfr_service_fee/tiktok_sfr_fee`, không còn `Thực nhận ví`.
 - Static/OMS deploy `01cde46c-a646-4bb1-af4e-ad8dd7135cd1`: popup finance TikTok không còn warning `Shop chưa có API phí sàn`, không còn badge/row `Khấu trừ cost setting`; cache-bust loaded `oms-dashboard-inline-1.js`, `oms-main.js`, `oms-render.js`, `oms-fee-render.js` bản `20260521c`.
 - Retry label production dry-run TikTok dùng route `retry_label -> platforms/tiktok/orders/taitem.py`; scan 5, eligible 0, not_ready 5, sample readback Label Core `label_status=not_ready`, `label_download_source=local_python_chrome:platforms/tiktok/orders/taitem.py`. Không chạy live khi không có eligible safe sample.
-- Browser production profile `E:\codex-chrome-profiles\shophuyvan-test` pass desktop `1366x900`, tablet `820x1180`, mobile `390x844`; script evidence `scripts/check-oms-hotfix-production-final.mjs`, screenshots trong `artifacts/oms-hotfix-20260521-final`.
+- Browser production profile `E:\codex-chrome-profiles\shophuyvan-test` pass desktop `1366x900`, tablet `820x1180`, mobile `390x844`; screenshots lưu trong `artifacts/oms-hotfix-20260521-final`.
 
 #### 2026-05-21 - OMS Core-first regression lock và production verification
 

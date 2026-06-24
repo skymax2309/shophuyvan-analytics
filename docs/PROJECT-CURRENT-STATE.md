@@ -1,3 +1,100 @@
+### 2026-06-24 - Historical UTF-8 cleanup, manual CDP audit, and OMS hotfix legacy removal
+
+- Scope/Core owner:
+  - Pass này chỉ dọn tài liệu trạng thái lịch sử và namespace script manual/CDP.
+  - Không đổi business logic, không đổi route production, không đụng dữ liệu D1.
+- Files changed:
+  - `docs/PROJECT-CURRENT-STATE.md`
+  - `scripts/manual-cdp/shared/manual-cdp-paths.mjs`
+  - `scripts/manual-cdp/product/inspect-admin-products-cdp.mjs`
+  - `scripts/manual-cdp/product/inspect-admin-products-shop-mobile-cdp.mjs`
+  - `scripts/manual-cdp/product/inspect-product-detail-cdp.mjs`
+  - `scripts/manual-cdp/product/inspect-sku-cdp.mjs`
+  - `scripts/manual-cdp/shipxanh/inspect-shipxanh-cdp.mjs`
+  - `scripts/manual-cdp/shipxanh/inspect-shipxanh-product-form-cdp.mjs`
+  - `scripts/manual-cdp/shipxanh/probe-shipxanh-actions.mjs`
+- Cleanup done:
+  - Sửa các block lịch sử trong `docs/PROJECT-CURRENT-STATE.md` từng bị rơi dấu `?` ở các mốc 2026-06-11 và 2026-06-12 của Chat/Product publish capability.
+  - Xác nhận lại bằng UTF-8 readback: file state hiện không còn marker mojibake kiểu `Ã`, `â€`, `Ä` trong nội dung lịch sử đã rà.
+  - Gom 7 script manual/CDP vào namespace sạch:
+    - `scripts/manual-cdp/product/*`
+    - `scripts/manual-cdp/shipxanh/*`
+  - Thêm helper chung `scripts/manual-cdp/shared/manual-cdp-paths.mjs`.
+  - Chuyển output artifact của nhóm manual/CDP từ repo-local `.browser-profiles\shipxanh\reference` sang `E:\shophuyvan-runtime\verification\manual-cdp\...`.
+  - Gỡ toàn bộ reference docs còn treo tới hai script hotfix OMS lịch sử, rồi xoá hẳn nhóm script verify tạm của pass OMS hotfix cũ.
+- Classification:
+  - `KEEP`:
+    - `scripts/manual-cdp/product/inspect-admin-products-cdp.mjs`
+      - Vai trò: chụp snapshot desktop cho màn `admin-products` phần shop/API, giúp kiểm bảng kết nối, nút cập nhật sản phẩm và trạng thái hiển thị thật.
+    - `scripts/manual-cdp/product/inspect-admin-products-shop-mobile-cdp.mjs`
+      - Vai trò: kiểm mobile cho hai mode `connect` và `products`, bắt lỗi overflow, toolbar lệch và sai trạng thái nút ở màn shop/API.
+    - `scripts/manual-cdp/product/inspect-product-detail-cdp.mjs`
+      - Vai trò: kiểm layout `product-detail` trên desktop/mobile, đặc biệt phần bảng biến thể, action bar và hành vi combo.
+    - `scripts/manual-cdp/product/inspect-sku-cdp.mjs`
+      - Vai trò: script verify tổng quát cho màn SKU, có toggle env để soi tab, panel biến thể và combo modal theo ca test thủ công.
+    - `scripts/manual-cdp/shipxanh/inspect-shipxanh-cdp.mjs`
+      - Vai trò: quét nhanh surface ShipXanh theo URL mục tiêu, lấy heading/control/card thật để đối chiếu UI vận hành.
+    - `scripts/manual-cdp/shipxanh/inspect-shipxanh-product-form-cdp.mjs`
+      - Vai trò: mở và chụp form `Sửa chi tiết` của ShipXanh để kiểm cấu trúc field/tab/button khi sửa sản phẩm.
+    - `scripts/manual-cdp/shipxanh/probe-shipxanh-actions.mjs`
+      - Vai trò: probe các action icon trên ShipXanh mobile để xác nhận button nào mở menu/modal gì, tránh đoán UI bằng mắt.
+    - Lý do chung: cả 7 file đều đã vào namespace sạch, output ra runtime ngoài repo, không còn caller production bắt buộc nhưng vẫn có giá trị thật như bộ công cụ verify thủ công/CDP cho Product và ShipXanh.
+  - `DEPRECATE`:
+    - Không còn mục `DEPRECATE` treo trong cụm manual/CDP sau vòng audit này.
+  - `DELETE`:
+    - Nhóm script verify tạm của pass OMS hotfix cũ.
+    - Lý do: chỉ còn là evidence lịch sử cho pass OMS hotfix cũ; sau khi gỡ hết reference docs thì không còn caller nào cần giữ lại trong repo.
+- Validation:
+  - PASS: `rg --version`
+  - PASS: readback UTF-8 cho `docs/PROJECT-CURRENT-STATE.md`
+  - PASS: caller scan cho exact old script names không phát hiện caller production/runtime bắt buộc
+  - PASS: output path trong nhóm script manual/CDP không còn trỏ vào `.browser-profiles\shipxanh\reference`
+  - PASS: caller scan sau cleanup không còn reference nội bộ tới nhóm script OMS hotfix đã xoá
+- Open:
+  - Chưa có thêm open item trong cụm manual/CDP và OMS hotfix legacy của pass này.
+
+### 2026-06-24 - Repo cleanup pass: scripts/docs classification and safe delete audit
+
+- Scope/Core owner:
+  - Đây là pass cleanup repo hygiene cho `scripts/` và `docs/`.
+  - Không đổi business logic, không mở route mới, không đụng dữ liệu D1 production.
+- Scripts classification:
+  - `KEEP`:
+    - Toàn bộ nhóm `test-*.mjs`, `test_*.py` đang làm regression/guard cho Chat, Product, Order, Finance, ADS, retention và endpoint-first.
+    - Các script verification/manual utility còn đúng vai trò hiện tại: `check-chat-*`, `check-code-size.mjs`, `check-fe-separation.mjs`, `check-video-dashboard-cdp.mjs`, `check-ads-guard-cdp.mjs`, `check-oms-core-regression-lock.mjs`, `check-oms-fee-phase1-cdp.mjs`, `ensure-oms-radar.ps1`, `start-telegram-control.ps1`, `serve-chat-core-local.mjs`, `shopee-live-api-audit.mjs`, `export-project-tree-kb.mjs`, `extract-fe-inline-assets.mjs`, cùng namespace mới `scripts/manual-cdp/product/*` và `scripts/manual-cdp/shipxanh/*`.
+  - `DEPRECATE`:
+    - Không còn script `DEPRECATE` trong cụm OMS hotfix sau pass cleanup này.
+  - `DELETE` đã audit và xoá:
+    - `scripts/check-file-size.mjs`
+    - `scripts/open-check-chrome.ps1`
+    - `scripts/open-shipxanh-profile.cmd`
+    - `scripts/open-shipxanh-profile.ps1`
+    - `scripts/check-oms-logistics-browser.mjs`
+    - `scripts/check-order-analytics-browser.mjs`
+    - Nhóm script verify tạm của OMS hotfix cũ
+- Lý do xoá script:
+  - `scripts/check-file-size.mjs`: duplicate guard cũ, không còn caller; chức năng đã bị thay bởi `scripts/check-code-size.mjs`.
+  - `scripts/open-check-chrome.ps1`: không còn caller; tạo profile `.codex-chrome-profile`, hỗ trợ `--headless` và chạy `WindowStyle Hidden`, lệch browser safety hiện tại.
+  - `scripts/open-shipxanh-profile.cmd` và `scripts/open-shipxanh-profile.ps1`: không còn caller sau audit; dùng profile repo-local `.browser-profiles\\shipxanh`, không còn đúng profile policy hiện tại.
+  - `scripts/check-oms-logistics-browser.mjs` và `scripts/check-order-analytics-browser.mjs`: không còn caller; tự spawn browser headless bằng `.codex-chrome-profile`, không còn phù hợp guard visible/headful.
+- Docs classification:
+  - `KEEP`:
+    - `docs/README.md`, `docs/PROJECT-CURRENT-STATE.md`, `docs/SHOPHUYVAN-PROJECT-SNAPSHOT.md`, `docs/changelog.md`, `docs/handoff/LATEST.md`
+    - Toàn bộ `docs/features/*`, `docs/contracts/*`, `docs/migrations/*`, `docs/audits/*`, `docs/archive/*`, `docs/generated/shopee-live-api-audit.md`
+  - `DELETE` đã audit và xoá:
+    - `docs/ai_requests_log.md`
+  - Lý do xoá docs:
+    - `docs/ai_requests_log.md` lệch nguồn chuẩn `docs/README.md`, chỉ còn một reference ở `docs/handoff/LATEST.md`, và nội dung đã bị trùng/bao phủ bởi `docs/changelog.md`, `docs/PROJECT-CURRENT-STATE.md`, `docs/features/chat-cskh.md`, `docs/handoff/LATEST.md`.
+- Docs cleanup done:
+  - Rewrite `docs/README.md` về UTF-8 sạch để nó quay lại đúng vai trò entrypoint tài liệu.
+  - Gỡ reference `docs/ai_requests_log.md` khỏi `docs/handoff/LATEST.md`.
+- Validation:
+  - PASS: repo-wide `rg` caller audit trước khi xoá cho từng file delete candidate.
+  - PASS: `rg` xác nhận `docs/ai_requests_log.md`, `scripts/check-file-size.mjs`, `scripts/open-check-chrome.ps1`, `scripts/open-shipxanh-profile.cmd`, `scripts/open-shipxanh-profile.ps1`, `scripts/check-oms-logistics-browser.mjs`, `scripts/check-order-analytics-browser.mjs` không còn caller nội bộ sau cleanup.
+  - PASS: `docs/README.md` đã sạch mojibake ở phần entrypoint docs.
+- Legacy còn treo:
+  - Chưa còn legacy treo trong cụm `check-oms-hotfix-production*.mjs` và `scripts/manual-cdp/*` của pass này.
+
 ### 2026-06-24 - Product Worker logs gom về logger có gate
 
 - Scope/Core owner:
@@ -3848,11 +3945,11 @@
 - Open:
   - Worktree had many pre-existing dirty Chat/docs files before this fix; not staged/stashed/committed in this layout-only pass.
 
-### 2026-06-12 - Chat/CSKH: sort h?i tho?i theo th?i gian th?t + b? header d? + g?i manual-only kh?ng b?o l?i
+### 2026-06-12 - Chat/CSKH: sort hội thoại theo thời gian thật + bỏ header dư + gửi manual-only không báo lỗi
 
 - Scope/Core owner:
-  - Chat Core s? h?u th? t? h?i tho?i, capability g?i v? tr?ng th?i message.
-  - FE Chat ch? render read-model, gi? layout compact PC/tablet/mobile v? kh?ng t?o ngu?n d? li?u ph?.
+  - Chat Core sở hữu thứ tự hội thoại, capability gửi và trạng thái message.
+  - FE Chat chỉ render read-model, giữ layout compact PC/tablet/mobile và không tạo nguồn dữ liệu phụ.
 - Files changed:
   - `apps/chat-worker-api/src/core/conversation-core.js`
   - `apps/fe/js/dashboard/chat/render.js`
@@ -3860,11 +3957,11 @@
   - `apps/fe/css/dashboard/chat-redesign.css`
   - `apps/fe/pages/chat-cskh.html`
 - What changed:
-  - Backend list conversation ch?n message m?i nh?t b?ng `unixepoch(created_at)` thay v? so chu?i ISO l?n timezone, r?i sort theo timestamp th?t.
-  - Frontend c?ng sort l?i b?ng `Date.parse()` nh? l?p b?o v? cu?i, tr?nh TikTok batch c?ng timestamp ??y sai v? tr?.
-  - Zalo/WhatsApp/browser-helper ch? g?i local bridge khi `send_capability=bridge`; shop/Zalo `manual_only` b?m g?i s? l?u `manual_pending`, kh?ng b?o l?i adapter.
-  - B? header ph? trong panel ph?i (`x`, ti?u ??, gear, AI) ?? panel b?t r?i; ch? gi? tab ??n/S?n ph?m/Voucher/Tr? l?i nhanh.
-  - Gi? composer compact: desktop kho?ng 98px sau deploy, tablet 137px, mobile 212px, kh?ng tr?n ngang.
+  - Backend list conversation chọn message mới nhất bằng `unixepoch(created_at)` thay vì so chuỗi ISO lẫn timezone, rồi sort theo timestamp thật.
+  - Frontend cũng sort lại bằng `Date.parse()` như lớp bảo vệ cuối, tránh TikTok batch cùng timestamp đẩy sai vị trí.
+  - Zalo/WhatsApp/browser-helper chỉ gọi local bridge khi `send_capability=bridge`; shop/Zalo `manual_only` bấm gửi sẽ lưu `manual_pending`, không báo lỗi adapter.
+  - Bỏ header phụ trong panel phải (`x`, tiêu đề, gear, AI) để panel bớt rối; chỉ giữ tab Đơn/Sản phẩm/Voucher/Trả lời nhanh.
+  - Giữ composer compact: desktop khoảng 98px sau deploy, tablet 137px, mobile 212px, không tràn ngang.
 - Deploy:
   - Chat Worker `shophuyvan-chat-api` version `210dbbeb-00e2-4225-af96-b5dfe117e8ec`.
   - Static Worker `shophuyvan-analytics` version `6e43ed9a-c8f2-4f4f-ba51-5a5a1f938f2d`.
@@ -3873,15 +3970,15 @@
   - API top rows after deploy: Lazada 18:21Z, Shopee 18:20Z, TikTok 18:18Z, Zalo 17:55Z; no longer sorted by TikTok batch first.
   - Detail header count `0`; PC/tablet/mobile `overflowX=false`.
   - Manual send tested with content `ok`: TikTok manual-only and Zalo manual-only both save draft/manual_pending and show saved-draft toast, not adapter error.
-  - Evidence: `E:\shophuyvan-runtime\chat-verify-20260612	ime-manual-send\summary.json` and screenshots in same folder.
+  - Evidence: `E:\shophuyvan-runtime\chat-verify-20260612\time-manual-send\summary.json` and screenshots in same folder.
 - Open:
   - Product panel search can still take many seconds on Core route; separate optimization if operator needs instant product suggestions.
 
-### 2026-06-11 - Chat K?nh: kh?i ph?c Shopee/TikTok automation + fix Shopee helper import
+### 2026-06-11 - Chat Kênh: khôi phục Shopee/TikTok automation + fix Shopee helper import
 
 - Scope/Core owner:
-  - Chat Core ti?p t?c l? ngu?n chu?n cho conversation/message; browser helper Shopee/TikTok ch? l?m nhi?m v? ingest tin th?t v?o Chat Core.
-  - Automation runner n?m ? `E:\shophuyvan-python-automation\oms_python\features\chat`, UI Settings ch? ?i?u khi?n local helper `127.0.0.1:8765`, kh?ng t?o runner th? hai.
+  - Chat Core tiếp tục là nguồn chuẩn cho conversation/message; browser helper Shopee/TikTok chỉ làm nhiệm vụ ingest tin thật vào Chat Core.
+  - Automation runner nằm ở `E:\shophuyvan-python-automation\oms_python\features\chat`, UI Settings chỉ điều khiển local helper `127.0.0.1:8765`, không tạo runner thứ hai.
 - Files changed:
   - `apps/fe/settings.html`
   - `apps/fe/css/dashboard/chat-settings.css`
@@ -3890,15 +3987,15 @@
   - `apps/chat-worker-api/src/core/conversation-core.js`
   - `E:\shophuyvan-python-automation\oms_python\features\chat\automation_browser_shopee_nav.py`
 - What changed:
-  - Kh?i ph?c workspace `Shopee Automation` v? `TikTok Automation` trong tab `K?nh chat`, c? badge tr?ng th?i, l?ch t? k?o tin, n?t `L?y tin ... ngay`, n?t m? s?n c?a s? v? tr?ng th?i l?n ch?y cu?i/l?n k? ti?p.
-  - UI Settings g?i ??ng local helper: `GET /scheduler/status`, `GET/POST /scheduler/config`, `POST /chat-sync`, `POST /chat-warm` v?i `targetAddressSpace=loopback` v? Chrome visible/headful.
-  - L?u l?ch automation b?ng c?ch merge config c?, ch? ??i `auto_chat_enabled`, `auto_start_python`, `chat_min_minutes`, `chat_max_minutes`; kh?ng ghi ?? order/status/detail/finance/label/customer automation.
-  - Fix Shopee helper import: `automation_browser_shopee_nav.py` import `ensure_shopee_context` t? `automation_browser_shopee_scan.py`; l?i c? `name 'ensure_shopee_context' is not defined` ?? h?t.
-  - T?ch `parseTimestampSafe()` sang `message-normalize.js` ?? `conversation-core.js` v? d??i ng??ng 30KB.
+  - Khôi phục workspace `Shopee Automation` và `TikTok Automation` trong tab `Kênh chat`, có badge trạng thái, lịch tự kéo tin, nút `Lấy tin ... ngay`, nút mở sàn cửa sổ và trạng thái lần chạy cuối/lần kế tiếp.
+  - UI Settings gọi đúng local helper: `GET /scheduler/status`, `GET/POST /scheduler/config`, `POST /chat-sync`, `POST /chat-warm` với `targetAddressSpace=loopback` và Chrome visible/headful.
+  - Lưu lịch automation bằng cách merge config cũ, chỉ đổi `auto_chat_enabled`, `auto_start_python`, `chat_min_minutes`, `chat_max_minutes`; không ghi đè order/status/detail/finance/label/customer automation.
+  - Fix Shopee helper import: `automation_browser_shopee_nav.py` import `ensure_shopee_context` từ `automation_browser_shopee_scan.py`; lỗi cũ `name 'ensure_shopee_context' is not defined` đã hết.
+  - Tách `parseTimestampSafe()` sang `message-normalize.js` để `conversation-core.js` về dưới ngưỡng 30KB.
 - Local runtime state:
   - `GET http://127.0.0.1:8765/scheduler/status`: `radar_running=true`, `auto_chat_enabled=true`, `shops_to_run=[tiktok:0909128999, shopee:khogiadungcona]`.
-  - Scheduler v?n gi? khung gi? an to?n `05:00-23:00`; sau 23:00 tr?ng th?i l? `outside_active_window`, l?n k? ti?p `2026-06-12T05:00:00+07:00`.
-  - Runtime status `E:\shophuyvan-runtime\auto-order-scheduler\status.json` ?? c?p nh?t k?t qu? ki?m th?t th? c?ng ?? kh?ng gi? l?i Shopee c?.
+  - Scheduler vẫn giữ khung giờ an toàn `05:00-23:00`; sau 23:00 trạng thái là `outside_active_window`, lần kế tiếp `2026-06-12T05:00:00+07:00`.
+  - Runtime status `E:\shophuyvan-runtime\auto-order-scheduler\status.json` đã cập nhật kết quả kiểm thật thủ công để không giữ lại Shopee cũ.
 - Validation before deploy:
   - `python -m py_compile E:\shophuyvan-python-automation\oms_python\features\chat\automation_browser_shopee_nav.py E:\shophuyvan-python-automation\oms_python\features\chat\automation_browser.py` pass.
   - `POST http://127.0.0.1:8765/chat-sync` Shopee `khogiadungcona`: `status=ok`, `accepted_messages=24`, `saved_messages=24`, URL `https://banhang.shopee.vn/new-webchat/conversations`.
@@ -3906,10 +4003,10 @@
   - `node --check` pass cho `chat-settings-marketplace-automation.js`, `chat-settings.js`, `settings-channels.js`, `conversation-core.js`, `message-normalize.js`.
   - File-size scope pass: `chat-settings-marketplace-automation.js=13393`, `chat-settings.js=25511`, `settings-channels.js=7057`, `conversation-core.js=29923`, `message-normalize.js=11183`, `automation_browser_shopee_nav.py=20460`.
 - Deploy:
-  - Pending: static Worker `shophuyvan-analytics` c?n deploy ?? Settings UI m?i xu?t hi?n production.
-  - Chat Worker deploy ch? c?n n?u g?m c?c thay ??i Chat Core/AI ?ang n?m trong scope c?ng l??t.
+  - Pending: static Worker `shophuyvan-analytics` cần deploy để Settings UI mới xuất hiện production.
+  - Chat Worker deploy chỉ cần nếu gồm các thay đổi Chat Core/AI đang nằm trong scope cùng lượt.
 - Open:
-  - Last scheduled chat result c? t?ng c? Shopee `chat_helper_not_ok` do import l?i; l??t manual verify ?? pass, l??t scheduler ti?p theo s? ch?y l?i trong khung gi? `05:00-23:00`.
+  - Last scheduled chat result cũ từng có Shopee `chat_helper_not_ok` do import lỗi; lượt manual verify đã pass, lượt scheduler tiếp theo sẽ chạy lại trong khung giờ `05:00-23:00`.
 
 ### 2026-06-11 - Chat UI rebuild follow-up: compact PC/mobile + product/send cleanup + timestamp sort
 
@@ -4206,7 +4303,7 @@
   - Need deploy Chat Worker/static if user wants production.
   - Need start sidecar with real `BROWSER_HELPER_SECRET`, scan WhatsApp QR, send/receive one safe test message, and verify DB/UI readback.
 
-### 2026-06-11 - Chat sync Lazada renew token v? Zalo local route
+### 2026-06-11 - Chat sync Lazada renew token và Zalo local route
 
 - Scope/Core owner:
   - Chat Core owns sync state/conversation/message storage.
@@ -4674,7 +4771,7 @@
 - Done:
   - Added `GET /api/products/publish-capabilities` with admin session required.
   - Capability read-model returns only operational status: API mode, endpoint checked status, token status label, permission check requirement, preview readiness and live-write locked status.
-  - Product Master approval panel now shows `API ?? k?t n?i` / missing-token state per target and keeps live-write locked.
+  - Product Master approval panel now shows `API đã kết nối` / missing-token state per target and keeps live-write locked.
 - Endpoint status:
   - Checked: Shopee `/api/v2/product/add_item` and readback `/api/v2/product/get_item_base_info`; Lazada create/update/readback remains in endpoint matrix; TikTok exact path still pending.
   - Used: internal capability route and target/action preview routes.
@@ -4687,7 +4784,7 @@
 - Production verification:
   - Direct unauth capability route returned `401 authentication_required`.
   - Admin Chrome profile read `GET /api/products/publish-capabilities?target_id=2`: `target_count=1`, `api_ready_count=1`, `preview_ready_count=1`, `live_write_ready_count=0`, `token_status=access_token_present`, `can_live_write=false`.
-  - Product Master modal for draft `#3` shows approved Shopee target `chihuy2309`, `API ?? k?t n?i`, `C?n ki?m quy?n ghi tr??c khi ??ng th?t`, and no horizontal overflow on mobile/tablet/desktop.
+  - Product Master modal for draft `#3` shows approved Shopee target `chihuy2309`, `API đã kết nối`, `Cần kiểm quyền ghi trước khi đăng thật`, and no horizontal overflow on mobile/tablet/desktop.
   - Evidence saved: `tmp-verification/product-capability-panel-*.png`, `tmp-verification/product-capability-responsive-results.json`.
 - Open:
   - Next phase is permission/write-scope probe design. Do not call live create/update product until user confirms safe shop/SKU and rollback/readback plan.
@@ -6459,7 +6556,7 @@ Mục này supersede phần profile/login ở mục 18 nếu có mâu thuẫn. L
   - Đã sửa `platforms/tiktok/orders/danhsach_donhang.py` thêm table-layout fallback. Test trên body thật bắt được 4 đơn mẫu.
   - Job `1172` sau sửa pass: parsed/imported/readback `28` đơn, `api_request_id=import-orders-v2-1779343904257-ute16p`, `parsed_status=true`, `parsed_tracking=true`, `parsed_items=true`, `error_count=0`, `source_detail=platforms/tiktok/keodonmoi.py`.
 - Chặn production còn mở: `/api/orders/manual-sync/backfill` trên production vẫn đang trả runner profile cũ `E:\codex-chrome-profiles\shophuyvan-runner-tiktok` / `shophuyvan-runner-shopee-khogiadungcona` và chỉ nhận `pull_orders`, `refresh_status`; `sync_detail`, `sync_finance`, `retry_label` trả 400. Local dirty code đã có route/action đầy đủ nhưng chưa deploy được vì worktree bẩn rộng.
-- Browser production bằng profile user `E:\codex-chrome-profiles\shophuyvan-test` đã mở OMS và đọc được bảng thật; script kiểm rộng `scripts/check-oms-hotfix-production.mjs` bị timeout ở bước drawer/resync panel nên chưa được tính pass browser desktop/tablet/mobile cho lượt này.
+- Browser production bằng profile user `E:\codex-chrome-profiles\shophuyvan-test` đã mở OMS và đọc được bảng thật; lượt script kiểm rộng của pass này bị timeout ở bước drawer/resync panel nên chưa được tính pass browser desktop/tablet/mobile cho lượt này.
 - Chưa deploy: worktree repo đang bẩn rộng ngoài phạm vi automation/profile, nên không deploy để tránh đẩy nhầm thay đổi không liên quan.
 
 ## 20. Cập nhật 2026-05-21 - Chốt production manual sync/backfill và OMS resync
@@ -6551,7 +6648,7 @@ Mục này supersede phần OMS resync panel ở mục 20. Theo phản hồi UI 
 
 ## 2026-05-21 - OMS blocker hotfix đã deploy/readback
 
-- Worktree vẫn bẩn rộng từ baseline audit. Snapshot baseline trước sửa: `C:\Users\Admin\AppData\Local\Temp\shv-oms-hotfix-baseline-20260521-205113.txt`. Delta trạng thái mới ngoài baseline chỉ thuộc scope combo/map và script kiểm: `apps/worker-api/src/routes/orders/cost-resolution.js`, `apps/worker-api/src/routes/products/cost-variations-handler.js`, `scripts/test-combo-map-persistence.mjs`, `scripts/check-oms-hotfix-production-final.mjs`.
+- Worktree vẫn bẩn rộng từ baseline audit. Snapshot baseline trước sửa: `C:\Users\Admin\AppData\Local\Temp\shv-oms-hotfix-baseline-20260521-205113.txt`. Delta trạng thái mới ngoài baseline chỉ thuộc scope combo/map và script kiểm cuối OMS hotfix: `apps/worker-api/src/routes/orders/cost-resolution.js`, `apps/worker-api/src/routes/products/cost-variations-handler.js`, `scripts/test-combo-map-persistence.mjs`.
 - Worker/API scope đã deploy: `read-core`, `order-chat-target-core`, `finance-taxonomy-core`, `fee-phase1-core`, `tiktok-seller-center-finance-core`, `labels/index`, `orders/read-update-webhook`, `orders/cost-resolution`, `products/cost-variations-handler`. Worker production `huyvan-worker-api` version cuối `511bb164-f846-4941-bc63-03b46dbecdf0`, account `efe50fab1dd644088d681fb14a4838ae`.
 - Static/OMS scope đã deploy: `oms-render.js`, `oms-fee-render.js`, `oms-modals.js`, cache-bust `oms-main.js`, `oms-dashboard-inline-1.js`, `oms-dashboard.html`. Static production `shophuyvan-analytics` version cuối `01cde46c-a646-4bb1-af4e-ad8dd7135cd1`.
 - Lazada chat target production `GET /api/core/orders/528845557532322/chat-target` không còn 500; response safe `chat_open_status=not_connected`, `manual_required=true`, `reason=lazada_conversation_not_found`. Không Chrome fallback, không gửi tin live.
@@ -6560,7 +6657,7 @@ Mục này supersede phần OMS resync panel ở mục 20. Theo phản hồi UI 
 - Observed zero/missing: `buyer_shipping_paid=0` chỉ hiển thị 0đ khi parser/Core có observed zero; missing giữ `null` và UI hiện `Chưa có dữ liệu`. `product_original_amount` không copy từ `product_after_discount` nếu không có source quan sát.
 - Cost/combo: read model trả `cost_status`, `mapping_status`, `cost_source`, `show_update_cost_button`; row có cost hợp lệ không hiện `Cập nhật Vốn`. Combo map lưu backend vào `product_variations` theo platform/shop/SKU/variation context và test persistence/readback pass. Không tạo mapping live mới trong production nếu không có mapping target an toàn do user chốt.
 - Retry label TikTok: production dry-run `/api/label/retry-failed` scan 5, eligible 0, not_ready 5; Label Core sample `584121449968076078` readback `label_status=not_ready`, source `local_python_chrome:platforms/tiktok/orders/taitem.py`. Không chạy live vì không có eligible safe sample; không còn quan sát `wrong_action_type_for_order_runner`.
-- Browser production bằng profile user `E:\codex-chrome-profiles\shophuyvan-test`: script `scripts/check-oms-hotfix-production-final.mjs` pass, resources load cache-bust `20260521c`, auto modal đủ `pull_orders`, `refresh_status`, `sync_detail`, `sync_finance`, `retry_label`; desktop/tablet/mobile không tràn ngang. Screenshots: `artifacts/oms-hotfix-20260521-final/desktop-1366x900.png`, `tablet-820x1180.png`, `mobile-390x844.png`.
+- Browser production bằng profile user `E:\codex-chrome-profiles\shophuyvan-test`: lượt kiểm cuối OMS hotfix đã pass, resources load cache-bust `20260521c`, auto modal đủ `pull_orders`, `refresh_status`, `sync_detail`, `sync_finance`, `retry_label`; desktop/tablet/mobile không tràn ngang. Screenshots: `artifacts/oms-hotfix-20260521-final/desktop-1366x900.png`, `tablet-820x1180.png`, `mobile-390x844.png`.
 - Tests pass: `npm --prefix apps/worker-api test`; `npm --prefix apps/worker-api run lint --if-present`; `npm --prefix apps/worker-api run build --if-present`; `npm --prefix apps/fe run lint --if-present`; `npm --prefix apps/fe run build --if-present`; các scripts guard order/chat/label/finance/source/scheduler/runner/Shopee/TikTok/combo; `python -m py_compile` file TikTok automation liên quan; `git diff --check` pass; mojibake scan hẹp không có lỗi mới, chỉ false-positive chữ Việt hợp lệ trong comment cũ.
 - Safety: không gửi tin live, không sync Payment live hàng loạt, không gọi ship/arrange/confirm/cancel, không dùng profile user cho automation, không `taskkill chrome.exe`, không hard-code token/cookie.
 
@@ -7709,15 +7806,15 @@ eport_worker_running=true, scheduler enabled.
   - `GET https://shophuyvan-chat-api.zacha030596.workers.dev/api/chat/notifications/status` -> HTTP 200, `subscriptions=6`.
   - `POST https://shophuyvan-chat-api.zacha030596.workers.dev/api/chat/notifications/test` voi payload order smoke -> `sent=6`, `failed=0`.
   - `POST /api/chat/notifications/subscribe` voi subscription thieu key -> HTTP 400, `error_code=missing_push_keys`.
-  - Static asset production da co marker moi: `CHAT_PUSH_API`, `requiresStandaloneIosPush`, `sendOmsPushTest`, `manifest.webmanifest`, `apple-mobile-web-app-capable`.
-  - Route legacy tren Worker chinh van dung 410 cho `/api/chat/*`; push production di qua Chat Worker rieng.
+  - Static asset production đã có marker mới: `CHAT_PUSH_API`, `requiresStandaloneIosPush`, `sendOmsPushTest`, `manifest.webmanifest`, `apple-mobile-web-app-capable`.
+  - Route legacy trên Worker chính vẫn dùng 410 cho `/api/chat/*`; push production đi qua Chat Worker riêng.
 - Browser verification production:
-  - Da mo profile `E:\codex-chrome-profiles\shophuyvan-test` qua CDP `9333`.
-  - Production OMS redirect ve `pages/login?next=...`; profile nay chua co session dang nhap hop le trong luot verify nen khong the click-flow sau login.
-- Con mo / blocker that su:
-  - Chua verify lock screen/banner/notification center tren iPhone vat ly trong Home Screen mode.
-  - Chua trigger 1 order event that tren production de doc readback end-to-end tu OMS Core -> Worker chinh -> Chat Worker -> thiet bi.
-  - Neu user dang test bang Safari tab thuong tren iPhone, push ngoai man hinh van khong hien; can Add to Home Screen va cap quyen Notification trong iOS Settings.
+  - Đã mở profile `E:\codex-chrome-profiles\shophuyvan-test` qua CDP `9333`.
+  - Production OMS redirect về `pages/login?next=...`; profile này chưa có session đăng nhập hợp lệ trong lượt verify nên không thể click-flow sau login.
+- Còn mở / blocker thật sự:
+  - Chưa verify lock screen/banner/notification center trên iPhone vật lý trong Home Screen mode.
+  - Chưa trigger 1 order event thật trên production để đọc readback end-to-end từ OMS Core -> Worker chính -> Chat Worker -> thiết bị.
+  - Nếu user đang test bằng Safari tab thường trên iPhone, push ngoài màn hình vẫn không hiện; cần Add to Home Screen và cấp quyền Notification trong iOS Settings.
 
 ### 2026-06-02 - Zalo send bridge + same-minute ordering verified
 
@@ -7874,12 +7971,12 @@ eport_worker_running=true, scheduler enabled.
   - Khong deploy lai Chat Worker trong luot nay.
 - Verify da chay:
   - node --check pass cho apps/worker-api/src/routes/marketplace-chat/index.js va apps/fe/js/modules/oms-notifications.js.
-  - Mock local notifyOrderSubscribers() cho row LOGISTICS_PACKAGED sinh payload: title OMS · Đơn 26060239WP76R2, body Đã đóng gói · shop phambich2312, status Đã đóng gói.
-  - Node fetch production GET /api/orders/changes?limit=1 doc duoc display_status_vi Unicode that (Đã giao), xac nhan Order Core/read-model dang tra status tieng Viet co dau.
-  - Fetch production asset js/modules/oms-notifications.js co marker displayStatusVi/statusLabelVi moi.
+  - Mock local notifyOrderSubscribers() cho row `LOGISTICS_PACKAGED` sinh payload: title `OMS · Đơn 26060239WP76R2`, body `Đã đóng gói · shop phambich2312`, status `Đã đóng gói`.
+  - Node fetch production `GET /api/orders/changes?limit=1` đọc được `display_status_vi` Unicode thật (`Đã giao`), xác nhận Order Core/read-model đang trả status tiếng Việt có dấu.
+  - Fetch production asset `js/modules/oms-notifications.js` có marker `displayStatusVi/statusLabelVi` mới.
   - POST https://shophuyvan-chat-api.zacha030596.workers.dev/api/chat/notifications/test voi payload co dau Đã đóng gói · shop phambich2312 tra ok=true, sent=6, failed=0.
-- Con mo:
-  - Chua bam duoc 1 order event that tren iPhone vat ly de doc lai lock screen/banner/notification center sau fix text.
+- Còn mở:
+  - Chưa bấm được 1 order event thật trên iPhone vật lý để đọc lại lock screen/banner/notification center sau fix text.
   - Chat Worker smoke da pass, nhung verify hinh anh ngoai man hinh iPhone van can thiet bi that.
 ### 2026-06-04 - External Shopee full-product API for prompt/image/video pipelines
 

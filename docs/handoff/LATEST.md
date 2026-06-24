@@ -34,7 +34,6 @@
 - D:\codex_manager_v3.1\tools\imageflow\pipeline_helpers\ui\routes\tests\test_pool_scheduler_integration_boundary.py
 - docs/PROJECT-CURRENT-STATE.md
 - docs/changelog.md
-- docs/ai_requests_log.md
 - docs/features/automation.md
 - docs/features/chat-cskh.md
 - docs/SHOPHUYVAN-PROJECT-SNAPSHOT.md
