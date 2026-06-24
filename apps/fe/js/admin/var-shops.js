@@ -4,6 +4,7 @@
     const chunks = [
         'shops/catalog-summary.js',
         'shops/catalog-preview.js',
+        'shops/catalog-preview-outlet.js',
         'shops/catalog-editors.js',
         'shops/shop-status-render.js',
         'shops/shop-api-actions.js'

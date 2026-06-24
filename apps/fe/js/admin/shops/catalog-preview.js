@@ -97,7 +97,11 @@ function renderCatalogPreviewResult(result = null) {
     window.catalogWritePreviewLastResult = result;
     const summary = result.summary || {};
     const settings = result.settings || {};
+    const outletBanner = window.renderCatalogOutletEligibilityBanner
+        ? window.renderCatalogOutletEligibilityBanner(result.write_lane?.outlet_eligibility || {})
+        : '';
     summaryWrap.innerHTML = `
+        ${outletBanner || ''}
         <div style="display:flex;flex-wrap:wrap;gap:8px;">
             <span><strong>Tổng dòng:</strong> ${escapeHtml(formatCatalogNumber(summary.total_rows))}</span>
             <span><strong>Sẵn sàng gửi:</strong> ${escapeHtml(formatCatalogNumber(summary.ready_rows))}</span>

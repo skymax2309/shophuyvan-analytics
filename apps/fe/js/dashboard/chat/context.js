@@ -101,6 +101,41 @@ function productsFromOrders(orders = []) {
   return products
 }
 
+function productCardEligibilityNotApplicable(conversation = {}) {
+  return {
+    supported: false,
+    platform: text(conversation.channel || ''),
+    eligible: false,
+    eligibility_status: 'not_applicable',
+    block_code: '',
+    block_message: '',
+    next_action: ''
+  }
+}
+
+async function loadProductCardEligibility(conversation = {}) {
+  if (String(conversation.channel || '').toLowerCase() !== 'shopee') {
+    return productCardEligibilityNotApplicable(conversation)
+  }
+  const payload = {
+    shop: text(conversation.api_shop_id || conversation.shop_id || conversation.shop_name || conversation.shop_display_name),
+    shop_name: text(conversation.shop_name || conversation.shop_display_name),
+    shop_display_name: text(conversation.shop_display_name || conversation.shop_name),
+    shop_id: text(conversation.shop_id),
+    api_shop_id: text(conversation.api_shop_id || conversation.shop_id)
+  }
+  const data = await coreApi('/api/products/shopee-outlet-eligibility', {
+    method: 'POST',
+    allowBusinessError: true,
+    timeoutMs: 15000,
+    body: JSON.stringify(payload)
+  })
+  return {
+    supported: true,
+    ...data
+  }
+}
+
 function mergeProducts(...groups) {
   const seen = new Set()
   const products = []
@@ -222,10 +257,18 @@ export async function loadConversationContext(conversation = state.activeConvers
   const contextConversationId = conversation.id
   // Không để một sự kiện cũ xóa panel của hội thoại vừa được người dùng mở.
   if (state.activeId && state.activeId !== contextConversationId) return
-  activeContextPatch({ loading: true, error: '', orders: [], products: [], voucher: null })
+  activeContextPatch({
+    loading: true,
+    error: '',
+    orders: [],
+    products: [],
+    voucher: null,
+    outletEligibility: null,
+    outletEligibilityLoading: String(conversation.channel || '').toLowerCase() === 'shopee'
+  })
   renderAll()
   try {
-    const [orders, voucher, messageProducts] = await Promise.all([
+    const [orders, voucher, messageProducts, outletEligibility] = await Promise.all([
       loadOrderContext(conversation).catch(error => {
         console.warn('[chat_order_context_failed]', error)
         return []
@@ -237,6 +280,18 @@ export async function loadConversationContext(conversation = state.activeConvers
       loadProductsFromMessages(conversation).catch(error => {
         console.warn('[chat_product_context_failed]', error)
         return []
+      }),
+      loadProductCardEligibility(conversation).catch(error => {
+        console.warn('[chat_product_card_eligibility_failed]', error)
+        return {
+          supported: String(conversation.channel || '').toLowerCase() === 'shopee',
+          platform: 'shopee',
+          eligible: false,
+          eligibility_status: 'unknown',
+          block_code: 'eligibility_lookup_failed',
+          block_message: 'Chua doc duoc trang thai gui the san pham tu Product Core.',
+          next_action: 'retry_product_card_eligibility'
+        }
       })
     ])
     // Bỏ kết quả tải cũ nếu nhân viên đã chuyển sang hội thoại khác.
@@ -245,7 +300,9 @@ export async function loadConversationContext(conversation = state.activeConvers
       loading: false,
       orders,
       products: mergeProducts(productsFromOrders(orders), messageProducts),
-      voucher
+      voucher,
+      outletEligibility,
+      outletEligibilityLoading: false
     })
   } catch (error) {
     if (state.activeId !== contextConversationId) return
@@ -393,6 +450,10 @@ export function insertProductSummary(product = {}) {
 
 export async function previewProductCard(product = {}) {
   if (!state.activeConversation) return
+  const outletEligibility = state.context.outletEligibility || {}
+  if (outletEligibility.eligible !== true) {
+    return showToast(outletEligibility.block_message || 'Shop nay chua du dieu kien gui the san pham tu lane outlet/mart.', 'error')
+  }
   try {
     const result = await chatApi('/api/chat/product-cards/send', {
       method: 'POST',
@@ -414,6 +475,10 @@ export async function previewProductCard(product = {}) {
 
 export async function sendProductCard(product = {}) {
   if (!state.activeConversation) return
+  const outletEligibility = state.context.outletEligibility || {}
+  if (outletEligibility.eligible !== true) {
+    return showToast(outletEligibility.block_message || 'Shop nay chua du dieu kien gui the san pham tu lane outlet/mart.', 'error')
+  }
   try {
     const result = await chatApi('/api/chat/product-cards/send', {
       method: 'POST',

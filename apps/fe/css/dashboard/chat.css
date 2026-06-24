@@ -1246,6 +1246,64 @@ button {
   gap: 8px;
 }
 
+.product-eligibility-banner {
+  display: grid;
+  gap: 8px;
+  padding: 10px 12px;
+  border: 1px solid var(--chat-border);
+  border-radius: 8px;
+  background: rgba(232, 230, 223, .04);
+}
+
+.product-eligibility-banner strong {
+  font-size: 13px;
+  line-height: 1.4;
+  overflow-wrap: anywhere;
+}
+
+.product-eligibility-banner.ok {
+  border-color: rgba(45, 189, 114, .32);
+  background: rgba(45, 189, 114, .10);
+}
+
+.product-eligibility-banner.warn,
+.tag.warn {
+  border-color: rgba(242, 166, 35, .28);
+  background: rgba(242, 166, 35, .10);
+  color: #ffd28a;
+}
+
+.product-eligibility-banner.danger,
+.tag.danger {
+  border-color: rgba(226, 75, 74, .32);
+  background: rgba(226, 75, 74, .10);
+  color: #ffb8b8;
+}
+
+.product-eligibility-banner.loading {
+  border-style: dashed;
+  color: var(--chat-text-secondary);
+}
+
+.tag.ok {
+  border-color: rgba(45, 189, 114, .32);
+  background: rgba(45, 189, 114, .10);
+  color: #9df0c1;
+}
+
+.product-card-eligibility-row {
+  grid-column: 2 / -1;
+}
+
+.product-card-blocked {
+  border-color: rgba(226, 75, 74, .20);
+}
+
+.product-actions.is-disabled {
+  pointer-events: none;
+  opacity: .55;
+}
+
 .quick-reply {
   display: grid;
   grid-template-columns: minmax(0, 1fr) auto;

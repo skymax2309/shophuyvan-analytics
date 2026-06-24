@@ -47,7 +47,9 @@ export const state = {
     products: [],
     productSearch: '',
     productLoading: false,
-    voucher: null
+    voucher: null,
+    outletEligibility: null,
+    outletEligibilityLoading: false
   },
   syncBusy: false,
   syncBarExpanded: false,

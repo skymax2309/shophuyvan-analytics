@@ -165,6 +165,47 @@ function productUrl(product = {}) {
   return ''
 }
 
+function outletEligibilityTone(eligibility = {}) {
+  const status = text(eligibility.eligibility_status).toLowerCase()
+  if (status === 'eligible') return 'ok'
+  if (status === 'blocked') return 'danger'
+  if (status === 'unknown') return 'warn'
+  return ''
+}
+
+function outletEligibilityBadge(eligibility = {}) {
+  const status = text(eligibility.eligibility_status).toLowerCase()
+  if (status === 'eligible') return 'Khả dụng'
+  if (status === 'blocked') return 'Chặn gửi'
+  if (status === 'unknown') return 'Chờ xác nhận'
+  return ''
+}
+
+function outletEligibilitySummary(eligibility = {}) {
+  const status = text(eligibility.eligibility_status).toLowerCase()
+  if (status === 'eligible') return 'Shop này đã đủ điều kiện lane gửi thẻ sản phẩm Shopee.'
+  if (status === 'blocked') return text(eligibility.block_message, 'Product Core đang chặn lane gửi thẻ sản phẩm Shopee cho shop này.')
+  if (status === 'unknown') return text(eligibility.block_message, 'Product Core chưa xác nhận xong lane gửi thẻ sản phẩm Shopee.')
+  return ''
+}
+
+function renderProductPanelEligibility() {
+  const eligibility = state.context.outletEligibility || {}
+  if (eligibility.supported === false) return ''
+  if (state.context.outletEligibilityLoading) {
+    return '<div class="product-eligibility-banner loading">Đang kiểm tra quyền gửi thẻ sản phẩm Shopee...</div>'
+  }
+  const badge = outletEligibilityBadge(eligibility)
+  const message = outletEligibilitySummary(eligibility)
+  if (!badge && !message) return ''
+  return `
+    <div class="product-eligibility-banner ${escapeHtml(outletEligibilityTone(eligibility))}">
+      <span class="status-pill ${escapeHtml(outletEligibilityTone(eligibility))}">${escapeHtml(badge || 'Trạng thái')}</span>
+      <strong>${escapeHtml(message)}</strong>
+    </div>
+  `
+}
+
 function orderNotes(order = {}) {
   return [
     ['Ghi chú của người mua', firstValue(order, ['customer_note', 'buyer_note', 'message_to_seller', 'customer_note_display', 'note'])],
@@ -272,6 +313,7 @@ function renderProductPanel() {
         <button class="icon-btn" type="button" title="Sắp xếp">☰</button>
       </div>
       ${state.context.productLoading ? '<div class="empty-state compact">Đang tìm sản phẩm...</div>' : ''}
+      ${renderProductPanelEligibility()}
       <div class="product-result-list product-result-list-operational">
         ${products.length ? products.map((product, index) => renderProductCard(product, index)).join('') : '<div class="empty-state">Chưa có sản phẩm phù hợp. Nhập tên sản phẩm để tìm trong Product Core.</div>'}
       </div>
@@ -285,8 +327,15 @@ function renderProductCard(product = {}, index = 0) {
   const stock = productStock(product)
   const link = productUrl(product)
   const recent = product.source === 'order' || Number(product.recent_inquiries || product.inquiry_count || 0) > 0
+  const eligibility = state.context.outletEligibility || {}
+  const eligibilityStatus = text(eligibility.eligibility_status).toLowerCase()
+  const interactive = eligibility?.eligible === true
+  const blocked = !interactive && eligibilityStatus === 'blocked'
+  const unknown = !interactive && eligibilityStatus === 'unknown'
+  const badge = outletEligibilityBadge(eligibility)
+  const disabledAttrs = interactive ? '' : 'disabled aria-disabled="true"'
   return `
-    <article class="product-context-card product-context-card-operational">
+    <article class="product-context-card product-context-card-operational${blocked || unknown ? ' product-card-blocked' : ''}">
       <div class="product-thumb">${image ? `<img src="${escapeHtml(image)}" alt="">` : '<span>SP</span>'}</div>
       <div class="product-context-main">
         <strong>${escapeHtml(productName(product))}</strong>
@@ -297,9 +346,12 @@ function renderProductCard(product = {}, index = 0) {
         </div>
         ${link ? `<a class="product-card-link" href="${escapeHtml(link)}" target="_blank" rel="noopener">Xem trên sàn ↗</a>` : ''}
       </div>
-      <div class="product-actions">
-        <button class="icon-btn" type="button" data-action="preview-product-card" data-product-index="${index}" title="Kiểm tra gửi">↻</button>
-        <button class="chat-btn primary" type="button" data-action="send-product-card" data-product-index="${index}">Gửi thẻ</button>
+      <div class="tag-list product-card-eligibility-row">
+        ${badge ? `<span class="tag ${escapeHtml(outletEligibilityTone(eligibility))}">${escapeHtml(badge)}</span>` : ''}
+      </div>
+      <div class="product-actions${blocked || unknown ? ' is-disabled' : ''}">
+        <button class="icon-btn" type="button" data-action="preview-product-card" data-product-index="${index}" title="Kiểm tra gửi" ${disabledAttrs}>&#8635;</button>
+        <button class="chat-btn primary" type="button" data-action="send-product-card" data-product-index="${index}" ${disabledAttrs}>Gửi thẻ</button>
       </div>
     </article>
   `

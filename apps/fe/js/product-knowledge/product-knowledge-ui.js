@@ -16,7 +16,10 @@
   function syncTypeControls() {
     const type = document.getElementById('pkTypeInput')?.value
     const isVerbatim = type === 'installation' || type === 'wiring_diagram'
+    const isBundle = window.SHVProductKnowledgeBundle?.isBundleType(type)
     document.querySelector('.pk-verbatim-field')?.classList.toggle('hidden', !isVerbatim)
+    document.getElementById('pkBundleFields')?.classList.toggle('hidden', !isBundle)
+    document.getElementById('pkContentField')?.classList.toggle('hidden', Boolean(isBundle))
   }
 
   function jumpFromStat(kind) {

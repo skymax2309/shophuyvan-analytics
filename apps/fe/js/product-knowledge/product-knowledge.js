@@ -1,6 +1,7 @@
 (function () {
   const API = window.SHV_API || 'https://huyvan-worker-api.nghiemchihuy.workers.dev'
   const IMAGEFLOW_URL = window.SHV_IMAGEFLOW_URL || 'http://127.0.0.1:7096'
+  const bundleHelper = window.SHVProductKnowledgeBundle
   const state = {
     activeId: null,
     activeStatus: '',
@@ -10,13 +11,14 @@
   }
 
   const typeLabels = {
-    usage: 'Công dụng',
-    compatibility: 'Tương thích',
-    installation: 'Lắp đặt',
-    wiring_diagram: 'Sơ đồ đấu nối',
-    safety_warning: 'Cảnh báo an toàn',
-    faq: 'Câu hỏi thường gặp',
-    troubleshooting: 'Xử lý lỗi'
+    usage: 'C?ng d?ng',
+    compatibility: 'T??ng th?ch',
+    installation: 'L?p ??t',
+    wiring_diagram: 'S? ?? ??u n?i',
+    safety_warning: 'C?nh b?o an to?n',
+    faq: 'C?u h?i th??ng g?p',
+    troubleshooting: 'X? l? l?i',
+    bundle_contents: bundleHelper?.TYPE_LABEL || 'Combo / ph? ki?n ?i k?m'
   }
 
   const statusLabels = {
@@ -119,32 +121,7 @@
   }
 
   function friendlyError(code) {
-    const messages = {
-      dna_not_approved: 'Bản DNA chưa được duyệt nên không thể nhận.',
-      sku_model_required: 'Cần nhập đủ SKU và mẫu.',
-      sku_model_version_required: 'Cần đủ SKU, mẫu và phiên bản DNA.',
-      sku_model_conflict: 'SKU này đang có xung đột mẫu ở cùng phiên bản.',
-      dna_version_content_conflict: 'Phiên bản DNA này đã tồn tại nhưng nội dung khác.',
-      knowledge_type_invalid: 'Loại nội dung chưa hợp lệ.',
-      approved_verbatim_type_not_supported: 'Chỉ phần lắp đặt hoặc sơ đồ đấu nối mới được giữ nguyên văn.',
-      knowledge_state_not_editable: 'Chỉ nháp mới được chỉnh sửa.',
-      knowledge_state_conflict: 'Trạng thái hiện tại chưa cho phép thao tác này.',
-      knowledge_not_found: 'Không tìm thấy nội dung cần xử lý.',
-      visual_dna_not_found: 'Chưa có DNA hình ảnh đã duyệt cho SKU/mẫu này.',
-      source_uri_or_file_key_required: 'Cần dán link ảnh hoặc chọn file từ máy.',
-      source_type_invalid: 'Loại ảnh hướng dẫn chưa hợp lệ.',
-      source_status_invalid: 'Trạng thái ảnh hướng dẫn chưa hợp lệ.',
-      source_file_required: 'Vui lòng chọn ảnh hoặc PDF cần tải lên.',
-      source_file_too_large: 'File quá lớn. Dung lượng tối đa là 10MB.',
-      source_file_type_invalid: 'Chỉ nhận file JPG, PNG, WebP hoặc PDF.',
-      source_storage_unavailable: 'Kho ảnh đang tạm thời chưa sẵn sàng.',
-      source_upload_form_invalid: 'Không đọc được file đã chọn. Vui lòng chọn lại.'
-      ,
-      knowledge_source_not_found: 'Không tìm thấy ảnh hướng dẫn cần xử lý.',
-      source_review_status_invalid: 'Trạng thái duyệt ảnh chưa hợp lệ.',
-      source_review_state_conflict: 'Ảnh này đã được xử lý nên không thể đổi theo thao tác hiện tại.'
-    }
-    return messages[code] || 'Thao tác chưa thực hiện được. Vui lòng kiểm tra lại dữ liệu.'
+    return bundleHelper?.friendlyErrorMessage(code) || 'Thao t?c ch?a th?c hi?n ???c. Vui l?ng ki?m tra l?i d? li?u.'
   }
 
   function badge(status) {
@@ -504,6 +481,7 @@
   }
 
   function setForm(row = {}) {
+    const bundleFacts = bundleHelper?.fromKnowledgeRow(row) || null
     state.activeId = row.id || null
     state.activeStatus = row.approval_status || 'draft'
     qs('#pkSkuInput').value = row.sku || qs('#pkSkuFilter').value.trim()
@@ -512,6 +490,9 @@
     qs('#pkTitleInput').value = row.title || ''
     qs('#pkSummaryInput').value = row.summary || ''
     qs('#pkContentInput').value = row.content_text || contentTextFromJson(row.content_json)
+    qs('#pkBundleIncludedInput').value = bundleFacts?.included_items?.join('\n') || ''
+    qs('#pkBundleExcludedInput').value = bundleFacts?.excluded_items?.join('\n') || ''
+    qs('#pkBundleNoteInput').value = bundleFacts?.operator_note || ''
     qs('#pkVerbatimInput').checked = Boolean(row.approved_verbatim)
     qs('#pkRejectReasonInput').value = row.rejection_reason || ''
     qs('#pkEditingBadge').outerHTML = badge(row.approval_status || 'draft').replace('<span', '<span id="pkEditingBadge"')
@@ -530,11 +511,29 @@
   }
 
   function formPayload() {
+    const type = qs('#pkTypeInput').value
+    if (bundleHelper?.isBundleType(type)) {
+      const bundlePayload = bundleHelper.fromFormInputs({
+        included_items: qs('#pkBundleIncludedInput').value,
+        excluded_items: qs('#pkBundleExcludedInput').value,
+        operator_note: qs('#pkBundleNoteInput').value
+      })
+      return {
+        sku: qs('#pkSkuInput').value.trim(),
+        model_key: qs('#pkModelInput').value.trim(),
+        knowledge_type: type,
+        title: qs('#pkTitleInput').value.trim(),
+        summary: qs('#pkSummaryInput').value.trim(),
+        content_text: bundlePayload.content_text,
+        content_json: bundlePayload.content_json,
+        approved_verbatim: false
+      }
+    }
     const contentText = qs('#pkContentInput').value.trim()
     return {
       sku: qs('#pkSkuInput').value.trim(),
       model_key: qs('#pkModelInput').value.trim(),
-      knowledge_type: qs('#pkTypeInput').value,
+      knowledge_type: type,
       title: qs('#pkTitleInput').value.trim(),
       summary: qs('#pkSummaryInput').value.trim(),
       content_text: contentText,
@@ -677,8 +676,11 @@
   function onTypeChange() {
     const type = qs('#pkTypeInput').value
     const enabled = type === 'installation' || type === 'wiring_diagram'
+    const isBundle = bundleHelper?.isBundleType(type)
     qs('#pkVerbatimInput').disabled = !enabled
     if (!enabled) qs('#pkVerbatimInput').checked = false
+    qs('#pkBundleFields')?.classList.toggle('hidden', !isBundle)
+    qs('#pkContentField')?.classList.toggle('hidden', Boolean(isBundle))
   }
 
   document.addEventListener('click', event => {
