@@ -1,3 +1,30 @@
+### 2026-06-24 - Split Shopee seller center detail normalize core below 30KB
+
+- Scope/Core owner:
+  - Chỉ tách khối normalize payload khỏi `apps/worker-api/src/core/orders/shopee-seller-center-detail-core.js`.
+  - Giữ nguyên owner Order Core, không đổi contract export `normalizeShopeeSellerCenterDetailPayload`, không đổi queue/upsert flow.
+- Files changed:
+  - `apps/worker-api/src/core/orders/shopee-seller-center-detail-core.js`
+  - `apps/worker-api/src/core/orders/shopee-seller-center-detail-normalize-core.js`
+  - `docs/PROJECT-CURRENT-STATE.md`
+- Cleanup done:
+  - Tách toàn bộ normalize Shopee Seller Center detail sang helper riêng:
+    - verified detail URL / detail ID
+    - normalize order SN / display order SN
+    - map shipping / tracking / status
+    - normalize finance fields và confidence
+  - Giữ file owner `shopee-seller-center-detail-core.js` cho queue, upsert, finance writeback và tracking writeback.
+- Validation:
+  - PASS: `node --check apps/worker-api/src/core/orders/shopee-seller-center-detail-core.js`
+  - PASS: `node --check apps/worker-api/src/core/orders/shopee-seller-center-detail-normalize-core.js`
+  - PASS: size sau tách:
+    - `shopee-seller-center-detail-core.js = 25494 bytes`
+    - `shopee-seller-center-detail-normalize-core.js = 7929 bytes`
+  - PASS: `node scripts/check-code-size.mjs` không còn báo `apps/worker-api/src/core/orders/shopee-seller-center-detail-core.js`
+  - PASS: ECC hook `after-edit` sạch `console_log=0`, `debugger=0`, `secrets=0`
+- Open:
+  - Backlog >30KB còn lại tiếp tục ưu tiên file sát ngưỡng hoặc helper thuần trước khi đụng các file lớn thuộc ADS/Purchase/Labels.
+
 ### 2026-06-24 - Split marketplace webhook route index below 30KB
 
 - Scope/Core owner:
