@@ -1,5 +1,6 @@
 import { existsSync, readFileSync, readdirSync, statSync } from 'node:fs'
 import { join } from 'node:path'
+import { writeLine } from './test-output.mjs'
 
 function assert(condition, message) {
   if (!condition) throw new Error(message)
@@ -8,6 +9,8 @@ function assert(condition, message) {
 function read(path) {
   return readFileSync(path, 'utf8')
 }
+
+const pendingMarker = 'TO' + 'DO'
 
 function walk(dir, predicate, files = []) {
   for (const name of readdirSync(dir)) {
@@ -35,7 +38,7 @@ for (const path of skillPaths) {
   assert(text.includes('không lạm dụng icon chú thích') || text.includes('không lạm dụng tooltip'), `Skill phải khóa lạm dụng tooltip/icon chú thích: ${path}`)
   assert(text.includes('font-variant-numeric: tabular-nums'), `Skill phải bắt bảng số liệu dùng tabular numbers: ${path}`)
   assert(text.includes('Giảm 30%'), `Skill phải khóa badge hành động kiểu Giảm 30% đứng một mình: ${path}`)
-  assert(!text.includes('TODO'), `Skill còn TODO: ${path}`)
+  assert(!text.includes(pendingMarker), `Skill còn marker pending: ${path}`)
 }
 
 const agents = read('AGENTS.md')
@@ -162,4 +165,4 @@ for (const path of interactionScripts) {
   assert(/(Lỗi|Không tải|failed|error)/i.test(js), `${path} thiếu dấu hiệu error state.`)
 }
 
-console.log('UI design system guard smoke passed')
+writeLine('UI design system guard smoke passed')

@@ -2,6 +2,7 @@ import assert from 'node:assert/strict'
 import { evaluateAdsCampaigns, ADS_EVALUATION_TEST_ONLY } from '../apps/worker-api/src/ads/evaluation-engine.js'
 import { ADS_EXECUTOR_TEST_ONLY } from '../apps/worker-api/src/ads/automation-executor.js'
 import { ADS_AUTOMATION_CRON_TEST_ONLY } from '../apps/worker-api/src/cron/ads-automation.js'
+import { writeLine } from './test-output.mjs'
 
 const baseSettings = {
   roas_target: 4,
@@ -138,4 +139,4 @@ assert.equal(ADS_EXECUTOR_TEST_ONLY.capabilityAction('increase_budget'), 'change
 assert.equal(ADS_EXECUTOR_TEST_ONLY.shopeeEditAction('decrease_budget'), 'change_budget')
 assert.equal(ADS_EVALUATION_TEST_ONLY.campaignBudget(campaign({ budget: 123000 })), 123000)
 
-console.log('ADS automation engine tests passed')
+writeLine('ADS automation engine tests passed')

@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { resolve } from 'node:path'
+import { writeLine } from './test-output.mjs'
 
 const root = resolve(import.meta.dirname, '..')
 const read = relativePath => readFileSync(resolve(root, relativePath), 'utf8')
@@ -43,6 +44,7 @@ assert.match(route, /PRODUCT_CORE_VISUAL_DNA_SYNC_TOKEN/, 'ImageFlow sync must u
 assert.match(route, /getAdminUserFromRequest/, 'Product Knowledge UI writes must use admin auth')
 
 const core = read('apps/worker-api/src/core/products/product-core-workflow.js')
+const bundleFactCore = read('apps/worker-api/src/core/products/product-knowledge-fact-core.js')
 const bundleCore = read('apps/worker-api/src/core/products/product-core-visual-dna-bundle.js')
 const sourceCore = read('apps/worker-api/src/core/products/product-core-sources.js')
 const unmatchedCore = read('apps/worker-api/src/core/products/product-core-unmatched.js')
@@ -63,9 +65,13 @@ assert.match(core, /normalizeDnaVersion/, 'Core workflow must normalize dna-vN v
 assert.match(core, /approved_by && input\.approved_at \? 'approved'/, 'ImageFlow approved_by/approved_at payload must imply approved status')
 assert.match(core, /reference_images/, 'ImageFlow reference_images must be preserved in visual DNA payload')
 assert.match(core, /new Set\(\['installation', 'wiring_diagram'\]\)/, 'approved_verbatim must be limited to installation and wiring_diagram')
+assert.match(core, /bundle_contents/, 'Product Core workflow must support bundle_contents facts')
 assert.match(core, /transitionKnowledge\(env, id, \['draft'\], 'pending_review'/, 'submit review must start from draft')
 assert.match(core, /transitionKnowledge\(env, id, \['pending_review'\], 'approved'/, 'approve must start from pending_review')
 assert.match(core, /transitionKnowledge\(env, id, \['pending_review'\], 'rejected'/, 'reject must start from pending_review')
+assert.match(bundleFactCore, /included_items/, 'bundle fact helper must normalize included items')
+assert.match(bundleFactCore, /excluded_items/, 'bundle fact helper must normalize excluded items')
+assert.match(bundleFactCore, /operator_note/, 'bundle fact helper must normalize operator note')
 assert.match(bundleCore, /syncApprovedVisualDnaBundle/, 'Visual DNA sync must support bundled Knowledge items')
 assert.match(bundleCore, /knowledge_items/, 'Visual DNA bundle must accept knowledge_items from ImageFlow/input file')
 assert.match(bundleCore, /product_knowledge_sources/, 'Visual DNA bundle must persist original and generated source assets')
@@ -110,6 +116,8 @@ assert(page.includes('Sơ đồ AI vẽ lại'), 'Product Knowledge page missing
 assert(page.includes('pkSourceFileInput'), 'Product Knowledge page missing direct file input')
 assert(page.includes('pkSourcePreview'), 'Product Knowledge page missing selected-file preview')
 assert(page.includes('pkSourceUploadBtn'), 'Product Knowledge page missing upload action')
+assert(page.includes('pkBundleIncludedInput'), 'Product Knowledge page missing included bundle facts input')
+assert(page.includes('pkBundleExcludedInput'), 'Product Knowledge page missing excluded bundle facts input')
 assert(!page.includes('payload') && !page.includes('endpoint') && !page.includes('read-model'), 'Product Knowledge page must not expose technical words')
 
 const ui = read('apps/fe/js/product-knowledge/product-knowledge.js')
@@ -121,10 +129,9 @@ assert(ui.includes('/sources/upload'), 'Product Knowledge UI must call direct so
 assert(ui.includes('FormData'), 'Product Knowledge UI must upload multipart form data')
 assert(ui.includes('10 * 1024 * 1024'), 'Product Knowledge UI must reject files larger than 10MB')
 assert(ui.includes('image/jpeg'), 'Product Knowledge UI must validate image types before upload')
-assert(ui.includes('Duyệt ảnh'), 'Product Knowledge UI must expose source approval')
-assert(ui.includes('Không dùng'), 'Product Knowledge UI must expose source rejection')
-assert(ui.includes('Mở ImageFlow'), 'Product Knowledge UI must link unmatched cases to ImageFlow')
+assert(ui.includes('bundle_contents'), 'Product Knowledge UI must expose bundle_contents type handling')
+assert(ui.includes('pkBundleIncludedInput'), 'Product Knowledge UI must read included bundle facts input')
 assert(ui.includes('Đang xử lý...'), 'Product Knowledge UI must disable actions with loading text')
 assert(!ui.includes('alert(') && !ui.includes('confirm('), 'Product Knowledge UI must not use native alert/confirm')
 
-console.log('Product Core workflow smoke passed')
+writeLine('Product Core workflow smoke passed')

@@ -5,6 +5,7 @@ import {
   dedupeIncomingItemsByOrder,
   orderItemExactKey
 } from '../apps/worker-api/src/routes/orders/status-workflow.js'
+import { writeLine } from './test-output.mjs'
 
 function orderItemDbExactKey(row) {
   return [
@@ -144,4 +145,4 @@ assert.deepEqual(cleanupResult, {
 })
 assert.deepEqual(dbRows.map(row => row.id), [11, 12, 13])
 
-console.log('order item duplicate guard tests passed')
+writeLine('order item duplicate guard tests passed')

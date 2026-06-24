@@ -7,6 +7,7 @@ import {
   orderCoreSourceMeta
 } from '../apps/worker-api/src/core/orders/read-core.js'
 import { mapMarketplaceOrderStatus } from '../apps/worker-api/src/core/orders/status-core.js'
+import { writeLine } from './test-output.mjs'
 
 const pendingOrder = normalizeOrderReadModel({
   order_id: '260518QJM5HP6U',
@@ -205,4 +206,4 @@ assert.equal(buildOrderLabelState({
   label_api_connected: 1
 }).label_status, 'eligible')
 
-console.log('order core guard tests passed')
+writeLine('order core guard tests passed')

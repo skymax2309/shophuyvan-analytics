@@ -4,6 +4,7 @@ import {
   calculateWeightedAverageCurrentCost,
   normalizePurchaseInput
 } from '../apps/worker-api/src/core/purchase/purchase-core.js'
+import { writeLine } from './test-output.mjs'
 
 const product = {
   sku_id: 'SKU-A',
@@ -87,4 +88,4 @@ const empty = calculateWeightedAverageCurrentCost([
 assert.equal(empty.current_cost, null, 'Hết tồn thì current_cost là null, không ép về 0')
 assert.equal(empty.cost_status, 'cost_missing')
 
-console.log('purchase-core regression passed')
+writeLine('purchase-core regression passed')

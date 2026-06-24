@@ -6,6 +6,7 @@ import {
   marketplaceContactFromLazadaOrder,
   normalizeVietnamPhone
 } from '../apps/worker-api/src/core/customer/contacts-core.js'
+import { writeLine } from './test-output.mjs'
 
 assert.equal(normalizeVietnamPhone('(+84)098 761 8905'), '0987618905')
 assert.equal(normalizeVietnamPhone('+84987618905'), '0987618905')
@@ -87,4 +88,4 @@ assert.match(
   'Customer Core phải upsert/merge contact thay vì replace dữ liệu cũ.'
 )
 
-console.log('customer contacts core ok')
+writeLine('customer contacts core ok')

@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { resolve } from 'node:path'
+import { writeLine } from './test-output.mjs'
 
 const root = resolve(import.meta.dirname, '..')
 const read = relativePath => readFileSync(resolve(root, relativePath), 'utf8')
@@ -47,4 +48,4 @@ assert.match(core, /lease_token = \?/, 'runner writes must verify lease ownershi
 assert.match(core, /result_invalid/, 'invalid AI output must not create Product Knowledge')
 assert.match(core, /knowledge_materialization_failed/, 'materialization failures must close the lease')
 
-console.log('Product Core AI job contract checks passed')
+writeLine('Product Core AI job contract checks passed')

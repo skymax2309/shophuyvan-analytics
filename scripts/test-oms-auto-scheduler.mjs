@@ -2,6 +2,7 @@ import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import path from 'node:path'
 import { buildOrderRunnerDiagnostic, nextWorkerCronSyncAt } from '../apps/worker-api/src/core/marketplace/shop-capability-core.js'
+import { writeLine } from './test-output.mjs'
 
 const cwd = process.cwd()
 const repo = path.basename(cwd) === 'worker-api' && path.basename(path.dirname(cwd)) === 'apps'
@@ -70,7 +71,7 @@ for (const action of ['pull_orders', 'refresh_status', 'sync_detail', 'sync_fina
 assert.match(ui, /Chưa từng chạy từ khi bật auto/, 'Modal phải nói rõ khi chưa từng chạy')
 assert.match(ui, /last_api_sync/, 'Modal phải render API sync diagnostic')
 
-console.log('test-oms-auto-scheduler: ok')
+writeLine('test-oms-auto-scheduler: ok')
 
 function read(path) {
   const target = /^[A-Za-z]:[\\/]/.test(path) ? path : `${repo}/${path}`

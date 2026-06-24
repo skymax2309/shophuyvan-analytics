@@ -17,6 +17,7 @@ import {
   resolveOrderDataSource,
   sellerCenterFallbackAllowed
 } from '../apps/worker-api/src/core/orders/order-data-source-resolver.js'
+import { writeLine } from './test-output.mjs'
 
 const repoFile = path => fileURLToPath(new URL(`../${path}`, import.meta.url))
 
@@ -148,4 +149,4 @@ const pythonParser = readFileSync('E:/shophuyvan-python-automation/oms_python/pl
 assert.ok(pythonParser.includes('resolve_detail_url_by_search'), 'Parser phải resolve URL bằng search khi chỉ có mã đơn')
 assert.ok(!pythonParser.includes('/portal/sale/order/{order_sn}'), 'Không được tự dựng URL detail từ order_sn')
 
-console.log('shopee seller detail core guard passed')
+writeLine('shopee seller detail core guard passed')

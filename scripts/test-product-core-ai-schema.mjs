@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { resolve } from 'node:path'
+import { writeLine } from './test-output.mjs'
 
 const root = resolve(import.meta.dirname, '..')
 const productMigrationPaths = [
@@ -84,4 +85,4 @@ const chatSql = readFileSync(resolve(root, chatMigrationPaths[0]), 'utf8')
 const docsChatSql = readFileSync(resolve(root, chatMigrationPaths[1]), 'utf8')
 assert.equal(docsChatSql, chatSql, 'docs chat migration must match app chat migration exactly')
 
-console.log('product core AI schema migration checks passed')
+writeLine('product core AI schema migration checks passed')

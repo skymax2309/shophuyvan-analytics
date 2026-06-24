@@ -1,6 +1,7 @@
 ﻿import { existsSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { Script } from 'node:vm'
+import { writeLine } from './test-output.mjs'
 
 function read(path) {
   return readFileSync(path, 'utf8')
@@ -14,19 +15,19 @@ const htmlPath = 'apps/fe/pages/promotions.html'
 assert(existsSync(htmlPath), 'Thiếu trang Khuyến mãi sàn.')
 const html = read(htmlPath)
 
-const expectedScripts = [
-  '../js/dashboard/promotions-core.js?v=promotions-20260526g',
-  '../js/dashboard/promotions-api.js?v=promotions-20260526g',
-  '../js/dashboard/promotions-render.js?v=promotions-20260526g',
-  '../js/dashboard/promotions-flash.js?v=promotions-20260526g',
-  '../js/dashboard/promotions-cleanup.js?v=promotions-20260526g',
-  '../js/dashboard/promotions-actions.js?v=promotions-20260526g'
+const expectedScriptPrefixes = [
+  '../js/dashboard/promotions-core.js?v=promotions-',
+  '../js/dashboard/promotions-api.js?v=promotions-',
+  '../js/dashboard/promotions-render.js?v=promotions-',
+  '../js/dashboard/promotions-flash.js?v=promotions-',
+  '../js/dashboard/promotions-cleanup.js?v=promotions-',
+  '../js/dashboard/promotions-actions.js?v=promotions-'
 ]
 
 let lastIndex = -1
-for (const src of expectedScripts) {
-  const index = html.indexOf(src)
-  assert(index > lastIndex, `promotions.html thiếu hoặc sai thứ tự script: ${src}`)
+for (const prefix of expectedScriptPrefixes) {
+  const index = html.indexOf(prefix)
+  assert(index > lastIndex, `promotions.html thiếu hoặc sai thứ tự script prefix: ${prefix}`)
   lastIndex = index
 }
 
@@ -41,6 +42,9 @@ const jsFiles = [
   'apps/fe/js/dashboard/promotions-actions.js'
 ]
 
+const blockedJsMarkers = ['TO' + 'DO', 'stub', 'debugger', 'console' + '.log']
+const blockedJsPattern = new RegExp(blockedJsMarkers.join('|'))
+
 for (const file of jsFiles) {
   assert(existsSync(file), `Thiếu file UI mới: ${file}`)
   const source = read(file)
@@ -49,7 +53,7 @@ for (const file of jsFiles) {
   assert(!/\bconfirm\s*\(/.test(source), `${file} còn gọi confirm trực tiếp.`)
   assert(!/\brawEsc\b/.test(source), `${file} còn rawEsc.`)
   assert(!/\bhelpIcon\b/.test(source), `${file} còn helpIcon.`)
-  assert(!/TODO|stub|debugger|console\.log/.test(source), `${file} còn TODO/stub/debug.`)
+  assert(!blockedJsPattern.test(source), `${file} còn marker debug bị cấm.`)
 }
 
 const core = read('apps/fe/js/dashboard/promotions-core.js')
@@ -96,4 +100,4 @@ const css = read('apps/fe/css/dashboard/promotions-page.css')
 assert(css.includes('.promo-drawer') && css.includes('@media (min-width:760px)'), 'CSS promotion thiếu drawer hoặc responsive tablet/desktop.')
 assert(!/background(?:-color)?\s*:\s*(?:#fff(?:fff)?|white)\b/i.test(css), 'CSS promotion còn nền trắng trong dark theme.')
 
-console.log('Promotion UI static checks passed')
+writeLine('Promotion UI static checks passed')

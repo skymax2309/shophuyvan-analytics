@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { buildOrderRunnerDiagnostic } from '../apps/worker-api/src/core/marketplace/shop-capability-core.js'
+import { writeLine } from './test-output.mjs'
 
 const shopeeApi = buildOrderRunnerDiagnostic({
   platform: 'shopee',
@@ -51,7 +52,7 @@ assert.match(adminRenderer, /Tem vận chuyển/, 'Admin phải hiện diagnosti
 assert.match(adminRenderer, /manual_required/, 'Admin phải hiện số đơn cần tải tem thủ công')
 assert.match(adminRenderer, /TikTok automation/, 'Admin phải hiện diagnostic TikTok runner')
 
-console.log('shop runner diagnostic guard passed')
+writeLine('shop runner diagnostic guard passed')
 
 function readFile(path) {
   return readFileSync(new URL(path, import.meta.url), 'utf8')

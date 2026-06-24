@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
+import { writeLine } from './test-output.mjs'
 
 const repoFile = path => fileURLToPath(new URL(`../${path}`, import.meta.url))
 const read = path => readFileSync(repoFile(path), 'utf8')
@@ -42,4 +43,4 @@ assert.ok(logisticsUi.includes('Timeline vận hành nội bộ'), 'Synthetic OM
 assert.ok(logisticsUi.includes('detailTrackingNumber'), 'Drawer header must use tracking_number from Tracking Core response when Order Core is stale')
 assert.ok(logisticsUi.includes('Đã có timeline vận chuyển'), 'API events must show positive tracking timeline state')
 
-console.log('oms tracking and home links guard passed')
+writeLine('oms tracking and home links guard passed')

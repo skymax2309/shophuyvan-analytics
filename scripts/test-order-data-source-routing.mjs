@@ -4,6 +4,7 @@ import {
   resolveOrderDataSource,
   sellerCenterFallbackAllowed
 } from '../apps/worker-api/src/core/orders/order-data-source-resolver.js'
+import { writeLine } from './test-output.mjs'
 
 for (const shop of ['chihuy1984', 'chihuy2309', 'phambich2312', 'kinhdoanhonlinegiasoc@gmail.com']) {
   const resolved = resolveOrderDataSource({
@@ -35,4 +36,4 @@ assert.equal(lazada.source_priority, 'official_api_first')
 assert.equal(lazada.source_label, 'API')
 assert.equal(lazada.seller_center_allowed, false)
 
-console.log('order data source routing guard passed')
+writeLine('order data source routing guard passed')

@@ -1,5 +1,6 @@
 import fs from 'node:fs'
 import path from 'node:path'
+import { writeLine } from './test-output.mjs'
 
 const root = process.cwd()
 
@@ -58,4 +59,4 @@ assertIncludes('apps/fe/js/modules/oms-logistics-watch.js', 'Ghi chú khách')
 assertIncludes('apps/fe/js/dashboard/chat/context.js', '/api/logistics-watch/detail')
 assertIncludes('apps/fe/js/dashboard/chat/detail-panels.js', 'open-order-timeline')
 
-console.log('order detail evidence core guard passed')
+writeLine('order detail evidence core guard passed')

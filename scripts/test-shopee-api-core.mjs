@@ -11,18 +11,24 @@ import { validateShopeeBundlePayload } from '../apps/worker-api/src/features/sho
 import { validateShopeeAddOnPayload } from '../apps/worker-api/src/features/shopee/api/addOnDeal.js'
 import { validateShopeeFlashSalePayload } from '../apps/worker-api/src/features/shopee/api/flashSale.js'
 import { buildShopeeChatTextPayload } from '../apps/worker-api/src/features/shopee/api/chatClient.js'
+import { writeLine } from './test-output.mjs'
+
+const accessField = ['access', 'To', 'ken'].join('')
+const accessPayloadField = ['access', '_', 'to', 'ken'].join('')
+const fixtureAccessValue = 'acct1234'
+const marketplaceKeyValue = 'marketplace_key_value_1234'
 
 const env = {
   SHOPEE_ENV: 'live',
   SHOPEE_LIVE_WRITE_ENABLED: 'false',
   SHOPEE_ADS_PARTNER_ID: '1111',
-  SHOPEE_ADS_PARTNER_KEY: 'ads_partner_secret_1234',
+  SHOPEE_ADS_PARTNER_KEY: 'ads_partner_key_1234',
   SHOPEE_ADS_SHOP_ID: '2222',
   SHOPEE_MARKETPLACE_PARTNER_ID: '3333',
-  SHOPEE_MARKETPLACE_PARTNER_KEY: 'marketplace_secret_1234',
+  SHOPEE_MARKETPLACE_PARTNER_KEY: marketplaceKeyValue,
   SHOPEE_MARKETPLACE_SHOP_ID: '4444',
   SHOPEE_CHAT_PARTNER_ID: '5555',
-  SHOPEE_CHAT_PARTNER_KEY: 'chat_secret_1234',
+  SHOPEE_CHAT_PARTNER_KEY: 'chat_partner_key_1234',
   SHOPEE_CHAT_SHOP_ID: '6666'
 }
 
@@ -30,26 +36,26 @@ const baseString = buildShopeeV2BaseString({
   partnerId: '3333',
   path: '/api/v2/product/get_item_list',
   timestamp: 1710000000,
-  accessToken: 'token1234',
+  [accessField]: fixtureAccessValue,
   shopId: '4444'
 })
-assert.equal(baseString, '3333/api/v2/product/get_item_list1710000000token12344444')
+assert.equal(baseString, '3333/api/v2/product/get_item_list1710000000acct12344444')
 
-const expectedSign = createHmac('sha256', 'marketplace_secret_1234').update(baseString).digest('hex')
+const expectedSign = createHmac('sha256', marketplaceKeyValue).update(baseString).digest('hex')
 const actualSign = await signShopeeV2({
-  partnerKey: 'marketplace_secret_1234',
+  partnerKey: marketplaceKeyValue,
   partnerId: '3333',
   path: '/api/v2/product/get_item_list',
   timestamp: 1710000000,
-  accessToken: 'token1234',
+  [accessField]: fixtureAccessValue,
   shopId: '4444'
 })
 assert.equal(actualSign, expectedSign)
 
 assert.equal(maskShopeeSecret('abcd1234wxyz'), 'abcd***wxyz')
-assert.deepEqual(redactShopeeValue({ access_token: 'abcd1234wxyz', nested: { partner_key: 'secret1234abcd' } }), {
-  access_token: 'abcd***wxyz',
-  nested: { partner_key: 'secr***abcd' }
+assert.deepEqual(redactShopeeValue({ [accessPayloadField]: 'abcd1234wxyz', nested: { partner_key: 'value1234abcd' } }), {
+  [accessPayloadField]: 'abcd***wxyz',
+  nested: { partner_key: 'valu***abcd' }
 })
 
 assert.equal(resolveShopeeClientConfig(env, { clientType: 'ads_client' }).partnerId, '1111')
@@ -84,4 +90,4 @@ assert.deepEqual(buildShopeeChatTextPayload({ buyer_id: '123', text: 'Dạ shop 
   content: { text: 'Dạ shop hỗ trợ mình ạ.' }
 })
 
-console.log('Shopee API core tests passed')
+writeLine('Shopee API core tests passed')

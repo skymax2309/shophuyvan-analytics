@@ -7,6 +7,7 @@ import {
   updateKnowledgeEntry
 } from '../apps/chat-worker-api/src/core/ai-knowledge-core.js'
 import { sanitizeApprovedLearningPair } from '../apps/chat-worker-api/src/core/ai-learning-sanitize-core.js'
+import { writeLine } from './test-output.mjs'
 
 const privatePair = sanitizeApprovedLearningPair({
   question: 'Em là Nguyễn Văn An, số 0909128999, email an@example.com, nhận tại 12 Nguyễn Trãi, Hà Nội.',
@@ -119,4 +120,4 @@ assert.equal(audit.some(item => item.action === 'knowledge_disabled'), true)
 assert.equal(audit.some(item => item.action === 'knowledge_updated'), true)
 assert.equal(audit.every(item => !String(item.question_preview || '').includes('0909128999')), true)
 
-console.log('chat AI approved learning guard passed')
+writeLine('chat AI approved learning guard passed')

@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
+import { writeLine } from './test-output.mjs'
 
 const repoFile = path => fileURLToPath(new URL(`../${path}`, import.meta.url))
 
@@ -21,4 +22,4 @@ assert.ok(omsRender.includes('openMapModal(JSON.parse(decodeURIComponent'), 'OMS
 const costResolution = readFileSync(repoFile('apps/worker-api/src/routes/orders/cost-resolution.js'), 'utf8')
 assert.ok(costResolution.includes('`${platform}|${shop}|${key}`'), 'Cost resolution must prefer platform/shop scoped combo map keys')
 
-console.log('combo map persistence guard passed')
+writeLine('combo map persistence guard passed')

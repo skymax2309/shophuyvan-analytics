@@ -8,6 +8,7 @@ import {
   getChatAiJob,
   heartbeatChatAiJob
 } from '../apps/chat-worker-api/src/core/chat-ai-job-core.js'
+import { writeLine } from './test-output.mjs'
 
 const root = resolve(import.meta.dirname, '..')
 const read = relativePath => readFileSync(resolve(root, relativePath), 'utf8')
@@ -124,4 +125,4 @@ const stored = await getChatAiJob(env, claimed.job.id)
 assert.equal(stored.status, 'done')
 assert.equal(stored.suggestion.id, 'ai-1')
 
-console.log('Chat AI job queue checks passed')
+writeLine('Chat AI job queue checks passed')

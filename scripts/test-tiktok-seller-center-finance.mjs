@@ -9,6 +9,7 @@ import {
 import { buildOrderFinanceTaxonomy } from '../apps/worker-api/src/core/orders/finance-taxonomy-core.js'
 import { chooseActualIncome } from '../apps/worker-api/src/core/orders/analytics-finance-core.js'
 import { buildOrderFeePhase1Snapshot } from '../apps/worker-api/src/core/orders/fee-phase1-core.js'
+import { writeLine } from './test-output.mjs'
 
 const ORDER_NO = '584098737148888997'
 const detailUrl = `https://seller-vn.tiktok.com/order/detail?order_no=${ORDER_NO}&shop_region=VN`
@@ -512,4 +513,4 @@ assert.equal(pendingTransactionFee.settlement, null)
 assert.equal(pendingTransactionRaw.tiktok_seller_center_detail.actual_income_available, false)
 assert.equal(pendingTransactionRaw.tiktok_seller_center_detail.settlement_total, 67755)
 
-console.log('test-tiktok-seller-center-finance: ok')
+writeLine('test-tiktok-seller-center-finance: ok')

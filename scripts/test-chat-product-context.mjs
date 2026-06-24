@@ -34,6 +34,30 @@ const approvedKnowledge = [
   }
 ]
 
+const approvedBundleKnowledge = [
+  {
+    id: 21,
+    product_key: '1_DUI_DEN_DK_K84::290174216058',
+    sku: '1_DUI_DEN_DK_K84',
+    model_key: '290174216058',
+    knowledge_type: 'bundle_contents',
+    title: 'Combo đi kèm',
+    content_text: 'Bộ sản phẩm gồm: bóng đèn. Không kèm: pin.',
+    content_json: {
+      included_items: ['bóng đèn'],
+      excluded_items: ['pin'],
+      operator_note: 'Chỉ trả lời theo fact đã duyệt.'
+    },
+    structured_facts: {
+      included_items: ['bóng đèn'],
+      excluded_items: ['pin'],
+      operator_note: 'Chỉ trả lời theo fact đã duyệt.'
+    },
+    approval_status: 'approved',
+    approved_verbatim: 0
+  }
+]
+
 function product() {
   return {
     product_key: 'SKU1234::MODEL-A',
@@ -48,6 +72,22 @@ function product() {
   }
 }
 
+function bundledProduct() {
+  return {
+    product_key: '1_DUI_DEN_DK_K84::290174216058',
+    sku: '1_DUI_DEN_DK_K84',
+    model_key: '290174216058',
+    name: '1 ĐUI ĐÈN DK K84',
+    variation_name: '1 ĐUI ĐÈN DK K84',
+    source: 'product_core',
+    confidence: 'verified',
+    platform: 'shopee',
+    shop_id: 'shop-1',
+    platform_product_id: '2907252325',
+    price: '85000'
+  }
+}
+
 async function coreFetch(url, options = {}) {
   const parsed = new URL(url)
   if (parsed.pathname === '/api/core/products/by-sku/SKU1234') {
@@ -55,7 +95,10 @@ async function coreFetch(url, options = {}) {
   }
   if (parsed.pathname === '/api/core/products/search') {
     const query = parsed.searchParams.get('q') || ''
-    return Response.json({ ok: true, products: query.includes('SKU1234') ? [product()] : [] })
+    const products = []
+    if (query.includes('SKU1234')) products.push(product())
+    if (query.includes('2907252325') || query.includes('DUI DEN') || query.includes('ĐUI ĐÈN')) products.push(bundledProduct())
+    return Response.json({ ok: true, products })
   }
   if (parsed.pathname === '/api/product-core/products/SKU1234/visual-dna') {
     return Response.json({
@@ -72,6 +115,12 @@ async function coreFetch(url, options = {}) {
   if (parsed.pathname === '/api/product-core/products/SKU1234/knowledge') {
     return Response.json({ ok: true, knowledge: approvedKnowledge })
   }
+  if (parsed.pathname === '/api/product-core/products/1_DUI_DEN_DK_K84/visual-dna') {
+    return Response.json({ ok: false, error: 'not_found' }, { status: 404 })
+  }
+  if (parsed.pathname === '/api/product-core/products/1_DUI_DEN_DK_K84/knowledge') {
+    return Response.json({ ok: true, knowledge: approvedBundleKnowledge })
+  }
   if (parsed.pathname === '/api/product-core/unmatched-candidates' && options.method === 'POST') {
     const body = JSON.parse(options.body)
     unmatchedWrites.push(body)
@@ -84,8 +133,7 @@ async function coreFetch(url, options = {}) {
 }
 
 const env = {
-  CORE_FETCH: coreFetch,
-  CHAT_PRODUCT_CORE_API_TOKEN: 'test-service-token'
+  CORE_FETCH: coreFetch
 }
 
 const unauthenticated = await handleProductContextRoute(new Request('https://chat.test/api/chat/product-context/resolve', {
@@ -111,7 +159,7 @@ assert.equal(
 )
 
 const wiringWithVietnameseAccents = await resolveProductContext(env, {
-  text: 'SKU1234 \u0111\u1ea5u d\u00e2y th\u1ebf n\u00e0o?',
+  text: 'SKU1234 đấu dây thế nào?',
   channel: 'shopee',
   shop_id: 'shop-1'
 })
@@ -146,6 +194,38 @@ assert.equal(unmatched.answer_mode, 'ask_clarification')
 assert.equal(unmatchedWrites.length, 1)
 assert.equal(unmatched.unmatched_candidate.match_status, 'new')
 
+const bundledQuestion = await resolveProductContext(env, {
+  channel: 'shopee',
+  shop_id: 'shop-1',
+  messages: [
+    {
+      id: 'msg-product-card',
+      sender_type: 'customer',
+      text: '[Sản phẩm] 2907252325',
+      product_ids: ['2907252325']
+    },
+    {
+      id: 'msg-bundle-question',
+      sender_type: 'customer',
+      text: 'Đui đèn này có bán kèm với bóng đèn không',
+      product_ids: ['2907252325']
+    }
+  ]
+})
+assert.equal(bundledQuestion.match.matched, true)
+assert.equal(bundledQuestion.match.sku, '1_DUI_DEN_DK_K84')
+assert.equal(bundledQuestion.answer_mode, 'product_core_fact')
+assert.equal(bundledQuestion.risk_flags.includes('approved_knowledge_missing'), false)
+assert.equal(bundledQuestion.bundle_fact?.included_items?.[0], 'bóng đèn')
+assert.match(
+  productContextControlledReply(bundledQuestion),
+  /có kèm bóng đèn/i
+)
+assert.doesNotMatch(
+  productContextControlledReply(bundledQuestion),
+  /sku|model|ảnh rõ|đang kiểm tra lại combo/i
+)
+
 const evidenceEnv = {}
 const evidence = await saveAiAnswerEvidence(evidenceEnv, {
   suggestion_id: 'ai-test-1',
@@ -159,8 +239,7 @@ assert.equal(evidence.evidence.answer_text_hash.length, 64)
 assert.equal(evidenceEnv.__CHAT_CORE_MEMORY.ai_answer_evidence.length, 1)
 
 const suggestionEnv = {
-  CORE_FETCH: coreFetch,
-  CHAT_PRODUCT_CORE_API_TOKEN: 'test-service-token'
+  CORE_FETCH: coreFetch
 }
 const suggestion = await suggestChatReply(suggestionEnv, {
   text: 'Cho mình sơ đồ đấu điện SKU1234',
@@ -176,4 +255,67 @@ assert.equal(suggestion.policy.allowed_to_send, false)
 assert.equal(suggestion.auto_send, false)
 assert.equal(suggestion.answer_evidence.ok, true)
 
-console.log('Chat Product Context and suggest-only evidence passed')
+const probeEnv = {
+  CORE_FETCH: coreFetch,
+  __CHAT_CORE_MEMORY: {
+    conversations: [{
+      id: 'conv-probe',
+      channel: 'shopee',
+      shop_id: 'shop-1',
+      customer_id: 'cust-1',
+      shop_chat_mode: 'api',
+      send_capability: 'bridge',
+      sync_capability: 'polling_api',
+      status: 'open'
+    }],
+    messages: [
+      {
+        id: 'msg-customer-1',
+        conversation_id: 'conv-probe',
+        sender_type: 'customer',
+        text: 'SKU1234 dùng được không?',
+        product_ids: ['SKU1234'],
+        created_at: '2026-06-23T09:00:00.000Z'
+      },
+      {
+        id: 'msg-shop-1',
+        conversation_id: 'conv-probe',
+        sender_type: 'shop',
+        text: 'Shop đã nhận tin, sẽ kiểm tra giúp mình ạ.',
+        created_at: '2026-06-23T09:01:00.000Z'
+      }
+    ],
+    settings: {
+      ai_mode: 'auto_send_guarded',
+      allow_auto_send: true,
+      restricted_keywords: [],
+      chat_ai_agent_config: {
+        mode: 'auto_send_guarded',
+        evidence_required: true,
+        auto_send_delay_seconds: 15
+      }
+    },
+    ai_suggestions: [],
+    ai_knowledge_base: [],
+    ai_answer_evidence: []
+  }
+}
+
+const probe = await suggestChatReply(probeEnv, {
+  conversation_id: 'conv-probe',
+  __probe_only: true,
+  __probe_pretend_latest_customer: true,
+  __ai_generation: {
+    provider: 'pool_scheduler',
+    text: 'Dạ SKU1234 dùng được ạ.'
+  }
+})
+assert.equal(probe.ok, true)
+assert.equal(probe.probe_only, true)
+assert.equal(probe.probe.actual_latest_sender_type, 'shop')
+assert.equal(probe.probe.blocked_only_by_latest_message, true)
+assert.equal(probe.auto_send_readiness.eligible, true)
+assert.equal(probe.policy.allowed_to_send, true)
+assert.equal(probe.auto_send, true)
+assert.equal(probeEnv.__CHAT_CORE_MEMORY.ai_suggestions.length, 0)
+assert.equal(probeEnv.__CHAT_CORE_MEMORY.ai_answer_evidence.length, 0)

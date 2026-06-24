@@ -1,4 +1,5 @@
 import { compactLegacyZaloBrowserAliases } from '../apps/chat-worker-api/src/core/zalo-legacy-dedupe-core.js'
+import { writeJson } from './test-output.mjs'
 
 function zaloMessage(overrides = {}) {
   return {
@@ -134,7 +135,7 @@ if (noTimeOnlyCollapsed.length !== 1) {
   throw new Error(`zalo_no_time_aliases_must_collapse:${noTimeOnlyCollapsed.map(item => item.id).join(',')}`)
 }
 
-console.log(JSON.stringify({
+writeJson({
   ok: true,
   image_alias_rows: imageAliasRows.length,
   explicit_date_rows: explicitDifferentDates.length,
@@ -142,4 +143,4 @@ console.log(JSON.stringify({
   preferred_direction: explicitDirectionPreferred[0].sender_type,
   no_time_with_timed_rows: noTimeAliasesHiddenWhenTimedRowExists.length,
   no_time_only_rows: noTimeOnlyCollapsed.length
-}, null, 2))
+})

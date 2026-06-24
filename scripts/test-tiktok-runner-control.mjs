@@ -1,5 +1,6 @@
 ﻿import { existsSync, readFileSync } from 'node:fs'
 import path from 'node:path'
+import { writeLine } from './test-output.mjs'
 
 const cwd = process.cwd()
 const repo = path.basename(cwd) === 'worker-api' && path.basename(path.dirname(cwd)) === 'apps'
@@ -121,5 +122,5 @@ assert(adminRender.includes('TikTok automation'), 'Admin renderer must show TikT
 assert(adminRender.includes('Runner type'), 'Admin renderer must show runner type')
 assert(adminRender.includes('Cần đăng nhập TikTok Seller Center cho profile automation'), 'Admin renderer must show login-required message')
 
-console.log('test-tiktok-runner-control: ok')
+writeLine('test-tiktok-runner-control: ok')
 

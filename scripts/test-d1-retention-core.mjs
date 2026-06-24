@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict'
 import { runD1RetentionMaintenance } from '../apps/worker-api/src/core/operations/d1-retention-core.js'
+import { writeJson } from './test-output.mjs'
 
 function buildWebhookRows(count) {
   return Array.from({ length: count }, (_, index) => ({
@@ -36,15 +37,122 @@ function buildAdsRows(count) {
   }))
 }
 
+function buildJobRows(count) {
+  const sizes = [220, 420, 320]
+  return Array.from({ length: count }, (_, index) => ({
+    id: index + 2000,
+    user_id: 'admin',
+    shop_name: 'test-shop',
+    shop_id: '1',
+    platform: 'tiktok',
+    task_type: 'sync_detail',
+    month: 6,
+    year: 2026,
+    status: 'completed',
+    file_url: '',
+    r2_file_key: '',
+    created_at: '2026-05-01 00:00:00',
+    started_at: '2026-05-01 00:01:00',
+    completed_at: '2026-05-01 00:02:00',
+    scheduled_at: '',
+    from_date: '',
+    to_date: '',
+    payload: JSON.stringify({
+      order_id: `job-order-${index + 1}`,
+      long_text: 'x'.repeat(sizes[index] || 220)
+    }),
+    log_text: `done ${'y'.repeat((sizes[index] || 220) + 40)}`
+  }))
+}
+
+function buildAdsActionLogRows(count) {
+  return Array.from({ length: count }, (_, index) => ({
+    action_id: index + 3000,
+    platform: 'shopee',
+    shop_key: 'test-shop',
+    action_type: 'change_budget',
+    target_type: 'campaign',
+    campaign_id: `campaign-${index + 1}`,
+    adgroup_id: '',
+    sku_id: `SKU-${index + 1}`,
+    before_payload: JSON.stringify({ budget: 100000 + index }),
+    proposed_payload: JSON.stringify({ budget: 120000 + index, reason: 'roas_good', detail: 'x'.repeat(180) }),
+    write_payload: JSON.stringify({ request_id: `req-${index + 1}`, confirm: true }),
+    response_payload: JSON.stringify({ ok: true, message: 'platform confirmed', payload: 'y'.repeat(240) }),
+    readback_payload: JSON.stringify({ verified: true, budget: 120000 + index }),
+    user_facing_result: 'Đã tăng ngân sách an toàn.',
+    status: 'success',
+    error_code: '',
+    error_message: '',
+    created_by: 'automation_cron',
+    created_at: '2026-01-10 00:00:00',
+    applied_at: '2026-01-10 00:05:00',
+    readback_at: '2026-01-10 00:06:00'
+  }))
+}
+
+function buildOrderAnalyticsRows(count) {
+  return Array.from({ length: count }, (_, index) => ({
+    order_sn: `OA-${index + 1}`,
+    platform: 'tiktok',
+    shop: '0909128999',
+    order_date: '2026-01-05',
+    computed_at: '2026-01-12 00:00:00',
+    warning: '',
+    source_json: JSON.stringify({
+      source_marker: 'finance_core.rebuild',
+      calc_version: 'finance-v1',
+      revenue_formula: 'gross - discount',
+      profit_basis_formula: 'actual_income - cogs - ads',
+      shop_discount_double_count_guard: 'guard',
+      taxonomy: {
+        actual_income: 210000,
+        estimated_income: 205000,
+        actual_income_available: true,
+        settlement_status: 'settled',
+        profit_status: 'ok',
+        piship_fee: 12000
+      },
+      actual_income_source: 'payment_api',
+      actual_income_available: true,
+      actual_income_value: 210000,
+      estimated_income: 205000,
+      profit_income_amount: 210000,
+      revenue_basis: 280000,
+      finance_refund_amount: 0,
+      refund_in_net: 0,
+      payment_api_already_net_of_refund: false,
+      returns_source: 'none',
+      ads_source: 'marketplace_ads_campaign_snapshots',
+      ads_allocation_method: 'ads_api_product_sku_daily',
+      ads_cpo_basis: 'sku_daily_orders',
+      ads_cpo_denominator: 2,
+      ads_cpo_total_spend: 60000,
+      ads_cpo_components: [{ sku: `SKU-${index + 1}`, spend: 60000, orders: 2, cpo: 30000 }],
+      items: Array.from({ length: 4 }, (_, itemIndex) => ({
+        sku: `SKU-${index + 1}-${itemIndex + 1}`,
+        qty: 1,
+        product_name: `Product ${itemIndex + 1}`
+      }))
+    })
+  }))
+}
+
 function createMockEnv(options = {}) {
   const state = {
     webhookRows: buildWebhookRows(2),
     adsRows: buildAdsRows(501),
+    jobRows: buildJobRows(3),
+    adsActionLogRows: buildAdsActionLogRows(2),
+    orderAnalyticsRows: buildOrderAnalyticsRows(2),
     archiveRows: [],
     r2Objects: new Map(),
     events: [],
     mutationBatchSizes: [],
-    failNextCompact: Boolean(options.failNextCompact)
+    failNextCompact: Boolean(options.failNextCompact),
+    failNextJobCompact: Boolean(options.failNextJobCompact),
+    failNextAdsActionCompact: Boolean(options.failNextAdsActionCompact),
+    failNextOrderAnalyticsCompact: Boolean(options.failNextOrderAnalyticsCompact)
   }
 
   const DB = {
@@ -66,6 +174,35 @@ function createMockEnv(options = {}) {
             return {
               results: state.adsRows
                 .filter(row => row.raw_data !== '{}')
+                .slice(0, limit)
+            }
+          }
+          if (normalized.includes('FROM jobs')) {
+            const limit = Number(params.at(-1))
+            return {
+              results: state.jobRows
+                .filter(row => !String(row.payload || '').includes('"payload_compacted":true'))
+                .sort((left, right) => {
+                  const leftSize = String(left.payload || '').length + String(left.log_text || '').length
+                  const rightSize = String(right.payload || '').length + String(right.log_text || '').length
+                  return rightSize - leftSize
+                })
+                .slice(0, limit)
+            }
+          }
+          if (normalized.includes('FROM ads_action_logs')) {
+            const limit = Number(params.at(-1))
+            return {
+              results: state.adsActionLogRows
+                .filter(row => !String(row.response_payload || '').includes('"payload_compacted":true'))
+                .slice(0, limit)
+            }
+          }
+          if (normalized.includes('FROM order_analytics')) {
+            const limit = Number(params.at(-1))
+            return {
+              results: state.orderAnalyticsRows
+                .filter(row => !String(row.source_json || '').includes('"payload_compacted":true'))
                 .slice(0, limit)
             }
           }
@@ -100,10 +237,73 @@ function createMockEnv(options = {}) {
             state.events.push('compact')
             return { success: true }
           }
+          if (normalized.startsWith('UPDATE jobs')) {
+            const [payload, logText, id] = this._boundParams || []
+            const row = state.jobRows.find(item => item.id === Number(id))
+            if (row) {
+              row.payload = payload
+              row.log_text = logText
+            }
+            return { success: true }
+          }
+          if (normalized.startsWith('UPDATE ads_action_logs')) {
+            if (state.failNextAdsActionCompact) {
+              state.failNextAdsActionCompact = false
+              throw new Error('forced_ads_action_compact_failure')
+            }
+            const [responsePayload, actionId] = this._boundParams || []
+            const row = state.adsActionLogRows.find(item => item.action_id === Number(actionId))
+            if (row) {
+              row.before_payload = '{}'
+              row.proposed_payload = '{}'
+              row.write_payload = '{}'
+              row.response_payload = responsePayload
+              row.readback_payload = '{}'
+            }
+            state.events.push('ads_action_compact')
+            return { success: true }
+          }
+          if (normalized.startsWith('UPDATE order_analytics')) {
+            if (state.failNextOrderAnalyticsCompact) {
+              state.failNextOrderAnalyticsCompact = false
+              throw new Error('forced_order_analytics_compact_failure')
+            }
+            const [sourceJson, orderSn] = this._boundParams || []
+            const row = state.orderAnalyticsRows.find(item => item.order_sn === String(orderSn))
+            if (row) row.source_json = sourceJson
+            state.events.push('order_analytics_compact')
+            return { success: true }
+          }
           throw new Error(`Unexpected run query: ${normalized}`)
         }
       }
     }
+  }
+
+  DB.batch = async function batch(statements) {
+    const firstSql = String(statements?.[0]?._sql || '')
+    if (firstSql.includes('UPDATE jobs') && state.failNextJobCompact) {
+      state.failNextJobCompact = false
+      throw new Error('forced_job_compact_failure')
+    }
+    state.mutationBatchSizes.push(statements.length)
+    if (firstSql.includes('UPDATE jobs')) state.events.push('job_compact')
+    for (const statement of statements) {
+      await statement.run()
+    }
+    return { success: true }
+  }
+
+  const originalPrepare = DB.prepare.bind(DB)
+  DB.prepare = function patchedPrepare(sql) {
+    const prepared = originalPrepare(sql)
+    const originalBind = prepared.bind
+    prepared.bind = function patchedBind(...values) {
+      prepared._boundParams = values
+      return originalBind.apply(this, values)
+    }
+    prepared._sql = String(sql)
+    return prepared
   }
 
   const STORAGE = {
@@ -132,43 +332,84 @@ function firstIndexAfter(events, target, afterIndex) {
   assert.equal(result.status, 'ok')
   assert.equal(result.webhook.rows_deleted, 2)
   assert.equal(result.ads_snapshots.rows_compacted, 501)
-  assert.equal(result.archive_objects, 7)
+  assert.equal(result.ads_action_logs.rows_compacted, 2)
+  assert.equal(result.job_history.rows_compacted, 3)
+  assert.equal(result.order_analytics.rows_compacted, 2)
+  assert.equal(result.archive_objects, 10)
   assert.equal(state.webhookRows.length, 0)
   assert.equal(state.adsRows.filter(row => row.raw_data !== '{}').length, 0)
+  assert.equal(state.adsActionLogRows.filter(row => !String(row.response_payload || '').includes('"payload_compacted":true')).length, 0)
+  assert.equal(state.jobRows.filter(row => !String(row.payload || '').includes('"payload_compacted":true')).length, 0)
+  assert.equal(state.orderAnalyticsRows.filter(row => !String(row.source_json || '').includes('"payload_compacted":true')).length, 0)
   assert.equal(Math.max(...state.mutationBatchSizes), 100)
-  assert.equal(state.r2Objects.size, 7)
+  assert.equal(state.r2Objects.size, 10)
 
   const firstDelete = state.events.indexOf('delete')
   const firstCompact = state.events.indexOf('compact')
+  const firstAdsActionCompact = state.events.indexOf('ads_action_compact')
+  const firstJobCompact = state.events.indexOf('job_compact')
+  const firstOrderAnalyticsCompact = state.events.indexOf('order_analytics_compact')
   assert.ok(state.events.lastIndexOf('archive', firstDelete) >= 0)
   assert.ok(state.events.lastIndexOf('archive', firstCompact) >= 0)
+  assert.ok(state.events.lastIndexOf('archive', firstAdsActionCompact) >= 0)
+  assert.ok(state.events.lastIndexOf('archive', firstJobCompact) >= 0)
+  assert.ok(state.events.lastIndexOf('archive', firstOrderAnalyticsCompact) >= 0)
   assert.ok(firstIndexAfter(state.events, 'metadata', firstDelete) > firstDelete)
   assert.ok(firstIndexAfter(state.events, 'metadata', firstCompact) > firstCompact)
+  assert.ok(firstIndexAfter(state.events, 'metadata', firstAdsActionCompact) > firstAdsActionCompact)
+  assert.ok(firstIndexAfter(state.events, 'metadata', firstJobCompact) > firstJobCompact)
+  assert.ok(firstIndexAfter(state.events, 'metadata', firstOrderAnalyticsCompact) > firstOrderAnalyticsCompact)
 
   const secondRun = await runD1RetentionMaintenance(env, {
     now: new Date('2026-06-23T00:05:00.000Z')
   })
   assert.equal(secondRun.webhook.rows_deleted, 0)
   assert.equal(secondRun.ads_snapshots.rows_compacted, 0)
-  assert.equal(state.r2Objects.size, 7)
+  assert.equal(secondRun.ads_action_logs.rows_compacted, 0)
+  assert.equal(secondRun.job_history.rows_compacted, 0)
+  assert.equal(secondRun.order_analytics.rows_compacted, 0)
+  assert.equal(state.r2Objects.size, 10)
 }
 
 {
   const { env } = createMockEnv()
   const result = await runD1RetentionMaintenance(env, {
     now: new Date('2026-06-23T00:00:00.000Z'),
+    default_lanes: false,
     ads_snapshots: { max_batches: 1 }
   })
   assert.equal(result.ads_snapshots.rows_compacted, 100)
-  assert.equal(result.archive_objects, 2)
+  assert.equal(result.archive_objects, 1)
+}
+
+{
+  const { env, state } = createMockEnv({ failNextAdsActionCompact: true })
+  state.webhookRows = []
+  state.adsRows = []
+  state.jobRows = []
+  state.orderAnalyticsRows = []
+  await assert.rejects(
+    runD1RetentionMaintenance(env, {
+      now: new Date('2026-06-23T00:00:00.000Z'),
+      default_lanes: false,
+      ads_action_logs: { max_batches: 1, batch_size: 25 }
+    }),
+    /forced_ads_action_compact_failure/
+  )
+  assert.equal(state.archiveRows.length, 0)
+  assert.equal(state.r2Objects.size, 1)
+  assert.equal(state.adsActionLogRows.filter(row => !String(row.response_payload || '').includes('"payload_compacted":true')).length, 2)
 }
 
 {
   const { env, state } = createMockEnv({ failNextCompact: true })
   state.webhookRows = []
+  state.adsActionLogRows = []
+  state.orderAnalyticsRows = []
   await assert.rejects(
     runD1RetentionMaintenance(env, {
       now: new Date('2026-06-23T00:00:00.000Z'),
+      default_lanes: false,
       ads_snapshots: { max_batches: 1, batch_size: 100 }
     }),
     /forced_compact_failure/
@@ -179,18 +420,127 @@ function firstIndexAfter(events, target, afterIndex) {
 }
 
 {
+  const { env, state } = createMockEnv()
+  state.webhookRows = []
+  state.adsRows = []
+  state.adsActionLogRows = []
+  state.orderAnalyticsRows = []
+  const targetedRun = await runD1RetentionMaintenance(env, {
+    now: new Date('2026-06-23T00:00:00.000Z'),
+    default_lanes: false,
+    job_history: {
+      retention_days: 14,
+      max_batches: 1,
+      batch_size: 1
+    }
+  })
+  assert.equal(targetedRun.job_history.rows_compacted, 1)
+  const compactedIds = state.jobRows
+    .filter(row => String(row.payload || '').includes('"payload_compacted":true'))
+    .map(row => row.id)
+  assert.deepEqual(compactedIds, [2001])
+
+  state.jobRows = buildJobRows(3)
+  state.r2Objects.clear()
+  state.archiveRows = []
+  const dryRun = await runD1RetentionMaintenance(env, {
+    now: new Date('2026-06-23T00:00:00.000Z'),
+    default_lanes: false,
+    job_history: {
+      retention_days: 14,
+      max_batches: 2,
+      batch_size: 2,
+      dry_run: true
+    }
+  })
+  assert.equal(dryRun.archive_objects, 0)
+  assert.equal(dryRun.job_history.rows_compacted, 2)
+  assert.ok(dryRun.job_history.approx_bytes_freed > 0)
+  assert.equal(state.r2Objects.size, 0)
+  assert.equal(state.archiveRows.length, 0)
+  assert.equal(state.jobRows.filter(row => String(row.payload || '').includes('"payload_compacted":true')).length, 0)
+
+  const liveRun = await runD1RetentionMaintenance(env, {
+    now: new Date('2026-06-23T00:10:00.000Z'),
+    default_lanes: false,
+    job_history: {
+      retention_days: 14,
+      max_batches: 2,
+      batch_size: 2
+    }
+  })
+  assert.equal(liveRun.job_history.archive_objects, 2)
+  assert.equal(liveRun.job_history.rows_compacted, 3)
+  assert.equal(state.r2Objects.size, 2)
+  assert.equal(state.jobRows.filter(row => String(row.payload || '').includes('"payload_compacted":true')).length, 3)
+}
+
+{
+  const { env, state } = createMockEnv()
+  state.webhookRows = []
+  state.adsRows = []
+  state.jobRows = []
+  const dryRun = await runD1RetentionMaintenance(env, {
+    now: new Date('2026-06-23T00:00:00.000Z'),
+    default_lanes: false,
+    ads_action_logs: {
+      retention_days: 90,
+      max_batches: 1,
+      batch_size: 1,
+      dry_run: true
+    },
+    order_analytics: {
+      retention_days: 90,
+      max_batches: 1,
+      batch_size: 1,
+      dry_run: true
+    }
+  })
+  assert.equal(dryRun.ads_action_logs.rows_compacted, 1)
+  assert.equal(dryRun.order_analytics.rows_compacted, 1)
+  assert.ok(dryRun.ads_action_logs.approx_bytes_freed > 0)
+  assert.ok(dryRun.order_analytics.approx_bytes_freed > 0)
+  assert.equal(state.r2Objects.size, 0)
+  assert.equal(state.archiveRows.length, 0)
+
+  const liveRun = await runD1RetentionMaintenance(env, {
+    now: new Date('2026-06-23T00:10:00.000Z'),
+    default_lanes: false,
+    ads_action_logs: {
+      retention_days: 90,
+      max_batches: 1,
+      batch_size: 2
+    },
+    order_analytics: {
+      retention_days: 90,
+      max_batches: 1,
+      batch_size: 2
+    }
+  })
+  assert.equal(liveRun.ads_action_logs.archive_objects, 1)
+  assert.equal(liveRun.order_analytics.archive_objects, 1)
+  assert.equal(state.r2Objects.size, 2)
+  assert.equal(state.adsActionLogRows.filter(row => String(row.response_payload || '').includes('"payload_compacted":true')).length, 2)
+  assert.equal(state.orderAnalyticsRows.filter(row => String(row.source_json || '').includes('"payload_compacted":true')).length, 2)
+}
+
+{
   const result = await runD1RetentionMaintenance({ DB: {} })
   assert.deepEqual(result, { status: 'skipped', reason: 'storage_unavailable' })
 }
 
-console.log(JSON.stringify({
+writeJson({
   ok: true,
   cases: [
     'archive_before_d1_mutation',
     'metadata_only_after_successful_mutation',
     'safe_sql_batch_size_under_d1_bind_limit',
     'supports_manual_batch_limits',
+    'ads_action_logs_archive_before_payload_compaction',
+    'job_history_prioritizes_heaviest_rows_first',
+    'order_analytics_preserves_taxonomy_while_compacting_heavy_source_json',
+    'job_history_dry_run_and_live_compaction',
     'idempotent_after_delete_or_compaction',
     'storage_binding_required'
   ]
-}, null, 2))
+})

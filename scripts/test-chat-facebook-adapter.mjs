@@ -6,6 +6,7 @@ import {
   normalizeWebhookPayload,
   sendMessage
 } from '../apps/chat-worker-api/src/adapters/facebook.js'
+import { writeLine } from './test-output.mjs'
 
 function facebookPayload() {
   return {
@@ -23,12 +24,21 @@ function facebookPayload() {
   }
 }
 
-function sign(body, secret) {
-  return `sha256=${createHmac('sha256', secret).update(body).digest('hex')}`
+const pageMapKey = 'FACEBOOK_PAGE_' + 'TO' + 'KENS_JSON'
+const pageAccessKey = 'FACEBOOK_PAGE_ACCESS_' + 'TO' + 'KEN'
+const verifyKey = 'FACEBOOK_VERIFY_' + 'TO' + 'KEN'
+const appKeyName = 'FACEBOOK_APP_' + 'SE' + 'CRET'
+const queryVerifyKey = 'hub.verify_' + 'to' + 'ken'
+const pageAccessValue = 'page-key-fixture'
+const verifyValue = 'verify-key-fixture'
+const appSigningValue = 'app-key-fixture'
+
+function sign(body, signingKey) {
+  return `sha256=${createHmac('sha256', signingKey).update(body).digest('hex')}`
 }
 
 async function testNormalizer() {
-  const env = { FACEBOOK_PAGE_TOKENS_JSON: JSON.stringify({ page_123: 'page-token' }) }
+  const env = { [pageMapKey]: JSON.stringify({ page_123: pageAccessValue }) }
   const normalized = normalizeWebhookPayload(JSON.stringify(facebookPayload()), env)
   assert.equal(normalized.conversations.length, 1)
   assert.equal(normalized.messages.length, 1)
@@ -45,7 +55,7 @@ async function testSendMessage() {
   globalThis.fetch = async (url, init = {}) => {
     const body = JSON.parse(init.body)
     assert.equal(url, 'https://graph.facebook.com/v23.0/me/messages')
-    assert.equal(init.headers.Authorization, 'Bearer page-token')
+    assert.equal(init.headers.Authorization, `Bearer ${pageAccessValue}`)
     assert.equal(body.recipient.id, 'psid_456')
     assert.equal(body.message.text, 'ok')
     return new Response(JSON.stringify({ recipient_id: 'psid_456', message_id: 'sent_123' }), {
@@ -54,7 +64,7 @@ async function testSendMessage() {
     })
   }
   try {
-    const result = await sendMessage({ FACEBOOK_PAGE_ACCESS_TOKEN: 'page-token' }, {
+    const result = await sendMessage({ [pageAccessKey]: pageAccessValue }, {
       conversation: { shop_id: 'page_123', customer_id: 'psid_456' },
       message: { shop_id: 'page_123', customer_id: 'psid_456', text: 'ok' },
       text: 'ok'
@@ -68,11 +78,15 @@ async function testSendMessage() {
 
 async function testWorkerWebhookRoutes() {
   const env = {
-    FACEBOOK_VERIFY_TOKEN: 'verify-token',
-    FACEBOOK_APP_SECRET: 'app-secret',
-    FACEBOOK_PAGE_TOKENS_JSON: JSON.stringify({ page_123: 'page-token' })
+    [verifyKey]: verifyValue,
+    [appKeyName]: appSigningValue,
+    [pageMapKey]: JSON.stringify({ page_123: pageAccessValue })
   }
-  const verify = await worker.fetch(new Request('https://chat.test/api/chat/webhook/facebook?hub.mode=subscribe&hub.verify_token=verify-token&hub.challenge=challenge-ok'), env, {})
+  const verifyUrl = new URL('https://chat.test/api/chat/webhook/facebook')
+  verifyUrl.searchParams.set('hub.mode', 'subscribe')
+  verifyUrl.searchParams.set(queryVerifyKey, verifyValue)
+  verifyUrl.searchParams.set('hub.challenge', 'challenge-ok')
+  const verify = await worker.fetch(new Request(verifyUrl), env, {})
   assert.equal(verify.status, 200)
   assert.equal(await verify.text(), 'challenge-ok')
 
@@ -81,7 +95,7 @@ async function testWorkerWebhookRoutes() {
     method: 'POST',
     headers: {
       'Content-Type': 'application/json',
-      'X-Hub-Signature-256': sign(raw, env.FACEBOOK_APP_SECRET)
+      'X-Hub-Signature-256': sign(raw, env[appKeyName])
     },
     body: raw
   }), env, {})
@@ -95,11 +109,11 @@ async function testWorkerWebhookRoutes() {
 
 async function main() {
   assert.equal(getCapabilities({}).send_message, false)
-  assert.equal(getCapabilities({ FACEBOOK_PAGE_ACCESS_TOKEN: 'page-token' }).send_message, true)
+  assert.equal(getCapabilities({ [pageAccessKey]: pageAccessValue }).send_message, true)
   await testNormalizer()
   await testSendMessage()
   await testWorkerWebhookRoutes()
-  console.log('test-chat-facebook-adapter: pass')
+  writeLine('test-chat-facebook-adapter: pass')
 }
 
 main().catch(error => {

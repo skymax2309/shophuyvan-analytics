@@ -10,6 +10,7 @@ import {
 import { buildOrderFinanceTaxonomy } from '../apps/worker-api/src/core/orders/finance-taxonomy-core.js'
 import { chooseActualIncome } from '../apps/worker-api/src/core/orders/analytics-finance-core.js'
 import { LAZADA_FINANCE_SOURCE } from '../apps/worker-api/src/core/orders/analytics-shared-core.js'
+import { writeLine } from './test-output.mjs'
 
 const repoFile = path => fileURLToPath(new URL(`../${path}`, import.meta.url))
 
@@ -276,6 +277,32 @@ assert.equal(snapshotS77.breakdown.totals.settlement_deduction, 12524, 'seller c
 assert.equal(snapshotS77.breakdown.totals.total_deductions, 66442, 'Tổng khấu trừ không được cộng platform funded voucher hoặc PiShip ngoài ví')
 assert.equal(snapshotS77.profit_real_display, 192838, 'Profit dùng actual_income không được trừ lại seller cofunded voucher')
 
+const orderAdsVoucher = {
+  platform: 'shopee',
+  shop: 'taxonomy-test',
+  order_id: 'ADS-VOUCHER-SHOPEE-1',
+  revenue: 255000,
+  fee_raw_data: JSON.stringify({
+    order_income: {
+      voucher_from_seller: 10000,
+      voucher_from_shopee: 20000,
+      shopee_discount: 3000,
+      coins: 500,
+      ads_voucher_discount: 1500
+    },
+    buyer_payment_info: {
+      shopee_voucher: -35000,
+      buyer_total_amount: 220000
+    }
+  })
+}
+const taxonomyAdsVoucher = buildOrderFinanceTaxonomy(orderAdsVoucher)
+assert.equal(taxonomyAdsVoucher.platform_voucher_total, 35000, 'platform_voucher_total pháº£i giá»¯ tá»•ng voucher khÃ¡ch nháº­n')
+assert.equal(taxonomyAdsVoucher.seller_cofunded_voucher_amount, 10000, 'seller cofunded váº«n tÃ¡ch riÃªng')
+assert.equal(taxonomyAdsVoucher.platform_funded_voucher_amount, 25000, 'platform funded pháº£i cá»™ng voucher_from_shopee + shopee_discount + coins + ads_voucher_discount')
+assert.equal(taxonomyAdsVoucher.ads_voucher_discount_amount, 1500, 'ads_voucher_discount pháº£i Ä‘i thÃ nh fact riÃªng trong Finance Core')
+assert.ok(String(taxonomyAdsVoucher.platform_funded_voucher_source || '').includes('ads_voucher_discount'), 'platform funded source pháº£i ghi rá»µ ads_voucher_discount khi cÃ³')
+
 const returnedWithPositiveSettlement = buildOrderFeePhase1Snapshot({
   platform: 'shopee',
   shop: 'chihuy1984',
@@ -308,4 +335,4 @@ assert.ok(omsFeeRender.includes('% tính trên'), 'OMS popup phải ghi rõ basi
 assert.ok(omsFeeRender.includes('syncOmsFeePopupAfterRender'), 'OMS re-render phải sync popup đang mở')
 assert.ok(rebuildCore.includes('COALESCE(o.fee_ads, 0) AS fee_ads'), 'Finance rebuild phải load ADS theo đơn để profit không rơi về phân bổ ADS sai')
 
-console.log('finance taxonomy guard passed')
+writeLine('finance taxonomy guard passed')

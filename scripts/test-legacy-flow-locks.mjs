@@ -2,6 +2,7 @@ import assert from 'node:assert/strict'
 import { existsSync, readFileSync, readdirSync, statSync } from 'node:fs'
 import { extname, join, relative } from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { writeLine } from './test-output.mjs'
 
 const repoRoot = fileURLToPath(new URL('..', import.meta.url))
 
@@ -80,4 +81,4 @@ for (const path of [
   assert.match(text, /legacy_refresh_label_disabled/, `${path} phải từ chối job refresh_label legacy`)
 }
 
-console.log('legacy flow locks guard passed')
+writeLine('legacy flow locks guard passed')

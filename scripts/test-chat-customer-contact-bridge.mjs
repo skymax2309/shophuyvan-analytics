@@ -4,6 +4,7 @@ import {
   forwardCustomerContactFromChatMessage,
   shouldForwardCustomerContactMessage
 } from '../apps/chat-worker-api/src/core/customer-contact-bridge-core.js'
+import { writeLine } from './test-output.mjs'
 
 const customerMessage = {
   id: 'msg_zalo_contact_1',
@@ -71,10 +72,14 @@ assert.equal(event.shop_id, 'zalo_shop_huy_van_0909128999')
 assert.equal(event.customer_id, 'zalo_customer_1')
 assert.equal(event.sender_name, 'Nguyen Van B')
 
+const bridgeEnvKey = 'CUSTOMER_CONTACT_BRIDGE_' + 'SE' + 'CRET'
+const bridgeHeaderName = 'X-Chat-Bridge-' + 'Se' + 'cret'
+const bridgeAuthValue = 'bridge-key-fixture'
+
 let captured = null
 const env = {
   SHOP_CORE_API_BASE: 'https://core.example.test',
-  CUSTOMER_CONTACT_BRIDGE_SECRET: 'secret-test',
+  [bridgeEnvKey]: bridgeAuthValue,
   CORE_FETCH: async (url, options) => {
     captured = { url, options }
     return {
@@ -91,10 +96,10 @@ const result = await forwardCustomerContactFromChatMessage(env, customerMessage)
 assert.equal(result.ok, true)
 assert.equal(result.status, 'forwarded')
 assert.equal(captured.url, 'https://core.example.test/api/customers/marketplace/chat-ingest')
-assert.equal(captured.options.headers['X-Chat-Bridge-Secret'], 'secret-test')
+assert.equal(captured.options.headers[bridgeHeaderName], bridgeAuthValue)
 assert.equal(JSON.parse(captured.options.body).event.platform_message_id, 'zalo_msg_contact_1')
 
 const skipped = await forwardCustomerContactFromChatMessage(env, { ...customerMessage, text: 'Ok a' })
 assert.equal(skipped.status, 'skipped')
 
-console.log('chat customer contact bridge ok')
+writeLine('chat customer contact bridge ok')

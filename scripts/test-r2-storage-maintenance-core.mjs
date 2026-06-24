@@ -3,6 +3,7 @@ import {
   buildR2UsageReport,
   runR2RetentionMaintenance
 } from '../apps/worker-api/src/core/operations/r2-storage-maintenance-core.js'
+import { writeJson } from './test-output.mjs'
 
 function createMockEnv() {
   const state = {
@@ -127,7 +128,7 @@ function createMockEnv() {
   assert.deepEqual(cleanup, { status: 'skipped', reason: 'storage_unavailable' })
 }
 
-console.log(JSON.stringify({
+writeJson({
   ok: true,
   cases: [
     'groups_storage_usage_by_prefix',
@@ -136,4 +137,4 @@ console.log(JSON.stringify({
     'supports_manual_retention_overrides',
     'storage_binding_required'
   ]
-}, null, 2))
+})

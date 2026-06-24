@@ -4,6 +4,7 @@ import { fileURLToPath } from 'node:url'
 
 import { buildLabelDownloadCapability } from '../apps/worker-api/src/core/marketplace/shop-capability-core.js'
 import { buildOrderLabelState } from '../apps/worker-api/src/core/orders/read-core.js'
+import { writeLine } from './test-output.mjs'
 
 const repoFile = path => fileURLToPath(new URL(`../${path}`, import.meta.url))
 
@@ -133,4 +134,4 @@ const orderRoutes = readFileSync(repoFile('apps/worker-api/src/worker-router/ord
 assert.ok(orderRoutes.includes('refreshOrderLabel'), 'Bulk packed phải gọi route tải tem read-only khi đủ điều kiện')
 assert.ok(!orderRoutes.includes('chưa tự tải tem thật'), 'Không được để trạng thái auto label chỉ dry-run')
 
-console.log('label download capability guard passed')
+writeLine('label download capability guard passed')

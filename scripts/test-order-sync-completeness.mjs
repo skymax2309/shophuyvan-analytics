@@ -4,6 +4,7 @@ import { fileURLToPath } from 'node:url'
 
 import { buildOrderLabelState, buildOrderModuleSyncState, buildOrderSyncCompleteness, normalizeOrderReadModel } from '../apps/worker-api/src/core/orders/read-core.js'
 import { resolveOrderDataSource } from '../apps/worker-api/src/core/orders/order-data-source-resolver.js'
+import { writeLine } from './test-output.mjs'
 
 const repoFile = path => fileURLToPath(new URL(`../${path}`, import.meta.url))
 
@@ -178,4 +179,4 @@ assert.ok(omsMainSource.includes('oms_last_good_orders_state'), 'OMS phải lưu
 assert.ok(omsMainSource.includes('Đang giữ dữ liệu lần trước'), 'OMS fetch lỗi phải hiện banner giữ dữ liệu lần trước')
 assert.ok(omsRenderSource.includes('oms_last_good_badges'), 'OMS phải lưu last-good badges để sidebar không reset về 0 khi badges fetch lỗi')
 
-console.log('order sync completeness guard passed')
+writeLine('order sync completeness guard passed')

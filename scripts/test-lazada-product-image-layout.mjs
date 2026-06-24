@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
+import { writeLine } from './test-output.mjs'
 
 const repoFile = path => fileURLToPath(new URL(`../${path}`, import.meta.url))
 const read = path => readFileSync(repoFile(path), 'utf8')
@@ -23,4 +24,4 @@ assert.ok(omsRender.includes('product-img-placeholder'), 'OMS must render a cont
 assert.ok(!omsRender.includes('<div class="product-img-placeholder">📦</div>'), 'Missing product images must not use the old large emoji placeholder')
 assert.ok(ordersCss.includes('width: 32px; height: 32px;'), 'Missing image placeholder must stay compact')
 
-console.log('lazada product image layout guard passed')
+writeLine('lazada product image layout guard passed')

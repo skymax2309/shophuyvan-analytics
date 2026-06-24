@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict'
 import { runLightweightBackup } from '../apps/worker-api/src/core/operations/lightweight-backup-core.js'
+import { writeJson } from './test-output.mjs'
 
 function createMockEnv() {
   const state = {
@@ -131,11 +132,11 @@ function createMockEnv() {
   assert.deepEqual(skippedStorage, { status: 'skipped', reason: 'storage_unavailable' })
 }
 
-console.log(JSON.stringify({
+writeJson({
   ok: true,
   cases: [
     'writes_lightweight_backup_payload',
     'reports_when_same_day_backup_is_replaced',
     'requires_db_and_storage_bindings'
   ]
-}, null, 2))
+})

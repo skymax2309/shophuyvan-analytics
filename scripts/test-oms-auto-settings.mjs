@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import { existsSync, readFileSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
+import { writeLine } from './test-output.mjs'
 
 const repoFile = path => fileURLToPath(new URL(`../${path}`, import.meta.url))
 const read = path => readFileSync(repoFile(path), 'utf8')
@@ -55,4 +56,4 @@ assert.ok(omsHtml.includes('openBotSettingsModal()'), 'Topbar Auto must open the
 assert.ok(omsHtml.includes('sidebar-settings-btn'), 'Sidebar must expose the operation settings button')
 assert.ok(omsHtml.includes('refreshOrdersView()'), 'Topbar refresh must only refresh the current table')
 
-console.log('test-oms-auto-settings: ok')
+writeLine('test-oms-auto-settings: ok')

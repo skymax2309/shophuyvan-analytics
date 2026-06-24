@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict'
 import { buildAiReplyContext, extractOrderCodes, extractProductQueries, formatAiReplyContext } from '../apps/chat-worker-api/src/core/ai-context-core.js'
+import { writeLine } from './test-output.mjs'
 
 const messages = [
   {
@@ -117,4 +118,4 @@ const contextByConversationOnly = await buildAiReplyContext(env, {
 })
 assert.equal(contextByConversationOnly.warnings.includes('Chưa thấy mã đơn rõ ràng trong hội thoại.'), true)
 
-console.log('chat AI context guard passed')
+writeLine('chat AI context guard passed')

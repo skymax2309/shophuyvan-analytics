@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict'
 import { signWebhookPayload, verifyWebhookSignature } from '../apps/worker-api/src/core/external/security-core.js'
+import { writeLine } from './test-output.mjs'
 
 const baseUrl = process.env.ECOMMERCE_API_BASE_URL || process.env.BASE_URL || 'http://127.0.0.1:8787'
 const apiKey = process.env.ECOMMERCE_API_KEY || process.env.API_KEY_FOR_FACEBOOK_CRM || ''
@@ -44,7 +45,7 @@ async function testAuthGuards() {
   const wrongJson = await wrong.json()
   assert.equal(wrongJson.success, false)
   assert.ok(['UNAUTHORIZED', 'FORBIDDEN'].includes(wrongJson.error.code))
-  console.log('auth guards: ok')
+  writeLine('auth guards: ok')
 }
 
 async function pickSku() {
@@ -83,7 +84,7 @@ async function testReadAndInventory() {
   assert.equal(result.response.status, 200)
   assert.equal(result.json.success, true)
   assert.equal(result.json.data.canSell, false)
-  console.log('read + inventory: ok')
+  writeLine('read + inventory: ok')
   return sku
 }
 
@@ -128,7 +129,7 @@ async function testReserveCancel(sku) {
   assert.equal(cancel.response.status, 200)
   assert.equal(cancel.json.success, true)
   assert.equal(cancel.json.data.status, 'cancelled')
-  console.log('reserve idempotency + cancel: ok')
+  writeLine('reserve idempotency + cancel: ok')
 }
 
 async function testWriteFlow(sku) {
@@ -173,21 +174,21 @@ async function testWriteFlow(sku) {
   assert.equal(duplicate.response.status, 200)
   assert.equal(duplicate.json.success, true)
   assert.equal(duplicate.json.data.idempotent, true)
-  console.log('create order + duplicate sourceOrderId: ok')
+  writeLine('create order + duplicate sourceOrderId: ok')
 }
 
 async function testWebhookSignature() {
-  const secret = 'manual_webhook_secret'
+  const signingKey = 'manual_webhook_key'
   const rawBody = JSON.stringify({ event: 'inventory.updated', data: { sku: 'SP001' } })
-  const signature = await signWebhookPayload(secret, rawBody)
-  assert.equal(await verifyWebhookSignature(secret, rawBody, signature), true)
-  assert.equal(await verifyWebhookSignature(secret, rawBody, 'sha256=bad'), false)
-  console.log('webhook signature: ok')
+  const signature = await signWebhookPayload(signingKey, rawBody)
+  assert.equal(await verifyWebhookSignature(signingKey, rawBody, signature), true)
+  assert.equal(await verifyWebhookSignature(signingKey, rawBody, 'sha256=bad'), false)
+  writeLine('webhook signature: ok')
 }
 
 await testWebhookSignature()
 if (skipHttpTests) {
-  console.log('http tests: skipped')
+  writeLine('http tests: skipped')
   process.exit(0)
 }
 await testAuthGuards()
@@ -196,7 +197,7 @@ if (apiKey) {
   const sku = await testReadAndInventory()
   await testReserveCancel(sku)
   if (runWriteTests) await testWriteFlow(sku)
-  else console.log('write flow: skipped (set RUN_EXTERNAL_WRITE_TESTS=true để tạo đơn/trừ tồn)')
+  else writeLine('write flow: skipped (set RUN_EXTERNAL_WRITE_TESTS=true để tạo đơn/trừ tồn)')
 } else {
-  console.log('authenticated API tests: skipped vì chưa có API key')
+  writeLine('authenticated API tests: skipped vì chưa có API key')
 }

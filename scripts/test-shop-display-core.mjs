@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 
 import { buildPublicShopRows, isRawShopIdentity } from '../apps/worker-api/src/core/shops/display-core.js'
+import { writeLine } from './test-output.mjs'
 
 assert.equal(isRawShopIdentity('170044686', 'shopee'), true)
 assert.equal(isRawShopIdentity('Shopee 166563639', 'shopee'), true)
@@ -30,4 +31,4 @@ assert.deepEqual(rows, [
 assert.equal(rows.some(row => /^Shopee\s+\d+$/i.test(row.shop_name)), false)
 assert.equal(rows.some(row => row.platform !== 'tiktok' && /^\d{6,}$/.test(row.shop_name)), false)
 
-console.log('shop display core guard tests passed')
+writeLine('shop display core guard tests passed')

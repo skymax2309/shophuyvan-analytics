@@ -1,5 +1,6 @@
 import { existsSync, readFileSync, readdirSync } from 'node:fs'
 import { join } from 'node:path'
+import { writeLine } from './test-output.mjs'
 
 function assert(condition, message) {
   if (!condition) throw new Error(message)
@@ -196,4 +197,4 @@ for (const forbidden of ['endpoint', 'payload', 'request_id', 'Core', 'cache', '
   assert(!helpText.includes(forbidden), `Popover chú thích không được render từ kỹ thuật "${forbidden}".`)
 }
 
-console.log('ADS end-user UI contract passed')
+writeLine('ADS end-user UI contract passed')

@@ -3,6 +3,7 @@ import assert from 'node:assert/strict'
 import { summarizeFinanceSnapshotHealth } from '../apps/worker-api/src/core/orders/finance-core.js'
 import { FINANCE_CORE_CALC_VERSION } from '../apps/worker-api/src/core/orders/analytics-shared-core.js'
 import { mergeShopBreakdownWithFinanceCore } from '../apps/worker-api/src/routes/dashboard/index.js'
+import { writeLine } from './test-output.mjs'
 
 function moneySum(rows, field) {
   return Math.round(rows.reduce((sum, row) => sum + Number(row[field] || 0), 0))
@@ -75,4 +76,4 @@ assert.equal(moneySum(mergedFromFallback, 'shop_revenue'), 7010643)
 assert.notEqual(moneySum(mergedFromFallback, 'shop_revenue'), 13994100)
 assert.equal(mergedFromFallback.find(row => row.shop === 'chihuy1984')?.shop_revenue_source, 'orders_v2_status_core')
 
-console.log('finance snapshot guard tests passed')
+writeLine('finance snapshot guard tests passed')

@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict'
 import { runPackingVideoRetentionMaintenance } from '../apps/worker-api/src/core/operations/packing-video-retention-core.js'
+import { writeJson } from './test-output.mjs'
 
 function createMockEnv() {
   const state = {
@@ -92,11 +93,11 @@ function createMockEnv() {
   assert.deepEqual(result, { status: 'skipped', reason: 'storage_unavailable' })
 }
 
-console.log(JSON.stringify({
+writeJson({
   ok: true,
   cases: [
     'deletes_r2_objects_and_rows_older_than_30_days',
     'supports_manual_batch_limits',
     'storage_binding_required'
   ]
-}, null, 2))
+})
