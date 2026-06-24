@@ -1,3 +1,29 @@
+### 2026-06-24 - Split OMS fee popup helper out of fee render below 30KB
+
+- Scope/Core owner:
+  - Chỉ tách helper popup/UI khỏi `apps/fe/js/modules/oms-fee-render.js`.
+  - Không đổi taxonomy finance, không đổi nguồn dữ liệu Order/Finance Core.
+- Files changed:
+  - `apps/fe/js/modules/oms-fee-render.js`
+  - `apps/fe/js/modules/oms-fee-popup.js`
+  - `docs/PROJECT-CURRENT-STATE.md`
+- Cleanup done:
+  - Tách riêng sang `oms-fee-popup.js`:
+    - `escapeFeeHtml`
+    - popup state / close / toggle / reposition
+    - global event binding và `switchOmsFinanceTab`
+  - Giữ `oms-fee-render.js` tập trung vào fee breakdown và build HTML tài chính.
+- Validation:
+  - PASS: `node --check apps/fe/js/modules/oms-fee-render.js`
+  - PASS: `node --check apps/fe/js/modules/oms-fee-popup.js`
+  - PASS: size sau tách:
+    - `oms-fee-render.js = 27506 bytes`
+    - `oms-fee-popup.js = 4548 bytes`
+  - PASS: `node scripts/check-code-size.mjs` không còn báo `apps/fe/js/modules/oms-fee-render.js`
+  - PASS: ECC hook `after-edit` sạch `console_log=0`, `debugger=0`, `secrets=0`
+- Open:
+  - Backlog gần ngưỡng còn `apps/fe/js/dashboard/flash-auto.js`, `apps/fe/settings.html`, `apps/worker-api/src/routes/order-analytics/order-analytics-rebuild-core.js`.
+
 ### 2026-06-24 - Split shop runner helper out of shop API actions below 30KB
 
 - Scope/Core owner:

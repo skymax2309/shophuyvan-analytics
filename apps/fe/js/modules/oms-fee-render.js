@@ -1,4 +1,12 @@
 import { fmt } from '../utils/helpers.js';
+import {
+  closeOmsFeePopup,
+  escapeFeeHtml,
+  installOmsFeePopupWindowBindings,
+  isOmsFeePopupOpen,
+  syncOmsFeePopupAfterRender,
+  toggleOmsFeePopup
+} from './oms-fee-popup.js';
 
 export const toMoneyNumber = value => {
   const raw = value && typeof value === 'object' && 'value' in value ? value.value : value
@@ -24,7 +32,7 @@ const firstNullableMoney = (...values) => {
 const fmtFeeRate = (amount, revenueBase) => {
   const fee = Math.abs(toMoneyNumber(amount))
   const base = Math.abs(toMoneyNumber(revenueBase))
-  if (!base || !fee) return fee ? '—' : '0%'
+  if (!base || !fee) return fee ? 'â€”' : '0%'
   const rate = (fee / base) * 100
   return `${rate.toLocaleString('vi-VN', { minimumFractionDigits: rate < 1 ? 2 : 1, maximumFractionDigits: 2 })}%`
 }
@@ -44,16 +52,16 @@ const feeSourceInfo = order => {
   const isReal = Number(order?.fee_is_real || 0) === 1 || /api|get_escrow|order\.items|report|fee_details/i.test(source)
   if (isReal) {
     const label = source.includes('get_escrow_detail')
-      ? 'Phí thật từ Shopee Payment API'
+      ? 'PhÃ­ tháº­t tá»« Shopee Payment API'
       : source.includes('lazada')
-        ? 'Phí thật từ Lazada API'
-        : 'Phí thật từ dữ liệu API/báo cáo'
+        ? 'PhÃ­ tháº­t tá»« Lazada API'
+        : 'PhÃ­ tháº­t tá»« dá»¯ liá»‡u API/bÃ¡o cÃ¡o'
     return { isReal: true, label, source }
   }
   return {
     isReal: false,
-    label: 'Tạm tính từ cấu hình',
-    source: source || 'Chưa có dòng phí API'
+    label: 'Táº¡m tÃ­nh tá»« cáº¥u hÃ¬nh',
+    source: source || 'ChÆ°a cÃ³ dÃ²ng phÃ­ API'
   }
 }
 
@@ -104,17 +112,17 @@ const renderFeeComparisonRow = (row, revenueBase) => {
   const palette = source === 'api'
     ? { text: 'API', color: 'var(--green)', bg: 'rgba(34,197,94,.12)' }
     : source === 'order'
-      ? { text: 'Đơn hàng', color: 'var(--teal)', bg: 'rgba(20,184,166,.12)' }
-      : { text: 'Chưa có', color: 'var(--orange)', bg: 'rgba(249,115,22,.12)' }
+      ? { text: 'ÄÆ¡n hÃ ng', color: 'var(--teal)', bg: 'rgba(20,184,166,.12)' }
+      : { text: 'ChÆ°a cÃ³', color: 'var(--orange)', bg: 'rgba(249,115,22,.12)' }
   return `
     <div style="padding:5px 0;border-top:1px dashed rgba(148,163,184,.16);">
       <div class="fee-detail-row" style="display:grid;grid-template-columns:minmax(126px,1fr) 64px 78px;gap:10px;align-items:center;">
         <span>
-          ${row.label || 'Đối soát API'}
+          ${row.label || 'Äá»‘i soÃ¡t API'}
           <small style="margin-left:5px;padding:1px 5px;border-radius:999px;color:${palette.color};background:${palette.bg};font-size:10px;">${palette.text}</small>
         </span>
-        <span style="text-align:right;color:var(--muted);font-variant-numeric:tabular-nums">${hasAmount ? fmtFeeRate(amount, revenueBase) : '—'}</span>
-        <b style="text-align:right;font-variant-numeric:tabular-nums">${hasAmount ? fmt(amount) : 'Chưa có'}</b>
+        <span style="text-align:right;color:var(--muted);font-variant-numeric:tabular-nums">${hasAmount ? fmtFeeRate(amount, revenueBase) : 'â€”'}</span>
+        <b style="text-align:right;font-variant-numeric:tabular-nums">${hasAmount ? fmt(amount) : 'ChÆ°a cÃ³'}</b>
       </div>
       ${row.note ? `<div style="margin-top:2px;font-size:10px;color:var(--muted);line-height:1.35;">${row.note}</div>` : ''}
     </div>`
@@ -122,16 +130,16 @@ const renderFeeComparisonRow = (row, revenueBase) => {
 
 export const buildLegacyFeeBreakdownHtml = (order, revenueBase) => {
   let html = ''
-  html += renderFeeRow('Phí cố định:', order.fee_platform, revenueBase)
-  html += renderFeeRow('Phí thanh toán:', order.fee_payment, revenueBase)
-  html += renderFeeRow('Phí Affiliate/Freeship:', order.fee_affiliate, revenueBase)
-  html += renderFeeRow('Phí Quảng cáo:', order.fee_ads, revenueBase)
-  html += renderFeeRow('Phí Dịch vụ/Thuế:', order.fee_service, revenueBase)
-  html += renderFeeRow('Phí PiShip:', order.fee_piship, revenueBase)
-  html += renderFeeRow('Phí Đóng gói:', order.fee_packaging, revenueBase)
-  html += renderFeeRow('Phí Nhân công:', order.fee_labor, revenueBase)
+  html += renderFeeRow('PhÃ­ cá»‘ Ä‘á»‹nh:', order.fee_platform, revenueBase)
+  html += renderFeeRow('PhÃ­ thanh toÃ¡n:', order.fee_payment, revenueBase)
+  html += renderFeeRow('PhÃ­ Affiliate/Freeship:', order.fee_affiliate, revenueBase)
+  html += renderFeeRow('PhÃ­ Quáº£ng cÃ¡o:', order.fee_ads, revenueBase)
+  html += renderFeeRow('PhÃ­ Dá»‹ch vá»¥/Thuáº¿:', order.fee_service, revenueBase)
+  html += renderFeeRow('PhÃ­ PiShip:', order.fee_piship, revenueBase)
+  html += renderFeeRow('PhÃ­ ÄÃ³ng gÃ³i:', order.fee_packaging, revenueBase)
+  html += renderFeeRow('PhÃ­ NhÃ¢n cÃ´ng:', order.fee_labor, revenueBase)
   if (toMoneyNumber(order.return_fee) > 0) {
-    html += renderFeeRow('Phí Hoàn/Phạt:', order.return_fee, revenueBase, 'color:var(--red);')
+    html += renderFeeRow('PhÃ­ HoÃ n/Pháº¡t:', order.return_fee, revenueBase, 'color:var(--red);')
   }
   return html
 }
@@ -146,10 +154,10 @@ export const buildPhase1FeeBreakdownHtml = (order, revenueBase) => {
 
   const totals = breakdown?.totals || {}
   const summaryRows = [
-    ['Phí sàn từ API', totals.api_fee],
-    ['Thuế/khấu trừ từ API', totals.api_tax],
-    ['Chi phí nội bộ', totals.internal],
-    ['Ước tính còn thiếu', totals.estimate]
+    ['PhÃ­ sÃ n tá»« API', totals.api_fee],
+    ['Thuáº¿/kháº¥u trá»« tá»« API', totals.api_tax],
+    ['Chi phÃ­ ná»™i bá»™', totals.internal],
+    ['Æ¯á»›c tÃ­nh cÃ²n thiáº¿u', totals.estimate]
   ]
     .filter(([, amount]) => toMoneyNumber(amount) > 0)
     .map(([label, amount]) => `
@@ -163,112 +171,19 @@ export const buildPhase1FeeBreakdownHtml = (order, revenueBase) => {
   return `
     ${summaryRows ? `
       <div style="margin-bottom:8px;padding:8px 9px;border-radius:8px;border:1px solid rgba(148,163,184,.2);background:rgba(15,23,42,.18);">
-        <div style="font-size:11px;color:var(--muted);margin-bottom:4px;text-transform:uppercase;letter-spacing:.04em;">Tổng hợp nguồn phí</div>
+        <div style="font-size:11px;color:var(--muted);margin-bottom:4px;text-transform:uppercase;letter-spacing:.04em;">Tá»•ng há»£p nguá»“n phÃ­</div>
         ${summaryRows}
       </div>
     ` : ''}
     ${comparisonRows ? `
       <div style="margin-bottom:8px;padding:8px 9px;border-radius:8px;border:1px solid rgba(20,184,166,.28);background:rgba(20,184,166,.08);">
-        <div style="font-size:11px;color:var(--teal);margin-bottom:4px;text-transform:uppercase;letter-spacing:.04em;">Đối soát giảm giá / TTLK / ADS</div>
-        <div style="font-size:10px;color:var(--muted);line-height:1.35;margin-bottom:4px;">Hiển thị để so sánh nguồn API; không cộng trùng vào tổng phí nếu khoản đã nằm trong doanh thu hoặc phí sàn.</div>
+        <div style="font-size:11px;color:var(--teal);margin-bottom:4px;text-transform:uppercase;letter-spacing:.04em;">Äá»‘i soÃ¡t giáº£m giÃ¡ / TTLK / ADS</div>
+        <div style="font-size:10px;color:var(--muted);line-height:1.35;margin-bottom:4px;">Hiá»ƒn thá»‹ Ä‘á»ƒ so sÃ¡nh nguá»“n API; khÃ´ng cá»™ng trÃ¹ng vÃ o tá»•ng phÃ­ náº¿u khoáº£n Ä‘Ã£ náº±m trong doanh thu hoáº·c phÃ­ sÃ n.</div>
         ${comparisonRows}
       </div>
     ` : ''}
     ${sections}
   `
-}
-
-const escapeFeeHtml = value => String(value ?? '').replace(/[&<>"']/g, ch => ({
-  '&': '&amp;',
-  '<': '&lt;',
-  '>': '&gt;',
-  '"': '&quot;',
-  "'": '&#039;'
-})[ch])
-
-const getOmsFeePopupState = () => {
-  if (typeof window === 'undefined') return { open: false, orderId: '' }
-  if (!window.__SHV_OMS_FEE_POPUP_STATE) {
-    window.__SHV_OMS_FEE_POPUP_STATE = { open: false, orderId: '' }
-  }
-  return window.__SHV_OMS_FEE_POPUP_STATE
-}
-
-const clamp = (value, min, max) => Math.max(min, Math.min(max, value))
-
-const escapeCssValue = value => {
-  if (typeof CSS !== 'undefined' && CSS.escape) return CSS.escape(value)
-  return String(value || '').replace(/["\\]/g, '\\$&')
-}
-
-export const isOmsFeePopupOpen = orderId => {
-  const state = getOmsFeePopupState()
-  return Boolean(state.open && state.orderId === String(orderId || ''))
-}
-
-export const closeOmsFeePopup = () => {
-  if (typeof document === 'undefined') return
-  const state = getOmsFeePopupState()
-  document.querySelectorAll('[data-oms-fee-panel]').forEach(panel => {
-    panel.style.display = 'none'
-  })
-  document.querySelectorAll('[data-oms-fee-order]').forEach(trigger => {
-    trigger.classList.remove('is-open')
-  })
-  state.open = false
-  state.orderId = ''
-}
-
-export const syncOmsFeePopupAfterRender = () => {
-  if (typeof document === 'undefined' || typeof window === 'undefined') return
-  const state = getOmsFeePopupState()
-  if (!state.open || !state.orderId) return
-  // Khi bảng đang re-render, DOM tạm thời chưa có order nên không đóng popup vội.
-  if (window.__SHV_OMS_FEE_RENDERING) return
-  const trigger = document.querySelector(`[data-oms-fee-order="${escapeCssValue(state.orderId)}"]`)
-  const panel = document.querySelector(`[data-oms-fee-panel="${escapeCssValue(state.orderId)}"]`)
-  if (!trigger || !panel) {
-    closeOmsFeePopup()
-    return
-  }
-
-  document.querySelectorAll('[data-oms-fee-panel]').forEach(item => {
-    if (item !== panel) item.style.display = 'none'
-  })
-  document.querySelectorAll('[data-oms-fee-order]').forEach(item => {
-    item.classList.toggle('is-open', item === trigger)
-  })
-
-  panel.style.display = 'block'
-  const triggerRect = trigger.getBoundingClientRect()
-  const panelWidth = Math.min(Math.max(panel.offsetWidth || 320, 280), Math.max(280, window.innerWidth - 16))
-  const panelHeight = Math.min(panel.offsetHeight || 360, Math.max(240, window.innerHeight - 16))
-  const left = clamp(triggerRect.right - panelWidth, 8, Math.max(8, window.innerWidth - panelWidth - 8))
-  const belowTop = triggerRect.bottom + 8
-  const aboveTop = triggerRect.top - panelHeight - 8
-  const top = belowTop + panelHeight <= window.innerHeight - 8
-    ? belowTop
-    : clamp(aboveTop, 8, Math.max(8, window.innerHeight - panelHeight - 8))
-
-  panel.style.position = 'fixed'
-  panel.style.left = `${Math.round(left)}px`
-  panel.style.top = `${Math.round(top)}px`
-  panel.style.right = 'auto'
-  panel.style.maxWidth = 'calc(100vw - 16px)'
-  panel.style.maxHeight = 'calc(100vh - 16px)'
-}
-
-export const toggleOmsFeePopup = (orderId, event) => {
-  event?.stopPropagation?.()
-  const state = getOmsFeePopupState()
-  const id = String(orderId || '')
-  if (state.open && state.orderId === id) {
-    closeOmsFeePopup()
-    return
-  }
-  state.open = true
-  state.orderId = id
-  requestAnimationFrame(syncOmsFeePopupAfterRender)
 }
 
 const feeGroupByKey = (order, key) => {
@@ -292,10 +207,10 @@ const feePanelRow = (label, value, options = {}) => {
   const signed = options.sign === 'negative' && amount !== null ? -Math.abs(amount) : amount
   const showPercent = Boolean(options.basis || options.showPercent)
   const percentText = amount === null
-    ? '—'
+    ? 'â€”'
     : options.basis
       ? fmtFeeRate(amount, options.basis)
-      : (options.percentText || '—')
+      : (options.percentText || 'â€”')
   const cls = ['oms-finance-row']
   if (options.indent) cls.push('is-child')
   if (options.total) cls.push('is-total')
@@ -304,7 +219,7 @@ const feePanelRow = (label, value, options = {}) => {
     <div class="${cls.join(' ')}">
       <span>${escapeFeeHtml(label)}${options.source ? `<small>${escapeFeeHtml(options.source)}</small>` : ''}</span>
       ${showPercent ? `<em>${percentText}</em>` : '<em></em>'}
-      <b>${amount === null ? 'Chưa có dữ liệu' : fmt(signed)}</b>
+      <b>${amount === null ? 'ChÆ°a cÃ³ dá»¯ liá»‡u' : fmt(signed)}</b>
     </div>
   `
 }
@@ -313,7 +228,7 @@ const feePanelTextRow = (label, value, options = {}) => `
   <div class="oms-finance-row ${options.total ? 'is-total' : ''}">
     <span>${escapeFeeHtml(label)}</span>
     <em></em>
-    <b>${escapeFeeHtml(value || 'Chưa có dữ liệu')}</b>
+    <b>${escapeFeeHtml(value || 'ChÆ°a cÃ³ dá»¯ liá»‡u')}</b>
   </div>
 `
 
@@ -321,17 +236,17 @@ const isExplicitFalse = value => value === false || value === 0 || value === '0'
 
 const estimatedIncomeSourceLabel = source => {
   const value = String(source || '').toLowerCase()
-  if (value.includes('tiktok_seller_center_finance_transaction')) return 'Nguồn: TikTok Seller Center giao dịch quyết toán'
-  if (value.includes('tiktok_estimated_fee')) return 'Nguồn: TikTok Seller Center đã quét, chờ settlement xác nhận'
-  if (value.includes('cost_setting')) return 'Nguồn: cost setting / estimate'
-  if (value.includes('lazada_finance_api')) return 'Nguồn: thiếu Lazada Finance API'
-  if (value.includes('orders_v2')) return 'Nguồn: orders_v2 estimate'
-  return 'Nguồn: estimate'
+  if (value.includes('tiktok_seller_center_finance_transaction')) return 'Nguá»“n: TikTok Seller Center giao dá»‹ch quyáº¿t toÃ¡n'
+  if (value.includes('tiktok_estimated_fee')) return 'Nguá»“n: TikTok Seller Center Ä‘Ã£ quÃ©t, chá» settlement xÃ¡c nháº­n'
+  if (value.includes('cost_setting')) return 'Nguá»“n: cost setting / estimate'
+  if (value.includes('lazada_finance_api')) return 'Nguá»“n: thiáº¿u Lazada Finance API'
+  if (value.includes('orders_v2')) return 'Nguá»“n: orders_v2 estimate'
+  return 'Nguá»“n: estimate'
 }
 
 const renderRowsFromGroup = (group, options = {}) => {
   const rows = Array.isArray(group?.rows) ? group.rows : []
-  if (!rows.length) return '<div class="oms-finance-empty">Chưa có dữ liệu.</div>'
+  if (!rows.length) return '<div class="oms-finance-empty">ChÆ°a cÃ³ dá»¯ liá»‡u.</div>'
   return rows.map(row => feePanelRow(row.label, row.amount, {
     sign: options.sign || 'negative',
     source: row.source ? String(row.source).toUpperCase() : '',
@@ -345,62 +260,34 @@ const renderRowsFromGroup = (group, options = {}) => {
 const renderGroupSummaryRows = (order, basis) => {
   const totals = order?.fee_breakdown?.totals || {}
   return [
-    ['Điều chỉnh doanh thu không thuộc Phí sàn', totals.discounts],
-    ['Phí sàn từ API', totals.api_fee],
-    ['Thuế/khấu trừ từ API', totals.api_tax],
-    ['Chi phí nội bộ', totals.internal],
-    ['Ước tính còn thiếu', totals.estimate]
+    ['Äiá»u chá»‰nh doanh thu khÃ´ng thuá»™c PhÃ­ sÃ n', totals.discounts],
+    ['PhÃ­ sÃ n tá»« API', totals.api_fee],
+    ['Thuáº¿/kháº¥u trá»« tá»« API', totals.api_tax],
+    ['Chi phÃ­ ná»™i bá»™', totals.internal],
+    ['Æ¯á»›c tÃ­nh cÃ²n thiáº¿u', totals.estimate]
   ]
     .filter(([, amount]) => toMoneyNumber(amount) > 0)
     .map(([label, amount]) => feePanelRow(label, amount, { sign: 'negative', basis, showPercent: true }))
-    .join('') || '<div class="oms-finance-empty">Chưa có dữ liệu tổng hợp.</div>'
+    .join('') || '<div class="oms-finance-empty">ChÆ°a cÃ³ dá»¯ liá»‡u tá»•ng há»£p.</div>'
 }
 
 const renderComparisonRows = (order, basis) => {
   const rows = Array.isArray(order?.fee_breakdown?.comparisons) ? order.fee_breakdown.comparisons : []
-  if (!rows.length) return '<div class="oms-finance-empty">Chưa có dòng đối soát API.</div>'
+  if (!rows.length) return '<div class="oms-finance-empty">ChÆ°a cÃ³ dÃ²ng Ä‘á»‘i soÃ¡t API.</div>'
   return rows.map(row => `
     <div class="oms-finance-source-row">
       <div>
-        <b>${escapeFeeHtml(row.label || 'Đối soát')}</b>
+        <b>${escapeFeeHtml(row.label || 'Äá»‘i soÃ¡t')}</b>
         ${row.note ? `<span>${escapeFeeHtml(row.note)}</span>` : ''}
       </div>
-      <em>${row.amount === null || row.amount === undefined ? '—' : fmtFeeRate(row.amount, basis)}</em>
-      <strong>${row.amount === null || row.amount === undefined ? 'Chưa có' : fmt(row.amount)}</strong>
+      <em>${row.amount === null || row.amount === undefined ? 'â€”' : fmtFeeRate(row.amount, basis)}</em>
+      <strong>${row.amount === null || row.amount === undefined ? 'ChÆ°a cÃ³' : fmt(row.amount)}</strong>
       <small>${escapeFeeHtml(String(row.source || '').toUpperCase() || 'N/A')}</small>
     </div>
   `).join('')
 }
 
-if (typeof window !== 'undefined' && !window.switchOmsFinanceTab) {
-  window.switchOmsFinanceTab = (button, tab) => {
-    const panel = button?.closest?.('.oms-fee-panel')
-    if (!panel) return
-    panel.querySelectorAll('[data-oms-finance-tab]').forEach(item => {
-      item.classList.toggle('active', item.dataset.omsFinanceTab === tab)
-    })
-    panel.querySelectorAll('[data-oms-finance-panel]').forEach(item => {
-      item.classList.toggle('active', item.dataset.omsFinancePanel === tab)
-    })
-  }
-}
-
-if (typeof window !== 'undefined' && !window.__SHV_OMS_FEE_POPUP_EVENTS) {
-  window.__SHV_OMS_FEE_POPUP_EVENTS = true
-  window.toggleOmsFeePopup = toggleOmsFeePopup
-  window.closeOmsFeePopup = closeOmsFeePopup
-  window.syncOmsFeePopupAfterRender = syncOmsFeePopupAfterRender
-  document.addEventListener('click', event => {
-    const target = event.target
-    if (target?.closest?.('[data-oms-fee-order]') || target?.closest?.('[data-oms-fee-panel]')) return
-    closeOmsFeePopup()
-  })
-  document.addEventListener('keydown', event => {
-    if (event.key === 'Escape') closeOmsFeePopup()
-  })
-  window.addEventListener('resize', syncOmsFeePopupAfterRender)
-  window.addEventListener('scroll', syncOmsFeePopupAfterRender, true)
-}
+installOmsFeePopupWindowBindings()
 
 export const buildOrderFinanceTabsHtml = (order, revenueBase, options = {}) => {
   const breakdown = order?.fee_breakdown || {}
@@ -443,7 +330,7 @@ export const buildOrderFinanceTabsHtml = (order, revenueBase, options = {}) => {
     : 0
   const profitBasis = toMoneyNumber(order.profit_basis ?? totals.profit_basis ?? breakdown.taxonomy?.profit_basis ?? (actualIncomeAvailable ? netReceived : productAfterShopDiscount))
   const estimatedIncomeDisplay = estimatedIncome ?? profitBasis
-  const profitLabel = actualIncomeAvailable ? 'Lãi thực' : 'Lãi tạm tính'
+  const profitLabel = actualIncomeAvailable ? 'LÃ£i thá»±c' : 'LÃ£i táº¡m tÃ­nh'
   const profitReal = toMoneyNumber(order.profit_real)
   const feeInfo = options.feeInfo || feeSourceInfoV2(order)
   const feeDelta = toMoneyNumber(options.feeDelta)
@@ -455,74 +342,74 @@ export const buildOrderFinanceTabsHtml = (order, revenueBase, options = {}) => {
   const pishipLabel = isTiktokSellerCenterFinance
     ? 'PiShip'
     : (order.piship_fee_source_type === 'api' || totals.piship_fee_source_type === 'api'
-      ? 'PiShip từ API Shopee'
+      ? 'PiShip tá»« API Shopee'
       : 'PiShip / Cost setting')
   const opsOther = isTiktokSellerCenterFinance ? 0 : Math.max(0, toMoneyNumber(order.ops_cost_setting_total ?? totals.ops_cost_setting_total) - pishipFee)
-  const percentBasisLabel = totals.percent_basis_label || 'Người mua thanh toán'
+  const percentBasisLabel = totals.percent_basis_label || 'NgÆ°á»i mua thanh toÃ¡n'
 
   return `
     <div class="oms-fee-panel-head">
       <div>
-        <span>Bảng kê đơn hàng</span>
+        <span>Báº£ng kÃª Ä‘Æ¡n hÃ ng</span>
         <b>${escapeFeeHtml(order.order_id || '')}</b>
       </div>
       <small style="background:${feeInfo.palette.bg};color:${feeInfo.palette.color};border-color:${feeInfo.palette.border};">${escapeFeeHtml(feeInfo.label)}</small>
     </div>
     ${feeInfo.note ? `<div class="oms-fee-note" style="background:${feeInfo.palette.bg};border-color:${feeInfo.palette.border};color:${feeInfo.palette.color};">${escapeFeeHtml(feeInfo.note)}</div>` : ''}
-    ${Math.abs(feeDelta) >= 1 ? `<div class="oms-fee-note muted">Chênh lệch so với dữ liệu cũ trong orders_v2: <b>${feeDelta >= 0 ? '+' : ''}${fmt(feeDelta)}</b>.</div>` : ''}
-    <div class="oms-fee-note muted">% tính trên ${escapeFeeHtml(percentBasisLabel)}. Giảm giá shop tự cài chỉ dùng để giải thích giá, không nằm trong Tổng khấu trừ.</div>
-    ${isTiktokSellerCenterFinance ? `<div class="oms-fee-note muted">Nguồn doanh thu TikTok: <b>TikTok Seller Center</b>. ${actualIncomeAvailable ? 'Thực nhận ví: <b>Đã có dữ liệu confirmed</b>.' : `Thực nhận dự kiến: <b>${fmt(estimatedIncomeDisplay)}</b>. ${escapeFeeHtml(estimatedSourceText)}. Sẽ cập nhật lại khi quét được settlement thật từ TikTok.`}</div>` : ''}
-    <div class="oms-finance-tabs" role="tablist" aria-label="Nhóm số liệu đơn hàng">
-      <button type="button" class="active" data-oms-finance-tab="customer" onclick="event.stopPropagation();switchOmsFinanceTab(this,'customer')">Khách thanh toán</button>
-      <button type="button" data-oms-finance-tab="platform" onclick="event.stopPropagation();switchOmsFinanceTab(this,'platform')">Sàn thanh toán</button>
-      <button type="button" data-oms-finance-tab="profit" onclick="event.stopPropagation();switchOmsFinanceTab(this,'profit')">Lợi nhuận</button>
-      <button type="button" data-oms-finance-tab="source" onclick="event.stopPropagation();switchOmsFinanceTab(this,'source')">Nguồn API</button>
+    ${Math.abs(feeDelta) >= 1 ? `<div class="oms-fee-note muted">ChÃªnh lá»‡ch so vá»›i dá»¯ liá»‡u cÅ© trong orders_v2: <b>${feeDelta >= 0 ? '+' : ''}${fmt(feeDelta)}</b>.</div>` : ''}
+    <div class="oms-fee-note muted">% tÃ­nh trÃªn ${escapeFeeHtml(percentBasisLabel)}. Giáº£m giÃ¡ shop tá»± cÃ i chá»‰ dÃ¹ng Ä‘á»ƒ giáº£i thÃ­ch giÃ¡, khÃ´ng náº±m trong Tá»•ng kháº¥u trá»«.</div>
+    ${isTiktokSellerCenterFinance ? `<div class="oms-fee-note muted">Nguá»“n doanh thu TikTok: <b>TikTok Seller Center</b>. ${actualIncomeAvailable ? 'Thá»±c nháº­n vÃ­: <b>ÄÃ£ cÃ³ dá»¯ liá»‡u confirmed</b>.' : `Thá»±c nháº­n dá»± kiáº¿n: <b>${fmt(estimatedIncomeDisplay)}</b>. ${escapeFeeHtml(estimatedSourceText)}. Sáº½ cáº­p nháº­t láº¡i khi quÃ©t Ä‘Æ°á»£c settlement tháº­t tá»« TikTok.`}</div>` : ''}
+    <div class="oms-finance-tabs" role="tablist" aria-label="NhÃ³m sá»‘ liá»‡u Ä‘Æ¡n hÃ ng">
+      <button type="button" class="active" data-oms-finance-tab="customer" onclick="event.stopPropagation();switchOmsFinanceTab(this,'customer')">KhÃ¡ch thanh toÃ¡n</button>
+      <button type="button" data-oms-finance-tab="platform" onclick="event.stopPropagation();switchOmsFinanceTab(this,'platform')">SÃ n thanh toÃ¡n</button>
+      <button type="button" data-oms-finance-tab="profit" onclick="event.stopPropagation();switchOmsFinanceTab(this,'profit')">Lá»£i nhuáº­n</button>
+      <button type="button" data-oms-finance-tab="source" onclick="event.stopPropagation();switchOmsFinanceTab(this,'source')">Nguá»“n API</button>
     </div>
     <div class="oms-finance-panels">
       <section class="oms-finance-panel active" data-oms-finance-panel="customer">
-        ${feePanelTextRow('Phương thức thanh toán', order.payment_method || order.payment_channel || 'Chưa có dữ liệu')}
-        ${feePanelRow('Tiền sản phẩm sau KM shop', productAfterShopDiscount, { tone: 'positive', basis: revenueBase, showPercent: true })}
-        ${feePanelRow('Giá sản phẩm ban đầu', productOriginal, { indent: true, basis: revenueBase, showPercent: true })}
-        ${feePanelRow('Giảm giá shop tự cài', shopDiscount, { sign: 'negative', indent: true, basis: revenueBase, showPercent: true })}
-        ${feePanelRow('Phí vận chuyển người mua trả', buyerShippingPaid, { tone: 'positive', basis: revenueBase, showPercent: true })}
-        ${feePanelRow('Tổng doanh thu báo cáo', revenueBase, { total: true, tone: 'positive', basis: revenueBase, showPercent: true })}
-        ${feePanelRow('Shopee Voucher / voucher sàn', platformDiscount, { sign: 'negative', basis: revenueBase, showPercent: true })}
-        ${feePanelRow('Người mua thanh toán', buyerTotalPaid, { total: true, tone: 'positive', basis: revenueBase, showPercent: true })}
+        ${feePanelTextRow('PhÆ°Æ¡ng thá»©c thanh toÃ¡n', order.payment_method || order.payment_channel || 'ChÆ°a cÃ³ dá»¯ liá»‡u')}
+        ${feePanelRow('Tiá»n sáº£n pháº©m sau KM shop', productAfterShopDiscount, { tone: 'positive', basis: revenueBase, showPercent: true })}
+        ${feePanelRow('GiÃ¡ sáº£n pháº©m ban Ä‘áº§u', productOriginal, { indent: true, basis: revenueBase, showPercent: true })}
+        ${feePanelRow('Giáº£m giÃ¡ shop tá»± cÃ i', shopDiscount, { sign: 'negative', indent: true, basis: revenueBase, showPercent: true })}
+        ${feePanelRow('PhÃ­ váº­n chuyá»ƒn ngÆ°á»i mua tráº£', buyerShippingPaid, { tone: 'positive', basis: revenueBase, showPercent: true })}
+        ${feePanelRow('Tá»•ng doanh thu bÃ¡o cÃ¡o', revenueBase, { total: true, tone: 'positive', basis: revenueBase, showPercent: true })}
+        ${feePanelRow('Shopee Voucher / voucher sÃ n', platformDiscount, { sign: 'negative', basis: revenueBase, showPercent: true })}
+        ${feePanelRow('NgÆ°á»i mua thanh toÃ¡n', buyerTotalPaid, { total: true, tone: 'positive', basis: revenueBase, showPercent: true })}
       </section>
       <section class="oms-finance-panel" data-oms-finance-panel="platform">
-        ${feePanelRow(isTiktokSellerCenterFinance && !actualIncomeAvailable ? 'Doanh thu ước tính' : 'Tổng doanh thu báo cáo', revenueBase, { tone: 'positive', basis: revenueBase, showPercent: true })}
-        ${sellerCofundedVoucher > 0 ? feePanelRow('Voucher đồng tài trợ người bán chịu', sellerCofundedVoucher, { sign: 'negative', basis: revenueBase, showPercent: true }) : ''}
-        ${platformFundedVoucher > 0 ? feePanelRow('Voucher phần sàn tài trợ', platformFundedVoucher, { basis: revenueBase, showPercent: true, source: 'Không trừ shop' }) : ''}
-        ${settlementGroup.rows?.length ? `<div class="oms-finance-section-title">Khấu trừ settlement</div>${renderRowsFromGroup(settlementGroup, { sign: 'negative', basis: revenueBase })}` : ''}
-        ${apiFeeGroup.rows?.length ? `<div class="oms-finance-section-title">${escapeFeeHtml(apiFeeGroup.label || (isTiktokSellerCenterFinance ? 'Phí sàn từ TikTok Seller Center' : 'Phí sàn từ API'))}</div>${renderRowsFromGroup(apiFeeGroup, { sign: 'negative', basis: revenueBase })}` : ''}
-        ${apiTaxGroup.rows?.length ? `<div class="oms-finance-section-title">${escapeFeeHtml(apiTaxGroup.label || (isTiktokSellerCenterFinance ? 'Thuế/khấu trừ từ TikTok Seller Center' : 'Thuế/khấu trừ'))}</div>${renderRowsFromGroup(apiTaxGroup, { sign: 'negative', basis: revenueBase })}` : ''}
-        ${estimateGroup.rows?.length ? `<div class="oms-finance-section-title">Ước tính còn thiếu</div>${renderRowsFromGroup(estimateGroup, { sign: 'negative', tone: 'warning', basis: revenueBase })}` : ''}
-        ${isTiktokSellerCenterFinance && !actualIncomeAvailable && platformDeductionTotal > 0 ? feePanelRow('Tổng phí ước tính', platformDeductionTotal, { sign: 'negative', tone: 'warning', basis: revenueBase, showPercent: true }) : ''}
-        ${sfrServiceFee > 0 ? feePanelRow('Phí SFR', sfrServiceFee, { sign: 'negative', basis: revenueBase, showPercent: true }) : ''}
+        ${feePanelRow(isTiktokSellerCenterFinance && !actualIncomeAvailable ? 'Doanh thu Æ°á»›c tÃ­nh' : 'Tá»•ng doanh thu bÃ¡o cÃ¡o', revenueBase, { tone: 'positive', basis: revenueBase, showPercent: true })}
+        ${sellerCofundedVoucher > 0 ? feePanelRow('Voucher Ä‘á»“ng tÃ i trá»£ ngÆ°á»i bÃ¡n chá»‹u', sellerCofundedVoucher, { sign: 'negative', basis: revenueBase, showPercent: true }) : ''}
+        ${platformFundedVoucher > 0 ? feePanelRow('Voucher pháº§n sÃ n tÃ i trá»£', platformFundedVoucher, { basis: revenueBase, showPercent: true, source: 'KhÃ´ng trá»« shop' }) : ''}
+        ${settlementGroup.rows?.length ? `<div class="oms-finance-section-title">Kháº¥u trá»« settlement</div>${renderRowsFromGroup(settlementGroup, { sign: 'negative', basis: revenueBase })}` : ''}
+        ${apiFeeGroup.rows?.length ? `<div class="oms-finance-section-title">${escapeFeeHtml(apiFeeGroup.label || (isTiktokSellerCenterFinance ? 'PhÃ­ sÃ n tá»« TikTok Seller Center' : 'PhÃ­ sÃ n tá»« API'))}</div>${renderRowsFromGroup(apiFeeGroup, { sign: 'negative', basis: revenueBase })}` : ''}
+        ${apiTaxGroup.rows?.length ? `<div class="oms-finance-section-title">${escapeFeeHtml(apiTaxGroup.label || (isTiktokSellerCenterFinance ? 'Thuáº¿/kháº¥u trá»« tá»« TikTok Seller Center' : 'Thuáº¿/kháº¥u trá»«'))}</div>${renderRowsFromGroup(apiTaxGroup, { sign: 'negative', basis: revenueBase })}` : ''}
+        ${estimateGroup.rows?.length ? `<div class="oms-finance-section-title">Æ¯á»›c tÃ­nh cÃ²n thiáº¿u</div>${renderRowsFromGroup(estimateGroup, { sign: 'negative', tone: 'warning', basis: revenueBase })}` : ''}
+        ${isTiktokSellerCenterFinance && !actualIncomeAvailable && platformDeductionTotal > 0 ? feePanelRow('Tá»•ng phÃ­ Æ°á»›c tÃ­nh', platformDeductionTotal, { sign: 'negative', tone: 'warning', basis: revenueBase, showPercent: true }) : ''}
+        ${sfrServiceFee > 0 ? feePanelRow('PhÃ­ SFR', sfrServiceFee, { sign: 'negative', basis: revenueBase, showPercent: true }) : ''}
         ${actualIncomeAvailable
-          ? feePanelRow('Thực nhận về ví', netReceived, { total: true, tone: netReceived >= 0 ? 'positive' : 'negative', basis: revenueBase, showPercent: true })
-          : `${feePanelRow(isTiktokSellerCenterFinance ? 'Tổng số tiền quyết toán / thực nhận dự kiến' : 'Thực nhận tạm tính', estimatedIncomeDisplay, { total: true, tone: estimatedIncomeDisplay >= 0 ? 'positive' : 'warning', basis: revenueBase, showPercent: true })}${feePanelTextRow('Nguồn ước tính', estimatedSourceText)}`}
+          ? feePanelRow('Thá»±c nháº­n vá» vÃ­', netReceived, { total: true, tone: netReceived >= 0 ? 'positive' : 'negative', basis: revenueBase, showPercent: true })
+          : `${feePanelRow(isTiktokSellerCenterFinance ? 'Tá»•ng sá»‘ tiá»n quyáº¿t toÃ¡n / thá»±c nháº­n dá»± kiáº¿n' : 'Thá»±c nháº­n táº¡m tÃ­nh', estimatedIncomeDisplay, { total: true, tone: estimatedIncomeDisplay >= 0 ? 'positive' : 'warning', basis: revenueBase, showPercent: true })}${feePanelTextRow('Nguá»“n Æ°á»›c tÃ­nh', estimatedSourceText)}`}
       </section>
       <section class="oms-finance-panel" data-oms-finance-panel="profit">
         ${actualIncomeAvailable
-          ? feePanelRow('Thực nhận ví', netReceived, { tone: 'positive', basis: revenueBase, showPercent: true })
-          : `${feePanelRow(isTiktokSellerCenterFinance ? 'Thực nhận dự kiến' : 'Thực nhận tạm tính', estimatedIncomeDisplay, { tone: 'positive', basis: revenueBase, showPercent: true })}${feePanelTextRow('Nguồn', estimatedSourceText)}`}
-        ${feePanelRow('Giá vốn', order.cost_real || 0, { sign: 'negative', basis: profitBasis || revenueBase, showPercent: true })}
-        ${feePanelRow('ADS ngoài ví', adsFee, { sign: 'negative', basis: profitBasis || revenueBase, showPercent: true })}
+          ? feePanelRow('Thá»±c nháº­n vÃ­', netReceived, { tone: 'positive', basis: revenueBase, showPercent: true })
+          : `${feePanelRow(isTiktokSellerCenterFinance ? 'Thá»±c nháº­n dá»± kiáº¿n' : 'Thá»±c nháº­n táº¡m tÃ­nh', estimatedIncomeDisplay, { tone: 'positive', basis: revenueBase, showPercent: true })}${feePanelTextRow('Nguá»“n', estimatedSourceText)}`}
+        ${feePanelRow('GiÃ¡ vá»‘n', order.cost_real || 0, { sign: 'negative', basis: profitBasis || revenueBase, showPercent: true })}
+        ${feePanelRow('ADS ngoÃ i vÃ­', adsFee, { sign: 'negative', basis: profitBasis || revenueBase, showPercent: true })}
         ${feePanelRow(pishipLabel, pishipFee, { sign: 'negative', basis: profitBasis || revenueBase, showPercent: true })}
-        ${opsOther > 0 ? feePanelRow('Phí vận hành khác', opsOther, { sign: 'negative', basis: profitBasis || revenueBase, showPercent: true }) : ''}
+        ${opsOther > 0 ? feePanelRow('PhÃ­ váº­n hÃ nh khÃ¡c', opsOther, { sign: 'negative', basis: profitBasis || revenueBase, showPercent: true }) : ''}
         ${feePanelRow(profitLabel, profitReal, { total: true, tone: profitReal >= 0 ? 'positive' : 'negative', basis: profitBasis || revenueBase, showPercent: true })}
       </section>
       <section class="oms-finance-panel" data-oms-finance-panel="source">
         ${isTiktokSellerCenterFinance ? `
-          ${feePanelTextRow('Nguồn dữ liệu', 'TikTok Seller Center detail')}
-          ${feePanelTextRow('Trạng thái settlement', actualIncomeAvailable ? 'Đã có Thực nhận ví' : 'Pending settlement / chưa có Thực nhận ví')}
+          ${feePanelTextRow('Nguá»“n dá»¯ liá»‡u', 'TikTok Seller Center detail')}
+          ${feePanelTextRow('Tráº¡ng thÃ¡i settlement', actualIncomeAvailable ? 'ÄÃ£ cÃ³ Thá»±c nháº­n vÃ­' : 'Pending settlement / chÆ°a cÃ³ Thá»±c nháº­n vÃ­')}
           ${actualIncomeAvailable
-            ? feePanelTextRow('Thực nhận ví', 'Confirmed từ settlement')
-            : `${feePanelRow('Tổng số tiền quyết toán / thực nhận dự kiến', estimatedIncomeDisplay, { total: true, tone: 'warning', basis: revenueBase, showPercent: true })}${feePanelTextRow('Nguồn ước tính', estimatedSourceText)}${feePanelTextRow('Ghi chú', 'Sẽ cập nhật lại khi quét được settlement thật từ TikTok')}`}
+            ? feePanelTextRow('Thá»±c nháº­n vÃ­', 'Confirmed tá»« settlement')
+            : `${feePanelRow('Tá»•ng sá»‘ tiá»n quyáº¿t toÃ¡n / thá»±c nháº­n dá»± kiáº¿n', estimatedIncomeDisplay, { total: true, tone: 'warning', basis: revenueBase, showPercent: true })}${feePanelTextRow('Nguá»“n Æ°á»›c tÃ­nh', estimatedSourceText)}${feePanelTextRow('Ghi chÃº', 'Sáº½ cáº­p nháº­t láº¡i khi quÃ©t Ä‘Æ°á»£c settlement tháº­t tá»« TikTok')}`}
         ` : ''}
         ${renderGroupSummaryRows(order, revenueBase)}
-        <div class="oms-finance-section-title">Đối soát API</div>
+        <div class="oms-finance-section-title">Äá»‘i soÃ¡t API</div>
         ${renderComparisonRows(order, revenueBase)}
       </section>
     </div>
