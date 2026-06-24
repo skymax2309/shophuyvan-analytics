@@ -1,3 +1,47 @@
+### 2026-06-24 - Code-size guard cleanup: ignore vendor/minified and expose real oversized source files
+
+- Scope/Core owner:
+  - Chỉ dọn script `scripts/check-code-size.mjs`.
+  - Không đổi production business logic; đây là pass sửa guard repo hygiene để ra đúng backlog thật.
+- Files changed:
+  - `scripts/check-code-size.mjs`
+  - `docs/PROJECT-CURRENT-STATE.md`
+- Cleanup done:
+  - Guard 30KB giờ bỏ qua file vendor/minified/generated theo đúng ngoại lệ của `AGENTS.md`.
+  - Bỏ nhiễu từ các file self-host vendor như `xlsx.full.min.js`, `lucide.min.js`, `jspdf*.min.js`.
+  - Chuẩn hóa output của script sang `process.stdout.write` / `process.stderr.write`, không dùng `console.*`.
+- Validation:
+  - PASS: `node --check scripts/check-code-size.mjs`
+  - PASS: `node scripts/check-code-size.mjs` không còn report vendor/minified; chỉ còn backlog source thật đang vượt 30KB.
+  - Backlog source thật hiện tại sau cleanup guard:
+    - `apps/fe/js/dashboard/ads/ads-end-user-ui.js`
+    - `apps/worker-api/src/core/purchase/purchase-core.js`
+    - `apps/worker-api/src/routes/labels/index.js`
+    - `apps/fe/js/admin/purchase-manager.js`
+    - `apps/fe/js/modules/oms-bot-settings.js`
+    - `apps/worker-api/src/routes/orders/manual-sync-backfill.js`
+    - `apps/worker-api/src/core/ads/campaign-guard-core.js`
+    - `apps/worker-api/src/routes/ads/dashboard.js`
+    - `apps/worker-api/src/routes/products/marketplace-preview.js`
+    - `apps/fe/js/admin/shops/catalog-editors.js`
+    - `apps/worker-api/src/core/marketplace/shop-capability-core.js`
+    - `apps/worker-api/src/core/orders/read-core.js`
+    - `apps/worker-api/src/routes/products/cost-variations-handler.js`
+    - `apps/worker-api/src/routes/orders/export-cost-stock.js`
+    - `apps/worker-api/src/routes/discounts/common/route-handler.js`
+    - `apps/fe/js/oms-dashboard/oms-main.js`
+    - `apps/worker-api/src/routes/order-analytics/order-analytics-rebuild-core.js`
+    - `apps/worker-api/src/core/orders/shopee-seller-center-detail-core.js`
+    - `apps/fe/settings.html`
+    - `apps/fe/css/ads/ads-page.css`
+    - `apps/fe/css/dashboard/chat.css`
+    - `apps/fe/js/dashboard/flash-auto.js`
+    - `apps/fe/js/modules/oms-fee-render.js`
+    - `apps/worker-api/src/routes/marketplace/index.js`
+    - `apps/fe/js/admin/shops/shop-api-actions.js`
+- Open:
+  - Cụm nhỏ kế tiếp dễ xử lý nhất nằm sát ngưỡng 30KB: `oms-fee-render.js`, `shop-api-actions.js`, `flash-auto.js`, `settings.html`.
+
 ### 2026-06-24 - Split oversized OMS regression lock script below 30KB
 
 - Scope/Core owner:

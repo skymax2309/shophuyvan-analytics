@@ -32,6 +32,14 @@ function toDisplayPath(filePath) {
   return path.relative(ROOT, filePath).replace(/\\/g, '/');
 }
 
+function shouldSkipFile(filePath) {
+  const displayPath = toDisplayPath(filePath);
+  const baseName = path.basename(filePath).toLowerCase();
+  if (displayPath.includes('/vendor/')) return true;
+  if (baseName.includes('.min.')) return true;
+  return false;
+}
+
 function shouldSkipDir(name) {
   return SKIP_DIRS.has(name) || name.startsWith('.codex-chrome-');
 }
@@ -44,7 +52,8 @@ function collectFiles(dir, out = []) {
     }
     if (!entry.isFile()) continue;
     const ext = path.extname(entry.name).toLowerCase();
-    if (CODE_EXTENSIONS.has(ext)) out.push(path.join(dir, entry.name));
+    const filePath = path.join(dir, entry.name);
+    if (CODE_EXTENSIONS.has(ext) && !shouldSkipFile(filePath)) out.push(filePath);
   }
   return out;
 }
@@ -62,17 +71,17 @@ const warnings = files
 
 if (!oversized.length) {
   if (warnings.length) {
-    console.warn('WARN: code files over 28KB should be split before they reach 30KB:');
+    process.stderr.write('WARN: code files over 28KB should be split before they reach 30KB:\n');
     for (const row of warnings) {
-      console.warn(`- ${toDisplayPath(row.file)} ${(row.size / 1024).toFixed(1)}KB`);
+      process.stderr.write(`- ${toDisplayPath(row.file)} ${(row.size / 1024).toFixed(1)}KB\n`);
     }
   }
-  console.log('OK: no code file exceeds 30KB.');
+  process.stdout.write('OK: no code file exceeds 30KB.\n');
   process.exit(0);
 }
 
-console.error('FAIL: code files over 30KB:');
+process.stderr.write('FAIL: code files over 30KB:\n');
 for (const row of oversized) {
-  console.error(`- ${toDisplayPath(row.file)} ${(row.size / 1024).toFixed(1)}KB`);
+  process.stderr.write(`- ${toDisplayPath(row.file)} ${(row.size / 1024).toFixed(1)}KB\n`);
 }
 process.exit(1);
