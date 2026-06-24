@@ -45,7 +45,9 @@ UI chỉ render read-model. UI không tự tính business status, finance, cost,
 
 `0` là dữ liệu thật. `null` là thiếu dữ liệu. Không dùng `value || 0` hoặc copy field khác để che dữ liệu thiếu.
 
-## 3. Đọc bắt buộc trước khi sửa
+## 3. Project Current State Rule
+
+## 3A. Đọc bắt buộc trước khi sửa
 
 1. `C:\Users\Admin\Downloads\CODEX_AGENT_RULES.md` — bắt buộc đọc trước mỗi phiên xử lý.
 2. `AGENTS.md`.
