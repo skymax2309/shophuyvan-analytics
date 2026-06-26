@@ -61,14 +61,16 @@ for (const filePath of scopeFiles) {
 
 const reportUploadHtml = readUtf8('apps/fe/pages/report-upload.html')
 assert.match(reportUploadHtml, /<title>Báo cáo sàn<\/title>/)
-assert.match(reportUploadHtml, /Dữ liệu API chuẩn hóa/)
+assert.match(reportUploadHtml, /Dữ liệu đã chuẩn hóa/)
 assert.match(reportUploadHtml, /Theo dõi lệnh gần đây/)
-assert.match(reportUploadHtml, /Chưa chạy truy vấn dữ liệu API\./)
+assert.match(reportUploadHtml, /Chưa xem dữ liệu\./)
+assert.doesNotMatch(reportUploadHtml, /Lưu file ở R2/)
+assert.doesNotMatch(reportUploadHtml, /Lane API/)
 
 const reportBotJs = readUtf8('apps/fe/js/reports/report-bot.js')
-assert.match(reportBotJs, /Shopee trong khối này chỉ còn lane cần bot để lấy file gốc\./)
-assert.match(reportBotJs, /Lazada trên màn báo cáo này vẫn là lane file bot trình duyệt\./)
-assert.match(reportBotJs, /TikTok trên màn này vẫn dùng lane bot\/manual\./)
+assert.match(reportBotJs, /Shopee ở mục này chỉ còn phần cần bot để lấy file gốc\./)
+assert.match(reportBotJs, /Lazada trên màn này vẫn lấy file bằng bot trình duyệt\./)
+assert.match(reportBotJs, /TikTok trên màn này vẫn dùng bot hoặc thao tác tay\./)
 
 const reportDataLaneJs = readUtf8('apps/fe/js/reports/report-data-lane.js')
 assert.match(reportDataLaneJs, /Chưa có dữ liệu để xem nhanh\./)

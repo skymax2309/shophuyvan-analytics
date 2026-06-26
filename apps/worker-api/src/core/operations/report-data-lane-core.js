@@ -283,14 +283,14 @@ export async function getReportDataLane(env, options = {}) {
     return {
       status: 'error',
       error: 'date_range_required',
-      message: 'Cần chọn từ ngày và đến ngày cho dữ liệu API chuẩn hóa.'
+      message: 'Cần chọn từ ngày và đến ngày cho dữ liệu đã chuẩn hóa.'
     }
   }
   if (!isSupportedReportDataLane(filters.platform, filters.reportKey)) {
     return {
       status: 'error',
       error: 'report_data_lane_not_supported',
-      message: 'Lane dữ liệu API chuẩn hóa hiện chỉ mở cho Shopee hóa đơn và đơn hàng.'
+      message: 'Mục dữ liệu đã chuẩn hóa hiện chỉ mở cho Shopee Hóa đơn/phí và Đơn hàng.'
     }
   }
   if (filters.reportKey === 'don_hang') return loadShopeeOrderData(env, filters)

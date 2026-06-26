@@ -24,10 +24,10 @@ function lowerText(value) {
 }
 
 function laneLabel(lane) {
-  if (lane === 'api') return 'API'
-  if (lane === 'browser_bot') return 'Bot trinh duyet'
-  if (lane === 'manual_file') return 'Nhap file'
-  return 'Chua ho tro'
+  if (lane === 'api') return 'Tải thẳng'
+  if (lane === 'browser_bot') return 'Bot trình duyệt'
+  if (lane === 'manual_file') return 'Nhập file'
+  return 'Chưa hỗ trợ'
 }
 
 function reportTypeLabel(reportKey) {
@@ -55,7 +55,7 @@ function baseLane(reportKey) {
     data_api_supported: false,
     local_api_routes: [],
     official_api_endpoints: [],
-    operator_message: 'He thong chua co lane bao cao cho muc nay.'
+    operator_message: 'Hệ thống chưa có cách lấy báo cáo cho mục này.'
   }
 }
 
@@ -68,7 +68,7 @@ function shopeeLane(row, reportKey) {
       lane: 'api',
       lane_label: laneLabel('api'),
       action_type: 'shopee_income_report',
-      action_label: 'Tao file API',
+      action_label: 'Tải thẳng bằng API',
       eligible: true,
       file_api_supported: true,
       data_api_supported: true,
@@ -76,7 +76,7 @@ function shopeeLane(row, reportKey) {
       official_api_endpoints: ['/api/v2/payment/generate_income_report', '/api/v2/payment/get_income_report'],
       api_endpoint: '/api/income/shopee/generate-report',
       api_status_endpoint: '/api/income/shopee/report',
-      operator_message: 'Tao file doanh thu bang Shopee Payment API, khong mo trinh duyet.'
+      operator_message: 'Tải thẳng file doanh thu bằng Shopee Payment API, không cần mở trình duyệt.'
     }
   }
 
@@ -87,13 +87,13 @@ function shopeeLane(row, reportKey) {
       lane: 'browser_bot',
       lane_label: laneLabel('browser_bot'),
       action_type: 'legacy_report',
-      action_label: 'Tao lenh bot',
+      action_label: 'Tạo lệnh bot',
       eligible: true,
       file_api_supported: false,
       data_api_supported: false,
       local_api_routes: [],
       official_api_endpoints: [],
-      operator_message: 'Shop nay chua co lane API doanh thu hop le, hien tai tai file qua bot trinh duyet.'
+      operator_message: 'Shop này chưa có đường tải thẳng hợp lệ cho doanh thu, nên vẫn lấy file qua bot trình duyệt.'
     }
   }
 
@@ -104,15 +104,15 @@ function shopeeLane(row, reportKey) {
       lane: 'browser_bot',
       lane_label: laneLabel('browser_bot'),
       action_type: 'legacy_report',
-      action_label: 'Tao lenh bot',
+      action_label: 'Tạo lệnh bot',
       eligible: true,
       file_api_supported: false,
       data_api_supported: isApiShop,
       local_api_routes: isApiShop ? ['/api/income/shopee/escrow-list', '/api/income/shopee/escrow-detail', '/api/income/shopee/fee-discounts', '/api/income/shopee/wallet-transactions'] : [],
       official_api_endpoints: isApiShop ? ['/api/v2/payment/get_escrow_list', '/api/v2/payment/get_escrow_detail', '/api/v2/payment/get_wallet_transaction_list', '/api/v2/order/get_buyer_invoice_info'] : [],
       operator_message: isApiShop
-        ? 'Shop nay co Payment API de doc du lieu phi va hoa don theo giao dich, nhung chua co API tao file bao cao thang dung lane nay; hien van tai file qua bot trinh duyet.'
-        : 'Shop nay tai file hoa don va phi qua bot trinh duyet.'
+        ? 'Shop này đã có dữ liệu Payment API để đọc phí và hóa đơn theo giao dịch, nhưng chưa có đường tải file tháng phù hợp nên vẫn dùng bot trình duyệt.'
+        : 'Shop này đang lấy file hóa đơn và phí qua bot trình duyệt.'
     }
   }
 
@@ -123,15 +123,15 @@ function shopeeLane(row, reportKey) {
       lane: 'browser_bot',
       lane_label: laneLabel('browser_bot'),
       action_type: 'legacy_report',
-      action_label: 'Tao lenh bot',
+      action_label: 'Tạo lệnh bot',
       eligible: true,
       file_api_supported: false,
       data_api_supported: isApiShop,
       local_api_routes: isApiShop ? ['/api/orders/sync-api-orders'] : [],
       official_api_endpoints: isApiShop ? ['/api/v2/order/get_order_list', '/api/v2/order/get_order_detail'] : [],
       operator_message: isApiShop
-        ? 'Shop nay co Order API de doc danh sach va chi tiet don, nhung chua co API xuat file bao cao don hang dung lane nay; hien van tai file qua bot trinh duyet.'
-        : 'Shop nay tai file bao cao don hang qua bot trinh duyet.'
+        ? 'Shop này đã có Order API để đọc danh sách và chi tiết đơn, nhưng chưa có đường tải file đơn hàng phù hợp nên vẫn dùng bot trình duyệt.'
+        : 'Shop này đang lấy file báo cáo đơn hàng qua bot trình duyệt.'
     }
   }
 
@@ -148,15 +148,15 @@ function lazadaLane(row, reportKey) {
       lane: 'browser_bot',
       lane_label: laneLabel('browser_bot'),
       action_type: 'legacy_report',
-      action_label: 'Tao lenh bot',
+      action_label: 'Tạo lệnh bot',
       eligible: true,
       file_api_supported: false,
       data_api_supported: isApiShop,
       local_api_routes: isApiShop ? ['/api/income/lazada/transactions', '/api/income/lazada/account-transactions', '/api/income/lazada/payout-status'] : [],
       official_api_endpoints: isApiShop ? ['/finance/transaction/details/get', '/finance/transaction/accountTransactions/query', '/finance/payout/status/get'] : [],
       operator_message: isApiShop
-        ? 'Lazada shop nay co Finance API de doc transaction, dong tien tai khoan va payout, nhung chua co API tao file bao cao thang; lane file van la bot trinh duyet.'
-        : 'Lazada shop nay hien tai tai file bao cao qua bot trinh duyet.'
+        ? 'Lazada shop này đã có Finance API để đối chiếu giao dịch và payout, nhưng chưa có đường tải file tháng nên vẫn dùng bot trình duyệt.'
+        : 'Lazada shop này hiện đang lấy file báo cáo qua bot trình duyệt.'
     }
   }
   if (reportKey === 'hoa_don') {
@@ -166,15 +166,15 @@ function lazadaLane(row, reportKey) {
       lane: 'browser_bot',
       lane_label: laneLabel('browser_bot'),
       action_type: 'legacy_report',
-      action_label: 'Tao lenh bot',
+      action_label: 'Tạo lệnh bot',
       eligible: true,
       file_api_supported: false,
       data_api_supported: isApiShop,
       local_api_routes: isApiShop ? ['/api/income/lazada/transactions', '/api/income/lazada/account-transactions', '/api/income/lazada/payout-status'] : [],
       official_api_endpoints: isApiShop ? ['/finance/transaction/details/get', '/finance/transaction/accountTransactions/query', '/finance/payout/status/get', '/order/document/get'] : [],
       operator_message: isApiShop
-        ? 'Lazada co API doc transaction finance va tai lieu theo tung don, nhung chua co API tao file bao cao phi hoa don theo thang nhu lane nay; hien van dung bot trinh duyet.'
-        : 'Lazada shop nay hien tai tai file bao cao qua bot trinh duyet.'
+        ? 'Lazada đã có API để đọc giao dịch tài chính và tài liệu theo đơn, nhưng chưa có đường tải file phí và hóa đơn theo tháng nên vẫn dùng bot trình duyệt.'
+        : 'Lazada shop này hiện đang lấy file báo cáo qua bot trình duyệt.'
     }
   }
   return {
@@ -183,15 +183,15 @@ function lazadaLane(row, reportKey) {
     lane: 'browser_bot',
     lane_label: laneLabel('browser_bot'),
     action_type: 'legacy_report',
-    action_label: 'Tao lenh bot',
+    action_label: 'Tạo lệnh bot',
     eligible: true,
     file_api_supported: false,
     data_api_supported: isApiShop,
     local_api_routes: isApiShop ? ['/api/orders/sync-api-orders'] : [],
     official_api_endpoints: isApiShop ? ['/orders/get', '/order/items/get'] : [],
     operator_message: isApiShop
-      ? 'Lazada shop nay co Order API de doc don va chi tiet don, nhung chua co API xuat file bao cao don hang dung lane nay; hien van dung bot trinh duyet.'
-      : 'Lazada shop nay hien tai tai file bao cao qua bot trinh duyet.'
+      ? 'Lazada shop này đã có Order API để đọc đơn và chi tiết đơn, nhưng chưa có đường tải file đơn hàng phù hợp nên vẫn dùng bot trình duyệt.'
+      : 'Lazada shop này hiện đang lấy file báo cáo qua bot trình duyệt.'
   }
 }
 
@@ -203,13 +203,13 @@ function tiktokLane(reportKey) {
     lane: 'browser_bot',
     lane_label: laneLabel('browser_bot'),
     action_type: 'legacy_report',
-    action_label: 'Tao lenh bot',
+    action_label: 'Tạo lệnh bot',
     eligible: true,
     file_api_supported: false,
     data_api_supported: false,
     local_api_routes: [],
     official_api_endpoints: [],
-    operator_message: 'TikTok hien tai tai file bao cao qua bot trinh duyet Seller Center.'
+    operator_message: 'TikTok hiện đang lấy file báo cáo qua bot trình duyệt Seller Center.'
   }
 }
 
@@ -266,7 +266,7 @@ export function buildReportLaneMatrixFromRows(rows = []) {
       platform,
       platform_label: platformLabel(platform),
       api_status: lowerText(raw.capability_mode) || 'manual_reference',
-      api_status_label: cleanText(raw.capability_badge) || (lowerText(raw.capability_mode) === 'api_active' ? 'Co API' : 'Chua co API'),
+      api_status_label: cleanText(raw.capability_badge) || (lowerText(raw.capability_mode) === 'api_active' ? 'Có API' : 'Chưa có API'),
       operator_guide: cleanText(raw.operator_guide),
       report_lanes: reportLanes
     }

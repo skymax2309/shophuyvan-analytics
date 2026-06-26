@@ -21,7 +21,7 @@
     <a class="report-topbar__back" href="profit-dashboard.html">← Dashboard</a>
     <div>
       <h1>Báo cáo sàn</h1>
-      <p>Lưu file ở R2, tra cứu nhanh theo sàn, shop và tháng.</p>
+      <p>Lưu file vào kho báo cáo, tra cứu nhanh theo sàn, shop và tháng.</p>
     </div>
   </div>
   <div class="report-topbar__actions">
@@ -131,26 +131,26 @@
     <section class="report-panel">
       <div class="report-panel__head">
         <div>
-          <span class="report-panel__eyebrow">Lane báo cáo</span>
-          <h2>Shop nào đi API, shop nào đi bot</h2>
+          <span class="report-panel__eyebrow">Cách tải báo cáo</span>
+          <h2>Shop nào tải thẳng, shop nào cần bot</h2>
           <p>Màn hình này chỉ hiện đúng đường đang dùng thật cho từng loại báo cáo của từng shop.</p>
         </div>
       </div>
       <div id="reportLaneOverview" class="report-lane-overview">
-        <div class="report-history-empty">Đang tải ma trận lane báo cáo...</div>
+        <div class="report-history-empty">Đang tải cách lấy báo cáo...</div>
       </div>
     </section>
 
     <details class="report-collapsible">
       <summary>
-        <span>Báo cáo API</span>
-        <small>Chỉ hiện shop và loại đang có lane API thật</small>
+        <span>Tải thẳng bằng API</span>
+        <small>Chỉ hiện shop và loại đang tải thẳng được</small>
       </summary>
       <div class="report-collapsible__body">
         <section class="report-panel">
           <div class="report-panel__head">
             <div>
-              <span class="report-panel__eyebrow">Lane API</span>
+              <span class="report-panel__eyebrow">Tải thẳng</span>
               <h2>Tạo file trực tiếp bằng API</h2>
               <p>Không mở Chrome. Chỉ dùng cho shop và loại báo cáo đã có API thật trong hệ thống.</p>
             </div>
@@ -163,7 +163,7 @@
           </div>
 
           <div class="automation-mode-note">
-            Hiện tại lane API trên màn này chỉ chạy những loại đã có API tạo file thật. Những loại chưa có sẽ không hiện nút API.
+            Trên màn này, chỉ những loại đã tải thẳng được mới hiện nút này. Loại chưa hỗ trợ sẽ không hiện nút tải thẳng.
           </div>
           <div id="apiPlatformHelp" class="automation-mode-note"></div>
 
@@ -203,9 +203,9 @@
               </select>
             </label>
             <label class="report-field">
-              <span>Loại báo cáo API</span>
+              <span>Loại báo cáo</span>
               <select id="apiTaskType" onchange="onApiTaskChange()">
-                <option value="">Đang tải lane API...</option>
+                <option value="">Đang tải loại có thể tải thẳng...</option>
               </select>
             </label>
           </div>
@@ -213,12 +213,12 @@
           <div class="report-field">
             <span>Chọn shop</span>
             <div id="apiShopCheckboxes" class="report-shop-box">
-              <span class="muted-text">Đang tải shop có lane API...</span>
+              <span class="muted-text">Đang tải shop có thể tải thẳng...</span>
             </div>
           </div>
 
           <div class="report-inline-actions">
-            <button class="report-action-btn report-action-btn--primary" id="btnCreateApiReport" onclick="createApiReport()">Tạo file API</button>
+            <button class="report-action-btn report-action-btn--primary" id="btnCreateApiReport" onclick="createApiReport()">Tải thẳng bằng API</button>
           </div>
           <div id="apiStatusLog" class="report-status-log"></div>
         </section>
@@ -227,21 +227,21 @@
 
     <details class="report-collapsible">
       <summary>
-        <span>Dữ liệu API chuẩn hóa</span>
+        <span>Dữ liệu đã chuẩn hóa</span>
         <small>Shopee hóa đơn và đơn hàng đọc thẳng từ Core, không phải tải file bot</small>
       </summary>
       <div class="report-collapsible__body">
         <section class="report-panel">
           <div class="report-panel__head">
             <div>
-              <span class="report-panel__eyebrow">Lane dữ liệu API</span>
-              <h2>Shopee dữ liệu chuẩn hóa</h2>
-              <p>Dùng khi cần xem nhanh hoặc tải CSV dữ liệu Shopee đã đi qua Core. Phần này giảm phụ thuộc bot cho Hóa đơn/phí và Đơn hàng.</p>
+              <span class="report-panel__eyebrow">Đọc dữ liệu trực tiếp</span>
+              <h2>Shopee dữ liệu đã chuẩn hóa</h2>
+              <p>Dùng khi cần xem nhanh hoặc tải CSV dữ liệu Shopee đã chuẩn hóa. Mục này phù hợp cho Hóa đơn/phí và Đơn hàng khi không cần file gốc.</p>
             </div>
           </div>
 
           <div class="automation-mode-note">
-            Khối này chỉ mở cho Shopee. Dùng để xem/tải dữ liệu API chuẩn hóa; không tạo file gốc từ Seller Center.
+            Mục này chỉ áp dụng cho Shopee. Dùng để xem hoặc tải dữ liệu đã chuẩn hóa, không thay thế file gốc từ Seller Center.
           </div>
 
           <div class="report-bot-grid">
@@ -274,7 +274,7 @@
             <label class="report-field">
               <span>Dữ liệu Shopee</span>
               <select id="dataLaneTaskType" onchange="reportDataOnTaskChange()">
-                <option value="">Đang tải lane dữ liệu...</option>
+                <option value="">Đang tải loại dữ liệu...</option>
               </select>
             </label>
           </div>
@@ -291,10 +291,10 @@
           </div>
 
           <div class="report-inline-actions">
-            <button class="report-action-btn report-action-btn--primary" id="btnPreviewDataLane" onclick="reportDataPreview()">Xem dữ liệu API</button>
-            <button class="report-action-btn" id="btnDownloadDataLane" onclick="reportDataDownloadCsv()">Tải CSV dữ liệu API</button>
+            <button class="report-action-btn report-action-btn--primary" id="btnPreviewDataLane" onclick="reportDataPreview()">Xem dữ liệu</button>
+            <button class="report-action-btn" id="btnDownloadDataLane" onclick="reportDataDownloadCsv()">Tải CSV</button>
           </div>
-          <div id="dataLaneStatus" class="report-status-log">Chưa chạy truy vấn dữ liệu API.</div>
+          <div id="dataLaneStatus" class="report-status-log">Chưa xem dữ liệu.</div>
         </section>
 
         <section class="report-panel">
@@ -317,7 +317,7 @@
     <details class="report-collapsible" id="reportUploadPanel">
       <summary>
         <span>Nhập file đã tải</span>
-        <small>Mở khi đã có file và cần đưa vào kho R2</small>
+        <small>Mở khi đã có file và cần đưa vào kho báo cáo</small>
       </summary>
       <div class="report-collapsible__body">
         <section class="report-panel">
@@ -362,7 +362,7 @@
 
           <div class="upload-zone" id="dropzone" onclick="document.getElementById('fileInput').click()">
             <input type="file" id="fileInput" accept=".pdf,.xlsx,.csv" multiple>
-            <div class="upload-zone__icon">FILE</div>
+            <div class="upload-zone__icon">TỆP</div>
             <div class="upload-zone__title">Kéo thả hoặc bấm để chọn file</div>
             <div class="upload-zone__note">Hỗ trợ PDF, Excel và CSV tùy theo từng sàn.</div>
           </div>
@@ -380,21 +380,21 @@
 
     <details class="report-collapsible">
       <summary>
-        <span>Báo cáo file bot trình duyệt</span>
-        <small>Chỉ hiện shop và loại vẫn phải đi bot local</small>
+        <span>Tải bằng bot trình duyệt</span>
+        <small>Chỉ hiện shop và loại vẫn cần bot</small>
       </summary>
       <div class="report-collapsible__body">
         <section class="report-panel">
           <div class="report-panel__head">
             <div>
-              <span class="report-panel__eyebrow">Lane bot trình duyệt</span>
+              <span class="report-panel__eyebrow">Bot trình duyệt</span>
               <h2>Tạo lệnh tự động</h2>
-              <p>Website chỉ tạo lệnh và theo dõi trạng thái. Bot local sẽ vào Seller Center để tải file cho đúng lane còn lại.</p>
+              <p>Màn hình này chỉ tạo lệnh và theo dõi trạng thái. Bot trên máy này sẽ vào Seller Center để lấy file còn lại.</p>
             </div>
           </div>
 
           <div class="automation-mode-note">
-            Phần này chỉ dùng cho những lane chưa có API file thật hoặc shop chưa có lane API cho loại báo cáo đó.
+            Phần này chỉ dùng cho loại báo cáo chưa tải thẳng được hoặc shop chưa có đường API phù hợp.
           </div>
 
           <div class="platform-strip" aria-label="Chọn sàn automation">
@@ -407,8 +407,8 @@
           <div id="reportWorkerState" class="report-worker-state report-worker-state--pending">
             <span class="report-worker-state__badge">Đang kiểm tra</span>
             <div class="report-worker-state__body">
-              <strong>Trạng thái bot local</strong>
-              <span>Đang kiểm tra bot báo cáo trên máy này...</span>
+              <strong>Trạng thái bot</strong>
+              <span>Đang kiểm tra bot trên máy này...</span>
             </div>
           </div>
 

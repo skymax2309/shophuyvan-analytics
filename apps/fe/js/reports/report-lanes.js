@@ -113,13 +113,13 @@ function reportLaneDataEligibleShops({ platform, taskType }) {
 function reportLanePlatformHelp(platform) {
   const normalized = String(platform || "").trim().toLowerCase()
   if (normalized === "shopee") {
-    return "Shopee hiện chỉ bật API file cho Doanh thu. Hóa đơn/phí và Đơn hàng vẫn đi bot vì mới có API dữ liệu, chưa có API tạo file đúng lane này."
+    return "Shopee hiện chỉ tải thẳng bằng API cho Doanh thu. Hóa đơn/phí và Đơn hàng vẫn cần bot vì mới có dữ liệu trực tiếp, chưa có đường tải file phù hợp trên màn này."
   }
   if (normalized === "lazada") {
-    return "Lazada hiện có API dữ liệu Finance và Order, nhưng chưa có API tạo file báo cáo tháng trên màn này. Vì vậy toàn bộ lane file vẫn đi bot trình duyệt."
+    return "Lazada hiện đã có dữ liệu Finance và Order để đối chiếu, nhưng chưa có đường tải thẳng file tháng trên màn này. Vì vậy toàn bộ file vẫn lấy qua bot trình duyệt."
   }
   if (normalized === "tiktok") {
-    return "TikTok đang giữ lane bot/manual trên màn báo cáo này."
+    return "TikTok trên màn báo cáo này vẫn dùng bot hoặc thao tác tay."
   }
   return ""
 }
@@ -169,8 +169,8 @@ function renderApiPlatformButtons() {
     button.title = hasApiLane
       ? ""
       : (hasDataApi
-          ? "Sàn này có API dữ liệu, nhưng chưa có API tạo file báo cáo trên màn này."
-          : "Sàn này chưa có lane API dùng cho file báo cáo trên màn này.")
+          ? "Sàn này đã có dữ liệu trực tiếp, nhưng chưa có đường tải thẳng file báo cáo trên màn này."
+          : "Sàn này chưa có đường tải thẳng file báo cáo trên màn này.")
     button.classList.toggle("is-active", button.dataset.platform === platform)
   })
 }
@@ -181,7 +181,7 @@ function updateApiTaskOptions(platform) {
   const current = select.value
   const options = reportLaneTaskOptions(platform, "api")
   if (!options.length) {
-    select.innerHTML = '<option value="">Chưa có lane API</option>'
+    select.innerHTML = '<option value="">Chưa có loại tải thẳng</option>'
     select.disabled = true
     return
   }
@@ -195,7 +195,7 @@ function renderApiShopCheckboxes(platform, taskType) {
   if (!mount) return
   const shops = reportLaneEligibleShops({ platform, taskType, lane: "api" })
   if (!shops.length) {
-    mount.innerHTML = '<span class="muted-text">Sàn này chưa có shop nào chạy được lane API cho loại báo cáo đang chọn.</span>'
+    mount.innerHTML = '<span class="muted-text">Sàn này chưa có shop nào tải thẳng được loại báo cáo đang chọn.</span>'
     return
   }
 
@@ -208,7 +208,7 @@ function renderApiShopCheckboxes(platform, taskType) {
           <span class="shop-check-platform">${reportLaneEscape(shop.platform_label || shop.platform)}</span>
           <span>${reportLaneEscape(shop.shop_display_name || shop.shop_name)}</span>
         </span>
-        <small class="shop-check-note">${reportLaneEscape(lane?.operator_message || "Lane API")}</small>
+        <small class="shop-check-note">${reportLaneEscape(lane?.operator_message || "Tải thẳng")}</small>
       </label>`
   }).join("")
 }
@@ -245,8 +245,8 @@ function buildApiJobs() {
   const fromDate = document.getElementById("apiFromDate")?.value || ""
   const toDate = document.getElementById("apiToDate")?.value || ""
 
-  if (!shops.length) throw new Error("Chọn ít nhất 1 shop cho lane API.")
-  if (!taskType) throw new Error("Chưa có loại báo cáo API khả dụng.")
+  if (!shops.length) throw new Error("Chọn ít nhất 1 shop để tải thẳng.")
+  if (!taskType) throw new Error("Chưa có loại báo cáo tải thẳng khả dụng.")
 
   const jobs = []
   if (mode === "day") {
@@ -359,7 +359,7 @@ function renderApiRunResults(results = [], errorMessage = "") {
 
   const okCount = results.filter(item => !item.error).length
   mount.innerHTML = `
-    <div class="automation-result ok">Đã xử lý ${okCount}/${results.length} yêu cầu lane API.</div>
+    <div class="automation-result ok">Đã xử lý ${okCount}/${results.length} yêu cầu tải thẳng.</div>
     <div class="job-list">
       ${results.map(item => `
         <div class="job-card">
@@ -375,10 +375,10 @@ function renderApiRunResults(results = [], errorMessage = "") {
           <div class="job-meta">
             <span>${reportLaneEscape(item.fromDate)} → ${reportLaneEscape(item.toDate)}</span>
             <span>${item.income_report_id ? `ID ${reportLaneEscape(item.income_report_id)}` : 'Chưa có ID file'}</span>
-            <span>API</span>
+            <span>Tải thẳng</span>
           </div>
           ${item.error ? `<div class="job-log">${reportLaneEscape(item.error)}</div>` : ''}
-          ${item.file_link ? `<div class="job-actions"><a class="btn-link" href="${reportLaneEscape(item.file_link)}" target="_blank" rel="noopener">Mở file API</a></div>` : ''}
+          ${item.file_link ? `<div class="job-actions"><a class="btn-link" href="${reportLaneEscape(item.file_link)}" target="_blank" rel="noopener">Mở file</a></div>` : ''}
         </div>
       `).join("")}
     </div>`
@@ -389,7 +389,7 @@ async function createApiReport() {
   const oldText = button?.textContent || ""
   if (button) {
     button.disabled = true
-    button.textContent = "Đang chạy API..."
+    button.textContent = "Đang tải..."
   }
 
   try {
@@ -397,19 +397,19 @@ async function createApiReport() {
     const platform = document.getElementById("apiPlatform")?.value || "shopee"
     const taskType = document.getElementById("apiTaskType")?.value || ""
     if (platform !== "shopee" || taskType !== "doanh_thu") {
-      throw new Error("Lane API hiện mới chạy trực tiếp cho Shopee doanh thu.")
+      throw new Error("Hiện tại chỉ có Shopee doanh thu tải thẳng được trên màn này.")
     }
     const results = []
     for (const job of jobs) results.push(await callShopeeIncomeReport(job))
     renderApiRunResults(results)
-    reportLaneToast(`Đã chạy ${results.length} yêu cầu API`)
+    reportLaneToast(`Đã chạy ${results.length} yêu cầu tải thẳng`)
   } catch (error) {
-    renderApiRunResults([], error.message || "Không chạy được lane API.")
-    reportLaneToast(error.message || "Không chạy được lane API.", "error")
+    renderApiRunResults([], error.message || "Không tải thẳng được.")
+    reportLaneToast(error.message || "Không tải thẳng được.", "error")
   } finally {
     if (button) {
       button.disabled = false
-      button.textContent = oldText || "Tạo file API"
+      button.textContent = oldText || "Tải thẳng bằng API"
     }
   }
 }
@@ -419,7 +419,7 @@ function renderLaneOverview() {
   if (!mount) return
 
   if (!reportLaneState.platforms.length) {
-    mount.innerHTML = '<div class="report-history-empty">Chưa tải được ma trận lane báo cáo.</div>'
+    mount.innerHTML = '<div class="report-history-empty">Chưa tải được cách lấy báo cáo.</div>'
     return
   }
 
@@ -430,7 +430,7 @@ function renderLaneOverview() {
           <div class="report-lane-platform__head">
             <div>
               <strong>${reportLaneEscape(platform.platform_label)}</strong>
-              <small>${platform.summary.api_shop_count} shop có lane API · ${platform.summary.browser_shop_count} shop có lane bot</small>
+              <small>${platform.summary.api_shop_count} shop tải thẳng được · ${platform.summary.browser_shop_count} shop cần bot</small>
             </div>
           </div>
           <div class="report-lane-table">
@@ -465,7 +465,7 @@ async function loadReportLanes() {
   try {
     const response = await fetch(`${REPORT_API_BASE}/api/reports/capabilities?t=${Date.now()}`)
     const data = await response.json()
-    if (!response.ok || data.status !== "ok") throw new Error(data.error || data.message || "Không tải được lane báo cáo.")
+    if (!response.ok || data.status !== "ok") throw new Error(data.error || data.message || "Không tải được cách lấy báo cáo.")
     reportLaneState.generatedAt = data.generated_at || ""
     reportLaneState.platforms = Array.isArray(data.platforms) ? data.platforms : []
     renderLaneOverview()
@@ -474,7 +474,7 @@ async function loadReportLanes() {
     window.dispatchEvent(new CustomEvent("report-lanes-loaded", { detail: reportLaneState }))
   } catch (error) {
     const mount = document.getElementById("reportLaneOverview")
-    if (mount) mount.innerHTML = `<div class="automation-result error">${reportLaneEscape(error.message || "Không tải được lane báo cáo.")}</div>`
+    if (mount) mount.innerHTML = `<div class="automation-result error">${reportLaneEscape(error.message || "Không tải được cách lấy báo cáo.")}</div>`
   }
 }
 

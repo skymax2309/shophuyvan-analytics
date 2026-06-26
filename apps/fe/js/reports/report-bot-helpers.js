@@ -45,7 +45,7 @@
         return "Phiên bot trước đã bị tắt ngang. Hệ thống đã tự thu hồi trạng thái treo của lệnh này."
       }
       if (error.includes("api_shop_chrome_blocked")) {
-        return "Shop này có API nên bot trình duyệt không được chạy. Cần dùng đường API/Open Platform."
+        return "Shop này đã có kết nối trực tiếp nên không chạy qua bot trình duyệt. Hãy dùng phần tải thẳng ở bên trên."
       }
       const businessText = formatBusinessSummary(log.business_summary)
       if (businessText) return businessText
@@ -72,7 +72,7 @@
         return "Phiên bot trước đã bị tắt ngang. Hệ thống đã tự thu hồi trạng thái treo của lệnh này."
       }
       if (rawError.includes("api_shop_chrome_blocked")) {
-        return "Shop này có API nên bot trình duyệt không được chạy. Cần dùng đường API/Open Platform."
+        return "Shop này đã có kết nối trực tiếp nên không chạy qua bot trình duyệt. Hãy dùng phần tải thẳng ở bên trên."
       }
       if (rawEvent === "runner_picked") return "Bot đã nhận lệnh và đang kiểm tra profile."
       if (rawEvent === "before_action") return "Bot đang xử lý báo cáo trên sàn."
@@ -81,7 +81,7 @@
       return "Bot đã ghi nhận tiến trình; màn hình chỉ hiện tóm tắt để tránh rối."
     }
 
-    if (status === "queued" || status === "pending") return "Đang chờ bot local nhận lệnh."
+    if (status === "queued" || status === "pending") return "Đang chờ bot trên máy này nhận lệnh."
     if (status === "picked") return "Bot đã nhận lệnh. Nếu đứng lâu, hãy chạy lại sau khi runner đã được sửa."
     if (status === "browser_launch_requested" || status === "browser_launched" || status === "login_checking") return "Bot đang mở trình duyệt và kiểm tra đăng nhập."
     if (status === "running" || status === "processing") return "Bot đang chạy."
@@ -90,8 +90,8 @@
     if (status === "failed") {
       const text = compactOperatorText(job?.log_text || "")
       if (text.includes("runner_interrupted")) return "Phiên bot trước đã bị tắt ngang. Hệ thống đã tự thu hồi trạng thái treo của lệnh này."
-      if (text.includes("api_shop_chrome_blocked")) return "Shop này có API nên bot trình duyệt không được chạy. Cần dùng đường API/Open Platform."
-      return text || "Lệnh lỗi, cần kiểm tra bot local."
+      if (text.includes("api_shop_chrome_blocked")) return "Shop này đã có kết nối trực tiếp nên không chạy qua bot trình duyệt. Hãy dùng phần tải thẳng ở bên trên."
+      return text || "Lệnh lỗi, cần kiểm tra bot trên máy này."
     }
     return compactOperatorText(job?.log_text || "")
   }

@@ -62,7 +62,7 @@ function reportDataRenderTaskOptions() {
   const current = select.value
   const options = reportDataTaskOptions()
   if (!options.length) {
-    select.innerHTML = '<option value="">Shopee chưa có lane dữ liệu API</option>'
+    select.innerHTML = '<option value="">Shopee chưa có loại dữ liệu trực tiếp</option>'
     select.disabled = true
     return
   }
@@ -79,7 +79,7 @@ function reportDataRenderShops() {
   const taskType = document.getElementById("dataLaneTaskType")?.value || ""
   const shops = reportDataEligibleShops(taskType)
   if (!shops.length) {
-    mount.innerHTML = '<span class="muted-text">Không có shop Shopee nào đủ điều kiện cho lane dữ liệu API này.</span>'
+    mount.innerHTML = '<span class="muted-text">Không có shop Shopee nào dùng được mục dữ liệu này.</span>'
     return
   }
 
@@ -92,7 +92,7 @@ function reportDataRenderShops() {
           <span class="shop-check-platform">${reportDataEscape(shop.platform_label || "Shopee")}</span>
           <span>${reportDataEscape(shop.shop_display_name || shop.shop_name)}</span>
         </span>
-        <small class="shop-check-note">${reportDataEscape(laneInfo?.operator_message || "Đọc dữ liệu API đã đồng bộ vào Core.")}</small>
+        <small class="shop-check-note">${reportDataEscape(laneInfo?.operator_message || "Đọc dữ liệu đã chuẩn hóa.")}</small>
       </label>`
   }).join("")
 }
@@ -112,7 +112,7 @@ function reportDataOnTaskChange() {
 function reportDataBuildQuery(limit) {
   const taskType = document.getElementById("dataLaneTaskType")?.value || ""
   const shops = reportDataSelectedShops()
-  if (!taskType) throw new Error("Chưa có loại dữ liệu API khả dụng.")
+  if (!taskType) throw new Error("Chưa có loại dữ liệu khả dụng.")
   if (!shops.length) throw new Error("Chon it nhat 1 shop Shopee.")
 
   const mode = reportDataTimeMode()
@@ -212,7 +212,7 @@ function reportDataRenderPreview(result) {
   mount.innerHTML = `
     <div class="report-data-preview-head">
       <div>
-        <strong>${reportDataEscape(result.report_label || "Dữ liệu API")}</strong>
+        <strong>${reportDataEscape(result.report_label || "Dữ liệu đã chuẩn hóa")}</strong>
         <span>${reportDataEscape(result.from_date || "")} → ${reportDataEscape(result.to_date || "")}</span>
       </div>
       <small>${reportDataEscape(result.source_label || "")}</small>
@@ -248,7 +248,7 @@ async function reportDataPreview() {
     const params = reportDataBuildQuery(REPORT_DATA_PREVIEW_LIMIT)
     const response = await fetch(`${REPORT_DATA_API_BASE}/api/reports?${params.toString()}`)
     const data = await response.json()
-    if (!response.ok || data.status !== "ok") throw new Error(data.message || data.error || "Không tải được dữ liệu API.")
+    if (!response.ok || data.status !== "ok") throw new Error(data.message || data.error || "Không tải được dữ liệu.")
     reportDataLaneState.lastResult = data
     reportDataRenderSummary(data)
     reportDataRenderPreview(data)
@@ -256,11 +256,11 @@ async function reportDataPreview() {
   } catch (error) {
     reportDataRenderSummary(null)
     reportDataRenderPreview(null)
-    reportDataSetStatus(error.message || "Không tải được dữ liệu API.", "error")
+    reportDataSetStatus(error.message || "Không tải được dữ liệu.", "error")
   } finally {
     if (button) {
       button.disabled = false
-      button.textContent = oldText || "Xem dữ liệu API"
+      button.textContent = oldText || "Xem dữ liệu"
     }
   }
 }
@@ -270,7 +270,7 @@ function reportDataDownloadCsv() {
     const params = reportDataBuildQuery(5000)
     params.set("format", "csv")
     window.open(`${REPORT_DATA_API_BASE}/api/reports?${params.toString()}`, "_blank", "noopener")
-    reportDataSetStatus("Đã mở link tải CSV dữ liệu API chuẩn hóa.", "success")
+    reportDataSetStatus("Đã mở link tải CSV dữ liệu đã chuẩn hóa.", "success")
   } catch (error) {
     reportDataSetStatus(error.message || "Không tạo được link tải CSV.", "error")
   }

@@ -23,7 +23,7 @@ let reportWorkerUiState = {
   available: false,
   running: false,
   blocked: false,
-  message: "Đang kiểm tra bot local...",
+  message: "Đang kiểm tra bot trên máy này...",
   cleanup: false,
 }
 
@@ -292,15 +292,15 @@ function renderBotPlatformHelp(platform) {
   if (!mount) return
   const normalized = normalizePlatform(platform)
   if (normalized === "shopee") {
-    mount.textContent = "Shopee trong khối này chỉ còn lane cần bot để lấy file gốc. Nếu cần dữ liệu hóa đơn/phí hoặc đơn hàng đã chuẩn hóa thì dùng khối 'Dữ liệu API chuẩn hóa' ở bên trên."
+    mount.textContent = "Shopee ở mục này chỉ còn phần cần bot để lấy file gốc. Nếu chỉ cần xem Hóa đơn/phí hoặc Đơn hàng đã chuẩn hóa thì dùng mục 'Dữ liệu đã chuẩn hóa' ở bên trên."
     return
   }
   if (normalized === "lazada") {
-    mount.textContent = "Lazada trên màn báo cáo này vẫn là lane file bot trình duyệt. API hiện chỉ dùng để đối chiếu/nội bộ, chưa tạo file tháng trực tiếp trên giao diện này."
+    mount.textContent = "Lazada trên màn này vẫn lấy file bằng bot trình duyệt. API hiện chỉ dùng để đối chiếu nội bộ, chưa tải thẳng file tháng ngay tại đây."
     return
   }
   if (normalized === "tiktok") {
-    mount.textContent = "TikTok trên màn này vẫn dùng lane bot/manual. Chưa có lane dữ liệu API chuẩn hóa để thay cho bot."
+    mount.textContent = "TikTok trên màn này vẫn dùng bot hoặc thao tác tay. Chưa có dữ liệu đã chuẩn hóa để thay cho bot."
     return
   }
   mount.textContent = ""
@@ -319,7 +319,7 @@ function readAutomationPayload(shop, month, year, taskType, timeMode, fromDate, 
     source: "report-upload-web",
     run_mode: "browser_bot_required",
     worker: "auto-ecom-data-center",
-    note: "Tải báo cáo Seller Center cần bot local/Chrome thật nhận lệnh từ /api/jobs.",
+    note: "Tải báo cáo từ Seller Center cần bot trên máy này và Chrome thật.",
     shop,
     time_mode: timeMode,
     month,
@@ -341,12 +341,12 @@ function renderReportWorkerState() {
 
   let tone = "pending"
   let badge = "Đang kiểm tra"
-  let detail = "Đang kiểm tra bot báo cáo trên máy này..."
+  let detail = "Đang kiểm tra bot trên máy này..."
 
   if (!reportWorkerUiState.available) {
     tone = "error"
     badge = "Chưa kết nối"
-    detail = reportWorkerUiState.message || "Không thấy bot local trên máy này."
+    detail = reportWorkerUiState.message || "Không thấy bot trên máy này."
   } else if (reportWorkerUiState.blocked || reportWorkerUiState.running) {
     tone = "running"
     badge = "Đang chạy"
@@ -358,14 +358,14 @@ function renderReportWorkerState() {
   } else {
     tone = "ready"
     badge = "Sẵn sàng"
-    detail = "Bot local đang rảnh. Có thể nhận lệnh mới."
+    detail = "Bot trên máy này đang rảnh. Có thể nhận lệnh mới."
   }
 
   mount.className = `report-worker-state report-worker-state--${tone}`
   mount.innerHTML = `
     <span class="report-worker-state__badge">${escapeHtml(badge)}</span>
     <div class="report-worker-state__body">
-      <strong>Trạng thái bot local</strong>
+      <strong>Trạng thái bot</strong>
       <span>${escapeHtml(detail)}</span>
     </div>`
 }
@@ -426,7 +426,7 @@ async function loadLocalHelperStatus() {
       available: false,
       running: false,
       blocked: false,
-      message: "Không thấy bot local trên máy này. Hãy mở local helper trước khi chạy báo cáo.",
+      message: "Không thấy bot trên máy này. Hãy mở bot báo cáo trước khi chạy.",
       cleanup: false,
     }
   }
@@ -457,14 +457,14 @@ async function triggerLocalReportBot(jobIds = [], options = {}) {
   })
   const data = await res.json()
   await loadLocalHelperStatus()
-  if (!data.ok) throw new Error(data.message || data.error || "Không gọi được bot local")
+  if (!data.ok) throw new Error(data.message || data.error || "Không gọi được bot trên máy này.")
   return data
 }
 
 async function runReportBotNow(jobId = null) {
   const status = document.getElementById("botStatusLog")
   if (!ensureReportWorkerNotBlocked(status)) return
-  if (status) status.innerHTML = `<div class="automation-result ok">${escapeHtml("Đang gọi bot local để chạy lệnh tải báo cáo...")}</div>`
+  if (status) status.innerHTML = `<div class="automation-result ok">${escapeHtml("Đang gọi bot trên máy này để chạy lệnh tải báo cáo...")}</div>`
   try {
     if (jobId) {
       await fetch(API + "/api/jobs/" + Number(jobId), {
@@ -472,7 +472,7 @@ async function runReportBotNow(jobId = null) {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           status: "pending",
-          log_text: "Đã đưa lệnh về hàng chờ để chạy lại bằng bot local.",
+          log_text: "Đã đưa lệnh về hàng chờ để bot trên máy này chạy lại.",
         }),
       })
     }
@@ -487,7 +487,7 @@ async function runReportBotNow(jobId = null) {
       loadJobProgress()
     }, 1500)
   } catch (error) {
-    const message = localHelperErrorMessage(error, "Chưa gọi được bot local. Hãy mở Auto OMS Python/local helper rồi bấm lại.")
+    const message = localHelperErrorMessage(error, "Chưa gọi được bot trên máy này. Hãy mở bot báo cáo rồi bấm lại.")
     if (status) status.innerHTML = `<div class="automation-result error">${escapeHtml(message)}</div>`
     showToast(message, "error")
   }
@@ -590,14 +590,14 @@ async function createAutomationJob() {
         ? await triggerLocalReportBot([], { watch: true, pollInterval: 60 })
         : await triggerLocalReportBot(createdJobIds)
       helperMessage = schedule
-        ? (helper.started ? "Bot local đã bật chế độ canh lịch." : "Bot local đang canh lịch sẵn.")
-        : (helper.started ? "Bot local đã nhận lệnh." : "Bot local đang chạy sẵn.")
+        ? (helper.started ? "Bot trên máy này đã bật chế độ canh lịch." : "Bot trên máy này đang canh lịch sẵn.")
+        : (helper.started ? "Bot trên máy này đã nhận lệnh." : "Bot trên máy này đang chạy sẵn.")
     } catch (error) {
       helperMessage = localHelperErrorMessage(
         error,
         schedule
-          ? "Chưa bật được bot canh lịch; mở Auto OMS Python/local helper rồi bấm tạo lịch lại."
-          : "Chưa gọi được bot local; mở Auto OMS Python/local helper rồi bấm Chạy bot ngay."
+          ? "Chưa bật được bot canh lịch; hãy mở bot báo cáo rồi bấm tạo lịch lại."
+          : "Chưa gọi được bot trên máy này; hãy mở bot báo cáo rồi bấm Chạy bot ngay."
       )
     }
 
