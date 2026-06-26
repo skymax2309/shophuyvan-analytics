@@ -236,6 +236,7 @@ export async function handleFileWorkerRoutes(request, env, ctx, cors, url, deps)
     getReports,
     getReportSummary,
     getOperationCosts,
+    getReportCapabilities,
     getReportFile,
     createJob,
     getJobs,
@@ -273,6 +274,9 @@ export async function handleFileWorkerRoutes(request, env, ctx, cors, url, deps)
   if (url.pathname === "/api/reports")
     return getReports(request, env, cors)
 
+  if (url.pathname === "/api/reports/capabilities")
+    return getReportCapabilities(request, env, cors)
+
   if (url.pathname === "/api/report-summary")
     return getReportSummary(request, env, cors)
 
@@ -281,9 +285,19 @@ export async function handleFileWorkerRoutes(request, env, ctx, cors, url, deps)
 
   if (url.pathname.startsWith("/api/reports/") && request.method === "DELETE") {
     const id = url.pathname.replace("/api/reports/", "")
-    const { r2_key } = await request.json()
+    const { deletePlatformReportBinary, ensurePlatformReportStorageColumns } = await import('../core/operations/report-storage-core.js')
+    await ensurePlatformReportStorageColumns(env)
+    const row = await env.DB.prepare(`
+      SELECT *
+      FROM platform_reports
+      WHERE id = ?
+      LIMIT 1
+    `).bind(id).first()
+    if (!row) {
+      return Response.json({ error: "report_not_found" }, { status: 404, headers: cors })
+    }
+    await deletePlatformReportBinary(env, row)
     await env.DB.prepare(`DELETE FROM platform_reports WHERE id = ?`).bind(id).run()
-    if (r2_key) await env.STORAGE.delete(r2_key)
     return Response.json({ status: "ok" }, { headers: cors })
   }
 

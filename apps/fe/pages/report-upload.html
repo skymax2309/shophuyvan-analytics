@@ -128,10 +128,196 @@
       </div>
     </section>
 
+    <section class="report-panel">
+      <div class="report-panel__head">
+        <div>
+          <span class="report-panel__eyebrow">Lane báo cáo</span>
+          <h2>Shop nào đi API, shop nào đi bot</h2>
+          <p>Màn hình này chỉ hiện đúng đường đang dùng thật cho từng loại báo cáo của từng shop.</p>
+        </div>
+      </div>
+      <div id="reportLaneOverview" class="report-lane-overview">
+        <div class="report-history-empty">Đang tải ma trận lane báo cáo...</div>
+      </div>
+    </section>
+
+    <details class="report-collapsible">
+      <summary>
+        <span>Báo cáo API</span>
+        <small>Chỉ hiện shop và loại đang có lane API thật</small>
+      </summary>
+      <div class="report-collapsible__body">
+        <section class="report-panel">
+          <div class="report-panel__head">
+            <div>
+              <span class="report-panel__eyebrow">Lane API</span>
+              <h2>Tạo file trực tiếp bằng API</h2>
+              <p>Không mở Chrome. Chỉ dùng cho shop và loại báo cáo đã có API thật trong hệ thống.</p>
+            </div>
+          </div>
+
+          <div class="platform-strip" aria-label="Chọn sàn API">
+            <button type="button" class="platform-pill is-active shopee" data-platform-group="api" data-platform="shopee" onclick="setApiPlatform('shopee')">Shopee</button>
+            <button type="button" class="platform-pill lazada" data-platform-group="api" data-platform="lazada" onclick="setApiPlatform('lazada')">Lazada</button>
+            <button type="button" class="platform-pill tiktok" data-platform-group="api" data-platform="tiktok" onclick="setApiPlatform('tiktok')">TikTok</button>
+          </div>
+
+          <div class="automation-mode-note">
+            Hiện tại lane API trên màn này chỉ chạy những loại đã có API tạo file thật. Những loại chưa có sẽ không hiện nút API.
+          </div>
+          <div id="apiPlatformHelp" class="automation-mode-note"></div>
+
+          <div class="report-bot-grid">
+            <label class="report-field report-field--hidden">
+              <span>Sàn</span>
+              <select id="apiPlatform" onchange="onApiPlatformChange()">
+                <option value="shopee">Shopee</option>
+                <option value="lazada">Lazada</option>
+                <option value="tiktok">TikTok</option>
+              </select>
+            </label>
+            <div class="report-field">
+              <span>Chế độ thời gian</span>
+              <div class="report-radio-row">
+                <label><input type="radio" name="apiTimeMode" value="month" checked onchange="onApiTimeModeChange()"> Theo tháng</label>
+                <label><input type="radio" name="apiTimeMode" value="day" onchange="onApiTimeModeChange()"> Theo ngày</label>
+              </div>
+              <div id="apiMonthMode" class="report-dual-select">
+                <select id="apiMonthStart">
+                  <script>for (let i = 1; i <= 12; i += 1) document.write(`<option value="${i}">T${i}</option>`)</script>
+                </select>
+                <select id="apiMonthEnd">
+                  <script>for (let i = 1; i <= 12; i += 1) document.write(`<option value="${i}">T${i}</option>`)</script>
+                </select>
+              </div>
+              <div id="apiDayMode" class="report-day-range" style="display:none">
+                <label><span>Từ ngày</span><input type="date" id="apiFromDate"></label>
+                <label><span>Đến ngày</span><input type="date" id="apiToDate"></label>
+              </div>
+            </div>
+            <label class="report-field">
+              <span>Năm</span>
+              <select id="apiYear">
+                <option value="2025">2025</option>
+                <option value="2026" selected>2026</option>
+              </select>
+            </label>
+            <label class="report-field">
+              <span>Loại báo cáo API</span>
+              <select id="apiTaskType" onchange="onApiTaskChange()">
+                <option value="">Đang tải lane API...</option>
+              </select>
+            </label>
+          </div>
+
+          <div class="report-field">
+            <span>Chọn shop</span>
+            <div id="apiShopCheckboxes" class="report-shop-box">
+              <span class="muted-text">Đang tải shop có lane API...</span>
+            </div>
+          </div>
+
+          <div class="report-inline-actions">
+            <button class="report-action-btn report-action-btn--primary" id="btnCreateApiReport" onclick="createApiReport()">Tạo file API</button>
+          </div>
+          <div id="apiStatusLog" class="report-status-log"></div>
+        </section>
+      </div>
+    </details>
+
+    <details class="report-collapsible">
+      <summary>
+        <span>Dữ liệu API chuẩn hóa</span>
+        <small>Shopee hóa đơn và đơn hàng đọc thẳng từ Core, không phải tải file bot</small>
+      </summary>
+      <div class="report-collapsible__body">
+        <section class="report-panel">
+          <div class="report-panel__head">
+            <div>
+              <span class="report-panel__eyebrow">Lane dữ liệu API</span>
+              <h2>Shopee dữ liệu chuẩn hóa</h2>
+              <p>Dùng khi cần xem nhanh hoặc tải CSV dữ liệu Shopee đã đi qua Core. Phần này giảm phụ thuộc bot cho Hóa đơn/phí và Đơn hàng.</p>
+            </div>
+          </div>
+
+          <div class="automation-mode-note">
+            Khối này chỉ mở cho Shopee. Dùng để xem/tải dữ liệu API chuẩn hóa; không tạo file gốc từ Seller Center.
+          </div>
+
+          <div class="report-bot-grid">
+            <div class="report-field">
+              <span>Chế độ thời gian</span>
+              <div class="report-radio-row">
+                <label><input type="radio" name="dataLaneTimeMode" value="month" checked onchange="reportDataOnTimeModeChange()"> Theo tháng</label>
+                <label><input type="radio" name="dataLaneTimeMode" value="day" onchange="reportDataOnTimeModeChange()"> Theo ngày</label>
+              </div>
+              <div id="dataLaneMonthMode" class="report-dual-select">
+                <select id="dataLaneMonthStart">
+                  <script>for (let i = 1; i <= 12; i += 1) document.write(`<option value="${i}">T${i}</option>`)</script>
+                </select>
+                <select id="dataLaneMonthEnd">
+                  <script>for (let i = 1; i <= 12; i += 1) document.write(`<option value="${i}">T${i}</option>`)</script>
+                </select>
+              </div>
+              <div id="dataLaneDayMode" class="report-day-range" style="display:none">
+                <label><span>Từ ngày</span><input type="date" id="dataLaneFromDate"></label>
+                <label><span>Đến ngày</span><input type="date" id="dataLaneToDate"></label>
+              </div>
+            </div>
+            <label class="report-field">
+              <span>Năm</span>
+              <select id="dataLaneYear">
+                <option value="2025">2025</option>
+                <option value="2026" selected>2026</option>
+              </select>
+            </label>
+            <label class="report-field">
+              <span>Dữ liệu Shopee</span>
+              <select id="dataLaneTaskType" onchange="reportDataOnTaskChange()">
+                <option value="">Đang tải lane dữ liệu...</option>
+              </select>
+            </label>
+          </div>
+
+          <div class="report-field">
+            <span>Chọn shop Shopee</span>
+            <div id="dataLaneShopCheckboxes" class="report-shop-box">
+              <span class="muted-text">Đang tải shop đủ điều kiện...</span>
+            </div>
+            <div class="report-inline-actions report-inline-actions--compact">
+              <button type="button" class="report-action-btn" onclick="reportDataSelectAll()">Chọn tất cả</button>
+              <button type="button" class="report-action-btn" onclick="reportDataClearAll()">Bỏ chọn</button>
+            </div>
+          </div>
+
+          <div class="report-inline-actions">
+            <button class="report-action-btn report-action-btn--primary" id="btnPreviewDataLane" onclick="reportDataPreview()">Xem dữ liệu API</button>
+            <button class="report-action-btn" id="btnDownloadDataLane" onclick="reportDataDownloadCsv()">Tải CSV dữ liệu API</button>
+          </div>
+          <div id="dataLaneStatus" class="report-status-log">Chưa chạy truy vấn dữ liệu API.</div>
+        </section>
+
+        <section class="report-panel">
+          <div class="report-panel__head">
+            <div>
+              <span class="report-panel__eyebrow">Xem nhanh</span>
+              <h2>Tóm tắt và preview</h2>
+            </div>
+          </div>
+          <div id="dataLaneSummary" class="report-summary-grid">
+            <div class="report-history-empty">Chưa có dữ liệu để xem nhanh.</div>
+          </div>
+          <div id="dataLanePreview" class="report-data-preview">
+            <div class="report-history-empty">Chưa có dữ liệu để xem trước.</div>
+          </div>
+        </section>
+      </div>
+    </details>
+
     <details class="report-collapsible" id="reportUploadPanel">
       <summary>
-        <span>Tải báo cáo mới</span>
-        <small>Chỉ mở khi cần thêm file mới</small>
+        <span>Nhập file đã tải</span>
+        <small>Mở khi đã có file và cần đưa vào kho R2</small>
       </summary>
       <div class="report-collapsible__body">
         <section class="report-panel">
@@ -194,21 +380,21 @@
 
     <details class="report-collapsible">
       <summary>
-        <span>Tự động tải từ sàn</span>
-        <small>Chỉ mở khi cần gọi bot tải file</small>
+        <span>Báo cáo file bot trình duyệt</span>
+        <small>Chỉ hiện shop và loại vẫn phải đi bot local</small>
       </summary>
       <div class="report-collapsible__body">
         <section class="report-panel">
           <div class="report-panel__head">
             <div>
-              <span class="report-panel__eyebrow">Bot tải báo cáo</span>
+              <span class="report-panel__eyebrow">Lane bot trình duyệt</span>
               <h2>Tạo lệnh tự động</h2>
-              <p>Website chỉ tạo lệnh và theo dõi trạng thái. Bot local sẽ vào Seller Center để tải file.</p>
+              <p>Website chỉ tạo lệnh và theo dõi trạng thái. Bot local sẽ vào Seller Center để tải file cho đúng lane còn lại.</p>
             </div>
           </div>
 
           <div class="automation-mode-note">
-            Tính năng này dùng khi cần bot trình duyệt thật tải báo cáo từ sàn về hệ thống.
+            Phần này chỉ dùng cho những lane chưa có API file thật hoặc shop chưa có lane API cho loại báo cáo đó.
           </div>
 
           <div class="platform-strip" aria-label="Chọn sàn automation">
@@ -217,6 +403,7 @@
             <button type="button" class="platform-pill tiktok" data-platform-group="bot" data-platform="tiktok" onclick="setBotPlatform('tiktok')">TikTok</button>
           </div>
 
+          <div id="botPlatformHelp" class="automation-mode-note"></div>
           <div id="reportWorkerState" class="report-worker-state report-worker-state--pending">
             <span class="report-worker-state__badge">Đang kiểm tra</span>
             <div class="report-worker-state__body">
@@ -266,7 +453,7 @@
             </label>
             <label class="report-field">
               <span>Loại cần tải</span>
-              <select id="botTaskType">
+              <select id="botTaskType" onchange="onBotPlatformChange()">
                 <option value="all">Tất cả báo cáo</option>
                 <option value="doanh_thu">Doanh thu</option>
                 <option value="hoa_don">Quảng cáo & phí</option>
@@ -313,6 +500,8 @@
 </main>
 
 <script src="../js/reports/report-bot-helpers.js?v=report-r2-workspace-20260626"></script>
+<script src="../js/reports/report-lanes.js?v=report-lanes-20260626"></script>
+<script src="../js/reports/report-data-lane.js?v=report-data-lane-20260626"></script>
 <script src="../js/reports/report-bot.js?v=report-r2-workspace-20260626"></script>
 <script src="../js/reports/report-history.js?v=report-r2-workspace-20260625"></script>
 <script src="../js/reports/report-upload.js?v=report-r2-workspace-20260625"></script>

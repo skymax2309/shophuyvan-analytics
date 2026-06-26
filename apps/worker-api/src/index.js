@@ -8,7 +8,7 @@ import { dashboard, revenueByDay, profitByDay } from './routes/dashboard/index.j
 import { uniqueSkus, topSku, topProduct, topShop, topPlatform,
          cancelStats, priceCalc, topSkuFull } from './routes/dashboard/dashboard-aux.js'
 import { uploadReport, getReportSummary, getOperationCosts,
-         getReports, getReportFile }     from './routes/reports/index.js'
+         getReports, getReportFile, getReportCapabilities }     from './routes/reports/index.js'
 import { createJob, getJobs, updateJob, deleteJob } from './routes/jobs/index.js'
 import { handleBotSettings } from './routes/bot/index.js'
 import { getApiShops, handleApiOrderSync, handleApiStatusSync, handleApiProductSync, handleLazadaPromoAction, handleBackfillMissingOrderItems, handleBuyerCancellationDecision, syncApiOrders, syncApiOrderStatuses, syncAdsCampaignSnapshots, syncLazadaReverseOrders, syncShopeeReturns } from './routes/api/index.js'
@@ -138,6 +138,7 @@ const WORKER_ROUTE_DEPS = {
   getReports,
   getReportSummary,
   getOperationCosts,
+  getReportCapabilities,
   getReportFile,
   createJob,
   getJobs,
@@ -644,4 +645,3 @@ export default {
     }
   }
 }
-

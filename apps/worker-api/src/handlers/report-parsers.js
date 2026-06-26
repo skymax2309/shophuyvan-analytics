@@ -112,20 +112,13 @@ function lastMoneyAfterLabel(text, label, windowSize = 260) {
 
 // ── Detect loại hóa đơn + parse tương ứng ────────────────────────────
 function autoDetectAndParse(text, platform, reportType) {
-  console.log("[autoDetectAndParse] platform:", platform, "reportType:", reportType,
-    "hasShopee:", text.includes("CÔNG TY TNHH SHOPEE"),
-    "has1K26TAC:", text.includes("1K26TAC"),
-    "hasDauThau:", text.includes("đấu thầu"),
-    "textLen:", text.length)
 
   // Shopee VAT Invoice (do Công ty TNHH Shopee xuất)
   if (text.includes("CÔNG TY TNHH SHOPEE") || text.includes("1K26TAC")) {
-    console.log("[autoDetectAndParse] → parseShopeeExpenseInvoice")
     return parseShopeeExpenseInvoice(text)
   }
   // Fallback theo reportType từ tên file (phi-dau-thau, phi-san, phi-rut-tien)
   if (reportType && reportType.startsWith("phi-") && platform === "shopee") {
-    console.log("[autoDetectAndParse] → parseShopeeExpenseInvoice (by reportType fallback)")
     return parseShopeeExpenseInvoice(text)
   }
   // TikTok Tax Invoice

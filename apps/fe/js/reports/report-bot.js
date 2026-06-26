@@ -205,7 +205,21 @@ function renderBotShopCheckboxes(platform) {
   const el = document.getElementById("botShopCheckboxes")
   if (!el) return
 
-  const shops = getShopsByPlatform(platform)
+  const taskType = document.getElementById("botTaskType")?.value || "all"
+  const laneShops = typeof window.getReportLaneEligibleShops === "function"
+    ? window.getReportLaneEligibleShops({ platform, taskType, lane: "browser_bot" })
+    : []
+  const shops = laneShops.length
+    ? laneShops.map(shop => ({
+        platform: shop.platform,
+        shop_name: shop.shop_name,
+        user_name: shop.shop_name,
+        report_lane_message: shop.report_lanes?.find(item => {
+          if (taskType === "all") return item.lane === "browser_bot"
+          return item.report_key === taskType && item.lane === "browser_bot"
+        })?.operator_message || ""
+      }))
+    : getShopsByPlatform(platform)
   if (!shops.length) {
     el.innerHTML = '<span class="muted-text">Không có shop thuộc sàn này.</span>'
     return
@@ -214,11 +228,15 @@ function renderBotShopCheckboxes(platform) {
   el.innerHTML = shops.map(shop => {
     const name = escapeHtml(shop.shop_name || shop.user_name || "")
     const platformLabel = getPlatformLabel(shop.platform)
+    const laneMessage = escapeHtml(shop.report_lane_message || "")
     return `
       <label class="shop-check">
-        <input type="checkbox" value="${name}" class="bot-shop-cb" checked>
-        <span class="shop-check-platform">${platformLabel}</span>
-        <span>${name}</span>
+        <span class="shop-check-main">
+          <input type="checkbox" value="${name}" class="bot-shop-cb" checked>
+          <span class="shop-check-platform">${platformLabel}</span>
+          <span>${name}</span>
+        </span>
+        ${laneMessage ? `<small class="shop-check-note">${laneMessage}</small>` : ""}
       </label>`
   }).join("")
 }
@@ -226,6 +244,20 @@ function renderBotShopCheckboxes(platform) {
 function updateBotTaskOptions(platform) {
   const taskSel = document.getElementById("botTaskType")
   if (!taskSel) return
+
+  const laneOptions = typeof window.getReportLaneTaskOptions === "function"
+    ? window.getReportLaneTaskOptions(platform, "browser_bot")
+    : []
+  if (laneOptions.length) {
+    const current = taskSel.value
+    taskSel.innerHTML = [
+      { value: "all", label: "Tất cả báo cáo còn đi bot" },
+      ...laneOptions
+    ].map(item => `<option value="${item.value}">${item.label}</option>`).join("")
+    if ([...taskSel.options].some(option => option.value === current)) taskSel.value = current
+    onBotTimeModeChange()
+    return
+  }
 
   const optionsByPlatform = {
     shopee: [
@@ -255,11 +287,31 @@ function updateBotTaskOptions(platform) {
   onBotTimeModeChange()
 }
 
+function renderBotPlatformHelp(platform) {
+  const mount = document.getElementById("botPlatformHelp")
+  if (!mount) return
+  const normalized = normalizePlatform(platform)
+  if (normalized === "shopee") {
+    mount.textContent = "Shopee trong khối này chỉ còn lane cần bot để lấy file gốc. Nếu cần dữ liệu hóa đơn/phí hoặc đơn hàng đã chuẩn hóa thì dùng khối 'Dữ liệu API chuẩn hóa' ở bên trên."
+    return
+  }
+  if (normalized === "lazada") {
+    mount.textContent = "Lazada trên màn báo cáo này vẫn là lane file bot trình duyệt. API hiện chỉ dùng để đối chiếu/nội bộ, chưa tạo file tháng trực tiếp trên giao diện này."
+    return
+  }
+  if (normalized === "tiktok") {
+    mount.textContent = "TikTok trên màn này vẫn dùng lane bot/manual. Chưa có lane dữ liệu API chuẩn hóa để thay cho bot."
+    return
+  }
+  mount.textContent = ""
+}
+
 function onBotPlatformChange() {
   const platform = document.getElementById("botPlatform")?.value || "shopee"
   setActivePlatformButtons("bot", platform)
-  renderBotShopCheckboxes(platform)
   updateBotTaskOptions(platform)
+  renderBotShopCheckboxes(platform)
+  renderBotPlatformHelp(platform)
 }
 
 function readAutomationPayload(shop, month, year, taskType, timeMode, fromDate, toDate, schedule) {
@@ -677,6 +729,9 @@ function initReportAutomationUi() {
 window.reportApiShops = () => apiShopsData
 
 initReportAutomationUi()
+window.addEventListener("report-lanes-loaded", () => {
+  onBotPlatformChange()
+})
 setInterval(loadJobProgress, 30000)
 setInterval(loadLocalHelperStatus, REPORT_WORKER_STATUS_REFRESH_MS)
 loadLocalHelperStatus()
