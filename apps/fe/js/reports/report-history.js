@@ -1,305 +1,350 @@
-// ── History ──────────────────────────────────────────────────────────
-// Shop theo sàn cho filter
-// Lấy danh sách shop động từ DB theo platform
-async function onFilterPlatformChange() {
-  const platform = document.getElementById("filterPlatform").value
-  const shopSel  = document.getElementById("filterShop")
-  if (typeof setActivePlatformButtons === "function") {
-    setActivePlatformButtons("history", platform || "all")
-  }
-  shopSel.innerHTML = '<option value="">Tất cả shop</option>'
-
-  try {
-    if (typeof refreshHistoryShopSelect === "function") {
-      refreshHistoryShopSelect()
-    } else {
-      const params = new URLSearchParams()
-      if (platform) params.set("platform", platform)
-      const rows = await fetch(API + "/api/reports?" + params.toString()).then(r => r.json())
-      const shops = [...new Set(rows.map(r => r.shop).filter(Boolean))].sort()
-      shopSel.innerHTML = '<option value="">Tất cả shop</option>'
-        + shops.map(s => `<option value="${s}">${s}</option>`).join("")
-    }
-  } catch(e) {
-    console.error("Không load được shop:", e)
-  }
-
-  loadHistory()
+const REPORT_TYPE_LABELS = {
+  income: 'Doanh thu',
+  expense: 'Chi phí',
+  orders: 'Đơn hàng',
+  'phi-dau-thau': 'Quảng cáo'
 }
 
-async function loadHistory() {
-  const month    = document.getElementById("filterMonth").value
-  const platform = document.getElementById("filterPlatform").value
-  const shop     = document.getElementById("filterShop")?.value || ""
-  const params = new URLSearchParams()
-  if (platform) params.set("platform", platform)
-  if (shop)     params.set("shop", shop)
-  if (month)    params.set("month", month)
-  const url = API + "/api/reports" + (params.toString() ? "?" + params.toString() : "")
-  const rows  = await fetch(url).then(r => r.json())
-
-  // Populate month filter
-  const months = [...new Set(rows.map(r => r.report_month))].sort().reverse()
-  const sel    = document.getElementById("filterMonth")
-  const cur    = sel.value
-  sel.innerHTML = '<option value="">Tất cả tháng</option>'
-                + months.map(m => `<option value="${m}" ${m===cur?"selected":""}>${m}</option>`).join("")
-
-  const el = document.getElementById("historyList")
-  if (!rows.length) {
-    el.innerHTML = '<div style="text-align:center;color:#aaa;padding:30px">Chưa có báo cáo nào</div>'
-    return
-  }
-
-  const typeLabel = { income: "Doanh Thu", expense: "Chi Phí", orders: "Đơn Hàng", "phi-dau-thau": "Quảng Cáo" }
-  const fmt = n => Math.abs(Math.round(n || 0)).toLocaleString("vi-VN")
-  const moneyFields = [
-    "gross_revenue", "total_payout", "tax_total", "fee_commission", "fee_payment",
-    "fee_affiliate", "fee_service", "fee_handling", "fee_total", "fee_ads", "compensation",
-  ]
-  const hasMoneyData = r => moneyFields.some(key => Number(r[key] || 0) !== 0)
-  const reportTotalFee = r => Number(r.fee_total || 0)
-    || Number(r.fee_commission || 0)
-    + Number(r.fee_payment || 0)
-    + Number(r.fee_affiliate || 0)
-    + Number(r.fee_service || 0)
-    + Number(r.fee_handling || 0)
-    + Number(r.fee_ads || 0)
-
-  const renderFeeDetails = r => {
-    const parts = []
-    const add = (label, value) => {
-      if (Number(value || 0) > 0) parts.push(`${label}: ${fmt(value)}đ`)
-    }
-    add("HH", r.fee_commission)
-    add("TT", r.fee_payment)
-    add("Affiliate", r.fee_affiliate)
-    add("SFR/PiShip", r.fee_service)
-    add("Xử lý ĐH", r.fee_handling)
-    add("Ads", r.fee_ads)
-    if (Number(r.compensation || 0) > 0) parts.push(`Bồi thường: +${fmt(r.compensation)}đ`)
-    const totalFee = reportTotalFee(r)
-    if (totalFee > 0) parts.push(`<b>Tổng phí: ${fmt(totalFee)}đ</b>`)
-    return parts.length
-      ? `<div style="font-size:11px;color:#888">${parts.join("&nbsp;|&nbsp;")}</div>`
-      : ""
-  }
-
-  const renderMoneySummary = r => {
-    const type = String(r.report_type || "")
-    // Mỗi loại file có ý nghĩa khác nhau: file đơn hàng chỉ nhập OMS, không phải nguồn doanh thu/phí.
-    if (type === "orders") {
-      return `
-        <div style="font-size:11px;color:#64748b;line-height:1.8">
-          File đơn hàng dùng để nhập OMS; dòng này không tính doanh thu/phí.
-        </div>`
-    }
-    if (type === "expense") {
-      const totalFee = reportTotalFee(r)
-      if (!hasMoneyData(r)) {
-        return `
-          <div style="font-size:11px;color:#b45309;line-height:1.8">
-            Chưa đọc được số chi phí từ file này; cần kiểm tra parser hoặc file gốc.
-          </div>`
-      }
-      return `
-        <div style="font-size:11px;color:#888;line-height:1.8">
-          Chi phí sàn: <b>${fmt(totalFee || r.total_payout)}</b>đ
-          &nbsp;|&nbsp; Thuế: ${fmt(r.tax_total)}đ
-        </div>
-        ${renderFeeDetails(r)}`
-    }
-    if (type === "phi-dau-thau") {
-      const adsFee = Number(r.fee_ads || 0) || Number(r.fee_total || 0)
-      return `
-        <div style="font-size:11px;color:#888;line-height:1.8">
-          Quảng cáo/phí đấu thầu: <b>${fmt(adsFee)}</b>đ
-          &nbsp;|&nbsp; Thuế: ${fmt(r.tax_total)}đ
-        </div>
-        ${renderFeeDetails(r)}`
-    }
-    if (!hasMoneyData(r)) {
-      return `
-        <div style="font-size:11px;color:#b45309;line-height:1.8">
-          Chưa đọc được số doanh thu từ file này; cần kiểm tra parser hoặc file gốc.
-        </div>`
-    }
-    return `
-      <div style="font-size:11px;color:#888;line-height:1.8">
-        DT: <b>${fmt(r.gross_revenue)}</b>đ → 💰 <b style="color:#16a34a">${fmt(r.total_payout)}</b>đ
-        &nbsp;|&nbsp; Thuế: ${fmt(r.tax_total)}đ
-      </div>
-      ${renderFeeDetails(r)}`
-  }
-
-el.innerHTML = `
-    <div style="display:flex;gap:8px;align-items:center;margin-bottom:10px;padding:8px 12px;background:#f8f9fa;border-radius:8px;flex-wrap:wrap">
-      <label style="display:flex;align-items:center;gap:5px;cursor:pointer;font-size:13px;font-weight:600">
-        <input type="checkbox" id="checkAll" onchange="toggleAllReports(this.checked)"> Chọn tất cả
-      </label>
-      <span style="color:#e0e0e0">|</span>
-      <span id="selectedCount" style="font-size:12px;color:#6b7280">Chưa chọn file nào</span>
-      <div style="margin-left:auto;display:flex;gap:8px">
-        <button onclick="bulkDownload()" style="font-size:12px;padding:5px 12px;border:1px solid #4f46e5;border-radius:6px;cursor:pointer;color:#4f46e5;background:white">⬇️ Tải đã chọn</button>
-        <button onclick="bulkDelete()" style="font-size:12px;padding:5px 12px;border:1px solid #ef4444;border-radius:6px;cursor:pointer;color:#ef4444;background:white">🗑️ Xóa đã chọn</button>
-      </div>
-    </div>
-    <div style="display:grid;grid-template-columns:32px 80px 90px 100px 1fr auto;gap:12px;font-size:11px;font-weight:700;color:#888;padding:0 14px;margin-bottom:6px">
-      <span></span><span>Sàn</span><span>Tháng</span><span>Loại</span><span>File / Số liệu đọc được</span><span>Tải</span>
-    </div>
-    ${rows.map(r => `
-    <div class="history-item" style="display:grid;grid-template-columns:32px 80px 90px 100px 1fr auto;gap:12px;align-items:center">
-      <input type="checkbox" class="report-cb" value="${r.id}" data-r2="${r.r2_key}" data-file="${r.file_name}" onchange="updateSelectedCount()">
-      <span><span class="platform-tag tag-${r.platform}">${r.platform.toUpperCase()}</span></span>
-      <span style="font-size:12px">${r.report_month}</span>
-      <span style="font-size:12px">${typeLabel[r.report_type] || r.report_type}</span>
-      <div>
-        <div style="font-weight:600;font-size:12px">${r.file_name}</div>
-        ${renderMoneySummary(r)}
-      </div>
-      <div style="display:flex;gap:8px;align-items:center">
-        <a href="${API}/api/report-file?key=${encodeURIComponent(r.r2_key)}"
-           style="color:#4f46e5;font-size:12px;text-decoration:none" target="_blank">⬇️ Tải</a>
-        ${r.platform === 'tiktok' && r.report_type === 'income' ? `
-        <button onclick='exportPDF(${JSON.stringify(r)})' style="color:#16a34a;background:none;border:none;cursor:pointer;font-size:12px">📄 PDF</button>` : ""}
-        <button onclick="deleteReport(${r.id}, '${r.r2_key}')"
-           style="color:#ef4444;background:none;border:none;cursor:pointer;font-size:12px">🗑️ Xóa</button>
-      </div>
-    </div>`).join("")}
-  `
+function reportEscapeHtml(value) {
+  if (typeof escapeHtml === 'function') return escapeHtml(value)
+  return String(value ?? '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;')
 }
 
-async function deleteReport(id, r2Key) {
-  if (!confirm("Xóa báo cáo này?")) return
-  try {
-    const res = await fetch(API + "/api/reports/" + id, {
-      method: "DELETE",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ r2_key: r2Key })
-    })
-    const data = await res.json()
-    if (data.status === "ok") loadHistory()
-    else alert("Lỗi xóa: " + (data.error || "unknown"))
-  } catch(e) {
-    alert("Lỗi: " + e.message)
+function reportToast(message, type = 'info') {
+  if (typeof showToast === 'function') {
+    showToast(message, type)
   }
 }
 
-async function exportPDF(r) {
-  const { jsPDF } = window.jspdf
-  const doc = new jsPDF({ orientation: 'portrait', unit: 'mm', format: 'a4' })
-  const fontUrl = "https://fonts.gstatic.com/s/roboto/v30/KFOmCnqEu92Fr1Me5Q.ttf"
-  const fontBytes = await fetch(fontUrl).then(res => res.arrayBuffer())
-  const fontBase64 = (() => {
-    const bytes = new Uint8Array(fontBytes)
-    let binary = ""
-    for (let i = 0; i < bytes.length; i++) binary += String.fromCharCode(bytes[i])
-    return btoa(binary)
-  })()
-  doc.addFileToVFS("Roboto.ttf", fontBase64)
-  doc.addFont("Roboto.ttf", "Roboto", "normal")
-  doc.setFont("Roboto", "normal")
-
-  const fmt = n => {
-    const abs = Math.abs(Math.round(n || 0))
-    const sign = (n || 0) < 0 ? "-" : ""
-    return sign + abs.toLocaleString("vi-VN") + "đ"
+async function reportConfirm(message, title = 'Xác nhận') {
+  if (typeof window.reportConfirmAction === 'function') {
+    return window.reportConfirmAction({ title, message, danger: true })
   }
-  const L = 15, W = 180
+  return window.confirm(message)
+}
 
-  doc.setFontSize(14)
-  doc.text("BÁO CÁO DOANH THU TIKTOK", 105, 15, { align: "center" })
-  doc.setFontSize(9)
-  doc.text(`Shop: ${r.shop}   |   Tháng: ${r.report_month}   |   Tiền tệ: VND   |   Múi giờ: UTC+7`, 105, 22, { align: "center" })
-  doc.line(L, 25, L + W, 25)
+function reportFmtMoney(value) {
+  const amount = Number(value || 0)
+  if (!amount) return '0đ'
+  return `${Math.round(amount).toLocaleString('vi-VN')}đ`
+}
 
-  const items = [
-    [0, "Tổng quyết toán",                    r.total_payout,                              true],
-    [1, "Doanh thu bán hàng",                  r.gross_revenue,                             false],
-    [2, "Doanh thu sau chiết khấu",             r.net_product_revenue + r.refund_amount,     false],
-    [2, "Hàng trả lại",                         -r.refund_amount,                            false],
-    [1, "Tổng phí",                             -r.fee_total,                                false],
-    [2, "Phí thanh toán",                       -r.fee_payment,                              false],
-    [2, "Phí hoa hồng",                         -r.fee_commission,                           false],
-    [2, "Phí vận chuyển",                        r.shipping_net,                              false],
-    [2, "Phí Affiliate",                         -r.fee_affiliate,                            false],
-    [2, "Phí dịch vụ SFR",                       -r.fee_service,                              false],
-    [2, "Phí xử lý đơn hàng",                    -r.fee_handling,                             false],
-    [2, "Thuế GTGT (TikTok khấu trừ)",           -r.tax_vat,                                 false],
-    [2, "Thuế TNCN (TikTok khấu trừ)",           -r.tax_pit,                                 false],
-    [1, "Tổng điều chỉnh",                       -(r.compensation || 0),                      false],
-    [2, "Chi phí quảng cáo TikTok Ads",          -(r.compensation || 0),                      false],
-  ]
+function reportFmtBytes(value) {
+  const bytes = Number(value || 0)
+  if (!bytes) return '—'
+  if (bytes >= 1024 * 1024) return `${(bytes / (1024 * 1024)).toFixed(1)} MB`
+  return `${Math.max(1, Math.round(bytes / 1024)).toLocaleString('vi-VN')} KB`
+}
 
-  let y = 33
-  items.forEach(([level, label, val, bold]) => {
-    if (val === 0) return
-    doc.setFontSize(bold ? 10 : 9)
-    doc.text(label, L + level * 5, y)
-    doc.text(fmt(val), L + W, y, { align: "right" })
-    y += 6
-    if (y > 270) { doc.addPage(); y = 20 }
+function reportFmtDateTime(value) {
+  if (!value) return '—'
+  const date = new Date(value)
+  if (Number.isNaN(date.getTime())) return '—'
+  return date.toLocaleString('vi-VN', {
+    day: '2-digit',
+    month: '2-digit',
+    year: 'numeric',
+    hour: '2-digit',
+    minute: '2-digit'
   })
-
-  doc.line(L, y, L + W, y)
-  y += 5
-  doc.setFontSize(8)
-  doc.text(`Xuất bản: ${new Date().toLocaleDateString("vi-VN")}`, L, y)
-  doc.save(`TIKTOK_${r.shop}_${r.report_month}_doanh-thu.pdf`)
 }
 
+function reportTypeLabel(value) {
+  return REPORT_TYPE_LABELS[String(value || '').trim()] || String(value || 'Khác')
+}
 
-function toggleAllReports(checked) {
-  document.querySelectorAll(".report-cb").forEach(cb => cb.checked = checked)
-  updateSelectedCount()
+function reportFileUrl(row) {
+  if (row?.id) return `${API}/api/report-file?id=${encodeURIComponent(row.id)}`
+  return `${API}/api/report-file?key=${encodeURIComponent(row?.storage_key || row?.r2_key || '')}`
+}
+
+function reportMoneySummary(row) {
+  const type = String(row.report_type || '')
+  if (type === 'orders') return 'File đơn hàng dùng để nhập OMS, không tính doanh thu.'
+  if (type === 'expense') return `Chi phí sàn ${reportFmtMoney(row.fee_total || row.total_payout)} · Thuế ${reportFmtMoney(row.tax_total)}`
+  if (type === 'phi-dau-thau') return `Chi phí quảng cáo ${reportFmtMoney(row.fee_ads || row.fee_total)} · Thuế ${reportFmtMoney(row.tax_total)}`
+  return `Doanh thu ${reportFmtMoney(row.gross_revenue)} · Về túi ${reportFmtMoney(row.total_payout)}`
+}
+
+function reportSummaryCards(rows = []) {
+  const totalFiles = rows.length
+  const totalBytes = rows.reduce((sum, row) => sum + Number(row.file_size_bytes || 0), 0)
+  const totalIncome = rows
+    .filter(row => row.report_type === 'income')
+    .reduce((sum, row) => sum + Number(row.total_payout || 0), 0)
+  const shopeeRows = rows.filter(row => row.platform === 'shopee').length
+
+  return [
+    {
+      label: 'Số file đang thấy',
+      value: totalFiles.toLocaleString('vi-VN'),
+      note: shopeeRows ? `${shopeeRows.toLocaleString('vi-VN')} file Shopee trong bộ lọc hiện tại` : 'Đã áp dụng bộ lọc hiện tại'
+    },
+    {
+      label: 'Dung lượng file',
+      value: reportFmtBytes(totalBytes),
+      note: 'Tính theo file đang hiển thị'
+    },
+    {
+      label: 'Tổng về túi',
+      value: reportFmtMoney(totalIncome),
+      note: 'Chỉ cộng các file doanh thu trong bộ lọc'
+    }
+  ]
+}
+
+function renderHistorySummary(rows = []) {
+  const element = document.getElementById('historySummary')
+  if (!element) return
+  const cards = reportSummaryCards(rows)
+  element.innerHTML = cards.map(card => `
+    <article class="report-summary-card">
+      <small>${reportEscapeHtml(card.label)}</small>
+      <strong>${reportEscapeHtml(card.value)}</strong>
+      <span>${reportEscapeHtml(card.note)}</span>
+    </article>
+  `).join('')
+}
+
+function selectedReportCheckboxes() {
+  return [...document.querySelectorAll('.report-cb:checked')]
 }
 
 function updateSelectedCount() {
-  const n = document.querySelectorAll(".report-cb:checked").length
-  const total = document.querySelectorAll(".report-cb").length
-  document.getElementById("selectedCount").textContent =
-    n === 0 ? "Chưa chọn file nào" : `Đã chọn ${n}/${total} file`
-  const checkAll = document.getElementById("checkAll")
-  if (checkAll) checkAll.indeterminate = n > 0 && n < total
+  const checked = selectedReportCheckboxes().length
+  const total = document.querySelectorAll('.report-cb').length
+  const element = document.getElementById('selectedCount')
+  if (element) {
+    element.textContent = checked ? `Đã chọn ${checked}/${total} file` : 'Chưa chọn file nào'
+  }
+  const checkAll = document.getElementById('checkAll')
+  if (checkAll) checkAll.indeterminate = checked > 0 && checked < total
+}
+
+function toggleAllReports(checked) {
+  document.querySelectorAll('.report-cb').forEach(cb => {
+    cb.checked = checked
+  })
+  updateSelectedCount()
+}
+
+function currentReportFilters() {
+  return {
+    month: document.getElementById('filterMonth')?.value || '',
+    platform: document.getElementById('filterPlatform')?.value || '',
+    shop: document.getElementById('filterShop')?.value || '',
+    type: document.getElementById('filterType')?.value || ''
+  }
+}
+
+function resetReportFilters() {
+  const platform = document.getElementById('filterPlatform')
+  const shop = document.getElementById('filterShop')
+  const month = document.getElementById('filterMonth')
+  const type = document.getElementById('filterType')
+  if (platform) platform.value = ''
+  if (shop) shop.value = ''
+  if (month) month.value = ''
+  if (type) type.value = ''
+  if (typeof setActivePlatformButtons === 'function') setActivePlatformButtons('history', 'all')
+  if (typeof refreshHistoryShopSelect === 'function') refreshHistoryShopSelect()
+  loadHistory()
+}
+
+async function onFilterPlatformChange() {
+  const platform = document.getElementById('filterPlatform')?.value || ''
+  if (typeof setActivePlatformButtons === 'function') {
+    setActivePlatformButtons('history', platform || 'all')
+  }
+  if (typeof refreshHistoryShopSelect === 'function') {
+    refreshHistoryShopSelect()
+  }
+  loadHistory()
+}
+
+function renderHistoryRows(rows = []) {
+  const element = document.getElementById('historyList')
+  if (!element) return
+
+  if (!rows.length) {
+    element.innerHTML = '<div class="report-history-empty">Chưa có báo cáo nào trong bộ lọc này.</div>'
+    renderHistorySummary([])
+    updateSelectedCount()
+    return
+  }
+
+  renderHistorySummary(rows)
+  element.innerHTML = `
+    <div class="report-history-head">
+      <label><input type="checkbox" id="checkAll" onchange="toggleAllReports(this.checked)"></label>
+      <span>Sàn</span>
+      <span>Shop</span>
+      <span>Tháng</span>
+      <span>Loại</span>
+      <span>Tên file / nội dung</span>
+      <span class="report-history-number">Dung lượng</span>
+      <span>Ngày lưu</span>
+      <span class="report-history-number">Thao tác</span>
+    </div>
+    ${rows.map(row => `
+      <article class="report-history-row">
+        <div class="report-history-check">
+          <input
+            type="checkbox"
+            class="report-cb"
+            value="${reportEscapeHtml(row.id)}"
+            data-file="${reportEscapeHtml(row.file_name || '')}"
+            onchange="updateSelectedCount()"
+          >
+        </div>
+        <div class="report-history-cell">
+          <span class="report-chip report-chip--${reportEscapeHtml(row.platform)}">${reportEscapeHtml(String(row.platform || '').toUpperCase())}</span>
+        </div>
+        <div class="report-history-cell report-history-meta">
+          <strong>${reportEscapeHtml(row.shop || 'Chưa gắn shop')}</strong>
+          <small>${reportEscapeHtml(row.storage_provider === 'r2' || row.r2_key ? 'Lưu trong kho báo cáo' : 'Chưa xác định nơi lưu')}</small>
+        </div>
+        <div class="report-history-cell report-history-meta">${reportEscapeHtml(row.report_month || '—')}</div>
+        <div class="report-history-cell">
+          <span class="report-chip report-chip--${reportEscapeHtml(row.report_type)}">${reportEscapeHtml(reportTypeLabel(row.report_type))}</span>
+        </div>
+        <div class="report-history-main">
+          <strong>${reportEscapeHtml(row.file_name || 'Không có tên file')}</strong>
+          <small>${reportEscapeHtml(reportMoneySummary(row))}</small>
+        </div>
+        <div class="report-history-cell report-history-number">
+          <strong>${reportEscapeHtml(reportFmtBytes(row.file_size_bytes))}</strong>
+        </div>
+        <div class="report-history-cell report-history-meta">
+          <strong>${reportEscapeHtml(reportFmtDateTime(row.storage_uploaded_at))}</strong>
+          <small>${reportEscapeHtml(row.id ? `Mã #${row.id}` : '')}</small>
+        </div>
+        <div class="report-history-actions">
+          <a class="report-history-link" href="${reportEscapeHtml(reportFileUrl(row))}" target="_blank" rel="noopener">Mở</a>
+          <a class="report-history-link" href="${reportEscapeHtml(reportFileUrl(row))}" download="${reportEscapeHtml(row.file_name || '')}">Tải</a>
+          ${row.platform === 'tiktok' && row.report_type === 'income'
+            ? `<button type="button" class="report-history-btn" onclick='exportPDF(${JSON.stringify(row)})'>PDF</button>`
+            : ''}
+          <button type="button" class="report-history-btn report-history-btn--danger" onclick="deleteReport(${Number(row.id || 0)})">Xóa</button>
+        </div>
+      </article>
+    `).join('')}
+  `
+  updateSelectedCount()
+}
+
+async function loadHistory() {
+  const filters = currentReportFilters()
+  const params = new URLSearchParams()
+  if (filters.platform) params.set('platform', filters.platform)
+  if (filters.shop) params.set('shop', filters.shop)
+  if (filters.month) params.set('month', filters.month)
+  if (filters.type) params.set('type', filters.type)
+
+  const element = document.getElementById('historyList')
+  if (element) {
+    element.innerHTML = '<div class="report-history-empty">Đang tải danh sách báo cáo...</div>'
+  }
+
+  try {
+    const rows = await fetch(`${API}/api/reports${params.toString() ? `?${params.toString()}` : ''}`).then(response => response.json())
+    const months = [...new Set(rows.map(row => row.report_month).filter(Boolean))].sort().reverse()
+    const monthSelect = document.getElementById('filterMonth')
+    if (monthSelect) {
+      const currentMonth = filters.month
+      monthSelect.innerHTML = '<option value="">Tất cả tháng</option>'
+        + months.map(month => `<option value="${reportEscapeHtml(month)}" ${month === currentMonth ? 'selected' : ''}>${reportEscapeHtml(month)}</option>`).join('')
+    }
+    renderHistoryRows(rows)
+  } catch (error) {
+    if (element) {
+      element.innerHTML = '<div class="report-history-empty">Không tải được danh sách báo cáo. Hãy thử lại.</div>'
+    }
+    renderHistorySummary([])
+    reportToast(`Không tải được danh sách báo cáo: ${error.message}`, 'error')
+  }
+}
+
+async function deleteReport(id) {
+  if (!id) return
+  const approved = await reportConfirm('Bạn có chắc muốn xóa báo cáo này không?', 'Xóa báo cáo')
+  if (!approved) return
+
+  try {
+    const response = await fetch(`${API}/api/reports/${id}`, {
+      method: 'DELETE',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({})
+    })
+    const data = await response.json()
+    if (data.status === 'ok') {
+      reportToast('Đã xóa báo cáo')
+      loadHistory()
+      return
+    }
+    reportToast(`Không xóa được báo cáo: ${data.error || 'unknown'}`, 'error')
+  } catch (error) {
+    reportToast(`Không xóa được báo cáo: ${error.message}`, 'error')
+  }
 }
 
 async function bulkDelete() {
-  const checked = [...document.querySelectorAll(".report-cb:checked")]
-  if (!checked.length) { alert("Chưa chọn file nào!"); return }
-  if (!confirm(`Xóa ${checked.length} báo cáo đã chọn?`)) return
-
-  let ok = 0
-  for (const cb of checked) {
-    try {
-      const res = await fetch(API + "/api/reports/" + cb.value, {
-        method: "DELETE",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ r2_key: cb.dataset.r2 })
-      })
-      const data = await res.json()
-      if (data.status === "ok") ok++
-    } catch(e) {}
+  const checked = selectedReportCheckboxes()
+  if (!checked.length) {
+    reportToast('Bạn chưa chọn file nào.', 'error')
+    return
   }
-  showToast(`Đã xóa ${ok}/${checked.length} báo cáo`)
+  const approved = await reportConfirm(`Bạn có chắc muốn xóa ${checked.length} báo cáo đã chọn không?`, 'Xóa nhiều báo cáo')
+  if (!approved) return
+
+  let success = 0
+  for (const checkbox of checked) {
+    try {
+      const response = await fetch(`${API}/api/reports/${checkbox.value}`, {
+        method: 'DELETE',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({})
+      })
+      const data = await response.json()
+      if (data.status === 'ok') success += 1
+    } catch {}
+  }
+  reportToast(`Đã xóa ${success}/${checked.length} báo cáo`)
   loadHistory()
 }
 
 async function bulkDownload() {
-  const checked = [...document.querySelectorAll(".report-cb:checked")]
-  if (!checked.length) { alert("Chưa chọn file nào!"); return }
-
-  showToast(`Đang tải ${checked.length} file...`)
-  for (const cb of checked) {
-    const url = `${API}/api/report-file?key=${encodeURIComponent(cb.dataset.r2)}`
-    const a = document.createElement("a")
-    a.href = url
-    a.download = cb.dataset.file
-    a.target = "_blank"
-    document.body.appendChild(a)
-    a.click()
-    document.body.removeChild(a)
-    await new Promise(r => setTimeout(r, 800)) // delay nhỏ tránh block
+  const checked = selectedReportCheckboxes()
+  if (!checked.length) {
+    reportToast('Bạn chưa chọn file nào.', 'error')
+    return
+  }
+  reportToast(`Đang mở ${checked.length} file để tải...`)
+  for (const checkbox of checked) {
+    const url = `${API}/api/report-file?id=${encodeURIComponent(checkbox.value)}`
+    const anchor = document.createElement('a')
+    anchor.href = url
+    anchor.download = checkbox.dataset.file || ''
+    anchor.target = '_blank'
+    document.body.appendChild(anchor)
+    anchor.click()
+    document.body.removeChild(anchor)
+    await new Promise(resolve => setTimeout(resolve, 350))
   }
 }
+
+window.toggleAllReports = toggleAllReports
+window.updateSelectedCount = updateSelectedCount
+window.bulkDelete = bulkDelete
+window.bulkDownload = bulkDownload
+window.deleteReport = deleteReport
+window.loadHistory = loadHistory
+window.onFilterPlatformChange = onFilterPlatformChange
+window.resetReportFilters = resetReportFilters
 
 loadHistory()

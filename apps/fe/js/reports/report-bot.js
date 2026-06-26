@@ -9,6 +9,23 @@ const PLATFORM_LABELS = {
 }
 
 let apiShopsData = []
+const REPORT_WORKER_STATUS_REFRESH_MS = 15000
+const reportBotHelpers = window.reportBotHelpers
+if (!reportBotHelpers) throw new Error("Thiếu helper report bot.")
+const {
+  parseJobPayload,
+  operatorLogMessage,
+  reportJobStatusLabel,
+  reportJobStatusClass,
+} = reportBotHelpers
+
+let reportWorkerUiState = {
+  available: false,
+  running: false,
+  blocked: false,
+  message: "Đang kiểm tra bot local...",
+  cleanup: false,
+}
 
 function escapeHtml(value) {
   return String(value ?? "")
@@ -262,11 +279,118 @@ function readAutomationPayload(shop, month, year, taskType, timeMode, fromDate, 
   }
 }
 
+function getReportWorkerBlockMessage() {
+  return String(reportWorkerUiState.message || "").trim() || "Bot báo cáo đang chạy, không mở thêm phiên thứ 2."
+}
+
+function renderReportWorkerState() {
+  const mount = document.getElementById("reportWorkerState")
+  if (!mount) return
+
+  let tone = "pending"
+  let badge = "Đang kiểm tra"
+  let detail = "Đang kiểm tra bot báo cáo trên máy này..."
+
+  if (!reportWorkerUiState.available) {
+    tone = "error"
+    badge = "Chưa kết nối"
+    detail = reportWorkerUiState.message || "Không thấy bot local trên máy này."
+  } else if (reportWorkerUiState.blocked || reportWorkerUiState.running) {
+    tone = "running"
+    badge = "Đang chạy"
+    detail = getReportWorkerBlockMessage()
+  } else if (reportWorkerUiState.cleanup) {
+    tone = "ready"
+    badge = "Sẵn sàng"
+    detail = "Hệ thống vừa dọn phiên cũ bị tắt ngang. Có thể chạy lại."
+  } else {
+    tone = "ready"
+    badge = "Sẵn sàng"
+    detail = "Bot local đang rảnh. Có thể nhận lệnh mới."
+  }
+
+  mount.className = `report-worker-state report-worker-state--${tone}`
+  mount.innerHTML = `
+    <span class="report-worker-state__badge">${escapeHtml(badge)}</span>
+    <div class="report-worker-state__body">
+      <strong>Trạng thái bot local</strong>
+      <span>${escapeHtml(detail)}</span>
+    </div>`
+}
+
+function applyReportWorkerActionState() {
+  const blocked = Boolean(reportWorkerUiState.blocked)
+  const blockedMessage = getReportWorkerBlockMessage()
+  const createBtn = document.getElementById("btnCreateJob")
+
+  if (createBtn) {
+    const busy = createBtn.dataset.busy === "1"
+    createBtn.disabled = busy || blocked
+    createBtn.title = blocked ? blockedMessage : ""
+  }
+
+  document.querySelectorAll('[data-report-run-now="1"]').forEach(button => {
+    button.disabled = blocked
+    button.title = blocked ? blockedMessage : ""
+  })
+}
+
+function setCreateJobBusy(isBusy) {
+  const button = document.getElementById("btnCreateJob")
+  if (!button) return
+  button.dataset.busy = isBusy ? "1" : "0"
+  applyReportWorkerActionState()
+}
+
+function localHelperErrorMessage(error, fallback) {
+  const message = String(error?.message || "").trim()
+  return message || fallback
+}
+
+function ensureReportWorkerNotBlocked(statusEl) {
+  if (!reportWorkerUiState.blocked) return true
+  const message = getReportWorkerBlockMessage()
+  if (statusEl) statusEl.innerHTML = `<div class="automation-result error">${escapeHtml(message)}</div>`
+  showToast(message, "error")
+  return false
+}
+
+async function loadLocalHelperStatus() {
+  try {
+    const res = await fetch(LOCAL_HELPER + "/report-status?t=" + Date.now(), { cache: "no-store" })
+    const data = await res.json()
+    const gate = data.report_worker_gate || {}
+    const cleanup = gate.cleanup || {}
+
+    reportWorkerUiState = {
+      available: true,
+      running: Boolean(data.report_worker_running),
+      blocked: Boolean(gate.blocked || data.report_worker_running),
+      message: String(gate.message || "").trim(),
+      cleanup: Boolean(cleanup.status_cleared || cleanup.launch_lock_cleared),
+    }
+  } catch (error) {
+    reportWorkerUiState = {
+      available: false,
+      running: false,
+      blocked: false,
+      message: "Không thấy bot local trên máy này. Hãy mở local helper trước khi chạy báo cáo.",
+      cleanup: false,
+    }
+  }
+
+  renderReportWorkerState()
+  applyReportWorkerActionState()
+}
+
 async function triggerLocalReportBot(jobIds = [], options = {}) {
   const body = {
     reason: "report-upload",
     job_ids: jobIds.map(String).filter(Boolean),
     max_jobs: Math.max(20, jobIds.length || 20),
+  }
+  if (options.allowRun || !options.watch) {
+    body.allow_run = true
   }
   if (options.watch) {
     // Lệnh hẹn giờ phải bật worker nền để máy local tự quét job đến hạn, không chờ người dùng bấm lại.
@@ -280,13 +404,15 @@ async function triggerLocalReportBot(jobIds = [], options = {}) {
     body: JSON.stringify(body),
   })
   const data = await res.json()
+  await loadLocalHelperStatus()
   if (!data.ok) throw new Error(data.message || data.error || "Không gọi được bot local")
   return data
 }
 
 async function runReportBotNow(jobId = null) {
   const status = document.getElementById("botStatusLog")
-  if (status) status.innerHTML = "Đang gọi bot local để chạy lệnh tải báo cáo..."
+  if (!ensureReportWorkerNotBlocked(status)) return
+  if (status) status.innerHTML = `<div class="automation-result ok">${escapeHtml("Đang gọi bot local để chạy lệnh tải báo cáo...")}</div>`
   try {
     if (jobId) {
       await fetch(API + "/api/jobs/" + Number(jobId), {
@@ -300,14 +426,18 @@ async function runReportBotNow(jobId = null) {
     }
     const data = await triggerLocalReportBot(jobId ? [jobId] : [])
     const message = data.started
-      ? `Đã bật bot tải báo cáo. PID: ${data.report_worker_pid || "-"}`
-      : `Bot tải báo cáo đang chạy sẵn. PID: ${data.report_worker_pid || "-"}`
+      ? "Đã bật bot tải báo cáo."
+      : "Bot tải báo cáo đang chạy sẵn."
     if (status) status.innerHTML = `<div class="automation-result ok">${escapeHtml(message)}</div>`
     showToast(message)
-    setTimeout(loadJobProgress, 1500)
+    setTimeout(() => {
+      loadLocalHelperStatus()
+      loadJobProgress()
+    }, 1500)
   } catch (error) {
-    const message = "Chưa gọi được bot local. Hãy mở Auto OMS Python/local helper rồi bấm lại."
-    if (status) status.innerHTML = `<div class="automation-result error">${escapeHtml(message)} ${escapeHtml(error.message)}</div>`
+    const message = localHelperErrorMessage(error, "Chưa gọi được bot local. Hãy mở Auto OMS Python/local helper rồi bấm lại.")
+    if (status) status.innerHTML = `<div class="automation-result error">${escapeHtml(message)}</div>`
+    showToast(message, "error")
   }
 }
 
@@ -319,33 +449,34 @@ async function createAutomationJob() {
   const year = parseInt(document.getElementById("botYear")?.value || String(new Date().getFullYear()), 10)
   const schedule = document.getElementById("botSchedule")?.value || ""
   const taskType = document.getElementById("botTaskType")?.value || "all"
-  const btn = document.getElementById("btnCreateJob")
   const status = document.getElementById("botStatusLog")
   const timeMode = document.querySelector('input[name="botTimeMode"]:checked')?.value || "month"
   const fromDate = document.getElementById("botFromDate")?.value || ""
   const toDate = document.getElementById("botToDate")?.value || ""
 
+  if (!ensureReportWorkerNotBlocked(status)) return
+
   if (!selectedShops.length) {
-    alert("Chọn ít nhất 1 shop.")
+    showToast("Chọn ít nhất 1 shop.", "error")
     return
   }
 
   if (timeMode === "day") {
     if (!fromDate || !toDate) {
-      alert("Vui lòng chọn từ ngày và đến ngày.")
+      showToast("Vui lòng chọn từ ngày và đến ngày.", "error")
       return
     }
     if (fromDate > toDate) {
-      alert("Từ ngày không được lớn hơn đến ngày.")
+      showToast("Từ ngày không được lớn hơn đến ngày.", "error")
       return
     }
   } else if (mStart > mEnd) {
-    alert("Tháng bắt đầu không được lớn hơn tháng kết thúc.")
+    showToast("Tháng bắt đầu không được lớn hơn tháng kết thúc.", "error")
     return
   }
 
-  if (btn) btn.disabled = true
-  if (status) status.innerHTML = "Đang tạo lệnh cho bot trình duyệt..."
+  setCreateJobBusy(true)
+  if (status) status.innerHTML = `<div class="automation-result ok">${escapeHtml("Đang tạo lệnh cho bot trình duyệt...")}</div>`
 
   try {
     let created = 0
@@ -406,19 +537,16 @@ async function createAutomationJob() {
       const helper = schedule
         ? await triggerLocalReportBot([], { watch: true, pollInterval: 60 })
         : await triggerLocalReportBot(createdJobIds)
-      if (schedule) {
-        helperMessage = helper.started
-          ? ` Bot local đã bật chế độ canh lịch, PID ${helper.report_worker_pid || "-"}.`
-          : ` Bot local đang canh lịch sẵn, PID ${helper.report_worker_pid || "-"}.`
-      } else {
-        helperMessage = helper.started
-          ? ` Bot local đã nhận lệnh, PID ${helper.report_worker_pid || "-"}.`
-          : ` Bot local đang chạy sẵn, PID ${helper.report_worker_pid || "-"}.`
-      }
-    } catch (error) {
       helperMessage = schedule
-        ? " Chưa bật được bot canh lịch; mở Auto OMS Python/local helper rồi bấm tạo lịch lại."
-        : " Chưa gọi được bot local; mở Auto OMS Python/local helper rồi bấm Chạy bot ngay."
+        ? (helper.started ? "Bot local đã bật chế độ canh lịch." : "Bot local đang canh lịch sẵn.")
+        : (helper.started ? "Bot local đã nhận lệnh." : "Bot local đang chạy sẵn.")
+    } catch (error) {
+      helperMessage = localHelperErrorMessage(
+        error,
+        schedule
+          ? "Chưa bật được bot canh lịch; mở Auto OMS Python/local helper rồi bấm tạo lịch lại."
+          : "Chưa gọi được bot local; mở Auto OMS Python/local helper rồi bấm Chạy bot ngay."
+      )
     }
 
     if (status) {
@@ -429,46 +557,23 @@ async function createAutomationJob() {
         </div>`
     }
     showToast(`Đã tạo ${created} lệnh bot`)
+    await loadLocalHelperStatus()
     loadJobProgress()
   } catch (error) {
-    if (status) status.innerHTML = `<div class="automation-result error">Lỗi tạo lệnh: ${escapeHtml(error.message)}</div>`
+    const message = localHelperErrorMessage(error, "Không tạo được lệnh bot.")
+    if (status) status.innerHTML = `<div class="automation-result error">${escapeHtml(message)}</div>`
+    showToast(message, "error")
   } finally {
-    if (btn) btn.disabled = false
+    setCreateJobBusy(false)
   }
 }
 
-function showToast(msg) {
+function showToast(msg, type = "info") {
   const t = document.createElement("div")
-  t.className = "toast"
+  t.className = type === "error" ? "toast toast--error" : "toast"
   t.textContent = msg
   document.body.appendChild(t)
   setTimeout(() => t.remove(), 2500)
-}
-
-function parseJobPayload(payload) {
-  if (!payload) return {}
-  if (typeof payload === "object") return payload
-  try { return JSON.parse(payload) } catch { return {} }
-}
-
-function statusLabel(status) {
-  const value = String(status || "pending").toLowerCase()
-  const labels = {
-    pending: "Đang chờ bot",
-    running: "Đang chạy",
-    processing: "Đang xử lý",
-    completed: "Hoàn tất",
-    failed: "Lỗi",
-  }
-  return labels[value] || value.toUpperCase()
-}
-
-function statusClass(status) {
-  const value = String(status || "pending").toLowerCase()
-  if (value === "completed") return "completed"
-  if (value === "failed") return "failed"
-  if (value === "running" || value === "processing") return "running"
-  return "pending"
 }
 
 async function loadJobProgress() {
@@ -493,8 +598,11 @@ async function loadJobProgress() {
             ? `${escapeHtml(job.from_date)} → ${escapeHtml(job.to_date)}`
             : `T${escapeHtml(job.month)}/${escapeHtml(job.year)}`
           const jobStatus = String(job.status || "pending").toLowerCase()
-          const canRunNow = jobStatus === "pending" || jobStatus === "failed"
+          const logMessage = operatorLogMessage(job)
+          const canRunNow = ["pending", "queued", "failed", "runner_timeout", "runner_requires_login"].includes(jobStatus)
           const runLabel = jobStatus === "failed" ? "Chạy lại" : "Chạy bot ngay"
+          const runBlocked = reportWorkerUiState.blocked
+          const runBlockedTitle = runBlocked ? escapeHtml(getReportWorkerBlockMessage()) : ""
           return `
             <div class="job-card">
               <div class="job-card-head">
@@ -502,35 +610,49 @@ async function loadJobProgress() {
                   <b>${escapeHtml(job.shop_name)}</b>
                   <span>${getPlatformLabel(job.platform)} · ${escapeHtml(job.task_type || "all")}</span>
                 </div>
-                <span class="job-status ${statusClass(job.status)}">${statusLabel(job.status)}</span>
+                <span class="job-status ${reportJobStatusClass(job.status)}">${reportJobStatusLabel(job.status)}</span>
               </div>
               <div class="job-meta">
                 <span>${dateRange}</span>
                 <span>${escapeHtml(scheduled)}</span>
                 <span>${escapeHtml(mode)}</span>
               </div>
-              ${job.log_text ? `<div class="job-log">${escapeHtml(job.log_text)}</div>` : ""}
+              ${logMessage ? `<div class="job-log">${escapeHtml(logMessage)}</div>` : ""}
               <div class="job-actions">
-                ${canRunNow ? `<button onclick="runReportBotNow(${Number(job.id)})" class="btn-link">${runLabel}</button>` : ""}
+                ${canRunNow ? `<button onclick="runReportBotNow(${Number(job.id)})" class="btn-link" data-report-run-now="1" ${runBlocked ? "disabled" : ""} title="${runBlockedTitle}">${runLabel}</button>` : ""}
                 <button onclick="deleteJob(${Number(job.id)})" class="btn-link-danger">Xóa lệnh</button>
               </div>
             </div>`
         }).join("")}
       </div>`
+    applyReportWorkerActionState()
   } catch (error) {
     el.innerHTML = '<div class="automation-result error">Không thể tải trạng thái bot.</div>'
   }
 }
 
 async function deleteJob(id) {
-  if (!confirm("Xóa lệnh này?")) return
+  const approved = typeof window.reportConfirmAction === "function"
+    ? await window.reportConfirmAction({
+        title: "Xóa lệnh",
+        message: "Bạn có chắc muốn xóa lệnh này không?",
+        danger: true,
+        confirmText: "Xóa"
+      })
+    : window.confirm("Bạn có chắc muốn xóa lệnh này không?")
+  if (!approved) return
+
   try {
     const res = await fetch(API + "/api/jobs/" + id, { method: "DELETE" })
     const data = await res.json()
-    if (data.status === "ok") loadJobProgress()
-    else alert("Lỗi xóa: " + (data.error || "unknown"))
+    if (data.status === "ok") {
+      showToast("Đã xóa lệnh bot")
+      loadJobProgress()
+    } else {
+      showToast("Không xóa được lệnh: " + (data.error || "unknown"), "error")
+    }
   } catch (error) {
-    alert("Lỗi: " + error.message)
+    showToast("Không xóa được lệnh: " + error.message, "error")
   }
 }
 
@@ -548,11 +670,15 @@ function initReportAutomationUi() {
   setActivePlatformButtons("upload", document.getElementById("selPlatform")?.value || "shopee")
   setActivePlatformButtons("history", document.getElementById("filterPlatform")?.value || "all")
   setActivePlatformButtons("bot", document.getElementById("botPlatform")?.value || "shopee")
+  renderReportWorkerState()
+  applyReportWorkerActionState()
 }
 
 window.reportApiShops = () => apiShopsData
 
 initReportAutomationUi()
 setInterval(loadJobProgress, 30000)
+setInterval(loadLocalHelperStatus, REPORT_WORKER_STATUS_REFRESH_MS)
+loadLocalHelperStatus()
 loadJobProgress()
 loadShops()

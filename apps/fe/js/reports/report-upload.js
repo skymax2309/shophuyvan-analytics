@@ -1,6 +1,6 @@
+let selectedFiles = []
 
-
-// K?o th? file b?o c?o
+// Kéo thả file báo cáo
 const dropzone = document.getElementById("dropzone")
 const fileInput = document.getElementById("fileInput")
 
@@ -41,9 +41,12 @@ function renderFileList() {
   `).join("")
 }
 
-// Upload file v? g?i d? li?u ?? chu?n h?a
+// Upload file và gửi dữ liệu để chuẩn hóa
 async function uploadAll() {
-  if (!selectedFiles.length) { alert("Chọn file trước!"); return }
+  if (!selectedFiles.length) {
+    if (typeof showToast === "function") showToast("Chọn file trước.", "error")
+    return
+  }
 
   const btn = document.getElementById("btnUpload")
   const log = document.getElementById("uploadLog")
@@ -272,7 +275,7 @@ async function extractPdfTextClient(file) {
 async function parseTiktokExcelClient(file) {
   const buf = await file.arrayBuffer()
   const wb  = XLSX.read(buf)
-  // Parse sheet Reports t?ng h?p th?ng
+  // Parse sheet Reports tổng hợp tháng
   const ws   = wb.Sheets["Reports"] || wb.Sheets[wb.SheetNames[0]]
   const rows = XLSX.utils.sheet_to_json(ws, { header: 1 })
 
@@ -320,7 +323,7 @@ async function parseTiktokExcelClient(file) {
       break
     }
   }
-  // Parse sheet Order details theo t?ng ??n
+  // Parse sheet Order details theo từng đơn
   const wsDetail = wb.Sheets["Order details"]
   let order_details = []
   if (wsDetail) {
