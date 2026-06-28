@@ -67,6 +67,37 @@
 - Open:
   - Need a safe operator-approved Shopee no-API sample before running browser-helper send delivery verification.
 
+### 2026-06-28 - Chat failed-message audit after browser-helper cleanup
+
+- Scope/Core owner:
+  - Chat Core owns historical outbound message status.
+  - Cleanup guard was applied because this pass considered whether to remove stale D1 failed rows.
+- Audit command:
+  - `rg --version` confirmed ripgrep is available before cleanup audit.
+  - Remote D1 grouped failed rows by `channel/shop_id/error_code`.
+- Findings:
+  - No new failed outbound message exists after the current Chat Worker/browser-helper fixes.
+  - Remaining failed rows are old historical evidence:
+    - TikTok `0909128999`: `buyer_row_not_found`, `3` rows, latest `2026-06-11T18:45:42.312Z`
+    - Shopee API `166563639`: `first_chat_without_order_info`, `3` rows, latest `2026-05-27T09:21:31.213Z`
+    - TikTok `0909128999`: `adapter_not_configured`, `1` row, `2026-05-20T13:49:28.656Z`
+    - Lazada `200166591213`: `missing_session_id`, `2` rows, latest `2026-05-20T11:59:52.908Z`
+- Cleanup decision:
+  - DELETE: none.
+  - DEPRECATE/history only: all rows above.
+  - Reason: these are real attempted customer replies. Deleting them would hide evidence; requeueing them could send stale replies to real customers.
+- Current root status:
+  - TikTok current capability/queue path is fixed and deployed.
+  - Shopee no-API current capability rows are cleaned.
+  - Shopee order-context fake platform ids were already cleaned in the previous pass.
+  - Lazada raw order-context forwarding was already fixed in the previous pass.
+- Open:
+  - Need safe operator-approved live samples for:
+    - TikTok browser-helper send
+    - Shopee no-API browser-helper send
+    - Lazada IM order session-open send
+  - Do not use old failed rows as verification samples.
+
 ### 2026-06-28 - Lazada text send now forwards OMS order context into session-open lane
 
 - Scope/Core owner:
