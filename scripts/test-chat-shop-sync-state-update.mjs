@@ -49,5 +49,8 @@ assert.equal(updateBindings[0][1], 'bridge')
 assert.equal(updateBindings[0][2], 'polling_api')
 assert.equal(updateBindings[0][6], 'shopee')
 assert.equal(updateBindings[0][7], '170044686')
+assert.equal(updateBindings[0][8], 'chihuy1984')
+assert.equal(updateBindings[0][9], 'api')
+assert.match(statements.find(sql => /UPDATE chat_conversations/i.test(sql)), /shop_id IN \(\?,\?\)/)
 
 writeLine('chat shop sync state update passed')

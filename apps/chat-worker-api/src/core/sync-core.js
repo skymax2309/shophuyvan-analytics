@@ -9,6 +9,7 @@ import { buildKnowledgeJsonl } from './ai-knowledge-core.js'
 import { scheduleAiSuggestionAutoSend } from './ai-auto-send-core.js'
 import { suggestChatReply } from './ai-policy-core.js'
 import { backendAutoReplyGuardState, backendAutoReplyScope, backendAutoReplyScopeAllows } from './auto-reply-guard-core.js'
+import { canonicalChatShopId, chatShopIdentityKeys } from './chat-shop-identity-core.js'
 import { writeRuntimeLog } from './runtime-log-core.js'
 import { repairStoredConversationCapabilities } from './conversation-repair-core.js'
 import { recordChatCronRun } from './cron-run-log-core.js'
@@ -32,7 +33,7 @@ export async function withChatCronTimeout(promise, timeoutMs, fallback) {
 
 async function knownConversationTimestamps(env, channel, input = {}) {
   if (input.force_history === true || input.force === true || input.backfill === true) return {}
-  const shopId = cleanText(input.shop_id || input.shop)
+  const shopId = canonicalChatShopId(channel, input.shop_id || input.shop)
   if (env?.DB) {
     await ensureChatCoreTables(env)
     const result = await env.DB.prepare(`
@@ -65,11 +66,13 @@ async function knownConversationTimestamps(env, channel, input = {}) {
 }
 
 export async function updateShopConversationsSyncState(env, channel, shopId, capability = {}, state = {}) {
-  const shopKey = cleanText(shopId)
+  const shopKey = canonicalChatShopId(channel, shopId)
   if (!shopKey) return 0
   if (env?.DB) {
     await ensureChatCoreTables(env)
     const stamp = state.last_synced_at || nowIso()
+    const shopKeys = chatShopIdentityKeys(channel, shopKey)
+    const placeholders = shopKeys.map(() => '?').join(',')
     const result = await env.DB.prepare(`
       UPDATE chat_conversations
       SET shop_chat_mode = ?,
@@ -81,7 +84,7 @@ export async function updateShopConversationsSyncState(env, channel, shopId, cap
           last_error_message = '',
           updated_at = ?
       WHERE channel = ?
-        AND shop_id = ?
+        AND shop_id IN (${placeholders})
         AND (
           COALESCE(shop_chat_mode, '') != ?
           OR COALESCE(send_capability, '') != ?
@@ -97,7 +100,7 @@ export async function updateShopConversationsSyncState(env, channel, shopId, cap
       state.last_success_at || stamp,
       stamp,
       cleanText(channel).toLowerCase(),
-      shopKey,
+      ...shopKeys,
       capability.shop_chat_mode,
       capability.send_capability,
       capability.sync_capability
@@ -138,10 +141,12 @@ function usableCustomerName(message = {}, conversation = {}) {
 
 async function syncWithInboxPolling(env, adapter, channel, input, capability) {
   const stamp = nowIso()
-  const shopId = cleanText(input.shop_id || input.shop)
+  const shopId = canonicalChatShopId(channel, input.shop_id || input.shop)
   const pollResult = await adapter.pollInbox(env, {
     ...input,
     channel,
+    shop_id: shopId || input.shop_id,
+    shop: shopId || input.shop,
     known_conversation_timestamps: await knownConversationTimestamps(env, channel, input)
   })
   if (!pollResult?.ok) {
@@ -286,7 +291,9 @@ async function syncWithInboxPolling(env, adapter, channel, input, capability) {
 
 export async function syncChatChannel(env, input = {}) {
   const channel = cleanText(input.channel).toLowerCase()
-  const capability = resolveChatCapability(env, { ...input, channel })
+  const shopId = canonicalChatShopId(channel, input.shop_id || input.shop)
+  const syncInput = shopId ? { ...input, shop_id: shopId, shop: shopId } : input
+  const capability = resolveChatCapability(env, { ...syncInput, channel })
   if (!canSyncViaApi(capability)) {
     const unavailable = unavailableSyncState(capability)
     return {
@@ -302,10 +309,10 @@ export async function syncChatChannel(env, input = {}) {
   }
 
   if (typeof adapter.pollInbox === 'function') {
-    return syncWithInboxPolling(env, adapter, channel, input, capability)
+    return syncWithInboxPolling(env, adapter, channel, syncInput, capability)
   }
 
-  const conversationsResult = await adapter.listConversations(env, input)
+  const conversationsResult = await adapter.listConversations(env, syncInput)
   if (!conversationsResult?.ok && conversationsResult?.error_code) return conversationsResult
 
   const rawConversations = conversationsResult.conversations || conversationsResult.items || []
@@ -319,7 +326,7 @@ export async function syncChatChannel(env, input = {}) {
       updated_at: nowIso()
     }))
     const messagesResult = await adapter.listMessages(env, conversation.platform_conversation_id || conversation.id, {
-      ...input,
+      ...syncInput,
       conversation
     })
     const rawMessages = messagesResult?.messages || messagesResult?.items || []
@@ -360,7 +367,7 @@ export async function syncChatChannel(env, input = {}) {
 // Kích hoạt đồng bộ ngay khi webhook báo có biến động, không chờ cron.
 export async function triggerImmediateSync(env, channel, shopId, options = {}) {
   const targetChannel = cleanText(channel).toLowerCase()
-  const targetShop = cleanText(shopId || options.shop_id || options.shop)
+  const targetShop = canonicalChatShopId(targetChannel, shopId || options.shop_id || options.shop)
   if (!targetChannel || !targetShop) return { ok: false, error_code: 'channel_shop_required' }
   try {
     const result = await syncChatChannel(env, {
@@ -385,7 +392,8 @@ export async function triggerImmediateSync(env, channel, shopId, options = {}) {
 }
 
 function syncGroupKey(row = {}) {
-  return `${cleanText(row.channel).toLowerCase()}::${cleanText(row.shop_id || row.shop)}`
+  const channel = cleanText(row.channel).toLowerCase()
+  return `${channel}::${canonicalChatShopId(channel, row.shop_id || row.shop)}`
 }
 
 async function listScheduledSyncCandidates(env, staleBeforeIso) {
@@ -579,7 +587,7 @@ export async function scheduledSync(env, event = {}) {
     if (!groups.has(key)) {
       groups.set(key, {
         channel: cleanText(row.channel).toLowerCase(),
-        shop_id: cleanText(row.shop_id || row.shop),
+        shop_id: canonicalChatShopId(row.channel, row.shop_id || row.shop),
         limit: 50
       })
     }

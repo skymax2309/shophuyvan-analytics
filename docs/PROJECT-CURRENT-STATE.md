@@ -1,3 +1,79 @@
+### 2026-06-29 - Chat cron alias cleanup and auto-reply pilot verification
+
+- Scope/Core owner:
+  - Chat Worker owns scheduled chat sync, auto-reply guard, and shop identity normalization for Chat D1.
+  - Chat AI customer reply provider remains Gemini. Claude is not the customer chat agent.
+- Files changed:
+  - `apps/chat-worker-api/src/core/chat-shop-identity-core.js`
+  - `apps/chat-worker-api/src/core/sync-core.js`
+  - `scripts/test-chat-shop-identity-core.mjs`
+  - `scripts/test-chat-shop-sync-state-update.mjs`
+- What changed:
+  - Added canonical Chat shop identity mapping for API shops:
+    - Shopee `chihuy1984` -> `170044686`
+    - Shopee `chihuy2309` -> `166563639`
+    - Shopee `phambich2312` -> `178449745`
+    - Lazada `kinhdoanhonlinegiasoc@gmail.com` -> `200166591213`
+  - Scheduled sync now groups API shop aliases by canonical shop id before running bridge sync.
+  - Shop sync state update clears stale sync errors for both the canonical shop id and known aliases, so old display labels do not keep a fake failed group alive.
+- Production D1 cleanup:
+  - Root cause of the previous `failed_groups=1` was one stale Shopee test conversation with `shop_id='chihuy1984'`.
+  - The row had `0` customer messages and only a historical shop test message: `Test CSKH bridge - vui long bo qua.`
+  - Backup saved outside repo:
+    - `E:\shophuyvan-runtime\backups\chat-d1-cleanup\20260629-chat-alias-test-conversation-backup.json`
+    - `E:\shophuyvan-runtime\backups\chat-d1-cleanup\20260629-chat-alias-test-ai-suggestion-backup.json`
+  - Deleted exactly:
+    - `1` old `ai_suggestions` row for `conv_33eb86de-a954-42ae-b993-737b7dcab632`
+    - `1` old shop test `chat_messages` row
+    - `1` old test `chat_conversations` row
+  - Readback after cleanup:
+    - conversation rows `0`
+    - message rows `0`
+    - AI suggestion rows `0`
+    - Shopee polling groups now only show `166563639`, `170044686`, `178449745`; no standalone `chihuy1984` sync group remains.
+- Production deploy/readback:
+  - Chat Worker deployed on account `39cf0fe9b3eda88bda53e369770cabeb`.
+  - Latest Chat Worker version: `2756de08-c6f3-4b09-bf62-bed838702618`.
+  - `GET /api/chat/health` returned `ok=true`, `mode=d1`.
+  - `GET /api/chat/ai/status` returned:
+    - `ai_provider=gemini`
+    - `ai_model=gemini-2.5-flash`
+    - `ai_mode=auto_send_guarded`
+    - `allow_auto_send=true`
+    - `backend_auto_reply.enabled=true`
+    - `backend_auto_reply.reason=backend_auto_reply_enabled_pilot`
+    - `backend_auto_reply.scope=pilot`
+    - `backend_auto_reply.allowlist_count=1`
+  - Latest cron readback now shows:
+    - `candidate_groups=4`
+    - `synced_groups=4`
+    - `failed_groups=0`
+    - `auto_reply_enabled=1`
+    - `auto_reply_candidates=0`
+    - `auto_reply_queued=0`
+    - `auto_reply_failed=0`
+    - `maintenance_status=ok`
+- Validation:
+  - PASS: `npm run check` in `apps/chat-worker-api`
+  - PASS: `node scripts/test-chat-shop-identity-core.mjs`
+  - PASS: `node scripts/test-chat-shop-sync-state-update.mjs`
+  - PASS: `node scripts/test-chat-scheduled-sync-cron-log.mjs`
+  - PASS: `node scripts/test-chat-cron-run-log.mjs`
+  - PASS: `node scripts/test-chat-cron-timeout.mjs`
+  - PASS: `node scripts/test-chat-scheduled-maintenance-plan.mjs`
+  - PASS: `node scripts/test-chat-capability-repair.mjs`
+  - PASS: `node scripts/test-chat-ai-policy.mjs`
+  - PASS: hook bridge `before-edit` and `after-edit`
+  - PASS: `git diff --check`
+- Operator impact:
+  - Cron is no longer red because of stale Shopee alias data.
+  - Auto-reply remains live-gated in pilot mode only.
+  - No real customer message was sent in this pass.
+  - Current production candidate readback shows recent bridge/API conversations have latest sender as `shop`, not `customer`, so auto-reply correctly finds `0` safe candidates.
+- Open:
+  - Need one fresh safe customer message in the pilot allowlist to verify the final countdown/send/readback path.
+  - Do not force-send old conversations; marketplace policy can block or create a bad customer experience.
+
 ### 2026-06-29 - Chat auto-reply cron guard, D1 run log, and capability self-heal deployed
 
 - Scope/Core owner:
