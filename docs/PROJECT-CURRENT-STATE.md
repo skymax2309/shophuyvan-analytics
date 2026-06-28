@@ -45,6 +45,28 @@
 - Open:
   - Need one safe TikTok browser-helper send sample to verify UI row targeting without sending stale old text.
 
+### 2026-06-28 - Shopee no-API khogiadungcona capability cleanup
+
+- Scope/Core owner:
+  - Chat Core owns conversation capability rows.
+  - Shopee no-API `khogiadungcona` must use browser-helper lane, not manual-import lane.
+- Production D1 cleanup:
+  - Updated `3` legacy `khogiadungcona` conversations from manual/manual-import shape back to:
+    - `shop_chat_mode=browser_helper`
+    - `send_capability=manual_only`
+    - `sync_capability=browser_helper`
+  - Readback after cleanup:
+    - all `12` Shopee `khogiadungcona` conversations now have the same browser-helper capability.
+  - Current helper poll for `khogiadungcona` returned:
+    - `ok=true`
+    - `count=5`
+    - `send_queue_count=0`
+- Safety:
+  - Two old `manual_pending` Shopee no-API messages remain as historical pending evidence.
+  - I did not auto-convert them into send queue because they are real customer messages from 2026-06-27 and could be sent late.
+- Open:
+  - Need a safe operator-approved Shopee no-API sample before running browser-helper send delivery verification.
+
 ### 2026-06-28 - Lazada text send now forwards OMS order context into session-open lane
 
 - Scope/Core owner:
