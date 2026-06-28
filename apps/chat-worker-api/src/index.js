@@ -14,7 +14,7 @@ import { handleWebhookIngestRoute } from './routes/webhook-ingest.js'
 import { handleNotificationsRoute } from './routes/notifications.js'
 import { handleCustomerContactsRoute } from './routes/customer-contacts.js'
 import { handleProductContextRoute } from './routes/product-context.js'
-import { scheduledSync } from './core/sync-core.js'
+import { scheduledSyncWithAudit } from './core/sync-core.js'
 import { ChatRealtimeRoom, handleRealtimeConnectRoute } from './realtime/ws-server.js'
 
 function routeParams(pathname) {
@@ -143,7 +143,7 @@ export default {
     }
   },
   scheduled(event, env, ctx) {
-    ctx.waitUntil(scheduledSync(env, event))
+    ctx.waitUntil(scheduledSyncWithAudit(env, event))
   }
 }
 

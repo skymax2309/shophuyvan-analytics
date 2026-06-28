@@ -1,4 +1,4 @@
-import { cleanText, normalizeChatConversation, normalizeChatMessage, nowIso } from './message-normalize.js'
+import { cleanText, newChatId, normalizeChatConversation, normalizeChatMessage, nowIso } from './message-normalize.js'
 import { canSyncViaApi, resolveChatCapability, unavailableSyncState } from './capability-core.js'
 import { ensureChatCoreTables, getChatSettings, getConversationByPlatform, listConversations, saveChatSyncState, saveConversation } from './conversation-core.js'
 import { mergeMessageIntoStore } from './message-merge.js'
@@ -8,8 +8,27 @@ import { notifyNewChatMessages } from './push-notification-core.js'
 import { buildKnowledgeJsonl } from './ai-knowledge-core.js'
 import { scheduleAiSuggestionAutoSend } from './ai-auto-send-core.js'
 import { suggestChatReply } from './ai-policy-core.js'
-import { backendAutoReplyGuardState, backendAutoReplyScope } from './auto-reply-guard-core.js'
+import { backendAutoReplyGuardState, backendAutoReplyScope, backendAutoReplyScopeAllows } from './auto-reply-guard-core.js'
 import { writeRuntimeLog } from './runtime-log-core.js'
+import { repairStoredConversationCapabilities } from './conversation-repair-core.js'
+import { recordChatCronRun } from './cron-run-log-core.js'
+
+const SCHEDULED_SYNC_GROUP_TIMEOUT_MS = 45000
+const SCHEDULED_BROADCAST_TIMEOUT_MS = 3000
+
+export async function withChatCronTimeout(promise, timeoutMs, fallback) {
+  let timer
+  try {
+    return await Promise.race([
+      Promise.resolve(promise),
+      new Promise(resolve => {
+        timer = setTimeout(() => resolve(fallback), Math.max(Number(timeoutMs || 0) || 0, 1))
+      })
+    ])
+  } finally {
+    clearTimeout(timer)
+  }
+}
 
 async function knownConversationTimestamps(env, channel, input = {}) {
   if (input.force_history === true || input.force === true || input.backfill === true) return {}
@@ -45,9 +64,46 @@ async function knownConversationTimestamps(env, channel, input = {}) {
   return map
 }
 
-async function updateShopConversationsSyncState(env, channel, shopId, capability = {}, state = {}) {
+export async function updateShopConversationsSyncState(env, channel, shopId, capability = {}, state = {}) {
   const shopKey = cleanText(shopId)
   if (!shopKey) return 0
+  if (env?.DB) {
+    await ensureChatCoreTables(env)
+    const stamp = state.last_synced_at || nowIso()
+    const result = await env.DB.prepare(`
+      UPDATE chat_conversations
+      SET shop_chat_mode = ?,
+          send_capability = ?,
+          sync_capability = ?,
+          last_synced_at = ?,
+          last_success_at = ?,
+          last_error_code = '',
+          last_error_message = '',
+          updated_at = ?
+      WHERE channel = ?
+        AND shop_id = ?
+        AND (
+          COALESCE(shop_chat_mode, '') != ?
+          OR COALESCE(send_capability, '') != ?
+          OR COALESCE(sync_capability, '') != ?
+          OR COALESCE(last_error_code, '') != ''
+          OR COALESCE(last_error_message, '') != ''
+        )
+    `).bind(
+      capability.shop_chat_mode,
+      capability.send_capability,
+      capability.sync_capability,
+      stamp,
+      state.last_success_at || stamp,
+      stamp,
+      cleanText(channel).toLowerCase(),
+      shopKey,
+      capability.shop_chat_mode,
+      capability.send_capability,
+      capability.sync_capability
+    ).run()
+    return Number(result.meta?.changes || 0)
+  }
   const rows = await listConversations(env, { channel, shop_id: shopKey, limit: 200 }).catch(() => [])
   let updated = 0
   for (const row of rows || []) {
@@ -381,24 +437,52 @@ async function listAutoReplyCandidates(env, settings = {}) {
     LIMIT 50
   `).bind(cutoff).all()
   const scope = backendAutoReplyScope(env)
-  return (result.results || []).filter(row => isAutoReplyCandidateAllowed(row, scope)).slice(0, 10)
+  const queryRows = result.results || []
+  const rows = queryRows.filter(row => isAutoReplyCandidateAllowed(row, scope)).slice(0, 10)
+  writeRuntimeLog('info', {
+    event: 'chat_auto_reply_candidates_checked',
+    query_candidates: queryRows.length,
+    allowed_candidates: rows.length,
+    scope: scope.scope,
+    allowlist_count: scope.allowlist.length,
+    cutoff
+  })
+  return rows
 }
 
 export { backendAutoReplyGuardState }
 
 export function isAutoReplyCandidateAllowed(candidate = {}, scope = {}) {
-  if (scope.scope === 'all') return true
-  const allowed = new Set((scope.allowlist || []).map(item => cleanText(item).toLowerCase()).filter(Boolean))
-  if (!allowed.size) return false
-  const conversationId = cleanText(candidate.id || candidate.conversation_id).toLowerCase()
-  const channelShop = `${cleanText(candidate.channel).toLowerCase()}:${cleanText(candidate.shop_id || candidate.shop).toLowerCase()}`
-  return allowed.has(conversationId) || allowed.has(channelShop)
+  return backendAutoReplyScopeAllows(candidate, scope)
+}
+
+function autoReplySkipReason(suggestion = {}, text = '') {
+  if (suggestion?.ok === false) return cleanText(suggestion.error_code || suggestion.error_message || 'suggestion_failed')
+  if (!text) return 'suggestion_text_empty'
+  if (suggestion?.policy?.policy_status !== 'approved') {
+    return `policy_${cleanText(suggestion?.policy?.policy_status || 'unknown')}`
+  }
+  if (!suggestion?.auto_send) return 'auto_send_not_eligible'
+  return 'unknown_skip'
 }
 
 export async function runAutoReplyQueue(env, settings = {}) {
   const guard = backendAutoReplyGuardState(env, settings)
   if (!guard.enabled) {
-    return { ok: true, enabled: false, reason: guard.reason, candidates: 0, sent: 0, skipped: 0, failed: 0 }
+    const disabled = {
+      ok: true,
+      enabled: false,
+      reason: guard.reason,
+      scope: guard.scope || '',
+      allowlist_count: Number(guard.allowlist_count || 0),
+      candidates: 0,
+      queued: 0,
+      sent: 0,
+      skipped: 0,
+      failed: 0
+    }
+    writeRuntimeLog('info', { event: 'chat_auto_reply_queue_finished', ...disabled })
+    return disabled
   }
   const rows = await listAutoReplyCandidates(env, settings)
   let queued = 0
@@ -411,7 +495,18 @@ export async function runAutoReplyQueue(env, settings = {}) {
     }))
     const text = cleanText(suggestion?.suggestion?.suggested_text)
     if (!suggestion?.auto_send || !text || suggestion?.policy?.policy_status !== 'approved') {
-      skipped += 1
+      const skipReason = autoReplySkipReason(suggestion, text)
+      if (suggestion?.ok === false) failed += 1
+      else skipped += 1
+      writeRuntimeLog(suggestion?.ok === false ? 'error' : 'info', {
+        event: 'chat_auto_reply_candidate_skipped',
+        conversation_id: row.id,
+        channel: cleanText(row.channel),
+        shop_id: cleanText(row.shop_id),
+        skip_reason: skipReason,
+        policy_status: cleanText(suggestion?.policy?.policy_status),
+        auto_send: suggestion?.auto_send === true
+      })
       continue
     }
     const result = await scheduleAiSuggestionAutoSend(env, {
@@ -432,7 +527,7 @@ export async function runAutoReplyQueue(env, settings = {}) {
       })
     }
   }
-  return {
+  const summary = {
     ok: true,
     enabled: true,
     reason: guard.reason,
@@ -444,9 +539,26 @@ export async function runAutoReplyQueue(env, settings = {}) {
     skipped,
     failed
   }
+  writeRuntimeLog('info', { event: 'chat_auto_reply_queue_finished', ...summary })
+  return summary
 }
 
 export async function scheduledSync(env, event = {}) {
+  const runId = newChatId('chat_cron')
+  const trigger = event?.cron || 'manual'
+  await recordChatCronRun(env, {
+    id: runId,
+    run_status: 'started',
+    trigger,
+    maintenance: { ok: true },
+    capability_repair: {},
+    auto_reply: {}
+  }).catch(error => {
+    writeRuntimeLog('error', {
+      error_code: 'chat_cron_run_log_start_failed',
+      error_message: String(error?.message || error)
+    })
+  })
   const settings = await getChatSettings(env).catch(() => ({}))
   const pollSeconds = Math.min(Math.max(Number(settings.poll_interval_seconds || 120) || 120, 15), 300)
   const staleBefore = Date.now() - pollSeconds * 1000
@@ -473,7 +585,17 @@ export async function scheduledSync(env, event = {}) {
     }
   }
 
-  const settled = await Promise.allSettled([...groups.values()].map(group => syncChatChannel(env, group)))
+  const settled = await Promise.allSettled([...groups.values()].map(group => withChatCronTimeout(
+    syncChatChannel(env, group),
+    SCHEDULED_SYNC_GROUP_TIMEOUT_MS,
+    {
+      ok: false,
+      channel: group.channel,
+      shop_id: group.shop_id,
+      error_code: 'sync_group_timeout',
+      error_message: 'Scheduled chat sync group timed out before cron summary.'
+    }
+  )))
   let synced_groups = 0
   let failed_groups = 0
   let broadcast_messages = 0
@@ -488,7 +610,11 @@ export async function scheduledSync(env, event = {}) {
     }
     synced_groups += 1
     for (const message of item.value.new_messages || []) {
-      const result = await broadcastToWebSocket(env, message)
+      const result = await withChatCronTimeout(
+        broadcastToWebSocket(env, message),
+        SCHEDULED_BROADCAST_TIMEOUT_MS,
+        { ok: false, error_code: 'broadcast_timeout' }
+      )
       if (result.ok) broadcast_messages += 1
     }
   }
@@ -497,25 +623,129 @@ export async function scheduledSync(env, event = {}) {
     error_code: 'scheduled_maintenance_failed',
     error_message: String(error?.message || error)
   }))
+  const autoReplyGuard = backendAutoReplyGuardState(env, settings)
+  const capability_repair = autoReplyGuard.enabled
+    ? await repairStoredConversationCapabilities(env, {
+      dry_run: false,
+      limit: 200,
+      scope: backendAutoReplyScope(env)
+    }).catch(error => ({
+      ok: false,
+      dry_run: false,
+      scanned: 0,
+      eligible: 0,
+      repaired: 0,
+      skipped: {},
+      error_code: 'scheduled_capability_repair_failed',
+      error_message: String(error?.message || error)
+    }))
+    : {
+      ok: true,
+      dry_run: false,
+      scanned: 0,
+      eligible: 0,
+      repaired: 0,
+      skipped: { auto_reply_guard_disabled: 1 }
+    }
+  writeRuntimeLog(capability_repair.ok === false ? 'error' : 'info', {
+    event: 'chat_capability_repair_finished',
+    ...capability_repair
+  })
   const auto_reply = await runAutoReplyQueue(env, settings).catch(error => ({
     ok: false,
+    enabled: autoReplyGuard.enabled,
+    reason: autoReplyGuard.reason,
+    scope: autoReplyGuard.scope || '',
+    allowlist_count: Number(autoReplyGuard.allowlist_count || 0),
+    candidates: 0,
+    queued: 0,
+    sent: 0,
+    skipped: 0,
+    failed: 1,
     error_code: 'scheduled_auto_reply_failed',
     error_message: String(error?.message || error)
   }))
-  return {
+  const summary = {
+    id: runId,
     ok: true,
-    trigger: event?.cron || 'manual',
+    run_status: 'finished',
+    trigger,
     candidate_groups: groups.size,
     synced_groups,
     failed_groups,
     broadcast_messages,
     maintenance,
+    capability_repair,
     auto_reply
+  }
+  await recordChatCronRun(env, summary).catch(error => {
+    writeRuntimeLog('error', {
+      error_code: 'chat_cron_run_log_failed',
+      error_message: String(error?.message || error)
+    })
+  })
+  writeRuntimeLog('info', {
+    event: 'chat_scheduled_sync_finished',
+    trigger: summary.trigger,
+    candidate_groups: summary.candidate_groups,
+    synced_groups: summary.synced_groups,
+    failed_groups: summary.failed_groups,
+    broadcast_messages: summary.broadcast_messages,
+    capability_repaired: summary.capability_repair.repaired,
+    auto_reply_candidates: summary.auto_reply.candidates,
+    auto_reply_queued: summary.auto_reply.queued,
+    auto_reply_skipped: summary.auto_reply.skipped,
+    auto_reply_failed: summary.auto_reply.failed
+  })
+  return summary
+}
+
+export async function scheduledSyncWithAudit(env, event = {}) {
+  try {
+    return await scheduledSync(env, event)
+  } catch (error) {
+    const failure = {
+      ok: false,
+      run_status: 'failed',
+      trigger: event?.cron || 'manual',
+      candidate_groups: 0,
+      synced_groups: 0,
+      failed_groups: 1,
+      broadcast_messages: 0,
+      maintenance: { ok: false },
+      capability_repair: { scanned: 0, eligible: 0, repaired: 0 },
+      auto_reply: {
+        enabled: false,
+        candidates: 0,
+        queued: 0,
+        sent: 0,
+        skipped: 0,
+        failed: 1
+      },
+      error_code: 'chat_scheduled_sync_failed'
+    }
+    await recordChatCronRun(env, failure).catch(() => null)
+    writeRuntimeLog('error', {
+      error_code: failure.error_code,
+      trigger: failure.trigger,
+      error_message: String(error?.message || error)
+    })
+    return failure
   }
 }
 
 function vietnamNow() {
   return new Date(Date.now() + 7 * 3600000)
+}
+
+export function scheduledMaintenancePlan(now = vietnamNow()) {
+  const day = now.getUTCDay()
+  const hour = now.getUTCHours()
+  const minute = now.getUTCMinutes()
+  return {
+    ai_export: day === 1 && hour === 3 && minute === 0,
+    r2_cleanup: hour === 3 && minute <= 30
+  }
 }
 
 // Xuất knowledge base hàng tuần để giữ lịch sử học AI trên R2.
@@ -558,17 +788,16 @@ export async function cleanupR2OldFiles(env) {
 
 async function runScheduledMaintenance(env, event = {}) {
   const now = vietnamNow()
+  const plan = scheduledMaintenancePlan(now)
   const jobs = {}
-  if (now.getUTCDay() === 1) {
+  if (plan.ai_export) {
     jobs.ai_export = await exportKnowledgeBaseToR2(env).catch(error => ({
       ok: false,
       error_code: 'ai_export_failed',
       error_message: String(error?.message || error)
     }))
   }
-  const hour = now.getUTCHours()
-  const minute = now.getUTCMinutes()
-  if (hour === 3 && minute <= 30) {
+  if (plan.r2_cleanup) {
     jobs.r2_cleanup = await cleanupR2OldFiles(env).catch(error => ({
       ok: false,
       error_code: 'r2_cleanup_failed',

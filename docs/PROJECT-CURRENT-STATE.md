@@ -1,3 +1,82 @@
+### 2026-06-29 - Chat auto-reply cron guard, D1 run log, and capability self-heal deployed
+
+- Scope/Core owner:
+  - Chat Worker owns auto-reply cron, conversation send capability, and cron observability.
+  - Chat AI provider remains Gemini for customer reply generation. Claude was not used as the chat agent in this pass.
+- Files changed:
+  - `apps/chat-worker-api/src/core/auto-reply-guard-core.js`
+  - `apps/chat-worker-api/src/core/capability-core.js`
+  - `apps/chat-worker-api/src/core/conversation-repair-core.js`
+  - `apps/chat-worker-api/src/core/cron-run-log-core.js`
+  - `apps/chat-worker-api/src/core/sync-core.js`
+  - `apps/chat-worker-api/src/index.js`
+  - `apps/chat-worker-api/wrangler.toml`
+  - `scripts/test-chat-capability-repair.mjs`
+  - `scripts/test-chat-cron-run-log.mjs`
+  - `scripts/test-chat-scheduled-sync-cron-log.mjs`
+  - `scripts/test-chat-scheduled-maintenance-plan.mjs`
+  - `scripts/test-chat-cron-timeout.mjs`
+  - `scripts/test-chat-shop-sync-state-update.mjs`
+- What changed:
+  - Added `cron_run_log` in Chat D1 with 7-day retention, no message/customer text stored.
+  - Cron now writes `started`, then overwrites the same run as `finished`; stale `started` rows older than 10 minutes become `interrupted`.
+  - Fixed the cron bottleneck where shop-level sync state could update hundreds of conversations one by one; it now uses one conditional D1 update.
+  - Added per-group timeout so one slow sync group cannot keep the full cron silent.
+  - Weekly AI knowledge export no longer runs all day every Monday; it only runs at the 03:00 Vietnam maintenance window.
+  - Added guarded capability repair for old conversations with missing/none send capability. It only repairs allowlisted API-evidence rows and never upgrades browser-helper/no-API shops to bridge.
+  - `khogiadungcona` and TikTok helper-mode shops are forced to browser-helper/manual capability even when bridge env exists.
+  - `CHAT_AI_MODE` is now `auto_send_guarded` in `apps/chat-worker-api/wrangler.toml`.
+- Production deploy/readback:
+  - Chat Worker deployed on account `39cf0fe9b3eda88bda53e369770cabeb`.
+  - Latest Chat Worker version: `ea5c4d24-3ed1-47d3-a373-7d4ae1b7b020`.
+  - `GET /api/chat/health` returned `ok=true`, `mode=d1`.
+  - `GET /api/chat/ai/status` returned:
+    - `ai_provider=gemini`
+    - `ai_model=gemini-2.5-flash`
+    - `ai_mode=auto_send_guarded`
+    - `allow_auto_send=true`
+    - `backend_auto_reply.enabled=true`
+    - `backend_auto_reply.reason=backend_auto_reply_enabled_pilot`
+    - `backend_auto_reply.scope=pilot`
+    - `backend_auto_reply.allowlist_count=1`
+  - Remote D1 `cron_run_log` readback now shows new rows with `run_status=finished`.
+  - Old rows from earlier broken deploys were automatically marked `run_status=interrupted`, `error_code=cron_run_interrupted`.
+  - Latest finished rows show:
+    - `candidate_groups=5`
+    - `synced_groups=4`
+    - `failed_groups=1`
+    - `auto_reply_enabled=1`
+    - `auto_reply_candidates=0`
+    - `auto_reply_queued=0`
+    - `maintenance_status=ok`
+  - Remote D1 capability readback:
+    - no open conversation currently has `send_capability=''` or `send_capability='none'`
+    - Shopee/Lazada API shops remain `api / bridge / polling_api`
+    - TikTok `0909128999` and Shopee no-API `khogiadungcona` remain `browser_helper / manual_only / browser_helper`
+- Validation:
+  - PASS: `npm run check` in `apps/chat-worker-api`
+  - PASS: `node scripts/test-chat-capability-repair.mjs`
+  - PASS: `node scripts/test-chat-cron-run-log.mjs`
+  - PASS: `node scripts/test-chat-scheduled-sync-cron-log.mjs`
+  - PASS: `node scripts/test-chat-scheduled-maintenance-plan.mjs`
+  - PASS: `node scripts/test-chat-cron-timeout.mjs`
+  - PASS: `node scripts/test-chat-shop-sync-state-update.mjs`
+  - PASS: `node scripts/test-chat-browser-helper-send-capability.mjs`
+  - PASS: `node scripts/test-chat-ai-policy.mjs`
+  - PASS: `node scripts/test-chat-bridge-eligibility-gates.mjs`
+  - PASS: `node scripts/test-chat-product-context.mjs`
+  - PASS: hook bridge `after-edit`, `git diff --check`, changed-file mojibake scan.
+  - Full `scripts/test-chat-*.mjs` status: 15 pass plus the newly added pass scripts; known baseline still failing: `scripts/test-chat-ai-approved-learning.mjs` expects old direct `approved.knowledge` shape while current Core queues `knowledge_candidate`.
+- Operator impact:
+  - AI auto-reply is live-gated in pilot mode only, not broad-enabled for all shops.
+  - No real customer message was sent in this pass.
+  - Cron no longer disappears silently: operator/engineer can see `finished`, `started`, or `interrupted` in D1.
+  - One sync group still reports `failed_groups=1`; it no longer blocks the entire cron. Next pass should identify that exact group and expose it in an operator-friendly status screen.
+- Open:
+  - Need a safe fresh customer conversation in the allowlisted API/bridge shop to verify one real auto-reply countdown/send/readback.
+  - Need to fix baseline `scripts/test-chat-ai-approved-learning.mjs` in a separate learning-core pass.
+  - Required docs referenced by guard are still missing in this worktree: `docs/warehouse-core-map.md`, `docs/core-data-map.md`, `docs/shop-order-product-core-plan.md`.
+
 ### 2026-06-28 - Chat AI auto-send pilot is live-gated, not broad-enabled
 
 - Scope/Core owner:

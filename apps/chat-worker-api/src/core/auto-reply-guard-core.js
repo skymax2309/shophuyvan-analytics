@@ -21,6 +21,15 @@ export function backendAutoReplyScope(env = {}) {
   }
 }
 
+export function backendAutoReplyScopeAllows(candidate = {}, scope = {}) {
+  if (scope.scope === 'all') return true
+  const allowed = new Set((scope.allowlist || []).map(item => cleanText(item).toLowerCase()).filter(Boolean))
+  if (!allowed.size) return false
+  const conversationId = cleanText(candidate.id || candidate.conversation_id).toLowerCase()
+  const channelShop = `${cleanText(candidate.channel).toLowerCase()}:${cleanText(candidate.shop_id || candidate.shop).toLowerCase()}`
+  return allowed.has(conversationId) || allowed.has(channelShop)
+}
+
 export function backendAutoReplyGuardState(env = {}, settings = {}) {
   const mode = agentMode(settings)
   if (settings.allow_auto_send !== true) {

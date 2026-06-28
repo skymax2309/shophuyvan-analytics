@@ -171,11 +171,6 @@ function browserHelperShopCapability(input = {}) {
   return null
 }
 
-function liveSendCapability(value = '') {
-  const sendCapability = normalizeSendCapability(value, 'none')
-  return sendCapability === 'official_api' || sendCapability === 'bridge'
-}
-
 export function resolveChatCapability(env = {}, input = {}, fallback = {}) {
   const channel = normalizeChannel(input.channel || input.platform || fallback.channel || fallback.platform)
   const defaults = defaultChatCapability(env, channel)
@@ -186,23 +181,11 @@ export function resolveChatCapability(env = {}, input = {}, fallback = {}) {
     shop: firstText(input.shop, fallback.shop),
     shop_key: firstText(input.shop_key, fallback.shop_key)
   })
+  // Shop no-API đã được Core định danh thì luôn đi browser helper, không kế thừa bridge dùng chung.
+  if (browserHelperCapability) return browserHelperCapability
   const mergedMode = normalizeShopChatMode(firstText(input.shop_chat_mode, fallback.shop_chat_mode), defaults.shop_chat_mode)
   const mergedSend = normalizeSendCapability(firstText(input.send_capability, fallback.send_capability), defaults.send_capability)
   const mergedSync = normalizeSyncCapability(firstText(input.sync_capability, fallback.sync_capability), defaults.sync_capability)
-  if (
-    browserHelperCapability &&
-    !liveSendCapability(mergedSend) &&
-    (
-      mergedMode === 'browser_helper' ||
-      mergedSync === 'browser_helper' ||
-      mergedMode === 'manual' ||
-      mergedMode === 'disabled' ||
-      mergedSync === 'manual_import' ||
-      mergedSync === 'none'
-    )
-  ) {
-    return browserHelperCapability
-  }
   return {
     shop_chat_mode: mergedMode,
     send_capability: mergedSend,

@@ -30,7 +30,7 @@ crons = ["*/2 * * * *"]
 
 [vars]
 APP_NAME = "ShopHuyVan Chat API"
-CHAT_AI_MODE = "suggest_only"
+CHAT_AI_MODE = "auto_send_guarded"
 CHAT_AI_DELIVERY = "pool_scheduler"
 CHAT_DEFAULT_POLL_SECONDS = "12"
 FACEBOOK_GRAPH_API_VERSION = "v23.0"
