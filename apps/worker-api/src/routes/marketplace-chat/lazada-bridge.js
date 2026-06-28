@@ -541,17 +541,28 @@ async function syncLazadaBridgeInbox(request, env, cors) {
 
 async function sendLazadaBridgeMessage(request, env, cors) {
   const body = await request.json().catch(() => ({}))
+  const rawInput = body.raw_input && typeof body.raw_input === 'object' ? body.raw_input : {}
   const conversation = body.conversation && typeof body.conversation === 'object' ? body.conversation : {}
   const loaded = await loadLazadaBridgeShop(env, conversation.shop_id ? conversation : body)
   if (loaded.error_code) return json({ ok: false, success: false, error_code: loaded.error_code, error_message: loaded.error_message }, cors, 400)
   const text = cleanText(body.text || body.content || body.message?.text || body.message?.content).slice(0, 5000)
-  let sessionId = cleanText(body.session_id || body.conversation_id || conversation.session_id || conversation.platform_conversation_id || conversation.conversation_id)
-  const templateId = Number(body.template_id || body.templateId || 1) || 1
-  const itemId = cleanText(body.item_id || body.itemId || body.product_item_id || body.platform_item_id || body.platform_product_id)
-  const orderId = cleanText(body.order_id || body.orderId || body.order_sn || body.platform_order_id)
-  const promotionId = cleanText(body.promotion_id || body.promotionId)
-  const imgUrl = cleanText(body.img_url || body.imgUrl || body.image_url || body.url)
-  const videoId = cleanText(body.video_id || body.videoId)
+  let sessionId = cleanText(
+    body.session_id ||
+    body.conversation_id ||
+    body.platform_conversation_id ||
+    rawInput.session_id ||
+    rawInput.conversation_id ||
+    rawInput.platform_conversation_id ||
+    conversation.session_id ||
+    conversation.platform_conversation_id ||
+    conversation.conversation_id
+  )
+  const templateId = Number(body.template_id || body.templateId || rawInput.template_id || rawInput.templateId || 1) || 1
+  const itemId = cleanText(body.item_id || body.itemId || body.product_item_id || body.platform_item_id || body.platform_product_id || rawInput.item_id || rawInput.itemId || rawInput.product_item_id || rawInput.platform_item_id || rawInput.platform_product_id)
+  const orderId = cleanText(body.order_id || body.orderId || body.order_sn || body.platform_order_id || rawInput.order_id || rawInput.orderId || rawInput.order_sn || rawInput.platform_order_id)
+  const promotionId = cleanText(body.promotion_id || body.promotionId || rawInput.promotion_id || rawInput.promotionId)
+  const imgUrl = cleanText(body.img_url || body.imgUrl || body.image_url || body.url || rawInput.img_url || rawInput.imgUrl || rawInput.image_url || rawInput.url)
+  const videoId = cleanText(body.video_id || body.videoId || rawInput.video_id || rawInput.videoId)
   if (templateId === 1 && !text) return json({ ok: false, success: false, error_code: 'missing_text', error_message: 'Thiếu nội dung text để gửi Lazada live.' }, cors, 400)
   if (templateId === 3 && !imgUrl) return json({ ok: false, success: false, error_code: 'missing_image_url', error_message: 'Thiếu ảnh để gửi Lazada picture message.' }, cors, 400)
   if (templateId === 10006 && !itemId) return json({ ok: false, success: false, error_code: 'missing_item_id', error_message: 'Thiếu item_id để gửi thẻ sản phẩm Lazada.' }, cors, 400)
@@ -561,8 +572,24 @@ async function sendLazadaBridgeMessage(request, env, cors) {
   if (!sessionId && orderId) {
     const opened = await callLazadaChatPath(env, loaded.shop, '/im/session/open', { order_id: orderId }, 'POST')
     if (opened.ok) {
-      const openedData = opened.data?.data && typeof opened.data.data === 'object' ? opened.data.data : opened.data
-      sessionId = cleanText(openedData?.session_id || openedData?.sessionId)
+      sessionId = firstText(opened.data, [
+        ['data', 'session_id'],
+        ['data', 'sessionId'],
+        ['data', 'conversation_id'],
+        ['data', 'chat_id'],
+        ['response', 'session_id'],
+        ['response', 'sessionId'],
+        ['response', 'conversation_id'],
+        ['response', 'chat_id'],
+        ['result', 'session_id'],
+        ['result', 'sessionId'],
+        ['result', 'conversation_id'],
+        ['result', 'chat_id'],
+        'session_id',
+        'sessionId',
+        'conversation_id',
+        'chat_id'
+      ])
     }
   }
   if (!sessionId) return json({ ok: false, success: false, error_code: 'missing_session_id', error_message: 'Hội thoại Lazada chưa có session_id chính thức nên bridge không gửi live.' }, cors, 400)
@@ -611,6 +638,8 @@ async function sendLazadaBridgeMessage(request, env, cors) {
     success: true,
     status: 'sent',
     platform_message_id: cleanText(response.message_id || response.msg_id || result.data?.request_id),
+    session_id: sessionId,
+    platform_conversation_id: sessionId,
     sent_at: normalizeLazadaTimestamp(response.send_time || response.timestamp) || new Date().toISOString(),
     raw: { status: result.status, request_id: cleanText(result.data?.request_id), response }
   }, cors)

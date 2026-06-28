@@ -117,7 +117,7 @@ export async function sendChatMessage(env, input = {}) {
     const policy = await evaluateOutboundMessagePolicy(env, outboundText)
     if (policy.ok === false) return policy
   }
-  const conversation = await resolveConversationForSend(env, input)
+  let conversation = await resolveConversationForSend(env, input)
   if (conversation?.__send_error) return conversation
   const capability = resolveChatCapability(env, { ...conversation, ...input })
   const clientTempId = cleanText(input.client_temp_id) || newChatId('tmp')
@@ -174,6 +174,19 @@ export async function sendChatMessage(env, input = {}) {
   }
 
   if (adapterResult?.ok) {
+    const platformConversationId = cleanText(
+      adapterResult?.platform_conversation_id ||
+      adapterResult?.session_id ||
+      adapterResult?.raw?.platform_conversation_id ||
+      adapterResult?.raw?.session_id
+    )
+    if (platformConversationId && cleanText(conversation.platform_conversation_id) !== platformConversationId) {
+      conversation = await saveConversation(env, {
+        ...conversation,
+        platform_conversation_id: platformConversationId,
+        updated_at: nowIso()
+      })
+    }
     const sent = await mergeMessageIntoStore(env, {
       ...saved.message,
       status: 'sent',

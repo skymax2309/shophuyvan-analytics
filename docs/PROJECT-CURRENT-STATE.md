@@ -1,3 +1,49 @@
+### 2026-06-28 - Lazada text send now forwards OMS order context into session-open lane
+
+- Scope/Core owner:
+  - Main Worker Lazada bridge owns official `/im/session/open` + `/im/message/send` sequencing.
+  - Chat Worker owns post-send persistence of the official Lazada `session_id` back into Chat Core conversations.
+- Files changed:
+  - `apps/worker-api/src/routes/marketplace-chat/lazada-bridge.js`
+  - `apps/chat-worker-api/src/core/send-core.js`
+  - `scripts/test-lazada-bridge-session-open.mjs`
+  - `scripts/test-lazada-chat-send-session-persist.mjs`
+  - `docs/PROJECT-CURRENT-STATE.md`
+- Root fixes:
+  - Lazada bridge text send now reads order/session/template context from `raw_input` in addition to top-level body fields.
+  - This closes the old drop where OMS deep-link had `order_id`, Chat Worker passed it inside `raw_input`, but the Lazada bridge ignored it and never called `/im/session/open` with the order.
+  - `/im/session/open` response parsing is now broader:
+    - `session_id`
+    - `sessionId`
+    - `conversation_id`
+    - `chat_id`
+    - in `data`, `response`, `result`, or top-level payload
+  - Successful Lazada send now returns `session_id` / `platform_conversation_id` to Chat Worker.
+  - Chat Worker now persists that official conversation id back into `chat_conversations.platform_conversation_id` immediately after the first successful send, so the same conversation stops reopening as a blank seed lane.
+- Production verification:
+  - Main Worker deployed: `dc70e5cd-0855-4efc-a017-8ce0590b123c`
+  - Chat Worker deployed: `2795fe63-a94d-49b6-9db8-88aafd4e57a7`
+  - `GET https://shophuyvan-chat-api.zacha030596.workers.dev/api/chat/health` returned:
+    - `ok=true`
+    - `service=shophuyvan-chat-api`
+    - `mode=d1`
+  - Production readback before fix still showed the legacy blocked state for the known order:
+    - `GET /api/core/orders/525472804102182/chat-target`
+    - returned Lazada `chat_target.session_id=''`
+    - `chat_open_status='not_connected'`
+    - `missing_fields=['buyer_id_missing','conversation_id_missing']`
+  - I did not send a real production message to a customer in this pass, so live customer delivery is still pending a safe operator-approved sample.
+- Validation:
+  - PASS: `node scripts/test-lazada-bridge-session-open.mjs`
+  - PASS: `node scripts/test-lazada-chat-send-session-persist.mjs`
+  - PASS: `node --check apps/worker-api/src/routes/marketplace-chat/lazada-bridge.js`
+  - PASS: `node --check apps/chat-worker-api/src/core/send-core.js`
+- Open:
+  - Need one safe production sample to confirm the order `session-open -> text send -> session persisted` lane on a real Lazada customer thread without guessing.
+  - TikTok real-data blocker remains:
+    - shop `0909128999`
+    - `error_code=buyer_row_not_found`
+
 ### 2026-06-28 - Chat order-context seed no longer pollutes platform conversation ids
 
 - Scope/Core owner:
