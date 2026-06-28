@@ -7,6 +7,8 @@ import { broadcastToWebSocket } from '../realtime/ws-server.js'
 import { notifyNewChatMessages } from './push-notification-core.js'
 import { approveAiSuggestion, buildKnowledgeJsonl } from './ai-knowledge-core.js'
 import { suggestChatReply } from './ai-policy-core.js'
+import { backendAutoReplyGuardState } from './auto-reply-guard-core.js'
+import { writeRuntimeLog } from './runtime-log-core.js'
 
 async function knownConversationTimestamps(env, channel, input = {}) {
   if (input.force_history === true || input.force === true || input.backfill === true) return {}
@@ -315,12 +317,12 @@ export async function triggerImmediateSync(env, channel, shopId, options = {}) {
     }
     return result
   } catch (error) {
-    console.error(JSON.stringify({
+    writeRuntimeLog('error', {
       error_code: 'immediate_sync_failed',
       channel: targetChannel,
       shop_id: targetShop,
       error_message: String(error?.message || error)
-    }))
+    })
     return { ok: false, error_code: 'immediate_sync_failed', error_message: String(error?.message || error) }
   }
 }
@@ -380,9 +382,7 @@ async function listAutoReplyCandidates(env, settings = {}) {
   return result.results || []
 }
 
-export function backendAutoReplyGuardState() {
-  return { enabled: false, reason: 'suggest_only_locked' }
-}
+export { backendAutoReplyGuardState }
 
 export async function runAutoReplyQueue(env, settings = {}) {
   const guard = backendAutoReplyGuardState(env, settings)
@@ -424,11 +424,11 @@ export async function runAutoReplyQueue(env, settings = {}) {
       if (result.message) await broadcastToWebSocket(env, result.message).catch(() => null)
     } else {
       failed += 1
-      console.error(JSON.stringify({
+      writeRuntimeLog('error', {
         error_code: 'chat_auto_reply_failed',
         conversation_id: row.id,
         error_message: cleanText(result?.error_message || result?.error_code)
-      }))
+      })
     }
   }
   return { ok: true, enabled: true, candidates: rows.length, sent, skipped, failed }
@@ -440,10 +440,10 @@ export async function scheduledSync(env, event = {}) {
   const staleBefore = Date.now() - pollSeconds * 1000
   const staleBeforeIso = new Date(staleBefore).toISOString()
   const rows = await listScheduledSyncCandidates(env, staleBeforeIso).catch(error => {
-    console.error(JSON.stringify({
+    writeRuntimeLog('error', {
       error_code: 'scheduled_sync_list_failed',
       error_message: String(error?.message || error)
-    }))
+    })
     return []
   })
   const groups = new Map()
@@ -468,10 +468,10 @@ export async function scheduledSync(env, event = {}) {
   for (const item of settled) {
     if (item.status !== 'fulfilled' || item.value?.ok === false) {
       failed_groups += 1
-      console.error(JSON.stringify({
+      writeRuntimeLog('error', {
         error_code: 'scheduled_sync_group_failed',
         error_message: item.status === 'rejected' ? String(item.reason?.message || item.reason) : cleanText(item.value?.error_message || item.value?.error_code)
-      }))
+      })
       continue
     }
     synced_groups += 1
@@ -516,7 +516,7 @@ export async function exportKnowledgeBaseToR2(env) {
     httpMetadata: { contentType: 'application/x-ndjson; charset=utf-8' },
     customMetadata: { expires_at: String(Date.now() + 180 * 24 * 3600000) }
   })
-  console.log(JSON.stringify({ event: 'ai_knowledge_exported', key, bytes: body.length }))
+  writeRuntimeLog('info', { event: 'ai_knowledge_exported', key, bytes: body.length })
   return { ok: true, key, bytes: body.length }
 }
 
@@ -540,7 +540,7 @@ export async function cleanupR2OldFiles(env) {
       }
     } while (cursor)
   }
-  console.log(JSON.stringify({ event: 'chat_r2_cleanup', deleted }))
+  writeRuntimeLog('info', { event: 'chat_r2_cleanup', deleted })
   return { ok: true, deleted }
 }
 

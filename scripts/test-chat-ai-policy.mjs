@@ -176,7 +176,15 @@ assert.equal(guardedEvidence.agent_review_badge, 'Đủ căn cứ để tự g�
 
 assert.deepEqual(backendAutoReplyGuardState({}, { allow_auto_send: false }), {
   enabled: false,
-  reason: 'suggest_only_locked'
+  reason: 'auto_send_setting_off'
+})
+assert.deepEqual(backendAutoReplyGuardState({}, {
+  allow_auto_send: true,
+  ai_mode: 'suggest_only',
+  chat_ai_agent_config: { mode: 'suggest_only' }
+}), {
+  enabled: false,
+  reason: 'auto_send_mode_not_guarded'
 })
 assert.deepEqual(backendAutoReplyGuardState({}, {
   allow_auto_send: true,
@@ -184,13 +192,13 @@ assert.deepEqual(backendAutoReplyGuardState({}, {
   chat_ai_agent_config: { mode: 'auto_send_guarded' }
 }), {
   enabled: false,
-  reason: 'suggest_only_locked'
+  reason: 'backend_auto_reply_env_disabled'
 })
 assert.deepEqual(backendAutoReplyGuardState({ CHAT_AI_BACKEND_AUTO_SEND: 'enabled' }, {
   allow_auto_send: true,
   ai_mode: 'auto_send_guarded',
   chat_ai_agent_config: { mode: 'auto_send_guarded' }
 }), {
-  enabled: false,
-  reason: 'suggest_only_locked'
+  enabled: true,
+  reason: 'backend_auto_reply_enabled'
 })

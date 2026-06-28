@@ -10,6 +10,7 @@ import { saveAiAnswerEvidence } from './ai-answer-evidence-core.js'
 import { buildChatAiProviderPrompt, geminiKeys, statusFromGeminiResult, suggestWithGemini } from './ai-gemini-provider-core.js'
 import { createChatAiJob } from './chat-ai-job-core.js'
 import { buildCoreContextSummary, buildEligibilityProbeResult } from './ai-probe-core.js'
+import { backendAutoReplyGuardState } from './auto-reply-guard-core.js'
 
 export { testGeminiConnection } from './ai-gemini-provider-core.js'
 
@@ -447,6 +448,9 @@ export async function getAiStatus(env) {
     ai_provider: cleanText(settings.ai_provider || 'gemini'),
     ai_model: cleanText(settings.ai_model || 'gemini-2.5-flash'),
     gemini_key_count: keyCount,
+    ai_mode: cleanText(settings.ai_mode || 'suggest_only'),
+    allow_auto_send: settings.allow_auto_send === true,
+    backend_auto_reply: backendAutoReplyGuardState(env, settings),
     last_suggestion_at: cleanText(settings.last_suggestion_at)
   }
 }

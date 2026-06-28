@@ -1,3 +1,57 @@
+### 2026-06-28 - Chat AI backend auto-reply gate is explicit but not live-enabled
+
+- Scope/Core owner:
+  - Chat Worker owns AI suggestion and backend auto-reply gating.
+  - Chat Core remains the owner of conversation/message/send state.
+- Files changed:
+  - `apps/chat-worker-api/src/core/auto-reply-guard-core.js`
+  - `apps/chat-worker-api/src/core/runtime-log-core.js`
+  - `apps/chat-worker-api/src/core/sync-core.js`
+  - `apps/chat-worker-api/src/core/ai-policy-core.js`
+  - `scripts/test-chat-ai-policy.mjs`
+  - `docs/PROJECT-CURRENT-STATE.md`
+- What changed:
+  - Moved backend auto-reply gate into a shared Core helper.
+  - Scheduled auto-reply and `/api/chat/ai/status` now report the same real gate state.
+  - Moved Chat scheduled/sync runtime logs in `sync-core.js` through `runtime-log-core.js` so the Core file no longer has direct console calls.
+  - AI status now includes:
+    - `ai_mode`
+    - `allow_auto_send`
+    - `backend_auto_reply.enabled`
+    - `backend_auto_reply.reason`
+- Current production meaning:
+  - `allow_auto_send=true` and `ai_mode=auto_send_guarded` can mean the AI is ready to draft guarded replies.
+  - It does not mean backend cron is allowed to send real customer messages.
+  - Backend auto-send still requires `CHAT_AI_BACKEND_AUTO_SEND=enabled`.
+  - No live auto-send was enabled in this pass.
+- Operator impact:
+  - No customer-facing behavior changes yet.
+  - Status/readback is clearer so the operator can see whether auto-reply is blocked by setting, mode, or backend env.
+- Validation:
+  - PASS: `node --check apps/chat-worker-api/src/core/auto-reply-guard-core.js`
+  - PASS: `node --check apps/chat-worker-api/src/core/runtime-log-core.js`
+  - PASS: `node --check apps/chat-worker-api/src/core/sync-core.js`
+  - PASS: `node --check apps/chat-worker-api/src/core/ai-policy-core.js`
+  - PASS: `node --check scripts/test-chat-ai-policy.mjs`
+  - PASS: `node scripts/test-chat-ai-policy.mjs`
+  - PASS: `rg -n "console\.(log|error|warn)" apps\chat-worker-api\src\core\sync-core.js apps\chat-worker-api\src\core\runtime-log-core.js` returned no matches.
+- Deploy / production readback:
+  - Chat Worker deployed: `e4da6a56-62c1-412f-a8fe-9e14efe6d422`
+  - `GET https://shophuyvan-chat-api.zacha030596.workers.dev/api/chat/health` returned:
+    - `ok=true`
+    - `service=shophuyvan-chat-api`
+    - `mode=d1`
+  - Sanitized `GET /api/chat/ai/status` readback returned:
+    - `ai_provider=gemini`
+    - `ai_model=gemini-2.5-flash`
+    - `ai_mode=auto_send_guarded`
+    - `allow_auto_send=true`
+    - `gemini_key_count=2`
+    - `backend_auto_reply.enabled=false`
+    - `backend_auto_reply.reason=backend_auto_reply_env_disabled`
+- Open:
+  - Need safe operator-approved samples before enabling real backend auto-send.
+
 ### 2026-06-28 - TikTok browser-helper send target now searches assigned and unassigned tabs
 
 - Scope/Core owner:
