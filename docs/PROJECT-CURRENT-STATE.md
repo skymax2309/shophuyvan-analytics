@@ -1,3 +1,50 @@
+### 2026-06-28 - TikTok browser-helper send target now searches assigned and unassigned tabs
+
+- Scope/Core owner:
+  - Chat Worker owns the browser-helper outbound queue shape.
+  - Local Python chat helper owns TikTok Seller Center browser navigation and row targeting.
+- Files changed:
+  - `apps/chat-worker-api/src/core/browser-helper-core.js`
+  - `scripts/test-chat-browser-helper-send-queue-target.mjs`
+  - `E:\shophuyvan-python-automation\oms_python\features\chat\automation_browser_actions.py`
+  - `docs/PROJECT-CURRENT-STATE.md`
+- Root fixes:
+  - Browser-helper send queue now returns a non-empty target name using conversation `customer_name`, then message `customer_id`, then conversation `customer_id`.
+  - Queue rows now include both `customer_name` and `buyer_name` so local helper does not have to guess which field to search.
+  - TikTok send helper now resets TikTok chat filters and searches both tabs before failing:
+    - assigned
+    - unassigned
+  - This fixes the old behavior where TikTok helper could look only at the current visible tab and return `buyer_row_not_found` even when Chat Core had the correct customer name.
+- Production D1 cleanup:
+  - Updated `15` TikTok conversation rows for shop `0909128999` from legacy/dirty capability values back to:
+    - `shop_chat_mode=browser_helper`
+    - `send_capability=manual_only`
+    - `sync_capability=browser_helper`
+  - Readback after cleanup:
+    - all `54` TikTok conversations for shop `0909128999` now have `send_capability=manual_only`
+    - no TikTok row for this shop remains with a non-manual send capability
+- Deploy / production readback:
+  - Chat Worker deployed: `2d65a181-e14e-43c1-b1ca-5afdede05d80`
+  - `GET https://shophuyvan-chat-api.zacha030596.workers.dev/api/chat/health` returned:
+    - `ok=true`
+    - `service=shophuyvan-chat-api`
+    - `mode=d1`
+  - Production helper poll for TikTok shop `0909128999` returned:
+    - `ok=true`
+    - `count=54`
+    - `send_queue_count=0`
+- Safety:
+  - I did not requeue the 3 historical `buyer_row_not_found` failed messages because those are real customer messages and could be sent late if put back into the helper queue.
+  - Next real verification should use a safe operator-approved sample, not old failed messages.
+- Validation:
+  - PASS: `node --check apps/chat-worker-api/src/core/browser-helper-core.js`
+  - PASS: `node --check scripts/test-chat-browser-helper-send-queue-target.mjs`
+  - PASS: `node scripts/test-chat-browser-helper-send-queue-target.mjs`
+  - PASS: `node scripts/test-chat-browser-helper-send-capability.mjs`
+  - PASS: `python -m py_compile E:\shophuyvan-python-automation\oms_python\features\chat\automation_browser_actions.py`
+- Open:
+  - Need one safe TikTok browser-helper send sample to verify UI row targeting without sending stale old text.
+
 ### 2026-06-28 - Lazada text send now forwards OMS order context into session-open lane
 
 - Scope/Core owner:

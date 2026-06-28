@@ -296,6 +296,7 @@ export async function pushBrowserHelperPayload(env, body = {}, options = {}) {
 }
 
 function queueRow(row = {}) {
+  const customerName = cleanText(row.customer_name || row.buyer_name || row.message_customer_id || row.customer_id)
   return {
     message_id: cleanText(row.message_id || row.id),
     id: cleanText(row.message_id || row.id),
@@ -303,8 +304,9 @@ function queueRow(row = {}) {
     shop_id: cleanText(row.shop_id),
     conversation_id: cleanText(row.conversation_id),
     platform_conversation_id: cleanText(row.platform_conversation_id),
-    customer_id: cleanText(row.customer_id),
-    customer_name: cleanText(row.customer_name),
+    customer_id: cleanText(row.customer_id || row.message_customer_id),
+    customer_name: customerName,
+    buyer_name: customerName,
     text: cleanText(row.text),
     client_temp_id: cleanText(row.client_temp_id),
     created_at: cleanText(row.created_at),
@@ -330,9 +332,11 @@ export async function listBrowserHelperSendQueue(env, filters = {}) {
     }
     binds.push(limit)
     const result = await env.DB.prepare(`
-      SELECT m.id AS message_id, m.channel, m.shop_id, m.conversation_id, m.customer_id,
+      SELECT m.id AS message_id, m.channel, m.shop_id, m.conversation_id,
+             m.customer_id AS message_customer_id,
              m.text, m.client_temp_id, m.created_at, m.updated_at, m.status,
-             c.platform_conversation_id, c.customer_name
+             c.platform_conversation_id, c.customer_id,
+             COALESCE(NULLIF(c.customer_name, ''), NULLIF(m.customer_id, ''), c.customer_id) AS customer_name
       FROM chat_messages m
       JOIN chat_conversations c ON c.id = m.conversation_id
       WHERE ${where.join(' AND ')}
