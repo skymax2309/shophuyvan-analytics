@@ -47,7 +47,9 @@ async function resolveConversationForSend(env, input = {}) {
     id: explicitId || (channel === 'lazada' && lazadaOrderId ? `lazada-order-seed-${lazadaOrderId}` : newChatId('conv')),
     channel: input.channel,
     shop_id: input.shop_id,
+    shop_display_name: input.shop_display_name,
     customer_id: input.customer_id,
+    customer_name: input.customer_name,
     platform_conversation_id: input.platform_conversation_id || lazadaSession || explicitId,
     status: 'open',
     ...resolveChatCapability(env, input)

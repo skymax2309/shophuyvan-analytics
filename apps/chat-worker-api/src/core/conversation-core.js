@@ -1,5 +1,6 @@
 import {
   cleanText,
+  firstOfficialPlatformConversationId,
   normalizeAttachments,
   normalizeChatConversation,
   normalizeChatMessage,
@@ -427,7 +428,7 @@ export async function getConversationByPlatform(env, input = {}) {
   await ensureChatCoreTables(env)
   const channel = cleanText(input.channel || input.platform).toLowerCase()
   const shopId = cleanText(input.shop_id || input.shop)
-  const platformConversationId = cleanText(input.platform_conversation_id || input.conversation_id)
+  const platformConversationId = firstOfficialPlatformConversationId(input.platform_conversation_id, input.conversation_id)
   if (!channel || !platformConversationId) return null
   if (!env?.DB) {
     return memoryStore(env).conversations.find(item =>

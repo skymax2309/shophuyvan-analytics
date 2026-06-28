@@ -1,3 +1,55 @@
+### 2026-06-28 - Chat order-context seed no longer pollutes platform conversation ids
+
+- Scope/Core owner:
+  - Chat Worker owns conversation normalization and outbound seed creation for OMS -> Chat opener lanes.
+  - Main Worker bridge stays unchanged in this pass; the root fix is in Chat Core so internal order-context ids no longer masquerade as official marketplace conversation ids.
+- Files changed:
+  - `apps/chat-worker-api/src/core/message-normalize.js`
+  - `apps/chat-worker-api/src/core/conversation-core.js`
+  - `apps/chat-worker-api/src/core/send-core.js`
+  - `scripts/test-chat-order-context-send.mjs`
+  - `docs/PROJECT-CURRENT-STATE.md`
+- Root fixes:
+  - Added Chat Core normalization to reject internal seed ids from `platform_conversation_id`:
+    - `order-context-*`
+    - `oms-order-*`
+    - `lazada-order-seed-*`
+  - `getConversationByPlatform()` now ignores those internal seed ids and only resolves against a real marketplace conversation id.
+  - Synthetic conversations created from OMS deep-link keep operator context (`shop_display_name`, `customer_name`) but no longer save a fake platform conversation id.
+  - This closes the dirty-data source that created Shopee `order-context-*` rows pretending to be official Shopee conversation ids.
+- Production verification:
+  - Chat Worker deployed: `5b53ca89-2b4a-471c-be64-afdf59a999ac`
+  - `GET https://shophuyvan-chat-api.zacha030596.workers.dev/api/chat/health` returned:
+    - `ok=true`
+    - `service=shophuyvan-chat-api`
+    - `mode=d1`
+  - Production D1 readback before cleanup:
+    - `chat_conversations.platform_conversation_id LIKE 'order-context-%'` returned `2` dirty rows
+    - both rows belonged to Shopee shop `166563639`
+    - ids:
+      - `order-context-260527GANU1XNM`
+      - `order-context-260527GU62Y1ER`
+  - Production D1 cleanup:
+    - updated exactly `2` rows
+    - set their `platform_conversation_id=''`
+  - Production D1 readback after cleanup:
+    - dirty count returned `0`
+    - both target rows still exist as Chat context rows, but no longer claim a fake Shopee conversation id
+- Validation:
+  - PASS: `node scripts/test-chat-order-context-send.mjs`
+  - PASS: `node scripts/test-chat-browser-helper-send-capability.mjs`
+  - PASS: `node --check apps/chat-worker-api/src/core/message-normalize.js`
+  - PASS: `node --check apps/chat-worker-api/src/core/conversation-core.js`
+  - PASS: `node --check apps/chat-worker-api/src/core/send-core.js`
+- Open:
+  - Historical failed Shopee rows still remain as evidence in `chat_messages`:
+    - shop `166563639`
+    - `error_code=first_chat_without_order_info`
+    - all legacy failed rows also show `order_id=''`, confirming the old opener path had dropped order context before this fix
+  - Next real-data send blockers still open:
+    - Lazada `200166591213` -> `missing_session_id`
+    - TikTok `0909128999` -> `buyer_row_not_found`
+
 ### 2026-06-28 - Chat learning candidate -> Product Core bundle_contents draft verified on production
 
 - Scope/Core owner:

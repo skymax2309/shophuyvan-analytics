@@ -52,6 +52,23 @@ export function cleanText(value) {
   return plain === '[object Object]' ? '' : plain
 }
 
+export function isSyntheticPlatformConversationId(value) {
+  return /^(order-context-|oms-order-|lazada-order-seed-)/i.test(cleanText(value))
+}
+
+export function normalizePlatformConversationId(value) {
+  const text = cleanText(value)
+  return isSyntheticPlatformConversationId(text) ? '' : text
+}
+
+export function firstOfficialPlatformConversationId(...values) {
+  for (const value of values) {
+    const normalized = normalizePlatformConversationId(value)
+    if (normalized) return normalized
+  }
+  return ''
+}
+
 export function nowIso() {
   return new Date().toISOString()
 }
@@ -151,6 +168,12 @@ export function normalizeChatConversation(input = {}, fallback = {}) {
   const pulledMessages = Math.max(Number(input.pulled_messages ?? fallback.pulled_messages ?? 0) || 0, 0)
   const savedMessages = Math.max(Number(input.saved_messages ?? fallback.saved_messages ?? 0) || 0, 0)
   const skippedDuplicates = Math.max(Number(input.skipped_duplicates ?? fallback.skipped_duplicates ?? 0) || 0, 0)
+  const platformConversationId = firstOfficialPlatformConversationId(
+    input.platform_conversation_id,
+    input.conversation_id,
+    fallback.platform_conversation_id,
+    fallback.conversation_id
+  )
   return {
     id: cleanText(input.id || fallback.id) || newChatId('conv'),
     channel: normalizeChannel(input.channel || input.platform || fallback.channel || fallback.platform),
@@ -161,7 +184,7 @@ export function normalizeChatConversation(input = {}, fallback = {}) {
     shop_name_missing: Boolean(input.shop_name_missing ?? fallback.shop_name_missing ?? false),
     customer_id: cleanText(input.customer_id || input.buyer_id || input.sender_id || fallback.customer_id || fallback.buyer_id),
     customer_name: cleanText(input.customer_name || input.buyer_name || input.sender_name || input.to_name || input.display_name || input.nickname || input.user_name || fallback.customer_name || fallback.buyer_name || fallback.display_name || fallback.nickname),
-    platform_conversation_id: cleanText(input.platform_conversation_id || input.conversation_id || fallback.platform_conversation_id || fallback.conversation_id),
+    platform_conversation_id: platformConversationId,
     last_message_text: cleanText(input.last_message_text || input.last_message || fallback.last_message_text || fallback.last_message),
     last_message_at: cleanText(input.last_message_at || fallback.last_message_at || stamp),
     unread_count: Math.max(Number(input.unread_count ?? fallback.unread_count ?? 0) || 0, 0),
