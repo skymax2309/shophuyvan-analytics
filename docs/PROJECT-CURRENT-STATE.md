@@ -18,6 +18,9 @@
   - Added `apply_product_core` review action for `product_fact` candidates so approved chat facts can create Product Core knowledge drafts instead of staying trapped in Chat.
   - Product fact parser now handles Vietnamese `không kèm ... / gồm ...` correctly and no longer leaks the excluded item into `included_items`.
   - Browser-helper metadata now reads the real `browser_helper` lane from capability data instead of the old `manual_only` shortcut.
+  - Legacy conversation capability rows for browser-helper shops now self-heal at runtime:
+    - TikTok legacy `manual/disabled` conversations are upgraded back to `browser_helper`.
+    - Shopee no-API shop `khogiadungcona` legacy `manual` conversations are upgraded back to `browser_helper`.
   - Chat knowledge queue UI now exposes `Đưa sang Product` for `product_fact` rows.
 - Production verification:
   - Chat Worker deployed: `45520d8b-2e21-4428-ac1c-e78e6f799857`
@@ -35,6 +38,10 @@
     - `approval_status=draft`
     - `structured_facts_json.included_items=["1 đui đèn","1 remote","1 pin CR2032"]`
     - `structured_facts_json.excluded_items=["bóng đèn"]`
+  - Verified legacy browser-helper send recovery on production:
+    - controlled legacy Shopee conversation `codex_verify_legacy_helper_conv_khogiadungcona` first hit an old edge and failed once with `missing_buyer_id`, then on the current deploy returned `status=queued_for_browser_helper`, `capability.shop_chat_mode=browser_helper`.
+    - controlled legacy TikTok conversation `codex_verify_legacy_helper_conv_tiktok` returned `status=queued_for_browser_helper`, `capability.shop_chat_mode=browser_helper`.
+    - both controlled conversations/messages were deleted after readback.
 - Cleanup done:
   - Removed the first bad verification draft `product_knowledge.id=69` and its test audit/event rows before rerunning the fixed parser.
 - Validation:
@@ -43,7 +50,10 @@
   - PASS: `node scripts/test-chat-browser-helper-send-capability.mjs`
   - PASS: ECC hook `after-edit` sạch `console_log=0`, `debugger=0`, `secrets=0`
 - Open:
-  - Next pass is production audit of automation shops still stuck in `không gửi được`, using real conversation/capability/send-state data instead of dry-run.
+  - Real-data findings still open for next pass:
+    - Shopee `166563639` has historical failures `first_chat_without_order_info` on `order-context-260527GANU1XNM`; needs a dedicated fix in the order-confirm/chat opener lane.
+    - Lazada `200166591213` has historical failures `missing_session_id`; needs a dedicated fix in the Lazada session mapping lane.
+    - TikTok historical `buyer_row_not_found` rows need a separate pass in browser-helper row targeting, but current legacy capability routing now lands on the correct helper queue.
 
 ### 2026-06-24 - Split OMS fee popup helper out of fee render below 30KB
 

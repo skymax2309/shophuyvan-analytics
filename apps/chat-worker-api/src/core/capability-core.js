@@ -7,6 +7,7 @@ import {
 } from './message-normalize.js'
 
 const RETIRED_CHAT_CHANNELS = new Set(['whatsapp'])
+const SHOPEE_BROWSER_HELPER_SHOPS = new Set(['khogiadungcona'])
 
 function firstText(...values) {
   for (const value of values) {
@@ -150,14 +151,62 @@ export function defaultChatCapability(env = {}, channelValue = '') {
   }
 }
 
+function browserHelperShopCapability(input = {}) {
+  const channel = normalizeChannel(input.channel || input.platform)
+  const shopId = cleanText(input.shop_id || input.shop || input.shop_key).toLowerCase()
+  if (channel === 'tiktok') {
+    return {
+      shop_chat_mode: 'browser_helper',
+      send_capability: 'manual_only',
+      sync_capability: 'browser_helper'
+    }
+  }
+  if (channel === 'shopee' && SHOPEE_BROWSER_HELPER_SHOPS.has(shopId)) {
+    return {
+      shop_chat_mode: 'browser_helper',
+      send_capability: 'manual_only',
+      sync_capability: 'browser_helper'
+    }
+  }
+  return null
+}
+
+function liveSendCapability(value = '') {
+  const sendCapability = normalizeSendCapability(value, 'none')
+  return sendCapability === 'official_api' || sendCapability === 'bridge'
+}
+
 export function resolveChatCapability(env = {}, input = {}, fallback = {}) {
   const channel = normalizeChannel(input.channel || input.platform || fallback.channel || fallback.platform)
   const defaults = defaultChatCapability(env, channel)
   if (isRetiredChatChannel(channel)) return defaults
+  const browserHelperCapability = browserHelperShopCapability({
+    channel,
+    shop_id: firstText(input.shop_id, fallback.shop_id),
+    shop: firstText(input.shop, fallback.shop),
+    shop_key: firstText(input.shop_key, fallback.shop_key)
+  })
+  const mergedMode = normalizeShopChatMode(firstText(input.shop_chat_mode, fallback.shop_chat_mode), defaults.shop_chat_mode)
+  const mergedSend = normalizeSendCapability(firstText(input.send_capability, fallback.send_capability), defaults.send_capability)
+  const mergedSync = normalizeSyncCapability(firstText(input.sync_capability, fallback.sync_capability), defaults.sync_capability)
+  if (
+    browserHelperCapability &&
+    !liveSendCapability(mergedSend) &&
+    (
+      mergedMode === 'browser_helper' ||
+      mergedSync === 'browser_helper' ||
+      mergedMode === 'manual' ||
+      mergedMode === 'disabled' ||
+      mergedSync === 'manual_import' ||
+      mergedSync === 'none'
+    )
+  ) {
+    return browserHelperCapability
+  }
   return {
-    shop_chat_mode: normalizeShopChatMode(firstText(input.shop_chat_mode, fallback.shop_chat_mode), defaults.shop_chat_mode),
-    send_capability: normalizeSendCapability(firstText(input.send_capability, fallback.send_capability), defaults.send_capability),
-    sync_capability: normalizeSyncCapability(firstText(input.sync_capability, fallback.sync_capability), defaults.sync_capability)
+    shop_chat_mode: mergedMode,
+    send_capability: mergedSend,
+    sync_capability: mergedSync
   }
 }
 

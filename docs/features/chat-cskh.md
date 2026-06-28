@@ -13,6 +13,9 @@ Tài liệu hợp nhất cho Chat Core, schema, AI support, deploy, refactor và
   - `product_fact` candidates now support review action `apply_product_core`.
   - Chat does not become a second Product fact store. It only forwards the approved fact into Product Core, and Product Core creates the draft.
   - Parser now handles the common Vietnamese pattern `không kèm ... / gồm ...` without leaking the excluded item into `included_items`.
+  - Legacy browser-helper conversations no longer stay stuck on stale `manual/disabled` capability rows:
+    - TikTok legacy rows auto-upgrade back to `browser_helper`.
+    - Shopee no-API shop `khogiadungcona` legacy rows auto-upgrade back to `browser_helper`.
 - UI result:
   - Knowledge queue rows of type `product_fact` now show action `Đưa sang Product`.
   - Review success returns the created Product Core draft id.
@@ -26,6 +29,10 @@ Tài liệu hợp nhất cho Chat Core, schema, AI support, deploy, refactor và
     - `included_items=["1 đui đèn","1 remote","1 pin CR2032"]`
     - `excluded_items=["bóng đèn"]`
   - First failed verify draft `id=69` was deleted before rerun, so production only keeps the corrected draft.
+  - Additional send-lane readback on production:
+    - controlled legacy Shopee no-API conversation returned `queued_for_browser_helper` instead of `manual_pending`
+    - controlled legacy TikTok conversation returned `queued_for_browser_helper` instead of `manual/disabled`
+    - controlled verification rows were deleted after readback
 
 ## Update 2026-06-24 - Chat product-card gate now reads Product Core outlet eligibility before click
 
