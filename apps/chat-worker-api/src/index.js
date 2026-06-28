@@ -22,11 +22,16 @@ function routeParams(pathname) {
   if (match) return { id: decodeURIComponent(match[1]), messages: true }
   const readMatch = pathname.match(/^\/api\/chat\/conversations\/([^/]+)\/read$/)
   if (readMatch) return { id: decodeURIComponent(readMatch[1]), read: true }
+  const repairSenderMatch = pathname.match(/^\/api\/chat\/conversations\/([^/]+)\/repair-sender-types$/)
+  if (repairSenderMatch) return { id: decodeURIComponent(repairSenderMatch[1]), repair_sender_types: true }
+  if (pathname === '/api/chat/conversations/repair-tiktok-placeholders') return { repair_tiktok_placeholders: true }
+  if (pathname === '/api/chat/conversations/repair-tiktok-metadata') return { repair_tiktok_metadata: true }
   const diagnosticMatch = pathname.match(/^\/api\/chat\/conversations\/([^/]+)\/sync-diagnostic$/)
   if (diagnosticMatch) return { id: decodeURIComponent(diagnosticMatch[1]), sync_diagnostic: true }
   const webhookMatch = pathname.match(/^\/api\/chat\/webhook\/([^/]+)$/)
   if (webhookMatch) return { webhook_channel: decodeURIComponent(webhookMatch[1]) }
   if (pathname === '/api/chat/settings/stats') return { settings_stats: true }
+  if (pathname === '/api/chat/settings/retention-status') return { settings_retention_status: true }
   if (pathname === '/api/chat/settings/reset') return { settings_reset: true }
   if (pathname === '/api/chat/settings/cleanup') return { settings_cleanup: true }
   if (pathname === '/api/chat/settings/export') return { settings_export: true }
@@ -34,6 +39,9 @@ function routeParams(pathname) {
   if (pathname === '/api/chat/ai/knowledge') return { ai_knowledge: true }
   const knowledgeMatch = pathname.match(/^\/api\/chat\/ai\/knowledge\/([^/]+)$/)
   if (knowledgeMatch) return { ai_knowledge: true, id: decodeURIComponent(knowledgeMatch[1]) }
+  if (pathname === '/api/chat/ai/learning-candidates') return { ai_learning_candidates: true }
+  const learningCandidateReviewMatch = pathname.match(/^\/api\/chat\/ai\/learning-candidates\/([^/]+)\/review$/)
+  if (learningCandidateReviewMatch) return { ai_learning_candidate_review: true, id: decodeURIComponent(learningCandidateReviewMatch[1]) }
   if (pathname === '/api/chat/ai/learning-audit') return { ai_learning_audit: true }
   if (pathname === '/api/chat/ai/approve') return { ai_approve: true }
   if (pathname === '/api/chat/ai/reject') return { ai_reject: true }
@@ -65,15 +73,16 @@ async function dispatch(request, env, ctx) {
     await ensureChatCoreTables(env)
     return sendJson({ ok: true, service: 'shophuyvan-chat-api', mode: env?.DB ? 'd1' : 'memory' })
   }
-  if (pathname === '/api/chat/settings' || params.settings_stats || params.settings_reset || params.settings_cleanup || params.settings_export) {
+  if (pathname === '/api/chat/settings' || params.settings_stats || params.settings_retention_status || params.settings_reset || params.settings_cleanup || params.settings_export) {
     return handleSettingsRoute(request, env, {
       stats: params.settings_stats,
+      retention_status: params.settings_retention_status,
       reset: params.settings_reset,
       cleanup: params.settings_cleanup,
       export: params.settings_export
     })
   }
-  if (pathname === '/api/chat/conversations' || params.messages || params.read || params.sync_diagnostic) return handleConversationsRoute(request, env, params)
+  if (pathname === '/api/chat/conversations' || params.messages || params.read || params.sync_diagnostic || params.repair_sender_types || params.repair_tiktok_placeholders || params.repair_tiktok_metadata) return handleConversationsRoute(request, env, params)
   if (pathname === '/api/chat/messages') return handleMessagesRoute(request, env)
   if (pathname === '/api/chat/messages/send') return handleSendRoute(request, env)
   if (pathname === '/api/chat/product-cards/send') return handleProductCardsRoute(request, env)
@@ -98,11 +107,13 @@ async function dispatch(request, env, ctx) {
       action: params.ai_job_action
     })
   }
-  if (pathname === '/api/chat/ai/suggest' || params.ai_test || params.ai_status || params.ai_knowledge || params.ai_learning_audit || params.ai_approve || params.ai_reject || params.ai_cancel_auto_send || params.ai_eligibility_probe || params.policy_check) {
+  if (pathname === '/api/chat/ai/suggest' || params.ai_test || params.ai_status || params.ai_knowledge || params.ai_learning_candidates || params.ai_learning_candidate_review || params.ai_learning_audit || params.ai_approve || params.ai_reject || params.ai_cancel_auto_send || params.ai_eligibility_probe || params.policy_check) {
     return handleAiRoute(request, env, {
       test: params.ai_test,
       status: params.ai_status,
       knowledge: params.ai_knowledge,
+      learning_candidates: params.ai_learning_candidates,
+      learning_candidate_review: params.ai_learning_candidate_review,
       learning_audit: params.ai_learning_audit,
       approve: params.ai_approve,
       reject: params.ai_reject,

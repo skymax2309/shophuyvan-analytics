@@ -27,10 +27,130 @@
       approved_learning_deduplicated: "Bỏ qua bản trùng",
       knowledge_created: "Thêm thủ công",
       knowledge_updated: "Sửa nội dung",
-      knowledge_disabled: "Tắt sử dụng",
+      knowledge_disabled: "Tạm tắt",
       knowledge_enabled: "Bật lại",
-      knowledge_deleted: "Xóa"
+      knowledge_deleted: "Xóa",
+      learning_candidate_applied: "Đưa vào bộ nhớ trả lời",
+      learning_candidate_applied_product_core: "Đưa sang Product Core",
+      learning_candidate_rejected: "Bỏ qua hàng chờ",
+      learning_candidate_marked_duplicate: "Đánh dấu trùng",
+      learning_candidate_requeued: "Đưa lại vào hàng chờ"
     })[action] || action || "Cập nhật";
+  }
+
+  function candidateTypeText(type = "") {
+    return ({
+      product_fact: "Fact sản phẩm",
+      chat_learning: "Mẫu trả lời",
+      policy_rule: "Luật an toàn"
+    })[type] || "Hàng chờ AI học";
+  }
+
+  function candidateTypeClass(type = "") {
+    if (type === "product_fact") return "ok";
+    if (type === "policy_rule") return "warn";
+    return "";
+  }
+
+  function candidateStatusText(status = "") {
+    return ({
+      pending_review: "Chờ duyệt",
+      duplicate: "Bản trùng",
+      rejected: "Đã bỏ qua",
+      applied_chat_learning: "Đã đưa vào bộ nhớ",
+      applied_product_core: "Đã đưa sang sản phẩm"
+    })[status] || "Chờ duyệt";
+  }
+
+  function candidateHelpText(entry = {}) {
+    if (entry.candidate_type === "chat_learning") {
+      return "Có thể duyệt ngay vào bộ nhớ trả lời của Chat.";
+    }
+    if (entry.candidate_type === "product_fact") {
+      return "Fact sản phẩm sẽ tạo một bản nháp trong Product Core để chuẩn hóa kiến thức combo và phụ kiện đi kèm.";
+    }
+    if (entry.candidate_type === "policy_rule") {
+      return "Luật an toàn cần rà tiếp theo lane policy, chưa áp thẳng từ màn này.";
+    }
+    return "";
+  }
+
+  function ensureCandidateSection(runtime) {
+    const auditRows = runtime.$("kbAuditRows");
+    if (!auditRows) return false;
+    if (runtime.$("kbCandidateSection")) return true;
+    const section = document.createElement("section");
+    section.id = "kbCandidateSection";
+    section.innerHTML = `
+      <h3 class="settings-subtitle">Hàng chờ duyệt để AI học</h3>
+      <p class="settings-note">Danh sách này là nơi duyệt lại tri thức học từ câu đã gửi thật. Chỉ lane Chat Learning mới được đưa thẳng vào bộ nhớ trả lời ở pass này.</p>
+      <div id="kbCandidateSummary" class="chips settings-spaced"></div>
+      <div id="kbCandidateRows" class="settings-kb-list"></div>
+    `;
+    const auditTitle = auditRows.previousElementSibling;
+    auditRows.parentNode.insertBefore(section, auditTitle || auditRows);
+    return true;
+  }
+
+  function bindCandidateEvents(runtime) {
+    const rows = runtime.$("kbCandidateRows");
+    if (!rows || rows.dataset.bound === "1") return;
+    rows.onclick = (event) => handleKnowledgeClick(runtime, event);
+    rows.onpointerup = (event) => handleKnowledgeClick(runtime, event);
+    rows.dataset.bound = "1";
+  }
+
+  function renderCandidateQueue(runtime) {
+    if (!ensureCandidateSection(runtime)) return;
+    const { setHtml, state, fmtTime } = runtime;
+    const entries = Array.isArray(state.learningCandidates) ? state.learningCandidates : [];
+    const productFacts = entries.filter((entry) => entry.candidate_type === "product_fact").length;
+    const chatLearning = entries.filter((entry) => entry.candidate_type === "chat_learning").length;
+    const policyRules = entries.filter((entry) => entry.candidate_type === "policy_rule").length;
+    setHtml(
+      "kbCandidateSummary",
+      [
+        `<span class="badge warn">Chờ duyệt ${entries.length}</span>`,
+        `<span class="badge ok">Fact sản phẩm ${productFacts}</span>`,
+        `<span class="badge">Mẫu trả lời ${chatLearning}</span>`,
+        `<span class="badge">Luật an toàn ${policyRules}</span>`
+      ].join("")
+    );
+    setHtml(
+      "kbCandidateRows",
+      entries.length
+        ? entries.map((entry) => `
+          <article class="settings-kb-item">
+            <div class="settings-kb-main">
+              <div class="settings-kb-line">
+                <span class="badge warn">${candidateStatusText(entry.status)}</span>
+                <span class="badge ${candidateTypeClass(entry.candidate_type)}">${candidateTypeText(entry.candidate_type)}</span>
+                ${entry.channel ? `<span class="badge">${escapeHtml(entry.channel)}</span>` : ""}
+              </div>
+              <h3>${escapeHtml(entry.question || "Chưa có câu hỏi")}</h3>
+              <p>${escapeHtml(entry.answer || "Chưa có nội dung trả lời")}</p>
+              <div class="settings-kb-meta">
+                ${entry.shop_id ? `<span>Shop ${escapeHtml(entry.shop_id)}</span>` : ""}
+                ${entry.sku ? `<span>SKU ${escapeHtml(entry.sku)}</span>` : ""}
+                ${entry.product_key && !entry.sku ? `<span>Mã sản phẩm ${escapeHtml(entry.product_key)}</span>` : ""}
+                <span>Vào hàng chờ lúc ${fmtTime(entry.created_at)}</span>
+              </div>
+              ${candidateHelpText(entry) ? `<div class="settings-kb-meta"><span>${escapeHtml(candidateHelpText(entry))}</span></div>` : ""}
+            </div>
+            <div class="settings-kb-actions">
+              ${entry.candidate_type === "chat_learning"
+                ? `<button class="btn primary" data-candidate-id="${escapeHtml(entry.id)}" data-candidate-action="apply_chat_learning">Duyệt học</button>`
+                : entry.candidate_type === "product_fact"
+                  ? `<button class="btn primary" data-candidate-id="${escapeHtml(entry.id)}" data-candidate-action="apply_product_core">Đưa sang Product</button>`
+                  : ""}
+              <button class="btn" data-candidate-id="${escapeHtml(entry.id)}" data-candidate-action="mark_duplicate">Đánh dấu trùng</button>
+              <button class="btn danger" data-candidate-id="${escapeHtml(entry.id)}" data-candidate-action="reject">Bỏ qua</button>
+            </div>
+          </article>
+        `).join("")
+        : `<div class="settings-empty">Chưa có mục nào đang chờ duyệt để AI học.</div>`
+    );
+    bindCandidateEvents(runtime);
   }
 
   function entryMatches(entry, search, status) {
@@ -59,11 +179,13 @@
     const all = state.knowledge || [];
     const active = all.filter((entry) => (entry.status || "active") !== "disabled").length;
     const disabled = all.filter((entry) => entry.status === "disabled").length;
+    const pending = Array.isArray(state.learningCandidates) ? state.learningCandidates.length : 0;
     setHtml(
       "kbSummary",
       [
         `<span class="badge ok">Đang dùng ${active}</span>`,
         `<span class="badge warn">Đang tắt ${disabled}</span>`,
+        `<span class="badge warn">Chờ duyệt ${pending}</span>`,
         `<span class="badge">Đang xem ${entries.length}</span>`
       ].join("")
     );
@@ -110,6 +232,7 @@
         }).join("")
         : `<div class="settings-empty">Chưa có câu trả lời phù hợp bộ lọc.</div>`
     );
+    renderCandidateQueue(runtime);
     renderAudit(runtime);
   }
 
@@ -170,15 +293,45 @@
     });
   }
 
+  async function handleCandidateAction(runtime, event, candidateId, action) {
+    const { api, toast, withPending, loadAll } = runtime;
+    await withPending(event.target, async () => {
+      await api(`/api/chat/ai/learning-candidates/${encodeURIComponent(candidateId)}/review`, {
+        method: "POST",
+        body: JSON.stringify({
+          action,
+          reviewed_by: "operator"
+        })
+      });
+      const message = action === "apply_chat_learning"
+        ? "Đã đưa câu này vào bộ nhớ trả lời"
+        : action === "apply_product_core"
+          ? "Đã tạo fact nháp bên Product Core"
+        : action === "mark_duplicate"
+          ? "Đã đánh dấu bản trùng"
+          : action === "requeue"
+            ? "Đã đưa lại vào hàng chờ"
+            : "Đã bỏ qua mục này";
+      toast(message);
+      await loadAll();
+    });
+    return true;
+  }
+
   async function handleKnowledgeClick(runtime, event) {
     const { $, state, api, toast, withPending, loadAll } = runtime;
     const editId = event.target.dataset.kbEdit;
     const toggleId = event.target.dataset.kbToggle;
     const deleteId = event.target.dataset.kbDelete;
     const confirmDeleteId = event.target.dataset.kbConfirmDelete;
-    if (editId || toggleId || deleteId || confirmDeleteId) {
+    const candidateId = event.target.dataset.candidateId;
+    const candidateAction = event.target.dataset.candidateAction;
+    if (editId || toggleId || deleteId || confirmDeleteId || (candidateId && candidateAction)) {
       event.preventDefault();
       event.stopPropagation();
+    }
+    if (candidateId && candidateAction) {
+      return handleCandidateAction(runtime, event, candidateId, candidateAction);
     }
     if (editId) {
       const entry = (state.knowledge || []).find((item) => item.id === editId);

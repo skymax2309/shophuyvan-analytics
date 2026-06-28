@@ -1,3 +1,50 @@
+### 2026-06-28 - Chat learning candidate -> Product Core bundle_contents draft verified on production
+
+- Scope/Core owner:
+  - Chat Worker owns learning-candidate queue/review.
+  - Product Core remains the single owner of `bundle_contents` facts and draft creation.
+- Files changed:
+  - `apps/chat-worker-api/src/core/ai-learning-candidate-core.js`
+  - `apps/chat-worker-api/src/core/ai-knowledge-core.js`
+  - `apps/chat-worker-api/src/core/capability-core.js`
+  - `apps/chat-worker-api/src/routes/ai.js`
+  - `apps/chat-worker-api/src/index.js`
+  - `apps/fe/js/dashboard/chat-settings.js`
+  - `apps/fe/js/dashboard/chat-settings-knowledge.js`
+  - `scripts/test-chat-learning-candidate-core.mjs`
+  - `scripts/test-chat-browser-helper-send-capability.mjs`
+  - `docs/PROJECT-CURRENT-STATE.md`
+- Root fixes:
+  - Added `apply_product_core` review action for `product_fact` candidates so approved chat facts can create Product Core knowledge drafts instead of staying trapped in Chat.
+  - Product fact parser now handles Vietnamese `không kèm ... / gồm ...` correctly and no longer leaks the excluded item into `included_items`.
+  - Browser-helper metadata now reads the real `browser_helper` lane from capability data instead of the old `manual_only` shortcut.
+  - Chat knowledge queue UI now exposes `Đưa sang Product` for `product_fact` rows.
+- Production verification:
+  - Chat Worker deployed: `45520d8b-2e21-4428-ac1c-e78e6f799857`
+  - Static FE deployed earlier in the same clean pass: `25dc50a6-55b0-4513-a051-faecb27ef8aa`
+  - Seeded one controlled production candidate:
+    - candidate id: `codex_verify_bundle_k84_20260628`
+    - sku: `1_DUI_DEN_DK_K84`
+    - model_key: `290174216058`
+  - Production review `POST /api/chat/ai/learning-candidates/:id/review` returned:
+    - candidate `status=applied_product_core`
+    - `applied_target=product_core_knowledge`
+    - `applied_ref=70`
+  - Product Core D1 readback confirmed `product_knowledge.id=70` with:
+    - `knowledge_type=bundle_contents`
+    - `approval_status=draft`
+    - `structured_facts_json.included_items=["1 đui đèn","1 remote","1 pin CR2032"]`
+    - `structured_facts_json.excluded_items=["bóng đèn"]`
+- Cleanup done:
+  - Removed the first bad verification draft `product_knowledge.id=69` and its test audit/event rows before rerunning the fixed parser.
+- Validation:
+  - PASS: `node --check apps/chat-worker-api/src/core/ai-learning-candidate-core.js`
+  - PASS: `node scripts/test-chat-learning-candidate-core.mjs`
+  - PASS: `node scripts/test-chat-browser-helper-send-capability.mjs`
+  - PASS: ECC hook `after-edit` sạch `console_log=0`, `debugger=0`, `secrets=0`
+- Open:
+  - Next pass is production audit of automation shops still stuck in `không gửi được`, using real conversation/capability/send-state data instead of dry-run.
+
 ### 2026-06-24 - Split OMS fee popup helper out of fee render below 30KB
 
 - Scope/Core owner:

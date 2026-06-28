@@ -6,8 +6,9 @@ import {
   safeJsonParse,
   safeJsonStringify
 } from './message-normalize.js'
-import { ensureChatCoreTables, getConversationById, listMessagesByConversation } from './conversation-core.js'
+import { ensureChatCoreTables } from './conversation-core.js'
 import { sanitizeApprovedLearningPair } from './ai-learning-sanitize-core.js'
+import { queueLearningCandidateFromSuggestion } from './ai-learning-candidate-core.js'
 
 const KNOWLEDGE_STATUSES = new Set(['active', 'disabled'])
 
@@ -161,7 +162,7 @@ function auditPreview(value = '') {
   return cleanText(value).slice(0, 240)
 }
 
-async function recordLearningAudit(env, input = {}) {
+export async function recordLearningAudit(env, input = {}) {
   await ensureAiKnowledgeSchema(env)
   const row = {
     id: newChatId('learn_audit'),
@@ -330,7 +331,7 @@ async function persistKnowledgeEntry(env, entry) {
   ).run()
 }
 
-// Lưu bản nháp AI để nhân viên có thể duyệt, sửa hoặc đưa vào kho học.
+// LÆ°u báº£n nhÃ¡p AI Ä‘á»ƒ nhÃ¢n viÃªn cÃ³ thá»ƒ duyá»‡t, sá»­a hoáº·c Ä‘Æ°a vÃ o kho há»c.
 export async function saveAiSuggestion(env, suggestion = {}) {
   await ensureChatCoreTables(env)
   const stamp = nowIso()
@@ -381,7 +382,7 @@ export async function saveAiSuggestion(env, suggestion = {}) {
   }
 }
 
-// Chỉ lưu câu trả lời đã duyệt sau khi loại bỏ dữ liệu riêng của khách.
+// Chá»‰ lÆ°u cÃ¢u tráº£ lá»i Ä‘Ã£ duyá»‡t sau khi loáº¡i bá» dá»¯ liá»‡u riÃªng cá»§a khÃ¡ch.
 export async function saveKnowledgeEntry(env, input = {}) {
   await ensureAiKnowledgeSchema(env)
   const pair = sanitizeApprovedLearningPair(input)
@@ -427,7 +428,7 @@ export async function saveKnowledgeEntry(env, input = {}) {
   }
 }
 
-// Lấy ví dụ đang hoạt động cho prompt; Settings có thể yêu cầu cả mục đã vô hiệu hóa.
+// Láº¥y vÃ­ dá»¥ Ä‘ang hoáº¡t Ä‘á»™ng cho prompt; Settings cÃ³ thá»ƒ yÃªu cáº§u cáº£ má»¥c Ä‘Ã£ vÃ´ hiá»‡u hÃ³a.
 export async function listKnowledgeEntries(env, filters = {}) {
   await ensureAiKnowledgeSchema(env)
   const channel = cleanText(filters.channel)
@@ -647,52 +648,33 @@ export async function approveAiSuggestion(env, input = {}) {
   }
 
   let knowledgeResult = null
+  let knowledgeCandidateResult = null
   if (input.save_to_knowledge === true && suggestion) {
-    const conversation = await getConversationById(env, suggestion.conversation_id).catch(() => null)
-    const messages = suggestion.conversation_id
-      ? await listMessagesByConversation(env, suggestion.conversation_id, { limit: 20 }).catch(() => [])
-      : []
-    const sourceCustomer = messages.find(item => item.id === suggestion.message_id && item.sender_type === 'customer')
-    const approvedMessageId = cleanText(input.approved_message_id)
-    const approvedMessage = messages.find(item =>
-      item.id === approvedMessageId &&
-      item.sender_type === 'shop' &&
-      item.status === 'sent'
-    )
-    if (!sourceCustomer || !approvedMessage) {
+    knowledgeCandidateResult = await queueLearningCandidateFromSuggestion(env, {
+      suggestion,
+      suggestion_id: suggestionId,
+      approved_answer: approvedAnswer,
+      approved_message_id: input.approved_message_id,
+      approved_by: cleanText(input.approved_by || 'staff'),
+      channel: input.channel,
+      shop_id: input.shop_id
+    })
+    if (knowledgeCandidateResult?.ok === false) {
       return {
         ok: true,
         suggestion,
         knowledge: null,
-        knowledge_error: !sourceCustomer ? 'source_customer_message_not_found' : 'approved_message_sent_required'
+        knowledge_candidate: null,
+        knowledge_error: knowledgeCandidateResult.error
       }
     }
-    const promptContext = safeJsonParse(suggestion.prompt_context, {})
-    const sourceTags = uniqueStrings(promptContext.agent_source_labels)
-    knowledgeResult = await saveKnowledgeEntry(env, {
-      question: cleanText(sourceCustomer.text),
-      answer: cleanText(approvedMessage.text || approvedAnswer),
-      channel: cleanText(input.channel || conversation?.channel),
-      shop_id: cleanText(input.shop_id || conversation?.shop_id),
-      source: 'feedback_loop',
-      approved_by: cleanText(input.approved_by || 'staff'),
-      intent: cleanText(promptContext.simple_intent?.intent),
-      source_tags: sourceTags.length ? sourceTags : ['Câu trả lời đã duyệt'],
-      suggestion_id: suggestionId,
-      conversation_id: cleanText(suggestion.conversation_id),
-      source_message_id: cleanText(suggestion.message_id),
-      private_values: [
-        { value: conversation?.customer_name, type: 'customer_name' },
-        { value: conversation?.customer_id, type: 'customer_id' },
-        { value: sourceCustomer?.sender_name, type: 'customer_name' },
-        { value: sourceCustomer?.customer_id, type: 'customer_id' }
-      ]
-    })
   }
   return {
     ok: true,
     suggestion,
     knowledge: knowledgeResult?.entry || null,
+    knowledge_candidate: knowledgeCandidateResult?.candidate || null,
+    knowledge_candidate_deduplicated: knowledgeCandidateResult?.deduplicated === true,
     knowledge_error: knowledgeResult?.ok === false ? knowledgeResult.error : ''
   }
 }

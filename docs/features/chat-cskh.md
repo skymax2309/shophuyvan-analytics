@@ -4,6 +4,29 @@ Tài liệu hợp nhất cho Chat Core, schema, AI support, deploy, refactor và
 
 > Tài liệu này được hợp nhất ngày 2026-06-12. Nội dung nguồn được giữ nguyên theo từng mục để không mất lịch sử.
 
+## Update 2026-06-28 - Approved product_fact can create Product Core bundle_contents draft
+
+- Scope:
+  - Chat learning-candidate review lane in `apps/chat-worker-api/src/core/ai-learning-candidate-core.js`
+  - Product Core draft creation through `POST /api/product-core/knowledge`
+- Root behavior:
+  - `product_fact` candidates now support review action `apply_product_core`.
+  - Chat does not become a second Product fact store. It only forwards the approved fact into Product Core, and Product Core creates the draft.
+  - Parser now handles the common Vietnamese pattern `không kèm ... / gồm ...` without leaking the excluded item into `included_items`.
+- UI result:
+  - Knowledge queue rows of type `product_fact` now show action `Đưa sang Product`.
+  - Review success returns the created Product Core draft id.
+- Production verify:
+  - Chat Worker deploy: `45520d8b-2e21-4428-ac1c-e78e6f799857`
+  - Controlled candidate `codex_verify_bundle_k84_20260628` for SKU `1_DUI_DEN_DK_K84` reviewed successfully on production.
+  - Chat candidate moved to `status=applied_product_core`, `applied_ref=70`.
+  - Product Core D1 readback for `product_knowledge.id=70` confirmed:
+    - `knowledge_type=bundle_contents`
+    - `approval_status=draft`
+    - `included_items=["1 đui đèn","1 remote","1 pin CR2032"]`
+    - `excluded_items=["bóng đèn"]`
+  - First failed verify draft `id=69` was deleted before rerun, so production only keeps the corrected draft.
+
 ## Update 2026-06-24 - Chat product-card gate now reads Product Core outlet eligibility before click
 
 - Scope:

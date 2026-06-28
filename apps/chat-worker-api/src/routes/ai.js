@@ -9,10 +9,22 @@ import {
   saveKnowledgeEntry,
   updateKnowledgeEntry
 } from '../core/ai-knowledge-core.js'
+import { listLearningCandidates, reviewLearningCandidate } from '../core/ai-learning-candidate-core.js'
 import { sendJson } from './settings.js'
 
 export async function handleAiRoute(request, env, params = {}) {
   if (params.status && request.method === 'GET') return sendJson(await getAiStatus(env))
+  if (params.learning_candidates && request.method === 'GET') {
+    const url = new URL(request.url)
+    const entries = await listLearningCandidates(env, {
+      channel: url.searchParams.get('channel') || '',
+      shop_id: url.searchParams.get('shop_id') || '',
+      status: url.searchParams.get('status') || '',
+      candidate_type: url.searchParams.get('candidate_type') || '',
+      limit: url.searchParams.get('limit') || 50
+    })
+    return sendJson({ ok: true, entries })
+  }
   if (params.learning_audit && request.method === 'GET') {
     const url = new URL(request.url)
     const entries = await listLearningAuditLogs(env, {
@@ -21,6 +33,14 @@ export async function handleAiRoute(request, env, params = {}) {
       limit: url.searchParams.get('limit') || 50
     })
     return sendJson({ ok: true, entries })
+  }
+  if (params.learning_candidate_review && request.method === 'POST') {
+    const body = await request.json().catch(() => ({}))
+    const result = await reviewLearningCandidate(env, {
+      ...body,
+      id: params.id
+    })
+    return sendJson(result, result.ok ? 200 : 400)
   }
   if (params.knowledge && request.method === 'GET') {
     const url = new URL(request.url)

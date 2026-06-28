@@ -23,9 +23,11 @@ const state = {
   keywords: [...DEFAULT_KEYWORDS],
   patterns: [...DEFAULT_PATTERN_LABELS],
   knowledge: [],
+  learningCandidates: [],
   learningAudit: [],
   pendingDeleteKb: "",
   stats: null,
+  retentionStatus: null,
   zaloHelper: null
 };
 
@@ -36,6 +38,13 @@ const chatAgentSettings = window.ShopHuyVanChatAgentSettings;
 const chatKnowledgeSettings = window.ShopHuyVanChatKnowledgeSettings;
 const automationBrowserSettings = window.ShopHuyVanAutomationBrowserSettings;
 const chatChannelSettings = window.ShopHuyVanChatSettingsChannels;
+let chatOverviewSettings = null;
+const overviewReady = import("/js/dashboard/chat-settings-overview.js?v=chat-sync-overview-20260627a")
+  .then((module) => {
+    chatOverviewSettings = module;
+    return module;
+  })
+  .catch(() => null);
 
 async function api(path, opt = {}) {
   const response = await fetch(API + path, {
@@ -119,6 +128,19 @@ function fmtTime(value) {
   });
 }
 
+function fmtCount(value) {
+  const number = Number(value || 0);
+  return Number.isFinite(number) ? number.toLocaleString("vi-VN") : "0";
+}
+
+function fmtBytes(value) {
+  const bytes = Number(value || 0);
+  if (!Number.isFinite(bytes) || bytes <= 0) return "0 B";
+  if (bytes >= 1024 * 1024) return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+  if (bytes >= 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+  return `${bytes} B`;
+}
+
 function setHtml(id, html) {
   const el = $(id);
   if (el) el.innerHTML = html;
@@ -192,19 +214,23 @@ function updateRangeLabels() {
 }
 
 async function loadAll() {
-  const [settings, stats, aiStatus, notifications, knowledge, learningAudit, zalo] = await Promise.all([
+  const [settings, stats, retentionStatus, aiStatus, notifications, knowledge, learningCandidates, learningAudit, zalo] = await Promise.all([
     api("/api/chat/settings"),
     api("/api/chat/settings/stats"),
+    api("/api/chat/settings/retention-status").catch(() => ({ ok: false })),
     api("/api/chat/ai/status"),
     api("/api/chat/notifications/status").catch(() => ({})),
     api("/api/chat/ai/knowledge?include_disabled=true&limit=10000"),
+    api("/api/chat/ai/learning-candidates?status=pending_review&limit=30").catch(() => ({ entries: [] })),
     api("/api/chat/ai/learning-audit?limit=30").catch(() => ({ entries: [] })),
     zaloApi("/api/automation/slots").catch((error) => ({ ok: false, error_message: error.message }))
   ]);
 
   state.settings = settings.settings || {};
   state.stats = stats;
+  state.retentionStatus = retentionStatus?.ok ? retentionStatus : null;
   state.knowledge = knowledge.entries || [];
+  state.learningCandidates = learningCandidates.entries || [];
   state.learningAudit = learningAudit.entries || [];
   state.pendingDeleteKb = "";
   state.zaloHelper = zalo;
@@ -212,11 +238,8 @@ async function loadAll() {
   state.patterns = state.settings.restricted_patterns_public || DEFAULT_PATTERN_LABELS;
 
   fillSettings(aiStatus || {}, notifications || {});
+  await overviewReady;
   renderAll();
-  const activeChannel = document.querySelector(".channel-workspace.active")?.id;
-  if (activeChannel === "channel-whatsapp") {
-    chatChannelSettings?.loadWhatsappAiConfig(settingsRuntime());
-  }
 }
 
 function fillSettings(aiStatus, notifications) {
@@ -251,41 +274,29 @@ function fillSettings(aiStatus, notifications) {
 }
 
 function renderAll() {
-  renderStatus();
+  chatOverviewSettings?.render?.(settingsRuntime());
   renderStats();
-  renderSyncRows();
   chatChannelSettings?.renderZaloLocal(settingsRuntime());
   renderKeywords();
   renderKnowledge();
 }
 
-function renderStatus() {
-  const channelStates = {
-    shopee: ["warn", "cần kiểm tra"],
-    lazada: ["warn", "cần kiểm tra"],
-    tiktok: ["warn", "cần kiểm tra"],
-    facebook: ["ok", "social riêng"],
-    zalo: ["ok", "helper local"],
-    whatsapp: ["warn", "helper local"]
-  };
-  setHtml(
-    "channelStatus",
-    Object.entries(channelStates)
-      .map(([channel, status]) => `<span class="badge ${status[0]}">${channel}: ${status[1]}</span>`)
-      .join("")
-  );
-  setText("wsStatus", "Polling fallback đang bật");
-}
-
 function renderStats() {
   const stats = state.stats || {};
+  const retention = state.retentionStatus || {};
+  const retentionBacklog = Number(retention?.totals?.old_rows || 0);
+  const aiEvidenceBacklog = Number(retention?.ai_answer_evidence?.old_rows || 0);
+  const aiJobsBacklog = Number(retention?.chat_ai_jobs?.old_rows || 0);
   setHtml(
     "statsBox",
     [
       `<span class="badge">Hội thoại ${stats.conversations_total || 0}</span>`,
       `<span class="badge">Tin nhắn ${stats.messages_total || 0}</span>`,
       `<span class="badge">AI ${stats.ai_suggestions_total || 0}</span>`,
-      `<span class="badge">Đã học ${stats.knowledge_entries || 0}</span>`
+      `<span class="badge">Đã học ${stats.knowledge_entries || 0}</span>`,
+      state.retentionStatus
+        ? `<span class="badge ${retentionBacklog > 0 ? "warn" : "ok"}">Retention backlog ${fmtCount(retentionBacklog)}</span>`
+        : ""
     ].join("")
   );
   setHtml(
@@ -294,25 +305,14 @@ function renderStats() {
       `<span class="badge">Conversations ${stats.conversations_total || 0}</span>`,
       `<span class="badge">Messages ${stats.messages_total || 0}</span>`,
       `<span class="badge">Knowledge ${stats.knowledge_entries || 0}</span>`,
-      `<span class="badge">Push ${stats.push_subscriptions_active || 0}</span>`
+      `<span class="badge">Push ${stats.push_subscriptions_active || 0}</span>`,
+      state.retentionStatus
+        ? `<span class="badge ${aiEvidenceBacklog > 0 ? "warn" : "ok"}">AI evidence cũ ${fmtCount(aiEvidenceBacklog)} · ${fmtBytes(retention?.ai_answer_evidence?.old_payload_bytes || 0)}</span>`
+        : "",
+      state.retentionStatus
+        ? `<span class="badge ${aiJobsBacklog > 0 ? "warn" : "ok"}">AI jobs cũ ${fmtCount(aiJobsBacklog)} · ${fmtBytes(retention?.chat_ai_jobs?.old_payload_bytes || 0)}</span>`
+        : ""
     ].join("")
-  );
-}
-
-function renderSyncRows() {
-  const rows = state.stats?.sync_states || [];
-  setHtml(
-    "syncRows",
-    rows.length
-      ? rows.map((row) => `
-        <tr>
-          <td>${escapeHtml(row.channel)}</td>
-          <td>${escapeHtml(row.shop_id)}</td>
-          <td>${escapeHtml(row.last_success_at || row.last_synced_at || "Chưa có")}</td>
-          <td>${escapeHtml(row.last_error_message || "")}</td>
-        </tr>
-      `).join("")
-      : "<tr><td>Chưa có trạng thái sync.</td></tr>"
   );
 }
 
@@ -322,14 +322,6 @@ function renderZaloLocal() {
 
 function initChannelWorkspace() {
   return chatChannelSettings?.initChannelWorkspace(settingsRuntime());
-}
-
-function loadWhatsappAiConfig() {
-  return chatChannelSettings?.loadWhatsappAiConfig(settingsRuntime());
-}
-
-async function saveWhatsappAiConfig() {
-  return chatChannelSettings?.saveWhatsappAiConfig(settingsRuntime());
 }
 
 function renderKeywords() {
@@ -594,11 +586,6 @@ $("saveChannelBtn").onclick = () => withPending($("saveChannelBtn"), async () =>
   toast("Đã lưu cài đặt kênh");
   await loadAll();
 });
-
-const saveWhatsappAiConfigBtn = $("saveWhatsappAiConfigBtn");
-if (saveWhatsappAiConfigBtn) {
-  saveWhatsappAiConfigBtn.onclick = () => withPending(saveWhatsappAiConfigBtn, saveWhatsappAiConfig);
-}
 
 automationBrowserSettings?.bind(settingsRuntime());
 
