@@ -8,6 +8,19 @@ function agentMode(settings = {}) {
   return cleanText(settings.chat_ai_agent_config?.mode || settings.ai_mode).toLowerCase()
 }
 
+function listFromEnv(value = '') {
+  return cleanText(value).split(/[\s,;|]+/).map(item => cleanText(item)).filter(Boolean)
+}
+
+export function backendAutoReplyScope(env = {}) {
+  const scope = cleanText(env.CHAT_AI_BACKEND_AUTO_SEND_SCOPE || 'pilot').toLowerCase()
+  const allowlist = listFromEnv(env.CHAT_AI_BACKEND_AUTO_SEND_ALLOWLIST)
+  return {
+    scope: scope === 'all' ? 'all' : 'pilot',
+    allowlist
+  }
+}
+
 export function backendAutoReplyGuardState(env = {}, settings = {}) {
   const mode = agentMode(settings)
   if (settings.allow_auto_send !== true) {
@@ -19,5 +32,19 @@ export function backendAutoReplyGuardState(env = {}, settings = {}) {
   if (!envEnabled(env.CHAT_AI_BACKEND_AUTO_SEND)) {
     return { enabled: false, reason: 'backend_auto_reply_env_disabled' }
   }
-  return { enabled: true, reason: 'backend_auto_reply_enabled' }
+  const scope = backendAutoReplyScope(env)
+  if (scope.scope === 'pilot' && !scope.allowlist.length) {
+    return {
+      enabled: false,
+      reason: 'backend_auto_reply_pilot_allowlist_empty',
+      scope: scope.scope,
+      allowlist_count: 0
+    }
+  }
+  return {
+    enabled: true,
+    reason: scope.scope === 'all' ? 'backend_auto_reply_enabled_all' : 'backend_auto_reply_enabled_pilot',
+    scope: scope.scope,
+    allowlist_count: scope.allowlist.length
+  }
 }

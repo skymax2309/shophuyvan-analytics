@@ -1,11 +1,11 @@
 import { chatApi, zaloHelperApi } from './api.js'
 import { DEFAULT_AI_LEARNING_NOTES, DEFAULT_RESTRICTED_KEYWORDS } from './ai-defaults.js?v=chat-side-panels-sort-20260612a'
 import { insertOrderSummary, insertProductSummary, insertTextToComposer, openOrderTimeline, previewProductCard, searchProducts, sendOrderCard, sendProductCard } from './context.js?v=chat-side-panels-sort-20260612a'
-import { loadConversations, openConversation, saveChatSettings, syncChannel, syncConversation } from './data.js?v=chat-side-panels-sort-20260612a'
+import { loadConversations, openConversation, saveChatSettings, syncChannel, syncConversation } from './data.js?v=chat-auto-send-pilot-20260628a'
 import { toggleChatNotifications } from './notifications.js?v=chat-side-panels-sort-20260612a'
 import { renderAll, renderConversationList } from './render.js?v=chat-side-panels-sort-20260612a'
 import { activeCanWrite, isSocialLocalBridge, mergeMessages, optimisticMessage, setState, state } from './state.js?v=chat-side-panels-sort-20260612a'
-import { cancelAiAutoSend } from './auto-send.js?v=chat-side-panels-sort-20260612a'
+import { cancelAiAutoSend, scheduleAiAutoSend } from './auto-send.js?v=chat-auto-send-pilot-20260628a'
 import { suggestAi, useAiSuggestion } from './ai-suggest.js?v=chat-ai-pool-20260613a'
 import { openModal, showToast } from './toast.js'
 
@@ -19,6 +19,18 @@ export function bindEvents() {
   document.addEventListener('input', handleInput)
   document.addEventListener('keydown', handleKeydown)
   document.getElementById('conversationList')?.addEventListener('scroll', renderConversationList)
+  window.addEventListener('chat:auto-send-pending', handlePendingAutoSend)
+}
+
+function handlePendingAutoSend(event) {
+  const suggestion = event.detail?.suggestion
+  const conversationId = event.detail?.conversation_id
+  if (!suggestion?.id || conversationId !== state.activeId) return
+  if (state.aiAutoSend?.suggestion_id === suggestion.id) return
+  setState({ aiSuggestion: suggestion })
+  insertTextToComposer(suggestion.suggested_text)
+  renderAll()
+  scheduleAiAutoSend({ suggestion }, sendMessage)
 }
 
 function handleClick(event) {

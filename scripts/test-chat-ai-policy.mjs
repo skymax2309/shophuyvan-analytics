@@ -2,7 +2,15 @@ import assert from 'node:assert/strict'
 import { DEFAULT_RESTRICTED_KEYWORDS, normalizeAiSettings, normalizeGeminiKeys } from '../apps/chat-worker-api/src/core/ai-settings-defaults.js'
 import { applyAgentEvidencePolicy, buildAgentEvidence, normalizeChatAiAgentConfig } from '../apps/chat-worker-api/src/core/ai-agent-evidence-core.js'
 import { applyAiDeliveryModePolicy, evaluateAiSuggestionPolicy, evaluateRestrictedKeywordPolicy, isCompleteSuggestedReply } from '../apps/chat-worker-api/src/core/ai-policy-core.js'
-import { backendAutoReplyGuardState } from '../apps/chat-worker-api/src/core/sync-core.js'
+import { backendAutoReplyGuardState, isAutoReplyCandidateAllowed } from '../apps/chat-worker-api/src/core/sync-core.js'
+import {
+  cancelAiSuggestionAutoSend,
+  claimAiSuggestionAutoSend,
+  getPendingAiAutoSend,
+  markAiSuggestionAutoSent,
+  scheduleAiSuggestionAutoSend
+} from '../apps/chat-worker-api/src/core/ai-auto-send-core.js'
+import { saveAiSuggestion } from '../apps/chat-worker-api/src/core/ai-knowledge-core.js'
 
 const settings = normalizeAiSettings({}, {
   restricted_keywords: DEFAULT_RESTRICTED_KEYWORDS,
@@ -199,6 +207,93 @@ assert.deepEqual(backendAutoReplyGuardState({ CHAT_AI_BACKEND_AUTO_SEND: 'enable
   ai_mode: 'auto_send_guarded',
   chat_ai_agent_config: { mode: 'auto_send_guarded' }
 }), {
-  enabled: true,
-  reason: 'backend_auto_reply_enabled'
+  enabled: false,
+  reason: 'backend_auto_reply_pilot_allowlist_empty',
+  scope: 'pilot',
+  allowlist_count: 0
 })
+assert.deepEqual(backendAutoReplyGuardState({
+  CHAT_AI_BACKEND_AUTO_SEND: 'enabled',
+  CHAT_AI_BACKEND_AUTO_SEND_ALLOWLIST: 'conv-safe-1, shopee:chihuy1984'
+}, {
+  allow_auto_send: true,
+  ai_mode: 'auto_send_guarded',
+  chat_ai_agent_config: { mode: 'auto_send_guarded' }
+}), {
+  enabled: true,
+  reason: 'backend_auto_reply_enabled_pilot',
+  scope: 'pilot',
+  allowlist_count: 2
+})
+assert.deepEqual(backendAutoReplyGuardState({
+  CHAT_AI_BACKEND_AUTO_SEND: 'enabled',
+  CHAT_AI_BACKEND_AUTO_SEND_SCOPE: 'all'
+}, {
+  allow_auto_send: true,
+  ai_mode: 'auto_send_guarded',
+  chat_ai_agent_config: { mode: 'auto_send_guarded' }
+}), {
+  enabled: true,
+  reason: 'backend_auto_reply_enabled_all',
+  scope: 'all',
+  allowlist_count: 0
+})
+assert.equal(isAutoReplyCandidateAllowed({ id: 'conv-safe-1', channel: 'shopee', shop_id: 'other' }, {
+  scope: 'pilot',
+  allowlist: ['conv-safe-1']
+}), true)
+assert.equal(isAutoReplyCandidateAllowed({ id: 'other', channel: 'Shopee', shop_id: 'ChiHuy1984' }, {
+  scope: 'pilot',
+  allowlist: ['shopee:chihuy1984']
+}), true)
+assert.equal(isAutoReplyCandidateAllowed({ id: 'not-allowed', channel: 'shopee', shop_id: 'other' }, {
+  scope: 'pilot',
+  allowlist: ['conv-safe-1']
+}), false)
+assert.equal(isAutoReplyCandidateAllowed({ id: 'anything' }, { scope: 'all', allowlist: [] }), true)
+
+const pendingEnv = {}
+await saveAiSuggestion(pendingEnv, {
+  id: 'ai-pilot-1',
+  conversation_id: 'conv-safe-1',
+  message_id: 'customer-message-1',
+  suggested_text: 'Dạ sản phẩm này có kèm bóng đèn ạ.',
+  prompt_context: { auto_send_readiness: { eligible: true, delay_seconds: 15 } },
+  policy_status: 'approved',
+  final_state: 'draft'
+})
+const scheduledPending = await scheduleAiSuggestionAutoSend(pendingEnv, {
+  suggestion_id: 'ai-pilot-1',
+  scheduled_by: 'backend_auto_reply'
+})
+assert.equal(scheduledPending.ok, true)
+assert.equal(scheduledPending.suggestion.final_state, 'auto_pending')
+assert.equal((await getPendingAiAutoSend(pendingEnv, 'conv-safe-1')).suggestion.id, 'ai-pilot-1')
+const cancelledPending = await cancelAiSuggestionAutoSend(pendingEnv, {
+  suggestion_id: 'ai-pilot-1',
+  reason: 'operator_cancel'
+})
+assert.equal(cancelledPending.suggestion.final_state, 'auto_cancelled')
+assert.equal((await getPendingAiAutoSend(pendingEnv, 'conv-safe-1')).suggestion, null)
+
+await saveAiSuggestion(pendingEnv, {
+  id: 'ai-pilot-2',
+  conversation_id: 'conv-safe-1',
+  message_id: 'customer-message-2',
+  suggested_text: 'Dạ shop đã kiểm tra thông tin sản phẩm ạ.',
+  prompt_context: { auto_send_readiness: { eligible: true, delay_seconds: 15 } },
+  policy_status: 'approved',
+  final_state: 'draft'
+})
+await scheduleAiSuggestionAutoSend(pendingEnv, { suggestion_id: 'ai-pilot-2' })
+const claimedPending = await claimAiSuggestionAutoSend(pendingEnv, { suggestion_id: 'ai-pilot-2' })
+assert.equal(claimedPending.ok, true)
+assert.equal(claimedPending.suggestion.final_state, 'auto_sending')
+assert.equal((await claimAiSuggestionAutoSend(pendingEnv, { suggestion_id: 'ai-pilot-2' })).ok, false)
+const sentPending = await markAiSuggestionAutoSent(pendingEnv, {
+  suggestion_id: 'ai-pilot-2',
+  final_message_sent: 'Dạ shop đã kiểm tra thông tin sản phẩm ạ.',
+  platform_message_id: 'platform-message-2'
+})
+assert.equal(sentPending.suggestion.final_state, 'auto_sent')
+assert.equal(sentPending.suggestion.prompt_context.platform_message_id, 'platform-message-2')

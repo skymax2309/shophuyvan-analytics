@@ -85,6 +85,7 @@ export async function loadConversations({ keepActive = true, notify = true } = {
     }, notice.row)
     if (!state.activeConversation && conversations[0]) await openConversation(conversations[0].id, { silent: true })
     renderAll()
+    if (state.activeId) void loadPendingAutoSend(state.activeId)
   } catch (error) {
     setState({ loading: false })
     showToast(`Không tải được hội thoại: ${error.message}`, 'error')
@@ -126,11 +127,25 @@ export async function openConversation(id, { silent = false } = {}) {
   })
   renderAll()
   window.dispatchEvent(new CustomEvent('chat:conversation-opened', { detail: { conversation } }))
+  void loadPendingAutoSend(id)
   markConversationRead(id).catch(error => console.warn('[chat_mark_read_failed]', error))
   loadDiagnostic(id).catch(() => {})
   if (!silent && conversation && messages.length === 0 && canSyncViaApi(conversation)) {
     void syncConversation(conversation, { silent: true, refresh: true })
   }
+}
+
+async function loadPendingAutoSend(conversationId) {
+  if (!conversationId) return
+  const data = await chatApi(`/api/chat/ai/pending-auto-send?conversation_id=${encodeURIComponent(conversationId)}`, {
+    allowBusinessError: true,
+    timeoutMs: 10000
+  }).catch(() => null)
+  const suggestion = data?.suggestion
+  if (!suggestion?.id || suggestion.final_state !== 'auto_pending') return
+  window.dispatchEvent(new CustomEvent('chat:auto-send-pending', {
+    detail: { suggestion, conversation_id: conversationId }
+  }))
 }
 
 async function markConversationRead(id) {

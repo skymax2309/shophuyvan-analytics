@@ -3,7 +3,6 @@ import {
   newChatId,
   normalizeStringArray,
   nowIso,
-  safeJsonParse,
   safeJsonStringify
 } from './message-normalize.js'
 import { ensureChatCoreTables } from './conversation-core.js'
@@ -627,7 +626,7 @@ export async function approveAiSuggestion(env, input = {}) {
     if (index >= 0) {
       store.ai_suggestions[index] = {
         ...store.ai_suggestions[index],
-        final_state: 'approved',
+        final_state: store.ai_suggestions[index].final_state === 'auto_sent' ? 'auto_sent' : 'approved',
         final_message_sent: approvedAnswer,
         user_feedback: cleanText(input.approved_by || 'staff'),
         updated_at: stamp
@@ -638,7 +637,8 @@ export async function approveAiSuggestion(env, input = {}) {
     try {
       await env.DB.prepare(`
         UPDATE ai_suggestions
-        SET final_state = 'approved', final_message_sent = ?, user_feedback = ?, updated_at = ?
+        SET final_state = CASE WHEN final_state = 'auto_sent' THEN 'auto_sent' ELSE 'approved' END,
+            final_message_sent = ?, user_feedback = ?, updated_at = ?
         WHERE id = ?
       `).bind(approvedAnswer, cleanText(input.approved_by || 'staff'), stamp, suggestionId).run()
       suggestion = await env.DB.prepare('SELECT * FROM ai_suggestions WHERE id = ?').bind(suggestionId).first()

@@ -9,6 +9,11 @@ import * as facebookAdapter from '../adapters/facebook.js'
 import * as zaloAdapter from '../adapters/zalo.js'
 import * as whatsappAdapter from '../adapters/whatsapp.js'
 import { evaluateOutboundMessagePolicy } from './ai-policy-core.js'
+import {
+  claimAiSuggestionAutoSend,
+  markAiSuggestionAutoSendFailed,
+  markAiSuggestionAutoSent
+} from './ai-auto-send-core.js'
 import { recordAiDeliveryAudit } from './ai-knowledge-core.js'
 
 const CHANNEL_ADAPTERS = {
@@ -120,6 +125,25 @@ export async function sendChatMessage(env, input = {}) {
   let conversation = await resolveConversationForSend(env, input)
   if (conversation?.__send_error) return conversation
   const capability = resolveChatCapability(env, { ...conversation, ...input })
+  if (shouldAuditAiDelivery(input)) {
+    if (!canSendLive(capability)) {
+      return {
+        ok: false,
+        status: 'failed',
+        error_code: 'auto_send_capability_unavailable',
+        error_message: 'Hội thoại không còn quyền gửi tự động thật.'
+      }
+    }
+    const claim = await claimAiSuggestionAutoSend(env, input)
+    if (!claim.ok) {
+      return {
+        ok: false,
+        status: 'failed',
+        error_code: cleanText(claim.error || 'auto_send_claim_failed'),
+        error_message: 'Bản chờ gửi đã bị hủy, đã gửi, hoặc đang được phiên khác xử lý.'
+      }
+    }
+  }
   const clientTempId = cleanText(input.client_temp_id) || newChatId('tmp')
   const sending = normalizeChatMessage({
     ...input,
@@ -173,6 +197,14 @@ export async function sendChatMessage(env, input = {}) {
     adapterResult = adapterFailureResult(error?.code || 'adapter_exception', error?.message || error)
   }
 
+  const adapterPlatformMessageId = cleanText(adapterResult?.platform_message_id)
+  if (adapterResult?.ok && shouldAuditAiDelivery(input) && !adapterPlatformMessageId) {
+    adapterResult = adapterFailureResult(
+      'platform_message_id_missing',
+      'Sàn chưa trả mã tin nhắn thật nên Chat Core chưa xác nhận đã gửi.'
+    )
+  }
+
   if (adapterResult?.ok) {
     const platformConversationId = cleanText(
       adapterResult?.platform_conversation_id ||
@@ -190,7 +222,7 @@ export async function sendChatMessage(env, input = {}) {
     const sent = await mergeMessageIntoStore(env, {
       ...saved.message,
       status: 'sent',
-      platform_message_id: cleanText(adapterResult.platform_message_id) || saved.message.platform_message_id,
+      platform_message_id: adapterPlatformMessageId || saved.message.platform_message_id,
       error_code: '',
       error_message: '',
       updated_at: nowIso()
@@ -207,6 +239,14 @@ export async function sendChatMessage(env, input = {}) {
       },
       capability
     }
+    if (shouldAuditAiDelivery(input)) {
+      await markAiSuggestionAutoSent(env, {
+        suggestion_id: input.suggestion_id,
+        final_message_sent: sent.message.text,
+        platform_message_id: sent.message.platform_message_id,
+        sent_by: input.source
+      })
+    }
     await auditAiDelivery(env, input, sent.message, 'sent')
     return response
   }
@@ -218,6 +258,12 @@ export async function sendChatMessage(env, input = {}) {
     error_message: cleanText(adapterResult?.error_message || adapterResult?.message || 'Không gửi được tin nhắn qua adapter.'),
     updated_at: nowIso()
   })
+  if (shouldAuditAiDelivery(input)) {
+    await markAiSuggestionAutoSendFailed(env, {
+      suggestion_id: input.suggestion_id,
+      error_code: failed.message.error_code
+    })
+  }
   await auditAiDelivery(env, input, failed.message, 'failed')
   return {
     ok: false,

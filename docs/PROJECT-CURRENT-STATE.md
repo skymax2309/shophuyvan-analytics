@@ -1,3 +1,68 @@
+### 2026-06-28 - Chat AI auto-send pilot is live-gated, not broad-enabled
+
+- Scope/Core owner:
+  - Chat Worker owns backend auto-reply queue, AI suggestion state, and marketplace send confirmation.
+  - Chat UI owns the visible countdown/cancel step before a pending AI reply is sent.
+- Files changed:
+  - `apps/chat-worker-api/src/core/ai-auto-send-core.js`
+  - `apps/chat-worker-api/src/core/ai-knowledge-core.js`
+  - `apps/chat-worker-api/src/core/auto-reply-guard-core.js`
+  - `apps/chat-worker-api/src/core/send-core.js`
+  - `apps/chat-worker-api/src/core/sync-core.js`
+  - `apps/chat-worker-api/src/routes/ai.js`
+  - `apps/chat-worker-api/src/index.js`
+  - `apps/fe/js/dashboard/chat/data.js`
+  - `apps/fe/js/dashboard/chat/events.js`
+  - `apps/fe/js/dashboard/chat/index.js`
+  - `apps/fe/pages/chat-cskh.html`
+  - `scripts/test-chat-ai-policy.mjs`
+- What changed:
+  - Backend cron no longer sends customer messages directly.
+  - Backend cron only creates an approved `auto_pending` suggestion when the conversation is in the pilot allowlist and the latest message is still the same customer message.
+  - The Chat UI fetches pending auto-send suggestions for the active conversation, fills the composer, then uses the existing visible countdown and cancel control.
+  - The send path now claims an AI suggestion before sending, rejects duplicate/cancelled/stale sends, and only marks `auto_sent` when the adapter returns a real `platform_message_id`.
+  - Pilot scope is explicit:
+    - `CHAT_AI_BACKEND_AUTO_SEND_SCOPE=pilot`
+    - `CHAT_AI_BACKEND_AUTO_SEND=enabled`
+    - `CHAT_AI_BACKEND_AUTO_SEND_ALLOWLIST` controls the only conversations allowed.
+- Production status:
+  - Chat Worker deploy: `2151075b-aa87-4aca-a772-7b7ec3e861ff`
+  - Static FE deploy: `81aa95f4-5304-4780-89fc-91e2ce1fe890`
+  - Production `GET /api/chat/ai/status` readback:
+    - `ai_provider=gemini`
+    - `ai_model=gemini-2.5-flash`
+    - `ai_mode=auto_send_guarded`
+    - `allow_auto_send=true`
+    - `backend_auto_reply.enabled=true`
+    - `backend_auto_reply.reason=backend_auto_reply_enabled_pilot`
+    - `backend_auto_reply.scope=pilot`
+    - `backend_auto_reply.allowlist_count=1`
+- Live-send verification:
+  - Shopee bridge was called through the production Chat send route against the existing bridge test conversation.
+  - Shopee returned the real marketplace policy error `user_is_forbidden`: the shop can only message a buyer after a recent customer conversation, recent order, or unresolved return/refund.
+  - The failed test message created for this check was removed from D1 immediately after readback.
+  - No safe current customer conversation was found for auto-send: recent bridge/API candidates were spam, empty/image-only, or older than the marketplace allowed messaging window.
+  - Therefore no real customer auto-send was executed in this pass.
+- Safety readback:
+  - After one cron window, no new `auto_pending` suggestion was created for the pilot allowlist.
+  - `GET /api/chat/ai/pending-auto-send?conversation_id=conv_33eb86de-a954-42ae-b993-737b7dcab632` returned `suggestion=null`.
+  - This is expected because the allowlisted test conversation does not currently have a latest customer message.
+- Validation:
+  - PASS: `node scripts/test-chat-ai-policy.mjs`
+  - PASS: `node scripts/test-chat-ai-jobs.mjs`
+  - PASS: `node scripts/test-chat-ai-context.mjs`
+  - PASS: `node scripts/test-chat-bridge-eligibility-gates.mjs`
+  - PASS: `node scripts/test-lazada-chat-send-session-persist.mjs`
+  - PASS: syntax checks for changed Chat Worker and Chat FE modules.
+  - Known existing baseline gap: `scripts/test-chat-ai-approved-learning.mjs` still expects old direct `approved.knowledge` behavior while current Core queues `knowledge_candidate`.
+- Operator impact:
+  - Auto-reply is now live-gated but not broad-enabled.
+  - Operator will still see and be able to cancel the countdown before an eligible pilot reply is sent.
+  - Old customers, spam messages, image-only messages, and conversations outside allowlist will not be auto-sent.
+- Open:
+  - Need one fresh safe customer message in an allowlisted Shopee/Lazada API/bridge shop to complete a real successful customer auto-send readback.
+  - After that proof, widen allowlist shop by shop. Do not switch scope to `all` until production send/readback is clean.
+
 ### 2026-06-28 - Chat AI backend auto-reply gate is explicit but not live-enabled
 
 - Scope/Core owner:

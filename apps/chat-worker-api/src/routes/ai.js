@@ -9,11 +9,16 @@ import {
   saveKnowledgeEntry,
   updateKnowledgeEntry
 } from '../core/ai-knowledge-core.js'
+import { cancelAiSuggestionAutoSend, getPendingAiAutoSend } from '../core/ai-auto-send-core.js'
 import { listLearningCandidates, reviewLearningCandidate } from '../core/ai-learning-candidate-core.js'
 import { sendJson } from './settings.js'
 
 export async function handleAiRoute(request, env, params = {}) {
   if (params.status && request.method === 'GET') return sendJson(await getAiStatus(env))
+  if (params.pending_auto_send && request.method === 'GET') {
+    const conversationId = new URL(request.url).searchParams.get('conversation_id') || ''
+    return sendJson(await getPendingAiAutoSend(env, conversationId))
+  }
   if (params.learning_candidates && request.method === 'GET') {
     const url = new URL(request.url)
     const entries = await listLearningCandidates(env, {
@@ -85,6 +90,8 @@ export async function handleAiRoute(request, env, params = {}) {
     return sendJson(result, result.ok ? 200 : 400)
   }
   if (params.cancel_auto_send) {
+    const cancellation = await cancelAiSuggestionAutoSend(env, body)
+    if (cancellation.ok === false) return sendJson(cancellation, 400)
     const result = await recordAiDeliveryAudit(env, {
       action: 'auto_send_cancel',
       source: body.source || 'ui_countdown',
@@ -100,7 +107,7 @@ export async function handleAiRoute(request, env, params = {}) {
       auto_send_started_at: body.auto_send_started_at,
       auto_send_finished_at: new Date().toISOString()
     })
-    return sendJson({ ok: true, audit: result })
+    return sendJson({ ok: true, suggestion: cancellation.suggestion, audit: result })
   }
   if (params.eligibility_probe) {
     const result = await suggestChatReply(env, {

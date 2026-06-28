@@ -2,12 +2,13 @@ import { cleanText, normalizeChatConversation, normalizeChatMessage, nowIso } fr
 import { canSyncViaApi, resolveChatCapability, unavailableSyncState } from './capability-core.js'
 import { ensureChatCoreTables, getChatSettings, getConversationByPlatform, listConversations, saveChatSyncState, saveConversation } from './conversation-core.js'
 import { mergeMessageIntoStore } from './message-merge.js'
-import { adapterForChannel, sendChatMessage } from './send-core.js'
+import { adapterForChannel } from './send-core.js'
 import { broadcastToWebSocket } from '../realtime/ws-server.js'
 import { notifyNewChatMessages } from './push-notification-core.js'
-import { approveAiSuggestion, buildKnowledgeJsonl } from './ai-knowledge-core.js'
+import { buildKnowledgeJsonl } from './ai-knowledge-core.js'
+import { scheduleAiSuggestionAutoSend } from './ai-auto-send-core.js'
 import { suggestChatReply } from './ai-policy-core.js'
-import { backendAutoReplyGuardState } from './auto-reply-guard-core.js'
+import { backendAutoReplyGuardState, backendAutoReplyScope } from './auto-reply-guard-core.js'
 import { writeRuntimeLog } from './runtime-log-core.js'
 
 async function knownConversationTimestamps(env, channel, input = {}) {
@@ -374,15 +375,25 @@ async function listAutoReplyCandidates(env, settings = {}) {
         FROM ai_suggestions s
         WHERE s.conversation_id = c.id
           AND s.created_at >= c.last_message_at
-          AND s.final_state IN ('draft', 'approved', 'auto_sent')
+          AND s.final_state IN ('draft', 'approved', 'auto_pending', 'auto_cancelled', 'auto_sent')
       )
     ORDER BY c.last_message_at ASC
-    LIMIT 10
+    LIMIT 50
   `).bind(cutoff).all()
-  return result.results || []
+  const scope = backendAutoReplyScope(env)
+  return (result.results || []).filter(row => isAutoReplyCandidateAllowed(row, scope)).slice(0, 10)
 }
 
 export { backendAutoReplyGuardState }
+
+export function isAutoReplyCandidateAllowed(candidate = {}, scope = {}) {
+  if (scope.scope === 'all') return true
+  const allowed = new Set((scope.allowlist || []).map(item => cleanText(item).toLowerCase()).filter(Boolean))
+  if (!allowed.size) return false
+  const conversationId = cleanText(candidate.id || candidate.conversation_id).toLowerCase()
+  const channelShop = `${cleanText(candidate.channel).toLowerCase()}:${cleanText(candidate.shop_id || candidate.shop).toLowerCase()}`
+  return allowed.has(conversationId) || allowed.has(channelShop)
+}
 
 export async function runAutoReplyQueue(env, settings = {}) {
   const guard = backendAutoReplyGuardState(env, settings)
@@ -390,7 +401,7 @@ export async function runAutoReplyQueue(env, settings = {}) {
     return { ok: true, enabled: false, reason: guard.reason, candidates: 0, sent: 0, skipped: 0, failed: 0 }
   }
   const rows = await listAutoReplyCandidates(env, settings)
-  let sent = 0
+  let queued = 0
   let skipped = 0
   let failed = 0
   for (const row of rows) {
@@ -403,35 +414,36 @@ export async function runAutoReplyQueue(env, settings = {}) {
       skipped += 1
       continue
     }
-    const result = await sendChatMessage(env, {
-      conversation_id: row.id,
-      channel: row.channel,
-      shop_id: row.shop_id,
-      text,
-      source: 'ai_auto_reply'
+    const result = await scheduleAiSuggestionAutoSend(env, {
+      suggestion_id: suggestion.suggestion?.id,
+      scheduled_by: 'backend_auto_reply'
     }).catch(error => ({
       ok: false,
       error_message: String(error?.message || error)
     }))
     if (result?.ok) {
-      sent += 1
-      await approveAiSuggestion(env, {
-        suggestion_id: suggestion.suggestion?.id,
-        approved_answer: text,
-        approved_by: 'ai_auto_reply',
-        save_to_knowledge: false
-      }).catch(() => null)
-      if (result.message) await broadcastToWebSocket(env, result.message).catch(() => null)
+      queued += 1
     } else {
       failed += 1
       writeRuntimeLog('error', {
-        error_code: 'chat_auto_reply_failed',
+        error_code: 'chat_auto_reply_queue_failed',
         conversation_id: row.id,
         error_message: cleanText(result?.error_message || result?.error_code)
       })
     }
   }
-  return { ok: true, enabled: true, candidates: rows.length, sent, skipped, failed }
+  return {
+    ok: true,
+    enabled: true,
+    reason: guard.reason,
+    scope: guard.scope,
+    allowlist_count: guard.allowlist_count,
+    candidates: rows.length,
+    queued,
+    sent: 0,
+    skipped,
+    failed
+  }
 }
 
 export async function scheduledSync(env, event = {}) {
