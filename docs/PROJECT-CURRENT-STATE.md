@@ -20,7 +20,7 @@
   - Cleaned 3 legacy mojibake comments in Chat AI knowledge core; no runtime behavior changed.
 - Production deploy/readback:
   - Chat Worker deployed on account `39cf0fe9b3eda88bda53e369770cabeb`.
-  - Latest Chat Worker version: `04ba0244-14ef-464f-a745-ab65030ae106`.
+  - Latest Chat Worker version: `bf2e19bc-5996-482e-a0ba-d497d7001c63`.
   - `GET /api/chat/health` returned `ok=true`, `mode=d1`.
   - `GET /api/chat/ai/status` returned:
     - `ai_provider=gemini`
@@ -43,6 +43,7 @@
     - `counts.ready_to_queue=0`
     - `counts.pending_auto_send=0`
     - `counts.blocked_by_old_message=1`
+  - Final UTF-8 readback with `curl` confirmed `/api/chat/ai/status` returns `AI đang dùng câu trả lời mặc định.` correctly; the earlier mojibake was PowerShell rendering without UTF-8 code page.
 - Validation:
   - PASS: `npm run check` in `apps/chat-worker-api`
   - PASS: `node scripts/test-chat-auto-reply-status.mjs`
