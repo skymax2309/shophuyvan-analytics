@@ -1,3 +1,223 @@
+### 2026-06-29 - Chat browser-helper capability production repair and responsive readback
+
+- Scope/Core owner:
+  - Chat Core owns `shop_chat_mode`, `send_capability`, `sync_capability`, and outbound queue status.
+  - FE Chat only renders the Chat Core capability and queues the operator action.
+  - Local browser helper remains the executor for TikTok `0909128999` and Shopee no-API `khogiadungcona`.
+- Root cause and cleanup:
+  - Production D1 still had `119` legacy conversations with `send_capability=manual_only` although both `shop_chat_mode` and `sync_capability` were `browser_helper`.
+  - Dry-run grouped the affected rows before write: TikTok `0909128999` = `107`; Shopee `khogiadungcona` = `12`.
+  - After deploying the Chat Core fix, the targeted D1 update changed exactly `119` rows to `send_capability=browser_helper`.
+  - Production D1 readback now reports `stale_rows=0`, TikTok helper rows `107`, Shopee helper rows `12`.
+- Core and UI behavior:
+  - `resolveChatCapability()` now keeps the two no-API shops on the browser-helper lane even when an old row still carries a stale manual capability.
+  - `browser_helper` is a valid normalized capability but is not live auto-send capable.
+  - Operator send is stored as `queued_for_browser_helper`; it is marked sent only after the visible local helper confirms marketplace send.
+  - Production API readback for both shops returns `shop_chat_mode=browser_helper`, `send_capability=browser_helper`, and `sync_capability=browser_helper`.
+- Deploy:
+  - Chat Worker `shophuyvan-chat-api`, account `39cf0fe9b3eda88bda53e369770cabeb`, version `b63d8ce7-215c-43b2-94d1-ec187b3cbd98`.
+  - Static Worker `shophuyvan-analytics`, account `efe50fab1dd644088d681fb14a4838ae`, version `e63d3891-b452-4b7f-875f-ef7fe0929701`.
+  - Worker main/API was not deployed.
+- Production verification:
+  - `GET /api/chat/health`: `ok=true`, `mode=d1`.
+  - Real Chat UI shows `Shop này dùng bot trình duyệt`, composer placeholder for browser-helper send, and button `Xếp hàng gửi`.
+  - Desktop `1366x900`, tablet `820x1180`, and mobile `390x844` pass with no page-level horizontal overflow.
+  - Mobile list -> conversation detail flow shows the helper notice and queue button; production browser console returned no errors.
+  - No new customer message was sent in this verification pass. The prior real TikTok UI -> helper -> sent readback remains the live-send proof.
+- Validation:
+  - PASS: `npm run check` in `apps/chat-worker-api`.
+  - PASS: `node scripts/test-chat-browser-helper-send-capability.mjs`.
+  - PASS: `node scripts/test-chat-capability-repair.mjs`.
+  - PASS: `node scripts/check-chat-core-local.mjs`.
+  - PASS: `node --check apps/fe/js/dashboard/chat/state.js`.
+  - PASS: `node --check apps/fe/js/dashboard/chat/render.js`.
+  - PASS: `git diff --check`.
+- Marketplace routing:
+  - TikTok `0909128999` and Shopee `khogiadungcona` are no-API Chat shops and use the visible local browser-helper queue.
+  - Shopee/Lazada API shops remain on official API/bridge lanes; no Seller Center fallback was added for API shops.
+  - No new marketplace endpoint was introduced or claimed in this pass.
+- Open:
+  - Continue the real-data audit for any remaining automation shop that cannot drain its browser-helper queue.
+  - Browser-helper shops still require the local helper to be running; backend Chat AI live auto-send remains restricted to `official_api` or `bridge`.
+
+### 2026-06-29 - Chat TikTok UI send verified on another conversation + WhatsApp retired cleanup
+
+- Scope/Core owner:
+  - Chat Core owns send capability, retired-channel blocking, outbound status, and browser-helper queue state.
+  - FE Chat only renders Core state and sends the operator action to Chat Core.
+  - Python browser helper owns visible/headful TikTok Seller send execution.
+- Files changed:
+  - `apps/chat-worker-api/src/core/send-core.js`
+  - `apps/chat-worker-api/src/core/browser-helper-core.js`
+  - `apps/chat-worker-api/src/core/capability-core.js` (existing retired-channel source of truth used by this pass)
+  - `apps/chat-worker-api/src/adapters/whatsapp.js` deleted
+  - `apps/chat-worker-api/package.json`
+  - `apps/fe/settings.html`
+  - `apps/fe/css/dashboard/chat-settings.css`
+  - `apps/fe/js/dashboard/chat-settings-whatsapp.js` deleted
+  - `apps/fe/js/dashboard/chat/settings-channels.js`
+  - `apps/fe/js/dashboard/chat/api.js`
+  - `apps/fe/js/dashboard/chat/data.js`
+  - `apps/fe/js/dashboard/chat/render.js`
+  - `apps/fe/js/dashboard/chat/state.js`
+  - `scripts/check-chat-core-local.mjs`
+- What changed:
+  - Removed WhatsApp runtime adapter and Settings UI workspace because the lane is retired.
+  - Chat Core now fails retired WhatsApp sends with `chat_channel_retired` instead of a vague adapter/config error.
+  - Browser-helper push blocks retired WhatsApp payloads with `chat_channel_retired`.
+  - Local Chat Core regression now asserts WhatsApp is blocked and has `0` browser-helper queue rows.
+  - Settings production no longer loads `chat-settings-whatsapp.js`, no longer shows `data-channel="whatsapp"`, and no longer keeps WhatsApp CSS.
+- Live UI verification:
+  - Target was changed away from the earlier `ti_ni_93` case.
+  - New verified target: TikTok shop `0909128999`, customer `lehoang....0`, conversation `conv_tiktok_0909128999_automation_tiktok_9b90862b41029b0b`.
+  - Operator-approved test text: `ShopHuyVan kinh chao quy khach, khach can tu van san pham nao a?`
+  - Production UI search found `lehoang....0`.
+  - Composer showed the correct browser-helper lane: `Shop này dùng bot trình duyệt` and button `Xếp hàng gửi`.
+  - Clicking the real UI button created a visible message row with `Chờ bot gửi`.
+  - Local visible/headful helper then processed the queue:
+    - `queue_checked=1`
+    - `processed=1`
+    - `sent=1`
+    - `confirmed=1`
+    - `errors=[]`
+    - message id `msg_8702c856-3ecc-4967-b380-8bc851859ee3`
+  - Production UI readback after reload/search `lehoang` shows the same text with status `Đã gửi`, and `Chờ bot gửi` is no longer present.
+- Deploy/readback:
+  - Chat Worker `shophuyvan-chat-api` deployed on account `39cf0fe9b3eda88bda53e369770cabeb`, version `59b8ef8f-6802-4577-a604-d27534228932`.
+  - Static FE `shophuyvan-analytics` deployed on account `efe50fab1dd644088d681fb14a4838ae`, version `d812103a-14ee-4331-8abd-0ce20b3a9923`.
+  - `GET /api/chat/health` returned `ok=true`, `mode=d1`.
+  - Production Settings readback: no WhatsApp tab/script; Shopee/TikTok channel settings remain.
+- Validation:
+  - PASS: `npm run check` in `apps/chat-worker-api`.
+  - PASS: `node scripts/check-chat-core-local.mjs`.
+  - PASS: `node scripts/test-chat-browser-helper-send-queue-target.mjs`.
+  - PASS: `node scripts/test-chat-browser-helper-send-capability.mjs`.
+  - PASS: `git diff --check`.
+- Operator impact:
+  - TikTok automation send has now been verified from the real UI on a different customer conversation, not only from API/direct helper.
+  - WhatsApp no longer appears as a usable Settings lane and cannot silently queue new send/sync work.
+  - No Worker main/API deploy was done in this pass.
+- Open:
+  - Need continue auditing the remaining automation shops that still cannot send on real data, one shop/lane at a time.
+  - Need decide separately whether to physically purge old WhatsApp historical rows from D1; code/UI no longer uses them.
+
+### 2026-06-29 - TikTok live browser-helper send verified
+
+- Scope/Core owner:
+  - Chat Core owns outbound message status and dedupe.
+  - Python browser helper owns TikTok visible/headful send execution.
+  - D1 cleanup was limited to the duplicate test message created in this verification pass.
+- Files changed:
+  - `apps/chat-worker-api/src/core/browser-helper-core.js`
+  - `E:\shophuyvan-python-automation\oms_python\features\chat\automation_browser.py`
+  - `E:\shophuyvan-python-automation\oms_python\features\chat\automation_browser_actions.py`
+  - `E:\shophuyvan-python-automation\oms_python\features\chat\automation_browser_post.py`
+- What changed:
+  - Added safe decode for TikTok Playwright send responses so a non-UTF-8/binary response cannot crash queue confirmation.
+  - Added safe HTTP JSON decode for browser-helper poll/push responses, including `Accept-Encoding: identity` and gzip/deflate handling.
+  - Added Chat Core dedupe for the browser-helper pattern: queue confirmation first creates `automation-send-*`, then TikTok sync returns a real `thread-*` id for the same shop message.
+  - Future sync readback now merges the real TikTok `thread-*` id into the queued message instead of creating a duplicate row.
+- Live verification:
+  - Operator-approved test text: `ShopHuyVan kinh chao quy khach, khach can tu van san pham nao a?`
+  - Target: TikTok shop `0909128999`, customer `ti_ni_93`, conversation `conv_tiktok_0909128999_automation_tiktok_f1bff7b53d5242bc`.
+  - `POST /api/chat/messages/send` created `queued_for_browser_helper`.
+  - Local visible/headful helper processed queue:
+    - `queue_checked=1`
+    - `processed=1`
+    - `sent=1`
+    - `confirmed=1`
+    - `errors=[]`
+  - Chat Core readback:
+    - message id `msg_83f9a16f-7843-41b7-a49d-3782bb9f444e`
+    - `status=sent`
+    - `platform_message_id=thread-03b794a214de67ae`
+    - `source=local_helper_confirmed`
+  - Browser-helper poll readback for TikTok `0909128999`: `send_queue_count=0`.
+- D1 cleanup:
+  - Dry-run SELECT found 2 duplicate rows for the same test text:
+    - queue confirmation row with `automation-send-d697240cbc3bf649`
+    - TikTok sync row with `thread-03b794a214de67ae`
+  - Cleanup kept the queue row, updated it to the real TikTok `thread-*` id, and deleted exactly 1 duplicate sync row.
+  - Post-cleanup readback confirmed only 1 test message remains.
+- Deploy/readback:
+  - Chat Worker deployed on account `39cf0fe9b3eda88bda53e369770cabeb`.
+  - Latest Chat Worker version: `430e0618-505e-4847-a824-d8c948d6f99b`.
+  - `GET /api/chat/health` returned `ok=true`, `mode=d1`.
+  - `GET /api/chat/browser-helper/poll?channel=tiktok&shop_id=0909128999&limit=5` returned `ok=true`, `send_queue_count=0`.
+- Validation:
+  - PASS: `python -m py_compile` for changed Python Chat helper files.
+  - PASS: `npm run check` in `apps/chat-worker-api`.
+  - PASS: `node scripts/test-chat-browser-helper-send-queue-target.mjs`
+  - PASS: `node scripts/test-chat-browser-helper-send-capability.mjs`
+  - PASS: inline focused test `browser helper sent alias merge`.
+  - PASS: hook bridge `after-edit`.
+  - PASS: `git diff --check`.
+  - Known legacy test gap: `scripts/check-chat-core-local.mjs` still expects old WhatsApp helper queue behavior and fails with `whatsapp_send_must_queue_for_browser_helper`; WhatsApp lane was retired earlier, so this test needs a separate cleanup pass.
+- Operator impact:
+  - TikTok automation can send via browser helper for this verified case.
+  - Queue confirmation no longer leaves the operator with a stuck `queued_for_browser_helper` row for this case.
+  - Duplicate shop message caused by TikTok sync readback is cleaned and protected going forward.
+- Open:
+  - Need a separate pass to update/remove the stale WhatsApp expectation in `scripts/check-chat-core-local.mjs`.
+  - Need another real test from the production UI button itself if the operator wants full UI-click verification; this pass verified API queue plus visible helper send plus Chat Core readback.
+
+### 2026-06-29 - TikTok Chat browser-helper send lane repair
+
+- Scope/Core owner:
+  - Chat Core owns conversation send capability and message status.
+  - Python automation owns TikTok/Shopee browser-helper runtime recovery.
+  - FE only renders the Core/browser-helper state; it does not decide marketplace capability by itself.
+- Files changed:
+  - `apps/fe/pages/chat-cskh.html`
+  - `apps/fe/js/dashboard/chat/state.js`
+  - `apps/fe/js/dashboard/chat/render.js`
+  - `apps/fe/js/dashboard/chat/composer-render.js`
+  - `apps/fe/js/dashboard/chat/events.js`
+  - `apps/fe/js/dashboard/chat/index.js`
+  - `apps/fe/js/dashboard/chat/data.js`
+  - `apps/fe/js/dashboard/chat/context.js`
+  - `apps/fe/js/dashboard/chat/deep-link.js`
+  - `apps/fe/js/dashboard/chat/detail-panels.js`
+  - `apps/fe/js/dashboard/chat/realtime.js`
+  - `apps/fe/js/dashboard/chat/auto-send.js`
+  - `apps/fe/js/dashboard/chat/ai-suggest.js`
+  - `E:\shophuyvan-python-automation\oms_python\features\chat\automation_browser_runtime.py`
+  - `E:\shophuyvan-python-automation\oms_python\features\chat\automation_browser_actions.py`
+- Root cause:
+  - TikTok shop `0909128999` is a browser-helper shop, but the conversation also carries `send_capability=manual_only`, so the FE treated it as true manual and showed `Lưu bản nháp`.
+  - The local helper could also reuse a dead CDP page, causing Playwright `TargetClosedError: Target page, context or browser has been closed`.
+- What changed:
+  - Added browser-helper queue detection for Shopee/TikTok conversations when `sync_capability` or `shop_chat_mode` is `browser_helper`.
+  - Browser-helper shops now show `Bot trình duyệt`, composer warning for bot queue, button `Xếp hàng gửi`, placeholder `Nhập tin để bot trình duyệt gửi cho khách...`, and message status `Chờ bot gửi`.
+  - Optimistic local message status is now `queued_for_browser_helper` instead of `manual_pending` for TikTok/Shopee browser-helper shops.
+  - Split composer rendering into `composer-render.js` so `render.js` stays under the 30KB guard.
+  - Hardened Python chat browser runtime to skip closed pages, safely read page URL, recreate the target page when `bring_to_front()` fails, and avoid stale/dead page reuse.
+- Production deploy/readback:
+  - Static FE deployed to `shophuyvan-analytics`.
+  - Latest static version: `cc42f802-99a3-4a8d-b8e0-04e9a1d4722b`.
+  - Production asset readback confirmed `chat-cskh.html` loads cache version `chat-tiktok-helper-send-20260629a`.
+  - Production asset readback confirmed `render.js`, `composer-render.js`, `state.js`, and `events.js` contain the browser-helper queue logic and labels.
+  - Local scheduler status readback:
+    - `heartbeat_at=2026-06-29T09:12:46+07:00`
+    - `last_chat_status=ok`
+    - TikTok `0909128999`: `ok=true`, `accepted_messages=1`, URL `https://seller-vn.tiktok.com/chat/inbox/current`
+    - Shopee `khogiadungcona`: `ok=true`, `accepted_messages=3`, URL `https://banhang.shopee.vn/new-webchat/conversations`
+    - `errors=[]`
+- Validation:
+  - PASS: `python -m py_compile` for changed Python automation files.
+  - PASS: `node --check` for changed Chat FE modules.
+  - PASS: `node scripts/test-ui-design-system-guard.mjs`
+  - PASS: hook bridge `after-edit`
+  - PASS: `git diff --check`
+  - PASS: UTF-8/mojibake marker scan for changed files.
+- Operator impact:
+  - TikTok browser-helper conversations should no longer look like manual draft-only conversations.
+  - Operator should see `Xếp hàng gửi`; after click, the message is queued for the visible browser helper and only becomes sent after the helper confirms.
+  - The browser-helper runtime should recover faster when the old TikTok tab/page was closed from outside.
+- Open:
+  - Not yet verified by sending a real customer message from production UI.
+  - Need one safe operator-approved test message if we want final end-to-end confirmation from UI click -> helper sends on TikTok -> Chat Core marks sent.
+
 ### 2026-06-29 - Chat auto-reply pilot status route and stale-message guard
 
 - Scope/Core owner:

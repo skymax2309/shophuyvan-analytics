@@ -140,7 +140,7 @@ export function defaultChatCapability(env = {}, channelValue = '') {
   if (channel === 'tiktok') {
     return {
       shop_chat_mode: 'browser_helper',
-      send_capability: 'manual_only',
+      send_capability: 'browser_helper',
       sync_capability: 'browser_helper'
     }
   }
@@ -157,14 +157,14 @@ function browserHelperShopCapability(input = {}) {
   if (channel === 'tiktok') {
     return {
       shop_chat_mode: 'browser_helper',
-      send_capability: 'manual_only',
+      send_capability: 'browser_helper',
       sync_capability: 'browser_helper'
     }
   }
   if (channel === 'shopee' && SHOPEE_BROWSER_HELPER_SHOPS.has(shopId)) {
     return {
       shop_chat_mode: 'browser_helper',
-      send_capability: 'manual_only',
+      send_capability: 'browser_helper',
       sync_capability: 'browser_helper'
     }
   }

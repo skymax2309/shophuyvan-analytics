@@ -1,7 +1,7 @@
-import { chatApi, localHelperApi, whatsappHelperApi, zaloHelperApi } from './api.js'
-import { isSocialLocalBridge, mergeMessages, setState, state } from './state.js?v=chat-side-panels-sort-20260612a'
-import { renderAll } from './render.js?v=chat-side-panels-sort-20260612a'
-import { registerChatServiceWorker, shouldShowChatNotification } from './notifications.js?v=chat-side-panels-sort-20260612a'
+import { chatApi, localHelperApi, zaloHelperApi } from './api.js'
+import { isSocialLocalBridge, mergeMessages, setState, state } from './state.js?v=chat-tiktok-helper-send-20260629a'
+import { renderAll } from './render.js?v=chat-tiktok-helper-send-20260629a'
+import { registerChatServiceWorker, shouldShowChatNotification } from './notifications.js?v=chat-tiktok-helper-send-20260629a'
 import { showToast } from './toast.js'
 
 let conversationSnapshotReady = false
@@ -18,7 +18,6 @@ function channelLabel(value) {
   if (key === 'lazada') return 'Lazada'
   if (key === 'tiktok') return 'TikTok'
   if (key === 'zalo') return 'Zalo'
-  if (key === 'whatsapp') return 'WhatsApp'
   if (key === 'facebook') return 'Facebook'
   return key ? key.charAt(0).toUpperCase() + key.slice(1) : 'Chat'
 }
@@ -182,10 +181,6 @@ function canSyncViaManualImport(conversation = {}) {
   return String(conversation.sync_capability || '').toLowerCase() === 'manual_import'
 }
 
-function isWhatsappConversation(conversation = {}) {
-  return String(conversation.channel || '').toLowerCase() === 'whatsapp'
-}
-
 function clampNumber(value, min, max, fallback) {
   const number = Number(value)
   if (!Number.isFinite(number)) return fallback
@@ -298,23 +293,6 @@ async function postManualImportSync(conversation = {}) {
   })
 }
 
-async function postWhatsappHelperSync(conversation = {}) {
-  const account = conversation.shop_id || conversation.account_id || ''
-  const path = account ? `/api/poll-once/${encodeURIComponent(account)}` : '/api/poll-once'
-  const result = await whatsappHelperApi(path, {
-    method: 'POST',
-    allowBusinessError: true,
-    timeoutMs: 45000
-  })
-  return {
-    ...result,
-    pulled_conversations: result.accounts_checked || (result.account ? 1 : 0),
-    pulled_messages: 0,
-    saved_messages: 0,
-    helper_status: result.ok === false ? 'failed' : 'ready'
-  }
-}
-
 async function postZaloHistorySync(conversation = {}, { accountWide = false } = {}) {
   return zaloHelperApi('/api/shophuyvan-chat/sync-history', {
     method: 'POST',
@@ -346,8 +324,6 @@ export async function syncConversation(conversation = state.activeConversation, 
   try {
     const result = isSocialLocalBridge(conversation)
       ? await postZaloHistorySync(conversation)
-      : isWhatsappConversation(conversation)
-      ? await postWhatsappHelperSync(conversation)
       : canSyncViaManualImport(conversation)
       ? await postManualImportSync(conversation)
       : canSyncViaBrowserHelper(conversation)
@@ -444,7 +420,7 @@ export async function syncChannel(channel) {
     let saved = 0
     let failed = 0
     for (const target of targets.values()) {
-      const result = await (isWhatsappConversation(target) ? postWhatsappHelperSync(target) : canSyncViaBrowserHelper(target) ? postBrowserHelperSync(target) : postSync(target))
+      const result = await (canSyncViaBrowserHelper(target) ? postBrowserHelperSync(target) : postSync(target))
         .catch(error => ({ ok: false, error_message: error.message }))
       if (result?.ok === false) {
         failed += 1

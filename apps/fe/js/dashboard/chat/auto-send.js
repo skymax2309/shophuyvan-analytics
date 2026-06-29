@@ -1,6 +1,6 @@
-import { chatApi } from './api.js?v=chat-side-panels-sort-20260612a'
-import { renderAll } from './render.js?v=chat-side-panels-sort-20260612a'
-import { setState, state } from './state.js?v=chat-side-panels-sort-20260612a'
+import { chatApi } from './api.js?v=chat-tiktok-helper-send-20260629a'
+import { renderAll } from './render.js?v=chat-tiktok-helper-send-20260629a'
+import { setState, state } from './state.js?v=chat-tiktok-helper-send-20260629a'
 import { showToast } from './toast.js'
 
 let countdownTimer = null

@@ -1,8 +1,8 @@
 import { chatApi, coreApi } from './api.js'
-import { insertTextToComposer } from './context.js?v=chat-side-panels-sort-20260612a'
-import { openConversation } from './data.js?v=chat-side-panels-sort-20260612a'
-import { renderAll } from './render.js?v=chat-side-panels-sort-20260612a'
-import { setState, state } from './state.js?v=chat-side-panels-sort-20260612a'
+import { insertTextToComposer } from './context.js?v=chat-tiktok-helper-send-20260629a'
+import { openConversation } from './data.js?v=chat-tiktok-helper-send-20260629a'
+import { renderAll } from './render.js?v=chat-tiktok-helper-send-20260629a'
+import { setState, state } from './state.js?v=chat-tiktok-helper-send-20260629a'
 import { showToast } from './toast.js'
 
 function cleanText(value) {

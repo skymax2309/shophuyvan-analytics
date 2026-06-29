@@ -148,7 +148,6 @@
         <div class="channels-workspace">
           <nav class="channels-selector" aria-label="Chọn kênh">
             <button class="channel-selector-btn active" data-channel="zalo"><span class="channel-dot ok"></span>Zalo</button>
-            <button class="channel-selector-btn" data-channel="whatsapp"><span class="channel-dot warn"></span>WhatsApp</button>
             <button class="channel-selector-btn" data-channel="shopee"><span class="channel-dot warn"></span>Shopee</button>
             <button class="channel-selector-btn" data-channel="lazada"><span class="channel-dot warn"></span>Lazada</button>
             <button class="channel-selector-btn" data-channel="tiktok"><span class="channel-dot warn"></span>TikTok</button>
@@ -208,64 +207,6 @@
                   <div id="zaloSlotStatus" class="chips settings-spaced"></div>
                   <div class="row"><button class="btn primary" id="saveZaloLocalBtn">Lưu và bật Zalo</button><button class="btn" id="addZaloAccountBtn" type="button">Thêm tài khoản Zalo</button><button class="btn" id="syncZaloHistoryBtn">Đồng bộ lịch sử Zalo</button></div>
                   <p id="zaloHistoryResult" class="muted"></p>
-                </div>
-              </div>
-            </div>
-            <div id="channel-whatsapp" class="channel-workspace">
-              <div class="grid">
-                <div class="card settings-full" id="whatsappLocalCard">
-            <div class="settings-card-head">
-              <div>
-                <h2>Kết nối WhatsApp</h2>
-                <p class="muted">Quản lý đăng nhập WhatsApp Web ngay trong cài đặt Chat. Tin nhắn chỉ vào Chat chung khi máy local đang chạy và có mã kết nối an toàn.</p>
-              </div>
-              <div id="whatsappLocalStatus"><span class="badge warn">Đang kiểm tra</span></div>
-            </div>
-            <div id="whatsappHelperSummary" class="settings-status-grid"></div>
-            <div class="row settings-spaced">
-              <button class="btn primary" id="startWhatsappLocalBtn" type="button" data-whatsapp-start="1">Bật WhatsApp local</button>
-              <button class="btn" id="refreshWhatsappLocalBtn" type="button">Làm mới WhatsApp</button>
-              <button class="btn" id="openWhatsappLocalBtn" type="button">Mở cửa sổ quản lý</button>
-            </div>
-            <div class="settings-whatsapp-login">
-              <label class="field"><span>Số điện thoại WhatsApp</span><input id="whatsappAccountId" inputmode="tel" placeholder="Ví dụ: 84901234567"></label>
-              <label class="field"><span>Tên shop trong Chat</span><input id="whatsappShopId" placeholder="Để trống nếu dùng cùng số điện thoại"></label>
-              <button class="btn primary" id="loginWhatsappBtn" type="button">Mở QR đăng nhập</button>
-            </div>
-            <div id="whatsappProfileFrame" class="settings-whatsapp-profile-frame"></div>
-            <div class="settings-whatsapp-send" aria-label="Gửi tin nhắn WhatsApp">
-              <label class="field"><span>Tài khoản gửi</span><input id="whatsappSendAccount" placeholder="Tự chọn tài khoản đã đăng nhập"></label>
-              <label class="field"><span>Số khách nhận</span><input id="whatsappSendTo" inputmode="tel" placeholder="Ví dụ: 84901234567"></label>
-              <label class="field settings-whatsapp-send-text"><span>Nội dung tin nhắn</span><textarea id="whatsappSendText" rows="3" placeholder="Nhập nội dung cần gửi qua WhatsApp"></textarea></label>
-              <button class="btn primary" id="sendWhatsappBtn" type="button">Gửi WhatsApp</button>
-              <p id="whatsappSendResult" class="settings-note"></p>
-            </div>
-            <div id="whatsappAccountRows" class="settings-whatsapp-list"></div>
-            <p id="whatsappResult" class="settings-note"></p>
-                </div>
-                <div class="card">
-                  <div class="settings-card-head">
-                    <div>
-                      <h2>Cấu hình AI WhatsApp</h2>
-                      <p class="muted">AI chỉ soạn gợi ý theo Core. Tự gửi vẫn khóa vì WhatsApp đang dùng browser helper.</p>
-                    </div>
-                    <span class="badge warn" id="whatsappAiConfigBadge">Chưa cấu hình</span>
-                  </div>
-                  <div class="field"><span>Cách xưng hô và giọng trả lời</span><input id="whatsappReplyStyle" placeholder="Ví dụ: lịch sự, gọi khách là anh/chị, xưng em"></div>
-                  <div class="field"><span>Câu chào đầu</span><textarea id="whatsappWelcomeTemplate" class="settings-textarea-compact" placeholder="Mẫu chào đầu tiên. Có thể dùng {name}."></textarea></div>
-                  <div class="field"><span>Nội dung train AI riêng cho WhatsApp</span><textarea id="whatsappTrainingNotes" placeholder="Chính sách, mẫu câu, điều cần tránh, điểm phải hỏi lại trước khi gợi ý..."></textarea></div>
-                  <p id="whatsappAiConfigStatus" class="settings-note">Chưa đọc cấu hình AI WhatsApp.</p>
-                  <button class="btn primary" id="saveWhatsappAiConfigBtn">Lưu cấu hình AI WhatsApp</button>
-                </div>
-                <div class="card">
-                  <h2>Trạng thái đồng bộ WhatsApp</h2>
-                  <p class="muted">Lane này phải đi helper local → browser-helper-push → Chat Core. Badge dưới đây chỉ có ý nghĩa khi dữ liệu đã được ghi vào Core.</p>
-                  <div class="chips settings-spaced">
-                    <span class="badge warn">Sync: browser helper</span>
-                    <span class="badge bad">Send: none</span>
-                    <span class="badge">Workspace riêng</span>
-                  </div>
-                  <p class="settings-note">Nếu helper chưa đẩy đúng payload vào Chat Core thì UI đẹp lên cũng không có tin thật, unread không tăng và trạng thái sync vẫn sai.</p>
                 </div>
               </div>
             </div>
@@ -401,7 +342,6 @@
   <script src="/js/dashboard/chat-settings-agent.js?v=zalo-accounts-enable-20260612b" defer></script>
   <script src="/js/dashboard/chat-settings-knowledge.js?v=chat-ai-learning-20260603a" defer></script>
   <script src="/js/dashboard/chat-settings-automation-browser.js?v=automation-window-20260604a" defer></script>
-  <script src="/js/dashboard/chat-settings-whatsapp.js?v=whatsapp-autostart-20260611b" defer></script>
   <script src="/js/dashboard/chat-settings-marketplace-automation.js?v=marketplace-chat-automation-20260611a" defer></script>
   <script src="/js/dashboard/chat/settings-channels.js?v=zalo-accounts-enable-20260612b" defer></script>
   <script src="/js/dashboard/chat-settings.js?v=zalo-accounts-enable-20260612b" defer></script>

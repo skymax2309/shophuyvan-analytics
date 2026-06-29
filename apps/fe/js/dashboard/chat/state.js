@@ -1,4 +1,4 @@
-import { DEFAULT_AI_LEARNING_NOTES, DEFAULT_RESTRICTED_KEYWORDS } from './ai-defaults.js?v=chat-side-panels-sort-20260612a'
+import { DEFAULT_AI_LEARNING_NOTES, DEFAULT_RESTRICTED_KEYWORDS } from './ai-defaults.js?v=chat-tiktok-helper-send-20260629a'
 
 export const state = {
   conversations: [],
@@ -121,14 +121,23 @@ export function mergeMessages(current = [], incoming = []) {
 export function activeCanWrite(conversation = state.activeConversation) {
   const send = String(conversation?.send_capability || '').toLowerCase()
   if (isBrowserHelperWritable(conversation)) return true
-  return send === 'official_api' || send === 'bridge' || send === 'manual_only'
+  return send === 'official_api' || send === 'bridge' || send === 'browser_helper' || send === 'manual_only'
 }
 
 function isBrowserHelperWritable(conversation = state.activeConversation) {
   const channel = String(conversation?.channel || '').toLowerCase()
   const send = String(conversation?.send_capability || '').toLowerCase()
   const sync = String(conversation?.sync_capability || '').toLowerCase()
-  return ['zalo', 'whatsapp'].includes(channel) && sync === 'browser_helper' && send !== 'manual_only'
+  if (isBrowserHelperQueued(conversation)) return true
+  return channel === 'zalo' && sync === 'browser_helper' && send !== 'manual_only'
+}
+
+export function isBrowserHelperQueued(conversation = state.activeConversation) {
+  const channel = String(conversation?.channel || '').toLowerCase()
+  const send = String(conversation?.send_capability || '').toLowerCase()
+  const sync = String(conversation?.sync_capability || '').toLowerCase()
+  const mode = String(conversation?.shop_chat_mode || '').toLowerCase()
+  return ['shopee', 'tiktok'].includes(channel) && (send === 'browser_helper' || sync === 'browser_helper' || mode === 'browser_helper')
 }
 
 export function isSocialLocalBridge(conversation = state.activeConversation) {
@@ -139,6 +148,7 @@ export function isSocialLocalBridge(conversation = state.activeConversation) {
 }
 
 export function isManualOnly(conversation = state.activeConversation) {
+  if (isBrowserHelperQueued(conversation)) return false
   return String(conversation?.send_capability || '').toLowerCase() === 'manual_only'
 }
 
@@ -155,7 +165,7 @@ export function optimisticMessage(text, attachments = []) {
     sender_name: 'Shop',
     text,
     attachments,
-    status: isManualOnly(conversation) ? 'manual_pending' : 'sending',
+    status: isBrowserHelperQueued(conversation) ? 'queued_for_browser_helper' : isManualOnly(conversation) ? 'manual_pending' : 'sending',
     client_temp_id: createTempId('client'),
     platform_message_id: '',
     created_at: now,

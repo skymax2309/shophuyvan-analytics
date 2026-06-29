@@ -2,7 +2,7 @@ export const CHAT_CHANNELS = new Set(['shopee', 'lazada', 'tiktok', 'facebook', 
 export const CHAT_SENDER_TYPES = new Set(['customer', 'shop', 'ai', 'system'])
 export const CHAT_MESSAGE_STATUSES = new Set(['sending', 'sent', 'failed', 'synced', 'deleted', 'manual_pending', 'queued_for_browser_helper'])
 export const SHOP_CHAT_MODES = new Set(['api', 'browser_helper', 'manual', 'disabled'])
-export const SEND_CAPABILITIES = new Set(['official_api', 'bridge', 'manual_only', 'none'])
+export const SEND_CAPABILITIES = new Set(['official_api', 'bridge', 'browser_helper', 'manual_only', 'none'])
 export const SYNC_CAPABILITIES = new Set(['webhook', 'polling_api', 'browser_helper', 'manual_import', 'none'])
 
 const CP1252_REVERSE = new Map([

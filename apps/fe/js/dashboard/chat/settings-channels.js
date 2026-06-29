@@ -79,39 +79,6 @@
       : '<p class="muted">Chưa có tài khoản Zalo automation.</p>');
   }
 
-  function loadWhatsappAiConfig(runtime) {
-    const { $, state, setVal, setText } = runtime;
-    const config = state.settings?.channel_configs?.whatsapp || {};
-    setVal("whatsappReplyStyle", config.reply_style || "");
-    setVal("whatsappWelcomeTemplate", config.welcome_template || "");
-    setVal("whatsappTrainingNotes", config.training_notes || "");
-    const ready = Boolean(config.reply_style || config.welcome_template || config.training_notes);
-    const badge = $("whatsappAiConfigBadge");
-    if (badge) {
-      badge.textContent = ready ? "Đã cấu hình" : "Chưa cấu hình";
-      badge.className = `badge ${ready ? "ok" : "warn"}`;
-    }
-    setText("whatsappAiConfigStatus", "Đã đọc cấu hình AI WhatsApp.");
-  }
-
-  async function saveWhatsappAiConfig(runtime) {
-    const { api, getVal, toast, loadAll } = runtime;
-    await api("/api/chat/settings", {
-      method: "POST",
-      body: JSON.stringify({
-        channel_config: {
-          channel: "whatsapp",
-          reply_style: getVal("whatsappReplyStyle"),
-          welcome_template: getVal("whatsappWelcomeTemplate"),
-          training_notes: getVal("whatsappTrainingNotes")
-        }
-      })
-    });
-    toast("Đã lưu cấu hình AI WhatsApp");
-    await loadAll();
-    loadWhatsappAiConfig(runtime);
-  }
-
   function initChannelWorkspace(runtime) {
     const { $ } = runtime;
     const selector = document.querySelector(".channels-selector");
@@ -127,11 +94,10 @@
       const button = event.target.closest("[data-channel]");
       if (!button) return;
       activate(button.dataset.channel);
-      if (button.dataset.channel === "whatsapp") loadWhatsappAiConfig(runtime);
     });
     const channel = new URLSearchParams(location.search).get("channel");
     if (channel && selector.querySelector(`[data-channel="${channel}"]`)) activate(channel);
   }
 
-  window.ShopHuyVanChatSettingsChannels = { renderZaloLocal, loadWhatsappAiConfig, saveWhatsappAiConfig, initChannelWorkspace };
+  window.ShopHuyVanChatSettingsChannels = { renderZaloLocal, initChannelWorkspace };
 })();

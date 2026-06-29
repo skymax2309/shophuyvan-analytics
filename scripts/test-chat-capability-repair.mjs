@@ -19,7 +19,7 @@ const noApiCapability = resolveChatCapability(bridgeEnv, {
 
 assert.deepEqual(noApiCapability, {
   shop_chat_mode: 'browser_helper',
-  send_capability: 'manual_only',
+  send_capability: 'browser_helper',
   sync_capability: 'browser_helper'
 })
 

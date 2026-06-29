@@ -1,5 +1,6 @@
 import {
   findStoredMessageByDedupe,
+  getMessageById,
   getConversationByPlatform,
   listMessagesByConversation,
   listConversations,
@@ -11,6 +12,7 @@ import {
 import { cleanText, normalizeChatMessage, nowIso } from './message-normalize.js'
 import { mergeMessageIntoStore } from './message-merge.js'
 import { notifyNewChatMessages } from './push-notification-core.js'
+import { isRetiredChatChannel } from './capability-core.js'
 
 function compactKey(value, fallback = 'unknown') {
   const text = cleanText(value).toLowerCase()
@@ -61,18 +63,6 @@ function normalizedKeyword(value) {
 function inferBrowserSenderType(channel, message = {}) {
   const base = senderType(message.sender_type)
   const body = normalizedKeyword(message.content || message.text)
-  if (channel === 'whatsapp') {
-    if (!body) return base
-    if (
-      body.includes('tin nhan nay da bi xoa') ||
-      body.includes('missed voice call') ||
-      body.includes('missed video call') ||
-      body.includes('cuoc goi nho') ||
-      body.includes('da thay doi ma bao mat') ||
-      body.includes('messages and calls are end-to-end encrypted')
-    ) return 'system'
-    return base
-  }
   if (channel !== 'tiktok') return base
   if (!body) return base
   if (
@@ -159,8 +149,41 @@ function messageProductIds(message = {}) {
   return ids
 }
 
-function browserHelperSendCapability(channel) {
-  return channel === 'whatsapp' ? 'none' : 'manual_only'
+function browserHelperSendCapability() {
+  return 'browser_helper'
+}
+
+async function findLocalHelperSentAlias(env, message = {}) {
+  if (
+    message.sender_type !== 'shop' ||
+    !message.platform_message_id ||
+    !message.text ||
+    !message.conversation_id
+  ) return null
+  if (env?.DB) {
+    const row = await env.DB.prepare(`
+      SELECT id FROM chat_messages
+      WHERE channel = ?
+        AND shop_id = ?
+        AND conversation_id = ?
+        AND sender_type = 'shop'
+        AND status = 'sent'
+        AND text = ?
+        AND platform_message_id LIKE 'automation-send-%'
+      ORDER BY updated_at DESC, created_at DESC
+      LIMIT 1
+    `).bind(message.channel, message.shop_id, message.conversation_id, message.text).first()
+    return row?.id ? getMessageById(env, row.id) : null
+  }
+  const messages = await listMessagesByConversation(env, message.conversation_id).catch(() => [])
+  return (messages || []).find(item =>
+    item.channel === message.channel &&
+    item.shop_id === message.shop_id &&
+    item.sender_type === 'shop' &&
+    item.status === 'sent' &&
+    item.text === message.text &&
+    cleanText(item.platform_message_id).startsWith('automation-send-')
+  ) || null
 }
 
 export async function pushBrowserHelperPayload(env, body = {}, options = {}) {
@@ -173,6 +196,14 @@ export async function pushBrowserHelperPayload(env, body = {}, options = {}) {
   const importedSyncCapability = cleanText(body.sync_capability)
   if (!channel || !shop) {
     return { ok: false, status: 400, error_code: 'channel_shop_required', error_message: 'Thiếu kênh hoặc shop.' }
+  }
+  if (isRetiredChatChannel(channel)) {
+    return {
+      ok: false,
+      status: 410,
+      error_code: 'chat_channel_retired',
+      error_message: 'Kenh chat nay da tat, browser helper khong nhan them du lieu.'
+    }
   }
   if (body.dry_run === true) {
     return {
@@ -252,10 +283,15 @@ export async function pushBrowserHelperPayload(env, body = {}, options = {}) {
         source: cleanText(body.connector || options.source || 'local_browser')
       })
       if (!normalized.text && !normalized.attachments.length) continue
-      const existing = await findStoredMessageByDedupe(env, normalized)
+      const existing = await findStoredMessageByDedupe(env, normalized) || await findLocalHelperSentAlias(env, normalized)
       if (existing) {
         skippedDuplicates += 1
-        await updateStoredMessage(env, existing.id, normalized)
+        await updateStoredMessage(env, existing.id, {
+          ...normalized,
+          id: existing.id,
+          client_temp_id: existing.client_temp_id || normalized.client_temp_id,
+          created_at: existing.created_at || normalized.created_at
+        })
       } else {
         const result = await mergeMessageIntoStore(env, normalized)
         savedMessages += 1

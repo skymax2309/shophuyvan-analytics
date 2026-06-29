@@ -1,5 +1,5 @@
 import { normalizeChatConversation, normalizeChatMessage, newChatId, nowIso, cleanText } from './message-normalize.js'
-import { canSendLive, resolveChatCapability, unavailableSendState } from './capability-core.js'
+import { canSendLive, isRetiredChatChannel, resolveChatCapability, unavailableSendState } from './capability-core.js'
 import { getConversationById, getConversationByPlatform, saveConversation } from './conversation-core.js'
 import { mergeMessageIntoStore } from './message-merge.js'
 import * as shopeeAdapter from '../adapters/shopee.js'
@@ -7,7 +7,6 @@ import * as lazadaAdapter from '../adapters/lazada.js'
 import * as tiktokAdapter from '../adapters/tiktok.js'
 import * as facebookAdapter from '../adapters/facebook.js'
 import * as zaloAdapter from '../adapters/zalo.js'
-import * as whatsappAdapter from '../adapters/whatsapp.js'
 import { evaluateOutboundMessagePolicy } from './ai-policy-core.js'
 import {
   claimAiSuggestionAutoSend,
@@ -21,8 +20,7 @@ const CHANNEL_ADAPTERS = {
   lazada: lazadaAdapter,
   tiktok: tiktokAdapter,
   facebook: facebookAdapter,
-  zalo: zaloAdapter,
-  whatsapp: whatsappAdapter
+  zalo: zaloAdapter
 }
 
 export function adapterForChannel(channel) {
@@ -165,6 +163,30 @@ export async function sendChatMessage(env, input = {}) {
   // Lưu outbound trước khi gọi sàn để frontend luôn có message shop ngay lập tức.
   const saved = await mergeMessageIntoStore(env, sending)
 
+  if (isRetiredChatChannel(saved.message.channel)) {
+    const retired = await mergeMessageIntoStore(env, {
+      ...saved.message,
+      status: 'failed',
+      error_code: 'chat_channel_retired',
+      error_message: 'Kenh chat nay da tat, he thong khong nhan gui hoac dong bo moi.',
+      updated_at: nowIso()
+    })
+    await auditAiDelivery(env, input, retired.message, 'failed')
+    return {
+      ok: false,
+      status: 'failed',
+      saved_message: saved.message,
+      message: retired.message,
+      error_code: retired.message.error_code,
+      error_message: retired.message.error_message,
+      capability,
+      adapter: {
+        channel: saved.message.channel,
+        ok: false
+      }
+    }
+  }
+
   if (saved.message.channel !== 'internal' && !canSendLive(capability)) {
     const unavailable = unavailableSendState(capability)
     const pending = await mergeMessageIntoStore(env, {
@@ -287,7 +309,6 @@ export function listAdapterCapabilities(env = {}) {
     tiktok: { ...tiktokAdapter.getCapabilities(env), ...resolveChatCapability(env, { channel: 'tiktok' }) },
     facebook: { ...facebookAdapter.getCapabilities(env), ...resolveChatCapability(env, { channel: 'facebook' }) },
     zalo: { ...zaloAdapter.getCapabilities(env), ...resolveChatCapability(env, { channel: 'zalo' }) },
-    whatsapp: { ...whatsappAdapter.getCapabilities(env), ...resolveChatCapability(env, { channel: 'whatsapp' }) },
     internal: { channel: 'internal', send_message: true, mode: 'internal_only', ...resolveChatCapability(env, { channel: 'internal' }) }
   }
 }

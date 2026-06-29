@@ -1,5 +1,5 @@
-import { DEFAULT_AI_LEARNING_NOTES, restrictedKeywordsText as defaultRestrictedKeywordsText } from './ai-defaults.js?v=chat-side-panels-sort-20260612a'
-import { state } from './state.js?v=chat-side-panels-sort-20260612a'
+import { DEFAULT_AI_LEARNING_NOTES, restrictedKeywordsText as defaultRestrictedKeywordsText } from './ai-defaults.js?v=chat-tiktok-helper-send-20260629a'
+import { state } from './state.js?v=chat-tiktok-helper-send-20260629a'
 import { escapeHtml } from './toast.js'
 
 export const DETAIL_TABS = [

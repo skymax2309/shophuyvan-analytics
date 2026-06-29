@@ -1,7 +1,7 @@
 import { chatApi, coreApi } from './api.js'
 import { extractOrderIdsFromMessages, extractProductIdsFromMessages } from './message-context.js'
-import { renderAll } from './render.js?v=chat-side-panels-sort-20260612a'
-import { setState, state } from './state.js?v=chat-side-panels-sort-20260612a'
+import { renderAll } from './render.js?v=chat-tiktok-helper-send-20260629a'
+import { setState, state } from './state.js?v=chat-tiktok-helper-send-20260629a'
 import { escapeHtml, openModal, showToast } from './toast.js'
 
 const QUICK_REPLIES = [

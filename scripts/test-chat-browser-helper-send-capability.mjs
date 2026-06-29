@@ -1,16 +1,21 @@
 import assert from 'node:assert/strict'
 
-import { resolveChatCapability, unavailableSendState } from '../apps/chat-worker-api/src/core/capability-core.js'
+import { canSendLive, resolveChatCapability, unavailableSendState } from '../apps/chat-worker-api/src/core/capability-core.js'
 import { writeLine } from './test-output.mjs'
 
 const browserHelperState = unavailableSendState({
   shop_chat_mode: 'browser_helper',
-  send_capability: 'manual_only',
+  send_capability: 'browser_helper',
   sync_capability: 'browser_helper'
 })
 
 assert.equal(browserHelperState.status, 'queued_for_browser_helper')
 assert.equal(browserHelperState.error_code, 'browser_helper_required')
+assert.equal(canSendLive({
+  shop_chat_mode: 'browser_helper',
+  send_capability: 'browser_helper',
+  sync_capability: 'browser_helper'
+}), false)
 
 const manualState = unavailableSendState({
   shop_chat_mode: 'manual',
@@ -40,7 +45,7 @@ const legacyTiktokCapability = resolveChatCapability({}, {
 
 assert.deepEqual(legacyTiktokCapability, {
   shop_chat_mode: 'browser_helper',
-  send_capability: 'manual_only',
+  send_capability: 'browser_helper',
   sync_capability: 'browser_helper'
 })
 
@@ -54,7 +59,7 @@ const legacyShopeeNoApiCapability = resolveChatCapability({}, {
 
 assert.deepEqual(legacyShopeeNoApiCapability, {
   shop_chat_mode: 'browser_helper',
-  send_capability: 'manual_only',
+  send_capability: 'browser_helper',
   sync_capability: 'browser_helper'
 })
 
