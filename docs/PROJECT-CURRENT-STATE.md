@@ -1,3 +1,35 @@
+### 2026-06-29 - Chat automation D1 stale outbound cleanup and helper encoding guard
+
+- Scope/Core owner:
+  - Chat Core owns message status, send queue state, retired channel cleanup, and D1 readback.
+  - Local browser helper owns visible/headful TikTok/Shopee no-API sync and queued-send execution.
+  - Python helper text ingestion now repairs legacy browser mojibake before text reaches Chat Core.
+- Production D1 cleanup:
+  - Backup path: `E:\shophuyvan-runtime\cleanup\chat-stale-outbound-20260629-131325`.
+  - Deleted `16` old outbound shop messages with `status IN (manual_pending, failed)` older than 24 hours.
+  - Recalculated `12` affected conversations so list previews no longer point at deleted dirty outbound rows.
+  - Removed `1` duplicate temporary sent row with `platform_message_id=automation-send-*` after confirming a real `thread-*` sent row existed for the same TikTok conversation.
+- Production readback:
+  - `manual_pending`, `failed`, `queued_for_browser_helper`, and `sending` rows for shop automation read back as `0`.
+  - WhatsApp production D1 rows are already physically purged: conversations `0`, messages `0`, sync state `0`.
+  - Temporary sent alias rows read back as `0`.
+  - Scanned `4567` recent chat messages and `780` conversations through Chat Core mojibake repair; repair candidates `0`.
+- Source fix:
+  - Updated `E:\shophuyvan-python-automation\oms_python\features\chat\automation_browser_common.py`.
+  - `clean_text()` now calls `normalize_log_text()` before replacing NBSP, preventing legacy browser mojibake text from being corrupted before repair.
+  - Added regression in `E:\shophuyvan-python-automation\oms_python\features\chat\test_automation_browser_tiktok_common.py`.
+- Runtime verification:
+  - Restarted local helper server from PID `13172` to PID `26668`; no Chrome/browser process was killed.
+  - `GET http://127.0.0.1:8765/health` returns `ok=true`, scheduler enabled, `auto_chat_enabled=true`.
+  - TikTok `0909128999` dry-run chat sync after restart: `status=ok`, `accepted_messages=2`, `send_queue.queue_checked=0`, errors `[]`.
+  - Shopee `khogiadungcona` dry-run chat sync after restart: `status=ok`, `accepted_messages=3`, `send_queue.queue_checked=0`, errors `[]`.
+- Validation:
+  - PASS: `python -m unittest oms_python.features.chat.test_automation_browser_tiktok_common`.
+  - PASS: `python -m py_compile oms_python\features\chat\automation_browser_common.py oms_python\features\chat\test_automation_browser_tiktok_common.py oms_python\core\text_encoding.py`.
+- Open:
+  - No queued browser-helper message exists right now, so this pass did not send a new customer message.
+  - Next real-send proof should use a fresh operator-approved queued message on a different conversation, not the old verified `lehoang....0` case.
+
 ### 2026-06-29 - Chat browser-helper capability production repair and responsive readback
 
 - Scope/Core owner:
