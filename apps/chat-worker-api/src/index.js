@@ -36,6 +36,7 @@ function routeParams(pathname) {
   if (pathname === '/api/chat/settings/cleanup') return { settings_cleanup: true }
   if (pathname === '/api/chat/settings/export') return { settings_export: true }
   if (pathname === '/api/chat/ai/status') return { ai_status: true }
+  if (pathname === '/api/chat/ai/auto-reply-status') return { ai_auto_reply_status: true }
   if (pathname === '/api/chat/ai/knowledge') return { ai_knowledge: true }
   const knowledgeMatch = pathname.match(/^\/api\/chat\/ai\/knowledge\/([^/]+)$/)
   if (knowledgeMatch) return { ai_knowledge: true, id: decodeURIComponent(knowledgeMatch[1]) }
@@ -108,10 +109,11 @@ async function dispatch(request, env, ctx) {
       action: params.ai_job_action
     })
   }
-  if (pathname === '/api/chat/ai/suggest' || params.ai_test || params.ai_status || params.ai_knowledge || params.ai_learning_candidates || params.ai_learning_candidate_review || params.ai_learning_audit || params.ai_approve || params.ai_reject || params.ai_cancel_auto_send || params.ai_pending_auto_send || params.ai_eligibility_probe || params.policy_check) {
+  if (pathname === '/api/chat/ai/suggest' || params.ai_test || params.ai_status || params.ai_auto_reply_status || params.ai_knowledge || params.ai_learning_candidates || params.ai_learning_candidate_review || params.ai_learning_audit || params.ai_approve || params.ai_reject || params.ai_cancel_auto_send || params.ai_pending_auto_send || params.ai_eligibility_probe || params.policy_check) {
     return handleAiRoute(request, env, {
       test: params.ai_test,
       status: params.ai_status,
+      auto_reply_status: params.ai_auto_reply_status,
       knowledge: params.ai_knowledge,
       learning_candidates: params.ai_learning_candidates,
       learning_candidate_review: params.ai_learning_candidate_review,

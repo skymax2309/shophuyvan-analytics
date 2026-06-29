@@ -12,6 +12,21 @@ function listFromEnv(value = '') {
   return cleanText(value).split(/[\s,;|]+/).map(item => cleanText(item)).filter(Boolean)
 }
 
+function boundedNumber(value, fallback, min, max) {
+  const number = Number(value)
+  if (!Number.isFinite(number)) return fallback
+  return Math.min(Math.max(number, min), max)
+}
+
+export function backendAutoReplyMaxAgeHours(env = {}, settings = {}) {
+  return boundedNumber(
+    env.CHAT_AI_BACKEND_AUTO_REPLY_MAX_AGE_HOURS || settings.auto_reply_max_age_hours,
+    24,
+    1,
+    168
+  )
+}
+
 export function backendAutoReplyScope(env = {}) {
   const scope = cleanText(env.CHAT_AI_BACKEND_AUTO_SEND_SCOPE || 'pilot').toLowerCase()
   const allowlist = listFromEnv(env.CHAT_AI_BACKEND_AUTO_SEND_ALLOWLIST)
@@ -28,6 +43,15 @@ export function backendAutoReplyScopeAllows(candidate = {}, scope = {}) {
   const conversationId = cleanText(candidate.id || candidate.conversation_id).toLowerCase()
   const channelShop = `${cleanText(candidate.channel).toLowerCase()}:${cleanText(candidate.shop_id || candidate.shop).toLowerCase()}`
   return allowed.has(conversationId) || allowed.has(channelShop)
+}
+
+export function backendAutoReplyCandidateFresh(candidate = {}, env = {}, settings = {}) {
+  const sourceTime = cleanText(candidate.latest_message_at || candidate.last_message_at)
+  if (!sourceTime) return false
+  const time = new Date(sourceTime).getTime()
+  if (!Number.isFinite(time)) return false
+  const maxAgeMs = backendAutoReplyMaxAgeHours(env, settings) * 60 * 60 * 1000
+  return time >= Date.now() - maxAgeMs
 }
 
 export function backendAutoReplyGuardState(env = {}, settings = {}) {

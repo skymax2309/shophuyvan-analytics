@@ -8,7 +8,13 @@ import { notifyNewChatMessages } from './push-notification-core.js'
 import { buildKnowledgeJsonl } from './ai-knowledge-core.js'
 import { scheduleAiSuggestionAutoSend } from './ai-auto-send-core.js'
 import { suggestChatReply } from './ai-policy-core.js'
-import { backendAutoReplyGuardState, backendAutoReplyScope, backendAutoReplyScopeAllows } from './auto-reply-guard-core.js'
+import {
+  backendAutoReplyCandidateFresh,
+  backendAutoReplyGuardState,
+  backendAutoReplyMaxAgeHours,
+  backendAutoReplyScope,
+  backendAutoReplyScopeAllows
+} from './auto-reply-guard-core.js'
 import { canonicalChatShopId, chatShopIdentityKeys } from './chat-shop-identity-core.js'
 import { writeRuntimeLog } from './runtime-log-core.js'
 import { repairStoredConversationCapabilities } from './conversation-repair-core.js'
@@ -419,6 +425,8 @@ async function listAutoReplyCandidates(env, settings = {}) {
   await ensureChatCoreTables(env)
   const minutes = Math.min(Math.max(Number(settings.auto_reply_minutes || 5) || 5, 1), 60)
   const cutoff = new Date(Date.now() - minutes * 60000).toISOString()
+  const maxAgeHours = backendAutoReplyMaxAgeHours(env, settings)
+  const oldestAllowed = new Date(Date.now() - maxAgeHours * 60 * 60000).toISOString()
   const result = await env.DB.prepare(`
     SELECT c.*
     FROM chat_conversations c
@@ -427,6 +435,7 @@ async function listAutoReplyCandidates(env, settings = {}) {
       AND c.last_message_at IS NOT NULL
       AND c.last_message_at != ''
       AND c.last_message_at <= ?
+      AND c.last_message_at >= ?
       AND (
         SELECT m.sender_type
         FROM chat_messages m
@@ -443,17 +452,21 @@ async function listAutoReplyCandidates(env, settings = {}) {
       )
     ORDER BY c.last_message_at ASC
     LIMIT 50
-  `).bind(cutoff).all()
+  `).bind(cutoff, oldestAllowed).all()
   const scope = backendAutoReplyScope(env)
   const queryRows = result.results || []
-  const rows = queryRows.filter(row => isAutoReplyCandidateAllowed(row, scope)).slice(0, 10)
+  const rows = queryRows
+    .filter(row => isAutoReplyCandidateAllowed(row, scope) && backendAutoReplyCandidateFresh(row, env, settings))
+    .slice(0, 10)
   writeRuntimeLog('info', {
     event: 'chat_auto_reply_candidates_checked',
     query_candidates: queryRows.length,
     allowed_candidates: rows.length,
     scope: scope.scope,
     allowlist_count: scope.allowlist.length,
-    cutoff
+    cutoff,
+    oldest_allowed: oldestAllowed,
+    max_age_hours: maxAgeHours
   })
   return rows
 }

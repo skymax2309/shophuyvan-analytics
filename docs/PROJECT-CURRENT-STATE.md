@@ -1,3 +1,66 @@
+### 2026-06-29 - Chat auto-reply pilot status route and stale-message guard
+
+- Scope/Core owner:
+  - Chat Worker owns backend auto-reply pilot status, cron candidate safety, and D1 readback.
+  - Chat AI customer reply provider remains Gemini. Claude is not the customer chat agent.
+- Files changed:
+  - `apps/chat-worker-api/src/core/auto-reply-status-core.js`
+  - `apps/chat-worker-api/src/core/auto-reply-guard-core.js`
+  - `apps/chat-worker-api/src/core/sync-core.js`
+  - `apps/chat-worker-api/src/routes/ai.js`
+  - `apps/chat-worker-api/src/index.js`
+  - `scripts/test-chat-auto-reply-status.mjs`
+- What changed:
+  - Added read-only route `GET /api/chat/ai/auto-reply-status`.
+  - The route returns operator-safe counts only; it does not return customer message text and does not send any message.
+  - Added `auto_reply_max_age_hours` safety window, default `24` hours.
+  - Cron auto-reply candidate query now ignores customer conversations older than the freshness window, even when an entire shop is allowlisted.
+  - Pilot allowlist was updated by Cloudflare secret to `shopee:170044686` after the freshness guard was deployed.
+- Production deploy/readback:
+  - Chat Worker deployed on account `39cf0fe9b3eda88bda53e369770cabeb`.
+  - Latest Chat Worker version: `04ba0244-14ef-464f-a745-ab65030ae106`.
+  - `GET /api/chat/health` returned `ok=true`, `mode=d1`.
+  - `GET /api/chat/ai/status` returned:
+    - `ai_provider=gemini`
+    - `ai_model=gemini-2.5-flash`
+    - `ai_mode=auto_send_guarded`
+    - `allow_auto_send=true`
+    - `backend_auto_reply.enabled=true`
+    - `backend_auto_reply.reason=backend_auto_reply_enabled_pilot`
+    - `backend_auto_reply.scope=pilot`
+    - `backend_auto_reply.allowlist_count=1`
+  - `GET /api/chat/ai/auto-reply-status` returned:
+    - `status_code=waiting_for_fresh_customer_message`
+    - `auto_reply_minutes=5`
+    - `auto_reply_max_age_hours=24`
+    - `latest_cron.run_status=finished`
+    - `latest_cron.failed_groups=0`
+    - `latest_cron.auto_reply_candidates=0`
+    - `latest_cron.auto_reply_queued=0`
+    - `counts.scope_allowed=178`
+    - `counts.ready_to_queue=0`
+    - `counts.pending_auto_send=0`
+    - `counts.blocked_by_old_message=1`
+- Validation:
+  - PASS: `npm run check` in `apps/chat-worker-api`
+  - PASS: `node scripts/test-chat-auto-reply-status.mjs`
+  - PASS: `node scripts/test-chat-cron-run-log.mjs`
+  - PASS: `node scripts/test-chat-scheduled-sync-cron-log.mjs`
+  - PASS: `node scripts/test-chat-cron-timeout.mjs`
+  - PASS: `node scripts/test-chat-capability-repair.mjs`
+  - PASS: `node scripts/test-chat-ai-policy.mjs`
+  - PASS: `node scripts/test-chat-shop-sync-state-update.mjs`
+  - PASS: hook bridge `after-edit`
+  - PASS: `git diff --check`
+- Operator impact:
+  - Auto-reply backend is now enabled in pilot mode for Shopee shop `170044686`.
+  - The system did not send a real customer message in this pass.
+  - Reason: production has no fresh safe customer message in the 24-hour window; the newest customer-latest pilot conversation found by D1 metadata was from `2026-06-21`, so it is intentionally blocked as old.
+  - When a new customer message arrives in the pilot shop, the route should move from `waiting_for_fresh_customer_message` to `waiting_for_countdown_window` or `ready_to_queue`, then cron can create a guarded pending AI reply.
+- Open:
+  - Need one fresh safe customer message in Shopee shop `170044686` to verify final countdown/send/readback.
+  - Do not lower `auto_reply_max_age_hours` guard or force-send old conversations.
+
 ### 2026-06-29 - Chat cron alias cleanup and auto-reply pilot verification
 
 - Scope/Core owner:
@@ -735,7 +798,7 @@
   - `scripts/manual-cdp/shipxanh/probe-shipxanh-actions.mjs`
 - Cleanup done:
   - Sửa các block lịch sử trong `docs/PROJECT-CURRENT-STATE.md` từng bị rơi dấu `?` ở các mốc 2026-06-11 và 2026-06-12 của Chat/Product publish capability.
-  - Xác nhận lại bằng UTF-8 readback: file state hiện không còn marker mojibake kiểu `Ã`, `â€`, `Ä` trong nội dung lịch sử đã rà.
+  - Xác nhận lại bằng UTF-8 readback: file state hiện không còn các marker mojibake phổ biến trong nội dung lịch sử đã rà.
   - Gom 7 script manual/CDP vào namespace sạch:
     - `scripts/manual-cdp/product/*`
     - `scripts/manual-cdp/shipxanh/*`

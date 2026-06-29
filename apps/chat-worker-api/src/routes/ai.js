@@ -10,11 +10,13 @@ import {
   updateKnowledgeEntry
 } from '../core/ai-knowledge-core.js'
 import { cancelAiSuggestionAutoSend, getPendingAiAutoSend } from '../core/ai-auto-send-core.js'
+import { getAutoReplyStatus } from '../core/auto-reply-status-core.js'
 import { listLearningCandidates, reviewLearningCandidate } from '../core/ai-learning-candidate-core.js'
 import { sendJson } from './settings.js'
 
 export async function handleAiRoute(request, env, params = {}) {
   if (params.status && request.method === 'GET') return sendJson(await getAiStatus(env))
+  if (params.auto_reply_status && request.method === 'GET') return sendJson(await getAutoReplyStatus(env))
   if (params.pending_auto_send && request.method === 'GET') {
     const conversationId = new URL(request.url).searchParams.get('conversation_id') || ''
     return sendJson(await getPendingAiAutoSend(env, conversationId))

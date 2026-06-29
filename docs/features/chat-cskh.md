@@ -4,6 +4,25 @@ Tài liệu hợp nhất cho Chat Core, schema, AI support, deploy, refactor và
 
 > Tài liệu này được hợp nhất ngày 2026-06-12. Nội dung nguồn được giữ nguyên theo từng mục để không mất lịch sử.
 
+## Update 2026-06-29 - Auto-reply pilot status and stale-message guard
+
+- Chat Worker now exposes read-only route `GET /api/chat/ai/auto-reply-status`.
+- This route is for operator/runtime readback only. It does not send messages and does not expose customer text.
+- Backend auto-reply pilot remains Gemini-powered for customer replies.
+- Pilot allowlist is now shop-based for Shopee `shopee:170044686`.
+- Cron candidate safety now has a max-age guard:
+  - default `auto_reply_max_age_hours=24`
+  - customer conversations older than this are not queued for auto-reply, even if the shop is allowlisted
+- Production readback after Chat Worker version `04ba0244-14ef-464f-a745-ab65030ae106`:
+  - backend auto-reply enabled in pilot mode
+  - cron finished with `failed_groups=0`
+  - `ready_to_queue=0`
+  - `pending_auto_send=0`
+  - current status is `waiting_for_fresh_customer_message`
+- Meaning:
+  - auto-reply is enabled but waiting for a fresh safe customer message.
+  - no old conversation should be force-sent.
+
 ## Update 2026-06-28 - Approved product_fact can create Product Core bundle_contents draft
 
 - Scope:
