@@ -6,6 +6,7 @@
 - Files changed:
   - `apps/chat-worker-api/src/core/auto-reply-status-core.js`
   - `apps/chat-worker-api/src/core/auto-reply-guard-core.js`
+  - `apps/chat-worker-api/src/core/ai-knowledge-core.js`
   - `apps/chat-worker-api/src/core/sync-core.js`
   - `apps/chat-worker-api/src/routes/ai.js`
   - `apps/chat-worker-api/src/index.js`
@@ -16,6 +17,7 @@
   - Added `auto_reply_max_age_hours` safety window, default `24` hours.
   - Cron auto-reply candidate query now ignores customer conversations older than the freshness window, even when an entire shop is allowlisted.
   - Pilot allowlist was updated by Cloudflare secret to `shopee:170044686` after the freshness guard was deployed.
+  - Cleaned 3 legacy mojibake comments in Chat AI knowledge core; no runtime behavior changed.
 - Production deploy/readback:
   - Chat Worker deployed on account `39cf0fe9b3eda88bda53e369770cabeb`.
   - Latest Chat Worker version: `04ba0244-14ef-464f-a745-ab65030ae106`.
@@ -50,6 +52,8 @@
   - PASS: `node scripts/test-chat-capability-repair.mjs`
   - PASS: `node scripts/test-chat-ai-policy.mjs`
   - PASS: `node scripts/test-chat-shop-sync-state-update.mjs`
+  - PASS: `node --check apps/chat-worker-api/src/core/ai-knowledge-core.js`
+  - PASS: mojibake marker scan for `apps/chat-worker-api/src/core/ai-knowledge-core.js`
   - PASS: hook bridge `after-edit`
   - PASS: `git diff --check`
 - Operator impact:

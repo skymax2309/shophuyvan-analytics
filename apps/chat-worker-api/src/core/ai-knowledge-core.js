@@ -330,7 +330,7 @@ async function persistKnowledgeEntry(env, entry) {
   ).run()
 }
 
-// LÆ°u báº£n nhÃ¡p AI Ä‘á»ƒ nhÃ¢n viÃªn cÃ³ thá»ƒ duyá»‡t, sá»­a hoáº·c Ä‘Æ°a vÃ o kho há»c.
+// Luu ban nhap AI de nhan vien co the duyet, sua hoac dua vao kho hoc.
 export async function saveAiSuggestion(env, suggestion = {}) {
   await ensureChatCoreTables(env)
   const stamp = nowIso()
@@ -381,7 +381,7 @@ export async function saveAiSuggestion(env, suggestion = {}) {
   }
 }
 
-// Chá»‰ lÆ°u cÃ¢u tráº£ lá»i Ä‘Ã£ duyá»‡t sau khi loáº¡i bá» dá»¯ liá»‡u riÃªng cá»§a khÃ¡ch.
+// Chi luu cau tra loi da duyet sau khi loai bo du lieu rieng cua khach.
 export async function saveKnowledgeEntry(env, input = {}) {
   await ensureAiKnowledgeSchema(env)
   const pair = sanitizeApprovedLearningPair(input)
@@ -427,7 +427,7 @@ export async function saveKnowledgeEntry(env, input = {}) {
   }
 }
 
-// Láº¥y vÃ­ dá»¥ Ä‘ang hoáº¡t Ä‘á»™ng cho prompt; Settings cÃ³ thá»ƒ yÃªu cáº§u cáº£ má»¥c Ä‘Ã£ vÃ´ hiá»‡u hÃ³a.
+// Lay vi du dang hoat dong cho prompt; Settings co the yeu cau ca muc da vo hieu hoa.
 export async function listKnowledgeEntries(env, filters = {}) {
   await ensureAiKnowledgeSchema(env)
   const channel = cleanText(filters.channel)
