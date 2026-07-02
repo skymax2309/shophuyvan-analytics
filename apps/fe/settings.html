@@ -3,29 +3,45 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <meta name="theme-color" content="#ee4d2d">
+  <meta name="theme-color" content="#071321">
   <meta name="apple-mobile-web-app-capable" content="yes">
   <meta name="mobile-web-app-capable" content="yes">
   <meta name="apple-mobile-web-app-title" content="HV Chat">
-  <link rel="manifest" href="/manifest.json">
+  <link rel="manifest" href="/manifest.webmanifest">
   <link rel="icon" href="/icons/shophuyvan-icon.svg" type="image/svg+xml">
+  <link rel="apple-touch-icon" href="/icons/shophuyvan-icon.svg">
   <link rel="stylesheet" href="/css/theme/shophuyvan-design-tokens.css">
+  <link rel="stylesheet" href="/css/theme/shv-workspace-shell.css?v=workspace-shell-20260628b">
   <link rel="stylesheet" href="/css/dashboard/chat-settings.css?v=zalo-accounts-enable-20260612a">
-  <link rel="stylesheet" href="/css/dashboard/chat-settings-light.css?v=chat-light-shell-20260623b">
+  <link rel="stylesheet" href="/css/system/system-core.css?v=system-shell-20260701a">
+  <link rel="stylesheet" href="/css/system/system-desktop.css?v=system-shell-20260701a" media="screen and (min-width: 901px)">
+  <link rel="stylesheet" href="/css/system/system-mobile.css?v=system-shell-20260701a" media="screen and (max-width: 900px)">
+  <script src="/js/auth/auth-guard.js?v=system-shell-20260701a"></script>
   <title>Cài đặt Chat/AI - Shop Huy Vân</title>
 </head>
-<body class="shv-operator-page">
-  <header class="top">
-    <div class="brand">
-      <span class="mark">SHV</span>
-      <span><strong>Cài đặt Chat/AI</strong><small>Shop Huy Vân</small></span>
+<body class="shv-workspace-page shv-system-workspace-page shv-system-settings-page" data-shell-page="settings">
+  <div class="shv-workspace-shell">
+    <div class="shv-workspace-sidebar shv-workspace-sidebar-host" data-shell-sidebar></div>
+    <div class="shv-shell-overlay" data-shell-overlay id="sidebarOverlay"></div>
+
+    <div class="shv-workspace-main">
+      <main class="shv-system-main">
+        <header class="top shv-workspace-header shv-system-header">
+    <div class="shv-system-title-block">
+      <p class="shv-system-breadcrumb">Hệ thống / Chat và AI</p>
+      <h1 class="shv-workspace-title">Cài đặt Chat/AI</h1>
+      <p class="shv-workspace-subtitle">Trang này chỉ còn owner cho cấu hình Chat, AI, kênh chat và thông báo. Dọn dẹp dữ liệu, export và reset đã được tách riêng sang trang Tổng quan lưu trữ.</p>
     </div>
-    <div class="actions">
+    <div class="actions shv-system-header-actions">
+      <div data-account-widget-host></div>
       <a class="btn" href="/pages/chat-cskh.html">Về Chat</a>
+      <a class="btn" href="/pages/admin-storage.html">Tổng quan lưu trữ</a>
       <button class="btn" id="reloadBtn">Làm mới</button>
       <button class="btn primary" id="syncBtn">Sync ngay</button>
+      <button class="btn shv-shell-mobile-toggle" type="button" data-shell-toggle aria-label="Mở điều hướng">☰</button>
     </div>
   </header>
+  <section class="shv-system-settings-panel shv-workspace-panel">
   <div class="layout">
     <nav class="nav" id="tabs">
       <button class="active" data-tab="overview">Tổng quan</button>
@@ -33,7 +49,6 @@
       <button data-tab="channels">Kênh chat</button>
       <button data-tab="keywords">Từ khóa sàn</button>
       <button data-tab="notifications">Thông báo</button>
-      <button data-tab="advanced">Nâng cao</button>
     </nav>
     <main class="main">
       <section id="overview" class="tab active">
@@ -60,22 +75,22 @@
         </div>
         <div class="grid ai-behavior-grid">
           <div class="card">
-            <h2>Mô hình và luật tự động</h2>
-            <div class="field"><span>Chế độ</span><select id="aiMode"><option value="suggest_only">Chỉ gợi ý</option><option value="auto_send_guarded">Tự động gửi có kiểm tra</option></select></div>
+            <h2>Chế độ trả lời AI</h2>
+            <div class="field"><span>Chế độ</span><select id="aiMode"><option value="suggest_only">Chỉ soạn nháp để nhân viên gửi</option><option value="auto_send_guarded">Tự trả lời khi đủ điều kiện</option></select></div>
             <label class="settings-toggle-row" for="allowAutoSend">
               <span class="switch"><input id="allowAutoSend" type="checkbox"><span class="track"><span class="knob"></span></span></span>
               <b>Cho phép tự gửi khi đủ an toàn</b>
-              <small>Chỉ bật khi có quyền gửi thật và gợi ý đã qua kiểm tra an toàn.</small>
+              <small>Chỉ bật khi kênh này gửi được tin thật. AI sẽ tự trả lời khi đã qua đủ lớp kiểm tra và có câu đã dạy phù hợp.</small>
             </label>
-            <div class="field settings-spaced"><span>Gợi ý khi chưa trả lời sau (phút)</span><input id="autoReplyMinutes" type="number" min="1" max="60" value="5"></div>
+            <div class="field settings-spaced"><span>Bắt đầu tự trả lời sau (phút)</span><input id="autoReplyMinutes" type="number" min="1" max="60" value="5"></div>
             <button class="btn primary" id="saveAiBtn">Lưu cài đặt AI</button>
           </div>
           <div class="card">
             <h2>Tóm tắt điều khiển AI</h2>
-            <p class="muted">Tầng 1 là nhà cung cấp và key. Tầng 2 là luật tự động. Tầng 3 bên dưới là huấn luyện và bộ nhớ.</p>
+            <p class="muted">Tầng 1 là nhà cung cấp và key. Tầng 2 là luật tự trả lời. Tầng 3 bên dưới là nơi dạy AI và lưu các câu trả lời tốt.</p>
             <div class="chips settings-spaced">
-              <span class="badge ok">Gợi ý theo Core</span>
-              <span class="badge warn">Tự gửi phải qua guard</span>
+              <span class="badge ok">Trả lời theo dữ liệu đã kiểm</span>
+              <span class="badge warn">Tự gửi chỉ khi đủ điều kiện</span>
               <span class="badge">Không bịa dữ liệu</span>
             </div>
             <p class="settings-note">Giữ thao tác cấu hình ngắn ở phía trên, tránh phải cuộn qua bộ nhớ dài chỉ để sửa key hoặc model.</p>
@@ -85,13 +100,13 @@
           <div class="card settings-full settings-agent-card">
             <div class="settings-card-head">
               <div>
-                <h2>Huấn luyện AI CSKH</h2>
-                <p class="muted">Cài cách AI soạn câu trả lời, nguồn dữ liệu được dùng và lúc nào phải chuyển nhân viên duyệt.</p>
+                <h2>Dạy AI trả lời CSKH</h2>
+                <p class="muted">Cài cách AI trả lời, nguồn dữ liệu được phép dùng và lúc nào phải chuyển nhân viên xử lý để tránh trả lời sai.</p>
               </div>
               <div id="agentConfigBadge"><span class="badge warn">Cần lưu cấu hình</span></div>
             </div>
             <div class="settings-agent-grid">
-              <div class="field"><span>Chế độ trả lời</span><select id="agentReplyMode"><option value="suggest_only">Chỉ soạn gợi ý để nhân viên gửi</option><option value="reviewed_auto_ready">Sẵn sàng kiểm duyệt trước khi tự gửi</option></select></div>
+              <div class="field"><span>Chế độ trả lời</span><select id="agentReplyMode"><option value="suggest_only">Chỉ soạn nháp để nhân viên xem lại</option><option value="reviewed_auto_ready">Đủ điều kiện thì cho tự gửi</option></select></div>
               <div class="field"><span>Cách xưng hô và vai trò</span><input id="agentReplyIdentity" placeholder="Ví dụ: nhân viên Shop Huy Vân, gọi khách là anh/chị, xưng em."></div>
               <div class="field"><span>Độ chắc chắn tối thiểu</span><select id="agentMinConfidence"><option value="high">Cao - thiếu dữ liệu thì hỏi thêm</option><option value="very_high">Rất cao - chỉ trả lời khi đủ căn cứ</option></select></div>
               <div class="field"><span>Khi không đủ dữ liệu</span><textarea id="agentHandoffPolicy" class="settings-textarea-compact" placeholder="Quy tắc chuyển nhân viên duyệt khi thiếu dữ liệu, khiếu nại, đổi trả, bảo hành..."></textarea></div>
@@ -104,18 +119,18 @@
               <label class="settings-check"><input id="agentUseZaloNotes" type="checkbox"> Ghi chú riêng cho Zalo/Facebook</label>
             </div>
             <div class="settings-inline-rule">
-              <label class="settings-check settings-check-inline"><input id="agentEvidenceRequired" type="checkbox"> Bắt buộc hiện căn cứ trước khi dùng gợi ý</label>
+              <label class="settings-check settings-check-inline"><input id="agentEvidenceRequired" type="checkbox"> Hiện lý do trước khi dùng câu trả lời AI</label>
               <span>Nếu sau này bật tự gửi thì chờ</span>
               <input id="agentAutoDelaySeconds" type="number" min="10" max="60" value="15">
               <span>giây để nhân viên kịp hủy.</span>
             </div>
-            <div class="settings-locked-rule">AI không tự học từ hội thoại thô. Chỉ học khi nhân viên thêm câu trả lời tốt vào bộ nhớ.</div>
+            <div class="settings-locked-rule">AI không tự học từ hội thoại thô. AI chỉ học khi nhân viên dạy tay hoặc lưu câu trả lời tốt vào bộ nhớ.</div>
             <p id="agentConfigStatus" class="settings-note">Chưa đọc cấu hình huấn luyện AI.</p>
             <button class="btn primary" id="saveAgentConfigBtn">Lưu cấu hình huấn luyện AI</button>
           </div>
           <div class="card settings-full">
             <h2>Bộ nhớ học AI</h2>
-            <p id="learningStatus" class="muted">AI học từ ghi chú này và các câu trả lời nhân viên đã gửi từ gợi ý AI.</p>
+            <p id="learningStatus" class="muted">AI học từ ghi chú này, từ mục Train AI nội bộ và từ các câu trả lời tốt mà nhân viên đã chốt lưu vào bộ nhớ.</p>
             <div class="field"><span>Kiến thức shop để AI học</span><textarea id="learningNotes" placeholder="Chính sách, cách xưng hô, quy trình xử lý..."></textarea></div>
             <button class="btn primary" id="saveLearningBtn">Lưu bộ nhớ AI</button>
           </div>
@@ -156,12 +171,30 @@
           <div class="channels-workspace-panel">
             <div id="channel-zalo" class="channel-workspace active">
               <div class="grid">
+                <div class="card settings-full" id="zaloLocalCard">
+                  <div class="settings-card-head">
+                    <div>
+                      <h2>Quản lý tài khoản Zalo</h2>
+                      <p class="muted">Theo dõi trạng thái tài khoản, mở trình quản lý local để thêm hoặc bật/tắt tài khoản, rồi đồng bộ lại về Chat Worker.</p>
+                    </div>
+                  </div>
+                  <p id="zaloLocalStatus" class="muted">Đang kiểm tra Zalo local...</p>
+                  <div id="zaloAccountSummary" class="settings-status-grid"></div>
+                  <div id="zaloSchedulerStatus" class="settings-status-grid"></div>
+                  <div id="zaloSafeMode" class="settings-zalo-mode"></div>
+                  <div class="field"><span>Quét Zalo tự động: <b id="zaloScanValue">--</b> giây</span><input id="zaloScanSeconds" type="range" min="15" max="3600" step="5" value="30"></div>
+                  <div id="zaloSlotStatus" class="chips settings-spaced"></div>
+                  <div class="row settings-spaced"><button class="btn primary" id="addZaloAccountBtn" type="button">Mở trình quản lý tài khoản Zalo</button><button class="btn" id="saveZaloLocalBtn">Lưu và bật Zalo local</button><button class="btn" id="syncZaloHistoryBtn">Đồng bộ lịch sử Zalo</button></div>
+                  <p class="settings-note settings-zalo-manager-note">Website chỉ theo dõi trạng thái. Thêm tài khoản mới hoặc bật/tắt tài khoản thực hiện trong trình quản lý Zalo local.</p>
+                  <div id="zaloAccountAiRows" class="settings-zalo-list"></div>
+                  <p id="zaloHistoryResult" class="muted"></p>
+                </div>
                 <div class="card">
                   <h2>Tự trả lời Zalo</h2>
-                  <p class="muted">Cấu hình nội dung AI và bật các luồng tự động cho Zalo tại đây.</p>
+                  <p class="muted">Cấu hình cách AI trả lời Zalo và bật các luồng tự động an toàn tại đây.</p>
                   <div id="zaloAutoRuleStatus" class="settings-status-grid"></div>
                   <div class="settings-zalo-config">
-                    <div class="field"><span>Chế độ dùng AI Zalo</span><select id="zaloReplyMode"><option value="suggest_only">Chỉ soạn gợi ý để nhân viên gửi</option><option value="reviewed_auto_ready">Đã sẵn sàng bật tự gửi sau kiểm duyệt</option></select></div>
+                    <div class="field"><span>Chế độ dùng AI Zalo</span><select id="zaloReplyMode"><option value="suggest_only">Chỉ soạn nháp để nhân viên xem lại</option><option value="reviewed_auto_ready">Đủ điều kiện thì cho tự gửi</option></select></div>
                     <div class="field"><span>Cách xưng hô và giọng trả lời</span><input id="zaloReplyStyle" placeholder="Ví dụ: lịch sự, gọi khách là anh/chị, xưng em, không dùng emoji."></div>
                     <div class="field"><span>Câu chào khi có bạn mới</span><textarea id="zaloWelcomeTemplate" class="settings-textarea-compact" placeholder="Mẫu câu chào bạn mới. Có thể dùng {name} để thay tên khách."></textarea></div>
                     <div class="field"><span>Câu trả lời khi khách nhắn trước</span><textarea id="zaloFirstInboundTemplate" class="settings-textarea-compact" placeholder="Mẫu câu đầu tiên khi khách nhắn vào Zalo. Có thể dùng {name}."></textarea></div>
@@ -173,10 +206,9 @@
                     </div>
                     <p id="zaloConfigStatus" class="settings-note">Chưa đọc cấu hình Zalo AI.</p>
                     <div class="row">
-                      <button class="btn primary" id="saveZaloAiConfigBtn">Lưu và bật toàn bộ Zalo</button>
+                      <button class="btn primary" id="saveZaloAiConfigBtn">Lưu và bật tự trả lời Zalo</button>
                     </div>
                   </div>
-                  <div id="zaloAccountAiRows" class="settings-zalo-list"></div>
                   <div class="row"><button class="btn danger" id="disableZaloAutoReplyBtn">Tắt tự trả lời Zalo</button></div>
                 </div>
                 <div class="card">
@@ -197,17 +229,6 @@
                     <div class="field"><span>Trên</span><input id="automationBrowserTop" type="number" min="0" max="1400" value="0"></div>
                   </div>
                   <p class="settings-note">Automation luôn mở visible để theo dõi thao tác. Chế độ nhỏ/góc màn hình giúp không che vùng làm việc chính.</p>
-                </div>
-                <div class="card" id="zaloLocalCard">
-                  <h2>Kết nối Zalo</h2>
-                  <p id="zaloLocalStatus" class="muted">Đang kiểm tra Zalo local...</p>
-                  <div id="zaloAccountSummary" class="settings-status-grid"></div>
-                  <div id="zaloSchedulerStatus" class="settings-status-grid"></div>
-                  <div id="zaloSafeMode" class="settings-zalo-mode"></div>
-                  <div class="field"><span>Quét Zalo tự động: <b id="zaloScanValue">--</b> giây</span><input id="zaloScanSeconds" type="range" min="15" max="3600" step="5" value="30"></div>
-                  <div id="zaloSlotStatus" class="chips settings-spaced"></div>
-                  <div class="row"><button class="btn primary" id="saveZaloLocalBtn">Lưu và bật Zalo</button><button class="btn" id="addZaloAccountBtn" type="button">Thêm tài khoản Zalo</button><button class="btn" id="syncZaloHistoryBtn">Đồng bộ lịch sử Zalo</button></div>
-                  <p id="zaloHistoryResult" class="muted"></p>
                 </div>
               </div>
             </div>
@@ -247,13 +268,13 @@
                   <div class="settings-card-head">
                     <div>
                       <h2>Cấu hình AI WhatsApp</h2>
-                      <p class="muted">AI chỉ soạn gợi ý theo Core. Tự gửi vẫn khóa vì WhatsApp đang dùng browser helper.</p>
+                      <p class="muted">AI có thể soạn câu trả lời theo dữ liệu đã kiểm. Tự gửi hiện chưa bật vì WhatsApp vẫn đi qua browser helper.</p>
                     </div>
                     <span class="badge warn" id="whatsappAiConfigBadge">Chưa cấu hình</span>
                   </div>
                   <div class="field"><span>Cách xưng hô và giọng trả lời</span><input id="whatsappReplyStyle" placeholder="Ví dụ: lịch sự, gọi khách là anh/chị, xưng em"></div>
                   <div class="field"><span>Câu chào đầu</span><textarea id="whatsappWelcomeTemplate" class="settings-textarea-compact" placeholder="Mẫu chào đầu tiên. Có thể dùng {name}."></textarea></div>
-                  <div class="field"><span>Nội dung train AI riêng cho WhatsApp</span><textarea id="whatsappTrainingNotes" placeholder="Chính sách, mẫu câu, điều cần tránh, điểm phải hỏi lại trước khi gợi ý..."></textarea></div>
+                  <div class="field"><span>Nội dung train AI riêng cho WhatsApp</span><textarea id="whatsappTrainingNotes" placeholder="Chính sách, mẫu câu, điều cần tránh, điểm phải hỏi lại trước khi trả lời..."></textarea></div>
                   <p id="whatsappAiConfigStatus" class="settings-note">Chưa đọc cấu hình AI WhatsApp.</p>
                   <button class="btn primary" id="saveWhatsappAiConfigBtn">Lưu cấu hình AI WhatsApp</button>
                 </div>
@@ -377,25 +398,11 @@
           </div>
         </div>
       </section>
-      <section id="advanced" class="tab">
-        <div class="grid">
-          <div class="card">
-            <h2>Dữ liệu lưu trữ</h2>
-            <table class="table"><tbody><tr><td>Dữ liệu gốc từ sàn</td><td>30 ngày</td></tr><tr><td>Tệp đính kèm chat</td><td>90 ngày</td></tr><tr><td>Bản xuất AI</td><td>180 ngày</td></tr><tr><td>Bản xuất hội thoại</td><td>365 ngày</td></tr></tbody></table>
-            <p class="settings-spaced"><button class="btn" id="exportKbBtn">Xuất bộ nhớ AI ngay</button></p>
-          </div>
-          <div class="card">
-            <h2>Thống kê dữ liệu</h2>
-            <div id="dbStats" class="chips settings-spaced"></div>
-            <p><button class="btn" id="cleanupBtn">Xóa dữ liệu phụ trợ cũ</button></p>
-          </div>
-          <div class="card danger-zone settings-full">
-            <h2>Nguy hiểm</h2>
-            <div class="split"><label class="field"><span>Gõ XAC NHAN để reset</span><input id="resetConfirm"></label><button class="btn danger" id="resetBtn" disabled>Reset cài đặt</button></div>
-          </div>
-        </div>
-      </section>
     </main>
+  </div>
+  </section>
+      </main>
+    </div>
   </div>
   <div id="toast" class="toast" hidden></div>
   <script src="/js/dashboard/chat-settings-agent.js?v=zalo-accounts-enable-20260612b" defer></script>
@@ -405,5 +412,6 @@
   <script src="/js/dashboard/chat-settings-marketplace-automation.js?v=marketplace-chat-automation-20260611a" defer></script>
   <script src="/js/dashboard/chat/settings-channels.js?v=zalo-accounts-enable-20260612b" defer></script>
   <script src="/js/dashboard/chat-settings.js?v=zalo-accounts-enable-20260612b" defer></script>
+  <script src="/layout/shell-loader.js" defer></script>
 </body>
 </html>

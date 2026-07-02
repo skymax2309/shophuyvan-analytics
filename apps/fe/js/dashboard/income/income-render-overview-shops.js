@@ -75,7 +75,7 @@ function populateIncomeShopOptions(rows = []) {
     const name = row.shop || row.api_shop_id || ''
     if (name && !byName.has(name)) byName.set(name, row)
   })
-  select.innerHTML = '<option value="">Tất cả shop Shopee API</option>' + [...byName.values()].map(row => {
+  select.innerHTML = '<option value="">Tất cả shop</option>' + [...byName.values()].map(row => {
     const name = row.shop || row.api_shop_id || ''
     const label = `${name}${row.api_shop_id ? ` - ${row.api_shop_id}` : ''}`
     return `<option value="${incomeEscape(name)}">${incomeEscape(label)}</option>`
@@ -84,7 +84,7 @@ function populateIncomeShopOptions(rows = []) {
 }
 
 function incomeSelectShop(shop) {
-  // ID report/statement của Shopee gắn theo từng shop, nên khi kiểm tra phải chọn đúng shop đã tạo ID.
+  // Mã báo cáo/sao kê gắn theo từng shop, nên khi kiểm tra phải chọn đúng shop đã tạo mã.
   const name = String(shop || '').trim()
   const select = incomeEl('incomeShop')
   if (!name || !select) return
@@ -95,11 +95,11 @@ function renderIncomeKpis(summary = {}, data = {}) {
   const box = incomeEl('incomeKpiGrid')
   if (!box) return
   const items = [
-    { label: 'Chờ đơn hoàn tất', value: incomeShort(summary.pending_amount), sub: incomeMoney(summary.pending_amount), hint: 'Pending: tiền của đơn chưa đủ điều kiện ghi nhận hoặc còn chờ hoàn tất.', tone: 'orange' },
-    { label: 'Chờ Shopee giải ngân', value: incomeShort(summary.to_release_amount), sub: incomeMoney(summary.to_release_amount), hint: 'To Release: Shopee đã xác nhận nhưng chưa release vào số dư.', tone: 'purple' },
-    { label: 'Đã ghi nhận', value: incomeShort(summary.released_amount), sub: incomeMoney(summary.released_amount), hint: 'Released: tiền đã được Shopee release/ghi nhận theo snapshot hiện tại.', tone: 'green' },
-    { label: 'Tổng số dư hiện tại', value: incomeShort(summary.total_amount), sub: incomeMoney(summary.total_amount), hint: 'Tổng snapshot = Chờ đơn hoàn tất + Chờ giải ngân + Đã ghi nhận.', tone: 'blue' },
-    { label: 'Shop API thành công', value: `${Number(data.ok_count || 0)}/${Number(data.shop_count || 0)}`, sub: incomeStatusLabel(data.income_status), hint: 'Số shop gọi Shopee Payment API thành công trong lần tải này.', tone: 'teal' }
+    { label: 'Chờ đơn hoàn tất', value: incomeShort(summary.pending_amount), sub: incomeMoney(summary.pending_amount), hint: 'Tiền của đơn chưa đủ điều kiện ghi nhận hoặc đang chờ hoàn tất.', tone: 'orange' },
+    { label: 'Chờ Shopee giải ngân', value: incomeShort(summary.to_release_amount), sub: incomeMoney(summary.to_release_amount), hint: 'Shopee đã xác nhận nhưng chưa chuyển tiền vào số dư.', tone: 'purple' },
+    { label: 'Đã ghi nhận', value: incomeShort(summary.released_amount), sub: incomeMoney(summary.released_amount), hint: 'Tiền đã được Shopee chuyển và ghi nhận trong số dư hiện tại.', tone: 'green' },
+    { label: 'Tổng số dư hiện tại', value: incomeShort(summary.total_amount), sub: incomeMoney(summary.total_amount), hint: 'Gồm tiền chờ đơn hoàn tất, chờ giải ngân và đã ghi nhận.', tone: 'blue' },
+    { label: 'Shop có dữ liệu', value: `${Number(data.ok_count || 0)}/${Number(data.shop_count || 0)}`, sub: incomeStatusLabel(data.income_status), hint: 'Số shop lấy được số dư doanh thu trong lần tải này.', tone: 'teal' }
   ]
   box.innerHTML = items.map(item => `
     <div class="income-kpi ${item.tone}">
@@ -116,16 +116,16 @@ function renderIncomeShops(rows = []) {
   const summary = incomeEl('incomeShopSummary')
   if (!list) return
   const okRows = rows.filter(row => row.ok)
-  if (summary) summary.textContent = `${okRows.length.toLocaleString('vi-VN')}/${rows.length.toLocaleString('vi-VN')} shop OK`
+  if (summary) summary.textContent = `${okRows.length.toLocaleString('vi-VN')}/${rows.length.toLocaleString('vi-VN')} shop có dữ liệu`
   if (!rows.length) {
-    list.innerHTML = '<div class="income-empty">Chưa có shop Shopee API để kiểm tra số dư.</div>'
+    list.innerHTML = '<div class="income-empty">Chưa có shop Shopee để kiểm tra số dư.</div>'
     return
   }
   list.innerHTML = rows.map(row => `
     <div class="income-shop-card ${row.ok ? 'ok' : 'error'}">
       <div class="income-shop-head">
         <b>${incomeEscape(row.shop || 'Shop Shopee')}</b>
-        <span>${row.ok ? 'API OK' : 'Lỗi API'}</span>
+        <span>${row.ok ? 'Đã kết nối' : 'Cần kiểm tra'}</span>
       </div>
       ${row.ok ? `
         <div class="income-shop-money">
@@ -133,9 +133,9 @@ function renderIncomeShops(rows = []) {
           <div><span>Chờ Shopee giải ngân</span><b>${incomeMoney(row.to_release_amount)}</b></div>
           <div><span>Đã ghi nhận</span><b>${incomeMoney(row.released_amount)}</b></div>
         </div>
-        <small>${row.latest_payout_date ? `Payout gần nhất: ${incomeEscape(row.latest_payout_date)} · ` : ''}Request ${incomeEscape(row.request_id || '')}</small>
+        <small>${row.latest_payout_date ? `Lần chi trả gần nhất: ${incomeEscape(row.latest_payout_date)}` : 'Đã cập nhật số dư hiện tại'}</small>
       ` : `
-        <p>${incomeEscape(row.message || row.error || 'Không lấy được income overview')}</p>
+        <p>${incomeEscape(incomeReadableMessage(row.message || row.error || 'Chưa lấy được số dư doanh thu của shop này'))}</p>
       `}
     </div>
   `).join('')
@@ -153,14 +153,14 @@ function renderIncomeDetailRows(data = {}, append = false) {
     moreBtn.hidden = !incomeState.detailCursor
     moreBtn.textContent = incomeState.detailCursor ? 'Tải trang tiếp' : 'Hết dữ liệu'
   }
-  const okText = `${Number(data.ok_count || 0)}/${Number(data.shop_count || 0)} shop OK`
+  const okText = `${Number(data.ok_count || 0)}/${Number(data.shop_count || 0)} shop có dữ liệu`
   const statusText = incomeStatusLabel(data.income_status)
   const visibleAmount = incomeState.detailRows.reduce((sum, row) => sum + Number(row.amount || 0), 0)
   const sumText = ` · Tổng dòng đang xem ${incomeMoney(visibleAmount)}`
   if (summary) summary.textContent = `${statusText} · ${incomeState.detailRows.length} dòng · ${okText}${sumText}`
 
   if (!incomeState.detailRows.length) {
-    const errors = (data.shops || []).filter(row => !row.ok).map(row => `${row.shop}: ${row.message || row.error}`).join(' | ')
+    const errors = (data.shops || []).filter(row => !row.ok).map(row => `${row.shop}: ${incomeReadableMessage(row.message || row.error)}`).join(' | ')
     tbody.innerHTML = `<tr><td colspan="8" class="income-detail-empty">${incomeEscape(errors || 'Chưa có chi tiết thu nhập trong bộ lọc này.')}</td></tr>`
     return
   }
@@ -194,14 +194,14 @@ function renderIncomeBillingRows(data = {}, append = false) {
     moreBtn.hidden = !incomeState.billingCursor
     moreBtn.textContent = incomeState.billingCursor ? 'Tải trang tiếp' : 'Hết dữ liệu'
   }
-  const okText = `${Number(data.ok_count || 0)}/${Number(data.shop_count || 0)} shop OK`
+  const okText = `${Number(data.ok_count || 0)}/${Number(data.shop_count || 0)} shop có dữ liệu`
   const typeText = String(data.billing_transaction_info_type || '1') === '2' ? 'Đã ghi nhận' : 'Chờ Shopee giải ngân'
   const visibleAmount = incomeState.billingRows.reduce((sum, row) => sum + Number(row.amount || 0), 0)
   if (summary) summary.textContent = `${typeText} · ${incomeState.billingRows.length} dòng · ${okText} · Tổng ${incomeMoney(visibleAmount)}`
 
   if (!incomeState.billingRows.length) {
     const errors = (data.shops || []).filter(row => !row.ok).map(row => `${row.shop}: ${incomeReadableMessage(row.message || row.error)}`).join(' | ')
-    tbody.innerHTML = `<tr><td colspan="8" class="income-detail-empty">${incomeEscape(errors || 'Chưa có billing transaction trong bộ lọc này.')}</td></tr>`
+    tbody.innerHTML = `<tr><td colspan="8" class="income-detail-empty">${incomeEscape(errors || 'Chưa có khoản ghi nhận trong bộ lọc này.')}</td></tr>`
     return
   }
 
@@ -231,13 +231,13 @@ function renderIncomePayoutRows(data = {}, append = false) {
     moreBtn.hidden = !incomeState.payoutCursor
     moreBtn.textContent = incomeState.payoutCursor ? 'Tải trang tiếp' : 'Hết dữ liệu'
   }
-  const okText = `${Number(data.ok_count || 0)}/${Number(data.shop_count || 0)} shop OK`
+  const okText = `${Number(data.ok_count || 0)}/${Number(data.shop_count || 0)} shop có dữ liệu`
   const visibleAmount = incomeState.payoutRows.reduce((sum, row) => sum + Number(row.payout_amount || 0), 0)
-  if (summary) summary.textContent = `${incomeState.payoutRows.length} payout · ${okText} · Tổng ${incomeMoney(visibleAmount)}`
+  if (summary) summary.textContent = `${incomeState.payoutRows.length} lần chi trả · ${okText} · Tổng ${incomeMoney(visibleAmount)}`
 
   if (!incomeState.payoutRows.length) {
     const errors = (data.shops || []).filter(row => !row.ok).map(row => `${row.shop}: ${incomeReadableMessage(row.message || row.error)}`).join(' | ')
-    tbody.innerHTML = `<tr><td colspan="9" class="income-detail-empty">${incomeEscape(errors || 'Chưa có payout trong bộ lọc này.')}</td></tr>`
+    tbody.innerHTML = `<tr><td colspan="9" class="income-detail-empty">${incomeEscape(errors || 'Chưa có chi trả trong bộ lọc này.')}</td></tr>`
     return
   }
 
@@ -245,7 +245,7 @@ function renderIncomePayoutRows(data = {}, append = false) {
     const amount = Number(row.payout_amount || 0)
     const id = String(row.encrypted_payout_id || '').replace(/[^\w-]/g, '')
     const action = id
-      ? `<button type="button" class="income-mini-btn" onclick="useIncomePayoutId(${incomeInlineString(id)})">Dùng ID billing</button>`
+      ? `<button type="button" class="income-mini-btn" onclick="useIncomePayoutId(${incomeInlineString(id)})">Dùng mã chi trả</button>`
       : '-'
     return `
       <tr>
@@ -276,14 +276,14 @@ function renderIncomeWalletRows(data = {}, append = false) {
     moreBtn.hidden = !incomeState.walletMore
     moreBtn.textContent = incomeState.walletMore ? 'Tải trang tiếp' : 'Hết dữ liệu'
   }
-  const okText = `${Number(data.ok_count || 0)}/${Number(data.shop_count || 0)} shop OK`
+  const okText = `${Number(data.ok_count || 0)}/${Number(data.shop_count || 0)} shop có dữ liệu`
   const totalAmount = incomeState.walletRows.reduce((sum, row) => sum + Number(row.amount || 0), 0)
   if (summary) {
     summary.textContent = `${incomeState.walletRows.length} dòng · ${okText} · Tổng ${incomeMoney(totalAmount)}`
   }
 
   if (!incomeState.walletRows.length) {
-    const errors = (data.shops || []).filter(row => !row.ok).map(row => `${row.shop}: ${row.message || row.error}`).join(' | ')
+    const errors = (data.shops || []).filter(row => !row.ok).map(row => `${row.shop}: ${incomeReadableMessage(row.message || row.error)}`).join(' | ')
     tbody.innerHTML = `<tr><td colspan="9" class="income-detail-empty">${incomeEscape(errors || 'Chưa có giao dịch ví trong bộ lọc này.')}</td></tr>`
     return
   }
@@ -315,13 +315,13 @@ function renderIncomeEscrowRows(data = {}) {
   if (!tbody) return
   const rows = data.escrows || []
   incomeState.escrowRows = rows
-  const okText = `${Number(data.ok_count || 0)}/${Number(data.shop_count || 0)} shop OK`
+  const okText = `${Number(data.ok_count || 0)}/${Number(data.shop_count || 0)} shop có dữ liệu`
   const totalAmount = rows.reduce((sum, row) => sum + Number(row.payout_amount || 0), 0)
   if (summary) summary.textContent = `${rows.length} dòng · ${okText} · Tổng ${incomeMoney(totalAmount)}`
 
   if (!rows.length) {
     const errors = (data.shops || []).filter(row => !row.ok).map(row => `${row.shop}: ${incomeReadableMessage(row.message || row.error)}`).join(' | ')
-    tbody.innerHTML = `<tr><td colspan="5" class="income-detail-empty">${incomeEscape(errors || 'Chưa có escrow trong bộ lọc này.')}</td></tr>`
+    tbody.innerHTML = `<tr><td colspan="5" class="income-detail-empty">${incomeEscape(errors || 'Chưa có đối soát trong bộ lọc này.')}</td></tr>`
     return
   }
 
@@ -348,12 +348,12 @@ function renderIncomeEscrowDetailRows(data = {}) {
   if (!tbody) return
   const rows = data.details || []
   incomeState.escrowDetailRows = rows
-  const okText = `${Number(data.ok_count || 0)}/${Number(data.shop_count || 0)} shop OK`
+  const okText = `${Number(data.ok_count || 0)}/${Number(data.shop_count || 0)} shop có dữ liệu`
   if (summary) summary.textContent = `${rows.length} dòng · ${okText} · Thực nhận ${incomeMoney(data.summary?.escrow_amount || 0)}`
 
   if (!rows.length) {
     const errors = (data.shops || []).filter(row => !row.ok).map(row => `${row.shop}: ${incomeReadableMessage(row.message || row.error)}`).join(' | ')
-    tbody.innerHTML = `<tr><td colspan="9" class="income-detail-empty">${incomeEscape(errors || data.message || 'Chưa có chi tiết escrow.')}</td></tr>`
+    tbody.innerHTML = `<tr><td colspan="9" class="income-detail-empty">${incomeEscape(errors || incomeReadableMessage(data.message) || 'Chưa có chi tiết đối soát.')}</td></tr>`
     return
   }
 

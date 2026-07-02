@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { resolve } from 'node:path'
+import { pathToFileURL } from 'node:url'
 import { writeLine } from './test-output.mjs'
 
 const root = resolve(import.meta.dirname, '..')
@@ -9,7 +10,10 @@ const read = relativePath => readFileSync(resolve(root, relativePath), 'utf8')
 const appMigration = read('apps/worker-api/migrations/20260612_product_core_api_workflow.sql')
 const docsMigration = read('docs/migrations/013_product_core_api_workflow.sql')
 const schemaMigration = read('apps/worker-api/migrations/20260612_product_core_ai_schema.sql')
+const autoflowMigration = read('apps/worker-api/migrations/20260701_product_dna_knowledge_autoflow.sql')
+const docsAutoflowMigration = read('docs/migrations/016_product_dna_knowledge_autoflow.sql')
 assert.equal(docsMigration, appMigration, 'docs migration must mirror app migration')
+assert.equal(docsAutoflowMigration, autoflowMigration, 'docs autoflow migration must mirror app migration')
 
 for (const sql of [appMigration, docsMigration]) {
   const lower = sql.toLowerCase()
@@ -22,10 +26,19 @@ for (const sql of [appMigration, docsMigration]) {
 }
 
 assert.match(schemaMigration.toLowerCase(), /dna_version text/, 'visual DNA version must be stored as dna-vN text')
+const lowerAutoflow = autoflowMigration.toLowerCase()
+assert.doesNotMatch(lowerAutoflow, /\bdrop\s+(table|index|column)\b/, 'autoflow migration must not drop objects')
+assert.doesNotMatch(lowerAutoflow, /\bdelete\s+from\b/, 'autoflow migration must not delete data')
+assert.match(lowerAutoflow, /source_visual_dna_id integer/, 'autoflow migration must add source_visual_dna_id to jobs')
+assert.match(lowerAutoflow, /source_dna_version text/, 'autoflow migration must add source_dna_version to knowledge')
+assert.match(lowerAutoflow, /is_stale integer not null default 0/, 'autoflow migration must add stale marker')
+assert.match(lowerAutoflow, /create table if not exists product_dna_knowledge_sync_state/, 'autoflow migration must add dna knowledge sync state')
 
 const route = read('apps/worker-api/src/routes/product-core/index.js')
 for (const endpoint of [
   '/api/product-core/visual-dna/sync',
+  '/api/product-core/visual-dna/backfill-knowledge',
+  '/api/product-core/visual-dna/backfill-grounding',
   '/api/product-core/unmatched-candidates',
   '/visual-dna',
   '/events',
@@ -42,33 +55,58 @@ assert.match(route, /api\\\/product-core\\\/products\\\/\(\[\^\/\]\+\)\\\/knowle
 assert.match(route, /product_core_auth_required/, 'Product Core routes must reject unauthenticated requests')
 assert.match(route, /PRODUCT_CORE_VISUAL_DNA_SYNC_TOKEN/, 'ImageFlow sync must use a dedicated service token')
 assert.match(route, /getAdminUserFromRequest/, 'Product Knowledge UI writes must use admin auth')
+assert.match(route, /searchParams\.get\('stale'\)/, 'knowledge routes must pass stale filter through to Product Core')
 
 const core = read('apps/worker-api/src/core/products/product-core-workflow.js')
+const aiJobCore = read('apps/worker-api/src/core/products/product-ai-job-core.js')
 const bundleFactCore = read('apps/worker-api/src/core/products/product-knowledge-fact-core.js')
 const bundleCore = read('apps/worker-api/src/core/products/product-core-visual-dna-bundle.js')
+const visualDnaCore = read('apps/worker-api/src/core/products/product-core-visual-dna-core.js')
+const eventCore = read('apps/worker-api/src/core/products/product-core-event-core.js')
 const sourceCore = read('apps/worker-api/src/core/products/product-core-sources.js')
 const unmatchedCore = read('apps/worker-api/src/core/products/product-core-unmatched.js')
+const backfillCore = read('apps/worker-api/src/core/products/product-ai-job-backfill-core.js')
+const groundingBackfillCore = read('apps/worker-api/src/core/products/visual-dna-grounding-backfill.js')
 for (const token of [
   'dna_not_approved',
   'sku_model_conflict',
   'dna_version_content_conflict',
   'visual_dna_sync_idempotent',
   'knowledge_review_required',
+  'knowledge_fanout_failed',
   'pending_review',
   'superseded',
-  'approved_verbatim_type_not_supported'
+  'approved_verbatim_type_not_supported',
+  'source_dna_version',
+  'is_stale',
+  'product_dna_knowledge_sync_state'
 ]) {
   assert(core.includes(token), `core workflow missing ${token}`)
 }
 
 assert.match(core, /normalizeDnaVersion/, 'Core workflow must normalize dna-vN versions from ImageFlow')
-assert.match(core, /approved_by && input\.approved_at \? 'approved'/, 'ImageFlow approved_by/approved_at payload must imply approved status')
-assert.match(core, /reference_images/, 'ImageFlow reference_images must be preserved in visual DNA payload')
+assert.match(core, /fanOutKnowledgeJobsForDna/, 'Core workflow must auto fan-out Product AI jobs after DNA sync')
+assert.match(aiJobCore, /requeueExistingFailedJob/, 'Product AI job core must support retrying failed idempotent jobs')
+assert.match(backfillCore, /listApprovedVisualDnaBackfillCandidates/, 'Backfill core must expose approved DNA candidate listing')
+assert.match(backfillCore, /backfillApprovedVisualDnaKnowledge/, 'Backfill core must expose approved DNA backfill lane')
+assert.match(backfillCore, /backfill_scope_required/, 'Backfill core must protect broad writeback behind explicit scope or confirm_all')
+assert.match(backfillCore, /approved_dna_backfill/, 'Backfill core must tag Product AI jobs with approved_dna_backfill trigger reason')
+assert.match(backfillCore, /sync_counts AS/, 'Backfill core must prefilter unsynced candidates before limit')
+assert.match(backfillCore, /status <> 'failed'/, 'Backfill core must keep failed sync-state rows visible for recovery')
+assert.match(groundingBackfillCore, /backfillVisualDnaGroundingAssets/, 'Grounding backfill core must expose a write lane')
+assert.match(groundingBackfillCore, /listVisualDnaGroundingBackfillCandidates/, 'Grounding backfill core must expose preview lane')
+assert.match(groundingBackfillCore, /grounding_backfill_scope_required/, 'Grounding backfill core must require explicit scope')
+assert.match(groundingBackfillCore, /visual_dna_grounding_backfilled/, 'Grounding backfill core must append visual DNA audit events')
+assert.match(groundingBackfillCore, /source_asset_fetch_failed|source_asset_fetch_upstream_failed/, 'Grounding backfill core must surface fetch failures explicitly')
+assert.match(visualDnaCore, /approved_by && input\.approved_at \? 'approved'/, 'ImageFlow approved_by/approved_at payload must imply approved status')
+assert.match(visualDnaCore, /reference_images/, 'ImageFlow reference_images must be preserved in visual DNA payload')
 assert.match(core, /new Set\(\['installation', 'wiring_diagram'\]\)/, 'approved_verbatim must be limited to installation and wiring_diagram')
 assert.match(core, /bundle_contents/, 'Product Core workflow must support bundle_contents facts')
 assert.match(core, /transitionKnowledge\(env, id, \['draft'\], 'pending_review'/, 'submit review must start from draft')
 assert.match(core, /transitionKnowledge\(env, id, \['pending_review'\], 'approved'/, 'approve must start from pending_review')
 assert.match(core, /transitionKnowledge\(env, id, \['pending_review'\], 'rejected'/, 'reject must start from pending_review')
+assert.match(visualDnaCore, /normalizeDnaInput/, 'Visual DNA helpers must live in a dedicated core module')
+assert.match(eventCore, /INSERT INTO product_knowledge_events/, 'Product Core event writer must live in dedicated event module')
 assert.match(bundleFactCore, /included_items/, 'bundle fact helper must normalize included items')
 assert.match(bundleFactCore, /excluded_items/, 'bundle fact helper must normalize excluded items')
 assert.match(bundleFactCore, /operator_note/, 'bundle fact helper must normalize operator note')
@@ -82,6 +120,7 @@ assert.match(bundleCore, /approveProductKnowledge/, 'Approved bundled Knowledge 
 assert.match(bundleCore, /BUNDLE_TYPES = new Set\(\['installation', 'wiring_diagram'\]\)/, 'Bundled approved-verbatim Knowledge must be limited to installation/wiring diagrams')
 assert.match(route, /syncApprovedVisualDnaBundle/, 'Visual DNA sync route must call bundle-aware handler')
 assert.match(route, /knowledgeSourcesMatch/, 'Product Knowledge route must expose source assets')
+assert.match(route, /visualDnaGroundingIdFromPath/, 'Product Core route must keep grounding path parser guard')
 assert.match(sourceCore, /product_knowledge_sources/, 'Product Knowledge source API must persist source rows')
 assert.match(sourceCore, /source_uri_or_file_key_required/, 'Product Knowledge source API must require a URL or file key')
 assert.match(sourceCore, /uploadProductKnowledgeSource/, 'Product Knowledge source API must support direct R2 upload')
@@ -121,6 +160,7 @@ assert(page.includes('pkBundleExcludedInput'), 'Product Knowledge page missing e
 assert(!page.includes('payload') && !page.includes('endpoint') && !page.includes('read-model'), 'Product Knowledge page must not expose technical words')
 
 const ui = read('apps/fe/js/product-knowledge/product-knowledge.js')
+const bundleUi = read('apps/fe/js/product-knowledge/product-knowledge-bundle.js')
 assert(ui.includes('/api/product-core/knowledge'), 'Product Knowledge UI must call knowledge API')
 assert(ui.includes('/api/product-core/products/'), 'Product Knowledge UI must call product scoped API')
 assert(ui.includes('/api/product-core/unmatched-candidates'), 'Product Knowledge UI must call unmatched candidate queue API')
@@ -129,9 +169,40 @@ assert(ui.includes('/sources/upload'), 'Product Knowledge UI must call direct so
 assert(ui.includes('FormData'), 'Product Knowledge UI must upload multipart form data')
 assert(ui.includes('10 * 1024 * 1024'), 'Product Knowledge UI must reject files larger than 10MB')
 assert(ui.includes('image/jpeg'), 'Product Knowledge UI must validate image types before upload')
-assert(ui.includes('bundle_contents'), 'Product Knowledge UI must expose bundle_contents type handling')
+assert(bundleUi.includes('bundle_contents'), 'Product Knowledge UI must expose bundle_contents type handling')
 assert(ui.includes('pkBundleIncludedInput'), 'Product Knowledge UI must read included bundle facts input')
 assert(ui.includes('Đang xử lý...'), 'Product Knowledge UI must disable actions with loading text')
 assert(!ui.includes('alert(') && !ui.includes('confirm('), 'Product Knowledge UI must not use native alert/confirm')
+
+const { handleProductCore } = await import(pathToFileURL(resolve(root, 'apps/worker-api/src/routes/product-core/index.js')).href)
+const fakeDb = {
+  prepare() {
+    return {
+      bind() { return this },
+      first: async () => null,
+      all: async () => ({ results: [] }),
+      run: async () => ({ success: true })
+    }
+  }
+}
+const testSyncCredential = 'local-fixture-sync-auth'
+const testSyncAuthorization = ['Bearer', testSyncCredential].join(' ')
+const groundingResponse = await handleProductCore(
+  new Request('https://worker.local/api/product-core/visual-dna/67/grounding', {
+    headers: { Authorization: testSyncAuthorization }
+  }),
+  {
+    PRODUCT_CORE_VISUAL_DNA_SYNC_TOKEN: testSyncCredential,
+    DB: fakeDb
+  },
+  {},
+  async () => null
+)
+assert.equal(groundingResponse.status, 404, 'Grounding route should resolve to handler before DB lookup')
+assert.deepEqual(
+  await groundingResponse.json(),
+  { ok: false, error: 'visual_dna_not_found' },
+  'Grounding route should not fall through to endpoint_not_supported'
+)
 
 writeLine('Product Core workflow smoke passed')

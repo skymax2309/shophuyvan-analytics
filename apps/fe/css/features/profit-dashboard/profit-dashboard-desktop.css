@@ -1,0 +1,33 @@
+.shv-profit-workspace-page .col2 {
+  grid-template-columns: 1fr 1fr;
+}
+
+.shv-profit-workspace-page .col3 {
+  grid-template-columns: 1fr 1fr 1fr;
+}
+
+.shv-profit-workspace-page .calc-inputs {
+  grid-template-columns: 1fr 1fr 1fr auto;
+}
+
+.shv-profit-workspace-page .monthly-kpi-grid {
+  grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
+}
+
+.shv-profit-workspace-page .return-ledger-grid {
+  grid-template-columns: repeat(auto-fit, minmax(160px, 1fr));
+}
+
+.shv-profit-workspace-page .return-ledger-row {
+  grid-template-columns: 1.25fr 1fr auto;
+  align-items: center;
+}
+
+.shv-profit-workspace-page .profit-target-controls {
+  flex-direction: row;
+  align-items: center;
+}
+
+.shv-profit-workspace-page .profit-switcher {
+  width: auto;
+}

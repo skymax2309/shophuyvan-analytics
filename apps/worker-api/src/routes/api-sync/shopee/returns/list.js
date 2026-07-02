@@ -1,3 +1,5 @@
+import { guardMarketplaceWorkflowRollback, mutateOrderWorkflowState } from '../../../../core/orders/status-mutation-core.js'
+
 export function installApiSyncShopeeReturnsList(core) {
   const SHOPEE_RETURNS_GET_RETURN_DETAIL_PATH = core.SHOPEE_RETURNS_GET_RETURN_DETAIL_PATH
   const SHOPEE_RETURNS_GET_RETURN_LIST_PATH = core.SHOPEE_RETURNS_GET_RETURN_LIST_PATH
@@ -344,34 +346,44 @@ export function installApiSyncShopeeReturnsList(core) {
     const updates = [...byOrder.values()]
     if (!updates.length) return 0
     let updated = 0
-    for (let i = 0; i < updates.length; i += 50) {
-      const chunk = updates.slice(i, i + 50)
-      await env.DB.batch(chunk.map(row => env.DB.prepare(`
-        UPDATE orders_v2
-        SET oms_status = 'RETURN',
-            order_type = 'return',
-            shipping_status = CASE
-              WHEN COALESCE(return_received_at, '') != '' OR shipping_status = 'LOGISTICS_RETURN_PACKAGE_RECEIVED'
-                THEN 'LOGISTICS_RETURN_PACKAGE_RECEIVED'
-              ELSE ?
-            END,
-            tracking_number = CASE WHEN ? != '' THEN ? ELSE tracking_number END,
-            cancel_reason = CASE WHEN ? != '' THEN ? ELSE cancel_reason END,
-            source_mode = 'api_sync',
-            source_detail = ?,
-            source_updated_at = datetime('now', '+7 hours'),
-            oms_updated_at = datetime('now', '+7 hours')
+    for (const row of updates) {
+      const current = await env.DB.prepare(`
+        SELECT *
+        FROM orders_v2
         WHERE order_id = ?
-      `).bind(
-        row.shipping_status,
-        row.tracking_number,
-        row.tracking_number,
-        row.reason,
-        row.reason,
-        row.source_detail,
-        row.order_id
-      )))
-      updated += chunk.length
+        LIMIT 1
+      `).bind(row.order_id).first()
+      if (!current) continue
+      const alreadyReceived = cleanText(current.return_received_at) || cleanText(current.shipping_status) === 'LOGISTICS_RETURN_PACKAGE_RECEIVED'
+      const requested = {
+        oms_status: 'RETURN',
+        shipping_status: alreadyReceived ? 'LOGISTICS_RETURN_PACKAGE_RECEIVED' : row.shipping_status
+      }
+      if (row.tracking_number) requested.tracking_number = row.tracking_number
+      const extraColumns = {
+        source_mode: 'api_sync',
+        source_detail: row.source_detail
+      }
+      if (row.reason) extraColumns.cancel_reason = row.reason
+      const mutation = await mutateOrderWorkflowState(env, {
+        orderId: row.order_id,
+        source: 'returns.applyReturnLedgerRows',
+        reason: 'marketplace_return_reverse_sync',
+        requested,
+        extraColumns,
+        extraRawSets: [
+          "source_updated_at = datetime('now', '+7 hours')"
+        ],
+        guard: ({ row: currentRow, next }) => guardMarketplaceWorkflowRollback(currentRow, next),
+        metadata: {
+          platform: row.platform,
+          shop: row.shop,
+          tracking_number: row.tracking_number,
+          source_detail: row.source_detail,
+          reverse_reason: row.reason
+        }
+      })
+      if (mutation.ok && mutation.changed) updated += 1
     }
     return updated
   }

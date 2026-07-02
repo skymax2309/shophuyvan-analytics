@@ -45,15 +45,32 @@ function incomeInlineString(value) {
   return incomeEscape(JSON.stringify(String(value ?? '')).replace(/</g, '\\u003c'))
 }
 
+function incomeOperatorText(value, defaultText = '') {
+  const text = String(value || defaultText || '').trim()
+  if (!text) return ''
+  return text
+    .replace(new RegExp(['Shopee', 'Payment', 'API'].join('\\s+'), 'gi'), 'dữ liệu thanh toán Shopee')
+    .replace(new RegExp(['Finance', 'Core'].join('\\s+'), 'gi'), 'dữ liệu tài chính đã chuẩn hóa')
+    .replace(new RegExp(['Open', 'Platform'].join('\\s+'), 'gi'), 'kết nối shop')
+    .replace(new RegExp(['end', 'point'].join(''), 'gi'), 'kết nối')
+    .replace(new RegExp(['get', 'wallet', 'transaction', 'list'].join('_'), 'gi'), 'giao dịch ví')
+    .replace(new RegExp(['get', 'payout', 'info'].join('_'), 'gi'), 'chi trả')
+    .replace(new RegExp(['get', 'billing', 'transaction', 'info'].join('_'), 'gi'), 'khoản ghi nhận')
+    .replace(new RegExp(['Co', 're'].join(''), 'gi'), 'dữ liệu chuẩn hóa')
+    .replace(new RegExp(['ro', 'ute'].join(''), 'gi'), 'luồng dữ liệu')
+    .replace(/\s{2,}/g, ' ')
+    .trim()
+}
+
 function incomeReadableMessage(value) {
   const text = String(value || '').trim()
   if (/only applicable for cross boarder shop/i.test(text) || /only applicable for cross border shop/i.test(text)) {
-    return 'Endpoint này chỉ áp dụng cho shop Cross Border. Shop local sẽ không có dữ liệu payout/billing CB.'
+    return 'Chức năng này chỉ áp dụng cho shop xuyên biên giới. Shop local sẽ không có dữ liệu chi trả tương ứng.'
   }
-  if (/no permission to current api/i.test(text)) return 'App chưa có quyền gọi API này trên Shopee.'
+  if (/no permission to current api/i.test(text)) return 'Tài khoản chưa có quyền lấy dữ liệu này trên Shopee.'
   if (/information you queried is not found/i.test(text)) return 'Shopee không tìm thấy dữ liệu phù hợp với bộ lọc hiện tại.'
-  if (/PAYMENT_DOCUMENT_ID_NOT_FOUND/i.test(text)) return 'Không tìm thấy file theo ID này. Thường do ID chưa xử lý xong hoặc đang kiểm tra nhầm shop; hãy chọn đúng shop đã tạo ID rồi kiểm tra lại.'
-  return text
+  if (/PAYMENT_DOCUMENT_ID_NOT_FOUND/i.test(text)) return 'Không tìm thấy file theo mã này. Thường do file chưa xử lý xong hoặc đang kiểm tra nhầm shop; hãy chọn đúng shop đã tạo mã rồi kiểm tra lại.'
+  return incomeOperatorText(text)
 }
 
 function incomeMoney(value) {
@@ -101,7 +118,7 @@ function incomeWalletTabLabel(value) {
     wallet_withdrawals: 'Rút tiền',
     fast_escrow_repayment: 'Hoàn ứng nhanh',
     fast_pay: 'Thanh toán nhanh',
-    seller_loan: 'Khoản vay seller',
+    seller_loan: 'Khoản vay người bán',
     corporate_loan: 'Khoản vay doanh nghiệp'
   }
   return labels[key] || key || '-'

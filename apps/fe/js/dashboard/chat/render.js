@@ -1,4 +1,4 @@
-import { activeCanWrite, channelColorClass, healthTone, isManualOnly, isSocialLocalBridge, state } from './state.js?v=chat-side-panels-sort-20260612a'
+import { activeCanWrite, channelColorClass, healthTone, isManualOnly, isZaloLocalHelper, state } from './state.js?v=chat-side-panels-sort-20260612a'
 import { attachmentType, attachmentUrl, orderIdFromMessage, orderMatchesMessage, productIdsFromMessage, productMatchesMessage } from './message-context.js'
 import { DETAIL_TABS, detailTitle, normalizeDetailTab, renderDetailBody } from './detail-panels.js?v=chat-side-panels-sort-20260612a'
 import { escapeHtml } from './toast.js'
@@ -84,7 +84,7 @@ function currency(value) {
 function capabilityLabel(conversation = {}) {
   const sync = text(conversation.sync_capability).toLowerCase()
   const send = text(conversation.send_capability).toLowerCase()
-  if (isSocialLocalBridge(conversation)) return 'Bridge local'
+  if (isZaloLocalHelper(conversation)) return 'Helper Zalo local'
   if (isWhatsappHelper(conversation)) return 'WhatsApp helper'
   if (sync === 'webhook') return 'Tự nhận realtime'
   if (sync === 'polling_api') return 'Tự kéo định kỳ'
@@ -96,7 +96,6 @@ function capabilityLabel(conversation = {}) {
 
 function sendLabel(conversation = {}) {
   const send = text(conversation.send_capability).toLowerCase()
-  if (isSocialLocalBridge(conversation)) return 'Gửi qua helper local'
   if (isWhatsappHelper(conversation)) return 'Chờ WhatsApp helper'
   if (send === 'official_api') return 'Gửi bằng API'
   if (send === 'bridge') return 'Gửi qua bridge'
@@ -106,7 +105,7 @@ function sendLabel(conversation = {}) {
 
 function syncLabel(conversation = {}) {
   const sync = text(conversation.sync_capability).toLowerCase()
-  if (isSocialLocalBridge(conversation)) return 'Helper local đang xử lý'
+  if (isZaloLocalHelper(conversation)) return 'ZCA sidecar / helper local'
   if (isWhatsappHelper(conversation)) return 'WhatsApp helper'
   if (sync === 'webhook') return 'Tin đến tức thời'
   if (sync === 'polling_api') return 'Tự đồng bộ'

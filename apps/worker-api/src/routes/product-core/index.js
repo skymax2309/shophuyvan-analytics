@@ -2,6 +2,7 @@ import {
   approveProductKnowledge,
   createProductKnowledge,
   getKnowledgeById,
+  getVisualDnaById,
   getVisualDnaEvents,
   getVisualDnaForSku,
   listProductKnowledge,
@@ -26,6 +27,20 @@ import {
   heartbeatProductAiJob,
   listProductAiJobs
 } from '../../core/products/product-ai-job-core.js'
+import { getProductAiJobMonitor } from '../../core/products/product-ai-job-monitor.js'
+import {
+  backfillApprovedVisualDnaKnowledge,
+  listApprovedVisualDnaBackfillCandidates
+} from '../../core/products/product-ai-job-backfill-core.js'
+import {
+  backfillVisualDnaGroundingAssets,
+  listVisualDnaGroundingBackfillCandidates
+} from '../../core/products/visual-dna-grounding-backfill.js'
+import {
+  exactReferenceAllowlistConfig,
+  validateVisualDnaGrounding,
+  visualDnaGrounding
+} from '../../core/products/visual-dna-grounding.js'
 
 function json(data, cors, status = 200) {
   return Response.json(data, {
@@ -39,6 +54,23 @@ function json(data, cors, status = 200) {
 
 function cleanPathPart(value) {
   return decodeURIComponent(String(value || '')).replace(/\u00a0/g, ' ').trim()
+}
+
+function visualDnaGroundingIdFromPath(pathname = '') {
+  const exactMatch = String(pathname || '').match(/^\/api\/product-core\/visual-dna\/(\d+)\/grounding$/)
+  if (exactMatch) return Number(exactMatch[1])
+  const parts = String(pathname || '').split('/').filter(Boolean)
+  if (
+    parts.length === 5 &&
+    parts[0] === 'api' &&
+    parts[1] === 'product-core' &&
+    parts[2] === 'visual-dna' &&
+    parts[4] === 'grounding'
+  ) {
+    const visualDnaId = Number(parts[3])
+    if (Number.isInteger(visualDnaId) && visualDnaId > 0) return visualDnaId
+  }
+  return null
 }
 
 function cleanToken(value) {
@@ -151,6 +183,14 @@ export async function handleProductCore(request, env, cors, getAdminUserFromRequ
     }, cors)
   }
 
+  if (url.pathname === '/api/product-core/ai-jobs/monitor' && request.method === 'GET') {
+    return responseForResult(await getProductAiJobMonitor(env, {
+      window_minutes: url.searchParams.get('window_minutes'),
+      baseline_days: url.searchParams.get('baseline_days'),
+      alert_multiplier: url.searchParams.get('alert_multiplier')
+    }), cors)
+  }
+
   const aiJobMatch = url.pathname.match(/^\/api\/product-core\/ai-jobs\/([^/]+)$/)
   if (aiJobMatch && request.method === 'GET') {
     const job = await getProductAiJob(env, cleanPathPart(aiJobMatch[1]))
@@ -165,6 +205,7 @@ export async function handleProductCore(request, env, cors, getAdminUserFromRequ
       sku: url.searchParams.get('sku'),
       model_key: url.searchParams.get('model') || url.searchParams.get('model_key'),
       knowledge_type: url.searchParams.get('type') || url.searchParams.get('knowledge_type'),
+      stale: url.searchParams.get('stale'),
       limit: url.searchParams.get('limit')
     })
     return json({ ok: true, knowledge, summary: await productKnowledgeSummary(env) }, cors)
@@ -172,6 +213,50 @@ export async function handleProductCore(request, env, cors, getAdminUserFromRequ
 
   if (url.pathname === '/api/product-core/visual-dna/sync' && request.method === 'POST') {
     return responseForResult(await syncApprovedVisualDnaBundle(env, await bodyJson(request), actor), cors)
+  }
+
+  if (url.pathname === '/api/product-core/visual-dna/backfill-knowledge' && request.method === 'GET') {
+    return responseForResult(await listApprovedVisualDnaBackfillCandidates(env, {
+      sku: url.searchParams.get('sku'),
+      model_key: url.searchParams.get('model') || url.searchParams.get('model_key'),
+      limit: url.searchParams.get('limit'),
+      force: url.searchParams.get('force')
+    }), cors)
+  }
+
+  if (url.pathname === '/api/product-core/visual-dna/backfill-knowledge' && request.method === 'POST') {
+    const body = await bodyJson(request)
+    return responseForResult(await backfillApprovedVisualDnaKnowledge(env, {
+      sku: body.sku || url.searchParams.get('sku'),
+      model_key: body.model_key || body.model || url.searchParams.get('model') || url.searchParams.get('model_key'),
+      limit: body.limit || url.searchParams.get('limit'),
+      force: body.force ?? url.searchParams.get('force'),
+      dry_run: body.dry_run ?? body.dryRun ?? url.searchParams.get('dry_run'),
+      confirm_all: body.confirm_all ?? body.confirmAll ?? url.searchParams.get('confirm_all')
+    }, actor), cors)
+  }
+
+  if (url.pathname === '/api/product-core/visual-dna/backfill-grounding' && request.method === 'GET') {
+    return responseForResult(await listVisualDnaGroundingBackfillCandidates(env, {
+      visual_dna_id: url.searchParams.get('visual_dna_id'),
+      sku: url.searchParams.get('sku'),
+      model_key: url.searchParams.get('model') || url.searchParams.get('model_key'),
+      limit: url.searchParams.get('limit'),
+      force: url.searchParams.get('force')
+    }), cors)
+  }
+
+  if (url.pathname === '/api/product-core/visual-dna/backfill-grounding' && request.method === 'POST') {
+    const body = await bodyJson(request)
+    return responseForResult(await backfillVisualDnaGroundingAssets(env, {
+      visual_dna_id: body.visual_dna_id || body.visualDnaId || url.searchParams.get('visual_dna_id'),
+      sku: body.sku || url.searchParams.get('sku'),
+      model_key: body.model_key || body.model || url.searchParams.get('model') || url.searchParams.get('model_key'),
+      limit: body.limit || url.searchParams.get('limit'),
+      force: body.force ?? url.searchParams.get('force'),
+      dry_run: body.dry_run ?? body.dryRun ?? url.searchParams.get('dry_run'),
+      confirm_all: body.confirm_all ?? body.confirmAll ?? url.searchParams.get('confirm_all')
+    }, actor), cors)
   }
 
   if (url.pathname === '/api/product-core/unmatched-candidates' && request.method === 'POST') {
@@ -196,6 +281,21 @@ export async function handleProductCore(request, env, cors, getAdminUserFromRequ
     return json({ ok: true, visual_dna: visualDna }, cors)
   }
 
+  const visualDnaGroundingId = visualDnaGroundingIdFromPath(url.pathname)
+  if (visualDnaGroundingId && request.method === 'GET') {
+    if (actor.type !== 'service') return json({ ok: false, error: 'runner_service_auth_required' }, cors, 403)
+    const visualDna = await getVisualDnaById(env, visualDnaGroundingId)
+    if (!visualDna) return json({ ok: false, error: 'visual_dna_not_found' }, cors, 404)
+    const grounding = visualDnaGrounding(visualDna, exactReferenceAllowlistConfig(env))
+    return json({
+      ok: true,
+      visual_dna: visualDna,
+      grounding,
+      validation: validateVisualDnaGrounding(visualDna, grounding),
+      reference_images: grounding.reference_images
+    }, cors)
+  }
+
   const dnaEventsMatch = url.pathname.match(/^\/api\/product-core\/visual-dna\/(\d+)\/events$/)
   if (dnaEventsMatch && request.method === 'GET') {
     const events = await getVisualDnaEvents(env, Number(dnaEventsMatch[1]))
@@ -213,6 +313,7 @@ export async function handleProductCore(request, env, cors, getAdminUserFromRequ
       sku: cleanPathPart(knowledgeBySkuMatch[1]),
       model_key: url.searchParams.get('model') || url.searchParams.get('model_key'),
       knowledge_type: url.searchParams.get('type') || url.searchParams.get('knowledge_type'),
+      stale: url.searchParams.get('stale'),
       status: url.searchParams.get('status') || 'all',
       limit: url.searchParams.get('limit') || 100
     })

@@ -46,6 +46,63 @@ function uniqueOrderRows(rows = []) {
   return [...map.values()]
 }
 
+function orderPushMemoryStore(env) {
+  if (!env.__ORDER_PUSH_MEMORY) env.__ORDER_PUSH_MEMORY = { dedupe: new Set() }
+  return env.__ORDER_PUSH_MEMORY
+}
+
+function orderPushStateSignature(row = {}) {
+  return [
+    cleanText(row.platform).toLowerCase(),
+    cleanText(row.shop).toLowerCase(),
+    cleanText(row.order_type).toLowerCase(),
+    cleanText(row.oms_status),
+    cleanText(row.shipping_status),
+    cleanText(row.shipping_carrier),
+    cleanText(row.tracking_number)
+  ].join('|')
+}
+
+async function ensureOrderPushDedupeTable(env) {
+  if (!env?.DB) return
+  await env.DB.prepare(`
+    CREATE TABLE IF NOT EXISTS order_push_dedupe (
+      dedupe_key TEXT PRIMARY KEY,
+      order_id TEXT DEFAULT '',
+      push_reason TEXT DEFAULT '',
+      created_at TEXT DEFAULT (datetime('now', '+7 hours'))
+    )
+  `).run()
+}
+
+async function reserveOrderPushSignature(env, row = {}, reason = '') {
+  const orderId = cleanText(row.order_id)
+  if (!orderId) return false
+  const dedupeKey = `order:${orderId}:${orderPushStateSignature(row)}`
+  if (!env?.DB) {
+    const store = orderPushMemoryStore(env)
+    if (store.dedupe.has(dedupeKey)) return false
+    store.dedupe.add(dedupeKey)
+    return true
+  }
+  await ensureOrderPushDedupeTable(env)
+  const result = await env.DB.prepare(`
+    INSERT OR IGNORE INTO order_push_dedupe (dedupe_key, order_id, push_reason)
+    VALUES (?, ?, ?)
+  `).bind(dedupeKey, orderId, cleanText(reason)).run()
+  return Number(result?.meta?.changes || 0) > 0
+}
+
+async function filterFreshOrderPushRows(env, rows = [], reason = '') {
+  const fresh = []
+  let duplicates = 0
+  for (const row of uniqueOrderRows(rows)) {
+    if (await reserveOrderPushSignature(env, row, reason)) fresh.push(row)
+    else duplicates += 1
+  }
+  return { rows: fresh, duplicates }
+}
+
 function orderStatusLabel(row = {}) {
   const directLabel = cleanText(row.display_status_vi || row.status_label_vi || row.status_vi)
   if (directLabel) return directLabel
@@ -138,12 +195,23 @@ export async function notifyOrderSubscribers(env, rows = [], options = {}) {
     return { sent: 0, total, notified: 0, skipped: true, reason: 'deliver_now_disabled' }
   }
 
-  const summary = summarizeOrderPush(items, options?.reason || '')
+  const fresh = await filterFreshOrderPushRows(env, items, options?.reason || '')
+  if (!fresh.rows.length) {
+    return {
+      sent: 0,
+      total,
+      notified: 0,
+      skipped: true,
+      reason: 'duplicate_order_push_signature',
+      duplicate_signatures: fresh.duplicates
+    }
+  }
+  const summary = summarizeOrderPush(fresh.rows, options?.reason || '')
   const pushed = await postOrderPushToChatWorker(env, summary.payload)
   if (!pushed.ok) {
     return {
       sent: 0,
-      total,
+      total: fresh.rows.length,
       notified: 0,
       skipped: false,
       error: pushed.error || 'order_push_failed'
@@ -155,11 +223,12 @@ export async function notifyOrderSubscribers(env, rows = [], options = {}) {
   return {
     sent,
     failed,
-    total,
+    total: fresh.rows.length,
     notified: sent,
     skipped: false,
     channel: 'chat_worker_push',
-    order_ids: summary.ids.slice(0, 20)
+    order_ids: summary.ids.slice(0, 20),
+    duplicate_signatures: fresh.duplicates
   }
 }
 

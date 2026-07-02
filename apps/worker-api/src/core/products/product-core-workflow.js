@@ -4,6 +4,13 @@ import {
   bundleFactsPresent,
   normalizeBundleFacts
 } from './product-knowledge-fact-core.js'
+import {
+  dnaVersionAliases,
+  dnaVersionNumber,
+  normalizeDnaInput,
+  normalizeDnaVersion
+} from './product-core-visual-dna-core.js'
+import { recordProductEvent } from './product-core-event-core.js'
 
 const KNOWLEDGE_TYPES = new Set([
   'usage',
@@ -62,48 +69,6 @@ function productKeyFor(sku, modelKey, explicit = '') {
   return `${cleanText(sku, 160)}::${cleanText(modelKey, 160)}`
 }
 
-function normalizeDnaVersion(value) {
-  const text = cleanText(value, 80).toLowerCase()
-  if (!text) return ''
-  const prefixed = text.match(/^dna-v(\d+)$/)
-  if (prefixed) return `dna-v${Number(prefixed[1])}`
-  const numeric = text.match(/^(\d+)$/)
-  if (numeric) return `dna-v${Number(numeric[1])}`
-  return ''
-}
-
-function dnaVersionNumber(value) {
-  const normalized = normalizeDnaVersion(value)
-  const match = normalized.match(/^dna-v(\d+)$/)
-  return match ? Number(match[1]) : 0
-}
-
-function dnaVersionAliases(value) {
-  const normalized = normalizeDnaVersion(value)
-  const num = dnaVersionNumber(normalized)
-  return [...new Set([normalized, num ? String(num) : ''].filter(Boolean))]
-}
-
-function visualDnaFromInput(input = {}) {
-  const base = input.visual_dna_json || input.visual_dna || input.dna || {}
-  const topLevel = {}
-  for (const key of [
-    'product_name',
-    'shape_anchor',
-    'color_anchor',
-    'material_anchor',
-    'size_anchor',
-    'visible_text',
-    'must_preserve_parts',
-    'do_not_list',
-    'reference_images'
-  ]) {
-    if (input[key] !== undefined) topLevel[key] = input[key]
-  }
-  return base && typeof base === 'object' && !Array.isArray(base)
-    ? { ...topLevel, ...base }
-    : topLevel
-}
 
 async function addColumnIfMissing(env, tableName, definition) {
   try {
@@ -132,6 +97,9 @@ export async function ensureProductCoreWorkflowSchema(env) {
   await addColumnIfMissing(env, 'product_knowledge', "reviewed_by TEXT DEFAULT ''")
   await addColumnIfMissing(env, 'product_knowledge', "reviewed_at TEXT DEFAULT ''")
   await addColumnIfMissing(env, 'product_knowledge', "content_hash TEXT DEFAULT ''")
+  await addColumnIfMissing(env, 'product_knowledge', "source_dna_version TEXT DEFAULT ''")
+  await addColumnIfMissing(env, 'product_knowledge', 'is_stale INTEGER NOT NULL DEFAULT 0')
+  await addColumnIfMissing(env, 'product_knowledge', "stale_reason TEXT DEFAULT ''")
   await env.DB.prepare(`
     CREATE UNIQUE INDEX IF NOT EXISTS uq_product_visual_dna_sku_model_version
     ON product_visual_dna(sku, model_key, dna_version)
@@ -149,83 +117,36 @@ export async function ensureProductCoreWorkflowSchema(env) {
     CREATE INDEX IF NOT EXISTS idx_product_knowledge_review
     ON product_knowledge(approval_status, updated_at)
   `).run()
-  schemaReady = true
-}
-
-export async function recordProductEvent(env, event = {}) {
-  const eventId = cleanText(event.event_id, 120) || crypto.randomUUID()
   await env.DB.prepare(`
-    INSERT INTO product_knowledge_events
-      (event_id, product_key, sku, entity_type, entity_id, event_type, actor_type, actor_id, source, event_payload_json, created_at)
-    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, datetime('now', '+7 hours'))
-  `).bind(
-    eventId,
-    cleanText(event.product_key, 300),
-    cleanText(event.sku, 160),
-    cleanText(event.entity_type, 80),
-    cleanText(event.entity_id, 80),
-    cleanText(event.event_type, 120),
-    cleanText(event.actor_type || 'system', 40),
-    cleanText(event.actor_id, 160),
-    cleanText(event.source || 'product_core', 120),
-    jsonText(event.payload || {})
-  ).run()
-  return eventId
-}
-
-function pickImportantDnaParts(input = {}, dna = {}) {
-  return {
-    must_preserve_parts:
-      input.must_preserve_parts ??
-      dna.must_preserve_parts ??
-      dna.brand_guard?.must_preserve_parts ??
-      dna.visual_guard?.must_preserve_parts ??
-      [],
-    shape_anchor:
-      input.shape_anchor ??
-      dna.shape_anchor ??
-      dna.product_shape?.shape_anchor ??
-      dna.composition?.shape_anchor ??
-      null,
-    color_anchor: input.color_anchor ?? dna.color_anchor ?? dna.color_constraints ?? null,
-    material_anchor: input.material_anchor ?? dna.material_anchor ?? null,
-    size_anchor: input.size_anchor ?? dna.size_anchor ?? dna.critical_dimensions ?? null,
-    visible_text: input.visible_text ?? dna.visible_text ?? dna.brand_marks ?? [],
-    do_not_list: input.do_not_list ?? dna.do_not_list ?? []
-  }
-}
-
-function normalizeDnaInput(input = {}) {
-  const dna = visualDnaFromInput(input)
-  const sku = cleanText(input.sku || input.internal_sku || input.model_sku, 160)
-  const modelKey = cleanText(input.model_key || input.model || input.model_id || input.platform_variation_id, 160)
-  const dnaVersion = normalizeDnaVersion(input.dna_version ?? input.version)
-  const approvalStatusInput = cleanText(input.approval_status || input.status || dna.approval_status || dna.status, 60).toLowerCase()
-  const approvalStatus = approvalStatusInput || (input.approved_by && input.approved_at ? 'approved' : '')
-  return {
-    sku,
-    model_key: modelKey,
-    dna_version: dnaVersion,
-    approval_status: approvalStatus,
-    product_key: productKeyFor(sku, modelKey, input.product_key),
-    product_id: cleanText(input.product_id, 160),
-    platform: cleanText(input.platform, 60).toLowerCase(),
-    shop_id: cleanText(input.shop_id || input.shop, 160),
-    platform_item_id: cleanText(input.platform_item_id || input.item_id, 160),
-    imageflow_dna_id: cleanText(input.imageflow_dna_id || input.dna_id, 160),
-    imageflow_run_id: cleanText(input.imageflow_run_id || input.run_id, 160),
-    visual_dna: dna,
-    color_palette: input.color_palette || dna.color_palette || [],
-    composition: input.composition || dna.composition || {},
-    product_shape: input.product_shape || dna.product_shape || {},
-    brand_guard: input.brand_guard || dna.brand_guard || {},
-    source_assets: input.source_assets || input.assets || input.reference_images || dna.source_assets || dna.reference_images || [],
-    important_parts: pickImportantDnaParts(input, dna),
-    notes: cleanText(input.notes, 2000),
-    created_by: cleanText(input.created_by || input.actor_id || input.approved_by, 160),
-    approved_by: cleanText(input.approved_by, 160),
-    approved_at: cleanText(input.approved_at, 80)
-  }
+    CREATE INDEX IF NOT EXISTS idx_product_knowledge_source_dna
+    ON product_knowledge(source_visual_dna_id, source_dna_version, knowledge_type, approval_status, updated_at)
+  `).run()
+  await env.DB.prepare(`
+    CREATE TABLE IF NOT EXISTS product_dna_knowledge_sync_state (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      sku TEXT NOT NULL,
+      model_key TEXT NOT NULL,
+      dna_version TEXT NOT NULL,
+      knowledge_type TEXT NOT NULL,
+      ai_job_id TEXT DEFAULT '',
+      knowledge_id INTEGER,
+      status TEXT NOT NULL DEFAULT 'pending',
+      created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+      updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+      FOREIGN KEY (knowledge_id) REFERENCES product_knowledge(id)
+    )
+  `).run()
+  await env.DB.prepare(`
+    CREATE UNIQUE INDEX IF NOT EXISTS uq_product_dna_knowledge_sync_state_key
+    ON product_dna_knowledge_sync_state(sku, model_key, dna_version, knowledge_type)
+    WHERE COALESCE(sku, '') <> '' AND COALESCE(model_key, '') <> ''
+      AND COALESCE(dna_version, '') <> '' AND COALESCE(knowledge_type, '') <> ''
+  `).run()
+  await env.DB.prepare(`
+    CREATE INDEX IF NOT EXISTS idx_product_dna_knowledge_sync_state_lookup
+    ON product_dna_knowledge_sync_state(sku, model_key, knowledge_type, status, updated_at)
+  `).run()
+  schemaReady = true
 }
 
 function dnaRow(row = {}) {
@@ -391,8 +312,42 @@ export async function syncApprovedVisualDna(env, input = {}, actor = {}) {
     source: 'imageflow',
     payload: { dna_version: row.dna_version, knowledge_review_required: knowledgeReviewRequired, previous_visual_dna_id: previous?.id || null }
   })
-  const saved = await env.DB.prepare(`SELECT * FROM product_visual_dna WHERE id = ?`).bind(id).first()
-  return { ok: true, action: 'inserted', knowledge_review_required: knowledgeReviewRequired, visual_dna: dnaRow(saved) }
+  const saved = dnaRow(await env.DB.prepare(`SELECT * FROM product_visual_dna WHERE id = ?`).bind(id).first())
+  let knowledgeFanout = { ok: true, enabled: false, reason: 'not_attempted' }
+  try {
+    const { fanOutKnowledgeJobsForDna } = await import('./product-ai-job-core.js')
+    knowledgeFanout = await fanOutKnowledgeJobsForDna(env, saved, actor, {
+      knowledge_review_required: knowledgeReviewRequired,
+      previous_visual_dna_id: previous?.id || null,
+      trigger_reason: previous?.id
+        ? (knowledgeReviewRequired ? 'dna_changed' : 'dna_version_inserted')
+        : 'initial_dna_sync'
+    })
+  } catch (error) {
+    knowledgeFanout = {
+      ok: false,
+      error: 'knowledge_fanout_failed',
+      message: cleanText(error?.message, 1000)
+    }
+    await recordProductEvent(env, {
+      product_key: row.product_key,
+      sku: row.sku,
+      entity_type: 'visual_dna',
+      entity_id: String(id || ''),
+      event_type: 'knowledge_fanout_failed',
+      actor_type: actor.type,
+      actor_id: actor.id,
+      source: 'product_core',
+      payload: { dna_version: row.dna_version, message: knowledgeFanout.message }
+    })
+  }
+  return {
+    ok: true,
+    action: 'inserted',
+    knowledge_review_required: knowledgeReviewRequired,
+    visual_dna: saved,
+    knowledge_fanout: knowledgeFanout
+  }
 }
 
 export async function getVisualDnaForSku(env, sku, options = {}) {
@@ -405,6 +360,12 @@ export async function getVisualDnaForSku(env, sku, options = {}) {
   const row = modelKey
     ? await env.DB.prepare(query).bind(cleanSku, modelKey).first()
     : await env.DB.prepare(query).bind(cleanSku).first()
+  return row ? dnaRow(row) : null
+}
+
+export async function getVisualDnaById(env, id) {
+  await ensureProductCoreWorkflowSchema(env)
+  const row = await env.DB.prepare(`SELECT * FROM product_visual_dna WHERE id = ? LIMIT 1`).bind(Number(id)).first()
   return row ? dnaRow(row) : null
 }
 
@@ -449,6 +410,9 @@ function normalizeKnowledgeInput(input = {}, base = {}) {
     content_json: normalizedBundleFacts || contentValue || {},
     approved_verbatim: input.approved_verbatim ?? base.approved_verbatim,
     source_visual_dna_id: input.source_visual_dna_id ?? base.source_visual_dna_id ?? null,
+    source_dna_version: normalizeDnaVersion(input.source_dna_version ?? base.source_dna_version),
+    is_stale: input.is_stale ?? base.is_stale ?? false,
+    stale_reason: cleanText(input.stale_reason ?? base.stale_reason, 200),
     created_by: cleanText(input.created_by ?? base.created_by, 160)
   }
 }
@@ -485,6 +449,9 @@ function knowledgeRow(row = {}) {
   return {
     ...row,
     approved_verbatim: Number(row.approved_verbatim || 0) === 1,
+    source_dna_version: normalizeDnaVersion(row.source_dna_version) || cleanText(row.source_dna_version, 80),
+    is_stale: Number(row.is_stale || 0) === 1,
+    stale_reason: cleanText(row.stale_reason, 200),
     content_json: parseJson(row.content_json, {}),
     uses: parseJson(row.uses_json, []),
     compatibility: parseJson(row.compatibility_json, []),
@@ -513,9 +480,10 @@ export async function createProductKnowledge(env, input = {}, actor = {}) {
     INSERT INTO product_knowledge
       (product_key, sku, internal_sku, model_key, locale, knowledge_version, approval_status,
        knowledge_type, title, summary, content_text, content_json, approved_verbatim, source_visual_dna_id,
-       uses_json, compatibility_json, instructions_json, diagrams_json, warnings_json, faq_json,
-       structured_facts_json, search_text, created_by, content_hash, created_at, updated_at)
-    VALUES (?, ?, ?, ?, ?, ?, 'draft', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, datetime('now', '+7 hours'), datetime('now', '+7 hours'))
+       source_dna_version, is_stale, stale_reason, uses_json, compatibility_json, instructions_json,
+       diagrams_json, warnings_json, faq_json, structured_facts_json, search_text, created_by, content_hash,
+       created_at, updated_at)
+    VALUES (?, ?, ?, ?, ?, ?, 'draft', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, datetime('now', '+7 hours'), datetime('now', '+7 hours'))
   `).bind(
     row.product_key,
     row.sku,
@@ -530,6 +498,9 @@ export async function createProductKnowledge(env, input = {}, actor = {}) {
     jsonText(row.content_json),
     row.approved_verbatim ? 1 : 0,
     row.source_visual_dna_id,
+    row.source_dna_version,
+    row.is_stale ? 1 : 0,
+    row.stale_reason,
     mapped.uses_json,
     mapped.compatibility_json,
     mapped.instructions_json,
@@ -574,8 +545,9 @@ export async function patchProductKnowledge(env, id, input = {}, actor = {}) {
     UPDATE product_knowledge
     SET sku = ?, internal_sku = ?, model_key = ?, locale = ?, knowledge_type = ?, title = ?, summary = ?,
         content_text = ?, content_json = ?, approved_verbatim = ?, source_visual_dna_id = ?,
-        uses_json = ?, compatibility_json = ?, instructions_json = ?, diagrams_json = ?, warnings_json = ?,
-        faq_json = ?, structured_facts_json = ?, search_text = ?, content_hash = ?, updated_at = datetime('now', '+7 hours')
+        source_dna_version = ?, is_stale = ?, stale_reason = ?, uses_json = ?, compatibility_json = ?,
+        instructions_json = ?, diagrams_json = ?, warnings_json = ?, faq_json = ?, structured_facts_json = ?,
+        search_text = ?, content_hash = ?, updated_at = datetime('now', '+7 hours')
     WHERE id = ?
   `).bind(
     row.sku,
@@ -589,6 +561,9 @@ export async function patchProductKnowledge(env, id, input = {}, actor = {}) {
     jsonText(row.content_json),
     row.approved_verbatim ? 1 : 0,
     row.source_visual_dna_id,
+    row.source_dna_version,
+    row.is_stale ? 1 : 0,
+    row.stale_reason,
     mapped.uses_json,
     mapped.compatibility_json,
     mapped.instructions_json,
@@ -645,6 +620,13 @@ async function transitionKnowledge(env, id, fromStates, toState, actor = {}, pay
     ? [toState, actor.id || '', toState, actor.id || '', toState, toState, cleanText(payload.reason, 2000), id]
     : [toState, toState, actor.id || '', toState, toState, cleanText(payload.reason, 2000), id]
   await env.DB.prepare(sql).bind(...params).run()
+  if (toState === 'pending_review' || FINAL_KNOWLEDGE_STATES.has(toState) || toState === 'rejected') {
+    await env.DB.prepare(`
+      UPDATE product_dna_knowledge_sync_state
+      SET status = ?, updated_at = datetime('now', '+7 hours')
+      WHERE knowledge_id = ?
+    `).bind(toState, id).run()
+  }
   await recordProductEvent(env, {
     product_key: row.product_key,
     sku: row.sku,
@@ -690,6 +672,9 @@ export async function listProductKnowledge(env, filters = {}) {
     conds.push('approval_status = ?')
     params.push(cleanText(filters.status, 80))
   }
+  const staleFilter = cleanText(filters.stale, 20).toLowerCase()
+  if (['1', 'true', 'yes'].includes(staleFilter)) conds.push('is_stale = 1')
+  if (['0', 'false', 'no'].includes(staleFilter)) conds.push('is_stale = 0')
   const where = conds.length ? `WHERE ${conds.join(' AND ')}` : ''
   const limit = Math.min(Math.max(Number(filters.limit || 50) || 50, 1), 100)
   const { results } = await env.DB.prepare(`
@@ -711,5 +696,12 @@ export async function productKnowledgeSummary(env) {
     FROM product_knowledge
     GROUP BY approval_status
   `).all()
-  return Object.fromEntries((results || []).map(row => [row.approval_status || 'unknown', Number(row.count || 0)]))
+  const summary = Object.fromEntries((results || []).map(row => [row.approval_status || 'unknown', Number(row.count || 0)]))
+  const stale = await env.DB.prepare(`
+    SELECT COUNT(*) AS count
+    FROM product_knowledge
+    WHERE is_stale = 1
+  `).first()
+  summary.stale = Number(stale?.count || 0)
+  return summary
 }

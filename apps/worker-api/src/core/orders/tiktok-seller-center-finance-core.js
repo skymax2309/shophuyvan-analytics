@@ -1,5 +1,6 @@
 import { saveOrderTrackingCore } from '../logistics/tracking-core.js'
 import { cleanText, ensureSourceTables, round2 } from './analytics-shared-core.js'
+import { mapMarketplaceOrderStatus } from './status-core.js'
 import {
   TIKTOK_SELLER_CENTER_DETAIL_SOURCE,
   TIKTOK_SELLER_CENTER_FINANCE_TRANSACTION_SOURCE,
@@ -13,6 +14,11 @@ import {
   parseJsonSafe,
   promoteTiktokStatusFromTracking
 } from './tiktok-seller-center-finance-payload-core.js'
+import {
+  guardMarketplaceWorkflowRollback,
+  mutateOrderWorkflowState,
+  preserveMarketplaceWorkflowProgress
+} from './status-mutation-core.js'
 
 export {
   TIKTOK_SELLER_CENTER_DETAIL_SOURCE,
@@ -336,7 +342,36 @@ export async function upsertTiktokSellerCenterFinanceDetail(env, payload = {}) {
     : { oms: cleanText(order.oms_status), shipping: cleanText(order.shipping_status), type: '' }
   const mapped = promoteTiktokStatusFromTracking(mappedBase, finalDetail)
   const unknownStatus = cleanText(mapped.reason).includes('Raw status chưa có') || cleanText(mapped.shipping).toUpperCase() === 'UNKNOWN'
-  const statusChanged = [order.oms_status, order.shipping_status].map(cleanText).join('|') !== [mapped.oms, mapped.shipping].map(cleanText).join('|')
+  const requestedWorkflow = preserveMarketplaceWorkflowProgress(order, {
+    oms_status: mapped.oms,
+    shipping_status: mapped.shipping,
+    order_type: mapped.type
+  })
+  const workflowMutation = await mutateOrderWorkflowState(env, {
+    orderId: finalDetail.order_no,
+    source: TIKTOK_SELLER_CENTER_DETAIL_SOURCE,
+    reason: 'seller_center_detail_sync',
+    requested: {
+      oms_status: requestedWorkflow.oms_status,
+      shipping_status: requestedWorkflow.shipping_status
+    },
+    guard: ({ row, next }) => guardMarketplaceWorkflowRollback(row, next),
+    metadata: {
+      raw_platform_status: finalDetail.raw_platform_status,
+      display_status: finalDetail.display_status,
+      detail_url: finalDetail.detail_url,
+      finance_transaction_url: finalDetail.finance_transaction_url
+    }
+  })
+  if (!workflowMutation.ok && workflowMutation.status !== 'blocked') {
+    return { status: 'error', error: 'workflow_mutation_failed', order_no: finalDetail.order_no, detail_error: workflowMutation.error || workflowMutation.reason || workflowMutation.status }
+  }
+  const effectiveWorkflow = workflowMutation.after || workflowMutation.before || {
+    oms_status: cleanText(order.oms_status),
+    shipping_status: cleanText(order.shipping_status)
+  }
+  const statusChanged = workflowMutation.status === 'applied'
+  const workflowBlockedReason = workflowMutation.status === 'blocked' ? cleanText(workflowMutation.reason) : ''
   const clearInvalidCarrier = !finalDetail.shipping_carrier && isInvalidTiktokCarrier(order.shipping_carrier)
   await env.DB.prepare(`
     INSERT INTO order_fee_details (
@@ -381,9 +416,6 @@ export async function upsertTiktokSellerCenterFinanceDetail(env, payload = {}) {
   await env.DB.prepare(`
     UPDATE orders_v2
     SET
-      oms_status = CASE WHEN ? != '' THEN ? ELSE oms_status END,
-      shipping_status = CASE WHEN ? != '' THEN ? ELSE shipping_status END,
-      order_type = CASE WHEN ? != '' THEN ? ELSE order_type END,
       shipping_carrier = CASE WHEN ? != '' THEN ? WHEN ? THEN '' ELSE shipping_carrier END,
       tracking_number = CASE WHEN ? != '' THEN ? ELSE tracking_number END,
       customer_name = CASE WHEN ? != '' THEN ? ELSE customer_name END,
@@ -407,12 +439,6 @@ export async function upsertTiktokSellerCenterFinanceDetail(env, payload = {}) {
       source_updated_at = datetime('now', '+7 hours')
     WHERE order_id = ?
   `).bind(
-    cleanText(mapped.oms),
-    cleanText(mapped.oms),
-    cleanText(mapped.shipping),
-    cleanText(mapped.shipping),
-    cleanText(mapped.type),
-    cleanText(mapped.type),
     finalDetail.shipping_carrier,
     finalDetail.shipping_carrier,
     clearInvalidCarrier ? 1 : 0,
@@ -430,8 +456,8 @@ export async function upsertTiktokSellerCenterFinanceDetail(env, payload = {}) {
     finalDetail.platform_item_discount || 0,
     finalDetail.detail_url || `https://seller-vn.tiktok.com/order/detail?order_no=${encodeURIComponent(finalDetail.order_no)}&shop_region=VN`,
     finalDetail.finance_detail_source || TIKTOK_SELLER_CENTER_DETAIL_SOURCE,
-    unknownStatus ? 'unknown_status' : 'ok',
-    unknownStatus ? 'status_parse_failed' : '',
+    workflowBlockedReason ? 'workflow_blocked' : (unknownStatus ? 'unknown_status' : 'ok'),
+    workflowBlockedReason || (unknownStatus ? 'status_parse_failed' : ''),
     TIKTOK_SELLER_CENTER_DETAIL_SOURCE,
     statusChanged ? 1 : 0,
     statusChanged ? 1 : 0,
@@ -461,15 +487,16 @@ export async function upsertTiktokSellerCenterFinanceDetail(env, payload = {}) {
   }
 
   return {
-    status: unknownStatus ? 'partial_error' : 'ok',
+    status: workflowBlockedReason || unknownStatus ? 'partial_error' : 'ok',
     order_id: finalDetail.order_no,
     shop: cleanText(order.shop),
     order_date: cleanText(order.order_date),
     source: TIKTOK_SELLER_CENTER_DETAIL_SOURCE,
     raw_platform_status: finalDetail.raw_platform_status,
-    oms_status: cleanText(mapped.oms),
-    shipping_status: cleanText(mapped.shipping),
+    oms_status: cleanText(effectiveWorkflow.oms_status),
+    shipping_status: cleanText(effectiveWorkflow.shipping_status),
     status_changed: statusChanged,
+    workflow_blocked_reason: workflowBlockedReason,
     tracking_number: finalDetail.tracking_number,
     logistics_provider: finalDetail.shipping_carrier,
     tracking_events_count: (finalDetail.tracking_events || []).length,
@@ -497,7 +524,7 @@ export async function upsertTiktokSellerCenterFinanceDetail(env, payload = {}) {
     finance_transaction_url: finalDetail.finance_transaction_url,
     finance_detail_source: finalDetail.finance_detail_source,
     profit_basis: finalDetail.actual_income_available ? finalDetail.actual_income : finalDetail.product_revenue_after_shop_discount,
-    error: unknownStatus ? 'status_parse_failed' : ''
+    error: workflowBlockedReason || (unknownStatus ? 'status_parse_failed' : '')
   }
 }
 

@@ -1,9 +1,43 @@
-import { getExternalProductBySku } from '../external/product-core.js'
 import {
   createProductKnowledge,
-  getVisualDnaForSku,
-  listProductKnowledge
 } from './product-core-workflow.js'
+import { recordProductEvent } from './product-core-event-core.js'
+import {
+  AUTO_FANOUT_KNOWLEDGE_TYPES,
+  autofanoutEnabled,
+  buildDnaFanoutIdempotencyKey,
+  stalePreviousKnowledgeState,
+  syncStateStatusFromJob,
+  upsertDnaKnowledgeSyncState
+} from './product-ai-job-dna-sync-core.js'
+import { normalizeDnaVersion } from './product-core-visual-dna-core.js'
+import {
+  addColumnIfMissing,
+  buildGroundingAuditSnapshot,
+  buildProductAiJobSemanticIdempotencyKey,
+  cleanText,
+  DEFAULT_PROVIDER_ORDER,
+  isoNow,
+  jobId,
+  jsonText,
+  leaseToken,
+  parseJson,
+  providerOrder,
+  publicJob,
+  safeRunnerResult,
+  validGeneratedResult
+} from './product-ai-job-payload.js'
+import {
+  liveGroundingForJob,
+  sourceContext
+} from './product-ai-job-context.js'
+import {
+  existingKnowledgeForJob,
+  placeholderKnowledgeForExistingJob,
+  requeueExistingFailedJob,
+  requeuePlaceholderDoneJob
+} from './product-ai-job-audit.js'
+import { validateVisualDnaGrounding } from './visual-dna-grounding.js'
 
 const JOB_TYPE = 'product_knowledge_draft'
 const KNOWLEDGE_TYPES = new Set([
@@ -16,82 +50,7 @@ const KNOWLEDGE_TYPES = new Set([
   'troubleshooting',
   'bundle_contents'
 ])
-const PROVIDERS = new Set(['claude', 'chatgpt'])
 let schemaReady = false
-
-function cleanText(value, limit = 2000) {
-  return String(value ?? '').replace(/\u00a0/g, ' ').trim().slice(0, limit)
-}
-
-function parseJson(value, fallback) {
-  if (value == null || value === '') return fallback
-  if (typeof value !== 'string') return value
-  try {
-    return JSON.parse(value)
-  } catch {
-    return fallback
-  }
-}
-
-function jsonText(value, fallback = {}) {
-  try {
-    return JSON.stringify(value ?? fallback)
-  } catch {
-    return JSON.stringify(fallback)
-  }
-}
-
-function isoNow() {
-  return new Date().toISOString()
-}
-
-function jobId() {
-  return `paij_${crypto.randomUUID().replaceAll('-', '')}`
-}
-
-function leaseToken() {
-  return crypto.randomUUID().replaceAll('-', '')
-}
-
-function providerOrder(value) {
-  const raw = Array.isArray(value) ? value : []
-  const result = []
-  for (const item of raw) {
-    const provider = cleanText(item, 40).toLowerCase()
-    if (PROVIDERS.has(provider) && !result.includes(provider)) result.push(provider)
-  }
-  return result.length ? result : ['claude', 'chatgpt']
-}
-
-function publicJob(row = {}, includeLease = false) {
-  const result = {
-    id: row.id,
-    job_type: row.job_type,
-    status: row.status,
-    idempotency_key: row.idempotency_key,
-    sku: row.sku,
-    model_key: row.model_key,
-    knowledge_type: row.knowledge_type,
-    locale: row.locale,
-    priority: Number(row.priority || 100),
-    payload: parseJson(row.payload_json, {}),
-    result: parseJson(row.result_json, {}),
-    error_code: row.error_code || '',
-    error_message: row.error_message || '',
-    attempt_count: Number(row.attempt_count || 0),
-    max_attempts: Number(row.max_attempts || 3),
-    lease_owner: row.lease_owner || '',
-    lease_expires_at: row.lease_expires_at || null,
-    next_retry_at: row.next_retry_at || null,
-    knowledge_id: row.knowledge_id == null ? null : Number(row.knowledge_id),
-    created_by: row.created_by || '',
-    created_at: row.created_at,
-    updated_at: row.updated_at,
-    completed_at: row.completed_at || null
-  }
-  if (includeLease) result.lease_token = row.lease_token || ''
-  return result
-}
 
 export async function ensureProductAiJobSchema(env) {
   if (schemaReady) return
@@ -108,6 +67,7 @@ export async function ensureProductAiJobSchema(env) {
       priority INTEGER NOT NULL DEFAULT 100,
       payload_json TEXT NOT NULL DEFAULT '{}',
       result_json TEXT NOT NULL DEFAULT '{}',
+      semantic_idempotency_key TEXT DEFAULT '',
       error_code TEXT DEFAULT '',
       error_message TEXT DEFAULT '',
       attempt_count INTEGER NOT NULL DEFAULT 0,
@@ -116,6 +76,8 @@ export async function ensureProductAiJobSchema(env) {
       lease_token TEXT,
       lease_expires_at TEXT,
       next_retry_at TEXT,
+      source_visual_dna_id INTEGER,
+      dna_version TEXT DEFAULT '',
       knowledge_id INTEGER,
       created_by TEXT DEFAULT '',
       created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
@@ -123,6 +85,9 @@ export async function ensureProductAiJobSchema(env) {
       completed_at TEXT
     )
   `).run()
+  await addColumnIfMissing(env, 'product_ai_jobs', 'source_visual_dna_id INTEGER')
+  await addColumnIfMissing(env, 'product_ai_jobs', "dna_version TEXT DEFAULT ''")
+  await addColumnIfMissing(env, 'product_ai_jobs', "semantic_idempotency_key TEXT DEFAULT ''")
   await env.DB.prepare(`
     CREATE INDEX IF NOT EXISTS idx_product_ai_jobs_claim
     ON product_ai_jobs(status, next_retry_at, lease_expires_at, priority, created_at)
@@ -131,35 +96,38 @@ export async function ensureProductAiJobSchema(env) {
     CREATE INDEX IF NOT EXISTS idx_product_ai_jobs_product
     ON product_ai_jobs(sku, model_key, knowledge_type, created_at)
   `).run()
+  await env.DB.prepare(`
+    CREATE INDEX IF NOT EXISTS idx_product_ai_jobs_source_dna
+    ON product_ai_jobs(source_visual_dna_id, dna_version, knowledge_type, status, created_at)
+  `).run()
+  await env.DB.prepare(`
+    CREATE UNIQUE INDEX IF NOT EXISTS uq_product_ai_jobs_semantic_active
+    ON product_ai_jobs(semantic_idempotency_key)
+    WHERE COALESCE(semantic_idempotency_key, '') <> ''
+      AND status IN ('queued', 'running', 'completing')
+  `).run()
+  await env.DB.prepare(`
+    CREATE TABLE IF NOT EXISTS product_dna_knowledge_sync_state (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      sku TEXT NOT NULL,
+      model_key TEXT NOT NULL,
+      dna_version TEXT NOT NULL,
+      knowledge_type TEXT NOT NULL,
+      ai_job_id TEXT DEFAULT '',
+      knowledge_id INTEGER,
+      status TEXT NOT NULL DEFAULT 'pending',
+      created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+      updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+      FOREIGN KEY (knowledge_id) REFERENCES product_knowledge(id)
+    )
+  `).run()
+  await env.DB.prepare(`
+    CREATE UNIQUE INDEX IF NOT EXISTS uq_product_dna_knowledge_sync_state_key
+    ON product_dna_knowledge_sync_state(sku, model_key, dna_version, knowledge_type)
+    WHERE COALESCE(sku, '') <> '' AND COALESCE(model_key, '') <> ''
+      AND COALESCE(dna_version, '') <> '' AND COALESCE(knowledge_type, '') <> ''
+  `).run()
   schemaReady = true
-}
-
-async function sourceContext(env, input) {
-  const sku = cleanText(input.sku, 160)
-  const modelKey = cleanText(input.model_key || input.model, 160)
-  const [product, visualDna, approvedKnowledge] = await Promise.all([
-    getExternalProductBySku(env, sku),
-    getVisualDnaForSku(env, sku, { model_key: modelKey }),
-    listProductKnowledge(env, { sku, model_key: modelKey, status: 'approved', limit: 50 })
-  ])
-  return {
-    product: {
-      sku: product.sku,
-      name: product.name,
-      category: product.category,
-      description: product.description,
-      images: product.images,
-      status: product.status,
-      stock: product.stock,
-      available_stock: product.availableStock,
-      prompt_assets: product.promptAssets
-    },
-    visual_dna: visualDna || null,
-    approved_knowledge: approvedKnowledge,
-    operator_context: input.source_context && typeof input.source_context === 'object'
-      ? input.source_context
-      : {}
-  }
 }
 
 export async function createProductAiJob(env, input = {}, actor = {}, options = {}) {
@@ -181,15 +149,62 @@ export async function createProductAiJob(env, input = {}, actor = {}, options = 
       message: cleanText(error?.message, 1000)
     }
   }
+  const groundingCheck = validateVisualDnaGrounding(context.visual_dna, context.visual_dna_grounding)
+  if (!groundingCheck.ok) {
+    return {
+      ok: false,
+      status: 422,
+      error: 'visual_dna_grounding_required',
+      message: 'Approved Visual DNA with exact reference images is required before queuing Product Knowledge AI job.',
+      details: groundingCheck
+    }
+  }
 
-  const idempotencyKey = cleanText(
-    options.idempotency_key || input.idempotency_key || `product-ai:${crypto.randomUUID()}`,
-    240
-  )
-  const existing = await env.DB.prepare(
-    'SELECT * FROM product_ai_jobs WHERE idempotency_key = ? LIMIT 1'
-  ).bind(idempotencyKey).first()
-  if (existing) return { ok: true, action: 'idempotent', job: publicJob(existing) }
+  const sourceVisualDnaId = input.source_visual_dna_id == null
+    ? (context.visual_dna?.id == null ? null : Number(context.visual_dna.id))
+    : Number(input.source_visual_dna_id)
+  const dnaVersion = normalizeDnaVersion(input.dna_version || input.source_dna_version || context.visual_dna?.dna_version)
+  const explicitIdempotencyKey = cleanText(options.idempotency_key || input.idempotency_key, 240)
+  const semanticIdempotencyKey = buildProductAiJobSemanticIdempotencyKey({
+    ...input,
+    sku,
+    model_key: modelKey,
+    knowledge_type: knowledgeType,
+    source_visual_dna_id: sourceVisualDnaId,
+    dna_version: dnaVersion
+  })
+  const persistedIdempotencyKey = explicitIdempotencyKey || `product-ai:req:${crypto.randomUUID()}`
+  const existing = explicitIdempotencyKey
+    ? await env.DB.prepare(
+      'SELECT * FROM product_ai_jobs WHERE idempotency_key = ? LIMIT 1'
+    ).bind(explicitIdempotencyKey).first()
+    : await env.DB.prepare(`
+      SELECT *
+      FROM product_ai_jobs
+      WHERE semantic_idempotency_key = ?
+        AND status IN ('queued', 'running', 'completing')
+      ORDER BY created_at DESC, id DESC
+      LIMIT 1
+    `).bind(semanticIdempotencyKey).first()
+  if (existing) {
+    const existingStatus = cleanText(existing.status, 40).toLowerCase()
+    const retryContext = {
+      sku,
+      model_key: modelKey,
+      dna_version: normalizeDnaVersion(input.dna_version || input.source_dna_version || existing.dna_version),
+      knowledge_type: knowledgeType,
+      provider_order: input.provider_order
+    }
+    if (options.retry_failed && existingStatus === 'failed') {
+      const retried = await requeueExistingFailedJob(env, existing, retryContext)
+      return { ok: true, action: retried.requeued ? 'retried' : 'idempotent', job: publicJob(retried.job || existing) }
+    }
+    if (options.retry_failed && existingStatus === 'done' && await placeholderKnowledgeForExistingJob(env, existing)) {
+      const retried = await requeuePlaceholderDoneJob(env, existing, retryContext)
+      return { ok: true, action: retried.requeued ? 'retried' : 'idempotent', job: publicJob(retried.job || existing) }
+    }
+    return { ok: true, action: 'idempotent', job: publicJob(existing) }
+  }
 
   const id = jobId()
   const payload = {
@@ -204,18 +219,41 @@ export async function createProductAiJob(env, input = {}, actor = {}, options = 
       approval_status: 'draft',
       approved_verbatim: false,
       required_fields: ['title', 'summary', 'content_text', 'content_json']
-    }
+    },
+    grounding_requirements: {
+      require_visual_dna: true,
+      require_reference_images: true,
+      require_exact_reference_image: true,
+      require_content_hash: true,
+      exact_reference_allowlist: {
+        enabled: Boolean(groundingCheck.allowlist_enabled),
+        dry_run: Boolean(groundingCheck.allowlist_dry_run),
+        enforce: Boolean(groundingCheck.allowlist_enforce)
+      }
+    },
+    grounding_dry_run_summary: groundingCheck.allowlist_enabled
+      ? {
+          would_block: Boolean(groundingCheck.allowlist_would_block),
+          exact_reference_image_count: Number(groundingCheck.allowlist_exact_reference_image_count || 0),
+          rejected_reference_image_count: Number(groundingCheck.allowlist_rejected_reference_image_count || 0),
+          reject_reason_counts: groundingCheck.allowlist_reject_reason_counts || {}
+        }
+      : null,
+    grounding_audit: buildGroundingAuditSnapshot(context.visual_dna_grounding),
+    source_visual_dna_id: sourceVisualDnaId,
+    source_dna_version: dnaVersion
   }
   try {
     await env.DB.prepare(`
       INSERT INTO product_ai_jobs
-        (id, job_type, status, idempotency_key, sku, model_key, knowledge_type, locale,
-         priority, payload_json, max_attempts, created_by)
-      VALUES (?, ?, 'queued', ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        (id, job_type, status, idempotency_key, semantic_idempotency_key, sku, model_key, knowledge_type, locale,
+         priority, payload_json, max_attempts, source_visual_dna_id, dna_version, created_by)
+      VALUES (?, ?, 'queued', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     `).bind(
       id,
       JOB_TYPE,
-      idempotencyKey,
+      persistedIdempotencyKey,
+      semanticIdempotencyKey,
       sku,
       modelKey,
       knowledgeType,
@@ -223,12 +261,23 @@ export async function createProductAiJob(env, input = {}, actor = {}, options = 
       Math.min(Math.max(Number(input.priority || 100) || 100, 1), 1000),
       jsonText(payload),
       Math.min(Math.max(Number(input.max_attempts || 3) || 3, 1), 5),
+      sourceVisualDnaId,
+      dnaVersion,
       cleanText(actor.id || input.created_by, 160)
     ).run()
   } catch (error) {
-    const raced = await env.DB.prepare(
-      'SELECT * FROM product_ai_jobs WHERE idempotency_key = ? LIMIT 1'
-    ).bind(idempotencyKey).first()
+    const raced = explicitIdempotencyKey
+      ? await env.DB.prepare(
+        'SELECT * FROM product_ai_jobs WHERE idempotency_key = ? LIMIT 1'
+      ).bind(explicitIdempotencyKey).first()
+      : await env.DB.prepare(`
+        SELECT *
+        FROM product_ai_jobs
+        WHERE semantic_idempotency_key = ?
+          AND status IN ('queued', 'running', 'completing')
+        ORDER BY created_at DESC, id DESC
+        LIMIT 1
+      `).bind(semanticIdempotencyKey).first()
     if (raced) return { ok: true, action: 'idempotent', job: publicJob(raced) }
     throw error
   }
@@ -236,6 +285,108 @@ export async function createProductAiJob(env, input = {}, actor = {}, options = 
     ok: true,
     action: 'created',
     job: publicJob(await env.DB.prepare('SELECT * FROM product_ai_jobs WHERE id = ?').bind(id).first())
+  }
+}
+
+export async function fanOutKnowledgeJobsForDna(env, visualDna = {}, actor = {}, options = {}) {
+  await ensureProductAiJobSchema(env)
+  if (!autofanoutEnabled(env)) {
+    return { ok: true, enabled: false, reason: 'disabled', items: [], created: 0, retried: 0, idempotent: 0, stale_marked: 0, canceled_stale: 0 }
+  }
+  const sku = cleanText(visualDna.sku, 160)
+  const modelKey = cleanText(visualDna.model_key, 160)
+  const dnaVersion = normalizeDnaVersion(visualDna.dna_version)
+  if (!sku || !modelKey || !dnaVersion) {
+    return { ok: false, enabled: true, error: 'visual_dna_identity_invalid' }
+  }
+
+  const items = []
+  let created = 0
+  let retried = 0
+  let idempotent = 0
+  let staleMarked = 0
+  let canceledStale = 0
+  let failed = 0
+
+  for (const knowledgeType of AUTO_FANOUT_KNOWLEDGE_TYPES) {
+    const staleResult = await stalePreviousKnowledgeState(env, visualDna, knowledgeType, actor)
+    staleMarked += Number(staleResult.stale_marked || 0)
+    canceledStale += Number(staleResult.canceled_stale || 0)
+
+    const result = await createProductAiJob(env, {
+      sku,
+      model_key: modelKey,
+      knowledge_type: knowledgeType,
+      locale: 'vi-VN',
+      source_visual_dna_id: visualDna.id,
+      dna_version: dnaVersion,
+      source_context: {
+        trigger: 'visual_dna_sync',
+        trigger_reason: cleanText(options.trigger_reason, 80) || 'visual_dna_inserted',
+        previous_visual_dna_id: options.previous_visual_dna_id ?? null,
+        knowledge_review_required: Boolean(options.knowledge_review_required)
+      }
+    }, {
+      type: 'service',
+      id: 'product_core_dna_fanout'
+    }, {
+      idempotency_key: buildDnaFanoutIdempotencyKey(sku, modelKey, dnaVersion, knowledgeType),
+      retry_failed: true
+    })
+
+    const job = result?.job || null
+    if (job?.id) {
+      await upsertDnaKnowledgeSyncState(env, {
+        sku,
+        model_key: modelKey,
+        dna_version: dnaVersion,
+        knowledge_type: knowledgeType,
+        ai_job_id: job.id,
+        knowledge_id: job.knowledge_id,
+        status: syncStateStatusFromJob(job.status, job.knowledge_id)
+      })
+    }
+    if (result?.action === 'created') created += 1
+    if (result?.action === 'retried') retried += 1
+    if (result?.action === 'idempotent') idempotent += 1
+    if (result?.ok === false) failed += 1
+    items.push({
+      knowledge_type: knowledgeType,
+      action: result?.action || 'unknown',
+      job_id: job?.id || null,
+      status: job?.status || null,
+      error: result?.ok === false ? (result.error || 'fanout_job_create_failed') : '',
+      message: result?.ok === false ? cleanText(result.message, 500) : ''
+    })
+    await recordProductEvent(env, {
+      product_key: cleanText(visualDna.product_key, 300),
+      sku,
+      entity_type: 'visual_dna',
+      entity_id: String(visualDna.id || ''),
+      event_type: 'knowledge_fanout_created',
+      actor_type: actor.type,
+      actor_id: actor.id,
+      source: 'product_core',
+      payload: {
+        dna_version: dnaVersion,
+        knowledge_type: knowledgeType,
+        action: result?.action || 'unknown',
+        job_id: job?.id || null,
+        error: result?.ok === false ? (result.error || 'fanout_job_create_failed') : ''
+      }
+    })
+  }
+
+  return {
+    ok: true,
+    enabled: true,
+    items,
+    created,
+    retried,
+    idempotent,
+    failed,
+    stale_marked: staleMarked,
+    canceled_stale: canceledStale
   }
 }
 
@@ -273,9 +424,28 @@ export async function claimProductAiJob(env, input = {}) {
   const leaseOwner = cleanText(input.runner_id || input.lease_owner, 160)
   if (!leaseOwner) return { ok: false, status: 400, error: 'runner_id_required' }
   const leaseSeconds = Math.min(Math.max(Number(input.lease_seconds || 300) || 300, 90), 900)
+  const now = isoNow()
+  const activeLease = await env.DB.prepare(`
+    SELECT id, lease_expires_at
+    FROM product_ai_jobs
+    WHERE status = 'running'
+      AND lease_owner = ?
+      AND lease_expires_at IS NOT NULL
+      AND lease_expires_at > ?
+    ORDER BY lease_expires_at DESC, updated_at DESC
+    LIMIT 1
+  `).bind(leaseOwner, now).first()
+  if (activeLease?.id) {
+    return {
+      ok: true,
+      job: null,
+      runner_busy: true,
+      active_job_id: cleanText(activeLease.id, 160),
+      active_lease_expires_at: cleanText(activeLease.lease_expires_at, 80) || null
+    }
+  }
 
   for (let attempt = 0; attempt < 3; attempt += 1) {
-    const now = isoNow()
     const candidate = await env.DB.prepare(`
       SELECT id
       FROM product_ai_jobs
@@ -284,7 +454,13 @@ export async function claimProductAiJob(env, input = {}) {
           (status = 'queued' AND (next_retry_at IS NULL OR next_retry_at <= ?))
           OR (status = 'running' AND lease_expires_at IS NOT NULL AND lease_expires_at <= ?)
         )
-      ORDER BY priority ASC, created_at ASC
+      ORDER BY
+        priority ASC,
+        CASE WHEN status = 'running' THEN 0 ELSE 1 END ASC,
+        CASE WHEN status = 'running' THEN lease_expires_at ELSE '' END ASC,
+        CASE WHEN status = 'queued' THEN created_at ELSE '' END ASC,
+        created_at ASC,
+        id ASC
       LIMIT 1
     `).bind(now, now).first()
     if (!candidate?.id) return { ok: true, job: null }
@@ -305,7 +481,61 @@ export async function claimProductAiJob(env, input = {}) {
     `).bind(leaseOwner, token, expiresAt, candidate.id, now, now).run()
     if (Number(update?.meta?.changes || 0) !== 1) continue
     const leased = await env.DB.prepare('SELECT * FROM product_ai_jobs WHERE id = ?').bind(candidate.id).first()
-    return { ok: true, job: publicJob(leased, true) }
+    if (!leased) continue
+    const claimCheck = await liveGroundingForJob(env, publicJob(leased, true))
+    if (!claimCheck.ok) {
+      const retry = !claimCheck.permanent && Number(leased?.attempt_count || 0) < Number(leased?.max_attempts || 3)
+      const nextStatus = retry ? 'queued' : 'failed'
+      const retryAt = retry ? new Date(Date.now() + 60000).toISOString() : null
+      await env.DB.prepare(`
+        UPDATE product_ai_jobs
+        SET status = ?, payload_json = ?, result_json = ?, error_code = ?, error_message = ?,
+            lease_owner = '', lease_token = NULL, lease_expires_at = NULL, next_retry_at = ?,
+            completed_at = CASE WHEN ? = 'failed' THEN CURRENT_TIMESTAMP ELSE NULL END,
+            updated_at = CURRENT_TIMESTAMP
+        WHERE id = ? AND status = 'running' AND lease_owner = ? AND lease_token = ?
+      `).bind(
+        nextStatus,
+        leased?.payload_json || '{}',
+        jsonText({
+          grounding: claimCheck.validation || {},
+          audit: claimCheck.audit || {},
+        }),
+        cleanText(claimCheck.error_code || (retry ? 'live_grounding_retry' : 'grounding_requirements_missing'), 120),
+        cleanText(claimCheck.message, 2000),
+        retryAt,
+        nextStatus,
+        leased.id,
+        leased.lease_owner,
+        leased.lease_token
+      ).run()
+      await upsertDnaKnowledgeSyncState(env, {
+        sku: leased.sku,
+        model_key: leased.model_key,
+        dna_version: leased.dna_version,
+        knowledge_type: leased.knowledge_type,
+        ai_job_id: leased.id,
+        knowledge_id: leased.knowledge_id,
+        status: retry ? 'pending' : 'failed'
+      })
+      continue
+    }
+    const refreshedPayload = claimCheck.payload && typeof claimCheck.payload === 'object'
+      ? claimCheck.payload
+      : parseJson(leased?.payload_json, {})
+    await env.DB.prepare(`
+      UPDATE product_ai_jobs
+      SET payload_json = ?, updated_at = CURRENT_TIMESTAMP
+      WHERE id = ? AND status = 'running' AND lease_owner = ? AND lease_token = ?
+    `).bind(
+      jsonText(refreshedPayload),
+      leased.id,
+      leased.lease_owner,
+      leased.lease_token
+    ).run()
+    const refreshed = await env.DB.prepare('SELECT * FROM product_ai_jobs WHERE id = ?').bind(candidate.id).first()
+    if (!refreshed) continue
+    return { ok: true, job: publicJob(refreshed, true) }
   }
   return { ok: true, job: null }
 }
@@ -327,20 +557,6 @@ export async function heartbeatProductAiJob(env, id, input = {}) {
   return { ok: true, id: cleanText(id, 160), lease_expires_at: expiresAt }
 }
 
-function validGeneratedResult(value) {
-  return value && typeof value === 'object' &&
-    cleanText(value.title, 500) &&
-    cleanText(value.content_text, 30000) &&
-    value.content_json != null
-}
-
-function safeRunnerResult(value) {
-  if (!value || typeof value !== 'object') return {}
-  const result = { ...value }
-  delete result.lease_token
-  return result
-}
-
 export async function completeProductAiJob(env, id, input = {}) {
   await ensureProductAiJobSchema(env)
   const job = await env.DB.prepare(`
@@ -356,6 +572,16 @@ export async function completeProductAiJob(env, id, input = {}) {
   const requestedStatus = cleanText(input.status || 'failed', 40).toLowerCase()
   if (requestedStatus === 'done') {
     const generated = safeRunnerResult(input.result)
+    if (generated && typeof generated === 'object' && !Array.isArray(generated)) {
+      generated.audit = {
+        ...buildGroundingAuditSnapshot(parseJson(job.payload_json, {}).source_context?.visual_dna_grounding || {}, {
+          live_recheck_performed_at: cleanText(generated.audit?.live_recheck_performed_at, 80),
+          live_recheck_result: cleanText(generated.audit?.live_recheck_result, 80),
+          generated_at: cleanText(generated.audit?.generated_at, 80) || isoNow()
+        }),
+        ...(generated.audit && typeof generated.audit === 'object' ? generated.audit : {})
+      }
+    }
     if (!validGeneratedResult(generated)) {
       const invalid = await env.DB.prepare(`
         UPDATE product_ai_jobs
@@ -373,6 +599,15 @@ export async function completeProductAiJob(env, id, input = {}) {
       if (Number(invalid?.meta?.changes || 0) !== 1) {
         return { ok: false, status: 409, error: 'job_lease_conflict' }
       }
+      await upsertDnaKnowledgeSyncState(env, {
+        sku: job.sku,
+        model_key: job.model_key,
+        dna_version: job.dna_version,
+        knowledge_type: job.knowledge_type,
+        ai_job_id: job.id,
+        knowledge_id: job.knowledge_id,
+        status: 'failed'
+      })
       return { ok: false, status: 422, error: 'result_invalid' }
     }
 
@@ -387,21 +622,28 @@ export async function completeProductAiJob(env, id, input = {}) {
 
     let created
     try {
-      created = await createProductKnowledge(env, {
-        sku: job.sku,
-        model_key: job.model_key,
-        locale: job.locale,
-        knowledge_type: job.knowledge_type,
-        title: cleanText(generated.title, 500),
-        summary: cleanText(generated.summary, 2000),
-        content_text: cleanText(generated.content_text, 30000),
-        content_json: generated.content_json,
-        approved_verbatim: false,
-        created_by: `ai_pool:${cleanText(input.provider, 40) || 'unknown'}`
-      }, {
-        type: 'service',
-        id: `ai_pool:${cleanText(input.provider, 40) || 'unknown'}`
-      })
+      const duplicate = await existingKnowledgeForJob(env, job)
+      if (duplicate?.id) {
+        created = { ok: true, action: 'unchanged', knowledge: duplicate }
+      } else {
+        created = await createProductKnowledge(env, {
+          sku: job.sku,
+          model_key: job.model_key,
+          locale: job.locale,
+          knowledge_type: job.knowledge_type,
+          title: cleanText(generated.title, 500),
+          summary: cleanText(generated.summary, 2000),
+          content_text: cleanText(generated.content_text, 30000),
+          content_json: generated.content_json,
+          approved_verbatim: false,
+          source_visual_dna_id: job.source_visual_dna_id,
+          source_dna_version: job.dna_version,
+          created_by: `ai_pool:${cleanText(input.provider, 40) || 'unknown'}`
+        }, {
+          type: 'service',
+          id: `ai_pool:${cleanText(input.provider, 40) || 'unknown'}`
+        })
+      }
     } catch (error) {
       created = {
         ok: false,
@@ -422,6 +664,15 @@ export async function completeProductAiJob(env, id, input = {}) {
         job.id,
         job.lease_token
       ).run()
+      await upsertDnaKnowledgeSyncState(env, {
+        sku: job.sku,
+        model_key: job.model_key,
+        dna_version: job.dna_version,
+        knowledge_type: job.knowledge_type,
+        ai_job_id: job.id,
+        knowledge_id: job.knowledge_id,
+        status: 'failed'
+      })
       return {
         ok: false,
         status: Number(created?.status || 422),
@@ -438,6 +689,15 @@ export async function completeProductAiJob(env, id, input = {}) {
     if (Number(completed?.meta?.changes || 0) !== 1) {
       return { ok: false, status: 409, error: 'job_completion_conflict' }
     }
+    await upsertDnaKnowledgeSyncState(env, {
+      sku: job.sku,
+      model_key: job.model_key,
+      dna_version: job.dna_version,
+      knowledge_type: job.knowledge_type,
+      ai_job_id: job.id,
+      knowledge_id: created.knowledge.id,
+      status: syncStateStatusFromJob('done', created.knowledge.id)
+    })
     return {
       ok: true,
       id: job.id,
@@ -473,5 +733,14 @@ export async function completeProductAiJob(env, id, input = {}) {
   if (Number(released?.meta?.changes || 0) !== 1) {
     return { ok: false, status: 409, error: 'job_lease_conflict' }
   }
+  await upsertDnaKnowledgeSyncState(env, {
+    sku: job.sku,
+    model_key: job.model_key,
+    dna_version: job.dna_version,
+    knowledge_type: job.knowledge_type,
+    ai_job_id: job.id,
+    knowledge_id: job.knowledge_id,
+    status: retry ? 'pending' : 'failed'
+  })
   return { ok: true, id: job.id, status: nextStatus, next_retry_at: retryAt }
 }

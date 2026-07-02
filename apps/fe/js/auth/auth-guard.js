@@ -68,15 +68,11 @@
     'ads.html': ['admin', 'manager', 'cskh', 'reviewer'],
     // Trang Khuyến mãi sàn tách khỏi ADS; reviewer chỉ xem, admin/manager mới thao tác ghi thật.
     'promotions.html': ['admin', 'manager', 'cskh', 'reviewer'],
-    'promotions-list.html': ['admin', 'manager', 'cskh', 'reviewer'],
-    'flash-auto.html': ['admin', 'manager', 'cskh', 'reviewer'],
     // Trung tâm Chat/CSKH mới tách sang service riêng nhưng vẫn giữ quyền vận hành CSKH.
     'chat-cskh.html': ['admin', 'manager', 'cskh', 'reviewer'],
+    'chat-ai-playground.html': ['admin', 'manager', 'cskh', 'reviewer'],
+    'customer-database.html': ['admin', 'manager', 'cskh', 'reviewer'],
     // Trang đánh giá là luồng CSKH/API read-first; reviewer chỉ xem, admin/manager/CSKH mới thao tác.
-    'reviews.html': ['admin', 'manager', 'cskh', 'reviewer'],
-    // Trang cầu nối tool Zalo cũng chỉ cho nhóm vận hành truy cập.
-    'chat-zalo.html': ['admin', 'manager', 'cskh', 'reviewer'],
-    'shopee-review.html': ['admin', 'manager', 'reviewer'],
     'oms-dashboard.html': ['admin', 'manager', 'warehouse', 'reviewer'],
     'admin-products.html': ['admin', 'manager', 'warehouse', 'reviewer'],
     'product-knowledge.html': ['admin', 'manager', 'warehouse', 'reviewer'],
@@ -91,7 +87,8 @@
     'cctv_packing.html': ['admin', 'manager', 'warehouse'],
     'dashboard_video.html': ['admin', 'manager', 'warehouse', 'reviewer'],
     'admin-users.html': ['admin'],
-    'admin-shopee-diagnostics.html': ['admin']
+    'admin-storage.html': ['admin'],
+    'settings.html': ['admin', 'manager', 'cskh']
   }
 
   function getToken() {
@@ -116,8 +113,12 @@
     }
   }
 
+  function isPagesPath() {
+    return (window.location.pathname || '').includes('/pages/')
+  }
+
   function loginUrl() {
-    const loginPath = isRootEntryPage() ? 'pages/login.html' : 'login.html'
+    const loginPath = isPagesPath() ? 'login.html' : 'pages/login.html'
     return `${loginPath}?next=${encodeURIComponent(window.location.href)}`
   }
 
@@ -132,7 +133,7 @@
   }
 
   function dashboardHref() {
-    return isRootEntryPage() ? 'pages/profit-dashboard.html' : 'profit-dashboard.html'
+    return isPagesPath() ? 'profit-dashboard.html' : 'pages/profit-dashboard.html'
   }
 
   function isApiUrl(input) {
@@ -241,7 +242,7 @@
         background: rgba(255, 255, 255, .88);
         color: #0f172a;
         box-shadow: 0 8px 24px rgba(15, 23, 42, .12);
-        font-family: Inter, "Be Vietnam Pro", system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+        font-family: inherit;
         z-index: 2000;
       }
       .shv-account-widget .shv-account-main {
@@ -289,6 +290,26 @@
         justify-content: space-between;
         margin-bottom: 8px;
       }
+      [data-account-widget-host] {
+        min-width: 0;
+      }
+      [data-account-widget-host] .shv-account-widget {
+        max-width: none;
+        background: rgba(11, 29, 50, .92);
+        border-color: rgba(148, 163, 184, .24);
+        color: #e2e8f0;
+        box-shadow: none;
+      }
+      [data-account-widget-host] .shv-account-widget .shv-account-role {
+        color: #93c5fd;
+      }
+      [data-account-widget-host] .shv-account-widget .shv-account-logout {
+        background: rgba(239, 68, 68, .18);
+        color: #fecaca;
+      }
+      [data-account-widget-host] .shv-account-widget .shv-account-logout:hover {
+        background: rgba(239, 68, 68, .28);
+      }
       .shv-account-floating {
         position: fixed;
         top: 10px;
@@ -311,7 +332,8 @@
   }
 
   function accountMountPoint() {
-    return document.querySelector('.topbar-right')
+    return document.querySelector('[data-account-widget-host]')
+      || document.querySelector('.topbar-right')
       || document.querySelector('.admin-nav')
       || document.querySelector('.topbar')
       || document.querySelector('.mobile-topbar')

@@ -1,0 +1,49 @@
+@media (max-width: 900px) {
+  body.shv-admin-purchase-page .shv-workspace-main {
+    padding: 12px;
+  }
+
+  .shv-purchase-header-actions,
+  .purchase-header-actions,
+  .filter-actions,
+  .modal-actions,
+  .inline-actions {
+    flex-direction: column;
+    align-items: stretch;
+  }
+
+  .shv-purchase-header-actions [data-account-widget-host],
+  .shv-purchase-header-actions .btn,
+  .shv-purchase-header-actions .shv-shell-mobile-toggle,
+  .purchase-header-actions .btn,
+  .filter-actions .btn,
+  .modal-actions .btn {
+    width: 100%;
+  }
+
+  .detail-drawer.is-open {
+    position: fixed;
+    inset: 0;
+    z-index: 2500;
+    border-radius: 0;
+    overflow-y: auto;
+  }
+
+  .detail-drawer:not(.is-open) {
+    display: none;
+  }
+
+  .batch-table {
+    display: none;
+  }
+}
+
+@media (max-width: 520px) {
+  .compact-action {
+    display: none;
+  }
+
+  .drawer-body {
+    max-height: none;
+  }
+}

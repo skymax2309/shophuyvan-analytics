@@ -1,4 +1,93 @@
 (() => {
-  const slot = document.getElementById('tab-netprofit-slot');
-  if (slot) slot.outerHTML = "<div id=\"tab-netprofit\" class=\"tab-content\">\n    <div class=\"netprofit-page\">\n      <div class=\"netprofit-heading\">\n        <div>\n          <div class=\"netprofit-eyebrow\">ORDER + PAYMENT + ADS CPO + RETURNS</div>\n          <h2>Đối soát lãi ròng theo đơn</h2>\n          <p>Tính từng đơn bằng Payment API, giá vốn nội bộ, CPO từ Ads API thật và Returns đã đóng. Ads không lấy từ cost setting hoặc fee_ads dự phòng.</p>\n        </div>\n        <div class=\"netprofit-actions\">\n          <button type=\"button\" onclick=\"loadOrderAnalytics()\">Tải dữ liệu</button>\n          <button type=\"button\" class=\"secondary\" onclick=\"rebuildOrderAnalytics()\">Tính lại</button>\n          <button type=\"button\" class=\"strong\" onclick=\"syncPaymentAndRebuildAnalytics()\">Đồng bộ Payment + tính lại</button>\n        </div>\n      </div>\n\n      <div id=\"orderAnalyticsStatus\" class=\"netprofit-status\">Đang chờ tải dữ liệu đối soát.</div>\n\n      <div id=\"orderAnalyticsKpis\" class=\"netprofit-kpi-grid\">\n        <div class=\"netprofit-empty\">Chưa có dữ liệu.</div>\n      </div>\n\n      <div class=\"netprofit-layout\">\n        <section class=\"netprofit-panel\">\n          <div class=\"netprofit-panel-title\">\n            <span>Cảnh báo đơn lỗ</span>\n            <small id=\"orderAnalyticsLossSummary\">Chưa tải</small>\n          </div>\n          <div id=\"orderAnalyticsLossBox\" class=\"netprofit-loss-list\">\n            <div class=\"netprofit-empty\">Chưa có cảnh báo.</div>\n          </div>\n        </section>\n\n        <section class=\"netprofit-panel\">\n          <div class=\"netprofit-panel-title\">\n            <span>Top SKU & đơn âm tiền</span>\n            <small id=\"orderAnalyticsTopSkuSummary\">Chưa tải</small>\n          </div>\n          <div id=\"orderAnalyticsTopSku\" class=\"netprofit-sku-list\">\n            <div class=\"netprofit-empty\">Chưa có dữ liệu SKU.</div>\n          </div>\n        </section>\n      </div>\n\n      <section class=\"netprofit-panel\">\n        <div class=\"netprofit-panel-title\">\n          <span>Bảng đối soát từng đơn</span>\n          <div class=\"netprofit-table-actions\">\n            <small id=\"orderAnalyticsTableSummary\">Chưa tải</small>\n            <button type=\"button\" class=\"secondary\" onclick=\"exportOrderAnalyticsCsv()\">Xuất CSV</button>\n          </div>\n        </div>\n        <div class=\"netprofit-table-wrap\">\n          <table class=\"netprofit-table\">\n            <thead>\n              <tr>\n                <th>Ngày</th>\n                <th>Shop</th>\n                <th>Đơn</th>\n                <th>Nguồn tiền</th>\n                <th style=\"text-align:right\">Thực nhận</th>\n                <th style=\"text-align:right\">Giá vốn</th>\n                <th style=\"text-align:right\">CPO Ads API</th>\n                <th style=\"text-align:right\">Hoàn</th>\n                <th style=\"text-align:right\">Lãi ròng</th>\n                <th>Trạng thái</th>\n                <th>Ghi chú</th>\n              </tr>\n            </thead>\n            <tbody id=\"orderAnalyticsTable\">\n              <tr><td colspan=\"11\" class=\"netprofit-empty\">Chưa tải dữ liệu.</td></tr>\n            </tbody>\n          </table>\n        </div>\n      </section>\n\n      <section class=\"netprofit-panel\">\n        <div class=\"netprofit-panel-title\">\n          <span>Nguồn dữ liệu đang dùng</span>\n          <small>Không dùng fallback Ads</small>\n        </div>\n        <div id=\"orderAnalyticsSource\" class=\"netprofit-source\">\n          Payment: get_income_detail. CPO Ads: snapshot Ads API thật chia theo SKU/ngày hoặc shop/giờ. Returns: trạng thái CLOSED. Giá vốn: dữ liệu sản phẩm nội bộ.\n        </div>\n      </section>\n    </div>\n  </div>";
-})();
+  const slot = document.getElementById("tab-netprofit-slot")
+  if (!slot) return
+
+  slot.outerHTML = `
+    <div id="tab-netprofit" class="tab-content">
+      <div class="netprofit-page">
+        <div class="netprofit-heading">
+          <div>
+            <div class="netprofit-eyebrow">Đơn hàng · Thanh toán · Quảng cáo · Hoàn trả</div>
+            <h2>Đối soát lãi ròng theo đơn</h2>
+            <p>Tính lãi ròng theo từng đơn, gồm giá vốn nội bộ, chi phí quảng cáo thực tế và các đơn hoàn đã xử lý xong.</p>
+          </div>
+          <div class="netprofit-actions">
+            <button type="button" onclick="loadOrderAnalytics()">Tải dữ liệu</button>
+            <button type="button" class="secondary" onclick="rebuildOrderAnalytics()">Tính lại</button>
+            <button type="button" class="strong" onclick="syncPaymentAndRebuildAnalytics()">Đồng bộ & tính lại</button>
+          </div>
+        </div>
+
+        <div id="orderAnalyticsStatus" class="netprofit-status">Đang chờ tải dữ liệu đối soát.</div>
+
+        <div id="orderAnalyticsKpis" class="netprofit-kpi-grid">
+          <div class="netprofit-empty">Chưa có đơn nào trong bộ lọc hiện tại.</div>
+        </div>
+
+        <div class="netprofit-layout">
+          <section class="netprofit-panel">
+            <div class="netprofit-panel-title">
+              <span>Cảnh báo đơn lỗ</span>
+              <small id="orderAnalyticsLossSummary">Chưa tải</small>
+            </div>
+            <div id="orderAnalyticsLossBox" class="netprofit-loss-list">
+              <div class="netprofit-empty">Chưa có cảnh báo.</div>
+            </div>
+          </section>
+
+          <section class="netprofit-panel">
+            <div class="netprofit-panel-title">
+              <span>Top SKU & đơn âm tiền</span>
+              <small id="orderAnalyticsTopSkuSummary">Chưa tải</small>
+            </div>
+            <div id="orderAnalyticsTopSku" class="netprofit-sku-list">
+              <div class="netprofit-empty">Chưa có dữ liệu SKU.</div>
+            </div>
+          </section>
+        </div>
+
+        <section class="netprofit-panel">
+          <div class="netprofit-panel-title">
+            <span>Bảng đối soát từng đơn</span>
+            <div class="netprofit-table-actions">
+              <small id="orderAnalyticsTableSummary">Chưa tải</small>
+              <button type="button" class="secondary" onclick="exportOrderAnalyticsCsv()">Xuất dữ liệu</button>
+            </div>
+          </div>
+          <div class="netprofit-table-wrap">
+            <table class="netprofit-table profit-table">
+              <thead>
+                <tr>
+                  <th>Ngày</th>
+                  <th>Shop</th>
+                  <th>Đơn</th>
+                  <th>Nguồn tiền</th>
+                  <th class="profit-table-num">Thực nhận</th>
+                  <th class="profit-table-num">Giá vốn</th>
+                  <th class="profit-table-num">Chi phí quảng cáo / đơn</th>
+                  <th class="profit-table-num">Hoàn</th>
+                  <th class="profit-table-num">Lãi ròng</th>
+                  <th>Trạng thái</th>
+                  <th>Ghi chú</th>
+                </tr>
+              </thead>
+              <tbody id="orderAnalyticsTable">
+                <tr><td colspan="11" class="netprofit-empty">Chưa tải danh sách đối soát.</td></tr>
+              </tbody>
+            </table>
+          </div>
+        </section>
+
+        <section class="netprofit-panel">
+          <div class="netprofit-panel-title">
+            <span>Nguồn dữ liệu đang dùng</span>
+            <small>Dữ liệu đã chuẩn hóa</small>
+          </div>
+          <div id="orderAnalyticsSource" class="netprofit-source">
+            Nguồn: thanh toán sàn, chi phí quảng cáo đã đồng bộ, hoàn trả đã chốt và giá vốn nội bộ.
+          </div>
+        </section>
+      </div>
+    </div>
+  `
+})()

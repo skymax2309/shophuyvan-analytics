@@ -5,6 +5,7 @@ import { buildOrderTransportSummary, ensureOrderTransportColumns } from '../../c
 import { ensureExternalApiTables } from '../../core/external/schema-core.js'
 import { externalOrderStatusWebhookPayload } from '../../core/external/order-core.js'
 import { sendFacebookCrmWebhook } from '../../core/external/webhook-core.js'
+import { mutateOrderWorkflowState } from '../../core/orders/status-mutation-core.js'
 import { actualCarrierSql, ensureOrderFeeDetailsReadTable, feeRawNumberSql, loadOrderFeePhase1Context } from './cost-resolution.js'
 import { refreshInventoryMovementsForOrders } from './export-cost-stock.js'
 import { cleanOrderText, normalizeImportedWorkflowStatus, normalizeOmsStatusPair, normalizePlatform, orderTypeFromWorkflowStatus, keepHigherPendingProgress } from './status-workflow.js'
@@ -82,16 +83,20 @@ export async function normalizeOrderWorkflowStatuses(request, env, cors) {
   }
 
   if (!dryRun && changes.length) {
-    const BATCH = 80
-    for (let i = 0; i < changes.length; i += BATCH) {
-      const chunk = changes.slice(i, i + BATCH)
-      await env.DB.batch(chunk.map(change =>
-        env.DB.prepare(`
-          UPDATE orders_v2
-          SET oms_status = ?, shipping_status = ?, order_type = ?, oms_updated_at = datetime('now', '+7 hours')
-          WHERE order_id = ?
-        `).bind(change.to.oms_status, change.to.shipping_status, change.to.order_type, change.order_id)
-      ))
+    for (const change of changes) {
+      await mutateOrderWorkflowState(env, {
+        orderId: change.order_id,
+        source: 'orders.normalizeWorkflowStatuses',
+        reason: 'normalize_history_status',
+        requested: {
+          oms_status: change.to.oms_status,
+          shipping_status: change.to.shipping_status
+        },
+        metadata: {
+          via: '/api/orders/normalize-workflow-status',
+          previous: change.from
+        }
+      })
     }
     await refreshInventoryMovementsForOrders(env, changes.map(change => change.order_id)).catch(error => {
       console.error('[NORMALIZE_WORKFLOW] INVENTORY:', error.message)
@@ -395,38 +400,29 @@ export async function updateOmsStatus(request, env, cors, orderId, ctx) {
   }
 
   await ensureExternalApiTables(env)
-  const beforeOrder = await env.DB.prepare(`
-    SELECT *
-    FROM orders_v2
-    WHERE order_id = ?
-  `).bind(orderId).first()
+  const mutation = await mutateOrderWorkflowState(env, {
+    orderId,
+    source: 'orders.updateOmsStatus',
+    reason: 'manual_status_update',
+    requested: {
+      ...(normalized.oms ? { oms_status: normalized.oms } : {}),
+      ...(Object.prototype.hasOwnProperty.call(body, 'shipping_status') ? { shipping_status: normalized.shipping } : {}),
+      ...(Object.prototype.hasOwnProperty.call(body, 'tracking_number') ? { tracking_number } : {})
+    },
+    metadata: {
+      via: 'api/orders/:orderId/status'
+    }
+  })
 
-  const sets = []
-  const params = []
-  if (normalized.oms) {
-    sets.push('oms_status = ?')
-    params.push(normalized.oms)
+  if (!mutation.ok && mutation.status === 'blocked') {
+    return Response.json({ error: mutation.reason || 'mutation_blocked' }, { status: 409, headers: cors })
   }
-  if (normalized.shipping) {
-    sets.push('shipping_status = ?')
-    params.push(normalized.shipping)
+  if (!mutation.ok) {
+    return Response.json({ error: mutation.error || 'order_update_failed' }, { status: 400, headers: cors })
   }
-  if (normalized.oms || normalized.shipping) {
-    sets.push('order_type = ?')
-    params.push(orderTypeFromWorkflowStatus(normalized, 'normal'))
+  if (!mutation.changed) {
+    return Response.json({ status: 'ok', changed: false }, { headers: cors })
   }
-  if (tracking_number) {
-    sets.push('tracking_number = ?')
-    params.push(tracking_number)
-  }
-  sets.push("oms_updated_at = datetime('now', '+7 hours')")
-  params.push(orderId)
-
-  await env.DB.prepare(`
-    UPDATE orders_v2
-    SET ${sets.join(', ')}
-    WHERE order_id = ?
-  `).bind(...params).run()
 
   try {
     await refreshInventoryMovementsForOrders(env, [orderId])
@@ -434,11 +430,8 @@ export async function updateOmsStatus(request, env, cors, orderId, ctx) {
     console.error("[UPDATE_OMS_INVENTORY]", e.message)
   }
   try {
-    const afterOrder = await env.DB.prepare(`
-      SELECT *
-      FROM orders_v2
-      WHERE order_id = ?
-    `).bind(orderId).first()
+    const beforeOrder = mutation.previousRow
+    const afterOrder = mutation.row
     if (beforeOrder?.external_source_order_id && afterOrder) {
       const payload = externalOrderStatusWebhookPayload(beforeOrder, afterOrder)
       const task = sendFacebookCrmWebhook(env, 'order.status_changed', payload)
@@ -448,5 +441,5 @@ export async function updateOmsStatus(request, env, cors, orderId, ctx) {
   } catch (e) {
     console.error("[UPDATE_OMS_EXTERNAL_WEBHOOK]", e.message)
   }
-  return Response.json({ status: "ok" }, { headers: cors })
+  return Response.json({ status: 'ok', changed: true }, { headers: cors })
 }

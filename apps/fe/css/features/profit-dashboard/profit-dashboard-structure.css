@@ -1,0 +1,567 @@
+.shv-profit-workspace-page .tab-content {
+  display: none;
+}
+
+.shv-profit-workspace-page .tab-content.active {
+  display: block;
+}
+
+.shv-profit-workspace-page .loading {
+  padding: 40px;
+  color: var(--shv-ws-muted);
+  font-size: 14px;
+  text-align: center;
+}
+
+.shv-profit-workspace-page .profit-filter-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+}
+
+.shv-profit-workspace-page .date-quick-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.shv-profit-workspace-page .date-quick-btn,
+.shv-profit-workspace-page .profit-filter-input,
+.shv-profit-workspace-page .profit-filter-select,
+.shv-profit-workspace-page .profit-filter-year-btn,
+.shv-profit-workspace-page .btn-filter,
+.shv-profit-workspace-page .btn-reset {
+  min-height: 36px;
+  padding: 6px 12px;
+  border: 1px solid var(--shv-ws-border);
+  border-radius: var(--shv-ws-radius-control);
+  font: inherit;
+  font-size: 13px;
+  cursor: pointer;
+}
+
+.shv-profit-workspace-page .profit-filter-input,
+.shv-profit-workspace-page .profit-filter-select {
+  min-width: 140px;
+}
+
+.shv-profit-workspace-page .profit-filter-sep-arrow,
+.shv-profit-workspace-page .profit-filter-bar .sep {
+  color: var(--shv-ws-muted);
+  font-size: 13px;
+  font-weight: 700;
+}
+
+.shv-profit-workspace-page .shop-picker-wrap {
+  position: relative;
+  min-width: 160px;
+}
+
+.shv-profit-workspace-page .shop-picker-input {
+  display: flex;
+  min-height: 36px;
+  max-width: 300px;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  padding: 5px 10px;
+  border: 1px solid var(--shv-ws-border);
+  border-radius: var(--shv-ws-radius-control);
+  background: rgba(15, 23, 42, 0.72);
+  cursor: pointer;
+  transition: border-color 0.18s ease, background 0.18s ease;
+  user-select: none;
+}
+
+.shv-profit-workspace-page .shop-picker-input:hover,
+.shv-profit-workspace-page .shop-picker-input.active {
+  border-color: rgba(96, 165, 250, 0.42);
+  background: rgba(15, 23, 42, 0.84);
+}
+
+.shv-profit-workspace-page .shop-picker-placeholder {
+  color: var(--shv-ws-muted);
+  font-size: 13px;
+}
+
+.shv-profit-workspace-page .shop-tag {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 7px;
+  border-radius: 999px;
+  background: rgba(37, 99, 235, 0.16);
+  color: #bfdbfe;
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.shv-profit-workspace-page .shop-tag-count {
+  font-weight: 700;
+}
+
+.shv-profit-workspace-page .shop-tag .tag-x,
+.shv-profit-workspace-page .shop-picker-clear {
+  color: #93c5fd;
+  cursor: pointer;
+}
+
+.shv-profit-workspace-page .shop-tag .tag-x:hover,
+.shv-profit-workspace-page .shop-picker-clear:hover {
+  color: #fca5a5;
+}
+
+.shv-profit-workspace-page .shop-picker-clear {
+  margin-left: auto;
+  font-size: 14px;
+  flex-shrink: 0;
+}
+
+.shv-profit-workspace-page .shop-picker-panel {
+  display: none;
+  position: absolute;
+  top: calc(100% + 6px);
+  left: 0;
+  min-width: 220px;
+  max-width: min(360px, calc(100vw - 32px));
+  max-height: 320px;
+  overflow-y: auto;
+  padding: 6px 0;
+  border: 1px solid var(--shv-ws-border);
+  border-radius: 12px;
+  background: rgba(11, 29, 50, 0.98);
+  box-shadow: 0 18px 44px rgba(2, 8, 23, 0.34);
+  z-index: 90;
+}
+
+.shv-profit-workspace-page .shop-picker-panel.open {
+  display: block;
+}
+
+.shv-profit-workspace-page .spt-platform,
+.shv-profit-workspace-page .spt-shop {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  cursor: pointer;
+}
+
+.shv-profit-workspace-page .spt-platform {
+  padding: 7px 12px;
+}
+
+.shv-profit-workspace-page .spt-shop {
+  padding: 6px 12px 6px 38px;
+}
+
+.shv-profit-workspace-page .spt-platform:hover,
+.shv-profit-workspace-page .spt-shop:hover {
+  background: rgba(148, 163, 184, 0.08);
+}
+
+.shv-profit-workspace-page .spt-toggle {
+  width: 14px;
+  color: var(--shv-ws-muted);
+  font-size: 10px;
+  text-align: center;
+  transition: transform 0.16s ease;
+}
+
+.shv-profit-workspace-page .spt-toggle.open {
+  transform: rotate(90deg);
+}
+
+.shv-profit-workspace-page .spt-icon {
+  width: 18px;
+  height: 18px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: 4px;
+  font-size: 11px;
+  flex-shrink: 0;
+}
+
+.shv-profit-workspace-page .spt-plat-name,
+.shv-profit-workspace-page .spt-shop-name {
+  flex: 1;
+  font-size: 13px;
+}
+
+.shv-profit-workspace-page .spt-plat-name {
+  color: var(--shv-ws-text);
+  font-weight: 700;
+}
+
+.shv-profit-workspace-page .spt-shop-name {
+  color: #dbe5f3;
+}
+
+.shv-profit-workspace-page .spt-cb,
+.shv-profit-workspace-page .spt-shop-cb {
+  width: 15px;
+  height: 15px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  border: 1px solid rgba(148, 163, 184, 0.4);
+  border-radius: 4px;
+  color: transparent;
+  font-size: 10px;
+  flex-shrink: 0;
+}
+
+.shv-profit-workspace-page .spt-cb.checked,
+.shv-profit-workspace-page .spt-shop-cb.checked {
+  border-color: var(--shv-ws-primary);
+  background: var(--shv-ws-primary);
+  color: #eff6ff;
+}
+
+.shv-profit-workspace-page .spt-cb.indeterminate {
+  border-color: var(--shv-ws-primary);
+  color: #bfdbfe;
+  font-size: 13px;
+  font-weight: 700;
+}
+
+.shv-profit-workspace-page .spt-shops {
+  display: none;
+}
+
+.shv-profit-workspace-page .spt-shops.open {
+  display: block;
+}
+
+.shv-profit-workspace-page .main {
+  display: block;
+  width: 100%;
+}
+
+.shv-profit-workspace-page .kpi-grid {
+  display: grid;
+  gap: 14px;
+  margin-bottom: 20px;
+}
+
+.shv-profit-workspace-page .kpi {
+  position: relative;
+  overflow: hidden;
+  padding: 18px 20px;
+  border-left: 4px solid transparent;
+}
+
+.shv-profit-workspace-page .kpi.blue {
+  border-left-color: #3b82f6;
+}
+
+.shv-profit-workspace-page .kpi.green {
+  border-left-color: #10b981;
+}
+
+.shv-profit-workspace-page .kpi.purple {
+  border-left-color: #8b5cf6;
+}
+
+.shv-profit-workspace-page .kpi.orange {
+  border-left-color: #f59e0b;
+}
+
+.shv-profit-workspace-page .kpi.red {
+  border-left-color: #ef4444;
+}
+
+.shv-profit-workspace-page .kpi.teal {
+  border-left-color: #14b8a6;
+}
+
+.shv-profit-workspace-page .kpi-icon {
+  position: absolute;
+  top: 14px;
+  right: 14px;
+  font-size: 26px;
+  opacity: 0.12;
+}
+
+.shv-profit-workspace-page .section-title {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 24px 0 12px;
+  font-size: 14px;
+  font-weight: 700;
+}
+
+.shv-profit-workspace-page .col2,
+.shv-profit-workspace-page .col3 {
+  display: grid;
+  gap: 16px;
+  margin-bottom: 16px;
+}
+
+.shv-profit-workspace-page .chart-card,
+.shv-profit-workspace-page .table-card {
+  padding: 20px;
+  margin-bottom: 16px;
+}
+
+.shv-profit-workspace-page .daily-profit-card {
+  margin-top: -4px;
+}
+
+.shv-profit-workspace-page .daily-profit-scroll {
+  overflow-x: auto;
+}
+
+.shv-profit-workspace-page .daily-profit-table th,
+.shv-profit-workspace-page .daily-profit-table td {
+  white-space: nowrap;
+}
+
+.shv-profit-workspace-page .daily-profit-table tfoot td {
+  font-weight: 700;
+  border-top: 2px solid rgba(148, 163, 184, 0.22);
+  background: rgba(15, 23, 42, 0.72);
+}
+
+.shv-profit-workspace-page .monthly-kpi-grid {
+  display: grid;
+  gap: 10px;
+  grid-column: 1 / -1;
+}
+
+.shv-profit-workspace-page .monthly-kpi-card {
+  min-height: 96px;
+  padding: 12px;
+  border: 1px solid var(--shv-ws-border);
+  border-left: 4px solid #64748b;
+  border-radius: 10px;
+  background: rgba(10, 25, 43, 0.92);
+}
+
+.shv-profit-workspace-page .monthly-kpi-card span {
+  display: block;
+  margin-bottom: 6px;
+  color: #94a3b8;
+  font-size: 12px;
+  font-weight: 700;
+}
+
+.shv-profit-workspace-page .monthly-kpi-card strong {
+  display: block;
+  color: var(--shv-ws-text);
+  font-size: 18px;
+  line-height: 1.25;
+}
+
+.shv-profit-workspace-page .monthly-kpi-card small {
+  display: block;
+  margin-top: 6px;
+  color: var(--shv-ws-muted);
+  font-size: 11px;
+  line-height: 1.35;
+}
+
+.shv-profit-workspace-page .monthly-kpi-card.blue {
+  border-left-color: #2563eb;
+}
+
+.shv-profit-workspace-page .monthly-kpi-card.green {
+  border-left-color: #10b981;
+}
+
+.shv-profit-workspace-page .monthly-kpi-card.orange {
+  border-left-color: #f59e0b;
+}
+
+.shv-profit-workspace-page .monthly-kpi-card.red {
+  border-left-color: #ef4444;
+}
+
+.shv-profit-workspace-page .monthly-kpi-card.amber {
+  border-left-color: #d97706;
+}
+
+.shv-profit-workspace-page .monthly-kpi-card.slate {
+  border-left-color: #64748b;
+}
+
+.shv-profit-workspace-page .monthly-kpi-card.red strong {
+  color: #fca5a5;
+}
+
+.shv-profit-workspace-page .monthly-kpi-card.green strong {
+  color: #6ee7b7;
+}
+
+.shv-profit-workspace-page .monthly-platform {
+  color: #93c5fd;
+  font-weight: 800;
+  text-transform: capitalize;
+}
+
+.shv-profit-workspace-page .monthly-shop {
+  margin-top: 2px;
+  color: var(--shv-ws-muted);
+  font-size: 11px;
+  font-weight: 600;
+}
+
+.shv-profit-workspace-page #tableMonthlySettlement td.num {
+  text-align: right;
+  white-space: nowrap;
+}
+
+.shv-profit-workspace-page #tableMonthlySettlement td.danger {
+  color: #fca5a5;
+  font-weight: 700;
+}
+
+.shv-profit-workspace-page .monthly-empty,
+.shv-profit-workspace-page .monthly-empty-cell {
+  padding: 18px;
+  color: var(--shv-ws-muted);
+  text-align: center;
+}
+
+.shv-profit-workspace-page .monthly-empty.error {
+  color: #fca5a5;
+}
+
+.shv-profit-workspace-page .return-ledger-grid {
+  display: grid;
+  gap: 10px;
+}
+
+.shv-profit-workspace-page .return-ledger-card {
+  display: grid;
+  gap: 4px;
+  padding: 12px;
+}
+
+.shv-profit-workspace-page .return-ledger-card span,
+.shv-profit-workspace-page .return-ledger-card small {
+  color: var(--shv-ws-muted);
+}
+
+.shv-profit-workspace-page .return-ledger-card strong {
+  font-size: 18px;
+  font-variant-numeric: tabular-nums;
+}
+
+.shv-profit-workspace-page .return-ledger-recent {
+  display: grid;
+  gap: 8px;
+}
+
+.shv-profit-workspace-page .return-ledger-row {
+  display: grid;
+  gap: 4px;
+  padding: 10px 12px;
+}
+
+.shv-profit-workspace-page .return-ledger-row b,
+.shv-profit-workspace-page .return-ledger-row span,
+.shv-profit-workspace-page .return-ledger-row small {
+  min-width: 0;
+}
+
+.shv-profit-workspace-page .return-ledger-row b {
+  color: var(--shv-ws-text);
+}
+
+.shv-profit-workspace-page .return-ledger-row span,
+.shv-profit-workspace-page .return-ledger-row small {
+  color: var(--shv-ws-muted);
+}
+
+.shv-profit-workspace-page .stat-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 10px 0;
+  border-bottom: 1px solid rgba(148, 163, 184, 0.12);
+}
+
+.shv-profit-workspace-page .stat-row:last-child {
+  border-bottom: none;
+}
+
+.shv-profit-workspace-page .calc-card {
+  padding: 24px;
+  margin-bottom: 16px;
+}
+
+.shv-profit-workspace-page .calc-result {
+  margin-top: 16px;
+  padding: 16px;
+  border: 1px solid var(--shv-ws-border);
+  border-radius: 10px;
+  background: rgba(15, 23, 42, 0.72);
+}
+
+.shv-profit-workspace-page .calc-row {
+  display: flex;
+  justify-content: space-between;
+  padding: 5px 0;
+  font-size: 13px;
+}
+
+.shv-profit-workspace-page .calc-row.total {
+  margin-top: 8px;
+  padding-top: 10px;
+  border-top: 2px solid rgba(148, 163, 184, 0.18);
+  font-size: 15px;
+  font-weight: 700;
+}
+
+.shv-profit-workspace-page .calc-row.loss {
+  color: #f87171;
+}
+
+.shv-profit-workspace-page .calc-row.gain {
+  color: #34d399;
+}
+
+.shv-profit-workspace-page .calc-inputs {
+  display: grid;
+  gap: 10px;
+  align-items: end;
+}
+
+.shv-profit-workspace-page .inp-group label {
+  display: block;
+  margin-bottom: 4px;
+  color: var(--shv-ws-muted);
+  font-size: 12px;
+}
+
+.shv-profit-workspace-page .inp-group input,
+.shv-profit-workspace-page .inp-group select {
+  width: 100%;
+  padding: 8px 10px;
+  border: 1px solid var(--shv-ws-border);
+  border-radius: var(--shv-ws-radius-control);
+  background: rgba(15, 23, 42, 0.72);
+  color: var(--shv-ws-text);
+  font-size: 13px;
+  outline: none;
+}
+
+.shv-profit-workspace-page .inp-group input:focus,
+.shv-profit-workspace-page .inp-group select:focus {
+  border-color: rgba(96, 165, 250, 0.42);
+}
+
+.shv-profit-workspace-page .btn-calc {
+  min-height: 38px;
+  padding: 9px 18px;
+  white-space: nowrap;
+}
+
+.shv-profit-workspace-page canvas {
+  width: 100%;
+  max-height: 280px;
+}

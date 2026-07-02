@@ -3,9 +3,17 @@ import { showToast } from '../utils/helpers.js'
 import { initOrderConfirmSettings } from './oms-order-confirm-settings.js?v=order-confirm-20260527b'
 
 const CHAT_PAGE_PATH = '/pages/chat-cskh.html'
+const CHAT_OPEN_DEFAULT_MESSAGE = 'Không mở được cuộc trò chuyện. Vui lòng thử lại.'
 
 function cleanText(value) {
   return String(value ?? '').replace(/\u00a0/g, ' ').trim()
+}
+
+function chatTargetNotice(reason, fallback = CHAT_OPEN_DEFAULT_MESSAGE) {
+  const text = cleanText(reason)
+  if (!text) return fallback
+  if (/(payload|endpoint|route|request_id|read-model|core|json)/i.test(text)) return fallback
+  return text
 }
 
 function chatPageUrl(target = {}) {
@@ -81,16 +89,16 @@ async function openCustomerChatFromOrder(orderId, button) {
   try {
     const target = await resolveOrderChatTarget(cleanOrderId)
     if (!target.open_chat_allowed) {
-      showToast(target.reason || 'Đơn này chưa hỗ trợ mở Chat tự động.', 6000)
+      showToast(chatTargetNotice(target.reason, 'Đơn này chưa hỗ trợ mở chat tự động.'), 6000)
       return
     }
     if (target.reason && target.reason !== 'Mở Chat mới theo khách và đơn hàng.') {
-      showToast(target.reason, 5000)
+      showToast(chatTargetNotice(target.reason, 'Đang chuyển sang màn hình chat.'), 5000)
     }
     const draft = await loadOrderConfirmDraft(cleanOrderId).catch(() => ({}))
     window.location.href = chatPageUrl({ ...target, ...draft })
   } catch (error) {
-    showToast(`Không mở được Chat mới: ${error.message || error}`, 6000)
+    showToast(CHAT_OPEN_DEFAULT_MESSAGE, 6000)
   } finally {
     if (button) {
       button.disabled = false

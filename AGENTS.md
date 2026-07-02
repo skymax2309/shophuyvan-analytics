@@ -78,28 +78,32 @@ Không làm lại phần đã chốt trong `PROJECT-CURRENT-STATE.md`.
 | UI vận hành/mobile-first | `shophuyvan-ui-end-user-guard` + `shophuyvan-ui-ux-master-skill` |
 | Tiếp tục việc dở/handoff | `shophuyvan-progress-handoff` |
 
-Nguyên tắc UI bổ sung: cứ đụng đến giao diện thì phải đưa brief/ảnh/chức năng cho Claude tư vấn thiết kế trước nếu runtime Claude đang dùng được; nếu Claude hết quota thì chuyển Gemini tư vấn UI/UX, sau đó Codex mới copy/chỉnh theo Core/Warehouse guard và verify thật.
+Nguyên tắc UI bổ sung: cứ đụng đến giao diện hoặc review code kỹ thuật có screenshot/file thật thì phải đưa brief/ảnh/chức năng/code bundle cho Claude runtime của ImageFlow tư vấn trước. Không được đổi lane này sang Gemini; nếu một account Claude lỗi thì xoay sang account Claude khác, hết toàn bộ account usable thì báo `claude_runtime_blocked`.
 
 Lane chạy AI local bắt buộc ghi nhớ để khỏi dò lại:
 - Status provider: `GET http://127.0.0.1:7096/api/local-ai-gateway/providers`
-- Chat lane tư vấn UI/code: `POST http://127.0.0.1:7096/api/local-ai-gateway/chat`
-- Nếu hỏi `Claude` hoặc `ChatGPT` qua lane local thì phải truyền `account_id` và `close_after=true` để runtime tự đóng tab/browser sau khi xong.
-- Nếu response trả `provider_session_unusable` hoặc báo session/quota lỗi ở Claude thì fallback sang `Gemini` ngay, không dừng ở mức báo lỗi.
+- `POST http://127.0.0.1:7096/api/local-ai-gateway/chat` chỉ là lane text-only phụ, không phải lane mặc định cho UI/code review của repo này.
+- Canonical route để mở Claude runtime là `POST http://127.0.0.1:7096/api/open-provider-runtime` với `account_id` + `target=claude`; nếu không đi qua route này thì tính là sai lane.
+- Với UI/UX, shell migration, responsive, font, màu, layout, hoặc review code kỹ thuật có screenshot/file thật: lane chuẩn là Claude runtime của ImageFlow ở chế độ visible/headful.
+- Không mở browser tạm, profile tạm, hay runtime khác rồi tự coi là "tương đương Claude runtime" cho repo này.
+- Nếu buộc dùng lane local text-only cho yêu cầu phụ thì vẫn phải truyền `account_id` và `close_after=true`; lane này không thay Claude runtime review.
+- Nếu Claude báo `provider_session_unusable`, session lỗi, quota lỗi, hoặc không gửi được prompt thì phải xoay sang account Claude khác trước; không tự fallback Gemini cho task UI/code khi user đã chốt bắt buộc dùng Claude.
 - Mỗi request phải gửi kèm: mục tiêu sửa, ràng buộc, file code liên quan, DOM/state hiện tại, vấn đề user phản ánh, output format mong muốn.
-- Với task UI/UX: ưu tiên `Claude`; nếu Claude không dùng được thì dùng `Gemini` ở local gateway, lấy patch plan ngắn gọn rồi mới implement.
-- Với task UI/UX: chỉ cần lấy tư vấn từ **một** nguồn là đủ; mặc định lấy `Claude` trước, chỉ fallback `Gemini` khi `Claude` lỗi session/quota/send hoặc không trả được phương án usable.
-- Khi hỏi AI về UI phải gửi **code thật/bundle code thật hoặc file đính kèm thật**, không chỉ gửi đường dẫn; trình tự chuẩn là gom bundle + ảnh màn hình → hỏi `Claude` trước bằng tool/runtime sẵn có của `ImageFlow` → chỉ fallback `Gemini` nếu `Claude` fail → copy phương án về repo để implement → đóng đúng runtime/profile đã mở sau khi xong.
-- Không mở lane Playwright/browser mới nếu `local-ai-gateway/chat` đang online và đủ dùng cho tác vụ text tư vấn, trừ khi user yêu cầu phải thấy trình duyệt thật.
-- Với task UI/UX hoặc tác vụ cần user quan sát AI runtime: bắt buộc mở trình duyệt visible/headful cho Claude/Gemini/ChatGPT. Không dùng hidden/headless/minimized để review UI; chỉ dùng gateway/API ẩn cho kiểm status hoặc khi user cho phép rõ.
-- Nếu buộc phải mở runtime CDP/browser cho Claude/Gemini/ChatGPT thì chỉ dùng chế độ visible/headful; không hidden, không minimized, không để user hiểu nhầm là agent đang chạy ẩn.
+- Với task UI/UX: mặc định lấy tư vấn từ Claude runtime của ImageFlow trước, bằng file thật/screenshot thật.
+- Khi hỏi AI về UI/code phải gửi **code thật/bundle code thật hoặc file đính kèm thật**, không chỉ gửi đường dẫn; trình tự chuẩn là gom bundle + ảnh màn hình → mở Claude runtime đúng account → đưa file `.txt/.png` thật → chờ trả lời xong → mới implement → đóng đúng runtime/profile đã mở sau khi xong.
+- Không được mở `local-ai-gateway/chat` như shortcut mặc định cho task UI/code chỉ vì nó đang online; lane này không thay thế Claude runtime review.
+- Với task UI/UX hoặc tác vụ cần user quan sát AI runtime: bắt buộc mở Claude runtime visible/headful. Không dùng hidden/headless/minimized để review UI; chỉ dùng gateway/API ẩn cho kiểm status.
+- Nếu buộc phải mở runtime CDP/browser cho lane này thì chỉ dùng chế độ visible/headful; không hidden, không minimized, không để user hiểu nhầm là agent đang chạy ẩn.
 - `POST /api/local-ai-gateway/chat` là lane text-only: gửi được prompt text, không upload binary file/ảnh thật. Nếu task UI cần Claude xem screenshot/code file thật thì phải dùng Claude web/CDP visible để upload file `.txt/.png` thật, không chỉ nêu đường dẫn local.
-- Với Claude free quota: mặc định coi mỗi profile/account chỉ dùng cho **một prompt lớn**. Không spam follow-up nhiều lần trên cùng profile; nếu cần hỏi tiếp thì xoay sang profile Claude khác trước, hết vòng mới fallback Gemini.
+- Bằng chứng bắt buộc cho mọi UI/code review hợp lệ: `runtime_route_used`, `account_id`, `cdp_port`, `bundle_path`, `screenshot_paths`, `claude_response_artifact`.
+- Nguồn quy định duy nhất cho lane này: `AGENTS.md`, skill `shophuyvan-ui-master-prompt`, và `docs/features/ui-ux.md`; không tạo note song song ở file khác.
+- Với Claude free quota: mặc định coi mỗi profile/account chỉ dùng cho **một prompt lớn**. Không spam follow-up nhiều lần trên cùng profile; nếu cần hỏi tiếp thì xoay sang profile Claude khác trước. Nếu hết toàn bộ account Claude usable thì báo `claude_runtime_blocked`.
 - Khi dùng Claude để review UI/UX, phải bám đúng screenshot reference/wireframe: mở ảnh, click/soi các vùng layout chính của reference rồi mới kết luận patch plan. Không chỉ nhìn tổng quan rồi trả lời chung chung.
 - Prompt tiếng Việt dán trực tiếp vào Claude web có thể bị lỗi font/mojibake trong composer. Ưu tiên đính kèm file UTF-8 (`.txt`) chứa brief/code bundle, còn prompt gõ trong composer phải ngắn, ít dấu, chỉ dùng để hướng dẫn Claude đọc file đã upload và trả đúng format.
 
 Nguyên tắc UI cho người vận hành: được phép thiết kế giao diện PC và mobile khác nhau nếu giúp thao tác rõ hơn. Mọi nút chính phải dễ thấy, dễ bấm với người không rành máy tính; trạng thái thành công/cảnh báo/lỗi phải có màu xanh/vàng/đỏ rõ ràng; bố cục phải phân nhóm, ít rối, không dồn quá nhiều chức năng vào một vùng.
 
-Nguyên tắc AI runtime bổ sung: có thể dùng ImageFlow local runtime Claude/ChatGPT/Gemini; dữ liệu đầu vào phải lấy từ Product/Chat/Warehouse Core, output AI chỉ là nháp/chờ duyệt cho tới khi operator xác nhận. Nếu API key hết quota/lỗi quyền thì fallback sang runtime local ưu tiên Gemini, sau đó ChatGPT, không fake kết quả.
+Nguyên tắc AI runtime bổ sung: có thể dùng ImageFlow local runtime Claude/ChatGPT/Gemini theo đúng domain routing; riêng UI/UX, review code kỹ thuật và hướng kỹ thuật của ShopHuyVan phải khóa ở Claude runtime. Dữ liệu đầu vào phải lấy từ Product/Chat/Warehouse Core, output AI chỉ là nháp/chờ duyệt cho tới khi operator xác nhận.
 
 Runtime cleanup bắt buộc: sau khi dùng xong Claude/Gemini/ChatGPT runtime hoặc Chrome profile phụ để hỏi/verify, phải đóng đúng tab/profile/runtime do lượt đó mở; không để profile chạy nền gây nặng RAM.
 
@@ -114,8 +118,8 @@ Rule vận hành AI runtime — bắt buộc, không được vi phạm:
 - Nếu chỉ còn cách chiếm chuột/phím mới làm được thì phải dừng và xin user xác nhận trước, không tự ý chạy.
 
 Routing AI bắt buộc:
-- Vấn đề cần giải pháp code: hỏi Claude và ChatGPT.
-- Vấn đề giao diện UI/UX: hỏi Claude và Gemini.
+- Vấn đề cần giải pháp code hoặc hướng kỹ thuật: hỏi Claude.
+- Vấn đề giao diện UI/UX: hỏi Claude.
 - Nội dung đăng bài/listing: hỏi Gemini, bắt buộc kiểm chuẩn chính sách sàn và tự khóa website, số điện thoại, Zalo, Facebook hoặc thông tin kéo khách ra ngoài sàn.
 - Render/chỉnh ảnh sản phẩm: hỏi ChatGPT.
 - Chat AI/CSKH: hỏi ChatGPT và Gemini, nhưng prompt/context bắt buộc lấy từ Product Core/Chat Core/Warehouse Core; chỉ trả lời theo hình ảnh, nội dung, thông số, tồn/giá và chính sách thật đang có, không nói quá, không bịa đặt, không tự hứa ngoài dữ liệu.

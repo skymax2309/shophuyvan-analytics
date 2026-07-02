@@ -1,3 +1,5 @@
+import { guardAutoPackagingEvidenceTransition, mutateOrderWorkflowState } from '../core/orders/status-mutation-core.js'
+
 function scanBridgeJson(payload, cors = {}, init = {}) {
   return Response.json(payload, {
     ...init,
@@ -476,14 +478,32 @@ export async function handleFileWorkerRoutes(request, env, ctx, cors, url, deps)
         VALUES (?, ?)
       `).bind(orderId, fileName).run();
 
-      // [QUAN TRỌNG]: Tự động chuyển trạng thái đơn hàng thành "ĐÃ ĐÓNG GÓI" (Chuẩn 2 tầng)
-      await env.DB.prepare(`
-        UPDATE orders_v2 
-        SET oms_status = 'PENDING', shipping_status = 'LOGISTICS_PACKAGED', oms_updated_at = datetime('now', '+7 hours') 
-        WHERE order_id = ?
-      `).bind(orderId).run();
+      const statusTransition = await mutateOrderWorkflowState(env, {
+        orderId,
+        source: 'cctv.uploadPackingVideo',
+        reason: 'packing_video_uploaded',
+        requested: {
+          oms_status: 'PENDING',
+          shipping_status: 'LOGISTICS_PACKAGED'
+        },
+        guard: ({ row }) => guardAutoPackagingEvidenceTransition(row),
+        metadata: {
+          tracking_number: String(formData.get("tracking_number") || '').trim(),
+          scan_code: String(formData.get("scan_code") || '').trim(),
+          file_name: fileName
+        }
+      });
 
-      return Response.json({ status: "ok", fileName }, { headers: cors });
+      return Response.json({
+        status: "ok",
+        fileName,
+        order_status_transition: {
+          applied: !!statusTransition?.changed,
+          status: statusTransition?.status || (statusTransition?.ok ? 'ok' : 'error'),
+          reason: statusTransition?.reason || statusTransition?.error || '',
+          order_id: orderId
+        }
+      }, { headers: cors });
     } catch (err) {
       return Response.json({ error: err.message }, { status: 500, headers: cors });
     }

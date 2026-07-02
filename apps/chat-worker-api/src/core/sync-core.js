@@ -380,8 +380,10 @@ async function listAutoReplyCandidates(env, settings = {}) {
   return result.results || []
 }
 
-export function backendAutoReplyGuardState() {
-  return { enabled: false, reason: 'suggest_only_locked' }
+export function backendAutoReplyGuardState(env, settings = {}) {
+  if (settings.allow_auto_send !== true) return { enabled: false, reason: 'auto_send_disabled' }
+  if (!env?.DB) return { enabled: false, reason: 'chat_db_unavailable' }
+  return { enabled: true, reason: 'auto_send_ready' }
 }
 
 export async function runAutoReplyQueue(env, settings = {}) {
@@ -516,7 +518,7 @@ export async function exportKnowledgeBaseToR2(env) {
     httpMetadata: { contentType: 'application/x-ndjson; charset=utf-8' },
     customMetadata: { expires_at: String(Date.now() + 180 * 24 * 3600000) }
   })
-  console.log(JSON.stringify({ event: 'ai_knowledge_exported', key, bytes: body.length }))
+  console.info(JSON.stringify({ event: 'ai_knowledge_exported', key, bytes: body.length }))
   return { ok: true, key, bytes: body.length }
 }
 
@@ -540,7 +542,7 @@ export async function cleanupR2OldFiles(env) {
       }
     } while (cursor)
   }
-  console.log(JSON.stringify({ event: 'chat_r2_cleanup', deleted }))
+  console.info(JSON.stringify({ event: 'chat_r2_cleanup', deleted }))
   return { ok: true, deleted }
 }
 

@@ -11,492 +11,395 @@
   pdfjsLib.GlobalWorkerOptions.workerSrc =
     "https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.worker.min.js"
 </script>
-<link rel="stylesheet" href="../css/reports/report-upload.css?v=report-r2-workspace-20260625">
+<link rel="stylesheet" href="../css/reports/report-upload.css?v=report-r3-20260629">
+<link rel="stylesheet" href="../css/reports/report-upload-rp.css?v=report-r3-20260630c">
 <script src="../js/auth/auth-guard.js?v=account-widget-20260504"></script>
 </head>
 <body>
 
-<header class="report-topbar">
-  <div class="report-topbar__title">
-    <a class="report-topbar__back" href="profit-dashboard.html">← Dashboard</a>
-    <div>
-      <h1>Báo cáo sàn</h1>
-      <p>Lưu file vào kho báo cáo, tra cứu nhanh theo sàn, shop và tháng.</p>
-    </div>
+<!-- ═══════════════════════════════════════════════════════════
+     TOPBAR
+════════════════════════════════════════════════════════════ -->
+<header class="rp-topbar">
+  <div class="rp-topbar__left">
+    <a class="rp-back" href="profit-dashboard.html">← Dashboard</a>
+    <h1>Báo cáo sàn</h1>
   </div>
-  <div class="report-topbar__actions">
-    <button type="button" class="report-action-btn" onclick="loadHistory()">Làm mới danh sách</button>
-    <button
-      type="button"
-      class="report-action-btn report-action-btn--primary"
-      onclick="document.getElementById('reportUploadPanel').open = true; document.getElementById('dropzone')?.scrollIntoView({ behavior: 'smooth', block: 'center' })"
-    >
-      Tải báo cáo mới
+  <div class="rp-topbar__right">
+    <button type="button" class="rp-btn" onclick="loadHistory()">Làm mới</button>
+    <button type="button" class="rp-btn rp-btn--primary"
+      onclick="document.getElementById('uploadPanel').open = true; document.getElementById('dropzone')?.scrollIntoView({ behavior:'smooth', block:'center' })">
+      + Nhập file
     </button>
   </div>
 </header>
 
-<main class="report-page">
-  <aside class="report-sidebar">
-    <section class="report-panel report-panel--filters">
-      <div class="report-panel__head">
-        <div>
-          <span class="report-panel__eyebrow">Bộ lọc</span>
-          <h2>Lọc lịch sử báo cáo</h2>
+<!-- ═══════════════════════════════════════════════════════════
+     MAIN
+════════════════════════════════════════════════════════════ -->
+<main class="rp-page">
+
+  <!-- ── KHO FILE ──────────────────────────────────────────── -->
+  <section class="rp-card">
+    <!-- Header + stats -->
+    <div class="rp-card__head">
+      <div>
+        <span class="rp-eyebrow">Kho báo cáo</span>
+        <h2>File đã lưu</h2>
+      </div>
+      <div class="rp-card__head-actions" id="bulkBar" style="display:none">
+        <span id="selectedCount" class="rp-muted"></span>
+        <button type="button" class="rp-btn" onclick="bulkDownload()">Tải đã chọn</button>
+        <button type="button" class="rp-btn rp-btn--danger" onclick="bulkDelete()">Xóa đã chọn</button>
+      </div>
+    </div>
+
+    <!-- Summary stats -->
+    <div id="historySummary" class="rp-stats-row"></div>
+
+    <!-- Filter bar (inline, no sidebar) -->
+    <div class="rp-filterbar">
+      <!-- Sàn pills -->
+      <div class="rp-pills" aria-label="Lọc theo sàn">
+        <button type="button" class="rp-pill rp-pill--all is-active" data-platform-group="history" data-platform="all" onclick="setHistoryPlatform('all')">Tất cả</button>
+        <button type="button" class="rp-pill rp-pill--shopee" data-platform-group="history" data-platform="shopee" onclick="setHistoryPlatform('shopee')">Shopee</button>
+        <button type="button" class="rp-pill rp-pill--lazada" data-platform-group="history" data-platform="lazada" onclick="setHistoryPlatform('lazada')">Lazada</button>
+        <button type="button" class="rp-pill rp-pill--tiktok" data-platform-group="history" data-platform="tiktok" onclick="setHistoryPlatform('tiktok')">TikTok</button>
+      </div>
+
+      <!-- Select filters -->
+      <div class="rp-filterbar__selects">
+        <select id="filterShop" onchange="loadHistory()">
+          <option value="">Tất cả shop</option>
+        </select>
+        <select id="filterMonth" onchange="loadHistory()">
+          <option value="">Tất cả tháng</option>
+        </select>
+        <select id="filterType" onchange="loadHistory()">
+          <option value="">Tất cả loại</option>
+          <option value="income">Doanh thu</option>
+          <option value="expense">Chi phí</option>
+          <option value="orders">Đơn hàng</option>
+          <option value="phi-dau-thau">Quảng cáo</option>
+        </select>
+        <select id="filterPlatform" style="display:none" onchange="onFilterPlatformChange()">
+          <option value="">Tất cả sàn</option>
+          <option value="shopee">Shopee</option>
+          <option value="lazada">Lazada</option>
+          <option value="tiktok">TikTok</option>
+        </select>
+        <button type="button" class="rp-btn" onclick="resetReportFilters()">Đặt lại</button>
+      </div>
+    </div>
+
+    <!-- File list — grouped by shop -->
+    <div id="historyList" class="rp-history-shell">
+      <div class="rp-empty">Đang tải danh sách...</div>
+    </div>
+  </section>
+
+  <!-- ── BOT COMMAND ──────────────────────────────────────── -->
+  <details class="rp-collapsible" id="botPanel">
+    <summary>
+      <span>Tạo lệnh cho bot tải báo cáo</span>
+      <small id="botWorkerBadge" class="rp-badge rp-badge--pending">Đang kiểm tra</small>
+    </summary>
+    <div class="rp-collapsible__body">
+
+      <!-- Trạng thái bot (compact) -->
+      <div id="reportWorkerState" class="rp-worker-state rp-worker-state--pending">
+        <span class="rp-worker-state__badge">Đang kiểm tra</span>
+        <span class="rp-worker-state__text">Đang kiểm tra bot trên máy này...</span>
+      </div>
+
+      <!-- Sàn pills -->
+      <div class="rp-pills" aria-label="Chọn sàn bot">
+        <button type="button" class="rp-pill rp-pill--shopee is-active" data-platform-group="bot" data-platform="shopee" onclick="setBotPlatform('shopee')">Shopee</button>
+        <button type="button" class="rp-pill rp-pill--lazada" data-platform-group="bot" data-platform="lazada" onclick="setBotPlatform('lazada')">Lazada</button>
+        <button type="button" class="rp-pill rp-pill--tiktok" data-platform-group="bot" data-platform="tiktok" onclick="setBotPlatform('tiktok')">TikTok</button>
+      </div>
+
+      <!-- Form compact 3 cột -->
+      <div class="rp-form-grid">
+        <!-- Loại -->
+        <label class="rp-field">
+          <span>Loại báo cáo</span>
+          <select id="botTaskType" onchange="onBotPlatformChange()">
+            <option value="all">Tất cả</option>
+            <option value="doanh_thu">Doanh thu</option>
+            <option value="hoa_don">Quảng cáo &amp; phí</option>
+            <option value="don_hang">Đơn hàng</option>
+          </select>
+        </label>
+
+        <!-- Năm -->
+        <label class="rp-field">
+          <span>Năm</span>
+          <select id="botYear">
+            <option value="2025">2025</option>
+            <option value="2026" selected>2026</option>
+          </select>
+        </label>
+
+        <!-- Lên lịch -->
+        <label class="rp-field">
+          <span>Lên lịch chạy lúc</span>
+          <input type="datetime-local" id="botSchedule">
+        </label>
+
+        <!-- Thời gian -->
+        <div class="rp-field rp-field--span2">
+          <span>Thời gian</span>
+          <div class="rp-timemode">
+            <div class="rp-radio-row">
+              <label><input type="radio" name="botTimeMode" value="month" checked onchange="onBotTimeModeChange()"> Theo tháng</label>
+              <label><input type="radio" name="botTimeMode" value="day" onchange="onBotTimeModeChange()"> Theo ngày</label>
+            </div>
+            <div id="botMonthMode" class="rp-dual-select">
+              <select id="botMonthStart"><script>for (let i=1;i<=12;i++) document.write(`<option value="${i}">T${i}</option>`)</script></select>
+              <span class="rp-dash">—</span>
+              <select id="botMonthEnd"><script>for (let i=1;i<=12;i++) document.write(`<option value="${i}">T${i}</option>`)</script></select>
+            </div>
+            <div id="botDayMode" class="rp-day-range" style="display:none">
+              <label><span>Từ</span><input type="date" id="botFromDate"></label>
+              <span class="rp-dash">—</span>
+              <label><span>Đến</span><input type="date" id="botToDate"></label>
+            </div>
+          </div>
+        </div>
+
+        <!-- Hidden platform select kept for JS compat -->
+        <select id="botPlatform" style="display:none" onchange="onBotPlatformChange()">
+          <option value="shopee">Shopee</option>
+          <option value="lazada">Lazada</option>
+          <option value="tiktok">TikTok</option>
+        </select>
+      </div>
+
+      <!-- Chọn shop -->
+      <div class="rp-field">
+        <div class="rp-field__label-row">
+          <span>Chọn shop</span>
+          <div class="rp-field__label-actions">
+            <button type="button" class="rp-link" onclick="selectAllShops()">Chọn tất cả</button>
+            <button type="button" class="rp-link" onclick="clearAllShops()">Bỏ chọn</button>
+          </div>
+        </div>
+        <div id="botShopCheckboxes" class="rp-shop-box">
+          <span class="rp-muted">Đang tải shop...</span>
         </div>
       </div>
 
-      <div class="platform-strip report-platform-strip" aria-label="Lọc theo sàn">
-        <button type="button" class="platform-pill is-active all" data-platform-group="history" data-platform="all" onclick="setHistoryPlatform('all')">Tất cả</button>
-        <button type="button" class="platform-pill shopee" data-platform-group="history" data-platform="shopee" onclick="setHistoryPlatform('shopee')">Shopee</button>
-        <button type="button" class="platform-pill lazada" data-platform-group="history" data-platform="lazada" onclick="setHistoryPlatform('lazada')">Lazada</button>
-        <button type="button" class="platform-pill tiktok" data-platform-group="history" data-platform="tiktok" onclick="setHistoryPlatform('tiktok')">TikTok</button>
+      <div id="botPlatformHelp" class="rp-note" style="display:none"></div>
+
+      <div class="rp-actions">
+        <button class="rp-btn rp-btn--warning" id="btnCreateJob" onclick="createAutomationJob()">Tạo lệnh cho bot</button>
+      </div>
+      <div id="botStatusLog" class="rp-status-log"></div>
+
+      <!-- Job progress -->
+      <div class="rp-sub-card">
+        <div class="rp-sub-card__head">
+          <span>Lệnh gần đây</span>
+          <div>
+            <button type="button" class="rp-link" onclick="loadJobProgress()">Làm mới</button>
+            <button type="button" class="rp-link rp-link--danger" onclick="deleteAllJobs()">Xóa tất cả</button>
+          </div>
+        </div>
+        <div id="jobProgressList">
+          <div class="rp-empty">Chưa có lệnh nào.</div>
+        </div>
+      </div>
+    </div>
+  </details>
+
+  <!-- ── TẢI TRỰC TIẾP TỪ SÀN ──────────────────────────────── -->
+  <details class="rp-collapsible">
+    <summary>
+      <span>Tải trực tiếp từ sàn</span>
+      <small>Chỉ shop đã kết nối sàn</small>
+    </summary>
+    <div class="rp-collapsible__body">
+      <div class="rp-pills" aria-label="Chọn sàn tải trực tiếp">
+        <button type="button" class="rp-pill rp-pill--shopee is-active" data-platform-group="api" data-platform="shopee" onclick="setApiPlatform('shopee')">Shopee</button>
+        <button type="button" class="rp-pill rp-pill--lazada" data-platform-group="api" data-platform="lazada" onclick="setApiPlatform('lazada')">Lazada</button>
+        <button type="button" class="rp-pill rp-pill--tiktok" data-platform-group="api" data-platform="tiktok" onclick="setApiPlatform('tiktok')">TikTok</button>
+      </div>
+      <div id="apiPlatformHelp" class="rp-note" style="display:none"></div>
+
+      <div class="rp-form-grid">
+        <label class="rp-field">
+          <span>Loại báo cáo</span>
+          <select id="apiTaskType" onchange="onApiTaskChange()">
+            <option value="">Đang tải...</option>
+          </select>
+        </label>
+        <label class="rp-field">
+          <span>Năm</span>
+          <select id="apiYear">
+            <option value="2025">2025</option>
+            <option value="2026" selected>2026</option>
+          </select>
+        </label>
+        <div class="rp-field rp-field--span2">
+          <span>Thời gian</span>
+          <div class="rp-timemode">
+            <div class="rp-radio-row">
+              <label><input type="radio" name="apiTimeMode" value="month" checked onchange="onApiTimeModeChange()"> Theo tháng</label>
+              <label><input type="radio" name="apiTimeMode" value="day" onchange="onApiTimeModeChange()"> Theo ngày</label>
+            </div>
+            <div id="apiMonthMode" class="rp-dual-select">
+              <select id="apiMonthStart"><script>for (let i=1;i<=12;i++) document.write(`<option value="${i}">T${i}</option>`)</script></select>
+              <span class="rp-dash">—</span>
+              <select id="apiMonthEnd"><script>for (let i=1;i<=12;i++) document.write(`<option value="${i}">T${i}</option>`)</script></select>
+            </div>
+            <div id="apiDayMode" class="rp-day-range" style="display:none">
+              <label><span>Từ</span><input type="date" id="apiFromDate"></label>
+              <span class="rp-dash">—</span>
+              <label><span>Đến</span><input type="date" id="apiToDate"></label>
+            </div>
+          </div>
+        </div>
+        <select id="apiPlatform" style="display:none" onchange="onApiPlatformChange()">
+          <option value="shopee">Shopee</option><option value="lazada">Lazada</option><option value="tiktok">TikTok</option>
+        </select>
       </div>
 
-      <div class="report-filter-grid">
-        <label class="report-field">
+      <div class="rp-field">
+        <span>Shop</span>
+        <div id="apiShopCheckboxes" class="rp-shop-box">
+          <span class="rp-muted">Đang tải shop...</span>
+        </div>
+      </div>
+
+      <div class="rp-actions">
+        <button class="rp-btn rp-btn--primary" id="btnCreateApiReport" onclick="createApiReport()">Tải trực tiếp từ sàn</button>
+      </div>
+      <div id="apiStatusLog" class="rp-status-log"></div>
+    </div>
+  </details>
+
+  <!-- ── DỮ LIỆU CHUẨN HÓA ────────────────────────────────── -->
+  <details class="rp-collapsible">
+    <summary>
+      <span>Dữ liệu đã chuẩn hóa</span>
+      <small>Shopee — dữ liệu đã sẵn sàng dùng</small>
+    </summary>
+    <div class="rp-collapsible__body">
+      <div class="rp-form-grid">
+        <label class="rp-field">
+          <span>Dữ liệu Shopee</span>
+          <select id="dataLaneTaskType" onchange="reportDataOnTaskChange()">
+            <option value="">Đang tải...</option>
+          </select>
+        </label>
+        <label class="rp-field">
+          <span>Năm</span>
+          <select id="dataLaneYear">
+            <option value="2025">2025</option>
+            <option value="2026" selected>2026</option>
+          </select>
+        </label>
+        <div class="rp-field rp-field--span2">
+          <span>Thời gian</span>
+          <div class="rp-timemode">
+            <div class="rp-radio-row">
+              <label><input type="radio" name="dataLaneTimeMode" value="month" checked onchange="reportDataOnTimeModeChange()"> Theo tháng</label>
+              <label><input type="radio" name="dataLaneTimeMode" value="day" onchange="reportDataOnTimeModeChange()"> Theo ngày</label>
+            </div>
+            <div id="dataLaneMonthMode" class="rp-dual-select">
+              <select id="dataLaneMonthStart"><script>for (let i=1;i<=12;i++) document.write(`<option value="${i}">T${i}</option>`)</script></select>
+              <span class="rp-dash">—</span>
+              <select id="dataLaneMonthEnd"><script>for (let i=1;i<=12;i++) document.write(`<option value="${i}">T${i}</option>`)</script></select>
+            </div>
+            <div id="dataLaneDayMode" class="rp-day-range" style="display:none">
+              <label><span>Từ</span><input type="date" id="dataLaneFromDate"></label>
+              <span class="rp-dash">—</span>
+              <label><span>Đến</span><input type="date" id="dataLaneToDate"></label>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <div class="rp-field">
+        <div class="rp-field__label-row">
+          <span>Shop Shopee</span>
+          <div class="rp-field__label-actions">
+            <button type="button" class="rp-link" onclick="reportDataSelectAll()">Chọn tất cả</button>
+            <button type="button" class="rp-link" onclick="reportDataClearAll()">Bỏ chọn</button>
+          </div>
+        </div>
+        <div id="dataLaneShopCheckboxes" class="rp-shop-box">
+          <span class="rp-muted">Đang tải shop...</span>
+        </div>
+      </div>
+
+      <div class="rp-actions">
+        <button class="rp-btn rp-btn--primary" id="btnPreviewDataLane" onclick="reportDataPreview()">Xem dữ liệu</button>
+        <button class="rp-btn" id="btnDownloadDataLane" onclick="reportDataDownloadCsv()">Tải CSV</button>
+      </div>
+      <div id="dataLaneStatus" class="rp-status-log">Chưa xem dữ liệu.</div>
+
+      <div id="dataLaneSummary" class="rp-stats-row" style="margin-top:12px"></div>
+      <div id="dataLanePreview" class="report-data-preview"></div>
+    </div>
+  </details>
+
+  <!-- ── NHẬP FILE ─────────────────────────────────────────── -->
+  <details class="rp-collapsible" id="uploadPanel">
+    <summary>
+      <span>Nhập file đã tải</span>
+      <small>Đưa file vào kho báo cáo</small>
+    </summary>
+    <div class="rp-collapsible__body">
+      <div class="rp-pills" aria-label="Chọn sàn upload">
+        <button type="button" class="rp-pill rp-pill--shopee is-active" data-platform-group="upload" data-platform="shopee" onclick="setUploadPlatform('shopee')">Shopee</button>
+        <button type="button" class="rp-pill rp-pill--lazada" data-platform-group="upload" data-platform="lazada" onclick="setUploadPlatform('lazada')">Lazada</button>
+        <button type="button" class="rp-pill rp-pill--tiktok" data-platform-group="upload" data-platform="tiktok" onclick="setUploadPlatform('tiktok')">TikTok</button>
+      </div>
+
+      <div class="rp-form-grid">
+        <label class="rp-field" style="display:none">
           <span>Sàn</span>
-          <select id="filterPlatform" onchange="onFilterPlatformChange()">
-            <option value="">Tất cả sàn</option>
+          <select id="selPlatform">
             <option value="shopee">Shopee</option>
             <option value="lazada">Lazada</option>
             <option value="tiktok">TikTok</option>
           </select>
         </label>
-        <label class="report-field">
-          <span>Shop</span>
-          <select id="filterShop" onchange="loadHistory()">
-            <option value="">Tất cả shop</option>
-          </select>
-        </label>
-        <label class="report-field">
-          <span>Tháng</span>
-          <select id="filterMonth" onchange="loadHistory()">
-            <option value="">Tất cả tháng</option>
-          </select>
-        </label>
-        <label class="report-field">
+        <label class="rp-field">
           <span>Loại báo cáo</span>
-          <select id="filterType" onchange="loadHistory()">
-            <option value="">Tất cả loại</option>
+          <select id="selType">
             <option value="income">Doanh thu</option>
             <option value="expense">Chi phí</option>
             <option value="orders">Đơn hàng</option>
             <option value="phi-dau-thau">Quảng cáo</option>
           </select>
         </label>
+        <label class="rp-field">
+          <span>Shop</span>
+          <select id="inpShop">
+            <option value="">-- Đang tải shop... --</option>
+          </select>
+        </label>
       </div>
 
-      <div class="report-filter-actions">
-        <button type="button" class="report-action-btn report-action-btn--primary" onclick="loadHistory()">Áp dụng</button>
-        <button type="button" class="report-action-btn" onclick="resetReportFilters()">Đặt lại</button>
-      </div>
-    </section>
-
-    <section class="report-panel">
-      <div class="report-panel__head">
-        <div>
-          <span class="report-panel__eyebrow">Tóm tắt</span>
-          <h2>Nhìn nhanh</h2>
-        </div>
-      </div>
-      <div id="historySummary" class="report-summary-grid">
-        <div class="report-summary-card report-summary-card--loading"></div>
-        <div class="report-summary-card report-summary-card--loading"></div>
-        <div class="report-summary-card report-summary-card--loading"></div>
-      </div>
-    </section>
-  </aside>
-
-  <section class="report-main">
-    <section class="report-panel report-panel--history">
-      <div class="report-panel__head report-panel__head--split">
-        <div>
-          <span class="report-panel__eyebrow">Lịch sử báo cáo</span>
-          <h2>Kho file đã lưu</h2>
-          <p>Dễ tìm, dễ mở, dễ tải lại theo từng sàn và từng tháng.</p>
-        </div>
-        <div class="report-panel__head-actions">
-          <span id="selectedCount" class="report-selected-count">Chưa chọn file nào</span>
-          <button type="button" class="report-action-btn" onclick="bulkDownload()">Tải đã chọn</button>
-          <button type="button" class="report-action-btn report-action-btn--danger" onclick="bulkDelete()">Xóa đã chọn</button>
-        </div>
+      <div class="upload-zone" id="dropzone" onclick="document.getElementById('fileInput').click()">
+        <input type="file" id="fileInput" accept=".pdf,.xlsx,.csv" multiple>
+        <div class="upload-zone__icon">📁</div>
+        <div class="upload-zone__title">Kéo thả hoặc bấm để chọn file</div>
+        <div class="upload-zone__note">PDF, Excel, CSV</div>
       </div>
 
-      <div id="historyList" class="report-history-shell">
-        <div class="report-history-empty">Đang tải danh sách báo cáo...</div>
+      <div id="fileList"></div>
+
+      <div class="rp-actions">
+        <button class="rp-btn rp-btn--primary" id="btnUpload" onclick="uploadAll()">Lưu báo cáo</button>
       </div>
-    </section>
+      <div class="log" id="uploadLog"></div>
+    </div>
+  </details>
 
-    <section class="report-panel">
-      <div class="report-panel__head">
-        <div>
-          <span class="report-panel__eyebrow">Cách tải báo cáo</span>
-          <h2>Shop nào tải thẳng, shop nào cần bot</h2>
-          <p>Màn hình này chỉ hiện đúng đường đang dùng thật cho từng loại báo cáo của từng shop.</p>
-        </div>
-      </div>
-      <div id="reportLaneOverview" class="report-lane-overview">
-        <div class="report-history-empty">Đang tải cách lấy báo cáo...</div>
-      </div>
-    </section>
-
-    <details class="report-collapsible">
-      <summary>
-        <span>Tải thẳng bằng API</span>
-        <small>Chỉ hiện shop và loại đang tải thẳng được</small>
-      </summary>
-      <div class="report-collapsible__body">
-        <section class="report-panel">
-          <div class="report-panel__head">
-            <div>
-              <span class="report-panel__eyebrow">Tải thẳng</span>
-              <h2>Tạo file trực tiếp bằng API</h2>
-              <p>Không mở Chrome. Chỉ dùng cho shop và loại báo cáo đã có API thật trong hệ thống.</p>
-            </div>
-          </div>
-
-          <div class="platform-strip" aria-label="Chọn sàn API">
-            <button type="button" class="platform-pill is-active shopee" data-platform-group="api" data-platform="shopee" onclick="setApiPlatform('shopee')">Shopee</button>
-            <button type="button" class="platform-pill lazada" data-platform-group="api" data-platform="lazada" onclick="setApiPlatform('lazada')">Lazada</button>
-            <button type="button" class="platform-pill tiktok" data-platform-group="api" data-platform="tiktok" onclick="setApiPlatform('tiktok')">TikTok</button>
-          </div>
-
-          <div class="automation-mode-note">
-            Trên màn này, chỉ những loại đã tải thẳng được mới hiện nút này. Loại chưa hỗ trợ sẽ không hiện nút tải thẳng.
-          </div>
-          <div id="apiPlatformHelp" class="automation-mode-note"></div>
-
-          <div class="report-bot-grid">
-            <label class="report-field report-field--hidden">
-              <span>Sàn</span>
-              <select id="apiPlatform" onchange="onApiPlatformChange()">
-                <option value="shopee">Shopee</option>
-                <option value="lazada">Lazada</option>
-                <option value="tiktok">TikTok</option>
-              </select>
-            </label>
-            <div class="report-field">
-              <span>Chế độ thời gian</span>
-              <div class="report-radio-row">
-                <label><input type="radio" name="apiTimeMode" value="month" checked onchange="onApiTimeModeChange()"> Theo tháng</label>
-                <label><input type="radio" name="apiTimeMode" value="day" onchange="onApiTimeModeChange()"> Theo ngày</label>
-              </div>
-              <div id="apiMonthMode" class="report-dual-select">
-                <select id="apiMonthStart">
-                  <script>for (let i = 1; i <= 12; i += 1) document.write(`<option value="${i}">T${i}</option>`)</script>
-                </select>
-                <select id="apiMonthEnd">
-                  <script>for (let i = 1; i <= 12; i += 1) document.write(`<option value="${i}">T${i}</option>`)</script>
-                </select>
-              </div>
-              <div id="apiDayMode" class="report-day-range" style="display:none">
-                <label><span>Từ ngày</span><input type="date" id="apiFromDate"></label>
-                <label><span>Đến ngày</span><input type="date" id="apiToDate"></label>
-              </div>
-            </div>
-            <label class="report-field">
-              <span>Năm</span>
-              <select id="apiYear">
-                <option value="2025">2025</option>
-                <option value="2026" selected>2026</option>
-              </select>
-            </label>
-            <label class="report-field">
-              <span>Loại báo cáo</span>
-              <select id="apiTaskType" onchange="onApiTaskChange()">
-                <option value="">Đang tải loại có thể tải thẳng...</option>
-              </select>
-            </label>
-          </div>
-
-          <div class="report-field">
-            <span>Chọn shop</span>
-            <div id="apiShopCheckboxes" class="report-shop-box">
-              <span class="muted-text">Đang tải shop có thể tải thẳng...</span>
-            </div>
-          </div>
-
-          <div class="report-inline-actions">
-            <button class="report-action-btn report-action-btn--primary" id="btnCreateApiReport" onclick="createApiReport()">Tải thẳng bằng API</button>
-          </div>
-          <div id="apiStatusLog" class="report-status-log"></div>
-        </section>
-      </div>
-    </details>
-
-    <details class="report-collapsible">
-      <summary>
-        <span>Dữ liệu đã chuẩn hóa</span>
-        <small>Shopee hóa đơn và đơn hàng đọc thẳng từ Core, không phải tải file bot</small>
-      </summary>
-      <div class="report-collapsible__body">
-        <section class="report-panel">
-          <div class="report-panel__head">
-            <div>
-              <span class="report-panel__eyebrow">Đọc dữ liệu trực tiếp</span>
-              <h2>Shopee dữ liệu đã chuẩn hóa</h2>
-              <p>Dùng khi cần xem nhanh hoặc tải CSV dữ liệu Shopee đã chuẩn hóa. Mục này phù hợp cho Hóa đơn/phí và Đơn hàng khi không cần file gốc.</p>
-            </div>
-          </div>
-
-          <div class="automation-mode-note">
-            Mục này chỉ áp dụng cho Shopee. Dùng để xem hoặc tải dữ liệu đã chuẩn hóa, không thay thế file gốc từ Seller Center.
-          </div>
-
-          <div class="report-bot-grid">
-            <div class="report-field">
-              <span>Chế độ thời gian</span>
-              <div class="report-radio-row">
-                <label><input type="radio" name="dataLaneTimeMode" value="month" checked onchange="reportDataOnTimeModeChange()"> Theo tháng</label>
-                <label><input type="radio" name="dataLaneTimeMode" value="day" onchange="reportDataOnTimeModeChange()"> Theo ngày</label>
-              </div>
-              <div id="dataLaneMonthMode" class="report-dual-select">
-                <select id="dataLaneMonthStart">
-                  <script>for (let i = 1; i <= 12; i += 1) document.write(`<option value="${i}">T${i}</option>`)</script>
-                </select>
-                <select id="dataLaneMonthEnd">
-                  <script>for (let i = 1; i <= 12; i += 1) document.write(`<option value="${i}">T${i}</option>`)</script>
-                </select>
-              </div>
-              <div id="dataLaneDayMode" class="report-day-range" style="display:none">
-                <label><span>Từ ngày</span><input type="date" id="dataLaneFromDate"></label>
-                <label><span>Đến ngày</span><input type="date" id="dataLaneToDate"></label>
-              </div>
-            </div>
-            <label class="report-field">
-              <span>Năm</span>
-              <select id="dataLaneYear">
-                <option value="2025">2025</option>
-                <option value="2026" selected>2026</option>
-              </select>
-            </label>
-            <label class="report-field">
-              <span>Dữ liệu Shopee</span>
-              <select id="dataLaneTaskType" onchange="reportDataOnTaskChange()">
-                <option value="">Đang tải loại dữ liệu...</option>
-              </select>
-            </label>
-          </div>
-
-          <div class="report-field">
-            <span>Chọn shop Shopee</span>
-            <div id="dataLaneShopCheckboxes" class="report-shop-box">
-              <span class="muted-text">Đang tải shop đủ điều kiện...</span>
-            </div>
-            <div class="report-inline-actions report-inline-actions--compact">
-              <button type="button" class="report-action-btn" onclick="reportDataSelectAll()">Chọn tất cả</button>
-              <button type="button" class="report-action-btn" onclick="reportDataClearAll()">Bỏ chọn</button>
-            </div>
-          </div>
-
-          <div class="report-inline-actions">
-            <button class="report-action-btn report-action-btn--primary" id="btnPreviewDataLane" onclick="reportDataPreview()">Xem dữ liệu</button>
-            <button class="report-action-btn" id="btnDownloadDataLane" onclick="reportDataDownloadCsv()">Tải CSV</button>
-          </div>
-          <div id="dataLaneStatus" class="report-status-log">Chưa xem dữ liệu.</div>
-        </section>
-
-        <section class="report-panel">
-          <div class="report-panel__head">
-            <div>
-              <span class="report-panel__eyebrow">Xem nhanh</span>
-              <h2>Tóm tắt và preview</h2>
-            </div>
-          </div>
-          <div id="dataLaneSummary" class="report-summary-grid">
-            <div class="report-history-empty">Chưa có dữ liệu để xem nhanh.</div>
-          </div>
-          <div id="dataLanePreview" class="report-data-preview">
-            <div class="report-history-empty">Chưa có dữ liệu để xem trước.</div>
-          </div>
-        </section>
-      </div>
-    </details>
-
-    <details class="report-collapsible" id="reportUploadPanel">
-      <summary>
-        <span>Nhập file đã tải</span>
-        <small>Mở khi đã có file và cần đưa vào kho báo cáo</small>
-      </summary>
-      <div class="report-collapsible__body">
-        <section class="report-panel">
-          <div class="report-panel__head">
-            <div>
-              <span class="report-panel__eyebrow">Nhập file mới</span>
-              <h2>Đưa báo cáo vào hệ thống</h2>
-            </div>
-          </div>
-
-          <div class="platform-strip" aria-label="Chọn sàn upload">
-            <button type="button" class="platform-pill is-active shopee" data-platform-group="upload" data-platform="shopee" onclick="setUploadPlatform('shopee')">Shopee</button>
-            <button type="button" class="platform-pill lazada" data-platform-group="upload" data-platform="lazada" onclick="setUploadPlatform('lazada')">Lazada</button>
-            <button type="button" class="platform-pill tiktok" data-platform-group="upload" data-platform="tiktok" onclick="setUploadPlatform('tiktok')">TikTok</button>
-          </div>
-
-          <div class="report-upload-grid">
-            <label class="report-field report-field--hidden">
-              <span>Sàn</span>
-              <select id="selPlatform">
-                <option value="shopee">Shopee</option>
-                <option value="tiktok">TikTok</option>
-                <option value="lazada">Lazada</option>
-              </select>
-            </label>
-            <label class="report-field">
-              <span>Loại báo cáo</span>
-              <select id="selType">
-                <option value="income">Doanh thu</option>
-                <option value="expense">Chi phí</option>
-                <option value="orders">Đơn hàng</option>
-                <option value="phi-dau-thau">Quảng cáo</option>
-              </select>
-            </label>
-            <label class="report-field">
-              <span>Shop</span>
-              <select id="inpShop">
-                <option value="">-- Đang tải shop... --</option>
-              </select>
-            </label>
-          </div>
-
-          <div class="upload-zone" id="dropzone" onclick="document.getElementById('fileInput').click()">
-            <input type="file" id="fileInput" accept=".pdf,.xlsx,.csv" multiple>
-            <div class="upload-zone__icon">TỆP</div>
-            <div class="upload-zone__title">Kéo thả hoặc bấm để chọn file</div>
-            <div class="upload-zone__note">Hỗ trợ PDF, Excel và CSV tùy theo từng sàn.</div>
-          </div>
-
-          <div id="fileList"></div>
-
-          <div class="report-inline-actions">
-            <button class="report-action-btn report-action-btn--primary" id="btnUpload" onclick="uploadAll()">Lưu báo cáo</button>
-          </div>
-
-          <div class="log" id="uploadLog"></div>
-        </section>
-      </div>
-    </details>
-
-    <details class="report-collapsible">
-      <summary>
-        <span>Tải bằng bot trình duyệt</span>
-        <small>Chỉ hiện shop và loại vẫn cần bot</small>
-      </summary>
-      <div class="report-collapsible__body">
-        <section class="report-panel">
-          <div class="report-panel__head">
-            <div>
-              <span class="report-panel__eyebrow">Bot trình duyệt</span>
-              <h2>Tạo lệnh tự động</h2>
-              <p>Màn hình này chỉ tạo lệnh và theo dõi trạng thái. Bot trên máy này sẽ vào Seller Center để lấy file còn lại.</p>
-            </div>
-          </div>
-
-          <div class="automation-mode-note">
-            Phần này chỉ dùng cho loại báo cáo chưa tải thẳng được hoặc shop chưa có đường API phù hợp.
-          </div>
-
-          <div class="platform-strip" aria-label="Chọn sàn automation">
-            <button type="button" class="platform-pill is-active shopee" data-platform-group="bot" data-platform="shopee" onclick="setBotPlatform('shopee')">Shopee</button>
-            <button type="button" class="platform-pill lazada" data-platform-group="bot" data-platform="lazada" onclick="setBotPlatform('lazada')">Lazada</button>
-            <button type="button" class="platform-pill tiktok" data-platform-group="bot" data-platform="tiktok" onclick="setBotPlatform('tiktok')">TikTok</button>
-          </div>
-
-          <div id="botPlatformHelp" class="automation-mode-note"></div>
-          <div id="reportWorkerState" class="report-worker-state report-worker-state--pending">
-            <span class="report-worker-state__badge">Đang kiểm tra</span>
-            <div class="report-worker-state__body">
-              <strong>Trạng thái bot</strong>
-              <span>Đang kiểm tra bot trên máy này...</span>
-            </div>
-          </div>
-
-          <div class="report-bot-grid">
-            <label class="report-field report-field--hidden">
-              <span>Sàn</span>
-              <select id="botPlatform" onchange="onBotPlatformChange()">
-                <option value="shopee">Shopee</option>
-                <option value="lazada">Lazada</option>
-                <option value="tiktok">TikTok</option>
-              </select>
-            </label>
-            <div class="report-field">
-              <span>Chế độ thời gian</span>
-              <div class="report-radio-row">
-                <label><input type="radio" name="botTimeMode" value="month" checked onchange="onBotTimeModeChange()"> Theo tháng</label>
-                <label><input type="radio" name="botTimeMode" value="day" onchange="onBotTimeModeChange()"> Theo ngày</label>
-              </div>
-              <div id="botMonthMode" class="report-dual-select">
-                <select id="botMonthStart">
-                  <script>for (let i = 1; i <= 12; i += 1) document.write(`<option value="${i}">T${i}</option>`)</script>
-                </select>
-                <select id="botMonthEnd">
-                  <script>for (let i = 1; i <= 12; i += 1) document.write(`<option value="${i}">T${i}</option>`)</script>
-                </select>
-              </div>
-              <div id="botDayMode" class="report-day-range" style="display:none">
-                <label><span>Từ ngày</span><input type="date" id="botFromDate"></label>
-                <label><span>Đến ngày</span><input type="date" id="botToDate"></label>
-              </div>
-            </div>
-            <label class="report-field">
-              <span>Lên lịch chạy lúc</span>
-              <input type="datetime-local" id="botSchedule">
-            </label>
-            <label class="report-field">
-              <span>Năm</span>
-              <select id="botYear">
-                <option value="2025">2025</option>
-                <option value="2026" selected>2026</option>
-              </select>
-            </label>
-            <label class="report-field">
-              <span>Loại cần tải</span>
-              <select id="botTaskType" onchange="onBotPlatformChange()">
-                <option value="all">Tất cả báo cáo</option>
-                <option value="doanh_thu">Doanh thu</option>
-                <option value="hoa_don">Quảng cáo & phí</option>
-                <option value="don_hang">Đơn hàng</option>
-              </select>
-            </label>
-          </div>
-
-          <div class="report-field">
-            <span>Chọn shop</span>
-            <div id="botShopCheckboxes" class="report-shop-box">
-              <span class="muted-text">Đang tải shop...</span>
-            </div>
-            <div class="report-inline-actions report-inline-actions--compact">
-              <button type="button" class="report-action-btn" onclick="selectAllShops()">Chọn tất cả</button>
-              <button type="button" class="report-action-btn" onclick="clearAllShops()">Bỏ chọn</button>
-            </div>
-          </div>
-
-          <div class="report-inline-actions">
-            <button class="report-action-btn report-action-btn--warning" id="btnCreateJob" onclick="createAutomationJob()">Tạo lệnh cho bot</button>
-          </div>
-          <div id="botStatusLog" class="report-status-log"></div>
-        </section>
-
-        <section class="report-panel">
-          <div class="report-panel__head report-panel__head--split">
-            <div>
-              <span class="report-panel__eyebrow">Trạng thái bot</span>
-              <h2>Theo dõi lệnh gần đây</h2>
-            </div>
-            <div class="report-panel__head-actions">
-              <button type="button" class="report-action-btn" onclick="loadJobProgress()">Làm mới</button>
-              <button type="button" class="report-action-btn report-action-btn--danger" onclick="deleteAllJobs()">Xóa toàn bộ</button>
-            </div>
-          </div>
-          <div id="jobProgressList">
-            <div class="report-history-empty">Đang tải trạng thái bot...</div>
-          </div>
-        </section>
-      </div>
-    </details>
-  </section>
 </main>
 
 <script src="../js/reports/report-bot-helpers.js?v=report-r2-workspace-20260626"></script>
@@ -507,5 +410,21 @@
 <script src="../js/reports/report-upload.js?v=report-r2-workspace-20260625"></script>
 <script src="../js/features/report-upload/report-upload-inline-1.js?v=report-r2-workspace-20260625"></script>
 
+<!-- Bulk bar visibility toggle -->
+<script>
+(function() {
+  const orig = window.loadHistory;
+  if (orig) {
+    // handled by existing JS
+  }
+  document.addEventListener('change', function() {
+    const cnt = document.querySelectorAll('.report-cb:checked').length;
+    const bar = document.getElementById('bulkBar');
+    const lbl = document.getElementById('selectedCount');
+    if (bar) bar.style.display = cnt > 0 ? 'flex' : 'none';
+    if (lbl) lbl.textContent = cnt + ' file đã chọn';
+  }, true);
+})();
+</script>
 </body>
 </html>

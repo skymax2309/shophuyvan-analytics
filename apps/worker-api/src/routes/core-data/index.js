@@ -1,6 +1,7 @@
 import {
   getCoreOrder,
   getCoreOrdersByConversation,
+  searchCoreOrders,
 } from '../../core/shared-data/core-data-core.js'
 import { getCoreProductBySku, searchCoreProducts } from '../../core/products/core-product-read-core.js'
 import { getCoreShopSummary, listCoreShops } from '../../core/shared-data/shop-core-data.js'
@@ -40,6 +41,7 @@ export async function handleCoreData(request, env, cors) {
         '/api/core/orders/:orderId/chat-target',
         '/api/core/orders/:orderId/chat-confirmation-template',
         '/api/core/orders/by-conversation/:conversationId',
+        '/api/core/orders/search',
         '/api/core/products/search',
         '/api/core/products/by-sku/:sku'
       ]
@@ -67,6 +69,17 @@ export async function handleCoreData(request, env, cors) {
   const conversationMatch = url.pathname.match(/^\/api\/core\/orders\/by-conversation\/([^/]+)$/)
   if (conversationMatch) {
     const result = await getCoreOrdersByConversation(env, cleanPathPart(conversationMatch[1]), url.searchParams)
+    return json({ ok: true, ...result }, cors)
+  }
+
+  if (url.pathname === '/api/core/orders/search') {
+    const result = await searchCoreOrders(env, {
+      search: url.searchParams.get('q') || url.searchParams.get('search') || url.searchParams.get('order_id'),
+      mode: url.searchParams.get('mode') || url.searchParams.get('search_mode'),
+      platform: url.searchParams.get('platform') || url.searchParams.get('channel') || '',
+      shop_id: url.searchParams.get('shop_id') || url.searchParams.get('shop') || '',
+      limit: url.searchParams.get('limit')
+    })
     return json({ ok: true, ...result }, cors)
   }
 

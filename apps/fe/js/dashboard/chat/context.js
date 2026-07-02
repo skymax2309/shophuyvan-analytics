@@ -252,6 +252,34 @@ async function loadVoucherContext(conversation) {
   }
 }
 
+function isMobileDetailViewport() {
+  return typeof window !== 'undefined' && window.matchMedia?.('(max-width: 760px)')?.matches
+}
+
+function voucherPrograms(voucher = {}) {
+  return Array.isArray(voucher?.programs) ? voucher.programs : []
+}
+
+function voucherHasVisibleContent(voucher = {}) {
+  return Boolean(voucher?.supported && (
+    Number(voucher.active || 0) > 0 ||
+    Number(voucher.total || 0) > 0 ||
+    voucherPrograms(voucher).length
+  ))
+}
+
+function preferredMobileDetailTab({ orders = [], products = [], voucher = null } = {}) {
+  const available = new Set()
+  if (orders.length) available.add('orders')
+  if (products.length) available.add('products')
+  if (voucherHasVisibleContent(voucher)) available.add('voucher')
+  if (!available.size) return ''
+  if (available.has(state.detailTab)) return state.detailTab
+  if (available.has('orders')) return 'orders'
+  if (available.has('products')) return 'products'
+  return 'voucher'
+}
+
 export async function loadConversationContext(conversation = state.activeConversation) {
   if (!conversation) return
   const contextConversationId = conversation.id
@@ -296,14 +324,24 @@ export async function loadConversationContext(conversation = state.activeConvers
     ])
     // Bỏ kết quả tải cũ nếu nhân viên đã chuyển sang hội thoại khác.
     if (state.activeId !== contextConversationId) return
+    const products = mergeProducts(productsFromOrders(orders), messageProducts)
+    const mobileDetailTab = state.threadOpen && isMobileDetailViewport()
+      ? preferredMobileDetailTab({ orders, products, voucher })
+      : ''
     activeContextPatch({
       loading: false,
       orders,
-      products: mergeProducts(productsFromOrders(orders), messageProducts),
+      products,
       voucher,
       outletEligibility,
       outletEligibilityLoading: false
     })
+    if (mobileDetailTab) {
+      setState({
+        detailTab: mobileDetailTab,
+        detailOpen: true
+      })
+    }
   } catch (error) {
     if (state.activeId !== contextConversationId) return
     activeContextPatch({ loading: false, error: error.message || 'Không tải được dữ liệu hội thoại.' })

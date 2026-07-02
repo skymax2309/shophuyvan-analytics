@@ -657,14 +657,37 @@
     bottom: 0;
     left: 0;
     right: 0;
-    height: 70dvh;
+    height: min(52dvh, 420px);
+    max-height: calc(100dvh - 118px);
     display: none;
+    grid-template-rows: auto minmax(0, 1fr);
     border-left: 0;
     border-radius: 16px 16px 0 0;
+    border-top: 1px solid rgba(232, 230, 223, 0.14);
+    box-shadow: 0 -18px 40px rgba(3, 8, 18, 0.48);
+    overflow: hidden;
   }
 
   .chat-app[data-layout="mobile"].detail-open .chat-detail {
     display: grid;
+  }
+
+  .chat-app[data-layout="mobile"] .chat-detail::before {
+    content: '';
+    display: block;
+    width: 46px;
+    height: 4px;
+    margin: 9px auto 2px;
+    border-radius: 999px;
+    background: rgba(232, 230, 223, 0.24);
+  }
+
+  .chat-app[data-layout="mobile"] .chat-detail .detail-tabs {
+    padding-top: 6px;
+  }
+
+  .chat-app[data-layout="mobile"] .chat-detail .detail-body {
+    padding-bottom: max(18px, env(safe-area-inset-bottom));
   }
 
   .chat-app[data-layout="mobile"] .conversation-item {

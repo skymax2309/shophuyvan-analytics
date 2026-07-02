@@ -6,10 +6,12 @@ import { fmt } from '../utils/helpers.js';
 import {
   buildOrderFinanceTabsHtml,
   feeSourceInfoV2,
-  isOmsFeePopupOpen,
-  syncOmsFeePopupAfterRender,
   toMoneyNumber
 } from './oms-fee-render.js?v=oms-hotfix-20260521c';
+import {
+  isOmsFeePopupOpen,
+  syncOmsFeePopupAfterRender
+} from './oms-fee-popup.js';
 
 const OMS_BADGES_STORAGE_KEY = 'oms_last_good_badges'
 

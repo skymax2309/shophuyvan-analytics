@@ -1,47 +1,40 @@
-# Pool Scheduler integration - Chat AI and Product Knowledge
+# OMS frontend import contract hotfix
 
-- Status: done
-- Updated: 2026-06-14T08:34:09+07:00
+- Status: blocked
+- Updated: 2026-07-02T12:00:39.730Z
 - Repo: E:\shophuyvan-analytics
-- Runtime: D:\codex_manager_v3.1\tools\imageflow
+- Source file: 20260702-190039-oms-frontend-import-hotfix.md
 
 ## Summary
+- Re-verified production OMS blank page as a frontend ES module contract failure, not missing order data.
+- Patched apps/fe/js/modules/oms-render.js to import popup helpers directly from oms-fee-popup.js and removed unused popup imports from oms-fee-render.js.
+- Recorded the local-only hotfix state and deploy blocker in docs/PROJECT-CURRENT-STATE.md.
 
-- Chat AI `normal_draft` and Product Knowledge generation already run through D1 queues plus ImageFlow Pool Scheduler.
-- The remaining direct account-pool reads were removed from the scoped ImageFlow gateway rotation/provider-status paths.
-- Gateway consumers now use `account_pool_scheduler.account_snapshot()`, which removes runtime locks and lease hashes.
-- The shadowed legacy ChatGPT/Claude handler that bypassed the scheduler wrapper was deleted.
-- Added a regression test preventing direct pool-file access from returning in Chat/Product gateway and runner modules.
-
-## Verification
-
-- Python compile: pass.
-- Targeted ImageFlow tests: 35 pass.
-- Direct-read scan: 0 matches in scoped gateway/runner files.
-- Final ImageFlow UI runtime: one server only, PID 18876, listening on `127.0.0.1:7096`.
-- ChatGPT saved sessions: 17; Claude saved sessions: 16.
-- ChatGPT account snapshot: 41 total, 10 available, 10 runtime-busy, 9 selectable; recommended account: `account_2`.
-- Pool smoke job `pool-boundary-smoke-1781400796`: acquire `account_2`, heartbeat, release pass; active leases after test: 0.
-- Chat and Product runners: running, no active job, no error.
+## Next Actions
+- Decide with the user how to handle the dirty apps/fe worktree before any production FE publish.
+- If approved, run the canonical FE deploy lane and then verify production OMS desktop/tablet/mobile plus console clean state.
+- Re-fetch live oms-render.js and oms-fee-render.js after deploy to confirm production serves the fixed bundle.
 
 ## Files
-
-- D:\codex_manager_v3.1\tools\imageflow\pipeline_helpers\core\account_pool_scheduler.py
-- D:\codex_manager_v3.1\tools\imageflow\pipeline_helpers\ui\routes\local_ai_gateway_account_catalog.py
-- D:\codex_manager_v3.1\tools\imageflow\pipeline_helpers\ui\routes\local_ai_gateway_rotation.py
-- D:\codex_manager_v3.1\tools\imageflow\pipeline_helpers\ui\routes\local_ai_gateway_routes.py
-- D:\codex_manager_v3.1\tools\imageflow\pipeline_helpers\ui\routes\tests\test_pool_scheduler_routes.py
-- D:\codex_manager_v3.1\tools\imageflow\pipeline_helpers\ui\routes\tests\test_pool_scheduler_integration_boundary.py
+- apps/fe/js/modules/oms-render.js
+- apps/fe/js/modules/oms-fee-render.js
 - docs/PROJECT-CURRENT-STATE.md
-- docs/changelog.md
-- docs/features/automation.md
-- docs/features/chat-cskh.md
-- docs/SHOPHUYVAN-PROJECT-SNAPSHOT.md
+- docs/handoff/LATEST.md
+
+## Tests
+- Hook before-edit: pass
+- node --check apps/fe/js/modules/oms-render.js: pass
+- node --check apps/fe/js/modules/oms-fee-render.js: pass
+- node --check apps/fe/js/modules/oms-fee-popup.js: pass
+- node --check apps/fe/js/features/oms-dashboard/oms-dashboard-inline-1.js: pass
+- npm run deploy:fe:static:check: pass
+
+## Verification
+- Production OMS still not redeployed in this turn.
+- Deploy preflight proved FE publish would currently include 142 dirty apps/fe entries outside the hotfix scope.
 
 ## Blockers
-
-- None for the Pool Scheduler integration scope.
+- Canonical FE deploy publishes the entire apps/fe tree, and the current repo has many unrelated dirty FE changes that would be pushed with the OMS fix.
 
 ## Resume Prompt
-
-Continue from the completed Pool Scheduler integration. Re-read AGENTS.md and the relevant Chat/Automation/Cleanup guards before changing provider routing or removing the separate Gemini gateway used by unrelated ImageFlow features.
+Continue "OMS frontend import contract hotfix" from this handoff. Re-read AGENTS.md, the relevant ShopHuyVan guards, and verify any drift-prone facts before editing or reporting pass.

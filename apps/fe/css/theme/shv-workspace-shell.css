@@ -1,0 +1,368 @@
+@import url('./shophuyvan-design-tokens.css?v=ui-phase0-20260628');
+
+/*
+  Shared dark workspace shell.
+  Use this for OMS, ADS, Chat, Promotions, Report, and other operator workspaces
+  that need a dense dark surface but must still share the same canonical tokens.
+*/
+
+.shv-workspace-page {
+  min-height: 100vh;
+  margin: 0;
+  background: var(--shv-ws-bg-page);
+  color: var(--shv-ws-text);
+  font-family: var(--shv-ws-font-family);
+  font-size: var(--shv-ws-font-body);
+  line-height: 1.45;
+}
+
+.shv-workspace-page *,
+.shv-workspace-page *::before,
+.shv-workspace-page *::after {
+  box-sizing: border-box;
+}
+
+.shv-workspace-shell {
+  display: flex;
+  min-height: 100vh;
+  background: var(--shv-ws-bg-page);
+}
+
+.shv-workspace-sidebar-host {
+  width: var(--shv-ws-sidebar-width);
+  flex: 0 0 var(--shv-ws-sidebar-width);
+  min-width: 0;
+}
+
+.shv-workspace-sidebar {
+  width: var(--shv-ws-sidebar-width);
+  flex: 0 0 var(--shv-ws-sidebar-width);
+  min-width: 0;
+  border-right: 1px solid var(--shv-ws-border);
+  background: var(--shv-ws-surface);
+}
+
+.shv-workspace-main {
+  flex: 1 1 auto;
+  min-width: 0;
+  padding: 24px;
+}
+
+.shv-workspace-topbar,
+.shv-workspace-header {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 16px;
+}
+
+.shv-workspace-header {
+  margin-bottom: 16px;
+  padding: 16px;
+  border: 1px solid var(--shv-ws-border);
+  border-radius: var(--shv-ws-radius-panel);
+  background: var(--shv-ws-surface);
+  box-shadow: var(--shv-shadow-card);
+}
+
+.shv-workspace-title {
+  margin: 0;
+  color: var(--shv-ws-text);
+  font-size: var(--shv-ws-font-page-title);
+  font-weight: 800;
+  line-height: 1.2;
+}
+
+.shv-workspace-subtitle {
+  margin: 4px 0 0;
+  color: var(--shv-ws-muted);
+  font-size: 12px;
+  line-height: 1.45;
+}
+
+.shv-workspace-panel {
+  border: 1px solid var(--shv-ws-border);
+  border-radius: var(--shv-ws-radius-panel);
+  background: var(--shv-ws-surface);
+  box-shadow: var(--shv-shadow-card);
+}
+
+.shv-workspace-section-title {
+  color: var(--shv-ws-text);
+  font-size: var(--shv-ws-font-section-title);
+  font-weight: 700;
+  line-height: 1.25;
+}
+
+.shv-workspace-label {
+  color: var(--shv-ws-muted);
+  font-size: var(--shv-ws-font-label);
+  font-weight: 600;
+  line-height: 1.2;
+}
+
+.shv-workspace-page .shv-shell-sidebar {
+  position: sticky;
+  top: 0;
+  display: flex;
+  min-height: 100vh;
+  flex-direction: column;
+  border-right: 1px solid var(--shv-ws-border);
+  background: var(--shv-ws-surface);
+}
+
+.shv-workspace-page .shv-shell-brand {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 14px 12px;
+  border-bottom: 1px solid var(--shv-ws-border);
+}
+
+.shv-workspace-page .shv-shell-brand-mark {
+  width: 32px;
+  height: 32px;
+  display: inline-grid;
+  place-items: center;
+  border-radius: 10px;
+  background: rgba(47, 109, 246, 0.18);
+  color: #dbeafe;
+  font-size: 12px;
+  font-weight: 800;
+}
+
+.shv-workspace-page .shv-shell-brand-copy {
+  display: grid;
+  gap: 2px;
+  min-width: 0;
+}
+
+.shv-workspace-page .shv-shell-brand-copy strong {
+  color: var(--shv-ws-text);
+  font-size: 12px;
+  font-weight: 800;
+  line-height: 1.2;
+}
+
+.shv-workspace-page .shv-shell-brand-copy span {
+  color: var(--shv-ws-muted);
+  font-size: 10px;
+  line-height: 1.2;
+}
+
+.shv-workspace-page .shv-shell-nav {
+  display: grid;
+  gap: 12px;
+  padding: 12px 10px 18px;
+}
+
+.shv-workspace-page .shv-shell-nav-group {
+  display: grid;
+  gap: 4px;
+}
+
+.shv-workspace-page .shv-shell-nav-label {
+  padding: 0 8px 4px;
+  color: var(--shv-ws-muted);
+  font-size: 10px;
+  font-weight: 800;
+  line-height: 1.2;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+}
+
+.shv-workspace-page .shv-shell-link {
+  min-height: 32px;
+  display: flex;
+  align-items: center;
+  padding: 7px 10px;
+  border-radius: var(--shv-ws-radius-control);
+  border-left: 3px solid transparent;
+  color: var(--shv-ws-muted);
+  font-size: var(--shv-ws-font-body);
+  font-weight: 600;
+  line-height: 1.2;
+  text-decoration: none;
+}
+
+.shv-workspace-page .shv-shell-link:hover {
+  background: rgba(255, 255, 255, 0.05);
+  color: var(--shv-ws-text);
+}
+
+.shv-workspace-page .shv-shell-link.is-active {
+  background: rgba(47, 109, 246, 0.18);
+  border-left-color: var(--shv-ws-primary);
+  color: #dbeafe;
+}
+
+.shv-workspace-page .shv-shell-tree {
+  display: grid;
+  gap: 4px;
+}
+
+.shv-workspace-page .shv-shell-tree-toggle {
+  width: 100%;
+  justify-content: space-between;
+  border-top: 0;
+  border-right: 0;
+  border-bottom: 0;
+  background: transparent;
+  cursor: pointer;
+  font-family: inherit;
+  text-align: left;
+}
+
+.shv-workspace-page .shv-shell-link-parent {
+  font-weight: 700;
+}
+
+.shv-workspace-page .shv-shell-tree-toggle-label {
+  min-width: 0;
+}
+
+.shv-workspace-page .shv-shell-tree-toggle-indicator {
+  width: 14px;
+  height: 14px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--shv-ws-muted);
+  font-size: 11px;
+  line-height: 1;
+  transition: transform 150ms ease, color 150ms ease;
+}
+
+.shv-workspace-page .shv-shell-tree-toggle-indicator::before {
+  content: '▸';
+}
+
+.shv-workspace-page .shv-shell-subnav {
+  display: none;
+  gap: 4px;
+  margin-left: 14px;
+  padding-left: 12px;
+  border-left: 1px solid rgba(148, 163, 184, 0.16);
+}
+
+.shv-workspace-page .shv-shell-sublink {
+  min-height: 30px;
+  padding: 6px 10px;
+  border-left-width: 0;
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.shv-workspace-page .shv-shell-tree.is-active-tree .shv-shell-link-parent {
+  background: rgba(47, 109, 246, 0.1);
+  color: #dbeafe;
+}
+
+.shv-workspace-page .shv-shell-tree.is-tree-open .shv-shell-link-parent,
+.shv-workspace-page .shv-shell-tree.is-active-tree .shv-shell-link-parent {
+  background: rgba(47, 109, 246, 0.1);
+  color: #dbeafe;
+}
+
+.shv-workspace-page .shv-shell-tree.is-tree-open .shv-shell-tree-toggle-indicator,
+.shv-workspace-page .shv-shell-tree.is-active-tree .shv-shell-tree-toggle-indicator {
+  color: #dbeafe;
+  transform: rotate(90deg);
+}
+
+.shv-workspace-page .shv-shell-tree.is-tree-open .shv-shell-subnav,
+.shv-workspace-page .shv-shell-tree.is-active-tree .shv-shell-subnav {
+  display: grid;
+}
+
+.shv-workspace-page .shv-shell-tree.is-tree-open .shv-shell-subnav,
+.shv-workspace-page .shv-shell-tree.is-active-tree .shv-shell-subnav {
+  border-left-color: rgba(47, 109, 246, 0.28);
+}
+
+.shv-shell-overlay {
+  display: none;
+}
+
+.shv-shell-mobile-toggle {
+  display: none;
+  min-width: 36px;
+  min-height: 36px;
+  align-items: center;
+  justify-content: center;
+  padding: 0;
+  border: 1px solid var(--shv-ws-border);
+  border-radius: var(--shv-ws-radius-control);
+  background: var(--shv-ws-surface-soft);
+  color: var(--shv-ws-text);
+  font-size: 16px;
+  font-weight: 700;
+  cursor: pointer;
+}
+
+@media (max-width: 900px) {
+  .shv-workspace-shell {
+    display: block;
+  }
+
+  .shv-workspace-sidebar-host {
+    width: 0;
+    flex: none;
+    pointer-events: none;
+  }
+
+  .shv-workspace-main {
+    padding: 12px;
+  }
+
+  .shv-workspace-page .shv-shell-sidebar {
+    position: fixed;
+    left: 0;
+    top: 0;
+    bottom: 0;
+    width: min(280px, calc(100vw - 48px));
+    min-height: auto;
+    transform: translateX(-100%);
+    transition: transform 160ms ease;
+    z-index: 320;
+    box-shadow: 18px 0 48px rgba(2, 8, 23, 0.42);
+    pointer-events: none;
+  }
+
+  .shv-workspace-header,
+  .shv-workspace-topbar {
+    flex-direction: column;
+    position: relative;
+    z-index: 330;
+  }
+
+  .shv-shell-mobile-toggle {
+    display: inline-flex;
+    position: relative;
+    z-index: 360;
+  }
+
+  .shv-shell-overlay {
+    position: fixed;
+    inset: 0;
+    background: rgba(2, 8, 23, 0.56);
+    z-index: 310;
+  }
+
+  .shv-shell-open {
+    overflow: hidden;
+  }
+
+  .shv-shell-open .shv-shell-sidebar {
+    transform: translateX(0);
+    pointer-events: auto;
+  }
+
+  .shv-shell-open .shv-workspace-sidebar-host {
+    pointer-events: auto;
+  }
+
+  .shv-shell-open .shv-shell-overlay {
+    display: block;
+  }
+}

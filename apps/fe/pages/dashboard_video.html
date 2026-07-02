@@ -6,19 +6,30 @@
   <title>Trung tâm video | ShopHuyVan</title>
   <link rel="stylesheet" href="../css/video/video-dashboard.css?v=video-multishop-split-20260531b">
   <link rel="stylesheet" href="../css/video/multi-shop.css?v=video-multishop-split-20260531b">
+  <link rel="stylesheet" href="../css/video/video-dark-owner.css?v=video-dark-owner-20260701a">
   <script src="../js/auth/auth-guard.js?v=account-widget-20260506"></script>
+  <script>
+    (function redirectLegacyPackingLane() {
+      const params = new URLSearchParams(window.location.search)
+      if ((params.get('tab') || '').toLowerCase() !== 'packing') return
+      const target = new URL('video_dong_goi.html', window.location.href)
+      const search = params.get('search') || params.get('code') || ''
+      if (search) target.searchParams.set('search', search)
+      window.location.replace(target.toString())
+    })()
+  </script>
 </head>
-<body class="video-body">
+<body class="video-body video-dashboard-page">
   <div class="video-shell">
     <header class="video-topbar">
       <div class="video-topbar-head">
         <div class="video-title-wrap">
-          <a class="video-back-link" href="profit-dashboard.html">Kênh Marketing › Live & Video › Quản lý video</a>
+          <a class="video-back-link" href="profit-dashboard.html">Kênh Marketing › Trung tâm video</a>
           <span class="video-eyebrow">Marketplace Video Center</span>
-          <h1>Quản lý video</h1>
+          <h1>Trung tâm video</h1>
           <p>
-            Quản lý thư viện video, theo dõi hiệu quả kéo đơn và gắn video vào phân tích sản phẩm.
-            Shop có API và shop không có API được tách luồng rõ ràng để tránh thao tác nhầm.
+            Quản lý thư viện video sàn, theo dõi hiệu quả kéo đơn và gắn video vào phân tích sản phẩm.
+            Luồng video đóng gói và quét mã QR đã tách riêng sang CCTV để tránh trộn nghiệp vụ.
           </p>
         </div>
         <div class="video-actions-row">
@@ -26,11 +37,6 @@
           <a class="video-link-btn" href="oms-dashboard.html">Về OMS</a>
           <a class="video-link-btn" href="admin-products.html#shops">Về sản phẩm / SKU</a>
         </div>
-      </div>
-
-      <div class="video-tab-switch" role="tablist" aria-label="Chọn khu vực video">
-        <button class="video-tab-btn active" type="button" data-video-tab="center">Trung tâm video sàn</button>
-        <button class="video-tab-btn" type="button" data-video-tab="packing">Kho video đóng gói</button>
       </div>
       <div id="videoSubtabSwitch" class="video-subtab-switch" role="tablist" aria-label="Chọn tính năng video">
         <button class="video-subtab-btn active" type="button" data-video-subtab="library" tabindex="0">Video đã đăng</button>
@@ -82,7 +88,7 @@
               </div>
             </div>
           </div>
-          <div id="videoStatusBox" class="video-status-box" style="margin-top:12px;">Sẵn sàng thao tác.</div>
+          <div id="videoStatusBox" class="video-status-box video-stack-gap">Sẵn sàng thao tác.</div>
         </section>
 
         <section class="video-panel" data-video-subview="lazada">
@@ -221,15 +227,15 @@
                 </div>
               </div>
               <div id="videoDetailWrap"></div>
-              <div style="margin-top:12px;" class="video-field">
+              <div class="video-field video-stack-gap">
                 <label>Ảnh cover của video</label>
                 <div id="videoCoverGrid" class="video-cover-grid"></div>
               </div>
-              <div style="margin-top:12px;" class="video-field">
+              <div class="video-field video-stack-gap">
                 <label>Audience chi tiết của video</label>
                 <div id="videoDetailAudience" class="video-grid"></div>
               </div>
-              <div style="margin-top:12px;" class="video-table-wrap">
+              <div class="video-table-wrap video-stack-gap">
                 <table class="video-table">
                   <thead>
                     <tr>
@@ -277,38 +283,6 @@
         </div>
       </section>
 
-      <section id="videoPackingTab" hidden>
-        <section class="video-panel">
-          <div class="video-panel-head">
-            <div>
-              <h2>Kho video đóng gói</h2>
-              <p class="video-panel-help">
-                Luồng này giữ nguyên video quay thực tế theo đơn hàng. Đây là phương án tham chiếu quan trọng cho shop không có API video.
-              </p>
-            </div>
-          </div>
-          <div class="video-form-grid two">
-            <div class="video-field">
-              <label for="packingSearchInput">Tìm theo mã đơn / từ khóa</label>
-              <input id="packingSearchInput" type="text" placeholder="Ví dụ: 250506...">
-            </div>
-            <div class="video-field">
-              <label>Thao tác</label>
-              <div class="video-actions-row">
-                <button id="packingVerifyBtn" class="video-btn secondary" type="button">Kiểm tra mã đóng gói</button>
-                <button id="packingSearchBtn" class="video-btn" type="button">Tải video đóng gói</button>
-                <a class="video-link-btn" href="cctv_packing.html" target="_blank" rel="noopener">Mở trạm quét</a>
-              </div>
-            </div>
-          </div>
-          <div id="packingScanStatus" class="video-status-box compact" style="margin-top:10px;">
-            Quét hoặc nhập mã đơn để kiểm tra đơn, tem và video trước khi đóng gói.
-          </div>
-          <div id="packingVideoList" class="video-packing-list" style="margin-top:12px;">
-            <div class="video-empty"><strong>Chuyển sang tab này để tải kho video đóng gói.</strong></div>
-          </div>
-        </section>
-      </section>
     </main>
   </div>
 

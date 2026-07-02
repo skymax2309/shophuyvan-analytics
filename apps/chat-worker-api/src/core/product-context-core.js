@@ -157,6 +157,7 @@ function safeProduct(product = {}) {
     model_key: cleanText(product.model_key || product.model_id || product.platform_variation_id || product.variation_name),
     name: cleanText(product.name || product.product_name),
     variation_name: cleanText(product.variation_name || product.model_name),
+    description: cleanText(product.description),
     platform: cleanText(product.platform),
     shop_id: cleanText(product.shop_id || product.shop),
     platform_product_id: cleanText(product.platform_product_id || product.platform_item_id || product.item_id || product.product_id),
@@ -173,6 +174,7 @@ function productFactIntent(text = '', hasReference = false) {
   if (technicalQuestion(normalized)) return false
   if (/\b(khieu nai|tra hang|hoan hang|hoan tien|doi tra|huy don|bao hanh|boi thuong|den bu|zalo|facebook|sdt|so dien thoai|website|web|qr|ngan hang|chuyen khoan)\b/.test(normalized)) return false
   if (bundleOrIncludedQuestion(normalized)) return true
+  if (sizeCompatibilityQuestion(normalized)) return true
   if (/\b(con hang|het hang|gia|bao nhieu|mau|size|kich thuoc|loai nao|combo|bo khong|ban le|ban kg|sp nay|san pham nay)\b/.test(normalized)) return true
   return hasReference && normalized.length <= 40
 }
@@ -180,6 +182,36 @@ function productFactIntent(text = '', hasReference = false) {
 function bundleOrIncludedQuestion(text = '') {
   const normalized = noAccent(text)
   return /\b(kem|ban kem|co kem|trong bo|tron bo|day du bo|co bong|kem bong|kem bong den|kem remote|kem pin|kem phu kien|phu kien)\b/.test(normalized)
+}
+
+function sizeHintFromValues(...values) {
+  for (const value of values) {
+    const match = cleanText(value).match(/\b(\d{1,2}(?:[.,]\d+)?)\s*(mm|cm)(?:\b|x)/i)
+    if (!match) continue
+    return `${match[1].replace(',', '.')}${match[2].toLowerCase()}`
+  }
+  return ''
+}
+
+function sizeCompatibilityQuestion(text = '') {
+  return /\b(mui khoan|lo khoan|khoan lo|tac ke nao|dung tac ke nao|co vua|kich co|size nao|dung co nao)\b/.test(noAccent(text))
+}
+
+function descriptionSnippet(description = '', text = '') {
+  const lines = cleanText(description)
+    .replace(/[•●]/g, '. ')
+    .split(/[\r\n]+|(?<=[.!?])\s+/)
+    .map(cleanText)
+    .filter(line => line.length >= 12)
+    .slice(0, 12)
+  if (!lines.length) return ''
+  const ranked = lines
+    .map(line => ({
+      line,
+      score: overlapScore(text, line) + (sizeHintFromValues(line) ? 0.05 : 0)
+    }))
+    .sort((left, right) => right.score - left.score || right.line.length - left.line.length)
+  return cleanText((ranked[0]?.line || lines[0])).slice(0, 220)
 }
 
 function splitLooseList(value) {
@@ -258,8 +290,17 @@ function bundleFactDecision(text = '', bundleFact = null) {
 function productFactReply(context = {}) {
   const text = noAccent(context.input_snapshot?.text || '')
   const name = cleanText(context.match?.variation_name || context.match?.name || 'sản phẩm này')
+  const description = cleanText(context.match?.description)
+  const sizeHint = sizeHintFromValues(
+    context.match?.variation_name,
+    context.match?.name,
+    description,
+    context.match?.sku,
+    context.match?.model_key
+  )
   const price = cleanText(context.match?.price)
   const stock = Number.isFinite(Number(context.match?.stock)) ? Number(context.match.stock) : null
+  const listingSnippet = descriptionSnippet(description, text)
   if (bundleOrIncludedQuestion(text)) {
     const bundleFact = context.bundle_fact || null
     const bundleDecision = bundleFactDecision(text, bundleFact)
@@ -278,6 +319,12 @@ function productFactReply(context = {}) {
     }
     return `Dạ shop đã xác định đúng mẫu ${name} rồi ạ. Shop đang kiểm tra lại đúng combo của mẫu này để báo chính xác ngay cho mình việc có kèm bóng đèn hoặc phụ kiện hay không ạ.`
   }
+  if (sizeCompatibilityQuestion(text) && sizeHint) {
+    return `Dạ mẫu ${name} là cỡ ${sizeHint}, đi với mũi khoan ${sizeHint} ạ.`
+  }
+  if (sizeCompatibilityQuestion(text) && listingSnippet) {
+    return `Dạ mẫu ${name} theo mô tả hiện có: ${listingSnippet} ạ.`
+  }
   if (/\b(gia|bao nhieu)\b/.test(text) && price) return `Dạ ${name} hiện trên hệ thống là ${price} ạ.`
   if (/\b(con hang|het hang)\b/.test(text) && stock !== null) {
     return stock > 0
@@ -285,8 +332,11 @@ function productFactReply(context = {}) {
       : `Dạ ${name} hiện hệ thống đang báo hết hàng ạ.`
   }
   if (/\b(mau|size|kich thuoc|loai nao|combo|bo khong|ban le|ban kg)\b/.test(text)) {
+    if (sizeHint) return `Dạ mẫu ${name} là cỡ ${sizeHint} ạ. Shop đang bám đúng mẫu này để hỗ trợ tiếp cho mình.`
+    if (listingSnippet) return `Dạ mẫu ${name} theo mô tả hiện có: ${listingSnippet} ạ.`
     return `Dạ mình đang hỏi mẫu ${name} ạ. Shop hỗ trợ tiếp theo đúng mẫu này cho mình.`
   }
+  if (listingSnippet) return `Dạ mẫu ${name} theo mô tả hiện có: ${listingSnippet} ạ.`
   return `Dạ đây là mẫu ${name} ạ. Mình cần shop kiểm tra thêm giá, tồn hay quy cách nào để shop hỗ trợ đúng ngay ạ?`
 }
 
@@ -489,6 +539,7 @@ export async function resolveProductContext(env, input = {}) {
       model_key: match.model_key,
       name: match.name,
       variation_name: match.variation_name,
+      description: match.description,
       confidence: match.confidence,
       price: match.price,
       stock: match.stock,
@@ -523,6 +574,7 @@ export function formatProductContextForPrompt(context = {}) {
   if (!context?.match?.matched) {
     return 'Product Knowledge: chưa match được SKU/model đủ confidence. Phải hỏi thêm SKU/model hoặc ảnh rõ; không đoán sản phẩm.'
   }
+  const listingDescription = cleanText(context.match?.description).slice(0, 800)
   const knowledge = (context.approved_knowledge || []).slice(0, 12).map(item => {
     const mode = item.approved_verbatim ? 'NGUYEN VAN, KHONG PARAPHRASE' : 'duoc dien giai trong pham vi noi dung'
     return `- [${item.id}] ${item.knowledge_type} (${mode}): ${item.content_text || item.summary || item.title}`
@@ -531,6 +583,7 @@ export function formatProductContextForPrompt(context = {}) {
   return [
     `Product match: SKU ${context.match.sku}; model ${context.match.model_key || 'chua ro'}; confidence ${context.match.confidence}.`,
     knowledge.length ? `Approved Knowledge:\n${knowledge.join('\n')}` : 'Approved Knowledge: chua co.',
+    !knowledge.length && listingDescription ? `Listing description: ${listingDescription}` : '',
     bundleFact ? `Bundle fact: included=${bundleFact.included_items.join(', ') || 'none'}; excluded=${bundleFact.excluded_items.join(', ') || 'none'}.` : '',
     `Answer mode bat buoc: ${context.answer_mode}.`,
     context.answer_mode === 'approved_verbatim'

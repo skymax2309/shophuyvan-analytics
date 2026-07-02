@@ -224,6 +224,7 @@ input:focus, select:focus, textarea:focus { border-color: rgba(96, 165, 250, .72
 .pk-bundle-fields textarea { min-height: 76px; }
 .pk-inline-help { margin-top: 7px; padding: 7px 8px; border-radius: 5px; background: rgba(47, 109, 246, .08); color: var(--shv-text-muted); font-size: 10px; line-height: 1.35; }
 .pk-inline-help strong { color: #bfdbfe; }
+.pk-inline-meta { color: #dbeafe; font-weight: 700; }
 
 .pk-source-box, .pk-visual { display: flex; flex-direction: column; }
 .pk-source-upload-box { display: grid; grid-template-columns: 112px minmax(0, 1fr) auto; gap: 5px; align-items: stretch; }

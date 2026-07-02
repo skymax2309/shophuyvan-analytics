@@ -6,12 +6,12 @@ window.openQuickMapModal = async function(varId, platformSku) {
     document.getElementById('quickMapTargetSku').textContent = platformSku || varId;
     document.getElementById('quickMapSearch').value = '';
     document.getElementById('quickMapModal').style.display = 'flex';
-    document.getElementById('quickMapList').innerHTML = '<div style="text-align:center; padding:30px; color:#888;">⏳ Đang tải danh sách SKU nội bộ...</div>';
+    document.getElementById('quickMapList').innerHTML = '<div class="quick-map-state">Đang tải danh sách SKU nội bộ...</div>';
     try {
         const res = await fetch(API + "/api/products").then(r => r.json());
         window.unmappedVarsCache = Array.isArray(res) ? res : (res.data || []);
         renderQuickMapList();
-    } catch(e) { document.getElementById('quickMapList').innerHTML = '<div style="text-align:center; padding:30px; color:#ef4444;">❌ Lỗi tải dữ liệu.</div>'; }
+    } catch(e) { document.getElementById('quickMapList').innerHTML = '<div class="quick-map-state is-error">Lỗi tải dữ liệu.</div>'; }
 }
 
 window.closeQuickMapModal = function() { document.getElementById('quickMapModal').style.display = 'none'; }
@@ -25,19 +25,17 @@ window.renderQuickMapList = function() {
     );
     const displayList = filtered.slice(0, 100);
 
-    if (!displayList.length) return listEl.innerHTML = '<div style="text-align:center; padding:30px; color:#888;">Không tìm thấy SKU nội bộ.</div>';
+    if (!displayList.length) return listEl.innerHTML = '<div class="quick-map-state">Không tìm thấy SKU nội bộ.</div>';
 
     listEl.innerHTML = displayList.map(p => `
-        <div onclick="executeQuickMap(window.currentVarId, '${p.sku}')"
-             style="display:flex; align-items:center; gap:12px; padding:12px; border:1px solid #e2e8f0; border-radius:8px; cursor:pointer; transition:all 0.2s; background:white;"
-             onmouseover="this.style.background='#eff6ff'" onmouseout="this.style.background='white'">
-            <img src="${p.image_url || 'https://placehold.co/60'}" style="width:45px; height:45px; border-radius:6px; object-fit:cover;">
-            <div style="flex:1; min-width:0;">
-                <div style="font-size:13px; font-weight:700; color:#1e293b; white-space:nowrap; overflow:hidden; text-overflow:ellipsis;">${escapeHtml(p.product_name)}</div>
-                <div style="font-size:12px; margin-top:4px; font-family:monospace; font-weight:bold; color:#2563eb;">🏷️ ${escapeHtml(p.sku)}</div>
-                <div style="font-size:11px; color:#64748b;">Tồn: ${p.stock || 0}</div>
+        <div class="quick-map-option" onclick="executeQuickMap(window.currentVarId, '${p.sku}')">
+            <img class="quick-map-option-image" src="${p.image_url || 'https://placehold.co/60'}">
+            <div class="quick-map-option-body">
+                <div class="quick-map-option-name">${escapeHtml(p.product_name)}</div>
+                <div class="quick-map-option-code">${escapeHtml(p.sku)}</div>
+                <div class="quick-map-option-meta">Tồn: ${p.stock || 0}</div>
             </div>
-            <div style="color:#2563eb; font-weight:800; font-size:20px;">+</div>
+            <div class="quick-map-option-add">+</div>
         </div>`
     ).join('');
 }
@@ -45,7 +43,7 @@ window.renderQuickMapList = function() {
 window.executeQuickMap = async function(varId, internalSku) {
     if (!confirm(`Map variation này → SKU nội bộ: ${internalSku}?`)) return;
     try {
-        document.getElementById('quickMapList').innerHTML = '<div style="text-align:center; padding:30px; color:#2563eb; font-weight:bold;">⏳ Đang nối mã...</div>';
+        document.getElementById('quickMapList').innerHTML = '<div class="quick-map-state is-progress">Đang nối mã...</div>';
         const res = await fetch(API + "/api/sync-variations", { method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ id: varId, internal_sku: internalSku, mapped_items: JSON.stringify([{sku: internalSku, qty: 1}]) }) });
         if (res.ok) { showToast(`✅ Đã Map!`); closeQuickMapModal(); loadVariations(); } 
         else { showToast('❌ Lỗi khi Map!', true); renderQuickMapList(); }

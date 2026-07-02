@@ -96,8 +96,14 @@ for (const fn of [
 assert(flash.includes('flash_${Date.now()}'), 'Khung giờ Flash Sale chưa dùng id string theo thời gian.')
 assert(flash.includes('selectedProducts'), 'Flash Sale chưa lưu sản phẩm đã chọn theo luật.')
 
-const css = read('apps/fe/css/dashboard/promotions-page.css')
+const css = [
+  read('apps/fe/css/features/promotions/promotions-core.css'),
+  read('apps/fe/css/features/promotions/promotions-desktop.css'),
+  read('apps/fe/css/features/promotions/promotions-mobile.css'),
+  read('apps/fe/css/features/promotions/promotions-flash-auto.css')
+].join('\n')
 assert(css.includes('.promo-drawer') && css.includes('@media (min-width:760px)'), 'CSS promotion thiếu drawer hoặc responsive tablet/desktop.')
+assert(css.includes('@media (max-width:1199.98px)'), 'CSS promotion thiếu lane compact/mobile riêng.')
 assert(!/background(?:-color)?\s*:\s*(?:#fff(?:fff)?|white)\b/i.test(css), 'CSS promotion còn nền trắng trong dark theme.')
 
 writeLine('Promotion UI static checks passed')

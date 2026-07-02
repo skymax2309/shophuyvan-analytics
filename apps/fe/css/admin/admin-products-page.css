@@ -1,28 +1,5 @@
-/* Layout mới: Trái Sidebar - Phải Nội dung */
 @import url('../theme/shophuyvan-design-tokens.css?v=ui-ds-20260525a');
-  .app-wrapper { display: flex; min-height: 100vh; background: #f8fafc; }
-  
-  .side-nav { width: 260px; background: #ffffff; border-right: 1px solid #e2e8f0; display: flex; flex-direction: column; position: sticky; top: 0; height: 100vh; flex-shrink: 0; }
-  .side-header { padding: 20px 16px; border-bottom: 1px solid #e2e8f0; display: flex; align-items: center; gap: 12px; }
-  .side-header a { text-decoration: none; background: #f1f5f9; padding: 8px 12px; border-radius: 8px; color: #475569; font-weight: 700; font-size: 13px; transition: 0.2s; }
-  .side-header a:hover { background: #e2e8f0; color: #0f172a; }
-  .side-header span { font-weight: 800; font-size: 15px; color: #0f172a; }
-  
-  .side-menu { padding: 16px 12px; display: flex; flex-direction: column; gap: 6px; overflow-y: auto; }
-  .side-menu .tab-btn { text-align: left; padding: 12px 16px; border-radius: 8px; border: none; background: transparent; cursor: pointer; font-size: 14px; font-weight: 600; color: #64748b; transition: all 0.2s; display: flex; justify-content: space-between; align-items: center; }
-  .side-menu .tab-btn:hover { background: #f1f5f9; color: #0f172a; }
-  .side-menu .tab-btn.active { background: #eff6ff; color: #2563eb; border-right: 4px solid #2563eb; border-radius: 8px 4px 4px 8px; }
-  
-  /* Ghi đè Container cũ để nằm gọn bên phải Sidebar */
-  .container { flex: 1; padding: 24px 32px; max-width: 100%; overflow-x: hidden; box-sizing: border-box; }
-  
-  /* Ẩn topbar cũ nếu css cũ còn sót */
-  .topbar, .tabs { display: none !important; }
-
-  /* --- GIAO DIỆN MOBILE RESPONSIVE (MỚI) --- */
-  .mobile-header, .sidebar-overlay { display: none; }
-  
-  /* Layout Card cho SKU (Dùng chung cho cả Mobile và Desktop để tối ưu UX) */
+  /* Layout Card cho SKU (DÃ¹ng chung cho cáº£ Mobile vÃ  Desktop Ä‘á»ƒ tá»‘i Æ°u UX) */
   .sku-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(320px, 1fr)); gap: 16px; margin-top: 12px; }
   .sku-card { background: white; border: 1px solid #e2e8f0; border-radius: 12px; padding: 16px; display: flex; flex-direction: column; gap: 14px; box-shadow: 0 1px 3px rgba(0,0,0,0.05); transition: 0.2s; }
   .sku-card:hover { border-color: #cbd5e1; box-shadow: 0 4px 12px rgba(0,0,0,0.08); transform: translateY(-2px); }
@@ -65,7 +42,7 @@
   .ops-section { border:1px solid #dbeafe; background:#f8fbff; border-radius:12px; padding:14px; margin:0 0 14px; }
   .ops-section-title { font-size:16px; font-weight:900; color:#0f172a; margin:0 0 4px; }
   .ops-section-note { font-size:13px; color:#475569; line-height:1.55; }
-  /* Cảnh báo sản phẩm dùng bảng ngang để đội vận hành đọc nhiều SKU trên cùng một màn hình. */
+  /* Cáº£nh bÃ¡o sáº£n pháº©m dÃ¹ng báº£ng ngang Ä‘á»ƒ Ä‘á»™i váº­n hÃ nh Ä‘á»c nhiá»u SKU trÃªn cÃ¹ng má»™t mÃ n hÃ¬nh. */
   .catalog-warning-board { display:grid; gap:10px; margin-top:12px; }
   .catalog-warning-nav { display:flex; gap:7px; overflow-x:auto; padding-bottom:2px; }
   .catalog-warning-nav a { border:1px solid #dbe4f0; border-radius:999px; background:#fff; color:#334155; flex:0 0 auto; font-size:11px; font-weight:900; padding:7px 10px; text-decoration:none; white-space:nowrap; }
@@ -205,20 +182,7 @@
   .review-risk-chip.ads { background:#fff7ed; border-color:#fed7aa; color:#c2410c; }
   .review-risk-chip.good { background:#dcfce7; border-color:#bbf7d0; color:#15803d; }
   .variation-review-risk { align-items:center; display:inline-flex; gap:4px; max-width:100%; }
-
   @media (max-width: 768px) {
-    .app-wrapper { flex-direction: column; }
-    /* Mobile Header có nút Hamburger */
-    .mobile-header { display: flex; padding: 12px 16px; background: white; border-bottom: 1px solid #e2e8f0; align-items: center; position: sticky; top: 0; z-index: 900; }
-    .mobile-menu-btn { background: none; border: none; font-size: 24px; cursor: pointer; margin-right: 12px; color: #0f172a; display: block; padding: 0;}
-    
-    /* Sidebar ẩn thành Off-canvas */
-    .side-nav { position: fixed; top: 0; left: -280px; width: 260px; height: 100vh; z-index: 1000; transition: left 0.3s ease; box-shadow: 2px 0 10px rgba(0,0,0,0.1); }
-    .side-nav.open { left: 0; }
-    .sidebar-overlay.show { display: block; }
-    .sidebar-overlay { position: fixed; top: 0; left: 0; right: 0; bottom: 0; background: rgba(0,0,0,0.5); z-index: 999; }
-    
-    .container { padding: 12px; }
     .card { padding: 12px; }
     .form-grid { grid-template-columns: 1fr; }
     .sku-grid { grid-template-columns: 1fr; }
@@ -266,9 +230,9 @@
     .api-shop-table td::before { content:attr(data-label); color:#64748b; font-size:12px; font-weight:800; }
     .api-shop-table select { width:100%; min-width:0; }
     .catalog-price-select-bar { align-items:flex-start; }
-    .api-shop-table td[data-label="Thao tác"] > div,
-    .api-shop-table td[data-label="Thao tác"] { justify-content:stretch !important; text-align:left !important; }
-    .api-shop-table td[data-label="Thao tác"] button { width:100%; }
+    .api-shop-table td[data-label="Thao tÃ¡c"] > div,
+    .api-shop-table td[data-label="Thao tÃ¡c"] { justify-content:stretch !important; text-align:left !important; }
+    .api-shop-table td[data-label="Thao tÃ¡c"] button { width:100%; }
     #tab-invoice .card-title { font-size:16px; line-height:1.3; }
     #inv-dropzone { padding:18px 12px !important; }
     .invoice-actions { align-items:stretch; }

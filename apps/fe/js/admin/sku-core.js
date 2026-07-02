@@ -5,6 +5,22 @@ window.currentSkuPage = 1;
 window.SKU_PER_PAGE = 30;
 window.totalShopCount = 0;
 window.productCatalogSettings = window.productCatalogSettings || null;
+window.SKU_ERR = Object.assign({
+    default: 'Đã có lỗi xảy ra. Vui lòng thử lại.',
+    save: 'Không lưu được. Vui lòng thử lại.',
+    load: 'Không thể tải dữ liệu. Vui lòng thử lại.',
+    network: 'Mất kết nối. Vui lòng kiểm tra mạng và thử lại.',
+    notFound: 'Không tìm thấy sản phẩm.',
+    import: 'Nhập dữ liệu thất bại. Vui lòng kiểm tra tệp và thử lại.',
+    merge: 'Không thể gộp dữ liệu. Vui lòng thử lại.',
+    split: 'Không thể tách dữ liệu. Vui lòng thử lại.',
+    delete: 'Không thể xóa. Vui lòng thử lại.',
+    sync: 'Không thể đồng bộ dữ liệu. Vui lòng thử lại.'
+}, window.SKU_ERR || {});
+
+window.skuErr = function(key = 'default') {
+    return window.SKU_ERR[key] || window.SKU_ERR.default;
+}
 
 window.canEditInternalStock = function() {
     return Number(window.productCatalogSettings?.manual_internal_stock_edit_enabled || 0) === 1;
@@ -67,7 +83,7 @@ window.loadSkus = async function() {
     if (datalist) datalist.innerHTML = data.filter(s => !s.is_combo).map(s => `<option value="${escapeHtml(s.sku)}">${escapeHtml(s.sku)} - ${escapeHtml(s.product_name)}</option>`).join('');
     renderSkuTables();
   } catch (e) {
-    if(document.getElementById("skuNoPriceTable")) document.getElementById("skuNoPriceTable").innerHTML = `<div style="color:#ef4444; padding:20px; text-align:center;">❌ Lỗi: ${e.message}</div>`;
+    if(document.getElementById("skuNoPriceTable")) document.getElementById("skuNoPriceTable").innerHTML = `<div style="color:#ef4444; padding:20px; text-align:center;">${escapeHtml(window.skuErr('load'))}</div>`;
   }
 }
 
@@ -75,15 +91,12 @@ window.switchSkuTab = function(tab) {
   window._currentSkuTab = tab;
   document.querySelectorAll(".sku-tab-btn").forEach(b => {
     b.classList.remove("active");
-    b.style.borderBottomColor = "transparent";
-    b.style.color = "#888";
+    b.removeAttribute("aria-selected");
   });
-  const colors = { "no-price": "#f59e0b", "has-price": "#16a34a", "missing-map": "#ea580c" };
   const btn = document.getElementById("stab-" + tab);
   if(btn) {
     btn.classList.add("active");
-    btn.style.borderBottomColor = colors[tab] || "#4f46e5";
-    btn.style.color = "#333";
+    btn.setAttribute("aria-selected", "true");
   }
   document.querySelectorAll(".sku-list-container").forEach(el => el.style.display = "none");
   const targetTab = document.getElementById("sku-tab-" + tab);
@@ -134,7 +147,7 @@ window.generateRowHtml = function(p) {
     // === Mô tả ===
     const descText = (p.description || '').trim() || '<span style="color:#cbd5e1;font-style:italic;">Chưa có mô tả sản phẩm</span>';
 
-    const genBadge = (skuStr) => `<div style="font-size:10px; color:#cbd5e1; margin-top:4px;">ID: ${skuStr}</div>`;
+    const genBadge = (skuStr) => `<div style="font-size:10px; color:#cbd5e1; margin-top:4px;">Mã: ${escapeHtml(skuStr)}</div>`;
 
     const children = Array.isArray(p.children) ? p.children : [];
     const toNumber = (value) => Number.isFinite(Number(value)) ? Number(value) : 0;
@@ -347,7 +360,6 @@ window.renderSkuPagination = function(totalItems, totalPages) {
 
 // ===== HÀM DÒ MÌN: TỰ ĐỘNG CẬP NHẬT TRỰC TIẾP (INLINE SAVE) =====
 window.inlineUpdateProduct = async function(sku, field, value) {
-    console.log(`[Dò mìn] Đang cập nhật ${field} cho SKU: ${sku} với giá trị: ${value}`);
     if ((field === 'stock_main' || field === 'stock_sub') && !canEditInternalStock()) {
         if (typeof showToast === 'function') showToast('Kho nội bộ đang khóa vì đang tham chiếu ShipXanh.', true);
         return;
@@ -374,17 +386,14 @@ window.inlineUpdateProduct = async function(sku, field, value) {
             body: JSON.stringify(payload)
         });
 
-        if (!res.ok) throw new Error("Server từ chối cập nhật");
-        
-        console.log(`[Dò mìn] ✅ Cập nhật thành công ${field} cho ${sku}`);
-        if (typeof showToast === 'function') showToast(`Đã lưu ${field} cho ${sku}`);
+        if (!res.ok) throw new Error('save_failed');
+        if (typeof showToast === 'function') showToast(`Đã lưu cập nhật cho ${sku}.`);
         
         // Cập nhật lại biến local để không bị render đè dữ liệu cũ
         original[field] = payload[field];
         if (payload.stock !== undefined) original.stock = payload.stock;
 
     } catch (e) {
-        console.error(`[Dò mìn] ❌ Lỗi khi lưu ${field}:`, e);
-        if (typeof showToast === 'function') showToast(`Lỗi: ${e.message}`, true);
+        if (typeof showToast === 'function') showToast(window.skuErr('save'), true);
     }
 }

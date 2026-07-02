@@ -184,8 +184,8 @@ function outletEligibilityBadge(eligibility = {}) {
 function outletEligibilitySummary(eligibility = {}) {
   const status = text(eligibility.eligibility_status).toLowerCase()
   if (status === 'eligible') return 'Shop này đã đủ điều kiện lane gửi thẻ sản phẩm Shopee.'
-  if (status === 'blocked') return text(eligibility.block_message, 'Product Core đang chặn lane gửi thẻ sản phẩm Shopee cho shop này.')
-  if (status === 'unknown') return text(eligibility.block_message, 'Product Core chưa xác nhận xong lane gửi thẻ sản phẩm Shopee.')
+  if (status === 'blocked') return text(eligibility.block_message, 'Shop này đang tạm chặn gửi thẻ sản phẩm Shopee.')
+  if (status === 'unknown') return text(eligibility.block_message, 'Shop này chưa sẵn sàng gửi thẻ sản phẩm Shopee.')
   return ''
 }
 
@@ -234,8 +234,8 @@ export function renderDetailBody(conversation = {}) {
 
 function renderOrderPanel() {
   const orders = state.context.orders || []
-  if (state.context.loading) return '<div class="empty-state">Đang tải đơn hàng từ Order Core...</div>'
-  if (!orders.length) return '<div class="empty-state">Chưa tìm thấy đơn hàng gắn với hội thoại này trong Order Core.</div>'
+  if (state.context.loading) return '<div class="empty-state">Đang tải đơn hàng liên quan...</div>'
+  if (!orders.length) return '<div class="empty-state">Hội thoại này chưa ghép được đơn hàng.</div>'
   return `<section class="detail-section">${orders.map((order, index) => renderOrderCard(order, index)).join('')}</section>`
 }
 
@@ -252,7 +252,7 @@ function renderOrderCard(order = {}, index = 0) {
         ${orderCreatedTime(order) ? `<small>${escapeHtml(orderCreatedTime(order))}</small>` : ''}
       </div>
       <div class="order-product-list">
-        ${items.length ? items.slice(0, 8).map(renderOrderItem).join('') : '<div class="empty-state compact">Đơn chưa có dòng sản phẩm trong read-model.</div>'}
+        ${items.length ? items.slice(0, 8).map(renderOrderItem).join('') : '<div class="empty-state compact">Đơn này chưa có chi tiết sản phẩm.</div>'}
       </div>
       <div class="order-facts order-facts-operational">
         <span>Số tiền thanh toán của người mua</span><strong>${escapeHtml(currency(total) || 'Chưa có')}</strong>
@@ -315,7 +315,7 @@ function renderProductPanel() {
       ${state.context.productLoading ? '<div class="empty-state compact">Đang tìm sản phẩm...</div>' : ''}
       ${renderProductPanelEligibility()}
       <div class="product-result-list product-result-list-operational">
-        ${products.length ? products.map((product, index) => renderProductCard(product, index)).join('') : '<div class="empty-state">Chưa có sản phẩm phù hợp. Nhập tên sản phẩm để tìm trong Product Core.</div>'}
+        ${products.length ? products.map((product, index) => renderProductCard(product, index)).join('') : '<div class="empty-state">Chưa có sản phẩm phù hợp. Nhập tên để tìm trong danh mục hiện có.</div>'}
       </div>
     </section>
   `

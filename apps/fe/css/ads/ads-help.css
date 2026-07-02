@@ -1,0 +1,26 @@
+.ads-help-label{display:inline-flex!important;align-items:center;gap:5px;min-width:0;vertical-align:middle}
+.ads-help-icon{display:inline-grid;place-items:center;width:18px;height:18px;min-width:18px;border:1px solid rgba(147,197,253,.45);border-radius:999px;background:rgba(37,99,235,.16);color:#bfdbfe;font-size:11px;font-weight:900;line-height:1;cursor:pointer;vertical-align:middle}
+.ads-help-icon:hover,.ads-help-icon:focus{border-color:#60a5fa;background:#1d4ed8;color:#fff;outline:0}
+.ads-help-icon.watch{border-color:rgba(245,158,11,.5);background:rgba(245,158,11,.18);color:#fde68a}
+.ads-help-icon.danger{border-color:rgba(248,113,113,.55);background:rgba(239,68,68,.18);color:#fecaca}
+.ads-help-icon.good{border-color:rgba(74,222,128,.45);background:rgba(34,197,94,.16);color:#bbf7d0}
+.ads-user-pill .ads-help-icon,.ads-user-product-head em .ads-help-icon,.ads-user-mini-product em .ads-help-icon,.ads-user-btn .ads-help-icon,.ads-user-campaign-card em .ads-help-icon{margin-left:5px}
+.ads-help-host{position:fixed;inset:0;z-index:160;pointer-events:none}
+.ads-help-shade{position:absolute;inset:0;background:transparent;pointer-events:auto}
+.ads-help-popover{position:fixed;width:min(328px,calc(100vw - 24px));max-height:min(520px,calc(100vh - 24px));overflow:auto;background:#081a2d;border:1px solid rgba(147,197,253,.28);border-radius:12px;box-shadow:0 24px 60px rgba(0,0,0,.42);color:#e5edf7;pointer-events:auto}
+.ads-help-popover header{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:12px 12px 8px;border-bottom:1px solid rgba(148,163,184,.12)}
+.ads-help-popover header b{color:#f8fafc;font-size:15px}
+.ads-help-popover header button{display:grid;place-items:center;width:28px;height:28px;border:1px solid rgba(148,163,184,.2);border-radius:8px;background:#0b1d32;color:#cbd5e1;font-size:18px;cursor:pointer}
+.ads-help-body{display:grid;gap:10px;padding:12px}
+.ads-help-body p{margin:0;color:#dbeafe;font-size:13px;line-height:1.45}
+.ads-help-body dl{display:grid;gap:7px;margin:0}
+.ads-help-body dl div{background:#0b1d32;border:1px solid rgba(148,163,184,.12);border-radius:8px;padding:8px}
+.ads-help-body dt{color:#93c5fd;font-size:11px;font-weight:900}
+.ads-help-body dd{margin:3px 0 0;color:#cbd5e1;font-size:12px;line-height:1.4}
+.ads-help-popover footer{display:flex;justify-content:flex-end;gap:8px;padding:0 12px 12px;flex-wrap:wrap}
+.ads-help-host.mobile{display:grid;align-items:end;background:rgba(2,6,23,.56);pointer-events:auto}
+.ads-help-host.mobile .ads-help-shade{background:transparent}
+.ads-help-host.mobile .ads-help-popover{position:relative!important;left:auto!important;top:auto!important;width:100%;max-height:78vh;border-radius:16px 16px 0 0;border-left:0;border-right:0;border-bottom:0}
+.ads-action-help-row{display:flex;gap:8px;flex-wrap:wrap;color:#9fb3cc;font-size:11px}
+.ads-action-help-row span{background:#0b1d32;border:1px solid rgba(148,163,184,.14);border-radius:999px;padding:5px 8px}
+.ads-user-band>.ads-rule-card+ .ads-rule-card{margin-top:12px}

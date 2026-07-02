@@ -33,8 +33,8 @@
 
 /* ===== ShipXanh stock-products reference grid ===== */
 .sku-management-card {
-  background: #fff !important;
-  border: 1px solid #eef2f7 !important;
+  background: var(--product-panel) !important;
+  border: 1px solid var(--product-border) !important;
   border-radius: 14px !important;
   box-shadow: 0 10px 30px rgba(15, 23, 42, 0.06) !important;
 }
@@ -55,9 +55,9 @@
   overflow: hidden !important;
   min-width: 0 !important;
   margin: 0 !important;
-  border: 1px solid #e6edf5 !important;
+  border: 1px solid var(--product-border) !important;
   border-radius: 12px !important;
-  background: #fff !important;
+  background: var(--product-panel) !important;
   box-shadow: 0 8px 20px rgba(15, 23, 42, 0.06) !important;
   transition: transform 0.16s ease, box-shadow 0.16s ease, border-color 0.16s ease;
 }
@@ -86,7 +86,7 @@
   width: 28px;
   height: 28px;
   padding: 0;
-  border: 1px solid #dbe3ef;
+  border: 1px solid var(--product-border);
   border-radius: 8px;
   background: rgba(255, 255, 255, 0.92);
   box-shadow: 0 5px 16px rgba(15, 23, 42, 0.12);
@@ -155,7 +155,7 @@
   overflow: hidden;
   min-height: 38px;
   margin: 0;
-  color: #0f172a;
+  color: var(--product-text);
   font-size: 14px;
   font-weight: 780;
   line-height: 1.36;
@@ -171,10 +171,10 @@
   width: 100%;
   min-height: 38px;
   padding: 6px 8px;
-  border: 1px solid #e2e8f0;
+  border: 1px solid var(--product-border);
   border-radius: 8px;
   background: #f8fafc;
-  color: #0f172a;
+  color: var(--product-text);
   text-align: left;
   cursor: pointer;
 }
@@ -213,13 +213,13 @@
 
 .stock-sku-selector em {
   margin-top: 1px;
-  color: #64748b;
+  color: var(--product-muted-strong);
   font-size: 11px;
   font-style: normal;
 }
 
 .stock-sku-caret {
-  color: #64748b;
+  color: var(--product-muted-strong);
   text-align: center;
   transition: transform 0.16s ease;
 }
@@ -231,16 +231,16 @@
 .stock-card-actions {
   display: grid;
   grid-template-columns: repeat(4, 1fr);
-  border-top: 1px solid #eef2f7;
-  background: #fbfdff;
+  border-top: 1px solid var(--product-border);
+  background: var(--product-panel-soft);
 }
 
 .stock-card-actions button {
   min-height: 38px;
   border: 0;
-  border-right: 1px solid #eef2f7;
+  border-right: 1px solid var(--product-border);
   background: transparent;
-  color: #475569;
+  color: var(--product-text);
   font-size: 16px;
   font-weight: 800;
   cursor: pointer;
@@ -257,8 +257,8 @@
 
 .stock-product-card .stock-variant-panel {
   display: none !important;
-  border-top: 1px solid #e2e8f0;
-  background: #fff;
+  border-top: 1px solid var(--product-border);
+  background: var(--product-panel);
 }
 
 .stock-product-card .stock-variant-panel.is-open {
@@ -271,9 +271,9 @@
   justify-content: space-between;
   min-height: 36px;
   padding: 9px 10px;
-  border-bottom: 1px solid #eef2f7;
-  background: #f8fafc;
-  color: #334155;
+  border-bottom: 1px solid var(--product-border);
+  background: var(--product-panel-soft);
+  color: var(--product-muted-strong);
   font-size: 12px;
   font-weight: 800;
   text-transform: none;
@@ -294,8 +294,8 @@
   gap: 8px !important;
   align-items: start !important;
   padding: 10px !important;
-  border-bottom: 1px solid #eef2f7 !important;
-  background: #fff !important;
+  border-bottom: 1px solid var(--product-border) !important;
+  background: var(--product-panel) !important;
 }
 
 .stock-product-card .stock-variant-row.sku-item-row.child-row:last-child {
@@ -435,7 +435,7 @@
   padding: 14px 18px !important;
   text-align: left !important;
   border-radius: 8px !important;
-  background: #fff !important;
+  background: var(--product-panel) !important;
 }
 #shopee-dropzone > div:first-child {
   font-size: 24px !important;
@@ -444,8 +444,8 @@
 
 .parent-product-header {
   padding: 14px 16px !important;
-  background: #fff !important;
-  border-bottom: 1px solid #e2e8f0 !important;
+  background: var(--product-panel) !important;
+  border-bottom: 1px solid var(--product-border) !important;
 }
 
 .parent-product-header .responsive-stats {
@@ -481,11 +481,11 @@
 
 /* ===== GALLERY ẢNH ===== */
 .sku-gallery { display: flex; gap: 6px; overflow-x: auto; padding: 4px 0; scrollbar-width: thin; }
-.sku-gallery img { width: 52px; height: 52px; object-fit: cover; border-radius: 6px; border: 1px solid #e2e8f0; flex-shrink: 0; cursor: pointer; transition: border-color 0.15s; }
+.sku-gallery img { width: 52px; height: 52px; object-fit: cover; border-radius: 6px; border: 1px solid var(--product-border); flex-shrink: 0; cursor: pointer; transition: border-color 0.15s; }
 .sku-gallery img:hover { border-color: #2563eb; }
 
 /* ===== MÔ TẢ SẢN PHẨM ===== */
-.sku-desc-block { background: #f8fafc; border: 1px solid #e2e8f0; border-radius: 8px; padding: 10px 12px; font-size: 12px; color: #475569; line-height: 1.6; max-height: 80px; overflow: hidden; position: relative; cursor: pointer; transition: max-height 0.3s; }
+.sku-desc-block { background: var(--product-panel-soft); border: 1px solid var(--product-border); border-radius: 8px; padding: 10px 12px; font-size: 12px; color: var(--product-muted-strong); line-height: 1.6; max-height: 80px; overflow: hidden; position: relative; cursor: pointer; transition: max-height 0.3s; }
 .sku-desc-block.expanded { max-height: 300px; overflow-y: auto; }
 .sku-desc-block::after { content: '▼ Xem thêm'; position: absolute; bottom: 0; right: 8px; font-size: 10px; color: #2563eb; background: linear-gradient(to right, transparent, #f8fafc 40%); padding-left: 20px; }
 .sku-desc-block.expanded::after { content: '▲ Thu gọn'; }

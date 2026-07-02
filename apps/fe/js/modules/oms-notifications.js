@@ -4,9 +4,13 @@ import { showToast } from '../utils/helpers.js';
 const SETTINGS_KEY = `oms_notify_settings:${API}`;
 const SNAPSHOT_KEY = `oms_notify_snapshot:${API}`;
 const NOTIFIED_KEY = `oms_notify_sent_keys:${API}`;
+const RECENT_PUSH_KEY = `oms_notify_recent_push:${API}`;
 const POLL_MS = 5000;
 const RECENT_LIMIT = 120;
 const NOTIFIED_LIMIT = 500;
+const RECENT_PUSH_LIMIT = 200;
+const RECENT_PUSH_WINDOW_MS = 2 * 60 * 1000;
+const PUSH_STATE_CACHE_MS = 30000;
 
 const DEFAULT_SETTINGS = {
   enabled: true,
@@ -21,8 +25,12 @@ let settings = loadSettings();
 let audioContext = null;
 let checkTimer = null;
 let checking = false;
+let syncingSnapshotFromPush = false;
+let pushSubscriptionState = { active: false, checkedAt: 0 };
+let swMessageListenerReady = false;
 let refreshCurrentView = null;
 let notifiedKeys = new Set(readJson(NOTIFIED_KEY, []));
+let recentPushOrders = pruneRecentPushOrders(readJson(RECENT_PUSH_KEY, {}));
 
 function readJson(key, fallback) {
   try {
@@ -51,6 +59,18 @@ function cleanText(value) {
   return String(value ?? '').trim();
 }
 
+function orderStateSignature(parts = {}) {
+  return [
+    cleanText(parts.platform).toLowerCase(),
+    cleanText(parts.shop).toLowerCase(),
+    cleanText(parts.type).toLowerCase(),
+    cleanText(parts.status),
+    cleanText(parts.shipping),
+    cleanText(parts.carrier),
+    cleanText(parts.tracking)
+  ].join('|');
+}
+
 function normalizeOrder(order) {
   const id = cleanText(order.order_id);
   const row = {
@@ -70,15 +90,7 @@ function normalizeOrder(order) {
     revenue: Number(order.revenue || 0),
     seenAt: Date.now()
   };
-  row.signature = [
-    row.status,
-    row.shipping,
-    row.displayStatusVi,
-    row.statusLabelVi,
-    row.tracking,
-    row.carrier,
-    row.type
-  ].join('|');
+  row.signature = orderStateSignature(row);
   return row;
 }
 
@@ -172,6 +184,41 @@ function orderChangeLine(change) {
 function loadSnapshot() {
   const snapshot = readJson(SNAPSHOT_KEY, null);
   return snapshot && typeof snapshot === 'object' ? snapshot : null;
+}
+
+function pruneRecentPushOrders(store = {}) {
+  const now = Date.now();
+  return Object.fromEntries(
+    Object.entries(store || {})
+      .filter(([orderId, entry]) => cleanText(orderId) && now - Number(entry?.seenAt || 0) < RECENT_PUSH_WINDOW_MS)
+      .sort((a, b) => Number(b[1]?.seenAt || 0) - Number(a[1]?.seenAt || 0))
+      .slice(0, RECENT_PUSH_LIMIT)
+  );
+}
+
+function saveRecentPushOrders() {
+  recentPushOrders = pruneRecentPushOrders(recentPushOrders);
+  writeJson(RECENT_PUSH_KEY, recentPushOrders);
+}
+
+function rememberRecentPushOrders(orderIds = []) {
+  const stamp = Date.now();
+  for (const rawId of Array.isArray(orderIds) ? orderIds : [orderIds]) {
+    const orderId = cleanText(rawId);
+    if (!orderId) continue;
+    recentPushOrders[orderId] = { seenAt: stamp };
+  }
+  saveRecentPushOrders();
+}
+
+function consumeRecentPushOrder(orderId) {
+  const cleanId = cleanText(orderId);
+  if (!cleanId) return false;
+  recentPushOrders = pruneRecentPushOrders(recentPushOrders);
+  if (!recentPushOrders[cleanId]) return false;
+  delete recentPushOrders[cleanId];
+  saveRecentPushOrders();
+  return true;
 }
 
 function saveSnapshot(rows, previous = {}) {
@@ -298,6 +345,29 @@ async function serviceWorkerRegistration() {
   return registerOmsServiceWorker();
 }
 
+function setPushSubscriptionState(active) {
+  pushSubscriptionState = {
+    active: Boolean(active),
+    checkedAt: Date.now()
+  };
+}
+
+async function hasActiveOmsPushSubscription({ force = false } = {}) {
+  const now = Date.now();
+  if (!force && now - Number(pushSubscriptionState.checkedAt || 0) < PUSH_STATE_CACHE_MS) {
+    return Boolean(pushSubscriptionState.active);
+  }
+  if (!settings.enabled || !settings.browserEnabled || !('PushManager' in window) || !('Notification' in window) || Notification.permission !== 'granted') {
+    setPushSubscriptionState(false);
+    return false;
+  }
+  const registration = await registerOmsServiceWorker();
+  const subscription = await registration?.pushManager?.getSubscription?.();
+  const active = Boolean(subscription?.endpoint);
+  setPushSubscriptionState(active);
+  return active;
+}
+
 async function ensureOmsPushSubscription({ test = false } = {}) {
   if (!('PushManager' in window)) return { ok: false, skipped: true, reason: 'push_not_supported' };
   const registration = await registerOmsServiceWorker();
@@ -312,6 +382,7 @@ async function ensureOmsPushSubscription({ test = false } = {}) {
       applicationServerKey: base64UrlToUint8Array(publicKey)
     });
   }
+  setPushSubscriptionState(Boolean(subscription?.endpoint));
   const payload = subscriptionPayload(subscription);
   const result = await chatPushApi('/api/chat/notifications/subscribe', {
     method: 'POST',
@@ -323,12 +394,16 @@ async function ensureOmsPushSubscription({ test = false } = {}) {
 async function disableOmsPushSubscription() {
   const registration = await registerOmsServiceWorker();
   const subscription = await registration?.pushManager?.getSubscription?.();
-  if (!subscription) return { ok: true, disabled: 0 };
+  if (!subscription) {
+    setPushSubscriptionState(false);
+    return { ok: true, disabled: 0 };
+  }
   await chatPushApi('/api/chat/notifications/unsubscribe', {
     method: 'POST',
     body: JSON.stringify({ subscription: subscriptionPayload(subscription) })
   }).catch(() => null);
   await subscription.unsubscribe().catch(() => null);
+  setPushSubscriptionState(false);
   return { ok: true, disabled: 1 };
 }
 
@@ -367,6 +442,12 @@ async function sendBrowserNotification(title, body) {
     if (registration?.showNotification) await registration.showNotification(title, options);
     else new Notification(title, options);
   } catch {}
+}
+
+async function maybeSendBrowserNotification(title, body) {
+  if (await hasActiveOmsPushSubscription().catch(() => false)) return false;
+  await sendBrowserNotification(title, body);
+  return true;
 }
 
 function legacySummarizeChanges(newOrders, changedOrders) {
@@ -430,11 +511,38 @@ function notifyChanges(newOrders, changedOrders) {
   window.__omsRealtimeUpdatedIds = [...newOrders, ...changedOrders.map(c => c.current)].map(row => row.id);
   window.__omsRealtimeUpdatedAt = Date.now();
   showToast(`${summary.title}. ${summary.body}`, 8000);
-  sendBrowserNotification(summary.title, summary.body).catch(() => {});
+  maybeSendBrowserNotification(summary.title, summary.body).catch(() => {});
   playNotificationSound(newOrders.length ? 'new' : 'change').catch(() => {});
   if (document.visibilityState === 'visible' && typeof refreshCurrentView === 'function') {
     refreshCurrentView();
   }
+}
+
+async function syncSnapshotFromOrderPush() {
+  if (syncingSnapshotFromPush) return;
+  syncingSnapshotFromPush = true;
+  try {
+    const rows = (await fetchRecentOrders()).map(normalizeOrder).filter(row => row.id);
+    saveSnapshot(rows, loadSnapshot() || {});
+  } catch {
+    // Polling lane will retry on the next interval.
+  } finally {
+    syncingSnapshotFromPush = false;
+  }
+}
+
+function handleServiceWorkerPushMessage(message = {}) {
+  if (cleanText(message?.type) !== 'order-push') return;
+  const data = message?.data && typeof message.data === 'object' ? message.data : {};
+  const orderIds = Array.isArray(data.order_ids) && data.order_ids.length ? data.order_ids : [data.order_id];
+  rememberRecentPushOrders(orderIds);
+  syncSnapshotFromOrderPush().catch(() => {});
+}
+
+function bindOmsServiceWorkerMessages() {
+  if (swMessageListenerReady || !('serviceWorker' in navigator)) return;
+  swMessageListenerReady = true;
+  navigator.serviceWorker.addEventListener('message', event => handleServiceWorkerPushMessage(event.data || {}));
 }
 
 export async function checkOrderNotifications({ silent = false } = {}) {
@@ -454,8 +562,10 @@ export async function checkOrderNotifications({ silent = false } = {}) {
     for (const row of rows) {
       const old = previous[row.id];
       if (!old) {
+        if (consumeRecentPushOrder(row.id)) continue;
         newOrders.push(row);
       } else if (old.signature !== row.signature) {
+        if (consumeRecentPushOrder(row.id)) continue;
         changedOrders.push({ previous: old, current: row });
       }
     }
@@ -611,6 +721,7 @@ function unlockAudioOnFirstTouch() {
 export function initOmsNotifications(options = {}) {
   refreshCurrentView = options.refreshCurrentView || null;
   registerOmsServiceWorker().catch(() => {});
+  bindOmsServiceWorkerMessages();
   if (settings.enabled && settings.browserEnabled && Notification.permission === 'granted' && !requiresStandaloneIosPush()) {
     ensureOmsPushSubscription({ test: false }).catch(() => {});
   }

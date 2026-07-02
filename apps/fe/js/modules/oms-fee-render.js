@@ -3,8 +3,6 @@ import {
   closeOmsFeePopup,
   escapeFeeHtml,
   installOmsFeePopupWindowBindings,
-  isOmsFeePopupOpen,
-  syncOmsFeePopupAfterRender,
   toggleOmsFeePopup
 } from './oms-fee-popup.js';
 
@@ -287,6 +285,7 @@ const renderComparisonRows = (order, basis) => {
   `).join('')
 }
 
+// Fee popup runtime bindings still initialize here until OMS moves them into an explicit page init.
 installOmsFeePopupWindowBindings()
 
 export const buildOrderFinanceTabsHtml = (order, revenueBase, options = {}) => {

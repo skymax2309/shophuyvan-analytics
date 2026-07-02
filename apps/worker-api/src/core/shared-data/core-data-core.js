@@ -417,6 +417,128 @@ export async function getCoreOrder(env, orderId) {
   return normalizeCoreOrder(env, order)
 }
 
+function normalizeCoreOrderSearchRow(row = {}) {
+  const orderId = cleanCoreText(row.order_id)
+  const customerName = firstCoreText(row.customer_name, row.buyer_username, row.buyer_id)
+  return {
+    order_id: orderId,
+    order_date: firstCoreText(row.order_date, row.created_at),
+    platform: lowerCoreText(row.platform),
+    shop: cleanCoreText(row.shop),
+    customer_name: customerName,
+    tracking_number: cleanCoreText(row.tracking_number),
+    order_type: cleanCoreText(row.order_type || 'normal'),
+    oms_status: cleanCoreText(row.oms_status),
+    shipping_status: cleanCoreText(row.shipping_status),
+    label: orderId,
+    summary: [customerName, cleanCoreText(row.shop)].filter(Boolean).join(' · ')
+  }
+}
+
+async function loadCoreOrderSearchRows(env, options = {}) {
+  const platform = lowerCoreText(options.platform || '')
+  const rawShop = cleanCoreText(options.shop_id || options.shop)
+  const limit = Math.min(Math.max(Number(options.limit || 12) || 12, 1), 30)
+  const shopCore = rawShop ? await getCoreShopSummary(env, rawShop, { platform: platform || 'shopee' }) : null
+  const shopTerms = rawShop ? shopTermsFromCoreShop(shopCore, rawShop) : []
+  const conds = ['1=1']
+  const params = []
+
+  if (platform) {
+    conds.push(`LOWER(COALESCE(platform, '')) = ?`)
+    params.push(platform)
+  }
+
+  if (shopTerms.length) {
+    const placeholders = shopTerms.map(() => '?').join(',')
+    conds.push(`COALESCE(shop, '') IN (${placeholders})`)
+    params.push(...shopTerms)
+  }
+
+  const likeQuery = cleanCoreText(options.like_query)
+  if (likeQuery) {
+    conds.push(`(
+      order_id LIKE ?
+      OR COALESCE(tracking_number, '') LIKE ?
+      OR COALESCE(customer_name, '') LIKE ?
+      OR COALESCE(buyer_username, '') LIKE ?
+      OR COALESCE(buyer_id, '') LIKE ?
+    )`)
+    params.push(likeQuery, likeQuery, likeQuery, likeQuery, likeQuery)
+  }
+
+  const { results } = await env.DB.prepare(`
+    SELECT
+      order_id,
+      order_date,
+      created_at,
+      platform,
+      shop,
+      customer_name,
+      buyer_username,
+      buyer_id,
+      tracking_number,
+      order_type,
+      oms_status,
+      shipping_status
+    FROM orders_v2
+    WHERE ${conds.join(' AND ')}
+    ORDER BY datetime(COALESCE(order_date, created_at, source_updated_at, '1970-01-01')) DESC, order_id DESC
+    LIMIT ?
+  `).bind(...params, limit).all()
+
+  return {
+    orders: (results || []).map(normalizeCoreOrderSearchRow),
+    shop_terms: shopTerms
+  }
+}
+
+export async function searchCoreOrders(env, options = {}) {
+  await ensureOrderCoreReadColumns(env)
+  if (!await tableExists(env, 'orders_v2')) {
+    return {
+      orders: [],
+      total_orders: 0,
+      matched_orders: 0,
+      match_state: 'missing_orders_table',
+      source: 'Order Core'
+    }
+  }
+  const mode = lowerCoreText(options.mode || options.search_mode)
+  const query = cleanCoreText(options.query || options.search || options.q).slice(0, 120)
+  if (!query && mode !== 'recent') {
+    return {
+      orders: [],
+      total_orders: 0,
+      matched_orders: 0,
+      match_state: 'need_search_query',
+      source: 'Order Core'
+    }
+  }
+  const { orders, shop_terms: shopTerms } = await loadCoreOrderSearchRows(env, {
+    platform: options.platform,
+    shop_id: options.shop_id || options.shop,
+    limit: options.limit,
+    like_query: query ? `%${query}%` : ''
+  })
+  const isRecentMode = mode === 'recent' && !query
+  return {
+    orders,
+    total_orders: orders.length,
+    matched_orders: orders.length,
+    match_state: orders.length
+      ? (isRecentMode ? 'recent_order_core' : 'matched_order_core')
+      : 'no_order_match',
+    source: 'Order Core',
+    shop_terms: shopTerms,
+    note: isRecentMode
+      ? (orders.length
+          ? 'Dang hien thi vai don gan day de chon nhanh.'
+          : 'Chua co don gan day trong bo loc hien tai.')
+      : ''
+  }
+}
+
 function conversationOrderIds(searchParams) {
   const values = [
     searchParams.get('order_id'),

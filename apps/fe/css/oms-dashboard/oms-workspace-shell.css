@@ -1,0 +1,216 @@
+body.shv-oms-workspace-page {
+  background: var(--shv-ws-bg-page);
+  color: var(--shv-ws-text);
+  font-family: var(--shv-ws-font-family);
+  min-height: 100vh;
+}
+
+body.shv-oms-workspace-page .shv-workspace-main {
+  min-width: 0;
+}
+
+body.shv-oms-workspace-page .oms-workspace-content {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  min-height: 100vh;
+  padding: 24px;
+}
+
+body.shv-oms-workspace-page .oms-workspace-header {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 18px;
+  padding: 20px 22px;
+  border: 1px solid var(--shv-ws-border);
+  border-radius: var(--shv-ws-radius-panel);
+  background: var(--shv-ws-surface);
+  box-shadow: 0 18px 36px rgba(2, 6, 23, 0.18);
+}
+
+body.shv-oms-workspace-page .oms-workspace-kicker {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--shv-ws-primary);
+  font-size: 12px;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+}
+
+body.shv-oms-workspace-page .oms-workspace-header p {
+  max-width: 760px;
+  margin-top: 6px;
+  color: var(--shv-ws-muted);
+  line-height: 1.6;
+}
+
+body.shv-oms-workspace-page .oms-workspace-header-actions,
+body.shv-oms-workspace-page .oms-workspace-header-tools {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+body.shv-oms-workspace-page .oms-workspace-header-actions {
+  justify-content: flex-end;
+}
+
+body.shv-oms-workspace-page .oms-workspace-header-meta {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  justify-content: flex-end;
+  min-height: 36px;
+}
+
+body.shv-oms-workspace-page .oms-last-sync {
+  color: var(--shv-ws-muted);
+  font-size: 12px;
+}
+
+body.shv-oms-workspace-page .oms-account-slot {
+  min-width: 184px;
+}
+
+body.shv-oms-workspace-page .oms-workspace-body {
+  flex: 1;
+  min-height: 0;
+}
+
+body.shv-oms-workspace-page .layout {
+  display: flex;
+  gap: 16px;
+  height: auto;
+  min-height: 0;
+  background: transparent;
+}
+
+body.shv-oms-workspace-page .sidebar {
+  width: 216px;
+  flex: 0 0 216px;
+  max-width: 216px;
+  min-height: 0;
+  border: 1px solid var(--border);
+  border-radius: 16px;
+  background: var(--surface);
+  box-shadow: 0 18px 36px rgba(2, 6, 23, 0.16);
+}
+
+body.shv-oms-workspace-page .oms-workspace-main-column {
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+body.shv-oms-workspace-page .sub-tabs-container,
+body.shv-oms-workspace-page .toolbar,
+body.shv-oms-workspace-page .filterbar,
+body.shv-oms-workspace-page .summary-bar,
+body.shv-oms-workspace-page .table-wrap,
+body.shv-oms-workspace-page .pagination {
+  border: 1px solid var(--border);
+  border-radius: 16px;
+  box-shadow: 0 18px 36px rgba(2, 6, 23, 0.12);
+}
+
+body.shv-oms-workspace-page .sub-tabs-container,
+body.shv-oms-workspace-page .toolbar,
+body.shv-oms-workspace-page .filterbar,
+body.shv-oms-workspace-page .summary-bar,
+body.shv-oms-workspace-page .pagination {
+  background: var(--surface);
+}
+
+body.shv-oms-workspace-page .summary-bar {
+  background: var(--surface2);
+}
+
+body.shv-oms-workspace-page .main {
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  background: transparent;
+}
+
+body.shv-oms-workspace-page .table-wrap {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+}
+
+body.shv-oms-workspace-page .btn.btn-ghost,
+body.shv-oms-workspace-page .filter-select,
+body.shv-oms-workspace-page .filter-input {
+  background: var(--surface2);
+}
+
+body.shv-oms-workspace-page .badge {
+  background: rgba(148, 163, 184, 0.16);
+  color: var(--text);
+}
+
+body.shv-oms-workspace-page .status-tab.active .badge {
+  background: var(--accent);
+  color: #ffffff;
+}
+
+body.shv-oms-workspace-page .table-wrap td {
+  color: var(--text);
+}
+
+body.shv-oms-workspace-page .table-wrap th {
+  color: var(--muted);
+}
+
+body.shv-oms-workspace-page .empty-state {
+  background: transparent;
+}
+
+@media (max-width: 1024px) {
+  body.shv-oms-workspace-page .oms-workspace-content {
+    padding: 16px;
+  }
+
+  body.shv-oms-workspace-page .oms-workspace-header {
+    flex-direction: column;
+    align-items: stretch;
+  }
+
+  body.shv-oms-workspace-page .oms-workspace-header-actions,
+  body.shv-oms-workspace-page .oms-workspace-header-meta {
+    justify-content: flex-start;
+  }
+
+  body.shv-oms-workspace-page .layout {
+    flex-direction: column;
+  }
+
+  body.shv-oms-workspace-page .sidebar {
+    width: 100%;
+    max-width: none;
+    flex: none;
+  }
+}
+
+@media (max-width: 768px) {
+  body.shv-oms-workspace-page .oms-workspace-content {
+    padding: 12px;
+  }
+
+  body.shv-oms-workspace-page .oms-account-slot {
+    min-width: 0;
+    width: 100%;
+  }
+
+  body.shv-oms-workspace-page .oms-workspace-header-tools {
+    width: 100%;
+  }
+}

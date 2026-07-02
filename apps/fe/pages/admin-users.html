@@ -1,79 +1,109 @@
 <!DOCTYPE html>
 <html lang="vi">
 <head>
-<meta charset="UTF-8">
-<meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>Quản trị tài khoản - ShopHuyVan</title>
-<link rel="stylesheet" href="../css/auth/auth.css?v=account-widget-20260504">
-<script src="../js/auth/auth-guard.js?v=account-widget-20260504"></script>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta name="theme-color" content="#071321">
+  <title>Quản trị tài khoản | ShopHuyVan</title>
+  <link rel="manifest" href="../manifest.webmanifest">
+  <link rel="icon" href="../icons/shophuyvan-icon.svg" type="image/svg+xml">
+  <link rel="apple-touch-icon" href="../icons/shophuyvan-icon.svg">
+  <link rel="stylesheet" href="../css/theme/shophuyvan-design-tokens.css?v=ui-phase0-20260628">
+  <link rel="stylesheet" href="../css/theme/shv-workspace-shell.css?v=workspace-shell-20260628b">
+  <link rel="stylesheet" href="../css/system/system-core.css?v=system-shell-20260701a">
+  <link rel="stylesheet" href="../css/system/system-desktop.css?v=system-shell-20260701a" media="screen and (min-width: 901px)">
+  <link rel="stylesheet" href="../css/system/system-mobile.css?v=system-shell-20260701a" media="screen and (max-width: 900px)">
+  <script src="../js/auth/auth-guard.js?v=system-shell-20260701a"></script>
 </head>
-<body>
-  <main class="admin-layout">
-    <div class="admin-topbar">
-      <div>
-        <div class="brand" style="margin-bottom:8px">
-          <span class="brand-mark">SHV</span>
-          <span>Quản trị phân quyền</span>
-        </div>
-        <p id="currentUser" style="color:#64748b"></p>
-      </div>
-      <nav class="admin-nav">
-        <a class="btn btn-ghost" href="profit-dashboard.html">Dashboard</a>
-        <a class="btn btn-ghost" href="oms-dashboard.html">OMS đơn hàng</a>
-        <a class="btn btn-ghost" href="admin-products.html#variations">Sản phẩm</a>
-        <button class="btn btn-danger" type="button" onclick="SHV_AUTH.logout()">Đăng xuất</button>
-      </nav>
+<body class="shv-workspace-page shv-system-workspace-page shv-admin-users-page" data-shell-page="admin-users">
+  <div class="shv-workspace-shell">
+    <div class="shv-workspace-sidebar shv-workspace-sidebar-host" data-shell-sidebar></div>
+    <div class="shv-shell-overlay" data-shell-overlay id="sidebarOverlay"></div>
+
+    <div class="shv-workspace-main">
+      <main class="shv-system-main">
+        <header class="shv-workspace-header shv-system-header">
+          <div class="shv-system-title-block">
+            <p class="shv-system-breadcrumb">Hệ thống / Phân quyền</p>
+            <h1 class="shv-workspace-title">Quản trị tài khoản</h1>
+            <p class="shv-workspace-subtitle">Trang phân quyền đã chuyển hẳn vào shared shell tối để đồng bộ với toàn bộ workspace hệ thống.</p>
+          </div>
+          <div class="shv-system-header-actions">
+            <div data-account-widget-host></div>
+            <button class="shv-shell-mobile-toggle shv-system-btn" type="button" data-shell-toggle aria-label="Mở điều hướng">☰</button>
+          </div>
+        </header>
+
+        <section class="system-user-layout">
+          <section class="shv-system-card shv-system-stack">
+            <div>
+              <h2>Tạo tài khoản</h2>
+              <p>Tạo user cho Shopee reviewer, thủ kho, CSKH hoặc quản lý vận hành mà không rời khỏi shell hệ thống.</p>
+            </div>
+
+            <form class="shv-system-stack" id="createUserForm">
+              <label class="field" for="username">
+                <span>Username</span>
+                <input id="username" name="username" placeholder="vd: shopee_reviewer" required>
+              </label>
+
+              <label class="field" for="password">
+                <span>Mật khẩu</span>
+                <input id="password" name="password" type="password" minlength="10" placeholder="Tối thiểu 10 ký tự" required>
+              </label>
+
+              <label class="field" for="role">
+                <span>Vai trò</span>
+                <select id="role" name="role"></select>
+              </label>
+
+              <label class="field" for="licenseExpireAt">
+                <span>Ngày hết hạn nếu cần</span>
+                <input id="licenseExpireAt" name="licenseExpireAt" type="datetime-local">
+              </label>
+
+              <button class="btn btn-primary" type="submit">Tạo tài khoản</button>
+            </form>
+
+            <div class="shv-system-stack">
+              <h2>Vai trò hệ thống</h2>
+              <div class="role-list" id="roleList"></div>
+            </div>
+          </section>
+
+          <section class="shv-system-card shv-system-stack">
+            <div>
+              <h2>Danh sách tài khoản</h2>
+              <p>Admin có thể đổi role, reset mật khẩu và thu hồi phiên đăng nhập cũ từ cùng một màn hình.</p>
+            </div>
+
+            <div class="auth-message" id="adminMessage">Đang tải tài khoản...</div>
+
+            <div class="shv-system-table-wrap">
+              <table class="users-table">
+                <thead>
+                  <tr>
+                    <th>Tài khoản</th>
+                    <th>Vai trò</th>
+                    <th>Quyền</th>
+                    <th>Ngày tạo</th>
+                    <th>Thao tác</th>
+                  </tr>
+                </thead>
+                <tbody id="usersTable">
+                  <tr>
+                    <td colspan="5">Đang tải...</td>
+                  </tr>
+                </tbody>
+              </table>
+            </div>
+          </section>
+        </section>
+      </main>
     </div>
+  </div>
 
-    <div class="admin-grid">
-      <section class="admin-card">
-        <h1>Tạo tài khoản</h1>
-        <p>Tạo user cho Shopee reviewer, thủ kho, CSKH hoặc quản lý vận hành.</p>
-        <form class="form" id="createUserForm">
-          <div class="field">
-            <label for="username">Username</label>
-            <input id="username" name="username" placeholder="vd: shopee_reviewer" required>
-          </div>
-          <div class="field">
-            <label for="password">Mật khẩu</label>
-            <input id="password" name="password" type="password" minlength="10" placeholder="Tối thiểu 10 ký tự" required>
-          </div>
-          <div class="field">
-            <label for="role">Vai trò</label>
-            <select id="role" name="role"></select>
-          </div>
-          <div class="field">
-            <label for="licenseExpireAt">Ngày hết hạn nếu cần</label>
-            <input id="licenseExpireAt" name="licenseExpireAt" type="datetime-local">
-          </div>
-          <button class="btn btn-primary" type="submit">Tạo tài khoản</button>
-        </form>
-
-        <div class="role-list" id="roleList"></div>
-      </section>
-
-      <section class="admin-card">
-        <h1>Danh sách tài khoản</h1>
-        <p>Admin có thể đổi role, reset mật khẩu và thu hồi phiên đăng nhập cũ.</p>
-        <div class="auth-message" id="adminMessage" style="margin-top:12px"></div>
-        <table class="users-table">
-          <thead>
-            <tr>
-              <th>Tài khoản</th>
-              <th>Vai trò</th>
-              <th>Quyền</th>
-              <th>Ngày tạo</th>
-              <th>Thao tác</th>
-            </tr>
-          </thead>
-          <tbody id="usersTable">
-            <tr><td colspan="5" style="color:#64748b">Đang tải...</td></tr>
-          </tbody>
-        </table>
-      </section>
-    </div>
-  </main>
-
-<script src="../js/admin/admin-users.js?v=admin-auth-20260504"></script>
+  <script src="../js/admin/admin-users.js?v=system-shell-20260701a"></script>
+  <script src="/layout/shell-loader.js" defer></script>
 </body>
 </html>

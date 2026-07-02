@@ -47,6 +47,7 @@ import {
   orderStatusParent,
   orderTypeFromStatus
 } from './core/orders/status-core.js'
+import { collectOrderScanCodes as collectWorkerOrderScanCodes } from './core/orders/scan-code-core.js'
 import { handleAuth } from './handlers/auth.js' // Chèn Handler mới
 		 
 import { handlePrimaryWorkerRoutes } from './worker-router/primary-routes.js'
@@ -271,44 +272,7 @@ function safeDecodeScanText(value) {
 }
 
 function collectPackingScanCodes(value) {
-  const raw = cleanText(value)
-  if (!raw) return []
-  const seen = new Set()
-  const candidates = []
-  const decoded = safeDecodeScanText(raw)
-  const texts = [raw, decoded].filter((item, index, arr) => item && arr.indexOf(item) === index)
-
-  for (const text of texts) {
-    try {
-      const parsedUrl = /^https?:\/\//i.test(text) ? new URL(text) : null
-      if (parsedUrl) {
-        addPackingScanParams(candidates, seen, parsedUrl.searchParams)
-        parsedUrl.pathname.split(/[\/\s]+/).forEach(part => addPackingScanCandidate(candidates, seen, part))
-      }
-    } catch {}
-
-    try {
-      const params = new URLSearchParams(text.replace(/^[?#]/, ''))
-      if ([...params.keys()].length) addPackingScanParams(candidates, seen, params)
-    } catch {}
-
-    if (/^[\[{]/.test(text.trim())) {
-      try {
-        addPackingScanJsonValues(candidates, seen, JSON.parse(text))
-      } catch {}
-    }
-
-    const keyedPattern = /(?:order|tracking|waybill|logistics|package|shipping)[_\-\s]*(?:id|sn|no|number|code)?\s*[:=]\s*["']?([A-Za-z0-9._-]{6,50})/gi
-    for (const match of text.matchAll(keyedPattern)) addPackingScanCandidate(candidates, seen, match[1])
-
-    addPackingScanCandidate(candidates, seen, text)
-    for (const match of text.matchAll(/[A-Za-z0-9][A-Za-z0-9._-]{5,49}/g)) {
-      addPackingScanCandidate(candidates, seen, match[0])
-    }
-  }
-
-  // QR của sàn thường là URL/JSON, còn mã vận đơn là Code128; gom ứng viên trước khi vào D1 để quét nhanh và không phụ thuộc format tem.
-  return candidates.slice(0, 12)
+  return collectWorkerOrderScanCodes(value)
 }
 
 function bytesHeadText(bytes, length = 2048) {

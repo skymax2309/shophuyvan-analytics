@@ -6,7 +6,7 @@
     mode: "suggest_only",
     reply_identity: "Nhân viên Shop Huy Vân, gọi khách là anh/chị, xưng em, trả lời ngắn gọn và không dùng emoji.",
     min_confidence: "high",
-    handoff_policy: "Khi thiếu dữ liệu sản phẩm, đơn hàng, đổi trả, bảo hành hoặc khách phàn nàn thì chỉ soạn gợi ý và chuyển nhân viên duyệt.",
+    handoff_policy: "Khi thiếu dữ liệu sản phẩm, đơn hàng, đổi trả, bảo hành hoặc khách phàn nàn thì không được tự gửi, phải chuyển nhân viên xử lý.",
     evidence_required: true,
     raw_conversation_learning: false,
     auto_send_delay_seconds: 15,
@@ -24,7 +24,7 @@
     reply_style: "Lịch sự, gọi khách là anh/chị, xưng em, trả lời ngắn gọn và không dùng emoji.",
     welcome_template: "Chào {name}, Shop Huy Vân có thể hỗ trợ thông tin gì cho anh/chị ạ?",
     first_inbound_template: "Dạ em đã nhận tin nhắn. Anh/chị cần shop hỗ trợ thông tin sản phẩm hay đơn hàng ạ?",
-    training_notes: "Trả lời đúng hội thoại đang mở, không lôi sản phẩm khác. Hỏi thêm mã đơn, tên sản phẩm hoặc hình ảnh khi thiếu dữ liệu. Khi có khiếu nại, đổi trả hoặc bảo hành thì chỉ soạn gợi ý để nhân viên duyệt.",
+    training_notes: "Trả lời đúng hội thoại đang mở, không lôi sản phẩm khác. Hỏi thêm mã đơn, tên sản phẩm hoặc hình ảnh khi thiếu dữ liệu. Khi có khiếu nại, đổi trả hoặc bảo hành thì không được tự gửi, phải chuyển nhân viên xử lý.",
     auto_send_delay_seconds: 10
   };
 
@@ -80,7 +80,7 @@
     runtime.setText(
       "agentConfigStatus",
       trained
-        ? `Đã lưu cấu hình huấn luyện lúc ${runtime.fmtTime(config.updated_at)}. Zalo vẫn ở chế độ nhân viên duyệt.`
+        ? `Đã lưu cấu hình dạy AI lúc ${runtime.fmtTime(config.updated_at)}. AI sẽ chỉ tự trả lời khi đủ điều kiện và đủ dữ liệu.`
         : "Đang dùng cấu hình an toàn mặc định. Lưu lại để AI dùng đúng nguồn dữ liệu và cách trả lời."
     );
     runtime.setHtml?.(
@@ -100,7 +100,7 @@
     runtime.setText(
       "zaloConfigStatus",
       config.updated_at
-        ? `Đã lưu cấu hình Zalo AI lúc ${runtime.fmtTime(config.updated_at)}. ${config.mode === "reviewed_auto_ready" ? "Đã bật chế độ tự động có kiểm tra." : "Đang ở chế độ chỉ soạn gợi ý."}`
+        ? `Đã lưu cấu hình Zalo AI lúc ${runtime.fmtTime(config.updated_at)}. ${config.mode === "reviewed_auto_ready" ? "Đã sẵn sàng tự trả lời khi đủ điều kiện." : "Đang ở chế độ soạn nháp để nhân viên xem lại."}`
         : "Đang dùng mẫu an toàn mặc định. Hãy chỉnh nội dung rồi lưu để AI học đúng cách trả lời Zalo."
     );
   }
@@ -156,10 +156,10 @@
   function buildAgentTrainingSection(config) {
     return [
       AGENT_TRAINING_MARKER,
-      `- Chế độ: ${config.mode === "reviewed_auto_ready" ? "sẵn sàng kiểm duyệt trước khi tự gửi" : "chỉ soạn gợi ý để nhân viên duyệt"}.`,
+      `- Chế độ: ${config.mode === "reviewed_auto_ready" ? "đủ điều kiện thì cho tự gửi" : "chỉ soạn nháp để nhân viên xem lại"}.`,
       `- Cách xưng hô: ${config.reply_identity}`,
       `- Độ chắc chắn tối thiểu: ${config.min_confidence === "very_high" ? "rất cao" : "cao"}.`,
-      `- Bắt buộc nêu nguồn trước khi dùng gợi ý: ${config.evidence_required ? "có" : "không"}.`,
+      `- Hiện lý do trước khi dùng câu trả lời AI: ${config.evidence_required ? "có" : "không"}.`,
       sourceLine("Dữ liệu sản phẩm đã kiểm", config.sources.product_data),
       sourceLine("Dữ liệu đơn hàng đã kiểm", config.sources.order_data),
       sourceLine("Chính sách shop", config.sources.shop_policy),
@@ -173,7 +173,7 @@
   function buildZaloTrainingSection(config) {
     return [
       ZALO_TRAINING_MARKER,
-      `- Chế độ: ${config.mode === "reviewed_auto_ready" ? "đã sẵn sàng kiểm duyệt tự gửi" : "chỉ soạn gợi ý"}.`,
+      `- Chế độ: ${config.mode === "reviewed_auto_ready" ? "đủ điều kiện thì cho tự gửi" : "chỉ soạn nháp để nhân viên xem lại"}.`,
       `- Giọng trả lời: ${config.reply_style}`,
       `- Câu chào bạn mới: ${config.welcome_template}`,
       `- Câu khi khách nhắn trước: ${config.first_inbound_template}`,

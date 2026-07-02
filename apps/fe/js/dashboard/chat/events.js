@@ -1,10 +1,10 @@
-import { chatApi, zaloHelperApi } from './api.js'
+import { chatApi } from './api.js'
 import { DEFAULT_AI_LEARNING_NOTES, DEFAULT_RESTRICTED_KEYWORDS } from './ai-defaults.js?v=chat-side-panels-sort-20260612a'
 import { insertOrderSummary, insertProductSummary, insertTextToComposer, openOrderTimeline, previewProductCard, searchProducts, sendOrderCard, sendProductCard } from './context.js?v=chat-side-panels-sort-20260612a'
 import { loadConversations, openConversation, saveChatSettings, syncChannel, syncConversation } from './data.js?v=chat-side-panels-sort-20260612a'
 import { toggleChatNotifications } from './notifications.js?v=chat-side-panels-sort-20260612a'
 import { renderAll, renderConversationList } from './render.js?v=chat-side-panels-sort-20260612a'
-import { activeCanWrite, isSocialLocalBridge, mergeMessages, optimisticMessage, setState, state } from './state.js?v=chat-side-panels-sort-20260612a'
+import { activeCanWrite, mergeMessages, optimisticMessage, setState, state } from './state.js?v=chat-side-panels-sort-20260612a'
 import { cancelAiAutoSend } from './auto-send.js?v=chat-side-panels-sort-20260612a'
 import { suggestAi, useAiSuggestion } from './ai-suggest.js?v=chat-ai-pool-20260613a'
 import { openModal, showToast } from './toast.js'
@@ -445,35 +445,6 @@ function activeOrderIdForSend() {
     ''
 }
 
-function platformConversationId(conversation = {}) {
-  return conversation.platform_conversation_id ||
-    conversation.customer_id ||
-    conversation.buyer_id ||
-    conversation.to_id ||
-    conversation.id ||
-    ''
-}
-
-async function sendViaZaloLocalBridge(conversation = {}, draft = {}, text = '') {
-  if (String(conversation.channel || '').toLowerCase() !== 'zalo') {
-    throw new Error('Kênh social này chưa có local bridge gửi tin.')
-  }
-  return zaloHelperApi('/api/shophuyvan-chat/send', {
-    method: 'POST',
-    allowBusinessError: true,
-    body: JSON.stringify({
-      text,
-      client_temp_id: draft.client_temp_id,
-      conversation_id: conversation.id,
-      platform_conversation_id: platformConversationId(conversation),
-      customer_id: conversation.customer_id,
-      customer_name: conversation.customer_name || conversation.display_name || '',
-      shop_id: conversation.shop_id,
-      channel: conversation.channel
-    })
-  })
-}
-
 async function sendMessage(options = {}) {
   const input = document.getElementById('chatInput')
   const text = input?.value.trim() || ''
@@ -499,23 +470,21 @@ async function sendMessage(options = {}) {
   renderAll()
 
   try {
-    const result = isSocialLocalBridge(state.activeConversation)
-      ? await sendViaZaloLocalBridge(state.activeConversation, draft, text)
-      : await chatApi('/api/chat/messages/send', {
-        method: 'POST',
-        allowBusinessError: true,
-        body: JSON.stringify({
-          ...draft,
-          text,
-          attachments: draft.attachments,
-          conversation_id: state.activeConversation.id,
-          channel: state.activeConversation.channel,
-          shop_id: state.activeConversation.shop_id,
-          order_id: activeOrderIdForSend(),
-          ...(options || {}),
-          ...(composerMeta || {})
-        })
+    const result = await chatApi('/api/chat/messages/send', {
+      method: 'POST',
+      allowBusinessError: true,
+      body: JSON.stringify({
+        ...draft,
+        text,
+        attachments: draft.attachments,
+        conversation_id: state.activeConversation.id,
+        channel: state.activeConversation.channel,
+        shop_id: state.activeConversation.shop_id,
+        order_id: activeOrderIdForSend(),
+        ...(options || {}),
+        ...(composerMeta || {})
       })
+    })
     const saved = result.message || result.saved_message
     if (saved) setState({ messages: mergeMessages(state.messages, [saved]) })
     if (result.ok === false && !['manual_pending', 'queued_for_browser_helper'].includes(result.status)) {

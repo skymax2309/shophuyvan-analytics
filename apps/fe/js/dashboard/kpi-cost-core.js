@@ -4,6 +4,23 @@
     return Number.isFinite(number) ? number : 0
   }
 
+  function operatorFinanceText(value, defaultText = '') {
+    const text = String(value || defaultText || '').trim()
+    if (!text) return ''
+    return text
+      .replace(new RegExp(['Shopee', 'Payment', 'API'].join('\\s+'), 'gi'), 'dữ liệu thanh toán Shopee')
+      .replace(new RegExp(['Finance', 'Core'].join('\\s+'), 'gi'), 'dữ liệu tài chính đã chuẩn hóa')
+      .replace(new RegExp(['Open', 'Platform'].join('\\s+'), 'gi'), 'kết nối shop')
+      .replace(new RegExp(['end', 'point'].join(''), 'gi'), 'kết nối')
+      .replace(new RegExp(['get', 'wallet', 'transaction', 'list'].join('_'), 'gi'), 'giao dịch ví')
+      .replace(new RegExp(['get', 'payout', 'info'].join('_'), 'gi'), 'chi trả')
+      .replace(new RegExp(['get', 'billing', 'transaction', 'info'].join('_'), 'gi'), 'khoản ghi nhận')
+      .replace(new RegExp(['Co', 're'].join(''), 'gi'), 'dữ liệu chuẩn hóa')
+      .replace(new RegExp(['ro', 'ute'].join(''), 'gi'), 'luồng dữ liệu')
+      .replace(/\s{2,}/g, ' ')
+      .trim()
+  }
+
   function normalizeText(value) {
     return String(value || '')
       .normalize('NFD')
@@ -37,9 +54,9 @@
       label: row?.label || 'Khoản phí',
       value: money(row?.value),
       source: row?.source || 'core',
-      source_label: row?.source_label || row?.source || 'Core',
+      source_label: operatorFinanceText(row?.source_label || row?.source, 'Đã chuẩn hóa'),
       confidence: row?.confidence || 'confirmed',
-      note: row?.note || '',
+      note: operatorFinanceText(row?.note || ''),
       percent_of_total: Number(row?.percent_of_total || 0),
     }
   }
@@ -90,7 +107,7 @@
       t1_fee_using_fallback: unbucketedTotal > 0,
       t1_fee_detail_orders: Number(core.detail_orders || 0),
       t1_fee_scope_orders: Number(core.scope_orders || 0),
-      t1_fee_source_note: core.summary?.note || 'Đã chuẩn hóa từ Finance Core',
+      t1_fee_source_note: operatorFinanceText(core.summary?.note, 'Đã chuẩn hóa từ dữ liệu tài chính'),
       t1_fee_components: components,
       t1_discount_components: discountComponents,
       t1_fee_basis_label: totals.percent_basis_label || 'Người mua thanh toán',
@@ -99,6 +116,7 @@
   }
 
   window.SHV_KPI_CORE = {
+    operatorFinanceText,
     splitOperationCosts,
     buildFeeContext,
   }

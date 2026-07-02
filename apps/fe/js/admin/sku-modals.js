@@ -5,11 +5,11 @@ window.openQuickMapModal = async function(sku) {
     window.currentQuickMapSku = sku;
     document.getElementById('quickMapTargetSku').textContent = sku;
     document.getElementById('quickMapModal').style.display = 'flex';
-    document.getElementById('quickMapList').innerHTML = '<div style="text-align:center; padding:30px;">⏳ Đang tải mã sàn...</div>';
+    document.getElementById('quickMapList').innerHTML = '<div class="quick-map-state">Đang tải mã sàn...</div>';
     try {
         const res = await fetch(API + "/api/sync-variations");
         window.unmappedVarsCache = await res.json(); renderQuickMapList();
-    } catch(e) { document.getElementById('quickMapList').innerHTML = '<div style="text-align:center; color:red;">❌ Lỗi tải dữ liệu.</div>'; }
+    } catch(e) { document.getElementById('quickMapList').innerHTML = '<div class="quick-map-state is-error">Lỗi tải dữ liệu.</div>'; }
 }
 
 window.closeQuickMapModal = function() { document.getElementById('quickMapModal').style.display = 'none'; }
@@ -19,20 +19,22 @@ window.renderQuickMapList = function() {
     const filtered = window.unmappedVarsCache.filter(v => (v.platform_sku && v.platform_sku.toLowerCase().includes(kw)) || (v.product_name && v.product_name.toLowerCase().includes(kw)));
     const displayList = filtered.slice(0, 100);
     const listEl = document.getElementById('quickMapList');
-    if (!displayList.length) return listEl.innerHTML = '<div style="text-align:center; padding:30px;">Không tìm thấy.</div>';
+    if (!displayList.length) return listEl.innerHTML = '<div class="quick-map-state">Không tìm thấy.</div>';
     
     listEl.innerHTML = displayList.map(v => `
-        <div onclick="if(confirm('Map mã này vào ${window.currentQuickMapSku}?')) executeQuickMap(${v.id}, '${window.currentQuickMapSku}')" style="display:flex; align-items:center; gap:12px; padding:12px; border:1px solid #e2e8f0; border-radius:8px; cursor:pointer; background:white;">
-            <img src="${v.image_url || 'https://placehold.co/60'}" style="width:45px; height:45px; border-radius:6px; object-fit:cover;">
-            <div style="flex:1;"><div style="font-size:13px; font-weight:700;">${escapeHtml(v.product_name)}</div>
-            <div style="font-size:11px; margin-top:4px;">🏷️ ${escapeHtml(v.platform_sku)}</div></div>
-            <div style="color:#2563eb; font-weight:800; font-size:20px;">+</div>
+        <div class="quick-map-option" onclick="if(confirm('Map mã này vào ${window.currentQuickMapSku}?')) executeQuickMap(${v.id}, '${window.currentQuickMapSku}')">
+            <img class="quick-map-option-image" src="${v.image_url || 'https://placehold.co/60'}">
+            <div class="quick-map-option-body">
+                <div class="quick-map-option-name">${escapeHtml(v.product_name)}</div>
+                <div class="quick-map-option-code">${escapeHtml(v.platform_sku)}</div>
+            </div>
+            <div class="quick-map-option-add">+</div>
         </div>`).join('');
 }
 
 window.executeQuickMap = async function(varId, internalSku) {
     try {
-        document.getElementById('quickMapList').innerHTML = '<div style="text-align:center;">⏳ Đang nối mã...</div>';
+        document.getElementById('quickMapList').innerHTML = '<div class="quick-map-state is-progress">Đang nối mã...</div>';
         const res = await fetch(API + "/api/sync-variations", { method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ id: varId, internal_sku: internalSku, mapped_items: JSON.stringify([{sku: internalSku, qty: 1}]) }) });
         if (res.ok) { showToast(`✅ Đã Map!`); closeQuickMapModal(); loadSkus(); } 
         else { showToast('❌ Lỗi khi Map!', true); renderQuickMapList(); }

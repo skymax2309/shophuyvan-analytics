@@ -8,60 +8,33 @@
   <link rel="manifest" href="../manifest.webmanifest">
   <link rel="icon" href="../icons/shophuyvan-icon.svg" type="image/svg+xml">
   <link rel="apple-touch-icon" href="../icons/shophuyvan-icon.svg">
-  <link rel="stylesheet" href="../css/dashboard/dashboard.css?v=ads-end-user-20260525c">
-  <link rel="stylesheet" href="../css/ads/ads-page.css?v=ads-redesign-20260528h">
+  <link rel="stylesheet" href="../css/theme/shophuyvan-design-tokens.css?v=ui-phase0-20260628">
+  <link rel="stylesheet" href="../css/theme/shv-workspace-shell.css?v=workspace-shell-20260628b">
+  <link rel="stylesheet" href="../css/ads/ads-core.css?v=ads-core-20260701a">
+  <link rel="stylesheet" href="../css/ads/ads-desktop.css?v=ads-desktop-20260701a" media="screen and (min-width: 760px)">
+  <link rel="stylesheet" href="../css/ads/ads-mobile.css?v=ads-mobile-20260701a" media="screen and (max-width: 759px)">
+  <link rel="stylesheet" href="../css/ads/ads-help.css?v=ads-help-20260701a">
   <script src="../js/auth/auth-guard.js?v=ads-end-user-20260525a"></script>
 </head>
-<body data-active-tab="ads">
-  <div class="app-layout">
-    <aside class="sidebar" id="sidebar">
-      <div class="sidebar-header">
-        <div class="logo">🛒 ShopHuyVan</div>
-        <button class="btn-close-sidebar" type="button" onclick="toggleSidebar()">✕</button>
-      </div>
-      <nav class="sidebar-nav">
-        <a href="../index.html">🏠 Trang chủ</a>
-        <a href="dashboard_video.html">🎬 Trung tâm video</a>
-        <a href="profit-dashboard.html">📊 Doanh thu Ngày</a>
-        <a href="profit-dashboard.html#monthly">📈 Doanh thu Tháng</a>
-        <a href="profit-dashboard.html#income">💳 Số dư doanh thu</a>
-        <a href="profit-dashboard.html#netprofit">💹 Lãi ròng API</a>
-        <a href="profit-dashboard.html#top">🔥 Top SKU</a>
-        <a href="profit-dashboard.html#cancel">⚠️ Hủy / Hoàn</a>
-        <a href="chat-cskh.html">💬 Chat/CSKH</a>
-        <a href="ads.html" class="active">📣 ADS quảng cáo</a>
-        <a href="promotions.html">🏷️ Khuyến mãi sàn</a>
-        <a href="profit-dashboard.html#calc">🧮 Máy tính</a>
-        <a href="admin-products.html#variations">📦 Sản phẩm</a>
-        <a href="oms-dashboard.html">📦 Đơn Hàng</a>
-        <a href="report-upload.html">📁 Báo Cáo</a>
-        <a href="admin-users.html">🔐 Quản trị phân quyền</a>
-        <a href="import-sku-tool.html">📁 UP SẢN PHẨM BẰNG EXCEL</a>
-        <a href="admin-purchase.html">🚢 Nhập Hàng Chính Ngạch</a>
-      </nav>
-      <div class="sidebar-footer">
-        <a href="cost-settings.html" class="btn-settings">⚙️ Cài đặt chi phí</a>
-      </div>
-    </aside>
-    <div class="sidebar-overlay" id="sidebarOverlay" onclick="toggleSidebar()"></div>
+<body class="shv-workspace-page shv-ads-workspace-page" data-shell-page="ads" data-active-tab="ads">
+  <div class="shv-workspace-shell">
+    <div class="shv-workspace-sidebar shv-workspace-sidebar-host" data-shell-sidebar></div>
+    <div class="shv-shell-overlay" data-shell-overlay id="sidebarOverlay"></div>
 
-    <div class="main-wrapper">
-      <div class="mobile-topbar">
-        <button class="mobile-menu-btn" type="button" onclick="toggleSidebar()">☰</button>
-        <div class="logo">ADS quảng cáo</div>
-      </div>
-
+    <div class="shv-workspace-main">
       <main class="ads-user-main" id="adsSection">
-        <header class="ads-user-header">
+        <header class="shv-workspace-header ads-user-header">
           <div class="ads-user-title-block">
-            <a class="ads-user-back-home" href="../" aria-label="Về trang chủ">←</a>
             <div>
-            <h1>ADS quảng cáo</h1>
-            <p>Quản lý chi phí, hiệu quả, khuyến nghị và thao tác ADS theo dữ liệu vận hành.</p>
+              <p class="ads-user-breadcrumb">Tăng trưởng / ADS</p>
+              <h1 class="shv-workspace-title">ADS quảng cáo</h1>
+              <p class="shv-workspace-subtitle">Quản lý chi phí, hiệu quả, khuyến nghị và thao tác ADS theo dữ liệu vận hành.</p>
             </div>
           </div>
+          <div class="ads-user-account-slot" data-account-widget-host></div>
           <div class="ads-user-header-actions">
             <span id="adsLastUpdated">Cập nhật: đang tải</span>
+            <button class="shv-shell-mobile-toggle" type="button" data-shell-toggle aria-label="Mở điều hướng">☰</button>
             <button type="button" id="adsRefreshBtn" onclick="loadAdsDashboard()">Làm mới</button>
             <button type="button" class="primary" id="adsCampaignSyncBtn" onclick="syncAdsCampaignSnapshots()">Kéo ADS</button>
           </div>
@@ -120,5 +93,6 @@
 
   <script src="../js/utils/api.js"></script>
   <script src="../js/dashboard/ads.js?v=ads-redesign-20260528h"></script>
+  <script src="/layout/shell-loader.js" defer></script>
 </body>
 </html>

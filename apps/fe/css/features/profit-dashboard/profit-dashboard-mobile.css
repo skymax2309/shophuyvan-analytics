@@ -1,0 +1,164 @@
+html {
+  overflow-x: hidden;
+}
+
+.shv-profit-workspace-page {
+  overflow-x: hidden;
+}
+
+.shv-profit-workspace-page .profit-dashboard-header-actions {
+  width: 100%;
+  justify-content: flex-start;
+}
+
+.shv-profit-workspace-page .profit-header-button {
+  flex: 1 1 180px;
+}
+
+.shv-profit-workspace-page .profit-filter-bar,
+.shv-profit-workspace-page .tab-content {
+  padding: 12px;
+}
+
+.shv-profit-workspace-page .profit-filter-bar {
+  gap: 8px;
+  overflow-x: hidden;
+}
+
+.shv-profit-workspace-page .profit-filter-sep-arrow,
+.shv-profit-workspace-page .profit-filter-bar .sep {
+  display: none;
+}
+
+.shv-profit-workspace-page .date-quick-actions {
+  width: 100%;
+}
+
+.shv-profit-workspace-page .date-quick-btn {
+  flex: 1 1 0;
+}
+
+.shv-profit-workspace-page .profit-filter-input,
+.shv-profit-workspace-page .profit-filter-select,
+.shv-profit-workspace-page .profit-filter-year-btn,
+.shv-profit-workspace-page .btn-filter,
+.shv-profit-workspace-page .btn-reset,
+.shv-profit-workspace-page .shop-picker-wrap,
+.shv-profit-workspace-page .shop-picker-input {
+  width: 100%;
+  max-width: none;
+  min-width: 0;
+  flex: 1 1 100%;
+}
+
+.shv-profit-workspace-page .shop-picker-panel {
+  width: 100%;
+  max-width: none;
+  max-height: 360px;
+}
+
+.shv-profit-workspace-page .col2,
+.shv-profit-workspace-page .col3,
+.shv-profit-workspace-page .monthly-kpi-grid,
+.shv-profit-workspace-page .return-ledger-grid,
+.shv-profit-workspace-page .calc-inputs,
+.shv-profit-workspace-page .profit-calc-summary-grid {
+  grid-template-columns: 1fr;
+}
+
+.shv-profit-workspace-page .profit-target-controls {
+  flex-direction: column;
+}
+
+.shv-profit-workspace-page .profit-switcher-row,
+.shv-profit-workspace-page .profit-switcher {
+  width: 100%;
+}
+
+.shv-profit-workspace-page .profit-switcher-button {
+  min-height: 40px;
+}
+
+.shv-profit-workspace-page .profit-inline-control-sort,
+.shv-profit-workspace-page .profit-inline-control-search,
+.shv-profit-workspace-page .profit-inline-control-shop,
+.shv-profit-workspace-page .profit-inline-control,
+.shv-profit-workspace-page .profit-inline-filter-button,
+.shv-profit-workspace-page .profit-target-button,
+.shv-profit-workspace-page .income-page input,
+.shv-profit-workspace-page .income-page select,
+.shv-profit-workspace-page .income-page button,
+.shv-profit-workspace-page .netprofit-page input,
+.shv-profit-workspace-page .netprofit-page select,
+.shv-profit-workspace-page .netprofit-page button {
+  width: 100%;
+}
+
+.shv-profit-workspace-page .income-heading,
+.shv-profit-workspace-page .netprofit-heading {
+  flex-direction: column;
+  align-items: stretch;
+}
+
+.shv-profit-workspace-page .income-nav {
+  flex-wrap: nowrap;
+  overflow-x: auto;
+}
+
+.shv-profit-workspace-page .return-ledger-row {
+  grid-template-columns: 1fr;
+}
+
+.shv-profit-workspace-page .return-fee-head {
+  display: none;
+}
+
+.shv-profit-workspace-page .return-fee-row {
+  grid-template-columns: 1fr;
+  gap: 3px;
+}
+
+.shv-profit-workspace-page .return-fee-row > div:not(:first-child) {
+  text-align: left;
+}
+
+.shv-profit-workspace-page #tab-monthly .table-card {
+  overflow-x: auto;
+}
+
+.shv-profit-workspace-page :is(.table-card, .profit-table-scroll-card, .income-detail-table-wrap, .netprofit-table-wrap) {
+  max-width: 100%;
+  min-width: 0;
+  overflow-x: auto;
+  -webkit-overflow-scrolling: touch;
+}
+
+.shv-profit-workspace-page :is(.profit-table, .income-detail-table, .netprofit-table) {
+  min-width: 100%;
+  width: max-content;
+}
+
+.shv-profit-workspace-page .daily-profit-card {
+  min-width: 0;
+  padding: 14px;
+  overflow: hidden;
+}
+
+.shv-profit-workspace-page .daily-profit-scroll {
+  width: 100%;
+  max-width: 100%;
+  min-width: 0;
+  overflow-x: auto;
+  -webkit-overflow-scrolling: touch;
+}
+
+.shv-profit-workspace-page .daily-profit-table {
+  min-width: 520px;
+  width: max-content;
+}
+
+.shv-profit-workspace-page .daily-profit-table th,
+.shv-profit-workspace-page .daily-profit-table td {
+  padding: 8px 10px;
+  font-size: 12px;
+}

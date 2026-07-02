@@ -1,4 +1,5 @@
 import { mapMarketplaceOrderStatus } from '../../../core/orders/status-core.js'
+import { guardMarketplaceWorkflowRollback, mutateOrderWorkflowState } from '../../../core/orders/status-mutation-core.js'
 
 export function installApiSyncCommonFoundationOrders(core) {
   const calcProfit = core.calcProfit
@@ -414,49 +415,40 @@ export function installApiSyncCommonFoundationOrders(core) {
   core.mapPlatformStatus = mapPlatformStatus
 
   async function updateSyncedOrder(env, orderId, mapped, carrier, tracking) {
+    const id = cleanText(orderId)
+    if (!id) return 0
     const reason = cleanText(mapped.reason)
-    const result = await env.DB.prepare(`
-      UPDATE orders_v2
-      SET oms_status = ?,
-          shipping_status = ?,
-          order_type = ?,
-          cancel_reason = CASE WHEN ? != '' THEN ? ELSE cancel_reason END,
-          shipping_carrier = CASE WHEN ? != '' THEN ? WHEN ? = 'LOGISTICS_PENDING_ARRANGE' THEN '' ELSE shipping_carrier END,
-          tracking_number = CASE WHEN ? != '' THEN ? WHEN ? = 'LOGISTICS_PENDING_ARRANGE' THEN '' ELSE tracking_number END,
-          oms_updated_at = datetime('now', '+7 hours')
-      WHERE order_id = ?
-        AND (
-          oms_status != ?
-          OR shipping_status != ?
-          OR (? != '' AND COALESCE(cancel_reason, '') != ?)
-          OR (? != '' AND COALESCE(shipping_carrier, '') != ?)
-          OR (? != '' AND COALESCE(tracking_number, '') != ?)
-          OR (? = 'LOGISTICS_PENDING_ARRANGE' AND (COALESCE(shipping_carrier, '') != '' OR COALESCE(tracking_number, '') != ''))
-        )
-    `).bind(
-      mapped.oms,
-      mapped.shipping,
-      mapped.type,
-      reason,
-      reason,
-      carrier,
-      carrier,
-      mapped.shipping,
-      tracking,
-      tracking,
-      mapped.shipping,
-      orderId,
-      mapped.oms,
-      mapped.shipping,
-      reason,
-      reason,
-      carrier,
-      carrier,
-      tracking,
-      tracking,
-      mapped.shipping
-    ).run()
-    return result.meta?.changes || 0
+    const shipping = cleanText(mapped.shipping)
+    const normalizedCarrier = cleanCarrier(carrier)
+    const normalizedTracking = cleanText(tracking)
+    const clearLogistics = shipping === 'LOGISTICS_PENDING_ARRANGE'
+    const requested = {
+      oms_status: cleanText(mapped.oms),
+      shipping_status: shipping
+    }
+    if (clearLogistics || normalizedTracking) {
+      requested.tracking_number = clearLogistics ? '' : normalizedTracking
+    }
+    const extraColumns = {}
+    if (reason) extraColumns.cancel_reason = reason
+    if (clearLogistics || normalizedCarrier) {
+      extraColumns.shipping_carrier = clearLogistics ? '' : normalizedCarrier
+    }
+    const mutation = await mutateOrderWorkflowState(env, {
+      orderId: id,
+      source: 'apiSync.updateSyncedOrder',
+      reason: 'marketplace_status_sync',
+      requested,
+      extraColumns,
+      guard: ({ row, next }) => guardMarketplaceWorkflowRollback(row, next),
+      metadata: {
+        carrier: normalizedCarrier,
+        tracking_number: normalizedTracking,
+        clear_logistics: clearLogistics,
+        mapped_reason: reason
+      }
+    })
+    return mutation.ok && mutation.changed ? 1 : 0
   }
   core.updateSyncedOrder = updateSyncedOrder
 

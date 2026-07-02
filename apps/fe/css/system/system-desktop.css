@@ -1,0 +1,18 @@
+@media (min-width: 901px) {
+  .system-user-layout {
+    grid-template-columns: minmax(320px, 380px) minmax(0, 1fr);
+  }
+
+  .system-storage-layout {
+    grid-template-columns: minmax(0, 1.08fr) minmax(0, 0.92fr);
+  }
+
+  .shv-system-split {
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+    align-items: start;
+  }
+
+  .shv-system-header-actions {
+    flex-wrap: nowrap;
+  }
+}

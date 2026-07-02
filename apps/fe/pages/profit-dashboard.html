@@ -3,65 +3,57 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
-<meta name="theme-color" content="#17172b">
+<meta name="theme-color" content="#071321">
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-title" content="ShopHuyVan">
-<title>ShopHuyVan — Profit Dashboard</title>
+<title>ShopHuyVan - Profit Dashboard</title>
 <!-- Chart.js phải load TRƯỚC main.js -->
 <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
 <link rel="manifest" href="../manifest.webmanifest">
 <link rel="icon" href="../icons/shophuyvan-icon.svg" type="image/svg+xml">
 <link rel="apple-touch-icon" href="../icons/shophuyvan-icon.svg">
-  <link rel="stylesheet" href="../css/dashboard/dashboard.css?v=chat-media-ui-status-20260510a">
+<link rel="stylesheet" href="../css/theme/shophuyvan-design-tokens.css?v=ui-phase0-20260628">
+<link rel="stylesheet" href="../css/theme/shv-workspace-shell.css?v=workspace-shell-20260628b">
+<link rel="stylesheet" href="../css/features/profit-dashboard/profit-dashboard-structure.css?v=profit-structure-20260701a">
+<link rel="stylesheet" href="../css/features/profit-dashboard/profit-dashboard-core.css?v=profit-core-20260701a">
+<link rel="stylesheet" href="../css/features/profit-dashboard/profit-dashboard-desktop.css?v=profit-desktop-20260701a" media="screen and (min-width: 901px)">
+<link rel="stylesheet" href="../css/features/profit-dashboard/profit-dashboard-mobile.css?v=profit-mobile-20260701a" media="screen and (max-width: 900px)">
 <script src="../js/auth/auth-guard.js?v=account-widget-20260504"></script>
 <script src="../js/features/profit-dashboard/profit-dashboard-inline-1.js?v=fe-split-20260514"></script>
 </head>
-<body>
+<body class="shv-workspace-page shv-profit-workspace-page" data-shell-page="profit-dashboard" data-active-tab="daily">
 
-<div class="app-layout">
-  <aside class="sidebar" id="sidebar">
-    <div class="sidebar-header">
-      <div class="logo">🛒 ShopHuyVan</div>
-      <button class="btn-close-sidebar" onclick="toggleSidebar()">✕</button>
-    </div>
-<nav class="sidebar-nav">
-      <a href="#" class="active" onclick="showTab('daily')">📊 Doanh thu Ngày</a>
-      <a href="#" onclick="showTab('monthly')">📈 Doanh thu Năm</a>
-      <a href="#" onclick="showTab('income')">💳 Số dư doanh thu</a>
-      <a href="#" onclick="showTab('netprofit')">💹 Lãi ròng API</a>
-      <a href="#" onclick="showTab('top')">🔥 Top SKU</a>
-      <a href="#" onclick="showTab('cancel')">⚠️ Hủy / Hoàn</a>
-      <a href="reviews.html">⭐ Đánh giá khách hàng</a>
-      <a href="chat-cskh.html">💬 Chat/CSKH</a>
-      <a href="ads.html">📣 ADS quảng cáo</a>
-      <a href="promotions.html">🏷️ Khuyến mãi sàn</a>
-      <a href="#" onclick="showTab('calc')">🧮 Máy tính</a>
-      <a href="admin-products.html#variations">📦 Sản phẩm</a>
-      <a href="oms-dashboard.html">📦 Đơn Hàng</a>
-      <a href="report-upload.html">📁 Báo Cáo</a>
-      <a href="admin-users.html">🔐 Quản trị phân quyền</a>
-      <a href="../index.html">🏠 Trung tâm</a>
-      <a href="import-orders.html">⬆️ Import</a>
-      <a href="import-sku-tool.html">📁 UP SẢN PHẨM BẰNG EXCEL</a>
-      <a href="admin-purchase.html">🚢 Nhập Hàng Chính Ngạch</a>
-    </nav>
-    <div class="sidebar-footer">
-      <a href="cost-settings.html" class="btn-settings" style="justify-content:center">⚙️ Cài đặt chi phí</a>
-      <button class="btn-settings" onclick="exportData()" style="background:#10b981;justify-content:center">⬇️ Xuất Excel</button>
-    </div>
-  </aside>
+<div class="shv-workspace-shell">
+  <div class="shv-workspace-sidebar shv-workspace-sidebar-host" data-shell-sidebar></div>
+  <div class="shv-shell-overlay" data-shell-overlay id="sidebarOverlay"></div>
 
-  <div class="sidebar-overlay" id="sidebarOverlay" onclick="toggleSidebar()"></div>
+  <div class="shv-workspace-main">
+    <main class="profit-dashboard-page">
+      <header class="shv-workspace-header profit-dashboard-header">
+        <div class="profit-dashboard-title-block">
+          <p class="profit-dashboard-kicker">Tài chính / Lợi nhuận</p>
+          <h1 class="shv-workspace-title">Bảng điều khiển lợi nhuận</h1>
+          <p class="shv-workspace-subtitle">Theo dõi doanh thu, lãi thực, hoàn trả và máy tính giá bán trên cùng giao diện vận hành.</p>
+        </div>
+        <div class="profit-dashboard-header-actions">
+          <button class="shv-shell-mobile-toggle" type="button" data-shell-toggle aria-label="Mở điều hướng">☰</button>
+          <button type="button" class="profit-header-button secondary" onclick="exportData()">Xuất Excel</button>
+          <button type="button" class="profit-header-button primary" onclick="recalcCost()">Cập nhật vốn</button>
+        </div>
+      </header>
 
-  <div class="main-wrapper">
-    
-    <div class="mobile-topbar">
-      <button class="mobile-menu-btn" onclick="toggleSidebar()">☰</button>
-      <div class="logo">🛒 ShopHuyVan</div>
-    </div>
+      <nav class="profit-tab-nav shv-workspace-panel" aria-label="Tab lợi nhuận" role="tablist">
+        <button type="button" class="profit-tab-btn active" data-profit-tab="daily" role="tab" aria-selected="true">Doanh thu ngày</button>
+        <button type="button" class="profit-tab-btn" data-profit-tab="monthly" role="tab" aria-selected="false">Doanh thu năm</button>
+        <button type="button" class="profit-tab-btn" data-profit-tab="income" role="tab" aria-selected="false">Số dư doanh thu</button>
+        <button type="button" class="profit-tab-btn" data-profit-tab="netprofit" role="tab" aria-selected="false">Lãi ròng theo đơn</button>
+        <button type="button" class="profit-tab-btn" data-profit-tab="top" role="tab" aria-selected="false">Top SKU</button>
+        <button type="button" class="profit-tab-btn" data-profit-tab="cancel" role="tab" aria-selected="false">Hủy / Hoàn</button>
+        <button type="button" class="profit-tab-btn" data-profit-tab="calc" role="tab" aria-selected="false">Máy tính</button>
+      </nav>
 
 <!-- FILTER BAR -->
-<div class="filter-bar">
+<section class="filter-bar profit-filter-bar shv-workspace-panel">
   <div class="date-quick-actions" aria-label="Chọn nhanh khoảng ngày">
     <button type="button" class="date-quick-btn" data-date-preset="today" onclick="setQuickDateRange('today')">Hôm nay</button>
     <button type="button" class="date-quick-btn" data-date-preset="yesterday" onclick="setQuickDateRange('yesterday')">Hôm qua</button>
@@ -69,9 +61,9 @@
     <button type="button" class="date-quick-btn" data-date-preset="lastmonth" onclick="setQuickDateRange('lastmonth')">Tháng trước</button>
   </div>
   <!-- DATE RANGE PICKER — đơn giản 2 input date -->
-  <input type="date" id="filterFrom" style="padding:6px 10px;border:1.5px solid #e0e0e0;border-radius:7px;font-size:13px;cursor:pointer">
-  <span style="color:#aaa;font-size:13px">→</span>
-  <input type="date" id="filterTo" style="padding:6px 10px;border:1.5px solid #e0e0e0;border-radius:7px;font-size:13px;cursor:pointer">
+  <input type="date" id="filterFrom" class="profit-filter-input">
+  <span class="profit-filter-sep-arrow" aria-hidden="true">→</span>
+  <input type="date" id="filterTo" class="profit-filter-input">
   <span class="sep">|</span>
   
   <!-- SHOP TREE PICKER -->
@@ -86,7 +78,7 @@
   <input type="hidden" id="filterPlatform">
   <input type="hidden" id="filterShop">
   
-  <select id="monthSelector" onchange="onMonthSelectChange(this)" style="padding:6px 12px;border:1.5px solid #e0e0e0;border-radius:7px;font-size:13px;background:white;cursor:pointer;outline:none">
+  <select id="monthSelector" class="profit-filter-select" onchange="onMonthSelectChange(this)">
     <option value="">Chọn tháng</option>
     <option value="current">📅 Tháng này</option>
     <option value="1">Tháng 1</option>
@@ -103,18 +95,18 @@
     <option value="12">Tháng 12</option>
   </select>
 
-  <button onclick="setFilterYear()"  style="padding:6px 12px;border:1.5px solid #e0e0e0;border-radius:7px;font-size:13px;background:white;cursor:pointer">📆 Năm này</button>
+  <button type="button" class="profit-filter-select profit-filter-year-btn" onclick="setFilterYear()">📆 Năm này</button>
   <button class="btn-filter" onclick="applyFilter()">🔍 Lọc</button>
   <button class="btn-reset" onclick="resetFilter()">✕ Reset</button>
-  <button onclick="recalcCost()" style="margin-left:8px;padding:8px 14px;background:#7c3aed;color:white;border:none;border-radius:6px;cursor:pointer;font-size:13px">🔄 Cập nhật vốn</button>
-  <span id="filterInfo" style="font-size:12px;color:#888;margin-left:8px;"></span>
-</div>
+  <span id="filterInfo" class="profit-filter-info"></span>
+</section>
 
 <!-- MAIN -->
-<div class="main">
+<section class="main profit-main">
 
   <!-- ── DASHBOARD TAB ── -->
   <div id="tab-daily" class="tab-content active">
+    <div class="profit-switcher-row" id="kpiTabs"></div>
     <div class="kpi-grid" id="kpiGrid">
       <div class="loading">Đang tải dữ liệu...</div>
     </div>
@@ -136,13 +128,13 @@
             <tr>
               <th>Ngày</th>
               <th>Sàn / Shop</th>
-              <th style="text-align:right">Đơn</th>
-              <th style="text-align:right">Doanh thu</th>
-              <th style="text-align:right">Vốn thực</th>
-              <th style="text-align:right">Khấu trừ</th>
-              <th style="text-align:right">Vận hành</th>
-              <th style="text-align:right">Lãi thực</th>
-              <th style="text-align:right">Biên lãi</th>
+              <th class="profit-table-num">Đơn</th>
+              <th class="profit-table-num">Doanh thu</th>
+              <th class="profit-table-num">Vốn thực</th>
+              <th class="profit-table-num">Khấu trừ</th>
+              <th class="profit-table-num">Vận hành</th>
+              <th class="profit-table-num">Lãi thực</th>
+              <th class="profit-table-num">Biên lãi</th>
             </tr>
           </thead>
           <tbody id="dailyProfitTable">
@@ -183,26 +175,26 @@
       </div>
     </div>
     
-    <div class="table-card" style="margin-top:16px;">
+    <div class="table-card profit-monthly-summary-card">
       <div class="card-title">📋 Bảng tổng kết doanh thu năm theo tháng</div>
-      <table style="width:100%">
+      <table class="profit-table">
         <thead>
-          <tr style="background:#f8fafc">
+          <tr>
             <th>Tháng</th>
             <th>Sàn</th>
-            <th style="text-align:right">Doanh thu chốt</th>
-            <th style="text-align:right">Tiền sàn trả</th>
-            <th style="text-align:right">Khấu trừ sàn</th>
-            <th style="text-align:right">ADS</th>
-            <th style="text-align:right">Hoàn/refund</th>
-            <th style="text-align:right">Vốn phân bổ</th>
-            <th style="text-align:right">Vận hành</th>
-            <th style="text-align:right">Thuế</th>
-            <th style="text-align:right">Lãi bỏ túi</th>
+            <th class="profit-table-num">Doanh thu chốt</th>
+            <th class="profit-table-num">Tiền sàn trả</th>
+            <th class="profit-table-num">Khấu trừ sàn</th>
+            <th class="profit-table-num">ADS</th>
+            <th class="profit-table-num">Hoàn/refund</th>
+            <th class="profit-table-num">Vốn phân bổ</th>
+            <th class="profit-table-num">Vận hành</th>
+            <th class="profit-table-num">Thuế</th>
+            <th class="profit-table-num">Lãi bỏ túi</th>
           </tr>
         </thead>
         <tbody id="tableMonthlySettlement">
-          <tr><td colspan="11" style="text-align:center;padding:20px;color:#9ca3af">Chưa có dữ liệu. Vui lòng tải file đối soát lên hệ thống!</td></tr>
+          <tr><td colspan="11" class="profit-table-state">Chưa có dữ liệu. Vui lòng tải file đối soát lên hệ thống.</td></tr>
         </tbody>
       </table>
     </div>
@@ -214,73 +206,73 @@
 <div id="tab-top" class="tab-content">
 
     <!-- Filter riêng cho tab Top SKU -->
-    <div style="display:flex;gap:10px;align-items:center;flex-wrap:wrap;margin-bottom:16px;padding:12px 16px;background:white;border-radius:10px;box-shadow:0 1px 4px rgba(0,0,0,0.08)">
-      <span style="font-weight:600;font-size:13px;color:#374151">🔍 Lọc SKU:</span>
-      <select id="skuFilterPlatform" style="padding:6px 10px;border:1px solid #d1d5db;border-radius:6px;font-size:13px">
+    <div class="profit-inline-filter-panel">
+      <span class="profit-inline-filter-label">🔍 Lọc SKU:</span>
+      <select id="skuFilterPlatform" class="profit-inline-control">
         <option value="">Tất cả sàn</option>
         <option value="shopee">Shopee</option>
         <option value="tiktok">TikTok</option>
         <option value="lazada">Lazada</option>
       </select>
-      <select id="skuFilterShop" style="padding:6px 10px;border:1px solid #d1d5db;border-radius:6px;font-size:13px;min-width:160px">
+      <select id="skuFilterShop" class="profit-inline-control profit-inline-control-shop">
         <option value="">Tất cả shop</option>
       </select>
-      <select id="skuFilterSort" style="padding:6px 10px;border:1px solid #d1d5db;border-radius:6px;font-size:13px">
+      <select id="skuFilterSort" class="profit-inline-control profit-inline-control-sort">
         <option value="qty">Sắp xếp: Số lượng bán (nhiều → ít)</option>
         <option value="revenue">Sắp xếp: Doanh thu (cao → thấp)</option>
         <option value="profit">Sắp xếp: Lãi thực (cao → thấp)</option>
       </select>
-      <input type="text" id="skuFilterSearch" placeholder="🔎 Tìm SKU / tên SP..." style="padding:6px 10px;border:1px solid #d1d5db;border-radius:6px;font-size:13px;min-width:200px">
-      <button onclick="loadTopSkuFull()" style="padding:6px 16px;background:#4f46e5;color:white;border:none;border-radius:6px;font-size:13px;cursor:pointer">Lọc</button>
-      <span id="skuFilterCount" style="font-size:12px;color:#6b7280"></span>
+      <input type="text" id="skuFilterSearch" class="profit-inline-control profit-inline-control-search" placeholder="🔎 Tìm SKU / tên SP...">
+      <button type="button" class="profit-inline-filter-button" onclick="loadTopSkuFull()">Lọc</button>
+      <span id="skuFilterCount" class="profit-inline-filter-count"></span>
     </div>
 
     <!-- Bảng toàn bộ SKU -->
-    <div class="table-card" style="overflow-x:auto">
-      <div class="card-title" style="display:flex;justify-content:space-between;align-items:center">
+    <div class="table-card profit-table-scroll-card">
+      <div class="card-title profit-card-title-row">
         <span>📊 Toàn bộ SKU đã bán</span>
-        <span id="skuTotalSummary" style="font-size:12px;color:#6b7280;font-weight:400"></span>
+        <span id="skuTotalSummary" class="profit-inline-filter-count"></span>
       </div>
-      <table style="width:100%">
+      <table class="profit-table">
         <thead>
-          <tr style="background:#f8fafc">
-            <th style="width:40px">#</th>
+          <tr>
+            <th class="profit-table-rank-head">#</th>
             <th>SKU</th>
             <th>Tên sản phẩm</th>
-            <th style="text-align:center">Sàn</th>
-            <th style="text-align:center">Số lượng bán</th>
-            <th style="text-align:center">Số đơn</th>
-            <th style="text-align:right">Doanh thu</th>
-            <th style="text-align:right">Lãi thực</th>
-            <th style="text-align:right">% Lãi</th>
+            <th class="profit-table-center">Sàn</th>
+            <th class="profit-table-center">Số lượng bán</th>
+            <th class="profit-table-center">Số đơn</th>
+            <th class="profit-table-num">Doanh thu</th>
+            <th class="profit-table-num">Lãi thực</th>
+            <th class="profit-table-num">% Lãi</th>
           </tr>
         </thead>
         <tbody id="topSkuFullTable">
-          <tr><td colspan="9" style="text-align:center;padding:20px;color:#9ca3af">Nhấn Lọc để xem dữ liệu</td></tr>
+          <tr><td colspan="9" class="profit-table-state">Nhấn Lọc để xem dữ liệu.</td></tr>
         </tbody>
       </table>
     </div>
 
     <!-- Top SKU + Top SP cũ (gọn lại) -->
-    <div class="col2" style="margin-top:16px">
+    <div class="col2 profit-top-secondary-grid">
       <div class="table-card">
         <div class="card-title">🔥 Top 20 SKU theo Doanh thu</div>
-        <table>
+        <table class="profit-table profit-compact-table">
           <thead><tr><th>#</th><th>SKU</th><th>SL</th><th>Doanh thu</th><th>Lãi thực</th></tr></thead>
           <tbody id="topSkuTable"><tr><td colspan="5" class="loading">...</td></tr></tbody>
         </table>
       </div>
       <div class="table-card">
         <div class="card-title">📦 Top 20 Sản phẩm</div>
-        <table>
+        <table class="profit-table profit-compact-table">
           <thead><tr><th>#</th><th>Tên SP</th><th>SL</th><th>Doanh thu</th><th>Lãi thực</th></tr></thead>
           <tbody id="topProductTable"><tr><td colspan="5" class="loading">...</td></tr></tbody>
         </table>
       </div>
     </div>
-    <div class="table-card" style="margin-top:16px">
+    <div class="table-card profit-top-shop-card">
       <div class="card-title">🏪 Doanh thu theo Sàn & Shop</div>
-      <table>
+      <table class="profit-table profit-compact-table">
         <thead><tr><th>Sàn</th><th>Shop</th><th>Đơn hàng</th><th>Doanh thu</th><th>Lãi thực</th></tr></thead>
         <tbody id="topShopTable"><tr><td colspan="5" class="loading">...</td></tr></tbody>
       </table>
@@ -292,17 +284,17 @@
     <section class="return-sync-panel">
       <div class="return-sync-heading">
         <div>
-          <div class="return-sync-eyebrow">Return / Reverse Core</div>
+          <div class="return-sync-eyebrow">Đơn hủy / hoàn trả</div>
           <h2>Nguồn dữ liệu hoàn trả</h2>
-          <p>Shop có API đồng bộ từ Shopee Returns và Lazada Reverse vào ledger chung. Shop không có API dùng dữ liệu import/browser/manual và không gắn nhãn đồng bộ API.</p>
+          <p>Shop đã kết nối sàn lấy hoàn trả tự động. Shop chưa kết nối dùng dữ liệu import hoặc thao tác tay, không gắn nhãn đồng bộ tự động.</p>
         </div>
         <div class="return-sync-actions">
           <button type="button" id="syncShopeeReturnsBtn" onclick="syncReturnLedger('shopee')">Đồng bộ Shopee 24h</button>
           <button type="button" id="syncLazadaReturnsBtn" onclick="syncReturnLedger('lazada')">Đồng bộ Lazada 30 ngày</button>
-          <button type="button" class="secondary" onclick="loadReturnLedger()">Tải ledger</button>
+          <button type="button" class="secondary" onclick="loadReturnLedger()">Tải danh sách</button>
         </div>
       </div>
-      <div id="returnLedgerStatus" class="return-ledger-status">Chưa tải ledger hoàn trả.</div>
+      <div id="returnLedgerStatus" class="return-ledger-status">Chưa tải danh sách hoàn trả.</div>
       <div id="returnLedgerSummary" class="return-ledger-grid"></div>
       <div id="returnLedgerRecent" class="return-ledger-recent"></div>
     </section>
@@ -311,7 +303,7 @@
         <div class="card-title">⚠️ Tỷ lệ hủy / hoàn theo sàn</div>
         <canvas id="chartCancel"></canvas>
       </div>
-      <div class="table-card" style="box-shadow:none;padding:0">
+      <div class="table-card profit-cancel-stats-card">
         <div id="cancelStats" class="loading">Đang tải...</div>
       </div>
     </div>
@@ -320,7 +312,7 @@
   <!-- ── CALC TAB ── -->
   <div id="tab-calc" class="tab-content">
     <div class="calc-card">
-      <div class="card-title" style="font-size:15px;font-weight:700;margin-bottom:18px">
+      <div class="card-title profit-calc-title">
         🧮 Máy tính giá bán nhanh
       </div>
       <div class="calc-inputs">
@@ -346,59 +338,61 @@
       </div>
 
       <!-- Tính ngược theo % lợi nhuận -->
-      <div style="margin-top:14px;padding:14px 16px;background:#f5f3ff;border:1px solid #c4b5fd;border-radius:10px">
-        <div style="font-size:13px;font-weight:700;color:#6d28d9;margin-bottom:10px">🎯 Tính giá bán theo % lợi nhuận mục tiêu</div>
-        <div style="display:flex;gap:10px;align-items:center;flex-wrap:wrap">
-          <div style="display:flex;align-items:center;gap:6px">
-            <label style="font-size:13px;color:#555">Lãi thực mục tiêu:</label>
-            <input type="number" id="calcTargetPct" value="20" min="0" max="200" step="1"
-              style="width:70px;border:1px solid #c4b5fd;border-radius:6px;padding:6px 10px;font-size:14px;font-weight:700;color:#6d28d9;text-align:center">
-            <span style="font-size:14px;font-weight:700;color:#6d28d9">%</span>
+      <div class="profit-target-panel">
+        <div class="profit-target-head">🎯 Tính giá bán theo % lợi nhuận mục tiêu</div>
+        <div class="profit-target-controls">
+          <div class="profit-target-input-group">
+            <label class="profit-target-label">Lãi thực mục tiêu:</label>
+            <input type="number" id="calcTargetPct" value="20" min="0" max="200" step="1" class="profit-target-input">
+            <span class="profit-target-unit">%</span>
           </div>
-          <button onclick="calcByTargetProfit()"
-            style="background:#7c3aed;color:white;border:none;border-radius:8px;padding:8px 18px;cursor:pointer;font-size:13px;font-weight:600">
+          <button type="button" class="profit-target-button" onclick="calcByTargetProfit()">
             📐 Tính giá bán hợp lý
           </button>
-          <div id="autoCalcResult" style="font-size:13px;color:#6d28d9;font-weight:600"></div>
+          <div id="autoCalcResult" class="profit-auto-calc-result"></div>
         </div>
       </div>
 
-      <div id="calcInfo" style="margin-top:12px;font-size:12px;color:#888"></div>
+      <div id="calcInfo" class="profit-calc-info"></div>
 
-      <div class="calc-result" id="calcResult" style="display:none">
+      <div class="calc-result is-hidden" id="calcResult">
         <!-- Header tổng quan -->
-        <div style="display:grid;grid-template-columns:1fr 1fr 1fr;gap:10px;margin-bottom:16px">
-          <div style="background:#eff6ff;border-radius:8px;padding:10px 14px;text-align:center">
-            <div style="font-size:11px;color:#6b7280;margin-bottom:2px">Giá bán</div>
-            <div style="font-size:18px;font-weight:800;color:#2563eb" id="r_price">-</div>
+        <div class="profit-calc-summary-grid">
+          <div class="profit-calc-summary-card is-primary">
+            <div class="profit-calc-summary-label">Giá bán</div>
+            <div class="profit-calc-summary-value is-primary" id="r_price">-</div>
           </div>
-          <div style="background:#f0fdf4;border-radius:8px;padding:10px 14px;text-align:center">
-            <div style="font-size:11px;color:#6b7280;margin-bottom:2px">Lãi thực (bỏ túi)</div>
-            <div style="font-size:18px;font-weight:800" id="r_profit_real">-</div>
-            <div style="font-size:12px;color:#10b981;font-weight:600" id="r_profit_pct">-</div>
+          <div class="profit-calc-summary-card is-success">
+            <div class="profit-calc-summary-label">Lãi thực (bỏ túi)</div>
+            <div class="profit-calc-summary-value" id="r_profit_real">-</div>
+            <div class="profit-calc-summary-meta is-success" id="r_profit_pct">-</div>
           </div>
-          <div style="background:#fdf4ff;border-radius:8px;padding:10px 14px;text-align:center">
-            <div style="font-size:11px;color:#6b7280;margin-bottom:2px">Lãi hóa đơn</div>
-            <div style="font-size:18px;font-weight:800;color:#7c3aed" id="r_profit_inv">-</div>
+          <div class="profit-calc-summary-card is-accent">
+            <div class="profit-calc-summary-label">Lãi hóa đơn</div>
+            <div class="profit-calc-summary-value is-accent" id="r_profit_inv">-</div>
           </div>
         </div>
 
         <!-- Chi tiết phí breakdown -->
-        <div style="font-size:12px;font-weight:700;color:#374151;margin-bottom:8px;padding-bottom:4px;border-bottom:2px solid #f3f4f6">
+        <div class="profit-calc-breakdown-title">
           📊 Chi tiết cấu thành giá
         </div>
 
-        <div id="calcBreakdown" style="font-size:13px"></div>
+        <div id="calcBreakdown" class="profit-calc-breakdown"></div>
 
-        <div class="warning-loss" id="warnLoss" style="display:none">
+        <div class="warning-loss is-hidden" id="warnLoss">
           ⚠️ CẢNH BÁO: Giá bán này bị LỖ! Cần tăng giá lên ít nhất <span id="minPrice">-</span> đ
         </div>
       </div>
     </div>
   </div>
 
+</section>
+    </main>
+  </div>
 </div>
-  </div> </div> <script src="../js/features/profit-dashboard/profit-dashboard-inline-2.js?v=fe-split-20260514"></script>
+
+<script src="/layout/shell-loader.js?v=workspace-shell-20260702c" defer></script>
 
 <script src="../js/utils/api.js"></script>
 <script src="../js/utils/format.js"></script>
@@ -407,15 +401,15 @@
 <script src="../js/components/ShopTreePicker.js?v=shop-tree-all-shops-20260513"></script>
 <script src="../js/dashboard/filters.js?v=dashboard-filter-platform-20260511"></script>
 <script src="../js/dashboard/calc.js?v=finance-taxonomy-20260519"></script>
-<script src="../js/dashboard/cancel.js?v=cancel-reason-vi-20260509"></script>
+<script src="../js/dashboard/cancel.js?v=profit-ui-clean-20260630a"></script>
 <script src="../js/dashboard/top.js"></script>
 <script src="../js/dashboard/kpi-cost-core.js?v=finance-taxonomy-20260519"></script>
 <script src="../js/dashboard/kpi-card-render.js?v=finance-taxonomy-20260519"></script>
 <script src="../js/dashboard/kpi-daily-render.js?v=daily-shop-core-20260527"></script>
 <script src="../js/dashboard/kpi.js?v=finance-taxonomy-20260519"></script>
 <script src="../js/dashboard/monthly.js?v=finance-taxonomy-20260519"></script>
-<script src="../js/dashboard/templates/income-template-a.js?v=core-first-20260514a"></script>
-<script src="../js/dashboard/templates/income-template-b.js?v=core-first-20260514a"></script>
+<script src="../js/dashboard/templates/income-template-a.js?v=profit-ui-clean-20260630a"></script>
+<script src="../js/dashboard/templates/income-template-b.js?v=profit-ui-clean-20260630a"></script>
 <script src="../js/dashboard/income/income-core-query.js?v=core-first-20260513a"></script>
 <script src="../js/dashboard/income/income-render-overview-shops.js?v=core-first-20260513a"></script>
 <script src="../js/dashboard/income/income-render-marketplace-docs.js?v=core-first-20260513a"></script>
@@ -423,8 +417,8 @@
 <script src="../js/dashboard/income/income-actions-escrow-fee.js?v=core-first-20260513a"></script>
 <script src="../js/dashboard/income/income-actions-report-statement.js?v=core-first-20260513a"></script>
 <script src="../js/dashboard/order-status-core.js?v=order-status-core-20260506"></script>
-<script src="../js/dashboard/templates/netprofit-template.js?v=core-first-20260514a"></script>
-<script src="../js/dashboard/order-analytics.js?v=netprofit-escrow-fix-20260513"></script>
+<script src="../js/dashboard/templates/netprofit-template.js?v=profit-ui-clean-20260630a"></script>
+<script src="../js/dashboard/order-analytics.js?v=profit-ui-clean-20260630a"></script>
 <script src="../js/dashboard/main.js?v=finance-taxonomy-20260519"></script>
 
 </body>

@@ -6,6 +6,14 @@ import { showToast, closeModal } from '../utils/helpers.js';
 
 // Biến lưu trữ hàm load lại bảng từ file main
 let reloadTableFn = null;
+const OMS_MODAL_ERR = {
+  linkSave: 'Không lưu được liên kết sản phẩm. Vui lòng thử lại.',
+  costSave: 'Không cập nhật được giá vốn. Vui lòng thử lại.'
+};
+
+function omsModalErr(key) {
+  return OMS_MODAL_ERR[key] || 'Đã có lỗi xảy ra. Vui lòng thử lại.';
+}
 
 export function initModals(reloadFn) {
   reloadTableFn = reloadFn;
@@ -125,7 +133,7 @@ async function searchDbSku() {
 
 export async function saveMapSku(internalSku) {
   const rawName = document.getElementById('mapTargetRawSku').value;
-  document.getElementById('mapSkuResults').innerHTML = '<div style="padding:10px;text-align:center;color:var(--green);font-weight:bold;">🚀 Đang đẩy dữ liệu Map lên Server...</div>';
+  document.getElementById('mapSkuResults').innerHTML = '<div style="padding:10px;text-align:center;color:var(--green);font-weight:bold;">Đang lưu liên kết sản phẩm...</div>';
   try {
     const payload = {
       ...currentMapContext,
@@ -139,7 +147,7 @@ export async function saveMapSku(internalSku) {
     });
     
     const resData = await response.json();
-    if (!response.ok || resData.error) throw new Error(resData.error || "Server từ chối lưu Map");
+    if (!response.ok || resData.error) throw new Error('link_save_failed');
     
     await fetch(`${API}/api/orders/recalc-cost`, { 
       method: 'POST',
@@ -147,11 +155,11 @@ export async function saveMapSku(internalSku) {
       body: JSON.stringify({ sku: internalSku })
     });
     
-    showToast(`✅ Đã Map thành công SKU: ${internalSku}`);
+    showToast(`Đã liên kết sản phẩm ${internalSku}.`);
     closeModal('mapSkuModal');
     if (reloadTableFn) reloadTableFn(); // Bắn lệnh về file main để F5 lại bảng
   } catch (e) {
-    showToast('❌ Lỗi lưu Map SKU: ' + e.message);
+    showToast(omsModalErr('linkSave'));
   }
 }
 
@@ -170,12 +178,12 @@ export async function saveCostPrice() {
   const costReal = parseFloat(document.getElementById('costRealInput').value) || 0;
 
   if (costReal <= 0) {
-    showToast('⚠️ Vui lòng nhập Vốn Thực Tế lớn hơn 0!');
+    showToast('Vui lòng nhập vốn thực tế lớn hơn 0.');
     return;
   }
 
   const btn = document.querySelector('#costPriceModal .btn-primary');
-  btn.textContent = '⏳ Đang xử lý...';
+  btn.textContent = 'Đang xử lý...';
   btn.disabled = true;
 
   try {
@@ -194,13 +202,13 @@ export async function saveCostPrice() {
       body: JSON.stringify({ sku: sku })
     });
 
-    showToast(`✅ Đã cập nhật Giá Vốn cho mã: ${sku}`);
+    showToast(`Đã cập nhật giá vốn cho ${sku}.`);
     closeModal('costPriceModal');
     if (reloadTableFn) reloadTableFn(); // Bắn lệnh về file main để F5 lại bảng
   } catch (e) {
-    showToast('❌ Lỗi: ' + e.message);
+    showToast(omsModalErr('costSave'));
   } finally {
-    btn.textContent = '💾 Lưu & Tính Lại Lãi/Lỗ';
+    btn.textContent = 'Lưu và tính lại lãi/lỗ';
     btn.disabled = false;
   }
 }

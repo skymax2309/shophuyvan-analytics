@@ -3,63 +3,55 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <meta name="theme-color" content="#17172b">
+  <meta name="theme-color" content="#06111f">
   <meta name="apple-mobile-web-app-capable" content="yes">
   <meta name="apple-mobile-web-app-title" content="ShopHuyVan OMS">
   <link rel="manifest" href="../manifest.webmanifest">
   <link rel="icon" href="../icons/shophuyvan-icon.svg" type="image/svg+xml">
   <link rel="apple-touch-icon" href="../icons/shophuyvan-icon.svg">
 <title>OMS — Quản lý Đơn Hàng</title>
-<link rel="stylesheet" href="../css/oms-dashboard/oms-dashboard.css?v=oms-ops-settings-20260523c">
-<link rel="stylesheet" href="../css/oms-dashboard/oms-dashboard-inline-a.css?v=core-first-20260514a">
-<link rel="stylesheet" href="../css/oms-dashboard/oms-dashboard-light.css?v=oms-light-shell-20260623b">
+<link rel="stylesheet" href="../css/theme/shophuyvan-design-tokens.css?v=ui-phase0-20260628">
+<link rel="stylesheet" href="../css/theme/shv-workspace-shell.css?v=workspace-shell-20260702c">
+<link rel="stylesheet" href="../css/oms-dashboard/oms-dashboard.css?v=oms-shell-root-20260702a">
 <script src="https://unpkg.com/@zxing/library@latest"></script>
 <script src="../js/auth/auth-guard.js?v=toolbar-clean-20260508"></script>
 </head>
-<body class="shv-operator-page">
+<body class="shv-workspace-page shv-oms-workspace-page" data-shell-page="oms-dashboard">
+<div class="shv-workspace-shell">
+  <div class="shv-workspace-sidebar shv-workspace-sidebar-host" data-shell-sidebar></div>
+  <div class="shv-shell-overlay" data-shell-overlay></div>
 
-<!-- TOPBAR -->
-<div class="topbar">
-  <div class="topbar-left">
-    <button class="mobile-menu-btn" onclick="document.getElementById('topNavMenu').classList.toggle('open')">
-      <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><path d="M3 12h18M3 6h18M3 18h18"></path></svg>
-    </button>
-    <div class="topbar-logo">OMS<span>.huyvan</span></div>
-    
-    <div class="top-nav-links" id="topNavMenu">
-      <a href="profit-dashboard.html">← Dashboard</a>
-      <a href="admin-products.html#variations">📦 Sản phẩm</a>
-      <a href="customer-database.html">Khách hàng sàn</a>
-      <a href="admin-users.html">🔐 Phân quyền</a>
-      <a href="scan-qr.html" class="nav-vip-link">Trạm Quét Mã</a>
-      <a href="cctv_packing.html" class="nav-vip-link2">Ghi hình</a>
-      
-      <button class="btn btn-ghost nav-api-btn" onclick="openApiAuthModal()">
-        🔌 Kết nối API Sàn (VIP)
-      </button>
-    </div>
-  </div>
-  
-  <div class="topbar-right" style="display: flex; gap: 8px; align-items: center; flex-wrap: wrap; justify-content: flex-end;">
-    <span id="lastSync" style="font-size:11px;color:var(--muted); display: none;">Chưa đồng bộ</span>
-    <div id="notifyControls" class="notify-controls"></div>
+  <div class="shv-workspace-main">
+    <main class="oms-workspace-content">
+      <header class="shv-workspace-header oms-workspace-header">
+        <div>
+          <span class="oms-workspace-kicker">Điều phối đơn hàng</span>
+          <h1 class="shv-workspace-title">OMS đơn hàng</h1>
+          <p>Theo dõi trạng thái xử lý, thiếu dữ liệu, đóng gói và bàn giao vận chuyển trên cùng một màn hình thao tác.</p>
+        </div>
+        <div class="oms-workspace-header-actions">
+          <div class="oms-workspace-header-meta">
+            <span id="lastSync" class="oms-last-sync" style="display:none;">Chưa đồng bộ</span>
+            <div id="notifyControls" class="notify-controls"></div>
+          </div>
+          <div class="oms-workspace-header-tools">
+            <div class="oms-account-slot" data-account-widget-host></div>
+            <button class="shv-shell-mobile-toggle" type="button" data-shell-toggle aria-label="Mở điều hướng">☰</button>
+            <button class="btn btn-ghost oms-api-link" type="button" onclick="openApiAuthModal()">Kết nối API</button>
+            <button class="btn-sync btn-auto-settings" onclick="openBotSettingsModal()" title="Cấu hình tự động vận hành">
+              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><circle cx="12" cy="12" r="9"></circle><path d="M12 7v5l3 2"></path></svg>
+              <span>Auto</span>
+            </button>
+            <button class="btn-sync" onclick="refreshOrdersView()" title="Làm mới bảng đơn hiện tại, không chạy đồng bộ sàn">
+              <svg id="syncIcon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><path d="M23 4v6h-6M1 20v-6h6"/><path d="M3.51 9a9 9 0 0114.85-3.36L23 10M1 14l4.64 4.36A9 9 0 0020.49 15"/></svg>
+              <span>Làm mới</span>
+            </button>
+          </div>
+        </div>
+      </header>
 
-    <button class="btn-sync btn-auto-settings" onclick="openBotSettingsModal()" title="Cấu hình tự động vận hành">
-      <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><circle cx="12" cy="12" r="9"></circle><path d="M12 7v5l3 2"></path></svg>
-      <span class="hide-on-mobile">Auto</span>
-    </button>
-
-    <button class="btn-sync" onclick="refreshOrdersView()" title="Làm mới bảng đơn hiện tại, không chạy đồng bộ sàn">
-      <svg id="syncIcon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><path d="M23 4v6h-6M1 20v-6h6"/><path d="M3.51 9a9 9 0 0114.85-3.36L23 10M1 14l4.64 4.36A9 9 0 0020.49 15"/></svg>
-      <span class="hide-on-mobile">Làm mới</span>
-    </button>
-  </div>
-
-  <link rel="stylesheet" href="../css/oms-dashboard/oms-dashboard-inline-b.css?v=core-first-20260514a">
-</div>
-
-<!-- LAYOUT -->
-<div class="layout">
+      <section class="oms-workspace-body">
+        <div class="layout">
 
   <!-- SIDEBAR -->
   <div class="sidebar">
@@ -97,6 +89,7 @@
   </div>
   <!-- /sidebar -->
 
+  <div class="oms-workspace-main-column">
   <div id="sub-tabs-bar" class="sub-tabs-container" aria-label="Loc chi tiet trang thai"></div>
 
   <!-- MAIN -->
@@ -220,7 +213,12 @@
     </div>
 
   </div><!-- /main -->
+  </div><!-- /main-column -->
 </div><!-- /layout -->
+      </section>
+    </main>
+  </div>
+</div>
 
 <!-- MODAL PICK LIST -->
 <div class="modal-overlay" id="pickListModal">
@@ -240,6 +238,7 @@
 <!-- TOAST -->
 <div class="toast" id="toast"></div>
 
+<script src="/layout/shell-loader.js?v=workspace-shell-20260702c" defer></script>
 <script src="../js/dashboard/order-status-core.js?v=customer-risk-phase1-fix-20260509"></script>
 <script type="module" src="../js/features/oms-dashboard/oms-dashboard-inline-1.js?v=order-confirm-20260527c"></script>
 <div class="modal-overlay" id="mapSkuModal">

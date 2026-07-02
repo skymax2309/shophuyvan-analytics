@@ -8,60 +8,32 @@
   <link rel="manifest" href="../manifest.webmanifest">
   <link rel="icon" href="../icons/shophuyvan-icon.svg" type="image/svg+xml">
   <link rel="apple-touch-icon" href="../icons/shophuyvan-icon.svg">
-  <link rel="stylesheet" href="../css/dashboard/dashboard.css?v=promotions-20260526g">
-  <link rel="stylesheet" href="../css/dashboard/promotions-page.css?v=promotions-20260530i">
-  <link rel="stylesheet" href="../css/flash-auto.css?v=flash-auto-20260530r">
+  <link rel="stylesheet" href="../css/theme/shophuyvan-design-tokens.css?v=ui-phase0-20260628">
+  <link rel="stylesheet" href="../css/theme/shv-workspace-shell.css?v=workspace-shell-20260628b">
+  <link rel="stylesheet" href="../css/features/promotions/promotions-core.css?v=promotions-core-20260701a">
+  <link rel="stylesheet" href="../css/features/promotions/promotions-desktop.css?v=promotions-desktop-20260701a" media="screen and (min-width: 760px)">
+  <link rel="stylesheet" href="../css/features/promotions/promotions-mobile.css?v=promotions-mobile-20260701a" media="screen and (max-width: 1199.98px)">
+  <link rel="stylesheet" href="../css/features/promotions/promotions-flash-auto.css?v=promotions-flash-auto-20260701a">
   <script src="../js/auth/auth-guard.js?v=promotions-20260526g"></script>
 </head>
-<body data-active-tab="promotions">
-  <div class="app-layout">
-    <aside class="sidebar" id="sidebar">
-      <div class="sidebar-header">
-        <div class="logo">ShopHuyVan</div>
-        <button class="btn-close-sidebar" type="button" onclick="toggleSidebar()" aria-label="Đóng menu">×</button>
-      </div>
-      <nav class="sidebar-nav">
-        <a href="profit-dashboard.html">Doanh thu ngày</a>
-        <a href="profit-dashboard.html#monthly">Doanh thu tháng</a>
-        <a href="profit-dashboard.html#income">Số dư doanh thu</a>
-        <a href="profit-dashboard.html#netprofit">Lãi ròng API</a>
-        <a href="profit-dashboard.html#top">Top SKU</a>
-        <a href="profit-dashboard.html#cancel">Hủy / Hoàn</a>
-        <a href="chat-cskh.html">Chat/CSKH</a>
-        <a href="ads.html">ADS quảng cáo</a>
-        <a href="promotions.html" class="active">Khuyến mãi sàn</a>
-        <a href="profit-dashboard.html#calc">Máy tính</a>
-        <a href="admin-products.html#variations">Sản phẩm</a>
-        <a href="oms-dashboard.html">Đơn hàng</a>
-        <a href="report-upload.html">Báo cáo</a>
-        <a href="admin-users.html">Phân quyền</a>
-        <a href="../index.html">Import</a>
-        <a href="admin-purchase.html">Nhập hàng</a>
-      </nav>
-      <div class="sidebar-footer">
-        <a href="cost-settings.html" class="btn-settings">Cài đặt chi phí</a>
-      </div>
-    </aside>
-    <div class="sidebar-overlay" id="sidebarOverlay" onclick="toggleSidebar()"></div>
+<body class="shv-workspace-page shv-promotions-workspace-page" data-shell-page="promotions" data-active-tab="promotions">
+  <div class="shv-workspace-shell">
+    <div class="shv-workspace-sidebar shv-workspace-sidebar-host" data-shell-sidebar></div>
+    <div class="shv-shell-overlay" data-shell-overlay id="sidebarOverlay"></div>
 
-    <div class="main-wrapper">
-      <div class="mobile-topbar">
-        <button class="mobile-menu-btn" type="button" onclick="toggleSidebar()" aria-label="Mở menu">☰</button>
-        <div class="logo">Khuyến mãi sàn</div>
-      </div>
-
+    <div class="shv-workspace-main">
       <main class="promo-page" id="promotionSection">
-        <header class="promo-header">
+        <header class="shv-workspace-header promo-header">
           <div class="promo-title-block">
-            <a class="promo-back-home" href="../" aria-label="Về trang chính">←</a>
             <div>
-              <p class="promo-breadcrumb" id="promotionBreadcrumb">Khuyến mãi sàn</p>
-              <h1 id="promotionTitle">Khuyến mãi sàn</h1>
-              <p id="promotionSubtitle">Quản lý các chương trình khuyến mãi theo từng nhóm, ưu tiên thao tác an toàn và dễ kiểm soát.</p>
+              <p class="promo-breadcrumb" id="promotionBreadcrumb">Marketplace / Promotions</p>
+              <h1 class="shv-workspace-title" id="promotionTitle">Khuyến mãi sàn</h1>
+              <p class="shv-workspace-subtitle" id="promotionSubtitle">Quản lý các chương trình khuyến mãi theo từng nhóm, ưu tiên thao tác an toàn và dễ kiểm soát.</p>
             </div>
           </div>
           <div class="promo-header-actions">
             <span id="promotionLastUpdated">Đang tải dữ liệu</span>
+            <button class="shv-shell-mobile-toggle" type="button" data-shell-toggle aria-label="Mở điều hướng">☰</button>
             <button class="promo-btn secondary" type="button" id="promotionRefreshBtn">Làm mới</button>
             <button class="promo-btn primary" type="button" id="promotionSyncBtn">Đồng bộ khuyến mãi</button>
             <button class="promo-btn warning" type="button" id="promotionCleanupBtn">Dọn chương trình cũ</button>
@@ -146,5 +118,6 @@
   <script src="../js/dashboard/promotions-actions.js?v=promotions-20260530f"></script>
   <script src="../js/dashboard/flash-auto.js?v=flash-auto-20260530r"></script>
   <script src="../js/dashboard/promotions-tabs.js?v=promotions-tabs-20260530f"></script>
+  <script src="/layout/shell-loader.js" defer></script>
 </body>
 </html>

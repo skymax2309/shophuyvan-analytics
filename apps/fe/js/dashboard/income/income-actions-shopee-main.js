@@ -1,24 +1,18 @@
 function renderIncomeSource(data = {}) {
   const box = incomeEl('incomeSourceNotice')
   if (!box) return
+  const operatorNote = incomeOperatorText(
+    data.note,
+    'Đây là số dư hiện tại, không phải lịch sử từng ngày. Mục nào thiếu quyền hoặc chưa có dữ liệu sẽ hiển thị trạng thái rõ ràng, không tạo số ước tính.'
+  )
   box.innerHTML = `
     <div class="income-source-line ${data.ok_count ? 'ok' : 'empty'}">
-      <b>${data.ok_count ? 'Đang dùng dữ liệu Shopee Payment API realtime' : 'Chưa lấy được dữ liệu payment realtime'}</b>
-      <span><b>Số dư hiện tại:</b> /api/v2/payment/get_income_overview</span>
-      <span><b>Chi tiết thu nhập theo đơn:</b> /api/v2/payment/get_income_detail</span>
-      <span><b>Escrow release theo đơn:</b> /api/v2/payment/get_escrow_list</span>
-      <span><b>Chi tiết phí theo đơn:</b> /api/v2/payment/get_escrow_detail · /api/v2/payment/get_escrow_detail_batch</span>
-      <span><b>Lọc TTLK / giảm Shopee:</b> order_fee_details.fee_affiliate và raw escrow voucher_from_shopee / shopee_discount / coins đã lưu trong D1</span>
-      <span><b>Phương thức thanh toán:</b> /api/v2/payment/get_payment_method_list</span>
-      <span><b>Giao dịch ví shop local:</b> /api/v2/payment/get_wallet_transaction_list</span>
-      <span><b>Payout Cross Border:</b> /api/v2/payment/get_payout_info</span>
-      <span><b>Payout detail Cross Border:</b> /api/v2/payment/get_payout_detail</span>
-      <span><b>Billing Cross Border:</b> /api/v2/payment/get_billing_transaction_info</span>
-      <span><b>Lazada Finance:</b> /finance/transaction/details/get · /finance/transaction/accountTransactions/query · /finance/payout/status/get</span>
-      <span><b>Tạo/kiểm tra file report:</b> /api/v2/payment/generate_income_report · /api/v2/payment/get_income_report</span>
-      <span><b>Tạo/kiểm tra file statement:</b> /api/v2/payment/generate_income_statement · /api/v2/payment/get_income_statement</span>
-      <span>${incomeEscape(data.note || 'Overview là snapshot hiện tại, không phải lịch sử từng ngày. Detail, escrow và wallet dùng để đối soát shop local. Payout/Billing/Payout detail là nhóm Cross Border nên shop local có thể trả rỗng hoặc báo không áp dụng.')}</span>
-      <span class="income-source-missing"><b>Không dùng cho doanh thu seller:</b> các endpoint Lazada Wallet Corporate Top-up và LazPay service không phải nguồn số dư doanh thu seller nên chỉ ghi chú, không kéo vào báo cáo tài chính.</span>
+      <b>${data.ok_count ? 'Đang dùng dữ liệu thanh toán đã đồng bộ từ sàn' : 'Chưa lấy được dữ liệu thanh toán từ sàn'}</b>
+      <span><b>Số dư hiện tại:</b> tiền chờ đơn hoàn tất, tiền chờ giải ngân và tiền đã ghi nhận.</span>
+      <span><b>Chi tiết thu nhập:</b> dùng để đối soát từng đơn, phí, voucher, giảm giá và dòng tiền ví shop.</span>
+      <span><b>File báo cáo/sao kê:</b> chỉ tạo hoặc kiểm tra khi cần lưu hồ sơ đối soát.</span>
+      <span>${incomeEscape(operatorNote)}</span>
+      <span class="income-source-missing"><b>Không đưa vào doanh thu:</b> các nguồn không đại diện cho số dư người bán chỉ được ghi chú, không đưa vào báo cáo tài chính.</span>
     </div>
   `
 }
@@ -40,9 +34,9 @@ window.loadIncomeOverview = async function() {
     incomeState.loaded = true
   } catch (error) {
     const box = incomeEl('incomeKpiGrid')
-    if (box) box.innerHTML = `<div class="income-error">Không tải được số dư doanh thu: ${incomeEscape(error.message)}</div>`
+    if (box) box.innerHTML = `<div class="income-error">Không tải được số dư doanh thu: ${incomeEscape(incomeReadableMessage(error.message))}</div>`
     renderIncomeShops([])
-    renderIncomeSource({ ok_count: 0, endpoint: '/api/v2/payment/get_income_overview', note: error.message })
+    renderIncomeSource({ ok_count: 0, note: error.message })
   } finally {
     if (btn) {
       btn.disabled = false
@@ -69,7 +63,7 @@ window.loadIncomeDetail = async function(reset = true) {
     incomeState.detailRows = []
     incomeState.detailCursor = ''
     const tbody = incomeEl('incomeDetailTable')
-    if (tbody) tbody.innerHTML = `<tr><td colspan="8" class="income-detail-empty income-detail-error">Không tải được chi tiết thu nhập: ${incomeEscape(error.message)}</td></tr>`
+    if (tbody) tbody.innerHTML = `<tr><td colspan="8" class="income-detail-empty income-detail-error">Không tải được chi tiết thu nhập: ${incomeEscape(incomeReadableMessage(error.message))}</td></tr>`
     const summary = incomeEl('incomeDetailSummary')
     if (summary) summary.textContent = 'Lỗi tải chi tiết'
     if (moreBtn) moreBtn.hidden = true
@@ -100,14 +94,14 @@ window.loadIncomeBilling = async function(reset = true) {
     incomeState.billingRows = []
     incomeState.billingCursor = ''
     const tbody = incomeEl('incomeBillingTable')
-    if (tbody) tbody.innerHTML = `<tr><td colspan="8" class="income-detail-empty income-detail-error">Không tải được billing transaction: ${incomeEscape(error.message)}</td></tr>`
+    if (tbody) tbody.innerHTML = `<tr><td colspan="8" class="income-detail-empty income-detail-error">Không tải được khoản ghi nhận: ${incomeEscape(incomeReadableMessage(error.message))}</td></tr>`
     const summary = incomeEl('incomeBillingSummary')
-    if (summary) summary.textContent = 'Lỗi tải billing'
+    if (summary) summary.textContent = 'Lỗi tải khoản ghi nhận'
     if (moreBtn) moreBtn.hidden = true
   } finally {
     if (btn) {
       btn.disabled = false
-      btn.textContent = oldText || 'Tải billing'
+      btn.textContent = oldText || 'Tải khoản ghi nhận'
     }
     if (moreBtn) moreBtn.disabled = false
   }
@@ -144,14 +138,14 @@ window.loadIncomePayout = async function(reset = true) {
     incomeState.payoutRows = []
     incomeState.payoutCursor = ''
     const tbody = incomeEl('incomePayoutTable')
-    if (tbody) tbody.innerHTML = `<tr><td colspan="9" class="income-detail-empty income-detail-error">Không tải được payout CB: ${incomeEscape(error.message)}</td></tr>`
+    if (tbody) tbody.innerHTML = `<tr><td colspan="9" class="income-detail-empty income-detail-error">Không tải được danh sách chi trả: ${incomeEscape(incomeReadableMessage(error.message))}</td></tr>`
     const summary = incomeEl('incomePayoutSummary')
-    if (summary) summary.textContent = 'Lỗi tải payout'
+    if (summary) summary.textContent = 'Lỗi tải danh sách chi trả'
     if (moreBtn) moreBtn.hidden = true
   } finally {
     if (btn) {
       btn.disabled = false
-      btn.textContent = oldText || 'Tải payout'
+      btn.textContent = oldText || 'Tải danh sách chi trả'
     }
     if (moreBtn) moreBtn.disabled = false
   }
@@ -182,13 +176,13 @@ window.loadIncomePayoutDetail = async function() {
   } catch (error) {
     incomeState.payoutRows = []
     const tbody = incomeEl('incomePayoutTable')
-    if (tbody) tbody.innerHTML = `<tr><td colspan="9" class="income-detail-empty income-detail-error">Không tải được payout detail CB: ${incomeEscape(error.message)}</td></tr>`
+    if (tbody) tbody.innerHTML = `<tr><td colspan="9" class="income-detail-empty income-detail-error">Không tải được chi tiết chi trả: ${incomeEscape(incomeReadableMessage(error.message))}</td></tr>`
     const summary = incomeEl('incomePayoutSummary')
-    if (summary) summary.textContent = 'Lỗi tải payout detail'
+    if (summary) summary.textContent = 'Lỗi tải chi tiết chi trả'
   } finally {
     if (btn) {
       btn.disabled = false
-      btn.textContent = oldText || 'Tải payout detail'
+      btn.textContent = oldText || 'Tải chi tiết chi trả'
     }
   }
 }
@@ -224,7 +218,7 @@ window.loadIncomeWallet = async function(reset = true) {
     incomeState.walletRows = []
     incomeState.walletMore = false
     const tbody = incomeEl('incomeWalletTable')
-    if (tbody) tbody.innerHTML = `<tr><td colspan="9" class="income-detail-empty income-detail-error">Không tải được giao dịch ví: ${incomeEscape(error.message)}</td></tr>`
+    if (tbody) tbody.innerHTML = `<tr><td colspan="9" class="income-detail-empty income-detail-error">Không tải được giao dịch ví: ${incomeEscape(incomeReadableMessage(error.message))}</td></tr>`
     const summary = incomeEl('incomeWalletSummary')
     if (summary) summary.textContent = 'Lỗi tải giao dịch ví'
     if (moreBtn) moreBtn.hidden = true

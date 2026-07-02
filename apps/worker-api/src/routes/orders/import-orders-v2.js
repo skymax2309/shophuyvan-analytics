@@ -5,6 +5,11 @@ import { notifyOrderSubscribers } from '../marketplace-chat/index.js'
 import { backfillEligibleLabels } from '../labels/index.js'
 import { queueShopeeSellerCenterDetailAfterImport } from '../../core/orders/shopee-seller-center-detail-core.js'
 import { queueTiktokSellerCenterFinanceAfterImport } from '../../core/orders/tiktok-seller-center-finance-core.js'
+import {
+  guardMarketplaceWorkflowRollback,
+  mutateOrderWorkflowState,
+  preserveMarketplaceWorkflowProgress
+} from '../../core/orders/status-mutation-core.js'
 import { buildProductLookup, feeFieldsFromPayload, firstOrderText, getImportCarrier, getImportShippingStatus, getImportTracking, loadSkuResolutionMaps, normalizeCarrierByTracking, resolveItemProduct, skuLookupKeys } from './cost-resolution.js'
 import { applyInventoryMovements, loadOrderPushRows, orderPushSignature } from './export-cost-stock.js'
 import { cleanupDuplicateOrderItemsForOrders } from './order-items-dedupe.js'
@@ -49,14 +54,14 @@ export async function importOrdersV2(request, env, cors) {
   const sourceMeta = await resolveOrderSourceMeta(env, payload, orderRows)
   
   // --- [QUY TẮC 14] LOG SERVER ĐỂ BẮT BỆNH ---
-  console.log(`[IMPORT_V2] 📥 Nhận payload: ${orderRows.length} đơn hàng, ${items?.length || 0} sản phẩm`);
+  console.info(`[IMPORT_V2] 📥 Nhận payload: ${orderRows.length} đơn hàng, ${items?.length || 0} sản phẩm`);
   if ((items?.length || 0) !== itemRows.length) {
-      console.log(`[IMPORT_V2] 🧹 Đã bỏ ${items.length - itemRows.length} dòng sản phẩm lặp do tổng item vượt tổng tiền đơn.`);
+      console.info(`[IMPORT_V2] 🧹 Đã bỏ ${items.length - itemRows.length} dòng sản phẩm lặp do tổng item vượt tổng tiền đơn.`);
   }
   if (itemRows.length > 0) {
-      console.log(`[IMPORT_V2] 📦 Dữ liệu SP mẫu đầu tiên:`, JSON.stringify(itemRows[0]));
+      console.info(`[IMPORT_V2] 📦 Dữ liệu SP mẫu đầu tiên:`, JSON.stringify(itemRows[0]));
   } else {
-      console.log(`[IMPORT_V2] ⚠️ CẢNH BÁO: Không nhận được mảng items nào từ Bot gửi lên!`);
+      console.info(`[IMPORT_V2] ⚠️ CẢNH BÁO: Không nhận được mảng items nào từ Bot gửi lên!`);
   }
 
   const cfg = await getCostSettings(env)
@@ -143,6 +148,7 @@ export async function importOrdersV2(request, env, cors) {
 
   const BATCH = 50
   let importedOrders = 0, importedItems = 0, skipped = 0
+  const workflowMutationStats = { applied: 0, blocked: 0, skipped: 0 }
 
   async function updateOrderPaymentEvidence(chunk = []) {
     const stmts = chunk
@@ -160,8 +166,63 @@ export async function importOrdersV2(request, env, cors) {
     if (stmts.length) await env.DB.batch(stmts)
   }
 
+  async function loadExistingWorkflowRows(chunk = []) {
+    const orderIds = [...new Set(chunk.map(order => cleanOrderText(order.order_id)).filter(Boolean))]
+    if (!orderIds.length) return new Map()
+    const placeholders = orderIds.map(() => '?').join(',')
+    const result = await env.DB.prepare(`
+      SELECT order_id, oms_status, shipping_status, order_type
+      FROM orders_v2
+      WHERE order_id IN (${placeholders})
+    `).bind(...orderIds).all()
+    const rows = Array.isArray(result?.results) ? result.results : []
+    return new Map(rows.map(row => [cleanOrderText(row.order_id), row]))
+  }
+
+  async function reconcileImportedWorkflow(chunk = [], existingRows = new Map()) {
+    const stats = { applied: 0, blocked: 0, skipped: 0 }
+    for (const order of chunk) {
+      const orderId = cleanOrderText(order.order_id)
+      const existingRow = existingRows.get(orderId)
+      if (!existingRow) continue
+      const rawShippingStatus = getImportShippingStatus(order)
+      const workflowStatus = normalizeImportedWorkflowStatus(order, rawShippingStatus)
+      const requestedWorkflow = preserveMarketplaceWorkflowProgress(existingRow, {
+        oms_status: workflowStatus.oms,
+        shipping_status: workflowStatus.shipping,
+        order_type: existingRow.order_type
+      })
+      const mutation = await mutateOrderWorkflowState(env, {
+        orderId,
+        source: 'import_orders_v2',
+        reason: statusOnly ? 'status_only_import_reconcile' : 'order_import_reconcile',
+        requested: {
+          oms_status: requestedWorkflow.oms_status,
+          shipping_status: requestedWorkflow.shipping_status
+        },
+        guard: ({ row, next }) => guardMarketplaceWorkflowRollback(row, next),
+        metadata: {
+          request_id: requestId,
+          import_mode: importMode || 'full',
+          status_only: statusOnly,
+          raw_shipping_status: rawShippingStatus,
+          source_mode: cleanOrderText(order.source_mode || order.sourceMode || sourceMeta.source_mode || ''),
+          source_detail: cleanOrderText(order.source_detail || order.sourceDetail || sourceMeta.source_detail || '')
+        }
+      })
+      if (!mutation.ok && mutation.status !== 'blocked') {
+        throw new Error(`workflow_reconcile_failed:${orderId}:${mutation.error || mutation.reason || mutation.status || 'unknown'}`)
+      }
+      if (mutation.status === 'applied') stats.applied += 1
+      else if (mutation.status === 'blocked') stats.blocked += 1
+      else stats.skipped += 1
+    }
+    return stats
+  }
+
   for (let i = 0; i < processedOrders.length; i += BATCH) {
     const chunk = processedOrders.slice(i, i + BATCH)
+    const existingWorkflowRows = await loadExistingWorkflowRows(chunk)
     const stmts = chunk.map(o => {
       const rawShippingStatus = getImportShippingStatus(o)
       const trackingNumber = getImportTracking(o)
@@ -184,11 +245,6 @@ export async function importOrdersV2(request, env, cors) {
           order_date = CASE WHEN excluded.order_date != '' AND excluded.order_date IS NOT NULL THEN excluded.order_date ELSE orders_v2.order_date END,
           platform = excluded.platform,
           shop = excluded.shop,
-          order_type = CASE
-            WHEN excluded.order_type IN ('cancel', 'return') THEN excluded.order_type
-            WHEN excluded.oms_status = 'PENDING' AND orders_v2.order_type IN ('cancel', 'return') THEN orders_v2.order_type
-            ELSE excluded.order_type
-          END,
           revenue = ${financeUpdate('revenue')},
           raw_revenue = ${financeUpdate('raw_revenue')},
           cost_invoice = ${financeUpdate('cost_invoice')},
@@ -222,50 +278,12 @@ export async function importOrdersV2(request, env, cors) {
           payment_method_source = CASE WHEN excluded.payment_method_source != '' THEN excluded.payment_method_source ELSE orders_v2.payment_method_source END,
           customer_note = CASE WHEN excluded.customer_note != '' THEN excluded.customer_note ELSE orders_v2.customer_note END,
           customer_note_source = CASE WHEN excluded.customer_note_source != '' THEN excluded.customer_note_source ELSE orders_v2.customer_note_source END,
-          shipping_status = CASE
-            WHEN orders_v2.oms_status = 'PENDING'
-             AND orders_v2.shipping_status = 'LOGISTICS_PACKAGED'
-             AND excluded.shipping_status IN ('', 'LOGISTICS_PENDING_ARRANGE', 'READY_TO_SHIP', 'LOGISTICS_REQUEST_CREATED', 'PROCESSED') THEN orders_v2.shipping_status
-            WHEN orders_v2.oms_status = 'PENDING'
-             AND orders_v2.shipping_status = 'LOGISTICS_REQUEST_CREATED'
-             AND excluded.shipping_status IN ('', 'LOGISTICS_PENDING_ARRANGE', 'READY_TO_SHIP') THEN orders_v2.shipping_status
-            WHEN excluded.shipping_status IN ('', 'LOGISTICS_PENDING_ARRANGE')
-             AND orders_v2.oms_status = 'COMPLETED' THEN 'COMPLETED'
-            WHEN excluded.shipping_status IN ('', 'LOGISTICS_PENDING_ARRANGE')
-             AND orders_v2.oms_status = 'CANCELLED' THEN 'CANCELLED'
-            WHEN excluded.shipping_status IN ('', 'LOGISTICS_PENDING_ARRANGE')
-             AND orders_v2.oms_status = 'RETURN' THEN CASE
-                WHEN orders_v2.shipping_status IN ('RETURN', 'RETURN_REFUND', 'FAILED_DELIVERY', 'LOGISTICS_IN_RETURN', 'LOGISTICS_RETURNED_BY_SHIPPER', 'LOGISTICS_RETURN_PACKAGE_RECEIVED', 'LOGISTICS_LOST') THEN orders_v2.shipping_status
-                ELSE 'RETURN'
-              END
-            WHEN excluded.shipping_status IN ('', 'LOGISTICS_PENDING_ARRANGE')
-             AND orders_v2.oms_status IN ('SHIPPING', 'SHIPPED') THEN CASE
-                WHEN orders_v2.shipping_status IN ('SHIPPED', 'TO_CONFIRM_RECEIVE') THEN orders_v2.shipping_status
-                ELSE 'SHIPPED'
-              END
-            WHEN excluded.shipping_status IN ('', 'LOGISTICS_PENDING_ARRANGE')
-             AND orders_v2.oms_status NOT IN ('', 'PENDING') THEN orders_v2.shipping_status
-            WHEN excluded.shipping_status != '' THEN excluded.shipping_status
-            ELSE orders_v2.shipping_status
-          END,
           shipping_carrier = CASE WHEN excluded.shipping_carrier != '' THEN excluded.shipping_carrier ELSE orders_v2.shipping_carrier END,
           source_mode = CASE WHEN excluded.source_mode != '' THEN excluded.source_mode ELSE orders_v2.source_mode END,
           source_detail = CASE WHEN excluded.source_detail != '' THEN excluded.source_detail ELSE orders_v2.source_detail END,
           source_updated_at = CASE WHEN excluded.source_updated_at != '' THEN excluded.source_updated_at ELSE orders_v2.source_updated_at END,
-          oms_status = CASE
-            WHEN excluded.oms_status = 'PENDING'
-             AND orders_v2.oms_status NOT IN ('', 'PENDING') THEN orders_v2.oms_status
-            ELSE excluded.oms_status
-          END,
           oms_updated_at = CASE
             WHEN (
-              excluded.shipping_status NOT IN ('', 'LOGISTICS_PENDING_ARRANGE')
-              AND COALESCE(orders_v2.shipping_status, '') != excluded.shipping_status
-            ) OR (
-              excluded.oms_status != ''
-              AND NOT (excluded.oms_status = 'PENDING' AND orders_v2.oms_status NOT IN ('', 'PENDING'))
-              AND COALESCE(orders_v2.oms_status, '') != excluded.oms_status
-            ) OR (
               excluded.tracking_number != ''
               AND COALESCE(orders_v2.tracking_number, '') != excluded.tracking_number
             ) OR (
@@ -278,11 +296,15 @@ export async function importOrdersV2(request, env, cors) {
         o.order_id ?? null, o.platform ?? '', o.shop ?? '', o.order_date ?? null, orderType, moneyValue(o.revenue), moneyValue(o.raw_revenue), moneyValue(o.cost_invoice), moneyValue(o.cost_real), moneyValue(o.fee), moneyValue(o.profit_invoice), moneyValue(o.profit_real), moneyValue(o.tax_flat), moneyValue(o.tax_income), moneyValue(o.fee_platform), moneyValue(o.fee_payment), moneyValue(o.fee_affiliate), moneyValue(o.fee_ads), moneyValue(o.fee_piship), moneyValue(o.fee_service), moneyValue(o.fee_packaging), moneyValue(o.fee_operation), moneyValue(o.fee_labor), o.cancel_reason ?? null, moneyValue(o.return_fee), o.shipped ?? 0, moneyValue(o.discount_shop), moneyValue(o.discount_shopee), moneyValue(o.discount_combo), moneyValue(o.shipping_return_fee), shippingStatus, shippingCarrier, trackingNumber, o.customer_name ?? '', o.buyer_id ?? '', o.buyer_username ?? '', o.payment_method ?? '', o.payment_method_source ?? '', o.customer_note ?? '', o.customer_note_source ?? '', omsStatus, sourceMode, sourceDetail, sourceUpdatedAt
       )
     })
-    try { 
-      await env.DB.batch(stmts); 
-      await updateOrderPaymentEvidence(chunk);
-      importedOrders += chunk.length;
-    } catch(e) { 
+    try {
+      await env.DB.batch(stmts)
+      await updateOrderPaymentEvidence(chunk)
+      const workflowMutation = await reconcileImportedWorkflow(chunk, existingWorkflowRows)
+      workflowMutationStats.applied += Number(workflowMutation.applied || 0)
+      workflowMutationStats.blocked += Number(workflowMutation.blocked || 0)
+      workflowMutationStats.skipped += Number(workflowMutation.skipped || 0)
+      importedOrders += chunk.length
+    } catch(e) {
       console.error("[IMPORT_V2] ❌ LỖI BATCH ORDERS_V2:", e.message);
       return Response.json({ error: "LỖI DB D1 (Orders): " + e.message }, { status: 500, headers: cors });
     }
@@ -327,7 +349,7 @@ export async function importOrdersV2(request, env, cors) {
       orderItemDedupe = await cleanupDuplicateOrderItemsForOrders(env, orderIds)
       importedItems = Math.max(0, importedItems - Number(orderItemDedupe.deleted_rows || 0))
       if (orderItemDedupe.deleted_rows) {
-        console.log(`[IMPORT_V2] 🧹 Dọn ${orderItemDedupe.deleted_rows} dòng order_items trùng tuyệt đối sau import.`)
+        console.info(`[IMPORT_V2] 🧹 Dọn ${orderItemDedupe.deleted_rows} dòng order_items trùng tuyệt đối sau import.`)
       }
     } else {
       orderItemDedupe.status_only_skipped = true
@@ -433,6 +455,7 @@ export async function importOrdersV2(request, env, cors) {
     inventory_adjusted: inventory.adjusted,
     inventory_restored: inventory.restored,
     inventory_skipped: Boolean(inventory.skipped),
+    workflow_mutation: workflowMutationStats,
     order_item_dedupe: orderItemDedupe,
     sync_diagnostics: syncDiagnostics,
     tiktok_seller_detail_queue: tiktokSellerDetailQueue,

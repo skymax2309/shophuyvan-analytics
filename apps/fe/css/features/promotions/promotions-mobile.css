@@ -1,0 +1,4 @@
+@media (max-width:1199.98px){
+  .promo-urgent-panel .promo-table-wrap.force-show,
+  .promo-bottom-grid .promo-panel:last-child .promo-table-wrap.force-show{display:none}
+}

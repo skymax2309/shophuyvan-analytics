@@ -1,5 +1,85 @@
 # ShopHuyVan Changelog
 
+## 2026-07-02 - Chat AI playground recent real-order lane
+
+- Updated `apps/worker-api/src/core/shared-data/core-data-core.js` and `apps/worker-api/src/routes/core-data/index.js` so `GET /api/core/orders/search` has a separate `mode=recent` lane. This returns the newest real orders from Order Core when the train screen needs quick real context instead of forcing the operator to remember an old order code first.
+- Updated `apps/fe/js/features/chat-ai-playground/chat-ai-playground.js` so the `Chon nhanh don mau` input auto-loads recent real orders on focus or very short input, and shows the order date directly in the picker rows.
+- Deployed Main Worker version `317876c5-14a3-4e21-83b3-c2e6fd77fc84` and static Worker version `ee378ebd-aee5-467d-bff2-6b47159cf8d8`.
+- Verified production API readback: `GET /api/core/orders/search?platform=shopee&limit=3&mode=recent` returned real recent orders with `match_state=recent_order_core`; exact search `260702KJ6RCDGS` still returned the correct single order; shop-scoped recent mode for `chihuy1984` also returned the correct filtered set.
+- Verified the real production page with authenticated profile `E:\codex-chrome-profiles\shophuyvan-test`: desktop `1440x1000`, tablet `1024x1366`, and mobile `390x844` all opened the recent-order list immediately when the order input was focused, with 8 real orders visible. Evidence lives at `E:\shophuyvan-runtime\ui-verification\20260702-chat-ai-playground-order-lane-ee378ebd\{desktop.png,tablet.png,mobile.png,summary.json}`.
+
+## 2026-07-02 - Chat AI playground quick train/test flow and order quick picker
+
+- Updated `apps/fe/pages/chat-ai-playground.html`, `apps/fe/js/features/chat-ai-playground/chat-ai-playground.js`, and `apps/fe/css/features/chat-ai-playground/chat-ai-playground.css` to match the Claude-reviewed operator flow: question first, quick product picker, quick sample-order picker, auto-generated `Dang day cho`, hidden-advanced shop lock, `Test lai`, 3 short explanation rows, and `Cac cau da day gan day`.
+- Added Main Worker read-only endpoint `GET /api/core/orders/search` in `apps/worker-api/src/core/shared-data/core-data-core.js` and `apps/worker-api/src/routes/core-data/index.js` so the playground can search real orders by order code, customer, or tracking number without forcing manual order-code typing.
+- Deployed Main Worker version `13980b31-011a-4ad7-a2f1-10cc23e01ae4` and static Worker version `38378388-f090-4234-b965-d1f24fa15468`.
+- Verified live production readback for the new pickers: `GET /api/core/products/search?q=K256&platform=shopee&limit=5` returned real Product Core matches, and `GET /api/core/orders/search?search=2507&platform=shopee&limit=5` returned real Order Core matches.
+- Verified the real production page on desktop `1366x900`, tablet `820x1180`, and mobile `390x844` with an authenticated copied browser profile: no old top strip, no horizontal overflow, product/order quick pickers worked, recent taught entries loaded, and `Hoi AI ngay` returned a draft answer from the selected order context. Evidence lives at `E:\shophuyvan-runtime\ui-verification\20260702-chat-ai-playground-phase12-38378388\summary.json`.
+
+## 2026-07-02 - Chat AI playground global-first scope and product/order context
+
+- Updated `apps/fe/pages/chat-ai-playground.html`, `apps/fe/js/features/chat-ai-playground/chat-ai-playground.js`, and `apps/fe/css/features/chat-ai-playground/chat-ai-playground.css` so the operator flow is global-first: default `Dung chung toan he thong`, shop scope only when explicitly chosen, plus new inputs for `SKU / ma san pham`, `Ten mau / ten san pham`, and `Ma don mau`.
+- Updated `apps/chat-worker-api/src/core/{ai-policy-core.js,ai-knowledge-match-core.js}` so knowledge matches can honor `product_sku`, preventing a product-scoped trained answer from leaking sang SKU khac while still keeping global fallback when khong co SKU.
+- Deployed Chat Worker version `91d6fe5d-b1b8-4728-909e-461528574143` and static Worker version `6040ce6f-90d3-4948-bb41-bfb122446581` from scoped staging copies to avoid mang theo worktree dirty ngoai scope.
+- Verified production backend with a safe smoke: temporary KB `SKU: CODEX-SKU-VERIFY-01` matched `exact` only when the same `product_sku` was sent, and did not match when a different SKU was used; all smoke rows were deleted after readback.
+- Verified production UI desktop `1366x900`, tablet `820x1180`, and mobile `390x844`; the page now shows the global/shop scope switch, product/order context fields, hidden-by-default shop field, and correct readback meta. Evidence is stored at `E:\shophuyvan-runtime\ui-verification\20260702-chat-ai-playground-global-context-6040ce6f\summary.json`.
+
+## 2026-07-02 - Product DNA backlog gemini-first recovery
+
+- Updated `apps/worker-api/src/core/products/product-ai-job-core.js` so failed Product DNA knowledge jobs are requeued with refreshed `provider_order=gemini,chatgpt,claude` and cleared stale `result_json`, instead of retrying with old provider state.
+- Updated local ImageFlow runner `D:\ImageFlow\pipeline_helpers\core\prompt_core\product_knowledge_job_runner.py` so the active configured provider order overrides stale payload order; old failed jobs now follow the current gemini-first lane automatically.
+- Added idle auto-backfill to the same ImageFlow runner: when `claim_job()` finds no queued Product Knowledge job, the runner now calls `POST /api/product-core/visual-dna/backfill-knowledge` with a small confirmed batch and then resumes claiming, so historical failed/missing DNA knowledge rows self-heal over time.
+- Added regression coverage in `scripts/test-product-ai-jobs.mjs` for gemini-first retry order and failed-job result reset; `node scripts/test-product-ai-jobs.mjs` and `node scripts/test-product-core-workflow.mjs` passed after the hotfix.
+- Deployed Main Worker hotfix version `adbb9d76-3190-4616-9563-b246af30a47a`, restarted only the ImageFlow UI server on `7096`, and confirmed local provider status with `gemini` online while `chatgpt` and `claude` remained offline.
+- Verified canary recovery end-to-end on SKU `K256_BANCHAILONGMEM`: backfill retried 5 missing types, then production readback showed 5 draft rows (`knowledge_id=84..88`) with `source_dna_version=dna-v1`, `source_visual_dna_id=78`, and `created_by=ai_pool:gemini`.
+- Started historical backlog drain with `POST /api/product-core/visual-dna/backfill-knowledge` `limit=5`; the batch retried 18 failed jobs and the production backlog preview immediately moved on to the next candidate set, showing the previous top group was no longer stuck on the same failed provider-order state.
+- Restarted `7096` after the auto-backfill patch and verified real runner logs: `Backfill queued processed=5 created=0 retried=14`, then completed Product Knowledge jobs via gemini, then another `Backfill queued processed=5 created=0 retried=25`, confirming the queue self-heals without manual API calls.
+
+## 2026-07-02 - Chat AI settings wording production cleanup
+
+- Updated `settings.html`, `chat-settings.js`, and `chat-settings-agent.js` so the Chat/AI settings screen now speaks in operator language: `Tự trả lời khi đủ điều kiện`, `Chỉ soạn nháp để nhân viên xem lại`, and clearer memory/training guidance instead of old suggest-only wording.
+- Kept the backend rule unchanged: production still runs with `allow_auto_send=true`, `ai_mode=auto_send_guarded`, and the same 4-gate safety flow; this lane only fixed operator-facing wording and status text.
+- Deployed the static Worker lane from the scoped staging snapshot, uploading only `/settings.html`, `/js/dashboard/chat-settings.js`, and `/js/dashboard/chat-settings-agent.js`, finalizing on version `7a6b3bff-4626-4df6-933f-dea4c7d6858e`.
+- Verified the real production `settings` page on desktop `1366x900`, tablet `820x1180`, and mobile `390x844` with no horizontal overflow, no login prompt, the new mode labels visible, the old suggest-only copy removed, and the WhatsApp hidden-channel card updated; evidence is stored at `E:\shophuyvan-runtime\ui-verification\20260702-settings-ai-copy-7a6b3bff\summary.json`.
+
+## 2026-07-02 - Product Knowledge lineage UI production follow-up
+
+- Added Product Knowledge UI lineage helpers so the queue, editor inline help, and Visual DNA panel surface `source_dna_version`, stale/current state, and a human-readable stale reason instead of raw backend tokens.
+- Added the new queue filter `Đang khớp DNA` / `Cần soạn lại`, backed by production requests `stale=0` and `stale=1`.
+- Split Product Knowledge FE ownership into `product-knowledge.js` plus dedicated `product-knowledge-meta.js` and `product-knowledge-lineage.js` so the main file returns below the 30KB rule.
+- Deployed static Worker `shophuyvan-analytics` twice for this lane, finalizing on version `55e3a28f-e2b0-4ded-b6e2-0bc16c64235a`.
+- Verified production with an authenticated copied browser profile on desktop `1366x900`, tablet `820x1180`, and mobile `390x844`; all viewports had `overflow=false`, and screenshots were saved under `E:\shophuyvan-runtime\browser-verify\product-knowledge-lineage-20260702`.
+- Created two temporary draft smoke rows (`SMOKE_UI_DNA_LINEAGE_20260702A CURRENT/STALE`) to verify real lineage rendering against approved Visual DNA, then deleted the 2 knowledge rows and 2 audit events immediately after verification.
+
+## 2026-07-02 - Chat AI playground production deploy and operator copy cleanup
+
+- Deployed static FE lane for `chat-ai-playground.html` and the shared entry points (`sidebar`, `shell-loader`, `auth-guard`, `dashboard-home`, `chat-cskh`) to production, finalized on static Worker version `d3f16a00-7630-4e52-85ee-b73a94f320d3`.
+- Removed operator-facing technical copy from the chat detail panels so the UI no longer shows `Order Core`, `Product Core`, or `read-model` in the production Chat/CSKH flow.
+- Verified the real operator flow `Chat/CSKH -> Train AI nội bộ` with a natural-language teach/test round-trip: save one approved answer, ask again, receive `trained_answer_exact`, then delete the test knowledge rows.
+- Verified production on desktop `1366x900`, tablet `820x1180`, and mobile `390x844` with no horizontal overflow and no visible technical strings; evidence lives at `E:\shophuyvan-runtime\ui-verification\20260702-chat-ai-playground-d3f16a00\summary.json`.
+
+## 2026-07-02 - Product DNA to Knowledge autoflow completed
+
+- Added Product Core lineage/stale fields for AI-owned Product Knowledge: `product_ai_jobs.source_visual_dna_id`, `product_ai_jobs.dna_version`, `product_knowledge.source_dna_version`, `product_knowledge.is_stale`, `product_knowledge.stale_reason`, plus the new D1 table `product_dna_knowledge_sync_state`.
+- Split Product Core helper ownership so Visual DNA normalization and event writes no longer bloat the main workflow file.
+- When a new approved Visual DNA version is inserted, Product Core now auto-fans out AI jobs for `usage`, `compatibility`, `safety_warning`, `faq`, and `troubleshooting`; `installation` and `wiring_diagram` remain on the approved-verbatim bundle lane.
+- Added DNA-version idempotency, stale handling for old queued/running jobs, and stale marking for old draft/pending-review knowledge from previous DNA versions.
+- Updated Product Core API/read-model so Product Knowledge list/read routes expose `source_dna_version`, `is_stale`, `stale_reason`, and support `stale=1|0` filtering.
+- Applied remote D1 migration `20260701_product_dna_knowledge_autoflow.sql`, deployed Main Worker version `eae14a24-cea6-41c9-acbb-382de1dfee82`, and verified production by D1 readback plus authenticated API readback.
+- Verified a controlled smoke on SKU `1_DUI_DEN_DK_K84`: `dna-v4` materialized 5 draft knowledge rows and correctly stale/canceled older `dna-v2` / `dna-v3` work; then cleaned all smoke rows back out of production so no test drafts/events remain.
+
+## 2026-06-30 - Canonical docs cleanup and stale history removal
+
+- Rewrote `docs/README.md`, `docs/PROJECT-CURRENT-STATE.md`, and `docs/SHOPHUYVAN-PROJECT-SNAPSHOT.md` so they describe the current owner paths, active runtime lanes, and open work instead of carrying long rollout history.
+- Replaced oversized feature docs with short canonical docs for Core/Warehouse, Marketplace API, Chat/CSKH, Automation, UI/UX, Facebook CRM, and repository operations.
+- Added compatibility shim files for legacy doc paths still referenced by older guards and skills: `warehouse-core-map.md`, `core-data-map.md`, `shop-order-product-core-plan.md`, `marketplace-endpoint-master-checklist.md`, and `marketplace-endpoint-progress.md`.
+- Removed old archive history docs after repo caller scan showed no remaining references in active docs or scripts.
+- Removed one temp verification script that no longer had repo callers.
+- Retired the old standalone Zalo page into a redirect wrapper to `/settings.html#zalo-local` and removed its private CSS/JS files because settings now owns the Zalo local workflow.
+- Retired `promotions-list.html` and `flash-auto.html` into redirect wrappers to `promotions.html`, while keeping `reviews.html` as the last active legacy review lane until a shell replacement exists.
+- Deleted the old FE-only legacy pages and assets that no longer matched the current shell: `promotions-list.html`, `flash-auto.html`, `chat-zalo.html`, `reviews.html`, `shopee-review.html`, and their page-private review assets.
+- Deleted `admin-shopee-diagnostics.html` plus its page-private JS/CSS after `apps/fe` caller scan confirmed no remaining runtime callers.
+
 ## 2026-06-14 - Removed direct account-pool reads from Chat/Product AI gateway
 
 - Added a Pool Scheduler account snapshot API that strips runtime locks and lease hashes.
@@ -192,3 +272,20 @@
 - Added browser-helper send queue polling so local sidecars can send queued messages and push readback with `platform_message_id`.
 - Added local sidecar scaffold at `E:\tool whatsapp` using `whatsapp-web.js`; it runs headful, stores session under the automation profile root, and does not use WhatsApp Cloud API.
 - Updated `AGENTS.md` to require reading `C:\Users\Admin\Downloads\CODEX_AGENT_RULES.md` before each processing session.
+## 2026-07-02 - Product Knowledge auto-backfill safety rollback
+
+- Tat `product_core_ai_jobs.auto_backfill_enabled` trong `D:\ImageFlow\pipeline_config.json` va `pipeline_config.example.json`.
+- Doi default `auto_backfill_enabled` cua `D:\ImageFlow\pipeline_helpers\core\prompt_core\product_knowledge_job_runner.py` ve `false`.
+- Ly do: idle preflight backfill tu dong tiep tuc requeue backlog, dan den Product Knowledge runner tiep tuc goi provider va lam operator thay ChatGPT/Gemini/Claude chay lien tuc du khong co thao tac moi.
+- Ket qua mong doi: runner chi con xu ly khi queue da co job that; backlog drain chi xay ra khi chu dong bat lai co cau hinh hoac goi endpoint backfill thu cong.
+
+## 2026-07-02 - Product Knowledge strict provider and output gate
+
+- Them `force_provider_preflight_scan=true` cho `product_core_ai_jobs` trong ImageFlow config.
+- Product Knowledge text lane bo `skip_preflight=true` va ep `force_preflight_scan` truoc khi chon account.
+- Source analysis, Product Knowledge image grounding va listing image lane nay loc `candidate_account_ids` tu provider preflight truoc khi lease.
+- `normalize_generated_draft()` khong con salvage prose/raw text de dua vao kho tri thuc; provider phai tra dung JSON object co `title`, `content_text`, `content_json`.
+- Them gate `generated_result_unsupported_spec`: neu draft co thong so moi khong nam trong `SOURCE_CONTEXT` thi job fail, khong materialize draft sai.
+- Updated `apps/fe/pages/chat-ai-playground.html`, `apps/fe/js/features/chat-ai-playground/chat-ai-playground.js`, and `apps/fe/css/features/chat-ai-playground/chat-ai-playground.css` for the final Claude-reviewed cleanup: removed the duplicated `Dang day cho` block, shrank `Chi ap dung rieng cho 1 shop` into a small advanced link, collapsed `Vi sao AI tra loi nhu vay` into a one-line summary with expandable details, and moved the toast to the top edge so it no longer covers the lower explanation/history blocks.
+- Deployed the static FE lane to production on version `c6908b1d-834c-4143-b37f-d3273ec7a0a9`.
+- Verified the real production page on desktop `1366x900`, tablet `820x1180`, and mobile `390x844`: no horizontal overflow, no `playgroundTeachingTarget`, shop-only scope stayed hidden by default, reason details stayed collapsed until toggled, and the new toast sat at top `y=18/14`. Product search `K256` still returned real Product Core rows. Current sample order queries `2507` and `260630` now return `Khong tim thay don trong Order Core`, so this final-polish verify was closed on layout/product-context only. Evidence lives at `E:\shophuyvan-runtime\ui-verification\20260702-chat-ai-playground-finalpolish-c6908b1d\summary.json`.

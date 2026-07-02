@@ -2,63 +2,15 @@
   const API = window.SHV_API || 'https://huyvan-worker-api.nghiemchihuy.workers.dev'
   const IMAGEFLOW_URL = window.SHV_IMAGEFLOW_URL || 'http://127.0.0.1:7096'
   const bundleHelper = window.SHVProductKnowledgeBundle
+  const metaHelper = window.SHVProductKnowledgeMeta
+  const lineageHelper = window.SHVProductKnowledgeLineage
   const state = {
     activeId: null,
     activeStatus: '',
+    activeKnowledge: null,
     activeVisualId: null,
     sourceFile: null,
     sourcePreviewUrl: ''
-  }
-
-  const typeLabels = {
-    usage: 'C?ng d?ng',
-    compatibility: 'T??ng th?ch',
-    installation: 'L?p ??t',
-    wiring_diagram: 'S? ?? ??u n?i',
-    safety_warning: 'C?nh b?o an to?n',
-    faq: 'C?u h?i th??ng g?p',
-    troubleshooting: 'X? l? l?i',
-    bundle_contents: bundleHelper?.TYPE_LABEL || 'Combo / ph? ki?n ?i k?m'
-  }
-
-  const statusLabels = {
-    draft: { text: 'Nháp', tone: 'muted' },
-    pending_review: { text: 'Chờ duyệt', tone: 'warn' },
-    approved: { text: 'Đã duyệt', tone: 'ok' },
-    rejected: { text: 'Bị từ chối', tone: 'bad' },
-    superseded: { text: 'Đã thay thế', tone: 'muted' }
-  }
-
-  const eventLabels = {
-    visual_dna_synced: 'Đã đồng bộ DNA hình ảnh',
-    visual_dna_sync_idempotent: 'Đã nhận lại bản không đổi',
-    visual_dna_sync_conflict: 'Có xung đột khi đồng bộ',
-    visual_dna_sync_rejected: 'Từ chối bản chưa duyệt',
-    knowledge_created: 'Đã tạo nháp',
-    knowledge_updated: 'Đã cập nhật nháp',
-    knowledge_pending_review: 'Đã gửi duyệt',
-    knowledge_approved: 'Đã phê duyệt',
-    knowledge_rejected: 'Đã từ chối'
-  }
-
-  const unmatchedLabels = {
-    new: { text: 'Chưa xử lý', tone: 'warn' },
-    resolved: { text: 'Đã nối sản phẩm', tone: 'ok' },
-    ignored: { text: 'Đã bỏ qua', tone: 'muted' }
-  }
-
-  const sourceLabels = {
-    original_wiring_image: 'Ảnh gốc đấu nối',
-    original_installation_image: 'Ảnh gốc lắp đặt',
-    ai_reference_diagram: 'Sơ đồ AI vẽ lại',
-    source_document: 'Tài liệu nguồn'
-  }
-
-  const sourceStatusLabels = {
-    pending_review: { text: 'Chờ duyệt', tone: 'warn' },
-    approved: { text: 'Đã duyệt', tone: 'ok' },
-    active: { text: 'Đang lưu', tone: 'muted' },
-    rejected: { text: 'Không dùng', tone: 'bad' }
   }
 
   const SOURCE_FILE_MAX_BYTES = 10 * 1024 * 1024
@@ -121,16 +73,25 @@
   }
 
   function friendlyError(code) {
-    return bundleHelper?.friendlyErrorMessage(code) || 'Thao t?c ch?a th?c hi?n ???c. Vui l?ng ki?m tra l?i d? li?u.'
+    return bundleHelper?.friendlyErrorMessage(code) || 'Thao tác chưa thực hiện được. Vui lòng kiểm tra lại dữ liệu.'
   }
 
-  function badge(status) {
-    const item = statusLabels[status] || statusLabels.draft
-    return `<span class="pk-badge ${item.tone}">${esc(item.text)}</span>`
+  function setInlineHelp(row = null) {
+    const el = qs('#pkInlineHelp')
+    if (!el) return
+    const fallback = el.dataset.defaultHtml || (el.dataset.defaultHtml = el.innerHTML)
+    el.innerHTML = lineageHelper?.helpHtml(row, fallback) || fallback
   }
 
-  function smallBadge(item = unmatchedLabels.new) {
-    return `<span class="pk-badge ${item.tone || 'muted'}">${esc(item.text || 'Chưa xử lý')}</span>`
+  function setEditingBadge(status, fallbackText = 'Nháp') {
+    const el = qs('#pkEditingBadge')
+    if (!el) return
+    if (!status) {
+      el.outerHTML = `<span id="pkEditingBadge" class="pk-badge muted">${esc(fallbackText)}</span>`
+      return
+    }
+    const html = metaHelper?.knowledgeBadge(status) || `<span class="pk-badge muted">${esc(fallbackText)}</span>`
+    el.outerHTML = html.replace('<span', '<span id="pkEditingBadge"')
   }
 
   function fillSummary(summary = {}) {
@@ -145,15 +106,14 @@
   }
 
   function queueItem(row) {
-    const updated = row.updated_at || row.created_at || ''
+    const lineage = lineageHelper?.queueMeta(row) || 'Chưa gắn DNA'
     return `
       <article class="pk-row">
         <div class="pk-row-title">
-          <b>${esc(row.title || typeLabels[row.knowledge_type] || 'Nội dung sản phẩm')}</b>
-          <span>SKU ${esc(row.sku)} · Mẫu ${esc(row.model_key || 'chưa đặt')}</span>
+          <b>${esc(row.title || metaHelper?.typeLabel(row.knowledge_type) || 'Nội dung sản phẩm')}</b>
+          <span>SKU ${esc(row.sku)} · Mẫu ${esc(row.model_key || 'chưa đặt')} · ${esc(lineage)}</span>
         </div>
-        <div>${badge(row.approval_status)}</div>
-        <div class="pk-row-meta">${esc(typeLabels[row.knowledge_type] || row.knowledge_type)}<br>${esc(updated)}</div>
+        <div>${metaHelper?.knowledgeBadge(row.approval_status) || ''}</div>
         <button class="pk-btn secondary" type="button" data-pk-open="${esc(row.id)}">Xem</button>
       </article>
     `
@@ -166,8 +126,10 @@
     params.set('status', qs('#pkStatusFilter').value)
     const sku = qs('#pkSkuFilter').value.trim()
     const model = qs('#pkModelFilter').value.trim()
+    const stale = lineageHelper?.staleParam(qs('#pkStaleFilter')?.value)
     if (sku) params.set('sku', sku)
     if (model) params.set('model', model)
+    if (stale) params.set('stale', stale)
     try {
       const data = await api(`/api/product-core/knowledge?${params.toString()}`)
       fillSummary(data.summary || {})
@@ -199,13 +161,12 @@
   }
 
   function unmatchedItem(row = {}) {
-    const label = unmatchedLabels[row.match_status] || unmatchedLabels.new
     const candidates = Array.isArray(row.suggested_matches) ? row.suggested_matches.slice(0, 3) : []
     return `
       <article class="pk-case">
         <div class="pk-case-main">
           <div class="pk-case-top">
-            ${smallBadge(label)}
+            ${metaHelper?.unmatchedBadge(row.match_status) || ''}
             <span>${esc(row.channel || 'nội bộ')} · ${esc(row.shop_id || 'chưa rõ shop')}</span>
           </div>
           <b>${esc(shortText(row.raw_text || row.extracted_product_name || 'Khách chưa gửi mô tả rõ'))}</b>
@@ -224,10 +185,6 @@
     `
   }
 
-  function sourceBadge(status) {
-    return smallBadge(sourceStatusLabels[status] || sourceStatusLabels.pending_review)
-  }
-
   function sourceHref(row = {}) {
     const uri = String(row.source_uri || '').trim()
     if (/^https?:\/\//i.test(uri)) return uri
@@ -237,16 +194,16 @@
 
   function sourceItem(row = {}) {
     const href = sourceHref(row)
-    const title = row.source_title || sourceLabels[row.source_type] || 'Ảnh hướng dẫn'
+    const title = row.source_title || metaHelper?.sourceTitle(row.source_type) || 'Ảnh hướng dẫn'
     const canReview = row.source_status === 'pending_review' || row.source_status === 'active'
     return `
       <article class="pk-source-item">
         <div>
           <div class="pk-source-title">
             <b>${esc(title)}</b>
-            ${sourceBadge(row.source_status)}
+            ${metaHelper?.sourceBadge(row.source_status) || ''}
           </div>
-          <p>${esc(sourceLabels[row.source_type] || row.source_type || 'Nguồn ảnh')}</p>
+          <p>${esc(metaHelper?.sourceLabel(row.source_type) || row.source_type || 'Nguồn ảnh')}</p>
           ${row.extracted_text ? `<small>${esc(shortText(row.extracted_text, 160))}</small>` : ''}
           ${row.notes ? `<small>${esc(shortText(row.notes, 160))}</small>` : ''}
         </div>
@@ -372,7 +329,7 @@
     const knowledge = data.knowledge || {}
     state.activeId = knowledge.id || null
     state.activeStatus = knowledge.approval_status || 'draft'
-    qs('#pkEditingBadge').outerHTML = badge(state.activeStatus).replace('<span', '<span id="pkEditingBadge"')
+    setEditingBadge(state.activeStatus)
     updateActionState()
     await loadQueue()
     toast('Đã tự lưu nháp để tải ảnh hướng dẫn.')
@@ -484,6 +441,7 @@
     const bundleFacts = bundleHelper?.fromKnowledgeRow(row) || null
     state.activeId = row.id || null
     state.activeStatus = row.approval_status || 'draft'
+    state.activeKnowledge = row
     qs('#pkSkuInput').value = row.sku || qs('#pkSkuFilter').value.trim()
     qs('#pkModelInput').value = row.model_key || qs('#pkModelFilter').value.trim()
     qs('#pkTypeInput').value = row.knowledge_type || 'usage'
@@ -495,8 +453,9 @@
     qs('#pkBundleNoteInput').value = bundleFacts?.operator_note || ''
     qs('#pkVerbatimInput').checked = Boolean(row.approved_verbatim)
     qs('#pkRejectReasonInput').value = row.rejection_reason || ''
-    qs('#pkEditingBadge').outerHTML = badge(row.approval_status || 'draft').replace('<span', '<span id="pkEditingBadge"')
+    setEditingBadge(row.approval_status || 'draft')
     updateActionState()
+    setInlineHelp(row)
     clearSourceFile()
     loadSources()
     loadVisualForCurrent()
@@ -629,12 +588,14 @@
     try {
       const data = await api(`/api/product-core/products/${encodeURIComponent(sku)}/visual-dna?model=${encodeURIComponent(model)}`)
       const row = data.visual_dna || {}
+      const matchText = lineageHelper?.visualMatchText(state.activeKnowledge, row) || 'Chưa chọn tri thức'
       state.activeVisualId = row.id
       card.innerHTML = `
         <b>SKU ${esc(row.sku)} · Mẫu ${esc(row.model_key)}</b>
         <div class="pk-visual-grid">
           <div><span>Phiên bản</span><strong>${esc(row.dna_version)}</strong></div>
           <div><span>Trạng thái tri thức</span><strong>${row.knowledge_review_required ? 'Cần kiểm tra lại' : 'Đang ổn'}</strong></div>
+          <div><span>Khớp với tri thức</span><strong>${esc(matchText)}</strong></div>
           <div><span>Lần duyệt</span><strong>${esc(row.approved_at || row.updated_at || '')}</strong></div>
           <div><span>Ghi chú</span><strong>${esc(row.notes || 'Không có')}</strong></div>
         </div>
@@ -653,7 +614,7 @@
       const rows = data.events || []
       box.innerHTML = rows.length ? rows.map(event => `
         <div class="pk-event">
-          <b>${esc(eventLabels[event.event_type] || 'Đã cập nhật')}</b>
+          <b>${esc(metaHelper?.eventLabel(event.event_type) || 'Đã cập nhật')}</b>
           <div>${esc(event.created_at || '')} · ${esc(event.actor_id || 'hệ thống')}</div>
         </div>
       `).join('') : '<div class="pk-empty">Chưa có lịch sử đồng bộ.</div>'
@@ -665,9 +626,11 @@
   function newDraft() {
     state.activeId = null
     state.activeStatus = 'draft'
+    state.activeKnowledge = null
     qs('#pkForm').reset()
-    qs('#pkEditingBadge').outerHTML = '<span id="pkEditingBadge" class="pk-badge muted">Nháp mới</span>'
+    setEditingBadge('', 'Nháp mới')
     updateActionState()
+    setInlineHelp()
     clearSourceFile()
     loadSources()
     loadVisualForCurrent()
@@ -719,6 +682,7 @@
     qs('#pkModelInput').addEventListener('change', loadVisualForCurrent)
     onTypeChange()
     updateActionState()
+    setInlineHelp()
     loadQueue()
     loadUnmatchedQueue()
   })

@@ -1,3 +1,5 @@
+import { mutateOrderWorkflowState } from '../core/orders/status-mutation-core.js'
+
 async function responseJsonSafe(response) {
   try {
     return await response.json()
@@ -216,36 +218,51 @@ export async function handleOrderWorkerRoutes(request, env, ctx, cors, url, deps
   if (url.pathname === "/api/orders/bulk-oms-status" && request.method === "POST") {
     const { order_ids, oms_status, shipping_status } = await request.json()
     const normalizedStatus = normalizeOmsStatusPair(oms_status, shipping_status)
-    if (!order_ids?.length || !normalizedStatus.oms)
+    const orderIds = [...new Set((order_ids || []).map(id => String(id ?? '').trim()).filter(Boolean))]
+    if (!orderIds.length || !normalizedStatus.oms)
       return Response.json({ error: "Missing data" }, { status: 400, headers: cors })
     // Cập nhật order_type cùng lúc để tab hủy/hoàn và Dashboard đọc chung một nguồn trạng thái.
-    const normalizedOrderType = orderTypeFromStatus({
-      oms_status: normalizedStatus.oms,
-      shipping_status: normalizedStatus.shipping
-    }, 'normal')
-
-    let stmts = [];
-    if (normalizedStatus.shipping) {
-        stmts = order_ids.map(id =>
-          env.DB.prepare(`UPDATE orders_v2 SET oms_status=?, shipping_status=?, order_type=?, oms_updated_at=datetime('now','+7 hours') WHERE order_id=?`)
-            .bind(normalizedStatus.oms, normalizedStatus.shipping, normalizedOrderType, id)
-        )
-    } else {
-        stmts = order_ids.map(id =>
-          env.DB.prepare(`UPDATE orders_v2 SET oms_status=?, order_type=?, oms_updated_at=datetime('now','+7 hours') WHERE order_id=?`)
-            .bind(normalizedStatus.oms, normalizedOrderType, id)
-        )
+    const requested = {
+      ...(normalizedStatus.oms ? { oms_status: normalizedStatus.oms } : {}),
+      ...(normalizedStatus.shipping ? { shipping_status: normalizedStatus.shipping } : {})
     }
-    await env.DB.batch(stmts)
+
+    const updatedIds = []
+    const skippedIds = []
+    const errors = []
+    for (const orderId of orderIds) {
+      const mutation = await mutateOrderWorkflowState(env, {
+        orderId,
+        source: 'orders.bulkOmsStatus',
+        reason: 'bulk_status_update',
+        requested,
+        metadata: {
+          via: '/api/orders/bulk-oms-status'
+        }
+      })
+      if (mutation.ok && mutation.changed) updatedIds.push(orderId)
+      else if (mutation.ok) skippedIds.push(orderId)
+      else errors.push({
+        order_id: orderId,
+        error: mutation.error || mutation.reason || 'order_workflow_mutation_failed'
+      })
+    }
     let label_autofill = null
     if (String(normalizedStatus.shipping || '').toUpperCase() === 'LOGISTICS_PACKAGED') {
       // Đơn đã đóng gói phải có tem thật; nếu thiếu thì ưu tiên API, shop không API được đưa vào job Radar hiện có.
-      label_autofill = await autoRefreshMissingLabelsForPacked(order_ids, env, cors, {
+      label_autofill = await autoRefreshMissingLabelsForPacked(orderIds, env, cors, {
         getLabelStatus,
         refreshOrderLabel
-      }).catch(error => ({ checked: order_ids.length, errors: [{ error: error.message || String(error) }] }))
+      }).catch(error => ({ checked: orderIds.length, errors: [{ error: error.message || String(error) }] }))
     }
-    return Response.json({ status: "ok", updated: order_ids.length, label_autofill }, { headers: cors })
+    return Response.json({
+      status: "ok",
+      updated: updatedIds.length,
+      skipped_no_change: skippedIds.length,
+      error_count: errors.length,
+      errors,
+      label_autofill
+    }, { headers: cors })
   }
 
   // [API MỚI] Xóa hàng loạt đơn hàng lỗi (Dùng cho Tool Python oms_clean_unmapped_orders)
@@ -267,7 +284,7 @@ export async function handleOrderWorkerRoutes(request, env, ctx, cors, url, deps
         await env.DB.prepare(`DELETE FROM orders_v2 WHERE order_id IN (${placeholders})`).bind(...chunk).run()
       }
       
-      console.log(`[BULK DELETE] Đã xóa thành công ${order_ids.length} đơn hàng lỗi khỏi Database.`)
+      console.info(`[BULK DELETE] Đã xóa thành công ${order_ids.length} đơn hàng lỗi khỏi Database.`)
       return Response.json({ status: "ok", count: order_ids.length }, { headers: cors })
     } catch (e) {
       console.error(`[BULK DELETE] Lỗi Server: ${e.message}`);

@@ -131,11 +131,10 @@ function isBrowserHelperWritable(conversation = state.activeConversation) {
   return ['zalo', 'whatsapp'].includes(channel) && sync === 'browser_helper' && send !== 'manual_only'
 }
 
-export function isSocialLocalBridge(conversation = state.activeConversation) {
+export function isZaloLocalHelper(conversation = state.activeConversation) {
   const channel = String(conversation?.channel || '').toLowerCase()
-  const send = String(conversation?.send_capability || '').toLowerCase()
   const sync = String(conversation?.sync_capability || '').toLowerCase()
-  return channel === 'zalo' && sync === 'browser_helper' && send === 'bridge'
+  return channel === 'zalo' && sync === 'browser_helper'
 }
 
 export function isManualOnly(conversation = state.activeConversation) {

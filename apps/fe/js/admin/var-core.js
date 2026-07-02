@@ -18,9 +18,9 @@ function formatVnd(value) {
 
 function statusBadge(status) {
   const badges = {
-    MAPPED: '<span class="variation-chip" style="background:#dcfce7;color:#16a34a;">Đã liên kết</span>',
-    UNMAPPED: '<span class="variation-chip" style="background:#fef3c7;color:#b45309;">Chưa liên kết</span>',
-    IGNORED: '<span class="variation-chip" style="background:#f3f4f6;color:#64748b;">Bỏ qua</span>'
+    MAPPED: '<span class="variation-chip variation-chip-mapped">Đã liên kết</span>',
+    UNMAPPED: '<span class="variation-chip variation-chip-unmapped">Chưa liên kết</span>',
+    IGNORED: '<span class="variation-chip variation-chip-ignored">Bỏ qua</span>'
   };
   return badges[status] || escapeHtml(status || '');
 }
@@ -34,7 +34,7 @@ window.getSelectedVariationIds = selectedVariationIds;
 
 window.loadVariations = async function() {
   const container = document.getElementById('var-list-wrapper') || document.getElementById('variationsTable');
-  if (container) container.innerHTML = '<p style="text-align:center;color:#64748b;padding:32px">Đang tải dữ liệu đa sàn...</p>';
+  if (container) container.innerHTML = '<p class="variation-loading">Đang tải dữ liệu đa sàn...</p>';
 
   try {
     const variationPromise = fetch(API + '/api/sync-variations?t=' + Date.now()).then(r => r.json());
@@ -151,10 +151,10 @@ window.renderVariations = function(page = 1) {
           try {
             const items = JSON.parse(v.mapped_items || '[]');
             mappedHtml = items.length > 0
-              ? items.map(i => `<code style="font-size:11px;background:#dcfce7;padding:3px 7px;border-radius:6px;color:#15803d;font-weight:700">${escapeHtml(i.qty)} x ${escapeHtml(i.sku)}</code>`).join(' + ')
-              : `<code style="font-size:11px;background:#dcfce7;padding:3px 7px;border-radius:6px;color:#15803d;font-weight:700">${escapeHtml(v.internal_sku)}</code>`;
+              ? items.map(i => `<code class="variation-map-code">${escapeHtml(i.qty)} x ${escapeHtml(i.sku)}</code>`).join(' + ')
+              : `<code class="variation-map-code">${escapeHtml(v.internal_sku)}</code>`;
           } catch (e) {
-            mappedHtml = `<code style="font-size:11px;background:#dcfce7;padding:3px 7px;border-radius:6px;color:#15803d;font-weight:700">${escapeHtml(v.internal_sku)}</code>`;
+            mappedHtml = `<code class="variation-map-code">${escapeHtml(v.internal_sku)}</code>`;
           }
         }
 
@@ -171,35 +171,35 @@ window.renderVariations = function(page = 1) {
             <div>
               <div class="variation-name">${escapeHtml(v.variation_name) || 'Mặc định'}</div>
               <div class="variation-code">Mã sàn: ${escapeHtml(v.platform_sku) || '-'}</div>
-              <div style="margin-top:5px;">${statusBadge(v.map_status)}</div>
+              <div class="variation-inline-status">${statusBadge(v.map_status)}</div>
             </div>
             <div class="variation-metric">
               <span class="label">Giá gốc</span>
-              <strong style="color:#64748b;text-decoration:${hasDiscount ? 'line-through' : 'none'};">${priceFormatted}</strong>
+              <strong class="variation-price-original ${hasDiscount ? 'is-discounted' : ''}">${priceFormatted}</strong>
             </div>
             <div class="variation-metric">
-              <span class="label" style="color:#ef4444;">Giá KM</span>
-              <strong style="color:#ef4444;">${discountFormatted !== '0đ' ? discountFormatted : '-'}</strong>
+              <span class="label variation-price-discount-label">Giá KM</span>
+              <strong class="variation-price-discount">${discountFormatted !== '0đ' ? discountFormatted : '-'}</strong>
             </div>
             <div class="variation-metric">
               <span class="label">Tồn kho</span>
-              <strong style="color:#2563eb;">${stockStr}</strong>
+              <strong class="variation-stock-value">${stockStr}</strong>
             </div>
             <div class="variation-actions" onclick="event.stopPropagation()">
               ${v.map_status === 'MAPPED' ? `
-                <div style="font-size:11px;margin-bottom:2px;">${mappedHtml}</div>
+                <div class="variation-actions-note">${mappedHtml}</div>
                 <div class="variation-actions-row">
-                  <button onclick="resetVarMap(${v.id})" style="background:#fee2e2;color:#dc2626;border-color:#fca5a5;">Hủy map</button>
-                  <button onclick="openEditVarModal(${v.id})" style="background:#fef3c7;color:#d97706;border-color:#fde047;">Sửa</button>
+                  <button class="variation-action-btn variation-action-danger" onclick="resetVarMap(${v.id})">Hủy map</button>
+                  <button class="variation-action-btn variation-action-warning" onclick="openEditVarModal(${v.id})">Sửa</button>
                 </div>
               ` : `
                 <div class="variation-actions-row">
-                  <button onclick="openQuickMapModal('${v.id}', '${escapeHtml(v.platform_sku)}')" style="background:#3b82f6;color:white;">Map</button>
-                  <button onclick="copyToInternalSku(${v.id})" style="background:#10b981;color:white;">Copy NB</button>
+                  <button class="variation-action-btn variation-action-primary" onclick="openQuickMapModal('${v.id}', '${escapeHtml(v.platform_sku)}')">Map</button>
+                  <button class="variation-action-btn variation-action-success" onclick="copyToInternalSku(${v.id})">Copy NB</button>
                 </div>
                 <div class="variation-actions-row">
-                  <button onclick="ignoreVar(${v.id})" style="background:#f1f5f9;color:#475569;border-color:#cbd5e1;">Bỏ qua</button>
-                  <button onclick="openEditVarModal(${v.id})" style="background:#f59e0b;color:white;">Sửa</button>
+                  <button class="variation-action-btn variation-action-ghost" onclick="ignoreVar(${v.id})">Bỏ qua</button>
+                  <button class="variation-action-btn variation-action-warning" onclick="openEditVarModal(${v.id})">Sửa</button>
                 </div>
               `}
             </div>
@@ -209,23 +209,23 @@ window.renderVariations = function(page = 1) {
       return `
         <div class="variation-card">
           <div class="variation-parent-row" onclick="toggleVarGroup('${parent.key}')">
-            <img src="${parent.image_url || 'https://placehold.co/60x60?text=No+Img'}" style="width:48px;height:48px;border-radius:6px;object-fit:cover;border:1px solid #cbd5e1;background:#f8fafc;">
-            <div style="min-width:0;">
-              <div style="font-weight:800;color:#0f172a;font-size:14px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;" title="${escapeHtml(parent.product_name)}">${escapeHtml(parent.product_name) || 'Sản phẩm không tên'}</div>
-              <div style="display:flex;gap:6px;margin-top:6px;align-items:center;flex-wrap:wrap;">
-                <span class="variation-chip" style="background:#f1f5f9;color:#475569;text-transform:uppercase;">${escapeHtml(parent.platform)} - ${escapeHtml(parent.shop)}</span>
-                <span class="variation-chip" style="background:#e0e7ff;color:#4338ca;">${parent.variations.length} phân loại</span>
+            <img class="variation-parent-image" src="${parent.image_url || 'https://placehold.co/60x60?text=No+Img'}">
+            <div class="variation-parent-content">
+              <div class="variation-parent-name" title="${escapeHtml(parent.product_name)}">${escapeHtml(parent.product_name) || 'Sản phẩm không tên'}</div>
+              <div class="variation-parent-meta">
+                <span class="variation-chip variation-chip-platform">${escapeHtml(parent.platform)} - ${escapeHtml(parent.shop)}</span>
+                <span class="variation-chip variation-chip-count">${parent.variations.length} phân loại</span>
               </div>
             </div>
             <div class="variation-stock-summary">
               Tổng tồn
               <strong>${parent.total_stock}</strong>
             </div>
-            <div style="text-align:right;color:#64748b;">
-              <span id="icon-${parent.key}" style="font-size:12px;transition:transform 0.3s;display:inline-block;">▼</span>
+            <div class="variation-expand-cell">
+              <span id="icon-${parent.key}" class="variation-expand-icon">▼</span>
             </div>
           </div>
-          <div id="vars-${parent.key}" style="display:none;border-top:1px solid #e2e8f0;">
+          <div id="vars-${parent.key}" class="variation-children is-collapsed">
             ${childHtml}
           </div>
         </div>`;
@@ -238,7 +238,7 @@ window.renderVariations = function(page = 1) {
     if (paginationWrap) {
       paginationWrap.innerHTML = `
         <button class="btn-outline" onclick="renderVariations(${window.currentVarPage - 1})" ${window.currentVarPage === 1 ? 'disabled' : ''}>Trang trước</button>
-        <span style="padding:8px 14px;background:#eff6ff;color:#2563eb;border-radius:8px;font-weight:700;font-size:13px;border:1px solid #bfdbfe;">Trang ${window.currentVarPage} / ${totalPages} - ${totalItems} sản phẩm</span>
+        <span class="variation-pagination-status">Trang ${window.currentVarPage} / ${totalPages} - ${totalItems} sản phẩm</span>
         <button class="btn-outline" onclick="renderVariations(${window.currentVarPage + 1})" ${window.currentVarPage === totalPages ? 'disabled' : ''}>Trang sau</button>
       `;
     }
@@ -253,8 +253,8 @@ window.toggleVarGroup = function(key) {
   const el = document.getElementById('vars-' + key);
   const icon = document.getElementById('icon-' + key);
   if (!el) return;
-  const open = el.style.display === 'none';
-  el.style.display = open ? 'block' : 'none';
+  const open = el.classList.contains('is-collapsed');
+  el.classList.toggle('is-collapsed', !open);
   if (icon) icon.style.transform = open ? 'rotate(180deg)' : 'rotate(0deg)';
 };
 

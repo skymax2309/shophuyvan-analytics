@@ -1,5 +1,5 @@
 import { chatApi, localHelperApi, whatsappHelperApi, zaloHelperApi } from './api.js'
-import { isSocialLocalBridge, mergeMessages, setState, state } from './state.js?v=chat-side-panels-sort-20260612a'
+import { isZaloLocalHelper, mergeMessages, setState, state } from './state.js?v=chat-side-panels-sort-20260612a'
 import { renderAll } from './render.js?v=chat-side-panels-sort-20260612a'
 import { registerChatServiceWorker, shouldShowChatNotification } from './notifications.js?v=chat-side-panels-sort-20260612a'
 import { showToast } from './toast.js'
@@ -329,7 +329,7 @@ export async function syncConversation(conversation = state.activeConversation, 
   })
   renderAll()
   try {
-    const result = isSocialLocalBridge(conversation)
+    const result = isZaloLocalHelper(conversation)
       ? await postZaloHistorySync(conversation)
       : isWhatsappConversation(conversation)
       ? await postWhatsappHelperSync(conversation)
@@ -363,14 +363,14 @@ export async function syncConversation(conversation = state.activeConversation, 
 export async function syncChannel(channel) {
   if (state.syncBusy) return
   if (String(channel || '').toLowerCase() === 'zalo') {
-    const zaloRows = state.conversations.filter(item => item.channel === 'zalo' && isSocialLocalBridge(item))
+    const zaloRows = state.conversations.filter(item => item.channel === 'zalo' && isZaloLocalHelper(item))
     if (!zaloRows.length) return showToast('Chưa có hội thoại Zalo để đồng bộ.', 'error')
     const targets = new Map()
     for (const row of zaloRows) {
       const key = `${row.channel}:${row.shop_id || row.shop || row.id}`
       if (!targets.has(key)) targets.set(key, row)
     }
-    if (state.activeConversation?.channel === 'zalo' && isSocialLocalBridge(state.activeConversation)) {
+    if (state.activeConversation?.channel === 'zalo' && isZaloLocalHelper(state.activeConversation)) {
       targets.set(`zalo:${state.activeConversation.shop_id || state.activeConversation.shop || state.activeConversation.id}`, state.activeConversation)
     }
     setState({

@@ -54,6 +54,14 @@ export function diagnoseCapabilityIssue(env = {}, conversation = {}) {
     ], { capability, last_error_code: lastErrorCode, last_error_message: lastErrorMessage })
   }
   if (capability.sync_capability === 'browser_helper' && (lastSyncedMinutesAgo === null || lastSyncedMinutesAgo > 5)) {
+    if (channel === 'zalo') {
+      return diagnostic(channel, 'zalo_local_helper_not_running', lastSyncedMinutesAgo, 'Kiểm tra Zalo local helper, ZCA sidecar và cầu nối Chat Worker trên máy.', [
+        'Mở Cài đặt Chat/AI > Kênh chat > Zalo.',
+        'Kiểm tra cổng 8794, trạng thái ZCA sidecar và tài khoản Zalo đã đăng nhập.',
+        'Xác nhận helper local đã nối Chat Worker và sidecar không bị dừng.',
+        'Bấm đồng bộ lại lịch sử sau khi helper local hoạt động ổn định.'
+      ], { capability })
+    }
     if (channel === 'whatsapp') {
       return diagnostic(channel, 'browser_helper_not_running', lastSyncedMinutesAgo, 'Kiểm tra chương trình WhatsApp local và cầu nối Chat chung trên máy đang bật.', [
         'Mở Cài đặt Chat/AI > Kênh chat > WhatsApp.',
@@ -134,6 +142,13 @@ export function defaultChatCapability(env = {}, channelValue = '') {
     return {
       shop_chat_mode: 'browser_helper',
       send_capability: 'none',
+      sync_capability: 'browser_helper'
+    }
+  }
+  if (channel === 'zalo') {
+    return {
+      shop_chat_mode: 'browser_helper',
+      send_capability: 'manual_only',
       sync_capability: 'browser_helper'
     }
   }

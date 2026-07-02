@@ -18,6 +18,8 @@ import {
   uploadShopeeReturnShippingProof
 } from '../api/index.js'
 import { loadReturnReverseLedgerSummary } from '../../core/returns/reverse-core.js'
+import { collectOrderScanCodes } from '../../core/orders/scan-code-core.js'
+import { mutateOrderWorkflowState } from '../../core/orders/status-mutation-core.js'
 import { createReturnComplaintHandlers } from './complaints.js'
 
 function json(data, cors, status = 200) {
@@ -197,18 +199,24 @@ function returnOrderPayload(row = {}) {
 }
 
 async function findReturnOrderByScan(env, code) {
-  const scanCode = cleanText(code)
-  if (!scanCode) return null
+  const scanCodes = collectOrderScanCodes(code)
+  if (!scanCodes.length) return null
+  const upperCodes = scanCodes.map(value => value.toUpperCase())
+  const placeholders = upperCodes.map(() => '?').join(', ')
   return env.DB.prepare(`
     SELECT order_id, platform, shop, oms_status, shipping_status, order_type,
            tracking_number, shipping_carrier, return_received_at, return_received_by, return_received_note
     FROM orders_v2
-    WHERE order_id = ?
-       OR UPPER(TRIM(COALESCE(tracking_number, ''))) = UPPER(TRIM(?))
-    ORDER BY CASE WHEN order_id = ? THEN 0 ELSE 1 END,
+    WHERE UPPER(TRIM(COALESCE(order_id, ''))) IN (${placeholders})
+       OR UPPER(TRIM(COALESCE(tracking_number, ''))) IN (${placeholders})
+    ORDER BY CASE
+             WHEN UPPER(TRIM(COALESCE(order_id, ''))) = ? THEN 0
+             WHEN UPPER(TRIM(COALESCE(tracking_number, ''))) = ? THEN 1
+             ELSE 2
+             END,
              datetime(COALESCE(NULLIF(oms_updated_at, ''), NULLIF(order_date, ''), '1970-01-01')) DESC
     LIMIT 1
-  `).bind(scanCode, scanCode, scanCode).first()
+  `).bind(...upperCodes, ...upperCodes, upperCodes[0], upperCodes[0]).first()
 }
 
 async function listReturnReceiveOrders(env, options = {}) {
@@ -330,17 +338,34 @@ async function receiveReturnByScan(env, options = {}) {
   const note = cleanText(options.note)
   const alreadyReceived = !!receivedLike(row)
   if (!alreadyReceived) {
-    await env.DB.prepare(`
-      UPDATE orders_v2
-      SET oms_status = 'RETURN',
-          order_type = 'return',
-          shipping_status = 'LOGISTICS_RETURN_PACKAGE_RECEIVED',
-          return_received_at = datetime('now', '+7 hours'),
-          return_received_by = ?,
-          return_received_note = ?,
-          oms_updated_at = datetime('now', '+7 hours')
-      WHERE order_id = ?
-    `).bind(operator, note, row.order_id).run()
+    const mutation = await mutateOrderWorkflowState(env, {
+      orderId: row.order_id,
+      source: 'returns.receiveReturnByScan',
+      reason: 'warehouse_receive_return_scan',
+      requested: {
+        oms_status: 'RETURN',
+        shipping_status: 'LOGISTICS_RETURN_PACKAGE_RECEIVED'
+      },
+      extraColumns: {
+        return_received_by: operator,
+        return_received_note: note
+      },
+      extraRawSets: [
+        "return_received_at = datetime('now', '+7 hours')"
+      ],
+      metadata: {
+        scan_code: scanCode,
+        operator,
+        note
+      }
+    })
+    if (!mutation.ok) {
+      return {
+        status: mutation.status === 'blocked' ? 'blocked' : 'error',
+        error: mutation.reason || mutation.error || 'Không xác nhận được hàng hoàn.',
+        order: returnOrderPayload(row)
+      }
+    }
   }
 
   await env.DB.prepare(`

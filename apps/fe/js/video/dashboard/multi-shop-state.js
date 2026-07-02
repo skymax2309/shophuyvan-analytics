@@ -433,15 +433,10 @@ async function fetchJson(url, options) {
 
 // Tab đóng gói giữ lại luồng cũ để shop không có API vẫn có nơi tra cứu video thực tế.
 function renderTabState() {
-  document.querySelectorAll('[data-video-tab]').forEach(button => {
-    button.classList.toggle('active', cleanText(button.dataset.videoTab) === state.activeTab)
-  })
   const center = document.getElementById('videoCenterTab')
-  const packing = document.getElementById('videoPackingTab')
   const subtabSwitch = document.getElementById('videoSubtabSwitch')
-  if (center) center.hidden = state.activeTab !== 'center'
-  if (packing) packing.hidden = state.activeTab !== 'packing'
-  if (subtabSwitch) subtabSwitch.hidden = state.activeTab !== 'center'
+  if (center) center.hidden = false
+  if (subtabSwitch) subtabSwitch.hidden = false
   renderSubtabState()
 }
 

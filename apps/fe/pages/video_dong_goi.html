@@ -1,0 +1,71 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Video đóng gói | ShopHuyVan</title>
+  <link rel="stylesheet" href="../css/video/video-dashboard.css?v=video-multishop-split-20260531b">
+  <link rel="stylesheet" href="../css/video/video-dark-owner.css?v=video-dark-owner-20260701a">
+  <script src="../js/auth/auth-guard.js?v=account-widget-20260506"></script>
+</head>
+<body class="video-body video-packing-page">
+  <div class="video-shell">
+    <header class="video-topbar">
+      <div class="video-topbar-head">
+        <div class="video-title-wrap">
+          <a class="video-back-link" href="oms-dashboard.html">CCTV › Video đóng gói</a>
+          <span class="video-eyebrow">Packing Video Library</span>
+          <h1>Video đóng gói</h1>
+          <p>
+            Tra cứu nhanh video theo mã đơn hoặc vận đơn, kiểm tra tem và mở lại bằng chứng đóng gói
+            mà không lẫn với Trung tâm video sàn.
+          </p>
+        </div>
+        <div class="video-actions-row">
+          <a class="video-link-btn" href="cctv_packing.html">Mở ghi hình</a>
+          <a class="video-link-btn" href="scan-qr.html">Mở quét mã QR</a>
+          <a class="video-link-btn" href="dashboard_video.html">Về Trung tâm video</a>
+        </div>
+      </div>
+    </header>
+
+    <main class="video-main">
+      <section class="video-panel">
+        <div class="video-panel-head">
+          <div>
+            <h2>Kho video đóng gói</h2>
+            <p class="video-panel-help">
+              Luồng này chỉ đọc video đóng gói nội bộ theo đơn hàng. Không dùng để quản lý video sàn,
+              không trộn với thư viện video Shopee/Lazada.
+            </p>
+          </div>
+        </div>
+
+        <div class="video-form-grid two">
+          <div class="video-field">
+            <label for="packingSearchInput">Tìm theo mã đơn / từ khóa</label>
+            <input id="packingSearchInput" type="text" placeholder="Ví dụ: 250506...">
+          </div>
+          <div class="video-field">
+            <label>Thao tác</label>
+            <div class="video-actions-row">
+              <button id="packingVerifyBtn" class="video-btn secondary" type="button">Kiểm tra mã đóng gói</button>
+              <button id="packingSearchBtn" class="video-btn" type="button">Tải video đóng gói</button>
+            </div>
+          </div>
+        </div>
+
+        <div id="packingScanStatus" class="video-status-box compact video-stack-gap-sm">
+          Quét hoặc nhập mã đơn để kiểm tra đơn, tem và video trước khi đóng gói.
+        </div>
+
+        <div id="packingVideoList" class="video-packing-list video-stack-gap">
+          <div class="video-empty"><strong>Nhập hoặc quét mã để tải kho video đóng gói.</strong></div>
+        </div>
+      </section>
+    </main>
+  </div>
+
+  <script src="../js/cctv-packing/video-library.js?v=video-packing-20260701a"></script>
+</body>
+</html>

@@ -1,0 +1,7 @@
+@media (max-width:759px){
+  .ads-rule-card .ads-input-suffix,.ads-rules-step .ads-input-suffix{grid-template-columns:minmax(0,1fr) auto}
+  .ads-rule-card .ads-input-suffix span,.ads-rules-step .ads-input-suffix span{grid-column:1 / -1}
+  .ads-rule-card .ads-input-suffix input,.ads-rules-step .ads-input-suffix input{text-align:left}
+  .ads-rule-card .ads-input-suffix em,.ads-rules-step .ads-input-suffix em{text-align:right}
+  .ads-rule-card .ads-user-toggle-row,.ads-rules-step .ads-user-toggle-row{grid-template-columns:1fr!important}
+}

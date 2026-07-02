@@ -1,0 +1,183 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta name="theme-color" content="#071321">
+  <title>Train AI nội bộ | ShopHuyVan</title>
+  <link rel="manifest" href="../manifest.webmanifest">
+  <link rel="icon" href="../icons/shophuyvan-icon.svg" type="image/svg+xml">
+  <link rel="apple-touch-icon" href="../icons/shophuyvan-icon.svg">
+  <link rel="stylesheet" href="../css/theme/shophuyvan-design-tokens.css?v=ui-phase0-20260628">
+  <link rel="stylesheet" href="../css/theme/shv-workspace-shell.css?v=workspace-shell-20260628b">
+  <link rel="stylesheet" href="../css/features/chat-ai-playground/chat-ai-playground.css?v=chat-ai-playground-20260702c">
+  <script>
+    window.SHOPHUYVAN_CHAT_API_BASE = 'https://shophuyvan-chat-api.zacha030596.workers.dev'
+    window.SHOPHUYVAN_CORE_API_BASE = window.SHV_API || 'https://huyvan-worker-api.nghiemchihuy.workers.dev'
+    if (/^(localhost|127\.0\.0\.1)$/.test(location.hostname)) {
+      window.SHOPHUYVAN_CHAT_API_BASE = location.origin
+      window.SHOPHUYVAN_CORE_API_BASE = location.origin
+    }
+  </script>
+  <script src="../js/auth/auth-guard.js?v=chat-ai-playground-20260701a"></script>
+</head>
+<body class="shv-workspace-page shv-customer-workspace-page shv-chat-playground-page" data-shell-page="chat-ai-playground">
+  <div class="shv-workspace-shell">
+    <div class="shv-workspace-sidebar shv-workspace-sidebar-host" data-shell-sidebar></div>
+    <div class="shv-shell-overlay" data-shell-overlay></div>
+
+    <div class="shv-workspace-main">
+      <main class="playground-main">
+        <header class="playground-header">
+          <div class="playground-title-block">
+            <p class="playground-breadcrumb">Khách hàng / Train AI nội bộ</p>
+            <h1>Hỏi AI và dạy luôn trên một màn hình</h1>
+            <p>Không cần đợi khách nhắn. Bạn chỉ cần gõ câu hỏi, xem AI trả lời, sửa lại nếu cần rồi bấm lưu để lần sau AI dùng luôn.</p>
+          </div>
+          <div class="playground-header-actions">
+            <div data-account-widget-host></div>
+            <a class="playground-btn secondary" href="/pages/chat-cskh.html">Mở Chat/CSKH</a>
+            <a class="playground-btn ghost" href="/settings.html">Cài đặt AI</a>
+            <button class="playground-btn ghost" type="button" id="playgroundReloadBtn">Làm mới</button>
+            <button class="shv-shell-mobile-toggle playground-btn ghost" type="button" data-shell-toggle aria-label="Mở điều hướng">☰</button>
+          </div>
+        </header>
+
+        <section class="playground-grid">
+          <section class="playground-card">
+            <div class="playground-card-head">
+              <div>
+                <h2>1. Dạy &amp; test nhanh</h2>
+                <p>Gõ câu hỏi trước. Nếu muốn, chọn thêm sản phẩm hoặc đơn mẫu để AI hiểu đúng ngữ cảnh ngay trên màn này.</p>
+              </div>
+              <span id="playgroundScopeSummary" class="playground-badge muted">Mặc định: dùng chung toàn hệ thống</span>
+            </div>
+
+            <label class="playground-field">
+              <span>Câu hỏi muốn AI trả lời</span>
+              <textarea id="playgroundQuestion" rows="7" placeholder="Ví dụ: Mẫu này còn hàng không, nếu khách hỏi thì trả lời sao?"></textarea>
+            </label>
+
+            <div class="playground-form-grid">
+              <label class="playground-field">
+                <span>Kênh chat</span>
+                <select id="playgroundChannel">
+                  <option value="shopee">Shopee</option>
+                  <option value="lazada">Lazada</option>
+                  <option value="tiktok">TikTok</option>
+                  <option value="zalo">Zalo</option>
+                  <option value="facebook">Facebook</option>
+                </select>
+              </label>
+            </div>
+
+            <section class="playground-context-card">
+              <div class="playground-context-copy">
+                <strong>Ngữ cảnh để AI hiểu đúng</strong>
+                <p>Bạn có thể gõ gần đúng rồi chọn nhanh. Không bắt buộc phải có tin khách thật mới dạy AI.</p>
+              </div>
+              <div class="playground-form-grid playground-context-grid">
+                <label class="playground-field">
+                  <span>Chọn nhanh sản phẩm (không bắt buộc)</span>
+                  <input id="playgroundProductSearch" type="text" placeholder="Gõ SKU hoặc tên sản phẩm">
+                  <div id="playgroundProductSelected" class="playground-selected" hidden></div>
+                  <div id="playgroundProductResults" class="playground-search-results" hidden></div>
+                </label>
+                <label class="playground-field">
+                  <span>Chọn nhanh đơn mẫu (không bắt buộc)</span>
+                  <input id="playgroundOrderSearch" type="text" placeholder="Gõ mã đơn, khách hàng hoặc mã vận đơn">
+                  <div id="playgroundOrderSelected" class="playground-selected" hidden></div>
+                  <div id="playgroundOrderResults" class="playground-search-results" hidden></div>
+                </label>
+              </div>
+            </section>
+
+            <div class="playground-advanced-row">
+              <button class="playground-link-btn" type="button" id="playgroundScopeToggle">Chỉ áp dụng riêng cho 1 shop</button>
+            </div>
+            <section id="playgroundScopePanel" class="playground-scope-panel" hidden>
+              <label class="playground-field" id="playgroundShopField">
+                <span>Khóa riêng shop (chỉ dùng khi thật sự cần)</span>
+                <input id="playgroundShopId" type="text" placeholder="Ví dụ: chihuy2309">
+                <small class="playground-field-note">Nếu để trống, AI vẫn học theo dạng dùng chung toàn hệ thống.</small>
+              </label>
+            </section>
+
+            <div class="playground-actions">
+              <button class="playground-btn primary" type="button" id="askAiBtn">Hỏi AI ngay</button>
+              <button class="playground-btn ghost" type="button" id="clearFormBtn">Xóa nhanh</button>
+            </div>
+            <div id="playgroundAskStatus" class="playground-inline-status" data-tone="muted">Chưa hỏi AI trong lượt này.</div>
+          </section>
+
+          <section class="playground-card">
+            <div class="playground-card-head">
+              <div>
+                <h2>2. Xem và sửa câu trả lời</h2>
+                <p>Nếu thấy chưa đúng ý, sửa trực tiếp ở đây rồi mới lưu dạy AI.</p>
+              </div>
+              <div class="playground-badges">
+                <span id="playgroundAnswerBadge" class="playground-badge muted">Chưa có câu trả lời</span>
+                <span id="playgroundAnswerSource" class="playground-badge">Nguồn trả lời sẽ hiện ở đây</span>
+              </div>
+            </div>
+            <label class="playground-field">
+              <span>AI trả lời</span>
+              <textarea id="playgroundAnswer" rows="10" placeholder="AI sẽ trả lời ở đây, bạn có thể sửa lại trước khi lưu."></textarea>
+            </label>
+            <label class="playground-field">
+              <span>Gợi nhớ nội bộ (không bắt buộc)</span>
+              <input id="playgroundIntent" type="text" placeholder="Ví dụ: tồn kho chung, trả lời khi đơn đang giao, mẫu đèn 40cm">
+            </label>
+            <div class="playground-actions">
+              <button class="playground-btn good" type="button" id="saveKnowledgeBtn">Lưu dạy AI dùng luôn</button>
+              <button class="playground-btn secondary" type="button" id="retestAiBtn">Test lại</button>
+            </div>
+            <div id="playgroundSaveStatus" class="playground-inline-status" data-tone="muted">Khi bạn bấm lưu, câu này sẽ vào bộ nhớ AI ngay.</div>
+          </section>
+        </section>
+
+        <section class="playground-card playground-reason-card">
+          <div class="playground-card-head playground-card-head-compact">
+            <div>
+              <h2>3. Vì sao AI trả lời như vậy</h2>
+              <p id="playgroundReasonSummary">Chưa test nên chưa có gì để giải thích. Bấm xem chi tiết nếu bạn cần kiểm tra kỹ hơn.</p>
+            </div>
+            <button class="playground-link-btn" type="button" id="playgroundReasonToggle" aria-expanded="false">Xem chi tiết</button>
+          </div>
+          <div id="playgroundReasonDetails" class="playground-reason-list" hidden>
+            <div class="playground-reason-item">
+              <span>Tri thức</span>
+              <strong id="playgroundReasonKnowledge">Chưa test nên chưa biết AI đã có câu đủ gần hay chưa.</strong>
+            </div>
+            <div class="playground-reason-item">
+              <span>Chính sách</span>
+              <strong id="playgroundReasonPolicy">Chưa test nên chưa biết lượt này có qua được lớp an toàn hay không.</strong>
+            </div>
+            <div class="playground-reason-item">
+              <span>Kênh gửi</span>
+              <strong id="playgroundReasonChannel">Chưa test nên chưa xác định được kênh này tự động được hay phải gửi tay.</strong>
+            </div>
+          </div>
+        </section>
+
+        <section class="playground-card playground-recent-card">
+          <div class="playground-card-head">
+            <div>
+              <h2>4. Các câu đã dạy gần đây</h2>
+              <p>Bấm vào một dòng để nạp lại, sửa nhanh hoặc dùng làm mẫu dạy tiếp.</p>
+            </div>
+          </div>
+          <div id="playgroundRecentList" class="playground-recent-list"></div>
+          <div id="playgroundRecentStatus" class="playground-inline-status" data-tone="muted">Đang đọc các câu đã dạy gần đây...</div>
+        </section>
+      </main>
+    </div>
+  </div>
+
+  <div id="playgroundToast" class="playground-toast" hidden></div>
+
+  <script src="/layout/shell-loader.js" defer></script>
+  <script type="module" src="../js/features/chat-ai-playground/chat-ai-playground.js?v=chat-ai-playground-20260702c"></script>
+</body>
+</html>

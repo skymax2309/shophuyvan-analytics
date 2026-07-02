@@ -3,42 +3,24 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta name="theme-color" content="#071321">
   <title>Kho tri thức sản phẩm</title>
+  <link rel="stylesheet" href="../css/theme/shophuyvan-design-tokens.css?v=ui-phase0-20260628">
+  <link rel="stylesheet" href="../css/theme/shv-workspace-shell.css?v=workspace-shell-20260629-product">
   <link rel="stylesheet" href="../css/product-knowledge/product-knowledge.css?v=shv-knowledge-compact-20260624c">
-  <link rel="stylesheet" href="../css/product-ui/product-shell.css?v=operator-ui-standard-20260612e">
+  <link rel="stylesheet" href="../css/product-ui/product-shell.css?v=product-core-20260630b">
+  <link rel="stylesheet" href="../css/product-ui/product-hardening.css?v=product-core-20260630c">
   <script src="../js/auth/auth-guard.js?v=product-knowledge-20260612"></script>
 </head>
-<body class="product-page product-page-knowledge">
-  <div class="mobile-header">
-    <button class="mobile-menu-btn" aria-label="Mở menu" onclick="document.querySelector('.side-nav').classList.add('open'); document.querySelector('.sidebar-overlay').classList.add('show');">
-      <span aria-hidden="true">☰</span>
-    </button>
-    <span>Kho tri thức</span>
-  </div>
-  <div class="sidebar-overlay" onclick="document.querySelector('.side-nav').classList.remove('open'); document.querySelector('.sidebar-overlay').classList.remove('show');"></div>
+<body class="shv-workspace-page shv-product-workspace-page product-page product-page-knowledge" data-shell-page="product-knowledge">
+  <div class="shv-workspace-shell">
+    <div class="shv-workspace-sidebar shv-workspace-sidebar-host" data-shell-sidebar></div>
+    <div class="shv-shell-overlay" data-shell-overlay></div>
 
-  <div class="app-wrapper product-knowledge-wrapper">
-    <aside class="side-nav">
-      <div class="side-header">
-        <a href="profit-dashboard.html" aria-label="Trở về bảng điều khiển">‹</a>
-        <span>Sản phẩm</span>
-      </div>
-      <div class="side-menu product-nav-menu">
-        <div class="product-nav-section">Kho hàng</div>
-        <a href="sku.html" class="tab-btn"><span>Sản phẩm kho</span></a>
-        <a href="admin-products.html#variations" class="tab-btn"><span>Kết nối SKU đa sàn</span></a>
-        <a href="product-knowledge.html" class="tab-btn active"><span>Kho tri thức sản phẩm</span></a>
-        <div class="product-nav-section">Vận hành</div>
-        <a href="admin-products.html#publish" class="tab-btn"><span>Đăng sản phẩm đa sàn</span></a>
-        <a href="sku.html#combo" class="tab-btn"><span>Tạo combo</span></a>
-        <a href="admin-products.html#shops" class="tab-btn"><span>Kết nối và đồng bộ</span></a>
-      </div>
-    </aside>
-
-    <main class="pk-shell">
+    <div class="shv-workspace-main">
+    <section class="pk-shell">
       <header class="pk-header">
         <div class="pk-brand">
-          <a class="pk-back" href="admin-products.html#variations">← Sản phẩm</a>
           <div>
             <h1>Kho tri thức</h1>
             <p>Soạn, duyệt, tải ảnh và kiểm tra DNA trên cùng một màn hình.</p>
@@ -53,9 +35,10 @@
         </section>
 
         <div class="pk-header-actions">
+          <div class="pk-account-slot" data-account-widget-host aria-label="Tài khoản"></div>
+          <button class="shv-shell-mobile-toggle" type="button" data-shell-toggle aria-label="Mở điều hướng">☰</button>
           <button id="pkRefreshBtn" class="pk-btn ghost icon-btn" type="button" title="Làm mới" aria-label="Làm mới">↻</button>
           <button id="pkHeaderNewBtn" class="pk-btn primary" type="button">+ Nháp mới</button>
-          <div class="topbar-right pk-account-slot" aria-label="Tài khoản"></div>
         </div>
       </header>
 
@@ -69,13 +52,20 @@
             <div class="pk-filter pk-queue-filter">
               <label><span>SKU</span><input id="pkSkuFilter" type="search" placeholder="Tìm SKU"></label>
               <label><span>Mẫu</span><input id="pkModelFilter" type="search" placeholder="Tìm mẫu"></label>
-              <label class="wide"><span>Trạng thái</span>
+              <label><span>Trạng thái</span>
                 <select id="pkStatusFilter">
                   <option value="pending_review">Chờ duyệt</option>
                   <option value="draft">Nháp</option>
                   <option value="approved">Đã duyệt</option>
                   <option value="rejected">Bị từ chối</option>
                   <option value="all">Tất cả</option>
+                </select>
+              </label>
+              <label><span>Độ mới DNA</span>
+                <select id="pkStaleFilter">
+                  <option value="all">Tất cả</option>
+                  <option value="current">Đang khớp DNA</option>
+                  <option value="stale">Cần soạn lại</option>
                 </select>
               </label>
             </div>
@@ -150,7 +140,7 @@
             <label class="pk-reject-field"><span>Lý do từ chối</span><input id="pkRejectReasonInput" placeholder="Nhập khi từ chối"></label>
           </div>
 
-          <section class="pk-inline-help">
+          <section id="pkInlineHelp" class="pk-inline-help">
             <strong>Luồng duyệt:</strong> lưu nháp → gửi duyệt → phê duyệt. Ảnh được lưu làm bằng chứng và duyệt riêng ở cột bên phải.
           </section>
         </form>
@@ -207,12 +197,16 @@
           </section>
         </aside>
       </div>
-    </main>
+    </section>
+    </div>
   </div>
 
   <div id="pkToast" class="pk-toast" role="status" aria-live="polite"></div>
+  <script src="/layout/shell-loader.js?v=workspace-shell-20260702c" defer></script>
   <script src="../js/product-knowledge/product-knowledge-bundle.js?v=shv-bundle-facts-20260624a"></script>
-  <script src="../js/product-knowledge/product-knowledge.js?v=shv-knowledge-compact-20260624c"></script>
+  <script src="../js/product-knowledge/product-knowledge-meta.js?v=shv-knowledge-meta-20260702a"></script>
+  <script src="../js/product-knowledge/product-knowledge-lineage.js?v=shv-knowledge-lineage-20260702b"></script>
+  <script src="../js/product-knowledge/product-knowledge.js?v=shv-knowledge-lineage-20260702b"></script>
   <script src="../js/product-knowledge/product-knowledge-ui.js?v=shv-knowledge-compact-20260624c"></script>
 </body>
 </html>

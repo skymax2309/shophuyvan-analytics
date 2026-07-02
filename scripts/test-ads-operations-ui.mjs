@@ -26,7 +26,18 @@ const promotionUi = existsSync('apps/fe/js/dashboard/promotions.js')
       'apps/fe/js/dashboard/promotions-cleanup.js',
       'apps/fe/js/dashboard/promotions-actions.js'
     ].filter(existsSync).map(path => readFileSync(path, 'utf8')).join('\n')
-const css = readFileSync('apps/fe/css/ads/ads-page.css', 'utf8')
+const adsCss = [
+  'apps/fe/css/ads/ads-core.css',
+  'apps/fe/css/ads/ads-desktop.css',
+  'apps/fe/css/ads/ads-mobile.css',
+  'apps/fe/css/ads/ads-help.css'
+].map(path => readFileSync(path, 'utf8')).join('\n')
+const promotionCss = [
+  'apps/fe/css/features/promotions/promotions-core.css',
+  'apps/fe/css/features/promotions/promotions-desktop.css',
+  'apps/fe/css/features/promotions/promotions-mobile.css',
+  'apps/fe/css/features/promotions/promotions-flash-auto.css'
+].map(path => readFileSync(path, 'utf8')).join('\n')
 const dashboard = readFileSync('apps/worker-api/src/routes/ads/dashboard.js', 'utf8')
 const metrics = readFileSync('apps/worker-api/src/routes/ads/dashboard-metrics.js', 'utf8')
 const campaignCore = readFileSync('apps/worker-api/src/core/ads/campaign-guard-core.js', 'utf8')
@@ -180,15 +191,15 @@ assert(promotionBrowser.includes('marketplace_discounts'), 'Read-model phải đ
 assert(promotionBrowser.includes('marketplace_vouchers'), 'Read-model phải đọc Voucher Core.')
 assert(promotionBrowser.includes('marketplace_promotion_programs'), 'Read-model phải đọc Promotion Program Core.')
 
-assert(css.includes('@media (min-width:760px)'), 'CSS phải có tablet layout.')
-assert(css.includes('@media (min-width:1180px)'), 'CSS phải có desktop layout.')
-assert(css.includes('max-width:min(1480px,100%)'), 'Desktop phải có giới hạn chiều rộng ổn định theo container.')
-assert(css.includes('overflow-x:hidden'), 'Trang ADS không được tràn ngang body.')
-assert(css.includes('promo-module-grid'), 'CSS phải có layout module Khuyến mãi sàn.')
-assert(css.includes('promo-summary-grid'), 'CSS phải có summary Khuyến mãi sàn responsive.')
-assert(css.includes('.ads-num') && css.includes('font-variant-numeric:tabular-nums'), 'CSS phải có class số căn phải dùng tabular numbers.')
-assert(css.includes('.ads-user-task-grid{display:grid') && css.includes('overflow:visible'), 'Việc cần làm hôm nay không được dùng scrollbar nội bộ.')
-assert(css.includes('.ads-user-row-actions.compact'), 'Top SKU phải có action gọn trong cột riêng.')
+assert(adsCss.includes('@media (min-width:760px)'), 'CSS phải có tablet layout.')
+assert(adsCss.includes('@media (min-width:1180px)'), 'CSS phải có desktop layout.')
+assert(adsCss.includes('max-width:min(1480px,100%)'), 'Desktop phải có giới hạn chiều rộng ổn định theo container.')
+assert(adsCss.includes('.ads-num') && adsCss.includes('font-variant-numeric:tabular-nums'), 'CSS phải có class số căn phải dùng tabular numbers.')
+assert(adsCss.includes('.ads-user-task-grid{display:grid') && adsCss.includes('overflow:visible'), 'Việc cần làm hôm nay không được dùng scrollbar nội bộ.')
+assert(adsCss.includes('.ads-user-row-actions.compact'), 'Top SKU phải có action gọn trong cột riêng.')
+assert(promotionCss.includes('overflow-x:hidden'), 'Trang Khuyến mãi sàn không được tràn ngang body.')
+assert(promotionCss.includes('promo-module-grid'), 'CSS phải có layout module Khuyến mãi sàn.')
+assert(promotionCss.includes('promo-detail-summary'), 'CSS phải có summary Khuyến mãi sàn responsive.')
 
 const helpText = [
   sectionBetween(promotionUi, 'const PROMOTION_HELP_ITEMS =', '  function el(id)')

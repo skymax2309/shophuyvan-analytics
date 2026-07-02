@@ -1,4 +1,5 @@
-import { getKnowledgeById, recordProductEvent } from './product-core-workflow.js'
+import { recordProductEvent } from './product-core-event-core.js'
+import { getKnowledgeById } from './product-core-workflow.js'
 
 const MAX_SOURCE_FILE_BYTES = 10 * 1024 * 1024
 const SOURCE_TYPES = new Set([

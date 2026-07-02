@@ -14,7 +14,7 @@ window.loadIncomeLazadaTransactions = async function() {
   } finally {
     if (btn) {
       btn.disabled = false
-      btn.textContent = oldText || 'Tải transaction detail'
+      btn.textContent = oldText || 'Tải giao dịch'
     }
   }
 }
@@ -35,7 +35,7 @@ window.loadIncomeLazadaAccountTransactions = async function() {
   } finally {
     if (btn) {
       btn.disabled = false
-      btn.textContent = oldText || 'Tải account transactions'
+      btn.textContent = oldText || 'Tải giao dịch tài khoản'
     }
   }
 }
@@ -56,7 +56,7 @@ window.loadIncomeLazadaPayoutStatus = async function() {
   } finally {
     if (btn) {
       btn.disabled = false
-      btn.textContent = oldText || 'Tải payout status'
+      btn.textContent = oldText || 'Tải trạng thái chi trả'
     }
   }
 }
@@ -68,8 +68,8 @@ window.loadIncomeStatement = async function() {
   const summary = incomeEl('incomeStatementSummary')
   if (!statementId) {
     incomeState.statementRows = []
-    if (summary) summary.textContent = 'Thiếu income_statement_id'
-    if (tbody) tbody.innerHTML = '<tr><td colspan="7" class="income-detail-empty income-detail-error">Vui lòng nhập income_statement_id trước khi kiểm tra.</td></tr>'
+    if (summary) summary.textContent = 'Thiếu mã sao kê'
+    if (tbody) tbody.innerHTML = '<tr><td colspan="7" class="income-detail-empty income-detail-error">Vui lòng nhập mã sao kê trước khi kiểm tra.</td></tr>'
     return
   }
   const oldText = btn?.textContent || ''
@@ -82,12 +82,12 @@ window.loadIncomeStatement = async function() {
     renderIncomeStatementRows(data)
   } catch (error) {
     incomeState.statementRows = []
-    if (tbody) tbody.innerHTML = `<tr><td colspan="7" class="income-detail-empty income-detail-error">Không kiểm tra được income statement: ${incomeEscape(error.message)}</td></tr>`
-    if (summary) summary.textContent = 'Lỗi kiểm tra statement'
+    if (tbody) tbody.innerHTML = `<tr><td colspan="7" class="income-detail-empty income-detail-error">Không kiểm tra được sao kê: ${incomeEscape(error.message)}</td></tr>`
+    if (summary) summary.textContent = 'Lỗi kiểm tra sao kê'
   } finally {
     if (btn) {
       btn.disabled = false
-      btn.textContent = oldText || 'Kiểm tra statement'
+      btn.textContent = oldText || 'Kiểm tra sao kê'
     }
   }
 }
@@ -145,12 +145,12 @@ window.generateIncomeReport = async function() {
     }
   } catch (error) {
     incomeState.reportRows = []
-    if (tbody) tbody.innerHTML = `<tr><td colspan="6" class="income-detail-empty income-detail-error">Không tạo được income report: ${incomeEscape(error.message)}</td></tr>`
-    if (summary) summary.textContent = 'Lỗi tạo report'
+    if (tbody) tbody.innerHTML = `<tr><td colspan="6" class="income-detail-empty income-detail-error">Không tạo được báo cáo thu nhập: ${incomeEscape(error.message)}</td></tr>`
+    if (summary) summary.textContent = 'Lỗi tạo báo cáo'
   } finally {
     if (btn) {
       btn.disabled = false
-      btn.textContent = oldText || 'Tạo report'
+      btn.textContent = oldText || 'Tạo báo cáo'
     }
   }
 }
@@ -162,8 +162,8 @@ window.loadIncomeReport = async function() {
   const summary = incomeEl('incomeReportCheckSummary')
   if (!reportId) {
     incomeState.reportCheckRows = []
-    if (summary) summary.textContent = 'Thiếu income_report_id'
-    if (tbody) tbody.innerHTML = '<tr><td colspan="7" class="income-detail-empty income-detail-error">Vui lòng nhập income_report_id trước khi kiểm tra.</td></tr>'
+    if (summary) summary.textContent = 'Thiếu mã báo cáo'
+    if (tbody) tbody.innerHTML = '<tr><td colspan="7" class="income-detail-empty income-detail-error">Vui lòng nhập mã báo cáo trước khi kiểm tra.</td></tr>'
     return
   }
   const oldText = btn?.textContent || ''
@@ -176,12 +176,12 @@ window.loadIncomeReport = async function() {
     renderIncomeReportCheckRows(data)
   } catch (error) {
     incomeState.reportCheckRows = []
-    if (tbody) tbody.innerHTML = `<tr><td colspan="7" class="income-detail-empty income-detail-error">Không kiểm tra được income report: ${incomeEscape(error.message)}</td></tr>`
-    if (summary) summary.textContent = 'Lỗi kiểm tra report'
+    if (tbody) tbody.innerHTML = `<tr><td colspan="7" class="income-detail-empty income-detail-error">Không kiểm tra được báo cáo thu nhập: ${incomeEscape(error.message)}</td></tr>`
+    if (summary) summary.textContent = 'Lỗi kiểm tra báo cáo'
   } finally {
     if (btn) {
       btn.disabled = false
-      btn.textContent = oldText || 'Kiểm tra report'
+      btn.textContent = oldText || 'Kiểm tra báo cáo'
     }
   }
 }
@@ -214,12 +214,12 @@ window.generateIncomeStatement = async function() {
     }
   } catch (error) {
     incomeState.statementGenerateRows = []
-    if (tbody) tbody.innerHTML = `<tr><td colspan="7" class="income-detail-empty income-detail-error">Không tạo được income statement: ${incomeEscape(error.message)}</td></tr>`
-    if (summary) summary.textContent = 'Lỗi tạo statement'
+    if (tbody) tbody.innerHTML = `<tr><td colspan="7" class="income-detail-empty income-detail-error">Không tạo được sao kê thu nhập: ${incomeEscape(error.message)}</td></tr>`
+    if (summary) summary.textContent = 'Lỗi tạo sao kê'
   } finally {
     if (btn) {
       btn.disabled = false
-      btn.textContent = oldText || 'Tạo statement'
+      btn.textContent = oldText || 'Tạo sao kê'
     }
   }
 }

@@ -9,6 +9,11 @@ import {
   resolveOrderDataSource,
   SHOPEE_SELLER_CENTER_FALLBACK_SHOPS
 } from './order-data-source-resolver.js'
+import {
+  guardMarketplaceWorkflowRollback,
+  mutateOrderWorkflowState,
+  preserveMarketplaceWorkflowProgress
+} from './status-mutation-core.js'
 import { normalizeShopeeSellerCenterDetailPayload } from './shopee-seller-center-detail-normalize-core.js'
 
 export const SHOPEE_SELLER_CENTER_DETAIL_SOURCE = 'shopee_seller_center_detail'
@@ -475,17 +480,41 @@ export async function upsertShopeeSellerCenterDetail(env, payload = {}) {
     logisticsStatus: normalized.shipping_status_text
   })
   const unknownStatus = cleanText(mapped.reason).includes('Raw status chÆ°a cÃ³') || cleanText(mapped.shipping).toUpperCase() === 'UNKNOWN'
-  const statusChanged = [order.oms_status, order.shipping_status]
-    .map(cleanText)
-    .join('|') !== [mapped.oms, mapped.shipping].map(cleanText).join('|')
-  const nextStatusError = unknownStatus ? 'unknown_status' : ''
+  const requestedWorkflow = preserveMarketplaceWorkflowProgress(order, {
+    oms_status: mapped.oms,
+    shipping_status: mapped.shipping,
+    order_type: mapped.type
+  })
+  const workflowMutation = await mutateOrderWorkflowState(env, {
+    orderId: normalized.order_sn,
+    source: SHOPEE_SELLER_CENTER_DETAIL_SOURCE,
+    reason: 'seller_center_detail_sync',
+    requested: {
+      oms_status: requestedWorkflow.oms_status,
+      shipping_status: requestedWorkflow.shipping_status
+    },
+    guard: ({ row, next }) => guardMarketplaceWorkflowRollback(row, next),
+    metadata: {
+      seller_center_detail_id: normalized.seller_center_detail_id,
+      seller_center_detail_url: normalized.seller_center_detail_url,
+      raw_platform_status: normalized.raw_platform_status,
+      shipping_status_text: normalized.shipping_status_text
+    }
+  })
+  if (!workflowMutation.ok && workflowMutation.status !== 'blocked') {
+    return { status: 'error', error: 'workflow_mutation_failed', order_sn: normalized.order_sn, detail_error: workflowMutation.error || workflowMutation.reason || workflowMutation.status }
+  }
+  const effectiveWorkflow = workflowMutation.after || workflowMutation.before || {
+    oms_status: cleanText(order.oms_status),
+    shipping_status: cleanText(order.shipping_status)
+  }
+  const statusChanged = workflowMutation.status === 'applied'
+  const workflowBlockedReason = workflowMutation.status === 'blocked' ? cleanText(workflowMutation.reason) : ''
+  const nextStatusError = workflowBlockedReason || (unknownStatus ? 'unknown_status' : '')
 
   await env.DB.prepare(`
     UPDATE orders_v2
     SET
-      oms_status = ?,
-      shipping_status = ?,
-      order_type = ?,
       shipping_carrier = CASE WHEN ? != '' THEN ? ELSE shipping_carrier END,
       tracking_number = CASE WHEN ? != '' THEN ? ELSE tracking_number END,
       source_mode = 'browser_sync',
@@ -505,13 +534,9 @@ export async function upsertShopeeSellerCenterDetail(env, payload = {}) {
       status_changed_at = CASE WHEN ? THEN datetime('now', '+7 hours') ELSE status_changed_at END,
       status_touched_24h = 1,
       status_changed_count = COALESCE(status_changed_count, 0) + ?,
-      next_retry_at = '',
-      oms_updated_at = CASE WHEN ? THEN datetime('now', '+7 hours') ELSE oms_updated_at END
+      next_retry_at = ''
     WHERE order_id = ?
   `).bind(
-    mapped.oms,
-    mapped.shipping,
-    mapped.type,
     normalized.logistics_provider,
     normalized.logistics_provider,
     normalized.tracking_number,
@@ -524,10 +549,9 @@ export async function upsertShopeeSellerCenterDetail(env, payload = {}) {
     normalized.seller_order_detail_id,
     normalized.detail_url_source,
     normalized.detail_url_verified_at,
-    unknownStatus ? 'unknown_status' : 'ok',
+    workflowBlockedReason ? 'workflow_blocked' : (unknownStatus ? 'unknown_status' : 'ok'),
     nextStatusError,
     SHOPEE_SELLER_CENTER_DETAIL_SOURCE,
-    statusChanged ? 1 : 0,
     statusChanged ? 1 : 0,
     statusChanged ? 1 : 0,
     normalized.order_sn
@@ -555,7 +579,7 @@ export async function upsertShopeeSellerCenterDetail(env, payload = {}) {
   }
 
   return {
-    status: unknownStatus ? 'partial_error' : 'ok',
+    status: workflowBlockedReason || unknownStatus ? 'partial_error' : 'ok',
     source: SHOPEE_SELLER_CENTER_DETAIL_SOURCE,
     order_id: normalized.order_sn,
     order_sn: normalized.order_sn,
@@ -565,9 +589,10 @@ export async function upsertShopeeSellerCenterDetail(env, payload = {}) {
     detail_url_source: normalized.detail_url_source,
     detail_url_verified_at: normalized.detail_url_verified_at,
     raw_platform_status: normalized.raw_platform_status,
-    oms_status: mapped.oms,
-    shipping_status: mapped.shipping,
+    oms_status: cleanText(effectiveWorkflow.oms_status),
+    shipping_status: cleanText(effectiveWorkflow.shipping_status),
     status_changed: statusChanged,
+    workflow_blocked_reason: workflowBlockedReason,
     tracking_number: normalized.tracking_number,
     logistics_provider: normalized.logistics_provider,
     tracking_events_count: (normalized.tracking_events || []).length,

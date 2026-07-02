@@ -106,6 +106,11 @@ function toast(message, type = "ok") {
   }, 3500);
 }
 
+function openZaloManager(accountId = "") {
+  const target = accountId ? `${ZALO_HELPER}/?account=${encodeURIComponent(accountId)}` : `${ZALO_HELPER}/`;
+  return window.open(target, "_blank", "noopener,noreferrer");
+}
+
 function fmtTime(value) {
   if (!value) return "Chưa có";
   const parsed = new Date(value);
@@ -241,7 +246,7 @@ function fillSettings(aiStatus, notifications) {
   setHtml("geminiSavedStatus", `<span class="badge ${keyCount ? "ok" : "warn"}">Đã lưu ${keyCount}/5 key Gemini</span>`);
   setText(
     "learningStatus",
-    `Đã học ${state.stats?.knowledge_entries || 0} câu trả lời tốt. Tự trả lời sau ${$("autoReplyMinutes").value} phút khi đủ an toàn.`
+    `Đã lưu ${state.stats?.knowledge_entries || 0} câu trả lời tốt. AI sẽ tự trả lời sau ${$("autoReplyMinutes").value} phút khi đủ điều kiện.`
   );
   $("vapidKey").value = notifications.vapid_public_key || "";
   setText("pushCount", `${notifications.subscriptions || 0} thiết bị đang đăng ký`);
@@ -464,7 +469,7 @@ async function saveZaloAiConfig() {
 
   toast(
     mirrored
-      ? "Đã lưu nội dung và bật toàn bộ tính năng Zalo."
+      ? "Đã lưu nội dung và bật tự trả lời Zalo."
       : "Đã lưu trên website. Mở Zalo local rồi bấm lưu lại để đồng bộ mẫu câu.",
     mirrored ? "ok" : "warn"
   );
@@ -488,7 +493,7 @@ async function saveAgentConfig() {
     })
   });
   $("learningNotes").value = aiLearningNotes;
-  toast("Đã lưu cấu hình huấn luyện AI. Zalo vẫn ở chế độ nhân viên duyệt.");
+  toast("Đã lưu cách trả lời của AI. Các trường hợp thiếu dữ liệu vẫn chuyển nhân viên xử lý.");
   await loadAll();
 }
 
@@ -503,7 +508,10 @@ document.getElementById("tabs").onclick = (event) => {
 document.addEventListener("input", (event) => {
   if (["pollSeconds", "helperSeconds", "zaloScanSeconds"].includes(event.target.id)) updateRangeLabels();
   if (event.target.id === "keywordPreview") previewKeyword();
-  if (event.target.id === "resetConfirm") $("resetBtn").disabled = event.target.value !== "XAC NHAN";
+  if (event.target.id === "resetConfirm") {
+    const resetBtn = $("resetBtn");
+    if (resetBtn) resetBtn.disabled = event.target.value !== "XAC NHAN";
+  }
   if (["kbSearch", "kbStatusFilter"].includes(event.target.id)) renderKnowledge();
 });
 
@@ -523,6 +531,12 @@ document.addEventListener("click", async (event) => {
   if (keyword) {
     state.keywords = state.keywords.filter((item) => item !== keyword);
     renderKeywords();
+  }
+
+  const manageAccountId = event.target.dataset.zaloOpenManager;
+  if (manageAccountId !== undefined) {
+    const opened = openZaloManager(manageAccountId);
+    toast(opened ? "Đã mở trình quản lý tài khoản Zalo local" : "Trình duyệt đang chặn cửa sổ quản lý tài khoản Zalo", opened ? "ok" : "warn");
   }
 
   const accountId = event.target.dataset.zaloAccountAiOff;
@@ -615,13 +629,13 @@ $("saveZaloLocalBtn").onclick = () => withPending($("saveZaloLocalBtn"), async (
     method: "PATCH",
     body: JSON.stringify({ enabled: true, startOnBoot: true, autoReplyEnabled: true })
   });
-  toast("Đã lưu chu kỳ quét và bật các tính năng Zalo");
+  toast("Đã lưu chu kỳ quét và bật watchdog Zalo local");
   await loadAll();
 });
 
 $("addZaloAccountBtn").onclick = () => {
-  const opened = window.open(`${ZALO_HELPER}/`, "_blank", "noopener,noreferrer");
-  toast(opened ? "Đã mở trình quản lý để thêm tài khoản Zalo" : "Trình duyệt đang chặn cửa sổ thêm tài khoản Zalo", opened ? "ok" : "warn");
+  const opened = openZaloManager();
+  toast(opened ? "Đã mở trình quản lý tài khoản Zalo local" : "Trình duyệt đang chặn cửa sổ quản lý tài khoản Zalo", opened ? "ok" : "warn");
 };
 
 $("syncZaloHistoryBtn").onclick = () => withPending($("syncZaloHistoryBtn"), async () => {
@@ -698,25 +712,34 @@ $("testPushBtn").onclick = () => withPending($("testPushBtn"), async () => {
   setText("pushResult", `Đã gửi ${result.sent || 0}, lỗi ${result.failed || 0}`);
   toast("Đã test thông báo");
 });
-$("exportKbBtn").onclick = () => withPending($("exportKbBtn"), async () => {
-  const result = await api("/api/chat/settings/export", { method: "POST" });
-  toast(`Đã xuất ${result.key}`);
-});
-
-$("cleanupBtn").onclick = () => withPending($("cleanupBtn"), async () => {
-  await api("/api/chat/settings/cleanup", { method: "POST" });
-  toast("Đã dọn dữ liệu phụ trợ");
-  await loadAll();
-});
-
-$("resetBtn").onclick = () => withPending($("resetBtn"), async () => {
-  await api("/api/chat/settings/reset", {
-    method: "POST",
-    body: JSON.stringify({ confirm: "XAC NHAN" })
+const exportKbBtn = $("exportKbBtn");
+if (exportKbBtn) {
+  exportKbBtn.onclick = () => withPending(exportKbBtn, async () => {
+    const result = await api("/api/chat/settings/export", { method: "POST" });
+    toast(`Đã xuất ${result.key}`);
   });
-  toast("Đã reset cài đặt");
-  await loadAll();
-});
+}
+
+const cleanupBtn = $("cleanupBtn");
+if (cleanupBtn) {
+  cleanupBtn.onclick = () => withPending(cleanupBtn, async () => {
+    await api("/api/chat/settings/cleanup", { method: "POST" });
+    toast("Đã dọn dữ liệu phụ trợ");
+    await loadAll();
+  });
+}
+
+const resetBtn = $("resetBtn");
+if (resetBtn) {
+  resetBtn.onclick = () => withPending(resetBtn, async () => {
+    await api("/api/chat/settings/reset", {
+      method: "POST",
+      body: JSON.stringify({ confirm: "XAC NHAN" })
+    });
+    toast("Đã reset cài đặt");
+    await loadAll();
+  });
+}
 
 if ("serviceWorker" in navigator) {
   navigator.serviceWorker.register("/sw.js", { scope: "/" }).catch(() => null);

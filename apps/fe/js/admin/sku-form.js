@@ -23,12 +23,6 @@ window.recalcComboCost = function() {
                        (s.product_name && s.product_name.toLowerCase() === searchName) ||
                        (s.product_name && s.product_name.toLowerCase() === searchSku);
             });
-            
-            if (!item) {
-                console.warn(`[COMBO WARNING] ⚠️ Không tìm thấy thành phần: "${rawInput}". Vui lòng kiểm tra lại SKU hoặc Tên trong danh sách sản phẩm.`);
-            }
-            
-            console.log(`[COMBO LOG] 🔍 Đang dò chuỗi: "${rawInput}" | Tách mã: "${cSku}" -> Kết quả:`, item ? `✅ Bắt trúng! (Tồn Chính: ${item.stock_main}, Tồn Phụ: ${item.stock_sub})` : '❌ KHÔNG TÌM THẤY TRONG DB');
 
             if (item) { 
                 hasValidItems = true;
@@ -44,8 +38,6 @@ window.recalcComboCost = function() {
             }
         }
     });
-    
-    console.log(`[COMBO LOG] 📊 Tổng kết tính toán -> Hợp lệ: ${hasValidItems} | Tồn Combo Chính (Min): ${minStockMain} | Tồn Combo Phụ (Min): ${minStockSub}`);
     
     document.getElementById('s_cost_inv').value = totalInv; 
     document.getElementById('s_cost_real').value = totalReal;
@@ -104,19 +96,21 @@ window.makeCombo = function(sku, isParent) {
         if (btn) editSkuFromBtn(btn);
         else { const p = window.allSkus.find(s => s.sku === sku); if (p) editSku(p.sku, p.product_name, p.cost_invoice, p.cost_real, p.stock, p.image_url); }
     }
-    setTimeout(() => { const cb = document.getElementById('s_is_combo'); if (cb && !cb.checked) { cb.checked = true; toggleComboUI(true); showToast("📦 Đã bật tính Giá Vốn Combo!"); } }, 100);
+    setTimeout(() => { const cb = document.getElementById('s_is_combo'); if (cb && !cb.checked) { cb.checked = true; toggleComboUI(true); showToast("Đã bật tính giá vốn combo."); } }, 100);
 }
 
 window.duplicateSku = async function(originalSku) {
     const item = window.allSkus.find(s => s.sku === originalSku);
-    if (!item) return showToast("❌ Không tìm thấy gốc!", true);
-    const newSku = prompt(`Nhập Mã SKU MỚI cho bản sao này:`, originalSku + "_COPY");
+    if (!item) return showToast(window.skuErr('notFound'), true);
+    const newSku = prompt(`Nhập mã SKU mới cho bản sao này:`, originalSku + "_COPY");
     if (!newSku || newSku.trim() === "") return;
     try {
-        showToast("⏳ Đang nhân bản...");
+        showToast("Đang tạo bản sao sản phẩm...");
         const res = await fetch(API + "/api/products", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ sku: newSku.trim(), product_name: item.product_name + " (Bản sao)", description: item.description || "", video_url: item.video_url || "", cost_invoice: item.cost_invoice || 0, cost_real: item.cost_real || 0, image_url: item.image_url || "", stock: item.stock || 0, is_combo: item.is_combo || 0, combo_items: item.combo_items || null }) });
-        if (res.ok) { showToast("✅ Nhân bản thành công!"); loadSkus(); }
-    } catch (e) { showToast("❌ Lỗi: " + e.message, true); }
+        if (!res.ok) throw new Error('duplicate_failed');
+        showToast("Đã tạo bản sao sản phẩm.");
+        loadSkus();
+    } catch (e) { showToast(window.skuErr('save'), true); }
 }
 
 window.saveSku = async function() {
@@ -130,9 +124,9 @@ const stock_main = parseInt(document.getElementById("s_stock_main").value) || 0;
   let finalImg = document.getElementById("s_old_img").value;
   const isCombo = document.getElementById('s_is_combo') ? document.getElementById('s_is_combo').checked : false;
   const applyAllCost = document.getElementById("s_apply_all_cost") ? document.getElementById("s_apply_all_cost").checked : false;
-  if (!sku || !name) return showToast("⚠️ Nhập SKU và Tên!", true);
+  if (!sku || !name) return showToast("Vui lòng nhập mã và tên sản phẩm.", true);
 
-  const btn = document.getElementById("btnSaveSku"); btn.innerHTML = "⏳ Đang lưu..."; btn.disabled = true;
+  const btn = document.getElementById("btnSaveSku"); btn.innerHTML = "Đang lưu..."; btn.disabled = true;
   try {
       const comboItems = [];
       if (isCombo) {
@@ -164,28 +158,28 @@ const stock_main = parseInt(document.getElementById("s_stock_main").value) || 0;
               }
           }
       }
-      showToast("✅ Lưu thành công!"); loadSkus();
-  } catch (e) { showToast("❌ Lỗi: " + e.message, true); } finally { btn.innerHTML = "💾 Lưu Sản phẩm"; btn.disabled = false; }
+      showToast("Đã lưu sản phẩm.");
+      loadSkus();
+  } catch (e) { showToast(window.skuErr('save'), true); } finally { btn.innerHTML = "Lưu sản phẩm"; btn.disabled = false; }
 }
 
 window.editSkuFromBtn = function(btn) { editSku(btn.dataset.sku, decodeURIComponent(btn.dataset.name), btn.dataset.cinv, btn.dataset.creal, btn.dataset.stock, btn.dataset.img); }
 
 window.editSku = function(sku, name, cinv, creal, stock, img) {
 // ĐÃ VÔ HIỆU HÓA ĐIỀN LÊN ĐẦU TRANG - GIỜ SỬA TRỰC TIẾP TẠI CARD
-  console.log(`[OMS LOG] 🛠️ Đang tập trung sửa SKU: ${sku}. Hãy sửa trực tiếp tại bảng phân loại bên dưới.`);
   const p = window.allSkus ? window.allSkus.find(s => s.sku === sku) : null;
   if(document.getElementById("s_stock_main")) document.getElementById("s_stock_main").value = (p ? p.stock_main : 0) || 0;
   if(document.getElementById("s_stock_sub")) document.getElementById("s_stock_sub").value = (p ? p.stock_sub : 0) || 0;
   const isComboCb = document.getElementById('s_is_combo');
   if (isComboCb) { isComboCb.checked = (p && p.is_combo == 1); toggleComboUI(isComboCb.checked); document.getElementById('combo-items-list').innerHTML = ''; if (isComboCb.checked && p && p.combo_items) JSON.parse(p.combo_items).forEach(i => addComboItemRow(i.sku, i.qty)); }
   if (typeof setFormMode === 'function') setFormMode('single', sku);
-  showToast("✏️ Đang sửa: " + sku);
+  showToast("Đang mở thông tin sản phẩm: " + sku);
 }
 
 window.editParentSku = function(safeSku) {
     const sku = safeSku.replace(/_/g, " ").trim(); 
     const p = window.allSkus.find(s => s.sku.toLowerCase() === sku.toLowerCase() || s.sku.replace(/[^a-zA-Z0-9]/g, "_") === safeSku);
-    if (!p) return showToast("❌ Không tìm thấy dữ liệu", true);
+    if (!p) return showToast(window.skuErr('notFound'), true);
     document.getElementById("s_sku").value = p.sku; document.getElementById("s_name").value = p.product_name || "";
     let cinv = p.cost_invoice || 0; let creal = p.cost_real || 0;
     if (cinv === 0 && creal === 0 && p.children && p.children.length > 0) { cinv = p.children[0].cost_invoice || 0; creal = p.children[0].cost_real || 0; }
@@ -197,20 +191,27 @@ document.getElementById("s_cost_inv").value = cinv; document.getElementById("s_c
     if (isComboCb) { isComboCb.checked = (p.is_combo == 1); toggleComboUI(isComboCb.checked); document.getElementById('combo-items-list').innerHTML = ''; if (isComboCb.checked && p.combo_items) JSON.parse(p.combo_items).forEach(i => addComboItemRow(i.sku, i.qty)); }
     const hasChildren = p.children && p.children.length > 0;
     if (typeof setFormMode === 'function') setFormMode(hasChildren ? 'parent' : 'single', p.sku);
-    showToast("✏️ Đang sửa: " + p.sku);
+    showToast("Đang mở thông tin sản phẩm: " + p.sku);
 }
 
-window.deleteSku = async function(sku) { if (confirm("Xóa SKU " + sku + "?")) { await fetch(API + "/api/products/" + sku, { method: "DELETE" }); showToast("🗑️ Đã xóa"); loadSkus(); } }
+window.deleteSku = async function(sku) {
+    if (!confirm("Xóa sản phẩm " + sku + "?")) return;
+    try {
+        const res = await fetch(API + "/api/products/" + sku, { method: "DELETE" });
+        if (!res.ok) throw new Error('delete_failed');
+        showToast("Đã xóa sản phẩm.");
+        loadSkus();
+    } catch (e) {
+        showToast(window.skuErr('delete'), true);
+    }
+}
 
 // Tính năng sửa tồn kho trực tiếp tại dòng (Inline Edit)
 window.inlineUpdateStock = async function(sku, value, type) {
-    console.log(`[INLINE LOG] 🚀 Bắt đầu cập nhật SKU: ${sku} | Loại: ${type} | Giá trị: ${value}`);
-    
     // Tìm sản phẩm trong bộ nhớ cache
     const item = window.allSkus.find(s => s.sku === sku);
     if (!item) {
-        console.error(`[INLINE LOG] ❌ Không tìm thấy SKU ${sku} trong cache.`);
-        return showToast("Lỗi: Không tìm thấy SKU", true);
+        return showToast(window.skuErr('notFound'), true);
     }
 
     // Chuẩn bị dữ liệu để gửi lên Server (Dò mìn dữ liệu cũ)
@@ -218,8 +219,6 @@ window.inlineUpdateStock = async function(sku, value, type) {
     let stock_sub = type === 'sub' ? parseInt(value) : (item.stock_sub || 0);
     
     try {
-        console.log(`[INLINE LOG] 🛠️ Đang gửi yêu cầu lên Server cho SKU ${sku}...`);
-        
         const res = await fetch(API + "/api/products", { 
             method: "POST", 
             headers: { "Content-Type": "application/json" }, 
@@ -238,8 +237,7 @@ window.inlineUpdateStock = async function(sku, value, type) {
         });
 
         if (res.ok) {
-            console.log(`[INLINE LOG] ✅ Server báo thành công cho SKU ${sku}`);
-            showToast(`✅ Đã cập nhật tồn ${type === 'main' ? 'chính' : 'phụ'}: ${sku}`);
+            showToast(`Đã cập nhật tồn ${type === 'main' ? 'chính' : 'phụ'} cho ${sku}.`);
             
             // Cập nhật lại cache tại chỗ để không cần load lại toàn bộ trang
             item.stock_main = stock_main;
@@ -249,13 +247,10 @@ window.inlineUpdateStock = async function(sku, value, type) {
             // Nếu là sản phẩm cha, cần tính toán lại tổng tồn hiển thị ở Card cha (tùy chọn)
             // loadSkus(); // Chỉ gọi nếu muốn đồng bộ toàn bộ giao diện ngay lập tức
         } else {
-            const errText = await res.text();
-            console.error(`[INLINE LOG] ❌ Lỗi Server: ${errText}`);
-            showToast("❌ Lỗi Server khi lưu!", true);
+            showToast(window.skuErr('save'), true);
         }
     } catch (e) {
-        console.error(`[INLINE LOG] ❌ Lỗi kết nối: ${e.message}`);
-        showToast("❌ Lỗi mạng, không thể lưu!", true);
+        showToast(window.skuErr('network'), true);
     }
 }
 
@@ -281,12 +276,11 @@ window.addNewVarQuick = function(parentSku) {
     const container = document.getElementById(`vars-${safeId}`);
     
     if (!container) {
-        console.error(`[OMS LOG] Không tìm thấy khung vars-${safeId}`);
-        return showToast("❌ Lỗi giao diện", true);
+        return showToast("Không mở được khu vực phân loại. Vui lòng tải lại trang.", true);
     }
 
     const tplElement = document.getElementById('tpl-child-row');
-    if (!tplElement) return console.error(`[OMS LOG] Thiếu template`);
+    if (!tplElement) return showToast("Không tạo được dòng mới. Vui lòng tải lại trang.", true);
     
     // Replace các biến trong template
     let tplChild = tplElement.innerHTML;
@@ -310,7 +304,7 @@ window.addNewVarQuick = function(parentSku) {
     const btnWrapper = container.lastElementChild; 
     container.insertBefore(newRow, btnWrapper);
 
-    showToast("✅ Đã tạo dòng! Bạn hãy sửa giá/ảnh và nhớ bấm LƯU BÀI ĐĂNG nhé.");
+    showToast("Đã tạo dòng mới. Bạn hãy cập nhật giá và ảnh rồi lưu lại.");
     
     // Tự động focus vào ô tên để gõ ngay
     const nameInput = newRow.querySelector('.inline-child-name');
@@ -319,15 +313,14 @@ window.addNewVarQuick = function(parentSku) {
 
 // [OMS CORE] LƯU TOÀN BỘ BÀI ĐĂNG (DÒ MÌN 100%)
 window.saveFullArticle = async function(parentSku) {
-    console.log(`[OMS LOG] 🚀 Bắt đầu quét dữ liệu toàn bộ bài đăng: ${parentSku}`);
-    showToast("⏳ Đang đồng bộ dữ liệu...");
+    showToast("Đang đồng bộ dữ liệu...");
 
     const nameInput = document.getElementById(`p-name-${parentSku}`);
     const articleName = nameInput ? nameInput.value.trim() : "";
     const safeId = parentSku.replace(/[^a-zA-Z0-9]/g, "_");
     const container = document.getElementById(`vars-${safeId}`);
     
-    if (!container) return showToast("❌ Lỗi giao diện, không tìm thấy bảng phân loại", true);
+    if (!container) return showToast("Không mở được bảng phân loại. Vui lòng tải lại trang.", true);
     const rows = container.querySelectorAll('.child-row');
 
     try {
@@ -336,8 +329,6 @@ window.saveFullArticle = async function(parentSku) {
         if (parentObj) {
             const parentImgEl = document.getElementById(`img-${parentSku}`);
             const parentImgData = parentImgEl ? parentImgEl.src : parentObj.image_url;
-            
-            console.log(`[OMS LOG] 🛠️ Đang cập nhật Tên và Ảnh Cha...`);
             await fetch(API + "/api/products", {
                 method: "POST",
                 headers: { "Content-Type": "application/json" },
@@ -360,9 +351,6 @@ const cSub = row.querySelector('input[onchange*="sub"]').value;
             let cImgData = cImgEl ? cImgEl.src : "";
             // Bỏ qua nếu là ảnh placeholder mặc định
             if(cImgData.includes("placehold.co") || cImgData.includes("No+Image")) cImgData = ""; 
-            
-            console.log(`[OMS LOG] 🛠️ Đang đồng bộ SKU: ${cSku} | Tên: ${cName} | HĐ: ${cInv} | Thực: ${cReal}`);
-            
             const childOldObj = window.allSkus.find(s => s.sku === cSku) || {};
 
             await fetch(API + "/api/products", {
@@ -383,10 +371,9 @@ const cSub = row.querySelector('input[onchange*="sub"]').value;
             });
         }
         
-        showToast("✅ Đã lưu toàn bộ bài đăng và phân loại!");
+        showToast("Đã lưu toàn bộ bài đăng và phân loại.");
         loadSkus(); // Reload lại để cập nhật toàn bộ cache
     } catch (e) {
-        console.error(`[OMS LOG] ❌ Lỗi lưu: ${e.message}`);
-        showToast("❌ Lỗi mạng hoặc Server khi lưu!", true);
+        showToast(window.skuErr('sync'), true);
     }
 }

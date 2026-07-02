@@ -1,0 +1,41 @@
+@media (min-width:760px){
+  .ads-user-header{grid-template-columns:1fr auto;align-items:start}
+  .ads-user-account-slot{justify-self:end}
+  .ads-user-header-actions{grid-column:1 / -1;display:flex;width:auto}
+  .ads-user-header-actions span{grid-column:auto}
+  .ads-user-header-actions .shv-shell-mobile-toggle{grid-column:auto}
+  .ads-user-header-actions button{width:auto}
+  .ads-user-filterbar{grid-template-columns:1.15fr .7fr .9fr .9fr 1.25fr}
+  .ads-user-task-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(180px,1fr))}
+  .ads-user-kpi-grid{grid-template-columns:repeat(5,minmax(0,1fr))}
+  .ads-user-kpi-grid.compact{grid-template-columns:repeat(4,minmax(0,1fr))}
+  .ads-user-kpi b{font-size:28px}
+  .ads-user-group-grid{grid-template-columns:repeat(3,minmax(0,1fr))}
+  .ads-user-two-col{grid-template-columns:minmax(0,1.2fr) minmax(320px,.8fr)}
+  .ads-overview-split{grid-template-columns:minmax(0,1.45fr) minmax(320px,.85fr)}
+  .ads-user-stepper{grid-template-columns:repeat(5,minmax(0,1fr))}
+  .ads-user-adjust-grid{grid-template-columns:repeat(2,minmax(0,1fr))}
+  .ads-user-campaign-card{grid-template-columns:46px minmax(0,1fr)}
+  .ads-user-campaign-metrics{grid-template-columns:repeat(3,minmax(0,1fr))}
+  .ads-user-mini-summary{display:none}
+  .ads-user-mini-metrics{display:grid}
+  .ads-user-mini-product{grid-template-columns:46px minmax(0,1.3fr) repeat(3,minmax(54px,.55fr)) minmax(82px,.65fr) minmax(90px,.65fr);gap:8px}
+  .ads-user-sync-grid{grid-template-columns:repeat(3,minmax(0,1fr))}
+  .ads-user-table-wrap{display:block}
+  .ads-user-mobile-list{display:none}
+  .ads-user-log-table article{grid-template-columns:1.1fr .8fr .9fr 1fr 1fr 1.1fr .8fr 1.4fr}
+  .ads-user-log-table article span:nth-child(n+5){display:block}
+  .ads-user-settings{grid-template-columns:repeat(2,minmax(0,1fr))}
+  .ads-rule-hero{grid-template-columns:minmax(0,1fr) auto;align-items:center}
+  .ads-rule-actions{justify-content:flex-end}
+  .ads-rule-actions .ads-user-btn{flex:0 0 auto}
+  .ads-rule-grid,.ads-rules-flow{grid-template-columns:repeat(2,minmax(0,1fr))}
+  .ads-rules-step.full-width{grid-column:1 / -1}
+  .ads-schedule-row{grid-template-columns:minmax(130px,1fr) minmax(130px,1fr) minmax(110px,.7fr) auto;align-items:end}
+}
+
+@media (min-width:1180px){
+  .ads-user-header h1{font-size:26px}
+  .ads-user-group-grid{grid-template-columns:repeat(5,minmax(0,1fr))}
+  .ads-user-adjust-grid{grid-template-columns:minmax(220px,.8fr) minmax(260px,1fr) minmax(240px,.9fr) minmax(300px,1.1fr)}
+}

@@ -1,4 +1,31 @@
 (() => {
+  function renderZaloAccountRow(runtime, account, options = {}) {
+    const { escapeHtml } = runtime;
+    const accountId = account.id || "";
+    const name = escapeHtml(account.name || accountId || "Tài khoản Zalo");
+    const phone = escapeHtml(account.phone || "Chưa có số điện thoại");
+    const loginReady = options.sessionAvailable === true;
+    const watchdogRunning = options.running === true;
+    const sendNote = escapeHtml(options.sendNote || "Gửi tin: thao tác thủ công qua trình duyệt local.");
+    return `
+      <div class="settings-zalo-account">
+        <div class="settings-zalo-account-main">
+          <b>${name}</b>
+          <span>${phone}</span>
+          <div class="chips settings-zalo-account-chips">
+            <span class="badge ${loginReady ? "ok" : "warn"}">${loginReady ? "Đã đăng nhập" : "Chưa đăng nhập"}</span>
+            <span class="badge ${watchdogRunning ? "ok" : "warn"}">${watchdogRunning ? "Watchdog đang bật" : "Watchdog đang tắt"}</span>
+            <span class="chip">Gửi tin thủ công</span>
+          </div>
+          <p class="settings-note settings-zalo-account-note">${sendNote}</p>
+        </div>
+        <div class="settings-zalo-account-actions">
+          <button class="btn" type="button" data-zalo-open-manager="${escapeHtml(accountId)}">Mở trình quản lý</button>
+        </div>
+      </div>
+    `.trim();
+  }
+
   function setZaloControls(runtime, enabled) {
     const { $ } = runtime;
     ["zaloScanSeconds", "saveZaloLocalBtn", "syncZaloHistoryBtn", "disableZaloAutoReplyBtn", "saveZaloAiConfigBtn"].forEach((id) => {
@@ -44,8 +71,8 @@
 
     $("zaloScanSeconds").value = scanSeconds;
     setText("zaloScanValue", scanSeconds);
-    const bridgeReady = data.shophuyvanChatBridge?.configured === true;
-    setHtml("zaloLocalStatus", `<span class="badge ${bridgeReady ? "ok" : "warn"}">Đang chạy cổng ${data.server?.port || 8794}</span><p>${bridgeReady ? "Đã nối Chat chung" : "Chưa nối Chat chung"} · AI ${data.localAiReplyEnabled ? "đang bật" : "đang tắt"} · Tự gửi ${data.autoSendEnabled ? "đang bật" : "đang tắt"}</p>`);
+    const chatWorkerLinked = data.shophuyvanChatBridge?.configured === true;
+    setHtml("zaloLocalStatus", `<span class="badge ${chatWorkerLinked ? "ok" : "warn"}">Đang chạy cổng ${data.server?.port || 8794}</span><p>${chatWorkerLinked ? "Đã nối Zalo local vào Chat Worker" : "Chưa nối Zalo local vào Chat Worker"} · AI ${data.localAiReplyEnabled ? "đang bật" : "đang tắt"} · Tự gửi ${data.autoSendEnabled ? "đang bật" : "đang tắt"}</p>`);
     setHtml("zaloAccountSummary", [
       `<div class="settings-stat"><b>Đã cấu hình</b><span>${configuredCount} tài khoản</span></div>`,
       `<div class="settings-stat"><b>Đã đăng nhập</b><span class="${loggedInCount ? "ok" : "warn"}">${loggedInCount} tài khoản</span></div>`,
@@ -60,12 +87,14 @@
     ].join(""));
     setHtml("zaloSlotStatus", slots.length
       ? slots.map((slot, index) => `<span class="badge ${slot.ok || slot.loggedIn ? "ok" : "warn"}">Profile ${index + 1}: ${slot.ok || slot.loggedIn ? "đang mở" : "cần kiểm tra"}</span>`).join("")
-      : '<span class="badge warn">Chưa thấy profile Zalo</span>');
+      : zcaAccounts.length
+        ? '<span class="badge ok">Đã gỡ profile attach 9241/9242, chỉ dùng ZCA sidecar</span>'
+        : '<span class="badge warn">Chưa thấy tài khoản ZCA sidecar</span>');
     const mode = $("zaloSafeMode");
     mode?.classList.toggle("is-active", allAutomationEnabled);
     setHtml("zaloSafeMode", allAutomationEnabled
       ? '<strong>Tự động Zalo đang bật</strong>AI, bộ gửi tự động, chào bạn mới và chào tin đầu đều đang hoạt động.'
-      : '<strong>Chưa bật đủ tính năng</strong>Bấm Lưu và bật Zalo để bật đồng thời các luồng tự động.');
+      : '<strong>Chưa bật đủ tính năng</strong>Bấm Lưu và bật Zalo local để bật đồng thời các luồng tự động.');
     setHtml("zaloAutoRuleStatus", [
       ["AI trên máy", data.localAiReplyEnabled],
       ["Bộ gửi tự động", data.autoSendEnabled],
@@ -73,10 +102,17 @@
       ["Chào tin đầu", autoRules.autoGreetOnFirstInbound]
     ].map(([label, active]) => `<div class="settings-stat"><b>${label}</b><span class="${active ? "ok" : "warn"}">${active ? "Đang bật" : "Đang tắt"}</span></div>`).join(""));
     setHtml("zaloAccountAiRows", zcaAccounts.length
-      ? zcaAccounts.map((account) => `<div class="settings-zalo-account"><div><b>${escapeHtml(account.name || account.id)}</b><span>${escapeHtml(account.phone || "Chưa có số điện thoại")} · ${account.sessionAvailable ? "Đã đăng nhập" : "Chưa đăng nhập"}</span></div><span class="badge ${account.running ? "ok" : "warn"}">${account.running ? "Đang chạy" : "Đang dừng"}</span></div>`).join("")
+      ? zcaAccounts.map((account) => renderZaloAccountRow(runtime, account, {
+        sessionAvailable: account.sessionAvailable,
+        running: account.running
+      })).join("")
       : accounts.length
-        ? accounts.map((account) => `<div class="settings-zalo-account"><div><b>${escapeHtml(account.name || account.id)}</b><span>${account.connected ? "Đang kết nối" : "Cần kiểm tra"} · AI ${account.aiEnabled ? "đang bật" : "đang tắt"}</span></div>${account.aiEnabled ? `<button class="btn danger" data-zalo-account-ai-off="${escapeHtml(account.id)}">Tắt AI</button>` : '<span class="badge warn">Đang tắt</span>'}</div>`).join("")
-      : '<p class="muted">Chưa có tài khoản Zalo automation.</p>');
+        ? accounts.map((account) => renderZaloAccountRow(runtime, account, {
+          sessionAvailable: account.connected,
+          running: account.connected,
+          sendNote: `AI ${account.aiEnabled ? "đang bật" : "đang tắt"} · gửi tin vẫn thao tác thủ công qua trình duyệt local.`
+        })).join("")
+      : '<p class="muted">Chưa thấy tài khoản Zalo local. Bấm Mở trình quản lý tài khoản Zalo để thêm hoặc đăng nhập tài khoản.</p>');
   }
 
   function loadWhatsappAiConfig(runtime) {
