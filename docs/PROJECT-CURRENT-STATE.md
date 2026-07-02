@@ -4,11 +4,11 @@ Cap nhat: `2026-07-02`
 
 ## 0. Scope local dang mo
 
-- OMS frontend import-contract hotfix (local only, chua deploy):
+- OMS frontend import-contract hotfix (da deploy + verify production):
   - Root cause moi xac nhan 2026-07-02: production OMS blank page khong phai do read-model rong ma do ES module contract bi gay. `apps/fe/js/modules/oms-render.js` import `isOmsFeePopupOpen` va `syncOmsFeePopupAfterRender` tu `oms-fee-render.js`, trong khi owner that cua 2 helper nay da tach sang `apps/fe/js/modules/oms-fee-popup.js`.
-  - Local fix da lam: `oms-render.js` da import popup helpers truc tiep tu `oms-fee-popup.js`; `oms-fee-render.js` da bo 2 import popup thua va giu comment owner cho `installOmsFeePopupWindowBindings()` side effect.
+  - Root fix da deploy: `oms-render.js` da import popup helpers truc tiep tu `oms-fee-popup.js`; `oms-fee-render.js` da bo 2 import popup thua va giu comment owner cho `installOmsFeePopupWindowBindings()` side effect.
   - Verify local: `node --check` pass cho `apps/fe/js/modules/{oms-render.js,oms-fee-render.js,oms-fee-popup.js}` va `apps/fe/js/features/oms-dashboard/oms-dashboard-inline-1.js`; grep readback khong con caller nao import popup helper tu `oms-fee-render.js`.
-  - Blocker deploy hien tai: lane static FE canonical `scripts/deploy-fe-static.ps1 -PreflightOnly` pass account/owner check nhung cho thay publish scope `apps/fe` dang co `142` dirty entries ngoai hotfix OMS nay. Vi script publish toan bo `apps/fe`, chua the deploy an toan neu chua duoc user cho phep cach xu ly worktree FE dang mo.
+  - Deploy + production verify: static FE da deploy tu repo chinh `E:\shophuyvan-analytics` qua lane canonical `npm run deploy:fe:static`; version moi `ca95d3ec-da99-4b3f-9d38-3694720731bd`. Preflight truoc deploy da pass `publish scope (apps/fe)=0`, `outside publish scope=0`, Cloudflare account `efe50fab1dd644088d681fb14a4838ae`. Browser verify production OMS bang profile `E:\codex-chrome-profiles\shophuyvan-test` da pass desktop `1366x900`, tablet `820x1180`, mobile `390x844`: shell load dung, row count `200`, `overflowX=false`, khong co console/page error, va fee dropdown cua order `260702KVAWGGYE` mo duoc tren bundle moi. Artifact: `E:\shophuyvan-runtime\ui-verification\20260702-oms-production-ca95d3ec-r2\{summary.json,desktop-viewport.png,tablet-viewport.png,mobile-viewport.png}`.
 
 - FE static rollback incident 2026-07-02:
   - Root cause da xac nhan: `wrangler deploy --config apps/fe/wrangler.jsonc` publish toan bo `apps/fe`, nhung co mot luot da deploy tu snapshot `E:\shophuyvan-runtime\deploy-staging\20260702-zalo-settings-account-actions-fe` duoc dung bang `HEAD + 4 file patch`. Vi vay production bi keo lui toan bo giao dien ve snapshot cu, khong chi rieng man `settings`.
@@ -225,7 +225,7 @@ Cap nhat: `2026-07-02`
 ## 2. Latest Verified Deploys
 
 - Static FE:
-  - Last verified version in current UI lane: `800b02b5-98ce-41d8-8cfb-24c6a9cba142`
+  - Last verified version in current UI lane: `ca95d3ec-da99-4b3f-9d38-3694720731bd`
   - Previous verified product/shell deploys in current local branch history: `5107f386-5448-49e4-91d9-c6cff71ba712`, `a2e9eb1d-890a-4422-ba82-74322f732598`, `8122e689-fe51-4354-8dff-2f5347a39d62`, `9d4d34ca-0eac-49cd-8cab-6a56b6eee014`
 - Main Worker API:
   - Current verified version: `eae14a24-cea6-41c9-acbb-382de1dfee82`
