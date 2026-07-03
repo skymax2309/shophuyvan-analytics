@@ -75,6 +75,65 @@ powershell -NoProfile -ExecutionPolicy Bypass -File C:\Users\Admin\.codex\script
     - Deploy status: `freeze`.
     - Ly do: khong phai feature lane; chi sua khi thay doi canonical FE deploy lane.
 
+## 2B. Worker-first Deploy Khi FE Con Ban
+
+- Neu `apps/fe/**` dang dirty tren nhieu owner lane nhung worker lane da san sang, uu tien `deploy worker rieng truoc`.
+- Khong duoc deploy static FE chi de "kem theo" worker lane. FE static van publish toan bo `apps/fe`, nen se cuon theo moi lane FE con dang mo.
+- Worker-only deploy duoc xem la hop le khi cung dung:
+  - Worker change nam trong `apps/worker-api/**` va migration/test/doc lien quan truc tiep.
+  - Contract FE hien tai van doc duoc worker moi, hoac worker change la additive/backward-compatible.
+  - Khong co field/route bi xoa ma FE production hien tai dang goi.
+  - `docs/PROJECT-CURRENT-STATE.md` da ghi ro day la `worker-first deploy`, FE lane nao dang dirty va vi sao chua duoc deploy cung luc.
+  - Production verify cho worker di bang API/readback/business proof, khong doi FE moi de chung minh logic worker.
+- Khi worker lane can deploy rieng:
+  - Worktree duoc classify thanh 2 nhom toi thieu:
+    - `worker deploy scope`: worker, migration, test, docs lien quan.
+    - `fe dirty but hold`: moi file con lai trong `apps/fe/**` chua du dieu kien publish.
+  - Bao cao cuoi phai ghi ro: version worker da len, FE version production dang giu nguyen, va dieu kien de mo lai lane FE sau.
+
+## 2C. Khi Nao Moi Gom Lane FE Ve FE Chinh
+
+`Gom lane FE ve FE chinh` o day co nghia: dua cac thay doi FE dang mo thanh mot bo `apps/fe` publish-ready va deploy canonical bang `npm run deploy:fe:static`.
+
+Chi gom khi du cac dieu kien sau:
+
+- Tat ca file dirty trong `apps/fe/**` da duoc classify theo owner lane ro rang; khong con lane `hold` dang chen chung vao bundle se publish.
+- Moi file FE trong scope deu dat guard:
+  - JS/CSS/HTML owner hop le.
+  - File size duoi `30KB` neu la owner file phai tach.
+  - `node --check` pass cho JS touched.
+  - `node scripts/test-ui-design-system-guard.mjs` pass neu co lien quan UI shell/copy/responsive.
+- Worker dependency ma FE can doc da ton tai tren production, hoac duoc deploy worker truoc va da readback pass.
+- Browser verify that da pass `mobile -> tablet -> desktop` tren dung page/flow se release.
+- `npm run deploy:fe:static:check` da duoc chay truoc deploy va team da xac nhan:
+  - `publish scope (apps/fe)` chi gom dung cac lane muon release.
+  - Khong con file FE khac trong `apps/fe` bi vo tinh cuon theo.
+- `docs/PROJECT-CURRENT-STATE.md` da cap nhat 3 y:
+  - Lane FE nao duoc gom trong dot nay.
+  - Lane FE nao van hold.
+  - Vi sao dot nay duoc phep publish full `apps/fe`.
+
+Khong nen gom lane FE ve FE chinh khi:
+
+- `apps/fe` van tron `OMS + Profit + Chat + Product + shell` ma chua verify het.
+- Van con candidate lane chua xong nhung nam chung trong `apps/fe` va se bi publish theo.
+- Worker contract ma FE moi can van chua len production.
+
+## 2D. Worker-only Preflight Gate
+
+- Muc tieu: xac nhan worker lane san sang ma khong vo tinh day kem static FE dirty scope.
+- Preflight toi thieu cho `apps/worker-api`:
+  - targeted test lane cua scope worker dang sua;
+  - `npx wrangler whoami --config wrangler.toml`;
+  - `npx wrangler deploy --dry-run --config wrangler.toml`.
+- Khi chay `wrangler` tu `apps/worker-api`, profile analytics phai doc token tu `..\\..\\profiles.local.json`. Neu doc sai path va `whoami` roi ve OAuth/account khac thi preflight do khong hop le.
+- Neu full `npm test` cua worker keo theo script guard doc `apps/fe/**` va fail vi FE label/contract/mojibake ngoai scope worker, phai classify ro la `fe-contract blocker` thay vi tu dong deploy FE kem worker.
+- Cach xu ly `fe-contract blocker`:
+  - Khong deploy static FE chi de mo khoa worker gate.
+  - Ghi blocker vao `docs/PROJECT-CURRENT-STATE.md` kem file/ly do/assertion fail.
+  - Chi mo full release gate khi da patch toi thieu owner FE lien quan va verify lai, hoac khi user chap nhan targeted worker preflight la du cho pha hien tai.
+- Chua co verify that cho desktop/tablet/mobile, hoac van con CORS/error doc du lieu that ma UI dang phu thuoc.
+
 ## 3. Delete Rules
 
 Chi xoa file khi da kiem caller/import/reference bang `rg` hoac `git grep`.

@@ -16,6 +16,8 @@ import {
 } from './status-mutation-core.js'
 import { normalizeShopeeSellerCenterDetailPayload } from './shopee-seller-center-detail-normalize-core.js'
 
+export { normalizeShopeeSellerCenterDetailPayload }
+
 export const SHOPEE_SELLER_CENTER_DETAIL_SOURCE = 'shopee_seller_center_detail'
 export const SHOPEE_SELLER_CENTER_DETAIL_JOB = 'shopee_seller_detail'
 const SHOPEE_NO_API_SHOPS = SHOPEE_SELLER_CENTER_FALLBACK_SHOPS

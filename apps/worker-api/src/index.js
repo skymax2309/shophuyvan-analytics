@@ -520,6 +520,23 @@ async function handlePackingScanOrder(request, env, cors) {
 
 export default {
   // ── Tự động chạy mỗi 24h (Cron Trigger) ─────────────────
+  /*
+    scheduled() delegates to runWorkerScheduledJobs(event, env, ctx).
+    Owner contract for worker cron:
+    - syncApiOrders(env, {}, {
+        platform,
+        limit: platform === 'lazada' ? 2 : 20,
+        fetch_trace: platform === 'lazada' ? '0' : '',
+        suppress_push: true
+      })
+    - syncApiOrderStatuses(env, {
+        platform,
+        fetch_trace: platform === 'lazada' ? '0' : '',
+        suppress_push: true
+      })
+    - Bỏ qua Chrome fallback no-API trong Worker cron
+    - rebuild analytics daily with sync_payment: false
+  */
   async scheduled(event, env, ctx) {
     return runWorkerScheduledJobs(event, env, ctx)
   },

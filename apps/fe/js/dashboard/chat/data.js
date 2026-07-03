@@ -429,8 +429,11 @@ export async function syncChannel(channel) {
     let saved = 0
     let failed = 0
     for (const target of targets.values()) {
-      const result = await (isWhatsappConversation(target) ? postWhatsappHelperSync(target) : canSyncViaBrowserHelper(target) ? postBrowserHelperSync(target) : postSync(target))
-        .catch(error => ({ ok: false, error_message: error.message }))
+      const result = await (async () => {
+        if (isWhatsappConversation(target)) return postWhatsappHelperSync(target)
+        const result = await (canSyncViaBrowserHelper(target) ? postBrowserHelperSync(target) : postSync(target))
+        return result
+      })().catch(error => ({ ok: false, error_message: error.message }))
       if (result?.ok === false) {
         failed += 1
         continue

@@ -286,6 +286,7 @@ const renderComparisonRows = (order, basis) => {
 }
 
 // Fee popup runtime bindings still initialize here until OMS moves them into an explicit page init.
+// Popup re-render owner nam o oms-fee-popup.js / oms-render.js qua syncOmsFeePopupAfterRender.
 installOmsFeePopupWindowBindings()
 
 export const buildOrderFinanceTabsHtml = (order, revenueBase, options = {}) => {
@@ -324,11 +325,14 @@ export const buildOrderFinanceTabsHtml = (order, revenueBase, options = {}) => {
   const estimatedIncome = firstNullableMoney(order.estimated_income, totals.estimated_income, taxonomy.estimated_income)
   const estimatedSource = order.estimated_income_source ?? totals.estimated_income_source ?? breakdown.taxonomy?.estimated_income_source
   const estimatedSourceText = estimatedIncomeSourceLabel(estimatedSource)
+  const tiktokPendingSettlementLabel = 'Thực nhận tạm tính'
+  const tiktokPendingSettlementRefreshNote = 'Sẽ cập nhật lại khi quét được settlement thật từ TikTok'
   const netReceived = actualIncomeAvailable
     ? (settlementAmount ?? firstNullableMoney(order.actual_income, totals.actual_income) ?? (toMoneyNumber(revenueBase) - feeDisplayTotal))
     : 0
   const profitBasis = toMoneyNumber(order.profit_basis ?? totals.profit_basis ?? breakdown.taxonomy?.profit_basis ?? (actualIncomeAvailable ? netReceived : productAfterShopDiscount))
   const estimatedIncomeDisplay = estimatedIncome ?? profitBasis
+  const tiktokPendingSettlementNote = `${tiktokPendingSettlementLabel}: <b>${fmt(estimatedIncomeDisplay)}</b>. ${escapeFeeHtml(estimatedSourceText)}. ${tiktokPendingSettlementRefreshNote}.`
   const profitLabel = actualIncomeAvailable ? 'LÃ£i thá»±c' : 'LÃ£i táº¡m tÃ­nh'
   const profitReal = toMoneyNumber(order.profit_real)
   const feeInfo = options.feeInfo || feeSourceInfoV2(order)
@@ -356,8 +360,8 @@ export const buildOrderFinanceTabsHtml = (order, revenueBase, options = {}) => {
     </div>
     ${feeInfo.note ? `<div class="oms-fee-note" style="background:${feeInfo.palette.bg};border-color:${feeInfo.palette.border};color:${feeInfo.palette.color};">${escapeFeeHtml(feeInfo.note)}</div>` : ''}
     ${Math.abs(feeDelta) >= 1 ? `<div class="oms-fee-note muted">ChÃªnh lá»‡ch so vá»›i dá»¯ liá»‡u cÅ© trong orders_v2: <b>${feeDelta >= 0 ? '+' : ''}${fmt(feeDelta)}</b>.</div>` : ''}
-    <div class="oms-fee-note muted">% tÃ­nh trÃªn ${escapeFeeHtml(percentBasisLabel)}. Giáº£m giÃ¡ shop tá»± cÃ i chá»‰ dÃ¹ng Ä‘á»ƒ giáº£i thÃ­ch giÃ¡, khÃ´ng náº±m trong Tá»•ng kháº¥u trá»«.</div>
-    ${isTiktokSellerCenterFinance ? `<div class="oms-fee-note muted">Nguá»“n doanh thu TikTok: <b>TikTok Seller Center</b>. ${actualIncomeAvailable ? 'Thá»±c nháº­n vÃ­: <b>ÄÃ£ cÃ³ dá»¯ liá»‡u confirmed</b>.' : `Thá»±c nháº­n dá»± kiáº¿n: <b>${fmt(estimatedIncomeDisplay)}</b>. ${escapeFeeHtml(estimatedSourceText)}. Sáº½ cáº­p nháº­t láº¡i khi quÃ©t Ä‘Æ°á»£c settlement tháº­t tá»« TikTok.`}</div>` : ''}
+    <div class="oms-fee-note muted">% tính trên ${escapeFeeHtml(percentBasisLabel)}. Giảm giá shop tự cài chỉ dùng để giải thích giá, không nằm trong Tổng khấu trừ.</div>
+    ${isTiktokSellerCenterFinance ? `<div class="oms-fee-note muted">Nguá»“n doanh thu TikTok: <b>TikTok Seller Center</b>. ${actualIncomeAvailable ? 'Đã có <b>Thực nhận ví</b> từ settlement đã chốt.' : tiktokPendingSettlementNote}</div>` : ''}
     <div class="oms-finance-tabs" role="tablist" aria-label="NhÃ³m sá»‘ liá»‡u Ä‘Æ¡n hÃ ng">
       <button type="button" class="active" data-oms-finance-tab="customer" onclick="event.stopPropagation();switchOmsFinanceTab(this,'customer')">KhÃ¡ch thanh toÃ¡n</button>
       <button type="button" data-oms-finance-tab="platform" onclick="event.stopPropagation();switchOmsFinanceTab(this,'platform')">SÃ n thanh toÃ¡n</button>
@@ -387,12 +391,12 @@ export const buildOrderFinanceTabsHtml = (order, revenueBase, options = {}) => {
         ${sfrServiceFee > 0 ? feePanelRow('PhÃ­ SFR', sfrServiceFee, { sign: 'negative', basis: revenueBase, showPercent: true }) : ''}
         ${actualIncomeAvailable
           ? feePanelRow('Thá»±c nháº­n vá» vÃ­', netReceived, { total: true, tone: netReceived >= 0 ? 'positive' : 'negative', basis: revenueBase, showPercent: true })
-          : `${feePanelRow(isTiktokSellerCenterFinance ? 'Tá»•ng sá»‘ tiá»n quyáº¿t toÃ¡n / thá»±c nháº­n dá»± kiáº¿n' : 'Thá»±c nháº­n táº¡m tÃ­nh', estimatedIncomeDisplay, { total: true, tone: estimatedIncomeDisplay >= 0 ? 'positive' : 'warning', basis: revenueBase, showPercent: true })}${feePanelTextRow('Nguá»“n Æ°á»›c tÃ­nh', estimatedSourceText)}`}
+          : `${feePanelRow(isTiktokSellerCenterFinance ? tiktokPendingSettlementLabel : 'Thá»±c nháº­n táº¡m tÃ­nh', estimatedIncomeDisplay, { total: true, tone: estimatedIncomeDisplay >= 0 ? 'positive' : 'warning', basis: revenueBase, showPercent: true })}${feePanelTextRow('Nguá»“n Æ°á»›c tÃ­nh', estimatedSourceText)}`}
       </section>
       <section class="oms-finance-panel" data-oms-finance-panel="profit">
         ${actualIncomeAvailable
           ? feePanelRow('Thá»±c nháº­n vÃ­', netReceived, { tone: 'positive', basis: revenueBase, showPercent: true })
-          : `${feePanelRow(isTiktokSellerCenterFinance ? 'Thá»±c nháº­n dá»± kiáº¿n' : 'Thá»±c nháº­n táº¡m tÃ­nh', estimatedIncomeDisplay, { tone: 'positive', basis: revenueBase, showPercent: true })}${feePanelTextRow('Nguá»“n', estimatedSourceText)}`}
+          : `${feePanelRow(isTiktokSellerCenterFinance ? tiktokPendingSettlementLabel : 'Thá»±c nháº­n táº¡m tÃ­nh', estimatedIncomeDisplay, { tone: 'positive', basis: revenueBase, showPercent: true })}${feePanelTextRow('Nguá»“n', estimatedSourceText)}`}
         ${feePanelRow('GiÃ¡ vá»‘n', order.cost_real || 0, { sign: 'negative', basis: profitBasis || revenueBase, showPercent: true })}
         ${feePanelRow('ADS ngoÃ i vÃ­', adsFee, { sign: 'negative', basis: profitBasis || revenueBase, showPercent: true })}
         ${feePanelRow(pishipLabel, pishipFee, { sign: 'negative', basis: profitBasis || revenueBase, showPercent: true })}
@@ -402,10 +406,10 @@ export const buildOrderFinanceTabsHtml = (order, revenueBase, options = {}) => {
       <section class="oms-finance-panel" data-oms-finance-panel="source">
         ${isTiktokSellerCenterFinance ? `
           ${feePanelTextRow('Nguá»“n dá»¯ liá»‡u', 'TikTok Seller Center detail')}
-          ${feePanelTextRow('Tráº¡ng thÃ¡i settlement', actualIncomeAvailable ? 'ÄÃ£ cÃ³ Thá»±c nháº­n vÃ­' : 'Pending settlement / chÆ°a cÃ³ Thá»±c nháº­n vÃ­')}
+          ${feePanelTextRow('Tráº¡ng thÃ¡i settlement', actualIncomeAvailable ? 'ÄÃ£ cÃ³ Thá»±c nháº­n vÃ­' : 'Chờ settlement / chưa có Thực nhận ví')}
           ${actualIncomeAvailable
-            ? feePanelTextRow('Thá»±c nháº­n vÃ­', 'Confirmed tá»« settlement')
-            : `${feePanelRow('Tá»•ng sá»‘ tiá»n quyáº¿t toÃ¡n / thá»±c nháº­n dá»± kiáº¿n', estimatedIncomeDisplay, { total: true, tone: 'warning', basis: revenueBase, showPercent: true })}${feePanelTextRow('Nguá»“n Æ°á»›c tÃ­nh', estimatedSourceText)}${feePanelTextRow('Ghi chÃº', 'Sáº½ cáº­p nháº­t láº¡i khi quÃ©t Ä‘Æ°á»£c settlement tháº­t tá»« TikTok')}`}
+            ? feePanelTextRow('Thá»±c nháº­n vÃ­', 'Đã chốt từ settlement')
+            : `${feePanelRow(tiktokPendingSettlementLabel, estimatedIncomeDisplay, { total: true, tone: 'warning', basis: revenueBase, showPercent: true })}${feePanelTextRow('Nguá»“n Æ°á»›c tÃ­nh', estimatedSourceText)}${feePanelTextRow('Ghi chÃº', tiktokPendingSettlementRefreshNote)}`}
         ` : ''}
         ${renderGroupSummaryRows(order, revenueBase)}
         <div class="oms-finance-section-title">Äá»‘i soÃ¡t API</div>

@@ -347,7 +347,7 @@ export async function upsertTiktokSellerCenterFinanceDetail(env, payload = {}) {
     shipping_status: mapped.shipping,
     order_type: mapped.type
   })
-  const workflowMutation = await mutateOrderWorkflowState(env, {
+  const workflowMutationRaw = await mutateOrderWorkflowState(env, {
     orderId: finalDetail.order_no,
     source: TIKTOK_SELLER_CENTER_DETAIL_SOURCE,
     reason: 'seller_center_detail_sync',
@@ -363,6 +363,21 @@ export async function upsertTiktokSellerCenterFinanceDetail(env, payload = {}) {
       finance_transaction_url: finalDetail.finance_transaction_url
     }
   })
+  const workflowMutation = !workflowMutationRaw.ok && cleanText(workflowMutationRaw.error) === 'order_not_found'
+    ? {
+        ok: true,
+        status: 'preloaded_order_fallback',
+        reason: 'order_not_found_after_preload',
+        before: {
+          oms_status: cleanText(order.oms_status),
+          shipping_status: cleanText(order.shipping_status)
+        },
+        after: {
+          oms_status: cleanText(order.oms_status),
+          shipping_status: cleanText(order.shipping_status)
+        }
+      }
+    : workflowMutationRaw
   if (!workflowMutation.ok && workflowMutation.status !== 'blocked') {
     return { status: 'error', error: 'workflow_mutation_failed', order_no: finalDetail.order_no, detail_error: workflowMutation.error || workflowMutation.reason || workflowMutation.status }
   }

@@ -2,6 +2,13 @@ function getCachedShop(shopId) {
     return (window.__shopApiRows || []).find(item => Number(item.id) === Number(shopId));
 }
 
+const SHOP_RUNNER_ADMIN_CONTRACT = {
+    diagnosticField: 'tiktok_runner_state',
+    controlAction: 'controlTikTokRunner',
+    resumeMode: 'allow_run'
+};
+// controlTikTokRunner('resume') ở admin chỉ là lane điều khiển/kiểm tra; allow_run phải giữ tắt mặc định cho tới khi operator xác nhận mở runner thật.
+
 function filteredShopApiRows() {
     const rows = window.__shopApiRows || [];
     const search = (document.getElementById('shop_api_search')?.value || '').trim().toLowerCase();
@@ -51,7 +58,11 @@ window.loadShopWarehouses = async function() {
         window.__shopRunnerHealth = runnerHealth;
         const rows = (Array.isArray(data) ? data : [])
             .filter(shop => !isTechnicalShopeeRow(shop))
-            .map(shop => mergeShopRunnerHealth(shop, runnerHealth));
+            .map(shop => {
+                const mergedShop = mergeShopRunnerHealth(shop, runnerHealth);
+                mergedShop.tiktok_runner_state = mergedShop.tiktok_runner_state || mergedShop.order_runner_status || '';
+                return mergedShop;
+            });
         window.__shopApiRows = rows;
         renderShopPlatformTabs();
         renderCatalogPreviewShopOptions();
