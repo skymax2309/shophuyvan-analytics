@@ -81,6 +81,14 @@ Cap nhat: `2026-07-03`
         - `GET /api/orders/shopee-seller-detail/diagnostic?order_id=260702K5HQX3KK` tra `status=ok`, `source=shopee_seller_center_detail`, readback van giu `SHIPPING/SHIPPED`, `tracking_number=SPXVN066991546157`.
         - `GET /api/orders/tiktok-seller-detail/diagnostic?order_id=584683245523862541` tra `status=ok`, `source=tiktok_seller_center_detail`, readback order TikTok van doc duoc lane pending settlement an toan.
       - Static FE production khong deploy trong pha nay; FE version production giu nguyen.
+  - FE static deploy production 2026-07-03:
+    - Sau pha worker-only gate, main worktree da duoc lam sach publish-scope bang cach co lap lane dang cho vao stash named: `codex-hold-profit-dashboard-ui-residual-20260703b`, `codex-hold-product-dna-docs-residual-20260703b`, cung cac stash hold truoc do cho `profit-dashboard`, `product-dna`, `chat-settings-sidecar`.
+    - Checkpoint truoc preflight: commit `89a4fa1` (`chore: checkpoint worker gate lane before fe preflight`).
+    - Canonical preflight `npm run deploy:fe:static:check` pass tren repo that `E:\shophuyvan-analytics`: `Publish scope (apps/fe) dirty files: 0`, `Outside publish scope dirty files: 0`, Cloudflare account readback khop `efe50fab1dd644088d681fb14a4838ae`.
+    - Static FE da deploy that qua lane canonical `npm run deploy:fe:static`; version production moi `80298db5-2985-436e-89fd-ac5ee71de6bc`, URL `https://shophuyvan-analytics.nghiemchihuy.workers.dev`.
+    - Readback production pass cho route public `pages/oms-dashboard.html`: do verify khong co session dang nhap nen route tra ve man hinh `Dang nhap - ShopHuyVan`; desktop `1440x1100`, tablet `820x1180`, mobile `390x844` deu `scrollWidth == clientWidth`, khong tran ngang.
+    - Asset hash readback khop local/main repo cho 4 file owner trong lane nay: `apps/fe/pages/oms-dashboard.html`, `apps/fe/js/modules/oms-fee-render.js`, `apps/fe/js/admin/shops/shop-api-actions.js`, `apps/fe/js/dashboard/chat/data.js`.
+    - Chua verify sau auth trong OMS production o pha nay vi lane verify headless khong co session operator hop le; can verify tiep bang profile `E:\codex-chrome-profiles\shophuyvan-test` neu muon dong hẳn pha OMS sau dang nhap.
 
 - Shopee income report selector regression closure (batch replay + cleanup 2026-07-03):
   - Owner scope nam ngoai repo analytics: `E:\shophuyvan-python-automation\oms_python\platforms\shopee\finance\{shopee_doanh_thu.py,shopee_income_report_flow.py,shopee_income_report_selector.py}` va regression test `E:\shophuyvan-python-automation\oms_python\features\reports\test_shopee_income_report_selector.py`.
