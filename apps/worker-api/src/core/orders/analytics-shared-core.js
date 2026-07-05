@@ -157,6 +157,14 @@ export async function ensureOrderAnalyticsTable(env) {
       sku_count INTEGER DEFAULT 0,
       qty_total REAL DEFAULT 0,
       warning TEXT DEFAULT '',
+      loss_reason_code TEXT DEFAULT 'NONE',
+      loss_reason_label_vi TEXT DEFAULT '',
+      loss_priority INTEGER DEFAULT 0,
+      suggested_action_code TEXT DEFAULT 'NONE',
+      suggested_action_label_vi TEXT DEFAULT '',
+      data_confidence TEXT DEFAULT 'CONFIRMED',
+      ads_note_label_vi TEXT DEFAULT '',
+      formula_display_json TEXT DEFAULT '{}',
       source_json TEXT DEFAULT '{}',
       computed_at TEXT DEFAULT (datetime('now', '+7 hours'))
     )
@@ -168,6 +176,14 @@ export async function ensureOrderAnalyticsTable(env) {
   await ensureColumn(env, 'order_analytics', 'ads_cpo_basis', "TEXT DEFAULT ''")
   await ensureColumn(env, 'order_analytics', 'ads_cpo_denominator', 'INTEGER DEFAULT 0')
   await ensureColumn(env, 'order_analytics', 'ads_cpo_total_spend', 'REAL DEFAULT 0')
+  await ensureColumn(env, 'order_analytics', 'loss_reason_code', "TEXT DEFAULT 'NONE'")
+  await ensureColumn(env, 'order_analytics', 'loss_reason_label_vi', "TEXT DEFAULT ''")
+  await ensureColumn(env, 'order_analytics', 'loss_priority', 'INTEGER DEFAULT 0')
+  await ensureColumn(env, 'order_analytics', 'suggested_action_code', "TEXT DEFAULT 'NONE'")
+  await ensureColumn(env, 'order_analytics', 'suggested_action_label_vi', "TEXT DEFAULT ''")
+  await ensureColumn(env, 'order_analytics', 'data_confidence', "TEXT DEFAULT 'CONFIRMED'")
+  await ensureColumn(env, 'order_analytics', 'ads_note_label_vi', "TEXT DEFAULT ''")
+  await ensureColumn(env, 'order_analytics', 'formula_display_json', "TEXT DEFAULT '{}'")
 }
 
 async function ensureColumn(env, table, column, definition) {

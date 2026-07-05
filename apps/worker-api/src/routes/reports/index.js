@@ -2,7 +2,8 @@ import {
   detectReportMonth,
   extractPdfText,
   autoDetectAndParse,
-  parseTiktokReport
+  parseTiktokReport,
+  reportNumberOrNull
 } from '../../handlers/report-parsers.js'
 import { calculateOperationCosts } from '../../core/operations/cost-core.js'
 import {
@@ -13,6 +14,11 @@ import {
 } from '../../core/operations/report-storage-core.js'
 import { listReportLaneCapabilities } from '../../core/operations/report-lane-capability-core.js'
 import { getReportDataLane, rowsToCsv } from '../../core/operations/report-data-lane-core.js'
+
+function absoluteReportNumberOrNull(data, key) {
+  const value = reportNumberOrNull(data, key)
+  return value === null ? null : Math.abs(value)
+}
 
 async function saveTiktokOrderFees(env, parsedJson, reportMonth) {
   if (!parsedJson || !Array.isArray(parsedJson.order_details)) return
@@ -43,17 +49,17 @@ async function saveTiktokOrderFees(env, parsedJson, reportMonth) {
         report_month = excluded.report_month
     `).bind(
       row.order_id,
-      Math.abs(row.fee_commission || 0),
-      Math.abs(row.fee_payment || 0),
-      Math.abs(row.fee_service || 0),
-      Math.abs(row.fee_affiliate || 0),
-      Math.abs(row.fee_piship || 0),
-      Math.abs(row.fee_handling || 0),
-      Math.abs(row.fee_ads || 0),
-      Math.abs(row.tax_vat || 0),
-      Math.abs(row.tax_pit || 0),
-      Math.abs(row.total_fees || 0),
-      row.settlement || 0,
+      absoluteReportNumberOrNull(row, 'fee_commission'),
+      absoluteReportNumberOrNull(row, 'fee_payment'),
+      absoluteReportNumberOrNull(row, 'fee_service'),
+      absoluteReportNumberOrNull(row, 'fee_affiliate'),
+      absoluteReportNumberOrNull(row, 'fee_piship'),
+      absoluteReportNumberOrNull(row, 'fee_handling'),
+      absoluteReportNumberOrNull(row, 'fee_ads'),
+      absoluteReportNumberOrNull(row, 'tax_vat'),
+      absoluteReportNumberOrNull(row, 'tax_pit'),
+      absoluteReportNumberOrNull(row, 'total_fees'),
+      reportNumberOrNull(row, 'settlement'),
       reportMonth
     ))
     await env.DB.batch(statements)
@@ -135,11 +141,26 @@ async function uploadReport(request, env, cors) {
   } else if (ext === 'pdf') {
     const clientText = formData.get('pdf_text') || ''
     const text = clientText.length > 50 ? clientText : await extractPdfText(bytes)
+    if (text.length <= 50) {
+      return Response.json({
+        status: 'error',
+        error: 'pdf_text_missing',
+        message: 'Không đọc được nội dung PDF; báo cáo chưa được ghi số 0 giả.'
+      }, { status: 422, headers: cors })
+    }
     parsed = autoDetectAndParse(text, platform, reportType)
+    if (!Object.keys(parsed).length) {
+      return Response.json({
+        status: 'error',
+        error: 'pdf_parser_not_matched',
+        message: 'Chưa nhận diện được mẫu PDF; báo cáo chưa được lưu.'
+      }, { status: 422, headers: cors })
+    }
   }
 
   const reportMonth = formData.get('report_month_override')
     || parsed._report_month
+    || parsed._month
     || detectReportMonth(fileName)
 
   const storedFile = await storePlatformReportFile(env, {
@@ -217,28 +238,28 @@ async function uploadReport(request, env, cors) {
     storedFile.storage_migrated_at || '',
     storedFile.file_size_bytes || bytes.length || 0,
     storedFile.content_type || file.type || 'application/octet-stream',
-    parsed.gross_revenue || 0,
-    parsed.refund_amount || 0,
-    parsed.net_product_revenue || 0,
-    parsed.platform_subsidy || 0,
-    parsed.seller_voucher || 0,
-    parsed.co_funded_voucher || 0,
-    parsed.shipping_net || 0,
-    parsed.shipping_return || 0,
-    parsed.shipping_failed || 0,
-    parsed.fee_commission || 0,
-    parsed.fee_payment || 0,
-    parsed.fee_service || 0,
-    parsed.fee_affiliate || 0,
-    parsed.fee_piship_sfr || 0,
-    parsed.fee_handling || 0,
-    parsed.fee_ads || 0,
-    parsed.fee_total || 0,
-    parsed.compensation || 0,
-    parsed.tax_vat || 0,
-    parsed.tax_pit || 0,
-    parsed.tax_total || 0,
-    parsed.total_payout || 0,
+    reportNumberOrNull(parsed, 'gross_revenue'),
+    reportNumberOrNull(parsed, 'refund_amount'),
+    reportNumberOrNull(parsed, 'net_product_revenue'),
+    reportNumberOrNull(parsed, 'platform_subsidy'),
+    reportNumberOrNull(parsed, 'seller_voucher'),
+    reportNumberOrNull(parsed, 'co_funded_voucher'),
+    reportNumberOrNull(parsed, 'shipping_net'),
+    reportNumberOrNull(parsed, 'shipping_return'),
+    reportNumberOrNull(parsed, 'shipping_failed'),
+    reportNumberOrNull(parsed, 'fee_commission'),
+    reportNumberOrNull(parsed, 'fee_payment'),
+    reportNumberOrNull(parsed, 'fee_service'),
+    reportNumberOrNull(parsed, 'fee_affiliate'),
+    reportNumberOrNull(parsed, 'fee_piship_sfr'),
+    reportNumberOrNull(parsed, 'fee_handling'),
+    reportNumberOrNull(parsed, 'fee_ads'),
+    reportNumberOrNull(parsed, 'fee_total'),
+    reportNumberOrNull(parsed, 'compensation'),
+    reportNumberOrNull(parsed, 'tax_vat'),
+    reportNumberOrNull(parsed, 'tax_pit'),
+    reportNumberOrNull(parsed, 'tax_total'),
+    reportNumberOrNull(parsed, 'total_payout'),
     JSON.stringify(parsed)
   ).run()
 

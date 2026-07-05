@@ -14,6 +14,62 @@ function setProfitTabButtonState(activeName) {
   })
 }
 
+function setProfitActionsOpen(open) {
+  const menu = document.querySelector("[data-profit-actions-menu]")
+  const panel = document.querySelector("[data-profit-actions-panel]")
+  const trigger = document.querySelector(".profit-actions-trigger")
+  if (!menu || !panel || !trigger) return
+
+  menu.classList.toggle("is-open", Boolean(open))
+  trigger.setAttribute("aria-expanded", open ? "true" : "false")
+}
+
+window.toggleProfitActionsMenu = function(event) {
+  event?.stopPropagation()
+  const menu = document.querySelector("[data-profit-actions-menu]")
+  setProfitActionsOpen(!menu?.classList.contains("is-open"))
+}
+
+function setProfitFilterPanelOpen(open) {
+  const filterBar = document.querySelector(".profit-filter-bar")
+  const trigger = document.querySelector(".profit-filter-toggle")
+  if (!filterBar || !trigger) return
+
+  filterBar.dataset.profitFilterOpen = open ? "true" : "false"
+  filterBar.classList.toggle("is-filter-open", Boolean(open))
+  trigger.setAttribute("aria-expanded", open ? "true" : "false")
+  trigger.textContent = open ? "Đóng lọc ▴" : "Lọc ▾"
+}
+
+window.toggleProfitFilterPanel = function(event) {
+  event?.stopPropagation()
+  const filterBar = document.querySelector(".profit-filter-bar")
+  setProfitFilterPanelOpen(!filterBar?.classList.contains("is-filter-open"))
+}
+
+function initProfitCompactControls() {
+  const closeAdvancedFilter = () => setProfitFilterPanelOpen(false)
+
+  document.addEventListener("click", (event) => {
+    if (!event.target.closest("[data-profit-actions-menu]")) setProfitActionsOpen(false)
+    if (!event.target.closest(".profit-filter-bar")) closeAdvancedFilter()
+  })
+
+  document.addEventListener("keydown", (event) => {
+    if (event.key !== "Escape") return
+    setProfitActionsOpen(false)
+    closeAdvancedFilter()
+  })
+
+  document.querySelectorAll(".profit-actions-panel .profit-header-button").forEach((button) => {
+    button.addEventListener("click", () => setProfitActionsOpen(false))
+  })
+
+  document.querySelectorAll(".profit-filter-advanced .btn-filter, .profit-filter-advanced .btn-reset").forEach((button) => {
+    button.addEventListener("click", closeAdvancedFilter)
+  })
+}
+
 window.showTab = function(name) {
   if (name === "ads") {
     window.location.href = "ads.html"
@@ -212,5 +268,6 @@ document.querySelectorAll(".profit-tab-btn").forEach((button) => {
   button.addEventListener("click", () => showTab(button.dataset.profitTab))
 })
 
+initProfitCompactControls()
 initDRP()
 init()

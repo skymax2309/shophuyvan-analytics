@@ -433,8 +433,6 @@ export async function upsertTiktokSellerCenterFinanceDetail(env, payload = {}) {
     SET
       shipping_carrier = CASE WHEN ? != '' THEN ? WHEN ? THEN '' ELSE shipping_carrier END,
       tracking_number = CASE WHEN ? != '' THEN ? ELSE tracking_number END,
-      customer_name = CASE WHEN ? != '' THEN ? ELSE customer_name END,
-      customer_phone = CASE WHEN ? != '' THEN ? ELSE customer_phone END,
       revenue = CASE WHEN ? > 0 THEN ? ELSE revenue END,
       raw_revenue = CASE WHEN ? > 0 THEN ? ELSE raw_revenue END,
       discount_shop = ?,
@@ -459,10 +457,6 @@ export async function upsertTiktokSellerCenterFinanceDetail(env, payload = {}) {
     clearInvalidCarrier ? 1 : 0,
     finalDetail.tracking_number,
     finalDetail.tracking_number,
-    finalDetail.customer_name,
-    finalDetail.customer_name,
-    finalDetail.customer_phone,
-    finalDetail.customer_phone,
     finalDetail.gross_revenue || 0,
     finalDetail.gross_revenue || 0,
     finalDetail.product_original_amount || 0,
@@ -496,7 +490,8 @@ export async function upsertTiktokSellerCenterFinanceDetail(env, payload = {}) {
       raw_data: {
         finance_transaction_url: finalDetail.finance_transaction_url,
         order_detail_url: finalDetail.detail_url,
-        shipping_address: finalDetail.shipping_address
+        customer_pii_status: finalDetail.customer_pii_status || 'platform_locked',
+        customer_pii_source: finalDetail.customer_pii_source || 'tiktok_customer_privacy_locked'
       }
     })
   }
@@ -515,9 +510,11 @@ export async function upsertTiktokSellerCenterFinanceDetail(env, payload = {}) {
     tracking_number: finalDetail.tracking_number,
     logistics_provider: finalDetail.shipping_carrier,
     tracking_events_count: (finalDetail.tracking_events || []).length,
-    customer_name_updated: Boolean(finalDetail.customer_name),
-    customer_phone_updated: Boolean(finalDetail.customer_phone),
-    shipping_address_available: Boolean(finalDetail.shipping_address),
+    customer_name_updated: false,
+    customer_phone_updated: false,
+    shipping_address_available: false,
+    customer_pii_status: finalDetail.customer_pii_status || 'platform_locked',
+    customer_pii_source: finalDetail.customer_pii_source || 'tiktok_customer_privacy_locked',
     ...items,
     tracking_core: trackingCore,
     gross_revenue: finalDetail.gross_revenue,

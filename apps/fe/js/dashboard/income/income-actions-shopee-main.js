@@ -1,20 +1,10 @@
 function renderIncomeSource(data = {}) {
-  const box = incomeEl('incomeSourceNotice')
+  const box = incomeEl('incomeSourceCaption')
   if (!box) return
-  const operatorNote = incomeOperatorText(
-    data.note,
-    'Đây là số dư hiện tại, không phải lịch sử từng ngày. Mục nào thiếu quyền hoặc chưa có dữ liệu sẽ hiển thị trạng thái rõ ràng, không tạo số ước tính.'
-  )
-  box.innerHTML = `
-    <div class="income-source-line ${data.ok_count ? 'ok' : 'empty'}">
-      <b>${data.ok_count ? 'Đang dùng dữ liệu thanh toán đã đồng bộ từ sàn' : 'Chưa lấy được dữ liệu thanh toán từ sàn'}</b>
-      <span><b>Số dư hiện tại:</b> tiền chờ đơn hoàn tất, tiền chờ giải ngân và tiền đã ghi nhận.</span>
-      <span><b>Chi tiết thu nhập:</b> dùng để đối soát từng đơn, phí, voucher, giảm giá và dòng tiền ví shop.</span>
-      <span><b>File báo cáo/sao kê:</b> chỉ tạo hoặc kiểm tra khi cần lưu hồ sơ đối soát.</span>
-      <span>${incomeEscape(operatorNote)}</span>
-      <span class="income-source-missing"><b>Không đưa vào doanh thu:</b> các nguồn không đại diện cho số dư người bán chỉ được ghi chú, không đưa vào báo cáo tài chính.</span>
-    </div>
-  `
+  const status = data.ok_count
+    ? 'Số dư hiện tại lấy từ dữ liệu sàn đã đồng bộ.'
+    : 'Chưa lấy được dữ liệu thanh toán từ sàn.'
+  box.innerHTML = `<b>Nguồn số liệu:</b> ${incomeEscape(status)} Dùng để vận hành và đối soát nhanh; báo cáo chính thức nằm tại mục Báo cáo sàn.`
 }
 
 window.loadIncomeOverview = async function() {
@@ -32,6 +22,7 @@ window.loadIncomeOverview = async function() {
     renderIncomeShops(data.shops || [])
     renderIncomeSource(data)
     incomeState.loaded = true
+    loadIncomeOverviewWalletBalances()
   } catch (error) {
     const box = incomeEl('incomeKpiGrid')
     if (box) box.innerHTML = `<div class="income-error">Không tải được số dư doanh thu: ${incomeEscape(incomeReadableMessage(error.message))}</div>`
@@ -43,6 +34,23 @@ window.loadIncomeOverview = async function() {
       btn.textContent = oldText || 'Làm mới'
     }
   }
+}
+
+window.loadIncomeOverviewWalletBalances = async function() {
+  if (incomeState.walletLatestBalanceStatus === 'loading') return
+  incomeState.walletLatestBalanceStatus = 'loading'
+  incomeState.walletLatestBalanceError = ''
+  incomeRefreshOverviewWalletBadges()
+  try {
+    const data = await incomeFetch(`/api/income/shopee/wallet-transactions?${incomeOverviewWalletQuery()}`)
+    incomeStoreWalletLatestRows(incomeWalletRowsFromResponse(data))
+    incomeState.walletLatestBalanceStatus = 'loaded'
+    incomeState.walletLatestBalanceUpdatedAt = new Date().toISOString()
+  } catch (error) {
+    incomeState.walletLatestBalanceStatus = 'error'
+    incomeState.walletLatestBalanceError = error.message || String(error)
+  }
+  incomeRefreshOverviewWalletBadges()
 }
 
 window.loadIncomeDetail = async function(reset = true) {

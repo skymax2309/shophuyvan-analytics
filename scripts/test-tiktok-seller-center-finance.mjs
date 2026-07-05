@@ -9,6 +9,8 @@ import {
 import { buildOrderFinanceTaxonomy } from '../apps/worker-api/src/core/orders/finance-taxonomy-core.js'
 import { chooseActualIncome } from '../apps/worker-api/src/core/orders/analytics-finance-core.js'
 import { buildOrderFeePhase1Snapshot } from '../apps/worker-api/src/core/orders/fee-phase1-core.js'
+import { normalizeOrderListRowForCore } from '../apps/worker-api/src/core/orders/read-core.js'
+import { hydrateAnalyticsRow } from '../apps/worker-api/src/routes/order-analytics/index.js'
 import { writeLine } from './test-output.mjs'
 
 const ORDER_NO = '584098737148888997'
@@ -41,6 +43,51 @@ assert.equal(normalized.buyer_shipping_paid, 35200)
 assert.equal(normalized.gross_revenue, 80200)
 assert.equal(normalized.actual_income, null)
 assert.equal(normalized.settlement_status, 'pending_settlement')
+
+const normalizedWithCustomerPii = normalizeTiktokSellerCenterDetailPayload({
+  url: detailUrl,
+  header_order_no: ORDER_NO,
+  customer_name: 'Nguyen Van A',
+  customer_phone: '0912345678',
+  shipping_address: '1 Duong ABC, TP.HCM',
+  customer: {
+    customer_name_revealed: 'Nguyen Van A',
+    customer_phone: '0912345678',
+    shipping_address: '1 Duong ABC, TP.HCM',
+    customer_revealed: true
+  },
+  fields: {
+    gross_revenue: 80200
+  }
+})
+assert.equal(normalizedWithCustomerPii.ok, true)
+assert.equal(normalizedWithCustomerPii.customer_name, '')
+assert.equal(normalizedWithCustomerPii.customer_phone, '')
+assert.equal(normalizedWithCustomerPii.shipping_address, '')
+assert.equal(normalizedWithCustomerPii.customer_revealed, false)
+assert.equal(normalizedWithCustomerPii.customer_pii_status, 'platform_locked')
+const rawCustomerLocked = buildTiktokSellerCenterRawData(normalizedWithCustomerPii)
+assert.equal(rawCustomerLocked.tiktok_seller_center_detail.customer_pii_status, 'platform_locked')
+assert.deepEqual(rawCustomerLocked.tiktok_seller_center_detail.customer_fields_written, {
+  customer_name: false,
+  customer_phone: false,
+  shipping_address: false
+})
+const tiktokPiiReadModel = normalizeOrderListRowForCore({
+  platform: 'tiktok',
+  order_id: ORDER_NO,
+  customer_name: 'Nguyen Van A',
+  customer_phone: '0912345678',
+  shipping_address: '1 Duong ABC, TP.HCM',
+  buyer_username: 'nguyenvana',
+  buyer_id: 'buyer-1'
+})
+assert.equal(tiktokPiiReadModel.buyer_name, '')
+assert.equal(tiktokPiiReadModel.buyer_user_id, '')
+assert.equal(tiktokPiiReadModel.customer_name, '')
+assert.equal(tiktokPiiReadModel.customer_phone, '')
+assert.equal(tiktokPiiReadModel.shipping_address, '')
+assert.equal(tiktokPiiReadModel.customer_pii_status, 'platform_locked')
 
 const mismatch = normalizeTiktokSellerCenterDetailPayload({
   url: detailUrl,
@@ -306,6 +353,56 @@ assert.equal(buildOrderFeePhase1Snapshot(actualOrder).profit_label, 'Lãi thực
 const actualIncome = chooseActualIncome(actualOrder, 80200, [{ order_id: ORDER_NO, revenue_line: 45000 }])
 assert.equal(actualIncome.source, 'tiktok_seller_center_detail')
 assert.equal(actualIncome.amount, 62200)
+
+const confirmedFinanceTransaction = normalizeTiktokSellerCenterDetailPayload({
+  url: financeTransactionUrl,
+  header_order_no: FINANCE_ORDER_NO,
+  finance_source: 'tiktok_seller_center_finance_transaction',
+  fields: {
+    product_revenue_after_shop_discount: 65000,
+    gross_revenue: 65000,
+    settlement_total: 47700,
+    actual_income: 47700,
+    transaction_fee: 1300,
+    commission_fee: 12000,
+    handling_fee: 3000,
+    tax_vat: 650,
+    tax_pit: 350
+  },
+  actual_income_available: true,
+  settlement_status: 'confirmed'
+})
+const confirmedFinanceRaw = buildTiktokSellerCenterRawData(confirmedFinanceTransaction)
+const staleShopeeFeeOnTiktokOrder = {
+  order_id: FINANCE_ORDER_NO,
+  platform: 'tiktok',
+  revenue: 65000,
+  raw_revenue: 75000,
+  fee_source: 'shopee.payment.get_escrow_detail',
+  fee_raw_data: JSON.stringify(confirmedFinanceRaw),
+  has_fee_detail: 1,
+  existing_actual_income: 47700,
+  existing_actual_income_source: 'shopee.payment.get_escrow_detail',
+  settlement: 47700,
+  fee_detail_settlement: 47700
+}
+const staleShopeeFeeActual = chooseActualIncome(staleShopeeFeeOnTiktokOrder, 65000, [{ order_id: FINANCE_ORDER_NO, revenue_line: 65000 }])
+assert.equal(staleShopeeFeeActual.source, 'tiktok_seller_center_finance_transaction')
+assert.equal(staleShopeeFeeActual.amount, 47700)
+assert.equal(staleShopeeFeeActual.taxonomy.finance_confidence, 'confirmed')
+const hydratedAnalytics = hydrateAnalyticsRow({
+  order_sn: FINANCE_ORDER_NO,
+  order_id: FINANCE_ORDER_NO,
+  platform: 'tiktok',
+  shop: '0909128999',
+  actual_income: 47700,
+  actual_income_source: 'shopee.payment.get_escrow_detail',
+  source_json: JSON.stringify({ taxonomy: staleShopeeFeeActual.taxonomy, actual_income_available: true })
+})
+const hydratedAnalyticsCore = normalizeOrderListRowForCore(hydratedAnalytics)
+assert.equal(hydratedAnalytics.actual_income_source, 'tiktok_seller_center_finance_transaction')
+assert.equal(hydratedAnalyticsCore.finance_source, 'tiktok_seller_center_finance_transaction')
+assert.equal(hydratedAnalyticsCore.finance_sync_status, 'complete')
 
 const manualEstimate = chooseActualIncome({
   order_id: ORDER_NO,

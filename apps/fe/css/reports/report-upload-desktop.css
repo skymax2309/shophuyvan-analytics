@@ -1,0 +1,117 @@
+.shv-report-workspace-page .rp-mobile-nav-btn {
+  display: none;
+}
+
+.shv-report-workspace-page .rp-topbar__left {
+  flex-direction: row;
+  align-items: center;
+}
+
+.shv-report-workspace-page .rp-status-summary {
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+}
+
+.report-status-desktop {
+  display: grid;
+  gap: 14px;
+}
+
+.report-status-mobile {
+  display: none;
+}
+
+.report-status-month {
+  min-width: 0;
+  border: 1px solid rgba(148, 163, 184, 0.12);
+  border-radius: 8px;
+  background: rgba(7, 19, 33, 0.54);
+  overflow: hidden;
+}
+
+.report-status-month__head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 12px 14px;
+  border-bottom: 1px solid rgba(148, 163, 184, 0.1);
+}
+
+.report-status-month__head h3 {
+  margin: 0;
+  color: #fff;
+  font-size: 15px;
+}
+
+.report-status-month__head span {
+  color: var(--shv-ws-muted, #94a3b8);
+  font-size: 12px;
+}
+
+.report-status-grid {
+  display: grid;
+  grid-template-columns: minmax(92px, 0.6fr) minmax(180px, 1.2fr) repeat(var(--report-status-type-count), minmax(128px, 1fr));
+  gap: 1px;
+  min-width: calc(300px + (var(--report-status-type-count) * 132px));
+  background: rgba(148, 163, 184, 0.1);
+}
+
+.report-status-grid__head,
+.report-status-platform,
+.report-status-shop {
+  min-width: 0;
+  background: #0a192b;
+  padding: 10px;
+}
+
+.report-status-grid__head {
+  color: #7da2d8;
+  font-size: 12px;
+  font-weight: 800;
+}
+
+.report-status-platform,
+.report-status-shop {
+  display: grid;
+  align-content: center;
+}
+
+.report-status-shop strong,
+.report-status-shop small {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.report-status-shop strong {
+  color: #fff;
+  font-size: 13px;
+}
+
+.report-status-shop small {
+  color: var(--shv-ws-muted, #94a3b8);
+  font-size: 12px;
+}
+
+.report-status-grid > .report-status-cell {
+  border-radius: 0;
+  border: 0;
+}
+
+@media (max-width: 1180px) {
+  .report-status-desktop {
+    overflow-x: auto;
+    scrollbar-width: thin;
+    scrollbar-color: rgba(148, 163, 184, 0.35) transparent;
+  }
+
+  .report-status-desktop::-webkit-scrollbar {
+    height: 8px;
+  }
+
+  .report-status-desktop::-webkit-scrollbar-thumb {
+    background: rgba(148, 163, 184, 0.35);
+    border-radius: 999px;
+  }
+}

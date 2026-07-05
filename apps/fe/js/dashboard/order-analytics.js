@@ -1,7 +1,7 @@
-﻿const orderAnalyticsState = {
+const orderAnalyticsState = {
   data: null,
   rows: [],
-  skuTab: '',
+  selectedOrderSn: "",
   loading: false
 }
 
@@ -10,110 +10,140 @@ function oaEl(id) {
 }
 
 function oaEscape(value) {
-  return String(value ?? '').replace(/[&<>"']/g, ch => ({
-    '&': '&amp;',
-    '<': '&lt;',
-    '>': '&gt;',
-    '"': '&quot;',
-    "'": '&#039;'
+  return String(value ?? "").replace(/[&<>"']/g, ch => ({
+    "&": "&amp;",
+    "<": "&lt;",
+    ">": "&gt;",
+    "\"": "&quot;",
+    "'": "&#039;"
   })[ch])
 }
 
+function oaNum(value) {
+  const n = Number(value)
+  return Number.isFinite(n) ? n : 0
+}
+
+function oaHasNum(value) {
+  return value !== null && value !== undefined && value !== "" && Number.isFinite(Number(value))
+}
+
 function oaMoney(value) {
-  const n = Number(value || 0)
-  return n.toLocaleString('vi-VN') + 'đ'
+  if (!oaHasNum(value)) return "Chưa có"
+  return oaNum(value).toLocaleString("vi-VN") + "đ"
 }
 
 function oaShort(value) {
-  const n = Number(value || 0)
-  if (Math.abs(n) >= 1e9) return (n / 1e9).toFixed(1) + ' tỷ'
-  if (Math.abs(n) >= 1e6) return (n / 1e6).toFixed(1) + ' tr'
-  if (Math.abs(n) >= 1e3) return (n / 1e3).toFixed(0) + 'k'
-  return n.toLocaleString('vi-VN')
+  if (!oaHasNum(value)) return "Chưa có"
+  const n = oaNum(value)
+  if (Math.abs(n) >= 1e9) return (n / 1e9).toFixed(1) + " tỷ"
+  if (Math.abs(n) >= 1e6) return (n / 1e6).toFixed(1) + " tr"
+  if (Math.abs(n) >= 1e3) return (n / 1e3).toFixed(0) + "k"
+  return n.toLocaleString("vi-VN")
 }
 
 function oaPct(value) {
-  return `${Number(value || 0).toFixed(1)}%`
-}
-
-function oaOrderStatusLabel(row = {}) {
-  if (!row || typeof row !== 'object') return 'Lỗi / cần kiểm tra'
-  return row.display_status_vi || row.status_label_vi || 'Lỗi / cần kiểm tra'
+  return oaHasNum(value) ? `${oaNum(value).toFixed(1)}%` : "Chưa có"
 }
 
 function oaSourceLabel(source) {
-  if (source === 'shopee.payment.get_income_detail') return 'Thanh toán đã ghi nhận'
-  if (source === 'shopee.payment.get_escrow_detail') return 'Đối soát đã ghi nhận'
-  if (source === 'lazada.finance.transaction.details.get') return 'Giao dịch Lazada'
-  if (source === 'orders_v2_zero_revenue_return_fee') return 'Hoàn/trả suy luận'
-  if (source === 'orders_v2_estimate_no_ads') return 'Ước tính'
-  return source ? 'Dữ liệu đã ghi nhận' : 'Chưa rõ nguồn'
+  if (source === "shopee.payment.get_income_detail") return "Thu nhập Shopee"
+  if (source === "shopee.payment.get_escrow_detail") return "Đối soát Shopee"
+  if (source === "lazada.finance.transaction.details.get") return "Giao dịch Lazada"
+  if (source === "orders_v2_zero_revenue_return_fee") return "Hoàn/trả đã chốt"
+  if (source === "orders_v2_estimate_no_ads") return "Ước tính"
+  return source ? "Dữ liệu đã ghi nhận" : "Chưa rõ nguồn"
 }
 
-function oaAdsLabel(method) {
-  if (method === 'ads_api_product_sku_daily') return 'Chi phí SKU theo ngày'
-  if (method === 'ads_api_shop_hourly') return 'Chi phí shop theo giờ'
-  if (method === 'ads_api_shop_daily') return 'Chi phí shop theo ngày'
-  if (method === 'ads_api_product_day_no_matching_sku') return 'Có quảng cáo nhưng chưa khớp SKU'
-  if (method === 'ads_cpo_reallocated_order_not_successful') return 'Đơn lỗi, đã phân bổ lại chi phí'
-  return 'Không có chi phí quảng cáo'
+function oaStatusLabel(row = {}) {
+  return row.display_status_vi || row.status_label_vi || row.oms_status || "Cần kiểm tra"
 }
 
-function oaCpoBasisLabel(basis) {
-  if (basis === 'sku_daily_orders') return 'Chi phí SKU chia theo đơn SKU'
-  if (basis === 'shop_hour_orders') return 'Chi phí shop chia theo đơn trong giờ'
-  if (basis === 'shop_day_orders') return 'Chi phí shop chia theo đơn trong ngày'
-  if (basis === 'excluded_cancel_return_or_failed') return 'Không tính chi phí do hủy/hoàn/thất bại'
-  if (basis === 'product_day_no_matching_sku') return 'Quảng cáo sản phẩm chưa khớp SKU'
-  return 'Không có chi phí quảng cáo để chia'
+function oaReason(row = {}) {
+  if (row.loss_reason_label_vi) return row.loss_reason_label_vi
+  if (oaNum(row.net_profit) < 0) return "Âm tiền cần kiểm tra"
+  return "Đang có lãi"
 }
 
-function oaAdsStatusLabel(status) {
-  if (status === 'loss_pause_ads_review') return 'Lỗ, cần kiểm tra/tạm dừng Ads'
-  if (status === 'ads_running_watch_cpo') return 'Có quảng cáo, theo dõi chi phí'
-  return 'Không có chi phí quảng cáo'
+function oaAction(row = {}) {
+  if (row.suggested_action_label_vi) return row.suggested_action_label_vi
+  if (oaNum(row.net_profit) < 0) return "Kiểm tra giá vốn, ADS và phí"
+  return "Theo dõi"
 }
 
-function oaSum(rows, field) {
-  return (rows || []).reduce((sum, row) => sum + Number(row?.[field] || 0), 0)
+function oaConfidence(row = {}) {
+  const value = String(row.data_confidence || row.finance_confidence || "").toUpperCase()
+  if (value.includes("CONFIRMED")) return { label: "Đã xác nhận", tone: "ok" }
+  if (value.includes("ESTIMATE") || value === "MIXED") return { label: "Có ước tính", tone: "warn" }
+  if (value === "MISSING") return { label: "Thiếu dữ liệu", tone: "danger" }
+  return { label: "Đã ghi nhận", tone: "" }
 }
 
-function oaImage(row) {
-  const url = String(row?.image_url || '').trim()
-  const label = String(row?.sku || row?.product_name || 'SKU').slice(0, 3).toUpperCase()
+function oaFormula(row = {}) {
+  if (row.formula_display && typeof row.formula_display === "object") return row.formula_display
+  if (row.formula_display_json) {
+    try { return JSON.parse(row.formula_display_json) } catch (_) {}
+  }
+  if (row.source_json) {
+    try {
+      const parsed = JSON.parse(row.source_json)
+      if (parsed.loss_taxonomy?.formula_display) return parsed.loss_taxonomy.formula_display
+    } catch (_) {}
+  }
+  return {
+    income: row.actual_income,
+    cogs: row.cost_of_goods || row.cost_real,
+    ads: row.ads_cpo || row.ads_cost_allocated || row.item_ads_cost,
+    refund: row.refund_deduction || row.item_refund,
+    net: row.net_profit || row.item_net_profit
+  }
+}
+
+function oaMainLeak(row = {}) {
+  const f = oaFormula(row)
+  const parts = [
+    { label: "Giá vốn", value: f.cogs },
+    { label: "ADS", value: f.ads },
+    { label: "Hoàn", value: f.refund },
+    { label: "Phí sàn", value: row.platform_fees }
+  ].filter(item => oaNum(item.value) > 0)
+  parts.sort((a, b) => oaNum(b.value) - oaNum(a.value))
+  return parts[0] || { label: "Chưa rõ", value: "" }
+}
+
+function oaImage(row = {}) {
+  const url = String(row.image_url || "").trim()
+  const label = String(row.sku || row.product_name || "SP").slice(0, 3).toUpperCase()
   if (!url) return `<div class="netprofit-thumb empty">${oaEscape(label)}</div>`
-  return `<img class="netprofit-thumb" src="${oaEscape(url)}" alt="${oaEscape(row?.product_name || row?.sku || 'Sản phẩm')}" loading="lazy">`
+  return `<img class="netprofit-thumb" src="${oaEscape(url)}" alt="${oaEscape(row.product_name || row.sku || "Sản phẩm")}" loading="lazy">`
 }
 
-function oaLossReasonChips(row) {
-  // Gom lý do âm tiền theo từng dòng hàng để xem nhanh phần cần sửa: giá vốn, quảng cáo, hoàn tiền hoặc thiếu nguồn thanh toán.
-  const chips = []
-  if (Number(row.item_net_profit || row.net_profit || 0) < 0) chips.push(`Âm ${oaMoney(row.item_net_profit || row.net_profit)}`)
-  if (Number(row.cost_real || 0) <= 0) chips.push('Chưa có giá vốn')
-  if (Number(row.cost_real || 0) > Number(row.revenue_line || 0) && Number(row.revenue_line || 0) > 0) chips.push('Giá vốn cao hơn doanh thu')
-  if (Number(row.item_ads_cost || 0) > 0) chips.push(`Quảng cáo ${oaMoney(row.item_ads_cost)}`)
-  if (Number(row.item_refund || 0) > 0) chips.push(`Hoàn tiền ${oaMoney(row.item_refund)}`)
-  const warn = String(row.warning || '')
-  if (warn.includes('payment_api_missing') || row.actual_income_source === 'orders_v2_estimate_no_ads') chips.push('Ước tính, thiếu dữ liệu thanh toán')
-  if (warn.includes('zero_revenue_return_inferred')) chips.push('Chỉ trừ phí hoàn/trả')
-  if (warn.includes('finance_return_refund')) chips.push('Thanh toán sàn đã trừ hoàn tiền')
-  if (warn.includes('cogs_released_return_refund')) chips.push('Không trừ vốn lần hai')
-  if (String(row.ads_allocation_method || '').includes('no_matching_sku')) chips.push('Quảng cáo chưa khớp SKU')
-  return chips.length ? chips : ['Cần kiểm tra phí và giá vốn']
+function oaFormulaHtml(row = {}) {
+  const f = oaFormula(row)
+  const netClass = oaNum(f.net) < 0 ? "is-danger" : "is-good"
+  return `
+    <div class="netprofit-formula">
+      <span><b>Sàn trả</b>${oaEscape(oaMoney(f.income))}</span>
+      <span><b>Vốn</b>-${oaEscape(oaMoney(f.cogs))}</span>
+      <span><b>ADS</b>-${oaEscape(oaMoney(f.ads))}</span>
+      <span><b>Hoàn</b>-${oaEscape(oaMoney(f.refund))}</span>
+      <span class="${netClass}"><b>Lãi</b>${oaEscape(oaMoney(f.net))}</span>
+    </div>
+  `
 }
 
-function oaSetStatus(message, tone = '') {
-  const el = oaEl('orderAnalyticsStatus')
+function oaSetStatus(message, tone = "") {
+  const el = oaEl("orderAnalyticsStatus")
   if (!el) return
   el.textContent = message
   el.className = `netprofit-status ${tone}`.trim()
 }
 
 function oaBuildUrl(options = {}) {
-  const params = new URLSearchParams((getFilterParams() || '').replace(/^\?/, ''))
-  params.set('limit', options.limit || 120)
-  if (options.rebuild) params.set('rebuild', '1')
-  if (options.syncPayment) params.set('sync_payment', '1')
+  const params = new URLSearchParams((getFilterParams() || "").replace(/^\?/, ""))
+  params.set("limit", options.limit || 120)
+  if (options.rebuild) params.set("rebuild", "1")
+  if (options.syncPayment) params.set("sync_payment", "1")
   return `${API}/api/order-analytics?${params.toString()}`
 }
 
@@ -125,229 +155,219 @@ async function oaFetchJson(options = {}) {
 }
 
 function renderOrderAnalyticsKpis(data) {
-  const box = oaEl('orderAnalyticsKpis')
+  const box = oaEl("orderAnalyticsKpis")
   if (!box) return
   const s = data.summary || {}
   const cards = [
-    ['Đơn đối soát', Number(s.total_orders || 0).toLocaleString('vi-VN'), `${Number(s.payment_api_orders || 0)} đơn có dữ liệu thanh toán`],
-    ['Thực nhận', oaShort(s.actual_income), 'Từ thanh toán sàn hoặc ước tính có nhãn'],
-    ['Chi phí quảng cáo TB', oaMoney(s.avg_cpo), `Cao nhất ${oaMoney(s.max_cpo)}`],
-    ['Quảng cáo phân bổ', oaShort(s.ads_cost_allocated), `${Number(s.ads_allocated_orders || 0)} đơn có chi phí quảng cáo`],
-    ['Hoàn tiền', oaShort(s.refund_deduction), `${Number(s.returned_orders || 0)} đơn hoàn đã chốt`],
-    ['Lãi ròng', oaShort(s.net_profit), `${Number(s.loss_orders || 0)} đơn đang âm`]
+    ["Lãi ròng", oaShort(s.net_profit), `${oaNum(s.loss_orders).toLocaleString("vi-VN")} đơn âm`, "primary"],
+    ["Cần xử lý", oaNum(s.action_required_count || s.loss_orders).toLocaleString("vi-VN"), "Đơn có rủi ro âm tiền", "danger"],
+    ["Thực nhận", oaShort(s.actual_income), `${oaNum(s.payment_api_orders).toLocaleString("vi-VN")} đơn có thanh toán`, "ok"],
+    ["Giá vốn", oaShort(s.cost_of_goods), "Từ giá vốn nội bộ", ""],
+    ["Chi phí ADS", oaShort(s.ads_cost_allocated), `TB ${oaMoney(s.avg_cpo)} / đơn`, "warn"],
+    ["Hoàn/trả", oaShort(s.refund_deduction), `${oaNum(s.returned_orders).toLocaleString("vi-VN")} đơn đã chốt`, ""]
   ]
-  box.innerHTML = cards.map(([label, value, sub]) => `
-    <div class="netprofit-kpi ${label === 'Lãi ròng' && Number(s.net_profit || 0) < 0 ? 'danger' : ''}">
+  box.innerHTML = cards.map(([label, value, sub, tone]) => `
+    <div class="netprofit-kpi ${tone}">
       <span>${oaEscape(label)}</span>
       <strong>${oaEscape(value)}</strong>
       <small>${oaEscape(sub)}</small>
     </div>
-  `).join('')
+  `).join("")
+}
+
+function renderOrderAnalyticsActionCards(rows) {
+  const box = oaEl("orderAnalyticsActionCards")
+  if (!box) return
+  const lossRows = (rows || []).filter(row => oaNum(row.net_profit) < 0)
+  if (!lossRows.length) {
+    box.innerHTML = '<div class="netprofit-action-card ok"><span>Không có đơn âm</span><b>Ổn trong bộ lọc hiện tại</b><small>Tiếp tục theo dõi sau khi đồng bộ dữ liệu mới.</small></div>'
+    return
+  }
+  const groups = new Map()
+  lossRows.forEach(row => {
+    const key = oaAction(row)
+    const item = groups.get(key) || { count: 0, amount: 0, reason: oaReason(row), action: key }
+    item.count += 1
+    item.amount += oaNum(row.net_profit)
+    groups.set(key, item)
+  })
+  box.innerHTML = Array.from(groups.values()).slice(0, 4).map(item => `
+    <div class="netprofit-action-card danger">
+      <span>${oaEscape(item.reason)}</span>
+      <b>${oaEscape(item.count.toLocaleString("vi-VN"))} đơn · ${oaEscape(oaMoney(item.amount))}</b>
+      <small>${oaEscape(item.action)}</small>
+    </div>
+  `).join("")
 }
 
 function renderOrderAnalyticsLoss(rows) {
-  const lossRows = (rows || []).filter(row => Number(row.net_profit || 0) < 0).slice(0, 8)
-  const box = oaEl('orderAnalyticsLossBox')
-  const summary = oaEl('orderAnalyticsLossSummary')
-  if (summary) summary.textContent = `${lossRows.length} đơn hiển thị`
+  const lossRows = (rows || []).filter(row => oaNum(row.net_profit) < 0).slice(0, 10)
+  const box = oaEl("orderAnalyticsLossBox")
+  const summary = oaEl("orderAnalyticsLossSummary")
+  if (summary) summary.textContent = `${lossRows.length.toLocaleString("vi-VN")} đơn hiển thị`
   if (!box) return
   if (!lossRows.length) {
     box.innerHTML = '<div class="netprofit-empty">Không có đơn âm trong bộ lọc hiện tại.</div>'
     return
   }
-  box.innerHTML = lossRows.map(row => `
-    <div class="netprofit-loss-row">
-      <div>
-        <b>${oaEscape(row.order_sn)}</b>
-        <span>${oaEscape(row.shop)} · Quảng cáo ${oaMoney(row.ads_cpo || row.ads_cost_allocated)} · ${oaEscape(row.order_date)}</span>
-      </div>
-      <strong>${oaMoney(row.net_profit)}</strong>
-    </div>
-  `).join('')
+  box.innerHTML = lossRows.map(row => {
+    const leak = oaMainLeak(row)
+    return `
+      <button type="button" class="netprofit-loss-row" onclick="toggleOrderAnalyticsDetail('${oaEscape(row.order_sn)}')">
+        <span><b>${oaEscape(row.order_sn || "")}</b><small>${oaEscape(row.shop || "")} · ${oaEscape(row.order_date || "")}</small><em>${oaEscape(oaReason(row))}</em></span>
+        <span class="netprofit-loss-money"><strong>${oaEscape(oaMoney(row.net_profit))}</strong><small>${oaEscape(leak.label)} ${oaEscape(oaMoney(leak.value))}</small></span>
+      </button>
+    `
+  }).join("")
 }
 
 function renderOrderAnalyticsTopSkus(data) {
   const rows = data.top_skus || []
   const lossRows = data.loss_order_items || []
-  const box = oaEl('orderAnalyticsTopSku')
-  const summary = oaEl('orderAnalyticsTopSkuSummary')
+  const box = oaEl("orderAnalyticsTopSku")
+  const summary = oaEl("orderAnalyticsTopSkuSummary")
   const lossOrderCount = new Set(lossRows.map(row => row.order_sn).filter(Boolean)).size
   if (summary) summary.textContent = `${rows.length} SKU · ${lossOrderCount} đơn âm`
   if (!box) return
-  if (!orderAnalyticsState.skuTab) orderAnalyticsState.skuTab = lossRows.length ? 'loss' : 'sku'
-  const active = ['sku', 'loss', 'overview'].includes(orderAnalyticsState.skuTab) ? orderAnalyticsState.skuTab : 'sku'
-  const tabs = `
-    <div class="netprofit-subtabs" role="tablist" aria-label="Tách chức năng Top SKU">
-      <button type="button" class="${active === 'sku' ? 'active' : ''}" onclick="switchOrderAnalyticsSkuTab('sku')">SKU cần xử lý <b>${rows.length}</b></button>
-      <button type="button" class="${active === 'loss' ? 'active' : ''}" onclick="switchOrderAnalyticsSkuTab('loss')">Đơn âm tiền <b>${lossOrderCount}</b></button>
-      <button type="button" class="${active === 'overview' ? 'active' : ''}" onclick="switchOrderAnalyticsSkuTab('overview')">Tổng quan phí/vốn</button>
+  if (!rows.length && !lossRows.length) {
+    box.innerHTML = '<div class="netprofit-empty">Chưa có SKU để phân tích.</div>'
+    return
+  }
+  const skuList = rows.slice(0, 10).map(row => `
+    <div class="netprofit-sku-row">
+      ${oaImage(row)}
+      <div><b>${oaEscape(row.sku || "Chưa có SKU")}</b><span>${oaEscape(row.product_name || "Chưa có tên sản phẩm")}</span><small>${oaNum(row.orders).toLocaleString("vi-VN")} đơn · ${oaNum(row.loss_orders).toLocaleString("vi-VN")} đơn âm</small></div>
+      <div class="netprofit-row-metrics"><strong class="${oaNum(row.net_profit) < 0 ? "danger-text" : ""}">${oaEscape(oaMoney(row.net_profit))}</strong><small>Vốn ${oaEscape(oaMoney(row.cost_real))} · ADS ${oaEscape(oaMoney(row.ads_cost))}</small></div>
     </div>
-  `
-  const renderSkuRows = () => {
-    if (!rows.length) return '<div class="netprofit-empty">Chưa có SKU để phân tích.</div>'
-    return rows.slice(0, 12).map(row => {
-      const skuLabel = oaEscape(row.sku)
-      const productLabel = oaEscape(row.product_name || 'Chưa có tên sản phẩm')
-      const adsStatusLabel = oaEscape(oaAdsStatusLabel(row.ads_status))
-      const profitTone = Number(row.net_profit || 0) < 0 ? 'danger-text' : ''
-      const ordersLabel = Number(row.orders || 0)
-      const lossOrdersLabel = Number(row.loss_orders || 0)
-      const revenueLabel = oaMoney(row.revenue)
-      const costLabel = oaMoney(row.cost_real)
-      const cpoLabel = oaMoney(row.cpo)
-      return `
-      <div class="netprofit-sku-row rich">
-        ${oaImage(row)}
-        <div class="netprofit-row-copy">
-          <b>${skuLabel}</b>
-          <span>${productLabel}</span>
-          <small>${adsStatusLabel}</small>
-        </div>
-        <div class="netprofit-row-metrics">
-          <strong class="${profitTone}">${oaMoney(row.net_profit)}</strong>
-          <span>${ordersLabel} đơn · ${lossOrdersLabel} đơn âm</span>
-          <span>DT ${revenueLabel} · Vốn ${costLabel} · Quảng cáo ${cpoLabel}</span>
-        </div>
-      </div>
-    `
-    }).join('')
-  }
-  const renderLossRows = () => {
-    if (!lossRows.length) return '<div class="netprofit-empty">Không có đơn âm tiền trong bộ lọc hiện tại.</div>'
-    return lossRows.slice(0, 30).map(row => `
-      <div class="netprofit-loss-item-row">
-        ${oaImage(row)}
-        <div class="netprofit-row-copy">
-          <b>${oaEscape(row.product_name || 'Chưa có tên sản phẩm')}</b>
-          <span>${oaEscape(row.sku || 'Chưa có SKU')} · ${oaEscape(row.order_sn || '')}</span>
-          <small>${oaEscape(row.shop || '')} · ${oaEscape(row.order_date || '')} · ${oaEscape(oaSourceLabel(row.actual_income_source))}</small>
-          <div class="netprofit-chip-list">
-            ${oaLossReasonChips(row).map(label => `<em>${oaEscape(label)}</em>`).join('')}
-          </div>
-        </div>
-        <div class="netprofit-row-metrics">
-          <strong class="danger-text">${oaMoney(row.item_net_profit || row.net_profit)}</strong>
-          <span>SL ${Number(row.qty || 0).toLocaleString('vi-VN')} · DT dòng ${oaMoney(row.revenue_line)}</span>
-          <span>Vốn ${oaMoney(row.cost_real)} · Quảng cáo ${oaMoney(row.item_ads_cost)} · Hoàn ${oaMoney(row.item_refund)}</span>
-          <span>Lãi đơn ${oaMoney(row.net_profit)}</span>
-        </div>
-      </div>
-    `).join('')
-  }
-  const renderOverview = () => {
-    const lossSkuCount = new Set(lossRows.map(row => row.sku).filter(Boolean)).size
-    const stats = [
-      ['SKU đang phân tích', rows.length.toLocaleString('vi-VN'), 'Top SKU theo lãi ròng thấp nhất'],
-      ['SKU có đơn âm', lossSkuCount.toLocaleString('vi-VN'), 'Đếm từ dòng hàng âm tiền'],
-      ['Dòng đơn âm', lossRows.length.toLocaleString('vi-VN'), `${lossOrderCount.toLocaleString('vi-VN')} đơn riêng`],
-      ['Tổng âm dòng hàng', oaMoney(oaSum(lossRows, 'item_net_profit')), 'Phân bổ theo tỉ lệ doanh thu dòng'],
-      ['Giá vốn Top SKU', oaMoney(oaSum(rows, 'cost_real')), 'Đọc từ cost_real nội bộ'],
-      ['Chi phí quảng cáo Top SKU', oaMoney(oaSum(rows, 'ads_cost')), 'Chỉ lấy chi phí đã đồng bộ']
-    ]
-    return `
-      <div class="netprofit-mini-grid">
-        ${stats.map(([label, value, note]) => `
-          <div>
-            <span>${oaEscape(label)}</span>
-            <b>${oaEscape(value)}</b>
-            <small>${oaEscape(note)}</small>
-          </div>
-        `).join('')}
-      </div>
-      <div class="netprofit-source-note">Dữ liệu âm tiền lấy từ bảng đối soát đã chuẩn hóa, không dùng ước tính khi đơn đã có thanh toán sàn.</div>
-    `
-  }
-  const body = active === 'loss' ? renderLossRows() : active === 'overview' ? renderOverview() : renderSkuRows()
-  box.innerHTML = `${tabs}<div class="netprofit-tab-body">${body}</div>`
+  `).join("")
+  const lossList = lossRows.slice(0, 10).map(row => `
+    <div class="netprofit-sku-row danger">
+      ${oaImage(row)}
+      <div><b>${oaEscape(row.product_name || "Chưa có tên sản phẩm")}</b><span>${oaEscape(row.sku || "Chưa có SKU")} · ${oaEscape(row.order_sn || "")}</span><small>${oaEscape(oaReason(row))} · ${oaEscape(oaAction(row))}</small></div>
+      <div class="netprofit-row-metrics"><strong class="danger-text">${oaEscape(oaMoney(row.item_net_profit || row.net_profit))}</strong><small>DT ${oaEscape(oaMoney(row.revenue_line))} · Vốn ${oaEscape(oaMoney(row.cost_real))} · ADS ${oaEscape(oaMoney(row.item_ads_cost))}</small></div>
+    </div>
+  `).join("")
+  box.innerHTML = `<div class="netprofit-sku-columns"><div>${skuList}</div><div>${lossList}</div></div>`
 }
 
-window.switchOrderAnalyticsSkuTab = function(tab) {
-  orderAnalyticsState.skuTab = tab
-  if (orderAnalyticsState.data) renderOrderAnalyticsTopSkus(orderAnalyticsState.data)
+function oaDetailHtml(row = {}) {
+  const confidence = oaConfidence(row)
+  const leak = oaMainLeak(row)
+  const product = row.product_name ? `<div><b>Sản phẩm:</b> ${oaEscape(row.product_name)}</div>` : ""
+  return `
+    <div class="netprofit-detail-card">
+      <div class="netprofit-detail-head">
+        <div><b>${oaEscape(row.order_sn || "")}</b><span>${oaEscape(row.shop || "")} · ${oaEscape(oaStatusLabel(row))} · ${oaEscape(oaSourceLabel(row.actual_income_source))}</span></div>
+        <em class="${confidence.tone}">${oaEscape(confidence.label)}</em>
+      </div>
+      ${oaFormulaHtml(row)}
+      <div class="netprofit-detail-grid">
+        <div><span>Vấn đề</span><b>${oaEscape(oaReason(row))}</b></div>
+        <div><span>Thất thoát lớn nhất</span><b>${oaEscape(leak.label)} ${oaEscape(oaMoney(leak.value))}</b></div>
+        <div><span>Cần làm</span><b>${oaEscape(oaAction(row))}</b></div>
+        <div><span>Ghi chú ADS</span><b>${oaEscape(row.ads_note_label_vi || "Không có ghi chú")}</b></div>
+      </div>
+      <div class="netprofit-detail-note">${product}<div><b>Khách:</b> ${oaEscape(row.customer_name || row.buyer_name || "Chưa có dữ liệu")}</div><div><b>Nguồn tiền:</b> ${oaEscape(oaSourceLabel(row.actual_income_source))}</div></div>
+    </div>
+  `
+}
+
+function renderOrderAnalyticsCards(rows) {
+  const box = oaEl("orderAnalyticsCards")
+  if (!box) return
+  if (!rows.length) {
+    box.innerHTML = '<div class="netprofit-empty">Không có dữ liệu trong bộ lọc.</div>'
+    return
+  }
+  box.innerHTML = rows.map(row => {
+    const isLoss = oaNum(row.net_profit) < 0
+    const active = orderAnalyticsState.selectedOrderSn === row.order_sn
+    const confidence = oaConfidence(row)
+    return `
+      <article class="netprofit-order-card ${isLoss ? "is-loss" : ""}">
+        <div class="netprofit-order-card-main"><div><b>${oaEscape(row.order_sn || "")}</b><span>${oaEscape(row.shop || "")} · ${oaEscape(row.order_date || "")} · ${oaEscape(oaStatusLabel(row))}</span></div><strong class="${isLoss ? "danger-text" : ""}">${oaEscape(oaMoney(row.net_profit))}</strong></div>
+        <div class="netprofit-order-card-problem"><em>${oaEscape(oaReason(row))}</em><small class="${confidence.tone}">${oaEscape(confidence.label)}</small></div>
+        ${oaFormulaHtml(row)}
+        <button type="button" class="netprofit-detail-btn" onclick="toggleOrderAnalyticsDetail('${oaEscape(row.order_sn)}')">${active ? "Ẩn chi tiết" : "Xem chi tiết"}</button>
+        ${active ? oaDetailHtml(row) : ""}
+      </article>
+    `
+  }).join("")
 }
 
 function renderOrderAnalyticsTable(rows) {
-  const table = oaEl('orderAnalyticsTable')
-  const summary = oaEl('orderAnalyticsTableSummary')
-  if (summary) summary.textContent = `${rows.length} dòng`
+  const table = oaEl("orderAnalyticsTable")
+  const summary = oaEl("orderAnalyticsTableSummary")
+  if (summary) summary.textContent = `${rows.length.toLocaleString("vi-VN")} dòng`
   if (!table) return
   if (!rows.length) {
-    table.innerHTML = '<tr><td colspan="11" class="netprofit-empty">Không có dữ liệu trong bộ lọc.</td></tr>'
+    table.innerHTML = '<tr><td colspan="8" class="netprofit-empty">Không có dữ liệu trong bộ lọc.</td></tr>'
+    renderOrderAnalyticsCards(rows)
     return
   }
-  table.innerHTML = rows.map(row => {
-    const warn = String(row.warning || '')
-    const isLoss = Number(row.net_profit || 0) < 0
-    const note = [
-      oaAdsLabel(row.ads_allocation_method),
-      oaCpoBasisLabel(row.ads_cpo_basis),
-      warn.includes('payment_api_missing') ? 'thiếu dữ liệu thanh toán' : '',
-      warn.includes('return_closed') ? 'đã có hoàn tiền' : '',
-      warn.includes('finance_return_refund') ? 'Thanh toán sàn đã trừ hoàn' : '',
-      warn.includes('cogs_released_return_refund') ? 'không trừ vốn lần hai' : ''
-    ].filter(Boolean).join(' · ')
-    return `
-      <tr class="${isLoss ? 'is-loss' : ''}">
-        <td>${oaEscape(row.order_date || '')}</td>
-        <td>${oaEscape(row.shop || '')}</td>
-        <td><b>${oaEscape(row.order_sn || '')}</b></td>
-        <td>${oaEscape(oaSourceLabel(row.actual_income_source))}</td>
-        <td class="profit-table-num">${oaMoney(row.actual_income)}</td>
-        <td class="profit-table-num">${oaMoney(row.cost_of_goods)}</td>
-        <td class="profit-table-num profit-table-stack"><b>${oaMoney(row.ads_cpo || row.ads_cost_allocated)}</b><small>${Number(row.ads_cpo_denominator || 0)} đơn chia</small></td>
-        <td class="profit-table-num">${oaMoney(row.refund_deduction)}</td>
-        <td class="profit-table-num profit-table-stack"><b>${oaMoney(row.net_profit)}</b><small>${oaPct(row.margin_pct)}</small></td>
-        <td>${oaEscape(oaOrderStatusLabel(row))}</td>
-        <td>${oaEscape(note)}</td>
+  const html = []
+  rows.forEach(row => {
+    const isLoss = oaNum(row.net_profit) < 0
+    const selected = orderAnalyticsState.selectedOrderSn === row.order_sn
+    const confidence = oaConfidence(row)
+    html.push(`
+      <tr class="${isLoss ? "is-loss" : ""}">
+        <td><div class="netprofit-order-cell"><b>${oaEscape(row.order_sn || "")}</b><span>${oaEscape(row.shop || "")} · ${oaEscape(row.order_date || "")} · ${oaEscape(oaStatusLabel(row))}</span></div></td>
+        <td><span class="netprofit-badge ${isLoss ? "danger" : "ok"}">${oaEscape(oaReason(row))}</span><small class="netprofit-table-sub ${confidence.tone}">${oaEscape(confidence.label)}</small></td>
+        <td class="profit-table-num">${oaEscape(oaMoney(row.actual_income))}</td>
+        <td class="profit-table-num">${oaEscape(oaMoney(row.cost_of_goods))}</td>
+        <td class="profit-table-num">${oaEscape(oaMoney(row.ads_cpo || row.ads_cost_allocated))}</td>
+        <td class="profit-table-num"><b class="${isLoss ? "danger-text" : ""}">${oaEscape(oaMoney(row.net_profit))}</b><small>${oaEscape(oaPct(row.margin_pct))}</small></td>
+        <td>${oaEscape(oaAction(row))}</td>
+        <td><button type="button" class="netprofit-detail-btn" onclick="toggleOrderAnalyticsDetail('${oaEscape(row.order_sn)}')">${selected ? "Ẩn" : "Xem"}</button></td>
       </tr>
-    `
-  }).join('')
+    `)
+    if (selected) html.push(`<tr class="netprofit-detail-row"><td colspan="8">${oaDetailHtml(row)}</td></tr>`)
+  })
+  table.innerHTML = html.join("")
+  renderOrderAnalyticsCards(rows)
 }
 
 function renderOrderAnalyticsSource(data) {
-  const el = oaEl('orderAnalyticsSource')
+  const el = oaEl("orderAnalyticsSource")
   if (!el) return
-  const src = data.source || {}
-  const rebuild = data.rebuild || {}
-  const financeCore = data.finance_core || {}
-  const financeSummary = financeCore.summary || {}
-  const financeText = financeCore.mode
-    ? `${Number(financeSummary.orders || 0).toLocaleString('vi-VN')} đơn đã tính, lãi ròng ${oaMoney(financeSummary.net_profit)}.`
-    : 'Chưa có dữ liệu tổng hợp.'
-  const rebuildText = rebuild.saved !== undefined
-    ? `${Number(rebuild.saved || 0).toLocaleString('vi-VN')} đơn được cập nhật trong lần tính gần nhất.`
-    : 'Đang đọc dữ liệu đối soát đã lưu.'
-  el.innerHTML = `
-    <div><b>Thanh toán:</b> ${oaEscape(src.payment_actual ? 'Đã lấy dữ liệu thanh toán sàn.' : 'Chưa có dữ liệu thanh toán sàn.')}</div>
-    <div><b>Quảng cáo:</b> ${oaEscape(src.ads ? 'Chi phí đã đồng bộ và phân bổ theo đơn.' : 'Chưa có chi phí quảng cáo trong bộ lọc.')}</div>
-    <div><b>Hoàn trả:</b> ${oaEscape(src.returns ? 'Chỉ tính các đơn hoàn đã chốt.' : 'Chưa có đơn hoàn đã chốt trong bộ lọc.')}</div>
-    <div><b>Giá vốn:</b> ${oaEscape(src.cogs || '')}</div>
-    <div><b>Tổng hợp:</b> ${oaEscape(financeText)}</div>
-    <div><b>Lần cập nhật:</b> ${oaEscape(rebuildText)}</div>
-  `
+  const s = data.summary || {}
+  const summary = data.source_summary_vi || "Đang dùng dữ liệu đã đồng bộ trong hệ thống."
+  const last = s.last_rebuild_at ? `Cập nhật lãi ròng: ${s.last_rebuild_at}` : "Chưa có thời gian cập nhật."
+  const payment = s.last_payment_sync_at ? `Thanh toán sàn: ${s.last_payment_sync_at}` : "Thanh toán sàn: chưa có thời gian đồng bộ."
+  el.innerHTML = `<div><b>${oaEscape(summary)}</b></div><div>${oaEscape(last)} · ${oaEscape(payment)}</div><div>Không tự điền số liệu để che phần thiếu. Nếu thiếu thanh toán, màn hình sẽ ghi rõ là ước tính hoặc thiếu dữ liệu.</div>`
 }
 
 function renderOrderAnalytics(data) {
   orderAnalyticsState.data = data
   orderAnalyticsState.rows = data.rows || []
+  if (!orderAnalyticsState.rows.some(row => row.order_sn === orderAnalyticsState.selectedOrderSn)) orderAnalyticsState.selectedOrderSn = ""
   renderOrderAnalyticsKpis(data)
+  renderOrderAnalyticsActionCards(orderAnalyticsState.rows)
   renderOrderAnalyticsLoss(orderAnalyticsState.rows)
   renderOrderAnalyticsTopSkus(data)
   renderOrderAnalyticsTable(orderAnalyticsState.rows)
   renderOrderAnalyticsSource(data)
 }
 
+window.toggleOrderAnalyticsDetail = function(orderSn) {
+  orderAnalyticsState.selectedOrderSn = orderAnalyticsState.selectedOrderSn === orderSn ? "" : orderSn
+  renderOrderAnalyticsTable(orderAnalyticsState.rows || [])
+  renderOrderAnalyticsLoss(orderAnalyticsState.rows || [])
+}
+
 window.loadOrderAnalytics = async function(options = {}) {
   if (orderAnalyticsState.loading) return
   orderAnalyticsState.loading = true
-  oaSetStatus(options.syncPayment ? 'Đang đồng bộ thanh toán và tính lại lãi ròng...' : options.rebuild ? 'Đang tính lại bảng lãi ròng và chi phí quảng cáo...' : 'Đang tải bảng lãi ròng...')
+  oaSetStatus(options.syncPayment ? "Đang đồng bộ thanh toán và tính lại lãi ròng..." : options.rebuild ? "Đang tính lại lãi ròng..." : "Đang tải lãi ròng từng đơn...")
   try {
     const data = await oaFetchJson(options)
     renderOrderAnalytics(data)
     const s = data.summary || {}
-    oaSetStatus(`Đã tải ${Number(s.total_orders || 0)} đơn. Dữ liệu thanh toán: ${Number(s.payment_api_orders || 0)} đơn. Đối soát: ${Number(s.escrow_orders || 0)} đơn. Có chi phí quảng cáo: ${Number(s.ads_allocated_orders || 0)} đơn. Chi phí TB: ${oaMoney(s.avg_cpo)}.`, 'ok')
+    const actionCount = oaNum(s.action_required_count || s.loss_orders)
+    oaSetStatus(`Đã tải ${oaNum(s.total_orders).toLocaleString("vi-VN")} đơn. ${actionCount.toLocaleString("vi-VN")} đơn cần xử lý. ${data.source_summary_vi || ""}`.trim(), actionCount ? "warn" : "ok")
   } catch (error) {
-    oaSetStatus('Không tải được bảng lãi ròng. Vui lòng thử lại.', 'error')
+    oaSetStatus("Không tải được bảng lãi ròng. Vui lòng thử lại.", "error")
   } finally {
     orderAnalyticsState.loading = false
   }
@@ -364,31 +384,16 @@ window.syncPaymentAndRebuildAnalytics = function() {
 window.exportOrderAnalyticsCsv = function() {
   const rows = orderAnalyticsState.rows || []
   if (!rows.length) {
-    if (typeof showToast === 'function') showToast('Chưa có dữ liệu để xuất.', 4000)
-    else console.warn('Chưa có dữ liệu để xuất.')
+    if (typeof showToast === "function") showToast("Chưa có dữ liệu để xuất.", 4000)
     return
   }
-  const header = ['Ngày','Sàn','Shop','Mã đơn','Nguồn tiền','Thực nhận','Giá vốn','Chi phí quảng cáo / đơn','Hoàn tiền','Lãi ròng','Biên lãi','Trạng thái','Ghi chú']
-  const body = rows.map(row => [
-    row.order_date,
-    row.platform,
-    row.shop,
-    row.order_sn,
-    oaSourceLabel(row.actual_income_source),
-    row.actual_income,
-    row.cost_of_goods,
-    row.ads_cpo || row.ads_cost_allocated,
-    row.refund_deduction,
-    row.net_profit,
-    row.margin_pct,
-    oaOrderStatusLabel(row),
-    `${oaAdsLabel(row.ads_allocation_method)} - ${oaCpoBasisLabel(row.ads_cpo_basis)}`
-  ])
-  const csv = [header, ...body].map(line => line.map(value => `"${String(value ?? '').replace(/"/g, '""')}"`).join(',')).join('\n')
-  const blob = new Blob(['\uFEFF' + csv], { type: 'text/csv;charset=utf-8' })
-  const a = document.createElement('a')
+  const header = ["Ngày", "Sàn", "Shop", "Mã đơn", "Nguồn tiền", "Thực nhận", "Giá vốn", "Chi phí quảng cáo", "Hoàn tiền", "Lãi ròng", "Biên lãi", "Vấn đề", "Cần làm"]
+  const body = rows.map(row => [row.order_date, row.platform, row.shop, row.order_sn, oaSourceLabel(row.actual_income_source), row.actual_income, row.cost_of_goods, row.ads_cpo || row.ads_cost_allocated, row.refund_deduction, row.net_profit, row.margin_pct, oaReason(row), oaAction(row)])
+  const csv = [header, ...body].map(line => line.map(value => `"${String(value ?? "").replace(/"/g, "\"\"")}"`).join(",")).join("\n")
+  const blob = new Blob(["\uFEFF" + csv], { type: "text/csv;charset=utf-8" })
+  const a = document.createElement("a")
   a.href = URL.createObjectURL(blob)
-  a.download = 'bang_lai_rong_theo_don.csv'
+  a.download = "bang_lai_rong_theo_don.csv"
   a.click()
   URL.revokeObjectURL(a.href)
 }

@@ -92,6 +92,23 @@ export function chooseActualIncome(order, revenueBasis, orderItems = []) {
   const platform = cleanText(order.platform).toLowerCase()
   const requiresConfirmedSettlement = platform === 'tiktok' || platform === 'lazada'
   const estimatedIncome = round2(taxonomy.estimated_income ?? taxonomy.profit_basis ?? taxonomy.actual_income ?? 0)
+  const taxonomyFinanceSource = cleanText(taxonomy.finance_source)
+  const taxonomyFinanceConfirmed = taxonomy.actual_income_available === true
+    && taxonomy.actual_income !== null
+    && taxonomy.actual_income !== undefined
+    && (
+      cleanText(taxonomy.finance_confidence).toLowerCase() === 'confirmed'
+      || cleanText(taxonomy.actual_income_confidence).toLowerCase() === 'confirmed'
+      || cleanText(taxonomy.settlement_status).toLowerCase() === 'confirmed'
+    )
+  if (platform === 'tiktok' && taxonomyFinanceSource.includes('tiktok_seller_center') && taxonomyFinanceConfirmed) {
+    return {
+      amount: round2(taxonomy.actual_income),
+      source: taxonomyFinanceSource,
+      platformFees: round2(taxonomy.platform_deduction_total),
+      taxonomy
+    }
+  }
   const existingSource = cleanText(order.existing_actual_income_source)
   if ([PAYMENT_SOURCE, LAZADA_FINANCE_SOURCE].includes(existingSource)) {
     return {

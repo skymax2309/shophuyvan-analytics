@@ -3,9 +3,11 @@ import { buildReturnInfo, chooseActualIncome, computeOrderRevenueBasis, extractS
 import { buildZeroRevenueReturnFinance } from '../../core/orders/return-inference-core.js'
 import { loadReturnReverseOrderMap } from '../../core/returns/reverse-core.js'
 import { rebuildOrderFinanceDailySnapshots } from '../../core/orders/finance-core.js'
-import { buildAnalyticsWhere, buildOrderWhere, cleanText, ensureOrderAnalyticsTable, ensureSourceTables, ESTIMATE_SOURCE, ESCROW_SOURCE, FINANCE_CORE_CALC_VERSION, FINANCE_CORE_SOURCE_MARKER, INFERRED_RETURN_SOURCE, LAZADA_FINANCE_SOURCE, PAYMENT_SOURCE, mapKey, normalizeSku, num, round2, tableExists } from '../../core/orders/analytics-shared-core.js'
+import { buildAnalyticsWhere, buildOrderWhere, cleanText, ensureOrderAnalyticsTable, ensureSourceTables, ESTIMATE_SOURCE, ESCROW_SOURCE, FINANCE_CORE_CALC_VERSION, FINANCE_CORE_SOURCE_MARKER, INFERRED_RETURN_SOURCE, LAZADA_FINANCE_SOURCE, PAYMENT_SOURCE, mapKey, normalizeSku, num, round2 } from '../../core/orders/analytics-shared-core.js'
 import { buildOrderFeePhase1Snapshot } from '../../core/orders/fee-phase1-core.js'
 import { getCostSettings } from '../../utils/db.js'
+import { allocateAdsForOrder, loadAdsSpend, loadItemSkuMap } from './order-analytics-ads-core.js'
+import { classifyOrderAnalyticsLoss } from './order-analytics-loss-taxonomy.js'
 
 async function loadShopeeOrdersForEscrowSync(env, options = {}) {
   const filter = buildOrderWhere({ ...options, platform: 'shopee' }, 'o')
@@ -168,62 +170,6 @@ export async function syncOrderAnalyticsIncome(env, options = {}) {
   }
 }
 
-function parseJsonSafe(value) {
-  try {
-    return JSON.parse(value || '{}')
-  } catch {
-    return {}
-  }
-}
-
-function collectItemIdsFromAdRaw(raw) {
-  const ids = new Set()
-  const add = value => {
-    const text = cleanText(value)
-    if (/^\d+$/.test(text)) ids.add(text)
-  }
-  const scan = value => {
-    if (!value || typeof value !== 'object') return
-    if (Array.isArray(value)) {
-      value.forEach(scan)
-      return
-    }
-    if (Array.isArray(value.item_id_list)) value.item_id_list.forEach(add)
-    if (Array.isArray(value.item_ids)) value.item_ids.forEach(add)
-    if (value.item_id) add(value.item_id)
-    if (value.itemId) add(value.itemId)
-    for (const key of ['setting_summary', 'raw_setting', 'common_info', 'auto_product_ads_info', 'raw_metric']) {
-      if (value[key]) scan(value[key])
-    }
-  }
-  scan(raw)
-  return [...ids]
-}
-
-async function loadItemSkuMap(env) {
-  const map = new Map()
-  if (!await tableExists(env, 'product_variations')) return map
-  const rows = await env.DB.prepare(`
-    SELECT platform, shop, platform_item_id, platform_sku, internal_sku
-    FROM product_variations
-    WHERE COALESCE(platform_item_id, '') != ''
-  `).all()
-  for (const row of rows.results || []) {
-    const sku = normalizeSku(row.internal_sku || row.platform_sku)
-    if (!sku) continue
-    map.set(mapKey(row.platform, row.shop, row.platform_item_id), sku)
-  }
-  return map
-}
-
-function resolveAdsSku(row, itemSkuMap) {
-  const direct = normalizeSku(row.product_sku)
-  if (direct) return direct
-  const itemIds = collectItemIdsFromAdRaw(parseJsonSafe(row.raw_data))
-  if (itemIds.length !== 1) return ''
-  return itemSkuMap.get(mapKey(row.platform, row.shop, itemIds[0])) || ''
-}
-
 async function loadOrdersForAnalytics(env, options) {
   const filter = buildOrderWhere(options, 'o')
   const orders = await env.DB.prepare(`
@@ -320,130 +266,6 @@ async function loadOrderItems(env, options) {
 
 async function loadReturns(env) {
   return loadReturnReverseOrderMap(env)
-}
-
-async function loadAdsSpend(env, options, itemSkuMap) {
-  const conds = [`snapshot_date BETWEEN ? AND ?`, `COALESCE(spend, 0) > 0`]
-  const params = [options.from, options.to]
-  if (options.platform) { conds.push(`platform = ?`); params.push(options.platform) }
-  const shops = options.shops?.length ? options.shops : (options.shop ? [options.shop] : [])
-  if (shops.length) {
-    conds.push(`shop IN (${shops.map(() => '?').join(',')})`)
-    params.push(...shops)
-  }
-
-  const dailyRows = await env.DB.prepare(`
-    SELECT platform, shop, snapshot_date, product_sku, product_name, campaign_id, campaign_name, campaign_type,
-           spend, raw_data
-    FROM marketplace_ads_campaign_snapshots
-    WHERE ${conds.join(' AND ')}
-  `).bind(...params).all()
-
-  const hourlyRows = await env.DB.prepare(`
-    SELECT platform, shop, snapshot_date, hour, SUM(COALESCE(spend, 0)) AS spend
-    FROM marketplace_ads_hourly_snapshots
-    WHERE ${conds.join(' AND ')}
-    GROUP BY platform, shop, snapshot_date, hour
-  `).bind(...params).all()
-
-  const productSpend = new Map()
-  const shopDailySpend = new Map()
-  const shopHourlySpend = new Map()
-  const productDays = new Set()
-  let realDailySnapshots = 0
-  let realHourlySnapshots = 0
-
-  for (const row of dailyRows.results || []) {
-    const spend = num(row.spend)
-    if (spend <= 0) continue
-    realDailySnapshots++
-    const sku = resolveAdsSku(row, itemSkuMap)
-    const dayKey = mapKey(row.platform, row.shop, row.snapshot_date)
-    if (sku) {
-      const key = mapKey(row.platform, row.shop, row.snapshot_date, sku)
-      productSpend.set(key, round2((productSpend.get(key) || 0) + spend))
-      productDays.add(dayKey)
-    } else {
-      shopDailySpend.set(dayKey, round2((shopDailySpend.get(dayKey) || 0) + spend))
-    }
-  }
-
-  for (const row of hourlyRows.results || []) {
-    const spend = num(row.spend)
-    if (spend <= 0) continue
-    realHourlySnapshots++
-    const key = mapKey(row.platform, row.shop, row.snapshot_date, String(Number(row.hour || 0)))
-    shopHourlySpend.set(key, round2((shopHourlySpend.get(key) || 0) + spend))
-  }
-
-  return { productSpend, shopDailySpend, shopHourlySpend, productDays, realDailySnapshots, realHourlySnapshots }
-}
-
-function allocateAdsForOrder(order, items, maps) {
-  if (!maps.eligibleOrders.has(cleanText(order.order_id))) {
-    return {
-      amount: 0,
-      method: 'ads_cpo_reallocated_order_not_successful',
-      basis: 'excluded_cancel_return_or_failed',
-      denominator: 0,
-      totalSpend: 0,
-      components: []
-    }
-  }
-  const dayKey = mapKey(order.platform, order.shop, order.order_date)
-  let amount = 0
-  let method = ''
-  let basis = ''
-  let denominator = 0
-  let totalSpend = 0
-  const components = []
-  if (maps.ads.productDays.has(dayKey)) {
-    const orderSkus = [...new Set(items.map(item => normalizeSku(item.sku)).filter(Boolean))]
-    for (const sku of orderSkus) {
-      if (!sku) continue
-      const key = mapKey(order.platform, order.shop, order.order_date, sku)
-      const totalOrders = maps.skuOrderCount.get(key) || 0
-      const spend = maps.ads.productSpend.get(key) || 0
-      if (spend > 0 && totalOrders > 0) {
-        const cpo = spend / totalOrders
-        amount += cpo
-        totalSpend += spend
-        denominator += totalOrders
-        components.push({ sku, spend: round2(spend), orders: totalOrders, cpo: round2(cpo) })
-      }
-    }
-    method = amount > 0 ? 'ads_api_product_sku_daily' : 'ads_api_product_day_no_matching_sku'
-    basis = amount > 0 ? 'sku_daily_orders' : 'product_day_no_matching_sku'
-  } else {
-    const hourKey = mapKey(order.platform, order.shop, order.order_date, String(Number(order.order_hour || 0)))
-    const hourSpend = maps.ads.shopHourlySpend.get(hourKey) || 0
-    const hourOrders = maps.shopHourOrders.get(hourKey) || 0
-    if (hourSpend > 0 && hourOrders > 0) {
-      amount = hourSpend / hourOrders
-      method = 'ads_api_shop_hourly'
-      basis = 'shop_hour_orders'
-      denominator = hourOrders
-      totalSpend = hourSpend
-    } else {
-      const dailySpend = maps.ads.shopDailySpend.get(dayKey) || 0
-      const dailyOrders = maps.shopDayOrders.get(dayKey) || 0
-      if (dailySpend > 0 && dailyOrders > 0) {
-        amount = dailySpend / dailyOrders
-        method = 'ads_api_shop_daily'
-        basis = 'shop_day_orders'
-        denominator = dailyOrders
-        totalSpend = dailySpend
-      }
-    }
-  }
-  return {
-    amount: round2(amount),
-    method,
-    basis: basis || 'no_real_ads_spend_for_order',
-    denominator,
-    totalSpend: round2(totalSpend),
-    components
-  }
 }
 
 export async function rebuildOrderAnalytics(env, options = {}) {
@@ -560,6 +382,15 @@ export async function rebuildOrderAnalytics(env, options = {}) {
     const opsCostSettingOther = returnInfo.isFullReturnRefund ? 0 : round2(taxonomy.ops_cost_setting_other || 0)
     const netProfit = round2(profitIncomeAmount - costOfGoods - adsCost.amount - pishipCost - opsCostSettingOther - refundInNet)
     const marginPct = profitIncomeAmount > 0 ? round2(netProfit / profitIncomeAmount * 100) : 0
+    const lossTaxonomy = classifyOrderAnalyticsLoss({
+      actualSource: actual.source,
+      orderDate: order.order_date,
+      profitIncomeAmount,
+      costOfGoods,
+      adsCost,
+      refundInNet,
+      netProfit
+    })
     const warningParts = []
     if (netProfit < 0) warningParts.push('loss')
     if (actual.source === ESTIMATE_SOURCE) warningParts.push('payment_api_missing')
@@ -597,6 +428,14 @@ export async function rebuildOrderAnalytics(env, options = {}) {
       sku_count: new Set(orderItems.map(item => normalizeSku(item.sku)).filter(Boolean)).size || orderItems.length,
       qty_total: round2(orderItems.reduce((sum, item) => sum + num(item.qty), 0)),
       warning: warningParts.join(','),
+      loss_reason_code: lossTaxonomy.loss_reason_code,
+      loss_reason_label_vi: lossTaxonomy.loss_reason_label_vi,
+      loss_priority: lossTaxonomy.loss_priority,
+      suggested_action_code: lossTaxonomy.suggested_action_code,
+      suggested_action_label_vi: lossTaxonomy.suggested_action_label_vi,
+      data_confidence: lossTaxonomy.data_confidence,
+      ads_note_label_vi: lossTaxonomy.ads_note_label_vi,
+      formula_display_json: JSON.stringify(lossTaxonomy.formula_display || {}).slice(0, 2000),
       source_json: JSON.stringify({
         source_marker: FINANCE_CORE_SOURCE_MARKER,
         calc_version: FINANCE_CORE_CALC_VERSION,
@@ -608,6 +447,7 @@ export async function rebuildOrderAnalytics(env, options = {}) {
             : 'actual_income - cost - ads - piship - ops_cost_setting - refund_not_already_in_settlement',
         shop_discount_double_count_guard: 'shop_discount/seller_discount không thuộc platform_deductions khi gross_revenue đã là giá sau KM shop',
         taxonomy: outputTaxonomy,
+        loss_taxonomy: lossTaxonomy,
         actual_income_source: actual.source,
         actual_income_available: actualIncomeAmount !== null,
         actual_income_value: actualIncomeAmount,
@@ -654,9 +494,11 @@ export async function rebuildOrderAnalytics(env, options = {}) {
         ads_cost_allocated, ads_cpo, ads_cpo_basis, ads_cpo_denominator,
         ads_cpo_total_spend, ads_allocation_method, refund_deduction,
         refund_reason, return_status, net_profit, margin_pct, sku_count,
-        qty_total, warning, source_json, computed_at
+        qty_total, warning, loss_reason_code, loss_reason_label_vi, loss_priority,
+        suggested_action_code, suggested_action_label_vi, data_confidence,
+        ads_note_label_vi, formula_display_json, source_json, computed_at
       )
-      VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,datetime('now', '+7 hours'))
+      VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,datetime('now', '+7 hours'))
       ON CONFLICT(order_sn) DO UPDATE SET
         platform = excluded.platform,
         shop = excluded.shop,
@@ -686,6 +528,14 @@ export async function rebuildOrderAnalytics(env, options = {}) {
         sku_count = excluded.sku_count,
         qty_total = excluded.qty_total,
         warning = excluded.warning,
+        loss_reason_code = excluded.loss_reason_code,
+        loss_reason_label_vi = excluded.loss_reason_label_vi,
+        loss_priority = excluded.loss_priority,
+        suggested_action_code = excluded.suggested_action_code,
+        suggested_action_label_vi = excluded.suggested_action_label_vi,
+        data_confidence = excluded.data_confidence,
+        ads_note_label_vi = excluded.ads_note_label_vi,
+        formula_display_json = excluded.formula_display_json,
         source_json = excluded.source_json,
         computed_at = excluded.computed_at
     `).bind(
@@ -696,7 +546,10 @@ export async function rebuildOrderAnalytics(env, options = {}) {
       row.ads_cost_allocated, row.ads_cpo, row.ads_cpo_basis, row.ads_cpo_denominator,
       row.ads_cpo_total_spend, row.ads_allocation_method, row.refund_deduction,
       row.refund_reason, row.return_status, row.net_profit, row.margin_pct,
-      row.sku_count, row.qty_total, row.warning, row.source_json
+      row.sku_count, row.qty_total, row.warning, row.loss_reason_code,
+      row.loss_reason_label_vi, row.loss_priority, row.suggested_action_code,
+      row.suggested_action_label_vi, row.data_confidence, row.ads_note_label_vi,
+      row.formula_display_json, row.source_json
     )))
     saved += chunk.length
   }

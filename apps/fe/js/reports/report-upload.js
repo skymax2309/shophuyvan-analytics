@@ -31,12 +31,12 @@ function renderFileList() {
 
   el.innerHTML = selectedFiles.map(f => `
     <div class="file-item">
-      <span class="file-icon">${f.name.endsWith(".pdf") ? "📄" : "📊"}</span>
+      <span class="file-icon">${f.name.endsWith(".pdf") ? "PDF" : "FILE"}</span>
       <div class="file-info">
         <div class="file-name">${f.name}</div>
         <div class="file-meta">${(f.size / 1024).toFixed(1)} KB</div>
       </div>
-      <button class="file-remove" onclick="removeFile('${f.name}')">✕</button>
+      <button class="file-remove" onclick="removeFile('${f.name}')">X</button>
     </div>
   `).join("")
 }
@@ -59,7 +59,7 @@ async function uploadAll() {
   const shop     = document.getElementById("inpShop").value.trim()
 
   for (const file of selectedFiles) {
-    log.innerHTML += `⏳ Đang đọc <b>${file.name}</b>...<br>`
+    log.innerHTML += `Đang đọc <b>${file.name}</b>...<br>`
 
     try {
       let result
@@ -72,11 +72,11 @@ async function uploadAll() {
           const month     = detectMonthFromName(file.name)
           const cleanShop = (shop || "SHOP").replace(/\s+/g, "-").toUpperCase()
           newName = `TIKTOK_${cleanShop}_${month}_donhang.xlsx`
-          log.innerHTML += `📝 Đổi tên → <b>${newName}</b><br>`
+          log.innerHTML += `Đổi tên → <b>${newName}</b><br>`
           const { orders, items } = await parseTiktokOrderExcel(file)
           // Gán shop vào từng order
           orders.forEach(o => o.shop = shop)
-          log.innerHTML += `📦 Parse được <b>${orders.length}</b> đơn, <b>${items.length}</b> SKU line...<br>`
+          log.innerHTML += `Parse được <b>${orders.length}</b> đơn, <b>${items.length}</b> SKU line...<br>`
           const res = await fetch(API + "/api/import-orders-v2", {
             method: "POST",
             headers: { "Content-Type": "application/json" },
@@ -84,25 +84,32 @@ async function uploadAll() {
           })
           result = await res.json()
           if (result.status === "ok") {
-            log.innerHTML += `✅ Import <b>${result.imported_orders}</b> đơn, <b>${result.imported_items}</b> SKU line<br>`
+            log.innerHTML += `Thành công: import <b>${result.imported_orders}</b> đơn, <b>${result.imported_items}</b> SKU line<br>`
           } else {
-            log.innerHTML += `❌ Lỗi import: ${result.error || "Unknown"}<br>`
+            log.innerHTML += `Lỗi import: ${result.error || "Unknown"}<br>`
           }
           continue
         }
         const tiktokData = await parseTiktokExcelClient(file)
+        const missingRequired = Array.isArray(tiktokData._missing_required_fields)
+          ? tiktokData._missing_required_fields
+          : []
+        if (missingRequired.length) {
+          const readableMissing = missingRequired.join(", ")
+          throw new Error(`Không đọc đủ số liệu bắt buộc của file TikTok (${readableMissing}). Hãy tải lại đúng file Doanh thu từ Seller Center.`)
+        }
         // Tên Excel: lấy tháng từ sheet Reports
         const month      = tiktokData._month || detectMonthFromName(file.name)
         const cleanShop  = (shop || "SHOP").replace(/\s+/g, "-").toUpperCase()
         newName = `TIKTOK_${cleanShop}_${month}_doanh-thu.xlsx`
-        log.innerHTML += `📝 Đổi tên → <b>${newName}</b><br>`
+        log.innerHTML += `Đổi tên → <b>${newName}</b><br>`
         result = await uploadTiktokJson(new File([file], newName, { type: file.type }), tiktokData, platform, shop, type)
       } else {
         // PDF: extract text → smart rename → parse
         const pdfText    = await extractPdfTextClient(file)
         newName          = smartRename(pdfText, file.name, platform, shop, type)
 
-        log.innerHTML += `📝 Đổi tên → <b>${newName}</b><br>`
+        log.innerHTML += `Đổi tên → <b>${newName}</b><br>`
 
         const formData    = new FormData()
         const renamedFile = new File([file], newName, { type: file.type })
@@ -123,13 +130,13 @@ async function uploadAll() {
       }
 
       if (result.status === "ok") {
-        log.innerHTML += `✅ <b>${file.name}</b> → ${result.r2_key}<br>`
+        log.innerHTML += `Thành công: <b>${file.name}</b> → ${result.r2_key}<br>`
         log.innerHTML += renderParsed(result.parsed)
       } else {
-        log.innerHTML += `❌ Lỗi: ${result.error || "Unknown"}<br>`
+        log.innerHTML += `Lỗi: ${result.error || "Unknown"}<br>`
       }
     } catch(e) {
-      log.innerHTML += `❌ ${file.name}: ${e.message}<br>`
+      log.innerHTML += `Lỗi ${file.name}: ${e.message}<br>`
     }
   }
 
@@ -271,109 +278,12 @@ async function extractPdfTextClient(file) {
   return texts.join("\n")
 }
 
-// Parse TikTok Excel ở client
+// Parse TikTok Excel ở client qua parser owner dùng chung.
 async function parseTiktokExcelClient(file) {
-  const buf = await file.arrayBuffer()
-  const wb  = XLSX.read(buf)
-  // Parse sheet Reports tổng hợp tháng
-  const ws   = wb.Sheets["Reports"] || wb.Sheets[wb.SheetNames[0]]
-  const rows = XLSX.utils.sheet_to_json(ws, { header: 1 })
-
-  const n   = (val) => parseFloat(String(val || "0").replace(/[^0-9.-]/g, "")) || 0
-  const abs = (val) => Math.abs(n(val))
-  const findExact = (keyword) => {
-    for (const r of rows) {
-      for (let c = 1; c <= 4; c++) {
-        if (String(r[c] || "").trim() === keyword) return n(r[5])
-      }
-    }
-    return 0
+  if (!window.TiktokFinanceParser || typeof window.TiktokFinanceParser.parseFile !== "function") {
+    throw new Error("Chưa tải được bộ đọc báo cáo TikTok. Vui lòng tải lại trang.")
   }
-
-  const total_settlement = findExact("Total settlement amount")
-  const total_revenue    = findExact("Total Revenue")
-  const subtotal_after   = findExact("Subtotal after seller discounts")
-  const refund_subtotal  = abs(findExact("Refund subtotal after seller discounts"))
-  const actual_shipping     = n(findExact("Actual shipping fee"))
-  const platform_ship_disc  = n(findExact("Platform shipping fee discount"))
-  const customer_ship_fee   = n(findExact("Customer shipping fee"))
-  const actual_return_ship  = n(findExact("Actual return shipping fee"))
-  const net_shipping_cost   = abs(actual_shipping + platform_ship_disc + customer_ship_fee + actual_return_ship)
-  const transaction_fee    = abs(findExact("Transaction fee"))
-  const commission_fee     = abs(findExact("TikTok Shop commission fee"))
-  const order_handling_fee = abs(findExact("Order processing fee"))
-  const sfr_service_fee    = abs(findExact("SFR service fee"))
-  const flash_sale_fee     = abs(findExact("Flash Sale service fee"))
-  const affiliate_fee      = abs(findExact("Affiliate Commission"))
-  const affiliate_ads_fee  = abs(findExact("Affiliate Shop Ads commission"))
-  const total_affiliate    = affiliate_fee + affiliate_ads_fee
-  const tax_vat            = abs(findExact("VAT withheld by TikTok Shop"))
-  const tax_pit            = abs(findExact("PIT withheld by TikTok Shop"))
-  const gmv_tiktok_ads     = abs(findExact("GMV Payment for TikTok Ads"))
-  const total_adjustments  = n(findExact("Total adjustments"))
-  const fee_total = transaction_fee + commission_fee + order_handling_fee
-                  + sfr_service_fee + flash_sale_fee + total_affiliate
-  const tax_total = tax_vat + tax_pit
-
-  let _month = ""
-  for (const r of rows) {
-    if (String(r[1] || "").trim() === "Time period:") {
-      const mp = String(r[5] || "").match(/(\d{4})\/(\d{2})/)
-      if (mp) _month = `${mp[1]}-${mp[2]}`
-      break
-    }
-  }
-  // Parse sheet Order details theo từng đơn
-  const wsDetail = wb.Sheets["Order details"]
-  let order_details = []
-  if (wsDetail) {
-    const detailRows = XLSX.utils.sheet_to_json(wsDetail, { defval: 0 })
-    order_details = detailRows
-      .filter(r => {
-        const type = String(r['Type '] || r['Type'] || '').trim()
-        const oid  = String(r['Order/adjustment ID  '] || r['Order/adjustment ID'] || '').trim()
-        return type === 'Order' && oid.length > 5
-      })
-      .map(r => ({
-        order_id:       String(r['Order/adjustment ID  '] || r['Order/adjustment ID'] || '').trim(),
-        fee_commission: Math.abs(Number(r['TikTok Shop commission fee'])  || 0),
-        fee_payment:    Math.abs(Number(r['Transaction fee'])             || 0),
-        fee_service:    Math.abs(Number(r['Order processing fee']) || 0) + Math.abs(Number(r['SFR service fee']) || 0),
-        fee_affiliate:  Math.abs(Number(r['Affiliate Commission'])        || 0),
-        fee_piship:     Math.abs(Number(r['Actual shipping fee'])         || 0),
-        fee_handling:   0,
-        fee_ads:        Math.abs(Number(r['GMV Payment for TikTok Ads'])  || 0),
-        tax_vat:        Math.abs(Number(r['VAT withheld by TikTok Shop']) || 0),
-        tax_pit:        Math.abs(Number(r['PIT withheld by TikTok Shop']) || 0),
-        total_fees:     Math.abs(Number(r['Total Fees'])                  || 0),
-        settlement:     Number(r['Total settlement amount'])              || 0,
-      }))
-  }
-
-  return {
-    _month,
-    order_details,   // <-- gửi kèm lên server
-    gross_revenue:       total_revenue,
-    refund_amount:       refund_subtotal,
-    net_product_revenue: subtotal_after - refund_subtotal,
-    platform_subsidy:    0,
-    seller_voucher:      0,
-    co_funded_voucher:   0,
-    shipping_net:        -net_shipping_cost,
-    fee_commission:      commission_fee,
-    fee_payment:         transaction_fee,
-    fee_service:         sfr_service_fee + flash_sale_fee,
-    fee_affiliate:       total_affiliate,
-    fee_piship_sfr:      sfr_service_fee,
-    fee_handling:        order_handling_fee,
-    fee_ads:             gmv_tiktok_ads,
-    fee_total,
-    compensation:        Math.max(0, total_adjustments),
-    tax_vat,
-    tax_pit,
-    tax_total,
-    total_payout:        total_settlement,
-  }
+  return window.TiktokFinanceParser.parseFile(file, XLSX)
 }
 
 async function parseTiktokOrderExcel(file) {
@@ -449,13 +359,16 @@ async function uploadTiktokJson(file, tiktokData, platform, shop, type) {
 
 function renderParsed(p) {
   if (!p || !Object.keys(p).length) return ""
-  const fmt = n => Math.abs(Math.round(n)).toLocaleString("vi-VN")
+  const fmt = n => {
+    if (n === null || n === undefined || Number.isNaN(Number(n))) return "--"
+    return `${Math.abs(Math.round(Number(n))).toLocaleString("vi-VN")}đ`
+  }
   return `
     <div style="margin:6px 0 10px 20px;font-size:12px;color:#555;background:#f9fafb;padding:10px;border-radius:6px">
-      💰 Doanh thu: <b>${fmt(p.gross_revenue)}</b>đ &nbsp;|&nbsp;
-      💸 Phí: <b>${fmt(p.fee_total)}</b>đ &nbsp;|&nbsp;
-      🧾 Thuế: <b>${fmt(p.tax_total)}</b>đ &nbsp;|&nbsp;
-      ✅ Về túi: <b>${fmt(p.total_payout)}</b>đ
+      Doanh thu: <b>${fmt(p.gross_revenue)}</b> &nbsp;|&nbsp;
+      Phí sàn: <b>${fmt(p.fee_total)}</b> &nbsp;|&nbsp;
+      Thuế: <b>${fmt(p.tax_total)}</b> &nbsp;|&nbsp;
+      Về túi: <b>${fmt(p.total_payout)}</b>
     </div>`
 }
 

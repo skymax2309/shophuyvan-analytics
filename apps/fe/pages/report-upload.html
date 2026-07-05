@@ -11,25 +11,37 @@
   pdfjsLib.GlobalWorkerOptions.workerSrc =
     "https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.worker.min.js"
 </script>
+<link rel="stylesheet" href="../css/theme/shophuyvan-design-tokens.css?v=ui-phase0-20260628">
+<link rel="stylesheet" href="../css/theme/shv-workspace-shell.css?v=workspace-shell-20260628b">
 <link rel="stylesheet" href="../css/reports/report-upload.css?v=report-r3-20260629">
 <link rel="stylesheet" href="../css/reports/report-upload-rp.css?v=report-r3-20260630c">
+<link rel="stylesheet" href="../css/reports/report-upload-core.css?v=report-upload-core-20260703a">
+<link rel="stylesheet" href="../css/reports/report-upload-desktop.css?v=report-upload-desktop-20260703a" media="screen and (min-width: 821px)">
+<link rel="stylesheet" href="../css/reports/report-upload-mobile.css?v=report-upload-mobile-20260703a" media="screen and (max-width: 820px)">
 <script src="../js/auth/auth-guard.js?v=account-widget-20260504"></script>
 </head>
-<body>
+<body class="shv-workspace-page shv-report-workspace-page" data-shell-page="report-upload" data-shell-lane="workspace">
+<div class="shv-workspace-shell">
+  <div class="shv-workspace-sidebar shv-workspace-sidebar-host" data-shell-sidebar></div>
+  <div class="shv-shell-overlay" data-shell-overlay id="sidebarOverlay"></div>
+  <div class="shv-workspace-main rp-workspace-main">
 
 <!-- ═══════════════════════════════════════════════════════════
      TOPBAR
 ════════════════════════════════════════════════════════════ -->
 <header class="rp-topbar">
   <div class="rp-topbar__left">
-    <a class="rp-back" href="profit-dashboard.html">← Dashboard</a>
-    <h1>Báo cáo sàn</h1>
+    <button class="shv-shell-mobile-toggle rp-mobile-nav-btn" type="button" data-shell-toggle aria-label="Mở điều hướng">☰</button>
+    <div class="rp-title-group">
+      <a class="rp-back" href="profit-dashboard.html">← Bảng điều khiển</a>
+      <h1>Báo cáo sàn</h1>
+    </div>
   </div>
   <div class="rp-topbar__right">
     <button type="button" class="rp-btn" onclick="loadHistory()">Làm mới</button>
-    <button type="button" class="rp-btn rp-btn--primary"
+    <button type="button" class="rp-btn"
       onclick="document.getElementById('uploadPanel').open = true; document.getElementById('dropzone')?.scrollIntoView({ behavior:'smooth', block:'center' })">
-      + Nhập file
+      Nhập file
     </button>
   </div>
 </header>
@@ -38,6 +50,27 @@
      MAIN
 ════════════════════════════════════════════════════════════ -->
 <main class="rp-page">
+
+  <!-- ── TÌNH TRẠNG BÁO CÁO ───────────────────────────────── -->
+  <section class="rp-card rp-status-panel" aria-labelledby="reportStatusTitle">
+    <div class="rp-card__head">
+      <div>
+        <span class="rp-eyebrow">Cần xử lý trước</span>
+        <h2 id="reportStatusTitle">Tình trạng báo cáo</h2>
+        <p class="rp-status-note">Dựa trên file đang có trong kho. Ô “Chưa thấy file” nghĩa là bộ lọc hiện tại chưa có file tương ứng.</p>
+      </div>
+      <div class="rp-card__head-actions">
+        <button type="button" class="rp-btn" onclick="resetReportFilters()">Xem tất cả</button>
+        <button type="button" class="rp-btn rp-btn--primary"
+          onclick="document.getElementById('reportHelperTitle')?.scrollIntoView({ behavior:'smooth', block:'start' })">
+          Mở cách lấy file
+        </button>
+      </div>
+    </div>
+    <div id="reportStatusSummary" class="rp-status-summary" aria-live="polite"></div>
+    <div id="reportStatusMatrix" class="report-status-desktop"></div>
+    <div id="reportStatusCards" class="report-status-mobile"></div>
+  </section>
 
   <!-- ── KHO FILE ──────────────────────────────────────────── -->
   <section class="rp-card">
@@ -97,6 +130,15 @@
       <div class="rp-empty">Đang tải danh sách...</div>
     </div>
   </section>
+
+  <section class="rp-helper-group" aria-labelledby="reportHelperTitle">
+    <div class="rp-helper-head">
+      <div>
+        <span class="rp-eyebrow">Bổ sung báo cáo</span>
+        <h2 id="reportHelperTitle">Chọn cách lấy file</h2>
+      </div>
+      <p>Ưu tiên theo gợi ý ở bảng tình trạng. Các công cụ ít dùng được thu gọn để màn hình dễ quản lý hơn.</p>
+    </div>
 
   <!-- ── BOT COMMAND ──────────────────────────────────────── -->
   <details class="rp-collapsible" id="botPanel">
@@ -214,7 +256,7 @@
   </details>
 
   <!-- ── TẢI TRỰC TIẾP TỪ SÀN ──────────────────────────────── -->
-  <details class="rp-collapsible">
+  <details class="rp-collapsible" id="apiPanel">
     <summary>
       <span>Tải trực tiếp từ sàn</span>
       <small>Chỉ shop đã kết nối sàn</small>
@@ -280,7 +322,7 @@
   </details>
 
   <!-- ── DỮ LIỆU CHUẨN HÓA ────────────────────────────────── -->
-  <details class="rp-collapsible">
+  <details class="rp-collapsible" id="dataPanel">
     <summary>
       <span>Dữ liệu đã chuẩn hóa</span>
       <small>Shopee — dữ liệu đã sẵn sàng dùng</small>
@@ -400,15 +442,22 @@
     </div>
   </details>
 
+  </section>
+
 </main>
+  </div>
+</div>
 
 <script src="../js/reports/report-bot-helpers.js?v=report-r2-workspace-20260626"></script>
 <script src="../js/reports/report-lanes.js?v=report-lanes-20260626"></script>
 <script src="../js/reports/report-data-lane.js?v=report-data-lane-20260626"></script>
 <script src="../js/reports/report-bot.js?v=report-r2-workspace-20260626"></script>
+<script src="../js/reports/report-status.js?v=report-status-20260703a"></script>
 <script src="../js/reports/report-history.js?v=report-r2-workspace-20260625"></script>
-<script src="../js/reports/report-upload.js?v=report-r2-workspace-20260625"></script>
-<script src="../js/features/report-upload/report-upload-inline-1.js?v=report-r2-workspace-20260625"></script>
+<script src="../js/reports/tiktok-finance-parser.js?v=tiktok-manual-parser-20260704"></script>
+<script src="../js/reports/report-upload.js?v=tiktok-manual-parser-20260704"></script>
+<script src="../js/features/report-upload/report-upload-inline-1.js?v=report-delete-all-20260705a"></script>
+<script src="/layout/shell-loader.js?v=workspace-shell-20260702c" defer></script>
 
 <!-- Bulk bar visibility toggle -->
 <script>

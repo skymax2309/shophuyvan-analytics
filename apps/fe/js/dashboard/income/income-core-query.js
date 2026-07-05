@@ -11,7 +11,15 @@ const incomeState = {
   walletRows: [],
   walletPageNo: 0,
   walletMore: false,
+  walletLatestBalance: {},
+  walletLatestBalanceStatus: 'idle',
+  walletLatestBalanceError: '',
+  walletLatestBalanceUpdatedAt: '',
   activeSection: 'overview',
+  subSections: {
+    reconcile: 'orders',
+    money: 'wallet'
+  },
   sectionsBound: false,
   sectionLoaded: {},
   escrowRows: [],
@@ -69,6 +77,7 @@ function incomeReadableMessage(value) {
   }
   if (/no permission to current api/i.test(text)) return 'Tài khoản chưa có quyền lấy dữ liệu này trên Shopee.'
   if (/information you queried is not found/i.test(text)) return 'Shopee không tìm thấy dữ liệu phù hợp với bộ lọc hiện tại.'
+  if (/failed to fetch/i.test(text) || /worker_unhandled_error/i.test(text)) return 'Chưa kết nối được dữ liệu. Vui lòng bấm tải lại sau ít phút.'
   if (/PAYMENT_DOCUMENT_ID_NOT_FOUND/i.test(text)) return 'Không tìm thấy file theo mã này. Thường do file chưa xử lý xong hoặc đang kiểm tra nhầm shop; hãy chọn đúng shop đã tạo mã rồi kiểm tra lại.'
   return incomeOperatorText(text)
 }
@@ -344,6 +353,21 @@ function incomeWalletQuery(pageNo = 0) {
   if (moneyFlow) qs.set('money_flow', moneyFlow)
   if (tabType) qs.set('transaction_tab_type', tabType)
   if (transactionType) qs.set('transaction_type', transactionType)
+  return qs.toString()
+}
+
+function incomeOverviewWalletQuery() {
+  const qs = new URLSearchParams()
+  const shop = incomeEl('incomeShop')?.value || ''
+  const end = new Date()
+  const start = new Date(end)
+  start.setDate(end.getDate() - 14)
+  if (shop) qs.set('shop', shop)
+  qs.set('date_from', incomeDateYmd(start))
+  qs.set('date_to', incomeDateYmd(end))
+  qs.set('page_no', '1')
+  qs.set('page_size', '100')
+  qs.set('shop_limit', '100')
   return qs.toString()
 }
 

@@ -1,8 +1,27 @@
-window.useIncomeEscrowOrder = function(orderSn) {
+window.useIncomeEscrowOrder = async function(orderSn, triggerBtn) {
   const input = incomeEl('incomeEscrowOrderSn')
   if (!input) return
   input.value = String(orderSn || '').trim()
-  loadIncomeEscrowDetail()
+  const btn = triggerBtn instanceof HTMLElement ? triggerBtn : null
+  const oldText = btn?.textContent || ''
+  if (btn) {
+    btn.disabled = true
+    btn.textContent = 'Đang tải...'
+  }
+  try {
+    await loadIncomeEscrowDetail()
+    const panel = incomeEl('incomeEscrowDetailTable')?.closest('.income-report-box')
+    if (panel) {
+      panel.scrollIntoView({ behavior: 'smooth', block: 'start' })
+      panel.classList.add('income-just-loaded')
+      window.setTimeout(() => panel.classList.remove('income-just-loaded'), 1200)
+    }
+  } finally {
+    if (btn) {
+      btn.disabled = false
+      btn.textContent = oldText || 'Xem phí'
+    }
+  }
 }
 
 window.loadIncomeEscrowList = async function() {

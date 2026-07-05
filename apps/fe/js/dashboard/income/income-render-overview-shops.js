@@ -1,6 +1,13 @@
-function markIncomeSection(node, section) {
+function markIncomeSection(node, section, subSection = '') {
   if (!node) return
   node.dataset.incomeSection = section
+  if (subSection) node.dataset.incomeSubsection = subSection
+  node.classList.add('income-section-item')
+}
+
+function markIncomeAdvancedHidden(node) {
+  if (!node) return
+  node.dataset.incomeAdvanced = 'hidden'
   node.classList.add('income-section-item')
 }
 
@@ -10,41 +17,83 @@ function bindIncomeSections() {
   if (!root) return
   markIncomeSection(root.querySelector('.income-help'), 'overview')
   markIncomeSection(incomeEl('incomeKpiGrid'), 'overview')
-  markIncomeSection(incomeEl('incomeShopList')?.closest('.income-panel'), 'overview')
-  markIncomeSection(incomeEl('incomeDetailTable')?.closest('.income-panel'), 'detail')
-  markIncomeSection(incomeEl('incomeFeeDiscountTable')?.closest('.income-panel'), 'fee-discounts')
-  markIncomeSection(incomeEl('incomeWalletTable')?.closest('.income-panel'), 'wallet')
-  markIncomeSection(incomeEl('incomePayoutTable')?.closest('.income-panel'), 'payout')
-  markIncomeSection(incomeEl('incomeBillingTable')?.closest('.income-panel'), 'payout')
-  markIncomeSection(incomeEl('incomeReportTable')?.closest('.income-panel'), 'reports')
-  markIncomeSection(incomeEl('incomeSourceNotice')?.closest('.income-panel'), 'source')
+  const shopPanel = incomeEl('incomeShopList')?.closest('.income-panel')
+  markIncomeSection(shopPanel, 'overview')
+  shopPanel?.classList.add('income-shop-panel')
+  markIncomeSection(incomeEl('incomeReconcileSubnav'), 'reconcile')
+  markIncomeSection(incomeEl('incomeDetailTable')?.closest('.income-panel'), 'reconcile', 'orders')
+  markIncomeSection(incomeEl('incomeEscrowTable')?.closest('.income-panel'), 'reconcile', 'fees')
+  incomeEl('incomeEscrowDetailTable')?.closest('.income-report-box')?.classList.add('income-order-detail-panel')
+  markIncomeSection(incomeEl('incomeFeeDiscountTable')?.closest('.income-panel'), 'reconcile', 'fees')
+  markIncomeSection(incomeEl('incomeMoneySubnav'), 'money')
+  markIncomeSection(incomeEl('incomeWalletTable')?.closest('.income-panel'), 'money', 'wallet')
+  markIncomeSection(incomeEl('incomeLazadaTable')?.closest('.income-panel'), 'money', 'lazada')
+  markIncomeAdvancedHidden(incomeEl('incomePayoutTable')?.closest('.income-panel'))
+  markIncomeAdvancedHidden(incomeEl('incomeBillingTable')?.closest('.income-panel'))
+  markIncomeAdvancedHidden(incomeEl('incomeReportTable')?.closest('.income-panel'))
+  markIncomeAdvancedHidden(incomeEl('incomeSourceNotice')?.closest('.income-panel'))
   root.querySelectorAll('[data-income-section]').forEach(node => node.classList.add('income-section-item'))
   incomeState.sectionsBound = true
+}
+
+function incomeSubSectionFor(section) {
+  incomeState.subSections = incomeState.subSections || {}
+  if (section === 'reconcile') return incomeState.subSections.reconcile || 'orders'
+  if (section === 'money') return incomeState.subSections.money || 'wallet'
+  return ''
+}
+
+function incomeActiveSectionLoadKey() {
+  const section = incomeState.activeSection || 'overview'
+  const subSection = incomeSubSectionFor(section)
+  return subSection ? `${section}:${subSection}` : section
 }
 
 function applyIncomeSectionVisibility() {
   bindIncomeSections()
   const active = incomeState.activeSection || 'overview'
+  const activeSub = incomeSubSectionFor(active)
   document.querySelectorAll('[data-income-nav]').forEach(btn => {
     const selected = btn.dataset.incomeNav === active
     btn.classList.toggle('active', selected)
     btn.setAttribute('aria-selected', selected ? 'true' : 'false')
   })
+  document.querySelectorAll('[data-income-subnav]').forEach(nav => {
+    nav.hidden = nav.dataset.incomeSubnav !== active
+  })
+  document.querySelectorAll('[data-income-subnav-btn]').forEach(btn => {
+    const group = btn.closest('[data-income-subnav]')?.dataset.incomeSubnav || ''
+    const selected = btn.dataset.incomeSubnavBtn === incomeSubSectionFor(group)
+    btn.classList.toggle('active', selected)
+    btn.setAttribute('aria-selected', selected ? 'true' : 'false')
+  })
   document.querySelectorAll('.income-section-item').forEach(node => {
-    node.hidden = node.dataset.incomeSection !== active
+    if (node.dataset.incomeAdvanced === 'hidden') {
+      node.hidden = true
+      return
+    }
+    const sectionMatch = node.dataset.incomeSection === active
+    const nodeSub = node.dataset.incomeSubsection || ''
+    const subMatch = !activeSub || !nodeSub || nodeSub === activeSub
+    node.hidden = !(sectionMatch && subMatch)
   })
 }
 
 function loadIncomeActiveSection(force = false) {
   const section = incomeState.activeSection || 'overview'
-  if (!force && incomeState.sectionLoaded[section]) return
-  incomeState.sectionLoaded[section] = true
+  const subSection = incomeSubSectionFor(section)
+  const loadKey = incomeActiveSectionLoadKey()
+  if (!force && incomeState.sectionLoaded[loadKey]) return
+  incomeState.sectionLoaded[loadKey] = true
   // Mỗi mục tự tải dữ liệu của mình để tránh một lần đổi shop kéo hàng loạt API tài chính.
   if (section === 'overview') return loadIncomeOverview()
-  if (section === 'detail') return loadIncomeDetail(true)
-  if (section === 'escrow') return loadIncomeEscrowList()
-  if (section === 'fee-discounts') return loadIncomeFeeDiscounts(true)
-  if (section === 'wallet') return loadIncomeWallet(true)
+  if (section === 'reconcile' && subSection === 'orders') return loadIncomeDetail(true)
+  if (section === 'reconcile' && subSection === 'fees') {
+    loadIncomeEscrowList()
+    return loadIncomeFeeDiscounts(true)
+  }
+  if (section === 'money' && subSection === 'wallet') return loadIncomeWallet(true)
+  if (section === 'money' && subSection === 'lazada') return loadIncomeLazadaTransactions()
   if (section === 'payout') {
     loadIncomePayout(true)
     return loadIncomeBilling(true)
@@ -60,6 +109,15 @@ function loadIncomeActiveSection(force = false) {
 
 window.switchIncomeSection = function(section) {
   incomeState.activeSection = section || 'overview'
+  applyIncomeSectionVisibility()
+  loadIncomeActiveSection(false)
+}
+
+window.switchIncomeSubSection = function(section, subSection) {
+  incomeState.subSections = incomeState.subSections || {}
+  if (section === 'reconcile') incomeState.subSections.reconcile = subSection || 'orders'
+  if (section === 'money') incomeState.subSections.money = subSection || 'wallet'
+  incomeState.activeSection = section || incomeState.activeSection || 'overview'
   applyIncomeSectionVisibility()
   loadIncomeActiveSection(false)
 }
@@ -101,42 +159,13 @@ function renderIncomeKpis(summary = {}, data = {}) {
     { label: 'Tổng số dư hiện tại', value: incomeShort(summary.total_amount), sub: incomeMoney(summary.total_amount), hint: 'Gồm tiền chờ đơn hoàn tất, chờ giải ngân và đã ghi nhận.', tone: 'blue' },
     { label: 'Shop có dữ liệu', value: `${Number(data.ok_count || 0)}/${Number(data.shop_count || 0)}`, sub: incomeStatusLabel(data.income_status), hint: 'Số shop lấy được số dư doanh thu trong lần tải này.', tone: 'teal' }
   ]
+  box.classList.add('income-hero-grid')
   box.innerHTML = items.map(item => `
-    <div class="income-kpi ${item.tone}">
-      <div class="income-kpi-label">${incomeEscape(item.label)}</div>
-      <div class="income-kpi-value">${incomeEscape(item.value)}</div>
-      <div class="income-kpi-sub">${incomeEscape(item.sub)}</div>
-      <div class="income-kpi-hint">${incomeEscape(item.hint)}</div>
-    </div>
-  `).join('')
-}
-
-function renderIncomeShops(rows = []) {
-  const list = incomeEl('incomeShopList')
-  const summary = incomeEl('incomeShopSummary')
-  if (!list) return
-  const okRows = rows.filter(row => row.ok)
-  if (summary) summary.textContent = `${okRows.length.toLocaleString('vi-VN')}/${rows.length.toLocaleString('vi-VN')} shop có dữ liệu`
-  if (!rows.length) {
-    list.innerHTML = '<div class="income-empty">Chưa có shop Shopee để kiểm tra số dư.</div>'
-    return
-  }
-  list.innerHTML = rows.map(row => `
-    <div class="income-shop-card ${row.ok ? 'ok' : 'error'}">
-      <div class="income-shop-head">
-        <b>${incomeEscape(row.shop || 'Shop Shopee')}</b>
-        <span>${row.ok ? 'Đã kết nối' : 'Cần kiểm tra'}</span>
-      </div>
-      ${row.ok ? `
-        <div class="income-shop-money">
-          <div><span>Chờ đơn hoàn tất</span><b>${incomeMoney(row.pending_amount)}</b></div>
-          <div><span>Chờ Shopee giải ngân</span><b>${incomeMoney(row.to_release_amount)}</b></div>
-          <div><span>Đã ghi nhận</span><b>${incomeMoney(row.released_amount)}</b></div>
-        </div>
-        <small>${row.latest_payout_date ? `Lần chi trả gần nhất: ${incomeEscape(row.latest_payout_date)}` : 'Đã cập nhật số dư hiện tại'}</small>
-      ` : `
-        <p>${incomeEscape(incomeReadableMessage(row.message || row.error || 'Chưa lấy được số dư doanh thu của shop này'))}</p>
-      `}
+    <div class="income-kpi income-hero-card tone-${item.tone}">
+      <div class="income-hero-label">${incomeEscape(item.label)}</div>
+      <div class="income-hero-value">${incomeEscape(item.value)}</div>
+      <div class="income-hero-sub">${incomeEscape(item.sub)}</div>
+      <div class="income-hero-hint">${incomeEscape(item.hint)}</div>
     </div>
   `).join('')
 }
@@ -270,6 +299,10 @@ function renderIncomeWalletRows(data = {}, append = false) {
   if (!tbody) return
   const rows = data.transactions || []
   incomeState.walletRows = append ? [...incomeState.walletRows, ...rows] : rows
+  if (typeof incomeStoreWalletLatestRows === 'function') {
+    incomeStoreWalletLatestRows(incomeState.walletRows)
+    incomeRefreshOverviewWalletBadges()
+  }
   incomeState.walletPageNo = Number(data.page_no || 0) > 0 ? Number(data.page_no || 0) : 1
   incomeState.walletMore = Boolean(data.more)
   if (moreBtn) {
@@ -328,7 +361,7 @@ function renderIncomeEscrowRows(data = {}) {
   tbody.innerHTML = rows.map(row => {
     const orderSn = String(row.order_sn || '').replace(/[^\w-]/g, '')
     const action = orderSn
-      ? `<button type="button" class="income-mini-btn" onclick="useIncomeEscrowOrder(${incomeInlineString(orderSn)})">Xem phí</button>`
+      ? `<button type="button" class="income-mini-btn" onclick="useIncomeEscrowOrder(${incomeInlineString(orderSn)}, this)">Xem phí</button>`
       : '-'
     return `
       <tr>
@@ -340,6 +373,28 @@ function renderIncomeEscrowRows(data = {}) {
       </tr>
     `
   }).join('')
+}
+
+function incomeEscrowDetailItemsHtml(row = {}) {
+  const items = Array.isArray(row.items) ? row.items : []
+  if (items.length) {
+    return items.map(item => `
+      <div class="income-order-item">
+        <div>
+          <b>${incomeEscape(item.item_name || item.item_sku || item.model_sku || 'Sản phẩm')}</b>
+          <small>${incomeEscape([item.item_sku, item.model_sku, item.model_name].filter(Boolean).join(' · ') || '-')}</small>
+        </div>
+        <div class="income-order-item-money">
+          <span>SL ${Number(item.quantity || 0).toLocaleString('vi-VN')}</span>
+          <b>Giá sau giảm của shop: ${incomeMoney(item.selling_price)}</b>
+          <small>Giá gốc ${incomeMoney(item.original_price)} · Shop giảm ${incomeMoney(item.seller_discount)}</small>
+          <small>Voucher / ưu đãi ${incomeMoney(item.shopee_discount)} · Coins ${incomeMoney(item.coins)}</small>
+        </div>
+      </div>
+    `).join('')
+  }
+  const skus = (row.sku_list || []).map(sku => `<span class="income-sku-chip">${incomeEscape(sku)}</span>`).join('')
+  return skus || '<span class="income-empty-inline">Chưa có SKU chi tiết.</span>'
 }
 
 function renderIncomeEscrowDetailRows(data = {}) {
@@ -362,15 +417,37 @@ function renderIncomeEscrowDetailRows(data = {}) {
     const discounts = Number(row.voucher_from_seller || 0) + Number(row.voucher_from_shopee || 0) + Number(row.seller_discount || 0) + Number(row.shopee_discount || 0) + Number(row.coins || 0)
     return `
       <tr class="${row.ok === false ? 'income-row-error' : ''}">
-        <td>${incomeEscape(row.shop || '-')}</td>
-        <td><b>${incomeEscape(row.order_sn || '-')}</b><br><small>${incomeEscape(row.buyer_user_name || '')}</small></td>
-        <td class="profit-pos">${incomeMoney(row.escrow_amount)}</td>
-        <td>${incomeMoney(row.commission_fee)}</td>
-        <td>${incomeMoney(row.service_fee)}</td>
-        <td>${incomeMoney(row.seller_transaction_fee)}</td>
-        <td>${incomeMoney(shipping)}<br><small>Rebate ${incomeMoney(row.shopee_shipping_rebate)}</small></td>
-        <td>${incomeMoney(discounts)}</td>
-        <td>${incomeEscape((row.sku_list || []).join(', ') || '-')}</td>
+        <td colspan="9">
+          <div class="income-order-card">
+            <div class="income-order-card-head">
+              <div>
+                <span>Đơn Shopee</span>
+                <b>${incomeEscape(row.order_sn || '-')}</b>
+              </div>
+              <div class="income-order-shop">${incomeEscape(row.shop || '-')}</div>
+            </div>
+            <div class="income-order-meta">
+              <span>Người mua: <b>${incomeEscape(row.buyer_user_name || '-')}</b></span>
+              <span>Thanh toán: <b>${incomeEscape(row.payment_method || '-')}</b></span>
+              <span>Người mua trả: <b>${incomeMoney(row.buyer_total_amount)}</b></span>
+            </div>
+            <div class="income-order-hero">
+              <span>Thực nhận vào ví</span>
+              <b>${incomeMoney(row.escrow_amount)}</b>
+            </div>
+            <div class="income-order-breakdown">
+              <div><span>Hoa hồng</span><b>${incomeMoney(row.commission_fee)}</b></div>
+              <div><span>Dịch vụ</span><b>${incomeMoney(row.service_fee)}</b></div>
+              <div><span>Thanh toán</span><b>${incomeMoney(row.seller_transaction_fee)}</b></div>
+              <div><span>Vận chuyển</span><b>${incomeMoney(shipping)}</b><small>Rebate ${incomeMoney(row.shopee_shipping_rebate)}</small></div>
+              <div><span>Tổng ưu đãi</span><b>${incomeMoney(discounts)}</b></div>
+              <div><span>SKU</span><b>${Number(row.item_count || 0).toLocaleString('vi-VN')}</b></div>
+            </div>
+            <div class="income-order-items">
+              ${incomeEscrowDetailItemsHtml(row)}
+            </div>
+          </div>
+        </td>
       </tr>
     `
   }).join('')

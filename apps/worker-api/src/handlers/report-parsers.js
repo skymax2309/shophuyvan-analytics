@@ -376,33 +376,47 @@ function parseLazadaReport(text) {
   }
 }
 
+function reportNumberOrNull(data, key) {
+  if (!data || !Object.prototype.hasOwnProperty.call(data, key)) return null
+  const value = data[key]
+  if (value === null || value === undefined || value === '') return null
+  const number = Number(value)
+  return Number.isFinite(number) ? number : null
+}
+
 // ── Parser TikTok (Excel đã được client convert sang JSON) ───────────
-function parseTiktokReport(data) {
-  // data là object JSON từ client parse Excel
+function parseTiktokReport(data = {}) {
   return {
-    gross_revenue:       data.gross_revenue       || 0,
-    refund_amount:       data.refund_amount        || 0,
-    net_product_revenue: data.net_product_revenue  || 0,
-    platform_subsidy:    data.platform_subsidy     || 0,
-    seller_voucher:      0,
-    co_funded_voucher:   0,
-    shipping_net:        data.shipping_net         || 0,
-    fee_commission:      data.fee_commission       || 0,
-    fee_payment:         data.fee_payment          || 0,
-    fee_service:         data.fee_service          || 0,
-    fee_affiliate:       data.fee_affiliate        || 0,
-    fee_piship_sfr:      data.fee_piship_sfr       || 0,
-    fee_handling:        data.fee_handling         || 0,
-    fee_total:           data.fee_total            || 0,
-    compensation:        0,
-    tax_vat:             data.tax_vat              || 0,
-    tax_pit:             data.tax_pit              || 0,
-    tax_total:           data.tax_total            || 0,
-    total_payout:        data.total_payout         || 0,
+    _month: data._month || '',
+    _parse_status: data._parse_status || 'legacy_unverified',
+    _template_language: data._template_language || '',
+    _recognized_fields: Array.isArray(data._recognized_fields) ? data._recognized_fields : [],
+    _missing_fields: Array.isArray(data._missing_fields) ? data._missing_fields : [],
+    _source_total_fees: reportNumberOrNull(data, '_source_total_fees'),
+    gross_revenue:       reportNumberOrNull(data, 'gross_revenue'),
+    refund_amount:       reportNumberOrNull(data, 'refund_amount'),
+    net_product_revenue: reportNumberOrNull(data, 'net_product_revenue'),
+    platform_subsidy:    reportNumberOrNull(data, 'platform_subsidy'),
+    seller_voucher:      reportNumberOrNull(data, 'seller_voucher'),
+    co_funded_voucher:   reportNumberOrNull(data, 'co_funded_voucher'),
+    shipping_net:        reportNumberOrNull(data, 'shipping_net'),
+    fee_commission:      reportNumberOrNull(data, 'fee_commission'),
+    fee_payment:         reportNumberOrNull(data, 'fee_payment'),
+    fee_service:         reportNumberOrNull(data, 'fee_service'),
+    fee_affiliate:       reportNumberOrNull(data, 'fee_affiliate'),
+    fee_piship_sfr:      reportNumberOrNull(data, 'fee_piship_sfr'),
+    fee_handling:        reportNumberOrNull(data, 'fee_handling'),
+    fee_ads:             reportNumberOrNull(data, 'fee_ads'),
+    fee_total:           reportNumberOrNull(data, 'fee_total'),
+    compensation:        reportNumberOrNull(data, 'compensation'),
+    tax_vat:             reportNumberOrNull(data, 'tax_vat'),
+    tax_pit:             reportNumberOrNull(data, 'tax_pit'),
+    tax_total:           reportNumberOrNull(data, 'tax_total'),
+    total_payout:        reportNumberOrNull(data, 'total_payout'),
   }
 }
 
 export { detectReportMonth, extractPdfText, autoDetectAndParse,
          parseShopeeReport, parseLazadaReport, parseTiktokReport,
          parseShopeeExpenseInvoice, parseTiktokExpenseInvoice,
-         parseLazadaExpenseInvoice, findAmtLine }
+         parseLazadaExpenseInvoice, findAmtLine, reportNumberOrNull }

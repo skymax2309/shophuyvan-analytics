@@ -233,6 +233,20 @@ export function installApiSyncShopeeFinanceEscrowPayout(core) {
       ads_voucher_discount: roundAds(income.ads_voucher_discount),
       item_count: items.length,
       sku_list: uniqueTexts(items.flatMap(item => [cleanText(item.item_sku), cleanText(item.model_sku)]).filter(Boolean)).slice(0, 20),
+      items: items.map(item => ({
+        item_id: cleanText(item.item_id),
+        item_name: cleanText(item.item_name),
+        item_sku: cleanText(item.item_sku),
+        model_id: cleanText(item.model_id),
+        model_name: cleanText(item.model_name),
+        model_sku: cleanText(item.model_sku),
+        quantity: Number(item.quantity_purchased || item.quantity || 0) || 0,
+        original_price: roundAds(item.original_price),
+        selling_price: roundAds(item.selling_price || item.discounted_price),
+        seller_discount: roundAds(item.seller_discount || item.discount_from_voucher_seller),
+        shopee_discount: roundAds(item.shopee_discount || item.discount_from_voucher_shopee),
+        coins: roundAds(item.discount_from_coin || item.coins)
+      })),
       raw_data: JSON.stringify(detail).slice(0, 12000)
     }
   }

@@ -39,6 +39,71 @@ function parseOptions(url, body = {}) {
   }
 }
 
+function parseJsonSafe(value) {
+  if (value && typeof value === 'object') return value
+  try {
+    return JSON.parse(value || '{}')
+  } catch {
+    return {}
+  }
+}
+
+export function hydrateAnalyticsRow(row = {}) {
+  const formula = parseJsonSafe(row.formula_display_json)
+  const sourceJson = parseJsonSafe(row.source_json)
+  const taxonomy = sourceJson.taxonomy && typeof sourceJson.taxonomy === 'object'
+    ? sourceJson.taxonomy
+    : {}
+  const taxonomyFinanceSource = cleanText(taxonomy.finance_source)
+  const isTiktokSellerCenterFinance = taxonomyFinanceSource.toLowerCase().includes('tiktok_seller_center')
+  const financeSource = isTiktokSellerCenterFinance
+    ? taxonomyFinanceSource
+    : cleanText(row.finance_source || taxonomyFinanceSource || sourceJson.actual_income_source || row.actual_income_source)
+  const actualIncomeSource = isTiktokSellerCenterFinance
+    ? taxonomyFinanceSource
+    : cleanText(row.actual_income_source || sourceJson.actual_income_source || taxonomy.actual_income_source || financeSource)
+  const financeConfidence = isTiktokSellerCenterFinance
+    ? cleanText(taxonomy.finance_confidence || taxonomy.actual_income_confidence || row.finance_confidence)
+    : cleanText(row.finance_confidence || taxonomy.finance_confidence || taxonomy.actual_income_confidence)
+  const settlementStatus = isTiktokSellerCenterFinance
+    ? cleanText(taxonomy.settlement_status || row.settlement_status)
+    : cleanText(row.settlement_status || taxonomy.settlement_status)
+  const actualIncomeAvailable = sourceJson.actual_income_available ?? taxonomy.actual_income_available ?? row.actual_income_available
+  const actualIncomeSettlement = taxonomy.actual_income_settlement ?? row.actual_income_settlement
+  const feeBreakdown = row.fee_breakdown && typeof row.fee_breakdown === 'object' ? row.fee_breakdown : {}
+  return {
+    ...row,
+    actual_income_source: actualIncomeSource || cleanText(row.actual_income_source),
+    finance_source: financeSource || cleanText(row.finance_source),
+    finance_confidence: financeConfidence || cleanText(row.finance_confidence),
+    settlement_status: settlementStatus || cleanText(row.settlement_status),
+    actual_income_available: actualIncomeAvailable,
+    actual_income_settlement: actualIncomeSettlement,
+    fee_breakdown: {
+      ...feeBreakdown,
+      taxonomy: {
+        ...(feeBreakdown.taxonomy || {}),
+        ...taxonomy
+      }
+    },
+    loss_reason_code: cleanText(row.loss_reason_code || 'NONE'),
+    loss_reason_label_vi: cleanText(row.loss_reason_label_vi),
+    loss_priority: Number(row.loss_priority || 0),
+    suggested_action_code: cleanText(row.suggested_action_code || 'NONE'),
+    suggested_action_label_vi: cleanText(row.suggested_action_label_vi),
+    data_confidence: cleanText(row.data_confidence || 'CONFIRMED'),
+    ads_note_label_vi: cleanText(row.ads_note_label_vi),
+    formula_display: formula && typeof formula === 'object' ? formula : {}
+  }
+}
+
+function buildSourceSummary(summary = {}) {
+  const payment = Number(summary.payment_api_orders || 0)
+  const ads = Number(summary.ads_allocated_orders || 0)
+  const returns = Number(summary.returned_orders || 0)
+  return `Đã tính từ dữ liệu thanh toán sàn cho ${payment.toLocaleString('vi-VN')} đơn, chi phí quảng cáo cho ${ads.toLocaleString('vi-VN')} đơn và hoàn/trả đã chốt cho ${returns.toLocaleString('vi-VN')} đơn.`
+}
+
 async function loadRows(env, options) {
   const filter = buildAnalyticsWhere(options, 'oa')
   const rows = await env.DB.prepare(`
@@ -71,7 +136,10 @@ async function loadSummary(env, options) {
       COUNT(CASE WHEN actual_income_source = ? THEN 1 END) AS lazada_finance_orders,
       COUNT(CASE WHEN actual_income_source = ? THEN 1 END) AS escrow_orders,
       COUNT(CASE WHEN COALESCE(ads_cost_allocated, 0) > 0 THEN 1 END) AS ads_allocated_orders,
-      COUNT(CASE WHEN COALESCE(refund_deduction, 0) > 0 THEN 1 END) AS returned_orders
+      COUNT(CASE WHEN COALESCE(refund_deduction, 0) > 0 THEN 1 END) AS returned_orders,
+      COUNT(CASE WHEN COALESCE(loss_priority, 0) > 0 THEN 1 END) AS action_required_count,
+      MAX(oa.computed_at) AS last_rebuild_at,
+      MAX(NULLIF(oa.income_synced_at, '')) AS last_payment_sync_at
     FROM order_analytics oa
     ${filter.where}
   `).bind(PAYMENT_SOURCE, LAZADA_FINANCE_SOURCE, PAYMENT_SOURCE, LAZADA_FINANCE_SOURCE, ESCROW_SOURCE, ...filter.params).first()
@@ -190,6 +258,14 @@ async function loadLossOrderItems(env, options) {
         oa.oms_status,
         oa.shipping_status,
         oa.warning,
+        oa.loss_reason_code,
+        oa.loss_reason_label_vi,
+        oa.loss_priority,
+        oa.suggested_action_code,
+        oa.suggested_action_label_vi,
+        oa.data_confidence,
+        oa.ads_note_label_vi,
+        oa.formula_display_json,
         COALESCE(NULLIF(oi.sku, ''), '(chưa có SKU)') AS sku,
         COALESCE(NULLIF(oi.product_name, ''), '(chưa có tên sản phẩm)') AS product_name,
         COALESCE(oi.image_url, '') AS image_url,
@@ -212,10 +288,10 @@ async function loadLossOrderItems(env, options) {
       COALESCE(refund_deduction, 0) * item_ratio AS item_refund,
       COALESCE(net_profit, 0) * item_ratio AS item_net_profit
     FROM loss_items
-    ORDER BY COALESCE(net_profit, 0) ASC, date(order_date) DESC, COALESCE(revenue_line, 0) DESC
+    ORDER BY COALESCE(loss_priority, 0) ASC, COALESCE(net_profit, 0) ASC, date(order_date) DESC, COALESCE(revenue_line, 0) DESC
     LIMIT ?
   `).bind(...filter.params, limit).all()
-  return rows.results || []
+  return (rows.results || []).map(hydrateAnalyticsRow)
 }
 
 export async function loadOrderAnalytics(env, options = {}) {
@@ -229,11 +305,14 @@ export async function loadOrderAnalytics(env, options = {}) {
     rebuild = await rebuildOrderAnalytics(env, options)
     rows = await loadRows(env, options)
   }
-  rows = rows.map(row => normalizeOrderListRowForCore({
-    ...row,
-    order_id: row.order_sn || row.order_id,
-    order_type: row.order_type || ''
-  }))
+  rows = rows.map(row => {
+    const hydrated = hydrateAnalyticsRow({
+      ...row,
+      order_id: row.order_sn || row.order_id,
+      order_type: row.order_type || ''
+    })
+    return hydrateAnalyticsRow(normalizeOrderListRowForCore(hydrated))
+  })
   const [summary, shop_summary, top_skus, loss_order_items, finance_core] = await Promise.all([
     loadSummary(env, options),
     loadShopSummary(env, options),
@@ -253,13 +332,19 @@ export async function loadOrderAnalytics(env, options = {}) {
     loss_order_items,
     finance_core,
     rebuild,
+    action_required_count: Number(summary.action_required_count || 0),
+    data_freshness: {
+      last_rebuild_at: cleanText(summary.last_rebuild_at),
+      last_payment_sync_at: cleanText(summary.last_payment_sync_at)
+    },
+    source_summary_vi: buildSourceSummary(summary),
     source: {
-      payment_actual: 'Shopee /api/v2/payment/get_income_detail và Lazada /finance/transaction/details/get -> order_analytics.actual_income',
-      payment_escrow: 'order_fee_details.settlement từ Shopee Escrow hoặc Lazada Finance khi dòng payment chi tiết chưa ghi trực tiếp vào order_analytics',
-      estimate: 'orders_v2 fee estimate without fee_ads only when Payment API row is missing',
-      ads: 'CPO = real Ads API spend / eligible SKU or shop orders. Source: marketplace_ads_campaign_snapshots/marketplace_ads_hourly_snapshots only; no cost setting and no orders_v2.fee_ads',
+      payment_actual: 'Thanh toán sàn đã đồng bộ vào order_analytics.actual_income',
+      payment_escrow: 'Đối soát escrow hoặc giao dịch Lazada được dùng khi dòng thanh toán chi tiết chưa ghi trực tiếp vào order_analytics',
+      estimate: 'Ước tính từ orders_v2 chỉ dùng khi chưa có dữ liệu thanh toán sàn, không cộng chi phí quảng cáo ước tính',
+      ads: 'Chi phí quảng cáo lấy từ dữ liệu ADS đã đồng bộ và phân bổ theo SKU/shop hợp lệ',
       returns: 'Ledger hoàn/trả đã đóng từ Shopee Returns API và Lazada Reverse API',
-      cogs: 'orders_v2/order_items cost_real from internal product cost'
+      cogs: 'Giá vốn lấy từ orders_v2/order_items cost_real nội bộ'
     }
   }
 }

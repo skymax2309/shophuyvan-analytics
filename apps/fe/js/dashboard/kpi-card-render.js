@@ -24,6 +24,7 @@
   function makeHelpers(ctx) {
     const fmt = ctx.fmt
     const fmtShort = ctx.fmtShort
+    let cardIndex = 0
     const pct = (value, base) => base > 0 ? (value / base * 100).toFixed(1) + "%" : "-"
     const pcOrder = (value) => pct(value, ctx.rev)
     const pcReport = (value) => pct(value, ctx.revBC)
@@ -49,14 +50,19 @@
         </span>
       </div>`
 
-    const card = (color, icon, label, value, sub, detail = "") =>
-      `<div class="kpi profit-kpi-card ${color}${detail ? ' profit-kpi-card-clickable' : ''}"${detail ? ' data-kpi-detail-card="true"' : ''}>
+    const card = (color, icon, label, value, sub, detail = "") => {
+      const detailId = detail ? `profit-kpi-detail-panel-${++cardIndex}` : ""
+      const detailAttrs = detail
+        ? ` data-kpi-detail-card="true" role="button" tabindex="0" aria-expanded="false" aria-controls="${detailId}"`
+        : ""
+      return `<div class="kpi profit-kpi-card ${color}${detail ? ' profit-kpi-card-clickable' : ''}"${detailAttrs}>
         <div class="kpi-icon">${icon}</div>
         <div class="kpi-label">${label}${detail ? ' <span class="profit-kpi-detail-toggle">▼ chi tiết</span>' : ""}</div>
         <div class="kpi-value">${value}</div>
         <div class="kpi-sub">${sub}</div>
-        ${detail ? `<div class="kd profit-kpi-detail-panel">${detail}</div>` : ""}
+        ${detail ? `<div id="${detailId}" class="kd profit-kpi-detail-panel" hidden>${detail}</div>` : ""}
       </div>`
+    }
 
     return { fmt, fmtShort, pct, pcOrder, pcReport, section, row, rowBold, card }
   }

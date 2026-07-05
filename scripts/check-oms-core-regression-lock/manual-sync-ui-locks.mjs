@@ -100,6 +100,43 @@ export function runManualSyncUiLocks({ pass, tiktokSellerBreakdown584117, tiktok
       fee_synced_at: '2026-05-21 13:00:00',
       item_count: 1,
       customer_name: 'Khach'
+    },
+    {
+      order_id: 'DATE-TIKTOK-PII-LOCKED',
+      platform: 'tiktok',
+      shop: '0909128999',
+      order_date: '2026-05-21 12:30:00',
+      created_at: '2026-05-21 12:30:00',
+      oms_status: 'SHIPPED',
+      shipping_status: 'SHIPPED',
+      status_changed_at: '2026-05-21 12:35:00',
+      tracking_number: 'TT128',
+      tracking_events: '[{"status":"shipped"}]',
+      label_file_path: 'labels/DATE-TIKTOK-PII-LOCKED.pdf',
+      label_status: 'downloaded',
+      source_mode: 'browser_sync',
+      source_updated_at: '2026-05-21 13:30:00',
+      detail_url_verified_at: '2026-05-21 13:30:00',
+      fee_source: 'tiktok_seller_center_finance_transaction',
+      fee_synced_at: '2026-05-21 13:30:00',
+      item_count: 1,
+      customer_name: '',
+      customer_phone: ''
+    },
+    {
+      order_id: 'DATE-TIKTOK-NO-TRACKING-LABEL',
+      platform: 'tiktok',
+      shop: '0909128999',
+      order_date: '2026-05-21 12:45:00',
+      created_at: '2026-05-21 12:45:00',
+      oms_status: 'PENDING',
+      shipping_status: 'LOGISTICS_PENDING_ARRANGE',
+      tracking_number: '',
+      tracking_events: '[]',
+      label_status: 'not_ready',
+      item_count: 1,
+      customer_name: '',
+      customer_phone: ''
     }
   ]
   const labelQueuePreview = evaluateManualDateScanRows(manualDateRows, {
@@ -114,6 +151,7 @@ export function runManualSyncUiLocks({ pass, tiktokSellerBreakdown584117, tiktok
   })
   assert.equal(labelQueuePreview.total_orders_in_date_range, manualDateRows.length)
   assert.ok(labelQueuePreview.label_retry_queue.some(row => row.order_id === 'DATE-LABEL-001'))
+  assert.ok(!labelQueuePreview.label_retry_queue.some(row => row.order_id === 'DATE-TIKTOK-NO-TRACKING-LABEL'))
   assert.ok(labelQueuePreview.per_order.some(row => row.order_id === 'DATE-NO-FLAG'))
   pass('label_retry_queue_date_scan', {
     total_orders_in_date_range: labelQueuePreview.total_orders_in_date_range,
@@ -133,9 +171,29 @@ export function runManualSyncUiLocks({ pass, tiktokSellerBreakdown584117, tiktok
   })
   assert.ok(financeQueuePreview.finance_resync_queue.some(row => row.order_id === 'DATE-FINANCE-COST' && row.finance_source === 'cost_setting_fallback'))
   assert.ok(financeQueuePreview.finance_resync_queue.some(row => row.order_id === 'DATE-FINANCE-TERMINAL'))
+  assert.ok(!financeQueuePreview.finance_resync_queue.some(row => row.order_id === 'DATE-TIKTOK-PII-LOCKED'))
   pass('finance_resync_queue_and_terminal_finance', {
     eligible_count: financeQueuePreview.eligible_count,
     queued_orders: financeQueuePreview.finance_resync_queue.map(row => row.order_id)
+  })
+
+  const detailQueuePreview = evaluateManualDateScanRows(manualDateRows, {
+    platform: 'tiktok',
+    shop: '0909128999',
+    action_type: 'sync_detail',
+    from_date: '2026-05-21',
+    to_date: '2026-05-21',
+    date_field: 'created_at',
+    dry_run: true,
+    limit: 10
+  })
+  const piiLockedDetail = detailQueuePreview.per_order.find(row => row.order_id === 'DATE-TIKTOK-PII-LOCKED')
+  assert.ok(piiLockedDetail)
+  assert.equal(piiLockedDetail.eligible, false)
+  assert.equal(piiLockedDetail.skip_reason, 'detail_ready')
+  pass('tiktok_pii_locked_not_customer_missing', {
+    order_id: piiLockedDetail.order_id,
+    skip_reason: piiLockedDetail.skip_reason
   })
 
   const trackingQueuePreview = evaluateManualDateScanRows(manualDateRows, {
@@ -224,7 +282,8 @@ export function runManualSyncUiLocks({ pass, tiktokSellerBreakdown584117, tiktok
   assert.ok(logisticsWatchSource.includes("{ label: 'Có mã vận đơn', done: !!tracking"))
   assert.ok(omsRenderSource.includes("o.label_valid === true && o.label_status === 'downloaded'"))
   assert.ok(tiktokParserSource.includes('order_no_from_url(detail_url)'))
-  assert.ok(tiktokParserSource.includes('click_tiktok_customer_reveals(page'))
+  assert.ok(tiktokParserSource.includes('customer_pii_skipped'))
+  assert.ok(!tiktokParserSource.includes('await click_tiktok_customer_reveals(page'))
   assert.ok(tiktokParserSource.includes('parse_order_detail_text(order_body_text, order_no=target_order_no)'))
   assert.ok(tiktokParserSource.includes('finance_transactions_xem_chi_tiet'))
   pass('manual_settings_ui_payload_only', {

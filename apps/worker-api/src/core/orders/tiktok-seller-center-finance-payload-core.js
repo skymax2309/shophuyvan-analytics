@@ -269,6 +269,7 @@ export function normalizeTiktokSellerCenterDetailPayload(payload = {}) {
     && !financeTransactionPayload
   const actualAvailable = actualIncome !== null && !incomeUnavailable && !actualIncomeLooksLikeSfr
   const customer = payload.customer || payload.customer_detail || {}
+  const customerPiiStatus = 'platform_locked'
   const items = Array.isArray(payload.items) ? payload.items : []
   const trackingEvents = Array.isArray(payload.tracking_events || payload.trackingEvents)
     ? (payload.tracking_events || payload.trackingEvents)
@@ -332,10 +333,12 @@ export function normalizeTiktokSellerCenterDetailPayload(payload = {}) {
     display_status: firstText(payload.display_status, rawPlatformStatus),
     tracking_number: trackingNumber,
     shipping_carrier: shippingCarrier,
-    customer_name: firstText(payload.customer_name, customer.customer_name_revealed, customer.customer_name),
-    customer_phone: firstText(payload.customer_phone, customer.customer_phone),
-    shipping_address: firstText(payload.shipping_address, customer.shipping_address),
-    customer_revealed: customer.customer_revealed === true || Boolean(firstText(payload.customer_name, customer.customer_name_revealed, customer.customer_phone, customer.shipping_address)),
+    customer_name: '',
+    customer_phone: '',
+    shipping_address: '',
+    customer_revealed: false,
+    customer_pii_status: customerPiiStatus,
+    customer_pii_source: 'tiktok_customer_privacy_locked',
     items,
     tracking_events: trackingEvents,
     tracking_source: cleanText(payload.tracking_source || payload.trackingSource),
@@ -434,10 +437,12 @@ export function buildTiktokSellerCenterRawData(detail = {}) {
       shipping_carrier: detail.shipping_carrier,
       items_count: Array.isArray(detail.items) ? detail.items.length : 0,
       tracking_events_count: Array.isArray(detail.tracking_events) ? detail.tracking_events.length : 0,
+      customer_pii_status: detail.customer_pii_status || 'platform_locked',
+      customer_pii_source: detail.customer_pii_source || 'tiktok_customer_privacy_locked',
       customer_fields_written: {
-        customer_name: Boolean(cleanText(detail.customer_name)),
-        customer_phone: Boolean(cleanText(detail.customer_phone)),
-        shipping_address: Boolean(cleanText(detail.shipping_address))
+        customer_name: false,
+        customer_phone: false,
+        shipping_address: false
       },
       field_meta: detail.field_meta || {},
       profit_basis_when_pending: detail.product_revenue_after_shop_discount,

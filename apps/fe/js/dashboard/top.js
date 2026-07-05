@@ -3,6 +3,22 @@ function topTableState(message, tone = "") {
   return `<tr><td colspan="9" class="profit-table-state${toneClass}">${message}</td></tr>`
 }
 
+function topCompactState(message, colspan = 5, tone = "") {
+  const toneClass = tone ? ` ${tone}` : ""
+  return `<tr><td colspan="${colspan}" class="profit-table-state${toneClass}">${message}</td></tr>`
+}
+
+function topFetchJson(url, fallback, options) {
+  if (typeof window.shvSafeFetchJson === "function") {
+    return window.shvSafeFetchJson(url, fallback, options)
+  }
+  return fetch(url).then((response) => response.json()).catch(() => fallback)
+}
+
+function topFetchFailed(value) {
+  return typeof window.shvIsFetchFallback === "function" && window.shvIsFetchFallback(value)
+}
+
 function topCompactRankCell(value) {
   return `<td class="profit-table-rank">${value}</td>`
 }
@@ -21,12 +37,14 @@ function topPlatformPills(platforms) {
 async function loadTop() {
   const qs = getFilterParams()
   const [skus, products, shops] = await Promise.all([
-    fetch(API + "/api/top-sku" + qs + (qs ? "&" : "?") + "limit=20").then((r) => r.json()),
-    fetch(API + "/api/top-product" + qs + (qs ? "&" : "?") + "limit=20").then((r) => r.json()),
-    fetch(API + "/api/top-shop" + qs).then((r) => r.json())
+    topFetchJson(API + "/api/top-sku" + qs + (qs ? "&" : "?") + "limit=20", []),
+    topFetchJson(API + "/api/top-product" + qs + (qs ? "&" : "?") + "limit=20", []),
+    topFetchJson(API + "/api/top-shop" + qs, [])
   ])
 
-  document.getElementById("topSkuTable").innerHTML = skus.map((row, index) => `
+  document.getElementById("topSkuTable").innerHTML = topFetchFailed(skus)
+    ? topCompactState("Không tải được dữ liệu, vui lòng thử lại.", 5, "is-error")
+    : (skus.length ? skus.map((row, index) => `
     <tr>
       ${topCompactRankCell(index + 1)}
       ${topCompactCodeCell(row.sku)}
@@ -34,9 +52,11 @@ async function loadTop() {
       <td class="profit-table-num">${fmtShort(row.total_revenue)}</td>
       <td class="profit-table-num ${profitClass(row.total_profit)}">${fmtShort(row.total_profit)}</td>
     </tr>
-  `).join("")
+  `).join("") : topCompactState("Chưa có dữ liệu trong bộ lọc hiện tại."))
 
-  document.getElementById("topProductTable").innerHTML = products.map((row, index) => `
+  document.getElementById("topProductTable").innerHTML = topFetchFailed(products)
+    ? topCompactState("Không tải được dữ liệu, vui lòng thử lại.", 5, "is-error")
+    : (products.length ? products.map((row, index) => `
     <tr>
       ${topCompactRankCell(index + 1)}
       <td class="profit-table-ellipsis" title="${row.product_name || ""}">${row.product_name || "Chưa có tên sản phẩm"}</td>
@@ -44,9 +64,11 @@ async function loadTop() {
       <td class="profit-table-num">${fmtShort(row.total_revenue)}</td>
       <td class="profit-table-num ${profitClass(row.total_profit)}">${fmtShort(row.total_profit)}</td>
     </tr>
-  `).join("")
+  `).join("") : topCompactState("Chưa có dữ liệu trong bộ lọc hiện tại."))
 
-  document.getElementById("topShopTable").innerHTML = shops.map((row) => `
+  document.getElementById("topShopTable").innerHTML = topFetchFailed(shops)
+    ? topCompactState("Không tải được dữ liệu, vui lòng thử lại.", 5, "is-error")
+    : (shops.length ? shops.map((row) => `
     <tr>
       <td><span class="profit-platform-pill profit-platform-pill-${row.platform || "unknown"}">${String(row.platform || "").toUpperCase()}</span></td>
       <td>${row.shop || "Chưa rõ shop"}</td>
@@ -54,7 +76,7 @@ async function loadTop() {
       <td class="profit-table-num">${fmtShort(row.total_revenue)}</td>
       <td class="profit-table-num ${profitClass(row.total_profit)}">${fmtShort(row.total_profit)}</td>
     </tr>
-  `).join("")
+  `).join("") : topCompactState("Chưa có dữ liệu trong bộ lọc hiện tại."))
 }
 
 let _allSkuShops = []
@@ -63,7 +85,8 @@ async function populateSkuShopFilter() {
   if (_allSkuShops.length > 0) return
 
   try {
-    const shops = await fetch(API + "/api/top-shop").then((r) => r.json())
+    const shops = await topFetchJson(API + "/api/top-shop", [], { silent: true })
+    if (topFetchFailed(shops)) return
     _allSkuShops = shops
     const select = document.getElementById("skuFilterShop")
     const uniqueShops = [...new Map(shops.map((shop) => [shop.shop, shop])).values()]
@@ -98,7 +121,12 @@ async function loadTopSkuFull() {
   document.getElementById("topSkuFullTable").innerHTML = topTableState("Đang tải dữ liệu Top SKU...")
 
   try {
-    let data = await fetch(API + "/api/top-sku-full" + qs).then((r) => r.json())
+    let data = await topFetchJson(API + "/api/top-sku-full" + qs, [])
+    if (topFetchFailed(data)) {
+      document.getElementById("topSkuFullTable").innerHTML = topTableState("Không tải được dữ liệu, vui lòng thử lại.", "is-error")
+      return
+    }
+    if (!Array.isArray(data)) data = []
     if (search) {
       data = data.filter((row) =>
         (row.sku || "").toLowerCase().includes(search) ||

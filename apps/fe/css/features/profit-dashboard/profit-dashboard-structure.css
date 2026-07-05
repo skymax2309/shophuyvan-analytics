@@ -319,6 +319,14 @@
   white-space: nowrap;
 }
 
+.shv-profit-workspace-page .profit-data-warning {
+  grid-column: 1 / -1;
+  margin-bottom: 4px;
+  border: 1px solid rgba(248, 113, 113, 0.24);
+  border-radius: var(--shv-ws-radius-control);
+  background: rgba(127, 29, 29, 0.16);
+}
+
 .shv-profit-workspace-page .daily-profit-table tfoot td {
   font-weight: 700;
   border-top: 2px solid rgba(148, 163, 184, 0.22);

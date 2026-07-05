@@ -79,6 +79,29 @@ html {
   min-height: 40px;
 }
 
+.shv-profit-workspace-page .profit-kpi-card-clickable {
+  touch-action: manipulation;
+}
+
+.shv-profit-workspace-page .profit-kpi-card-clickable .kpi-label {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+
+.shv-profit-workspace-page .profit-kpi-card-clickable .profit-kpi-detail-toggle {
+  min-height: 32px;
+  margin-left: 0;
+  padding: 6px 10px;
+}
+
+.shv-profit-workspace-page .profit-kpi-card:not(.is-kpi-detail-open) .kpi-sub {
+  display: block;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
 .shv-profit-workspace-page .profit-inline-control-sort,
 .shv-profit-workspace-page .profit-inline-control-search,
 .shv-profit-workspace-page .profit-inline-control-shop,
@@ -161,4 +184,231 @@ html {
 .shv-profit-workspace-page .daily-profit-table td {
   padding: 8px 10px;
   font-size: 12px;
+}
+
+.shv-profit-workspace-page .netprofit-hero,
+.shv-profit-workspace-page .netprofit-detail-head,
+.shv-profit-workspace-page .netprofit-order-card-main,
+.shv-profit-workspace-page .netprofit-order-card-problem {
+  flex-direction: column;
+  align-items: stretch;
+}
+
+.shv-profit-workspace-page .netprofit-hero h2 {
+  font-size: 20px;
+}
+
+.shv-profit-workspace-page .netprofit-actions {
+  justify-content: stretch;
+}
+
+.shv-profit-workspace-page .netprofit-actions button,
+.shv-profit-workspace-page .netprofit-detail-btn,
+.shv-profit-workspace-page .netprofit-subtabs button {
+  min-height: 42px;
+}
+
+.shv-profit-workspace-page .netprofit-workbench,
+.shv-profit-workspace-page .netprofit-action-grid,
+.shv-profit-workspace-page .netprofit-kpi-grid,
+.shv-profit-workspace-page .netprofit-formula,
+.shv-profit-workspace-page .netprofit-detail-grid,
+.shv-profit-workspace-page .netprofit-sku-columns {
+  display: grid;
+  grid-template-columns: 1fr;
+}
+
+.shv-profit-workspace-page .netprofit-panel {
+  padding: 12px;
+}
+
+.shv-profit-workspace-page .netprofit-panel-title,
+.shv-profit-workspace-page .netprofit-table-actions {
+  align-items: flex-start;
+  flex-direction: column;
+}
+
+.shv-profit-workspace-page .netprofit-table-wrap {
+  display: none;
+}
+
+.shv-profit-workspace-page .netprofit-card-list {
+  display: grid;
+  gap: 10px;
+}
+
+.shv-profit-workspace-page .netprofit-loss-row {
+  grid-template-columns: 1fr;
+}
+
+.shv-profit-workspace-page .netprofit-loss-money,
+.shv-profit-workspace-page .netprofit-row-metrics {
+  text-align: left;
+}
+
+.shv-profit-workspace-page .netprofit-sku-row {
+  grid-template-columns: 44px minmax(0, 1fr);
+}
+
+.shv-profit-workspace-page .netprofit-sku-row .netprofit-row-metrics {
+  grid-column: 1 / -1;
+}
+
+.shv-profit-workspace-page .netprofit-sku-row span {
+  white-space: normal;
+}
+
+.shv-profit-workspace-page .profit-dashboard-page {
+  gap: 10px;
+}
+
+.shv-profit-workspace-page .profit-dashboard-header {
+  margin-bottom: 0;
+  padding: 12px;
+  gap: 8px;
+}
+
+.shv-profit-workspace-page .profit-dashboard-kicker,
+.shv-profit-workspace-page .profit-dashboard-header .shv-workspace-subtitle {
+  display: none;
+}
+
+.shv-profit-workspace-page .profit-dashboard-title-block {
+  min-width: 0;
+  width: 100%;
+}
+
+.shv-profit-workspace-page .profit-dashboard-header .shv-workspace-title {
+  overflow: hidden;
+  font-size: 20px;
+  line-height: 1.2;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.shv-profit-workspace-page .profit-dashboard-header-actions {
+  display: grid;
+  grid-template-columns: 44px minmax(0, 1fr);
+  gap: 10px;
+  align-items: stretch;
+}
+
+.shv-profit-workspace-page .profit-header-actions-menu {
+  position: relative;
+  min-width: 0;
+}
+
+.shv-profit-workspace-page .profit-actions-trigger,
+.shv-profit-workspace-page .profit-filter-toggle {
+  min-height: 44px;
+  width: 100%;
+  border: 1px solid var(--shv-ws-border);
+  border-radius: var(--shv-ws-radius-control);
+  background: var(--shv-ws-surface-soft);
+  color: var(--shv-ws-text);
+  font: inherit;
+  font-size: 13px;
+  font-weight: 800;
+}
+
+.shv-profit-workspace-page .profit-actions-panel {
+  display: none;
+  position: absolute;
+  top: calc(100% + 6px);
+  right: 0;
+  z-index: 380;
+  width: min(220px, calc(100vw - 24px));
+  padding: 8px;
+  border: 1px solid var(--shv-ws-border);
+  border-radius: var(--shv-ws-radius-panel);
+  background: rgba(11, 29, 50, 0.98);
+  box-shadow: 0 18px 44px rgba(2, 8, 23, 0.42);
+}
+
+.shv-profit-workspace-page .profit-header-actions-menu.is-open .profit-actions-panel {
+  display: grid;
+  gap: 8px;
+}
+
+.shv-profit-workspace-page .profit-header-button {
+  width: 100%;
+  min-height: 40px;
+  flex: none;
+}
+
+.shv-profit-workspace-page .profit-filter-bar {
+  display: grid;
+  padding: 8px;
+  gap: 8px;
+  overflow: visible;
+}
+
+.shv-profit-workspace-page .profit-filter-quick-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 68px;
+  gap: 6px;
+  align-items: center;
+  width: 100%;
+  min-width: 0;
+}
+
+.shv-profit-workspace-page .date-quick-actions {
+  display: flex;
+  flex-wrap: nowrap;
+  gap: 4px;
+  min-width: 0;
+  overflow-x: auto;
+  -webkit-overflow-scrolling: touch;
+}
+
+.shv-profit-workspace-page .date-quick-btn {
+  flex: 0 0 auto;
+  min-height: 34px;
+  padding: 6px 8px;
+  font-size: 11px;
+  white-space: nowrap;
+}
+
+.shv-profit-workspace-page .profit-filter-toggle {
+  min-height: 34px;
+  padding: 0 8px;
+}
+
+.shv-profit-workspace-page .profit-filter-advanced {
+  display: none;
+  width: 100%;
+  min-width: 0;
+}
+
+.shv-profit-workspace-page .profit-filter-bar.is-filter-open .profit-filter-advanced {
+  display: grid;
+  gap: 8px;
+}
+
+.shv-profit-workspace-page .profit-tab-nav {
+  flex-wrap: nowrap;
+  gap: 6px;
+  padding: 8px;
+  overflow-x: auto;
+  -webkit-overflow-scrolling: touch;
+}
+
+.shv-profit-workspace-page .profit-tab-btn {
+  min-height: 34px;
+  padding: 7px 10px;
+  font-size: 12px;
+  white-space: nowrap;
+}
+
+.shv-profit-workspace-page .kpi-grid {
+  gap: 10px;
+  margin-bottom: 12px;
+}
+
+.shv-profit-workspace-page .kpi {
+  padding: 12px 14px;
+}
+
+.shv-profit-workspace-page .tab-content {
+  padding: 10px;
 }

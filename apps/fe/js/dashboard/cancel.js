@@ -3,6 +3,17 @@ const returnLedgerState = {
   syncing: false
 }
 
+function returnFetchJson(url, fallback, options) {
+  if (typeof window.shvSafeFetchJson === "function") {
+    return window.shvSafeFetchJson(url, fallback, options)
+  }
+  return fetch(url).then((response) => response.json()).catch(() => fallback)
+}
+
+function returnFetchFailed(value) {
+  return typeof window.shvIsFetchFallback === "function" && window.shvIsFetchFallback(value)
+}
+
 function returnEscape(value) {
   return String(value ?? '').replace(/[&<>"']/g, ch => ({
     '&': '&amp;',
@@ -244,18 +255,27 @@ function renderFeeTable(platform, d, total) {
 async function loadCancel() {
   const qs = getFilterParams()
   const [dash, stats] = await Promise.all([
-    fetch(API + "/api/dashboard"    + qs).then(r => r.json()),
-    fetch(API + "/api/cancel-stats" + qs).then(r => r.json()),
+    returnFetchJson(API + "/api/dashboard"    + qs, {}),
+    returnFetchJson(API + "/api/cancel-stats" + qs, []),
   ])
+  if (returnFetchFailed(dash) || returnFetchFailed(stats)) {
+    const statsEl = document.getElementById("cancelStats")
+    if (statsEl) {
+      statsEl.innerHTML = '<div class="profit-table-state is-error">Không tải được dữ liệu, vui lòng thử lại.</div>'
+    }
+    await loadReturnLedger({ silent: true })
+    return
+  }
 
   const total      = dash.total_all_orders || 1
-  const cancelRows = stats.filter(r => r.order_type === "cancel")
-  const returnRows = stats.filter(r => r.order_type === "return")
+  const statsRows = Array.isArray(stats) ? stats : []
+  const cancelRows = statsRows.filter(r => r.order_type === "cancel")
+  const returnRows = statsRows.filter(r => r.order_type === "return")
   const totalCancel = cancelRows.reduce((s, r) => s + r.total_orders, 0)
   const totalReturn = returnRows.reduce((s, r) => s + r.total_orders, 0)
 
   const byPlatform = {}
-  stats.forEach(r => {
+  statsRows.forEach(r => {
     if (!byPlatform[r.platform]) byPlatform[r.platform] = { cancel: 0, return: 0 }
     if (r.order_type === "cancel") byPlatform[r.platform].cancel += r.total_orders
     if (r.order_type === "return") byPlatform[r.platform].return += r.total_orders

@@ -1,3 +1,63 @@
+(function initProfitKpiDetailToggle() {
+  if (window.__shvProfitKpiDetailToggleInit) return
+  window.__shvProfitKpiDetailToggleInit = true
+
+  function setCardOpen(card, open) {
+    const nextOpen = Boolean(open)
+    const panelId = card.getAttribute('aria-controls')
+    const panel = panelId ? document.getElementById(panelId) : card.querySelector('.profit-kpi-detail-panel')
+    const toggle = card.querySelector('.profit-kpi-detail-toggle')
+    card.classList.toggle('is-kpi-detail-open', nextOpen)
+    card.setAttribute('aria-expanded', nextOpen ? 'true' : 'false')
+    if (panel) panel.hidden = !nextOpen
+    if (toggle) toggle.textContent = nextOpen ? '▲ thu gọn' : '▼ chi tiết'
+  }
+
+  function toggleCard(card) {
+    setCardOpen(card, !card.classList.contains('is-kpi-detail-open'))
+  }
+
+  document.addEventListener('click', (event) => {
+    const card = event.target.closest('[data-kpi-detail-card="true"]')
+    if (!card) return
+    if (event.target.closest('a, button, input, select, textarea, label')) return
+    toggleCard(card)
+  })
+
+  document.addEventListener('keydown', (event) => {
+    if (event.key !== 'Enter' && event.key !== ' ') return
+    const card = event.target.closest('[data-kpi-detail-card="true"]')
+    if (!card) return
+    event.preventDefault()
+    toggleCard(card)
+  })
+})()
+
+function profitFetchJson(url, fallback, options) {
+  if (typeof window.shvSafeFetchJson === "function") {
+    return window.shvSafeFetchJson(url, fallback, options)
+  }
+  return fetch(url).then((response) => response.json()).catch(() => fallback)
+}
+
+function isProfitFetchFallback(value) {
+  return typeof window.shvIsFetchFallback === "function" && window.shvIsFetchFallback(value)
+}
+
+function setProfitDashboardDataWarning(show) {
+  const grid = document.getElementById("kpiGrid")
+  if (!grid) return
+
+  const oldWarning = grid.querySelector(".profit-data-warning")
+  if (oldWarning) oldWarning.remove()
+  if (!show) return
+
+  const warning = document.createElement("div")
+  warning.className = "profit-table-state is-error profit-data-warning"
+  warning.textContent = "Không tải được đầy đủ dữ liệu, vui lòng thử lại."
+  grid.prepend(warning)
+}
+
 // ── DASHBOARD ────────────────────────────────────────────────────────
 async function loadDashboard() {
   const qs = getFilterParams()
@@ -43,19 +103,21 @@ async function loadDashboard() {
   }
 
   const [dash, revDay, profDay, platforms, shops, shopTreeRows, allShopRows, rptSum, opCosts, cancelStats] = await Promise.all([
-    fetch(API + "/api/dashboard"        + qs).then(r => r.json()),
-    fetch(API + "/api/revenue-by-day"   + qs).then(r => r.json()),
-    fetch(API + "/api/profit-by-day"    + qs).then(r => r.json()),
-    fetch(API + "/api/top-platform"     + qs).then(r => r.json()),
-    fetch(API + "/api/top-shop"         + qs).then(r => r.json()),
-    fetch(API + "/api/top-shop"         + makeDateOnlyQs()).then(r => r.json()).catch(() => []),
-    fetch(API + "/api/shops?t=" + Date.now()).then(r => r.json()).catch(() => []),
-    fetch(API + "/api/report-summary"   + rqs).then(r => r.json()).catch(() => ({})),
-    fetch(API + "/api/operation-costs"  + oqs).then(r => r.json())
+    profitFetchJson(API + "/api/dashboard"        + qs, {}),
+    profitFetchJson(API + "/api/revenue-by-day"   + qs, []),
+    profitFetchJson(API + "/api/profit-by-day"    + qs, []),
+    profitFetchJson(API + "/api/top-platform"     + qs, []),
+    profitFetchJson(API + "/api/top-shop"         + qs, []),
+    profitFetchJson(API + "/api/top-shop"         + makeDateOnlyQs(), []),
+    profitFetchJson(API + "/api/shops?t=" + Date.now(), []),
+    profitFetchJson(API + "/api/report-summary"   + rqs, {}),
+    profitFetchJson(API + "/api/operation-costs"  + oqs, [])
       .then(d => Array.isArray(d) ? d : (Array.isArray(d.costs) ? d.costs : []))
       .catch(() => []),
-    fetch(API + "/api/cancel-stats" + qs).then(r => r.json()).catch(() => []),
+    profitFetchJson(API + "/api/cancel-stats" + qs, []),
   ])
+  const dataLoadFailed = [dash, revDay, profDay, platforms, shops, shopTreeRows, allShopRows, rptSum, opCosts, cancelStats]
+    .some(isProfitFetchFallback)
 
   const filterInfo = document.getElementById("filterInfo")
   if (filterInfo) {
@@ -180,8 +242,9 @@ async function loadDashboard() {
 
   // KPI chỉ truyền context đã chuẩn hóa sang module render để file này không ôm HTML dài.
   if (!window.SHV_KPI_CARDS || !window.SHV_KPI_DAILY) {
-    throw new Error('Thi?u module render KPI Dashboard')
+    throw new Error('Thiếu module render KPI Dashboard')
   }
   window.SHV_KPI_CARDS.render(renderContext)
   window.SHV_KPI_DAILY.render(renderContext)
+  setProfitDashboardDataWarning(dataLoadFailed)
 }

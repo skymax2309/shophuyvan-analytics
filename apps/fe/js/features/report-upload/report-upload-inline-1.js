@@ -46,13 +46,15 @@ if (typeof window.reportConfirmAction !== 'function') {
 }
 
 async function deleteAllJobs() {
-  const deleteButtons = Array.from(document.querySelectorAll('#jobProgressList *')).filter(element =>
-    element.innerText &&
-    element.innerText.includes('Xóa') &&
-    element.hasAttribute('onclick')
-  )
+  if (window.__reportDeleteAllJobsRunning) return
 
-  if (!deleteButtons.length) {
+  const deleteButtons = Array.from(document.querySelectorAll('#jobProgressList button[onclick]'))
+  const jobIds = [...new Set(deleteButtons
+    .map(button => String(button.getAttribute('onclick') || '').match(/^deleteJob\((\d+)\)$/)?.[1])
+    .filter(Boolean)
+    .map(Number))]
+
+  if (!jobIds.length) {
     if (typeof showToast === 'function') showToast('Không có lệnh nào để xóa.', 'error')
     return
   }
@@ -60,27 +62,52 @@ async function deleteAllJobs() {
   const approved = typeof window.reportConfirmAction === 'function'
     ? await window.reportConfirmAction({
         title: 'Dọn toàn bộ lệnh',
-        message: `Bạn có chắc muốn xóa toàn bộ ${deleteButtons.length} lệnh này không?`,
+        message: `Bạn có chắc muốn xóa toàn bộ ${jobIds.length} lệnh đang hiển thị không?`,
         danger: true,
         confirmText: 'Xóa hết'
       })
-    : window.confirm(`Bạn có chắc muốn xóa toàn bộ ${deleteButtons.length} lệnh này không?`)
+    : window.confirm(`Bạn có chắc muốn xóa toàn bộ ${jobIds.length} lệnh đang hiển thị không?`)
   if (!approved) return
 
-  const originalConfirm = window.confirm
-  window.confirm = () => true
+  const triggerButton = document.querySelector('button[onclick="deleteAllJobs()"]')
+  const originalText = triggerButton?.textContent || ''
+  if (triggerButton) {
+    triggerButton.disabled = true
+    triggerButton.textContent = 'Đang xóa...'
+  }
+
+  const failed = []
+  window.__reportDeleteAllJobsRunning = true
 
   try {
-    for (const button of deleteButtons) {
-      button.click()
-      await new Promise(resolve => setTimeout(resolve, 200))
+    for (const id of jobIds) {
+      try {
+        const response = await fetch(`${API}/api/jobs/${id}`, { method: 'DELETE' })
+        const data = await response.json().catch(() => ({}))
+        if (!response.ok || data.status !== 'ok') {
+          failed.push(id)
+        }
+      } catch (error) {
+        failed.push(id)
+      }
     }
   } finally {
-    window.confirm = originalConfirm
+    if (triggerButton) {
+      triggerButton.disabled = false
+      triggerButton.textContent = originalText || 'Xóa tất cả'
+    }
+    window.__reportDeleteAllJobsRunning = false
   }
 
   if (typeof showToast === 'function') {
-    showToast('Đã xóa xong toàn bộ lệnh. Danh sách sẽ tự làm mới.')
+    const deletedCount = jobIds.length - failed.length
+    if (failed.length) {
+      showToast(`Đã xóa ${deletedCount}/${jobIds.length} lệnh. ${failed.length} lệnh chưa xóa được.`, 'error')
+    } else {
+      showToast(`Đã xóa ${deletedCount} lệnh. Danh sách sẽ tự làm mới.`)
+    }
   }
-  setTimeout(() => loadJobProgress(), 1500)
+  if (typeof loadJobProgress === 'function') {
+    await loadJobProgress()
+  }
 }

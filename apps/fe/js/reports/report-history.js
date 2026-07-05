@@ -261,11 +261,17 @@ async function loadHistory() {
         + months.map(month => `<option value="${reportEscapeHtml(month)}" ${month === currentMonth ? 'selected' : ''}>${reportEscapeHtml(month)}</option>`).join('')
     }
     renderHistoryRows(rows)
+    if (typeof window.renderReportStatusFromRows === 'function') {
+      window.renderReportStatusFromRows(rows)
+    }
   } catch (error) {
     if (element) {
       element.innerHTML = '<div class="report-history-empty">Không tải được danh sách báo cáo. Hãy thử lại.</div>'
     }
     renderHistorySummary([])
+    if (typeof window.renderReportStatusFromRows === 'function') {
+      window.renderReportStatusFromRows([], { error: error.message || 'Không tải được danh sách báo cáo.' })
+    }
     reportToast(`Không tải được danh sách báo cáo: ${error.message}`, 'error')
   }
 }

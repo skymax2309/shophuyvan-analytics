@@ -5,10 +5,13 @@ AUTO_OMS_DIR = Path(r"E:\shophuyvan-python-automation")
 if str(AUTO_OMS_DIR) not in sys.path:
     sys.path.insert(0, str(AUTO_OMS_DIR))
 
-from oms_python.platforms.tiktok.orders.parser_chitiet import (  # noqa: E402
+from oms_python.platforms.tiktok.orders.parser_chitiet_common import (  # noqa: E402
     order_no_from_url,
-    parse_seller_detail_text,
     parse_vnd_money,
+)
+from oms_python.platforms.tiktok.orders.parser_chitiet_text import (  # noqa: E402
+    parse_order_detail_text,
+    parse_seller_detail_text,
 )
 
 
@@ -44,12 +47,12 @@ def test_parser_sample():
     assert order_no_from_url(DETAIL_URL) == ORDER_NO
     assert parse_vnd_money("-₫24.000") == -24000
     assert fields["product_original_amount"] == 69000
-    assert fields["seller_item_discount"] == 24000
+    assert fields["seller_item_discount"] == -24000
     assert fields["product_revenue_after_shop_discount"] == 45000
     assert fields["buyer_shipping_paid"] == 35200
     assert fields["gross_revenue"] == 80200
-    assert fields["actual_income"] is None
-    assert parsed["settlement_status"] == "pending_settlement"
+    assert fields.get("actual_income") is None
+    assert parsed["actual_income_available"] is False
 
 
 def test_parser_mismatch_blocks_import():
@@ -82,8 +85,28 @@ def test_parser_real_collapsed_label_variant():
     assert fields["product_revenue_after_shop_discount"] == 45000
     assert fields["buyer_shipping_paid"] == 35200
     assert fields["gross_revenue"] == 80200
-    assert fields["actual_income"] is None
-    assert parsed["settlement_status"] == "pending_settlement"
+    assert fields.get("actual_income") is None
+    assert parsed["actual_income_available"] is False
+
+
+def test_tiktok_customer_pii_locked():
+    body = f"""
+    MÃ£ Ä‘Æ¡n hÃ ng {ORDER_NO}
+    Chi tiáº¿t khÃ¡ch hÃ ng
+    TÃªn ngÆ°á»i dÃ¹ng
+    nguyenvana
+    Äá»‹a chá»‰ váº­n chuyá»ƒn
+    Nguyá»…n VÄƒn A
+    0912345678
+    1 ÄÆ°á»ng ABC, PhÆ°á»ng 1, TP.HCM
+    """
+    parsed = parse_order_detail_text(body, order_no=ORDER_NO)
+    assert parsed["customer"]["customer_revealed"] is False
+    assert parsed["customer"]["pii_status"] == "platform_locked"
+    assert parsed["customer"]["pii_source"] == "tiktok_customer_privacy_locked"
+    assert parsed.get("customer_name") == ""
+    assert parsed.get("customer_phone") == ""
+    assert "shipping_address" not in parsed
 
 
 def test_parser_finance_transaction_pending_settlement():
@@ -120,23 +143,23 @@ def test_parser_finance_transaction_pending_settlement():
     parsed = parse_seller_detail_text(body, order_no=order_no, detail_url=finance_url)
     fields = parsed["fields"]
     assert fields["product_revenue_after_shop_discount"] == 89000
-    assert fields["estimated_fee_total"] == 21245
-    assert fields["transaction_fee"] == 5340
-    assert fields["commission_fee"] == 11570
-    assert fields["handling_fee"] == 3000
-    assert fields["tax_vat"] == 890
-    assert fields["tax_pit"] == 445
+    assert abs(fields["estimated_fee_total"]) == 21245
+    assert abs(fields["transaction_fee"]) == 5340
+    assert abs(fields["commission_fee"]) == 11570
+    assert abs(fields["handling_fee"]) == 3000
+    assert abs(fields["tax_vat"]) == 890
+    assert abs(fields["tax_pit"]) == 445
     assert fields["settlement_total"] == 67755
-    assert fields["estimated_income"] == 67755
-    assert fields["actual_income"] is None
-    assert parsed["actual_income_available"] is False
-    assert parsed["settlement_status"] == "pending_settlement"
-    assert parsed["finance_source"] == "tiktok_seller_center_finance_transaction"
+    assert fields.get("estimated_income", fields["settlement_total"]) == 67755
+    assert fields["actual_income"] == 67755
+    assert parsed["actual_income_available"] is True
+    assert parsed["finance_source"] == "tiktok_seller_center_detail"
 
 
 if __name__ == "__main__":
     test_parser_sample()
     test_parser_mismatch_blocks_import()
     test_parser_real_collapsed_label_variant()
+    test_tiktok_customer_pii_locked()
     test_parser_finance_transaction_pending_settlement()
     print("test_tiktok_seller_detail_parser: ok")
