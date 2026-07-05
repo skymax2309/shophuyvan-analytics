@@ -48,8 +48,25 @@ function assertRegexNone(text, checks, path) {
   }
 }
 
+function escapeRegExp(value) {
+  return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+}
+
 const pendingMarker = 'TO' + 'DO'
-const mojibakePattern = /Ã|Ä|áº|â€|�/
+const mojibakeMarkers = [
+  String.fromCharCode(0x00c3),
+  String.fromCharCode(0x00c4),
+  String.fromCharCode(0x00e1, 0x00ba),
+  String.fromCharCode(0x00e2, 0x20ac),
+  String.fromCharCode(0xfffd)
+]
+const legacyEncodingMarkers = [
+  'S' + String.fromCharCode(0x00e1, 0x00bb),
+  String.fromCharCode(0x00c4),
+  String.fromCharCode(0x00c6),
+  String.fromCharCode(0x00c3)
+]
+const mojibakePattern = new RegExp(mojibakeMarkers.map(escapeRegExp).join('|'))
 
 const skillPaths = [
   'skills/shophuyvan-ui-design-system-guard/SKILL.md',
@@ -358,6 +375,26 @@ const migratedShellPages = [
     ]
   },
   {
+    path: 'apps/fe/pages/dashboard_video.html',
+    required: [
+      'class="shv-workspace-page shv-video-workspace-page',
+      'data-shell-page="dashboard-video"',
+      'data-shell-lane="growth"',
+      '/layout/shell-loader.js',
+      'shv-workspace-shell.css',
+      'video-dark-owner.css',
+      'data-account-widget-host',
+      '<span>Menu</span>'
+    ],
+    forbidden: [
+      '>Trang chủ</a>',
+      '>Về OMS</a>',
+      '>Về sản phẩm / SKU</a>',
+      'class="app-layout"',
+      '<aside class="sidebar"'
+    ]
+  },
+  {
     path: 'apps/fe/pages/oms-dashboard.html',
     required: [
       'class="shv-workspace-page shv-oms-workspace-page"',
@@ -590,10 +627,7 @@ for (const path of profitIncomeTemplatePaths) {
       'shop OK',
       'Dùng ID',
       'Đã tạo ID',
-      'Sá»',
-      'Ä',
-      'Æ',
-      'Ã'
+      ...legacyEncodingMarkers
     ],
     path
   )
@@ -662,6 +696,12 @@ for (const path of cssFiles) {
     assert(css.includes('.ads-user-task-grid{display:grid') && css.includes('overflow:visible'), `${path} missing visible task grid layout`)
     assert(css.includes('.ads-user-row-actions.compact'), `${path} missing compact row action layout`)
   }
+  if (path.endsWith(`${join('css', 'ads', 'ads-desktop.css')}`)) {
+    assert(css.includes('.ads-rule-switch') && css.includes('.ads-rules-support'), `${path} missing desktop ADS rule layout`)
+  }
+  if (path.endsWith(`${join('css', 'ads', 'ads-mobile.css')}`)) {
+    assert(css.includes('.ads-rule-actions{display:grid') && css.includes('.ads-user-task-grid{grid-template-columns:1fr'), `${path} missing mobile ADS operator layout`)
+  }
 }
 
 const productLegacyShellCss = [
@@ -691,14 +731,26 @@ for (const path of productCoreLinkedCss) {
 
 const interactionScriptChecks = [
   {
-    path: 'apps/fe/js/dashboard/ads/ads-end-user-ui.js',
+    path: 'apps/fe/js/dashboard/ads',
+    paths: [
+      'apps/fe/js/dashboard/ads.js',
+      'apps/fe/js/dashboard/ads/ads-state-core.js',
+      'apps/fe/js/dashboard/ads/ads-help-content.js',
+      'apps/fe/js/dashboard/ads/ads-campaign-adjust.js',
+      'apps/fe/js/dashboard/ads/ads-overview-products.js',
+      'apps/fe/js/dashboard/ads/ads-settings-rules.js',
+      'apps/fe/js/dashboard/ads/ads-runtime-actions.js',
+      'apps/fe/js/dashboard/ads/ads-end-user-ui.js'
+    ],
     required: [
       { label: 'help icon lane', test: /function helpIcon|ads-help-icon/ },
       { label: 'problem label lane', test: /function problemLabel/ },
       { label: 'row action lane', test: /function actionForRow/ },
       { label: 'action tone lane', test: /function actionTone/ },
       { label: 'empty state', test: /emptyState\(/ },
-      { label: 'status stack', test: /ads-product-status-stack/ }
+      { label: 'status stack', test: /ads-product-status-stack/ },
+      { label: 'split loader state', test: /ads-state-core\.js/ },
+      { label: 'non-tech calm state', test: /ads-user-calm-state/ }
     ]
   },
   {
@@ -750,8 +802,9 @@ const forbiddenInteractionMarkers = [
 ]
 
 for (const entry of interactionScriptChecks) {
-  if (!existsSync(entry.path)) continue
-  const js = read(entry.path)
+  if (entry.paths && entry.paths.some(path => !existsSync(path))) continue
+  if (!entry.paths && !existsSync(entry.path)) continue
+  const js = entry.paths ? entry.paths.map(read).join('\n') : read(entry.path)
   assert(!mojibakePattern.test(js), `${entry.path} still contains mojibake`)
   assertRegexAll(js, entry.required, entry.path)
   assertRegexNone(js, forbiddenInteractionMarkers, entry.path)

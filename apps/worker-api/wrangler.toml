@@ -9,8 +9,13 @@ workers_dev = true
 # D1 Database
 [[d1_databases]]
 binding = "DB"
-database_name = "huyvan-analytics-db"
-database_id = "60d0148f-9133-44a8-ad2f-da4d750995f6"
+database_name = "huyvan-analytics-db-cleanrepack-20260705"
+database_id = "43063e62-f7f6-441a-80f9-c9d154ce75c2"
+
+[[d1_databases]]
+binding = "LOG_DB"
+database_name = "huyvan-logs-db"
+database_id = "c5c7c930-f562-4f8a-83b7-9f68aef2034a"
 
 # R2 Storage
 [[r2_buckets]]
@@ -20,6 +25,14 @@ bucket_name = "huyvan-storage"
 [[r2_buckets]]
 binding = "R2"
 bucket_name = "shophuyvan-reports"
+
+[[r2_buckets]]
+binding = "LOG_R2"
+bucket_name = "huyvan-logs"
+
+[[r2_buckets]]
+binding = "EVIDENCE_R2"
+bucket_name = "huyvan-evidence"
 
 # Optional environment variables
 [vars]

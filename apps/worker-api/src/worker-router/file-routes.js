@@ -1,4 +1,9 @@
 import { guardAutoPackagingEvidenceTransition, mutateOrderWorkflowState } from '../core/orders/status-mutation-core.js'
+import {
+  getStoredFileObject,
+  isPackingVideoStorageKey,
+  putPackingVideoObject
+} from '../core/operations/evidence-storage-bindings.js'
 
 function scanBridgeJson(payload, cors = {}, init = {}) {
   return Response.json(payload, {
@@ -393,7 +398,8 @@ export async function handleFileWorkerRoutes(request, env, ctx, cors, url, deps)
     const fileName = decodeURIComponent(url.pathname.replace("/api/file/", ""))
     if (!fileName) return new Response("Missing file name", { status: 400, headers: cors })
 
-    const object = await env.STORAGE.get(fileName)
+    const stored = await getStoredFileObject(env, fileName)
+    const object = stored.object
     if (!object) return new Response("File not found", { status: 404, headers: cors })
 
     // Đoán Content-Type từ đuôi file
@@ -406,7 +412,10 @@ export async function handleFileWorkerRoutes(request, env, ctx, cors, url, deps)
     const headers = {
       ...cors,
       "Content-Type": object.httpMetadata?.contentType || cType,
-      "Cache-Control": "public, max-age=31536000" // Lưu cache ảnh 1 năm cho mượt
+      "X-SHV-Storage-Binding": stored.storage_binding,
+      "Cache-Control": isPackingVideoStorageKey(fileName)
+        ? "private, no-store"
+        : "public, max-age=31536000"
     }
     return new Response(object.body, { headers })
   }
@@ -466,11 +475,16 @@ export async function handleFileWorkerRoutes(request, env, ctx, cors, url, deps)
       const ext = contentType === "video/mp4" ? "mp4" : "webm";
       
       const timestamp = Date.now();
-      const fileName = `packing_videos/${orderId}_${timestamp}.${ext}`;
       const videoBuffer = await videoFile.arrayBuffer();
 
-      // Lưu vào Kho R2
-      await env.STORAGE.put(fileName, videoBuffer, { httpMetadata: { contentType } });
+      const storedVideo = await putPackingVideoObject(env, {
+        order_id: orderId,
+        timestamp,
+        extension: ext,
+        body: videoBuffer,
+        content_type: contentType
+      });
+      const fileName = storedVideo.key;
 
       // Ghi sổ Video D1
       await env.DB.prepare(`
@@ -497,6 +511,7 @@ export async function handleFileWorkerRoutes(request, env, ctx, cors, url, deps)
       return Response.json({
         status: "ok",
         fileName,
+        storage_binding: storedVideo.storage_binding,
         order_status_transition: {
           applied: !!statusTransition?.changed,
           status: statusTransition?.status || (statusTransition?.ok ? 'ok' : 'error'),

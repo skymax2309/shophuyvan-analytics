@@ -35,6 +35,19 @@ function importRequestId() {
   return `import-orders-v2-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`
 }
 
+function statusOnlyQueueSkipped(scanned = 0) {
+  return {
+    eligible_count: 0,
+    queued_jobs: 0,
+    queued_orders: 0,
+    orders: [],
+    scanned,
+    skipped: scanned,
+    status_only_skipped: true,
+    reason: 'status_only_action_separation'
+  }
+}
+
 export async function importOrdersV2(request, env, cors) {
   const url = new URL(request.url)
   const requestId = request.headers.get('X-Request-Id') || importRequestId()
@@ -149,6 +162,10 @@ export async function importOrdersV2(request, env, cors) {
   const BATCH = 50
   let importedOrders = 0, importedItems = 0, skipped = 0
   const workflowMutationStats = { applied: 0, blocked: 0, skipped: 0 }
+  const statusOnlyCreatedOrderIds = new Set()
+  const statusOnlyStatusChangedOrderIds = new Set()
+  const statusOnlyTrackingChangedOrderIds = new Set()
+  const statusOnlyCarrierChangedOrderIds = new Set()
 
   async function updateOrderPaymentEvidence(chunk = []) {
     const stmts = chunk
@@ -171,7 +188,7 @@ export async function importOrdersV2(request, env, cors) {
     if (!orderIds.length) return new Map()
     const placeholders = orderIds.map(() => '?').join(',')
     const result = await env.DB.prepare(`
-      SELECT order_id, oms_status, shipping_status, order_type
+      SELECT order_id, oms_status, shipping_status, order_type, tracking_number, shipping_carrier
       FROM orders_v2
       WHERE order_id IN (${placeholders})
     `).bind(...orderIds).all()
@@ -180,7 +197,7 @@ export async function importOrdersV2(request, env, cors) {
   }
 
   async function reconcileImportedWorkflow(chunk = [], existingRows = new Map()) {
-    const stats = { applied: 0, blocked: 0, skipped: 0 }
+    const stats = { applied: 0, blocked: 0, skipped: 0, applied_ids: [], blocked_ids: [], skipped_ids: [] }
     for (const order of chunk) {
       const orderId = cleanOrderText(order.order_id)
       const existingRow = existingRows.get(orderId)
@@ -213,9 +230,16 @@ export async function importOrdersV2(request, env, cors) {
       if (!mutation.ok && mutation.status !== 'blocked') {
         throw new Error(`workflow_reconcile_failed:${orderId}:${mutation.error || mutation.reason || mutation.status || 'unknown'}`)
       }
-      if (mutation.status === 'applied') stats.applied += 1
-      else if (mutation.status === 'blocked') stats.blocked += 1
-      else stats.skipped += 1
+      if (mutation.status === 'applied') {
+        stats.applied += 1
+        stats.applied_ids.push(orderId)
+      } else if (mutation.status === 'blocked') {
+        stats.blocked += 1
+        stats.blocked_ids.push(orderId)
+      } else {
+        stats.skipped += 1
+        stats.skipped_ids.push(orderId)
+      }
     }
     return stats
   }
@@ -223,6 +247,25 @@ export async function importOrdersV2(request, env, cors) {
   for (let i = 0; i < processedOrders.length; i += BATCH) {
     const chunk = processedOrders.slice(i, i + BATCH)
     const existingWorkflowRows = await loadExistingWorkflowRows(chunk)
+    if (statusOnly) {
+      for (const order of chunk) {
+        const orderId = cleanOrderText(order.order_id)
+        if (!orderId) continue
+        const existingRow = existingWorkflowRows.get(orderId)
+        if (!existingRow) {
+          statusOnlyCreatedOrderIds.add(orderId)
+          continue
+        }
+        const trackingNumber = getImportTracking(order)
+        const shippingCarrier = normalizeCarrierByTracking(getImportCarrier(order), trackingNumber)
+        if (trackingNumber && cleanOrderText(existingRow.tracking_number) !== trackingNumber) {
+          statusOnlyTrackingChangedOrderIds.add(orderId)
+        }
+        if (shippingCarrier && cleanOrderText(existingRow.shipping_carrier) !== shippingCarrier) {
+          statusOnlyCarrierChangedOrderIds.add(orderId)
+        }
+      }
+    }
     const stmts = chunk.map(o => {
       const rawShippingStatus = getImportShippingStatus(o)
       const trackingNumber = getImportTracking(o)
@@ -303,6 +346,9 @@ export async function importOrdersV2(request, env, cors) {
       workflowMutationStats.applied += Number(workflowMutation.applied || 0)
       workflowMutationStats.blocked += Number(workflowMutation.blocked || 0)
       workflowMutationStats.skipped += Number(workflowMutation.skipped || 0)
+      if (statusOnly) {
+        for (const orderId of workflowMutation.applied_ids || []) statusOnlyStatusChangedOrderIds.add(orderId)
+      }
       importedOrders += chunk.length
     } catch(e) {
       console.error("[IMPORT_V2] ❌ LỖI BATCH ORDERS_V2:", e.message);
@@ -407,40 +453,65 @@ export async function importOrdersV2(request, env, cors) {
     syncDiagnostics = { updated_shops: 0, shops: [], error: e.message }
   }
 
-  let tiktokSellerDetailQueue = { eligible_count: 0, queued_jobs: 0, queued_orders: 0, orders: [] }
-  try {
-    tiktokSellerDetailQueue = await queueTiktokSellerCenterFinanceAfterImport(env, processedOrders, {
-      trigger: statusOnly ? 'after_status_sync' : 'after_order_import',
-      limit: 20
-    })
-  } catch (e) {
-    console.error("[IMPORT_V2] TIKTOK_SELLER_DETAIL_QUEUE:", e.message)
-    tiktokSellerDetailQueue = { eligible_count: 0, queued_jobs: 0, queued_orders: 0, orders: [], error: e.message }
+  const statusOnlyChangedOrderIds = new Set([
+    ...statusOnlyStatusChangedOrderIds,
+    ...statusOnlyTrackingChangedOrderIds,
+    ...statusOnlyCarrierChangedOrderIds
+  ])
+  const statusOnlyStats = {
+    scanned_orders: importOrderIds.length,
+    created_orders: statusOnly ? statusOnlyCreatedOrderIds.size : 0,
+    changed_orders: statusOnly ? statusOnlyChangedOrderIds.size : 0,
+    status_changed_orders: statusOnly ? statusOnlyStatusChangedOrderIds.size : 0,
+    tracking_changed_orders: statusOnly ? statusOnlyTrackingChangedOrderIds.size : 0,
+    carrier_changed_orders: statusOnly ? statusOnlyCarrierChangedOrderIds.size : 0,
+    unchanged_orders: statusOnly ? Math.max(0, importOrderIds.length - statusOnlyCreatedOrderIds.size - statusOnlyChangedOrderIds.size) : 0,
+    blocked_workflow_orders: statusOnly ? workflowMutationStats.blocked : 0,
+    skipped_workflow_orders: statusOnly ? workflowMutationStats.skipped : 0
   }
 
-  let shopeeSellerDetailQueue = { eligible_count: 0, queued_jobs: 0, queued_orders: 0, orders: [] }
-  try {
-    shopeeSellerDetailQueue = await queueShopeeSellerCenterDetailAfterImport(env, processedOrders, {
-      trigger: statusOnly ? 'after_status_sync' : 'after_order_import',
-      limit: 20
-    })
-  } catch (e) {
-    console.error("[IMPORT_V2] SHOPEE_SELLER_DETAIL_QUEUE:", e.message)
-    shopeeSellerDetailQueue = { eligible_count: 0, queued_jobs: 0, queued_orders: 0, orders: [], error: e.message }
+  let tiktokSellerDetailQueue = statusOnly ? statusOnlyQueueSkipped(importOrderIds.length) : { eligible_count: 0, queued_jobs: 0, queued_orders: 0, orders: [] }
+  if (!statusOnly) {
+    try {
+      tiktokSellerDetailQueue = await queueTiktokSellerCenterFinanceAfterImport(env, processedOrders, {
+        trigger: 'after_order_import',
+        limit: 20
+      })
+    } catch (e) {
+      console.error("[IMPORT_V2] TIKTOK_SELLER_DETAIL_QUEUE:", e.message)
+      tiktokSellerDetailQueue = { eligible_count: 0, queued_jobs: 0, queued_orders: 0, orders: [], error: e.message }
+    }
   }
 
-  let labelBackfill = { scanned: 0, eligible: 0, downloaded: 0, manual_required: 0, skipped: 0 }
-  try {
-    const labelResponse = await backfillEligibleLabels(localJsonRequest('/api/label/backfill-eligible', {
-      order_ids: importOrderIds,
-      limit: Math.min(importOrderIds.length || 20, 50),
-      trigger: statusOnly ? 'after_status_sync' : 'after_order_import',
-      dry_run: false
-    }), env, cors)
-    labelBackfill = await responseJsonSafe(labelResponse)
-  } catch (e) {
-    console.error("[IMPORT_V2] LABEL_BACKFILL:", e.message)
-    labelBackfill = { scanned: importOrderIds.length, eligible: 0, downloaded: 0, manual_required: 0, skipped: 0, error: e.message }
+  let shopeeSellerDetailQueue = statusOnly ? statusOnlyQueueSkipped(importOrderIds.length) : { eligible_count: 0, queued_jobs: 0, queued_orders: 0, orders: [] }
+  if (!statusOnly) {
+    try {
+      shopeeSellerDetailQueue = await queueShopeeSellerCenterDetailAfterImport(env, processedOrders, {
+        trigger: 'after_order_import',
+        limit: 20
+      })
+    } catch (e) {
+      console.error("[IMPORT_V2] SHOPEE_SELLER_DETAIL_QUEUE:", e.message)
+      shopeeSellerDetailQueue = { eligible_count: 0, queued_jobs: 0, queued_orders: 0, orders: [], error: e.message }
+    }
+  }
+
+  let labelBackfill = statusOnly
+    ? { scanned: importOrderIds.length, eligible: 0, downloaded: 0, manual_required: 0, skipped: importOrderIds.length, status_only_skipped: true, reason: 'status_only_action_separation' }
+    : { scanned: 0, eligible: 0, downloaded: 0, manual_required: 0, skipped: 0 }
+  if (!statusOnly) {
+    try {
+      const labelResponse = await backfillEligibleLabels(localJsonRequest('/api/label/backfill-eligible', {
+        order_ids: importOrderIds,
+        limit: Math.min(importOrderIds.length || 20, 50),
+        trigger: 'after_order_import',
+        dry_run: false
+      }), env, cors)
+      labelBackfill = await responseJsonSafe(labelResponse)
+    } catch (e) {
+      console.error("[IMPORT_V2] LABEL_BACKFILL:", e.message)
+      labelBackfill = { scanned: importOrderIds.length, eligible: 0, downloaded: 0, manual_required: 0, skipped: 0, error: e.message }
+    }
   }
 
   return Response.json({
@@ -452,6 +523,7 @@ export async function importOrdersV2(request, env, cors) {
     mode: importMode || 'full',
     status_only: statusOnly,
     status_only_finance_safe: statusOnly,
+    status_only_stats: statusOnlyStats,
     inventory_adjusted: inventory.adjusted,
     inventory_restored: inventory.restored,
     inventory_skipped: Boolean(inventory.skipped),

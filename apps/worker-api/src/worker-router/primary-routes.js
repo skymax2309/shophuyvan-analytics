@@ -142,6 +142,7 @@ export async function handlePrimaryWorkerRoutes(request, env, ctx, cors, url, de
   }
 
   if (url.pathname === "/api/maintenance/d1-retention" ||
+      url.pathname === "/api/maintenance/d1-capacity-status" ||
       url.pathname === "/api/maintenance/d1-retention-status" ||
       url.pathname === "/api/maintenance/lightweight-backup" ||
       url.pathname === "/api/maintenance/r2-retention" ||

@@ -22,6 +22,165 @@ function buildWebhookRows(count) {
   }))
 }
 
+function buildPushQueueRows() {
+  return [
+    {
+      id: 4001,
+      queue_key: 'push-done-old',
+      platform: 'shopee',
+      shop: 'test-shop',
+      shop_id: '1',
+      event_code: 'order_status',
+      event_group: 'order',
+      action_taken: 'sync_order',
+      entity_id: 'entity-done',
+      order_id: 'order-done',
+      payload: JSON.stringify({ status: 'done', body: 'x'.repeat(120) }),
+      status: 'done',
+      priority: 50,
+      attempts: 1,
+      last_error: '',
+      result: JSON.stringify({ ok: true }),
+      run_after: '',
+      created_at: '2026-05-01 00:00:00',
+      updated_at: '2026-05-01 00:05:00',
+      processed_at: '2026-05-01 00:06:00'
+    },
+    {
+      id: 4002,
+      queue_key: 'push-log-only-old',
+      platform: 'shopee',
+      shop: 'test-shop',
+      shop_id: '1',
+      event_code: 'unknown_push',
+      event_group: 'unknown',
+      action_taken: 'log_only',
+      entity_id: 'entity-log',
+      order_id: '',
+      payload: JSON.stringify({ status: 'log_only', body: 'y'.repeat(120) }),
+      status: 'log_only',
+      priority: 90,
+      attempts: 0,
+      last_error: '',
+      result: '{}',
+      run_after: '',
+      created_at: '2026-05-01 00:00:00',
+      updated_at: '2026-05-01 00:05:00',
+      processed_at: '2026-05-01 00:06:00'
+    },
+    {
+      id: 4003,
+      queue_key: 'push-skipped-old',
+      platform: 'shopee',
+      shop: 'test-shop',
+      shop_id: '1',
+      event_code: 'order_status',
+      event_group: 'order',
+      action_taken: 'sync_order',
+      entity_id: 'entity-skipped',
+      order_id: 'order-skipped',
+      payload: JSON.stringify({ status: 'skipped', body: 'z'.repeat(120) }),
+      status: 'skipped',
+      priority: 90,
+      attempts: 1,
+      last_error: '',
+      result: JSON.stringify({ skipped: true }),
+      run_after: '',
+      created_at: '2026-05-01 00:00:00',
+      updated_at: '2026-05-01 00:05:00',
+      processed_at: '2026-05-01 00:06:00'
+    },
+    {
+      id: 4004,
+      queue_key: 'push-failed-old',
+      platform: 'shopee',
+      shop: 'test-shop',
+      shop_id: '1',
+      event_code: 'order_status',
+      event_group: 'order',
+      action_taken: 'sync_order',
+      entity_id: 'entity-failed',
+      order_id: 'order-failed',
+      payload: JSON.stringify({ status: 'failed', body: 'f'.repeat(120) }),
+      status: 'failed',
+      priority: 20,
+      attempts: 5,
+      last_error: 'temporary API error',
+      result: '{}',
+      run_after: '',
+      created_at: '2026-05-01 00:00:00',
+      updated_at: '2026-05-01 00:05:00',
+      processed_at: '2026-05-01 00:06:00'
+    },
+    {
+      id: 4005,
+      queue_key: 'push-queued-old',
+      platform: 'shopee',
+      shop: 'test-shop',
+      shop_id: '1',
+      event_code: 'order_status',
+      event_group: 'order',
+      action_taken: 'sync_order',
+      entity_id: 'entity-queued',
+      order_id: 'order-queued',
+      payload: JSON.stringify({ status: 'queued', body: 'q'.repeat(120) }),
+      status: 'queued',
+      priority: 10,
+      attempts: 0,
+      last_error: '',
+      result: '{}',
+      run_after: '',
+      created_at: '2026-05-01 00:00:00',
+      updated_at: '2026-05-01 00:05:00',
+      processed_at: ''
+    },
+    {
+      id: 4006,
+      queue_key: 'push-processing-old',
+      platform: 'shopee',
+      shop: 'test-shop',
+      shop_id: '1',
+      event_code: 'order_status',
+      event_group: 'order',
+      action_taken: 'sync_order',
+      entity_id: 'entity-processing',
+      order_id: 'order-processing',
+      payload: JSON.stringify({ status: 'processing', body: 'p'.repeat(120) }),
+      status: 'processing',
+      priority: 10,
+      attempts: 1,
+      last_error: '',
+      result: '{}',
+      run_after: '',
+      created_at: '2026-05-01 00:00:00',
+      updated_at: '2026-05-01 00:05:00',
+      processed_at: ''
+    },
+    {
+      id: 4007,
+      queue_key: 'push-done-recent',
+      platform: 'shopee',
+      shop: 'test-shop',
+      shop_id: '1',
+      event_code: 'order_status',
+      event_group: 'order',
+      action_taken: 'sync_order',
+      entity_id: 'entity-recent',
+      order_id: 'order-recent',
+      payload: JSON.stringify({ status: 'recent', body: 'r'.repeat(120) }),
+      status: 'done',
+      priority: 50,
+      attempts: 1,
+      last_error: '',
+      result: JSON.stringify({ ok: true }),
+      run_after: '',
+      created_at: '2026-06-20 00:00:00',
+      updated_at: '2026-06-20 00:05:00',
+      processed_at: '2026-06-20 00:06:00'
+    }
+  ]
+}
+
 function buildAdsRows(count) {
   return Array.from({ length: count }, (_, index) => ({
     id: index + 1000,
@@ -34,6 +193,14 @@ function buildAdsRows(count) {
     product_name: `Product ${index + 1}`,
     snapshot_date: '2026-04-01',
     raw_data: JSON.stringify({ item_id: index + 1, budget: 100000 })
+  }))
+}
+
+function buildAdsHourlyRows(count) {
+  return Array.from({ length: count }, (_, index) => ({
+    id: index + 1500,
+    platform: 'shopee', shop: 'test-shop', snapshot_date: '2026-04-01', hour: index % 24,
+    raw_data: JSON.stringify({ hourly_payload: 'h'.repeat(180), index })
   }))
 }
 
@@ -141,13 +308,18 @@ function buildOrderAnalyticsRows(count) {
 function createMockEnv(options = {}) {
   const state = {
     webhookRows: buildWebhookRows(2),
+    pushQueueRows: buildPushQueueRows(),
     adsRows: buildAdsRows(501),
+    adsHourlyRows: buildAdsHourlyRows(2),
     jobRows: buildJobRows(3),
     adsActionLogRows: buildAdsActionLogRows(2),
     orderAnalyticsRows: buildOrderAnalyticsRows(2),
     archiveRows: [],
     r2Objects: new Map(),
+    logR2Objects: new Map(),
+    logDbQueries: 0,
     events: [],
+    schemaWrites: 0,
     mutationBatchSizes: [],
     failNextCompact: Boolean(options.failNextCompact),
     failNextJobCompact: Boolean(options.failNextJobCompact),
@@ -169,10 +341,32 @@ function createMockEnv(options = {}) {
             const limit = Number(params.at(-1))
             return { results: state.webhookRows.slice(0, limit) }
           }
+          if (normalized.includes('FROM marketplace_push_sync_queue')) {
+            const cutoffDate = String(params[0] || '')
+            const statuses = new Set(params.slice(1, -1).map(String))
+            const limit = Number(params.at(-1))
+            return {
+              results: state.pushQueueRows
+                .filter(row => statuses.has(row.status))
+                .filter(row => {
+                  const dateValue = String(row.processed_at || row.updated_at || row.created_at || '').slice(0, 10)
+                  return dateValue && dateValue < cutoffDate
+                })
+                .slice(0, limit)
+            }
+          }
           if (normalized.includes('FROM marketplace_ads_campaign_snapshots')) {
             const limit = Number(params.at(-1))
             return {
               results: state.adsRows
+                .filter(row => row.raw_data !== '{}')
+                .slice(0, limit)
+            }
+          }
+          if (normalized.includes('FROM marketplace_ads_hourly_snapshots')) {
+            const limit = Number(params.at(-1))
+            return {
+              results: state.adsHourlyRows
                 .filter(row => row.raw_data !== '{}')
                 .slice(0, limit)
             }
@@ -210,6 +404,8 @@ function createMockEnv(options = {}) {
         },
         async run() {
           if (normalized.startsWith('CREATE TABLE') || normalized.startsWith('CREATE INDEX')) {
+            state.schemaWrites += 1
+            state.events.push('schema')
             return { success: true }
           }
           if (normalized.startsWith('INSERT INTO d1_retention_archive_objects')) {
@@ -224,6 +420,13 @@ function createMockEnv(options = {}) {
             state.events.push('delete')
             return { success: true }
           }
+          if (normalized.startsWith('DELETE FROM marketplace_push_sync_queue')) {
+            const ids = new Set(params.map(Number))
+            state.mutationBatchSizes.push(params.length)
+            state.pushQueueRows = state.pushQueueRows.filter(row => !ids.has(row.id))
+            state.events.push('push_queue_delete')
+            return { success: true }
+          }
           if (normalized.startsWith('UPDATE marketplace_ads_campaign_snapshots')) {
             if (state.failNextCompact) {
               state.failNextCompact = false
@@ -235,6 +438,15 @@ function createMockEnv(options = {}) {
               if (ids.has(row.id)) row.raw_data = '{}'
             }
             state.events.push('compact')
+            return { success: true }
+          }
+          if (normalized.startsWith('UPDATE marketplace_ads_hourly_snapshots')) {
+            const ids = new Set(params.map(Number))
+            state.mutationBatchSizes.push(params.length)
+            for (const row of state.adsHourlyRows) {
+              if (ids.has(row.id)) row.raw_data = '{}'
+            }
+            state.events.push('hourly_compact')
             return { success: true }
           }
           if (normalized.startsWith('UPDATE jobs')) {
@@ -313,7 +525,23 @@ function createMockEnv(options = {}) {
     }
   }
 
-  return { env: { DB, STORAGE }, state }
+  const env = { DB, STORAGE }
+  if (options.separateArchiveResources) {
+    env.LOG_DB = {
+      prepare(sql) {
+        state.logDbQueries += 1
+        return DB.prepare(sql)
+      }
+    }
+    env.LOG_R2 = {
+      async put(key, payload) {
+        state.logR2Objects.set(key, payload)
+        state.events.push('archive')
+      }
+    }
+  }
+
+  return { env, state }
 }
 
 function firstIndexAfter(events, target, afterIndex) {
@@ -331,31 +559,41 @@ function firstIndexAfter(events, target, afterIndex) {
 
   assert.equal(result.status, 'ok')
   assert.equal(result.webhook.rows_deleted, 2)
+  assert.equal(result.push_queue.rows_deleted, 3)
   assert.equal(result.ads_snapshots.rows_compacted, 501)
+  assert.equal(result.ads_hourly_snapshots.rows_compacted, 2)
   assert.equal(result.ads_action_logs.rows_compacted, 2)
   assert.equal(result.job_history.rows_compacted, 3)
   assert.equal(result.order_analytics.rows_compacted, 2)
-  assert.equal(result.archive_objects, 10)
+  assert.equal(result.archive_objects, 12)
   assert.equal(state.webhookRows.length, 0)
+  assert.deepEqual(state.pushQueueRows.map(row => row.id), [4004, 4005, 4006, 4007])
   assert.equal(state.adsRows.filter(row => row.raw_data !== '{}').length, 0)
+  assert.equal(state.adsHourlyRows.filter(row => row.raw_data !== '{}').length, 0)
   assert.equal(state.adsActionLogRows.filter(row => !String(row.response_payload || '').includes('"payload_compacted":true')).length, 0)
   assert.equal(state.jobRows.filter(row => !String(row.payload || '').includes('"payload_compacted":true')).length, 0)
   assert.equal(state.orderAnalyticsRows.filter(row => !String(row.source_json || '').includes('"payload_compacted":true')).length, 0)
   assert.equal(Math.max(...state.mutationBatchSizes), 100)
-  assert.equal(state.r2Objects.size, 10)
+  assert.equal(state.r2Objects.size, 12)
 
   const firstDelete = state.events.indexOf('delete')
+  const firstPushQueueDelete = state.events.indexOf('push_queue_delete')
   const firstCompact = state.events.indexOf('compact')
+  const firstHourlyCompact = state.events.indexOf('hourly_compact')
   const firstAdsActionCompact = state.events.indexOf('ads_action_compact')
   const firstJobCompact = state.events.indexOf('job_compact')
   const firstOrderAnalyticsCompact = state.events.indexOf('order_analytics_compact')
   assert.ok(state.events.lastIndexOf('archive', firstDelete) >= 0)
+  assert.ok(state.events.lastIndexOf('archive', firstPushQueueDelete) >= 0)
   assert.ok(state.events.lastIndexOf('archive', firstCompact) >= 0)
+  assert.ok(state.events.lastIndexOf('archive', firstHourlyCompact) >= 0)
   assert.ok(state.events.lastIndexOf('archive', firstAdsActionCompact) >= 0)
   assert.ok(state.events.lastIndexOf('archive', firstJobCompact) >= 0)
   assert.ok(state.events.lastIndexOf('archive', firstOrderAnalyticsCompact) >= 0)
   assert.ok(firstIndexAfter(state.events, 'metadata', firstDelete) > firstDelete)
+  assert.ok(firstIndexAfter(state.events, 'metadata', firstPushQueueDelete) > firstPushQueueDelete)
   assert.ok(firstIndexAfter(state.events, 'metadata', firstCompact) > firstCompact)
+  assert.ok(firstIndexAfter(state.events, 'metadata', firstHourlyCompact) > firstHourlyCompact)
   assert.ok(firstIndexAfter(state.events, 'metadata', firstAdsActionCompact) > firstAdsActionCompact)
   assert.ok(firstIndexAfter(state.events, 'metadata', firstJobCompact) > firstJobCompact)
   assert.ok(firstIndexAfter(state.events, 'metadata', firstOrderAnalyticsCompact) > firstOrderAnalyticsCompact)
@@ -364,11 +602,13 @@ function firstIndexAfter(events, target, afterIndex) {
     now: new Date('2026-06-23T00:05:00.000Z')
   })
   assert.equal(secondRun.webhook.rows_deleted, 0)
+  assert.equal(secondRun.push_queue.rows_deleted, 0)
   assert.equal(secondRun.ads_snapshots.rows_compacted, 0)
+  assert.equal(secondRun.ads_hourly_snapshots.rows_compacted, 0)
   assert.equal(secondRun.ads_action_logs.rows_compacted, 0)
   assert.equal(secondRun.job_history.rows_compacted, 0)
   assert.equal(secondRun.order_analytics.rows_compacted, 0)
-  assert.equal(state.r2Objects.size, 10)
+  assert.equal(state.r2Objects.size, 12)
 }
 
 {
@@ -525,6 +765,76 @@ function firstIndexAfter(events, target, afterIndex) {
 }
 
 {
+  const { env, state } = createMockEnv()
+  const dryRun = await runD1RetentionMaintenance(env, {
+    now: new Date('2026-06-23T00:00:00.000Z'),
+    default_lanes: false,
+    webhook: {
+      max_batches: 2,
+      batch_size: 2,
+      dry_run: true
+    },
+    ads_snapshots: {
+      max_batches: 2,
+      batch_size: 100,
+      dry_run: true
+    },
+    push_queue: {
+      retention_days: 14,
+      max_batches: 2,
+      batch_size: 10,
+      dry_run: true
+    }
+  })
+
+  assert.equal(dryRun.webhook.dry_run, true)
+  assert.equal(dryRun.webhook.rows_deleted, 2)
+  assert.equal(dryRun.ads_snapshots.dry_run, true)
+  assert.equal(dryRun.ads_snapshots.rows_compacted, 100)
+  assert.equal(dryRun.push_queue.dry_run, true)
+  assert.equal(dryRun.push_queue.rows_deleted, 3)
+  assert.equal(dryRun.archive_objects, 0)
+  assert.equal(state.webhookRows.length, 2)
+  assert.equal(state.adsRows.filter(row => row.raw_data !== '{}').length, 501)
+  assert.deepEqual(state.pushQueueRows.map(row => row.id), [4001, 4002, 4003, 4004, 4005, 4006, 4007])
+  assert.equal(state.r2Objects.size, 0)
+  assert.equal(state.archiveRows.length, 0)
+  assert.equal(state.schemaWrites, 0)
+  assert.deepEqual(state.events, [])
+}
+
+{
+  const { env, state } = createMockEnv({ separateArchiveResources: true })
+  const result = await runD1RetentionMaintenance(env, {
+    now: new Date('2026-06-23T00:00:00.000Z'),
+    default_lanes: false,
+    webhook: { max_batches: 1, batch_size: 2 }
+  })
+
+  assert.equal(result.webhook.rows_deleted, 2)
+  assert.equal(state.r2Objects.size, 0)
+  assert.equal(state.logR2Objects.size, 1)
+  assert.ok(state.logDbQueries >= 3)
+  assert.equal(state.archiveRows.length, 1)
+}
+
+{
+  const { env, state } = createMockEnv()
+  env.LOG_R2 = {
+    async put(key, payload) {
+      state.logR2Objects.set(key, payload)
+    }
+  }
+  await runD1RetentionMaintenance(env, {
+    now: new Date('2026-06-23T00:00:00.000Z'),
+    default_lanes: false,
+    webhook: { max_batches: 1, batch_size: 2 }
+  })
+  assert.equal(state.r2Objects.size, 1)
+  assert.equal(state.logR2Objects.size, 0)
+}
+
+{
   const result = await runD1RetentionMaintenance({ DB: {} })
   assert.deepEqual(result, { status: 'skipped', reason: 'storage_unavailable' })
 }
@@ -536,10 +846,15 @@ writeJson({
     'metadata_only_after_successful_mutation',
     'safe_sql_batch_size_under_d1_bind_limit',
     'supports_manual_batch_limits',
+    'ads_hourly_default_daily_retention',
     'ads_action_logs_archive_before_payload_compaction',
     'job_history_prioritizes_heaviest_rows_first',
     'order_analytics_preserves_taxonomy_while_compacting_heavy_source_json',
     'job_history_dry_run_and_live_compaction',
+    'push_sync_queue_archives_only_terminal_rows',
+    'dry_run_lanes_do_not_write_r2_d1_or_audit_schema',
+    'separate_log_bindings_receive_archive_payload_and_metadata',
+    'partial_log_binding_falls_back_to_primary_resource_pair',
     'idempotent_after_delete_or_compaction',
     'storage_binding_required'
   ]

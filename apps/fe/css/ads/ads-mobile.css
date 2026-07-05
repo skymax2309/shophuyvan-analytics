@@ -1,4 +1,29 @@
 @media (max-width:759px){
+  .ads-user-main{gap:12px}
+  .ads-user-header-actions{grid-template-columns:1fr}
+  .ads-user-header-actions button{width:100%}
+  .ads-user-task-grid{grid-template-columns:1fr}
+  .ads-user-mobile-list{grid-template-columns:minmax(0,1fr);width:100%;max-width:100%;overflow:hidden}
+  .ads-user-product-card{width:100%;max-width:100%;min-width:0;box-sizing:border-box}
+  .ads-user-product-head{min-width:0;width:100%}
+  .ads-user-product-head div{min-width:0;max-width:100%}
+  .ads-user-product-head em{margin-left:0;max-width:100%}
+  .ads-user-mobile-metrics{grid-template-columns:minmax(0,1fr);width:100%;max-width:100%}
+  .ads-user-mobile-metrics span{min-width:0;max-width:100%;overflow-wrap:anywhere}
+  .ads-user-calm-state{padding:12px}
+  .ads-rule-hero{align-items:stretch}
+  .ads-rule-actions{display:grid;grid-template-columns:1fr;gap:8px}
+  .ads-rule-switch{width:100%;box-sizing:border-box}
+  .ads-quick-grid{grid-template-columns:1fr}
+  .ads-quick-card .ads-input-suffix{grid-template-columns:minmax(0,1fr) auto}
+  .ads-quick-card .ads-input-suffix span{grid-column:1 / -1}
+  .ads-quick-card .ads-input-suffix input{text-align:left}
+  .ads-quick-card .ads-user-toggle-row{grid-template-columns:1fr!important}
+  .ads-advanced-rules>summary{align-items:flex-start;min-height:0;padding:12px}
+  .ads-advanced-rules>summary span{text-align:left}
+  .ads-rules-step{padding:18px 12px 12px}
+  .ads-rules-step::before{left:12px;max-width:calc(100% - 24px);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  .ads-rules-support{grid-template-columns:1fr}
   .ads-rule-card .ads-input-suffix,.ads-rules-step .ads-input-suffix{grid-template-columns:minmax(0,1fr) auto}
   .ads-rule-card .ads-input-suffix span,.ads-rules-step .ads-input-suffix span{grid-column:1 / -1}
   .ads-rule-card .ads-input-suffix input,.ads-rules-step .ads-input-suffix input{text-align:left}

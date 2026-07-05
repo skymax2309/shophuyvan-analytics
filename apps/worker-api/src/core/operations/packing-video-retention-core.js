@@ -1,3 +1,5 @@
+import { deleteStoredFileObject } from './evidence-storage-bindings.js'
+
 const BANGKOK_OFFSET_MS = 7 * 60 * 60 * 1000
 const PACKING_VIDEO_RETENTION_DAYS = 30
 const PACKING_VIDEO_BATCH_SIZE = 50
@@ -39,7 +41,9 @@ async function deletePackingVideoRows(env, ids = []) {
 export async function runPackingVideoRetentionMaintenance(env, options = {}) {
   const now = options.now instanceof Date ? options.now : new Date()
   if (!env?.DB) return { status: 'skipped', reason: 'db_unavailable' }
-  if (!env?.STORAGE?.delete) return { status: 'skipped', reason: 'storage_unavailable' }
+  if (!env?.STORAGE?.delete && !env?.EVIDENCE_R2?.delete) {
+    return { status: 'skipped', reason: 'storage_unavailable' }
+  }
 
   const cutoffDate = subtractDays(bangkokDateString(now), PACKING_VIDEO_RETENTION_DAYS)
   const maxBatches = positiveInt(options.max_batches, PACKING_VIDEO_MAX_BATCHES)
@@ -67,8 +71,8 @@ export async function runPackingVideoRetentionMaintenance(env, options = {}) {
     for (const row of rows) {
       const storageKey = cleanText(row.video_url)
       if (!storageKey) continue
-      await env.STORAGE.delete(storageKey)
-      summary.storage_objects_deleted += 1
+      const deleted = await deleteStoredFileObject(env, storageKey)
+      if (deleted.deleted) summary.storage_objects_deleted += 1
     }
 
     const ids = rowIds(rows)

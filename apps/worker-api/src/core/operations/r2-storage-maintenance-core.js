@@ -1,3 +1,9 @@
+import {
+  describeArchiveBindings,
+  resolveArchiveStorage
+} from './archive-resource-bindings.js'
+import { resolveEvidenceStorage } from './evidence-storage-bindings.js'
+
 const BANGKOK_OFFSET_MS = 7 * 60 * 60 * 1000
 const R2_LIST_LIMIT = 1000
 const FULL_DB_RETENTION_DAYS = 14
@@ -16,6 +22,7 @@ const USAGE_GROUPS = [
   { key: 'archives_d1_ads_snapshots', label: 'D1 ADS snapshot archive', prefix: 'archives/d1/marketplace_ads_campaign_snapshots/' },
   { key: 'lightweight_backups', label: 'Nightly lightweight backup', prefix: 'backups/' },
   { key: 'packing_videos', label: 'Packing videos', prefix: 'packing_videos/' },
+  { key: 'evidence_packing_videos', label: 'Packing evidence videos', prefix: 'evidence/packing_videos/' },
   { key: 'labels', label: 'Label files', prefix: 'labels/' },
   { key: 'product_knowledge', label: 'Product knowledge files', prefix: 'product-knowledge/' },
   { key: 'video_upload_queue', label: 'Video upload queue', prefix: 'video-upload-queue/' },
@@ -182,17 +189,18 @@ async function deleteObjectKeys(bucket, keys = []) {
   return cleanKeys.length
 }
 
-async function deleteArchiveMetadataRows(env, archiveKeys = []) {
+async function deleteArchiveMetadataRows(database, databaseBinding, archiveKeys = []) {
   const keys = archiveKeys.map(cleanText).filter(Boolean)
-  if (!keys.length || !env?.DB) return { metadata_rows_deleted: 0, metadata_sync: env?.DB ? 'not_needed' : 'db_unavailable' }
+  if (!keys.length || !database) return { metadata_rows_deleted: 0, metadata_sync: database ? 'not_needed' : 'db_unavailable' }
   const marks = keys.map(() => '?').join(',')
-  await env.DB.prepare(`
+  await database.prepare(`
     DELETE FROM d1_retention_archive_objects
     WHERE archive_key IN (${marks})
   `).bind(...keys).run()
   return {
     metadata_rows_deleted: keys.length,
-    metadata_sync: 'deleted'
+    metadata_sync: 'deleted',
+    metadata_database_binding: databaseBinding
   }
 }
 
@@ -251,13 +259,38 @@ export async function buildR2UsageReport(env, options = {}) {
   if (!env?.STORAGE?.list) return { status: 'skipped', reason: 'storage_unavailable' }
   const objects = await listAllObjects(env.STORAGE)
   const usage = groupUsage(objects)
+  const archiveStorage = resolveArchiveStorage(env)
+  const archiveObjects = archiveStorage === env.STORAGE || !archiveStorage?.list
+    ? objects
+    : await listAllObjects(archiveStorage)
+  const archiveUsage = groupUsage(archiveObjects)
+  const evidenceStorage = resolveEvidenceStorage(env)
+  const evidenceObjects = evidenceStorage.bucket === env.STORAGE || !evidenceStorage.bucket?.list
+    ? objects
+    : await listAllObjects(evidenceStorage.bucket)
+  const evidenceUsage = groupUsage(evidenceObjects)
+  const bindings = describeArchiveBindings(env)
   return {
     status: 'ok',
     generated_at: new Date().toISOString(),
     bucket_binding: 'STORAGE',
     total: summarizeObjects(objects),
     groups: usage.groups,
-    untracked_other: usage.untracked_other
+    untracked_other: usage.untracked_other,
+    archive_storage: {
+      bucket_binding: bindings.storage_binding,
+      shared_with_primary: archiveStorage === env.STORAGE,
+      total: summarizeObjects(archiveObjects),
+      groups: archiveUsage.groups,
+      untracked_other: archiveUsage.untracked_other
+    },
+    evidence_storage: {
+      bucket_binding: evidenceStorage.binding,
+      shared_with_primary: evidenceStorage.bucket === env.STORAGE,
+      total: summarizeObjects(evidenceObjects),
+      groups: evidenceUsage.groups,
+      untracked_other: evidenceUsage.untracked_other
+    }
   }
 }
 
@@ -267,15 +300,37 @@ export async function runR2RetentionMaintenance(env, options = {}) {
     return { status: 'skipped', reason: 'storage_unavailable' }
   }
 
+  const archiveStorage = resolveArchiveStorage(env)
+  if (!archiveStorage?.list || !archiveStorage?.delete) {
+    return { status: 'skipped', reason: 'archive_storage_unavailable' }
+  }
+
   const objects = await listAllObjects(env.STORAGE)
+  const archiveObjects = archiveStorage === env.STORAGE
+    ? objects
+    : await listAllObjects(archiveStorage)
   const fullDb = fullDbCandidates(objects, now, options.full_db)
-  const d1Archives = d1ArchiveCandidates(objects, now, options.archives)
+  const primaryD1Archives = d1ArchiveCandidates(objects, now, options.archives)
+  const logD1Archives = archiveStorage === env.STORAGE
+    ? { cutoff_day: primaryD1Archives.cutoff_day, candidates: [] }
+    : d1ArchiveCandidates(archiveObjects, now, options.archives)
   const lightweightBackups = lightweightBackupCandidates(objects, now, options.backups)
 
   const fullDbDeleted = await deleteObjectKeys(env.STORAGE, fullDb.candidates.map(object => object.key))
-  const archiveDeleted = await deleteObjectKeys(env.STORAGE, d1Archives.candidates.map(object => object.key))
+  const primaryArchiveDeleted = await deleteObjectKeys(env.STORAGE, primaryD1Archives.candidates.map(object => object.key))
+  const logArchiveDeleted = await deleteObjectKeys(archiveStorage, logD1Archives.candidates.map(object => object.key))
   const lightweightBackupDeleted = await deleteObjectKeys(env.STORAGE, lightweightBackups.candidates.map(object => object.key))
-  const archiveMetadata = await deleteArchiveMetadataRows(env, d1Archives.candidates.map(object => object.key))
+  const primaryArchiveMetadata = await deleteArchiveMetadataRows(
+    env.DB,
+    'DB',
+    primaryD1Archives.candidates.map(object => object.key)
+  )
+  const logArchiveMetadata = await deleteArchiveMetadataRows(
+    archiveStorage === env.STORAGE ? null : env.LOG_DB,
+    'LOG_DB',
+    logD1Archives.candidates.map(object => object.key)
+  )
+  const archiveCandidates = [...primaryD1Archives.candidates, ...logD1Archives.candidates]
 
   return {
     status: 'ok',
@@ -289,11 +344,27 @@ export async function runR2RetentionMaintenance(env, options = {}) {
       deleted_keys: fullDb.candidates.map(object => object.key)
     },
     archives: {
-      cutoff_day: d1Archives.cutoff_day,
-      objects_deleted: archiveDeleted,
-      deleted_bytes: summarizeObjects(d1Archives.candidates).total_bytes,
-      deleted_keys: d1Archives.candidates.map(object => object.key),
-      ...archiveMetadata
+      bucket_binding: describeArchiveBindings(env).storage_binding,
+      cutoff_day: primaryD1Archives.cutoff_day,
+      objects_deleted: primaryArchiveDeleted + logArchiveDeleted,
+      deleted_bytes: summarizeObjects(archiveCandidates).total_bytes,
+      deleted_keys: archiveCandidates.map(object => object.key),
+      metadata_rows_deleted: primaryArchiveMetadata.metadata_rows_deleted + logArchiveMetadata.metadata_rows_deleted,
+      metadata_sync: 'deleted_by_source',
+      sources: [
+        {
+          bucket_binding: 'STORAGE',
+          database_binding: 'DB',
+          objects_deleted: primaryArchiveDeleted,
+          ...primaryArchiveMetadata
+        },
+        {
+          bucket_binding: archiveStorage === env.STORAGE ? 'STORAGE' : 'LOG_R2',
+          database_binding: archiveStorage === env.STORAGE ? 'DB' : 'LOG_DB',
+          objects_deleted: logArchiveDeleted,
+          ...logArchiveMetadata
+        }
+      ]
     },
     lightweight_backups: {
       cutoff_day: lightweightBackups.cutoff_day,
