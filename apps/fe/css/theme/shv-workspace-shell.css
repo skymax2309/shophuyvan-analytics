@@ -161,12 +161,27 @@
   gap: 4px;
 }
 
+.shv-workspace-page .shv-shell-nav-tree {
+  gap: 6px;
+}
+
 .shv-workspace-page .shv-shell-nav-label {
   padding: 0 8px 4px;
   color: var(--shv-ws-muted);
   font-size: 10px;
   font-weight: 800;
   line-height: 1.2;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+}
+
+.shv-workspace-page .shv-shell-nav-label-button {
+  min-height: 30px;
+  padding: 5px 8px;
+  border-left-width: 0;
+  color: var(--shv-ws-muted);
+  font-size: 10px;
+  font-weight: 800;
   text-transform: uppercase;
   letter-spacing: 0.04em;
 }
@@ -245,6 +260,12 @@
   border-left: 1px solid rgba(148, 163, 184, 0.16);
 }
 
+.shv-workspace-page .shv-shell-group-subnav {
+  margin-left: 0;
+  padding-left: 0;
+  border-left: 0;
+}
+
 .shv-workspace-page .shv-shell-sublink {
   min-height: 30px;
   padding: 6px 10px;
@@ -253,30 +274,30 @@
   font-weight: 600;
 }
 
-.shv-workspace-page .shv-shell-tree.is-active-tree .shv-shell-link-parent {
+.shv-workspace-page .shv-shell-tree.is-active-tree > .shv-shell-link-parent {
   background: rgba(47, 109, 246, 0.1);
   color: #dbeafe;
 }
 
-.shv-workspace-page .shv-shell-tree.is-tree-open .shv-shell-link-parent,
-.shv-workspace-page .shv-shell-tree.is-active-tree .shv-shell-link-parent {
+.shv-workspace-page .shv-shell-tree.is-tree-open > .shv-shell-link-parent,
+.shv-workspace-page .shv-shell-tree.is-active-tree > .shv-shell-link-parent {
   background: rgba(47, 109, 246, 0.1);
   color: #dbeafe;
 }
 
-.shv-workspace-page .shv-shell-tree.is-tree-open .shv-shell-tree-toggle-indicator,
-.shv-workspace-page .shv-shell-tree.is-active-tree .shv-shell-tree-toggle-indicator {
+.shv-workspace-page .shv-shell-tree.is-tree-open > .shv-shell-tree-toggle .shv-shell-tree-toggle-indicator,
+.shv-workspace-page .shv-shell-tree.is-active-tree > .shv-shell-tree-toggle .shv-shell-tree-toggle-indicator {
   color: #dbeafe;
   transform: rotate(90deg);
 }
 
-.shv-workspace-page .shv-shell-tree.is-tree-open .shv-shell-subnav,
-.shv-workspace-page .shv-shell-tree.is-active-tree .shv-shell-subnav {
+.shv-workspace-page .shv-shell-tree.is-tree-open > .shv-shell-subnav,
+.shv-workspace-page .shv-shell-tree.is-active-tree > .shv-shell-subnav {
   display: grid;
 }
 
-.shv-workspace-page .shv-shell-tree.is-tree-open .shv-shell-subnav,
-.shv-workspace-page .shv-shell-tree.is-active-tree .shv-shell-subnav {
+.shv-workspace-page .shv-shell-tree.is-tree-open > .shv-shell-subnav,
+.shv-workspace-page .shv-shell-tree.is-active-tree > .shv-shell-subnav {
   border-left-color: rgba(47, 109, 246, 0.28);
 }
 
@@ -284,7 +305,7 @@
   display: none;
 }
 
-.shv-shell-mobile-toggle {
+.shv-workspace-page .shv-shell-mobile-toggle {
   display: none;
   min-width: 36px;
   min-height: 36px;
@@ -321,10 +342,14 @@
     top: 0;
     bottom: 0;
     width: min(280px, calc(100vw - 48px));
+    height: 100dvh;
+    max-height: 100dvh;
     min-height: auto;
+    overflow-y: auto;
+    overscroll-behavior: contain;
     transform: translateX(-100%);
     transition: transform 160ms ease;
-    z-index: 320;
+    z-index: 350;
     box-shadow: 18px 0 48px rgba(2, 8, 23, 0.42);
     pointer-events: none;
   }
@@ -336,17 +361,30 @@
     z-index: 330;
   }
 
-  .shv-shell-mobile-toggle {
+  .shv-workspace-page .shv-shell-mobile-toggle {
     display: inline-flex;
     position: relative;
     z-index: 360;
+  }
+
+  .shv-workspace-page .shv-workspace-header .shv-shell-mobile-toggle,
+  .shv-workspace-page .shv-workspace-topbar .shv-shell-mobile-toggle {
+    width: 44px;
+    max-width: 44px;
+    height: 44px;
+    min-width: 44px;
+    min-height: 44px;
+    flex: 0 0 44px;
+    align-self: flex-start;
+    justify-self: start;
+    padding: 0;
   }
 
   .shv-shell-overlay {
     position: fixed;
     inset: 0;
     background: rgba(2, 8, 23, 0.56);
-    z-index: 310;
+    z-index: 340;
   }
 
   .shv-shell-open {

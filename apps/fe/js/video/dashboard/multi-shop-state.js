@@ -164,13 +164,13 @@ function topDuplicateCandidate() {
 function videoQueueStatusLabel(status) {
   const code = cleanText(status)
   if (code === 'queued') return { label: 'Chờ đến giờ', tone: 'warning' }
-  if (code === 'processing') return { label: 'Đang upload', tone: 'warning' }
-  if (code === 'browser_upload_required') return { label: 'Chờ Chrome local', tone: 'warning' }
-  if (code === 'browser_opening' || code === 'browser_uploading') return { label: 'Chrome đang thao tác', tone: 'warning' }
-  if (code === 'browser_preview_ready') return { label: 'Đã mở preview', tone: 'success' }
-  if (code === 'browser_login_required') return { label: 'Cần đăng nhập Seller', tone: 'warning' }
-  if (code === 'browser_error') return { label: 'Chrome lỗi', tone: 'danger' }
-  if (code === 'browser_posted') return { label: 'Đã đăng tay', tone: 'success' }
+  if (code === 'processing') return { label: 'Đang đăng video', tone: 'warning' }
+  if (code === 'browser_upload_required') return { label: 'Chờ mở trình duyệt', tone: 'warning' }
+  if (code === 'browser_opening' || code === 'browser_uploading') return { label: 'Đang thao tác', tone: 'warning' }
+  if (code === 'browser_preview_ready') return { label: 'Sẵn sàng kiểm tra', tone: 'success' }
+  if (code === 'browser_login_required') return { label: 'Cần đăng nhập trang bán hàng', tone: 'warning' }
+  if (code === 'browser_error') return { label: 'Không thể mở trình duyệt', tone: 'danger' }
+  if (code === 'browser_posted') return { label: 'Đã đăng thủ công', tone: 'success' }
   if (code === 'done') return { label: 'Đã đăng', tone: 'success' }
   if (code === 'error') return { label: 'Lỗi', tone: 'danger' }
   if (code === 'cancelled') return { label: 'Đã hủy', tone: 'muted' }
@@ -405,15 +405,15 @@ function selectedShopGuide() {
 
 function videoModeInfo(row = {}) {
   const mode = cleanText(row.video_sync_mode)
-  if (mode === 'lazada_media_api') return { label: 'Lazada Media API sẵn sàng', tone: 'success' }
-  if (mode === 'lazada_needs_auth') return { label: 'Lazada cần kết nối API', tone: 'warning' }
-  if (Number(row.video_ready) === 1 || mode === 'api_live') return { label: 'Video API sẵn sàng', tone: 'success' }
-  if (mode === 'api_needs_permission_test') return { label: 'Cần test quyền video', tone: 'warning' }
-  if (mode === 'api_needs_auth') return { label: 'Cần kết nối Video API', tone: 'warning' }
-  if (mode === 'api_missing_app') return { label: 'Chưa cấu hình Video API', tone: 'muted' }
-  if (mode === 'api_missing_user_id') return { label: 'Thiếu user_id video', tone: 'warning' }
-  if (mode === 'browser_reference' || cleanText(row.platform) === 'tiktok') return { label: 'Browser / tham chiếu', tone: 'muted' }
-  return { label: 'Tham chiếu tay', tone: 'muted' }
+  if (mode === 'lazada_media_api') return { label: 'Lazada đã sẵn sàng', tone: 'success' }
+  if (mode === 'lazada_needs_auth') return { label: 'Lazada cần kết nối lại', tone: 'warning' }
+  if (Number(row.video_ready) === 1 || mode === 'api_live') return { label: 'Video đã sẵn sàng', tone: 'success' }
+  if (mode === 'api_needs_permission_test') return { label: 'Cần kiểm tra quyền video', tone: 'warning' }
+  if (mode === 'api_needs_auth') return { label: 'Cần kết nối lại video', tone: 'warning' }
+  if (mode === 'api_missing_app') return { label: 'Chưa bật kết nối video', tone: 'muted' }
+  if (mode === 'api_missing_user_id') return { label: 'Thiếu mã shop video', tone: 'warning' }
+  if (mode === 'browser_reference' || cleanText(row.platform) === 'tiktok') return { label: 'Tham chiếu thủ công', tone: 'muted' }
+  return { label: 'Tham chiếu thủ công', tone: 'muted' }
 }
 
 async function fetchJson(url, options) {
@@ -463,6 +463,19 @@ function renderSubtabState() {
   document.querySelectorAll('[data-video-subtab]').forEach(button => {
     button.classList.toggle('active', cleanText(button.dataset.videoSubtab) === state.activeSubtab)
   })
+  const advancedTabs = ['upload', 'multi', 'lazada']
+  const advancedGroup = document.querySelector('[data-video-subtab-more]')
+  if (advancedGroup) {
+    const advancedLabels = {
+      upload: 'Đăng video',
+      multi: 'Đăng nhiều shop',
+      lazada: 'Video Lazada'
+    }
+    const activeAdvancedLabel = advancedLabels[state.activeSubtab] || ''
+    advancedGroup.open = Boolean(activeAdvancedLabel)
+    const summaryLabel = advancedGroup.querySelector('[data-video-subtab-more-label]')
+    if (summaryLabel) summaryLabel.textContent = activeAdvancedLabel ? `Công cụ khác: ${activeAdvancedLabel}` : 'Công cụ khác'
+  }
   document.querySelectorAll('[data-video-subview]').forEach(node => {
     node.hidden = cleanText(node.dataset.videoSubview) !== state.activeSubtab
   })

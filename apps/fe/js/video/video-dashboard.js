@@ -14,7 +14,7 @@ const VIDEO_DASHBOARD_CHUNKS = [
   './dashboard/queue-browser-actions.js',
   './dashboard/packing-events-init.js'
 ]
-const VIDEO_DASHBOARD_CHUNK_VERSION = 'video-tab-init-20260531b'
+const VIDEO_DASHBOARD_CHUNK_VERSION = 'video-nontech-ui-20260705c'
 
 function loadClassicChunk(src) {
   return new Promise((resolve, reject) => {

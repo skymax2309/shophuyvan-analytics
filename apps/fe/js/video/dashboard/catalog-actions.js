@@ -100,7 +100,7 @@ function chooseCover(url) {
 }
 
 async function loadCapabilities() {
-  setStatus('Đang tải khả năng video theo shop...', 'info')
+  setStatus('Đang mở danh sách shop video...', 'info')
   const data = await fetchJson(`${API_BASE}/api/video/capabilities`)
   state.capabilities = Array.isArray(data.rows) ? data.rows : []
   renderCapabilitySummary()
@@ -113,8 +113,30 @@ async function loadCapabilities() {
   renderAutomationPanel()
   renderSubtabState()
   if (state.selectedShop) {
-    await loadDashboard()
-    await loadUploadQueue()
+    const ready = selectedShopReady()
+    const guide = selectedShopGuide()
+    const shopLabel = cleanText(state.selectedShop)
+    setStatus(
+      ready
+        ? `Shop ${shopLabel} đã sẵn sàng. Đang mở dữ liệu video đã lưu...`
+        : guide || `Shop ${shopLabel} chưa sẵn sàng để đồng bộ video.`,
+      ready ? 'success' : 'warning'
+    )
+    let slowDashboardTimer = null
+    if (ready && typeof window !== 'undefined') {
+      slowDashboardTimer = window.setTimeout(() => {
+        const statusNode = document.getElementById('videoStatusBox')
+        if (statusNode && cleanText(statusNode.textContent).includes('Đang mở dữ liệu video đã lưu')) {
+          setStatus('Shop đã sẵn sàng. Dữ liệu video đang mở lâu hơn bình thường; bạn có thể bấm Xem dữ liệu đã lưu hoặc thử lại.', 'warning')
+        }
+      }, 12000)
+    }
+    try {
+      await loadDashboard()
+      await loadUploadQueue()
+    } finally {
+      if (slowDashboardTimer) window.clearTimeout(slowDashboardTimer)
+    }
   } else {
     setStatus('Chưa có shop Shopee nào trong danh sách video.', 'warning')
   }
@@ -179,7 +201,7 @@ async function loadDashboard(sync = false, options = {}) {
     renderAutomationPanel()
     renderSubtabState()
 
-    const cachedText = cleanText(dashboard.synced_at) ? `Cache dashboard đã đồng bộ lúc ${shortDateTime(dashboard.synced_at)}.` : 'Đã tải dữ liệu video từ core.'
+    const cachedText = cleanText(dashboard.synced_at) ? `Dữ liệu đã đồng bộ lúc ${shortDateTime(dashboard.synced_at)}.` : 'Đã tải dữ liệu video đã lưu.'
     setStatus(ready ? cachedText : guide || cachedText, ready ? 'success' : 'warning')
   } catch (error) {
     setStatus(error.message, 'error')
@@ -210,7 +232,7 @@ async function submitEditVideo() {
   const selected = selectedLibraryRow()
   if (!selected || !selectedShopReady()) return
   if (!canEditShopeeVideoInfo(selected)) {
-    setStatus('Shopee Video API chỉ cho sửa bản nháp/chưa đăng. Video đã đăng cần xóa rồi đăng lại hoặc xử lý trong Seller Center nếu sàn cho phép.', 'warning')
+    setStatus('Sàn chỉ cho sửa video còn ở bản nháp hoặc chưa đăng. Video đã đăng cần xóa rồi đăng lại, hoặc xử lý trực tiếp trên sàn nếu sàn cho phép.', 'warning')
     return
   }
   const captionInput = document.getElementById('videoEditCaption')

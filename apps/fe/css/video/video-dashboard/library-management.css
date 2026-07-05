@@ -563,13 +563,23 @@ body.video-body {
   }
 
   .video-library-filters {
-    grid-template-columns: minmax(180px, 1fr) 160px max-content;
+    grid-template-columns: minmax(180px, 1fr) minmax(140px, 180px);
   }
 
   .video-library-grid {
-    display: grid;
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-    gap: 10px;
+    display: block;
+  }
+
+  .video-library-filters .video-inline-check {
+    grid-column: 1 / -1;
+  }
+
+  .video-library-actions {
+    align-items: stretch;
+  }
+
+  .video-library-actions .video-btn {
+    flex: 1 1 180px;
   }
 }
 

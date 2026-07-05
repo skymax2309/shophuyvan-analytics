@@ -299,7 +299,7 @@ function renderLibrary() {
   const labelMap = {
     post: 'Video đã đăng',
     draft: 'Bản nháp',
-    deleted: 'Video đã xóa trong cache',
+    deleted: 'Video đã xóa khỏi dữ liệu đã lưu',
     all: 'Tất cả video'
   }
   const currentLabel = labelMap[cleanText(state.libraryStatus)] || 'Kho video'
@@ -311,16 +311,16 @@ function renderLibrary() {
   node.innerHTML = `
     <div class="video-library-toolbar">
       <div class="video-library-filters">
-        <input id="videoLibrarySearch" type="search" value="${escapeHtml(state.libraryQuery)}" placeholder="Tìm tiêu đề, video ID, sản phẩm...">
+        <input id="videoLibrarySearch" type="search" value="${escapeHtml(state.libraryQuery)}" placeholder="Tìm tiêu đề, mã video, sản phẩm...">
         <select id="videoLibraryStatus">
           <option value="post" ${state.libraryStatus === 'post' ? 'selected' : ''}>Đã đăng</option>
           <option value="draft" ${state.libraryStatus === 'draft' ? 'selected' : ''}>Bản nháp</option>
-          <option value="deleted" ${state.libraryStatus === 'deleted' ? 'selected' : ''}>Đã xóa trong cache</option>
+          <option value="deleted" ${state.libraryStatus === 'deleted' ? 'selected' : ''}>Đã xóa khỏi dữ liệu đã lưu</option>
           <option value="all" ${state.libraryStatus === 'all' ? 'selected' : ''}>Tất cả</option>
         </select>
         <label class="video-inline-check">
           <input id="videoBadTitleOnly" type="checkbox" ${state.libraryBadTitleOnly ? 'checked' : ''}>
-          Tiêu đề cần xóa (${formatNumber(badTitleCount)})
+          Tiêu đề cần xử lý (${formatNumber(badTitleCount)})
         </label>
       </div>
       <div class="video-library-actions">
@@ -331,8 +331,7 @@ function renderLibrary() {
       </div>
     </div>
     <div class="video-status-box info compact">
-      Kho video đã lưu nằm ngay tại tab này. Chọn bộ lọc Đã đăng hoặc Bản nháp để lấy lại video đã đồng bộ từ Shopee.
-      Đã đăng thật: ${formatNumber(summary.post)} · Bản nháp: ${formatNumber(summary.draft)} · Đã xóa trong cache: ${formatNumber(summary.deleted)} · Tiêu đề cần xử lý: ${formatNumber(summary.badTitle)}.
+      Đang có ${formatNumber(summary.post)} video đã đăng · ${formatNumber(summary.draft)} bản nháp · ${formatNumber(summary.deleted)} đã xóa · ${formatNumber(summary.badTitle)} tiêu đề cần xử lý.
     </div>
     ${state.libraryBadTitleOnly ? '<div class="video-status-box warning compact">Đang lọc các video có tiêu đề “Bấm vào giỏ hàng để mua”. Hãy kiểm tra kỹ rồi mới xóa thật trên Shopee.</div>' : ''}
     ${!finalRows.length ? '<div class="video-empty"><strong>Không có video nào khớp bộ lọc hiện tại.</strong></div>' : `

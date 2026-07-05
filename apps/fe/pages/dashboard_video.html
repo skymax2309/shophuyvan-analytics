@@ -4,9 +4,11 @@
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>Trung tâm video | ShopHuyVan</title>
-  <link rel="stylesheet" href="../css/video/video-dashboard.css?v=video-multishop-split-20260531b">
+  <link rel="stylesheet" href="../css/theme/shophuyvan-design-tokens.css?v=ui-phase0-20260628">
+  <link rel="stylesheet" href="../css/theme/shv-workspace-shell.css?v=workspace-shell-20260628b">
+  <link rel="stylesheet" href="../css/video/video-dashboard.css?v=video-nontech-ui-20260705b">
   <link rel="stylesheet" href="../css/video/multi-shop.css?v=video-multishop-split-20260531b">
-  <link rel="stylesheet" href="../css/video/video-dark-owner.css?v=video-dark-owner-20260701a">
+  <link rel="stylesheet" href="../css/video/video-dark-owner.css?v=video-dark-owner-20260705b">
   <script src="../js/auth/auth-guard.js?v=account-widget-20260506"></script>
   <script>
     (function redirectLegacyPackingLane() {
@@ -19,32 +21,45 @@
     })()
   </script>
 </head>
-<body class="video-body video-dashboard-page">
+<body class="shv-workspace-page shv-video-workspace-page video-body video-dashboard-page" data-shell-page="dashboard-video" data-shell-lane="growth">
+  <div class="shv-workspace-shell">
+    <div class="shv-workspace-sidebar shv-workspace-sidebar-host" data-shell-sidebar></div>
+    <div class="shv-shell-overlay" data-shell-overlay id="sidebarOverlay"></div>
+    <div class="shv-workspace-main video-workspace-main">
   <div class="video-shell">
     <header class="video-topbar">
       <div class="video-topbar-head">
         <div class="video-title-wrap">
           <a class="video-back-link" href="profit-dashboard.html">Kênh Marketing › Trung tâm video</a>
-          <span class="video-eyebrow">Marketplace Video Center</span>
           <h1>Trung tâm video</h1>
           <p>
-            Quản lý thư viện video sàn, theo dõi hiệu quả kéo đơn và gắn video vào phân tích sản phẩm.
-            Luồng video đóng gói và quét mã QR đã tách riêng sang CCTV để tránh trộn nghiệp vụ.
+            Kiểm tra video đã đăng, tiêu đề cần sửa, hiệu quả kéo đơn và dữ liệu cần đồng bộ lại.
+            Video đóng gói và quét mã QR nằm trong nhóm CCTV ở menu bên trái.
           </p>
         </div>
-        <div class="video-actions-row">
-          <a class="video-link-btn" href="https://shophuyvan.vn" target="_blank" rel="noopener">Trang chủ</a>
-          <a class="video-link-btn" href="oms-dashboard.html">Về OMS</a>
-          <a class="video-link-btn" href="admin-products.html#shops">Về sản phẩm / SKU</a>
-        </div>
+        <div class="video-account-host" data-account-widget-host></div>
+      </div>
+      <div class="video-actions-row video-header-actions">
+        <button class="shv-shell-mobile-toggle video-mobile-nav-btn" type="button" data-shell-toggle aria-label="Mở menu điều hướng">
+          <span aria-hidden="true">☰</span>
+          <span>Menu</span>
+        </button>
+        <span class="video-header-note">Chọn shop, xem video cần xử lý, rồi mới đồng bộ hoặc thao tác nâng cao.</span>
       </div>
       <div id="videoSubtabSwitch" class="video-subtab-switch" role="tablist" aria-label="Chọn tính năng video">
-        <button class="video-subtab-btn active" type="button" data-video-subtab="library" tabindex="0">Video đã đăng</button>
-        <button class="video-subtab-btn" type="button" data-video-subtab="overview" tabindex="0">Phân tích</button>
-        <button class="video-subtab-btn" type="button" data-video-subtab="detail" tabindex="0">Chi tiết</button>
-        <button class="video-subtab-btn" type="button" data-video-subtab="upload" tabindex="0">Đăng video</button>
-        <button class="video-subtab-btn" type="button" data-video-subtab="multi" tabindex="0">Đa shop</button>
-        <button class="video-subtab-btn" type="button" data-video-subtab="lazada" tabindex="0">Lazada video</button>
+        <div class="video-subtab-primary" aria-label="Việc thường dùng">
+          <button class="video-subtab-btn active" type="button" data-video-subtab="library" tabindex="0">Video cần xử lý</button>
+          <button class="video-subtab-btn" type="button" data-video-subtab="overview" tabindex="0">Hiệu quả</button>
+          <button class="video-subtab-btn" type="button" data-video-subtab="detail" tabindex="0">Chi tiết</button>
+        </div>
+        <details class="video-subtab-more" data-video-subtab-more>
+          <summary><span data-video-subtab-more-label>Công cụ khác</span></summary>
+          <div class="video-subtab-more-list">
+            <button class="video-subtab-btn" type="button" data-video-subtab="upload" tabindex="0">Đăng video</button>
+            <button class="video-subtab-btn" type="button" data-video-subtab="multi" tabindex="0">Đăng nhiều shop</button>
+            <button class="video-subtab-btn" type="button" data-video-subtab="lazada" tabindex="0">Video Lazada</button>
+          </div>
+        </details>
       </div>
     </header>
 
@@ -55,18 +70,20 @@
             <div>
               <h2>Bộ lọc và đồng bộ</h2>
               <p class="video-panel-help">
-                Chọn đúng shop Shopee rồi mới đồng bộ. Nếu Shopee Video API chưa kết nối riêng hoặc chưa Test quyền video OK,
-                hệ thống sẽ khóa thao tác thật thay vì chạy giả.
+                Chọn đúng shop Shopee rồi mới đồng bộ. Nếu shop chưa đủ quyền kết nối video,
+                hệ thống sẽ khóa thao tác thật để tránh gửi nhầm lên sàn.
               </p>
             </div>
           </div>
           <div class="video-form-grid two">
             <div class="video-field">
               <label for="videoShopSelect">Shop Shopee</label>
-              <select id="videoShopSelect"></select>
+              <select id="videoShopSelect">
+                <option value="">Đang tải danh sách shop...</option>
+              </select>
             </div>
             <div class="video-field">
-              <label for="videoPeriodType">Chu kỳ dashboard</label>
+              <label for="videoPeriodType">Khoảng thời gian</label>
               <select id="videoPeriodType">
                 <option value="Last7d">7 ngày gần nhất</option>
                 <option value="Last15d">15 ngày gần nhất</option>
@@ -84,7 +101,7 @@
               <label>Thao tác</label>
               <div class="video-actions-row">
                 <button id="videoSyncBtn" class="video-btn" type="button">Đồng bộ video</button>
-                <button id="videoRefreshBtn" class="video-btn secondary" type="button">Đọc cache hiện có</button>
+                <button id="videoRefreshBtn" class="video-btn secondary" type="button">Xem dữ liệu đã lưu</button>
               </div>
             </div>
           </div>
@@ -94,10 +111,10 @@
         <section class="video-panel" data-video-subview="lazada">
           <div class="video-panel-head">
             <div>
-              <h2>Lazada Media Center video</h2>
+              <h2>Video Lazada</h2>
               <p class="video-panel-help">
-                Shop Lazada có API dùng endpoint Media Center để đọc quota, upload ảnh cover, upload video theo block và tra trạng thái bằng video_id.
-                Lazada chưa có analytics/list video đồng cấp Shopee nên kho Lazada đọc từ video đã upload hoặc đã tra bằng video_id.
+                Shop Lazada đã kết nối có thể kiểm tra dung lượng, tải ảnh cover, tải video và tra trạng thái video.
+                Lazada chưa có danh sách hiệu quả đầy đủ như Shopee, nên màn này chỉ giữ các video đã tải hoặc đã tra cứu.
               </p>
             </div>
           </div>
@@ -108,7 +125,7 @@
           <div class="video-panel-head">
             <div>
               <h2>Phân tích hiệu quả video</h2>
-              <p class="video-panel-help">Số liệu được đọc từ snapshot API video. Dùng bộ sắp xếp để tìm nhanh video hoặc sản phẩm đang bán được.</p>
+              <p class="video-panel-help">Số liệu được đọc từ dữ liệu đã đồng bộ. Dùng bộ sắp xếp để tìm nhanh video hoặc sản phẩm đang bán được.</p>
             </div>
             <div class="video-analysis-controls">
               <div>
@@ -132,7 +149,7 @@
           <div class="video-panel-head">
             <div>
               <h2>Cảnh báo đồng bộ video</h2>
-              <p class="video-panel-help">Các cảnh báo này thường đến từ token, quyền Shopee Video hoặc dữ liệu shop chưa đủ.</p>
+              <p class="video-panel-help">Các cảnh báo này thường đến từ quyền kết nối video hoặc dữ liệu shop chưa đủ.</p>
             </div>
           </div>
           <div id="videoWarningsList" class="video-warning-list"></div>
@@ -165,8 +182,8 @@
           <section class="video-panel">
             <div class="video-panel-head">
               <div>
-                <h2>Audience / demographics</h2>
-                <p class="video-panel-help">Tệp người xem giúp quyết định video nào nên ưu tiên làm lại hoặc đẩy ads.</p>
+                <h2>Nhóm người xem</h2>
+                <p class="video-panel-help">Dữ liệu người xem giúp chọn video nên làm lại hoặc ưu tiên quảng bá.</p>
               </div>
             </div>
             <div id="videoAudienceGrid" class="video-grid"></div>
@@ -212,7 +229,7 @@
             <div class="video-panel-head">
               <div>
                 <h2><span id="videoLibraryTitle">Video đã đăng</span> <span id="videoLibraryCount"></span></h2>
-                <p class="video-panel-help">Dạng bảng giống Seller Center: video, thời gian đăng, sản phẩm liên quan, hiệu suất và thao tác nằm cùng dòng.</p>
+                <p class="video-panel-help">Danh sách video theo từng dòng: xem tiêu đề, sản phẩm liên quan, hiệu quả và thao tác cần làm.</p>
               </div>
             </div>
             <div id="videoLibraryList" class="video-library-grid"></div>
@@ -232,7 +249,7 @@
                 <div id="videoCoverGrid" class="video-cover-grid"></div>
               </div>
               <div class="video-field video-stack-gap">
-                <label>Audience chi tiết của video</label>
+                <label>Chi tiết nhóm người xem</label>
                 <div id="videoDetailAudience" class="video-grid"></div>
               </div>
               <div class="video-table-wrap video-stack-gap">
@@ -254,7 +271,7 @@
               <div class="video-panel-head">
                 <div>
                   <h2>Sửa / xóa video</h2>
-                  <p class="video-panel-help">Chỉ bật cho shop Shopee đủ điều kiện API video. Mọi lệnh đều ghi log ở backend.</p>
+                  <p class="video-panel-help">Chỉ bật khi shop đủ quyền sửa video. Mọi lệnh xóa hoặc sửa đều cần xác nhận trước.</p>
                 </div>
               </div>
               <div id="videoEditPanel"></div>
@@ -264,7 +281,7 @@
               <div class="video-panel-head">
                 <div>
                   <h2>Đăng video</h2>
-                  <p class="video-panel-help">Một màn duy nhất cho cả đăng ngay và hẹn giờ. Hẹn giờ sẽ tạo queue có log, đăng ngay gửi lệnh thật lên Shopee.</p>
+                  <p class="video-panel-help">Đăng ngay hoặc chọn giờ đăng. Hệ thống sẽ lưu lịch và chỉ gửi video lên Shopee sau khi bạn xác nhận.</p>
                 </div>
               </div>
               <div id="videoUploadPanel"></div>
@@ -274,7 +291,7 @@
               <div class="video-panel-head">
                 <div>
                   <h2>Đăng video đa shop</h2>
-                  <p class="video-panel-help">Tạo một chiến dịch video: chọn 1 file gốc, mỗi shop có tiêu đề, sản phẩm, giờ đăng và queue riêng.</p>
+                  <p class="video-panel-help">Chuẩn bị một video cho nhiều shop; mỗi shop có tiêu đề, sản phẩm và giờ đăng riêng.</p>
                 </div>
               </div>
               <div id="videoMultiShopPanel"></div>
@@ -285,7 +302,10 @@
 
     </main>
   </div>
+    </div>
+  </div>
 
-  <script type="module" src="../js/video/video-dashboard.js?v=video-tab-init-20260531b"></script>
+  <script type="module" src="../js/video/video-dashboard.js?v=video-nontech-ui-20260705c"></script>
+  <script src="/layout/shell-loader.js?v=video-dashboard-shell-20260705a" defer></script>
 </body>
 </html>

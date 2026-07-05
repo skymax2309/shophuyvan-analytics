@@ -6,7 +6,7 @@
   if (!body || !mount) return;
 
   const pageId = body.dataset.shellPage || '';
-  const shellUrl = '/layout/sidebar.html?v=workspace-shell-20260702c';
+  const shellUrl = '/layout/sidebar.html?v=workspace-shell-20260703a';
   const shellSectionsByLane = {
     product: new Set(['operations', 'product', 'customer']),
     growth: new Set(['operations', 'growth', 'customer']),
@@ -76,7 +76,11 @@
   }
 
   function setOpen(open) {
-    body.classList.toggle('shv-shell-open', Boolean(open));
+    const isOpen = Boolean(open);
+    body.classList.toggle('shv-shell-open', isOpen);
+    document.querySelectorAll('[data-shell-toggle]').forEach((button) => {
+      button.setAttribute('aria-expanded', isOpen ? 'true' : 'false');
+    });
   }
 
   function treeStateKey(treeName) {
@@ -98,8 +102,8 @@
   }
 
   function setTreeOpen(tree, open) {
-    const toggle = tree.querySelector('[data-shell-tree-toggle]');
-    const subnav = tree.querySelector('.shv-shell-subnav');
+    const toggle = tree.querySelector(':scope > [data-shell-tree-toggle]') || tree.querySelector('[data-shell-tree-toggle]');
+    const subnav = tree.querySelector(':scope > .shv-shell-subnav') || tree.querySelector('.shv-shell-subnav');
     tree.classList.toggle('is-tree-open', Boolean(open));
     if (toggle) {
       toggle.setAttribute('aria-expanded', open ? 'true' : 'false');
@@ -141,7 +145,7 @@
 
     document.querySelectorAll('.shv-shell-tree').forEach((tree) => {
       const treeName = tree.dataset.shellTree || '';
-      const toggle = tree.querySelector('[data-shell-tree-toggle]');
+      const toggle = tree.querySelector(':scope > [data-shell-tree-toggle]') || tree.querySelector('[data-shell-tree-toggle]');
       const hasActiveNode = Boolean(tree.querySelector('.shv-shell-link.is-active'));
       const shouldOpen = hasActiveNode || readTreeState(treeName);
       tree.classList.toggle('is-active-tree', hasActiveNode);
