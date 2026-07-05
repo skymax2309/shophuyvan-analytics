@@ -1,3 +1,5 @@
+import { resolveKnowledgeGrouping } from './product-knowledge-group-core.js'
+
 function cleanText(value, limit = 2000) {
   return String(value ?? '').replace(/\u00a0/g, ' ').trim().slice(0, limit)
 }
@@ -80,6 +82,7 @@ export function normalizeDnaInput(input = {}) {
   const dnaVersion = normalizeDnaVersion(input.dna_version ?? input.version)
   const approvalStatusInput = cleanText(input.approval_status || input.status || dna.approval_status || dna.status, 60).toLowerCase()
   const approvalStatus = approvalStatusInput || (input.approved_by && input.approved_at ? 'approved' : '')
+  const grouping = resolveKnowledgeGrouping(input)
   return {
     sku,
     model_key: modelKey,
@@ -99,6 +102,8 @@ export function normalizeDnaInput(input = {}) {
     brand_guard: input.brand_guard || dna.brand_guard || {},
     source_assets: input.source_assets || input.assets || input.reference_images || dna.source_assets || dna.reference_images || [],
     important_parts: pickImportantDnaParts(input, dna),
+    knowledge_group_key: grouping.knowledge_group_key,
+    knowledge_group_scope: grouping.knowledge_group_scope,
     notes: cleanText(input.notes, 2000),
     created_by: cleanText(input.created_by || input.actor_id || input.approved_by, 160),
     approved_by: cleanText(input.approved_by, 160),

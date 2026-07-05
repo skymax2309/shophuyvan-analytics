@@ -4,6 +4,7 @@
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <meta name="theme-color" content="#071321">
+<link rel="icon" href="data:,">
 <title>Quản lý Sản phẩm & SKU</title>
 <link rel="stylesheet" href="../css/admin/admin.css">
 <link rel="stylesheet" href="../css/theme/shophuyvan-design-tokens.css?v=ui-phase0-20260628">
@@ -11,6 +12,8 @@
 <link rel="stylesheet" href="../css/sku/sku.css?v=product-workspace-20260612a">
 <link rel="stylesheet" href="../css/product-ui/product-shell.css?v=product-core-20260630b">
 <link rel="stylesheet" href="../css/product-ui/product-hardening.css?v=product-core-20260630c">
+<link rel="stylesheet" href="../css/sku/sku-desktop.css?v=sku-layout-20260704c" media="(min-width: 901px)">
+<link rel="stylesheet" href="../css/sku/sku-mobile.css?v=sku-layout-20260704c" media="(max-width: 900px)">
 <script src="../js/auth/auth-guard.js?v=account-widget-20260504"></script>
 </head>
 <body class="shv-workspace-page shv-product-workspace-page product-page product-page-sku" data-shell-page="sku">
@@ -31,13 +34,10 @@
 
     <div class="stock-card-body">
       <h3 title="{{name}}">{{name}}</h3>
-      <button type="button" class="stock-sku-selector" onclick="toggleChildRow('{{safe_sku}}'); event.stopPropagation();" title="Xem phân loại">
-        <span class="stock-sku-selector-icon">#</span>
-        <span>
-          <strong>{{first_child_sku}}</strong>
-          <em>{{variant_count}} phân loại</em>
-        </span>
-        <span id="icon-{{safe_sku}}" class="stock-sku-caret">⌄</span>
+      <button type="button" class="stock-sku-selector sku-variant-pill" onclick="toggleChildRow('{{safe_sku}}'); event.stopPropagation();" title="Xem phân loại">
+        <span class="sku-variant-pill-count">{{variant_count}} phân loại</span>
+        <span class="sku-variant-pill-code">{{first_child_sku}}</span>
+        <span id="icon-{{safe_sku}}" class="stock-sku-caret" aria-hidden="true">⌄</span>
       </button>
       <div class="stock-card-extra">
         <div class="stock-gallery sku-gallery" id="gallery-{{safe_sku}}">{{gallery_html}}</div>
@@ -51,20 +51,26 @@
     <div class="stock-card-price">{{price_range}}</div>
     <div class="sku-parent-code">{{first_child_sku}}</div>
 
-    <div class="stock-card-actions">
-      <button type="button" class="stock-action-price" title="Sửa giá/vốn" onclick="openStockQuickEdit('{{sku}}', 'cost'); event.stopPropagation();">$</button>
-      <button type="button" class="stock-action-stock" title="Nhập kho / điều chỉnh tồn kho" onclick="openStockQuickEdit('{{sku}}', 'stock'); event.stopPropagation();">▤</button>
-      <button type="button" class="stock-action-edit" title="Sửa chi tiết sản phẩm" onclick="window.location.href='product-detail.html?sku={{sku}}'; event.stopPropagation();">✎</button>
-      <button type="button" class="stock-action-menu-trigger" title="Thêm thao tác" onclick="openStockActionMenu('{{sku}}', this); event.stopPropagation();">⋮</button>
+    <div class="stock-card-actions stock-card-actions-labeled">
+      <button type="button" class="stock-action-price" title="Sửa giá vốn" onclick="openStockQuickEdit('{{sku}}', 'cost'); event.stopPropagation();">Giá</button>
+      <button type="button" class="stock-action-stock" title="Nhập kho / điều chỉnh tồn kho" onclick="openStockQuickEdit('{{sku}}', 'stock'); event.stopPropagation();">Tồn</button>
+      <button type="button" class="stock-action-edit" title="Sửa chi tiết sản phẩm" onclick="window.location.href='product-detail.html?sku={{sku}}'; event.stopPropagation();">Sửa</button>
+      <button type="button" class="stock-action-menu-trigger" title="Thêm thao tác" onclick="openStockActionMenu('{{sku}}', this); event.stopPropagation();">Thêm</button>
     </div>
   </div>
 
-  <div id="vars-{{safe_sku}}" class="stock-variant-panel is-open">
-    <div class="stock-variant-head">
+  <div id="vars-{{safe_sku}}" class="stock-variant-panel sku-sheet is-open">
+    <div class="sku-sheet-handle" aria-hidden="true"></div>
+    <div class="stock-variant-head sku-sheet-head">
       <span>Danh sách phân loại</span>
-      <button type="button" id="toggle-label-{{safe_sku}}" onclick="toggleChildRow('{{safe_sku}}'); event.stopPropagation();">Ẩn phân loại</button>
+      <span class="sku-sheet-count">{{variant_count}}</span>
     </div>
-    {{children_list}}
+    <div class="sku-sheet-body">
+      {{children_list}}
+    </div>
+    <div class="sku-sheet-footer">
+      <button type="button" id="toggle-label-{{safe_sku}}" class="sku-sheet-close" onclick="toggleChildRow('{{safe_sku}}'); event.stopPropagation();">Đóng</button>
+    </div>
   </div>
 </article>
 </template>
@@ -80,21 +86,11 @@
     {{c_mapped_badge}}
   </div>
 
-  <div class="stock-metric">
-    <span>Vốn HĐ</span>
-    {{c_raw_inv}}
-  </div>
-  <div class="stock-metric">
-    <span>Vốn thực</span>
-    {{c_raw_real}}
-  </div>
-  <div class="stock-metric stock-metric-main">
-    <span>Kho BT</span>
-    {{c_raw_stock_main}}
-  </div>
-  <div class="stock-metric">
-    <span>Kho phụ</span>
-    {{c_raw_stock_sub}}
+  <div class="sku-child-stats">
+    <div class="sku-stat"><span>Vốn HĐ</span>{{c_raw_inv}}</div>
+    <div class="sku-stat"><span>Vốn thực</span>{{c_raw_real}}</div>
+    <div class="sku-stat sku-stat-main"><span>Kho BT</span>{{c_raw_stock_main}}</div>
+    <div class="sku-stat"><span>Kho phụ</span>{{c_raw_stock_sub}}</div>
   </div>
   <div class="sku-child-code">{{c_sku}}</div>
 
@@ -135,6 +131,11 @@
     </div>
 
     <div class="card sku-management-card">
+      <div class="sku-mobile-nav">
+        <button type="button" class="sku-mobile-back-btn" onclick="if (window.history.length > 1) { window.history.back(); } else { window.location.href='admin-products.html'; }">&larr; Tr&#7903; v&#7873;</button>
+        <span>S&#7843;n ph&#7849;m kho</span>
+        <button class="sku-mobile-menu-btn shv-shell-mobile-toggle" type="button" data-shell-toggle aria-label="Mo dieu huong">&#9776;</button>
+      </div>
       <div class="sku-list-toolbar">
         <div class="sku-list-toolbar-main">
           <div class="card-title sku-list-title">📋 Danh sách Sản phẩm (<span id="skuCount">0</span>)</div>
@@ -301,7 +302,7 @@
 <script src="../js/features/sku/sku-inline-1.js?v=fe-split-20260514"></script>
 <script src="../js/utils/api.js"></script>
 <script src="../js/utils/format.js"></script>
-<script src="../js/admin/sku-core.js?v=product-combo-core-20260523a"></script>
+<script src="../js/admin/sku-core.js?v=sku-layout-20260704c"></script>
 <script src="../js/admin/sku-form.js"></script>
 <script src="../js/admin/sku-bulk.js"></script>
 <script src="../js/admin/sku-modals.js"></script>

@@ -48,7 +48,7 @@ window.loadVariations = async function() {
     renderVariations();
     updateUnmappedBadge();
   } catch (e) {
-    if (container) container.innerHTML = `<p style="color:#ef4444;padding:20px;text-align:center;font-weight:bold;">Lỗi kết nối Server: ${escapeHtml(e.message)}</p>`;
+    if (container) container.innerHTML = '<p class="product-list-error">Chưa tải được danh sách sản phẩm. Vui lòng thử lại.</p>';
   }
 };
 
@@ -209,7 +209,7 @@ window.renderVariations = function(page = 1) {
       return `
         <div class="variation-card">
           <div class="variation-parent-row" onclick="toggleVarGroup('${parent.key}')">
-            <img class="variation-parent-image" src="${parent.image_url || 'https://placehold.co/60x60?text=No+Img'}">
+            <img class="variation-parent-image" src="${escapeHtml(parent.image_url || 'https://placehold.co/60x60?text=No+Img')}" alt="" loading="lazy">
             <div class="variation-parent-content">
               <div class="variation-parent-name" title="${escapeHtml(parent.product_name)}">${escapeHtml(parent.product_name) || 'Sản phẩm không tên'}</div>
               <div class="variation-parent-meta">

@@ -140,6 +140,36 @@ function responseForResult(result, cors) {
   return json(result, cors, result.status || 400)
 }
 
+function isD1CapacityError(error) {
+  const text = [
+    error?.name,
+    error?.message,
+    error?.cause?.message,
+    String(error || '')
+  ].map(cleanToken).filter(Boolean).join(' ').toLowerCase()
+  return /sqlite_full|database or disk is full|database is full|maximum database size|max(?:imum)? database size|database size limit|d1.*size.*limit|exceeded.*database.*size/.test(text)
+}
+
+async function guardedProductCoreWrite(action, cors, operation) {
+  try {
+    return responseForResult(await action(), cors)
+  } catch (error) {
+    if (!isD1CapacityError(error)) throw error
+    return json({
+      ok: false,
+      status: 'blocked',
+      error: 'd1_capacity_blocked',
+      error_code: 'd1_capacity_blocked',
+      retryable: true,
+      operation,
+      message: 'Product Core write is blocked because D1 capacity is exhausted. Run D1 retention or capacity split before retrying.',
+      details: {
+        original_error: cleanToken(error?.message || String(error || '')).slice(0, 500)
+      }
+    }, cors, 503)
+  }
+}
+
 async function bodyJson(request) {
   return request.json().catch(() => ({}))
 }
@@ -178,6 +208,7 @@ export async function handleProductCore(request, env, cors, getAdminUserFromRequ
       jobs: await listProductAiJobs(env, {
         status: url.searchParams.get('status') || 'all',
         sku: url.searchParams.get('sku'),
+        knowledge_group_key: url.searchParams.get('knowledge_group_key') || url.searchParams.get('product_group_key'),
         limit: url.searchParams.get('limit')
       })
     }, cors)
@@ -204,6 +235,7 @@ export async function handleProductCore(request, env, cors, getAdminUserFromRequ
       status,
       sku: url.searchParams.get('sku'),
       model_key: url.searchParams.get('model') || url.searchParams.get('model_key'),
+      knowledge_group_key: url.searchParams.get('knowledge_group_key') || url.searchParams.get('product_group_key'),
       knowledge_type: url.searchParams.get('type') || url.searchParams.get('knowledge_type'),
       stale: url.searchParams.get('stale'),
       limit: url.searchParams.get('limit')
@@ -212,7 +244,11 @@ export async function handleProductCore(request, env, cors, getAdminUserFromRequ
   }
 
   if (url.pathname === '/api/product-core/visual-dna/sync' && request.method === 'POST') {
-    return responseForResult(await syncApprovedVisualDnaBundle(env, await bodyJson(request), actor), cors)
+    return guardedProductCoreWrite(
+      async () => syncApprovedVisualDnaBundle(env, await bodyJson(request), actor),
+      cors,
+      'visual_dna_sync'
+    )
   }
 
   if (url.pathname === '/api/product-core/visual-dna/backfill-knowledge' && request.method === 'GET') {
@@ -312,6 +348,7 @@ export async function handleProductCore(request, env, cors, getAdminUserFromRequ
     const knowledge = await listProductKnowledge(env, {
       sku: cleanPathPart(knowledgeBySkuMatch[1]),
       model_key: url.searchParams.get('model') || url.searchParams.get('model_key'),
+      knowledge_group_key: url.searchParams.get('knowledge_group_key') || url.searchParams.get('product_group_key'),
       knowledge_type: url.searchParams.get('type') || url.searchParams.get('knowledge_type'),
       stale: url.searchParams.get('stale'),
       status: url.searchParams.get('status') || 'all',

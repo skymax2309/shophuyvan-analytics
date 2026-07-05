@@ -4,8 +4,22 @@ import {
   submitProductKnowledgeReview,
   syncApprovedVisualDna
 } from './product-core-workflow.js'
+import { recordProductEvent } from './product-core-event-core.js'
+import { normalizeDnaVersion } from './product-core-visual-dna-core.js'
 
-const BUNDLE_TYPES = new Set(['installation', 'wiring_diagram'])
+const BUNDLE_TYPES = new Set(['usage', 'compatibility', 'installation', 'wiring_diagram', 'safety_warning', 'faq', 'troubleshooting'])
+const VERBATIM_TYPES = new Set(['installation', 'wiring_diagram', 'safety_warning'])
+const EXACT_EVIDENCE_TYPES = new Set(['installation', 'wiring_diagram', 'safety_warning'])
+const ITEM_ARRAY_KEYS = [
+  'knowledge_items',
+  'usage_items',
+  'compatibility_items',
+  'installation_items',
+  'wiring_diagram_items',
+  'safety_warning_items',
+  'faq_items',
+  'troubleshooting_items'
+]
 
 function cleanText(value, limit = 2000) {
   return String(value ?? '').replace(/\u00a0/g, ' ').trim().slice(0, limit)
@@ -33,12 +47,14 @@ async function hashText(value) {
   return [...new Uint8Array(hash)].map(byte => byte.toString(16).padStart(2, '0')).join('')
 }
 
+function explicitTrue(value) {
+  if (value === true || value === 1) return true
+  const text = cleanText(value, 20).toLowerCase()
+  return text === 'true' || text === '1' || text === 'yes'
+}
+
 function knowledgeItems(input = {}) {
-  return [
-    ...(Array.isArray(input.knowledge_items) ? input.knowledge_items : []),
-    ...(Array.isArray(input.installation_items) ? input.installation_items : []),
-    ...(Array.isArray(input.wiring_diagram_items) ? input.wiring_diagram_items : [])
-  ].filter(Boolean)
+  return ITEM_ARRAY_KEYS.flatMap(key => Array.isArray(input[key]) ? input[key] : []).filter(Boolean)
 }
 
 function sourceAssets(item = {}, input = {}) {
@@ -63,10 +79,51 @@ async function existingKnowledge(env, row) {
     SELECT *
     FROM product_knowledge
     WHERE sku = ? AND model_key = ? AND knowledge_type = ? AND locale = ?
+      AND COALESCE(source_dna_version, '') = ?
       AND content_hash = ? AND approval_status IN ('draft', 'pending_review', 'approved')
     ORDER BY id DESC
     LIMIT 1
-  `).bind(row.sku, row.model_key, row.knowledge_type, row.locale, contentHash).first()
+  `).bind(row.sku, row.model_key, row.knowledge_type, row.locale, row.source_dna_version, contentHash).first()
+}
+
+function sourceHasExactEvidence(source = {}) {
+  const uri = cleanText(source.url || source.uri || source.source_uri || source.file_url, 1000)
+  const fileKey = cleanText(source.file_key || source.source_file_key || source.r2_key, 1000)
+  const hash = cleanText(source.source_hash || source.hash || source.content_hash || source.image_hash, 160)
+  const extractedText = cleanText(source.extracted_text || source.ocr_text || source.approved_text, 30000)
+  return Boolean((uri || fileKey) && (hash || extractedText || explicitTrue(source.exact_source) || explicitTrue(source.approved_verbatim)))
+}
+
+function publishGate(item, row, input) {
+  const approved = cleanText(item.approval_status || item.status, 40).toLowerCase() === 'approved'
+  if (!approved) return { should_publish: false, blocked: false, error_code: '' }
+  if (!EXACT_EVIDENCE_TYPES.has(row.knowledge_type)) return { should_publish: true, blocked: false, error_code: '' }
+  if (!row.approved_verbatim) {
+    return { should_publish: false, blocked: true, error_code: 'approved_verbatim_required' }
+  }
+  const exactSources = sourceAssets(item, input).filter(sourceHasExactEvidence)
+  if (!exactSources.length) {
+    return { should_publish: false, blocked: true, error_code: 'exact_source_required' }
+  }
+  return { should_publish: true, blocked: false, error_code: '' }
+}
+
+async function recordAutoPublishBlocked(env, row, knowledge, gate, actor) {
+  await recordProductEvent(env, {
+    product_key: row.product_key,
+    sku: row.sku,
+    entity_type: 'product_knowledge',
+    entity_id: String(knowledge?.id || ''),
+    event_type: 'knowledge_auto_publish_blocked',
+    actor_type: actor.type,
+    actor_id: actor.id,
+    source: 'imageflow',
+    payload: {
+      knowledge_type: row.knowledge_type,
+      source_dna_version: row.source_dna_version,
+      error_code: gate.error_code
+    }
+  })
 }
 
 async function upsertKnowledgeSource(env, source, context) {
@@ -138,8 +195,11 @@ async function syncKnowledgeItem(env, input, item, visualDna, actor) {
     summary: cleanText(item.summary, 2000),
     content_text: cleanText(item.content_text || (typeof item.content === 'string' ? item.content : ''), 30000),
     content_json: contentJson,
-    approved_verbatim: item.approved_verbatim !== false,
+    approved_verbatim: VERBATIM_TYPES.has(knowledgeType) && explicitTrue(item.approved_verbatim),
     source_visual_dna_id: visualDna.id,
+    source_dna_version: normalizeDnaVersion(item.source_dna_version || input.source_dna_version || visualDna.dna_version),
+    knowledge_group_key: cleanText(item.knowledge_group_key || input.knowledge_group_key || visualDna.knowledge_group_key, 320),
+    knowledge_group_scope: cleanText(item.knowledge_group_scope || input.knowledge_group_scope || visualDna.knowledge_group_scope, 40),
     created_by: cleanText(item.created_by || actor.id, 160)
   }
   const duplicate = await existingKnowledge(env, row)
@@ -148,11 +208,6 @@ async function syncKnowledgeItem(env, input, item, visualDna, actor) {
     : await createProductKnowledge(env, row, actor)
   if (!created.ok) return created
   let knowledge = created.knowledge
-  const shouldApprove = !duplicate && cleanText(item.approval_status || item.status).toLowerCase() === 'approved'
-  if (shouldApprove) {
-    knowledge = (await submitProductKnowledgeReview(env, knowledge.id, actor)).knowledge
-    knowledge = (await approveProductKnowledge(env, knowledge.id, actor)).knowledge
-  }
   const sources = []
   for (const source of sourceAssets(item, input)) {
     sources.push(await upsertKnowledgeSource(env, source, {
@@ -163,7 +218,29 @@ async function syncKnowledgeItem(env, input, item, visualDna, actor) {
       actor_id: actor.id
     }))
   }
-  return { ok: true, action: created.action || 'inserted', knowledge, sources }
+  const gate = publishGate(item, row, input)
+  let action = created.action || 'inserted'
+  if (gate.should_publish && knowledge.approval_status !== 'approved') {
+    if (knowledge.approval_status === 'draft') {
+      knowledge = (await submitProductKnowledgeReview(env, knowledge.id, actor)).knowledge
+    }
+    if (knowledge.approval_status === 'pending_review') {
+      knowledge = (await approveProductKnowledge(env, knowledge.id, actor)).knowledge
+    }
+    if (duplicate) action = 'promoted'
+  } else if (gate.blocked) {
+    await recordAutoPublishBlocked(env, row, knowledge, gate, actor)
+  }
+  return {
+    ok: true,
+    action,
+    id: knowledge.id,
+    approval_status: knowledge.approval_status,
+    is_stale: Number(knowledge.is_stale || 0) === 1,
+    knowledge,
+    sources,
+    error_code: gate.blocked ? gate.error_code : ''
+  }
 }
 
 export async function syncApprovedVisualDnaBundle(env, input = {}, actor = {}) {

@@ -8,6 +8,10 @@ const productMigrationPaths = [
   'apps/worker-api/migrations/20260612_product_core_ai_schema.sql',
   'docs/migrations/011_product_core_ai_schema.sql'
 ]
+const productGroupingMigrationPaths = [
+  'apps/worker-api/migrations/20260703_product_ai_knowledge_grouping.sql',
+  'docs/migrations/018_product_ai_knowledge_grouping.sql'
+]
 
 const chatMigrationPaths = [
   'apps/chat-worker-api/migrations/20260612_ai_answer_evidence.sql',
@@ -80,6 +84,15 @@ for (const relativePath of chatMigrationPaths) {
 const appSql = readFileSync(resolve(root, productMigrationPaths[0]), 'utf8')
 const docsSql = readFileSync(resolve(root, productMigrationPaths[1]), 'utf8')
 assert.equal(docsSql, appSql, 'docs migration must match app migration exactly')
+const groupingAppSql = readFileSync(resolve(root, productGroupingMigrationPaths[0]), 'utf8')
+const groupingDocsSql = readFileSync(resolve(root, productGroupingMigrationPaths[1]), 'utf8')
+const lowerGroupingSql = groupingAppSql.toLowerCase()
+assert.equal(groupingDocsSql, groupingAppSql, 'docs grouping migration must match app migration exactly')
+assertNoDestructiveSql(productGroupingMigrationPaths[0], groupingAppSql)
+assert.match(lowerGroupingSql, /alter table product_visual_dna add column knowledge_group_key text default ''/, 'grouping migration must add grouping key to visual DNA')
+assert.match(lowerGroupingSql, /alter table product_ai_jobs add column knowledge_group_key text default ''/, 'grouping migration must add grouping key to AI jobs')
+assert.match(lowerGroupingSql, /alter table product_knowledge add column knowledge_group_key text default ''/, 'grouping migration must add grouping key to Product Knowledge')
+assert.match(lowerGroupingSql, /alter table product_dna_knowledge_sync_state add column knowledge_group_key text default ''/, 'grouping migration must add grouping key to sync state')
 
 const chatSql = readFileSync(resolve(root, chatMigrationPaths[0]), 'utf8')
 const docsChatSql = readFileSync(resolve(root, chatMigrationPaths[1]), 'utf8')

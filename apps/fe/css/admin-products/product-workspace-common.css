@@ -1,0 +1,281 @@
+/* Owner chung cho trang Quan ly san pham. Layout theo breakpoint nam o hai file desktop/mobile. */
+body.product-page-admin-products .product-shell-content {
+  --product-page-gap: 10px;
+  --product-page-radius: 10px;
+  min-width: 0;
+}
+
+body.product-page-admin-products .product-page-head,
+body.product-page-admin-products .product-workspace-card,
+body.product-page-admin-products .variation-toolbar,
+body.product-page-admin-products .variation-tabs {
+  margin-bottom: var(--product-page-gap);
+}
+
+body.product-page-admin-products .product-workspace-card,
+body.product-page-admin-products .variation-card {
+  border-radius: var(--product-page-radius);
+}
+
+body.product-page-admin-products .product-list-heading {
+  display: flex;
+  width: 100%;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+body.product-page-admin-products .product-list-heading .card-title {
+  margin: 0;
+}
+
+body.product-page-admin-products #selectAllVarChk {
+  cursor: pointer;
+  transform: scale(1.15);
+}
+
+body.product-page-admin-products .variation-card {
+  overflow: hidden;
+}
+
+body.product-page-admin-products .variation-parent-row,
+body.product-page-admin-products .variation-child-row {
+  border-radius: 0;
+  background: transparent;
+}
+
+body.product-page-admin-products .variation-parent-row {
+  min-height: 44px;
+  cursor: pointer;
+}
+
+body.product-page-admin-products .variation-parent-row:hover,
+body.product-page-admin-products .variation-child-row:hover {
+  background: rgba(255, 255, 255, 0.03);
+}
+
+body.product-page-admin-products .variation-chip,
+body.product-page-admin-products .variation-map-code {
+  border-radius: 999px;
+  line-height: 1.5;
+  white-space: nowrap;
+}
+
+body.product-page-admin-products .variation-parent-meta {
+  row-gap: 6px;
+}
+
+body.product-page-admin-products .variation-action-btn,
+body.product-page-admin-products .btn-strong,
+body.product-page-admin-products .btn-soft,
+body.product-page-admin-products .btn-outline,
+body.product-page-admin-products .btn-danger-soft,
+body.product-page-admin-products .variation-status-tab,
+body.product-page-admin-products .publish-step-btn {
+  min-height: 40px;
+}
+
+body.product-page-admin-products .variation-expand-cell {
+  display: flex;
+  min-width: 40px;
+  min-height: 40px;
+  align-items: center;
+  justify-content: center;
+}
+
+body.product-page-admin-products .variation-loading,
+body.product-page-admin-products .variation-empty,
+body.product-page-admin-products .product-list-error,
+body.product-page-admin-products .publish-note {
+  line-height: 1.5;
+}
+
+body.product-page-admin-products .product-list-error {
+  padding: 24px;
+  color: #fca5a5;
+  font-weight: 700;
+  text-align: center;
+}
+
+body.product-page-admin-products a:focus-visible,
+body.product-page-admin-products button:focus-visible,
+body.product-page-admin-products input:focus-visible,
+body.product-page-admin-products select:focus-visible,
+body.product-page-admin-products textarea:focus-visible,
+body.product-page-admin-products [tabindex]:focus-visible {
+  outline: 2px solid #7aa7f8;
+  outline-offset: 2px;
+}
+
+body.product-page-admin-products .modal-backdrop.publish-modal {
+  z-index: 400;
+  background: rgba(0, 0, 0, 0.66);
+}
+
+body.product-page-admin-products #multiPublishModal .publish-panel {
+  display: flex;
+  overflow: hidden;
+  flex-direction: column;
+  background: var(--product-panel);
+}
+
+body.product-page-admin-products #multiPublishModal .modal-head,
+body.product-page-admin-products #multiPublishModal .modal-foot {
+  flex: 0 0 auto;
+}
+
+body.product-page-admin-products #multiPublishModal .modal-body {
+  min-height: 0;
+}
+
+body.product-page-admin-products .publish-steps {
+  display: flex;
+}
+
+body.product-page-admin-products .publish-step-btn {
+  display: flex;
+  min-width: 0;
+  flex: 1 1 0;
+  flex-direction: column;
+  align-items: flex-start;
+  justify-content: center;
+  gap: 2px;
+  border: 1px solid var(--product-border);
+  border-radius: 8px;
+  background: var(--product-panel-soft);
+  color: var(--product-muted);
+  cursor: pointer;
+  text-align: left;
+}
+
+body.product-page-admin-products .publish-step-btn strong {
+  max-width: 100%;
+  color: var(--product-text);
+}
+
+body.product-page-admin-products .publish-step-btn.is-active {
+  border-color: rgba(96, 165, 250, 0.72);
+  background: var(--product-primary-soft);
+}
+
+body.product-page-admin-products .publish-step-btn.is-active strong {
+  color: #dbeafe;
+}
+
+body.product-page-admin-products .publish-layout .publish-section {
+  order: initial;
+  border-color: var(--product-border);
+  background: var(--product-panel-soft);
+  color: var(--product-text);
+}
+
+body.product-page-admin-products .publish-section-title,
+body.product-page-admin-products .publish-field > span,
+body.product-page-admin-products .publish-source-list-title,
+body.product-page-admin-products .publish-ai-toggle,
+body.product-page-admin-products .publish-source-shop-card span,
+body.product-page-admin-products .publish-shop-option em,
+body.product-page-admin-products .publish-source-title,
+body.product-page-admin-products .publish-listing-title,
+body.product-page-admin-products .publish-ai-variant-card span,
+body.product-page-admin-products .publish-listing-extra span,
+body.product-page-admin-products .publish-attribute-list span {
+  color: var(--product-text);
+}
+
+body.product-page-admin-products .publish-targets label,
+body.product-page-admin-products .publish-source-shop-card,
+body.product-page-admin-products .publish-shop-option,
+body.product-page-admin-products .publish-source-card,
+body.product-page-admin-products .publish-listing-card,
+body.product-page-admin-products .publish-ai-panel,
+body.product-page-admin-products .publish-ai-variant-card,
+body.product-page-admin-products .publish-listing-extra > div,
+body.product-page-admin-products .publish-attribute-list,
+body.product-page-admin-products .publish-note {
+  border-color: var(--product-border);
+  background: var(--product-panel);
+  color: var(--product-text);
+}
+
+body.product-page-admin-products .publish-source-shop-card.active,
+body.product-page-admin-products .publish-source-card:has(.publish-source-listing:checked) {
+  border-color: rgba(96, 165, 250, 0.72);
+  background: var(--product-primary-soft);
+  box-shadow: inset 3px 0 0 var(--product-primary);
+}
+
+body.product-page-admin-products .publish-shop-option:has(input:disabled) {
+  background: rgba(148, 163, 184, 0.08);
+  opacity: 0.58;
+}
+
+body.product-page-admin-products .publish-source-shop-card strong,
+body.product-page-admin-products .publish-shop-option strong,
+body.product-page-admin-products .publish-ai-variant-card strong {
+  color: #93c5fd;
+}
+
+body.product-page-admin-products .publish-source-shop-card small,
+body.product-page-admin-products .publish-shop-option small,
+body.product-page-admin-products .publish-source-meta,
+body.product-page-admin-products .publish-listing-meta,
+body.product-page-admin-products .publish-listing-extra b,
+body.product-page-admin-products .publish-attribute-list b {
+  color: var(--product-muted);
+}
+
+body.product-page-admin-products .publish-targets input,
+body.product-page-admin-products .publish-shop-option input,
+body.product-page-admin-products .publish-source-card input,
+body.product-page-admin-products .publish-ai-toggle input {
+  accent-color: var(--product-primary);
+}
+
+body.product-page-admin-products .publish-field > input,
+body.product-page-admin-products .publish-field > textarea {
+  border-color: var(--product-border-strong);
+  background: var(--product-panel);
+  color: var(--product-text);
+}
+
+body.product-page-admin-products .publish-source-card img,
+body.product-page-admin-products .publish-listing-media img {
+  border-color: var(--product-border);
+  background: var(--product-panel-soft);
+}
+
+body.product-page-admin-products .publish-jump-button {
+  border-color: rgba(96, 165, 250, 0.42);
+  background: var(--product-primary-soft);
+  color: #bfdbfe;
+}
+
+body.product-page-admin-products .publish-status-chip.ok {
+  border-color: rgba(34, 197, 94, 0.28);
+  background: rgba(34, 197, 94, 0.15);
+  color: #86efac;
+}
+
+body.product-page-admin-products .publish-status-chip.warn,
+body.product-page-admin-products .publish-video-pill.missing {
+  border-color: rgba(245, 158, 11, 0.3);
+  background: rgba(245, 158, 11, 0.14);
+  color: #fcd34d;
+}
+
+body.product-page-admin-products .publish-video-pill,
+body.product-page-admin-products .publish-media-more {
+  border-color: rgba(96, 165, 250, 0.42);
+  background: var(--product-primary-soft);
+  color: #bfdbfe;
+}
+
+body.product-page-admin-products .publish-variant-table th,
+body.product-page-admin-products .publish-variant-table td {
+  border-color: var(--product-border);
+}
+
+body.product-page-admin-products .publish-modal-actions [hidden] {
+  display: none !important;
+}

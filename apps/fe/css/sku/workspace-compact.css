@@ -1,3 +1,5 @@
+/* Compact density helpers for SKU stock list. Do not own tablet/mobile layout. */
+
 .sku-management-card {
   padding: 11px 12px 12px !important;
   border-color: var(--product-border) !important;
@@ -44,18 +46,6 @@
   box-shadow: none !important;
 }
 
-.parent-product-header {
-  min-height: 54px !important;
-  padding: 7px 10px !important;
-  gap: 10px !important;
-}
-
-.parent-product-header img.responsive-img-parent {
-  width: 48px !important;
-  height: 48px !important;
-}
-
-.parent-product-header .responsive-info > div:nth-child(2),
 .stock-card-body h3 {
   color: var(--product-text) !important;
   font-size: 12.5px !important;
@@ -66,15 +56,6 @@
 .sku-desc-block {
   max-height: 34px !important;
   font-size: 10.5px !important;
-}
-
-.parent-product-header .responsive-stats > div:first-child {
-  font-size: 10px !important;
-}
-
-.parent-product-header .responsive-stats > div:last-child {
-  font-size: 17px !important;
-  font-variant-numeric: tabular-nums;
 }
 
 .sku-item-row.child-row {
@@ -186,58 +167,6 @@
   overflow: hidden !important;
 }
 
-.parent-product-header {
-  display: grid !important;
-  grid-template-columns: 26px minmax(260px, 430px) minmax(320px, 1fr) 156px !important;
-  align-items: center !important;
-  gap: 14px !important;
-  padding: 12px 14px !important;
-  background: var(--product-panel) !important;
-  border-bottom: 1px solid var(--product-border) !important;
-}
-
-.parent-product-header > div:nth-child(2) {
-  flex-direction: row !important;
-  align-items: center !important;
-  gap: 10px !important;
-  min-width: 0;
-}
-
-.parent-product-header > div:nth-child(2) > div:first-child {
-  flex-shrink: 0;
-}
-
-.parent-product-header img.responsive-img-parent {
-  width: 62px !important;
-  height: 62px !important;
-  border-radius: 7px !important;
-  border-width: 1px !important;
-}
-
-.parent-product-header .sku-gallery {
-  max-width: 330px;
-  padding: 0 !important;
-  gap: 5px !important;
-}
-
-.parent-product-header .sku-gallery img {
-  width: 38px !important;
-  height: 38px !important;
-  border-radius: 5px !important;
-}
-
-.parent-product-header .responsive-info {
-  min-width: 0 !important;
-  gap: 5px !important;
-}
-
-.parent-product-header .responsive-info > div:nth-child(2) {
-  max-width: 100%;
-  font-size: 15px !important;
-  line-height: 1.35 !important;
-  color: var(--product-text) !important;
-}
-
 .sku-desc-block {
   max-height: 42px !important;
   padding: 7px 9px !important;
@@ -247,30 +176,6 @@
 
 .sku-desc-block.expanded {
   max-height: 180px !important;
-}
-
-.parent-product-header > div:nth-child(4) {
-  justify-self: end;
-  align-items: stretch !important;
-  width: 156px;
-}
-
-.parent-product-header .responsive-stats {
-  width: 100% !important;
-  padding: 8px 10px !important;
-  border-radius: 7px !important;
-}
-
-.parent-product-header .responsive-stats > div:last-child {
-  font-size: 21px !important;
-}
-
-.parent-product-header .responsive-actions button {
-  width: 100%;
-  min-height: 34px;
-  padding: 0 10px !important;
-  border-radius: 7px !important;
-  font-size: 12px !important;
 }
 
 [id^="vars-"] {
@@ -381,16 +286,6 @@
     display: none !important;
   }
 
-  .parent-product-header {
-    grid-template-columns: 26px minmax(220px, 360px) 1fr !important;
-  }
-  .parent-product-header > div:nth-child(4) {
-    grid-column: 2 / -1;
-    justify-self: stretch;
-    width: auto;
-    display: grid !important;
-    grid-template-columns: 160px 1fr;
-  }
   .sku-item-row.child-row {
     grid-template-columns: 44px 1fr !important;
   }
@@ -406,17 +301,6 @@
   font-size: 13px !important;
 }
 
-.parent-product-header {
-  min-height: 54px !important;
-  padding: 7px 10px !important;
-}
-
-.parent-product-header img.responsive-img-parent {
-  width: 48px !important;
-  height: 48px !important;
-}
-
-.parent-product-header .responsive-info > div:nth-child(2),
 .stock-card-body h3 {
   font-size: 12.5px !important;
   font-weight: 700 !important;

@@ -1,4 +1,5 @@
 import { normalizeDnaVersion } from './product-core-visual-dna-core.js'
+import { resolveKnowledgeGrouping } from './product-knowledge-group-core.js'
 
 export const DEFAULT_PROVIDER_ORDER = ['gemini', 'chatgpt', 'claude']
 
@@ -80,6 +81,7 @@ export function buildProductAiJobSemanticIdempotencyKey(input = {}) {
   const sku = cleanText(input.sku, 160)
   const modelKey = cleanText(input.model_key || input.model, 160)
   const knowledgeType = cleanText(input.knowledge_type || input.type, 80).toLowerCase()
+  const grouping = resolveKnowledgeGrouping(input)
   const dnaIdentity = cleanText(
     input.source_visual_dna_id ?? input.visual_dna_id ?? input.dna_id,
     80
@@ -92,7 +94,8 @@ export function buildProductAiJobSemanticIdempotencyKey(input = {}) {
       'manual_trigger',
     80
   ).toLowerCase() || 'manual_trigger'
-  return `product-ai:${sku}:${modelKey}:${knowledgeType}:${dnaIdentity}:${triggerReason}`
+  const groupingIdentity = grouping.knowledge_group_key || `legacy:${sku}:${modelKey}`
+  return `product-ai:${groupingIdentity}:${knowledgeType}:${dnaIdentity}:${triggerReason}`
 }
 
 export function retryProviderOrder(value) {
@@ -175,6 +178,8 @@ export function publicJob(row = {}, includeLease = false) {
     next_retry_at: row.next_retry_at || null,
     source_visual_dna_id: row.source_visual_dna_id == null ? null : Number(row.source_visual_dna_id),
     dna_version: normalizeDnaVersion(row.dna_version) || cleanText(row.dna_version, 80),
+    knowledge_group_key: cleanText(row.knowledge_group_key, 320),
+    knowledge_group_scope: cleanText(row.knowledge_group_scope, 40),
     knowledge_id: row.knowledge_id == null ? null : Number(row.knowledge_id),
     created_by: row.created_by || '',
     created_at: row.created_at,

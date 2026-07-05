@@ -12,8 +12,11 @@ const docsMigration = read('docs/migrations/013_product_core_api_workflow.sql')
 const schemaMigration = read('apps/worker-api/migrations/20260612_product_core_ai_schema.sql')
 const autoflowMigration = read('apps/worker-api/migrations/20260701_product_dna_knowledge_autoflow.sql')
 const docsAutoflowMigration = read('docs/migrations/016_product_dna_knowledge_autoflow.sql')
+const groupingMigration = read('apps/worker-api/migrations/20260703_product_ai_knowledge_grouping.sql')
+const docsGroupingMigration = read('docs/migrations/018_product_ai_knowledge_grouping.sql')
 assert.equal(docsMigration, appMigration, 'docs migration must mirror app migration')
 assert.equal(docsAutoflowMigration, autoflowMigration, 'docs autoflow migration must mirror app migration')
+assert.equal(docsGroupingMigration, groupingMigration, 'docs grouping migration must mirror app migration')
 
 for (const sql of [appMigration, docsMigration]) {
   const lower = sql.toLowerCase()
@@ -33,6 +36,9 @@ assert.match(lowerAutoflow, /source_visual_dna_id integer/, 'autoflow migration 
 assert.match(lowerAutoflow, /source_dna_version text/, 'autoflow migration must add source_dna_version to knowledge')
 assert.match(lowerAutoflow, /is_stale integer not null default 0/, 'autoflow migration must add stale marker')
 assert.match(lowerAutoflow, /create table if not exists product_dna_knowledge_sync_state/, 'autoflow migration must add dna knowledge sync state')
+const lowerGrouping = groupingMigration.toLowerCase()
+assert.match(lowerGrouping, /knowledge_group_key text default ''/, 'grouping migration must persist canonical product grouping columns')
+assert.match(lowerGrouping, /idx_product_knowledge_grouping/, 'grouping migration must index Product Knowledge grouping lookups')
 
 const route = read('apps/worker-api/src/routes/product-core/index.js')
 for (const endpoint of [
@@ -56,9 +62,12 @@ assert.match(route, /product_core_auth_required/, 'Product Core routes must reje
 assert.match(route, /PRODUCT_CORE_VISUAL_DNA_SYNC_TOKEN/, 'ImageFlow sync must use a dedicated service token')
 assert.match(route, /getAdminUserFromRequest/, 'Product Knowledge UI writes must use admin auth')
 assert.match(route, /searchParams\.get\('stale'\)/, 'knowledge routes must pass stale filter through to Product Core')
+assert.match(route, /d1_capacity_blocked/, 'Product Core must map D1 capacity failures to a retryable fail-closed response')
 
 const core = read('apps/worker-api/src/core/products/product-core-workflow.js')
+const knowledgeInsertCore = read('apps/worker-api/src/core/products/product-core-knowledge-insert-core.js')
 const aiJobCore = read('apps/worker-api/src/core/products/product-ai-job-core.js')
+const fanoutCore = read('apps/worker-api/src/core/products/product-ai-job-fanout-core.js')
 const bundleFactCore = read('apps/worker-api/src/core/products/product-knowledge-fact-core.js')
 const bundleCore = read('apps/worker-api/src/core/products/product-core-visual-dna-bundle.js')
 const visualDnaCore = read('apps/worker-api/src/core/products/product-core-visual-dna-core.js')
@@ -79,14 +88,21 @@ for (const token of [
   'approved_verbatim_type_not_supported',
   'source_dna_version',
   'is_stale',
+  'knowledge_group_key',
+  'knowledge_group_scope',
   'product_dna_knowledge_sync_state'
 ]) {
   assert(core.includes(token), `core workflow missing ${token}`)
 }
 
 assert.match(core, /normalizeDnaVersion/, 'Core workflow must normalize dna-vN versions from ImageFlow')
-assert.match(core, /fanOutKnowledgeJobsForDna/, 'Core workflow must auto fan-out Product AI jobs after DNA sync')
+assert.match(fanoutCore, /fanOutKnowledgeJobsForDna/, 'Product AI fanout helper must own the DNA auto-fanout lane')
+assert.match(core, /insertProductKnowledgeDraft/, 'Core workflow must route Product Knowledge inserts through the dedicated insert owner')
+assert.match(knowledgeInsertCore, /COALESCE\(MAX\(knowledge_version\), 0\) \+ 1/, 'knowledge insert core must allocate the next knowledge version from D1')
+assert.match(knowledgeInsertCore, /UNIQUE constraint failed: product_knowledge\.product_key, product_knowledge\.locale, product_knowledge\.knowledge_version/, 'knowledge insert core must detect version-collision retries')
+assert.match(knowledgeInsertCore, /collision_retries/, 'knowledge insert core must surface insert retry count for diagnostics')
 assert.match(aiJobCore, /requeueExistingFailedJob/, 'Product AI job core must support retrying failed idempotent jobs')
+assert.match(aiJobCore, /knowledge_group_key_required/, 'Product AI job core must fail-close when canonical grouping is unresolved')
 assert.match(backfillCore, /listApprovedVisualDnaBackfillCandidates/, 'Backfill core must expose approved DNA candidate listing')
 assert.match(backfillCore, /backfillApprovedVisualDnaKnowledge/, 'Backfill core must expose approved DNA backfill lane')
 assert.match(backfillCore, /backfill_scope_required/, 'Backfill core must protect broad writeback behind explicit scope or confirm_all')
@@ -100,7 +116,7 @@ assert.match(groundingBackfillCore, /visual_dna_grounding_backfilled/, 'Groundin
 assert.match(groundingBackfillCore, /source_asset_fetch_failed|source_asset_fetch_upstream_failed/, 'Grounding backfill core must surface fetch failures explicitly')
 assert.match(visualDnaCore, /approved_by && input\.approved_at \? 'approved'/, 'ImageFlow approved_by/approved_at payload must imply approved status')
 assert.match(visualDnaCore, /reference_images/, 'ImageFlow reference_images must be preserved in visual DNA payload')
-assert.match(core, /new Set\(\['installation', 'wiring_diagram'\]\)/, 'approved_verbatim must be limited to installation and wiring_diagram')
+assert.match(core, /new Set\(\['installation', 'wiring_diagram', 'safety_warning'\]\)/, 'approved_verbatim must include safety_warning exact guidance')
 assert.match(core, /bundle_contents/, 'Product Core workflow must support bundle_contents facts')
 assert.match(core, /transitionKnowledge\(env, id, \['draft'\], 'pending_review'/, 'submit review must start from draft')
 assert.match(core, /transitionKnowledge\(env, id, \['pending_review'\], 'approved'/, 'approve must start from pending_review')
@@ -117,7 +133,10 @@ assert.match(bundleCore, /original_wiring_image/, 'Original wiring images must b
 assert.match(bundleCore, /ai_reference_diagram/, 'AI-redrawn diagrams must be marked as reference assets')
 assert.match(bundleCore, /submitProductKnowledgeReview/, 'Approved bundled Knowledge must go through review state machine')
 assert.match(bundleCore, /approveProductKnowledge/, 'Approved bundled Knowledge must use approve transition')
-assert.match(bundleCore, /BUNDLE_TYPES = new Set\(\['installation', 'wiring_diagram'\]\)/, 'Bundled approved-verbatim Knowledge must be limited to installation/wiring diagrams')
+assert.match(bundleCore, /BUNDLE_TYPES = new Set\(\['usage', 'compatibility', 'installation', 'wiring_diagram', 'safety_warning', 'faq', 'troubleshooting'\]\)/, 'Visual DNA bundle sync must accept all Knowledge Hub types')
+assert.match(bundleCore, /explicitTrue\(item\.approved_verbatim\)/, 'Visual DNA bundle sync must require explicit approved_verbatim true')
+assert.doesNotMatch(bundleCore, /approved_verbatim:\s*item\.approved_verbatim\s*!==\s*false/, 'Visual DNA bundle sync must not fail open approved_verbatim')
+assert.match(bundleCore, /knowledge_auto_publish_blocked/, 'Visual DNA bundle sync must audit blocked auto-publish attempts')
 assert.match(route, /syncApprovedVisualDnaBundle/, 'Visual DNA sync route must call bundle-aware handler')
 assert.match(route, /knowledgeSourcesMatch/, 'Product Knowledge route must expose source assets')
 assert.match(route, /visualDnaGroundingIdFromPath/, 'Product Core route must keep grounding path parser guard')
@@ -204,5 +223,39 @@ assert.deepEqual(
   { ok: false, error: 'visual_dna_not_found' },
   'Grounding route should not fall through to endpoint_not_supported'
 )
+
+const d1FullDb = {
+  prepare() {
+    throw new Error('D1_ERROR: database or disk is full')
+  }
+}
+const capacityResponse = await handleProductCore(
+  new Request('https://worker.local/api/product-core/visual-dna/sync', {
+    method: 'POST',
+    headers: {
+      Authorization: testSyncAuthorization,
+      'Content-Type': 'application/json'
+    },
+    body: JSON.stringify({
+      sku: 'CAPACITY-SKU',
+      model_key: 'default',
+      dna_version: 'dna-v1',
+      approved_by: 'imageflow',
+      approved_at: '2026-07-04T00:00:00.000Z',
+      visual_dna: { product_name: 'Capacity test' }
+    })
+  }),
+  {
+    PRODUCT_CORE_VISUAL_DNA_SYNC_TOKEN: testSyncCredential,
+    DB: d1FullDb
+  },
+  {},
+  async () => null
+)
+const capacityBody = await capacityResponse.json()
+assert.equal(capacityResponse.status, 503, 'D1 capacity should block Product Core writes with 503')
+assert.equal(capacityBody.error, 'd1_capacity_blocked')
+assert.equal(capacityBody.error_code, 'd1_capacity_blocked')
+assert.equal(capacityBody.retryable, true)
 
 writeLine('Product Core workflow smoke passed')

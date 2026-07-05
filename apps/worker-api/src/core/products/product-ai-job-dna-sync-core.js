@@ -29,6 +29,8 @@ export async function upsertDnaKnowledgeSyncState(env, row = {}) {
   const modelKey = cleanText(row.model_key, 160)
   const dnaVersion = normalizeDnaVersion(row.dna_version)
   const knowledgeType = cleanText(row.knowledge_type, 80).toLowerCase()
+  const knowledgeGroupKey = cleanText(row.knowledge_group_key, 320)
+  const knowledgeGroupScope = cleanText(row.knowledge_group_scope, 40)
   const aiJobId = cleanText(row.ai_job_id, 160)
   const knowledgeId = row.knowledge_id == null ? null : Number(row.knowledge_id)
   const status = cleanText(row.status || 'pending', 80)
@@ -42,20 +44,24 @@ export async function upsertDnaKnowledgeSyncState(env, row = {}) {
     await env.DB.prepare(`
       UPDATE product_dna_knowledge_sync_state
       SET ai_job_id = ?, knowledge_id = COALESCE(?, knowledge_id), status = ?,
+          knowledge_group_key = ?, knowledge_group_scope = ?,
           updated_at = datetime('now', '+7 hours')
       WHERE id = ?
-    `).bind(aiJobId, knowledgeId, status, Number(existing.id)).run()
+    `).bind(aiJobId, knowledgeId, status, knowledgeGroupKey, knowledgeGroupScope, Number(existing.id)).run()
     return
   }
   await env.DB.prepare(`
     INSERT INTO product_dna_knowledge_sync_state
-      (sku, model_key, dna_version, knowledge_type, ai_job_id, knowledge_id, status, created_at, updated_at)
-    VALUES (?, ?, ?, ?, ?, ?, ?, datetime('now', '+7 hours'), datetime('now', '+7 hours'))
+      (sku, model_key, dna_version, knowledge_type, knowledge_group_key, knowledge_group_scope,
+       ai_job_id, knowledge_id, status, created_at, updated_at)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, datetime('now', '+7 hours'), datetime('now', '+7 hours'))
   `).bind(
     sku,
     modelKey,
     dnaVersion,
     knowledgeType,
+    knowledgeGroupKey,
+    knowledgeGroupScope,
     aiJobId,
     knowledgeId,
     status
@@ -71,7 +77,7 @@ export async function stalePreviousKnowledgeState(env, visualDna, knowledgeType,
       ON knowledge.id = sync.knowledge_id
     WHERE sync.sku = ? AND sync.model_key = ? AND sync.knowledge_type = ?
       AND sync.dna_version <> ?
-      AND sync.status NOT IN ('stale', 'approved', 'rejected')
+      AND (sync.status NOT IN ('stale', 'rejected') OR knowledge.approval_status = 'approved')
     ORDER BY sync.id DESC
   `).bind(
     cleanText(visualDna?.sku, 160),
@@ -96,13 +102,15 @@ export async function stalePreviousKnowledgeState(env, visualDna, knowledgeType,
       summary.canceled_stale += Number(canceled?.meta?.changes || 0)
     }
     const approvalStatus = cleanText(row.approval_status, 40)
-    if (row.knowledge_id && ['draft', 'pending_review'].includes(approvalStatus)) {
+    let markedStale = false
+    if (row.knowledge_id && ['draft', 'pending_review', 'approved'].includes(approvalStatus)) {
       const stale = await env.DB.prepare(`
         UPDATE product_knowledge
         SET is_stale = 1, stale_reason = 'dna_version_changed', updated_at = datetime('now', '+7 hours')
-        WHERE id = ? AND approval_status IN ('draft', 'pending_review')
+        WHERE id = ? AND approval_status IN ('draft', 'pending_review', 'approved')
       `).bind(Number(row.knowledge_id)).run()
       if (Number(stale?.meta?.changes || 0) === 1) {
+        markedStale = true
         summary.stale_marked += 1
         await recordProductEvent(env, {
           product_key: cleanText(visualDna?.product_key, 300),
@@ -126,7 +134,7 @@ export async function stalePreviousKnowledgeState(env, visualDna, knowledgeType,
       SET status = ?, updated_at = datetime('now', '+7 hours')
       WHERE id = ?
     `).bind(
-      ['approved', 'rejected'].includes(approvalStatus) ? approvalStatus : 'stale',
+      approvalStatus === 'rejected' && !markedStale ? 'rejected' : 'stale',
       Number(row.id)
     ).run()
   }

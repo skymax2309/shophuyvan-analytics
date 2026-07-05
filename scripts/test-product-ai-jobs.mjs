@@ -28,9 +28,12 @@ const autoflowMigration = read('apps/worker-api/migrations/20260701_product_dna_
 const docsAutoflowMigration = read('docs/migrations/016_product_dna_knowledge_autoflow.sql')
 const semanticIdempotencyMigration = read('apps/worker-api/migrations/20260702_product_ai_job_semantic_idempotency.sql')
 const docsSemanticIdempotencyMigration = read('docs/migrations/017_product_ai_job_semantic_idempotency.sql')
+const groupingMigration = read('apps/worker-api/migrations/20260703_product_ai_knowledge_grouping.sql')
+const docsGroupingMigration = read('docs/migrations/018_product_ai_knowledge_grouping.sql')
 assert.equal(docsMigration, appMigration, 'docs migration must mirror app migration')
 assert.equal(docsAutoflowMigration, autoflowMigration, 'docs autoflow migration must mirror app migration')
 assert.equal(docsSemanticIdempotencyMigration, semanticIdempotencyMigration, 'docs semantic idempotency migration must mirror app migration')
+assert.equal(docsGroupingMigration, groupingMigration, 'docs grouping migration must mirror app migration')
 
 const lowerSql = appMigration.toLowerCase()
 assert.match(lowerSql, /create table if not exists product_ai_jobs/, 'migration must create Product Core AI jobs')
@@ -48,6 +51,11 @@ const lowerSemanticIdempotency = semanticIdempotencyMigration.toLowerCase()
 assert.match(lowerSemanticIdempotency, /alter table product_ai_jobs add column semantic_idempotency_key text default ''/, 'semantic idempotency migration must add semantic key column')
 assert.match(lowerSemanticIdempotency, /create unique index if not exists uq_product_ai_jobs_semantic_active/, 'semantic idempotency migration must add active-only unique index')
 assert.match(lowerSemanticIdempotency, /status in \('queued', 'running', 'completing'\)/, 'semantic idempotency migration must scope dedupe to active jobs only')
+const lowerGrouping = groupingMigration.toLowerCase()
+assert.match(lowerGrouping, /alter table product_visual_dna add column knowledge_group_key text default ''/, 'grouping migration must persist canonical grouping on visual DNA')
+assert.match(lowerGrouping, /alter table product_ai_jobs add column knowledge_group_key text default ''/, 'grouping migration must persist canonical grouping on AI jobs')
+assert.match(lowerGrouping, /alter table product_knowledge add column knowledge_group_key text default ''/, 'grouping migration must persist canonical grouping on Product Knowledge')
+assert.match(lowerGrouping, /idx_product_dna_knowledge_sync_state_grouping/, 'grouping migration must index sync-state grouping lookups')
 
 const route = read('apps/worker-api/src/routes/product-core/index.js')
 for (const endpoint of [
@@ -69,6 +77,7 @@ const contextCore = read('apps/worker-api/src/core/products/product-ai-job-conte
 const auditCore = read('apps/worker-api/src/core/products/product-ai-job-audit.js')
 const dnaSyncCore = read('apps/worker-api/src/core/products/product-ai-job-dna-sync-core.js')
 const backfillCore = read('apps/worker-api/src/core/products/product-ai-job-backfill-core.js')
+const fanoutCore = read('apps/worker-api/src/core/products/product-ai-job-fanout-core.js')
 const groundingBackfillCore = read('apps/worker-api/src/core/products/visual-dna-grounding-backfill.js')
 const monitorCore = read('apps/worker-api/src/core/products/product-ai-job-monitor.js')
 const runnerCore = read('D:/ImageFlow/pipeline_helpers/core/prompt_core/product_knowledge_job_runner.py')
@@ -82,16 +91,22 @@ for (const token of [
   "approval_status: 'draft'",
   'source_visual_dna_id',
   'source_dna_version',
+  'knowledge_group_key',
+  'knowledge_group_scope',
   'grounding_dry_run_summary',
   'grounding_audit',
-  'semantic_idempotency_key'
+  'semantic_idempotency_key',
+  'knowledge_group_key_required'
 ]) {
   assert(core.includes(token), `Product AI job core missing ${token}`)
 }
+assert.match(fanoutCore, /fanOutKnowledgeJobsForDna/, 'fanout helper must own the DNA auto-fanout lane')
+assert.match(fanoutCore, /if \(options\.knowledge_review_required\)/, 'DNA fan-out must only stale previous knowledge when important parts changed')
 assert.match(dnaSyncCore, /AUTO_FANOUT_KNOWLEDGE_TYPES/, 'DNA sync helper must own the auto fan-out type list')
 assert.match(dnaSyncCore, /product-ai:dna-fanout/, 'DNA sync helper must own the dna fan-out idempotency key format')
 assert.match(dnaSyncCore, /canceled_stale/, 'DNA sync helper must cancel stale queued or running jobs')
 assert.match(dnaSyncCore, /knowledge_stale_marked/, 'DNA sync helper must mark stale knowledge when a new version arrives')
+assert.match(dnaSyncCore, /approval_status IN \('draft', 'pending_review', 'approved'\)/, 'DNA sync helper must stale approved knowledge when important parts change')
 assert.match(backfillCore, /product_visual_dna AS visual/, 'Backfill core must scan approved visual DNA rows')
 assert.match(backfillCore, /sync_counts AS/, 'Backfill core must aggregate sync-state counts before applying limit')
 assert.match(backfillCore, /COALESCE\(sync_counts\.synced_types, 0\) < \$\{AUTO_FANOUT_KNOWLEDGE_TYPES\.length\}/, 'Backfill core must apply limit to unsynced latest DNA rows')
@@ -107,7 +122,7 @@ assert.match(groundingBackfillCore, /inferImageDescriptorFromBytes/, 'Grounding 
 assert.match(contextCore, /product_context_fallback/, 'AI job source context must allow visual-DNA fallback when Product Master rows are missing')
 assert.match(contextCore, /fallback_visual_dna_only/, 'AI job source context must tag fallback Product context from Visual DNA')
 assert.match(contextCore, /liveGroundingForJob/, 'Product AI job context must expose live grounding re-check helper for claim-time gate')
-assert.match(core, /failed = 0/, 'DNA fan-out summary must count failed child job creations')
+assert.match(fanoutCore, /failed = 0/, 'DNA fan-out summary must count failed child job creations')
 assert.match(payloadCore, /DEFAULT_PROVIDER_ORDER = \['gemini', 'chatgpt', 'claude'\]/, 'Product Core AI jobs must default to the live Gemini-first provider order')
 assert.match(payloadCore, /buildProductAiJobSemanticIdempotencyKey/, 'payload helper must own semantic idempotency key builder')
 assert.match(payloadCore, /buildGroundingAuditSnapshot/, 'payload helper must own redacted grounding audit snapshot builder')
@@ -116,7 +131,7 @@ assert.match(monitorCore, /failed_dna_superseded/, 'monitor helper must track fa
 assert.match(monitorCore, /failed_dna_revoked/, 'monitor helper must track failed_dna_revoked')
 assert.match(monitorCore, /failed_hash_mismatch/, 'monitor helper must track failed_hash_mismatch')
 assert.match(core, /uq_product_ai_jobs_semantic_active/, 'AI job core must create the active-only semantic idempotency index')
-assert.match(core, /retry_failed: true/, 'DNA fan-out must allow requeue of failed idempotent jobs')
+assert.match(fanoutCore, /retry_failed: true/, 'DNA fan-out must allow requeue of failed idempotent jobs')
 assert.match(core, /existingStatus === 'done'/, 'AI job creation must inspect completed jobs when retry_failed is enabled')
 assert.match(core, /requeuePlaceholderDoneJob/, 'AI job creation must requeue placeholder completed jobs instead of treating them as terminal idempotent success')
 assert.match(auditCore, /retryProviderOrder/, 'Failed retries must refresh stale provider ordering before requeue')
@@ -136,7 +151,6 @@ assert.match(core, /status = 'completing'/, 'completion must acquire an atomic m
 assert.match(core, /lease_token = \?/, 'runner writes must verify lease ownership')
 assert.match(core, /result_invalid/, 'invalid AI output must not create Product Knowledge')
 assert.match(core, /knowledge_materialization_failed/, 'materialization failures must close the lease')
-assert.match(core, /fanOutKnowledgeJobsForDna/, 'AI job core must expose DNA fan-out lane')
 assert.match(auditCore, /existingKnowledgeForJob/, 'AI job core must dedupe draft materialization by source visual DNA')
 assert.match(core, /product_dna_knowledge_sync_state/, 'AI job core must update dna knowledge sync state')
 assert.match(runnerCore, /failed_hash_mismatch/, 'ImageFlow runner must surface hash mismatch as a dedicated fail code')
@@ -257,6 +271,32 @@ assert.equal(revokedAlert?.triggered, false, 'monitor alert must stay off when r
 assert.equal(hashAlert?.triggered, true, 'monitor alert must trigger when hash mismatch ratio exceeds 3x baseline')
 assert.equal(allowlistAlert?.triggered, true, 'monitor alert must trigger when dry-run reject ratio exceeds 3x baseline')
 
+const groupedSemanticKey = buildProductAiJobSemanticIdempotencyKey({
+  sku: 'K189_BLUE',
+  model_key: 'K189-BLUE',
+  knowledge_type: 'usage',
+  knowledge_group_key: 'product:lazada:kinhdoanhonlinegiasoc@gmail.com:1463840979',
+  source_visual_dna_id: 52,
+  trigger_reason: 'approved_dna_backfill'
+})
+assert.equal(
+  groupedSemanticKey,
+  'product-ai:product:lazada:kinhdoanhonlinegiasoc@gmail.com:1463840979:usage:52:approved_dna_backfill',
+  'semantic idempotency must prefer canonical product grouping over SKU/model fallback'
+)
+const legacySemanticKey = buildProductAiJobSemanticIdempotencyKey({
+  sku: 'K189_BLUE',
+  model_key: 'K189-BLUE',
+  knowledge_type: 'usage',
+  source_visual_dna_id: 52,
+  trigger_reason: 'approved_dna_backfill'
+})
+assert.equal(
+  legacySemanticKey,
+  'product-ai:legacy:K189_BLUE:K189-BLUE:usage:52:approved_dna_backfill',
+  'semantic idempotency must keep an explicit legacy fallback when canonical grouping is unavailable'
+)
+
 assert.equal(isPlaceholderText('missing'), true, 'payload helper must detect placeholder-only text')
 assert.equal(isPlaceholderText('Thieu du lieu lap dat trong anh nguon.'), false, 'payload helper must not reject explanatory missing-data prose')
 assert.equal(
@@ -298,8 +338,8 @@ const semanticKey = buildProductAiJobSemanticIdempotencyKey({
 })
 assert.equal(
   semanticKey,
-  'product-ai:SKU-01:MODEL-01:usage:77:dna_updated_auto',
-  'semantic idempotency key must be deterministic per sku/model/type/dna/trigger'
+  'product-ai:legacy:SKU-01:MODEL-01:usage:77:dna_updated_auto',
+  'semantic idempotency key must keep deterministic legacy fallback when canonical grouping is missing'
 )
 
 const pngDescriptor = inferImageDescriptorFromBytes(Uint8Array.from([

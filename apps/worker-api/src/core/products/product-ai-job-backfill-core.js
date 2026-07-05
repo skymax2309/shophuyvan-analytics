@@ -1,5 +1,6 @@
 import { AUTO_FANOUT_KNOWLEDGE_TYPES } from './product-ai-job-dna-sync-core.js'
-import { ensureProductAiJobSchema, fanOutKnowledgeJobsForDna } from './product-ai-job-core.js'
+import { ensureProductAiJobSchema } from './product-ai-job-core.js'
+import { fanOutKnowledgeJobsForDna } from './product-ai-job-fanout-core.js'
 import { knowledgeDraftLooksPlaceholder } from './product-ai-job-payload.js'
 import { normalizeDnaVersion } from './product-core-visual-dna-core.js'
 

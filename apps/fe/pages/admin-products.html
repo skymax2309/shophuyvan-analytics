@@ -4,6 +4,7 @@
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <meta name="theme-color" content="#071321">
+<link rel="icon" href="data:,">
 <title>Quản lý Sản phẩm & SKU</title>
 <link rel="stylesheet" href="../css/admin/admin.css">
 <link rel="stylesheet" href="../css/theme/shophuyvan-design-tokens.css?v=ui-phase0-20260628">
@@ -12,6 +13,9 @@
 <link rel="stylesheet" href="../css/admin-products/workspace.css?v=product-core-20260630a">
 <link rel="stylesheet" href="../css/product-ui/product-shell.css?v=product-core-20260630b">
 <link rel="stylesheet" href="../css/product-ui/product-hardening.css?v=product-core-20260630c">
+<link rel="stylesheet" href="../css/admin-products/product-workspace-common.css?v=product-ux-20260704a">
+<link rel="stylesheet" href="../css/admin-products/product-workspace-mobile.css?v=product-ux-20260704a">
+<link rel="stylesheet" href="../css/admin-products/product-workspace-desktop.css?v=product-ux-20260704a">
 <script src="../js/auth/auth-guard.js?v=account-widget-20260504"></script>
 </head>
 <body class="shv-workspace-page shv-product-workspace-page product-page product-page-admin-products" data-shell-page="admin-products">
@@ -38,10 +42,10 @@
     <div id="tab-variations" class="tab-pane active">
     <div class="card product-workspace-card">
       <div class="admin-action-row">
-        <div style="display:flex; align-items:center; gap:16px; flex-wrap:wrap;">
-            <div class="card-title" style="margin:0">Kết nối SKU đa sàn</div>
+        <div class="product-list-heading">
+            <div class="card-title">Kết nối SKU đa sàn</div>
             <label class="select-page-control">
-                <input type="checkbox" id="selectAllVarChk" onchange="toggleAllVarCheck(this.checked)" style="transform:scale(1.2); cursor:pointer;">
+                <input type="checkbox" id="selectAllVarChk" onchange="toggleAllVarCheck(this.checked)">
                 Chọn tất cả trang này
             </label>
         </div>
@@ -60,8 +64,7 @@
           </select>
           <input type="hidden" id="var_filter_status" value="">
           
-          <input id="var_search" type="search" placeholder="Tìm SKU, tên sản phẩm..." oninput="renderVariations()"
-            style="width:260px">
+          <input id="var_search" type="search" placeholder="Tìm SKU, tên sản phẩm..." oninput="renderVariations()">
         </div>
         <div class="action-group">
           <button id="btnBulkCopyToWarehouse" class="btn-soft" style="display:none" onclick="copySelectedToWarehouse()">
@@ -75,16 +78,16 @@
       </div>
 
       <div class="variation-tabs">
-        <button class="variation-status-tab active" onclick="switchVariationStatusTab('', this)">Tất cả sản phẩm</button>
-        <button class="variation-status-tab" onclick="switchVariationStatusTab('UNMAPPED', this)">Chưa liên kết SKU</button>
-        <button class="variation-status-tab" onclick="switchVariationStatusTab('MAPPED', this)">Đã liên kết SKU</button>
+        <button class="variation-status-tab active" onclick="switchVariationStatusTab('', this)">Tất cả</button>
+        <button class="variation-status-tab" onclick="switchVariationStatusTab('UNMAPPED', this)">Chưa liên kết</button>
+        <button class="variation-status-tab" onclick="switchVariationStatusTab('MAPPED', this)">Đã liên kết</button>
       </div>
 
       <div id="var-list-wrapper">
-        <p style="text-align:center;color:#888;padding:40px">Bấm vào tab để tải dữ liệu</p>
+        <p class="variation-loading">Đang tải dữ liệu sản phẩm...</p>
       </div>
       
-      <div id="varPaginationWrap" style="display:flex; justify-content:center; align-items:center; gap:10px; margin-top:20px; padding-bottom:10px; width:100%;"></div>
+      <div id="varPaginationWrap"></div>
 
     </div>
   </div>
@@ -147,7 +150,7 @@
   </div>
   
     <div id="tab-shops-slot"></div>
-
+    </main>
   </div>
 </div>
 
@@ -173,25 +176,43 @@
      2. admin managers — phụ thuộc utils
      3. admin/main — phụ thuộc tất cả (init cuối cùng)
 ═══════════════════════════════════════════════════════ -->
-<div id="multiPublishModal" class="modal-backdrop publish-modal">
+<div id="multiPublishModal" class="modal-backdrop publish-modal" role="dialog" aria-modal="true" aria-labelledby="multiPublishTitle">
   <div class="modal-panel publish-panel">
     <div class="modal-head">
       <div>
-        <h3 class="publish-modal-title">Đăng sản phẩm đa sàn</h3>
+        <h3 id="multiPublishTitle" class="publish-modal-title">Đăng sản phẩm đa sàn</h3>
         <div class="publish-modal-subtitle">Tạo bài đăng nháp gồm tên, mô tả, ảnh, phân loại, giá, tồn kho và shop đích.</div>
       </div>
-      <button type="button" class="product-modal-close" onclick="closeMultiPublishDraft()">&times;</button>
+      <button type="button" class="product-modal-close" onclick="closeMultiPublishDraft()" aria-label="Đóng cửa sổ đăng bài">&times;</button>
     </div>
     <div class="modal-body">
-      <div class="publish-steps">
-        <div><strong>1. Sàn đăng</strong><span>Chọn sàn đích</span></div>
-        <div><strong>2. Shop đăng</strong><span>Chọn shop nhận bài</span></div>
-        <div><strong>3. Sản phẩm</strong><span><b id="multiPublishCount">0</b> SKU đã chọn</span></div>
-        <div><strong>4. Nội dung</strong><span>Kiểm tra trước khi lưu</span></div>
+      <div class="publish-steps" role="tablist" aria-label="Các bước tạo bản nháp">
+        <button type="button" class="publish-step-btn is-active" data-publish-step="1" role="tab" aria-controls="publishStepSource" aria-selected="true">
+          <strong>1. Sản phẩm</strong><span><b id="multiPublishCount">0</b> SKU đã chọn</span>
+        </button>
+        <button type="button" class="publish-step-btn" data-publish-step="2" role="tab" aria-controls="publishStepTargets" aria-selected="false" tabindex="-1">
+          <strong>2. Shop đăng</strong><span>Chọn nơi nhận bài</span>
+        </button>
+        <button type="button" class="publish-step-btn" data-publish-step="3" role="tab" aria-controls="publishStepContent" aria-selected="false" tabindex="-1">
+          <strong>3. Nội dung</strong><span>Kiểm tra và lưu</span>
+        </button>
       </div>
 
       <div class="publish-layout">
-        <section class="publish-section">
+        <section id="publishStepSource" class="publish-section is-active" data-publish-step-panel="1" role="tabpanel">
+          <div class="publish-section-title">Nguồn lấy thông tin bài đăng</div>
+          <div id="publishSourceShopList" class="publish-shop-list">
+            <div class="publish-note">Tick SKU để hiện shop nguồn.</div>
+          </div>
+          <label class="publish-field publish-source-search">
+            <span>Tìm bài đăng trong shop nguồn</span>
+            <input id="publishSourceSearchInput" type="search" placeholder="Tìm tên sản phẩm, SKU, mã bài đăng..." oninput="onPublishSourceSearchInput()">
+          </label>
+          <div id="publishSelectedList" class="publish-selected-list"></div>
+          <div id="publishSourceSummary" class="publish-note">Chọn bài đăng nguồn bên trên để lấy tên, mô tả, ảnh và video.</div>
+        </section>
+
+        <section id="publishStepTargets" class="publish-section" data-publish-step-panel="2" role="tabpanel" aria-hidden="true">
           <div class="publish-section-title">Sàn và shop đích</div>
           <div class="publish-targets">
             <label><input type="checkbox" class="publish-target" value="shopee" checked onchange="onPublishTargetPlatformChange()"> Shopee</label>
@@ -208,20 +229,7 @@
           <div id="publishDraftSummary" class="publish-note">Đang chờ chọn SKU từ danh sách kết nối đa sàn.</div>
         </section>
 
-        <section class="publish-section">
-          <div class="publish-section-title">Nguồn lấy thông tin bài đăng</div>
-          <div id="publishSourceShopList" class="publish-shop-list">
-            <div class="publish-note">Tick SKU để hiện shop nguồn.</div>
-          </div>
-          <label class="publish-field publish-source-search">
-            <span>Tìm bài đăng trong shop nguồn</span>
-            <input id="publishSourceSearchInput" type="search" placeholder="Tìm tên sản phẩm, SKU, mã bài đăng..." oninput="onPublishSourceSearchInput()">
-          </label>
-          <div id="publishSelectedList" class="publish-selected-list"></div>
-          <div id="publishSourceSummary" class="publish-note">Chọn bài đăng nguồn bên trên để lấy tên, mô tả, ảnh và video.</div>
-        </section>
-
-        <section class="publish-section publish-editor">
+        <section id="publishStepContent" class="publish-section publish-editor" data-publish-step-panel="3" role="tabpanel" aria-hidden="true">
           <div class="publish-section-title">Nội dung bài đăng</div>
           <div id="publishPreviewStatus" class="publish-note">Preview sẽ tự lấy mô tả, ảnh và video đã đồng bộ từ API nếu có.</div>
           <div class="publish-ai-panel">
@@ -273,11 +281,12 @@
         </section>
       </div>
     </div>
-    <div class="modal-foot">
-      <button class="btn-outline" onclick="closeMultiPublishDraft()">Đóng</button>
+    <div class="modal-foot publish-modal-actions">
+      <button type="button" class="btn-outline publish-close-action" onclick="closeMultiPublishDraft()">Đóng</button>
+      <button id="btnPublishStepBack" type="button" class="btn-outline publish-step-back" hidden>Quay lại</button>
+      <button id="btnPublishStepNext" type="button" class="btn-strong publish-step-next" hidden>Tiếp tục</button>
       <button id="btnSavePublishDraft" class="btn-strong" onclick="saveMultiPublishDraft()">Tạo bản nháp</button>
     </div>
-    </main>
   </div>
 </div>
 
@@ -308,6 +317,7 @@
 <script src="../js/admin/shops/shop-runner-helper.js?v=runner-diagnostic-20260624a"></script>
 <script src="../js/admin/shops/shop-api-actions.js?v=runner-diagnostic-20260519"></script>
 <script src="../js/features/admin-products/admin-products-inline-1.js?v=product-workspace-20260612a"></script>
+<script src="../js/features/admin-products/publish-step-nav.js?v=product-ux-20260704a"></script>
 
 </body>
 </html>

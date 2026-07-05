@@ -1,12 +1,8 @@
 import {
   createProductKnowledge,
+  getVisualDnaById,
 } from './product-core-workflow.js'
-import { recordProductEvent } from './product-core-event-core.js'
 import {
-  AUTO_FANOUT_KNOWLEDGE_TYPES,
-  autofanoutEnabled,
-  buildDnaFanoutIdempotencyKey,
-  stalePreviousKnowledgeState,
   syncStateStatusFromJob,
   upsertDnaKnowledgeSyncState
 } from './product-ai-job-dna-sync-core.js'
@@ -16,7 +12,6 @@ import {
   buildGroundingAuditSnapshot,
   buildProductAiJobSemanticIdempotencyKey,
   cleanText,
-  DEFAULT_PROVIDER_ORDER,
   isoNow,
   jobId,
   jsonText,
@@ -27,6 +22,7 @@ import {
   safeRunnerResult,
   validGeneratedResult
 } from './product-ai-job-payload.js'
+import { resolveKnowledgeGrouping } from './product-knowledge-group-core.js'
 import {
   liveGroundingForJob,
   sourceContext
@@ -88,6 +84,8 @@ export async function ensureProductAiJobSchema(env) {
   await addColumnIfMissing(env, 'product_ai_jobs', 'source_visual_dna_id INTEGER')
   await addColumnIfMissing(env, 'product_ai_jobs', "dna_version TEXT DEFAULT ''")
   await addColumnIfMissing(env, 'product_ai_jobs', "semantic_idempotency_key TEXT DEFAULT ''")
+  await addColumnIfMissing(env, 'product_ai_jobs', "knowledge_group_key TEXT DEFAULT ''")
+  await addColumnIfMissing(env, 'product_ai_jobs', "knowledge_group_scope TEXT DEFAULT ''")
   await env.DB.prepare(`
     CREATE INDEX IF NOT EXISTS idx_product_ai_jobs_claim
     ON product_ai_jobs(status, next_retry_at, lease_expires_at, priority, created_at)
@@ -99,6 +97,10 @@ export async function ensureProductAiJobSchema(env) {
   await env.DB.prepare(`
     CREATE INDEX IF NOT EXISTS idx_product_ai_jobs_source_dna
     ON product_ai_jobs(source_visual_dna_id, dna_version, knowledge_type, status, created_at)
+  `).run()
+  await env.DB.prepare(`
+    CREATE INDEX IF NOT EXISTS idx_product_ai_jobs_grouping
+    ON product_ai_jobs(knowledge_group_key, knowledge_group_scope, knowledge_type, status, created_at)
   `).run()
   await env.DB.prepare(`
     CREATE UNIQUE INDEX IF NOT EXISTS uq_product_ai_jobs_semantic_active
@@ -120,6 +122,12 @@ export async function ensureProductAiJobSchema(env) {
       updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
       FOREIGN KEY (knowledge_id) REFERENCES product_knowledge(id)
     )
+  `).run()
+  await addColumnIfMissing(env, 'product_dna_knowledge_sync_state', "knowledge_group_key TEXT DEFAULT ''")
+  await addColumnIfMissing(env, 'product_dna_knowledge_sync_state', "knowledge_group_scope TEXT DEFAULT ''")
+  await env.DB.prepare(`
+    CREATE INDEX IF NOT EXISTS idx_product_dna_knowledge_sync_state_grouping
+    ON product_dna_knowledge_sync_state(knowledge_group_key, knowledge_group_scope, knowledge_type, status, updated_at)
   `).run()
   await env.DB.prepare(`
     CREATE UNIQUE INDEX IF NOT EXISTS uq_product_dna_knowledge_sync_state_key
@@ -164,12 +172,30 @@ export async function createProductAiJob(env, input = {}, actor = {}, options = 
     ? (context.visual_dna?.id == null ? null : Number(context.visual_dna.id))
     : Number(input.source_visual_dna_id)
   const dnaVersion = normalizeDnaVersion(input.dna_version || input.source_dna_version || context.visual_dna?.dna_version)
+  const visualDnaForJob = sourceVisualDnaId && Number(context.visual_dna?.id || 0) !== sourceVisualDnaId
+    ? await getVisualDnaById(env, sourceVisualDnaId)
+    : context.visual_dna
+  const grouping = resolveKnowledgeGrouping({
+    ...input,
+    source_context: context,
+    visual_dna: visualDnaForJob
+  })
+  if (!grouping.knowledge_group_key) {
+    return {
+      ok: false,
+      status: 422,
+      error: 'knowledge_group_key_required',
+      message: 'Approved Visual DNA must resolve canonical product grouping before queueing Product Knowledge AI job.'
+    }
+  }
   const explicitIdempotencyKey = cleanText(options.idempotency_key || input.idempotency_key, 240)
   const semanticIdempotencyKey = buildProductAiJobSemanticIdempotencyKey({
     ...input,
     sku,
     model_key: modelKey,
     knowledge_type: knowledgeType,
+    knowledge_group_key: grouping.knowledge_group_key,
+    knowledge_group_scope: grouping.knowledge_group_scope,
     source_visual_dna_id: sourceVisualDnaId,
     dna_version: dnaVersion
   })
@@ -193,6 +219,8 @@ export async function createProductAiJob(env, input = {}, actor = {}, options = 
       model_key: modelKey,
       dna_version: normalizeDnaVersion(input.dna_version || input.source_dna_version || existing.dna_version),
       knowledge_type: knowledgeType,
+      knowledge_group_key: grouping.knowledge_group_key,
+      knowledge_group_scope: grouping.knowledge_group_scope,
       provider_order: input.provider_order
     }
     if (options.retry_failed && existingStatus === 'failed') {
@@ -241,14 +269,17 @@ export async function createProductAiJob(env, input = {}, actor = {}, options = 
       : null,
     grounding_audit: buildGroundingAuditSnapshot(context.visual_dna_grounding),
     source_visual_dna_id: sourceVisualDnaId,
-    source_dna_version: dnaVersion
+    source_dna_version: dnaVersion,
+    knowledge_group_key: grouping.knowledge_group_key,
+    knowledge_group_scope: grouping.knowledge_group_scope
   }
   try {
     await env.DB.prepare(`
       INSERT INTO product_ai_jobs
         (id, job_type, status, idempotency_key, semantic_idempotency_key, sku, model_key, knowledge_type, locale,
-         priority, payload_json, max_attempts, source_visual_dna_id, dna_version, created_by)
-      VALUES (?, ?, 'queued', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+         priority, payload_json, max_attempts, source_visual_dna_id, dna_version,
+         knowledge_group_key, knowledge_group_scope, created_by)
+      VALUES (?, ?, 'queued', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     `).bind(
       id,
       JOB_TYPE,
@@ -263,6 +294,8 @@ export async function createProductAiJob(env, input = {}, actor = {}, options = 
       Math.min(Math.max(Number(input.max_attempts || 3) || 3, 1), 5),
       sourceVisualDnaId,
       dnaVersion,
+      grouping.knowledge_group_key,
+      grouping.knowledge_group_scope,
       cleanText(actor.id || input.created_by, 160)
     ).run()
   } catch (error) {
@@ -288,108 +321,6 @@ export async function createProductAiJob(env, input = {}, actor = {}, options = 
   }
 }
 
-export async function fanOutKnowledgeJobsForDna(env, visualDna = {}, actor = {}, options = {}) {
-  await ensureProductAiJobSchema(env)
-  if (!autofanoutEnabled(env)) {
-    return { ok: true, enabled: false, reason: 'disabled', items: [], created: 0, retried: 0, idempotent: 0, stale_marked: 0, canceled_stale: 0 }
-  }
-  const sku = cleanText(visualDna.sku, 160)
-  const modelKey = cleanText(visualDna.model_key, 160)
-  const dnaVersion = normalizeDnaVersion(visualDna.dna_version)
-  if (!sku || !modelKey || !dnaVersion) {
-    return { ok: false, enabled: true, error: 'visual_dna_identity_invalid' }
-  }
-
-  const items = []
-  let created = 0
-  let retried = 0
-  let idempotent = 0
-  let staleMarked = 0
-  let canceledStale = 0
-  let failed = 0
-
-  for (const knowledgeType of AUTO_FANOUT_KNOWLEDGE_TYPES) {
-    const staleResult = await stalePreviousKnowledgeState(env, visualDna, knowledgeType, actor)
-    staleMarked += Number(staleResult.stale_marked || 0)
-    canceledStale += Number(staleResult.canceled_stale || 0)
-
-    const result = await createProductAiJob(env, {
-      sku,
-      model_key: modelKey,
-      knowledge_type: knowledgeType,
-      locale: 'vi-VN',
-      source_visual_dna_id: visualDna.id,
-      dna_version: dnaVersion,
-      source_context: {
-        trigger: 'visual_dna_sync',
-        trigger_reason: cleanText(options.trigger_reason, 80) || 'visual_dna_inserted',
-        previous_visual_dna_id: options.previous_visual_dna_id ?? null,
-        knowledge_review_required: Boolean(options.knowledge_review_required)
-      }
-    }, {
-      type: 'service',
-      id: 'product_core_dna_fanout'
-    }, {
-      idempotency_key: buildDnaFanoutIdempotencyKey(sku, modelKey, dnaVersion, knowledgeType),
-      retry_failed: true
-    })
-
-    const job = result?.job || null
-    if (job?.id) {
-      await upsertDnaKnowledgeSyncState(env, {
-        sku,
-        model_key: modelKey,
-        dna_version: dnaVersion,
-        knowledge_type: knowledgeType,
-        ai_job_id: job.id,
-        knowledge_id: job.knowledge_id,
-        status: syncStateStatusFromJob(job.status, job.knowledge_id)
-      })
-    }
-    if (result?.action === 'created') created += 1
-    if (result?.action === 'retried') retried += 1
-    if (result?.action === 'idempotent') idempotent += 1
-    if (result?.ok === false) failed += 1
-    items.push({
-      knowledge_type: knowledgeType,
-      action: result?.action || 'unknown',
-      job_id: job?.id || null,
-      status: job?.status || null,
-      error: result?.ok === false ? (result.error || 'fanout_job_create_failed') : '',
-      message: result?.ok === false ? cleanText(result.message, 500) : ''
-    })
-    await recordProductEvent(env, {
-      product_key: cleanText(visualDna.product_key, 300),
-      sku,
-      entity_type: 'visual_dna',
-      entity_id: String(visualDna.id || ''),
-      event_type: 'knowledge_fanout_created',
-      actor_type: actor.type,
-      actor_id: actor.id,
-      source: 'product_core',
-      payload: {
-        dna_version: dnaVersion,
-        knowledge_type: knowledgeType,
-        action: result?.action || 'unknown',
-        job_id: job?.id || null,
-        error: result?.ok === false ? (result.error || 'fanout_job_create_failed') : ''
-      }
-    })
-  }
-
-  return {
-    ok: true,
-    enabled: true,
-    items,
-    created,
-    retried,
-    idempotent,
-    failed,
-    stale_marked: staleMarked,
-    canceled_stale: canceledStale
-  }
-}
-
 export async function listProductAiJobs(env, filters = {}) {
   await ensureProductAiJobSchema(env)
   const conditions = []
@@ -401,6 +332,10 @@ export async function listProductAiJobs(env, filters = {}) {
   if (filters.sku) {
     conditions.push('sku = ?')
     params.push(cleanText(filters.sku, 160))
+  }
+  if (filters.knowledge_group_key || filters.product_group_key) {
+    conditions.push('knowledge_group_key = ?')
+    params.push(cleanText(filters.knowledge_group_key || filters.product_group_key, 320))
   }
   const where = conditions.length ? `WHERE ${conditions.join(' AND ')}` : ''
   const limit = Math.min(Math.max(Number(filters.limit || 50) || 50, 1), 100)
@@ -514,6 +449,8 @@ export async function claimProductAiJob(env, input = {}) {
         model_key: leased.model_key,
         dna_version: leased.dna_version,
         knowledge_type: leased.knowledge_type,
+        knowledge_group_key: leased.knowledge_group_key,
+        knowledge_group_scope: leased.knowledge_group_scope,
         ai_job_id: leased.id,
         knowledge_id: leased.knowledge_id,
         status: retry ? 'pending' : 'failed'
@@ -604,6 +541,8 @@ export async function completeProductAiJob(env, id, input = {}) {
         model_key: job.model_key,
         dna_version: job.dna_version,
         knowledge_type: job.knowledge_type,
+        knowledge_group_key: job.knowledge_group_key,
+        knowledge_group_scope: job.knowledge_group_scope,
         ai_job_id: job.id,
         knowledge_id: job.knowledge_id,
         status: 'failed'
@@ -622,6 +561,8 @@ export async function completeProductAiJob(env, id, input = {}) {
 
     let created
     try {
+      const payload = parseJson(job.payload_json, {})
+      const grouping = resolveKnowledgeGrouping(payload, job)
       const duplicate = await existingKnowledgeForJob(env, job)
       if (duplicate?.id) {
         created = { ok: true, action: 'unchanged', knowledge: duplicate }
@@ -638,6 +579,8 @@ export async function completeProductAiJob(env, id, input = {}) {
           approved_verbatim: false,
           source_visual_dna_id: job.source_visual_dna_id,
           source_dna_version: job.dna_version,
+          knowledge_group_key: grouping.knowledge_group_key,
+          knowledge_group_scope: grouping.knowledge_group_scope,
           created_by: `ai_pool:${cleanText(input.provider, 40) || 'unknown'}`
         }, {
           type: 'service',
@@ -669,6 +612,8 @@ export async function completeProductAiJob(env, id, input = {}) {
         model_key: job.model_key,
         dna_version: job.dna_version,
         knowledge_type: job.knowledge_type,
+        knowledge_group_key: job.knowledge_group_key,
+        knowledge_group_scope: job.knowledge_group_scope,
         ai_job_id: job.id,
         knowledge_id: job.knowledge_id,
         status: 'failed'
@@ -694,6 +639,8 @@ export async function completeProductAiJob(env, id, input = {}) {
       model_key: job.model_key,
       dna_version: job.dna_version,
       knowledge_type: job.knowledge_type,
+      knowledge_group_key: job.knowledge_group_key,
+      knowledge_group_scope: job.knowledge_group_scope,
       ai_job_id: job.id,
       knowledge_id: created.knowledge.id,
       status: syncStateStatusFromJob('done', created.knowledge.id)
@@ -738,6 +685,8 @@ export async function completeProductAiJob(env, id, input = {}) {
     model_key: job.model_key,
     dna_version: job.dna_version,
     knowledge_type: job.knowledge_type,
+    knowledge_group_key: job.knowledge_group_key,
+    knowledge_group_scope: job.knowledge_group_scope,
     ai_job_id: job.id,
     knowledge_id: job.knowledge_id,
     status: retry ? 'pending' : 'failed'

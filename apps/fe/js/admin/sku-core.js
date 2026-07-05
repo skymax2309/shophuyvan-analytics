@@ -44,11 +44,27 @@ window.toggleChildRow = function(safeSku) {
     const label = document.getElementById('toggle-label-' + safeSku);
     if (!el) return;
     const willOpen = !el.classList.contains('is-open');
+    if (willOpen && window.matchMedia && window.matchMedia('(max-width: 900px)').matches) {
+        document.querySelectorAll('.stock-variant-panel.is-open').forEach(panel => {
+            if (panel === el) return;
+            panel.classList.remove('is-open');
+            const otherSafeSku = panel.id ? panel.id.replace(/^vars-/, '') : '';
+            const otherIcon = otherSafeSku ? document.getElementById('icon-' + otherSafeSku) : null;
+            const otherLabel = otherSafeSku ? document.getElementById('toggle-label-' + otherSafeSku) : null;
+            if (otherIcon) otherIcon.style.transform = 'rotate(0deg)';
+            if (otherLabel) otherLabel.textContent = 'Xem phân loại';
+        });
+    }
     el.classList.toggle('is-open', willOpen);
     const isOpen = willOpen;
     if (isOpen) {
         if (icon) icon.style.transform = 'rotate(180deg)';
-        if (label) label.textContent = 'Ẩn phân loại';
+        if (label) label.textContent = 'Đóng';
+        if (window.matchMedia && window.matchMedia('(max-width: 900px)').matches) {
+            requestAnimationFrame(() => {
+                el.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+            });
+        }
     } else {
         if (icon) icon.style.transform = 'rotate(0deg)';
         if (label) label.textContent = 'Xem phân loại';
@@ -56,7 +72,7 @@ window.toggleChildRow = function(safeSku) {
 }
 
 window.collapseSkuMobilePanels = function(root = document) {
-    if (!window.matchMedia || !window.matchMedia('(max-width: 720px)').matches) return;
+    if (!window.matchMedia || !window.matchMedia('(max-width: 900px)').matches) return;
     root.querySelectorAll('.stock-variant-panel.is-open').forEach(panel => {
         panel.classList.remove('is-open');
         const safeSku = panel.id ? panel.id.replace(/^vars-/, '') : '';
