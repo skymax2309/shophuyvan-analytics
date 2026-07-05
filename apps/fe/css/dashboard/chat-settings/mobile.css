@@ -1,0 +1,70 @@
+/* Chat/AI settings mobile layout. */
+/* --- CẤU HÌNH DÀNH RIÊNG CHO MOBILE --- */
+@media (max-width: 860px) {
+  .top { padding: 12px 16px; flex-direction: column; align-items: flex-start; gap: 12px; }
+  .brand { width: 100%; }
+  .actions { width: 100%; display: grid; grid-template-columns: repeat(3, 1fr); gap: 6px; }
+  .actions .btn { min-height: 36px; padding: 0 8px; font-size: 13px; }
+
+  .layout { display: flex; flex-direction: column; }
+
+  /* Menu trượt ngang phong cách App Mobile */
+  .nav { display: flex; overflow-x: auto; overflow-y: hidden; border-bottom: 1px solid var(--shv-border, #22252d); background: var(--shv-bg-panel, #161920); padding: 0 12px; scrollbar-width: none; -webkit-overflow-scrolling: touch; }
+  .nav::-webkit-scrollbar { display: none; }
+  .nav button { width: auto; white-space: nowrap; min-height: 46px; border: 0; border-bottom: 2px solid transparent; background: transparent; color: var(--shv-text-muted, #9ca3af); padding: 0 14px; font-size: 14px; font-weight: 500; border-radius: 0; margin-bottom: 0; }
+  .nav button.active { border-bottom-color: #ee4d2d; color: #ee4d2d; background: transparent; font-weight: 600; }
+
+  .main { padding: 16px 12px; }
+  .grid { display: flex; flex-direction: column; gap: 16px; }
+  .card { padding: 16px; border-radius: 10px; }
+  .settings-card-head,
+  .settings-channel-hero,
+  .settings-agent-grid,
+  .settings-kb-toolbar,
+  .settings-source-grid { grid-template-columns: 1fr; }
+  .settings-channel-summary,
+  .settings-control-strip { grid-template-columns: 1fr; }
+  .settings-channel-overview { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .settings-channel-hero .btn,
+  .settings-control-strip .btn { width: 100%; }
+  .settings-status-grid { grid-template-columns: 1fr; }
+  .settings-zalo-config { padding: 12px; }
+  .settings-inline-rule { align-items: stretch; }
+  .settings-inline-rule input { width: 100%; text-align: left; }
+  .settings-zalo-account { grid-template-columns: 1fr; }
+  .settings-zalo-account-actions { justify-content: stretch; }
+  .settings-zalo-account-actions .btn { width: 100%; }
+.settings-zalo-login-head,
+.settings-zalo-login-form,
+.settings-zalo-login-qr { grid-template-columns: 1fr; }
+.settings-zalo-runtime { grid-template-columns: 1fr; }
+.settings-zalo-runtime .btn { width: 100%; }
+.settings-zalo-runtime-actions { justify-content: stretch; }
+.settings-zalo-runtime-actions .btn { width: 100%; }
+.settings-zalo-login-head .btn,
+.settings-zalo-login-form .btn { width: 100%; }
+  .settings-zalo-login-qr img { width: 100%; max-width: 220px; justify-self: center; }
+  .settings-kb-item { grid-template-columns: 1fr; }
+  .settings-kb-actions { justify-content: stretch; }
+  .settings-kb-actions .btn { flex: 1 1 120px; }
+  .settings-collapsible-card > summary { align-items: flex-start; flex-direction: column; padding: 14px 16px; }
+  .settings-collapsible-card > *:not(summary) { margin-left: 16px; margin-right: 16px; }
+  .settings-summary-chips { justify-content: flex-start; }
+}
+
+@media (max-width: 860px) {
+  .channels-workspace { grid-template-columns: 1fr; }
+  .channels-selector { display: flex; flex-direction: row; overflow-x: auto; border-right: 0; border-bottom: 1px solid var(--shv-border, #22252d); padding: 0 12px; gap: 0; scrollbar-width: none; }
+  .channels-selector::-webkit-scrollbar { display: none; }
+  .channel-selector-btn { white-space: nowrap; min-height: 46px; padding: 0 14px; border-right: 0; border-bottom: 2px solid transparent; }
+  .channel-selector-btn.active { border-right: 0; border-bottom-color: #ee4d2d; background: transparent; }
+  .channels-workspace-panel { padding: 16px 12px; }
+  .ai-provider-strip { grid-template-columns: 1fr; }
+}
+
+@media (max-width: 560px) {
+  .nav { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); overflow: visible; padding: 0; }
+  .nav button { width: 100%; min-width: 0; padding: 0 6px; white-space: normal; text-align: center; }
+  .channels-selector { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); overflow: visible; padding: 0; }
+  .channel-selector-btn { min-width: 0; justify-content: center; padding: 0 8px; white-space: normal; text-align: center; }
+}

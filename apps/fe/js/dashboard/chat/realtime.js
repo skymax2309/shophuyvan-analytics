@@ -1,7 +1,7 @@
 import { chatApiBase } from './api.js'
-import { loadConversations, mergeRealtimeMessage } from './data.js?v=chat-side-panels-sort-20260612a'
-import { setState, state } from './state.js?v=chat-side-panels-sort-20260612a'
-import { renderAll } from './render.js?v=chat-side-panels-sort-20260612a'
+import { loadConversations, mergeRealtimeMessage } from './data.js?v=chat-core-fix-20260704a'
+import { setState, state } from './state.js?v=chat-core-fix-20260704a'
+import { renderAll } from './render.js?v=chat-core-fix-20260704a'
 
 let socket = null
 let reconnectTimer = null

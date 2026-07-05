@@ -31,6 +31,31 @@ const approvedKnowledge = [
     diagrams: [{ url: 'https://example.com/approved-wiring.png', title: 'Sơ đồ MODEL-A' }],
     approval_status: 'approved',
     approved_verbatim: 1
+  },
+  {
+    id: 13,
+    product_key: 'SKU1234::MODEL-A',
+    sku: 'SKU1234',
+    model_key: 'MODEL-A',
+    knowledge_type: 'safety_warning',
+    title: 'Canh bao an toan',
+    content_text: 'Ngat nguon dien truoc khi kiem tra day bi chap.',
+    warnings: [{ level: 'danger', text: 'Ngat nguon dien truoc khi kiem tra day bi chap.' }],
+    approval_status: 'approved',
+    approved_verbatim: 1,
+    is_stale: 0
+  },
+  {
+    id: 14,
+    product_key: 'SKU1234::MODEL-A',
+    sku: 'SKU1234',
+    model_key: 'MODEL-A',
+    knowledge_type: 'faq',
+    title: 'FAQ cu',
+    content_text: 'Thong tin cu da bi thay the.',
+    approval_status: 'approved',
+    approved_verbatim: 0,
+    is_stale: 1
   }
 ]
 
@@ -58,6 +83,23 @@ const approvedBundleKnowledge = [
   }
 ]
 
+const fallbackModelKnowledge = [
+  {
+    id: 31,
+    product_key: 'FALLBACK123::FALLBACK123',
+    sku: 'FALLBACK123',
+    model_key: 'FALLBACK123',
+    knowledge_type: 'safety_warning',
+    title: 'Fallback safety',
+    content_text: 'Disconnect power before installing FALLBACK123.',
+    approval_status: 'approved',
+    approved_verbatim: 1,
+    is_stale: 0,
+    source_visual_dna_id: 93,
+    source_dna_version: 'dna-v1'
+  }
+]
+
 function product() {
   return {
     product_key: 'SKU1234::MODEL-A',
@@ -65,6 +107,20 @@ function product() {
     model_key: 'MODEL-A',
     name: 'Bộ điều khiển mẫu A',
     variation_name: 'MODEL-A',
+    source: 'product_core',
+    confidence: 'verified',
+    platform: 'shopee',
+    shop_id: 'shop-1'
+  }
+}
+
+function fallbackModelProduct() {
+  return {
+    product_key: 'FALLBACK123::Variation Name',
+    sku: 'FALLBACK123',
+    model_key: 'Variation Name',
+    name: 'Fallback product',
+    variation_name: 'Variation Name',
     source: 'product_core',
     confidence: 'verified',
     platform: 'shopee',
@@ -93,10 +149,14 @@ async function coreFetch(url, options = {}) {
   if (parsed.pathname === '/api/core/products/by-sku/SKU1234') {
     return Response.json({ ok: true, product: product() })
   }
+  if (parsed.pathname === '/api/core/products/by-sku/FALLBACK123') {
+    return Response.json({ ok: true, product: fallbackModelProduct() })
+  }
   if (parsed.pathname === '/api/core/products/search') {
     const query = parsed.searchParams.get('q') || ''
     const products = []
     if (query.includes('SKU1234')) products.push(product())
+    if (query.includes('FALLBACK123')) products.push(fallbackModelProduct())
     if (query.includes('2907252325') || query.includes('DUI DEN') || query.includes('ĐUI ĐÈN')) products.push(bundledProduct())
     return Response.json({ ok: true, products })
   }
@@ -114,6 +174,24 @@ async function coreFetch(url, options = {}) {
   }
   if (parsed.pathname === '/api/product-core/products/SKU1234/knowledge') {
     return Response.json({ ok: true, knowledge: approvedKnowledge })
+  }
+  if (parsed.pathname === '/api/product-core/products/FALLBACK123/visual-dna') {
+    const model = parsed.searchParams.get('model') || ''
+    if (model === 'Variation Name') return Response.json({ ok: false, error: 'not_found' }, { status: 404 })
+    return Response.json({
+      ok: true,
+      visual_dna: {
+        id: 93,
+        sku: 'FALLBACK123',
+        model_key: 'FALLBACK123',
+        dna_version: 'dna-v1',
+        approval_status: 'approved'
+      }
+    })
+  }
+  if (parsed.pathname === '/api/product-core/products/FALLBACK123/knowledge') {
+    const model = parsed.searchParams.get('model') || ''
+    return Response.json({ ok: true, knowledge: model === 'Variation Name' ? [] : fallbackModelKnowledge })
   }
   if (parsed.pathname === '/api/product-core/products/1_DUI_DEN_DK_K84/visual-dna') {
     return Response.json({ ok: false, error: 'not_found' }, { status: 404 })
@@ -166,13 +244,52 @@ const wiringWithVietnameseAccents = await resolveProductContext(env, {
 assert.equal(wiringWithVietnameseAccents.answer_mode, 'approved_verbatim')
 assert.equal(wiringWithVietnameseAccents.risk_flags.includes('technical_or_wiring_question'), true)
 
+const safetyWarning = await resolveProductContext(env, {
+  text: 'SKU1234 co canh bao chap dien khong?',
+  channel: 'shopee',
+  shop_id: 'shop-1'
+})
+assert.equal(safetyWarning.answer_mode, 'approved_verbatim')
+assert.equal(productContextControlledReply(safetyWarning), 'Ngat nguon dien truoc khi kiem tra day bi chap.')
+
+const modelFallback = await resolveProductContext(env, {
+  sku: 'FALLBACK123',
+  model_key: 'FALLBACK123',
+  text: 'FALLBACK123 co canh bao chap dien khong?',
+  channel: 'shopee',
+  shop_id: 'shop-1'
+})
+assert.equal(modelFallback.match.matched, true)
+assert.equal(modelFallback.match.model_key, 'Variation Name')
+assert.equal(modelFallback.answer_mode, 'approved_verbatim')
+assert.equal(modelFallback.approved_verbatim[0].id, 31)
+assert.equal(productContextControlledReply(modelFallback), 'Disconnect power before installing FALLBACK123.')
+
 const normal = await resolveProductContext(env, {
   text: 'SKU1234 dùng như thế nào?',
   channel: 'shopee',
   shop_id: 'shop-1'
 })
 assert.equal(normal.answer_mode, 'normal_draft')
-assert.equal(normal.approved_knowledge.length, 2)
+assert.equal(normal.approved_knowledge.length, 3)
+assert.equal(normal.approved_knowledge.some(item => item.id === 14), false)
+
+const failingKnowledgeEnv = {
+  CORE_FETCH: async (url, options = {}) => {
+    const parsed = new URL(url)
+    if (parsed.pathname === '/api/product-core/products/SKU1234/knowledge') {
+      return Response.json({ ok: false, error: 'core_unreachable' }, { status: 503 })
+    }
+    return coreFetch(url, options)
+  }
+}
+const coreDown = await resolveProductContext(failingKnowledgeEnv, {
+  text: 'SKU1234 dung nhu the nao?',
+  channel: 'shopee',
+  shop_id: 'shop-1'
+})
+assert.equal(coreDown.answer_mode, 'handoff')
+assert.equal(coreDown.risk_flags.includes('product_core_access_failed'), true)
 
 const directSku = await resolveProductContext(env, {
   sku: 'SKU1234',
@@ -273,7 +390,7 @@ const probeEnv = {
         id: 'msg-customer-1',
         conversation_id: 'conv-probe',
         sender_type: 'customer',
-        text: 'SKU1234 dùng được không?',
+        text: 'SKU1234 dung duoc khong?',
         product_ids: ['SKU1234'],
         created_at: '2026-06-23T09:00:00.000Z'
       },
@@ -281,7 +398,7 @@ const probeEnv = {
         id: 'msg-shop-1',
         conversation_id: 'conv-probe',
         sender_type: 'shop',
-        text: 'Shop đã nhận tin, sẽ kiểm tra giúp mình ạ.',
+        text: 'Shop da nhan tin, se kiem tra giup minh a.',
         created_at: '2026-06-23T09:01:00.000Z'
       }
     ],
@@ -296,7 +413,16 @@ const probeEnv = {
       }
     },
     ai_suggestions: [],
-    ai_knowledge_base: [],
+    ai_knowledge_base: [{
+      id: 'kb-probe-1',
+      question: 'SKU1234 dung duoc khong?',
+      answer: 'Da SKU1234 dung duoc a.',
+      channel: 'shopee',
+      shop_id: 'shop-1',
+      status: 'active',
+      source_tags: ['SKU: SKU1234'],
+      updated_at: '2026-06-23T09:00:00.000Z'
+    }],
     ai_answer_evidence: []
   }
 }

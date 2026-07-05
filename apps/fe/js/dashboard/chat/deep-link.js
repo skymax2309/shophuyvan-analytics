@@ -1,8 +1,8 @@
 import { chatApi, coreApi } from './api.js'
-import { insertTextToComposer } from './context.js?v=chat-side-panels-sort-20260612a'
-import { openConversation } from './data.js?v=chat-side-panels-sort-20260612a'
-import { renderAll } from './render.js?v=chat-side-panels-sort-20260612a'
-import { setState, state } from './state.js?v=chat-side-panels-sort-20260612a'
+import { insertTextToComposer } from './context.js?v=chat-core-fix-20260704a'
+import { openConversation } from './data.js?v=chat-core-fix-20260704a'
+import { renderAll } from './render.js?v=chat-core-fix-20260704a'
+import { setState, state } from './state.js?v=chat-core-fix-20260704a'
 import { showToast } from './toast.js'
 
 function cleanText(value) {

@@ -14,10 +14,28 @@ function firstText(...values) {
   return ''
 }
 
+function shopeeNoApiShop(input = {}, fallback = {}) {
+  const shopId = firstText(input.shop_id, input.shop, input.shop_name, fallback.shop_id, fallback.shop, fallback.shop_name).toLowerCase()
+  return shopId === 'khogiadungcona'
+}
+
 function minutesAgo(value) {
   const timestamp = Date.parse(cleanText(value))
   if (!Number.isFinite(timestamp)) return null
   return Math.max(Math.floor((Date.now() - timestamp) / 60000), 0)
+}
+
+function numeric(value) {
+  return Math.max(Number(value || 0) || 0, 0)
+}
+
+function hasEmptyApiMessageHistory(conversation = {}, capability = {}) {
+  const syncCapability = capability.sync_capability
+  if (syncCapability !== 'polling_api' && syncCapability !== 'webhook') return false
+  if (conversation.message_history_status === 'empty_after_sync') return true
+  if (conversation.sync_health_reason === 'message_history_empty') return true
+  if (numeric(conversation.message_count) > 0 || numeric(conversation.pulled_messages) > 0 || numeric(conversation.saved_messages) > 0) return false
+  return Boolean(cleanText(conversation.last_synced_at) && cleanText(conversation.platform_conversation_id || conversation.id))
 }
 
 function diagnostic(channel, rootCause, minutes, suggestedAction, recoverySteps = [], extra = {}) {
@@ -38,6 +56,10 @@ export function diagnoseCapabilityIssue(env = {}, conversation = {}) {
   const lastErrorCode = cleanText(conversation.last_error_code)
   const lastErrorMessage = cleanText(conversation.last_error_message)
 
+  if (channel === 'whatsapp') {
+    return diagnostic(channel, 'channel_retired', lastSyncedMinutesAgo, 'Kênh này đã ngừng vận hành; dữ liệu cũ chỉ được giữ để tra cứu.', [], { capability })
+  }
+
   if (capability.sync_capability === 'webhook' && (lastSyncedMinutesAgo === null || lastSyncedMinutesAgo >= 10)) {
     return diagnostic(channel, 'webhook_stale', lastSyncedMinutesAgo, 'Kiểm tra webhook Shopee/Lazada và secret HMAC trong Cloudflare.', [
       'Mở Cloudflare Worker shophuyvan-chat-api.',
@@ -53,6 +75,17 @@ export function diagnoseCapabilityIssue(env = {}, conversation = {}) {
       'Chạy Sync ngay sau khi sửa quyền.'
     ], { capability, last_error_code: lastErrorCode, last_error_message: lastErrorMessage })
   }
+  if (!lastErrorCode && hasEmptyApiMessageHistory(conversation, capability)) {
+    return diagnostic(channel, 'message_history_empty', lastSyncedMinutesAgo, 'Sàn đã trả danh sách hội thoại nhưng chưa trả lịch sử tin nhắn cho hội thoại này.', [
+      'Bấm Sync ngay để thử lấy lại lịch sử hội thoại.',
+      'Nếu vẫn rỗng, xử lý hội thoại trên sàn và chờ lần đồng bộ kế tiếp.',
+      'Không đánh dấu shop API lỗi khi các hội thoại khác của cùng shop vẫn có tin nhắn.'
+    ], {
+      capability,
+      message_count: numeric(conversation.message_count),
+      message_history_status: conversation.message_history_status || 'empty_after_sync'
+    })
+  }
   if (capability.sync_capability === 'browser_helper' && (lastSyncedMinutesAgo === null || lastSyncedMinutesAgo > 5)) {
     if (channel === 'zalo') {
       return diagnostic(channel, 'zalo_local_helper_not_running', lastSyncedMinutesAgo, 'Kiểm tra Zalo local helper, ZCA sidecar và cầu nối Chat Worker trên máy.', [
@@ -60,14 +93,6 @@ export function diagnoseCapabilityIssue(env = {}, conversation = {}) {
         'Kiểm tra cổng 8794, trạng thái ZCA sidecar và tài khoản Zalo đã đăng nhập.',
         'Xác nhận helper local đã nối Chat Worker và sidecar không bị dừng.',
         'Bấm đồng bộ lại lịch sử sau khi helper local hoạt động ổn định.'
-      ], { capability })
-    }
-    if (channel === 'whatsapp') {
-      return diagnostic(channel, 'browser_helper_not_running', lastSyncedMinutesAgo, 'Kiểm tra chương trình WhatsApp local và cầu nối Chat chung trên máy đang bật.', [
-        'Mở Cài đặt Chat/AI > Kênh chat > WhatsApp.',
-        'Kiểm tra trạng thái WhatsApp local, Kết nối Chat chung và tài khoản đã đăng nhập.',
-        'Nếu cần thì bấm Mở QR đăng nhập hoặc Làm mới WhatsApp.',
-        'Bấm Sync ngay sau khi helper local hoạt động ổn định.'
       ], { capability })
     }
     return diagnostic(channel, 'browser_helper_not_running', lastSyncedMinutesAgo, 'Kiểm tra script Python đang chạy trên máy nhân viên.', [
@@ -140,9 +165,9 @@ export function defaultChatCapability(env = {}, channelValue = '') {
   }
   if (channel === 'whatsapp') {
     return {
-      shop_chat_mode: 'browser_helper',
+      shop_chat_mode: 'disabled',
       send_capability: 'none',
-      sync_capability: 'browser_helper'
+      sync_capability: 'none'
     }
   }
   if (channel === 'zalo') {
@@ -162,6 +187,14 @@ export function defaultChatCapability(env = {}, channelValue = '') {
 export function resolveChatCapability(env = {}, input = {}, fallback = {}) {
   const channel = normalizeChannel(input.channel || input.platform || fallback.channel || fallback.platform)
   const defaults = defaultChatCapability(env, channel)
+  if (channel === 'whatsapp') return defaults
+  if (channel === 'shopee' && shopeeNoApiShop(input, fallback)) {
+    return {
+      shop_chat_mode: 'browser_helper',
+      send_capability: 'manual_only',
+      sync_capability: 'browser_helper'
+    }
+  }
   return {
     shop_chat_mode: normalizeShopChatMode(firstText(input.shop_chat_mode, fallback.shop_chat_mode), defaults.shop_chat_mode),
     send_capability: normalizeSendCapability(firstText(input.send_capability, fallback.send_capability), defaults.send_capability),

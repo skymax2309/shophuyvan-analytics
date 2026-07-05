@@ -7,7 +7,6 @@ import * as lazadaAdapter from '../adapters/lazada.js'
 import * as tiktokAdapter from '../adapters/tiktok.js'
 import * as facebookAdapter from '../adapters/facebook.js'
 import * as zaloAdapter from '../adapters/zalo.js'
-import * as whatsappAdapter from '../adapters/whatsapp.js'
 import { evaluateOutboundMessagePolicy } from './ai-policy-core.js'
 import { recordAiDeliveryAudit } from './ai-knowledge-core.js'
 
@@ -16,8 +15,7 @@ const CHANNEL_ADAPTERS = {
   lazada: lazadaAdapter,
   tiktok: tiktokAdapter,
   facebook: facebookAdapter,
-  zalo: zaloAdapter,
-  whatsapp: whatsappAdapter
+  zalo: zaloAdapter
 }
 
 export function adapterForChannel(channel) {
@@ -226,7 +224,6 @@ export function listAdapterCapabilities(env = {}) {
     tiktok: { ...tiktokAdapter.getCapabilities(env), ...resolveChatCapability(env, { channel: 'tiktok' }) },
     facebook: { ...facebookAdapter.getCapabilities(env), ...resolveChatCapability(env, { channel: 'facebook' }) },
     zalo: { ...zaloAdapter.getCapabilities(env), ...resolveChatCapability(env, { channel: 'zalo' }) },
-    whatsapp: { ...whatsappAdapter.getCapabilities(env), ...resolveChatCapability(env, { channel: 'whatsapp' }) },
     internal: { channel: 'internal', send_message: true, mode: 'internal_only', ...resolveChatCapability(env, { channel: 'internal' }) }
   }
 }

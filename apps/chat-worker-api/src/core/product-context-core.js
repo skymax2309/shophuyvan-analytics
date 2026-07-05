@@ -12,6 +12,7 @@ const CORE_TIMEOUT_MS = 5000
 const DEFAULT_MATCH_THRESHOLD = 0.72
 const SKU_PATTERN = /\b(?=[A-Z0-9._+-]*\d)[A-Z0-9][A-Z0-9._+-]{3,48}\b/gi
 const BUNDLE_CONTENTS_TYPE = 'bundle_contents'
+const VERBATIM_KNOWLEDGE_TYPES = new Set(['installation', 'wiring_diagram', 'safety_warning'])
 
 function coreApiBase(env = {}) {
   return cleanText(env.SHOP_CORE_API_BASE || env.CORE_API_BASE || env.SHOPHUYVAN_CORE_API_BASE || DEFAULT_CORE_API_BASE).replace(/\/+$/, '')
@@ -383,13 +384,32 @@ async function loadProductCandidates(env, input, conversation, text, messages = 
   return [...deduped.values()].sort((a, b) => b.confidence - a.confidence).slice(0, 5)
 }
 
-function technicalQuestion(text = '') {
+function installationOrWiringQuestion(text = '') {
   return /\b(dau dien|dau noi|dau day|noi day|so do|day dien|day nguon|nguon dien|220v|110v|lap dat|cuc am|cuc duong|relay|ro le|cong tac|mach dien)\b/i.test(noAccent(text))
+}
+
+function safetyQuestion(text = '') {
+  return /\b(canh bao|nguy hiem|chay|no|chap dien|giat dien|an toan)\b/i.test(noAccent(text))
+}
+
+function technicalQuestion(text = '') {
+  return installationOrWiringQuestion(text) || safetyQuestion(text)
+}
+
+function relevantVerbatimKnowledge(knowledge = [], text = '') {
+  const wantsSafety = safetyQuestion(text)
+  return knowledge.filter(item =>
+    item.approved_verbatim &&
+    VERBATIM_KNOWLEDGE_TYPES.has(item.knowledge_type) &&
+    item.content_text &&
+    (wantsSafety ? item.knowledge_type === 'safety_warning' : item.knowledge_type !== 'safety_warning')
+  )
 }
 
 function knowledgeRows(data = {}) {
   return (Array.isArray(data.knowledge) ? data.knowledge : [])
     .filter(item => cleanText(item.approval_status).toLowerCase() === 'approved')
+    .filter(item => !(item.is_stale === true || Number(item.is_stale || 0) === 1))
     .map(item => ({
       id: Number(item.id),
       product_key: cleanText(item.product_key),
@@ -405,27 +425,63 @@ function knowledgeRows(data = {}) {
       diagrams: Array.isArray(item.diagrams) ? item.diagrams.slice(0, 20) : [],
       warnings: Array.isArray(item.warnings) ? item.warnings.slice(0, 20) : [],
       approved_verbatim: item.approved_verbatim === true || Number(item.approved_verbatim || 0) === 1,
-      source_visual_dna_id: item.source_visual_dna_id ? Number(item.source_visual_dna_id) : null
+      source_visual_dna_id: item.source_visual_dna_id ? Number(item.source_visual_dna_id) : null,
+      source_dna_version: cleanText(item.source_dna_version),
+      is_stale: false
     }))
+}
+
+function modelLookupCandidates(match = {}, input = {}) {
+  return uniqueTexts([
+    match.model_key,
+    input.model_key,
+    input.model,
+    input.platform_variation_id,
+    input.variation_name,
+    cleanText(input.sku || input.product_sku) === cleanText(match.sku) ? match.sku : '',
+    match.sku
+  ], 8)
+}
+
+async function loadVisualDnaForModels(env, headers, sku, modelCandidates = []) {
+  const warnings = []
+  for (const model of [...modelCandidates, '']) {
+    const modelQuery = model ? `?model=${encodeURIComponent(model)}` : ''
+    const result = await fetchJson(env, `/api/product-core/products/${encodeURIComponent(sku)}/visual-dna${modelQuery}`, { headers })
+    if (result.ok) return { visual_dna: result.data?.visual_dna || null, warnings: [] }
+    if (result.status !== 404) warnings.push(result.error)
+  }
+  return { visual_dna: null, warnings }
+}
+
+async function loadKnowledgeForModels(env, headers, sku, modelCandidates = []) {
+  const warnings = []
+  for (const model of [...modelCandidates, '']) {
+    const params = new URLSearchParams({ status: 'approved', stale: '0', limit: '100' })
+    if (model) params.set('model', model)
+    const result = await fetchJson(env, `/api/product-core/products/${encodeURIComponent(sku)}/knowledge?${params.toString()}`, { headers })
+    if (!result.ok) {
+      warnings.push(result.error)
+      continue
+    }
+    const knowledge = knowledgeRows(result.data)
+    if (knowledge.length || !model) return { knowledge, warnings: [] }
+  }
+  return { knowledge: [], warnings }
 }
 
 async function loadApprovedProductData(env, match, input) {
   if (!match?.sku) return { visual_dna: null, knowledge: [], warnings: [] }
   const headers = productCoreHeaders(env, input)
-  const modelQuery = match.model_key ? `?model=${encodeURIComponent(match.model_key)}` : ''
-  const knowledgeParams = new URLSearchParams({ status: 'approved', limit: '100' })
-  if (match.model_key) knowledgeParams.set('model', match.model_key)
+  const models = modelLookupCandidates(match, input)
   const [dnaResult, knowledgeResult] = await Promise.all([
-    fetchJson(env, `/api/product-core/products/${encodeURIComponent(match.sku)}/visual-dna${modelQuery}`, { headers }),
-    fetchJson(env, `/api/product-core/products/${encodeURIComponent(match.sku)}/knowledge?${knowledgeParams.toString()}`, { headers })
+    loadVisualDnaForModels(env, headers, match.sku, models),
+    loadKnowledgeForModels(env, headers, match.sku, models)
   ])
-  const warnings = []
-  if (!dnaResult.ok && dnaResult.status !== 404) warnings.push(dnaResult.error)
-  if (!knowledgeResult.ok) warnings.push(knowledgeResult.error)
   return {
-    visual_dna: dnaResult.ok ? dnaResult.data?.visual_dna || null : null,
-    knowledge: knowledgeResult.ok ? knowledgeRows(knowledgeResult.data) : [],
-    warnings: uniqueTexts(warnings)
+    visual_dna: dnaResult.visual_dna,
+    knowledge: knowledgeResult.knowledge,
+    warnings: uniqueTexts([...dnaResult.warnings, ...knowledgeResult.warnings])
   }
 }
 
@@ -455,18 +511,14 @@ async function recordUnmatched(env, context, input) {
 
 function decideAnswerMode({ match, knowledge, technical, riskFlags, text, hasReference }) {
   if (!match) return technical ? 'handoff' : 'ask_clarification'
-  const verbatim = knowledge.filter(item =>
-    item.approved_verbatim &&
-    ['installation', 'wiring_diagram'].includes(item.knowledge_type) &&
-    item.content_text
-  )
+  if (riskFlags.includes('product_core_access_failed')) return 'handoff'
+  const verbatim = relevantVerbatimKnowledge(knowledge, text)
   const bundleFact = bundleFactForKnowledge(knowledge)
   if (technical && verbatim.length) return 'approved_verbatim'
   if (technical) return 'handoff'
   if (bundleFact && bundleOrIncludedQuestion(text)) return 'product_core_fact'
   if (!knowledge.length && productFactIntent(text, hasReference)) return 'product_core_fact'
   if (!knowledge.length) return 'ask_clarification'
-  if (riskFlags.includes('product_core_access_failed')) return 'handoff'
   return 'normal_draft'
 }
 
@@ -492,7 +544,7 @@ export async function resolveProductContext(env, input = {}) {
   if (technical) riskFlags.push('technical_or_wiring_question')
   if (images.length) riskFlags.push('customer_image_present')
   if (!match) riskFlags.push('product_match_below_threshold')
-  if (approvedData.warnings.some(item => /auth|forbidden|401|403/i.test(item))) riskFlags.push('product_core_access_failed')
+  if (approvedData.warnings.length) riskFlags.push('product_core_access_failed')
   const answerMode = decideAnswerMode({
     match,
     knowledge: approvedData.knowledge,
@@ -517,11 +569,7 @@ export async function resolveProductContext(env, input = {}) {
   }
   const unmatchedCandidate = match ? null : await recordUnmatched(env, context, input)
   if (unmatchedCandidate?.error) riskFlags.push('unmatched_candidate_write_failed')
-  const approvedVerbatim = approvedData.knowledge.filter(item =>
-    item.approved_verbatim &&
-    ['installation', 'wiring_diagram'].includes(item.knowledge_type) &&
-    item.content_text
-  )
+  const approvedVerbatim = relevantVerbatimKnowledge(approvedData.knowledge, text)
   const approvedDiagrams = approvedVerbatim.flatMap(item =>
     item.diagrams.map(diagram => ({
       knowledge_id: item.id,

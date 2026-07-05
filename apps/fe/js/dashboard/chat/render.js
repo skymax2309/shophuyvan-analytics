@@ -1,6 +1,6 @@
-import { activeCanWrite, channelColorClass, healthTone, isManualOnly, isZaloLocalHelper, state } from './state.js?v=chat-side-panels-sort-20260612a'
+import { activeCanWrite, channelColorClass, healthTone, isManualOnly, isZaloLocalHelper, state } from './state.js?v=chat-core-fix-20260704a'
 import { attachmentType, attachmentUrl, orderIdFromMessage, orderMatchesMessage, productIdsFromMessage, productMatchesMessage } from './message-context.js'
-import { DETAIL_TABS, detailTitle, normalizeDetailTab, renderDetailBody } from './detail-panels.js?v=chat-side-panels-sort-20260612a'
+import { DETAIL_TABS, detailTitle, normalizeDetailTab, renderDetailBody } from './detail-panels.js?v=chat-core-fix-20260704a'
 import { escapeHtml } from './toast.js'
 
 const ITEM_HEIGHT = 52
@@ -71,8 +71,8 @@ function channelLabel(channel = '') {
   }[String(channel).toLowerCase()] || 'Nội bộ'
 }
 
-function isWhatsappHelper(conversation = {}) {
-  return text(conversation.channel).toLowerCase() === 'whatsapp' && text(conversation.sync_capability).toLowerCase() === 'browser_helper'
+function isRetiredChannel(conversation = {}) {
+  return text(conversation.channel).toLowerCase() === 'whatsapp'
 }
 
 function currency(value) {
@@ -85,7 +85,7 @@ function capabilityLabel(conversation = {}) {
   const sync = text(conversation.sync_capability).toLowerCase()
   const send = text(conversation.send_capability).toLowerCase()
   if (isZaloLocalHelper(conversation)) return 'Helper Zalo local'
-  if (isWhatsappHelper(conversation)) return 'WhatsApp helper'
+  if (isRetiredChannel(conversation)) return 'Kênh đã ngừng'
   if (sync === 'webhook') return 'Tự nhận realtime'
   if (sync === 'polling_api') return 'Tự kéo định kỳ'
   if (sync === 'browser_helper') return 'Helper trình duyệt'
@@ -96,7 +96,7 @@ function capabilityLabel(conversation = {}) {
 
 function sendLabel(conversation = {}) {
   const send = text(conversation.send_capability).toLowerCase()
-  if (isWhatsappHelper(conversation)) return 'Chờ WhatsApp helper'
+  if (isRetiredChannel(conversation)) return 'Không còn gửi'
   if (send === 'official_api') return 'Gửi bằng API'
   if (send === 'bridge') return 'Gửi qua bridge'
   if (send === 'manual_only') return 'Lưu bản nháp'
@@ -106,7 +106,7 @@ function sendLabel(conversation = {}) {
 function syncLabel(conversation = {}) {
   const sync = text(conversation.sync_capability).toLowerCase()
   if (isZaloLocalHelper(conversation)) return 'ZCA sidecar / helper local'
-  if (isWhatsappHelper(conversation)) return 'WhatsApp helper'
+  if (isRetiredChannel(conversation)) return 'Chỉ đọc lịch sử'
   if (sync === 'webhook') return 'Tin đến tức thời'
   if (sync === 'polling_api') return 'Tự đồng bộ'
   if (sync === 'browser_helper') return 'Cần helper chạy'
@@ -243,7 +243,12 @@ function highlight(value = '') {
   return source.replace(new RegExp(`(${q.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')})`, 'ig'), '<mark>$1</mark>')
 }
 
+function hasEmptyMessageHistory(conversation = {}) {
+  return conversation.message_history_status === 'empty_after_sync' || conversation.sync_health_reason === 'message_history_empty'
+}
+
 function syncTooltip(conversation = {}) {
+  if (hasEmptyMessageHistory(conversation)) return 'Sàn chưa trả lịch sử tin nhắn'
   if (conversation.sync_health === 'ok') return 'Đồng bộ ổn'
   if (conversation.sync_health === 'stale') return 'Chưa sync vài phút'
   if (conversation.sync_health === 'critical') return conversation.last_error_message || 'Đồng bộ cần xử lý'

@@ -1,12 +1,12 @@
 import { chatApi } from './api.js'
-import { DEFAULT_AI_LEARNING_NOTES, DEFAULT_RESTRICTED_KEYWORDS } from './ai-defaults.js?v=chat-side-panels-sort-20260612a'
-import { insertOrderSummary, insertProductSummary, insertTextToComposer, openOrderTimeline, previewProductCard, searchProducts, sendOrderCard, sendProductCard } from './context.js?v=chat-side-panels-sort-20260612a'
-import { loadConversations, openConversation, saveChatSettings, syncChannel, syncConversation } from './data.js?v=chat-side-panels-sort-20260612a'
-import { toggleChatNotifications } from './notifications.js?v=chat-side-panels-sort-20260612a'
-import { renderAll, renderConversationList } from './render.js?v=chat-side-panels-sort-20260612a'
-import { activeCanWrite, mergeMessages, optimisticMessage, setState, state } from './state.js?v=chat-side-panels-sort-20260612a'
-import { cancelAiAutoSend } from './auto-send.js?v=chat-side-panels-sort-20260612a'
-import { suggestAi, useAiSuggestion } from './ai-suggest.js?v=chat-ai-pool-20260613a'
+import { DEFAULT_AI_LEARNING_NOTES, DEFAULT_RESTRICTED_KEYWORDS } from './ai-defaults.js?v=chat-core-fix-20260704a'
+import { insertOrderSummary, insertProductSummary, insertTextToComposer, openOrderTimeline, previewProductCard, searchProducts, sendOrderCard, sendProductCard } from './context.js?v=chat-core-fix-20260704a'
+import { loadConversations, openConversation, saveChatSettings, syncChannel, syncConversation } from './data.js?v=chat-core-fix-20260704a'
+import { toggleChatNotifications } from './notifications.js?v=chat-core-fix-20260704a'
+import { renderAll, renderConversationList } from './render.js?v=chat-core-fix-20260704a'
+import { activeCanWrite, mergeMessages, optimisticMessage, setState, state } from './state.js?v=chat-core-fix-20260704a'
+import { cancelAiAutoSend } from './auto-send.js?v=chat-core-fix-20260704a'
+import { suggestAi, useAiSuggestion } from './ai-suggest.js?v=chat-core-fix-20260704a'
 import { openModal, showToast } from './toast.js'
 
 let searchTimer = null
@@ -498,7 +498,7 @@ async function sendMessage(options = {}) {
       showToast(result.error_message || 'Không gửi được tin nhắn.', 'error')
     } else {
       const queued = result.status === 'queued_for_browser_helper'
-      showToast(result.ok === false ? (queued ? 'Đã đưa vào hàng đợi WhatsApp, helper sẽ gửi khi account online.' : 'Đã lưu bản nháp, cần gửi tay trên sàn.') : 'Đã gửi tin nhắn.', 'ok')
+      showToast(result.ok === false ? (queued ? 'Đã đưa vào hàng đợi helper, hệ thống sẽ gửi khi kết nối sẵn sàng.' : 'Đã lưu bản nháp, cần gửi tay trên sàn.') : 'Đã gửi tin nhắn.', 'ok')
       if (result.ok !== false) rememberAiReply(text, result.message || result.saved_message)
     }
   } catch (error) {

@@ -1,5 +1,6 @@
-import { DEFAULT_AI_LEARNING_NOTES, restrictedKeywordsText as defaultRestrictedKeywordsText } from './ai-defaults.js?v=chat-side-panels-sort-20260612a'
-import { state } from './state.js?v=chat-side-panels-sort-20260612a'
+import { DEFAULT_AI_LEARNING_NOTES, restrictedKeywordsText as defaultRestrictedKeywordsText } from './ai-defaults.js?v=chat-core-fix-20260704a'
+import { state } from './state.js?v=chat-core-fix-20260704a'
+import { canInsertProductSummary, canSendProductCardDirect, productCardAvailabilityBadge, productCardAvailabilityForConversation, productCardAvailabilitySummary, productCardAvailabilityTone } from './product-card-availability.js?v=chat-core-fix-20260704a'
 import { escapeHtml } from './toast.js'
 
 export const DETAIL_TABS = [
@@ -165,42 +166,20 @@ function productUrl(product = {}) {
   return ''
 }
 
-function outletEligibilityTone(eligibility = {}) {
-  const status = text(eligibility.eligibility_status).toLowerCase()
-  if (status === 'eligible') return 'ok'
-  if (status === 'blocked') return 'danger'
-  if (status === 'unknown') return 'warn'
-  return ''
-}
-
-function outletEligibilityBadge(eligibility = {}) {
-  const status = text(eligibility.eligibility_status).toLowerCase()
-  if (status === 'eligible') return 'Khả dụng'
-  if (status === 'blocked') return 'Chặn gửi'
-  if (status === 'unknown') return 'Chờ xác nhận'
-  return ''
-}
-
-function outletEligibilitySummary(eligibility = {}) {
-  const status = text(eligibility.eligibility_status).toLowerCase()
-  if (status === 'eligible') return 'Shop này đã đủ điều kiện lane gửi thẻ sản phẩm Shopee.'
-  if (status === 'blocked') return text(eligibility.block_message, 'Shop này đang tạm chặn gửi thẻ sản phẩm Shopee.')
-  if (status === 'unknown') return text(eligibility.block_message, 'Shop này chưa sẵn sàng gửi thẻ sản phẩm Shopee.')
-  return ''
-}
-
 function renderProductPanelEligibility() {
-  const eligibility = state.context.outletEligibility || {}
-  if (eligibility.supported === false) return ''
-  if (state.context.outletEligibilityLoading) {
-    return '<div class="product-eligibility-banner loading">Đang kiểm tra quyền gửi thẻ sản phẩm Shopee...</div>'
+  const availability = state.context.productCardAvailability || productCardAvailabilityForConversation(state.activeConversation || {})
+  if (availability.supported === false) return ''
+  if (state.context.productCardAvailabilityLoading) {
+    return '<div class="product-eligibility-banner loading">Đang kiểm tra khả năng gửi thẻ sản phẩm...</div>'
   }
-  const badge = outletEligibilityBadge(eligibility)
-  const message = outletEligibilitySummary(eligibility)
+  if (canSendProductCardDirect(availability)) return ''
+  const badge = productCardAvailabilityBadge(availability)
+  const message = productCardAvailabilitySummary(availability)
   if (!badge && !message) return ''
+  const tone = productCardAvailabilityTone(availability)
   return `
-    <div class="product-eligibility-banner ${escapeHtml(outletEligibilityTone(eligibility))}">
-      <span class="status-pill ${escapeHtml(outletEligibilityTone(eligibility))}">${escapeHtml(badge || 'Trạng thái')}</span>
+    <div class="product-eligibility-banner ${escapeHtml(tone)}">
+      <span class="status-pill ${escapeHtml(tone)}">${escapeHtml(badge || 'Trạng thái')}</span>
       <strong>${escapeHtml(message)}</strong>
     </div>
   `
@@ -327,15 +306,17 @@ function renderProductCard(product = {}, index = 0) {
   const stock = productStock(product)
   const link = productUrl(product)
   const recent = product.source === 'order' || Number(product.recent_inquiries || product.inquiry_count || 0) > 0
-  const eligibility = state.context.outletEligibility || {}
-  const eligibilityStatus = text(eligibility.eligibility_status).toLowerCase()
-  const interactive = eligibility?.eligible === true
-  const blocked = !interactive && eligibilityStatus === 'blocked'
-  const unknown = !interactive && eligibilityStatus === 'unknown'
-  const badge = outletEligibilityBadge(eligibility)
-  const disabledAttrs = interactive ? '' : 'disabled aria-disabled="true"'
+  const availability = state.context.productCardAvailability || productCardAvailabilityForConversation(state.activeConversation || {})
+  const directSend = canSendProductCardDirect(availability)
+  const insertOnly = canInsertProductSummary(availability)
+  const blocked = !directSend && !insertOnly
+  const badge = productCardAvailabilityBadge(availability)
+  const tone = productCardAvailabilityTone(availability)
+  const previewDisabledAttrs = directSend ? '' : 'disabled aria-disabled="true"'
+  const sendDisabledAttrs = directSend || insertOnly ? '' : 'disabled aria-disabled="true"'
+  const sendLabel = directSend ? 'Gửi thẻ' : 'Chèn'
   return `
-    <article class="product-context-card product-context-card-operational${blocked || unknown ? ' product-card-blocked' : ''}">
+    <article class="product-context-card product-context-card-operational${blocked ? ' product-card-blocked' : ''}">
       <div class="product-thumb">${image ? `<img src="${escapeHtml(image)}" alt="">` : '<span>SP</span>'}</div>
       <div class="product-context-main">
         <strong>${escapeHtml(productName(product))}</strong>
@@ -347,11 +328,11 @@ function renderProductCard(product = {}, index = 0) {
         ${link ? `<a class="product-card-link" href="${escapeHtml(link)}" target="_blank" rel="noopener">Xem trên sàn ↗</a>` : ''}
       </div>
       <div class="tag-list product-card-eligibility-row">
-        ${badge ? `<span class="tag ${escapeHtml(outletEligibilityTone(eligibility))}">${escapeHtml(badge)}</span>` : ''}
+        ${badge && !directSend ? `<span class="tag ${escapeHtml(tone)}">${escapeHtml(badge)}</span>` : ''}
       </div>
-      <div class="product-actions${blocked || unknown ? ' is-disabled' : ''}">
-        <button class="icon-btn" type="button" data-action="preview-product-card" data-product-index="${index}" title="Kiểm tra gửi" ${disabledAttrs}>&#8635;</button>
-        <button class="chat-btn primary" type="button" data-action="send-product-card" data-product-index="${index}" ${disabledAttrs}>Gửi thẻ</button>
+      <div class="product-actions${blocked ? ' is-disabled' : ''}">
+        <button class="icon-btn" type="button" data-action="preview-product-card" data-product-index="${index}" title="Kiểm tra gửi" ${previewDisabledAttrs}>&#8635;</button>
+        <button class="chat-btn primary" type="button" data-action="send-product-card" data-product-index="${index}" ${sendDisabledAttrs}>${escapeHtml(sendLabel)}</button>
       </div>
     </article>
   `

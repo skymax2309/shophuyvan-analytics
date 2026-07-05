@@ -26,6 +26,7 @@ const state = {
   learningAudit: [],
   pendingDeleteKb: "",
   stats: null,
+  capabilities: {},
   zaloHelper: null
 };
 
@@ -36,6 +37,7 @@ const chatAgentSettings = window.ShopHuyVanChatAgentSettings;
 const chatKnowledgeSettings = window.ShopHuyVanChatKnowledgeSettings;
 const automationBrowserSettings = window.ShopHuyVanAutomationBrowserSettings;
 const chatChannelSettings = window.ShopHuyVanChatSettingsChannels;
+const chatSettingsStatus = window.ShopHuyVanChatSettingsStatus;
 
 async function api(path, opt = {}) {
   const response = await fetch(API + path, {
@@ -52,7 +54,7 @@ async function api(path, opt = {}) {
 
 async function zaloApi(path, opt = {}) {
   const controller = new AbortController();
-  const timer = window.setTimeout(() => controller.abort(), 3000);
+  const timer = window.setTimeout(() => controller.abort(), opt.timeoutMs || 3000);
   let response;
   try {
     response = await fetch(ZALO_HELPER + path, {
@@ -144,8 +146,10 @@ function getVal(id) {
 }
 
 function settingsRuntime() {
-  return { $, state, setHtml, setText, setVal, getVal, fmtTime, escapeHtml, api, toast, withPending, loadAll };
+  return { $, state, setHtml, setText, setVal, getVal, fmtTime, escapeHtml, api, zaloApi, toast, withPending, loadAll };
 }
+
+window.ShopHuyVanChatSettingsRuntime = settingsRuntime;
 
 async function withPending(button, work, label = "Đang xử lý...") {
   if (!button || button.disabled) return undefined;
@@ -156,7 +160,7 @@ async function withPending(button, work, label = "Đang xử lý...") {
     return await work();
   } finally {
     button.disabled = false;
-    button.textContent = oldText;
+    if (button.textContent === label) button.textContent = oldText;
   }
 }
 
@@ -208,6 +212,7 @@ async function loadAll() {
   ]);
 
   state.settings = settings.settings || {};
+  state.capabilities = settings.capabilities || {};
   state.stats = stats;
   state.knowledge = knowledge.entries || [];
   state.learningAudit = learningAudit.entries || [];
@@ -218,10 +223,6 @@ async function loadAll() {
 
   fillSettings(aiStatus || {}, notifications || {});
   renderAll();
-  const activeChannel = document.querySelector(".channel-workspace.active")?.id;
-  if (activeChannel === "channel-whatsapp") {
-    chatChannelSettings?.loadWhatsappAiConfig(settingsRuntime());
-  }
 }
 
 function fillSettings(aiStatus, notifications) {
@@ -241,7 +242,7 @@ function fillSettings(aiStatus, notifications) {
   const aiClass = aiStatus.ai_status === "active" ? "ok" : aiStatus.ai_status === "error" ? "bad" : "warn";
   setHtml(
     "aiStatus",
-    `<span class="badge ${aiClass}">${escapeHtml(aiStatus.ai_status_message || "Chưa cấu hình")}</span><p>Model: ${escapeHtml(aiStatus.ai_model || "")} · Đã lưu ${keyCount}/5 key</p>`
+    `<span class="badge ${aiClass}">${escapeHtml(aiStatus.ai_status_message || "Chưa cấu hình")}</span><p>${keyCount ? "Đã có cấu hình trả lời tự động." : "Chưa có mã kết nối AI."}</p>`
   );
   setHtml("geminiSavedStatus", `<span class="badge ${keyCount ? "ok" : "warn"}">Đã lưu ${keyCount}/5 key Gemini</span>`);
   setText(
@@ -256,69 +257,10 @@ function fillSettings(aiStatus, notifications) {
 }
 
 function renderAll() {
-  renderStatus();
-  renderStats();
-  renderSyncRows();
+  chatSettingsStatus?.render(settingsRuntime());
   chatChannelSettings?.renderZaloLocal(settingsRuntime());
   renderKeywords();
   renderKnowledge();
-}
-
-function renderStatus() {
-  const channelStates = {
-    shopee: ["warn", "cần kiểm tra"],
-    lazada: ["warn", "cần kiểm tra"],
-    tiktok: ["warn", "cần kiểm tra"],
-    facebook: ["ok", "social riêng"],
-    zalo: ["ok", "helper local"],
-    whatsapp: ["warn", "helper local"]
-  };
-  setHtml(
-    "channelStatus",
-    Object.entries(channelStates)
-      .map(([channel, status]) => `<span class="badge ${status[0]}">${channel}: ${status[1]}</span>`)
-      .join("")
-  );
-  setText("wsStatus", "Polling fallback đang bật");
-}
-
-function renderStats() {
-  const stats = state.stats || {};
-  setHtml(
-    "statsBox",
-    [
-      `<span class="badge">Hội thoại ${stats.conversations_total || 0}</span>`,
-      `<span class="badge">Tin nhắn ${stats.messages_total || 0}</span>`,
-      `<span class="badge">AI ${stats.ai_suggestions_total || 0}</span>`,
-      `<span class="badge">Đã học ${stats.knowledge_entries || 0}</span>`
-    ].join("")
-  );
-  setHtml(
-    "dbStats",
-    [
-      `<span class="badge">Conversations ${stats.conversations_total || 0}</span>`,
-      `<span class="badge">Messages ${stats.messages_total || 0}</span>`,
-      `<span class="badge">Knowledge ${stats.knowledge_entries || 0}</span>`,
-      `<span class="badge">Push ${stats.push_subscriptions_active || 0}</span>`
-    ].join("")
-  );
-}
-
-function renderSyncRows() {
-  const rows = state.stats?.sync_states || [];
-  setHtml(
-    "syncRows",
-    rows.length
-      ? rows.map((row) => `
-        <tr>
-          <td>${escapeHtml(row.channel)}</td>
-          <td>${escapeHtml(row.shop_id)}</td>
-          <td>${escapeHtml(row.last_success_at || row.last_synced_at || "Chưa có")}</td>
-          <td>${escapeHtml(row.last_error_message || "")}</td>
-        </tr>
-      `).join("")
-      : "<tr><td>Chưa có trạng thái sync.</td></tr>"
-  );
 }
 
 function renderZaloLocal() {
@@ -327,14 +269,6 @@ function renderZaloLocal() {
 
 function initChannelWorkspace() {
   return chatChannelSettings?.initChannelWorkspace(settingsRuntime());
-}
-
-function loadWhatsappAiConfig() {
-  return chatChannelSettings?.loadWhatsappAiConfig(settingsRuntime());
-}
-
-async function saveWhatsappAiConfig() {
-  return chatChannelSettings?.saveWhatsappAiConfig(settingsRuntime());
 }
 
 function renderKeywords() {
@@ -421,7 +355,26 @@ async function disableZaloAutoReply() {
       method: "PATCH",
       body: JSON.stringify({ enabled: false })
     })));
-  toast("Đã tắt tự trả lời Zalo trên helper local");
+  toast("Đã tắt tự trả lời Zalo trên máy này");
+  await loadAll();
+}
+
+async function setZaloHelperRuntime(patch) {
+  const payload = typeof patch === "boolean" ? { enabled: patch } : { ...(patch || {}) };
+  if (Object.prototype.hasOwnProperty.call(payload, "enabled")) {
+    payload.scanIntervalSeconds = Number($("zaloScanSeconds")?.value || 30) || 30;
+  }
+  await zaloApi("/api/zalo-helper/runtime", {
+    method: "PATCH",
+    timeoutMs: 15000,
+    body: JSON.stringify(payload)
+  });
+  const enabled = payload.enabled;
+  const startOnBoot = payload.startOnBoot;
+  const message = typeof startOnBoot === "boolean"
+    ? (startOnBoot ? "Đã bật tự mở Zalo khi bật máy." : "Đã tắt tự mở Zalo khi bật máy.")
+    : (enabled ? "Đã bật nhận tin Zalo." : "Đã tắt nhận tin Zalo.");
+  toast(message, enabled === false || startOnBoot === false ? "warn" : "ok");
   await loadAll();
 }
 
@@ -527,16 +480,27 @@ document.addEventListener("change", (event) => {
 
 document.addEventListener("click", async (event) => {
   if (await chatKnowledgeSettings?.handleKnowledgeClick?.(settingsRuntime(), event)) return;
+  if (await window.ShopHuyVanChatSettingsChannelActions?.handleChannelActionClick?.(settingsRuntime(), event)) return;
+
   const keyword = event.target.dataset.delKeyword;
   if (keyword) {
     state.keywords = state.keywords.filter((item) => item !== keyword);
     renderKeywords();
   }
 
-  const manageAccountId = event.target.dataset.zaloOpenManager;
+  const loginButton = event.target.closest?.("[data-zalo-login-account]");
+  const loginAccountId = loginButton?.dataset.zaloLoginAccount;
+  if (loginAccountId !== undefined && window.ShopHuyVanZaloLogin?.startLogin) {
+    await window.ShopHuyVanZaloLogin.startLogin(loginAccountId);
+    return;
+  }
+
+  const manageAccountButton = event.target.closest?.("[data-zalo-open-manager]");
+  const manageAccountId = manageAccountButton?.dataset.zaloOpenManager;
   if (manageAccountId !== undefined) {
     const opened = openZaloManager(manageAccountId);
     toast(opened ? "Đã mở trình quản lý tài khoản Zalo local" : "Trình duyệt đang chặn cửa sổ quản lý tài khoản Zalo", opened ? "ok" : "warn");
+    return;
   }
 
   const accountId = event.target.dataset.zaloAccountAiOff;
@@ -554,7 +518,7 @@ $("reloadBtn").onclick = () => loadAll().then(() => toast("Đã làm mới")).ca
 $("syncBtn").onclick = () => api("/api/chat/sync", {
   method: "POST",
   body: JSON.stringify({ channel: "shopee", limit: 30 })
-}).then(() => toast("Đã gửi lệnh sync")).catch((error) => toast(error.message, "bad"));
+}).then(() => toast("Đã gửi lệnh đồng bộ")).catch((error) => toast(error.message, "bad"));
 
 $("saveGeminiBtn").onclick = () => withPending($("saveGeminiBtn"), async () => {
   const hasNewKeys = Boolean($("geminiKeys").value.trim());
@@ -609,11 +573,6 @@ $("saveChannelBtn").onclick = () => withPending($("saveChannelBtn"), async () =>
   await loadAll();
 });
 
-const saveWhatsappAiConfigBtn = $("saveWhatsappAiConfigBtn");
-if (saveWhatsappAiConfigBtn) {
-  saveWhatsappAiConfigBtn.onclick = () => withPending(saveWhatsappAiConfigBtn, saveWhatsappAiConfig);
-}
-
 automationBrowserSettings?.bind(settingsRuntime());
 
 $("saveZaloLocalBtn").onclick = () => withPending($("saveZaloLocalBtn"), async () => {
@@ -625,15 +584,29 @@ $("saveZaloLocalBtn").onclick = () => withPending($("saveZaloLocalBtn"), async (
       autoGreetOnFirstInbound: true
     })
   });
-  await zaloApi("/api/zalo-zca/watchdog/config", {
-    method: "PATCH",
-    body: JSON.stringify({ enabled: true, startOnBoot: true, autoReplyEnabled: true })
-  });
-  toast("Đã lưu chu kỳ quét và bật watchdog Zalo local");
-  await loadAll();
+  await setZaloHelperRuntime(true);
 });
 
+const toggleZaloHelperBtn = $("toggleZaloHelperBtn");
+if (toggleZaloHelperBtn) {
+  toggleZaloHelperBtn.onclick = () => withPending(toggleZaloHelperBtn, async () => {
+    const currentlyEnabled = toggleZaloHelperBtn.dataset.zaloRuntimeEnabled === "1";
+    await setZaloHelperRuntime({ enabled: !currentlyEnabled });
+  });
+}
+
+const toggleZaloAutostartBtn = $("toggleZaloAutostartBtn");
+if (toggleZaloAutostartBtn) {
+  toggleZaloAutostartBtn.onclick = () => withPending(toggleZaloAutostartBtn, async () => {
+    const currentlyEnabled = toggleZaloAutostartBtn.dataset.zaloAutostartEnabled === "1";
+    await setZaloHelperRuntime({ startOnBoot: !currentlyEnabled });
+  });
+}
+
 $("addZaloAccountBtn").onclick = () => {
+  if (window.ShopHuyVanZaloLogin?.startLogin) {
+    return window.ShopHuyVanZaloLogin.startLogin();
+  }
   const opened = openZaloManager();
   toast(opened ? "Đã mở trình quản lý tài khoản Zalo local" : "Trình duyệt đang chặn cửa sổ quản lý tài khoản Zalo", opened ? "ok" : "warn");
 };

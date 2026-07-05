@@ -1,4 +1,4 @@
-import { DEFAULT_AI_LEARNING_NOTES, DEFAULT_RESTRICTED_KEYWORDS } from './ai-defaults.js?v=chat-side-panels-sort-20260612a'
+import { DEFAULT_AI_LEARNING_NOTES, DEFAULT_RESTRICTED_KEYWORDS } from './ai-defaults.js?v=chat-core-fix-20260704a'
 
 export const state = {
   conversations: [],
@@ -48,8 +48,8 @@ export const state = {
     productSearch: '',
     productLoading: false,
     voucher: null,
-    outletEligibility: null,
-    outletEligibilityLoading: false
+    productCardAvailability: null,
+    productCardAvailabilityLoading: false
   },
   syncBusy: false,
   syncBarExpanded: false,
@@ -128,7 +128,7 @@ function isBrowserHelperWritable(conversation = state.activeConversation) {
   const channel = String(conversation?.channel || '').toLowerCase()
   const send = String(conversation?.send_capability || '').toLowerCase()
   const sync = String(conversation?.sync_capability || '').toLowerCase()
-  return ['zalo', 'whatsapp'].includes(channel) && sync === 'browser_helper' && send !== 'manual_only'
+  return channel === 'zalo' && sync === 'browser_helper' && send !== 'manual_only'
 }
 
 export function isZaloLocalHelper(conversation = state.activeConversation) {

@@ -33,6 +33,24 @@
     })[action] || action || "Cập nhật";
   }
 
+  function actorText(actor = "") {
+    const normalized = normalizeText(actor);
+    if (!normalized || normalized === "operator") return "Nhân viên chỉnh sửa";
+    if (normalized.includes("codex") || normalized.includes("verify")) return "Hệ thống tự kiểm tra";
+    return actor;
+  }
+
+  function auditPreview(row = {}) {
+    const actor = normalizeText(row.actor || "");
+    const preview = String(row.question_preview || "");
+    const normalizedPreview = normalizeText(preview);
+    const isSystemCheck = actor.includes("codex") || actor.includes("verify") || normalizedPreview.includes("codex");
+    if (isSystemCheck) {
+      return "Bản ghi kiểm tra lưu cấu hình.";
+    }
+    return preview;
+  }
+
   function entryMatches(entry, search, status) {
     if (status && (entry.status || "active") !== status) return false;
     if (!search) return true;
@@ -121,8 +139,8 @@
       rows.length
         ? rows.map((row) => `
           <div class="settings-audit-item">
-            <div><b>${escapeHtml(actionText(row.action))}</b><span>${escapeHtml(row.actor || "operator")} · ${escapeHtml(row.channel || "chung")} · ${fmtTime(row.created_at)}</span></div>
-            <p>${escapeHtml(row.question_preview || "")}</p>
+            <div><b>${escapeHtml(actionText(row.action))}</b><span>${escapeHtml(actorText(row.actor))} · ${escapeHtml(row.channel || "chung")} · ${fmtTime(row.created_at)}</span></div>
+            <p>${escapeHtml(auditPreview(row))}</p>
           </div>
         `).join("")
         : `<div class="settings-empty">Chưa có lịch sử học AI.</div>`

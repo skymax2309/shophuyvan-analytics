@@ -1,5 +1,7 @@
 import { saveConversation, listConversations, listMessagesByConversation, markConversationRead } from '../apps/chat-worker-api/src/core/conversation-core.js'
-import { listBrowserHelperSendQueue, pushBrowserHelperPayload } from '../apps/chat-worker-api/src/core/browser-helper-core.js'
+import { diagnoseCapabilityIssue, resolveChatCapability } from '../apps/chat-worker-api/src/core/capability-core.js'
+import { rowToConversationWithSyncHealth } from '../apps/chat-worker-api/src/core/conversation-sync-health-core.js'
+import { browserHelperConversationId, pushBrowserHelperPayload } from '../apps/chat-worker-api/src/core/browser-helper-core.js'
 import { mergeMessageIntoStore, mergeMessageList } from '../apps/chat-worker-api/src/core/message-merge.js'
 import { sendChatMessage } from '../apps/chat-worker-api/src/core/send-core.js'
 import { handleSyncRoute } from '../apps/chat-worker-api/src/routes/sync.js'
@@ -45,6 +47,67 @@ const shopeeConversation = await saveConversation(env, {
 const storedShopee = (await listConversations(env, { channel: 'shopee', q: 'Khách Test', limit: 5 }))[0]
 if (storedShopee?.customer_name !== 'Khách Test') throw new Error('customer_name_not_preserved')
 if (storedShopee?.shop_display_name !== 'Shop Test') throw new Error('shop_display_name_not_preserved')
+
+const noApiShopeeCapability = resolveChatCapability({
+  SHOPEE_CHAT_BRIDGE_URL: 'https://bridge.test',
+  SHOPEE_CHAT_BRIDGE_SECRET: 'secret'
+}, {
+  channel: 'shopee',
+  shop_id: 'khogiadungcona',
+  shop_chat_mode: 'api',
+  send_capability: 'bridge',
+  sync_capability: 'polling_api'
+})
+if (noApiShopeeCapability.send_capability !== 'manual_only' || noApiShopeeCapability.sync_capability !== 'browser_helper') {
+  throw new Error('khogiadungcona_must_remain_no_api_chat_lane')
+}
+
+const oldSyncAt = new Date(Date.parse(now) - 60 * 60_000).toISOString()
+const freshShopSyncAt = new Date(Date.parse(now) + 60_000).toISOString()
+const shopSyncConversation = rowToConversationWithSyncHealth({
+  id: 'conv_shop_sync_health',
+  channel: 'shopee',
+  shop_id: 'test_shop',
+  shop_chat_mode: 'api',
+  send_capability: 'bridge',
+  sync_capability: 'polling_api',
+  last_synced_at: oldSyncAt,
+  last_error_code: 'old_row_error',
+  shop_last_synced_at: freshShopSyncAt,
+  shop_last_success_at: freshShopSyncAt,
+  shop_last_error_code: '',
+  shop_last_error_message: ''
+}, env)
+if (shopSyncConversation.sync_health !== 'ok' || shopSyncConversation.sync_health_source !== 'shop_sync_state') {
+  throw new Error('shop_sync_state_must_heal_old_conversation_health')
+}
+
+const emptyApiHistoryConversation = rowToConversationWithSyncHealth({
+  id: 'conv_api_empty_history',
+  channel: 'shopee',
+  shop_id: 'test_shop',
+  shop_chat_mode: 'api',
+  send_capability: 'bridge',
+  sync_capability: 'polling_api',
+  platform_conversation_id: 'platform_empty_history',
+  last_message_at: now,
+  last_synced_at: oldSyncAt,
+  last_error_code: '',
+  pulled_messages: 0,
+  saved_messages: 0,
+  message_count: 0,
+  shop_last_synced_at: freshShopSyncAt,
+  shop_last_success_at: freshShopSyncAt,
+  shop_last_error_code: '',
+  shop_last_error_message: ''
+}, env)
+if (emptyApiHistoryConversation.sync_health !== 'stale' || emptyApiHistoryConversation.message_history_status !== 'empty_after_sync') {
+  throw new Error('api_empty_history_must_not_report_healthy')
+}
+const emptyApiHistoryDiagnostic = diagnoseCapabilityIssue(env, emptyApiHistoryConversation)
+if (emptyApiHistoryDiagnostic.root_cause !== 'message_history_empty') {
+  throw new Error('api_empty_history_diagnostic_must_explain_message_history')
+}
 
 const failed = await sendChatMessage(env, {
   channel: 'shopee',
@@ -126,56 +189,63 @@ const helperMessages = await listMessagesByConversation(env, helperConversation.
 if (!helperMessages.some(item => item.order_id === '584128214410102531')) throw new Error('browser_helper_order_id_missing')
 if (!helperMessages.some(item => (item.product_ids || []).includes('1730655569230465831'))) throw new Error('browser_helper_product_id_missing')
 
+const tiktokPreviewGuard = await pushBrowserHelperPayload(env, {
+  channel: 'tiktok',
+  shop_id: '0909128999',
+  conversations: [{
+    platform_conversation_id: 'automation-tiktok-preview-guard',
+    customer_name: 'wow.visuall',
+    messages: [{
+      sender_type: 'customer',
+      sender_name: 'wow.visuall',
+      buyer_name: 'wow.visuall',
+      content: 'wow.visuall Tr\u01b0\u1edbc khi mua',
+      message_id: 'preview-name-label',
+      sent_at: now,
+      raw_payload: { source: 'tiktok_preview_row', buyer_line: 'wow.visuall' }
+    }, {
+      sender_type: 'customer',
+      sender_name: 'quatangdaugift',
+      buyer_name: 'quatangdaugift',
+      content: 'd\u1ea1 d\u00e2y v\u00e0 v\u00f2i b\u00e1n ri\u00eang t\u1eebng m\u00f3n \u1ea1 Tr\u01b0\u1edbc khi mua',
+      message_id: 'preview-shop-answer',
+      sent_at: now,
+      raw_payload: { source: 'tiktok_preview_row', buyer_line: 'quatangdaugift' }
+    }]
+  }]
+})
+if (!tiktokPreviewGuard.ok || tiktokPreviewGuard.saved_messages !== 1) throw new Error('tiktok_preview_guard_saved_wrong_count')
+const previewGuardMessages = await listMessagesByConversation(env, browserHelperConversationId('tiktok', '0909128999', 'automation-tiktok-preview-guard'))
+if (previewGuardMessages.length !== 1) throw new Error('tiktok_preview_noise_not_skipped')
+if (previewGuardMessages[0].sender_type !== 'shop') throw new Error('tiktok_preview_shop_answer_not_detected')
+if (previewGuardMessages[0].text.includes('Tr\u01b0\u1edbc khi mua')) throw new Error('tiktok_preview_label_not_stripped')
+
 const whatsappConversation = await saveConversation(env, {
-  id: 'conv_whatsapp_helper',
+  id: 'conv_whatsapp_archive',
   channel: 'whatsapp',
-  shop_id: 'whatsapp_main',
+  shop_id: 'retired_channel',
   customer_id: '84901234567',
   customer_name: 'Khach WhatsApp',
   platform_conversation_id: '84901234567@c.us',
-  shop_chat_mode: 'browser_helper',
+  shop_chat_mode: 'disabled',
   send_capability: 'none',
-  sync_capability: 'browser_helper',
-  last_message_text: 'Seed WhatsApp',
+  sync_capability: 'none',
+  last_message_text: 'Tin nhan lich su',
   last_message_at: now
 })
-const whatsappQueued = await sendChatMessage(env, {
+await mergeMessageIntoStore(env, {
+  id: 'msg_whatsapp_archive',
   channel: 'whatsapp',
   shop_id: whatsappConversation.shop_id,
   conversation_id: whatsappConversation.id,
   customer_id: whatsappConversation.customer_id,
-  text: 'Tin WhatsApp chờ helper',
-  client_temp_id: 'tmp_whatsapp_1'
+  sender_type: 'customer',
+  text: 'Tin nhan lich su',
+  status: 'synced',
+  created_at: now
 })
-if (whatsappQueued.ok || whatsappQueued.message.status !== 'queued_for_browser_helper') {
-  throw new Error('whatsapp_send_must_queue_for_browser_helper')
-}
-const whatsappQueue = await listBrowserHelperSendQueue(env, { channel: 'whatsapp', shop_id: 'whatsapp_main' })
-if (whatsappQueue.length !== 1 || whatsappQueue[0].client_temp_id !== 'tmp_whatsapp_1') {
-  throw new Error('whatsapp_send_queue_missing')
-}
-await pushBrowserHelperPayload(env, {
-  channel: 'whatsapp',
-  shop_id: 'whatsapp_main',
-  conversations: [{
-    platform_conversation_id: '84901234567@c.us',
-    customer_name: 'Khach WhatsApp',
-    messages: [{
-      sender_type: 'shop',
-      sender_name: 'Shop Huy Van',
-      content: 'Tin WhatsApp chờ helper',
-      status: 'sent',
-      client_temp_id: 'tmp_whatsapp_1',
-      platform_message_id: 'wa_out_123',
-      sent_at: now
-    }]
-  }]
-}, { source: 'whatsapp_browser_helper' })
 const whatsappMessages = await listMessagesByConversation(env, whatsappConversation.id)
-if (whatsappMessages.length !== 1) throw new Error(`whatsapp_sent_dedupe_failed_${whatsappMessages.length}`)
-if (whatsappMessages[0].status !== 'sent' || whatsappMessages[0].platform_message_id !== 'wa_out_123') {
-  throw new Error('whatsapp_sent_readback_not_merged')
-}
+if (whatsappMessages.length !== 1 || whatsappMessages[0].text !== 'Tin nhan lich su') throw new Error('retired_channel_history_read_failed')
 
 await saveConversation(env, {
   id: 'conv_read_lock',
@@ -243,8 +313,7 @@ console.log(JSON.stringify({
   helper_sync_status: helperSyncResponse.status,
   browser_helper_customer_name: helperConversation.customer_name,
   browser_helper_order_id: helperMessages.find(item => item.order_id)?.order_id,
-  whatsapp_queue_count: whatsappQueue.length,
-  whatsapp_sent_platform_message_id: whatsappMessages[0]?.platform_message_id,
+  retired_channel_history_messages: whatsappMessages.length,
   duplicate_sync_after_read_unread: duplicateSyncUnread,
   new_inbound_after_read_unread: readLockConversation.unread_count,
   latest_message_guard: readLockConversation.last_message_text

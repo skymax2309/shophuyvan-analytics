@@ -1,7 +1,8 @@
 import { chatApi, coreApi } from './api.js'
 import { extractOrderIdsFromMessages, extractProductIdsFromMessages } from './message-context.js'
-import { renderAll } from './render.js?v=chat-side-panels-sort-20260612a'
-import { setState, state } from './state.js?v=chat-side-panels-sort-20260612a'
+import { canSendProductCardDirect, productCardAvailabilityForConversation, productCardAvailabilitySummary } from './product-card-availability.js?v=chat-core-fix-20260704a'
+import { renderAll } from './render.js?v=chat-core-fix-20260704a'
+import { setState, state } from './state.js?v=chat-core-fix-20260704a'
 import { escapeHtml, openModal, showToast } from './toast.js'
 
 const QUICK_REPLIES = [
@@ -99,41 +100,6 @@ function productsFromOrders(orders = []) {
     }
   }
   return products
-}
-
-function productCardEligibilityNotApplicable(conversation = {}) {
-  return {
-    supported: false,
-    platform: text(conversation.channel || ''),
-    eligible: false,
-    eligibility_status: 'not_applicable',
-    block_code: '',
-    block_message: '',
-    next_action: ''
-  }
-}
-
-async function loadProductCardEligibility(conversation = {}) {
-  if (String(conversation.channel || '').toLowerCase() !== 'shopee') {
-    return productCardEligibilityNotApplicable(conversation)
-  }
-  const payload = {
-    shop: text(conversation.api_shop_id || conversation.shop_id || conversation.shop_name || conversation.shop_display_name),
-    shop_name: text(conversation.shop_name || conversation.shop_display_name),
-    shop_display_name: text(conversation.shop_display_name || conversation.shop_name),
-    shop_id: text(conversation.shop_id),
-    api_shop_id: text(conversation.api_shop_id || conversation.shop_id)
-  }
-  const data = await coreApi('/api/products/shopee-outlet-eligibility', {
-    method: 'POST',
-    allowBusinessError: true,
-    timeoutMs: 15000,
-    body: JSON.stringify(payload)
-  })
-  return {
-    supported: true,
-    ...data
-  }
 }
 
 function mergeProducts(...groups) {
@@ -283,6 +249,7 @@ function preferredMobileDetailTab({ orders = [], products = [], voucher = null }
 export async function loadConversationContext(conversation = state.activeConversation) {
   if (!conversation) return
   const contextConversationId = conversation.id
+  const productCardAvailability = productCardAvailabilityForConversation(conversation)
   // Không để một sự kiện cũ xóa panel của hội thoại vừa được người dùng mở.
   if (state.activeId && state.activeId !== contextConversationId) return
   activeContextPatch({
@@ -291,12 +258,12 @@ export async function loadConversationContext(conversation = state.activeConvers
     orders: [],
     products: [],
     voucher: null,
-    outletEligibility: null,
-    outletEligibilityLoading: String(conversation.channel || '').toLowerCase() === 'shopee'
+    productCardAvailability,
+    productCardAvailabilityLoading: false
   })
   renderAll()
   try {
-    const [orders, voucher, messageProducts, outletEligibility] = await Promise.all([
+    const [orders, voucher, messageProducts] = await Promise.all([
       loadOrderContext(conversation).catch(error => {
         console.warn('[chat_order_context_failed]', error)
         return []
@@ -308,18 +275,6 @@ export async function loadConversationContext(conversation = state.activeConvers
       loadProductsFromMessages(conversation).catch(error => {
         console.warn('[chat_product_context_failed]', error)
         return []
-      }),
-      loadProductCardEligibility(conversation).catch(error => {
-        console.warn('[chat_product_card_eligibility_failed]', error)
-        return {
-          supported: String(conversation.channel || '').toLowerCase() === 'shopee',
-          platform: 'shopee',
-          eligible: false,
-          eligibility_status: 'unknown',
-          block_code: 'eligibility_lookup_failed',
-          block_message: 'Chua doc duoc trang thai gui the san pham tu Product Core.',
-          next_action: 'retry_product_card_eligibility'
-        }
       })
     ])
     // Bỏ kết quả tải cũ nếu nhân viên đã chuyển sang hội thoại khác.
@@ -333,8 +288,8 @@ export async function loadConversationContext(conversation = state.activeConvers
       orders,
       products,
       voucher,
-      outletEligibility,
-      outletEligibilityLoading: false
+      productCardAvailability,
+      productCardAvailabilityLoading: false
     })
     if (mobileDetailTab) {
       setState({
@@ -488,9 +443,9 @@ export function insertProductSummary(product = {}) {
 
 export async function previewProductCard(product = {}) {
   if (!state.activeConversation) return
-  const outletEligibility = state.context.outletEligibility || {}
-  if (outletEligibility.eligible !== true) {
-    return showToast(outletEligibility.block_message || 'Shop nay chua du dieu kien gui the san pham tu lane outlet/mart.', 'error')
+  const availability = state.context.productCardAvailability || productCardAvailabilityForConversation(state.activeConversation)
+  if (!canSendProductCardDirect(availability)) {
+    return showToast(productCardAvailabilitySummary(availability) || 'Shop này chưa thể gửi thẻ sản phẩm trực tiếp trong Chat.', 'error')
   }
   try {
     const result = await chatApi('/api/chat/product-cards/send', {
@@ -513,9 +468,10 @@ export async function previewProductCard(product = {}) {
 
 export async function sendProductCard(product = {}) {
   if (!state.activeConversation) return
-  const outletEligibility = state.context.outletEligibility || {}
-  if (outletEligibility.eligible !== true) {
-    return showToast(outletEligibility.block_message || 'Shop nay chua du dieu kien gui the san pham tu lane outlet/mart.', 'error')
+  const availability = state.context.productCardAvailability || productCardAvailabilityForConversation(state.activeConversation)
+  if (!canSendProductCardDirect(availability)) {
+    insertProductSummary(product)
+    return showToast(productCardAvailabilitySummary(availability) || 'Đã chèn thông tin sản phẩm vào bản nháp để gửi tay.', 'ok')
   }
   try {
     const result = await chatApi('/api/chat/product-cards/send', {

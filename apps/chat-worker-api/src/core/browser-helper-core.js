@@ -58,21 +58,98 @@ function normalizedKeyword(value) {
     .replace(/[\u0300-\u036f]/g, '')
 }
 
-function inferBrowserSenderType(channel, message = {}) {
-  const base = senderType(message.sender_type)
-  const body = normalizedKeyword(message.content || message.text)
-  if (channel === 'whatsapp') {
-    if (!body) return base
-    if (
-      body.includes('tin nhan nay da bi xoa') ||
-      body.includes('missed voice call') ||
-      body.includes('missed video call') ||
-      body.includes('cuoc goi nho') ||
-      body.includes('da thay doi ma bao mat') ||
-      body.includes('messages and calls are end-to-end encrypted')
-    ) return 'system'
-    return base
+function normalizedPhrase(value) {
+  return normalizedKeyword(value)
+    .replace(/[^a-z0-9]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim()
+}
+
+function isTiktokPreviewSource(message = {}) {
+  const source = cleanText(message.raw_payload?.source || message.raw_source || message.source_type || message.source).toLowerCase()
+  return source === 'tiktok_preview_row' || source.includes('tiktok_preview')
+}
+
+function stripTrailingPhrase(text, phraseWords = []) {
+  const words = cleanText(text).split(/\s+/).filter(Boolean)
+  if (!words.length || phraseWords.length > words.length) return cleanText(text)
+  const tail = words.slice(-phraseWords.length).map(word => normalizedPhrase(word))
+  if (!phraseWords.every((word, index) => tail[index] === word)) return cleanText(text)
+  return words.slice(0, -phraseWords.length).join(' ').trim()
+}
+
+function cleanBrowserHelperMessageText(channel, message = {}) {
+  let text = cleanText(message.content || message.text || message.body)
+  if (channel !== 'tiktok') return text
+  for (const phrase of [
+    ['truoc', 'khi', 'mua'],
+    ['before', 'purchase']
+  ]) {
+    text = stripTrailingPhrase(text, phrase)
   }
+  const normalized = normalizedPhrase(text)
+  if (['truoc khi mua', 'before purchase'].includes(normalized)) return ''
+  return cleanText(text)
+}
+
+function identityMatchesText(text, names = []) {
+  const normalized = normalizedPhrase(text)
+  if (!normalized) return false
+  return names
+    .map(name => normalizedPhrase(name))
+    .filter(Boolean)
+    .some(name => normalized === name)
+}
+
+function isTiktokShopServiceText(text) {
+  const body = normalizedPhrase(text)
+  if (!body) return false
+  if (body.startsWith('da shop')) return true
+  return [
+    'ben shop',
+    'shop huy van',
+    'cam on ban da xac nhan',
+    'cam on ban da dat hang',
+    'hay xac nhan dia chi',
+    'id don hang',
+    'trang thai da',
+    'da gui tep dinh kem',
+    'san pham ban ca bo',
+    'ban ca bo la',
+    'ban rieng tung mon',
+    'day va voi ban rieng',
+    'noi dung da luu',
+    'can gui tay',
+    'ben minh'
+  ].some(marker => body.includes(marker))
+}
+
+function shouldSkipBrowserHelperMessage(channel, message = {}, cleanedText = '') {
+  if (channel !== 'tiktok' || !isTiktokPreviewSource(message)) return false
+  const hasAttachments = mediaItems(message).length > 0
+  if (!cleanedText && !hasAttachments) return true
+  if (identityMatchesText(cleanedText, [
+    message.buyer_name,
+    message.customer_name,
+    message.sender_name,
+    message.raw_payload?.buyer_line
+  ])) return true
+  return false
+}
+
+function prepareBrowserHelperMessage(channel, message = {}) {
+  const text = cleanBrowserHelperMessageText(channel, message)
+  if (shouldSkipBrowserHelperMessage(channel, message, text)) return null
+  return {
+    ...message,
+    content: text,
+    text
+  }
+}
+
+function inferBrowserSenderType(channel, message = {}, cleanedText = '') {
+  const base = senderType(message.sender_type)
+  const body = normalizedPhrase(cleanedText || message.content || message.text)
   if (channel !== 'tiktok') return base
   if (!body) return base
   if (
@@ -80,16 +157,7 @@ function inferBrowserSenderType(channel, message = {}) {
     body.includes('hien thi doan chat da dong') ||
     body.includes('khach lau khong mua')
   ) return 'system'
-  if (
-    body.includes('ben shop') ||
-    body.startsWith('da shop') ||
-    body.includes('shop huy van') ||
-    body.includes('cam on ban da dat hang') ||
-    body.includes('hay xac nhan dia chi') ||
-    body.includes('id don hang') ||
-    body.includes('trang thai da') ||
-    body.includes('da gui tep dinh kem')
-  ) return 'shop'
+  if (isTiktokShopServiceText(body)) return 'shop'
   return base
 }
 
@@ -159,8 +227,8 @@ function messageProductIds(message = {}) {
   return ids
 }
 
-function browserHelperSendCapability(channel) {
-  return channel === 'whatsapp' ? 'none' : 'manual_only'
+function browserHelperSendCapability() {
+  return 'manual_only'
 }
 
 export async function pushBrowserHelperPayload(env, body = {}, options = {}) {
@@ -173,6 +241,9 @@ export async function pushBrowserHelperPayload(env, body = {}, options = {}) {
   const importedSyncCapability = cleanText(body.sync_capability)
   if (!channel || !shop) {
     return { ok: false, status: 400, error_code: 'channel_shop_required', error_message: 'Thiếu kênh hoặc shop.' }
+  }
+  if (channel === 'whatsapp') {
+    return { ok: false, status: 410, error_code: 'channel_retired', error_message: 'Kênh này đã ngừng vận hành; dữ liệu cũ chỉ được giữ để tra cứu.' }
   }
   if (body.dry_run === true) {
     return {
@@ -197,9 +268,12 @@ export async function pushBrowserHelperPayload(env, body = {}, options = {}) {
     const platformConversationId = cleanText(conversation.platform_conversation_id || conversation.conversation_id)
     if (!platformConversationId) continue
     const messages = Array.isArray(conversation.messages) ? conversation.messages : []
+    const preparedMessages = messages
+      .map(message => prepareBrowserHelperMessage(channel, message))
+      .filter(Boolean)
     pulledMessages += messages.length
     conversationsTouched += 1
-    const last = latestMessage(messages)
+    const last = latestMessage(preparedMessages)
     const existingConversation = await getConversationByPlatform(env, {
       channel,
       shop_id: shop,
@@ -213,9 +287,9 @@ export async function pushBrowserHelperPayload(env, body = {}, options = {}) {
       shop_id: shop,
       platform_conversation_id: platformConversationId,
       customer_id: cleanText(conversation.customer_id || last.customer_id || last.buyer_id || last.sender_id),
-      customer_name: conversationCustomerName(conversation, last) || customerNameFromMessages(messages),
-      last_message_text: cleanText(last.content || last.text),
-      last_message_at: cleanText(last.sent_at || last.created_at) || stamp,
+      customer_name: conversationCustomerName(conversation, last) || customerNameFromMessages(preparedMessages) || customerNameFromMessages(messages),
+      last_message_text: cleanText(last.content || last.text) || cleanText(conversation.last_message_text || conversation.last_message) || existingConversation?.last_message_text,
+      last_message_at: cleanText(last.sent_at || last.created_at) || cleanText(conversation.last_message_at) || existingConversation?.last_message_at || stamp,
       status: 'open',
       shop_chat_mode: importedShopChatMode || 'browser_helper',
       send_capability: importedSendCapability || browserHelperSendCapability(channel),
@@ -228,8 +302,9 @@ export async function pushBrowserHelperPayload(env, body = {}, options = {}) {
       updated_at: stamp
     })
 
-    for (const message of messages) {
-      const inferredSenderType = inferBrowserSenderType(channel, message)
+    for (const message of preparedMessages) {
+      const messageText = cleanText(message.content || message.text)
+      const inferredSenderType = inferBrowserSenderType(channel, message, messageText)
       const normalized = normalizeChatMessage({
         id: browserHelperMessageId(channel, shop, convId, message),
         channel,
@@ -240,7 +315,7 @@ export async function pushBrowserHelperPayload(env, body = {}, options = {}) {
         sender_name: inferredSenderType === 'shop'
           ? (cleanText(message.sender_name) || shop)
           : (inferredSenderType === 'system' ? 'Hệ thống TikTok' : cleanText(message.sender_name || message.buyer_name)),
-        text: cleanText(message.content || message.text),
+        text: messageText,
         attachments: message.attachments || message.media_items || [],
         status: cleanText(message.status || message.delivery_status) || (inferredSenderType === 'shop' && cleanText(message.platform_message_id || message.message_id) ? 'sent' : 'synced'),
         platform_message_id: cleanText(message.platform_message_id || message.message_id),
