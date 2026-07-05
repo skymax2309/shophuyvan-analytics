@@ -224,7 +224,6 @@ Profile automation:
 - TikTok: `E:\shophuyvan-python-automation\profiles\browser\shophuyvan-runner-tiktok`.
 - Shopee no-API: `E:\shophuyvan-python-automation\profiles\browser\HuyVan_Bot_Data_khogiadungcona`.
 - Lazada manual: `E:\shophuyvan-python-automation\profiles\browser\HuyVan_Bot_Data_lazada_kinhdoanhonlinegiasoc`.
-- WhatsApp: `E:\shophuyvan-python-automation\profiles\browser\shophuyvan-runner-whatsapp`; mỗi account dùng đúng một folder tên số điện thoại dạng `0xxxxxxxxx`, không dùng prefix `session-` hoặc tên legacy.
 
 ## 10. Auth profile và deploy
 

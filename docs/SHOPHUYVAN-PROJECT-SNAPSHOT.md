@@ -39,6 +39,7 @@ Marketplace / import / browser helper / manual input
 | Marketplace promotions | `apps/worker-api/src/routes/discounts/*` |
 | ADS | `apps/worker-api/src/routes/ads/*`, `apps/worker-api/src/core/ads/*` |
 | Reports | `apps/worker-api/src/routes/reports/index.js`, python report runners |
+| Packing/order evidence | Main D1 `packing_videos` metadata + `apps/worker-api/src/core/operations/evidence-storage-bindings.js` + R2 `huyvan-evidence` |
 | Chat | `apps/chat-worker-api/src/index.js`, `apps/chat-worker-api/src/routes/*`, `apps/chat-worker-api/src/core/*` |
 | Facebook CRM bridge | `apps/worker-api/src/routes/external/index.js`, `apps/worker-api/src/core/external/*` |
 
@@ -82,8 +83,8 @@ Chat va OMS phai ton trong mode nay; khong duoc doi nhan sai lane.
 - Shared shell pages dang song:
   - `ads.html`, `promotions.html`, `profit-dashboard.html`, `report-upload.html`
   - `admin-products.html`, `sku.html`, `product-knowledge.html`
-  - `chat-cskh.html`
-  - Shared shell sidebar da dang ky duong vao `dashboard_video.html`, `cctv_packing.html`, `video_dong_goi.html` va `scan-qr.html`; cac page nay hien van la runtime page rieng, chua migrate full shell.
+  - `chat-cskh.html`, `dashboard_video.html`
+  - Shared shell sidebar da dang ky duong vao `dashboard_video.html`, `cctv_packing.html`, `video_dong_goi.html` va `scan-qr.html`; `dashboard_video.html` da migrate full shared shell trong static deploy `49f0d925-3ece-4eae-9db1-32f1ae52182f`, cac page CCTV con lai van la runtime page rieng cho toi khi duoc migrate rieng.
 - Deleted legacy dashboard CSS bundle after caller audit:
   - `apps/fe/css/dashboard/dashboard.css`
   - `apps/fe/css/dashboard/base-income.css`

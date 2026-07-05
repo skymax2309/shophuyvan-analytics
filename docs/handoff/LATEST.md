@@ -1,40 +1,42 @@
-# OMS frontend import contract hotfix
+# Phase 11 worktree cleanup and clean D1 checkpoint
 
-- Status: blocked
-- Updated: 2026-07-02T12:00:39.730Z
+- Status: done
+- Updated: 2026-07-05T17:34:46.659Z
 - Repo: E:\shophuyvan-analytics
-- Source file: 20260702-190039-oms-frontend-import-hotfix.md
+- Source file: 20260706-003446-d1-phase11-worktree-cleanup.md
 
 ## Summary
-- Re-verified production OMS blank page as a frontend ES module contract failure, not missing order data.
-- Patched apps/fe/js/modules/oms-render.js to import popup helpers directly from oms-fee-popup.js and removed unused popup imports from oms-fee-render.js.
-- Recorded the local-only hotfix state and deploy blocker in docs/PROJECT-CURRENT-STATE.md.
+- Committed completed Chat, Product, Order/Finance/Report, Video, and ADS/D1/R2 groups separately.
+- Split Order read-core below 30KB without changing behavior.
+- Live clean D1 measurement is 209289216 bytes and production read endpoints still pass.
+- No Cloudflare resource was deleted; old and partial D1 targets remain for rollback/audit.
 
 ## Next Actions
-- Decide with the user how to handle the dirty apps/fe worktree before any production FE publish.
-- If approved, run the canonical FE deploy lane and then verify production OMS desktop/tablet/mobile plus console clean state.
-- Re-fetch live oms-render.js and oms-fee-render.js after deploy to confirm production serves the fixed bundle.
+- Monitor daily D1 size delta and normal order/import flows.
+- Keep old D1 during rollback hold.
+- Delete old or partial D1 only after explicit operator confirmation.
 
 ## Files
-- apps/fe/js/modules/oms-render.js
-- apps/fe/js/modules/oms-fee-render.js
 - docs/PROJECT-CURRENT-STATE.md
+- docs/changelog.md
 - docs/handoff/LATEST.md
+- apps/worker-api/wrangler.toml
+- apps/worker-api/src/core/orders/read-core.js
+- apps/worker-api/src/core/orders/read-label-core.js
 
 ## Tests
-- Hook before-edit: pass
-- node --check apps/fe/js/modules/oms-render.js: pass
-- node --check apps/fe/js/modules/oms-fee-render.js: pass
-- node --check apps/fe/js/modules/oms-fee-popup.js: pass
-- node --check apps/fe/js/features/oms-dashboard/oms-dashboard-inline-1.js: pass
-- npm run deploy:fe:static:check: pass
+- node --check: 123 changed/new JS files pass
+- Focused Chat/Product/Order/TikTok/ADS/D1/R2/UI tests pass
+- python TikTok parser compile/test pass
+- Main Worker and ADS Archive Worker wrangler dry-run pass
 
 ## Verification
-- Production OMS still not redeployed in this turn.
-- Deploy preflight proved FE publish would currently include 142 dirty apps/fe entries outside the hotfix scope.
+- Clean D1: 209289216 bytes, 41.86%
+- Production orders/core endpoints: 200
+- Unauthenticated maintenance capacity endpoint: expected 401
 
 ## Blockers
-- Canonical FE deploy publishes the entire apps/fe tree, and the current repo has many unrelated dirty FE changes that would be pushed with the OMS fix.
+- None
 
 ## Resume Prompt
-Continue "OMS frontend import contract hotfix" from this handoff. Re-read AGENTS.md, the relevant ShopHuyVan guards, and verify any drift-prone facts before editing or reporting pass.
+Continue "Phase 11 worktree cleanup and clean D1 checkpoint" from this handoff. Re-read AGENTS.md, the relevant ShopHuyVan guards, and verify any drift-prone facts before editing or reporting pass.

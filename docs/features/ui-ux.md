@@ -24,6 +24,8 @@ Frontend page CSS/JS chi duoc lo visual/behavior cua feature, khong duoc tai tao
 - `sku.html`
 - `product-knowledge.html`
 - `chat-cskh.html`
+- `settings.html`
+- `dashboard_video.html`
 
 ## 3. Legacy Shell Audit State
 
@@ -52,6 +54,15 @@ Bundle CSS dashboard cu da bi xoa sau caller audit:
 - `apps/fe/css/dashboard/chat-standalone-page.css`
 
 Khong tao lai bundle nay; `ads.html`, `promotions.html` va `profit-dashboard.html` chi duoc di bang shell toi + CSS feature rieng.
+
+Chat/AI Settings owner:
+
+- Shared: `apps/fe/css/dashboard/chat-settings/core.css`
+- Desktop/tablet: `apps/fe/css/dashboard/chat-settings/desktop.css`
+- Mobile: `apps/fe/css/dashboard/chat-settings/mobile.css`
+- Khong tao lai `apps/fe/css/dashboard/chat-settings.css`; `settings.html` load CSS tach theo media de de tuy bien rieng PC va mobile.
+- Production verify CSS split: static FE `d57f7bf8-f937-4382-9523-104945360394`, artifact `E:\shophuyvan-runtime\verification\20260704-chat-settings-css-split-d57f7bf8\summary.json`.
+- Production update 2026-07-04: static FE `e549f52a-4ef4-41bd-b9a9-42db31fcf5af` them `apps/fe/js/dashboard/chat/settings-status.js` de render status kenh tu Chat Core capability/sync stats thay vi hardcode. AI tab da bo card tom tat thua, dua `learningNotes` vao card huan luyen, thu gon bo nho/lich su hoc AI mac dinh, va an ngon ngu ky thuat trong audit. Production verify desktop `1366x900`, tablet `820x1180`, mobile `390x844`: khong overflow ngang, khong console/page error, artifact `E:\shophuyvan-runtime\verification\20260704-settings-chat-ai-status-production-e549f52a\verification-summary.json`.
 
 ## 4. Runtime Rule For UI Review
 
@@ -85,10 +96,16 @@ Khong tao lai bundle nay; `ads.html`, `promotions.html` va `profit-dashboard.htm
 
 ## 6. Current UI Guard Notes
 
-- `profit-dashboard.html`: da tach lane canonical `structure/core/desktop/mobile`; khong duoc quay lai bundle dashboard cu.
+- `admin-products.html` / `Quan ly san pham`: page-specific owner split is `apps/fe/css/admin-products/product-workspace-common.css`, `product-workspace-mobile.css` (`<=1023px`) and `product-workspace-desktop.css` (`>=1024px`). Publish flow owner `apps/fe/js/features/admin-products/publish-step-nav.js` chi dieu huong 3 buoc `San pham -> Shop dang -> Noi dung`; khong duoc dua business validation/API live-write vao file nay. Khong them responsive block moi vao `apps/fe/css/admin-products/workspace.css`. Claude review artifact: `E:\shophuyvan-runtime\claude-review\20260704-admin-products-full-ui\claude-response-account1-complete.md`.
+- `sku.html` / `San pham kho`: final SKU layout owners are `apps/fe/css/sku/sku-desktop.css` (`>=901px`) and `apps/fe/css/sku/sku-mobile.css` (`<=900px`), loaded after `product-hardening.css` so they win the legacy cascade. `stock-list-final.css`, `mobile-final.css`, and `product-actions.css` remain legacy/base support only; do not add new desktop/mobile fixes there unless also updating the final owner files. Mobile/tablet variant panels must stay inline/static inside the product card, never fixed/full-screen, with bounded height and internal scroll. `sku-core.js` must keep only one variant panel open on `<=900px`. Production final `fbecfbb2-611c-46d9-98bf-55de9b500d4b`; production artifact `E:\shophuyvan-runtime\verification\20260704-sku-layout-production-fbecfbb2\summary.json`; local artifact `E:\shophuyvan-runtime\verification\20260704-sku-layout-local\summary.json`. Latest Claude review artifact for this hardening: `E:\shophuyvan-runtime\claude-review\20260704-sku-desktop-mobile-redesign\claude-response-account1-complete-or-quota-stop.txt`.
+- `settings.html` Chat/AI: final non-tech layout da deploy `82ce6197-1a11-4273-b51b-8c95c2cb158f`. Default focus la `Kenh chat`; desktop/tablet/mobile duoc phep tach layout de de tuy bien; moi channel phai co nut `+ Them tai khoan`; cac cau hinh it dung phai nam trong block thu gon; khong hien WebSocket, payload, endpoint, raw JSON, request id, Core/read-model, hoac ngon ngu ky thuat cho operator. Zalo controls quan trong (`Bat/Tat nhan tin`, `Tu mo khi bat may`, bat/tat tung account) phai nam tren man hinh chinh va khong bi overlap.
+- `profit-dashboard.html`: da tach lane canonical `structure/core/desktop/mobile`; khong duoc quay lai bundle dashboard cu. Mobile Profit Dashboard phai uu tien KPI trong first viewport: title mot dong, action gop vao `Tac vu`, quick-date buttons luon thay, filter nang cao nam sau `Loc`, tab row khong wrap, khong de date/shop/month/action day KPI xuong duoi fold. Desktop giu filter/action dang mot hang dense. API/fetch loi chi hien fallback tieng Viet cho operator, khong render `Failed to fetch`, endpoint, `auth-guard`, `CORS`, route/path hay raw error trong DOM. Production version `b8d8b079-0ea0-4057-8e1e-f5f8021de8d9`; artifact `E:\shophuyvan-runtime\verification\20260704-profit-dashboard-production-b8d8b079\summary.json`; local screenshot `E:\shophuyvan-runtime\claude-review\20260704-181308-profit-dashboard-compact-mobile-desktop\local-mobile-390x844-after-v2.png`.
 - `ads.html`: da cat caller `dashboard.css`; CSS tach lane ro `apps/fe/css/ads/{ads-core.css,ads-desktop.css,ads-mobile.css,ads-help.css}`.
 - `promotions.html`: da cat caller `dashboard.css`; CSS da doi owner sang `apps/fe/css/features/promotions/{promotions-core.css,promotions-desktop.css,promotions-mobile.css,promotions-flash-auto.css}`.
 - Shared sidebar: page video duoc dang ky tai owner shell chung; neu menu mat `dashboard_video.html`, `cctv_packing.html`, `video_dong_goi.html` hoac `scan-qr.html` thi sua o `apps/fe/layout/{sidebar.html,shell-loader.js}`, khong patch rieng tung page feature. Lane nay phai giu owner map `Trung tam video` rieng va tree toggle `CCTV -> Ghi hinh / Video dong goi / Quet ma QR`.
+- `dashboard_video.html`: da migrate vao shared workspace shell `data-shell-page="dashboard-video"` / lane `growth` trong static deploy `49f0d925-3ece-4eae-9db1-32f1ae52182f`. Page nay phai giu sidebar chung, account widget trong header, nut mobile co chu `Menu`, 3 tab chinh cho viec hay dung, va nhom tac vu nang cao trong `Cong cu khac`. Khong dua lai link header trung lap `Trang chu / Ve OMS / Ve san pham`.
 - Video runtime pages `dashboard_video.html` va `video_dong_goi.html` phai load owner CSS `apps/fe/css/video/video-dark-owner.css`; khong duoc de 2 page nay quay lai light bundle cu ma khong co dark owner di kem.
+- Video dashboard status copy phai noi theo ngon ngu van hanh cho nguoi non-tech: khong hien `cache`, `capability`, raw API, endpoint, route, payload. Sau khi shop da hien `Video da san sang`, status khong duoc treo o `Dang tai kha nang video theo shop`.
 - Artifact verify gan nhat cho tree nay: `E:\shophuyvan-runtime\ui-verification\20260701-sidebar-cctv-tree-055340a8\summary.json`
+- Artifact verify gan nhat cho `dashboard_video.html`: production pass `E:\shophuyvan-runtime\ui-verification\20260705-video-dashboard-production-49f0d925\summary.json`; local pass `E:\shophuyvan-runtime\ui-verification\20260705-video-dashboard-local-round4`; Claude PASS artifact `E:\shophuyvan-runtime\claude-review\20260705-video-dashboard-nontech-ui-round4\claude-response-account10.md`.
 - `report-upload.html`: da verify production, khong con native white control trong dark shell.

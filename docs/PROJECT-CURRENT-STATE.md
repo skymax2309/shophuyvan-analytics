@@ -1,502 +1,215 @@
 # PROJECT CURRENT STATE
 
-Cap nhat: `2026-07-03`
+Cap nhat: `2026-07-06`
 
-## 0. Scope local dang mo
+File nay chi giu trang thai dang song. Lich su chi tiet nam trong
+`docs/changelog.md` va `docs/handoff/`.
 
-- Khong lam lai phan da chot trong file nay; phan da dong chi duoc mo lai neu co root cause moi hoac scope moi duoc user chot.
+## 1. Current Checkpoint
 
-- Profit Dashboard / Lai rong theo don redesign local 2026-07-03:
-  - Scope owner: Finance Core + Order Analytics read-model + FE Profit Dashboard render. UI chi render read-model tu `order_analytics`, khong tu phan loai lai nguyen nhan lo, khong tu tinh lai settlement/ADS/gia von.
-  - Claude runtime review da thuc hien dung lane ImageFlow visible/headful: `POST http://127.0.0.1:7096/api/open-provider-runtime`, `target=claude`, `account_id=account_1`, `cdp_port=9501`; bundle/screenshot/artifact nam tai `E:\shophuyvan-runtime\claude-review\20260703-netprofit-redesign\`.
-  - Backend additive: them cot `loss_reason_code`, `loss_reason_label_vi`, `loss_priority`, `suggested_action_code`, `suggested_action_label_vi`, `data_confidence`, `ads_note_label_vi`, `formula_display_json` trong `order_analytics`; route `/api/order-analytics` tra them `action_required_count`, `data_freshness`, `source_summary_vi`, `formula_display`.
-  - File Core/API trong scope: `apps/worker-api/src/core/orders/analytics-shared-core.js`, `apps/worker-api/src/routes/order-analytics/{index.js,order-analytics-rebuild-core.js,order-analytics-ads-core.js,order-analytics-loss-taxonomy.js}`. Da tach ADS allocation ra module rieng de `order-analytics-rebuild-core.js` ve duoi `30KB`.
-  - FE redesign: `apps/fe/js/dashboard/templates/netprofit-template.js`, `apps/fe/js/dashboard/order-analytics.js`, `apps/fe/css/features/profit-dashboard/profit-dashboard-netprofit.css`, `apps/fe/css/features/profit-dashboard/{profit-dashboard-core.css,profit-dashboard-mobile.css}`, `apps/fe/pages/profit-dashboard.html`. Desktop co KPI + action band + SKU/breakdown + bang 6 cot co nut `Cong thuc`; mobile dung card list, anh SKU gioi han `40px`.
-  - Guard/test cap nhat: `scripts/test-ui-design-system-guard.mjs` da them canonical CSS lane `profit-dashboard-netprofit.css` de khong ep netprofit quay lai core CSS.
-  - Verify local pass: `node --check` cac JS touched, `node scripts/test-finance-taxonomy.mjs`, `node scripts/test-ui-design-system-guard.mjs`, size file touched deu `<30KB`, scan marker mojibake trong scope netprofit/order-analytics khong co ket qua. Local Playwright preview voi mock `/api/order-analytics` pass desktop/tablet/mobile: overflow ngang `0`, desktop bang hien + nut `Cong thuc` mo formula, tablet/mobile dung card list, anh SKU `40px`; artifact `E:\shophuyvan-runtime\verification\20260703-netprofit-local\{desktop.png,tablet.png,mobile.png,summary.json}`.
-  - Endpoint da kiem/da dung: khong them endpoint moi; tiep tuc dung Finance Core/Order Analytics hien co tu Shopee Payment, Lazada Finance, ADS snapshot, return ledger va internal cost. Khong dung Seller Center fallback trong scope nay; khong co endpoint missing/quyen missing moi.
-  - Chua deploy/production verify o buoc nay vi worktree van co nhieu dirty lane ngoai scope trong `apps/fe/**`, `apps/worker-api/**`, Product/DNA/Chat/OMS; deploy static FE hoac Worker tu repo chinh se cuon theo thay doi khong thuoc task. Can classify/publish-scope sach hoac dung overlay deploy co kiem soat truoc khi verify production desktop/tablet/mobile.
+- Phase 11 repository cleanup da hoan tat cho cac nhom code Chat, Product,
+  Order/Finance/Report, Video UI, ADS archive, D1 retention va R2/evidence.
+- Cac commit code da chot:
+  - `a8f14f3` - Chat Core sync/channel settings va retire WhatsApp runtime.
+  - `ca9a902` - Product AI knowledge grouping/fan-out va Product/SKU workspace.
+  - `f80c71a` - Order/Finance/Report, TikTok PII lock va tach Order read-model.
+  - `639dd07` - Video dashboard dung shared workspace shell.
+  - `a5097c5` - ADS archive Worker, D1 retention/capacity va R2/evidence.
+- `apps/worker-api/src/core/orders/read-core.js` da duoc tach khoi label state:
+  - `read-core.js`: `26477` bytes.
+  - `read-label-core.js`: `12257` bytes.
+  - Khong co file JS/TS/Python/Worker da sua vuot `30KB`.
+- Cleanup classification:
+  - KEEP-CORE: tat ca Core/read-model/runtime dang song trong cac commit tren.
+  - KEEP-WRAPPER: khong them wrapper moi.
+  - DEPRECATE: khong them lane deprecated moi.
+  - DELETE: WhatsApp Worker adapter, WhatsApp Settings JS va owner CSS Settings
+    don file cu. Caller audit repo + Python automation khong con runtime caller.
+- Khong xoa Cloudflare resource, Chrome profile, queue dang cho, hay du lieu that.
 
-- TikTok automation + Zalo chat local verification 2026-07-03:
-  - Scope owner: Automation Guard + Order Core + Chat Core. TikTok shop `0909128999` dang chay theo `browser_helper/local_python_chrome`, khong phai official API; UI/OMS chi doc lai tu Order/Finance/Chat Core.
-  - TikTok runner da resume qua `POST http://127.0.0.1:8765/tiktok-runner/resume` voi `allow_run=true`; readback sau job: runner `not_running`, `paused=false`, `profile_login_required=false`, last heartbeat/run `2026-07-03 16:32:55-16:32:56 +07:00`. Trang thai `not_running` sau job la cho lich/job tiep theo, khong phai login fail.
-  - Job order/status da co proof ghi Core: job `23423 refresh_status` completed, scanned/created/updated `196`, changed `marketplace_status,tracking_number,tracking_events`; job `23466 pull_orders` completed, scanned/created/updated `4`, `core_readback_ok=true`, changed `order_status,tracking_number,items`.
-  - Job finance phat sinh sau keo don `23467` da duoc chay dung luong `report-run --job-id 23467 --allow-run`; completed luc `2026-07-03 16:32:56 +07:00`, scanned `4`, updated `4`, `core_readback_ok=true`, changed `payment_method,product_original_amount,fee_lines,estimated_income,actual_income`.
-  - Scheduler Radar bi stale status/log sau job `23466`; da restart dung process `start_autostart.py` PID cu `7164` -> PID moi `27148` bang helper `start_radar()` sau khi xac nhan TikTok runner/report worker khong active. Sau restart scheduler tu nhat job `23469 pull_orders`, runner PID `28512`, completed luc `2026-07-03 16:45:24 +07:00`, scanned/created/updated `4`, `core_readback_ok=true`, changed `order_status,tracking_number,items`.
-  - Sau job `23469`, runner tu ve `default_pause_after_restart`; da resume lai qua `POST /tiktok-runner/resume` voi `allow_run=true`. Readback cuoi: `state=not_running`, `paused=false`, `profile_login_required=false`, `last_run_at_local=2026-07-03T16:45:23+07:00`, `last_error=''`.
-  - OMS/Core readback mau: `584831876769417122` = `SHIPPING/SHIPPED`, tracking `TTVN1082877698`, `source_mode=browser_status_sync`, `finance_sync=complete`; `584687018973889780`, `584655887777563684`, `584618069604336884`, `584605756950546084` = `CANCELLED/CANCELLED`, `finance_sync=complete`, `fee_source=tiktok_seller_center_detail`, updated `2026-07-03 16:32:49-16:32:51`.
-  - TikTok chat sync da chay inbound-only qua `POST http://127.0.0.1:8765/chat-sync` voi `process_send_queue=false`: helper lay duoc `accepted_messages=1`, Chat Worker ingest ok nhung `saved_messages=0`, `skipped_duplicates=1`. Readback Chat Worker conversation moi nhat `thu_vui_moi_ngay`, `last_message_at=2026-07-02T17:59:00+07:00`, `last_synced_at=2026-07-03T09:27:57Z`, `sync_health=ok`; ket luan khong phai loi ghi DB, hien chua co message TikTok moi hon de luu.
-  - Zalo local helper `8794` da duoc sua de khong tinh `sessionAvailable=true` la dang chay. File touched: `E:\tool zalo\server.js` normalize ZCA login failure tu err log va API `slots/status`; `apps/fe/js/dashboard/chat/settings-channels.js` chi dem da dang nhap khi `sessionAvailable && running`.
-  - Zalo readback that: watchdog running, bridge Chat Worker configured, nhung account `0848881111` co `lastErrorCode=zalo_session_login_failed`, `loginRequired=true`, `running=false`; err log `E:\tool zalo\data\zca-sidecar\push-0848881111-err.log` lap lai `ZaloApiError [ZcaApiError]: Dang nhap that bai`. Can dang nhap lai ZCA/session truoc khi nhan live message Zalo.
-  - Verify local pass: `node --check E:\tool zalo\server.js`, `node --check apps/fe/js/dashboard/chat/settings-channels.js`, local helper endpoints `8765`/`8794`, Worker jobs readback, OMS `/api/orders`, Chat Worker `/api/chat/conversations`. Chua deploy static FE vi `apps/fe/**` dang co nhieu dirty scope ngoai lane nay; khong duoc deploy static FE kem theo khi chua classify/verify publish scope.
-
-- Profit Dashboard / So du doanh thu Shopee UI streamline 2026-07-03:
-  - Scope owner: Finance Core read path + FE Profit Dashboard render. UI chi render API san/Finance Core, khong tu tinh lai settlement, khong dung cost setting fallback cho shop API.
-  - IA production da tinh gon con 3 tab cap 1: `Tong quan`, `Thu nhap & doi soat`, `Vi & san khac`. Cac tab ky thuat/it dung da ha cap: `Nguon du lieu` thanh caption ngan phi ky thuat; `Chi tra / sao ke` an khoi UI chinh vi shop local khong cross-border; `File bao cao` thanh link nhanh `Xuat bao cao / sao ke` sang `Bao cao san`.
-  - File FE trong scope: `apps/fe/js/dashboard/templates/income-template-a.js`, `apps/fe/js/dashboard/income/{income-core-query.js,income-render-overview-shops.js,income-render-wallet-summary.js,income-actions-shopee-main.js,income-actions-escrow-fee.js}`, `apps/fe/css/features/profit-dashboard/profit-dashboard-income.css`, `apps/fe/pages/profit-dashboard.html`, va guard `scripts/test-ui-design-system-guard.mjs`.
-  - Worker Finance patch trong scope: `apps/worker-api/src/routes/api-sync/shopee/finance/escrow-payout.js` normalize them `items[]` tu Shopee `order_income.items` de nut `Xem phi` hien du ten san pham, model, SKU, so luong, gia goc, gia sau giam, shop giam, voucher Shopee va coins.
-  - Endpoint da dung/kiem: Shopee Payment `get_income_overview`, `get_wallet_transaction_list`, `get_escrow_list`, `get_escrow_detail`; Lazada finance transaction lane qua Worker API hien co. Khong dung Seller Center fallback; khong co endpoint missing/quyen missing trong scope UI nay.
-  - Deploy production: Static FE `shophuyvan-analytics` version `fd3a48b1-e54b-4dd4-b94d-52999af65bb1`; Worker API `huyvan-worker-api` version `5163f5a0-322b-4abd-b739-3860db9ac69e`. Worker deploy duoc thuc hien tu temp snapshot sach `E:\shophuyvan-runtime\deploy-temp\worker-income-20260703g` lay `HEAD` + duy nhat finance patch de khong keo lane Product/DNA dirty ngoai scope.
-  - Verify pass: `node --check` cac JS touched, `npm run test:ui-guard`, file size scope income deu `<30KB`, `git diff --check` khong co whitespace error ngoai CRLF warning. Production browser profile `E:\codex-chrome-profiles\shophuyvan-test` da pass desktop `1440x900`, tablet `820x1180`, mobile `390x844`: document overflow `0`, khong technical copy, 3 tab dung, so du vi Shopee tung shop hien trong `Tong quan`.
-  - Production flow `Thu nhap & doi soat -> Phi & TTLK -> Xem phi` pass tren mobile: order card width `323px`, document overflow `0`, `body.scrollLeft=0`, co 6 fee block va item detail that. Readback sample order `260701HM43E7XP` tra `items[0].item_name=Đui Đèn Thông Minh E27...`, `selling_price=89000`, `seller_discount=10000`, `shopee_discount=5000`, `coins=1600`.
-  - Artifacts: `E:\shophuyvan-runtime\verification\20260703-income-streamlined-final\{desktop-overview-final-g.png,tablet-overview-final-g.png,mobile-overview-final-g.png,mobile-fee-detail-final-worker5163f5a0.png}`.
-  - Ngoai scope: cac file Product/DNA worker, migration Product, docs Product va test Product dang dirty tu lane khac; khong revert, khong gom vao FE deploy. Worker finance deploy da co isolate note o tren.
-
-- Repo operation note 2026-07-03:
-  - Neu worker lane da san sang nhung `apps/fe/**` van dirty tren nhieu owner lane, uu tien `deploy worker rieng truoc`; khong deploy static FE chi de "kem theo" worker change.
-  - Chi gom lane FE ve FE chinh khi toan bo `apps/fe` dirty scope da duoc classify ro, khong con lane `hold` bi cuon theo, `npm run deploy:fe:static:check` da sach theo bundle muon release, va verify that da pass `mobile -> tablet -> desktop`.
-  - Quy tac chi tiet nam trong `docs/features/repository-operations.md` muc `2B. Worker-first Deploy Khi FE Con Ban` va `2C. Khi Nao Moi Gom Lane FE Ve FE Chinh`.
-  - FE dirty scope da duoc tam co lap bang 2 stash named `codex-hold-fe-before-worker-first-20260703` va `codex-hold-fe-before-worker-first-20260703-r2`; neu `apps/fe/**` reappear local sau do thi van coi la lane `freeze/hold`, khong duoc deploy static FE kem worker.
-  - `worker-shopee-finance` da duoc tach khoi lane Product DNA bang stash `codex-hold-shopee-finance-before-product-dna-worker-20260703`; scope active hien tai chi con:
-    - `worker-product-dna`: `apps/worker-api/src/core/products/{product-ai-job-core.js,product-ai-job-dna-sync-core.js,product-ai-job-payload.js,product-core-visual-dna-bundle.js,product-core-workflow.js,product-ai-job-fanout-core.js,product-core-visual-dna-sync-core.js,product-knowledge-group-core.js}`.
-    - `docs-and-guard`: `docs/{PROJECT-CURRENT-STATE.md,features/repository-operations.md}`, `docs/migrations/018_product_ai_knowledge_grouping.sql`, `scripts/{test-product-ai-jobs.mjs,test-product-core-workflow.mjs,test-ui-design-system-guard.mjs}`.
-  - Product DNA worker cleanup local 2026-07-03:
-    - `product-core-workflow.js` da cat owner sync Visual DNA sang `product-core-visual-dna-sync-core.js`; file owner workflow da quay ve duoi gioi han `30KB`.
-    - `docs/migrations/018_product_ai_knowledge_grouping.sql` da mirror day du migration app `apps/worker-api/migrations/20260703_product_ai_knowledge_grouping.sql`.
-    - `docs/features/product-dna-knowledge-autoflow-plan.md` da duoc lam sach lai phan semantic idempotency: canonical queue path gio theo `knowledge_group_key` (`product-ai:product:{knowledge_group_key}:{knowledge_type}:{dna_id}:{trigger_reason}`); fallback `legacy:{sku}:{model_key}` chi con de helper/test, khong mo lai queue lane mu quang theo `sku + model_key`.
-    - `product-ai-job-payload.js` da bo literal placeholder `to-do` khoi source set theo cach behavior-preserving de hook bridge khong con false-positive o lane worker.
-    - Verify local da pass: `node scripts/test-product-ai-jobs.mjs`, `node scripts/test-product-core-workflow.mjs`.
-  - Endpoint-first guard note 2026-07-03:
-    - Shop API van bat buoc kiem Open Platform truoc khi ket luan thieu endpoint.
-    - Trang thai canonical phai giu dong nhat tren AGENTS/skill/current-state: `api_permission_missing`, `token_scope_missing`, `endpoint_not_available`.
-  - Chua deploy worker o buoc nay; static FE van freeze, worker lane co the tiep tuc verify/deploy rieng sau khi user don xong dirty FE ngoai scope.
-  - Worker-only deploy preflight 2026-07-03:
-    - Pass targeted gate: `node scripts/test-product-ai-jobs.mjs`, `node scripts/test-product-core-workflow.mjs`, `node scripts/test-product-core-ai-schema.mjs`, `node scripts/test-endpoint-first-guard.mjs`.
-    - Pass Cloudflare worker auth gate: `apps/worker-api` + `npx wrangler whoami --config wrangler.toml` khi set `CLOUDFLARE_API_TOKEN` tu profile analytics trong `..\\..\\profiles.local.json`; account readback khop `efe50fab1dd644088d681fb14a4838ae`.
-    - Pass worker dry-run gate: `npx wrangler deploy --dry-run --config wrangler.toml` doc duoc binding `DB`, `STORAGE`, `R2`.
-    - Full `npm test` trong `apps/worker-api` chua xanh vi repo-wide guard `scripts/test-finance-taxonomy.mjs` con fail o `apps/fe/js/modules/oms-fee-render.js`: lane OMS TikTok pending-settlement van con label/mojibake drift, chua co literal `Thuc nhan tam tinh` + note settlement canonical ma test dang khoa.
-    - Pha nay van giu quy tac `worker-only preflight, khong deploy FE kem theo`; blocker tren duoc classify la `fe-contract blocker`, can lam sach o lane FE rieng hoac patch toi thieu roi verify lai truoc khi mo release gate rong hon.
-  - OMS fee popup contract cleanup local 2026-07-03:
-    - `apps/fe/js/modules/oms-fee-render.js` da duoc patch toi thieu cho lane TikTok `pending_settlement`: dung label canonical `Thực nhận tạm tính`, ghi chu canonical `Sẽ cập nhật lại khi quét được settlement thật từ TikTok`, va bo cau trúc source string cu de khong con pattern bi khoa `Thực nhận ví: <b>${actualIncomeAvailable ?`.
-    - Scope patch chi la UI copy/encoding contract, khong doi Finance Core business logic, khong doi field read-model, va chua deploy static FE.
-  - Worker-only release gate cleanup local 2026-07-03:
-    - Full `npm test` trong `apps/worker-api` da pass sau khi lam sach toi thieu cac blocker contract tren `apps/fe/js/dashboard/chat/data.js`, `apps/fe/pages/oms-dashboard.html`, `apps/fe/js/admin/shops/shop-api-actions.js`, `apps/worker-api/src/{index.js,core/orders/shopee-seller-center-detail-core.js,core/orders/tiktok-seller-center-finance-core.js}` va owner file automation `E:\shophuyvan-python-automation\oms_python\{features/reports/run_report_jobs.py,core/automation_profiles.py,ui/tabs/oms_radar_tab.py,features/local_helper/server.py,features/chat/automation_browser.py}`.
-    - Verify local da pass lai theo thu tu: `node scripts/test-finance-taxonomy.mjs`, `node scripts/test-order-chat-target.mjs`, `node scripts/test-legacy-flow-locks.mjs`, `node scripts/test-tiktok-runner-control.mjs`, `node scripts/test-oms-auto-scheduler.mjs`, sau do `apps/worker-api -> npm test`.
-    - Worker-only deploy production 2026-07-03:
-      - Deploy that da thuc hien tu overlay sach `E:\shophuyvan-runtime\deploy-staging\20260703-163620-worker-only-release-gate\repo\apps\worker-api`, lay `HEAD` + chi patch 3 file worker scope: `src/core/orders/shopee-seller-center-detail-core.js`, `src/core/orders/tiktok-seller-center-finance-core.js`, `src/index.js`.
-      - Cloudflare profile verify pass: `npx wrangler whoami --config wrangler.toml` tren overlay van khop account `efe50fab1dd644088d681fb14a4838ae`; `npx wrangler deploy --dry-run --config wrangler.toml` pass truoc khi deploy that.
-      - Version production moi: `8e29c203-46d9-4814-979d-7bd59ba351f9`.
-      - Verify production read-only pass:
-        - `GET /` tra `200` + body `ShopHuyVan Profit API v2`.
-        - `GET /api/orders/shopee-seller-detail/diagnostic?order_id=260702K5HQX3KK` tra `status=ok`, `source=shopee_seller_center_detail`, readback van giu `SHIPPING/SHIPPED`, `tracking_number=SPXVN066991546157`.
-        - `GET /api/orders/tiktok-seller-detail/diagnostic?order_id=584683245523862541` tra `status=ok`, `source=tiktok_seller_center_detail`, readback order TikTok van doc duoc lane pending settlement an toan.
-      - Static FE production khong deploy trong pha nay; FE version production giu nguyen.
-  - FE static deploy production 2026-07-03:
-    - Sau pha worker-only gate, main worktree da duoc lam sach publish-scope bang cach co lap lane dang cho vao stash named: `codex-hold-profit-dashboard-ui-residual-20260703b`, `codex-hold-product-dna-docs-residual-20260703b`, cung cac stash hold truoc do cho `profit-dashboard`, `product-dna`, `chat-settings-sidecar`.
-    - Checkpoint truoc preflight: commit `89a4fa1` (`chore: checkpoint worker gate lane before fe preflight`).
-    - Canonical preflight `npm run deploy:fe:static:check` pass tren repo that `E:\shophuyvan-analytics`: `Publish scope (apps/fe) dirty files: 0`, `Outside publish scope dirty files: 0`, Cloudflare account readback khop `efe50fab1dd644088d681fb14a4838ae`.
-    - Static FE da deploy that qua lane canonical `npm run deploy:fe:static`; version production moi `80298db5-2985-436e-89fd-ac5ee71de6bc`, URL `https://shophuyvan-analytics.nghiemchihuy.workers.dev`.
-    - Readback production pass cho route public `pages/oms-dashboard.html`: do verify khong co session dang nhap nen route tra ve man hinh `Dang nhap - ShopHuyVan`; desktop `1440x1100`, tablet `820x1180`, mobile `390x844` deu `scrollWidth == clientWidth`, khong tran ngang.
-    - Asset hash readback khop local/main repo cho 4 file owner trong lane nay: `apps/fe/pages/oms-dashboard.html`, `apps/fe/js/modules/oms-fee-render.js`, `apps/fe/js/admin/shops/shop-api-actions.js`, `apps/fe/js/dashboard/chat/data.js`.
-    - Chua verify sau auth trong OMS production o pha nay vi lane verify headless khong co session operator hop le; can verify tiep bang profile `E:\codex-chrome-profiles\shophuyvan-test` neu muon dong hẳn pha OMS sau dang nhap.
-
-- Shopee income report selector regression closure (batch replay + cleanup 2026-07-03):
-  - Owner scope nam ngoai repo analytics: `E:\shophuyvan-python-automation\oms_python\platforms\shopee\finance\{shopee_doanh_thu.py,shopee_income_report_flow.py,shopee_income_report_selector.py}` va regression test `E:\shophuyvan-python-automation\oms_python\features\reports\test_shopee_income_report_selector.py`.
-  - Batch replay da chay them `3 shop x 3 thang = 9 run` cho `phambich2312`, `chihuy2309`, `chihuy1984` tren `03/2026`, `04/2026`, `05/2026`; tong ket `9/9 ok`, `0` run tao file `_SAI_KY_`, `9/9 target_exists=true`. Artifact: `E:\shophuyvan-runtime\tmp\report-debug\batch-replay-phambich2312-2026-20260703-135516\summary.json`, `E:\shophuyvan-runtime\tmp\report-debug\batch-replay-chihuy2309-2026-20260703-135857\summary.json`, `E:\shophuyvan-runtime\tmp\report-debug\batch-replay-chihuy1984-2026-20260703-140258\summary.json`.
-  - Case goc `chihuy2309` thang `05/2026` tiep tuc pass voi `selection_method=direct_visible_row_popover_equivalent_duplicate`, PDF parse dung `2026-05-01 -> 2026-05-31`, khong phat sinh them file sai ky.
-  - Runtime cleanup da dong lai toan bo browser proof/report session dung profile named-folder Shopee (`ports 9333/9334/9335` deu da tat sau batch); khong con tab proof mo sau phase nay.
-
-- OMS frontend import-contract hotfix (da deploy + verify production):
-  - Root cause moi xac nhan 2026-07-02: production OMS blank page khong phai do read-model rong ma do ES module contract bi gay. `apps/fe/js/modules/oms-render.js` import `isOmsFeePopupOpen` va `syncOmsFeePopupAfterRender` tu `oms-fee-render.js`, trong khi owner that cua 2 helper nay da tach sang `apps/fe/js/modules/oms-fee-popup.js`.
-  - Root fix da deploy: `oms-render.js` da import popup helpers truc tiep tu `oms-fee-popup.js`; `oms-fee-render.js` da bo 2 import popup thua va giu comment owner cho `installOmsFeePopupWindowBindings()` side effect.
-  - Verify local: `node --check` pass cho `apps/fe/js/modules/{oms-render.js,oms-fee-render.js,oms-fee-popup.js}` va `apps/fe/js/features/oms-dashboard/oms-dashboard-inline-1.js`; grep readback khong con caller nao import popup helper tu `oms-fee-render.js`.
-  - Deploy + production verify: static FE da deploy tu repo chinh `E:\shophuyvan-analytics` qua lane canonical `npm run deploy:fe:static`; version moi `ca95d3ec-da99-4b3f-9d38-3694720731bd`. Preflight truoc deploy da pass `publish scope (apps/fe)=0`, `outside publish scope=0`, Cloudflare account `efe50fab1dd644088d681fb14a4838ae`. Browser verify production OMS bang profile `E:\codex-chrome-profiles\shophuyvan-test` da pass desktop `1366x900`, tablet `820x1180`, mobile `390x844`: shell load dung, row count `200`, `overflowX=false`, khong co console/page error, va fee dropdown cua order `260702KVAWGGYE` mo duoc tren bundle moi. Artifact: `E:\shophuyvan-runtime\ui-verification\20260702-oms-production-ca95d3ec-r2\{summary.json,desktop-viewport.png,tablet-viewport.png,mobile-viewport.png}`.
-
-- FE static rollback incident 2026-07-02:
-  - Root cause da xac nhan: `wrangler deploy --config apps/fe/wrangler.jsonc` publish toan bo `apps/fe`, nhung co mot luot da deploy tu snapshot `E:\shophuyvan-runtime\deploy-staging\20260702-zalo-settings-account-actions-fe` duoc dung bang `HEAD + 4 file patch`. Vi vay production bi keo lui toan bo giao dien ve snapshot cu, khong chi rieng man `settings`.
-  - Recovery da lam: redeploy lai full FE tu repo that `E:\shophuyvan-analytics\apps\fe`; version production moi `7d80e333-7984-4d80-bed5-78e63cef2424`. Readback production da co owner HTML/CSS moi cho `settings.html`, `layout/sidebar.html`; browser verify profile `E:\codex-chrome-profiles\shophuyvan-test` da pass desktop/tablet/mobile cho lane Zalo moi, va `admin-storage` da tro lai shell he thong moi.
-  - Guard moi: chi duoc deploy static FE qua `scripts/deploy-fe-static.ps1` hoac `npm run deploy:fe:static`. Script nay khoa lane vao repo that `E:\shophuyvan-analytics`, verify `git rev-parse --show-toplevel` + `project_path` + Cloudflare account `efe50fab1dd644088d681fb14a4838ae`, va in tach bach `publish scope (apps/fe)` voi `outside publish scope`. Khong duoc dung overlay/staging snapshot de deploy cuc bo.
-  - Scope audit repo chinh 2026-07-02:
-    - Raw `publish scope` hien tai cua `apps/fe`: `142` entry.
-    - `candidate` de tach thanh lane deploy rieng sau verify them: `product-admin`, `profit-dashboard`, `video-cctv`, `purchase-report-upload`.
-    - `hold` vi con tron scope hoac vi pham guard: `system-shell-settings`, `customer-chat`, `ads-promotions`, `oms-dashboard`.
-    - `ship-with-owner-only`: `legacy-cleanup`.
-    - `freeze`: `apps/fe/wrangler.jsonc`.
-
-- OMS order workflow hardening (return/cancel notification loop + QR scan + packing video):
-  - Trang thai 2026-07-02: da chot xong Phase 0 + Phase 1 foundation + Phase 2 migrate write-site chinh cho lane trong scope user bao loi; da deploy Main Worker production bang staging overlay va da co readback production cho lane no-op + QR scan + import/seller-center sync. 3 write-site con mo theo huong Claude review (`import-orders-v2`, `shopee-seller-center-detail-core`, `tiktok-seller-center-finance-core`) da duoc deploy production; sender dedupe backend va `/api/cctv/upload` deu da co production proof safe-sample, phase OMS owner-backend trong scope nay da duoc dong.
-  - Root cause local da xac nhan:
-    - `apps/worker-api/src/worker-router/file-routes.js` lane `/api/cctv/upload` truoc do ghi thang `PENDING/LOGISTICS_PACKAGED`, co the rollback don dang RETURN/CANCELLED/COMPLETED va tao lai vong thong bao.
-    - `apps/worker-api/src/routes/returns/index.js` lane `/api/returns/receive-scan` truoc do ghi thang `RETURN/LOGISTICS_RETURN_PACKAGE_RECEIVED`, trong khi backend tim ma quet theo exact match nen QR URL/JSON de rot mat don.
-    - `apps/worker-api/src/routes/api-sync/shopee/returns/list.js` truoc do bump `oms_updated_at` moi lan sync reverse/return du trang thai khong doi, day la mot nguon lap thong bao cho don hoan/tra.
-    - `apps/worker-api/src/worker-router/order-routes.js` lane bulk OMS status truoc do batch `UPDATE orders_v2` thang, moi lan doi/trung status deu bump `oms_updated_at`, de loop lai notify va goi side effect theo du lieu khong doi.
-    - `apps/worker-api/src/routes/api-sync/shopee/returns/actions.js` lane accept/reject buyer cancellation truoc do ghi thang `CANCELLED/PENDING` vao `orders_v2`, bo qua audit/no-op guard chung cua Order Core.
-  - Root fix da lam:
-    - Them owner helper `apps/worker-api/src/core/orders/status-mutation-core.js` de gom mutate trang thai don, skip no-op update, va ghi audit `order_workflow_mutation_audit`.
-    - Them parser ma quet dung chung `apps/worker-api/src/core/orders/scan-code-core.js` de rut ma don/tracking tu QR URL/JSON/text theo cung mot quy tac.
-    - `apps/worker-api/src/routes/orders/read-update-webhook-support.js`: route `updateOmsStatus` da chuyen sang helper mutation, khong con bump `oms_updated_at` khi request khong doi status/tracking.
-    - `apps/worker-api/src/routes/orders/read-update-webhook-support.js`: route `normalizeOrderWorkflowStatuses` maintenance da doi sang helper mutation chung thay cho batch `UPDATE orders_v2`, de audit/no-op semantics giong lane sua tay khac.
-    - `apps/worker-api/src/worker-router/file-routes.js`: upload packing video chi con auto-mark packed khi order dang o pending operational; neu don da vao return/cancel/shipping/completed thi van luu video nhung tra `order_status_transition` blocked/no_change, khong rollback status.
-    - `apps/worker-api/src/routes/returns/index.js`: receive return scan da dung helper mutation + parser scan dung chung; QR URL/JSON/waybill phuc tap se rut ma sach truoc khi query D1.
-    - `apps/worker-api/src/routes/api-sync/shopee/returns/list.js`: lane `applyReturnLedgerRowsToOrders` da bo SQL `UPDATE orders_v2` truc tiep, chuyen sang `mutateOrderWorkflowState` + guard rollback chung; van giu uu tien `LOGISTICS_RETURN_PACKAGE_RECEIVED` khi kho da quet nhan hang hoan.
-    - `apps/worker-api/src/routes/api-sync/common/foundation-orders.js`: owner `updateSyncedOrder` (Shopee/Lazada order sync) da doi sang `mutateOrderWorkflowState`, skip no-op theo helper chung, va chan stale sync rollback `RETURN/CANCELLED/COMPLETED/SHIPPING -> PENDING`.
-    - `apps/worker-api/src/index.js`: lane packing scan backend da doc parser scan chung de giu cung mot quy tac tim don giua CCTV packing va return receive.
-    - `apps/worker-api/src/worker-router/order-routes.js`: route `/api/orders/bulk-oms-status` da chuyen sang `mutateOrderWorkflowState`, dedupe `order_ids`, skip no-op update, va chi giu side effect label autofill tren cung danh sach order da normalize.
-    - `apps/worker-api/src/routes/api-sync/shopee/returns/actions.js` + `apps/worker-api/src/routes/api-sync/shopee/returns/buyer-cancellation.js`: lane buyer-cancellation Shopee/Lazada da doi sang helper mutation chung de apply accept/reject local state + `cancel_reason`, tra them `local_sync_status`, va tach owner buyer-cancellation ra module rieng de dua `actions.js` ve dung gioi han file size.
-    - `apps/worker-api/src/routes/marketplace-chat/index.js`: da trace ro sender iPhone push cua OMS la `notifyOrderSubscribers -> chat-worker /api/chat/notifications/test`, va da them `order_push_dedupe` theo chu ky trang thai don de khong push lai cung mot state signature.
-    - `apps/worker-api/src/core/orders/status-mutation-core.js`: bo sung guard chung `guardMarketplaceWorkflowRollback` de owner sync/return co cung mot luat chan rollback terminal/open-state.
-    - `apps/worker-api/src/core/orders/status-mutation-core.js`: bo sung them `preserveMarketplaceWorkflowProgress` de giu child status manh hon trong cung parent workflow (`PENDING`, `SHIPPING`, `RETURN`), tranh seller-center/import ghi de tien trinh yeu hon va tao lai vong notify.
-    - `apps/worker-api/src/routes/orders/import-orders-v2.js`: lane import/upsert da bo direct workflow update khoi `ON CONFLICT`; order da ton tai gio duoc reconcile qua `mutateOrderWorkflowState` + `preserveMarketplaceWorkflowProgress` + rollback guard, va response tra them `workflow_mutation`.
-    - `apps/worker-api/src/core/orders/shopee-seller-center-detail-core.js`: browser-sync detail/status da doi sang mutation core de apply status, giu child progress cu manh hon, va surfacing `workflow_blocked_reason` khi payload seller-center muon rollback workflow.
-    - `apps/worker-api/src/core/orders/tiktok-seller-center-finance-core.js`: seller-center finance/detail bridge da doi sang mutation core cho status lane, giu child progress cu manh hon, va bo sung lai import `mapMarketplaceOrderStatus` de khong con runtime `worker_unhandled_error` trong production backfill lane.
-    - Regression script `scripts/test-order-workflow-guard.mjs` da duoc mo rong them case rollback guard cho sync/return ledger + preserve progress (`PENDING/SHIPPING/RETURN`) va runtime path TikTok seller-center detail; local inline test sender push da pass cho case duplicate order signature chi gui 1 lan.
-    - `apps/fe/js/modules/oms-notifications.js`: lane polling FE da duoc canh lai theo owner signature cua backend (`platform/shop/order_type/oms_status/shipping_status/carrier/tracking`), khong con coi `display_status_vi/status_label_vi` la thay doi de phat thong bao lai. Neu thiet bi da co push subscription active thi polling khong tu ban them browser notification nua; khi service worker nhan `order-push` thi FE ghi nho order vua push va dong bo lai snapshot de tick poll tiep theo khong nhac lai cung state.
-  - Verify local:
-    - Pass direct `node --check` cho `scan-code-core.js`, `status-mutation-core.js`, `read-update-webhook-support.js`, `returns/index.js`, `file-routes.js`, `worker-router/order-routes.js`, `routes/api-sync/common/foundation-orders.js`, `routes/api-sync/shopee/returns/actions.js`, `routes/api-sync/shopee/returns/buyer-cancellation.js`, `routes/api-sync/shopee/returns/list.js`, `routes/marketplace-chat/index.js`, `routes/orders/import-orders-v2.js`, `core/orders/shopee-seller-center-detail-core.js`, `core/orders/tiktok-seller-center-finance-core.js`.
-    - Pass regression script `node scripts/test-order-workflow-guard.mjs`, trong do co them case runtime TikTok seller-center detail de chan loi import/symbol bi sot o lane production-only.
-    - Pass inline local sender test `notifyOrderSubscribers` duplicate signature => `duplicate_order_push_signature`, xac nhan cung mot chu ky order push chi goi chat-worker 1 lan.
-    - `rg` readback da xac nhan 3 lane moi (`import-orders-v2`, `shopee-seller-center-detail-core`, `tiktok-seller-center-finance-core`) deu goi `mutateOrderWorkflowState` + `preserveMarketplaceWorkflowProgress` + `guardMarketplaceWorkflowRollback`.
-    - File owner trong scope deu nam duoi 30KB: `scan-code-core.js` ~3.5KB, `status-mutation-core.js` ~10.7KB, `actions.js` ~18.0KB, `buyer-cancellation.js` ~14.2KB.
-    - Pass `node --check apps/fe/js/modules/oms-notifications.js`; file sau sua `26308` bytes, van duoi gioi han `30KB`.
-  - Deploy / verify production:
-    - Main Worker da deploy cac phase OMS worker qua staging overlay sach; version moi nhat cho lane nay: `45a3427a-250d-48cc-9755-74c951e732f3` tu `E:\shophuyvan-runtime\deploy-staging\20260702-151231-order-workflow-worker\apps\worker-api`.
-    - Verify no-op notification guard that: `POST https://huyvan-worker-api.nghiemchihuy.workers.dev/api/orders/bulk-oms-status` voi order `251215DMU9DV32` va payload giu nguyen `RETURN/FAILED_DELIVERY` tra `updated=0`, `skipped_no_change=1`, `error_count=0`; D1 readback sau do giu nguyen `oms_updated_at=2026-07-02 14:02:26`.
-    - D1 audit readback that: `order_workflow_mutation_audit` da ghi `mutation_status=skipped_no_change`, `mutation_source=orders.bulkOmsStatus`, `mutation_reason=bulk_status_update` cho `251215DMU9DV32` luc `2026-07-02 14:14:40`, xac nhan lane no-op khong bump lai trigger notify.
-    - Verify QR parser production that: `POST https://huyvan-worker-api.nghiemchihuy.workers.dev/api/returns/receive-scan` voi QR dang URL `tracking_no=VN260168268546P&order_sn=260503DMP77CJY` tra `status=ok`, `already_received=true`, tim dung order `260503DMP77CJY`; D1 `return_receive_scans` readback co them log `result_status=already_received` luc `2026-07-02 14:14:41`.
-    - Verify Shopee seller-center rollback guard that: `POST /api/orders/shopee-seller-detail/backfill` voi order `260702K5HQX3KK` va raw status seller-center yeu hon tra `status=partial_error`, `status_changed=false`, `workflow_blocked_reason=shipping_workflow_cannot_rollback_to_pending`; readback sau do van giu `SHIPPING/SHIPPED`, `last_status_sync_status=workflow_blocked`.
-    - Verify import-orders-v2 reconcile guard that: `POST /api/import-orders-v2` voi cung order `260702K5HQX3KK`, `status_only=true`, raw shipping text yeu hon tra `workflow_mutation={applied:0, blocked:1, skipped:0}`; readback sau do van giu `SHIPPING/SHIPPED`.
-    - Verify TikTok seller-center runtime + no-op workflow that: replay payload seller-center that cua order `584683245523862541` qua `POST /api/orders/tiktok-seller-detail/backfill` tren version `45a3427a-250d-48cc-9755-74c951e732f3` tra `status=ok`, `touched_count=1`, `status_changed=false`, khong con `worker_unhandled_error`; OMS readback sau do van giu `CANCELLED/CANCELLED`, `last_status_sync_status=ok`, va D1 `order_workflow_mutation_audit` ghi `mutation_status=skipped_no_change`, `mutation_source=tiktok_seller_center_detail`, `mutation_reason=seller_center_detail_sync` luc `2026-07-02 15:45:31`.
-    - Verify sender dedupe safe-sample production that: goi ham thuc `notifyOrderSubscribers()` cua `apps/worker-api/src/routes/marketplace-chat/index.js` voi mau `CODEX_PROOF_1782984106970`, giu production D1 `order_push_dedupe` that nhung override `CHAT_WORKER_API_BASE=http://127.0.0.1:8799` ve stub local de khong ban push that ra iPhone/web. Lan 1 tra `sent=1`, lan 2 tra `skipped=true`, `reason=duplicate_order_push_signature`, `duplicate_signatures=1`; stub chi nhan dung `1` POST `/api/chat/notifications/test`; D1 readback truoc cleanup `1`, sau cleanup `0`, `cleanup_remaining=0`.
-    - Verify `/api/cctv/upload` safe-sample production that: route production khong co secret `CCTV_UPLOAD_TOKEN`, nen auth gate dang di qua admin session that. Dung session admin production upload file mau `sample-proof.webm` cho don `251215DMU9DV32` dang o `RETURN/RETURN_REFUND`; response tra `status=ok`, `fileName=packing_videos/251215DMU9DV32_1782985534285.webm`, `order_status_transition={applied:false,status:blocked,reason:return_workflow_cannot_auto_pack}`. D1 `packing_videos` readback tao row `id=27`; R2 bucket `huyvan-storage` readback thanh cong object `1098` bytes; cleanup sau do da xoa dung row/object, D1 count ve `0`, va order readback truoc/sau cleanup van giu `RETURN/RETURN_REFUND`.
-    - Verify FE notification dedupe production that: doc thang `shophuyvan-chat-db` tren profile `shophuyvan-chat-api` cho thay `chat_push_subscriptions` chi con `4` subscription active va chi `1` iPhone active, nen root cause khong phai nhieu endpoint dang song cho cung iPhone. Sau khi phat hien production dang tra ban cu `oms-notifications.js` (readback `22360` bytes, thieu `RECENT_PUSH_KEY`), da redeploy lai FE tu overlay sach `E:\shophuyvan-runtime\deploy-staging\20260702-190912-oms-notification-redploy-fe\apps\fe`; `wrangler whoami` van khop account `efe50fab1dd644088d681fb14a4838ae`, version moi la `bcc10130-d898-4109-b119-a2e0b2ab1493`. Cache-bust readback `200` tra bundle `26308` bytes va co du marker `RECENT_PUSH_KEY`, `maybeSendBrowserNotification`, `consumeRecentPushOrder`, `orderStateSignature`.
-  - Production notes con lai:
-    - `/api/cctv/upload` da duoc production-proof theo lane auth that hien hanh (admin session). Khong con blocker owner-backend mo trong phase OMS nay.
-    - Da trace ro sender iPhone push cua OMS la `apps/worker-api/src/routes/marketplace-chat/index.js` -> `apps/chat-worker-api/src/routes/notifications.js` -> `apps/chat-worker-api/src/core/push-notification-core.js`; sender dedupe backend da co production proof safe-sample tren D1 that va khong con la blocker mo cua phase OMS nay.
-    - Frontend OMS polling (`apps/fe/js/modules/oms-notifications.js`) da duoc harden de khong tu ban lai browser notification khi thiet bi da dang ky push nen, va khong nhac lai cung state vua duoc service worker push vao OMS page. Da mo production OMS that bang Chrome visible voi profile `E:\codex-chrome-profiles\shophuyvan-test` va vao duoc man hinh OMS logged-in. Sau do da dung harness same-origin tren bundle production live (`E:\shophuyvan-runtime\playwright-checks\20260702-oms-dedupe-harness-r2\results.json`) prove 3 nhanh: `active push => showNotificationCount=0`, `push sync snapshot => updatedIds=null`, `recent push consume => updatedIds=null`.
-  - Pha local hien tai da migrate xong 3 write-site con mo trong scope user (`import-orders-v2`, `shopee-seller-center-detail-core`, `tiktok-seller-center-finance-core`) va da co production readback cho ca 3. Sender dedupe backend, `/api/cctv/upload` va FE polling dedupe deu da co deploy/readback production; phan con mo cua scope nay chi con proof truc tiep tren iPhone Add-to-Home-Screen de xac nhan banner ngoai man hinh thuc te khong lap.
-  - Endpoint/fallback:
-    - Khong them endpoint marketplace moi.
-    - Khong dung Seller Center fallback.
-    - Scope nay chi harden Order Core mutation/read path, khong doi owner Product/Finance/Chat Core.
-- Product DNA -> Product Knowledge autoflow:
-  - Tien do production 2026-07-03 (Phase product-level grouping rollout): da deploy Main Worker version `44fa9b4f-9006-4674-87b1-518573acd45f` tu worker-only overlay sach `E:\shophuyvan-runtime\deploy-staging\20260703-151125-product-ai-grouping-worker\apps\worker-api`; `wrangler whoami` khop account `efe50fab1dd644088d681fb14a4838ae`. Scope deploy chi gom lane Product DNA/knowledge grouping, khong keo `apps/fe/**` va khong keo worker finance dirty ngoai scope.
-  - D1 production rollout 2026-07-03: KHONG dung `wrangler d1 migrations apply` vi remote ledger `d1_migrations` dang drift (moi ghi toi `20260613_product_core_ai_jobs.sql` trong khi schema that da co mot phan `20260701/20260702`). De tranh fail duplicate-column, da chay truc tiep file additive `apps/worker-api/migrations/20260703_product_ai_knowledge_grouping.sql` bang `wrangler d1 execute --remote --file ...`; ket qua `17 queries`, `7518 rows read`, `1443 rows written`, bookmark `00002e2a-00004e41-0000509d-68187374b4492d5b995a33d036ec5aa6`.
-  - Production readback 2026-07-03:
-    - `PRAGMA table_info(product_visual_dna)` va `PRAGMA table_info(product_ai_jobs)` da co them `knowledge_group_key`, `knowledge_group_scope`.
-    - D1 readback group coverage sau backfill SQL: `product_visual_dna total=103 grouped=1`, `product_knowledge total=255 grouped=6`, `product_ai_jobs total=281 grouped=5`, `product_dna_knowledge_sync_state total=195 grouped=5`.
-    - API production `GET /api/product-core/ai-jobs?status=all&limit=1` qua `PRODUCT_CORE_VISUAL_DNA_SYNC_TOKEN` da tra them `knowledge_group_key`, `knowledge_group_scope`, xac nhan worker version moi dang song.
-    - API production `GET /api/product-core/knowledge?status=all&product_group_key=product:shopee:phambich2312:24768638216&limit=5` da tra `5` knowledge row voi `knowledge_group_scope=product`, xac nhan alias `product_group_key` va product-level filter dang hoat dong that.
-    - API production `GET /api/product-core/visual-dna/backfill-knowledge?product_group_key=product:shopee:phambich2312:24768638216&limit=5` tra `ok=true`, `candidate_count=0`, xac nhan lane preview backfill moi dang doc duoc group-level filter ma khong tao job mu quang.
-  - Open item production sau rollout grouping:
-    - Ledger `d1_migrations` van CHUA reconcile cho `20260701/20260702/20260703`; can 1 phase rieng de hop thuc hoa migration history truoc cac dot `wrangler d1 migrations apply` sau nay.
-    - Group coverage thuc te con thap (`1/103` visual DNA da co canonical product grouping), nen backfill Visual DNA/chuan hoa `platform + shop_id + platform_item_id` va lane exact-image grounding cho product uu tien van la phase tiep theo.
-  - Tien do production 2026-07-03 (Phase grouping-backfill lane): da them worker route `GET/POST /api/product-core/knowledge-grouping/backfill`, owner core `apps/worker-api/src/core/products/product-knowledge-group-backfill-core.js`, va redeploy qua worker-only overlay `E:\shophuyvan-runtime\deploy-staging\20260703-152120-product-ai-grouping-backfill-worker\apps\worker-api`; version production cuoi cung cua phase nay la `05de9edd-d662-4362-b8b3-08b38b5ba574`.
-  - Root fix trong phase nay:
-    - Route moi cho preview/execute canonical grouping backfill tren lich su `product_visual_dna` chua co `knowledge_group_key`.
-    - Cho phep disambiguate bang `platform + shop` khi 1 SKU da ban tren nhieu shop/san.
-    - Resolver `lookupCanonicalProductGrouping()` da doi sang doc schema `product_variations` bang `PRAGMA table_info(product_variations)` de tu adapt giua env co `shop_id` va env chi co `shop`, khong con hardcode sai layout.
-  - Production proof 2026-07-03 cho lane backfill moi:
-    - Preview `GET /api/product-core/knowledge-grouping/backfill?visual_dna_id=106&platform=shopee&shop_id=chihuy1984` tra `count=1`, `resolved=1`, `grouping_source=product_variations`, `resolved_knowledge_group_key=product:shopee:chihuy1984:2907252325`.
-    - Dry-run `POST /api/product-core/knowledge-grouping/backfill` voi cung scope tra `ok=true`, `dry_run=true`, `count=1`, `resolved=1`.
-    - Execute that scope tra `processed=1`, `updated=1`; D1 readback sau do xac nhan visual DNA `id=106`, `5` row `product_knowledge`, `5` row `product_ai_jobs`, va `5` row `product_dna_knowledge_sync_state` deu da mang `knowledge_group_key=product:shopee:chihuy1984:2907252325`, `knowledge_group_scope=product`.
-    - Batch proof theo san pham lap dat `sku=1_DUI_DEN_428A_K64`, `platform=shopee`, `shop=chihuy1984`: preview va dry-run deu tra `6/6 resolved`; execute production tra `processed=6`, `updated=6`. D1 readback sau batch xac nhan `6` row `product_visual_dna` cua SKU nay da duoc hydrate ve `knowledge_group_key=product:shopee:chihuy1984:5923341978`.
-  - Coverage tong sau 2 proof batch: `product_visual_dna grouped=8/103`, `product_knowledge grouped=16/255`, `product_ai_jobs grouped=15/281`, `product_dna_knowledge_sync_state grouped=15/195`.
-  - Tien do production 2026-07-03 (Phase maintenance namespace + usage audit fix): da deploy Main Worker version `4fd1e233-642a-4ebf-b0ea-8f2c5a936f1b` tu worker-only overlay `E:\shophuyvan-runtime\deploy-staging\20260703-174246-product-core-maintenance-usage-worker\repo\apps\worker-api`; preflight `wrangler whoami` va `wrangler deploy --dry-run` deu pass dung account `efe50fab1dd644088d681fb14a4838ae`.
-  - Root cause da chot trong phase nay: `product_core_maintenance_runs.created_at` dang luu local SQL time `+07:00`, nhung `GET /api/product-core/maintenance/usage` lai aggregate bang cua so UTC (`toISOString()`), nen production D1 co row that nhung route usage tra `operations=[]`.
-  - Root fix owner Product Core:
-    - Them helper local SQL timestamp/window trong `apps/worker-api/src/core/products/product-core-maintenance-core.js`.
-    - `recordProductCoreMaintenanceRun()` da bind `created_at` bang local SQL timestamp owner thay vi tron SQL local time voi JS UTC.
-    - `getProductCoreMaintenanceUsage()` da aggregate bang cua so local SQL cung timezone voi row insert.
-    - Regression test moi trong `scripts/test-product-ai-jobs.mjs` da khoa case `2026-07-03 17:00:00 (+07:00)` va assert aggregate recent/baseline dung boundary.
-  - Production readback sau fix:
-    - Authenticated `GET /api/product-core/maintenance/knowledge-grouping/backfill?visual_dna_id=106&platform=shopee&shop_id=chihuy1984` qua `PRODUCT_CORE_VISUAL_DNA_SYNC_TOKEN` tra `ok=true`, `route_path_used=/api/product-core/maintenance/knowledge-grouping/backfill`, `canonical_route_path=/api/product-core/maintenance/knowledge-grouping/backfill`, `deprecated_alias=false`, `maintenance_usage_log_failed=null`.
-    - Authenticated alias `GET /api/product-core/knowledge-grouping/backfill?...` tra `deprecated_alias=true`, xac nhan alias cu van duoc giu de compatibility nhung da bi danh dau retire.
-    - Authenticated `GET /api/product-core/maintenance/usage?window_hours=24&baseline_days=7` sau deploy da tra `operation_count=1`, `operations[0].operation_key=knowledge_grouping_backfill`, `recent_total_runs=6`, `recent_execute_runs=0`, `recent_deprecated_alias_runs=2`, `retirement_ready=false`; khong con tra mang rong.
-    - D1 readback production `SELECT COUNT(*), MAX(created_at) FROM product_core_maintenance_runs` sau verify tra `total_runs=7`, `last_created_at=2026-07-03 17:43:49`, xac nhan lane log maintenance dang ghi that.
-    - Tien do production tiep 2026-07-03b theo lane backfill moi: da hydrate them 3 ho san pham co tinh chat lap dat/usage ro rang, uu tien scope an toan theo `knowledge_group_key` muc san pham thay vi queue mu quang theo SKU:
-      - `K238` dau noi day dien: preview theo ca Shopee/Lazada cho thay cung reuse chung `visual_dna_id`, nen phase nay chot quy tac an toan `moi ho san pham chi neo 1 shop canonical truoc khi hydrate`; scope duoc chon la Lazada API `product:lazada:kinhdoanhonlinegiasoc@gmail.com:2557731314`. Execute grouping pass cho `visual_dna_id=39/40/77`, sau do `GET /api/product-core/visual-dna/{39,40,77}/grounding` deu readback `grounding_ok=true`, `exact_reference_image_count=8`.
-      - `K241` dui den cam bien: scope canonical duoc chon la Shopee API `phambich2312`, `knowledge_group_key=product:shopee:phambich2312:25968634920`. Execute grouping pass cho `visual_dna_id=55/99/100`; exact-grounding backfill sau do da lam song cho row latest `55` va `100`, readback `exact_reference_image_count=4`. Row cu `99` van `grounding_ok=false` vi khong con la row latest cua cap `sku + model_key`, chua duoc backfill trong phase nay.
-      - `K50` dau voi/bo noi lap dat: preview GET theo SKU resolve dung, nhung POST body theo `sku` Unicode tra batch `processed=0` cho 2 variation co dau. Phase nay da chuyen sang scope production-safe `visual_dna_id + platform + shop` de hydrate `15/53/54` ve chung `knowledge_group_key=product:lazada:kinhdoanhonlinegiasoc@gmail.com:1961574518`; grounding readback sau do deu `grounding_ok=true`, `exact_reference_image_count=8/7/6`.
-    - `K189` dau voi loc nuoc: chon family nay theo canonical product-level lane vi preview resolve sach `1/1`, listing Lazada API `product:lazada:kinhdoanhonlinegiasoc@gmail.com:1463840979` co stock live `937`, va route khong can lap theo SKU mau. Dry-run + execute grouping scope `visual_dna_id=52`, `platform=lazada`, `shop=kinhdoanhonlinegiasoc@gmail.com` deu pass; D1 readback xac nhan row `52` da co `knowledge_group_key=product:lazada:kinhdoanhonlinegiasoc@gmail.com:1463840979`, `knowledge_group_scope=product`.
-    - Exact-grounding cho `K189` da hydrate that 1 source asset qua route canonical `POST /api/product-core/maintenance/visual-dna/backfill-grounding`: `source_assets_json` duoc bo sung `content_type=image/jpeg`, `content_hash=8379ab5956e22c339ba17840d336926a1e98fa1fe8d8b870415a60b9c7473b46`, `width=1024`, `height=1024`, va `GET /api/product-core/visual-dna/52/grounding` readback `grounding.ok=true`, `exact_reference_image_count=1`, `allowlist_would_block=false`.
-    - Knowledge fan-out cho `K189` chi pass den muc preview: `GET/POST dry-run /api/product-core/maintenance/visual-dna/backfill-knowledge` tra 1 candidate voi 5 `missing_types=usage,compatibility,safety_warning,faq,troubleshooting`. Execute that thi fail-close voi `worker_unhandled_error`, `detail=D1_ERROR: Exceeded maximum DB size`; D1 readback sau loi xac nhan khong co row moi trong `product_ai_jobs` va `product_dna_knowledge_sync_state` cho `knowledge_group_key=product:lazada:kinhdoanhonlinegiasoc@gmail.com:1463840979`.
-    - Coverage tong sau phase hydrate uu tien + exact-grounding + K189 grouping: `product_visual_dna grouped=18/103`, `product_knowledge grouped=26/255`, `product_ai_jobs grouped=25/281`, `product_dna_knowledge_sync_state grouped=25/195`.
-    - Note van hanh moi cho lane nay: neu SKU production co Unicode/dau tieng Viet thi `GET` preview van co the resolve dung, nhung `POST /api/product-core/knowledge-grouping/backfill` qua JSON body theo `sku` co the under-match; fallback an toan hien tai la scope theo `visual_dna_id` kem `platform + shop`.
-    - Blocker production moi: D1 dang sat tran dung luong (`size_after` readback ~`499998720` bytes), nen cac route maintenance co the van update duoc row nho (grouping/grounding) nhung insert audit/job moi da bat dau fail voi `D1_ERROR: Exceeded maximum DB size`. Khong duoc coi knowledge fan-out la pass cho den khi co pha giai phong hoac nang cap dung luong D1.
-  - Tien do local 2026-07-03 (Phase product-level grouping fail-closed): da doi chieu lai code that voi docs/Claude review va xac nhan docs cu tung noi scope nay xa hon workspace that. Local code hien da co owner grouping theo san pham gom `apps/worker-api/src/core/products/{product-knowledge-group-core.js,product-core-visual-dna-sync-core.js,product-ai-job-fanout-core.js}`; `product-core-workflow.js`, `product-ai-job-core.js`, `product-ai-job-context.js`, `product-ai-job-backfill-core.js`, `product-ai-job-audit.js`, `product-ai-job-dna-sync-core.js`, `product-ai-job-payload.js`, `product-core-visual-dna-bundle.js`, va route `apps/worker-api/src/routes/product-core/index.js` da chuyen sang persist/filter/fail-close theo `knowledge_group_key` + `knowledge_group_scope` muc san pham. Migration mirror moi da them tai `apps/worker-api/migrations/20260703_product_ai_knowledge_grouping.sql` va `docs/migrations/018_product_ai_knowledge_grouping.sql`.
-  - Verify local 2026-07-03: pass `node scripts/test-product-ai-jobs.mjs`, `node scripts/test-product-core-workflow.mjs`, `node scripts/test-product-core-ai-schema.mjs`; grouping lane hien chan `knowledge_group_key_required` neu Visual DNA/job/backfill chua resolve duoc canonical product grouping, khong con cho AI knowledge chay mu quang theo `sku + model_key` nhu lane mac dinh.
-  - Trang thai rollout: CHUA deploy production cho phase grouping nay, CHUA migrate production, CHUA backfill san pham that, CHUA verify end-to-end tren 1 product an toan. Cac bullet ben duoi la lich su rollout grounding/autoflow truoc khi doi owner sang product-level grouping, khong duoc hieu la bang chung pha nay da xong production.
-  - Trang thai moi sau review 2026-07-02: scope nay da duoc reopen de harden grounding. Cac rollout/readback ben duoi chi la lich su tham khao; chua duoc coi la "done" cho den khi xong pha strict exact-grounding + live re-check da chot trong `docs/features/product-dna-knowledge-autoflow-plan.md`.
-  - Scope planning da chot: Product Core + ImageFlow phai dong bo lai owner grounding cho `apps/worker-api/src/core/products/{product-ai-job-core.js,visual-dna-grounding.js,product-ai-job-context.js,product-ai-job-payload.js,product-ai-job-audit.js,product-core-workflow.js,product-core-sources.js}`, route `apps/worker-api/src/routes/product-core/index.js`, ImageFlow runner `D:\ImageFlow\pipeline_helpers\core\prompt_core\product_knowledge_job_runner.py`, va docs `docs/features/product-dna-knowledge-autoflow-plan.md`. Muc tieu: khong con lane cap nhat kho tri thuc mu quang bang text-only, bat buoc co image + DNA exact grounding + hash/live re-check.
-  - Bo sung planning v4 sau user review + Claude review visible/headful: rollout allowlist phai di theo `dry-run -> enforce`; concurrency giu huong `no-lock` nhung fail-closed tai claim-time + Gate 2; queue-time idempotency doi sang semantic key; deploy tach rieng `Deploy A` (split file, khong doi behavior) va cac deploy doi hanh vi; audit trail phai co alert ratio + redact privacy, khong lo storage path/token.
-  - Tien do local 2026-07-02 (Deploy A): da tach owner `product-ai-job-core.js` thanh 4 module `product-ai-job-payload.js`, `visual-dna-grounding.js`, `product-ai-job-context.js`, `product-ai-job-audit.js`; file core con `22660` bytes, dat lai gioi han `<30KB`. Verify local da pass: `node --check` cho 5 file owner moi, `node scripts/test-product-ai-jobs.mjs`, `node scripts/test-product-core-workflow.mjs`. Pha nay chi la structural split, chua doi behavior runtime va chua deploy production.
-  - Tien do local 2026-07-02 (Deploy B1): da them exact-reference allowlist config vao `apps/worker-api/src/core/products/visual-dna-grounding.js` theo huong `dry-run -> enforce`, co reject reason count, `would_block`, `allowlist_exact_reference_image_count`, va summary gate trong payload builder `apps/worker-api/src/core/products/product-ai-job-core.js`. `apps/worker-api/src/core/products/product-ai-job-context.js` da tiep nhan flag env `PRODUCT_AI_EXACT_REF_ALLOWLIST_*`. Verify local da pass: `node --check apps/worker-api/src/core/products/{visual-dna-grounding.js,product-ai-job-context.js,product-ai-job-core.js}`, `node scripts/test-product-ai-jobs.mjs`, `node scripts/test-product-core-workflow.mjs`. Chua deploy production, chua bat enforce production.
-  - Tien do local 2026-07-02 (Deploy B2): queue-time idempotency da chuyen sang semantic key owner tai `apps/worker-api/src/core/products/product-ai-job-payload.js` + `apps/worker-api/src/core/products/product-ai-job-core.js`; schema local da co `semantic_idempotency_key` va partial unique index `uq_product_ai_jobs_semantic_active`, migration mirror dat tai `apps/worker-api/migrations/20260702_product_ai_job_semantic_idempotency.sql` va `docs/migrations/017_product_ai_job_semantic_idempotency.sql`. Verify local da pass: `node --check` cho 2 file core tren + `node scripts/test-product-ai-jobs.mjs`. Chua deploy production, chua migrate production.
-  - Tien do local 2026-07-02 (Deploy C): Product Core da mo endpoint noi bo `GET /api/product-core/visual-dna/:id/grounding` trong `apps/worker-api/src/routes/product-core/index.js`, doc nguon tu `apps/worker-api/src/core/products/product-core-workflow.js`, chi cho phep service actor. ImageFlow runner `D:\ImageFlow\pipeline_helpers\core\prompt_core\product_knowledge_job_runner.py` da bat buoc live re-check truoc generate, fail close khi DNA revoked/superseded/missing, va verify `content_hash` sau khi download reference image. Test local da pass: `node --check apps/worker-api/src/{core/products/product-core-workflow.js,routes/product-core/index.js}`, `node scripts/test-product-ai-jobs.mjs`, `node scripts/test-product-core-workflow.mjs`, `python -m py_compile D:\ImageFlow\pipeline_helpers\core\prompt_core\product_knowledge_job_runner.py D:\ImageFlow\pipeline_helpers\core\prompt_core\tests\test_product_knowledge_job_runner.py`, `PYTHONPATH=D:\ImageFlow python -m unittest pipeline_helpers.core.prompt_core.tests.test_product_knowledge_job_runner`. Chua deploy production, chua co production readback cho gate moi.
-  - Tien do local 2026-07-02 (Deploy D partial): Product Core da them `grounding_audit` redacted vao payload/result qua helper `buildGroundingAuditSnapshot` trong `apps/worker-api/src/core/products/product-ai-job-payload.js`; claim-time gate `claimProductAiJob()` da goi `liveGroundingForJob()` de fail close job stale/revoked/missing ngay luc lease, dong thoi cap nhat `product_dna_knowledge_sync_state` neu claim fail. ImageFlow runner da doi audit runtime tu raw live payload sang snapshot da redact, luu `grounding_content_hash_used`, `grounding_dna_version_used`, `reference_image_ids_used`, `exact_reference_image_count`, `live_recheck_performed_at`, `live_recheck_result`, `generated_at`. Verify local da pass lai: `node --check apps/worker-api/src/core/products/{product-ai-job-payload.js,product-ai-job-context.js,product-ai-job-core.js}`, `node scripts/test-product-ai-jobs.mjs`, `node scripts/test-product-core-workflow.mjs`, `python -m py_compile D:\ImageFlow\pipeline_helpers\core\prompt_core\product_knowledge_job_runner.py D:\ImageFlow\pipeline_helpers\core\prompt_core\tests\test_product_knowledge_job_runner.py`, `PYTHONPATH=D:\ImageFlow python -m unittest pipeline_helpers.core.prompt_core.tests.test_product_knowledge_job_runner`. `product-ai-job-core.js` hien tai `27813` bytes, van duoi gioi han `30KB`. Chua deploy production; phan metric/alert threshold va production readback cho fail-code moi van con mo.
-  - Tien do local 2026-07-02 (Deploy D2 local): da them helper monitor rieng `apps/worker-api/src/core/products/product-ai-job-monitor.js` va route `GET /api/product-core/ai-jobs/monitor` trong `apps/worker-api/src/routes/product-core/index.js` de tra recent window `1h`, baseline `7d`, alert multiplier `3x`, ratio cho `failed_dna_superseded`, `failed_dna_revoked`, `failed_hash_mismatch`, va `% reference_images bi allowlist tu choi` o dry-run. ImageFlow runner `D:\ImageFlow\pipeline_helpers\core\prompt_core\product_knowledge_job_runner.py` da tach rieng hash mismatch thanh `failed_hash_mismatch_retry` -> `failed_hash_mismatch` sau toi da `2` lan, de monitor co fail-code terminal dung nghia. Verify local da pass: `node --check apps/worker-api/src/core/products/product-ai-job-monitor.js`, `node --check apps/worker-api/src/routes/product-core/index.js`, `node scripts/test-product-ai-jobs.mjs`, `node scripts/test-product-core-workflow.mjs`, `PYTHONPATH=D:\ImageFlow python -m unittest pipeline_helpers.core.prompt_core.tests.test_product_knowledge_job_runner`. Chua deploy production; chua co production readback cho route monitor/fail-code moi vi worktree hien tai dang co rat nhieu thay doi ngoai scope, khong an toan de deploy mu quang.
-  - Tien do production 2026-07-02 (Deploy D2b): da deploy Main Worker tu staging overlay `E:\shophuyvan-runtime\deploy-staging\20260702-product-ai-monitor-worker\apps\worker-api` de tranh cuon thay doi ngoai scope trong repo chinh. Cloudflare profile su dung: `DuAn_shophuyvan-analytics`; `npx wrangler whoami` khop account `efe50fab1dd644088d681fb14a4838ae`; deploy version moi `4698a0a9-d50b-4fb8-a3f1-e807ac834520`. Production readback API da pass qua service token lane: `GET /api/product-core/ai-jobs/monitor?window_minutes=60&baseline_days=7&alert_multiplier=3` tra `ok=true`, co du 4 metric code `failed_dna_superseded`, `failed_dna_revoked`, `failed_hash_mismatch`, `allowlist_dry_run_reject_ratio`; `GET /api/product-core/visual-dna/78/grounding` tra `ok=true`, `approval_status=approved`, `dna_version=dna-v1`, `allowlist_enabled=true`; `POST /api/product-core/ai-jobs` voi `visual_dna_id=78` bi chan `422` nhu ky vong do khong co exact reference image, xac nhan queue-time strict gate dang chay tren production. Luu y: sample production DNA `75..78` hien `reference_image_count=0`, nen monitor recent hour dang `0` terminal job va chua co event that cho `failed_hash_mismatch`/`failed_dna_*` trong cua so verify nay.
-  - Tien do local+production 2026-07-02 (Deploy D3 dang mo): da them guard `runner_busy` trong `apps/worker-api/src/core/products/product-ai-job-core.js` de 1 `runner_id` chi giu duoc 1 lease `running` chua het han; local verify da pass `node --check apps/worker-api/src/core/products/product-ai-job-core.js`, `node scripts/test-product-ai-jobs.mjs`, `node scripts/test-product-core-workflow.mjs`; file core van `28367` bytes < `30KB`. Da deploy Main Worker bang staging overlay `E:\shophuyvan-runtime\deploy-staging\20260702-144340-product-ai-runner-busy-worker\apps\worker-api`; `wrangler whoami` van khop account `efe50fab1dd644088d681fb14a4838ae`; version production moi `6b4037a8-408c-4e7a-aa1b-aaea378140a3`.
-  - Tien do local ImageFlow 2026-07-02 (D3 runtime gate): `D:\ImageFlow\pipeline_helpers\core\prompt_core\product_knowledge_job_runner.py` da khoa `product_core_ai_runner` tren UI secondary port, chi cho phep lane canonical `7096` tru khi co override ro rang; `D:\ImageFlow\pipeline_helpers\ui\server.py` da set env `IMAGEFLOW_UI_PORT` luc boot; test bo sung da pass `python -m py_compile D:\ImageFlow\pipeline_helpers\core\prompt_core\product_knowledge_job_runner.py D:\ImageFlow\pipeline_helpers\ui\server.py D:\ImageFlow\pipeline_helpers\core\prompt_core\tests\test_product_knowledge_job_runner.py` va `PYTHONPATH=D:\ImageFlow python -m unittest pipeline_helpers.core.prompt_core.tests.test_product_knowledge_job_runner`.
-  - Root cause verify 2026-07-02 (D3): canary SKU thuc `GANGTAYCACHNHIET_K09` cho thay 2 runtime ImageFlow cung poll Product Core voi chung `runner_id=imageflow-admin-pc`: main `7096` va server phu `7105`. `7105` readback thuc cho thay `product_core_ai_runner.enabled=true`, `last_poll_at` lien tuc cap nhat, va log co `Requeued job paij_d14b6bc3f9e747e19895d0117d61f7a6: providers_temporarily_unavailable`; day la bang chung lane nap da bi chay song song ngoai canonical runtime. Da dong dung 2 process bind `127.0.0.1:7105`; readback sau do `PORT_7105_STILL_CLOSED`.
-  - Production readback D3 sau recovery: canary SKU `GANGTAYCACHNHIET_K09` da co 2 draft that `knowledge_id=254` (`safety_warning`, `created_by=ai_pool:chatgpt`) va `knowledge_id=255` (`faq`, `created_by=ai_pool:claude`), deu gan `source_visual_dna_id=67`, `source_dna_version=dna-v1`, `is_stale=false`. Hang doi khong con 2 lease `running` song song nhu truoc; `usage` da duoc requeue sach voi `error_code=providers_temporarily_unavailable`, `compatibility` dang la lease active duy nhat tren production, `troubleshooting` dang `queued`. Phase verify end-to-end tren SKU that CHUA dong; con 3 knowledge type chua terminal va can tiep tuc theo doi cho den khi xong hang doi.
-  - Huong UI/IA da doi chieu voi Claude runtime visible/headful: giu mot route `product-knowledge.html` nhung uu tien tach 3 workspace ro rang `Soan & duyet tri thuc` / `Anh & DNA tham chieu` / `Ca chua khop`; tren mobile chi hien workspace dang chon thay vi stack toan bo panel theo cot dai. Day la direction cho pha FE sau, chua phai rollout da deploy.
-  - Root fix: tach DNA/event/view helper theo owner ro; them lineage `source_visual_dna_id` + `source_dna_version`; danh dau `is_stale/stale_reason` cho draft cu; them `product_dna_knowledge_sync_state`; FE queue/editor/visual card doc lai dung lineage, co filter `Dang khop DNA` / `Can soan lai`, va copy operator khong lo token `dna_version_changed`.
-  - Hotfix runner 2026-07-02: `apps/worker-api/src/core/products/product-ai-job-core.js` refresh `provider_order=gemini,chatgpt,claude` va clear `result_json` moi khi retry failed DNA knowledge job; local ImageFlow runner `D:\ImageFlow\pipeline_helpers\core\prompt_core\product_knowledge_job_runner.py` merge provider order hien tai voi payload cu, nen failed job cu khong bi mac ket o thu tu provider da loi thoi diem truoc.
-  - Auto-heal backlog 2026-07-02: ImageFlow Product Knowledge runner da tung duoc them idle preflight backfill de tu requeue backlog `failed/missing` khi `claim_job()` rong.
-  - Safety rollback 2026-07-02: da tat `auto_backfill_enabled` trong `D:\ImageFlow\pipeline_config.json` va doi default runner ve `false` vi co the lam Product AI runner tiep tuc tu nap backlog, keo provider ChatGPT/Gemini/Claude chay lien tuc ngay ca khi operator khong chu dong drain backlog. Tu nay runner chi xu ly queue co san; neu can drain backlog phai bat lai co chu dich hoac goi backfill thu cong.
-  - Safety hardening 2026-07-02: da bo che do "nuot tam" output text bat ky cho Product Knowledge. Runner nay bat provider preflight truoc khi lease, lane image/source-analysis/listing-image chi duoc chon account trong tap `candidate_account_ids` da qua preflight, lane text bo `skip_preflight=true`, va draft chi duoc nhan neu provider tra dung JSON object co `title/summary/content_text/content_json`. Neu output co token thong so moi khong nam trong `SOURCE_CONTEXT` thi runner fail `generated_result_unsupported_spec`, khong ghi vao kho tri thuc.
-  - Deploy version: Main Worker `eae14a24-cea6-41c9-acbb-382de1dfee82`; static FE `833cb90c-59da-4d15-88b6-a55e60ce13f6`, hotfix copy/final FE `55e3a28f-e2b0-4ded-b6e2-0bc16c64235a`.
-  - Production verification: backend readback da xac nhan smoke `dna-v4` tao du 5 draft knowledge, stale/cancel dung `dna-v2` / `dna-v3`, va API production tra du `source_dna_version/is_stale/stale_reason`; sau do da cleanup sach smoke `codex_smoke_20260701`. FE production verify bang profile copy `E:\shophuyvan-runtime\browser-verify\shophuyvan-test-20260701`: desktop `1366x900`, tablet `820x1180`, mobile `390x844` deu `overflow=false`; stale filter gui dung request `stale=0/1`; queue subtitle hien `DNA ... · Dang khop/Can soan lai`; editor inline help hien `DNA cua tri thuc`; Visual DNA card hien `Khop voi tri thuc`; screenshot artifact tai `E:\shophuyvan-runtime\browser-verify\product-knowledge-lineage-20260702\{desktop-current.png,desktop-stale.png,tablet-current.png,mobile-current.png}`.
-  - Production smoke UI: da tao tam 2 draft row `SMOKE_UI_DNA_LINEAGE_20260702A` (`id=77/78`) de verify `current/stale`, sau do da xoa sach 2 `product_knowledge` va 2 `product_knowledge_events`; readback sau cleanup = `0` row con lai.
-  - Production recovery 2026-07-02: Main Worker hotfix `adbb9d76-3190-4616-9563-b246af30a47a` da deploy; canary `K256_BANCHAILONGMEM` duoc retry lai du 5 lane va readback production da xac nhan 5 draft knowledge `usage/compatibility/faq/safety_warning/troubleshooting` voi `knowledge_id=84..88`, `source_dna_version=dna-v1`, `source_visual_dna_id=78`, `created_by=ai_pool:gemini`.
-  - Backlog recovery 2026-07-02: batch `POST /api/product-core/visual-dna/backfill-knowledge` `limit=5` retry lai 18 failed job; local ImageFlow provider status luc verify chi co `gemini` runtime-ready, va production preview sau do da nhay sang nhom SKU moi (`MIENGTHEPK237`, `TUIRAC_TUHUYK101`, `K262_BO20TACKETHACHCAO`, `BOMACHQUATK242_PIN3A`, `BOMACHPROH242+PIN`), cho thay nhom top backlog truoc da duoc requeue va tieu hoa tiep, khong con dung o set cu.
-  - Self-heal proof 2026-07-02: sau khi restart UI `7096`, `/api/status` log lan luot `Backfill queued processed=5 created=0 retried=14`, `Completed draft job paij_3f5bd92f90eb4921a76f5245b31562f0 via gemini`, `Completed draft job paij_3379914fd2c24b4b965e4cffff12a1e1 via gemini`, tiep den `Backfill queued processed=5 created=0 retried=25`; preview backlog production da tien xuong nhom SKU moi (`BOMACHPROK242`, `BOMACHMINIH102+PIN`, `bomachmini+REMOTEH102`, `BOCTULANH_MEO`, `BO_8_VIT_K118`), xac nhan runner tu drain backlog khi queue rong.
-  - Endpoint/fallback: khong them endpoint marketplace moi, khong dung Seller Center fallback, khong doi lane shop API/no-API.
-  - Test gate: `node --check` pass cho `product-knowledge.js`, `product-knowledge-lineage.js`, `product-knowledge-meta.js`; `node scripts/test-product-core-workflow.mjs`, `node scripts/test-product-ai-jobs.mjs`, `node scripts/test-ui-design-system-guard.mjs` pass. `apps/worker-api` van con guard cu `scripts/test-endpoint-first-guard.mjs` (`api_permission_missing`) ngoai scope lane nay.
-  - Core owner: orchestration nam trong Product Core/Main Worker; Product Knowledge UI chi doc read-model/API, khong tu tinh business state hay tao nguon DNA thu hai.
-- Chat AI auto-reply + train noi bo:
-  - Trang thai: backend Chat Worker da deploy production theo luong gon. He thong chi tu gui khi qua du 4 gate chinh: khong dính tu khoa cam, khong vướng chinh sach san, co tri thuc phu hop, va co cau da day hoac mau du gan. Khong ep duyet lai sau khi da day AI.
-  - Scope da chot: `apps/chat-worker-api/src/core/{ai-policy-core.js,ai-send-policy-core.js,ai-knowledge-match-core.js,sync-core.js}`, `apps/fe/pages/chat-ai-playground.html`, `apps/fe/js/features/chat-ai-playground/chat-ai-playground.js`, `apps/fe/css/features/chat-ai-playground/chat-ai-playground.css`, `apps/fe/{layout/sidebar.html,layout/shell-loader.js,js/auth/auth-guard.js,js/dashboard-home.js,pages/chat-cskh.html,settings.html,js/dashboard/chat-settings.js,js/dashboard/chat-settings-agent.js}`.
-  - Root fix: bo khoa `suggest_only_locked` o backend auto queue; bo hidden gate trong `ai-settings-defaults` de `allow_auto_send` tro thanh cong tac quyet dinh that; them knowledge matcher de uu tien cau da day/gan dung thay vi chi dua vao prompt chung; khi da khop cau da day thi uu tien cau da day truoc `handoff_script`; them man `Train AI noi bo` de operator hoi AI, sua cau tra loi va luu day ngay khong can doi tin khach.
-  - Root fix bo sung 2026-07-02: lane `Train AI noi bo` da doi sang `dung chung toan he thong` mac dinh, chi mo khoa shop khi operator chon ro; form train da co them `SKU / ma san pham`, `Ten mau / ten san pham`, `Ma don mau`, va meta card noi ro AI dang bam theo pham vi/ngu canh nao.
-  - Deploy/test: Chat Worker da len version `4d67d40b-d0ac-4c14-a969-3a463c03426a`. Production readback `GET /api/chat/settings` cho thay `allow_auto_send=true`, `ai_mode=auto_send_guarded`. Production round-trip `save -> suggest -> delete` voi marker `codextestxanhla` da tra lai `answer_source=trained_answer_exact`, `knowledge_match=true`. Static FE da deploy production lane playground qua version `21c44a5b-1ec8-4f06-8649-4be35bf91c2e`, sau do deploy copy-fix panel chat va chot verify o version `d3f16a00-7630-4e52-85ee-b73a94f320d3`. Tiep theo da deploy cleanup wording man `settings` o version `7a6b3bff-4626-4df6-933f-dea4c7d6858e`: option `allow_auto_send` / `ai_mode` / Zalo / WhatsApp / bo nho AI da doi sang copy van hanh de hieu, khong con huong "chi goi y" gay hieu nham. Production flow `chat-cskh -> Train AI` da verify that: vao duoc man train, hoi/lưu bang cau hoi tu nhien, hoi lai tra dung `answer_source=trained_answer_exact`, `knowledge_match=true`, va da cleanup sach cac KB test. Man `settings` desktop/tablet/mobile deu pass, khong tran ngang, option moi len dung production, cac dong cu da bien mat, artifact tai `E:\shophuyvan-runtime\ui-verification\20260702-settings-ai-copy-7a6b3bff\summary.json`. Chat detail panel khong con lo text `Order Core` / `Product Core` / `read-model` tren man operator.
-  - Core owner: Chat Worker giu logic quyet dinh auto-reply va tim cau da day; FE moi chi la man train noi bo, khong tao nguon du lieu thu hai.
-  - Production update 2026-07-02: Chat Worker da len version `91d6fe5d-b1b8-4728-909e-461528574143`; static FE lane playground da len version `6040ce6f-90d3-4948-bb41-bfb122446581`. Production verify SKU-scoped matcher da pass bang smoke an toan: luu tam KB `SKU: CODEX-SKU-VERIFY-01`, hoi lai voi dung `product_sku` thi `knowledge_match=true`, `level=exact`, doi SKU khac thi `knowledge_match=false`, sau do da cleanup sach row test. UI production verify cung pass: page da co `playgroundScopeMode`, `playgroundProductSku`, `playgroundOrderCode`; toggle mac dinh an shop field va mo lai dung khi chon `Chi rieng 1 shop`; flow `Hoi AI ngay` va `Luu day AI dung luon` tren page production da readback dung scope/tag `Dung chung toan he thong` + `SKU`, artifact tai `E:\shophuyvan-runtime\ui-verification\20260702-chat-ai-playground-global-context-6040ce6f\{desktop.png,tablet.png,mobile.png,summary.json}`.
-  - Root fix bo sung 2026-07-02b theo plan Claude da chot: man `Train AI noi bo` da doi sang bo cuc `cau hoi truoc -> chon nhanh san pham -> chon nhanh don mau -> AI tra loi -> luu/test lai`, bo han strip `trang thai hien tai / 3 buoc`, khong ep operator chon pham vi som; khoa rieng shop chi con nam o block nang cao. FE moi co `chon nhanh san pham`, `chon nhanh don`, dong `Dang day cho`, 3 dong ly do gon (`Tri thuc / Chinh sach / Kenh gui`), nut `Test lai`, va list `Cac cau da day gan day`.
-  - Root fix bo sung 2026-07-02b backend/read-model: Main Worker them read-only endpoint `GET /api/core/orders/search` de man train go ten don/khach/ma van don roi chon nhanh dung Order Core, thay vi bat operator tu nho ma don tay.
-  - Deploy/test bo sung 2026-07-02b: Main Worker da len version `13980b31-011a-4ad7-a2f1-10cc23e01ae4`; static FE da len version `38378388-f090-4234-b965-d1f24fa15468`. Production readback `GET /api/core/products/search?q=K256&platform=shopee&limit=5` tra du danh sach SKU that; `GET /api/core/orders/search?search=2507&platform=shopee&limit=5` tra du danh sach don that. Verify production bang profile copy `E:\shophuyvan-runtime\browser-verify\shophuyvan-test-20260701` tren desktop `1366x900`, tablet `820x1180`, mobile `390x844`: khong con `playground-top-strip`, khong tran ngang, chon nhanh san pham va don deu hoat dong, list `Cac cau da day gan day` doc du lieu that, va `Hoi AI ngay` tren production da tra ra cau nhap co do dai `97` ky tu. Artifact moi tai `E:\shophuyvan-runtime\ui-verification\20260702-chat-ai-playground-phase12-38378388\{desktop.png,tablet.png,mobile.png,summary.json}`.
-  - Root fix bo sung 2026-07-02c theo vong Claude chot cuoi: da bo hẳn khoi lap `Dang day cho`, thu `Chi ap dung rieng cho 1 shop` ve 1 link nho thay vi 1 card rieng, thu `Vi sao AI tra loi nhu vay` ve 1 dong tom tat + nut `Xem chi tiet`, va doi toast len vi tri top-right de khong de len khối `Ly do / Cac cau da day`.
-  - Deploy/test bo sung 2026-07-02c: static FE da len version `c6908b1d-834c-4143-b37f-d3273ec7a0a9`. Verify production that bang profile `E:\codex-chrome-profiles\shophuyvan-test` tren desktop `1366x900`, tablet `820x1180`, mobile `390x844`: khong con node `playgroundTeachingTarget`, `scopePanel` mac dinh an, `playgroundReasonDetails` mac dinh an va mo lai dung khi bam `Xem chi tiet`, `overflowX=false` o ca 3 viewport, toast moi co bounding box `y=18` (desktop) / `y=14` (tablet/mobile). Product picker `K256` van readback du lieu that tu Product Core; sample order query `2507` / `260630` hien tra `Khong tim thay don trong Order Core`, nen vong verify cuoi nay chot layout + luong product-context, khong coi la bang chung cho order-context. Artifact moi tai `E:\shophuyvan-runtime\ui-verification\20260702-chat-ai-playground-finalpolish-c6908b1d\{desktop.png,tablet.png,mobile.png,summary.json}`.
-  - Root fix bo sung 2026-07-02d: tach rieng lane `recent` cho `GET /api/core/orders/search` de man `Train AI noi bo` co the goi lai don that gan day ngay khi o tim don dang trong/qua ngan, khong con phu thuoc vao ma don cu. FE `chat-ai-playground.js` da doi sang tu focus input `Chon nhanh don mau` se goi lane nay, hien 8 don moi nhat theo `platform/shop`, kem ngay don de operator chon nhanh dung ngu canh.
-  - Deploy/test bo sung 2026-07-02d: Main Worker da len version `317876c5-14a3-4e21-83b3-c2e6fd77fc84`; static FE da len version `ee378ebd-aee5-467d-bff2-6b47159cf8d8`. Production readback da pass: `GET /api/core/orders/search?platform=shopee&limit=3&mode=recent` tra 3 don moi nhat voi `match_state=recent_order_core`; query exact `search=260702KJ6RCDGS` van tra dung 1 don that; mode `recent` theo shop `shop_id=chihuy1984` cung tra dung bo loc. Verify giao dien production bang profile `E:\codex-chrome-profiles\shophuyvan-test` tren desktop `1440x1000`, tablet `1024x1366`, mobile `390x844`: focus vao o `Chon nhanh don mau` la hien 8 don that gan day ngay, khong can go ma don cu. Artifact moi tai `E:\shophuyvan-runtime\ui-verification\20260702-chat-ai-playground-order-lane-ee378ebd\{desktop.png,tablet.png,mobile.png,summary.json}`.
-  - Root fix bo sung 2026-07-02e: Chat Worker da doi luat `product_context` cho man `Train AI noi bo`: neu operator da gan dung san pham va cau hoi thuoc nhom co/mui khoan/tac ke/kich co/co vua, he thong khong duoc hoi nguoc lai SKU/model nua. Thay vao do AI phai bam vao size cua chinh mau da match (`8mmx60mm` -> `8mm`) de tra loi truc tiep; neu sau nay co mo ta listing thi prompt cung duoc nap them phan mo ta do.
-  - Deploy/test bo sung 2026-07-02e: Chat Worker da len version `c3dfdfae-808b-499d-9ec2-08dc21756f40`. Production API readback da pass voi payload UTF-8 that `question=text="mũi khoan 8mm dùng tắc kê nào"`, `product_sku=233418_COMBO`, `product_name="50Bộ 8mmx60mm+ Vít"`: response `answer_mode=product_core_fact`, `suggested_text="Dạ mẫu 50Bộ  8mmx60mm+ Vít là cỡ 8mm, đi với mũi khoan 8mm ạ."`, `matched_product.matched=true`, va khong con `approved_knowledge_missing`. Lane Playwright noi bo bi timeout khi mo tab verify web nen dot nay chot bang production API readback; can user refresh man `Train AI noi bo` de nhin ket qua moi tren UI production.
-- Customer + Purchase shell migration:
-  - Trang thai: da dua `customer-database.html` va `admin-purchase.html` vao shared shell toi, tach rieng CSS `core/desktop/mobile`, va xoa han 2 file CSS monolith cu de chan lane legacy quay lai.
-  - Scope da chot: `apps/fe/pages/{customer-database.html,admin-purchase.html}`, `apps/fe/css/customer-database/{customer-database-core.css,customer-database-desktop.css,customer-database-mobile.css}`, `apps/fe/css/purchase/{purchase-core.css,purchase-desktop.css,purchase-mobile.css}`, `apps/fe/layout/shell-loader.js`, `apps/fe/js/auth/auth-guard.js`.
-  - Root cause: hai page nay van la HTML standalone ngoai shell chung; `customer-database.html` chua duoc map role trong `auth-guard.js`; CSS cu `apps/fe/css/customer-database/customer-database.css` va `apps/fe/css/admin/admin-purchase.css` giu lane legacy rieng nen moi lan deploy thieu asset la giao dien rat de quay lai owner cu.
-  - Root fix: thay owner HTML bang workspace shell co sidebar/account widget/mobile toggle; them lane `customer` vao `shell-loader.js`; map quyen cho `customer-database.html`; tach PC/mobile thanh file rieng; xoa 2 CSS monolith cu sau caller audit.
-  - Deploy version: `eff7e25c-624a-4730-a83a-477331adff84`.
-  - Production artifact: `E:\shophuyvan-runtime\ui-verification\20260701-customer-purchase-eff7e25c\summary.json`.
-  - Production verification: desktop/tablet/mobile deu pass cho `customer-database` va `admin-purchase`; 2 page deu co `shv-workspace-shell`, sidebar active dung (`Khach hang san`, `Nhap hang`), load day du CSS moi, khong con reference `customer-database.css` / `admin-purchase.css`, khong tran ngang page-level.
-  - Core owner: UI shell/page owner only. Khong doi endpoint Customer Core, Purchase Core, Product Core, import/export logic hay warehouse business rule.
-- System shell migration cho `settings` / `admin-users` / `admin-storage`:
-  - Trang thai: da tach owner giao dien he thong thanh 3 lane ro rang. `settings.html` chi con owner cho Chat/AI/kênh chat/thông báo; `admin-storage.html` la owner duy nhat cho export bo nho AI, cleanup du lieu phu tro va reset cai dat; `admin-users.html` da bo hẳn auth/light standalone va chuyen vao shared shell toi.
-  - Scope da chot: `apps/fe/settings.html`, `apps/fe/pages/{admin-users.html,admin-storage.html}`, `apps/fe/js/{auth/auth-guard.js,admin/admin-users.js,dashboard/chat-settings.js,system/admin-storage.js}`, `apps/fe/css/system/{system-core.css,system-desktop.css,system-mobile.css}`.
-  - Root cause: sidebar system da tro `admin-storage.html` tu truoc nhung repo khong co page that nen production 404; `settings.html` van ke thua `chat-settings-light.css` va owner ca block storage/reset; `admin-users.html` van dung lane `auth.css` standalone; `auth-guard.js` cung chua route dung login/dashboard cho page root `/settings.html`.
-  - Root fix: them page that `admin-storage.html`; dua `admin-users.html` vao shared shell system; cat tab `Nang cao` va toan bo nut `exportKbBtn/cleanupBtn/resetBtn` khoi `settings.html`; them auth role map cho `settings.html` + `admin-storage.html`; sua `auth-guard.js` de root page ngoai `/pages/` di dung `pages/login.html` va `pages/profit-dashboard.html`.
-  - Deploy version: `30941078-eb02-4172-b4c0-9bafed46827d`.
-  - Production artifact: `E:\shophuyvan-runtime\ui-verification\20260701-system-pages-30941078\summary.json`.
-  - Production verification: desktop/tablet/mobile deu pass cho `settings`, `admin-users`, `admin-storage`; shell/sidebar/account widget hien dung, khong con `chat-settings-light.css` / `auth.css`, `settings` khong con tab `Nang cao` hay nut storage/reset, `admin-storage` khong con 404 va `admin-users` render du form + bang tai khoan trong shell toi.
-  - Core owner: UI shell/system page owner only. Khong doi API Chat Worker, role definition backend, du lieu chat hoac business logic cleanup/export/reset.
-- Runtime clutter cleanup:
-  - Trang thai: da don bot cac folder artifact/worktree-output cu trong `E:\shophuyvan-runtime` de giam clutter o root `E:\`; da xoa cac nhom `deploy-*`, `ui-*`, `chat-verify-*`, `product-knowledge-verification`, `repo-cleanup`, `video-ui-local-verify`, `restore-product-live`, `cleanup-archive`, `research`, `tmp-playwright-cdp`, `tmp-webpush-check` sau caller audit va xac nhan khong con reference trong repo.
-  - Worktree cleanup: da go worktree sach `E:\shophuyvan-runtime\worktrees\chat-productcore-20260628a` bang `git worktree remove`; branch `codex/chat-productcore-20260628a` va remote branch van con, chi bo folder lam viec.
-  - Dirty worktree snapshot: cac worktree co thay doi do dang da duoc backup diff/untracked vao `E:\shophuyvan-runtime\backups\dirty-worktree-snapshots\20260701-e-cleanup\{shv-worker-deploy,deploy-d1-retention-core-20260623,deploy-oms-order-backfill-core-20260623,deploy-product-worker-logger-20260624,deploy-video-action-guard-clean-20260616,deploy-video-backend-clean-20260616,deploy-video-clean-20260616}` roi moi go khoi worktree list; root `E:\` khong con folder `shv-worker-deploy`.
-  - Guard/gate: giu nguyen `E:\shophuyvan-analytics`, `E:\shophuyvan-python-automation`, `E:\shophuyvan-runtime`, toan bo browser profile/backups/runner-control/locks, va khong dung vao production resource hay data that.
-  - Verification: `git worktree list` chi con worktree `E:\shophuyvan-analytics`; `Test-Path` false cho cac folder artifact/worktree da xoa.
-- Claude runtime lane guard:
-  - Trang thai: da khoa lane UI/code review cua ShopHuyVan vao Claude runtime canonical qua `POST http://127.0.0.1:7096/api/open-provider-runtime`; `POST /api/local-ai-gateway/chat` chi con la lane text-only phu, khong duoc thay the visible/headful review.
-  - Scope da chot: `AGENTS.md`, `docs/features/ui-ux.md`, `scripts/test-ui-design-system-guard.mjs`, `C:\Users\Admin\.codex\skills\shophuyvan-ui-master-prompt\SKILL.md`, `C:\Users\Admin\.codex\skills\shophuyvan-ui-master-prompt\references\ui-master-prompt.md`.
-  - Guard/gate: `node scripts/test-ui-design-system-guard.mjs` se fail neu AGENTS/doc/skill canonical mat marker `open-provider-runtime`, `local-ai-gateway/chat`, hoac `claude_response_artifact`.
-  - Deploy/test: khong deploy; day la root guard cho quy trinh agent/Claude runtime de tranh quay lai lane text-only hoac browser tam.
-  - Core owner: lane review UI/code chi hop le khi co du bang chung `runtime_route_used`, `account_id`, `cdp_port`, `bundle_path`, `screenshot_paths`, `claude_response_artifact`.
-- Shared shell video navigation:
-  - Trang thai: local da doi owner map lane video theo cau truc moi: `Trung tam video` la link rieng; tree `CCTV` la menu cha toggle, gom `Ghi hinh`, `Video dong goi`, `Quet ma QR`. `dashboard_video.html` khong con om `Kho video dong goi`; lane packing da tach ra `video_dong_goi.html`.
-  - Scope da chot: `apps/fe/layout/{sidebar.html,shell-loader.js}`, `apps/fe/pages/{dashboard_video.html,video_dong_goi.html,oms-dashboard.html}`, `apps/fe/css/video/video-dark-owner.css`, `apps/fe/js/{dashboard-home.js,video/dashboard/{multi-shop-state.js,packing-events-init.js},cctv-packing/video-library.js}`, `scripts/test-ui-design-system-guard.mjs`.
-  - Guard/gate: `npm test` se fail neu shared sidebar mat cac nav key `dashboard-video`, `cctv-packing`, `cctv-ghi-hinh`, `video-packing`, `scan-qr` hoac `shell-loader.js` mat growth-lane map cho cac page nay.
-  - Deploy version: `effe1b8a-3e9f-445d-9c4f-07e94b258ec8`.
-  - Production artifact: `E:\shophuyvan-runtime\ui-verification\20260701-video-cctv-production-effe1b8a\summary.json`.
-  - Local verification: `node --check` pass cho `apps/fe/js/{cctv-packing/video-library.js,dashboard-home.js,video/dashboard/multi-shop-state.js,video/dashboard/packing-events-init.js}`, `node scripts/test-ui-design-system-guard.mjs` pass, local runtime artifact moi tai `E:\shophuyvan-runtime\ui-verification\20260701-video-cctv-local\` va `E:\shophuyvan-runtime\ui-verification\20260701-video-cctv-toggle-local\`.
-  - Local browser readback: `profit-dashboard.html` tren desktop/tablet/mobile deu render du `Trung tam video`; tree `CCTV` mac dinh dong (`aria-expanded=false`, `subnav.hidden=true`), bam menu cha moi bung `Ghi hinh / Video dong goi / Quet ma QR`, `overflowX=false`; `video_dong_goi.html` da tach nut/flow rieng va `dashboard_video.html` khong con `data-video-tab`/`#videoPackingTab`.
-  - Dark UI owner: `apps/fe/css/video/video-dark-owner.css` la lop owner moi cho `dashboard_video.html` va `video_dong_goi.html`; khong duoc de 2 page nay chi load `video-dashboard.css` light bundle neu chua co lop dark owner di kem.
-  - Deploy lane root cause: `apps/fe/wrangler.jsonc` da bi doi sai tu `assets.directory='.'` sang `pages_build_output_dir='.'`, keo agent sang lane `wrangler pages deploy` va gay auth error `10000/9106` o `/pages/projects`; da khoi phuc lane canonical `wrangler deploy` len static Worker `workers/scripts/shophuyvan-analytics` va deploy bang staging overlay `E:\shophuyvan-runtime\deploy-staging\20260701-video-cctv-worker-assets\apps\fe`.
-  - Production readback 2026-07-01: `profit-dashboard.html` production da co `Trung tam video` rieng, co `data-shell-tree-toggle="cctv"`, tree `CCTV` mac dinh dong tren mobile/tablet/desktop va mo dung khi toggle; `dashboard_video.html` va `video_dong_goi.html` deu load dark owner `video-dark-owner.css`, khong con `data-video-tab`/`#videoPackingTab`, `overflowX=false`.
-  - Production verification: artifact `E:\shophuyvan-runtime\ui-verification\20260701-video-cctv-production-effe1b8a\summary.json` xac nhan `profit-dashboard.html`, `dashboard_video.html`, `video_dong_goi.html` deu pass mobile/tablet/desktop.
-  - Core owner: chi sua shell registry/navigation va tach lane UI page `video dong goi`; khong doi route auth, business logic ghi hinh, API, queue hay live-write.
-  - Luu y: `dashboard_video.html`, `cctv_packing.html`, `video_dong_goi.html`, `scan-qr.html` van la runtime page rieng; luot nay chot owner map va route truoc, chua migrate full shell.
-- Production UI audit:
-  - Trang thai: da dang nhap production va quet lai nhom page chinh bang artifact `E:\shophuyvan-runtime\ui-verification\20260701-production-ui-audit\summary.json` + `E:\shophuyvan-runtime\ui-verification\20260701-production-ui-audit-d562285b\summary.json`.
-  - Ket luan: `profit-dashboard`, `ads`, `promotions`, `dashboard_video`, `video_dong_goi` dang o shell moi; `oms-dashboard`, `admin-products`, `sku`, `product-knowledge`, `report-upload` van la owner UI rieng/legacy theo local code hien tai, khong phai rollback do lane deploy video.
-  - Root cause rollback user nhin thay: static FE da bi deploy theo staging overlay hep, nen cac page local da doi shell moi nhung chua nam trong overlay se tiep tuc hien giao dien cu tren production cho toi khi duoc deploy lai.
-  - Root cause CSS roi ve UI mac dinh: staging overlay truoc do duoc tao tu `git archive HEAD apps/fe` nen bo sot file moi/untracked; them nua lane copy wildcard da khong dua du cac CSS moi vao staging (`profit-dashboard-structure/core/desktop`, `ads-core/desktop/mobile/help`, `promotions-core/desktop/mobile`), dan den production HTML tro dung file nhung asset HTTP tra `404`.
-- Chat Zalo lane cleanup:
-  - Trang thai: da chot lai lane canonical theo `local helper / ZCA sidecar -> Chat Worker`; da go han lane attach browser `9241/9242`, xoa 2 profile Zalo cu va runtime `browser-slot*`, dong thoi doi UI production sang thong diep sidecar-only.
-  - Production readback truoc khi sua: `https://shophuyvan-chat-api.zacha030596.workers.dev/api/chat/conversations?channel=zalo&limit=200` cho thay `55/55` hoi thoai Zalo dang la `shop_chat_mode=browser_helper`, `send_capability=manual_only`, `sync_capability=browser_helper`; helper local `127.0.0.1:8794` dang online va bao `shophuyvanChatBridge.configured=true`.
-  - Scope da chot: `apps/chat-worker-api/src/core/capability-core.js`, `apps/chat-worker-api/src/adapters/zalo.js`, `apps/fe/js/dashboard/chat/{state,render,data,events}.js`, `apps/fe/js/dashboard/chat/settings-channels.js`, `docs/{PROJECT-CURRENT-STATE.md,features/chat-cskh.md,features/automation.md}`, helper local `E:\tool zalo\{src/services/zaloAutomation.js,start-zalo-all.ps1,start-zalo-tool.bat,README.md}`, va cleanup file/profile `E:\tool zalo\data\{browser-slot-1,browser-slots}`, `E:\shophuyvan-python-automation\profiles\browser\{Zalo_Shop_Huy_Van_0909128999,Zalo_Nghiem_Chi_Huy_0848881111}`.
-  - Guard/gate: giu Zalo theo local helper/ZCA sidecar; khong mo lai official adapter/send lane trong Chat Worker; Chat UI chi duoc xem Zalo la browser-helper/manual lane va dong bo lich su qua helper local.
-- Deploy/test: `apps/fe/js/dashboard/chat/settings-channels.js` da `node --check` pass; `E:\tool zalo\start-zalo-all.ps1` da parse pass. Static FE da deploy an toan bang staging overlay `E:\shophuyvan-runtime\deploy-staging\20260702-zalo-sidecar-only-fe\apps\fe` len version `800b02b5-98ce-41d8-8cfb-24c6a9cba142`, chi upload 1 asset `js/dashboard/chat/settings-channels.js`. Helper local da restart sidecar-only; `GET http://127.0.0.1:8794/api/automation/slots` readback `slots=[]`, `watchdogRunning=true`, `shophuyvanChatBridge.configured=true`. Helper service `E:\tool zalo\src\services\zaloAutomation.js` cung da hard-disable lane browser-slot: goi truc tiep `zaloAutomation.start('dummy-account')` tra `410/zalo_attach_lane_retired` voi thong diep `Lane browser slot 9241/9242 da retire. Chi dung ZCA sidecar -> Chat Worker.`. Tiep tuc harden local helper `E:\tool zalo\server.js` + `public/{index.html,app.js}`: `GET /api/accounts` gio tra account canonical `session=zca-sidecar`, `transport.provider=zca_sidecar`; `GET /api/accounts/:id/automation/status` readback sidecar/watchdog state; `POST /api/accounts/:id/automation/start` va `GET /api/accounts/:id/automation/qr` tra lane retired ro rang; `POST /api/accounts/:id/automation/sync` va `POST /api/shophuyvan-chat/sync-history` khong con scrape browser slot ma day cache helper local/sidecar vao Chat Worker. Verify local readback sau restart: `GET /api/accounts` tra `zalo_nghiem_chi_huy_0848881111` voi `session=zca-sidecar`; `GET /api/accounts/zalo_nghiem_chi_huy_0848881111/automation/status` tra `running=true`, `loggedIn=true`, `lane=zca_sidecar`; `POST /api/accounts/zalo_nghiem_chi_huy_0848881111/automation/start` tra `410/zalo_attach_lane_retired`; `POST /api/accounts/zalo_nghiem_chi_huy_0848881111/automation/sync` tra `synced=true`, `count=20`, `chatCorePushCount=20`; `POST /api/shophuyvan-chat/sync-history` tra `ok=true`, `helper_mode=zca_sidecar_cache`, `accounts=1`, `conversations_scanned=20`, `messages_synced=147`, `chat_core_push_count=20`. Production verify bang Chrome profile `E:\codex-chrome-profiles\shophuyvan-test` qua CDP `9333` cho thay `slotStatus=Da go profile attach 9241/9242, chi dung ZCA sidecar`, khong con `Profile 1/2`, va desktop `1366x900` / tablet `820x1180` / mobile `390x844` deu `overflow=false`.
-- Hardening tiep local helper 2026-07-02b: `E:\tool zalo\src\services\transport.js` da xoa han stub `ok=true` cho provider khac CDP/playwright; route `POST /api/accounts/:id/conversations/:id/messages` gio tra `409/zalo_direct_send_retired` voi thong diep `Lane ZCA sidecar chi dong bo lich su vao Chat Worker. Khong gui truc tiep tu helper local cu.` thay vi fake-send. `POST /api/accounts` va `DELETE /api/accounts/:id` cung da tra `410/zalo_sidecar_account_managed_by_watchdog`, khong con tao/xoa stub account o helper cu. `public/index.html` da bo nut `Tai khoan sidecar`, `Lane sidecar`, `Huong dan dang nhap`; local helper UI chi con vai tro theo doi sidecar + dong bo vao Chat Worker.
-- Profit Dashboard UI:
-  - Trang thai: da truy vet root cause production dang tra lai HTML/layout cu cua `profit-dashboard` (co `.app-layout`, import `dashboard.css`, inline style trang) thay vi shell toi moi; da cat caller `profit-dashboard.html` khoi `dashboard.css`, tach lane canonical rieng theo `structure + core + desktop + mobile`, va redeploy static FE.
-  - Deploy version: `effe1b8a-3e9f-445d-9c4f-07e94b258ec8`.
-  - Production artifact: `E:\shophuyvan-runtime\ui-verification\20260701-video-cctv-production-effe1b8a\summary.json`.
-  - Claude review artifact: `E:\shophuyvan-runtime\ui-claude-brief\profit-toggle-20260701b\profit-toggle-layout-brief.txt`.
-  - Scope da chot: `apps/fe/pages/profit-dashboard.html`, `apps/fe/js/dashboard/kpi-card-render.js`, `apps/fe/css/features/profit-dashboard/{profit-dashboard-structure.css,profit-dashboard-core.css,profit-dashboard-desktop.css,profit-dashboard-mobile.css}`.
-  - Guard/gate: desktop/tablet/mobile pass; production readback cho thay body class la `shv-workspace-page shv-profit-workspace-page`, co `.shv-workspace-shell`, khong con `.app-layout`, khong con import `dashboard.css`; segmented switch `Theo Don Import / Theo Bao Cao San` render o row rieng, click doi active dung, desktop/mobile da tach lane CSS rieng de chinh sau nay khong anh huong nhau; mobile page-level horizontal scroll da duoc khoa lai trong `profit-dashboard-mobile.css` nhung cac bang rong van giu cuon ngang ben trong card.
-  - Repo guard: `npm test` chay `scripts/test-ui-design-system-guard.mjs` va se fail neu `profit-dashboard.html`, `ads.html` hoac `promotions.html` quay lai import `dashboard.css`; guard cung fail neu bundle legacy `apps/fe/css/dashboard/{dashboard.css,base-income.css,ads-controls.css,shared-controls.css,marketplace-mobile.css,chat-shell.css,chat-thread.css,chat-standalone-page.css}` hoac cac file monolith da cat caller `apps/fe/css/ads/ads-page.css`, `apps/fe/css/dashboard/promotions-page.css`, `apps/fe/css/flash-auto.css` bi tao lai.
-  - Endpoint/fallback: khong kiem hay doi endpoint marketplace; khong them Seller Center fallback; shop API va shop khong API giu nguyen.
-  - Core owner: Finance Core/read-model khong doi. Luot nay chi sua entry HTML/CSS lane cua `profit-dashboard`, khong sua cong thuc tai chinh, field du lieu, endpoint, permission hay shop API fallback.
-  - Root cleanup: da cat caller `../css/dashboard/dashboard.css` khoi `apps/fe/pages/ads.html` va `apps/fe/pages/promotions.html`; da xoa han bundle legacy va cac lane con `apps/fe/css/dashboard/{dashboard.css,base-income.css,ads-controls.css,shared-controls.css,marketplace-mobile.css,chat-shell.css,chat-thread.css,chat-standalone-page.css}` sau caller audit toan repo.
-  - Tach lane CSS hien tai: `ads.html` doi sang `apps/fe/css/ads/{ads-core.css,ads-desktop.css,ads-mobile.css,ads-help.css}`; `promotions.html` doi owner sang `apps/fe/css/features/promotions/{promotions-core.css,promotions-desktop.css,promotions-mobile.css,promotions-flash-auto.css}`. Da xoa 3 file monolith cu `apps/fe/css/ads/ads-page.css`, `apps/fe/css/dashboard/promotions-page.css`, `apps/fe/css/flash-auto.css` de khong con duong quay lai layout cu.
-- ADS + Promotions UI root cleanup:
-  - Trang thai: da deploy lai `ads.html` va `promotions.html` len production theo shell moi sau khi broad audit xac nhan 2 page nay dang bi rollback ve giao dien cu tren production.
-  - Deploy version: `d562285b-fb7b-4b63-acf7-756559a710c6`.
-  - Production artifact: `E:\shophuyvan-runtime\ui-verification\20260701-production-ui-audit-d562285b\summary.json`.
-  - Scope da chot: `apps/fe/pages/{ads.html,promotions.html}`, `apps/fe/css/ads/{ads-core.css,ads-desktop.css,ads-mobile.css,ads-help.css}`, `apps/fe/css/features/promotions/{promotions-core.css,promotions-desktop.css,promotions-mobile.css,promotions-flash-auto.css}`, `scripts/{test-ui-design-system-guard.mjs,test-ads-operations-ui.mjs,test-promotions-ui.mjs}`, `docs/{PROJECT-CURRENT-STATE.md,SHOPHUYVAN-PROJECT-SNAPSHOT.md}`, `docs/features/ui-ux.md`.
-  - Guard/gate: production readback `ads.html` va `promotions.html` hien chi con load lane CSS moi; verify production that desktop/tablet/mobile `6/6` pass, shell moi load dung, tab an toan (`ADS: Tong quan/Can xu ly`, `Promotions: Khuyen mai san/Flash Sale tu dong`) chuyen trang thai dung va `overflowX=false`. `scripts/test-promotions-ui.mjs` pass; `scripts/test-ads-operations-ui.mjs` dang stale theo contract shell cu va can doi sang doc `layout/sidebar.html` thay vi assert menu inline trong `ads.html`.
-  - Core owner: chi sua shell/UI lane. Khong doi endpoint, read-model, shop API fallback hay nghiep vu khuyen mai/ADS.
-- Production CSS restore 2026-07-01:
-  - Trang thai: da khoi phuc CSS bi `404` cho `profit-dashboard`, `ads`, `promotions`.
-  - Deploy version: `341ca58a-09c8-4966-8b61-e1d38d7b2968`.
-  - Production artifact: `E:\shophuyvan-runtime\ui-verification\20260701-production-css-fix-341ca58a\summary.json`.
-  - Readback HTTP: `profit-dashboard-{structure,core,desktop,mobile}.css`, `ads-{core,desktop,mobile}.css`, `promotions-{core,desktop,mobile}.css` deu tra `200 text/css`.
-  - Core owner: day la sua lane deploy asset/static manifest, khong doi business logic hay read-model.
-- Report Upload UI:
-  - Trang thai: da deploy static FE va verify production that desktop/tablet/mobile.
-  - Deploy version: `165acc5b-881a-46c2-8f12-4c744bdb157c`.
-  - Production artifact: `E:\shophuyvan-runtime\ui-verification\20260630-report-upload-165acc5b\summary.json`.
-  - Scope da chot: `apps/fe/pages/report-upload.html`, `apps/fe/css/reports/report-upload-rp.css`.
-  - Guard/gate: `3/3` pass; CSS `report-r3-20260630c` load dung; khong tran ngang; khong con native white select/checkbox; khong lo text ky thuat trong UI.
-  - Claude runtime: da hoi Claude ImageFlow visible/headful bang bundle file/screenshot that, ket qua tai `E:\shophuyvan-runtime\ui-claude-brief\report-upload-selects-20260630\claude-response.txt`.
-  - Core owner: Reports UI chi sua render/copy/CSS control. Khong sua endpoint, report runner, business logic, permission hay shop API fallback.
-
-## 1. Production Surfaces
+## 2. Production Surfaces
 
 | Surface | Owner | Runtime |
 |---|---|---|
 | Static FE | `apps/fe` | `https://shophuyvan-analytics.nghiemchihuy.workers.dev` |
-| Main Worker API | `apps/worker-api` | Worker `huyvan-worker-api` |
+| Main Worker API | `apps/worker-api` | `https://huyvan-worker-api.nghiemchihuy.workers.dev` |
 | Chat Worker | `apps/chat-worker-api` | Worker `shophuyvan-chat-api` |
-| Python automation | `E:\shophuyvan-python-automation\oms_python` | local headful browser/helper runtime |
+| ADS Archive Worker | `apps/ads-archive-worker` | Worker `shv-ads-archive-api` |
+| Python automation | `E:\shophuyvan-python-automation\oms_python` | local visible/headful runtime |
+| Runtime artifacts | `E:\shophuyvan-runtime` | backups, logs, screenshots, verification |
 
-## 2. Latest Verified Deploys
+## 3. Main D1 Current State
 
-- Static FE:
-  - Last verified version in current UI lane: `ca95d3ec-da99-4b3f-9d38-3694720731bd`
-  - Previous verified product/shell deploys in current local branch history: `5107f386-5448-49e4-91d9-c6cff71ba712`, `a2e9eb1d-890a-4422-ba82-74322f732598`, `8122e689-fe51-4354-8dff-2f5347a39d62`, `9d4d34ca-0eac-49cd-8cab-6a56b6eee014`
-- Main Worker API:
-  - Current verified version: `4fd1e233-642a-4ebf-b0ea-8f2c5a936f1b`
-- Chat Worker:
-  - Current verified version: `4d67d40b-d0ac-4c14-a969-3a463c03426a`
+- Main Worker production binding `env.DB`:
+  - Name: `huyvan-analytics-db-cleanrepack-20260705`
+  - UUID: `43063e62-f7f6-441a-80f9-c9d154ce75c2`
+- Main Worker production version after switchover:
+  `b001f924-a1fa-4a38-8c67-7bf41496f55d`.
+- Live measurement at `2026-07-06 00:27 ICT`:
+  - Size: `209289216` bytes.
+  - Usage: `41.86%` of configured 500 MB Free per-database limit.
+  - Remaining: `290710784` bytes.
+  - Status: `ok`, below the requested `300 MB` safety target.
+- Production readback:
+  - `/api/orders?limit=1`: `200`, source `orders_v2_core_runtime`.
+  - `/api/core/shops`: `200`.
+  - `/api/core/health`: `200`.
+  - `/api/orders/badges?fresh=1`: `200`, source `orders_v2_badge_queries`.
+  - `/api/orders/debug-status`: `200`.
+  - `/api/maintenance/d1-capacity-status` without token: expected `401`.
+- Rollback hold:
+  - Old D1 `huyvan-analytics-db`,
+    UUID `60d0148f-9133-44a8-ad2f-da4d750995f6`, remains intact.
+  - Partial target `huyvan-analytics-db-repack-20260705`,
+    UUID `d6dcd3d8-e0cc-4dfd-8037-af3a2228a4d2`, remains intact.
+  - Khong xoa hai resource nay neu chua co operator confirmation ro rang.
+- Rollback action: doi `apps/worker-api/wrangler.toml` `env.DB` ve old UUID,
+  dry-run, deploy Main Worker, roi verify Core/order endpoints.
 
-## 3. Core Ownership
+## 4. Storage Ownership
 
-| Domain | Canonical owner | Canonical doc |
+| Data | Canonical owner |
+|---|---|
+| Warehouse/Order/Finance active truth | Main D1 `env.DB` |
+| Chat conversation/message | Chat D1 `shophuyvan-chat-db` |
+| Chat attachment | Chat R2 `shophuyvan-chat-files` |
+| Main logs/archive metadata | `LOG_DB` = `huyvan-logs-db` |
+| Main logs/raw archive objects | `LOG_R2` = `huyvan-logs` |
+| Packing/order evidence | `EVIDENCE_R2` = `huyvan-evidence` |
+| Legacy primary objects | `STORAGE` = `huyvan-storage` |
+| ADS long-term index | ADS D1 `huyvan-ads-index-db` |
+| ADS long-term objects | ADS R2 `huyvan-ads-archive` |
+
+Storage rules:
+
+- Main D1 chi giu active Core/read-model/pointer can cho van hanh.
+- ADS raw/history du tuoi phai archive truoc khi compact Main D1.
+- Packing video object moi di `evidence/packing_videos/*` vao `EVIDENCE_R2`.
+- Runtime artifact khong duoc dua vao repo.
+- Khong co direct cross-account D1 binding; cross-account ADS dung signed HMAC API,
+  idempotency va readback.
+
+## 5. Retention Current State
+
+- Daily/default D1 retention dang gom ADS raw cu, terminal push queue,
+  webhook/history payload va cac lane log da co archive-before-delete/compact.
+- ADS campaign raw default retention: `30` ngay.
+- ADS hourly raw default retention: `30` ngay.
+- Khong ha ADS retention xuong `14` ngay neu chua co phase/risk approval rieng.
+- Packing video retention: object + metadata theo owner bucket, co binding guard.
+- Dry-run khong duoc ghi R2, sua D1, hay tao audit schema.
+- Cleanup production phai backup/readback, batch toi da `500` row va doi chieu count.
+
+## 6. Core Ownership
+
+| Domain | Canonical owner |
+|---|---|
+| Product/SKU/Knowledge/Visual DNA | `apps/worker-api/src/core/products/*`, `src/routes/product-core/*` |
+| Order/OMS/status/read-model | `apps/worker-api/src/core/orders/*`, `src/routes/orders/*` |
+| Finance/order analytics/report | `src/core/orders/*`, `src/routes/order-analytics/*`, `src/routes/reports/*` |
+| D1/R2/ADS archive/evidence | `apps/worker-api/src/core/operations/*`, `apps/ads-archive-worker/*` |
+| Chat/CSKH | `apps/chat-worker-api/src/*` |
+| UI shell | `apps/fe/layout/*`, `apps/fe/css/theme/*` |
+| Automation/report runner | `E:\shophuyvan-python-automation\oms_python` |
+
+Core rule:
+
+```text
+Marketplace / import / browser helper / manual input
+-> Warehouse/Core
+-> UI/Chat/OMS/Dashboard/Export/CRM doc read-model
+```
+
+## 7. Shop Capability Map
+
+| Shop | Platform | Mode |
 |---|---|---|
-| Warehouse / Product / Purchase read-write | `apps/worker-api/src/routes/product-core`, `apps/worker-api/src/routes/purchase`, `apps/worker-api/src/core/products/*`, `apps/worker-api/src/core/purchase/*` | `docs/features/core-warehouse.md` |
-| OMS / Order / Finance read-model | `apps/worker-api/src/routes/orders`, `apps/worker-api/src/core/orders/*`, `apps/worker-api/src/routes/core-data` | `docs/features/core-warehouse.md` |
-| Marketplace adapters / promotions / ADS / reports | `apps/worker-api/src/routes/api-sync/*`, `routes/discounts/*`, `routes/ads/*`, `routes/reports/*` | `docs/features/marketplace-api.md` |
-| Chat / CSKH / AI / browser-helper push | `apps/chat-worker-api/src/*` | `docs/features/chat-cskh.md` |
-| Automation / browser profiles / report runner | `E:\shophuyvan-python-automation\oms_python` | `docs/features/automation.md` |
-| UI shell / responsive / operator patterns | `apps/fe/layout/*`, `apps/fe/css/theme/*`, feature page CSS/JS | `docs/features/ui-ux.md` |
-| Facebook CRM external bridge | `apps/worker-api/src/routes/external`, `apps/worker-api/src/core/external/*` | `docs/features/facebook-crm.md` |
-| Cleanup / hooks / worktree hygiene | repo root + docs routing | `docs/features/repository-operations.md` |
+| `chihuy1984` | Shopee | official API |
+| `chihuy2309` | Shopee | official API |
+| `phambich2312` | Shopee | official API |
+| `kinhdoanhonlinegiasoc@gmail.com` | Lazada | official API |
+| `khogiadungcona` | Shopee | Seller Center fallback |
+| `0909128999` | TikTok | browser-helper/manual |
 
-## 4. Marketplace Mode Map
+- API shop phai di Open Platform truoc.
+- Khong dung du lieu shop khac lam fallback.
+- TikTok customer name/phone/address bi platform lock; read-model tra rong va
+  `customer_pii_status=platform_locked`, khong xem day la retry error.
 
-- Shop API:
-  - Shopee: `chihuy1984`, `chihuy2309`, `phambich2312`
-  - Lazada: `kinhdoanhonlinegiasoc@gmail.com`
-- Shop fallback/manual:
-  - Shopee Seller Center fallback: `khogiadungcona`
-  - TikTok helper/manual: `0909128999`
-- Rule dang song:
-  - API shop phai di Open Platform truoc.
-  - `order-data-source-resolver.js` la source of truth cho nhan `API` / `Seller Center` / `Manual`.
-  - TikTok `0909128999` hien la `browser_helper/manual`, khong duoc ghi thanh official API lane.
+## 8. Chat Current State
 
-## 5. Chat / AI Current State
+- Canonical Worker: `apps/chat-worker-api`.
+- UI operator: `apps/fe/pages/chat-cskh.html`.
+- Settings owner:
+  - `apps/fe/settings.html`
+  - `apps/fe/css/dashboard/chat-settings/{core,desktop,mobile}.css`
+  - `apps/fe/js/dashboard/chat-settings*.js`
+  - `apps/fe/js/dashboard/chat/*`
+- Zalo canonical lane: local helper/ZCA sidecar -> Chat Worker.
+- WhatsApp runtime/UI/adapter da retire; legacy channel value chi duoc read-compat
+  voi capability `disabled/none/none`.
+- AI mode dang song: `auto_send_guarded`; chi send khi capability va safety gate pass.
+- Chat UI chi render capability/read-model; khong goi Product Outlet gate thay cho
+  Chat send capability.
 
-- Chat runtime:
-  - UI operator: `apps/fe/pages/chat-cskh.html`
-  - Worker: `apps/chat-worker-api/src/index.js`
-  - Core readback tu Worker chinh di qua `/api/core/orders/*`, `/api/core/products/*`
-- AI mode:
-  - Production mode dang song: `auto_send_guarded`
-  - `allow_auto_send=true`
-  - AI jobs route dang song: `/api/chat/ai-jobs`, `/api/product-core/ai-jobs`
-  - UI `settings` da doi wording sang huong van hanh that: `Tự trả lời khi đủ điều kiện`, `Chỉ soạn nháp để nhân viên xem lại`, va ghi chu bo nho AI khong con text cu theo huong "chi goi y".
-- Channel state:
-  - Shopee API shops: Chat Worker sync/send qua bridge/API lane
-  - `khogiadungcona`: manual/browser-helper
-  - TikTok `0909128999`: browser-helper/manual
-  - Zalo: lane canonical la `local helper / ZCA sidecar -> Chat Worker`; production conversations readback hien dang `browser_helper/manual_only`, helper local `127.0.0.1:8794` dang chay sidecar-only, `slots=[]`, va runtime attach `9241/9242` da bi go khoi may
-  - WhatsApp: khong coi la canonical Chat Core lane hien tai; khong mo lai neu chua co scope moi
+## 9. Product Current State
 
-## 6. UI Shell Current State
+- Product AI knowledge grouping migration:
+  `apps/worker-api/migrations/20260703_product_ai_knowledge_grouping.sql`.
+- Approved Visual DNA fan-out cac lane:
+  `usage`, `compatibility`, `safety_warning`, `faq`, `troubleshooting`.
+- `installation` va `wiring_diagram` giu approved-verbatim lane.
+- Product/SKU UI owner da tach desktop/mobile; khong dua responsive fix quay lai
+  monolith cu.
+- Publish UI giu 3 buoc: `San pham -> Shop dang -> Noi dung`.
 
-- Shared workspace shell owner:
-  - `apps/fe/css/theme/shv-workspace-shell.css`
+## 10. Order / Finance / Report Current State
+
+- Order read-model label state owner:
+  `apps/worker-api/src/core/orders/read-label-core.js`.
+- TikTok monthly report parser chap nhan `.xlsx` va UTF-8 BOM `.csv`.
+- TikTok monthly import chia chunk va recursive split khi Worker/Cloudflare tra
+  limit/timeout retryable.
+- Lazada/Shopee/TikTok report runner phai tra business summary that; khong silent
+  success khi file rong, parse rong, upload/import loi.
+- Report Upload bulk delete chi xoa danh sach job dang hien thi, confirm mot lan,
+  dung existing `DELETE /api/jobs/:id`.
+- Profit/Income/Net Profit chi doc Finance Core taxonomy; khong tru phi/voucher
+  hai lan va khong dua `shop_discount` vao `marketplace_fee_total`.
+
+## 11. UI Current State
+
+- Shared shell owner:
   - `apps/fe/layout/sidebar.html`
   - `apps/fe/layout/shell-loader.js`
-  - Growth navigation canonical keys hien gom: `ads`, `promotions`, `dashboard-video`, `cctv-packing`, `cctv-ghi-hinh`, `video-packing`, `scan-qr`
-  - Canonical sidebar structure cho lane video: top-level `dashboard-video` la `Trung tam video`; tree `cctv-packing` la owner key cua menu cha toggle `CCTV`, submenu gom `cctv-ghi-hinh`, `video-packing`, `scan-qr`
-- Product shell owner:
-  - `apps/fe/css/product-ui/product-shell.css`
-  - `apps/fe/css/product-ui/product-hardening.css`
-- Shared lane da dua vao shell/hardening:
-  - `ads.html`
-  - `promotions.html`
-  - `profit-dashboard.html`
-  - `report-upload.html`
-  - `customer-database.html`
-  - `admin-purchase.html`
-  - `settings.html`
-  - `admin-users.html`
-  - `admin-storage.html`
-  - `admin-products.html`
-  - `sku.html`
-  - `product-knowledge.html`
-  - `chat-cskh.html`
-- Old non-shell pages da xoa khoi repo sau caller audit:
-  - `apps/fe/pages/promotions-list.html`
-  - `apps/fe/pages/flash-auto.html`
-  - `apps/fe/pages/chat-zalo.html`
-  - `apps/fe/pages/reviews.html`
-  - `apps/fe/pages/shopee-review.html`
-  - `apps/fe/pages/admin-shopee-diagnostics.html`
-  - `apps/fe/js/features/profit-dashboard/profit-dashboard-inline-2.js`
-- Non-shell pages con caller runtime nen chua duoc xoa:
-  - `apps/fe/pages/dashboard_video.html`
-  - `apps/fe/pages/cctv_packing.html`
-  - `apps/fe/pages/video_dong_goi.html`
-  - `apps/fe/pages/import-orders.html`
-  - `apps/fe/pages/product-detail.html`
-  - `apps/fe/pages/scan-qr.html`
-  - `apps/fe/pages/cost-settings.html`
+  - `apps/fe/css/theme/shv-workspace-shell.css`
+- `dashboard_video.html` da dung shared shell, account widget trong header,
+  mobile `Menu`, 3 tab chinh va `Cong cu khac`.
+- ADS UI da tach monolith thanh state/runtime/settings/overview/help modules.
+- Product, SKU, Settings, Profit, Report Upload va Video da co desktop/mobile owner.
+- Moi UI phase moi van phai verify mobile `390x844`, tablet `820x1180`,
+  desktop `1366x900`.
 
-## 6A. Latest UI Production Verification
+## 12. Verification At Phase 11
 
-- `profit-dashboard.html`:
-  - Static FE version: `c9f487b6-9219-45a4-bc51-3be18e2bb939`.
-  - Production URL family: `https://shophuyvan-analytics.nghiemchihuy.workers.dev/pages/profit-dashboard.html`.
-  - Verified breakpoints: desktop `1366x900`, tablet `820x1180`, mobile `390x844`.
-  - Verified tabs: `daily` segmented toggle `Theo Don Import / Theo Bao Cao San`.
-  - Result: `3/3` pass.
-  - Evidence: `E:\shophuyvan-runtime\ui-verification\20260701-profit-toggle-c9f487b6\summary.json`, plus screenshots `desktop.png`, `tablet.png`, `mobile.png`.
-  - Gate passed: no horizontal overflow, toggle tach khoi `kpiGrid`, khong con o KPI rong; desktop switcher `46px` / button `36px`; tablet/mobile switcher `50px` / button `40px`; card dau tien bat dau ben duoi switcher voi gap `12px`; active/inactive switch works; no visible technical strings.
-  - Endpoint/fallback: no marketplace endpoint checked or used in this UI-only pass; no Seller Center fallback added; shop API/no-API path unchanged.
-- `report-upload.html`:
-  - Static FE version: `165acc5b-881a-46c2-8f12-4c744bdb157c`.
-  - Production URL family: `https://shophuyvan-analytics.nghiemchihuy.workers.dev/pages/report-upload.html`.
-  - Verified breakpoints: desktop `1366x900`, tablet `820x1180`, mobile `390x844`.
-  - Result: `3/3` pass.
-  - Evidence: `E:\shophuyvan-runtime\ui-verification\20260630-report-upload-165acc5b\summary.json`, plus screenshots `desktop.png`, `tablet.png`, `mobile.png`.
-  - Gate passed: no horizontal overflow, no missing shell/CSS, no visible technical strings, dark select controls, dark checkbox controls, no native white control left inside dark shell.
-  - Endpoint/fallback: no marketplace endpoint checked or used in this UI-only pass; no Seller Center fallback added; shop API/no-API path unchanged.
+- `node --check`: pass cho `123` changed/new JS files.
+- Chat Core local regression: pass.
+- Product AI jobs/schema/workflow: pass.
+- Order/Label/manual sync/TikTok finance/parser: pass.
+- ADS UI/archive, D1 retention/capacity, R2/evidence, packing video: pass.
+- UI design system guard: pass.
+- Python TikTok parser compile/test: pass.
+- Main Worker Wrangler dry-run: pass, `env.DB` tro dung clean D1.
+- ADS Archive Worker Wrangler dry-run: pass.
+- `git diff --check`: pass.
+- Mojibake marker scan trong changed docs: khong co match.
 
-## 7. Automation / Reports Current State
+## 13. Open Items
 
-- Browser automation phai visible/headful; log `headless=false`.
-- Report lane khong duoc tu fallback sang API khi dang la automation/browser scope.
-- TikTok duoc auto theo lich neu an toan; khong coi lane TikTok la manual-only vinh vien.
-- Latest report facts con hieu luc:
-  - Shopee report lane da batch replay lai `9 run` ngay `2026-07-03` cho `phambich2312`, `chihuy2309`, `chihuy1984` tren `03/2026`, `04/2026`, `05/2026`; ket qua `9/9 ok`, `0` run tao `_SAI_KY_`.
-  - Case goc `chihuy2309` `05/2026` da pass lai voi `direct_visible_row_popover_equivalent_duplicate`, PDF validate dung ky.
-  - Browser proof/report sessions `9333`, `9334`, `9335` da duoc dong lai sau batch; khong con tab proof mo.
-  - Lazada report job `20897` da `completed`, parse/import `74` orders va `118` items.
-
-## 8. Docs Cleanup Result 2026-06-30
-
-- Da compact lai current-state, snapshot va feature docs ve dung role canonical.
-- Da tao lai compatibility shims cho cac path cu ma skill/guard cu van goi.
-- Da xoa prose history docs cu khong con caller.
-- Da xoa script verify tam `scripts/verify-profit-dashboard-production.mjs` sau caller audit trong repo analytics va `E:\shophuyvan-python-automation\oms_python`; artifact verify duoc giu ngoai repo tai `E:\shophuyvan-runtime`.
-
-## 9. Open Items
-
-- Ap dung cung detector contrast/technical-copy cho cac dashboard/product pages con lai khi tiep tuc lane UI core.
-- Theo doi them report thang moi sau `05/2026` de canh regression lane `processing -> ready -> download`.
-- Giu feature docs gon; khong dua log lich su dai tro lai `docs/features/*.md`.
+1. Theo doi clean D1 size delta moi ngay va normal order/import flow trong it nhat
+   mot chu ky van hanh.
+2. Giu old D1 trong rollback hold; chi xoa sau explicit operator confirmation.
+3. Partial repack target chi duoc xoa sau khi list/readback va user xac nhan.
+4. Tiep tuc verify report thang moi; phan loai dung login, OTP/password verify,
+   date selection, wrong-period file, parser hay import error.
+5. Khong dua history dai quay lai file nay; cap nhat `changelog`/handoff thay the.
