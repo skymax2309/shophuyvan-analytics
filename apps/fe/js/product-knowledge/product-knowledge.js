@@ -4,6 +4,8 @@
   const bundleHelper = window.SHVProductKnowledgeBundle
   const metaHelper = window.SHVProductKnowledgeMeta
   const lineageHelper = window.SHVProductKnowledgeLineage
+  const visualHelper = window.SHVProductKnowledgeVisuals
+  const statusHelper = window.SHVProductKnowledgeStatus
   const state = {
     activeId: null,
     activeStatus: '',
@@ -117,6 +119,10 @@
     el.outerHTML = html.replace('<span', '<span id="pkEditingBadge"')
   }
 
+  function setImageFlowStatus(row = null) {
+    statusHelper?.setImageFlowStatus(qs, row)
+  }
+
   function fillSummary(summary = {}) {
     qs('#pkPendingCount').textContent = Number(summary.pending_review || 0)
     qs('#pkDraftCount').textContent = Number(summary.draft || 0)
@@ -138,6 +144,7 @@
         <div class="pk-row-title">
           <b>${esc(knowledgeDisplayTitle(row))}</b>
           <span>${queueMeta}</span>
+          ${statusHelper?.queueStatusHtml(row, esc) || ''}
         </div>
         <div>${metaHelper?.knowledgeBadge(row.approval_status) || ''}</div>
         <button class="pk-btn secondary" type="button" data-pk-open="${esc(row.id)}">Xem</button>
@@ -517,6 +524,7 @@
     qs('#pkVerbatimInput').checked = Boolean(row.approved_verbatim)
     qs('#pkRejectReasonInput').value = row.rejection_reason || ''
     setEditingBadge(row.approval_status || 'approved')
+    setImageFlowStatus(row)
     updateActionState()
     setInlineHelp(row)
     clearSourceFile()
@@ -645,65 +653,16 @@
     }
   }
 
+  function visualContext() {
+    return { state, qs, api, esc, metaHelper, lineageHelper, opsEnabled }
+  }
+
   async function loadVisualForCurrent() {
-    if (!opsEnabled()) return
-    const sku = qs('#pkSkuInput').value.trim()
-    const model = qs('#pkModelInput').value.trim()
-    if (qs('#pkVisualSkuInput') && !qs('#pkVisualSkuInput').value.trim()) qs('#pkVisualSkuInput').value = sku
-    if (qs('#pkVisualModelInput') && !qs('#pkVisualModelInput').value.trim()) qs('#pkVisualModelInput').value = model
-    return loadVisualBySkuModel(sku, model)
+    return visualHelper.loadVisualForCurrent(visualContext())
   }
 
   async function loadVisualFromLookup() {
-    if (!opsEnabled()) return
-    return loadVisualBySkuModel(qs('#pkVisualSkuInput').value.trim(), qs('#pkVisualModelInput').value.trim())
-  }
-
-  async function loadVisualBySkuModel(sku, model) {
-    const card = qs('#pkVisualCard')
-    const events = qs('#pkEventList')
-    state.activeVisualId = null
-    if (!sku || !model) {
-      card.textContent = 'Nhập SKU và mẫu để tải dữ liệu hình ảnh đã đồng bộ.'
-      events.textContent = 'Chưa có bản DNA nào được chọn.'
-      return
-    }
-    try {
-      const data = await api(`/api/product-core/products/${encodeURIComponent(sku)}/visual-dna?model=${encodeURIComponent(model)}`)
-      const row = data.visual_dna || {}
-      const matchText = lineageHelper?.visualMatchText(state.activeKnowledge, row) || 'Chưa chọn tri thức'
-      state.activeVisualId = row.id
-      card.innerHTML = `
-        <b>SKU ${esc(row.sku)} · Mẫu ${esc(row.model_key)}</b>
-        <div class="pk-visual-grid">
-          <div><span>Phiên bản</span><strong>${esc(row.dna_version)}</strong></div>
-          <div><span>Trạng thái tri thức</span><strong>${row.knowledge_review_required ? 'Cần kiểm tra lại' : 'Đang ổn'}</strong></div>
-          <div><span>Khớp với tri thức</span><strong>${esc(matchText)}</strong></div>
-          <div><span>Lần đồng bộ</span><strong>${esc(row.approved_at || row.updated_at || '')}</strong></div>
-          <div><span>Ghi chú</span><strong>${esc(row.notes || 'Không có')}</strong></div>
-        </div>
-      `
-      await loadVisualEvents(row.id)
-    } catch (err) {
-      card.innerHTML = `<div class="pk-empty">${esc(err.message)}</div>`
-      events.textContent = 'Chưa có lịch sử để hiển thị.'
-    }
-  }
-
-  async function loadVisualEvents(id) {
-    const box = qs('#pkEventList')
-    try {
-      const data = await api(`/api/product-core/visual-dna/${encodeURIComponent(id)}/events`)
-      const rows = data.events || []
-      box.innerHTML = rows.length ? rows.map(event => `
-        <div class="pk-event">
-          <b>${esc(metaHelper?.eventLabel(event.event_type) || 'Đã cập nhật')}</b>
-          <div>${esc(event.created_at || '')} · ${esc(event.actor_id || 'hệ thống')}</div>
-        </div>
-      `).join('') : '<div class="pk-empty">Chưa có lịch sử đồng bộ.</div>'
-    } catch (err) {
-      box.innerHTML = `<div class="pk-error">${esc(err.message)}</div>`
-    }
+    return visualHelper.loadVisualFromLookup(visualContext())
   }
 
   function newDraft() {
@@ -716,6 +675,7 @@
     state.activeKnowledge = null
     qs('#pkForm').reset()
     setEditingBadge('', 'Thông tin mới')
+    setImageFlowStatus(null)
     updateActionState()
     setInlineHelp()
     clearSourceFile()

@@ -10,7 +10,7 @@
   <link rel="apple-touch-icon" href="../icons/shophuyvan-icon.svg">
   <link rel="stylesheet" href="../css/theme/shophuyvan-design-tokens.css?v=ui-phase0-20260628">
   <link rel="stylesheet" href="../css/theme/shv-workspace-shell.css?v=workspace-shell-20260628b">
-  <link rel="stylesheet" href="../css/features/chat-ai-playground/chat-ai-playground.css?v=chat-ai-playground-multichannel-20260706a">
+  <link rel="stylesheet" href="../css/features/chat-ai-playground/chat-ai-playground.css?v=chat-ai-history-learning-20260706a">
   <script>
     window.SHOPHUYVAN_CHAT_API_BASE = 'https://shophuyvan-chat-api.zacha030596.workers.dev'
     window.SHOPHUYVAN_CORE_API_BASE = window.SHV_API || 'https://huyvan-worker-api.nghiemchihuy.workers.dev'
@@ -93,6 +93,19 @@
               </div>
             </section>
 
+            <section class="playground-history-card" aria-label="Gợi ý từ hội thoại cũ">
+              <div class="playground-history-head">
+                <div class="playground-context-copy">
+                  <strong>Gợi ý từ hội thoại cũ</strong>
+                  <p>Quét lại các tin khách từng hỏi và câu shop đã trả lời. Khách có thể nói tên thường dùng như đui đèn cảm biến, không cần biết SKU/model.</p>
+                </div>
+                <button class="playground-btn secondary" type="button" id="playgroundHistoryLearnBtn">Quét hội thoại cũ</button>
+              </div>
+              <div id="playgroundHistoryStatus" class="playground-inline-status" data-tone="muted">Bấm quét để lấy những câu khách đã hỏi và shop từng trả lời.</div>
+              <div id="playgroundHistorySummary" class="playground-history-summary" hidden></div>
+              <div id="playgroundHistoryList" class="playground-history-list" hidden></div>
+            </section>
+
             <section id="playgroundContextCard" class="playground-context-card" hidden>
               <div class="playground-context-copy">
                 <strong>Ngữ cảnh để AI hiểu đúng</strong>
@@ -155,7 +168,9 @@
               <button class="playground-btn good" type="button" id="saveKnowledgeBtn">Lưu vào Train AI</button>
               <button class="playground-btn secondary" type="button" id="retestAiBtn">Test lại</button>
             </div>
+            <div id="playgroundGroupNotice" class="playground-inline-status playground-group-notice" data-tone="muted" hidden></div>
             <div id="playgroundSaveStatus" class="playground-inline-status" data-tone="muted">Khi bạn bấm lưu, câu này sẽ vào bộ nhớ AI ngay.</div>
+            <div id="playgroundChannelSaveResult" class="playground-channel-save-result" hidden></div>
           </section>
         </section>
 
@@ -200,6 +215,6 @@
   <div id="playgroundToast" class="playground-toast" hidden></div>
 
   <script src="/layout/shell-loader.js" defer></script>
-  <script type="module" src="../js/features/chat-ai-playground/chat-ai-playground.js?v=chat-ai-playground-multichannel-20260706a"></script>
+  <script type="module" src="../js/features/chat-ai-playground/chat-ai-playground.js?v=chat-ai-history-learning-20260706a"></script>
 </body>
 </html>

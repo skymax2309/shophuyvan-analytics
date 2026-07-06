@@ -7,7 +7,7 @@
   <title>Kho tri thức sản phẩm</title>
   <link rel="stylesheet" href="../css/theme/shophuyvan-design-tokens.css?v=ui-phase0-20260628">
   <link rel="stylesheet" href="../css/theme/shv-workspace-shell.css?v=workspace-shell-20260629-product">
-  <link rel="stylesheet" href="../css/product-knowledge/product-knowledge.css?v=shv-knowledge-imageflow-readonly-20260706a">
+  <link rel="stylesheet" href="../css/product-knowledge/product-knowledge.css?v=shv-knowledge-imageflow-status-20260706a">
   <link rel="stylesheet" href="../css/product-ui/product-shell.css?v=product-core-20260630b">
   <link rel="stylesheet" href="../css/product-ui/product-hardening.css?v=product-core-20260630c">
   <script src="../js/auth/auth-guard.js?v=product-knowledge-20260612"></script>
@@ -91,9 +91,12 @@
 
         <form id="pkForm" class="pk-panel pk-editor" autocomplete="off">
           <div class="pk-editor-head">
-            <div>
-              <h2>Thông tin sản phẩm</h2>
-              <span id="pkEditingBadge" class="pk-badge muted">Chưa chọn sản phẩm</span>
+            <div class="pk-editor-title">
+              <div class="pk-editor-title-row">
+                <h2>Thông tin sản phẩm</h2>
+                <span id="pkEditingBadge" class="pk-badge muted">Chưa chọn sản phẩm</span>
+              </div>
+              <div id="pkImageFlowStatus" class="pk-flow-status" data-tone="muted">Chọn sản phẩm để xem trạng thái ImageFlow.</div>
             </div>
             <div class="pk-actions">
               <button id="pkNewBtn" class="pk-btn secondary" type="button">Mở trong ImageFlow</button>
@@ -135,7 +138,7 @@
           <div class="pk-editor-options">
             <label class="pk-check pk-verbatim-field">
               <input id="pkVerbatimInput" type="checkbox">
-              <span>Nội dung nguyên văn được đồng bộ từ ImageFlow</span>
+              <span>Giữ nguyên văn nội dung đã đồng bộ từ ImageFlow</span>
             </label>
             <label class="pk-reject-field" hidden aria-hidden="true"><span>Lý do không dùng</span><input id="pkRejectReasonInput" placeholder="Nhập khi không dùng"></label>
           </div>
@@ -206,7 +209,9 @@
   <script src="../js/product-knowledge/product-knowledge-bundle.js?v=shv-bundle-facts-20260624a"></script>
   <script src="../js/product-knowledge/product-knowledge-meta.js?v=shv-knowledge-meta-20260702a"></script>
   <script src="../js/product-knowledge/product-knowledge-lineage.js?v=shv-knowledge-lineage-20260702b"></script>
-  <script src="../js/product-knowledge/product-knowledge.js?v=shv-knowledge-imageflow-readonly-20260706a"></script>
-  <script src="../js/product-knowledge/product-knowledge-ui.js?v=shv-knowledge-imageflow-readonly-20260706a"></script>
+  <script src="../js/product-knowledge/product-knowledge-status.js?v=shv-knowledge-status-20260706a"></script>
+  <script src="../js/product-knowledge/product-knowledge-visuals.js?v=shv-knowledge-visuals-20260706a"></script>
+  <script src="../js/product-knowledge/product-knowledge.js?v=shv-knowledge-imageflow-status-20260706a"></script>
+  <script src="../js/product-knowledge/product-knowledge-ui.js?v=shv-knowledge-imageflow-status-20260706a"></script>
 </body>
 </html>
