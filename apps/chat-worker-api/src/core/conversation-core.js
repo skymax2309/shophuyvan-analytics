@@ -14,7 +14,8 @@ import {
   CONVERSATION_MESSAGE_COUNT_SELECT_SQL,
   computeSyncHealth,
   rowToConversationWithSyncHealth as rowToConversation,
-  SHOP_SYNC_STATE_SELECT_SQL
+  SHOP_SYNC_STATE_SELECT_SQL,
+  VISIBLE_CHAT_MESSAGE_WHERE_SQL
 } from './conversation-sync-health-core.js'
 import { fillMissingCustomerNames } from './conversation-repair-core.js'
 import { normalizeAiSettings } from './ai-settings-defaults.js'
@@ -29,6 +30,26 @@ function rowToMessage(row = {}) {
     attachments: safeJsonParse(row.attachments, []),
     product_ids: safeJsonParse(row.product_ids, [])
   })
+}
+
+function isVisibleReadModelMessage(input = {}) {
+  const message = normalizeChatMessage(input)
+  if (cleanText(message.status).toLowerCase().startsWith('retired_')) return false
+  return !(
+    cleanText(message.sender_type).toLowerCase() === 'system' &&
+    !cleanText(message.text) &&
+    !normalizeAttachments(message.attachments).length
+  )
+}
+
+function compareMessagesChronologically(left = {}, right = {}) {
+  const leftTime = parseTimestampSafe(left.created_at)
+  const rightTime = parseTimestampSafe(right.created_at)
+  if (Number.isFinite(leftTime) && Number.isFinite(rightTime) && leftTime !== rightTime) {
+    return leftTime - rightTime
+  }
+  if (Number.isFinite(leftTime) !== Number.isFinite(rightTime)) return Number.isFinite(leftTime) ? -1 : 1
+  return String(left.created_at).localeCompare(String(right.created_at)) || String(left.id).localeCompare(String(right.id))
 }
 
 export async function getChatSettings(env) {
@@ -286,20 +307,33 @@ export async function listConversations(env, filters = {}) {
   const limit = Math.min(Math.max(Number(filters.limit || 50) || 50, 1), 200)
   if (!env?.DB) {
     return memoryStore(env).conversations
+      .filter(item => filters.include_retired || !cleanText(item.status).toLowerCase().startsWith('retired_'))
       .filter(item => !channel || item.channel === channel)
       .filter(item => !shopId || item.shop_id === shopId)
       .filter(item => !customerId || cleanText(item.customer_id) === customerId)
       .filter(item => !q || `${item.customer_name} ${item.customer_id} ${item.shop_display_name} ${item.platform_conversation_id} ${item.last_message_text}`.toLowerCase().includes(q))
       .sort((a, b) => (parseTimestampSafe(b.last_message_at) || -1) - (parseTimestampSafe(a.last_message_at) || -1))
       .slice(0, limit)
-      .map(item => rowToConversation({
-        ...item,
-        message_count: memoryStore(env).messages.filter(message => message.conversation_id === item.id).length
-      }, env))
+      .map(item => {
+        const visibleMessages = memoryStore(env).messages
+          .filter(message => message.conversation_id === item.id)
+          .filter(isVisibleReadModelMessage)
+          .sort((a, b) => String(a.created_at).localeCompare(String(b.created_at)) || String(a.id).localeCompare(String(b.id)))
+        const latest = visibleMessages[visibleMessages.length - 1]
+        return rowToConversation({
+          ...item,
+          message_count: visibleMessages.length,
+          last_message_text: cleanText(latest?.text) || item.last_message_text,
+          last_message_at: cleanText(latest?.created_at) || item.last_message_at
+        }, env)
+      })
   }
 
   const where = []
   const binds = []
+  if (!filters.include_retired) {
+    where.push("COALESCE(status, 'open') NOT LIKE 'retired_%'")
+  }
   if (channel) {
     where.push('channel = ?')
     binds.push(channel)
@@ -319,6 +353,7 @@ export async function listConversations(env, filters = {}) {
       OR EXISTS (
         SELECT 1 FROM chat_messages
         WHERE chat_messages.conversation_id = chat_conversations.id
+          AND ${VISIBLE_CHAT_MESSAGE_WHERE_SQL}
           AND (LOWER(text) LIKE ? OR LOWER(order_id) LIKE ? OR LOWER(attachments) LIKE ?)
       )
     )`)
@@ -329,18 +364,26 @@ export async function listConversations(env, filters = {}) {
     SELECT chat_conversations.*,
       ${SHOP_SYNC_STATE_SELECT_SQL},
       ${CONVERSATION_MESSAGE_COUNT_SELECT_SQL},
-      CASE WHEN chat_conversations.channel = 'tiktok' AND chat_conversations.sync_capability = 'browser_helper'
-        THEN COALESCE(NULLIF(chat_conversations.last_message_timestamp, ''), NULLIF(chat_conversations.created_at, ''), NULLIF(chat_conversations.last_message_at, ''), '')
-        ELSE COALESCE(
-          (SELECT NULLIF(chat_messages.created_at, '')
-           FROM chat_messages
-           WHERE chat_messages.conversation_id = chat_conversations.id
-           ORDER BY unixepoch(chat_messages.created_at) DESC, chat_messages.created_at DESC
-           LIMIT 1),
-          NULLIF(chat_conversations.last_message_at, ''),
-          ''
-        )
-      END AS effective_last_message_at
+      COALESCE(
+        (SELECT NULLIF(chat_messages.created_at, '')
+         FROM chat_messages
+         WHERE chat_messages.conversation_id = chat_conversations.id
+           AND ${VISIBLE_CHAT_MESSAGE_WHERE_SQL}
+         ORDER BY unixepoch(chat_messages.created_at) DESC, chat_messages.created_at DESC
+         LIMIT 1),
+        NULLIF(chat_conversations.last_message_at, ''),
+        ''
+      ) AS effective_last_message_at,
+      COALESCE(
+        (SELECT NULLIF(chat_messages.text, '')
+         FROM chat_messages
+         WHERE chat_messages.conversation_id = chat_conversations.id
+           AND ${VISIBLE_CHAT_MESSAGE_WHERE_SQL}
+         ORDER BY unixepoch(chat_messages.created_at) DESC, chat_messages.created_at DESC
+         LIMIT 1),
+        NULLIF(chat_conversations.last_message_text, ''),
+        ''
+      ) AS effective_last_message_text
     FROM chat_conversations
     ${where.length ? `WHERE ${where.join(' AND ')}` : ''}
     ORDER BY unixepoch(effective_last_message_at) DESC, effective_last_message_at DESC
@@ -350,6 +393,7 @@ export async function listConversations(env, filters = {}) {
   const rows = await fillMissingCustomerNames(env, result.results || [])
   return rows.map(row => rowToConversation({
     ...row,
+    last_message_text: row.effective_last_message_text || row.last_message_text,
     last_message_at: row.effective_last_message_at || row.last_message_at
   }, env))
 }
@@ -495,7 +539,8 @@ export async function listMessagesByConversation(env, conversationId, options = 
   if (!env?.DB) {
     return compactLegacyZaloBrowserAliases(memoryStore(env).messages
       .filter(item => item.conversation_id === id)
-      .sort((a, b) => String(a.created_at).localeCompare(String(b.created_at)) || String(a.id).localeCompare(String(b.id))))
+      .filter(isVisibleReadModelMessage)
+      .sort(compareMessagesChronologically))
       .slice(-limit)
   }
   const queryLimit = Math.min(Math.max(limit * 4, limit), 1000)
@@ -503,12 +548,13 @@ export async function listMessagesByConversation(env, conversationId, options = 
   const result = await env.DB.prepare(`
     SELECT * FROM chat_messages
     WHERE conversation_id = ?
-    ORDER BY created_at DESC, id DESC
+      AND ${VISIBLE_CHAT_MESSAGE_WHERE_SQL}
+    ORDER BY unixepoch(created_at) DESC, created_at DESC, id DESC
     LIMIT ?
   `).bind(id, queryLimit).all()
   return compactLegacyZaloBrowserAliases((result.results || [])
     .map(rowToMessage)
-    .sort((a, b) => String(a.created_at).localeCompare(String(b.created_at)) || String(a.id).localeCompare(String(b.id))))
+    .sort(compareMessagesChronologically))
     .slice(-limit)
 }
 
@@ -554,7 +600,8 @@ export async function touchConversationFromMessage(env, messageInput = {}, optio
   const rawTs = cleanText(message.created_at || message.timestamp)
   const messageTime = parseTimestampSafe(rawTs)
   const currentLastTime = parseTimestampSafe(base.last_message_at)
-  const updatesLastMessage = !cleanText(base.last_message_at) || !Number.isFinite(currentLastTime) || (Number.isFinite(messageTime) && messageTime >= currentLastTime)
+  const visibleMessage = isVisibleReadModelMessage(message)
+  const updatesLastMessage = visibleMessage && (!cleanText(base.last_message_at) || !Number.isFinite(currentLastTime) || (Number.isFinite(messageTime) && messageTime >= currentLastTime))
   return saveConversation(env, {
     ...base,
     last_message_text: updatesLastMessage

@@ -98,7 +98,8 @@
           <div class="card settings-full settings-agent-card">
             <div class="settings-card-head">
               <div>
-                <h2>Dạy AI trả lời CSKH</h2>
+                <h2>Luật an toàn AI</h2>
+                <p class="muted">Trang này chỉ bật/tắt và đặt điều kiện an toàn. Câu trả lời mẫu phải dạy ở Train AI nội bộ.</p>
               </div>
               <div id="agentConfigBadge"><span class="badge warn">Cần lưu cấu hình</span></div>
             </div>
@@ -112,8 +113,8 @@
               <label class="settings-check"><input id="agentUseProductData" type="checkbox"> Dữ liệu sản phẩm đã kiểm</label>
               <label class="settings-check"><input id="agentUseOrderData" type="checkbox"> Dữ liệu đơn hàng đã kiểm</label>
               <label class="settings-check"><input id="agentUsePolicyData" type="checkbox"> Chính sách shop</label>
-              <label class="settings-check"><input id="agentUseApprovedReplies" type="checkbox"> Câu trả lời đã duyệt</label>
-              <label class="settings-check"><input id="agentUseZaloNotes" type="checkbox"> Ghi chú riêng cho Zalo/Facebook</label>
+              <label class="settings-check"><input id="agentUseApprovedReplies" type="checkbox"> Câu trả lời đã duyệt từ Train AI</label>
+              <label class="settings-check"><input id="agentUseZaloNotes" type="checkbox"> Quy tắc riêng theo kênh</label>
             </div>
             <div class="settings-inline-rule">
               <label class="settings-check settings-check-inline"><input id="agentEvidenceRequired" type="checkbox"> Hiện lý do trước khi dùng câu trả lời AI</label>
@@ -121,35 +122,20 @@
               <input id="agentAutoDelaySeconds" type="number" min="10" max="60" value="15">
               <span>giây để nhân viên kịp hủy.</span>
             </div>
-            <div class="field settings-spaced"><span>Ghi chú thêm cho AI</span><textarea id="learningNotes" placeholder="Chính sách, cách xưng hô, quy trình xử lý..."></textarea></div>
-            <div class="settings-locked-rule">AI không tự học từ hội thoại thô. AI chỉ học khi nhân viên dạy tay hoặc lưu câu trả lời tốt vào bộ nhớ.</div>
-            <p id="agentConfigStatus" class="settings-note">Chưa đọc cấu hình huấn luyện AI.</p>
-            <p id="learningStatus" class="settings-note">AI học từ ghi chú này và các câu trả lời tốt đã lưu.</p>
-            <div class="row settings-spaced"><button class="btn primary" id="saveAgentConfigBtn">Lưu cấu hình huấn luyện AI</button><button class="btn" id="saveLearningBtn">Lưu ghi chú AI</button></div>
+            <div class="settings-locked-rule">AI không tự học ở trang Cài đặt. Câu trả lời mẫu và bộ nhớ dạy AI chỉ được quản lý ở Train AI nội bộ.</div>
+            <p id="agentConfigStatus" class="settings-note">Chưa đọc cấu hình an toàn AI.</p>
+            <div class="row settings-spaced"><button class="btn primary" id="saveAgentConfigBtn">Lưu cấu hình an toàn AI</button></div>
           </div>
-          <details class="card settings-full settings-collapsible-card">
-            <summary><span>Bộ nhớ trả lời</span><span id="kbSummary" class="chips settings-summary-chips"></span></summary>
-            <div class="settings-kb-toolbar">
-              <label class="field"><span>Tìm trong bộ nhớ</span><input id="kbSearch" placeholder="Tìm câu hỏi, câu trả lời, intent, nguồn..."></label>
-              <label class="field"><span>Trạng thái</span><select id="kbStatusFilter"><option value="">Tất cả</option><option value="active">Đang dùng</option><option value="disabled">Đang tắt</option></select></label>
+          <div class="card settings-full settings-training-route-card">
+            <div>
+              <h2>Nơi dạy AI duy nhất</h2>
+              <p class="muted">Dạy câu hỏi, câu trả lời mẫu, câu ship chung, câu theo sản phẩm hoặc đơn hàng ở Train AI nội bộ. Kho tri thức sản phẩm chỉ dùng để xem thông tin sản phẩm từ Product Core/ImageFlow DNA.</p>
             </div>
-            <input id="kbEditingId" type="hidden">
-            <h3 id="kbFormTitle" class="settings-subtitle">Thêm câu trả lời tốt</h3>
-            <div class="grid">
-              <div><div class="field"><span>Câu hỏi</span><textarea id="kbQuestion"></textarea></div></div>
-              <div><div class="field"><span>Câu trả lời tốt</span><textarea id="kbAnswer"></textarea></div></div>
+            <div class="settings-route-actions">
+              <a class="btn primary" href="/pages/chat-ai-playground.html">Mở Train AI nội bộ</a>
+              <a class="btn" href="/pages/product-knowledge.html">Mở kho tri thức sản phẩm</a>
             </div>
-            <div class="settings-kb-toolbar">
-              <label class="field"><span>Kênh dùng</span><select id="kbChannel"><option value="">Dùng chung</option><option value="shopee">Shopee</option><option value="lazada">Lazada</option><option value="tiktok">TikTok</option><option value="zalo">Zalo</option><option value="facebook">Facebook</option></select></label>
-              <label class="field"><span>Shop cụ thể nếu cần</span><input id="kbShopId" placeholder="Để trống nếu dùng chung trong kênh"></label>
-            </div>
-            <div class="row settings-spaced"><button class="btn primary" id="addKbBtn">Lưu vào bộ nhớ</button><button class="btn" id="kbCancelEditBtn" hidden>Hủy sửa</button></div>
-            <div id="kbRows" class="settings-kb-list"></div>
-            <details class="settings-advanced-block settings-spaced">
-              <summary>Lịch sử học gần nhất</summary>
-              <div id="kbAuditRows" class="settings-audit-list"></div>
-            </details>
-          </details>
+          </div>
         </div>
       </section>
       <section id="channels" class="tab active">
@@ -224,7 +210,6 @@
                     <div class="field"><span>Cách xưng hô và giọng trả lời</span><input id="zaloReplyStyle" placeholder="Ví dụ: lịch sự, gọi khách là anh/chị, xưng em, không dùng emoji."></div>
                     <div class="field"><span>Câu chào bạn mới</span><textarea id="zaloWelcomeTemplate" class="settings-textarea-compact" placeholder="Có thể dùng {name}."></textarea></div>
                     <div class="field"><span>Khi khách nhắn trước</span><textarea id="zaloFirstInboundTemplate" class="settings-textarea-compact" placeholder="Có thể dùng {name}."></textarea></div>
-                    <div class="field"><span>Dạy riêng cho Zalo</span><textarea id="zaloTrainingNotes" placeholder="Cách tư vấn, câu cần tránh, khi nào chuyển nhân viên..."></textarea></div>
                     <div class="settings-inline-rule">
                       <span>Nếu sau này bật tự gửi thì chờ</span>
                       <input id="zaloAutoDelaySeconds" type="number" min="5" max="30" value="10">
@@ -387,15 +372,14 @@
     </div>
   </div>
   <div id="toast" class="toast" hidden></div>
-  <script src="/js/dashboard/chat-settings-agent.js?v=zalo-accounts-enable-20260612b" defer></script>
-  <script src="/js/dashboard/chat-settings-knowledge.js?v=chat-ai-learning-20260704a" defer></script>
+  <script src="/js/dashboard/chat-settings-agent.js?v=chat-settings-central-ai-20260706a" defer></script>
   <script src="/js/dashboard/chat-settings-automation-browser.js?v=automation-window-20260604a" defer></script>
   <script src="/js/dashboard/chat-settings-marketplace-automation.js?v=marketplace-chat-automation-20260611a" defer></script>
   <script src="/js/dashboard/chat/settings-channels.js?v=nontech-chat-settings-20260704b" defer></script>
   <script src="/js/dashboard/chat/settings-channel-actions.js?v=nontech-chat-settings-20260704d" defer></script>
   <script src="/js/dashboard/chat/settings-status.js?v=chat-settings-ai-status-20260704a" defer></script>
   <script src="/js/dashboard/chat-settings-zalo-login.js?v=zalo-login-inline-20260703a" defer></script>
-  <script src="/js/dashboard/chat-settings.js?v=chat-settings-ai-status-20260704a" defer></script>
+  <script src="/js/dashboard/chat-settings.js?v=chat-settings-central-ai-20260706a" defer></script>
   <script src="/layout/shell-loader.js" defer></script>
 </body>
 </html>

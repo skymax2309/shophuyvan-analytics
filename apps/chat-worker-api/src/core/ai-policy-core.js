@@ -4,7 +4,7 @@ import { resolveChatCapability } from './capability-core.js'
 import { normalizeAiSettings } from './ai-settings-defaults.js'
 import { saveAiSuggestion } from './ai-knowledge-core.js'
 import { buildAiReplyContext } from './ai-context-core.js'
-import { buildAgentEvidence } from './ai-agent-evidence-core.js'
+import { applyAgentEvidencePolicy, buildAgentEvidence } from './ai-agent-evidence-core.js'
 import { productContextControlledReply, resolveProductContext } from './product-context-core.js'
 import { saveAiAnswerEvidence } from './ai-answer-evidence-core.js'
 import { buildChatAiProviderPrompt, geminiKeys, statusFromGeminiResult, suggestWithGemini } from './ai-gemini-provider-core.js'
@@ -27,6 +27,41 @@ export {
 
 function uniqueTerms(items = []) {
   return [...new Set(items.map(item => cleanText(item)).filter(Boolean))]
+}
+
+const NON_BLOCKING_TRUSTED_REPLY_RISKS = new Set([
+  'product_match_below_threshold',
+  'unmatched_candidate_write_failed',
+  'no_product_match'
+])
+
+function hasBlockingTrustedReplyRisk(flags = []) {
+  return (flags || [])
+    .map(flag => cleanText(flag).toLowerCase())
+    .filter(Boolean)
+    .some(flag => !NON_BLOCKING_TRUSTED_REPLY_RISKS.has(flag))
+}
+
+function normalizeSearchText(value = '') {
+  return cleanText(value).toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '')
+}
+
+function isSafeGenericCustomerText(text = '') {
+  const value = cleanText(text)
+  if (!value || value.length > 40) return false
+  const normalized = normalizeSearchText(value).replace(/[.!?]+$/g, '').trim()
+  if (!normalized || /\d{4,}|https?:|www\.|@|zalo|facebook|sdt|so dien thoai/i.test(normalized)) return false
+  return /^(a lo|alo|hello|hi|shop|shop oi|em oi|tu van|co ai khong|da|ok|vang|chao shop|chao)$/.test(normalized)
+}
+
+function safeGenericCustomerReply() {
+  return 'Dạ shop nghe ạ. Anh/chị cần shop hỗ trợ sản phẩm hay đơn hàng nào nhắn giúp em nhé.'
+}
+
+function canUseSafeGenericAutoReply(latestCustomer = {}, aiContext = {}) {
+  return isSafeGenericCustomerText(latestCustomer?.text) &&
+    !hasBlockingTrustedReplyRisk(aiContext.risk_flags || []) &&
+    !(aiContext.warnings || []).length
 }
 
 export async function evaluateOutboundMessagePolicy(env, text = '', settingsOverride = null) {
@@ -75,6 +110,7 @@ function fallbackSuggestedReply(latestCustomer = {}, settings = {}, channel = ''
     ? cleanText(settings?.zalo_reply_config?.first_inbound_template)
     : ''
   if (isCompleteSuggestedReply(configured)) return configured
+  if (isSafeGenericCustomerText(latestCustomer?.text)) return safeGenericCustomerReply()
   return cleanText(latestCustomer?.text)
     ? `Dạ shop đã nhận thông tin: "${cleanText(latestCustomer.text)}". Shop sẽ kiểm tra dữ liệu đơn/sản phẩm liên quan rồi phản hồi mình ạ.`
     : 'Dạ shop hỗ trợ mình. Mình gửi giúp shop mã đơn hoặc sản phẩm cần kiểm tra để shop phản hồi chính xác hơn ạ.'
@@ -332,7 +368,7 @@ export async function materializeQueuedChatAiSuggestion(env, job = {}, runnerRes
 }
 
 export async function getAiStatus(env) {
-  const settings = await getChatSettings(env)
+  const settings = normalizeAiSettings(await getChatSettings(env), {})
   const keyCount = geminiKeys(env, settings).length
   const status = cleanText(settings.ai_status || (keyCount ? 'fallback' : 'unconfigured'))
   return {
@@ -350,7 +386,7 @@ export async function suggestChatReply(env, input = {}) {
   const conversationId = cleanText(input.conversation_id)
   const probeOnly = input.__probe_only === true
   const probePretendLatestCustomer = probeOnly && input.__probe_pretend_latest_customer !== false
-  const settings = await getChatSettings(env)
+  const settings = normalizeAiSettings(await getChatSettings(env), {})
   const conversation = conversationId ? await getConversationById(env, conversationId) : null
   const capability = resolveChatCapability(env, conversation || input)
   const allMessages = conversationId ? await listMessagesByConversation(env, conversationId, { limit: 20 }) : []
@@ -433,8 +469,14 @@ export async function suggestChatReply(env, input = {}) {
   })
   const directKnowledgeReply = knowledgeMatch.matched === true ? cleanText(knowledgeMatch.answer) : ''
   const shouldUseDirectKnowledgeReply = shouldPreferDirectKnowledgeReply(knowledgeMatch, productContext)
-  const controlledMode = productContext.answer_mode !== 'normal_draft' && !shouldUseDirectKnowledgeReply
-  const controlledReply = controlledMode ? productContextControlledReply(productContext) : ''
+  const safeGenericAutoReply = canUseSafeGenericAutoReply(latestCustomer, aiContext)
+  const productControlledMode = productContext.answer_mode !== 'normal_draft' && !shouldUseDirectKnowledgeReply
+  const controlledMode = safeGenericAutoReply || productControlledMode
+  const controlledReply = safeGenericAutoReply
+    ? safeGenericCustomerReply()
+    : productControlledMode
+      ? productContextControlledReply(productContext)
+      : ''
   if (shouldUseChatAiPool(env, input, controlledMode || shouldUseDirectKnowledgeReply)) {
     return enqueueChatAiSuggestionJob(env, {
       input,
@@ -492,21 +534,27 @@ export async function suggestChatReply(env, input = {}) {
     policy: basePolicy,
     latestMessageIsCustomer,
     productContext,
-    knowledgeMatch
+    knowledgeMatch,
+    safeGenericAutoReply
   })
   const canSendByCapability = autoReplyDecision.canSendByCapability === true
-  const answerSource = controlledMode
-    ? productContext.answer_mode === 'approved_verbatim'
-      ? 'approved_verbatim'
-      : productContext.answer_mode === 'product_core_fact'
-        ? 'product_core_fact'
-        : 'handoff_script'
+  const answerSource = safeGenericAutoReply
+    ? 'safe_generic_reply'
+    : controlledMode
+      ? productContext.answer_mode === 'approved_verbatim'
+        ? 'approved_verbatim'
+        : productContext.answer_mode === 'product_core_fact'
+          ? 'product_core_fact'
+          : 'handoff_script'
     : shouldUseDirectKnowledgeReply
       ? knowledgeMatch.level === 'exact' ? 'trained_answer_exact' : 'trained_answer_close'
       : replyQualityFallback
         ? 'quality_fallback'
         : 'ai_draft'
-  const policy = {
+  const autoReplyReason = cleanText(autoReplyDecision.gate) === 'safe_generic_reply'
+    ? 'Tin nhắn là lời chào hoặc xác nhận ngắn, có thể tự trả lời bằng mẫu an toàn.'
+    : autoReplyDecision.reason
+  const decisionPolicy = {
     ...basePolicy,
     mode: basePolicy.mode || requestedDeliveryMode,
     delivery_mode: basePolicy.delivery_mode || basePolicy.mode || requestedDeliveryMode,
@@ -518,20 +566,33 @@ export async function suggestChatReply(env, input = {}) {
     agent_handoff_reason: cleanText(agentEvidence.agent_handoff_reason),
     answer_mode: productContext.answer_mode,
     auto_reply_gate: autoReplyDecision.gate,
-    auto_reply_reason: autoReplyDecision.reason,
+    auto_reply_reason: autoReplyReason,
     knowledge_gate_passed: autoReplyDecision.hasKnowledge === true,
     trained_answer_gate_passed: autoReplyDecision.hasTrainedAnswer === true
   }
+  const trustedReplyEvidence = autoReplyDecision.allowed === true &&
+    ['matched_trained_answer', 'controlled_product_answer', 'approved_product_knowledge', 'safe_generic_reply'].includes(cleanText(autoReplyDecision.gate)) &&
+    !hasBlockingTrustedReplyRisk(aiContext.risk_flags || []) &&
+    !(aiContext.warnings || []).length
+  const policy = trustedReplyEvidence
+    ? {
+      ...decisionPolicy,
+      agent_handoff_required: false,
+      agent_handoff_reason: '',
+      agent_evidence_overridden_by_trusted_reply: true
+    }
+    : applyAgentEvidencePolicy(decisionPolicy, agentEvidence)
   const suggestionId = newChatId('ai')
   const autoSend = policy.allowed_to_send === true && policy.policy_status === 'approved'
   const autoSendReason = cleanText(autoReplyDecision.reason) || (autoSend ? 'Đủ điều kiện tự trả lời.' : 'Cần nhân viên duyệt trước khi gửi.')
+  const policyAutoSendReason = cleanText(policy.agent_handoff_reason) || cleanText(autoReplyReason) || autoSendReason
   const autoSendReadiness = {
     eligible: autoSend,
     suggestion_id: suggestionId,
     delay_seconds: Math.min(Math.max(Number(agentEvidence.agent_auto_send_delay_seconds || 15) || 15, 10), 60),
     requires_visible_countdown: true,
     cancel_on_customer_message: true,
-    reason: autoSendReason
+    reason: policyAutoSendReason
   }
   if (probeOnly) {
     return buildEligibilityProbeResult({

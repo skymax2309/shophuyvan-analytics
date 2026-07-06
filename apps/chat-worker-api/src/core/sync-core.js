@@ -8,6 +8,15 @@ import { notifyNewChatMessages } from './push-notification-core.js'
 import { approveAiSuggestion, buildKnowledgeJsonl } from './ai-knowledge-core.js'
 import { suggestChatReply } from './ai-policy-core.js'
 
+const AUTO_REPLY_VISIBLE_MESSAGE_WHERE_SQL = `
+          COALESCE(m.status, 'synced') NOT LIKE 'retired_%'
+          AND NOT (
+            LOWER(COALESCE(m.sender_type, '')) = 'system'
+            AND COALESCE(m.text, '') = ''
+            AND COALESCE(m.attachments, '[]') = '[]'
+          )
+`
+
 async function knownConversationTimestamps(env, channel, input = {}) {
   if (input.force_history === true || input.force === true || input.backfill === true) return {}
   const shopId = cleanText(input.shop_id || input.shop)
@@ -352,31 +361,71 @@ async function listAutoReplyCandidates(env, settings = {}) {
   await ensureChatCoreTables(env)
   const minutes = Math.min(Math.max(Number(settings.auto_reply_minutes || 5) || 5, 1), 60)
   const cutoff = new Date(Date.now() - minutes * 60000).toISOString()
+  const draftCooldownMinutes = Math.min(Math.max(Number(settings.auto_reply_draft_cooldown_minutes || 30) || 30, 5), 240)
+  const draftCutoff = new Date(Date.now() - draftCooldownMinutes * 60000).toISOString()
   const result = await env.DB.prepare(`
+    WITH candidates AS (
+      SELECT c.*,
+        (
+          SELECT m.id
+          FROM chat_messages m
+          WHERE m.conversation_id = c.id
+            AND ${AUTO_REPLY_VISIBLE_MESSAGE_WHERE_SQL}
+          ORDER BY m.created_at DESC, m.id DESC
+          LIMIT 1
+        ) AS latest_message_id,
+        (
+          SELECT m.sender_type
+          FROM chat_messages m
+          WHERE m.conversation_id = c.id
+            AND ${AUTO_REPLY_VISIBLE_MESSAGE_WHERE_SQL}
+          ORDER BY m.created_at DESC, m.id DESC
+          LIMIT 1
+        ) AS latest_sender_type,
+        (
+          SELECT m.created_at
+          FROM chat_messages m
+          WHERE m.conversation_id = c.id
+            AND ${AUTO_REPLY_VISIBLE_MESSAGE_WHERE_SQL}
+          ORDER BY m.created_at DESC, m.id DESC
+          LIMIT 1
+        ) AS latest_visible_message_at
+      FROM chat_conversations c
+    )
     SELECT c.*
-    FROM chat_conversations c
+    FROM candidates c
     WHERE c.status = 'open'
-      AND c.send_capability IN ('official_api', 'bridge')
-      AND c.last_message_at IS NOT NULL
-      AND c.last_message_at != ''
-      AND c.last_message_at <= ?
       AND (
-        SELECT m.sender_type
-        FROM chat_messages m
-        WHERE m.conversation_id = c.id
-        ORDER BY m.created_at DESC, m.id DESC
-        LIMIT 1
-      ) = 'customer'
+        c.send_capability IN ('official_api', 'bridge')
+        OR (
+          c.channel = 'tiktok'
+          AND c.shop_chat_mode = 'browser_helper'
+          AND c.sync_capability = 'browser_helper'
+          AND c.send_capability = 'manual_only'
+        )
+      )
+      AND c.latest_visible_message_at IS NOT NULL
+      AND c.latest_visible_message_at != ''
+      AND strftime('%s', c.latest_visible_message_at) <= strftime('%s', ?)
+      AND c.latest_sender_type = 'customer'
       AND NOT EXISTS (
         SELECT 1
         FROM ai_suggestions s
         WHERE s.conversation_id = c.id
-          AND s.created_at >= c.last_message_at
-          AND s.final_state IN ('draft', 'approved', 'auto_sent')
+          AND strftime('%s', s.created_at) >= strftime('%s', c.latest_visible_message_at)
+          AND s.final_state IN ('approved', 'auto_sent')
       )
-    ORDER BY c.last_message_at ASC
+      AND NOT EXISTS (
+        SELECT 1
+        FROM ai_suggestions s
+        WHERE s.conversation_id = c.id
+          AND s.message_id = c.latest_message_id
+          AND s.final_state = 'draft'
+          AND s.created_at >= ?
+      )
+    ORDER BY strftime('%s', c.latest_visible_message_at) ASC
     LIMIT 10
-  `).bind(cutoff).all()
+  `).bind(cutoff, draftCutoff).all()
   return result.results || []
 }
 
@@ -393,10 +442,15 @@ export async function runAutoReplyQueue(env, settings = {}) {
   }
   const rows = await listAutoReplyCandidates(env, settings)
   let sent = 0
+  let queued = 0
   let skipped = 0
   let failed = 0
   for (const row of rows) {
-    const suggestion = await suggestChatReply(env, { conversation_id: row.id }).catch(error => ({
+    const suggestion = await suggestChatReply(env, {
+      conversation_id: row.id,
+      ai_mode: 'auto_send_guarded',
+      source: 'backend_auto_reply'
+    }).catch(error => ({
       ok: false,
       error_message: String(error?.message || error)
     }))
@@ -410,7 +464,8 @@ export async function runAutoReplyQueue(env, settings = {}) {
       channel: row.channel,
       shop_id: row.shop_id,
       text,
-      source: 'ai_auto_reply'
+      source: 'ai_auto_reply',
+      suggestion_id: suggestion.suggestion?.id
     }).catch(error => ({
       ok: false,
       error_message: String(error?.message || error)
@@ -424,6 +479,15 @@ export async function runAutoReplyQueue(env, settings = {}) {
         save_to_knowledge: false
       }).catch(() => null)
       if (result.message) await broadcastToWebSocket(env, result.message).catch(() => null)
+    } else if (result?.status === 'queued_for_browser_helper') {
+      queued += 1
+      await approveAiSuggestion(env, {
+        suggestion_id: suggestion.suggestion?.id,
+        approved_answer: text,
+        approved_by: 'ai_auto_reply_queued',
+        save_to_knowledge: false
+      }).catch(() => null)
+      if (result.message) await broadcastToWebSocket(env, result.message).catch(() => null)
     } else {
       failed += 1
       console.error(JSON.stringify({
@@ -433,7 +497,7 @@ export async function runAutoReplyQueue(env, settings = {}) {
       }))
     }
   }
-  return { ok: true, enabled: true, candidates: rows.length, sent, skipped, failed }
+  return { ok: true, enabled: true, candidates: rows.length, sent, queued, skipped, failed }
 }
 
 export async function scheduledSync(env, event = {}) {

@@ -1,4 +1,6 @@
 import { listBrowserHelperPollTargets, listBrowserHelperSendQueue, pushBrowserHelperPayload } from '../core/browser-helper-core.js'
+import { getChatSettings } from '../core/conversation-core.js'
+import { runAutoReplyQueue } from '../core/sync-core.js'
 import { cleanText } from '../core/message-normalize.js'
 import { broadcastToWebSocket } from '../realtime/ws-server.js'
 import { sendJson } from './settings.js'
@@ -18,7 +20,7 @@ function timingSafeEqualText(left = '', right = '') {
   return diff === 0
 }
 
-function requireHelperToken(request, env) {
+export function requireHelperToken(request, env) {
   const configured = cleanText(env?.BROWSER_HELPER_SECRET)
   const received = cleanText(request.headers.get('X-Helper-Token'))
   if (configured.length < 32) {
@@ -67,11 +69,18 @@ export async function handleBrowserHelperRoute(request, env) {
   for (const message of result.new_messages || []) {
     await broadcastToWebSocket(env, message)
   }
+  const settings = await getChatSettings(env).catch(() => ({}))
+  const autoReply = await runAutoReplyQueue(env, settings).catch(error => ({
+    ok: false,
+    error_code: 'browser_helper_auto_reply_failed',
+    error_message: String(error?.message || error)
+  }))
   return sendJson({
     ok: true,
     saved_messages: result.saved_messages,
     skipped_duplicates: result.skipped_duplicates,
     conversations_touched: result.conversations_touched,
-    pulled_messages: result.pulled_messages
+    pulled_messages: result.pulled_messages,
+    auto_reply: autoReply
   })
 }

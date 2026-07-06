@@ -1,4 +1,5 @@
-import { syncChatChannel } from '../core/sync-core.js'
+import { getChatSettings } from '../core/conversation-core.js'
+import { runAutoReplyQueue, syncChatChannel } from '../core/sync-core.js'
 import { sendJson } from './settings.js'
 
 const BUSINESS_SYNC_STATES = new Set([
@@ -23,5 +24,11 @@ export async function handleSyncRoute(request, env) {
   if (request.method !== 'POST') return null
   const body = await request.json().catch(() => ({}))
   const result = await syncChatChannel(env, body)
-  return sendJson(result, syncHttpStatus(result))
+  const settings = await getChatSettings(env).catch(() => ({}))
+  const autoReply = await runAutoReplyQueue(env, settings).catch(error => ({
+    ok: false,
+    error_code: 'sync_auto_reply_failed',
+    error_message: String(error?.message || error)
+  }))
+  return sendJson({ ...result, auto_reply: autoReply }, syncHttpStatus(result))
 }

@@ -77,7 +77,10 @@ export async function pollInbox(env, options = {}) {
       limit: Math.min(Math.max(Number(options.limit || 20) || 20, 1), 50),
       page_size: Math.min(Math.max(Number(options.page_size || 20) || 20, 1), 50),
       known_conversation_timestamps: options.known_conversation_timestamps || {},
-      include_lost_push: options.include_lost_push === true || options.force_history === true || options.diagnostic === true,
+      force_history: options.force_history === true,
+      deep_history: options.deep_history === true,
+      max_history_pages: Math.min(Math.max(Number(options.max_history_pages || 8) || 8, 1), 10),
+      include_lost_push: options.include_lost_push === true,
       diagnostic: options.diagnostic === true,
       probe_list_variants: options.probe_list_variants === true,
       probe_names: Array.isArray(options.probe_names) ? options.probe_names : []

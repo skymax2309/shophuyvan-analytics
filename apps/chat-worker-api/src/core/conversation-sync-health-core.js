@@ -12,8 +12,19 @@ export const SHOP_SYNC_STATE_SELECT_SQL = `
       (SELECT last_error_message FROM chat_sync_state WHERE channel = chat_conversations.channel AND shop_id = chat_conversations.shop_id LIMIT 1) AS shop_last_error_message
 `
 
+export const VISIBLE_CHAT_MESSAGE_WHERE_SQL = `
+      COALESCE(chat_messages.status, 'synced') NOT LIKE 'retired_%'
+      AND NOT (
+        LOWER(COALESCE(chat_messages.sender_type, '')) = 'system'
+        AND COALESCE(chat_messages.text, '') = ''
+        AND COALESCE(chat_messages.attachments, '[]') = '[]'
+      )
+`
+
 export const CONVERSATION_MESSAGE_COUNT_SELECT_SQL = `
-      (SELECT COUNT(1) FROM chat_messages WHERE chat_messages.conversation_id = chat_conversations.id) AS message_count
+      (SELECT COUNT(1) FROM chat_messages
+       WHERE chat_messages.conversation_id = chat_conversations.id
+         AND ${VISIBLE_CHAT_MESSAGE_WHERE_SQL}) AS message_count
 `
 
 function timestampMs(value) {

@@ -159,7 +159,7 @@ export function defaultChatCapability(env = {}, channelValue = '') {
   if (channel === 'tiktok') {
     return {
       shop_chat_mode: 'browser_helper',
-      send_capability: 'manual_only',
+      send_capability: 'bridge',
       sync_capability: 'browser_helper'
     }
   }
@@ -195,11 +195,15 @@ export function resolveChatCapability(env = {}, input = {}, fallback = {}) {
       sync_capability: 'browser_helper'
     }
   }
-  return {
+  const resolved = {
     shop_chat_mode: normalizeShopChatMode(firstText(input.shop_chat_mode, fallback.shop_chat_mode), defaults.shop_chat_mode),
     send_capability: normalizeSendCapability(firstText(input.send_capability, fallback.send_capability), defaults.send_capability),
     sync_capability: normalizeSyncCapability(firstText(input.sync_capability, fallback.sync_capability), defaults.sync_capability)
   }
+  if (channel === 'tiktok' && resolved.shop_chat_mode === 'browser_helper' && resolved.sync_capability === 'browser_helper' && resolved.send_capability === 'manual_only') {
+    resolved.send_capability = 'bridge'
+  }
+  return resolved
 }
 
 export function canSendLive(capability = {}) {

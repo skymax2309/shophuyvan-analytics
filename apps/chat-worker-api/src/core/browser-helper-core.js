@@ -8,7 +8,7 @@ import {
   saveConversation,
   updateStoredMessage
 } from './conversation-core.js'
-import { cleanText, normalizeChatMessage, nowIso } from './message-normalize.js'
+import { cleanText, normalizeChatMessage, nowIso, parseTimestampSafe } from './message-normalize.js'
 import { mergeMessageIntoStore } from './message-merge.js'
 import { notifyNewChatMessages } from './push-notification-core.js'
 
@@ -83,7 +83,8 @@ function cleanBrowserHelperMessageText(channel, message = {}) {
   if (channel !== 'tiktok') return text
   for (const phrase of [
     ['truoc', 'khi', 'mua'],
-    ['before', 'purchase']
+    ['before', 'purchase'],
+    ['kho', 'van']
   ]) {
     text = stripTrailingPhrase(text, phrase)
   }
@@ -227,8 +228,51 @@ function messageProductIds(message = {}) {
   return ids
 }
 
-function browserHelperSendCapability() {
-  return 'manual_only'
+function isBrowserReadbackSource(message = {}) {
+  const source = cleanText(message.source).toLowerCase()
+  return source === 'local_browser' || source === 'browser_helper' || source.includes('browser_helper')
+}
+
+function isTrustedSentShopMessage(message = {}) {
+  if (message.sender_type !== 'shop' || message.status !== 'sent') return false
+  const source = cleanText(message.source).toLowerCase()
+  const platformMessageId = cleanText(message.platform_message_id)
+  return source === 'ai_auto_reply'
+    || source === 'manual'
+    || source === 'local_helper_confirmed'
+    || Boolean(message.client_temp_id)
+    || platformMessageId.startsWith('automation-send')
+}
+
+function sameCanonicalText(left = '', right = '') {
+  const leftText = normalizedPhrase(left)
+  const rightText = normalizedPhrase(right)
+  return Boolean(leftText && rightText && leftText === rightText)
+}
+
+function timestampsClose(left = '', right = '', windowMinutes = 120) {
+  const leftMs = parseTimestampSafe(left)
+  const rightMs = parseTimestampSafe(right)
+  if (!Number.isFinite(leftMs) || !Number.isFinite(rightMs)) return false
+  return Math.abs(leftMs - rightMs) <= windowMinutes * 60 * 1000
+}
+
+function isRecentTiktokShopReadbackDuplicate(existing = {}, incoming = {}) {
+  if (incoming.channel !== 'tiktok' || incoming.sender_type !== 'shop') return false
+  if (!isBrowserReadbackSource(incoming)) return false
+  if (!isTrustedSentShopMessage(existing)) return false
+  if (!sameCanonicalText(existing.text, incoming.text)) return false
+  return timestampsClose(existing.created_at, incoming.created_at)
+}
+
+async function findRecentTiktokShopReadbackDuplicate(env, message = {}) {
+  if (!message.conversation_id) return null
+  const recent = await listMessagesByConversation(env, message.conversation_id, { limit: 80 }).catch(() => [])
+  return [...recent].reverse().find(existing => isRecentTiktokShopReadbackDuplicate(existing, message)) || null
+}
+
+function browserHelperSendCapability(channel = '') {
+  return cleanText(channel).toLowerCase() === 'tiktok' ? 'bridge' : 'manual_only'
 }
 
 export async function pushBrowserHelperPayload(env, body = {}, options = {}) {
@@ -327,6 +371,11 @@ export async function pushBrowserHelperPayload(env, body = {}, options = {}) {
         source: cleanText(body.connector || options.source || 'local_browser')
       })
       if (!normalized.text && !normalized.attachments.length) continue
+      const readbackDuplicate = await findRecentTiktokShopReadbackDuplicate(env, normalized)
+      if (readbackDuplicate) {
+        skippedDuplicates += 1
+        continue
+      }
       const existing = await findStoredMessageByDedupe(env, normalized)
       if (existing) {
         skippedDuplicates += 1

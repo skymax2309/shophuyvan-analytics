@@ -165,8 +165,10 @@ export function buildSimpleAutoReplyDecision(input = {}) {
   const productContext = input.productContext || {}
   const latestMessageIsCustomer = input.latestMessageIsCustomer === true
   const canSendByCapability = ['official_api', 'bridge'].includes(cleanText(capability.send_capability))
-  const hasKnowledge = knowledgeMatch.matched === true || hasApprovedProductKnowledge(productContext) || hasControlledProductAnswer(productContext)
-  const hasTrainedAnswer = knowledgeMatch.matched === true || hasControlledProductAnswer(productContext)
+  const hasApprovedKnowledge = hasApprovedProductKnowledge(productContext)
+  const hasSafeGenericAutoReply = input.safeGenericAutoReply === true
+  const hasKnowledge = knowledgeMatch.matched === true || hasApprovedKnowledge || hasControlledProductAnswer(productContext) || hasSafeGenericAutoReply
+  const hasTrainedAnswer = knowledgeMatch.matched === true || hasApprovedKnowledge || hasControlledProductAnswer(productContext) || hasSafeGenericAutoReply
 
   if (policy.policy_status === 'blocked') {
     return {
@@ -237,7 +239,13 @@ export function buildSimpleAutoReplyDecision(input = {}) {
   return {
     allowed: true,
     policy_status: 'approved',
-    gate: knowledgeMatch.matched === true ? 'matched_trained_answer' : 'controlled_product_answer',
+    gate: knowledgeMatch.matched === true
+      ? 'matched_trained_answer'
+      : hasControlledProductAnswer(productContext)
+        ? 'controlled_product_answer'
+        : hasApprovedKnowledge
+          ? 'approved_product_knowledge'
+          : 'safe_generic_reply',
     reason: knowledgeMatch.matched === true
       ? 'Đã tìm thấy câu trả lời đã dạy phù hợp, có thể tự trả lời.'
       : 'Đã có câu trả lời chuẩn từ kho kiến thức đã duyệt, có thể tự trả lời.',

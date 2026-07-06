@@ -25,6 +25,10 @@
     return document.querySelector(selector)
   }
 
+  function opsEnabled() {
+    return document.body?.dataset.pkOps === 'true'
+  }
+
   function esc(value) {
     return String(value ?? '')
       .replaceAll('&', '&amp;')
@@ -107,11 +111,13 @@
 
   function queueItem(row) {
     const lineage = lineageHelper?.queueMeta(row) || 'Chưa gắn DNA'
+    const productMeta = `SKU ${esc(row.sku)} · Mẫu ${esc(row.model_key || 'chưa đặt')}`
+    const queueMeta = opsEnabled() ? `${productMeta} · ${esc(lineage)}` : productMeta
     return `
       <article class="pk-row">
         <div class="pk-row-title">
           <b>${esc(row.title || metaHelper?.typeLabel(row.knowledge_type) || 'Nội dung sản phẩm')}</b>
-          <span>SKU ${esc(row.sku)} · Mẫu ${esc(row.model_key || 'chưa đặt')} · ${esc(lineage)}</span>
+          <span>${queueMeta}</span>
         </div>
         <div>${metaHelper?.knowledgeBadge(row.approval_status) || ''}</div>
         <button class="pk-btn secondary" type="button" data-pk-open="${esc(row.id)}">Xem</button>
@@ -221,6 +227,10 @@
   async function loadSources() {
     const box = qs('#pkSourceList')
     if (!box) return
+    if (!opsEnabled()) {
+      box.textContent = 'Ảnh và DNA được đồng bộ từ ImageFlow, không xử lý ở màn này.'
+      return
+    }
     if (!state.activeId) {
       box.textContent = 'Lưu nháp tri thức trước khi gắn ảnh.'
       return
@@ -419,6 +429,7 @@
   async function loadUnmatchedQueue() {
     const box = qs('#pkUnmatchedList')
     if (!box) return
+    if (!opsEnabled()) return
     box.innerHTML = '<div class="pk-loading">Đang tải ca chưa khớp...</div>'
     const params = new URLSearchParams()
     params.set('status', qs('#pkUnmatchedStatus').value || 'new')
@@ -457,8 +468,10 @@
     updateActionState()
     setInlineHelp(row)
     clearSourceFile()
-    loadSources()
-    loadVisualForCurrent()
+    if (opsEnabled()) {
+      loadSources()
+      loadVisualForCurrent()
+    }
   }
 
   function contentTextFromJson(value) {
@@ -502,6 +515,14 @@
   }
 
   function updateActionState() {
+    if (!opsEnabled()) {
+      qs('#pkSaveBtn').disabled = false
+      qs('#pkSubmitBtn').disabled = true
+      qs('#pkApproveBtn').disabled = true
+      qs('#pkRejectBtn').disabled = true
+      updateSourceUploadState()
+      return
+    }
     const isDraft = state.activeStatus === 'draft' || !state.activeId
     const isPending = state.activeStatus === 'pending_review'
     qs('#pkSaveBtn').disabled = !isDraft
@@ -532,11 +553,11 @@
         : await api('/api/product-core/knowledge', { method: 'POST', body: JSON.stringify(payload) })
       setForm(data.knowledge || {})
       await loadQueue()
-      toast('Đã lưu nháp tri thức sản phẩm.')
+      toast('Đã lưu thông tin sản phẩm.')
     } catch (err) {
       toast(err.message, true)
     } finally {
-      setBusy(button, false, 'Lưu nháp')
+      setBusy(button, false, 'Lưu thông tin')
     }
   }
 
@@ -565,6 +586,7 @@
   }
 
   async function loadVisualForCurrent() {
+    if (!opsEnabled()) return
     const sku = qs('#pkSkuInput').value.trim()
     const model = qs('#pkModelInput').value.trim()
     if (qs('#pkVisualSkuInput') && !qs('#pkVisualSkuInput').value.trim()) qs('#pkVisualSkuInput').value = sku
@@ -573,6 +595,7 @@
   }
 
   async function loadVisualFromLookup() {
+    if (!opsEnabled()) return
     return loadVisualBySkuModel(qs('#pkVisualSkuInput').value.trim(), qs('#pkVisualModelInput').value.trim())
   }
 
@@ -628,12 +651,14 @@
     state.activeStatus = 'draft'
     state.activeKnowledge = null
     qs('#pkForm').reset()
-    setEditingBadge('', 'Nháp mới')
+    setEditingBadge('', 'Thông tin mới')
     updateActionState()
     setInlineHelp()
     clearSourceFile()
-    loadSources()
-    loadVisualForCurrent()
+    if (opsEnabled()) {
+      loadSources()
+      loadVisualForCurrent()
+    }
   }
 
   function onTypeChange() {
@@ -658,32 +683,39 @@
   })
 
   document.addEventListener('DOMContentLoaded', () => {
+    const ops = opsEnabled()
     qs('#pkForm').addEventListener('submit', saveDraft)
     qs('#pkRefreshBtn').addEventListener('click', loadQueue)
-    qs('#pkRefreshBtn').addEventListener('click', loadUnmatchedQueue)
     qs('#pkSearchBtn').addEventListener('click', loadQueue)
-    qs('#pkVisualLookupBtn').addEventListener('click', loadVisualFromLookup)
-    qs('#pkUnmatchedRefreshBtn').addEventListener('click', loadUnmatchedQueue)
-    qs('#pkUnmatchedSearchBtn').addEventListener('click', loadUnmatchedQueue)
-    qs('#pkSourceSaveBtn').addEventListener('click', saveSource)
-    qs('#pkSourceUploadBtn').addEventListener('click', uploadSource)
-    qs('#pkSourceFileInput').addEventListener('change', event => {
-      const file = event.target.files?.[0]
-      if (file) renderSourceFile(file)
-      else clearSourceFile()
-    })
+    if (ops) {
+      qs('#pkRefreshBtn').addEventListener('click', loadUnmatchedQueue)
+      qs('#pkVisualLookupBtn').addEventListener('click', loadVisualFromLookup)
+      qs('#pkUnmatchedRefreshBtn').addEventListener('click', loadUnmatchedQueue)
+      qs('#pkUnmatchedSearchBtn').addEventListener('click', loadUnmatchedQueue)
+      qs('#pkSourceSaveBtn').addEventListener('click', saveSource)
+      qs('#pkSourceUploadBtn').addEventListener('click', uploadSource)
+      qs('#pkSourceFileInput').addEventListener('change', event => {
+        const file = event.target.files?.[0]
+        if (file) renderSourceFile(file)
+        else clearSourceFile()
+      })
+    }
     qs('#pkNewBtn').addEventListener('click', newDraft)
     qs('#pkHeaderNewBtn').addEventListener('click', newDraft)
-    qs('#pkSubmitBtn').addEventListener('click', () => runAction('submit-review', '#pkSubmitBtn', 'Đã gửi nội dung sang bước duyệt.'))
-    qs('#pkApproveBtn').addEventListener('click', () => runAction('approve', '#pkApproveBtn', 'Đã phê duyệt nội dung.'))
-    qs('#pkRejectBtn').addEventListener('click', () => runAction('reject', '#pkRejectBtn', 'Đã từ chối nội dung.'))
+    if (ops) {
+      qs('#pkSubmitBtn').addEventListener('click', () => runAction('submit-review', '#pkSubmitBtn', 'Đã gửi nội dung sang bước duyệt.'))
+      qs('#pkApproveBtn').addEventListener('click', () => runAction('approve', '#pkApproveBtn', 'Đã phê duyệt nội dung.'))
+      qs('#pkRejectBtn').addEventListener('click', () => runAction('reject', '#pkRejectBtn', 'Đã từ chối nội dung.'))
+    }
     qs('#pkTypeInput').addEventListener('change', onTypeChange)
-    qs('#pkSkuInput').addEventListener('change', loadVisualForCurrent)
-    qs('#pkModelInput').addEventListener('change', loadVisualForCurrent)
+    if (ops) {
+      qs('#pkSkuInput').addEventListener('change', loadVisualForCurrent)
+      qs('#pkModelInput').addEventListener('change', loadVisualForCurrent)
+    }
     onTypeChange()
     updateActionState()
     setInlineHelp()
     loadQueue()
-    loadUnmatchedQueue()
+    if (ops) loadUnmatchedQueue()
   })
 })()

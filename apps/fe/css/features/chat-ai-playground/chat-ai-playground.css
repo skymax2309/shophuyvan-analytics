@@ -155,6 +155,63 @@
   gap: 14px;
 }
 
+.playground-type-card {
+  display: grid;
+  gap: 12px;
+  padding: 14px;
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  border-radius: 16px;
+  background: rgba(255, 255, 255, 0.035);
+}
+
+.playground-type-options {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 10px;
+}
+
+.playground-type-options label {
+  min-width: 0;
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  gap: 10px;
+  align-items: flex-start;
+  padding: 12px;
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  border-radius: 14px;
+  background: rgba(3, 8, 16, 0.55);
+  cursor: pointer;
+}
+
+.playground-type-options label:has(input:checked) {
+  border-color: rgba(255, 167, 95, 0.78);
+  background: rgba(255, 143, 72, 0.12);
+}
+
+.playground-type-options input {
+  width: 18px;
+  height: 18px;
+  margin: 2px 0 0;
+  accent-color: #ff9c58;
+}
+
+.playground-type-options span {
+  min-width: 0;
+  display: grid;
+  gap: 5px;
+}
+
+.playground-type-options b {
+  color: #f7fbff;
+  font-size: 13px;
+}
+
+.playground-type-options small {
+  color: #9db1c5;
+  font-size: 12px;
+  line-height: 1.35;
+}
+
 .playground-advanced-row {
   display: flex;
   align-items: center;
@@ -363,7 +420,8 @@
   .playground-header,
   .playground-grid,
   .playground-form-grid,
-  .playground-context-grid {
+  .playground-context-grid,
+  .playground-type-options {
     grid-template-columns: 1fr;
   }
 

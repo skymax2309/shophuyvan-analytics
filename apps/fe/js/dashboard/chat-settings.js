@@ -22,9 +22,6 @@ const state = {
   settings: {},
   keywords: [...DEFAULT_KEYWORDS],
   patterns: [...DEFAULT_PATTERN_LABELS],
-  knowledge: [],
-  learningAudit: [],
-  pendingDeleteKb: "",
   stats: null,
   capabilities: {},
   zaloHelper: null
@@ -34,7 +31,6 @@ let previewSeq = 0;
 
 const $ = (id) => document.getElementById(id);
 const chatAgentSettings = window.ShopHuyVanChatAgentSettings;
-const chatKnowledgeSettings = window.ShopHuyVanChatKnowledgeSettings;
 const automationBrowserSettings = window.ShopHuyVanAutomationBrowserSettings;
 const chatChannelSettings = window.ShopHuyVanChatSettingsChannels;
 const chatSettingsStatus = window.ShopHuyVanChatSettingsStatus;
@@ -168,12 +164,10 @@ function settingPatch(options = {}) {
   const runtime = settingsRuntime();
   const agentConfig = chatAgentSettings.collectAgentConfig(runtime, { stamp: options.stampAgent === true });
   const zaloConfig = chatAgentSettings.collectZaloReplyConfig(runtime, { stamp: options.stampZalo === true });
-  const aiLearningNotes = chatAgentSettings.mergedLearningNotesWithAgentAndZalo(runtime, agentConfig, zaloConfig);
   return {
     ai_provider: $("aiProvider").value,
     ai_model: $("aiModel").value.trim() || "gemini-2.5-flash",
     ai_mode: $("aiMode").value,
-    ai_learning_notes: aiLearningNotes,
     chat_ai_agent_config: agentConfig,
     zalo_reply_config: zaloConfig,
     restricted_keywords: state.keywords,
@@ -201,22 +195,17 @@ function updateRangeLabels() {
 }
 
 async function loadAll() {
-  const [settings, stats, aiStatus, notifications, knowledge, learningAudit, zalo] = await Promise.all([
+  const [settings, stats, aiStatus, notifications, zalo] = await Promise.all([
     api("/api/chat/settings"),
     api("/api/chat/settings/stats"),
     api("/api/chat/ai/status"),
     api("/api/chat/notifications/status").catch(() => ({})),
-    api("/api/chat/ai/knowledge?include_disabled=true&limit=10000"),
-    api("/api/chat/ai/learning-audit?limit=30").catch(() => ({ entries: [] })),
     zaloApi("/api/automation/slots").catch((error) => ({ ok: false, error_message: error.message }))
   ]);
 
   state.settings = settings.settings || {};
   state.capabilities = settings.capabilities || {};
   state.stats = stats;
-  state.knowledge = knowledge.entries || [];
-  state.learningAudit = learningAudit.entries || [];
-  state.pendingDeleteKb = "";
   state.zaloHelper = zalo;
   state.keywords = state.settings.restricted_keywords_public || state.settings.restricted_keywords || DEFAULT_KEYWORDS;
   state.patterns = state.settings.restricted_patterns_public || DEFAULT_PATTERN_LABELS;
@@ -229,7 +218,6 @@ function fillSettings(aiStatus, notifications) {
   $("aiProvider").value = state.settings.ai_provider || "gemini";
   $("aiModel").value = state.settings.ai_model || "gemini-2.5-flash";
   $("aiMode").value = state.settings.ai_mode || "suggest_only";
-  $("learningNotes").value = state.settings.ai_learning_notes || "";
   $("pollSeconds").value = state.settings.poll_interval_seconds || 15;
   $("helperSeconds").value = state.settings.browser_helper_poll_seconds || 45;
   automationBrowserSettings?.fill(settingsRuntime());
@@ -245,10 +233,6 @@ function fillSettings(aiStatus, notifications) {
     `<span class="badge ${aiClass}">${escapeHtml(aiStatus.ai_status_message || "Chưa cấu hình")}</span><p>${keyCount ? "Đã có cấu hình trả lời tự động." : "Chưa có mã kết nối AI."}</p>`
   );
   setHtml("geminiSavedStatus", `<span class="badge ${keyCount ? "ok" : "warn"}">Đã lưu ${keyCount}/5 key Gemini</span>`);
-  setText(
-    "learningStatus",
-    `Đã lưu ${state.stats?.knowledge_entries || 0} câu trả lời tốt. AI sẽ tự trả lời sau ${$("autoReplyMinutes").value} phút khi đủ điều kiện.`
-  );
   $("vapidKey").value = notifications.vapid_public_key || "";
   setText("pushCount", `${notifications.subscriptions || 0} thiết bị đang đăng ký`);
   updateRangeLabels();
@@ -260,7 +244,6 @@ function renderAll() {
   chatSettingsStatus?.render(settingsRuntime());
   chatChannelSettings?.renderZaloLocal(settingsRuntime());
   renderKeywords();
-  renderKnowledge();
 }
 
 function renderZaloLocal() {
@@ -319,26 +302,6 @@ async function previewKeyword() {
   }
 }
 
-function renderKnowledge() {
-  if (chatKnowledgeSettings?.renderKnowledge) {
-    chatKnowledgeSettings.renderKnowledge(settingsRuntime());
-    return;
-  }
-  setHtml(
-    "kbRows",
-    state.knowledge.length
-      ? state.knowledge.map((entry) => `
-        <tr>
-          <td>${escapeHtml(entry.question || "")}</td>
-          <td>${escapeHtml(entry.answer || "")}</td>
-          <td class="mono">${Number(entry.use_count || 0) || 0}</td>
-          <td><button class="btn danger" data-del-kb="${escapeHtml(entry.id)}">Xóa</button></td>
-        </tr>
-      `).join("")
-      : `<tr><td colspan="4">Chưa có dữ liệu học.</td></tr>`
-  );
-}
-
 async function disableZaloAutoReply() {
   const data = state.zaloHelper || {};
   const accounts = Array.isArray(data.aiAutoReplyAccounts) ? data.aiAutoReplyAccounts : [];
@@ -383,18 +346,15 @@ async function saveZaloAiConfig() {
   const runtime = settingsRuntime();
   const config = chatAgentSettings.collectZaloReplyConfig(runtime, { stamp: true });
   const agentConfig = chatAgentSettings.collectAgentConfig(runtime);
-  const aiLearningNotes = chatAgentSettings.mergedLearningNotesWithAgentAndZalo(runtime, agentConfig, config);
   await api("/api/chat/settings", {
     method: "POST",
     body: JSON.stringify({
       settings: {
         chat_ai_agent_config: agentConfig,
-        zalo_reply_config: config,
-        ai_learning_notes: aiLearningNotes
+        zalo_reply_config: config
       }
     })
   });
-  $("learningNotes").value = aiLearningNotes;
 
   let mirrored = true;
   try {
@@ -433,20 +393,17 @@ async function saveAgentConfig() {
   const runtime = settingsRuntime();
   const agentConfig = chatAgentSettings.collectAgentConfig(runtime, { stamp: true });
   const zaloConfig = chatAgentSettings.collectZaloReplyConfig(runtime);
-  const aiLearningNotes = chatAgentSettings.mergedLearningNotesWithAgentAndZalo(runtime, agentConfig, zaloConfig);
   await api("/api/chat/settings", {
     method: "POST",
     body: JSON.stringify({
       settings: {
         ...settingPatch({ stampAgent: true }),
         chat_ai_agent_config: agentConfig,
-        zalo_reply_config: zaloConfig,
-        ai_learning_notes: aiLearningNotes
+        zalo_reply_config: zaloConfig
       }
     })
   });
-  $("learningNotes").value = aiLearningNotes;
-  toast("Đã lưu cách trả lời của AI. Các trường hợp thiếu dữ liệu vẫn chuyển nhân viên xử lý.");
+  toast("Đã lưu cấu hình an toàn AI. Câu trả lời mẫu vẫn được dạy ở Train AI nội bộ.");
   await loadAll();
 }
 
@@ -465,11 +422,9 @@ document.addEventListener("input", (event) => {
     const resetBtn = $("resetBtn");
     if (resetBtn) resetBtn.disabled = event.target.value !== "XAC NHAN";
   }
-  if (["kbSearch", "kbStatusFilter"].includes(event.target.id)) renderKnowledge();
 });
 
 document.addEventListener("change", (event) => {
-  if (["kbSearch", "kbStatusFilter"].includes(event.target.id)) renderKnowledge();
   if (event.target.id === "allowAutoSend") {
     $("aiMode").value = event.target.checked ? "auto_send_guarded" : "suggest_only";
   }
@@ -479,7 +434,6 @@ document.addEventListener("change", (event) => {
 });
 
 document.addEventListener("click", async (event) => {
-  if (await chatKnowledgeSettings?.handleKnowledgeClick?.(settingsRuntime(), event)) return;
   if (await window.ShopHuyVanChatSettingsChannelActions?.handleChannelActionClick?.(settingsRuntime(), event)) return;
 
   const keyword = event.target.dataset.delKeyword;
@@ -553,15 +507,6 @@ $("saveAiBtn").onclick = () => withPending($("saveAiBtn"), async () => {
   await loadAll();
 });
 
-$("saveLearningBtn").onclick = () => withPending($("saveLearningBtn"), async () => {
-  await api("/api/chat/settings", {
-    method: "POST",
-    body: JSON.stringify({ settings: settingPatch() })
-  });
-  toast("Đã lưu bộ nhớ AI");
-  await loadAll();
-});
-
 $("saveAgentConfigBtn").onclick = () => withPending($("saveAgentConfigBtn"), saveAgentConfig);
 
 $("saveChannelBtn").onclick = () => withPending($("saveChannelBtn"), async () => {
@@ -623,14 +568,6 @@ $("syncZaloHistoryBtn").onclick = () => withPending($("syncZaloHistoryBtn"), asy
 
 $("disableZaloAutoReplyBtn").onclick = () => withPending($("disableZaloAutoReplyBtn"), disableZaloAutoReply);
 $("saveZaloAiConfigBtn").onclick = () => withPending($("saveZaloAiConfigBtn"), saveZaloAiConfig);
-
-$("addKbBtn").onclick = () => chatKnowledgeSettings?.addKnowledge(settingsRuntime());
-$("kbRows").onclick = (event) => chatKnowledgeSettings?.handleKnowledgeClick?.(settingsRuntime(), event);
-$("kbRows").onpointerup = (event) => chatKnowledgeSettings?.handleKnowledgeClick?.(settingsRuntime(), event);
-$("kbCancelEditBtn").onclick = () => {
-  chatKnowledgeSettings?.resetForm(settingsRuntime());
-  renderKnowledge();
-};
 
 $("addKeywordBtn").onclick = () => {
   const value = $("keywordInput").value.trim();

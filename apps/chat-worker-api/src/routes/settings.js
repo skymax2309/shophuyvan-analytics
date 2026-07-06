@@ -75,6 +75,11 @@ async function cleanupSettingsData(env) {
   return { ok: true, deleted_push_subscriptions: pushDeleted, deleted_dedupe: dedupeDeleted }
 }
 
+function sanitizeSettingsWrite(input = {}) {
+  const { ai_learning_notes: _trainingNotes, ...safe } = input && typeof input === 'object' ? input : {}
+  return safe
+}
+
 // Xuất knowledge base hiện tại lên R2 để AI có lịch sử học an toàn.
 async function exportKnowledge(env) {
   if (!env?.CHAT_FILES) return { ok: false, error: 'r2_not_configured' }
@@ -106,7 +111,7 @@ export async function handleSettingsRoute(request, env, params = {}) {
   }
   if (request.method === 'POST') {
     const body = await request.json().catch(() => ({}))
-    return sendJson({ ok: true, settings: publicChatSettings(await saveChatSettings(env, body.settings || body)) })
+    return sendJson({ ok: true, settings: publicChatSettings(await saveChatSettings(env, sanitizeSettingsWrite(body.settings || body))) })
   }
   return null
 }

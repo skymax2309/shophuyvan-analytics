@@ -1,3 +1,15 @@
+import {
+  groupProductResults,
+  parseSourceTags,
+  productChoiceDetailText,
+  productChoiceName,
+  productDisplayText,
+  questionTypeFromEntry,
+  questionTypeLabel,
+  recentMetaLine
+} from './chat-ai-playground-product-picker.js'
+import { reasonSummaryText, reasonTexts } from './chat-ai-playground-reasons.js'
+
 const CHAT_API = (window.SHOPHUYVAN_CHAT_API_BASE || 'https://shophuyvan-chat-api.zacha030596.workers.dev').replace(/\/+$/, '')
 const CORE_API = (window.SHOPHUYVAN_CORE_API_BASE || 'https://huyvan-worker-api.nghiemchihuy.workers.dev').replace(/\/+$/, '')
 
@@ -86,34 +98,33 @@ function manualOrderHint() {
   return /\s/.test(query) ? '' : query
 }
 
+function currentQuestionType() {
+  return document.querySelector('input[name="playgroundQuestionType"]:checked')?.value || 'general_faq'
+}
+
 function currentPayload() {
   const shopId = cleanText($('playgroundShopId')?.value)
+  const questionType = currentQuestionType()
+  const productSku = cleanText(state.selectedProduct?.sku)
+  const productName = cleanText(state.selectedProduct?.name || $('playgroundProductSearch')?.value)
+  const orderCode = manualOrderHint()
   return {
     channel: $('playgroundChannel')?.value || 'shopee',
+    question_type: questionType,
     scope_mode: shopId ? 'shop' : 'global',
     shop_id: shopId,
     question: cleanText($('playgroundQuestion')?.value),
     answer: cleanText($('playgroundAnswer')?.value),
     intent: cleanText($('playgroundIntent')?.value),
-    product_sku: cleanText(state.selectedProduct?.sku),
-    product_name: cleanText(state.selectedProduct?.name || $('playgroundProductSearch')?.value),
-    order_code: manualOrderHint()
+    product_sku: questionType === 'product' ? productSku : '',
+    product_name: questionType === 'product' ? productName : '',
+    order_code: questionType === 'order_tracking' ? orderCode : ''
   }
 }
 
 function scopeLabel(payload = currentPayload()) {
   if (payload.scope_mode === 'shop' && payload.shop_id) return `Chỉ riêng shop ${payload.shop_id}`
   return 'Dùng chung toàn hệ thống'
-}
-
-function productDisplayText(product = null) {
-  if (!product) return ''
-  const name = cleanText(product.name || product.product_name || product.title || product.variation_name)
-  const sku = cleanText(product.sku || product.platform_sku)
-  if (cleanText(product.binding_mode) === 'product_name') return name
-  if (name && sku) return `${name} · SKU ${sku}`
-  if (sku) return `SKU ${sku}`
-  return name
 }
 
 function orderDisplayText(order = null) {
@@ -127,45 +138,6 @@ function orderDisplayText(order = null) {
 
 function orderDateDetailText(value = '') {
   return cleanText(value).replace('T', ' ').slice(0, 16)
-}
-
-function productChoiceName(item = {}) {
-  return cleanText(item.product_name || item.name || item.title || item.variation_name || item.sku || item.platform_sku)
-}
-
-function productChoiceDetailText(item = {}) {
-  const parts = []
-  const shops = Array.isArray(item.shops) ? item.shops.filter(Boolean) : []
-  const matchCount = Number(item.match_count || 0)
-  if (shops.length === 1) parts.push(shops[0])
-  else if (shops.length > 1) parts.push(`${shops.length} shop`)
-  if (matchCount > 1) parts.push(`${matchCount} biến thể gần đúng`)
-  return parts.join(' · ')
-}
-
-function groupProductResults(items = []) {
-  const grouped = new Map()
-  for (const rawItem of items || []) {
-    const name = productChoiceName(rawItem)
-    if (!name) continue
-    const key = name.toLowerCase()
-    const shop = cleanText(rawItem.shop)
-    const current = grouped.get(key)
-    if (!current) {
-      grouped.set(key, {
-        ...rawItem,
-        name,
-        sku: '',
-        binding_mode: 'product_name',
-        shops: shop ? [shop] : [],
-        match_count: 1
-      })
-      continue
-    }
-    current.match_count += 1
-    if (shop && !current.shops.includes(shop)) current.shops.push(shop)
-  }
-  return [...grouped.values()].slice(0, 8)
 }
 
 function productSummary(result = null, payload = currentPayload()) {
@@ -192,36 +164,47 @@ function orderSummary(result = null, payload = currentPayload()) {
 function renderScopeSummary(payload = currentPayload()) {
   const scope = $('playgroundScopeSummary')
   if (!scope) return
-  scope.textContent = payload.scope_mode === 'shop' && payload.shop_id
-    ? `Đang khóa riêng: shop ${payload.shop_id}`
-    : 'Mặc định: dùng chung toàn hệ thống'
+  const target = payload.scope_mode === 'shop' && payload.shop_id ? `shop ${payload.shop_id}` : 'toàn hệ thống'
+  if (payload.question_type === 'product') {
+    scope.textContent = `${questionTypeLabel(payload.question_type)}: cần chọn sản phẩm, áp dụng cho ${target}`
+    return
+  }
+  if (payload.question_type === 'order_tracking') {
+    scope.textContent = `${questionTypeLabel(payload.question_type)}: cần chọn đơn/mã vận đơn, áp dụng cho ${target}`
+    return
+  }
+  scope.textContent = `${questionTypeLabel(payload.question_type)}: không cần sản phẩm hay đơn hàng`
 }
 
-function reasonSummaryText(result = null, payload = currentPayload()) {
-  if (!result) {
-    return payload.product_name || payload.order_code
-      ? 'Đã có ngữ cảnh. Bấm Hỏi AI ngay để xem AI bám vào đâu rồi mới quyết định có cần dạy thêm hay không.'
-      : 'Chưa test nên chưa có gì để giải thích. Bấm xem chi tiết nếu bạn cần kiểm tra kỹ hơn.'
+function setQuestionType(type = 'general_faq') {
+  const safeType = ['general_faq', 'product', 'order_tracking'].includes(type) ? type : 'general_faq'
+  const input = document.querySelector(`input[name="playgroundQuestionType"][value="${safeType}"]`)
+  if (input) input.checked = true
+}
+
+function renderQuestionTypeContext() {
+  const type = currentQuestionType()
+  const card = $('playgroundContextCard')
+  const productField = $('playgroundProductContextField')
+  const orderField = $('playgroundOrderContextField')
+  const hint = $('playgroundContextHint')
+  if (card) card.hidden = type === 'general_faq'
+  if (productField) productField.hidden = type !== 'product'
+  if (orderField) orderField.hidden = type !== 'order_tracking'
+  if (hint) {
+    hint.textContent = type === 'product'
+      ? 'Chọn đúng SKU hoặc mẫu sản phẩm trước khi hỏi AI hoặc lưu câu trả lời.'
+      : 'Chọn đơn gần đúng hoặc nhập mã đơn/mã vận đơn để AI biết phải xem trạng thái giao hàng nào.'
   }
-  const knowledge = result.knowledge_match || {}
-  const productContext = result.product_context || {}
-  const policy = result.policy || {}
-  const capability = result.capability || {}
-  if (policy.policy_status === 'blocked') {
-    return 'AI chưa thể tự trả lời vì đang vướng chính sách hoặc từ khóa cần người xem lại.'
-  }
-  if (knowledge.matched) {
-    return knowledge.level === 'exact'
-      ? 'AI đã bám đúng câu bạn từng dạy cho ngữ cảnh này.'
-      : 'AI đã bám được một câu gần đúng và đang dựa vào đó để trả lời.'
-  }
-  if (productContext.answer_mode === 'approved_verbatim') {
-    return 'AI đang bám câu chuẩn đã duyệt của sản phẩm này.'
-  }
-  if (cleanText(capability.send_capability) === 'manual_only') {
-    return 'AI đã soạn nháp, nhưng kênh này vẫn phải gửi tay.'
-  }
-  return 'AI đang trả lời an toàn vì kho tri thức hiện có chưa đủ sát cho ngữ cảnh này.'
+  renderScopeSummary()
+}
+
+function handleQuestionTypeChange() {
+  const type = currentQuestionType()
+  if (type !== 'product') clearProductSelection()
+  if (type !== 'order_tracking') clearOrderSelection()
+  renderQuestionTypeContext()
+  markResultStale()
 }
 
 function renderReasonSummary(result = null, payload = currentPayload()) {
@@ -247,57 +230,10 @@ function setReason(id, message) {
 }
 
 function renderReasons(result = null, payload = currentPayload()) {
-  if (!result) {
-    setReason(
-      'playgroundReasonKnowledge',
-      payload.product_name || payload.order_code
-        ? 'Đã có ngữ cảnh chờ test. Bấm Hỏi AI ngay để xem kho tri thức hiện tại đã đủ gần chưa.'
-        : 'Chưa test nên chưa biết AI đã có câu đủ gần hay chưa.'
-    )
-    setReason('playgroundReasonPolicy', 'Chưa test nên chưa biết lượt này có qua được lớp an toàn hay không.')
-    setReason('playgroundReasonChannel', 'Chưa test nên chưa xác định được kênh này tự động được hay phải gửi tay.')
-    renderReasonSummary(null, payload)
-    return
-  }
-  const knowledge = result.knowledge_match || {}
-  const productContext = result.product_context || {}
-  const policy = result.policy || {}
-  const capability = result.capability || {}
-  if (knowledge.matched) {
-    setReason(
-      'playgroundReasonKnowledge',
-      knowledge.level === 'exact'
-        ? 'Đủ, AI đã bám được đúng câu bạn từng dạy.'
-        : 'Khá đủ, AI đã tìm thấy một câu đã dạy gần đúng để bám theo.'
-    )
-  } else if (productContext.answer_mode === 'approved_verbatim') {
-    setReason('playgroundReasonKnowledge', 'Đủ, AI đang bám câu chuẩn đã duyệt của sản phẩm.')
-  } else if ((productContext.approved_knowledge || []).length) {
-    setReason('playgroundReasonKnowledge', 'Có ngữ cảnh sản phẩm nhưng chưa có câu dạy sát, nên AI vẫn đang soạn nháp.')
-  } else {
-    setReason('playgroundReasonKnowledge', 'Chưa đủ, AI đang tự soạn nháp theo ngữ cảnh hiện có.')
-  }
-
-  if (policy.policy_status === 'blocked') {
-    setReason('playgroundReasonPolicy', 'Cần người xem lại vì vướng từ khóa cấm hoặc chính sách sàn.')
-  } else if (policy.allowed_to_send === true) {
-    setReason('playgroundReasonPolicy', 'Được phép tự trả lời ở lượt này.')
-  } else {
-    setReason('playgroundReasonPolicy', cleanText(policy.auto_reply_reason) || 'Cần người xem lại trước khi tự trả lời.')
-  }
-
-  if (['official_api', 'bridge'].includes(cleanText(capability.send_capability))) {
-    setReason(
-      'playgroundReasonChannel',
-      policy.allowed_to_send === true
-        ? 'Kênh này có thể gửi tự động.'
-        : 'Kênh này gửi tự động được, nhưng lượt vừa test chưa đủ điều kiện.'
-    )
-  } else if (cleanText(capability.send_capability) === 'manual_only') {
-    setReason('playgroundReasonChannel', 'Kênh này vẫn phải gửi tay.')
-  } else {
-    setReason('playgroundReasonChannel', 'Kênh này chưa có quyền gửi tự động thật.')
-  }
+  const reasons = reasonTexts(result, payload)
+  setReason('playgroundReasonKnowledge', reasons.knowledge)
+  setReason('playgroundReasonPolicy', reasons.policy)
+  setReason('playgroundReasonChannel', reasons.channel)
   renderReasonSummary(result, payload)
 }
 
@@ -391,17 +327,19 @@ function clearForm() {
   $('playgroundAnswer').value = ''
   $('playgroundIntent').value = ''
   $('playgroundShopId').value = ''
+  setQuestionType('general_faq')
   clearProductSelection()
   clearOrderSelection()
   setScopePanelVisible(false)
   setStatus('playgroundAskStatus', 'Chưa hỏi AI trong lượt này.', 'muted')
   setStatus('playgroundSaveStatus', 'Khi bạn bấm lưu, câu này sẽ vào bộ nhớ AI ngay.', 'muted')
   setReasonDetailsOpen(false)
+  renderQuestionTypeContext()
   resetAnswerArea()
 }
 
 function buildKnowledgeTags(payload = currentPayload(), result = null) {
-  const tags = ['Train trực tiếp', 'Chat nội bộ', scopeLabel(payload)]
+  const tags = ['Train trực tiếp', 'Chat nội bộ', scopeLabel(payload), `Loại: ${questionTypeLabel(payload.question_type)}`]
   const match = result?.product_context?.match || {}
   const bindingMode = cleanText(state.selectedProduct?.binding_mode) || (payload.product_sku ? 'sku' : 'product_name')
   const resolvedSku = cleanText(match.sku || payload.product_sku)
@@ -410,13 +348,28 @@ function buildKnowledgeTags(payload = currentPayload(), result = null) {
       ? (payload.product_name || match.name || match.variation_name)
       : (match.variation_name || match.name || payload.product_name)
   )
-  if (bindingMode !== 'product_name' && resolvedSku) tags.push(`SKU: ${resolvedSku}`)
-  if (resolvedName) tags.push(`Mẫu: ${resolvedName}`)
-  if (payload.order_code) tags.push('Ngữ cảnh đơn hàng')
+  if (payload.question_type === 'product') {
+    if (bindingMode !== 'product_name' && resolvedSku) tags.push(`SKU: ${resolvedSku}`)
+    if (resolvedName) tags.push(`Mẫu: ${resolvedName}`)
+  }
+  if (payload.question_type === 'order_tracking') {
+    tags.push('Ngữ cảnh đơn hàng')
+    if (payload.order_code) tags.push(`Đơn: ${payload.order_code}`)
+  }
   return [...new Set(tags.filter(Boolean))]
 }
 
 function validateCommonPayload(payload = currentPayload()) {
+  if (payload.question_type === 'product' && !payload.product_sku && !payload.product_name) {
+    setStatus('playgroundAskStatus', 'Câu theo sản phẩm cần chọn sản phẩm hoặc mẫu trước.', 'warn')
+    $('playgroundProductSearch')?.focus()
+    return false
+  }
+  if (payload.question_type === 'order_tracking' && !payload.order_code) {
+    setStatus('playgroundAskStatus', 'Câu theo đơn/vận chuyển cần chọn đơn mẫu hoặc nhập mã đơn/mã vận đơn.', 'warn')
+    $('playgroundOrderSearch')?.focus()
+    return false
+  }
   if ($('playgroundScopePanel') && !$('playgroundScopePanel').hidden && !payload.shop_id) {
     setStatus('playgroundAskStatus', 'Nếu đã mở khóa riêng theo shop thì cần nhập đúng shop áp dụng.', 'warn')
     $('playgroundShopId')?.focus()
@@ -545,32 +498,6 @@ function scheduleOrderSearch() {
   state.orderTimer = window.setTimeout(() => searchOrdersRecentAware(query), 260)
 }
 
-function parseSourceTags(entry = {}) {
-  const tags = Array.isArray(entry.source_tags) ? entry.source_tags : []
-  const skuTag = tags.find(tag => /^SKU:/i.test(tag))
-  const modelTag = tags.find(tag => /^(Mẫu|Tên SP|Ten SP):/i.test(tag))
-  return {
-    product: skuTag || modelTag
-      ? {
-        sku: cleanText(String(skuTag || '').replace(/^SKU:/i, '')),
-        name: cleanText(String(modelTag || '').replace(/^(Mẫu|Tên SP|Ten SP):/i, '')),
-        binding_mode: skuTag ? 'sku' : 'product_name'
-      }
-      : null
-  }
-}
-
-function recentMetaLine(entry = {}) {
-  const parts = []
-  if (entry.shop_id) parts.push(`Shop ${cleanText(entry.shop_id)}`)
-  const tags = Array.isArray(entry.source_tags) ? entry.source_tags : []
-  const skuTag = tags.find(tag => /^SKU:/i.test(tag))
-  const modelTag = tags.find(tag => /^(Mẫu|Tên SP|Ten SP):/i.test(tag))
-  if (skuTag) parts.push(cleanText(skuTag))
-  else if (modelTag) parts.push(cleanText(modelTag))
-  return parts.join(' · ') || 'Dùng chung toàn hệ thống'
-}
-
 function renderRecentKnowledge() {
   const listNode = $('playgroundRecentList')
   if (!listNode) return
@@ -619,6 +546,7 @@ function applyRecentEntry(entry = {}) {
   $('playgroundAnswer').value = cleanText(entry.answer)
   $('playgroundIntent').value = cleanText(entry.intent)
   $('playgroundChannel').value = cleanText(entry.channel) || $('playgroundChannel').value
+  setQuestionType(questionTypeFromEntry(entry))
   if (cleanText(entry.shop_id)) {
     setScopePanelVisible(true)
     $('playgroundShopId').value = cleanText(entry.shop_id)
@@ -633,7 +561,12 @@ function applyRecentEntry(entry = {}) {
   } else {
     clearProductSelection()
   }
-  clearOrderSelection()
+  if (sourceTags.order?.order_id) {
+    state.selectedOrder = sourceTags.order
+    $('playgroundOrderSearch').value = orderDisplayText(sourceTags.order)
+  } else {
+    clearOrderSelection()
+  }
   renderSelectedProduct()
   renderSelectedOrder()
   state.lastResult = null
@@ -641,7 +574,7 @@ function applyRecentEntry(entry = {}) {
   setBadge('playgroundAnswerSource', 'Bạn có thể sửa rồi lưu lại ngay')
   setStatus('playgroundAskStatus', 'Đã nạp một câu đã dạy gần đây. Bạn có thể hỏi lại hoặc sửa luôn.', 'ok')
   setStatus('playgroundSaveStatus', 'Bạn có thể sửa câu trả lời rồi bấm lưu để cập nhật bộ nhớ AI.', 'muted')
-  renderScopeSummary()
+  renderQuestionTypeContext()
   renderReasons(null)
 }
 
@@ -664,6 +597,7 @@ async function askAi() {
       method: 'POST',
       body: JSON.stringify({
         question: payload.question,
+        question_type: payload.question_type,
         text: payload.question,
         channel: payload.channel,
         shop_id: payload.shop_id,
@@ -717,8 +651,12 @@ async function saveKnowledge() {
       body: JSON.stringify({
         question: payload.question,
         answer: payload.answer,
+        question_type: payload.question_type,
         channel: payload.channel,
         shop_id: payload.shop_id,
+        product_sku: payload.product_sku,
+        product_name: payload.product_name,
+        order_code: payload.order_code,
         source: 'manual',
         approved_by: 'operator',
         intent: payload.intent,
@@ -751,6 +689,9 @@ function bindEvents() {
   $('retestAiBtn')?.addEventListener('click', askAi)
   $('saveKnowledgeBtn')?.addEventListener('click', saveKnowledge)
   $('clearFormBtn')?.addEventListener('click', clearForm)
+  document.querySelectorAll('input[name="playgroundQuestionType"]').forEach(input => {
+    input.addEventListener('change', handleQuestionTypeChange)
+  })
   $('playgroundReloadBtn')?.addEventListener('click', async () => {
     await loadSettingsSummary().catch(() => {})
     await loadRecentKnowledge().catch(() => {})

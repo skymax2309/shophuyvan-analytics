@@ -7,12 +7,12 @@
   <title>Kho tri thức sản phẩm</title>
   <link rel="stylesheet" href="../css/theme/shophuyvan-design-tokens.css?v=ui-phase0-20260628">
   <link rel="stylesheet" href="../css/theme/shv-workspace-shell.css?v=workspace-shell-20260629-product">
-  <link rel="stylesheet" href="../css/product-knowledge/product-knowledge.css?v=shv-knowledge-compact-20260624c">
+  <link rel="stylesheet" href="../css/product-knowledge/product-knowledge.css?v=shv-knowledge-product-truth-20260706a">
   <link rel="stylesheet" href="../css/product-ui/product-shell.css?v=product-core-20260630b">
   <link rel="stylesheet" href="../css/product-ui/product-hardening.css?v=product-core-20260630c">
   <script src="../js/auth/auth-guard.js?v=product-knowledge-20260612"></script>
 </head>
-<body class="shv-workspace-page shv-product-workspace-page product-page product-page-knowledge" data-shell-page="product-knowledge">
+<body class="shv-workspace-page shv-product-workspace-page product-page product-page-knowledge" data-shell-page="product-knowledge" data-pk-mode="product-truth" data-pk-ops="false">
   <div class="shv-workspace-shell">
     <div class="shv-workspace-sidebar shv-workspace-sidebar-host" data-shell-sidebar></div>
     <div class="shv-shell-overlay" data-shell-overlay></div>
@@ -22,12 +22,12 @@
       <header class="pk-header">
         <div class="pk-brand">
           <div>
-            <h1>Kho tri thức</h1>
-            <p>Soạn, duyệt, tải ảnh và kiểm tra DNA trên cùng một màn hình.</p>
+            <h1>Kho tri thức sản phẩm</h1>
+            <p>Lưu và xem thông tin theo từng SKU/mẫu. Câu hỏi ship chung hoặc theo đơn được dạy ở Train AI.</p>
           </div>
         </div>
 
-        <section class="pk-summary" aria-label="Tổng quan">
+        <section class="pk-summary" aria-label="Tổng quan" hidden aria-hidden="true">
           <button type="button" data-pk-jump="pending"><b id="pkPendingCount">0</b><span>Chờ duyệt</span></button>
           <button type="button" data-pk-jump="draft"><b id="pkDraftCount">0</b><span>Nháp</span></button>
           <button type="button" data-pk-jump="approved"><b id="pkApprovedCount">0</b><span>Đã duyệt</span></button>
@@ -38,7 +38,7 @@
           <div class="pk-account-slot" data-account-widget-host aria-label="Tài khoản"></div>
           <button class="shv-shell-mobile-toggle" type="button" data-shell-toggle aria-label="Mở điều hướng">☰</button>
           <button id="pkRefreshBtn" class="pk-btn ghost icon-btn" type="button" title="Làm mới" aria-label="Làm mới">↻</button>
-          <button id="pkHeaderNewBtn" class="pk-btn primary" type="button">+ Nháp mới</button>
+          <button id="pkHeaderNewBtn" class="pk-btn primary" type="button" hidden aria-hidden="true">+ Nhập thông tin</button>
         </div>
       </header>
 
@@ -46,7 +46,7 @@
         <aside class="pk-left-column">
           <section id="queue" class="pk-panel pk-queue-panel">
             <div class="pk-panel-head compact">
-              <div><h2>Nội dung</h2><p>Chọn dòng để mở và xử lý.</p></div>
+              <div><h2>Sản phẩm / mẫu</h2><p>Chọn SKU hoặc mẫu để xem thông tin đã lưu.</p></div>
               <button id="pkSearchBtn" class="pk-btn ghost" type="button">Lọc</button>
             </div>
             <div class="pk-filter pk-queue-filter">
@@ -54,14 +54,14 @@
               <label><span>Mẫu</span><input id="pkModelFilter" type="search" placeholder="Tìm mẫu"></label>
               <label><span>Trạng thái</span>
                 <select id="pkStatusFilter">
-                  <option value="pending_review">Chờ duyệt</option>
+                  <option value="all" selected>Tất cả</option>
+                  <option value="approved">Đã lưu</option>
                   <option value="draft">Nháp</option>
-                  <option value="approved">Đã duyệt</option>
-                  <option value="rejected">Bị từ chối</option>
-                  <option value="all">Tất cả</option>
+                  <option value="pending_review">Chờ kiểm tra</option>
+                  <option value="rejected">Không dùng</option>
                 </select>
               </label>
-              <label><span>Độ mới DNA</span>
+              <label class="pk-ops-only" hidden aria-hidden="true"><span>Độ mới DNA</span>
                 <select id="pkStaleFilter">
                   <option value="all">Tất cả</option>
                   <option value="current">Đang khớp DNA</option>
@@ -72,7 +72,7 @@
             <div id="pkQueue" class="pk-list" aria-live="polite"></div>
           </section>
 
-          <section id="unmatched" class="pk-panel pk-unmatched-panel">
+          <section id="unmatched" class="pk-panel pk-unmatched-panel" hidden aria-hidden="true">
             <div class="pk-panel-head compact">
               <div><h2>Ca chưa khớp</h2><p>Chat cần nối SKU/mẫu.</p></div>
               <button id="pkUnmatchedRefreshBtn" class="pk-btn ghost icon-btn" type="button" title="Tải lại" aria-label="Tải lại">↻</button>
@@ -92,15 +92,15 @@
         <form id="pkForm" class="pk-panel pk-editor" autocomplete="off">
           <div class="pk-editor-head">
             <div>
-              <h2>Soạn tri thức</h2>
-              <span id="pkEditingBadge" class="pk-badge muted">Nháp mới</span>
+              <h2>Thông tin sản phẩm</h2>
+              <span id="pkEditingBadge" class="pk-badge muted">Thông tin mới</span>
             </div>
             <div class="pk-actions">
-              <button id="pkNewBtn" class="pk-btn ghost" type="button">Tạo mới</button>
-              <button id="pkSaveBtn" class="pk-btn primary" type="submit">Lưu nháp</button>
-              <button id="pkSubmitBtn" class="pk-btn secondary" type="button">Gửi duyệt</button>
-              <button id="pkApproveBtn" class="pk-btn good" type="button">Phê duyệt</button>
-              <button id="pkRejectBtn" class="pk-btn danger" type="button">Từ chối</button>
+              <button id="pkNewBtn" class="pk-btn ghost" type="button">Nhập mới</button>
+              <button id="pkSaveBtn" class="pk-btn primary" type="submit">Lưu thông tin</button>
+              <button id="pkSubmitBtn" class="pk-btn secondary" type="button" hidden aria-hidden="true">Gửi duyệt</button>
+              <button id="pkApproveBtn" class="pk-btn good" type="button" hidden aria-hidden="true">Phê duyệt</button>
+              <button id="pkRejectBtn" class="pk-btn danger" type="button" hidden aria-hidden="true">Từ chối</button>
             </div>
           </div>
 
@@ -137,15 +137,15 @@
               <input id="pkVerbatimInput" type="checkbox">
               <span>Giữ nguyên văn nội dung lắp đặt/đấu nối đã duyệt</span>
             </label>
-            <label class="pk-reject-field"><span>Lý do từ chối</span><input id="pkRejectReasonInput" placeholder="Nhập khi từ chối"></label>
+            <label class="pk-reject-field" hidden aria-hidden="true"><span>Lý do từ chối</span><input id="pkRejectReasonInput" placeholder="Nhập khi từ chối"></label>
           </div>
 
           <section id="pkInlineHelp" class="pk-inline-help">
-            <strong>Luồng duyệt:</strong> lưu nháp → gửi duyệt → phê duyệt. Ảnh được lưu làm bằng chứng và duyệt riêng ở cột bên phải.
+            <strong>Phạm vi:</strong> chỉ lưu thông tin gắn với từng sản phẩm/mẫu. Câu hỏi vận chuyển chung, chính sách shop hoặc hỏi trạng thái đơn phải dạy ở Train AI nội bộ.
           </section>
         </form>
 
-        <aside class="pk-right-column">
+        <aside class="pk-right-column" hidden aria-hidden="true">
           <section class="pk-panel pk-source-box" aria-label="Ảnh hướng dẫn">
             <div class="pk-panel-head compact">
               <div><h2>Ảnh hướng dẫn</h2><p>Chọn file ngay; hệ thống tự lưu nháp trước khi tải.</p></div>
@@ -206,7 +206,7 @@
   <script src="../js/product-knowledge/product-knowledge-bundle.js?v=shv-bundle-facts-20260624a"></script>
   <script src="../js/product-knowledge/product-knowledge-meta.js?v=shv-knowledge-meta-20260702a"></script>
   <script src="../js/product-knowledge/product-knowledge-lineage.js?v=shv-knowledge-lineage-20260702b"></script>
-  <script src="../js/product-knowledge/product-knowledge.js?v=shv-knowledge-lineage-20260702b"></script>
-  <script src="../js/product-knowledge/product-knowledge-ui.js?v=shv-knowledge-compact-20260624c"></script>
+  <script src="../js/product-knowledge/product-knowledge.js?v=shv-knowledge-product-truth-20260706a"></script>
+  <script src="../js/product-knowledge/product-knowledge-ui.js?v=shv-knowledge-product-truth-20260706a"></script>
 </body>
 </html>

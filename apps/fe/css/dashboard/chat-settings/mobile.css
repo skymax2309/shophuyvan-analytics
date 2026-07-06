@@ -22,6 +22,9 @@
   .settings-agent-grid,
   .settings-kb-toolbar,
   .settings-source-grid { grid-template-columns: 1fr; }
+  .settings-training-route-card { grid-template-columns: 1fr; }
+  .settings-route-actions { justify-content: stretch; }
+  .settings-route-actions .btn { width: 100%; }
   .settings-channel-summary,
   .settings-control-strip { grid-template-columns: 1fr; }
   .settings-channel-overview { grid-template-columns: repeat(2, minmax(0, 1fr)); }

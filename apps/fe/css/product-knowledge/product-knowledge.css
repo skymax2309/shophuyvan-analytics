@@ -87,6 +87,39 @@ button { letter-spacing: 0; }
   overflow: hidden;
 }
 
+.product-page-knowledge[data-pk-mode="product-truth"] .pk-header {
+  grid-template-columns: minmax(0, 1fr) auto;
+}
+
+.product-page-knowledge[data-pk-mode="product-truth"] [hidden] {
+  display: none !important;
+}
+
+.product-page-knowledge[data-pk-mode="product-truth"] .pk-brand p {
+  max-width: 760px;
+  white-space: normal;
+}
+
+.product-page-knowledge[data-pk-mode="product-truth"] .pk-workspace {
+  grid-template-columns: minmax(250px, 360px) minmax(0, 1fr);
+}
+
+.product-page-knowledge[data-pk-mode="product-truth"] .pk-left-column {
+  grid-template-rows: minmax(0, 1fr);
+}
+
+.product-page-knowledge[data-pk-mode="product-truth"] .pk-queue-panel {
+  min-height: 0;
+}
+
+.product-page-knowledge[data-pk-mode="product-truth"] .pk-editor {
+  min-height: 0;
+}
+
+.product-page-knowledge[data-pk-mode="product-truth"] .pk-content-field textarea {
+  min-height: 260px;
+}
+
 .pk-left-column, .pk-right-column {
   min-width: 0;
   min-height: 0;
@@ -306,6 +339,15 @@ input:focus, select:focus, textarea:focus { border-color: rgba(96, 165, 250, .72
   .pk-right-column { grid-column: 1 / -1; grid-template-columns: 1.3fr .7fr; grid-template-rows: minmax(420px, auto); }
   .pk-left-column { min-height: 700px; }
   .pk-editor { min-height: 700px; }
+
+  .product-page-knowledge[data-pk-mode="product-truth"] .pk-workspace {
+    grid-template-columns: minmax(230px, .72fr) minmax(0, 1.5fr);
+  }
+
+  .product-page-knowledge[data-pk-mode="product-truth"] .pk-left-column,
+  .product-page-knowledge[data-pk-mode="product-truth"] .pk-editor {
+    min-height: 620px;
+  }
 }
 
 @media (max-width: 760px) {
@@ -331,6 +373,29 @@ input:focus, select:focus, textarea:focus { border-color: rgba(96, 165, 250, .72
   .pk-editor-options { align-items: stretch; flex-direction: column; }
   .pk-source-upload-box { grid-template-columns: 1fr auto; }
   .pk-source-preview { grid-column: 1 / -1; }
+
+  .product-page-knowledge[data-pk-mode="product-truth"] .pk-workspace {
+    grid-template-columns: 1fr;
+  }
+
+  .product-page-knowledge[data-pk-mode="product-truth"] .pk-header {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .product-page-knowledge[data-pk-mode="product-truth"] .pk-brand,
+  .product-page-knowledge[data-pk-mode="product-truth"] .pk-header-actions {
+    grid-column: 1;
+    width: 100%;
+  }
+
+  .product-page-knowledge[data-pk-mode="product-truth"] .pk-left-column {
+    display: contents;
+    min-height: 0;
+  }
+
+  .product-page-knowledge[data-pk-mode="product-truth"] .pk-editor {
+    min-height: 620px;
+  }
 }
 
 @media (max-width: 480px) {

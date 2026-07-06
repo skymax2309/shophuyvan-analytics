@@ -1,6 +1,6 @@
 import { normalizeChatConversation, normalizeChatMessage, newChatId, nowIso, cleanText } from './message-normalize.js'
 import { canSendLive, resolveChatCapability, unavailableSendState } from './capability-core.js'
-import { getConversationById, getConversationByPlatform, saveConversation } from './conversation-core.js'
+import { findStoredMessageByDedupe, getConversationById, getConversationByPlatform, saveConversation } from './conversation-core.js'
 import { mergeMessageIntoStore } from './message-merge.js'
 import * as shopeeAdapter from '../adapters/shopee.js'
 import * as lazadaAdapter from '../adapters/lazada.js'
@@ -107,7 +107,61 @@ async function sendViaAdapter(env, conversation, message, input = {}) {
   })
 }
 
+async function confirmLocalHelperDelivery(env, input = {}) {
+  const messageId = cleanText(input.id || input.message_id)
+  const channel = cleanText(input.channel || input.platform).toLowerCase()
+  const shopId = cleanText(input.shop_id || input.shop)
+  const clientTempId = cleanText(input.client_temp_id)
+  const platformMessageId = cleanText(input.platform_message_id || input.local_helper_result?.platform_message_id)
+  const delivered = input.delivered === true || cleanText(input.local_helper_result?.delivery_status).toLowerCase() === 'sent_to_platform'
+  const lookup = normalizeChatMessage({
+    ...input,
+    id: messageId,
+    channel,
+    shop_id: shopId,
+    sender_type: 'shop',
+    client_temp_id: clientTempId,
+    platform_message_id: ''
+  })
+  const existing = await findStoredMessageByDedupe(env, lookup)
+  if (!existing) {
+    return {
+      ok: false,
+      status: 'failed',
+      error_code: 'queued_message_not_found',
+      error_message: 'Không tìm thấy tin nhắn đang chờ helper để xác nhận.'
+    }
+  }
+  const sent = delivered && Boolean(platformMessageId)
+  const next = await mergeMessageIntoStore(env, {
+    ...existing,
+    text: cleanText(input.text) || existing.text,
+    status: sent ? 'sent' : 'failed',
+    platform_message_id: platformMessageId || existing.platform_message_id,
+    error_code: sent ? '' : cleanText(input.error_code || (!platformMessageId && delivered ? 'platform_message_id_missing' : 'local_helper_send_failed')),
+    error_message: sent ? '' : cleanText(input.error_message || (!platformMessageId && delivered ? 'Helper đã thao tác nhưng chưa trả message id của sàn.' : 'Helper gửi tin chưa thành công.')),
+    updated_at: nowIso()
+  })
+  return {
+    ok: sent,
+    status: next.message.status,
+    saved_message: existing,
+    message: next.message,
+    error_code: next.message.error_code,
+    error_message: next.message.error_message,
+    adapter: {
+      channel: next.message.channel,
+      ok: sent,
+      transport: 'local_helper_confirmed',
+      platform_message_id: platformMessageId
+    }
+  }
+}
+
 export async function sendChatMessage(env, input = {}) {
+  if (cleanText(input.transport) === 'local_helper_confirmed') {
+    return confirmLocalHelperDelivery(env, input)
+  }
   const outboundText = cleanText(input.text || input.content || input.message)
   if (outboundText) {
     const policy = await evaluateOutboundMessagePolicy(env, outboundText)
@@ -192,6 +246,31 @@ export async function sendChatMessage(env, input = {}) {
     }
     await auditAiDelivery(env, input, sent.message, 'sent')
     return response
+  }
+
+  if (adapterResult?.status === 'queued_for_browser_helper' || adapterResult?.error_code === 'browser_helper_required') {
+    const queued = await mergeMessageIntoStore(env, {
+      ...saved.message,
+      status: 'queued_for_browser_helper',
+      error_code: cleanText(adapterResult?.error_code || 'browser_helper_required'),
+      error_message: cleanText(adapterResult?.error_message || adapterResult?.message || 'Tin đã xếp hàng cho browser helper, chưa xác nhận đã gửi lên sàn.'),
+      updated_at: nowIso()
+    })
+    await auditAiDelivery(env, input, queued.message, 'queued_for_browser_helper')
+    return {
+      ok: false,
+      status: 'queued_for_browser_helper',
+      saved_message: saved.message,
+      message: queued.message,
+      error_code: queued.message.error_code,
+      error_message: queued.message.error_message,
+      capability,
+      adapter: {
+        channel: saved.message.channel,
+        ok: false,
+        status: 'queued_for_browser_helper'
+      }
+    }
   }
 
   const failed = await mergeMessageIntoStore(env, {
