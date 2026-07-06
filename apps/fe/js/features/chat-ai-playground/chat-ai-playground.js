@@ -12,6 +12,14 @@ import { reasonSummaryText, reasonTexts } from './chat-ai-playground-reasons.js'
 
 const CHAT_API = (window.SHOPHUYVAN_CHAT_API_BASE || 'https://shophuyvan-chat-api.zacha030596.workers.dev').replace(/\/+$/, '')
 const CORE_API = (window.SHOPHUYVAN_CORE_API_BASE || 'https://huyvan-worker-api.nghiemchihuy.workers.dev').replace(/\/+$/, '')
+const CHANNEL_OPTIONS = [
+  { value: 'shopee', label: 'Shopee' },
+  { value: 'lazada', label: 'Lazada' },
+  { value: 'tiktok', label: 'TikTok' },
+  { value: 'zalo', label: 'Zalo' },
+  { value: 'facebook', label: 'Facebook' }
+]
+const DEFAULT_CHANNELS = ['shopee']
 
 const state = {
   settings: null,
@@ -86,6 +94,41 @@ function cleanText(value = '') {
   return String(value || '').replace(/\u00a0/g, ' ').trim()
 }
 
+function validChannel(value = '') {
+  const channel = cleanText(value).toLowerCase()
+  return CHANNEL_OPTIONS.some(item => item.value === channel) ? channel : ''
+}
+
+function selectedChannels() {
+  const values = [...document.querySelectorAll('input[name="playgroundChannels"]:checked')]
+    .map(input => validChannel(input.value))
+    .filter(Boolean)
+  return values.length ? [...new Set(values)] : DEFAULT_CHANNELS.slice()
+}
+
+function setSelectedChannels(channels = DEFAULT_CHANNELS) {
+  const selected = new Set((channels || []).map(validChannel).filter(Boolean))
+  if (!selected.size) selected.add(DEFAULT_CHANNELS[0])
+  document.querySelectorAll('input[name="playgroundChannels"]').forEach(input => {
+    input.checked = selected.has(validChannel(input.value))
+  })
+}
+
+function ensureChannelSelection() {
+  if (document.querySelector('input[name="playgroundChannels"]:checked')) return
+  setSelectedChannels(DEFAULT_CHANNELS)
+}
+
+function channelLabel(channel = '') {
+  return CHANNEL_OPTIONS.find(item => item.value === cleanText(channel).toLowerCase())?.label || cleanText(channel)
+}
+
+function channelsLabel(channels = selectedChannels()) {
+  const labels = [...new Set((channels || []).map(channelLabel).filter(Boolean))]
+  if (!labels.length) return channelLabel(DEFAULT_CHANNELS[0])
+  return labels.join(', ')
+}
+
 function nowSortValue(value = '') {
   const stamp = Date.parse(value || '')
   return Number.isFinite(stamp) ? stamp : 0
@@ -108,8 +151,10 @@ function currentPayload() {
   const productSku = cleanText(state.selectedProduct?.sku)
   const productName = cleanText(state.selectedProduct?.name || $('playgroundProductSearch')?.value)
   const orderCode = manualOrderHint()
+  const channels = selectedChannels()
   return {
-    channel: $('playgroundChannel')?.value || 'shopee',
+    channel: channels[0] || DEFAULT_CHANNELS[0],
+    channels,
     question_type: questionType,
     scope_mode: shopId ? 'shop' : 'global',
     shop_id: shopId,
@@ -165,15 +210,16 @@ function renderScopeSummary(payload = currentPayload()) {
   const scope = $('playgroundScopeSummary')
   if (!scope) return
   const target = payload.scope_mode === 'shop' && payload.shop_id ? `shop ${payload.shop_id}` : 'toàn hệ thống'
+  const channelText = channelsLabel(payload.channels)
   if (payload.question_type === 'product') {
-    scope.textContent = `${questionTypeLabel(payload.question_type)}: cần chọn sản phẩm, áp dụng cho ${target}`
+    scope.textContent = `${questionTypeLabel(payload.question_type)}: cần chọn sản phẩm, áp dụng cho ${channelText} · ${target}`
     return
   }
   if (payload.question_type === 'order_tracking') {
-    scope.textContent = `${questionTypeLabel(payload.question_type)}: cần chọn đơn/mã vận đơn, áp dụng cho ${target}`
+    scope.textContent = `${questionTypeLabel(payload.question_type)}: cần chọn đơn/mã vận đơn, áp dụng cho ${channelText} · ${target}`
     return
   }
-  scope.textContent = `${questionTypeLabel(payload.question_type)}: không cần sản phẩm hay đơn hàng`
+  scope.textContent = `${questionTypeLabel(payload.question_type)}: áp dụng cho ${channelText}, không cần sản phẩm hay đơn hàng`
 }
 
 function setQuestionType(type = 'general_faq') {
@@ -327,6 +373,7 @@ function clearForm() {
   $('playgroundAnswer').value = ''
   $('playgroundIntent').value = ''
   $('playgroundShopId').value = ''
+  setSelectedChannels(DEFAULT_CHANNELS)
   setQuestionType('general_faq')
   clearProductSelection()
   clearOrderSelection()
@@ -339,7 +386,13 @@ function clearForm() {
 }
 
 function buildKnowledgeTags(payload = currentPayload(), result = null) {
-  const tags = ['Train trực tiếp', 'Chat nội bộ', scopeLabel(payload), `Loại: ${questionTypeLabel(payload.question_type)}`]
+  const tags = [
+    'Train trực tiếp',
+    'Chat nội bộ',
+    scopeLabel(payload),
+    `Kênh đã chọn: ${channelsLabel(payload.channels || [payload.channel])}`,
+    `Loại: ${questionTypeLabel(payload.question_type)}`
+  ]
   const match = result?.product_context?.match || {}
   const bindingMode = cleanText(state.selectedProduct?.binding_mode) || (payload.product_sku ? 'sku' : 'product_name')
   const resolvedSku = cleanText(match.sku || payload.product_sku)
@@ -360,6 +413,10 @@ function buildKnowledgeTags(payload = currentPayload(), result = null) {
 }
 
 function validateCommonPayload(payload = currentPayload()) {
+  if (!payload.channels?.length) {
+    setStatus('playgroundAskStatus', 'Bạn cần chọn ít nhất một kênh chat.', 'warn')
+    return false
+  }
   if (payload.question_type === 'product' && !payload.product_sku && !payload.product_name) {
     setStatus('playgroundAskStatus', 'Câu theo sản phẩm cần chọn sản phẩm hoặc mẫu trước.', 'warn')
     $('playgroundProductSearch')?.focus()
@@ -514,15 +571,26 @@ function renderRecentKnowledge() {
 }
 
 async function loadRecentKnowledge() {
-  const channel = $('playgroundChannel')?.value || 'shopee'
+  const channels = selectedChannels()
   setStatus('playgroundRecentStatus', 'Đang đọc các câu đã dạy gần đây...', 'muted')
   try {
-    const params = new URLSearchParams({
-      channel,
-      limit: '120'
-    })
-    const data = await chatApi(`/api/chat/ai/knowledge?${params.toString()}`)
-    state.recentKnowledge = (Array.isArray(data.entries) ? data.entries : [])
+    const results = await Promise.allSettled(channels.map(channel => {
+      const params = new URLSearchParams({
+        channel,
+        limit: '120'
+      })
+      return chatApi(`/api/chat/ai/knowledge?${params.toString()}`)
+    }))
+    const entries = []
+    for (const result of results) {
+      if (result.status === 'fulfilled' && Array.isArray(result.value.entries)) {
+        entries.push(...result.value.entries)
+      }
+    }
+    if (!entries.length && results.every(result => result.status === 'rejected')) {
+      throw results[0].reason
+    }
+    state.recentKnowledge = entries
       .slice()
       .sort((a, b) => nowSortValue(b.updated_at) - nowSortValue(a.updated_at))
       .slice(0, 8)
@@ -531,7 +599,7 @@ async function loadRecentKnowledge() {
       'playgroundRecentStatus',
       state.recentKnowledge.length
         ? 'Bấm vào một dòng để nạp lại câu cũ rồi sửa nhanh nếu cần.'
-        : 'Chưa có câu đã dạy nào trong kênh này.',
+        : `Chưa có câu đã dạy nào trong ${channelsLabel(channels)}.`,
       state.recentKnowledge.length ? 'ok' : 'muted'
     )
   } catch (error) {
@@ -545,7 +613,7 @@ function applyRecentEntry(entry = {}) {
   $('playgroundQuestion').value = cleanText(entry.question)
   $('playgroundAnswer').value = cleanText(entry.answer)
   $('playgroundIntent').value = cleanText(entry.intent)
-  $('playgroundChannel').value = cleanText(entry.channel) || $('playgroundChannel').value
+  setSelectedChannels([cleanText(entry.channel) || DEFAULT_CHANNELS[0]])
   setQuestionType(questionTypeFromEntry(entry))
   if (cleanText(entry.shop_id)) {
     setScopePanelVisible(true)
@@ -591,7 +659,13 @@ async function askAi() {
     $('playgroundQuestion')?.focus()
     return
   }
-  setStatus('playgroundAskStatus', 'AI đang đọc ngữ cảnh và soạn câu trả lời...', 'muted')
+  setStatus(
+    'playgroundAskStatus',
+    payload.channels.length > 1
+      ? `AI đang test trên ${channelLabel(payload.channel)} trước. Khi lưu sẽ lưu cho ${channelsLabel(payload.channels)}.`
+      : 'AI đang đọc ngữ cảnh và soạn câu trả lời...',
+    'muted'
+  )
   try {
     const result = await chatApi('/api/chat/ai/suggest', {
       method: 'POST',
@@ -644,38 +718,55 @@ async function saveKnowledge() {
     setStatus('playgroundSaveStatus', 'Cần có cả câu hỏi và câu trả lời trước khi lưu dạy AI.', 'warn')
     return
   }
-  setStatus('playgroundSaveStatus', 'Đang lưu vào bộ nhớ AI...', 'muted')
+  const button = $('saveKnowledgeBtn')
+  const originalText = button?.textContent || 'Lưu vào Train AI'
+  if (button) {
+    button.disabled = true
+    button.textContent = 'Đang lưu...'
+  }
+  setStatus('playgroundSaveStatus', `Đang lưu vào bộ nhớ AI cho ${channelsLabel(payload.channels)}...`, 'muted')
   try {
-    await chatApi('/api/chat/ai/knowledge', {
-      method: 'POST',
-      body: JSON.stringify({
-        question: payload.question,
-        answer: payload.answer,
-        question_type: payload.question_type,
-        channel: payload.channel,
-        shop_id: payload.shop_id,
-        product_sku: payload.product_sku,
-        product_name: payload.product_name,
-        order_code: payload.order_code,
-        source: 'manual',
-        approved_by: 'operator',
-        intent: payload.intent,
-        source_tags: buildKnowledgeTags(payload, state.lastResult)
+    const results = []
+    for (const channel of payload.channels) {
+      const channelPayload = { ...payload, channel }
+      const result = await chatApi('/api/chat/ai/knowledge', {
+        method: 'POST',
+        body: JSON.stringify({
+          question: channelPayload.question,
+          answer: channelPayload.answer,
+          question_type: channelPayload.question_type,
+          channel,
+          shop_id: channelPayload.shop_id,
+          product_sku: channelPayload.product_sku,
+          product_name: channelPayload.product_name,
+          order_code: channelPayload.order_code,
+          source: 'manual',
+          approved_by: 'operator',
+          intent: channelPayload.intent,
+          source_tags: buildKnowledgeTags(channelPayload, state.lastResult)
+        })
       })
-    })
-    setStatus('playgroundSaveStatus', `Đã lưu xong theo phạm vi: ${scopeLabel(payload)}.`, 'ok')
+      results.push({ channel, result })
+    }
+    setStatus('playgroundSaveStatus', `Đã lưu xong cho ${channelsLabel(payload.channels)} theo phạm vi: ${scopeLabel(payload)}.`, 'ok')
     setBadge('playgroundAnswerBadge', 'Đã dạy xong', 'ok')
     renderScopeSummary(payload)
     renderReasons(state.lastResult, payload)
-    toast('Đã dạy AI dùng luôn cho lần sau.')
+    toast(`Đã dạy AI cho ${results.length} kênh.`)
     await loadSettingsSummary()
     await loadRecentKnowledge()
   } catch (error) {
     setStatus('playgroundSaveStatus', `Không lưu được: ${error.message}`, 'warn')
+  } finally {
+    if (button) {
+      button.disabled = false
+      button.textContent = originalText
+    }
   }
 }
 
 async function handleChannelChange() {
+  ensureChannelSelection()
   clearProductSelection()
   clearOrderSelection()
   $('playgroundShopId').value = ''
@@ -706,8 +797,10 @@ function bindEvents() {
     markResultStale()
   })
 
-  $('playgroundChannel')?.addEventListener('change', () => {
-    handleChannelChange().catch(() => null)
+  document.querySelectorAll('input[name="playgroundChannels"]').forEach(input => {
+    input.addEventListener('change', () => {
+      handleChannelChange().catch(() => null)
+    })
   })
   $('playgroundShopId')?.addEventListener('input', markResultStale)
   $('playgroundQuestion')?.addEventListener('input', markResultStale)

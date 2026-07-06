@@ -76,7 +76,7 @@
 
   function friendlyErrorMessage(code) {
     const messages = {
-      dna_not_approved: 'Bản DNA chưa được duyệt nên không thể nhận.',
+      dna_not_approved: 'Bản DNA chưa được ImageFlow xác nhận nên không thể nhận.',
       sku_model_required: 'Cần nhập đủ SKU và mẫu.',
       sku_model_version_required: 'Cần đủ SKU, mẫu và phiên bản DNA.',
       sku_model_conflict: 'SKU này đang có xung đột mẫu ở cùng phiên bản.',
@@ -85,10 +85,10 @@
       knowledge_type_invalid: 'Loại nội dung chưa hợp lệ.'
       ,
       approved_verbatim_type_not_supported: 'Chỉ phần lắp đặt hoặc sơ đồ đấu nối mới được giữ nguyên văn.',
-      knowledge_state_not_editable: 'Chỉ nháp mới được chỉnh sửa.',
+      knowledge_state_not_editable: 'Thông tin đã đồng bộ chỉ sửa ở ImageFlow rồi đồng bộ lại.',
       knowledge_state_conflict: 'Trạng thái hiện tại chưa cho phép thao tác này.',
       knowledge_not_found: 'Không tìm thấy nội dung cần xử lý.',
-      visual_dna_not_found: 'Chưa có DNA hình ảnh đã duyệt cho SKU/mẫu này.',
+      visual_dna_not_found: 'Chưa có DNA hình ảnh đã đồng bộ cho SKU/mẫu này.',
       source_uri_or_file_key_required: 'Cần dán link ảnh hoặc chọn file từ máy.',
       source_type_invalid: 'Loại ảnh hướng dẫn chưa hợp lệ.',
       source_status_invalid: 'Trạng thái ảnh hướng dẫn chưa hợp lệ.',
@@ -98,7 +98,7 @@
       source_storage_unavailable: 'Kho ảnh đang tạm thời chưa sẵn sàng.',
       source_upload_form_invalid: 'Không đọc được file đã chọn. Vui lòng chọn lại.',
       knowledge_source_not_found: 'Không tìm thấy ảnh hướng dẫn cần xử lý.',
-      source_review_status_invalid: 'Trạng thái duyệt ảnh chưa hợp lệ.',
+      source_review_status_invalid: 'Trạng thái ảnh chưa hợp lệ.',
       source_review_state_conflict: 'Ảnh này đã được xử lý nên không thể đổi theo thao tác hiện tại.'
     }
     return messages[code] || ''

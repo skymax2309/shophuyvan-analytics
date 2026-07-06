@@ -10,7 +10,7 @@
   <link rel="apple-touch-icon" href="../icons/shophuyvan-icon.svg">
   <link rel="stylesheet" href="../css/theme/shophuyvan-design-tokens.css?v=ui-phase0-20260628">
   <link rel="stylesheet" href="../css/theme/shv-workspace-shell.css?v=workspace-shell-20260628b">
-  <link rel="stylesheet" href="../css/features/chat-ai-playground/chat-ai-playground.css?v=chat-ai-playground-20260706a">
+  <link rel="stylesheet" href="../css/features/chat-ai-playground/chat-ai-playground.css?v=chat-ai-playground-multichannel-20260706a">
   <script>
     window.SHOPHUYVAN_CHAT_API_BASE = 'https://shophuyvan-chat-api.zacha030596.workers.dev'
     window.SHOPHUYVAN_CORE_API_BASE = window.SHV_API || 'https://huyvan-worker-api.nghiemchihuy.workers.dev'
@@ -59,16 +59,17 @@
             </label>
 
             <div class="playground-form-grid">
-              <label class="playground-field">
-                <span>Kênh chat</span>
-                <select id="playgroundChannel">
-                  <option value="shopee">Shopee</option>
-                  <option value="lazada">Lazada</option>
-                  <option value="tiktok">TikTok</option>
-                  <option value="zalo">Zalo</option>
-                  <option value="facebook">Facebook</option>
-                </select>
-              </label>
+              <fieldset class="playground-field playground-channel-field">
+                <legend>Kênh chat</legend>
+                <div id="playgroundChannelGroup" class="playground-channel-group">
+                  <label><input type="checkbox" name="playgroundChannels" value="shopee" checked><span>Shopee</span></label>
+                  <label><input type="checkbox" name="playgroundChannels" value="lazada"><span>Lazada</span></label>
+                  <label><input type="checkbox" name="playgroundChannels" value="tiktok"><span>TikTok</span></label>
+                  <label><input type="checkbox" name="playgroundChannels" value="zalo"><span>Zalo</span></label>
+                  <label><input type="checkbox" name="playgroundChannels" value="facebook"><span>Facebook</span></label>
+                </div>
+                <small class="playground-field-note">Một câu FAQ chung có thể lưu cho nhiều kênh cùng lúc.</small>
+              </fieldset>
             </div>
 
             <section class="playground-type-card" aria-label="Loại câu hỏi">
@@ -199,6 +200,6 @@
   <div id="playgroundToast" class="playground-toast" hidden></div>
 
   <script src="/layout/shell-loader.js" defer></script>
-  <script type="module" src="../js/features/chat-ai-playground/chat-ai-playground.js?v=chat-ai-playground-20260706a"></script>
+  <script type="module" src="../js/features/chat-ai-playground/chat-ai-playground.js?v=chat-ai-playground-multichannel-20260706a"></script>
 </body>
 </html>

@@ -29,6 +29,10 @@
     return document.body?.dataset.pkOps === 'true'
   }
 
+  function productTruthReadOnly() {
+    return document.body?.dataset.pkMode === 'product-truth' && !opsEnabled()
+  }
+
   function esc(value) {
     return String(value ?? '')
       .replaceAll('&', '&amp;')
@@ -36,6 +40,21 @@
       .replaceAll('>', '&gt;')
       .replaceAll('"', '&quot;')
       .replaceAll("'", '&#039;')
+  }
+
+  function hasBrokenDisplayText(value) {
+    const text = String(value ?? '').trim()
+    if (!text) return false
+    return text.includes('\uFFFD') || /\?{2,}/.test(text)
+  }
+
+  function knowledgeDisplayTitle(row = {}) {
+    const title = String(row.title ?? '').trim()
+    if (title && !hasBrokenDisplayText(title)) return title
+
+    const typeText = metaHelper?.typeLabel(row.knowledge_type) || 'Thông tin sản phẩm'
+    const parts = [row.sku, row.model_key].map(value => String(value ?? '').trim()).filter(Boolean)
+    return parts.length ? `${typeText} - ${parts.join(' - ')}` : typeText
   }
 
   function toast(message, isError = false) {
@@ -87,7 +106,7 @@
     el.innerHTML = lineageHelper?.helpHtml(row, fallback) || fallback
   }
 
-  function setEditingBadge(status, fallbackText = 'Nháp') {
+  function setEditingBadge(status, fallbackText = 'Chưa chọn sản phẩm') {
     const el = qs('#pkEditingBadge')
     if (!el) return
     if (!status) {
@@ -112,11 +131,12 @@
   function queueItem(row) {
     const lineage = lineageHelper?.queueMeta(row) || 'Chưa gắn DNA'
     const productMeta = `SKU ${esc(row.sku)} · Mẫu ${esc(row.model_key || 'chưa đặt')}`
-    const queueMeta = opsEnabled() ? `${productMeta} · ${esc(lineage)}` : productMeta
+    const sourceMeta = row.source_dna_version ? ` · ImageFlow ${esc(row.source_dna_version)}` : ''
+    const queueMeta = opsEnabled() ? `${productMeta} · ${esc(lineage)}` : `${productMeta}${sourceMeta}`
     return `
       <article class="pk-row">
         <div class="pk-row-title">
-          <b>${esc(row.title || metaHelper?.typeLabel(row.knowledge_type) || 'Nội dung sản phẩm')}</b>
+          <b>${esc(knowledgeDisplayTitle(row))}</b>
           <span>${queueMeta}</span>
         </div>
         <div>${metaHelper?.knowledgeBadge(row.approval_status) || ''}</div>
@@ -127,7 +147,7 @@
 
   async function loadQueue() {
     const box = qs('#pkQueue')
-    box.innerHTML = '<div class="pk-loading">Đang tải danh sách cần xử lý...</div>'
+    box.innerHTML = '<div class="pk-loading">Đang tải thông tin đã đồng bộ từ ImageFlow...</div>'
     const params = new URLSearchParams()
     params.set('status', qs('#pkStatusFilter').value)
     const sku = qs('#pkSkuFilter').value.trim()
@@ -140,7 +160,7 @@
       const data = await api(`/api/product-core/knowledge?${params.toString()}`)
       fillSummary(data.summary || {})
       const rows = data.knowledge || []
-      box.innerHTML = rows.length ? rows.map(queueItem).join('') : '<div class="pk-empty">Chưa có nội dung phù hợp bộ lọc này.</div>'
+      box.innerHTML = rows.length ? rows.map(queueItem).join('') : '<div class="pk-empty">Chưa có thông tin sản phẩm nào phù hợp bộ lọc này. Tạo hoặc đồng bộ nội dung nguồn trong ImageFlow.</div>'
     } catch (err) {
       box.innerHTML = `<div class="pk-error">${esc(err.message)}</div>`
     }
@@ -154,10 +174,42 @@
   function imageflowLink(row = {}) {
     const url = new URL(IMAGEFLOW_URL)
     url.searchParams.set('from', 'shv-product-knowledge')
+    if (row.id) url.searchParams.set('knowledge_id', row.id)
+    if (row.sku) url.searchParams.set('sku', row.sku)
+    if (row.model_key) url.searchParams.set('model', row.model_key)
     if (row.candidate_id) url.searchParams.set('case', row.candidate_id)
     if (row.extracted_sku) url.searchParams.set('sku', row.extracted_sku)
     if (row.extracted_model) url.searchParams.set('model', row.extracted_model)
     return url.toString()
+  }
+
+  function openImageFlowForCurrent() {
+    const row = state.activeKnowledge || {
+      sku: qs('#pkSkuInput')?.value?.trim() || qs('#pkSkuFilter')?.value?.trim(),
+      model_key: qs('#pkModelInput')?.value?.trim() || qs('#pkModelFilter')?.value?.trim()
+    }
+    window.open(imageflowLink(row), '_blank', 'noopener')
+  }
+
+  function lockProductTruthForm() {
+    if (!productTruthReadOnly()) return
+    const form = qs('#pkForm')
+    if (!form) return
+    form.querySelectorAll('input, textarea').forEach(input => {
+      input.readOnly = true
+      input.setAttribute('aria-readonly', 'true')
+    })
+    form.querySelectorAll('select, input[type="checkbox"]').forEach(input => {
+      input.disabled = true
+    })
+    ;['#pkSaveBtn', '#pkSubmitBtn', '#pkApproveBtn', '#pkRejectBtn'].forEach(selector => {
+      const button = qs(selector)
+      if (button) {
+        button.hidden = true
+        button.setAttribute('aria-hidden', 'true')
+        button.disabled = true
+      }
+    })
   }
 
   function caseImages(row = {}) {
@@ -216,7 +268,7 @@
         <div class="pk-source-link">
           ${href ? `<a class="pk-btn secondary" href="${esc(href)}" target="_blank" rel="noopener">Mở ảnh</a>` : '<span>Chưa có link</span>'}
           ${canReview ? `
-            <button class="pk-btn good" type="button" data-pk-source-id="${esc(row.id)}" data-pk-source-status="approved">Duyệt ảnh</button>
+            <button class="pk-btn good" type="button" data-pk-source-id="${esc(row.id)}" data-pk-source-status="approved">Dùng ảnh</button>
             <button class="pk-btn danger" type="button" data-pk-source-id="${esc(row.id)}" data-pk-source-status="rejected">Không dùng</button>
           ` : ''}
         </div>
@@ -232,7 +284,7 @@
       return
     }
     if (!state.activeId) {
-      box.textContent = 'Lưu nháp tri thức trước khi gắn ảnh.'
+      box.textContent = 'Chọn hoặc đồng bộ thông tin sản phẩm trước khi gắn ảnh.'
       return
     }
     box.innerHTML = '<div class="pk-loading">Đang tải ảnh hướng dẫn...</div>'
@@ -342,7 +394,7 @@
     setEditingBadge(state.activeStatus)
     updateActionState()
     await loadQueue()
-    toast('Đã tự lưu nháp để tải ảnh hướng dẫn.')
+    toast('Đã giữ bản tạm để tải ảnh hướng dẫn.')
     return Boolean(state.activeId)
   }
 
@@ -366,7 +418,7 @@
       clearSourceFile()
       clearSourceForm()
       await loadSources()
-      toast('Đã tải ảnh hướng dẫn lên và chuyển sang chờ duyệt.')
+      toast('Đã tải ảnh hướng dẫn lên và đánh dấu cần kiểm tra.')
     } catch (err) {
       qs('#pkSourceUploadError').textContent = err.message
       toast(err.message, true)
@@ -385,17 +437,17 @@
         body: JSON.stringify({ source_status: sourceStatus })
       })
       await loadSources()
-      toast(sourceStatus === 'approved' ? 'Đã duyệt ảnh hướng dẫn.' : 'Đã đánh dấu không dùng ảnh này.')
+      toast(sourceStatus === 'approved' ? 'Đã đánh dấu dùng ảnh hướng dẫn.' : 'Đã đánh dấu không dùng ảnh này.')
     } catch (err) {
       toast(err.message, true)
     } finally {
-      setBusy(button, false, sourceStatus === 'approved' ? 'Duyệt ảnh' : 'Không dùng')
+      setBusy(button, false, sourceStatus === 'approved' ? 'Dùng ảnh' : 'Không dùng')
     }
   }
 
   async function saveSource() {
     if (!state.activeId) {
-      toast('Lưu nháp tri thức trước khi gắn ảnh hướng dẫn.', true)
+      toast('Chọn hoặc đồng bộ thông tin sản phẩm trước khi gắn ảnh hướng dẫn.', true)
       return
     }
     const button = qs('#pkSourceSaveBtn')
@@ -451,12 +503,12 @@
   function setForm(row = {}) {
     const bundleFacts = bundleHelper?.fromKnowledgeRow(row) || null
     state.activeId = row.id || null
-    state.activeStatus = row.approval_status || 'draft'
+    state.activeStatus = row.approval_status || 'approved'
     state.activeKnowledge = row
     qs('#pkSkuInput').value = row.sku || qs('#pkSkuFilter').value.trim()
     qs('#pkModelInput').value = row.model_key || qs('#pkModelFilter').value.trim()
     qs('#pkTypeInput').value = row.knowledge_type || 'usage'
-    qs('#pkTitleInput').value = row.title || ''
+    qs('#pkTitleInput').value = productTruthReadOnly() ? knowledgeDisplayTitle(row) : (row.title || '')
     qs('#pkSummaryInput').value = row.summary || ''
     qs('#pkContentInput').value = row.content_text || contentTextFromJson(row.content_json)
     qs('#pkBundleIncludedInput').value = bundleFacts?.included_items?.join('\n') || ''
@@ -464,10 +516,11 @@
     qs('#pkBundleNoteInput').value = bundleFacts?.operator_note || ''
     qs('#pkVerbatimInput').checked = Boolean(row.approved_verbatim)
     qs('#pkRejectReasonInput').value = row.rejection_reason || ''
-    setEditingBadge(row.approval_status || 'draft')
+    setEditingBadge(row.approval_status || 'approved')
     updateActionState()
     setInlineHelp(row)
     clearSourceFile()
+    lockProductTruthForm()
     if (opsEnabled()) {
       loadSources()
       loadVisualForCurrent()
@@ -516,10 +569,13 @@
 
   function updateActionState() {
     if (!opsEnabled()) {
-      qs('#pkSaveBtn').disabled = false
-      qs('#pkSubmitBtn').disabled = true
-      qs('#pkApproveBtn').disabled = true
-      qs('#pkRejectBtn').disabled = true
+      const save = qs('#pkSaveBtn')
+      if (save) save.disabled = true
+      ;['#pkSubmitBtn', '#pkApproveBtn', '#pkRejectBtn'].forEach(selector => {
+        const button = qs(selector)
+        if (button) button.disabled = true
+      })
+      lockProductTruthForm()
       updateSourceUploadState()
       return
     }
@@ -544,6 +600,10 @@
 
   async function saveDraft(event) {
     event.preventDefault()
+    if (productTruthReadOnly()) {
+      toast('Kho tri thức chỉ xem dữ liệu đã đồng bộ. Muốn sửa, mở ImageFlow rồi đồng bộ lại.')
+      return
+    }
     const button = qs('#pkSaveBtn')
     setBusy(button, true)
     try {
@@ -553,11 +613,11 @@
         : await api('/api/product-core/knowledge', { method: 'POST', body: JSON.stringify(payload) })
       setForm(data.knowledge || {})
       await loadQueue()
-      toast('Đã lưu thông tin sản phẩm.')
+      toast('Đã cập nhật thông tin sản phẩm.')
     } catch (err) {
       toast(err.message, true)
     } finally {
-      setBusy(button, false, 'Lưu thông tin')
+      setBusy(button, false, 'Đồng bộ lại')
     }
   }
 
@@ -604,7 +664,7 @@
     const events = qs('#pkEventList')
     state.activeVisualId = null
     if (!sku || !model) {
-      card.textContent = 'Nhập SKU và mẫu để tải dữ liệu hình ảnh đã duyệt.'
+      card.textContent = 'Nhập SKU và mẫu để tải dữ liệu hình ảnh đã đồng bộ.'
       events.textContent = 'Chưa có bản DNA nào được chọn.'
       return
     }
@@ -619,7 +679,7 @@
           <div><span>Phiên bản</span><strong>${esc(row.dna_version)}</strong></div>
           <div><span>Trạng thái tri thức</span><strong>${row.knowledge_review_required ? 'Cần kiểm tra lại' : 'Đang ổn'}</strong></div>
           <div><span>Khớp với tri thức</span><strong>${esc(matchText)}</strong></div>
-          <div><span>Lần duyệt</span><strong>${esc(row.approved_at || row.updated_at || '')}</strong></div>
+          <div><span>Lần đồng bộ</span><strong>${esc(row.approved_at || row.updated_at || '')}</strong></div>
           <div><span>Ghi chú</span><strong>${esc(row.notes || 'Không có')}</strong></div>
         </div>
       `
@@ -647,6 +707,10 @@
   }
 
   function newDraft() {
+    if (productTruthReadOnly()) {
+      openImageFlowForCurrent()
+      return
+    }
     state.activeId = null
     state.activeStatus = 'draft'
     state.activeKnowledge = null
@@ -684,9 +748,9 @@
 
   document.addEventListener('DOMContentLoaded', () => {
     const ops = opsEnabled()
-    qs('#pkForm').addEventListener('submit', saveDraft)
-    qs('#pkRefreshBtn').addEventListener('click', loadQueue)
-    qs('#pkSearchBtn').addEventListener('click', loadQueue)
+    qs('#pkForm')?.addEventListener('submit', saveDraft)
+    qs('#pkRefreshBtn')?.addEventListener('click', loadQueue)
+    qs('#pkSearchBtn')?.addEventListener('click', loadQueue)
     if (ops) {
       qs('#pkRefreshBtn').addEventListener('click', loadUnmatchedQueue)
       qs('#pkVisualLookupBtn').addEventListener('click', loadVisualFromLookup)
@@ -700,19 +764,26 @@
         else clearSourceFile()
       })
     }
-    qs('#pkNewBtn').addEventListener('click', newDraft)
-    qs('#pkHeaderNewBtn').addEventListener('click', newDraft)
+    qs('#pkNewBtn')?.addEventListener('click', newDraft)
+    qs('#pkOpenImageFlowBtn')?.addEventListener('click', event => {
+      if (state.activeKnowledge || qs('#pkSkuFilter')?.value.trim() || qs('#pkModelFilter')?.value.trim()) {
+        event.preventDefault()
+        openImageFlowForCurrent()
+      }
+    })
+    qs('#pkHeaderNewBtn')?.addEventListener('click', newDraft)
     if (ops) {
-      qs('#pkSubmitBtn').addEventListener('click', () => runAction('submit-review', '#pkSubmitBtn', 'Đã gửi nội dung sang bước duyệt.'))
-      qs('#pkApproveBtn').addEventListener('click', () => runAction('approve', '#pkApproveBtn', 'Đã phê duyệt nội dung.'))
-      qs('#pkRejectBtn').addEventListener('click', () => runAction('reject', '#pkRejectBtn', 'Đã từ chối nội dung.'))
+      qs('#pkSubmitBtn').addEventListener('click', () => runAction('submit-review', '#pkSubmitBtn', 'Đã đánh dấu nội dung cần kiểm tra.'))
+      qs('#pkApproveBtn').addEventListener('click', () => runAction('approve', '#pkApproveBtn', 'Đã đánh dấu nội dung đang dùng.'))
+      qs('#pkRejectBtn').addEventListener('click', () => runAction('reject', '#pkRejectBtn', 'Đã đánh dấu nội dung không dùng.'))
     }
-    qs('#pkTypeInput').addEventListener('change', onTypeChange)
+    qs('#pkTypeInput')?.addEventListener('change', onTypeChange)
     if (ops) {
       qs('#pkSkuInput').addEventListener('change', loadVisualForCurrent)
       qs('#pkModelInput').addEventListener('change', loadVisualForCurrent)
     }
     onTypeChange()
+    lockProductTruthForm()
     updateActionState()
     setInlineHelp()
     loadQueue()

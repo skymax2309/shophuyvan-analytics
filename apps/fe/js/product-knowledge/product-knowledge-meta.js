@@ -10,10 +10,10 @@
   }
 
   const KNOWLEDGE_STATUS = {
-    draft: { text: 'Nháp', tone: 'muted' },
-    pending_review: { text: 'Chờ duyệt', tone: 'warn' },
-    approved: { text: 'Đã duyệt', tone: 'ok' },
-    rejected: { text: 'Bị từ chối', tone: 'bad' },
+    draft: { text: 'Chưa dùng', tone: 'muted' },
+    pending_review: { text: 'Cần kiểm tra', tone: 'warn' },
+    approved: { text: 'Đã đồng bộ', tone: 'ok' },
+    rejected: { text: 'Không dùng', tone: 'bad' },
     superseded: { text: 'Đã thay thế', tone: 'muted' }
   }
 
@@ -21,12 +21,12 @@
     visual_dna_synced: 'Đã đồng bộ DNA hình ảnh',
     visual_dna_sync_idempotent: 'Đã nhận lại bản không đổi',
     visual_dna_sync_conflict: 'Có xung đột khi đồng bộ',
-    visual_dna_sync_rejected: 'Từ chối bản chưa duyệt',
-    knowledge_created: 'Đã tạo nháp',
-    knowledge_updated: 'Đã cập nhật nháp',
-    knowledge_pending_review: 'Đã gửi duyệt',
-    knowledge_approved: 'Đã phê duyệt',
-    knowledge_rejected: 'Đã từ chối'
+    visual_dna_sync_rejected: 'Bản chưa được ImageFlow xác nhận',
+    knowledge_created: 'Đã nhận từ ImageFlow',
+    knowledge_updated: 'Đã cập nhật từ ImageFlow',
+    knowledge_pending_review: 'Cần kiểm tra lại',
+    knowledge_approved: 'Đã đồng bộ',
+    knowledge_rejected: 'Không dùng'
   }
 
   const UNMATCHED_STATUS = {
@@ -43,8 +43,8 @@
   }
 
   const SOURCE_STATUS = {
-    pending_review: { text: 'Chờ duyệt', tone: 'warn' },
-    approved: { text: 'Đã duyệt', tone: 'ok' },
+    pending_review: { text: 'Cần kiểm tra', tone: 'warn' },
+    approved: { text: 'Đã dùng', tone: 'ok' },
     active: { text: 'Đang lưu', tone: 'muted' },
     rejected: { text: 'Không dùng', tone: 'bad' }
   }
