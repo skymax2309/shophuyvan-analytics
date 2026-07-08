@@ -3,7 +3,8 @@ import {
   extractPdfText,
   autoDetectAndParse,
   parseTiktokReport,
-  reportNumberOrNull
+  reportNumberOrNull,
+  normalizeAccountOwnerName
 } from '../../handlers/report-parsers.js'
 import { calculateOperationCosts } from '../../core/operations/cost-core.js'
 import {
@@ -70,16 +71,35 @@ function reportMonthFromDate(value) {
   return /^\d{4}-\d{2}/.test(value || '') ? value.slice(0, 7) : ''
 }
 
+function reportCleanText(value) {
+  return String(value ?? '').replace(/\u00a0/g, ' ').replace(/\s+/g, ' ').trim()
+}
+
+function fallbackAccountOwnerName({ platform = '', shop = '' } = {}) {
+  const platformKey = reportCleanText(platform).toLowerCase()
+  const shopKey = reportCleanText(shop).toLowerCase()
+  if (platformKey === 'tiktok' && shopKey === '0909128999') return 'NGHIEM CHI HUY'
+  if (platformKey === 'lazada' && shopKey === 'kinhdoanhonlinegiasoc@gmail.com') return 'NGHIEM CHI HUY'
+  if (platformKey === 'shopee' && ['chihuy1984', 'chihuy2309', 'phambich2312'].includes(shopKey)) return 'NGHIEM CHI HUY'
+  return ''
+}
+
+function reportListParam(url, names = []) {
+  return names
+    .flatMap(name => url.searchParams.getAll(name))
+    .flatMap(value => String(value || '').split(','))
+    .map(value => value.trim())
+    .filter(Boolean)
+}
+
 function appendReportFilters(url, conds, params) {
   const month = url.searchParams.get('month') || ''
   const fromMonth = reportMonthFromDate(url.searchParams.get('from') || '')
   const toMonth = reportMonthFromDate(url.searchParams.get('to') || '')
   const platform = url.searchParams.get('platform') || ''
   const reportType = url.searchParams.get('type') || ''
-  const shopList = url.searchParams.getAll('shop')
-    .flatMap(value => String(value || '').split(','))
-    .map(value => value.trim())
-    .filter(Boolean)
+  const shopList = reportListParam(url, ['shop'])
+  const accountOwnerList = reportListParam(url, ['account_owner', 'owner'])
 
   if (month) {
     conds.push('report_month = ?')
@@ -111,6 +131,14 @@ function appendReportFilters(url, conds, params) {
   } else if (shopList.length > 1) {
     conds.push(`shop IN (${shopList.map(() => '?').join(',')})`)
     shopList.forEach(shop => params.push(shop))
+  }
+
+  if (accountOwnerList.length === 1) {
+    conds.push('account_owner_name = ?')
+    params.push(accountOwnerList[0])
+  } else if (accountOwnerList.length > 1) {
+    conds.push(`account_owner_name IN (${accountOwnerList.map(() => '?').join(',')})`)
+    accountOwnerList.forEach(owner => params.push(owner))
   }
 }
 
@@ -173,6 +201,18 @@ async function uploadReport(request, env, cors) {
     reportType
   })
 
+  const accountOwnerName = normalizeAccountOwnerName(
+    formData.get('account_owner_name')
+    || parsed.account_owner_name
+    || fallbackAccountOwnerName({ platform, shop })
+  )
+  const accountOwnerSource = accountOwnerName
+    ? reportCleanText(formData.get('account_owner_source') || parsed.account_owner_source || (parsed.account_owner_name ? 'pdf_text' : 'shop_mapping'))
+    : ''
+  const parsedForStorage = accountOwnerName
+    ? { ...parsed, account_owner_name: accountOwnerName, account_owner_source: accountOwnerSource }
+    : parsed
+
   await ensurePlatformReportStorageColumns(env)
   await env.DB.prepare(`
     INSERT INTO platform_reports
@@ -186,8 +226,8 @@ async function uploadReport(request, env, cors) {
        fee_affiliate, fee_piship_sfr, fee_handling, fee_ads, fee_total,
        compensation,
        tax_vat, tax_pit, tax_total,
-       total_payout, raw_data)
-    VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+       total_payout, account_owner_name, account_owner_source, raw_data)
+    VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
     ON CONFLICT(platform, report_month, file_name) DO UPDATE SET
       r2_key = excluded.r2_key,
       storage_provider = excluded.storage_provider,
@@ -221,6 +261,8 @@ async function uploadReport(request, env, cors) {
       tax_pit = excluded.tax_pit,
       tax_total = excluded.tax_total,
       total_payout = excluded.total_payout,
+      account_owner_name = excluded.account_owner_name,
+      account_owner_source = excluded.account_owner_source,
       raw_data = excluded.raw_data
   `).bind(
     platform,
@@ -260,7 +302,9 @@ async function uploadReport(request, env, cors) {
     reportNumberOrNull(parsed, 'tax_pit'),
     reportNumberOrNull(parsed, 'tax_total'),
     reportNumberOrNull(parsed, 'total_payout'),
-    JSON.stringify(parsed)
+    accountOwnerName,
+    accountOwnerSource,
+    JSON.stringify(parsedForStorage)
   ).run()
 
   if (platform === 'tiktok' && reportType === 'income' && parsedJson) {
@@ -273,11 +317,12 @@ async function uploadReport(request, env, cors) {
     storage_provider: storedFile.storage_provider,
     storage_key: storedFile.storage_key,
     report_month: reportMonth,
-    parsed
+    parsed: parsedForStorage
   }, { headers: cors })
 }
 
 async function getReportSummary(request, env, cors) {
+  await ensurePlatformReportStorageColumns(env)
   const url = new URL(request.url)
   const baseParams = []
   const baseConds = []

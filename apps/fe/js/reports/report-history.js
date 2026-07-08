@@ -71,6 +71,11 @@ function reportMoneySummary(row) {
   return `Doanh thu ${reportFmtMoney(row.gross_revenue)} · Về túi ${reportFmtMoney(row.total_payout)}`
 }
 
+function reportOwnerLabel(row) {
+  const owner = String(row?.account_owner_name || '').trim()
+  return owner ? `Người đứng tên: ${owner}` : 'Chưa có tên người đứng'
+}
+
 function reportSummaryCards(rows = []) {
   const totalFiles = rows.length
   const totalBytes = rows.reduce((sum, row) => sum + Number(row.file_size_bytes || 0), 0)
@@ -78,6 +83,7 @@ function reportSummaryCards(rows = []) {
     .filter(row => row.report_type === 'income')
     .reduce((sum, row) => sum + Number(row.total_payout || 0), 0)
   const shopeeRows = rows.filter(row => row.platform === 'shopee').length
+  const ownerCount = new Set(rows.map(row => String(row.account_owner_name || '').trim()).filter(Boolean)).size
 
   return [
     {
@@ -94,6 +100,11 @@ function reportSummaryCards(rows = []) {
       label: 'Tổng về túi',
       value: reportFmtMoney(totalIncome),
       note: 'Chỉ cộng các file doanh thu trong bộ lọc'
+    },
+    {
+      label: 'Người đứng tên',
+      value: ownerCount.toLocaleString('vi-VN'),
+      note: ownerCount ? 'Theo tên chủ tài khoản đã đọc từ file' : 'Chưa có dữ liệu người đứng tên'
     }
   ]
 }
@@ -138,17 +149,20 @@ function currentReportFilters() {
     month: document.getElementById('filterMonth')?.value || '',
     platform: document.getElementById('filterPlatform')?.value || '',
     shop: document.getElementById('filterShop')?.value || '',
-    type: document.getElementById('filterType')?.value || ''
+    type: document.getElementById('filterType')?.value || '',
+    accountOwner: document.getElementById('filterOwner')?.value || ''
   }
 }
 
 function resetReportFilters() {
   const platform = document.getElementById('filterPlatform')
   const shop = document.getElementById('filterShop')
+  const owner = document.getElementById('filterOwner')
   const month = document.getElementById('filterMonth')
   const type = document.getElementById('filterType')
   if (platform) platform.value = ''
   if (shop) shop.value = ''
+  if (owner) owner.value = ''
   if (month) month.value = ''
   if (type) type.value = ''
   if (typeof setActivePlatformButtons === 'function') setActivePlatformButtons('history', 'all')
@@ -165,6 +179,19 @@ async function onFilterPlatformChange() {
     refreshHistoryShopSelect()
   }
   loadHistory()
+}
+
+function refreshOwnerFilterOptions(rows = [], currentOwner = '') {
+  const select = document.getElementById('filterOwner')
+  if (!select) return
+  const owners = [...new Set(rows.map(row => String(row.account_owner_name || '').trim()).filter(Boolean))]
+    .sort((a, b) => a.localeCompare(b, 'vi'))
+  const current = currentOwner || select.value || ''
+  select.innerHTML = '<option value="">Tất cả người đứng tên</option>'
+    + owners.map(owner => `<option value="${reportEscapeHtml(owner)}" ${owner === current ? 'selected' : ''}>${reportEscapeHtml(owner)}</option>`).join('')
+  if (current && !owners.includes(current)) {
+    select.innerHTML += `<option value="${reportEscapeHtml(current)}" selected>${reportEscapeHtml(current)}</option>`
+  }
 }
 
 function renderHistoryRows(rows = []) {
@@ -207,7 +234,7 @@ function renderHistoryRows(rows = []) {
         </div>
         <div class="report-history-cell report-history-meta">
           <strong>${reportEscapeHtml(row.shop || 'Chưa gắn shop')}</strong>
-          <small>${reportEscapeHtml(row.storage_provider === 'r2' || row.r2_key ? 'Lưu trong kho báo cáo' : 'Chưa xác định nơi lưu')}</small>
+          <small>${reportEscapeHtml(reportOwnerLabel(row))}</small>
         </div>
         <div class="report-history-cell report-history-meta">${reportEscapeHtml(row.report_month || '—')}</div>
         <div class="report-history-cell">
@@ -245,6 +272,7 @@ async function loadHistory() {
   if (filters.shop) params.set('shop', filters.shop)
   if (filters.month) params.set('month', filters.month)
   if (filters.type) params.set('type', filters.type)
+  if (filters.accountOwner) params.set('account_owner', filters.accountOwner)
 
   const element = document.getElementById('historyList')
   if (element) {
@@ -253,6 +281,7 @@ async function loadHistory() {
 
   try {
     const rows = await fetch(`${API}/api/reports${params.toString() ? `?${params.toString()}` : ''}`).then(response => response.json())
+    refreshOwnerFilterOptions(rows, filters.accountOwner)
     const months = [...new Set(rows.map(row => row.report_month).filter(Boolean))].sort().reverse()
     const monthSelect = document.getElementById('filterMonth')
     if (monthSelect) {

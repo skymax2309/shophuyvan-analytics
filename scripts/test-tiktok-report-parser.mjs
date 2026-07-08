@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict'
 import {
+  detectAccountOwnerName,
   parseTiktokExpenseInvoice,
   parseTiktokReport,
   reportNumberOrNull
@@ -48,6 +49,8 @@ assert.deepEqual(parsed._missing_fields, ['fee_commission'])
 assert.equal(reportNumberOrNull(parsed, 'gross_revenue'), 0)
 assert.equal(reportNumberOrNull(parsed, 'fee_commission'), null)
 assert.equal(reportNumberOrNull({}, 'gross_revenue'), null)
+assert.equal(detectAccountOwnerName('Tên chủ tài khoản : NGHIEM CHI HUY\nTài khoản ngân hàng'), 'NGHIEM CHI HUY')
+assert.equal(detectAccountOwnerName('Tax Invoice\nClient Name: NGHIÊM CHÍ HUY\nTax Number: 079084002835'), 'NGHIEM CHI HUY')
 
 const emptyPdfForm = new FormData()
 emptyPdfForm.append('file', new File(['not a readable PDF'], 'tiktok-empty.pdf', {
@@ -62,5 +65,3 @@ const emptyPdfResponse = await uploadReport(new Request('https://worker.test/api
 }), {}, {})
 assert.equal(emptyPdfResponse.status, 422)
 assert.equal((await emptyPdfResponse.json()).error, 'pdf_text_missing')
-
-console.log('TikTok report parser tests passed')

@@ -42,6 +42,8 @@ export async function ensurePlatformReportStorageColumns(env) {
   await ensureColumn(env, 'platform_reports', 'storage_migrated_at', "TEXT DEFAULT ''")
   await ensureColumn(env, 'platform_reports', 'file_size_bytes', 'INTEGER DEFAULT 0')
   await ensureColumn(env, 'platform_reports', 'content_type', "TEXT DEFAULT ''")
+  await ensureColumn(env, 'platform_reports', 'account_owner_name', "TEXT DEFAULT ''")
+  await ensureColumn(env, 'platform_reports', 'account_owner_source', "TEXT DEFAULT ''")
 }
 
 export function normalizePlatformReportStorage(row = {}) {

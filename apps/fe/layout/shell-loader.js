@@ -30,7 +30,6 @@
     'chat-ai-playground': 'customer',
     'customer-database': 'customer',
     sku: 'product',
-    'import-sku-tool': 'product',
     'product-knowledge': 'product',
     'admin-storage': 'system',
     'admin-users': 'system',

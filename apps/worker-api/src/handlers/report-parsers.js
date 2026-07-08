@@ -110,35 +110,83 @@ function lastMoneyAfterLabel(text, label, windowSize = 260) {
   return values.length ? values[values.length - 1] : 0
 }
 
+function cleanReportText(value) {
+  return String(value ?? '').replace(/\u00a0/g, ' ').replace(/\s+/g, ' ').trim()
+}
+
+function normalizeAccountOwnerName(value) {
+  return cleanReportText(value)
+    .replace(/\s+(?:TP\.?\s*Hồ Chí Minh|Ho Chi Minh|Tel:|BANK:|Mã gian hàng:).*$/i, '')
+    .replace(/[.,;:\-\s]+$/g, '')
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/đ/g, 'd')
+    .replace(/Đ/g, 'D')
+    .toUpperCase()
+    .trim()
+}
+
+function detectAccountOwnerName(text = '') {
+  const source = String(text || '')
+  const patterns = [
+    /Tên chủ tài khoản\s*:?\s*([^\n\r]+)/i,
+    /Ten chu tai khoan\s*:?\s*([^\n\r]+)/i,
+    /Client Name\s*:?\s*([^\n\r]+)/i
+  ]
+  for (const pattern of patterns) {
+    const match = source.match(pattern)
+    const owner = normalizeAccountOwnerName(match?.[1] || '')
+    if (owner) return owner
+  }
+  return ''
+}
+
+function attachReportMetadata(parsed, text = '') {
+  if (!parsed || !Object.keys(parsed).length) return parsed
+  const owner = detectAccountOwnerName(text)
+  if (!owner) return parsed
+  return {
+    ...parsed,
+    account_owner_name: owner,
+    account_owner_source: 'pdf_text'
+  }
+}
+
 // ── Detect loại hóa đơn + parse tương ứng ────────────────────────────
 function autoDetectAndParse(text, platform, reportType) {
+  let parsed = {}
 
   // Shopee VAT Invoice (do Công ty TNHH Shopee xuất)
   if (text.includes("CÔNG TY TNHH SHOPEE") || text.includes("1K26TAC")) {
-    return parseShopeeExpenseInvoice(text)
+    parsed = parseShopeeExpenseInvoice(text)
+    return attachReportMetadata(parsed, text)
   }
   // Fallback theo reportType từ tên file (phi-dau-thau, phi-san, phi-rut-tien)
   if (reportType && reportType.startsWith("phi-") && platform === "shopee") {
-    return parseShopeeExpenseInvoice(text)
+    parsed = parseShopeeExpenseInvoice(text)
+    return attachReportMetadata(parsed, text)
   }
   // TikTok Tax Invoice
   if (text.includes("TIKTOK PTE") || text.includes("VNEC") || text.includes("Tokgistic")) {
-    return parseTiktokExpenseInvoice(text)
+    parsed = parseTiktokExpenseInvoice(text)
+    return attachReportMetadata(parsed, text)
   }
   // Lazada doanh thu — ưu tiên check report_type=income TRƯỚC
   // vì file doanh thu cũng chứa "VN33W4TIY8" (mã gian hàng)
   if (platform === "lazada" && reportType === "income") {
-    return parseLazadaReport(text)
+    parsed = parseLazadaReport(text)
+    return attachReportMetadata(parsed, text)
   }
   // Lazada hóa đơn chi phí / ADS
   if (text.includes("RECESS") || text.includes("VN33W4TIY8")) {
     const isAds = text.includes("Tài Trợ Hiển Thị") || text.includes("Tài trợ Hiển Thị") ||
                   text.includes("Sponsored") || text.includes("tài trợ hiển thị")
-    return parseLazadaExpenseInvoice(text, isAds)
+    parsed = parseLazadaExpenseInvoice(text, isAds)
+    return attachReportMetadata(parsed, text)
   }
   // Shopee doanh thu
-  if (platform === "shopee") return parseShopeeReport(text)
-  if (platform === "lazada") return parseLazadaReport(text)
+  if (platform === "shopee") return attachReportMetadata(parseShopeeReport(text), text)
+  if (platform === "lazada") return attachReportMetadata(parseLazadaReport(text), text)
   return {}
 }
 
@@ -419,4 +467,5 @@ function parseTiktokReport(data = {}) {
 export { detectReportMonth, extractPdfText, autoDetectAndParse,
          parseShopeeReport, parseLazadaReport, parseTiktokReport,
          parseShopeeExpenseInvoice, parseTiktokExpenseInvoice,
-         parseLazadaExpenseInvoice, findAmtLine, reportNumberOrNull }
+         parseLazadaExpenseInvoice, findAmtLine, reportNumberOrNull,
+         detectAccountOwnerName, normalizeAccountOwnerName }

@@ -8,6 +8,7 @@ import {
 import { writeJson } from './test-output.mjs'
 
 const storageObjects = new Map()
+const alterStatements = []
 
 const env = {
   DB: {
@@ -24,6 +25,9 @@ const env = {
           throw new Error(`Unexpected query: ${normalized}`)
         },
         async run() {
+          if (normalized.startsWith('ALTER TABLE platform_reports ADD COLUMN')) {
+            alterStatements.push(normalized)
+          }
           return { success: true }
         }
       }
@@ -63,6 +67,14 @@ const stored = await storePlatformReportFile(env, {
 
 assert.equal(stored.storage_provider, 'r2')
 assert.equal(stored.storage_key, '2026-06/Doanh Thu/Shopee/bao-cao.xlsx')
+assert.ok(
+  alterStatements.some(sql => sql.includes('account_owner_name')),
+  'platform_reports must have account_owner_name metadata column'
+)
+assert.ok(
+  alterStatements.some(sql => sql.includes('account_owner_source')),
+  'platform_reports must have account_owner_source metadata column'
+)
 
 const normalized = normalizePlatformReportStorage({
   file_name: 'bao-cao.xlsx',

@@ -83,7 +83,6 @@
     'import-orders.html': ['admin', 'manager', 'warehouse'],
     'cost-settings.html': ['admin'],
     'admin-purchase.html': ['admin', 'manager', 'warehouse'],
-    'import-sku-tool.html': ['admin', 'manager', 'warehouse'],
     'scan-qr.html': ['admin', 'manager', 'warehouse'],
     'cctv_packing.html': ['admin', 'manager', 'warehouse'],
     'dashboard_video.html': ['admin', 'manager', 'warehouse', 'reviewer'],
