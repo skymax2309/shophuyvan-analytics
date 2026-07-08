@@ -7,6 +7,16 @@ File nay chi giu trang thai dang song. Lich su chi tiet nam trong
 
 ## 1. Current Checkpoint
 
+- Product invoice menu entry restored 2026-07-08:
+  - Scope: Product Master navigation/UI only. Product/Invoice save logic, `/api/parse-invoice`, `/api/save-invoice`, `/api/invoices`, D1 schema, and marketplace endpoints were not changed.
+  - User issue: operator could not find the purchase invoice save area. Production check confirmed `#tab-invoice` existed and `/pages/admin-products.html#invoice` opened it, but Product sidebar had no visible invoice link.
+  - UI changed: `apps/fe/layout/sidebar.html` now adds `Hóa đơn nhập hàng` under Product, linking to `/pages/admin-products.html#invoice`; `apps/fe/layout/shell-loader.js` now supports hash-specific active state with `data-shell-hash="#invoice"` and refreshes sidebar active state on `hashchange`.
+  - Deploy: Static FE `shophuyvan-analytics` final version `92eb9c0a-e591-4e14-84ac-c03070c51c06`. Main Worker and Chat Worker were not deployed.
+  - Verification: asset readback confirms sidebar has `admin-products.html#invoice` and shell-loader uses `workspace-shell-20260708-invoice-menu`; production browser with `E:\codex-chrome-profiles\shophuyvan-test` verified desktop `1366x900`, tablet `820x1180`, and mobile `390x844`. Desktop clicks the link directly; tablet/mobile open the shell menu first, then click `Hóa đơn nhập hàng`; all land on `#invoice`, show `tab-invoice`, mark invoice link active, unmark base Product link, and have no horizontal overflow.
+  - Artifacts: `E:\shophuyvan-runtime\production-verify\20260708-invoice-entry-check\invoice-entry-check.json`, `E:\shophuyvan-runtime\production-verify\20260708-invoice-menu-92eb9c0a\invoice-menu-verify.json`, `E:\shophuyvan-runtime\production-verify\20260708-invoice-menu-92eb9c0a\invoice-menu-real-click-mobile-tablet.json`, screenshots in the same folder.
+  - Claude runtime review evidence: `runtime_route_used=/api/open-provider-runtime`, `account_id=account_1`, `cdp_port=9501`, bundle `E:\shophuyvan-runtime\claude-review\20260708-invoice-entry-menu\invoice-entry-menu-bundle.txt`, screenshots `default.png` and `invoice_hash.png`, response artifact `E:\shophuyvan-runtime\claude-review\20260708-invoice-entry-menu\claude-response.json`.
+  - Endpoint status: marketplace endpoint checked/used/permission/fallback = none; no shop API, Seller Center, live-write, or D1 cleanup. Existing dirty Worker/Core files `apps/worker-api/src/core/products/core-product-read-core.js` and `apps/worker-api/src/routes/core-data/index.js` were not touched.
+
 - Import SKU Shopee legacy page cleanup completed 2026-07-08:
   - Scope: Product/SKU UI cleanup only. Product/Warehouse Core remains the owner for product/SKU/import data; no Worker route, schema, marketplace endpoint, or live-write changed.
   - User request: remove the `Import SKU Shopee -> Analytics` screen if it is not important.

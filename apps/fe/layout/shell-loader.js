@@ -6,7 +6,7 @@
   if (!body || !mount) return;
 
   const pageId = body.dataset.shellPage || '';
-  const shellUrl = '/layout/sidebar.html?v=workspace-shell-20260703a';
+  const shellUrl = '/layout/sidebar.html?v=workspace-shell-20260708-invoice-menu';
   const shellSectionsByLane = {
     product: new Set(['operations', 'product', 'customer']),
     growth: new Set(['operations', 'growth', 'customer']),
@@ -126,15 +126,53 @@
       });
     }
 
-    document.querySelectorAll('.shv-shell-link').forEach((link) => {
-      const matchesPage = link.dataset.shellPage === pageId;
-      const matchesPath = pageId === '' && link.pathname === location.pathname;
-      if (matchesPage || matchesPath) {
-        link.classList.add('is-active');
-        link.setAttribute('aria-current', 'page');
-      } else {
-        link.removeAttribute('aria-current');
-      }
+    function normalizedHash(value) {
+      const hash = String(value || '').trim();
+      if (!hash) return '';
+      return hash.startsWith('#') ? hash : `#${hash}`;
+    }
+
+    const shellLinks = Array.from(document.querySelectorAll('.shv-shell-link'));
+
+    function refreshActiveLinks() {
+      const currentHash = normalizedHash(location.hash);
+      const currentPageLinks = shellLinks.filter((link) => link.dataset.shellPage === pageId);
+      const hasHashSpecificMatch = currentPageLinks.some((link) => {
+        const desiredHash = normalizedHash(link.dataset.shellHash || '');
+        return Boolean(desiredHash) && desiredHash === currentHash;
+      });
+
+      shellLinks.forEach((link) => {
+        const matchesPage = link.dataset.shellPage === pageId;
+        const matchesPath = pageId === '' && link.pathname === location.pathname;
+        const desiredHash = normalizedHash(link.dataset.shellHash || link.hash || '');
+        const hasHashRule = Boolean(desiredHash);
+        const isActive = matchesPage
+          ? (hasHashRule ? desiredHash === currentHash : !hasHashSpecificMatch)
+          : matchesPath;
+
+        link.classList.toggle('is-active', isActive);
+        if (isActive) {
+          link.setAttribute('aria-current', 'page');
+        } else {
+          link.removeAttribute('aria-current');
+        }
+      });
+    }
+
+    function refreshTreeActiveState() {
+      document.querySelectorAll('.shv-shell-tree').forEach((tree) => {
+        const treeName = tree.dataset.shellTree || '';
+        const hasActiveNode = Boolean(tree.querySelector('.shv-shell-link.is-active'));
+        const shouldOpen = hasActiveNode || readTreeState(treeName);
+        tree.classList.toggle('is-active-tree', hasActiveNode);
+        setTreeOpen(tree, shouldOpen);
+      });
+    }
+
+    refreshActiveLinks();
+
+    shellLinks.forEach((link) => {
       if (link.tagName === 'A' && link.hasAttribute('href')) {
         link.addEventListener('click', function closeOnNavigate() {
           setOpen(false);
@@ -154,6 +192,11 @@
         setTreeOpen(tree, nextOpen);
         if (treeName) writeTreeState(treeName, nextOpen);
       });
+    });
+
+    window.addEventListener('hashchange', function refreshShellHashState() {
+      refreshActiveLinks();
+      refreshTreeActiveState();
     });
 
     document.addEventListener('keydown', function handleEscape(event) {
