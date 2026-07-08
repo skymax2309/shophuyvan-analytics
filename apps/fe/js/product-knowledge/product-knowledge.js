@@ -14,7 +14,6 @@
     sourceFile: null,
     sourcePreviewUrl: ''
   }
-
   const SOURCE_FILE_MAX_BYTES = 10 * 1024 * 1024
   const SOURCE_FILE_TYPES = new Map([
     ['image/jpeg', new Set(['jpg', 'jpeg'])],
@@ -22,11 +21,9 @@
     ['image/webp', new Set(['webp'])],
     ['application/pdf', new Set(['pdf'])]
   ])
-
   function qs(selector) {
     return document.querySelector(selector)
   }
-
   function opsEnabled() {
     return document.body?.dataset.pkOps === 'true'
   }
@@ -139,14 +136,17 @@
     const productMeta = `SKU ${esc(row.sku)} · Mẫu ${esc(row.model_key || 'chưa đặt')}`
     const sourceMeta = row.source_dna_version ? ` · ImageFlow ${esc(row.source_dna_version)}` : ''
     const queueMeta = opsEnabled() ? `${productMeta} · ${esc(lineage)}` : `${productMeta}${sourceMeta}`
+    const badge = productTruthReadOnly()
+      ? statusHelper?.stateBadge(row, esc) || ''
+      : metaHelper?.knowledgeBadge(row.approval_status) || ''
     return `
       <article class="pk-row">
         <div class="pk-row-title">
           <b>${esc(knowledgeDisplayTitle(row))}</b>
           <span>${queueMeta}</span>
-          ${statusHelper?.queueStatusHtml(row, esc) || ''}
+          ${productTruthReadOnly() ? '' : statusHelper?.queueStatusHtml(row, esc) || ''}
         </div>
-        <div>${metaHelper?.knowledgeBadge(row.approval_status) || ''}</div>
+        <div>${badge}</div>
         <button class="pk-btn secondary" type="button" data-pk-open="${esc(row.id)}">Xem</button>
       </article>
     `
@@ -154,20 +154,35 @@
 
   async function loadQueue() {
     const box = qs('#pkQueue')
-    box.innerHTML = '<div class="pk-loading">Đang tải thông tin đã đồng bộ từ ImageFlow...</div>'
-    const params = new URLSearchParams()
-    params.set('status', qs('#pkStatusFilter').value)
+    box.innerHTML = '<div class="pk-loading">Đang tải dữ liệu ImageFlow...</div>'
+    const p = new URLSearchParams()
+    const status = qs('#pkStatusFilter').value || 'current'
+    const current = status === 'current'
+    if (current || status === 'stale') {
+      p.set('status', 'all')
+      p.set('canonical', '1')
+      p.set('source', 'imageflow')
+      if (current) {
+        p.set('stale', '0')
+        p.set('quality', 'usable')
+      } else {
+        p.set('attention', 'needs_resync')
+      }
+    } else {
+      p.set('status', status)
+      if (status !== 'all') p.set('canonical', '1')
+    }
     const sku = qs('#pkSkuFilter').value.trim()
     const model = qs('#pkModelFilter').value.trim()
     const stale = lineageHelper?.staleParam(qs('#pkStaleFilter')?.value)
-    if (sku) params.set('sku', sku)
-    if (model) params.set('model', model)
-    if (stale) params.set('stale', stale)
+    if (sku) p.set('sku', sku)
+    if (model) p.set('model', model)
+    if (stale && !current) p.set('stale', stale)
     try {
-      const data = await api(`/api/product-core/knowledge?${params.toString()}`)
+      const data = await api(`/api/product-core/knowledge?${p.toString()}`)
       fillSummary(data.summary || {})
       const rows = data.knowledge || []
-      box.innerHTML = rows.length ? rows.map(queueItem).join('') : '<div class="pk-empty">Chưa có thông tin sản phẩm nào phù hợp bộ lọc này. Tạo hoặc đồng bộ nội dung nguồn trong ImageFlow.</div>'
+      box.innerHTML = rows.length ? rows.map(queueItem).join('') : '<div class="pk-empty">Chưa có dữ liệu phù hợp. Tạo hoặc đồng bộ nguồn trong ImageFlow.</div>'
     } catch (err) {
       box.innerHTML = `<div class="pk-error">${esc(err.message)}</div>`
     }
@@ -252,9 +267,8 @@
 
   function sourceHref(row = {}) {
     const uri = String(row.source_uri || '').trim()
-    if (/^https?:\/\//i.test(uri)) return uri
     const fileKey = String(row.source_file_key || '').trim()
-    return fileKey ? `${API}/api/file/${encodeURIComponent(fileKey)}` : ''
+    return /^https?:\/\//i.test(uri) ? uri : fileKey ? `${API}/api/file/${encodeURIComponent(fileKey)}` : ''
   }
 
   function sourceItem(row = {}) {
@@ -327,8 +341,7 @@
   }
 
   function sourceFileSize(bytes) {
-    if (bytes < 1024 * 1024) return `${Math.max(1, Math.round(bytes / 1024))} KB`
-    return `${(bytes / (1024 * 1024)).toFixed(1)} MB`
+    return bytes < 1024 * 1024 ? `${Math.max(1, Math.round(bytes / 1024))} KB` : `${(bytes / (1024 * 1024)).toFixed(1)} MB`
   }
 
   function clearSourceFile() {
@@ -425,7 +438,7 @@
       clearSourceFile()
       clearSourceForm()
       await loadSources()
-      toast('Đã tải ảnh hướng dẫn lên và đánh dấu cần kiểm tra.')
+      toast('Đã tải ảnh hướng dẫn lên để đồng bộ lại.')
     } catch (err) {
       qs('#pkSourceUploadError').textContent = err.message
       toast(err.message, true)
@@ -733,7 +746,7 @@
     })
     qs('#pkHeaderNewBtn')?.addEventListener('click', newDraft)
     if (ops) {
-      qs('#pkSubmitBtn').addEventListener('click', () => runAction('submit-review', '#pkSubmitBtn', 'Đã đánh dấu nội dung cần kiểm tra.'))
+      qs('#pkSubmitBtn').addEventListener('click', () => runAction('submit-review', '#pkSubmitBtn', 'Đã đưa nội dung vào luồng đồng bộ lại.'))
       qs('#pkApproveBtn').addEventListener('click', () => runAction('approve', '#pkApproveBtn', 'Đã đánh dấu nội dung đang dùng.'))
       qs('#pkRejectBtn').addEventListener('click', () => runAction('reject', '#pkRejectBtn', 'Đã đánh dấu nội dung không dùng.'))
     }

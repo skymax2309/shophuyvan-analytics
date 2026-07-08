@@ -1,22 +1,17 @@
 import { API } from './oms-api.js';
-// Nạp linh kiện đã chia nhỏ
 import { fmt, fmtDate, showToast, copyText, closeModal } from '../utils/helpers.js';
-import { initOmsNotifications } from '../modules/oms-notifications.js';
-import { initLabelSettings, openLabelSettingsModal } from '../modules/oms-label-settings.js?v=label-capability-20260519c';
+import { initOmsNotifications } from '../modules/oms-notifications.js?v=oms-time-column-20260707b';
+import { initLabelSettings, openLabelSettingsModal } from '../modules/oms-label-settings.js?v=label-preview-drag-20260707d';
 import { initBotSettings, openBotSettingsModal, openManualBotRunModal } from '../modules/oms-bot-settings.js?v=oms-ops-settings-20260523c';
 import { openAdvancedApiFeatures as openAdvancedApiFeaturesModal } from '../modules/oms-api-advanced.js?v=review-batch-20260507';
 import { initLogisticsWatch, setLogisticsOrders } from '../modules/oms-logistics-watch.js?v=oms-ops-settings-20260523c';
-// BỔ SUNG CỤM MODULE POPUP NÀY
 import { initModals, renderPickListModal } from '../modules/oms-modals.js?v=oms-hotfix-20260521b';
-// THÊM DÒNG NÀY ĐỂ KÉO CÁC HÀM VẼ GIAO DIỆN VÀO:
-import { renderShippingStatus, renderTable, renderSummary, updateBadges, renderPagination, renderCachedBadgesIfAny } from '../modules/oms-render.js?v=oms-hotfix-20260521c';
+import { renderShippingStatus, renderTable, renderSummary, updateBadges, renderPagination, renderCachedBadgesIfAny } from '../modules/oms-render.js?v=oms-time-column-20260707b';
 
-// Kích hoạt cầu nối: Báo cho Popup biết dùng hàm loadOrders để tải lại bảng
 initModals(() => loadOrders(currentPage));
 initBotSettings();
 
 import { initActions } from '../modules/oms-actions.js?v=oms-toolbar-actions-20260521a';
-// Kích hoạt cầu nối Hành động
 initActions(
   (page) => loadOrders(page),
   () => currentPage,
@@ -25,10 +20,9 @@ initActions(
 );
 initLogisticsWatch();
 
-// ── STATE ───────────────────────────────────────────────────────────
 let currentPage    = 1
 let currentStatus  = 'ALL'
-let currentSubStatus = '' // 🌟 Thêm biến quản lý trạng thái phụ (shipping_status)
+let currentSubStatus = ''
 let currentType    = ''
 let currentPlatform= ''
 let omsCache       = []
@@ -43,7 +37,6 @@ const PAGE_SIZE_STORAGE_KEY = 'oms_page_size'
 const LAST_GOOD_ORDERS_STORAGE_KEY = 'oms_last_good_orders_state'
 const DEFAULT_PAGE_SIZE = 200
 const MAX_PAGE_SIZE = 500
-// Mặc định chỉ xem đơn hoàn gần đây để vận hành không bị ngập lịch sử cũ.
 const DEFAULT_RETURN_SCOPE = '30'
 
 function normalizePageSize(value) {
@@ -202,13 +195,11 @@ export function setPageSize(value) {
 }
 
 
-// ── DEBOUNCE ────────────────────────────────────────────────────────
 export function debounceLoad() {
   clearTimeout(debounceTimer)
   debounceTimer = setTimeout(() => loadOrders(1), 400)
 }
 
-// ── SIDEBAR SWITCH ──────────────────────────────────────────────────
 export function switchStatus(s) {
   const nextStatus = s === 'SHIPPED' ? 'SHIPPING' : s
   currentStatus   = nextStatus === currentStatus && nextStatus !== 'ALL' ? 'ALL' : nextStatus
@@ -242,7 +233,6 @@ export function switchPlatform(p) {
   if (currentPlatform) document.getElementById('tab-' + p)?.classList.add('active')
   else document.getElementById('tab-ALL')?.classList.add('active')
   
-  // 🌟 Liên hoàn cước: Lọc lại Dropdown Shop theo Sàn vừa chọn
   const platformSelect = document.getElementById('f_platform')
   if (platformSelect) platformSelect.value = currentPlatform
   setValue('f_shop', '')
@@ -255,23 +245,21 @@ export function switchPlatform(p) {
 }
 
 
-// ── LOAD ORDERS ─────────────────────────────────────────────────────
 export async function loadOrders(page = 1) {
   const requestSeq = ++ordersLoadSeq
   if (ordersLoadController) ordersLoadController.abort()
   ordersLoadController = new AbortController()
   currentPage = Math.max(parseInt(page, 10) || 1, 1)
   syncPageSizeSelect()
-  // Giữ popup phí đang pinned qua trạng thái loading tạm; sau render mới quyết định đóng/mở.
   window.__SHV_OMS_FEE_RENDERING = true
   if (!lastGoodOrdersState?.data?.length) {
     document.getElementById('omsTable').innerHTML =
-      `<tr><td colspan="9"><div class="empty-state"><div class="icon" style="font-size:28px;margin-bottom:8px">⏳</div><p>Đang tải...</p></div></td></tr>`
+      `<tr><td colspan="10"><div class="empty-state"><div class="icon" style="font-size:28px;margin-bottom:8px">⏳</div><p>Đang tải...</p></div></td></tr>`
   }
 
   const params = new URLSearchParams({ page: currentPage, limit: pageSize })
   const shop     = document.getElementById('f_shop')?.value || ''
-  const pltFilter= document.getElementById('f_platform')?.value || '' // Lấy giá trị Sàn
+  const pltFilter= document.getElementById('f_platform')?.value || ''
   const search   = (document.getElementById('f_search')?.value || '').trim()
   const carrier  = document.getElementById('f_carrier')?.value || ''
   const isExpress= !!document.getElementById('f_express')?.checked
@@ -284,14 +272,13 @@ export async function loadOrders(page = 1) {
   if (customerRisk) params.set('customer_risk', customerRisk)
   if (shop)      params.set('shop', shop)
   if (search)    params.set('search', search)
-  if (carrier)   params.set('carrier', carrier) // Truyền thẳng tham số carrier lên Server
+  if (carrier)   params.set('carrier', carrier)
   if (isExpress) params.set('express', '1')
   if (currentStatus && currentStatus !== 'ALL') params.set('oms_status', currentStatus)
-  if (currentSubStatus) params.set('shipping_status', currentSubStatus) // 🌟 Gửi trạng thái phụ lên Server
+  if (currentSubStatus) params.set('shipping_status', currentSubStatus)
   if (currentType)     params.set('order_type', currentType)
   if (returnFrom)      params.set('from', returnFrom)
   
-  // Nếu chọn Sàn ở Dropdown thì ưu tiên dùng nó
   if (pltFilter) {
       params.set('platform', pltFilter)
   } else if (currentPlatform) {
@@ -322,7 +309,6 @@ export async function loadOrders(page = 1) {
     rememberLastGoodOrdersState(nextState)
     hideOmsLoadBanner()
 
-    // Ném dữ liệu sang cho File oms-render.js vẽ; mọi số liệu vẫn đọc từ payload Core/API.
     renderOrdersFromState(nextState)
     const badgeParams = new URLSearchParams()
     if (shop) badgeParams.set('shop', shop)
@@ -339,7 +325,7 @@ export async function loadOrders(page = 1) {
     } else {
       window.__SHV_OMS_FEE_RENDERING = false
       document.getElementById('omsTable').innerHTML =
-        `<tr><td colspan="9"><div class="empty-state"><div class="icon">❌</div><p>Không tải được danh sách đơn.</p><button type="button" class="pag-btn" onclick="loadOrders(window.__SHV_OMS_RETRY_PAGE || 1)">Thử lại</button></div></td></tr>`
+        `<tr><td colspan="10"><div class="empty-state"><div class="icon">❌</div><p>Không tải được danh sách đơn.</p><button type="button" class="pag-btn" onclick="loadOrders(window.__SHV_OMS_RETRY_PAGE || 1)">Thử lại</button></div></td></tr>`
       showOmsLoadBanner('Không tải được danh sách đơn.', e.detail || e.message || '')
       window.syncOmsFeePopupAfterRender?.()
     }
@@ -353,7 +339,6 @@ export async function loadOrders(page = 1) {
 }
 
 
-// ── CHECK & GET IDS ──────────────────────────────────────────────────
 export function toggleAllCheck(checked) {
   document.querySelectorAll('.oms-chk').forEach(c => c.checked = checked);
   onCheck();
@@ -383,19 +368,16 @@ export function onCheck() {
 }
 
 
-// ── PICK LIST ────────────────────────────────────────────────────────
 export function showPickList() {
   const ids = getChecked();
   if (!ids.length) return;
   const selected = omsCache.filter(o => ids.includes(o.order_id));
   
-  // Ném toàn bộ dữ liệu thô sang file Modals để nó tự tính toán và vẽ Giao diện
   renderPickListModal(selected);
 }
 
 
 
-// ── SYNC (trigger Bot) ───────────────────────────────────────────────
 async function syncLazadaDeep(shopName = '') {
   const shopParam = shopName ? `&shop=${shopName}` : ''
 
@@ -437,7 +419,6 @@ async function rebuildCustomerRiskCache(platform = '', shop = '') {
   const params = new URLSearchParams()
   if (platform) params.set('platform', platform)
   if (shop) params.set('shop', shop)
-  // Phase 1 chỉ dựng hồ sơ cảnh báo từ dữ liệu D1, không tự chặn hoặc thao tác đơn.
   return fetch(API + '/api/customer-risk/rebuild' + (params.toString() ? `?${params}` : ''), { method: 'POST' })
     .then(r => r.json())
     .catch(error => ({ status: 'error', message: error.message }))
@@ -461,7 +442,6 @@ export async function refreshOrdersView() {
   }
 }
 
-// ── RESET FILTER ─────────────────────────────────────────────────────
 export async function resetFilter() {
   setValue('f_platform', '')
   setValue('f_shop', '')
@@ -485,7 +465,6 @@ export async function resetFilter() {
 }
 
 
-// ── LIÊN HOÀN SÀN -> SHOP ───────────────────────────────────────────
 let globalShopList = [];
 let lastCarrierRequest = 0;
 
@@ -624,21 +603,16 @@ export function openAdvancedApiFeatures() {
   openAdvancedApiFeaturesModal();
 }
 
-// Mở lại cổng xuất khẩu cho các file HTML gọi đến
 export { fmt, fmtDate, showToast, copyText, closeModal };
 
-// [CORE LOGIC] CHUYỂN ĐỔI TAB 2 TẦNG (TÍCH HỢP ĐỒNG BỘ DESKTOP & MOBILE)
 window.switchMainTab = function(mainStatus) {
     if (mainStatus === 'SHIPPED') mainStatus = 'SHIPPING';
-    console.log(`[OMS LOG] 👆 Chuyển Tab Tầng 1: ${mainStatus}`);
     currentStatus = mainStatus;
     syncReturnScopeVisibility();
-    currentSubStatus = ''; // 🌟 Reset tab phụ mỗi khi chuyển tab chính
+    currentSubStatus = '';
 
-    // Dọn dẹp Menu Cây trên Desktop
     document.querySelectorAll('.sidebar-sub-menu').forEach(el => el.remove());
 
-    // Cập nhật UI Tab Tầng 1
     document.querySelectorAll('.status-tab').forEach(t => t.classList.remove('active'));
     const activeTab = document.getElementById('tab-' + mainStatus);
     if(activeTab) activeTab.classList.add('active');
@@ -652,7 +626,6 @@ const subConfig = {
             { id: 'IN_CANCEL', label: 'Khách Yêu Cầu Hủy' },
             { id: 'ADVANCE_FULFILMENT', label: 'Gói Sẵn Giao Nhanh' }
         ],
-        // 🌟 Đã xóa sổ hoàn toàn menu con của SHIPPING, COMPLETED và CANCELLED cho sạch màn hình
         'RETURN': [
             { id: '', label: 'Tất Cả' },
             { id: 'RETURN_REFUND,TO_RETURN', label: 'Yêu Cầu Trả Hàng' },
@@ -664,10 +637,9 @@ const subConfig = {
         ]
     };
 
-    const subBar = document.getElementById('sub-tabs-bar'); // Vùng chứa Tầng 2 trên Mobile
+    const subBar = document.getElementById('sub-tabs-bar');
 
     if (subConfig[mainStatus]) {
-        // 1. Sinh Tầng 2 dạng "Thò Thụt" cho Máy tính
         if (activeTab) {
             const subMenu = document.createElement('div');
             subMenu.className = 'sidebar-sub-menu';
@@ -679,7 +651,6 @@ const subConfig = {
             activeTab.insertAdjacentElement('afterend', subMenu);
         }
 
-        // 2. Sinh Tầng 2 dạng "Thanh Vuốt Ngang" cho Điện thoại
         if (subBar) {
             subBar.classList.add('has-tabs');
             subBar.style.display = '';
@@ -688,7 +659,7 @@ const subConfig = {
             ).join('');
         }
 
-        currentSubStatus = subConfig[mainStatus][0].id; // 🌟 Gán vào biến phụ, KHÔNG ĐƯỢC GHI ĐÈ biến chính
+        currentSubStatus = subConfig[mainStatus][0].id;
     } else {
         if (subBar) {
             subBar.classList.remove('has-tabs');
@@ -700,9 +671,7 @@ const subConfig = {
 };
 
 window.switchSubTab = function(subStatus) {
-    console.log(`[OMS LOG] 👆 Chọn Tab con: ${subStatus}`);
-    currentSubStatus = subStatus; // 🌟 Gán vào biến phụ
-    // Đồng bộ highlight cho cả Desktop và Mobile cùng lúc
+    currentSubStatus = subStatus;
     document.querySelectorAll('.sub-tab').forEach(t => t.classList.remove('active'));
     document.querySelectorAll(`.sub-tab[data-sub="${subStatus}"]`).forEach(t => t.classList.add('active'));
     loadOrders(1);
@@ -758,7 +727,6 @@ export function startLiveDashboardRefresh() {
     }, 30000);
 }
 
-// ── INIT ─────────────────────────────────────────────────────────────
 function handleOrderPushMessage(message = {}) {
     if (!['order-push', 'open-order'].includes(message.type)) return;
     const data = message.data || message;
@@ -779,7 +747,6 @@ if ('serviceWorker' in navigator && !window.__omsOrderPushListenerReady) {
     navigator.serviceWorker.addEventListener('message', event => handleOrderPushMessage(event.data || {}));
 }
 
-// Giữ số liệu sidebar từ cache ngay lúc hard reload, trước khi API badges trả về.
 renderCachedBadgesIfAny()
 loadShopList()
 initLabelSettings()

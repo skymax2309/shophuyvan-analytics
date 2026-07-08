@@ -722,7 +722,8 @@ export function initOmsNotifications(options = {}) {
   refreshCurrentView = options.refreshCurrentView || null;
   registerOmsServiceWorker().catch(() => {});
   bindOmsServiceWorkerMessages();
-  if (settings.enabled && settings.browserEnabled && Notification.permission === 'granted' && !requiresStandaloneIosPush()) {
+  const notificationApi = typeof window !== 'undefined' && 'Notification' in window ? window.Notification : null;
+  if (settings.enabled && settings.browserEnabled && notificationApi?.permission === 'granted' && !requiresStandaloneIosPush()) {
     ensureOmsPushSubscription({ test: false }).catch(() => {});
   }
   renderControls();

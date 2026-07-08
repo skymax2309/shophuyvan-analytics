@@ -1,0 +1,71 @@
+.oms-time-cell {
+  align-items: flex-start;
+  color: var(--text);
+  display: grid;
+  gap: 6px;
+  min-width: 142px;
+  white-space: nowrap;
+}
+
+.oms-time-cell.is-empty {
+  color: var(--muted);
+  font-size: 12px;
+  font-weight: 700;
+}
+
+.oms-time-row {
+  display: grid;
+  gap: 2px;
+  justify-items: start;
+}
+
+.oms-time-label,
+.oms-time-relative {
+  color: var(--muted);
+  font-size: 10px;
+  font-weight: 700;
+  line-height: 1.15;
+}
+
+.oms-time-main {
+  align-items: center;
+  color: var(--text);
+  display: inline-flex;
+  font-family: "IBM Plex Mono", Consolas, monospace;
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  font-weight: 800;
+  gap: 4px;
+  line-height: 1.2;
+}
+
+.oms-time-row.is-deadline .oms-time-main,
+.oms-time-row.is-deadline .oms-time-relative {
+  color: var(--orange);
+}
+
+.oms-time-icon {
+  font-family: inherit;
+  font-size: 11px;
+}
+
+@media (max-width: 900px) {
+  body.shv-oms-workspace-page .oms-time-cell {
+    gap: 5px;
+    min-width: 0;
+    text-align: right;
+    white-space: normal;
+  }
+
+  body.shv-oms-workspace-page .oms-time-row {
+    justify-items: end;
+  }
+
+  body.shv-oms-workspace-page .oms-time-main {
+    font-size: 11px;
+  }
+
+  body.shv-oms-workspace-page .table-wrap tbody td[data-label="Thời gian"] {
+    align-items: flex-start;
+  }
+}

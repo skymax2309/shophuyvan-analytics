@@ -1,7 +1,24 @@
 import { API } from '../oms-dashboard/oms-api.js';
 import { showToast } from '../utils/helpers.js';
-import { createLabelVaultRenderers } from './oms-label-settings-render.js';
-import { bindLabelModalEvents } from './oms-label-settings-events.js';
+import { createLabelVaultRenderers } from './oms-label-settings-render.js?v=label-preview-drag-20260707d';
+import { bindLabelModalEvents } from './oms-label-settings-events.js?v=label-preview-drag-20260707d';
+import { readLabelJson, writeLabelJson } from './oms-label-storage.js?v=label-preview-drag-20260707d';
+import {
+  getCachedTemplate,
+  getCurrentTemplateShopId,
+  loadLabelTemplate,
+  normalizeTemplatePlatform,
+  normalizeTemplateShopId,
+  saveLabelTemplate,
+  templateScopeKey,
+  uploadLabelTemplateAsset
+} from './oms-label-template-store.js';
+import {
+  buildStoredLabelUrl,
+  canUseLabelAsPreview
+} from './oms-label-preview-source.js?v=label-preview-drag-20260707d';
+import { createLabelPreviewController } from './oms-label-preview-controller.js?v=label-preview-drag-20260707d';
+import { buildContentLines } from './oms-label-content-lines.js?v=label-preview-drag-20260707d';
 
 export const MM_TO_PT = 72 / 25.4;
 
@@ -36,15 +53,22 @@ const DEFAULT_SETTINGS = {
   widthMm: 105,
   heightMm: 148,
   marginMm: 2,
-  shopMarkEnabled: false,
-  shopMarkText: '',
-  markPosition: 'top-left',
   logoDataUrl: '',
   logoSizeMm: 14,
   logoPosition: 'top-left',
+  logoXPercent: null,
+  logoYPercent: null,
   cameraPromptEnabled: true,
   cameraPromptText: 'Quay video khi khui hàng để được hỗ trợ khiếu nại/đổi trả.',
+  cameraPosition: 'bottom-left',
+  cameraXPercent: null,
+  cameraYPercent: null,
+  cameraFontSize: 8,
   footerText: 'Hotline khiếu nại và đổi trả sản phẩm | 0909128999',
+  footerPosition: 'bottom-center',
+  footerXPercent: null,
+  footerYPercent: null,
+  footerFontSize: 8,
   overlayEnabled: true,
   showItemName: true,
   showProductName: true,
@@ -54,6 +78,9 @@ const DEFAULT_SETTINGS = {
   showTracking: true,
   showOrderId: false,
   itemTextSize: 0,
+  contentFontSize: 8,
+  contentXPercent: null,
+  contentYPercent: null,
   platformMarks: DEFAULT_PLATFORM_MARKS,
   templateCopies: []
 };
@@ -72,25 +99,11 @@ const labelVaultState = {
   previewSettings: null,
   previewSamples: {},
   previewLoading: {},
-  previewErrors: {}
+  previewErrors: {},
+  templateMeta: {},
+  templateLoading: false,
+  templateSaving: false
 };
-
-function readJson(key, fallback) {
-  try {
-    const raw = localStorage.getItem(key);
-    return raw ? JSON.parse(raw) : fallback;
-  } catch {
-    return fallback;
-  }
-}
-
-function writeJson(key, value) {
-  try {
-    localStorage.setItem(key, JSON.stringify(value));
-  } catch {
-    showToast('Logo hoặc cấu hình quá lớn, chưa lưu được vào trình duyệt.', 5000);
-  }
-}
 
 function normalizePlatformMarks(value = {}) {
   const result = {};
@@ -103,7 +116,6 @@ function normalizePlatformMarks(value = {}) {
   return result;
 }
 
-// Mẫu tuỳ chỉnh chỉ lưu phần định danh; nội dung chỉnh sửa vẫn dùng chung cấu hình tem để không bị lệch dữ liệu.
 function templateSectionById(id) {
   return TEMPLATE_SECTIONS.find(section => section.id === id) || null;
 }
@@ -131,13 +143,43 @@ function normalizeTemplateCopies(value = []) {
     .slice(0, 20);
 }
 
+function normalizeOptionalPercent(value, min = 2, max = 98) {
+  if (value === null || value === undefined || value === '') return null;
+  const number = Number(value);
+  if (!Number.isFinite(number)) return null;
+  return Math.min(max, Math.max(min, number));
+}
+
+function normalizeFullWidthLayerX(value) {
+  return normalizeOptionalPercent(value) === null ? null : 50;
+}
+
+function normalizeFullWidthLayerY(value) {
+  return normalizeOptionalPercent(value, 8, 94);
+}
+
+function normalizeFontSize(value, fallback = 8) {
+  const number = Number(value);
+  if (!Number.isFinite(number)) return fallback;
+  return Math.min(16, Math.max(6, number));
+}
+
 function normalizeSettings(value = {}) {
   return {
     ...DEFAULT_SETTINGS,
     ...value,
     overlayEnabled: value.overlayEnabled !== false,
-    shopMarkEnabled: false,
-    shopMarkText: '',
+    cameraXPercent: normalizeFullWidthLayerX(value.cameraXPercent),
+    cameraYPercent: normalizeFullWidthLayerY(value.cameraYPercent),
+    cameraFontSize: normalizeFontSize(value.cameraFontSize, DEFAULT_SETTINGS.cameraFontSize),
+    footerXPercent: normalizeFullWidthLayerX(value.footerXPercent),
+    footerYPercent: normalizeFullWidthLayerY(value.footerYPercent),
+    footerFontSize: normalizeFontSize(value.footerFontSize, DEFAULT_SETTINGS.footerFontSize),
+    logoXPercent: normalizeOptionalPercent(value.logoXPercent, 8, 92),
+    logoYPercent: normalizeOptionalPercent(value.logoYPercent, 8, 92),
+    contentFontSize: normalizeFontSize(value.contentFontSize, DEFAULT_SETTINGS.contentFontSize),
+    contentXPercent: normalizeFullWidthLayerX(value.contentXPercent),
+    contentYPercent: normalizeFullWidthLayerY(value.contentYPercent),
     platformMarks: normalizePlatformMarks(value.platformMarks || {}),
     templateCopies: normalizeTemplateCopies(value.templateCopies || [])
   };
@@ -161,56 +203,6 @@ function templateBaseId(id, settings = labelVaultState.previewSettings || getLab
 function templateCreatedAgo(section) {
   if (section.createdAgo) return section.createdAgo;
   return String(section.created || '').includes('09/05/26') ? '3 giờ trước' : 'một năm trước';
-}
-
-function templateCreatedNow() {
-  const now = new Date();
-  const pad = value => String(value).padStart(2, '0');
-  return `${pad(now.getHours())}:${pad(now.getMinutes())} - ${pad(now.getDate())}/${pad(now.getMonth() + 1)}/${String(now.getFullYear()).slice(-2)}`;
-}
-
-function addTemplateCopy(sourceSectionId) {
-  const current = readTemplateSettingsFromModal();
-  const baseId = templateBaseId(sourceSectionId, current);
-  const base = templateSectionById(baseId) || TEMPLATE_SECTIONS[1];
-  const copies = normalizeTemplateCopies(current.templateCopies);
-  const copyNumber = copies.filter(item => item.sourceSection === base.id).length + 1;
-  const copy = {
-    id: `custom_${Date.now()}_${base.id}`,
-    sourceSection: base.id,
-    type: base.type,
-    name: `${base.name} ${copyNumber + 1}`,
-    hint: `Bản sao từ ${base.name}`,
-    created: templateCreatedNow(),
-    createdAgo: 'vừa tạo',
-    isCustom: true
-  };
-  labelVaultState.previewSettings = normalizeSettings({
-    ...current,
-    templateCopies: [copy, ...copies]
-  });
-  labelVaultState.activeTemplateSection = copy.id;
-  renderLabelVaultPanel();
-  showToast('Đã thêm mẫu mới. Bấm Lưu mẫu in để giữ lại.', 4000);
-}
-
-function deleteTemplateSection(id) {
-  const current = readTemplateSettingsFromModal();
-  const copies = normalizeTemplateCopies(current.templateCopies);
-  const nextCopies = copies.filter(item => item.id !== id);
-  if (nextCopies.length === copies.length) {
-    showToast('Mẫu mặc định của OMS chưa xoá thật; có thể tắt từng phần trong setting.', 4500);
-    return;
-  }
-  labelVaultState.previewSettings = normalizeSettings({
-    ...current,
-    templateCopies: nextCopies
-  });
-  if (labelVaultState.activeTemplateSection === id) {
-    labelVaultState.activeTemplateSection = templateBaseId(id, current);
-  }
-  renderLabelVaultPanel();
-  showToast('Đã ẩn mẫu vừa tạo. Bấm Lưu mẫu in để giữ lại.', 4000);
 }
 
 function escapeHtml(value) {
@@ -253,7 +245,7 @@ function statusLabel(row) {
   const error = String(row?.error || '').trim();
   const mode = String(row?.label_download_mode || '').toLowerCase();
   if (canUseLabelAsPreview(row) && !error) return { text: 'Đã tải tem', cls: 'success' };
-  if (row?.storage_key && !canUseLabelAsPreview(row)) return { text: 'File tem không hợp lệ', cls: 'warning' };
+  if (row?.storage_key && !canUseLabelAsPreview(row)) return { text: 'Tem cần kiểm tra', cls: 'warning' };
   if (error && error !== 'not_found') return { text: 'Lỗi tải tem', cls: 'danger' };
   if (mode === 'manual_required' || row?.label_download_requires_manual) return { text: 'Cần làm thủ công', cls: 'warning' };
   if (mode === 'not_supported') return { text: 'Chưa hỗ trợ sàn/shop này', cls: 'warning' };
@@ -265,10 +257,30 @@ function normalizePlatform(value) {
   return String(value || '').trim().toLowerCase();
 }
 
+function currentTemplateScope() {
+  return {
+    platform: normalizeTemplatePlatform(labelVaultState.activePlatform || 'shopee'),
+    shopId: normalizeTemplateShopId(getCurrentTemplateShopId())
+  };
+}
+
+function activeTemplateScopeKey() {
+  const scope = currentTemplateScope();
+  return templateScopeKey(scope.platform, scope.shopId);
+}
+
+function activeTemplateMeta() {
+  return labelVaultState.templateMeta[activeTemplateScopeKey()] || {
+    ...currentTemplateScope(),
+    version: 0,
+    source: 'default'
+  };
+}
+
 function labelRefreshMode(row = {}) {
   const mode = String(row.label_download_mode || row.refresh_mode || '').toLowerCase();
   if (canUseLabelAsPreview(row) && !row.error) return { text: 'Đã tải tem', cls: 'api' };
-  if (row.storage_key && !canUseLabelAsPreview(row)) return { text: 'File tem không hợp lệ', cls: 'manual' };
+  if (row.storage_key && !canUseLabelAsPreview(row)) return { text: 'Tem cần kiểm tra', cls: 'manual' };
   if (row.error && row.error !== 'not_found') return { text: 'Lỗi tải tem', cls: 'manual' };
   if (canDownloadLabel(row)) return { text: 'Có thể tải tem', cls: 'api' };
   if (row.label_download_requires_manual || mode === 'manual_required') return { text: 'Cần làm thủ công', cls: 'manual' };
@@ -290,9 +302,9 @@ function labelBlockedReason(row = {}) {
   const reason = String(row.label_download_reason || '').trim();
   if (reason) return reason;
   const mode = String(row.label_download_mode || '').toLowerCase();
-  if (mode === 'manual_required' || row.label_download_requires_manual) return 'Shop/sàn này cần tải tem thủ công; OMS chưa bật helper tự tải.';
-  if (mode === 'not_supported') return 'Sàn/shop này chưa có đường tải tem read-only đã xác minh.';
-  return 'Shop/sàn chưa đủ điều kiện tải tem read-only.';
+  if (mode === 'manual_required' || row.label_download_requires_manual) return 'Shop/sàn này cần tải tem thủ công.';
+  if (mode === 'not_supported') return 'Shop/sàn này chưa bật tải tem tự động.';
+  return 'Shop/sàn chưa đủ điều kiện tải lại tem.';
 }
 
 function rowsForStatus(status = labelVaultState.loadedStatus || 'all') {
@@ -305,14 +317,20 @@ function selectedCountText() {
   return `${fmtNumber(labelVaultState.selected.size)} tem đã chọn`;
 }
 
-export function getLabelSettings() {
-  const current = readJson(SETTINGS_KEY, null);
-  if (current) return normalizeSettings(current);
-  return normalizeSettings(readJson(LEGACY_SETTINGS_KEY, DEFAULT_SETTINGS));
+export function getLabelSettings(platform = '', shopId = '') {
+  const current = readLabelJson(SETTINGS_KEY, null);
+  const base = normalizeSettings(current || readLabelJson(LEGACY_SETTINGS_KEY, DEFAULT_SETTINGS));
+  const scopedPlatform = platform ? normalizeTemplatePlatform(platform) : '';
+  if (!scopedPlatform) return base;
+  const scopedShopId = normalizeTemplateShopId(shopId || getCurrentTemplateShopId());
+  const cached = getCachedTemplate(scopedPlatform, scopedShopId);
+  return cached?.settings ? normalizeSettings({ ...base, ...cached.settings }) : base;
 }
 
 export function saveLabelSettings(settings) {
-  writeJson(SETTINGS_KEY, normalizeSettings(settings));
+  writeLabelJson(SETTINGS_KEY, normalizeSettings(settings), () => {
+    showToast('Logo hoặc cấu hình quá lớn, chưa lưu được vào trình duyệt.', 5000);
+  });
 }
 
 export function labelSizePoints(settings = getLabelSettings()) {
@@ -337,55 +355,55 @@ export function hasLabelOverlay(settings = getLabelSettings()) {
   return Boolean(
     normalized.logoDataUrl ||
     normalized.cameraPromptEnabled ||
-    normalized.footerText
+    normalized.footerText ||
+    normalized.contentXPercent !== null
   );
 }
 
-export function resolveLabelMark(order, settings = getLabelSettings()) {
-  const normalized = normalizeSettings(settings);
+export function resolveLabelMark(order, settings = null) {
   const platform = String(order?.platform || labelVaultState.activePlatform || '').toLowerCase();
+  const shopId = order?.shop || order?.shop_name || getCurrentTemplateShopId();
+  const normalized = normalizeSettings(settings || getLabelSettings(platform, shopId));
   const platformMark = normalized.platformMarks?.[platform] || {};
   if (!hasLabelOverlay(normalized)) return null;
   return {
-    // Không vẽ badge chữ shop/sàn lên tem vì phần này làm rối tem in thực tế.
     text: '',
     color: platformMark.color || '#3b82f6',
-    position: normalized.markPosition || 'top-left',
     logoDataUrl: normalized.logoDataUrl || '',
     logoPosition: normalized.logoPosition || 'top-left',
     logoSizeMm: Number(normalized.logoSizeMm || 14),
+    logoXPercent: normalized.logoXPercent,
+    logoYPercent: normalized.logoYPercent,
     cameraPromptEnabled: !!normalized.cameraPromptEnabled,
     cameraText: asciiMarkText(normalized.cameraPromptText || ''),
+    cameraPosition: normalized.cameraPosition || 'bottom-left',
+    cameraXPercent: normalized.cameraXPercent,
+    cameraYPercent: normalized.cameraYPercent,
+    cameraFontSize: normalized.cameraFontSize,
     footerText: asciiMarkText(normalized.footerText || ''),
-    watermark: asciiMarkText(platformMark.watermark || '')
+    footerPosition: normalized.footerPosition || 'bottom-center',
+    footerXPercent: normalized.footerXPercent,
+    footerYPercent: normalized.footerYPercent,
+    footerFontSize: normalized.footerFontSize,
+    contentXPercent: normalized.contentXPercent,
+    contentYPercent: normalized.contentYPercent,
+    contentFontSize: normalized.contentFontSize,
+    contentLines: buildContentLines(order, normalized, asciiMarkText)
   };
 }
 
 function buildLabelUrl(orderId, row = {}) {
-  const ext = String(row.storage_key || '').toLowerCase().endsWith('.html')
-    || String(row.content_type || '').toLowerCase().includes('html')
-    ? 'html'
-    : 'pdf';
-  return `${API}/api/label/${encodeURIComponent(orderId)}.${ext}`;
+  return buildStoredLabelUrl(API, orderId, row);
 }
 
-function canUseLabelAsPreview(row = {}) {
-  const key = String(row.storage_key || '').toLowerCase();
-  const contentType = String(row.content_type || '').toLowerCase();
-  if (!row.order_id || !row.storage_key || row.error) return false;
-  if (key.endsWith('.html') || key.endsWith('.htm') || contentType.includes('html')) return false;
-  return key.endsWith('.pdf') || contentType.includes('application/pdf');
-}
-
-function findLoadedPreviewLabel(platform) {
-  const key = normalizePlatform(platform);
-  return (labelVaultState.labels || []).find(row => normalizePlatform(row.platform) === key && canUseLabelAsPreview(row)) || null;
-}
-
-function previewLabelForPlatform(platform) {
-  const key = normalizePlatform(platform || labelVaultState.activePlatform);
-  return labelVaultState.previewSamples[key] || null;
-}
+const { previewLabelForPlatform, ensureRealLabelPreview } = createLabelPreviewController({
+  apiBase: API,
+  labelVaultState,
+  normalizePlatform,
+  platformLabel,
+  buildLabelUrl,
+  updateTemplatePreviewOnly
+});
 
 const { renderLabelVaultPanel, renderModalShell, renderTemplatePreview } = createLabelVaultRenderers({
   DEFAULT_PLATFORM_MARKS,
@@ -409,6 +427,8 @@ const { renderLabelVaultPanel, renderModalShell, renderTemplatePreview } = creat
   buildLabelUrl,
   previewLabelForPlatform,
   ensureRealLabelPreview,
+  currentTemplateScope,
+  activeTemplateMeta,
   getLabelSettings
 });
 
@@ -416,47 +436,6 @@ function updateTemplatePreviewOnly() {
   const preview = document.getElementById('labelTemplatePreview');
   if (!preview) return;
   preview.innerHTML = renderTemplatePreview(labelVaultState.previewSettings || getLabelSettings());
-}
-
-async function ensureRealLabelPreview(platform) {
-  const key = normalizePlatform(platform || labelVaultState.activePlatform || 'shopee');
-  if (!key || labelVaultState.previewSamples[key] || labelVaultState.previewLoading[key]) return;
-
-  labelVaultState.previewLoading[key] = true;
-  labelVaultState.previewErrors[key] = '';
-  updateTemplatePreviewOnly();
-  try {
-    const params = new URLSearchParams({ platform: key, status: 'ok', limit: '12' });
-    const response = await fetch(`${API}/api/labels/status?${params.toString()}`, { cache: 'no-store' });
-    const data = await response.json().catch(() => ({}));
-    if (!response.ok || data.error) throw new Error(data.error || 'Không lấy được tem thật để xem trước.');
-    const candidates = [
-      findLoadedPreviewLabel(key),
-      ...(Array.isArray(data.labels) ? data.labels : [])
-    ].filter(canUseLabelAsPreview);
-    const seen = new Set();
-    let sample = null;
-    for (const row of candidates) {
-      const rowKey = String(row.order_id || '');
-      if (!rowKey || seen.has(rowKey)) continue;
-      seen.add(rowKey);
-      const labelResponse = await fetch(buildLabelUrl(row.order_id, row), { cache: 'no-store' });
-      if (labelResponse.ok) {
-        sample = row;
-        break;
-      }
-    }
-    if (sample) {
-      labelVaultState.previewSamples[key] = sample;
-    } else {
-      labelVaultState.previewErrors[key] = `Chưa có file tem thật mở được cho ${platformLabel(key)} trong R2. Cần tải lại tem trước khi dùng làm mẫu.`;
-    }
-  } catch (error) {
-    labelVaultState.previewErrors[key] = error.message || 'Không lấy được tem thật để xem trước.';
-  } finally {
-    labelVaultState.previewLoading[key] = false;
-    updateTemplatePreviewOnly();
-  }
 }
 
 function openRawLabel(orderId, row = {}) {
@@ -480,7 +459,7 @@ function buildOrderMapForLabels(ids) {
 async function printLabelsWithOverlay(ids) {
   if (!ids.length) return showToast('Chưa chọn mã đơn để in lại.', 4000);
   try {
-    const { printBatchLabelsCore } = await import('./oms-pdf.js?v=label-capability-20260519c');
+    const { printBatchLabelsCore } = await import('./oms-pdf.js?v=label-preview-drag-20260707d');
     await printBatchLabelsCore(ids, buildOrderMapForLabels(ids));
   } catch (error) {
     showToast(error.message || 'Không in lại được tem từ kho.', 5000);
@@ -526,6 +505,87 @@ async function loadLabels(status = 'all') {
   }
 }
 
+async function loadTemplateForActiveScope({ quiet = false } = {}) {
+  const scope = currentTemplateScope();
+  const key = templateScopeKey(scope.platform, scope.shopId);
+  labelVaultState.templateLoading = true;
+  if (!quiet) renderLabelVaultPanel();
+  const base = getLabelSettings(scope.platform, scope.shopId);
+  try {
+    const result = await loadLabelTemplate(base, scope);
+    labelVaultState.previewSettings = normalizeSettings(result.settings);
+    labelVaultState.templateMeta[key] = result.meta;
+    if (result.meta?.error && !quiet) {
+      showToast('Chưa đọc được mẫu từ máy chủ, OMS đang dùng bản đã lưu trên máy này.', 4500);
+    }
+  } finally {
+    labelVaultState.templateLoading = false;
+    renderLabelVaultPanel();
+  }
+}
+
+async function switchTemplatePlatform(platform) {
+  labelVaultState.previewSettings = readTemplateSettingsFromModal();
+  labelVaultState.activePlatform = normalizeTemplatePlatform(platform);
+  labelVaultState.activeTemplateSection = 'watermark';
+  await loadTemplateForActiveScope();
+}
+
+async function saveTemplateSettings(settings) {
+  const scope = currentTemplateScope();
+  const meta = activeTemplateMeta();
+  labelVaultState.templateSaving = true;
+  renderLabelVaultPanel();
+  try {
+    const result = await saveLabelTemplate(settings, {
+      ...scope,
+      version: meta.version
+    });
+    labelVaultState.previewSettings = normalizeSettings(result.settings);
+    labelVaultState.templateMeta[templateScopeKey(scope.platform, scope.shopId)] = result.meta;
+    saveLabelSettings(result.settings);
+    showToast(result.meta?.source === 'local_cache'
+      ? 'Da luu tam mau tem tren may nay.'
+      : 'Da luu mau tem cho san/shop dang chon.', 4000);
+  } catch (error) {
+    if (error.status === 409) {
+      showToast('Mẫu tem đã được cập nhật ở nơi khác. OMS đã tải bản mới, hãy kiểm tra rồi lưu lại.', 6500);
+      if (error.payload?.template) {
+        labelVaultState.previewSettings = normalizeSettings(error.payload.template.settings || settings);
+        labelVaultState.templateMeta[templateScopeKey(scope.platform, scope.shopId)] = {
+          platform: scope.platform,
+          shop_id: scope.shopId,
+          version: Number(error.payload.template.version || 1),
+          updated_at: error.payload.template.updated_at || '',
+          source: 'server'
+        };
+      }
+    } else {
+      showToast(error.message || 'Chưa lưu được mẫu tem lên máy chủ.', 5500);
+    }
+  } finally {
+    labelVaultState.templateSaving = false;
+    renderLabelVaultPanel();
+  }
+}
+
+async function saveLogoAssetDataUrl(dataUrl) {
+  const scope = currentTemplateScope();
+  try {
+    return await uploadLabelTemplateAsset(dataUrl, scope, 'logo');
+  } catch {
+    return { data_url: dataUrl, asset_id: '' };
+  }
+}
+
+function readNumberInput(modal, selector, fallback) {
+  const input = modal.querySelector(selector);
+  if (!input) return fallback;
+  if (input.value === '') return null;
+  const number = Number(input.value);
+  return Number.isFinite(number) ? number : fallback;
+}
+
 function readTemplateSettingsFromModal() {
   const modal = document.getElementById('labelSettingsModal');
   const current = labelVaultState.previewSettings || getLabelSettings();
@@ -538,17 +598,24 @@ function readTemplateSettingsFromModal() {
     marginMm: Number(modal.querySelector('#labelMarginMm')?.value || current.marginMm || 0),
     overlayEnabled: current.overlayEnabled !== false,
     templateCopies: current.templateCopies || [],
-    shopMarkEnabled: false,
-    shopMarkText: '',
-    markPosition: current.markPosition || 'top-left',
     logoDataUrl: current.logoDataUrl || '',
     logoSizeMm: Number(modal.querySelector('#labelLogoSizeMm')?.value || current.logoSizeMm || 14),
     logoPosition: modal.querySelector('#labelLogoPosition')?.value || current.logoPosition || 'top-left',
+    logoXPercent: readNumberInput(modal, '#labelLogoXPercent', current.logoXPercent),
+    logoYPercent: readNumberInput(modal, '#labelLogoYPercent', current.logoYPercent),
     cameraPromptEnabled: modal.querySelector('#labelCameraPromptEnabled')
       ? !!modal.querySelector('#labelCameraPromptEnabled')?.checked
       : !!current.cameraPromptEnabled,
     cameraPromptText: modal.querySelector('#labelCameraPromptText')?.value || current.cameraPromptText || '',
+    cameraPosition: modal.querySelector('#labelCameraPosition')?.value || current.cameraPosition || 'bottom-left',
+    cameraXPercent: readNumberInput(modal, '#labelCameraXPercent', current.cameraXPercent),
+    cameraYPercent: readNumberInput(modal, '#labelCameraYPercent', current.cameraYPercent),
+    cameraFontSize: Number(modal.querySelector('#labelCameraFontSize')?.value || current.cameraFontSize || 8),
     footerText: modal.querySelector('#labelFooterText')?.value || current.footerText || '',
+    footerPosition: modal.querySelector('#labelFooterPosition')?.value || current.footerPosition || 'bottom-center',
+    footerXPercent: readNumberInput(modal, '#labelFooterXPercent', current.footerXPercent),
+    footerYPercent: readNumberInput(modal, '#labelFooterYPercent', current.footerYPercent),
+    footerFontSize: Number(modal.querySelector('#labelFooterFontSize')?.value || current.footerFontSize || 8),
     showItemName: modal.querySelector('#labelShowItemName')
       ? !!modal.querySelector('#labelShowItemName')?.checked
       : !!current.showItemName,
@@ -571,6 +638,9 @@ function readTemplateSettingsFromModal() {
       ? !!modal.querySelector('#labelShowOrderId')?.checked
       : !!current.showOrderId,
     itemTextSize: Number(modal.querySelector('#labelItemTextSize')?.value || current.itemTextSize || 0),
+    contentFontSize: Number(modal.querySelector('#labelContentFontSize')?.value || current.contentFontSize || 8),
+    contentXPercent: readNumberInput(modal, '#labelContentXPercent', current.contentXPercent),
+    contentYPercent: readNumberInput(modal, '#labelContentYPercent', current.contentYPercent),
     platformMarks: current.platformMarks || DEFAULT_PLATFORM_MARKS
   });
 }
@@ -591,6 +661,7 @@ function switchTab(tab) {
   if (tab === 'warehouse') loadLabels('all');
   if (tab === 'errors') loadLabels('error');
   if (tab === 'actions' && !labelVaultState.summary) loadLabels('all');
+  if (tab === 'template') loadTemplateForActiveScope({ quiet: true });
 }
 
 async function loadLabelRowsForIds(ids) {
@@ -617,7 +688,7 @@ async function loadLabelRowsForIds(ids) {
 async function refreshSelectedLabels(ids) {
   if (!ids.length) return showToast('Chưa chọn mã đơn để tải lại tem.', 4000);
   if (ids.length > 1) {
-    showToast('Chưa bật tải tem hàng loạt. Chỉ chọn 1 đơn có capability read-only để tải thủ công.', 6000);
+    showToast('Để tránh tải nhầm, hãy chỉ chọn 1 đơn để tải lại tem.', 6000);
     return;
   }
   const rows = await loadLabelRowsForIds(ids);
@@ -628,10 +699,10 @@ async function refreshSelectedLabels(ids) {
   }
   try {
     const data = await refreshLabel(row.order_id);
-    showToast(`Đã tải tem read-only cho ${row.order_id}: ${data.content_type || data.storage_key || 'OK'}`, 6000);
+    showToast(`Đã tải lại tem cho ${row.order_id}.`, 6000);
     loadLabels(labelVaultState.activeTab === 'errors' ? 'error' : 'all');
   } catch (error) {
-    showToast(error.message || 'Không tải được tem read-only.', 6000);
+    showToast(error.message || 'Không tải lại được tem.', 6000);
   }
 }
 
@@ -680,9 +751,9 @@ function ensureModal() {
     cleanOrderIds,
     readTemplateSettingsFromModal,
     normalizeSettings,
-    addTemplateCopy,
-    deleteTemplateSection,
-    saveLabelSettings,
+    saveTemplateSettings,
+    switchTemplatePlatform,
+    saveLogoAssetDataUrl,
     updatePreviewFromInputs
   });
   return modal;
@@ -690,7 +761,8 @@ function ensureModal() {
 
 export function openLabelSettingsModal() {
   const modal = ensureModal();
-  labelVaultState.previewSettings = getLabelSettings();
+  const scope = currentTemplateScope();
+  labelVaultState.previewSettings = getLabelSettings(scope.platform, scope.shopId);
   labelVaultState.message = '';
   modal.classList.add('open');
   switchTab(labelVaultState.activeTab || 'warehouse');

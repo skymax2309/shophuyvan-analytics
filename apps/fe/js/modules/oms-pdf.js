@@ -1,6 +1,6 @@
 import { API } from '../oms-dashboard/oms-api.js';
 import { showToast } from '../utils/helpers.js';
-import { getLabelSettings, hasLabelOverlay, labelSizePoints, resolveLabelMark } from './oms-label-settings.js?v=label-capability-20260519c';
+import { getLabelSettings, hasLabelOverlay, labelSizePoints, resolveLabelMark } from './oms-label-settings.js?v=label-preview-drag-20260707d';
 
 function getOrderMeta(orderMap, id) {
   if (!orderMap) return null;
@@ -71,6 +71,29 @@ function dataUrlToBytes(dataUrl = '') {
   return { mime: match[1].toLowerCase(), bytes };
 }
 
+function anchoredX(pageWidth, boxWidth, position, padding) {
+  const anchor = String(position || '').toLowerCase();
+  if (anchor.includes('right')) return pageWidth - boxWidth - padding;
+  if (anchor.includes('center')) return (pageWidth - boxWidth) / 2;
+  return padding;
+}
+
+function anchoredY(pageHeight, boxHeight, position, padding) {
+  return String(position || '').toLowerCase().includes('top')
+    ? pageHeight - boxHeight - padding
+    : padding;
+}
+
+function percentPosition(pageWidth, pageHeight, boxWidth, boxHeight, xPercent, yPercent, padding) {
+  const xValue = Number(xPercent);
+  const yValue = Number(yPercent);
+  if (!Number.isFinite(xValue) || !Number.isFinite(yValue)) return null;
+  return {
+    x: Math.min(pageWidth - boxWidth - padding, Math.max(padding, (pageWidth * xValue / 100) - (boxWidth / 2))),
+    y: Math.min(pageHeight - boxHeight - padding, Math.max(padding, pageHeight - (pageHeight * yValue / 100) - (boxHeight / 2)))
+  };
+}
+
 async function drawLogoMark(page, pdfDoc, mark, rgb) {
   const logo = dataUrlToBytes(mark?.logoDataUrl);
   if (!logo) return;
@@ -81,8 +104,9 @@ async function drawLogoMark(page, pdfDoc, mark, rgb) {
     const { width, height } = page.getSize();
     const padding = 5;
     const size = Math.max(10, Number(mark.logoSizeMm || 14) * 72 / 25.4);
-    const x = mark.logoPosition?.includes('right') ? width - size - padding : padding;
-    const y = mark.logoPosition?.includes('bottom') ? padding : height - size - padding;
+    const free = percentPosition(width, height, size, size, mark.logoXPercent, mark.logoYPercent, padding);
+    const x = free ? free.x : mark.logoPosition?.includes('right') ? width - size - padding : padding;
+    const y = free ? free.y : mark.logoPosition?.includes('bottom') ? padding : height - size - padding;
     page.drawRectangle({ x: x - 1, y: y - 1, width: size + 2, height: size + 2, color: rgb(1, 1, 1), opacity: 0.86 });
     page.drawImage(image, { x, y, width: size, height: size });
   } catch {
@@ -92,16 +116,22 @@ async function drawLogoMark(page, pdfDoc, mark, rgb) {
 
 function drawCameraPrompt(page, font, mark, rgb) {
   if (!font || !mark?.cameraPromptEnabled || !mark?.cameraText) return;
-  const { width } = page.getSize();
+  const { width, height } = page.getSize();
   const padding = 5;
   const boxHeight = 18;
   const boxWidth = Math.max(90, width - padding * 2);
-  const y = mark.footerText ? padding + 14 : padding;
+  const position = mark.cameraPosition || 'bottom-left';
+  const free = percentPosition(width, height, boxWidth, boxHeight, mark.cameraXPercent, mark.cameraYPercent, padding);
+  const x = free ? free.x : anchoredX(width, boxWidth, position, padding);
+  const y = free
+    ? free.y
+    : anchoredY(height, boxHeight, position, padding)
+      + (!String(position).includes('top') && mark.footerText ? 14 : 0);
   const colorParts = hexToRgb(mark.color);
   const color = rgb(colorParts.r, colorParts.g, colorParts.b);
   const text = String(mark.cameraText).slice(0, 84);
   page.drawRectangle({
-    x: padding,
+    x,
     y,
     width: boxWidth,
     height: boxHeight,
@@ -110,24 +140,63 @@ function drawCameraPrompt(page, font, mark, rgb) {
     borderColor: color,
     borderWidth: 0.7
   });
-  page.drawRectangle({ x: padding + 5, y: y + 5, width: 18, height: 9, color, opacity: 0.18, borderColor: color, borderWidth: 0.6 });
-  page.drawText('REC', { x: padding + 8, y: y + 7, size: 5, font, color });
-  page.drawText(text, { x: padding + 28, y: y + 6, size: 6, font, color: rgb(0.08, 0.10, 0.15) });
+  page.drawRectangle({ x: x + 5, y: y + 5, width: 18, height: 9, color, opacity: 0.18, borderColor: color, borderWidth: 0.6 });
+  const fontSize = Math.min(12, Math.max(4, Number(mark.cameraFontSize || 8) * 0.75));
+  page.drawText('REC', { x: x + 8, y: y + 7, size: Math.max(4, fontSize - 1), font, color });
+  page.drawText(text, { x: x + 28, y: y + 6, size: fontSize, font, color: rgb(0.08, 0.10, 0.15) });
 }
 
 function drawFooterMark(page, font, mark, rgb) {
   if (!font || !mark?.footerText) return;
-  const { width } = page.getSize();
+  const { width, height } = page.getSize();
   const padding = 5;
-  const y = padding;
-  page.drawRectangle({ x: padding, y, width: width - padding * 2, height: 10, color: rgb(0.04, 0.05, 0.07), opacity: 0.88 });
-  page.drawText(String(mark.footerText).slice(0, 96), { x: padding + 4, y: y + 2.8, size: 5.5, font, color: rgb(1, 1, 1) });
+  const boxWidth = width - padding * 2;
+  const boxHeight = 10;
+  const position = mark.footerPosition || 'bottom-center';
+  const free = percentPosition(width, height, boxWidth, boxHeight, mark.footerXPercent, mark.footerYPercent, padding);
+  const x = free ? free.x : anchoredX(width, boxWidth, position, padding);
+  const y = free ? free.y : anchoredY(height, boxHeight, position, padding);
+  page.drawRectangle({ x, y, width: boxWidth, height: boxHeight, color: rgb(0.04, 0.05, 0.07), opacity: 0.88 });
+  const fontSize = Math.min(12, Math.max(4, Number(mark.footerFontSize || 8) * 0.68));
+  page.drawText(String(mark.footerText).slice(0, 96), { x: x + 4, y: y + 2.8, size: fontSize, font, color: rgb(1, 1, 1) });
+}
+
+function drawContentMark(page, font, mark, rgb) {
+  if (!font || !mark?.contentLines?.length) return;
+  const { width, height } = page.getSize();
+  const padding = 5;
+  const fontSize = Math.min(13, Math.max(5, Number(mark.contentFontSize || 8) * 0.75));
+  const lines = mark.contentLines.slice(0, 4);
+  const boxWidth = Math.max(90, width - padding * 2);
+  const boxHeight = Math.max(16, lines.length * (fontSize + 2) + 8);
+  const free = percentPosition(width, height, boxWidth, boxHeight, mark.contentXPercent, mark.contentYPercent, padding);
+  if (!free) return;
+  page.drawRectangle({
+    x: free.x,
+    y: free.y,
+    width: boxWidth,
+    height: boxHeight,
+    color: rgb(1, 1, 1),
+    opacity: 0.92,
+    borderColor: rgb(0.10, 0.15, 0.25),
+    borderWidth: 0.45
+  });
+  lines.forEach((line, index) => {
+    page.drawText(String(line).slice(0, 86), {
+      x: free.x + 5,
+      y: free.y + boxHeight - 6 - ((index + 1) * (fontSize + 1)),
+      size: fontSize,
+      font,
+      color: rgb(0.06, 0.09, 0.16)
+    });
+  });
 }
 
 async function drawLabelMark(page, pdfDoc, font, mark, rgb) {
   if (!font || !mark) return;
   // Chỉ vẽ lớp ký hiệu phụ của shop; mã vạch/mã vận đơn gốc của sàn luôn giữ nguyên từ file tem đã lưu.
   await drawLogoMark(page, pdfDoc, mark, rgb);
+  drawContentMark(page, font, mark, rgb);
   // Không vẽ badge chữ shop/sàn vì phần này làm tem in rối và che nội dung sàn.
   drawCameraPrompt(page, font, mark, rgb);
   drawFooterMark(page, font, mark, rgb);
@@ -206,7 +275,6 @@ export async function printBatchLabelsCore(ids, orderMap = null) {
       } catch (error) {
         missingCount++;
         missingIds.push(id);
-        console.log('Lỗi gom PDF đơn: ' + id, error);
       }
     }
 

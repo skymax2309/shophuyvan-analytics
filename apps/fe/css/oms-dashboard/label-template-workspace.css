@@ -1,0 +1,546 @@
+body.shv-oms-workspace-page .label-settings-modal {
+  background: #0b1424;
+  border: 1px solid rgba(96, 165, 250, 0.2);
+  color: var(--shv-ws-text);
+}
+
+body.shv-oms-workspace-page #labelSettingsModal.modal-overlay {
+  z-index: 3600;
+}
+
+body.shv-oms-workspace-page #labelSettingsModal .label-settings-modal {
+  position: relative;
+  z-index: 1;
+}
+
+body.shv-oms-workspace-page .label-vault-modal .modal-header {
+  border-bottom-color: rgba(148, 163, 184, 0.18);
+}
+
+body.shv-oms-workspace-page .label-vault-modal .modal-title,
+body.shv-oms-workspace-page .label-template-head h3,
+body.shv-oms-workspace-page .label-template-editor h3,
+body.shv-oms-workspace-page .label-settings-section h3 {
+  color: var(--shv-ws-text);
+}
+
+body.shv-oms-workspace-page .label-vault-subtitle,
+body.shv-oms-workspace-page .label-template-head p,
+body.shv-oms-workspace-page .label-template-togglebar b {
+  color: var(--shv-ws-muted);
+}
+
+body.shv-oms-workspace-page .label-settings-body {
+  background: #07111f;
+  border: 1px solid rgba(148, 163, 184, 0.14);
+  max-height: min(72vh, 720px);
+}
+
+body.shv-oms-workspace-page .label-status-tabs button,
+body.shv-oms-workspace-page .label-vault-actionbar,
+body.shv-oms-workspace-page .label-vault-filters,
+body.shv-oms-workspace-page .label-vault-summary,
+body.shv-oms-workspace-page .label-vault-action-grid section {
+  background: rgba(15, 23, 42, 0.78);
+  border-color: rgba(148, 163, 184, 0.16);
+  color: #e5e7eb;
+}
+
+body.shv-oms-workspace-page .label-status-tabs button {
+  color: #cbd5e1;
+}
+
+body.shv-oms-workspace-page .label-status-tabs button.active {
+  background: rgba(37, 99, 235, 0.18);
+  border-color: rgba(96, 165, 250, 0.72);
+  color: #93c5fd;
+}
+
+body.shv-oms-workspace-page .label-vault-actionbar {
+  flex-wrap: wrap;
+}
+
+body.shv-oms-workspace-page .label-vault-actionbar a {
+  color: #a5b4fc;
+}
+
+body.shv-oms-workspace-page .label-vault-actionbar .btn-ghost,
+body.shv-oms-workspace-page .label-template-editor .btn-ghost,
+body.shv-oms-workspace-page .label-icon-btn,
+body.shv-oms-workspace-page .label-filter-btn,
+body.shv-oms-workspace-page .label-vault-row-actions button {
+  background: rgba(15, 23, 42, 0.92);
+  border-color: rgba(148, 163, 184, 0.22);
+  color: #cbd5e1;
+}
+
+body.shv-oms-workspace-page .label-vault-actionbar .btn-primary,
+body.shv-oms-workspace-page .label-vault-row-actions .btn-primary {
+  background: #3b82f6;
+  border-color: #3b82f6;
+  color: #fff;
+}
+
+body.shv-oms-workspace-page .label-vault-filters {
+  display: grid;
+}
+
+body.shv-oms-workspace-page .label-vault-filters .filter-input,
+body.shv-oms-workspace-page .label-vault-action-grid textarea {
+  background: rgba(15, 23, 42, 0.94);
+  border-color: rgba(148, 163, 184, 0.22);
+  color: #e5e7eb;
+}
+
+body.shv-oms-workspace-page .label-vault-filters .filter-input::placeholder,
+body.shv-oms-workspace-page .label-vault-action-grid textarea::placeholder {
+  color: #64748b;
+}
+
+body.shv-oms-workspace-page .label-vault-summary {
+  scrollbar-color: rgba(96, 165, 250, 0.45) transparent;
+}
+
+body.shv-oms-workspace-page .label-vault-summary span,
+body.shv-oms-workspace-page .label-vault-selected,
+body.shv-oms-workspace-page .label-vault-row span,
+body.shv-oms-workspace-page .label-vault-action-grid p,
+body.shv-oms-workspace-page .label-vault-action-grid li {
+  color: #94a3b8;
+}
+
+body.shv-oms-workspace-page .label-vault-summary b,
+body.shv-oms-workspace-page .label-vault-row b,
+body.shv-oms-workspace-page .label-vault-action-grid h3 {
+  color: #f8fafc;
+}
+
+body.shv-oms-workspace-page .label-vault-summary b.ok {
+  color: #22c55e;
+}
+
+body.shv-oms-workspace-page .label-vault-summary b.bad {
+  color: #fb7185;
+}
+
+body.shv-oms-workspace-page .label-vault-table {
+  background: rgba(2, 8, 23, 0.38);
+  border-color: rgba(148, 163, 184, 0.16);
+}
+
+body.shv-oms-workspace-page .label-vault-table-head {
+  background: rgba(15, 23, 42, 0.92);
+  color: #94a3b8;
+}
+
+body.shv-oms-workspace-page .label-vault-row {
+  background: rgba(15, 23, 42, 0.72);
+  border-top-color: rgba(148, 163, 184, 0.14);
+  color: #e5e7eb;
+}
+
+body.shv-oms-workspace-page .label-vault-row:hover {
+  background: rgba(37, 99, 235, 0.12);
+}
+
+body.shv-oms-workspace-page .label-vault-empty,
+body.shv-oms-workspace-page .label-vault-alert {
+  background: rgba(15, 23, 42, 0.78);
+  border-color: rgba(148, 163, 184, 0.16);
+  color: #cbd5e1;
+}
+
+body.shv-oms-workspace-page .label-vault-notice {
+  background: rgba(127, 29, 29, 0.22);
+  border-color: rgba(248, 113, 113, 0.34);
+  color: #fecdd3;
+}
+
+body.shv-oms-workspace-page .label-vault-notice button {
+  color: #fecdd3;
+}
+
+body.shv-oms-workspace-page .label-vault-tabs {
+  border-bottom-color: rgba(148, 163, 184, 0.18);
+}
+
+body.shv-oms-workspace-page .label-vault-tab {
+  color: #cbd5e1;
+}
+
+body.shv-oms-workspace-page .label-vault-tab.active {
+  background: #07111f;
+  border-color: rgba(59, 130, 246, 0.72);
+  border-bottom-color: #07111f;
+  color: #93c5fd;
+}
+
+body.shv-oms-workspace-page .label-template-layout {
+  align-items: stretch;
+  display: grid;
+  gap: 14px;
+  grid-template-columns: minmax(0, 1fr) minmax(300px, 0.36fr);
+}
+
+body.shv-oms-workspace-page .label-template-form,
+body.shv-oms-workspace-page .label-template-preview,
+body.shv-oms-workspace-page .label-template-editor {
+  background: rgba(15, 23, 42, 0.82);
+  border: 1px solid rgba(148, 163, 184, 0.14);
+  border-radius: 10px;
+}
+
+body.shv-oms-workspace-page .label-template-form {
+  display: grid;
+  gap: 12px;
+  padding: 12px;
+}
+
+body.shv-oms-workspace-page .label-template-togglebar {
+  justify-content: flex-start;
+  margin: 0;
+}
+
+body.shv-oms-workspace-page .label-template-head {
+  align-items: center;
+  gap: 10px;
+  margin: 0;
+}
+
+body.shv-oms-workspace-page .label-vault-platform-tabs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+body.shv-oms-workspace-page .label-vault-platform-tabs button {
+  background: rgba(15, 23, 42, 0.92);
+  border-color: rgba(148, 163, 184, 0.22);
+  border-radius: 9px;
+  color: #cbd5e1;
+}
+
+body.shv-oms-workspace-page .label-vault-platform-tabs button.active {
+  background: rgba(37, 99, 235, 0.18);
+  border-color: rgba(96, 165, 250, 0.72);
+  color: #93c5fd;
+}
+
+body.shv-oms-workspace-page .label-template-add {
+  background: rgba(37, 99, 235, 0.12);
+  border-color: rgba(96, 165, 250, 0.7);
+  color: #bfdbfe;
+}
+
+body.shv-oms-workspace-page .label-template-workspace {
+  display: grid;
+  gap: 12px;
+  grid-template-columns: minmax(260px, 0.92fr) minmax(280px, 1fr);
+  min-height: 0;
+}
+
+body.shv-oms-workspace-page .label-template-list-column {
+  min-width: 0;
+}
+
+body.shv-oms-workspace-page .label-template-list {
+  background: rgba(2, 8, 23, 0.38);
+  border-color: rgba(148, 163, 184, 0.14);
+  border-radius: 10px;
+  max-height: min(48vh, 440px);
+}
+
+body.shv-oms-workspace-page .label-template-list-head {
+  background: rgba(15, 23, 42, 0.92);
+  color: #94a3b8;
+}
+
+body.shv-oms-workspace-page .label-template-row {
+  background: rgba(15, 23, 42, 0.82);
+  border-top-color: rgba(148, 163, 184, 0.12);
+  color: #e5e7eb;
+}
+
+body.shv-oms-workspace-page .label-template-row:hover,
+body.shv-oms-workspace-page .label-template-row.active {
+  background: rgba(37, 99, 235, 0.14);
+}
+
+body.shv-oms-workspace-page .label-template-row.active {
+  box-shadow: inset 3px 0 0 #60a5fa;
+}
+
+body.shv-oms-workspace-page .label-template-row b,
+body.shv-oms-workspace-page .label-template-row strong,
+body.shv-oms-workspace-page .label-template-row i {
+  color: #f8fafc;
+}
+
+body.shv-oms-workspace-page .label-template-row small,
+body.shv-oms-workspace-page .label-template-row strong em {
+  color: #94a3b8;
+}
+
+body.shv-oms-workspace-page .label-template-gear,
+body.shv-oms-workspace-page .label-template-row-actions button {
+  background: rgba(15, 23, 42, 0.92);
+  border-color: rgba(148, 163, 184, 0.2);
+  color: #bfdbfe;
+}
+
+body.shv-oms-workspace-page .label-template-editor {
+  margin-top: 0;
+  min-width: 0;
+  padding: 14px;
+}
+
+body.shv-oms-workspace-page .label-settings-section {
+  display: grid;
+  gap: 12px;
+}
+
+body.shv-oms-workspace-page .label-settings-section h3 {
+  color: #bfdbfe;
+  display: block;
+  font-size: 13px;
+  letter-spacing: 0.02em;
+  margin: 0;
+  text-transform: uppercase;
+}
+
+body.shv-oms-workspace-page .label-settings-grid {
+  gap: 10px;
+}
+
+body.shv-oms-workspace-page .label-template-checkbox-grid {
+  background: rgba(2, 8, 23, 0.34);
+  border: 1px solid rgba(148, 163, 184, 0.12);
+}
+
+body.shv-oms-workspace-page .label-check {
+  border-bottom-color: rgba(148, 163, 184, 0.12);
+  color: #e5e7eb;
+}
+
+body.shv-oms-workspace-page .label-template-editor .filter-input,
+body.shv-oms-workspace-page .label-settings-section textarea,
+body.shv-oms-workspace-page .label-settings-section select,
+body.shv-oms-workspace-page .label-settings-section input {
+  background: rgba(15, 23, 42, 0.92);
+  border-color: rgba(148, 163, 184, 0.24);
+  color: #e5e7eb;
+}
+
+body.shv-oms-workspace-page .label-variable-row button {
+  background: rgba(15, 23, 42, 0.92);
+  border-color: rgba(96, 165, 250, 0.28);
+  color: #bfdbfe;
+}
+
+body.shv-oms-workspace-page .label-template-scope,
+body.shv-oms-workspace-page .label-template-state,
+body.shv-oms-workspace-page .label-template-safe-note,
+body.shv-oms-workspace-page .label-template-helper {
+  background: rgba(15, 23, 42, 0.72);
+  border: 1px solid rgba(148, 163, 184, 0.14);
+  border-radius: 8px;
+  color: #cbd5e1;
+  font-size: 12px;
+  line-height: 1.45;
+  margin: 0;
+  padding: 9px 10px;
+}
+
+body.shv-oms-workspace-page .label-template-scope {
+  align-items: center;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+body.shv-oms-workspace-page .label-template-scope span {
+  color: #94a3b8;
+  font-size: 11px;
+  text-transform: uppercase;
+}
+
+body.shv-oms-workspace-page .label-template-scope b {
+  color: #f8fafc;
+}
+
+body.shv-oms-workspace-page .label-template-scope em {
+  color: #93c5fd;
+  font-style: normal;
+  margin-left: auto;
+}
+
+body.shv-oms-workspace-page .label-template-state {
+  border-color: rgba(96, 165, 250, 0.32);
+  color: #bfdbfe;
+}
+
+body.shv-oms-workspace-page .label-template-state.saving {
+  border-color: rgba(34, 197, 94, 0.36);
+  color: #86efac;
+}
+
+body.shv-oms-workspace-page .label-template-safe-note {
+  color: #facc15;
+  margin-left: auto;
+}
+
+body.shv-oms-workspace-page .label-template-helper {
+  color: #94a3b8;
+}
+
+body.shv-oms-workspace-page .label-template-list-head-simple,
+body.shv-oms-workspace-page .label-template-block-list .label-template-row {
+  grid-template-columns: minmax(0, 1fr) auto;
+}
+
+body.shv-oms-workspace-page .label-template-block-list .label-template-row strong {
+  border-radius: 999px;
+  font-size: 11px;
+  padding: 4px 8px;
+  white-space: nowrap;
+}
+
+body.shv-oms-workspace-page .label-template-block-list .label-template-row strong.on {
+  background: rgba(34, 197, 94, 0.16);
+  color: #86efac;
+}
+
+body.shv-oms-workspace-page .label-template-block-list .label-template-row strong.off {
+  background: rgba(148, 163, 184, 0.12);
+  color: #94a3b8;
+}
+
+body.shv-oms-workspace-page .label-template-block-list .label-template-row strong.locked {
+  background: rgba(250, 204, 21, 0.14);
+  color: #facc15;
+}
+
+body.shv-oms-workspace-page .label-template-preview {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  padding: 12px;
+}
+
+body.shv-oms-workspace-page .label-preview-title {
+  color: #94a3b8;
+}
+
+body.shv-oms-workspace-page .label-preview-title::before,
+body.shv-oms-workspace-page .label-preview-title::after {
+  background: rgba(148, 163, 184, 0.22);
+}
+
+body.shv-oms-workspace-page .label-real-preview-card,
+body.shv-oms-workspace-page .label-real-preview-card.is-loading {
+  background: rgba(2, 8, 23, 0.38);
+  border: 1px dashed rgba(148, 163, 184, 0.24);
+  border-radius: 10px;
+  color: #e5e7eb;
+}
+
+body.shv-oms-workspace-page .label-real-frame {
+  background: #fff;
+  overflow: hidden;
+  scrollbar-width: none;
+}
+
+body.shv-oms-workspace-page .label-real-frame iframe {
+  border: 0;
+  display: block;
+  height: 100%;
+  overflow: hidden;
+  width: 100%;
+}
+
+body.shv-oms-workspace-page .label-real-draggable {
+  cursor: grab;
+}
+
+body.shv-oms-workspace-page .label-real-draggable.is-dragging {
+  cursor: grabbing;
+  outline-color: rgba(96, 165, 250, 0.85);
+}
+
+body.shv-oms-workspace-page .label-real-empty b {
+  color: #f8fafc;
+}
+
+body.shv-oms-workspace-page .label-real-empty span,
+body.shv-oms-workspace-page .label-real-meta span {
+  color: #94a3b8;
+}
+
+body.shv-oms-workspace-page .label-settings-actions {
+  background: rgba(11, 20, 36, 0.96);
+  border-top: 1px solid rgba(148, 163, 184, 0.14);
+  bottom: 0;
+  margin: 0 -8px -8px;
+  padding: 10px 8px 0;
+  position: sticky;
+  z-index: 2;
+}
+
+@media (max-width: 900px) {
+  body.shv-oms-workspace-page .label-settings-modal {
+    border-radius: 0;
+    height: 100dvh;
+    max-height: 100dvh;
+    width: 100vw;
+  }
+
+  body.shv-oms-workspace-page .label-vault-modal .modal-header {
+    grid-template-columns: minmax(0, 1fr) auto;
+  }
+
+  body.shv-oms-workspace-page .label-settings-body {
+    max-height: none;
+    overflow: auto;
+  }
+
+  body.shv-oms-workspace-page .label-template-layout,
+  body.shv-oms-workspace-page .label-template-workspace {
+    grid-template-columns: 1fr;
+  }
+
+  body.shv-oms-workspace-page .label-template-form {
+    padding: 10px;
+  }
+
+  body.shv-oms-workspace-page .label-template-head {
+    align-items: stretch;
+    flex-direction: column;
+  }
+
+  body.shv-oms-workspace-page .label-template-scope {
+    align-items: flex-start;
+    flex-direction: column;
+  }
+
+  body.shv-oms-workspace-page .label-template-scope em,
+  body.shv-oms-workspace-page .label-template-safe-note {
+    margin-left: 0;
+  }
+
+  body.shv-oms-workspace-page .label-template-add {
+    width: 100%;
+  }
+
+  body.shv-oms-workspace-page .label-template-list {
+    max-height: none;
+  }
+
+  body.shv-oms-workspace-page .label-template-preview {
+    min-height: 420px;
+  }
+
+  body.shv-oms-workspace-page .label-settings-actions {
+    margin-inline: 0;
+    padding: 10px 0 0;
+  }
+}

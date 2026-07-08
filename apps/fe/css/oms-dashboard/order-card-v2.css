@@ -1,0 +1,152 @@
+@media (max-width: 900px) {
+  body.shv-oms-workspace-page .table-wrap {
+    padding: 0 0 14px;
+  }
+
+  body.shv-oms-workspace-page .table-wrap table {
+    border-spacing: 0 12px;
+  }
+
+  body.shv-oms-workspace-page .table-wrap tbody tr {
+    background: linear-gradient(180deg, rgba(30, 41, 59, 0.98), rgba(21, 30, 48, 0.98)) !important;
+    border: 1px solid rgba(148, 163, 184, 0.18) !important;
+    border-radius: 14px !important;
+    box-shadow: 0 12px 28px rgba(2, 8, 23, 0.26) !important;
+    margin-bottom: 12px !important;
+    padding: 12px !important;
+  }
+
+  body.shv-oms-workspace-page .table-wrap tbody td {
+    border-bottom-color: rgba(148, 163, 184, 0.13) !important;
+    min-width: 0;
+    padding: 7px 0 !important;
+  }
+
+  body.shv-oms-workspace-page .table-wrap tbody td::before {
+    color: rgba(148, 163, 184, 0.86) !important;
+    font-size: 10px !important;
+    letter-spacing: 0.02em;
+  }
+
+  body.shv-oms-workspace-page .table-wrap tbody td:nth-child(2) {
+    background: rgba(15, 23, 42, 0.56);
+    border: 1px solid rgba(148, 163, 184, 0.13);
+    border-radius: 10px;
+    margin-top: 20px !important;
+    padding: 8px !important;
+  }
+
+  body.shv-oms-workspace-page .product-cell {
+    background: transparent !important;
+    margin: 0 !important;
+    padding: 0 !important;
+  }
+
+  body.shv-oms-workspace-page .product-img,
+  body.shv-oms-workspace-page .product-img-placeholder {
+    height: 52px;
+    width: 52px;
+  }
+
+  body.shv-oms-workspace-page .product-info {
+    min-width: 0;
+    width: 100%;
+  }
+
+  body.shv-oms-workspace-page .product-name {
+    display: -webkit-box;
+    font-size: 13px;
+    line-height: 1.35;
+    max-width: none;
+    overflow: hidden;
+    white-space: normal;
+    -webkit-box-orient: vertical;
+    -webkit-line-clamp: 2;
+  }
+
+  body.shv-oms-workspace-page .product-sku {
+    max-width: 100%;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  body.shv-oms-workspace-page .table-wrap tbody td:nth-child(3) {
+    align-items: flex-start;
+    flex-direction: column;
+    gap: 3px;
+    text-align: left;
+  }
+
+  body.shv-oms-workspace-page .table-wrap tbody td:nth-child(3)::before {
+    display: block;
+    margin-bottom: 2px;
+    padding-right: 0;
+  }
+
+  body.shv-oms-workspace-page .table-wrap tbody td:nth-child(3) > :not(.order-id):not(.realtime-row-badge) {
+    display: none !important;
+  }
+
+  body.shv-oms-workspace-page .order-id {
+    max-width: 100%;
+  }
+
+  body.shv-oms-workspace-page .table-wrap tbody td:nth-child(8),
+  body.shv-oms-workspace-page .table-wrap tbody td:nth-child(9) {
+    display: none !important;
+  }
+
+  body.shv-oms-workspace-page .order-logistics-cell {
+    align-items: flex-end;
+    display: grid;
+    gap: 7px;
+    justify-items: end;
+    max-width: 66vw;
+  }
+
+  body.shv-oms-workspace-page .logistics-row-badges {
+    justify-content: flex-end;
+    max-height: 28px;
+    overflow: hidden;
+  }
+
+  body.shv-oms-workspace-page .logistics-row-badges .logistics-row-badge:nth-child(n+3) {
+    display: none;
+  }
+
+  body.shv-oms-workspace-page .order-logistics-actions {
+    display: flex;
+    gap: 6px;
+    justify-content: flex-end;
+    max-width: 100%;
+    overflow-x: auto;
+    padding-bottom: 2px;
+    scrollbar-width: none;
+  }
+
+  body.shv-oms-workspace-page .order-logistics-actions::-webkit-scrollbar {
+    display: none;
+  }
+
+  body.shv-oms-workspace-page .order-logistics-actions button {
+    flex: 0 0 auto;
+    min-height: 30px;
+    padding: 5px 8px;
+  }
+
+  body.shv-oms-workspace-page .shop-cell {
+    align-items: flex-end;
+    gap: 4px;
+  }
+
+  body.shv-oms-workspace-page .shop-name,
+  body.shv-oms-workspace-page .shop-customer {
+    max-width: min(180px, 52vw);
+  }
+
+  body.shv-oms-workspace-page .oms-chat-open-btn {
+    min-height: 28px;
+    padding-inline: 10px;
+  }
+}

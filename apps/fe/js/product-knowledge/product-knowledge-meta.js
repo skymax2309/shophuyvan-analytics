@@ -10,9 +10,9 @@
   }
 
   const KNOWLEDGE_STATUS = {
-    draft: { text: 'Chưa dùng', tone: 'muted' },
-    pending_review: { text: 'Cần kiểm tra', tone: 'warn' },
-    approved: { text: 'Đã đồng bộ', tone: 'ok' },
+    draft: { text: 'Đã đồng bộ', tone: 'muted' },
+    pending_review: { text: 'Đã đồng bộ', tone: 'muted' },
+    approved: { text: 'Đang dùng', tone: 'ok' },
     rejected: { text: 'Không dùng', tone: 'bad' },
     superseded: { text: 'Đã thay thế', tone: 'muted' }
   }
@@ -24,8 +24,8 @@
     visual_dna_sync_rejected: 'Bản chưa được ImageFlow xác nhận',
     knowledge_created: 'Đã nhận từ ImageFlow',
     knowledge_updated: 'Đã cập nhật từ ImageFlow',
-    knowledge_pending_review: 'Cần kiểm tra lại',
-    knowledge_approved: 'Đã đồng bộ',
+    knowledge_pending_review: 'Đã đồng bộ từ ImageFlow',
+    knowledge_approved: 'Đang dùng',
     knowledge_rejected: 'Không dùng'
   }
 
@@ -43,8 +43,8 @@
   }
 
   const SOURCE_STATUS = {
-    pending_review: { text: 'Cần kiểm tra', tone: 'warn' },
-    approved: { text: 'Đã dùng', tone: 'ok' },
+    pending_review: { text: 'Đã đồng bộ', tone: 'muted' },
+    approved: { text: 'Đang dùng', tone: 'ok' },
     active: { text: 'Đang lưu', tone: 'muted' },
     rejected: { text: 'Không dùng', tone: 'bad' }
   }

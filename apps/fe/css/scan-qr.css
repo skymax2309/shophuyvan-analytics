@@ -181,6 +181,11 @@ input {
   border-color: #bbf7d0;
 }
 
+.scan-result[data-tone="info"] {
+  background: #eff6ff;
+  border-color: #bfdbfe;
+}
+
 .scan-result[data-tone="warn"] {
   background: #fffbeb;
   border-color: #fde68a;

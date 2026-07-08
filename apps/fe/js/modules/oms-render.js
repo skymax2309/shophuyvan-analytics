@@ -12,6 +12,7 @@ import {
   isOmsFeePopupOpen,
   syncOmsFeePopupAfterRender
 } from './oms-fee-popup.js';
+import { renderOrderTimeCell } from './oms-order-time.js?v=oms-time-column-20260707b';
 
 const OMS_BADGES_STORAGE_KEY = 'oms_last_good_badges'
 
@@ -214,7 +215,7 @@ export function renderTable(omsCache) {
     const style = document.createElement('style');
     style.id = 'mobile-card-style';
     style.innerHTML = `
-      @media (max-width: 768px) {
+      @media (max-width: 900px) {
         .table-wrap table { min-width: unset !important; width: 100%; display: block; }
         .table-wrap thead { display: none; }
         .table-wrap tbody, .table-wrap tr, .table-wrap td { display: block; width: 100%; }
@@ -236,7 +237,7 @@ export function renderTable(omsCache) {
 
   if (!omsCache.length) {
     document.getElementById('omsTable').innerHTML =
-      `<tr><td colspan="9"><div class="empty-state"><div class="icon">🔍</div><p>Không có đơn hàng nào</p></div></td></tr>`
+      `<tr><td colspan="10"><div class="empty-state"><div class="icon">🔍</div><p>Không có đơn hàng nào</p></div></td></tr>`
     syncOmsFeePopupAfterRender()
     return
   }
@@ -364,6 +365,9 @@ export function renderTable(omsCache) {
         </div>` : ''}
       </td>
       <td data-label="Sàn">${pltHtml}</td>
+      <td data-label="Thời gian">
+        ${renderOrderTimeCell(o)}
+      </td>
       <td data-label="ĐV Vận Chuyển">
         <div style="font-weight: 600; font-size: 13px; color: var(--text);">${renderCarrierName(o)}</div>
       </td>

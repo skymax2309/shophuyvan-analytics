@@ -11,8 +11,8 @@
   <link rel="apple-touch-icon" href="../icons/shophuyvan-icon.svg">
 <title>OMS — Quản lý Đơn Hàng</title>
 <link rel="stylesheet" href="../css/theme/shophuyvan-design-tokens.css?v=ui-phase0-20260628">
-<link rel="stylesheet" href="../css/theme/shv-workspace-shell.css?v=workspace-shell-20260702c">
-<link rel="stylesheet" href="../css/oms-dashboard/oms-dashboard.css?v=oms-shell-root-20260702a">
+<link rel="stylesheet" href="../css/theme/shv-workspace-shell.css?v=workspace-shell-20260707a">
+<link rel="stylesheet" href="../css/oms-dashboard/oms-dashboard.css?v=oms-layout-redesign-20260707a">
 <script src="https://unpkg.com/@zxing/library@latest"></script>
 <script src="../js/auth/auth-guard.js?v=toolbar-clean-20260508"></script>
 </head>
@@ -32,24 +32,54 @@
         <div class="oms-workspace-header-actions">
           <div class="oms-workspace-header-meta">
             <span id="lastSync" class="oms-last-sync" style="display:none;">Chưa đồng bộ</span>
-            <div id="notifyControls" class="notify-controls"></div>
           </div>
-          <div class="oms-workspace-header-tools">
-            <div class="oms-account-slot" data-account-widget-host></div>
-            <a class="btn btn-ghost" href="scan-qr.html" title="Mở trạm quét mã QR cho đóng gói / hủy / hoàn">Trạm Quét Mã</a>
-            <a class="btn btn-ghost" href="cctv_packing.html" title="Mở giao diện ghi hình / CCTV đóng gói">Ghi hình</a>
-            <button class="shv-shell-mobile-toggle" type="button" data-shell-toggle aria-label="Mở điều hướng">☰</button>
-            <button class="btn btn-ghost oms-api-link" type="button" onclick="openApiAuthModal()">Kết nối API</button>
-            <button class="btn-sync btn-auto-settings" onclick="openBotSettingsModal()" title="Cấu hình tự động vận hành">
-              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><circle cx="12" cy="12" r="9"></circle><path d="M12 7v5l3 2"></path></svg>
-              <span>Auto</span>
-            </button>
-            <button class="btn-sync" onclick="refreshOrdersView()" title="Làm mới bảng đơn hiện tại, không chạy đồng bộ sàn">
+          <div class="oms-workspace-header-tools oms-workspace-primary-actions">
+            <button class="shv-shell-mobile-toggle oms-shell-menu-btn" type="button" data-shell-toggle aria-label="Mở điều hướng">☰</button>
+            <button class="btn-sync oms-header-refresh" onclick="refreshOrdersView()" title="Làm mới bảng đơn hiện tại, không chạy đồng bộ sàn">
               <svg id="syncIcon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><path d="M23 4v6h-6M1 20v-6h6"/><path d="M3.51 9a9 9 0 0114.85-3.36L23 10M1 14l4.64 4.36A9 9 0 0020.49 15"/></svg>
               <span>Làm mới</span>
             </button>
+            <button class="btn btn-ghost oms-tools-trigger" type="button" id="omsToolsToggle" aria-expanded="false" aria-controls="omsToolsSheet">
+              <span aria-hidden="true">⋯</span>
+              <span>Công cụ</span>
+            </button>
           </div>
         </div>
+        <div class="oms-tools-backdrop" id="omsToolsBackdrop" hidden></div>
+        <section class="oms-tools-sheet" id="omsToolsSheet" aria-label="Công cụ OMS" tabindex="-1" hidden>
+          <div class="oms-tools-panel">
+            <div class="oms-tools-head">
+              <div>
+                <b>Công cụ OMS</b>
+                <span>Các thao tác phụ, không chiếm vùng xử lý đơn.</span>
+              </div>
+              <button type="button" class="oms-tools-close" id="omsToolsClose" aria-label="Đóng công cụ">×</button>
+            </div>
+            <div class="oms-tools-grid">
+              <div class="oms-tools-section">
+                <span class="oms-tools-label">Tài khoản</span>
+                <div class="oms-account-slot" data-account-widget-host></div>
+              </div>
+              <div class="oms-tools-section">
+                <span class="oms-tools-label">Đóng gói</span>
+                <a class="btn btn-ghost oms-tool-link" href="scan-qr.html" title="Mở trạm quét mã QR cho đóng gói / hủy / hoàn">Trạm quét mã</a>
+                <a class="btn btn-ghost oms-tool-link" href="cctv_packing.html" title="Mở giao diện ghi hình / CCTV đóng gói">Ghi hình đóng gói</a>
+              </div>
+              <div class="oms-tools-section">
+                <span class="oms-tools-label">Vận hành</span>
+                <button class="btn btn-ghost oms-api-link oms-tool-link" type="button" onclick="openApiAuthModal()">Kết nối sàn</button>
+                <button class="btn-sync btn-auto-settings oms-tool-link" onclick="openBotSettingsModal()" title="Cấu hình tự động vận hành">
+                  <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><circle cx="12" cy="12" r="9"></circle><path d="M12 7v5l3 2"></path></svg>
+                  <span>Tự động</span>
+                </button>
+              </div>
+              <div class="oms-tools-section">
+                <span class="oms-tools-label">Thông báo</span>
+                <div id="notifyControls" class="notify-controls"></div>
+              </div>
+            </div>
+          </div>
+        </section>
       </header>
 
       <section class="oms-workspace-body">
@@ -112,8 +142,13 @@
       </div>
     </div>
 
+    <button type="button" class="oms-mobile-filter-toggle" id="omsFilterToggle" aria-controls="omsFilterbar" aria-expanded="false">
+      <span>Bộ lọc</span>
+      <small>Sàn, shop, mã đơn, khách</small>
+    </button>
+
     <!-- FILTER BAR -->
-    <div class="filterbar" style="align-items: center;">
+    <div class="filterbar" id="omsFilterbar" style="align-items: center;">
       <select class="filter-select" id="f_platform" onchange="onPlatformFilterChange(this.value)" style="width: 130px;">
         <option value="">Tất cả Sàn</option>
         <option value="shopee">Shopee</option>
@@ -190,6 +225,7 @@
             <th>Mặt hàng</th>
             <th>Mã đơn hàng</th>
             <th>Sàn</th>
+            <th>Thời gian</th>
             <th>ĐV Vận Chuyển</th>
             <th>Trạng Thái Giao</th>
             <th>Doanh thu</th>
@@ -198,7 +234,7 @@
           </tr>
         </thead>
         <tbody id="omsTable">
-          <tr><td colspan="9">
+          <tr><td colspan="10">
             <div class="empty-state">
               <div class="icon">📦</div>
               <p>Nhấn <b>Đồng bộ</b> để tải đơn hàng mới nhất từ Bot</p>
@@ -242,7 +278,7 @@
 
 <script src="/layout/shell-loader.js?v=workspace-shell-20260702c" defer></script>
 <script src="../js/dashboard/order-status-core.js?v=customer-risk-phase1-fix-20260509"></script>
-<script type="module" src="../js/features/oms-dashboard/oms-dashboard-inline-1.js?v=order-confirm-20260527c"></script>
+<script type="module" src="../js/features/oms-dashboard/oms-dashboard-inline-1.js?v=oms-time-column-20260707b"></script>
 <div class="modal-overlay" id="mapSkuModal">
   <div class="modal" style="max-width: 500px;">
     <div class="modal-header">

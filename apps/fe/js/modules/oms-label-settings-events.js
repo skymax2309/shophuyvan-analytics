@@ -14,13 +14,97 @@ export function bindLabelModalEvents(modal, ctx) {
     cleanOrderIds,
     readTemplateSettingsFromModal,
     normalizeSettings,
-    addTemplateCopy,
-    deleteTemplateSection,
-    saveLabelSettings,
+    saveTemplateSettings,
+    switchTemplatePlatform,
+    saveLogoAssetDataUrl,
     updatePreviewFromInputs
   } = ctx;
   if (modal.dataset.bound === '1') return;
   modal.dataset.bound = '1';
+  let dragState = null;
+
+  function clampPercent(value) {
+    return Math.min(98, Math.max(2, value));
+  }
+
+  function fullWidthLayer(layer) {
+    return layer === 'content' || layer === 'camera' || layer === 'footer';
+  }
+
+  function clampLayerPercent(axis, value, target, frame) {
+    const frameSize = axis === 'x' ? frame.width : frame.height;
+    const targetSize = axis === 'x' ? target.offsetWidth : target.offsetHeight;
+    const half = frameSize ? ((targetSize / frameSize) * 100) / 2 : 2;
+    const edge = Math.min(45, Math.max(2, half + 1));
+    return Math.min(100 - edge, Math.max(edge, value));
+  }
+
+  function dragFieldPrefix(layer) {
+    if (layer === 'logo') return 'Logo';
+    if (layer === 'content') return 'Content';
+    if (layer === 'footer') return 'Footer';
+    return 'Camera';
+  }
+
+  function setDragInputs(layer, x, y) {
+    const prefix = dragFieldPrefix(layer);
+    const xInput = modal.querySelector(`#label${prefix}XPercent`);
+    const yInput = modal.querySelector(`#label${prefix}YPercent`);
+    if (xInput) xInput.value = x.toFixed(2);
+    if (yInput) yInput.value = y.toFixed(2);
+  }
+
+  function saveDraggedLayer(layer, x, y) {
+    const base = readTemplateSettingsFromModal();
+    labelVaultState.previewSettings = normalizeSettings({
+      ...base,
+      [`${layer}XPercent`]: x,
+      [`${layer}YPercent`]: y
+    });
+    setDragInputs(layer, x, y);
+  }
+
+  modal.addEventListener('pointerdown', event => {
+    const target = event.target.closest('[data-label-drag-layer]');
+    if (!target) return;
+    const frame = target.closest('.label-real-frame');
+    if (!frame) return;
+    event.preventDefault();
+    const layer = target.dataset.labelDragLayer || 'camera';
+    dragState = { layer, target, frame };
+    target.classList.add('is-dragging');
+    target.setPointerCapture?.(event.pointerId);
+  });
+
+  modal.addEventListener('pointermove', event => {
+    if (!dragState) return;
+    const rect = dragState.frame.getBoundingClientRect();
+    if (!rect.width || !rect.height) return;
+    const rawX = clampPercent(((event.clientX - rect.left) / rect.width) * 100);
+    const rawY = clampPercent(((event.clientY - rect.top) / rect.height) * 100);
+    const x = fullWidthLayer(dragState.layer) ? 50 : clampLayerPercent('x', rawX, dragState.target, rect);
+    const y = clampLayerPercent('y', rawY, dragState.target, rect);
+    dragState.target.classList.add('is-free');
+    if (fullWidthLayer(dragState.layer)) {
+      dragState.target.style.left = '6px';
+      dragState.target.style.right = '6px';
+    } else {
+      dragState.target.style.left = `${x.toFixed(2)}%`;
+      dragState.target.style.right = 'auto';
+    }
+    dragState.target.style.top = `${y.toFixed(2)}%`;
+    saveDraggedLayer(dragState.layer, x, y);
+  });
+
+  function endDrag(event) {
+    if (!dragState) return;
+    dragState.target.classList.remove('is-dragging');
+    dragState.target.releasePointerCapture?.(event.pointerId);
+    dragState = null;
+  }
+
+  modal.addEventListener('pointerup', endDrag);
+  modal.addEventListener('pointercancel', endDrag);
 
   modal.addEventListener('click', event => {
     const target = event.target.closest('button, a, input, [data-template-section], [data-template-layer], [data-template-row-section], [data-template-toggle-overlay]');
@@ -103,9 +187,7 @@ export function bindLabelModalEvents(modal, ctx) {
       return;
     }
     if (target.matches('[data-template-platform]')) {
-      labelVaultState.previewSettings = readTemplateSettingsFromModal();
-      labelVaultState.activePlatform = target.dataset.templatePlatform;
-      renderLabelVaultPanel();
+      switchTemplatePlatform(target.dataset.templatePlatform);
       return;
     }
     if (target.matches('[data-template-toggle-overlay]')) {
@@ -120,14 +202,6 @@ export function bindLabelModalEvents(modal, ctx) {
       labelVaultState.previewSettings = readTemplateSettingsFromModal();
       labelVaultState.activeTemplateSection = target.dataset.templateSection || target.dataset.templateLayer || target.dataset.templateRowSection || 'watermark';
       renderLabelVaultPanel();
-      return;
-    }
-    if (target.matches('[data-template-copy]')) {
-      addTemplateCopy(target.dataset.templateCopy || labelVaultState.activeTemplateSection || 'watermark');
-      return;
-    }
-    if (target.matches('[data-template-delete]')) {
-      deleteTemplateSection(target.dataset.templateDelete || '');
       return;
     }
     if (target.matches('[data-template-variable]')) {
@@ -152,8 +226,7 @@ export function bindLabelModalEvents(modal, ctx) {
     if (target.matches('[data-label-save-template]')) {
       const settings = readTemplateSettingsFromModal();
       labelVaultState.previewSettings = settings;
-      saveLabelSettings(settings);
-      showToast('Đã lưu mẫu tem, logo và nhắc quay video.', 4000);
+      saveTemplateSettings(settings);
     }
   });
 
@@ -207,10 +280,15 @@ export function bindLabelModalEvents(modal, ctx) {
         return;
       }
       const reader = new FileReader();
-      reader.onload = () => {
+      reader.onload = async () => {
+        const dataUrl = String(reader.result || '');
+        const asset = saveLogoAssetDataUrl
+          ? await saveLogoAssetDataUrl(dataUrl)
+          : { data_url: dataUrl, asset_id: '' };
         labelVaultState.previewSettings = {
           ...readTemplateSettingsFromModal(),
-          logoDataUrl: String(reader.result || '')
+          logoDataUrl: String(asset?.data_url || dataUrl),
+          logoAssetId: String(asset?.asset_id || '')
         };
         renderLabelVaultPanel();
       };

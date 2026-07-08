@@ -8,6 +8,7 @@
   <link rel="stylesheet" href="../css/scan-qr.css?v=scan-camera-20260523a">
   <script src="../js/auth/auth-guard.js?v=scan-camera-20260523a"></script>
   <script src="https://unpkg.com/lucide@latest"></script>
+  <script src="https://unpkg.com/@zxing/library@latest"></script>
   <script src="../js/vendor/qrcode.min.js?v=scan-camera-20260523a"></script>
 </head>
 <body>
@@ -88,13 +89,38 @@
     let activeSessionId = sessionIdFromUrl || ''
     let pollTimer = null
     let detector = null
+    let zxingReader = null
     let scanLoopActive = false
     let cameraTrack = null
+    let lastSubmittedCode = ''
+    let lastSubmittedAt = 0
+    let scanCanvas = null
+    let scanHintTimers = []
 
     function setResult(box, title, message, tone = '') {
       box.dataset.tone = tone
       box.querySelector('b').textContent = title
       box.querySelector('p').textContent = message
+    }
+
+    function clearScanHints() {
+      scanHintTimers.forEach(timer => clearTimeout(timer))
+      scanHintTimers = []
+    }
+
+    function setScanningResult(message = 'Đưa riêng mã QR hoặc mã vạch vào giữa khung. Giữ máy cách tem 15-25 cm và tránh bóng đèn phản chiếu.') {
+      setResult(phoneResult, 'Đang quét', message, 'pending')
+      clearScanHints()
+      scanHintTimers.push(setTimeout(() => {
+        if (scanLoopActive) {
+          setResult(phoneResult, 'Đang quét', 'Nếu tem bị nhăn hoặc QR quá nhỏ, đưa riêng vùng QR vào khung rồi giữ yên 1-2 giây.', 'pending')
+        }
+      }, 5500))
+      scanHintTimers.push(setTimeout(() => {
+        if (scanLoopActive) {
+          setResult(phoneResult, 'Chưa đọc được mã', 'Bật đèn, đưa camera gần hơn, hoặc nhập mã in dưới QR để tra đơn ngay.', 'warn')
+        }
+      }, 12000))
     }
 
     async function apiFetch(path, options = {}) {
@@ -114,23 +140,46 @@
       return data
     }
 
+    function lookupTone(order) {
+      const tone = order?.status_tone || ''
+      return ['ok', 'warn', 'error', 'pending', 'info'].includes(tone) ? tone : 'ok'
+    }
+
+    function renderScanLookupResult(box, result, fallbackCode = '', sentToPc = false) {
+      const order = result?.order || null
+      const code = result?.scan_code || fallbackCode || ''
+      if (!order) {
+        const title = code ? `Không tìm thấy đơn ${code}` : 'Không tìm thấy đơn'
+        setResult(box, title, result?.advice || 'Không tìm thấy đơn trong OMS. Hãy đồng bộ hoặc import đơn trước khi xử lý kho.', 'warn')
+        return
+      }
+      const statusLabel = order.status_label || order.status_label_vi || order.display_status_vi || 'Đã tìm thấy đơn'
+      const tracking = order.tracking_number || '--'
+      const shop = order.shop || '--'
+      const platform = order.platform || 'sàn'
+      const prefix = sentToPc ? 'Đã gửi về PC. ' : ''
+      const detail = order.status_detail && order.status_detail !== statusLabel ? ` · Chi tiết ${order.status_detail}` : ''
+      setResult(
+        box,
+        statusLabel,
+        `${prefix}Đơn ${order.order_id} · ${platform} · Shop ${shop} · Mã vận đơn ${tracking}${detail}`,
+        lookupTone(order)
+      )
+    }
+
     function renderOrderResult(session) {
-      const result = session?.result || {}
-      const order = result.order || null
       if (!session?.scan_code) {
         setResult(desktopResult, 'Đang chờ mã', 'Điện thoại đã kết nối, chưa có mã quét.', 'pending')
         return
       }
-      if (!order) {
-        setResult(desktopResult, `Đã quét: ${session.scan_code}`, result.advice || 'Không tìm thấy đơn trong OMS.', 'warn')
-        return
-      }
-      setResult(
-        desktopResult,
-        `${order.platform || 'Sàn'} - ${order.order_id}`,
-        `Shop ${order.shop || '--'} · Trạng thái ${order.oms_status || '--'} · Mã vận đơn ${order.tracking_number || '--'}`,
-        'ok'
-      )
+      renderScanLookupResult(desktopResult, session.result || {}, session.scan_code, false)
+    }
+
+    async function lookupScannedCode(value) {
+      return apiFetch('/api/cctv/scan-order', {
+        method: 'POST',
+        body: JSON.stringify({ code: value, source: 'phone_scanner_direct' })
+      })
     }
 
     async function pollSession() {
@@ -206,21 +255,102 @@
         setResult(phoneResult, 'Thiếu mã', 'Nhập mã đơn hoặc mã vận đơn.', 'warn')
         return
       }
+      const now = Date.now()
+      if (value === lastSubmittedCode && now - lastSubmittedAt < 2500) return
+      lastSubmittedCode = value
+      lastSubmittedAt = now
       try {
         if (!activeSessionId) {
-          scanLoopActive = false
-          setResult(phoneResult, 'Đã quét mã', value, 'ok')
+          stopScannerLoop()
+          const lookup = await lookupScannedCode(value)
+          renderScanLookupResult(phoneResult, lookup, value, false)
           return
         }
         const data = await apiFetch(`/api/scan-bridge/session/${encodeURIComponent(activeSessionId)}/result`, {
           method: 'POST',
           body: JSON.stringify({ code: value })
         })
-        scanLoopActive = false
-        setResult(phoneResult, 'Đã gửi mã về PC', data.session?.scan_code || value, 'ok')
+        stopScannerLoop()
+        renderScanLookupResult(phoneResult, data.session?.result || {}, data.session?.scan_code || value, true)
       } catch (error) {
         setResult(phoneResult, 'Không gửi được mã', error.message, 'error')
       }
+    }
+
+    function stopScannerLoop() {
+      scanLoopActive = false
+      clearScanHints()
+      detector = null
+      if (zxingReader) {
+        try { zxingReader.reset() } catch {}
+        zxingReader = null
+      }
+    }
+
+    function stopCameraStream() {
+      stopScannerLoop()
+      const stream = cameraPreview?.srcObject
+      if (stream?.getTracks) {
+        stream.getTracks().forEach(track => track.stop())
+      }
+      if (cameraPreview) cameraPreview.srcObject = null
+      cameraTrack = null
+      if (torchBtn) {
+        torchBtn.disabled = true
+        torchBtn.dataset.on = '0'
+      }
+    }
+
+    function getReticleCropCanvas() {
+      if (!cameraPreview.videoWidth || !cameraPreview.videoHeight) return null
+      const reticle = document.querySelector('.scan-reticle')
+      const videoRect = cameraPreview.getBoundingClientRect()
+      const cropRect = reticle?.getBoundingClientRect?.() || videoRect
+      if (!videoRect.width || !videoRect.height || !cropRect.width || !cropRect.height) return null
+
+      const videoAspect = cameraPreview.videoWidth / cameraPreview.videoHeight
+      const displayAspect = videoRect.width / videoRect.height
+      let renderedWidth = videoRect.width
+      let renderedHeight = videoRect.height
+      let offsetX = 0
+      let offsetY = 0
+      if (videoAspect > displayAspect) {
+        renderedHeight = videoRect.height
+        renderedWidth = renderedHeight * videoAspect
+        offsetX = (videoRect.width - renderedWidth) / 2
+      } else {
+        renderedWidth = videoRect.width
+        renderedHeight = renderedWidth / videoAspect
+        offsetY = (videoRect.height - renderedHeight) / 2
+      }
+
+      const sourceX = ((cropRect.left - videoRect.left - offsetX) / renderedWidth) * cameraPreview.videoWidth
+      const sourceY = ((cropRect.top - videoRect.top - offsetY) / renderedHeight) * cameraPreview.videoHeight
+      const sourceWidth = (cropRect.width / renderedWidth) * cameraPreview.videoWidth
+      const sourceHeight = (cropRect.height / renderedHeight) * cameraPreview.videoHeight
+      const sx = Math.max(0, Math.floor(sourceX))
+      const sy = Math.max(0, Math.floor(sourceY))
+      const sw = Math.min(cameraPreview.videoWidth - sx, Math.ceil(sourceWidth))
+      const sh = Math.min(cameraPreview.videoHeight - sy, Math.ceil(sourceHeight))
+      if (sw < 80 || sh < 80) return null
+
+      scanCanvas ||= document.createElement('canvas')
+      const targetSize = Math.min(900, Math.max(420, Math.max(sw, sh)))
+      scanCanvas.width = targetSize
+      scanCanvas.height = targetSize
+      const context = scanCanvas.getContext('2d', { willReadFrequently: true })
+      context.drawImage(cameraPreview, sx, sy, sw, sh, 0, 0, targetSize, targetSize)
+      return scanCanvas
+    }
+
+    async function detectNativeCode() {
+      if (!detector) return ''
+      const fullFrameCodes = await detector.detect(cameraPreview).catch(() => [])
+      if (fullFrameCodes && fullFrameCodes[0]?.rawValue) return fullFrameCodes[0].rawValue
+      const cropCanvas = getReticleCropCanvas()
+      if (!cropCanvas) return ''
+      const cropCodes = await detector.detect(cropCanvas).catch(() => [])
+      return cropCodes?.[0]?.rawValue || ''
     }
 
     async function scanFrame() {
@@ -229,48 +359,129 @@
         return
       }
       try {
-        const codes = await detector.detect(cameraPreview)
-        if (codes && codes[0]?.rawValue) {
-          await submitCode(codes[0].rawValue)
+        const rawValue = await detectNativeCode()
+        if (rawValue) {
+          await submitCode(rawValue)
           return
         }
       } catch {}
       requestAnimationFrame(scanFrame)
     }
 
-    function cameraErrorCode(error) {
-      if (!window.isSecureContext) return 'insecure_context'
-      if (error?.name === 'NotAllowedError') return 'camera_permission_denied'
-      if (error?.name === 'NotFoundError') return 'camera_not_found'
-      return error?.message || 'camera_open_failed'
+    function createZxingReader() {
+      const hints = new Map()
+      if (window.ZXing?.DecodeHintType && window.ZXing?.BarcodeFormat) {
+        hints.set(ZXing.DecodeHintType.TRY_HARDER, true)
+        hints.set(ZXing.DecodeHintType.POSSIBLE_FORMATS, [
+          ZXing.BarcodeFormat.QR_CODE,
+          ZXing.BarcodeFormat.CODE_128,
+          ZXing.BarcodeFormat.CODE_39,
+          ZXing.BarcodeFormat.EAN_13
+        ])
+      }
+      try {
+        return new ZXing.BrowserMultiFormatReader(hints, 250)
+      } catch {
+        return new ZXing.BrowserMultiFormatReader()
+      }
+    }
+
+    function startZxingScanner() {
+      if (!window.ZXing?.BrowserMultiFormatReader) return false
+      try {
+        zxingReader?.reset?.()
+        zxingReader = createZxingReader()
+        scanLoopActive = true
+        zxingReader.decodeFromVideoElementContinuously(cameraPreview, async (result) => {
+          if (!scanLoopActive) return
+          const rawValue = result?.getText?.() || result?.text || ''
+          if (rawValue) await submitCode(rawValue)
+        })
+        return true
+      } catch {
+        return false
+      }
+    }
+
+    function cameraErrorMessage(error) {
+      if (!window.isSecureContext) return 'Trình duyệt cần mở bằng đường dẫn an toàn để dùng camera.'
+      if (error?.name === 'NotAllowedError') return 'Bạn cần cho phép camera để quét mã trên tem.'
+      if (error?.name === 'NotFoundError') return 'Không tìm thấy camera sau trên thiết bị.'
+      return 'Không mở được camera. Kiểm tra quyền camera rồi thử lại.'
+    }
+
+    function getVideoConstraints() {
+      return {
+        facingMode: { ideal: 'environment' },
+        width: { ideal: 1920 },
+        height: { ideal: 1080 }
+      }
+    }
+
+    async function tuneCameraTrack(track) {
+      const capabilities = track?.getCapabilities?.() || {}
+      const advanced = []
+      if (Array.isArray(capabilities.focusMode) && capabilities.focusMode.includes('continuous')) {
+        advanced.push({ focusMode: 'continuous' })
+      }
+      if (Array.isArray(capabilities.exposureMode) && capabilities.exposureMode.includes('continuous')) {
+        advanced.push({ exposureMode: 'continuous' })
+      }
+      if (capabilities.zoom && Number.isFinite(capabilities.zoom.max)) {
+        const minZoom = Number.isFinite(capabilities.zoom.min) ? capabilities.zoom.min : 1
+        const targetZoom = Math.min(capabilities.zoom.max, Math.max(minZoom, 1.35))
+        advanced.push({ zoom: targetZoom })
+      }
+      if (advanced.length) {
+        await track.applyConstraints({ advanced }).catch(() => null)
+      }
+      return capabilities
+    }
+
+    function startNativeBarcodeScanner() {
+      if (!('BarcodeDetector' in window)) return false
+      try {
+        detector = new BarcodeDetector({ formats: ['qr_code', 'code_128', 'code_39', 'ean_13'] })
+      } catch {
+        try {
+          detector = new BarcodeDetector()
+        } catch {
+          detector = null
+        }
+      }
+      if (!detector) return false
+      scanLoopActive = true
+      requestAnimationFrame(scanFrame)
+      return true
     }
 
     async function startCamera() {
       if (!window.isSecureContext) {
-        setResult(phoneResult, 'Không mở được camera', 'insecure_context', 'error')
+        setResult(phoneResult, 'Không mở được camera', cameraErrorMessage(), 'error')
         return
       }
       if (!navigator.mediaDevices?.getUserMedia) {
-        setResult(phoneResult, 'Không tìm thấy camera', 'camera_not_found', 'error')
+        setResult(phoneResult, 'Không tìm thấy camera', 'Thiết bị không cho phép trình duyệt mở camera.', 'error')
         return
       }
       try {
-        const stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: 'environment' }, audio: false })
+        stopScannerLoop()
+        setResult(phoneResult, 'Đang mở camera', 'Đưa tem vào vùng sáng, tránh bóng phản chiếu trên mã QR.', 'pending')
+        const stream = await navigator.mediaDevices.getUserMedia({ video: getVideoConstraints(), audio: false })
         cameraPreview.srcObject = stream
         await cameraPreview.play()
         cameraTrack = stream.getVideoTracks()[0] || null
-        const capabilities = cameraTrack?.getCapabilities?.() || {}
+        const capabilities = await tuneCameraTrack(cameraTrack)
         torchBtn.disabled = !capabilities.torch
-        if ('BarcodeDetector' in window) {
-          detector = new BarcodeDetector({ formats: ['qr_code', 'code_128', 'code_39', 'ean_13'] })
-          scanLoopActive = true
-          setResult(phoneResult, 'Đang quét', 'Đưa mã vào khung hoặc nhập tay nếu máy không đọc được.', 'pending')
-          requestAnimationFrame(scanFrame)
-        } else {
-          setResult(phoneResult, 'Camera đã mở', 'Thiết bị chưa hỗ trợ đọc mã tự động, nhập mã tay để gửi về PC.', 'warn')
+        const nativeStarted = startNativeBarcodeScanner()
+        const zxingStarted = startZxingScanner()
+        if (nativeStarted || zxingStarted) {
+          setScanningResult()
+          return
         }
+        setResult(phoneResult, 'Camera đã mở', 'Không đọc được mã tự động, nhập mã tay để gửi về PC.', 'warn')
       } catch (error) {
-        setResult(phoneResult, 'Không mở được camera', cameraErrorCode(error), 'error')
+        setResult(phoneResult, 'Không mở được camera', cameraErrorMessage(error), 'error')
       }
     }
 
@@ -303,6 +514,7 @@
     window.lucide?.createIcons?.()
     if (isPhone) startPhoneScanner()
     else startDesktopBridge()
+    window.addEventListener('pagehide', stopCameraStream)
   </script>
 </body>
 </html>

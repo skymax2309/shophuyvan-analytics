@@ -125,8 +125,8 @@
   display: inline-grid;
   place-items: center;
   border-radius: 10px;
-  background: rgba(47, 109, 246, 0.18);
-  color: #dbeafe;
+  background: #1d4ed8;
+  color: #fff;
   font-size: 12px;
   font-weight: 800;
 }
@@ -206,9 +206,9 @@
 }
 
 .shv-workspace-page .shv-shell-link.is-active {
-  background: rgba(47, 109, 246, 0.18);
+  background: #1d4ed8;
   border-left-color: var(--shv-ws-primary);
-  color: #dbeafe;
+  color: #fff;
 }
 
 .shv-workspace-page .shv-shell-tree {
@@ -275,19 +275,19 @@
 }
 
 .shv-workspace-page .shv-shell-tree.is-active-tree > .shv-shell-link-parent {
-  background: rgba(47, 109, 246, 0.1);
-  color: #dbeafe;
+  background: #1d4ed8;
+  color: #fff;
 }
 
 .shv-workspace-page .shv-shell-tree.is-tree-open > .shv-shell-link-parent,
 .shv-workspace-page .shv-shell-tree.is-active-tree > .shv-shell-link-parent {
-  background: rgba(47, 109, 246, 0.1);
-  color: #dbeafe;
+  background: #1d4ed8;
+  color: #fff;
 }
 
 .shv-workspace-page .shv-shell-tree.is-tree-open > .shv-shell-tree-toggle .shv-shell-tree-toggle-indicator,
 .shv-workspace-page .shv-shell-tree.is-active-tree > .shv-shell-tree-toggle .shv-shell-tree-toggle-indicator {
-  color: #dbeafe;
+  color: #fff;
   transform: rotate(90deg);
 }
 
@@ -307,6 +307,7 @@
 
 .shv-workspace-page .shv-shell-mobile-toggle {
   display: none;
+  order: -100;
   min-width: 36px;
   min-height: 36px;
   align-items: center;
@@ -363,6 +364,7 @@
 
   .shv-workspace-page .shv-shell-mobile-toggle {
     display: inline-flex;
+    order: -100;
     position: relative;
     z-index: 360;
   }

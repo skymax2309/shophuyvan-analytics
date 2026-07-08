@@ -21,7 +21,10 @@ export function reasonSummaryText(result = null, payload = {}) {
       : 'AI đã bám được một câu gần đúng và đang dựa vào đó để trả lời.'
   }
   if (productContext.answer_mode === 'approved_verbatim') {
-    return 'AI đang bám câu chuẩn đã duyệt của sản phẩm này.'
+    return 'AI đang bám nội dung nguyên văn từ tài liệu sản phẩm.'
+  }
+  if (productContext.answer_mode === 'approved_product_knowledge') {
+    return 'AI đang dùng thông tin kỹ thuật đã đồng bộ từ Kho tri thức sản phẩm.'
   }
   if (text(capability.send_capability) === 'manual_only') {
     return 'AI đã soạn nháp, nhưng kênh này vẫn phải gửi tay.'
@@ -51,7 +54,9 @@ export function reasonTexts(result = null, payload = {}) {
       ? 'Đủ, AI đã bám được đúng câu bạn từng dạy.'
       : 'Khá đủ, AI đã tìm thấy một câu đã dạy gần đúng để bám theo.'
   } else if (productContext.answer_mode === 'approved_verbatim') {
-    knowledgeText = 'Đủ, AI đang bám câu chuẩn đã duyệt của sản phẩm.'
+    knowledgeText = 'Đủ, AI đang bám nội dung nguyên văn từ tài liệu sản phẩm.'
+  } else if (productContext.answer_mode === 'approved_product_knowledge') {
+    knowledgeText = 'Đủ, AI đang dùng thông tin kỹ thuật đã đồng bộ từ Kho tri thức sản phẩm.'
   } else if ((productContext.approved_knowledge || []).length) {
     knowledgeText = 'Có ngữ cảnh sản phẩm nhưng chưa có câu dạy sát, nên AI vẫn đang soạn nháp.'
   }

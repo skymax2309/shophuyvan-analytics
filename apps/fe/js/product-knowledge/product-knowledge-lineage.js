@@ -18,32 +18,31 @@
 
   function staleReasonText(row = {}) {
     const reason = clean(row.stale_reason, 80)
-    if (!reason) return 'Đã cũ do DNA mới.'
-    if (reason === 'dna_version_changed') return 'Đã cũ do DNA mới.'
-    return 'Cần soạn lại theo DNA hiện tại.'
+    if (!reason || reason === 'dna_version_changed') return 'Bản cũ đã được thay thế.'
+    return 'Bản cũ không còn là bản đang dùng.'
   }
 
   function queueMeta(row = {}) {
     const dna = dnaVersion(row)
     if (!dna) return 'Chưa gắn DNA'
-    return row.is_stale ? `DNA ${dna} · Cần soạn lại` : `DNA ${dna} · Đang khớp`
+    return row.is_stale ? `DNA ${dna} · Bản cũ` : `DNA ${dna} · Đang khớp`
   }
 
   function helpHtml(row = {}, fallbackHtml = '') {
     if (!row?.id) return fallbackHtml
     const dna = dnaVersion(row)
-    if (!dna) return `${fallbackHtml}<br><span class="pk-inline-meta">Tri thức này chưa gắn với DNA cụ thể.</span>`
+    if (!dna) return `${fallbackHtml}<br><span class="pk-inline-meta">Thông tin này chưa gắn với DNA cụ thể.</span>`
     const status = row.is_stale ? staleReasonText(row) : 'Đang khớp với bản DNA hiện tại.'
-    return `${fallbackHtml}<br><span class="pk-inline-meta">DNA của tri thức: ${esc(dna)} · ${esc(status)}</span>`
+    return `${fallbackHtml}<br><span class="pk-inline-meta">DNA của thông tin: ${esc(dna)} · ${esc(status)}</span>`
   }
 
   function visualMatchText(knowledge = {}, visualDna = {}) {
     const current = clean(visualDna?.dna_version, 80)
     const source = dnaVersion(knowledge)
-    if (!current) return 'Chưa có DNA duyệt'
-    if (!knowledge?.id) return 'Chưa chọn tri thức'
-    if (!source) return 'Tri thức chưa gắn DNA'
-    return !knowledge.is_stale && source === current ? 'Đang khớp' : 'Chưa khớp DNA mới'
+    if (!current) return 'Chưa có DNA'
+    if (!knowledge?.id) return 'Chưa chọn thông tin'
+    if (!source) return 'Thông tin chưa gắn DNA'
+    return !knowledge.is_stale && source === current ? 'Đang khớp' : 'Bản cũ đã thay thế'
   }
 
   function staleParam(value) {

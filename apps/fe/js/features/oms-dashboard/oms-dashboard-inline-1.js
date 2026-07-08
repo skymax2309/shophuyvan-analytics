@@ -3,8 +3,9 @@ import { loadOrders, loadShopList, switchStatus, switchType, switchPlatform,
            closeModal, copyText, onCheck, openLabelSettings,
            openBotSettings, openManualBotRun, openAdvancedApiFeatures, onPlatformFilterChange, onShopFilterChange,
            refreshOrdersView,
-       setPageSize } from '../../oms-dashboard/oms-main.js?v=oms-ops-settings-20260523c';
+       setPageSize } from '../../oms-dashboard/oms-main.js?v=oms-time-column-20260707b';
 import { initOmsCustomerChatActions } from '../../modules/oms-chat-actions.js?v=order-confirm-20260527c';
+import { initOmsMobileFilterPanel, initOmsToolsSheet } from '../../modules/oms-tools-sheet.js?v=oms-layout-redesign-20260707a';
 
   // HTML cũ vẫn dùng onclick global, nên giữ alias rõ để nút production không bị gãy.
   Object.assign(window, {
@@ -19,6 +20,8 @@ import { initOmsCustomerChatActions } from '../../modules/oms-chat-actions.js?v=
   });
 
   initOmsCustomerChatActions();
+  initOmsToolsSheet();
+  initOmsMobileFilterPanel();
 
   const omsSearchInput = document.getElementById('f_search');
   if (omsSearchInput) omsSearchInput.value = '';

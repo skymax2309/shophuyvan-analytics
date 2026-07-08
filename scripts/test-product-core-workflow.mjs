@@ -62,9 +62,12 @@ assert.match(route, /product_core_auth_required/, 'Product Core routes must reje
 assert.match(route, /PRODUCT_CORE_VISUAL_DNA_SYNC_TOKEN/, 'ImageFlow sync must use a dedicated service token')
 assert.match(route, /getAdminUserFromRequest/, 'Product Knowledge UI writes must use admin auth')
 assert.match(route, /searchParams\.get\('stale'\)/, 'knowledge routes must pass stale filter through to Product Core')
+assert.match(route, /searchParams\.get\('canonical'\)/, 'knowledge routes must pass canonical view filter through to Product Core')
+assert.match(route, /searchParams\.get\('q'\)/, 'knowledge routes must pass free-text query filter through to Product Core')
 assert.match(route, /d1_capacity_blocked/, 'Product Core must map D1 capacity failures to a retryable fail-closed response')
 
 const core = read('apps/worker-api/src/core/products/product-core-workflow.js')
+const knowledgeQueryCore = read('apps/worker-api/src/core/products/product-knowledge-query-core.js')
 const knowledgeInsertCore = read('apps/worker-api/src/core/products/product-core-knowledge-insert-core.js')
 const aiJobCore = read('apps/worker-api/src/core/products/product-ai-job-core.js')
 const fanoutCore = read('apps/worker-api/src/core/products/product-ai-job-fanout-core.js')
@@ -98,6 +101,9 @@ for (const token of [
 assert.match(core, /normalizeDnaVersion/, 'Core workflow must normalize dna-vN versions from ImageFlow')
 assert.match(fanoutCore, /fanOutKnowledgeJobsForDna/, 'Product AI fanout helper must own the DNA auto-fanout lane')
 assert.match(core, /insertProductKnowledgeDraft/, 'Core workflow must route Product Knowledge inserts through the dedicated insert owner')
+assert.match(knowledgeQueryCore, /LIKE \? ESCAPE/, 'Product Knowledge query must support loose SKU/model filtering')
+assert.match(knowledgeQueryCore, /preferredCanonicalRow/, 'Product Knowledge canonical view must select the current row')
+assert.doesNotMatch(core, /export async function listProductKnowledge/, 'Product Knowledge query must not live in the large workflow file')
 assert.match(knowledgeInsertCore, /COALESCE\(MAX\(knowledge_version\), 0\) \+ 1/, 'knowledge insert core must allocate the next knowledge version from D1')
 assert.match(knowledgeInsertCore, /UNIQUE constraint failed: product_knowledge\.product_key, product_knowledge\.locale, product_knowledge\.knowledge_version/, 'knowledge insert core must detect version-collision retries')
 assert.match(knowledgeInsertCore, /collision_retries/, 'knowledge insert core must surface insert retry count for diagnostics')
@@ -164,6 +170,95 @@ assert.match(unmatchedCore, /listUnmatchedProductCandidates/, 'unmatched Product
 assert.match(unmatchedCore, /evidenceImageUrls/, 'unmatched Product Core reader must expose customer image URLs from evidence')
 assert.match(route, /request\.method === 'GET'/, 'unmatched Product Core route must support a protected queue read')
 
+const { listProductKnowledge } = await import(pathToFileURL(resolve(root, 'apps/worker-api/src/core/products/product-knowledge-query-core.js')).href)
+const queryRows = [
+  { id: 10, sku: 'REMOTEK242', internal_sku: 'REMOTE K102', model_key: 'K102', knowledge_type: 'installation', approval_status: 'draft', is_stale: 0, source_visual_dna_id: 77, source_dna_version: 'dna-v3', knowledge_group_key: 'remote-k102', content_text: 'Bản ImageFlow hiện hành cho K102', updated_at: '2026-07-07T11:00:00.000Z' },
+  { id: 9, sku: 'REMOTEK242', internal_sku: 'REMOTE K102', model_key: 'K102', knowledge_type: 'installation', approval_status: 'draft', is_stale: 0, knowledge_group_key: 'remote-k102', content_text: 'Bản nháp cũ', updated_at: '2026-07-07T09:00:00.000Z' },
+  { id: 8, sku: 'REMOTEK242', internal_sku: 'REMOTE K102', model_key: 'K102', knowledge_type: 'installation', approval_status: 'approved', is_stale: 1, knowledge_group_key: 'remote-k102', content_text: 'Bản approved đã stale', updated_at: '2026-07-07T10:00:00.000Z' },
+  { id: 7, sku: 'REMOTEK242', internal_sku: 'REMOTE K102', model_key: 'K102', knowledge_type: 'installation', approval_status: 'approved', is_stale: 0, knowledge_group_key: 'remote-k102', content_text: 'Bản lắp đặt đang dùng cho K102', updated_at: '2026-07-07T08:00:00.000Z' },
+  { id: 6, sku: 'REMOTEK242', internal_sku: 'REMOTE K102', model_key: 'K102', knowledge_type: 'troubleshooting', approval_status: 'approved', is_stale: 0, knowledge_group_key: 'remote-k102', content_text: 'Bản xử lý lỗi đang dùng cho K102', updated_at: '2026-07-07T08:00:00.000Z' },
+  { id: 5, sku: 'OTHER', internal_sku: 'OTHER', model_key: 'OTHER', knowledge_type: 'installation', approval_status: 'approved', is_stale: 0, knowledge_group_key: 'other', content_text: 'Không liên quan', updated_at: '2026-07-07T08:00:00.000Z' }
+]
+queryRows.push({
+  id: 15,
+  sku: 'BOMACHQUATK242_PIN3A',
+  internal_sku: 'BOMACHQUATK242_PIN3A',
+  model_key: 'BOMACHQUATK242_PIN3A',
+  knowledge_type: 'usage',
+  approval_status: 'approved',
+  is_stale: 0,
+  source_visual_dna_id: 88,
+  source_dna_version: 'dna-v1',
+  knowledge_group_key: 'bomachquat-k242',
+  title: 'C?ng d?ng b? m?ch qu?t K242',
+  summary: 'B? m?ch K242 d?ng ?? ?i?u khi?n qu?t b?ng remote.',
+  content_text: 'B? m?ch qu?t K242 d?ng ?? n?ng c?p ho?c thay th? m?ch ?i?u khi?n cho qu?t.',
+  updated_at: '2026-07-07T12:00:00.000Z'
+})
+queryRows.push({
+  id: 16,
+  sku: 'BOMACHQUATK242_PIN3A',
+  internal_sku: 'BOMACHQUATK242_PIN3A',
+  model_key: 'BOMACHQUATK242_PIN3A',
+  knowledge_type: 'faq',
+  approval_status: 'approved',
+  is_stale: 1,
+  source_visual_dna_id: 88,
+  source_dna_version: 'dna-v0',
+  knowledge_group_key: 'bomachquat-k242',
+  title: 'Bản cũ đã được thay thế',
+  summary: 'Dòng cũ sạch chữ nhưng không còn là bản đang dùng.',
+  content_text: 'Nội dung này đã được thay thế bởi bản ImageFlow mới hơn.',
+  updated_at: '2026-07-07T10:00:00.000Z'
+})
+let capturedKnowledgeSql = ''
+let capturedKnowledgeArgs = []
+const queryDb = {
+  prepare(sql) {
+    const statement = {
+      args: [],
+      bind(...args) { statement.args = args; return statement },
+      first: async () => null,
+      run: async () => ({ success: true }),
+      all: async () => {
+        if (!/SELECT \* FROM product_knowledge/i.test(sql)) return { results: [] }
+        capturedKnowledgeSql = sql
+        capturedKnowledgeArgs = statement.args
+        const needle = String(statement.args[0] || '').replace(/%/g, '').toLowerCase()
+        const status = statement.args.find(arg => arg === 'approved' || arg === 'draft' || arg === 'pending_review')
+        return {
+          results: queryRows.filter(row => {
+            const haystack = [row.sku, row.internal_sku, row.model_key, row.title, row.summary, row.content_text, row.search_text, row.knowledge_group_key].join(' ').toLowerCase()
+            return (!needle || haystack.includes(needle)) && (!status || row.approval_status === status)
+          })
+        }
+      }
+    }
+    return statement
+  }
+}
+const k102CanonicalRows = await listProductKnowledge({ DB: queryDb }, { sku: 'K102', status: 'all', canonical: '1', limit: 20 })
+assert.match(capturedKnowledgeSql, /COALESCE\(internal_sku, ''\) LIKE \? ESCAPE '\\'/, 'loose K102 filter must search internal_sku')
+assert(capturedKnowledgeArgs.some(arg => arg === '%K102%'), 'loose K102 filter must bind a K102 LIKE pattern')
+assert.deepEqual(k102CanonicalRows.map(row => row.id).sort((a, b) => a - b), [6, 10], 'canonical view must keep one current row per product/model/type')
+assert(k102CanonicalRows.some(row => row.id === 10 && row.source_dna_version === 'dna-v3'), 'canonical view must prefer current ImageFlow/DNA rows over old approved rows')
+const k102QueryRows = await listProductKnowledge({ DB: queryDb }, { q: 'K102', status: 'all', canonical: '1', limit: 20 })
+assert(capturedKnowledgeArgs.some(arg => arg === '%K102%'), 'free-text query must bind a K102 LIKE pattern')
+assert.deepEqual(k102QueryRows.map(row => row.id).sort((a, b) => a - b), [6, 10], 'free-text query must not fall back to the unfiltered knowledge list')
+await listProductKnowledge({ DB: queryDb }, { sku: 'K102', status: 'all', canonical: '1', source: 'imageflow', limit: 20 })
+assert.match(capturedKnowledgeSql, /source_visual_dna_id/, 'current ImageFlow view must filter by ImageFlow/DNA source markers')
+const corruptK242Rows = await listProductKnowledge({ DB: queryDb }, { sku: 'BOMACHQUATK242', status: 'all', canonical: '1', source: 'imageflow', quality: 'needs_resync', limit: 20 })
+assert.equal(corruptK242Rows.length, 1, 'corrupt K242 fixture should still be findable by SKU')
+assert.equal(corruptK242Rows[0].text_quality_status, 'needs_resync', 'corrupt Product Knowledge must be marked for ImageFlow resync')
+assert.doesNotMatch(corruptK242Rows[0].title, /C\?ng|d\?ng|qu\?t/, 'corrupt title must not be returned to the UI')
+assert.doesNotMatch(corruptK242Rows[0].content_text, /m\?ch|n\?ng|khi\?n/, 'corrupt content must not be returned to the UI or Chat AI')
+const usableK242Rows = await listProductKnowledge({ DB: queryDb }, { sku: 'BOMACHQUATK242', status: 'all', canonical: '1', source: 'imageflow', stale: '0', quality: 'usable', limit: 20 })
+assert(!usableK242Rows.some(row => row.id === 15), 'default usable Product Knowledge list must hide rows that need ImageFlow resync')
+const resyncK242Rows = await listProductKnowledge({ DB: queryDb }, { sku: 'BOMACHQUATK242', status: 'all', canonical: '1', source: 'imageflow', attention: 'needs_resync', limit: 20 })
+assert.deepEqual(resyncK242Rows.map(row => row.id), [15], 'needs-resync filter must keep corrupt source rows available for cleanup')
+const resyncAllK242Rows = await listProductKnowledge({ DB: queryDb }, { sku: 'BOMACHQUATK242', status: 'all', source: 'imageflow', attention: 'needs_resync', limit: 20 })
+assert.deepEqual(resyncAllK242Rows.map(row => row.id), [15], 'needs-resync filter must not include clean stale historical rows')
+
 const page = read('apps/fe/pages/product-knowledge.html')
 assert(page.includes('Kho tri thức sản phẩm'), 'Product Knowledge page missing title')
 assert(page.includes('Giữ nguyên văn'), 'Product Knowledge page missing verbatim operator label')
@@ -178,9 +273,16 @@ assert(page.includes('pkBundleIncludedInput'), 'Product Knowledge page missing i
 assert(page.includes('pkBundleExcludedInput'), 'Product Knowledge page missing excluded bundle facts input')
 assert(!page.includes('payload') && !page.includes('endpoint') && !page.includes('read-model'), 'Product Knowledge page must not expose technical words')
 
-const ui = read('apps/fe/js/product-knowledge/product-knowledge.js')
+const ui = [
+  read('apps/fe/js/product-knowledge/product-knowledge.js'),
+  read('apps/fe/js/product-knowledge/product-knowledge-sources.js'),
+  read('apps/fe/js/product-knowledge/product-knowledge-visuals.js')
+].join('\n')
 const bundleUi = read('apps/fe/js/product-knowledge/product-knowledge-bundle.js')
 assert(ui.includes('/api/product-core/knowledge'), 'Product Knowledge UI must call knowledge API')
+assert(/\.set\('canonical', '1'\)/.test(ui), 'Product Knowledge UI must default active rows to canonical view')
+assert(/\.set\('quality', 'usable'\)/.test(ui), 'Product Knowledge UI default list must request usable ImageFlow rows only')
+assert(/\.set\('attention', 'needs_resync'\)/.test(ui), 'Product Knowledge UI needs-resync filter must request cleanup rows')
 assert(ui.includes('/api/product-core/products/'), 'Product Knowledge UI must call product scoped API')
 assert(ui.includes('/api/product-core/unmatched-candidates'), 'Product Knowledge UI must call unmatched candidate queue API')
 assert(ui.includes('/sources'), 'Product Knowledge UI must call source asset API')

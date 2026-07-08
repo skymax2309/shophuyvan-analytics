@@ -575,7 +575,13 @@ body.product-page-knowledge .pk-inline-help {
 }
 
 body.product-page-knowledge .pk-inline-help strong {
-  color: var(--product-primary);
+  color: #fff;
+}
+
+body.product-page-knowledge .pk-badge.muted {
+  border-color: rgba(226, 232, 240, .18);
+  background: rgba(51, 65, 85, .92);
+  color: #fff;
 }
 
 @media (max-width: 900px) {

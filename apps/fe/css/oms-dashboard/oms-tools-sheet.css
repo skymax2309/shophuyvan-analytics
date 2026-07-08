@@ -1,0 +1,212 @@
+body.shv-oms-workspace-page .oms-workspace-header {
+  position: relative;
+}
+
+body.shv-oms-workspace-page .oms-workspace-header-actions {
+  display: grid;
+  gap: 8px;
+  justify-items: end;
+}
+
+body.shv-oms-workspace-page .oms-workspace-header-tools.oms-workspace-primary-actions {
+  align-items: center;
+  flex-wrap: nowrap;
+  justify-content: flex-end;
+}
+
+body.shv-oms-workspace-page .oms-header-refresh,
+body.shv-oms-workspace-page .oms-tools-trigger {
+  min-height: 38px;
+  white-space: nowrap;
+}
+
+body.shv-oms-workspace-page .oms-tools-trigger {
+  align-items: center;
+  border-color: rgba(148, 163, 184, 0.28);
+  display: inline-flex;
+  gap: 7px;
+}
+
+body.shv-oms-workspace-page .oms-tools-trigger > span:first-child {
+  color: var(--shv-ws-primary);
+  font-size: 18px;
+  line-height: 1;
+  margin-top: -3px;
+}
+
+body.shv-oms-workspace-page .oms-tools-backdrop[hidden],
+body.shv-oms-workspace-page .oms-tools-sheet[hidden] {
+  display: none !important;
+}
+
+body.shv-oms-workspace-page .oms-tools-backdrop {
+  background: rgba(2, 8, 23, 0.58);
+  inset: 0;
+  position: fixed;
+  z-index: 420;
+}
+
+body.shv-oms-workspace-page .oms-tools-sheet {
+  position: fixed;
+  right: 24px;
+  top: 88px;
+  width: min(380px, calc(100vw - 32px));
+  z-index: 430;
+}
+
+body.shv-oms-workspace-page .oms-tools-panel {
+  background: linear-gradient(180deg, rgba(15, 23, 42, 0.98), rgba(10, 18, 32, 0.98));
+  border: 1px solid rgba(96, 165, 250, 0.28);
+  border-radius: 14px;
+  box-shadow: 0 22px 62px rgba(2, 8, 23, 0.62);
+  color: var(--shv-ws-text);
+  display: grid;
+  gap: 14px;
+  max-height: min(78dvh, 680px);
+  overflow: auto;
+  padding: 14px;
+}
+
+body.shv-oms-workspace-page .oms-tools-head {
+  align-items: flex-start;
+  border-bottom: 1px solid rgba(148, 163, 184, 0.18);
+  display: flex;
+  gap: 12px;
+  justify-content: space-between;
+  padding-bottom: 12px;
+}
+
+body.shv-oms-workspace-page .oms-tools-head b {
+  display: block;
+  font-size: 15px;
+}
+
+body.shv-oms-workspace-page .oms-tools-head span,
+body.shv-oms-workspace-page .oms-tools-label {
+  color: var(--shv-ws-muted);
+  font-size: 12px;
+}
+
+body.shv-oms-workspace-page .oms-tools-close {
+  align-items: center;
+  background: rgba(15, 23, 42, 0.92);
+  border: 1px solid rgba(148, 163, 184, 0.28);
+  border-radius: 10px;
+  color: var(--shv-ws-text);
+  cursor: pointer;
+  display: inline-flex;
+  font-size: 22px;
+  height: 36px;
+  justify-content: center;
+  line-height: 1;
+  width: 36px;
+}
+
+body.shv-oms-workspace-page .oms-tools-grid {
+  display: grid;
+  gap: 12px;
+}
+
+body.shv-oms-workspace-page .oms-tools-section {
+  background: rgba(15, 23, 42, 0.58);
+  border: 1px solid rgba(148, 163, 184, 0.16);
+  border-radius: 10px;
+  display: grid;
+  gap: 8px;
+  padding: 10px;
+}
+
+body.shv-oms-workspace-page .oms-tools-label {
+  font-weight: 800;
+  letter-spacing: 0.03em;
+  text-transform: uppercase;
+}
+
+body.shv-oms-workspace-page .oms-tool-link,
+body.shv-oms-workspace-page .oms-tools-section .btn,
+body.shv-oms-workspace-page .oms-tools-section .btn-sync {
+  justify-content: center;
+  min-height: 38px;
+  width: 100%;
+}
+
+body.shv-oms-workspace-page .oms-tools-section .oms-account-slot {
+  min-width: 0;
+  width: 100%;
+}
+
+body.shv-oms-workspace-page .oms-tools-section .notify-controls {
+  justify-content: space-between;
+  min-width: 0;
+  width: 100%;
+}
+
+body.shv-oms-workspace-page .oms-tools-section .notify-volume {
+  min-width: 0;
+}
+
+body.shv-oms-workspace-page .oms-tools-section .notify-volume input {
+  min-width: 82px;
+}
+
+@media (max-width: 900px) {
+  body.shv-oms-workspace-page .oms-workspace-header {
+    gap: 10px;
+    padding: 14px;
+  }
+
+  body.shv-oms-workspace-page .oms-workspace-header > div:first-child {
+    display: grid;
+    gap: 3px;
+  }
+
+  body.shv-oms-workspace-page .oms-workspace-header p {
+    display: none;
+  }
+
+  body.shv-oms-workspace-page .oms-workspace-kicker {
+    font-size: 10px;
+  }
+
+  body.shv-oms-workspace-page .oms-workspace-header .shv-workspace-title {
+    font-size: 22px;
+    line-height: 1.15;
+    margin: 0;
+  }
+
+  body.shv-oms-workspace-page .oms-workspace-header-actions {
+    justify-items: stretch;
+    width: 100%;
+  }
+
+  body.shv-oms-workspace-page .oms-workspace-header-tools.oms-workspace-primary-actions {
+    display: grid;
+    gap: 8px;
+    grid-template-columns: 44px minmax(0, 1fr) minmax(92px, auto);
+    width: 100%;
+  }
+
+  body.shv-oms-workspace-page .oms-header-refresh,
+  body.shv-oms-workspace-page .oms-tools-trigger {
+    justify-content: center;
+    min-width: 0;
+    width: 100%;
+  }
+
+  body.shv-oms-workspace-page .oms-tools-sheet {
+    bottom: max(10px, env(safe-area-inset-bottom));
+    left: 10px;
+    right: 10px;
+    top: auto;
+    width: auto;
+  }
+
+  body.shv-oms-workspace-page .oms-tools-panel {
+    border-radius: 14px 14px 12px 12px;
+    max-height: min(76dvh, 620px);
+  }
+
+  body.oms-tools-sheet-open {
+    overflow: hidden;
+  }
+}
