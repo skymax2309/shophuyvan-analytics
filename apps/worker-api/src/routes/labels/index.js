@@ -1,6 +1,7 @@
 import { getShopeeAppFromRow, signHmacHex } from '../../utils/shopee-apps.js'
 import { buildOrderLabelState } from '../../core/orders/read-core.js'
 import { listMarketplaceShopCapabilities } from '../../core/marketplace/shop-capability-core.js'
+import { duplicateJobReference, findActiveDuplicateJob } from '../../core/orders/job-queue-core.js'
 
 const LABEL_BACKFILL_DEFAULT_LIMIT = 8
 const LABEL_BACKFILL_MAX_LIMIT = 50
@@ -115,6 +116,18 @@ async function queueLocalLabelRetryJob(env, row, options = {}) {
     platform,
     shop,
     source: 'label_retry_route'
+  }
+  const duplicate = await findActiveDuplicateJob(env, {
+    platform,
+    shop,
+    taskType: actionType,
+    actionType,
+    fromDate: options.from || '',
+    toDate: options.to || '',
+    payload
+  })
+  if (duplicate) {
+    return duplicateJobReference(duplicate, { platform, shop, taskType: actionType, actionType })
   }
   const result = await env.DB.prepare(`
     INSERT INTO jobs (user_id, shop_name, platform, month, year, status, scheduled_at, task_type, from_date, to_date, payload)
@@ -1255,6 +1268,7 @@ export async function backfillEligibleLabels(request, env, cors) {
     downloaded: 0,
     queued: 0,
     queued_jobs: 0,
+    duplicate_jobs: 0,
     jobs: [],
     manual_required: 0,
     not_ready: 0,
@@ -1368,6 +1382,17 @@ export async function backfillEligibleLabels(request, env, cors) {
     if (isLocalChromeRetryLabel(platform, row.shop, labelCapability)) {
       const job = await queueLocalLabelRetryJob(env, row, options)
       if (job) {
+        if (job.deduped) {
+          summary.duplicate_jobs += 1
+          summary.jobs.push(job)
+          summary.details.push({
+            ...detail,
+            result: 'already_queued_retry_label',
+            action_type: 'retry_label',
+            message: 'Job retry_label dang co trong queue/running, khong tao job trung.'
+          })
+          continue
+        }
         summary.queued += 1
         summary.queued_jobs += 1
         summary.jobs.push(job)

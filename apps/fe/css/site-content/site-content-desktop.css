@@ -1,0 +1,33 @@
+@media (min-width: 901px) {
+  .site-content-header {
+    grid-template-columns: minmax(0, 1fr) auto;
+    align-items: center;
+  }
+
+  .site-header-actions {
+    flex-wrap: nowrap;
+  }
+
+  .site-summary-grid {
+    grid-template-columns: repeat(6, minmax(0, 1fr));
+  }
+
+  .site-split {
+    grid-template-columns: minmax(360px, 0.42fr) minmax(0, 0.58fr);
+    align-items: start;
+  }
+
+  .site-form-grid,
+  .site-form-actions {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .site-item {
+    grid-template-columns: auto minmax(0, 1fr) auto;
+    align-items: center;
+  }
+
+  .site-list-shell {
+    min-height: 360px;
+  }
+}

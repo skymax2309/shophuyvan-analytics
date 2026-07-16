@@ -1,4 +1,7 @@
 import { mutateOrderWorkflowState } from '../core/orders/status-mutation-core.js'
+import { customerRiskOrderFilterSql } from '../core/customer/risk-core.js'
+import { actualCarrierSql } from '../routes/orders/cost-resolution.js'
+import { dirtyOrderItemMarkerSql } from '../routes/orders/orders-list-route-helpers.js'
 
 async function responseJsonSafe(response) {
   try {
@@ -179,7 +182,6 @@ export async function handleOrderWorkerRoutes(request, env, ctx, cors, url, deps
     isValidLabelObject,
     ACTIVE_PENDING_OPERATIONAL_STATUSES,
     ACTIVE_PENDING_ORDER_WINDOW_DAYS,
-    isStaleOperationalPendingOrder,
     orderStatusParent,
     orderTypeFromStatus
   } = deps
@@ -339,6 +341,10 @@ export async function handleOrderWorkerRoutes(request, env, ctx, cors, url, deps
       const platform = cleanText(url.searchParams.get('platform')).toLowerCase()
       const shop = cleanText(url.searchParams.get('shop'))
       const search = cleanText(url.searchParams.get('search'))
+      const carrier = cleanText(url.searchParams.get('carrier'))
+      const express = cleanText(url.searchParams.get('express'))
+      const dataStatus = cleanText(url.searchParams.get('data_status'))
+      const customerRisk = cleanText(url.searchParams.get('customer_risk'))
       if (from) { badgeConds.push(`date(order_date) >= ?`); badgeParams.push(from) }
       if (to) { badgeConds.push(`date(order_date) <= ?`); badgeParams.push(to) }
       if (platform) { badgeConds.push(`LOWER(platform) = ?`); badgeParams.push(platform) }
@@ -348,30 +354,34 @@ export async function handleOrderWorkerRoutes(request, env, ctx, cors, url, deps
         const q = `%${search}%`
         badgeParams.push(q, q, q, q)
       }
+      if (carrier) {
+        badgeConds.push(`LOWER(${actualCarrierSql('o')}) LIKE LOWER(?)`)
+        badgeParams.push(`%${carrier}%`)
+      }
+      if (express === '1') {
+        const carrierExpr = `LOWER(${actualCarrierSql('o')})`
+        badgeConds.push(`(${carrierExpr} LIKE '%ahamove%' OR ${carrierExpr} LIKE '%grab%' OR ${carrierExpr} LIKE '%bedelivery%' OR ${carrierExpr} LIKE '%instant%' OR ${carrierExpr} LIKE '%hỏa tốc%')`)
+      }
+      if (dataStatus === 'unmapped') {
+        badgeConds.push(`EXISTS (SELECT 1 FROM order_items oi WHERE oi.order_id = o.order_id AND NOT ${dirtyOrderItemMarkerSql('oi')} AND (oi.sku IS NULL OR oi.sku = '' OR oi.sku LIKE '%Chưa Map%'))`)
+      } else if (dataStatus === 'no_cost') {
+        badgeConds.push(`EXISTS (SELECT 1 FROM order_items oi WHERE oi.order_id = o.order_id AND NOT ${dirtyOrderItemMarkerSql('oi')} AND oi.sku IS NOT NULL AND oi.sku != '' AND oi.sku NOT LIKE '%Chưa Map%' AND (oi.cost_real IS NULL OR oi.cost_real <= 0))`)
+      }
+      const customerRiskCondition = customerRiskOrderFilterSql(customerRisk, 'o')
+      if (customerRiskCondition) badgeConds.push(customerRiskCondition)
       const badgeWhere = badgeConds.join(' AND ')
 
-      const { results: sCount } = await env.DB.prepare(`SELECT oms_status, COUNT(*) as c FROM orders_v2 WHERE ${badgeWhere} GROUP BY oms_status`).bind(...badgeParams).all()
-      const { results: shipCount } = await env.DB.prepare(`SELECT oms_status, shipping_status, COUNT(*) as c FROM orders_v2 WHERE ${badgeWhere} GROUP BY oms_status, shipping_status`).bind(...badgeParams).all()
-      const { results: tCount } = await env.DB.prepare(`SELECT order_type, COUNT(*) as c FROM orders_v2 WHERE ${badgeWhere} GROUP BY order_type`).bind(...badgeParams).all()
-      const { results: pCount } = await env.DB.prepare(`SELECT platform, COUNT(*) as c FROM orders_v2 WHERE ${badgeWhere} GROUP BY platform`).bind(...badgeParams).all()
-      const { results: allCount } = await env.DB.prepare(`SELECT COUNT(*) as c FROM orders_v2 WHERE ${badgeWhere}`).bind(...badgeParams).all()
+      const { results: sCount } = await env.DB.prepare(`SELECT oms_status, COUNT(*) as c FROM orders_v2 o WHERE ${badgeWhere} GROUP BY oms_status`).bind(...badgeParams).all()
+      const { results: shipCount } = await env.DB.prepare(`SELECT oms_status, shipping_status, COUNT(*) as c FROM orders_v2 o WHERE ${badgeWhere} GROUP BY oms_status, shipping_status`).bind(...badgeParams).all()
+      const { results: tCount } = await env.DB.prepare(`SELECT order_type, COUNT(*) as c FROM orders_v2 o WHERE ${badgeWhere} GROUP BY order_type`).bind(...badgeParams).all()
+      const { results: pCount } = await env.DB.prepare(`SELECT platform, COUNT(*) as c FROM orders_v2 o WHERE ${badgeWhere} GROUP BY platform`).bind(...badgeParams).all()
+      const { results: allCount } = await env.DB.prepare(`SELECT COUNT(*) as c FROM orders_v2 o WHERE ${badgeWhere}`).bind(...badgeParams).all()
       const { results: statusRows } = await env.DB.prepare(`
         SELECT o.order_id, o.order_date, o.created_at, o.order_type, o.oms_status, o.shipping_status,
-               o.platform, o.shop, o.tracking_number,
                '' AS logistics_status, '' AS delivery_status,
                o.cancel_reason,
-               CASE WHEN LOWER(COALESCE(o.platform, '')) = 'shopee'
-                 AND EXISTS (
-                   SELECT 1 FROM shops s
-                   WHERE LOWER(COALESCE(s.platform, '')) = 'shopee'
-                     AND COALESCE(s.access_token, '') != ''
-                     AND (s.shop_name = o.shop OR s.user_name = o.shop OR CAST(s.api_shop_id AS TEXT) = o.shop)
-                   LIMIT 1
-                 )
-                 THEN 1 ELSE 0 END AS shopee_api_shop,
-               COALESCE((SELECT otc.tracking_number FROM order_tracking_core otc WHERE otc.order_id = o.order_id AND COALESCE(otc.tracking_number, '') != '' LIMIT 1), '') AS tracking_core_tracking_number,
-               COALESCE((SELECT ol.storage_key FROM order_labels ol WHERE ol.order_id = o.order_id ORDER BY ol.refreshed_at DESC LIMIT 1), '') AS label_file_path,
-               COALESCE((SELECT ol.error FROM order_labels ol WHERE ol.order_id = o.order_id ORDER BY ol.refreshed_at DESC LIMIT 1), '') AS label_error
+               CASE WHEN date(o.order_date) >= date('now', '-${ACTIVE_PENDING_ORDER_WINDOW_DAYS} days')
+                 THEN 1 ELSE 0 END AS pending_in_active_window
         FROM orders_v2 o
         WHERE ${badgeWhere}
       `).bind(...badgeParams).all()
@@ -395,14 +405,13 @@ export async function handleOrderWorkerRoutes(request, env, ctx, cors, url, deps
       const scopedShippingCounts = {}
       const coreTypeCounts = { normal: 0, cancel: 0, return: 0 }
       const seenOrders = new Set()
+      const pendingOrderIds = new Set()
       const shouldHideStalePending = !from && !to && !search
       ;(statusRows || []).forEach(row => {
         const orderId = String(row.order_id || '').trim()
         if (!orderId || seenOrders.has(orderId)) return
         seenOrders.add(orderId)
-        if (shouldHideStalePending && isStaleOperationalPendingOrder(row)) return
         const type = orderTypeFromStatus(row, row.order_type || 'normal')
-        coreTypeCounts[type] = (coreTypeCounts[type] || 0) + 1
 
         // Badge OMS dùng cùng cách gom cha/con với API danh sách đơn để tab con không lệch với "Tổng đơn".
         const parentStatuses = new Set()
@@ -413,7 +422,53 @@ export async function handleOrderWorkerRoutes(request, env, ctx, cors, url, deps
           if (mainBadgeStatuses.includes(parent)) parentStatuses.add(parent)
         })
         if (!parentStatuses.size) parentStatuses.add('PENDING')
+        const hiddenStalePending = shouldHideStalePending
+          && parentStatuses.has('PENDING')
+          && Number(row.pending_in_active_window || 0) !== 1
+        if (hiddenStalePending && parentStatuses.size === 1) return
+        coreTypeCounts[type] = (coreTypeCounts[type] || 0) + 1
+        parentStatuses.forEach(parent => {
+          if (parent === 'PENDING' && hiddenStalePending) return
+          coreMainCounts[parent] = (coreMainCounts[parent] || 0) + 1
+          if (parent === 'PENDING') {
+            pendingOrderIds.add(orderId)
+            return
+          }
+          const scopedKey = `${parent}:shipping:${row.shipping_status || 'UNKNOWN'}`
+          scopedShippingCounts[scopedKey] = (scopedShippingCounts[scopedKey] || 0) + 1
+        })
+      })
 
+      const pendingStatusRows = []
+      const pendingIds = [...pendingOrderIds]
+      for (let offset = 0; offset < pendingIds.length; offset += 75) {
+        const chunk = pendingIds.slice(offset, offset + 75)
+        const marks = chunk.map(() => '?').join(',')
+        const { results } = await env.DB.prepare(`
+          SELECT o.order_id, o.shipping_status, o.platform, o.shop, o.tracking_number,
+                 CASE WHEN LOWER(COALESCE(o.platform, '')) = 'shopee'
+                   AND EXISTS (
+                     SELECT 1 FROM shops s
+                     WHERE LOWER(COALESCE(s.platform, '')) = 'shopee'
+                       AND COALESCE(s.access_token, '') != ''
+                       AND (s.shop_name = o.shop OR s.user_name = o.shop OR CAST(s.api_shop_id AS TEXT) = o.shop)
+                     LIMIT 1
+                   )
+                   THEN 1 ELSE 0 END AS shopee_api_shop,
+                 COALESCE((SELECT otc.tracking_number FROM order_tracking_core otc WHERE otc.order_id = o.order_id AND COALESCE(otc.tracking_number, '') != '' LIMIT 1), '') AS tracking_core_tracking_number,
+                 COALESCE((SELECT ol.storage_key FROM order_labels ol WHERE ol.order_id = o.order_id ORDER BY ol.refreshed_at DESC LIMIT 1), '') AS label_file_path,
+                 COALESCE((SELECT ol.error FROM order_labels ol WHERE ol.order_id = o.order_id ORDER BY ol.refreshed_at DESC LIMIT 1), '') AS label_error
+          FROM orders_v2 o
+          WHERE o.order_id IN (${marks})
+        `).bind(...chunk).all()
+        pendingStatusRows.push(...(results || []))
+      }
+
+      const seenPendingDetails = new Set()
+      pendingStatusRows.forEach(row => {
+        const orderId = String(row.order_id || '').trim()
+        if (!orderId || seenPendingDetails.has(orderId)) return
+        seenPendingDetails.add(orderId)
         const labelError = String(row.label_error || '').trim().toLowerCase()
         const hasTracking = Boolean(String(row.tracking_number || row.tracking_core_tracking_number || '').trim())
         const hasLabelFile = Boolean(String(row.label_file_path || '').trim())
@@ -426,24 +481,26 @@ export async function handleOrderWorkerRoutes(request, env, ctx, cors, url, deps
             'tiktok_label_not_saved_before_packed',
             'not_found'
           ].includes(labelError)
-        const isShopeeApiPending = Number(row.shopee_api_shop || 0) === 1 && parentStatuses.has('PENDING')
+        const isShopeeApiPending = Number(row.shopee_api_shop || 0) === 1
         let shippingKey = row.shipping_status || 'UNKNOWN'
         if (isShopeeApiPending) {
+          const rawShippingKey = String(row.shipping_status || '').trim().toUpperCase()
           if (hasTracking && !hasLabelFile) shippingKey = 'WAITING_LABEL'
           else if (!hasTracking) shippingKey = 'READY_TO_SHIP'
-          else if (hasTracking && hasLabelFile) shippingKey = 'PROCESSED'
+          else if (hasTracking && hasLabelFile && !['LOGISTICS_PACKAGED', 'ADVANCE_FULFILMENT'].includes(rawShippingKey)) shippingKey = 'PROCESSED'
         }
-        parentStatuses.forEach(parent => {
-          coreMainCounts[parent] = (coreMainCounts[parent] || 0) + 1
-          const scopedKey = `${parent}:shipping:${shippingKey}`
-          scopedShippingCounts[scopedKey] = (scopedShippingCounts[scopedKey] || 0) + 1
-        })
+        const scopedKey = `PENDING:shipping:${shippingKey}`
+        scopedShippingCounts[scopedKey] = (scopedShippingCounts[scopedKey] || 0) + 1
       })
       mainBadgeStatuses.forEach(key => {
         badges[key] = coreMainCounts[key] || 0
         badges[`oms:${key}`] = coreMainCounts[key] || 0
       })
       Object.assign(badges, scopedShippingCounts)
+      const confirmedPendingCount = (scopedShippingCounts['PENDING:shipping:CONFIRMED'] || 0)
+        + (scopedShippingCounts['PENDING:shipping:confirmed'] || 0)
+      badges['PENDING:shipping:confirmed'] = confirmedPendingCount
+      badges['shipping:confirmed'] = confirmedPendingCount
       ;(shipCount || []).forEach(r => {
         const oms = r.oms_status || 'PENDING'
         const key = r.shipping_status || 'UNKNOWN'

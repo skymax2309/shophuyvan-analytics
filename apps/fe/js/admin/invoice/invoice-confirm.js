@@ -31,48 +31,48 @@ async function renderInvConfirm(data) {
     const mappedSkuSafe = escapeInvoiceHtml(mappedSku)
     const mappedProductName = escapeInvoiceHtml(mappedSkuInfo?.product_name || "")
     const autoHint = autoSelected && !isMapped
-      ? `<div style="font-size:11px;color:#16a34a;margin-top:2px">✅ Tự chọn SKU: <b>${escapeInvoiceHtml(autoSelected)}</b> | Tin cậy ${Math.round(Math.min(bestScore, 1) * 100)}%</div>`
-      : `<div style="font-size:11px;color:#b45309;margin-top:2px">Cần chọn SKU thủ công vì độ khớp còn thấp.</div>`
+      ? `<div class="invoice-auto-hint invoice-auto-hint-ok">Tự chọn SKU: <b>${escapeInvoiceHtml(autoSelected)}</b> | Tin cậy ${Math.round(Math.min(bestScore, 1) * 100)}%</div>`
+      : `<div class="invoice-auto-hint invoice-auto-hint-warn">Cần chọn SKU thủ công vì độ khớp còn thấp.</div>`
 
     if (isMapped) {
-      return `<tr style="border-bottom:1px solid #f3f4f6;background:#f5f3ff">
-        <td data-label="Tên SP" style="padding:8px;max-width:220px;font-size:12px;color:#888">${itemName}</td>
-        <td data-label="SL" style="padding:8px;text-align:right">${item.qty}</td>
-        <td data-label="Đơn giá" style="padding:8px;text-align:right;color:#6d28d9;font-weight:600">${Number(item.unit_price).toLocaleString("vi-VN")}đ</td>
-        <td data-label="SKU" style="padding:8px">
-          <div style="display:flex;align-items:center;gap:8px">
+      return `<tr class="invoice-confirm-row invoice-confirm-row-mapped">
+        <td data-label="Tên SP" class="invoice-confirm-name invoice-confirm-name-muted">${itemName}</td>
+        <td data-label="SL" class="invoice-num">${item.qty}</td>
+        <td data-label="Đơn giá" class="invoice-num invoice-price">${Number(item.unit_price).toLocaleString("vi-VN")}đ</td>
+        <td data-label="SKU">
+          <div class="invoice-sku-choice">
             <div>
-              <span style="background:#ede9fe;color:#6d28d9;font-weight:700;padding:2px 8px;border-radius:6px;font-family:monospace;font-size:12px">${mappedSkuSafe}</span>
-              <div style="font-size:12px;color:#333;margin-top:3px">${mappedProductName}</div>
-              <div style="font-size:11px;color:#4f46e5;margin-top:1px">🔗 Đã học từ hóa đơn trước</div>
+              <span class="invoice-sku">${mappedSkuSafe}</span>
+              <div class="invoice-confirm-product">${mappedProductName}</div>
+              <div class="invoice-learned-note">Đã học từ hóa đơn trước</div>
             </div>
             <button onclick="unlockInvRow(${i})"
-              style="padding:3px 8px;border:1px solid #e5e7eb;border-radius:6px;background:white;color:#888;font-size:11px;cursor:pointer;white-space:nowrap">
-              ✏️ Đổi
+              class="invoice-small-btn">
+              Đổi
             </button>
           </div>
           <input type="hidden" id="inv-sku-${i}" value="${mappedSkuSafe}">
         </td>
-        <td data-label="Bỏ qua" style="padding:8px;text-align:center"><input type="checkbox" id="inv-skip-${i}"></td>
+        <td data-label="Bỏ qua" class="invoice-skip-cell"><input type="checkbox" id="inv-skip-${i}"></td>
       </tr>`
     }
 
-    return `<tr style="border-bottom:1px solid #f3f4f6" id="inv-row-${i}">
-      <td data-label="Tên SP" style="padding:8px;max-width:220px;font-size:12px">${itemName}</td>
-      <td data-label="SL" style="padding:8px;text-align:right">${item.qty}</td>
-      <td data-label="Đơn giá" style="padding:8px;text-align:right;color:#6d28d9;font-weight:600">${Number(item.unit_price).toLocaleString("vi-VN")}đ</td>
-      <td data-label="SKU" style="padding:8px">
+    return `<tr class="invoice-confirm-row" id="inv-row-${i}">
+      <td data-label="Tên SP" class="invoice-confirm-name">${itemName}</td>
+      <td data-label="SL" class="invoice-num">${item.qty}</td>
+      <td data-label="Đơn giá" class="invoice-num invoice-price">${Number(item.unit_price).toLocaleString("vi-VN")}đ</td>
+      <td data-label="SKU">
         <input type="text" id="inv-search-${i}"
           placeholder="🔍 Gõ SKU hoặc tên để lọc..."
           oninput="filterSkuOptions(${i}, this.value)"
-          style="width:100%;border:1px solid #c7d2fe;border-radius:6px;padding:5px 8px;font-size:12px;margin-bottom:5px;outline:none">
+          class="invoice-sku-search">
         <select id="inv-sku-${i}"
-          style="width:100%;border:1px solid #e5e7eb;border-radius:6px;padding:5px 8px;font-size:12px">
+          class="invoice-sku-select">
           ${opts}
         </select>
         ${autoHint}
       </td>
-      <td data-label="Bỏ qua" style="padding:8px;text-align:center"><input type="checkbox" id="inv-skip-${i}"></td>
+      <td data-label="Bỏ qua" class="invoice-skip-cell"><input type="checkbox" id="inv-skip-${i}"></td>
     </tr>`
   }).join("")
 
@@ -95,9 +95,9 @@ function unlockInvRow(i) {
     <input type="text" id="inv-search-${i}"
       placeholder="🔍 Gõ SKU hoặc tên để lọc..."
       oninput="filterSkuOptions(${i}, this.value)"
-      style="width:100%;border:1px solid #c7d2fe;border-radius:6px;padding:5px 8px;font-size:12px;margin-bottom:5px;outline:none">
+      class="invoice-sku-search">
     <select id="inv-sku-${i}"
-      style="width:100%;border:1px solid #e5e7eb;border-radius:6px;padding:5px 8px;font-size:12px">
+      class="invoice-sku-select">
       ${opts}
     </select>`
   hiddenInput.closest("tr").style.background = ""
@@ -153,7 +153,7 @@ async function refreshInvoiceSkuCacheAfterSave() {
   // Refresh phụ không được chặn luồng lưu hóa đơn; lỗi thật của thao tác lưu vẫn xử lý riêng ở caller.
   const results = await Promise.allSettled(refreshTasks)
   const failed = results.find(r => r.status === "rejected")
-  if (failed) console.warn("Invoice refresh skipped:", failed.reason)
+  if (failed) showToast?.("Đã lưu hóa đơn, nhưng chưa tải lại đủ dữ liệu phụ.", true)
 }
 
 async function confirmInvoice() {
@@ -163,11 +163,16 @@ async function confirmInvoice() {
     return { ...item, sku, skip }
   }).filter(x => !x.skip && x.sku)
 
-  if (!items.length) { alert("Chưa chọn SKU nào!"); return }
+  if (!items.length) {
+    showToast("Chưa chọn SKU nào để lưu hóa đơn.", true)
+    return
+  }
 
   const payload = {
+    document_type: invParsed.document_type || "purchase_invoice",
     supplier:     invParsed.supplier,
     buyer:        invParsed.buyer || "",
+    buyer_name:   invParsed.buyer_name || "",
     invoice_no:   invParsed.invoice_no,
     invoice_date: invParsed.invoice_date,
     total_amount: invParsed.total_amount,
@@ -180,6 +185,10 @@ async function confirmInvoice() {
     formData.append("data", JSON.stringify(payload))
     const res    = await fetch(API + "/api/save-invoice", { method: "POST", body: formData })
     const result = await res.json()
+    if (res.status === 409 && result.error === "duplicate_invoice") {
+      showDuplicateInvoiceNotice(result.duplicate || {})
+      return
+    }
     if (result.status === "ok") {
       if (result.price_changes && result.price_changes.length > 0) {
         showPriceChangeConfirm(result.price_changes)
@@ -192,9 +201,33 @@ async function confirmInvoice() {
       document.getElementById("inv-filename").textContent = "Hỗ trợ hóa đơn từ mọi nhà cung cấp"
       await refreshInvoiceSkuCacheAfterSave()
     } else {
-      alert("Lỗi: " + result.error)
+      showToast("Không lưu được hóa đơn: " + (result.error || "vui lòng thử lại"), true)
     }
   } catch (e) {
-    alert("Lỗi: " + e.message)
+    showToast("Không lưu được hóa đơn: " + e.message, true)
   }
+}
+
+function showDuplicateInvoiceNotice(duplicate) {
+  const detailHtml = `
+    <div class="invoice-duplicate-card">
+      <div><span>Số hóa đơn</span><b>${escapeInvoiceHtml(duplicate.invoice_no || invParsed.invoice_no || "Chưa có")}</b></div>
+      <div><span>Nhà cung cấp</span><b>${escapeInvoiceHtml(duplicate.supplier || "Chưa có")}</b></div>
+      <div><span>Người mua</span><b>${escapeInvoiceHtml(duplicate.buyer_name || duplicate.buyer || "Chưa có")}</b></div>
+      <div><span>Ngày đã lưu</span><b>${escapeInvoiceHtml(duplicate.invoice_date || "Chưa có")}</b></div>
+      <div><span>Tổng tiền</span><b>${Number(duplicate.total_amount || 0).toLocaleString("vi-VN")}đ</b></div>
+    </div>`
+
+  if (typeof showInvoiceActionDialog === "function") {
+    showInvoiceActionDialog({
+      title: "Hóa đơn đã được lưu trước đó",
+      message: "Hệ thống đã chặn lưu trùng để tránh ghi đè file PDF và giá vốn cũ. Nếu cần thay bản mới, hãy xóa hóa đơn cũ trong danh sách rồi lưu lại.",
+      detailHtml,
+      confirmText: "Đã hiểu",
+      onConfirm: async () => {}
+    })
+  } else {
+    setInvLog("Hóa đơn này đã được lưu trước đó. Vui lòng kiểm tra danh sách hóa đơn đã lưu.")
+  }
+  showToast("Hóa đơn đã tồn tại, chưa lưu bản trùng.", true)
 }

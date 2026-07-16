@@ -9,13 +9,13 @@
 <link rel="stylesheet" href="../css/admin/admin.css">
 <link rel="stylesheet" href="../css/theme/shophuyvan-design-tokens.css?v=ui-phase0-20260628">
 <link rel="stylesheet" href="../css/theme/shv-workspace-shell.css?v=workspace-shell-20260629-product">
-<link rel="stylesheet" href="../css/admin/admin-products-page.css?v=product-core-20260630a">
+<link rel="stylesheet" href="../css/admin/admin-products-page.css?v=invoice-ui-20260709i">
 <link rel="stylesheet" href="../css/admin-products/workspace.css?v=product-core-20260630a">
 <link rel="stylesheet" href="../css/product-ui/product-shell.css?v=product-core-20260630b">
-<link rel="stylesheet" href="../css/product-ui/product-hardening.css?v=product-core-20260630c">
-<link rel="stylesheet" href="../css/admin-products/product-workspace-common.css?v=product-ux-20260704a">
-<link rel="stylesheet" href="../css/admin-products/product-workspace-mobile.css?v=product-ux-20260704a">
-<link rel="stylesheet" href="../css/admin-products/product-workspace-desktop.css?v=product-ux-20260704a">
+<link rel="stylesheet" href="../css/product-ui/product-hardening.css?v=invoice-ui-20260709i">
+  <link rel="stylesheet" href="../css/admin-products/product-workspace-common.css?v=invoice-ui-20260709m">
+  <link rel="stylesheet" href="../css/admin-products/product-workspace-mobile.css?v=invoice-ui-20260709m">
+  <link rel="stylesheet" href="../css/admin-products/product-workspace-desktop.css?v=invoice-ui-20260709m">
 <script src="../js/auth/auth-guard.js?v=account-widget-20260504"></script>
 </head>
 <body class="shv-workspace-page shv-product-workspace-page product-page product-page-admin-products" data-shell-page="admin-products">
@@ -92,59 +92,63 @@
     </div>
   </div>
 
-    <div id="tab-invoice" class="tab-pane">
-    <div class="card">
-      <div class="card-title">🧾 Upload Hóa Đơn Nhập Hàng</div>
-      <div id="inv-dropzone" onclick="document.getElementById('inv-file').click()"
-        style="border:2px dashed #d1d5db;border-radius:10px;padding:28px;text-align:center;cursor:pointer;margin-bottom:12px">
+<div id="tab-invoice" class="tab-pane invoice-workspace">
+    <div class="card invoice-panel invoice-upload-panel">
+      <div class="card-title invoice-panel-title">Hóa đơn nhập hàng</div>
+      <div class="invoice-panel-note">Đọc PDF hóa đơn điện tử, ghép SKU và lưu vào kho hóa đơn. Hệ thống sẽ chặn số hóa đơn đã lưu trước đó.</div>
+      <div id="inv-dropzone" class="invoice-dropzone" onclick="document.getElementById('inv-file').click()">
         <input type="file" id="inv-file" accept=".pdf" style="display:none" onchange="handleInvFile(this.files[0])">
-        <div style="font-size:32px">📄</div>
-        <div style="font-weight:600;margin-top:6px">Kéo thả hoặc nhấn để chọn PDF hóa đơn</div>
-        <div id="inv-filename" style="font-size:12px;color:#888;margin-top:4px">Hỗ trợ hóa đơn từ mọi nhà cung cấp</div>
+        <div class="invoice-dropzone-icon">PDF</div>
+        <div class="invoice-dropzone-title">Kéo thả hoặc nhấn để chọn PDF hóa đơn</div>
+        <div id="inv-filename" class="invoice-dropzone-subtitle">Hỗ trợ hóa đơn từ mọi nhà cung cấp</div>
       </div>
 <div class="invoice-actions">
         <button onclick="uploadInvoice()" id="inv-btn"
-          style="background:#4f46e5;color:white;border:none;border-radius:8px;padding:10px 20px;cursor:pointer;font-size:14px;font-weight:600">
+          class="invoice-primary-btn">
           Đọc hóa đơn
         </button>
         <button id="btn-download-all-inv" onclick="downloadAllInvoicesZip()"
-          style="background:#0d9488;color:white;border:none;border-radius:8px;padding:10px 20px;cursor:pointer;font-size:14px;font-weight:600">
-          📦 Tải tất cả PDF (theo tháng)
+          class="invoice-secondary-btn invoice-download-all-btn">
+          Tải tất cả PDF (theo tháng)
         </button>
       </div>
 	  
-      <div id="inv-log" style="margin-top:12px;font-size:13px;color:#555;min-height:20px"></div>
+      <div id="inv-log" class="invoice-log"></div>
     </div>
-    <div class="card" id="inv-confirm-card" style="display:none">
-      <div class="card-title">✅ Xác nhận sản phẩm & SKU</div>
-      <div style="font-size:12px;color:#888;margin-bottom:10px">Hệ thống đã đọc hóa đơn bằng parser nội bộ. Chọn SKU tương ứng cho từng sản phẩm rồi nhấn Lưu.</div>
+    <div class="card invoice-panel" id="inv-confirm-card" style="display:none">
+      <div class="card-title invoice-panel-title">Xác nhận sản phẩm & SKU</div>
+      <div class="invoice-panel-note">Kiểm tra từng dòng hàng, chọn đúng SKU rồi lưu hóa đơn vào hệ thống.</div>
       <div class="invoice-table-wrap">
-      <table class="invoice-confirm-table" style="width:100%;border-collapse:collapse;font-size:13px">
+      <table class="invoice-confirm-table">
         <thead>
-          <tr style="background:#f3f4f6">
-            <th style="padding:8px;text-align:left;border-bottom:1px solid #e5e7eb">Tên SP trong HĐ</th>
-            <th style="padding:8px;text-align:right;border-bottom:1px solid #e5e7eb">SL</th>
-            <th style="padding:8px;text-align:right;border-bottom:1px solid #e5e7eb">Đơn giá</th>
-            <th style="padding:8px;text-align:left;border-bottom:1px solid #e5e7eb">SKU gợi ý</th>
-            <th style="padding:8px;text-align:center;border-bottom:1px solid #e5e7eb">Bỏ qua</th>
+          <tr>
+            <th>Tên SP trong HĐ</th>
+            <th class="invoice-num">SL</th>
+            <th class="invoice-num">Đơn giá</th>
+            <th>SKU gợi ý</th>
+            <th>Bỏ qua</th>
           </tr>
         </thead>
         <tbody id="inv-items-table"></tbody>
       </table>
       </div>
-      <div style="margin-top:14px;display:flex;gap:10px">
+      <div class="invoice-actions invoice-confirm-actions">
         <button onclick="confirmInvoice()"
-          style="background:#16a34a;color:white;border:none;border-radius:8px;padding:10px 20px;cursor:pointer;font-weight:600">
-          💾 Lưu & Cập nhật giá vốn
+          class="invoice-primary-btn">
+          Lưu & cập nhật giá vốn
         </button>
         <button onclick="document.getElementById('inv-confirm-card').style.display='none'"
-          style="background:#e5e7eb;color:#333;border:none;border-radius:8px;padding:10px 16px;cursor:pointer">
+          class="invoice-secondary-btn">
           Hủy
         </button>
       </div>
     </div>
-    <div class="card">
-      <div class="card-title">📋 Hóa Đơn Đã Lưu</div>
+    <div class="card invoice-panel invoice-overview-panel">
+      <div id="inv-overview">
+        <div class="invoice-state invoice-state-loading">Đang tải tổng quan hóa đơn...</div>
+      </div>
+    </div>
+    <div class="card invoice-panel">
       <div id="inv-list">Đang tải...</div>
     </div>
   </div>
@@ -296,10 +300,11 @@
 <script src="https://cdnjs.cloudflare.com/ajax/libs/jspdf-autotable/3.8.2/jspdf.plugin.autotable.min.js"></script>
 <script src="../js/utils/api.js"></script>
 <script src="../js/utils/format.js"></script>
-<script src="../js/admin/invoice-manager.js?v=core-first-20260514a"></script>
+<script src="../js/admin/invoice-manager.js?v=invoice-ui-20260709d"></script>
 <script src="../js/admin/invoice/invoice-sku-match.js?v=core-first-20260514a"></script>
-<script src="../js/admin/invoice/invoice-confirm.js?v=core-first-20260514a"></script>
-<script src="../js/admin/invoice/invoice-list.js?v=core-first-20260514a"></script>
+<script src="../js/admin/invoice/invoice-confirm.js?v=invoice-ui-20260709d"></script>
+  <script src="../js/admin/invoice/invoice-list.js?v=invoice-ui-20260709m"></script>
+  <script src="../js/admin/invoice/invoice-overview.js?v=invoice-summary-20260709a"></script>
 <script src="../js/admin/shops/shop-api-template.js?v=core-first-20260514a"></script>
 <script src="../js/admin/main.js?v=product-warnings-wide-20260508"></script>
 <script src="../js/admin/var-core.js?v=product-core-20260630a"></script>

@@ -3,18 +3,32 @@ import {
   getCoreOrdersByConversation,
   searchCoreOrders,
 } from '../../core/shared-data/core-data-core.js'
-import { getCoreProductBySku, searchCoreProducts } from '../../core/products/core-product-read-core.js'
+import {
+  getCoreProductBySku,
+  searchCoreProducts
+} from '../../core/products/core-product-read-core.js'
+import {
+  getPublicSiteProduct,
+  listPublicSiteProducts
+} from '../../core/products/public-site-catalog-core.js'
+import { getPublicSiteProductReviews } from '../../core/products/public-site-review-core.js'
+import {
+  getSitePostBySlug,
+  listSitePosts,
+  listSiteVouchers
+} from '../../core/site/site-content-core.js'
 import { getCoreShopSummary, listCoreShops } from '../../core/shared-data/shop-core-data.js'
 import { buildOrderConfirmMessage } from '../../core/shared-data/order-confirm-message-core.js'
 import { resolveCoreOrderChatTarget } from '../../core/shared-data/order-chat-target-core.js'
 import { readBotSettings } from '../bot/index.js'
 
-function json(data, cors, status = 200) {
+function json(data, cors, status = 200, extraHeaders = {}) {
   return Response.json(data, {
     status,
     headers: {
       ...cors,
-      'Cache-Control': 'no-store'
+      'Cache-Control': 'no-store',
+      ...extraHeaders
     }
   })
 }
@@ -42,6 +56,12 @@ export async function handleCoreData(request, env, cors) {
         '/api/core/orders/:orderId/chat-confirmation-template',
         '/api/core/orders/by-conversation/:conversationId',
         '/api/core/orders/search',
+        '/api/core/products/public-catalog',
+        '/api/core/products/public-catalog/:id',
+        '/api/core/products/public-catalog/:id/reviews',
+        '/api/core/site/posts',
+        '/api/core/site/posts/:slug',
+        '/api/core/site/vouchers',
         '/api/core/products/search',
         '/api/core/products/by-sku/:sku'
       ]
@@ -129,6 +149,91 @@ export async function handleCoreData(request, env, cors) {
       limit: url.searchParams.get('limit')
     })
     return json({ ok: true, ...result }, cors)
+  }
+
+  if (url.pathname === '/api/core/products/public-catalog') {
+    const result = await listPublicSiteProducts(env, {
+      query: url.searchParams.get('q') || url.searchParams.get('search') || url.searchParams.get('sku'),
+      platform: url.searchParams.get('platform') || 'shopee',
+      shop_id: url.searchParams.get('shop_id') || url.searchParams.get('shop'),
+      page: url.searchParams.get('page'),
+      limit: url.searchParams.get('limit'),
+      compact: url.searchParams.get('compact'),
+      view: url.searchParams.get('view'),
+      fields: url.searchParams.get('fields')
+    })
+    return json({
+      ok: true,
+      source: result.source,
+      items: result.products,
+      products: result.products,
+      data: result.products,
+      total_products: result.total_products,
+      matched_products: result.matched_products,
+      match_state: result.match_state,
+      page: result.page,
+      limit: result.limit,
+      total_pages: result.total_pages,
+      shop_terms: result.shop_terms,
+      search_needles: result.search_needles
+    }, cors, 200, {
+      'Cache-Control': 'public, max-age=60, stale-while-revalidate=300'
+    })
+  }
+
+  if (url.pathname === '/api/core/site/posts') {
+    const posts = await listSitePosts(env, {
+      publicOnly: true,
+      compact: url.searchParams.get('compact') !== '0',
+      limit: url.searchParams.get('limit')
+    })
+    return json({ ok: true, source: 'Website public content', posts, items: posts }, cors, 200, {
+      'Cache-Control': 'public, max-age=60, stale-while-revalidate=300'
+    })
+  }
+
+  const sitePostMatch = url.pathname.match(/^\/api\/core\/site\/posts\/([^/]+)$/)
+  if (sitePostMatch) {
+    const post = await getSitePostBySlug(env, cleanPathPart(sitePostMatch[1]), { publicOnly: true })
+    if (!post) return json({ ok: false, error: 'Khong tim thay bai viet website.' }, cors, 404)
+    return json({ ok: true, source: 'Website public content', post, item: post }, cors, 200, {
+      'Cache-Control': 'public, max-age=60, stale-while-revalidate=300'
+    })
+  }
+
+  if (url.pathname === '/api/core/site/vouchers') {
+    const vouchers = await listSiteVouchers(env, {
+      publicOnly: true,
+      limit: url.searchParams.get('limit')
+    })
+    return json({ ok: true, source: 'Website public vouchers', vouchers, items: vouchers }, cors, 200, {
+      'Cache-Control': 'public, max-age=60, stale-while-revalidate=300'
+    })
+  }
+
+  const publicCatalogReviewsMatch = url.pathname.match(/^\/api\/core\/products\/public-catalog\/([^/]+)\/reviews$/)
+  if (publicCatalogReviewsMatch) {
+    const result = await getPublicSiteProductReviews(env, cleanPathPart(publicCatalogReviewsMatch[1]), {
+      page: url.searchParams.get('page'),
+      limit: url.searchParams.get('limit'),
+      media: url.searchParams.get('media'),
+      rating: url.searchParams.get('rating')
+    })
+    return json(result, cors, 200, {
+      'Cache-Control': 'public, max-age=60, stale-while-revalidate=300'
+    })
+  }
+
+  const publicCatalogMatch = url.pathname.match(/^\/api\/core\/products\/public-catalog\/([^/]+)$/)
+  if (publicCatalogMatch) {
+    const product = await getPublicSiteProduct(env, cleanPathPart(publicCatalogMatch[1]))
+    if (!product) return json({ ok: false, error: 'Không tìm thấy sản phẩm trong Product/Warehouse Core.' }, cors, 404)
+    return json({
+      ok: true,
+      source: 'Product/Warehouse Core public catalog',
+      item: product,
+      product
+    }, cors)
   }
 
   const skuMatch = url.pathname.match(/^\/api\/core\/products\/by-sku\/([^/]+)$/)

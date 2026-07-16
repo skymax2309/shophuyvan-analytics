@@ -12,8 +12,11 @@
 <link rel="stylesheet" href="../css/sku/sku.css?v=product-workspace-20260612a">
 <link rel="stylesheet" href="../css/product-ui/product-shell.css?v=product-core-20260630b">
 <link rel="stylesheet" href="../css/product-ui/product-hardening.css?v=product-core-20260630c">
-<link rel="stylesheet" href="../css/sku/sku-desktop.css?v=sku-layout-20260704c" media="(min-width: 901px)">
-<link rel="stylesheet" href="../css/sku/sku-mobile.css?v=sku-layout-20260704c" media="(max-width: 900px)">
+  <link rel="stylesheet" href="../css/sku/sku-desktop.css?v=sku-layout-20260704c" media="(min-width: 901px)">
+  <link rel="stylesheet" href="../css/sku/sku-mobile.css?v=sku-layout-20260704c" media="(max-width: 900px)">
+  <link rel="stylesheet" href="../css/sku/website-publication/common.css?v=website-publication-20260710a">
+  <link rel="stylesheet" href="../css/sku/website-publication/desktop.css?v=website-publication-20260710a" media="(min-width: 901px)">
+  <link rel="stylesheet" href="../css/sku/website-publication/mobile.css?v=website-publication-20260710a" media="(max-width: 900px)">
 <script src="../js/auth/auth-guard.js?v=account-widget-20260504"></script>
 </head>
 <body class="shv-workspace-page shv-product-workspace-page product-page product-page-sku" data-shell-page="sku">
@@ -34,6 +37,7 @@
 
     <div class="stock-card-body">
       <h3 title="{{name}}">{{name}}</h3>
+      <div class="website-publication-list-status">{{website_status}}</div>
       <button type="button" class="stock-sku-selector sku-variant-pill" onclick="toggleChildRow('{{safe_sku}}'); event.stopPropagation();" title="Xem phân loại">
         <span class="sku-variant-pill-count">{{variant_count}} phân loại</span>
         <span class="sku-variant-pill-code">{{first_child_sku}}</span>
@@ -52,6 +56,7 @@
     <div class="sku-parent-code">{{first_child_sku}}</div>
 
     <div class="stock-card-actions stock-card-actions-labeled">
+      <button type="button" class="stock-action-website" title="Cấu hình sản phẩm trên shophuyvan.vn" onclick="openWebsitePublication('{{sku}}'); event.stopPropagation();">Website</button>
       <button type="button" class="stock-action-price" title="Sửa giá vốn" onclick="openStockQuickEdit('{{sku}}', 'cost'); event.stopPropagation();">Giá</button>
       <button type="button" class="stock-action-stock" title="Nhập kho / điều chỉnh tồn kho" onclick="openStockQuickEdit('{{sku}}', 'stock'); event.stopPropagation();">Tồn</button>
       <button type="button" class="stock-action-edit" title="Sửa chi tiết sản phẩm" onclick="window.location.href='product-detail.html?sku={{sku}}'; event.stopPropagation();">Sửa</button>
@@ -302,7 +307,10 @@
 <script src="../js/features/sku/sku-inline-1.js?v=fe-split-20260514"></script>
 <script src="../js/utils/api.js"></script>
 <script src="../js/utils/format.js"></script>
-<script src="../js/admin/sku-core.js?v=sku-layout-20260704c"></script>
+<script src="../js/admin/website-publication/api.js?v=website-publication-20260711b"></script>
+<script src="../js/admin/website-publication/drawer.js?v=website-publication-20260711b"></script>
+<script src="../js/admin/website-publication/main.js?v=website-publication-20260711b"></script>
+<script src="../js/admin/sku-core.js?v=website-publication-20260711b"></script>
 <script src="../js/admin/sku-form.js"></script>
 <script src="../js/admin/sku-bulk.js"></script>
 <script src="../js/admin/sku-modals.js"></script>

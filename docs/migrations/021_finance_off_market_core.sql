@@ -1,0 +1,2 @@
+-- Canonical migration copy: see apps/worker-api/migrations/20260716_finance_off_market_core.sql.
+-- Finance Core owns confirmed off-market entries. Drafts never deduct stock.

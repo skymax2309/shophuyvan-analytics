@@ -79,7 +79,7 @@ body.shv-product-workspace-page .api-shop-table tr,
 body.shv-product-workspace-page .direct-table tr,
 body.shv-product-workspace-page .review-risk-item,
 body.shv-product-workspace-page .invoice-confirm-table tr,
-body.shv-product-workspace-page .invoice-list-table tr {
+body.shv-product-workspace-page .invoice-card {
   background: var(--product-panel) !important;
   border-color: var(--product-border) !important;
   color: var(--product-text) !important;

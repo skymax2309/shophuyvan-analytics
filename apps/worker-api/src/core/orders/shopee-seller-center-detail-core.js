@@ -14,6 +14,7 @@ import {
   mutateOrderWorkflowState,
   preserveMarketplaceWorkflowProgress
 } from './status-mutation-core.js'
+import { duplicateJobReference, findActiveDuplicateJob } from './job-queue-core.js'
 import { normalizeShopeeSellerCenterDetailPayload } from './shopee-seller-center-detail-normalize-core.js'
 
 export { normalizeShopeeSellerCenterDetailPayload }
@@ -306,6 +307,26 @@ export async function queueShopeeSellerCenterDetailJobs(env, orders = [], option
       limit: Math.min(shopRows.length, 20),
       source: SHOPEE_SELLER_CENTER_DETAIL_SOURCE
     }
+    const duplicate = await findActiveDuplicateJob(env, {
+      platform: 'shopee',
+      shop,
+      taskType: SHOPEE_SELLER_CENTER_DETAIL_JOB,
+      actionType: payload.action_type,
+      payload
+    })
+    if (duplicate) {
+      jobs.push({
+        ...duplicateJobReference(duplicate, {
+          platform: 'shopee',
+          shop,
+          taskType: SHOPEE_SELLER_CENTER_DETAIL_JOB,
+          actionType: payload.action_type
+        }),
+        order_ids: shopRows.map(row => row.order_id),
+        queued_order_count: shopRows.length
+      })
+      continue
+    }
     const result = await env.DB.prepare(`
       INSERT INTO jobs (user_id, shop_name, platform, month, year, status, scheduled_at, task_type, from_date, to_date, payload)
       VALUES ('admin', ?, 'shopee', ?, ?, 'queued', NULL, ?, NULL, NULL, ?)
@@ -321,13 +342,18 @@ export async function queueShopeeSellerCenterDetailJobs(env, orders = [], option
       shop,
       order_ids: shopRows.map(row => row.order_id),
       task_type: SHOPEE_SELLER_CENTER_DETAIL_JOB,
-      action_type: payload.action_type
+      action_type: payload.action_type,
+      queued_order_count: shopRows.length
     })
   }
+  const createdJobs = jobs.filter(job => !job.deduped)
+  const duplicateJobs = jobs.filter(job => job.deduped)
 
   return {
-    queued_jobs: jobs.length,
-    queued_orders: rows.length,
+    queued_jobs: createdJobs.length,
+    queued_orders: createdJobs.reduce((sum, job) => sum + (Number(job.queued_order_count || 0) || 0), 0),
+    duplicate_jobs: duplicateJobs.length,
+    duplicate_orders: duplicateJobs.reduce((sum, job) => sum + (Number(job.queued_order_count || 0) || 0), 0),
     skipped_source_mismatch: skippedSourceMismatch,
     jobs
   }

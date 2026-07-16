@@ -1,0 +1,225 @@
+function clean(value, max = 160) {
+  return String(value ?? '').trim().slice(0, max)
+}
+
+function numberOrNull(value) {
+  if (value === null || value === undefined || value === '') return null
+  const number = Number(value)
+  return Number.isFinite(number) ? number : null
+}
+
+function money(value) {
+  return Math.round(Number(value || 0))
+}
+
+function listParam(url, name) {
+  return url.searchParams.getAll(name)
+    .flatMap(value => clean(value).split(','))
+    .map(value => clean(value))
+    .filter(Boolean)
+}
+
+function reportMonthFromDate(value) {
+  const match = clean(value).match(/^(\d{4}-\d{2})/)
+  return match ? match[1] : ''
+}
+
+export function normalizeFinanceChannel(value) {
+  const channel = clean(value).toLowerCase()
+  return ['marketplace', 'off_market', 'all_channels'].includes(channel) ? channel : 'marketplace'
+}
+
+export function normalizeFinanceTaxPolicy(value) {
+  return clean(value).toLowerCase() === 'revenue_1_5' ? 'revenue_1_5' : 'none'
+}
+
+export function calculateMarketplaceReportRevenue(row = {}) {
+  const grossRevenue = numberOrNull(row.grossRevenue ?? row.gross_revenue)
+  if (grossRevenue === null) return null
+  const platform = clean(row.platform).toLowerCase()
+  if (platform !== 'shopee') return money(grossRevenue)
+  const refundAmount = numberOrNull(row.refundAmount ?? row.refund_amount)
+  return money(grossRevenue - (refundAmount ?? 0))
+}
+
+export function calculateSelectedTax(revenue, policy) {
+  if (normalizeFinanceTaxPolicy(policy) !== 'revenue_1_5' || revenue === null) return null
+  return money(revenue * 0.015)
+}
+
+export async function ensureAnnualFinanceTables(env) {
+  await env.DB.prepare(`
+    CREATE TABLE IF NOT EXISTS finance_off_market_entries (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      order_id TEXT UNIQUE,
+      source_kind TEXT NOT NULL DEFAULT 'manual_order',
+      channel TEXT NOT NULL DEFAULT 'off_market',
+      status TEXT NOT NULL DEFAULT 'confirmed',
+      business_date TEXT,
+      period_start TEXT,
+      period_end TEXT,
+      document_number TEXT DEFAULT '',
+      description TEXT DEFAULT '',
+      payment_method TEXT DEFAULT '',
+      shipping_method TEXT DEFAULT '',
+      tracking_number TEXT DEFAULT '',
+      gross_revenue REAL NOT NULL,
+      vat_rate REAL,
+      vat_amount REAL,
+      pit_rate REAL,
+      pit_amount REAL,
+      tax_total REAL,
+      cogs_total REAL,
+      operation_cost REAL,
+      payload_json TEXT DEFAULT '{}',
+      created_by TEXT DEFAULT '',
+      created_at TEXT NOT NULL DEFAULT (datetime('now')),
+      updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+    )
+  `).run()
+  await env.DB.prepare(`CREATE INDEX IF NOT EXISTS idx_finance_off_market_period ON finance_off_market_entries(status, business_date, period_start, period_end)`).run()
+}
+
+function reportFilterSql(url, params) {
+  const filters = ['report_type = \'income\'']
+  const fromMonth = reportMonthFromDate(url.searchParams.get('from'))
+  const toMonth = reportMonthFromDate(url.searchParams.get('to'))
+  const shops = listParam(url, 'shop')
+  if (fromMonth) {
+    filters.push('report_month >= ?')
+    params.push(fromMonth)
+  }
+  if (toMonth) {
+    filters.push('report_month <= ?')
+    params.push(toMonth)
+  }
+  if (shops.length === 1) {
+    filters.push('shop = ?')
+    params.push(shops[0])
+  } else if (shops.length > 1) {
+    filters.push(`shop IN (${shops.map(() => '?').join(',')})`)
+    params.push(...shops)
+  }
+  return filters.join(' AND ')
+}
+
+function ledgerFilterSql(url, params) {
+  const filters = [`status = 'confirmed'`, `channel = 'off_market'`]
+  const from = clean(url.searchParams.get('from')).slice(0, 10)
+  const to = clean(url.searchParams.get('to')).slice(0, 10)
+  if (from) {
+    filters.push(`COALESCE(business_date, period_end, period_start, '') >= ?`)
+    params.push(from)
+  }
+  if (to) {
+    filters.push(`COALESCE(business_date, period_start, period_end, '') <= ?`)
+    params.push(to)
+  }
+  return filters.join(' AND ')
+}
+
+function reportRow(row, policy) {
+  const revenue = calculateMarketplaceReportRevenue(row)
+  const tax = normalizeFinanceTaxPolicy(policy) === 'revenue_1_5'
+    ? calculateSelectedTax(revenue, policy)
+    : null
+  return {
+    channel: 'marketplace',
+    month: clean(row.report_month),
+    platform: clean(row.platform),
+    shop: clean(row.shop),
+    revenue,
+    payout: numberOrNull(row.total_payout),
+    marketplaceFee: numberOrNull(row.fee_total),
+    ads: numberOrNull(row.fee_ads),
+    refund: numberOrNull(row.refund_amount),
+    cogs: null,
+    operationCost: null,
+    tax,
+    source: clean(row.platform).toLowerCase() === 'shopee' ? 'gross_minus_refund' : 'gross_revenue'
+  }
+}
+
+function ledgerRow(row, policy) {
+  const revenue = numberOrNull(row.gross_revenue)
+  const sourceKind = clean(row.source_kind)
+  return {
+    channel: 'off_market',
+    month: sourceKind === 'reconciliation_pdf' ? '' : clean(row.business_date || row.period_start).slice(0, 7),
+    platform: 'Bán Ngoài Sàn',
+    shop: 'Bán Ngoài Sàn',
+    revenue,
+    payout: null,
+    marketplaceFee: null,
+    ads: null,
+    refund: null,
+    cogs: numberOrNull(row.cogs_total),
+    operationCost: numberOrNull(row.operation_cost),
+    tax: normalizeFinanceTaxPolicy(policy) === 'revenue_1_5' ? calculateSelectedTax(revenue, policy) : null,
+    source: sourceKind,
+    documentNumber: clean(row.document_number),
+    periodStart: clean(row.period_start),
+    periodEnd: clean(row.period_end)
+  }
+}
+
+function totalOf(rows, key) {
+  const values = rows.map(row => row[key])
+  return values.some(value => value === null) ? null : money(values.reduce((total, value) => total + value, 0))
+}
+
+function summaryFor(rows, channel, policy) {
+  const revenue = totalOf(rows, 'revenue')
+  const tax = totalOf(rows, 'tax')
+  const cogs = totalOf(rows, 'cogs')
+  const operationCost = totalOf(rows, 'operationCost')
+  const payout = totalOf(rows, 'payout')
+  const marketplaceFee = totalOf(rows, 'marketplaceFee')
+  const ads = totalOf(rows, 'ads')
+  const refund = totalOf(rows, 'refund')
+  const netProfit = [payout, ads, cogs, operationCost, tax].some(value => value === null)
+    ? null
+    : money(payout - ads - cogs - operationCost - tax)
+  return { channel, taxPolicy: normalizeFinanceTaxPolicy(policy), revenue, payout, marketplaceFee, ads, refund, cogs, operationCost, tax, netProfit }
+}
+
+export async function getAnnualFinanceSummary(request, env, cors) {
+  await ensureAnnualFinanceTables(env)
+  const url = new URL(request.url)
+  const channel = normalizeFinanceChannel(url.searchParams.get('channel'))
+  const taxPolicy = normalizeFinanceTaxPolicy(url.searchParams.get('tax_policy'))
+  const rows = []
+  if (channel !== 'off_market') {
+    const params = []
+    const where = reportFilterSql(url, params)
+    const result = await env.DB.prepare(`
+      SELECT report_month, platform, shop, gross_revenue, refund_amount, total_payout,
+             fee_total, fee_ads, tax_total
+      FROM platform_reports
+      WHERE ${where}
+      ORDER BY report_month, platform, shop, id
+    `).bind(...params).all()
+    rows.push(...(result.results || []).map(row => reportRow(row, taxPolicy)))
+  }
+  if (channel !== 'marketplace') {
+    const params = []
+    const where = ledgerFilterSql(url, params)
+    const result = await env.DB.prepare(`
+      SELECT * FROM finance_off_market_entries
+      WHERE ${where}
+      ORDER BY COALESCE(business_date, period_start, period_end), id
+    `).bind(...params).all()
+    rows.push(...(result.results || []).map(row => ledgerRow(row, taxPolicy)))
+  }
+  const marketplaceRows = rows.filter(row => row.channel === 'marketplace')
+  const offMarketRows = rows.filter(row => row.channel === 'off_market')
+  return Response.json({
+    status: 'ok',
+    channel,
+    tax_policy: taxPolicy,
+    summary: summaryFor(rows, channel, taxPolicy),
+    marketplace_summary: summaryFor(marketplaceRows, 'marketplace', taxPolicy),
+    off_market_summary: summaryFor(offMarketRows, 'off_market', taxPolicy),
+    rows
+  }, { headers: { ...cors, 'Cache-Control': 'no-store' } })
+}

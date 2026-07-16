@@ -87,16 +87,19 @@ function renderInvoiceParserWarnings(warnings = []) {
   const checks = warnings.filter(w => !/MST người mua/i.test(w))
   return [
     checks.length
-      ? `<br><span style="color:#b45309">Cần kiểm tra: ${escapeInvoiceHtml(checks.join(", "))}</span>`
+      ? `<br><span class="invoice-inline-warning">Cần kiểm tra: ${escapeInvoiceHtml(checks.join(", "))}</span>`
       : "",
     notes.length
-      ? `<br><span style="color:#64748b">Ghi chú: ${escapeInvoiceHtml(notes.join(", "))}. Vẫn có thể lưu nếu các dòng hàng và SKU đã đúng.</span>`
+      ? `<br><span class="invoice-inline-note">Ghi chú: ${escapeInvoiceHtml(notes.join(", "))}. Vẫn có thể lưu nếu các dòng hàng và SKU đã đúng.</span>`
       : ""
   ].join("")
 }
 
 async function uploadInvoice() {
-  if (!invFile) { alert("Chọn file PDF trước!"); return }
+  if (!invFile) {
+    showToast("Chọn file PDF hóa đơn trước.", true)
+    return
+  }
   const btn = document.getElementById("inv-btn")
   btn.disabled    = true
   btn.textContent = "⏳ Đang phân tích..."
@@ -125,7 +128,7 @@ async function uploadInvoice() {
     const buyerName = data.buyer_name ? ` | Người mua: <b>${escapeInvoiceHtml(data.buyer_name)}</b>` : ""
     const duplicateCount = parsedInvoiceDuplicateCount(data.invoice_no)
     const duplicateNote = duplicateCount
-      ? ` | <span style="color:#b45309;font-weight:700">Số HĐ đã có ${duplicateCount} bản</span>`
+      ? ` | <span class="invoice-inline-warning">Số HĐ đã được lưu ${duplicateCount} lần</span>`
       : ""
     setInvLog(`✅ Tìm thấy <b>${data.items.length}</b> sản phẩm | Nhà CC: <b>${escapeInvoiceHtml(data.supplier || "?")}</b> | Số HĐ: <b>${escapeInvoiceHtml(data.invoice_no || "?")}</b> | Ngày: <b>${escapeInvoiceHtml(data.invoice_date || "?")}</b> | MST người mua: <b>${buyerTaxCode}</b>${buyerName}${duplicateNote} | Parser nội bộ: <b>${Math.round((data.parser?.confidence || 0) * 100)}%</b>${warnings}`)
     renderInvConfirm(data)

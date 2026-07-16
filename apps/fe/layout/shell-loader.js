@@ -6,7 +6,7 @@
   if (!body || !mount) return;
 
   const pageId = body.dataset.shellPage || '';
-  const shellUrl = '/layout/sidebar.html?v=workspace-shell-20260708-invoice-menu';
+  const shellUrl = '/layout/sidebar.html?v=workspace-shell-20260709-site-content';
   const shellSectionsByLane = {
     product: new Set(['operations', 'product', 'customer']),
     growth: new Set(['operations', 'growth', 'customer']),
@@ -20,6 +20,7 @@
     'oms-dashboard': 'workspace',
     'profit-dashboard': 'workspace',
     promotions: 'growth',
+    'site-content': 'growth',
     'dashboard-video': 'growth',
     'cctv-packing': 'growth',
     'cctv-ghi-hinh': 'growth',

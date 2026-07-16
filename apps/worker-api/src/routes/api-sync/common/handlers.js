@@ -189,6 +189,10 @@ export function installApiSyncCommonHandlers(core) {
     const platforms = platformFilter ? [platformFilter] : ['shopee', 'lazada']
     const shopeeFetchFees = parseBooleanOption(options.fetchFees ?? options.fetch_fees, true)
     const shopeeFetchTracking = parseBooleanOption(options.fetchTracking ?? options.fetch_tracking, true)
+    const shopeeFetchTrackingTimeline = parseBooleanOption(
+      options.fetchTrackingTimeline ?? options.fetch_tracking_timeline,
+      shopeeFetchTracking
+    )
     const results = []
 
     for (const platform of platforms) {
@@ -201,6 +205,7 @@ export function installApiSyncCommonHandlers(core) {
         if (platform === 'shopee') results.push(await runShopSyncStep(env, shop, 'statuses', () => syncShopeeShop(env, shop, limitPerShop, onlyOrderId, offsetRows, days, {
           fetch_fees: shopeeFetchFees,
           fetch_tracking: shopeeFetchTracking,
+          fetch_tracking_timeline: shopeeFetchTrackingTimeline,
           suppress_push: options.suppress_push ?? options.suppressPush
         })))
       }
@@ -220,6 +225,7 @@ export function installApiSyncCommonHandlers(core) {
       saved_fee_details: results.reduce((sum, item) => sum + (item.saved_fee_details || 0), 0),
       shopee_fetch_fees: shopeeFetchFees,
       shopee_fetch_tracking: shopeeFetchTracking,
+      shopee_fetch_tracking_timeline: shopeeFetchTrackingTimeline,
       source_cleanup,
       order_push: {
         sent: results.reduce((sum, item) => sum + (item.order_push?.sent || 0), 0),
@@ -302,6 +308,7 @@ export function installApiSyncCommonHandlers(core) {
       days: body.days || url.searchParams.get('days'),
       fetch_fees: body.fetch_fees ?? body.fetchFees ?? url.searchParams.get('fetch_fees'),
       fetch_tracking: body.fetch_tracking ?? body.fetchTracking ?? url.searchParams.get('fetch_tracking'),
+      fetch_tracking_timeline: body.fetch_tracking_timeline ?? body.fetchTrackingTimeline ?? url.searchParams.get('fetch_tracking_timeline'),
       fetch_trace: body.fetch_trace ?? body.fetchTrace ?? url.searchParams.get('fetch_trace'),
       suppress_push: body.suppress_push ?? body.suppressPush ?? url.searchParams.get('suppress_push')
     })

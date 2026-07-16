@@ -1,6 +1,8 @@
 import { getShopeeAppFromRow, signHmacHex } from '../../utils/shopee-apps.js'
+import { requireAdminPermission } from '../admin/index.js'
 import { getApiShops, callLazadaWithShop } from '../api/index.js'
 import { refreshShopeeTokenForShop } from '../shops/index.js'
+import { markReviewCoverageItem, reviewSyncBounds } from '../../core/reviews/sync-coverage-cursor.js'
 import {
   createReviewReplyPreview,
   createReviewReplySuggestion,
@@ -70,6 +72,8 @@ function pickOptions(url, body = {}) {
     item_limit: body.item_limit || body.itemLimit || url.searchParams.get('item_limit'),
     history_days: body.history_days || body.historyDays || body.days || url.searchParams.get('history_days') || url.searchParams.get('days'),
     window_days: body.window_days || body.windowDays || url.searchParams.get('window_days'),
+    subrequest_budget: body.subrequest_budget || body.subrequestBudget || url.searchParams.get('subrequest_budget'),
+    coverage_interval_hours: body.coverage_interval_hours || body.coverageIntervalHours || url.searchParams.get('coverage_interval_hours'),
     cursor: body.cursor || url.searchParams.get('cursor'),
     status: body.status || url.searchParams.get('status'),
     review_id: body.review_id || body.reviewId || url.searchParams.get('review_id'),
@@ -112,8 +116,16 @@ async function fetchShopeeReviewJson(buildUrl, params = {}) {
   } catch {
     throw new Error(`Shopee API trả phản hồi không phải JSON, HTTP ${res.status}`)
   }
-  if (!res.ok) throw new Error(data.message || data.msg || data.error || `Shopee API HTTP ${res.status}`)
-  if (data.error) throw new Error(data.message || data.msg || data.error)
+  if (!res.ok) {
+    const error = new Error(data.message || data.msg || data.error || `Shopee API HTTP ${res.status}`)
+    error.status = res.status
+    throw error
+  }
+  if (data.error) {
+    const error = new Error(data.message || data.msg || data.error)
+    error.status = Number(data.code || data.error_code || 0)
+    throw error
+  }
   return data
 }
 
@@ -145,7 +157,8 @@ async function callShopeeReviewWithShop(env, shop, params = {}, retry = true) {
 
 function normalizeShopeeCommentList(data = {}) {
   const response = data.response || data.data || data
-  const list = response.comment_list ||
+  const list = response.item_comment_list ||
+    response.comment_list ||
     response.comments ||
     response.review_list ||
     data.comment_list ||
@@ -164,6 +177,17 @@ function shopeeHasMore(data = {}, nextCursor = '') {
   if (response.more !== undefined) return !!response.more
   if (response.has_more !== undefined) return !!response.has_more
   return !!nextCursor
+}
+
+function isReviewThrottleError(error) {
+  const status = Number(error?.status || 0)
+  const text = lowerText(error?.message || error)
+  return status === 429 || /429|rate.?limit|throttl|too many|quota|subrequest/.test(text)
+}
+
+async function waitReviewBackoff(error) {
+  if (!isReviewThrottleError(error)) return
+  await new Promise(resolve => setTimeout(resolve, 750))
 }
 
 function normalizeLazadaReviewIds(data = {}) {
@@ -243,11 +267,13 @@ function buildLazadaReviewWindows(options = {}) {
 }
 
 async function loadReviewCandidatesForShop(env, platform, shopName, options = {}) {
-  const itemLimit = parseLimit(options.item_limit || options.itemLimit, 20, 100)
+  const bounds = reviewSyncBounds(options)
+  const itemLimit = bounds.item_limit
   return loadReviewProductCandidates(env, {
     platform,
     shop: shopName,
-    item_limit: itemLimit
+    item_limit: itemLimit,
+    coverage_interval_hours: options.coverage_interval_hours || options.interval_hours
   })
 }
 
@@ -261,9 +287,10 @@ function buildProductMap(candidates = []) {
 }
 
 export async function syncShopeeProductReviews(env, options = {}) {
-  const shopLimit = parseLimit(options.shop_limit || options.shopLimit, 5, 20)
-  const pageSize = parseLimit(options.page_size || options.pageSize || options.limit, 50, 100)
-  const maxPages = parseLimit(options.max_pages || options.maxPages, 1, 5)
+  const bounds = reviewSyncBounds(options)
+  const shopLimit = bounds.shop_limit
+  const pageSize = bounds.page_size
+  const maxPages = bounds.max_pages
   const shops = await getApiShops(env, 'shopee', cleanText(options.shop), shopLimit)
   const resultRows = []
   const shopResults = []
@@ -289,6 +316,10 @@ export async function syncShopeeProductReviews(env, options = {}) {
       const itemId = cleanText(item.platform_item_id)
       if (!itemId) continue
       checkedItems += 1
+      let itemFetched = 0
+      let itemSaved = 0
+      let itemMedia = 0
+      let itemError = ''
       let cursor = cleanText(options.cursor)
       for (let page = 1; page <= maxPages; page += 1) {
         try {
@@ -316,15 +347,26 @@ export async function syncShopeeProductReviews(env, options = {}) {
             inserted += savedResult.inserted
             updated += savedResult.updated
             fetched += normalized.length
+            itemFetched += normalized.length
+            itemSaved += savedResult.saved
+            itemMedia += normalized.filter(row => row.has_media).length
             resultRows.push(...normalized)
           }
           cursor = shopeeNextCursor(data)
           if (!comments.length || !shopeeHasMore(data, cursor)) break
         } catch (error) {
+          itemError = cleanText(error.message || error)
           warnings.push(`${shopName} / ${itemId}: ${cleanText(error.message || error)}`)
+          await waitReviewBackoff(error)
           break
         }
       }
+      await markReviewCoverageItem(env, item, {
+        fetched_count: itemFetched,
+        saved_count: itemSaved,
+        media_count: itemMedia,
+        error: itemError
+      })
     }
 
     shopResults.push({
@@ -365,10 +407,11 @@ export async function syncShopeeProductReviews(env, options = {}) {
 }
 
 export async function syncLazadaProductReviews(env, options = {}) {
-  const shopLimit = parseLimit(options.shop_limit || options.shopLimit, 5, 20)
-  const pageSize = parseLimit(options.page_size || options.pageSize || options.limit, 50, 100)
+  const bounds = reviewSyncBounds(options)
+  const shopLimit = bounds.shop_limit
+  const pageSize = bounds.page_size
   const shops = await getApiShops(env, 'lazada', cleanText(options.shop), shopLimit)
-  const windowPlan = buildLazadaReviewWindows(options)
+  const windowPlan = buildLazadaReviewWindows({ ...options, ...bounds })
   const resultRows = []
   const shopResults = []
   const warnings = []
@@ -384,11 +427,20 @@ export async function syncLazadaProductReviews(env, options = {}) {
     let inserted = 0
     let updated = 0
     const ids = new Set()
+    const attemptedItemIds = new Set()
+    let requestCount = 0
+    let budgetTruncated = false
 
     for (const window of windowPlan.windows) {
       // Lazada review history yêu cầu item_id, nên batch chạy theo item đã có trong catalog thay vì gửi một mảng chung.
       const historyItemIds = candidateIds.length ? candidateIds : ['']
       for (const itemId of historyItemIds) {
+        if (requestCount >= bounds.subrequest_budget) {
+          budgetTruncated = true
+          break
+        }
+        requestCount += 1
+        if (itemId) attemptedItemIds.add(itemId)
         try {
           const historyParams = {
             page_no: 1,
@@ -420,14 +472,21 @@ export async function syncLazadaProductReviews(env, options = {}) {
           for (const id of normalizeLazadaReviewIds(historyData)) ids.add(id)
         } catch (error) {
           warnings.push(`${shopName} / ${itemId || 'no-item'} / window ${window.index}: ${cleanText(error.message || error)}`)
+          await waitReviewBackoff(error)
         }
       }
+      if (budgetTruncated) break
     }
 
     const idList = [...ids]
     fetchedIds = idList.length
     for (let index = 0; index < idList.length; index += 10) {
+      if (requestCount >= bounds.subrequest_budget) {
+        budgetTruncated = true
+        break
+      }
       const chunk = idList.slice(index, index + 10)
+      requestCount += 1
       try {
         const detailData = await callLazadaWithShop(env, shop, LAZADA_REVIEW_LIST_PATH, {
           current: 1,
@@ -447,7 +506,19 @@ export async function syncLazadaProductReviews(env, options = {}) {
         resultRows.push(...rows)
       } catch (error) {
         warnings.push(`${shopName} / detail ${chunk.join(',')}: ${cleanText(error.message || error)}`)
+        await waitReviewBackoff(error)
       }
+    }
+
+    for (const item of candidates) {
+      const itemId = cleanText(item.platform_item_id)
+      if (!attemptedItemIds.has(itemId)) continue
+      await markReviewCoverageItem(env, item, {
+        fetched_count: 0,
+        saved_count: saved,
+        media_count: 0,
+        error: budgetTruncated ? 'subrequest_budget_reached' : ''
+      })
     }
 
     shopResults.push({
@@ -458,7 +529,10 @@ export async function syncLazadaProductReviews(env, options = {}) {
       fetched,
       saved,
       inserted,
-      updated
+      updated,
+      requests: requestCount,
+      subrequest_budget: bounds.subrequest_budget,
+      budget_truncated: budgetTruncated
     })
   }
 
@@ -517,10 +591,37 @@ export async function syncMarketplaceReviews(env, options = {}) {
   }
 }
 
-export async function handleReviews(request, env, cors) {
+function reviewPermissionForPath(method, pathname) {
+  if (method === 'GET' && (
+    pathname === '/api/reviews' || pathname.startsWith('/api/reviews/')
+  )) return 'reviews.read'
+  if (method !== 'POST') return ''
+  if (pathname === '/api/reviews/reply-action') return 'reviews.write'
+  if (pathname === '/api/reviews/reply-suggest' || pathname === '/api/reviews/reply-preview') return 'reviews.write'
+  if (pathname === '/api/reviews/sync' || pathname === '/api/reviews/shopee/sync' ||
+      pathname === '/api/reviews/lazada/sync' || pathname === '/api/reviews/lazada/batch-sync' ||
+      pathname === '/api/reviews/repair-mapping') return 'reviews.sync'
+  return ''
+}
+
+function reviewAuthResponse(cors, auth) {
+  return json({
+    ok: false,
+    error: auth.user
+      ? 'Tài khoản không có quyền thao tác mục này.'
+      : 'Chưa đăng nhập hoặc phiên đã hết hạn.'
+  }, cors, auth.user ? 403 : 401)
+}
+
+export async function handleReviews(request, env, cors, getAdminUserFromRequest) {
   const url = new URL(request.url)
   const body = await readBody(request)
   const options = pickOptions(url, body)
+  const permission = reviewPermissionForPath(request.method, url.pathname)
+  if (permission) {
+    const auth = await requireAdminPermission(request, env, permission)
+    if (!auth.allowed) return reviewAuthResponse(cors, auth)
+  }
 
   try {
     if (request.method === 'GET') {

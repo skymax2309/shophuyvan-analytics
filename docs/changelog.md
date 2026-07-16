@@ -1,5 +1,109 @@
 # ShopHuyVan Changelog
 
+## 2026-07-09 - Public storefront PDP media dedupe
+
+- Fixed Product/Warehouse Core public catalog media grouping in `apps/worker-api/src/core/products/public-site-catalog-core.js`.
+- Public catalog now separates product gallery images from marketplace variation thumbnails. When the same customer-facing variant is merged from multiple shops, Core keeps one representative variant image instead of appending every shop thumbnail into the PDP gallery/description media.
+- Added `description_images`/`detail_images` from the original Product Core gallery so the website PDP description uses real product detail images and does not fall back to near-duplicate watermark thumbnails from other shops.
+- Added regression test `scripts/test-public-site-catalog-media.mjs`.
+- Claude runtime review used `/api/open-provider-runtime`, account `account_1`, CDP `9501`, bundle `E:\shophuyvan-runtime\claude-briefs\pdp-image-dedupe-20260709\brief.txt`, and response `E:\shophuyvan-runtime\claude-briefs\pdp-image-dedupe-20260709\claude-response.txt`.
+- Deployed Main Worker `huyvan-worker-api` version `e5f756ae-d1bf-4b68-a543-dda80270f90a`.
+- Production readback for K148 returned `imageCount=10`, `descriptionCount=8`, `detailCount=8`, `variantCount=1`, `rating=4.9`, `reviews=1408`, `sold=11453`, and both duplicated watermark URLs were absent from gallery and description media.
+- Production browser verification on `https://shophuyvan.vn/product?id=K148` passed mobile `390x844`, tablet `820x1180`, and desktop `1366x900`: `descImageCount=8`, `thumbCount=11` including video, no duplicated watermark image, and `horizontalOverflow=0`.
+- Verification passed: `node --check`, `node scripts/test-public-site-catalog-media.mjs`, `node scripts/test-public-product-reviews.mjs`, `npm --prefix apps/worker-api test`, scoped `git diff --check`, Worker dry-run/deploy, production API readback, and production browser verification.
+- No website Pages deploy, D1 write/delete/cleanup, marketplace live-write, Seller Center fallback, or Cloudflare resource deletion was performed.
+
+## 2026-07-09 - Public storefront customer review/media read-model
+
+- Added public-safe review projection `apps/worker-api/src/core/products/public-site-review-core.js` and route `GET /api/core/products/public-catalog/:id/reviews`.
+- Public review output masks buyer names, filters hidden/private/spam statuses, strips phone/link patterns from review text, returns only safe image/video URLs, and does not expose raw marketplace payload, order IDs, or full buyer names.
+- Added Review Core public lookup indexes in `apps/worker-api/src/core/reviews/core.js` for future table ensure runs.
+- Updated website PDP review UI in `E:\WEB\website shop huy van\shophuyvan\apps\fe\src\lib\pdp-reviews-summary.js`, `src\ui-pdp.js`, and `product.html` to render customer review cards, marketplace source note, image/video thumbnails, mobile media rail, and lightbox.
+- Deployed Main Worker `huyvan-worker-api` version `cade336b-df7e-4d0a-8650-888702b59649`; deployed Cloudflare Pages project `shophuyvan`, preview `https://c4b88802.shophuyvan1.pages.dev`, production `https://shophuyvan.vn`.
+- Production API readback passed: K059 returned 1 public Shopee review with 2 images and 1 video; K148 returned no public detailed reviews and the PDP shows a waiting state instead of fake review content.
+- Production browser verification passed on desktop/tablet/mobile for K059 review cards/media and mobile lightbox, with no horizontal overflow. K148 mobile empty-state verification also passed.
+- Verification passed: `node --check`, `node scripts/test-public-product-reviews.mjs`, `npm --prefix apps/worker-api test`, Vite build, Cloudflare `whoami`, Worker deploy, Pages deploy, production API readback, and production browser checks.
+- No marketplace live-write, Seller Center fallback, D1 cleanup/delete, or Cloudflare resource deletion was performed. Open item: schedule/extend Review Core sync coverage for products that have aggregate rating counts but no detailed public reviews yet.
+
+## 2026-07-09 - Worker Product Knowledge query and Order sync guard follow-up
+
+- Split Product Knowledge read/query logic into `apps/worker-api/src/core/products/product-knowledge-query-core.js`, keeping `product-core-workflow.js` under 30KB and restoring canonical/search/source/quality/attention filter pass-through from Product Core routes.
+- Updated Product Core route imports and Product AI job context to read Product Knowledge through the new query Core owner.
+- Fixed Order Core sync completeness priority so TikTok orders waiting for settlement report `pending_settlement` before generic missing-detail status, while cost-setting fallback and no-API Shopee Seller Center cases keep their existing statuses.
+- Restored the exact project-state guard phrases in `docs/PROJECT-CURRENT-STATE.md` required by endpoint-first guard tests.
+- Verification passed: `npm test --prefix apps/worker-api`, focused Product/Order/endpoint guard tests, scoped `git diff --check`, Cloudflare `wrangler whoami`, Worker dry-run, production deploy, `/api/core/health` readback, and read-only D1 audit query.
+- Deployed Main Worker `huyvan-worker-api` version `40869097-c2db-46e6-aebb-6c4468357a11`. Product Core knowledge route correctly returned `401` without service token; no Product Core token was present locally for authenticated readback in this turn.
+- D1 audit monitor after deploy still showed `skipped_no_change` flat at `216262` with `skipped_last_15m=0` at `2026-07-09 19:41 ICT`. No D1 DELETE/cleanup, marketplace live-write, Seller Center fallback, or Cloudflare resource deletion was performed.
+
+## 2026-07-09 - Order workflow audit no-op growth fix
+
+- Audited clean Main D1 growth with read-only D1 queries. `order_workflow_mutation_audit` had become the largest growth source, mostly from `skipped_no_change` status reconciliation rows.
+- Changed Order/Status Core so no-change mutations no longer append an audit row by default. Callers can still opt in with `auditNoChange: true`; applied and blocked audit evidence is unchanged.
+- Updated `scripts/test-order-workflow-guard.mjs` to lock both behaviors: default no-op does not write audit, explicit opt-in still writes `skipped_no_change`.
+- Deployed Main Worker `huyvan-worker-api` version `af47497c-0a95-409f-88ac-f237e27fd608` with `env.DB` still bound to `huyvan-analytics-db-cleanrepack-20260705`.
+- Production readback passed: `/api/core/health` and `/api/orders?limit=1` returned live data; D1 read-only query at `2026-07-09 19:03 ICT` showed `skipped_total=216262`, `skipped_last_5m=0`, and the first post-deploy audit rows were `applied` only.
+- No D1 DELETE/cleanup, schema migration, marketplace endpoint, Seller Center fallback, UI change, Chat deploy, or Cloudflare resource deletion was performed. Old no-op rows remain for a separate confirmation-gated cleanup/compaction phase.
+
+## 2026-07-09 - Public storefront marketplace metrics and compact catalog
+
+- Sent a real code/screenshot bundle to Claude via ImageFlow Claude runtime (`/api/open-provider-runtime`, `account_1`, CDP `9501`) for storefront UI, sold/review metrics, and slow homepage analysis. Response artifact is under `E:\shophuyvan-runtime\claude-review\website-sold-review-ui-20260709-155605`.
+- Added public catalog metric mapping from Product/Warehouse Core data: `marketplace_product_catalog_snapshots.sale_count/comment_count/rating_star` and `marketplace_product_reviews.rating_overall` now feed storefront `sold`, `sold_count`, `rating_avg`, `rating_count`, and `review_count`.
+- Added compact public catalog mode for card lists (`compact=1`, `view=home|list|metrics`) and short public cache headers. Homepage/category/PDP related product calls now avoid pulling heavy description/detail payloads.
+- Updated the public website to stop showing fake `5.0 (0)` ratings. Homepage/category cards and legacy cheap-product cards now hydrate from Core metrics; PDP K059 displays `4.6★ (642)` and `Đã bán 4.032`.
+- Deployed Main Worker `huyvan-worker-api` version `4e380e0d-ac06-48fc-9388-5cdbc8575d3b`; deployed Cloudflare Pages project `shophuyvan`, final preview `https://a8bb281f.shophuyvan1.pages.dev`, production `https://shophuyvan.vn`.
+- Production verification passed on desktop/tablet/mobile: home loaded `81` cards with no error state or horizontal overflow; compact catalog readback for `limit=96&compact=1&view=home` was about `305KB` and returned sample real metrics. PDP K059 had no `Mặc định` text and no error state.
+- Endpoint status: checked official Shopee Product extra info/comment and Lazada seller review docs; used existing API-synced Product Catalog Snapshot and Review Core data; no Seller Center fallback and no marketplace live-write.
+
+## 2026-07-09 - Public storefront full UI cleanup/redesign foundation
+
+- Cleaned the active public website home/category/PDP UI foundation after Claude review. The website repo stays separate at `E:\WEB\website shop huy van\shophuyvan`, while Product/Warehouse Core remains the only product/price/stock/variant owner.
+- Removed malformed nested style markup, dead legacy card CSS, the old final rail override, old cheap-product scroll controls, and the broken default category hero image from the active storefront UI.
+- Standardized homepage and category product cards to the shared square card baseline from `apps/fe/src/lib/product-card.js`; category now uses a CSS hero fallback and applies an admin banner only when one exists.
+- Fixed category label rendering so known slugs such as `thiet-bi-dien-nuoc` render as customer-facing category names instead of raw slug text.
+- Reworked PDP bottom actions into a clearer hierarchy: chat icon, secondary add-cart, and primary Zalo order CTA. Variant modal state now uses `body.variant-modal-open`; the bottom bar hides while the modal is open. Removed dead floating-cart injection and leftover console logs from `ui-pdp.js`.
+- Deployed Cloudflare Pages project `shophuyvan`, final preview `https://f01ba531.shophuyvan1.pages.dev`, production `https://shophuyvan.vn`.
+- Production verification passed on desktop/tablet/mobile for home, category `thiet-bi-dien-nuoc`, PDP K059, and PDP K059 with variant modal open. Evidence is under `E:\shophuyvan-runtime\website-full-redesign-20260709-production-f01ba531-final`.
+- No D1 schema/write/cleanup, marketplace endpoint, Seller Center fallback, checkout/order write, or Cloudflare resource deletion was performed. Marketplace sold-count/review sync remains a future Product/Core + API phase.
+
+## 2026-07-09 - Public storefront shared card and variant cleanup Turn 2
+
+- Added shared public storefront product-card renderer for home/category grouped products with variant badges, price ranges, image fallback, skeletons, empty states, and retry error states.
+- Updated homepage and category to read Product/Warehouse Core public catalog through the shared public API helper; category search `boc may giat` now loads 8 grouped cards on desktop/tablet/mobile.
+- Hardened Core public catalog default placeholder cleanup: K059 now has exactly 2 variants, and dirty placeholder variants are removed from grouped products when real variants exist. K263 no longer leaks the wrong 3.000d placeholder price.
+- Fixed homepage blank image cards by making rail images load eagerly with no-referrer and a safe fallback image.
+- Disabled the extra PDP floating cart button because it overlapped the mobile variant section; product page keeps the header cart and bottom action bar.
+- Deployed Main Worker `huyvan-worker-api` version `90e6e6e0-14ee-4bc0-a799-c0e9c42eb39d`; deployed Cloudflare Pages project `shophuyvan`, final preview `https://ca91c6a6.shophuyvan1.pages.dev`, production `https://shophuyvan.vn`.
+- Production verification passed on desktop/tablet/mobile for home, category, and PDP K059. Evidence is under `E:\shophuyvan-runtime\website-redesign-turn2-20260709-production-final`.
+- No D1 schema/write/cleanup, marketplace endpoint, Seller Center fallback, checkout/order write, or Cloudflare resource deletion was performed.
+
+## 2026-07-09 - Public storefront default variant cleanup and PDP root Turn 1
+
+- Removed zero-price/zero-stock default placeholder variants such as `Mac dinh/default` from the Product/Warehouse Core public catalog when a grouped product has real variants. Production K059 now returns only `MAU TRANG K059` and `MAU XAM K059`, with `default_variant_hits=[]`.
+- Removed the duplicate runtime-injected PDP CTA bar from `ui-pdp.js` and eliminated the stale `/checkout.html` buy branch from the active product detail flow. The PDP now has one bottom bar owner in `product.html`.
+- Added `apps/fe/src/lib/zalo-order.js` as the product Zalo order owner and replaced the old inline Zalo order script in `product.html`.
+- Split `ui-pdp.js` helpers into `pdp-pricing.js`, `pdp-media.js`, and `pdp-cart.js`; `ui-pdp.js` is now below 30KB. Existing unrelated large files `checkout.js` and `frontend.js` were not touched in this scope.
+- Deployed Main Worker `huyvan-worker-api` version `742f6e38-956d-4c1a-869e-5d9e242726e1`; deployed Cloudflare Pages project `shophuyvan`, preview `https://b216ef78.shophuyvan1.pages.dev`, production `https://shophuyvan.vn`.
+- Production verification passed on desktop/tablet/mobile: real PDP network uses Core public-catalog, K059 has 2 real variants, no placeholder default variant, exactly one bottom bar, no checkout route text, Zalo click opens `zalo.me`, and no horizontal overflow.
+- Claude runtime review for the broader redesign used `/api/open-provider-runtime`, account `account_19`, CDP `9519`, bundle and screenshots under `E:\shophuyvan-runtime\claude-review\website-redesign-root-20260709`. Full visual redesign remains the next phase.
+
+## 2026-07-09 - Public storefront product grouping
+
+- Changed the public Product/Warehouse Core catalog from flat SKU rows to grouped customer-facing products with variants. Model codes such as `K142` are the first grouping key; platform listing id and normalized product name are fallback keys.
+- Kept old SKU/detail links compatible: opening `CUATREN5KGMEO` now returns parent product `K142`, selects that variant, and keeps all 10 variants available.
+- Updated the public website homepage/category cards to show grouped product links, variant badges, and `Từ` pricing from Core `price_range`. Product detail now shows inline variant choices and the existing variant modal reads the grouped Core payload.
+- Deployed Main Worker `huyvan-worker-api` version `6acb9ac0-7256-4de2-a5c8-bfd1ea696343`; deployed Cloudflare Pages project `shophuyvan`, preview `https://6b3399d5.shophuyvan1.pages.dev`, production `https://shophuyvan.vn`.
+- Production verification passed for API grouping and browser desktop/tablet/mobile. Category `boc may giat` shows one `K142` card with `10 phan loai`; detail `CUATREN5KGMEO` shows the grouped product and 10 variant options.
+- No D1 schema/write/cleanup, marketplace endpoint, Seller Center fallback, checkout/order write, or Cloudflare resource deletion was performed. Full desktop/mobile visual redesign remains a separate root UI phase.
+
+## 2026-07-09 - Public storefront legacy auth/API detach
+
+- Removed public homepage login/register/member entry points, quick-register banner/modal, and product add-to-cart registration gate. Replaced the customer account action with Zalo `0933190000`.
+- Public storefront initialization now clears stale customer auth/profile storage and uses guest/public pricing only. API requests default to Main Product/Warehouse Core without legacy authorization headers.
+- Disabled the old flash-pricing network client in the public frontend; product/variant price display now uses normalized public price fields already returned by Product Core.
+- Deployed Cloudflare Pages project `shophuyvan`; final preview `https://529922c8.shophuyvan1.pages.dev`, production `https://shophuyvan.vn`.
+- Production browser verification passed on desktop/tablet/mobile. Injected legacy tokens were removed, add-to-cart worked without registration, Zalo redirected correctly, Core catalog list/detail returned `200`, console errors were zero, and `oldApiRequests=[]`.
+- No D1 schema/write/cleanup, marketplace endpoint, Seller Center fallback, order write, or Cloudflare resource deletion was performed. Legacy Worker/pages remain isolated for a later caller audit.
+
 ## 2026-07-06 - Worktree cleanup and clean D1 monitoring checkpoint
 
 - Classified the broad dirty worktree by completed production phase and committed five validated code groups: Chat `a8f14f3`, Product `ca9a902`, Order/Finance/Report `f80c71a`, Video/shared shell `639dd07`, and ADS/D1/R2 storage `a5097c5`.

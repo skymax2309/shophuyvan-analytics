@@ -5,12 +5,14 @@ import {
   getVisualDnaById,
   getVisualDnaEvents,
   getVisualDnaForSku,
-  listProductKnowledge,
   patchProductKnowledge,
-  productKnowledgeSummary,
   rejectProductKnowledge,
   submitProductKnowledgeReview,
 } from '../../core/products/product-core-workflow.js'
+import {
+  listProductKnowledge,
+  productKnowledgeSummary
+} from '../../core/products/product-knowledge-query-core.js'
 import { syncApprovedVisualDnaBundle } from '../../core/products/product-core-visual-dna-bundle.js'
 import { listUnmatchedProductCandidates, recordUnmatchedProductCandidate } from '../../core/products/product-core-unmatched.js'
 import {
@@ -238,6 +240,12 @@ export async function handleProductCore(request, env, cors, getAdminUserFromRequ
       knowledge_group_key: url.searchParams.get('knowledge_group_key') || url.searchParams.get('product_group_key'),
       knowledge_type: url.searchParams.get('type') || url.searchParams.get('knowledge_type'),
       stale: url.searchParams.get('stale'),
+      canonical: url.searchParams.get('canonical'),
+      view: url.searchParams.get('view'),
+      q: url.searchParams.get('q') || url.searchParams.get('query') || url.searchParams.get('search'),
+      source: url.searchParams.get('source'),
+      quality: url.searchParams.get('quality'),
+      attention: url.searchParams.get('attention'),
       limit: url.searchParams.get('limit')
     })
     return json({ ok: true, knowledge, summary: await productKnowledgeSummary(env) }, cors)
@@ -351,6 +359,12 @@ export async function handleProductCore(request, env, cors, getAdminUserFromRequ
       knowledge_group_key: url.searchParams.get('knowledge_group_key') || url.searchParams.get('product_group_key'),
       knowledge_type: url.searchParams.get('type') || url.searchParams.get('knowledge_type'),
       stale: url.searchParams.get('stale'),
+      canonical: url.searchParams.get('canonical'),
+      view: url.searchParams.get('view'),
+      q: url.searchParams.get('q') || url.searchParams.get('query') || url.searchParams.get('search'),
+      source: url.searchParams.get('source'),
+      quality: url.searchParams.get('quality'),
+      attention: url.searchParams.get('attention'),
       status: url.searchParams.get('status') || 'all',
       limit: url.searchParams.get('limit') || 100
     })

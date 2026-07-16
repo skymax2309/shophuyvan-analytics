@@ -27,6 +27,14 @@ Frontend page CSS/JS chi duoc lo visual/behavior cua feature, khong duoc tai tao
 - `settings.html`
 - `dashboard_video.html`
 
+### 2A. SKU Website Publication Drawer
+
+- UI owner: `apps/fe/js/admin/website-publication/*` and `apps/fe/css/sku/website-publication/*`, loaded by `apps/fe/pages/sku.html`.
+- Operator flow stays in three sections: choose/verify the `chihuy1984` source listing, edit website-only content, then review publication state. One primary action is `Luu cho website`.
+- Ambiguous roots show a conflict/merge preview instead of being silently grouped. Confirm merge must state that operational SKU, stock, cost, and marketplace links are not rewritten and the result remains draft unless the operator later publishes it.
+- Production K185 flow was confirmed on 2026-07-11. Exact viewport verification of the deployed drawer at `1366x900`, `820x1180`, and `390x844` passed with no horizontal overflow, no panel/footer clipping, and no control overflow. Evidence: `E:\shophuyvan-runtime\verification\website-publication-20260710\14-responsive-*.png`.
+- Claude final review used visible/headful `/api/open-provider-runtime`, `account_6`, CDP `9506`, and returned `DEPLOY` with no Blocker/High finding.
+
 ## 3. Legacy Shell Audit State
 
 Trong cac lane da audit, page UI cu khong dung shell moi da bi xoa khoi repo:

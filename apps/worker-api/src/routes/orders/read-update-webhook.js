@@ -7,7 +7,7 @@ import { ensureOrderStatusAutomationColumns } from '../../core/orders/status-aut
 import { toOmsListRow } from '../../core/orders/oms-list-read-model.js'
 import { activePendingOrderWindowSql } from '../../core/orders/status-core.js'
 import { actualCarrierSql, ensureOrderFeeDetailsReadTable, feeRawNumberSql, loadOrderFeePhase1Context } from './cost-resolution.js'
-import { dirtyOrderItemMarkerSql, withItemCostReadModel } from './orders-list-route-helpers.js'
+import { dirtyOrderItemMarkerSql, productCoreUnitCostSql, withItemCostReadModel } from './orders-list-route-helpers.js'
 import { buildOrdersJsonHeaders, ordersRequestId, ordersErrorResponse, cleanYmdParam, addDaysYmd } from './orders-route-shared.js'
 import { addCancelledWorkflowCondition, addReturnWorkflowCondition, cleanOrderText, ensureOrderReturnComplaintColumns, expandOmsStatusFilter, normalizeDisplayItemsForOrder, shouldLimitActivePendingWindow, summarizeOrderItemDataStatus } from './status-workflow.js'
 
@@ -147,7 +147,8 @@ if (shipping) {
     OR EXISTS (SELECT 1 FROM order_tracking_core otc WHERE otc.order_id = o.order_id AND COALESCE(otc.tracking_number, '') != '')
   )`
   const shopeeReadyForProcessedSql = `(NOT ${shopeeApiShopSql} OR (${validLabelSql} AND ${validTrackingSql}))`
-  const shopeeProcessedSql = `(${shopeeApiShopSql} AND ${validLabelSql} AND ${validTrackingSql} AND COALESCE(o.oms_status, '') = 'PENDING')`
+  const shopeeAlreadyPackagedSql = `COALESCE(o.shipping_status, '') IN ('LOGISTICS_PACKAGED', 'ADVANCE_FULFILMENT')`
+  const shopeeProcessedSql = `(${shopeeApiShopSql} AND ${validLabelSql} AND ${validTrackingSql} AND NOT ${shopeeAlreadyPackagedSql} AND COALESCE(o.oms_status, '') = 'PENDING')`
   const shopeeWaitingLabelSql = `(${shopeeApiShopSql} AND ${validTrackingSql} AND NOT ${validLabelSql} AND COALESCE(o.oms_status, '') = 'PENDING')`
   const shopeeNeedsProcessingSql = `(${shopeeApiShopSql} AND NOT ${validTrackingSql} AND COALESCE(o.oms_status, '') = 'PENDING')`
   const shippingParts = []
@@ -156,8 +157,8 @@ if (shipping) {
     const rawApiGuard = hasUnprocessedTab && !hasProcessedTab && !hasWaitingLabelTab
       ? `(NOT ${shopeeApiShopSql} OR COALESCE(o.oms_status, '') != 'PENDING')`
       : `(NOT ${shopeeApiShopSql} OR COALESCE(o.oms_status, '') != 'PENDING' OR (${validLabelSql} AND ${validTrackingSql}))`
-    shippingParts.push(`(o.shipping_status IN (${marks}) AND ${rawApiGuard})`)
-    params.push(...realShipArr)
+    shippingParts.push(`((o.shipping_status IN (${marks}) OR UPPER(TRIM(COALESCE(o.shipping_status, ''))) IN (${marks})) AND ${rawApiGuard})`)
+    params.push(...realShipArr, ...shipUpper)
   }
   if (hasUnprocessedTab) {
     shippingParts.push(shopeeNeedsProcessingSql)
@@ -518,41 +519,7 @@ if (shipping) {
               LIMIT 1
             )
           ) AS db_sku_check,
-          COALESCE(
-            NULLIF(p.cost_real, 0),
-            NULLIF(p.cost_invoice, 0),
-            (
-              SELECT NULLIF(p2.cost_real, 0)
-              FROM product_variations v
-              JOIN products p2 ON p2.sku = v.internal_sku
-              WHERE LOWER(COALESCE(v.platform, '')) = LOWER(COALESCE(oix.platform, ''))
-                AND (COALESCE(v.shop, '') = COALESCE(oix.shop, '') OR COALESCE(v.shop, '') = '')
-                AND (
-                  COALESCE(v.platform_sku, '') = COALESCE(oi.sku, '')
-                  OR COALESCE(v.internal_sku, '') = COALESCE(oi.sku, '')
-                  OR COALESCE(v.variation_name, '') = COALESCE(oi.variation_name, '')
-                  OR COALESCE(v.product_name, '') = COALESCE(oi.product_name, '')
-                )
-              ORDER BY datetime(COALESCE(NULLIF(v.updated_at, ''), '1970-01-01')) DESC
-              LIMIT 1
-            ),
-            (
-              SELECT NULLIF(p2.cost_invoice, 0)
-              FROM product_variations v
-              JOIN products p2 ON p2.sku = v.internal_sku
-              WHERE LOWER(COALESCE(v.platform, '')) = LOWER(COALESCE(oix.platform, ''))
-                AND (COALESCE(v.shop, '') = COALESCE(oix.shop, '') OR COALESCE(v.shop, '') = '')
-                AND (
-                  COALESCE(v.platform_sku, '') = COALESCE(oi.sku, '')
-                  OR COALESCE(v.internal_sku, '') = COALESCE(oi.sku, '')
-                  OR COALESCE(v.variation_name, '') = COALESCE(oi.variation_name, '')
-                  OR COALESCE(v.product_name, '') = COALESCE(oi.product_name, '')
-                )
-              ORDER BY datetime(COALESCE(NULLIF(v.updated_at, ''), '1970-01-01')) DESC
-              LIMIT 1
-            ),
-            0
-          ) AS product_core_unit_cost
+          ${productCoreUnitCostSql('oi', 'oix')} AS product_core_unit_cost
         FROM order_items oi
         LEFT JOIN orders_v2 oix ON oix.order_id = oi.order_id
         LEFT JOIN products p ON p.sku = oi.sku

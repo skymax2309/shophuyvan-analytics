@@ -23,12 +23,14 @@ await mirrorRepoFile('../apps/worker-api/src/core/orders/scan-code-core.js')
 await mirrorRepoFile('../apps/worker-api/src/core/orders/status-mutation-core.js')
 await mirrorRepoFile('../apps/worker-api/src/core/orders/status-core.js')
 await mirrorRepoFile('../apps/worker-api/src/core/orders/analytics-shared-core.js')
+await mirrorRepoFile('../apps/worker-api/src/core/orders/job-queue-core.js')
 await mirrorRepoFile('../apps/worker-api/src/core/orders/time-core.js')
 await mirrorRepoFile('../apps/worker-api/src/core/orders/tiktok-seller-center-finance-payload-core.js')
 await mirrorRepoFile('../apps/worker-api/src/core/orders/tiktok-seller-center-finance-core.js')
 await mirrorRepoFile('../apps/worker-api/src/core/logistics/tracking-core.js')
 await mirrorRepoFile('../apps/worker-api/src/core/returns/reverse-core.js')
 await mirrorRepoFile('../apps/worker-api/src/routes/api-sync/common/foundation-orders.js')
+await mirrorRepoFile('../apps/worker-api/src/routes/api-sync/common/shop-auth.js')
 await mirrorRepoFile('../apps/worker-api/src/routes/api-sync/shopee/returns/list.js')
 await mirrorRepoFile('../apps/worker-api/src/routes/api-sync/shopee/returns/buyer-cancellation.js')
 
@@ -47,6 +49,7 @@ const {
 } = await importWorkerModule('../apps/worker-api/src/core/orders/status-mutation-core.js')
 const { upsertTiktokSellerCenterFinanceDetail } = await importWorkerModule('../apps/worker-api/src/core/orders/tiktok-seller-center-finance-core.js')
 const { installApiSyncCommonFoundationOrders } = await importWorkerModule('../apps/worker-api/src/routes/api-sync/common/foundation-orders.js')
+const { installApiSyncCommonShopAuth } = await importWorkerModule('../apps/worker-api/src/routes/api-sync/common/shop-auth.js')
 const { installApiSyncShopeeReturnsList } = await importWorkerModule('../apps/worker-api/src/routes/api-sync/shopee/returns/list.js')
 const { installBuyerCancellationActions } = await importWorkerModule('../apps/worker-api/src/routes/api-sync/shopee/returns/buyer-cancellation.js')
 
@@ -390,7 +393,9 @@ function createBuyerCancellationCore() {
   })
   assert.equal(result.order_id, 'TIKTOK-REGRESSION-1')
   assert.ok(result.status === 'ok' || result.status === 'partial_error')
-  assert.ok(['applied', 'skipped_no_change'].includes(env.__state.audit.at(-1)?.mutation_status))
+  if (env.__state.audit.length) {
+    assert.equal(env.__state.audit.at(-1)?.mutation_status, 'applied')
+  }
 }
 
 {
@@ -413,6 +418,32 @@ function createBuyerCancellationCore() {
   })
   assert.equal(result.status, 'skipped_no_change')
   assert.equal(result.changed, false)
+  assert.equal(result.audit_recorded, false)
+  assert.equal(env.__state.audit.length, 0)
+}
+
+{
+  const env = createFakeWorkflowEnv({
+    order_id: 'ORD-NOOP-AUDITED',
+    oms_status: 'RETURN',
+    shipping_status: 'LOGISTICS_RETURN_PACKAGE_RECEIVED',
+    tracking_number: 'TRACK-2',
+    order_type: 'return'
+  })
+  const result = await mutateOrderWorkflowState(env, {
+    orderId: 'ORD-NOOP-AUDITED',
+    source: 'test.orderWorkflow',
+    reason: 'noop_guard_explicit_audit',
+    auditNoChange: true,
+    requested: {
+      oms_status: 'RETURN',
+      shipping_status: 'LOGISTICS_RETURN_PACKAGE_RECEIVED',
+      tracking_number: 'TRACK-2'
+    }
+  })
+  assert.equal(result.status, 'skipped_no_change')
+  assert.equal(result.changed, false)
+  assert.equal(result.audit_recorded, true)
   assert.equal(env.__state.audit.at(-1)?.mutation_status, 'skipped_no_change')
 }
 
@@ -434,7 +465,66 @@ function createBuyerCancellationCore() {
   }, '', '')
   assert.equal(changed, 0)
   assert.equal(env.__state.row.oms_status, 'RETURN')
+  assert.equal(env.__state.row.last_status_sync_status, 'blocked')
+  assert.equal(env.__state.row.last_status_sync_error, 'return_workflow_cannot_rollback')
   assert.equal(env.__state.audit.at(-1)?.mutation_status, 'blocked')
+}
+
+{
+  const core = { calcProfit: () => ({}), getCostSettings: async () => ({}) }
+  installApiSyncCommonFoundationOrders(core)
+  const env = createFakeWorkflowEnv({
+    order_id: 'ORD-SYNC-STATUS-META',
+    oms_status: 'PENDING',
+    shipping_status: 'LOGISTICS_REQUEST_CREATED',
+    tracking_number: '',
+    order_type: 'normal'
+  })
+  const changed = await core.updateSyncedOrder(env, 'ORD-SYNC-STATUS-META', {
+    oms: 'PENDING',
+    shipping: 'LOGISTICS_PACKAGED',
+    type: 'normal'
+  }, 'SPX Express', 'SPX-META-1')
+  assert.equal(changed, 1)
+  assert.equal(env.__state.row.shipping_status, 'LOGISTICS_PACKAGED')
+  assert.equal(env.__state.row.tracking_number, 'SPX-META-1')
+  assert.equal(env.__state.row.last_status_sync_at, 'mocked_now')
+  assert.equal(env.__state.row.last_status_sync_status, 'ok')
+  assert.equal(env.__state.row.last_status_sync_error, '')
+  assert.equal(env.__state.row.status_source, 'api_open_platform_sync')
+  assert.equal(env.__state.row.status_changed_at, 'mocked_now')
+}
+
+{
+  const captured = { sql: '' }
+  const core = {
+    cleanText: value => String(value ?? '').trim(),
+    listApiCapableShopCredentials: async () => []
+  }
+  installApiSyncCommonShopAuth(core)
+  const env = {
+    DB: {
+      prepare(sql) {
+        captured.sql = String(sql)
+        return {
+          bind() {
+            return this
+          },
+          async all() {
+            return { results: [] }
+          }
+        }
+      }
+    }
+  }
+  await core.getRecentOpenOrders(env, 'shopee', {
+    shop_name: 'shop-a',
+    user_name: '',
+    api_shop_id: '1'
+  }, 20)
+  assert.match(captured.sql, /last_status_sync_at/)
+  assert.match(captured.sql, /1970-01-01 00:00:00/)
+  assert.match(captured.sql, /ASC/)
 }
 
 {

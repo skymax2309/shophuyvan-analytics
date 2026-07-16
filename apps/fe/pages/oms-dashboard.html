@@ -39,6 +39,7 @@
               <svg id="syncIcon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><path d="M23 4v6h-6M1 20v-6h6"/><path d="M3.51 9a9 9 0 0114.85-3.36L23 10M1 14l4.64 4.36A9 9 0 0020.49 15"/></svg>
               <span>Làm mới</span>
             </button>
+            <button class="btn btn-primary oms-off-market-open" type="button" id="openOffMarketOrder">Bán ngoài sàn</button>
             <button class="btn btn-ghost oms-tools-trigger" type="button" id="omsToolsToggle" aria-expanded="false" aria-controls="omsToolsSheet">
               <span aria-hidden="true">⋯</span>
               <span>Công cụ</span>
@@ -258,6 +259,56 @@
   </div>
 </div>
 
+<div class="off-market-overlay" id="offMarketOrderOverlay" hidden>
+  <section class="off-market-workspace" role="dialog" aria-modal="true" aria-labelledby="offMarketOrderTitle">
+    <header class="off-market-head">
+      <div>
+        <span class="off-market-kicker">Sổ S2A-HKD 2026</span>
+        <h2 id="offMarketOrderTitle">Tạo đơn bán ngoài sàn</h2>
+        <p>Nhập chứng từ trước. Tồn kho chỉ thay đổi sau khi xác nhận bán.</p>
+      </div>
+      <button class="off-market-close" type="button" id="closeOffMarketOrder" aria-label="Đóng">×</button>
+    </header>
+    <form class="off-market-grid" id="offMarketOrderForm">
+      <section class="off-market-panel off-market-ledger-panel">
+        <div class="off-market-section-title">Thông tin chứng từ</div>
+        <label>Ngày bán<input name="businessDate" type="date" required></label>
+        <label>Số hiệu chứng từ<input name="documentNumber" maxlength="80" placeholder="Ví dụ: S2A-06/2026-001"></label>
+        <label>Diễn giải<textarea name="description" rows="3" maxlength="500" placeholder="Nội dung bán hàng"></textarea></label>
+        <div class="off-market-field-row">
+          <label>Khách hàng<input name="customerName" maxlength="160" placeholder="Không bắt buộc"></label>
+          <label>Số điện thoại<input name="customerPhone" maxlength="40" inputmode="tel" placeholder="Không bắt buộc"></label>
+        </div>
+        <div class="off-market-field-row">
+          <label>Phương thức thanh toán<select name="paymentMethod"><option value="bank_transfer">Chuyển khoản</option><option value="cash">Tiền mặt</option><option value="cod">COD</option><option value="other">Khác</option></select></label>
+          <label>Hình thức vận chuyển<select name="shippingMethod"><option value="carrier">Giao cho đơn vị vận chuyển</option><option value="customer_arranged">Người mua tự đặt vận chuyển</option><option value="self_pickup">Khách tự đến lấy</option><option value="other">Khác</option></select></label>
+        </div>
+        <label>Mã vận đơn<input name="trackingNumber" maxlength="120" placeholder="Không bắt buộc"></label>
+        <label class="off-market-tax-choice"><input name="taxPolicy" type="checkbox" value="revenue_1_5"> Tính thuế 1,5% theo doanh thu (GTGT 1% + TNCN 0,5%)</label>
+      </section>
+      <section class="off-market-panel off-market-sale-panel">
+        <div class="off-market-section-heading">
+          <div><div class="off-market-section-title">Hàng bán</div><span>Đơn giá bán ghi theo chứng từ S2A-HKD.</span></div>
+          <button class="btn btn-ghost" type="button" id="addOffMarketItem">Thêm hàng</button>
+        </div>
+        <div class="off-market-item-list" id="offMarketItems"></div>
+        <div class="off-market-summary" id="offMarketSummary" aria-live="polite">
+          <div><span>Doanh thu bán hàng</span><b>Chưa xem trước</b></div>
+          <div><span>Thuế GTGT 1%</span><b>Chưa chọn</b></div>
+          <div><span>Thuế TNCN 0,5%</span><b>Chưa chọn</b></div>
+          <div><span>Giá vốn</span><b>Chưa có dữ liệu</b></div>
+          <div><span>Vận hành</span><b>Chưa có dữ liệu</b></div>
+        </div>
+        <p class="off-market-status" id="offMarketStatus">Thêm hàng, xem trước, rồi xác nhận bán.</p>
+        <div class="off-market-actions">
+          <button class="btn btn-ghost" type="button" id="previewOffMarketOrder">Xem trước</button>
+          <button class="btn btn-primary" type="button" id="confirmOffMarketOrder" disabled>Xác nhận bán</button>
+        </div>
+      </section>
+    </form>
+  </section>
+</div>
+
 <!-- MODAL PICK LIST -->
 <div class="modal-overlay" id="pickListModal">
   <div class="modal">
@@ -345,5 +396,6 @@
 
 <script src="../js/oms-dashboard/api-auth-core.js?v=core-first-20260514a"></script>
 <script src="../js/oms-dashboard/api-auth-actions.js?v=core-first-20260514a"></script>
+<script type="module" src="../js/oms-dashboard/off-market-order.js?v=s2a-hkd-20260716a"></script>
 </body>
 </html>

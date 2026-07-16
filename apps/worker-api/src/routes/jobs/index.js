@@ -1,7 +1,35 @@
+import { findActiveDuplicateJob } from '../../core/orders/job-queue-core.js'
+
+function parseJobPayload(value) {
+  if (typeof value === 'object' && value) return value
+  try {
+    return JSON.parse(String(value || ''))
+  } catch {
+    return {}
+  }
+}
+
 export async function createJob(req, env, cors) {
   const body = await req.json()
+  const payload = parseJobPayload(body.payload)
+  const duplicate = await findActiveDuplicateJob(env, {
+    platform: body.platform || payload.platform,
+    shop: body.shop_name || payload.shop,
+    taskType: body.task_type || payload.task_type || 'all',
+    actionType: payload.action_type || payload.actionType || body.task_type || 'all',
+    fromDate: body.from_date || payload.from,
+    toDate: body.to_date || payload.to,
+    payload
+  })
+  if (duplicate) {
+    return Response.json({
+      status: "ok",
+      id: duplicate.id,
+      deduped: true,
+      existing_status: duplicate.status
+    }, { headers: cors })
+  }
 
-  // Chèn thêm trường scheduled_at (nếu có); job mới dùng queued để UI không hiểu nhầm là runner đã chạy.
   const result = await env.DB.prepare(`
     INSERT INTO jobs (user_id, shop_name, platform, month, year, status, scheduled_at, task_type, from_date, to_date, payload)
     VALUES (?, ?, ?, ?, ?, 'queued', ?, ?, ?, ?, ?)
@@ -14,8 +42,8 @@ export async function createJob(req, env, cors) {
     body.scheduled_at || null,
     body.task_type || 'all',
     body.from_date || null,
-    body.to_date   || null,
-    body.payload   || null
+    body.to_date || null,
+    body.payload || null
   ).run()
 
   const jobId = result?.meta?.last_row_id || result?.lastRowId || result?.lastRowID || null
@@ -24,11 +52,10 @@ export async function createJob(req, env, cors) {
 }
 
 async function markTimedOutJobs(env) {
-  // Job runner quá hạn phải kết thúc rõ ràng để OMS không coi queued/running là đã chạy xong.
   await env.DB.prepare(`
     UPDATE jobs
     SET status = 'runner_timeout',
-        log_text = COALESCE(NULLIF(log_text, ''), 'runner_timeout: job queued/running quá thời gian chờ runner hoàn tất'),
+        log_text = COALESCE(NULLIF(log_text, ''), 'runner_timeout: job queued/running qua thoi gian cho runner hoan tat'),
         completed_at = datetime('now')
     WHERE status IN ('pending','queued','picked','browser_launch_requested','browser_launched','login_checking','running','processing')
       AND datetime(COALESCE(started_at, created_at)) <= datetime('now', '-120 minutes')
@@ -59,7 +86,6 @@ export async function getJobs(req, env, cors) {
     return Response.json(results, { headers: cors })
   }
 
-  // Nếu gọi từ Dashboard để xem tiến độ (lấy tất cả job gần đây)
   if (mode === "monitor") {
     const { results } = await env.DB.prepare(`
       SELECT * FROM jobs ORDER BY created_at DESC LIMIT 50
@@ -67,11 +93,9 @@ export async function getJobs(req, env, cors) {
     return Response.json(results, { headers: cors })
   }
 
-  // Nếu Bot gọi để lấy lệnh chạy (Chỉ lấy job đến giờ hẹn)
   const { results } = await env.DB.prepare(`
     SELECT * FROM jobs
     WHERE status IN ('pending', 'queued')
-      -- scheduled_at được nhập từ ô datetime-local trên web theo giờ Việt Nam, nên so với now +7 để bot không chạy trễ 7 tiếng.
       AND (scheduled_at IS NULL OR scheduled_at = '' OR datetime(scheduled_at) <= datetime('now', '+7 hours'))
     ORDER BY created_at ASC
   `).all()
@@ -93,7 +117,7 @@ export async function updateJob(req, env, cors, id) {
     WHERE id = ?
   `).bind(
     body.status,
-    body.file_url  || null,
+    body.file_url || null,
     logText,
     body.status,
     body.status,

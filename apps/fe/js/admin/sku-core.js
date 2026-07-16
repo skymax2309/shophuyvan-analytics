@@ -94,7 +94,9 @@ window.loadSkus = async function() {
     const shops = await fetch(API + "/api/shops").then(r => r.json()).catch(() => []);
     window.totalShopCount = shops.length || 0;
     const data = await fetch(API + "/api/products").then(r => r.json());
-    window.allSkus = data; window.skuTree = buildSkuTree(data); 
+    window.allSkus = data;
+    if (typeof window.loadWebsitePublicationIndex === 'function') await window.loadWebsitePublicationIndex(data);
+    window.skuTree = buildSkuTree(data);
     const datalist = document.getElementById('all-sku-datalist');
     if (datalist) datalist.innerHTML = data.filter(s => !s.is_combo).map(s => `<option value="${escapeHtml(s.sku)}">${escapeHtml(s.sku)} - ${escapeHtml(s.product_name)}</option>`).join('');
     renderSkuTables();
@@ -195,6 +197,7 @@ window.generateRowHtml = function(p) {
         .replace(/{{safe_sku}}/g, safeSku)
         .replace(/{{sku}}/g, p.sku)
         .replace(/{{name}}/g, escapeHtml(p.product_name || "Sản phẩm"))
+        .replace(/{{website_status}}/g, typeof window.websitePublicationBadgeHtml === 'function' ? window.websitePublicationBadgeHtml(p) : '')
         .replace(/{{image}}/g, imgUrl)
         .replace(/{{mapped_badge}}/g, genBadge(p.sku, p.mapped_shops))
         .replace(/{{total_stock}}/g, totalStock)

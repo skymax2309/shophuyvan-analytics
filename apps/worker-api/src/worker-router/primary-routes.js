@@ -1,6 +1,7 @@
 import { handleProductCore } from '../routes/product-core/index.js'
 import { handleMaintenance } from '../routes/maintenance/index.js'
 import { handleShopeeOutletRoutes } from '../routes/products/shopee-outlet-routes.js'
+import { handleSiteAdmin } from '../routes/site/index.js'
 
 async function responseJsonSafe(response) {
   try {
@@ -48,6 +49,8 @@ export async function handlePrimaryWorkerRoutes(request, env, ctx, cors, url, de
     handleOperations,
     handleLogisticsWatch,
     handleExternalApi,
+    handleOffMarketOrderRoutes,
+    handleAnnualFinanceSummary,
     handleCoreData,
     handleShopeeMarketplaceWebhook,
     handleLazadaMarketplaceWebhook,
@@ -137,6 +140,14 @@ export async function handlePrimaryWorkerRoutes(request, env, ctx, cors, url, de
     return handleExternalApi(request, env, cors, ctx)
   }
 
+  if (url.pathname.startsWith('/api/orders/off-market')) {
+    return handleOffMarketOrderRoutes(request, env, cors, getAdminUserFromRequest)
+  }
+
+  if (url.pathname === '/api/finance/annual-summary' && request.method === 'GET') {
+    return handleAnnualFinanceSummary(request, env, cors, getAdminUserFromRequest)
+  }
+
   if (url.pathname === "/api/product-core" || url.pathname.startsWith("/api/product-core/")) {
     return handleProductCore(request, env, cors, getAdminUserFromRequest)
   }
@@ -148,6 +159,10 @@ export async function handlePrimaryWorkerRoutes(request, env, ctx, cors, url, de
       url.pathname === "/api/maintenance/r2-retention" ||
       url.pathname === "/api/maintenance/r2-usage-status") {
     return handleMaintenance(request, env, cors, getAdminUserFromRequest)
+  }
+
+  if (url.pathname === "/api/site-admin" || url.pathname.startsWith("/api/site-admin/")) {
+    return handleSiteAdmin(request, env, cors, getAdminUserFromRequest)
   }
 
   if (url.pathname === "/api/core" || url.pathname.startsWith("/api/core/")) {
@@ -353,7 +368,7 @@ url.pathname === "/api/products/publish-draft" ||
     return handleReturns(request, env, cors)
 
   if (url.pathname === "/api/reviews" || url.pathname.startsWith("/api/reviews/"))
-    return handleReviews(request, env, cors)
+    return handleReviews(request, env, cors, getAdminUserFromRequest)
 
   if (url.pathname === "/api/top-picks" || url.pathname.startsWith("/api/top-picks/"))
     return handleTopPicks(request, env, cors)

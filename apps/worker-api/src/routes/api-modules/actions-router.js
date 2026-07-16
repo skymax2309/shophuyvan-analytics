@@ -5,8 +5,15 @@ import { fetchShopeeOpenCampaignAddedProducts, syncAdsCampaignSnapshots, syncApi
 import { runMarketplacePushSyncQueueBatch } from '../marketplace/index.js'
 import { executeShopeeOperation } from '../operations/index.js'
 import { syncLazadaProductReviews, syncMarketplaceReviews } from '../reviews/index.js'
+import { requireAdminPermission } from '../admin/index.js'
 import { buildApiShopKeySet, cleanText, isApiShopRow, json, ORDER_PHASE2_SHIP_STATUSES, orderPhase2SqlScope, parseLimit, safeAll, safeNumber } from './foundation-workspaces.js'
 import { loadModuleData } from './module-data.js'
+
+const REVIEW_SYNC_ACTIONS = new Set([
+  'sync_marketplace_reviews',
+  'sync_lazada_review_batch',
+  'repair_review_catalog_mapping'
+])
 
 export function actionOptions(body) {
   const platform = cleanText(body.platform).toLowerCase()
@@ -19,6 +26,9 @@ export function actionOptions(body) {
     max_pages: parseLimit(body.max_pages || body.maxPages, 1, 10),
     shop_limit: parseLimit(body.shop_limit || body.shopLimit, platform ? 20 : 3, 100),
     item_limit: parseLimit(body.item_limit || body.itemLimit, 10, 50),
+    max_windows: parseLimit(body.max_windows || body.maxWindows, 1, 8),
+    subrequest_budget: parseLimit(body.subrequest_budget || body.subrequestBudget, 32, 45),
+    coverage_interval_hours: parseLimit(body.coverage_interval_hours || body.coverageIntervalHours, 24, 168),
     offset: 0,
     statuses: cleanText(body.statuses || 'PENDING,READY_TO_SHIP,PROCESSED,SHIPPED,COMPLETED,CANCELLED,IN_CANCEL'),
     includeOutOfStock: body.include_out_of_stock ?? body.includeOutOfStock ?? false
@@ -348,6 +358,17 @@ export async function handleAdvancedModules(request, env, cors) {
   let body = {}
   try { body = await request.json() } catch {}
   const action = cleanText(body.action).toLowerCase()
+  if (REVIEW_SYNC_ACTIONS.has(action)) {
+    const auth = await requireAdminPermission(request, env, 'reviews.sync')
+    if (!auth.allowed) {
+      return json({
+        ok: false,
+        error: auth.user
+          ? 'Tài khoản không có quyền thao tác mục này.'
+          : 'Chưa đăng nhập hoặc phiên đã hết hạn.'
+      }, cors, auth.user ? 403 : 401)
+    }
+  }
   const result = await runModuleAction(action, env, cors, body)
   if (result.error) return json({ error: result.error }, cors, result.status || 400)
   return json(result, cors)

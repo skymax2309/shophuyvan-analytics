@@ -17,6 +17,49 @@ export function dirtyOrderItemMarkerSql(alias = 'oi') {
   )`
 }
 
+function comboUnitCostSql(productAlias) {
+  return `(
+    SELECT NULLIF(SUM(
+      COALESCE(NULLIF(child.cost_real, 0), NULLIF(child.cost_invoice, 0), 0)
+      * COALESCE(NULLIF(CAST(json_extract(component.value, '$.qty') AS REAL), 0), 1)
+    ), 0)
+    FROM json_each(${productAlias}.combo_items) component
+    LEFT JOIN products child ON child.sku = json_extract(component.value, '$.sku')
+    WHERE COALESCE(${productAlias}.is_combo, 0) = 1
+      AND COALESCE(${productAlias}.combo_items, '') != ''
+  )`
+}
+
+export function productCoreUnitCostSql(itemAlias = 'oi', orderAlias = 'oix', productAlias = 'p') {
+  const variationMatchSql = `LOWER(COALESCE(v.platform, '')) = LOWER(COALESCE(${orderAlias}.platform, ''))
+    AND (COALESCE(v.shop, '') = COALESCE(${orderAlias}.shop, '') OR COALESCE(v.shop, '') = '')
+    AND (
+      COALESCE(v.platform_sku, '') = COALESCE(${itemAlias}.sku, '')
+      OR COALESCE(v.internal_sku, '') = COALESCE(${itemAlias}.sku, '')
+      OR COALESCE(v.variation_name, '') = COALESCE(${itemAlias}.variation_name, '')
+      OR COALESCE(v.product_name, '') = COALESCE(${itemAlias}.product_name, '')
+    )`
+
+  return `COALESCE(
+    NULLIF(${productAlias}.cost_real, 0),
+    ${comboUnitCostSql(productAlias)},
+    NULLIF(${productAlias}.cost_invoice, 0),
+    (
+      SELECT COALESCE(
+        NULLIF(p2.cost_real, 0),
+        ${comboUnitCostSql('p2')},
+        NULLIF(p2.cost_invoice, 0)
+      )
+      FROM product_variations v
+      JOIN products p2 ON p2.sku = v.internal_sku
+      WHERE ${variationMatchSql}
+      ORDER BY datetime(COALESCE(NULLIF(v.updated_at, ''), '1970-01-01')) DESC
+      LIMIT 1
+    ),
+    0
+  )`
+}
+
 export function withItemCostReadModel(item = {}, order = {}, itemCount = 1) {
   const qty = Number(item.qty || 1) || 1
   const itemCost = Number(item.cost_real || item.item_cost_total || item.cogs_total || 0)

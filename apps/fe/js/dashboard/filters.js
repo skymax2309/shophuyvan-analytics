@@ -75,6 +75,10 @@ function setQuickDateRange(key) {
   setActiveDatePreset(key)
   const monthSelector = document.getElementById("monthSelector")
   if (monthSelector) monthSelector.value = ""
+  const financeChannel = document.getElementById("financeChannel")
+  const financeTaxPolicy = document.getElementById("financeTaxPolicy")
+  if (financeChannel) financeChannel.value = "marketplace"
+  if (financeTaxPolicy) financeTaxPolicy.value = "none"
   return applyFilter()
 }
 
@@ -97,10 +101,13 @@ function resetFilter() {
   if (drpInput) drpInput.classList.remove("active")
   document.querySelectorAll(".drp-preset").forEach(e => e.classList.remove("active"))
   // Reset shop picker
-  selectedShops = {}
-  document.getElementById("filterPlatform").value = ""
-  document.getElementById("filterShop").value     = ""
-  renderShopTags()
+  if (typeof resetShopPicker === "function") resetShopPicker()
+  else {
+    selectedShops = {}
+    document.getElementById("filterPlatform").value = ""
+    document.getElementById("filterShop").value     = ""
+    renderShopTags()
+  }
   applyFilter()
 }
 

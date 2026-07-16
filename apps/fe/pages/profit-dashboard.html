@@ -78,17 +78,25 @@
   <input type="date" id="filterTo" class="profit-filter-input">
   <span class="sep">|</span>
   
-  <!-- SHOP TREE PICKER -->
+  <!-- SHOP MULTI-SELECT -->
   <div class="shop-picker-wrap" id="shopPickerWrap">
-    <div class="shop-picker-input" id="shopPickerInput" onclick="toggleShopPicker()">
+    <button type="button" class="shop-picker-input" id="shopPickerInput" aria-haspopup="dialog" aria-expanded="false" aria-controls="shopPickerPanel">
       <span class="shop-picker-placeholder" id="shopPickerPlaceholder">Tất cả shop</span>
-      <span class="shop-picker-clear" id="shopPickerClear" onclick="clearShopPicker(event)" style="display:none">×</span>
-    </div>
-    <div class="shop-picker-panel" id="shopPickerPanel"></div>
+    </button>
+    <div class="shop-picker-panel" id="shopPickerPanel" role="dialog" aria-label="Chọn shop"></div>
   </div>
   <!-- Hidden inputs để getFilterParams() hoạt động -->
   <input type="hidden" id="filterPlatform">
   <input type="hidden" id="filterShop">
+  <select id="financeChannel" class="profit-filter-select" aria-label="Kênh doanh thu">
+    <option value="marketplace" selected>Doanh thu sàn đã đối soát</option>
+    <option value="off_market">Bán Ngoài Sàn</option>
+    <option value="all_channels">Tất cả kênh</option>
+  </select>
+  <select id="financeTaxPolicy" class="profit-filter-select" aria-label="Chính sách thuế">
+    <option value="none" selected>Thuế: chưa áp dụng</option>
+    <option value="revenue_1_5">Thuế 1,5% doanh thu</option>
+  </select>
   
   <select id="monthSelector" class="profit-filter-select" onchange="onMonthSelectChange(this)">
     <option value="">Chọn tháng</option>
@@ -170,7 +178,7 @@
 
   <div id="tab-monthly" class="tab-content">
     <div class="monthly-notice">
-      <span>🔒</span> Doanh thu năm được gom theo tháng từ file đối soát của sàn, có tách khấu trừ sàn, ADS, hoàn/refund, vốn, vận hành và thuế để nhìn nhanh lãi bỏ túi.
+      <span>🔒</span> Mặc định chỉ hiển thị doanh thu sàn đã đối soát. Chọn “Tất cả kênh” mới cộng thêm Bán Ngoài Sàn; các khoản chưa có nguồn chuẩn sẽ giữ trạng thái chưa có dữ liệu.
     </div>
     
     <div class="kpi-grid" id="kpiGridMonthly">
@@ -412,7 +420,7 @@
 <script src="../js/utils/safe-fetch.js?v=profit-fetch-20260704"></script>
 <script src="../js/components/ChartRenderer.js"></script>
 <script src="../js/components/DateRangePicker.js?v=lazada-status-20260504"></script>
-<script src="../js/components/ShopTreePicker.js?v=shop-tree-all-shops-20260513"></script>
+<script src="../js/components/ShopTreePicker.js?v=shop-multiselect-staged-20260716"></script>
 <script src="../js/dashboard/filters.js?v=dashboard-filter-platform-20260511"></script>
 <script src="../js/dashboard/calc.js?v=finance-taxonomy-20260519"></script>
 <script src="../js/dashboard/cancel.js?v=profit-fetch-20260704a"></script>
@@ -421,7 +429,7 @@
 <script src="../js/dashboard/kpi-card-render.js?v=finance-taxonomy-20260519"></script>
 <script src="../js/dashboard/kpi-daily-render.js?v=daily-shop-core-20260527"></script>
 <script src="../js/dashboard/kpi.js?v=profit-fetch-20260704a"></script>
-<script src="../js/dashboard/monthly.js?v=finance-taxonomy-20260519"></script>
+<script src="../js/dashboard/monthly.js?v=finance-core-annual-20260716a"></script>
 <script src="../js/dashboard/templates/income-template-a.js?v=income-overview-20260703a"></script>
 <script src="../js/dashboard/templates/income-template-b.js?v=income-overview-20260703a"></script>
 <script src="../js/dashboard/income/income-core-query.js?v=income-overview-20260703a"></script>

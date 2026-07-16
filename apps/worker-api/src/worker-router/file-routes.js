@@ -245,6 +245,7 @@ export async function handleFileWorkerRoutes(request, env, ctx, cors, url, deps)
     getOperationCosts,
     getReportCapabilities,
     getReportFile,
+    createReportBackfillRun,
     createJob,
     getJobs,
     updateJob,
@@ -277,6 +278,9 @@ export async function handleFileWorkerRoutes(request, env, ctx, cors, url, deps)
 
   if (url.pathname === "/api/upload-report")
     return uploadReport(request, env, cors)
+
+  if (url.pathname === "/api/reports/backfill-run" && request.method === "POST")
+    return createReportBackfillRun(request, env, cors)
 
   if (url.pathname === "/api/reports")
     return getReports(request, env, cors)

@@ -208,4 +208,82 @@
   body.product-page-admin-products .publish-modal-actions #btnSavePublishDraft {
     min-width: 180px;
   }
+
+  body.product-page-admin-products .invoice-filter-grid {
+    grid-template-columns: minmax(220px, 1fr) minmax(220px, 1fr) minmax(140px, 0.45fr) minmax(160px, 0.5fr);
+    align-items: end;
+  }
+
+  body.product-page-admin-products .invoice-overview-filter-grid {
+    grid-template-columns: minmax(140px, 0.35fr) minmax(140px, 0.35fr) minmax(260px, 1fr);
+    align-items: end;
+  }
+
+  body.product-page-admin-products .invoice-kpi-grid {
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+  }
+
+  body.product-page-admin-products .invoice-overview-main {
+    grid-template-columns: minmax(0, 1fr) minmax(360px, 0.9fr);
+    align-items: start;
+  }
+
+  body.product-page-admin-products .invoice-period-row {
+    grid-template-columns: 92px minmax(120px, 1fr) minmax(110px, auto) minmax(76px, auto);
+    align-items: center;
+  }
+
+  body.product-page-admin-products .invoice-buyer-summary-row {
+    grid-template-columns: minmax(0, 1fr) minmax(150px, auto);
+    align-items: center;
+  }
+
+  body.product-page-admin-products .invoice-buyer-summary-metrics {
+    align-items: flex-end;
+    text-align: right;
+  }
+
+  body.product-page-admin-products .invoice-table-wrap {
+    overflow-x: visible;
+    border: 0;
+    background: transparent;
+  }
+
+  body.product-page-admin-products .invoice-card-meta {
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+  }
+
+  body.product-page-admin-products .invoice-card-items {
+    grid-template-columns: repeat(auto-fill, minmax(320px, 1fr));
+    gap: 12px 16px;
+  }
+
+  body.product-page-admin-products .invoice-card-head {
+    align-items: center;
+    flex-direction: row;
+  }
+
+  body.product-page-admin-products .invoice-card-total {
+    font-size: 15px;
+  }
+
+  body.product-page-admin-products .invoice-num {
+    text-align: right !important;
+  }
+
+  body.product-page-admin-products .invoice-item {
+    grid-template-columns: minmax(0, 1fr) auto;
+  }
+
+  body.product-page-admin-products .invoice-item-meta,
+  body.product-page-admin-products .invoice-actions-cell {
+    white-space: normal;
+  }
+
+  body.product-page-admin-products .invoice-actions-cell {
+    display: flex;
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 6px;
+  }
 }

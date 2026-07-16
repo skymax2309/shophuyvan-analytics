@@ -7,3 +7,4 @@ export { cleanupOrderFeePhase1, normalizeOrderWorkflowStatuses, getOrderFilterOp
 export { handleTiktokSellerCenterFinance } from './tiktok-seller-center-finance.js'
 export { handleShopeeSellerCenterDetail } from './shopee-seller-center-detail.js'
 export { handleManualOrderBackfill } from './manual-sync-backfill.js'
+export { handleOffMarketOrderRoutes } from './off-market-orders.js'

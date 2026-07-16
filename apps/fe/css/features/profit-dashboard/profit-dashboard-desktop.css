@@ -73,11 +73,11 @@
 }
 
 .shv-profit-workspace-page .profit-filter-bar {
-  flex-wrap: nowrap;
+  flex-wrap: wrap;
   align-items: center;
   padding: 10px 12px;
   gap: 8px;
-  overflow-x: auto;
+  overflow: visible;
 }
 
 .shv-profit-workspace-page .profit-filter-quick-row,
@@ -85,7 +85,8 @@
   display: flex;
   align-items: center;
   gap: 8px;
-  flex: 0 0 auto;
+  flex: 1 1 auto;
+  flex-wrap: wrap;
 }
 
 .shv-profit-workspace-page .profit-filter-toggle {

@@ -9,7 +9,8 @@ import {
   TIKTOK_SELLER_CENTER_DETAIL_SOURCE
 } from '../../core/orders/tiktok-seller-center-finance-core.js'
 import { resolveOrderDataSource } from '../../core/orders/order-data-source-resolver.js'
-import { evaluateManualDateScanRows, selectedOrderSet } from './manual-sync-evaluator.js'
+import { duplicateJobReference, findActiveDuplicateJob } from '../../core/orders/job-queue-core.js'
+import { evaluateManualDateScanRows, selectedOrderSet, sourceCoreForAction } from './manual-sync-evaluator.js'
 export { evaluateManualDateScanRows } from './manual-sync-evaluator.js'
 import { runApiPullOrders } from './manual-sync-api-pull.js'
 
@@ -283,6 +284,24 @@ async function queueRunnerJob(env, options = {}, actionType = ACTION_PULL_ORDERS
     selected_order_ids: options.selected_order_ids || [],
     source: options.platform === 'tiktok' ? TIKTOK_SELLER_CENTER_DETAIL_SOURCE : SHOPEE_SELLER_CENTER_DETAIL_SOURCE
   }
+  const duplicate = await findActiveDuplicateJob(env, {
+    platform: options.platform,
+    shop: options.shop,
+    taskType,
+    actionType,
+    fromDate: options.from,
+    toDate: options.to,
+    payload
+  })
+  if (duplicate) {
+    return {
+      queued_jobs: 0,
+      queued_orders: 0,
+      duplicate_jobs: 1,
+      duplicate_orders: payload.order_ids.length || payload.selected_order_ids.length || 0,
+      jobs: [duplicateJobReference(duplicate, { platform: options.platform, shop: options.shop, taskType, actionType })]
+    }
+  }
   const result = await env.DB.prepare(`
     INSERT INTO jobs (user_id, shop_name, platform, month, year, status, scheduled_at, task_type, from_date, to_date, payload)
     VALUES ('admin', ?, ?, ?, ?, 'queued', NULL, ?, ?, ?, ?)
@@ -315,6 +334,8 @@ function summarizeRunnerJob(platform, options, queued = {}, actionType = ACTION_
   }
   const actionLabel = actionLabels[actionType] || actionType
   const policy = runnerPolicy(platform, options.limit)
+  const duplicateJobs = queued.duplicate_jobs || 0
+  const hasDuplicateJob = duplicateJobs > 0
   return {
     status: 'ok',
     dry_run: options.dry_run,
@@ -326,9 +347,11 @@ function summarizeRunnerJob(platform, options, queued = {}, actionType = ACTION_
     to: options.to,
     source: platform === 'tiktok' ? TIKTOK_SELLER_CENTER_DETAIL_SOURCE : SHOPEE_SELLER_CENTER_DETAIL_SOURCE,
     scanned: 0,
-    eligible: options.dry_run ? 1 : queued.queued_jobs || 0,
+    eligible: options.dry_run ? 1 : queued.queued_jobs || duplicateJobs || 0,
     queued: queued.queued_orders || 0,
     queued_jobs: queued.queued_jobs || 0,
+    duplicate_jobs: duplicateJobs,
+    duplicate_orders: queued.duplicate_orders || 0,
     orders_scanned: 0,
     orders_created: 0,
     orders_updated: 0,
@@ -344,14 +367,16 @@ function summarizeRunnerJob(platform, options, queued = {}, actionType = ACTION_
     runner_requires_login: policy.runner_requires_login,
     runner_state: policy,
     source_routing: sourceRouting(platform, options.shop),
-    message: options.dry_run
+    message: hasDuplicateJob
+      ? `Job ${actionType} dang co trong queue/running, khong tao job trung.`
+      : options.dry_run
       ? `Dry-run ${actionType}: sẽ queue job ${actionLabel}, chưa chạy runner.`
       : `Đã queue job ${actionType}. PASS chỉ tính sau khi runner và OMS readback hoàn tất.`,
     details: [{
       order_id: '',
       platform,
       shop: options.shop,
-      result: options.dry_run ? `dry_run_${actionType}` : `queued_${actionType}`,
+      result: options.dry_run ? `dry_run_${actionType}` : hasDuplicateJob ? `already_queued_${actionType}` : `queued_${actionType}`,
       reason: actionType,
       short_message: `${actionLabel} sẽ đi qua file tính năng riêng rồi ghi về Warehouse/Core.`
     }],
@@ -501,9 +526,10 @@ async function runManualDateScan(env, options = {}) {
     ...result,
     selected_eligible_order_ids: selectedEligibleIds,
     queued_jobs: queued.queued_jobs || 0,
+    duplicate_jobs: queued.duplicate_jobs || 0,
     queued_orders: selectedEligibleIds.length,
     jobs: queued.jobs || [],
-    result_status: queued.queued_jobs ? 'queued' : 'not_queued',
+    result_status: queued.queued_jobs ? 'queued' : queued.duplicate_jobs ? 'already_queued' : 'not_queued',
     core_readback: {
       selected_order_ids: selectedEligibleIds,
       source_core: sourceCoreForAction(options.action_type)

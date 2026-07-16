@@ -1,0 +1,32 @@
+import assert from 'node:assert/strict'
+import { readFile } from 'node:fs/promises'
+
+const planner = await readFile(new URL('../apps/worker-api/src/core/products/website-publication/root-planner.js', import.meta.url), 'utf8')
+const readModel = await readFile(new URL('../apps/worker-api/src/core/products/website-publication/read-model.js', import.meta.url), 'utf8')
+const mergeCore = await readFile(new URL('../apps/worker-api/src/core/products/website-publication/root-merge-core.js', import.meta.url), 'utf8')
+const rootCore = await readFile(new URL('../apps/worker-api/src/core/products/website-publication/root-core.js', import.meta.url), 'utf8')
+const schema = await readFile(new URL('../apps/worker-api/src/core/products/website-publication/schema.js', import.meta.url), 'utf8')
+const adminMain = await readFile(new URL('../apps/fe/js/admin/website-publication/main.js', import.meta.url), 'utf8')
+const adminApi = await readFile(new URL('../apps/fe/js/admin/website-publication/api.js', import.meta.url), 'utf8')
+const drawer = await readFile(new URL('../apps/fe/js/admin/website-publication/drawer.js', import.meta.url), 'utf8')
+const adminRoute = await readFile(new URL('../apps/worker-api/src/routes/site/website-publication.js', import.meta.url), 'utf8')
+const skuPage = await readFile(new URL('../apps/fe/pages/sku.html', import.meta.url), 'utf8')
+
+assert.match(planner, /warehouseSkuKey/)
+assert.match(planner, /membershipIdFor/)
+assert.match(readModel, /TRIM\(REPLACE\(product\.sku, char\(160\), ' '\)\) = TRIM\(REPLACE\(member\.sku, char\(160\), ' '\)\) COLLATE BINARY/)
+assert.match(mergeCore, /TRIM\(REPLACE\(product\.sku, char\(160\), ' '\)\) = TRIM\(REPLACE\(member\.sku, char\(160\), ' '\)\) COLLATE BINARY/)
+assert.match(rootCore, /listProductRootBackfillConflicts/)
+assert.match(rootCore, /let bootstrapInFlight = null/)
+assert.match(schema, /DROP INDEX IF EXISTS uq_product_root_members_active_sku/)
+assert.match(schema, /sku COLLATE BINARY/)
+assert.match(adminMain, /function skuKey\(value\)\s*{\s*return cleanText\(value\)\s*}/)
+assert.doesNotMatch(adminMain, /function skuKey\(value\)[\s\S]{0,120}toUpperCase\(\)/)
+assert.match(adminMain, /renderConflicts\(state\.bootstrapConflicts, sku\)/)
+assert.match(adminApi, /website-products\/conflicts/)
+assert.match(drawer, /function renderConflicts/)
+assert.match(drawer, /website-conflict-root/)
+assert.match(adminRoute, /website-products\/conflicts/)
+assert.match(skuPage, /openWebsitePublication\('\{\{sku\}\}'\)/)
+
+console.log('website root exact SKU identity tests passed')

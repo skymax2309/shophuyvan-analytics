@@ -343,21 +343,24 @@ export async function mutateOrderWorkflowState(env, options = {}) {
   }
 
   if (!setClauses.length && !extraRawSets.length) {
-    await appendOrderWorkflowAudit(env, {
-      order_id: orderId,
-      source: options.source,
-      reason: options.reason,
-      status: 'skipped_no_change',
-      previous: before,
-      requested: {
-        oms_status: requestedWorkflow.oms_status,
-        shipping_status: hasOwn(requested, 'shipping_status') ? requestedWorkflow.shipping_status : '',
-        tracking_number: requestedTracking
-      },
-      next: before,
-      metadata: options.metadata
-    })
-    return { ok: true, status: 'skipped_no_change', changed: false, order_id: orderId, row, before, after: before }
+    const auditRecorded = options.auditNoChange === true
+    if (auditRecorded) {
+      await appendOrderWorkflowAudit(env, {
+        order_id: orderId,
+        source: options.source,
+        reason: options.reason,
+        status: 'skipped_no_change',
+        previous: before,
+        requested: {
+          oms_status: requestedWorkflow.oms_status,
+          shipping_status: hasOwn(requested, 'shipping_status') ? requestedWorkflow.shipping_status : '',
+          tracking_number: requestedTracking
+        },
+        next: before,
+        metadata: options.metadata
+      })
+    }
+    return { ok: true, status: 'skipped_no_change', changed: false, audit_recorded: auditRecorded, order_id: orderId, row, before, after: before }
   }
 
   setClauses.push(...extraRawSets)

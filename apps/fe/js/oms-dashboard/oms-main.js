@@ -315,6 +315,10 @@ export async function loadOrders(page = 1) {
     if (search) badgeParams.set('search', search)
     if (returnFrom) badgeParams.set('from', returnFrom)
     if (pltFilter || currentPlatform) badgeParams.set('platform', pltFilter || currentPlatform)
+    if (carrier) badgeParams.set('carrier', carrier)
+    if (isExpress) badgeParams.set('express', '1')
+    if (dataStatus) badgeParams.set('data_status', dataStatus)
+    if (customerRisk) badgeParams.set('customer_risk', customerRisk)
     updateBadges(badgeParams);
   } catch (e) {
     if (isAbortLikeError(e) || requestSeq !== ordersLoadSeq) return

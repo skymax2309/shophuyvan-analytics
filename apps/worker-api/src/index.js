@@ -3,12 +3,12 @@ import { getFilters, buildWhere }        from './utils/filters.js'
 import { getCostSettings, calcProfit }   from './utils/db.js'
 import { handleProducts, handleCostSettings, handleVariations } from './routes/products/index.js'
 import { handleShopsWarehouse } from './routes/shops/index.js'
-import { exportOrders, recalcCost, cleanupOrderFeePhase1, handleTiktokSellerCenterFinance, handleShopeeSellerCenterDetail, handleManualOrderBackfill, importOrdersV2, normalizeOrderWorkflowStatuses, getOrders, getOrderFilterOptions, getOrderChanges, updateOmsStatus, normalizeOmsStatusPair } from './routes/orders/index.js'
+import { exportOrders, recalcCost, cleanupOrderFeePhase1, handleTiktokSellerCenterFinance, handleShopeeSellerCenterDetail, handleManualOrderBackfill, handleOffMarketOrderRoutes, importOrdersV2, normalizeOrderWorkflowStatuses, getOrders, getOrderFilterOptions, getOrderChanges, updateOmsStatus, normalizeOmsStatusPair } from './routes/orders/index.js'
 import { dashboard, revenueByDay, profitByDay } from './routes/dashboard/index.js'
 import { uniqueSkus, topSku, topProduct, topShop, topPlatform,
          cancelStats, priceCalc, topSkuFull } from './routes/dashboard/dashboard-aux.js'
 import { uploadReport, getReportSummary, getOperationCosts,
-         getReports, getReportFile, getReportCapabilities }     from './routes/reports/index.js'
+         getReports, getReportFile, getReportCapabilities, createReportBackfillRun }     from './routes/reports/index.js'
 import { createJob, getJobs, updateJob, deleteJob } from './routes/jobs/index.js'
 import { handleBotSettings } from './routes/bot/index.js'
 import { getApiShops, handleApiOrderSync, handleApiStatusSync, handleApiProductSync, handleLazadaPromoAction, handleBackfillMissingOrderItems, handleBuyerCancellationDecision, syncApiOrders, syncApiOrderStatuses, syncAdsCampaignSnapshots, syncLazadaReverseOrders, syncShopeeReturns } from './routes/api/index.js'
@@ -39,6 +39,8 @@ import { buildPublicShopRows } from './core/shops/display-core.js'
 import { parseInvoiceLocal, saveInvoice, listInvoices, getInvoiceFile,
          updateCostPrices, getSkuMap, getSkuGroups, saveSkuGroup,
          updateGroupPrice, deleteSkuGroup, deleteInvoice } from './routes/finance/invoices.js'
+import { getInvoicesOverview } from './routes/finance/invoice-overview.js'
+import { handleAnnualFinanceSummary } from './routes/finance/annual-summary.js'
 import { handlePurchase } from './routes/purchase/index.js'
 import {
   ACTIVE_PENDING_OPERATIONAL_STATUSES,
@@ -123,6 +125,7 @@ const WORKER_ROUTE_DEPS = {
   parseInvoiceLocal,
   saveInvoice,
   listInvoices,
+  getInvoicesOverview,
   getInvoiceFile,
   getOrders,
   getOrderFilterOptions,
@@ -133,6 +136,8 @@ const WORKER_ROUTE_DEPS = {
   normalizeOmsStatusPair,
   handleCustomerRisk,
   handleExternalApi,
+  handleOffMarketOrderRoutes,
+  handleAnnualFinanceSummary,
   handleCoreData,
   handleShopeeDiagnostics,
   uploadReport,
@@ -141,6 +146,7 @@ const WORKER_ROUTE_DEPS = {
   getOperationCosts,
   getReportCapabilities,
   getReportFile,
+  createReportBackfillRun,
   createJob,
   getJobs,
   updateJob,

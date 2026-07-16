@@ -19,7 +19,14 @@ const ROLE_DEFINITIONS = {
       'reports.read',
       'reports.write',
       'chat.read',
-      'chat.reply'
+      'chat.reply',
+      'site_content.read',
+      'site_content.write',
+      'reviews.read',
+      'reviews.sync',
+      'reviews.write',
+      'loyalty.read',
+      'loyalty.write'
     ]
   },
   warehouse: {

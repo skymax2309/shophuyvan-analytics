@@ -1,7 +1,14 @@
 import { syncApiOrders } from '../api/index.js'
 
+const ACTION_PULL_ORDERS = 'pull_orders'
+
 function cleanText(value) {
   return String(value ?? '').replace(/\u00a0/g, ' ').trim()
+}
+
+function sourceCoreForAction(actionType) {
+  if (actionType === ACTION_PULL_ORDERS) return 'Order Core + Order Item Core + Status Core + Tracking Core + Finance Core'
+  return 'Order Core'
 }
 
 function normalizeDate(value) {

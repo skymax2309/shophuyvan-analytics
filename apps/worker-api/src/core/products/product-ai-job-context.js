@@ -1,9 +1,9 @@
 import { getExternalProductBySku } from '../external/product-core.js'
 import {
   getVisualDnaById,
-  getVisualDnaForSku,
-  listProductKnowledge
+  getVisualDnaForSku
 } from './product-core-workflow.js'
+import { listProductKnowledge } from './product-knowledge-query-core.js'
 import { normalizeDnaVersion } from './product-core-visual-dna-core.js'
 import {
   buildGroundingAuditSnapshot,

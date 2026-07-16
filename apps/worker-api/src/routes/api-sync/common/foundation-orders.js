@@ -448,6 +448,34 @@ export function installApiSyncCommonFoundationOrders(core) {
         mapped_reason: reason
       }
     })
+    const syncStatus = mutation.ok
+      ? 'ok'
+      : mutation.status === 'blocked'
+        ? 'blocked'
+        : 'error'
+    const syncError = mutation.ok
+      ? ''
+      : cleanText(mutation.reason || mutation.error || mutation.status || 'status_sync_failed')
+    const statusChanged = Boolean(mutation.ok && mutation.changed)
+    const metadataSets = [
+      `last_status_sync_at = datetime('now', '+7 hours')`,
+      'last_status_sync_status = ?',
+      'last_status_sync_error = ?',
+      'status_source = ?',
+      `next_retry_at = ''`
+    ]
+    if (statusChanged) {
+      metadataSets.push(
+        `status_changed_at = datetime('now', '+7 hours')`,
+        'status_changed_count = COALESCE(status_changed_count, 0) + 1',
+        'status_touched_24h = 1'
+      )
+    }
+    await env.DB.prepare(`
+      UPDATE orders_v2
+      SET ${metadataSets.join(', ')}
+      WHERE order_id = ?
+    `).bind(syncStatus, syncError, 'api_open_platform_sync', id).run()
     return mutation.ok && mutation.changed ? 1 : 0
   }
   core.updateSyncedOrder = updateSyncedOrder

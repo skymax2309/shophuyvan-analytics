@@ -1,203 +1,301 @@
-// ── SHOP TREE PICKER ─────────────────────────────────────────────────
-// Requires: applyFilter() from dashboard/filters.js (global)
+// Shop multi-select for dashboard filters.
+// The applied selection stays compatible with filterPlatform/filterShop until
+// the shared Core filter contract is migrated. Changes inside the panel are staged.
 
-let shopTreeData = []   // [{ platform, shops: [shopName] }]
-let selectedShops = {}  // { "shopee::ShopA": true }
-let platformOpen  = {}  // { shopee: true }
+let shopTreeData = []
+let selectedShops = {}
+let stagedShops = {}
 
-const PLAT_ICONS = {
-  shopee: { bg: "#ee4d2d", icon: "🛍" },
-  tiktok: { bg: "#010101", icon: "📱" },
-  lazada: { bg: "#0f146d", icon: "🛒" },
+const SHOP_PLATFORM_META = {
+  shopee: { label: 'Shopee' },
+  lazada: { label: 'Lazada' },
+  tiktok: { label: 'TikTok' },
+  facebook: { label: 'Facebook' },
+  facebook_crm: { label: 'Facebook CRM' }
+}
+
+function shopSelectionKey(platform, shop) {
+  return `${platform}::${shop}`
 }
 
 function normalizeShopTreeRow(row) {
-  // NEO: Cây shop phải đọc được cả nguồn doanh thu (`shop`) và nguồn cấu hình (`shop_name/user_name`) để không làm mất shop chưa API.
-  if (!row || typeof row !== "object") return null
-  const platform = String(row.platform || row.marketplace || "other").trim().toLowerCase() || "other"
-  const shop = String(row.shop || row.shop_name || row.user_name || row.display_name || row.api_shop_id || "").trim()
-  if (!shop) return null
-  return { platform, shop }
+  if (!row || typeof row !== 'object') return null
+  const platform = String(row.platform || row.marketplace || 'other').trim().toLowerCase() || 'other'
+  const shop = String(row.shop || row.shop_name || row.user_name || row.display_name || row.api_shop_id || '').trim()
+  return shop ? { platform, shop } : null
+}
+
+function shopPickerElements() {
+  return {
+    input: document.getElementById('shopPickerInput'),
+    panel: document.getElementById('shopPickerPanel'),
+    placeholder: document.getElementById('shopPickerPlaceholder'),
+    platformInput: document.getElementById('filterPlatform'),
+    shopInput: document.getElementById('filterShop')
+  }
+}
+
+function listShopTreeKeys() {
+  return shopTreeData.flatMap(group => group.shops.map(shop => shopSelectionKey(group.platform, shop)))
+}
+
+function selectedShopKeys(selection = selectedShops) {
+  return Object.keys(selection).filter(key => selection[key])
+}
+
+function cloneSelection(selection = {}) {
+  return Object.fromEntries(selectedShopKeys(selection).map(key => [key, true]))
+}
+
+function allShopsSelected(selection = stagedShops) {
+  const keys = listShopTreeKeys()
+  return keys.length > 0 && keys.every(key => selection[key])
+}
+
+function selectionLabel(selection = selectedShops) {
+  const count = selectedShopKeys(selection).length
+  const total = listShopTreeKeys().length
+  if (!count || count === total) return `Tất cả shop${total ? ` · ${total}` : ''}`
+  if (count === 1) return selectedShopKeys(selection)[0].split('::')[1]
+  return `Đã chọn ${count} shop`
+}
+
+function setShopPickerOpen(open) {
+  const { input, panel } = shopPickerElements()
+  if (!input || !panel) return
+  panel.classList.toggle('open', open)
+  input.classList.toggle('active', open)
+  input.setAttribute('aria-expanded', String(open))
 }
 
 function buildShopTree(shops) {
-  const map = {}
-  ;(Array.isArray(shops) ? shops : []).forEach(s => {
-    const row = normalizeShopTreeRow(s)
-    if (!row) return
-    const p = row.platform || "other"
-    if (!map[p]) map[p] = []
-    if (!map[p].includes(row.shop)) map[p].push(row.shop)
-  })
-  const platformOrder = { shopee: 1, lazada: 2, tiktok: 3 }
-  shopTreeData = Object.keys(map)
-    .sort((a, b) => (platformOrder[a] || 99) - (platformOrder[b] || 99) || a.localeCompare(b))
-    .map(p => ({ platform: p, shops: map[p].filter(Boolean).sort((a, b) => a.localeCompare(b)) }))
-  shopTreeData.forEach(({ platform: p, shops }) => {
-    if (platformOpen[p] === undefined) {
-      platformOpen[p] = shops.some(s => selectedShops[p + "::" + s])
-    }
-  })
-  renderShopPanel()
-}
+  const groups = new Map()
+  for (const source of Array.isArray(shops) ? shops : []) {
+    const row = normalizeShopTreeRow(source)
+    if (!row) continue
+    if (!groups.has(row.platform)) groups.set(row.platform, new Set())
+    groups.get(row.platform).add(row.shop)
+  }
 
-function toggleShopPicker() {
-  const panel = document.getElementById("shopPickerPanel")
-  const input = document.getElementById("shopPickerInput")
-  const isOpen = panel.classList.contains("open")
-  closeDRP()
-  if (!isOpen) { panel.classList.add("open"); input.classList.add("active") }
-  else { closeShopPicker() }
+  const order = { shopee: 1, lazada: 2, tiktok: 3, facebook: 4, facebook_crm: 5 }
+  shopTreeData = [...groups.entries()]
+    .map(([platform, values]) => ({ platform, shops: [...values].sort((a, b) => a.localeCompare(b)) }))
+    .sort((a, b) => (order[a.platform] || 99) - (order[b.platform] || 99) || a.platform.localeCompare(b.platform))
+
+  const validKeys = new Set(listShopTreeKeys())
+  selectedShops = Object.fromEntries(selectedShopKeys(selectedShops).filter(key => validKeys.has(key)).map(key => [key, true]))
+  stagedShops = cloneSelection(selectedShops)
+  renderShopTags()
+  renderShopPanel()
 }
 
 function closeShopPicker() {
-  document.getElementById("shopPickerPanel").classList.remove("open")
-  document.getElementById("shopPickerInput").classList.remove("active")
+  setShopPickerOpen(false)
 }
 
 function closeAllPickers() {
-  closeDRP()
+  if (typeof closeDRP === 'function') closeDRP()
   closeShopPicker()
 }
 
-function togglePlatformOpen(p) {
-  platformOpen[p] = !platformOpen[p]
+function toggleShopPicker() {
+  const { panel } = shopPickerElements()
+  if (!panel) return
+  const willOpen = !panel.classList.contains('open')
+  if (!willOpen) {
+    closeShopPicker()
+    return
+  }
+  if (typeof closeDRP === 'function') closeDRP()
+  stagedShops = cloneSelection(selectedShops)
   renderShopPanel()
+  setShopPickerOpen(true)
+  window.setTimeout(() => document.querySelector('#shopPickerPanel .shop-picker-search')?.focus(), 0)
 }
 
-function togglePlatform(p, e) {
-  e.stopPropagation()
-  const shops = shopTreeData.find(x => x.platform === p)?.shops || []
-  const allSel = shops.every(s => selectedShops[p + "::" + s])
-  shops.forEach(s => {
-    if (allSel) delete selectedShops[p + "::" + s]
-    else selectedShops[p + "::" + s] = true
+function makeShopCheckbox(checked, label, onChange) {
+  const labelEl = document.createElement('label')
+  labelEl.className = 'shop-picker-option'
+  const checkbox = document.createElement('input')
+  checkbox.type = 'checkbox'
+  checkbox.checked = checked
+  checkbox.addEventListener('change', onChange)
+  const text = document.createElement('span')
+  text.textContent = label
+  labelEl.append(checkbox, text)
+  return labelEl
+}
+
+function renderShopGroup(group, query) {
+  const visibleShops = group.shops.filter(shop => shop.toLocaleLowerCase().includes(query))
+  if (!visibleShops.length) return null
+  const groupEl = document.createElement('section')
+  groupEl.className = 'shop-picker-group'
+  const heading = document.createElement('div')
+  heading.className = 'shop-picker-group-heading'
+  const groupCheckbox = document.createElement('input')
+  const groupKeys = visibleShops.map(shop => shopSelectionKey(group.platform, shop))
+  const selectedCount = groupKeys.filter(key => stagedShops[key]).length
+  groupCheckbox.type = 'checkbox'
+  groupCheckbox.checked = selectedCount === groupKeys.length
+  groupCheckbox.indeterminate = selectedCount > 0 && selectedCount < groupKeys.length
+  groupCheckbox.setAttribute('aria-label', `Chọn tất cả shop ${SHOP_PLATFORM_META[group.platform]?.label || group.platform}`)
+  groupCheckbox.addEventListener('change', () => {
+    groupKeys.forEach(key => {
+      if (groupCheckbox.checked) stagedShops[key] = true
+      else delete stagedShops[key]
+    })
+    renderShopPanel(query)
   })
-  renderShopPanel()
-  renderShopTags()
-  syncShopFilter()
+  const title = document.createElement('strong')
+  title.textContent = `${SHOP_PLATFORM_META[group.platform]?.label || group.platform} (${visibleShops.length})`
+  heading.append(groupCheckbox, title)
+  groupEl.appendChild(heading)
+
+  const options = document.createElement('div')
+  options.className = 'shop-picker-options'
+  visibleShops.forEach(shop => {
+    const key = shopSelectionKey(group.platform, shop)
+    options.appendChild(makeShopCheckbox(Boolean(stagedShops[key]), shop, () => {
+      if (stagedShops[key]) delete stagedShops[key]
+      else stagedShops[key] = true
+      renderShopPanel(query)
+    }))
+  })
+  groupEl.appendChild(options)
+  return groupEl
 }
 
-function toggleShop(p, shop, e) {
-  _justClickedInside = true
-  e.stopPropagation()
-  const key = p + "::" + shop
-  if (selectedShops[key]) delete selectedShops[key]
-  else selectedShops[key] = true
-  renderShopPanel()
-  renderShopTags()
-  syncShopFilter()
-}
+function renderShopPanel(searchValue = '') {
+  const { panel } = shopPickerElements()
+  if (!panel) return
+  const query = String(searchValue || '').trim().toLocaleLowerCase()
+  panel.replaceChildren()
 
-function renderShopPanel() {
-  const panel = document.getElementById("shopPickerPanel")
-  const wasOpen = panel.classList.contains("open")
-  panel.innerHTML = shopTreeData.map(({ platform: p, shops }) => {
-    const cfg     = PLAT_ICONS[p] || { bg: "#888", icon: "🏪" }
-    const selCount = shops.filter(s => selectedShops[p + "::" + s]).length
-    const allSel   = selCount === shops.length && shops.length > 0
-    const someSel  = selCount > 0 && selCount < shops.length
-    const cbClass   = allSel ? "spt-cb checked" : someSel ? "spt-cb indeterminate" : "spt-cb"
-    const cbContent = allSel ? "✓" : someSel ? "−" : ""
-    const isOpen   = platformOpen[p]
-    return `
-      <div class="spt-platform" onclick="togglePlatformOpen('${p}')">
-        <span class="spt-toggle ${isOpen ? "open" : ""}">▶</span>
-        <span class="spt-icon" style="background:${cfg.bg};color:white">${cfg.icon}</span>
-        <span class="spt-plat-name">${p.charAt(0).toUpperCase() + p.slice(1)}</span>
-        <span class="${cbClass}" onclick="togglePlatform('${p}', event)">${cbContent}</span>
-      </div>
-      <div class="spt-shops ${isOpen ? "open" : ""}">
-        ${shops.map(shop => {
-          const key  = p + "::" + shop
-          const isSel = !!selectedShops[key]
-          return `
-            <div class="spt-shop ${isSel ? "selected" : ""}" onclick="toggleShop('${p}', '${shop.replace(/'/g, "\\'")}', event)">
-              <span class="spt-shop-name">${shop}</span>
-              <span class="spt-shop-cb ${isSel ? "checked" : ""}">${isSel ? "✓" : ""}</span>
-            </div>`
-        }).join("")}
-      </div>`
-  }).join("")
-  if (wasOpen) panel.classList.add("open")
-}
+  const header = document.createElement('div')
+  header.className = 'shop-picker-header'
+  const title = document.createElement('strong')
+  title.textContent = 'Chọn shop'
+  const close = document.createElement('button')
+  close.type = 'button'
+  close.className = 'shop-picker-close'
+  close.textContent = '×'
+  close.setAttribute('aria-label', 'Đóng chọn shop')
+  close.addEventListener('click', closeShopPicker)
+  header.append(title, close)
 
-function renderShopTags() {
-  const input      = document.getElementById("shopPickerInput")
-  const panelWasOpen = document.getElementById("shopPickerPanel").classList.contains("open")
-  const keys       = Object.keys(selectedShops)
+  const search = document.createElement('input')
+  search.type = 'search'
+  search.className = 'shop-picker-search'
+  search.placeholder = 'Tìm shop'
+  search.value = searchValue
+  search.setAttribute('aria-label', 'Tìm shop')
+  search.addEventListener('input', event => renderShopPanel(event.target.value))
 
-  input.innerHTML = ""
+  const allToggle = makeShopCheckbox(allShopsSelected(), `Chọn tất cả (${listShopTreeKeys().length})`, event => {
+    stagedShops = event.target.checked
+      ? Object.fromEntries(listShopTreeKeys().map(key => [key, true]))
+      : {}
+    renderShopPanel(searchValue)
+  })
+  allToggle.classList.add('shop-picker-all-toggle')
 
-  if (keys.length === 0) {
-    const ph = document.createElement("span")
-    ph.id        = "shopPickerPlaceholder"
-    ph.className = "shop-picker-placeholder"
-    ph.textContent = "Tất cả shop"
-    input.appendChild(ph)
-  } else if (keys.length === 1) {
-    const k = keys[0]
-    const shop = k.split("::")[1]
-    const tag = document.createElement("span")
-    tag.className = "shop-tag"
-    tag.innerHTML = `<span>${shop}</span><span class="tag-x" onclick="removeShopTag('${k}', event)">×</span>`
-    input.appendChild(tag)
-  } else {
-    const platforms = [...new Set(keys.map(k => k.split("::")[0]))]
-    const tag = document.createElement("span")
-    tag.className = "shop-tag shop-tag-count"
-    // Khi chọn nhiều shop, gom thành một nhãn đếm để thanh lọc không bị rối trên mobile.
-    tag.textContent = `Đã chọn ${keys.length} shop${platforms.length === 1 ? ` · ${platforms[0]}` : ''}`
-    input.appendChild(tag)
+  const list = document.createElement('div')
+  list.className = 'shop-picker-list'
+  let groupCount = 0
+  shopTreeData.forEach(group => {
+    const groupEl = renderShopGroup(group, query)
+    if (!groupEl) return
+    groupCount += 1
+    list.appendChild(groupEl)
+  })
+  if (!groupCount) {
+    const empty = document.createElement('p')
+    empty.className = 'shop-picker-empty'
+    empty.textContent = 'Không tìm thấy shop phù hợp.'
+    list.appendChild(empty)
   }
 
-  const clr     = document.createElement("span")
-  clr.id        = "shopPickerClear"
-  clr.className = "shop-picker-clear"
-  clr.textContent = "×"
-  clr.style.display = keys.length > 0 ? "" : "none"
-  clr.onclick   = e => clearShopPicker(e)
-  input.appendChild(clr)
+  const footer = document.createElement('div')
+  footer.className = 'shop-picker-footer'
+  const summary = document.createElement('span')
+  summary.textContent = selectionLabel(stagedShops)
+  const reset = document.createElement('button')
+  reset.type = 'button'
+  reset.className = 'shop-picker-secondary'
+  reset.textContent = 'Tất cả shop'
+  reset.addEventListener('click', () => {
+    stagedShops = {}
+    renderShopPanel(searchValue)
+  })
+  const apply = document.createElement('button')
+  apply.type = 'button'
+  apply.className = 'shop-picker-apply'
+  apply.textContent = 'Áp dụng'
+  apply.addEventListener('click', () => commitShopSelection())
+  footer.append(summary, reset, apply)
 
-  if (panelWasOpen) {
-    document.getElementById("shopPickerPanel").classList.add("open")
-    input.classList.add("active")
+  panel.append(header, search, allToggle, list, footer)
+}
+
+function writeShopFilterInputs() {
+  const { platformInput, shopInput } = shopPickerElements()
+  if (!platformInput || !shopInput) return
+  const keys = selectedShopKeys()
+  if (!keys.length || allShopsSelected(selectedShops)) {
+    platformInput.value = ''
+    shopInput.value = ''
+    return
   }
+  const platforms = [...new Set(keys.map(key => key.split('::')[0]))]
+  platformInput.value = platforms.length === 1 ? platforms[0] : ''
+  shopInput.value = keys.map(key => key.split('::')[1]).join(',')
 }
 
-function removeShopTag(key, e) {
-  e.stopPropagation()
-  delete selectedShops[key]
-  renderShopPanel()
+function commitShopSelection({ reload = true } = {}) {
+  selectedShops = cloneSelection(stagedShops)
+  writeShopFilterInputs()
   renderShopTags()
-  syncShopFilter()
-}
-
-function clearShopPicker(e) {
-  e.stopPropagation()
-  selectedShops = {}
-  renderShopPanel()
-  renderShopTags()
-  syncShopFilter()
+  closeShopPicker()
+  return reload && typeof applyFilter === 'function' ? applyFilter() : Promise.resolve()
 }
 
 function syncShopFilter() {
-  const keys = Object.keys(selectedShops)
-  if (keys.length === 0) {
-    document.getElementById("filterPlatform").value = ""
-    document.getElementById("filterShop").value     = ""
-  } else {
-    const platforms = [...new Set(keys.map(k => k.split("::")[0]))]
-    document.getElementById("filterPlatform").value = platforms.length === 1 ? platforms[0] : ""
-    const shops = keys.map(k => k.split("::")[1])
-    document.getElementById("filterShop").value = shops.join(",")
-  }
-  const panel   = document.getElementById("shopPickerPanel")
-  const wasOpen = panel && panel.classList.contains("open")
-  applyFilter().then(() => {
-    if (wasOpen) {
-      panel.classList.add("open")
-      document.getElementById("shopPickerInput").classList.add("active")
+  stagedShops = cloneSelection(selectedShops)
+  return commitShopSelection()
+}
+
+function renderShopTags() {
+  const { input, placeholder } = shopPickerElements()
+  if (!input || !placeholder) return
+  placeholder.textContent = selectionLabel()
+  input.title = placeholder.textContent
+}
+
+function resetShopPicker() {
+  selectedShops = {}
+  stagedShops = {}
+  writeShopFilterInputs()
+  renderShopTags()
+  closeShopPicker()
+}
+
+function bindShopPicker() {
+  const { input, panel } = shopPickerElements()
+  if (!input || !panel || input.dataset.shopPickerBound) return
+  input.dataset.shopPickerBound = '1'
+  input.addEventListener('click', toggleShopPicker)
+  panel.addEventListener('keydown', event => {
+    if (event.key === 'Escape') {
+      event.preventDefault()
+      closeShopPicker()
+      input.focus()
     }
   })
+}
+
+if (document.readyState === 'loading') {
+  document.addEventListener('DOMContentLoaded', bindShopPicker)
+} else {
+  bindShopPicker()
 }

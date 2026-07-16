@@ -16,6 +16,8 @@ import {
 import { listReportLaneCapabilities } from '../../core/operations/report-lane-capability-core.js'
 import { getReportDataLane, rowsToCsv } from '../../core/operations/report-data-lane-core.js'
 
+const REPORT_BACKFILL_TASKS = ['doanh_thu', 'hoa_don', 'don_hang']
+
 function absoluteReportNumberOrNull(data, key) {
   const value = reportNumberOrNull(data, key)
   return value === null ? null : Math.abs(value)
@@ -82,6 +84,185 @@ function fallbackAccountOwnerName({ platform = '', shop = '' } = {}) {
   if (platformKey === 'lazada' && shopKey === 'kinhdoanhonlinegiasoc@gmail.com') return 'NGHIEM CHI HUY'
   if (platformKey === 'shopee' && ['chihuy1984', 'chihuy2309', 'phambich2312'].includes(shopKey)) return 'NGHIEM CHI HUY'
   return ''
+}
+
+function reportBool(value, fallback = false) {
+  if (value === true || value === 1 || value === '1' || value === 'true') return true
+  if (value === false || value === 0 || value === '0' || value === 'false') return false
+  return fallback
+}
+
+function reportInt(value, fallback, min, max) {
+  const number = Number.parseInt(value, 10)
+  if (!Number.isFinite(number)) return fallback
+  return Math.min(Math.max(number, min), max)
+}
+
+function reportMonthToken(year, month) {
+  return `${String(year).padStart(4, '0')}-${String(month).padStart(2, '0')}`
+}
+
+function currentBangkokYearMonth() {
+  const now = new Date(Date.now() + 7 * 60 * 60 * 1000)
+  return {
+    year: now.getUTCFullYear(),
+    month: now.getUTCMonth() + 1
+  }
+}
+
+function buildReportBackfillMonths(body = {}) {
+  const current = currentBangkokYearMonth()
+  const explicitMonths = Array.isArray(body.months)
+    ? body.months
+    : (body.month ? [body.month] : [])
+  const year = reportInt(body.year, current.year, 2020, current.year + 1)
+  if (explicitMonths.length) {
+    return explicitMonths
+      .map(month => reportInt(month, 0, 1, 12))
+      .filter(Boolean)
+      .map(month => ({ year, month, report_month: reportMonthToken(year, month) }))
+  }
+
+  const span = reportInt(body.month_span ?? body.span, 3, 1, 12)
+  const includeCurrent = reportBool(body.include_current_month ?? body.includeCurrentMonth, false)
+  const endDate = year === current.year
+    ? new Date(Date.UTC(current.year, current.month - (includeCurrent ? 1 : 2), 1))
+    : new Date(Date.UTC(year, 11, 1))
+  const endYear = endDate.getUTCFullYear()
+  const endMonth = endDate.getUTCMonth() + 1
+  const months = []
+  for (let offset = span - 1; offset >= 0; offset -= 1) {
+    const date = new Date(Date.UTC(endYear, endMonth - 1 - offset, 1))
+    months.push({
+      year: date.getUTCFullYear(),
+      month: date.getUTCMonth() + 1,
+      report_month: reportMonthToken(date.getUTCFullYear(), date.getUTCMonth() + 1)
+    })
+  }
+  return months
+}
+
+function reportTypesForTask(task) {
+  if (task === 'doanh_thu') return ['income']
+  if (task === 'hoa_don') return ['expense', 'phi-san', 'phi-dau-thau', 'hoa_don']
+  return []
+}
+
+async function hasStoredMonthlyReport(env, candidate) {
+  const platform = reportCleanText(candidate.platform).toLowerCase()
+  const shop = reportCleanText(candidate.shop)
+  if (!platform || !shop) return false
+
+  if (candidate.task === 'don_hang') {
+    const row = await env.DB.prepare(`
+      SELECT COUNT(*) AS count
+      FROM orders_v2
+      WHERE LOWER(COALESCE(platform, '')) = ?
+        AND LOWER(TRIM(COALESCE(shop, ''))) = LOWER(?)
+        AND substr(COALESCE(order_date, ''), 1, 7) = ?
+      LIMIT 1
+    `).bind(platform, shop, candidate.report_month).first()
+    return Number(row?.count || 0) > 0
+  }
+
+  const reportTypes = reportTypesForTask(candidate.task)
+  if (!reportTypes.length) return false
+  const placeholders = reportTypes.map(() => '?').join(',')
+  const row = await env.DB.prepare(`
+    SELECT COUNT(*) AS count
+    FROM platform_reports
+    WHERE LOWER(COALESCE(platform, '')) = ?
+      AND LOWER(TRIM(COALESCE(shop, ''))) = LOWER(?)
+      AND report_month = ?
+      AND report_type IN (${placeholders})
+    LIMIT 1
+  `).bind(platform, shop, candidate.report_month, ...reportTypes).first()
+  return Number(row?.count || 0) > 0
+}
+
+async function hasExistingMonthlyReportJob(env, candidate) {
+  const row = await env.DB.prepare(`
+    SELECT id, status
+    FROM jobs
+    WHERE LOWER(COALESCE(platform, '')) = ?
+      AND LOWER(TRIM(COALESCE(shop_name, ''))) = LOWER(?)
+      AND CAST(month AS INTEGER) = ?
+      AND CAST(year AS INTEGER) = ?
+      AND COALESCE(task_type, '') = ?
+      AND COALESCE(from_date, '') = ''
+      AND COALESCE(to_date, '') = ''
+      AND (
+        COALESCE(payload, '') LIKE '%"source":"report-backfill-core"%'
+        OR COALESCE(payload, '') LIKE '%"source": "report-backfill-core"%'
+        OR COALESCE(payload, '') LIKE '%"source":"report-upload-web"%'
+        OR COALESCE(payload, '') LIKE '%"source": "report-upload-web"%'
+      )
+    ORDER BY id DESC
+    LIMIT 1
+  `).bind(
+    reportCleanText(candidate.platform).toLowerCase(),
+    reportCleanText(candidate.shop),
+    candidate.month,
+    candidate.year,
+    candidate.task
+  ).first()
+  return row || null
+}
+
+async function insertReportBackfillJob(env, candidate, trigger) {
+  const payload = {
+    source: 'report-backfill-core',
+    trigger: reportCleanText(trigger) || 'radar_monthly_report_queue',
+    time_mode: 'month',
+    action_type: 'legacy_report',
+    task_type: candidate.task,
+    report_key: candidate.task,
+    platform: candidate.platform,
+    shop: candidate.shop,
+    month: candidate.month,
+    year: candidate.year,
+    report_month: candidate.report_month
+  }
+  const result = await env.DB.prepare(`
+    INSERT INTO jobs (user_id, shop_name, platform, month, year, status, scheduled_at, task_type, from_date, to_date, payload)
+    VALUES ('admin', ?, ?, ?, ?, 'queued', NULL, ?, NULL, NULL, ?)
+  `).bind(
+    candidate.shop,
+    candidate.platform,
+    candidate.month,
+    candidate.year,
+    candidate.task,
+    JSON.stringify(payload)
+  ).run()
+  return result?.meta?.last_row_id || result?.lastRowId || result?.lastRowID || null
+}
+
+function reportBackfillCandidatesFromCapabilities(capabilities, months) {
+  const candidates = []
+  for (const platformGroup of capabilities?.platforms || []) {
+    for (const shop of platformGroup.shops || []) {
+      const platform = reportCleanText(shop.platform || platformGroup.platform).toLowerCase()
+      const shopName = reportCleanText(shop.shop_name || shop.shop_key || shop.shop_display_name)
+      if (!platform || !shopName) continue
+      for (const lane of shop.report_lanes || []) {
+        const task = reportCleanText(lane.report_key).toLowerCase()
+        if (!REPORT_BACKFILL_TASKS.includes(task)) continue
+        if (lane.lane !== 'browser_bot' || lane.eligible === false) continue
+        for (const month of months) {
+          candidates.push({
+            platform,
+            shop: shopName,
+            task,
+            month: month.month,
+            year: month.year,
+            report_month: month.report_month,
+            lane: lane.lane
+          })
+        }
+      }
+    }
+  }
+  return candidates
 }
 
 function reportListParam(url, names = []) {
@@ -396,6 +577,76 @@ async function getReportCapabilities(request, env, cors) {
   return Response.json({ status: 'ok', ...result }, { headers: cors })
 }
 
+async function createReportBackfillRun(request, env, cors) {
+  if (request.method !== 'POST') {
+    return new Response('Method not allowed', { status: 405, headers: cors })
+  }
+
+  const body = await request.json().catch(() => ({}))
+  const maxJobs = reportInt(body.max_jobs ?? body.maxJobs, 1, 1, 20)
+  const dryRun = reportBool(body.dry_run ?? body.dryRun, false)
+  const force = reportBool(body.force, false)
+  const platformFilter = reportCleanText(body.platform).toLowerCase()
+  const months = buildReportBackfillMonths(body)
+  const capabilities = await listReportLaneCapabilities(env, {
+    platform: platformFilter,
+    limit: 300
+  })
+  const candidates = reportBackfillCandidatesFromCapabilities(capabilities, months)
+  const createdJobIds = []
+  const samples = []
+  let hasReport = 0
+  let existingJob = 0
+  let skippedUnsupported = 0
+
+  for (const candidate of candidates) {
+    const stored = force ? false : await hasStoredMonthlyReport(env, candidate)
+    if (stored) {
+      hasReport += 1
+      continue
+    }
+
+    const existing = force ? null : await hasExistingMonthlyReportJob(env, candidate)
+    if (existing) {
+      existingJob += 1
+      if (samples.length < 10) {
+        samples.push({ ...candidate, status: 'existing_job', job_id: existing.id, job_status: existing.status })
+      }
+      continue
+    }
+
+    if (!REPORT_BACKFILL_TASKS.includes(candidate.task)) {
+      skippedUnsupported += 1
+      continue
+    }
+
+    if (samples.length < 10) samples.push({ ...candidate, status: dryRun ? 'would_create' : 'created' })
+    if (!dryRun && createdJobIds.length < maxJobs) {
+      createdJobIds.push(await insertReportBackfillJob(env, candidate, body.trigger))
+    }
+    if (createdJobIds.length >= maxJobs) break
+  }
+
+  const status = createdJobIds.length
+    ? 'queued'
+    : (candidates.length === hasReport + existingJob + skippedUnsupported ? 'no_report_job' : (dryRun ? 'dry_run' : 'no_report_job'))
+
+  return Response.json({
+    status,
+    dry_run: dryRun,
+    force,
+    max_jobs: maxJobs,
+    evaluated_count: candidates.length,
+    has_report: hasReport,
+    existing_job: existingJob,
+    skipped_unsupported: skippedUnsupported,
+    created_count: createdJobIds.filter(Boolean).length,
+    created_job_ids: createdJobIds.filter(Boolean),
+    months,
+    samples
+  }, { headers: cors })
+}
+
 async function getReports(request, env, cors) {
   await ensurePlatformReportStorageColumns(env)
   const url = new URL(request.url)
@@ -488,5 +739,6 @@ export {
   getOperationCosts,
   getReports,
   getReportFile,
-  getReportCapabilities
+  getReportCapabilities,
+  createReportBackfillRun
 }

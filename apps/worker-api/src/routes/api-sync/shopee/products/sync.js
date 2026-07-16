@@ -1,5 +1,6 @@
 export function installApiSyncShopeeProductsSync(core) {
   const SHOPEE_PRODUCT_BASE_INFO_PATH = core.SHOPEE_PRODUCT_BASE_INFO_PATH
+  const SHOPEE_PRODUCT_CATEGORY_PATH = '/api/v2/product/get_category'
   const SHOPEE_PRODUCT_EXTRA_INFO_PATH = core.SHOPEE_PRODUCT_EXTRA_INFO_PATH
   const SHOPEE_PRODUCT_ITEM_LIMIT_PATH = core.SHOPEE_PRODUCT_ITEM_LIMIT_PATH
   const SHOPEE_PRODUCT_ITEM_LIST_PATH = core.SHOPEE_PRODUCT_ITEM_LIST_PATH
@@ -18,6 +19,7 @@ export function installApiSyncShopeeProductsSync(core) {
   const saveProductCatalogSnapshotsBatch = core.saveProductCatalogSnapshotsBatch
   const saveProductCatalogState = core.saveProductCatalogState
   const saveProductKnowledgeBatch = core.saveProductKnowledgeBatch
+  const saveShopeeCategorySnapshot = core.saveShopeeCategorySnapshot
   const saveProductShopLimit = core.saveProductShopLimit
   const signShopeeUrl = (...args) => core.signShopeeUrl(...args)
   const syncVariationPayload = (...args) => core.syncVariationPayload(...args)
@@ -302,6 +304,7 @@ export function installApiSyncShopeeProductsSync(core) {
     const buildSearchUrl = signShopeeUrl(app, SHOPEE_PRODUCT_SEARCH_PATH, shop.access_token, shop.api_shop_id)
     const buildListUrl = signShopeeUrl(app, SHOPEE_PRODUCT_ITEM_LIST_PATH, shop.access_token, shop.api_shop_id)
     const buildBaseUrl = signShopeeUrl(app, SHOPEE_PRODUCT_BASE_INFO_PATH, shop.access_token, shop.api_shop_id)
+    const buildCategoryUrl = signShopeeUrl(app, SHOPEE_PRODUCT_CATEGORY_PATH, shop.access_token, shop.api_shop_id)
     const buildModelUrl = signShopeeUrl(app, SHOPEE_PRODUCT_MODEL_LIST_PATH, shop.access_token, shop.api_shop_id)
     const buildExtraUrl = signShopeeUrl(app, SHOPEE_PRODUCT_EXTRA_INFO_PATH, shop.access_token, shop.api_shop_id)
     const buildItemLimitUrl = signShopeeUrl(app, SHOPEE_PRODUCT_ITEM_LIMIT_PATH, shop.access_token, shop.api_shop_id)
@@ -332,6 +335,14 @@ export function installApiSyncShopeeProductsSync(core) {
       })
     } catch (error) {
       warnings.push({ stage: 'product/get_item_limit', message: error.message })
+    }
+
+    let categorySnapshotResult = { saved: 0, language: 'vi' }
+    try {
+      const categoryData = await fetchShopeeJson(buildCategoryUrl, { language: 'vi' })
+      categorySnapshotResult = await saveShopeeCategorySnapshot(env, categoryData, 'vi')
+    } catch (error) {
+      warnings.push({ stage: 'product/get_category', message: error.message })
     }
 
     const itemPage = await listShopeeItemIds(buildListUrl, {
@@ -455,18 +466,20 @@ export function installApiSyncShopeeProductsSync(core) {
     const syncProducts = stockFilter.products
     let knowledgeResult = { saved: 0, skipped: 0 }
     let catalogSnapshotResult = { saved: 0, skipped: 0 }
-    if (syncProducts.length) {
+    if (products.length) {
       try {
         knowledgeResult = await saveProductKnowledgeBatch(env, {
           platform: 'shopee',
           shop: shop.shop_name || shop.user_name || String(shop.api_shop_id || ''),
           shop_id: shop.api_shop_id,
           source: 'api',
-          products: syncProducts
+          products
         })
       } catch (error) {
         warnings.push({ stage: 'product_knowledge', message: error.message })
       }
+    }
+    if (syncProducts.length) {
       try {
         catalogSnapshotResult = await saveProductCatalogSnapshotsBatch(env, {
           platform: 'shopee',
@@ -496,6 +509,7 @@ export function installApiSyncShopeeProductsSync(core) {
       skipped_out_of_stock: stockFilter.skippedOutOfStock,
       skipped_zero_stock_variations: stockFilter.skippedZeroStockVariations,
       saved_product_knowledge: knowledgeResult.saved || 0,
+      saved_shopee_categories: categorySnapshotResult.saved || 0,
       saved_product_catalog_snapshots: catalogSnapshotResult.saved || 0,
       synced_variations: result.synced || 0,
       auto_mapped: result.auto_mapped || 0,

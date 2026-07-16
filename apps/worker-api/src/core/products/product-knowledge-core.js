@@ -42,7 +42,7 @@ function normalizeVariations(product = {}) {
   })).filter(item => item.sku || item.variation_name || item.model_id)
 }
 
-function normalizeProductKnowledgeInput(input = {}) {
+export function normalizeProductKnowledgeInput(input = {}) {
   const platform = cleanText(input.platform).toLowerCase()
   const shop = cleanText(input.shop)
   const shopId = cleanText(input.shop_id || input.shopId || input.api_shop_id)
@@ -71,6 +71,8 @@ function normalizeProductKnowledgeInput(input = {}) {
     violation_summary: asArray(product.violation_summary || product.violations || product.violation_list),
     suggested_categories: asArray(product.suggested_categories || product.suggested_category),
     deboost: Number(product.deboost || 0) ? 1 : 0,
+    item_status: limitText(product.item_status || product.status || input.item_status || 'NORMAL', 80).toUpperCase(),
+    last_seen_at: cleanText(product.last_seen_at || input.last_seen_at || new Date().toISOString()),
     raw_listing: product.raw_listing || product.raw || product,
     source: cleanText(input.source || product.source || 'api') || 'api'
   }
@@ -108,6 +110,8 @@ export async function ensureProductKnowledgeTables(env) {
       violation_summary TEXT DEFAULT '[]',
       suggested_categories TEXT DEFAULT '[]',
       deboost INTEGER DEFAULT 0,
+      item_status TEXT DEFAULT 'NORMAL',
+      last_seen_at TEXT DEFAULT '',
       raw_listing TEXT DEFAULT '{}',
       source TEXT DEFAULT 'api',
       updated_at TEXT DEFAULT (datetime('now', '+7 hours')),
@@ -122,6 +126,8 @@ export async function ensureProductKnowledgeTables(env) {
   await addColumnIfMissing(env, 'marketplace_product_knowledge', "violation_summary TEXT DEFAULT '[]'")
   await addColumnIfMissing(env, 'marketplace_product_knowledge', "suggested_categories TEXT DEFAULT '[]'")
   await addColumnIfMissing(env, 'marketplace_product_knowledge', 'deboost INTEGER DEFAULT 0')
+  await addColumnIfMissing(env, 'marketplace_product_knowledge', "item_status TEXT DEFAULT 'NORMAL'")
+  await addColumnIfMissing(env, 'marketplace_product_knowledge', "last_seen_at TEXT DEFAULT ''")
 
   await env.DB.prepare(`
     CREATE INDEX IF NOT EXISTS idx_marketplace_product_knowledge_shop
@@ -150,8 +156,8 @@ export async function saveProductKnowledgeBatch(env, input = {}) {
         (platform, shop, shop_id, platform_item_id, product_name, description, video_url,
          images, category_id, brand_name, item_sku, weight, dimensions, attributes,
          logistics, variations, promotion_summary, violation_summary, suggested_categories, deboost,
-         raw_listing, source, updated_at, created_at)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, datetime('now', '+7 hours'), datetime('now', '+7 hours'))
+         item_status, last_seen_at, raw_listing, source, updated_at, created_at)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, datetime('now', '+7 hours'), datetime('now', '+7 hours'))
       ON CONFLICT(platform, shop, platform_item_id) DO UPDATE SET
         shop_id = CASE WHEN excluded.shop_id != '' THEN excluded.shop_id ELSE marketplace_product_knowledge.shop_id END,
         product_name = CASE WHEN excluded.product_name != '' THEN excluded.product_name ELSE marketplace_product_knowledge.product_name END,
@@ -170,6 +176,8 @@ export async function saveProductKnowledgeBatch(env, input = {}) {
         violation_summary = excluded.violation_summary,
         suggested_categories = excluded.suggested_categories,
         deboost = excluded.deboost,
+        item_status = excluded.item_status,
+        last_seen_at = excluded.last_seen_at,
         raw_listing = CASE WHEN excluded.raw_listing != '{}' THEN excluded.raw_listing ELSE marketplace_product_knowledge.raw_listing END,
         source = excluded.source,
         updated_at = datetime('now', '+7 hours')
@@ -194,6 +202,8 @@ export async function saveProductKnowledgeBatch(env, input = {}) {
       safeJsonStringify(row.violation_summary, '[]'),
       safeJsonStringify(row.suggested_categories, '[]'),
       row.deboost,
+      row.item_status,
+      row.last_seen_at,
       limitText(safeJsonStringify(row.raw_listing, '{}'), 120000),
       row.source
     ))

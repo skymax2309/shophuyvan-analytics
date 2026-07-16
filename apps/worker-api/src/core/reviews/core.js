@@ -1,5 +1,6 @@
 import { createReviewWorkspaceCore } from './workspace-core.js'
 import { createReviewReplyActions } from './reply-actions-core.js'
+import { loadReviewCoverageCandidates } from './sync-coverage-cursor.js'
 function cleanText(value) {
   return String(value ?? '').replace(/\u00a0/g, ' ').trim()
 }
@@ -15,6 +16,16 @@ function numberValue(value) {
 
 function integerFlag(value) {
   return value ? 1 : 0
+}
+
+function mediaValues(value) {
+  if (Array.isArray(value)) return value.flatMap(mediaValues)
+  if (value && typeof value === 'object') {
+    const direct = value.url || value.src || value.image_url || value.video_url || value.play_url
+    return direct ? mediaValues(direct) : Object.values(value).flatMap(mediaValues)
+  }
+  const text = cleanText(value)
+  return text ? [text] : []
 }
 
 function jsonText(value, fallback = '{}') {
@@ -167,6 +178,16 @@ export async function ensureReviewCoreTables(env) {
   `).run()
 
   await env.DB.prepare(`
+    CREATE INDEX IF NOT EXISTS idx_marketplace_product_reviews_item_public
+    ON marketplace_product_reviews(platform, platform_item_id, reviewed_at)
+  `).run()
+
+  await env.DB.prepare(`
+    CREATE INDEX IF NOT EXISTS idx_marketplace_product_reviews_sku_public
+    ON marketplace_product_reviews(platform, item_sku, reviewed_at)
+  `).run()
+
+  await env.DB.prepare(`
     CREATE TABLE IF NOT EXISTS marketplace_review_action_logs (
       id INTEGER PRIMARY KEY AUTOINCREMENT,
       platform TEXT NOT NULL,
@@ -224,9 +245,13 @@ function normalizeCommonReview(input = {}) {
 export function normalizeShopeeReviewRow(row = {}, shop = {}) {
   const reply = row.comment_reply || row.cmt_reply || {}
   const sellerReply = cleanText(reply.reply || reply.comment || reply.content)
-  const media = row.media || {}
-  const imageList = Array.isArray(media.image_url_list) ? media.image_url_list : []
-  const videoList = Array.isArray(media.video_url_list) ? media.video_url_list : []
+  const media = row.media || row.review_media || {}
+  const imageList = mediaValues(
+    media.image_url_list || media.images || media.image_list || row.image_url_list || row.images
+  )
+  const videoList = mediaValues(
+    media.video_url_list || media.videos || media.video_list || row.video_url_list || row.videos
+  )
   return normalizeCommonReview({
     platform: 'shopee',
     shop: shop.shop_name || shop.user_name || shop.api_shop_id,
@@ -262,8 +287,9 @@ export function normalizeLazadaReviewRow(row = {}, shop = {}, productMap = new M
   const product = productMap.get(productId) || {}
   const ratings = row.ratings || {}
   const sellerReply = cleanText(row.seller_reply)
-  const images = Array.isArray(row.review_images) ? row.review_images : []
-  const videos = Array.isArray(row.review_videos) ? row.review_videos : []
+  const media = row.media || row.review_media || {}
+  const images = mediaValues(row.review_images || media.review_images || media.images || row.images)
+  const videos = mediaValues(row.review_videos || media.review_videos || media.videos || row.videos)
   return normalizeCommonReview({
     platform: 'lazada',
     shop: shop.shop_name || shop.user_name || shop.api_shop_id,
@@ -412,30 +438,8 @@ function pickReviewKnowledgeMatch(row = {}, maps = {}) {
 }
 
 export async function loadReviewProductCandidates(env, options = {}) {
-  const platform = lowerText(options.platform || 'lazada')
-  const shop = cleanText(options.shop)
-  const limit = Math.max(1, Math.min(Number(options.item_limit || options.itemLimit || 20) || 20, 100))
-  const params = [platform]
-  let extra = ''
-  if (shop) {
-    extra = 'AND shop = ?'
-    params.push(shop)
-  }
-  params.push(limit)
   try {
-    const { results } = await env.DB.prepare(`
-      SELECT platform, shop, shop_id, platform_item_id, item_sku, product_name,
-             comment_count, rating_star, updated_at
-      FROM marketplace_product_catalog_snapshots
-      WHERE LOWER(platform) = ?
-        AND COALESCE(platform_item_id, '') != ''
-        ${extra}
-      ORDER BY COALESCE(comment_count, 0) DESC,
-               CASE WHEN COALESCE(rating_star, 0) > 0 THEN rating_star ELSE 999 END ASC,
-               updated_at DESC
-      LIMIT ?
-    `).bind(...params).all()
-    return results || []
+    return await loadReviewCoverageCandidates(env, options)
   } catch {
     return []
   }

@@ -121,6 +121,18 @@ function hasRealTrackingNumber(row = {}) {
   return Boolean(trackingNumberFromCore(row))
 }
 
+function hasKnownOrderItemCount(row = {}) {
+  return row.item_count !== undefined
+    || row.items_count !== undefined
+    || Array.isArray(row.items)
+}
+
+function hasOrderItems(row = {}) {
+  if (Array.isArray(row.items)) return row.items.length > 0
+  const count = Number(row.item_count ?? row.items_count)
+  return Number.isFinite(count) && count > 0
+}
+
 function hasTrackingSignal(row = {}) {
   return Boolean(
     trackingNumberFromCore(row)
@@ -333,6 +345,8 @@ export function buildOrderModuleSyncState(row = {}, source = null, labelState = 
   const processing = buildOmsProcessingState(row, label, core)
   const detailUrl = cleanOrderReadText(row.seller_center_detail_url || row.source_url)
   const hasDetailSnapshot = Boolean(detailUrl || cleanOrderReadText(row.source_updated_at || row.detail_url_verified_at))
+  const itemCountKnown = hasKnownOrderItemCount(row)
+  const detailHasItems = !itemCountKnown || hasOrderItems(row)
   const sourcePriority = cleanOrderReadText(resolvedSource.source_priority)
   const chatStatus = lowerOrderReadText(row.chat_sync_status || row.chat_open_status)
     || (cleanOrderReadText(row.conversation_id || row.chat_conversation_id) ? 'ready' : 'unknown')
@@ -343,9 +357,9 @@ export function buildOrderModuleSyncState(row = {}, source = null, labelState = 
       : (processing.oms_processing_bucket === 'waiting_label'
         ? 'waiting_label_file'
         : (processing.oms_processing_bucket === 'unprocessed' && labelNeedsProcessing(label) ? 'pending_label' : 'complete')),
-    detail_sync_status: sourcePriority === 'official_api_first'
+    detail_sync_status: (sourcePriority === 'official_api_first' || hasDetailSnapshot) && detailHasItems
       ? 'complete'
-      : (hasDetailSnapshot ? 'complete' : (sourcePriority === 'warehouse_snapshot' ? 'manual_required' : 'missing')),
+      : (sourcePriority === 'warehouse_snapshot' ? 'manual_required' : 'missing'),
     tracking_sync_status: hasRealTrackingNumber(row) ? 'complete' : 'missing',
     label_sync_status: lowerOrderReadText(label.label_status) || 'missing',
     chat_sync_status: chatStatus,
@@ -375,6 +389,7 @@ export function buildOrderSyncCompleteness(row = {}, source = null, labelState =
     : row.actual_income_available
   const hasFinanceSource = Boolean(cleanOrderReadText(row.fee_source || row.actual_income_source || row.finance_source))
   const detailUrl = cleanOrderReadText(row.seller_center_detail_url || row.source_url)
+  const detailMissingItems = hasKnownOrderItemCount(row) && !hasOrderItems(row)
 
   if (sourceMismatch && sourcePriority !== 'official_api_first') {
     return orderSyncResult('error', 'Nguồn dữ liệu sai', sourceMismatch, 'bad')
@@ -405,6 +420,15 @@ export function buildOrderSyncCompleteness(row = {}, source = null, labelState =
     if (!detailUrl && !cleanOrderReadText(row.source_updated_at)) {
       return orderSyncResult('seller_center_detail_missing', 'Cần đồng bộ Seller Center', 'Thiếu dữ liệu detail TikTok.', 'warn')
     }
+  }
+
+  if (moduleSync.detail_sync_status === 'missing' || detailMissingItems) {
+    return orderSyncResult(
+      'seller_center_detail_missing',
+      'Thi\u1ebfu chi ti\u1ebft \u0111\u01a1n',
+      'Ch\u01b0a c\u00f3 m\u1eb7t h\u00e0ng trong Order Item Core.',
+      'warn'
+    )
   }
 
   if (sourcePriority === 'official_api_first') {

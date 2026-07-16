@@ -332,6 +332,79 @@ body.product-page-admin-products .publish-modal-actions button {
   font-size: 14px;
 }
 
+body.product-page-admin-products .invoice-panel {
+  padding: 12px;
+}
+
+body.product-page-admin-products .invoice-actions,
+body.product-page-admin-products .invoice-confirm-actions,
+body.product-page-admin-products .invoice-dialog-actions {
+  flex-direction: column;
+}
+
+body.product-page-admin-products .invoice-actions button,
+body.product-page-admin-products .invoice-dialog-actions button,
+body.product-page-admin-products .invoice-toggle-items-btn {
+  width: 100%;
+  min-height: 44px;
+}
+
+body.product-page-admin-products .invoice-list-head {
+  align-items: flex-start;
+  flex-direction: column;
+}
+
+body.product-page-admin-products .invoice-filter-grid {
+  grid-template-columns: 1fr;
+}
+
+body.product-page-admin-products .invoice-chip-row {
+  flex-wrap: wrap;
+  overflow-x: visible;
+  padding-bottom: 0;
+}
+
+body.product-page-admin-products .invoice-chip-label {
+  flex: 1 0 100%;
+}
+
+body.product-page-admin-products .invoice-chip {
+  min-height: 34px;
+}
+
+body.product-page-admin-products .invoice-table-wrap {
+  overflow: visible;
+  border: 0;
+  background: transparent;
+}
+
+body.product-page-admin-products .invoice-list-body {
+  display: grid;
+  gap: 10px;
+}
+
+body.product-page-admin-products .invoice-num {
+  text-align: left !important;
+}
+
+body.product-page-admin-products .invoice-item {
+  grid-template-columns: 1fr;
+  gap: 4px;
+}
+
+body.product-page-admin-products .invoice-item-meta {
+  white-space: normal;
+}
+
+body.product-page-admin-products .invoice-actions-cell {
+  white-space: normal;
+}
+
+body.product-page-admin-products .invoice-duplicate-card > div,
+body.product-page-admin-products .invoice-price-row {
+  grid-template-columns: 1fr;
+}
+
 @media (min-width: 768px) and (max-width: 1023px) {
   body.product-page-admin-products .product-list-heading {
     align-items: center;
@@ -372,5 +445,75 @@ body.product-page-admin-products .publish-modal-actions button {
 
   body.product-page-admin-products #multiPublishModal .modal-head {
     border-radius: 12px 12px 0 0;
+  }
+
+  body.product-page-admin-products .invoice-filter-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  body.product-page-admin-products .invoice-overview-filter-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  body.product-page-admin-products .invoice-overview-buyer-filter {
+    grid-column: 1 / -1;
+  }
+
+  body.product-page-admin-products .invoice-kpi-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  body.product-page-admin-products .invoice-period-row {
+    grid-template-columns: 86px minmax(100px, 1fr) minmax(100px, auto) minmax(72px, auto);
+    align-items: center;
+  }
+
+  body.product-page-admin-products .invoice-buyer-summary-row {
+    grid-template-columns: minmax(0, 1fr) minmax(150px, auto);
+    align-items: center;
+  }
+
+  body.product-page-admin-products .invoice-buyer-summary-metrics {
+    align-items: flex-end;
+    text-align: right;
+  }
+
+  body.product-page-admin-products .invoice-table-wrap {
+    overflow-x: visible;
+    border: 0;
+    background: transparent;
+  }
+
+  body.product-page-admin-products .invoice-card-meta {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  body.product-page-admin-products .invoice-card-items {
+    grid-template-columns: repeat(auto-fill, minmax(260px, 1fr));
+  }
+
+  body.product-page-admin-products .invoice-card-head {
+    align-items: center;
+    flex-direction: row;
+  }
+
+  body.product-page-admin-products .invoice-num {
+    text-align: right !important;
+  }
+
+  body.product-page-admin-products .invoice-item {
+    grid-template-columns: minmax(0, 1fr) auto;
+  }
+
+  body.product-page-admin-products .invoice-item-meta,
+  body.product-page-admin-products .invoice-actions-cell {
+    white-space: normal;
+  }
+
+  body.product-page-admin-products .invoice-actions-cell {
+    display: flex;
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 6px;
   }
 }

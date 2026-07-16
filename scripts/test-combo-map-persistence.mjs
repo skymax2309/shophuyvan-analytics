@@ -14,6 +14,11 @@ assert.ok(variationRoute.includes("product_variations.map_status = 'MAPPED' THEN
 const orderReadModelHelper = readFileSync(repoFile('apps/worker-api/src/routes/orders/orders-list-route-helpers.js'), 'utf8')
 assert.ok(orderReadModelHelper.includes('show_update_cost_button: !hasCost'), 'Order read model must suppress update-cost button when any valid cost exists')
 assert.ok(orderReadModelHelper.includes("mapping_status: hasProductCore ? 'mapped' : (hasCost ? 'combo_mapped' : 'unmapped')"), 'Order read model must expose combo_mapped for cost snapshots without product_core')
+assert.ok(orderReadModelHelper.includes('export function productCoreUnitCostSql'), 'Order list helper must centralize Product Core unit-cost SQL')
+assert.ok(orderReadModelHelper.includes('json_each') && orderReadModelHelper.includes('combo_items'), 'Product Core unit-cost SQL must resolve combo child costs')
+
+const orderListRoute = readFileSync(repoFile('apps/worker-api/src/routes/orders/read-update-webhook.js'), 'utf8')
+assert.ok(orderListRoute.includes("productCoreUnitCostSql('oi', 'oix')} AS product_core_unit_cost"), 'OMS list route must use Product Core combo-aware unit cost')
 
 const omsRender = readFileSync(repoFile('apps/fe/js/modules/oms-render.js'), 'utf8')
 assert.ok(omsRender.includes('show_update_cost_button === true'), 'OMS must render cost button only from Core show_update_cost_button')

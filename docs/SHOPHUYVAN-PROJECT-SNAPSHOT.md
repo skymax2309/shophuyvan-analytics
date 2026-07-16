@@ -1,6 +1,6 @@
 # ShopHuyVan Project Snapshot
 
-Cap nhat: `2026-07-02`
+Cap nhat: `2026-07-11`
 
 ## 1. Muc dich
 
@@ -13,6 +13,7 @@ File nay la snapshot kien truc va ownership hien tai. Khong dung nhu changelog.
 | Static frontend | `apps/fe` | Operator UI, page shell, feature render |
 | Main Worker API | `apps/worker-api` | Core read-write, marketplace adapter, external API |
 | Chat Worker | `apps/chat-worker-api` | Chat/CSKH, AI, browser-helper ingress |
+| Public storefront | `E:\WEB\website shop huy van\shophuyvan\apps\fe` | Customer catalog read from Product Core, cart local, order contact through Zalo |
 | Python automation | `E:\shophuyvan-python-automation\oms_python` | Browser helper, report download, no-API lanes |
 | Runtime artifacts | `E:\shophuyvan-runtime` | screenshots, backups, debug, verification |
 
@@ -28,12 +29,20 @@ Marketplace / import / browser helper / manual input
 - `0` la du lieu that, `null` la thieu du lieu.
 - Shop co API phai di API truoc.
 
+## 3A. Main D1 Audit Growth Note
+
+- Current production Main D1 binding remains `huyvan-analytics-db-cleanrepack-20260705`.
+- Order workflow audit rows are not a business source of truth for UI; they are diagnostic/audit evidence.
+- As of 2026-07-09, no-change status reconciliation must not write `order_workflow_mutation_audit` unless a caller explicitly opts in with `auditNoChange: true`.
+- Existing old `skipped_no_change` rows are not deleted by the fix. Any shrink phase must use snapshot/backup, dry-run, max-500-row batches, readback, and explicit operator confirmation.
+
 ## 4. Main Runtime Owners
 
 | Domain | Owner files |
 |---|---|
 | Order / OMS | `apps/worker-api/src/routes/orders/*`, `apps/worker-api/src/core/orders/*` |
 | Product Core | `apps/worker-api/src/routes/product-core/index.js`, `apps/worker-api/src/core/products/*` |
+| Website Product Root | `apps/worker-api/src/core/products/website-publication/*`, `/api/site-admin/website-products/*` |
 | Purchase / Warehouse | `apps/worker-api/src/routes/purchase/index.js`, `apps/worker-api/src/core/purchase/*` |
 | Core read endpoints | `apps/worker-api/src/routes/core-data/index.js` |
 | Marketplace promotions | `apps/worker-api/src/routes/discounts/*` |
@@ -42,6 +51,30 @@ Marketplace / import / browser helper / manual input
 | Packing/order evidence | Main D1 `packing_videos` metadata + `apps/worker-api/src/core/operations/evidence-storage-bindings.js` + R2 `huyvan-evidence` |
 | Chat | `apps/chat-worker-api/src/index.js`, `apps/chat-worker-api/src/routes/*`, `apps/chat-worker-api/src/core/*` |
 | Facebook CRM bridge | `apps/worker-api/src/routes/external/index.js`, `apps/worker-api/src/core/external/*` |
+| Public website catalog | `GET /api/core/products/public-catalog`, `GET /api/core/products/public-catalog/:id` |
+| Public website catalog overrides | `apps/worker-api/src/core/products/public-site-catalog-overrides.js`, `/api/site-admin/product-overrides` |
+| Public website reviews | `GET /api/core/products/public-catalog/:id/reviews`, `apps/worker-api/src/core/products/public-site-review-core.js` |
+
+Public storefront ownership:
+
+- Website repo/deploy stays separate from analytics, but owns no product/order/inventory database.
+- Product, price, stock, image, and status read from Product/Warehouse Core public catalog.
+- Public catalog groups SKU rows into customer-facing products before website render. Group key priority is model code such as `K142`, then duplicate normalized SKU, then duplicate normalized product name, then platform listing id. Compact same-number `K/H` codes resolve to one root model; ambiguous multi-code SKUs stay as `sku:` groups unless an active `public_catalog_overrides` row maps the detected group to a curated `root_key`/title. Legacy SKU/detail ids still resolve to the parent public group and preselect the requested variant when possible.
+- Public catalog overrides are Product/Warehouse Core metadata, not UI-only patches. Admin API `/api/site-admin/product-overrides` may list/upsert per-group title/slug/status overrides using `site_content.read/write`; v1 intentionally rejects cross-group root merge with `PUBLIC_CATALOG_CROSS_ROOT_NOT_READY` until pagination-aware merge is built. Storefront/UI must continue reading the normalized public catalog projection and must not mutate marketplace rows directly.
+- Website Admin now exposes the per-group override flow in the `Sản phẩm website` tab on `/pages/site-content.html`: search the public catalog by title/SKU/model code, select a detected group, review image/variant/sold/rating/review metrics, then edit title/slug/status. The UI sends `group_key` only and never invents `root_key`; it is a metadata editor over Product/Warehouse Core, not a second product source.
+- Public catalog filters default/empty placeholder variants such as `Mac dinh/default` when a product group has real variants; storefront UI must not re-add or hide those placeholders locally. Product titles also strip default suffixes in Core before public render.
+- Shared storefront card UI owner is `E:\WEB\website shop huy van\shophuyvan\apps\fe\src\lib\product-card.js`; homepage and category must use this renderer for image fallback, price range, variant badges, skeleton, empty, and error states.
+- Homepage/category storefront cards use the shared square media baseline. Category hero must use a CSS fallback and only apply an admin banner image when one exists; do not point the public page to a fake/default cover image that can break.
+- Product detail has one bottom action bar owner in `product.html`; Zalo order message binding is owned by `apps/fe/src/lib/zalo-order.js`. Runtime-injected duplicate CTA bars and checkout redirects are not part of the active PDP flow.
+- PDP variant modal visibility is owned by `body.variant-modal-open`; while the modal is open the bottom action bar is hidden by CSS. Do not mutate the bottom bar inline from PDP JS.
+- PDP must not inject an extra floating cart button because header cart and bottom actions already cover that flow and the floating button overlaps mobile variants.
+- Cart is browser-local. Website checkout/order write is disabled; customer submits the prepared request through Zalo.
+- Old website auth/admin/flash-pricing Worker paths are not part of the active storefront runtime.
+- Marketplace sold-count and review/rating are part of the public catalog read-model contract. They must enter Product/Warehouse Core through official marketplace/API sync or approved fallback first; the website only renders normalized fields such as `sold`, `sold_count`, `rating_avg`, `rating_count`, and `review_count`.
+- Customer review text, review images, and review videos for the public website must enter `marketplace_product_reviews` through Review Core first, then be exposed only through the public review projection `GET /api/core/products/public-catalog/:id/reviews`. This projection masks buyer names, filters hidden/private/spam statuses, strips phone/link patterns, returns only safe media URLs, and must not expose `raw_data`, `order_id`, full buyer names, or internal seller fields.
+- Homepage/category list calls should use public catalog compact mode (`compact=1`, `view=home|list|metrics`) so card grids do not pull heavy description/detail payloads. Detail pages may call `public-catalog/:id` for the full product payload.
+- PDP detail pages must preserve the real Core gallery and real `video_url/videos`; do not collapse detail media to one image. Public catalog separates original product gallery images from marketplace variation thumbnails, keeps one representative image per merged public variant, and exposes `description_images/detail_images` from the original product gallery for landing-style description media. Storefront UI must not re-add all shop thumbnails into the description fallback. Do not fake review images or video.
+- PDP review UI in the website repo is owned by `apps/fe/src/lib/pdp-reviews-summary.js` and `apps/fe/product.html`. It may show an aggregate rating even when detailed public reviews are missing, but detailed review cards/media must come only from the public review endpoint and must show the source note that data is aggregated from marketplaces.
 
 ### Product Core DNA autoflow snapshot
 
@@ -53,6 +86,7 @@ Marketplace / import / browser helper / manual input
   - `is_stale`
   - `stale_reason`
 - Bang tracking canonical cho lane nay la `product_dna_knowledge_sync_state`; UI/worker khac chi doc lai Product Core, khong tu tao DNA sync state rieng.
+- Product Knowledge query/read owner is `apps/worker-api/src/core/products/product-knowledge-query-core.js`; routes must pass canonical/search/source/quality/attention filters into this Core module and must not reimplement Product Knowledge filtering in route/UI code.
 
 ## 5. Shop Capability Map
 

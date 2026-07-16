@@ -13,6 +13,7 @@ import { rebuildOrderAnalytics } from '../routes/order-analytics/index.js'
 import { syncShopeeTopPicks } from '../routes/top-picks/index.js'
 import { syncShopeeDiscounts, runPromotionDeepCacheBatch } from '../routes/discounts/index.js'
 import { runVideoUploadQueueBatch } from '../routes/video/index.js'
+import { syncLazadaProductReviews, syncShopeeProductReviews } from '../routes/reviews/index.js'
 import { runAdsAutomationCron } from './ads-automation.js'
 import { runD1RetentionMaintenance } from '../core/operations/d1-retention-core.js'
 import { runPackingVideoRetentionMaintenance } from '../core/operations/packing-video-retention-core.js'
@@ -27,10 +28,76 @@ function localJsonRequest(path, body = {}) {
   })
 }
 
+async function selectReviewShop(env, platform, shops, reviewSlot) {
+  if (platform !== 'shopee' || shops.length <= 1) return shops[0] || null
+  try {
+    const { results } = await env.DB.prepare(`
+      SELECT shop, COUNT(*) AS coverage_rows, MAX(last_checked_at) AS latest_checked
+      FROM review_sync_coverage_cursor
+      WHERE platform = ?
+      GROUP BY shop
+    `).bind(platform).all()
+    const coverage = new Map((results || []).map(row => [String(row.shop || '').toLowerCase(), {
+      rows: Number(row.coverage_rows || 0) || 0,
+      latest: String(row.latest_checked || '')
+    }]))
+    return [...shops].sort((left, right) => {
+      const leftKey = String(left.shop_name || left.user_name || left.api_shop_id || '').toLowerCase()
+      const rightKey = String(right.shop_name || right.user_name || right.api_shop_id || '').toLowerCase()
+      const leftCoverage = coverage.get(leftKey) || { rows: 0, latest: '' }
+      const rightCoverage = coverage.get(rightKey) || { rows: 0, latest: '' }
+      return leftCoverage.rows - rightCoverage.rows
+        || leftCoverage.latest.localeCompare(rightCoverage.latest)
+        || leftKey.localeCompare(rightKey)
+    })[0] || null
+  } catch {
+    const index = Math.floor(reviewSlot / 2) % shops.length
+    return shops[index] || shops[0] || null
+  }
+}
+
+async function runReviewCoverageJobs(event, env) {
+  const minute = new Date(event.scheduledTime || Date.now()).getUTCMinutes()
+  const realtimePlatforms = ['shopee', 'lazada']
+  const reviewSlot = Math.floor(minute / 5)
+  const platform = realtimePlatforms[reviewSlot % realtimePlatforms.length]
+  const reviewShops = await getApiShops(env, platform).catch(() => [])
+  const reviewShop = await selectReviewShop(env, platform, reviewShops, reviewSlot)
+  const reviewTargets = reviewShop ? [reviewShop] : []
+  for (const reviewShop of reviewTargets) {
+    const reviewShopName = reviewShop?.shop_name || reviewShop?.user_name || reviewShop?.api_shop_id || ''
+    const reviewSync = platform === 'shopee'
+      ? await syncShopeeProductReviews(env, {
+          platform,
+          shop: reviewShopName,
+          shop_limit: 1,
+          item_limit: 3,
+          max_pages: 2,
+          page_size: 100,
+          coverage_interval_hours: 6
+        }).catch(error => ({ status: 'error', error: error.message || String(error), fetched: 0, saved: 0 }))
+      : await syncLazadaProductReviews(env, {
+          platform,
+          shop: reviewShopName,
+          shop_limit: 1,
+          item_limit: 8,
+          max_windows: 1,
+          max_pages: 1,
+          page_size: 50,
+          history_days: 7,
+          window_days: 7,
+          subrequest_budget: 18,
+          coverage_interval_hours: 6
+        }).catch(error => ({ status: 'error', error: error.message || String(error), fetched: 0, saved: 0 }))
+    console.log(`[CRON] Review sync ${platform}/${reviewShopName || 'unknown'}: status=${reviewSync.status}, fetched=${reviewSync.fetched || 0}, saved=${reviewSync.saved || 0}, warnings=${reviewSync.warnings?.length || 0}`)
+  }
+}
+
 async function runRealtimeMarketplaceJobs(event, env) {
   const minute = new Date(event.scheduledTime || Date.now()).getUTCMinutes()
   const realtimePlatforms = ['shopee', 'lazada']
-  const platform = realtimePlatforms[Math.floor(minute / 5) % realtimePlatforms.length]
+  const reviewSlot = Math.floor(minute / 5)
+  const platform = realtimePlatforms[reviewSlot % realtimePlatforms.length]
   const imported = await syncApiOrders(env, {}, {
     platform,
     days: platform === 'lazada' ? 7 : 7,
@@ -51,7 +118,8 @@ async function runRealtimeMarketplaceJobs(event, env) {
     offset: 0,
     days: 30,
     fetch_fees: '0',
-    fetch_tracking: platform === 'shopee' ? '0' : '',
+    fetch_tracking: platform === 'shopee' ? '1' : '',
+    fetch_tracking_timeline: platform === 'shopee' ? '0' : '',
     fetch_trace: platform === 'lazada' ? '0' : '',
     suppress_push: true
   })
@@ -200,6 +268,7 @@ export async function runWorkerScheduledJobs(event, env, ctx) {
     }
 
     if (event.cron === '*/5 * * * *' || event.cron === '*/30 * * * *') {
+      await runReviewCoverageJobs(event, env)
       await runRealtimeMarketplaceJobs(event, env)
     }
 

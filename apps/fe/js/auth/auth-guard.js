@@ -68,6 +68,7 @@
     'ads.html': ['admin', 'manager', 'cskh', 'reviewer'],
     // Trang Khuyến mãi sàn tách khỏi ADS; reviewer chỉ xem, admin/manager mới thao tác ghi thật.
     'promotions.html': ['admin', 'manager', 'cskh', 'reviewer'],
+    'site-content.html': ['admin', 'manager'],
     // Trung tâm Chat/CSKH mới tách sang service riêng nhưng vẫn giữ quyền vận hành CSKH.
     'chat-cskh.html': ['admin', 'manager', 'cskh', 'reviewer'],
     'chat-ai-playground.html': ['admin', 'manager', 'cskh', 'reviewer'],

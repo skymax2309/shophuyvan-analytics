@@ -1,4 +1,5 @@
 import { ensureOrderTransportColumns, resolveOrderSourceMeta } from '../../core/orders/transport-core.js'
+import { ensureOrderStatusAutomationColumns } from '../../core/orders/status-automation-core.js'
 import { recordImportedOrderSyncDiagnostics } from '../../modules/api-sync/sync-diagnostics.js'
 import { calcProfit, getCostSettings } from '../../utils/db.js'
 import { notifyOrderSubscribers } from '../marketplace-chat/index.js'
@@ -14,6 +15,7 @@ import { buildProductLookup, feeFieldsFromPayload, firstOrderText, getImportCarr
 import { applyInventoryMovements, loadOrderPushRows, orderPushSignature } from './export-cost-stock.js'
 import { cleanupDuplicateOrderItemsForOrders } from './order-items-dedupe.js'
 import { cleanOrderText, compactOrderItemsByIdentity, dedupeIncomingItemsByOrder, ensureOrderBuyerIdentityColumns, normalizeImportedWorkflowStatus, orderTypeFromWorkflowStatus } from './status-workflow.js'
+import { loadExistingWorkflowRows, markStatusOnlySyncAttempt, partitionStatusOnlyOrders, statusOnlyQueueSkipped } from './status-only-import.js'
 
 async function responseJsonSafe(response) {
   try {
@@ -35,23 +37,11 @@ function importRequestId() {
   return `import-orders-v2-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`
 }
 
-function statusOnlyQueueSkipped(scanned = 0) {
-  return {
-    eligible_count: 0,
-    queued_jobs: 0,
-    queued_orders: 0,
-    orders: [],
-    scanned,
-    skipped: scanned,
-    status_only_skipped: true,
-    reason: 'status_only_action_separation'
-  }
-}
-
 export async function importOrdersV2(request, env, cors) {
   const url = new URL(request.url)
   const requestId = request.headers.get('X-Request-Id') || importRequestId()
   await ensureOrderTransportColumns(env)
+  await ensureOrderStatusAutomationColumns(env)
   await ensureOrderBuyerIdentityColumns(env)
   const payload = await request.json()
   const importMode = cleanOrderText(payload.mode || payload.scrape_mode || payload.scrapeMode || url.searchParams.get('mode')).toLowerCase()
@@ -162,10 +152,11 @@ export async function importOrdersV2(request, env, cors) {
   const BATCH = 50
   let importedOrders = 0, importedItems = 0, skipped = 0
   const workflowMutationStats = { applied: 0, blocked: 0, skipped: 0 }
-  const statusOnlyCreatedOrderIds = new Set()
+  const statusOnlyMissingOrderIds = new Set()
   const statusOnlyStatusChangedOrderIds = new Set()
   const statusOnlyTrackingChangedOrderIds = new Set()
   const statusOnlyCarrierChangedOrderIds = new Set()
+  let statusOnlySyncTouchCount = 0
 
   async function updateOrderPaymentEvidence(chunk = []) {
     const stmts = chunk
@@ -181,19 +172,6 @@ export async function importOrdersV2(request, env, cors) {
         `).bind(paymentTime, paymentTime, paymentTimeSource, paymentTimeSource, o.order_id ?? '')
       })
     if (stmts.length) await env.DB.batch(stmts)
-  }
-
-  async function loadExistingWorkflowRows(chunk = []) {
-    const orderIds = [...new Set(chunk.map(order => cleanOrderText(order.order_id)).filter(Boolean))]
-    if (!orderIds.length) return new Map()
-    const placeholders = orderIds.map(() => '?').join(',')
-    const result = await env.DB.prepare(`
-      SELECT order_id, oms_status, shipping_status, order_type, tracking_number, shipping_carrier
-      FROM orders_v2
-      WHERE order_id IN (${placeholders})
-    `).bind(...orderIds).all()
-    const rows = Array.isArray(result?.results) ? result.results : []
-    return new Map(rows.map(row => [cleanOrderText(row.order_id), row]))
   }
 
   async function reconcileImportedWorkflow(chunk = [], existingRows = new Map()) {
@@ -246,16 +224,18 @@ export async function importOrdersV2(request, env, cors) {
 
   for (let i = 0; i < processedOrders.length; i += BATCH) {
     const chunk = processedOrders.slice(i, i + BATCH)
-    const existingWorkflowRows = await loadExistingWorkflowRows(chunk)
+    const existingWorkflowRows = await loadExistingWorkflowRows(env, chunk)
+    const statusPartition = statusOnly
+      ? partitionStatusOnlyOrders(chunk, existingWorkflowRows)
+      : { existingOrders: chunk, missingOrderIds: [] }
+    const writeChunk = statusPartition.existingOrders
     if (statusOnly) {
-      for (const order of chunk) {
+      for (const orderId of statusPartition.missingOrderIds) statusOnlyMissingOrderIds.add(orderId)
+      skipped += statusPartition.missingOrderIds.length
+      for (const order of writeChunk) {
         const orderId = cleanOrderText(order.order_id)
         if (!orderId) continue
         const existingRow = existingWorkflowRows.get(orderId)
-        if (!existingRow) {
-          statusOnlyCreatedOrderIds.add(orderId)
-          continue
-        }
         const trackingNumber = getImportTracking(order)
         const shippingCarrier = normalizeCarrierByTracking(getImportCarrier(order), trackingNumber)
         if (trackingNumber && cleanOrderText(existingRow.tracking_number) !== trackingNumber) {
@@ -266,7 +246,8 @@ export async function importOrdersV2(request, env, cors) {
         }
       }
     }
-    const stmts = chunk.map(o => {
+    if (!writeChunk.length) continue
+    const stmts = writeChunk.map(o => {
       const rawShippingStatus = getImportShippingStatus(o)
       const trackingNumber = getImportTracking(o)
       const shippingCarrier = normalizeCarrierByTracking(getImportCarrier(o), trackingNumber)
@@ -341,15 +322,16 @@ export async function importOrdersV2(request, env, cors) {
     })
     try {
       await env.DB.batch(stmts)
-      await updateOrderPaymentEvidence(chunk)
-      const workflowMutation = await reconcileImportedWorkflow(chunk, existingWorkflowRows)
+      await updateOrderPaymentEvidence(writeChunk)
+      const workflowMutation = await reconcileImportedWorkflow(writeChunk, existingWorkflowRows)
       workflowMutationStats.applied += Number(workflowMutation.applied || 0)
       workflowMutationStats.blocked += Number(workflowMutation.blocked || 0)
       workflowMutationStats.skipped += Number(workflowMutation.skipped || 0)
       if (statusOnly) {
         for (const orderId of workflowMutation.applied_ids || []) statusOnlyStatusChangedOrderIds.add(orderId)
+        statusOnlySyncTouchCount += await markStatusOnlySyncAttempt(env, writeChunk)
       }
-      importedOrders += chunk.length
+      importedOrders += writeChunk.length
     } catch(e) {
       console.error("[IMPORT_V2] ❌ LỖI BATCH ORDERS_V2:", e.message);
       return Response.json({ error: "LỖI DB D1 (Orders): " + e.message }, { status: 500, headers: cors });
@@ -460,12 +442,15 @@ export async function importOrdersV2(request, env, cors) {
   ])
   const statusOnlyStats = {
     scanned_orders: importOrderIds.length,
-    created_orders: statusOnly ? statusOnlyCreatedOrderIds.size : 0,
+    created_orders: 0,
+    missing_orders: statusOnly ? statusOnlyMissingOrderIds.size : 0,
+    missing_order_ids: statusOnly ? [...statusOnlyMissingOrderIds] : [],
     changed_orders: statusOnly ? statusOnlyChangedOrderIds.size : 0,
     status_changed_orders: statusOnly ? statusOnlyStatusChangedOrderIds.size : 0,
     tracking_changed_orders: statusOnly ? statusOnlyTrackingChangedOrderIds.size : 0,
     carrier_changed_orders: statusOnly ? statusOnlyCarrierChangedOrderIds.size : 0,
-    unchanged_orders: statusOnly ? Math.max(0, importOrderIds.length - statusOnlyCreatedOrderIds.size - statusOnlyChangedOrderIds.size) : 0,
+    status_sync_touch_orders: statusOnly ? statusOnlySyncTouchCount : 0,
+    unchanged_orders: statusOnly ? Math.max(0, importOrderIds.length - statusOnlyMissingOrderIds.size - statusOnlyChangedOrderIds.size) : 0,
     blocked_workflow_orders: statusOnly ? workflowMutationStats.blocked : 0,
     skipped_workflow_orders: statusOnly ? workflowMutationStats.skipped : 0
   }

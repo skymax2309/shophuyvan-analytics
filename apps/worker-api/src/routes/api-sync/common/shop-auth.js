@@ -82,6 +82,8 @@ export function installApiSyncCommonShopAuth(core) {
         AND LOWER(TRIM(COALESCE(shop, ''))) IN (${marks || "''"})
         ${extra}
       ORDER BY
+        CASE WHEN COALESCE(last_status_sync_at, '') = '' THEN 0 ELSE 1 END,
+        datetime(COALESCE(NULLIF(last_status_sync_at, ''), '1970-01-01 00:00:00')) ASC,
         CASE
           WHEN shipping_status IN ('LOGISTICS_PACKAGED', 'LOGISTICS_REQUEST_CREATED') THEN 0
           WHEN shipping_status IN ('SHIPPED', 'TO_CONFIRM_RECEIVE') THEN 1

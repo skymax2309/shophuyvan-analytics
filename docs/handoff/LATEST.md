@@ -1,42 +1,45 @@
-# Phase 11 worktree cleanup and clean D1 checkpoint
+# Website product-content workspace
 
-- Status: done
-- Updated: 2026-07-05T17:34:46.659Z
+- Status: needs_verification
+- Updated: 2026-07-16T11:07:00.156Z
 - Repo: E:\shophuyvan-analytics
-- Source file: 20260706-003446-d1-phase11-worktree-cleanup.md
+- Source file: 20260716-180700-website-product-content-workspace.md
 
 ## Summary
-- Committed completed Chat, Product, Order/Finance/Report, Video, and ADS/D1/R2 groups separately.
-- Split Order read-core below 30KB without changing behavior.
-- Live clean D1 measurement is 209289216 bytes and production read endpoints still pass.
-- No Cloudflare resource was deleted; old and partial D1 targets remain for rollback/audit.
+- Replaced the misleading B?i vi?t operator workspace with S?n ph?m website.
+- Added website-only product name, main/additional images, short/detail description, category, classification, direct HTTPS MP4/WebM video and display-price fields.
+- Added safe public rendering for category, display price, classification and direct video without writing marketplace, Product/Warehouse, SKU, inventory or Analytics data.
+- Deployed website-content Worker d35200a8-09a1-4714-bc66-37745cc2096d, Admin Pages 52b81653.adminshophuyvan.pages.dev and Storefront Pages 54c8c882.shophuyvan1.pages.dev.
 
 ## Next Actions
-- Monitor daily D1 size delta and normal order/import flows.
-- Keep old D1 during rollback hold.
-- Delete old or partial D1 only after explicit operator confirmation.
+- Sign in with the operator's current content-admin password and create or open one real website product.
+- Save and publish it, then verify its public detail page shows category, display price, classification, images and video.
+- If a real product price must also change on the marketplace, use Product/Warehouse Core separately; do not treat the website display-price field as marketplace pricing.
 
 ## Files
-- docs/PROJECT-CURRENT-STATE.md
-- docs/changelog.md
-- docs/handoff/LATEST.md
-- apps/worker-api/wrangler.toml
-- apps/worker-api/src/core/orders/read-core.js
-- apps/worker-api/src/core/orders/read-label-core.js
+- E:\WEB\website shop huy van\shophuyvan\apps\site-admin\src\content-admin.js
+- E:\WEB\website shop huy van\shophuyvan\workers\website-content-api\src\posts\post-contract.js
+- E:\WEB\website shop huy van\shophuyvan\workers\website-content-api\src\posts\post-store.js
+- E:\WEB\website shop huy van\shophuyvan\workers\website-content-api\src\index.js
+- E:\WEB\website shop huy van\shophuyvan\apps\fe\src\site-post-detail.js
 
 ## Tests
-- node --check: 123 changed/new JS files pass
-- Focused Chat/Product/Order/TikTok/ADS/D1/R2/UI tests pass
-- python TikTok parser compile/test pass
-- Main Worker and ADS Archive Worker wrangler dry-run pass
+- node scripts/test-website-content-auth.mjs: pass
+- node scripts/test-website-product-posts.mjs: pass
+- node scripts/test-website-content-bootstrap.mjs: pass
+- node scripts/test-website-content-contract.mjs: pass
+- node scripts/test-website-content-media-policy.mjs: pass
+- node scripts/test-website-content-banner-visuals.mjs: pass
+- node --check changed modules: pass
+- after-edit hook and scoped diff/file-size checks: pass
 
 ## Verification
-- Clean D1: 209289216 bytes, 41.86%
-- Production orders/core endpoints: 200
-- Unauthenticated maintenance capacity endpoint: expected 401
+- Production source readback confirmed clean-v3 admin product fields and storefront product-detail v2 bundle.
+- Admin login shell passed mobile 390x844, tablet 820x1180 and desktop 1366x900 without horizontal overflow.
+- Authenticated product-editor click-through is pending because the earlier temporary password returned 401; no reset was performed.
 
 ## Blockers
-- None
+- Need the operator's current content-admin password or an already signed-in browser session to verify create/save/publish using a real product without creating test content.
 
 ## Resume Prompt
-Continue "Phase 11 worktree cleanup and clean D1 checkpoint" from this handoff. Re-read AGENTS.md, the relevant ShopHuyVan guards, and verify any drift-prone facts before editing or reporting pass.
+Continue "Website product-content workspace" from this handoff. Re-read AGENTS.md, the relevant ShopHuyVan guards, and verify any drift-prone facts before editing or reporting pass.

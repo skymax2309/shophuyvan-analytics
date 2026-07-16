@@ -20,6 +20,7 @@ import { importOrdersV2 } from '../orders/index.js'
 import { handleVariations } from '../products/index.js'
 import { notifyOrderSubscribers } from '../marketplace-chat/index.js'
 import { saveProductKnowledgeBatch } from '../../core/products/product-knowledge-core.js'
+import { saveShopeeCategorySnapshot } from '../../core/products/website-publication/category-core.js'
 import { upsertMarketplaceCustomerContact, marketplaceContactFromLazadaOrder } from '../../core/customer/contacts-core.js'
 import { getCostSettings, calcProfit } from '../../utils/db.js'
 import { refreshLazadaTokenForShop, refreshShopeeTokenForShop } from '../shops/index.js'
@@ -56,7 +57,7 @@ import { installApiSyncShopeeProductsSync } from '../api-sync/shopee/products/sy
 import { installApiSyncLazadaProductsSync } from '../api-sync/lazada/products/sync.js'
 import { installApiSyncCommonHandlers } from '../api-sync/common/handlers.js'
 
-const core = { getShopeeAppFromRow, getShopeeAppFromRowForClient, signHmacHex, saveProductCatalogSnapshotsBatch, saveProductCatalogState, saveProductShopLimit, getProductCatalogSettings, saveProductActionLog, listApiCapableShopCredentials, ensureReturnReverseLedgerTable, buildShopeeReturnLedgerRows, buildLazadaReverseLedgerRows, loadReturnReverseOrderMap, saveReturnReverseLedgerRows, ORDER_SOURCE_MODES, cleanupLegacyOrderSourceMeta, ensureOrderTransportColumns, saveOrderTrackingCore, trackingSummary, normalizeBangkokDateTime, normalizeBangkokDate, nowBangkokText, ymdToBangkokMs, mergeLazadaStockSources, normalizeLazadaAdvancedStockSource, normalizeLazadaFblStockSource, importOrdersV2, handleVariations, notifyOrderSubscribers, saveProductKnowledgeBatch, upsertMarketplaceCustomerContact, marketplaceContactFromLazadaOrder, getCostSettings, calcProfit, refreshLazadaTokenForShop, refreshShopeeTokenForShop, collectShopeePackageStatus, mapShopeeStatus }
+const core = { getShopeeAppFromRow, getShopeeAppFromRowForClient, signHmacHex, saveProductCatalogSnapshotsBatch, saveProductCatalogState, saveProductShopLimit, getProductCatalogSettings, saveProductActionLog, listApiCapableShopCredentials, ensureReturnReverseLedgerTable, buildShopeeReturnLedgerRows, buildLazadaReverseLedgerRows, loadReturnReverseOrderMap, saveReturnReverseLedgerRows, ORDER_SOURCE_MODES, cleanupLegacyOrderSourceMeta, ensureOrderTransportColumns, saveOrderTrackingCore, trackingSummary, normalizeBangkokDateTime, normalizeBangkokDate, nowBangkokText, ymdToBangkokMs, mergeLazadaStockSources, normalizeLazadaAdvancedStockSource, normalizeLazadaFblStockSource, importOrdersV2, handleVariations, notifyOrderSubscribers, saveProductKnowledgeBatch, saveShopeeCategorySnapshot, upsertMarketplaceCustomerContact, marketplaceContactFromLazadaOrder, getCostSettings, calcProfit, refreshLazadaTokenForShop, refreshShopeeTokenForShop, collectShopeePackageStatus, mapShopeeStatus }
 
 installApiSyncCommonFoundationConstants(core)
 installApiSyncCommonFoundationOrders(core)

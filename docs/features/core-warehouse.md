@@ -18,6 +18,16 @@ Khong va UI, khong tao source du lieu thu hai.
 | Core read endpoints | `apps/worker-api/src/routes/core-data/index.js` |
 | External CRM read/write through core | `apps/worker-api/src/routes/external/index.js`, `apps/worker-api/src/core/external/*` |
 
+### 2A. Website Product Root
+
+- Owner: `apps/worker-api/src/core/products/website-publication/*`.
+- Route owner: `apps/worker-api/src/routes/site/website-publication.js` under `/api/site-admin/website-products/*`.
+- Flow: marketplace listing/source snapshot -> exact Warehouse SKU membership -> commercial Product Root -> website profile/read-model -> `shophuyvan.vn`.
+- Warehouse fields (`sku`, stock, cost, combo, marketplace mapping) remain immutable from website editing. Website profile owns title/description/media/category/slug/publication state only.
+- Operational SKU identity is exact case-sensitive. Do not uppercase the stored/membership key. Same-number `K/H` aliases are a commercial-root rule, not permission to collapse distinct Warehouse rows.
+- Cross-root grouping is preview + explicit confirm only. The merge Core must keep version/source/member guards, audit snapshot, conditional lock, and no-auto-publish behavior.
+- `catalog_mode=shadow` remains the production gate until ambiguous/pending source links and stock/content quality gates are reviewed.
+
 ## 3. Canonical Read Paths
 
 - OMS and Chat order context:
@@ -66,3 +76,5 @@ Nhung path cu duoi day khong con la canonical doc, nhung van duoc giu lam shim v
 ## 7. Open Items
 
 - Giu current-state ngan; neu co them log verify dai thi dua vao changelog, khong dua tro lai doc core.
+- Tiep tuc xu ly thu cong `24` source link ambiguous va `118` pending cua `chihuy1984`; khong batch merge theo SKU/model suy doan.
+- Chi xem xet chuyen public catalog khoi `shadow` sau khi read-model loc ton kho > 0, source link, noi dung/media, va conflict deu pass.

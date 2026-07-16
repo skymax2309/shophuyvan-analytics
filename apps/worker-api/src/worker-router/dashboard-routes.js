@@ -60,6 +60,7 @@ export async function handleDashboardWorkerRoutes(request, env, ctx, cors, url, 
     parseInvoiceLocal,
     saveInvoice,
     listInvoices,
+    getInvoicesOverview,
     getInvoiceFile,
     getOrders,
     getOrderFilterOptions,
@@ -120,6 +121,8 @@ export async function handleDashboardWorkerRoutes(request, env, ctx, cors, url, 
     return parseInvoiceLocal(request, env, cors)
   if (url.pathname === "/api/save-invoice" && request.method === "POST")
     return saveInvoice(request, env, cors)
+  if (url.pathname === "/api/invoices/overview")
+    return getInvoicesOverview(request, env, cors)
   if (url.pathname === "/api/invoices")
     return listInvoices(request, env, cors)
   if (url.pathname === "/api/invoice-file")

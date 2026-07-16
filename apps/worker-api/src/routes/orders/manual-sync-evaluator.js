@@ -9,6 +9,7 @@ const ACTION_SYNC_DETAIL = 'sync_detail'
 const ACTION_SYNC_FINANCE = 'sync_finance'
 const ACTION_RETRY_LABEL = 'retry_label'
 const ACTION_SCAN_ALL_ERRORS = 'scan_all_errors'
+const DATE_SCAN_FIELDS = new Set(['created_at', 'updated_at', 'status_updated_at', 'last_synced_at'])
 const LABEL_RETRY_STATUSES = new Set(['pending_retry', 'document_generating', 'pending_document_generation', 'not_ready', 'failed', 'error', 'missing_file', 'shopee_pdf_not_ready', 'lazada_batch_requeued'])
 const FINANCE_RESYNC_STATUSES = new Set(['missing', 'fallback_only', 'estimated_from_cost_setting', 'pending_settlement', 'pending_return_settlement', 'failed'])
 const TRACKING_RESYNC_STATUSES = new Set(['missing', 'stale', 'failed'])
@@ -16,6 +17,28 @@ const TERMINAL_MARKETPLACE_STATUSES = new Set(['completed', 'delivered', 'cancel
 
 function cleanText(value) {
   return String(value ?? '').replace(/\u00a0/g, ' ').trim()
+}
+
+function normalizeActionType(value) {
+  const action = cleanText(value).toLowerCase()
+  if (action === ACTION_PULL_ORDERS || action === 'pull' || action === 'scrape_orders' || action === 'keodonmoi') return ACTION_PULL_ORDERS
+  if (action === ACTION_REFRESH_STATUS || action === 'refresh' || action === 'sync_status' || action === 'capnhattrangthai') return ACTION_REFRESH_STATUS
+  if (action === ACTION_REFRESH_TRACKING || action === 'tracking' || action === 'sync_tracking') return ACTION_REFRESH_TRACKING
+  if (action === ACTION_SYNC_DETAIL || action === 'dongbochitiet') return ACTION_SYNC_DETAIL
+  if (action === ACTION_SYNC_FINANCE || action === 'capnhattaichinh') return ACTION_SYNC_FINANCE
+  if (action === ACTION_RETRY_LABEL || action === 'taitem') return ACTION_RETRY_LABEL
+  if (action === ACTION_SCAN_ALL_ERRORS) return ACTION_SCAN_ALL_ERRORS
+  return ''
+}
+
+function normalizeDate(value) {
+  const text = cleanText(value)
+  return /^\d{4}-\d{2}-\d{2}$/.test(text) ? text : ''
+}
+
+function normalizeDateField(value) {
+  const text = cleanText(value).toLowerCase()
+  return DATE_SCAN_FIELDS.has(text) ? text : ''
 }
 
 function readList(value) {
@@ -151,7 +174,7 @@ function actionPath(platform, shop, actionType) {
   return `${base}/run_report_jobs.py -> Core`
 }
 
-function sourceCoreForAction(actionType) {
+export function sourceCoreForAction(actionType) {
   if (actionType === ACTION_PULL_ORDERS) return 'Order Core + Order Item Core + Status Core + Tracking Core + Finance Core'
   if (actionType === ACTION_RETRY_LABEL) return 'Order Core + Label Core + Tracking Core'
   if (actionType === ACTION_SYNC_FINANCE) return 'Order Core + Finance Core'

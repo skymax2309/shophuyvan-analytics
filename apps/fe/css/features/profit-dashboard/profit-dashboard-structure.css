@@ -139,6 +139,125 @@
   display: block;
 }
 
+.shv-profit-workspace-page .shop-picker-header,
+.shv-profit-workspace-page .shop-picker-footer {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 10px 12px;
+}
+
+.shv-profit-workspace-page .shop-picker-header {
+  justify-content: space-between;
+  border-bottom: 1px solid rgba(148, 163, 184, 0.16);
+}
+
+.shv-profit-workspace-page .shop-picker-close {
+  width: 28px;
+  min-height: 28px;
+  border: 0;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--shv-ws-muted);
+  cursor: pointer;
+  font-size: 20px;
+  line-height: 1;
+}
+
+.shv-profit-workspace-page .shop-picker-search {
+  width: calc(100% - 24px);
+  min-height: 34px;
+  margin: 8px 12px;
+  padding: 6px 10px;
+  border: 1px solid var(--shv-ws-border);
+  border-radius: 8px;
+  background: rgba(15, 23, 42, 0.72);
+  color: var(--shv-ws-text);
+}
+
+.shv-profit-workspace-page .shop-picker-option,
+.shv-profit-workspace-page .shop-picker-group-heading {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 34px;
+  color: var(--shv-ws-text);
+  font-size: 13px;
+}
+
+.shv-profit-workspace-page .shop-picker-option {
+  padding: 5px 12px 5px 36px;
+  cursor: pointer;
+}
+
+.shv-profit-workspace-page .shop-picker-all-toggle {
+  margin: 0 0 4px;
+  padding: 5px 12px;
+  font-weight: 700;
+}
+
+.shv-profit-workspace-page .shop-picker-group-heading {
+  padding: 7px 12px;
+  background: rgba(148, 163, 184, 0.07);
+}
+
+.shv-profit-workspace-page .shop-picker-option:hover {
+  background: rgba(96, 165, 250, 0.10);
+}
+
+.shv-profit-workspace-page .shop-picker-list {
+  max-height: 238px;
+  overflow-y: auto;
+}
+
+.shv-profit-workspace-page .shop-picker-group + .shop-picker-group {
+  border-top: 1px solid rgba(148, 163, 184, 0.12);
+}
+
+.shv-profit-workspace-page .shop-picker-empty {
+  margin: 0;
+  padding: 20px 12px;
+  color: var(--shv-ws-muted);
+  text-align: center;
+}
+
+.shv-profit-workspace-page .shop-picker-footer {
+  border-top: 1px solid rgba(148, 163, 184, 0.16);
+}
+
+.shv-profit-workspace-page .shop-picker-footer span {
+  min-width: 0;
+  margin-right: auto;
+  overflow: hidden;
+  color: var(--shv-ws-muted);
+  font-size: 12px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.shv-profit-workspace-page .shop-picker-secondary,
+.shv-profit-workspace-page .shop-picker-apply {
+  min-height: 32px;
+  padding: 5px 9px;
+  border-radius: 8px;
+  cursor: pointer;
+  font: inherit;
+  font-size: 12px;
+  font-weight: 700;
+}
+
+.shv-profit-workspace-page .shop-picker-secondary {
+  border: 1px solid var(--shv-ws-border);
+  background: transparent;
+  color: var(--shv-ws-text);
+}
+
+.shv-profit-workspace-page .shop-picker-apply {
+  border: 1px solid var(--shv-ws-primary);
+  background: var(--shv-ws-primary);
+  color: #eff6ff;
+}
+
 .shv-profit-workspace-page .spt-platform,
 .shv-profit-workspace-page .spt-shop {
   display: flex;

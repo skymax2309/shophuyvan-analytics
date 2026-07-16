@@ -1,0 +1,380 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta name="theme-color" content="#071321">
+  <title>Website bán hàng | ShopHuyVan</title>
+  <link rel="manifest" href="../manifest.webmanifest">
+  <link rel="icon" href="../icons/shophuyvan-icon.svg" type="image/svg+xml">
+  <link rel="apple-touch-icon" href="../icons/shophuyvan-icon.svg">
+  <link rel="stylesheet" href="../css/theme/shophuyvan-design-tokens.css?v=site-content-20260710b">
+  <link rel="stylesheet" href="../css/theme/shv-workspace-shell.css?v=site-content-20260710b">
+  <link rel="stylesheet" href="../css/site-content/site-content-core.css?v=site-content-20260710c">
+  <link rel="stylesheet" href="../css/site-content/site-content-desktop.css?v=site-content-20260710c" media="screen and (min-width: 901px)">
+  <link rel="stylesheet" href="../css/site-content/site-content-mobile.css?v=site-content-20260710c" media="screen and (max-width: 900px)">
+  <script src="../js/auth/auth-guard.js?v=site-content-20260710b"></script>
+</head>
+<body class="shv-workspace-page shv-site-content-page" data-shell-page="site-content" data-shell-lane="growth">
+  <div class="shv-workspace-shell">
+    <div class="shv-workspace-sidebar shv-workspace-sidebar-host" data-shell-sidebar></div>
+    <div class="shv-shell-overlay" data-shell-overlay id="sidebarOverlay"></div>
+
+    <div class="shv-workspace-main">
+      <main class="site-content-app">
+        <header class="shv-workspace-header site-content-header">
+          <div class="site-title-block">
+            <p class="site-breadcrumb">Tăng trưởng / Website bán hàng</p>
+            <h1 class="shv-workspace-title">Website bán hàng</h1>
+            <p class="shv-workspace-subtitle">Quản trị bài viết, tên sản phẩm website, voucher riêng và điểm thành viên. Phần này chưa tự đặt hàng, chưa ghi lên sàn.</p>
+          </div>
+          <div class="site-header-actions">
+            <div data-account-widget-host></div>
+            <a class="site-ghost-btn" href="/pages/promotions.html">Khuyến mãi sàn</a>
+            <button class="shv-shell-mobile-toggle site-ghost-btn" type="button" data-shell-toggle aria-label="Mở điều hướng">☰</button>
+          </div>
+        </header>
+
+        <section class="site-notice" id="siteNotice" aria-live="polite">
+          <strong>Sẵn sàng quản trị website.</strong>
+          <span>Voucher website và điểm thành viên đang tách riêng với voucher sàn để tránh ghi nhầm dữ liệu.</span>
+        </section>
+
+        <section class="site-summary-grid" id="siteSummary" aria-label="Tổng quan website">
+          <div><span>Bài đã đăng</span><b>0</b></div>
+          <div><span>Bài nháp</span><b>0</b></div>
+          <div><span>Voucher đang chạy</span><b>0</b></div>
+          <div><span>Lượt dùng voucher</span><b>0</b></div>
+          <div><span>Khách có điểm</span><b>0</b></div>
+          <div><span>Điểm đang lưu</span><b>0</b></div>
+        </section>
+
+        <nav class="site-tabs" aria-label="Chọn khu vực quản trị">
+          <button type="button" class="is-active" data-site-tab="posts">Bài viết</button>
+          <button type="button" data-site-tab="products">Sản phẩm website</button>
+          <button type="button" data-site-tab="vouchers">Voucher website</button>
+          <button type="button" data-site-tab="loyalty">Điểm thành viên</button>
+        </nav>
+
+        <section class="site-panel is-active" data-site-panel="posts">
+          <div class="site-panel-head">
+            <div>
+              <h2>Bài viết và landing page</h2>
+              <p>Đăng nội dung bán hàng, hướng dẫn dùng sản phẩm, bộ sưu tập ảnh hoặc landing page ngắn.</p>
+            </div>
+            <button type="button" class="site-ghost-btn" id="btnReloadPosts">Làm mới</button>
+          </div>
+
+          <div class="site-split">
+            <form class="site-form" id="postForm">
+              <input type="hidden" id="postId">
+              <label>
+                <span>Tiêu đề</span>
+                <input id="postTitle" required maxlength="180" placeholder="Ví dụ: Cách chọn máy hút chân không mini">
+              </label>
+              <label>
+                <span>Đường dẫn ngắn</span>
+                <input id="postSlug" maxlength="140" placeholder="tu-dong-tao-neu-de-trong">
+              </label>
+              <label>
+                <span>Trạng thái</span>
+                <select id="postStatus">
+                  <option value="draft">Nháp</option>
+                  <option value="published">Đăng công khai</option>
+                  <option value="hidden">Ẩn</option>
+                </select>
+              </label>
+              <label>
+                <span>Mô tả ngắn</span>
+                <textarea id="postExcerpt" rows="3" maxlength="500" placeholder="Tóm tắt hiển thị ở website"></textarea>
+              </label>
+              <label>
+                <span>Ảnh bìa</span>
+                <input id="postCover" placeholder="Dán URL ảnh bìa từ R2/website">
+              </label>
+              <label>
+                <span>Bộ sưu tập ảnh</span>
+                <textarea id="postGallery" rows="4" placeholder="Mỗi dòng một URL ảnh. Không lưu base64."></textarea>
+              </label>
+              <label>
+                <span>Nội dung</span>
+                <textarea id="postContent" rows="8" placeholder="Có thể dán HTML an toàn hoặc đoạn mô tả bán hàng."></textarea>
+              </label>
+              <div class="site-form-actions">
+                <button type="submit" class="site-primary-btn" id="btnSavePost">Lưu bài viết</button>
+                <button type="button" class="site-ghost-btn" id="btnResetPost">Tạo bài mới</button>
+              </div>
+            </form>
+
+            <div class="site-list-shell">
+              <div class="site-list-head">
+                <span>Bài viết hiện có</span>
+                <select id="postFilter" aria-label="Lọc bài viết">
+                  <option value="">Tất cả</option>
+                  <option value="published">Đã đăng</option>
+                  <option value="draft">Nháp</option>
+                  <option value="hidden">Đã ẩn</option>
+                </select>
+              </div>
+              <div id="postList" class="site-list">
+                <div class="site-empty">Đang tải bài viết...</div>
+              </div>
+            </div>
+          </div>
+        </section>
+
+        <section class="site-panel" data-site-panel="products">
+          <div class="site-panel-head">
+            <div>
+              <h2>Tên và đường dẫn sản phẩm trên website</h2>
+              <p>Tìm một nhóm sản phẩm đang hiện theo mã SKU hoặc phân loại, sau đó đặt lại tiêu đề và đường dẫn công khai. Bản này chưa gộp nhiều nhóm sản phẩm với nhau.</p>
+            </div>
+            <button type="button" class="site-ghost-btn" id="btnReloadProductOverrides">Làm mới</button>
+          </div>
+
+          <form class="site-form site-product-search-form" id="productSearchForm" autocomplete="off">
+            <label>
+              <span>Tìm sản phẩm</span>
+              <input id="productSearchInput" placeholder="Nhập tên, mã sản phẩm hoặc SKU">
+            </label>
+          </form>
+          <div id="productSearchResults" class="site-list site-search-results" hidden></div>
+
+          <div class="site-split">
+            <form class="site-form" id="productOverrideForm">
+              <input type="hidden" id="ovGroupKey">
+              <div class="site-selected-product" id="ovSelectedCard">
+                <div class="site-empty">Chưa chọn sản phẩm. Tìm và bấm chọn ở trên.</div>
+              </div>
+              <label>
+                <span>Tiêu đề hiển thị trên website</span>
+                <input id="ovTitle" required maxlength="180" placeholder="Ví dụ: Máy hút chân không mini để bàn">
+              </label>
+              <label>
+                <span>Đường dẫn ngắn</span>
+                <input id="ovSlug" maxlength="140" placeholder="tu-dong-tao-neu-de-trong">
+              </label>
+              <label>
+                <span>Trạng thái áp dụng</span>
+                <select id="ovStatus">
+                  <option value="active">Đang áp dụng</option>
+                  <option value="inactive">Tạm ngưng, dùng tên gốc</option>
+                </select>
+              </label>
+              <label>
+                <span>Ghi chú nội bộ</span>
+                <textarea id="ovNote" rows="3" maxlength="500" placeholder="Vì sao đổi tên hoặc đường dẫn. Không hiển thị công khai."></textarea>
+              </label>
+              <div class="site-form-actions">
+                <button type="submit" class="site-primary-btn" id="btnSaveOverride" disabled>Lưu tên sản phẩm</button>
+                <button type="button" class="site-ghost-btn" id="btnResetOverride">Bỏ chọn</button>
+              </div>
+            </form>
+
+            <div class="site-list-shell">
+              <div class="site-list-head">
+                <span>Sản phẩm đã đổi tên</span>
+                <select id="productOverrideFilter" aria-label="Lọc sản phẩm đã đổi tên">
+                  <option value="all">Tất cả</option>
+                  <option value="active">Đang áp dụng</option>
+                  <option value="inactive">Tạm ngưng</option>
+                </select>
+              </div>
+              <div id="productOverrideList" class="site-list">
+                <div class="site-empty">Mở tab để tải danh sách sản phẩm đã đổi tên.</div>
+              </div>
+            </div>
+          </div>
+        </section>
+
+        <section class="site-panel" data-site-panel="vouchers">
+          <div class="site-panel-head">
+            <div>
+              <h2>Voucher website</h2>
+              <p>Tạo mã ưu đãi để tư vấn khách qua Zalo. Mã này không ghi lên Shopee, Lazada hoặc TikTok.</p>
+            </div>
+            <button type="button" class="site-ghost-btn" id="btnReloadVouchers">Làm mới</button>
+          </div>
+
+          <div class="site-split">
+            <form class="site-form" id="voucherForm">
+              <input type="hidden" id="voucherId">
+              <label>
+                <span>Mã voucher</span>
+                <input id="voucherCode" required maxlength="24" placeholder="VD: ZALO10">
+              </label>
+              <label>
+                <span>Tên voucher</span>
+                <input id="voucherTitle" required maxlength="160" placeholder="Giảm cho khách đặt qua Zalo">
+              </label>
+              <label>
+                <span>Loại ưu đãi</span>
+                <select id="voucherType">
+                  <option value="fixed">Giảm số tiền</option>
+                  <option value="percent">Giảm phần trăm</option>
+                  <option value="free_ship">Hỗ trợ phí ship</option>
+                  <option value="gift">Tặng quà</option>
+                  <option value="manual">Tư vấn thủ công</option>
+                </select>
+              </label>
+              <div class="site-form-grid">
+                <label>
+                  <span>Giá trị</span>
+                  <input id="voucherValue" type="number" min="0" step="1000" value="0">
+                </label>
+                <label>
+                  <span>Đơn tối thiểu</span>
+                  <input id="voucherMinOrder" type="number" min="0" step="1000" value="0">
+                </label>
+                <label>
+                  <span>Giảm tối đa</span>
+                  <input id="voucherMaxDiscount" type="number" min="0" step="1000" value="0">
+                </label>
+                <label>
+                  <span>Điểm cần dùng</span>
+                  <input id="voucherPointCost" type="number" min="0" step="1" value="0">
+                </label>
+              </div>
+              <div class="site-form-grid">
+                <label>
+                  <span>Tổng lượt</span>
+                  <input id="voucherUsageLimit" type="number" min="0" step="1" placeholder="Để trống nếu không giới hạn">
+                </label>
+                <label>
+                  <span>Mỗi khách</span>
+                  <input id="voucherUsagePerCustomer" type="number" min="0" step="1" placeholder="VD: 1">
+                </label>
+              </div>
+              <div class="site-form-grid">
+                <label>
+                  <span>Bắt đầu</span>
+                  <input id="voucherStartsAt" type="datetime-local">
+                </label>
+                <label>
+                  <span>Kết thúc</span>
+                  <input id="voucherEndsAt" type="datetime-local">
+                </label>
+              </div>
+              <label>
+                <span>Trạng thái</span>
+                <select id="voucherStatus">
+                  <option value="draft">Nháp</option>
+                  <option value="active">Đang chạy</option>
+                  <option value="paused">Tạm dừng</option>
+                  <option value="expired">Hết hạn</option>
+                </select>
+              </label>
+              <label>
+                <span>Ghi chú cho khách</span>
+                <textarea id="voucherPublicNote" rows="3" maxlength="500"></textarea>
+              </label>
+              <label>
+                <span>Ghi chú nội bộ</span>
+                <textarea id="voucherInternalNote" rows="3" maxlength="500"></textarea>
+              </label>
+              <div class="site-form-actions">
+                <button type="submit" class="site-primary-btn" id="btnSaveVoucher">Lưu voucher</button>
+                <button type="button" class="site-ghost-btn" id="btnResetVoucher">Tạo voucher mới</button>
+              </div>
+            </form>
+
+            <div class="site-stack">
+              <form class="site-form site-redeem-form" id="redeemForm">
+                <h3>Ghi nhận khách đã dùng voucher</h3>
+                <label>
+                  <span>Chọn voucher</span>
+                  <select id="redeemVoucher"></select>
+                </label>
+                <div class="site-form-grid">
+                  <label>
+                    <span>Số điện thoại</span>
+                    <input id="redeemPhone" placeholder="VD: 0933190000">
+                  </label>
+                  <label>
+                    <span>Tên khách</span>
+                    <input id="redeemName" placeholder="Tên khách nếu có">
+                  </label>
+                </div>
+                <label>
+                  <span>Mã đơn / ghi chú</span>
+                  <input id="redeemOrder" placeholder="Mã tham chiếu hoặc ghi chú Zalo">
+                </label>
+                <button type="submit" class="site-primary-btn" id="btnRedeemVoucher">Ghi nhận sử dụng</button>
+              </form>
+
+              <div class="site-list-shell">
+                <div class="site-list-head">
+                  <span>Voucher hiện có</span>
+                  <select id="voucherFilter" aria-label="Lọc voucher">
+                    <option value="">Tất cả</option>
+                    <option value="active">Đang chạy</option>
+                    <option value="draft">Nháp</option>
+                    <option value="paused">Tạm dừng</option>
+                    <option value="expired">Hết hạn</option>
+                  </select>
+                </div>
+                <div id="voucherList" class="site-list">
+                  <div class="site-empty">Đang tải voucher...</div>
+                </div>
+              </div>
+            </div>
+          </div>
+        </section>
+
+        <section class="site-panel" data-site-panel="loyalty">
+          <div class="site-panel-head">
+            <div>
+              <h2>Điểm thành viên</h2>
+              <p>Cộng hoặc trừ điểm thủ công theo số điện thoại khách. Chưa tự áp dụng vào đơn hàng.</p>
+            </div>
+            <form class="site-lookup" id="loyaltyLookupForm">
+              <input id="loyaltyLookupPhone" placeholder="Nhập số điện thoại để xem điểm">
+              <button type="submit" class="site-ghost-btn">Xem điểm</button>
+            </form>
+          </div>
+
+          <div class="site-split">
+            <form class="site-form" id="loyaltyForm">
+              <label>
+                <span>Số điện thoại / mã khách</span>
+                <input id="loyaltyPhone" required placeholder="VD: 0933190000">
+              </label>
+              <label>
+                <span>Tên khách</span>
+                <input id="loyaltyName" placeholder="Tên khách nếu có">
+              </label>
+              <label>
+                <span>Số điểm</span>
+                <input id="loyaltyDelta" required type="number" step="1" placeholder="Nhập số dương để cộng, số âm để trừ">
+              </label>
+              <label>
+                <span>Lý do</span>
+                <input id="loyaltyReason" maxlength="160" placeholder="VD: Khách quay lại mua hàng">
+              </label>
+              <label>
+                <span>Ghi chú</span>
+                <textarea id="loyaltyNote" rows="4" maxlength="500"></textarea>
+              </label>
+              <button type="submit" class="site-primary-btn" id="btnSaveLoyalty">Cập nhật điểm</button>
+            </form>
+
+            <div class="site-list-shell">
+              <div class="site-loyalty-card" id="loyaltyBalance">
+                <span>Chưa chọn khách</span>
+                <b>0 điểm</b>
+                <small>Nhập số điện thoại để xem lịch sử điểm.</small>
+              </div>
+              <div id="loyaltyLedger" class="site-list">
+                <div class="site-empty">Chưa có lịch sử điểm để hiển thị.</div>
+              </div>
+            </div>
+          </div>
+        </section>
+      </main>
+    </div>
+  </div>
+
+  <script type="module" src="../js/site-content/site-content.js?v=site-content-20260710c"></script>
+  <script src="/layout/shell-loader.js" defer></script>
+</body>
+</html>

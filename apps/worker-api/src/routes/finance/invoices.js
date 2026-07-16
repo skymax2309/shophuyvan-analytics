@@ -1,4 +1,10 @@
 // Local purchase invoice parser. It does not call Gemini/OpenAI or marketplace APIs.
+import {
+  ensurePurchaseInvoiceColumns,
+  invoiceQtyFromItems,
+  invoiceRowItemCount,
+  invoiceRowTotalQty
+} from './invoice-overview.js'
 
 const MONEY_RE = /\d{1,3}(?:[.,]\d{3})+(?:,\d+)?|\d+(?:[.,]\d+)?/g
 
@@ -89,13 +95,35 @@ function parseInvoiceDate(lines) {
   return ""
 }
 
+const ADDRESS_CONTEXT_RE = /đường|phố|phường|quận|huyện|tỉnh|thành\s*phố|xã|khối|ngõ|hẻm|ấp|thôn|khu\s|lô\s|tầng|tòa\s*nhà|căn\s*hộ|address/iu
+
+function cleanInvoiceNoValue(value = "") {
+  return String(value || "").replace(/[^\w./-]/g, "").trim()
+}
+
+function isNonInvoiceNoLine(line = "") {
+  return /Mã CQT|Mã số thuế|Số tài khoản|Số hộ chiếu|Số tiền|Số lượng|Số thuế|Số CCCD|Điện thoại|CCCD|CMND/iu.test(line) ||
+    ADDRESS_CONTEXT_RE.test(line)
+}
+
 function parseInvoiceNo(lines) {
-  for (const line of lines.slice(0, 45)) {
-    if (!/Số/iu.test(line)) continue
-    if (/Mã CQT|Mã số thuế|Số tài khoản|Số hộ chiếu|Điện thoại|CCCD/iu.test(line)) continue
-    const m = line.match(/(?:^|\s)Số\s*(?:\([^)]*\))?\s*[:.]?\s*([A-Z0-9][A-Z0-9./-]{0,40})/iu)
-    if (m) return m[1].replace(/[^\w./-]/g, "").trim()
+  const headerLines = lines.slice(0, 70)
+
+  for (const line of headerLines) {
+    if (isNonInvoiceNoLine(line)) continue
+    const labeled = line.match(/^\s*Số\s*(?:\([^)]*\))?\s*[:.]\s*([A-Z0-9][A-Z0-9./-]{0,40})/iu)
+    if (labeled) return cleanInvoiceNoValue(labeled[1])
+    const numericOnly = line.match(/^\s*Số\s*(?:\([^)]*\))?\s+(\d[A-Z0-9./-]{0,40})\s*$/iu)
+    if (numericOnly) return cleanInvoiceNoValue(numericOnly[1])
   }
+
+  for (const line of headerLines) {
+    if (!/Số/iu.test(line)) continue
+    if (isNonInvoiceNoLine(line)) continue
+    const m = line.match(/(?:^|\s)Số\s*(?:\([^)]*\))?\s*[:.]\s*([A-Z0-9][A-Z0-9./-]{0,40})/iu)
+    if (m) return cleanInvoiceNoValue(m[1])
+  }
+
   return ""
 }
 
@@ -128,6 +156,42 @@ function normalizeInvoiceSearchText(value = "") {
 function cleanTaxCode(value = "") {
   const code = String(value || "").replace(/\D/g, "")
   return code.length >= 8 && code.length <= 14 ? code : ""
+}
+
+function cleanInvoiceText(value = "", maxLength = 255) {
+  return String(value || "").replace(/\s+/g, " ").trim().slice(0, maxLength)
+}
+
+function normalizeInvoiceNoForSave(value = "") {
+  return cleanInvoiceText(value, 80)
+    .toUpperCase()
+    .replace(/\s+/g, "")
+    .replace(/[^\w./-]/g, "")
+}
+
+function duplicateInvoicePayload(row) {
+  return {
+    id: row?.id || null,
+    supplier: row?.supplier || "",
+    buyer: row?.buyer || "",
+    buyer_name: row?.buyer_name || "",
+    invoice_no: row?.invoice_no || "",
+    invoice_date: row?.invoice_date || "",
+    total_amount: Number(row?.total_amount || 0),
+    item_count: Number(row?.item_count || 0)
+  }
+}
+
+async function findDuplicateInvoice(env, invoiceNo) {
+  const normalized = normalizeInvoiceNoForSave(invoiceNo)
+  if (!normalized) return null
+
+  const rows = await env.DB.prepare(`
+    SELECT id, supplier, buyer, buyer_name, invoice_no, invoice_date, total_amount, item_count, r2_key
+    FROM purchase_invoices
+  `).all()
+
+  return (rows.results || []).find(row => normalizeInvoiceNoForSave(row.invoice_no) === normalized) || null
 }
 
 function isBuyerTaxContext(normLine = "") {
@@ -214,11 +278,36 @@ function parseBuyerTaxCode(lines) {
   return ""
 }
 
+const BUYER_NAME_LABEL_RE = /(?:Họ\s*tên\s*người\s*mua(?:\s*hàng)?|Tên\s*người\s*mua|Người\s*mua(?:\s*hàng)?|Tên\s*đơn\s*vị|Đơn\s*vị|Bên\s*mua|Khách\s*hàng|Buyer(?:'s)?\s*(?:fullname|name)?|Customer|Purchaser|Company(?:'s)?\s*name)\s*(?:\([^)]*\))?\s*[:：.-]\s*(.*)$/iu
+
+function extractBuyerNameValue(line = "") {
+  const match = String(line || "").match(BUYER_NAME_LABEL_RE)
+  return match ? match[1].trim() : null
+}
+
 function cleanBuyerName(value = "") {
-  return String(value || "")
+  let output = String(value || "")
     .replace(/\s+(?:CCCD|CMND|Căn cước|Căn cước công dân|Hộ chiếu|Passport|Mã số thuế|MST|Tax code|Địa chỉ|Address)\s*(?:người mua|buyer|customer)?\s*[:：].*$/iu, "")
+
+  for (let guard = 0; guard < 3; guard++) {
+    const stripped = output.replace(BUYER_NAME_LABEL_RE, "$1")
+    if (stripped === output) break
+    output = stripped
+  }
+
+  return output
     .replace(/\s+/g, " ")
     .trim()
+}
+
+function isUsableBuyerName(value = "") {
+  const text = cleanBuyerName(value)
+  if (!text) return false
+  const compact = text.replace(/[.\-_,;:\s]/g, "")
+  if (!compact || !/[A-Za-zÀ-ỹ]/u.test(compact)) return false
+  const norm = normalizeInvoiceSearchText(text)
+  if (norm.length < 2) return false
+  return !/ma so thue|mst|tax code|dia chi|address|cccd|cmnd|can cuoc|passport|ho chieu|hinh thuc thanh toan|payment|tai khoan|account/i.test(norm)
 }
 
 function parseBuyerName(lines) {
@@ -227,13 +316,31 @@ function parseBuyerName(lines) {
   for (let i = 0; i < headerLines.length; i++) {
     const norm = normalizeInvoiceSearchText(headerLines[i])
     if (!/nguoi mua|ben mua|don vi mua|khach hang|buyer|customer|purchaser|ten don vi|company s name|company name/i.test(norm)) continue
-    const sameLine = headerLines[i].match(/(?:Người\s*mua(?:\s*hàng)?|Tên\s*người\s*mua|Tên\s*đơn\s*vị|Khách\s*hàng|Buyer|Customer|Company(?:'s)?\s*name)\s*(?:\([^)]*\))?\s*[:：.-]\s*(.+)$/iu)
-    const value = cleanBuyerName(sameLine?.[1] || headerLines[i + 1] || "")
-    if (value && !/ma so thue|mã số thuế|mst|tax code/i.test(normalizeInvoiceSearchText(value))) {
-      return value.slice(0, 180)
+    if (/^(ma so thue|mst|tax code|dia chi|address|hinh thuc thanh toan|so tai khoan|account)\b/i.test(norm)) continue
+
+    const candidates = []
+    const sameLineValue = extractBuyerNameValue(headerLines[i])
+    if (sameLineValue !== null) candidates.push(sameLineValue)
+
+    for (let ahead = 1; ahead <= 2; ahead++) {
+      const nextLine = headerLines[i + ahead]
+      if (!nextLine) break
+      const nextLineValue = extractBuyerNameValue(nextLine)
+      candidates.push(nextLineValue !== null ? nextLineValue : nextLine)
+    }
+
+    for (const candidate of candidates) {
+      const value = cleanBuyerName(candidate)
+      if (isUsableBuyerName(value)) return value.slice(0, 180)
     }
   }
   return ""
+}
+
+function classifyInvoiceDocument(text = "") {
+  return /CHỨNG\s*TỪ\s*KHẤU\s*TRỪ\s*THUẾ|TAX\s*WITHHOLDING\s*CERTIFICATE|01\/CTKT-TMĐT/iu.test(text)
+    ? "tax_withholding_cert"
+    : "purchase_invoice"
 }
 
 function parseTotalAmount(lines, items) {
@@ -362,6 +469,7 @@ function extractPdfTextFallback(bytes) {
 function parseInvoiceText(text) {
   const normalized = normalizeInvoiceText(text)
   const lines = normalized.split("\n").filter(Boolean)
+  const document_type = classifyInvoiceDocument(normalized)
   const items = parseInvoiceItems(lines)
   const supplier = parseSupplier(lines)
   const buyer = parseBuyerTaxCode(lines)
@@ -369,13 +477,15 @@ function parseInvoiceText(text) {
   const invoice_no = parseInvoiceNo(lines)
   const invoice_date = parseInvoiceDate(lines)
   const total_amount = parseTotalAmount(lines, items)
+  const total_qty = invoiceQtyFromItems(items)
 
   const warnings = []
   if (!supplier) warnings.push("Không nhận được nhà cung cấp")
   if (!buyer) warnings.push("Không nhận được MST người mua")
   if (!invoice_no) warnings.push("Không nhận được số hóa đơn")
   if (!invoice_date) warnings.push("Không nhận được ngày hóa đơn")
-  if (!items.length) warnings.push("Không tách được dòng hàng hóa")
+  if (!items.length && document_type === "purchase_invoice") warnings.push("Không tách được dòng hàng hóa")
+  if (document_type === "tax_withholding_cert") warnings.push("Đây là chứng từ khấu trừ thuế, không lưu vào kho hóa đơn nhập hàng")
 
   const confidence =
     (supplier ? 0.15 : 0) +
@@ -386,12 +496,14 @@ function parseInvoiceText(text) {
     (items.length ? 0.25 : 0)
 
   return {
+    document_type,
     supplier,
     buyer,
     buyer_name,
     invoice_no,
     invoice_date,
     total_amount,
+    total_qty,
     items,
     parser: {
       engine: "local-rule",
@@ -433,35 +545,67 @@ async function parseInvoiceLocal(request, env, cors) {
 }
 
 async function saveInvoice(request, env, cors) {
+  await ensurePurchaseInvoiceColumns(env)
   const formData = await request.formData()
   const file = formData.get("file")
   const dataStr = formData.get("data")
   if (!file || !dataStr) return Response.json({ error: "Missing data" }, { status: 400, headers: cors })
 
   const data = JSON.parse(dataStr)
+  if (data.document_type && data.document_type !== "purchase_invoice") {
+    return Response.json({
+      error: "unsupported_invoice_document",
+      message: "File này là chứng từ thuế, không lưu vào kho hóa đơn nhập hàng."
+    }, { status: 422, headers: cors })
+  }
   const items = Array.isArray(data.items) ? data.items : []
-  const buyer = data.buyer || ""
+  const supplier = cleanInvoiceText(data.supplier, 255)
+  const buyer = cleanTaxCode(data.buyer)
+  const buyerName = cleanInvoiceText(data.buyer_name, 255)
+  const invoiceNo = cleanInvoiceText(data.invoice_no, 80)
+  const totalQty = invoiceQtyFromItems(items)
+  const duplicate = await findDuplicateInvoice(env, invoiceNo)
+  if (duplicate) {
+    return Response.json({
+      status: "duplicate",
+      error: "duplicate_invoice",
+      message: "Hóa đơn này đã được lưu trước đó. Vui lòng kiểm tra lại danh sách hóa đơn đã lưu.",
+      duplicate: duplicateInvoicePayload(duplicate)
+    }, { status: 409, headers: cors })
+  }
+
   const bytes = await file.arrayBuffer()
-  const r2Key = `invoices/${data.invoice_date || "unknown"}/${data.invoice_no || Date.now()}_${file.name}`
+  const r2Key = `invoices/${data.invoice_date || "unknown"}/${invoiceNo || Date.now()}_${file.name}`
 
   await env.STORAGE.put(r2Key, bytes, {
     httpMetadata: { contentType: file.type || "application/pdf" },
-    customMetadata: { supplier: data.supplier || "", invoice_no: data.invoice_no || "" }
+    customMetadata: { supplier, invoice_no: invoiceNo, buyer, buyer_name: buyerName }
   })
 
-  await env.DB.prepare(`
-   INSERT INTO purchase_invoices (supplier, buyer, invoice_no, invoice_date, total_amount, item_count, r2_key, items_json)
-    VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-    ON CONFLICT(invoice_no) DO UPDATE SET
-      total_amount  = excluded.total_amount,
-      buyer         = excluded.buyer,
-      r2_key        = excluded.r2_key,
-      items_json    = excluded.items_json
-  `).bind(
-    data.supplier || "", buyer, data.invoice_no || "", data.invoice_date || "",
-    data.total_amount || 0, items.length, r2Key,
-    JSON.stringify(items.map(i => ({ name: i.name, qty: i.qty, unit_price: i.unit_price, sku: i.sku })))
-  ).run()
+  try {
+    await env.DB.prepare(`
+      INSERT INTO purchase_invoices
+        (supplier, buyer, buyer_name, invoice_no, invoice_date, total_amount, total_qty, item_count, r2_key, items_json)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    `).bind(
+      supplier, buyer, buyerName, invoiceNo, data.invoice_date || "",
+      data.total_amount || 0, totalQty, items.length, r2Key,
+      JSON.stringify(items.map(i => ({ name: i.name, qty: i.qty, unit_price: i.unit_price, sku: i.sku })))
+    ).run()
+  } catch (error) {
+    await env.STORAGE.delete(r2Key).catch(() => false)
+    const message = String(error?.message || "").toLowerCase()
+    if (message.includes("unique") || message.includes("constraint")) {
+      const existing = await findDuplicateInvoice(env, invoiceNo)
+      return Response.json({
+        status: "duplicate",
+        error: "duplicate_invoice",
+        message: "Hóa đơn này đã được lưu trước đó. Vui lòng kiểm tra lại danh sách hóa đơn đã lưu.",
+        duplicate: duplicateInvoicePayload(existing || { invoice_no: invoiceNo, supplier, buyer, buyer_name: buyerName })
+      }, { status: 409, headers: cors })
+    }
+    throw error
+  }
 
   const mapStmts = items
     .filter(i => i.sku && i.name)
@@ -515,6 +659,7 @@ async function saveInvoice(request, env, cors) {
 }
 
 async function listInvoices(request, env, cors) {
+  await ensurePurchaseInvoiceColumns(env)
   const url = new URL(request.url)
   const all = url.searchParams.get("all") === "1"
   const rows = await env.DB.prepare(
@@ -522,7 +667,12 @@ async function listInvoices(request, env, cors) {
       ? `SELECT * FROM purchase_invoices ORDER BY invoice_date DESC`
       : `SELECT * FROM purchase_invoices ORDER BY invoice_date DESC LIMIT 100`
   ).all()
-  return Response.json(rows.results, { headers: cors })
+  const results = (rows.results || []).map(row => ({
+    ...row,
+    total_qty: invoiceRowTotalQty(row),
+    item_count: invoiceRowItemCount(row)
+  }))
+  return Response.json(results, { headers: cors })
 }
 
 async function getInvoiceFile(request, env, cors) {
@@ -597,6 +747,6 @@ async function deleteInvoice(request, env, cors) {
   return Response.json({ status: "ok" }, { headers: cors })
 }
 
-export { parseInvoiceLocal, parseInvoiceText, saveInvoice, listInvoices, getInvoiceFile,
+export { parseInvoiceLocal, parseInvoiceText, classifyInvoiceDocument, saveInvoice, listInvoices, getInvoiceFile,
          updateCostPrices, getSkuMap, getSkuGroups, saveSkuGroup,
          updateGroupPrice, deleteSkuGroup, deleteInvoice }

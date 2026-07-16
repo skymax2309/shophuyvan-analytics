@@ -1,5 +1,5 @@
 @import url('../theme/shophuyvan-design-tokens.css?v=ui-ds-20260525a');
-  /* Layout Card cho SKU (DÃ¹ng chung cho cáº£ Mobile vÃ  Desktop Ä‘á»ƒ tá»‘i Æ°u UX) */
+  /* Layout card cho SKU, dùng chung mobile và desktop để tối ưu UX. */
   .sku-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(320px, 1fr)); gap: 16px; margin-top: 12px; }
   .sku-card { background: white; border: 1px solid #e2e8f0; border-radius: 12px; padding: 16px; display: flex; flex-direction: column; gap: 14px; box-shadow: 0 1px 3px rgba(0,0,0,0.05); transition: 0.2s; }
   .sku-card:hover { border-color: #cbd5e1; box-shadow: 0 4px 12px rgba(0,0,0,0.08); transform: translateY(-2px); }
@@ -42,7 +42,7 @@
   .ops-section { border:1px solid #dbeafe; background:#f8fbff; border-radius:12px; padding:14px; margin:0 0 14px; }
   .ops-section-title { font-size:16px; font-weight:900; color:#0f172a; margin:0 0 4px; }
   .ops-section-note { font-size:13px; color:#475569; line-height:1.55; }
-  /* Cáº£nh bÃ¡o sáº£n pháº©m dÃ¹ng báº£ng ngang Ä‘á»ƒ Ä‘á»™i váº­n hÃ nh Ä‘á»c nhiá»u SKU trÃªn cÃ¹ng má»™t mÃ n hÃ¬nh. */
+  /* Cảnh báo sản phẩm dùng bảng ngang để đội vận hành đọc nhiều SKU trên cùng một màn hình. */
   .catalog-warning-board { display:grid; gap:10px; margin-top:12px; }
   .catalog-warning-nav { display:flex; gap:7px; overflow-x:auto; padding-bottom:2px; }
   .catalog-warning-nav a { border:1px solid #dbe4f0; border-radius:999px; background:#fff; color:#334155; flex:0 0 auto; font-size:11px; font-weight:900; padding:7px 10px; text-decoration:none; white-space:nowrap; }
@@ -167,7 +167,7 @@
   .invoice-actions { display:flex; gap:10px; flex-wrap:wrap; align-items:center; }
   .invoice-actions button { min-height:40px; }
   .invoice-table-wrap { overflow-x:auto; -webkit-overflow-scrolling:touch; }
-  .invoice-confirm-table, .invoice-list-table { min-width:780px; }
+  .invoice-confirm-table { min-width:780px; }
   .review-risk-panel { background:#f8fafc; border:1px solid #dbe4f0; border-radius:8px; display:grid; gap:12px; margin:0 0 14px; padding:12px; }
   .review-risk-head { display:flex; align-items:flex-start; justify-content:space-between; gap:10px; flex-wrap:wrap; }
   .review-risk-head b { color:#0f172a; display:block; font-size:14px; }
@@ -230,38 +230,31 @@
     .api-shop-table td::before { content:attr(data-label); color:#64748b; font-size:12px; font-weight:800; }
     .api-shop-table select { width:100%; min-width:0; }
     .catalog-price-select-bar { align-items:flex-start; }
-    .api-shop-table td[data-label="Thao tÃ¡c"] > div,
-    .api-shop-table td[data-label="Thao tÃ¡c"] { justify-content:stretch !important; text-align:left !important; }
-    .api-shop-table td[data-label="Thao tÃ¡c"] button { width:100%; }
+    .api-shop-table td[data-label="Thao tác"] > div,
+    .api-shop-table td[data-label="Thao tác"] { justify-content:stretch !important; text-align:left !important; }
+    .api-shop-table td[data-label="Thao tác"] button { width:100%; }
     #tab-invoice .card-title { font-size:16px; line-height:1.3; }
     #inv-dropzone { padding:18px 12px !important; }
     .invoice-actions { align-items:stretch; }
     .invoice-actions button { width:100%; }
-    .invoice-confirm-table,
-    .invoice-list-table {
+    .invoice-confirm-table {
       min-width:0;
       width:100%;
       border-collapse:separate !important;
       border-spacing:0 10px !important;
     }
-    .invoice-confirm-table thead,
-    .invoice-list-table thead { display:none; }
+    .invoice-confirm-table thead { display:none; }
     .invoice-confirm-table tbody,
-    .invoice-list-table tbody,
     .invoice-confirm-table tr,
-    .invoice-list-table tr,
-    .invoice-confirm-table td,
-    .invoice-list-table td { display:block; width:100%; box-sizing:border-box; }
-    .invoice-confirm-table tr,
-    .invoice-list-table tr {
+    .invoice-confirm-table td { display:block; width:100%; box-sizing:border-box; }
+    .invoice-confirm-table tr {
       background:#fff;
       border:1px solid #e2e8f0;
       border-radius:10px;
       padding:10px 12px;
       box-shadow:0 1px 3px rgba(15,23,42,.04);
     }
-    .invoice-confirm-table td,
-    .invoice-list-table td {
+    .invoice-confirm-table td {
       display:grid;
       grid-template-columns:108px 1fr;
       gap:8px;
@@ -272,8 +265,7 @@
       text-align:left !important;
       white-space:normal !important;
     }
-    .invoice-confirm-table td::before,
-    .invoice-list-table td::before {
+    .invoice-confirm-table td::before {
       content:attr(data-label);
       color:#64748b;
       font-size:12px;
