@@ -47,14 +47,19 @@ function renderMonthlyKpis(container, result, year) {
     all_channels: 'Tất cả kênh'
   }[result.channel] || 'Doanh thu'
   const shops = selectedShopCount()
+  const marketplaceSummary = result.marketplace_summary || {}
+  const hasExpenseGap = summary.cogs === null || summary.ads === null || summary.operationCost === null
+  const revenueDetail = result.channel === 'all_channels'
+    ? `${year} · Đã gồm Bán Ngoài Sàn`
+    : `${year} · ${shops ? `Đã chọn ${shops} shop` : 'Tất cả shop'}`
   container.innerHTML = `<div class="monthly-kpi-grid">
-    ${monthlyCard(channelLabel, monthlyMoney(summary.revenue), `${year} · ${shops ? `Đã chọn ${shops} shop` : 'Tất cả shop'}`, 'blue')}
-    ${monthlyCard('Doanh thu Bán Ngoài Sàn', monthlyMoney(result.off_market_summary?.revenue), 'Chỉ cộng vào khi chọn Tất cả kênh', 'green')}
-    ${monthlyCard('Tiền sàn thanh toán', monthlyMoney(summary.payout), 'Chỉ có dữ liệu từ file đối soát sàn', 'green')}
-    ${monthlyCard('Khấu trừ sàn', monthlyMoney(summary.marketplaceFee), 'Không gộp voucher shop hay ADS', 'orange')}
-    ${monthlyCard('Hoàn / refund', monthlyMoney(summary.refund), 'Shopee: doanh thu = gross − refund', 'amber')}
-    ${monthlyCard('Giá vốn + vận hành + thuế', `${monthlyShort(summary.cogs)} · ${monthlyShort(summary.operationCost)} · ${monthlyShort(summary.tax)}`, 'Chưa có nguồn chuẩn sẽ không tự quy về 0', 'slate')}
-    ${monthlyCard('Lãi bỏ túi năm', monthlyMoney(summary.netProfit), summary.netProfit === null ? 'Chờ đủ nguồn giá vốn và vận hành' : 'Theo Finance Core', summary.netProfit !== null && summary.netProfit >= 0 ? 'green' : 'red')}
+    ${monthlyCard(channelLabel, monthlyMoney(summary.revenue), revenueDetail, 'blue')}
+    ${monthlyCard('Tiền sàn thanh toán', monthlyMoney(result.channel === 'all_channels' ? marketplaceSummary.payout : summary.payout), 'Theo file đối soát sàn', 'green')}
+    ${monthlyCard('Khấu trừ sàn', monthlyMoney(result.channel === 'all_channels' ? marketplaceSummary.marketplaceFee : summary.marketplaceFee), 'Không gộp voucher shop hay ADS', 'orange')}
+    ${monthlyCard('Chi phí ADS', monthlyMoney(result.channel === 'all_channels' ? marketplaceSummary.ads : summary.ads), 'Theo dữ liệu đơn đã chốt', 'red')}
+    ${monthlyCard('Hoàn / refund', monthlyMoney(result.channel === 'all_channels' ? marketplaceSummary.refund : summary.refund), 'Shopee: doanh thu = gross − refund', 'amber')}
+    ${monthlyCard('Giá vốn · vận hành · thuế', `${monthlyShort(summary.cogs)} · ${monthlyShort(summary.operationCost)} · ${monthlyShort(summary.tax)}`, hasExpenseGap ? 'Thiếu dữ liệu chi phí trong kỳ đã chọn' : 'Vốn, ADS và vận hành theo dữ liệu đã chốt', 'slate')}
+    ${monthlyCard('Lãi bỏ túi năm', monthlyMoney(summary.netProfit), summary.netProfit === null ? 'Chờ đủ nguồn giá vốn và vận hành' : 'Theo số liệu đã chốt', summary.netProfit !== null && summary.netProfit >= 0 ? 'green' : 'red')}
   </div>`
 }
 

@@ -7,6 +7,26 @@ File nay chi giu trang thai dang song. Lich su chi tiet nam trong
 
 ## 1. Current Checkpoint
 
+- Finance annual expense visibility corrected and deployed on `2026-07-16`:
+  - `annual-summary-core.js` remains the only annual Finance read-model owner.
+    Reconciled marketplace revenue still comes from `platform_reports` (Shopee
+    is `gross - refund`); COGS and allocated ADS come from `order_analytics`;
+    independent operating cost comes from `orders_v2`.
+  - PiShip/handling rows present in `order_fee_details` are already included in
+    marketplace settlement and are excluded from independent operating cost,
+    preventing a second deduction. A reconciliation month with all-zero
+    revenue, payout, refund and fee is an observed zero-cost month, not a
+    missing-data month.
+  - Remote D1 readback for 2026-01 through 2026-06: COGS `317,120,588 VND`,
+    allocated ADS `101,216,437 VND`, independent operating cost `4,639,624
+    VND`; all COGS and ADS source rows are present. Tax remains an explicit
+    operator selection (`1.5% of revenue`), not an automatic deduction.
+  - Worker version `fce72550-e4cb-4b22-9414-6a623dbfd218`; static version
+    `54edb588-18eb-4aa6-8b22-07ca1e94940b`. Worker/unit/UI-guard checks and
+    public static-asset readback passed. Authenticated browser verification on
+    desktop/tablet/mobile is pending because both available browser sessions
+    redirect to the internal login page; no credential or session was changed.
+
 - Website content-admin product workspace re-routed to the real website catalog
   on 2026-07-16 (supersedes the earlier empty product-post editor):
   - Claude reviewed the actual operator screenshot in a visible session and

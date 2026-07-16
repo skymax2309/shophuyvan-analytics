@@ -24,6 +24,27 @@ function reportMonthFromDate(value) {
   return match ? match[1] : ''
 }
 
+function expenseScopeKey(month, platform, shop) {
+  return [clean(month), clean(platform).toLowerCase(), clean(shop).toLowerCase()].join('|')
+}
+
+function observedExpense(row, valueKey, missingKey = '') {
+  if (!row || Number(row.order_count || 0) <= 0) return null
+  if (missingKey && Number(row[missingKey] || 0) > 0) return null
+  return numberOrNull(row[valueKey]) ?? 0
+}
+
+function netProfitForRow({ payout, ads, cogs, operationCost, tax }) {
+  if ([payout, ads, cogs, operationCost, tax].some(value => value === null)) return null
+  return money(payout - ads - cogs - operationCost - tax)
+}
+
+function isZeroActivityReport(row) {
+  return ['gross_revenue', 'refund_amount', 'total_payout', 'fee_total']
+    .map(key => numberOrNull(row[key]))
+    .every(value => value === 0)
+}
+
 export function normalizeFinanceChannel(value) {
   const channel = clean(value).toLowerCase()
   return ['marketplace', 'off_market', 'all_channels'].includes(channel) ? channel : 'marketplace'
@@ -118,26 +139,53 @@ function ledgerFilterSql(url, params) {
   return filters.join(' AND ')
 }
 
-function reportRow(row, policy) {
+function reportRow(row, policy, expenses = {}) {
   const revenue = calculateMarketplaceReportRevenue(row)
   const tax = normalizeFinanceTaxPolicy(policy) === 'revenue_1_5'
     ? calculateSelectedTax(revenue, policy)
     : null
+  const payout = numberOrNull(row.total_payout)
+  const cogs = expenses.cogs ?? null
+  const ads = expenses.ads ?? null
+  const operationCost = expenses.operationCost ?? null
   return {
     channel: 'marketplace',
     month: clean(row.report_month),
     platform: clean(row.platform),
     shop: clean(row.shop),
     revenue,
-    payout: numberOrNull(row.total_payout),
+    payout,
     marketplaceFee: numberOrNull(row.fee_total),
-    ads: numberOrNull(row.fee_ads),
+    ads,
     refund: numberOrNull(row.refund_amount),
-    cogs: null,
-    operationCost: null,
+    cogs,
+    operationCost,
     tax,
+    netProfit: netProfitForRow({ payout, ads, cogs, operationCost, tax }),
     source: clean(row.platform).toLowerCase() === 'shopee' ? 'gross_minus_refund' : 'gross_revenue'
   }
+}
+
+export function mergeMarketplaceExpenseReadModels(reportRows = [], financeRows = [], operationRows = [], policy = 'none') {
+  const financeByScope = new Map((financeRows || []).map(row => [
+    expenseScopeKey(row.report_month, row.platform, row.shop),
+    row
+  ]))
+  const operationByScope = new Map((operationRows || []).map(row => [
+    expenseScopeKey(row.report_month, row.platform, row.shop),
+    row
+  ]))
+  return (reportRows || []).map(row => {
+    const scope = expenseScopeKey(row.report_month, row.platform, row.shop)
+    const finance = financeByScope.get(scope)
+    const operation = operationByScope.get(scope)
+    const zeroActivity = isZeroActivityReport(row)
+    return reportRow(row, policy, {
+      cogs: finance ? observedExpense(finance, 'cogs', 'missing_cogs_count') : (zeroActivity ? 0 : null),
+      ads: finance ? observedExpense(finance, 'ads', 'missing_ads_count') : (zeroActivity ? 0 : null),
+      operationCost: operation ? observedExpense(operation, 'operation_cost') : (zeroActivity ? 0 : null)
+    })
+  })
 }
 
 function ledgerRow(row, policy) {
@@ -160,6 +208,83 @@ function ledgerRow(row, policy) {
     documentNumber: clean(row.document_number),
     periodStart: clean(row.period_start),
     periodEnd: clean(row.period_end)
+  }
+}
+
+function marketplaceScopeSql(reportRows, alias, params) {
+  const scopes = [...new Map((reportRows || []).map(row => {
+    const platform = clean(row.platform).toLowerCase()
+    const shop = clean(row.shop)
+    return [`${platform}|${shop.toLowerCase()}`, { platform, shop }]
+  })).values()]
+  if (!scopes.length) return '1 = 0'
+  const clauses = scopes.map(() => `(LOWER(COALESCE(${alias}.platform, '')) = ? AND LOWER(COALESCE(${alias}.shop, '')) = ?)`)
+  scopes.forEach(scope => params.push(scope.platform, scope.shop.toLowerCase()))
+  return `(${clauses.join(' OR ')})`
+}
+
+function orderDateFilter(url, alias, params) {
+  const filters = []
+  const from = clean(url.searchParams.get('from')).slice(0, 10)
+  const to = clean(url.searchParams.get('to')).slice(0, 10)
+  if (from) {
+    filters.push(`date(COALESCE(${alias}.order_date, '')) >= ?`)
+    params.push(from)
+  }
+  if (to) {
+    filters.push(`date(COALESCE(${alias}.order_date, '')) <= ?`)
+    params.push(to)
+  }
+  return filters
+}
+
+async function marketplaceExpenseRows(env, url, reportRows) {
+  if (!reportRows.length) return { financeRows: [], operationRows: [] }
+  const financeParams = []
+  const financeFilters = orderDateFilter(url, 'oa', financeParams)
+  financeFilters.push(marketplaceScopeSql(reportRows, 'oa', financeParams))
+  const operationParams = []
+  const operationFilters = [`COALESCE(o.order_type, 'normal') = 'normal'`, ...orderDateFilter(url, 'o', operationParams)]
+  operationFilters.push(marketplaceScopeSql(reportRows, 'o', operationParams))
+
+  // NEO: Chi phí năm phải đọc đúng Finance/Order Core theo tháng-sàn-shop; không lấy cột ADS rỗng từ file đối soát.
+  const [financeResult, operationResult] = await Promise.all([
+    env.DB.prepare(`
+      SELECT substr(COALESCE(oa.order_date, ''), 1, 7) AS report_month,
+             LOWER(COALESCE(oa.platform, '')) AS platform,
+             COALESCE(oa.shop, '') AS shop,
+             COUNT(*) AS order_count,
+             SUM(CASE WHEN oa.cost_of_goods IS NULL THEN 1 ELSE 0 END) AS missing_cogs_count,
+             SUM(CASE WHEN oa.ads_cost_allocated IS NULL THEN 1 ELSE 0 END) AS missing_ads_count,
+             SUM(COALESCE(oa.cost_of_goods, 0)) AS cogs,
+             SUM(COALESCE(oa.ads_cost_allocated, 0)) AS ads
+      FROM order_analytics oa
+      WHERE ${financeFilters.join(' AND ')}
+      GROUP BY substr(COALESCE(oa.order_date, ''), 1, 7), LOWER(COALESCE(oa.platform, '')), COALESCE(oa.shop, '')
+    `).bind(...financeParams).all(),
+    env.DB.prepare(`
+      WITH settlement_fee_orders AS (
+        SELECT LOWER(COALESCE(platform, '')) AS platform_key, order_id
+        FROM order_fee_details
+        GROUP BY LOWER(COALESCE(platform, '')), order_id
+      )
+      SELECT substr(COALESCE(o.order_date, ''), 1, 7) AS report_month,
+             LOWER(COALESCE(o.platform, '')) AS platform,
+             COALESCE(o.shop, '') AS shop,
+             COUNT(*) AS order_count,
+             SUM(CASE WHEN settled.order_id IS NULL THEN
+               COALESCE(o.fee_piship, 0) + COALESCE(o.fee_packaging, 0) + COALESCE(o.fee_operation, 0) + COALESCE(o.fee_labor, 0)
+             ELSE 0 END) AS operation_cost
+      FROM orders_v2 o
+      LEFT JOIN settlement_fee_orders settled
+        ON settled.platform_key = LOWER(COALESCE(o.platform, '')) AND settled.order_id = o.order_id
+      WHERE ${operationFilters.join(' AND ')}
+      GROUP BY substr(COALESCE(o.order_date, ''), 1, 7), LOWER(COALESCE(o.platform, '')), COALESCE(o.shop, '')
+    `).bind(...operationParams).all()
+  ])
+  return {
+    financeRows: financeResult.results || [],
+    operationRows: operationResult.results || []
   }
 }
 
@@ -199,7 +324,9 @@ export async function getAnnualFinanceSummary(request, env, cors) {
       WHERE ${where}
       ORDER BY report_month, platform, shop, id
     `).bind(...params).all()
-    rows.push(...(result.results || []).map(row => reportRow(row, taxPolicy)))
+    const reports = result.results || []
+    const expenses = await marketplaceExpenseRows(env, url, reports)
+    rows.push(...mergeMarketplaceExpenseReadModels(reports, expenses.financeRows, expenses.operationRows, taxPolicy))
   }
   if (channel !== 'marketplace') {
     const params = []
