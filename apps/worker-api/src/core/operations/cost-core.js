@@ -5,6 +5,94 @@ function normalizeShopList(url) {
     .filter(Boolean)
 }
 
+function clean(value) {
+  return String(value ?? '').trim()
+}
+
+function number(value) {
+  const parsed = Number(value)
+  return Number.isFinite(parsed) ? parsed : 0
+}
+
+function allocationMonths(from, to) {
+  if (!from || !to) return 1
+  const totalDays = Math.round((new Date(to) - new Date(from)) / (1000 * 60 * 60 * 24)) + 1
+  return totalDays > 0 ? totalDays / 30 : 1
+}
+
+export function calculateCustomOperationCost(cost, context = {}) {
+  const totalOrders = number(context.total_orders)
+  const months = number(context.months) || 1
+  const shopRatio = number(context.shop_ratio) || 0
+  const amount = number(cost.cost_value)
+  if (clean(cost.calc_type) === 'per_month') {
+    const baseAmount = amount * months
+    return Math.round(clean(cost.shop) ? baseAmount : baseAmount * shopRatio)
+  }
+  return Math.round(amount * totalOrders)
+}
+
+// NEO: Phí Cài đặt chi phí được phân bổ một lần tại Operations Core theo tháng-shop và số đơn bán hợp lệ.
+async function calculateOperationCostsByScopes(env, rawScopes = []) {
+  const scopes = [...new Map((rawScopes || []).map(scope => {
+    const month = clean(scope.report_month)
+    const platform = clean(scope.platform).toLowerCase()
+    const shop = clean(scope.shop)
+    return [`${month}|${platform}|${shop.toLowerCase()}`, { ...scope, report_month: month, platform, shop }]
+  })).values()].filter(scope => scope.report_month && scope.platform && scope.shop)
+  if (!scopes.length) return []
+  const from = scopes.map(scope => clean(scope.from)).filter(Boolean).sort()[0]
+  const to = scopes.map(scope => clean(scope.to)).filter(Boolean).sort().at(-1)
+  const costsResult = await env.DB.prepare(`
+    SELECT cost_key, cost_value, cost_name, calc_type, platform, shop
+    FROM cost_settings WHERE cost_key LIKE 'custom_%' ORDER BY cost_name
+  `).all()
+  const orderParams = []
+  const orderFilters = ["order_type = 'normal'"]
+  if (from) { orderFilters.push('date(order_date) >= ?'); orderParams.push(from) }
+  if (to) { orderFilters.push('date(order_date) <= ?'); orderParams.push(to) }
+  const ordersResult = await env.DB.prepare(`
+    SELECT substr(COALESCE(order_date, ''), 1, 7) AS report_month,
+           LOWER(COALESCE(platform, '')) AS platform, COALESCE(shop, '') AS shop,
+           COUNT(DISTINCT order_id) AS order_count
+    FROM orders_v2 WHERE ${orderFilters.join(' AND ')}
+    GROUP BY substr(COALESCE(order_date, ''), 1, 7), LOWER(COALESCE(platform, '')), COALESCE(shop, '')
+  `).bind(...orderParams).all()
+  const ordersByScope = new Map((ordersResult.results || []).map(row => [
+    `${clean(row.report_month)}|${clean(row.platform).toLowerCase()}|${clean(row.shop).toLowerCase()}`,
+    number(row.order_count)
+  ]))
+  const shopsByMonth = new Map()
+  for (const row of ordersResult.results || []) {
+    const month = clean(row.report_month)
+    if (!shopsByMonth.has(month)) shopsByMonth.set(month, new Set())
+    shopsByMonth.get(month).add(`${clean(row.platform).toLowerCase()}|${clean(row.shop).toLowerCase()}`)
+  }
+  const costs = costsResult.results || []
+  return scopes.map(scope => {
+    const key = `${scope.report_month}|${scope.platform}|${scope.shop.toLowerCase()}`
+    const orderCount = ordersByScope.get(key) || 0
+    const totalShops = shopsByMonth.get(scope.report_month)?.size || 1
+    const applicableCosts = costs.filter(cost => {
+      const platform = clean(cost.platform).toLowerCase()
+      const shop = clean(cost.shop).toLowerCase()
+      return (!platform || platform === scope.platform) && (!shop || shop === scope.shop.toLowerCase())
+    })
+    const customOperationCost = applicableCosts.reduce((total, cost) => total + calculateCustomOperationCost(cost, {
+      total_orders: orderCount,
+      months: allocationMonths(scope.from, scope.to),
+      shop_ratio: 1 / totalShops
+    }), 0)
+    return {
+      report_month: scope.report_month,
+      platform: scope.platform,
+      shop: scope.shop,
+      order_count: orderCount,
+      custom_operation_cost: Math.round(customOperationCost)
+    }
+  })
+}
+
 async function calculateOperationCosts(env, inputUrl) {
   const url = inputUrl instanceof URL ? inputUrl : new URL(inputUrl)
   const from = url.searchParams.get('from') || ''
@@ -40,13 +128,7 @@ async function calculateOperationCosts(env, inputUrl) {
   `).bind(...orderParams).first()
   const totalOrders = orderRow?.total_orders || 0
 
-  let months = 1
-  if (from && to) {
-    const d1 = new Date(from)
-    const d2 = new Date(to)
-    const totalDays = Math.round((d2 - d1) / (1000 * 60 * 60 * 24)) + 1
-    months = totalDays / 30
-  }
+  const months = allocationMonths(from, to)
 
   const allShopCountParams = []
   const allShopCountConds = ["order_type = 'normal'"]
@@ -94,17 +176,14 @@ async function calculateOperationCosts(env, inputUrl) {
     let note = ''
 
     if (costHasShop) {
-      actualAmount = cost.calc_type === 'per_month'
-        ? cost.cost_value * months
-        : cost.cost_value * totalOrders
+      actualAmount = calculateCustomOperationCost(cost, { total_orders: totalOrders, months, shop_ratio: 1 })
       note = 'riêng shop này'
     } else if (cost.calc_type === 'per_month') {
-      const baseAmount = cost.cost_value * months
-      actualAmount = shop ? Math.round(baseAmount * shopRatio) : baseAmount
+      actualAmount = calculateCustomOperationCost(cost, { total_orders: totalOrders, months, shop_ratio: shop ? shopRatio : 1 })
       note = shop ? `chia đều ${totalShops} shop` : 'toàn bộ'
     } else {
       const ordersForCalc = shop ? totalOrders : totalOrdersAll
-      actualAmount = cost.cost_value * ordersForCalc
+      actualAmount = calculateCustomOperationCost(cost, { total_orders: ordersForCalc, months, shop_ratio: 1 })
       note = shop ? `${totalOrders} đơn shop này` : `${totalOrdersAll} đơn tổng`
     }
 
@@ -114,4 +193,4 @@ async function calculateOperationCosts(env, inputUrl) {
   return { costs, total_orders: totalOrders, months }
 }
 
-export { calculateOperationCosts }
+export { calculateOperationCosts, calculateOperationCostsByScopes }

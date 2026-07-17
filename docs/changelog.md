@@ -1,5 +1,28 @@
 # ShopHuyVan Changelog
 
+## 2026-07-17 - Annual Finance source correction deployed
+
+- Corrected annual Profit Dashboard sources: operation cost now includes
+  `custom_%` Cost Settings (salary, rent, utilities, packaging by order) and
+  ADS is derived only from canonical campaign snapshots by shop/month.
+- Missing ADS coverage remains missing and is labeled `Chưa đồng bộ ADS`; the
+  old 10-15% Cost Setting fallback is not used for annual profitability.
+- Deployed Main Worker `huyvan-worker-api` version
+  `1e788bab-0e28-4296-aac7-599333606a7b` and static frontend version
+  `bccdd6fb-090b-4609-a235-3c3a184aff1c`. Read-only production D1 verification
+  confirmed the Cost Setting inputs and real February ADS snapshot coverage.
+
+## 2026-07-17 - Annual tax default aligned with approved 1.5% policy
+
+- Changed the Profit Dashboard annual filter default to `Thuế 1,5% doanh thu`.
+  `monthly.js` sends the selected policy to Finance Core and continues to
+  render the returned tax field; no browser-side finance formula was added.
+- ADS remains the canonical `order_analytics.ads_cost_allocated` total. The
+  independently shown operating cost remains only observed PiShip, packaging,
+  operation, and labor amounts that are not already present in
+  `order_fee_details` settlement data, so the report does not deduct either
+  category twice.
+
 ## 2026-07-17 - Profit Dashboard annual Finance and shop picker repair
 
 - Redeployed Main Worker `huyvan-worker-api` version

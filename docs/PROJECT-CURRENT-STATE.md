@@ -7,6 +7,51 @@ File nay chi giu trang thai dang song. Lich su chi tiet nam trong
 
 ## 1. Current Checkpoint
 
+- Annual Finance source correction deployed on `2026-07-17`:
+  - `annual-summary-core.js` now takes COGS, operating cost, and ADS from
+    separate read-models. COGS remains the existing Finance value. Operating
+    cost now combines settlement-safe PiShip/operation/labor with the canonical
+    `custom_%` Cost Setting allocation: fixed monthly rent, salary, utilities
+    are allocated by active shop and packaging is allocated by normal orders.
+    `orders_v2.fee_packaging` is deliberately not added a second time because
+    the configured packaging Cost Setting owns that category.
+  - Annual ADS no longer reads `order_analytics.ads_cost_allocated`, because
+    that historical field can contain the 10-15% Cost Setting fallback. It now
+    uses deduplicated canonical campaign snapshots per platform/shop/day. A
+    shop-month with no ADS snapshot stays `null`, and the operator sees
+    `Chưa đồng bộ ADS`; an observed zero-spend snapshot stays `0`.
+  - Shared ADS snapshot de-duplication moved to
+    `core/ads/campaign-snapshot-core.js` so the annual Finance and ADS
+    dashboard use the same shop-level snapshot rule. No marketplace write,
+    automation, or D1 data mutation was added.
+  - Main Worker deployed as `1e788bab-0e28-4296-aac7-599333606a7b`; static
+    frontend deployed as `bccdd6fb-090b-4609-a235-3c3a184aff1c`. Read-only D1
+    verification confirms January has 2,214 normal orders, 169,508 VND of
+    settlement-safe observed operation cost, and the configured 18,000,000 VND
+    monthly plus 1,000 VND/order Cost Setting inputs. February real ADS
+    snapshots are present only for Shopee `chihuy1984`, `chihuy2309`, and
+    `phambich2312`.
+  - Direct API and browser interaction verification remain blocked by the
+    required administrator session; no cookie, credential, or account state was
+    changed. Static asset readback passed and authenticated desktop/tablet/mobile
+    verification must be repeated after an admin session is available.
+
+- Annual Profit Dashboard tax policy default corrected on `2026-07-17`:
+  - The annual Finance Core continues to own the tax calculation; the browser
+    sends `tax_policy=revenue_1_5` and only renders the returned `row.tax`.
+    The default filter now matches the approved business rule: `1.5%` of each
+    reconciled revenue row. The operator can still explicitly select `Thuế:
+    chưa áp dụng` when a report must exclude tax.
+  - ADS is unchanged and remains the observed per-order allocation from
+    `order_analytics.ads_cost_allocated`: a direct finance ADS value when
+    available, otherwise the canonical campaign allocation. Independent
+    operating cost is unchanged: it is the observed `fee_piship`, packaging,
+    operation, and labor amounts in `orders_v2` only when the order has no
+    settlement-fee record in `order_fee_details`, avoiding a second deduction.
+  - No finance source, D1 data, marketplace endpoint, automation, or external
+    cost estimate was added or changed. Production verification is pending the
+    static deploy and authenticated desktop/tablet/mobile interaction check.
+
 - Profit Dashboard annual Finance display and shop filter deployed on `2026-07-17`:
   - Finance owner remains `apps/worker-api/src/core/finance/annual-summary-core.js`.
     The dashboard continues to render its annual rows from

@@ -13,10 +13,13 @@ assert.match(page, /profit-monthly-table-wrap/, 'Annual table must have a bounde
 assert.match(page, /profit-monthly-table/, 'Annual table must have its own fixed-column class.')
 assert.match(page, /monthlySettlementCards/, 'Annual rows must have a mobile card-list owner.')
 assert.match(page, /<colgroup>/, 'Annual table must define stable column widths.')
+assert.match(page, /<option value="revenue_1_5" selected>Thuế 1,5% doanh thu<\/option>/, 'Annual dashboard must select the approved 1.5% revenue tax policy by default.')
 
 assert.match(monthly, /function renderMonthlyMobileCards/, 'Mobile cards must render the same annual Finance rows.')
 assert.match(monthly, /row\.cogs/, 'Annual COGS must be rendered directly from the Finance response.')
 assert.match(monthly, /row\.operationCost/, 'Annual operating cost must be rendered directly from the Finance response.')
+assert.match(monthly, /Chưa đồng bộ ADS/, 'Missing ADS snapshots must be shown as a business status, not a zero value.')
+assert.match(monthly, /financeTaxPolicy'\)\?\.value \|\| 'revenue_1_5'/, 'The annual request must keep the approved 1.5% tax policy if the control is unavailable.')
 
 assert.match(picker, /moveShopPickerToPortal/, 'Shop picker must escape clipping containers when opened.')
 assert.match(picker, /positionShopPickerPanel/, 'Shop picker must stay aligned with its trigger.')

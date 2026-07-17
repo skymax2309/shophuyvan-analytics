@@ -13,6 +13,10 @@ function monthlyMoney(value) {
   return `${Math.round(amount).toLocaleString('vi-VN')} đ`
 }
 
+function monthlyAdsMoney(value) {
+  return value === null || value === undefined ? 'Chưa đồng bộ ADS' : monthlyMoney(value)
+}
+
 function monthlyShort(value) {
   if (value === null || value === undefined) return 'Chưa có dữ liệu'
   const amount = Number(value)
@@ -63,8 +67,8 @@ function renderMonthlyKpis(container, result, year) {
   </div>`
 }
 
-function tableNumber(value, extra = '') {
-  return `<td class="profit-monthly-number ${extra}">${monthlyEscape(monthlyMoney(value))}</td>`
+function tableNumber(value, extra = '', formatter = monthlyMoney) {
+  return `<td class="profit-monthly-number ${extra}">${monthlyEscape(formatter(value))}</td>`
 }
 
 function renderMonthlyTable(container, rows) {
@@ -75,12 +79,12 @@ function renderMonthlyTable(container, rows) {
   container.innerHTML = rows.map(row => `<tr>
     <td><b>${monthlyEscape(row.month || 'Đối soát kỳ')}</b></td>
     <td><div class="monthly-platform">${monthlyEscape(row.platform)}</div><div class="monthly-shop">${monthlyEscape(row.shop)}</div></td>
-    ${tableNumber(row.revenue)}${tableNumber(row.payout)}${tableNumber(row.marketplaceFee, 'danger')}${tableNumber(row.ads, 'danger')}${tableNumber(row.refund, 'danger')}${tableNumber(row.cogs)}${tableNumber(row.operationCost)}${tableNumber(row.tax)}${tableNumber(row.netProfit, row.netProfit !== null && row.netProfit !== undefined && row.netProfit >= 0 ? 'profit-pos' : 'profit-neg')}
+    ${tableNumber(row.revenue)}${tableNumber(row.payout)}${tableNumber(row.marketplaceFee, 'danger')}${tableNumber(row.ads, 'danger', monthlyAdsMoney)}${tableNumber(row.refund, 'danger')}${tableNumber(row.cogs)}${tableNumber(row.operationCost)}${tableNumber(row.tax)}${tableNumber(row.netProfit, row.netProfit !== null && row.netProfit !== undefined && row.netProfit >= 0 ? 'profit-pos' : 'profit-neg')}
   </tr>`).join('')
 }
 
-function monthlyMobileMetric(label, value, tone = '') {
-  return `<div class="profit-monthly-card-metric ${tone}"><span>${monthlyEscape(label)}</span><strong>${monthlyEscape(monthlyMoney(value))}</strong></div>`
+function monthlyMobileMetric(label, value, tone = '', formatter = monthlyMoney) {
+  return `<div class="profit-monthly-card-metric ${tone}"><span>${monthlyEscape(label)}</span><strong>${monthlyEscape(formatter(value))}</strong></div>`
 }
 
 // NEO: Cùng một annual Finance Core row được hiển thị ở bảng và mobile; UI không tự tính lại giá vốn, ADS hay lợi nhuận.
@@ -104,7 +108,7 @@ function renderMonthlyMobileCards(container, rows, emptyMessage = 'Chưa có d�
         ${monthlyMobileMetric('Doanh thu chốt', row.revenue, 'is-revenue')}
         ${monthlyMobileMetric('Tiền sàn trả', row.payout)}
         ${monthlyMobileMetric('Khấu trừ sàn', row.marketplaceFee, 'is-deduction')}
-        ${monthlyMobileMetric('ADS', row.ads, 'is-deduction')}
+        ${monthlyMobileMetric('ADS', row.ads, 'is-deduction', monthlyAdsMoney)}
         ${monthlyMobileMetric('Hoàn / refund', row.refund, 'is-deduction')}
         ${monthlyMobileMetric('Giá vốn', row.cogs)}
         ${monthlyMobileMetric('Vận hành', row.operationCost)}
@@ -119,12 +123,17 @@ function renderMonthlyCharts(rows) {
   const byMonth = new Map()
   for (const row of rows) {
     if (!row.month) continue
-    const group = byMonth.get(row.month) || { revenue: 0, deduction: 0, payout: 0, netProfit: 0, hasNetProfit: false }
+    const group = byMonth.get(row.month) || { revenue: 0, deduction: 0, payout: 0, netProfit: 0, hasNetProfit: false, hasAdsGap: false }
     group.revenue += Number(row.revenue || 0)
-    group.deduction += Number(row.marketplaceFee || 0) + Number(row.ads || 0)
+    group.deduction += Number(row.marketplaceFee || 0)
+    if (row.ads === null || row.ads === undefined) group.hasAdsGap = true
+    else group.deduction += Number(row.ads)
     group.payout += Number(row.payout || 0)
     if (row.netProfit !== null && row.netProfit !== undefined) { group.netProfit += Number(row.netProfit); group.hasNetProfit = true }
     byMonth.set(row.month, group)
+  }
+  for (const group of byMonth.values()) {
+    if (group.hasAdsGap) group.deduction = null
   }
   const months = [...byMonth.keys()].sort()
   if (typeof makeChart !== 'function') return
@@ -144,7 +153,7 @@ window.loadMonthly = async function () {
   const cards = document.getElementById('monthlySettlementCards')
   const year = monthlyEnsureYearRange()
   const channel = document.getElementById('financeChannel')?.value || 'marketplace'
-  const taxPolicy = document.getElementById('financeTaxPolicy')?.value || 'none'
+  const taxPolicy = document.getElementById('financeTaxPolicy')?.value || 'revenue_1_5'
   const params = new URLSearchParams({ from: `${year}-01-01`, to: `${year}-12-31`, channel, tax_policy: taxPolicy })
   monthlyClean(document.getElementById('filterShop')?.value).split(',').filter(Boolean).forEach(shop => params.append('shop', shop.trim()))
   try {

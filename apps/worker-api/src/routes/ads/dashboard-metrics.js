@@ -1,3 +1,6 @@
+import { dedupeCampaignSnapshotRows } from '../../core/ads/campaign-snapshot-core.js'
+export { aggregateCampaignRows, isShopLevelAdsSnapshot, shopLevelSnapshotRank } from '../../core/ads/campaign-snapshot-core.js'
+
 export function cleanText(value) {
   return String(value ?? '').replace(/\u00a0/g, ' ').trim()
 }
@@ -129,51 +132,6 @@ export function enrichCampaignMetric(row) {
     status: row.status || scoreAds({ ads_spend: spend, revenue }),
     source: 'ads_api_campaign_snapshots'
   }
-}
-
-export function isShopLevelAdsSnapshot(row) {
-  const campaignId = cleanText(row.campaign_id)
-  const campaignType = cleanText(row.campaign_type).toLowerCase()
-  return campaignId.startsWith('all_cpc_ads_hourly:') ||
-    campaignId.startsWith('all_cpc_ads_daily:') ||
-    campaignType.includes('shop_level_cpc_hourly') ||
-    campaignType.includes('shop_level_cpc_daily')
-}
-
-export function shopLevelSnapshotRank(row) {
-  const updatedTime = Date.parse(cleanText(row.updated_at)) || 0
-  const campaignId = cleanText(row.campaign_id)
-  const campaignType = cleanText(row.campaign_type).toLowerCase()
-  const sourceRank = campaignId.startsWith('all_cpc_ads_daily:') || campaignType.includes('shop_level_cpc_daily') ? 2 : 1
-  return { updatedTime, sourceRank }
-}
-
-export function aggregateCampaignRows(campaigns) {
-  const groups = new Map()
-  for (const row of campaigns || []) {
-    const key = [
-      cleanText(row.platform).toLowerCase(),
-      cleanText(row.shop).toLowerCase(),
-      cleanText(row.snapshot_date)
-    ].join('|')
-    if (!groups.has(key)) groups.set(key, [])
-    groups.get(key).push(row)
-  }
-  const rows = []
-  for (const group of groups.values()) {
-    const shopLevel = group.filter(isShopLevelAdsSnapshot)
-    if (!shopLevel.length) {
-      rows.push(...group)
-      continue
-    }
-    shopLevel.sort((a, b) => {
-      const rankA = shopLevelSnapshotRank(a)
-      const rankB = shopLevelSnapshotRank(b)
-      return rankB.updatedTime - rankA.updatedTime || rankB.sourceRank - rankA.sourceRank
-    })
-    rows.push(shopLevel[0])
-  }
-  return rows
 }
 
 export async function listAdsShops(env) {
@@ -430,19 +388,8 @@ export async function loadCampaignSnapshots(env, url) {
     LIMIT ${safeLimit}
   `).bind(...filter.params).all()
 
-  const seen = new Set()
   const rows = []
-  for (const row of results || []) {
-    const key = [
-      cleanText(row.platform).toLowerCase(),
-      cleanText(row.shop),
-      cleanText(row.snapshot_date),
-      cleanText(row.campaign_id),
-      cleanText(row.product_sku),
-      cleanText(row.product_name)
-    ].join('|')
-    if (seen.has(key)) continue
-    seen.add(key)
+  for (const row of dedupeCampaignSnapshotRows(results || [])) {
     const metric = enrichCampaignMetric(row)
     if (safeNumber(metric.ads_spend) <= 0) continue
     rows.push(metric)

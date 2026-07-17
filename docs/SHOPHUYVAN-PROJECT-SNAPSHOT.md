@@ -43,9 +43,14 @@ Marketplace / import / browser helper / manual input
   `apps/fe/js/dashboard/monthly.js`. The UI must not recompute COGS, ADS,
   operating cost, tax, or profit.
 - Marketplace annual revenue uses reconciliation reports; Shopee is
-  `gross - refund`. COGS and allocated ADS use `order_analytics`, and
-  independent operating cost uses `orders_v2`. `0` remains observed zero;
-  missing source remains `null`.
+  `gross - refund`. COGS uses `order_analytics`; ADS uses only canonical
+  campaign snapshots; operating cost combines settlement-safe observed
+  PiShip/operation/labor with the canonical `custom_%` Cost Setting allocation
+  for salary, rent, utilities, and per-order packaging. `0` remains observed
+  zero; a shop-month without an ADS snapshot remains `null`.
+- The approved annual tax default is `1.5% of reconciled revenue`. The filter
+  sends `tax_policy=revenue_1_5` to Finance Core; the browser never calculates
+  the tax. The operator may explicitly choose no tax for an exception report.
 - Profit Dashboard annual table owner is
   `apps/fe/pages/profit-dashboard.html` plus the scoped Profit CSS files. The
   shop selector is `apps/fe/js/components/ShopTreePicker.js`: open state is a
