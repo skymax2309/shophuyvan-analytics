@@ -1,6 +1,6 @@
 # ShopHuyVan Project Snapshot
 
-Cap nhat: `2026-07-11`
+Cap nhat: `2026-07-17`
 
 ## 1. Muc dich
 
@@ -35,6 +35,24 @@ Marketplace / import / browser helper / manual input
 - Order workflow audit rows are not a business source of truth for UI; they are diagnostic/audit evidence.
 - As of 2026-07-09, no-change status reconciliation must not write `order_workflow_mutation_audit` unless a caller explicitly opts in with `auditNoChange: true`.
 - Existing old `skipped_no_change` rows are not deleted by the fix. Any shrink phase must use snapshot/backup, dry-run, max-500-row batches, readback, and explicit operator confirmation.
+
+## 3B. Finance Annual Report Snapshot
+
+- Annual Finance owner is `apps/worker-api/src/core/finance/annual-summary-core.js`;
+  dashboard path is `GET /api/finance/annual-summary` then
+  `apps/fe/js/dashboard/monthly.js`. The UI must not recompute COGS, ADS,
+  operating cost, tax, or profit.
+- Marketplace annual revenue uses reconciliation reports; Shopee is
+  `gross - refund`. COGS and allocated ADS use `order_analytics`, and
+  independent operating cost uses `orders_v2`. `0` remains observed zero;
+  missing source remains `null`.
+- Profit Dashboard annual table owner is
+  `apps/fe/pages/profit-dashboard.html` plus the scoped Profit CSS files. The
+  shop selector is `apps/fe/js/components/ShopTreePicker.js`: open state is a
+  fixed portal so it cannot be clipped by the filter container.
+- Default KPI channel is reconciled marketplace revenue. `Bán Ngoài Sàn` is a
+  separate channel; it joins the KPI only when the operator selects `Tất cả
+  kênh`.
 
 ## 4. Main Runtime Owners
 

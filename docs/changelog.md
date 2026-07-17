@@ -1,5 +1,33 @@
 # ShopHuyVan Changelog
 
+## 2026-07-17 - Profit Dashboard annual Finance and shop picker repair
+
+- Redeployed Main Worker `huyvan-worker-api` version
+  `c1174913-6b98-4044-9805-48e978918867`, bringing the already-correct annual
+  Finance Core expense projection into production. The source remains
+  `annual-summary-core.js`: reconciled marketplace reports provide revenue,
+  `order_analytics` provides COGS/allocated ADS, and `orders_v2` provides only
+  independent operating cost.
+- Updated Profit Dashboard annual UI: a fixed-width, bounded-scroll desktop
+  table keeps the header aligned with values; `Giá vốn` now renders the
+  Finance `row.cogs` field directly; mobile/tablet renders the same rows as
+  cards instead of forcing a clipped wide table.
+- Updated `ShopTreePicker.js` to portal the open selector to the document body
+  with fixed positioning, retaining staged selection and the existing
+  `filterPlatform/filterShop` contract. This removes clipping from the filter
+  panel without adding a second shop-data source.
+- Deployed static Worker `shophuyvan-analytics` version
+  `c5db4639-f7f7-48e3-b613-80216c5114c8`. Live asset readback confirmed the
+  new page markup, picker logic, annual row renderer, and CSS assets.
+- Verification passed: `node scripts/test-profit-dashboard-annual-ui.mjs`,
+  `node scripts/test-annual-finance-expense-core.mjs`, UI guard, JS syntax,
+  scoped mojibake scan, diff check, Worker dry-run, Worker deploy, static
+  deploy, and read-only production D1 expense readback.
+- Authenticated desktop/tablet/mobile interaction remains pending because the
+  available browser sessions redirect to the internal login page. No login,
+  credentials, marketplace action, automation, D1 cleanup, or resource
+  deletion was performed.
+
 ## 2026-07-09 - Public storefront PDP media dedupe
 
 - Fixed Product/Warehouse Core public catalog media grouping in `apps/worker-api/src/core/products/public-site-catalog-core.js`.

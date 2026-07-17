@@ -1,11 +1,45 @@
 # PROJECT CURRENT STATE
 
-Cap nhat: `2026-07-16`
+Cap nhat: `2026-07-17`
 
 File nay chi giu trang thai dang song. Lich su chi tiet nam trong
 `docs/changelog.md` va `docs/handoff/`.
 
 ## 1. Current Checkpoint
+
+- Profit Dashboard annual Finance display and shop filter deployed on `2026-07-17`:
+  - Finance owner remains `apps/worker-api/src/core/finance/annual-summary-core.js`.
+    The dashboard continues to render its annual rows from
+    `GET /api/finance/annual-summary`; it does not calculate or substitute
+    COGS, ADS, operating cost, or profit in the browser. Shopee revenue remains
+    `gross - refund`; the optional 1.5% tax is only applied when the operator
+    selects it.
+  - The Worker was redeployed as `c1174913-6b98-4044-9805-48e978918867`, fixing
+    the production-version skew that left the existing Finance COGS/ADS rows
+    invisible in the annual view. Read-only remote D1 verification for 2026-06
+    confirms actual COGS and allocated ADS for Lazada, all listed Shopee shops,
+    and TikTok `0909128999`; no cost was fabricated in the UI.
+  - `ShopTreePicker.js` now moves the open picker to a fixed portal, retains
+    staged selections, positions it beside its trigger on desktop, and uses a
+    bottom sheet on small screens. This prevents the parent filter panel from
+    clipping the header, search, list, and Apply action.
+  - The annual report table now owns fixed column widths and a bounded scroll
+    container, so headers and amount cells stay in the same column. On mobile
+    and tablet it renders the same Finance rows as operator cards, including
+    the direct `row.cogs` value under `Giá vốn`.
+  - Static deployment is `c5db4639-f7f7-48e3-b613-80216c5114c8`. Production
+    static readback confirms the new page markup, portal picker, annual mobile
+    renderer, COGS field, and CSS assets are all live. Local checks pass:
+    `test-profit-dashboard-annual-ui`,
+    `test-annual-finance-expense-core`, `test-ui-design-system-guard`, JS
+    syntax, mojibake scan, and diff check.
+  - Authenticated interaction verification remains open: both available
+    browser sessions redirect to the internal login page, so no browser
+    credential/session was altered. Desktop `1366x900`, tablet `820x1180`,
+    and mobile `390x844` interaction checks must be repeated after a valid
+    ShopHuyVan admin login is available.
+  - Marketplace endpoint/permission/fallback: none changed; no marketplace
+    write, automation, D1 cleanup, or fallback source was used.
 
 - Finance annual expense visibility corrected and deployed on `2026-07-16`:
   - `annual-summary-core.js` remains the only annual Finance read-model owner.

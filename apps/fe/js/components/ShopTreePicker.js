@@ -35,6 +35,56 @@ function shopPickerElements() {
   }
 }
 
+function shopPickerPortalHost() {
+  return document.body
+}
+
+function clearShopPickerPosition(panel) {
+  ;['left', 'top', 'bottom', 'width'].forEach(property => panel.style.removeProperty(property))
+}
+
+function moveShopPickerToPortal() {
+  const { panel } = shopPickerElements()
+  const host = shopPickerPortalHost()
+  if (!panel || !host) return
+  if (panel.parentElement !== host) host.appendChild(panel)
+  panel.classList.add('is-portal')
+}
+
+function restoreShopPickerFromPortal() {
+  const { panel } = shopPickerElements()
+  const host = document.getElementById('shopPickerWrap')
+  if (!panel || !host) return
+  panel.classList.remove('is-portal')
+  clearShopPickerPosition(panel)
+  if (panel.parentElement !== host) host.appendChild(panel)
+}
+
+function positionShopPickerPanel() {
+  const { input, panel } = shopPickerElements()
+  if (!input || !panel || !panel.classList.contains('open')) return
+  if (window.matchMedia('(max-width: 900px)').matches) {
+    clearShopPickerPosition(panel)
+    return
+  }
+  const gap = 8
+  const margin = 12
+  const inputRect = input.getBoundingClientRect()
+  const maxWidth = Math.max(280, window.innerWidth - margin * 2)
+  const panelWidth = Math.min(Math.max(inputRect.width, 280), Math.min(380, maxWidth))
+  panel.style.width = `${Math.round(panelWidth)}px`
+  const panelHeight = panel.getBoundingClientRect().height
+  const below = window.innerHeight - inputRect.bottom - gap - margin
+  const above = inputRect.top - gap - margin
+  const shouldOpenAbove = panelHeight > below && above > below
+  const top = shouldOpenAbove
+    ? Math.max(margin, inputRect.top - gap - panelHeight)
+    : Math.min(inputRect.bottom + gap, window.innerHeight - panelHeight - margin)
+  const left = Math.min(Math.max(margin, inputRect.left), window.innerWidth - panelWidth - margin)
+  panel.style.left = `${Math.round(left)}px`
+  panel.style.top = `${Math.round(top)}px`
+}
+
 function listShopTreeKeys() {
   return shopTreeData.flatMap(group => group.shops.map(shop => shopSelectionKey(group.platform, shop)))
 }
@@ -63,7 +113,14 @@ function selectionLabel(selection = selectedShops) {
 function setShopPickerOpen(open) {
   const { input, panel } = shopPickerElements()
   if (!input || !panel) return
-  panel.classList.toggle('open', open)
+  if (open) {
+    moveShopPickerToPortal()
+    panel.classList.add('open')
+    positionShopPickerPanel()
+  } else {
+    panel.classList.remove('open')
+    restoreShopPickerFromPortal()
+  }
   input.classList.toggle('active', open)
   input.setAttribute('aria-expanded', String(open))
 }
@@ -236,6 +293,7 @@ function renderShopPanel(searchValue = '') {
   footer.append(summary, reset, apply)
 
   panel.append(header, search, allToggle, list, footer)
+  if (panel.classList.contains('open')) window.requestAnimationFrame(positionShopPickerPanel)
 }
 
 function writeShopFilterInputs() {
@@ -292,6 +350,8 @@ function bindShopPicker() {
       input.focus()
     }
   })
+  window.addEventListener('resize', positionShopPickerPanel)
+  window.addEventListener('scroll', positionShopPickerPanel, true)
 }
 
 if (document.readyState === 'loading') {

@@ -64,7 +64,7 @@ function renderMonthlyKpis(container, result, year) {
 }
 
 function tableNumber(value, extra = '') {
-  return `<td class="num ${extra}">${monthlyEscape(monthlyMoney(value))}</td>`
+  return `<td class="profit-monthly-number ${extra}">${monthlyEscape(monthlyMoney(value))}</td>`
 }
 
 function renderMonthlyTable(container, rows) {
@@ -75,8 +75,44 @@ function renderMonthlyTable(container, rows) {
   container.innerHTML = rows.map(row => `<tr>
     <td><b>${monthlyEscape(row.month || 'Đối soát kỳ')}</b></td>
     <td><div class="monthly-platform">${monthlyEscape(row.platform)}</div><div class="monthly-shop">${monthlyEscape(row.shop)}</div></td>
-    ${tableNumber(row.revenue)}${tableNumber(row.payout)}${tableNumber(row.marketplaceFee, 'danger')}${tableNumber(row.ads, 'danger')}${tableNumber(row.refund, 'danger')}${tableNumber(row.cogs)}${tableNumber(row.operationCost)}${tableNumber(row.tax)}${tableNumber(row.netProfit, row.netProfit !== null && row.netProfit >= 0 ? 'profit-pos' : 'profit-neg')}
+    ${tableNumber(row.revenue)}${tableNumber(row.payout)}${tableNumber(row.marketplaceFee, 'danger')}${tableNumber(row.ads, 'danger')}${tableNumber(row.refund, 'danger')}${tableNumber(row.cogs)}${tableNumber(row.operationCost)}${tableNumber(row.tax)}${tableNumber(row.netProfit, row.netProfit !== null && row.netProfit !== undefined && row.netProfit >= 0 ? 'profit-pos' : 'profit-neg')}
   </tr>`).join('')
+}
+
+function monthlyMobileMetric(label, value, tone = '') {
+  return `<div class="profit-monthly-card-metric ${tone}"><span>${monthlyEscape(label)}</span><strong>${monthlyEscape(monthlyMoney(value))}</strong></div>`
+}
+
+// NEO: Cùng một annual Finance Core row được hiển thị ở bảng và mobile; UI không tự tính lại giá vốn, ADS hay lợi nhuận.
+function renderMonthlyMobileCards(container, rows, emptyMessage = 'Chưa có dữ liệu theo phạm vi đã chọn.') {
+  if (!container) return
+  if (!rows.length) {
+    container.innerHTML = `<p class="profit-monthly-card-state">${monthlyEscape(emptyMessage)}</p>`
+    return
+  }
+  container.innerHTML = rows.map(row => {
+    const netTone = row.netProfit !== null && row.netProfit !== undefined && row.netProfit >= 0 ? 'is-profit' : 'is-loss'
+    const platform = monthlyClean(row.platform) || 'Kênh chưa xác định'
+    const shop = monthlyClean(row.shop) || 'Chưa xác định shop'
+    const month = monthlyClean(row.month) || 'Đối soát kỳ'
+    return `<article class="profit-monthly-card">
+      <header class="profit-monthly-card-header">
+        <strong>${monthlyEscape(month)}</strong>
+        <div><b>${monthlyEscape(platform)}</b><span>${monthlyEscape(shop)}</span></div>
+      </header>
+      <div class="profit-monthly-card-metrics">
+        ${monthlyMobileMetric('Doanh thu chốt', row.revenue, 'is-revenue')}
+        ${monthlyMobileMetric('Tiền sàn trả', row.payout)}
+        ${monthlyMobileMetric('Khấu trừ sàn', row.marketplaceFee, 'is-deduction')}
+        ${monthlyMobileMetric('ADS', row.ads, 'is-deduction')}
+        ${monthlyMobileMetric('Hoàn / refund', row.refund, 'is-deduction')}
+        ${monthlyMobileMetric('Giá vốn', row.cogs)}
+        ${monthlyMobileMetric('Vận hành', row.operationCost)}
+        ${monthlyMobileMetric('Thuế', row.tax)}
+        ${monthlyMobileMetric('Lãi bỏ túi', row.netProfit, netTone)}
+      </div>
+    </article>`
+  }).join('')
 }
 
 function renderMonthlyCharts(rows) {
@@ -105,6 +141,7 @@ function renderMonthlyCharts(rows) {
 window.loadMonthly = async function () {
   const kpis = document.getElementById('kpiGridMonthly')
   const table = document.getElementById('tableMonthlySettlement')
+  const cards = document.getElementById('monthlySettlementCards')
   const year = monthlyEnsureYearRange()
   const channel = document.getElementById('financeChannel')?.value || 'marketplace'
   const taxPolicy = document.getElementById('financeTaxPolicy')?.value || 'none'
@@ -115,11 +152,14 @@ window.loadMonthly = async function () {
     const response = await fetch(`${API}/api/finance/annual-summary?${params.toString()}`)
     const result = await response.json()
     if (!response.ok || result.status !== 'ok') throw new Error(result.message || 'Không tải được dữ liệu đối soát.')
+    const rows = Array.isArray(result.rows) ? result.rows : []
     renderMonthlyKpis(kpis, result, year)
-    renderMonthlyTable(table, Array.isArray(result.rows) ? result.rows : [])
-    renderMonthlyCharts(Array.isArray(result.rows) ? result.rows : [])
+    renderMonthlyTable(table, rows)
+    renderMonthlyMobileCards(cards, rows)
+    renderMonthlyCharts(rows)
   } catch (error) {
     if (kpis) kpis.innerHTML = `<div class="monthly-empty error">${monthlyEscape(error.message || 'Không tải được doanh thu năm.')}</div>`
     if (table) table.innerHTML = '<tr><td colspan="11" class="monthly-empty-cell">Không tải được dữ liệu đối soát.</td></tr>'
+    renderMonthlyMobileCards(cards, [], 'Không tải được dữ liệu đối soát.')
   }
 }

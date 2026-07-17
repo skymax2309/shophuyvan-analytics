@@ -51,10 +51,15 @@ html {
   flex: 1 1 100%;
 }
 
-.shv-profit-workspace-page .shop-picker-panel {
-  width: 100%;
+.shv-profit-workspace-page .shop-picker-panel.is-portal {
+  top: auto !important;
+  right: 12px;
+  bottom: 12px;
+  left: 12px !important;
+  width: auto !important;
+  min-width: 0;
   max-width: none;
-  max-height: 360px;
+  max-height: min(560px, calc(100vh - 24px));
 }
 
 .shv-profit-workspace-page .col2,
@@ -147,6 +152,116 @@ html {
 
 .shv-profit-workspace-page #tab-monthly .table-card {
   overflow-x: auto;
+}
+
+.shv-profit-workspace-page #tab-monthly .profit-monthly-summary-card {
+  overflow: hidden;
+}
+
+.shv-profit-workspace-page .profit-monthly-table-wrap {
+  display: none;
+}
+
+.shv-profit-workspace-page .profit-monthly-card-list {
+  display: grid;
+  gap: 10px;
+}
+
+.shv-profit-workspace-page .profit-monthly-card-state {
+  margin: 0;
+  padding: 18px 12px;
+  color: var(--shv-ws-muted);
+  text-align: center;
+}
+
+.shv-profit-workspace-page .profit-monthly-card {
+  border: 1px solid rgba(148, 163, 184, 0.14);
+  border-radius: 10px;
+  background: rgba(15, 23, 42, 0.48);
+  overflow: hidden;
+}
+
+.shv-profit-workspace-page .profit-monthly-card-header {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 12px;
+  border-bottom: 1px solid rgba(148, 163, 184, 0.12);
+}
+
+.shv-profit-workspace-page .profit-monthly-card-header > strong {
+  color: #bfdbfe;
+  font-variant-numeric: tabular-nums;
+}
+
+.shv-profit-workspace-page .profit-monthly-card-header div {
+  min-width: 0;
+  text-align: right;
+}
+
+.shv-profit-workspace-page .profit-monthly-card-header b,
+.shv-profit-workspace-page .profit-monthly-card-header span {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.shv-profit-workspace-page .profit-monthly-card-header b {
+  color: #bfdbfe;
+}
+
+.shv-profit-workspace-page .profit-monthly-card-header span {
+  margin-top: 2px;
+  color: var(--shv-ws-muted);
+  font-size: 11px;
+}
+
+.shv-profit-workspace-page .profit-monthly-card-metrics {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+
+.shv-profit-workspace-page .profit-monthly-card-metric {
+  display: grid;
+  gap: 3px;
+  min-width: 0;
+  padding: 10px 12px;
+  border-right: 1px solid rgba(148, 163, 184, 0.1);
+  border-bottom: 1px solid rgba(148, 163, 184, 0.1);
+}
+
+.shv-profit-workspace-page .profit-monthly-card-metric:nth-child(2n) {
+  border-right: 0;
+}
+
+.shv-profit-workspace-page .profit-monthly-card-metric:last-child {
+  grid-column: 1 / -1;
+  border-bottom: 0;
+}
+
+.shv-profit-workspace-page .profit-monthly-card-metric span {
+  color: var(--shv-ws-muted);
+  font-size: 11px;
+}
+
+.shv-profit-workspace-page .profit-monthly-card-metric strong {
+  overflow-wrap: anywhere;
+  color: var(--shv-ws-text);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  text-align: right;
+}
+
+.shv-profit-workspace-page .profit-monthly-card-metric.is-revenue strong,
+.shv-profit-workspace-page .profit-monthly-card-metric.is-profit strong {
+  color: #6ee7b7;
+}
+
+.shv-profit-workspace-page .profit-monthly-card-metric.is-deduction strong,
+.shv-profit-workspace-page .profit-monthly-card-metric.is-loss strong {
+  color: #fda4af;
 }
 
 .shv-profit-workspace-page :is(.table-card, .profit-table-scroll-card, .income-detail-table-wrap, .netprofit-table-wrap) {

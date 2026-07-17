@@ -52,7 +52,7 @@ function initProfitCompactControls() {
 
   document.addEventListener("click", (event) => {
     if (!event.target.closest("[data-profit-actions-menu]")) setProfitActionsOpen(false)
-    if (!event.target.closest(".profit-filter-bar")) closeAdvancedFilter()
+    if (!event.target.closest(".profit-filter-bar") && !event.target.closest("#shopPickerPanel")) closeAdvancedFilter()
   })
 
   document.addEventListener("keydown", (event) => {
@@ -174,14 +174,12 @@ document.addEventListener("click", (event) => {
   }
   const drpPanel = document.getElementById("drpPanel")
   const drpInput = document.getElementById("drpInput")
-  const shopWrap = document.getElementById("shopPickerWrap")
+  const shopInput = document.getElementById("shopPickerInput")
+  const shopPanel = document.getElementById("shopPickerPanel")
   const drpOpen = drpPanel && drpPanel.classList.contains("open")
 
   if (drpOpen && !drpPanel.contains(event.target) && !drpInput.contains(event.target)) closeDRP()
-  if (shopWrap && !shopWrap.contains(event.target)) {
-    const panel = document.getElementById("shopPickerPanel")
-    if (panel && panel.classList.contains("open")) closeShopPicker()
-  }
+  if (shopPanel && shopPanel.classList.contains("open") && !shopPanel.contains(event.target) && !shopInput?.contains(event.target)) closeShopPicker()
 })
 
 async function loadProducts() {
