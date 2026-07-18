@@ -7,6 +7,40 @@ File nay chi giu trang thai dang song. Lich su chi tiet nam trong
 
 ## 1. Current Checkpoint
 
+- Order Core repair deployed on `2026-07-18` for an OMS/Finance count mismatch:
+  - Owner is `apps/worker-api/src/core/orders/status-mutation-core.js` and the
+    historical repair route is `POST /api/orders/normalize-workflow-status`.
+    A valid TikTok `PENDING` row with an empty stored `orders_v2.order_type`
+    was read as `normal` but not written back, so Finance Analytics (which
+    correctly filters stored `order_type = 'normal'`) omitted it.
+  - The Core now compares the raw stored type separately from the calculated
+    business type. It derives `cancel`/`return` from the workflow first and
+    only persists `normal` for non-cancel/non-return statuses. No Dashboard or
+    Profit UI calculation changed. Regression coverage is
+    `scripts/test-order-workflow-type-normalization.mjs`.
+  - Focused test and full Worker suite pass. Main Worker deployment is
+    `e98a00a9-75de-4d33-9461-f74467aaec61`. Before deployment, the scoped
+    Core dry-run reproduced the defect (`would_update=0` for TikTok order
+    `585075858168383256`). After deployment, both affected valid TikTok rows
+    (`585075858168383256`, `585078441005647310`) returned `would_update=1`;
+    the cancelled row remained unchanged. The two repair writes and the
+    day-scoped Finance Analytics rebuild completed through Core routes only
+    (`20` analytics rows saved; `sync_payment=false`). A second dry-run is
+    idempotent (`would_update=0`).
+  - Live `dashboard` and `profit-by-day` readback for `2026-07-18` now agree
+    on `20` valid orders; current same-day source data has grown from the
+    screenshot-time `3` valid / `1` cancelled to `20` valid / `4` cancelled.
+    No UI calculation, marketplace action, payment synchronization, inventory
+    movement, or resource deletion was performed.
+  - Required Claude Core review used visible ImageFlow route
+    `/api/open-provider-runtime`, account `account_16`, CDP `9516`, bundle
+    `E:\shophuyvan-runtime\claude-review-bundles\20260718-order-type-normalization-brief.txt`,
+    no screenshot (backend-only scope), and response artifact
+    `E:\shophuyvan-runtime\claude-review\20260718-order-type-normalization-response.md`.
+    A fresh Chrome verification tab reaches the internal login screen, so
+    protected desktop/tablet/mobile click-flow verification remains blocked
+    without an active admin session; no login state was changed.
+
 - Annual Finance ADS and operation-cost correction deployed on `2026-07-18`
   (supersedes the 2026-07-17 annual ADS fallback note):
   - Finance owner remains

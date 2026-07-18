@@ -31,6 +31,14 @@ function currentWorkflowState(row = {}) {
   }
 }
 
+export function shouldPersistNormalizedOrderType(row = {}, nextOrderType = '') {
+  // `currentWorkflowState` có fallback `normal` cho nghiệp vụ, nhưng write Core
+  // phải nhìn giá trị đang lưu thật để sửa lịch sử bị trống mà không bỏ qua update.
+  const storedOrderType = cleanText(row.order_type).toLowerCase()
+  const normalizedNextOrderType = cleanText(nextOrderType).toLowerCase()
+  return Boolean(normalizedNextOrderType) && storedOrderType !== normalizedNextOrderType
+}
+
 export function normalizeRequestedWorkflowChange(requested = {}) {
   const hasOms = hasOwn(requested, 'oms_status') && cleanText(requested.oms_status)
   const hasShipping = hasOwn(requested, 'shipping_status') && cleanText(requested.shipping_status)
@@ -326,7 +334,7 @@ export async function mutateOrderWorkflowState(env, options = {}) {
     setClauses.push('shipping_status = ?')
     bindValues.push(next.shipping_status)
   }
-  if (statusRequested && next.order_type !== before.order_type) {
+  if (statusRequested && shouldPersistNormalizedOrderType(row, next.order_type)) {
     setClauses.push('order_type = ?')
     bindValues.push(next.order_type)
   }

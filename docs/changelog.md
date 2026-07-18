@@ -1,5 +1,21 @@
 # ShopHuyVan Changelog
 
+## 2026-07-18 - Order Core persists normalized valid-order type
+
+- Fixed the Core write-suppression defect where a stored blank
+  `orders_v2.order_type` was treated as `normal` for comparison, then skipped
+  instead of being persisted. This caused the valid-order KPI and Finance
+  Analytics to disagree for TikTok `PENDING` orders.
+- The repair is status-aware: cancellation and return signals derive
+  `cancel`/`return` before the normal fallback. It does not change dashboard
+  calculations, marketplace status, inventory, revenue, or Finance formulas.
+- Added `scripts/test-order-workflow-type-normalization.mjs` to the Worker test
+  suite. Focused regression and the full `npm test` suite pass. Main Worker
+  `e98a00a9-75de-4d33-9461-f74467aaec61` is deployed; the two affected TikTok
+  orders were repaired through the Core route and the `2026-07-18` Finance
+  Analytics rebuild now returns `20` valid orders consistently in both
+  Dashboard and Profit-by-day read-models.
+
 ## 2026-07-18 - Annual Finance ADS and operation-cost correction
 
 - Finance Core now marks annual ADS by coverage: a complete daily campaign

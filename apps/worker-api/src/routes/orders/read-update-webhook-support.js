@@ -5,7 +5,7 @@ import { buildOrderTransportSummary, ensureOrderTransportColumns } from '../../c
 import { ensureExternalApiTables } from '../../core/external/schema-core.js'
 import { externalOrderStatusWebhookPayload } from '../../core/external/order-core.js'
 import { sendFacebookCrmWebhook } from '../../core/external/webhook-core.js'
-import { mutateOrderWorkflowState } from '../../core/orders/status-mutation-core.js'
+import { mutateOrderWorkflowState, shouldPersistNormalizedOrderType } from '../../core/orders/status-mutation-core.js'
 import { actualCarrierSql, ensureOrderFeeDetailsReadTable, feeRawNumberSql, loadOrderFeePhase1Context } from './cost-resolution.js'
 import { refreshInventoryMovementsForOrders } from './export-cost-stock.js'
 import { cleanOrderText, normalizeImportedWorkflowStatus, normalizeOmsStatusPair, normalizePlatform, orderTypeFromWorkflowStatus, keepHigherPendingProgress } from './status-workflow.js'
@@ -73,8 +73,9 @@ export async function normalizeOrderWorkflowStatuses(request, env, cors) {
     const nextOrderType = orderTypeFromWorkflowStatus(next, row.order_type)
     const currentOms = cleanOrderText(row.oms_status) || 'PENDING'
     const currentShipping = cleanOrderText(row.shipping_status)
-    const currentOrderType = cleanOrderText(row.order_type).toLowerCase() || 'normal'
-    if (currentOms === next.oms && currentShipping === next.shipping && currentOrderType === nextOrderType) continue
+    const currentOrderType = cleanOrderText(row.order_type).toLowerCase()
+    const orderTypeNeedsPersistence = shouldPersistNormalizedOrderType(row, nextOrderType)
+    if (currentOms === next.oms && currentShipping === next.shipping && !orderTypeNeedsPersistence) continue
     changes.push({
       order_id: row.order_id,
       from: { oms_status: currentOms, shipping_status: currentShipping, order_type: currentOrderType },
