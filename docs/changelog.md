@@ -1,5 +1,26 @@
 # ShopHuyVan Changelog
 
+## 2026-07-18 - OMS desktop table-cell regression hotfix
+
+- Repaired the OMS layout regression where desktop rows became abnormally tall
+  and body content no longer aligned beneath the seven table headers. The
+  cause was `display: grid` on outer `<td>` elements; that display type is now
+  limited to named inner stack divs, while desktop/tablet cells are explicitly
+  preserved as `table-cell`.
+- Renamed the outer time-cell hook to `oms-time-table-cell`, added
+  `oms-shipping-stack`, `oms-finance-stack`, and `oms-action-stack`, and kept
+  the existing mobile-card switch isolated at `<=767px`. Order/Core data,
+  financial values, status mapping, inventory, and marketplace actions were
+  not changed.
+- Extended `scripts/test-oms-order-list-layout.mjs` to prevent grid display
+  from returning to outer table cells. Focused contract, JS syntax, UI guard,
+  and computed-style regression checks pass. Static FE deployment is
+  `46a6c6c9-718f-4baf-8a9f-aaede5595aa5`; live static assets return `200`.
+- Claude reviewed the live screenshot and real code through the visible
+  runtime. The authenticated production browser check remains pending because
+  both available browser sessions redirect to internal login; no login state
+  was changed.
+
 ## 2026-07-18 - OMS compact workspace and order-detail drawer
 
 - Reduced OMS-only nested workspace padding from two 24px layers to a single

@@ -333,28 +333,34 @@ export function renderTable(omsCache) {
           </a>
         </div>` : ''}
       </td>
-      <td data-label="Thời gian" class="oms-time-cell">
+      <td data-label="Thời gian" class="oms-time-table-cell">
         ${renderOrderTimeCell(o)}
       </td>
       <td data-label="Vận chuyển" class="oms-shipping-cell">
-        <div class="oms-carrier-name">${renderCarrierName(o)}</div>
-        <div class="order-logistics-cell">
-          ${renderShippingStatus(o)}
-          ${logisticsBadgeHtml}
-          ${renderLabelStateMeta(o)}
+        <div class="oms-shipping-stack">
+          <div class="oms-carrier-name">${renderCarrierName(o)}</div>
+          <div class="order-logistics-cell">
+            ${renderShippingStatus(o)}
+            ${logisticsBadgeHtml}
+            ${renderLabelStateMeta(o)}
+          </div>
         </div>
       </td>
       <td data-label="Tổng quan tiền" class="oms-finance-cell">
-        <div class="revenue rev-positive">${fmt(revenue)}</div>
-        ${feeHtml}
-        <div class="revenue ${profit>=0?'s-green':'s-red'}">${fmt(profit)}</div>
-        <div style="font-size:10px;color:var(--muted);margin-top:2px;font-weight:700;">${escapeHtml(profitLabel)}</div>
-        <div class="oms-profit-label">${escapeHtml(profitLabel)}</div>
-        <div class="oms-cost-label">Vốn: ${fmt(o.cost_real || 0)}</div>
+        <div class="oms-finance-stack">
+          <div class="revenue rev-positive">${fmt(revenue)}</div>
+          ${feeHtml}
+          <div class="revenue ${profit>=0?'s-green':'s-red'}">${fmt(profit)}</div>
+          <div style="font-size:10px;color:var(--muted);margin-top:2px;font-weight:700;">${escapeHtml(profitLabel)}</div>
+          <div class="oms-profit-label">${escapeHtml(profitLabel)}</div>
+          <div class="oms-cost-label">Vốn: ${fmt(o.cost_real || 0)}</div>
+        </div>
       </td>
       <td data-label="Thao tác" class="oms-action-cell">
-        <button type="button" class="btn-oms-detail" data-oms-order-detail="${escapeHtml(o.order_id || '')}" aria-label="Xem chi tiết đơn ${escapeHtml(o.order_id || '')}">Chi tiết</button>
-        <button type="button" class="oms-chat-open-btn" data-open-customer-chat="${escapeHtml(o.order_id || '')}" title="Mở Chat/CSKH mới theo đơn hàng">Nhắn khách</button>
+        <div class="oms-action-stack">
+          <button type="button" class="btn-oms-detail" data-oms-order-detail="${escapeHtml(o.order_id || '')}" aria-label="Xem chi tiết đơn ${escapeHtml(o.order_id || '')}">Chi tiết</button>
+          <button type="button" class="oms-chat-open-btn" data-open-customer-chat="${escapeHtml(o.order_id || '')}" title="Mở Chat/CSKH mới theo đơn hàng">Nhắn khách</button>
+        </div>
       </td>
     </tr>`
   }).join('')

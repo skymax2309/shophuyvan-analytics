@@ -31,6 +31,7 @@ body.shv-oms-workspace-page .oms-order-tracking {
 }
 
 body.shv-oms-workspace-page .oms-order-cell,
+body.shv-oms-workspace-page .oms-time-table-cell,
 body.shv-oms-workspace-page .oms-shipping-cell,
 body.shv-oms-workspace-page .oms-finance-cell,
 body.shv-oms-workspace-page .oms-action-cell {
@@ -51,7 +52,7 @@ body.shv-oms-workspace-page .oms-order-tracking {
   white-space: nowrap;
 }
 
-body.shv-oms-workspace-page .oms-shipping-cell {
+body.shv-oms-workspace-page .oms-shipping-stack {
   display: grid;
   gap: 6px;
 }
@@ -67,7 +68,7 @@ body.shv-oms-workspace-page .oms-shipping-cell .order-logistics-cell {
   gap: 6px;
 }
 
-body.shv-oms-workspace-page .oms-finance-cell {
+body.shv-oms-workspace-page .oms-finance-stack {
   display: grid;
   gap: 4px;
 }
@@ -83,7 +84,7 @@ body.shv-oms-workspace-page .oms-cost-label {
   font-weight: 700;
 }
 
-body.shv-oms-workspace-page .oms-action-cell {
+body.shv-oms-workspace-page .oms-action-stack {
   display: grid;
   gap: 7px;
 }
@@ -105,6 +106,15 @@ body.shv-oms-workspace-page .btn-oms-detail:hover,
 body.shv-oms-workspace-page .btn-oms-detail:focus-visible {
   background: rgba(59, 130, 246, 0.26);
   outline: none;
+}
+
+@media (min-width: 768px) {
+  body.shv-oms-workspace-page .table-wrap tbody td.oms-time-table-cell,
+  body.shv-oms-workspace-page .table-wrap tbody td.oms-shipping-cell,
+  body.shv-oms-workspace-page .table-wrap tbody td.oms-finance-cell,
+  body.shv-oms-workspace-page .table-wrap tbody td.oms-action-cell {
+    display: table-cell;
+  }
 }
 
 @media (min-width: 768px) and (max-width: 1199px) {
@@ -165,10 +175,11 @@ body.shv-oms-workspace-page .btn-oms-detail:focus-visible {
   body.shv-oms-workspace-page .oms-select-cell { grid-area: select; align-self: start; }
   body.shv-oms-workspace-page .oms-item-cell { grid-area: item; }
   body.shv-oms-workspace-page .oms-order-cell { grid-area: order; }
-  body.shv-oms-workspace-page .oms-time-cell { grid-area: time; text-align: right; }
+  body.shv-oms-workspace-page .oms-time-table-cell { grid-area: time; text-align: right; }
   body.shv-oms-workspace-page .oms-shipping-cell { grid-area: shipping; }
   body.shv-oms-workspace-page .oms-finance-cell { grid-area: finance; }
-  body.shv-oms-workspace-page .oms-action-cell { grid-area: action; grid-template-columns: 1fr; }
+  body.shv-oms-workspace-page .oms-action-cell { grid-area: action; }
+  body.shv-oms-workspace-page .oms-action-stack { grid-template-columns: 1fr; }
 
   body.shv-oms-workspace-page .oms-item-cell .product-cell {
     width: 100%;

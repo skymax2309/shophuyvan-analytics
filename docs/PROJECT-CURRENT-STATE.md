@@ -7,6 +7,41 @@ File nay chi giu trang thai dang song. Lich su chi tiet nam trong
 
 ## 1. Current Checkpoint
 
+- OMS desktop table hotfix deployed on `2026-07-18`, Cloudflare static
+  version `46a6c6c9-718f-4baf-8a9f-aaede5595aa5`.
+  - A production screenshot exposed a regression in the previous OMS compact
+    layout: the table headers stayed horizontal but several body cells stacked
+    into a very tall row. The owner is UI layout only; no Order Core,
+    Finance Core, read-model field, API, status, inventory, or marketplace
+    action changed.
+  - Root cause: `.oms-time-cell`, `.oms-shipping-cell`,
+    `.oms-finance-cell`, and `.oms-action-cell` caused `display:grid` to be
+    applied to outer `<td>` elements at desktop widths, removing their table
+    semantics. The hotfix renames the outer time hook to
+    `oms-time-table-cell`, keeps all outer cells as `table-cell` at `>=768px`,
+    and moves vertical grids to `oms-shipping-stack`, `oms-finance-stack`, and
+    `oms-action-stack` inner divs. The existing `<=767px` card layout remains
+    the only breakpoint that changes table-cell display.
+  - Claude UI review used visible ImageFlow route
+    `/api/open-provider-runtime`, account `account_21`, CDP `9521`, real code
+    bundle `E:\shophuyvan-runtime\claude-review-bundles\20260718-oms-table-cell-regression-brief.txt`,
+    screenshot `C:\Users\Admin\AppData\Local\Temp\codex-clipboard-c9680d20-1c98-453c-8abb-4da061e4c34f.png`,
+    and response artifact
+    `E:\shophuyvan-runtime\claude-review\20260718-oms-table-cell-regression-response.md`.
+    Claude confirmed the display-type conflict and the wrapper-only repair.
+    The exact runtime was closed after its response was saved.
+  - Focused contract test, JS syntax checks, UI design-system smoke test, and
+    a computed-style regression check pass: at desktop the four affected outer
+    cells are `table-cell` while their inner stacks are `grid`; at mobile they
+    are `block` card sections. Production static readback returns `200` for
+    the OMS page, layout CSS, and renderer module and contains the new table
+    guard and wrapper selectors.
+  - Authenticated visual verification remains pending: both the in-app browser
+    and the required Chrome profile redirect this internal page to login. No
+    login state was changed. The current user-reported desktop screenshot is
+    the regression evidence; a logged-in production reload at desktop,
+    tablet, and mobile is still required before marking the UI fully passed.
+
 - OMS workspace compaction and order-detail drawer were deployed to static FE
   on `2026-07-18`, Cloudflare version
   `b4799751-3ea6-48e8-9d7b-199eb077bbd2`.
