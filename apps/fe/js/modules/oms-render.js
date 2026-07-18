@@ -16,7 +16,7 @@ import { renderOrderTimeCell } from './oms-order-time.js?v=oms-time-column-20260
 
 const OMS_BADGES_STORAGE_KEY = 'oms_last_good_badges'
 
-function escapeHtml(value) {
+export function escapeHtml(value) {
   return String(value ?? '').replace(/[&<>"']/g, ch => ({
     '&': '&amp;',
     '<': '&lt;',
@@ -84,7 +84,7 @@ function normalizeCarrierName(value) {
   return base
 }
 
-function renderCarrierName(o) {
+export function renderCarrierName(o) {
   const carrier = normalizeCarrierName(o.shipping_carrier || o.tracking_core_logistics_provider)
   if (carrier) return carrier
 
@@ -138,7 +138,7 @@ function renderFinanceSyncBadge(o = {}) {
   return `<span class="logistics-row-badge danger"${title}>Thiếu tài chính</span>`
 }
 
-function renderLabelStateMeta(o = {}) {
+export function renderLabelStateMeta(o = {}) {
   const status = String(o.label_status || '').trim()
   if (!status) return ''
   const labels = {
@@ -173,7 +173,7 @@ function hasTrackingSignal(o = {}) {
   )
 }
 
-function renderCustomerRiskBadge(o = {}) {
+export function renderCustomerRiskBadge(o = {}) {
   const level = String(o.customer_risk_level || '').toLowerCase()
   if (!['medium', 'high'].includes(level)) return ''
   const label = o.customer_risk_label || (level === 'high' ? 'Khách rủi ro cao' : 'Khách hay hoàn/không nhận')
@@ -192,7 +192,7 @@ function isReturnLogisticsOrder(o = {}, shippingUpper = '') {
   return o.order_type === 'return' || core === 'RETURN' || core === 'FAILED_DELIVERY' || fulfillment.includes('RETURN') || fulfillment.includes('FAILED_DELIVERY')
 }
 
-function renderOrderLogisticsActions(o, shippingUpper) {
+export function renderOrderLogisticsActions(o, shippingUpper) {
   const orderId = escapeHtml(o.order_id || '')
   const isReturn = isReturnLogisticsOrder(o, shippingUpper)
   const isBuyerCancel = shippingUpper === 'IN_CANCEL'
@@ -211,33 +211,9 @@ function renderOrderLogisticsActions(o, shippingUpper) {
 }
 
 export function renderTable(omsCache) {
-  if (!document.getElementById('mobile-card-style')) {
-    const style = document.createElement('style');
-    style.id = 'mobile-card-style';
-    style.innerHTML = `
-      @media (max-width: 900px) {
-        .table-wrap table { min-width: unset !important; width: 100%; display: block; }
-        .table-wrap thead { display: none; }
-        .table-wrap tbody, .table-wrap tr, .table-wrap td { display: block; width: 100%; }
-        .table-wrap tr { background: var(--surface2); margin-bottom: 16px; border-radius: 12px; padding: 12px 16px; border: 1px solid var(--border); position: relative; box-shadow: 0 4px 6px rgba(0,0,0,0.1); }
-        .table-wrap td { padding: 8px 0 !important; border-bottom: 1px dashed var(--border); display: flex; justify-content: space-between; align-items: center; text-align: right; }
-        .table-wrap td:last-child { border-bottom: none; }
-        .table-wrap td::before { content: attr(data-label); font-size: 11px; font-weight: 600; color: var(--muted); text-transform: uppercase; margin-right: auto; padding-right: 15px; text-align: left; }
-        
-        .table-wrap td:nth-child(1) { border-bottom: none; position: absolute; top: 12px; left: 12px; width: auto; padding: 0 !important; }
-        .table-wrap td:nth-child(1)::before { display: none; }
-        .table-wrap td:nth-child(2) { flex-direction: column; align-items: flex-start; margin-top: 25px; text-align: left; }
-        .table-wrap td:nth-child(2)::before { display: none; }
-        .product-cell { width: 100%; margin-bottom: 8px; background: rgba(0,0,0,0.2); padding: 8px; border-radius: 8px; }
-        .shop-cell { display: flex; flex-direction: column; align-items: flex-end; }
-      }
-    `;
-    document.head.appendChild(style);
-  }
-
   if (!omsCache.length) {
     document.getElementById('omsTable').innerHTML =
-      `<tr><td colspan="10"><div class="empty-state"><div class="icon">🔍</div><p>Không có đơn hàng nào</p></div></td></tr>`
+      `<tr><td colspan="7"><div class="empty-state"><div class="icon">🔍</div><p>Không có đơn hàng nào</p></div></td></tr>`
     syncOmsFeePopupAfterRender()
     return
   }
@@ -269,14 +245,6 @@ export function renderTable(omsCache) {
     const logisticsBadgeHtml = logisticsBadges.length
       ? `<div class="logistics-row-badges">${logisticsBadges.map(badge => `<span class="logistics-row-badge ${badge.cls}">${badge.label}</span>`).join('')}</div>`
       : ''
-    const logisticsActionHtml = renderOrderLogisticsActions(o, shippingUpper)
-
-    const typeHtml = {
-      normal: `<span class="type-normal">✓ Thành công</span>`,
-      cancel: `<span class="type-cancel">✗ Hủy</span>`,
-      return: `<span class="type-return">↩ Hoàn</span>`,
-    }[o.order_type] || `<span>${o.order_type}</span>`
-
     const items = o.items || []
     const totalQty = items.reduce((s, i) => s + (i.qty || 1), 0)
     
@@ -348,15 +316,16 @@ export function renderTable(omsCache) {
     ` : '';
 
     return `<tr class="${o.order_type==='cancel'?'':''}${o.order_type==='return'?'':''}${isRealtimeUpdated ? ' realtime-updated-row' : ''}" id="row-${o.order_id}">
-      <td data-label="Chọn"><input type="checkbox" class="oms-chk" data-id="${o.order_id}" onchange="onCheck()"></td>
-      <td data-label="Mặt hàng">
+      <td data-label="Chọn" class="oms-select-cell"><input type="checkbox" class="oms-chk" data-id="${o.order_id}" onchange="onCheck()"></td>
+      <td data-label="Mặt hàng" class="oms-item-cell">
         ${itemsHtml}
         ${items.length > 1 ? `<div style="font-size:11px; color:var(--accent); font-weight: 600; margin-top: 6px; padding-left: 4px;">Tổng cộng: ${totalQty} sản phẩm</div>` : ''}
       </td>
-      <td data-label="Mã đơn hàng">
+      <td data-label="Đơn hàng" class="oms-order-cell">
+        <div class="oms-order-platform">${pltHtml}</div>
         <div class="order-id">${o.order_id}<span class="order-id-copy" onclick="copyText('${o.order_id}')">⎘</span></div>
         ${isRealtimeUpdated ? `<div class="realtime-row-badge">Vừa cập nhật realtime</div>` : ''}
-        ${o.tracking_number ? `<div style="font-size:10px;color:var(--teal);margin-top:3px;font-family:'IBM Plex Mono',monospace">${o.tracking_number}</div>` : ''}
+        ${o.tracking_number ? `<div class="oms-order-tracking">${o.tracking_number}</div>` : ''}
         ${(o.label_valid === true && o.label_status === 'downloaded' && (o.shipping_label_url || o.label_file_path)) ? `
         <div style="margin-top: 6px;">
           <a href="${escapeHtml(o.shipping_label_url || `${API}/api/label/${o.order_id}.pdf`)}" target="_blank" style="font-size:10px; color:var(--blue); text-decoration:none; border: 1px solid var(--blue); padding: 2px 6px; border-radius: 4px; display:inline-flex; align-items:center; gap:3px; background: rgba(59,130,246,0.1);">
@@ -364,39 +333,28 @@ export function renderTable(omsCache) {
           </a>
         </div>` : ''}
       </td>
-      <td data-label="Sàn">${pltHtml}</td>
-      <td data-label="Thời gian">
+      <td data-label="Thời gian" class="oms-time-cell">
         ${renderOrderTimeCell(o)}
       </td>
-      <td data-label="ĐV Vận Chuyển">
-        <div style="font-weight: 600; font-size: 13px; color: var(--text);">${renderCarrierName(o)}</div>
-      </td>
-      <td data-label="Trạng Thái Giao">
+      <td data-label="Vận chuyển" class="oms-shipping-cell">
+        <div class="oms-carrier-name">${renderCarrierName(o)}</div>
         <div class="order-logistics-cell">
-          ${renderShippingStatus(o)}
+          ${renderShippingStatus(o)}
           ${logisticsBadgeHtml}
           ${renderLabelStateMeta(o)}
-          ${logisticsActionHtml}
         </div>
-      </td>
-      <td data-label="Doanh thu">
-        <div class="revenue rev-positive">${fmt(revenue)}</div>
-        ${feeHtml}
-      </td>
-      <td data-label="${escapeHtml(profitLabel)}">
-        <div class="revenue ${profit>=0?'s-green':'s-red'}">${fmt(profit)}</div>
+      </td>
+      <td data-label="Tổng quan tiền" class="oms-finance-cell">
+        <div class="revenue rev-positive">${fmt(revenue)}</div>
+        ${feeHtml}
+        <div class="revenue ${profit>=0?'s-green':'s-red'}">${fmt(profit)}</div>
         <div style="font-size:10px;color:var(--muted);margin-top:2px;font-weight:700;">${escapeHtml(profitLabel)}</div>
-        <div style="font-size:10px;color:${o.cost_real > 0 ? 'var(--muted)' : 'var(--red)'};margin-top:2px;font-weight:600;">
-           Vốn: ${fmt(o.cost_real || 0)}
-        </div>
-      </td>
-      <td data-label="Shop / KH">
-        <div class="shop-cell">
-          <button type="button" class="oms-chat-open-btn" data-open-customer-chat="${escapeHtml(o.order_id || '')}" title="Mở Chat/CSKH mới theo đơn hàng">Nhắn khách</button>
-          <div class="shop-name" title="${o.shop||'—'}">${o.shop||'—'}</div>
-          ${o.customer_name ? `<div class="shop-customer">👤 ${o.customer_name}</div>` : ''}
-          ${renderCustomerRiskBadge(o)}
-        </div>
+        <div class="oms-profit-label">${escapeHtml(profitLabel)}</div>
+        <div class="oms-cost-label">Vốn: ${fmt(o.cost_real || 0)}</div>
+      </td>
+      <td data-label="Thao tác" class="oms-action-cell">
+        <button type="button" class="btn-oms-detail" data-oms-order-detail="${escapeHtml(o.order_id || '')}" aria-label="Xem chi tiết đơn ${escapeHtml(o.order_id || '')}">Chi tiết</button>
+        <button type="button" class="oms-chat-open-btn" data-open-customer-chat="${escapeHtml(o.order_id || '')}" title="Mở Chat/CSKH mới theo đơn hàng">Nhắn khách</button>
       </td>
     </tr>`
   }).join('')

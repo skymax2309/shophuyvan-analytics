@@ -1,5 +1,22 @@
 # ShopHuyVan Changelog
 
+## 2026-07-18 - OMS compact workspace and order-detail drawer
+
+- Reduced OMS-only nested workspace padding from two 24px layers to a single
+  16px desktop/12px mobile inset. This leaves the shared application shell
+  unchanged while increasing usable order-list width.
+- Consolidated the list to seven operator columns. Platform is now shown with
+  the order, and revenue/profit/cost/fee are one financial summary rather than
+  separate narrow columns.
+- Added a keyboard-accessible detail drawer that reads the current OMS
+  `window.__omsOrdersById` entry. It preserves existing logistics, label,
+  packing-video, customer-chat, and fee-detail controls without adding an API
+  call or duplicating Order/Finance Core logic.
+- Added `scripts/test-oms-order-list-layout.mjs`; syntax, focused contract,
+  and UI design-system tests pass. Static FE Cloudflare deployment version is
+  `b4799751-3ea6-48e8-9d7b-199eb077bbd2`; protected click-flow verification
+  remains pending an authenticated internal-admin browser session.
+
 ## 2026-07-18 - Order Core persists normalized valid-order type
 
 - Fixed the Core write-suppression defect where a stored blank

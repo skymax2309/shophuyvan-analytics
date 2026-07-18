@@ -7,6 +7,37 @@ File nay chi giu trang thai dang song. Lich su chi tiet nam trong
 
 ## 1. Current Checkpoint
 
+- OMS workspace compaction and order-detail drawer were deployed to static FE
+  on `2026-07-18`, Cloudflare version
+  `b4799751-3ea6-48e8-9d7b-199eb077bbd2`.
+  - The OMS page now removes only its own nested shell padding (global shell
+    remains unchanged), leaving a 16px desktop workspace inset and 12px on
+    mobile. The order table has seven operator columns: selection, item,
+    order, time, shipping, financial summary, and actions.
+  - Marketplace, shipping, label, packing-video, customer chat, fee-popup,
+    and Order Core behaviour remain the existing read-model/actions. The new
+    detail drawer resolves the selected order exclusively from
+    `window.__omsOrdersById`; it does not call an API or calculate status,
+    finance, inventory, or marketplace state.
+  - Claude UI review used visible ImageFlow route
+    `/api/open-provider-runtime`, account `account_17`, CDP `9517`, real code
+    bundle `E:\shophuyvan-runtime\claude-review-bundles\20260718-oms-order-list-layout-brief.txt`, screenshots
+    `codex-clipboard-b002b495-52a1-4b66-8911-2d76afabc10e.png`,
+    `codex-clipboard-ea59ddaa-fa09-49cd-9b76-5c1548770486.png`, and
+    `codex-clipboard-3cd92e58-b02b-43f0-8b8a-de08d30bf830.png`; response
+    artifact is `E:\shophuyvan-runtime\claude-review\oms-order-list-implementation-spec.md`.
+  - Syntax checks, focused `scripts/test-oms-order-list-layout.mjs`, and the
+    UI design-system smoke test pass. Production static readback returned 200
+    for the page, compact-layout CSS, and drawer module, and confirms the
+    seven-column colgroup, drawer markup, page-scoped padding override,
+    mobile-card breakpoint, and `window.__omsOrdersById` read path.
+  - Existing tablet table mode remains; mobile uses compact cards and a
+    full-width drawer. Protected desktop/tablet/mobile click-flow verification
+    is blocked because both the in-app browser and the project Chrome session
+    reach the internal login page. No login state was changed. The temporary
+    browser tabs and the two exact Claude review runtimes (`9517`, `9520`)
+    were closed after verification.
+
 - Order Core repair deployed on `2026-07-18` for an OMS/Finance count mismatch:
   - Owner is `apps/worker-api/src/core/orders/status-mutation-core.js` and the
     historical repair route is `POST /api/orders/normalize-workflow-status`.

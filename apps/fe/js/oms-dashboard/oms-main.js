@@ -329,7 +329,7 @@ export async function loadOrders(page = 1) {
     } else {
       window.__SHV_OMS_FEE_RENDERING = false
       document.getElementById('omsTable').innerHTML =
-        `<tr><td colspan="10"><div class="empty-state"><div class="icon">❌</div><p>Không tải được danh sách đơn.</p><button type="button" class="pag-btn" onclick="loadOrders(window.__SHV_OMS_RETRY_PAGE || 1)">Thử lại</button></div></td></tr>`
+        `<tr><td colspan="7"><div class="empty-state"><div class="icon">❌</div><p>Không tải được danh sách đơn.</p><button type="button" class="pag-btn" onclick="loadOrders(window.__SHV_OMS_RETRY_PAGE || 1)">Thử lại</button></div></td></tr>`
       showOmsLoadBanner('Không tải được danh sách đơn.', e.detail || e.message || '')
       window.syncOmsFeePopupAfterRender?.()
     }
