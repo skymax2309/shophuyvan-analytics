@@ -36,9 +36,20 @@ function observedExpense(row, valueKey, missingKey = '') {
   return numberOrNull(row[valueKey]) ?? 0
 }
 
-function observedAdsExpense(row) {
-  if (!row || Number(row.snapshot_count || 0) <= 0) return null
-  return numberOrNull(row.ads) ?? 0
+export function resolveAnnualAdsExpense(row, revenue, fallbackRate) {
+  const coverage = clean(row?.ads_coverage).toLowerCase()
+  if (coverage === 'full' && Number(row?.snapshot_count || 0) > 0) {
+    return { ads: numberOrNull(row.ads) ?? 0, adsSource: 'actual', adsCoverage: 'full' }
+  }
+  const rate = numberOrNull(fallbackRate)
+  if (revenue === null || rate === null) {
+    return { ads: null, adsSource: null, adsCoverage: coverage === 'partial' ? 'partial' : 'none' }
+  }
+  return {
+    ads: money(revenue * rate),
+    adsSource: 'fallback_10pct',
+    adsCoverage: coverage === 'partial' ? 'partial' : 'none'
+  }
 }
 
 function observedOperationExpense(row) {
@@ -169,6 +180,8 @@ function reportRow(row, policy, expenses = {}) {
     payout,
     marketplaceFee: numberOrNull(row.fee_total),
     ads,
+    adsSource: clean(expenses.adsSource) || null,
+    adsCoverage: clean(expenses.adsCoverage) || null,
     refund: numberOrNull(row.refund_amount),
     cogs,
     operationCost,
@@ -178,7 +191,7 @@ function reportRow(row, policy, expenses = {}) {
   }
 }
 
-export function mergeMarketplaceExpenseReadModels(reportRows = [], financeRows = [], operationRows = [], adsRows = [], policy = 'none') {
+export function mergeMarketplaceExpenseReadModels(reportRows = [], financeRows = [], operationRows = [], adsRows = [], policy = 'none', adsFallbackRates = new Map()) {
   const financeByScope = new Map((financeRows || []).map(row => [
     expenseScopeKey(row.report_month, row.platform, row.shop),
     row
@@ -197,12 +210,28 @@ export function mergeMarketplaceExpenseReadModels(reportRows = [], financeRows =
     const operation = operationByScope.get(scope)
     const ads = adsByScope.get(scope)
     const zeroActivity = isZeroActivityReport(row)
+    const resolvedAds = resolveAnnualAdsExpense(ads, calculateMarketplaceReportRevenue(row), adsFallbackRates.get(clean(row.platform).toLowerCase()))
     return reportRow(row, policy, {
       cogs: finance ? observedExpense(finance, 'cogs', 'missing_cogs_count') : (zeroActivity ? 0 : null),
-      ads: observedAdsExpense(ads),
+      ...resolvedAds,
       operationCost: operation ? observedOperationExpense(operation) : (zeroActivity ? 0 : null)
     })
   })
+}
+
+async function loadAnnualAdsFallbackRates(env) {
+  const result = await env.DB.prepare(`
+    SELECT cost_key, cost_value
+    FROM cost_settings
+    WHERE cost_key IN ('shopee_ads', 'lazada_ads', 'tiktok_ads')
+  `).all()
+  const rates = new Map()
+  for (const row of result.results || []) {
+    const platform = clean(row.cost_key).replace(/_ads$/, '').toLowerCase()
+    const percent = numberOrNull(row.cost_value)
+    if (platform && percent !== null && percent >= 0) rates.set(platform, percent / 100)
+  }
+  return rates
 }
 
 function ledgerRow(row, policy) {
@@ -265,8 +294,11 @@ export async function getAnnualFinanceSummary(request, env, cors) {
       ORDER BY report_month, platform, shop, id
     `).bind(...params).all()
     const reports = result.results || []
-    const expenses = await loadAnnualMarketplaceExpenseRows(env, url, reports)
-    rows.push(...mergeMarketplaceExpenseReadModels(reports, expenses.financeRows, expenses.operationRows, expenses.adsRows, taxPolicy))
+    const [expenses, adsFallbackRates] = await Promise.all([
+      loadAnnualMarketplaceExpenseRows(env, url, reports),
+      loadAnnualAdsFallbackRates(env)
+    ])
+    rows.push(...mergeMarketplaceExpenseReadModels(reports, expenses.financeRows, expenses.operationRows, expenses.adsRows, taxPolicy, adsFallbackRates))
   }
   if (channel !== 'marketplace') {
     const params = []

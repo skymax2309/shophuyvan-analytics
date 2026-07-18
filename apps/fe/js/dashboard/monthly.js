@@ -14,7 +14,28 @@ function monthlyMoney(value) {
 }
 
 function monthlyAdsMoney(value) {
-  return value === null || value === undefined ? 'Chưa đồng bộ ADS' : monthlyMoney(value)
+  return value === null || value === undefined ? 'Chưa có dữ liệu ADS' : monthlyMoney(value)
+}
+
+function monthlyAdsSource(row = {}) {
+  return monthlyClean(row.adsSource)
+}
+
+function monthlyAdsBadge(row = {}) {
+  const source = monthlyAdsSource(row)
+  if (source === 'actual') return '<span class="profit-monthly-ads-source is-actual" title="ADS thực tế đủ kỳ">Thực tế</span>'
+  if (source === 'fallback_10pct') {
+    const coverage = monthlyClean(row.adsCoverage)
+    const title = coverage === 'partial'
+      ? 'Dữ liệu ADS mới có một phần kỳ; đang ước tính 10% doanh thu đối soát'
+      : 'Chưa có dữ liệu ADS thực tế; đang ước tính 10% doanh thu đối soát'
+    return `<span class="profit-monthly-ads-source is-estimate" title="${monthlyEscape(title)}">Ước 10%</span>`
+  }
+  return '<span class="profit-monthly-ads-source is-missing" title="Chưa có cấu hình ADS fallback">Chưa có</span>'
+}
+
+function monthlyAdsCell(row = {}) {
+  return `<td class="profit-monthly-number danger profit-monthly-ads-cell"><div class="profit-monthly-ads-value">${monthlyAdsBadge(row)}<span class="profit-monthly-ads-amount">${monthlyEscape(monthlyAdsMoney(row.ads))}</span></div></td>`
 }
 
 function monthlyShort(value) {
@@ -60,7 +81,7 @@ function renderMonthlyKpis(container, result, year) {
     ${monthlyCard(channelLabel, monthlyMoney(summary.revenue), revenueDetail, 'blue')}
     ${monthlyCard('Tiền sàn thanh toán', monthlyMoney(result.channel === 'all_channels' ? marketplaceSummary.payout : summary.payout), 'Theo file đối soát sàn', 'green')}
     ${monthlyCard('Khấu trừ sàn', monthlyMoney(result.channel === 'all_channels' ? marketplaceSummary.marketplaceFee : summary.marketplaceFee), 'Không gộp voucher shop hay ADS', 'orange')}
-    ${monthlyCard('Chi phí ADS', monthlyMoney(result.channel === 'all_channels' ? marketplaceSummary.ads : summary.ads), 'Theo dữ liệu đơn đã chốt', 'red')}
+    ${monthlyCard('Chi phí ADS', monthlyMoney(result.channel === 'all_channels' ? marketplaceSummary.ads : summary.ads), 'Thực tế; thiếu dữ liệu: ước tính 10%', 'red')}
     ${monthlyCard('Hoàn / refund', monthlyMoney(result.channel === 'all_channels' ? marketplaceSummary.refund : summary.refund), 'Shopee: doanh thu = gross − refund', 'amber')}
     ${monthlyCard('Giá vốn · vận hành · thuế', `${monthlyShort(summary.cogs)} · ${monthlyShort(summary.operationCost)} · ${monthlyShort(summary.tax)}`, hasExpenseGap ? 'Thiếu dữ liệu chi phí trong kỳ đã chọn' : 'Vốn, ADS và vận hành theo dữ liệu đã chốt', 'slate')}
     ${monthlyCard('Lãi bỏ túi năm', monthlyMoney(summary.netProfit), summary.netProfit === null ? 'Chờ đủ nguồn giá vốn và vận hành' : 'Theo số liệu đã chốt', summary.netProfit !== null && summary.netProfit >= 0 ? 'green' : 'red')}
@@ -79,12 +100,16 @@ function renderMonthlyTable(container, rows) {
   container.innerHTML = rows.map(row => `<tr>
     <td><b>${monthlyEscape(row.month || 'Đối soát kỳ')}</b></td>
     <td><div class="monthly-platform">${monthlyEscape(row.platform)}</div><div class="monthly-shop">${monthlyEscape(row.shop)}</div></td>
-    ${tableNumber(row.revenue)}${tableNumber(row.payout)}${tableNumber(row.marketplaceFee, 'danger')}${tableNumber(row.ads, 'danger', monthlyAdsMoney)}${tableNumber(row.refund, 'danger')}${tableNumber(row.cogs)}${tableNumber(row.operationCost)}${tableNumber(row.tax)}${tableNumber(row.netProfit, row.netProfit !== null && row.netProfit !== undefined && row.netProfit >= 0 ? 'profit-pos' : 'profit-neg')}
+    ${tableNumber(row.revenue)}${tableNumber(row.payout)}${tableNumber(row.marketplaceFee, 'danger')}${monthlyAdsCell(row)}${tableNumber(row.refund, 'danger')}${tableNumber(row.cogs)}${tableNumber(row.operationCost)}${tableNumber(row.tax)}${tableNumber(row.netProfit, row.netProfit !== null && row.netProfit !== undefined && row.netProfit >= 0 ? 'profit-pos' : 'profit-neg')}
   </tr>`).join('')
 }
 
 function monthlyMobileMetric(label, value, tone = '', formatter = monthlyMoney) {
   return `<div class="profit-monthly-card-metric ${tone}"><span>${monthlyEscape(label)}</span><strong>${monthlyEscape(formatter(value))}</strong></div>`
+}
+
+function monthlyMobileAdsMetric(row = {}) {
+  return `<div class="profit-monthly-card-metric is-deduction is-ads"><span>ADS</span><strong>${monthlyAdsBadge(row)}<span>${monthlyEscape(monthlyAdsMoney(row.ads))}</span></strong></div>`
 }
 
 // NEO: Cùng một annual Finance Core row được hiển thị ở bảng và mobile; UI không tự tính lại giá vốn, ADS hay lợi nhuận.
@@ -108,7 +133,7 @@ function renderMonthlyMobileCards(container, rows, emptyMessage = 'Chưa có d�
         ${monthlyMobileMetric('Doanh thu chốt', row.revenue, 'is-revenue')}
         ${monthlyMobileMetric('Tiền sàn trả', row.payout)}
         ${monthlyMobileMetric('Khấu trừ sàn', row.marketplaceFee, 'is-deduction')}
-        ${monthlyMobileMetric('ADS', row.ads, 'is-deduction', monthlyAdsMoney)}
+        ${monthlyMobileAdsMetric(row)}
         ${monthlyMobileMetric('Hoàn / refund', row.refund, 'is-deduction')}
         ${monthlyMobileMetric('Giá vốn', row.cogs)}
         ${monthlyMobileMetric('Vận hành', row.operationCost)}

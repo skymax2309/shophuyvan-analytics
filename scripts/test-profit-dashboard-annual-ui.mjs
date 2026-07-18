@@ -18,7 +18,9 @@ assert.match(page, /<option value="revenue_1_5" selected>Thuế 1,5% doanh thu<\
 assert.match(monthly, /function renderMonthlyMobileCards/, 'Mobile cards must render the same annual Finance rows.')
 assert.match(monthly, /row\.cogs/, 'Annual COGS must be rendered directly from the Finance response.')
 assert.match(monthly, /row\.operationCost/, 'Annual operating cost must be rendered directly from the Finance response.')
-assert.match(monthly, /Chưa đồng bộ ADS/, 'Missing ADS snapshots must be shown as a business status, not a zero value.')
+assert.match(monthly, /row\.adsSource/, 'Annual ADS source must come directly from the Finance response.')
+assert.match(monthly, /profit-monthly-ads-source/, 'Annual ADS must show an operational source badge without a frontend calculation.')
+assert.match(monthly, /Ước 10%/, 'Fallback ADS must be visibly marked as the approved 10% estimate.')
 assert.match(monthly, /financeTaxPolicy'\)\?\.value \|\| 'revenue_1_5'/, 'The annual request must keep the approved 1.5% tax policy if the control is unavailable.')
 
 assert.match(picker, /moveShopPickerToPortal/, 'Shop picker must escape clipping containers when opened.')

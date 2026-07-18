@@ -264,6 +264,22 @@ html {
   color: #fda4af;
 }
 
+.shv-profit-workspace-page .profit-monthly-card-metric.is-ads strong {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 6px;
+}
+
+.shv-profit-workspace-page .profit-monthly-card-metric.is-ads .profit-monthly-ads-source {
+  flex-basis: 60px;
+  color: #fcd34d;
+}
+
+.shv-profit-workspace-page .profit-monthly-card-metric.is-ads .profit-monthly-ads-source.is-actual {
+  color: #86efac;
+}
+
 .shv-profit-workspace-page :is(.table-card, .profit-table-scroll-card, .income-detail-table-wrap, .netprofit-table-wrap) {
   max-width: 100%;
   min-width: 0;

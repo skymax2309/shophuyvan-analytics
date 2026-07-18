@@ -48,24 +48,61 @@ function monthBounds(month, url) {
   return { from: from && from > start ? from : start, to: to && to < end ? to : end }
 }
 
-function annualAdsRows(snapshotRows = []) {
+function daysInScope(from, to) {
+  const start = Date.parse(`${clean(from).slice(0, 10)}T00:00:00Z`)
+  const end = Date.parse(`${clean(to).slice(0, 10)}T00:00:00Z`)
+  if (!Number.isFinite(start) || !Number.isFinite(end) || end < start) return 0
+  return Math.floor((end - start) / (24 * 60 * 60 * 1000)) + 1
+}
+
+function adsScopeCoverage(scopes = []) {
+  const coverage = new Map()
+  for (const scope of scopes || []) {
+    const month = clean(scope.report_month)
+    const from = clean(scope.from).slice(0, 10)
+    const to = clean(scope.to).slice(0, 10)
+    const expectedDays = daysInScope(from, to)
+    coverage.set(scopeKey(month, scope.platform, scope.shop), { from, to, expectedDays })
+  }
+  return coverage
+}
+
+export function annualAdsRows(snapshotRows = [], scopes = []) {
+  const coverageByScope = adsScopeCoverage(scopes)
   const grouped = new Map()
   for (const row of aggregateCampaignRows(dedupeCampaignSnapshotRows(snapshotRows))) {
     const month = reportMonth(row.snapshot_date)
     if (!month) continue
     const key = scopeKey(month, row.platform, row.shop)
+    const coverage = coverageByScope.get(key)
+    const snapshotDate = clean(row.snapshot_date).slice(0, 10)
+    if (coverage && (!snapshotDate || snapshotDate < coverage.from || snapshotDate > coverage.to)) continue
     const current = grouped.get(key) || {
       report_month: month,
       platform: clean(row.platform).toLowerCase(),
       shop: clean(row.shop),
-      snapshot_count: 0,
-      ads: 0
+      ads: 0,
+      snapshotDays: new Set(),
+      expectedDays: coverage?.expectedDays || 0
     }
-    current.snapshot_count += 1
+    if (snapshotDate) current.snapshotDays.add(snapshotDate)
     current.ads += number(row.spend ?? row.ads_spend)
     grouped.set(key, current)
   }
-  return [...grouped.values()].map(row => ({ ...row, ads: Math.round(row.ads) }))
+  return [...grouped.values()].map(row => {
+    const snapshotCount = row.snapshotDays.size
+    const expectedDays = row.expectedDays || 0
+    return {
+      report_month: row.report_month,
+      platform: row.platform,
+      shop: row.shop,
+      snapshot_count: snapshotCount,
+      ads: Math.round(row.ads),
+      ads_coverage: expectedDays > 0 && snapshotCount >= expectedDays ? 'full' : 'partial',
+      ads_coverage_days: snapshotCount,
+      ads_expected_days: expectedDays
+    }
+  })
 }
 
 export function mergeAnnualOperationRows(observedRows = [], customRows = []) {
@@ -146,6 +183,6 @@ export async function loadAnnualMarketplaceExpenseRows(env, url, reportRows = []
   return {
     financeRows: financeResult.results || [],
     operationRows: mergeAnnualOperationRows(operationResult.results || [], customOperationRows),
-    adsRows: annualAdsRows(adsResult.results || [])
+    adsRows: annualAdsRows(adsResult.results || [], scopes)
   }
 }

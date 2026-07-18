@@ -14,10 +14,40 @@ function number(value) {
   return Number.isFinite(parsed) ? parsed : 0
 }
 
-function allocationMonths(from, to) {
-  if (!from || !to) return 1
-  const totalDays = Math.round((new Date(to) - new Date(from)) / (1000 * 60 * 60 * 24)) + 1
-  return totalDays > 0 ? totalDays / 30 : 1
+export function allocationMonths(from, to) {
+  const start = Date.parse(`${clean(from).slice(0, 10)}T00:00:00Z`)
+  const end = Date.parse(`${clean(to).slice(0, 10)}T00:00:00Z`)
+  if (!Number.isFinite(start) || !Number.isFinite(end) || end < start) return 1
+  const dayMs = 24 * 60 * 60 * 1000
+  let cursor = new Date(start)
+  cursor = new Date(Date.UTC(cursor.getUTCFullYear(), cursor.getUTCMonth(), 1))
+  let total = 0
+  while (cursor.getTime() <= end) {
+    const monthStart = cursor.getTime()
+    const nextMonth = Date.UTC(cursor.getUTCFullYear(), cursor.getUTCMonth() + 1, 1)
+    const monthEnd = nextMonth - dayMs
+    const overlapStart = Math.max(start, monthStart)
+    const overlapEnd = Math.min(end, monthEnd)
+    if (overlapEnd >= overlapStart) {
+      const overlapDays = Math.floor((overlapEnd - overlapStart) / dayMs) + 1
+      const daysInMonth = Math.floor((monthEnd - monthStart) / dayMs) + 1
+      total += overlapDays / daysInMonth
+    }
+    cursor = new Date(nextMonth)
+  }
+  return total || 1
+}
+
+export function calculateConfiguredMonthlyShopCount(rawShops = [], cost = {}) {
+  const costPlatform = clean(cost.platform).toLowerCase()
+  const unique = new Set()
+  for (const row of rawShops || []) {
+    const platform = clean(row.platform).toLowerCase()
+    const shop = clean(row.shop ?? row.shop_name)
+    if (!platform || !shop || (costPlatform && platform !== costPlatform)) continue
+    unique.add(`${platform}|${shop.toLowerCase()}`)
+  }
+  return unique.size || 1
 }
 
 export function calculateCustomOperationCost(cost, context = {}) {
@@ -62,27 +92,31 @@ async function calculateOperationCostsByScopes(env, rawScopes = []) {
     `${clean(row.report_month)}|${clean(row.platform).toLowerCase()}|${clean(row.shop).toLowerCase()}`,
     number(row.order_count)
   ]))
-  const shopsByMonth = new Map()
-  for (const row of ordersResult.results || []) {
-    const month = clean(row.report_month)
-    if (!shopsByMonth.has(month)) shopsByMonth.set(month, new Set())
-    shopsByMonth.get(month).add(`${clean(row.platform).toLowerCase()}|${clean(row.shop).toLowerCase()}`)
-  }
+  const configuredShopsResult = await env.DB.prepare(`
+    SELECT LOWER(COALESCE(platform, '')) AS platform, COALESCE(shop_name, '') AS shop
+    FROM shops
+    WHERE TRIM(COALESCE(shop_name, '')) <> ''
+  `).all()
+  const configuredShops = (configuredShopsResult.results || []).length
+    ? configuredShopsResult.results || []
+    : scopes.map(scope => ({ platform: scope.platform, shop: scope.shop }))
   const costs = costsResult.results || []
   return scopes.map(scope => {
     const key = `${scope.report_month}|${scope.platform}|${scope.shop.toLowerCase()}`
     const orderCount = ordersByScope.get(key) || 0
-    const totalShops = shopsByMonth.get(scope.report_month)?.size || 1
     const applicableCosts = costs.filter(cost => {
       const platform = clean(cost.platform).toLowerCase()
       const shop = clean(cost.shop).toLowerCase()
       return (!platform || platform === scope.platform) && (!shop || shop === scope.shop.toLowerCase())
     })
-    const customOperationCost = applicableCosts.reduce((total, cost) => total + calculateCustomOperationCost(cost, {
-      total_orders: orderCount,
-      months: allocationMonths(scope.from, scope.to),
-      shop_ratio: 1 / totalShops
-    }), 0)
+    const customOperationCost = applicableCosts.reduce((total, cost) => {
+      const configuredShopCount = calculateConfiguredMonthlyShopCount(configuredShops, cost)
+      return total + calculateCustomOperationCost(cost, {
+        total_orders: orderCount,
+        months: allocationMonths(scope.from, scope.to),
+        shop_ratio: 1 / configuredShopCount
+      })
+    }, 0)
     return {
       report_month: scope.report_month,
       platform: scope.platform,
@@ -130,29 +164,21 @@ async function calculateOperationCosts(env, inputUrl) {
 
   const months = allocationMonths(from, to)
 
-  const allShopCountParams = []
-  const allShopCountConds = ["order_type = 'normal'"]
-  if (from) { allShopCountConds.push('date(order_date) >= ?'); allShopCountParams.push(from) }
-  if (to) { allShopCountConds.push('date(order_date) <= ?'); allShopCountParams.push(to) }
-  const allShopCountRow = await env.DB.prepare(`
-    SELECT COUNT(DISTINCT shop || '|' || platform) AS total FROM orders_v2
-    WHERE ${allShopCountConds.join(' AND ')}
-  `).bind(...allShopCountParams).first()
-  const totalShops = allShopCountRow?.total || 1
+  const configuredShopsResult = await env.DB.prepare(`
+    SELECT LOWER(COALESCE(platform, '')) AS platform, COALESCE(shop_name, '') AS shop
+    FROM shops
+    WHERE TRIM(COALESCE(shop_name, '')) <> ''
+  `).all()
+  const configuredShops = configuredShopsResult.results || []
+  const totalShops = calculateConfiguredMonthlyShopCount(configuredShops)
 
   let shopRatio = 1
   if (shopList.length > 0) {
-    shopRatio = shopList.length / totalShops
+    const selectedShops = new Set(shopList.map(item => clean(item).toLowerCase()))
+    const selectedCount = configuredShops.filter(item => selectedShops.has(clean(item.shop).toLowerCase())).length
+    shopRatio = (selectedCount || shopList.length) / totalShops
   } else if (platform) {
-    const platShopConds = ["order_type = 'normal'", 'platform = ?']
-    const platShopParams = [platform]
-    if (from) { platShopConds.push('date(order_date) >= ?'); platShopParams.push(from) }
-    if (to) { platShopConds.push('date(order_date) <= ?'); platShopParams.push(to) }
-    const platShopRow = await env.DB.prepare(`
-      SELECT COUNT(DISTINCT shop) AS total FROM orders_v2
-      WHERE ${platShopConds.join(' AND ')}
-    `).bind(...platShopParams).first()
-    const platShops = platShopRow?.total || 1
+    const platShops = calculateConfiguredMonthlyShopCount(configuredShops, { platform })
     shopRatio = platShops / totalShops
   }
 

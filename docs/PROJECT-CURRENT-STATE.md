@@ -1,11 +1,57 @@
 # PROJECT CURRENT STATE
 
-Cap nhat: `2026-07-17`
+Cap nhat: `2026-07-18`
 
 File nay chi giu trang thai dang song. Lich su chi tiet nam trong
 `docs/changelog.md` va `docs/handoff/`.
 
 ## 1. Current Checkpoint
+
+- Annual Finance ADS and operation-cost correction deployed on `2026-07-18`
+  (supersedes the 2026-07-17 annual ADS fallback note):
+  - Finance owner remains
+    `apps/worker-api/src/core/finance/annual-summary-core.js`; the Profit
+    Dashboard only renders returned fields. Annual ADS now has the explicit
+    read-model contract `ads`, `adsSource`, and `adsCoverage`.
+  - A full daily campaign-snapshot coverage for a shop/month uses actual ADS,
+    including a true zero. Missing or partial daily coverage uses the approved
+    Cost Setting fallback of `10% x reconciled revenue`, labeled `Uoc 10%` in
+    the UI. It is not presented as actual ADS. Remote D1 readback confirms
+    `lazada_ads`, `shopee_ads`, and `tiktok_ads` are all `10`; this turn changed
+    only `lazada_ads` from `15` to `10`.
+  - Fixed operation costs no longer use active shops or `days / 30`. A complete
+    calendar month is exactly one monthly allocation, and the configured six
+    shops are always the allocation denominator: `(10m salary + 2m utilities +
+    6m rent) / 6 = 3m VND per configured shop/month`. Packaging remains
+    `1,000 VND x normal orders`; settlement-safe observed operation charges are
+    added only when they are not already in settlement fees.
+  - Production D1 January readback: six configured shops, `2,214` normal
+    orders, `169,508 VND` observed independent operation cost, so the corrected
+    operation total is `18,000,000 + 2,214,000 + 169,508 = 20,383,508 VND`
+    (the removed `31 / 30` behavior overstated this by `600,000 VND`). January
+    reconciled marketplace revenue is `243,997,221 VND`; no January daily ADS
+    snapshot exists, so fallback ADS is `24,399,722 VND`; the selected tax is
+    `1.5% = 3,659,958 VND`. Shopee revenue remains `gross - refund`.
+  - Main Worker deployed as `ab290cd1-7be2-4067-a898-c5f2da11c570`; static
+    Worker deployed as `f9a24e2c-1e7a-4693-b178-abcf417bae17`. Live static
+    readback confirms `row.adsSource`, the actual/estimate badge, and the
+    widened ADS column are served as UTF-8 assets.
+  - Claude UI/code review used the required visible runtime route
+    `/api/open-provider-runtime`, account `account_10`, CDP `9510`, bundle
+    `E:\shophuyvan-runtime\claude-briefs\finance-ads-cost-correction-20260718\finance-ads-review-bundle.txt`,
+    screenshot `C:\Users\Admin\AppData\Local\Temp\codex-clipboard-7ed8dd02-96a7-4e15-a80a-a538a7264a03.png`,
+    and response artifact
+    `E:\shophuyvan-runtime\claude-briefs\finance-ads-cost-correction-20260718\claude-response-account_10.txt`.
+  - Verification passed: annual Finance regression, annual dashboard UI
+    regression, full Worker test suite, ADS/UI guard, UI design guard, JS
+    syntax, scoped UTF-8 marker scan, diff check, Cloudflare account check, D1
+    write/readback, Worker deploy, and static-asset readback. The unrelated OMS
+    lock remains red because it expects a removed literal `Phí SFR`; it is not
+    part of this Finance change.
+  - Authenticated production interaction remains open: both available Chrome
+    profiles redirect to internal login, so no desktop/tablet/mobile click-flow
+    or protected API readback was claimed. No credential, session, marketplace
+    write, automation, resource deletion, or cleanup was performed.
 
 - Annual Finance source correction deployed on `2026-07-17`:
   - `annual-summary-core.js` now takes COGS, operating cost, and ADS from

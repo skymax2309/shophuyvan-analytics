@@ -297,7 +297,7 @@
 }
 
 .shv-profit-workspace-page .profit-monthly-col-ads {
-  width: 110px;
+  width: 184px;
 }
 
 .shv-profit-workspace-page .profit-monthly-col-operation {
@@ -330,6 +330,49 @@
 .shv-profit-workspace-page .profit-monthly-table .profit-monthly-number {
   text-align: right;
   font-variant-numeric: tabular-nums;
+}
+
+.shv-profit-workspace-page .profit-monthly-ads-value {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 6px;
+  min-width: 0;
+}
+
+.shv-profit-workspace-page .profit-monthly-ads-amount {
+  min-width: 0;
+  text-align: right;
+}
+
+.shv-profit-workspace-page .profit-monthly-ads-source {
+  display: inline-flex;
+  flex: 0 0 60px;
+  align-items: center;
+  justify-content: center;
+  min-height: 20px;
+  padding: 0 5px;
+  border-radius: 6px;
+  font-size: 10px;
+  font-style: normal;
+  font-weight: 800;
+  line-height: 1;
+  white-space: nowrap;
+}
+
+.shv-profit-workspace-page .profit-monthly-ads-source.is-actual {
+  color: #86efac;
+  background: rgba(34, 197, 94, 0.15);
+}
+
+.shv-profit-workspace-page .profit-monthly-ads-source.is-estimate {
+  color: #fcd34d;
+  background: rgba(234, 179, 8, 0.15);
+}
+
+.shv-profit-workspace-page .profit-monthly-ads-source.is-missing {
+  color: #cbd5e1;
+  background: rgba(148, 163, 184, 0.1);
 }
 
 .shv-profit-workspace-page .profit-monthly-table .monthly-platform,

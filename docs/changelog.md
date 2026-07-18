@@ -1,5 +1,25 @@
 # ShopHuyVan Changelog
 
+## 2026-07-18 - Annual Finance ADS and operation-cost correction
+
+- Finance Core now marks annual ADS by coverage: a complete daily campaign
+  snapshot uses actual spend, including real zero; missing or partial coverage
+  uses the approved `10% x reconciled revenue` fallback and sends
+  `adsSource`/`adsCoverage` to the UI. The annual table and mobile cards show
+  `Thực tế` or `Ước 10%`; the browser does not calculate the value.
+- Corrected Cost Setting allocation: fixed salary/rent/utilities are divided by
+  all six configured shops every calendar month, not only shops with orders;
+  a full 31-day month counts as one month, not `31/30`. Packaging remains
+  `1,000 VND` per normal order. January production readback yields corrected
+  operation cost `20,383,508 VND`.
+- Updated remote `cost_settings.lazada_ads` from `15` to `10`; Shopee and
+  TikTok were already `10`. No other D1 data was changed.
+- Deployed Main Worker `ab290cd1-7be2-4067-a898-c5f2da11c570` and static
+  Worker `f9a24e2c-1e7a-4693-b178-abcf417bae17`. Focused Finance/UI tests,
+  full Worker suite, guards, deployment, D1 readback, and static asset
+  readback passed. Protected API/browser interaction remains pending an
+  active ShopHuyVan admin session; no login state was changed.
+
 ## 2026-07-17 - Annual Finance source correction deployed
 
 - Corrected annual Profit Dashboard sources: operation cost now includes
