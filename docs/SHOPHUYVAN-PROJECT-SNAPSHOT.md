@@ -1,6 +1,6 @@
 # ShopHuyVan Project Snapshot
 
-Cap nhat: `2026-07-17`
+Cap nhat: `2026-07-27`
 
 ## 1. Muc dich
 
@@ -29,14 +29,20 @@ Marketplace / import / browser helper / manual input
 - `0` la du lieu that, `null` la thieu du lieu.
 - Shop co API phai di API truoc.
 
-## 3A. Main D1 Audit Growth Note
+## 3A. SKU Card Editor Snapshot
+
+- `GET /api/products/card-editor?sku=` and its `preview`/`confirm` writes are Product/Warehouse Core owned. The edit model includes root content plus its SKU rows, preserves real `0` and missing `null`, and uses a content version plus confirmation token to avoid stale saves.
+- The SKU list is the sole operator surface for the new card actions: a dark 920px in-place right drawer for product content and a dark 1180px centered panel for price/stock. Separate desktop/tablet/mobile CSS lanes own the responsive layouts. Controlled image upload uses the internal media route and never accepts an operator URL-paste field. The price/stock panel keeps a full product-name column and editable SKU control.
+- SKU rename follows the Product/Warehouse preview-confirm flow and updates active Product Master relationships, live mappings, aliases, and current Combo references; historical ledgers are preserved. Internal stock replacement updates main and sub stock together only when the Warehouse setting permits it and records the internal ledger. Marketplace price/stock/listing writes are outside this capability.
+
+## 3B. Main D1 Audit Growth Note
 
 - Current production Main D1 binding remains `huyvan-analytics-db-cleanrepack-20260705`.
 - Order workflow audit rows are not a business source of truth for UI; they are diagnostic/audit evidence.
 - As of 2026-07-09, no-change status reconciliation must not write `order_workflow_mutation_audit` unless a caller explicitly opts in with `auditNoChange: true`.
 - Existing old `skipped_no_change` rows are not deleted by the fix. Any shrink phase must use snapshot/backup, dry-run, max-500-row batches, readback, and explicit operator confirmation.
 
-## 3B. Finance Annual Report Snapshot
+## 3C. Finance Annual Report Snapshot
 
 - Annual Finance owner is `apps/worker-api/src/core/finance/annual-summary-core.js`;
   dashboard path is `GET /api/finance/annual-summary` then

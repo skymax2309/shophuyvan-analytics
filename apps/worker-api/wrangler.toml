@@ -17,6 +17,12 @@ binding = "LOG_DB"
 database_name = "huyvan-logs-db"
 database_id = "c5c7c930-f562-4f8a-83b7-9f68aef2034a"
 
+# ADS operational history is isolated so ingest logs cannot exhaust the Core D1.
+[[d1_databases]]
+binding = "ADS_DB"
+database_name = "huyvan-ads-core-db"
+database_id = "50c77c4f-2be5-4164-9d74-15b2a2c784cf"
+
 # R2 Storage
 [[r2_buckets]]
 binding = "STORAGE"

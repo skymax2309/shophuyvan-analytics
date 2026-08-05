@@ -9,6 +9,7 @@ node_modules
 .DS_Store
 *.sql
 !apps/worker-api/migrations/*.sql
+!apps/worker-api/migrations/ads-core/*.sql
 !apps/chat-worker-api/migrations/*.sql
 !docs/audits/*.sql
 !docs/migrations/*.sql

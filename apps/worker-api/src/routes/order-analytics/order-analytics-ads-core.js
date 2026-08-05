@@ -6,6 +6,7 @@ import {
   round2,
   tableExists
 } from '../../core/orders/analytics-shared-core.js'
+import { resolveAdsDatabase } from '../../core/ads/ads-database-core.js'
 
 function parseJsonSafe(value) {
   try {
@@ -76,14 +77,14 @@ export async function loadAdsSpend(env, options, itemSkuMap) {
     params.push(...shops)
   }
 
-  const dailyRows = await env.DB.prepare(`
+  const dailyRows = await resolveAdsDatabase(env).prepare(`
     SELECT platform, shop, snapshot_date, product_sku, product_name, campaign_id, campaign_name, campaign_type,
            spend, raw_data
     FROM marketplace_ads_campaign_snapshots
     WHERE ${conds.join(' AND ')}
   `).bind(...params).all()
 
-  const hourlyRows = await env.DB.prepare(`
+  const hourlyRows = await resolveAdsDatabase(env).prepare(`
     SELECT platform, shop, snapshot_date, hour, SUM(COALESCE(spend, 0)) AS spend
     FROM marketplace_ads_hourly_snapshots
     WHERE ${conds.join(' AND ')}

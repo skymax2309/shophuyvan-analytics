@@ -1,4 +1,5 @@
 import { listMarketplaceShopCapabilities } from '../marketplace/shop-capability-core.js'
+import { loadShopSyncSettings, shopSyncKey } from '../marketplace/shop-sync-settings-core.js'
 import { listShopCoreProfiles } from '../shops/shopee-profile-core.js'
 
 function cleanCoreText(value) {
@@ -7,6 +8,20 @@ function cleanCoreText(value) {
 
 function lowerCoreText(value) {
   return cleanCoreText(value).toLowerCase()
+}
+
+// API profiles use marketplace country codes (for example, "VN"). The
+// operator read-model exposes one stable vocabulary; UI must not infer it.
+export function normalizeShopRegion(value) {
+  const region = lowerCoreText(value)
+  if (!region) return ''
+  if (['vn', 'vietnam', 'viet nam', 'việt nam', 'domestic', 'trong nuoc', 'trong nước'].includes(region)) {
+    return 'domestic'
+  }
+  if (['international', 'global', 'overseas', 'cross_border', 'quoc te', 'quốc tế'].includes(region)) {
+    return 'international'
+  }
+  return ''
 }
 
 async function tableExists(env, tableName) {
@@ -201,7 +216,56 @@ function financeCapabilityFromShop(row = {}) {
   return 'cost_setting'
 }
 
-function coreShopFromCapability(row = {}, counts = {}, profiles = new Map()) {
+function approvedConnectionOrigin(value) {
+  try {
+    const url = new URL(cleanCoreText(value))
+    return ['http:', 'https:'].includes(url.protocol) ? url.origin : ''
+  } catch {
+    return ''
+  }
+}
+
+export function buildShopConnectionAction(row = {}, options = {}) {
+  const platform = lowerCoreText(row.platform)
+  const shopName = firstCoreText(row.shop_name, row.user_name, row.api_shop_id, row.id)
+  const connectionOrigin = approvedConnectionOrigin(options.connectionOrigin)
+  const capabilityMode = lowerCoreText(row.capability_mode)
+  const needsAuthorization = capabilityMode === 'api_needs_auth'
+
+  if (!needsAuthorization) {
+    return {
+      connect_url: '',
+      connection_label: cleanCoreText(row.capability_mode) === 'api_active' ? 'Đã kết nối' : 'Chưa hỗ trợ API',
+      connection_title: cleanCoreText(row.capability_mode) === 'api_active'
+        ? 'Shop đã có kết nối API đang hoạt động.'
+        : 'Shop này đang dùng luồng thủ công hoặc browser hỗ trợ.'
+    }
+  }
+
+  if (platform === 'shopee' && shopName && Number(row.has_partner_key || 0) === 1 && connectionOrigin) {
+    return {
+      connect_url: `${connectionOrigin}/api/auth/shopee/url?shop=${encodeURIComponent(shopName)}`,
+      connection_label: 'Kết nối API',
+      connection_title: 'Bạn sẽ được chuyển sang trang xác thực của sàn. Dữ liệu chỉ được ghi sau khi bạn hoàn tất xác thực ở đó.'
+    }
+  }
+
+  if (platform === 'lazada' && connectionOrigin) {
+    return {
+      connect_url: `${connectionOrigin}/api/auth/lazada/url`,
+      connection_label: 'Kết nối API',
+      connection_title: 'Bạn sẽ được chuyển sang trang xác thực của sàn. Dữ liệu chỉ được ghi sau khi bạn hoàn tất xác thực ở đó.'
+    }
+  }
+
+  return {
+    connect_url: '',
+    connection_label: 'Chưa sẵn sàng kết nối',
+    connection_title: 'Shop cần được cấu hình ứng dụng API trước khi mở kết nối.'
+  }
+}
+
+function coreShopFromCapability(row = {}, counts = {}, profiles = new Map(), syncSettings = new Map(), options = {}) {
   const chat = chatCapabilityFromShop(row)
   const orders = lookupShopCount(counts.orders, row)
   const products = lookupShopCount(counts.products, row)
@@ -230,6 +294,11 @@ function coreShopFromCapability(row = {}, counts = {}, profiles = new Map()) {
   const confidence = display.profile_confidence === 'confirmed'
     ? 'confirmed'
     : (apiActive ? 'snapshot' : 'fallback')
+  const connection = buildShopConnectionAction(row, options)
+  const sync_settings = syncSettings.get(shopSyncKey(row)) || {
+    order: { available: false, enabled: false, configured: false, state: 'not_applicable', schedule_mode: 'not_applicable' },
+    inventory: { available: false, enabled: false, configured: false, state: 'not_applicable', schedule_mode: 'not_applicable' }
+  }
 
   return {
     shop_id: firstCoreText(row.api_shop_id, row.shop_name, row.user_name, row.id),
@@ -243,7 +312,8 @@ function coreShopFromCapability(row = {}, counts = {}, profiles = new Map()) {
     shop_profile_source: display.shop_profile_source,
     shop_name_missing: display.shop_name_missing,
     shop_logo: display.shop_logo || '',
-    shop_region: display.shop_region || '',
+    shop_region: normalizeShopRegion(display.shop_region),
+    shop_region_raw: cleanCoreText(display.shop_region),
     shop_profile_status: display.shop_profile_status || '',
     shop_profile_updated_at: display.profile_updated_at || '',
     api_status: row.capability_mode || 'manual_reference',
@@ -266,6 +336,8 @@ function coreShopFromCapability(row = {}, counts = {}, profiles = new Map()) {
     badge: sourceBadge(source, confidence),
     operator_badge: row.capability_badge || (apiActive ? 'Co API' : 'Shop chua co API'),
     operator_note: row.operator_guide || '',
+    sync_settings,
+    ...connection,
     counts: {
       orders: orders.total,
       product_variations: products.total,
@@ -313,14 +385,16 @@ export async function listCoreShops(env, options = {}) {
   })
   const counts = await loadCoreShopCounts(env)
   const profiles = await loadCoreShopProfiles(env, rows, platform)
-  return rows.map(row => coreShopFromCapability(row, counts, profiles))
+  const syncSettings = await loadShopSyncSettings(env, rows)
+  return rows.map(row => coreShopFromCapability(row, counts, profiles, syncSettings, options))
 }
 
 export async function getCoreShopSummary(env, shopId, options = {}) {
   const shops = await listCoreShops(env, {
     platform: options.platform || 'shopee',
     shop: shopId,
-    limit: 200
+    limit: 200,
+    connectionOrigin: options.connectionOrigin
   })
   const needle = lowerCoreText(shopId)
   const exact = shops.find(shop => [

@@ -23,6 +23,7 @@ import {
 } from '../../core/ads/campaign-guard-core.js'
 import { cleanText } from './dashboard-metrics.js'
 import { handleAdsDashboard } from './dashboard.js'
+import { withAdsDatabaseRouting } from '../../core/ads/ads-database-core.js'
 
 function json(data, cors, status = 200) {
   return Response.json(data, { status, headers: cors })
@@ -32,7 +33,7 @@ export async function handleAdsExtraRoutes(request, env, cors) {
   const url = new URL(request.url)
   if (url.pathname === '/api/ads/campaign-guard/overview' || url.pathname === '/api/ads/guard/overview') {
     if (request.method !== 'GET') return json({ error: 'Method not allowed' }, cors, 405)
-        const result = await buildAdsCampaignGuardOverview(env, {
+        const result = await buildAdsCampaignGuardOverview(withAdsDatabaseRouting(env), {
           platform: url.searchParams.get('platform'),
           shop: url.searchParams.get('shop'),
           limit: url.searchParams.get('limit'),
@@ -43,7 +44,7 @@ export async function handleAdsExtraRoutes(request, env, cors) {
     
       if (url.pathname === '/api/ads/campaign-guard/logs' || url.pathname === '/api/ads/guard/logs') {
         if (request.method !== 'GET') return json({ error: 'Method not allowed' }, cors, 405)
-        const logs = await listAdsCampaignGuardLogs(env, {
+        const logs = await listAdsCampaignGuardLogs(withAdsDatabaseRouting(env), {
           platform: url.searchParams.get('platform'),
           shop: url.searchParams.get('shop'),
           limit: url.searchParams.get('limit')
@@ -53,7 +54,7 @@ export async function handleAdsExtraRoutes(request, env, cors) {
 
       if (url.pathname === '/api/ads/campaign-guard/campaigns' || url.pathname === '/api/ads/guard/campaigns') {
         if (request.method !== 'GET') return json({ error: 'Method not allowed' }, cors, 405)
-        const result = await listAdsGuardCampaignCatalog(env, {
+        const result = await listAdsGuardCampaignCatalog(withAdsDatabaseRouting(env), {
           platform: url.searchParams.get('platform'),
           shop: url.searchParams.get('shop'),
           limit: url.searchParams.get('limit')
@@ -65,7 +66,7 @@ export async function handleAdsExtraRoutes(request, env, cors) {
         if (request.method !== 'POST') return json({ error: 'Method not allowed' }, cors, 405)
         let body = {}
         try { body = await request.json() } catch {}
-        const result = await runAdsCampaignGuard(env, { ...body, mode: 'preview' })
+        const result = await runAdsCampaignGuard(withAdsDatabaseRouting(env), { ...body, mode: 'preview' })
         return json({ ...result, confirm_phrase: ADS_GUARD_CONFIRM_PHRASE }, cors)
       }
     
@@ -73,7 +74,7 @@ export async function handleAdsExtraRoutes(request, env, cors) {
         if (request.method !== 'POST') return json({ error: 'Method not allowed' }, cors, 405)
         let body = {}
         try { body = await request.json() } catch {}
-        const result = await runAdsCampaignGuard(env, { ...body, mode: 'apply' })
+        const result = await runAdsCampaignGuard(withAdsDatabaseRouting(env), { ...body, mode: 'apply' })
         return json({ ...result, confirm_phrase: ADS_GUARD_CONFIRM_PHRASE }, cors)
       }
     

@@ -3,6 +3,7 @@ import { ensureProductCatalogTables, getProductCatalogOverview, getProductCatalo
 import { attachShopeeWriteLanePreview } from '../../core/products/shopee-write-preview-core.js'
 import { getExistingProductRow, hasManualStockDelta, previewMarketplaceListingAction, previewMarketplaceWriteAction, productStockNumber } from './marketplace-preview.js'
 import { createPublishContentVariants, createPublishDraft, listPublishDrafts, previewPublishDraft } from './publish-ai.js'
+import { handleMarketplaceContentDraftRoutes } from './marketplace-content-draft-handler.js'
 import { productRouteDebug, productRouteError } from './product-route-logger.js'
 import { handlePromoPriceRoutes } from './promo-price-routes.js'
 
@@ -92,6 +93,8 @@ function applyComboProductReadModel(rows = []) {
 
 export async function handleProducts(request, env, cors) {
   const url = new URL(request.url);
+  const marketplaceContentResponse = await handleMarketplaceContentDraftRoutes(request, env, cors)
+  if (marketplaceContentResponse) return marketplaceContentResponse
   await ensureProductCatalogTables(env)
 
   if (request.method === "POST" && url.pathname.endsWith('/publish-content-variants')) {

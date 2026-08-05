@@ -41,6 +41,14 @@ function pathMatch(pathname, pattern) {
   return match ? match.slice(1).map(decodeURIComponent) : null
 }
 
+function isReadOnlyProductRoute(request, url) {
+  if (request.method !== 'GET') return false
+  return (
+    url.pathname === '/api/external/products' ||
+    /^\/api\/external\/products\/(?:sku\/)?[^/]+(?:\/price)?$/.test(url.pathname)
+  )
+}
+
 async function logSuccess(env, request, requestId, action, metadata = {}) {
   const url = new URL(request.url)
   await logExternalApiAction(env, {
@@ -114,16 +122,17 @@ export async function handleExternalApi(request, env, cors, ctx) {
   if (!url.pathname.startsWith('/api/external/')) return null
 
   const requestId = makeRequestId(request)
-  await ensureExternalApiTables(env)
+  const readOnlyProductRoute = isReadOnlyProductRoute(request, url)
 
   let action = 'external.auth'
   try {
     assertExternalApiAuth(request, env)
+    if (!readOnlyProductRoute) await ensureExternalApiTables(env)
 
     if (request.method === 'GET' && url.pathname === '/api/external/products') {
       action = 'products.list'
       const result = await listExternalProducts(env, url)
-      await logSuccess(env, request, requestId, action, { total: result.pagination.total })
+      if (!readOnlyProductRoute) await logSuccess(env, request, requestId, action, { total: result.pagination.total })
       return paginatedResponse(result.data, result.pagination, { cors, requestId })
     }
 
@@ -155,7 +164,7 @@ export async function handleExternalApi(request, env, cors, ctx) {
     if (request.method === 'GET' && match) {
       action = 'products.price'
       const data = await getExternalProductPrice(env, match[0])
-      await logSuccess(env, request, requestId, action, { sku: data.sku })
+      if (!readOnlyProductRoute) await logSuccess(env, request, requestId, action, { sku: data.sku })
       return successResponse(data, { cors, requestId })
     }
 
@@ -163,7 +172,7 @@ export async function handleExternalApi(request, env, cors, ctx) {
     if (request.method === 'GET' && match) {
       action = 'products.by_sku'
       const data = await getExternalProductBySku(env, match[0])
-      await logSuccess(env, request, requestId, action, { sku: data.sku })
+      if (!readOnlyProductRoute) await logSuccess(env, request, requestId, action, { sku: data.sku })
       return successResponse(data, { cors, requestId })
     }
 
@@ -171,7 +180,7 @@ export async function handleExternalApi(request, env, cors, ctx) {
     if (request.method === 'GET' && match) {
       action = 'products.detail'
       const data = await getExternalProductDetail(env, match[0])
-      await logSuccess(env, request, requestId, action, { productId: data.id })
+      if (!readOnlyProductRoute) await logSuccess(env, request, requestId, action, { productId: data.id })
       return successResponse(data, { cors, requestId })
     }
 
@@ -276,7 +285,13 @@ export async function handleExternalApi(request, env, cors, ctx) {
     const finalError = error instanceof ExternalApiError
       ? error
       : new ExternalApiError(EXTERNAL_ERROR_CODES.INTERNAL_ERROR, 'Lỗi hệ thống', 500)
-    await logFailure(env, request, requestId, action, finalError)
+    if (!readOnlyProductRoute) {
+      try {
+        await logFailure(env, request, requestId, action, finalError)
+      } catch (logError) {
+        console.error('[EXTERNAL_API_LOG_SKIPPED]', logError.message)
+      }
+    }
     return errorResponse(finalError, { cors, requestId })
   }
 }

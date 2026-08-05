@@ -175,7 +175,6 @@ export function normalizePublicReviewRow(row = {}) {
   if (!(rating > 0)) return null
   const media = collectPublicReviewMedia(row.media_payload)
   const text = sanitizePublicReviewText(row.review_text)
-  if (!text && media.images.length === 0 && media.videos.length === 0) return null
   return {
     id: `rv_${cleanText(row.id) || cleanText(row.review_id)}`,
     platform: lowerText(row.platform),
@@ -217,7 +216,6 @@ function buildLookupWhere(keys, options = {}) {
   const filters = [
     `(${conditions.join(' OR ')})`,
     `COALESCE(rating_overall, 0) > 0`,
-    `(COALESCE(review_text, '') != '' OR COALESCE(has_media, 0) = 1)`,
     `LOWER(COALESCE(review_status, '')) NOT IN ('hidden', 'deleted', 'blocked', 'private', 'spam')`
   ]
   if (options.media === '1' || options.media === 'true') filters.push(`COALESCE(has_media, 0) = 1`)

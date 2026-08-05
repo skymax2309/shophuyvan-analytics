@@ -135,21 +135,36 @@
 
     const shellLinks = Array.from(document.querySelectorAll('.shv-shell-link'));
 
+    function hashMatches(link, currentHash) {
+      const desiredHash = normalizedHash(link.dataset.shellHash || link.hash || '');
+      if (!desiredHash) return false;
+      return desiredHash === currentHash
+        || (link.dataset.shellHashPrefix === 'true' && currentHash.startsWith(`${desiredHash}/`));
+    }
+
+    function queryMatches(link, currentQuery) {
+      const desiredQuery = String(link.dataset.shellQuery || '').trim();
+      if (!desiredQuery) return false;
+      const desiredParams = new URLSearchParams(desiredQuery);
+      return Array.from(desiredParams.entries()).every(([key, value]) => currentQuery.get(key) === value);
+    }
+
     function refreshActiveLinks() {
       const currentHash = normalizedHash(location.hash);
+      const currentQuery = new URLSearchParams(location.search);
       const currentPageLinks = shellLinks.filter((link) => link.dataset.shellPage === pageId);
-      const hasHashSpecificMatch = currentPageLinks.some((link) => {
-        const desiredHash = normalizedHash(link.dataset.shellHash || '');
-        return Boolean(desiredHash) && desiredHash === currentHash;
-      });
+      const hasSpecificMatch = currentPageLinks.some((link) => hashMatches(link, currentHash) || queryMatches(link, currentQuery));
 
       shellLinks.forEach((link) => {
         const matchesPage = link.dataset.shellPage === pageId;
         const matchesPath = pageId === '' && link.pathname === location.pathname;
         const desiredHash = normalizedHash(link.dataset.shellHash || link.hash || '');
         const hasHashRule = Boolean(desiredHash);
+        const hasQueryRule = Boolean(String(link.dataset.shellQuery || '').trim());
         const isActive = matchesPage
-          ? (hasHashRule ? desiredHash === currentHash : !hasHashSpecificMatch)
+          ? ((hasHashRule || hasQueryRule)
+            ? ((!hasHashRule || hashMatches(link, currentHash)) && (!hasQueryRule || queryMatches(link, currentQuery)))
+            : !hasSpecificMatch)
           : matchesPath;
 
         link.classList.toggle('is-active', isActive);

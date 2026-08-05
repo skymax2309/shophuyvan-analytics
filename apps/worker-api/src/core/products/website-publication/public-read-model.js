@@ -204,7 +204,7 @@ function compactProduct(product = {}) {
     rating_count: product.rating_count,
     review_count: product.review_count,
     category: product.category,
-    category_id: product.category_id,
+    category_id: product.category_id || product.category_slug,
     category_slug: product.category_slug,
     variant_count: product.variant_count,
     variant_summary: product.variant_summary,

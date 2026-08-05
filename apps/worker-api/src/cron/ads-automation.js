@@ -2,6 +2,7 @@ import { evaluateAdsCampaigns } from '../ads/evaluation-engine.js'
 import { executeAdsAutomationActions, recordAdsAutomationSystemLog } from '../ads/automation-executor.js'
 import { ensureAdsCampaignGuardTable } from '../core/ads/campaign-guard-core.js'
 import { ensureRealAdsTables } from '../routes/ads/dashboard-metrics.js'
+import { resolveAdsDatabase, withAdsDatabaseRouting } from '../core/ads/ads-database-core.js'
 
 function cleanText(value) {
   return String(value ?? '').replace(/\u00a0/g, ' ').trim()
@@ -47,7 +48,7 @@ function nowText() {
 
 async function tableColumnSet(env, table) {
   try {
-    const { results } = await env.DB.prepare(`PRAGMA table_info(${table})`).all()
+    const { results } = await resolveAdsDatabase(env).prepare(`PRAGMA table_info(${table})`).all()
     return new Set((results || []).map(row => cleanText(row.name)))
   } catch {
     return new Set()
@@ -56,13 +57,13 @@ async function tableColumnSet(env, table) {
 
 async function addColumnIfMissing(env, table, column, ddl) {
   const columns = await tableColumnSet(env, table)
-  if (!columns.has(column)) await env.DB.prepare(`ALTER TABLE ${table} ADD COLUMN ${ddl}`).run()
+  if (!columns.has(column)) await resolveAdsDatabase(env).prepare(`ALTER TABLE ${table} ADD COLUMN ${ddl}`).run()
 }
 
 export async function ensureAdsAutomationSchema(env) {
   await ensureRealAdsTables(env)
-  await ensureAdsCampaignGuardTable(env)
-  await env.DB.prepare(`
+  await ensureAdsCampaignGuardTable(withAdsDatabaseRouting(env))
+  await resolveAdsDatabase(env).prepare(`
     CREATE TABLE IF NOT EXISTS ads_automation_settings (
       setting_key TEXT PRIMARY KEY,
       setting_json TEXT DEFAULT '{}',
@@ -135,7 +136,7 @@ function normalizeSettingsRow(row = {}) {
 
 export async function loadEnabledAdsAutomationSettings(env, options = {}) {
   await ensureAdsAutomationSchema(env)
-  const { results } = await env.DB.prepare(`
+  const { results } = await resolveAdsDatabase(env).prepare(`
     SELECT setting_key, setting_json, updated_at, shop_key, auto_enabled, emergency_stop,
            time_windows, dry_run_mode, max_campaigns_per_run, max_budget_increase_pct,
            max_budget_decrease_pct, require_admin_confirm_above_pct
@@ -155,7 +156,7 @@ async function loadCampaignRows(env, settings = {}) {
     params.push(shop)
   }
   const where = conds.length ? `WHERE ${conds.join(' AND ')}` : ''
-  const { results } = await env.DB.prepare(`
+  const { results } = await resolveAdsDatabase(env).prepare(`
     SELECT platform, shop AS shop_key, campaign_id, campaign_name, campaign_type, product_sku,
            product_name, status, raw_data,
            COUNT(DISTINCT snapshot_date) AS metric_days,
@@ -182,7 +183,7 @@ async function loadDecisionReadModel(env, settings = {}) {
     params.push(shop)
   }
   const where = conds.length ? `WHERE ${conds.join(' AND ')}` : ''
-  const { results } = await env.DB.prepare(`
+  const { results } = await resolveAdsDatabase(env).prepare(`
     SELECT sku_id, platform, shop_key, product_name, image_url, current_stock, current_cost,
            spend, ads_revenue, profit_after_ads, roas, acos, recommendation,
            recommendation_reason, data_status, action_status, last_synced_at

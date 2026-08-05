@@ -72,7 +72,8 @@ export async function handleCoreData(request, env, cors) {
     const shops = await listCoreShops(env, {
       platform: url.searchParams.get('platform') || 'shopee',
       shop: url.searchParams.get('shop') || url.searchParams.get('search'),
-      limit: url.searchParams.get('limit')
+      limit: url.searchParams.get('limit'),
+      connectionOrigin: url.origin
     })
     return json({ ok: true, source: 'Shop Core', shops }, cors)
   }
@@ -80,7 +81,8 @@ export async function handleCoreData(request, env, cors) {
   const shopSummaryMatch = url.pathname.match(/^\/api\/core\/shops\/([^/]+)\/summary$/)
   if (shopSummaryMatch) {
     const shop = await getCoreShopSummary(env, cleanPathPart(shopSummaryMatch[1]), {
-      platform: url.searchParams.get('platform') || 'shopee'
+      platform: url.searchParams.get('platform') || 'shopee',
+      connectionOrigin: url.origin
     })
     if (!shop) return json({ ok: false, error: 'Không tìm thấy shop trong Shop Core.' }, cors, 404)
     return json({ ok: true, source: 'Shop Core', shop }, cors)

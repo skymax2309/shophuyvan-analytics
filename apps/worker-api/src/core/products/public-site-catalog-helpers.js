@@ -85,6 +85,7 @@ export function compactPublicProduct(product = {}) {
     rating_count: numberValue(product.rating_count),
     review_count: numberValue(product.review_count || product.rating_count),
     category: product.category,
+    category_id: product.category_id || product.category_slug,
     category_slug: product.category_slug,
     variant_count: numberValue(product.variant_count),
     variant_summary: product.variant_summary,

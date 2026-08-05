@@ -90,6 +90,7 @@ export function installApiSyncCommonHandlers(core) {
       skipped_out_of_stock: results.reduce((sum, item) => sum + (item.skipped_out_of_stock || 0), 0),
       skipped_zero_stock_variations: results.reduce((sum, item) => sum + (item.skipped_zero_stock_variations || 0), 0),
       saved_product_knowledge: results.reduce((sum, item) => sum + (item.saved_product_knowledge || 0), 0),
+      saved_shopee_categories: results.reduce((sum, item) => sum + (item.saved_shopee_categories || 0), 0),
       saved_product_catalog_snapshots: results.reduce((sum, item) => sum + (item.saved_product_catalog_snapshots || 0), 0),
       synced_variations: results.reduce((sum, item) => sum + item.synced_variations, 0),
       auto_mapped: results.reduce((sum, item) => sum + item.auto_mapped, 0),
@@ -355,7 +356,8 @@ export function installApiSyncCommonHandlers(core) {
       fblLimit: body.fblLimit || body.fbl_limit || url.searchParams.get('fbl_limit'),
       fblChannelLimit: body.fblChannelLimit || body.fbl_channel_limit || url.searchParams.get('fbl_channel_limit'),
       marketplace: body.marketplace || url.searchParams.get('marketplace'),
-      sellerId: body.sellerId || body.seller_id || url.searchParams.get('seller_id')
+      sellerId: body.sellerId || body.seller_id || url.searchParams.get('seller_id'),
+      categories_only: body.categories_only === true || body.categoriesOnly === true || url.searchParams.get('categories_only') === '1'
     })
     return json(result, cors)
   }

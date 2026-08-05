@@ -1,3 +1,5 @@
+import { resolveAdsDatabase } from '../../../../core/ads/ads-database-core.js'
+
 export function installApiSyncAdsCommonStorage(core) {
   const DEFAULT_SHOPEE_ADS_PATHS = core.DEFAULT_SHOPEE_ADS_PATHS
   const SHOPEE_PRODUCT_CAMPAIGN_DAILY_PERFORMANCE_PATH = core.SHOPEE_PRODUCT_CAMPAIGN_DAILY_PERFORMANCE_PATH
@@ -14,7 +16,8 @@ export function installApiSyncAdsCommonStorage(core) {
   const uniqueTexts = (...args) => core.uniqueTexts(...args)
 
   async function ensureAdsCampaignSnapshotsTable(env) {
-    await env.DB.prepare(`
+    const adsDb = resolveAdsDatabase(env)
+    await adsDb.prepare(`
       CREATE TABLE IF NOT EXISTS marketplace_ads_campaign_snapshots (
         id INTEGER PRIMARY KEY AUTOINCREMENT,
         platform TEXT NOT NULL,
@@ -40,7 +43,7 @@ export function installApiSyncAdsCommonStorage(core) {
         updated_at TEXT DEFAULT (datetime('now', '+7 hours'))
       )
     `).run()
-    await env.DB.prepare(`
+    await adsDb.prepare(`
       CREATE INDEX IF NOT EXISTS idx_ads_campaign_snapshots_lookup
       ON marketplace_ads_campaign_snapshots(platform, shop, snapshot_date)
     `).run()
@@ -51,12 +54,13 @@ export function installApiSyncAdsCommonStorage(core) {
     const rows = (snapshots || []).filter(row => row?.platform && row?.shop && row?.campaign_id && row?.snapshot_date)
     if (!rows.length) return { saved: 0, inserted: 0, updated: 0 }
     await ensureAdsCampaignSnapshotsTable(env)
+    const adsDb = resolveAdsDatabase(env)
     let inserted = 0
     let updated = 0
 
     for (let i = 0; i < rows.length; i += 40) {
       const chunk = rows.slice(i, i + 40)
-      const updateResults = await env.DB.batch(chunk.map(row => env.DB.prepare(`
+      const updateResults = await adsDb.batch(chunk.map(row => adsDb.prepare(`
         UPDATE marketplace_ads_campaign_snapshots
         SET campaign_name = ?,
             campaign_type = ?,
@@ -108,7 +112,7 @@ export function installApiSyncAdsCommonStorage(core) {
         else inserts.push(chunk[index])
       })
       if (inserts.length) {
-        await env.DB.batch(inserts.map(row => env.DB.prepare(`
+        await adsDb.batch(inserts.map(row => adsDb.prepare(`
           INSERT INTO marketplace_ads_campaign_snapshots (
             platform, shop, campaign_id, campaign_name, campaign_type,
             product_sku, product_name, spend, revenue, orders, impressions,
@@ -147,7 +151,8 @@ export function installApiSyncAdsCommonStorage(core) {
   core.saveAdsCampaignSnapshots = saveAdsCampaignSnapshots
 
   async function ensureAdsHourlySnapshotsTable(env) {
-    await env.DB.prepare(`
+    const adsDb = resolveAdsDatabase(env)
+    await adsDb.prepare(`
       CREATE TABLE IF NOT EXISTS marketplace_ads_hourly_snapshots (
         id INTEGER PRIMARY KEY AUTOINCREMENT,
         platform TEXT NOT NULL,
@@ -167,7 +172,7 @@ export function installApiSyncAdsCommonStorage(core) {
         updated_at TEXT DEFAULT (datetime('now', '+7 hours'))
       )
     `).run()
-    await env.DB.prepare(`
+    await adsDb.prepare(`
       CREATE UNIQUE INDEX IF NOT EXISTS idx_ads_hourly_snapshots_unique
       ON marketplace_ads_hourly_snapshots(platform, shop, snapshot_date, hour)
     `).run()
@@ -178,11 +183,12 @@ export function installApiSyncAdsCommonStorage(core) {
     const items = (rows || []).filter(row => row?.platform && row?.shop && row?.snapshot_date && row?.hour !== undefined)
     if (!items.length) return { saved_hourly: 0, inserted_hourly: 0, updated_hourly: 0 }
     await ensureAdsHourlySnapshotsTable(env)
+    const adsDb = resolveAdsDatabase(env)
     let inserted = 0
     let updated = 0
     for (let i = 0; i < items.length; i += 40) {
       const chunk = items.slice(i, i + 40)
-      const updateResults = await env.DB.batch(chunk.map(row => env.DB.prepare(`
+      const updateResults = await adsDb.batch(chunk.map(row => adsDb.prepare(`
         UPDATE marketplace_ads_hourly_snapshots
         SET spend = ?,
             revenue = ?,
@@ -222,7 +228,7 @@ export function installApiSyncAdsCommonStorage(core) {
         else inserts.push(chunk[index])
       })
       if (inserts.length) {
-        await env.DB.batch(inserts.map(row => env.DB.prepare(`
+        await adsDb.batch(inserts.map(row => adsDb.prepare(`
           INSERT INTO marketplace_ads_hourly_snapshots (
             platform, shop, snapshot_date, hour, spend, revenue, orders,
             impressions, clicks, ctr, cpc, cvr, roas, raw_data, updated_at
@@ -352,11 +358,12 @@ export function installApiSyncAdsCommonStorage(core) {
 
   async function knownShopeeCampaignIds(env, shop, limit = 100) {
     await ensureAdsCampaignSnapshotsTable(env)
+    const adsDb = resolveAdsDatabase(env)
     const ids = [shop.shop_name, shop.user_name, shop.api_shop_id].map(cleanText).filter(Boolean)
     if (!ids.length) return []
     const safeLimit = Math.min(Math.max(Number(limit) || 100, 1), 5000)
     const marks = ids.map(() => '?').join(',')
-    const { results } = await env.DB.prepare(`
+    const { results } = await adsDb.prepare(`
       SELECT DISTINCT campaign_id
       FROM marketplace_ads_campaign_snapshots
       WHERE platform = 'shopee'

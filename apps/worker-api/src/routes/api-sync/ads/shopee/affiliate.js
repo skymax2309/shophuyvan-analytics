@@ -1,3 +1,5 @@
+import { withAdsDatabaseRouting } from '../../../../core/ads/ads-database-core.js'
+
 export function installApiSyncAdsShopeeAffiliate(core) {
   const SHOPEE_AFFILIATE_PERFORMANCE_PATH = core.SHOPEE_AFFILIATE_PERFORMANCE_PATH
   const SHOPEE_AMS_OPEN_CAMPAIGN_PERFORMANCE_PATH = core.SHOPEE_AMS_OPEN_CAMPAIGN_PERFORMANCE_PATH
@@ -14,6 +16,7 @@ export function installApiSyncAdsShopeeAffiliate(core) {
   const ymdFromDate = (...args) => core.ymdFromDate(...args)
 
   async function ensureShopeeAffiliatePerformanceTable(env) {
+    env = withAdsDatabaseRouting(env)
     await env.DB.prepare(`
       CREATE TABLE IF NOT EXISTS marketplace_affiliate_performance_snapshots (
         id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -94,6 +97,7 @@ export function installApiSyncAdsShopeeAffiliate(core) {
   core.normalizeAffiliateRow = normalizeAffiliateRow
 
   async function saveAffiliatePerformanceSnapshots(env, rows) {
+    env = withAdsDatabaseRouting(env)
     const items = (rows || []).filter(row => row.platform && row.shop && row.affiliate_id && row.start_date && row.end_date)
     if (!items.length) return { saved: 0, inserted: 0, updated: 0 }
     await ensureShopeeAffiliatePerformanceTable(env)
@@ -245,6 +249,7 @@ export function installApiSyncAdsShopeeAffiliate(core) {
   core.syncShopeeAffiliatePerformance = syncShopeeAffiliatePerformance
 
   async function ensureShopeeOpenCampaignPerformanceTable(env) {
+    env = withAdsDatabaseRouting(env)
     await env.DB.prepare(`
       CREATE TABLE IF NOT EXISTS marketplace_ams_open_campaign_snapshots (
         id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -291,6 +296,7 @@ export function installApiSyncAdsShopeeAffiliate(core) {
   core.normalizeOpenCampaignRow = normalizeOpenCampaignRow
 
   async function saveOpenCampaignPerformanceSnapshots(env, rows) {
+    env = withAdsDatabaseRouting(env)
     const items = (rows || []).filter(row => row.platform && row.shop && row.item_id && row.start_date && row.end_date)
     if (!items.length) return { saved: 0, inserted: 0, updated: 0 }
     await ensureShopeeOpenCampaignPerformanceTable(env)

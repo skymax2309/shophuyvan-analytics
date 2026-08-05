@@ -1,0 +1,8 @@
+@media (min-width:601px) and (max-width:1023px){
+  .inventory-page-main{padding:16px}
+  .inventory-tablet-layout .inventory-rule-form{display:grid;grid-template-columns:1fr 1fr auto}
+  .inventory-tablet-layout label{display:grid;gap:6px}
+  .inventory-preview-head{align-items:flex-start}
+  .inventory-warning-controls{align-items:end;display:grid;grid-template-columns:minmax(220px,1fr) auto auto;}
+  .inventory-result-count{grid-column:1/-1;margin-left:0;padding-bottom:0}
+}

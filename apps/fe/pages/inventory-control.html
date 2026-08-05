@@ -1,0 +1,44 @@
+<!doctype html>
+<html lang="vi">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#071321">
+  <link rel="icon" href="data:,">
+  <title>Điều chỉnh tồn kho | ShopHuyVan</title>
+  <link rel="stylesheet" href="../css/admin/admin.css">
+  <link rel="stylesheet" href="../css/theme/shophuyvan-design-tokens.css?v=ui-phase0-20260628">
+  <link rel="stylesheet" href="../css/theme/shv-workspace-shell.css?v=workspace-shell-20260629-product">
+  <link rel="stylesheet" href="../css/inventory/inventory-core.css?v=inventory-control-20260726c">
+  <link rel="stylesheet" href="../css/inventory/inventory-desktop.css?v=inventory-control-20260726b" media="(min-width: 1024px)">
+  <link rel="stylesheet" href="../css/inventory/inventory-tablet.css?v=inventory-control-20260726b" media="(min-width: 601px) and (max-width: 1023px)">
+  <link rel="stylesheet" href="../css/inventory/inventory-mobile.css?v=inventory-control-20260726b" media="(max-width: 600px)">
+  <script src="../js/auth/auth-guard.js?v=account-widget-20260504"></script>
+</head>
+<body class="shv-workspace-page shv-product-workspace-page inventory-page" data-shell-page="inventory-control">
+  <div class="shv-workspace-shell">
+    <div class="shv-workspace-sidebar shv-workspace-sidebar-host" data-shell-sidebar></div>
+    <div class="shv-shell-overlay" data-shell-overlay></div>
+    <div class="shv-workspace-main">
+      <main class="inventory-page-main">
+        <header class="shv-workspace-header inventory-page-header">
+          <div>
+            <span>Sản phẩm kho</span>
+            <h1 id="inventoryTitle">Điều chỉnh tồn kho</h1>
+            <p id="inventorySubtitle">Xem trước rồi mới áp dụng thay đổi vào kho nội bộ.</p>
+          </div>
+          <div class="inventory-header-actions">
+            <div data-account-widget-host></div>
+            <button class="shv-shell-mobile-toggle" type="button" data-shell-toggle aria-label="Mở điều hướng">☰</button>
+          </div>
+        </header>
+        <div id="inventoryApp" class="inventory-app" aria-live="polite"></div>
+      </main>
+    </div>
+  </div>
+  <div id="inventoryToast" class="inventory-toast" role="status"></div>
+  <script src="/layout/shell-loader.js?v=workspace-shell-20260726-inventory-active" defer></script>
+  <script src="../js/utils/api.js"></script>
+  <script src="../js/admin/inventory/inventory-main.js?v=inventory-control-20260726d" defer></script>
+</body>
+</html>

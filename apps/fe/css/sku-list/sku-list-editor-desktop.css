@@ -1,0 +1,4 @@
+.sku-editor-panel.is-drawer .sku-editor-section-nav { position: absolute; z-index: 2; top: 88px; right: 18px; display: grid; gap: 6px; width: 142px; max-width: 142px; overflow: visible; padding: 0; border: 0; background: transparent; }
+.sku-editor-panel.is-drawer .sku-editor-section-nav button { min-height: 27px; padding: 0 7px; background: rgba(255, 255, 255, .94); box-shadow: 0 4px 12px rgba(26, 53, 90, .08); }
+.sku-editor-panel.is-drawer .sku-editor-body { padding-right: 182px; }
+.sku-editor-panel.is-inventory .sku-editor-header { padding-right: 22px; }

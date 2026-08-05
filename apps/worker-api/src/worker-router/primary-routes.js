@@ -1,7 +1,14 @@
 import { handleProductCore } from '../routes/product-core/index.js'
 import { handleMaintenance } from '../routes/maintenance/index.js'
 import { handleShopeeOutletRoutes } from '../routes/products/shopee-outlet-routes.js'
+import { handleStockAdjustmentRoutes } from '../routes/products/stock-adjustment-handler.js'
+import { handleManualProductCreateRoutes } from '../routes/products/manual-product-create-handler.js'
+import { handleManualComboCreateRoutes } from '../routes/products/manual-combo-create-handler.js'
+import { handleSkuListRoutes } from '../routes/products/sku-list-handler.js'
+import { handleSkuCardEditorRoutes } from '../routes/products/sku-card-editor-handler.js'
+import { handleSkuCardEditorMediaRoutes } from '../routes/products/sku-card-editor-media-handler.js'
 import { handleSiteAdmin } from '../routes/site/index.js'
+import { handleShopSyncSettings } from '../routes/shops/sync-settings.js'
 
 async function responseJsonSafe(response) {
   try {
@@ -169,6 +176,10 @@ export async function handlePrimaryWorkerRoutes(request, env, ctx, cors, url, de
     return handleCoreData(request, env, cors)
   }
 
+  if (url.pathname === '/api/shops/sync-settings') {
+    return handleShopSyncSettings(request, env, cors)
+  }
+
   if (url.pathname === "/api/admin/shopee/diagnostics" || url.pathname === "/admin/shopee/diagnostics") {
     return handleShopeeDiagnostics(request, env, cors, getAdminUserFromRequest)
   }
@@ -197,7 +208,28 @@ export async function handlePrimaryWorkerRoutes(request, env, ctx, cors, url, de
   const shopeeOutletResponse = await handleShopeeOutletRoutes(request, env, cors)
   if (shopeeOutletResponse) return shopeeOutletResponse
 
+  const stockAdjustmentResponse = await handleStockAdjustmentRoutes(request, env, cors, url)
+  if (stockAdjustmentResponse) return stockAdjustmentResponse
+
+  const manualProductCreateResponse = await handleManualProductCreateRoutes(request, env, cors, url)
+  if (manualProductCreateResponse) return manualProductCreateResponse
+
+  const manualComboCreateResponse = await handleManualComboCreateRoutes(request, env, cors, url)
+  if (manualComboCreateResponse) return manualComboCreateResponse
+
+  const skuCardEditorResponse = await handleSkuCardEditorRoutes(request, env, cors, url)
+  if (skuCardEditorResponse) return skuCardEditorResponse
+
+  const skuCardEditorMediaResponse = await handleSkuCardEditorMediaRoutes(request, env, cors, url, getAdminUserFromRequest)
+  if (skuCardEditorMediaResponse) return skuCardEditorMediaResponse
+
+  const skuListResponse = await handleSkuListRoutes(request, env, cors, url)
+  if (skuListResponse) return skuListResponse
+
   if (url.pathname === "/api/products" ||
+url.pathname === "/api/products/marketplace-content" ||
+url.pathname === "/api/products/marketplace-content/draft" ||
+url.pathname === "/api/products/marketplace-content/image" ||
 url.pathname === "/api/products/promo-prices" ||
 url.pathname === "/api/products/update-promo-prices" ||
 url.pathname === "/api/products/promo-upload-results" ||

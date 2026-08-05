@@ -1,4 +1,5 @@
 import { dedupeCampaignSnapshotRows } from '../../core/ads/campaign-snapshot-core.js'
+import { resolveAdsDatabase } from '../../core/ads/ads-database-core.js'
 export { aggregateCampaignRows, isShopLevelAdsSnapshot, shopLevelSnapshotRank } from '../../core/ads/campaign-snapshot-core.js'
 
 export function cleanText(value) {
@@ -201,8 +202,9 @@ export function dedupeAdsShops(rows) {
 }
 
 export async function ensureRealAdsTables(env) {
+  const adsDb = resolveAdsDatabase(env)
   // ADS Core giữ bảng chuẩn để UI chỉ đọc kết quả đã gom, không tự tính nghiệp vụ.
-  await env.DB.prepare(`
+  await adsDb.prepare(`
     CREATE TABLE IF NOT EXISTS ads_campaigns (
       id INTEGER PRIMARY KEY AUTOINCREMENT,
       platform TEXT NOT NULL,
@@ -222,7 +224,7 @@ export async function ensureRealAdsTables(env) {
       UNIQUE(platform, shop_key, campaign_id)
     )
   `).run()
-  await env.DB.prepare(`
+  await adsDb.prepare(`
     CREATE TABLE IF NOT EXISTS ads_adgroups (
       id INTEGER PRIMARY KEY AUTOINCREMENT,
       platform TEXT NOT NULL,
@@ -240,7 +242,7 @@ export async function ensureRealAdsTables(env) {
       UNIQUE(platform, shop_key, campaign_id, adgroup_id)
     )
   `).run()
-  await env.DB.prepare(`
+  await adsDb.prepare(`
     CREATE TABLE IF NOT EXISTS ads_product_links (
       id INTEGER PRIMARY KEY AUTOINCREMENT,
       platform TEXT NOT NULL,
@@ -258,7 +260,7 @@ export async function ensureRealAdsTables(env) {
       UNIQUE(platform, shop_key, campaign_id, adgroup_id, item_id, model_id, seller_sku)
     )
   `).run()
-  await env.DB.prepare(`
+  await adsDb.prepare(`
     CREATE TABLE IF NOT EXISTS ads_daily_metrics (
       id INTEGER PRIMARY KEY AUTOINCREMENT,
       date TEXT NOT NULL,
@@ -281,7 +283,7 @@ export async function ensureRealAdsTables(env) {
       UNIQUE(date, platform, shop_key, campaign_id, adgroup_id, sku_id)
     )
   `).run()
-  await env.DB.prepare(`
+  await adsDb.prepare(`
     CREATE TABLE IF NOT EXISTS ads_decision_read_model (
       id INTEGER PRIMARY KEY AUTOINCREMENT,
       sku_id TEXT NOT NULL,
@@ -304,7 +306,7 @@ export async function ensureRealAdsTables(env) {
       UNIQUE(sku_id, platform, shop_key)
     )
   `).run()
-  await env.DB.prepare(`
+  await adsDb.prepare(`
     CREATE TABLE IF NOT EXISTS ads_write_capabilities (
       id INTEGER PRIMARY KEY AUTOINCREMENT,
       platform TEXT NOT NULL,
@@ -320,7 +322,7 @@ export async function ensureRealAdsTables(env) {
       UNIQUE(platform, shop_key, action)
     )
   `).run()
-  await env.DB.prepare(`
+  await adsDb.prepare(`
     CREATE TABLE IF NOT EXISTS ads_action_logs (
       action_id INTEGER PRIMARY KEY AUTOINCREMENT,
       platform TEXT NOT NULL,
@@ -345,7 +347,7 @@ export async function ensureRealAdsTables(env) {
       readback_at TEXT DEFAULT ''
     )
   `).run()
-  await env.DB.prepare(`
+  await adsDb.prepare(`
     CREATE TABLE IF NOT EXISTS marketplace_ads_campaign_snapshots (
       id INTEGER PRIMARY KEY AUTOINCREMENT,
       platform TEXT NOT NULL,
@@ -371,7 +373,7 @@ export async function ensureRealAdsTables(env) {
       updated_at TEXT DEFAULT (datetime('now', '+7 hours'))
     )
   `).run()
-  await env.DB.prepare(`
+  await adsDb.prepare(`
     CREATE INDEX IF NOT EXISTS idx_ads_campaign_snapshots_lookup
     ON marketplace_ads_campaign_snapshots(platform, shop, snapshot_date)
   `).run()
@@ -380,7 +382,7 @@ export async function ensureRealAdsTables(env) {
 export async function loadCampaignSnapshots(env, url) {
   const filter = buildCampaignWhere(url)
   const safeLimit = Math.min(Math.max(Number(url.searchParams.get('snapshot_limit') || 1000) || 1000, 100), 3000)
-  const { results } = await env.DB.prepare(`
+  const { results } = await resolveAdsDatabase(env).prepare(`
     SELECT *
     FROM marketplace_ads_campaign_snapshots
     ${filter.where}
@@ -683,7 +685,7 @@ export async function loadAffiliateSnapshots(env, url) {
     conds.push('shop = ?')
     params.push(shop)
   }
-  const { results } = await env.DB.prepare(`
+  const { results } = await resolveAdsDatabase(env).prepare(`
     SELECT *
     FROM marketplace_affiliate_performance_snapshots
     WHERE ${conds.join(' AND ')}
@@ -742,7 +744,7 @@ export async function loadOpenCampaignSnapshots(env, url) {
     conds.push('shop = ?')
     params.push(shop)
   }
-  const { results } = await env.DB.prepare(`
+  const { results } = await resolveAdsDatabase(env).prepare(`
     SELECT *
     FROM marketplace_ams_open_campaign_snapshots
     WHERE ${conds.join(' AND ')}

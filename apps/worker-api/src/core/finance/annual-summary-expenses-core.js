@@ -1,4 +1,5 @@
 import { aggregateCampaignRows, dedupeCampaignSnapshotRows } from '../ads/campaign-snapshot-core.js'
+import { resolveAdsDatabase } from '../ads/ads-database-core.js'
 import { calculateOperationCostsByScopes } from '../operations/cost-core.js'
 
 function clean(value, max = 160) {
@@ -172,7 +173,7 @@ export async function loadAnnualMarketplaceExpenseRows(env, url, reportRows = []
       WHERE ${operationFilters.join(' AND ')}
       GROUP BY substr(COALESCE(o.order_date, ''), 1, 7), LOWER(COALESCE(o.platform, '')), COALESCE(o.shop, '')
     `).bind(...operationParams).all(),
-    env.DB.prepare(`
+    resolveAdsDatabase(env).prepare(`
       SELECT platform, shop, snapshot_date, updated_at, campaign_id, campaign_type,
              product_sku, product_name, spend
       FROM marketplace_ads_campaign_snapshots ads WHERE ${adsFilters.join(' AND ')}

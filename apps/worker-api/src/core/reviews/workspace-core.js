@@ -1,3 +1,49 @@
+import { resolveAdsDatabase } from '../ads/ads-database-core.js'
+
+function reviewAdsKey(platform, shop, value) {
+  return [String(platform || '').toLowerCase(), String(shop || ''), String(value || '').trim().toLowerCase()].join('|')
+}
+
+async function loadReviewAdsMetrics(safeAll, env, rows = [], adsDays) {
+  if (!rows.length) return rows
+  const adsEnv = { ...env, DB: resolveAdsDatabase(env) }
+  const adsRows = await safeAll(adsEnv, `
+    SELECT LOWER(platform) AS platform, shop,
+           LOWER(TRIM(COALESCE(product_sku, ''))) AS product_sku,
+           LOWER(TRIM(COALESCE(product_name, ''))) AS product_name,
+           SUM(COALESCE(spend, 0)) AS ads_spend_14d,
+           SUM(COALESCE(revenue, 0)) AS ads_revenue_14d,
+           COUNT(DISTINCT campaign_id) AS ads_campaigns,
+           MAX(snapshot_date) AS latest_ads_snapshot_date
+    FROM marketplace_ads_campaign_snapshots
+    WHERE COALESCE(spend, 0) > 0
+      AND date(COALESCE(NULLIF(snapshot_date, ''), '1970-01-01')) >= date('now', '+7 hours', ?)
+    GROUP BY LOWER(platform), shop, LOWER(TRIM(COALESCE(product_sku, ''))), LOWER(TRIM(COALESCE(product_name, '')))
+  `, [`-${adsDays} days`])
+  const bySku = new Map()
+  const byName = new Map()
+  for (const row of adsRows || []) {
+    const item = {
+      ads_spend_14d: Number(row.ads_spend_14d || 0),
+      ads_revenue_14d: Number(row.ads_revenue_14d || 0),
+      ads_campaigns: Number(row.ads_campaigns || 0),
+      latest_ads_snapshot_date: String(row.latest_ads_snapshot_date || '')
+    }
+    if (row.product_sku) bySku.set(reviewAdsKey(row.platform, row.shop, row.product_sku), item)
+    if (row.product_name) byName.set(reviewAdsKey(row.platform, row.shop, row.product_name), item)
+  }
+  return rows.map(row => ({
+    ...row,
+    ...(bySku.get(reviewAdsKey(row.platform, row.shop, row.item_sku)) ||
+      byName.get(reviewAdsKey(row.platform, row.shop, row.product_name)) || {
+        ads_spend_14d: 0,
+        ads_revenue_14d: 0,
+        ads_campaigns: 0,
+        latest_ads_snapshot_date: ''
+      })
+  }))
+}
+
 export function createReviewWorkspaceCore(ctx) {
   const {
     ensureReviewCoreTables,
@@ -163,6 +209,7 @@ export function createReviewWorkspaceCore(ctx) {
   async function loadReviewProductRisk(env, options = {}) {
     await ensureReviewCoreTables(env)
     const limit = Math.max(1, Math.min(Number(options.limit || 20) || 20, 100))
+    const candidateLimit = Math.min(limit * 10, 1000)
     const adsDays = Math.max(1, Math.min(Number(options.days || options.ads_days || 14) || 14, 90))
     const platform = lowerText(options.platform)
     const shop = cleanText(options.shop)
@@ -223,61 +270,16 @@ export function createReviewWorkspaceCore(ctx) {
         FROM review_base
         GROUP BY platform, shop, platform_item_id, item_sku, product_name
       )
-      SELECT g.*,
-             COALESCE((
-               SELECT SUM(a.spend)
-               FROM marketplace_ads_campaign_snapshots a
-               WHERE LOWER(a.platform) = g.platform
-                 AND a.shop = g.shop
-                 AND COALESCE(a.spend, 0) > 0
-                 AND date(COALESCE(NULLIF(a.snapshot_date, ''), '1970-01-01')) >= date('now', '+7 hours', '-${adsDays} days')
-                 AND (
-                   (COALESCE(g.item_sku, '') != '' AND a.product_sku = g.item_sku)
-                   OR (COALESCE(g.product_name, '') != '' AND a.product_name = g.product_name)
-                 )
-             ), 0) AS ads_spend_14d,
-             COALESCE((
-               SELECT SUM(a.revenue)
-               FROM marketplace_ads_campaign_snapshots a
-               WHERE LOWER(a.platform) = g.platform
-                 AND a.shop = g.shop
-                 AND COALESCE(a.spend, 0) > 0
-                 AND date(COALESCE(NULLIF(a.snapshot_date, ''), '1970-01-01')) >= date('now', '+7 hours', '-${adsDays} days')
-                 AND (
-                   (COALESCE(g.item_sku, '') != '' AND a.product_sku = g.item_sku)
-                   OR (COALESCE(g.product_name, '') != '' AND a.product_name = g.product_name)
-                 )
-             ), 0) AS ads_revenue_14d,
-             COALESCE((
-               SELECT COUNT(DISTINCT a.campaign_id)
-               FROM marketplace_ads_campaign_snapshots a
-               WHERE LOWER(a.platform) = g.platform
-                 AND a.shop = g.shop
-                 AND COALESCE(a.spend, 0) > 0
-                 AND date(COALESCE(NULLIF(a.snapshot_date, ''), '1970-01-01')) >= date('now', '+7 hours', '-${adsDays} days')
-                 AND (
-                   (COALESCE(g.item_sku, '') != '' AND a.product_sku = g.item_sku)
-                   OR (COALESCE(g.product_name, '') != '' AND a.product_name = g.product_name)
-                 )
-             ), 0) AS ads_campaigns,
-             COALESCE((
-               SELECT MAX(a.snapshot_date)
-               FROM marketplace_ads_campaign_snapshots a
-               WHERE LOWER(a.platform) = g.platform
-                 AND a.shop = g.shop
-                 AND COALESCE(a.spend, 0) > 0
-                 AND date(COALESCE(NULLIF(a.snapshot_date, ''), '1970-01-01')) >= date('now', '+7 hours', '-${adsDays} days')
-                 AND (
-                   (COALESCE(g.item_sku, '') != '' AND a.product_sku = g.item_sku)
-                   OR (COALESCE(g.product_name, '') != '' AND a.product_name = g.product_name)
-                 )
-             ), '') AS latest_ads_snapshot_date
+      SELECT g.*
       FROM risk_groups g
-      ORDER BY ads_spend_14d DESC, negative_reviews DESC, latest_reviewed_at DESC
+      ORDER BY negative_reviews DESC, latest_reviewed_at DESC
       LIMIT ?
-    `, [...params, limit])
-  
-    const normalizedRows = rows.map(normalizeReviewProductRiskOutput)
+    `, [...params, candidateLimit])
+    const rowsWithAds = await loadReviewAdsMetrics(safeAll, env, rows, adsDays)
+    const normalizedRows = rowsWithAds
+      .map(normalizeReviewProductRiskOutput)
+      .sort((left, right) => Number(right.ads_spend_14d || 0) - Number(left.ads_spend_14d || 0) || Number(right.negative_reviews || 0) - Number(left.negative_reviews || 0))
+      .slice(0, limit)
     const summary = normalizedRows.reduce((accumulator, row) => {
       accumulator.returned_products += 1
       accumulator.negative_reviews += row.negative_reviews

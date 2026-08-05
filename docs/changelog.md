@@ -1,5 +1,125 @@
 # ShopHuyVan Changelog
 
+## 2026-07-27 - Product Master deep-parity correction (deployed)
+
+- Added a dark Product Master surface across the product list, edit drawer, price/stock panel, and Combo creation. The desktop editor is now wider, the desktop price/stock panel is wide enough for full SKU names, and tablet/mobile continue to use independent responsive CSS lanes.
+- Replaced Product Master image-link fields with controlled JPEG/PNG/WebP upload from the operator computer. Uploads land only in the existing internal storage binding; preview/confirm still owns the Product/Warehouse write and no marketplace action is called.
+- Made SKU editable with an `original_sku` guard and preview. Confirm updates active Product Master, parent-child, mapping alias, and current Combo references while preserving historical ledger/order evidence.
+- Combo now exposes each component's price, cost, stock, and image in preview. Its list-card price is Core-derived from components when no manual Combo price exists.
+- Production is live on API Worker `393b51f8-105a-4135-92fd-e2c75153841b` and final static Worker `c3d87c96-7ed7-49f6-afbd-d44b42012f35`. Real Chrome verification passed at `1366x900`, `820x1180`, and `390x844` with dark surfaces, no horizontal overflow, and no console errors. A PC-image selection, price/SKU preview, and detailed Combo preview were exercised then discarded; no test product, Combo, marketplace price, stock, or listing was written.
+
+## 2026-07-27 - In-list SKU edit and price/stock actions
+
+- Replaced the SKU-card redirects with ShipXanh-style in-page actions: **Sửa** opens a sectioned right-side product editor, while **Giá / Tồn** opens a centered SKU price/stock panel. The page remains on the product list and the feature has independent desktop, tablet, and mobile CSS lanes.
+- Added Product/Warehouse preview then explicit confirmation for metadata, internal SKU sale price, warning threshold, visibility, and gated internal stock. The stock replacement path preserves main/sub stock separately and writes the internal adjustment ledger; it does not call a marketplace endpoint or browser fallback.
+- Production uses API Worker `2ab12066-60c9-4bf5-bfb2-f1f23ca37cc1` and static Worker `a0cf6620-6389-4544-9327-e1172eb3fd23`. A real product preview returned `marketplace_action: none`; confirmation was not clicked. Desktop `1366x900`, tablet `820x1180`, and mobile `390x844` all passed with no horizontal overflow or console error.
+
+## 2026-07-26 - ShipXanh-style Product List and Combo Create
+
+- Replaced the legacy SKU table UI with a separate Product/Warehouse read-model and a light card-grid surface matching the ShipXanh interaction model: status tabs, search, filter, select-many, creation menu, labels, per-card actions, and pagination. Desktop, tablet, and mobile use separate CSS lanes.
+- Added explicit Combo creation with preview then confirmation. It validates component SKU identity in Product Master, refuses self-referencing and nested Combo input, stores `combo_items` internally, and leaves live marketplace price, stock, listing, mapping, and browser actions untouched.
+- Removed the page-only legacy SKU renderer/bulk/modal/inline scripts and its deprecated SKU CSS cascade after caller audit. `sku-core.js` and `sku-form.js` remain only for the existing product-detail editor.
+- Claude reviewed the supplied ShipXanh/current screenshots and actual source bundle through the visible ImageFlow Claude lane before implementation. API Worker `6e4a3967-c49e-49b8-84c8-6ec774d90f76` and final static Worker `93758876-5e2b-40db-b9bd-d739cddd78e5` are deployed. Production `GET /api/products/list` returned 193 cards; the Combo preview confirmed only the internal warehouse action. Browser checks passed at `1366x900`, `820x1180`, and `390x844` with no horizontal overflow or console error; no test Combo was confirmed or written.
+
+## 2026-07-26 - Manual Product Create Core
+
+- Added the internal-only Product/Warehouse creation flow with explicit preview and confirmation. It validates every SKU, rejects duplicate/existing SKU input, preserves optional numeric fields as `null`, and writes the complete parent/SKU set in one D1 batch to avoid partial creation.
+- Added `product-create.html` with ShipXanh-derived functionality: product labels, image gallery, package weight/dimensions, up to two variant groups, individual image/SKU/sale price/cost/main stock/sub stock/low-stock threshold, bulk-fill, a sticky confirmation action, and distinct desktop/tablet/mobile CSS lanes.
+- The existing product detail URL remains for edit compatibility; its empty create entry redirects to the dedicated new page. No marketplace endpoint, browser fallback, product mapping, price push, stock push, or listing publication is invoked.
+- Deployed API Worker `b63d6952-53e5-4879-8b84-f031e0231bf0` and final static Worker `b6649512-c87d-4e9b-b27f-18a02792793a`. Production preview passed with one sample SKU and `marketplace_action=none`; confirm was deliberately not pressed, so D1 was not changed for testing. Desktop `1366x900`, tablet `820x1180`, and mobile `390x844` passed with no page overflow or console error. The live mobile check found and corrected one sticky-action overlay before the final static deployment.
+
+## 2026-07-26 - Inventory parity correction from ShipXanh live audit
+
+- Corrected the low-stock read path so the operator UI fetches fresh data and uses paged Product/Warehouse Core rows. Production now reports `94` low-stock SKUs, displays `25` per page, and supports product/SKU search; desktop/tablet use an operational table while mobile uses separate cards.
+- Corrected history to read the existing `inventory_movements` order ledger alongside the append-only manual ledger. Production shows `50` real order movements with order code and Vietnamese business reasons. Unknown post-movement stock remains visibly missing rather than being fabricated as zero.
+- Fixed the product sidebar so only the current inventory view is active. Deployed Worker `b3654f0f-f1fa-44b6-9a10-420d58dbdce8` and static Worker `3eba68d3-b334-4a94-a6bc-c112b99785ed`; verified desktop `1366x900`, tablet `820x1180`, and mobile `390x844` without horizontal overflow. No stock or marketplace write was performed.
+
+## 2026-07-26 - Inventory control foundation
+
+- Added Warehouse Core preview/confirm flow for internal bulk stock adjustment, append-only adjustment history, low-stock list, and canonical `min_stock` updates.
+- Added the inventory-control operator page with distinct desktop, tablet, and mobile layouts; no marketplace stock write is included.
+- Deployed API Worker `8f9fc575-0591-4aa3-8fad-43c971ca79c8` and static Worker `699c8c21-52e5-489f-943b-26d717752fad`. Production readback passed for low-stock, history, and bulk preview; visual verification passed at `1366x900`, `820x1180`, and `390x844` with no horizontal overflow. The confirm action remains Core-gated and was not used to mutate stock during verification.
+
+## 2026-07-26 - Product Update corrected to listing-level content editing
+
+- Corrected the Product Update workspace so one row represents one marketplace
+  listing, not a SKU variation. The screen now offers only image, product
+  title, optional variation count, description scope, and the labelled
+  content-editor action. SKU code/name, price, stock, timestamps, row
+  selection, preview, and batch-save controls were removed from this route.
+- Listing grouping has one stable key order: `platform_item_id`, `item_id`,
+  then `product_id`; rows without a stable key are never merged. The existing
+  Bulk Price route and the separate admin-variation screen retain their own
+  price/stock and variation capabilities.
+- Increased the Shop Management workspace to use available desktop width up
+  to 1600px and added the narrow-screen card/listing treatment. The Product
+  Content Editor drawer remains title/image/description-only and becomes
+  full-screen on mobile. A tablet action-clipping regression was found during
+  live verification and fixed before release by excluding this listing table
+  from the generic workflow minimum width.
+- Static Worker `c8893d1c-cf41-44c7-aac9-a408784e3dff` is live. The logged-in
+  production check passed at `1366x900`, `820x1180`, and `390x844`: no page
+  overflow, visible actions, correct mobile cards/drawer, no Product Update
+  SKU controls, and no browser console error. The real content drawer opened
+  and closed without saving or sending a marketplace write.
+
+## 2026-07-26 - Product Content Editor internal-draft drawer
+
+- Added an independent right-side editor to Product Update. Each synchronized
+  listing can now open an image gallery, product-title field, and description
+  editor; price/stock/variation drafting remains its existing separate flow.
+- Product/Warehouse Core reads the synchronized Product Knowledge record first
+  and variation data only as fallback. Operator changes are internal R2 drafts
+  under `product-content-drafts/v1/`, never an automatic marketplace write.
+  Images only upload after `Lưu nháp nội bộ`; JPEG/PNG/WEBP are limited to
+  5 MB each and nine images per product.
+- Deployed API Worker `8c6dcbc9-e057-4d84-b3e0-c05b95d37686` and static
+  Worker `c47d181f-03f2-41a2-aa11-55ddcc447f16`. Source and regression
+  checks passed; production page/assets and the read-only Product Core route
+  returned HTTP 200. Visual Profile 4 verification is recorded as pending
+  because the browser-control connection was unavailable.
+
+## 2026-07-26 - Full safe D1 history retention
+
+- Per user approval, completed the full retention pass for every eligible
+  historical raw/log lane. Each archive object was written to the separate
+  `huyvan-logs` R2 bucket, downloaded and byte-compared before its D1 source
+  mutation, then recorded and read back from `huyvan-logs-db`.
+- Deleted `3,528` historical `marketplace_webhook_events` and `2,500`
+  terminal `marketplace_push_sync_queue` records after archive verification.
+  Compacted, rather than deleted, raw payloads on `7,352`
+  `marketplace_ads_campaign_snapshots` rows and payload/log fields on `2,921`
+  terminal `jobs` rows, preserving their normalized operational history.
+- Retention metadata now records 38 R2 objects, 16,301 source rows, and
+  `44,652,081` archived bytes. The main D1 size moved from `499,998,720` to
+  `478,429,184` bytes. Final production readback returned zero remaining
+  eligible webhook rows, terminal push rows, ADS raw payloads, and terminal
+  job payload/logs. No active shops, Core orders, accounts, warehouse records,
+  or sync configuration were changed.
+
+## 2026-07-26 - Shop sync columns and configuration surface
+
+- Replaced the ambiguous single `Đồng bộ` cell in Shop Management with
+  separate API, order-sync, inventory-sync, and configuration columns. API
+  shops now show inherited five-minute order sync honestly, while inventory is
+  clearly `Chưa bật` until an operator explicitly enables it. Manual/reference
+  shops display `Không áp dụng` and never expose a fake toggle.
+- Added the protected `POST /api/shops/sync-settings` route and one
+  confirmation-first configuration drawer. It uses Shop Capability Core,
+  requires the matching `orders.sync` or `products.write` permission, and the
+  scheduler reads the same Shop Core contract. No marketplace write was made.
+- Initial schema creation was rejected by D1 at its capacity limit and caused
+  Shop Core to fail. The replacement stores the small settings document in the
+  existing `app_config` Core store and no longer creates a table on the read
+  path. Worker `8187a0d8-b83f-4282-8b16-1c19b8e9cb86` and static
+  `aeb465b3-82be-4211-abfa-5b338774bfaa` are live; all six shops and both sync
+  states read back successfully.
+- The screen was checked in the logged-in Profile 4 session at desktop,
+  tablet, and mobile sizes. The drawer was opened and cancelled without a
+  write; no UI console or failed-network error appeared. The capacity
+  checkpoint above subsequently reclaimed storage; an actual save still awaits
+  a deliberately chosen operator schedule.
+
 ## 2026-07-18 - OMS desktop table-cell regression hotfix
 
 - Repaired the OMS layout regression where desktop rows became abnormally tall

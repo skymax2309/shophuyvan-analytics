@@ -3,6 +3,7 @@ import {
   getApiShops,
   syncApiOrders,
   syncApiOrderStatuses,
+  syncApiProducts,
   syncAdsCampaignSnapshots,
   syncLazadaReverseOrders,
   syncShopeeReturns
@@ -19,6 +20,7 @@ import { runD1RetentionMaintenance } from '../core/operations/d1-retention-core.
 import { runPackingVideoRetentionMaintenance } from '../core/operations/packing-video-retention-core.js'
 import { buildR2UsageReport, runR2RetentionMaintenance } from '../core/operations/r2-storage-maintenance-core.js'
 import { runLightweightBackup } from '../core/operations/lightweight-backup-core.js'
+import { listScheduledShopSyncRows } from '../core/marketplace/shop-sync-settings-core.js'
 
 function localJsonRequest(path, body = {}) {
   return new Request(`https://worker.local${path}`, {
@@ -93,37 +95,73 @@ async function runReviewCoverageJobs(event, env) {
   }
 }
 
+function shopIdentityTerms(shop = {}) {
+  return [shop.api_shop_id, shop.shop_name, shop.user_name, shop.id]
+    .map(value => String(value || '').trim().toLowerCase())
+    .filter(Boolean)
+}
+
+async function listScheduledApiShops(env, platform, action) {
+  const [credentials, enabledRows] = await Promise.all([
+    getApiShops(env, platform),
+    listScheduledShopSyncRows(env, platform, action)
+  ])
+  const enabledTerms = new Set(enabledRows.flatMap(shopIdentityTerms))
+  return credentials.filter(shop => shopIdentityTerms(shop).some(term => enabledTerms.has(term)))
+}
+
 async function runRealtimeMarketplaceJobs(event, env) {
   const minute = new Date(event.scheduledTime || Date.now()).getUTCMinutes()
   const realtimePlatforms = ['shopee', 'lazada']
   const reviewSlot = Math.floor(minute / 5)
   const platform = realtimePlatforms[reviewSlot % realtimePlatforms.length]
-  const imported = await syncApiOrders(env, {}, {
-    platform,
-    days: platform === 'lazada' ? 7 : 7,
-    limit: platform === 'lazada' ? 2 : 20,
-    offset: 0,
-    fetch_fees: '0',
-    fetch_tracking: platform === 'shopee' ? '0' : '',
-    fetch_trace: platform === 'lazada' ? '0' : '',
-    trace_budget: platform === 'lazada' ? 0 : undefined,
-    suppress_push: true,
-    statuses: 'PENDING,READY_TO_SHIP,PROCESSED,SHIPPED,COMPLETED,CANCELLED,IN_CANCEL'
-  })
-  console.log(`[CRON] API order pull ${platform}/all-shops: fetched=${imported.fetched}, imported=${imported.imported_orders}, status=${imported.status}`)
+  const scheduledOrderShops = await listScheduledApiShops(env, platform, 'order')
+  for (const shop of scheduledOrderShops) {
+    const shopName = shop.shop_name || shop.user_name || shop.api_shop_id || ''
+    const imported = await syncApiOrders(env, {}, {
+      platform,
+      shop: shopName,
+      days: 7,
+      limit: platform === 'lazada' ? 2 : 20,
+      offset: 0,
+      fetch_fees: '0',
+      fetch_tracking: platform === 'shopee' ? '0' : '',
+      fetch_trace: platform === 'lazada' ? '0' : '',
+      trace_budget: platform === 'lazada' ? 0 : undefined,
+      suppress_push: true,
+      statuses: 'PENDING,READY_TO_SHIP,PROCESSED,SHIPPED,COMPLETED,CANCELLED,IN_CANCEL'
+    })
+    console.log(`[CRON] API order pull ${platform}/${shopName}: fetched=${imported.fetched}, imported=${imported.imported_orders}, status=${imported.status}`)
 
-  const synced = await syncApiOrderStatuses(env, {
-    platform,
-    limit: platform === 'lazada' ? 2 : 10,
-    offset: 0,
-    days: 30,
-    fetch_fees: '0',
-    fetch_tracking: platform === 'shopee' ? '1' : '',
-    fetch_tracking_timeline: platform === 'shopee' ? '0' : '',
-    fetch_trace: platform === 'lazada' ? '0' : '',
-    suppress_push: true
-  })
-  console.log(`[CRON] API status sync ${platform}/all-shops: checked=${synced.checked}, updated=${synced.updated}, status=${synced.status}`)
+    const synced = await syncApiOrderStatuses(env, {
+      platform,
+      shop: shopName,
+      limit: platform === 'lazada' ? 2 : 10,
+      offset: 0,
+      days: 30,
+      fetch_fees: '0',
+      fetch_tracking: platform === 'shopee' ? '1' : '',
+      fetch_tracking_timeline: platform === 'shopee' ? '0' : '',
+      fetch_trace: platform === 'lazada' ? '0' : '',
+      suppress_push: true
+    })
+    console.log(`[CRON] API status sync ${platform}/${shopName}: checked=${synced.checked}, updated=${synced.updated}, status=${synced.status}`)
+  }
+
+  const scheduledInventoryShops = await listScheduledApiShops(env, platform, 'inventory')
+  const inventoryShop = scheduledInventoryShops.length
+    ? scheduledInventoryShops[reviewSlot % scheduledInventoryShops.length]
+    : null
+  if (inventoryShop) {
+    const shopName = inventoryShop.shop_name || inventoryShop.user_name || inventoryShop.api_shop_id || ''
+    const inventory = await syncApiProducts(env, {}, {
+      platform,
+      shop: shopName,
+      limit: 30,
+      suppress_push: true
+    })
+    console.log(`[CRON] API inventory sync ${platform}/${shopName}: fetched=${inventory.fetched_products}, synced=${inventory.synced_products}, status=${inventory.status}`)
+  }
 
   const labels = await backfillEligibleLabels(localJsonRequest('/api/label/retry-failed', {
     platform,
@@ -232,9 +270,6 @@ async function runDailyWarehouseJobs(env, scheduledAt) {
   })
   console.log(`[CRON] Order analytics 30-day rebuild: orders=${analytics.orders}, saved=${analytics.saved}, payment=${analytics.payment_sync?.saved || 0}`)
 
-  const retention = await runD1RetentionMaintenance(env, { now: scheduledAt })
-  console.log(`[CRON] D1 retention: status=${retention.status}, archives=${retention.archive_objects || 0}, webhook_deleted=${retention.webhook?.rows_deleted || 0}, ads_compacted=${retention.ads_snapshots?.rows_compacted || 0}, bytes_freed=${retention.approx_bytes_freed || 0}`)
-
   const packingVideoRetention = await runPackingVideoRetentionMaintenance(env, { now: scheduledAt })
   console.log(`[CRON] Packing video retention: status=${packingVideoRetention.status}, rows_deleted=${packingVideoRetention.rows_deleted || 0}, storage_deleted=${packingVideoRetention.storage_objects_deleted || 0}, batches=${packingVideoRetention.batches || 0}`)
 
@@ -252,6 +287,9 @@ export async function runWorkerScheduledJobs(event, env, ctx) {
   try {
     const scheduledAt = new Date(event.scheduledTime || Date.now())
     if (event.cron === '0 0 * * *') {
+      const retention = await runD1RetentionMaintenance(env, { now: scheduledAt })
+      console.log(`[CRON] D1 retention first: status=${retention.status}, archives=${retention.archive_objects || 0}, webhook_deleted=${retention.webhook?.rows_deleted || 0}, ads_compacted=${retention.ads_snapshots?.rows_compacted || 0}, bytes_freed=${retention.approx_bytes_freed || 0}`)
+
       const backup = await runLightweightBackup(env, {
         now: scheduledAt,
         source: 'worker_cron'

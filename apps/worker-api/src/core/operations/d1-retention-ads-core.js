@@ -1,5 +1,6 @@
 import { resolveArchiveDb, resolveArchiveStorage } from './archive-resource-bindings.js'
 import { putExternalAdsArchiveObject } from './ads-archive-client.js'
+import { resolveAdsDatabase } from '../ads/ads-database-core.js'
 
 const BANGKOK_OFFSET_MS = 7 * 60 * 60 * 1000
 const ADS_RAW_RETENTION_DAYS = 30
@@ -158,7 +159,7 @@ function archiveRowDate(row = {}) {
 async function compactAdsSnapshotRawData(env, ids = []) {
   if (!ids.length) return
   const marks = ids.map(() => '?').join(',')
-  await env.DB.prepare(`
+  await resolveAdsDatabase(env).prepare(`
     UPDATE marketplace_ads_campaign_snapshots
     SET raw_data = '{}',
         updated_at = datetime('now', '+7 hours')
@@ -169,7 +170,7 @@ async function compactAdsSnapshotRawData(env, ids = []) {
 async function compactAdsHourlySnapshotRawData(env, ids = []) {
   if (!ids.length) return
   const marks = ids.map(() => '?').join(',')
-  await env.DB.prepare(`
+  await resolveAdsDatabase(env).prepare(`
     UPDATE marketplace_ads_hourly_snapshots
     SET raw_data = '{}',
         updated_at = datetime('now', '+7 hours')
@@ -199,7 +200,8 @@ function compactAdsActionLogResponsePayload(row = {}, archiveKey) {
 
 async function compactAdsActionLogRows(env, rows = [], archiveKey) {
   if (!rows.length) return
-  const statements = rows.map(row => env.DB.prepare(`
+  const adsDb = resolveAdsDatabase(env)
+  const statements = rows.map(row => adsDb.prepare(`
     UPDATE ads_action_logs
     SET before_payload = '{}',
         proposed_payload = '{}',
@@ -211,7 +213,7 @@ async function compactAdsActionLogRows(env, rows = [], archiveKey) {
     compactAdsActionLogResponsePayload(row, archiveKey),
     Number(row.action_id)
   ))
-  await env.DB.batch(statements)
+  await adsDb.batch(statements)
 }
 
 export async function compactHistoricalAdsRawData(env, now, options = {}) {
@@ -231,7 +233,7 @@ export async function compactHistoricalAdsRawData(env, now, options = {}) {
   const batches = dryRun ? 1 : maxBatches
 
   for (let batchNumber = 1; batchNumber <= batches; batchNumber += 1) {
-    const { results } = await env.DB.prepare(`
+    const { results } = await resolveAdsDatabase(env).prepare(`
       SELECT id, platform, shop, campaign_id, campaign_name, campaign_type, product_sku,
              product_name, snapshot_date, raw_data
       FROM marketplace_ads_campaign_snapshots
@@ -296,7 +298,7 @@ export async function compactHistoricalAdsHourlyRawData(env, now, options = {}) 
   const batches = dryRun ? 1 : maxBatches
 
   for (let batchNumber = 1; batchNumber <= batches; batchNumber += 1) {
-    const { results } = await env.DB.prepare(`
+    const { results } = await resolveAdsDatabase(env).prepare(`
       SELECT id, platform, shop, snapshot_date, hour, spend, revenue, orders,
              impressions, clicks, ctr, cpc, cvr, roas, raw_data
       FROM marketplace_ads_hourly_snapshots
@@ -361,7 +363,7 @@ export async function compactHistoricalAdsActionLogs(env, now, options = {}) {
   const batches = dryRun ? 1 : maxBatches
 
   for (let batchNumber = 1; batchNumber <= batches; batchNumber += 1) {
-    const { results } = await env.DB.prepare(`
+    const { results } = await resolveAdsDatabase(env).prepare(`
       SELECT action_id, platform, shop_key, action_type, target_type, campaign_id, adgroup_id, sku_id,
              before_payload, proposed_payload, write_payload, response_payload, readback_payload,
              user_facing_result, status, error_code, error_message, created_by,

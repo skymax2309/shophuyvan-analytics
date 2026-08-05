@@ -3,6 +3,7 @@ import { buildD1CapacityReport } from '../../core/operations/d1-capacity-monitor
 import { buildR2UsageReport, runR2RetentionMaintenance } from '../../core/operations/r2-storage-maintenance-core.js'
 import { runLightweightBackup } from '../../core/operations/lightweight-backup-core.js'
 import { describeArchiveBindings } from '../../core/operations/archive-resource-bindings.js'
+import { resolveAdsDatabase } from '../../core/ads/ads-database-core.js'
 
 function json(data, cors, status = 200) {
   return Response.json(data, {
@@ -99,6 +100,7 @@ function subtractDays(dateString, days) {
 }
 
 async function retentionStatus(env, now) {
+  const adsDb = resolveAdsDatabase(env)
   const adsCutoffDate = subtractDays(bangkokDateString(now), 45)
   const adsHourlyCutoffDate = subtractDays(bangkokDateString(now), 30)
   const webhookCutoffDate = subtractDays(bangkokDateString(now), 21)
@@ -106,7 +108,7 @@ async function retentionStatus(env, now) {
   const analyticsCutoffDate = subtractDays(bangkokDateString(now), 90)
   const jobHistoryCutoffDate = subtractDays(bangkokDateString(now), 14)
   const pushQueueCutoffDate = subtractDays(bangkokDateString(now), 14)
-  const ads = await env.DB.prepare(`
+  const ads = await adsDb.prepare(`
     SELECT COUNT(*) AS total_rows,
            SUM(LENGTH(COALESCE(raw_data, ''))) AS raw_bytes_total,
            SUM(CASE
@@ -121,7 +123,7 @@ async function retentionStatus(env, now) {
              THEN LENGTH(raw_data) ELSE 0 END) AS old_raw_bytes
     FROM marketplace_ads_campaign_snapshots
   `).bind(adsCutoffDate, adsCutoffDate).first()
-  const adsHourly = await env.DB.prepare(`
+  const adsHourly = await adsDb.prepare(`
     SELECT COUNT(*) AS total_rows,
            SUM(LENGTH(COALESCE(raw_data, ''))) AS raw_bytes_total,
            SUM(CASE
@@ -165,7 +167,7 @@ async function retentionStatus(env, now) {
              ) ELSE 0 END) AS old_terminal_bytes
     FROM marketplace_push_sync_queue
   `).bind(pushQueueCutoffDate, pushQueueCutoffDate).first()
-  const adsActionLogs = await env.DB.prepare(`
+  const adsActionLogs = await adsDb.prepare(`
     SELECT COUNT(*) AS total_rows,
            SUM(
              LENGTH(COALESCE(before_payload, '')) +

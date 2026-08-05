@@ -1,45 +1,47 @@
-# Website product-content workspace
+# SKU editor invoice cost and real cost production verification
 
 - Status: needs_verification
-- Updated: 2026-07-16T11:07:00.156Z
+- Updated: 2026-07-27
 - Repo: E:\shophuyvan-analytics
-- Source file: 20260716-180700-website-product-content-workspace.md
 
 ## Summary
-- Replaced the misleading B?i vi?t operator workspace with S?n ph?m website.
-- Added website-only product name, main/additional images, short/detail description, category, classification, direct HTTPS MP4/WebM video and display-price fields.
-- Added safe public rendering for category, display price, classification and direct video without writing marketplace, Product/Warehouse, SKU, inventory or Analytics data.
-- Deployed website-content Worker d35200a8-09a1-4714-bc66-37745cc2096d, Admin Pages 52b81653.adminshophuyvan.pages.dev and Storefront Pages 54c8c882.shophuyvan1.pages.dev.
+
+- The Product/Warehouse SKU editor now shows and edits three independent fields: Giá bán, Giá hóa đơn, and Giá vốn thực.
+- Production `GET /api/products/card-editor?sku=1_BO_NHONG_DIEN_K269` returns `sale_price=50000`, `cost_invoice=20000`, and `cost_real=25000`.
+- A production preview that changed only `cost_invoice` returned only `invoice_cost_changes`; confirmation was not called, so no test data was written.
+- The price/stock dialog was widened to 1440px and its table to 1300px. Tablet maintains deliberate horizontal scrolling; mobile retains labelled SKU cards.
 
 ## Next Actions
-- Sign in with the operator's current content-admin password and create or open one real website product.
-- Save and publish it, then verify its public detail page shows category, display price, classification, images and video.
-- If a real product price must also change on the marketplace, use Product/Warehouse Core separately; do not treat the website display-price field as marketplace pricing.
+
+- Sign in on the retained ShopHuyVan tab, open a SKU with all three monetary values, and visually verify the columns at desktop 1366x900, tablet 820x1180, and mobile 390x844.
+- Confirm that editing each of Giá bán, Giá hóa đơn, and Giá vốn thực changes only its own preview group; do not press confirmation unless an operator intends to save real data.
 
 ## Files
-- E:\WEB\website shop huy van\shophuyvan\apps\site-admin\src\content-admin.js
-- E:\WEB\website shop huy van\shophuyvan\workers\website-content-api\src\posts\post-contract.js
-- E:\WEB\website shop huy van\shophuyvan\workers\website-content-api\src\posts\post-store.js
-- E:\WEB\website shop huy van\shophuyvan\workers\website-content-api\src\index.js
-- E:\WEB\website shop huy van\shophuyvan\apps\fe\src\site-post-detail.js
+
+- apps/worker-api/src/core/products/sku-card-editor-core.js
+- apps/fe/js/admin/sku-list/sku-list-editor.js
+- apps/fe/js/admin/sku-list/sku-list-editor-view.js
+- apps/fe/css/sku-list/sku-list-editor-base.css
+- scripts/test-sku-card-editor-core.mjs
+- scripts/test-sku-list-ui-contract.mjs
+- docs/PROJECT-CURRENT-STATE.md
 
 ## Tests
-- node scripts/test-website-content-auth.mjs: pass
-- node scripts/test-website-product-posts.mjs: pass
-- node scripts/test-website-content-bootstrap.mjs: pass
-- node scripts/test-website-content-contract.mjs: pass
-- node scripts/test-website-content-media-policy.mjs: pass
-- node scripts/test-website-content-banner-visuals.mjs: pass
-- node --check changed modules: pass
-- after-edit hook and scoped diff/file-size checks: pass
+
+- Focused Product Core and UI-contract tests: pass.
+- Full Worker `npm test` and root UI guard test: pass.
+- Production Core readback and preview isolation: pass.
+- Deployed Worker `5eff8306-3fdc-4ac7-b412-87ba11c07e50`; deployed static UI `9866f71f-fe62-4cac-a8d8-1c792f1cbac1`.
 
 ## Verification
-- Production source readback confirmed clean-v3 admin product fields and storefront product-detail v2 bundle.
-- Admin login shell passed mobile 390x844, tablet 820x1180 and desktop 1366x900 without horizontal overflow.
-- Authenticated product-editor click-through is pending because the earlier temporary password returned 401; no reset was performed.
+
+- No marketplace endpoint was called. This internal editor returns `marketplace_action=none`.
+- Desktop/tablet/mobile visual verification is pending because the active ShopHuyVan session expired after the cache-refresh reload.
 
 ## Blockers
-- Need the operator's current content-admin password or an already signed-in browser session to verify create/save/publish using a real product without creating test content.
+
+- A manual ShopHuyVan sign-in is needed before the final visible three-breakpoint check.
 
 ## Resume Prompt
-Continue "Website product-content workspace" from this handoff. Re-read AGENTS.md, the relevant ShopHuyVan guards, and verify any drift-prone facts before editing or reporting pass.
+
+Continue "SKU editor invoice cost and real cost production verification" from this handoff. Re-read AGENTS.md and the Product/UI guards, then verify the visible production editor before reporting the UI pass.

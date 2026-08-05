@@ -32,6 +32,29 @@
 
 ## 4. Current Runtime Notes
 
+- Shopee Product/Warehouse price pull (2026-07-27):
+  - The official Product API read path `POST /api/products/sync-api-products` now completes its existing listing/model pull before writing the selected price only into Product/Warehouse Core. It never calls a Shopee price-write endpoint.
+  - Eligible source is strictly `product_variations` with `platform=shopee`, `map_status=MAPPED`, and a shop currently reported `api_active` with Product sync support. `khogiadungcona` remains a distinct no-API/Seller Center reference and is excluded from price selection.
+  - Endpoints used: `/api/v2/product/get_item_list`, `/api/v2/product/get_item_base_info`, and `/api/v2/product/get_model_list`; current price is the active promotion price when positive, otherwise the original price. Price source metadata is saved in `products` for audit/readback.
+  - Live pull completed for `chihuy1984`, `chihuy2309`, and `phambich2312` across all returned pages. Endpoint permission/token status: no remaining error on final per-shop pages. Fallback: none.
+- Product Content Editor internal-draft lane (2026-07-26):
+  - Source read is Product/Warehouse Core: `marketplace_product_knowledge`
+    first, then synchronized `product_variations`; UI does not derive its
+    own listing content.
+  - Operator edits use the internal routes
+    `/api/products/marketplace-content*` and R2 prefix
+    `product-content-drafts/v1/`. This phase does **not** call a Shopee,
+    Lazada, or TikTok write endpoint and does not use a Seller Center
+    fallback.
+  - Endpoint checked/used: internal draft read/save/image reader. Marketplace
+    write endpoint: intentionally not invoked; an explicit preview,
+    confirmation, endpoint permission check, live-write readback, and action
+    log are required before any later publish phase.
+  - Product Update UI correction keeps this lane at marketplace listing level:
+    the editor only drafts listing title, images, and description. SKU,
+    variation, price, and stock changes remain owned by their separate Product
+    Core workflows. No new marketplace endpoint, seller-center fallback, or
+    live-write capability was introduced by the UI correction.
 - Website publication source lane 2026-07-11:
   - `chihuy1984` Shopee official-API Product Knowledge/listing snapshots are the canonical content source for website Product Roots; Product/Warehouse Core remains owner before any website read.
   - Production source-link state after one controlled K185 merge is `69 linked / 24 ambiguous / 118 pending`. Ambiguous/pending links are fail-closed and require operator preview/confirmation.

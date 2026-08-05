@@ -21,6 +21,10 @@ const currentSku = urlParams.get('sku') || '';
 let productData = null;
 let imgList = []; // [{url, isLocal, file?}]
 
+// Màn này chỉ còn giữ luồng sửa SKU cũ. Luồng tạo mới dùng Product/Warehouse Core riêng
+// để lưu một lần cho toàn bộ SKU, tránh tạo dở dang khi từng request gặp lỗi.
+if (!currentSku) location.replace('product-create.html')
+
 function cleanInputValue(value) {
   return String(value || '').trim();
 }

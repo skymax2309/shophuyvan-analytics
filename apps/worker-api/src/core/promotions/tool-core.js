@@ -1,4 +1,5 @@
 import { listMarketplaceShopCapabilities, summarizeMarketplaceCapabilities } from '../marketplace/shop-capability-core.js'
+import { resolveAdsDatabase } from '../ads/ads-database-core.js'
 
 function cleanText(value) {
   return String(value ?? '').replace(/\u00a0/g, ' ').trim()
@@ -362,11 +363,12 @@ async function loadVoucherFinanceSummary(env, options = {}) {
 }
 
 async function loadAdsOverlapSummary(env, options = {}) {
-  if (!await tableExists(env, 'marketplace_ads_campaign_snapshots')) return { campaigns: 0, spend: 0, revenue: 0, sku_rows: [] }
+  const adsEnv = { ...env, DB: resolveAdsDatabase(env) }
+  if (!await tableExists(adsEnv, 'marketplace_ads_campaign_snapshots')) return { campaigns: 0, spend: 0, revenue: 0, sku_rows: [] }
   const shop = cleanText(options.shop)
   const shopFilter = shop ? ' AND a.shop = ?' : ''
   const summaryParams = shop ? [shop] : []
-  const summary = await safeFirst(env, `
+  const summary = await safeFirst(adsEnv, `
     SELECT COUNT(*) AS campaigns,
            SUM(COALESCE(spend, 0)) AS spend,
            SUM(COALESCE(revenue, 0)) AS revenue
@@ -374,7 +376,7 @@ async function loadAdsOverlapSummary(env, options = {}) {
     WHERE (COALESCE(spend, 0) > 0 OR COALESCE(clicks, 0) > 0)
       ${shopFilter}
   `, summaryParams)
-  const unmatched = await safeFirst(env, `
+  const unmatched = await safeFirst(adsEnv, `
     SELECT COUNT(*) AS campaigns,
            SUM(COALESCE(spend, 0)) AS spend
     FROM marketplace_ads_campaign_snapshots a
@@ -382,31 +384,45 @@ async function loadAdsOverlapSummary(env, options = {}) {
       AND TRIM(COALESCE(a.product_sku, '')) = ''
       ${shopFilter}
   `, summaryParams)
-  const rowParams = shop ? [shop, shop] : []
-  const skuRows = await safeAll(env, `
+  const productRows = await safeAll(env, `
     SELECT v.platform, v.shop, v.product_name, v.platform_sku, v.internal_sku,
            COALESCE(v.discount_price, 0) AS discount_price,
            COALESCE(v.price, 0) AS price,
-           COALESCE(v.stock, 0) AS stock,
-           COUNT(a.campaign_id) AS ads_campaigns,
-           SUM(COALESCE(a.spend, 0)) AS ads_spend,
-           CASE WHEN COUNT(a.campaign_id) > 0 THEN 'matched_sku' ELSE 'unmatched_or_no_sku' END AS ads_match_status
+           COALESCE(v.stock, 0) AS stock
     FROM product_variations v
-    LEFT JOIN marketplace_ads_campaign_snapshots a
-      ON TRIM(COALESCE(a.product_sku, '')) != ''
-     AND (
-       LOWER(TRIM(COALESCE(a.product_sku, ''))) = LOWER(TRIM(COALESCE(v.platform_sku, '')))
-       OR LOWER(TRIM(COALESCE(a.product_sku, ''))) = LOWER(TRIM(COALESCE(v.internal_sku, '')))
-     )
-     AND a.shop = v.shop
-     ${shop ? ' AND a.shop = ?' : ''}
     WHERE COALESCE(v.discount_price, 0) > 0
       ${shop ? ' AND v.shop = ?' : ''}
-    GROUP BY v.platform, v.shop, v.product_name, v.platform_sku, v.internal_sku, v.discount_price, v.price, v.stock
-    HAVING ads_campaigns > 0 OR stock > 0
-    ORDER BY ads_spend DESC, stock DESC
-    LIMIT ?
-  `, [...rowParams, Math.min(Math.max(Number(options.limit || 20) || 20, 1), 100)])
+    ORDER BY stock DESC
+    LIMIT 5000
+  `, shop ? [shop] : [])
+  const adsRows = await safeAll(adsEnv, `
+    SELECT shop, LOWER(TRIM(COALESCE(product_sku, ''))) AS product_sku,
+           COUNT(campaign_id) AS ads_campaigns, SUM(COALESCE(spend, 0)) AS ads_spend
+    FROM marketplace_ads_campaign_snapshots
+    WHERE (COALESCE(spend, 0) > 0 OR COALESCE(clicks, 0) > 0)
+      AND TRIM(COALESCE(product_sku, '')) != ''
+      ${shop ? ' AND shop = ?' : ''}
+    GROUP BY shop, LOWER(TRIM(COALESCE(product_sku, '')))
+  `, summaryParams)
+  const adsBySku = new Map(adsRows.map(row => [
+    `${cleanText(row.shop).toLowerCase()}|${cleanText(row.product_sku).toLowerCase()}`,
+    row
+  ]))
+  const safeLimit = Math.min(Math.max(Number(options.limit || 20) || 20, 1), 100)
+  const skuRows = productRows.map(row => {
+    const shopKey = cleanText(row.shop).toLowerCase()
+    const platformSku = cleanText(row.platform_sku).toLowerCase()
+    const internalSku = cleanText(row.internal_sku).toLowerCase()
+    const ads = adsBySku.get(`${shopKey}|${platformSku}`) || adsBySku.get(`${shopKey}|${internalSku}`)
+    return {
+      ...row,
+      ads_campaigns: num(ads?.ads_campaigns),
+      ads_spend: round2(ads?.ads_spend),
+      ads_match_status: ads ? 'matched_sku' : 'unmatched_or_no_sku'
+    }
+  })
+    .sort((left, right) => num(right.ads_spend) - num(left.ads_spend) || num(right.stock) - num(left.stock))
+    .slice(0, safeLimit)
   return {
     campaigns: num(summary.campaigns),
     spend: round2(summary.spend),

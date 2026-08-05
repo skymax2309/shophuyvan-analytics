@@ -1,5 +1,6 @@
 import { editShopeeAutoProductAds, editShopeeManualProductAds } from '../routes/api/index.js'
 import { ensureAdsCampaignGuardTable } from '../core/ads/campaign-guard-core.js'
+import { resolveAdsDatabase, withAdsDatabaseRouting } from '../core/ads/ads-database-core.js'
 
 function cleanText(value) {
   return String(value ?? '').replace(/\u00a0/g, ' ').trim()
@@ -60,8 +61,8 @@ function userMessage(item = {}, status = '') {
 }
 
 async function hasCapability(env, item = {}) {
-  await ensureAdsCampaignGuardTable(env)
-  const row = await env.DB.prepare(`
+  await ensureAdsCampaignGuardTable(withAdsDatabaseRouting(env))
+  const row = await resolveAdsDatabase(env).prepare(`
     SELECT allowed, capability_status
     FROM ads_write_capabilities
     WHERE LOWER(platform) = LOWER(?) AND LOWER(shop_key) = LOWER(?) AND action = ?
@@ -71,9 +72,9 @@ async function hasCapability(env, item = {}) {
 }
 
 async function recordActionLog(env, item = {}, status, payload = {}) {
-  await ensureAdsCampaignGuardTable(env)
+  await ensureAdsCampaignGuardTable(withAdsDatabaseRouting(env))
   const createdAt = payload.created_at || nowText()
-  const result = await env.DB.prepare(`
+  const result = await resolveAdsDatabase(env).prepare(`
     INSERT INTO ads_action_logs (
       platform, shop_key, action_type, target_type, campaign_id, adgroup_id, sku_id,
       before_payload, proposed_payload, write_payload, response_payload, readback_payload,
@@ -107,7 +108,7 @@ async function recordActionLog(env, item = {}, status, payload = {}) {
 
 async function updateDecisionReadModel(env, item = {}, status) {
   if (status !== 'success' || !item.sku_id) return
-  await env.DB.prepare(`
+  await resolveAdsDatabase(env).prepare(`
     UPDATE ads_decision_read_model
     SET action_status = ?, last_synced_at = ?
     WHERE sku_id = ? AND LOWER(platform) = LOWER(?) AND LOWER(shop_key) = LOWER(?)

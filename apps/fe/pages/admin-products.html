@@ -10,13 +10,17 @@
 <link rel="stylesheet" href="../css/theme/shophuyvan-design-tokens.css?v=ui-phase0-20260628">
 <link rel="stylesheet" href="../css/theme/shv-workspace-shell.css?v=workspace-shell-20260629-product">
 <link rel="stylesheet" href="../css/admin/admin-products-page.css?v=invoice-ui-20260709i">
+  <link rel="stylesheet" href="../css/admin/shops/shop-management.css?v=shop-management-20260726h">
+  <link rel="stylesheet" href="../css/admin/shops/shop-management-workflows.css?v=shop-management-workflows-20260726a">
+  <link rel="stylesheet" href="../css/admin/shops/shop-sync-settings.css?v=shop-sync-settings-20260726a">
+  <link rel="stylesheet" href="../css/admin/shops/shop-management-content-editor.css?v=shop-content-editor-20260726b">
 <link rel="stylesheet" href="../css/admin-products/workspace.css?v=product-core-20260630a">
 <link rel="stylesheet" href="../css/product-ui/product-shell.css?v=product-core-20260630b">
 <link rel="stylesheet" href="../css/product-ui/product-hardening.css?v=invoice-ui-20260709i">
   <link rel="stylesheet" href="../css/admin-products/product-workspace-common.css?v=invoice-ui-20260709m">
   <link rel="stylesheet" href="../css/admin-products/product-workspace-mobile.css?v=invoice-ui-20260709m">
   <link rel="stylesheet" href="../css/admin-products/product-workspace-desktop.css?v=invoice-ui-20260709m">
-<script src="../js/auth/auth-guard.js?v=account-widget-20260504"></script>
+<script src="../js/auth/auth-guard.js?v=account-widget-20260725a"></script>
 </head>
 <body class="shv-workspace-page shv-product-workspace-page product-page product-page-admin-products" data-shell-page="admin-products">
 
@@ -153,7 +157,7 @@
     </div>
   </div>
   
-    <div id="tab-shops-slot"></div>
+    <section id="shop-management-slot" class="tab-pane" aria-label="Quản lý shop"></section>
     </main>
   </div>
 </div>
@@ -305,23 +309,18 @@
 <script src="../js/admin/invoice/invoice-confirm.js?v=invoice-ui-20260709d"></script>
   <script src="../js/admin/invoice/invoice-list.js?v=invoice-ui-20260709m"></script>
   <script src="../js/admin/invoice/invoice-overview.js?v=invoice-summary-20260709a"></script>
-<script src="../js/admin/shops/shop-api-template.js?v=core-first-20260514a"></script>
 <script src="../js/admin/main.js?v=product-warnings-wide-20260508"></script>
-<script src="../js/admin/var-core.js?v=product-core-20260630a"></script>
-<script src="../js/admin/var-actions.js?v=product-workspace-20260612a"></script>
 <script src="../js/admin/variations/publish-core.js?v=core-first-20260514b"></script>
 <script src="../js/admin/variations/publish-render.js?v=core-first-20260514b"></script>
 <script src="../js/admin/variations/publish-actions.js?v=core-first-20260514b"></script>
 <script src="../js/admin/variations/copy-internal-sku.js?v=core-first-20260514a"></script>
-<script src="../js/admin/var-modals.js"></script>
-<script src="../js/admin/shops/catalog-summary.js?v=core-first-20260513a"></script>
-<script src="../js/admin/shops/catalog-preview.js?v=core-first-20260513a"></script>
-<script src="../js/admin/shops/catalog-preview-outlet.js?v=outlet-ui-20260624a"></script>
-<script src="../js/admin/shops/catalog-editors.js?v=core-first-20260513a"></script>
-<script src="../js/admin/shops/shop-status-render.js?v=runner-diagnostic-20260519"></script>
-<script src="../js/admin/shops/shop-runner-helper.js?v=runner-diagnostic-20260624a"></script>
-<script src="../js/admin/shops/shop-api-actions.js?v=runner-diagnostic-20260519"></script>
-<script src="../js/features/admin-products/admin-products-inline-1.js?v=product-workspace-20260612a"></script>
+<script src="../js/admin/shops/shop-management-core.js?v=shop-management-20260726e"></script>
+<script src="../js/admin/shops/shop-management-sync-settings.js?v=shop-sync-settings-20260726a"></script>
+  <script src="../js/admin/shops/shop-management-listing.js?v=shop-management-20260726d"></script>
+<script src="../js/admin/shops/shop-management-content-editor.js?v=shop-content-editor-20260726b"></script>
+<script src="../js/admin/shops/shop-management-details.js?v=shop-management-20260726d"></script>
+<script src="../js/admin/shops/shop-management-bulk-price.js?v=shop-management-20260726a"></script>
+<script src="../js/admin/shops/shop-management-router.js?v=shop-management-20260726a"></script>
 <script src="../js/features/admin-products/publish-step-nav.js?v=product-ux-20260704a"></script>
 
 </body>

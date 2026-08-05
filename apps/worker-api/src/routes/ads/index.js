@@ -27,6 +27,7 @@ import {
 } from '../../core/ads/campaign-guard-core.js'
 import { ensureAdsAutomationSchema, runAdsAutomationForSettings } from '../../cron/ads-automation.js'
 import { executeAdsAutomationActions } from '../../ads/automation-executor.js'
+import { resolveAdsDatabase, withAdsDatabaseRouting } from '../../core/ads/ads-database-core.js'
 import { cleanText } from './dashboard-metrics.js'
 import { handleAdsExtraRoutes } from './extra-routes.js'
 
@@ -84,7 +85,7 @@ function defaultAdsAutomationSettings() {
 
 async function loadAdsAutomationSettings(env) {
   await ensureAdsAutomationSettingsTable(env)
-  const row = await env.DB.prepare(`
+  const row = await resolveAdsDatabase(env).prepare(`
     SELECT setting_json, updated_at, shop_key, auto_enabled, emergency_stop, time_windows,
            dry_run_mode, max_campaigns_per_run, max_budget_increase_pct,
            max_budget_decrease_pct, require_admin_confirm_above_pct
@@ -122,7 +123,7 @@ async function saveAdsAutomationSettings(env, settings = {}) {
   if (!Object.prototype.hasOwnProperty.call(settings || {}, 'roas_target') && next.good_roas) next.roas_target = next.good_roas
   if (!next.good_roas && next.roas_target) next.good_roas = next.roas_target
   const now = adsNowIso()
-  await env.DB.prepare(`
+  await resolveAdsDatabase(env).prepare(`
     INSERT INTO ads_automation_settings (
       setting_key, setting_json, updated_at, shop_key, auto_enabled, emergency_stop, time_windows,
       dry_run_mode, max_campaigns_per_run, max_budget_increase_pct, max_budget_decrease_pct,
@@ -168,8 +169,8 @@ function activeWindowOk(settings = {}) {
 }
 
 async function recordAdsAutomationLog(env, entry = {}) {
-  await ensureAdsCampaignGuardTable(env)
-  await env.DB.prepare(`
+  await ensureAdsCampaignGuardTable(withAdsDatabaseRouting(env))
+  await resolveAdsDatabase(env).prepare(`
     INSERT INTO ads_action_logs (
       platform, shop_key, action_type, target_type, campaign_id,
       proposed_payload, response_payload, user_facing_result,
@@ -277,7 +278,7 @@ function publicAdsLogRow(row = {}) {
 }
 
 async function listAutomationLogs(env, url) {
-  await ensureAdsCampaignGuardTable(env)
+  await ensureAdsCampaignGuardTable(withAdsDatabaseRouting(env))
   const filter = cleanText(url.searchParams.get('filter_type')).toLowerCase()
   const from = cleanText(url.searchParams.get('from_date'))
   const to = cleanText(url.searchParams.get('to_date'))
@@ -299,7 +300,7 @@ async function listAutomationLogs(env, url) {
     params.push(to)
   }
   const where = conds.length ? `WHERE ${conds.join(' AND ')}` : ''
-  const { results } = await env.DB.prepare(`
+  const { results } = await resolveAdsDatabase(env).prepare(`
     SELECT action_id, platform, shop_key, action_type, target_type, campaign_id, adgroup_id, sku_id,
            user_facing_result, status, error_message, created_by, created_at, applied_at, readback_at
     FROM ads_action_logs
@@ -311,8 +312,8 @@ async function listAutomationLogs(env, url) {
 }
 
 async function lastAutomationRunSummary(env) {
-  await ensureAdsCampaignGuardTable(env)
-  const row = await env.DB.prepare(`
+  await ensureAdsCampaignGuardTable(withAdsDatabaseRouting(env))
+  const row = await resolveAdsDatabase(env).prepare(`
     SELECT action_id, platform, shop_key, action_type, user_facing_result, status,
            response_payload, created_by, created_at
     FROM ads_action_logs
@@ -339,8 +340,8 @@ async function lastAutomationRunSummary(env) {
 }
 
 async function listPendingConfirms(env) {
-  await ensureAdsCampaignGuardTable(env)
-  const { results } = await env.DB.prepare(`
+  await ensureAdsCampaignGuardTable(withAdsDatabaseRouting(env))
+  const { results } = await resolveAdsDatabase(env).prepare(`
     SELECT action_id, platform, shop_key, action_type, target_type, campaign_id, adgroup_id, sku_id,
            user_facing_result, status, error_message, created_by, created_at, applied_at, readback_at
     FROM ads_action_logs
@@ -352,18 +353,18 @@ async function listPendingConfirms(env) {
 }
 
 async function confirmAutomationAction(env, body = {}) {
-  await ensureAdsCampaignGuardTable(env)
+  await ensureAdsCampaignGuardTable(withAdsDatabaseRouting(env))
   const actionId = Number(body.action_id || body.actionId || 0)
   const decision = cleanText(body.decision).toLowerCase()
   if (!actionId || !['approve', 'reject'].includes(decision)) {
     return { status: 'error', message: 'Thiếu thao tác hoặc quyết định duyệt.' }
   }
-  const row = await env.DB.prepare('SELECT * FROM ads_action_logs WHERE action_id = ?').bind(actionId).first()
+  const row = await resolveAdsDatabase(env).prepare('SELECT * FROM ads_action_logs WHERE action_id = ?').bind(actionId).first()
   if (!row || row.status !== 'pending_admin_confirm') {
     return { status: 'error', message: 'Không tìm thấy thao tác đang chờ duyệt.' }
   }
   if (decision === 'reject') {
-    await env.DB.prepare(`
+    await resolveAdsDatabase(env).prepare(`
       UPDATE ads_action_logs
       SET status = 'rejected_by_admin', error_message = ?, readback_at = ?
       WHERE action_id = ?
@@ -373,7 +374,7 @@ async function confirmAutomationAction(env, body = {}) {
   const proposed = parseJson(row.proposed_payload, {})
   proposed.requires_admin_confirm = false
   const results = await executeAdsAutomationActions(env, [proposed], { dry_run_mode: false })
-  await env.DB.prepare(`
+  await resolveAdsDatabase(env).prepare(`
     UPDATE ads_action_logs
     SET status = 'approved_by_admin', readback_at = ?
     WHERE action_id = ?

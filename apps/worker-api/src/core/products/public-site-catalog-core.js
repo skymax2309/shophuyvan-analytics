@@ -5,6 +5,7 @@ import {
   groupPublicProducts
 } from './public-site-catalog-grouping.js'
 import { applyPublicCatalogOverrides } from './public-site-catalog-overrides.js'
+import { publicCategoryFields } from './public-site-catalog-category-fields.js'
 import {
   getWebsitePublicationCatalogMode,
   tryGetRootPublicProduct,
@@ -199,8 +200,7 @@ function publicProductFromCore(product = {}) {
     rating: 5,
     rating_avg: 5,
     rating_count: 0,
-    category: firstText(product.category),
-    category_slug: firstText(product.category_slug),
+    ...publicCategoryFields(product),
     variants: variant.id ? [variant] : [],
     legacy_ids: [id, sku, product.platform_sku, product.platform_product_id, product.platform_variation_id].map(cleanText).filter(Boolean),
     source: 'Product/Warehouse Core',
@@ -294,8 +294,7 @@ export function publicProductFromRow(row = {}) {
     rating_avg: ratingAvg,
     rating_count: ratingCount,
     review_count: ratingCount,
-    category: firstText(row.category),
-    category_slug: firstText(row.category_slug),
+    ...publicCategoryFields(row),
     variants: variant.id ? [variant] : [],
     legacy_ids: [sku, row.platform_sku, platformProductId, platformVariationId].map(cleanText).filter(Boolean),
     source: 'Product/Warehouse Core',
@@ -375,6 +374,8 @@ async function listPublicSiteProductRows(env, options = {}) {
   const hasVariations = await tableExists(env, 'product_variations')
   const hasCatalogMetrics = hasVariations && await tableExists(env, 'marketplace_product_catalog_snapshots')
   const hasReviewMetrics = hasVariations && await tableExists(env, 'marketplace_product_reviews')
+  const hasMarketplaceKnowledge = hasVariations && await tableExists(env, 'marketplace_product_knowledge')
+  const hasShopeeCategorySnapshot = hasMarketplaceKnowledge && await tableExists(env, 'shopee_category_snapshot')
   const productColumns = await tableColumnSet(env, 'products')
   const page = Math.max(Number(options.page || 1) || 1, 1)
   const limit = Math.min(Math.max(Number(options.limit || 40) || 40, 1), 200)
@@ -394,6 +395,21 @@ async function listPublicSiteProductRows(env, options = {}) {
   const joinConds = hasVariations ? ['v.internal_sku = p.sku', ...scope.conds] : []
   const catalogMetricsJoin = catalogMetricsJoinSql(hasCatalogMetrics)
   const reviewMetricsJoin = reviewMetricsJoinSql(hasReviewMetrics)
+  const marketplaceKnowledgeJoin = hasMarketplaceKnowledge ? `
+    LEFT JOIN marketplace_product_knowledge knowledge
+      ON LOWER(COALESCE(knowledge.platform, '')) = LOWER(COALESCE(v.platform, ''))
+     AND LOWER(COALESCE(knowledge.shop, '')) = LOWER(COALESCE(v.shop, ''))
+     AND (
+       (COALESCE(v.platform_item_id, '') != '' AND knowledge.platform_item_id = v.platform_item_id)
+       OR (COALESCE(v.platform_item_id, '') = '' AND COALESCE(v.platform_sku, '') != '' AND knowledge.item_sku = v.platform_sku)
+     )
+  ` : ''
+  const shopeeCategoryJoin = hasShopeeCategorySnapshot ? `
+    LEFT JOIN shopee_category_snapshot category_snapshot
+      ON category_snapshot.language = 'vi'
+     AND category_snapshot.category_id = knowledge.category_id
+     AND LOWER(COALESCE(v.platform, '')) = 'shopee'
+  ` : ''
   const where = [`COALESCE(p.sku, '') != ''`, `COALESCE(${productNameSql}, '') != ''`]
   const params = []
   if (options.query) {
@@ -435,11 +451,15 @@ async function listPublicSiteProductRows(env, options = {}) {
       ${hasCatalogMetrics ? `COALESCE(cms.rating_star, 0)` : `0`} AS rating_star,
       ${hasReviewMetrics ? `COALESCE(rvm.review_count, 0)` : `0`} AS review_count,
       ${hasReviewMetrics ? `COALESCE(rvm.review_rating_avg, 0)` : `0`} AS review_rating_avg,
+      ${hasMarketplaceKnowledge ? `COALESCE(knowledge.category_id, '')` : `''`} AS category_id,
+      ${hasShopeeCategorySnapshot ? `COALESCE(category_snapshot.display_category_name, '')` : `''`} AS category_name,
       COALESCE(${hasVariations ? `NULLIF(v.updated_at, '')` : `NULL`}, ${productUpdatedAtSql}, '') AS updated_at
     FROM products p
     ${hasVariations ? `LEFT JOIN product_variations v ON ${joinConds.join(' AND ')}` : ''}
     ${catalogMetricsJoin}
     ${reviewMetricsJoin}
+    ${marketplaceKnowledgeJoin}
+    ${shopeeCategoryJoin}
     WHERE ${where.join(' AND ')}
     ORDER BY COALESCE(${hasVariations ? `NULLIF(v.updated_at, '')` : `NULL`}, ${productUpdatedAtSql}, '') DESC, ${productNameSql} COLLATE NOCASE, p.sku
     LIMIT ? OFFSET ?

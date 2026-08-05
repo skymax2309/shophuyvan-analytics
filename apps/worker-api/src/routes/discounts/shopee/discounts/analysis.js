@@ -1,3 +1,5 @@
+import { resolveAdsDatabase } from '../../../../core/ads/ads-database-core.js'
+
 export function installDiscountsShopeeDiscountsAnalysis(core) {
   const cleanText = (...args) => core.cleanText(...args)
   const defaultRange = (...args) => core.defaultRange(...args)
@@ -145,7 +147,7 @@ export function installDiscountsShopeeDiscountsAnalysis(core) {
 
   async function loadAdsCampaigns(env, options) {
     const shopFilter = sameShopFilterSql(options.shop, 'shop')
-    const { results } = await env.DB.prepare(`
+    const { results } = await resolveAdsDatabase(env).prepare(`
       SELECT platform, shop, campaign_id, campaign_name, campaign_type, product_sku,
              product_name, spend, revenue, orders, impressions, clicks, snapshot_date, raw_data
       FROM marketplace_ads_campaign_snapshots

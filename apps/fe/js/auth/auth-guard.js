@@ -79,6 +79,7 @@
     'product-knowledge.html': ['admin', 'manager', 'warehouse', 'reviewer'],
     'product-knowledge-20260707.html': ['admin', 'manager', 'warehouse', 'reviewer'],
     'product-detail.html': ['admin', 'manager', 'warehouse', 'reviewer'],
+    'product-create.html': ['admin', 'manager', 'warehouse'],
     'sku.html': ['admin', 'manager', 'warehouse'],
     'report-upload.html': ['admin', 'manager', 'reviewer'],
     'import-orders.html': ['admin', 'manager', 'warehouse'],
@@ -197,17 +198,24 @@
   async function getCurrentUser() {
     const token = getToken()
     if (!token) return null
-    const res = await nativeFetch(`${API}/api/admin/auth/me`, {
-      headers: { Authorization: `Bearer ${token}` },
-      cache: 'no-store'
-    })
-    if (!res.ok) {
-      clearSession()
+    try {
+      const res = await nativeFetch(`${API}/api/admin/auth/me`, {
+        headers: { Authorization: `Bearer ${token}` },
+        cache: 'no-store'
+      })
+      if (!res.ok) {
+        clearSession()
+        return null
+      }
+      const data = await res.json()
+      if (data?.user) setSession(token, data.user)
+      return data?.user || null
+    } catch {
+      // A transport or browser CORS failure must not leave an unhandled promise
+      // in the operator console. Keep the local session untouched; a later
+      // successful validation remains authoritative.
       return null
     }
-    const data = await res.json()
-    if (data?.user) setSession(token, data.user)
-    return data?.user || null
   }
 
   function renderDenied(user, allowedRoles) {

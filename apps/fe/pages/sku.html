@@ -1,319 +1,78 @@
-<!DOCTYPE html>
+<!doctype html>
 <html lang="vi">
 <head>
-<meta charset="UTF-8">
-<meta name="viewport" content="width=device-width, initial-scale=1.0">
-<meta name="theme-color" content="#071321">
-<link rel="icon" href="data:,">
-<title>Quản lý Sản phẩm & SKU</title>
-<link rel="stylesheet" href="../css/admin/admin.css">
-<link rel="stylesheet" href="../css/theme/shophuyvan-design-tokens.css?v=ui-phase0-20260628">
-<link rel="stylesheet" href="../css/theme/shv-workspace-shell.css?v=workspace-shell-20260629-product">
-<link rel="stylesheet" href="../css/sku/sku.css?v=product-workspace-20260612a">
-<link rel="stylesheet" href="../css/product-ui/product-shell.css?v=product-core-20260630b">
-<link rel="stylesheet" href="../css/product-ui/product-hardening.css?v=product-core-20260630c">
-  <link rel="stylesheet" href="../css/sku/sku-desktop.css?v=sku-layout-20260704c" media="(min-width: 901px)">
-  <link rel="stylesheet" href="../css/sku/sku-mobile.css?v=sku-layout-20260704c" media="(max-width: 900px)">
-  <link rel="stylesheet" href="../css/sku/website-publication/common.css?v=website-publication-20260710a">
-  <link rel="stylesheet" href="../css/sku/website-publication/desktop.css?v=website-publication-20260710a" media="(min-width: 901px)">
-  <link rel="stylesheet" href="../css/sku/website-publication/mobile.css?v=website-publication-20260710a" media="(max-width: 900px)">
-<script src="../js/auth/auth-guard.js?v=account-widget-20260504"></script>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#f6f8fb">
+  <title>Tất cả sản phẩm | ShopHuyVan</title>
+  <link rel="stylesheet" href="../css/admin/admin.css">
+  <link rel="stylesheet" href="../css/theme/shophuyvan-design-tokens.css?v=ui-phase0-20260628">
+  <link rel="stylesheet" href="../css/theme/shv-workspace-shell.css?v=workspace-shell-20260629-product">
+  <link rel="stylesheet" href="../css/product-ui/product-shell.css?v=product-ui-20260726">
+  <link rel="stylesheet" href="../css/product-ui/product-hardening.css?v=product-hardening-20260726">
+  <link rel="stylesheet" href="../css/sku-list/sku-list-base.css?v=sku-list-20260726b">
+  <link rel="stylesheet" href="../css/sku-list/sku-list-desktop.css?v=sku-list-20260726b" media="(min-width: 1100px)">
+  <link rel="stylesheet" href="../css/sku-list/sku-list-tablet.css?v=sku-list-20260726b" media="(min-width: 601px) and (max-width: 1099px)">
+  <link rel="stylesheet" href="../css/sku-list/sku-list-mobile.css?v=sku-list-20260726b" media="(max-width: 600px)">
+  <link rel="stylesheet" href="../css/sku-list/sku-list-editor-base.css?v=sku-card-editor-20260727c">
+  <link rel="stylesheet" href="../css/sku-list/sku-list-editor-desktop.css?v=sku-card-editor-20260727b" media="(min-width: 1100px)">
+  <link rel="stylesheet" href="../css/sku-list/sku-list-editor-tablet.css?v=sku-card-editor-20260727b" media="(min-width: 601px) and (max-width: 1099px)">
+  <link rel="stylesheet" href="../css/sku-list/sku-list-editor-mobile.css?v=sku-card-editor-20260727b" media="(max-width: 600px)">
+  <script src="../js/auth/auth-guard.js?v=account-widget-20260504"></script>
 </head>
 <body class="shv-workspace-page shv-product-workspace-page product-page product-page-sku" data-shell-page="sku">
-
-<template id="tpl-parent-card">
-<article class="stock-product-card shopee-parent-card">
-  <div class="sku-parent-row">
-    <label class="stock-check" onclick="event.stopPropagation()">
-      <input type="checkbox" class="sku-chk product-checkbox" data-sku="{{sku}}" onchange="if(typeof updateSkuBulkDeleteUI==='function') updateSkuBulkDeleteUI()">
-    </label>
-
-    <div class="stock-card-media">
-      <button type="button" class="stock-photo-button" onclick="document.getElementById('file-{{safe_sku}}').click(); event.stopPropagation();" aria-label="Đổi ảnh sản phẩm">
-        <img src="{{image}}" id="img-{{safe_sku}}" class="responsive-img-parent" alt="">
-      </button>
-      <input type="file" id="file-{{safe_sku}}" accept="image/*" hidden onchange="previewImgInline('{{sku}}', this)">
-    </div>
-
-    <div class="stock-card-body">
-      <h3 title="{{name}}">{{name}}</h3>
-      <div class="website-publication-list-status">{{website_status}}</div>
-      <button type="button" class="stock-sku-selector sku-variant-pill" onclick="toggleChildRow('{{safe_sku}}'); event.stopPropagation();" title="Xem phân loại">
-        <span class="sku-variant-pill-count">{{variant_count}} phân loại</span>
-        <span class="sku-variant-pill-code">{{first_child_sku}}</span>
-        <span id="icon-{{safe_sku}}" class="stock-sku-caret" aria-hidden="true">⌄</span>
-      </button>
-      <div class="stock-card-extra">
-        <div class="stock-gallery sku-gallery" id="gallery-{{safe_sku}}">{{gallery_html}}</div>
-        <div id="desc-block-{{safe_sku}}" class="stock-desc sku-desc-block" onclick="this.classList.toggle('expanded')" title="Nhấn để mở rộng/thu gọn">{{desc_text}}</div>
-        {{video_html}}
-        {{mapped_badge}}
-      </div>
-    </div>
-
-    <div class="sku-parent-stock">{{stock_label}}</div>
-    <div class="stock-card-price">{{price_range}}</div>
-    <div class="sku-parent-code">{{first_child_sku}}</div>
-
-    <div class="stock-card-actions stock-card-actions-labeled">
-      <button type="button" class="stock-action-website" title="Cấu hình sản phẩm trên shophuyvan.vn" onclick="openWebsitePublication('{{sku}}'); event.stopPropagation();">Website</button>
-      <button type="button" class="stock-action-price" title="Sửa giá vốn" onclick="openStockQuickEdit('{{sku}}', 'cost'); event.stopPropagation();">Giá</button>
-      <button type="button" class="stock-action-stock" title="Nhập kho / điều chỉnh tồn kho" onclick="openStockQuickEdit('{{sku}}', 'stock'); event.stopPropagation();">Tồn</button>
-      <button type="button" class="stock-action-edit" title="Sửa chi tiết sản phẩm" onclick="window.location.href='product-detail.html?sku={{sku}}'; event.stopPropagation();">Sửa</button>
-      <button type="button" class="stock-action-menu-trigger" title="Thêm thao tác" onclick="openStockActionMenu('{{sku}}', this); event.stopPropagation();">Thêm</button>
-    </div>
-  </div>
-
-  <div id="vars-{{safe_sku}}" class="stock-variant-panel sku-sheet is-open">
-    <div class="sku-sheet-handle" aria-hidden="true"></div>
-    <div class="stock-variant-head sku-sheet-head">
-      <span>Danh sách phân loại</span>
-      <span class="sku-sheet-count">{{variant_count}}</span>
-    </div>
-    <div class="sku-sheet-body">
-      {{children_list}}
-    </div>
-    <div class="sku-sheet-footer">
-      <button type="button" id="toggle-label-{{safe_sku}}" class="sku-sheet-close" onclick="toggleChildRow('{{safe_sku}}'); event.stopPropagation();">Đóng</button>
-    </div>
-  </div>
-</article>
-</template>
-
-<template id="tpl-child-row">
-<article class="stock-variant-row sku-item-row child-row">
-  <span class="sku-child-select"></span>
-  <img src="{{c_img_url}}" class="stock-variant-img" alt="">
-
-  <div class="stock-variant-info responsive-info">
-    <strong>{{c_name}}</strong>
-    <span>SKU: {{c_sku}}</span>
-    {{c_mapped_badge}}
-  </div>
-
-  <div class="sku-child-stats">
-    <div class="sku-stat"><span>Vốn HĐ</span>{{c_raw_inv}}</div>
-    <div class="sku-stat"><span>Vốn thực</span>{{c_raw_real}}</div>
-    <div class="sku-stat sku-stat-main"><span>Kho BT</span>{{c_raw_stock_main}}</div>
-    <div class="sku-stat"><span>Kho phụ</span>{{c_raw_stock_sub}}</div>
-  </div>
-  <div class="sku-child-code">{{c_sku}}</div>
-
-  <button class="stock-combo-action" onclick="openComboModal('{{c_sku}}'); event.stopPropagation();" style="--combo-bg: {{c_combo_bg}}; --combo-color: {{c_combo_color}}; --combo-border: {{c_combo_border}};">
-    {{c_combo_text}}
-  </button>
-</article>
-</template>
-<div class="shv-workspace-shell">
-  <div class="shv-workspace-sidebar shv-workspace-sidebar-host" data-shell-sidebar></div>
-  <div class="shv-shell-overlay" data-shell-overlay></div>
-
-  <div class="shv-workspace-main">
-    <main class="product-shell-content">
-    <header class="shv-workspace-header product-shell-topbar stock-page-hero">
-      <div>
-        <span>Kho sản phẩm</span>
-        <h1>Sản phẩm kho</h1>
-        <p>Quản lý tồn kho, giá vốn, combo và mapping SKU đa sàn theo một danh sách gọn, dùng chung màu sắc và điều hướng với Dashboard.</p>
-      </div>
-      <div class="product-shell-topbar-actions">
-        <div class="product-shell-account-slot" data-account-widget-host></div>
-        <button class="shv-shell-mobile-toggle" type="button" data-shell-toggle aria-label="Mở điều hướng">☰</button>
-        <a class="sku-create-product-btn" href="product-detail.html" title="Tạo sản phẩm kho mới">＋ Tạo sản phẩm</a>
-      </div>
-    </header>
-    
-    <div id="shopee-dropzone" class="sku-import-dropzone"
-         onclick="document.getElementById('shopee-files-input').click()"
-         ondragenter="event.preventDefault();"
-         ondragover="event.preventDefault(); this.classList.add('is-dragging');"
-         ondragleave="event.preventDefault(); this.classList.remove('is-dragging');"
-         ondrop="event.preventDefault(); this.classList.remove('is-dragging'); processShopeeFiles(event.dataTransfer.files);">
-        <div class="sku-import-icon">📥</div>
-        <div class="sku-import-title">Kéo thả 3 file Excel/CSV Shopee (Sales, Media, Basic) vào khung này</div>
-        <div class="sku-import-note">Hoặc bấm vào đây để mở cửa sổ chọn file</div>
-        <input type="file" id="shopee-files-input" accept=".csv, .xlsx" multiple style="display:none" onchange="processShopeeFiles(this.files)">
-    </div>
-
-    <div class="card sku-management-card">
-      <div class="sku-mobile-nav">
-        <button type="button" class="sku-mobile-back-btn" onclick="if (window.history.length > 1) { window.history.back(); } else { window.location.href='admin-products.html'; }">&larr; Tr&#7903; v&#7873;</button>
-        <span>S&#7843;n ph&#7849;m kho</span>
-        <button class="sku-mobile-menu-btn shv-shell-mobile-toggle" type="button" data-shell-toggle aria-label="Mo dieu huong">&#9776;</button>
-      </div>
-      <div class="sku-list-toolbar">
-        <div class="sku-list-toolbar-main">
-          <div class="card-title sku-list-title">📋 Danh sách Sản phẩm (<span id="skuCount">0</span>)</div>
-          <label class="sku-select-page-control">
-              <input type="checkbox" id="selectAllChk" onchange="toggleAllCheck(this.checked)">
-              Chọn tất cả trang này
-          </label>
-        </div>
-        
-        <div class="sku-list-actions">
-            <input id="sku-search" class="sku-toolbar-input" type="text" placeholder="🔍 Tìm SKU hoặc tên..." oninput="renderSkuTables()">
-            
-            <button id="btnBulkGroupParent" class="sku-toolbar-button sku-toolbar-button--primary" onclick="promptGroupParent()" style="display: none;">
-              🔗 Gộp thành SP Cha (<span id="selectedGroupCount">0</span>)
-            </button>
-            <button id="btnBulkUngroup" class="sku-toolbar-button sku-toolbar-button--secondary" onclick="bulkUngroup()" style="display: none;">
-              ✂️ Tách khỏi Cha
-            </button>
-            <button id="btnBulkDeleteSku" class="sku-toolbar-button sku-toolbar-button--danger" onclick="bulkDeleteSkus()" style="display: none;">
-              🗑️ Xóa đã chọn (<span id="selectedSkuCount">0</span>)
-            </button>
-            <button class="sku-toolbar-button sku-toolbar-button--success" onclick="exportSkuExcel()">
-              📥 Export Full Data
-            </button>
-            <button class="sku-toolbar-button sku-toolbar-button--info" onclick="document.getElementById('import-excel-file').click()">
-              📤 Import Excel
-            </button>
-            <input type="file" id="import-excel-file" accept=".csv, .xlsx" style="display:none" onchange="importBulkExcel(this)">
-        </div>
-      </div>
-
-      <div class="sku-filter-tabs">
-        <button class="sku-tab-btn" onclick="switchSkuTab('no-price')" id="stab-no-price">⚠️ Chưa có giá (<span id="skuNoPriceCount">0</span>)</button>
-        <button class="sku-tab-btn active" id="stab-has-price" onclick="switchSkuTab('has-price')" aria-selected="true">✅ Đã có Giá Vốn (<span id="skuHasPriceCount">0</span>)</button>
-        <button class="sku-tab-btn" id="stab-missing-map" onclick="switchSkuTab('missing-map')">⚠️ Thiếu Map Shop (<span id="skuMissingMapCount">0</span>)</button>
-        <button class="sku-tab-btn" id="stab-combo" onclick="switchSkuTab('combo')">📦 Combo (<span id="skuComboCount">0</span>)</button>
-      </div>
-        
-      <div class="sku-list-area">
-          <div class="sku-stock-table-head">
-            <span></span>
-            <span>Ảnh</span>
-            <span>Sản phẩm</span>
-            <span>Tồn kho / Vốn HĐ</span>
-            <span>Vốn thực</span>
-            <span>Kho BT</span>
-            <span>Kho phụ</span>
-            <span>SKU</span>
-            <span>Thao tác</span>
+  <div class="shv-workspace-shell">
+    <div class="shv-workspace-sidebar shv-workspace-sidebar-host" data-shell-sidebar></div>
+    <div class="shv-shell-overlay" data-shell-overlay></div>
+    <div class="shv-workspace-main">
+      <main class="sku-list-workspace">
+        <header class="shv-workspace-header sku-list-header">
+          <div class="sku-list-title-wrap">
+            <p>Kho sản phẩm</p>
+            <h1>Tất cả sản phẩm</h1>
           </div>
-          <div id="sku-tab-no-price" class="sku-list-container" style="display:none;">
-            <div id="skuNoPriceTable"></div>
+          <div class="sku-list-header-actions">
+            <div data-account-widget-host></div>
+            <button class="shv-shell-mobile-toggle" type="button" data-shell-toggle aria-label="Mở điều hướng">☰</button>
           </div>
-          <div id="sku-tab-has-price" class="sku-list-container">
-            <div id="skuHasPriceTable"></div>
+        </header>
+
+        <section class="sku-list-surface" aria-label="Danh sách sản phẩm">
+          <nav id="skuListTabs" class="sku-list-tabs" aria-label="Trạng thái sản phẩm"></nav>
+          <div class="sku-list-toolbar">
+            <div class="sku-list-toolbar-left">
+              <label class="sku-list-select-all" title="Chọn sản phẩm ở trang hiện tại"><input id="skuListSelectAll" type="checkbox"><span></span></label>
+              <button id="skuListFilterButton" class="sku-list-tool-button" type="button">⌕ Lọc</button>
+              <div id="skuListFilterPanel" class="sku-list-filter-panel"><label>Hiển thị<select id="skuListPerPage"><option value="20">20 / trang</option><option value="40">40 / trang</option><option value="60">60 / trang</option></select></label></div>
+              <div class="sku-list-create-wrap">
+                <button id="skuListCreateButton" class="sku-list-create-button" type="button">＋ Tạo sản phẩm</button>
+                <div id="skuListCreateMenu" class="sku-list-create-menu" role="menu">
+                  <button type="button" role="menuitem" data-create-option="manual"><b>＋</b><span>Tạo thủ công<small>Tạo sản phẩm và SKU trong Kho nội bộ</small></span></button>
+                  <button type="button" role="menuitem" data-create-option="combo"><b>▦</b><span>Tạo sản phẩm Combo<small>Chọn các SKU thành phần trong kho</small></span></button>
+                  <button type="button" role="menuitem" data-create-option="marketplace"><b>⇩</b><span>Nhập từ shop trên sàn<small>Dùng kết nối API của từng shop</small></span></button>
+                </div>
+              </div>
+              <button id="skuListBulkButton" class="sku-list-tool-button" type="button" data-action="bulk" disabled>✎ Sửa hàng loạt</button>
+              <span id="skuListSelection" aria-live="polite"></span>
+            </div>
+            <label class="sku-list-search"><span>⌕</span><input id="skuListSearch" type="search" placeholder="Tìm kiếm sản phẩm" autocomplete="off"></label>
           </div>
-          <div id="sku-tab-missing-map" class="sku-list-container" style="display:none;">
-            <div id="skuMissingMapTable"></div>
-          </div>
-          <div id="sku-tab-combo" class="sku-list-container" style="display:none;">
-            <div id="skuComboTable"></div>
-          </div>
-      </div>
-
-      <div id="skuPaginationWrap" class="sku-pagination-wrap"></div>
+          <div id="skuListApp" class="sku-list-app" aria-live="polite"></div>
+        </section>
+      </main>
     </div>
   </div>
-</div>
-
-<div class="toast" id="toast"></div>
-
-<div id="stockQuickEditModal" class="stock-modal-backdrop" style="display:none;">
-  <div class="stock-quick-modal">
-    <div class="stock-quick-modal-head">
-      <div>
-        <h3 id="stockQuickEditTitle">Cập nhật nhanh</h3>
-        <p id="stockQuickEditSub">Chỉnh sửa theo từng phân loại rồi bấm Lưu.</p>
-      </div>
-      <button type="button" onclick="closeStockQuickEditModal()" aria-label="Đóng">&times;</button>
-    </div>
-    <div id="stockQuickEditList" class="stock-quick-list"></div>
-    <div class="stock-quick-modal-foot">
-      <button type="button" class="btn-muted" onclick="closeStockQuickEditModal()">Đóng</button>
-      <button type="button" class="btn-primary" onclick="saveStockQuickEdit()">Lưu</button>
-    </div>
-  </div>
-</div>
-
-<div id="stockActionMenu" class="stock-action-menu" style="display:none;"></div>
-
-<div id="quickMapModal" class="quick-map-modal">
-  <div class="quick-map-panel">
-    <div class="quick-map-head">
-      <h3 class="quick-map-title">🔗 Chọn mã sàn kết nối vào: <span id="quickMapTargetSku" class="quick-map-target"></span></h3>
-      <button type="button" class="product-modal-close" onclick="closeQuickMapModal()">&times;</button>
-    </div>
-    <div class="quick-map-search-row">
-      <input type="text" id="quickMapSearch" class="quick-map-search-input" placeholder="🔍 Tìm mã hàng..." oninput="renderQuickMapList()">
-    </div>
-    <div id="quickMapList" class="quick-map-list"></div>
-  </div>
-</div>
-
-<div id="productDetailModal" style="display:none; position:fixed; top:0; left:0; width:100%; height:100%; background:rgba(0,0,0,0.6); z-index:10000; align-items:center; justify-content:center; backdrop-filter:blur(4px);">
-  <div style="background:white; border-radius:12px; width:90%; max-width:900px; max-height:90vh; display:flex; flex-direction:column; box-shadow:0 20px 40px rgba(0,0,0,0.2); overflow:hidden;">
-    <div style="padding:16px 24px; border-bottom:1px solid #e2e8f0; display:flex; justify-content:space-between; align-items:center; background:#f8fafc;">
-      <h3 style="margin:0; font-size:18px; color:#0f172a;">Chi tiết Sản Phẩm</h3>
-      <button onclick="document.getElementById('productDetailModal').style.display='none'" style="background:none; border:none; font-size:28px; cursor:pointer; color:#64748b; line-height:1;">&times;</button>
-    </div>
-    <div style="display:flex; flex-wrap:wrap; overflow-y:auto; padding:24px; gap:24px;">
-      <div style="flex: 1; min-width: 300px; max-width: 400px; display:flex; flex-direction:column; gap:12px;">
-        <div id="pd-main-media" style="width:100%; aspect-ratio:1; background:#f1f5f9; border-radius:8px; border:1px solid #e2e8f0; overflow:hidden; display:flex; align-items:center; justify-content:center;"></div>
-        <div id="pd-gallery" style="display:flex; gap:8px; overflow-x:auto; padding-bottom:4px;"></div>
-      </div>
-      <div style="flex: 2; min-width: 300px; display:flex; flex-direction:column; gap:16px;">
-        <h2 id="pd-title" style="margin:0; font-size:20px; line-height:1.4; color:#0f172a;">Tên sản phẩm</h2>
-        <div style="background:#fafafa; padding:16px; border-radius:8px; border:1px dashed #e2e8f0;">
-            <div style="color:#ef4444; font-size:24px; font-weight:800;" id="pd-price">₫0</div>
-            <div style="color:#64748b; font-size:13px; margin-top:8px;">Kho: <span id="pd-stock" style="font-weight:bold; color:#1e293b;">0</span> | SKU Gốc: <span id="pd-sku" style="font-family:monospace; background:#e2e8f0; padding:2px 6px; border-radius:4px;">SKU</span></div>
-        </div>
-        <div>
-            <div style="font-size:14px; color:#475569; font-weight:600; margin-bottom:8px;">Phân loại hàng:</div>
-            <div id="pd-variations" style="display:flex; flex-wrap:wrap; gap:10px;"></div>
-        </div>
-        <div style="margin-top:auto; padding-top:16px; border-top:1px solid #e2e8f0;">
-            <div style="font-size:14px; font-weight:700; margin-bottom:8px; color:#1e293b;">Mô tả sản phẩm</div>
-            <div id="pd-desc" style="font-size:13px; color:#475569; line-height:1.6; white-space:pre-wrap; max-height:200px; overflow-y:auto; background:#f8fafc; padding:12px; border-radius:8px; border:1px solid #e2e8f0;"></div>
-        </div>
-      </div>
-    </div>
-  </div>
-</div>
-
-<div id="comboModal" style="display:none; position:fixed; top:0; left:0; width:100%; height:100%; background:rgba(0,0,0,0.5); z-index:10001; align-items:center; justify-content:center; backdrop-filter:blur(2px);">
-  <div style="background:white; border-radius:12px; width:90%; max-width:600px; max-height:85vh; display:flex; flex-direction:column; box-shadow:0 10px 25px rgba(0,0,0,0.2);">
-    
-    <div style="padding:16px 20px; border-bottom:1px solid #e2e8f0; background:#f8fafc; border-radius:12px 12px 0 0; display:flex; justify-content:space-between; align-items:center;">
-      <h3 style="margin:0; font-size:16px; color:#0f172a;">📦 Ghép Combo: <span id="comboTargetSku" style="color:#7c3aed;"></span></h3>
-      <button onclick="closeComboModal()" style="background:none; border:none; font-size:24px; cursor:pointer; color:#64748b;">&times;</button>
-    </div>
-    <div style="padding:0 20px; font-size:12px; color:#64748b; font-weight:700; margin-top:8px;" id="comboTargetName"></div>
-
-    <div style="padding:12px 20px; position:relative;">
-      <input type="text" id="comboSearch" placeholder="🔍 Gõ tên hoặc mã SKU nội bộ để tìm thành phần..." oninput="searchComboProduct()" style="width:100%; padding:10px 12px; border:1px solid #cbd5e1; border-radius:8px; font-size:13px; outline:none;">
-      <div id="comboSearchList" style="position:absolute; top:48px; left:20px; right:20px; background:white; border:1px solid #cbd5e1; border-radius:8px; max-height:200px; overflow-y:auto; z-index:10; box-shadow:0 4px 6px rgba(0,0,0,0.1); empty-cells: hide;"></div>
-    </div>
-
-    <div style="flex:1; overflow-y:auto; padding:0 20px 20px 20px;">
-      <div style="font-size:12px; font-weight:800; color:#334155; margin-bottom:10px; text-transform:uppercase;">Thành phần của Combo này:</div>
-      <div id="comboSelectedList"></div>
-    </div>
-
-    <div style="padding:16px 20px; border-top:1px solid #e2e8f0; background:#f8fafc; border-radius:0 0 12px 12px; text-align:right;">
-      <button onclick="closeComboModal()" style="padding:8px 16px; background:#e2e8f0; color:#475569; border:none; border-radius:6px; font-size:13px; font-weight:600; cursor:pointer; margin-right:8px;">Hủy</button>
-      <button id="btnSaveCombo" onclick="saveComboData()" style="padding:8px 16px; background:#7c3aed; color:white; border:none; border-radius:6px; font-size:13px; font-weight:600; cursor:pointer; box-shadow:0 2px 4px rgba(124, 58, 237, 0.3);">💾 Lưu Cấu Hình</button>
-    </div>
-
-    </main>
-  </div>
-</div>
-
-<script src="/layout/shell-loader.js?v=workspace-shell-20260702c" defer></script>
-<script src="https://cdn.jsdelivr.net/npm/xlsx/dist/xlsx.full.min.js"></script>
-<script src="../js/features/sku/sku-inline-1.js?v=fe-split-20260514"></script>
-<script src="../js/utils/api.js"></script>
-<script src="../js/utils/format.js"></script>
-<script src="../js/admin/website-publication/api.js?v=website-publication-20260711b"></script>
-<script src="../js/admin/website-publication/drawer.js?v=website-publication-20260711b"></script>
-<script src="../js/admin/website-publication/main.js?v=website-publication-20260711b"></script>
-<script src="../js/admin/sku-core.js?v=website-publication-20260711b"></script>
-<script src="../js/admin/sku-form.js"></script>
-<script src="../js/admin/sku-bulk.js"></script>
-<script src="../js/admin/sku-modals.js"></script>
-<script src="../js/admin/sku-main.js"></script>
+  <div id="skuListToast" class="sku-list-toast" role="status"></div>
+  <script src="/layout/shell-loader.js?v=workspace-shell-20260702c" defer></script>
+  <script src="../js/utils/api.js"></script>
+  <script src="../js/admin/sku-list/sku-list-state.js?v=sku-list-20260726a"></script>
+  <script src="../js/admin/sku-list/sku-list-render.js?v=sku-list-20260726a"></script>
+  <script src="../js/admin/sku-list/sku-list-toolbar.js?v=sku-list-20260726a"></script>
+  <script src="../js/admin/sku-list/sku-list-create-menu.js?v=sku-list-20260726a"></script>
+  <script src="../js/admin/product-media-upload.js?v=product-media-20260727"></script>
+  <script src="../js/admin/sku-list/sku-list-editor.js?v=sku-card-editor-20260727d"></script>
+  <script src="../js/admin/sku-list/sku-list-editor-view.js?v=sku-card-editor-20260727c"></script>
+  <script src="../js/admin/sku-list/sku-list-actions.js?v=sku-list-20260726a"></script>
+  <script src="../js/admin/sku-list/sku-list-main.js?v=sku-list-20260726a"></script>
 </body>
 </html>

@@ -78,6 +78,21 @@ const hiddenReview = normalizePublicReviewRow({
 })
 assert.equal(hiddenReview, null)
 
+const ratingOnlyReview = normalizePublicReviewRow({
+  id: 14,
+  platform: 'Shopee',
+  buyer_name: 'rating_only_customer',
+  rating_overall: 4,
+  review_status: 'expired',
+  review_text: '',
+  media_payload: ''
+})
+assert.equal(ratingOnlyReview.id, 'rv_14')
+assert.equal(ratingOnlyReview.rating, 4)
+assert.equal(ratingOnlyReview.text, '')
+assert.deepEqual(ratingOnlyReview.images, [])
+assert.deepEqual(ratingOnlyReview.videos, [])
+
 const lookup = productReviewLookupKeys({
   sku: 'K059',
   platform_product_id: '4848363969',

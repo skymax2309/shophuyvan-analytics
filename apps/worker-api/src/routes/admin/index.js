@@ -277,6 +277,13 @@ export async function requireAdminPermission(request, env, permission) {
 }
 
 async function createSession(request, env, userId) {
+  // A new login writes a session. Clear only expired credentials first so
+  // stale sessions cannot prevent a valid account from obtaining a fresh one.
+  await env.DB.prepare(`
+    DELETE FROM app_sessions
+    WHERE expires_at <= ?
+  `).bind(new Date().toISOString()).run()
+
   const token = base64UrlEncode(randomBytes(32))
   const tokenHash = await sha256Text(token)
   const expiresAt = new Date(Date.now() + SESSION_DAYS * 24 * 60 * 60 * 1000).toISOString()
@@ -426,32 +433,41 @@ async function deleteUser(request, env, cors) {
 }
 
 export async function handleAdminAuth(request, env, url, cors) {
-  await ensureAuthTables(env)
+  try {
+    await ensureAuthTables(env)
 
-  if (url.pathname === '/api/admin/auth/login' && request.method === 'POST') {
-    return login(request, env, cors)
-  }
-  if (url.pathname === '/api/admin/auth/logout' && request.method === 'POST') {
-    return logout(request, env, cors)
-  }
-  if (url.pathname === '/api/admin/auth/me' && request.method === 'GET') {
-    return me(request, env, cors)
-  }
-  if (url.pathname === '/api/admin/roles' && request.method === 'GET') {
-    return json({ ok: true, roles: ROLE_DEFINITIONS }, 200, cors)
-  }
-  if (url.pathname === '/api/admin/users' && request.method === 'GET') {
-    return listUsers(request, env, cors)
-  }
-  if (url.pathname === '/api/admin/users' && request.method === 'POST') {
-    return createUser(request, env, cors)
-  }
-  if (url.pathname === '/api/admin/users' && request.method === 'PATCH') {
-    return updateUser(request, env, cors)
-  }
-  if (url.pathname === '/api/admin/users' && request.method === 'DELETE') {
-    return deleteUser(request, env, cors)
-  }
+    if (url.pathname === '/api/admin/auth/login' && request.method === 'POST') {
+      return login(request, env, cors)
+    }
+    if (url.pathname === '/api/admin/auth/logout' && request.method === 'POST') {
+      return logout(request, env, cors)
+    }
+    if (url.pathname === '/api/admin/auth/me' && request.method === 'GET') {
+      return me(request, env, cors)
+    }
+    if (url.pathname === '/api/admin/roles' && request.method === 'GET') {
+      return json({ ok: true, roles: ROLE_DEFINITIONS }, 200, cors)
+    }
+    if (url.pathname === '/api/admin/users' && request.method === 'GET') {
+      return listUsers(request, env, cors)
+    }
+    if (url.pathname === '/api/admin/users' && request.method === 'POST') {
+      return createUser(request, env, cors)
+    }
+    if (url.pathname === '/api/admin/users' && request.method === 'PATCH') {
+      return updateUser(request, env, cors)
+    }
+    if (url.pathname === '/api/admin/users' && request.method === 'DELETE') {
+      return deleteUser(request, env, cors)
+    }
 
-  return json({ ok: false, error: 'Admin route not found.' }, 404, cors)
+    return json({ ok: false, error: 'Admin route not found.' }, 404, cors)
+  } catch (error) {
+    console.error('[ADMIN_AUTH_REQUEST_FAILED]', {
+      method: request.method,
+      path: url.pathname,
+      message: error?.message || String(error)
+    })
+    return json({ ok: false, error: 'Máy chủ chưa thể xử lý đăng nhập. Vui lòng thử lại.' }, 500, cors)
+  }
 }

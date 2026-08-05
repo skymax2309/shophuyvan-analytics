@@ -1,3 +1,5 @@
+import { resolveAdsDatabase } from '../../../core/ads/ads-database-core.js'
+
 export function installDiscountsCommonPromotionSkuDetail(core) {
   const cleanText = (...args) => core.cleanText(...args)
   const compactJson = (...args) => core.compactJson(...args)
@@ -120,7 +122,8 @@ export function installDiscountsCommonPromotionSkuDetail(core) {
   core.loadPromotionProductCost = loadPromotionProductCost
 
   async function loadPromotionAdsSummary(env, row = {}, variation = {}, options = {}) {
-    if (!await tableExists(env, 'marketplace_ads_campaign_snapshots')) return { campaigns: 0, spend: 0, revenue: 0, orders: 0, clicks: 0, latest_snapshot_date: '', source: 'no_ads_table' }
+    const adsEnv = { ...env, DB: resolveAdsDatabase(env) }
+    if (!await tableExists(adsEnv, 'marketplace_ads_campaign_snapshots')) return { campaigns: 0, spend: 0, revenue: 0, orders: 0, clicks: 0, latest_snapshot_date: '', source: 'no_ads_table' }
     const values = [...new Set([
       cleanText(row.sku),
       cleanText(row.sku_id),
@@ -131,7 +134,7 @@ export function installDiscountsCommonPromotionSkuDetail(core) {
     const days = limitNumber(options.days, 30, 1, 365)
     const range = defaultRange(days)
     const marks = values.map(() => '?').join(',')
-    const rowData = await env.DB.prepare(`
+    const rowData = await resolveAdsDatabase(env).prepare(`
       SELECT COUNT(DISTINCT campaign_id) AS campaigns,
              SUM(COALESCE(spend, 0)) AS spend,
              SUM(COALESCE(revenue, 0)) AS revenue,

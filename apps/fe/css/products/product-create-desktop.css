@@ -1,0 +1,3 @@
+.product-create-grid { grid-template-columns: minmax(0, 1fr) 250px; align-items: start; }
+.product-create-side { display: block; }
+.product-create-header { display: flex; align-items: flex-end; justify-content: space-between; gap: 24px; }

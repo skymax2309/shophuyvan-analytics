@@ -1,3 +1,5 @@
+import { syncShopeePricesIntoWarehouse } from '../../../../core/products/shopee-price-sync-core.js'
+
 export function installApiSyncShopeeProductsSync(core) {
   const SHOPEE_PRODUCT_BASE_INFO_PATH = core.SHOPEE_PRODUCT_BASE_INFO_PATH
   const SHOPEE_PRODUCT_CATEGORY_PATH = '/api/v2/product/get_category'
@@ -312,6 +314,39 @@ export function installApiSyncShopeeProductsSync(core) {
     const buildViolationUrl = signShopeeUrl(app, SHOPEE_PRODUCT_ITEM_VIOLATION_INFO_PATH, shop.access_token, shop.api_shop_id)
     const requestedLimit = Math.max(1, Math.min(Number(options.limit || 40) || 40, 500))
     const safeRunLimit = Math.min(requestedLimit, Math.max(1, Math.min(Number(options.batchLimit || options.batch_limit || 40) || 40, 40)))
+    let categorySnapshotResult = { saved: 0, language: 'vi' }
+    try {
+      const categoryData = await fetchShopeeJson(buildCategoryUrl, { language: 'vi' })
+      categorySnapshotResult = await saveShopeeCategorySnapshot(env, categoryData, 'vi')
+    } catch (error) {
+      warnings.push({ stage: 'product/get_category', message: error.message })
+    }
+
+    if (options.categories_only === true || options.categoriesOnly === true) {
+      return {
+        shop: shop.shop_name,
+        fetched_products: 0,
+        synced_products: 0,
+        skipped_out_of_stock: 0,
+        skipped_zero_stock_variations: 0,
+        saved_product_knowledge: 0,
+        saved_shopee_categories: categorySnapshotResult.saved || 0,
+        saved_product_catalog_snapshots: 0,
+        synced_variations: 0,
+        auto_mapped: 0,
+        warehouse_price_candidates: 0,
+        warehouse_price_existing_skus: 0,
+        warehouse_prices_updated: 0,
+        warehouse_price_skipped: 0,
+        warehouse_price_source_shops: [],
+        next_offset: 0,
+        has_more: false,
+        batch_limit: 0,
+        category_sync_only: true,
+        warnings
+      }
+    }
+
     const catalogStateCounts = await fetchShopeeSearchCounts(buildSearchUrl, warnings)
     try {
       await saveProductCatalogState(env, {
@@ -335,14 +370,6 @@ export function installApiSyncShopeeProductsSync(core) {
       })
     } catch (error) {
       warnings.push({ stage: 'product/get_item_limit', message: error.message })
-    }
-
-    let categorySnapshotResult = { saved: 0, language: 'vi' }
-    try {
-      const categoryData = await fetchShopeeJson(buildCategoryUrl, { language: 'vi' })
-      categorySnapshotResult = await saveShopeeCategorySnapshot(env, categoryData, 'vi')
-    } catch (error) {
-      warnings.push({ stage: 'product/get_category', message: error.message })
     }
 
     const itemPage = await listShopeeItemIds(buildListUrl, {
@@ -501,6 +528,14 @@ export function installApiSyncShopeeProductsSync(core) {
         products: syncProducts
       })
       : { synced: 0, auto_mapped: 0 }
+    let warehousePriceResult = { candidates: 0, existing_skus: 0, updated: 0, skipped: 0, source_shops: [] }
+    if (syncProducts.length) {
+      try {
+        warehousePriceResult = await syncShopeePricesIntoWarehouse(env)
+      } catch (error) {
+        warnings.push({ stage: 'product_warehouse_price_sync', message: error.message })
+      }
+    }
 
     return {
       shop: shop.shop_name,
@@ -513,6 +548,11 @@ export function installApiSyncShopeeProductsSync(core) {
       saved_product_catalog_snapshots: catalogSnapshotResult.saved || 0,
       synced_variations: result.synced || 0,
       auto_mapped: result.auto_mapped || 0,
+      warehouse_price_candidates: warehousePriceResult.candidates,
+      warehouse_price_existing_skus: warehousePriceResult.existing_skus,
+      warehouse_prices_updated: warehousePriceResult.updated,
+      warehouse_price_skipped: warehousePriceResult.skipped,
+      warehouse_price_source_shops: warehousePriceResult.source_shops,
       next_offset: itemPage.next_offset,
       has_more: itemPage.has_more,
       batch_limit: safeRunLimit,

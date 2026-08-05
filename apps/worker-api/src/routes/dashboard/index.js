@@ -6,6 +6,7 @@ import { getFilters, buildWhere } from '../../utils/filters.js'
 import { ensureReturnReverseLedgerTable } from '../../core/returns/reverse-core.js'
 import { moneyNumber, dashboardStatusAggregate } from '../../core/dashboard/summary-core.js'
 import { applyDashboardFinanceFeeCoreToRow } from '../../core/dashboard/finance-fee-core.js'
+import { resolveAdsDatabase } from '../../core/ads/ads-database-core.js'
 import { loadOrderFinanceCore } from '../../core/orders/finance-core.js'
 import { ensureOrderFeeDetailsReadTable, feeRawNumberSql } from '../orders/cost-resolution.js'
 import { rebuildOrderAnalytics } from '../order-analytics/order-analytics-rebuild-core.js'
@@ -314,7 +315,7 @@ async function dashboard(request, env, cors) {
   let adsSnapshotRow = {}
   try {
     const adsWhere = buildAdsSnapshotWhere(filters)
-    adsSnapshotRow = await env.DB.prepare(`
+    adsSnapshotRow = await resolveAdsDatabase(env).prepare(`
       SELECT
         COUNT(*) AS ads_snapshot_rows,
         SUM(COALESCE(spend, 0)) AS total_ads_fee

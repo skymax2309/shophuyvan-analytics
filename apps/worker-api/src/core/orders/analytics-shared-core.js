@@ -1,4 +1,5 @@
 import { ensureReturnReverseLedgerTable } from '../returns/reverse-core.js'
+import { resolveAdsDatabase } from '../ads/ads-database-core.js'
 
 export const PAYMENT_SOURCE = 'shopee.payment.get_income_detail'
 export const ESCROW_SOURCE = 'shopee.payment.get_escrow_detail'
@@ -219,7 +220,7 @@ export async function ensureSourceTables(env) {
       updated_at TEXT DEFAULT (datetime('now', '+7 hours'))
     )
   `).run()
-  await env.DB.prepare(`
+  await resolveAdsDatabase(env).prepare(`
     CREATE TABLE IF NOT EXISTS marketplace_ads_campaign_snapshots (
       id INTEGER PRIMARY KEY AUTOINCREMENT,
       platform TEXT NOT NULL,
@@ -245,7 +246,7 @@ export async function ensureSourceTables(env) {
       updated_at TEXT DEFAULT (datetime('now', '+7 hours'))
     )
   `).run()
-  await env.DB.prepare(`
+  await resolveAdsDatabase(env).prepare(`
     CREATE TABLE IF NOT EXISTS marketplace_ads_hourly_snapshots (
       id INTEGER PRIMARY KEY AUTOINCREMENT,
       platform TEXT NOT NULL,

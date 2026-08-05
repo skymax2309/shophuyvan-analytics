@@ -1,11 +1,684 @@
 # PROJECT CURRENT STATE
 
-Cap nhat: `2026-07-18`
+Cap nhat: `2026-08-05`
 
 File nay chi giu trang thai dang song. Lich su chi tiet nam trong
 `docs/changelog.md` va `docs/handoff/`.
 
 ## 1. Current Checkpoint
+
+### 2026-08-05 - Dedicated ADS D1 prepared and source verified (production database created; Worker cutover not deployed)
+
+- Owner: ADS Core. A dedicated production D1 named `huyvan-ads-core-db` (`50c77c4f-2be5-4164-9d74-15b2a2c784cf`, APAC) now holds the 13 canonical ADS tables. The main Worker remains the API owner; code routes ADS SQL through the new `ADS_DB` binding while Product, shop, order and finance reads stay on the main `DB` binding.
+- The ADS schema was applied and every source table was exported before seeding. Each export was uploaded to `huyvan-storage` under `backups/ads-core-split/20260805/initial-seed/`, downloaded again, and SHA-256 verified before the target import. Source and target readback still match exactly: 12,533 action logs, 45,899 campaign snapshots, 659 hourly snapshots, 33 guard logs, 27 write capabilities, one automation setting, and zero rows in the remaining seven tables (59,152 ADS rows total). Target size is `93,286,400` bytes.
+- Main-D1 recovery preserved normalized ADS history. It compacted only 4,374 archived campaign raw payloads in batches of at most 500. After separate R2/SHA-verified backups, it deleted 3,166 processed webhooks older than 21 days and 1,274 terminal queue rows older than 14 days, then compacted payload/log fields for 5,296 terminal jobs without deleting the job records. Latest measured main-D1 size is `485,351,424` bytes (97.07%, 14,648,576 bytes remaining): no longer blocked, but still critical.
+- Recurrence root cause is confirmed: D1 retention was below multiple daily sync/rebuild steps, so an earlier exception prevented cleanup. The local correction moves retention to the first daily operation, before backup, token refresh and marketplace work. `scripts/test-d1-retention-scheduled-first.mjs` locks this order; ADS binding/schema/routing and focused regression suites pass locally.
+- Production auth reachability after cleanup: login CORS preflight returns `200`; a JSON login probe with a deliberately nonexistent account reaches the Worker and returns the expected `401` with the correct Pages origin. A real credential session write has not been performed by Codex and remains an operator verification step.
+- Cutover is intentionally not live yet. The current worktree contains a large set of unrelated, uncommitted Product/UI/Worker changes, so deploying it would exceed this ADS scope. No existing ADS table or business row has been deleted from the main D1. Final cutover requires a clean deploy source, a last source/target delta check, Worker deploy with `ADS_DB`, live ADS read/write readback, one full automation cycle, and only then archive/batch removal of old main-D1 ADS rows.
+- Claude architecture review evidence: canonical visible ImageFlow route `POST http://127.0.0.1:7096/api/open-provider-runtime`; account `account_16`; CDP `9516`; bundle `E:\shophuyvan-runtime\ads-core-split\20260805\claude-ads-core-split-bundle.md`; response `E:\shophuyvan-runtime\ads-core-split\20260805\claude-response-ads-core-split.md`. The runtime was closed after capture.
+- Marketplace endpoints: no Shopee/Lazada/TikTok endpoint, permission, token scope or Seller Center fallback changed in this infrastructure split. UI was not changed, so mobile/tablet/desktop verification is not applicable.
+
+### 2026-08-04 - D1 Free-capacity recovery for login (production data cleanup; no deploy)
+
+- Owner: operational log retention only. No Product/Warehouse, order, finance, customer, marketplace write, ADS campaign action, or UI source was changed.
+- Production D1 `huyvan-analytics-db-cleanrepack-20260705` was `500,555,776` bytes (over the Free 500 MB limit) and the capacity monitor reported `blocked`. The worker health endpoint and login CORS preflight were reachable, but a successful login needs a D1 session write.
+- Each source batch was backed up to `huyvan-logs` R2, downloaded again, and SHA-256 compared before its source mutation. Recovery scope: delete 1,500 historical `order_workflow_mutation_audit` `skipped_no_change` rows; delete 1,500 processed webhook rows older than 21 days; delete 2,500 terminal push-queue rows older than 14 days; and compact (not delete) payload/log fields for 1,000 terminal jobs older than 14 days. `huyvan-logs-db.d1_retention_archive_objects` readback has 13 recovery objects, 6,500 rows and 14,733,646 archived source bytes.
+- Final D1 readback is `488,591,360` bytes (97.72%, 11,408,640 bytes remaining): monitor state is `critical`, no longer `blocked`. `GET /api/core/health` and the login `OPTIONS` request both returned `200`. Actual credential login must be verified manually in the operator browser.
+- Remaining eligible historical log work: 214,762 `skipped_no_change`, 2,573 webhooks, 963 terminal push-queue rows, and 659 job payload/log rows. Do not run more than the Free daily D1 write allowance; continue only as archive-then-mutate batches.
+- ADS audit only: `marketplace_ads_campaign_snapshots` still has 45,881 operational snapshot rows. 3,942 snapshot raw payloads (about 8.62 MB) are older than the 30-day raw-payload policy and are eligible for archive-then-compaction; their normalized snapshot rows should remain for dashboard history. `ads_action_logs` has 12,465 rows / about 25.7 MB payload, but no action log is yet eligible for its 90-day compaction policy. No ADS cleanup or marketplace ADS action was run in this recovery.
+- Root-cause risk: `runD1RetentionMaintenance` is called only after several daily sync/rebuild tasks in `runDailyWarehouseJobs`; an earlier thrown task skips retention for that run. Retention archive records stopped after 2026-07-26, so this ordering is the leading recurrence risk; exact upstream exception was not retained. Preventive code change needs a separate tested/deployed scope.
+
+### 2026-07-28 - Storefront keeps public URLs while selecting responsive layout (Pages deployed; production browser verified)
+
+- Owner: website storefront static layer at `E:\WEB\website shop huy van\shophuyvan\apps\fe`. Product, category, price, stock and sales ranking still come only from the public Product/Warehouse Core catalog; no website D1 or marketplace write occurred.
+- The customer entry router now loads the desktop/tablet/mobile document for the current viewport without replacing the customer URL. Direct legacy technical paths under `/new-ui/` redirect to their canonical public route. New live-named modules avoid stale static module cache after Pages deploy.
+- Branding owner: `apps/fe/assets/brand/`. The generated banner visual is based on top-selling catalog product groups, and the runtime updates banner copy from the actual catalog. Placeholder brands and the brand filter are removed; category ranking uses actual `sold_count` totals.
+- Pages deployment `https://fb9c6979.shophuyvan1.pages.dev` is live on `https://shophuyvan.vn`. Chrome verified the final production domain at `1366x900`, `820x1180`, and `390x844`: correct responsive mode, no horizontal overflow, canonical public URL, 41 clear customer-facing categories from 54 Core category IDs, and 110 catalog products. Generic `Khác` category groups and non-data-backed brand/other filters are hidden. Clicking category `101256` loaded 6 correct product cards; the two price inputs remain available and no brand filter is rendered.
+
+### 2026-07-28 - Public website categories use stable Product Core IDs (deployed; three breakpoint verification passed)
+
+- Owner: Product/Warehouse Core public catalog. Compact public product cards now expose `category_id` alongside the existing category name and stable `category_slug`; a website filter must compare the exact ID and never infer a category from a product title.
+- Storefront readback has 110 published products and 54 resolved category IDs. The website runtime only renders IDs that have a real category name, links to `/category.html?c=<category_id>`, and removes all placeholder brand labels/filters rather than hiding them.
+- Worker `huyvan-worker-api` version `0304192d-6134-4143-ba7b-ee58df6e9429` is live. Storefront Pages latest preview is `https://3e7870fe.shophuyvan1.pages.dev`; the custom domain `https://shophuyvan.vn` read back runtime `20260728.12`.
+- Real production interaction: at desktop `1366x900`, tablet `820x1180`, and mobile `390x844`, selecting category `100438` returned only product `K256`; no card brand or brand filter remains and document widths were `1351/1366`, `820/820`, and `390/390`.
+- Marketplace endpoint status: the official Shopee `Product.get_category` dictionary path was added in explicit `categories_only` mode and is safe from listing, price, stock, or publication writes. The live request did not select an API shop because the currently bound Worker D1 lacks the Shop Capability table; no Seller Center fallback was used. This does not block the published website category read-model already present in Product Core.
+
+### 2026-07-27 - SKU editor adds invoice cost and real cost (deployed; visual production check pending sign-in)
+
+- Owner: Product/Warehouse Core. The SKU editor now carries three distinct monetary fields per SKU: `sale_price` (Giá bán), `cost_invoice` (Giá hóa đơn), and `cost_real` (Giá vốn thực). Missing values remain `null`; a real `0` is preserved and no cost is inferred from a selling price.
+- `GET /api/products/card-editor?sku=` now reads both cost fields from Product Master. Versioned `preview` and explicit `confirm` validate and persist each field independently; preview reports separate `price_changes`, `invoice_cost_changes`, and `real_cost_changes` so one edit cannot overwrite or masquerade as another.
+- The dark price/stock editor table is now ordered `Sản phẩm | Tồn chính | Tồn phụ | Giá bán | Giá hóa đơn | Giá vốn thực | Cảnh báo tồn | SKU`. Both cost fields are editable. The desktop dialog is widened to 1440px and the table to 1300px; tablet keeps deliberate horizontal table scrolling and mobile continues to use labelled SKU cards.
+- Production readback for real SKU `1_BO_NHONG_DIEN_K269` returns `sale_price=50000`, `cost_invoice=20000`, and `cost_real=25000`, matching the Product Master list source. A production preview that changed only `cost_invoice` reported only `invoice_cost_changes`; confirm was deliberately not invoked, so no test write occurred.
+- Gates passed: focused Product Core and UI-contract TDD scripts, full Worker `npm test`, root UI guard test, JavaScript syntax, UTF-8 scope scan, whitespace and changed-file-size checks, and ECC before/after-edit hooks. Worker `huyvan-worker-api` version `5eff8306-3fdc-4ac7-b412-87ba11c07e50` and static Worker version `9866f71f-fe62-4cac-a8d8-1c792f1cbac1` are live.
+- Endpoint: no Shopee or other marketplace price/stock endpoint was called. This is an internal Product/Warehouse editor capability only; `marketplace_action` returned `none`.
+- Claude UI/code review evidence: canonical visible ImageFlow route `POST http://127.0.0.1:7096/api/open-provider-runtime`; account `account_21`; CDP `9521`; bundle `E:\shophuyvan-runtime\shipxanh-reference\20260727-sku-cost-columns\claude-sku-cost-columns-bundle.txt`; supplied screenshot `codex-clipboard-a0504532-c635-4d1c-a81a-c58658777c61.png`; response `E:\shophuyvan-runtime\shipxanh-reference\20260727-sku-cost-columns\claude-response.md`. The exact Claude runtime was closed after capture.
+- Real visual verification of the newly deployed fields at desktop/tablet/mobile remains open: the existing authenticated ShopHuyVan page lost its session after the cache-refresh reload. The page was retained at the sign-in screen for the operator; no claim of three-breakpoint visual pass is made until a manual sign-in is available.
+
+### 2026-07-27 - Shopee API price pull into Product/Warehouse Core (Worker deployed; UI login check pending)
+
+- Owner: Product/Warehouse Core. `apps/worker-api/src/core/products/shopee-price-sync-core.js` receives only `product_variations` that are `MAPPED`, Shopee, and belong to a fresh `api_active` shop capability. It does not create SKUs, use `khogiadungcona` as fallback, or send any price/stock/listing write to Shopee.
+- During the existing `POST /api/products/sync-api-products` pull, each synced Shopee page now backwrites selected current price to `products.sale_price` and records `sale_price_source_platform`, `sale_price_source_shop`, `sale_price_source_updated_at`, and `sale_price_synced_at`. Promotion price is used only when it is positive; `null` remains missing and a source zero is not coerced to missing.
+- Live Open Platform pull completed for every page of `chihuy1984` (211 listings), `chihuy2309` (196), and `phambich2312` (175), with `includeOutOfStock=true`. Production D1 readback: 201 Product Master SKU rows carry `sale_price_source_platform=shopee` (186 positive values); `1 BỊCH DIỆT GIÁN K154` now reads `15,000` from Shopee and the list API returns `price_min=price_max=15000`.
+- Product list readback is now 158/193 cards with a stored price (157 positive and one real zero). The remaining 35 cards are deliberately still missing rather than fabricated: 33 have no API-Shop mapped variation and two Combos have incomplete component pricing. The nine remaining mapped-but-unpriced Warehouse rows belong only to `khogiadungcona` and stay excluded by the API-source guard.
+- Endpoint checked/used: Shopee Open Platform product pull already owned by `apps/worker-api/src/routes/api-sync/shopee/products/sync.js` (`/api/v2/product/get_item_list`, `/api/v2/product/get_item_base_info`, `/api/v2/product/get_model_list`; plus catalog metadata endpoints). No permission or token error remained in the last per-shop page pull. Fallback: none for the three API shops; no price is inferred from the non-API shop.
+- Claude review used the canonical visible ImageFlow lane: `POST http://127.0.0.1:7096/api/open-provider-runtime`, account `account_16`, CDP `9516`, bundle `E:\shophuyvan-runtime\shipxanh-reference\20260727-shopee-price-core\claude-shopee-price-core-bundle.txt`, screenshot `codex-clipboard-3a5a4da8-fb64-4eb0-b060-29a34b832560.png`, response artifact `E:\shophuyvan-runtime\shipxanh-reference\20260727-shopee-price-core\claude-response-account16.md`. The exact Claude tab was closed after capture.
+- Gates: focused price-Core test and the complete Worker `npm test` suite passed before deploy. Worker `huyvan-worker-api` version `ef3a4345-0177-4da2-8d8c-29644b549f17` is live. UI source was unchanged; production list API readback passed. Real dark-product-list checks at desktop/tablet/mobile remain pending because the required `shophuyvan-test` Chrome session is currently at the login page and needs a manual sign-in.
+
+### 2026-07-27 - Product Master deep-parity correction (deployed and production-verified)
+
+- Owner: Product/Warehouse Core. This correction expands the in-list editor and the price/stock panel; no marketplace endpoint, Seller Center fallback, listing publish, price push, or stock push is included.
+- New internal media capability: `POST /api/products/card-editor/media` accepts up to eight JPEG/PNG/WebP files from the operator computer (5MB each) into the existing `STORAGE` binding. Upload/delete require a logged-in non-reviewer admin; `GET` serves only the controlled `product-master/v1/media/` prefix; `DELETE` removes an unconfirmed temporary upload. Product forms no longer render image URL paste inputs.
+- SKU rows now carry `original_sku` plus an editable SKU. Preview reports each rename. Confirm updates the current Product Master row, parent-child links, live `product_variations.internal_sku`, `sku_alias`, and current Combo components in the same D1 batch. Historical stock/order records are intentionally preserved as historical evidence.
+- Combo read/create now returns detailed component data from Product/Warehouse Core (price, invoice cost, real cost, available stock, and image). When no manual Combo price is stored, the list derives price from component SKU prices; cost and stock remain Core-derived and preserve `null` when incomplete.
+- Product list, drawer, inventory panel, and Combo creation use dark `#06111f` / `#0a192b` surfaces. Desktop drawer is 920px; desktop inventory panel is 1180px with a 356px product-name column and a 220px editable SKU field. Tablet and mobile retain dedicated CSS lanes; mobile uses full-height panels and SKU cards.
+- Claude review evidence: canonical visible route `POST http://127.0.0.1:7096/api/open-provider-runtime`; account `account_18`; CDP `9518`; bundle `E:\shophuyvan-runtime\shipxanh-reference\20260727-sku-deep-parity\claude-sku-deep-parity-bundle.txt`; supplied screenshots are the four 2026-07-27 Product Master captures; response artifact `E:\shophuyvan-runtime\shipxanh-reference\20260727-sku-deep-parity\claude-response-account18.png`. The exact Claude runtime was closed after capture.
+- Production: Worker `huyvan-worker-api` version `393b51f8-105a-4135-92fd-e2c75153841b`; final static Worker `c3d87c96-7ed7-49f6-afbd-d44b42012f35`. `manual_internal_stock_edit_enabled` is enabled for internal Product/Warehouse editing; no marketplace price/stock/listing write was invoked.
+- Real Chrome verification passed at desktop `1366x900`, tablet `820x1180`, and mobile `390x844`: all three have dark surfaces and no page overflow. Desktop confirmed the 920px product drawer, controlled PC-image picker, 1180px price/stock dialog, editable 220px SKU control, and full product-name column. A preview changed price from missing to `30,000` and renamed one SKU, then was discarded; no product write occurred. Combo preview exposed one component's price/cost/stock, then was closed without confirmation. No console error was recorded. Evidence: `E:\shophuyvan-runtime\ui-verification\sku-deep-parity-20260727`.
+- Legacy conflict cleanup: `sku.html` no longer loads the six Website Publication CSS/JS resources or its competing generic product click handler. The Website Publication source files remain untouched for a later dedicated-route decision; no file was deleted.
+- Local gates passed: full `npm test`, focused Core/UI contracts, syntax, UTF-8 scope scan, whitespace check, changed-file size check, and ECC pre/post edit hooks. No marketplace endpoint was checked or called because this internal Product/Warehouse capability has no marketplace action.
+
+### 2026-07-27 - In-list product editor and price/stock panel (deployed)
+
+- Owner: Product/Warehouse Core. `GET /api/products/card-editor?sku=` returns one Product Master root and its current SKU rows; `POST /api/products/card-editor/preview` then `POST /api/products/card-editor/confirm` validate a versioned preview token and require `confirmed: true`. Confirm writes only internal Product/Warehouse fields. It never publishes, maps, or pushes price/stock to a marketplace.
+- This earlier card-action checkpoint is superseded by the deep-parity correction above. The active editor uses PC image upload rather than gallery URLs, an editable SKU field, and the widened dark panels.
+- Internal stock replacement is owned by `apps/worker-api/src/core/inventory/stock-adjustment-core.js`. It preserves both `stock_main` and `stock_sub`, records the internal ledger, respects `manual_internal_stock_edit_enabled`, and never turns missing values into zero. The current production setting enables internal stock editing; no marketplace write is included.
+- Claude UI/code review evidence: runtime route `POST http://127.0.0.1:7096/api/open-provider-runtime`; account `account_16`; CDP `9516`; bundle `E:\shophuyvan-runtime\shipxanh-reference\20260727-sku-card-actions\claude-card-actions-code-bundle.txt`; supplied screenshots `codex-clipboard-781d8891-d4f0-4caf-b492-1269b2134c2e.png`, `codex-clipboard-d103fe95-63d7-4d4b-bb21-86d6d0035703.png`, and `codex-clipboard-7e70e0b1-54d5-444f-96b7-b783fd488d68.png`; response artifact `E:\shophuyvan-runtime\shipxanh-reference\20260727-sku-card-actions\claude-card-actions-response-account16.png`. The exact visible runtime was closed after capture.
+- Source gates passed: new card-editor and stock-replacement TDD scripts, manual-product and list read-model regression scripts, full Worker suite, UI design-system smoke test, JavaScript syntax checks, changed-file UTF-8 scan, whitespace check, size check, and ECC hooks. Production preview readback succeeded for real SKU `1 BỊCH DIỆT GIÁN K154` and returned one metadata change, a confirmation token, and `marketplace_action: none`; confirmation was deliberately not invoked.
+- Production: API Worker `2ab12066-60c9-4bf5-bfb2-f1f23ca37cc1`; final static Worker `a0cf6620-6389-4544-9327-e1172eb3fd23`. Real Chrome checks after the final cache refresh passed at desktop `1366x900` (548px right drawer), tablet `820x1180` (738px centered panel), and mobile `390x844` (full-height drawer/panel). Both actions stayed on the list route, no horizontal overflow or console errors appeared, and evidence is in `E:\shophuyvan-runtime\ui-verification\sku-card-actions-20260727`.
+
+### 2026-07-26 - ShipXanh-style Product List and Combo Create (deployed)
+
+- Owner: Product/Warehouse Core. The replacement list route is `GET /api/products/list`; it is read-only, returns grouped product cards, counts, pagination, normalized `status`, sale-price range, and combo cost/stock. It preserves numeric `0` and keeps missing values as `null`.
+- The new operator list is `/pages/sku.html`, owned by `apps/fe/js/admin/sku-list/*` and split CSS lanes `apps/fe/css/sku-list/{sku-list-base,sku-list-desktop,sku-list-tablet,sku-list-mobile}.css`. Its create menu matches the three ShipXanh choices: manual, Combo, and import from a connected marketplace shop.
+- New Combo create routes are `POST /api/products/manual-combo/preview` then `POST /api/products/manual-combo/confirm`. Confirm requires `confirmed: true`, checks every component in Product Master, prohibits self-reference/nested Combos, and writes only the internal Combo record with `combo_items`; no marketplace write, listing publish, price push, stock push, mapping, or browser fallback is included.
+- Legacy list-only UI files removed after `rg` caller audit: `sku-bulk.js`, `sku-modals.js`, `sku-main.js`, `sku-inline-1.js`, and the old `apps/fe/css/sku/{sku,sku-desktop,sku-mobile,stock-list-final,mobile-final,product-actions,workspace-compact}.css`. `sku-core.js` and `sku-form.js` remain because `product-detail.html` still loads them.
+- Claude UI/code review evidence: canonical visible ImageFlow Claude route `POST http://127.0.0.1:7096/api/open-provider-runtime`; account `account_25`; CDP `9525`; bundle `E:\shophuyvan-runtime\shipxanh-reference\20260726-sku-rebuild\claude-sku-rebuild-brief.txt`; screenshots and response artifact in `E:\shophuyvan-runtime\shipxanh-reference\20260726-sku-rebuild`.
+- Source gates passed: full Worker suite, new SKU read-model test, manual Combo validation test, SKU UI contract, Website Publication contract, UI design-system guard, UTF-8 changed-file scan, diff whitespace, size check, and ECC post-edit/final scans.
+- Production: API Worker `6e4a3967-c49e-49b8-84c8-6ec774d90f76`; final static Worker `93758876-5e2b-40db-b9bd-d739cddd78e5`. `GET /api/products/list` read back `193` product cards (`130` active, `6` low stock, `57` out of stock, `0` hidden). A `manual-combo/preview` call with two real component SKUs returned `warehouse_action=create_internal_combo` and `marketplace_action=none`; the confirm route was intentionally not called.
+- Real logged-in Chrome verification passed after final deploy. At desktop `1366x900` the list loaded 20 cards in four columns with no page overflow; at tablet `820x1180` it used two columns; at mobile `390x844` it used one card column without horizontal scroll. The creation menu exposed manual/Combo/marketplace-import, search narrowed live cards, the out-of-stock tab read a true `is-out_of_stock` card, select-many enabled the bulk dialog without executing a write, and the manual/Combo create pages both had their separate responsive layout. Combo creation passed desktop and mobile checks; its mobile confirmation action is visible, fixed to the bottom, and does not cover the form.
+
+### 2026-07-26 - Manual Product Create Core (deployed)
+
+- Owner: Product/Warehouse Core. The new internal-only creation path is `POST /api/products/manual-create/preview` followed by `POST /api/products/manual-create/confirm`; the latter requires an explicit `confirmed: true` and writes the parent plus every SKU in one D1 batch.
+- New Product Master fields are `tags_json`, `weight_g`, `length_cm`, `width_cm`, `height_cm`, `sale_price`, and `variant_groups_json`. Optional fields preserve `null`; no missing numeric value is converted to `0`. Existing `min_stock` is now supplied per SKU rather than duplicated in a separate source.
+- New UI is `/pages/product-create.html`. The SKU list’s create action uses it, while `product-detail.html` remains an edit-only compatibility route and redirects no-SKU creation attempts. CSS has independently loaded base/desktop/tablet/mobile lanes.
+- No marketplace route, listing draft, price/stock push, `product_variations` mapping, or `sku_alias` write is used. This phase creates internal Product Master rows only.
+- Source validation passed: focused TDD core test, root UI design guard, full Worker test suite, JavaScript syntax checks, diff whitespace, UTF-8 markers, and new-file size checks.
+- Production: API Worker `b63d6952-53e5-4879-8b84-f031e0231bf0`; static Worker final version `b6649512-c87d-4e9b-b27f-18a02792793a`. The production preview endpoint returned `status=ok`, one SKU, `warehouse_action=create_internal_product`, and `marketplace_action=none`; the confirm endpoint was intentionally not pressed, so no test product was written to D1.
+- Browser verification passed on the real logged-in page at desktop `1366x900`, tablet `820x1180`, and mobile `390x844`. Body width remained within the viewport at all three sizes, the preview dialog correctly stated that no marketplace action is included, and the page had no console errors. A mobile sticky-action overlay was found during the first production pass, corrected with `top:auto`, redeployed, and rechecked: the final mobile action is `59px` high at the bottom instead of covering the form. Screenshots are in `E:\shophuyvan-runtime\ui-verification\product-create-20260726`.
+- Claude UI/code review was completed through the canonical visible ImageFlow lane: `POST http://127.0.0.1:7096/api/open-provider-runtime`, account `account_21`, CDP `9521`, source/brief bundle and live ShipXanh/current screenshots in `E:\shophuyvan-runtime\shipxanh-reference\20260726-product-create`, response artifact `claude-product-create-analysis.md`.
+
+### 2026-07-26 - ShipXanh inventory-control port deployed
+
+- Owner: Warehouse/Product Core. New internal adjustment ledger is `stock_adjustments`; it is append-only and separate from order-centric `inventory_movements`.
+- New API routes: preview/confirm bulk internal stock, adjustment history, low-stock read model, and per-SKU `min_stock` update. Marketplace stock write remains disabled and is not part of this feature.
+- New UI: `/pages/inventory-control.html?view=bulk|history|warning`; the sidebar also routes `Tất cả sản phẩm` to the existing SKU page. Desktop, tablet, and mobile CSS/template lanes are separate.
+- Validation passed: stock adjustment unit script, JavaScript syntax checks, Worker test suite, UI design-system smoke test, diff whitespace check, and changed-file mojibake scan.
+- Production: Worker `huyvan-worker-api` version `8f9fc575-0591-4aa3-8fad-43c971ca79c8`; static UI version `699c8c21-52e5-489f-943b-26d717752fad`. Production APIs read back low-stock and empty adjustment history; bulk preview returns 87 matching SKUs and renders before/after stock without applying it.
+- Browser verification: desktop `1366x900`, tablet `820x1180`, and mobile `390x844` all use their respective layout/template lane with no horizontal overflow. History keeps `Tất cả` and `Đồng bộ chưa thành công` filters visible when empty; the low-stock screen reads live rows and renders its mobile card layout. Confirm/live adjustment was intentionally not pressed: `manual_internal_stock_edit_enabled` remains the Core gate, so this release does not change stock without an explicit operator confirmation.
+- Follow-up parity correction deployed after live ShipXanh comparison: Worker `b3654f0f-f1fa-44b6-9a10-420d58dbdce8`; static Worker `3eba68d3-b334-4a94-a6bc-c112b99785ed`. `GET /api/inventory/low-stock` now returns fresh paged/read-only rows (`94` warning SKUs; UI uses `25` per page with search), and the page uses fresh-request parameters plus API `Cache-Control: no-store` so an old one-row response cannot remain visible.
+- `GET /api/inventory/adjustments` now reads the two existing Warehouse ledgers only: manual `stock_adjustments` plus order-owned `inventory_movements`. It returned `50` real order movements in production, with order code and the business label `Trừ tồn theo đơn hàng`; unknown post-movement stock remains `null` and is shown honestly as `—`, never converted to `0`. No marketplace endpoint, Seller Center fallback, or stock write was used.
+- Production browser pass: warning screen shows `94 SKU cần chú ý` and `1–25 / 94`; history shows `50` movements. Desktop `1366x900`, tablet `820x1180`, and mobile `390x844` have no page overflow; warning uses table/tablet-scroll/mobile-card lanes, and bulk keeps separate desktop/tablet/mobile templates. Sidebar activation now marks exactly one of `Sửa hàng loạt`, `Lịch sử trừ tồn`, or `Cảnh báo hết hàng` according to `view`.
+- Claude UI/code audit used canonical visible ImageFlow lane `POST http://127.0.0.1:7096/api/open-provider-runtime`, account `account_20`, CDP `9520`, bundle `E:\shophuyvan-runtime\shipxanh-reference\20260726-inventory\parallel-audit\claude-parallel-audit-brief.txt`, six live comparison screenshots, and response `E:\shophuyvan-runtime\shipxanh-reference\20260726-inventory\parallel-audit\claude-response-account20-parallel-audit.md`. Runtime was closed after capture. Production screenshots are in `E:\shophuyvan-runtime\ui-verification\inventory-parity-20260726`.
+
+- Product Update listing-level corrective pass on `2026-07-26` is ready for
+  static deployment. This corrects the mistaken SKU-oriented workspace shown
+  in the operator screenshot: Product/Warehouse Core remains the source
+  owner, while this screen now groups synchronized variation rows by
+  `platform_item_id`, then `item_id`, then `product_id`. A row with no stable
+  listing identifier is deliberately kept separate rather than being grouped
+  with an unrelated product.
+  - The workspace is now a compact listing table: image, product title,
+    optional variation count, the fixed scope `Ảnh · Tên sản phẩm · Mô tả`,
+    and one labelled `Sửa nội dung` action. It no longer renders or edits SKU
+    code, variation name, price, stock, timestamps, selection checkboxes,
+    preview, or batch-save controls. The content drawer continues to edit
+    only title, images, and description, and labels a multi-variation listing
+    honestly without exposing an internal source label.
+  - Removed the obsolete `updateVariation()` helper and its stale Product
+    Update state/actions from Shop Management. The shared
+    `/api/sync-variations/edit` endpoint remains intentionally because the
+    separate admin-variation screen still owns and calls it; Bulk Price also
+    retains its independent price/stock controls.
+  - The shared Shop Management workspace now uses up to `1600px` of the
+    available desktop width instead of the narrow `1040px`/`1180px` caps.
+    The content drawer is full-width on mobile and Product Update becomes a
+    labelled card list with a full-width primary action below `600px`.
+  - Claude UI review was completed through the canonical visible ImageFlow
+    lane: `POST http://127.0.0.1:7096/api/open-provider-runtime`, account
+    `account_25`, CDP `9525`, bundle
+    `E:\shophuyvan-runtime\claude-review\20260726-product-content-listing-correction\product-content-listing-correction-review-bundle.txt`, supplied
+    screenshots `codex-clipboard-33f6141e-08aa-4aa5-9352-f7713cf11d58.png`
+    and `codex-clipboard-01f2a2b2-50c4-48cc-a96b-00984323d201.png`, and
+    response artifact
+    `E:\shophuyvan-runtime\claude-review\20260726-product-content-listing-correction\claude-response-product-content-listing-correction.md`.
+    Claude approved conditionally on one listing key, no hidden SKU controls,
+    usable desktop width, and mobile card/drawer behavior; those conditions
+    are implemented. The exact review runtime was closed after capture.
+  - Source gates pass: `node --check` for changed Shop Management modules,
+    `scripts/test-shop-management-ui.mjs`,
+    `scripts/test-shop-product-content-editor.mjs`, and the UI design-system
+    smoke test. UTF-8, changed-file size, legacy caller, and diff checks pass.
+  - Static FE is deployed as Worker version
+    `c8893d1c-cf41-44c7-aac9-a408784e3dff`. Production page and revised assets
+    read back successfully. The initial `820px` tablet check caught a real
+    clipped action column caused by the generic workflow table minimum width;
+    the generic rule now excludes `.sm-listing-table`, and the final tablet
+    readback reports a `721px` table, visible action, no page overflow, and a
+    deliberately hidden scope column.
+  - Real logged-in Chrome verification passed after the final deploy:
+    desktop `1366x900` has a `1047px` workspace, three listing-only headers,
+    no Product Update SKU controls, and no page overflow; tablet `820x1180`
+    keeps every `Sửa nội dung` action visible; mobile `390x844` renders card
+    rows, a visible full-card action, no horizontal page overflow, and a
+    title/image/description drawer. The drawer opened for the real Shopee
+    item `8560918853`, showed nine source images, one product-title field and
+    one description field, then was closed without saving. The final tab had
+    no console errors. No marketplace or draft write is part of this check.
+
+- Product Content Editor drawer implementation on `2026-07-26` is deployed:
+  Worker version `8c6dcbc9-e057-4d84-b3e0-c05b95d37686` and static Worker
+  version `c47d181f-03f2-41a2-aa11-55ddcc447f16`. Product/Warehouse Core remains the
+  source owner: the drawer reads `marketplace_product_knowledge` first and
+  falls back to the synchronized variation record only when knowledge is not
+  available. Operator edits are stored as an internal R2 draft under
+  `product-content-drafts/v1/`; no D1 metadata row and no marketplace
+  write is made in this phase.
+  - Routes: `GET /api/products/marketplace-content`, `POST
+    /api/products/marketplace-content/draft`, and the constrained R2 image
+    reader `GET /api/products/marketplace-content/image`.
+  - The Product Update workspace now opens a separate right-side editor from
+    each product row: image gallery (JPEG/PNG/WEBP, max 5 MB each, max 9),
+    title, and plain-text description. New files are previewed locally and
+    only uploaded to R2 after the operator selects `Lưu nháp nội bộ`.
+    Closing with unsaved changes requires a clear choice.
+  - Claude UI review used the canonical visible ImageFlow lane:
+    `POST http://127.0.0.1:7096/api/open-provider-runtime`, account
+    `account_17`, CDP `9517`, bundle
+    `E:\shophuyvan-runtime\claude-review\20260726-product-content-editor\product-content-editor-review-bundle.txt`,
+    screenshot
+    `C:\Users\Admin\AppData\Local\Temp\codex-clipboard-ee02fc89-20b6-4eca-a6a6-a20bfa9296a3.png`,
+    and response artifact
+    `E:\shophuyvan-runtime\claude-review\20260726-product-content-editor\claude-response-product-content-editor.md`.
+    The exact review runtime was closed after the response was captured.
+  - Source gates pass: `node --check`,
+    `scripts/test-shop-product-content-editor.mjs`,
+    `scripts/test-shop-management-ui.mjs`, and the UI design-system smoke
+    test. Production readback returned HTTP 200 for the page, editor
+    JavaScript, editor CSS, and a real API-backed Shopee item
+    `8560918853` from `chihuy2309`: source title and nine images loaded
+    from Product Core with no draft overlay. The safe empty-title POST was
+    rejected with HTTP 400 and made no R2 write.
+  - Browser visual verification remains open: the user-confirmed Profile 4
+    session is active but the currently connected browser control channel did
+    not respond; the separate project verification profile redirected to
+    login and was closed without attempting credentials. Do not mark the UI
+    responsive check complete until Profile 4 is reconnectable and the drawer
+    has been opened at desktop, tablet, and mobile widths.
+
+- Shop Management separation corrective pass on `2026-07-26` is prepared for
+  static deployment. Core ownership remains unchanged: Shop Capability Core
+  supplies the read model, Product/Warehouse Core owns SKU and product writes,
+  and the UI only selects a route or renders the Core response.
+  - The four sidebar routes are now independently rendered: `#shop-list` is
+    the only monitor/configuration screen; `#shop-link-sku` is a Link SKU shop
+    picker; `#shop-update-products` is a Product Update shop picker; and
+    `#shop-bulk-price` still mounts its own bulk-price workspace directly.
+    Link and update picker actions navigate to their own deep workspace using
+    the selected platform and Shop Core identity.
+  - Removed the runtime `legacyRow()` fallback and its non-list
+    `configurationCell()` path. This eliminates the former bug where both
+    picker routes showed `Cấu hình`. Picker screens keep a read-only inventory
+    sync state to match the ShipXanh reference, but do not expose sync setup;
+    configuration/OAuth remains exclusively in the shop list.
+  - CSS ownership was split from the former 38,379-byte monolith into
+    `shop-management.css` (21,038 bytes: shared detail, drawer and bulk
+    primitives) and `shop-management-workflows.css` (23,280 bytes: dark
+    ShopXanh-style listing/picker, colour tokens and responsive rules). Both
+    are below the 30KB limit. The new picker actions are blue for SKU linking
+    and green for product updates; inactive/loading states remain text-labelled
+    and distinct from real values.
+  - Legacy caller audit found no runtime reference to `legacyRow`,
+    `shop-api-template.js`, `shop-list-view.js`, or `shop-list.css` in
+    `apps`, `scripts`, `docs`, `AGENTS.md`, or the executable Python
+    automation paths (`oms_python`, `docs`, `main.py`). The deleted
+    `shop-api-template.js` has no loaded-page caller. The broad profile/cache
+    scan is intentionally excluded because it contains browser artefacts, not
+    production source.
+  - Claude review evidence: canonical route
+    `POST http://127.0.0.1:7096/api/open-provider-runtime`, account
+    `account_17`, CDP `9517`, bundle
+    `E:\shophuyvan-runtime\claude-review\20260726-shop-management-separate-workflows\shop-management-separate-workflows-review-bundle.txt`,
+    three supplied ShipXanh/ShopHuyVan screenshots, and response artifact
+    `E:\shophuyvan-runtime\claude-review\20260726-shop-management-separate-workflows\claude-response-shop-management-separate-workflows.md`.
+    The exact Claude runtime was closed after response capture.
+  - Source gates pass: `node --check` for listing; Shop Management UI,
+    sync-settings Core/route and design-system tests; UTF-8, file-size and
+    `git diff --check` scans pass for this scope.
+  - Static FE release is Worker version
+    `a42231f7-4c3d-4326-8a0e-4d4785b6ddfe`. Production asset readback returned
+    HTTP 200 for the page, listing script, base stylesheet and workflow
+    stylesheet, including their new cache versions/ownership markers.
+  - Real browser verification used the user-confirmed Chrome Profile 4 tab.
+    `#shop-link-sku` rendered six `Liên kết SKU` actions and no configuration
+    action; opening the `shophuyvan.vn` row reached its deep SKU workspace.
+    `#shop-update-products` rendered six `Cập nhật sản phẩm` actions and its
+    same-row action reached the independent update workspace. `#shop-list`
+    retained API status, order/inventory sync and configuration controls;
+    `#shop-bulk-price` mounted its independent selection/preview workspace.
+    No write or marketplace action was invoked.
+  - Responsive production check passed at desktop `1366x900` (table, no page
+    overflow), tablet `820x1180` (STT hidden in picker, table-only horizontal
+    scroll) and mobile `390x844` (card list, full-width labelled action, no
+    page overflow). The reloaded Profile 4 tab reported no browser console
+    errors and was returned to `#shop-link-sku` at its normal viewport.
+
+- Shop sync configuration corrective pass on `2026-07-26` is deployed and
+  verified for read/render behavior; no real configuration save has been made
+  because choosing a shop schedule remains an operator decision. Core owner:
+  `apps/worker-api/src/core/marketplace/shop-sync-settings-core.js`.
+  - Operator intent and layout: the primary action is `Cấu hình` on an
+    API-active shop. Desktop now separates `API`, `Đồng bộ đơn hàng`,
+    `Đồng bộ tồn kho`, and `Cấu hình`; mobile uses an ordered card with the
+    same two sync states and one full-width configuration action. The drawer
+    only enables saving when an actual setting changed, then requires its own
+    confirmation before the write request.
+  - Truthful read-model: order sync for API-active Shopee/Lazada defaults to
+    `enabled_inherited` because the existing five-minute Worker job already
+    pulls orders and refreshes order status. Inventory defaults to
+    `disabled_default`; it is not displayed as active and is not scheduled
+    until a permitted operator explicitly saves it as enabled. Manual or
+    browser-reference shops are `not_applicable` in both the Core response and
+    the UI.
+  - Write route: `POST /api/shops/sync-settings` resolves the target through
+    Shop Capability Core, requires `orders.sync` for order changes and
+    `products.write` for inventory changes, validates boolean input, and saves
+    the per-shop state in the existing `app_config` Core store under
+    `shop_sync_settings_v1`. It never creates a D1 table from the list/read
+    path. The frontend never builds an OAuth URL or infers an API capability.
+    The scheduler reads the same Core
+    settings and invokes the existing API order/status handlers per enabled
+    shop; it invokes `syncApiProducts` only for an explicitly enabled,
+    API-capable inventory shop. No Seller Center/browser fallback or
+    marketplace live-write was added.
+  - Endpoint status: Shopee/Lazada use existing API handlers; TikTok and the
+    manual Shopee reference remain non-API. There is no new marketplace
+    endpoint requirement. No configuration was saved during implementation,
+    so no current shop schedule was changed.
+  - Claude review evidence: canonical route
+    `POST http://127.0.0.1:7096/api/open-provider-runtime`, account
+    `account_5`, CDP `9505`, bundle
+    `E:\shophuyvan-runtime\claude-review\20260726-shop-sync-settings\shop-sync-settings-review-bundle.txt`,
+    screenshot
+    `C:\Users\Admin\AppData\Local\Temp\codex-clipboard-b25a9cad-9906-47ec-8748-417d3365726d.png`,
+    response artifact
+    `E:\shophuyvan-runtime\claude-review\20260726-shop-sync-settings\claude-response-shop-sync-settings.md`.
+    The exact runtime was closed after response capture.
+  - Production correction: initial Worker release
+    `b78c6876-b928-4d97-822b-4addd191c120` exposed an actual D1 capacity issue:
+    its new-table migration made `GET /api/core/shops` return `D1_ERROR:
+    Exceeded maximum DB size`. No user data was deleted. The replacement no
+    longer creates `shop_sync_settings`; its read path safely uses the existing
+    configuration store and a first write returns a clear no-change error if
+    D1 capacity still prevents saving. No shop schedule was changed.
+  - Replacement releases are Worker `8187a0d8-b83f-4282-8b16-1c19b8e9cb86` and
+    static FE `aeb465b3-82be-4211-abfa-5b338774bfaa`. Production readback across
+    `/api/core/shops?platform=shopee|tiktok|lazada` returns all six shops with
+    both sync states: four API shops are order `enabled_inherited` / inventory
+    `disabled_default`, and the TikTok/manual Shopee rows are
+    `not_applicable`. The protected write route responds `403` without an
+    authenticated permission; it did not fall through to a D1 error.
+  - Desktop `1366x900`, tablet `820x1180`, and mobile `390x844` were checked
+    in the user-confirmed Profile 4 ShopHuyVan session. Desktop exposes the
+    six distinct columns and four `Cấu hình` buttons; opening then closing a
+    drawer made no write. Tablet keeps horizontal scrolling inside the table,
+    and mobile shows six cards with labelled order/inventory rows and no page
+    overflow. Reloaded-page console/error monitoring reported no runtime or
+    failed-network error for this UI flow.
+  - Capacity checkpoint after full user-approved safe retention: D1 was
+    `499,998,720` bytes before the pass and is `478,429,184` bytes after it.
+    Every eligible historical raw/log lane was archived to the separate
+    `huyvan-logs` R2 bucket and byte-compared by readback before any source
+    mutation. This deleted `3,528` historical
+    `marketplace_webhook_events` and `2,500` terminal
+    `marketplace_push_sync_queue` rows. It compacted, without deleting their
+    normalized operational rows, `7,352` ADS snapshot raw payloads and `2,921`
+    terminal job payload/log fields. The separate `huyvan-logs-db`
+    `d1_retention_archive_objects` readback contains 38 archive objects,
+    16,301 rows, and `44,652,081` archived bytes. Final D1 readback returned
+    zero remaining eligible webhook rows, terminal push rows, ADS raw payloads,
+    and terminal job payload/logs. No active shop, Core order, account,
+    warehouse, or sync configuration record was deleted or changed. A real
+    schedule write is still not attempted because it needs an explicit
+    operator setting choice; the capacity gate was reclaimed rather than
+    bypassed.
+  - Tests before replacement deployment: `test-shop-sync-settings-core`,
+    `test-shop-sync-settings-route`, `test-shop-management-ui`, all changed
+    JavaScript syntax checks, and the existing `apps/worker-api` test suite
+    pass. All read/render gates are complete. Remaining gate: after an
+    operator explicitly chooses a schedule change, make that configuration
+    write and read it back through Shop Core before describing saves as
+    fully available.
+
+- Shop Management detail parity pass on `2026-07-26` is ready for static
+  deployment and authenticated browser verification. Layout plan: the operator
+  sees marketplace/region filtering and the single compact shop table first;
+  deeper SKU mapping, internal product edits, and price work open only from a
+  selected shop. The rendered data stays on the existing Shop/Product/Warehouse
+  read paths; no new browser-side business calculation or marketplace adapter
+  was introduced.
+  - The list now collapses the two persisted synchronization states into one
+    readable `Đồng bộ` column (order and inventory), keeps actual unset and
+    unavailable states visible, and removes the old pretend connection action.
+    `Liên kết shop` is shown only when Shop Core supplies a real approved
+    connection URL.
+  - Link SKU now distinguishes `Liên kết SKU`, `Đổi liên kết`, and the
+    destructive `Hủy liên kết`. Unmap uses the existing normalized
+    `PATCH /api/sync-variations` `UNMAPPED` contract, requires an in-page
+    confirmation explaining the automatic-recognition effect, locks while
+    saving, then refetches the Product/Warehouse snapshot. No unmap was
+    invoked against production data during verification.
+  - Product update copy now truthfully identifies the scope as internal
+    variation/price/stock data only; it does not claim ShipXanh-style
+    dimension/weight marketplace writes that the current Core contract does
+    not own. Bulk price routing preserves the selected platform and shop when
+    opened from a list action or retried.
+  - Required visible Claude review was completed before these changes through
+    `POST http://127.0.0.1:7096/api/open-provider-runtime`, account
+    `account_16`, CDP `9516`, bundle
+    `E:\shophuyvan-runtime\claude-review\20260725-shop-management-parity\shop-management-review-bundle.txt`,
+    screenshots in the same folder, and response artifact
+    `E:\shophuyvan-runtime\claude-review\20260725-shop-management-parity\claude-response-shop-management-parity.md`.
+    The visible runtime was closed after the response was saved.
+  - Files in this pass: `shop-management-core.js`, `shop-management-listing.js`,
+    `shop-management-details.js`, `shop-management-bulk-price.js`,
+    `shop-management-router.js`, `shop-management.css`,
+    `admin-products.html`, and the focused UI source check. Cache versions are
+    now `shop-management-20260726a`. Focused syntax/source/design checks pass.
+    Static FE was deployed as `6fc1d14d-20b2-466a-b81a-03586cb49ccc` after
+    Cloudflare account verification for `efe50fab1dd644088d681fb14a4838ae`.
+    Production asset readback returns `200` with the expected cache marker for
+    the page, stylesheet, and all five Shop Management modules. The remaining
+    gate is safe authenticated desktop/tablet/mobile verification. On
+    `2026-07-26`, the Chrome session exposed to Codex redirected the deployed
+    admin route to the ShopHuyVan login page, so no authenticated row/action
+    was clicked and no internal or marketplace write was made. The handoff tab
+    was left open for the user to establish the app session; resume only after
+    the route opens past login.
+  - Authenticated verification was subsequently completed on the user-confirmed
+    Chrome User Data `C:\\Users\\Admin\\AppData\\Local\\Google\\Chrome\\User Data`,
+    `Profile 4` session (the `KHO GIA DỤNG HUY VÂN` profile), not the earlier
+    unrelated Chrome session. The Profile 4 Shop Management page rendered all
+    six live Shop Core rows and the four scoped routes opened from a real shop:
+    list, SKU link, internal product update, and bulk-price work.
+  - UI refinements after that authenticated pass: the SKU-link table has a
+    dedicated product-name column width instead of inheriting the serial-number
+    width; disabled primary actions use an unmistakably muted state; and the
+    mobile synchronization summary stacks on two readable lines rather than
+    clipping its inventory state. No endpoint, Core ownership, or write
+    behavior changed in these refinements.
+  - Final static releases for this pass are `97119458-4cf0-48da-ab13-8bd438822526`
+    (SKU table), `f2305e9c-b4f1-4c43-9c27-acb0ca790c4b` (disabled-action
+    contrast), and `3658a1fa-b91e-47cd-9f79-6b73e9f470e5` (mobile sync layout).
+    The current cache markers are stylesheet `shop-management-20260726d`,
+    details module `shop-management-20260726b`, and `20260726a` for the
+    unchanged Shop Management modules.
+  - Safe production verification passed without writing data: desktop
+    `1366x900` list and SKU-link table; tablet `820x1180` compact table with
+    contained horizontal scrolling; mobile `390x844` list, SKU-link cards,
+    internal-update cards, and bulk-price cards. There is no page-level
+    horizontal overflow. The real first-shop action menu opened and each of
+    the four routes preserved the selected Shopee shop. On mobile, the unmap
+    confirmation was opened then cancelled; no map/unmap, preview, save, send,
+    or marketplace action was submitted.
+
+- Shop Management direct-connection corrective pass on `2026-07-26` is
+  complete. The list no longer exposes its prior overflow menu for SKU link,
+  product update, or bulk-price work. Those remain in the Shop Management
+  sidebar routes; the list action is now only the real per-shop connection
+  state supplied by Shop Core.
+  - Core owner: `apps/worker-api/src/core/shared-data/shop-core-data.js` now
+    builds the connection action and `GET /api/core/shops` supplies the trusted
+    request origin. The frontend only renders `connect_url` from the Core
+    read-model; it does not compose OAuth URLs. A shop with active API is
+    static `Da ket noi`; manual/browser-reference shops are static `Chua ho
+    tro API`; an API-ready Lazada shop receives the real `/api/auth/lazada/url`
+    anchor. The same guarded Shopee route is available only when Core exposes
+    the required partner configuration.
+  - Endpoints checked and used: existing Worker OAuth entry routes
+    `/api/auth/shopee/url?shop=...` and `/api/auth/lazada/url`; production
+    readback confirmed the Lazada Core row has `api_capability=await_api_auth`,
+    the correct `connect_url`, and the static HTML loads listing marker
+    `shop-management-20260726b` with stylesheet `shop-management-20260726f`.
+    The OAuth link was deliberately not opened, so no token, marketplace
+    connection, product, SKU, or price data was written.
+  - Required visible Claude review was completed before implementation via
+    `POST http://127.0.0.1:7096/api/open-provider-runtime`; evidence bundle:
+    `E:\shophuyvan-runtime\claude-review\20260726-shop-connect-action\shop-connect-action-review-bundle.txt`;
+    screenshot reference: `C:\Users\Admin\AppData\Local\Temp\codex-clipboard-057b294b-7291-4814-8b23-61331ecad673.png`;
+    response artifact:
+    `E:\shophuyvan-runtime\claude-review\20260726-shop-connect-action\claude-response-shop-connect-action.md`.
+  - Worker release `7b2d1183-d85a-4e01-97a3-b869f63f50e3` and static release
+    `7652bbdf-c57e-4e0e-98f6-5830de6479f9` are live after the expected
+    Cloudflare account check. Focused Shop Core and UI tests, syntax checks,
+    diff check, UI design smoke test, and deployment readback passed.
+  - Verified live in Chrome User Data Profile 4 at `1366x900`, `820x1180`, and
+    `390x844`: desktop has no legacy action menu; tablet keeps horizontal
+    scrolling inside the table only; mobile uses cards, its connection action
+    fits its card, and there is no page-level horizontal overflow. The first
+    mobile verification revealed a card overflow; CSS was corrected, deployed,
+    and rechecked before this checkpoint was recorded. Browser console had no
+    error-level entries for the final page.
+
+- Admin authentication production recovery on `2026-07-25`: the CORS message
+  was a symptom of an unhandled login exception. The direct root cause was D1
+  at its Free-plan size ceiling: a new `app_sessions` write failed with
+  `Exceeded maximum DB size`. The `admin` account remains present and an
+  intentionally wrong password returns `401` with the correct CORS header.
+  `handleAdminAuth` now catches unexpected failures, and `createSession` clears
+  expired sessions before inserting a new one. Worker deployment
+  `5fcc9a44-d3e9-4a27-929e-b1116f121bfa` is live.
+  - Removed only 15 expired `app_sessions` rows. To regain enough D1 capacity,
+    archived then deleted exactly 500 processed `marketplace_webhook_events`
+    from `2026-06-17` through `2026-06-28`; no orders, shops, finance data, or
+    accounts were deleted. R2 archive readback passed at
+    `archives/d1/marketplace_webhook_events/2026-07-25/emergency-login-capacity-before-20260704-part-001.json`.
+    The archive is recorded in `huyvan-logs-db` as
+    `emergency_login_capacity_delete_rows`.
+  - Main D1 decreased from `500,015,104` to `499,630,080` bytes. A direct
+    fresh-session write probe then passed and was deleted; readback confirms
+    no probe residue. A successful interactive login using Profile 4 remains
+    the last user-facing verification, because the password is not read or
+    entered by the agent.
+
+- Production regression identified from the live Shop Management page on
+  `2026-07-25`; it is not considered complete. The Shop Core response contains
+  six shops whose profile regions are `VN` or missing, while the new page
+  defaulted to the `domestic` filter, hiding every row. The list now defaults
+  to `all` and displays an explicit all-shops filter so an absent Core region
+  value is never misrepresented as zero shops. Shop Core now normalizes known
+  marketplace country codes to the UI contract `domestic` or `international`,
+  preserves the source in `shop_region_raw`, and leaves unknown values empty
+  rather than guessing.
+  - The browser also reported an uncaught session-validation fetch failure.
+    Production CORS checks against `/api/admin/auth/me` currently return the
+    required allow-origin header for both OPTIONS and unauthenticated GET.
+    `auth-guard.js` now catches transport/CORS failures without clearing the
+    saved session, preventing an uncaught browser error.
+  - Static FE was redeployed as `1a15b655-1b2a-4f38-996d-685cee8a4bbd`; the
+    page now serves `shop-management-listing.js?v=shop-management-20260725e`
+    and the updated auth guard. Shop Core was deployed as
+    `ad5ae850-fcf5-471b-95f4-ee499a878d92`. Production readback confirms
+    Shopee `4`, TikTok `1`, Lazada `1`; three `VN` profile values normalize to
+    `domestic`, and three missing source values remain empty. Syntax, focused
+    UI checks, region-normalizer checks, production asset checks, and CORS
+    OPTIONS/GET checks pass. Real desktop/tablet/mobile viewport verification
+    on the active logged-in Chrome profile remains required before completion.
+
+- Shop Management ShipXanh rebuild phase on `2026-07-25` is in static
+  deployment verification. The list shell now removes the old large
+  `sm-page-head`/kicker/description/refresh treatment and starts directly
+  with marketplace tabs, region filters, then the compact operator table.
+  `shop-management-listing.js` renders the ShipXanh-aligned columns:
+  identity/search, status, order-sync state, inventory-sync state, and a
+  labelled action menu. `shop-management.css` adds the local dark
+  `--shv-shop-*` token family and eliminates light-token/white-row leakage.
+  Status recognition is green (active), amber (needs connection), blue
+  (action), neutral (manual/unavailable), and red (destructive in deep
+  views). Mobile keeps labelled actions and sync state as cards.
+  - The UI will only render an order/inventory toggle as on/off when Shop Core
+    returns a persisted sync setting. Rows without that new Core contract
+    deliberately show `Chưa cấu hình`; no current capability field is treated
+    as a fake enabled toggle.
+  - Required Claude visible review completed through
+    `POST http://127.0.0.1:7096/api/open-provider-runtime`, account
+    `account_22`, CDP `9522`, bundle
+    `E:\shophuyvan-runtime\claude-review-bundles\20260725-shipxanh-full-rebuild-brief.txt`,
+    the ShipXanh and current-ShopHuyVan screenshots, and response artifact
+    `E:\shophuyvan-runtime\claude-review\20260725-shop-management-full-rebuild-response-account22.md`.
+    The exact Claude runtime was closed after saving the response.
+  - Focused checks passed before static deployment: `node --check` for the
+    four Shop Management modules, `scripts/test-shop-management-ui.mjs`,
+    `scripts/test-ui-design-system-guard.mjs`, the dark-token/no-bare-white
+    source check, and `git diff --check`.
+  - Static FE deployed as `f39bff49-6905-4f0f-8df1-77c8a7d7be1e`.
+    Production asset readback returned `200` for the page, listing module and
+    stylesheet. The page serves cache version `shop-management-20260725d`;
+    the listing no longer contains `sm-page-head`; the stylesheet serves the
+    dark Shop Management tokens and the first-row dark-surface guard.
+  - Remaining Core work: add the Shop-Core-owned persisted sync permission
+    contract with safe runner/cron readback before exposing live on/off
+    controls. It must preserve existing scheduling for unset rows and must not
+    introduce any Seller Center fallback or fulfillment action.
+
+- Shop Management operator-safety pass is in deployment verification on
+  `2026-07-25`. The Product/Warehouse-owned routes and APIs remain unchanged:
+  `/api/core/shops`, `/api/core/shops/:shopId/summary`,
+  `/api/sync-variations`, and the existing price preview/save routes.
+  - `shop-management-listing.js` now has a real loading skeleton, a visible
+    refresh action, update time, and closes the shop action menu when the
+    operator clicks outside it.
+  - `shop-management-details.js` now makes an operator select a candidate SKU
+    before the explicit `Xác nhận liên kết` step. Product edits retain draft
+    values, offer a per-row undo, show an in-page review, and lock all write
+    controls while the save is running. Native browser confirmation dialogs
+    are no longer used.
+  - `shop-management-bulk-price.js` now clears selection explicitly, snapshots
+    the reviewed price set, separates rows ready to send from rows needing
+    attention, and locks both internal-save and marketplace-send actions while
+    the existing request is running. Marketplace send is still the existing,
+    explicit, confirmed action and remains limited to rows already marked
+    eligible by the server; no Seller Center fallback or new live-write path
+    is introduced.
+  - `shop-management.css` adds dark-token skeletons, fixed drawer confirmation
+    footer, contrast-safe warning treatment, standard overlay layers, and
+    responsive card states. Focused source checks and the UI design-system
+    guard pass. Static FE version
+    `7c1f9679-9976-4060-a174-a61fd1392b1a` is deployed after Cloudflare
+    account verification (`efe50fab1dd644088d681fb14a4838ae`). Public asset
+    readback returns `200` for the page, stylesheet, details module, and bulk
+    module; the page carries cache version `20260725c`, the stylesheet includes
+    the skeleton state, and both write modules contain no native browser
+    confirmation dialog. The user-authorized Chrome lane was opened directly
+    on the deployed `#shop-list` route but redirected to the internal login
+    page. Desktop `1366x900`, tablet `820x1180`, mobile `390x844`, and the
+    authenticated action checks therefore remain pending; no internal save or
+    marketplace send was invoked for proof.
+  - Required visible Claude review was completed through
+    `POST http://127.0.0.1:7096/api/open-provider-runtime`, account
+    `account_10`, CDP `9510`, bundle
+    `E:\shophuyvan-runtime\claude-review-bundles\20260725-shop-management-operator-depth-brief.txt`,
+    ShipXanh reference screenshots, and response artifact
+    `E:\shophuyvan-runtime\claude-review\20260725-shop-management-operator-depth-response-account10.md`.
+
+- Shop Management is being rebuilt on `2026-07-25` into the four ShipXanh-style
+  operator routes: `#shop-list`, `#shop-link-sku/{platform}/{shopId}`,
+  `#shop-update-products/{platform}/{shopId}`, and `#shop-bulk-price`.
+  - Owner remains Product/Warehouse Core. Shop list and summaries read
+    `/api/core/shops` and `/api/core/shops/:shopId/summary`; shop product/SKU
+    rows read the existing Product/Warehouse snapshot `/api/sync-variations`.
+    Link-SKU writes only the normalized internal mapping. Product edits write
+    only the existing internal synced snapshot. Bulk price uses preview first;
+    its marketplace push is a separate confirmed action with Core readback.
+    No Seller Center fallback is added for API shops.
+  - The visible navigation is now a standalone `Quản lý shop` group with the
+    four requested entries. The old list runtime is removed from the page
+    bundle. Its former files are deleted only after caller proof; deeper legacy
+    product/price/runner modules remain inactive and await a separate
+    caller-and-feature audit before deletion.
+  - New UI modules are `apps/fe/js/admin/shops/shop-management-{core,listing,
+    details,bulk-price,router}.js` and
+    `apps/fe/css/admin/shops/shop-management.css`; focused source coverage is
+    `scripts/test-shop-management-ui.mjs`.
+  - Contrast repair on `2026-07-25`: the Shop Management surface, table,
+    inputs, drawer, preview, platform labels, status badges, and mobile cards
+    now consume the existing dark Product workspace tokens instead of the
+    incompatible light `--shv-op-*` token set. It also adds keyboard focus
+    visibility. No route, API, Core owner, or marketplace write behavior
+    changes. Claude's required visible review used account `account_20`, CDP
+    `9520`, bundle
+    `E:\shophuyvan-runtime\claude-review-bundles\20260725-shop-management-contrast-brief.txt`,
+    the ShipXanh reference screenshot, and response artifact
+    `E:\shophuyvan-runtime\claude-review\20260725-shop-management-contrast-response-account20.md`.
+    Static FE version `1061905d-2a4c-4a87-8ff1-2bdb2736205f` is deployed after
+    Cloudflare account verification. Public asset readback returns `200` for
+    the updated page and stylesheet, carries cache version `20260725b`, uses
+    the Product dark background token, contains no `--shv-op-*` reference,
+    and includes the focus-visible treatment.
+  - Claude review used the required visible ImageFlow route
+    `/api/open-provider-runtime`, account `account_16`, CDP `9516`, the real
+    four-view bundle
+    `E:\shophuyvan-runtime\claude-review-bundles\20260725-shop-management-four-views-brief.txt`,
+    the ShipXanh reference screenshots, and response artifact
+    `E:\shophuyvan-runtime\claude-review\20260725-shop-management-four-views-response-account16.md`.
+    The Claude runtime was closed after saving its response.
+  - Static FE deploy completed to `shophuyvan-analytics` version
+    `bce43f21-1e3c-4983-918e-45ba0c8a62ca` after Cloudflare account verification
+    (`efe50fab1dd644088d681fb14a4838ae`). `node --check`, the focused Shop
+    Management source test, and the UI design-system guard pass.
+  - The real production page opens, but the currently connected Chrome session
+    redirects to `/pages/login` for ShopHuyVan. Desktop `1366x900`, tablet
+    `820x1180`, mobile `390x844`, and authenticated action verification are
+    still blocked until an authenticated ShopHuyVan tab is available. No
+    Core write, bulk internal save, or marketplace push was invoked for proof.
+
+- Marketplace review/media PDP repair deployed on `2026-07-20`, Main Worker
+  version `50b0fb42-7cc4-4f55-97e4-b4bfb58284f6`.
+  - Owner is Product/Warehouse Core:
+    `apps/worker-api/src/core/products/public-site-review-core.js`; the
+    storefront only reads its public catalog API and does not duplicate review
+    or media data into the website-content D1.
+  - Root cause: public lookup and normalizer excluded valid rows with a score
+    but no review text and no media. The Core now returns every non-hidden,
+    non-deleted eligible marketplace review with a positive score.
+  - Regression coverage is
+    `scripts/test-public-product-reviews.mjs`; the Worker suite and public
+    readback pass. For `model:K269`, the API now returns 12 synchronized
+    detailed reviews (previously 2), including one image and one video. The
+    aggregate rating count is 33 and remains explicitly separate from the 12
+    synchronized detailed rows.
+  - Marketplace endpoint checked: Shopee official `Product.get_comment`, used
+    by `src/routes/reviews/index.js` and the existing scheduled sync. No Seller
+    Center fallback was used. A forced sync was not invoked because the
+    protected `reviews.sync` route requires analytics-admin permission.
+  - Storefront deployment was verified through real Chrome on desktop, tablet,
+    and mobile. A high-volume product (`model:K48`) fetched the next review
+    page successfully: 12 to 24 detailed cards, no console error or overflow.
+
+- D1 review/media audit and safe schema cleanup completed on `2026-07-20`.
+  - Website content D1 `shophuyvan-website-content-db` is about 143 KB and has
+    no marketplace review/media owner. Main Product/Warehouse D1 is about
+    487 MB; review data is about 6.37 MB and must be retained.
+  - Seven legacy backup tables were proven empty and unreferenced, their schema
+    backup was saved outside the repo, then they were dropped remotely from
+    `huyvan-analytics-db-cleanrepack-20260705`. Readback: 152 tables to 145,
+    no remaining legacy backup table, 4,985 review rows and 1,186 rows with
+    media preserved.
+  - The current large data owners are operational history: order analytics,
+    ads snapshots, order fee details, webhook events, and jobs. Existing daily
+    retention must archive these to R2 before deletion; do not perform a direct
+    manual purge. The D1 physical size will not materially shrink from the
+    empty-schema drop alone.
 
 - OMS desktop table hotfix deployed on `2026-07-18`, Cloudflare static
   version `46a6c6c9-718f-4baf-8a9f-aaede5595aa5`.
@@ -1453,6 +2126,25 @@ Marketplace / import / browser helper / manual input
 
 ## 13. Open Items
 
+### Website content admin — 2026-07-28
+
+- `admin.shophuyvan.vn` đã được deploy lại từ `E:\WEB\website shop huy van\shophuyvan\apps\site-admin` với shell giao diện mới, không dùng dashboard mẫu tĩnh và không nối lại bất kỳ module OMS/SKU/tồn kho/đơn hàng cũ nào.
+- Production Pages: `adminshophuyvan`, branch `main`, release `03780817`; custom-domain readback nạp `content-admin.js?v=admin-ui-release-2`. Kiểm login UI thật pass ở `1366×900`, `820×1180`, `390×844`, không tràn ngang.
+- Cần làm tiếp khi có phiên admin hợp lệ: kiểm luồng đã đăng nhập cho banner, editor sản phẩm, menu/bộ lọc và thư viện ảnh ở đủ 3 breakpoint; không lưu nháp hoặc xuất bản dữ liệu chỉ để test UI.
+
+
+### Storefront customer navigation correction — 2026-07-28
+
+- Website repo `E:\WEB\website shop huy van\shophuyvan` deployed customer navigation and PDP corrections to Pages project `shophuyvan`; latest preview `https://083a9c89.shophuyvan1.pages.dev`, custom domain `https://shophuyvan.vn`.
+- Fixed direct search, PDP thumbnail swap, variant selection, and public menu routes for promotion, guide, and contact. Promotion page never invents discounts: when the public catalog has no published promotion record it clearly states that updates are pending and shows available products instead of an empty grid.
+- Current data contract is display-only: `GET /api/core/products/public-catalog` and `GET /api/core/products/public-catalog/:productId`; no marketplace endpoint, Seller Center fallback, or Core/D1 write.
+- Production browser evidence passed at desktop `1366x900`, tablet `820x1180`, and mobile `390x844`: all three menu links route correctly, cards/content render, and no page-level horizontal overflow. Detailed handoff: `E:\WEB\website shop huy van\shophuyvan\docs\handoff\LATEST.md`.
+
+### Storefront featured category imagery — 2026-07-28
+
+- User-facing home-category cards now use the real image of the highest-selling product within each catalog category; no static placeholder icon is shown when a representative image is available. The first catalog image is retained on equal sales counts to keep the display stable.
+- The website reads only the public Product/Warehouse catalog. No marketplace endpoint, Seller Center fallback, Product/Warehouse Core or D1 write, price/stock/SKU mutation, or Cloudflare resource deletion occurred.
+- Pages project `shophuyvan` deployed preview `https://092d131b.shophuyvan1.pages.dev` and verified on `https://shophuyvan.vn`: desktop `1366x900` displayed six loaded images and category navigation to `/category?c=101256` returned six matching products; tablet `820x1180` and mobile `390x844` also displayed six images with no page overflow. Review evidence: `E:\WEB\website shop huy van\shophuyvan\docs\handoff\20260728-featured-category-visual-review.txt`.
 1. Theo doi clean D1 size delta moi ngay va normal order/import flow trong it nhat
    mot chu ky van hanh; sau 2026-07-09 can theo doi rieng `order_workflow_mutation_audit`
    de dam bao `skipped_no_change` khong tang lai.

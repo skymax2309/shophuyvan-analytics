@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { readFile } from 'node:fs/promises'
 
 const page = await readFile(new URL('../apps/fe/pages/sku.html', import.meta.url), 'utf8')
-const skuCore = await readFile(new URL('../apps/fe/js/admin/sku-core.js', import.meta.url), 'utf8')
+const skuActions = await readFile(new URL('../apps/fe/js/admin/sku-list/sku-list-actions.js', import.meta.url), 'utf8')
 const drawer = await readFile(new URL('../apps/fe/js/admin/website-publication/drawer.js', import.meta.url), 'utf8')
 const main = await readFile(new URL('../apps/fe/js/admin/website-publication/main.js', import.meta.url), 'utf8')
 const desktopCss = await readFile(new URL('../apps/fe/css/sku/website-publication/desktop.css', import.meta.url), 'utf8')
@@ -11,11 +11,9 @@ const migration = await readFile(new URL('../apps/worker-api/migrations/20260710
 const mergeMigration = await readFile(new URL('../apps/worker-api/migrations/20260710_product_root_merge_audit.sql', import.meta.url), 'utf8')
 const publicationRoute = await readFile(new URL('../apps/worker-api/src/routes/site/website-publication.js', import.meta.url), 'utf8')
 
-assert.equal((page.match(/openWebsitePublication\('\{\{sku\}\}'\)/g) || []).length, 1)
-assert.ok(page.indexOf('openWebsitePublication') < page.indexOf('id="tpl-child-row"'))
-assert.match(page, /website-publication\/desktop\.css/)
-assert.match(page, /website-publication\/mobile\.css/)
-assert.match(skuCore, /await window\.loadWebsitePublicationIndex\(data\)/)
+assert.match(page, /sku-list\/sku-list-actions\.js/)
+assert.doesNotMatch(page, /website-publication/)
+assert.doesNotMatch(skuActions, /WebsitePublication/)
 assert.match(drawer, /data-step="1"/)
 assert.match(drawer, /data-step="2"/)
 assert.match(drawer, /data-step="3"/)

@@ -6,7 +6,6 @@ import {
   externalNumber,
   ExternalApiError
 } from './response-core.js'
-import { expireOldReservations } from './schema-core.js'
 
 function firstImage(row = {}) {
   const direct = cleanExternalText(row.image_url)
@@ -132,7 +131,6 @@ function appendProductFilters(url, where, params) {
 }
 
 export async function listExternalProducts(env, url) {
-  await expireOldReservations(env)
   const page = Math.max(externalInt(url.searchParams.get('page'), 1), 1)
   const limit = Math.min(Math.max(externalInt(url.searchParams.get('limit'), 50), 1), 200)
   const offset = (page - 1) * limit
@@ -170,7 +168,7 @@ export async function listExternalProducts(env, url) {
     active_reservations AS (
       SELECT sku, SUM(quantity) AS reserved_stock
       FROM inventory_reservations
-      WHERE status = 'active'
+      WHERE status = 'active' AND expires_at > datetime('now')
       GROUP BY sku
     )
     SELECT
@@ -239,7 +237,6 @@ export async function resolveExternalSku(env, sku) {
 }
 
 export async function getExternalProductBySku(env, sku) {
-  await expireOldReservations(env)
   const internalSku = await resolveExternalSku(env, sku)
   const row = await env.DB.prepare(`
     WITH variation_summary AS (
@@ -258,7 +255,7 @@ export async function getExternalProductBySku(env, sku) {
     active_reservations AS (
       SELECT sku, SUM(quantity) AS reserved_stock
       FROM inventory_reservations
-      WHERE status = 'active' AND sku = ?
+      WHERE status = 'active' AND expires_at > datetime('now') AND sku = ?
       GROUP BY sku
     )
     SELECT

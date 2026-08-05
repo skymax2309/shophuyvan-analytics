@@ -13,7 +13,7 @@ const PRODUCT_CATALOG_SETTINGS_KEY = 'product_catalog_runtime_settings'
 const DEFAULT_PRODUCT_CATALOG_SETTINGS = {
   external_inventory_owner: 'ShipXanh',
   external_inventory_mode: 'reference_only',
-  manual_internal_stock_edit_enabled: 0,
+  manual_internal_stock_edit_enabled: 1,
   marketplace_stock_push_enabled: 0,
   marketplace_price_push_enabled: 0,
   sync_extra_metrics_enabled: 1,
