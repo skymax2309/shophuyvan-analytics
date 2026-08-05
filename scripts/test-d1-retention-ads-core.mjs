@@ -93,6 +93,9 @@ function createMockEnv() {
           if (normalized.includes('FROM marketplace_push_sync_queue')) {
             return { results: [] }
           }
+          if (normalized.includes('FROM order_workflow_mutation_audit')) {
+            return { results: [] }
+          }
           if (normalized.includes('FROM marketplace_ads_campaign_snapshots')) {
             const cutoffDate = String(params[0] || '')
             const limit = Number(params.at(-1))

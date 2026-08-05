@@ -1,4 +1,5 @@
 import { archiveMarketplacePushSyncQueue } from './d1-retention-push-queue.js'
+import { archiveOrderWorkflowSkippedNoChange } from './d1-retention-order-audit.js'
 import {
   compactHistoricalAdsActionLogs,
   compactHistoricalAdsHourlyRawData,
@@ -530,6 +531,9 @@ export async function runD1RetentionMaintenance(env, options = {}) {
 
   const defaultLanes = options.default_lanes !== false
   const skippedLane = { status: 'not_requested', archive_objects: 0, rows_deleted: 0, rows_compacted: 0, approx_bytes_archived: 0, approx_bytes_freed: 0 }
+  const orderWorkflowAudit = (defaultLanes || options.order_workflow_audit)
+    ? await archiveOrderWorkflowSkippedNoChange(env, now, options.order_workflow_audit)
+    : skippedLane
   const webhook = (defaultLanes || options.webhook)
     ? await archiveWebhookEvents(env, now, options.webhook)
     : skippedLane
@@ -556,6 +560,7 @@ export async function runD1RetentionMaintenance(env, options = {}) {
     : skippedLane
   return {
     status: 'ok',
+    order_workflow_audit: orderWorkflowAudit,
     webhook,
     push_queue: pushQueue,
     ads_snapshots: adsSnapshots,
@@ -564,8 +569,8 @@ export async function runD1RetentionMaintenance(env, options = {}) {
     job_history: jobHistory,
     order_analytics: orderAnalytics,
     tiktok_finance: tiktokFinance,
-    archive_objects: webhook.archive_objects + pushQueue.archive_objects + adsSnapshots.archive_objects + adsHourlySnapshots.archive_objects + adsActionLogs.archive_objects + jobHistory.archive_objects + orderAnalytics.archive_objects + tiktokFinance.archive_objects,
-    approx_bytes_freed: pushQueue.approx_bytes_freed + adsSnapshots.approx_bytes_freed + adsHourlySnapshots.approx_bytes_freed + adsActionLogs.approx_bytes_freed + jobHistory.approx_bytes_freed + orderAnalytics.approx_bytes_freed + tiktokFinance.approx_bytes_freed,
-    approx_bytes_archived: webhook.approx_bytes_archived + pushQueue.approx_bytes_archived + adsSnapshots.approx_bytes_archived + adsHourlySnapshots.approx_bytes_archived + adsActionLogs.approx_bytes_archived + jobHistory.approx_bytes_archived + orderAnalytics.approx_bytes_archived + tiktokFinance.approx_bytes_archived
+    archive_objects: orderWorkflowAudit.archive_objects + webhook.archive_objects + pushQueue.archive_objects + adsSnapshots.archive_objects + adsHourlySnapshots.archive_objects + adsActionLogs.archive_objects + jobHistory.archive_objects + orderAnalytics.archive_objects + tiktokFinance.archive_objects,
+    approx_bytes_freed: orderWorkflowAudit.approx_bytes_freed + pushQueue.approx_bytes_freed + adsSnapshots.approx_bytes_freed + adsHourlySnapshots.approx_bytes_freed + adsActionLogs.approx_bytes_freed + jobHistory.approx_bytes_freed + orderAnalytics.approx_bytes_freed + tiktokFinance.approx_bytes_freed,
+    approx_bytes_archived: orderWorkflowAudit.approx_bytes_archived + webhook.approx_bytes_archived + pushQueue.approx_bytes_archived + adsSnapshots.approx_bytes_archived + adsHourlySnapshots.approx_bytes_archived + adsActionLogs.approx_bytes_archived + jobHistory.approx_bytes_archived + orderAnalytics.approx_bytes_archived + tiktokFinance.approx_bytes_archived
   }
 }

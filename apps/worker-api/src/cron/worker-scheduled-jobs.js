@@ -288,7 +288,7 @@ export async function runWorkerScheduledJobs(event, env, ctx) {
     const scheduledAt = new Date(event.scheduledTime || Date.now())
     if (event.cron === '0 0 * * *') {
       const retention = await runD1RetentionMaintenance(env, { now: scheduledAt })
-      console.log(`[CRON] D1 retention first: status=${retention.status}, archives=${retention.archive_objects || 0}, webhook_deleted=${retention.webhook?.rows_deleted || 0}, ads_compacted=${retention.ads_snapshots?.rows_compacted || 0}, bytes_freed=${retention.approx_bytes_freed || 0}`)
+      console.log(`[CRON] D1 retention first: status=${retention.status}, archives=${retention.archive_objects || 0}, order_audit_deleted=${retention.order_workflow_audit?.rows_deleted || 0}, webhook_deleted=${retention.webhook?.rows_deleted || 0}, ads_compacted=${retention.ads_snapshots?.rows_compacted || 0}, bytes_freed=${retention.approx_bytes_freed || 0}`)
 
       const backup = await runLightweightBackup(env, {
         now: scheduledAt,
