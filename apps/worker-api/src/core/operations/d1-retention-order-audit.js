@@ -1,4 +1,6 @@
 import { resolveArchiveDb, resolveArchiveStorage } from './archive-resource-bindings.js'
+import { putAndVerifyR2Text } from './verified-r2-archive-core.js'
+import { resolveOrderAuditDatabase } from '../orders/order-audit-database-core.js'
 
 const BANGKOK_OFFSET_MS = 7 * 60 * 60 * 1000
 const RETENTION_DAYS = 14
@@ -44,11 +46,6 @@ function buildNdjsonPayload(rows = []) {
 
 function approxBytes(value) {
   return new TextEncoder().encode(String(value ?? '')).byteLength
-}
-
-async function sha256Hex(value) {
-  const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(value))
-  return [...new Uint8Array(digest)].map(byte => byte.toString(16).padStart(2, '0')).join('')
 }
 
 async function ensureArchiveTable(env) {
@@ -98,22 +95,13 @@ async function putAndVerifyArchive(env, rows, now, batchNumber) {
   const storage = resolveArchiveStorage(env)
   const archiveKey = archiveObjectKey(now, batchNumber)
   const payload = buildNdjsonPayload(rows)
-  const sourceHash = await sha256Hex(payload)
-  await storage.put(archiveKey, payload, {
-    httpMetadata: { contentType: 'application/x-ndjson; charset=utf-8' },
-    customMetadata: { sha256: sourceHash }
+  return putAndVerifyR2Text(storage, archiveKey, payload, {
+    httpMetadata: { contentType: 'application/x-ndjson; charset=utf-8' }
   })
-  if (typeof storage.get !== 'function') throw new Error('archive_readback_unavailable')
-  const storedObject = await storage.get(archiveKey)
-  if (!storedObject || typeof storedObject.text !== 'function') throw new Error('archive_readback_missing')
-  const readbackPayload = await storedObject.text()
-  const readbackHash = await sha256Hex(readbackPayload)
-  if (sourceHash !== readbackHash) throw new Error('archive_readback_hash_mismatch')
-  return { archive_key: archiveKey, approx_bytes: approxBytes(payload), sha256: sourceHash }
 }
 
-async function selectEligibleRows(env, cutoffDate, batchSize) {
-  const { results } = await env.DB.prepare(`
+async function selectEligibleRows(auditDb, cutoffDate, batchSize) {
+  const { results } = await auditDb.prepare(`
     SELECT id, order_id, mutation_source, mutation_reason, mutation_status,
            block_reason, previous_oms_status, previous_shipping_status,
            previous_tracking_number, previous_order_type,
@@ -130,9 +118,9 @@ async function selectEligibleRows(env, cutoffDate, batchSize) {
   return results || []
 }
 
-async function deleteRows(env, ids) {
+async function deleteRows(auditDb, ids) {
   const marks = ids.map(() => '?').join(',')
-  const result = await env.DB.prepare(`
+  const result = await auditDb.prepare(`
     DELETE FROM order_workflow_mutation_audit
     WHERE id IN (${marks})
       AND mutation_status = 'skipped_no_change'
@@ -157,9 +145,11 @@ export async function archiveOrderWorkflowSkippedNoChange(env, now, options = {}
     approx_bytes_archived: 0,
     approx_bytes_freed: 0
   }
+  const auditDb = resolveOrderAuditDatabase(env)
+  if (!auditDb) return { ...summary, status: 'skipped', reason: 'order_audit_database_unavailable' }
 
   for (let batchNumber = 1; batchNumber <= (dryRun ? 1 : maxBatches); batchNumber += 1) {
-    const rows = await selectEligibleRows(env, cutoffDate, batchSize)
+    const rows = await selectEligibleRows(auditDb, cutoffDate, batchSize)
     if (!rows.length) break
     const estimatedFreed = rows.reduce((sum, row) => sum + approxBytes(JSON.stringify(row)), 0)
     if (dryRun) {
@@ -179,7 +169,7 @@ export async function archiveOrderWorkflowSkippedNoChange(env, now, options = {}
       min_date: cleanText(rows[0]?.created_at).slice(0, 10),
       max_date: cleanText(rows[rows.length - 1]?.created_at).slice(0, 10)
     })
-    await deleteRows(env, ids)
+    await deleteRows(auditDb, ids)
 
     summary.archive_objects += 1
     summary.verified_archive_objects += 1

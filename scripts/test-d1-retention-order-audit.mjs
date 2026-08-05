@@ -20,28 +20,26 @@ function createEnv({ corruptReadback = false } = {}) {
   const DB = {
     prepare(sql) {
       const normalized = String(sql).replace(/\s+/g, ' ').trim().toLowerCase()
-      return statement(async (method, params) => {
-        if (method === 'all' && normalized.startsWith('select id,')) {
-          const limit = Number(params.at(-1) || 500)
-          events.push('db_select')
-          return { results: rows.slice(0, limit) }
-        }
-        if (method === 'run' && normalized.startsWith('delete from order_workflow_mutation_audit')) {
-          events.push('db_delete')
-          const ids = new Set(params.map(Number))
-          const before = rows.length
-          rows = rows.filter(row => !ids.has(Number(row.id)))
-          return { meta: { changes: before - rows.length } }
-        }
-        throw new Error(`Unexpected main DB query: ${normalized}`)
-      })
+      throw new Error(`Audit retention must not query main DB: ${normalized}`)
     }
   }
 
   const LOG_DB = {
     prepare(sql) {
       const normalized = String(sql).replace(/\s+/g, ' ').trim().toLowerCase()
-      return statement(async method => {
+      return statement(async (method, params) => {
+        if (method === 'all' && normalized.startsWith('select id,')) {
+          const limit = Number(params.at(-1) || 500)
+          events.push('log_db_select')
+          return { results: rows.slice(0, limit) }
+        }
+        if (method === 'run' && normalized.startsWith('delete from order_workflow_mutation_audit')) {
+          events.push('log_db_delete')
+          const ids = new Set(params.map(Number))
+          const before = rows.length
+          rows = rows.filter(row => !ids.has(Number(row.id)))
+          return { meta: { changes: before - rows.length } }
+        }
         if (method === 'run' && normalized.startsWith('create ')) return { meta: { changes: 0 } }
         if (method === 'run' && normalized.startsWith('insert into d1_retention_archive_objects')) {
           events.push('archive_record')
@@ -76,7 +74,7 @@ const now = new Date('2026-08-05T06:00:00.000Z')
   assert.equal(result.rows_deleted, 2)
   assert.equal(result.archive_objects, 0)
   assert.equal(mock.remaining(), 2)
-  assert.deepEqual(mock.events, ['db_select'])
+  assert.deepEqual(mock.events, ['log_db_select'])
 }
 
 {
@@ -86,8 +84,8 @@ const now = new Date('2026-08-05T06:00:00.000Z')
   assert.equal(result.archive_objects, 1)
   assert.equal(result.verified_archive_objects, 1)
   assert.equal(mock.remaining(), 0)
-  assert.ok(mock.events.indexOf('r2_get') < mock.events.indexOf('db_delete'))
-  assert.ok(mock.events.indexOf('archive_record') < mock.events.indexOf('db_delete'))
+  assert.ok(mock.events.indexOf('r2_get') < mock.events.indexOf('log_db_delete'))
+  assert.ok(mock.events.indexOf('archive_record') < mock.events.indexOf('log_db_delete'))
 }
 
 {
@@ -97,7 +95,7 @@ const now = new Date('2026-08-05T06:00:00.000Z')
     /archive_readback_hash_mismatch/
   )
   assert.equal(mock.remaining(), 2)
-  assert.equal(mock.events.includes('db_delete'), false)
+  assert.equal(mock.events.includes('log_db_delete'), false)
 }
 
 console.log('D1 order audit retention archive verification passed')

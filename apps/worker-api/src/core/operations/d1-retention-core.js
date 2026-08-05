@@ -6,6 +6,7 @@ import {
   compactHistoricalAdsRawData
 } from './d1-retention-ads-core.js'
 import { resolveArchiveDb, resolveArchiveStorage } from './archive-resource-bindings.js'
+import { putAndVerifyR2Text } from './verified-r2-archive-core.js'
 
 const BANGKOK_OFFSET_MS = 7 * 60 * 60 * 1000
 const WEBHOOK_RETENTION_DAYS = 21
@@ -126,15 +127,11 @@ function buildNdjsonPayload(rows = [], actionType = '') {
 async function putArchiveObject(env, tableName, actionType, rows, now, batchNumber) {
   const archiveKey = archiveObjectKey(tableName, actionType, now, batchNumber)
   const payload = buildNdjsonPayload(rows, actionType)
-  await resolveArchiveStorage(env).put(archiveKey, payload, {
+  return putAndVerifyR2Text(resolveArchiveStorage(env), archiveKey, payload, {
     httpMetadata: {
       contentType: 'application/x-ndjson; charset=utf-8'
     }
   })
-  return {
-    archive_key: archiveKey,
-    approx_bytes: approxBytes(payload)
-  }
 }
 
 function rowIds(rows = []) {
@@ -340,7 +337,7 @@ function compactTiktokFinanceRawData(rawData, archiveKey) {
   return JSON.stringify({ ...raw, tiktok_seller_center_detail: compacted })
 }
 
-function compactOrderAnalyticsSourceJson(rawSourceJson, archiveKey) {
+export function compactOrderAnalyticsSourceJson(rawSourceJson, archiveKey) {
   const raw = parseJsonSafe(rawSourceJson)
   if (!raw || raw.payload_compacted === true) return null
   const taxonomy = raw.taxonomy && typeof raw.taxonomy === 'object' && !Array.isArray(raw.taxonomy)

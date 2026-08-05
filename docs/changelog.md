@@ -1,5 +1,12 @@
 # ShopHuyVan Changelog
 
+## 2026-08-05 - Audit/Logs split and R2 payload compaction
+
+- Routed all new `order_workflow_mutation_audit` writes and retention through dedicated `huyvan-logs-db` / `huyvan-logs`; the Worker refuses to fall back to main D1 when `LOG_DB` is missing. Production Worker version is `a0856d36-b77f-4770-a47b-cf35d037e59c`.
+- Exported all 197,941 legacy audit rows to a 182,345,621-byte R2 SQL backup, downloaded it and verified SHA-256. Seeded 4,128 meaningful `applied/blocked` rows into LOG_DB in batches of at most 500. Natural post-deploy writes appeared only in LOG_DB; another write succeeded after the frozen main-D1 audit table was dropped. LOG_DB now has 4,134 audit rows through ID 365426.
+- Archived and SHA-readback-verified all 11,452 eligible `order_analytics.source_json` payloads through 23 R2 objects before compacting their duplicate detail. Finance taxonomy/source/refund/actual-income markers and all normalized Order/Finance data remain in main D1; Order and Finance Core were not split.
+- Main D1 physical size fell from 371,007,488 to 258,359,296 bytes after the legacy audit drop. `PRAGMA quick_check` returned `ok`, `/api/core/health` returned HTTP 200, and the full Worker test suite passed.
+
 ## 2026-08-05 - ADS D1 legacy copy removed and cron isolation deployed
 
 - Re-verified two scheduled ADS cycles against dedicated D1 `huyvan-ads-core-db`, then exported all 13 legacy ADS tables from the main D1 to R2. All 13 downloaded readbacks matched SHA-256 before deletion; the SQL set totals `81,999,435` bytes.

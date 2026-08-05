@@ -21,12 +21,14 @@ async function mirrorRepoFile(relativePath) {
 
 await mirrorRepoFile('../apps/worker-api/src/core/orders/scan-code-core.js')
 await mirrorRepoFile('../apps/worker-api/src/core/orders/status-mutation-core.js')
+await mirrorRepoFile('../apps/worker-api/src/core/orders/order-audit-database-core.js')
 await mirrorRepoFile('../apps/worker-api/src/core/orders/status-core.js')
 await mirrorRepoFile('../apps/worker-api/src/core/orders/analytics-shared-core.js')
 await mirrorRepoFile('../apps/worker-api/src/core/orders/job-queue-core.js')
 await mirrorRepoFile('../apps/worker-api/src/core/orders/time-core.js')
 await mirrorRepoFile('../apps/worker-api/src/core/orders/tiktok-seller-center-finance-payload-core.js')
 await mirrorRepoFile('../apps/worker-api/src/core/orders/tiktok-seller-center-finance-core.js')
+await mirrorRepoFile('../apps/worker-api/src/core/ads/ads-database-core.js')
 await mirrorRepoFile('../apps/worker-api/src/core/logistics/tracking-core.js')
 await mirrorRepoFile('../apps/worker-api/src/core/returns/reverse-core.js')
 await mirrorRepoFile('../apps/worker-api/src/routes/api-sync/common/foundation-orders.js')
@@ -71,7 +73,7 @@ function createFakeWorkflowEnv(initialRow = {}) {
   }
   Object.assign(state.row, initialRow)
 
-  return {
+  const env = {
     __state: state,
     DB: {
       prepare(sql) {
@@ -107,20 +109,6 @@ function createFakeWorkflowEnv(initialRow = {}) {
             if (/^CREATE TABLE /i.test(normalizedSql) || /^CREATE INDEX /i.test(normalizedSql)) {
               return { meta: { changes: 0 } }
             }
-            if (normalizedSql.includes('INSERT INTO order_workflow_mutation_audit')) {
-              state.audit.push({
-                order_id: this.args[0],
-                mutation_source: this.args[1],
-                mutation_reason: this.args[2],
-                mutation_status: this.args[3],
-                block_reason: this.args[4],
-                requested_oms_status: this.args[9],
-                requested_shipping_status: this.args[10],
-                next_oms_status: this.args[13],
-                next_shipping_status: this.args[14]
-              })
-              return { meta: { changes: 1 } }
-            }
             if (/^UPDATE orders_v2 SET /i.test(normalizedSql)) {
               const orderId = this.args[this.args.length - 1]
               if (orderId !== state.row.order_id) return { meta: { changes: 0 } }
@@ -149,6 +137,39 @@ function createFakeWorkflowEnv(initialRow = {}) {
       }
     }
   }
+  env.LOG_DB = {
+    prepare(sql) {
+      const normalizedSql = String(sql || '').replace(/\s+/g, ' ').trim()
+      return {
+        args: [],
+        bind(...args) {
+          this.args = args
+          return this
+        },
+        async run() {
+          if (/^CREATE TABLE /i.test(normalizedSql) || /^CREATE INDEX /i.test(normalizedSql)) {
+            return { meta: { changes: 0 } }
+          }
+          if (normalizedSql.includes('INSERT INTO order_workflow_mutation_audit')) {
+            state.audit.push({
+              order_id: this.args[0],
+              mutation_source: this.args[1],
+              mutation_reason: this.args[2],
+              mutation_status: this.args[3],
+              block_reason: this.args[4],
+              requested_oms_status: this.args[9],
+              requested_shipping_status: this.args[10],
+              next_oms_status: this.args[13],
+              next_shipping_status: this.args[14]
+            })
+            return { meta: { changes: 1 } }
+          }
+          throw new Error(`Unexpected LOG_DB query: ${normalizedSql}`)
+        }
+      }
+    }
+  }
+  return env
 }
 
 function createFakeTiktokDetailEnv() {

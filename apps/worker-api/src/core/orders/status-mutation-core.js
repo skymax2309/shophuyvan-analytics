@@ -5,6 +5,7 @@ import {
   orderStatusParent,
   orderTypeFromStatus
 } from './status-core.js'
+import { resolveOrderAuditDatabase } from './order-audit-database-core.js'
 
 function cleanText(value) {
   return String(value ?? '').replace(/\u00a0/g, ' ').trim()
@@ -193,7 +194,9 @@ export function guardMarketplaceWorkflowRollback(row = {}, next = {}) {
 }
 
 export async function ensureOrderWorkflowMutationAuditTable(env) {
-  await env.DB.prepare(`
+  const auditDb = resolveOrderAuditDatabase(env)
+  if (!auditDb) throw new Error('order_audit_database_unavailable')
+  await auditDb.prepare(`
     CREATE TABLE IF NOT EXISTS order_workflow_mutation_audit (
       id INTEGER PRIMARY KEY AUTOINCREMENT,
       order_id TEXT NOT NULL,
@@ -216,7 +219,7 @@ export async function ensureOrderWorkflowMutationAuditTable(env) {
       created_at TEXT DEFAULT (datetime('now', '+7 hours'))
     )
   `).run()
-  await env.DB.prepare(`
+  await auditDb.prepare(`
     CREATE INDEX IF NOT EXISTS idx_order_workflow_mutation_audit_order
     ON order_workflow_mutation_audit(order_id, created_at DESC)
   `).run()
@@ -224,8 +227,10 @@ export async function ensureOrderWorkflowMutationAuditTable(env) {
 
 async function appendOrderWorkflowAudit(env, payload = {}) {
   try {
+    const auditDb = resolveOrderAuditDatabase(env)
+    if (!auditDb) throw new Error('order_audit_database_unavailable')
     await ensureOrderWorkflowMutationAuditTable(env)
-    await env.DB.prepare(`
+    await auditDb.prepare(`
       INSERT INTO order_workflow_mutation_audit (
         order_id,
         mutation_source,

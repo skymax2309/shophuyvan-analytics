@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict'
 import { runD1RetentionMaintenance } from '../apps/worker-api/src/core/operations/d1-retention-core.js'
+import { buildOrderAnalyticsRows } from './test-support/order-analytics-retention-fixture.mjs'
 import { writeJson } from './test-output.mjs'
 
 function buildWebhookRows(count) {
@@ -258,53 +259,6 @@ function buildAdsActionLogRows(count) {
   }))
 }
 
-function buildOrderAnalyticsRows(count) {
-  return Array.from({ length: count }, (_, index) => ({
-    order_sn: `OA-${index + 1}`,
-    platform: 'tiktok',
-    shop: '0909128999',
-    order_date: '2026-01-05',
-    computed_at: '2026-01-12 00:00:00',
-    warning: '',
-    source_json: JSON.stringify({
-      source_marker: 'finance_core.rebuild',
-      calc_version: 'finance-v1',
-      revenue_formula: 'gross - discount',
-      profit_basis_formula: 'actual_income - cogs - ads',
-      shop_discount_double_count_guard: 'guard',
-      taxonomy: {
-        actual_income: 210000,
-        estimated_income: 205000,
-        actual_income_available: true,
-        settlement_status: 'settled',
-        profit_status: 'ok',
-        piship_fee: 12000
-      },
-      actual_income_source: 'payment_api',
-      actual_income_available: true,
-      actual_income_value: 210000,
-      estimated_income: 205000,
-      profit_income_amount: 210000,
-      revenue_basis: 280000,
-      finance_refund_amount: 0,
-      refund_in_net: 0,
-      payment_api_already_net_of_refund: false,
-      returns_source: 'none',
-      ads_source: 'marketplace_ads_campaign_snapshots',
-      ads_allocation_method: 'ads_api_product_sku_daily',
-      ads_cpo_basis: 'sku_daily_orders',
-      ads_cpo_denominator: 2,
-      ads_cpo_total_spend: 60000,
-      ads_cpo_components: [{ sku: `SKU-${index + 1}`, spend: 60000, orders: 2, cpo: 30000 }],
-      items: Array.from({ length: 4 }, (_, itemIndex) => ({
-        sku: `SKU-${index + 1}-${itemIndex + 1}`,
-        qty: 1,
-        product_name: `Product ${itemIndex + 1}`
-      }))
-    })
-  }))
-}
-
 function createMockEnv(options = {}) {
   const state = {
     webhookRows: buildWebhookRows(2),
@@ -324,7 +278,8 @@ function createMockEnv(options = {}) {
     failNextCompact: Boolean(options.failNextCompact),
     failNextJobCompact: Boolean(options.failNextJobCompact),
     failNextAdsActionCompact: Boolean(options.failNextAdsActionCompact),
-    failNextOrderAnalyticsCompact: Boolean(options.failNextOrderAnalyticsCompact)
+    failNextOrderAnalyticsCompact: Boolean(options.failNextOrderAnalyticsCompact),
+    corruptArchiveReadback: Boolean(options.corruptArchiveReadback)
   }
 
   const DB = {
@@ -522,6 +477,13 @@ function createMockEnv(options = {}) {
     async put(key, payload) {
       state.r2Objects.set(key, payload)
       state.events.push('archive')
+    },
+    async get(key) {
+      const payload = state.r2Objects.get(key)
+      if (payload == null) return null
+      return {
+        text: async () => state.corruptArchiveReadback ? `${payload}corrupt` : payload
+      }
     }
   }
 
@@ -537,6 +499,13 @@ function createMockEnv(options = {}) {
       async put(key, payload) {
         state.logR2Objects.set(key, payload)
         state.events.push('archive')
+      },
+      async get(key) {
+        const payload = state.logR2Objects.get(key)
+        if (payload == null) return null
+        return {
+          text: async () => state.corruptArchiveReadback ? `${payload}corrupt` : payload
+        }
       }
     }
   }
@@ -657,6 +626,26 @@ function firstIndexAfter(events, target, afterIndex) {
   assert.equal(state.archiveRows.length, 0)
   assert.equal(state.r2Objects.size, 1)
   assert.equal(state.adsRows.filter(row => row.raw_data !== '{}').length, 501)
+}
+
+{
+  const { env, state } = createMockEnv({ corruptArchiveReadback: true })
+  state.webhookRows = []
+  state.pushQueueRows = []
+  state.adsRows = []
+  state.adsHourlyRows = []
+  state.adsActionLogRows = []
+  state.jobRows = []
+  await assert.rejects(
+    runD1RetentionMaintenance(env, {
+      now: new Date('2026-06-23T00:00:00.000Z'),
+      default_lanes: false,
+      order_analytics: { retention_days: 1, max_batches: 1, batch_size: 2 }
+    }),
+    /archive_readback_hash_mismatch/
+  )
+  assert.equal(state.orderAnalyticsRows.filter(row => String(row.source_json || '').includes('"payload_compacted":true')).length, 0)
+  assert.equal(state.archiveRows.length, 0)
 }
 
 {
