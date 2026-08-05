@@ -1,5 +1,11 @@
 # ShopHuyVan Changelog
 
+## 2026-08-05 - ADS D1 legacy copy removed and cron isolation deployed
+
+- Re-verified two scheduled ADS cycles against dedicated D1 `huyvan-ads-core-db`, then exported all 13 legacy ADS tables from the main D1 to R2. All 13 downloaded readbacks matched SHA-256 before deletion; the SQL set totals `81,999,435` bytes.
+- Dropped the 13 legacy ADS tables from main D1 one at a time after caller, schema, row-count and sample audits. Main D1 fell from `475,906,048` to `368,795,648` bytes during deletion; final post-cron size is `369,061,888` bytes. The dedicated ADS D1 remains intact at `93,290,496` bytes.
+- Isolated Shopee token-refresh failures so they cannot prevent the independent `*/15` ADS cron. Worker `5b2c5db6-3a62-40d4-9a78-e08806fb039f` is live; the first post-deploy cron wrote only to ADS D1 at `14:31:05`, evaluated 200 campaigns, executed zero marketplace actions and returned zero errors. Main D1 still had zero ADS tables afterward.
+
 ## 2026-07-27 - Product Master deep-parity correction (deployed)
 
 - Added a dark Product Master surface across the product list, edit drawer, price/stock panel, and Combo creation. The desktop editor is now wider, the desktop price/stock panel is wide enough for full SKU names, and tablet/mobile continue to use independent responsive CSS lanes.

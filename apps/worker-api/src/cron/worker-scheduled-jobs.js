@@ -16,6 +16,7 @@ import { syncShopeeDiscounts, runPromotionDeepCacheBatch } from '../routes/disco
 import { runVideoUploadQueueBatch } from '../routes/video/index.js'
 import { syncLazadaProductReviews, syncShopeeProductReviews } from '../routes/reviews/index.js'
 import { runAdsAutomationCron } from './ads-automation.js'
+import { runNonBlockingScheduledStep } from './scheduled-step-core.js'
 import { runD1RetentionMaintenance } from '../core/operations/d1-retention-core.js'
 import { runPackingVideoRetentionMaintenance } from '../core/operations/packing-video-retention-core.js'
 import { buildR2UsageReport, runR2RetentionMaintenance } from '../core/operations/r2-storage-maintenance-core.js'
@@ -297,8 +298,12 @@ export async function runWorkerScheduledJobs(event, env, ctx) {
       console.log(`[CRON] Lightweight backup: status=${backup.status}, key=${backup.key || ''}, bytes=${backup.bytes_written || 0}, replaced=${backup.replaced_existing ? 1 : 0}`)
     }
 
-    const refreshed = await autoRefreshShopeeTokens(env)
-    console.log(`[CRON] Shopee token auto-refresh: refreshed=${refreshed}`)
+    // NEO: Lỗi refresh token không được chặn cron ADS và các job độc lập phía sau.
+    const tokenRefresh = await runNonBlockingScheduledStep(
+      'Shopee token auto-refresh',
+      () => autoRefreshShopeeTokens(env)
+    )
+    console.log(`[CRON] Shopee token auto-refresh: status=${tokenRefresh.ok ? 'ok' : 'error'}, refreshed=${tokenRefresh.value || 0}`)
 
     if (event.cron === '*/15 * * * *') {
       const adsAutomation = await runAdsAutomationCron(env)

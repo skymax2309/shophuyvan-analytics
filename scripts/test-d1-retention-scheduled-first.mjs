@@ -7,12 +7,15 @@ const scheduledStart = source.indexOf('export async function runWorkerScheduledJ
 const scheduledSource = source.slice(scheduledStart)
 const retentionCall = scheduledSource.indexOf('await runD1RetentionMaintenance')
 const backupCall = scheduledSource.indexOf('await runLightweightBackup')
-const tokenRefreshCall = scheduledSource.indexOf('await autoRefreshShopeeTokens')
+const guardedTokenRefreshCall = scheduledSource.indexOf('await runNonBlockingScheduledStep(')
+const adsAutomationCall = scheduledSource.indexOf('await runAdsAutomationCron')
 
 assert.ok(scheduledStart >= 0, 'scheduled handler must exist')
 assert.ok(retentionCall >= 0, 'scheduled handler must run D1 retention')
 assert.ok(retentionCall < backupCall, 'D1 retention must run before the daily backup workflow')
-assert.ok(retentionCall < tokenRefreshCall, 'D1 retention must run before marketplace sync work')
+assert.ok(guardedTokenRefreshCall >= 0, 'token refresh must be isolated so its failure cannot starve ADS cron')
+assert.ok(retentionCall < guardedTokenRefreshCall, 'D1 retention must run before marketplace sync work')
+assert.ok(guardedTokenRefreshCall < adsAutomationCall, 'isolated token refresh must complete before ADS evaluation')
 assert.equal(
   (source.match(/await runD1RetentionMaintenance/g) || []).length,
   1,
