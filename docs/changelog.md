@@ -1,5 +1,12 @@
 # ShopHuyVan Changelog
 
+## 2026-08-06 - Review and append-only log D1 cutover
+
+- Routed Review Core to `huyvan-reviews-db` and routed `marketplace_webhook_events`, `api_integration_logs`, and `webhook_delivery_logs` to `huyvan-logs-db`, with strict production bindings and no fallback to main D1.
+- Exported every legacy table to R2 and verified downloaded SHA-256 before deletion. Natural cron/probe writes and production reads proved the new databases before and again after the old tables were dropped.
+- Worker `4225d2c8-e216-4980-ad99-2ce4d29ad447` is live. Main D1 is now `206,524,416` bytes, down `58,712,064` bytes from the start of this checkpoint. Product catalog and Review public APIs still pass.
+- Kept `jobs` and `marketplace_push_sync_queue` in main D1 because they are stateful and currently active. Future movement requires drain/reconciliation or dual-write; payload retention continues archive-first to R2.
+
 ## 2026-08-05 - Audit/Logs split and R2 payload compaction
 
 - Routed all new `order_workflow_mutation_audit` writes and retention through dedicated `huyvan-logs-db` / `huyvan-logs`; the Worker refuses to fall back to main D1 when `LOG_DB` is missing. Production Worker version is `a0856d36-b77f-4770-a47b-cf35d037e59c`.

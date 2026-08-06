@@ -1,4 +1,5 @@
 import { cleanExternalText } from './response-core.js'
+import { requireOperationsDatabase } from '../operations/operations-database-core.js'
 
 async function tableExists(env, table) {
   const row = await env.DB.prepare(`SELECT name FROM sqlite_master WHERE type='table' AND name=?`).bind(table).first()
@@ -14,6 +15,7 @@ async function addColumnIfMissing(env, table, column, definition) {
 }
 
 export async function ensureExternalApiTables(env) {
+  const operationsDb = requireOperationsDatabase(env)
   await env.DB.prepare(`
     CREATE TABLE IF NOT EXISTS inventory_movements (
       key TEXT PRIMARY KEY,
@@ -66,7 +68,7 @@ export async function ensureExternalApiTables(env) {
     ON inventory_reservations(idempotency_key)
   `).run()
 
-  await env.DB.prepare(`
+  await operationsDb.prepare(`
     CREATE TABLE IF NOT EXISTS api_integration_logs (
       id INTEGER PRIMARY KEY AUTOINCREMENT,
       action TEXT NOT NULL,
@@ -81,16 +83,16 @@ export async function ensureExternalApiTables(env) {
       created_at TEXT DEFAULT (datetime('now'))
     )
   `).run()
-  await env.DB.prepare(`
+  await operationsDb.prepare(`
     CREATE INDEX IF NOT EXISTS idx_api_integration_logs_action_time
     ON api_integration_logs(action, created_at)
   `).run()
-  await env.DB.prepare(`
+  await operationsDb.prepare(`
     CREATE INDEX IF NOT EXISTS idx_api_integration_logs_request
     ON api_integration_logs(request_id)
   `).run()
 
-  await env.DB.prepare(`
+  await operationsDb.prepare(`
     CREATE TABLE IF NOT EXISTS webhook_delivery_logs (
       id INTEGER PRIMARY KEY AUTOINCREMENT,
       event_type TEXT NOT NULL,
@@ -107,11 +109,11 @@ export async function ensureExternalApiTables(env) {
       updated_at TEXT DEFAULT (datetime('now'))
     )
   `).run()
-  await env.DB.prepare(`
+  await operationsDb.prepare(`
     CREATE INDEX IF NOT EXISTS idx_webhook_delivery_logs_event
     ON webhook_delivery_logs(event_type, event_id)
   `).run()
-  await env.DB.prepare(`
+  await operationsDb.prepare(`
     CREATE INDEX IF NOT EXISTS idx_webhook_delivery_logs_status
     ON webhook_delivery_logs(status, updated_at)
   `).run()
@@ -154,7 +156,7 @@ export async function expireOldReservations(env, nowIso = new Date().toISOString
 
 export async function logExternalApiAction(env, entry = {}) {
   const metadata = entry.metadata && typeof entry.metadata === 'object' ? JSON.stringify(entry.metadata) : '{}'
-  await env.DB.prepare(`
+  await requireOperationsDatabase(env).prepare(`
     INSERT INTO api_integration_logs
       (action, method, path, request_id, source, status, error_code, message, metadata)
     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)

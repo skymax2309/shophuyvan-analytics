@@ -23,6 +23,12 @@ binding = "ADS_DB"
 database_name = "huyvan-ads-core-db"
 database_id = "50c77c4f-2be5-4164-9d74-15b2a2c784cf"
 
+# Product reviews and review-operation history have an independent growth boundary.
+[[d1_databases]]
+binding = "REVIEW_DB"
+database_name = "huyvan-reviews-db"
+database_id = "2fed30c0-b1fd-4982-bec8-7b57cb0d6f17"
+
 # R2 Storage
 [[r2_buckets]]
 binding = "STORAGE"
@@ -44,6 +50,8 @@ bucket_name = "huyvan-evidence"
 [vars]
 APP_NAME = "HuyVan Analytics"
 VERSION = "1.0"
+REVIEW_DB_REQUIRED = "true"
+OPERATIONS_DB_REQUIRED = "true"
 SHOPEE_DISCOUNT_LIVE_WRITE_ENABLED = "true"
 SHOPEE_LIVE_WRITE_ENABLED = "true"
 SHOPEE_ADS_LIVE_WRITE_ENABLED = "true"

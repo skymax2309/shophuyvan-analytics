@@ -1,4 +1,5 @@
 import { listMarketplaceShopCapabilities, summarizeMarketplaceCapabilities } from './shop-capability-core.js'
+import { requireOperationsDatabase } from '../operations/operations-database-core.js'
 import {
   classifyMarketplacePush,
   countBy,
@@ -130,6 +131,7 @@ function normalizeQueueRow(row = {}, options = {}) {
 
 export async function loadMarketplacePushSubscriptions(env, options = {}) {
   await ensureMarketplacePushCoreTables(env)
+  const operationsDb = requireOperationsDatabase(env)
   const probe = options.probe === true || options.probe === '1'
   const callbacks = {
     shopee: webhookCallbackUrl(env, 'shopee'),
@@ -144,7 +146,7 @@ export async function loadMarketplacePushSubscriptions(env, options = {}) {
     warnings.push({ stage: 'shop_capabilities', message: cleanText(error?.message || error) })
   }
 
-  const recent = await env.DB.prepare(`
+  const recent = await operationsDb.prepare(`
     SELECT platform,
            COALESCE(NULLIF(event_code, ''), 'unknown') AS event_code,
            COALESCE(NULLIF(event_group, ''), 'unknown') AS event_group,
@@ -203,8 +205,9 @@ export async function loadMarketplacePushSubscriptions(env, options = {}) {
 
 export async function loadMarketplacePushCore(env, options = {}) {
   await ensureMarketplacePushCoreTables(env)
+  const operationsDb = requireOperationsDatabase(env)
   const limit = Math.min(Math.max(Number(options.limit || 50) || 50, 1), 200)
-  const recent = await env.DB.prepare(`
+  const recent = await operationsDb.prepare(`
     SELECT id, platform, shop, shop_id, event_code, event_group, action_taken, entity_id,
            order_id, status, verified, received_mode, message, processed_at
     FROM marketplace_webhook_events
@@ -212,7 +215,7 @@ export async function loadMarketplacePushCore(env, options = {}) {
     LIMIT ?
   `).bind(limit).all()
 
-  const summary = await env.DB.prepare(`
+  const summary = await operationsDb.prepare(`
     SELECT platform,
            COALESCE(NULLIF(event_group, ''), 'unknown') AS event_group,
            status,

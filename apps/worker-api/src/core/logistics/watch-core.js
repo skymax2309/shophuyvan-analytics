@@ -1,4 +1,5 @@
 import { listMarketplaceShopCapabilities } from '../marketplace/shop-capability-core.js'
+import { withOperationsDatabase } from '../operations/operations-database-core.js'
 
 export const LOGISTICS_EVENT_CODES = [
   'order_trackingno_push',
@@ -244,6 +245,7 @@ function normalizeOrder(row = {}, apiKeys = new Set()) {
 }
 
 export async function loadLogisticsWatch(env, options = {}) {
+  const operationsEnv = withOperationsDatabase(env)
   await ensureReturnReceiveColumns(env)
   const limit = parseLimit(options.limit, 12, 80)
   const scope = buildScope(options)
@@ -309,7 +311,7 @@ export async function loadLogisticsWatch(env, options = {}) {
         o.order_id DESC
       LIMIT ?
     `, [...scope.binds, limit]),
-    safeFirst(env, `
+    safeFirst(operationsEnv, `
       SELECT COUNT(*) AS total,
              SUM(CASE WHEN status = 'ok' THEN 1 ELSE 0 END) AS ok_events
       FROM marketplace_webhook_events

@@ -1,3 +1,5 @@
+import { requireReviewDatabase, resolveReviewMainDatabase } from './review-database-core.js'
+
 const COVERAGE_TABLE = 'review_sync_coverage_cursor'
 
 function cleanText(value) {
@@ -48,7 +50,8 @@ export function selectReviewCoverageCandidates(rows = [], options = {}) {
 }
 
 export async function ensureReviewSyncCoverageTable(env) {
-  await env.DB.prepare(`
+  const reviewDb = requireReviewDatabase(env)
+  await reviewDb.prepare(`
     CREATE TABLE IF NOT EXISTS ${COVERAGE_TABLE} (
       id INTEGER PRIMARY KEY AUTOINCREMENT,
       platform TEXT NOT NULL,
@@ -65,7 +68,7 @@ export async function ensureReviewSyncCoverageTable(env) {
       UNIQUE(platform, shop, platform_item_id)
     )
   `).run()
-  await env.DB.prepare(`
+  await reviewDb.prepare(`
     CREATE INDEX IF NOT EXISTS idx_review_sync_coverage_due
     ON ${COVERAGE_TABLE}(platform, shop, last_checked_at)
   `).run()
@@ -79,29 +82,44 @@ export async function loadReviewCoverageCandidates(env, options = {}) {
   const shopFilter = shop ? 'AND LOWER(s.shop) = ?' : ''
   if (shop) params.push(shop.toLowerCase())
   const coveragePoolLimit = Math.min(Math.max(bounds.item_limit * 32, 200), 1000)
-  params.push(bounds.interval_hours, coveragePoolLimit)
+  params.push(coveragePoolLimit)
   await ensureReviewSyncCoverageTable(env)
-  const { results } = await env.DB.prepare(`
+  const mainDb = resolveReviewMainDatabase(env)
+  const reviewDb = requireReviewDatabase(env)
+  const { results } = await mainDb.prepare(`
     SELECT s.platform, s.shop, s.shop_id, s.platform_item_id, s.item_sku,
-           s.product_name, s.comment_count, s.rating_star, s.updated_at,
-           c.last_checked_at, c.last_status
+           s.product_name, s.comment_count, s.rating_star, s.updated_at
     FROM marketplace_product_catalog_snapshots s
-    LEFT JOIN ${COVERAGE_TABLE} c
-      ON c.platform = s.platform
-     AND c.shop = s.shop
-     AND c.platform_item_id = s.platform_item_id
     WHERE LOWER(s.platform) = ?
       AND COALESCE(s.platform_item_id, '') != ''
       ${shopFilter}
-      AND (c.last_checked_at IS NULL OR datetime(c.last_checked_at) <= datetime('now', '-' || ? || ' hours'))
-    ORDER BY CASE WHEN c.last_checked_at IS NULL OR c.last_checked_at = '' THEN 0 ELSE 1 END,
-             COALESCE(c.last_checked_at, '') ASC,
-             COALESCE(s.comment_count, 0) DESC,
+    ORDER BY COALESCE(s.comment_count, 0) DESC,
              CASE WHEN COALESCE(s.rating_star, 0) > 0 THEN s.rating_star ELSE 999 END ASC,
              s.updated_at DESC
     LIMIT ?
   `).bind(...params).all()
-  return selectReviewCoverageCandidates(results || [], { ...bounds, limit: bounds.item_limit })
+  const cursorParams = [platform]
+  const cursorShopFilter = shop ? 'AND LOWER(shop) = ?' : ''
+  if (shop) cursorParams.push(shop.toLowerCase())
+  const { results: cursorRows } = await reviewDb.prepare(`
+    SELECT platform, shop, platform_item_id, last_checked_at, last_status
+    FROM ${COVERAGE_TABLE}
+    WHERE LOWER(platform) = ?
+      ${cursorShopFilter}
+  `).bind(...cursorParams).all()
+  const cursorByKey = new Map((cursorRows || []).map(row => [
+    `${cleanText(row.platform).toLowerCase()}|${cleanText(row.shop).toLowerCase()}|${cleanText(row.platform_item_id)}`,
+    row
+  ]))
+  const merged = (results || []).map(row => {
+    const cursor = cursorByKey.get(`${cleanText(row.platform).toLowerCase()}|${cleanText(row.shop).toLowerCase()}|${cleanText(row.platform_item_id)}`) || {}
+    return { ...row, last_checked_at: cursor.last_checked_at || '', last_status: cursor.last_status || '' }
+  }).sort((left, right) => {
+    const leftTime = parseCoverageTime(left.last_checked_at)
+    const rightTime = parseCoverageTime(right.last_checked_at)
+    return leftTime - rightTime || Number(right.comment_count || 0) - Number(left.comment_count || 0)
+  })
+  return selectReviewCoverageCandidates(merged, { ...bounds, limit: bounds.item_limit })
 }
 
 export async function markReviewCoverageItem(env, item = {}, result = {}) {
@@ -111,9 +129,10 @@ export async function markReviewCoverageItem(env, item = {}, result = {}) {
   if (!platform || !platformItemId) return
   try {
     await ensureReviewSyncCoverageTable(env)
+    const reviewDb = requireReviewDatabase(env)
     const error = cleanText(result.error).slice(0, 500)
     const observedCount = Number(result.fetched_count || 0) || Number(result.saved_count || 0)
-    await env.DB.prepare(`
+    await reviewDb.prepare(`
       INSERT INTO ${COVERAGE_TABLE} (
         platform, shop, platform_item_id, last_checked_at, last_status,
         last_fetched_count, last_saved_count, last_media_count, last_error,

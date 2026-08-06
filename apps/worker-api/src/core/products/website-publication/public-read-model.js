@@ -1,5 +1,6 @@
 import { loadWebsitePublicationRecords } from './read-model.js'
 import { ensureWebsitePublicationTables } from './schema.js'
+import { requireReviewDatabase } from '../../reviews/review-database-core.js'
 
 function cleanText(value) {
   return String(value ?? '').replace(/\u00a0/g, ' ').trim()
@@ -225,6 +226,18 @@ async function tableExists(env, tableName) {
   return Boolean(row?.name)
 }
 
+async function tableExistsInDatabase(database, tableName) {
+  const row = await database.prepare(`SELECT name FROM sqlite_master WHERE type = 'table' AND name = ? LIMIT 1`)
+    .bind(tableName).first()
+  return Boolean(row?.name)
+}
+
+function chunkValues(values = [], size = 90) {
+  const chunks = []
+  for (let index = 0; index < values.length; index += size) chunks.push(values.slice(index, index + size))
+  return chunks
+}
+
 async function rootPublicationEnabled(env) {
   if (!await tableExists(env, 'product_roots') || !await tableExists(env, 'website_product_profiles')) return false
   const row = await env.DB.prepare(`SELECT COUNT(*) AS count FROM product_roots`).first()
@@ -277,30 +290,58 @@ async function loadRootMetrics(env) {
       catalog_rating_weight: numberValue(row.catalog_rating_weight)
     })
   }
-  if (await tableExists(env, 'marketplace_product_reviews')) {
-    const { results } = await env.DB.prepare(`
-      SELECT link.root_id,
-             COUNT(review.id) AS rating_count,
-             AVG(CASE WHEN COALESCE(review.rating_overall, 0) > 0 THEN review.rating_overall END) AS rating_avg,
-             SUM(CASE WHEN COALESCE(review.has_media, 0) = 1 THEN 1 ELSE 0 END) AS review_media_count
-      FROM website_product_source_links link
-      JOIN marketplace_product_reviews review
-        ON LOWER(COALESCE(review.platform, '')) = LOWER(COALESCE(link.platform, ''))
-       AND review.platform_item_id = link.platform_item_id
-      WHERE link.root_id IS NOT NULL
-        AND link.relationship_status IN ('linked', 'needs_review')
-        AND COALESCE(review.rating_overall, 0) > 0
-        AND LOWER(COALESCE(review.review_status, '')) NOT IN ('hidden', 'deleted', 'blocked', 'private', 'spam')
-      GROUP BY link.root_id
+  const reviewDb = requireReviewDatabase(env)
+  if (await tableExistsInDatabase(reviewDb, 'marketplace_product_reviews')) {
+    const { results: links } = await env.DB.prepare(`
+      SELECT root_id, LOWER(COALESCE(platform, '')) AS platform, platform_item_id
+      FROM website_product_source_links
+      WHERE root_id IS NOT NULL
+        AND relationship_status IN ('linked', 'needs_review')
+        AND COALESCE(platform_item_id, '') != ''
     `).all()
-    for (const row of results || []) {
-      const current = metrics.get(row.root_id) || {}
-      metrics.set(row.root_id, {
-        ...current,
-        rating_count: numberValue(row.rating_count),
-        rating_avg: numberValue(row.rating_avg),
-        review_media_count: numberValue(row.review_media_count)
-      })
+    const rootsByItem = new Map()
+    const itemsByPlatform = new Map()
+    for (const link of links || []) {
+      const key = `${cleanText(link.platform).toLowerCase()}|${cleanText(link.platform_item_id)}`
+      if (!rootsByItem.has(key)) rootsByItem.set(key, new Set())
+      rootsByItem.get(key).add(link.root_id)
+      if (!itemsByPlatform.has(link.platform)) itemsByPlatform.set(link.platform, new Set())
+      itemsByPlatform.get(link.platform).add(cleanText(link.platform_item_id))
+    }
+    for (const [platform, itemSet] of itemsByPlatform.entries()) {
+      for (const itemIds of chunkValues([...itemSet])) {
+        const marks = itemIds.map(() => '?').join(',')
+        const { results } = await reviewDb.prepare(`
+          SELECT LOWER(COALESCE(platform, '')) AS platform,
+                 platform_item_id,
+                 COUNT(id) AS rating_count,
+                 AVG(rating_overall) AS rating_avg,
+                 SUM(CASE WHEN COALESCE(has_media, 0) = 1 THEN 1 ELSE 0 END) AS review_media_count
+          FROM marketplace_product_reviews
+          WHERE LOWER(COALESCE(platform, '')) = ?
+            AND platform_item_id IN (${marks})
+            AND COALESCE(rating_overall, 0) > 0
+            AND LOWER(COALESCE(review_status, '')) NOT IN ('hidden', 'deleted', 'blocked', 'private', 'spam')
+          GROUP BY LOWER(COALESCE(platform, '')), platform_item_id
+        `).bind(platform, ...itemIds).all()
+        for (const row of results || []) {
+          const key = `${cleanText(row.platform).toLowerCase()}|${cleanText(row.platform_item_id)}`
+          for (const rootId of rootsByItem.get(key) || []) {
+            const current = metrics.get(rootId) || {}
+            const previousCount = numberValue(current.rating_count)
+            const nextCount = numberValue(row.rating_count)
+            const combinedCount = previousCount + nextCount
+            metrics.set(rootId, {
+              ...current,
+              rating_count: combinedCount,
+              rating_avg: combinedCount
+                ? ((numberValue(current.rating_avg) * previousCount) + (numberValue(row.rating_avg) * nextCount)) / combinedCount
+                : 0,
+              review_media_count: numberValue(current.review_media_count) + numberValue(row.review_media_count)
+            })
+          }
+        }
+      }
     }
   }
   for (const [rootId, value] of metrics.entries()) {

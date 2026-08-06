@@ -1,11 +1,24 @@
 # PROJECT CURRENT STATE
 
-Cap nhat: `2026-08-05`
+Cap nhat: `2026-08-06`
 
 File nay chi giu trang thai dang song. Lich su chi tiet nam trong
 `docs/changelog.md` va `docs/handoff/`.
 
 ## 1. Current Checkpoint
+
+### 2026-08-06 - Review Core and append-only operational logs isolated from main D1
+
+- Ownership: Review Core now uses dedicated APAC D1 `huyvan-reviews-db`; append-only webhook/API delivery logs use `huyvan-logs-db`. Order Core, Finance Core, `jobs`, and the stateful `marketplace_push_sync_queue` remain on main D1. Production requires both `REVIEW_DB` and `LOG_DB`; there is no silent production fallback to main D1.
+- Review migration copied `14,822` review rows and `568` coverage cursors. A natural cron then added 150 rows only to Review D1, while the main Review tables stayed frozen. Public catalog and K138 review read-models passed before and after the three legacy Review tables were dropped.
+- Review backups were uploaded to `huyvan-logs/archives/d1/migrations/reviews/2026-08-06/` and downloaded for SHA-256 verification. Main files: `marketplace_product_reviews.sql` (`38,172,768` bytes, `1D3AA7AEB5F0CB6A58441E9A22DD01F509F02AB2F30444FB858027D4B573378B`), `review_sync_coverage_cursor.sql` (`204,275` bytes, `F3C1B2DF796BE8625EC5CB2F77B02A20650A94E06A7E80275FF95DA21FE82762`), and the empty action-log schema backup (`1862F7CA35C57B6D2C048DB56DC567DD1C14D54AA87E705714F47DFAC26B0552`).
+- Operational-log migration copied `3,916 marketplace_webhook_events`, `2,607 api_integration_logs`, and `16 webhook_delivery_logs` to LOG_DB. Each schema-inclusive SQL export was uploaded to `huyvan-logs/archives/d1/migrations/logs/2026-08-06/`, downloaded, and hash-matched: webhook events `D12C805B82FB1D5A51D6675323410F91554C0A64902CCB8C6F786C114DD49BFE`, API logs `72F47FB7C158FDF0D75D8C4168FCACCE6576D7EC2FDDC531DE2CADB064E75F1A`, delivery logs `DF1087FBE519EC28F6154367D4D99D60E260DFF0E9DFC39B364397F8709EB4BF`.
+- Production routing proof after Worker version `4225d2c8-e216-4980-ad99-2ce4d29ad447`: a Shopee GET challenge created webhook ID `1039678` only in LOG_DB; an unauthorized External API probe created API-log ID `1002610` only in LOG_DB. After dropping all three legacy main tables, the same probes created IDs `1039679` and `1002611`, and `/api/webhooks/events` still returned the new LOG_DB rows.
+- Main D1 fell from `265,236,480` bytes before the Review drop to `217,976,832` after Review cleanup, then to `206,524,416` after the append-only log cleanup. Total reclaimed in this checkpoint is `58,712,064` bytes; current main headroom below 500 MB is about `293.48 MB`. LOG_DB is `12,836,864` bytes after migration.
+- Stateful lanes were deliberately not moved: `marketplace_push_sync_queue` currently has `6,601 queued` and `980 processing`; `jobs` has one `running` row. They must be drained/reconciled or dual-written before any future database cutover. Terminal payload retention remains archive-first with R2 SHA readback and small explicit-ID batches.
+- Canonical code: `review-database-core.js`, `operations-database-core.js`, Review/operations retention modules, and local schema files under `migrations/reviews-core` and `migrations/logs-core`. All direct Review and migrated-log callers were rerouted explicitly; queue/business callers still use main `DB`.
+- Gates passed: dedicated routing tests, full Worker `npm test`, syntax, diff check, ECC hooks, deploy dry-run, production read/write/readback, source-table absence, public Product/Review API readback. UI and marketplace actions were unchanged, so mobile/tablet/desktop and marketplace endpoint checks are not applicable. Interactive credential login was not re-tested because the Chrome control connection failed before browser execution.
+- Claude architecture review evidence: route `POST http://127.0.0.1:7096/api/open-provider-runtime`, account `account_16`, CDP `9516`, bundle `E:\shophuyvan-runtime\imageflow-review\20260806-d1-domain-split\claude-d1-domain-split-bundle.md`, response `E:\shophuyvan-runtime\imageflow-review\20260806-d1-domain-split\claude-response-d1-domain-split.json`; exact runtime closed after capture.
 
 ### 2026-08-05 - Audit/Logs moved to LOG_DB; heavy order-analytics payloads archived to R2
 

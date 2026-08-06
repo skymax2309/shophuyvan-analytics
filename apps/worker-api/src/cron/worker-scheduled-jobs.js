@@ -22,6 +22,7 @@ import { runPackingVideoRetentionMaintenance } from '../core/operations/packing-
 import { buildR2UsageReport, runR2RetentionMaintenance } from '../core/operations/r2-storage-maintenance-core.js'
 import { runLightweightBackup } from '../core/operations/lightweight-backup-core.js'
 import { listScheduledShopSyncRows } from '../core/marketplace/shop-sync-settings-core.js'
+import { requireReviewDatabase } from '../core/reviews/review-database-core.js'
 
 function localJsonRequest(path, body = {}) {
   return new Request(`https://worker.local${path}`, {
@@ -34,7 +35,7 @@ function localJsonRequest(path, body = {}) {
 async function selectReviewShop(env, platform, shops, reviewSlot) {
   if (platform !== 'shopee' || shops.length <= 1) return shops[0] || null
   try {
-    const { results } = await env.DB.prepare(`
+    const { results } = await requireReviewDatabase(env).prepare(`
       SELECT shop, COUNT(*) AS coverage_rows, MAX(last_checked_at) AS latest_checked
       FROM review_sync_coverage_cursor
       WHERE platform = ?

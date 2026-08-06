@@ -1,4 +1,5 @@
 import { getPublicSiteProduct } from './public-site-catalog-core.js'
+import { requireReviewDatabase } from '../reviews/review-database-core.js'
 
 const PUBLIC_REVIEW_DEFAULT_LIMIT = 12
 const PUBLIC_REVIEW_MAX_LIMIT = 30
@@ -40,8 +41,8 @@ function parseJson(value, fallback) {
   return current
 }
 
-async function tableExists(env, tableName) {
-  const row = await env.DB.prepare(`
+async function tableExists(database, tableName) {
+  const row = await database.prepare(`
     SELECT name
     FROM sqlite_master
     WHERE type = 'table' AND name = ?
@@ -226,14 +227,14 @@ function buildLookupWhere(keys, options = {}) {
   return { where: filters.join(' AND '), binds }
 }
 
-async function readReviewRows(env, keys, options = {}) {
+async function readReviewRows(reviewDb, keys, options = {}) {
   const lookup = buildLookupWhere(keys, options)
   if (!lookup) return { rows: [], summary: null }
   const limit = clampInteger(options.limit, PUBLIC_REVIEW_DEFAULT_LIMIT, 1, PUBLIC_REVIEW_MAX_LIMIT)
   const page = clampInteger(options.page, 1, 1, 1000)
   const offset = (page - 1) * limit
 
-  const summary = await env.DB.prepare(`
+  const summary = await reviewDb.prepare(`
     SELECT
       COUNT(*) AS total,
       COUNT(CASE WHEN COALESCE(has_media, 0) = 1 THEN 1 END) AS with_media,
@@ -243,7 +244,7 @@ async function readReviewRows(env, keys, options = {}) {
     WHERE ${lookup.where}
   `).bind(...lookup.binds).first()
 
-  const { results } = await env.DB.prepare(`
+  const { results } = await reviewDb.prepare(`
     SELECT
       id,
       platform,
@@ -281,13 +282,14 @@ export async function getPublicSiteProductReviews(env, id, options = {}) {
   if (!requestedId) {
     return emptyPublicReviews('missing_product_id')
   }
-  if (!await tableExists(env, 'marketplace_product_reviews')) {
+  const reviewDb = requireReviewDatabase(env)
+  if (!await tableExists(reviewDb, 'marketplace_product_reviews')) {
     return emptyPublicReviews('review_table_missing')
   }
 
   const product = await getPublicSiteProduct(env, requestedId).catch(() => null)
   const keys = productReviewLookupKeys(product, requestedId)
-  const data = await readReviewRows(env, keys, options)
+  const data = await readReviewRows(reviewDb, keys, options)
   const reviews = data.rows
     .map(normalizePublicReviewRow)
     .filter(Boolean)

@@ -1,4 +1,5 @@
 import { resolveAdsDatabase } from '../ads/ads-database-core.js'
+import { requireReviewDatabase, resolveReviewMainDatabase } from './review-database-core.js'
 
 function reviewAdsKey(platform, shop, value) {
   return [String(platform || '').toLowerCase(), String(shop || ''), String(value || '').trim().toLowerCase()].join('|')
@@ -6,8 +7,7 @@ function reviewAdsKey(platform, shop, value) {
 
 async function loadReviewAdsMetrics(safeAll, env, rows = [], adsDays) {
   if (!rows.length) return rows
-  const adsEnv = { ...env, DB: resolveAdsDatabase(env) }
-  const adsRows = await safeAll(adsEnv, `
+  const adsRows = await safeAll(resolveAdsDatabase(env), `
     SELECT LOWER(platform) AS platform, shop,
            LOWER(TRIM(COALESCE(product_sku, ''))) AS product_sku,
            LOWER(TRIM(COALESCE(product_name, ''))) AS product_name,
@@ -66,6 +66,8 @@ export function createReviewWorkspaceCore(ctx) {
 
   async function repairReviewCatalogMapping(env, options = {}) {
     await ensureReviewCoreTables(env)
+    const reviewDb = requireReviewDatabase(env)
+    const mainDb = resolveReviewMainDatabase(env)
     const limit = Math.max(1, Math.min(Number(options.limit || 300) || 300, 2000))
     const platform = lowerText(options.platform)
     const shop = cleanText(options.shop)
@@ -82,7 +84,7 @@ export function createReviewWorkspaceCore(ctx) {
       candidateFilters.push('shop = ?')
       candidateParams.push(shop)
     }
-    const reviewRows = await safeAll(env, `
+    const reviewRows = await safeAll(reviewDb, `
       SELECT id, platform, shop, shop_id, review_id, platform_item_id, model_id, item_sku, product_name, reviewed_at, updated_at
       FROM marketplace_product_reviews
       WHERE ${candidateFilters.join(' AND ')}
@@ -115,12 +117,12 @@ export function createReviewWorkspaceCore(ctx) {
       catalogFilters.push('shop = ?')
       catalogParams.push(shop)
     }
-    const catalogRows = await safeAll(env, `
+    const catalogRows = await safeAll(mainDb, `
       SELECT LOWER(platform) AS platform, shop, shop_id, platform_item_id, item_sku, product_name, updated_at
       FROM marketplace_product_catalog_snapshots
       WHERE ${catalogFilters.join(' AND ')}
     `, catalogParams)
-    const knowledgeRows = await safeAll(env, `
+    const knowledgeRows = await safeAll(mainDb, `
       SELECT LOWER(platform) AS platform, shop, shop_id, platform_item_id, item_sku, product_name, variations, updated_at
       FROM marketplace_product_knowledge
       WHERE ${catalogFilters.join(' AND ')}
@@ -154,7 +156,7 @@ export function createReviewWorkspaceCore(ctx) {
         nextSku !== cleanText(row.item_sku) ||
         nextProductName !== cleanText(row.product_name)
       if (!hasChanges) continue
-      updateStatements.push(env.DB.prepare(`
+      updateStatements.push(reviewDb.prepare(`
         UPDATE marketplace_product_reviews
         SET shop_id = ?,
             item_sku = ?,
@@ -171,7 +173,7 @@ export function createReviewWorkspaceCore(ctx) {
   
     let updated = 0
     for (let index = 0; index < updateStatements.length; index += 40) {
-      const results = await env.DB.batch(updateStatements.slice(index, index + 40))
+      const results = await reviewDb.batch(updateStatements.slice(index, index + 40))
       for (const result of results || []) updated += numberValue(result?.meta?.changes)
     }
   
@@ -208,6 +210,7 @@ export function createReviewWorkspaceCore(ctx) {
   
   async function loadReviewProductRisk(env, options = {}) {
     await ensureReviewCoreTables(env)
+    const reviewDb = requireReviewDatabase(env)
     const limit = Math.max(1, Math.min(Number(options.limit || 20) || 20, 100))
     const candidateLimit = Math.min(limit * 10, 1000)
     const adsDays = Math.max(1, Math.min(Number(options.days || options.ads_days || 14) || 14, 90))
@@ -224,23 +227,15 @@ export function createReviewWorkspaceCore(ctx) {
       params.push(shop)
     }
   
-    // Review Shopee thường chỉ có item_id, nên gom qua catalog trước rồi mới so với ADS theo SKU/tên.
-    const rows = await safeAll(env, `
-      WITH catalog_by_item AS (
-        SELECT LOWER(platform) AS platform, shop, platform_item_id,
-               MAX(COALESCE(NULLIF(item_sku, ''), '')) AS item_sku,
-               MAX(COALESCE(NULLIF(product_name, ''), '')) AS product_name
-        FROM marketplace_product_catalog_snapshots
-        WHERE COALESCE(platform_item_id, '') != ''
-        GROUP BY LOWER(platform), shop, platform_item_id
-      ),
-      review_base AS (
+    // Mapping thiếu được repair riêng từ Main D1; truy vấn rủi ro chỉ đọc Review D1.
+    const rows = await safeAll(reviewDb, `
+      WITH review_base AS (
         SELECT LOWER(r.platform) AS platform,
                r.shop,
                COALESCE(NULLIF(r.shop_id, ''), '') AS shop_id,
-               COALESCE(NULLIF(r.platform_item_id, ''), NULLIF(p.platform_item_id, ''), '') AS platform_item_id,
-               COALESCE(NULLIF(r.item_sku, ''), NULLIF(p.item_sku, ''), '') AS item_sku,
-               COALESCE(NULLIF(r.product_name, ''), NULLIF(p.product_name, ''), 'Sản phẩm chưa rõ') AS product_name,
+               COALESCE(NULLIF(r.platform_item_id, ''), '') AS platform_item_id,
+               COALESCE(NULLIF(r.item_sku, ''), '') AS item_sku,
+               COALESCE(NULLIF(r.product_name, ''), 'Sản phẩm chưa rõ') AS product_name,
                r.review_id,
                r.can_reply,
                r.has_reply,
@@ -248,10 +243,6 @@ export function createReviewWorkspaceCore(ctx) {
                r.review_text,
                COALESCE(NULLIF(r.reviewed_at, ''), r.updated_at) AS reviewed_at
         FROM marketplace_product_reviews r
-        LEFT JOIN catalog_by_item p
-          ON p.platform = LOWER(r.platform)
-         AND p.shop = r.shop
-         AND p.platform_item_id = r.platform_item_id
         WHERE ${filters.join(' AND ')}
       ),
       risk_groups AS (
@@ -311,6 +302,7 @@ export function createReviewWorkspaceCore(ctx) {
   
   async function loadReviewCore(env, options = {}) {
     await ensureReviewCoreTables(env)
+    const reviewDb = requireReviewDatabase(env)
     const limit = Math.max(1, Math.min(Number(options.limit || 20) || 20, 100))
     const { where, params } = reviewWhere(options)
     const catalogGapCountPromise = countReviewCatalogMappingGaps(env, options)
@@ -318,7 +310,7 @@ export function createReviewWorkspaceCore(ctx) {
       ...options,
       limit: Math.min(limit, 5)
     })
-    const summary = await safeFirst(env, `
+    const summary = await safeFirst(reviewDb, `
       SELECT COUNT(*) AS total,
              SUM(CASE WHEN is_negative = 1 THEN 1 ELSE 0 END) AS negative,
              SUM(CASE WHEN can_reply = 1 AND has_reply = 0 THEN 1 ELSE 0 END) AS need_reply,
@@ -327,7 +319,7 @@ export function createReviewWorkspaceCore(ctx) {
       FROM marketplace_product_reviews
       ${where}
     `, params)
-    const byShop = await safeAll(env, `
+    const byShop = await safeAll(reviewDb, `
       SELECT platform, shop, COUNT(*) AS total,
              SUM(CASE WHEN is_negative = 1 THEN 1 ELSE 0 END) AS negative,
              SUM(CASE WHEN can_reply = 1 AND has_reply = 0 THEN 1 ELSE 0 END) AS need_reply,
@@ -338,14 +330,14 @@ export function createReviewWorkspaceCore(ctx) {
       ORDER BY negative DESC, need_reply DESC, total DESC
       LIMIT 10
     `, params)
-    const recent = await safeAll(env, `
+    const recent = await safeAll(reviewDb, `
       SELECT *
       FROM marketplace_product_reviews
       ${where}
       ORDER BY COALESCE(NULLIF(reviewed_at, ''), updated_at) DESC, id DESC
       LIMIT ?
     `, [...params, limit])
-    const attention = await safeAll(env, `
+    const attention = await safeAll(reviewDb, `
       SELECT *
       FROM marketplace_product_reviews
       ${where ? `${where} AND` : 'WHERE'} (is_negative = 1 OR (can_reply = 1 AND has_reply = 0))

@@ -6,6 +6,7 @@ import {
 } from './public-site-catalog-grouping.js'
 import { applyPublicCatalogOverrides } from './public-site-catalog-overrides.js'
 import { publicCategoryFields } from './public-site-catalog-category-fields.js'
+import { requireReviewDatabase } from '../reviews/review-database-core.js'
 import {
   getWebsitePublicationCatalogMode,
   tryGetRootPublicProduct,
@@ -17,7 +18,6 @@ import {
   firstPublicImage as firstImage,
   publicImageListFrom as imageListFrom,
   publicCatalogBooleanOption,
-  reviewMetricsJoinSql,
   roundPublicMetric
 } from './public-site-catalog-helpers.js'
 
@@ -69,6 +69,58 @@ async function tableExists(env, tableName) {
     LIMIT 1
   `).bind(tableName).first()
   return Boolean(row?.name)
+}
+
+async function tableExistsInDatabase(database, tableName) {
+  const row = await database.prepare(`
+    SELECT name FROM sqlite_master WHERE type = 'table' AND name = ? LIMIT 1
+  `).bind(tableName).first()
+  return Boolean(row?.name)
+}
+
+function chunkValues(values = [], size = 90) {
+  const chunks = []
+  for (let index = 0; index < values.length; index += size) chunks.push(values.slice(index, index + size))
+  return chunks
+}
+
+async function mergeReviewMetrics(reviewDb, rows = []) {
+  const metrics = new Map()
+  const itemsByPlatform = new Map()
+  for (const row of rows) {
+    const platform = lowerText(row.platform)
+    const itemId = cleanText(row.platform_product_id)
+    if (!platform || !itemId) continue
+    if (!itemsByPlatform.has(platform)) itemsByPlatform.set(platform, new Set())
+    itemsByPlatform.get(platform).add(itemId)
+  }
+  for (const [platform, itemSet] of itemsByPlatform.entries()) {
+    for (const itemIds of chunkValues([...itemSet])) {
+      const marks = itemIds.map(() => '?').join(',')
+      const { results } = await reviewDb.prepare(`
+        SELECT LOWER(COALESCE(platform, '')) AS platform,
+               platform_item_id,
+               COUNT(CASE WHEN COALESCE(rating_overall, 0) > 0 THEN 1 END) AS review_count,
+               AVG(CASE WHEN COALESCE(rating_overall, 0) > 0 THEN rating_overall END) AS review_rating_avg
+        FROM marketplace_product_reviews
+        WHERE LOWER(COALESCE(platform, '')) = ?
+          AND platform_item_id IN (${marks})
+          AND LOWER(COALESCE(review_status, '')) NOT IN ('hidden', 'deleted', 'blocked', 'private', 'spam')
+        GROUP BY LOWER(COALESCE(platform, '')), platform_item_id
+      `).bind(platform, ...itemIds).all()
+      for (const item of results || []) {
+        metrics.set(`${lowerText(item.platform)}|${cleanText(item.platform_item_id)}`, item)
+      }
+    }
+  }
+  return rows.map(row => {
+    const item = metrics.get(`${lowerText(row.platform)}|${cleanText(row.platform_product_id)}`) || {}
+    return {
+      ...row,
+      review_count: numberValue(item.review_count),
+      review_rating_avg: numberValue(item.review_rating_avg)
+    }
+  })
 }
 
 async function tableColumnSet(env, tableName) {
@@ -373,7 +425,8 @@ async function listPublicSiteProductRows(env, options = {}) {
   if (!await tableExists(env, 'products')) return { products: [], total: 0, page: 1, limit: 0 }
   const hasVariations = await tableExists(env, 'product_variations')
   const hasCatalogMetrics = hasVariations && await tableExists(env, 'marketplace_product_catalog_snapshots')
-  const hasReviewMetrics = hasVariations && await tableExists(env, 'marketplace_product_reviews')
+  const reviewDb = requireReviewDatabase(env)
+  const hasReviewMetrics = hasVariations && await tableExistsInDatabase(reviewDb, 'marketplace_product_reviews')
   const hasMarketplaceKnowledge = hasVariations && await tableExists(env, 'marketplace_product_knowledge')
   const hasShopeeCategorySnapshot = hasMarketplaceKnowledge && await tableExists(env, 'shopee_category_snapshot')
   const productColumns = await tableColumnSet(env, 'products')
@@ -394,7 +447,6 @@ async function listPublicSiteProductRows(env, options = {}) {
   const scope = hasVariations ? variationScopeSql(platform, shopTerms, 'v') : { conds: [], params: [] }
   const joinConds = hasVariations ? ['v.internal_sku = p.sku', ...scope.conds] : []
   const catalogMetricsJoin = catalogMetricsJoinSql(hasCatalogMetrics)
-  const reviewMetricsJoin = reviewMetricsJoinSql(hasReviewMetrics)
   const marketplaceKnowledgeJoin = hasMarketplaceKnowledge ? `
     LEFT JOIN marketplace_product_knowledge knowledge
       ON LOWER(COALESCE(knowledge.platform, '')) = LOWER(COALESCE(v.platform, ''))
@@ -449,15 +501,14 @@ async function listPublicSiteProductRows(env, options = {}) {
       ${hasCatalogMetrics ? `COALESCE(cms.product_name, '')` : `''`} AS catalog_product_name,
       ${hasCatalogMetrics ? `COALESCE(cms.comment_count, 0)` : `0`} AS comment_count,
       ${hasCatalogMetrics ? `COALESCE(cms.rating_star, 0)` : `0`} AS rating_star,
-      ${hasReviewMetrics ? `COALESCE(rvm.review_count, 0)` : `0`} AS review_count,
-      ${hasReviewMetrics ? `COALESCE(rvm.review_rating_avg, 0)` : `0`} AS review_rating_avg,
+      0 AS review_count,
+      0 AS review_rating_avg,
       ${hasMarketplaceKnowledge ? `COALESCE(knowledge.category_id, '')` : `''`} AS category_id,
       ${hasShopeeCategorySnapshot ? `COALESCE(category_snapshot.display_category_name, '')` : `''`} AS category_name,
       COALESCE(${hasVariations ? `NULLIF(v.updated_at, '')` : `NULL`}, ${productUpdatedAtSql}, '') AS updated_at
     FROM products p
     ${hasVariations ? `LEFT JOIN product_variations v ON ${joinConds.join(' AND ')}` : ''}
     ${catalogMetricsJoin}
-    ${reviewMetricsJoin}
     ${marketplaceKnowledgeJoin}
     ${shopeeCategoryJoin}
     WHERE ${where.join(' AND ')}
@@ -465,7 +516,10 @@ async function listPublicSiteProductRows(env, options = {}) {
     LIMIT ? OFFSET ?
   `).bind(...scope.params, ...params, rawLimit, offset).all()
 
-  const grouped = await applyPublicCatalogOverrides(env, groupPublicProducts((results || []).map(publicProductFromRow)))
+  const rowsWithReviewMetrics = hasReviewMetrics
+    ? await mergeReviewMetrics(reviewDb, results || [])
+    : (results || [])
+  const grouped = await applyPublicCatalogOverrides(env, groupPublicProducts(rowsWithReviewMetrics.map(publicProductFromRow)))
   return {
     products: grouped.slice(0, limit),
     total: numberValue(countRow?.total),

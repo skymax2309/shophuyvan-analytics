@@ -2,6 +2,7 @@ import { listMarketplacePushSyncQueue } from '../../core/marketplace/push-core.j
 import { loadReviewCore } from '../../core/reviews/core.js'
 import { cleanText, formatMoney, formatPercent, MARKETING_CODES, safeAll, safeFirst, safeNumber, workspaceMetric, workspaceRow } from './foundation-workspaces.js'
 import { loadRecentEvents } from './module-data.js'
+import { withOperationsDatabase } from '../../core/operations/operations-database-core.js'
 
 export async function loadFinanceWorkspace(env, limit) {
   const [summary, missing, byShop, recent] = await Promise.all([
@@ -185,8 +186,9 @@ export async function loadPushWorkspace(env, limit) {
 }
 
 export async function loadCustomerWorkspace(env, limit) {
+  const operationsEnv = withOperationsDatabase(env)
   const [chatSummary, recentChats, performance] = await Promise.all([
-    safeFirst(env, `
+    safeFirst(operationsEnv, `
       SELECT COUNT(*) AS total,
              SUM(CASE WHEN status = 'ok' THEN 1 ELSE 0 END) AS ok_events
       FROM marketplace_webhook_events
@@ -296,8 +298,9 @@ export async function loadReviewWorkspace(env, limit) {
 }
 
 export async function loadMarketingWorkspace(env, limit) {
+  const operationsEnv = withOperationsDatabase(env)
   const [eventSummary, recentMarketing, adFee, candidates] = await Promise.all([
-    safeFirst(env, `
+    safeFirst(operationsEnv, `
       SELECT COUNT(*) AS total
       FROM marketplace_webhook_events
       WHERE event_code IN ('item_promotion_push','promotion_update_push')

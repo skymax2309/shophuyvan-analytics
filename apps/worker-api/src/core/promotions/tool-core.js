@@ -1,5 +1,6 @@
 import { listMarketplaceShopCapabilities, summarizeMarketplaceCapabilities } from '../marketplace/shop-capability-core.js'
 import { resolveAdsDatabase } from '../ads/ads-database-core.js'
+import { withOperationsDatabase } from '../operations/operations-database-core.js'
 
 function cleanText(value) {
   return String(value ?? '').replace(/\u00a0/g, ' ').trim()
@@ -324,9 +325,10 @@ async function loadPromotionProgramSummary(env, options = {}) {
 }
 
 async function loadPromotionPushSummary(env, options = {}) {
-  if (!await tableExists(env, 'marketplace_webhook_events')) return { total: 0, last_seen_at: '', by_event: [] }
+  const operationsEnv = withOperationsDatabase(env)
+  if (!await tableExists(operationsEnv, 'marketplace_webhook_events')) return { total: 0, last_seen_at: '', by_event: [] }
   const shopFilter = shopSqlFilter(options.shop)
-  const byEvent = await safeAll(env, `
+  const byEvent = await safeAll(operationsEnv, `
     SELECT event_code, COUNT(*) AS total, MAX(processed_at) AS last_seen_at
     FROM marketplace_webhook_events
     WHERE event_code IN ('item_promotion_push','promotion_update_push')

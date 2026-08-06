@@ -1,6 +1,7 @@
 import { cleanExternalText, EXTERNAL_ERROR_CODES, ExternalApiError } from './response-core.js'
 import { signWebhookPayload } from './security-core.js'
 import { logExternalApiAction } from './schema-core.js'
+import { requireOperationsDatabase } from '../operations/operations-database-core.js'
 
 export const FACEBOOK_CRM_WEBHOOK_EVENTS = [
   'product.created',
@@ -26,7 +27,7 @@ function limitResponseBody(text = '') {
 }
 
 async function recordWebhookDelivery(env, row = {}) {
-  await env.DB.prepare(`
+  await requireOperationsDatabase(env).prepare(`
     INSERT INTO webhook_delivery_logs
       (event_type, event_id, target_url, payload, signature, status,
        response_status, response_body, retry_count, last_error, updated_at)
@@ -205,7 +206,7 @@ export async function listWebhookDeliveryLogs(env, url) {
     conds.push('event_type = ?')
     params.push(eventType)
   }
-  const { results } = await env.DB.prepare(`
+  const { results } = await requireOperationsDatabase(env).prepare(`
     SELECT id, event_type, event_id, target_url, status, response_status,
            retry_count, last_error, created_at, updated_at
     FROM webhook_delivery_logs
@@ -215,4 +216,3 @@ export async function listWebhookDeliveryLogs(env, url) {
   `).bind(...params, limit).all()
   return results || []
 }
-

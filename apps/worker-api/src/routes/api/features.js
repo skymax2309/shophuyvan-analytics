@@ -1,4 +1,5 @@
 import { fetchShopeeOpenCampaignAddedProducts, syncApiOrders, syncApiOrderStatuses, syncApiProducts } from './index.js'
+import { requireOperationsDatabase } from '../../core/operations/operations-database-core.js'
 
 function json(data, cors, status = 200) {
   return Response.json(data, { status, headers: cors })
@@ -45,13 +46,14 @@ async function safeCount(env, sql) {
 
 async function loadWebhookStatus(env) {
   try {
-    const { results: recent } = await env.DB.prepare(`
+    const operationsDb = requireOperationsDatabase(env)
+    const { results: recent } = await operationsDb.prepare(`
       SELECT id, platform, shop, shop_id, event_code, order_id, status, verified, message, processed_at
       FROM marketplace_webhook_events
       ORDER BY id DESC
       LIMIT 30
     `).all()
-    const { results: summary } = await env.DB.prepare(`
+    const { results: summary } = await operationsDb.prepare(`
       SELECT platform, status, COUNT(*) AS total
       FROM marketplace_webhook_events
       WHERE processed_at >= datetime('now', '-7 days')

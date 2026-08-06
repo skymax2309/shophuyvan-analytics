@@ -1,5 +1,7 @@
 import { loadOrderPhase1Workspace, loadOrderPhase2Workspace, MARKETING_CODES, normalizeDraft, normalizeEvent, normalizeFinance, normalizeReturn, normalizeVariation, ORDER_PHASE1_ACTIVE_WHERE, ORDER_PHASE2_CANDIDATE_WHERE, PRODUCT_CODES, safeAll, safeCount, safeFirst, safeNumber } from './foundation-workspaces.js'
 import { loadCustomerWorkspace, loadFinanceWorkspace, loadMarketingWorkspace, loadPushWorkspace, loadReturnsWorkspace, loadReviewWorkspace } from './workspace-extra.js'
+import { requireReviewDatabase } from '../../core/reviews/review-database-core.js'
+import { withOperationsDatabase } from '../../core/operations/operations-database-core.js'
 
 export async function loadWorkspaces(env, limit) {
   const [orderPhase1, orderPhase2, finance, returns, push, customer, review, marketing] = await Promise.all([
@@ -16,8 +18,9 @@ export async function loadWorkspaces(env, limit) {
 }
 
 export async function loadRecentEvents(env, codes, limit) {
+  const operationsEnv = withOperationsDatabase(env)
   const placeholders = codes.map(() => '?').join(',')
-  const rows = await safeAll(env, `
+  const rows = await safeAll(operationsEnv, `
     SELECT id, platform, shop, shop_id, event_code, order_id, status, message, payload, processed_at
     FROM marketplace_webhook_events
     WHERE event_code IN (${placeholders})
@@ -28,6 +31,8 @@ export async function loadRecentEvents(env, codes, limit) {
 }
 
 export async function loadModuleData(env, limit = 8) {
+  const reviewDb = requireReviewDatabase(env)
+  const operationsEnv = withOperationsDatabase(env)
   const [
     apiShopCount,
     shopeeApiShopCount,
@@ -90,8 +95,8 @@ export async function loadModuleData(env, limit = 8) {
     safeCount(env, `SELECT COUNT(*) AS total FROM product_publish_drafts`),
     safeCount(env, `SELECT COUNT(*) AS total FROM product_variations`),
     safeCount(env, `SELECT COUNT(*) AS total FROM product_variations WHERE COALESCE(map_status, '') != 'MAPPED'`),
-    safeCount(env, `SELECT COUNT(*) AS total FROM marketplace_webhook_events WHERE event_code = 'webchat_push'`),
-    safeFirst(env, `
+    safeCount(operationsEnv, `SELECT COUNT(*) AS total FROM marketplace_webhook_events WHERE event_code = 'webchat_push'`),
+    reviewDb.prepare(`
       SELECT COUNT(*) AS total,
              SUM(CASE WHEN is_negative = 1 THEN 1 ELSE 0 END) AS negative,
              SUM(CASE WHEN can_reply = 1 AND has_reply = 0 THEN 1 ELSE 0 END) AS need_reply,
@@ -102,9 +107,9 @@ export async function loadModuleData(env, limit = 8) {
                COALESCE(shop_id, '') = ''
              ) THEN 1 ELSE 0 END) AS catalog_gap_reviews
       FROM marketplace_product_reviews
-    `),
-    safeCount(env, `SELECT COUNT(*) AS total FROM marketplace_webhook_events WHERE event_code IN ('item_promotion_push','promotion_update_push')`),
-    safeCount(env, `SELECT COUNT(*) AS total FROM marketplace_webhook_events WHERE event_code IN ('${PRODUCT_CODES.join("','")}')`),
+    `).first(),
+    safeCount(operationsEnv, `SELECT COUNT(*) AS total FROM marketplace_webhook_events WHERE event_code IN ('item_promotion_push','promotion_update_push')`),
+    safeCount(operationsEnv, `SELECT COUNT(*) AS total FROM marketplace_webhook_events WHERE event_code IN ('${PRODUCT_CODES.join("','")}')`),
     safeCount(env, `SELECT COUNT(*) AS total FROM marketplace_video_library WHERE platform = 'lazada'`),
     safeCount(env, `SELECT COUNT(*) AS total FROM marketplace_push_sync_queue WHERE status IN ('queued','processing','failed')`),
     loadRecentEvents(env, ['webchat_push'], limit),

@@ -1,4 +1,5 @@
 import { resolveArchiveDb, resolveArchiveStorage } from './archive-resource-bindings.js'
+import { putAndVerifyR2Text } from './verified-r2-archive-core.js'
 
 const BANGKOK_OFFSET_MS = 7 * 60 * 60 * 1000
 const PUSH_QUEUE_RETENTION_DAYS = 14
@@ -54,15 +55,11 @@ function buildNdjsonPayload(rows = [], actionType = '') {
 async function putArchiveObject(env, tableName, actionType, rows, now, batchNumber) {
   const archiveKey = archiveObjectKey(tableName, actionType, now, batchNumber)
   const payload = buildNdjsonPayload(rows, actionType)
-  await resolveArchiveStorage(env).put(archiveKey, payload, {
+  return putAndVerifyR2Text(resolveArchiveStorage(env), archiveKey, payload, {
     httpMetadata: {
       contentType: 'application/x-ndjson; charset=utf-8'
     }
   })
-  return {
-    archive_key: archiveKey,
-    approx_bytes: approxBytes(payload)
-  }
 }
 
 async function ensureD1RetentionTables(env) {
@@ -114,11 +111,14 @@ function rowIds(rows = []) {
 
 async function deletePushQueueRows(env, ids = []) {
   if (!ids.length) return
-  const marks = ids.map(() => '?').join(',')
-  await env.DB.prepare(`
-    DELETE FROM marketplace_push_sync_queue
-    WHERE id IN (${marks})
-  `).bind(...ids).run()
+  for (let index = 0; index < ids.length; index += 90) {
+    const chunk = ids.slice(index, index + 90)
+    const marks = chunk.map(() => '?').join(',')
+    await env.DB.prepare(`
+      DELETE FROM marketplace_push_sync_queue
+      WHERE id IN (${marks})
+    `).bind(...chunk).run()
+  }
 }
 
 export async function archiveMarketplacePushSyncQueue(env, now, options = {}) {

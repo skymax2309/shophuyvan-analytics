@@ -1,6 +1,7 @@
 import { resolveArchiveDb, resolveArchiveStorage } from './archive-resource-bindings.js'
 import { putExternalAdsArchiveObject } from './ads-archive-client.js'
 import { resolveAdsDatabase } from '../ads/ads-database-core.js'
+import { putAndVerifyR2Text } from './verified-r2-archive-core.js'
 
 const BANGKOK_OFFSET_MS = 7 * 60 * 60 * 1000
 const ADS_RAW_RETENTION_DAYS = 30
@@ -133,14 +134,16 @@ async function putArchiveObject(env, tableName, actionType, rows, now, batchNumb
       external_archive: true
     }
   }
-  await resolveArchiveStorage(env).put(archiveKey, payload, {
+  const verified = await putAndVerifyR2Text(resolveArchiveStorage(env), archiveKey, payload, {
     httpMetadata: {
       contentType: 'application/x-ndjson; charset=utf-8'
     }
   })
   return {
     archive_key: archiveKey,
-    approx_bytes: payloadBytes
+    approx_bytes: payloadBytes,
+    sha256: verified.sha256,
+    verified: true
   }
 }
 
@@ -156,26 +159,42 @@ function archiveRowDate(row = {}) {
   return cleanText(row.snapshot_date || row.created_at || row.applied_at || row.readback_at).slice(0, 10)
 }
 
-async function compactAdsSnapshotRawData(env, ids = []) {
-  if (!ids.length) return
-  const marks = ids.map(() => '?').join(',')
-  await resolveAdsDatabase(env).prepare(`
-    UPDATE marketplace_ads_campaign_snapshots
-    SET raw_data = '{}',
-        updated_at = datetime('now', '+7 hours')
-    WHERE id IN (${marks})
-  `).bind(...ids).run()
+async function compactAdsSnapshotRawData(env, rows = []) {
+  if (!rows.length) return 0
+  const adsDb = resolveAdsDatabase(env)
+  let compacted = 0
+  for (let index = 0; index < rows.length; index += 40) {
+    const chunk = rows.slice(index, index + 40)
+    const results = await adsDb.batch(chunk.map(row => adsDb.prepare(`
+      UPDATE marketplace_ads_campaign_snapshots
+      SET raw_data = '{}',
+          updated_at = datetime('now', '+7 hours')
+      WHERE id = ?
+        AND raw_data = ?
+    `).bind(Number(row.id), String(row.raw_data ?? ''))))
+    if (!Array.isArray(results)) compacted += chunk.length
+    else for (const result of results) compacted += Number(result?.meta?.changes || 0)
+  }
+  return compacted
 }
 
-async function compactAdsHourlySnapshotRawData(env, ids = []) {
-  if (!ids.length) return
-  const marks = ids.map(() => '?').join(',')
-  await resolveAdsDatabase(env).prepare(`
-    UPDATE marketplace_ads_hourly_snapshots
-    SET raw_data = '{}',
-        updated_at = datetime('now', '+7 hours')
-    WHERE id IN (${marks})
-  `).bind(...ids).run()
+async function compactAdsHourlySnapshotRawData(env, rows = []) {
+  if (!rows.length) return 0
+  const adsDb = resolveAdsDatabase(env)
+  let compacted = 0
+  for (let index = 0; index < rows.length; index += 40) {
+    const chunk = rows.slice(index, index + 40)
+    const results = await adsDb.batch(chunk.map(row => adsDb.prepare(`
+      UPDATE marketplace_ads_hourly_snapshots
+      SET raw_data = '{}',
+          updated_at = datetime('now', '+7 hours')
+      WHERE id = ?
+        AND raw_data = ?
+    `).bind(Number(row.id), String(row.raw_data ?? ''))))
+    if (!Array.isArray(results)) compacted += chunk.length
+    else for (const result of results) compacted += Number(result?.meta?.changes || 0)
+  }
+  return compacted
 }
 
 function compactAdsActionLogResponsePayload(row = {}, archiveKey) {
@@ -199,7 +218,7 @@ function compactAdsActionLogResponsePayload(row = {}, archiveKey) {
 }
 
 async function compactAdsActionLogRows(env, rows = [], archiveKey) {
-  if (!rows.length) return
+  if (!rows.length) return 0
   const adsDb = resolveAdsDatabase(env)
   const statements = rows.map(row => adsDb.prepare(`
     UPDATE ads_action_logs
@@ -209,11 +228,23 @@ async function compactAdsActionLogRows(env, rows = [], archiveKey) {
         response_payload = ?,
         readback_payload = '{}'
     WHERE action_id = ?
+      AND before_payload = ?
+      AND proposed_payload = ?
+      AND write_payload = ?
+      AND response_payload = ?
+      AND readback_payload = ?
   `).bind(
     compactAdsActionLogResponsePayload(row, archiveKey),
-    Number(row.action_id)
+    Number(row.action_id),
+    String(row.before_payload ?? ''),
+    String(row.proposed_payload ?? ''),
+    String(row.write_payload ?? ''),
+    String(row.response_payload ?? ''),
+    String(row.readback_payload ?? '')
   ))
-  await adsDb.batch(statements)
+  const results = await adsDb.batch(statements)
+  if (!Array.isArray(results)) return rows.length
+  return results.reduce((sum, result) => sum + Number(result?.meta?.changes || 0), 0)
 }
 
 export async function compactHistoricalAdsRawData(env, now, options = {}) {
@@ -259,7 +290,7 @@ export async function compactHistoricalAdsRawData(env, now, options = {}) {
 
     const archiveObject = await putArchiveObject(env, 'marketplace_ads_campaign_snapshots', 'compact_raw_data', rows, now, batchNumber)
     const ids = rowIds(rows)
-    await compactAdsSnapshotRawData(env, ids)
+    const compacted = await compactAdsSnapshotRawData(env, rows)
     await recordArchiveObject(env, {
       table_name: 'marketplace_ads_campaign_snapshots',
       action_type: 'compact_raw_data',
@@ -273,7 +304,7 @@ export async function compactHistoricalAdsRawData(env, now, options = {}) {
     })
 
     summary.archive_objects += 1
-    summary.rows_compacted += rows.length
+    summary.rows_compacted += compacted
     summary.approx_bytes_archived += archiveObject.approx_bytes
     summary.approx_bytes_freed += bytesFreed
   }
@@ -324,7 +355,7 @@ export async function compactHistoricalAdsHourlyRawData(env, now, options = {}) 
 
     const archiveObject = await putArchiveObject(env, 'marketplace_ads_hourly_snapshots', 'compact_raw_data', rows, now, batchNumber)
     const ids = rowIds(rows)
-    await compactAdsHourlySnapshotRawData(env, ids)
+    const compacted = await compactAdsHourlySnapshotRawData(env, rows)
     await recordArchiveObject(env, {
       table_name: 'marketplace_ads_hourly_snapshots',
       action_type: 'compact_raw_data',
@@ -338,7 +369,7 @@ export async function compactHistoricalAdsHourlyRawData(env, now, options = {}) 
     })
 
     summary.archive_objects += 1
-    summary.rows_compacted += rows.length
+    summary.rows_compacted += compacted
     summary.approx_bytes_archived += archiveObject.approx_bytes
     summary.approx_bytes_freed += bytesFreed
   }
@@ -412,7 +443,7 @@ export async function compactHistoricalAdsActionLogs(env, now, options = {}) {
     }
 
     const archiveObject = await putArchiveObject(env, 'ads_action_logs', 'compact_payload_columns', rows, now, batchNumber)
-    await compactAdsActionLogRows(env, rows, archiveObject.archive_key)
+    const compacted = await compactAdsActionLogRows(env, rows, archiveObject.archive_key)
     await recordArchiveObject(env, {
       table_name: 'ads_action_logs',
       action_type: 'compact_payload_columns',
@@ -426,7 +457,7 @@ export async function compactHistoricalAdsActionLogs(env, now, options = {}) {
     })
 
     summary.archive_objects += 1
-    summary.rows_compacted += rows.length
+    summary.rows_compacted += compacted
     summary.approx_bytes_archived += archiveObject.approx_bytes
     summary.approx_bytes_freed += estimatedFreed
   }

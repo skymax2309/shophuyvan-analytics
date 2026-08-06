@@ -25,6 +25,7 @@ import {
   queueMarketplacePushSync,
   takeMarketplacePushSyncJobs
 } from '../../core/marketplace/push-core.js'
+import { requireOperationsDatabase } from '../../core/operations/operations-database-core.js'
 
 function json(data, cors, status = 200) {
   return Response.json(data, { status, headers: cors })
@@ -48,7 +49,7 @@ async function ensureWebhookEventsTable(env) {
 async function saveWebhookEvent(env, event) {
   await ensureWebhookEventsTable(env)
   const classified = classifyMarketplacePush(event.platform, event.event_code, event.payload?.body || event.payload || {})
-  await env.DB.prepare(`
+  await requireOperationsDatabase(env).prepare(`
     INSERT INTO marketplace_webhook_events
       (platform, shop, shop_id, event_code, event_group, action_taken, entity_id, order_id,
        status, verified, received_mode, message, payload, processed_at)
@@ -647,14 +648,15 @@ export async function handleWebhookEventsStatus(request, env, cors) {
       probe: url.searchParams.get('probe') === '1'
     }), cors)
   }
-  const { results } = await env.DB.prepare(`
+  const operationsDb = requireOperationsDatabase(env)
+  const { results } = await operationsDb.prepare(`
     SELECT id, platform, shop, shop_id, event_code, event_group, action_taken, entity_id,
            order_id, status, verified, received_mode, message, processed_at
     FROM marketplace_webhook_events
     ORDER BY id DESC
     LIMIT ?
   `).bind(limit).all()
-  const { results: summary } = await env.DB.prepare(`
+  const { results: summary } = await operationsDb.prepare(`
     SELECT platform, status, COUNT(*) AS total
     FROM marketplace_webhook_events
     WHERE processed_at >= datetime('now', '-7 days')

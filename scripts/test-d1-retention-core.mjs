@@ -542,7 +542,7 @@ function firstIndexAfter(events, target, afterIndex) {
   assert.equal(state.adsActionLogRows.filter(row => !String(row.response_payload || '').includes('"payload_compacted":true')).length, 0)
   assert.equal(state.jobRows.filter(row => !String(row.payload || '').includes('"payload_compacted":true')).length, 0)
   assert.equal(state.orderAnalyticsRows.filter(row => !String(row.source_json || '').includes('"payload_compacted":true')).length, 0)
-  assert.equal(Math.max(...state.mutationBatchSizes), 100)
+  assert.equal(Math.max(...state.mutationBatchSizes), 40)
   assert.equal(state.r2Objects.size, 12)
 
   const firstDelete = state.events.indexOf('delete')

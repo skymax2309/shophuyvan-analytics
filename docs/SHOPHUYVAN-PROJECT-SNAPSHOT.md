@@ -1,6 +1,6 @@
 # ShopHuyVan Project Snapshot
 
-Cap nhat: `2026-07-27`
+Cap nhat: `2026-08-06`
 
 ## 1. Muc dich
 
@@ -41,6 +41,14 @@ Marketplace / import / browser helper / manual input
 - Order workflow audit rows are not a business source of truth for UI; they are diagnostic/audit evidence.
 - As of 2026-07-09, no-change status reconciliation must not write `order_workflow_mutation_audit` unless a caller explicitly opts in with `auditNoChange: true`.
 - Existing old `skipped_no_change` rows are not deleted by the fix. Any shrink phase must use snapshot/backup, dry-run, max-500-row batches, readback, and explicit operator confirmation.
+
+## 3B1. Production D1 ownership after domain split
+
+- Main `DB`: Product/Warehouse, Order, Finance, active `jobs`, and `marketplace_push_sync_queue`.
+- `ADS_DB`: ADS snapshots, action logs, guard/capability/config data.
+- `REVIEW_DB`: marketplace reviews, reply action logs, and review sync coverage cursors.
+- `LOG_DB`: order workflow audit, retention manifests/checksums, marketplace webhook events, External API logs, and webhook delivery logs.
+- Heavy operational payloads are archived to `LOG_R2` with download/readback SHA-256 verification before source compaction or deletion.
 
 ## 3C. Finance Annual Report Snapshot
 

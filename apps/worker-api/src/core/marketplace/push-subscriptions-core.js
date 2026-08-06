@@ -1,4 +1,5 @@
 import { getShopeeAppFromRow, signHmacHex } from '../../utils/shopee-apps.js'
+import { requireOperationsDatabase } from '../operations/operations-database-core.js'
 
 function cleanText(value) {
   return String(value ?? '').trim()
@@ -9,10 +10,10 @@ function num(value) {
   return Number.isFinite(n) ? n : 0
 }
 
-async function ensureColumn(env, table, column, definition) {
-  const info = await env.DB.prepare(`PRAGMA table_info(${table})`).all()
+async function ensureColumn(database, table, column, definition) {
+  const info = await database.prepare(`PRAGMA table_info(${table})`).all()
   const exists = (info.results || []).some(row => cleanText(row.name).toLowerCase() === column.toLowerCase())
-  if (!exists) await env.DB.prepare(`ALTER TABLE ${table} ADD COLUMN ${column} ${definition}`).run()
+  if (!exists) await database.prepare(`ALTER TABLE ${table} ADD COLUMN ${column} ${definition}`).run()
 }
 
 function parseJson(value, fallback = {}) {
@@ -200,7 +201,8 @@ export function classifyMarketplacePush(platform, eventCode, payload = {}) {
 }
 
 export async function ensureMarketplacePushCoreTables(env) {
-  await env.DB.prepare(`
+  const operationsDb = requireOperationsDatabase(env)
+  await operationsDb.prepare(`
     CREATE TABLE IF NOT EXISTS marketplace_webhook_events (
       id INTEGER PRIMARY KEY AUTOINCREMENT,
       platform TEXT NOT NULL,
@@ -219,11 +221,11 @@ export async function ensureMarketplacePushCoreTables(env) {
       processed_at TEXT DEFAULT (datetime('now', '+7 hours'))
     )
   `).run()
-  await ensureColumn(env, 'marketplace_webhook_events', 'event_group', "TEXT DEFAULT ''")
-  await ensureColumn(env, 'marketplace_webhook_events', 'action_taken', "TEXT DEFAULT ''")
-  await ensureColumn(env, 'marketplace_webhook_events', 'entity_id', "TEXT DEFAULT ''")
-  await ensureColumn(env, 'marketplace_webhook_events', 'received_mode', "TEXT DEFAULT 'push'")
-  await env.DB.prepare(`
+  await ensureColumn(operationsDb, 'marketplace_webhook_events', 'event_group', "TEXT DEFAULT ''")
+  await ensureColumn(operationsDb, 'marketplace_webhook_events', 'action_taken', "TEXT DEFAULT ''")
+  await ensureColumn(operationsDb, 'marketplace_webhook_events', 'entity_id', "TEXT DEFAULT ''")
+  await ensureColumn(operationsDb, 'marketplace_webhook_events', 'received_mode', "TEXT DEFAULT 'push'")
+  await operationsDb.prepare(`
     CREATE INDEX IF NOT EXISTS idx_marketplace_webhook_events_core
     ON marketplace_webhook_events(platform, event_group, event_code, processed_at)
   `).run()
@@ -252,21 +254,21 @@ export async function ensureMarketplacePushCoreTables(env) {
       processed_at TEXT DEFAULT ''
     )
   `).run()
-  await ensureColumn(env, 'marketplace_push_sync_queue', 'shop_id', "TEXT DEFAULT ''")
-  await ensureColumn(env, 'marketplace_push_sync_queue', 'event_group', "TEXT DEFAULT ''")
-  await ensureColumn(env, 'marketplace_push_sync_queue', 'action_taken', "TEXT DEFAULT ''")
-  await ensureColumn(env, 'marketplace_push_sync_queue', 'entity_id', "TEXT DEFAULT ''")
-  await ensureColumn(env, 'marketplace_push_sync_queue', 'order_id', "TEXT DEFAULT ''")
-  await ensureColumn(env, 'marketplace_push_sync_queue', 'payload', "TEXT DEFAULT ''")
-  await ensureColumn(env, 'marketplace_push_sync_queue', 'status', "TEXT DEFAULT 'queued'")
-  await ensureColumn(env, 'marketplace_push_sync_queue', 'priority', "INTEGER DEFAULT 50")
-  await ensureColumn(env, 'marketplace_push_sync_queue', 'attempts', "INTEGER DEFAULT 0")
-  await ensureColumn(env, 'marketplace_push_sync_queue', 'last_error', "TEXT DEFAULT ''")
-  await ensureColumn(env, 'marketplace_push_sync_queue', 'result', "TEXT DEFAULT ''")
-  await ensureColumn(env, 'marketplace_push_sync_queue', 'run_after', "TEXT DEFAULT ''")
-  await ensureColumn(env, 'marketplace_push_sync_queue', 'created_at', "TEXT DEFAULT ''")
-  await ensureColumn(env, 'marketplace_push_sync_queue', 'updated_at', "TEXT DEFAULT ''")
-  await ensureColumn(env, 'marketplace_push_sync_queue', 'processed_at', "TEXT DEFAULT ''")
+  await ensureColumn(env.DB, 'marketplace_push_sync_queue', 'shop_id', "TEXT DEFAULT ''")
+  await ensureColumn(env.DB, 'marketplace_push_sync_queue', 'event_group', "TEXT DEFAULT ''")
+  await ensureColumn(env.DB, 'marketplace_push_sync_queue', 'action_taken', "TEXT DEFAULT ''")
+  await ensureColumn(env.DB, 'marketplace_push_sync_queue', 'entity_id', "TEXT DEFAULT ''")
+  await ensureColumn(env.DB, 'marketplace_push_sync_queue', 'order_id', "TEXT DEFAULT ''")
+  await ensureColumn(env.DB, 'marketplace_push_sync_queue', 'payload', "TEXT DEFAULT ''")
+  await ensureColumn(env.DB, 'marketplace_push_sync_queue', 'status', "TEXT DEFAULT 'queued'")
+  await ensureColumn(env.DB, 'marketplace_push_sync_queue', 'priority', "INTEGER DEFAULT 50")
+  await ensureColumn(env.DB, 'marketplace_push_sync_queue', 'attempts', "INTEGER DEFAULT 0")
+  await ensureColumn(env.DB, 'marketplace_push_sync_queue', 'last_error', "TEXT DEFAULT ''")
+  await ensureColumn(env.DB, 'marketplace_push_sync_queue', 'result', "TEXT DEFAULT ''")
+  await ensureColumn(env.DB, 'marketplace_push_sync_queue', 'run_after', "TEXT DEFAULT ''")
+  await ensureColumn(env.DB, 'marketplace_push_sync_queue', 'created_at', "TEXT DEFAULT ''")
+  await ensureColumn(env.DB, 'marketplace_push_sync_queue', 'updated_at', "TEXT DEFAULT ''")
+  await ensureColumn(env.DB, 'marketplace_push_sync_queue', 'processed_at', "TEXT DEFAULT ''")
   await env.DB.prepare(`
     CREATE INDEX IF NOT EXISTS idx_marketplace_push_sync_queue_status
     ON marketplace_push_sync_queue(status, priority, run_after, id)

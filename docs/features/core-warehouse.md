@@ -18,6 +18,8 @@ Khong va UI, khong tao source du lieu thu hai.
 | Core read endpoints | `apps/worker-api/src/routes/core-data/index.js` |
 | External CRM read/write through core | `apps/worker-api/src/routes/external/index.js`, `apps/worker-api/src/core/external/*` |
 
+Operational storage boundaries: business Warehouse/Order/Finance state remains in main `DB`; ADS history uses `ADS_DB`; Review Core uses `REVIEW_DB`; append-only audit/webhook/API delivery evidence uses `LOG_DB` and heavy archived payloads use `LOG_R2`. Stateful `jobs` and `marketplace_push_sync_queue` remain in main DB until an explicit drain/reconciliation cutover is complete.
+
 ### 2A. Website Product Root
 
 - Owner: `apps/worker-api/src/core/products/website-publication/*`.

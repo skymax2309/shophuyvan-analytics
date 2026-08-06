@@ -1,5 +1,6 @@
 import { archiveMarketplacePushSyncQueue } from './d1-retention-push-queue.js'
 import { archiveOrderWorkflowSkippedNoChange } from './d1-retention-order-audit.js'
+import { compactHistoricalReviewRawData } from './d1-retention-review-core.js'
 import {
   compactHistoricalAdsActionLogs,
   compactHistoricalAdsHourlyRawData,
@@ -7,6 +8,7 @@ import {
 } from './d1-retention-ads-core.js'
 import { resolveArchiveDb, resolveArchiveStorage } from './archive-resource-bindings.js'
 import { putAndVerifyR2Text } from './verified-r2-archive-core.js'
+import { requireOperationsDatabase } from './operations-database-core.js'
 
 const BANGKOK_OFFSET_MS = 7 * 60 * 60 * 1000
 const WEBHOOK_RETENTION_DAYS = 21
@@ -140,11 +142,15 @@ function rowIds(rows = []) {
 
 async function deleteWebhookRows(env, ids = []) {
   if (!ids.length) return
-  const marks = ids.map(() => '?').join(',')
-  await env.DB.prepare(`
-    DELETE FROM marketplace_webhook_events
-    WHERE id IN (${marks})
-  `).bind(...ids).run()
+  const operationsDb = requireOperationsDatabase(env)
+  for (let index = 0; index < ids.length; index += 90) {
+    const chunk = ids.slice(index, index + 90)
+    const marks = chunk.map(() => '?').join(',')
+    await operationsDb.prepare(`
+      DELETE FROM marketplace_webhook_events
+      WHERE id IN (${marks})
+    `).bind(...chunk).run()
+  }
 }
 
 async function compactJobHistoryRows(env, rows = [], archiveKey) {
@@ -170,6 +176,7 @@ async function compactJobHistoryRows(env, rows = [], archiveKey) {
 }
 
 async function archiveWebhookEvents(env, now, options = {}) {
+  const operationsDb = requireOperationsDatabase(env)
   const cutoffDate = subtractDays(bangkokDateString(now), WEBHOOK_RETENTION_DAYS)
   const maxBatches = positiveInt(options.max_batches, WEBHOOK_MAX_BATCHES)
   const batchSize = positiveInt(options.batch_size, WEBHOOK_BATCH_SIZE)
@@ -184,7 +191,7 @@ async function archiveWebhookEvents(env, now, options = {}) {
   const batches = dryRun ? 1 : maxBatches
 
   for (let batchNumber = 1; batchNumber <= batches; batchNumber += 1) {
-    const { results } = await env.DB.prepare(`
+    const { results } = await operationsDb.prepare(`
       SELECT id, platform, shop, shop_id, event_code, event_group, action_taken, entity_id,
              order_id, status, verified, received_mode, message, payload, processed_at
       FROM marketplace_webhook_events
@@ -549,6 +556,9 @@ export async function runD1RetentionMaintenance(env, options = {}) {
   const jobHistory = (defaultLanes || options.job_history)
     ? await compactHistoricalJobHistory(env, now, options.job_history)
     : skippedLane
+  const reviewRawData = (defaultLanes || options.review_raw_data)
+    ? await compactHistoricalReviewRawData(env, now, options.review_raw_data)
+    : skippedLane
   const orderAnalytics = (defaultLanes || options.order_analytics)
     ? await compactHistoricalOrderAnalyticsSourceJson(env, now, options.order_analytics)
     : skippedLane
@@ -564,10 +574,11 @@ export async function runD1RetentionMaintenance(env, options = {}) {
     ads_hourly_snapshots: adsHourlySnapshots,
     ads_action_logs: adsActionLogs,
     job_history: jobHistory,
+    review_raw_data: reviewRawData,
     order_analytics: orderAnalytics,
     tiktok_finance: tiktokFinance,
-    archive_objects: orderWorkflowAudit.archive_objects + webhook.archive_objects + pushQueue.archive_objects + adsSnapshots.archive_objects + adsHourlySnapshots.archive_objects + adsActionLogs.archive_objects + jobHistory.archive_objects + orderAnalytics.archive_objects + tiktokFinance.archive_objects,
-    approx_bytes_freed: orderWorkflowAudit.approx_bytes_freed + pushQueue.approx_bytes_freed + adsSnapshots.approx_bytes_freed + adsHourlySnapshots.approx_bytes_freed + adsActionLogs.approx_bytes_freed + jobHistory.approx_bytes_freed + orderAnalytics.approx_bytes_freed + tiktokFinance.approx_bytes_freed,
-    approx_bytes_archived: orderWorkflowAudit.approx_bytes_archived + webhook.approx_bytes_archived + pushQueue.approx_bytes_archived + adsSnapshots.approx_bytes_archived + adsHourlySnapshots.approx_bytes_archived + adsActionLogs.approx_bytes_archived + jobHistory.approx_bytes_archived + orderAnalytics.approx_bytes_archived + tiktokFinance.approx_bytes_archived
+    archive_objects: orderWorkflowAudit.archive_objects + webhook.archive_objects + pushQueue.archive_objects + adsSnapshots.archive_objects + adsHourlySnapshots.archive_objects + adsActionLogs.archive_objects + jobHistory.archive_objects + reviewRawData.archive_objects + orderAnalytics.archive_objects + tiktokFinance.archive_objects,
+    approx_bytes_freed: orderWorkflowAudit.approx_bytes_freed + pushQueue.approx_bytes_freed + adsSnapshots.approx_bytes_freed + adsHourlySnapshots.approx_bytes_freed + adsActionLogs.approx_bytes_freed + jobHistory.approx_bytes_freed + reviewRawData.approx_bytes_freed + orderAnalytics.approx_bytes_freed + tiktokFinance.approx_bytes_freed,
+    approx_bytes_archived: orderWorkflowAudit.approx_bytes_archived + webhook.approx_bytes_archived + pushQueue.approx_bytes_archived + adsSnapshots.approx_bytes_archived + adsHourlySnapshots.approx_bytes_archived + adsActionLogs.approx_bytes_archived + jobHistory.approx_bytes_archived + reviewRawData.approx_bytes_archived + orderAnalytics.approx_bytes_archived + tiktokFinance.approx_bytes_archived
   }
 }

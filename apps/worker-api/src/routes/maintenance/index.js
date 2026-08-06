@@ -4,6 +4,7 @@ import { buildR2UsageReport, runR2RetentionMaintenance } from '../../core/operat
 import { runLightweightBackup } from '../../core/operations/lightweight-backup-core.js'
 import { describeArchiveBindings } from '../../core/operations/archive-resource-bindings.js'
 import { resolveAdsDatabase } from '../../core/ads/ads-database-core.js'
+import { requireOperationsDatabase } from '../../core/operations/operations-database-core.js'
 
 function json(data, cors, status = 200) {
   return Response.json(data, {
@@ -101,6 +102,7 @@ function subtractDays(dateString, days) {
 
 async function retentionStatus(env, now) {
   const adsDb = resolveAdsDatabase(env)
+  const operationsDb = requireOperationsDatabase(env)
   const adsCutoffDate = subtractDays(bangkokDateString(now), 45)
   const adsHourlyCutoffDate = subtractDays(bangkokDateString(now), 30)
   const webhookCutoffDate = subtractDays(bangkokDateString(now), 21)
@@ -138,7 +140,7 @@ async function retentionStatus(env, now) {
              THEN LENGTH(raw_data) ELSE 0 END) AS old_raw_bytes
     FROM marketplace_ads_hourly_snapshots
   `).bind(adsHourlyCutoffDate, adsHourlyCutoffDate).first()
-  const webhook = await env.DB.prepare(`
+  const webhook = await operationsDb.prepare(`
     SELECT COUNT(*) AS old_rows
     FROM marketplace_webhook_events
     WHERE processed_at <> ''

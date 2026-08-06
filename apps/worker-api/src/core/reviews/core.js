@@ -1,6 +1,7 @@
 import { createReviewWorkspaceCore } from './workspace-core.js'
 import { createReviewReplyActions } from './reply-actions-core.js'
 import { loadReviewCoverageCandidates } from './sync-coverage-cursor.js'
+import { requireReviewDatabase } from './review-database-core.js'
 function cleanText(value) {
   return String(value ?? '').replace(/\u00a0/g, ' ').trim()
 }
@@ -130,7 +131,8 @@ function isUnknownReviewProductName(value) {
 }
 
 export async function ensureReviewCoreTables(env) {
-  await env.DB.prepare(`
+  const reviewDb = requireReviewDatabase(env)
+  await reviewDb.prepare(`
     CREATE TABLE IF NOT EXISTS marketplace_product_reviews (
       id INTEGER PRIMARY KEY AUTOINCREMENT,
       platform TEXT NOT NULL,
@@ -167,27 +169,27 @@ export async function ensureReviewCoreTables(env) {
     )
   `).run()
 
-  await env.DB.prepare(`
+  await reviewDb.prepare(`
     CREATE INDEX IF NOT EXISTS idx_marketplace_product_reviews_shop
     ON marketplace_product_reviews(platform, shop, reviewed_at)
   `).run()
 
-  await env.DB.prepare(`
+  await reviewDb.prepare(`
     CREATE INDEX IF NOT EXISTS idx_marketplace_product_reviews_attention
     ON marketplace_product_reviews(platform, shop, is_negative, can_reply, has_reply)
   `).run()
 
-  await env.DB.prepare(`
+  await reviewDb.prepare(`
     CREATE INDEX IF NOT EXISTS idx_marketplace_product_reviews_item_public
     ON marketplace_product_reviews(platform, platform_item_id, reviewed_at)
   `).run()
 
-  await env.DB.prepare(`
+  await reviewDb.prepare(`
     CREATE INDEX IF NOT EXISTS idx_marketplace_product_reviews_sku_public
     ON marketplace_product_reviews(platform, item_sku, reviewed_at)
   `).run()
 
-  await env.DB.prepare(`
+  await reviewDb.prepare(`
     CREATE TABLE IF NOT EXISTS marketplace_review_action_logs (
       id INTEGER PRIMARY KEY AUTOINCREMENT,
       platform TEXT NOT NULL,
@@ -449,12 +451,13 @@ export async function saveReviewRows(env, rows = []) {
   const normalizedRows = rows.map(row => normalizeCommonReview(row)).filter(row => row.platform && row.review_id)
   if (!normalizedRows.length) return { saved: 0, inserted: 0, updated: 0 }
   await ensureReviewCoreTables(env)
+  const reviewDb = requireReviewDatabase(env)
 
   let inserted = 0
   let updated = 0
   for (let i = 0; i < normalizedRows.length; i += 40) {
     const chunk = normalizedRows.slice(i, i + 40)
-    const updateResults = await env.DB.batch(chunk.map(row => env.DB.prepare(`
+    const updateResults = await reviewDb.batch(chunk.map(row => reviewDb.prepare(`
       UPDATE marketplace_product_reviews
       SET shop_id = ?,
           order_id = ?,
@@ -521,7 +524,7 @@ export async function saveReviewRows(env, rows = []) {
       else inserts.push(chunk[index])
     })
     if (inserts.length) {
-      await env.DB.batch(inserts.map(row => env.DB.prepare(`
+      await reviewDb.batch(inserts.map(row => reviewDb.prepare(`
         INSERT INTO marketplace_product_reviews (
           platform, shop, shop_id, review_id, order_id, platform_item_id, model_id,
           item_sku, product_name, buyer_name, rating_overall, rating_product,
@@ -565,18 +568,18 @@ export async function saveReviewRows(env, rows = []) {
   return { saved: normalizedRows.length, inserted, updated }
 }
 
-async function safeFirst(env, sql, binds = []) {
+async function safeFirst(database, sql, binds = []) {
   try {
-    const statement = env.DB.prepare(sql)
+    const statement = database.prepare(sql)
     return binds.length ? await statement.bind(...binds).first() : await statement.first()
   } catch {
     return null
   }
 }
 
-async function safeAll(env, sql, binds = []) {
+async function safeAll(database, sql, binds = []) {
   try {
-    const statement = env.DB.prepare(sql)
+    const statement = database.prepare(sql)
     const { results } = binds.length ? await statement.bind(...binds).all() : await statement.all()
     return results || []
   } catch {
@@ -585,6 +588,7 @@ async function safeAll(env, sql, binds = []) {
 }
 
 async function countReviewCatalogMappingGaps(env, options = {}) {
+  const reviewDb = requireReviewDatabase(env)
   const filters = [
     "COALESCE(platform_item_id, '') != ''",
     "(COALESCE(item_sku, '') = '' OR COALESCE(product_name, '') = '' OR LOWER(COALESCE(product_name, '')) = 'sản phẩm chưa rõ' OR COALESCE(shop_id, '') = '')"
@@ -598,7 +602,7 @@ async function countReviewCatalogMappingGaps(env, options = {}) {
     filters.push('shop = ?')
     params.push(cleanText(options.shop))
   }
-  const row = await safeFirst(env, `
+  const row = await safeFirst(reviewDb, `
     SELECT COUNT(*) AS total
     FROM marketplace_product_reviews
     WHERE ${filters.join(' AND ')}
@@ -607,6 +611,7 @@ async function countReviewCatalogMappingGaps(env, options = {}) {
 }
 
 async function listReviewCatalogGaps(env, options = {}) {
+  const reviewDb = requireReviewDatabase(env)
   const limit = Math.max(1, Math.min(Number(options.limit || 10) || 10, 50))
   const filters = [
     "COALESCE(platform_item_id, '') != ''",
@@ -621,7 +626,7 @@ async function listReviewCatalogGaps(env, options = {}) {
     filters.push('shop = ?')
     params.push(cleanText(options.shop))
   }
-  const rows = await safeAll(env, `
+  const rows = await safeAll(reviewDb, `
     SELECT *
     FROM marketplace_product_reviews
     WHERE ${filters.join(' AND ')}
@@ -754,9 +759,10 @@ function reviewActionWhere(options = {}) {
 
 export async function loadReviewActionLogs(env, options = {}) {
   await ensureReviewCoreTables(env)
+  const reviewDb = requireReviewDatabase(env)
   const limit = Math.max(1, Math.min(Number(options.limit || 30) || 30, 100))
   const { where, params } = reviewActionWhere(options)
-  const rows = await safeAll(env, `
+  const rows = await safeAll(reviewDb, `
     SELECT l.*,
            r.product_name,
            r.item_sku,
@@ -773,7 +779,7 @@ export async function loadReviewActionLogs(env, options = {}) {
     ORDER BY l.id DESC
     LIMIT ?
   `, [...params, limit])
-  const summaryRows = await safeAll(env, `
+  const summaryRows = await safeAll(reviewDb, `
     SELECT action_status, COUNT(*) AS total
     FROM marketplace_review_action_logs l
     ${where}
@@ -821,7 +827,10 @@ const reviewReplyActions = createReviewReplyActions({
   ensureReviewCoreTables,
   cleanText,
   lowerText,
-  numberValue
+  numberValue,
+  safeFirst,
+  jsonText,
+  parseJson
 });
 
 export const createReviewReplySuggestion = reviewReplyActions.createReviewReplySuggestion;

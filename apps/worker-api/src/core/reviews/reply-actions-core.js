@@ -1,9 +1,14 @@
+import { requireReviewDatabase } from './review-database-core.js'
+
 export function createReviewReplyActions(ctx) {
   const {
     ensureReviewCoreTables,
     cleanText,
     lowerText,
-    numberValue
+    numberValue,
+    safeFirst,
+    jsonText,
+    parseJson
   } = ctx;
 
   function reviewReplyPolicyViolations(content) {
@@ -47,11 +52,12 @@ export function createReviewReplyActions(ctx) {
   
   async function createReviewReplySuggestion(env, input = {}) {
     await ensureReviewCoreTables(env)
+    const reviewDb = requireReviewDatabase(env)
     const platform = lowerText(input.platform)
     const shop = cleanText(input.shop)
     const reviewId = cleanText(input.review_id || input.reviewId)
     const review = reviewId
-      ? await safeFirst(env, `
+      ? await safeFirst(reviewDb, `
           SELECT *
           FROM marketplace_product_reviews
           WHERE platform = ?
@@ -87,6 +93,7 @@ export function createReviewReplyActions(ctx) {
   
   async function createReviewReplyPreview(env, input = {}) {
     await ensureReviewCoreTables(env)
+    const reviewDb = requireReviewDatabase(env)
     const platform = lowerText(input.platform)
     const shop = cleanText(input.shop)
     const reviewId = cleanText(input.review_id || input.reviewId)
@@ -99,7 +106,7 @@ export function createReviewReplyActions(ctx) {
     errors.push(...reviewReplyPolicyViolations(content))
   
     const review = reviewId
-      ? await safeFirst(env, `
+      ? await safeFirst(reviewDb, `
           SELECT *
           FROM marketplace_product_reviews
           WHERE platform = ?
@@ -125,7 +132,7 @@ export function createReviewReplyActions(ctx) {
       ? 'Chưa tạo được preview hợp lệ để trả lời review.'
       : 'Đã dựng payload trả lời review nhưng khóa gửi thật lên sàn cho tới khi có quyền admin, xác nhận và log kết quả.'
   
-    const result = await env.DB.prepare(`
+    const result = await reviewDb.prepare(`
       INSERT INTO marketplace_review_action_logs (
         platform, shop, shop_id, review_id, action_type, action_status,
         request_payload, preview_payload, result_payload, note, sent_to_platform,
@@ -166,13 +173,14 @@ export function createReviewReplyActions(ctx) {
   
   async function updateReviewReplyAction(env, input = {}) {
     await ensureReviewCoreTables(env)
+    const reviewDb = requireReviewDatabase(env)
     const actionId = Number(input.action_id || input.actionId || input.id)
     const nextAction = cleanText(input.action || 'approve')
     const note = cleanText(input.note)
     if (!Number.isFinite(actionId) || actionId <= 0) {
       return { status: 'error', errors: ['Thiếu mã hành động review cần cập nhật.'] }
     }
-    const row = await safeFirst(env, `
+    const row = await safeFirst(reviewDb, `
       SELECT *
       FROM marketplace_review_action_logs
       WHERE id = ?
@@ -212,7 +220,7 @@ export function createReviewReplyActions(ctx) {
       return { status: 'error', errors: ['Thao tác hàng đợi review không hợp lệ.'] }
     }
   
-    await env.DB.prepare(`
+    await reviewDb.prepare(`
       UPDATE marketplace_review_action_logs
       SET action_status = ?,
           result_payload = ?,

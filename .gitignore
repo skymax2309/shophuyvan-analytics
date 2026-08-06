@@ -10,6 +10,8 @@ node_modules
 *.sql
 !apps/worker-api/migrations/*.sql
 !apps/worker-api/migrations/ads-core/*.sql
+!apps/worker-api/migrations/logs-core/*.sql
+!apps/worker-api/migrations/reviews-core/*.sql
 !apps/chat-worker-api/migrations/*.sql
 !docs/audits/*.sql
 !docs/migrations/*.sql

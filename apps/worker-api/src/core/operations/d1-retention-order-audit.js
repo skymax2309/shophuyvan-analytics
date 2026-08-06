@@ -119,13 +119,17 @@ async function selectEligibleRows(auditDb, cutoffDate, batchSize) {
 }
 
 async function deleteRows(auditDb, ids) {
-  const marks = ids.map(() => '?').join(',')
-  const result = await auditDb.prepare(`
-    DELETE FROM order_workflow_mutation_audit
-    WHERE id IN (${marks})
-      AND mutation_status = 'skipped_no_change'
-  `).bind(...ids).run()
-  const changes = Number(result?.meta?.changes ?? ids.length)
+  let changes = 0
+  for (let index = 0; index < ids.length; index += 90) {
+    const chunk = ids.slice(index, index + 90)
+    const marks = chunk.map(() => '?').join(',')
+    const result = await auditDb.prepare(`
+      DELETE FROM order_workflow_mutation_audit
+      WHERE id IN (${marks})
+        AND mutation_status = 'skipped_no_change'
+    `).bind(...chunk).run()
+    changes += Number(result?.meta?.changes ?? chunk.length)
+  }
   if (changes !== ids.length) throw new Error(`order_audit_delete_mismatch:${changes}/${ids.length}`)
 }
 
