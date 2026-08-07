@@ -1,11 +1,23 @@
 # PROJECT CURRENT STATE
 
-Cap nhat: `2026-08-06`
+Cap nhat: `2026-08-07`
 
 File nay chi giu trang thai dang song. Lich su chi tiet nam trong
 `docs/changelog.md` va `docs/handoff/`.
 
 ## 1. Current Checkpoint
+
+### 2026-08-07 - Report files May-July reconciled; browser false-missing paths fixed
+
+- Owner: local report automation and Finance/Order Core import only. No marketplace write, Worker/static source, schema, UI, D1 binding, ADS campaign action, order fulfilment action or production resource changed.
+- Lazada invoice runner now captures and validates the signed `window.open` PDF URL, downloads through the authenticated browser context, stores month/page screenshots, and reports `download_failed` or `verification_failed` instead of falsely reporting `missing_report_file`. Jobs `28083`, `28090`, and `28064` completed May, June, and July: all matching weekly PDFs were downloaded, uploaded to R2, SHA-distinct/readable and imported.
+- Shopee invoice runner now supports the current `window.open` invoice endpoint and English `Itemised Billing`, captures the exact shop/month invoice screen before any missing result, and gives duplicate same-class invoice rows stable `_1`/`_2` filenames. May jobs `28093-28096`, June jobs `28101-28102`, and July jobs `28066/28068/28070/28072` completed. True no-invoice readbacks are only `chihuy1984` May and `khogiadungcona` July; their screenshots show the selected month, shop and `Không có hóa đơn`.
+- Shopee July order jobs `28069`, `28071`, and `28073` completed for `chihuy2309`, `khogiadungcona`, and `phambich2312`, including R2 upload, all import chunks and OMS order readback. Partial chunk HTTP failures are no longer reported as completed.
+- TikTok July invoice job `28075` downloaded/uploaded/imported `tiktok_0909128999_hoadonVanChuyen_202607_1.pdf`. Income job `28074` initially timed out because the current TikTok panel title is `Báo cáo đã xuất`; the old recognizer clicked the history toggle twice and closed it. After a TDD fix, the rerun downloaded/uploaded/imported `tiktok_0909128999_doanhthu_202607.xlsx` with 292 parsed orders.
+- Final production `/api/reports` readback shows income and orders for every scoped shop/month, normal expense files wherever the source exposes them, and the new TikTok July income/expense rows. R2 readback fields are `storage_status=ready` for the new report rows.
+- Missing-file evidence is stored outside the repos in `E:\shophuyvan-runtime\report-evidence`. Shopee exact-month evidence covers every claimed absent ADS/invoice row. Lazada evidence covers every scanned invoice page and every downloaded PDF was classified from PDF text. TikTok Ads Manager `All Invoices (340)` is newest-first and its latest invoice is `2026-04-01`, proving there is no TikTok ADS invoice for May, June or July; evidence is `E:\shophuyvan-runtime\report-evidence\tiktok\0909128999\tiktok_0909128999_ads-invoices.png`.
+- Gates passed: 17 focused unit tests, Python compile for all changed modules/tests, changed Python files below 30KB, visible/headful production browser execution, R2 upload/import and Core/API readback. No analytics deploy was needed. UI source did not change, so mobile/tablet/desktop verification is not applicable.
+- Endpoint status: official marketplace API ownership remains unchanged. Original Seller Center invoice/order exports used the existing user-approved read-only browser lane because these are source documents, not a marketplace write fallback. No endpoint or token permission was newly found missing; TikTok ADS absence was verified in the signed-in Ads Manager invoice source.
 
 ### 2026-08-06 - Review Core and append-only operational logs isolated from main D1
 
