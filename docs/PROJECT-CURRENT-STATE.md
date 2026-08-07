@@ -7,6 +7,16 @@ File nay chi giu trang thai dang song. Lich su chi tiet nam trong
 
 ## 1. Current Checkpoint
 
+### 2026-08-07 - Shopee July income PDFs restored to local archive and R2
+
+- Owner: read-only Shopee report automation feeding Finance Core. The July income workbooks remain valid numeric inputs, but they are not substitutes for the original Shopee income PDFs.
+- Root cause: Shopee exports the selected monthly income statement as `Báo cáo cho 20260701 - 20260731.zip`. The old browser runner saved those ZIP bytes under a `.pdf` name and the history selector could choose unrelated same-month entries. The selector now accepts only the exact target date range, treats identical ready ZIP rows as equivalent, and prefers the canonical `monthly_report_YYYYMM01.pdf` member over the Shopee XI variant.
+- ZIP materialization is fail-closed: bounded archive/PDF sizes, exact canonical member name, no path extraction, PDF magic validation, atomic write, exact embedded period validation, and cleanup of the temporary download. Direct PDFs remain supported only when their bytes begin with `%PDF`.
+- Real visible/headful Seller Center runs restored all three July files to the local archive: `chihuy1984` 52,716 bytes (`254B35EACD1C6A2C30E26763A9E281E67C9361AD49FB4CDB781E4832ABC71EBD`), `chihuy2309` 51,733 bytes (`F1937A5330961611F967CD40D07F046568BBEF652E11414ACF686841DB429267`), and `phambich2312` 50,622 bytes (`4023C55D2FCED5E4FC1708C8EF67CBC70CD9DE44507871135ABAEBAE78B34410`). Every file has PDF magic, four readable A4 pages, and reports `2026-07-01` through `2026-07-31`.
+- Production readback is ready in R2/Finance reports: row `1082` for `chihuy1984`, row `1080` for `chihuy2309`, and row `1081` for `phambich2312`, all `report_type=income`, `content_type=application/pdf`, exact local byte size, and storage keys under `2026-07/Doanh Thu/Shopee/`. The initial `chihuy1984` Python upload timed out; the same verified local bytes were retried through the Worker-issued upload URL, returned HTTP 200, re-imported, and read back as row `1082`.
+- Gates passed: 15 focused selector/archive unit tests, Python compile for all changed automation modules/tests, changed Python files below 30KB, real Seller Center period validation, PDF page rendering/visual inspection, local SHA-256, R2 upload/import and production API readback. Analytics Worker/static source did not change and no deploy was required.
+- Endpoint status: no marketplace write endpoint, permission or token scope changed. The existing user-approved read-only Seller Center report lane was used for original financial documents; no order/fulfilment/ADS action ran. Claude code review evidence: canonical visible runtime, account `account_38`, CDP `9538`, bundle and response at `E:\shophuyvan-runtime\ai-review\`; all runtimes opened for the review were closed after capture.
+
 ### 2026-08-07 - Annual Finance summary restored from Shopee income workbooks
 
 - Owner: Finance Core and the read-only report-import lane. Three July Shopee income files already existed in R2, but report rows `1035-1037` had `gross_revenue`, `refund_amount`, `fee_total`, and `total_payout` stored as `NULL`; the old annual reducer then blanked every yearly KPI when any loaded row was null.
