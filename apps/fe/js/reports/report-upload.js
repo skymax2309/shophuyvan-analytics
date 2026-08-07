@@ -104,8 +104,21 @@ async function uploadAll() {
         newName = `TIKTOK_${cleanShop}_${month}_doanh-thu.xlsx`
         log.innerHTML += `Đổi tên → <b>${newName}</b><br>`
         result = await uploadTiktokJson(new File([file], newName, { type: file.type }), tiktokData, platform, shop, type)
+      } else if (platform === "shopee" && type === "income" && file.name.toLowerCase().endsWith(".xlsx")) {
+        if (!window.ShopeeIncomeParser || typeof window.ShopeeIncomeParser.parseFile !== "function") {
+          throw new Error("Chưa tải được bộ đọc báo cáo Shopee. Vui lòng tải lại trang.")
+        }
+        const shopeeData = await window.ShopeeIncomeParser.parseFile(file, XLSX, window.JSZip)
+        const month = detectMonthFromName(file.name)
+        const cleanShop = (shop || "SHOP").replace(/\s+/g, "-").toUpperCase()
+        newName = `SHOPEE_${cleanShop}_${month}_doanh-thu.xlsx`
+        log.innerHTML += `Đã đọc Summary · Đổi tên → <b>${newName}</b><br>`
+        result = await uploadTiktokJson(new File([file], newName, { type: file.type }), shopeeData, platform, shop, type)
       } else {
         // PDF: extract text → smart rename → parse
+        if (!file.name.toLowerCase().endsWith(".pdf")) {
+          throw new Error("Định dạng file này chưa có bộ đọc số liệu phù hợp; file chưa được lưu.")
+        }
         const pdfText    = await extractPdfTextClient(file)
         newName          = smartRename(pdfText, file.name, platform, shop, type)
 

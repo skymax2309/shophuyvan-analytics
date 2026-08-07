@@ -32,6 +32,12 @@
 
 ## 4. Current Runtime Notes
 
+- Shopee Finance report import repair (2026-08-07):
+  - Shopee API shop ownership is unchanged. This lane imports the existing Seller Center income document into Finance Core; it does not call a marketplace write endpoint or use another shop as fallback.
+  - Direct XLSX and outer ZIP bundles are parsed from the inner `Income.*.xlsx` `Summary` sheet. Stored `gross_revenue` is Shopee net revenue plus refund, while `refund_amount`, `fee_total`, `tax_total`, and `total_payout` remain separate normalized fields.
+  - `/api/upload-report` now rejects an unmatched Shopee income workbook with `422 income_parser_not_matched`. Production `/api/reports` readback confirms the repaired July rows for `chihuy1984`, `chihuy2309`, and `phambich2312`.
+  - Endpoint checked/used: internal report upload and report readback only. Marketplace endpoint permission/token: unchanged. Marketplace fallback/live-write: none.
+
 - Shopee Product/Warehouse price pull (2026-07-27):
   - The official Product API read path `POST /api/products/sync-api-products` now completes its existing listing/model pull before writing the selected price only into Product/Warehouse Core. It never calls a Shopee price-write endpoint.
   - Eligible source is strictly `product_variations` with `platform=shopee`, `map_status=MAPPED`, and a shop currently reported `api_active` with Product sync support. `khogiadungcona` remains a distinct no-API/Seller Center reference and is excluded from price selection.

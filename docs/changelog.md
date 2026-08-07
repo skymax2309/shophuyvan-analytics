@@ -1,5 +1,12 @@
 # ShopHuyVan Changelog
 
+## 2026-08-07 - Annual Finance totals restored
+
+- Added a Shopee income-workbook parser for direct XLSX and Seller Center ZIP bundles. Report upload now validates normalized income fields and refuses to save a new empty Finance row.
+- Re-imported and read back the three July Shopee income reports that had files in R2 but null finance columns. Annual production source totals now cover 37 loaded reports with zero missing revenue, payout, fee, or refund values.
+- Changed the yearly Finance reducer to show the observed subtotal with explicit loaded-report coverage while keeping net profit fail-closed. Monthly charts retain missing values as gaps instead of displaying them as zero.
+- Deployed final API Worker `0f5ff2a2-0f66-4758-b1d5-08a47355d98c` and final static Worker `6b666c7a-e799-46e6-9f7a-714a74b10055`. Canonical static assets have propagated; authenticated three-breakpoint browser verification remains open because the Chrome control connector failed to initialize in this task.
+
 ## 2026-08-06 - Review and append-only log D1 cutover
 
 - Routed Review Core to `huyvan-reviews-db` and routed `marketplace_webhook_events`, `api_integration_logs`, and `webhook_delivery_logs` to `huyvan-logs-db`, with strict production bindings and no fallback to main D1.

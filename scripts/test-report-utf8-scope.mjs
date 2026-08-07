@@ -62,7 +62,7 @@ for (const filePath of scopeFiles) {
 const reportUploadHtml = readUtf8('apps/fe/pages/report-upload.html')
 assert.match(reportUploadHtml, /<title>Báo cáo sàn<\/title>/)
 assert.match(reportUploadHtml, /Dữ liệu đã chuẩn hóa/)
-assert.match(reportUploadHtml, /Theo dõi lệnh gần đây/)
+assert.match(reportUploadHtml, /Lệnh gần đây/)
 assert.match(reportUploadHtml, /Chưa xem dữ liệu\./)
 assert.doesNotMatch(reportUploadHtml, /Lưu file ở R2/)
 assert.doesNotMatch(reportUploadHtml, /Lane API/)

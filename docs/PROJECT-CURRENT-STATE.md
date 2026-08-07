@@ -7,6 +7,19 @@ File nay chi giu trang thai dang song. Lich su chi tiet nam trong
 
 ## 1. Current Checkpoint
 
+### 2026-08-07 - Annual Finance summary restored from Shopee income workbooks
+
+- Owner: Finance Core and the read-only report-import lane. Three July Shopee income files already existed in R2, but report rows `1035-1037` had `gross_revenue`, `refund_amount`, `fee_total`, and `total_payout` stored as `NULL`; the old annual reducer then blanked every yearly KPI when any loaded row was null.
+- `ShopeeIncomeParser` now opens both direct workbooks and Shopee ZIP bundles, reads the inner `Income.*.xlsx` `Summary` sheet, and maps Shopee net revenue plus refund to stored gross revenue so Finance Core subtracts the refund exactly once. `/api/upload-report` validates the normalized payload and returns `422 income_parser_not_matched` instead of accepting another empty income row.
+- The three original production reports were re-imported through `/api/upload-report` and read back through `/api/reports` without creating duplicate report IDs. July values restored: `chihuy1984` gross `37,432,619`, refund `670,000`, fee `9,704,827`, payout `26,506,352`; `chihuy2309` gross `29,554,841`, refund `817,000`, fee `7,994,454`, payout `20,312,317`; `phambich2312` gross `19,181,517`, refund `145,000`, fee `5,245,070`, payout `13,505,899`.
+- Annual Finance aggregation now exposes observed subtotals plus `coverage` for every metric. A partial loaded set is labelled `Đã cộng X/Y báo cáo đã tải`; charts preserve missing months as gaps instead of coercing `null` to zero. Net profit remains fail-closed until payout, ADS, cost, operation cost, and selected tax all have full coverage.
+- Production D1 readback for 2026 has `37` loaded income reports and zero null revenue/payout/fee/refund rows. Current subtotal sources are revenue `1,079,249,112`, payout `795,512,847`, fee `230,349,344`, and refund `26,047,900`.
+- Live deploys: final API Worker `huyvan-worker-api` version `0f5ff2a2-0f66-4758-b1d5-08a47355d98c`; final static Worker version `6b666c7a-e799-46e6-9f7a-714a74b10055`. The canonical hostname serves the new annual-summary cache key and Shopee report parser.
+- Gates passed: focused TDD for Finance coverage, Shopee report normalization, UI null/gap contracts, actual parsing of all three R2 source files, report UTF-8 scope, full Worker tests, root UI guard, JavaScript syntax, file-size and ECC hooks.
+- Authenticated production UI verification at desktop/tablet/mobile remains open because the Chrome connector in this Codex task cannot initialize its control assets, and policy blocked opening the dedicated profile by another automation route. Do not record a visual breakpoint pass from the source/API checks alone.
+- Endpoint status: no marketplace live-write endpoint was invoked and no permission/token scope changed. Shopee API shops keep their official API ownership; this repair only imports existing seller report documents into Finance Core and reads them back.
+- Claude review evidence: canonical visible ImageFlow route `POST http://127.0.0.1:7096/api/open-provider-runtime`; account `account_16`; CDP `9516`; bundle `E:\shophuyvan-runtime\finance-annual-summary-20260807\claude-review-brief.txt`; response `E:\shophuyvan-runtime\finance-annual-summary-20260807\claude-response.txt`; screenshot `E:\shophuyvan-runtime\finance-annual-summary-20260807\claude-response.png`. The exact runtime was closed after capture.
+
 ### 2026-08-07 - Report files May-July reconciled; browser false-missing paths fixed
 
 - Owner: local report automation and Finance/Order Core import only. No marketplace write, Worker/static source, schema, UI, D1 binding, ADS campaign action, order fulfilment action or production resource changed.

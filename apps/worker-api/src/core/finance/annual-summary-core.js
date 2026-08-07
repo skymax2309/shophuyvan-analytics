@@ -257,24 +257,32 @@ function ledgerRow(row, policy) {
   }
 }
 
-function totalOf(rows, key) {
+function totalWithCoverage(rows, key) {
   const values = rows.map(row => row[key])
-  return values.some(value => value === null) ? null : money(values.reduce((total, value) => total + value, 0))
+  const observedValues = values
+    .filter(value => value !== null && value !== undefined && Number.isFinite(Number(value)))
+    .map(Number)
+  const total = values.length
+  const observed = observedValues.length
+  const missing = total - observed
+  const status = total === 0 || observed === 0 ? 'none' : (missing > 0 ? 'partial' : 'full')
+  return {
+    value: observed ? money(observedValues.reduce((sum, value) => sum + value, 0)) : null,
+    coverage: { status, observed, total, missing, basis: 'loaded_reports' }
+  }
 }
 
-function summaryFor(rows, channel, policy) {
-  const revenue = totalOf(rows, 'revenue')
-  const tax = totalOf(rows, 'tax')
-  const cogs = totalOf(rows, 'cogs')
-  const operationCost = totalOf(rows, 'operationCost')
-  const payout = totalOf(rows, 'payout')
-  const marketplaceFee = totalOf(rows, 'marketplaceFee')
-  const ads = totalOf(rows, 'ads')
-  const refund = totalOf(rows, 'refund')
-  const netProfit = [payout, ads, cogs, operationCost, tax].some(value => value === null)
+export function summarizeAnnualRows(rows, channel, policy) {
+  const fields = ['revenue', 'tax', 'cogs', 'operationCost', 'payout', 'marketplaceFee', 'ads', 'refund']
+  const totals = Object.fromEntries(fields.map(key => [key, totalWithCoverage(rows, key)]))
+  const values = Object.fromEntries(fields.map(key => [key, totals[key].value]))
+  const coverage = Object.fromEntries(fields.map(key => [key, totals[key].coverage]))
+  const profitFields = ['payout', 'ads', 'cogs', 'operationCost', 'tax']
+  const profitReady = profitFields.every(key => coverage[key].status === 'full')
+  const netProfit = !profitReady
     ? null
-    : money(payout - ads - cogs - operationCost - tax)
-  return { channel, taxPolicy: normalizeFinanceTaxPolicy(policy), revenue, payout, marketplaceFee, ads, refund, cogs, operationCost, tax, netProfit }
+    : money(values.payout - values.ads - values.cogs - values.operationCost - values.tax)
+  return { channel, taxPolicy: normalizeFinanceTaxPolicy(policy), ...values, netProfit, coverage }
 }
 
 export async function getAnnualFinanceSummary(request, env, cors) {
@@ -316,9 +324,9 @@ export async function getAnnualFinanceSummary(request, env, cors) {
     status: 'ok',
     channel,
     tax_policy: taxPolicy,
-    summary: summaryFor(rows, channel, taxPolicy),
-    marketplace_summary: summaryFor(marketplaceRows, 'marketplace', taxPolicy),
-    off_market_summary: summaryFor(offMarketRows, 'off_market', taxPolicy),
+    summary: summarizeAnnualRows(rows, channel, taxPolicy),
+    marketplace_summary: summarizeAnnualRows(marketplaceRows, 'marketplace', taxPolicy),
+    off_market_summary: summarizeAnnualRows(offMarketRows, 'off_market', taxPolicy),
     rows
   }, { headers: { ...cors, 'Cache-Control': 'no-store' } })
 }

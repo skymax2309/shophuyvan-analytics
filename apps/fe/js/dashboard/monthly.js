@@ -64,6 +64,17 @@ function monthlyCard(label, value, detail, tone = '') {
   return `<div class="monthly-kpi-card ${tone}"><span>${monthlyEscape(label)}</span><strong>${monthlyEscape(value)}</strong><small>${monthlyEscape(detail)}</small></div>`
 }
 
+function monthlyCoverageDetail(summary, key, fallback) {
+  const coverage = summary?.coverage?.[key]
+  if (coverage?.status === 'partial') {
+    return `Đã cộng ${Number(coverage.observed || 0)}/${Number(coverage.total || 0)} báo cáo đã tải`
+  }
+  if (coverage?.status === 'none' && Number(coverage.total || 0) > 0) {
+    return `Chưa đọc được số từ ${Number(coverage.total)} báo cáo đã tải`
+  }
+  return fallback
+}
+
 function renderMonthlyKpis(container, result, year) {
   const summary = result.summary || {}
   const channelLabel = {
@@ -74,15 +85,17 @@ function renderMonthlyKpis(container, result, year) {
   const shops = selectedShopCount()
   const marketplaceSummary = result.marketplace_summary || {}
   const hasExpenseGap = summary.cogs === null || summary.ads === null || summary.operationCost === null
-  const revenueDetail = result.channel === 'all_channels'
+  const defaultRevenueDetail = result.channel === 'all_channels'
     ? `${year} · Đã gồm Bán Ngoài Sàn`
     : `${year} · ${shops ? `Đã chọn ${shops} shop` : 'Tất cả shop'}`
+  const payoutSummary = result.channel === 'all_channels' ? marketplaceSummary : summary
+  const revenueDetail = monthlyCoverageDetail(summary, 'revenue', defaultRevenueDetail)
   container.innerHTML = `<div class="monthly-kpi-grid">
     ${monthlyCard(channelLabel, monthlyMoney(summary.revenue), revenueDetail, 'blue')}
-    ${monthlyCard('Tiền sàn thanh toán', monthlyMoney(result.channel === 'all_channels' ? marketplaceSummary.payout : summary.payout), 'Theo file đối soát sàn', 'green')}
-    ${monthlyCard('Khấu trừ sàn', monthlyMoney(result.channel === 'all_channels' ? marketplaceSummary.marketplaceFee : summary.marketplaceFee), 'Không gộp voucher shop hay ADS', 'orange')}
-    ${monthlyCard('Chi phí ADS', monthlyMoney(result.channel === 'all_channels' ? marketplaceSummary.ads : summary.ads), 'Thực tế; thiếu dữ liệu: ước tính 10%', 'red')}
-    ${monthlyCard('Hoàn / refund', monthlyMoney(result.channel === 'all_channels' ? marketplaceSummary.refund : summary.refund), 'Shopee: doanh thu = gross − refund', 'amber')}
+    ${monthlyCard('Tiền sàn thanh toán', monthlyMoney(payoutSummary.payout), monthlyCoverageDetail(payoutSummary, 'payout', 'Theo file đối soát sàn'), 'green')}
+    ${monthlyCard('Khấu trừ sàn', monthlyMoney(payoutSummary.marketplaceFee), monthlyCoverageDetail(payoutSummary, 'marketplaceFee', 'Không gộp voucher shop hay ADS'), 'orange')}
+    ${monthlyCard('Chi phí ADS', monthlyMoney(payoutSummary.ads), monthlyCoverageDetail(payoutSummary, 'ads', 'Thực tế; thiếu dữ liệu: ước tính 10%'), 'red')}
+    ${monthlyCard('Hoàn / refund', monthlyMoney(payoutSummary.refund), monthlyCoverageDetail(payoutSummary, 'refund', 'Shopee: doanh thu = gross − refund'), 'amber')}
     ${monthlyCard('Giá vốn · vận hành · thuế', `${monthlyShort(summary.cogs)} · ${monthlyShort(summary.operationCost)} · ${monthlyShort(summary.tax)}`, hasExpenseGap ? 'Thiếu dữ liệu chi phí trong kỳ đã chọn' : 'Vốn, ADS và vận hành theo dữ liệu đã chốt', 'slate')}
     ${monthlyCard('Lãi bỏ túi năm', monthlyMoney(summary.netProfit), summary.netProfit === null ? 'Chờ đủ nguồn giá vốn và vận hành' : 'Theo số liệu đã chốt', summary.netProfit !== null && summary.netProfit >= 0 ? 'green' : 'red')}
   </div>`
@@ -148,17 +161,22 @@ function renderMonthlyCharts(rows) {
   const byMonth = new Map()
   for (const row of rows) {
     if (!row.month) continue
-    const group = byMonth.get(row.month) || { revenue: 0, deduction: 0, payout: 0, netProfit: 0, hasNetProfit: false, hasAdsGap: false }
-    group.revenue += Number(row.revenue || 0)
-    group.deduction += Number(row.marketplaceFee || 0)
+    const group = byMonth.get(row.month) || { revenue: 0, deduction: 0, payout: 0, netProfit: 0, hasNetProfit: false, hasRevenueGap: false, hasFeeGap: false, hasAdsGap: false, hasPayoutGap: false }
+    if (row.revenue === null || row.revenue === undefined) group.hasRevenueGap = true
+    else group.revenue += Number(row.revenue)
+    if (row.marketplaceFee === null || row.marketplaceFee === undefined) group.hasFeeGap = true
+    else group.deduction += Number(row.marketplaceFee)
     if (row.ads === null || row.ads === undefined) group.hasAdsGap = true
     else group.deduction += Number(row.ads)
-    group.payout += Number(row.payout || 0)
+    if (row.payout === null || row.payout === undefined) group.hasPayoutGap = true
+    else group.payout += Number(row.payout)
     if (row.netProfit !== null && row.netProfit !== undefined) { group.netProfit += Number(row.netProfit); group.hasNetProfit = true }
     byMonth.set(row.month, group)
   }
   for (const group of byMonth.values()) {
-    if (group.hasAdsGap) group.deduction = null
+    if (group.hasRevenueGap) group.revenue = null
+    if (group.hasFeeGap || group.hasAdsGap) group.deduction = null
+    if (group.hasPayoutGap) group.payout = null
   }
   const months = [...byMonth.keys()].sort()
   if (typeof makeChart !== 'function') return

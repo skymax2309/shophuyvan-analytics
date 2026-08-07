@@ -15,6 +15,7 @@ import {
 } from '../../core/operations/report-storage-core.js'
 import { listReportLaneCapabilities } from '../../core/operations/report-lane-capability-core.js'
 import { getReportDataLane, rowsToCsv } from '../../core/operations/report-data-lane-core.js'
+import { normalizeShopeeIncomeReport } from '../../handlers/shopee-income-report.js'
 
 const REPORT_BACKFILL_TASKS = ['doanh_thu', 'hoa_don', 'don_hang']
 
@@ -333,6 +334,8 @@ async function uploadReport(request, env, cors) {
   const platform = formData.get('platform') || 'unknown'
   const shop = formData.get('shop') || ''
   const reportType = formData.get('report_type') || 'income'
+  const platformKey = reportCleanText(platform).toLowerCase()
+  const reportTypeKey = reportCleanText(reportType).toLowerCase()
 
   if (!file) {
     return Response.json({ error: 'Thiếu file' }, { status: 400, headers: cors })
@@ -345,8 +348,18 @@ async function uploadReport(request, env, cors) {
   const ext = fileName.split('.').pop().toLowerCase()
   const parsedJson = formData.get('parsed_json')
 
-  if (parsedJson && platform === 'tiktok' && ext !== 'pdf') {
-    parsed = parseTiktokReport(JSON.parse(parsedJson))
+  if (parsedJson && platformKey === 'tiktok' && ext !== 'pdf') {
+    try {
+      parsed = parseTiktokReport(JSON.parse(parsedJson))
+    } catch (error) {
+      return Response.json({ status: 'error', error: 'parsed_json_invalid', message: String(error?.message || error) }, { status: 422, headers: cors })
+    }
+  } else if (parsedJson && platformKey === 'shopee' && reportTypeKey === 'income' && ext !== 'pdf') {
+    try {
+      parsed = normalizeShopeeIncomeReport(JSON.parse(parsedJson))
+    } catch (error) {
+      return Response.json({ status: 'error', error: 'shopee_income_parser_invalid', message: String(error?.message || error) }, { status: 422, headers: cors })
+    }
   } else if (ext === 'pdf') {
     const clientText = formData.get('pdf_text') || ''
     const text = clientText.length > 50 ? clientText : await extractPdfText(bytes)
@@ -365,6 +378,14 @@ async function uploadReport(request, env, cors) {
         message: 'Chưa nhận diện được mẫu PDF; báo cáo chưa được lưu.'
       }, { status: 422, headers: cors })
     }
+  }
+
+  if (reportTypeKey === 'income' && !Object.keys(parsed).length) {
+    return Response.json({
+      status: 'error',
+      error: 'income_parser_not_matched',
+      message: 'Chưa đọc được số liệu bắt buộc của báo cáo doanh thu; file chưa được lưu.'
+    }, { status: 422, headers: cors })
   }
 
   const reportMonth = formData.get('report_month_override')
