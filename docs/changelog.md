@@ -1,5 +1,12 @@
 # ShopHuyVan Changelog
 
+## 2026-08-09 - Annual Finance duplicate income rows fixed
+
+- Fixed the Finance Core read-model so one normalized shop/month scope contributes only one annual income row. The official Shopee monthly PDF is canonical over the secondary XLSX; all source files remain stored in D1/R2.
+- Production proof found 45 raw 2026 income rows but only 42 unique shop/month scopes. The three July XLSX duplicates had inflated Shopee July revenue by 84,536,977 VND. The live annual screen now renders 42 rows, exactly six July shops, and no repeated Shopee shop.
+- Deployed `huyvan-worker-api` version `46c42ac0-927a-46fc-8ec3-a140ac7d8b59`. Focused annual tests, the full Worker suite, UI guard, deploy dry-run, D1 readback and authenticated browser readback passed. Tablet/mobile had no document-level overflow; the existing desktop chart-width overflow remains a separate UI follow-up.
+- Claude review was blocked because every account currently marked usable by ImageFlow redirected to login/logout after live restore. All exact runtimes were closed and no fallback provider was substituted.
+
 ## 2026-08-07 - Annual Finance totals restored
 
 - Added a Shopee income-workbook parser for direct XLSX and Seller Center ZIP bundles. Report upload now validates normalized income fields and refuses to save a new empty Finance row.

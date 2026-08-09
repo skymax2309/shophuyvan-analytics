@@ -1,11 +1,22 @@
 # PROJECT CURRENT STATE
 
-Cap nhat: `2026-08-07`
+Cap nhat: `2026-08-09`
 
 File nay chi giu trang thai dang song. Lich su chi tiet nam trong
 `docs/changelog.md` va `docs/handoff/`.
 
 ## 1. Current Checkpoint
+
+### 2026-08-09 - Annual Finance de-duplicates Shopee income sources per shop/month
+
+- Owner: Finance Core read-model. Root cause was confirmed in production D1: July contained the old normalized XLSX rows `1035-1037` plus the official Shopee PDF rows `1082`, `1080`, and `1081` for the same three shop/month scopes. The annual reducer treated all six files as independent revenue rows, so Shopee July was inflated by `84,536,977` VND and the UI showed duplicate shop rows.
+- `selectCanonicalAnnualReportRows` now selects exactly one income source for each normalized `report_month + platform + shop` before loading expense scopes or calculating totals. For Shopee, the official monthly PDF outranks the secondary workbook; completeness and row ID are deterministic tie-breakers. The XLSX and PDF files remain intact in D1/R2 as evidence, so this fix does not delete, rewrite, or hide report storage.
+- Production D1 currently has `45` raw 2026 income rows but `42` canonical shop/month scopes. Authenticated production UI readback now has `42` annual rows and exactly six July rows. July Shopee shows one row each: `chihuy1984` revenue `37,513,343`, `chihuy2309` `29,470,320`, `khogiadungcona` `3,060,864`, and `phambich2312` `19,344,620` VND.
+- Production Worker `huyvan-worker-api` version `46c42ac0-927a-46fc-8ec3-a140ac7d8b59` is live. The 2026 marketplace summary rendered revenue `1,161,589,659`, payout `852,872,831`, marketplace deductions `246,980,614`, refund `30,796,600`, ADS `105,295,207`, and net profit `240,269,307` VND with no browser console errors.
+- Gates passed: TDD regression for canonical report selection and exact non-duplicated total, annual Finance expense/coverage/UI contracts, full Worker test suite, root UI guard, Worker deploy dry-run, syntax, diff whitespace and production D1/UI readbacks.
+- Responsive readback: tablet `820x1180` and mobile `390x844` retained six July rows with no document-level horizontal overflow. Desktop `1366x900` retained correct rows and no console error, but an existing chart/page width lane still reports document width `1943px`; this layout follow-up is open and was not patched in this Finance-only release.
+- Claude review status: `claude_runtime_blocked`. Every ImageFlow account currently marked usable (`account_33` through `account_40`) was restored and inspected live but redirected to `/login` or `/logout`; each exact runtime was closed. No Gemini fallback was used and no Claude response was claimed.
+- Endpoint status: no marketplace endpoint, permission, token scope, browser fallback or live-write action changed. API shops and non-API shops keep their existing import ownership; only the shared Finance Core read-model changed.
 
 ### 2026-08-07 - Shopee July income PDFs restored to local archive and R2
 

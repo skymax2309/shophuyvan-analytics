@@ -30,6 +30,52 @@ function expenseScopeKey(month, platform, shop) {
   return [clean(month), clean(platform).toLowerCase(), clean(shop).toLowerCase()].join('|')
 }
 
+function annualReportSourcePriority(row) {
+  const platform = clean(row?.platform).toLowerCase()
+  const fileName = clean(row?.file_name).toLowerCase()
+  if (platform === 'shopee' && fileName.endsWith('.pdf')) return 2
+  return 1
+}
+
+function annualReportCompleteness(row) {
+  return ['gross_revenue', 'refund_amount', 'total_payout', 'fee_total']
+    .filter(key => numberOrNull(row?.[key]) !== null)
+    .length
+}
+
+function canonicalAnnualReportRank(row) {
+  return [
+    annualReportSourcePriority(row),
+    annualReportCompleteness(row),
+    Number(row?.id || 0)
+  ]
+}
+
+function hasHigherAnnualReportRank(candidate, current) {
+  const candidateRank = canonicalAnnualReportRank(candidate)
+  const currentRank = canonicalAnnualReportRank(current)
+  for (let index = 0; index < candidateRank.length; index += 1) {
+    if (candidateRank[index] === currentRank[index]) continue
+    return candidateRank[index] > currentRank[index]
+  }
+  return false
+}
+
+export function selectCanonicalAnnualReportRows(reportRows = []) {
+  const selected = new Map()
+  for (const [index, row] of (reportRows || []).entries()) {
+    const month = clean(row?.report_month)
+    const platform = clean(row?.platform).toLowerCase()
+    const shop = clean(row?.shop).toLowerCase()
+    const scope = month && platform && shop
+      ? expenseScopeKey(month, platform, shop)
+      : `incomplete|${Number(row?.id || 0)}|${index}`
+    const current = selected.get(scope)
+    if (!current || hasHigherAnnualReportRank(row, current)) selected.set(scope, row)
+  }
+  return [...selected.values()]
+}
+
 function observedExpense(row, valueKey, missingKey = '') {
   if (!row || Number(row.order_count || 0) <= 0) return null
   if (missingKey && Number(row[missingKey] || 0) > 0) return null
@@ -295,13 +341,13 @@ export async function getAnnualFinanceSummary(request, env, cors) {
     const params = []
     const where = reportFilterSql(url, params)
     const result = await env.DB.prepare(`
-      SELECT report_month, platform, shop, gross_revenue, refund_amount, total_payout,
-             fee_total, fee_ads, tax_total
+      SELECT id, report_month, platform, shop, file_name, gross_revenue, refund_amount,
+             total_payout, fee_total, fee_ads, tax_total
       FROM platform_reports
       WHERE ${where}
       ORDER BY report_month, platform, shop, id
     `).bind(...params).all()
-    const reports = result.results || []
+    const reports = selectCanonicalAnnualReportRows(result.results || [])
     const [expenses, adsFallbackRates] = await Promise.all([
       loadAnnualMarketplaceExpenseRows(env, url, reports),
       loadAnnualAdsFallbackRates(env)

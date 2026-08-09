@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import {
   calculateMarketplaceReportRevenue,
+  selectCanonicalAnnualReportRows,
   summarizeAnnualRows
 } from '../apps/worker-api/src/core/finance/annual-summary-core.js'
 
@@ -61,5 +62,55 @@ for (const [gross_revenue, refund_amount, expected] of shopeeGolden) {
     'Shopee gross minus refund must match the Summary workbook revenue'
   )
 }
+
+const canonicalReports = selectCanonicalAnnualReportRows([
+  {
+    id: 1035,
+    report_month: '2026-07',
+    platform: 'shopee',
+    shop: 'chihuy1984',
+    file_name: 'shopee_chihuy1984_doanhthu_202607.xlsx',
+    content_type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+    storage_status: 'ready',
+    gross_revenue: 37432619,
+    refund_amount: 670000,
+    total_payout: 26506352,
+    fee_total: 9704827
+  },
+  {
+    id: 1082,
+    report_month: '2026-07',
+    platform: 'Shopee',
+    shop: 'CHIHUY1984',
+    file_name: 'monthly_report_20260701.pdf',
+    content_type: 'application/pdf',
+    storage_status: 'ready',
+    gross_revenue: 38183343,
+    refund_amount: 670000,
+    total_payout: 26506352,
+    fee_total: 7452919
+  },
+  {
+    id: 1083,
+    report_month: '2026-07',
+    platform: 'shopee',
+    shop: 'chihuy2309',
+    file_name: 'monthly_report_20260701.pdf',
+    content_type: 'application/pdf',
+    storage_status: 'ready',
+    gross_revenue: 30287320,
+    refund_amount: 817000,
+    total_payout: 20312317,
+    fee_total: 6226003
+  }
+])
+assert.equal(canonicalReports.length, 2, 'Annual Finance must expose one canonical report per month/platform/shop')
+assert.equal(canonicalReports[0].id, 1082, 'Shopee original monthly PDF must replace the secondary workbook in the annual read-model')
+assert.equal(canonicalReports[1].id, 1083, 'A distinct shop in the same month must remain visible')
+assert.equal(
+  canonicalReports.reduce((sum, row) => sum + calculateMarketplaceReportRevenue(row), 0),
+  66983663,
+  'Annual revenue must not add the secondary workbook on top of the official PDF'
+)
 
 console.log('annual finance summary coverage regression passed')
