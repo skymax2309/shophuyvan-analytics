@@ -1,5 +1,12 @@
 # ShopHuyVan Changelog
 
+## 2026-08-09 - Annual Finance desktop overflow contained
+
+- Fixed the operator UI width leak without changing Finance Core or annual data: desktop chart grids now use zero-minimum fractional tracks and chart canvases cannot exceed their cards. The wide annual detail table keeps its intended internal horizontal scroll.
+- Claude reviewed the actual production screenshot and source bundle through visible account `account_1` / CDP `9501` and returned `PASS TO IMPLEMENT`. Evidence is under `E:\shophuyvan-runtime\claude-review\20260809-profit-dashboard-overflow\`; the exact runtime was closed afterward.
+- Deployed static Worker version `6ee7e314-b1e0-4b92-8262-245ac43afa0f`. Production asset readback confirmed the new cache keys and CSS rules. Focused TDD, UI guard, root tests, syntax, encoding, size and ECC hooks passed.
+- Authenticated mobile/tablet/desktop visual verification is still open because the controllable browser redirects to login and the user's signed-in Chrome connector has no native host. No marketplace endpoint, permission, token, fallback or live-write changed.
+
 ## 2026-08-09 - Annual Finance duplicate income rows fixed
 
 - Fixed the Finance Core read-model so one normalized shop/month scope contributes only one annual income row. The official Shopee monthly PDF is canonical over the secondary XLSX; all source files remain stored in D1/R2.

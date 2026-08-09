@@ -7,6 +7,17 @@ File nay chi giu trang thai dang song. Lich su chi tiet nam trong
 
 ## 1. Current Checkpoint
 
+### 2026-08-09 - Annual Finance desktop overflow contained at the chart grid
+
+- Owner: operator UI only. Finance Core rows, annual totals, canonical report selection, marketplace endpoint ownership and D1/R2 data were not changed.
+- Claude reviewed the actual production screenshot and source bundle through the canonical visible ImageFlow runtime. It confirmed that desktop `.col2` / `.col3` tracks used intrinsic `1fr` minimums and the chart canvases lacked a hard width boundary, allowing chart min-content to widen the whole document. Verdict: `PASS TO IMPLEMENT`.
+- The desktop chart grids now use `minmax(0, 1fr)` and dashboard canvases use `display: block; max-width: 100%`. The `1480px` annual detail table remains unchanged inside its existing `overflow-x: auto` wrapper, so only that table owns horizontal scrolling.
+- Static Worker version `6ee7e314-b1e0-4b92-8262-245ac43afa0f` is live. Production readback returned HTTP 200 for the page and both cache-busted CSS assets; the served CSS contains the new grid and canvas containment rules.
+- Gates passed: focused TDD regression, root UI design-system guard, root `npm test`, syntax, diff whitespace, UTF-8/mojibake scope, file-size limits and ECC `before-edit` / `after-edit` / `before-final` hooks.
+- Authenticated visual verification at `390x844`, `820x1180`, and `1366x900` remains open in this Codex task: the controllable browser has no ShopHuyVan login session and redirects to `/pages/login`, while the user's signed-in Chrome connector is unavailable because its native host is not installed. Source tests and production asset readback are not recorded as a visual breakpoint pass.
+- Claude evidence: route `POST http://127.0.0.1:7096/api/open-provider-runtime`, account `account_1`, CDP `9501`, bundle `E:\shophuyvan-runtime\claude-review\20260809-profit-dashboard-overflow\profit-dashboard-annual-overflow-review.txt`, production screenshot `E:\shophuyvan-runtime\claude-review\20260809-profit-dashboard-overflow\production-overflow-reference.png`, response `E:\shophuyvan-runtime\claude-review\20260809-profit-dashboard-overflow\claude-response-account1.md`. The exact runtime was closed after capture.
+- Endpoint status: no marketplace endpoint was checked or invoked, no API permission/token scope changed, and no Seller Center fallback or live-write action was used.
+
 ### 2026-08-09 - Annual Finance de-duplicates Shopee income sources per shop/month
 
 - Owner: Finance Core read-model. Root cause was confirmed in production D1: July contained the old normalized XLSX rows `1035-1037` plus the official Shopee PDF rows `1082`, `1080`, and `1081` for the same three shop/month scopes. The annual reducer treated all six files as independent revenue rows, so Shopee July was inflated by `84,536,977` VND and the UI showed duplicate shop rows.
