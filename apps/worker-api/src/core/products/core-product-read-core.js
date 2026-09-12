@@ -8,6 +8,12 @@ function lowerCoreText(value) {
   return cleanCoreText(value).toLowerCase()
 }
 
+// Schema is immutable for the lifetime of one Worker isolate. Cache metadata probes
+// so chat/product reads do not hit sqlite_master + PRAGMA on every lookup.
+const TABLE_METADATA_CACHE_TTL_MS = 5 * 60 * 1000
+const tableExistsCache = new Map()
+const tableColumnSetCache = new Map()
+
 function numberCoreValue(value) {
   const number = Number(value)
   return Number.isFinite(number) ? number : 0
@@ -45,19 +51,27 @@ function parseCoreArray(value) {
 }
 
 async function tableExists(env, tableName) {
+  const cached = tableExistsCache.get(tableName)
+  if (cached && Date.now() - cached.at < TABLE_METADATA_CACHE_TTL_MS) return cached.value
   const row = await env.DB.prepare(`
     SELECT name
     FROM sqlite_master
     WHERE type = 'table' AND name = ?
     LIMIT 1
   `).bind(tableName).first()
-  return Boolean(row?.name)
+  const exists = Boolean(row?.name)
+  tableExistsCache.set(tableName, { at: Date.now(), value: exists })
+  return exists
 }
 
 async function tableColumnSet(env, tableName) {
+  const cached = tableColumnSetCache.get(tableName)
+  if (cached && Date.now() - cached.at < TABLE_METADATA_CACHE_TTL_MS) return cached.columns
   if (!await tableExists(env, tableName)) return new Set()
   const { results } = await env.DB.prepare(`PRAGMA table_info(${tableName})`).all()
-  return new Set((results || []).map(row => cleanCoreText(row.name)))
+  const columns = new Set((results || []).map(row => cleanCoreText(row.name)))
+  tableColumnSetCache.set(tableName, { at: Date.now(), columns })
+  return columns
 }
 
 function sourceBadge(source, confidence = '') {
@@ -263,15 +277,22 @@ function appendProductSearchQueryWhere(conds, params, query, fields) {
   conds.push(`(${groups.join(' OR ')})`)
 }
 
-function productVariationScopeSql(platform, shopTerms, alias = 'v') {
+function appendProductExactQueryWhere(conds, params, query, fields) {
+  const needle = cleanCoreText(query)
+  if (!needle || !fields.length) return
+  conds.push(`(${fields.map(field => `${field} = ?`).join(' OR ')})`)
+  params.push(...fields.map(() => needle))
+}
+
+function productVariationScopeSql(platform, shopTerms, alias = 'v', exact = false) {
   const conds = []
   const params = []
   if (platform) {
-    conds.push(`LOWER(COALESCE(${alias}.platform, '')) = ?`)
+    conds.push(exact ? `${alias}.platform = ?` : `LOWER(COALESCE(${alias}.platform, '')) = ?`)
     params.push(platform)
   }
   if (shopTerms.length) {
-    conds.push(`COALESCE(${alias}.shop, '') IN (${shopTerms.map(() => '?').join(',')})`)
+    conds.push(exact ? `${alias}.shop IN (${shopTerms.map(() => '?').join(',')})` : `COALESCE(${alias}.shop, '') IN (${shopTerms.map(() => '?').join(',')})`)
     params.push(...shopTerms)
   }
   return { conds, params }
@@ -291,14 +312,22 @@ async function searchProductMasterRows(env, options = {}) {
   const productUpdatedAtSql = productColumns.has('updated_at') ? 'p.updated_at' : `''`
   const platform = lowerCoreText(options.platform)
   const shopTerms = options.shopTerms || []
+  const exact = options.exact === true
   const limit = Math.min(Math.max(Number(options.limit || 30) || 30, 1), 80)
-  const scope = hasVariations ? productVariationScopeSql(platform, shopTerms, 'v') : { conds: [], params: [] }
+  const scope = hasVariations ? productVariationScopeSql(platform, shopTerms, 'v', exact) : { conds: [], params: [] }
   const joinConds = ['v.internal_sku = p.sku', ...scope.conds]
   const where = []
   const params = [...scope.params]
-  const searchFields = existingProductFields(productColumns, ['p.sku', 'p.product_name', 'p.description'])
-  if (hasVariations) searchFields.push('v.platform_sku', 'v.product_name', 'v.variation_name', 'v.platform_item_id')
-  appendProductSearchQueryWhere(where, params, options.query, searchFields)
+  const searchFields = exact
+    ? ['p.sku']
+    : existingProductFields(productColumns, ['p.sku', 'p.product_name', 'p.description'])
+  if (hasVariations) {
+    searchFields.push(...(exact
+      ? ['v.platform_sku', 'v.internal_sku', 'v.platform_item_id', 'v.model_id']
+      : ['v.platform_sku', 'v.product_name', 'v.variation_name', 'v.platform_item_id']))
+  }
+  if (exact) appendProductExactQueryWhere(where, params, options.query, searchFields)
+  else appendProductSearchQueryWhere(where, params, options.query, searchFields)
   if (!where.length) return []
   if (!hasVariations) {
     const { results } = await env.DB.prepare(`
@@ -367,11 +396,18 @@ async function searchVariationRows(env, options = {}) {
   const productUpdatedAtSql = productColumns.has('updated_at') ? 'p.updated_at' : `''`
   const platform = lowerCoreText(options.platform)
   const shopTerms = options.shopTerms || []
+  const exact = options.exact === true
   const limit = Math.min(Math.max(Number(options.limit || 30) || 30, 1), 80)
-  const scope = productVariationScopeSql(platform, shopTerms, 'v')
+  const scope = productVariationScopeSql(platform, shopTerms, 'v', exact)
   const where = [...scope.conds]
   const params = [...scope.params]
-  appendProductSearchQueryWhere(where, params, options.query, [
+  if (exact) appendProductExactQueryWhere(where, params, options.query, [
+    'v.internal_sku',
+    'v.platform_sku',
+    'v.platform_item_id',
+    'v.model_id'
+  ])
+  else appendProductSearchQueryWhere(where, params, options.query, [
     'v.internal_sku',
     'v.platform_sku',
     'v.product_name',
@@ -415,19 +451,26 @@ async function searchKnowledgeRows(env, options = {}) {
   if (!await tableExists(env, 'marketplace_product_knowledge')) return []
   const platform = lowerCoreText(options.platform)
   const shopTerms = options.shopTerms || []
+  const exact = options.exact === true
   const limit = Math.min(Math.max(Number(options.limit || 30) || 30, 1), 80)
   const where = []
   const params = []
   if (platform) {
-    where.push('LOWER(COALESCE(platform, \'\')) = ?')
+    where.push(exact ? 'platform = ?' : 'LOWER(COALESCE(platform, \'\')) = ?')
     params.push(platform)
   }
   if (shopTerms.length) {
     const placeholders = shopTerms.map(() => '?').join(',')
-    where.push(`(COALESCE(shop, '') IN (${placeholders}) OR COALESCE(shop_id, '') IN (${placeholders}))`)
+    where.push(exact
+      ? `(shop IN (${placeholders}) OR shop_id IN (${placeholders}))`
+      : `(COALESCE(shop, '') IN (${placeholders}) OR COALESCE(shop_id, '') IN (${placeholders}))`)
     params.push(...shopTerms, ...shopTerms)
   }
-  appendProductSearchQueryWhere(where, params, options.query, [
+  if (exact) appendProductExactQueryWhere(where, params, options.query, [
+    'item_sku',
+    'platform_item_id'
+  ])
+  else appendProductSearchQueryWhere(where, params, options.query, [
     'product_name',
     'item_sku',
     'platform_item_id',
@@ -461,11 +504,19 @@ export async function searchCoreProducts(env, options = {}) {
   const platform = lowerCoreText(options.platform || 'shopee')
   const shopTerms = await productSearchShopTerms(env, platform, options.shop_id || options.shop)
   const limit = Math.min(Math.max(Number(options.limit || 30) || 30, 1), 80)
-  const rows = [
-    ...await searchProductMasterRows(env, { query, platform, shopTerms, limit }),
-    ...await searchVariationRows(env, { query, platform, shopTerms, limit }),
-    ...await searchKnowledgeRows(env, { query, platform, shopTerms, limit })
-  ]
+  const exact = options.exact === true || lowerCoreText(options.match || options.mode) === 'exact'
+  let rows = []
+  if (exact) {
+    rows = await searchProductMasterRows(env, { query, platform, shopTerms, limit, exact: true })
+    if (!rows.length) rows = await searchVariationRows(env, { query, platform, shopTerms, limit, exact: true })
+    if (!rows.length) rows = await searchKnowledgeRows(env, { query, platform, shopTerms, limit, exact: true })
+  } else {
+    rows = [
+      ...await searchProductMasterRows(env, { query, platform, shopTerms, limit }),
+      ...await searchVariationRows(env, { query, platform, shopTerms, limit }),
+      ...await searchKnowledgeRows(env, { query, platform, shopTerms, limit })
+    ]
+  }
   const deduped = new Map()
   for (const product of rows) {
     const key = productSearchKey(product)
@@ -478,7 +529,8 @@ export async function searchCoreProducts(env, options = {}) {
     matched_products: products.length,
     match_state: products.length ? 'matched_product_core' : 'no_product_match',
     source: 'Product Master Core + Product Knowledge Core',
+    match_mode: exact ? 'exact' : 'fuzzy',
     shop_terms: shopTerms,
-    search_needles: productSearchNeedles(query)
+    search_needles: exact ? [query] : productSearchNeedles(query)
   }
 }

@@ -1,8 +1,8 @@
 $ErrorActionPreference = "Stop"
 
 $repoRoot = Split-Path -Parent $PSScriptRoot
-$pythonRoot = if ($env:SHOPHUYVAN_PYTHON_AUTOMATION_DIR) { $env:SHOPHUYVAN_PYTHON_AUTOMATION_DIR } else { "E:\shophuyvan-python-automation" }
-$runtimeRoot = if ($env:SHOPHUYVAN_RUNTIME_DIR) { $env:SHOPHUYVAN_RUNTIME_DIR } else { "E:\shophuyvan-runtime" }
+$pythonRoot = if ($env:SHOPHUYVAN_PYTHON_AUTOMATION_DIR) { $env:SHOPHUYVAN_PYTHON_AUTOMATION_DIR } else { "E:\ShopHuyVan\python-automation" }
+$runtimeRoot = if ($env:SHOPHUYVAN_RUNTIME_DIR) { $env:SHOPHUYVAN_RUNTIME_DIR } else { "E:\ShopHuyVan\runtime" }
 $helperScript = Join-Path $pythonRoot "oms_python\features\local_helper\server.py"
 $radarScript = Join-Path $pythonRoot "oms_python\features\radar\start_autostart.py"
 $radarDir = Split-Path -Parent $radarScript

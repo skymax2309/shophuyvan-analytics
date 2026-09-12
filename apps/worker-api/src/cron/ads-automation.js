@@ -149,8 +149,11 @@ export async function loadEnabledAdsAutomationSettings(env, options = {}) {
 
 async function loadCampaignRows(env, settings = {}) {
   const shop = cleanText(settings.shop_key)
-  const conds = []
-  const params = []
+  const recentCutoff = new Date(Date.now() + 7 * 60 * 60 * 1000 - 6 * 86400 * 1000)
+    .toISOString()
+    .slice(0, 10)
+  const conds = ['snapshot_date >= ?']
+  const params = [recentCutoff]
   if (shop) {
     conds.push('LOWER(shop) = LOWER(?)')
     params.push(shop)
@@ -165,7 +168,7 @@ async function loadCampaignRows(env, settings = {}) {
            SUM(revenue) AS revenue,
            AVG(roas) AS roas,
            AVG(acos) AS acos
-    FROM marketplace_ads_campaign_snapshots
+    FROM marketplace_ads_campaign_snapshots INDEXED BY idx_ads_campaign_snapshots_retention
     ${where}
     GROUP BY platform, shop, campaign_id, COALESCE(product_sku, '')
     ORDER BY spend DESC, last_synced_at DESC
@@ -314,7 +317,6 @@ export async function runAdsAutomationForSettings(env, settings = {}, options = 
 }
 
 export async function runAdsAutomationCron(env, options = {}) {
-  await ensureAdsAutomationSchema(env)
   const settingsRows = await loadEnabledAdsAutomationSettings(env)
   const summary = {
     started_at: nowText(),

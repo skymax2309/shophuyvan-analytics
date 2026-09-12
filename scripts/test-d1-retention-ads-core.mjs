@@ -1,6 +1,22 @@
 import assert from 'node:assert/strict'
+import { readFileSync } from 'node:fs'
 import { runD1RetentionMaintenance } from '../apps/worker-api/src/core/operations/d1-retention-core.js'
 import { writeJson } from './test-output.mjs'
+
+const retentionSource = readFileSync('apps/worker-api/src/core/operations/d1-retention-ads-core.js', 'utf8')
+const metricsSource = readFileSync('apps/worker-api/src/routes/ads/dashboard-metrics.js', 'utf8')
+const retentionMigration = readFileSync('scripts/d1-maintenance/sql/20260906_ads_retention_raw_payload_index.sql', 'utf8')
+const campaignCompactionStart = retentionSource.indexOf('export async function compactHistoricalAdsRawData')
+const hourlyCompactionStart = retentionSource.indexOf('export async function compactHistoricalAdsHourlyRawData')
+assert.ok(campaignCompactionStart >= 0 && hourlyCompactionStart > campaignCompactionStart)
+const campaignCompactionSource = retentionSource.slice(campaignCompactionStart, hourlyCompactionStart)
+assert.match(campaignCompactionSource, /AND raw_data <> ''\s+AND raw_data <> '\{\}'/)
+assert.doesNotMatch(campaignCompactionSource, /COALESCE\(raw_data, ''\) NOT IN/)
+assert.match(metricsSource, /CREATE INDEX IF NOT EXISTS idx_ads_campaign_snapshots_raw_retention/)
+assert.match(metricsSource, /WHERE raw_data <> '' AND raw_data <> '\{\}'/)
+assert.match(retentionMigration, /idx_ads_campaign_snapshots_raw_retention/)
+assert.match(retentionMigration, /ON marketplace_ads_campaign_snapshots\(snapshot_date, id\)/)
+assert.match(retentionMigration, /WHERE raw_data <> '' AND raw_data <> '\{\}'/)
 
 function buildRows() {
   return {
@@ -136,20 +152,30 @@ function createMockEnv() {
             return { success: true }
           }
           if (normalized.startsWith('UPDATE marketplace_ads_campaign_snapshots')) {
-            const ids = new Set(params.map(Number))
+            const id = Number(params[0])
+            const expectedRaw = String(params[1] ?? '')
+            let changes = 0
             for (const row of state.campaignRows) {
-              if (ids.has(row.id)) row.raw_data = '{}'
+              if (row.id === id && row.raw_data === expectedRaw) {
+                row.raw_data = '{}'
+                changes += 1
+              }
             }
             state.events.push('campaign_compact')
-            return { success: true }
+            return { success: true, meta: { changes } }
           }
           if (normalized.startsWith('UPDATE marketplace_ads_hourly_snapshots')) {
-            const ids = new Set(params.map(Number))
+            const id = Number(params[0])
+            const expectedRaw = String(params[1] ?? '')
+            let changes = 0
             for (const row of state.hourlyRows) {
-              if (ids.has(row.id)) row.raw_data = '{}'
+              if (row.id === id && row.raw_data === expectedRaw) {
+                row.raw_data = '{}'
+                changes += 1
+              }
             }
             state.events.push('hourly_compact')
-            return { success: true }
+            return { success: true, meta: { changes } }
           }
           throw new Error(`Unexpected run query: ${normalized}`)
         }
@@ -157,10 +183,21 @@ function createMockEnv() {
     }
   }
 
+  DB.batch = async statements => {
+    const results = []
+    for (const statement of statements) results.push(await statement.run())
+    return results
+  }
+
   const STORAGE = {
     async put(key, payload) {
       state.r2Objects.set(key, payload)
       state.events.push('archive')
+    },
+    async get(key) {
+      const payload = state.r2Objects.get(key)
+      if (payload == null) return null
+      return { text: async () => payload }
     }
   }
 

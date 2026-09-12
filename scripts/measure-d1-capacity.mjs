@@ -9,7 +9,7 @@ const REPO_ROOT = resolve(SCRIPT_DIR, '..')
 const DEFAULT_PROFILE = 'DuAn_shophuyvan-analytics'
 const DEFAULT_DATABASE = 'huyvan-analytics-db'
 const DEFAULT_CONFIG = 'apps/worker-api/wrangler.toml'
-const DEFAULT_ARTIFACT_DIR = 'E:/shophuyvan-runtime/monitoring/d1-capacity'
+const DEFAULT_ARTIFACT_DIR = 'E:/ShopHuyVan/runtime/monitoring/d1-capacity'
 const NPX_COMMAND = process.platform === 'win32' ? 'npx.cmd' : 'npx'
 
 function cleanText(value) {

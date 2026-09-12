@@ -10,7 +10,7 @@
 - Trạng thái, kiến trúc, mapping, endpoint progress → `docs/`.
 - Kiểm tra lặp lại → script/test.
 - Không đưa secret, token, cookie, session hoặc trạng thái đăng nhập vào AGENTS/Skill/docs.
-- File này phải dưới `30KB`.
+- File này phải dưới `100KB`; từ `70KB` trở lên phải ưu tiên rút gọn/tách tài liệu trước khi bổ sung nội dung lớn.
 
 Thứ tự ưu tiên khi có xung đột:
 
@@ -78,28 +78,25 @@ Không làm lại phần đã chốt trong `PROJECT-CURRENT-STATE.md`.
 | UI vận hành/mobile-first | `shophuyvan-ui-end-user-guard` + `shophuyvan-ui-ux-master-skill` |
 | Tiếp tục việc dở/handoff | `shophuyvan-progress-handoff` |
 
-Nguyên tắc UI bổ sung: cứ đụng đến giao diện hoặc review code kỹ thuật có screenshot/file thật thì phải đưa brief/ảnh/chức năng/code bundle cho Claude runtime của ImageFlow tư vấn trước. Không được đổi lane này sang Gemini; nếu một account Claude lỗi thì xoay sang account Claude khác, hết toàn bộ account usable thì báo `claude_runtime_blocked`.
+Nguyên tắc UI bổ sung: cứ đụng đến giao diện hoặc review code kỹ thuật có screenshot/file thật thì phải đưa brief, đường dẫn code chuẩn và ảnh lỗi mới nhất cho Claude qua MCP Aki tư vấn trước. Không được đổi lane này sang Gemini; nếu một account Claude lỗi thì xoay sang account Claude khác, hết toàn bộ account usable thì báo `claude_runtime_blocked`.
 
 Lane chạy AI local bắt buộc ghi nhớ để khỏi dò lại:
 - Status provider: `GET http://127.0.0.1:7096/api/local-ai-gateway/providers`
-- `POST http://127.0.0.1:7096/api/local-ai-gateway/chat` chỉ là lane text-only phụ, không phải lane mặc định cho UI/code review của repo này.
-- Canonical route để mở Claude runtime là `POST http://127.0.0.1:7096/api/open-provider-runtime` với `account_id` + `target=claude`; nếu không đi qua route này thì tính là sai lane.
-- Với UI/UX, shell migration, responsive, font, màu, layout, hoặc review code kỹ thuật có screenshot/file thật: lane chuẩn là Claude runtime của ImageFlow ở chế độ visible/headful.
-- Không mở browser tạm, profile tạm, hay runtime khác rồi tự coi là "tương đương Claude runtime" cho repo này.
-- Nếu buộc dùng lane local text-only cho yêu cầu phụ thì vẫn phải truyền `account_id` và `close_after=true`; lane này không thay Claude runtime review.
+- Lane mặc định cho UI/code review là Claude có connector MCP Aki tại `D:\ALEX_LAB`; Codex gửi prompt qua pool Claude của ImageFlow và yêu cầu Claude gọi Aki để đọc file/ảnh theo đường dẫn tuyệt đối.
+- Dùng `POST http://127.0.0.1:7096/api/local-ai-gateway/chat` để gửi một prompt lớn có `provider=claude`, đường dẫn tuyệt đối, `close_after=true` và cơ chế xoay account. Việc route này chỉ mang prompt text không phải hạn chế, vì Claude đọc file thật qua MCP Aki.
+- `POST http://127.0.0.1:7096/api/open-provider-runtime` với `account_id` + `target=claude` là fallback visible/headful khi Aki báo không đọc được đường dẫn, connector lỗi, hoặc user cần quan sát trực tiếp runtime.
+- Không mở browser tạm, profile tạm, hay runtime khác rồi tự coi là tương đương lane Claude + Aki hoặc runtime fallback chuẩn.
 - Nếu Claude báo `provider_session_unusable`, session lỗi, quota lỗi, hoặc không gửi được prompt thì phải xoay sang account Claude khác trước; không tự fallback Gemini cho task UI/code khi user đã chốt bắt buộc dùng Claude.
-- Mỗi request phải gửi kèm: mục tiêu sửa, ràng buộc, file code liên quan, DOM/state hiện tại, vấn đề user phản ánh, output format mong muốn.
-- Với task UI/UX: mặc định lấy tư vấn từ Claude runtime của ImageFlow trước, bằng file thật/screenshot thật.
-- Khi hỏi AI về UI/code phải gửi **code thật/bundle code thật hoặc file đính kèm thật**, không chỉ gửi đường dẫn; trình tự chuẩn là gom bundle + ảnh màn hình → mở Claude runtime đúng account → đưa file `.txt/.png` thật → chờ trả lời xong → mới implement → đóng đúng runtime/profile đã mở sau khi xong.
-- Không được mở `local-ai-gateway/chat` như shortcut mặc định cho task UI/code chỉ vì nó đang online; lane này không thay thế Claude runtime review.
-- Với task UI/UX hoặc tác vụ cần user quan sát AI runtime: bắt buộc mở Claude runtime visible/headful. Không dùng hidden/headless/minimized để review UI; chỉ dùng gateway/API ẩn cho kiểm status.
+- Mỗi request phải gửi kèm: mục tiêu sửa, ràng buộc, đường dẫn tuyệt đối của file code chuẩn, DOM/state hiện tại, ảnh lỗi/reference mới nhất, vấn đề user phản ánh và output format mong muốn.
+- Aki phải đọc lại file theo đường dẫn tại thời điểm review; không dùng nội dung copy cũ hoặc screenshot cũ sau khi trạng thái UI đã thay đổi.
+- Chỉ upload bundle/file/ảnh thật khi Aki trả `path_not_allowed`, `file_not_found`, nội dung stale hoặc connector không khả dụng. Trước khi upload phải loại secret/PII.
+- Với task UI/UX hoặc tác vụ cần user quan sát AI runtime: mở runtime fallback visible/headful. Không dùng hidden/headless/minimized cho phần user cần quan sát; gateway/API ẩn vẫn được dùng cho lane Aki không chiếm chuột/phím.
 - Nếu buộc phải mở runtime CDP/browser cho lane này thì chỉ dùng chế độ visible/headful; không hidden, không minimized, không để user hiểu nhầm là agent đang chạy ẩn.
-- `POST /api/local-ai-gateway/chat` là lane text-only: gửi được prompt text, không upload binary file/ảnh thật. Nếu task UI cần Claude xem screenshot/code file thật thì phải dùng Claude web/CDP visible để upload file `.txt/.png` thật, không chỉ nêu đường dẫn local.
-- Bằng chứng bắt buộc cho mọi UI/code review hợp lệ: `runtime_route_used`, `account_id`, `cdp_port`, `bundle_path`, `screenshot_paths`, `claude_response_artifact`.
+- Bằng chứng bắt buộc cho mọi UI/code review hợp lệ: `review_lane_used`, `account_id`, `canonical_file_paths`, `screenshot_paths`, `claude_response_artifact`; thêm `runtime_route_used` và `cdp_port` chỉ khi dùng runtime fallback.
 - Nguồn quy định duy nhất cho lane này: `AGENTS.md`, skill `shophuyvan-ui-master-prompt`, và `docs/features/ui-ux.md`; không tạo note song song ở file khác.
 - Với Claude free quota: mặc định coi mỗi profile/account chỉ dùng cho **một prompt lớn**. Không spam follow-up nhiều lần trên cùng profile; nếu cần hỏi tiếp thì xoay sang profile Claude khác trước. Nếu hết toàn bộ account Claude usable thì báo `claude_runtime_blocked`.
 - Khi dùng Claude để review UI/UX, phải bám đúng screenshot reference/wireframe: mở ảnh, click/soi các vùng layout chính của reference rồi mới kết luận patch plan. Không chỉ nhìn tổng quan rồi trả lời chung chung.
-- Prompt tiếng Việt dán trực tiếp vào Claude web có thể bị lỗi font/mojibake trong composer. Ưu tiên đính kèm file UTF-8 (`.txt`) chứa brief/code bundle, còn prompt gõ trong composer phải ngắn, ít dấu, chỉ dùng để hướng dẫn Claude đọc file đã upload và trả đúng format.
+- Prompt gửi qua gateway phải là UTF-8. Nếu dùng runtime web fallback và composer lỗi font/mojibake, đính kèm brief UTF-8 đã loại secret/PII và dùng prompt ngắn để hướng dẫn Claude đọc file.
 
 Nguyên tắc UI cho người vận hành: được phép thiết kế giao diện PC và mobile khác nhau nếu giúp thao tác rõ hơn. Mọi nút chính phải dễ thấy, dễ bấm với người không rành máy tính; trạng thái thành công/cảnh báo/lỗi phải có màu xanh/vàng/đỏ rõ ràng; bố cục phải phân nhóm, ít rối, không dồn quá nhiều chức năng vào một vùng.
 
@@ -156,9 +153,9 @@ Sau mỗi phase marketplace, cập nhật `docs/features/marketplace-api.md`.
 | Frontend | `apps/fe/` |
 | Worker API chính | `apps/worker-api/` |
 | Chat Worker | `apps/chat-worker-api/` |
-| Python automation | `E:\shophuyvan-python-automation\oms_python` |
-| Chrome automation profiles | `E:\shophuyvan-python-automation\profiles\browser` |
-| Runtime/log/debug/screenshot | `E:\shophuyvan-runtime` |
+| Python automation | `E:\ShopHuyVan\python-automation\oms_python` |
+| Chrome automation profiles | `E:\ShopHuyVan\python-automation\profiles\browser` |
+| Runtime/log/debug/screenshot | `E:\ShopHuyVan\runtime` |
 | Docs điều phối | `docs/` |
 
 Không tạo Python automation trong repo analytics. Không để runtime artifact trong repo.
@@ -200,10 +197,11 @@ Tài liệu trùng/legacy: chuyển nội dung duy nhất sang nguồn chuẩn t
 
 ## 8. Cấu trúc và kích thước file
 
-Mọi file JS/TS/Python/Worker do agent tạo hoặc sửa phải dưới `30KB`.
+Mọi file source/canonical do agent tạo hoặc sửa phải không vượt `100KB`. Từ `70KB` trở lên là ngưỡng cảnh báo và phải ưu tiên tách trước khi thêm chức năng lớn.
 
-- File đang vượt `30KB` và nằm trong scope sửa → tách theo core logic / route / adapter / UI / helper.
-- Ngoại lệ duy nhất: generated/minified; phải có ghi chú generated.
+- File đang vượt `100KB` và nằm trong scope sửa → tách theo core logic / route / adapter / UI / helper.
+- File 70–100KB → không bắt buộc tách ngay nếu scope nhỏ, nhưng không được tiếp tục biến thành monolith.
+- Ngoại lệ: generated/minified/vendor/lockfile/dump sinh tự động; phải được nhận diện rõ và không chỉnh tay chỉ để đạt giới hạn.
 - Có từ hai file cùng prefix/feature → đặt trong folder feature.
 - Không tạo wrapper mỏng chỉ để re-export.
 - Không tạo file `*_new`, `*_fix`, `*_final`, `*_clean` nếu không có migration plan và xoá file cũ trong cùng lượt.
@@ -221,20 +219,28 @@ Mọi file JS/TS/Python/Worker do agent tạo hoặc sửa phải dưới `30KB`
 
 Profile automation:
 
-- TikTok: `E:\shophuyvan-python-automation\profiles\browser\shophuyvan-runner-tiktok`.
-- Shopee no-API: `E:\shophuyvan-python-automation\profiles\browser\HuyVan_Bot_Data_khogiadungcona`.
-- Lazada manual: `E:\shophuyvan-python-automation\profiles\browser\HuyVan_Bot_Data_lazada_kinhdoanhonlinegiasoc`.
+- TikTok: `E:\ShopHuyVan\python-automation\profiles\browser\shophuyvan-runner-tiktok`.
+- Shopee no-API: `E:\ShopHuyVan\python-automation\profiles\browser\HuyVan_Bot_Data_khogiadungcona`.
+- Lazada manual: `E:\ShopHuyVan\python-automation\profiles\browser\HuyVan_Bot_Data_lazada_kinhdoanhonlinegiasoc`.
 
 ## 10. Auth profile và deploy
 
 Secret local nằm trong `profiles.local.json`; không commit hoặc log.
 
+GitHub credential rule — bắt buộc:
+
+- Ưu tiên credential/token/profile GitHub đã được cấu hình sẵn cho đúng repo; không tự mở browser login, OAuth hoặc `gh auth login` chỉ vì GitHub CLI báo token mặc định cũ hết hạn.
+- Trước khi yêu cầu đăng nhập lại, phải kiểm tra `git remote -v` và chạy read-only `git ls-remote origin`. Nếu remote vẫn truy cập được thì tiếp tục dùng credential hiện tại của repo và **không** khởi tạo kết nối GitHub mới.
+- Không thay đổi remote, SSH alias, credential helper hoặc account GitHub đang hoạt động chỉ để sửa trạng thái `gh auth`.
+- Chỉ yêu cầu kết nối/đăng nhập GitHub lại khi thao tác thực sự cần GitHub API (`gh`/PR/release...) và không còn managed PAT/token usable cho đúng project. Không tự tạo token mới và không đọc/log giá trị token.
+- Với `E:\ShopHuyVan\analytics`, remote chuẩn phải tiếp tục trỏ tới `skymax2309/shophuyvan-analytics`; Git operations thông thường ưu tiên đường credential hiện tại của repo thay vì OAuth tương tác.
+
 | Profile | Project path | GitHub repo | Cloudflare account |
 |---|---|---|---|
-| `DuAn_shophuyvan-analytics` | `E:\shophuyvan-analytics` | `skymax2309/shophuyvan-analytics` | `efe50fab1dd644088d681fb14a4838ae` |
+| `DuAn_shophuyvan-analytics` | `E:\ShopHuyVan\analytics` | `skymax2309/shophuyvan-analytics` | `efe50fab1dd644088d681fb14a4838ae` |
 | `DuAn_FBSHV_CRM` | `E:\FBSHV-CRM` | `FacebookSHV/FBSHV-CRM` | `3d1e8c3bd1f4f9ace7388e60dd11fbed` |
-| `DuAn_shophuyvan.vn` | `E:\WEB\website shop huy van\shophuyvan` | `shophuyvan/shophuyvan` | `7f99645b54f99e54fbdc5189dc6309d1` |
-| `shophuyvan-chat-api` | `E:\shophuyvan-analytics\apps` | `skymax2309/shophuyvan-analytics` | `39cf0fe9b3eda88bda53e369770cabeb` |
+| `DuAn_shophuyvan.vn` | `E:\ShopHuyVan\website` | `shophuyvan/shophuyvan` | `7f99645b54f99e54fbdc5189dc6309d1` |
+| `shophuyvan-chat-api` | `E:\ShopHuyVan\analytics\apps` | `skymax2309/shophuyvan-analytics` | `39cf0fe9b3eda88bda53e369770cabeb` |
 
 Trước push/deploy:
 
@@ -334,9 +340,9 @@ Không tạo thêm file “current state”, “snapshot” hoặc “progress�
 ## 16. Hook Bridge bắt buộc khi sửa code
 
 ```powershell
-powershell -NoProfile -ExecutionPolicy Bypass -File C:\Users\Admin\.codex\scripts\ecc-hook-bridge\run-ecc-mode.ps1 -Mode before-edit -RepoPath E:\shophuyvan-analytics -Profile standard
-powershell -NoProfile -ExecutionPolicy Bypass -File C:\Users\Admin\.codex\scripts\ecc-hook-bridge\run-ecc-mode.ps1 -Mode after-edit -RepoPath E:\shophuyvan-analytics -Profile standard
-powershell -NoProfile -ExecutionPolicy Bypass -File C:\Users\Admin\.codex\scripts\ecc-hook-bridge\run-ecc-mode.ps1 -Mode before-final -RepoPath E:\shophuyvan-analytics -Profile standard
+powershell -NoProfile -ExecutionPolicy Bypass -File C:\Users\Admin\.codex\scripts\ecc-hook-bridge\run-ecc-mode.ps1 -Mode before-edit -RepoPath E:\ShopHuyVan\analytics -Profile standard
+powershell -NoProfile -ExecutionPolicy Bypass -File C:\Users\Admin\.codex\scripts\ecc-hook-bridge\run-ecc-mode.ps1 -Mode after-edit -RepoPath E:\ShopHuyVan\analytics -Profile standard
+powershell -NoProfile -ExecutionPolicy Bypass -File C:\Users\Admin\.codex\scripts\ecc-hook-bridge\run-ecc-mode.ps1 -Mode before-final -RepoPath E:\ShopHuyVan\analytics -Profile standard
 ```
 
 `before-edit` hoặc `before-final` non-zero → dừng và báo finding.

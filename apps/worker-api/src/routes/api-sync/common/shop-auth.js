@@ -34,7 +34,7 @@ export function installApiSyncCommonShopAuth(core) {
   core.getApiShops = getApiShops
 
   async function getRecentOpenOrders(env, platform, shop, limitPerShop, onlyOrderId = '', offsetRows = 0, days = 60) {
-    const ids = [shop.shop_name, shop.user_name, shop.api_shop_id].map(value => cleanText(value).toLowerCase()).filter(Boolean)
+    const ids = [shop.shop_name, shop.user_name, shop.api_shop_id].map(value => cleanText(value)).filter(Boolean)
     const marks = ids.map(() => '?').join(',')
     const params = [cleanText(platform).toLowerCase(), ...ids]
     const windowDays = Math.max(1, Math.min(Number(days || 60) || 60, 120))
@@ -60,16 +60,20 @@ export function installApiSyncCommonShopAuth(core) {
       extra = 'AND order_id = ?'
       params.push(onlyOrderId)
     } else {
-      // Quét lại theo thời điểm OMS cập nhật gần nhất thay vì chỉ nhìn ngày tạo đơn.
-      // Cách này giữ được các đơn đang giao, chuẩn bị hoàn hoặc vừa đổi trạng thái.
+      // Tính cutoff ở JS để D1 so sánh trực tiếp cột và dùng index; chỉ fallback order_date cho row legacy chưa có oms_updated_at.
+      const cutoffDate = new Date(Date.now() + (7 * 3600 * 1000) - (windowDays * 86400 * 1000))
+      const cutoff = cutoffDate.toISOString().slice(0, 19).replace('T', ' ')
       extra = `
-        AND datetime(COALESCE(NULLIF(oms_updated_at, ''), order_date)) >= datetime('now', '+7 hours', ?)
         AND (
-          COALESCE(oms_status, '') IN (${pendingOmsStatuses.map(() => '?').join(',')})
-          OR COALESCE(shipping_status, '') IN (${pendingShippingStatuses.map(() => '?').join(',')})
+          oms_updated_at >= ?
+          OR ((oms_updated_at IS NULL OR oms_updated_at = '') AND order_date >= ?)
+        )
+        AND (
+          oms_status IN (${pendingOmsStatuses.map(() => '?').join(',')})
+          OR shipping_status IN (${pendingShippingStatuses.map(() => '?').join(',')})
         )
       `
-      params.push(`-${windowDays} days`)
+      params.push(cutoff, cutoff)
       params.push(...pendingOmsStatuses, ...pendingShippingStatuses)
     }
     const offset = Math.max(0, Number(offsetRows || 0) || 0)
@@ -78,12 +82,12 @@ export function installApiSyncCommonShopAuth(core) {
     const { results } = await env.DB.prepare(`
       SELECT order_id, shipping_status, shipping_carrier, tracking_number
       FROM orders_v2
-      WHERE LOWER(COALESCE(platform, '')) = ?
-        AND LOWER(TRIM(COALESCE(shop, ''))) IN (${marks || "''"})
+      WHERE platform = ?
+        AND shop IN (${marks || "''"})
         ${extra}
       ORDER BY
-        CASE WHEN COALESCE(last_status_sync_at, '') = '' THEN 0 ELSE 1 END,
-        datetime(COALESCE(NULLIF(last_status_sync_at, ''), '1970-01-01 00:00:00')) ASC,
+        CASE WHEN last_status_sync_at IS NULL OR last_status_sync_at = '' THEN 0 ELSE 1 END,
+        last_status_sync_at ASC,
         CASE
           WHEN shipping_status IN ('LOGISTICS_PACKAGED', 'LOGISTICS_REQUEST_CREATED') THEN 0
           WHEN shipping_status IN ('SHIPPED', 'TO_CONFIRM_RECEIVE') THEN 1
@@ -91,7 +95,8 @@ export function installApiSyncCommonShopAuth(core) {
           WHEN oms_status = 'RETURN' THEN 3
           ELSE 4
         END,
-        datetime(COALESCE(NULLIF(oms_updated_at, ''), order_date)) DESC
+        oms_updated_at DESC,
+        order_date DESC
       LIMIT ? OFFSET ?
     `).bind(...params).all()
     return results || []

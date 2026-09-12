@@ -36,6 +36,28 @@ function settingNumber(settings, keys, fallback) {
   return fallback
 }
 
+function parseAdsTimestamp(value) {
+  const text = cleanText(value)
+  if (!text) return null
+  const normalized = /^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}$/.test(text)
+    ? `${text.replace(' ', 'T')}+07:00`
+    : text
+  const timestamp = Date.parse(normalized)
+  return Number.isFinite(timestamp) ? timestamp : null
+}
+
+function adsDataFreshness(lastSyncedAt, maxAgeHours, nowMs = Date.now()) {
+  const syncedAtMs = parseAdsTimestamp(lastSyncedAt)
+  if (syncedAtMs === null) return { ok: false, age_hours: null, reason: 'missing_ads_freshness' }
+  const ageHours = Math.max(0, (nowMs - syncedAtMs) / 3600000)
+  const safeMaxAgeHours = Math.max(1, numberValue(maxAgeHours, 6))
+  return {
+    ok: ageHours <= safeMaxAgeHours,
+    age_hours: Math.round(ageHours * 100) / 100,
+    reason: ageHours <= safeMaxAgeHours ? '' : 'stale_ads_data'
+  }
+}
+
 function isPausedStatus(value) {
   const text = cleanText(value).toLowerCase()
   return ['paused', 'pause', 'inactive', 'disabled', 'offline', '0'].includes(text)
@@ -88,6 +110,7 @@ function normalizeSettings(settings = {}) {
     max_budget_increase_pct: Math.max(0, maxIncrease),
     max_budget_decrease_pct: Math.max(0, maxDecrease),
     require_admin_confirm_above_pct: Math.max(0, settingNumber(settings, ['require_admin_confirm_above_pct'], 50)),
+    max_data_age_hours: Math.max(1, settingNumber(settings, ['max_data_age_hours'], 6)),
     emergency_stop: Boolean(settings.emergency_stop)
   }
 }
@@ -153,6 +176,8 @@ function baseResult(row = {}, decision = {}) {
       spend: numberValue(row.spend ?? decision.spend, 0),
       ads_revenue: numberValue(row.revenue ?? row.ads_revenue ?? decision.ads_revenue, 0),
       metric_days: numberValue(row.metric_days, 0),
+      last_synced_at: cleanText(row.last_synced_at),
+      data_age_hours: null,
       profit_after_ads: nullableNumber(decision.profit_after_ads),
       current_cost: nullableNumber(decision.current_cost),
       current_stock: nullableNumber(decision.current_stock ?? decision.available_stock),
@@ -170,8 +195,24 @@ function classifyCampaign(row = {}, decision = {}, normalizedSettings = {}) {
     result.proposed_reason = 'Tự động ADS đang tắt khẩn cấp.'
     return result
   }
+  const freshness = adsDataFreshness(m.last_synced_at, normalizedSettings.max_data_age_hours)
+  m.data_age_hours = freshness.age_hours
+  if (!freshness.ok) {
+    result.classification = 'thiếu_dữ_liệu'
+    result.proposed_action = 'no_action'
+    result.blocked_reason = freshness.reason
+    result.proposed_reason = freshness.reason === 'missing_ads_freshness'
+      ? 'Dữ liệu ADS chưa có thời điểm đồng bộ.'
+      : 'Dữ liệu ADS đã cũ, chờ đồng bộ mới trước khi tự động thay đổi.'
+    return result
+  }
   if (m.current_cost === null) {
     result.proposed_reason = 'Chưa có giá vốn.'
+    return result
+  }
+  if (m.metric_days < 3) {
+    result.classification = 'thiếu_dữ_liệu'
+    result.proposed_reason = 'Chưa đủ dữ liệu 3 ngày.'
     return result
   }
   if (m.current_stock !== null && m.current_stock < normalizedSettings.stock_min) {
@@ -205,11 +246,6 @@ function classifyCampaign(row = {}, decision = {}, normalizedSettings = {}) {
     result.proposed_action = 'resume'
     result.proposed_reason = 'Campaign đang tạm dừng nhưng ROAS 7 ngày tốt và tồn kho đủ.'
     result.after_value = 'running'
-    return result
-  }
-  if (m.metric_days < 3) {
-    result.classification = 'thiếu_dữ_liệu'
-    result.proposed_reason = 'Chưa đủ dữ liệu 3 ngày.'
     return result
   }
   if (m.roas > resumeRoasTarget && (m.current_stock === null || m.current_stock >= resumeStockTarget)) {
@@ -285,5 +321,7 @@ export const ADS_EVALUATION_TEST_ONLY = {
   normalizeSettings,
   classifyCampaign,
   applyRunLimit,
-  campaignBudget
+  campaignBudget,
+  parseAdsTimestamp,
+  adsDataFreshness
 }

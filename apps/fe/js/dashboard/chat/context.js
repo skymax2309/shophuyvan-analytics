@@ -13,6 +13,30 @@ const QUICK_REPLIES = [
   'Dạ mình cho shop xin mã đơn hàng để kiểm tra chính xác hơn ạ.'
 ]
 
+const PRODUCT_CONTEXT_CACHE_TTL_MS = 5 * 60 * 1000
+const productContextCache = new Map()
+
+function productContextCacheKey(conversation = {}, productId = '') {
+  return [conversation.channel || 'shopee', conversation.shop_id || '', productId]
+    .map(value => String(value || '').trim().toLowerCase())
+    .join('|')
+}
+
+function readProductContextCache(key) {
+  const entry = productContextCache.get(key)
+  if (!entry) return null
+  if (Date.now() - entry.at > PRODUCT_CONTEXT_CACHE_TTL_MS) {
+    productContextCache.delete(key)
+    return null
+  }
+  return entry.products
+}
+
+function writeProductContextCache(key, products = []) {
+  productContextCache.set(key, { at: Date.now(), products: Array.isArray(products) ? products : [] })
+  if (productContextCache.size > 200) productContextCache.delete(productContextCache.keys().next().value)
+}
+
 function text(value, fallback = '') {
   if (value === 0) return '0'
   if (value === null || value === undefined) return fallback
@@ -180,17 +204,26 @@ async function loadProductsFromMessages(conversation) {
   if (!ids.length) return []
   const found = []
   for (const id of ids) {
+    const cacheKey = productContextCacheKey(conversation, id)
+    const cached = readProductContextCache(cacheKey)
+    if (cached !== null) {
+      found.push(...cached)
+      continue
+    }
     const params = new URLSearchParams({
       q: id,
       platform: conversation.channel || 'shopee',
-      limit: '10'
+      limit: '10',
+      match: 'exact'
     })
     if (conversation.shop_id) params.set('shop_id', conversation.shop_id)
     const data = await coreApi(`/api/core/products/search?${params.toString()}`, {
       allowBusinessError: true,
       timeoutMs: 15000
     })
-    if (Array.isArray(data.products)) found.push(...data.products)
+    const products = Array.isArray(data.products) ? data.products : []
+    writeProductContextCache(cacheKey, products)
+    found.push(...products)
   }
   return mergeProducts(found)
 }

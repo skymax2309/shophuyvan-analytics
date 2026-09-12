@@ -6,10 +6,16 @@ import {
 import { resolveChatCapability } from './capability-core.js'
 
 export const SHOP_SYNC_STATE_SELECT_SQL = `
-      (SELECT last_synced_at FROM chat_sync_state WHERE channel = chat_conversations.channel AND shop_id = chat_conversations.shop_id LIMIT 1) AS shop_last_synced_at,
-      (SELECT last_success_at FROM chat_sync_state WHERE channel = chat_conversations.channel AND shop_id = chat_conversations.shop_id LIMIT 1) AS shop_last_success_at,
-      (SELECT last_error_code FROM chat_sync_state WHERE channel = chat_conversations.channel AND shop_id = chat_conversations.shop_id LIMIT 1) AS shop_last_error_code,
-      (SELECT last_error_message FROM chat_sync_state WHERE channel = chat_conversations.channel AND shop_id = chat_conversations.shop_id LIMIT 1) AS shop_last_error_message
+      chat_sync_state.last_synced_at AS shop_last_synced_at,
+      chat_sync_state.last_success_at AS shop_last_success_at,
+      chat_sync_state.last_error_code AS shop_last_error_code,
+      chat_sync_state.last_error_message AS shop_last_error_message
+`
+
+export const SHOP_SYNC_STATE_JOIN_SQL = `
+    LEFT JOIN chat_sync_state
+      ON chat_sync_state.channel = chat_conversations.channel
+     AND chat_sync_state.shop_id = chat_conversations.shop_id
 `
 
 export const VISIBLE_CHAT_MESSAGE_WHERE_SQL = `
@@ -19,12 +25,6 @@ export const VISIBLE_CHAT_MESSAGE_WHERE_SQL = `
         AND COALESCE(chat_messages.text, '') = ''
         AND COALESCE(chat_messages.attachments, '[]') = '[]'
       )
-`
-
-export const CONVERSATION_MESSAGE_COUNT_SELECT_SQL = `
-      (SELECT COUNT(1) FROM chat_messages
-       WHERE chat_messages.conversation_id = chat_conversations.id
-         AND ${VISIBLE_CHAT_MESSAGE_WHERE_SQL}) AS message_count
 `
 
 function timestampMs(value) {

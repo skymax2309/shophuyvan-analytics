@@ -1,6 +1,6 @@
 # Product DNA Knowledge Autoflow Plan
 
-Cap nhat: `2026-07-02`
+Cap nhat: `2026-08-12`
 
 ## Trang thai hien tai
 
@@ -23,22 +23,9 @@ He thong sau hardening phai dam bao:
 - Khong duoc cap nhat kho tri thuc bang lane text-only mu quang.
 - Moi lan review UI/code/plan voi Claude phai di qua visible/headful runtime lane dung route canonical va co artifact chung minh.
 
-## Bang chung review Claude
+## Lane review
 
-Lane review hop le da duoc chot theo AGENTS:
-
-- `runtime_route_used`: `POST http://127.0.0.1:7096/api/open-provider-runtime`
-- `target`: `claude`
-- `screenshot_paths` phai la file `.png` that
-- `bundle_path` phai la file UTF-8 `.txt` that
-
-Artifacts da dung de chot plan:
-
-- Bundle review code + issue: `E:\shophuyvan-runtime\ui-claude-brief\product-knowledge-grounding-20260702a\product-knowledge-grounding-review-bundle-v2.txt`
-- Claude technical review: `E:\shophuyvan-runtime\ui-claude-brief\product-knowledge-grounding-20260702a\claude-response-account33.txt`
-- Bundle xin Claude tong hop final plan: `E:\shophuyvan-runtime\ui-claude-brief\product-knowledge-grounding-20260702a\product-knowledge-grounding-plan-request-v3.txt`
-- Claude final plan: `E:\shophuyvan-runtime\ui-claude-brief\product-knowledge-grounding-20260702a\claude-plan-account34.txt`
-- Screenshot tham chieu: `C:\Users\Admin\AppData\Local\Temp\codex-clipboard-3086d6d7-d1e4-43bc-b6cf-8fa5cf3b6c88.png`
+Moi lan review UI/code/plan voi Claude phai di qua runtime lane visible/headful dung route canonical (`POST http://127.0.0.1:7096/api/open-provider-runtime`, `target=claude`) va luu artifact chung minh (`.png` screenshot that + `.txt` bundle UTF-8 that) theo AGENTS. Artifact cu thuoc lan chot plan `2026-07-02` da nam trong evidence trail cu, khong con can liet ke duong dan chi tiet o day.
 
 ## Phuong an da can nhac
 
@@ -377,7 +364,7 @@ Trang thai local bo sung `2026-07-02`:
 Trang thai production `2026-07-02`:
 
 - Da deploy Main Worker version `4698a0a9-d50b-4fb8-a3f1-e807ac834520`
-- Deploy bang staging overlay `E:\shophuyvan-runtime\deploy-staging\20260702-product-ai-monitor-worker\apps\worker-api`
+- Deploy bang staging overlay `E:\ShopHuyVan\runtime\deploy-staging\20260702-product-ai-monitor-worker\apps\worker-api`
 - `wrangler whoami` khop account `efe50fab1dd644088d681fb14a4838ae`
 - Production readback da pass:
   - `GET /api/product-core/ai-jobs/monitor?window_minutes=60&baseline_days=7&alert_multiplier=3`
@@ -392,7 +379,7 @@ Trang thai production `2026-07-02`:
 Cap nhat production tiep theo `2026-07-02` (D3 recovery):
 
 - Da deploy Main Worker version `6b4037a8-408c-4e7a-aa1b-aaea378140a3`
-- Deploy bang staging overlay `E:\shophuyvan-runtime\deploy-staging\20260702-144340-product-ai-runner-busy-worker\apps\worker-api`
+- Deploy bang staging overlay `E:\ShopHuyVan\runtime\deploy-staging\20260702-144340-product-ai-runner-busy-worker\apps\worker-api`
 - Root cause verify that:
   - co 2 runtime ImageFlow cung poll Product Core voi chung `runner_id=imageflow-admin-pc`: UI canonical `7096` va server phu `7105`
   - `7105/api/status` tra `product_core_ai_runner.enabled=true` va log co event requeue job canary that

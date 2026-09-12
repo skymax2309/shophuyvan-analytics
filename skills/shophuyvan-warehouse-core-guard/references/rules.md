@@ -2,13 +2,13 @@
 
 ## 1. Folder boundaries
 
-### `E:\shophuyvan-analytics`
+### `E:\ShopHuyVan\analytics`
 
 Repo for web/worker/docs only. Allowed content includes `apps/`, `docs/`, `scripts/`, `skills/`, `.github/`, `AGENTS.md`, config, source code, tests, and docs.
 
 Do not create or keep Chrome profiles, Codex profiles, debug screenshots, debug payloads, automation logs, `.pid` files, `tmp-*` folders, raw HTML/JSON dumps, Playwright traces/videos, or long-lived Wrangler dev output here.
 
-### `E:\shophuyvan-python-automation\oms_python`
+### `E:\ShopHuyVan\python-automation\oms_python`
 
 All Python automation code lives here.
 
@@ -23,7 +23,7 @@ Use this structure:
 
 Do not recreate root-level legacy folders such as `engines`, `parsers`, or `ui`.
 
-### `E:\shophuyvan-python-automation\profiles\browser`
+### `E:\ShopHuyVan\python-automation\profiles\browser`
 
 All automation Chrome profiles live here. Do not create profiles in `E:\codex-chrome-profiles`, runtime, temp, Desktop, Downloads, root `E:\`, or personal Chrome profile locations.
 
@@ -37,7 +37,7 @@ Known profile examples:
 - `HuyVan_Bot_Data_Shop3`
 - `shophuyvan-runner-tiktok`
 
-### `E:\shophuyvan-runtime`
+### `E:\ShopHuyVan\runtime`
 
 All generated runtime artifacts live here: logs, screenshots, debug payloads, jobs, queue/status/lock, and runner-control files.
 
@@ -51,7 +51,7 @@ Do not create duplicate files named `*_new`, `*_fix`, `*_final`, `*_clean`, or s
 
 ## 3. Repo hygiene
 
-In `E:\shophuyvan-analytics`, do not keep:
+In `E:\ShopHuyVan\analytics`, do not keep:
 
 - `artifacts/`
 - `tmp-*`
@@ -64,7 +64,7 @@ In `E:\shophuyvan-analytics`, do not keep:
 - browser profiles
 - Wrangler dev log/pid
 
-Move needed debug output to `E:\shophuyvan-runtime`.
+Move needed debug output to `E:\ShopHuyVan\runtime`.
 
 ## 4. Automation safety
 
@@ -115,7 +115,7 @@ Download/re-download label PDF and update Label Core. Do not call ship/arrange/c
 
 ## 6. Runtime/log rules
 
-All logs/debug output must go to `E:\shophuyvan-runtime`.
+All logs/debug output must go to `E:\ShopHuyVan\runtime`.
 
 Log job id, run id, action type, platform/shop, profile path, current URL, current step, and error code.
 

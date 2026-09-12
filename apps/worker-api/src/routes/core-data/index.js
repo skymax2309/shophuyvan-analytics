@@ -69,11 +69,15 @@ export async function handleCoreData(request, env, cors) {
   }
 
   if (url.pathname === '/api/core/shops') {
+    const includeDiagnostics = ['1', 'true', 'yes'].includes(String(url.searchParams.get('diagnostics') || '').toLowerCase())
+    const includeCounts = ['1', 'true', 'yes'].includes(String(url.searchParams.get('counts') || '').toLowerCase())
     const shops = await listCoreShops(env, {
       platform: url.searchParams.get('platform') || 'shopee',
       shop: url.searchParams.get('shop') || url.searchParams.get('search'),
       limit: url.searchParams.get('limit'),
-      connectionOrigin: url.origin
+      connectionOrigin: url.origin,
+      includeDiagnostics,
+      includeCounts
     })
     return json({ ok: true, source: 'Shop Core', shops }, cors)
   }
@@ -82,7 +86,9 @@ export async function handleCoreData(request, env, cors) {
   if (shopSummaryMatch) {
     const shop = await getCoreShopSummary(env, cleanPathPart(shopSummaryMatch[1]), {
       platform: url.searchParams.get('platform') || 'shopee',
-      connectionOrigin: url.origin
+      connectionOrigin: url.origin,
+      includeDiagnostics: ['1', 'true', 'yes'].includes(String(url.searchParams.get('diagnostics') || '').toLowerCase()),
+      includeCounts: ['1', 'true', 'yes'].includes(String(url.searchParams.get('counts') || '').toLowerCase())
     })
     if (!shop) return json({ ok: false, error: 'Không tìm thấy shop trong Shop Core.' }, cors, 404)
     return json({ ok: true, source: 'Shop Core', shop }, cors)
@@ -148,7 +154,8 @@ export async function handleCoreData(request, env, cors) {
       query: url.searchParams.get('q') || url.searchParams.get('search') || url.searchParams.get('sku'),
       platform: url.searchParams.get('platform') || 'shopee',
       shop_id: url.searchParams.get('shop_id') || url.searchParams.get('shop'),
-      limit: url.searchParams.get('limit')
+      limit: url.searchParams.get('limit'),
+      match: url.searchParams.get('match') || url.searchParams.get('mode')
     })
     return json({ ok: true, ...result }, cors)
   }

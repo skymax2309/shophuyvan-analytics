@@ -629,6 +629,7 @@ function showToast(msg, type = "info") {
 }
 
 async function loadJobProgress() {
+  if (document.visibilityState !== "visible") return
   const el = document.getElementById("jobProgressList")
   if (!el) return
 
@@ -732,7 +733,9 @@ initReportAutomationUi()
 window.addEventListener("report-lanes-loaded", () => {
   onBotPlatformChange()
 })
-setInterval(loadJobProgress, 30000)
+setInterval(() => {
+  if (document.visibilityState === "visible") loadJobProgress()
+}, 30000)
 setInterval(loadLocalHelperStatus, REPORT_WORKER_STATUS_REFRESH_MS)
 loadLocalHelperStatus()
 loadJobProgress()

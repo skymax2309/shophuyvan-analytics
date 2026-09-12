@@ -240,7 +240,7 @@ function compactBatch(runtimeDir, rows, now, batchNumber) {
 function run(options) {
   const cutoffDate = subtractDays(bangkokDateString(), options.retentionDays)
   const runRoot = options.runtimeDir || path.join(
-    'E:\\shophuyvan-runtime',
+    'E:\\ShopHuyVan\\runtime',
     'log-audit-split',
     bangkokDateString(),
     `order-analytics-${timestamp()}`

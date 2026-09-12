@@ -23,17 +23,15 @@ async function knownConversationTimestamps(env, channel, input = {}) {
   if (env?.DB) {
     await ensureChatCoreTables(env)
     const result = await env.DB.prepare(`
-      SELECT c.id, c.platform_conversation_id, c.last_message_timestamp,
-             c.pulled_messages, c.saved_messages, COUNT(m.id) AS message_count
-      FROM chat_conversations c
-      LEFT JOIN chat_messages m ON m.conversation_id = c.id
-      WHERE c.channel = ? AND (? = '' OR c.shop_id = ?)
-      GROUP BY c.id
+      SELECT id, platform_conversation_id, last_message_timestamp,
+             pulled_messages, saved_messages
+      FROM chat_conversations
+      WHERE channel = ? AND (? = '' OR shop_id = ?)
       LIMIT 500
     `).bind(channel, shopId, shopId).all()
     const map = {}
     for (const row of result.results || []) {
-      const hasMessageHistory = Number(row.message_count || 0) > 0
+      const hasMessageHistory = Number(row.pulled_messages || 0) > 0 || Number(row.saved_messages || 0) > 0
       const key = cleanText(row.platform_conversation_id || row.id)
       const timestamp = cleanText(row.last_message_timestamp)
       if (key && timestamp && hasMessageHistory) map[key] = timestamp
@@ -51,30 +49,85 @@ async function knownConversationTimestamps(env, channel, input = {}) {
   return map
 }
 
-async function updateShopConversationsSyncState(env, channel, shopId, capability = {}, state = {}) {
+async function updateShopConversationCapability(env, channel, shopId, capability = {}, state = {}) {
   const shopKey = cleanText(shopId)
   if (!shopKey) return 0
-  const rows = await listConversations(env, { channel, shop_id: shopKey, limit: 200 }).catch(() => [])
-  let updated = 0
-  for (const row of rows || []) {
-    // Khi bridge báo shop chưa có API, cập nhật lại conversation cũ để UI không gắn nhãn API sai.
-    await saveConversation(env, {
-      ...row,
-      ...capability,
-      last_synced_at: state.last_synced_at,
-      last_success_at: state.last_success_at,
-      last_error_code: state.last_error_code,
-      last_error_message: state.last_error_message,
-      pulled_conversations: row.pulled_conversations,
-      pulled_messages: row.pulled_messages,
-      saved_messages: row.saved_messages,
-      skipped_duplicates: row.skipped_duplicates,
-      sync_cursor: state.sync_cursor,
-      updated_at: state.last_synced_at || nowIso()
-    })
-    updated += 1
+  const nextMode = cleanText(capability.shop_chat_mode)
+  const nextSend = cleanText(capability.send_capability)
+  const nextSync = cleanText(capability.sync_capability)
+  if (!nextMode && !nextSend && !nextSync) return 0
+
+  if (!env?.DB) {
+    const rows = await listConversations(env, { channel, shop_id: shopKey, limit: 200 }).catch(() => [])
+    let updated = 0
+    for (const row of rows || []) {
+      if (row.shop_chat_mode === nextMode && row.send_capability === nextSend && row.sync_capability === nextSync) continue
+      await saveConversation(env, {
+        ...row,
+        ...capability,
+        updated_at: state.last_synced_at || nowIso()
+      })
+      updated += 1
+    }
+    return updated
   }
-  return updated
+
+  // Shop sync state belongs to chat_sync_state. Conversations only store capability,
+  // and only rows whose capability actually changed are rewritten.
+  const stamp = cleanText(state.last_synced_at) || nowIso()
+  const result = await env.DB.prepare(`
+    UPDATE chat_conversations
+    SET shop_chat_mode = ?, send_capability = ?, sync_capability = ?, updated_at = ?
+    WHERE channel = ? AND shop_id = ?
+      AND (
+        COALESCE(shop_chat_mode, '') != ?
+        OR COALESCE(send_capability, '') != ?
+        OR COALESCE(sync_capability, '') != ?
+      )
+  `).bind(
+    nextMode,
+    nextSend,
+    nextSync,
+    stamp,
+    channel,
+    shopKey,
+    nextMode,
+    nextSend,
+    nextSync
+  ).run()
+  return Math.max(Number(result?.meta?.changes ?? result?.changes ?? 0) || 0, 0)
+}
+
+function conversationReadModelSignature(input = {}) {
+  const row = normalizeChatConversation(input)
+  return JSON.stringify({
+    id: row.id,
+    channel: row.channel,
+    shop_id: row.shop_id,
+    shop_display_name: row.shop_display_name,
+    shop_name_source: row.shop_name_source,
+    shop_profile_source: row.shop_profile_source,
+    shop_name_missing: row.shop_name_missing,
+    customer_id: row.customer_id,
+    customer_name: row.customer_name,
+    platform_conversation_id: row.platform_conversation_id,
+    last_message_text: row.last_message_text,
+    last_message_at: row.last_message_at,
+    unread_count: row.unread_count,
+    assigned_to: row.assigned_to,
+    tags: row.tags,
+    status: row.status,
+    shop_chat_mode: row.shop_chat_mode,
+    send_capability: row.send_capability,
+    sync_capability: row.sync_capability,
+    last_message_timestamp: row.last_message_timestamp
+  })
+}
+
+async function saveConversationReadModelIfChanged(env, existing, desired) {
+  const next = normalizeChatConversation(desired)
+  if (existing && conversationReadModelSignature(existing) === conversationReadModelSignature(next)) return existing
+  return saveConversation(env, next)
 }
 
 function usableCustomerName(message = {}, conversation = {}) {
@@ -107,7 +160,7 @@ async function syncWithInboxPolling(env, adapter, channel, input, capability) {
       skipped_duplicates: 0
     }
     await saveChatSyncState(env, errorState)
-    await updateShopConversationsSyncState(env, channel, shopId, pollResult?.capability || capability, errorState)
+    await updateShopConversationCapability(env, channel, shopId, pollResult?.capability || capability, errorState)
     return {
       ok: false,
       channel,
@@ -132,18 +185,14 @@ async function syncWithInboxPolling(env, adapter, channel, input, capability) {
       shop_id: normalizedConversation.shop_id || input.shop_id || input.shop,
       platform_conversation_id: normalizedConversation.platform_conversation_id || normalizedConversation.conversation_id
     }).catch(() => null)
-    const conversation = await saveConversation(env, normalizeChatConversation({
+    let conversation = await saveConversationReadModelIfChanged(env, existingConversation, {
       ...(existingConversation || {}),
       ...normalizedConversation,
       id: existingConversation?.id || normalizedConversation.id,
       channel,
       ...resolveChatCapability(env, { ...input, ...normalizedConversation, channel }),
-      last_synced_at: stamp,
-      last_success_at: stamp,
-      last_error_code: '',
-      last_error_message: '',
       updated_at: stamp
-    }))
+    })
     const rawMessages = rawConversation.messages || []
     let conversationPulled = 0
     let conversationSaved = 0
@@ -162,7 +211,8 @@ async function syncWithInboxPolling(env, adapter, channel, input, capability) {
         source: `${channel}_polling_api`
       })
       if (!customerNameFromMessages) customerNameFromMessages = usableCustomerName(normalized, conversation)
-      const result = await mergeMessageIntoStore(env, normalized)
+      const result = await mergeMessageIntoStore(env, normalized, { conversation })
+      if (result.conversation) conversation = result.conversation
       conversationPulled += 1
       if (result.action === 'created') {
         conversationSaved += 1
@@ -174,19 +224,20 @@ async function syncWithInboxPolling(env, adapter, channel, input, capability) {
     pulledMessages += conversationPulled
     savedMessages += conversationSaved
     skippedDuplicates += conversationSkipped
-    await saveConversation(env, {
-      ...conversation,
-      customer_name: conversation.customer_name || customerNameFromMessages,
-      pulled_conversations: 1,
-      pulled_messages: conversationPulled,
-      saved_messages: conversationSaved,
-      skipped_duplicates: conversationSkipped,
-      last_synced_at: stamp,
-      last_success_at: stamp,
-      last_error_code: '',
-      last_error_message: '',
-      updated_at: stamp
-    })
+    const nextCustomerName = conversation.customer_name || customerNameFromMessages
+    const needsHistorySignal = conversationPulled > 0 && Number(conversation.pulled_messages || 0) <= 0
+    const needsSavedSignal = conversationSaved > 0 && Number(conversation.saved_messages || 0) <= 0
+    if (nextCustomerName !== conversation.customer_name || needsHistorySignal || needsSavedSignal) {
+      conversation = await saveConversation(env, {
+        ...conversation,
+        customer_name: nextCustomerName,
+        pulled_conversations: Math.max(Number(conversation.pulled_conversations || 0) || 0, 1),
+        pulled_messages: Math.max(Number(conversation.pulled_messages || 0) || 0, conversationPulled),
+        saved_messages: Math.max(Number(conversation.saved_messages || 0) || 0, conversationSaved),
+        skipped_duplicates: Math.max(Number(conversation.skipped_duplicates || 0) || 0, conversationSkipped),
+        updated_at: stamp
+      })
+    }
     results.push({
       conversation_id: conversation.id,
       platform_conversation_id: conversation.platform_conversation_id,
@@ -213,7 +264,7 @@ async function syncWithInboxPolling(env, adapter, channel, input, capability) {
   }
   await saveChatSyncState(env, syncState)
   // Sync bridge là trạng thái theo shop; khi shop sync thành công phải xóa lỗi cũ trên các hội thoại cùng shop.
-  await updateShopConversationsSyncState(env, channel, syncState.shop_id, capability, syncState)
+  await updateShopConversationCapability(env, channel, syncState.shop_id, capability, syncState)
   const pushResult = await notifyNewChatMessages(env, newMessages).catch(error => ({
     ok: false,
     error_code: 'chat_push_failed',
@@ -262,12 +313,22 @@ export async function syncChatChannel(env, input = {}) {
   const results = []
   const newMessages = []
   for (const rawConversation of rawConversations.slice(0, Math.min(Number(input.limit || 20) || 20, 50))) {
-    const conversation = await saveConversation(env, normalizeChatConversation({
+    const normalizedConversation = normalizeChatConversation({
       ...rawConversation,
       channel,
       ...resolveChatCapability(env, { ...input, ...rawConversation, channel }),
       updated_at: nowIso()
-    }))
+    })
+    const existingConversation = await getConversationByPlatform(env, {
+      channel,
+      shop_id: normalizedConversation.shop_id,
+      platform_conversation_id: normalizedConversation.platform_conversation_id || normalizedConversation.id
+    }).catch(() => null)
+    let conversation = await saveConversationReadModelIfChanged(env, existingConversation, {
+      ...(existingConversation || {}),
+      ...normalizedConversation,
+      id: existingConversation?.id || normalizedConversation.id
+    })
     const messagesResult = await adapter.listMessages(env, conversation.platform_conversation_id || conversation.id, {
       ...input,
       conversation
@@ -284,7 +345,8 @@ export async function syncChatChannel(env, input = {}) {
         status: 'synced',
         source: `${channel}_sync`
       })
-      const result = await mergeMessageIntoStore(env, normalized)
+      const result = await mergeMessageIntoStore(env, normalized, { conversation })
+      if (result.conversation) conversation = result.conversation
       if (result.action === 'created') newMessages.push(result.message)
       merged += 1
     }
@@ -344,13 +406,21 @@ async function listScheduledSyncCandidates(env, staleBeforeIso) {
     return listConversations(env, { limit: 200 })
   }
   const result = await env.DB.prepare(`
-    SELECT DISTINCT channel, shop_id
+    SELECT chat_conversations.channel, chat_conversations.shop_id
     FROM chat_conversations
-    WHERE sync_capability IN ('polling_api', 'webhook')
-      AND (last_synced_at IS NULL OR last_synced_at = '' OR last_synced_at < ?)
-      AND channel != ''
-      AND shop_id != ''
-    ORDER BY channel ASC, shop_id ASC
+    LEFT JOIN chat_sync_state
+      ON chat_sync_state.channel = chat_conversations.channel
+     AND chat_sync_state.shop_id = chat_conversations.shop_id
+    WHERE chat_conversations.sync_capability IN ('polling_api', 'webhook')
+      AND (
+        chat_sync_state.last_synced_at IS NULL
+        OR chat_sync_state.last_synced_at = ''
+        OR chat_sync_state.last_synced_at < ?
+      )
+      AND chat_conversations.channel != ''
+      AND chat_conversations.shop_id != ''
+    GROUP BY chat_conversations.channel, chat_conversations.shop_id
+    ORDER BY chat_conversations.channel ASC, chat_conversations.shop_id ASC
     LIMIT 500
   `).bind(staleBeforeIso).all()
   return result.results || []
@@ -364,55 +434,48 @@ async function listAutoReplyCandidates(env, settings = {}) {
   const draftCooldownMinutes = Math.min(Math.max(Number(settings.auto_reply_draft_cooldown_minutes || 30) || 30, 5), 240)
   const draftCutoff = new Date(Date.now() - draftCooldownMinutes * 60000).toISOString()
   const result = await env.DB.prepare(`
-    WITH candidates AS (
+    WITH eligible AS (
+      SELECT c.*
+      FROM chat_conversations c
+      WHERE c.status = 'open'
+        AND (
+          c.send_capability IN ('official_api', 'bridge')
+          OR (
+            c.channel = 'tiktok'
+            AND c.shop_chat_mode = 'browser_helper'
+            AND c.sync_capability = 'browser_helper'
+            AND c.send_capability = 'manual_only'
+          )
+        )
+        AND c.last_message_at IS NOT NULL
+        AND c.last_message_at != ''
+        AND c.last_message_at <= ?
+    ),
+    candidates AS (
       SELECT c.*,
-        (
+        latest.id AS latest_message_id,
+        latest.sender_type AS latest_sender_type,
+        latest.created_at AS latest_visible_message_at
+      FROM eligible c
+      JOIN chat_messages latest
+        ON latest.id = (
           SELECT m.id
           FROM chat_messages m
           WHERE m.conversation_id = c.id
+            AND m.created_at = c.last_message_at
             AND ${AUTO_REPLY_VISIBLE_MESSAGE_WHERE_SQL}
-          ORDER BY m.created_at DESC, m.id DESC
+          ORDER BY m.id DESC
           LIMIT 1
-        ) AS latest_message_id,
-        (
-          SELECT m.sender_type
-          FROM chat_messages m
-          WHERE m.conversation_id = c.id
-            AND ${AUTO_REPLY_VISIBLE_MESSAGE_WHERE_SQL}
-          ORDER BY m.created_at DESC, m.id DESC
-          LIMIT 1
-        ) AS latest_sender_type,
-        (
-          SELECT m.created_at
-          FROM chat_messages m
-          WHERE m.conversation_id = c.id
-            AND ${AUTO_REPLY_VISIBLE_MESSAGE_WHERE_SQL}
-          ORDER BY m.created_at DESC, m.id DESC
-          LIMIT 1
-        ) AS latest_visible_message_at
-      FROM chat_conversations c
+        )
     )
     SELECT c.*
     FROM candidates c
-    WHERE c.status = 'open'
-      AND (
-        c.send_capability IN ('official_api', 'bridge')
-        OR (
-          c.channel = 'tiktok'
-          AND c.shop_chat_mode = 'browser_helper'
-          AND c.sync_capability = 'browser_helper'
-          AND c.send_capability = 'manual_only'
-        )
-      )
-      AND c.latest_visible_message_at IS NOT NULL
-      AND c.latest_visible_message_at != ''
-      AND strftime('%s', c.latest_visible_message_at) <= strftime('%s', ?)
-      AND c.latest_sender_type = 'customer'
+    WHERE c.latest_sender_type = 'customer'
       AND NOT EXISTS (
         SELECT 1
         FROM ai_suggestions s
         WHERE s.conversation_id = c.id
-          AND strftime('%s', s.created_at) >= strftime('%s', c.latest_visible_message_at)
+          AND s.created_at >= c.latest_visible_message_at
           AND s.final_state IN ('approved', 'auto_sent')
       )
       AND NOT EXISTS (
@@ -423,7 +486,7 @@ async function listAutoReplyCandidates(env, settings = {}) {
           AND s.final_state = 'draft'
           AND s.created_at >= ?
       )
-    ORDER BY strftime('%s', c.latest_visible_message_at) ASC
+    ORDER BY c.latest_visible_message_at ASC
     LIMIT 10
   `).bind(cutoff, draftCutoff).all()
   return result.results || []

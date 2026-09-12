@@ -61,9 +61,9 @@ async function selectReviewShop(env, platform, shops, reviewSlot) {
 }
 
 async function runReviewCoverageJobs(event, env) {
-  const minute = new Date(event.scheduledTime || Date.now()).getUTCMinutes()
+  const scheduledTime = Number(event.scheduledTime || Date.now())
   const realtimePlatforms = ['shopee', 'lazada']
-  const reviewSlot = Math.floor(minute / 5)
+  const reviewSlot = Math.floor(scheduledTime / (30 * 60 * 1000))
   const platform = realtimePlatforms[reviewSlot % realtimePlatforms.length]
   const reviewShops = await getApiShops(env, platform).catch(() => [])
   const reviewShop = await selectReviewShop(env, platform, reviewShops, reviewSlot)
@@ -113,9 +113,9 @@ async function listScheduledApiShops(env, platform, action) {
 }
 
 async function runRealtimeMarketplaceJobs(event, env) {
-  const minute = new Date(event.scheduledTime || Date.now()).getUTCMinutes()
+  const scheduledTime = Number(event.scheduledTime || Date.now())
   const realtimePlatforms = ['shopee', 'lazada']
-  const reviewSlot = Math.floor(minute / 5)
+  const reviewSlot = Math.floor(scheduledTime / (30 * 60 * 1000))
   const platform = realtimePlatforms[reviewSlot % realtimePlatforms.length]
   const scheduledOrderShops = await listScheduledApiShops(env, platform, 'order')
   for (const shop of scheduledOrderShops) {
@@ -150,44 +150,59 @@ async function runRealtimeMarketplaceJobs(event, env) {
     console.log(`[CRON] API status sync ${platform}/${shopName}: checked=${synced.checked}, updated=${synced.updated}, status=${synced.status}`)
   }
 
-  const scheduledInventoryShops = await listScheduledApiShops(env, platform, 'inventory')
-  const inventoryShop = scheduledInventoryShops.length
-    ? scheduledInventoryShops[reviewSlot % scheduledInventoryShops.length]
-    : null
-  if (inventoryShop) {
-    const shopName = inventoryShop.shop_name || inventoryShop.user_name || inventoryShop.api_shop_id || ''
-    const inventory = await syncApiProducts(env, {}, {
-      platform,
-      shop: shopName,
-      limit: 30,
-      suppress_push: true
-    })
-    console.log(`[CRON] API inventory sync ${platform}/${shopName}: fetched=${inventory.fetched_products}, synced=${inventory.synced_products}, status=${inventory.status}`)
+  // Inventory/product sync is hourly per platform: Shopee at :05, Lazada at :35.
+  // This keeps product data fresh without running the 30-product pipeline every 5 minutes.
+  if (minute === 5 || minute === 35) {
+    const inventoryPlatform = minute === 5 ? 'shopee' : 'lazada'
+    const scheduledInventoryShops = await listScheduledApiShops(env, inventoryPlatform, 'inventory')
+    const inventoryShop = scheduledInventoryShops.length
+      ? scheduledInventoryShops[reviewSlot % scheduledInventoryShops.length]
+      : null
+    if (inventoryShop) {
+      const shopName = inventoryShop.shop_name || inventoryShop.user_name || inventoryShop.api_shop_id || ''
+      const inventory = await syncApiProducts(env, {}, {
+        platform: inventoryPlatform,
+        shop: shopName,
+        limit: 30,
+        suppress_push: true
+      })
+      console.log(`[CRON] API inventory sync ${inventoryPlatform}/${shopName}: fetched=${inventory.fetched_products}, synced=${inventory.synced_products}, status=${inventory.status}`)
+    }
   }
 
-  const labels = await backfillEligibleLabels(localJsonRequest('/api/label/retry-failed', {
-    platform,
-    limit: platform === 'lazada' ? 2 : 4,
-    trigger: 'cron_after_status_sync',
-    dry_run: false
-  }), env, {})
-    .then(res => res.json())
-    .catch(error => ({ error: error.message || String(error) }))
-  console.log(`[CRON] Auto label retry ${platform}: eligible=${labels.eligible || 0}, downloaded=${labels.downloaded || 0}, manual=${labels.manual_required || 0}, errors=${labels.errors || 0}`)
+  // Label retry is maintenance, not realtime. Bound the scan to recent orders.
+  if (minute % 15 === 0) {
+    const labelFrom = new Date((event.scheduledTime || Date.now()) + 7 * 60 * 60 * 1000 - 14 * 86400 * 1000)
+      .toISOString()
+      .slice(0, 10)
+    const labels = await backfillEligibleLabels(localJsonRequest('/api/label/retry-failed', {
+      platform,
+      from: labelFrom,
+      limit: platform === 'lazada' ? 2 : 4,
+      trigger: 'cron_after_status_sync',
+      dry_run: false
+    }), env, {})
+      .then(res => res.json())
+      .catch(error => ({ error: error.message || String(error) }))
+    console.log(`[CRON] Auto label retry ${platform}: eligible=${labels.eligible || 0}, downloaded=${labels.downloaded || 0}, manual=${labels.manual_required || 0}, errors=${labels.errors || 0}`)
+  }
   console.log('[CRON] Skipped no-API Chrome fallback in Worker cron; Radar/local scheduler owns browser jobs.')
 
-  const adsToday = new Date(Date.now() + 7 * 60 * 60 * 1000).toISOString().slice(0, 10)
-  const ads = await syncAdsCampaignSnapshots(env, {
-    platform,
-    from: adsToday,
-    to: adsToday,
-    performance_date: adsToday,
-    days: 1,
-    limit: 80,
-    shopLimit: 20
-  })
-  console.log(`[CRON] ADS realtime snapshot ${platform}/${adsToday}: fetched=${ads.fetched_campaigns}, saved=${ads.saved}, warnings=${ads.warnings?.length || 0}`)
-
+  // ADS snapshots are hourly per platform: Shopee at :20, Lazada at :50.
+  if (minute === 20 || minute === 50) {
+    const adsPlatform = minute === 20 ? 'shopee' : 'lazada'
+    const adsToday = new Date(Date.now() + 7 * 60 * 60 * 1000).toISOString().slice(0, 10)
+    const ads = await syncAdsCampaignSnapshots(env, {
+      platform: adsPlatform,
+      from: adsToday,
+      to: adsToday,
+      performance_date: adsToday,
+      days: 1,
+      limit: 80,
+      shopLimit: 20
+    })
+    console.log(`[CRON] ADS hourly snapshot ${adsPlatform}/${adsToday}: fetched=${ads.fetched_campaigns}, saved=${ads.saved}, warnings=${ads.warnings?.length || 0}`)
+  }
   const promotionTasks = [
     'shopee_vouchers',
     'shopee_bundle',
@@ -288,7 +303,7 @@ export async function runWorkerScheduledJobs(event, env, ctx) {
   void ctx
   try {
     const scheduledAt = new Date(event.scheduledTime || Date.now())
-    if (event.cron === '0 0 * * *') {
+    if (event.cron === '17 1 * * *') {
       const retention = await runD1RetentionMaintenance(env, { now: scheduledAt })
       console.log(`[CRON] D1 retention first: status=${retention.status}, archives=${retention.archive_objects || 0}, order_audit_deleted=${retention.order_workflow_audit?.rows_deleted || 0}, webhook_deleted=${retention.webhook?.rows_deleted || 0}, ads_compacted=${retention.ads_snapshots?.rows_compacted || 0}, bytes_freed=${retention.approx_bytes_freed || 0}`)
 
@@ -306,17 +321,17 @@ export async function runWorkerScheduledJobs(event, env, ctx) {
     )
     console.log(`[CRON] Shopee token auto-refresh: status=${tokenRefresh.ok ? 'ok' : 'error'}, refreshed=${tokenRefresh.value || 0}`)
 
-    if (event.cron === '*/15 * * * *') {
+    if (event.cron === '23 * * * *') {
       const adsAutomation = await runAdsAutomationCron(env)
       console.log(`[CRON] ADS automation: shops=${adsAutomation.shops_processed}, evaluated=${adsAutomation.campaigns_evaluated}, executed=${adsAutomation.actions_executed}, skipped=${adsAutomation.actions_skipped}, errors=${adsAutomation.errors}`)
     }
 
-    if (event.cron === '*/5 * * * *' || event.cron === '*/30 * * * *') {
-      await runReviewCoverageJobs(event, env)
+    if (event.cron === '*/5 * * * *') {
+      const minute = scheduledAt.getUTCMinutes()
+      if (minute % 30 === 0) await runReviewCoverageJobs(event, env)
       await runRealtimeMarketplaceJobs(event, env)
     }
-
-    if (event.cron === '0 0 * * *') {
+    if (event.cron === '17 1 * * *') {
       await runDailyWarehouseJobs(env, scheduledAt)
     }
   } catch (error) {

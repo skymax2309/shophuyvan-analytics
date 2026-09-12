@@ -4,6 +4,13 @@ import { ADS_EXECUTOR_TEST_ONLY } from '../apps/worker-api/src/ads/automation-ex
 import { ADS_AUTOMATION_CRON_TEST_ONLY } from '../apps/worker-api/src/cron/ads-automation.js'
 import { writeLine } from './test-output.mjs'
 
+function adsTimestamp(hoursAgo = 0) {
+  return new Date(Date.now() + 7 * 60 * 60 * 1000 - hoursAgo * 60 * 60 * 1000)
+    .toISOString()
+    .replace('T', ' ')
+    .slice(0, 19)
+}
+
 const baseSettings = {
   roas_target: 4,
   roas_min: 2,
@@ -13,7 +20,8 @@ const baseSettings = {
   max_budget_increase_pct: 30,
   max_budget_decrease_pct: 30,
   budget_max: 200000,
-  require_admin_confirm_above_pct: 50
+  require_admin_confirm_above_pct: 50,
+  max_data_age_hours: 6
 }
 
 const campaign = overrides => ({
@@ -25,6 +33,7 @@ const campaign = overrides => ({
   status: overrides.status || 'running',
   raw_data: JSON.stringify({ common_info: { campaign_budget: overrides.budget ?? 100000, campaign_status: overrides.status || 'running' } }),
   metric_days: overrides.metric_days ?? 7,
+  last_synced_at: overrides.last_synced_at ?? adsTimestamp(1),
   spend: overrides.spend ?? 10000,
   revenue: overrides.revenue ?? 60000,
   roas: overrides.roas ?? 6,
@@ -68,10 +77,44 @@ const decision = overrides => ({
   const [row] = evaluateAdsCampaigns({
     settings: baseSettings,
     campaigns: [campaign({ metric_days: 1 })],
-    read_model: [decision({})]
+    read_model: [decision({ current_stock: 0 })]
   })
   assert.equal(row.classification, 'thiếu_dữ_liệu')
   assert.equal(row.proposed_action, 'no_action')
+  assert.equal(row.proposed_reason, 'Chưa đủ dữ liệu 3 ngày.')
+}
+
+{
+  const [row] = evaluateAdsCampaigns({
+    settings: baseSettings,
+    campaigns: [campaign({ last_synced_at: adsTimestamp(30), metric_days: 7 })],
+    read_model: [decision({ current_stock: 0 })]
+  })
+  assert.equal(row.classification, 'thiếu_dữ_liệu')
+  assert.equal(row.proposed_action, 'no_action')
+  assert.equal(row.blocked_reason, 'stale_ads_data')
+  assert.match(row.proposed_reason, /Dữ liệu ADS đã cũ/)
+}
+
+{
+  const [row] = evaluateAdsCampaigns({
+    settings: baseSettings,
+    campaigns: [campaign({ last_synced_at: '', metric_days: 7 })],
+    read_model: [decision({ current_stock: 0 })]
+  })
+  assert.equal(row.classification, 'thiếu_dữ_liệu')
+  assert.equal(row.proposed_action, 'no_action')
+  assert.equal(row.blocked_reason, 'missing_ads_freshness')
+}
+
+{
+  const [row] = evaluateAdsCampaigns({
+    settings: baseSettings,
+    campaigns: [campaign({ metric_days: 7 })],
+    read_model: [decision({ current_stock: 0 })]
+  })
+  assert.equal(row.classification, 'không_hiệu_quả')
+  assert.equal(row.proposed_action, 'pause')
 }
 
 {
@@ -138,5 +181,8 @@ const decision = overrides => ({
 assert.equal(ADS_EXECUTOR_TEST_ONLY.capabilityAction('increase_budget'), 'change_budget')
 assert.equal(ADS_EXECUTOR_TEST_ONLY.shopeeEditAction('decrease_budget'), 'change_budget')
 assert.equal(ADS_EVALUATION_TEST_ONLY.campaignBudget(campaign({ budget: 123000 })), 123000)
+assert.equal(ADS_EVALUATION_TEST_ONLY.adsDataFreshness(adsTimestamp(1), 6).ok, true)
+assert.equal(ADS_EVALUATION_TEST_ONLY.adsDataFreshness(adsTimestamp(30), 6).reason, 'stale_ads_data')
+assert.equal(ADS_EVALUATION_TEST_ONLY.adsDataFreshness('', 6).reason, 'missing_ads_freshness')
 
 writeLine('ADS automation engine tests passed')

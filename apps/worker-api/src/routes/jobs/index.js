@@ -87,9 +87,10 @@ export async function getJobs(req, env, cors) {
   }
 
   if (mode === "monitor") {
+    const monitorLimit = Math.min(Math.max(parseInt(url.searchParams.get("limit") || "50", 10) || 50, 1), 100)
     const { results } = await env.DB.prepare(`
-      SELECT * FROM jobs ORDER BY created_at DESC LIMIT 50
-    `).all()
+      SELECT * FROM jobs ORDER BY created_at DESC LIMIT ?
+    `).bind(monitorLimit).all()
     return Response.json(results, { headers: cors })
   }
 

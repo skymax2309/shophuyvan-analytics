@@ -25,7 +25,7 @@ Require-Path $feRoot 'FE root'
 Require-Path $configPath 'Wrangler config'
 Require-Path $profilePath 'profiles.local.json'
 
-if ($repoRoot -like 'E:\shophuyvan-runtime*' -or $repoRoot -like '*\deploy-staging\*') {
+if ($repoRoot -like 'E:\ShopHuyVan\runtime*' -or $repoRoot -like '*\deploy-staging\*') {
   throw "Refusing static FE deploy from runtime or staging snapshot path: $repoRoot"
 }
 

@@ -29,7 +29,7 @@ node skills/shophuyvan-ui-e2e-mockup-verifier/scripts/verify-promotions-mockup-c
 ```
 
 ## Output artifacts
-- Folder: `E:\shophuyvan-runtime\verification\promotions-mockup`
+- Folder: `E:\ShopHuyVan\runtime\verification\promotions-mockup`
 - PNG screenshots: one per viewport (`desktop`, `tablet`, `mobile`)
 - JSON summary:
   - Timestamped file: `promotions-mockup-summary-<stamp>.json`

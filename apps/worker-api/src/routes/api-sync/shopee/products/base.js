@@ -7,6 +7,8 @@ export function installApiSyncShopeeProductsBase(core) {
   const fetchShopeeOrderFeeDetail = (...args) => core.fetchShopeeOrderFeeDetail(...args)
   const firstPackage = (...args) => core.firstPackage(...args)
   const firstText = (...args) => core.firstText(...args)
+  const fromUnixSeconds = (...args) => core.fromUnixSeconds(...args)
+  const ORDER_SOURCE_MODES = core.ORDER_SOURCE_MODES
   const getShopeeTrackingNumber = (...args) => core.getShopeeTrackingNumber(...args)
   const handleVariations = core.handleVariations
   const importPayload = (...args) => core.importPayload(...args)
@@ -14,6 +16,37 @@ export function installApiSyncShopeeProductsBase(core) {
   const saveOrderFeeDetails = (...args) => core.saveOrderFeeDetails(...args)
   const shouldFetchShopeeFee = (...args) => core.shouldFetchShopeeFee(...args)
 
+  async function filterChangedShopeeOrderDetails(env, details = []) {
+    const rows = Array.isArray(details) ? details.filter(order => firstText(order?.order_sn)) : []
+    const orderIds = [...new Set(rows.map(order => firstText(order.order_sn)).filter(Boolean))]
+    if (!orderIds.length) return { details: [], skipped: 0 }
+
+    const placeholders = orderIds.map(() => '?').join(',')
+    const { results } = await env.DB.prepare(`
+      SELECT order_id,
+             COALESCE(source_mode, '') AS source_mode,
+             COALESCE(source_updated_at, '') AS source_updated_at
+      FROM orders_v2
+      WHERE order_id IN (${placeholders})
+    `).bind(...orderIds).all()
+    const existing = new Map((results || []).map(row => [firstText(row.order_id), row]))
+    const changed = []
+    let skipped = 0
+
+    for (const order of rows) {
+      const orderId = firstText(order.order_sn)
+      const current = existing.get(orderId)
+      const remoteUpdatedAt = fromUnixSeconds(order.update_time)
+      const sameApiSource = current
+        && firstText(current.source_mode).toLowerCase() === ORDER_SOURCE_MODES.API_SYNC
+      if (sameApiSource && remoteUpdatedAt && firstText(current.source_updated_at) >= remoteUpdatedAt) {
+        skipped += 1
+        continue
+      }
+      changed.push(order)
+    }
+    return { details: changed, skipped }
+  }
   async function importShopeeShop(env, cors, shop, options = {}) {
     if (!shop.api_shop_id) return { shop: shop.shop_name, fetched: 0, imported_orders: 0, imported_items: 0 }
     const fetchOrderList = params => fetchShopeeShopJson(env, shop, '/api/v2/order/get_order_list', params)
@@ -22,7 +55,9 @@ export function installApiSyncShopeeProductsBase(core) {
     const fetchEscrowDetail = params => fetchShopeeShopJson(env, shop, '/api/v2/payment/get_escrow_detail', params)
     const warnings = []
     const orderSns = await listShopeeOrderSns(fetchOrderList, { ...options, warnings })
-    const details = await fetchShopeeOrderDetails(fetchOrderDetail, orderSns)
+    let details = await fetchShopeeOrderDetails(fetchOrderDetail, orderSns)
+    const changedFilter = await filterChangedShopeeOrderDetails(env, details)
+    details = changedFilter.details
     const feeDetails = []
     const fetchTracking = parseBooleanOption(options.fetchTracking ?? options.fetch_tracking, true)
     const fetchFees = parseBooleanOption(options.fetchFees ?? options.fetch_fees, true)
@@ -57,6 +92,7 @@ export function installApiSyncShopeeProductsBase(core) {
       fetched: orderSns.length,
       imported_orders: imported.imported_orders || 0,
       imported_items: imported.imported_items || 0,
+      skipped_unchanged: changedFilter.skipped || 0,
       saved_fee_details,
       order_push: imported.order_push || { sent: 0, total: 0, notified: 0 },
       warnings
@@ -87,40 +123,14 @@ export function installApiSyncShopeeProductsBase(core) {
   }
   core.parseBooleanOption = parseBooleanOption
 
-  function filterInStockProducts(products, options = {}) {
-    const includeOutOfStock = parseBooleanOption(options.includeOutOfStock, false)
-    if (includeOutOfStock) {
-      return {
-        products,
-        skippedOutOfStock: 0,
-        skippedZeroStockVariations: 0
-      }
-    }
-
-    let skippedOutOfStock = 0
-    let skippedZeroStockVariations = 0
-    const filtered = []
-
-    for (const product of products) {
-      const variations = Array.isArray(product.variations) ? product.variations : []
-      const inStockVariations = variations.filter(variation => Number(variation.stock || 0) > 0)
-      skippedZeroStockVariations += Math.max(0, variations.length - inStockVariations.length)
-
-      if (!inStockVariations.length) {
-        skippedOutOfStock++
-        continue
-      }
-
-      filtered.push({ ...product, variations: inStockVariations })
-    }
-
+  function preserveProductStockSnapshot(products) {
     return {
-      products: filtered,
-      skippedOutOfStock,
-      skippedZeroStockVariations
+      products,
+      skippedOutOfStock: 0,
+      skippedZeroStockVariations: 0
     }
   }
-  core.filterInStockProducts = filterInStockProducts
+  core.preserveProductStockSnapshot = preserveProductStockSnapshot
 
   async function listShopeeItemIds(buildListUrl, options = {}) {
     const limit = Math.max(1, Math.min(Number(options.limit || 40) || 40, 50))

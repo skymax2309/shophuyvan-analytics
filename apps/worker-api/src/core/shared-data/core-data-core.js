@@ -451,7 +451,7 @@ async function loadCoreOrderSearchRows(env, options = {}) {
 
   if (shopTerms.length) {
     const placeholders = shopTerms.map(() => '?').join(',')
-    conds.push(`COALESCE(shop, '') IN (${placeholders})`)
+    conds.push(`shop IN (${placeholders})`)
     params.push(...shopTerms)
   }
 
@@ -560,32 +560,7 @@ export async function getCoreOrdersByConversation(env, conversationId, searchPar
   const limit = Math.min(Math.max(Number(searchParams.get('limit') || 5) || 5, 1), 20)
   const shopCore = rawShop ? await getCoreShopSummary(env, rawShop, { platform }) : null
   const shopTerms = shopTermsFromCoreShop(shopCore, rawShop)
-  const conds = [`LOWER(COALESCE(platform, '')) = ?`]
-  const params = [platform]
-
-  if (shopTerms.length) {
-    const placeholders = shopTerms.map(() => '?').join(',')
-    conds.push(`COALESCE(shop, '') IN (${placeholders})`)
-    params.push(...shopTerms)
-  }
-
-  const identityParts = []
-  if (orderIds.length) {
-    const placeholders = orderIds.map(() => '?').join(',')
-    identityParts.push(`order_id IN (${placeholders})`)
-    params.push(...orderIds)
-  }
-  if (customerId) {
-    identityParts.push(`(
-      COALESCE(buyer_id, '') = ?
-      OR COALESCE(buyer_username, '') = ?
-      OR COALESCE(customer_name, '') = ?
-      OR COALESCE(customer_name, '') LIKE ?
-    )`)
-    params.push(customerId, customerId, customerId, `%${customerId}%`)
-  }
-
-  if (!identityParts.length) {
+  if (!orderIds.length && !customerId) {
     return {
       orders: [],
       shop_core: shopCore,
@@ -596,16 +571,53 @@ export async function getCoreOrdersByConversation(env, conversationId, searchPar
     }
   }
 
-  conds.push(`(${identityParts.join(' OR ')})`)
-  const { results } = await env.DB.prepare(`
-    SELECT *
-    FROM orders_v2
-    WHERE ${conds.join(' AND ')}
-    ORDER BY datetime(COALESCE(order_date, oms_updated_at, source_updated_at, '1970-01-01')) DESC, order_id DESC
-    LIMIT ?
-  `).bind(...params, limit).all()
+  const scopeConds = [`LOWER(platform) = ?`]
+  const scopeParams = [platform]
+  if (shopTerms.length) {
+    const placeholders = shopTerms.map(() => '?').join(',')
+    scopeConds.push(`shop IN (${placeholders})`)
+    scopeParams.push(...shopTerms)
+  }
+  const scopeSql = scopeConds.join(' AND ')
+  const candidateRows = []
+
+  if (orderIds.length) {
+    const placeholders = orderIds.map(() => '?').join(',')
+    const { results } = await env.DB.prepare(`
+      SELECT *
+      FROM orders_v2
+      WHERE ${scopeSql}
+        AND order_id IN (${placeholders})
+      ORDER BY order_date DESC, order_id DESC
+      LIMIT ?
+    `).bind(...scopeParams, ...orderIds, limit).all()
+    candidateRows.push(...(results || []))
+  }
+
+  if (customerId) {
+    for (const identityColumn of ['buyer_id', 'buyer_username', 'customer_name']) {
+      const { results } = await env.DB.prepare(`
+        SELECT *
+        FROM orders_v2
+        WHERE ${scopeSql}
+          AND ${identityColumn} = ?
+        ORDER BY order_date DESC, order_id DESC
+        LIMIT ?
+      `).bind(...scopeParams, customerId, limit).all()
+      candidateRows.push(...(results || []))
+    }
+  }
+
+  const uniqueRows = [...new Map(candidateRows.map(row => [cleanCoreText(row.order_id), row])).values()]
+    .sort((left, right) => {
+      const leftTime = Date.parse(firstCoreText(left.order_date, left.oms_updated_at, left.source_updated_at).replace(' ', 'T')) || 0
+      const rightTime = Date.parse(firstCoreText(right.order_date, right.oms_updated_at, right.source_updated_at).replace(' ', 'T')) || 0
+      if (leftTime !== rightTime) return rightTime - leftTime
+      return cleanCoreText(right.order_id).localeCompare(cleanCoreText(left.order_id))
+    })
+    .slice(0, limit)
   const orders = []
-  for (const row of results || []) {
+  for (const row of uniqueRows) {
     orders.push(await normalizeCoreOrder(env, row))
   }
   return {

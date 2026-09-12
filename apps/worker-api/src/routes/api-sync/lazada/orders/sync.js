@@ -302,6 +302,7 @@ export function installApiSyncLazadaOrdersSync(core) {
         customer_note: customerNote,
         customer_note_source: customerNote ? 'lazada_open_platform:/orders/get.remarks' : '',
         order_date: normalizeLazadaDate(order.created_at || order.created_time || order.create_time),
+        source_updated_at: normalizeLazadaDate(order.updated_at || order.updated_time || order.update_time) || nowBangkokText(),
         revenue,
         raw_revenue: revenue,
         shipping_fee: toMoney(order.shipping_fee),
@@ -319,9 +320,42 @@ export function installApiSyncLazadaOrdersSync(core) {
   }
   core.buildLazadaImportPayload = buildLazadaImportPayload
 
+  async function filterChangedLazadaOrders(env, orderRows = []) {
+    const rows = Array.isArray(orderRows) ? orderRows.filter(order => cleanText(order?.order_id)) : []
+    const orderIds = [...new Set(rows.map(order => cleanText(order.order_id)).filter(Boolean))]
+    if (!orderIds.length) return { orders: [], skipped: 0 }
+
+    const placeholders = orderIds.map(() => '?').join(',')
+    const { results } = await env.DB.prepare(`
+      SELECT order_id,
+             COALESCE(source_mode, '') AS source_mode,
+             COALESCE(source_updated_at, '') AS source_updated_at
+      FROM orders_v2
+      WHERE order_id IN (${placeholders})
+    `).bind(...orderIds).all()
+    const existing = new Map((results || []).map(row => [cleanText(row.order_id), row]))
+    const changed = []
+    let skipped = 0
+
+    for (const order of rows) {
+      const orderId = cleanText(order.order_id)
+      const current = existing.get(orderId)
+      const remoteUpdatedAt = normalizeLazadaDate(order.updated_at || order.updated_time || order.update_time)
+      const sameApiSource = current
+        && cleanText(current.source_mode).toLowerCase() === ORDER_SOURCE_MODES.API_SYNC
+      if (sameApiSource && remoteUpdatedAt && cleanText(current.source_updated_at) >= remoteUpdatedAt) {
+        skipped += 1
+        continue
+      }
+      changed.push(order)
+    }
+    return { orders: changed, skipped }
+  }
   async function importLazadaShop(env, cors, shop, options = {}) {
     const warnings = []
-    const orderRows = await listLazadaOrders(env, shop, { ...options, warnings })
+    let orderRows = await listLazadaOrders(env, shop, { ...options, warnings })
+    const changedFilter = await filterChangedLazadaOrders(env, orderRows)
+    orderRows = changedFilter.orders
     const itemRowsByOrder = new Map()
     const traceStatusByOrder = new Map()
     let traced = 0
@@ -383,6 +417,7 @@ export function installApiSyncLazadaOrdersSync(core) {
       fetched: orderRows.length,
       imported_orders: imported.imported_orders || 0,
       imported_items: imported.imported_items || 0,
+      skipped_unchanged: changedFilter.skipped || 0,
       traced,
       saved_customer_contacts,
       saved_fee_details,

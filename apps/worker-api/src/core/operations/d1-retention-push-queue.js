@@ -145,7 +145,7 @@ export async function archiveMarketplacePushSyncQueue(env, now, options = {}) {
              action_taken, entity_id, order_id, payload, status, priority,
              attempts, last_error, result, run_after, created_at, updated_at,
              processed_at
-      FROM marketplace_push_sync_queue
+      FROM marketplace_push_sync_queue INDEXED BY idx_marketplace_push_sync_queue_terminal_retention
       WHERE COALESCE(NULLIF(processed_at, ''), NULLIF(updated_at, ''), created_at) <> ''
         AND date(COALESCE(NULLIF(processed_at, ''), NULLIF(updated_at, ''), created_at)) < date(?)
         AND status IN (${statusMarks})

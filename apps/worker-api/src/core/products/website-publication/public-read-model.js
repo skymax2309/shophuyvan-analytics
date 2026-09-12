@@ -1,6 +1,7 @@
 import { loadWebsitePublicationRecords } from './read-model.js'
 import { ensureWebsitePublicationTables } from './schema.js'
 import { requireReviewDatabase } from '../../reviews/review-database-core.js'
+import { publicCategoryFields } from '../public-site-catalog-category-fields.js'
 
 function cleanText(value) {
   return String(value ?? '').replace(/\u00a0/g, ' ').trim()
@@ -156,9 +157,15 @@ export function publicProductFromWebsiteRecord(record = {}, metrics = {}, catego
     rating_count: ratingCount,
     review_count: ratingCount,
     review_media_count: numberValue(metrics.review_media_count),
-    category: cleanText(categoryName || record.effective_category_id),
-    category_id: cleanText(record.effective_category_id),
-    category_slug: cleanText(record.effective_category_id),
+    ...publicCategoryFields({
+      id: record.root_id,
+      sku: firstVariant.sku || record.member_skus?.[0],
+      name: record.effective_title,
+      title: record.effective_title,
+      description: record.effective_description,
+      category_id: record.effective_category_id,
+      category_name: categoryName
+    }),
     variants,
     variant_count: variants.length,
     variant_summary: variants.length > 1 ? `${variants.length} phân loại` : '',

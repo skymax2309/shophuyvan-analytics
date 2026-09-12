@@ -377,6 +377,15 @@ export async function ensureRealAdsTables(env) {
     CREATE INDEX IF NOT EXISTS idx_ads_campaign_snapshots_lookup
     ON marketplace_ads_campaign_snapshots(platform, shop, snapshot_date)
   `).run()
+  await adsDb.prepare(`
+    CREATE INDEX IF NOT EXISTS idx_ads_campaign_snapshots_retention
+    ON marketplace_ads_campaign_snapshots(snapshot_date, id)
+  `).run()
+  await adsDb.prepare(`
+    CREATE INDEX IF NOT EXISTS idx_ads_campaign_snapshots_raw_retention
+    ON marketplace_ads_campaign_snapshots(snapshot_date, id)
+    WHERE raw_data <> '' AND raw_data <> '{}'
+  `).run()
 }
 
 export async function loadCampaignSnapshots(env, url) {

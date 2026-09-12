@@ -5,7 +5,7 @@ const SETTINGS_KEY = `oms_notify_settings:${API}`;
 const SNAPSHOT_KEY = `oms_notify_snapshot:${API}`;
 const NOTIFIED_KEY = `oms_notify_sent_keys:${API}`;
 const RECENT_PUSH_KEY = `oms_notify_recent_push:${API}`;
-const POLL_MS = 5000;
+const POLL_MS = 30000;
 const RECENT_LIMIT = 120;
 const NOTIFIED_LIMIT = 500;
 const RECENT_PUSH_LIMIT = 200;
@@ -25,6 +25,7 @@ let settings = loadSettings();
 let audioContext = null;
 let checkTimer = null;
 let checking = false;
+let orderCursor = '';
 let syncingSnapshotFromPush = false;
 let pushSubscriptionState = { active: false, checkedAt: 0 };
 let swMessageListenerReady = false;
@@ -239,16 +240,31 @@ function saveNotifiedKeys() {
   writeJson(NOTIFIED_KEY, keys);
 }
 
-async function fetchRecentOrders() {
+function mergeRecentOrderRows(previous = [], incoming = []) {
+  const rows = new Map(previous.map(row => [cleanText(row.id || row.order_id), row]));
+  for (const row of incoming) {
+    const id = cleanText(row.id || row.order_id);
+    if (id) rows.set(id, row);
+  }
+  return [...rows.values()];
+}
+
+async function fetchRecentOrders({ cursor = orderCursor } = {}) {
   const params = new URLSearchParams({
     limit: String(RECENT_LIMIT)
   });
+  if (cursor) params.set('cursor', cursor);
   const response = await fetch(`${API}/api/orders/changes?${params.toString()}`, {
     cache: 'no-store'
   });
   if (!response.ok) throw new Error('Không tải được dữ liệu đơn mới');
   const payload = await response.json();
-  return Array.isArray(payload.data) ? payload.data : [];
+  return {
+    rows: Array.isArray(payload.data) ? payload.data : [],
+    cursor: cleanText(payload.cursor),
+    isDelta: payload.mode === 'delta' && Boolean(cursor) && payload.cursor_invalid !== true,
+    cursorInvalid: payload.cursor_invalid === true
+  };
 }
 
 function getAudioContext() {
@@ -522,8 +538,14 @@ async function syncSnapshotFromOrderPush() {
   if (syncingSnapshotFromPush) return;
   syncingSnapshotFromPush = true;
   try {
-    const rows = (await fetchRecentOrders()).map(normalizeOrder).filter(row => row.id);
-    saveSnapshot(rows, loadSnapshot() || {});
+    const previous = loadSnapshot();
+    const payload = await fetchRecentOrders({ cursor: previous ? orderCursor : '' });
+    const incoming = payload.rows.map(normalizeOrder).filter(row => row.id);
+    const rows = payload.isDelta && previous
+      ? mergeRecentOrderRows(Object.values(previous), incoming)
+      : incoming;
+    orderCursor = payload.cursor || (payload.cursorInvalid ? '' : orderCursor);
+    saveSnapshot(rows, previous || {});
   } catch {
     // Polling lane will retry on the next interval.
   } finally {
@@ -546,11 +568,16 @@ function bindOmsServiceWorkerMessages() {
 }
 
 export async function checkOrderNotifications({ silent = false } = {}) {
-  if (checking) return;
+  if (document.visibilityState !== 'visible' || checking) return;
   checking = true;
   try {
-    const rows = (await fetchRecentOrders()).map(normalizeOrder).filter(row => row.id);
     const previous = loadSnapshot();
+    const payload = await fetchRecentOrders({ cursor: previous ? orderCursor : '' });
+    const incoming = payload.rows.map(normalizeOrder).filter(row => row.id);
+    const rows = payload.isDelta && previous
+      ? mergeRecentOrderRows(Object.values(previous), incoming)
+      : incoming;
+    orderCursor = payload.cursor || (payload.cursorInvalid ? '' : orderCursor);
 
     if (!previous) {
       saveSnapshot(rows);
@@ -730,7 +757,9 @@ export function initOmsNotifications(options = {}) {
   unlockAudioOnFirstTouch();
   checkOrderNotifications({ silent: true });
   if (!checkTimer) {
-    checkTimer = setInterval(() => checkOrderNotifications(), POLL_MS);
+    checkTimer = setInterval(() => {
+      if (document.visibilityState === 'visible') checkOrderNotifications();
+    }, POLL_MS);
   }
 }
 

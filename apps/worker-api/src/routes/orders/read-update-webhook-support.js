@@ -292,12 +292,61 @@ export async function getOrderFilterOptions(request, env, cors) {
   }, { headers: cors })
 }
 
+function encodeOrderChangesCursor(value) {
+  const bytes = new TextEncoder().encode(JSON.stringify(value))
+  let binary = ''
+  for (const byte of bytes) binary += String.fromCharCode(byte)
+  return btoa(binary).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/g, '')
+}
+
+function decodeOrderChangesCursor(value) {
+  const raw = cleanOrderText(value)
+  if (!raw) return null
+  try {
+    const padded = raw.replace(/-/g, '+').replace(/_/g, '/') + '='.repeat((4 - (raw.length % 4)) % 4)
+    const binary = atob(padded)
+    const bytes = Uint8Array.from(binary, char => char.charCodeAt(0))
+    const parsed = JSON.parse(new TextDecoder().decode(bytes))
+    const omsUpdatedAt = cleanOrderText(parsed?.oms_updated_at)
+    const orderId = cleanOrderText(parsed?.order_id)
+    if (!omsUpdatedAt || !orderId) return null
+    return { oms_updated_at: omsUpdatedAt, order_id: orderId }
+  } catch {
+    return null
+  }
+}
+
+function buildOrderChangesCursor(row) {
+  const omsUpdatedAt = cleanOrderText(row?.oms_updated_at)
+  const orderId = cleanOrderText(row?.order_id)
+  if (!omsUpdatedAt || !orderId) return ''
+  return encodeOrderChangesCursor({ oms_updated_at: omsUpdatedAt, order_id: orderId })
+}
+
 export async function getOrderChanges(request, env, cors) {
   const requestId = ordersRequestId(request)
   try {
-    await ensureOrderStatusAutomationColumns(env)
     const url = new URL(request.url)
     const limit = Math.min(Math.max(parseInt(url.searchParams.get("limit") || "150", 10), 20), 500)
+    const rawCursor = cleanOrderText(url.searchParams.get('cursor'))
+    const legacyAfter = cleanOrderText(url.searchParams.get('after'))
+    const legacyAfterOrderId = cleanOrderText(url.searchParams.get('after_order_id'))
+    const cursorRequested = Boolean(rawCursor || legacyAfter || legacyAfterOrderId)
+    const cursor = decodeOrderChangesCursor(rawCursor) || (
+      legacyAfter && legacyAfterOrderId
+        ? { oms_updated_at: legacyAfter, order_id: legacyAfterOrderId }
+        : null
+    )
+    const cursorInvalid = cursorRequested && !cursor
+    const whereSql = cursor
+      ? 'WHERE o.oms_updated_at > ? OR (o.oms_updated_at = ? AND o.order_id > ?)'
+      : ''
+    const orderSql = cursor
+      ? 'ORDER BY o.oms_updated_at ASC, o.order_id ASC'
+      : 'ORDER BY o.oms_updated_at DESC, o.order_id DESC'
+    const queryParams = cursor
+      ? [cursor.oms_updated_at, cursor.oms_updated_at, cursor.order_id, limit]
+      : [limit]
     const { results } = await env.DB.prepare(`
       SELECT
         o.order_id,
@@ -374,13 +423,24 @@ export async function getOrderChanges(request, env, cors) {
         o.oms_updated_at
       FROM orders_v2 o
       LEFT JOIN order_labels ol ON ol.order_id = o.order_id
-      ORDER BY o.oms_updated_at DESC, o.order_date DESC, o.order_id DESC
+      ${whereSql}
+      ${orderSql}
       LIMIT ?
-    `).bind(limit).all()
+    `).bind(...queryParams).all()
+
+    const rows = results || []
+    const nextCursor = buildOrderChangesCursor(cursor ? rows.at(-1) : rows[0]) || (
+      cursor ? encodeOrderChangesCursor(cursor) : ''
+    )
 
     return Response.json({
-      data: (results || []).map(row => normalizeOrderListRowForCore(row)),
-      total: results?.length || 0
+      data: rows.map(row => normalizeOrderListRowForCore(row)),
+      total: rows.length,
+      cursor: nextCursor,
+      has_more: Boolean(cursor && rows.length >= limit),
+      mode: cursor ? 'delta' : 'snapshot',
+      cursor_invalid: cursorInvalid,
+      server_time: new Date().toISOString()
     }, {
       headers: buildOrdersJsonHeaders(cors, {
         'X-Request-Id': requestId

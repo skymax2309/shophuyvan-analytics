@@ -10,7 +10,7 @@ description: >
   (5) xoá hoặc migrate legacy product mapping logic. Trigger kể cả khi task nhỏ như đổi label giá hoặc thêm cột tồn kho.
 ------
 
-Use this skill before editing Product Master, SKU, variation mapping, combo, stock, cost, price, product image, marketplace listing, or product read-model flows in `E:\shophuyvan-analytics`.
+Use this skill before editing Product Master, SKU, variation mapping, combo, stock, cost, price, product image, marketplace listing, or product read-model flows in `E:\ShopHuyVan\analytics`.
 
 ## Rules
 

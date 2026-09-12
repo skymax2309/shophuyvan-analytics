@@ -389,23 +389,84 @@ export function resolveItemProduct(productLookup, item, varMap = {}, aliasMap = 
   return resolveKnownLegacyCost(productLookup, candidates) || { cost_real: 0, cost_invoice: 0, image_url: '' }
 }
 
-export async function loadSkuResolutionMaps(env) {
-  const varRows = await env.DB.prepare(`SELECT platform, shop, platform_sku, internal_sku, mapped_items, image_url, variation_name, product_name FROM product_variations WHERE map_status='MAPPED'`).all()
+export async function loadSkuResolutionMaps(env, items = []) {
+  const sourceItems = Array.isArray(items) ? items : []
+  if (!sourceItems.length) {
+    const varRows = await env.DB.prepare(`SELECT platform, shop, platform_sku, internal_sku, mapped_items, image_url, variation_name, product_name FROM product_variations WHERE map_status='MAPPED'`).all()
+    const varMap = {}
+    for (const v of varRows.results || []) {
+      const platform = lookupKey(v.platform)
+      const shop = lookupKey(v.shop)
+      const keys = [v.platform_sku, v.variation_name, v.product_name].map(value => lookupKey(value)).filter(Boolean)
+      for (const key of keys) {
+        if (platform && shop) varMap[`${platform}|${shop}|${key}`] = v
+        if (!varMap[key]) varMap[key] = v
+      }
+    }
+    const aliasRows = await env.DB.prepare(`SELECT platform_sku, internal_sku FROM sku_alias`).all()
+    const aliasMap = {}
+    for (const a of aliasRows.results || []) {
+      if (a.platform_sku) aliasMap[lookupKey(a.platform_sku)] = a.internal_sku
+    }
+    return { varMap, aliasMap }
+  }
+
+  const scopes = new Map()
+  const aliasCandidates = new Set()
+  for (const item of sourceItems) {
+    const platform = cleanOrderText(item?.platform).toLowerCase()
+    const shop = cleanOrderText(item?.shop || item?.shop_id || item?.shop_name)
+    const values = [item?.sku, item?.clean_variation, item?.variation_name, item?.product_name]
+      .map(cleanOrderText)
+      .filter(Boolean)
+    for (const value of values) aliasCandidates.add(value)
+    if (!platform || !shop || !values.length) continue
+    const key = `${platform}|${shop}`
+    const scope = scopes.get(key) || { platform, shop, values: new Set() }
+    for (const value of values) scope.values.add(value)
+    scopes.set(key, scope)
+  }
+
   const varMap = {}
-  for (const v of varRows.results || []) {
-    const platform = lookupKey(v.platform)
-    const shop = lookupKey(v.shop)
-    const keys = [v.platform_sku, v.variation_name, v.product_name].map(value => lookupKey(value)).filter(Boolean)
-    for (const key of keys) {
-      if (platform && shop) varMap[`${platform}|${shop}|${key}`] = v
-      if (!varMap[key]) varMap[key] = v
+  for (const scope of scopes.values()) {
+    const values = [...scope.values]
+    for (let i = 0; i < values.length; i += 40) {
+      const chunk = values.slice(i, i + 40)
+      const placeholders = chunk.map(() => '?').join(',')
+      const params = [scope.platform, scope.shop, ...chunk, ...chunk, ...chunk]
+      const varRows = await env.DB.prepare(`
+        SELECT platform, shop, platform_sku, internal_sku, mapped_items, image_url, variation_name, product_name
+        FROM product_variations
+        WHERE map_status = 'MAPPED'
+          AND platform = ?
+          AND shop = ?
+          AND (
+            platform_sku IN (${placeholders})
+            OR variation_name IN (${placeholders})
+            OR product_name IN (${placeholders})
+          )
+      `).bind(...params).all()
+      for (const v of varRows.results || []) {
+        const platform = lookupKey(v.platform)
+        const shop = lookupKey(v.shop)
+        const keys = [v.platform_sku, v.variation_name, v.product_name].map(value => lookupKey(value)).filter(Boolean)
+        for (const key of keys) {
+          if (platform && shop) varMap[`${platform}|${shop}|${key}`] = v
+          if (!varMap[key]) varMap[key] = v
+        }
+      }
     }
   }
 
-  const aliasRows = await env.DB.prepare(`SELECT platform_sku, internal_sku FROM sku_alias`).all()
   const aliasMap = {}
-  for (const a of aliasRows.results || []) {
-    if (a.platform_sku) aliasMap[lookupKey(a.platform_sku)] = a.internal_sku
+  const aliasValues = [...aliasCandidates]
+  for (let i = 0; i < aliasValues.length; i += 80) {
+    const chunk = aliasValues.slice(i, i + 80)
+    const placeholders = chunk.map(() => '?').join(',')
+    const aliasRows = await env.DB.prepare(`SELECT platform_sku, internal_sku FROM sku_alias WHERE platform_sku IN (${placeholders})`).bind(...chunk).all()
+    for (const a of aliasRows.results || []) {
+      if (a.platform_sku) aliasMap[lookupKey(a.platform_sku)] = a.internal_sku
+    }
   }
   return { varMap, aliasMap }
 }

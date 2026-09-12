@@ -69,57 +69,53 @@ export async function importOrdersV2(request, env, cors) {
 
   const cfg = await getCostSettings(env)
 
-// Lấy thêm cột combo_items chứa chuỗi JSON
-  const productRows = await env.DB.prepare(`SELECT sku, product_name, image_url, cost_invoice, cost_real, stock, stock_main, stock_sub, is_combo, combo_items FROM products`).all()
-  const productMap = {}
-  for (const p of productRows.results) productMap[p.sku] = p
+  // status_only chỉ cập nhật hành trình đơn; không được quét Product Core/variation để tính giá vốn.
+  let rawProcessedItems = []
+  if (!statusOnly && itemRows.length) {
+    const productRows = await env.DB.prepare(`SELECT sku, product_name, image_url, cost_invoice, cost_real, stock, stock_main, stock_sub, is_combo, combo_items FROM products`).all()
+    const productMap = {}
+    for (const p of productRows.results || []) productMap[p.sku] = p
 
-  // TÍNH LẠI GIÁ VỐN CHO SẢN PHẨM COMBO TỪ CHUỖI JSON
-  for (const p of productRows.results) {
-    if (p.is_combo === 1 && p.combo_items) {
-      try {
-        const components = JSON.parse(p.combo_items);
-        if (components.length > 0) {
-          let comboCostReal = 0;
-          let comboCostInvoice = 0;
-          for (const comp of components) {
-            // Trong JSON của bạn, key là 'sku' và 'qty'
-            const compData = productMap[comp.sku] || { cost_real: 0, cost_invoice: 0 };
-            comboCostReal += (compData.cost_real * (comp.qty || 1));
-            comboCostInvoice += (compData.cost_invoice * (comp.qty || 1));
+    for (const p of productRows.results || []) {
+      if (p.is_combo === 1 && p.combo_items) {
+        try {
+          const components = JSON.parse(p.combo_items)
+          if (components.length > 0) {
+            let comboCostReal = 0
+            let comboCostInvoice = 0
+            for (const comp of components) {
+              const compData = productMap[comp.sku] || { cost_real: 0, cost_invoice: 0 }
+              comboCostReal += compData.cost_real * (comp.qty || 1)
+              comboCostInvoice += compData.cost_invoice * (comp.qty || 1)
+            }
+            productMap[p.sku].cost_real = comboCostReal
+            productMap[p.sku].cost_invoice = comboCostInvoice
           }
-          productMap[p.sku].cost_real = comboCostReal;
-          productMap[p.sku].cost_invoice = comboCostInvoice;
+        } catch (e) {
+          console.error("Lỗi parse combo_items cho SKU:", p.sku)
         }
-      } catch(e) {
-        // Bỏ qua nếu lỗi parse JSON để không sập API
-        console.error("Lỗi parse combo_items cho SKU:", p.sku);
       }
     }
+
+    const productLookup = buildProductLookup(productRows)
+    const { varMap, aliasMap } = await loadSkuResolutionMaps(env, itemRows)
+    rawProcessedItems = itemRows.map(i => {
+      const keys = skuLookupKeys(i)
+      const mapped = keys.map(key => varMap[key]).find(Boolean)
+      const aliasSku = keys.map(key => aliasMap[key]).find(Boolean)
+      const finalSku = mapped?.internal_sku || aliasSku || i.sku || ''
+      const prod = resolveItemProduct(productLookup, i, varMap, aliasMap)
+      const itemQty = i.qty || 1
+      const finalImage = firstOrderText(i.image_url, mapped?.image_url, prod.image_url)
+      return {
+        ...i,
+        sku: finalSku,
+        image_url: finalImage,
+        cost_real: Number(prod.cost_real || 0) * itemQty,
+        cost_invoice: Number(prod.cost_invoice || 0) * itemQty
+      }
+    })
   }
-
-  // 1. DỊCH SẢN PHẨM & MAP SKU TRƯỚC ĐỂ TÌM GIÁ VỐN
-  const productLookup = buildProductLookup(productRows)
-  const { varMap, aliasMap } = await loadSkuResolutionMaps(env)
-
-  const rawProcessedItems = itemRows.map(i => {
-    const keys = skuLookupKeys(i)
-    const mapped = keys.map(key => varMap[key]).find(Boolean)
-    const aliasSku = keys.map(key => aliasMap[key]).find(Boolean)
-    const finalSku = mapped?.internal_sku || aliasSku || i.sku || ''
-    const prod = resolveItemProduct(productLookup, i, varMap, aliasMap)
-    const itemQty = i.qty || 1
-    const finalImage = firstOrderText(i.image_url, mapped?.image_url, prod.image_url)
-
-    return {
-      ...i,
-      sku: finalSku,
-      image_url: finalImage,
-      cost_real: Number(prod.cost_real || 0) * itemQty,
-      cost_invoice: Number(prod.cost_invoice || 0) * itemQty
-    }
-  })
-  // Luồng status_only chỉ được cập nhật trạng thái/tracking; không ghi đè tài chính hoặc dòng hàng đã được Finance Core xác nhận.
   const processedItems = statusOnly ? [] : compactOrderItemsByIdentity(rawProcessedItems)
 
   // 2. TÍNH LỢI NHUẬN DỰA TRÊN SẢN PHẨM ĐÃ CÓ GIÁ VỐN

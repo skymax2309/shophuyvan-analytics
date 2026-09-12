@@ -229,7 +229,7 @@ if (!allowedPhases.has(args.phase)) {
 }
 
 const runRoot = args.runtimeDir || path.join(
-  'E:\\shophuyvan-runtime',
+  'E:\\ShopHuyVan\\runtime',
   'log-audit-split',
   bangkokDateString(),
   `run-${timestamp()}`

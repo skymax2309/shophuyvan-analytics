@@ -1056,7 +1056,7 @@ async function refreshHelperStatus() {
   setHelperStatus('Đang kiểm tra helper local...');
   const [status, apiRows] = await Promise.all([
     checkRadarLocal(),
-    fetch(API + '/api/shops/api-configs', { cache: 'no-store' }).then(r => r.json()).catch(() => [])
+    fetch(API + '/api/shops/api-configs?diagnostics=1', { cache: 'no-store' }).then(r => r.json()).catch(() => [])
   ]);
   renderSchedulerDiagnostics(status);
   renderApiDiagnostics(apiRows);

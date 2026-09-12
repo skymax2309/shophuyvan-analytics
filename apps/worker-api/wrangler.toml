@@ -60,6 +60,6 @@ LAZADA_PRODUCT_LIVE_WRITE_ENABLED = "false"
 CHAT_VAPID_PUBLIC_KEY = "BAYizvHyPSJqGaZl7ugbE44195Tp1i2kZqrpa34hHOiCNBL97msbSoDvT4Uo2PwQ6hd0E4EVkFxgQLbilYVCHR8"
 CHAT_VAPID_SUBJECT = "https://shophuyvan-analytics.nghiemchihuy.workers.dev"
 
-# Lên lịch tự động chạy mỗi 24h (0h00 mỗi ngày UTC)
+# Cron: daily maintenance 01:17 UTC, realtime order/status 5 phút, ADS automation mỗi giờ phút 23.
 [triggers]
-crons = ["0 0 * * *", "*/5 * * * *", "*/15 * * * *"]
+crons = ["17 1 * * *", "*/5 * * * *", "23 * * * *"]

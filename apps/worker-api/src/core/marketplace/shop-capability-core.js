@@ -1,6 +1,3 @@
-import { ensureShopeeVideoAuthColumns } from '../shops/shopee-video-auth-core.js'
-import { ensureShopSyncDiagnosticsColumns } from '../../modules/api-sync/sync-diagnostics.js'
-
 /**
  * Core này chuẩn hóa khả năng vận hành sản phẩm theo từng shop/sàn.
  * Mục tiêu là tách rõ luồng shop có API và shop không có API để các route/UI
@@ -74,7 +71,8 @@ function capabilityCacheKey(options = {}) {
   return JSON.stringify({
     platform: cleanCapabilityText(options.platform).toLowerCase(),
     shop: cleanCapabilityText(options.shop || options.search).toLowerCase(),
-    limit: Math.min(Math.max(Number(options.limit || 200) || 200, 1), 500)
+    limit: Math.min(Math.max(Number(options.limit || 200) || 200, 1), 500),
+    diagnostics: options.includeDiagnostics === true ? 1 : 0
   })
 }
 
@@ -176,16 +174,6 @@ export function buildOrderRunnerDiagnostic(row = {}) {
     order_runner_status_label: 'Cần kiểm tra report_worker local',
     order_runner_missing_message: 'Chưa có runner tự động nếu report_worker local không chạy.'
   }
-}
-
-async function ensureMarketplaceCapabilityColumns(env) {
-  try {
-    await env.DB.prepare(`ALTER TABLE shops ADD COLUMN api_user_id TEXT DEFAULT NULL`).run()
-  } catch (error) {
-    if (!String(error?.message || '').toLowerCase().includes('duplicate column name')) throw error
-  }
-  await ensureShopeeVideoAuthColumns(env)
-  await ensureShopSyncDiagnosticsColumns(env)
 }
 
 async function queryMarketplaceShopRows(env, options = {}) {
@@ -749,15 +737,20 @@ export async function listMarketplaceShopCapabilities(env, options = {}) {
   const platformFilter = cleanCapabilityText(options.platform).toLowerCase()
   const needle = cleanCapabilityText(options.shop || options.search)
   const limit = Math.min(Math.max(Number(options.limit || 200) || 200, 1), 500)
+  const includeDiagnostics = options.includeDiagnostics === true
   const allowCache = options.includeSecrets !== true && options.fresh !== true && options.noCache !== true
-  const cacheKey = allowCache ? capabilityCacheKey({ platform: platformFilter, shop: needle, limit }) : ''
+  const cacheKey = allowCache ? capabilityCacheKey({ platform: platformFilter, shop: needle, limit, includeDiagnostics }) : ''
   const cachedRows = cacheKey ? readCapabilityCache(cacheKey) : null
   if (cachedRows) return cachedRows
 
-  await ensureMarketplaceCapabilityColumns(env)
+  // Keep hot capability reads read-only. Schema setup belongs to migrations/write paths.
   const results = await queryMarketplaceShopRows(env, options)
-  const orderSourceSummary = await loadRecentOrderSourceSummary(env, { platform: platformFilter })
-  const operationDiagnosticSummary = await loadShopOperationDiagnosticSummary(env, { platform: platformFilter })
+  const orderSourceSummary = includeDiagnostics
+    ? await loadRecentOrderSourceSummary(env, { platform: platformFilter })
+    : new Map()
+  const operationDiagnosticSummary = includeDiagnostics
+    ? await loadShopOperationDiagnosticSummary(env, { platform: platformFilter })
+    : new Map()
 
   const deduped = new Map()
   for (const raw of results || []) {

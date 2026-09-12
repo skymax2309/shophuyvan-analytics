@@ -49,7 +49,7 @@ Khi đọc các file trên, xác định cụ thể:
 ## Browser Automation Safety Guard
 
 - Profile automation riêng.
-- Profile automation chỉ nằm trong `E:\shophuyvan-python-automation\profiles\browser` và phải resolve qua profile map chung.
+- Profile automation chỉ nằm trong `E:\ShopHuyVan\python-automation\profiles\browser` và phải resolve qua profile map chung.
 - Profile map chung phải có `source`; API shop dùng `source=api`, no-API/TikTok local dùng `source=local_browser`.
 - Không kill Chrome toàn cục.
 - Không dùng profile user.

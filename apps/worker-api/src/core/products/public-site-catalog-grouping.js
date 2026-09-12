@@ -69,7 +69,12 @@ export function extractModelCode(...values) {
 }
 
 function groupIdFromKey(key) {
-  return cleanText(key)
+  const cleanKey = cleanText(key)
+  const familyParts = cleanKey.startsWith('family:') ? cleanKey.split(':') : []
+  const publicKey = familyParts.length >= 3
+    ? `SP-${familyParts.at(-2)}-${familyParts.at(-1)}`
+    : cleanKey
+  return publicKey
     .replace(/^model:/, '')
     .replace(/^sku:/, 'SKU-')
     .replace(/^listing:/, '')
@@ -163,6 +168,14 @@ function stripQuantityPrefix(value) {
     .trim()
 }
 
+function stripVariantPackagingPrefix(value) {
+  return cleanText(value)
+    .replace(/^\s*combo\s*\d+\s*(?:lọ|lo)?\s+/iu, '')
+    .replace(/^\s*\d+\s*(?:lọ|lo)\s+/iu, '')
+    .replace(/^\s*(?:lọ|lo)\s+/iu, '')
+    .trim()
+}
+
 function humanizeSkuTitle(value) {
   return cleanText(value)
     .replace(/^\d{5,}[_\s-]+(?=[A-Za-zÀ-ỹ])/u, '')
@@ -201,10 +214,11 @@ function stripVariantDimensionSize(value) {
 function publicTitleCandidate(value, modelCodes = []) {
   let title = titleWithoutDefaultSuffix(value)
   title = repairCommonGluedWords(title)
+  if (looksTechnicalSkuTitle(title)) title = humanizeSkuTitle(title)
+  title = stripVariantPackagingPrefix(title)
   title = stripQuantityPrefix(title)
   title = stripModelCodes(title, modelCodes)
   title = stripVariantDimensionSize(title)
-  if (looksTechnicalSkuTitle(title)) title = humanizeSkuTitle(title)
   title = title.replace(/\s+/g, ' ').trim()
   if (!title) return ''
   return title
@@ -259,6 +273,44 @@ function normalizedNameKey(item) {
   return normalizeKey(firstText(item.title, item.name))
 }
 
+function stableTextHash(value) {
+  let hash = 2166136261
+  for (const char of cleanText(value)) {
+    hash ^= char.codePointAt(0)
+    hash = Math.imul(hash, 16777619)
+  }
+  return (hash >>> 0).toString(36)
+}
+
+function fallbackFamilyKey(item, listingId, platformKey, shopKey) {
+  if (listingId) return ''
+  const detailImages = [...new Set(imageListFrom(item.detail_images, item.description_images))].sort()
+  if (detailImages.length < 2) return ''
+  const familyName = normalizeKey(stripVariantPackagingPrefix(firstText(item.title, item.name)))
+  if (!familyName) return ''
+  const sourceScope = [platformKey || 'unknown-platform', shopKey || 'unknown-shop'].join(':')
+  return `${sourceScope}:${familyName}:${stableTextHash(detailImages.join('|'))}`
+}
+
+function familyVariantLabel(variant, productTitle) {
+  let label = humanizeSkuTitle(firstText(variant.sku, variant.platform_sku, variant.name, variant.title))
+  const suffix = cleanText(productTitle).replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+  if (suffix) label = label.replace(new RegExp(`\\s*${suffix}$`, 'iu'), '')
+  label = label
+    .replace(/_+/g, ' ')
+    .replace(/^combo\b/iu, 'Combo')
+    .replace(/(^|\s)(?:lọ|lo)(?=\s|$)/giu, '$1lọ')
+    .replace(/\s+/g, ' ')
+    .trim()
+  return label || firstText(variant.name, variant.title, variant.sku)
+}
+
+function familyVariantQuantity(variant) {
+  const label = normalizeKey(firstText(variant.name, variant.sku))
+  const match = label.match(/(?:^combo\s*)?(\d+)/)
+  return match ? numberValue(match[1]) : Number.MAX_SAFE_INTEGER
+}
+
 function countKeys(rows, keyFn) {
   const counts = new Map()
   for (const row of rows) {
@@ -305,6 +357,7 @@ export function groupPublicProducts(items = []) {
     const modelCodes = extractModelCodes(item.title, item.name, item.sku, item.platform_sku, variant.name, variant.sku)
     const code = modelCodes.length === 1 ? modelCodes[0] : ''
     const skuKey = normalizedSkuKey(item, variant)
+    const familyKey = fallbackFamilyKey(item, listingId, platformKey, shopKey)
     return {
       item,
       variant,
@@ -314,6 +367,7 @@ export function groupPublicProducts(items = []) {
       modelCodes,
       modelAmbiguous: modelCodes.length > 1,
       skuKey,
+      familyKey,
       nameKey: normalizedNameKey(item),
       productIdentityKey: [platformKey, shopKey, skuKey || normalizeKey(firstText(item.id, item.name))]
         .filter(Boolean)
@@ -322,6 +376,7 @@ export function groupPublicProducts(items = []) {
   })
   const skuCounts = countKeys(input, row => row.skuKey)
   const nameCounts = countKeys(input, row => row.nameKey)
+  const familyCounts = countKeys(input, row => row.familyKey)
   const listingProducts = new Map()
   const productParent = new Map()
   for (const row of input) {
@@ -372,11 +427,13 @@ export function groupPublicProducts(items = []) {
       ? `model:${modelCode}`
       : (listingFamilyKey
           ? listingFamilyKey
-          : (row.skuKey && skuCounts.get(row.skuKey) > 1
+          : (row.familyKey && familyCounts.get(row.familyKey) > 1
+            ? `family:${row.familyKey}`
+            : (row.skuKey && skuCounts.get(row.skuKey) > 1
           ? `sku:${row.skuKey}`
           : (row.nameKey && nameCounts.get(row.nameKey) > 1
               ? `name:${row.nameKey}`
-              : (row.listingId ? `listing:${row.listingId}` : `name:${row.nameKey || normalizeKey(row.item.sku)}`))))
+              : (row.listingId ? `listing:${row.listingId}` : `name:${row.nameKey || normalizeKey(row.item.sku)}`)))))
     if (!groups.has(key)) {
       const id = groupIdFromKey(key)
       groups.set(key, {
@@ -466,7 +523,10 @@ export function groupPublicProducts(items = []) {
     const prices = group.variants.map(priceOfVariant).filter(value => value > 0)
     const minPrice = prices.length ? Math.min(...prices) : numberValue(group.price_display || group.price_final || group.price)
     const maxPrice = prices.length ? Math.max(...prices) : minPrice
-    const stockTotal = group.variants.reduce((sum, item) => sum + numberValue(item.stock), 0)
+    const hasStockData = group.variants.some(item => item.stock !== null && item.stock !== undefined && item.stock !== '')
+    const stockTotal = hasStockData
+      ? group.variants.reduce((sum, item) => sum + numberValue(item.stock), 0)
+      : null
     const firstVariant = group.variants[0] || {}
     const productImages = imageListFrom(group._product_images)
     const variantImages = imageListFrom(group.variants.flatMap(variant => [
@@ -476,6 +536,11 @@ export function groupPublicProducts(items = []) {
     const detailImages = imageListFrom(group._detail_images)
     group.title = selectPublicGroupTitle(group)
     group.name = group.title
+    if (group.product_group_key.startsWith('family:')) {
+      group.variants = group.variants
+        .map(variant => ({ ...variant, name: familyVariantLabel(variant, group.title), title: familyVariantLabel(variant, group.title) }))
+        .sort((left, right) => familyVariantQuantity(left) - familyVariantQuantity(right))
+    }
     group.price = minPrice
     group.price_display = minPrice
     group.price_final = minPrice
@@ -506,5 +571,23 @@ export function groupPublicProducts(items = []) {
     delete group._catalog_title_candidates
     delete group._ambiguous_model_codes
     return group
+  })
+}
+
+export function filterAvailablePublicProducts(products = [], limit) {
+  const available = products.filter(product => Number(product.stock_total ?? product.stock) > 0)
+  const requestedLimit = Number(limit)
+  return Number.isFinite(requestedLimit)
+    ? available.slice(0, Math.max(requestedLimit, 0))
+    : available
+}
+
+export function normalizePublicFamilyVariantLabels(products = []) {
+  return products.map(product => {
+    if (!cleanText(product.product_group_key).startsWith('family:')) return product
+    const variants = (product.variants || [])
+      .map(variant => ({ ...variant, name: familyVariantLabel(variant, product.title || product.name), title: familyVariantLabel(variant, product.title || product.name) }))
+      .sort((left, right) => familyVariantQuantity(left) - familyVariantQuantity(right))
+    return { ...product, variants, variant_count: variants.length }
   })
 }

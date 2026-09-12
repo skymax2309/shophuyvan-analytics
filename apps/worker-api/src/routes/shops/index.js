@@ -416,7 +416,8 @@ export async function handleShopsWarehouse(request, env, cors) {
   }
 
   if (request.method === 'GET' && url.pathname.endsWith('/api-configs')) {
-    const rows = await listMarketplaceShopCapabilities(env, { limit: 300 })
+    const includeDiagnostics = ['1', 'true', 'yes'].includes(String(url.searchParams.get('diagnostics') || '').toLowerCase())
+    const rows = await listMarketplaceShopCapabilities(env, { limit: 300, includeDiagnostics })
     return json(rows.map(row => ({
       ...row,
       api_redirect_url: cleanText(row.api_redirect_url) || DEFAULT_SHOPEE_CALLBACK

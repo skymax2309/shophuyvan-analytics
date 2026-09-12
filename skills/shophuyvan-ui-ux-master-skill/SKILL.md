@@ -1,6 +1,6 @@
 ---
 name: shophuyvan-ui-ux-master-skill
-description: Enforce ShopHuyVan operator-first UX/UI standards for every user-facing screen in E:\shophuyvan-analytics, especially OMS, ADS, Khuyến mãi sàn, Product Master, Finance, Chat/CSKH, scanner, settings, mobile-first responsive work, Vietnamese UI copy, design tokens, and production browser verification.
+description: Enforce ShopHuyVan operator-first UX/UI standards for every user-facing screen in E:\ShopHuyVan\analytics, especially OMS, ADS, Khuyến mãi sàn, Product Master, Finance, Chat/CSKH, scanner, settings, mobile-first responsive work, Vietnamese UI copy, design tokens, and production browser verification.
 ---
 
 # ShopHuyVan UI/UX Master Skill

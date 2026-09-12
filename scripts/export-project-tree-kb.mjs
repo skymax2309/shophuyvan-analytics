@@ -3,7 +3,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
-const RUNTIME_ROOT = process.env.SHOPHUYVAN_RUNTIME_DIR || 'E:\\shophuyvan-runtime';
+const RUNTIME_ROOT = process.env.SHOPHUYVAN_RUNTIME_DIR || 'E:\\ShopHuyVan\\runtime';
 const OUT_DIR = path.join(RUNTIME_ROOT, 'debug-payloads', 'project-tree');
 const OUT_FILE = path.join(OUT_DIR, `project-tree-kb-${new Date().toISOString().slice(0, 10)}.txt`);
 const WARN_BYTES = 28 * 1024;

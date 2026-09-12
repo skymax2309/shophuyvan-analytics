@@ -2,6 +2,7 @@ import assert from 'node:assert/strict'
 import {
   extractModelCode,
   extractModelCodes,
+  filterAvailablePublicProducts,
   groupPublicProducts
 } from '../apps/worker-api/src/core/products/public-site-catalog-grouping.js'
 import { canonicalPublicCatalogLookupId, publicProductFromRow } from '../apps/worker-api/src/core/products/public-site-catalog-core.js'
@@ -9,7 +10,9 @@ import { canonicalPublicCatalogLookupId, publicProductFromRow } from '../apps/wo
 function product(overrides = {}) {
   const sku = overrides.sku || 'SKU'
   const title = overrides.title || sku
-  const listingId = overrides.platform_product_id || overrides.listingId || sku
+  const listingId = overrides.platform_product_id !== undefined
+    ? overrides.platform_product_id
+    : (overrides.listingId || sku)
   const variantId = overrides.platform_variation_id || `${sku}-variant`
   const variantName = overrides.variant_name || title
   return {
@@ -31,7 +34,7 @@ function product(overrides = {}) {
     price: overrides.price || 10000,
     price_display: overrides.price || 10000,
     price_final: overrides.price || 10000,
-    stock: overrides.stock ?? 1,
+    stock: overrides.stock === undefined ? 1 : overrides.stock,
     sold: overrides.sold || 1,
     sold_count: overrides.sold || 1,
     total_sold: overrides.sold || 1,
@@ -49,7 +52,7 @@ function product(overrides = {}) {
         price: overrides.price || 10000,
         sale_price: overrides.price || 10000,
         price_sale: overrides.price || 10000,
-        stock: overrides.stock ?? 1,
+        stock: overrides.stock === undefined ? 1 : overrides.stock,
         image: overrides.variant_image || overrides.image || `https://example.test/${sku}-variant.jpg`,
         images: overrides.variant_image ? [overrides.variant_image] : [],
         platform_product_id: listingId,
@@ -146,7 +149,7 @@ const skuOnlyRow = publicProductFromRow({
 })
 assert.equal(skuOnlyRow.title, 'COMBO 2 LO YUHAO 268G')
 const skuOnlyGroup = groupPublicProducts([skuOnlyRow])
-assert.equal(skuOnlyGroup[0].title, 'COMBO 2 LO YUHAO 268G')
+assert.equal(skuOnlyGroup[0].title, 'YUHAO 268G')
 
 const k265 = groupPublicProducts([
   product({ sku: '1_MUIKHOAN_10MM_K265', title: '1 MUIKHOAN 10MM K265', platform_product_id: '28581579375', platform_variation_id: '10' }),
@@ -213,5 +216,66 @@ assert.equal(listingFamily.length, 1)
 assert.equal(listingFamily[0].product_group_key, 'listing:shopee-chihuy1984-13564716780')
 assert.equal(listingFamily[0].variant_count, 2)
 assert.deepEqual(new Set(listingFamily[0].variants.map(variant => variant.sku)), new Set(['PINSAC_2PIN2000', 'PINSAC_2PIN3300']))
+
+const yuhaoDetailImages = [
+  'https://example.test/yuhao-detail-1.jpg',
+  'https://example.test/yuhao-detail-2.jpg',
+  'https://example.test/yuhao-detail-3.jpg'
+]
+const yuhaoFamily = groupPublicProducts([
+  product({ sku: '1 LỌ YUHAO 268G', title: 'LỌ YUHAO 268G', platform_product_id: '', platform_variation_id: 'yuhao-1', detail_images: yuhaoDetailImages, stock: 761 }),
+  product({ sku: '162114_COMBO_2_LO_YUHAO_268G', title: 'combo 2 lo yuhao 268g', platform_product_id: '', platform_variation_id: 'yuhao-2', detail_images: yuhaoDetailImages, stock: 378 }),
+  product({ sku: '162115_COMBO_3_LO_YUHAO_268G', title: 'combo 3 lo yuhao 268g', platform_product_id: '', platform_variation_id: 'yuhao-3', detail_images: yuhaoDetailImages, stock: 234 }),
+  product({ sku: '162116_COMBO_4_LO_YUHAO_268G', title: 'combo 4 lo yuhao 268g', platform_product_id: '', platform_variation_id: 'yuhao-4', detail_images: yuhaoDetailImages, stock: 170 })
+])
+assert.equal(yuhaoFamily.length, 1)
+assert.match(yuhaoFamily[0].id, /^SP-yuhao-268g-[a-z0-9]+$/)
+assert.equal(yuhaoFamily[0].variant_count, 4)
+assert.equal(yuhaoFamily[0].title.toLocaleLowerCase('vi'), 'yuhao 268g')
+assert.deepEqual(new Set(yuhaoFamily[0].variants.map(variant => variant.sku)), new Set([
+  '1 LỌ YUHAO 268G',
+  '162114_COMBO_2_LO_YUHAO_268G',
+  '162115_COMBO_3_LO_YUHAO_268G',
+  '162116_COMBO_4_LO_YUHAO_268G'
+]))
+assert.deepEqual(yuhaoFamily[0].variants.map(variant => variant.name), [
+  '1 lọ',
+  'Combo 2 lọ',
+  'Combo 3 lọ',
+  'Combo 4 lọ'
+])
+assert.equal(canonicalPublicCatalogLookupId(yuhaoFamily[0].id), 'yuhao 268g')
+
+const sharedSingleImage = ['https://example.test/shared-template.jpg']
+const unrelatedProducts = groupPublicProducts([
+  product({ sku: 'UNRELATED-A', title: 'Sản phẩm A', platform_product_id: '', detail_images: sharedSingleImage }),
+  product({ sku: 'UNRELATED-B', title: 'Sản phẩm B', platform_product_id: '', detail_images: sharedSingleImage })
+])
+assert.equal(unrelatedProducts.length, 2)
+
+const stockStates = groupPublicProducts([
+  product({ sku: 'AVAILABLE', title: 'Còn hàng', stock: 5 }),
+  product({ sku: 'SOLD-OUT', title: 'Hết hàng', stock: 0 }),
+  product({ sku: 'UNKNOWN-STOCK', title: 'Chưa có dữ liệu kho', stock: null })
+])
+assert.equal(stockStates.find(item => item.sku === 'SOLD-OUT').stock_total, 0)
+assert.equal(stockStates.find(item => item.sku === 'UNKNOWN-STOCK').stock_total, null)
+assert.deepEqual(filterAvailablePublicProducts(stockStates).map(item => item.sku), ['AVAILABLE'])
+
+const variationStockWins = publicProductFromRow({
+  product_sku: 'VARIATION-STOCK-WINS',
+  product_name: 'Tồn phân loại là nguồn hiển thị',
+  product_stock: 0,
+  variation_stock: 7
+})
+assert.equal(variationStockWins.stock, 7)
+
+const availablePage = filterAvailablePublicProducts([
+  { sku: 'SOLD-OUT-FIRST', stock_total: 0 },
+  { sku: 'AVAILABLE-A', stock_total: 3 },
+  { sku: 'AVAILABLE-B', stock_total: 2 },
+  { sku: 'AVAILABLE-C', stock_total: 1 }
+], 2)
+assert.deepEqual(availablePage.map(item => item.sku), ['AVAILABLE-A', 'AVAILABLE-B'])
 
 console.log('public site catalog grouping test passed')

@@ -57,6 +57,7 @@ function defaultAdsAutomationSettings() {
     automation_enabled: false,
     emergency_stop: false,
     dry_run_mode: 1,
+    max_data_age_hours: '6',
     max_campaigns_per_run: '10',
     max_budget_increase_pct: '30',
     max_budget_decrease_pct: '30',
@@ -193,9 +194,13 @@ async function recordAdsAutomationLog(env, entry = {}) {
 }
 
 async function runAdsAutomationNow(env, options = {}) {
+  const current = await loadAdsAutomationSettings(env)
+  const explicitSettings = options.settings && typeof options.settings === 'object' ? options.settings : {}
+  const requestedShop = cleanText(options.shop || explicitSettings.shop_key || explicitSettings.shop)
   const saved = await saveAdsAutomationSettings(env, {
-    ...(options.settings || {}),
-    shop_key: options.shop || options.settings?.shop_key || options.settings?.shop || ''
+    ...(current.settings || {}),
+    ...explicitSettings,
+    shop_key: requestedShop || current.settings?.shop_key || current.settings?.shop || ''
   })
   const settings = saved.settings
   if (settings.emergency_stop || !settings.automation_enabled) {

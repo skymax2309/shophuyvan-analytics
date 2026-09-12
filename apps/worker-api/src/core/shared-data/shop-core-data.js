@@ -381,9 +381,12 @@ export async function listCoreShops(env, options = {}) {
   const rows = await listMarketplaceShopCapabilities(env, {
     platform,
     shop: options.shop || options.search,
-    limit: options.limit || 200
+    limit: options.limit || 200,
+    includeDiagnostics: options.includeDiagnostics === true
   })
-  const counts = await loadCoreShopCounts(env)
+  const counts = options.includeCounts === true
+    ? await loadCoreShopCounts(env)
+    : { orders: new Map(), products: new Map(), productSnapshots: new Map(), fees: new Map() }
   const profiles = await loadCoreShopProfiles(env, rows, platform)
   const syncSettings = await loadShopSyncSettings(env, rows)
   return rows.map(row => coreShopFromCapability(row, counts, profiles, syncSettings, options))

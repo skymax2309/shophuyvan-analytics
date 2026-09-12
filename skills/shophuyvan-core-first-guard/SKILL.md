@@ -111,20 +111,20 @@ Không diễn giải sai trạng thái API. Giữ nguyên trạng thái sàn tr�
 
 ## Giới hạn file size — bắt buộc
 
-**Mọi file JS/TS/Python/Worker không được vượt 30KB.**
+**Mọi file source/canonical không được vượt 100KB. Từ 70KB trở lên là ngưỡng cảnh báo.**
 
 | Tình huống | Hành động |
 |---|---|
-| File đang tạo mới sắp vượt 30KB | Tách thành module nhỏ hơn ngay, không tạo file to trước rồi tách sau |
-| File hiện có đã vượt 30KB | Tách trong cùng phạm vi đang sửa, không để nợ |
-| Không biết tách theo hướng nào | Tách theo nhóm chức năng: core logic / UI handlers / API calls / helpers |
+| File đang tạo/sửa đạt 70–100KB | Dừng thêm trách nhiệm mới; ưu tiên tách theo feature/core trong lượt gần nhất |
+| File hiện có đã vượt 100KB và nằm trong scope | Tách trong cùng phạm vi đang sửa, không tiếp tục phình file |
+| Không biết tách theo hướng nào | Tách theo nhóm chức năng: core logic / UI handlers / API calls / adapters / helpers / contracts |
 
 Kiểm sau mỗi lần tạo/sửa file lớn:
-```bash
-find apps -name "*.js" -size +30k -not -path "*/node_modules/*"
+```powershell
+Get-ChildItem apps -Recurse -File | Where-Object { $_.Extension -in '.js','.ts','.py' -and $_.Length -gt 100KB -and $_.FullName -notmatch 'node_modules|vendor|dist|build' }
 ```
 
-File vượt 30KB không được merge/commit nếu chưa tách. Ngoại lệ duy nhất: file generated tự động — ghi chú rõ `// generated, do not edit`.
+File first-party vượt 100KB không được merge/commit nếu chưa tách. Ngoại lệ: generated/minified/vendor/lockfile/dump sinh tự động và không được chỉnh tay chỉ để đạt giới hạn.
 
 ---
 
@@ -201,5 +201,5 @@ Báo cáo cuối bắt buộc nêu:
 - Regression test nào đã khóa lại
 - Core/OMS readback nào đã chạy
 - Endpoint đã kiểm | đã dùng | thiếu quyền | không có | lý do fallback
-- File nào vượt 30KB chưa tách (nếu có)
+- File first-party nào vượt 100KB hoặc đã vào vùng cảnh báo 70–100KB chưa tách (nếu có)
 - Production desktop/tablet/mobile đã pass chưa

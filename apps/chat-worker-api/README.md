@@ -4,7 +4,7 @@ Worker riêng cho Chat/CSKH marketplace trong giai đoạn mono-repo `shophuyvan
 
 ## Chiến lược deploy hiện tại
 
-- Code vẫn nằm trong `E:\shophuyvan-analytics\apps\chat-worker-api`.
+- Code vẫn nằm trong `E:\ShopHuyVan\analytics\apps\chat-worker-api`.
 - GitHub repo hiện tại được phép là `skymax2309/shophuyvan-analytics`.
 - Cloudflare bắt buộc dùng profile riêng `shophuyvan-chat-api`.
 - Worker: `shophuyvan-chat-api`.
@@ -19,7 +19,7 @@ Không deploy Worker chính `DuAn_shophuyvan-analytics` khi chỉ làm Chat/CSKH
 ## Chạy local
 
 ```powershell
-cd E:\shophuyvan-analytics\apps\chat-worker-api
+cd E:\ShopHuyVan\analytics\apps\chat-worker-api
 npm test
 npx wrangler dev --local
 ```
@@ -69,12 +69,12 @@ AI hiện chạy `suggest_only`. Auto-send chỉ được xét khi `send_capabil
 Token chỉ đọc từ `profiles.local.json` và set vào process PowerShell hiện tại. Không in token ra terminal, README, log hoặc commit.
 
 ```powershell
-$profile = (Get-Content E:\shophuyvan-analytics\profiles.local.json -Raw -Encoding UTF8 | ConvertFrom-Json).'shophuyvan-chat-api'
+$profile = (Get-Content E:\ShopHuyVan\analytics\profiles.local.json -Raw -Encoding UTF8 | ConvertFrom-Json).'shophuyvan-chat-api'
 if (!$profile) { throw 'Thiếu profile shophuyvan-chat-api trong profiles.local.json' }
 $env:CLOUDFLARE_API_TOKEN = $profile.cf_api_token
 $env:CLOUDFLARE_ACCOUNT_ID = $profile.cf_account_id
 if ($env:CLOUDFLARE_ACCOUNT_ID -ne '39cf0fe9b3eda88bda53e369770cabeb') { throw 'Sai Cloudflare account cho Chat/CSKH' }
-cd E:\shophuyvan-analytics\apps\chat-worker-api
+cd E:\ShopHuyVan\analytics\apps\chat-worker-api
 npx wrangler whoami
 ```
 
@@ -83,7 +83,7 @@ Nếu CLI báo `Invalid access token`, `Authentication error`, hoặc account id
 ## Dry-run deploy
 
 ```powershell
-cd E:\shophuyvan-analytics\apps\chat-worker-api
+cd E:\ShopHuyVan\analytics\apps\chat-worker-api
 npx wrangler deploy --dry-run
 ```
 
@@ -94,7 +94,7 @@ Dry-run pass chưa phải production pass.
 Chỉ chạy sau khi `whoami`, test và dry-run pass:
 
 ```powershell
-cd E:\shophuyvan-analytics\apps\chat-worker-api
+cd E:\ShopHuyVan\analytics\apps\chat-worker-api
 npx wrangler deploy
 ```
 

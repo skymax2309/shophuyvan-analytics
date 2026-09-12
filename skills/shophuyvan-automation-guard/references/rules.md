@@ -6,10 +6,10 @@
 
 | Thư mục | Nội dung được phép |
 |---|---|
-| `E:\shophuyvan-analytics` | `apps/`, `docs/`, `scripts/`, `skills/`, `.github/`, `AGENTS.md`, config, source code, tests, docs |
-| `E:\shophuyvan-python-automation\oms_python` | Toàn bộ Python automation code |
-| `E:\shophuyvan-python-automation\profiles\browser` | Toàn bộ Chrome profile automation |
-| `E:\shophuyvan-runtime` | Logs, screenshots, debug payloads, jobs, queue/status/lock, runner-control files |
+| `E:\ShopHuyVan\analytics` | `apps/`, `docs/`, `scripts/`, `skills/`, `.github/`, `AGENTS.md`, config, source code, tests, docs |
+| `E:\ShopHuyVan\python-automation\oms_python` | Toàn bộ Python automation code |
+| `E:\ShopHuyVan\python-automation\profiles\browser` | Toàn bộ Chrome profile automation |
+| `E:\ShopHuyVan\runtime` | Logs, screenshots, debug payloads, jobs, queue/status/lock, runner-control files |
 
 **Không được tạo file ở:** root `E:\`, Desktop, Downloads, temp folders, `E:\codex-chrome-profiles`, parallel repo copies.
 
@@ -50,7 +50,7 @@ Không tạo duplicate: `*_new`, `*_fix`, `*_final`, `*_clean` trừ khi có lý
 
 ---
 
-## 3. Repo hygiene (`E:\shophuyvan-analytics`)
+## 3. Repo hygiene (`E:\ShopHuyVan\analytics`)
 
 Không giữ trong repo:
 
@@ -59,7 +59,7 @@ Không giữ trong repo:
 - Playwright traces/videos, browser profiles
 - Wrangler dev log/pid
 
-Chuyển debug output cần thiết sang `E:\shophuyvan-runtime`.
+Chuyển debug output cần thiết sang `E:\ShopHuyVan\runtime`.
 
 ---
 
@@ -179,7 +179,7 @@ Job pass chỉ khi OMS/API readback xác nhận dữ liệu.
 
 ## 9. Runtime/log rules
 
-Tất cả logs/debug output → `E:\shophuyvan-runtime`.
+Tất cả logs/debug output → `E:\ShopHuyVan\runtime`.
 
 Log bắt buộc: job id, run id, action type, platform/shop, profile path, current URL, current step, error code.
 

@@ -149,11 +149,14 @@ export function installApiSyncCommonHandlers(core) {
       }
     }
 
-    const source_cleanup = await cleanupLegacyOrderSourceMeta(env, {
-      platform: platformFilter,
-      shop: shopFilter,
-      source_updated_at: nowBangkokText()
-    })
+    const shouldCleanupSourceMeta = parseBooleanOption(options.cleanup_source_meta ?? options.cleanupSourceMeta, false)
+    const source_cleanup = shouldCleanupSourceMeta
+      ? await cleanupLegacyOrderSourceMeta(env, {
+          platform: platformFilter,
+          shop: shopFilter,
+          source_updated_at: nowBangkokText()
+        })
+      : { status: 'skipped', reason: 'explicit_maintenance_only' }
 
     return {
       status: summarizeSyncStatus(results),
@@ -212,11 +215,14 @@ export function installApiSyncCommonHandlers(core) {
       }
     }
 
-    const source_cleanup = await cleanupLegacyOrderSourceMeta(env, {
-      platform: platformFilter,
-      shop: cleanText(options.shop || ''),
-      source_updated_at: nowBangkokText()
-    })
+    const shouldCleanupSourceMeta = parseBooleanOption(options.cleanup_source_meta ?? options.cleanupSourceMeta, false)
+    const source_cleanup = shouldCleanupSourceMeta
+      ? await cleanupLegacyOrderSourceMeta(env, {
+          platform: platformFilter,
+          shop: cleanText(options.shop || ''),
+          source_updated_at: nowBangkokText()
+        })
+      : { status: 'skipped', reason: 'explicit_maintenance_only' }
 
     return {
       status: summarizeSyncStatus(results),

@@ -104,20 +104,10 @@ export function compactPublicProduct(product = {}) {
 
 export function catalogMetricsJoinSql(enabled) {
   return enabled ? `
-    LEFT JOIN (
-      SELECT
-        LOWER(COALESCE(platform, '')) AS metric_platform,
-        platform_item_id,
-        MAX(COALESCE(product_name, '')) AS product_name,
-        MAX(COALESCE(sale_count, 0)) AS sale_count,
-        MAX(COALESCE(comment_count, 0)) AS comment_count,
-        MAX(COALESCE(rating_star, 0)) AS rating_star
-      FROM marketplace_product_catalog_snapshots
-      WHERE COALESCE(platform_item_id, '') != ''
-      GROUP BY LOWER(COALESCE(platform, '')), platform_item_id
-    ) cms
-      ON cms.metric_platform = LOWER(COALESCE(v.platform, ''))
-     AND COALESCE(cms.platform_item_id, '') = COALESCE(v.platform_item_id, '')
+    LEFT JOIN marketplace_product_catalog_snapshots cms
+      ON cms.platform = v.platform
+     AND cms.shop = v.shop
+     AND cms.platform_item_id = v.platform_item_id
   ` : ''
 }
 

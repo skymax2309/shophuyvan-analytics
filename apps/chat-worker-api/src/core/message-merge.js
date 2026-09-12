@@ -35,6 +35,32 @@ function mergeMessageFields(existing = {}, incoming = {}) {
   return next
 }
 
+function comparableMessageSignature(input = {}) {
+  const message = normalizeChatMessage(input)
+  return JSON.stringify({
+    id: message.id,
+    channel: message.channel,
+    shop_id: message.shop_id,
+    conversation_id: message.conversation_id,
+    customer_id: message.customer_id,
+    sender_type: message.sender_type,
+    sender_name: message.sender_name,
+    text: message.text,
+    attachments: message.attachments,
+    status: message.status,
+    platform_message_id: message.platform_message_id,
+    client_temp_id: message.client_temp_id,
+    reply_to_message_id: message.reply_to_message_id,
+    order_id: message.order_id,
+    product_ids: message.product_ids,
+    created_at: message.created_at,
+    source: message.source,
+    raw_payload_ref: message.raw_payload_ref,
+    error_code: message.error_code,
+    error_message: message.error_message
+  })
+}
+
 export function mergeMessageList(existingMessages = [], incomingMessages = []) {
   const byKey = new Map()
   const ordered = []
@@ -63,17 +89,38 @@ export function mergeMessageList(existingMessages = [], incomingMessages = []) {
   return ordered.sort((a, b) => String(a.created_at).localeCompare(String(b.created_at)) || String(a.id).localeCompare(String(b.id)))
 }
 
-export async function mergeMessageIntoStore(env, input = {}) {
+export async function mergeMessageIntoStore(env, input = {}, options = {}) {
   const incoming = normalizeChatMessage(input)
   const existing = await findStoredMessageByDedupe(env, incoming)
-  const message = existing
-    ? await updateStoredMessage(env, existing.id, mergeMessageFields(existing, incoming))
-    : await insertStoredMessage(env, incoming)
-  // Chỉ tin khách mới thực sự làm tăng số chưa đọc; readback trùng từ sàn không được ghi đè trạng thái nhân viên đã đọc.
-  await touchConversationFromMessage(env, message, { incrementUnread: !existing })
+  let message
+  let action
+
+  if (existing) {
+    const merged = mergeMessageFields(existing, incoming)
+    if (comparableMessageSignature(existing) === comparableMessageSignature(merged)) {
+      return {
+        action: 'unchanged',
+        message: existing,
+        conversation: options.conversation || null
+      }
+    }
+    message = await updateStoredMessage(env, existing.id, merged, { existing })
+    action = 'merged'
+  } else {
+    message = await insertStoredMessage(env, incoming)
+    action = 'created'
+  }
+
+  // Chỉ mutation thật mới chạm conversation/read-model. Polling readback trùng hoàn toàn
+  // không được tạo write amplification hoặc làm mới updated_at.
+  const conversation = await touchConversationFromMessage(env, message, {
+    ...options,
+    incrementUnread: !existing
+  })
   await forwardCustomerContactFromChatMessage(env, message).catch(() => null)
   return {
-    action: existing ? 'merged' : 'created',
-    message
+    action,
+    message,
+    conversation
   }
 }

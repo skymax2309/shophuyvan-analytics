@@ -2,7 +2,9 @@ import { getCoreProductBySku } from './core-product-read-core.js'
 import { getCoreShopSummary, shopTermsFromCoreShop } from '../shared-data/shop-core-data.js'
 import {
   extractModelCode,
-  groupPublicProducts
+  filterAvailablePublicProducts,
+  groupPublicProducts,
+  normalizePublicFamilyVariantLabels
 } from './public-site-catalog-grouping.js'
 import { applyPublicCatalogOverrides } from './public-site-catalog-overrides.js'
 import { publicCategoryFields } from './public-site-catalog-category-fields.js'
@@ -20,6 +22,8 @@ import {
   publicCatalogBooleanOption,
   roundPublicMetric
 } from './public-site-catalog-helpers.js'
+import { listOrphanVariationRows } from './public-site-catalog-orphans.js'
+import { publicFamilySearchIdFromSyntheticId, publicSkuSearchIdFromSyntheticId } from './public-site-catalog-ids.js'
 
 const PUBLIC_CATALOG_RAW_LIMIT_MAX = 1200
 
@@ -98,15 +102,15 @@ async function mergeReviewMetrics(reviewDb, rows = []) {
     for (const itemIds of chunkValues([...itemSet])) {
       const marks = itemIds.map(() => '?').join(',')
       const { results } = await reviewDb.prepare(`
-        SELECT LOWER(COALESCE(platform, '')) AS platform,
+        SELECT platform,
                platform_item_id,
                COUNT(CASE WHEN COALESCE(rating_overall, 0) > 0 THEN 1 END) AS review_count,
                AVG(CASE WHEN COALESCE(rating_overall, 0) > 0 THEN rating_overall END) AS review_rating_avg
         FROM marketplace_product_reviews
-        WHERE LOWER(COALESCE(platform, '')) = ?
+        WHERE platform = ?
           AND platform_item_id IN (${marks})
           AND LOWER(COALESCE(review_status, '')) NOT IN ('hidden', 'deleted', 'blocked', 'private', 'spam')
-        GROUP BY LOWER(COALESCE(platform, '')), platform_item_id
+        GROUP BY platform, platform_item_id
       `).bind(platform, ...itemIds).all()
       for (const item of results || []) {
         metrics.set(`${lowerText(item.platform)}|${cleanText(item.platform_item_id)}`, item)
@@ -267,7 +271,8 @@ export function publicProductFromRow(row = {}) {
   const images = imageListFrom(productImages, variationImage)
   const detailImages = productImages.slice(1)
   const price = numberValue(row.discount_price || row.sale_price || row.price || row.original_price)
-  const stock = numberValue(row.product_stock ?? row.variation_stock ?? row.stock)
+  // NEO: Catalog sàn ưu tiên tồn của phân loại; tồn Product Master chỉ là fallback khi dòng không có phân loại.
+  const stock = numberValue(row.variation_stock ?? row.product_stock ?? row.stock)
   const image = firstImage(images)
   const videoUrl = firstText(row.video_url)
   const sku = firstText(row.product_sku, row.internal_sku, row.platform_sku, row.sku)
@@ -432,7 +437,7 @@ async function listPublicSiteProductRows(env, options = {}) {
   const productColumns = await tableColumnSet(env, 'products')
   const page = Math.max(Number(options.page || 1) || 1, 1)
   const limit = Math.min(Math.max(Number(options.limit || 40) || 40, 1), 200)
-  const rawLimitMultiplier = options.compact ? 4 : 10
+  const rawLimitMultiplier = options.compact ? 4 : 16
   const rawLimit = Math.min(Math.max(limit * rawLimitMultiplier, limit), PUBLIC_CATALOG_RAW_LIMIT_MAX)
   const offset = (page - 1) * rawLimit
   const platform = lowerText(options.platform || '')
@@ -516,12 +521,22 @@ async function listPublicSiteProductRows(env, options = {}) {
     LIMIT ? OFFSET ?
   `).bind(...scope.params, ...params, rawLimit, offset).all()
 
+  const orphanRows = hasVariations
+    ? await listOrphanVariationRows(env, { query: options.query, platform, shopTerms, limit: rawLimit })
+    : []
+  const catalogRows = [...orphanRows, ...(results || [])]
   const rowsWithReviewMetrics = hasReviewMetrics
-    ? await mergeReviewMetrics(reviewDb, results || [])
-    : (results || [])
-  const grouped = await applyPublicCatalogOverrides(env, groupPublicProducts(rowsWithReviewMetrics.map(publicProductFromRow)))
+    ? await mergeReviewMetrics(reviewDb, catalogRows)
+    : catalogRows
+  const grouped = normalizePublicFamilyVariantLabels(
+    await applyPublicCatalogOverrides(env, groupPublicProducts(rowsWithReviewMetrics.map(publicProductFromRow)))
+  ).map(product => ({ ...product, ...publicCategoryFields(product) }))
+  // NEO: Lọc nhóm còn hàng trước khi cắt trang để đủ số sản phẩm website yêu cầu.
+  const products = options.availableOnly === false
+    ? grouped.slice(0, limit)
+    : filterAvailablePublicProducts(grouped, limit)
   return {
-    products: grouped.slice(0, limit),
+    products,
     total: numberValue(countRow?.total),
     page,
     limit
@@ -544,7 +559,8 @@ export async function listPublicSiteProducts(env, options = {}) {
     query,
     platform,
     shopTerms,
-    compact
+    compact,
+    availableOnly: options.availableOnly
   })
   const products = compact ? result.products.map(compactPublicProduct) : result.products
   return {
@@ -585,16 +601,13 @@ function matchesPublicProductId(group, id) {
   return values.includes(cleanId)
 }
 
-function publicSkuSearchIdFromSyntheticId(id) {
-  const cleanId = cleanText(id)
-  if (!/^SKU-/i.test(cleanId)) return ''
-  return cleanId.slice(4).replace(/-/g, '_').trim().toUpperCase()
-}
-
 export function canonicalPublicCatalogLookupId(id) {
   const cleanId = cleanText(id)
   if (!cleanId) return ''
-  return publicSkuSearchIdFromSyntheticId(cleanId) || extractModelCode(cleanId) || cleanId
+  return publicSkuSearchIdFromSyntheticId(cleanId)
+    || publicFamilySearchIdFromSyntheticId(cleanId)
+    || extractModelCode(cleanId)
+    || cleanId
 }
 
 function skuGroupKeyFromPublicId(id) {
@@ -691,6 +704,8 @@ function lookupExpansionQueries(cleanId, product, coreProduct) {
     : ''
   return [...new Set([
     product?.product_model_code,
+    product?.title,
+    product?.name,
     coreModelCode,
     product?.sku,
     product?.platform_sku,
@@ -714,22 +729,26 @@ export async function getPublicSiteProduct(env, id) {
   const result = await listPublicSiteProducts(env, {
     query: lookupId,
     platform: 'shopee',
-    limit: 120
+    limit: 120,
+    availableOnly: false
   })
   const product = findPreferredPublicProduct(result.products || [], cleanId, lookupId)
   const coreProduct = await getCoreProductBySku(env, cleanId)
     || (lookupId !== cleanId ? await getCoreProductBySku(env, lookupId) : null)
-  if (isConfidentPublicProductMatch(product, cleanId, lookupId)) {
+  const exactSkuGroup = isExactSkuGroupProduct(product, cleanId, lookupId)
+  if (isConfidentPublicProductMatch(product, cleanId, lookupId)
+    && (!exactSkuGroup || numberValue(product?.variant_count) > 1)) {
     return withRequestedVariant(product, cleanId)
   }
-  if (product && (numberValue(product.variant_count) > 1 || isExactSkuGroupProduct(product, cleanId, lookupId))) {
+  if (product && numberValue(product.variant_count) > 1) {
     return withRequestedVariant(product, cleanId)
   }
   for (const query of lookupExpansionQueries(cleanId, product, coreProduct)) {
     const expanded = await listPublicSiteProducts(env, {
       query,
       platform: 'shopee',
-      limit: 120
+      limit: 120,
+      availableOnly: false
     })
     const grouped = findPreferredPublicProduct(expanded.products || [], cleanId, lookupId, query)
     if (grouped && numberValue(grouped.variant_count) > 1) {

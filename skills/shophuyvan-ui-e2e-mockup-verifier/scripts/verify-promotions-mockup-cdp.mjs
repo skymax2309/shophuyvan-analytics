@@ -6,7 +6,7 @@ import { chromium } from "playwright";
 
 const DEFAULT_CDP_URL = "http://127.0.0.1:9333";
 const DEFAULT_URL = "https://shophuyvan-analytics.nghiemchihuy.workers.dev/pages/promotions.html";
-const DEFAULT_OUT_DIR = "E:/shophuyvan-runtime/verification/promotions-mockup";
+const DEFAULT_OUT_DIR = "E:/ShopHuyVan/runtime/verification/promotions-mockup";
 const DEFAULT_TIMEOUT_MS = 45000;
 
 const VIEWPORTS = [

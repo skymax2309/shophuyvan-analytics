@@ -1,6 +1,6 @@
 # ShopHuyVan Project Snapshot
 
-Cap nhat: `2026-08-06`
+Cap nhat: `2026-08-11`
 
 ## 1. Muc dich
 
@@ -13,9 +13,9 @@ File nay la snapshot kien truc va ownership hien tai. Khong dung nhu changelog.
 | Static frontend | `apps/fe` | Operator UI, page shell, feature render |
 | Main Worker API | `apps/worker-api` | Core read-write, marketplace adapter, external API |
 | Chat Worker | `apps/chat-worker-api` | Chat/CSKH, AI, browser-helper ingress |
-| Public storefront | `E:\WEB\website shop huy van\shophuyvan\apps\fe` | Customer catalog read from Product Core, cart local, order contact through Zalo |
-| Python automation | `E:\shophuyvan-python-automation\oms_python` | Browser helper, report download, no-API lanes |
-| Runtime artifacts | `E:\shophuyvan-runtime` | screenshots, backups, debug, verification |
+| Public storefront | `E:\ShopHuyVan\website\apps\fe` | Customer catalog read from Product Core, cart local, order contact through Zalo |
+| Python automation | `E:\ShopHuyVan\python-automation\oms_python` | Browser helper, report download, no-API lanes |
+| Runtime artifacts | `E:\ShopHuyVan\runtime` | screenshots, backups, debug, verification |
 
 ## 3. Core Rule
 
@@ -100,7 +100,7 @@ Public storefront ownership:
 - Public catalog overrides are Product/Warehouse Core metadata, not UI-only patches. Admin API `/api/site-admin/product-overrides` may list/upsert per-group title/slug/status overrides using `site_content.read/write`; v1 intentionally rejects cross-group root merge with `PUBLIC_CATALOG_CROSS_ROOT_NOT_READY` until pagination-aware merge is built. Storefront/UI must continue reading the normalized public catalog projection and must not mutate marketplace rows directly.
 - Website Admin now exposes the per-group override flow in the `Sản phẩm website` tab on `/pages/site-content.html`: search the public catalog by title/SKU/model code, select a detected group, review image/variant/sold/rating/review metrics, then edit title/slug/status. The UI sends `group_key` only and never invents `root_key`; it is a metadata editor over Product/Warehouse Core, not a second product source.
 - Public catalog filters default/empty placeholder variants such as `Mac dinh/default` when a product group has real variants; storefront UI must not re-add or hide those placeholders locally. Product titles also strip default suffixes in Core before public render.
-- Shared storefront card UI owner is `E:\WEB\website shop huy van\shophuyvan\apps\fe\src\lib\product-card.js`; homepage and category must use this renderer for image fallback, price range, variant badges, skeleton, empty, and error states.
+- Shared storefront card UI owner is `E:\ShopHuyVan\website\apps\fe\src\lib\product-card.js`; homepage and category must use this renderer for image fallback, price range, variant badges, skeleton, empty, and error states.
 - Homepage/category storefront cards use the shared square media baseline. Category hero must use a CSS fallback and only apply an admin banner image when one exists; do not point the public page to a fake/default cover image that can break.
 - Product detail has one bottom action bar owner in `product.html`; Zalo order message binding is owned by `apps/fe/src/lib/zalo-order.js`. Runtime-injected duplicate CTA bars and checkout redirects are not part of the active PDP flow.
 - PDP variant modal visibility is owned by `body.variant-modal-open`; while the modal is open the bottom action bar is hidden by CSS. Do not mutate the bottom bar inline from PDP JS.
@@ -147,7 +147,7 @@ Chat va OMS phai ton trong mode nay; khong duoc doi nhan sai lane.
   - Growth nav canonical keys: `ads`, `promotions`, `dashboard-video`, `cctv-packing`, `cctv-ghi-hinh`, `video-packing`, `scan-qr`
   - Sidebar video structure: top-level `Trung tam video` mo `dashboard_video.html`; tree `CCTV` la menu cha toggle owner key `cctv-packing`, submenu gom `Ghi hinh` (`cctv_packing.html`), `Video dong goi` (`video_dong_goi.html`), `Quet ma QR` (`scan-qr.html`)
   - Standalone video pages `dashboard_video.html` va `video_dong_goi.html` dung chung dark owner `apps/fe/css/video/video-dark-owner.css`; khong de light bundle video cu chay don le.
-  - Latest production verify for video tree: `E:\shophuyvan-runtime\ui-verification\20260701-sidebar-cctv-tree-055340a8\summary.json`
+  - Latest production verify for video tree: `E:\ShopHuyVan\runtime\ui-verification\20260701-sidebar-cctv-tree-055340a8\summary.json`
 - Product shell:
   - `apps/fe/css/product-ui/product-shell.css`
   - `apps/fe/css/product-ui/product-hardening.css`
@@ -217,11 +217,19 @@ Chat va OMS phai ton trong mode nay; khong duoc doi nhan sai lane.
 
 ## 9. Current Priority Map
 
-- Gan production:
-  - Profit Dashboard UI deploy + verify
-  - Report Upload UI deploy + verify
+- Da deploy va verify:
+  - Profit Dashboard UI
+  - Report Upload UI
+  - Storefront stock filter + SKU grouping
+  - Annual Finance de-duplicate + income parser
+  - D1 domain split (ADS_DB, REVIEW_DB, LOG_DB)
+- Can verify con:
+  - Annual Finance desktop overflow — visual verify 3 breakpoint can Chrome session co dang nhap
+  - SKU editor 3-field — visual verify 3 breakpoint, khong confirm de tranh ghi data that
+  - Website content admin — can kiem luong da dang nhap
 - Can audit tiep:
-  - Shopee report profiles can login lai
+  - Shopee report profile `khogiadungcona` can operator xac minh mat khau report
 - Can giu on dinh:
-  - docs canonical moi khong quay lai append lich su dai
-  - non-shell utility pages con caller runtime chua du dieu kien xoa (`dashboard_video`, `cctv_packing`, `video_dong_goi`, `import-orders`, `product-detail`, `scan-qr`, `cost-settings`)
+  - docs canonical khong append lich su dai; dua history vao changelog/handoff
+  - non-shell utility pages con caller runtime chua du dieu kien xoa: `dashboard_video`, `cctv_packing`, `video_dong_goi`, `import-orders`, `product-detail`, `scan-qr`, `cost-settings`
+  - old D1 rollback hold; chi xoa sau explicit operator confirmation

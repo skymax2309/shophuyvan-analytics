@@ -1,7 +1,7 @@
 from pathlib import Path
 import sys
 
-AUTO_OMS_DIR = Path(r"E:\shophuyvan-python-automation")
+AUTO_OMS_DIR = Path(r"E:\ShopHuyVan\python-automation")
 if str(AUTO_OMS_DIR) not in sys.path:
     sys.path.insert(0, str(AUTO_OMS_DIR))
 

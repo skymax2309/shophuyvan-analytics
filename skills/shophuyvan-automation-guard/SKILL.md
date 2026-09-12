@@ -11,10 +11,10 @@ Trước khi động vào bất kỳ thứ gì, phải giữ automation đúng r
 
 | Khu vực | Vị trí |
 |---|---|
-| Python automation code | `E:\shophuyvan-python-automation\oms_python` |
-| Chrome automation profiles | `E:\shophuyvan-python-automation\profiles\browser` |
-| Runtime / logs / debug | `E:\shophuyvan-runtime` |
-| Web / Worker / docs | `E:\shophuyvan-analytics` |
+| Python automation code | `E:\ShopHuyVan\python-automation\oms_python` |
+| Chrome automation profiles | `E:\ShopHuyVan\python-automation\profiles\browser` |
+| Runtime / logs / debug | `E:\ShopHuyVan\runtime` |
+| Web / Worker / docs | `E:\ShopHuyVan\analytics` |
 | Chỉ kiểm UI production thủ công | `E:\codex-chrome-profiles\shophuyvan-test` — **không dùng cho automation** |
 
 Đọc `references/rules.md` bất cứ khi nào task liên quan đến automation, Radar, runner Shopee/TikTok/Lazada, OMS order sync, ADS/Promotion live-write, dọn file hoặc repo hygiene.
@@ -35,9 +35,9 @@ Trước khi động vào bất kỳ thứ gì, phải giữ automation đúng r
 
 ## Điểm dừng bắt buộc — dừng và báo cáo, không tiếp tục
 
-- Tạo Chrome profile ngoài `E:\shophuyvan-python-automation\profiles\browser`
-- Ghi log/screenshot/payload/debug vào `E:\shophuyvan-analytics` hoặc trong Chrome profile
-- Tạo automation code ngoài `E:\shophuyvan-python-automation\oms_python`
+- Tạo Chrome profile ngoài `E:\ShopHuyVan\python-automation\profiles\browser`
+- Ghi log/screenshot/payload/debug vào `E:\ShopHuyVan\analytics` hoặc trong Chrome profile
+- Tạo automation code ngoài `E:\ShopHuyVan\python-automation\oms_python`
 - Dùng `taskkill chrome.exe`, đóng Chrome người dùng, dùng Chrome profile cá nhân
 - Gọi action: ship, arrange, confirm, cancel, hủy, giao hàng, refund, handover
 - Báo job thành công khi OMS readback chưa xác nhận dữ liệu

@@ -13,7 +13,7 @@ export function installApiSyncShopeeProductsSync(core) {
   const cleanText = (...args) => core.cleanText(...args)
   const fetchShopeeJson = (...args) => core.fetchShopeeJson(...args)
   const fetchShopeeJsonPost = (...args) => core.fetchShopeeJsonPost(...args)
-  const filterInStockProducts = (...args) => core.filterInStockProducts(...args)
+  const preserveProductStockSnapshot = (...args) => core.preserveProductStockSnapshot(...args)
   const firstText = (...args) => core.firstText(...args)
   const getProductCatalogSettings = core.getProductCatalogSettings
   const getShopeeAppFromRow = core.getShopeeAppFromRow
@@ -489,7 +489,7 @@ export function installApiSyncShopeeProductsSync(core) {
       }
     }
 
-    const stockFilter = filterInStockProducts(products, options)
+    const stockFilter = preserveProductStockSnapshot(products)
     const syncProducts = stockFilter.products
     let knowledgeResult = { saved: 0, skipped: 0 }
     let catalogSnapshotResult = { saved: 0, skipped: 0 }
@@ -524,6 +524,7 @@ export function installApiSyncShopeeProductsSync(core) {
         user_name: shop.shop_name || shop.user_name || String(shop.api_shop_id || ''),
         platform: 'shopee',
         source: 'api',
+        include_out_of_stock: true,
         target_warehouse: shop.warehouse_source || 'main',
         products: syncProducts
       })

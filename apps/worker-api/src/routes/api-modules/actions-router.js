@@ -31,7 +31,7 @@ export function actionOptions(body) {
     coverage_interval_hours: parseLimit(body.coverage_interval_hours || body.coverageIntervalHours, 24, 168),
     offset: 0,
     statuses: cleanText(body.statuses || 'PENDING,READY_TO_SHIP,PROCESSED,SHIPPED,COMPLETED,CANCELLED,IN_CANCEL'),
-    includeOutOfStock: body.include_out_of_stock ?? body.includeOutOfStock ?? false
+    includeOutOfStock: body.include_out_of_stock ?? body.includeOutOfStock ?? true
   }
 }
 
@@ -305,7 +305,7 @@ export async function runModuleAction(action, env, cors, body) {
   if (action === 'refresh_marketing') {
     const products = await syncApiProducts(env, cors, {
       ...options,
-      includeOutOfStock: false,
+      includeOutOfStock: true,
       limit: Math.min(options.limit || 80, 120)
     })
     const ads = await syncAdsCampaignSnapshots(env, {

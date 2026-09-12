@@ -5,7 +5,7 @@ export function installApiSyncLazadaProductsSync(core) {
   const callLazada = (...args) => core.callLazada(...args)
   const callLazadaWithShop = (...args) => core.callLazadaWithShop(...args)
   const cleanText = (...args) => core.cleanText(...args)
-  const filterInStockProducts = (...args) => core.filterInStockProducts(...args)
+  const preserveProductStockSnapshot = (...args) => core.preserveProductStockSnapshot(...args)
   const firstText = (...args) => core.firstText(...args)
   const getApiShops = (...args) => core.getApiShops(...args)
   const getLazadaSellerId = (...args) => core.getLazadaSellerId(...args)
@@ -271,7 +271,7 @@ export function installApiSyncLazadaProductsSync(core) {
     if (parseBooleanOption(options.include_fbl_stock ?? options.includeFblStock, false)) {
       fblStock = await enrichLazadaProductsWithFblStock(env, shop, products, options, warnings)
     }
-    const stockFilter = filterInStockProducts(products, options)
+    const stockFilter = preserveProductStockSnapshot(products)
     const syncProducts = stockFilter.products
     let knowledgeResult = { saved: 0, skipped: 0 }
     let catalogSnapshotResult = { saved: 0, skipped: 0 }
@@ -304,6 +304,7 @@ export function installApiSyncLazadaProductsSync(core) {
         user_name: shop.shop_name || shop.user_name || String(shop.api_shop_id || ''),
         platform: 'lazada',
         source: 'api',
+        include_out_of_stock: true,
         target_warehouse: shop.warehouse_source || 'main',
         products: syncProducts
       })

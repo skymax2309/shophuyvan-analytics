@@ -363,15 +363,20 @@ export function installApiSyncAdsCommonStorage(core) {
     if (!ids.length) return []
     const safeLimit = Math.min(Math.max(Number(limit) || 100, 1), 5000)
     const marks = ids.map(() => '?').join(',')
+    const recentCutoff = new Date(Date.now() + 7 * 60 * 60 * 1000 - 30 * 86400 * 1000)
+      .toISOString()
+      .slice(0, 10)
     const { results } = await adsDb.prepare(`
-      SELECT DISTINCT campaign_id
+      SELECT campaign_id, MAX(updated_at) AS last_updated_at
       FROM marketplace_ads_campaign_snapshots
       WHERE platform = 'shopee'
         AND campaign_id IS NOT NULL AND campaign_id != ''
         AND shop IN (${marks})
-      ORDER BY updated_at DESC
+        AND snapshot_date >= ?
+      GROUP BY campaign_id
+      ORDER BY last_updated_at DESC
       LIMIT ?
-    `).bind(...ids, safeLimit).all()
+    `).bind(...ids, recentCutoff, safeLimit).all()
     return numericIdList((results || []).map(row => row.campaign_id))
   }
   core.knownShopeeCampaignIds = knownShopeeCampaignIds

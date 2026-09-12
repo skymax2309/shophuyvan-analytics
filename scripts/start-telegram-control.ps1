@@ -1,8 +1,8 @@
 $ErrorActionPreference = "Stop"
 
 $repoRoot = Split-Path -Parent $PSScriptRoot
-$pythonRoot = if ($env:SHOPHUYVAN_PYTHON_AUTOMATION_DIR) { $env:SHOPHUYVAN_PYTHON_AUTOMATION_DIR } else { "E:\shophuyvan-python-automation" }
-$runtimeRoot = if ($env:SHOPHUYVAN_RUNTIME_DIR) { $env:SHOPHUYVAN_RUNTIME_DIR } else { "E:\shophuyvan-runtime" }
+$pythonRoot = if ($env:SHOPHUYVAN_PYTHON_AUTOMATION_DIR) { $env:SHOPHUYVAN_PYTHON_AUTOMATION_DIR } else { "E:\ShopHuyVan\python-automation" }
+$runtimeRoot = if ($env:SHOPHUYVAN_RUNTIME_DIR) { $env:SHOPHUYVAN_RUNTIME_DIR } else { "E:\ShopHuyVan\runtime" }
 $botScript = Join-Path $pythonRoot "oms_python\features\telegram_control\bot.py"
 $configPath = Join-Path $pythonRoot "data\config\telegram_control.local.json"
 $logDir = Join-Path $runtimeRoot "logs"

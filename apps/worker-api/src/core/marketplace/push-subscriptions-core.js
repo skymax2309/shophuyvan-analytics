@@ -277,6 +277,15 @@ export async function ensureMarketplacePushCoreTables(env) {
     CREATE INDEX IF NOT EXISTS idx_marketplace_push_sync_queue_scope
     ON marketplace_push_sync_queue(platform, shop, event_group, updated_at)
   `).run()
+  await env.DB.prepare(`
+    CREATE INDEX IF NOT EXISTS idx_marketplace_push_sync_queue_terminal_retention
+    ON marketplace_push_sync_queue(
+      date(COALESCE(NULLIF(processed_at, ''), NULLIF(updated_at, ''), created_at)),
+      id
+    )
+    WHERE COALESCE(NULLIF(processed_at, ''), NULLIF(updated_at, ''), created_at) <> ''
+      AND status IN ('done', 'log_only', 'skipped')
+  `).run()
 }
 
 export async function queueMarketplacePushSync(env, event = {}) {
@@ -437,7 +446,7 @@ export async function takeMarketplacePushSyncJobs(env, options = {}) {
     SELECT *
     FROM marketplace_push_sync_queue
     WHERE status IN (${placeholders})
-      AND COALESCE(run_after, '') <= datetime('now', '+7 hours')
+      AND run_after <= datetime('now', '+7 hours')
     ORDER BY priority ASC, id ASC
     LIMIT ?
   `).bind(...statuses, limit).all()

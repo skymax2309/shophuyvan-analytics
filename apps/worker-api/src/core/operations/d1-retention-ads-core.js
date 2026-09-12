@@ -269,9 +269,10 @@ export async function compactHistoricalAdsRawData(env, now, options = {}) {
              product_name, snapshot_date, raw_data
       FROM marketplace_ads_campaign_snapshots
       WHERE snapshot_date <> ''
-        AND date(snapshot_date) < date(?)
-        AND COALESCE(raw_data, '') NOT IN ('', '{}')
-      ORDER BY id ASC
+        AND snapshot_date < ?
+        AND raw_data <> ''
+        AND raw_data <> '{}'
+      ORDER BY snapshot_date ASC, id ASC
       LIMIT ?
     `).bind(cutoffDate, batchSize).all()
     const rows = results || []
@@ -334,7 +335,7 @@ export async function compactHistoricalAdsHourlyRawData(env, now, options = {}) 
              impressions, clicks, ctr, cpc, cvr, roas, raw_data
       FROM marketplace_ads_hourly_snapshots
       WHERE snapshot_date <> ''
-        AND date(snapshot_date) < date(?)
+        AND snapshot_date < ?
         AND COALESCE(raw_data, '') NOT IN ('', '{}')
       ORDER BY snapshot_date ASC, hour ASC, id ASC
       LIMIT ?

@@ -421,6 +421,7 @@ export function installApiSyncShopeeOrdersSync(core) {
         customer_note: customerNote,
         customer_note_source: customerNote ? 'shopee_open_platform:/api/v2/order/get_order_detail.message_to_seller' : '',
         order_date: fromUnixSeconds(order.create_time),
+        source_updated_at: fromUnixSeconds(order.update_time) || nowBangkokText(),
         revenue,
         raw_revenue: revenue,
         shipping_carrier: carrier,

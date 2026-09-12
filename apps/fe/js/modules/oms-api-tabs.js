@@ -1,8 +1,8 @@
 import { API } from '../oms-dashboard/oms-api.js'
 import { fmt, showToast as defaultToast } from '../utils/helpers.js'
 
-const ORDER_POLL_MS = 3000
-const MODULE_POLL_MS = 15000
+const ORDER_POLL_MS = 30000
+const MODULE_POLL_MS = 60000
 const ROW_LIMIT = 120
 
 const tabs = [
@@ -24,8 +24,10 @@ const state = {
   lastModuleCheckAt: '',
   lastChangeAt: '',
   lastChanges: [],
+  orderCursor: '',
   orderTimer: null,
   moduleTimer: null,
+  visibilityHandler: null,
   isPollingOrders: false,
   isPollingModules: false,
   loadOrders: null,
@@ -47,6 +49,25 @@ function money(value) {
 
 function clean(value) {
   return String(value ?? '').trim()
+}
+
+function orderSortValue(order = {}) {
+  return clean(order.oms_updated_at) || clean(order.order_date)
+}
+
+function compareRecentOrders(a, b) {
+  const updated = orderSortValue(b).localeCompare(orderSortValue(a))
+  if (updated) return updated
+  return clean(b.order_id).localeCompare(clean(a.order_id))
+}
+
+function mergeRecentOrders(previous = [], incoming = []) {
+  const rows = new Map(previous.map(order => [clean(order.order_id), order]))
+  for (const order of incoming) {
+    const id = clean(order.order_id)
+    if (id) rows.set(id, order)
+  }
+  return [...rows.values()].sort(compareRecentOrders).slice(0, ROW_LIMIT)
 }
 
 function statusLabel(order = {}) {
@@ -248,10 +269,18 @@ function renderPanel() {
 }
 
 async function fetchRecentOrders() {
-  const response = await fetch(`${API}/api/orders/changes?limit=${ROW_LIMIT}`, { cache: 'no-store' })
+  const params = new URLSearchParams({ limit: String(ROW_LIMIT) })
+  if (state.orderCursor) params.set('cursor', state.orderCursor)
+  const response = await fetch(`${API}/api/orders/changes?${params.toString()}`, { cache: 'no-store' })
   if (!response.ok) throw new Error('Không tải được đơn realtime')
   const payload = await response.json()
-  return Array.isArray(payload.data) ? payload.data : []
+  const rows = Array.isArray(payload.data) ? payload.data : []
+  return {
+    rows,
+    cursor: clean(payload.cursor),
+    isDelta: payload.mode === 'delta' && Boolean(state.orderCursor) && payload.cursor_invalid !== true,
+    cursorInvalid: payload.cursor_invalid === true
+  }
 }
 
 function snapshotMap(rows) {
@@ -259,10 +288,12 @@ function snapshotMap(rows) {
 }
 
 export async function pollApiDashboardOrders({ silent = false } = {}) {
-  if (state.isPollingOrders) return
+  if (document.visibilityState !== 'visible' || state.isPollingOrders) return
   state.isPollingOrders = true
   try {
-    const rows = await fetchRecentOrders()
+    const payload = await fetchRecentOrders()
+    const rows = payload.isDelta ? mergeRecentOrders(state.recentOrders, payload.rows) : payload.rows
+    state.orderCursor = payload.cursor || (payload.cursorInvalid ? '' : state.orderCursor)
     const next = snapshotMap(rows)
     const changes = []
     if (state.signatures) {
@@ -296,7 +327,7 @@ export async function pollApiDashboardOrders({ silent = false } = {}) {
 }
 
 export async function loadApiDashboardTabs({ silent = false } = {}) {
-  if (state.isPollingModules) return
+  if (document.visibilityState !== 'visible' || state.isPollingModules) return
   state.isPollingModules = true
   try {
     const response = await fetch(`${API}/api/advanced/modules?limit=8`, { cache: 'no-store' })
@@ -312,6 +343,7 @@ export async function loadApiDashboardTabs({ silent = false } = {}) {
 }
 
 export async function loadApiDashboardNow() {
+  if (document.visibilityState !== 'visible') return
   await Promise.all([
     pollApiDashboardOrders({ silent: true }),
     loadApiDashboardTabs({ silent: true })
@@ -355,12 +387,17 @@ export function initApiDashboardTabs(options = {}) {
   window.runApiDashboardAction = runApiDashboardAction
   window.loadApiDashboardNow = loadApiDashboardNow
   window.updateApiDashboardVisibleOrders = updateApiDashboardVisibleOrders
+  if (!state.visibilityHandler) {
+    state.visibilityHandler = () => {
+      if (document.visibilityState === 'visible') loadApiDashboardNow()
+    }
+    document.addEventListener('visibilitychange', state.visibilityHandler)
+  }
   renderPanel()
   loadApiDashboardNow()
   if (!state.orderTimer) {
     state.orderTimer = setInterval(() => {
-      const hidden = document.visibilityState !== 'visible'
-      pollApiDashboardOrders({ silent: hidden })
+      if (document.visibilityState === 'visible') pollApiDashboardOrders({ silent: true })
     }, ORDER_POLL_MS)
   }
   if (!state.moduleTimer) {

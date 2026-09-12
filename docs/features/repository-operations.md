@@ -27,7 +27,7 @@ Moi task sua code phai chay:
 Lenh chuan:
 
 ```powershell
-powershell -NoProfile -ExecutionPolicy Bypass -File C:\Users\Admin\.codex\scripts\ecc-hook-bridge\run-ecc-mode.ps1 -Mode before-edit -RepoPath E:\shophuyvan-analytics -Profile standard
+powershell -NoProfile -ExecutionPolicy Bypass -File C:\Users\Admin\.codex\scripts\ecc-hook-bridge\run-ecc-mode.ps1 -Mode before-edit -RepoPath E:\ShopHuyVan\analytics -Profile standard
 ```
 
 ## 2A. FE Deploy Lane
@@ -35,45 +35,23 @@ powershell -NoProfile -ExecutionPolicy Bypass -File C:\Users\Admin\.codex\script
 - `apps/fe` deploy len production qua static Worker `shophuyvan-analytics` bang `npx wrangler deploy`.
 - `apps/fe/wrangler.jsonc` phai giu `assets.directory = "."`; khong doi sang `pages_build_output_dir` neu chua migrate production resource.
 - Static FE phat hanh **toan bo cay `apps/fe`**, khong co khái niệm deploy cuc bo 1 vai file.
-- Khong deploy static FE tu `E:\shophuyvan-runtime\deploy-staging\...`, overlay, snapshot `HEAD + patch`, hoac bat ky ban sao song song nao.
-- Chi duoc deploy static FE tu repo that `E:\shophuyvan-analytics` bang:
+- Khong deploy static FE tu `E:\ShopHuyVan\runtime\deploy-staging\...`, overlay, snapshot `HEAD + patch`, hoac bat ky ban sao song song nao.
+- Chi duoc deploy static FE tu repo that `E:\ShopHuyVan\analytics` bang:
   - `npm run deploy:fe:static:check`
   - `npm run deploy:fe:static`
 - Scope can nhin khi deploy FE:
   - `publish scope`: `apps/fe/**`
   - `outside publish scope`: moi file dirty ngoai `apps/fe/**`; cac file nay khong duoc phat hanh trong static FE deploy va khong phai ly do de dung overlay.
 
-### FE dirty scope snapshot 2026-07-02
+### FE Deploy Status (2026-08-11)
 
-- Raw publish-scope audit hien tai: `142` entry trong `apps/fe`.
-- Gom theo owner lane:
-  - `system-shell-settings` (`14`):
-    - Owner: `layout/`, `css/theme/`, `css/system/`, `auth-guard.js`, `admin-users`, `admin-storage`, `settings.html`.
-    - Deploy status: `hold`.
-    - Ly do: shared foundation; `settings.html` dang `34207` bytes > gioi han `30KB`.
-  - `customer-chat` (`28`):
-    - Owner: `chat-cskh`, `chat-ai-playground`, `customer-database`, `chat settings`, legacy `chat-zalo`.
-    - Deploy status: `hold`.
-    - Ly do: phu thuoc `system-shell-settings`; `chat-ai-playground.js` dang `31128` bytes > gioi han `30KB`; co ca add + delete legacy trong cung lane.
-  - `product-admin` (`24`):
-    - Owner: `admin-products`, `sku`, `product-knowledge`, `product-ui`, `sku/admin` JS-CSS.
-    - Deploy status: `candidate`.
-    - Ly do: owner kha coherent, khong co file dirty > `30KB`, khong co cum delete lon.
-  - `ads-promotions-video` tach thanh:
-    - `ads-promotions` (`16`) -> `hold`: dang tron `ads`, `promotions`, `flash-auto` retire.
-    - `video-cctv` (`6`) -> `candidate`: lane nho, owner ro.
-  - `profit-dashboard` (`6`):
-    - Owner: `profit-dashboard.html` + split CSS moi.
-    - Deploy status: `candidate`.
-    - Ly do: lane nho, owner ro, khong co file dirty > `30KB`.
-  - `oms-purchase-reports` tach thanh:
-    - `oms-dashboard` (`31`) -> `hold`: qua rong, nhieu delete css cu + owner OMS/income/kpi dang tron.
-    - `purchase-report-upload` (`7`) -> `candidate`: 2 page + CSS split moi, co the audit rieng.
-    - `legacy-cleanup` (`9`) -> `ship-with-owner-only`: chi la xoa diagnostics/reviews cũ, khong deploy don le.
-  - `fe-config` (`1`):
-    - Owner: `apps/fe/wrangler.jsonc`.
-    - Deploy status: `freeze`.
-    - Ly do: khong phai feature lane; chi sua khi thay doi canonical FE deploy lane.
+Cac lane sau da deploy va verify production:
+- `system-shell-settings`, `customer-chat`, `product-admin`, `ads-promotions`, `profit-dashboard`, `purchase-report-upload`, `video-cctv`
+- Legacy cleanup (`diagnostics/reviews`) da bi xoa sau caller audit.
+
+Con hold / chua du dieu kien deploy:
+- CCTV runtime pages (`cctv_packing`, `video_dong_goi`) chua migrate vao shared shell.
+- Non-shell utility pages con caller runtime: `import-orders`, `product-detail`, `scan-qr`, `cost-settings`.
 
 ## 2B. Worker-first Deploy Khi FE Con Ban
 
@@ -100,7 +78,7 @@ Chi gom khi du cac dieu kien sau:
 - Tat ca file dirty trong `apps/fe/**` da duoc classify theo owner lane ro rang; khong con lane `hold` dang chen chung vao bundle se publish.
 - Moi file FE trong scope deu dat guard:
   - JS/CSS/HTML owner hop le.
-  - File size duoi `30KB` neu la owner file phai tach.
+  - File first-party không vượt `100KB`; từ `70KB` trở lên là vùng cảnh báo và không tiếp tục dồn thêm trách nhiệm. Generated/minified/vendor được ngoại lệ.
   - `node --check` pass cho JS touched.
   - `node scripts/test-ui-design-system-guard.mjs` pass neu co lien quan UI shell/copy/responsive.
 - Worker dependency ma FE can doc da ton tai tren production, hoac duoc deploy worker truoc va da readback pass.
@@ -160,31 +138,19 @@ Dac biet voi docs:
 
 ## 6. Lane Audit Matrix
 
-- `DELETE`
-  - `apps/fe/pages/admin-shopee-diagnostics.html`
-  - `apps/fe/js/admin/shopee-diagnostics.js`
-  - `apps/fe/css/admin/shopee-diagnostics.css`
-  - `apps/fe/pages/promotions-list.html`
-  - `apps/fe/pages/flash-auto.html`
-  - `apps/fe/pages/chat-zalo.html`
-  - `apps/fe/pages/reviews.html`
-  - `apps/fe/pages/shopee-review.html`
-  - `apps/fe/js/reviews/reviews.js`
-  - `apps/fe/js/reviews/shopee-review.js`
-  - `apps/fe/css/features/reviews/reviews-inline-1.css`
-  - `apps/fe/css/reviews/shopee-review.css`
-  - `apps/fe/js/features/profit-dashboard/profit-dashboard-inline-2.js`
-  - `apps/fe/js/dashboard/chat-zalo.js`
-  - `apps/fe/js/features/chat-zalo/chat-zalo-inline-1.js`
-  - `apps/fe/css/features/chat-zalo/chat-zalo-inline-1.css`
+Da bi xoa khoi repo sau caller audit:
+- `apps/fe/pages/{admin-shopee-diagnostics,promotions-list,flash-auto,chat-zalo,reviews,shopee-review}.html`
+- JS/CSS tuong ung cua cac page tren
 
-- `KEEP`
-  - `apps/fe/pages/admin-purchase.html`
-  - `apps/fe/pages/admin-users.html`
-  - `apps/fe/pages/customer-database.html`
-  - `apps/fe/pages/dashboard_video.html`
-  - `apps/fe/pages/import-orders.html`
-  - `apps/fe/pages/product-detail.html`
-  - `apps/fe/pages/scan-qr.html`
-  - `apps/fe/pages/cost-settings.html`
-  - ly do: scan `apps/fe` van con caller runtime tu sidebar, dashboard-home, feature JS, hoac luong auth.
+Con trong repo (co caller runtime, chua du dieu kien xoa):
+- `apps/fe/pages/admin-purchase.html`
+- `apps/fe/pages/admin-users.html`
+- `apps/fe/pages/customer-database.html`
+- `apps/fe/pages/dashboard_video.html` (da migrate shared shell)
+- `apps/fe/pages/import-orders.html`
+- `apps/fe/pages/product-detail.html`
+- `apps/fe/pages/scan-qr.html`
+- `apps/fe/pages/cost-settings.html`
+- `apps/fe/pages/cctv_packing.html`, `video_dong_goi.html` (chua migrate shared shell)
+
+De xoa them: dung `rg` kiem caller truoc, doi caller sang shell moi hoac xoa caller truoc.

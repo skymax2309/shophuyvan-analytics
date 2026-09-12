@@ -11,9 +11,9 @@ import {
 } from './message-normalize.js'
 import { diagnoseCapabilityIssue, resolveChatCapability } from './capability-core.js'
 import {
-  CONVERSATION_MESSAGE_COUNT_SELECT_SQL,
   computeSyncHealth,
   rowToConversationWithSyncHealth as rowToConversation,
+  SHOP_SYNC_STATE_JOIN_SQL,
   SHOP_SYNC_STATE_SELECT_SQL,
   VISIBLE_CHAT_MESSAGE_WHERE_SQL
 } from './conversation-sync-health-core.js'
@@ -263,9 +263,10 @@ export async function getConversationById(env, id) {
   const row = await env.DB.prepare(`
     SELECT chat_conversations.*,
       ${SHOP_SYNC_STATE_SELECT_SQL},
-      ${CONVERSATION_MESSAGE_COUNT_SELECT_SQL}
+      0 AS message_count
     FROM chat_conversations
-    WHERE id = ?
+    ${SHOP_SYNC_STATE_JOIN_SQL}
+    WHERE chat_conversations.id = ?
     LIMIT 1
   `).bind(target).first()
   return row ? rowToConversation(row, env) : null
@@ -290,9 +291,12 @@ export async function getConversationByPlatform(env, input = {}) {
   const row = await env.DB.prepare(`
     SELECT chat_conversations.*,
       ${SHOP_SYNC_STATE_SELECT_SQL},
-      ${CONVERSATION_MESSAGE_COUNT_SELECT_SQL}
+      0 AS message_count
     FROM chat_conversations
-    WHERE channel = ? AND shop_id = ? AND platform_conversation_id = ?
+    ${SHOP_SYNC_STATE_JOIN_SQL}
+    WHERE chat_conversations.channel = ?
+      AND chat_conversations.shop_id = ?
+      AND chat_conversations.platform_conversation_id = ?
     LIMIT 1
   `).bind(channel, shopId, platformConversationId).first()
   return row ? rowToConversation(row, env) : null
@@ -332,24 +336,24 @@ export async function listConversations(env, filters = {}) {
   const where = []
   const binds = []
   if (!filters.include_retired) {
-    where.push("COALESCE(status, 'open') NOT LIKE 'retired_%'")
+    where.push("COALESCE(chat_conversations.status, 'open') NOT LIKE 'retired_%'")
   }
   if (channel) {
-    where.push('channel = ?')
+    where.push('chat_conversations.channel = ?')
     binds.push(channel)
   }
   if (shopId) {
-    where.push('shop_id = ?')
+    where.push('chat_conversations.shop_id = ?')
     binds.push(shopId)
   }
   if (customerId) {
-    where.push('customer_id = ?')
+    where.push('chat_conversations.customer_id = ?')
     binds.push(customerId)
   }
   if (q) {
     where.push(`(
-      LOWER(customer_name) LIKE ? OR LOWER(customer_id) LIKE ? OR LOWER(shop_display_name) LIKE ?
-      OR LOWER(platform_conversation_id) LIKE ? OR LOWER(last_message_text) LIKE ?
+      LOWER(chat_conversations.customer_name) LIKE ? OR LOWER(chat_conversations.customer_id) LIKE ? OR LOWER(chat_conversations.shop_display_name) LIKE ?
+      OR LOWER(chat_conversations.platform_conversation_id) LIKE ? OR LOWER(chat_conversations.last_message_text) LIKE ?
       OR EXISTS (
         SELECT 1 FROM chat_messages
         WHERE chat_messages.conversation_id = chat_conversations.id
@@ -363,30 +367,13 @@ export async function listConversations(env, filters = {}) {
   const sql = `
     SELECT chat_conversations.*,
       ${SHOP_SYNC_STATE_SELECT_SQL},
-      ${CONVERSATION_MESSAGE_COUNT_SELECT_SQL},
-      COALESCE(
-        (SELECT NULLIF(chat_messages.created_at, '')
-         FROM chat_messages
-         WHERE chat_messages.conversation_id = chat_conversations.id
-           AND ${VISIBLE_CHAT_MESSAGE_WHERE_SQL}
-         ORDER BY unixepoch(chat_messages.created_at) DESC, chat_messages.created_at DESC
-         LIMIT 1),
-        NULLIF(chat_conversations.last_message_at, ''),
-        ''
-      ) AS effective_last_message_at,
-      COALESCE(
-        (SELECT NULLIF(chat_messages.text, '')
-         FROM chat_messages
-         WHERE chat_messages.conversation_id = chat_conversations.id
-           AND ${VISIBLE_CHAT_MESSAGE_WHERE_SQL}
-         ORDER BY unixepoch(chat_messages.created_at) DESC, chat_messages.created_at DESC
-         LIMIT 1),
-        NULLIF(chat_conversations.last_message_text, ''),
-        ''
-      ) AS effective_last_message_text
+      0 AS message_count,
+      COALESCE(NULLIF(chat_conversations.last_message_at, ''), '') AS effective_last_message_at,
+      COALESCE(NULLIF(chat_conversations.last_message_text, ''), '') AS effective_last_message_text
     FROM chat_conversations
+    ${SHOP_SYNC_STATE_JOIN_SQL}
     ${where.length ? `WHERE ${where.join(' AND ')}` : ''}
-    ORDER BY unixepoch(effective_last_message_at) DESC, effective_last_message_at DESC
+    ORDER BY chat_conversations.last_message_at DESC
     LIMIT ?
   `
   const result = await env.DB.prepare(sql).bind(...binds).all()
@@ -478,9 +465,9 @@ export async function insertStoredMessage(env, input = {}) {
   return message
 }
 
-export async function updateStoredMessage(env, id, input = {}) {
+export async function updateStoredMessage(env, id, input = {}, options = {}) {
   await ensureChatCoreTables(env)
-  const existing = await getMessageById(env, id)
+  const existing = options.existing || await getMessageById(env, id)
   const message = normalizeChatMessage({ ...existing, ...input, id })
   if (!env?.DB) {
     const store = memoryStore(env)
@@ -558,15 +545,34 @@ export async function listMessagesByConversation(env, conversationId, options = 
     .slice(-limit)
 }
 
+async function countVisibleMessages(env, conversationId) {
+  const id = cleanText(conversationId)
+  if (!id) return 0
+  if (!env?.DB) {
+    return memoryStore(env).messages
+      .filter(item => item.conversation_id === id)
+      .filter(isVisibleReadModelMessage).length
+  }
+  const row = await env.DB.prepare(`
+    SELECT COUNT(1) AS message_count
+    FROM chat_messages
+    WHERE conversation_id = ?
+      AND ${VISIBLE_CHAT_MESSAGE_WHERE_SQL}
+  `).bind(id).first()
+  return Math.max(Number(row?.message_count || 0) || 0, 0)
+}
+
 export async function getConversationSyncDiagnostic(env, conversationId) {
   const conversation = await getConversationById(env, conversationId)
   if (!conversation) return null
+  const messageCount = await countVisibleMessages(env, conversation.id)
+  const diagnosticConversation = { ...conversation, message_count: messageCount }
   return {
     conversation_id: conversation.id,
-    sync_health: conversation.sync_health || computeSyncHealth(conversation),
-    diagnostic: diagnoseCapabilityIssue(env, conversation),
-    capability: resolveChatCapability(env, conversation),
-    message_count: conversation.message_count,
+    sync_health: diagnosticConversation.sync_health || computeSyncHealth(diagnosticConversation),
+    diagnostic: diagnoseCapabilityIssue(env, diagnosticConversation),
+    capability: resolveChatCapability(env, diagnosticConversation),
+    message_count: messageCount,
     message_history_status: conversation.message_history_status,
     sync_health_reason: conversation.sync_health_reason,
     last_synced_at: conversation.last_synced_at,
@@ -587,7 +593,7 @@ export async function markConversationRead(env, conversationId) {
 
 export async function touchConversationFromMessage(env, messageInput = {}, options = {}) {
   const message = normalizeChatMessage(messageInput)
-  const current = await getConversationById(env, message.conversation_id)
+  const current = options.conversation || await getConversationById(env, message.conversation_id)
   const base = current || normalizeChatConversation({
     id: message.conversation_id,
     channel: message.channel,

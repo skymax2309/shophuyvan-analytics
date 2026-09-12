@@ -281,4 +281,30 @@ assert.equal(publicProduct.rating_avg, 4.9)
 assert.equal(publicProduct.variants.length, 1)
 assert.equal(publicProduct.variants[0].stock, 6)
 
+const rootShelfProduct = publicProductFromWebsiteRecord({
+  root_id: 'K62',
+  slug: 'k62',
+  effective_title: 'Nón Gội Đầu Bé – Chất Liệu Mút Xốp Mềm',
+  effective_description: '',
+  effective_category_id: '100970',
+  member_skus: ['MUGOIDAU_DETHUONGK62'],
+  available_stock: 5,
+  source: { variations: [] },
+  variants: []
+}, {}, 'Đồ dùng nhà tắm')
+assert.notEqual(rootShelfProduct.category_id, 'dien-gia-dung')
+
+const rootElectricalAccessory = publicProductFromWebsiteRecord({
+  root_id: 'K185',
+  slug: 'k185',
+  effective_title: 'Ron Dán Chân Cửa Giữ Nhiệt Điều Hòa – Tiết Kiệm Điện',
+  effective_description: '',
+  effective_category_id: '',
+  member_skus: ['K185'],
+  available_stock: 5,
+  source: { variations: [] },
+  variants: []
+}, {}, '')
+assert.notEqual(rootElectricalAccessory.category_id, 'dien-gia-dung')
+
 console.log('website publication core tests passed')

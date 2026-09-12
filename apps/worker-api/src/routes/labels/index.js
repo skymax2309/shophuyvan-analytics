@@ -1193,22 +1193,22 @@ async function readLabelBackfillOptions(request) {
 async function loadLabelBackfillCandidates(env, options = {}) {
   await ensureOrderLabelsTable(env)
   const params = []
-  const where = [`LOWER(COALESCE(o.platform, '')) IN ('shopee', 'lazada', 'tiktok')`]
+  const where = [`LOWER(o.platform) IN ('shopee', 'lazada', 'tiktok')`]
   if (options.orderIds?.length) {
     where.push(`o.order_id IN (${options.orderIds.map(() => '?').join(',')})`)
     params.push(...options.orderIds)
   }
   if (options.platform) {
-    where.push(`LOWER(COALESCE(o.platform, '')) = ?`)
+    where.push(`LOWER(o.platform) = ?`)
     params.push(options.platform)
   }
   if (options.shop) {
-    where.push(`LOWER(COALESCE(o.shop, '')) = LOWER(?)`)
+    where.push(`LOWER(o.shop) = LOWER(?)`)
     params.push(options.shop)
   }
   if (options.from) {
-    where.push(`date(COALESCE(NULLIF(o.order_date, ''), NULLIF(o.oms_updated_at, ''), NULLIF(o.source_updated_at, ''))) >= date(?)`)
-    params.push(options.from)
+    where.push(`COALESCE(NULLIF(o.order_date, ''), NULLIF(o.oms_updated_at, ''), NULLIF(o.source_updated_at, ''), '') >= ?`)
+    params.push(`${options.from} 00:00:00`)
   }
   if (options.to) {
     where.push(`date(COALESCE(NULLIF(o.order_date, ''), NULLIF(o.oms_updated_at, ''), NULLIF(o.source_updated_at, ''))) <= date(?)`)
@@ -1245,7 +1245,7 @@ async function loadLabelBackfillCandidates(env, options = {}) {
     FROM orders_v2 o
     LEFT JOIN order_labels ol ON ol.order_id = o.order_id
     WHERE ${where.join(' AND ')}
-    ORDER BY datetime(COALESCE(NULLIF(o.oms_updated_at, ''), NULLIF(o.order_date, ''), '1970-01-01')) DESC, o.order_id DESC
+    ORDER BY COALESCE(NULLIF(o.oms_updated_at, ''), NULLIF(o.order_date, ''), '1970-01-01') DESC, o.order_id DESC
     LIMIT ?
   `).bind(...params, options.limit).all()
 }

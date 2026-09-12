@@ -595,7 +595,7 @@ async function countReviewCatalogMappingGaps(env, options = {}) {
   ]
   const params = []
   if (lowerText(options.platform)) {
-    filters.push('LOWER(platform) = ?')
+    filters.push('platform = ?')
     params.push(lowerText(options.platform))
   }
   if (cleanText(options.shop)) {
@@ -619,7 +619,7 @@ async function listReviewCatalogGaps(env, options = {}) {
   ]
   const params = []
   if (lowerText(options.platform)) {
-    filters.push('LOWER(platform) = ?')
+    filters.push('platform = ?')
     params.push(lowerText(options.platform))
   }
   if (cleanText(options.shop)) {
@@ -642,7 +642,7 @@ function reviewWhere(options = {}) {
   const platform = lowerText(options.platform)
   const shop = cleanText(options.shop)
   if (platform) {
-    parts.push('LOWER(platform) = ?')
+    parts.push('platform = ?')
     params.push(platform)
   }
   if (shop) {

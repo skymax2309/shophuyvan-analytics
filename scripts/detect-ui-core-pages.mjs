@@ -4,7 +4,7 @@ import { chromium } from 'playwright'
 import { writeLine } from './test-output.mjs'
 
 const DEFAULT_BASE = 'https://shophuyvan-analytics.nghiemchihuy.workers.dev'
-const DEFAULT_OUT = 'E:\\shophuyvan-runtime\\ui-verification\\ui-core-detector'
+const DEFAULT_OUT = 'E:\\ShopHuyVan\\runtime\\ui-verification\\ui-core-detector'
 const DEFAULT_PROFILE = 'E:\\codex-chrome-profiles\\shophuyvan-test'
 
 const PAGES = {

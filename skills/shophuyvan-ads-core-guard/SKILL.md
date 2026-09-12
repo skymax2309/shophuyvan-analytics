@@ -1,7 +1,7 @@
 ---
 name: shophuyvan-ads-core-guard
 description: |
-  Bắt buộc dùng skill này trước khi chạm vào BẤT KỲ code nào liên quan đến ADS trong E:\shophuyvan-analytics.
+  Bắt buộc dùng skill này trước khi chạm vào BẤT KỲ code nào liên quan đến ADS trong E:\ShopHuyVan\analytics.
   Trigger khi: sửa giao diện ADS dashboard, kéo/đồng bộ dữ liệu quảng cáo, tính ROAS/ACOS/lãi sau ADS,
   đưa ra khuyến nghị tăng/giảm/tắt ADS, gọi Shopee Ads API / Lazada Sponsored Solutions / TikTok ADS,
   thay đổi campaign/adgroup/bid/budget/keyword, xem/ghi ads_action_logs, hoặc bất kỳ thứ gì liên quan đến
@@ -47,7 +47,7 @@ description: |
 
 **`ads_action_logs`** — action_id, platform, shop_key, action_type, target_type, campaign_id, adgroup_id, sku_id, before_payload, proposed_payload, write_payload, response_payload, readback_payload, user_facing_result, status, error_code, error_message, created_by, created_at, applied_at, readback_at
 
-**`ads_automation_settings`** — shop_key, auto_enabled (0/1), dry_run_mode (0/1, mặc định 1), time_windows (JSON array), roas_target (REAL), roas_min (REAL), acos_max (REAL), stock_min (INTEGER), budget_max (REAL), max_campaigns_per_run (INTEGER, mặc định 10), max_budget_increase_pct (REAL, mặc định 30.0), max_budget_decrease_pct (REAL, mặc định 30.0), require_admin_confirm_above_pct (REAL, mặc định 50.0), emergency_stop (0/1), last_run_at, last_run_summary (JSON), updated_at
+**`ads_automation_settings`** — shop_key, auto_enabled (0/1), dry_run_mode (0/1, mặc định 1), time_windows (JSON array), roas_target (REAL), roas_min (REAL), acos_max (REAL), stock_min (INTEGER), budget_max (REAL), max_data_age_hours (REAL, mặc định 6 giờ), max_campaigns_per_run (INTEGER, mặc định 10), max_budget_increase_pct (REAL, mặc định 30.0), max_budget_decrease_pct (REAL, mặc định 30.0), require_admin_confirm_above_pct (REAL, mặc định 50.0), emergency_stop (0/1), last_run_at, last_run_summary (JSON), updated_at
 
 > `time_windows` format: `[{"days": [1,2,3,4,5], "start_hour": 7, "end_hour": 22}]`
 > `days`: 0=CN, 1=T2...6=T7. `start_hour`/`end_hour` theo UTC+7.
@@ -122,13 +122,13 @@ ADS Core phải đọc từ các Core khác — không tự tạo nguồn riêng
 ### Pipeline Automation / Cron (Khác Thủ Công — Đọc Kỹ)
 
 ```
-1. Cron trigger (mỗi 15 phút)
+1. Cron trigger automation mỗi giờ tại phút 23; snapshot dữ liệu ADS Shopee/Lazada được stagger trong cron 5 phút tại phút 20/50 để giảm áp lực D1
 2. Đọc ads_automation_settings theo từng shop
 3. CHẶN nếu: auto_enabled = 0 → skipped
 4. CHẶN nếu: giờ hiện tại (UTC+7) ngoài time_windows → skipped
 5. CHẶN nếu: emergency_stop = 1 → skipped
 6. Nếu dry_run_mode = 1 → chạy đánh giá đầy đủ nhưng KHÔNG gọi API sàn
-7. Gọi Evaluation Engine (7 ngày metrics, ngưỡng từ settings)
+7. Gọi Evaluation Engine (7 ngày metrics, ngưỡng từ settings). CHẶN `no_action` nếu thiếu `last_synced_at` hoặc dữ liệu cũ hơn `max_data_age_hours`; kiểm đủ tối thiểu 3 ngày dữ liệu trước mọi action tồn kho/ROAS/ACOS.
 8. Với mỗi campaign có proposed_action:
    a. Nếu requires_admin_confirm = true → status = "pending_admin_confirm", DỪNG campaign này
    b. Kiểm capability → status = "capability_blocked" nếu không được phép
@@ -142,7 +142,7 @@ ADS Core phải đọc từ các Core khác — không tự tạo nguồn riêng
 ```
 
 **Chặn gửi live-write nếu (cả thủ công lẫn tự động):**
-thiếu mapping | thiếu quyền | chưa preview (thủ công) | chưa confirm (thủ công) | chưa có readback plan | emergency_stop (tự động) | ngoài time_window (tự động) | dry_run_mode (tự động)
+thiếu mapping | thiếu quyền | chưa preview (thủ công) | chưa confirm (thủ công) | chưa có readback plan | emergency_stop (tự động) | ngoài time_window (tự động) | dry_run_mode (tự động) | thiếu timestamp ADS | dữ liệu ADS cũ hơn `max_data_age_hours`
 
 ---
 
@@ -150,6 +150,7 @@ thiếu mapping | thiếu quyền | chưa preview (thủ công) | chưa confirm 
 
 | Điều kiện (kiểm từ trên xuống) | Classification | Action đề xuất |
 |---|---|---|
+| Thiếu `last_synced_at` hoặc dữ liệu ADS cũ hơn `max_data_age_hours` | `thiếu_dữ_liệu` | `no_action` — chờ đồng bộ mới |
 | `current_cost = null` | `thiếu_dữ_liệu` | `no_action` — "Chưa có giá vốn" |
 | Dữ liệu < 3 ngày trong 7 ngày gần nhất | `thiếu_dữ_liệu` | `no_action` — "Chưa đủ dữ liệu 3 ngày" |
 | `current_stock < stock_min` | `không_hiệu_quả` | `pause` — "Tồn kho thấp" |
@@ -159,10 +160,12 @@ thiếu mapping | thiếu quyền | chưa preview (thủ công) | chưa confirm 
 | Campaign đang pause + ROAS 7 ngày tốt + tồn đủ | `hiệu_quả` | `resume` |
 | `roas` trong `[roas_target × 0.8 → roas_target × 1.3]` | `trung_bình` | `no_action` |
 
-> Mọi ngưỡng (roas_min, roas_target, acos_max, stock_min, budget_max) đọc từ `ads_automation_settings` của từng shop — KHÔNG hardcode.
+> Mọi ngưỡng (roas_min, roas_target, acos_max, stock_min, budget_max, max_data_age_hours) đọc từ `ads_automation_settings`/setting JSON của từng shop — KHÔNG hardcode theo shop/campaign.
 > Cửa sổ đánh giá chuẩn: **7 ngày gần nhất** từ `ads_daily_metrics`.
 
 **Safety guards bắt buộc trong Evaluation Engine:**
+- Freshness fail-closed: thiếu/không parse được `last_synced_at` → `no_action`; `data_age_hours > max_data_age_hours` → `no_action`, reason/blocked marker = stale data.
+- Kiểm `metric_days < 3` trước mọi nhánh `pause`/`resume`/thay đổi budget; dữ liệu chưa đủ ngày không được tạo action dù tồn kho thấp.
 - Đếm action khác `no_action` trong 1 lần chạy: nếu > `max_campaigns_per_run` → chỉ giữ N ưu tiên cao nhất, còn lại → `no_action`, reason = "giới hạn lần chạy"
 - `increase_budget`: `after_value = before_value × (1 + max_budget_increase_pct/100)`, cap tại `budget_max`
 - `decrease_budget`: `after_value = before_value × (1 - max_budget_decrease_pct/100)`
@@ -189,6 +192,8 @@ thiếu mapping | thiếu quyền | chưa preview (thủ công) | chưa confirm 
 
 ### Logic ADS — Automation (Cron)
 - [ ] `dry_run_mode = 1` → KHÔNG gọi bất kỳ API sàn nào, log đầy đủ proposed actions với status = `dry_run`
+- [ ] Thiếu/cũ `last_synced_at` (> `max_data_age_hours`) → `no_action`, không gọi API sàn
+- [ ] `metric_days < 3` → `no_action` trước cả low-stock/ROAS/ACOS branches
 - [ ] Ngoài `time_windows` → tất cả status = `skipped`, reason = `outside_time_window`
 - [ ] `emergency_stop = 1` → tất cả status = `skipped`, reason = `emergency_stop_active`
 - [ ] `requires_admin_confirm = true` → status = `pending_admin_confirm`, không tự chạy
