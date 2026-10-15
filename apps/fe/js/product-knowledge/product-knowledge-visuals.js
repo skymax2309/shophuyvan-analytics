@@ -35,7 +35,7 @@
         <b>SKU ${ctx.esc(row.sku)} · Mẫu ${ctx.esc(row.model_key)}</b>
         <div class="pk-visual-grid">
           <div><span>Phiên bản</span><strong>${ctx.esc(row.dna_version)}</strong></div>
-          <div><span>Trạng thái tri thức</span><strong>${row.knowledge_review_required ? 'ImageFlow vừa cập nhật, cần xem lại' : 'Đang khớp ImageFlow'}</strong></div>
+          <div><span>Trạng thái tri thức</span><strong>${row.knowledge_review_required ? 'Tri thức cần kiểm tra lại' : 'Đang khớp DNA hiện hành'}</strong></div>
           <div><span>Khớp với tri thức</span><strong>${ctx.esc(matchText)}</strong></div>
           <div><span>Lần đồng bộ</span><strong>${ctx.esc(row.approved_at || row.updated_at || '')}</strong></div>
           <div><span>Ghi chú</span><strong>${ctx.esc(row.notes || 'Không có')}</strong></div>

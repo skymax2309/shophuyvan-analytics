@@ -1,9 +1,8 @@
 import { normalizeDnaVersion } from './product-core-visual-dna-core.js'
 import { resolveKnowledgeGrouping } from './product-knowledge-group-core.js'
+import { DEFAULT_PRODUCT_AI_PROVIDER_MANIFEST, discoverProductAiProviders } from './product-ai-provider-registry.js'
 
-export const DEFAULT_PROVIDER_ORDER = ['gemini', 'chatgpt', 'claude']
-
-const PROVIDERS = new Set(DEFAULT_PROVIDER_ORDER)
+export const DEFAULT_PROVIDER_ORDER = Object.freeze(discoverProductAiProviders())
 const PLACEHOLDER_TEXT_KEYS = new Set([
   'missing',
   'n a',
@@ -67,14 +66,16 @@ export function leaseToken() {
   return crypto.randomUUID().replaceAll('-', '')
 }
 
-export function providerOrder(value) {
+export function providerOrder(value, manifest = DEFAULT_PRODUCT_AI_PROVIDER_MANIFEST) {
+  const allowed = discoverProductAiProviders(manifest)
+  const providers = new Set(allowed)
   const raw = Array.isArray(value) ? value : []
   const result = []
   for (const item of raw) {
     const provider = cleanText(item, 40).toLowerCase()
-    if (PROVIDERS.has(provider) && !result.includes(provider)) result.push(provider)
+    if (providers.has(provider) && !result.includes(provider)) result.push(provider)
   }
-  return result.length ? result : [...DEFAULT_PROVIDER_ORDER]
+  return result.length ? result : allowed
 }
 
 export function buildProductAiJobSemanticIdempotencyKey(input = {}) {

@@ -117,7 +117,7 @@ async function recordAutoPublishBlocked(env, row, knowledge, gate, actor) {
     event_type: 'knowledge_auto_publish_blocked',
     actor_type: actor.type,
     actor_id: actor.id,
-    source: 'imageflow',
+    source: 'product_core',
     payload: {
       knowledge_type: row.knowledge_type,
       source_dna_version: row.source_dna_version,

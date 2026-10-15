@@ -105,7 +105,6 @@ function productCoreServiceToken(request) {
 function configuredProductCoreTokens(env) {
   return [
     env.PRODUCT_CORE_VISUAL_DNA_SYNC_TOKEN,
-    env.IMAGEFLOW_PRODUCT_CORE_SYNC_TOKEN,
     env.PRODUCT_CORE_API_TOKEN
   ].map(cleanToken).filter(Boolean)
 }
@@ -126,7 +125,7 @@ async function authFromRequest(request, env, getAdminUserFromRequest) {
   if (providedToken && tokens.some(token => constantTimeEqual(providedToken, token))) {
     return {
       ok: true,
-      actor: { type: 'service', id: request.headers.get('x-shv-actor') || 'imageflow_sync' }
+      actor: { type: 'service', id: request.headers.get('x-shv-actor') || 'product_core_service' }
     }
   }
 

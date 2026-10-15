@@ -21,10 +21,10 @@
     visual_dna_synced: 'Đã đồng bộ DNA hình ảnh',
     visual_dna_sync_idempotent: 'Đã nhận lại bản không đổi',
     visual_dna_sync_conflict: 'Có xung đột khi đồng bộ',
-    visual_dna_sync_rejected: 'Bản chưa được ImageFlow xác nhận',
-    knowledge_created: 'Đã nhận từ ImageFlow',
-    knowledge_updated: 'Đã cập nhật từ ImageFlow',
-    knowledge_pending_review: 'Đã đồng bộ từ ImageFlow',
+    visual_dna_sync_rejected: 'Bản DNA chưa được xác nhận',
+    knowledge_created: 'Đã ghi nhận vào Product Core',
+    knowledge_updated: 'Đã cập nhật trong Product Core',
+    knowledge_pending_review: 'Đã lưu trong Product Core',
     knowledge_approved: 'Đang dùng',
     knowledge_rejected: 'Không dùng'
   }

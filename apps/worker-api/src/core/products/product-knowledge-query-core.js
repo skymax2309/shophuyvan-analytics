@@ -47,7 +47,7 @@ function rowIdentity(row = {}) {
 
 function hasSourceTextCorruption(row = {}) {
   const text = [row.title, row.summary, row.content_text, row.search_text].map(value => cleanText(value, 5000)).join('\n')
-  const brokenMatches = text.match(/[A-Za-zÀ-ỹ]\?|[^\s]\?[^\s]?/g) || []
+  const brokenMatches = text.match(/[A-Za-z\u00c0-\u1ef9]\?|[^\s]\?[^\s]?/g) || []
   return brokenMatches.length >= 2 || /\?\?+/.test(text)
 }
 
@@ -78,7 +78,7 @@ function knowledgeRow(row = {}) {
   return {
     ...row,
     title: needsResync ? safeTitle(row) : row.title,
-    summary: needsResync ? 'Can dong bo lai tu ImageFlow.' : row.summary,
+    summary: needsResync ? 'Nội dung nguồn cần được kiểm tra lại trong Product Core.' : row.summary,
     content_text: needsResync ? '' : row.content_text,
     search_text: needsResync ? '' : row.search_text,
     text_quality_status: quality.status,

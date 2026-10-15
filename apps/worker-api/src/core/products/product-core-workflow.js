@@ -159,7 +159,7 @@ export async function syncApprovedVisualDna(env, input = {}, actor = {}) {
       event_type: 'visual_dna_sync_rejected',
       actor_type: actor.type,
       actor_id: actor.id,
-      source: 'imageflow',
+      source: 'product_core',
       payload: { reason: 'dna_not_approved', status: row.approval_status }
     })
     return { ok: false, status: 422, error: 'dna_not_approved' }
@@ -195,7 +195,7 @@ export async function syncApprovedVisualDna(env, input = {}, actor = {}) {
       event_type: 'visual_dna_sync_conflict',
       actor_type: actor.type,
       actor_id: actor.id,
-      source: 'imageflow',
+      source: 'product_core',
       payload: { reason: 'sku_model_conflict', requested_model: row.model_key, existing_model: skuVersionConflict.model_key, dna_version: row.dna_version }
     })
     return conflictResult('sku_model_conflict', { existing: skuVersionConflict, requested_model: row.model_key })
@@ -217,7 +217,7 @@ export async function syncApprovedVisualDna(env, input = {}, actor = {}) {
         event_type: 'visual_dna_sync_conflict',
         actor_type: actor.type,
         actor_id: actor.id,
-        source: 'imageflow',
+        source: 'product_core',
         payload: { reason: 'dna_version_content_conflict', existing_hash: existing.content_hash, incoming_hash: contentHash }
       })
       return conflictResult('dna_version_content_conflict', { id: existing.id, dna_version: row.dna_version })
@@ -230,7 +230,7 @@ export async function syncApprovedVisualDna(env, input = {}, actor = {}) {
       event_type: 'visual_dna_sync_idempotent',
       actor_type: actor.type,
       actor_id: actor.id,
-      source: 'imageflow',
+      source: 'product_core',
       payload: { dna_version: row.dna_version }
     })
     return { ok: true, action: 'unchanged', visual_dna: dnaRow(existing) }
@@ -291,7 +291,7 @@ export async function syncApprovedVisualDna(env, input = {}, actor = {}) {
     event_type: 'visual_dna_synced',
     actor_type: actor.type,
     actor_id: actor.id,
-    source: 'imageflow',
+    source: 'product_core',
     payload: { dna_version: row.dna_version, knowledge_review_required: knowledgeReviewRequired, previous_visual_dna_id: previous?.id || null }
   })
   const saved = dnaRow(await env.DB.prepare(`SELECT * FROM product_visual_dna WHERE id = ?`).bind(id).first())

@@ -80,7 +80,8 @@ const backfillCore = read('apps/worker-api/src/core/products/product-ai-job-back
 const fanoutCore = read('apps/worker-api/src/core/products/product-ai-job-fanout-core.js')
 const groundingBackfillCore = read('apps/worker-api/src/core/products/visual-dna-grounding-backfill.js')
 const monitorCore = read('apps/worker-api/src/core/products/product-ai-job-monitor.js')
-const runnerCore = read('D:/ImageFlow/pipeline_helpers/core/prompt_core/product_knowledge_job_runner.py')
+const chatProductContext = read('apps/chat-worker-api/src/core/product-context-core.js')
+const providerRegistry = read('apps/worker-api/src/core/products/product-ai-provider-registry.js')
 for (const token of [
   'product_knowledge_draft',
   'idempotency_key',
@@ -123,7 +124,8 @@ assert.match(contextCore, /product_context_fallback/, 'AI job source context mus
 assert.match(contextCore, /fallback_visual_dna_only/, 'AI job source context must tag fallback Product context from Visual DNA')
 assert.match(contextCore, /liveGroundingForJob/, 'Product AI job context must expose live grounding re-check helper for claim-time gate')
 assert.match(fanoutCore, /failed = 0/, 'DNA fan-out summary must count failed child job creations')
-assert.match(payloadCore, /DEFAULT_PROVIDER_ORDER = \['gemini', 'chatgpt', 'claude'\]/, 'Product Core AI jobs must default to the live Gemini-first provider order')
+assert.match(payloadCore, /discoverProductAiProviders\(\)/, 'Product Core AI jobs must discover provider defaults from registry')
+assert.match(providerRegistry, /id: 'gemini'/, 'provider manifest must preserve Gemini-first default')
 assert.match(payloadCore, /buildProductAiJobSemanticIdempotencyKey/, 'payload helper must own semantic idempotency key builder')
 assert.match(payloadCore, /buildGroundingAuditSnapshot/, 'payload helper must own redacted grounding audit snapshot builder')
 assert.match(monitorCore, /buildProductAiJobMonitorReport/, 'monitor helper must own Product AI alert report builder')
@@ -153,8 +155,9 @@ assert.match(core, /result_invalid/, 'invalid AI output must not create Product 
 assert.match(core, /knowledge_materialization_failed/, 'materialization failures must close the lease')
 assert.match(auditCore, /existingKnowledgeForJob/, 'AI job core must dedupe draft materialization by source visual DNA')
 assert.match(core, /product_dna_knowledge_sync_state/, 'AI job core must update dna knowledge sync state')
-assert.match(runnerCore, /failed_hash_mismatch/, 'ImageFlow runner must surface hash mismatch as a dedicated fail code')
-assert.match(runnerCore, /failed_hash_mismatch_retry/, 'ImageFlow runner must retry hash mismatch before terminal failure')
+assert.doesNotMatch(route, /IMAGEFLOW_PRODUCT_CORE_SYNC_TOKEN|imageflow_sync/, 'Product Core authentication must not accept retired ImageFlow alias or actor')
+assert.doesNotMatch(chatProductContext, /IMAGEFLOW_PRODUCT_CORE_SYNC_TOKEN/, 'Chat Product context must not forward retired ImageFlow credential')
+assert.match(monitorCore, /failed_hash_mismatch/, 'Product Core must continue monitoring hash mismatch failures as persisted historical/error evidence')
 
 const allowlistDefaults = exactReferenceAllowlistConfig({})
 assert.equal(allowlistDefaults.enabled, true, 'allowlist dry-run should default on for rollout visibility')

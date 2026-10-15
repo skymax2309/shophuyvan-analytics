@@ -76,7 +76,7 @@
 
   function friendlyErrorMessage(code) {
     const messages = {
-      dna_not_approved: 'Bản DNA chưa được ImageFlow xác nhận nên không thể nhận.',
+      dna_not_approved: 'Bản DNA chưa được xác nhận trong Product Core nên không thể nhận.',
       sku_model_required: 'Cần nhập đủ SKU và mẫu.',
       sku_model_version_required: 'Cần đủ SKU, mẫu và phiên bản DNA.',
       sku_model_conflict: 'SKU này đang có xung đột mẫu ở cùng phiên bản.',
@@ -85,7 +85,7 @@
       knowledge_type_invalid: 'Loại nội dung chưa hợp lệ.'
       ,
       approved_verbatim_type_not_supported: 'Chỉ phần lắp đặt hoặc sơ đồ đấu nối mới được giữ nguyên văn.',
-      knowledge_state_not_editable: 'Thông tin đã đồng bộ chỉ sửa ở ImageFlow rồi đồng bộ lại.',
+      knowledge_state_not_editable: 'Thông tin hiện hành được chỉnh sửa qua quản trị Product Core.',
       knowledge_state_conflict: 'Trạng thái hiện tại chưa cho phép thao tác này.',
       knowledge_not_found: 'Không tìm thấy nội dung cần xử lý.',
       visual_dna_not_found: 'Chưa có DNA hình ảnh đã đồng bộ cho SKU/mẫu này.',

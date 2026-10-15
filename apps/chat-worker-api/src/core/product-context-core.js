@@ -55,8 +55,7 @@ function productCoreToken(env = {}) {
   return cleanText(
     env.CHAT_PRODUCT_CORE_API_TOKEN ||
     env.PRODUCT_CORE_API_TOKEN ||
-    env.PRODUCT_CORE_VISUAL_DNA_SYNC_TOKEN ||
-    env.IMAGEFLOW_PRODUCT_CORE_SYNC_TOKEN
+    env.PRODUCT_CORE_VISUAL_DNA_SYNC_TOKEN
   )
 }
 
