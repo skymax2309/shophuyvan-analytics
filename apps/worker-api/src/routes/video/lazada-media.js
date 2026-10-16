@@ -65,7 +65,7 @@ export function lazadaParams(params = {}) {
 export async function fetchLazadaSignedMedia(env, shop, path, params = {}, options = {}, retry = true) {
   if (!cleanVideoText(shop?.access_token)) throw new Error('Shop Lazada chưa có access token để gọi Media Center API.')
   try {
-    const finalParams = await signLazada(path, shop.access_token, lazadaParams(params))
+    const finalParams = await signLazada(path, shop.access_token, lazadaParams(params), env)
     const url = `https://api.lazada.vn/rest${path}?${new URLSearchParams(finalParams)}`
     const init = { method: cleanVideoText(options.method || 'GET') || 'GET' }
     if (options.formData) init.body = options.formData

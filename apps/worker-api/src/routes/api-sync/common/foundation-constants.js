@@ -2,8 +2,6 @@ export function installApiSyncCommonFoundationConstants(core) {
   const LAZADA_APP_KEY = '135731'
   core.LAZADA_APP_KEY = LAZADA_APP_KEY
 
-  const LAZADA_SECRET = 'UHMS2CUNhAspEYgNMYZ1ywytbHhCx1wK'
-  core.LAZADA_SECRET = LAZADA_SECRET
 
   const LAZADA_ADS_CAMPAIGN_PATH = '/sponsor/solutions/campaign/searchCampaignList'
   core.LAZADA_ADS_CAMPAIGN_PATH = LAZADA_ADS_CAMPAIGN_PATH

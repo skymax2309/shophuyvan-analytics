@@ -1,6 +1,5 @@
 export function installApiSyncCommonShopAuth(core) {
   const LAZADA_APP_KEY = core.LAZADA_APP_KEY
-  const LAZADA_SECRET = core.LAZADA_SECRET
   const SHOPEE_AMS_OPEN_CAMPAIGN_ADDED_PRODUCT_PATH = core.SHOPEE_AMS_OPEN_CAMPAIGN_ADDED_PRODUCT_PATH
   const cleanCarrier = (...args) => core.cleanCarrier(...args)
   const cleanText = (...args) => core.cleanText(...args)
@@ -103,7 +102,7 @@ export function installApiSyncCommonShopAuth(core) {
   }
   core.getRecentOpenOrders = getRecentOpenOrders
 
-  async function signLazada(path, accessToken, params = {}) {
+  async function signLazada(path, accessToken, params = {}, env = {}) {
     const base = {
       app_key: LAZADA_APP_KEY,
       timestamp: String(Date.now()),
@@ -111,14 +110,16 @@ export function installApiSyncCommonShopAuth(core) {
       access_token: accessToken,
       ...params
     }
+    const appSecret = cleanText(env?.LAZADA_APP_SECRET || env?.LAZADA_SECRET)
+    if (!appSecret) throw new Error('lazada_secret_unavailable')
     const signString = path + Object.keys(base).sort().map(key => `${key}${base[key]}`).join('')
-    const sign = (await signHmacHex(LAZADA_SECRET, signString)).toUpperCase()
+    const sign = (await signHmacHex(appSecret, signString)).toUpperCase()
     return { ...base, sign }
   }
   core.signLazada = signLazada
 
-  async function callLazada(path, accessToken, params = {}, method = 'GET') {
-    const finalParams = await signLazada(path, accessToken, params)
+  async function callLazada(path, accessToken, params = {}, method = 'GET', env = {}) {
+    const finalParams = await signLazada(path, accessToken, params, env)
     const httpMethod = String(method || 'GET').toUpperCase()
     const url = `https://api.lazada.vn/rest${path}`
     const res = httpMethod === 'POST'
@@ -134,20 +135,20 @@ export function installApiSyncCommonShopAuth(core) {
   }
   core.callLazada = callLazada
 
-  async function getLazadaSellerId(accessToken) {
-    const data = await callLazada('/seller/get', accessToken)
+  async function getLazadaSellerId(accessToken, env = {}) {
+    const data = await callLazada('/seller/get', accessToken, {}, 'GET', env)
     return cleanText(data?.data?.seller_id)
   }
   core.getLazadaSellerId = getLazadaSellerId
 
-  async function getLazadaTrace(accessToken, sellerId, orderId, packageIds) {
+  async function getLazadaTrace(accessToken, sellerId, orderId, packageIds, env = {}) {
     if (!orderId || !packageIds.length) return null
     // Lazada trace dùng đúng tham số ofcPackageIdList theo Open Platform.
     return callLazada('/logistic/order/trace', accessToken, {
       order_id: orderId,
       locale: 'vi_VN',
       ofcPackageIdList: JSON.stringify(packageIds)
-    })
+    }, 'GET', env)
   }
   core.getLazadaTrace = getLazadaTrace
 
@@ -490,7 +491,7 @@ export function installApiSyncCommonShopAuth(core) {
 
   async function callLazadaWithShop(env, shop, path, params = {}, retry = true, method = 'GET') {
     try {
-      return await callLazada(path, shop.access_token, params, method)
+      return await callLazada(path, shop.access_token, params, method, env)
     } catch (error) {
       if (
         retry &&

@@ -34,7 +34,7 @@ export function installApiSyncLazadaProductsSync(core) {
           filter: 'all',
           limit: String(batchLimit),
           offset: String(offset)
-        })
+        }, 'GET', options.env)
       } catch (error) {
         warnings.push({ stage: 'products/get', message: error.message })
         break
@@ -118,7 +118,7 @@ export function installApiSyncLazadaProductsSync(core) {
     let sellerId = cleanText(options.seller_id || options.sellerId)
     if (!sellerId) {
       try {
-        sellerId = await getLazadaSellerId(shop.access_token)
+        sellerId = await getLazadaSellerId(shop.access_token, env)
       } catch (error) {
         warnings.push({ stage: LAZADA_FBL_PLATFORM_PRODUCTS_PATH, message: `Không lấy được seller_id Lazada: ${error.message}` })
         return { marketplace, seller_id: '', rows: [] }
@@ -265,7 +265,7 @@ export function installApiSyncLazadaProductsSync(core) {
 
   async function syncLazadaProductsShop(env, cors, shop, options = {}) {
     const warnings = []
-    const productRows = await listLazadaProducts(shop.access_token, { ...options, warnings })
+    const productRows = await listLazadaProducts(shop.access_token, { ...options, warnings, env })
     const products = buildLazadaProductPayload(shop, productRows)
     let fblStock = null
     if (parseBooleanOption(options.include_fbl_stock ?? options.includeFblStock, false)) {
@@ -352,8 +352,8 @@ export function installApiSyncLazadaProductsSync(core) {
   }
   core.buildLazadaPriceQuantityPayload = buildLazadaPriceQuantityPayload
 
-  async function postLazadaPriceQuantityForm(shop, payload) {
-    const signed = await signLazada('/product/price_quantity/update', shop.access_token, { payload })
+  async function postLazadaPriceQuantityForm(env, shop, payload) {
+    const signed = await signLazada('/product/price_quantity/update', shop.access_token, { payload }, env)
     const res = await fetch('https://api.lazada.vn/rest/product/price_quantity/update', {
       method: 'POST',
       headers: { 'Content-Type': 'application/x-www-form-urlencoded;charset=utf-8' },
@@ -487,7 +487,7 @@ export function installApiSyncLazadaProductsSync(core) {
       throw new Error('LAZADA_PRICE_LIVE_WRITE_ENABLED chưa bật, chưa được ghi giá Lazada thật.')
     }
 
-    const apiResponse = await postLazadaPriceQuantityForm(shop, requestPayload)
+    const apiResponse = await postLazadaPriceQuantityForm(env, shop, requestPayload)
     const readback = await findLazadaSkuReadback(env, shop, sellerSku)
     const readbackPrice = lazadaPriceNumber(readback?.special_price)
     const verified = Boolean(readback && Math.abs(readbackPrice - specialPrice) <= 0.01)
