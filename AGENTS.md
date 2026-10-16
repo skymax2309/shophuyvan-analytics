@@ -49,7 +49,7 @@ UI chỉ render read-model. UI không tự tính business status, finance, cost,
 
 ## 3A. Đọc bắt buộc trước khi sửa
 
-1. `C:\Users\Admin\Downloads\CODEX_AGENT_RULES.md` — bắt buộc đọc trước mỗi phiên xử lý.
+1. `D:\rule\AGENT_START_HERE.md` và `D:\rule\ruleset.manifest.json` — nguồn rule dùng chung hiện hành. Dùng `RULE_GATE.ps1` và `PROJECT_BOOTSTRAP_GATE.ps1` để xác minh phiên bản/adoption; **không phụ thuộc file rule cá nhân trong Downloads hoặc bản sao cũ**.
 2. `AGENTS.md`.
 3. Skill đúng domain trong bảng routing.
 4. `docs/README.md` nếu file tồn tại.
