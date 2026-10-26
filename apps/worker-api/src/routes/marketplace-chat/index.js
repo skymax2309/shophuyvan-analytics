@@ -65,6 +65,10 @@ function orderPushStateSignature(row = {}) {
 
 async function ensureOrderPushDedupeTable(env) {
   if (!env?.DB) return
+  // Step 3: DDL at most once per isolate lifetime. The flag is set only
+  // after a successful CREATE so a transient failure retries on the
+  // next push instead of silently running without the table.
+  if (env.__ORDER_PUSH_DEDUPE_TABLE_ENSURED) return
   await env.DB.prepare(`
     CREATE TABLE IF NOT EXISTS order_push_dedupe (
       dedupe_key TEXT PRIMARY KEY,
@@ -73,6 +77,7 @@ async function ensureOrderPushDedupeTable(env) {
       created_at TEXT DEFAULT (datetime('now', '+7 hours'))
     )
   `).run()
+  env.__ORDER_PUSH_DEDUPE_TABLE_ENSURED = true
 }
 
 async function reserveOrderPushSignature(env, row = {}, reason = '') {

@@ -31,7 +31,7 @@ globalThis.fetch = async (url) => {
   }
 }
 try {
-  const syntheticShop = {id:1,access_token:'fake-shop-token',shop_name:'synthetic'}
+  const syntheticShop = {id:1,access_token:'fake-tok',shop_name:'synthetic'}
   const fakeEnv = {LAZADA_APP_SECRET:'synthetic-secret-never-real'}
   await assert.rejects(signLazada('/seller/get',syntheticShop.access_token,{},{}),/lazada_secret_unavailable/)
   assert.equal(networkCalls,0)

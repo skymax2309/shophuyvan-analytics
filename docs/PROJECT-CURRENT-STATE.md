@@ -1,11 +1,53 @@
 # PROJECT CURRENT STATE
 
-Cap nhat: `2026-09-08 07:42 +07:00`
+Cap nhat: `2026-10-22` — CP-A05 local, Cloudflare production vẫn chưa phát hành
 
 File nay chi giu trang thai dang song. Lich su chi tiet nam trong
 `docs/changelog.md` va `docs/handoff/`.
 
 ---
+
+## 2026-10-22 — CP-A05 Dashboard fee scope D1 SQL optimization (local only)
+
+- Query Insights 2026-10-21 sampled fee bucket `COUNT(DISTINCT ... fee_scope_orders)`: approximately 2,094,784 sampled rowsRead/64 grouped calls, NOT billed total. Owner is `apps/worker-api/src/routes/dashboard/index.js` `dashboard()`. Original `order_fee_details` GROUP BY over all historical platforms/orders occurred before applying date/shop filter.
+- CP-A05 local patch adds `scoped_fee_orders` CTE using existing normal/date/platform/shop filters, joins only selected order IDs/platform to `order_fee_details` before aggregating and binds same filter params twice. All fee SUM/COUNT/fallback/zero/NULL formulas and Dashboard fields unchanged, no schema/data mutations.
+- Frozen golden SQL `scripts/d1-dashboard-fee-bucket-baseline.sql.txt` is Git-trackable (bare `*.sql` ignored). Actual source-vs-golden SQL parity `scripts/test-d1-dashboard-fee-scope-parity.mjs` **7/7 PASS** for no filters, shop/date/platform, 3,000 historical orders, multi-line fee, missing fee, zero fee. SQLite EXPLAIN uses index `idx_fee_order` for scoped fee lookup; does NOT prove Cloudflare provider cost reduction.
+- Finance Core CP-A04 test, finance taxonomy, CP-A03 items parity and CP002 regressions PASS. Node syntax and scoped Git diff --check PASS; ECC strict source/standard fixture and Graphify refreshed. Source hash `668398EB9161D1F4F219BDBC6C4D1BCF52CE78258F4823534FB90201C0F4C6AC`.
+- Production Cloudflare Worker/D1 not deployed or changed. InfraGuard `omsD1Performance` still DISABLED. Provider staging rowsRead/rowsWritten for this exact SQL, authenticated Dashboard E2E, full OMS refresh and cross-isolate cache remain BLOCKED. Evidence: `E:\ShopHuyVan\output\evidence\d1-option-a-20261022\cp-a05\RESULT.md`.
+
+---
+
+## 2026-10-21 — CP-A04 Finance Core D1 read-scope optimization (local only)
+
+- Cloudflare Query Insights read-only sample on 2026-10-21 found the `item_revenue` full-table Finance Core health aggregation fingerprint at 14,969,636 sampled rowsRead / 308 group calls, not the D1 account billing total. Source owner is `apps/worker-api/src/core/orders/finance-core.js`, called by Finance Core on Dashboard reads.
+- Local source updated: `readFinanceSnapshotHealth` scopes normal orders by existing from/to/platform/shop in one CTE, then joins `order_items` and `order_fee_details` only within that scope before aggregation. No formula/status/field/JSON rule/schema/index changes, and no production deployment.
+- Actual Finance Core module synthetic D1/SQLite regression `scripts/test-d1-finance-snapshot-scope.mjs` PASS for 4 filter scenarios, 3,000 historical orders, missing analytics record and fee presence/absence. SQLite query plan uses indexed order-date/item/fee lookups. Finance taxonomy, CP-A03 item parity and CP002 regressions PASS.
+- Provider production D1 index metadata only: `orders_v2` date/shop indexes, `order_items(order_id)` index, `order_fee_details(order_id)` auto-index confirmed, metadata responses rowsRead=0 rowsWritten=0; **provider staging rowsRead/rowsWritten of modified finance query NOT MEASURED**.
+- InfraGuard `omsD1Performance` release still disabled. CP009–11 cache distributed coherency, Dashboard fee-scope scan, filtered shop DISTINCT, remote authenticated E2E and release attestation remain open. Evidence `E:\ShopHuyVan\output\evidence\d1-option-a-20261021\cp-a04\RESULT.md`.
+
+---
+
+## 2026-10-21 — CP-A03 OMS/D1 scoped read optimization (local only)
+
+- `getOrdersUnsafe` now reuses the already-read Order Core `order_id/platform/shop` for each `order_items` row and no longer joins `orders_v2` again solely for platform/shop. No data import, D1 schema, status, cost, product mapping or UI behavior changed.
+- Local isolated SQL/source parity test `scripts/test-d1-item-order-context-parity.mjs` PASS for multi-shop shared SKU, image/cost, missing SKU, indexed item read; existing D1 CP002, order-items parity, isolation and full functional regression suites PASS.
+- Full 20k-order fixture enrichment benchmark still **NOT performance accepted** (~1.34ms optimized vs 0.53ms baseline) and there is no actual Cloudflare provider `meta.rows_read` evidence for CP-A03. CP009–11 multi-isolate cache still unresolved; keep existing 30s OMS refresh behavior.
+- Release through InfraGuard `omsD1Performance` scope remains disabled and without approved artifact/rollback. Never deploy or delete D1 from this local checkpoint.
+- Evidence: `E:\ShopHuyVan\output\evidence\d1-option-a-20261021\cp-a03\RESULT.md`. No unrelated Core/source changed or legacy files removed.
+
+---
+
+## 2026-10-16 - Endpoint-first diagnostic contract (CP024)
+
+- Open Platform remains the first authority for marketplace API calls. A missing field does not prove that an endpoint is unavailable.
+- If an official endpoint exists but the account/application permission is missing, report api_permission_missing.
+- If an official endpoint exists but the selected shop token lacks the required scope, report token_scope_missing; do not substitute another account, profile or token.
+- Use endpoint_not_available only when official documentation shows the endpoint does not exist. Record which documentation was checked and why.
+- These terms define diagnostics only; this checkpoint does not assert that any real shop has an actual permission or token-scope error.
+- Không làm lại phần đã chốt: continue from latest checked checkpoint, keep existing source/worktree and avoid repeating PASS stages.
+- TikTok được auto theo lịch nếu an toàn: scheduling is conditional on authorized browser profile, owner, safety gates and successful readback; this is not approval for an unsupervised production action.
+- Canonical check: scripts/test-endpoint-first-guard.mjs verifies this state, AGENTS.md and skills/shophuyvan-warehouse-core-guard/SKILL.md.
+- Existing order data, Cloudflare settings, Worker bindings and unrelated in-progress Shopee source are not altered by this documentation change.
 
 ## 2026-09-08 07:42 +07:00 — REVIEW D1 hotpath production fix deployed; daily quota pressure reduced
 
@@ -293,7 +335,7 @@ File nay chi giu trang thai dang song. Lich su chi tiet nam trong
 
 ### 2026-08-12 — Claude review dùng MCP Aki path-first
 
-- Nguồn luật đã đồng bộ tại `AGENTS.md`, skill `shophuyvan-ui-master-prompt` và `docs/features/ui-ux.md`.
+- Nguồn luật UI hiện hành: `AGENTS.md`, `docs/features/ui-ux.md` và `scripts/test-ui-design-system-guard.mjs`; skill master prompt bên ngoài đã nghỉ sử dụng kể từ checkpoint 016. Bản ghi gốc là lịch sử.
 - Lane mặc định: gửi Claude mục tiêu + canonical absolute file paths + screenshot lỗi/reference mới nhất để Claude đọc trực tiếp qua MCP Aki tại `D:\ALEX_LAB`; chỉ upload khi Aki báo path inaccessible/missing/stale.
 - Runtime visible/headful `/api/open-provider-runtime` chỉ là fallback. Evidence chuẩn: `review_lane_used`, `account_id`, `canonical_file_paths`, `screenshot_paths`, `claude_response_artifact`; thêm route/CDP chỉ khi dùng fallback.
 

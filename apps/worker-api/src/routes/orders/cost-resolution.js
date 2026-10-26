@@ -35,6 +35,41 @@ export function normalizeCarrierByTracking(carrier, tracking) {
   return inferred || cleanCarrierName(carrier)
 }
 
+export function normalizeCarrierFromRow(rawCarrier = '', rawTracking = '') {
+  let raw = String(rawCarrier || '').trim()
+  let base = raw
+  const commaIdx = base.indexOf(',')
+  if (commaIdx >= 0) base = base.substring(0, commaIdx).trim()
+  const lowerBase = base.toLowerCase()
+  const tracking = String(rawTracking || '').trim().toUpperCase()
+
+  if (lowerBase.includes('spx') && (lowerBase.includes('trong ngày') || lowerBase.includes('giao trong ngày'))) return 'SPX Express - Trong Ngày'
+  if (lowerBase.includes('spx') && (lowerBase.includes('instant') || lowerBase.includes('hỏa tốc') || lowerBase.includes('hoa toc'))) return 'SPX Instant'
+  if (lowerBase.includes('spx')) return 'SPX Express'
+  if (lowerBase.includes('j&t') || lowerBase.includes('jnt')) return 'J&T Express'
+  if (lowerBase.includes('giao hàng nhanh') || lowerBase === 'ghn') return 'Giao Hàng Nhanh'
+  if (lowerBase.includes('giao hàng tiết kiệm') || lowerBase === 'ghtk') return 'Giao Hàng Tiết Kiệm'
+  if (lowerBase.includes('best')) return 'BEST Express'
+  if (lowerBase.includes('ahamove')) return 'AhaMove'
+  if (lowerBase.includes('grab')) return 'GrabExpress'
+  if (lowerBase.includes('bedelivery')) return 'BeDelivery'
+  if (lowerBase.includes('lex') || lowerBase.includes('lazada express')) return 'LEX VN'
+  if (lowerBase.includes('ninja')) return 'Ninja Van'
+  if (lowerBase.includes('viettel')) return 'Viettel Post'
+  if (['nhanh', 'standard'].includes(lowerBase)) return 'SPX Express - Nhanh'
+  if (lowerBase.includes('trong ngày')) return 'SPX Express - Trong Ngày'
+  if (lowerBase.includes('hỏa tốc') || lowerBase.includes('hoa toc') || lowerBase === 'instant') return 'SPX Instant'
+  if (tracking.startsWith('SPX')) return 'SPX Express'
+  if (tracking.startsWith('JNT') || tracking.startsWith('JT')) return 'J&T Express'
+  if (tracking.startsWith('LMP') || tracking.startsWith('LEX')) return 'LEX VN'
+  if (tracking.startsWith('BEST')) return 'BEST Express'
+  if (tracking.startsWith('AHM')) return 'AhaMove'
+  if (base !== '' && !['null', 'undefined', 'none', '-', '--', 'unknown', 'n/a', 'na', 'chua ro', 'chưa rõ'].includes(lowerBase) && !/[0-9]/.test(base)) {
+    return base
+  }
+  return ''
+}
+
 export function actualCarrierSql(alias = 'o') {
   const raw = `TRIM(COALESCE(${alias}.shipping_carrier, ''))`
   const base = `TRIM(CASE WHEN INSTR(${raw}, ',') > 0 THEN SUBSTR(${raw}, 1, INSTR(${raw}, ',') - 1) ELSE ${raw} END)`

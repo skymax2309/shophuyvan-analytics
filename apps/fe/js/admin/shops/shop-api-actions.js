@@ -306,12 +306,46 @@ window.openApiDashboard = function(shopId, section = '') {
     window.location.href = 'oms-dashboard.html' + suffix;
 };
 
-window.connectShopApi = function(shopId) {
+window.connectShopApi = async function(shopId) {
     const shop = getCachedShop(shopId);
-    if (!shop?.shop_name) {
-        notifyShopApi('âŒ KhÃ´ng tÃ¬m tháº¥y shop cáº§n káº¿t ná»‘i.', true);
+    if (!shop?.shop_name || String(shop.platform || '').toLowerCase() !== 'shopee') {
+        notifyShopApi('Không tìm thấy shop Shopee cần kết nối.', true);
         return;
     }
+    // Never navigate to Shopee without a complete app configuration for this shop.
+    const hasApp = !!String(shop.api_partner_id || '').trim() && truthyApiFlag(shop.has_partner_key);
+    if (!hasApp) {
+        notifyShopApi('Shop chưa có đủ Partner ID và Partner Key. Mở phần cấu hình API.', true);
+        window.openApiDashboard(shopId, 'main');
+        return;
+    }
+
+    // User-initiated one-click reconnect: one refresh attempt; if unavailable,
+    // send the user to the official Shopee approval screen (no consent bypass).
+    const refreshExpiry = parseApiDate(shop.api_refresh_expire_at);
+    const canRefresh = truthyApiFlag(shop.has_refresh_token)
+        && !!shop.api_shop_id
+        && !!refreshExpiry
+        && refreshExpiry.getTime() > Date.now() + 60 * 1000;
+    if (canRefresh) {
+        try {
+            const response = await fetch(API + '/api/shops/force-refresh-token', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ shop_id: shop.id })
+            });
+            const result = await response.json().catch(() => ({}));
+            if (response.ok && result.status === 'ok') {
+                notifyShopApi('Đã tự động gia hạn API Shopee cho ' + shop.shop_name + '.');
+                if (typeof loadShopWarehouses === 'function') await loadShopWarehouses();
+                return;
+            }
+        } catch (_) {
+            // Single failed request: use fresh authorisation instead of retry loops.
+        }
+    }
+
+    notifyShopApi('Đang mở Shopee để cấp quyền lại. Nếu báo Wrong sign, hãy dùng Sửa Partner Key và lưu key mới.');
     window.location.href = API + '/api/auth/shopee/url?shop=' + encodeURIComponent(shop.shop_name);
 };
 

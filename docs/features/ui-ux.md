@@ -77,6 +77,13 @@ Pages ngoai shell moi nhung van con caller runtime thi chua duoc xoa; muon clean
 - UI van hanh khong hien endpoint, payload, route, request ID, raw JSON, loi ky thuat.
 - Dark workspace khong duoc tron card trang; mau chu phai doc tu token shell.
 
+## 5B. Desktop/tablet/mobile — Product/Operator UI standard
+
+- Mỗi thay đổi UI phải có bằng chứng hiển thị thật ở **desktop 1366×900**, **tablet 820×1180** và **mobile 390×844** trước khi được nghiệm thu phát hành.
+- Bảng hoặc danh sách số liệu phải dùng `font-variant-numeric: tabular-nums`; nút chính luôn nhìn thấy, không tràn ngang hoặc che mất thao tác.
+- Giữ nguyên loading/empty/error state, trạng thái thành công, tương phản và văn bản tiếng Việt có dấu cho người vận hành.
+- Các điều kiện trên được kiểm thử từ tài liệu và source nội bộ, không yêu cầu cài đặt một agent skill riêng ở thư mục người dùng. Việc vượt qua kiểm tra tĩnh vẫn **không thay thế kiểm thử Chrome E2E**.
+
 ## 6. Current Per-Page Guard Notes
 
 - **`admin-products.html`**: CSS owner split `apps/fe/css/admin-products/{product-workspace-common,product-workspace-mobile,product-workspace-desktop}.css`. Publish flow owner `publish-step-nav.js` chi dieu huong 3 buoc `San pham → Shop dang → Noi dung`; khong dua business validation/API live-write vao file nay.

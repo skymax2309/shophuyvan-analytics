@@ -99,19 +99,15 @@
     return format.text(shop.shop_id || shop.api_shop_id || shop.shop_name, '');
   }
   function configurationCell(shop) {
-    const connectUrl = format.text(shop.connect_url || shop.shop_connect_url, '');
-    const label = format.text(shop.connection_label, shop.api_capability === 'official_api' ? 'Đã kết nối' : 'Chưa hỗ trợ API');
-    const title = format.text(shop.connection_title, '');
-    if (shop.api_capability === 'await_api_auth' && connectUrl) {
-      return `<a class="sm-button sm-button--primary sm-connect-action" href="${format.escapeHtml(connectUrl)}" title="${format.escapeHtml(title)}"><span aria-hidden="true">↗</span> ${format.escapeHtml(label)}</a>`;
-    }
-    if (shop.api_capability === 'official_api') {
-      return `<button type="button" class="sm-button sm-sync-config-button" data-sm-action="open-sync-settings" data-platform="${format.escapeHtml(shop.platform)}" data-shop-id="${format.escapeHtml(shopIdentity(shop))}">Cấu hình</button>`;
-    }
-    return `<span class="sm-inline-static" title="${format.escapeHtml(title)}" aria-disabled="true">${format.escapeHtml(label)}</span>`;
+    const identity = shopIdentity(shop);
+    if (!identity) return '<span class="sm-inline-static">Đang tải shop</span>';
+    return '<button type="button" class="sm-button sm-sync-config-button" data-sm-action="open-sync-settings" data-platform="' + format.escapeHtml(shop.platform) + '" data-shop-id="' + format.escapeHtml(identity) + '">Cấu hình</button>';
   }
   function inlineSearch() {
     return `<label class="sm-inline-search"><span aria-hidden="true">⌕</span><input type="search" value="${format.escapeHtml(state.query)}" placeholder="Tìm kiếm shop" data-sm-search ${state.loading ? 'disabled' : ''}></label>`;
+  }
+  function mobileSearch() {
+    return `<div class="sm-mobile-search">${inlineSearch()}</div>`;
   }
   function listRow(shop, index) {
     return `<tr><td>${index + 1}</td><td>${shopCell(shop)}</td><td>${status(shop)}</td><td>${syncCell(shop, 'order')}</td><td>${syncCell(shop, 'inventory')}</td><td class="sm-config-cell">${configurationCell(shop)}</td></tr>`;
@@ -154,7 +150,7 @@
     const cards = state.loading
       ? '<div class="sm-card-skeletons"><span></span><span></span><span></span></div>'
       : (rows.map((shop, index) => mobileCard(shop, index, spec)).join('') || '<div class="sm-empty"><strong>Chưa có shop phù hợp.</strong><span>Thử đổi bộ lọc hoặc từ khóa tìm kiếm.</span></div>');
-    return `<div class="sm-table-panel">${state.error ? '<div class="sm-list-error"><span>Không tải được danh sách shop.</span><button type="button" data-sm-action="retry">Thử lại</button></div>' : ''}<div class="sm-table-wrap"><table class="sm-table sm-shop-sync-table sm-shop-sync-table--${spec.key}"><thead>${tableHeadings(spec)}</thead><tbody>${rowMarkup}</tbody></table></div><div class="sm-card-list">${cards}</div></div>`;
+    return `<div class="sm-table-panel">${state.error ? '<div class="sm-list-error"><span>Không tải được danh sách shop.</span><button type="button" data-sm-action="retry">Thử lại</button></div>' : ''}${mobileSearch()}<div class="sm-table-wrap"><table class="sm-table sm-shop-sync-table sm-shop-sync-table--${spec.key}"><thead>${tableHeadings(spec)}</thead><tbody>${rowMarkup}</tbody></table></div><div class="sm-card-list">${cards}</div></div>`;
   }
   function render() {
     const host = root();
@@ -164,7 +160,8 @@
   }
   function refocusSearch() {
     requestAnimationFrame(() => {
-      const input = root()?.querySelector('[data-sm-search]');
+      const inputs = Array.from(root()?.querySelectorAll('[data-sm-search]') || []);
+      const input = inputs.find((node) => node.getClientRects().length > 0);
       if (!input) return;
       input.focus();
       input.setSelectionRange?.(input.value.length, input.value.length);

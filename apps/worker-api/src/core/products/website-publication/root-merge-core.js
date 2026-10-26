@@ -1,6 +1,7 @@
 import { ensureWebsitePublicationTables } from './schema.js'
 import { computeRootInventory, warehouseSkuKey } from './root-planner.js'
-import { slugifyWebsiteProduct, synchronizePinnedShopeeSources } from './root-core.js'
+import { slugifyWebsiteProduct, synchronizeWebsiteSourceLinks } from './root-core.js'
+import { resolveWebsiteSource } from './website-source-config.js'
 import {
   buildWebsiteRootMergePreview,
   createWebsiteRootMergeToken
@@ -103,7 +104,10 @@ async function loadMergeRows(env, source) {
 async function buildPreview(env, sourceLinkId) {
   const source = await loadSource(env, sourceLinkId)
   if (!source) throw new Error('WEBSITE_ROOT_MERGE_SOURCE_NOT_FOUND')
-  if (cleanText(source.platform).toLowerCase() !== 'shopee' || cleanText(source.shop).toLowerCase() !== 'chihuy1984') {
+  const selected = await resolveWebsiteSource(env)
+  if (cleanText(source.platform).toLowerCase() !== selected.provider_id ||
+      cleanText(source.shop).toLowerCase() !== selected.listing_shop_key.toLowerCase() ||
+      (cleanText(source.shop_id) && ![selected.account_id, selected.api_shop_id].filter(Boolean).includes(cleanText(source.shop_id)))) {
     throw new Error('WEBSITE_ROOT_MERGE_SOURCE_INVALID')
   }
   const rows = await loadMergeRows(env, source)
@@ -255,7 +259,7 @@ export async function confirmWebsiteRootMerge(env, sourceLinkId, input = {}, act
   if (!changeCount(results?.[eventStatementIndex])) throw new Error('WEBSITE_ROOT_MERGE_PREVIEW_STALE')
   let sourceRefresh = null
   try {
-    sourceRefresh = await synchronizePinnedShopeeSources(env, { shop: 'chihuy1984' }, actor)
+    sourceRefresh = await synchronizeWebsiteSourceLinks(env, {}, actor)
   } catch (error) {
     sourceRefresh = { ok: false, error: cleanText(error?.message || error) }
   }

@@ -51,6 +51,14 @@ import {
 } from './core/orders/status-core.js'
 import { collectOrderScanCodes as collectWorkerOrderScanCodes } from './core/orders/scan-code-core.js'
 import { handleAuth } from './handlers/auth.js' // Chèn Handler mới
+import {
+  getQuotaStatus,
+  resolveQuotaStatus,
+  getRequestPriority,
+  createQuotaExceededResponse,
+  createQuotaThrottledResponse,
+  applyQuotaHeaders
+} from './core/operations/d1-quota-guard.js'
 		 
 import { handlePrimaryWorkerRoutes } from './worker-router/primary-routes.js'
 import { handleAutomationWorkerRoutes } from './worker-router/automation-routes.js'
@@ -182,6 +190,7 @@ function isReviewerWriteRequest(request, url) {
 
 async function blockReviewerWriteAccess(request, env, url, cors) {
   if (!isReviewerWriteRequest(request, url)) return null
+  if (SHOP_BOT_BRIDGE_OPERATIONS.has(`${request.method} ${url.pathname}`)) return null
 
   const user = await getAdminUserFromRequest(request, env)
   if (user?.role !== 'reviewer') return null
@@ -196,6 +205,78 @@ async function blockReviewerWriteAccess(request, env, url, cors) {
       'Cache-Control': 'no-store'
     }
   })
+}
+
+const PROTECTED_OMS_READ_PATHS = new Set([
+  '/api/orders',
+  '/api/orders/filter-options',
+  '/api/orders/changes',
+  '/api/orders/badges',
+  '/api/orders/debug-status'
+])
+
+const PROTECTED_CUSTOMER_READ_PATHS = new Set([
+  '/api/customers/marketplace',
+  '/api/customers/marketplace/summary',
+  '/api/customer-risk/profiles',
+  '/api/customer-risk/events'
+])
+
+const PROTECTED_CUSTOMER_WRITE_PATHS = new Set([
+  '/api/customers/marketplace/rebuild',
+  '/api/customers/marketplace/upsert',
+  '/api/customer-risk/rebuild'
+])
+
+async function blockUnauthorizedDataAccess(request, env, url, cors) {
+  const ordersRead = request.method === 'GET' && PROTECTED_OMS_READ_PATHS.has(url.pathname)
+  const customersRead = request.method === 'GET' && PROTECTED_CUSTOMER_READ_PATHS.has(url.pathname)
+  const customersWrite = request.method === 'POST' && PROTECTED_CUSTOMER_WRITE_PATHS.has(url.pathname)
+  if (!ordersRead && !customersRead && !customersWrite) return null
+
+  const user = await getAdminUserFromRequest(request, env, { readOnly: true })
+  if (!user) return Response.json({ ok: false, error: 'Chưa đăng nhập hoặc phiên đã hết hạn.' }, {
+    status: 401, headers: { ...cors, 'Cache-Control': 'no-store' }
+  })
+  const permission = ordersRead ? 'orders.read' : customersRead ? 'customers.read' : 'customers.write'
+  if (!user.permissions?.includes('*') && !user.permissions?.includes(permission)) {
+    return Response.json({ ok: false, error: 'Tài khoản không có quyền truy cập dữ liệu này.' }, {
+      status: 403, headers: { ...cors, 'Cache-Control': 'no-store' }
+    })
+  }
+  return null
+}
+
+const SHOP_BOT_BRIDGE_OPERATIONS = new Set([
+  'GET /api/shops/tokens',
+  'POST /api/shops/update-tokens',
+  'POST /api/shops/sync'
+])
+
+async function blockUnauthorizedShopBotBridge(request, env, url, cors) {
+  if (!SHOP_BOT_BRIDGE_OPERATIONS.has(`${request.method} ${url.pathname}`)) return null
+  const expected = String(env?.SHOP_TOKEN_BRIDGE_SECRET || '').trim()
+  const received = String(request.headers.get('X-API-Key') || '').trim()
+  const headers = { ...cors, 'Cache-Control': 'no-store' }
+  if (!expected) {
+    return Response.json({ ok: false, error: 'shop_token_bridge_not_configured' }, { status: 503, headers })
+  }
+  if (!received) {
+    return Response.json({ ok: false, error: 'shop_token_bridge_forbidden' }, { status: 403, headers })
+  }
+  const encoder = new TextEncoder()
+  const [expectedHash, receivedHash] = await Promise.all([
+    crypto.subtle.digest('SHA-256', encoder.encode(expected)),
+    crypto.subtle.digest('SHA-256', encoder.encode(received))
+  ])
+  const left = new Uint8Array(expectedHash)
+  const right = new Uint8Array(receivedHash)
+  let different = 0
+  for (let i = 0; i < left.length; i += 1) different |= left[i] ^ right[i]
+  if (different !== 0) {
+    return Response.json({ ok: false, error: 'shop_token_bridge_forbidden' }, { status: 403, headers })
+  }
+  return null
 }
 
 function cleanText(value) {
@@ -581,11 +662,44 @@ export default {
       return handleAuth(request, env, url)
     }
 
+    const deniedShopBridge = await blockUnauthorizedShopBotBridge(request, env, url, cors)
+    if (deniedShopBridge) return deniedShopBridge
+
     const reviewerBlocked = await blockReviewerWriteAccess(request, env, url, cors)
     if (reviewerBlocked) return reviewerBlocked
 
+    // ── D1 Quota Guard & Traffic Shedding ─────────────────
+    const quotaStatus = await resolveQuotaStatus(env)
+    const requestPriority = getRequestPriority(url.pathname, request.method, request.headers)
+    if (!quotaStatus.canExecute(requestPriority)) {
+      if (quotaStatus.level === 'EXCEEDED') {
+        return createQuotaExceededResponse(cors, `D1 Daily Quota Exceeded (100%). Route ${url.pathname} blocked until 00:00 UTC.`, quotaStatus)
+      }
+      if (quotaStatus.level === 'SHED') {
+        return createQuotaThrottledResponse(cors, url.pathname, {
+          level: 'SHED',
+          priority: requestPriority,
+          message: `D1 Quota in Shedding Mode (>90%). Non-essential route ${url.pathname} suspended to reserve quota for live orders.`,
+          quotaStatus
+        })
+      }
+      if (quotaStatus.level === 'THROTTLE') {
+        return createQuotaThrottledResponse(cors, url.pathname, {
+          level: 'THROTTLE',
+          priority: requestPriority,
+          message: `D1 Quota Throttled (>80%). Non-critical route ${url.pathname} deferred to protect core OMS traffic.`,
+          quotaStatus
+        })
+      }
+    }
+
     try {
 	// ── Purchase Orders (Nhập hàng Chính ngạch) ───────────────────
+      const deniedPrivateData = await blockUnauthorizedDataAccess(request, env, url, cors)
+      if (deniedPrivateData) return applyQuotaHeaders(deniedPrivateData, quotaStatus)
+
+
+
       const workerRouteHandlers = [
         handlePrimaryWorkerRoutes,
         handleAutomationWorkerRoutes,
@@ -595,7 +709,7 @@ export default {
       ]
       for (const workerRouteHandler of workerRouteHandlers) {
         const routeResponse = await workerRouteHandler(request, env, ctx, cors, url, WORKER_ROUTE_DEPS)
-        if (routeResponse) return routeResponse
+        if (routeResponse) return applyQuotaHeaders(routeResponse, quotaStatus)
       }
       if (url.pathname.startsWith("/api/")) {
         return Response.json({

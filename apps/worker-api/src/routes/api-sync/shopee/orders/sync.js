@@ -146,6 +146,11 @@ export function installApiSyncShopeeOrdersSync(core) {
           customer_note = CASE WHEN ? != '' THEN ? ELSE customer_note END,
           customer_note_source = CASE WHEN ? != '' THEN ? ELSE customer_note_source END
       WHERE order_id = ?
+        AND (
+          (? != '' AND COALESCE(payment_method, '') != ?)
+          OR (? != '' AND COALESCE(payment_time, '') != ?)
+          OR (? != '' AND COALESCE(customer_note, '') != ?)
+        )
     `).bind(
       paymentMethod,
       paymentMethod,
@@ -159,7 +164,10 @@ export function installApiSyncShopeeOrdersSync(core) {
       customerNote,
       customerNote ? 'shopee_open_platform:/api/v2/order/get_order_detail.message_to_seller' : '',
       customerNote ? 'shopee_open_platform:/api/v2/order/get_order_detail.message_to_seller' : '',
-      orderSn
+      orderSn,
+      paymentMethod, paymentMethod,
+      paymentTime, paymentTime,
+      customerNote, customerNote
     ).run()
     return result.meta?.changes || 0
   }
@@ -285,7 +293,14 @@ export function installApiSyncShopeeOrdersSync(core) {
       : ['PENDING', 'READY_TO_SHIP', 'PROCESSED', 'SHIPPED', 'COMPLETED', 'CANCELLED', 'IN_CANCEL']
     const orderSns = []
     const seenOrderSns = new Set()
-    const absoluteFrom = now - days * 86400
+    // Change-only sync: options.fromEpoch is only ever supplied by the
+    // watermark path (importShopeeShop) and arrives already reduced by the
+    // overlap AND bounded by the catch-up cap in syncWindowStartEpoch, so
+    // it is authoritative: a stale watermark must be able to widen the
+    // window (catch-up after a pause), not only narrow it. The 120-day
+    // bound below is a final safety net matching the days clamp above.
+    const requestedFrom = Math.floor(Number(options.fromEpoch || 0) || 0)
+    const absoluteFrom = requestedFrom > 0 ? Math.max(requestedFrom, now - 120 * 86400) : now - days * 86400
     const windows = []
 
     // Shopee chỉ cho tối đa 15 ngày mỗi lần gọi get_order_list.

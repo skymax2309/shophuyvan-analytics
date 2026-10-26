@@ -32,6 +32,10 @@ let debounceTimer  = null
 let allSelected    = false
 let ordersLoadSeq  = 0
 let ordersLoadController = null
+let lastBadgeFetchTime = 0
+let lastBadgeQuery = ''
+const carrierOptionsInFlight = new Map()
+let shopListInFlight = null
 
 const PAGE_SIZE_STORAGE_KEY = 'oms_page_size'
 const LAST_GOOD_ORDERS_STORAGE_KEY = 'oms_last_good_orders_state'
@@ -174,15 +178,15 @@ async function parseOrdersResponse(response) {
 
 function renderOrdersFromState(state) {
   omsCache = Array.isArray(state?.data) ? state.data : []
-  totalOrders = Number(state?.total || 0)
+  totalOrders = (state?.total !== null && state?.total !== undefined) ? Number(state.total) : null
   totalPages = Math.max(Number(state?.totalPages || 1), 1)
   currentPage = Math.max(Number(state?.page || currentPage || 1), 1)
   setLogisticsOrders(omsCache)
   renderTable(omsCache)
   window.__SHV_OMS_FEE_RENDERING = false
   window.syncOmsFeePopupAfterRender?.()
-  renderSummary(omsCache, totalOrders)
-  renderPagination(currentPage, totalPages, totalOrders)
+  renderSummary(omsCache, totalOrders ?? omsCache.length)
+  renderPagination(currentPage, totalPages, totalOrders ?? (totalPages > 1 ? `${(currentPage - 1) * pageSize + omsCache.length}+` : omsCache.length))
 }
 
 export function setPageSize(value) {
@@ -245,7 +249,17 @@ export function switchPlatform(p) {
 }
 
 
-export async function loadOrders(page = 1) {
+function getFilterIdentity(params) {
+  const copy = new URLSearchParams(params)
+  copy.delete('page')
+  copy.delete('limit')
+  copy.delete('skip_count')
+  copy.sort()
+  return copy.toString()
+}
+
+export async function loadOrders(page = 1, options = {}) {
+  const isLiveRefresh = Boolean(options?.isLiveRefresh)
   const requestSeq = ++ordersLoadSeq
   if (ordersLoadController) ordersLoadController.abort()
   ordersLoadController = new AbortController()
@@ -285,6 +299,11 @@ export async function loadOrders(page = 1) {
       params.set('platform', currentPlatform)
   }
 
+  const currentFilterIdentity = getFilterIdentity(params)
+  if (isLiveRefresh && lastGoodOrdersState?.total != null && lastGoodOrdersState?.filterIdentity === currentFilterIdentity) {
+    params.set('skip_count', '1')
+  }
+
   try {
     const requestId = `oms-orders-${Date.now()}-${requestSeq}`
     const response = await fetch(API + '/api/orders?' + params, {
@@ -297,10 +316,31 @@ export async function loadOrders(page = 1) {
     })
     const res = await parseOrdersResponse(response)
     if (requestSeq !== ordersLoadSeq) return
+
+    const hasTotal = res.total !== null && res.total !== undefined
+    const isSameFilter = lastGoodOrdersState?.filterIdentity === currentFilterIdentity
+    let nextTotal = null
+    let nextTotalPages = null
+
+    if (hasTotal) {
+      nextTotal = res.total
+      nextTotalPages = (res.totalPages !== null && res.totalPages !== undefined) ? res.totalPages : Math.max(1, Math.ceil(res.total / pageSize))
+    } else if (isSameFilter && lastGoodOrdersState?.total != null) {
+      nextTotal = lastGoodOrdersState.total
+      nextTotalPages = (lastGoodOrdersState?.totalPages !== null && lastGoodOrdersState?.totalPages !== undefined)
+        ? lastGoodOrdersState.totalPages
+        : Math.max(1, Math.ceil(nextTotal / pageSize))
+    } else {
+      const rowsCount = Array.isArray(res.data) ? res.data.length : 0
+      nextTotal = null
+      nextTotalPages = rowsCount >= pageSize ? Math.max(currentPage + 1, 2) : Math.max(currentPage, 1)
+    }
+
     const nextState = {
       data: Array.isArray(res.data) ? res.data : [],
-      total: res.total || 0,
-      totalPages: res.totalPages || 1,
+      total: nextTotal,
+      totalPages: nextTotalPages,
+      filterIdentity: currentFilterIdentity,
       page: currentPage,
       query: params.toString(),
       loadedAt: new Date().toISOString()
@@ -319,7 +359,14 @@ export async function loadOrders(page = 1) {
     if (isExpress) badgeParams.set('express', '1')
     if (dataStatus) badgeParams.set('data_status', dataStatus)
     if (customerRisk) badgeParams.set('customer_risk', customerRisk)
-    updateBadges(badgeParams);
+
+    const badgeQueryStr = badgeParams.toString()
+    const shouldFetchBadges = !isLiveRefresh || (badgeQueryStr !== lastBadgeQuery) || (Date.now() - lastBadgeFetchTime >= 45000)
+    if (shouldFetchBadges) {
+      lastBadgeFetchTime = Date.now()
+      lastBadgeQuery = badgeQueryStr
+      updateBadges(badgeParams);
+    }
   } catch (e) {
     if (isAbortLikeError(e) || requestSeq !== ordersLoadSeq) return
     if (lastGoodOrdersState?.data?.length) {
@@ -500,16 +547,27 @@ function renderShopDropdown(shops, selectedValue = '') {
 }
 
 export async function loadShopList() {
-  const loadedFromOrders = await loadCarrierOptions();
-  if (loadedFromOrders) return;
+  if (shopListInFlight) return shopListInFlight;
+  shopListInFlight = (async () => {
+    const loadedFromOrders = await loadCarrierOptions();
+    if (loadedFromOrders) return true;
 
+    try {
+      const data = await fetch(API + '/api/shops').then(r => r.json());
+      const rows = Array.isArray(data) ? data : (data.data || data.shops || []);
+      globalShopList = rows;
+      filterShopDropdown(document.getElementById('f_platform')?.value || '');
+      await loadCarrierOptions();
+      return true;
+    } catch {
+      return false;
+    }
+  })();
   try {
-    const data = await fetch(API + '/api/shops').then(r => r.json());
-    const rows = Array.isArray(data) ? data : (data.data || data.shops || []);
-    globalShopList = rows;
-    filterShopDropdown(document.getElementById('f_platform')?.value || '');
-    await loadCarrierOptions();
-  } catch {}
+    return await shopListInFlight;
+  } finally {
+    shopListInFlight = null;
+  }
 }
 
 export function filterShopDropdown(platform) {
@@ -554,22 +612,36 @@ export async function loadCarrierOptions() {
   if (platform) params.set('platform', platform);
   if (selectedShop) params.set('shop', selectedShop);
 
-  try {
-    const suffix = params.toString() ? `?${params.toString()}` : '';
-    const response = await fetch(API + '/api/orders/filter-options' + suffix);
-    if (!response.ok) throw new Error(`HTTP ${response.status}`);
-    const data = await response.json();
-    if (requestId !== lastCarrierRequest) return false;
-    if (Array.isArray(data?.shops)) {
-      globalShopList = data.shops.map(shop => ({ shop_name: getShopName(shop), platform }));
-      filterShopDropdown(platform);
+  const cacheKey = params.toString();
+  if (carrierOptionsInFlight.has(cacheKey)) {
+    return carrierOptionsInFlight.get(cacheKey);
+  }
+
+  const fetchPromise = (async () => {
+    try {
+      const suffix = cacheKey ? `?${cacheKey}` : '';
+      const response = await fetch(API + '/api/orders/filter-options' + suffix);
+      if (!response.ok) throw new Error(`HTTP ${response.status}`);
+      const data = await response.json();
+      if (requestId !== lastCarrierRequest) return false;
+      if (Array.isArray(data?.shops)) {
+        globalShopList = data.shops.map(shop => ({ shop_name: getShopName(shop), platform }));
+        filterShopDropdown(platform);
+      }
+      const carriers = Array.isArray(data?.carriers) ? data.carriers : [];
+      renderCarrierDropdown(carriers, selectedValue);
+      return true;
+    } catch {
+      if (requestId === lastCarrierRequest) renderCarrierDropdown([], '');
+      return false;
     }
-    const carriers = Array.isArray(data?.carriers) ? data.carriers : [];
-    renderCarrierDropdown(carriers, selectedValue);
-    return true;
-  } catch {
-    if (requestId === lastCarrierRequest) renderCarrierDropdown([], '');
-    return false;
+  })();
+
+  carrierOptionsInFlight.set(cacheKey, fetchPromise);
+  try {
+    return await fetchPromise;
+  } finally {
+    carrierOptionsInFlight.delete(cacheKey);
   }
 }
 
@@ -726,7 +798,7 @@ export function startLiveDashboardRefresh() {
     liveRefreshHandle = setInterval(() => {
         const hasChecked = document.querySelector('.oms-chk:checked');
         if (document.visibilityState === 'visible' && !hasChecked) {
-            loadOrders(currentPage);
+            loadOrders(currentPage, { isLiveRefresh: true });
         }
     }, 30000);
 }
@@ -743,7 +815,7 @@ function handleOrderPushMessage(message = {}) {
         loadOrders(1);
         return;
     }
-    if (document.visibilityState === 'visible' && !hasChecked) loadOrders(currentPage);
+    if (document.visibilityState === 'visible' && !hasChecked) loadOrders(currentPage, { isLiveRefresh: true });
 }
 
 if ('serviceWorker' in navigator && !window.__omsOrderPushListenerReady) {
@@ -757,7 +829,7 @@ initLabelSettings()
 initOmsNotifications({
   refreshCurrentView: () => {
     const hasChecked = document.querySelector('.oms-chk:checked');
-    if (document.visibilityState === 'visible' && !hasChecked) loadOrders(currentPage);
+    if (document.visibilityState === 'visible' && !hasChecked) loadOrders(currentPage, { isLiveRefresh: true });
   }
 })
 startLiveDashboardRefresh()

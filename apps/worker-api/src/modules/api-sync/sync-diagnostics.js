@@ -62,27 +62,54 @@ function shopIdentity(shop = {}) {
   }
 }
 
+function diagnosticsHeartbeatSeconds(env) {
+  const raw = Number(env?.SHOP_SYNC_DIAG_HEARTBEAT_SECONDS)
+  if (!Number.isFinite(raw) || raw <= 0) return 21600
+  return Math.min(Math.round(raw), 7 * 86400)
+}
+
+// Change-only diagnostics: the shops row is rewritten solely when the
+// sync status/error actually changed, or when the heartbeat bound elapsed
+// (so a healthy shop still proves liveness a few times a day). Errors are
+// status changes, so they are always recorded immediately. Schema comes
+// from managed migrations; if a legacy database misses a column, the
+// ensure runs once as a self-heal and the update is retried.
 async function updateShopDiagnostics(env, shop, fields) {
-  await ensureShopSyncDiagnosticsColumns(env)
+  try {
+    return await writeShopDiagnostics(env, shop, fields, false)
+  } catch (error) {
+    const message = String(error?.message || '').toLowerCase()
+    if (!message.includes('no such column')) throw error
+    await ensureShopSyncDiagnosticsColumns(env)
+    return writeShopDiagnostics(env, shop, fields, true)
+  }
+}
+
+async function writeShopDiagnostics(env, shop, fields, force) {
   const identity = shopIdentity(shop)
   const apiShopId = identity.apiShopId.toLowerCase()
   const shopName = identity.shop.toLowerCase()
-  const assignments = Object.keys(fields).map(key => `${key} = ?`).join(', ')
+  const fieldKeys = Object.keys(fields)
+  const assignments = fieldKeys.map(key => `${key} = ?`).join(', ')
   const values = Object.values(fields)
-  if (identity.id) {
-    await env.DB.prepare(`UPDATE shops SET ${assignments} WHERE id = ?`).bind(...values, identity.id).run()
-    return
+  const atKey = fieldKeys.find(key => key.endsWith('_at'))
+  const statusKey = fieldKeys.find(key => key.endsWith('_status'))
+  const errorKey = fieldKeys.find(key => key.endsWith('_error'))
+  const whereSql = identity.id
+    ? 'id = ?'
+    : `LOWER(COALESCE(platform, '')) = ? AND (LOWER(COALESCE(api_shop_id, '')) = ? OR LOWER(COALESCE(shop_name, '')) = ? OR LOWER(COALESCE(user_name, '')) = ?)`
+  const whereBinds = identity.id ? [identity.id] : [identity.platform, apiShopId, shopName, shopName]
+  if (!force && statusKey && atKey) {
+    const current = await env.DB.prepare(`SELECT ${atKey} AS at_value, ${statusKey} AS status_value, ${errorKey} AS error_value FROM shops WHERE ${whereSql} LIMIT 1`).bind(...whereBinds).first()
+    if (current) {
+      const unchanged = cleanText(current.status_value) === cleanText(fields[statusKey]) && cleanText(current.error_value) === cleanText(fields[errorKey])
+      const lastAtMs = Date.parse(String(current.at_value || '').replace(' ', 'T'))
+      const fresh = Number.isFinite(lastAtMs) && Date.now() - lastAtMs < diagnosticsHeartbeatSeconds(env) * 1000
+      if (unchanged && fresh) return { updated: false, skipped: 'unchanged_within_heartbeat' }
+    }
   }
-  await env.DB.prepare(`
-    UPDATE shops
-    SET ${assignments}
-    WHERE LOWER(COALESCE(platform, '')) = ?
-      AND (
-        LOWER(COALESCE(api_shop_id, '')) = ?
-        OR LOWER(COALESCE(shop_name, '')) = ?
-        OR LOWER(COALESCE(user_name, '')) = ?
-      )
-  `).bind(...values, identity.platform, apiShopId, shopName, shopName).run()
+  await env.DB.prepare(`UPDATE shops SET ${assignments} WHERE ${whereSql}`).bind(...values, ...whereBinds).run()
+  return { updated: true }
 }
 
 function normalizeOrderSourceMode(value) {

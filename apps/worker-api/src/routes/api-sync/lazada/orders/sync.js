@@ -1,3 +1,5 @@
+import { advanceSyncWatermark, bangkokIsoFromEpoch, loadSyncWatermark, resolveWatermarkMaxCatchupSeconds, resolveWatermarkOverlapSeconds, syncWindowStartEpoch } from '../../../../core/marketplace/sync-watermark-core.js'
+
 export function installApiSyncLazadaOrdersSync(core) {
   const ORDER_SOURCE_MODES = core.ORDER_SOURCE_MODES
   const buildLazadaOrderWindow = (...args) => core.buildLazadaOrderWindow(...args)
@@ -34,6 +36,17 @@ export function installApiSyncLazadaOrdersSync(core) {
     const limit = Math.max(1, Math.min(Number(options.limit || 100) || 100, 300))
     const startOffset = Math.max(0, Number(options.offset || 0) || 0)
     const window = buildLazadaOrderWindow(options)
+    // Change-only sync: options.watermarkFromIso is computed by the
+    // watermark core (overlap-reduced and catch-up-capped), so it is
+    // authoritative in both directions: it narrows the window in steady
+    // state and widens it when a stale watermark must catch up after a
+    // pause. Ignoring an older watermark here would silently skip orders.
+    if (options.watermarkFromIso) {
+      const watermarkMs = Date.parse(options.watermarkFromIso)
+      if (Number.isFinite(watermarkMs)) {
+        window.update_after = options.watermarkFromIso
+      }
+    }
     const warnings = Array.isArray(options.warnings) ? options.warnings : []
     const rows = []
     let offset = startOffset
@@ -353,7 +366,29 @@ export function installApiSyncLazadaOrdersSync(core) {
   }
   async function importLazadaShop(env, cors, shop, options = {}) {
     const warnings = []
-    let orderRows = await listLazadaOrders(env, shop, { ...options, warnings })
+    const useWatermark = options.use_watermark === true || options.useWatermark === true
+    let watermarkFromIso = ''
+    if (useWatermark) {
+      const watermark = await loadSyncWatermark(env, { platform: 'lazada', shop, flow: 'orders' }).catch(() => null)
+      if (watermark?.epoch) {
+        const startEpoch = syncWindowStartEpoch({
+          nowEpoch: Math.floor(Date.now() / 1000),
+          lookbackSeconds: Math.max(1, Math.min(Number(options.days || 15) || 15, 120)) * 86400,
+          watermarkEpoch: watermark.epoch,
+          overlapSeconds: resolveWatermarkOverlapSeconds(env, options),
+          maxCatchupSeconds: resolveWatermarkMaxCatchupSeconds(env, options)
+        })
+        watermarkFromIso = bangkokIsoFromEpoch(startEpoch)
+      }
+    }
+    let orderRows = await listLazadaOrders(env, shop, { ...options, warnings, ...(watermarkFromIso ? { watermarkFromIso } : {}) })
+    const fetchedRows = orderRows
+    const maxUpdatedEpoch = fetchedRows.reduce((max, row) => {
+      const text = normalizeLazadaDate(row?.updated_at || row?.updated_time || row?.update_time || '')
+      if (!text) return max
+      const ms = Date.parse(`${text.replace(' ', 'T')}+07:00`)
+      return Number.isFinite(ms) ? Math.max(max, Math.floor(ms / 1000)) : max
+    }, 0)
     const changedFilter = await filterChangedLazadaOrders(env, orderRows)
     orderRows = changedFilter.orders
     const itemRowsByOrder = new Map()
@@ -412,8 +447,17 @@ export function installApiSyncLazadaOrdersSync(core) {
     }
     const saved_fee_details = await saveOrderFeeDetails(env, payload.feeDetails)
     const imported = await importPayload(env, cors, payload)
+    // Advance only when the orders/get stage stayed clean (no fallback to
+    // the created_at window and no list error); otherwise the next run
+    // retries the same window and the change filter deduplicates.
+    let watermarkAdvanced = false
+    if (useWatermark && maxUpdatedEpoch > 0 && !warnings.some(warning => warning?.stage === 'orders/get')) {
+      const advance = await advanceSyncWatermark(env, { platform: 'lazada', shop, flow: 'orders', epoch: maxUpdatedEpoch, fetched: fetchedRows.length }).catch(() => ({ advanced: false }))
+      watermarkAdvanced = Boolean(advance.advanced)
+    }
     return {
       shop: shop.shop_name,
+      watermark_advanced: watermarkAdvanced,
       fetched: orderRows.length,
       imported_orders: imported.imported_orders || 0,
       imported_items: imported.imported_items || 0,

@@ -483,9 +483,32 @@ export async function rebuildOrderAnalytics(env, options = {}) {
     })
   }
 
+  // Change-only save: an order whose computed analytics payload is
+  // identical to the stored row is skipped instead of being upserted
+  // again (the previous behavior rewrote the whole window every day).
+  const ANALYTICS_COMPARE_FIELDS = ['platform', 'shop', 'order_date', 'order_hour', 'customer_name', 'oms_status', 'shipping_status', 'revenue', 'actual_income', 'actual_income_source', 'income_status', 'income_synced_at', 'platform_fees', 'cost_of_goods', 'ads_cost_allocated', 'ads_cpo', 'ads_cpo_basis', 'ads_cpo_denominator', 'ads_cpo_total_spend', 'ads_allocation_method', 'refund_deduction', 'refund_reason', 'return_status', 'net_profit', 'margin_pct', 'sku_count', 'qty_total', 'warning', 'loss_reason_code', 'loss_reason_label_vi', 'loss_priority', 'suggested_action_code', 'suggested_action_label_vi', 'data_confidence', 'ads_note_label_vi', 'formula_display_json', 'source_json']
+  const normAnalyticsValue = (value) => {
+    if (value === null || value === undefined) return ''
+    if (typeof value === 'number') return String(Math.round((value + Number.EPSILON) * 100) / 100)
+    return String(value)
+  }
+  const analyticsFingerprint = (row) => ANALYTICS_COMPARE_FIELDS.map(field => normAnalyticsValue(row?.[field])).join('|')
+  const existingAnalytics = new Map()
+  for (let i = 0; i < rows.length; i += 400) {
+    const ids = rows.slice(i, i + 400).map(row => row.order_sn).filter(Boolean)
+    if (!ids.length) continue
+    const found = await env.DB.prepare(`SELECT order_sn, ${ANALYTICS_COMPARE_FIELDS.join(', ')} FROM order_analytics WHERE order_sn IN (${ids.map(() => '?').join(',')})`).bind(...ids).all()
+    for (const foundRow of found.results || []) existingAnalytics.set(foundRow.order_sn, foundRow)
+  }
+  const rowsToSave = rows.filter(row => {
+    const existing = existingAnalytics.get(row.order_sn)
+    return !existing || analyticsFingerprint(existing) !== analyticsFingerprint(row)
+  })
+  const skippedUnchanged = rows.length - rowsToSave.length
+
   let saved = 0
-  for (let i = 0; i < rows.length; i += 40) {
-    const chunk = rows.slice(i, i + 40)
+  for (let i = 0; i < rowsToSave.length; i += 40) {
+    const chunk = rowsToSave.slice(i, i + 40)
     await env.DB.batch(chunk.map(row => env.DB.prepare(`
       INSERT INTO order_analytics (
         order_sn, platform, shop, order_date, order_hour, customer_name,
@@ -570,6 +593,7 @@ export async function rebuildOrderAnalytics(env, options = {}) {
     to: options.to,
     orders: rows.length,
     saved,
+    skipped_unchanged: skippedUnchanged,
     deleted_stale: deletedStale,
     payment_sync: paymentSync ? {
       saved: paymentSync.saved,

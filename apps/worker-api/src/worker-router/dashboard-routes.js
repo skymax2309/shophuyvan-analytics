@@ -1,3 +1,12 @@
+let cachedPublicShops = null
+let cachedPublicShopsExpiresAt = 0
+const SHOPS_CACHE_TTL_MS = 5 * 60 * 1000
+
+export function clearPublicShopsCache() {
+  cachedPublicShops = null
+  cachedPublicShopsExpiresAt = 0
+}
+
 export async function handleDashboardWorkerRoutes(request, env, ctx, cors, url, deps) {
   const {
     handlePurchase,
@@ -153,6 +162,12 @@ export async function handleDashboardWorkerRoutes(request, env, ctx, cors, url, 
 // ── Danh sách Shop (Tự động cập nhật 100%) ─────────────────
   if (url.pathname === "/api/shops" && request.method === "GET") {
     try {
+      const isFresh = url.searchParams.get("fresh") === "1"
+      if (!isFresh && cachedPublicShops && Date.now() < cachedPublicShopsExpiresAt) {
+        return Response.json(cachedPublicShops, {
+          headers: { ...cors, "X-Shop-Cache": "hit" }
+        })
+      }
       // Lệnh UNION: Vừa lấy từ danh sách khai báo sẵn, VỪA tự động vét các shop mới phát sinh trong dữ liệu đơn hàng
       const { results: shopRows } = await env.DB.prepare(`
         SELECT shop_name, user_name, api_shop_id, LOWER(TRIM(platform)) AS platform
@@ -165,7 +180,10 @@ export async function handleDashboardWorkerRoutes(request, env, ctx, cors, url, 
         WHERE shop IS NOT NULL AND TRIM(shop) != ''
       `).all()
       // NEO: Bộ lọc shop chỉ hiện tên vận hành thật; dòng kỹ thuật dạng "Shopee 166563639" vẫn giữ token trong DB nhưng không đưa lên UI.
-      return Response.json(buildPublicShopRows(shopRows || [], orderRows || []), { headers: cors })
+      const publicShops = buildPublicShopRows(shopRows || [], orderRows || [])
+      cachedPublicShops = publicShops
+      cachedPublicShopsExpiresAt = Date.now() + SHOPS_CACHE_TTL_MS
+      return Response.json(publicShops, { headers: { ...cors, "X-Shop-Cache": "miss" } })
     } catch (e) {
       return Response.json({ error: e.message }, { status: 500, headers: cors })
     }

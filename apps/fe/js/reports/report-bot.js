@@ -436,188 +436,21 @@ async function loadLocalHelperStatus() {
 }
 
 async function triggerLocalReportBot(jobIds = [], options = {}) {
-  const body = {
-    reason: "report-upload",
-    job_ids: jobIds.map(String).filter(Boolean),
-    max_jobs: Math.max(20, jobIds.length || 20),
-  }
-  if (options.allowRun || !options.watch) {
-    body.allow_run = true
-  }
-  if (options.watch) {
-    // Lệnh hẹn giờ phải bật worker nền để máy local tự quét job đến hạn, không chờ người dùng bấm lại.
-    body.watch = true
-    body.poll_interval = options.pollInterval || 60
-  }
-
-  const res = await fetch(LOCAL_HELPER + "/report-run", {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify(body),
-  })
-  const data = await res.json()
-  await loadLocalHelperStatus()
-  if (!data.ok) throw new Error(data.message || data.error || "Không gọi được bot trên máy này.")
-  return data
+  throw new Error("Tính năng tải báo cáo sàn đã chuyển hẳn sang dự án S2A. ShopHuyVan không kích hoạt tải báo cáo sàn.")
 }
 
 async function runReportBotNow(jobId = null) {
+  const message = "Tính năng tải báo cáo sàn tự động và thủ công đã được chuyển hẳn sang dự án S2A. ShopHuyVan không còn kích hoạt bot tải báo cáo."
+  showToast(message, "error")
   const status = document.getElementById("botStatusLog")
-  if (!ensureReportWorkerNotBlocked(status)) return
-  if (status) status.innerHTML = `<div class="automation-result ok">${escapeHtml("Đang gọi bot trên máy này để chạy lệnh tải báo cáo...")}</div>`
-  try {
-    if (jobId) {
-      await fetch(API + "/api/jobs/" + Number(jobId), {
-        method: "PATCH",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          status: "pending",
-          log_text: "Đã đưa lệnh về hàng chờ để bot trên máy này chạy lại.",
-        }),
-      })
-    }
-    const data = await triggerLocalReportBot(jobId ? [jobId] : [])
-    const message = data.started
-      ? "Đã bật bot tải báo cáo."
-      : "Bot tải báo cáo đang chạy sẵn."
-    if (status) status.innerHTML = `<div class="automation-result ok">${escapeHtml(message)}</div>`
-    showToast(message)
-    setTimeout(() => {
-      loadLocalHelperStatus()
-      loadJobProgress()
-    }, 1500)
-  } catch (error) {
-    const message = localHelperErrorMessage(error, "Chưa gọi được bot trên máy này. Hãy mở bot báo cáo rồi bấm lại.")
-    if (status) status.innerHTML = `<div class="automation-result error">${escapeHtml(message)}</div>`
-    showToast(message, "error")
-  }
+  if (status) status.innerHTML = `<div class="automation-result error">${escapeHtml(message)}</div>`
 }
 
 async function createAutomationJob() {
-  const selectedShops = getSelectedShops()
-  const platform = document.getElementById("botPlatform")?.value || "shopee"
-  const mStart = parseInt(document.getElementById("botMonthStart")?.value || "1", 10)
-  const mEnd = parseInt(document.getElementById("botMonthEnd")?.value || "1", 10)
-  const year = parseInt(document.getElementById("botYear")?.value || String(new Date().getFullYear()), 10)
-  const schedule = document.getElementById("botSchedule")?.value || ""
-  const taskType = document.getElementById("botTaskType")?.value || "all"
+  const message = "Tính năng tạo lệnh tải báo cáo sàn đã được chuyển hẳn sang dự án S2A. ShopHuyVan chỉ phục vụ xem lịch sử các tệp đã tải và quản lý đơn hàng, kho, vận hành."
+  showToast(message, "error")
   const status = document.getElementById("botStatusLog")
-  const timeMode = document.querySelector('input[name="botTimeMode"]:checked')?.value || "month"
-  const fromDate = document.getElementById("botFromDate")?.value || ""
-  const toDate = document.getElementById("botToDate")?.value || ""
-
-  if (!ensureReportWorkerNotBlocked(status)) return
-
-  if (!selectedShops.length) {
-    showToast("Chọn ít nhất 1 shop.", "error")
-    return
-  }
-
-  if (timeMode === "day") {
-    if (!fromDate || !toDate) {
-      showToast("Vui lòng chọn từ ngày và đến ngày.", "error")
-      return
-    }
-    if (fromDate > toDate) {
-      showToast("Từ ngày không được lớn hơn đến ngày.", "error")
-      return
-    }
-  } else if (mStart > mEnd) {
-    showToast("Tháng bắt đầu không được lớn hơn tháng kết thúc.", "error")
-    return
-  }
-
-  setCreateJobBusy(true)
-  if (status) status.innerHTML = `<div class="automation-result ok">${escapeHtml("Đang tạo lệnh cho bot trình duyệt...")}</div>`
-
-  try {
-    let created = 0
-    const jobs = []
-    const createdJobIds = []
-
-    if (timeMode === "day") {
-      const date = new Date(fromDate)
-      const month = date.getMonth() + 1
-      const jobYear = date.getFullYear()
-      for (const shop of selectedShops) {
-        jobs.push({ shop, month, year: jobYear, taskType: "don_hang", fromDate, toDate })
-      }
-    } else {
-      for (const shop of selectedShops) {
-        for (let month = mStart; month <= mEnd; month++) {
-          jobs.push({ shop, month, year, taskType, fromDate: null, toDate: null })
-        }
-      }
-    }
-
-    for (const job of jobs) {
-      const payload = readAutomationPayload(
-        job.shop,
-        job.month,
-        job.year,
-        job.taskType,
-        timeMode,
-        job.fromDate,
-        job.toDate,
-        schedule
-      )
-
-      const res = await fetch(API + "/api/jobs", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          user_id: "admin_huyvan",
-          shop_name: job.shop,
-          platform,
-          month: job.month,
-          year: job.year,
-          task_type: job.taskType,
-          scheduled_at: schedule || null,
-          from_date: job.fromDate,
-          to_date: job.toDate,
-          payload: JSON.stringify(payload),
-        }),
-      })
-      const data = await res.json()
-      if (data.status !== "ok") throw new Error(data.error || "Không tạo được lệnh")
-      created++
-      if (data.id) createdJobIds.push(data.id)
-    }
-
-    let helperMessage = ""
-    try {
-      const helper = schedule
-        ? await triggerLocalReportBot([], { watch: true, pollInterval: 60 })
-        : await triggerLocalReportBot(createdJobIds)
-      helperMessage = schedule
-        ? (helper.started ? "Bot trên máy này đã bật chế độ canh lịch." : "Bot trên máy này đang canh lịch sẵn.")
-        : (helper.started ? "Bot trên máy này đã nhận lệnh." : "Bot trên máy này đang chạy sẵn.")
-    } catch (error) {
-      helperMessage = localHelperErrorMessage(
-        error,
-        schedule
-          ? "Chưa bật được bot canh lịch; hãy mở bot báo cáo rồi bấm tạo lịch lại."
-          : "Chưa gọi được bot trên máy này; hãy mở bot báo cáo rồi bấm Chạy bot ngay."
-      )
-    }
-
-    if (status) {
-      status.innerHTML = `
-        <div class="automation-result ok">
-          Đã tạo <b>${created}</b> lệnh cho bot trình duyệt.
-          ${escapeHtml(helperMessage)}
-        </div>`
-    }
-    showToast(`Đã tạo ${created} lệnh bot`)
-    await loadLocalHelperStatus()
-    loadJobProgress()
-  } catch (error) {
-    const message = localHelperErrorMessage(error, "Không tạo được lệnh bot.")
-    if (status) status.innerHTML = `<div class="automation-result error">${escapeHtml(message)}</div>`
-    showToast(message, "error")
-  } finally {
-    setCreateJobBusy(false)
-  }
+  if (status) status.innerHTML = `<div class="automation-result error">${escapeHtml(message)}</div>`
 }
 
 function showToast(msg, type = "info") {
@@ -672,7 +505,7 @@ async function loadJobProgress() {
               </div>
               ${logMessage ? `<div class="job-log">${escapeHtml(logMessage)}</div>` : ""}
               <div class="job-actions">
-                ${canRunNow ? `<button onclick="runReportBotNow(${Number(job.id)})" class="btn-link" data-report-run-now="1" ${runBlocked ? "disabled" : ""} title="${runBlockedTitle}">${runLabel}</button>` : ""}
+                <span class="rp-retired-tag" style="font-size:12px;color:#94a3b8;">Đã chuyển S2A</span>
                 <button onclick="deleteJob(${Number(job.id)})" class="btn-link-danger">Xóa lệnh</button>
               </div>
             </div>`

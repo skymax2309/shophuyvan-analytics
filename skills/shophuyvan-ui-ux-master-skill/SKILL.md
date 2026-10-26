@@ -10,7 +10,7 @@ description: Enforce ShopHuyVan operator-first UX/UI standards for every user-fa
 Before changing any ShopHuyVan UI, read:
 
 - `AGENTS.md`
-- `shophuyvan-ui-design-system-guard`
+- `docs/features/ui-ux.md` (canonical UI contracts, không phụ thuộc skill thiết kế cũ)
 - `shophuyvan-ui-end-user-guard`
 - `docs/features/ui-ux.md`
 - `apps/fe/css/theme/shophuyvan-design-tokens.css`

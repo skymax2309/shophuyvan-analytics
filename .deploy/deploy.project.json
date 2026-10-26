@@ -1,0 +1,104 @@
+{
+  "schema": 2,
+  "projectId": "shophuyvan-analytics",
+  "projectName": "ShopHuyVan Analytics",
+  "sourceStatus": "ready",
+  "generatedFrom": "InfraGuard registries",
+  "route": {
+    "github": {
+      "status": "ready",
+      "rollback": {
+        "repo": "skymax2309/ShopHuyVan-Analytics-Backup",
+        "branch": "main",
+        "mirrorMode": "snapshot"
+      },
+      "production": {
+        "enabled": false
+      }
+    },
+    "local": {
+      "status": "not_applicable"
+    },
+    "cloudflare": {
+      "status": "mapped_disabled",
+      "accountIds": [
+        "efe50fab1dd644088d681fb14a4838ae",
+        "39cf0fe9b3eda88bda53e369770cabeb",
+        "0af62f8ed73f84c95453102139345d6f"
+      ],
+      "lanes": [
+        {
+          "id": "frontend",
+          "type": "worker",
+          "target": "shophuyvan-analytics",
+          "accountId": "efe50fab1dd644088d681fb14a4838ae",
+          "runner": "wrangler-worker",
+          "configFile": "apps/fe/wrangler.jsonc",
+          "runtimeVersion": "4.71.0",
+          "allowMissingConfigAccountId": true
+        },
+        {
+          "id": "main-api",
+          "type": "worker",
+          "target": "huyvan-worker-api",
+          "accountId": "efe50fab1dd644088d681fb14a4838ae",
+          "runner": "wrangler-worker",
+          "configFile": "apps/worker-api/wrangler.toml",
+          "runtimeVersion": "4.71.0",
+          "allowMissingConfigAccountId": true
+        },
+        {
+          "id": "push-retention",
+          "type": "worker",
+          "target": "huyvan-push-retention-worker",
+          "accountId": "efe50fab1dd644088d681fb14a4838ae",
+          "runner": "wrangler-worker",
+          "configFile": "apps/worker-api/wrangler.push-retention.toml",
+          "runtimeVersion": "4.71.0",
+          "allowMissingConfigAccountId": true
+        },
+        {
+          "id": "chat-api",
+          "type": "worker",
+          "target": "shophuyvan-chat-api",
+          "accountId": "39cf0fe9b3eda88bda53e369770cabeb",
+          "runner": "wrangler-worker",
+          "configFile": "apps/chat-worker-api/wrangler.toml",
+          "runtimeVersion": "4.71.0"
+        },
+        {
+          "id": "ads-archive",
+          "type": "worker",
+          "target": "shv-ads-archive-api",
+          "accountId": "0af62f8ed73f84c95453102139345d6f",
+          "runner": "wrangler-worker",
+          "configFile": "apps/ads-archive-worker/wrangler.toml",
+          "runtimeVersion": "4.71.0"
+        }
+      ]
+    }
+  },
+  "adminExecutor": {
+    "type": "infraguard-local",
+    "infraRoot": "D:\\InfraGuard",
+    "projectRoot": "E:\\ShopHuyVan\\analytics",
+    "preferredBackupRemote": "skymax",
+    "commands": {
+      "plan": "\"D:\\InfraGuard\\runtime\\node.exe\" \"D:\\InfraGuard\\scripts\\project-update.mjs\" plan shophuyvan-analytics",
+      "backup": "\"D:\\InfraGuard\\runtime\\node.exe\" \"D:\\InfraGuard\\scripts\\project-update.mjs\" backup shophuyvan-analytics --confirm",
+      "release": "blocked by route policy",
+      "update": "\"D:\\InfraGuard\\runtime\\node.exe\" \"D:\\InfraGuard\\scripts\\project-update.mjs\" update shophuyvan-analytics --confirm",
+      "syncContracts": "\"D:\\InfraGuard\\runtime\\node.exe\" \"D:\\InfraGuard\\scripts\\sync-deployment-contracts.mjs\" --write"
+    }
+  },
+  "safety": {
+    "credentials": "central-vault-only",
+    "accountAndRepoMustMatch": true,
+    "liveVerificationBeforeMutation": true,
+    "preflightRequired": true,
+    "readbackRequired": true,
+    "rollbackCheckpointBeforeRelease": true,
+    "neverStoreSecretsInProject": true,
+    "customerConsumesRouteOnly": true
+  }
+}

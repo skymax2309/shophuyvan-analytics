@@ -38,18 +38,6 @@ function buildShopeeVideoSuccessUrl(shopName = '') {
   return success.toString()
 }
 
-const SHOPEE = {
-  PID: 2013730,
-  KEY: 'shpk66746e4845745341714d6b63656a5a6c7049524b7444486c4a686c4d4a4d',
-  REDIRECT: 'https://huyvan-worker-api.nghiemchihuy.workers.dev/channels/shopee/callback'
-}
-
-const LAZADA_MAIN = {
-  APP_KEY: '135731',
-  SECRET: 'UHMS2CUNhAspEYgNMYZ1ywytbHhCx1wK',
-  REDIRECT: 'https://huyvan-worker-api.nghiemchihuy.workers.dev/channels/lazada/callback'
-}
-
 const OMS_SUCCESS_URL = 'https://shophuyvan-analytics.nghiemchihuy.workers.dev/pages/oms-dashboard.html?api_status=success'
 const VIDEO_SUCCESS_URL = 'https://shophuyvan-analytics.nghiemchihuy.workers.dev/pages/oms-dashboard.html'
 
@@ -102,9 +90,9 @@ function lazadaMainConfig(env) {
   return {
     label: 'Lazada API chính',
     mode: 'main',
-    appKey: cleanText(env.LAZADA_APP_KEY || LAZADA_MAIN.APP_KEY),
-    secret: cleanText(env.LAZADA_SECRET || LAZADA_MAIN.SECRET),
-    redirect: cleanText(env.LAZADA_REDIRECT || LAZADA_MAIN.REDIRECT) || LAZADA_MAIN.REDIRECT,
+    appKey: cleanText(env.LAZADA_APP_KEY),
+    secret: cleanText(env.LAZADA_SECRET),
+    redirect: cleanText(env.LAZADA_REDIRECT),
     successUrl: OMS_SUCCESS_URL
   }
 }

@@ -355,12 +355,23 @@ async function loadCoreShopCounts(env) {
   return { orders, products, productSnapshots, fees }
 }
 
-async function loadCoreShopProfiles(env, rows = [], platform = 'shopee') {
-  const shopIds = rows.map(row => cleanCoreText(row.api_shop_id || row.id)).filter(Boolean)
-  const profiles = await listShopCoreProfiles(env, { platform, shopIds })
+async function loadCoreShopProfiles(env, rows = []) {
+  const groups = new Map()
+  for (const row of rows) {
+    const platform = lowerCoreText(row.platform)
+    const shopId = cleanCoreText(row.api_shop_id || row.id)
+    if (!platform || !shopId) continue
+    if (!groups.has(platform)) groups.set(platform, new Set())
+    groups.get(platform).add(shopId)
+  }
+  const batches = await Promise.all([...groups.entries()].map(([platform, shopIds]) =>
+    listShopCoreProfiles(env, { platform, shopIds: [...shopIds] })
+  ))
   const map = new Map()
-  for (const profile of profiles || []) {
-    map.set(profileKey(profile.platform, profile.shop_id), profile)
+  for (const profiles of batches) {
+    for (const profile of profiles || []) {
+      map.set(profileKey(profile.platform, profile.shop_id), profile)
+    }
   }
   return map
 }
@@ -377,7 +388,7 @@ export function shopTermsFromCoreShop(shop = {}, fallback = '') {
 }
 
 export async function listCoreShops(env, options = {}) {
-  const platform = lowerCoreText(options.platform || 'shopee')
+  const platform = lowerCoreText(options.platform)
   const rows = await listMarketplaceShopCapabilities(env, {
     platform,
     shop: options.shop || options.search,
@@ -387,14 +398,15 @@ export async function listCoreShops(env, options = {}) {
   const counts = options.includeCounts === true
     ? await loadCoreShopCounts(env)
     : { orders: new Map(), products: new Map(), productSnapshots: new Map(), fees: new Map() }
-  const profiles = await loadCoreShopProfiles(env, rows, platform)
+  const profiles = await loadCoreShopProfiles(env, rows)
   const syncSettings = await loadShopSyncSettings(env, rows)
   return rows.map(row => coreShopFromCapability(row, counts, profiles, syncSettings, options))
 }
 
 export async function getCoreShopSummary(env, shopId, options = {}) {
+  if (!lowerCoreText(options.platform)) return null
   const shops = await listCoreShops(env, {
-    platform: options.platform || 'shopee',
+    platform: options.platform,
     shop: shopId,
     limit: 200,
     connectionOrigin: options.connectionOrigin

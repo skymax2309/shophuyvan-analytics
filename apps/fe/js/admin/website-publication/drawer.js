@@ -44,7 +44,7 @@
       <aside id="${ids.panel}" class="website-publication-panel" role="dialog" aria-modal="true" aria-labelledby="${ids.title}">
         <header class="website-publication-head">
           <div>
-            <span class="website-publication-kicker">SHOPHUYVAN.VN</span>
+            <span class="website-publication-kicker">WEBSITE BÁN HÀNG</span>
             <h2 id="${ids.title}">Cấu hình sản phẩm website</h2>
             <div id="${ids.state}" class="website-publication-head-state"></div>
           </div>
@@ -104,8 +104,8 @@
     if (!source) {
       return `
         <div class="website-source-empty">
-          <strong>Chưa có bài Shopee làm nguồn</strong>
-          <span>Tìm bài của shop chihuy1984 theo tên, SKU hoặc mã bài rồi chọn liên kết.</span>
+          <strong>Chưa có bài nguồn cho website</strong>
+          <span>Tìm bài từ tài khoản nguồn đã cấu hình theo tên, SKU hoặc mã bài rồi chọn liên kết.</span>
         </div>
       `
     }
@@ -114,13 +114,36 @@
       <div class="website-source-current">
         <div class="website-source-thumb">${thumb ? `<img src="${thumb}" alt="">` : '<span>Ảnh</span>'}</div>
         <div class="website-source-main">
-          <div class="website-source-meta"><b>Shopee</b><span>${escapeHtml(source.shop)}</span><span>${escapeHtml(source.listing_status)}</span></div>
-          <strong>${escapeHtml(source.title || 'Bài Shopee chưa có tên')}</strong>
+          <div class="website-source-meta"><b>${escapeHtml(source.platform || 'Kênh bán')}</b><span>${escapeHtml(source.shop)}</span><span>${escapeHtml(source.listing_status)}</span></div>
+          <strong>${escapeHtml(source.title || 'Bài nguồn chưa có tên')}</strong>
           <small>Mã bài: ${escapeHtml(source.platform_item_id)} · SKU: ${escapeHtml(source.item_sku || '-')}</small>
           <small>Cập nhật gần nhất: ${escapeHtml(source.last_seen_at || '-')}</small>
         </div>
       </div>
     `
+  }
+
+  function renderSourceSetup({ options = [], unresolved_source_groups = 0 } = {}) {
+    ensure()
+    field(ids.title).textContent = 'Chọn tài khoản làm nguồn website'
+    field(ids.state).textContent = 'Thiết lập tài khoản nguồn từ dữ liệu'
+    const choices = Array.isArray(options) ? options : []
+    const rows = choices.map((item, index) => `
+      <option value="${index}" ${item.can_configure === false ? "disabled" : ""}>${escapeHtml(item.account_label || item.account_id)} · ${escapeHtml(item.provider_id)} · ${Number(item.linked_products || 0)} sản phẩm đã liên kết${item.can_configure === false ? " · Cần chuyển nguồn dữ liệu trước" : ""}</option>
+    `).join('')
+    field(ids.body).innerHTML = `
+      <section class="website-publication-section">
+        <div class="website-section-heading"><span>1</span><div><h3>Xác nhận tài khoản bán hàng nguồn</h3>
+          <p>Chọn từ những tài khoản đã liên kết với sản phẩm website. Tên shop và nhà cung cấp lấy từ dữ liệu.</p></div></div>
+        ${choices.length ? `<div class="website-field"><label for="websiteSourceAccountSelect">Tài khoản nguồn</label>
+          <select id="websiteSourceAccountSelect"><option value="">Chọn tài khoản</option>${rows}</select></div>
+          <button type="button" class="website-publication-primary" data-action="website-source-config-confirm">Lưu tài khoản nguồn</button>`
+          : '<div class="website-source-result-empty">Không tìm được tài khoản nguồn đã xác minh. Chưa thay đổi dữ liệu.</div>'}
+        ${Number(unresolved_source_groups || 0) ? '<p>Đang có nguồn chưa xác minh được tài khoản; cần kiểm tra trước khi sử dụng.</p>' : ''}
+      </section>
+    `
+    field(ids.save).disabled = true
+    setNotice('Chỉ lưu cấu hình nguồn website; không sửa sản phẩm.', 'info')
   }
 
   function imagePreview(product) {
@@ -139,7 +162,7 @@
     return `
       <div class="website-merge-suggestion">
         <div class="website-source-result-thumb">${thumb ? `<img src="${thumb}" alt="">` : '<span>Ảnh</span>'}</div>
-        <div><b>Có bài Shopee phù hợp</b><strong>${escapeHtml(suggestion.title || 'Bài có nhiều phân loại')}</strong><small>${Number(suggestion.matched_skus?.length || 0)} SKU đang nằm ở ${Number(suggestion.candidate_root_ids?.length || 0)} nhóm kho</small></div>
+        <div><b>Có bài nguồn phù hợp</b><strong>${escapeHtml(suggestion.title || 'Bài có nhiều phân loại')}</strong><small>${Number(suggestion.matched_skus?.length || 0)} SKU đang nằm ở ${Number(suggestion.candidate_root_ids?.length || 0)} nhóm kho</small></div>
         <button type="button" data-action="website-root-merge-preview" data-source-link-id="${escapeHtml(suggestion.source_link_id)}">Xem trước khi gộp</button>
       </div>
     `
@@ -173,13 +196,13 @@
       <section class="website-publication-section" data-step="1">
         <div class="website-section-heading">
           <span>1</span>
-          <div><h3>Bài Shopee làm nguồn</h3><p>Mặc định lấy tên, mô tả, ảnh và danh mục từ shop chihuy1984.</p></div>
+          <div><h3>Bài nguồn cho website</h3><p>Nội dung sản phẩm được lấy từ tài khoản nguồn đã cấu hình của website.</p></div>
         </div>
         ${sourceBlock(product)}
         ${mergeSuggestionBlock(product)}
         <div class="website-source-search">
           <label for="websiteSourceSearch">Đổi hoặc liên kết bài nguồn</label>
-          <div><input id="websiteSourceSearch" type="search" placeholder="Nhập tên, SKU hoặc mã bài Shopee"><button type="button" data-action="website-source-search">Tìm</button></div>
+          <div><input id="websiteSourceSearch" type="search" placeholder="Nhập tên, SKU hoặc mã bài nguồn"><button type="button" data-action="website-source-search">Tìm</button></div>
           <div id="websiteSourceResults" class="website-source-results"></div>
         </div>
       </section>
@@ -187,20 +210,20 @@
       <section class="website-publication-section" data-step="2">
         <div class="website-section-heading">
           <span>2</span>
-          <div><h3>Nội dung trên website</h3><p>Bỏ chọn “Dùng từ Shopee” khi muốn viết riêng cho website.</p></div>
+          <div><h3>Nội dung trên website</h3><p>Bỏ chọn “Dùng từ nguồn” khi muốn viết riêng cho website.</p></div>
         </div>
         <div class="website-field">
-          <div class="website-field-head"><label for="websiteTitleOverride">Tên sản phẩm</label><label class="website-switch"><input id="websiteTitleInherit" type="checkbox" ${titleInherited ? 'checked' : ''}><span>Dùng từ Shopee</span></label></div>
+          <div class="website-field-head"><label for="websiteTitleOverride">Tên sản phẩm</label><label class="website-switch"><input id="websiteTitleInherit" type="checkbox" ${titleInherited ? 'checked' : ''}><span>Dùng từ nguồn</span></label></div>
           <input id="websiteTitleOverride" type="text" maxlength="500" value="${escapeHtml(titleInherited ? source.title || product.effective_title : overrides.title_override || '')}">
         </div>
         <div class="website-field">
-          <div class="website-field-head"><label for="websiteDescriptionOverride">Mô tả sản phẩm</label><label class="website-switch"><input id="websiteDescriptionInherit" type="checkbox" ${descriptionInherited ? 'checked' : ''}><span>Dùng từ Shopee</span></label></div>
+          <div class="website-field-head"><label for="websiteDescriptionOverride">Mô tả sản phẩm</label><label class="website-switch"><input id="websiteDescriptionInherit" type="checkbox" ${descriptionInherited ? 'checked' : ''}><span>Dùng từ nguồn</span></label></div>
           <textarea id="websiteDescriptionOverride" rows="8" maxlength="60000"></textarea>
         </div>
         <div class="website-field">
           <label for="websiteMediaMode">Bộ sưu tập ảnh</label>
           <select id="websiteMediaMode">
-            <option value="inherit" ${mediaMode === 'inherit' ? 'selected' : ''}>Dùng toàn bộ ảnh từ Shopee</option>
+            <option value="inherit" ${mediaMode === 'inherit' ? 'selected' : ''}>Dùng toàn bộ ảnh nguồn</option>
             <option value="manual" ${mediaMode === 'manual' ? 'selected' : ''}>Dùng danh sách ảnh riêng</option>
             <option value="empty" ${mediaMode === 'empty' ? 'selected' : ''}>Ẩn toàn bộ ảnh nguồn</option>
           </select>
@@ -208,13 +231,13 @@
           ${imagePreview(product)}
         </div>
         <div class="website-field">
-          <div class="website-field-head"><label for="websiteVideoOverride">Video sản phẩm</label><label class="website-switch"><input id="websiteVideoInherit" type="checkbox" ${videoInherited ? 'checked' : ''}><span>Dùng từ Shopee</span></label></div>
+          <div class="website-field-head"><label for="websiteVideoOverride">Video sản phẩm</label><label class="website-switch"><input id="websiteVideoInherit" type="checkbox" ${videoInherited ? 'checked' : ''}><span>Dùng từ nguồn</span></label></div>
           <input id="websiteVideoOverride" type="url" maxlength="1200" value="${escapeHtml(videoInherited ? source.video_url || product.effective_video_url : overrides.video_url_override || '')}">
         </div>
         <div class="website-field">
           <label for="websiteCategoryOverride">Danh mục website</label>
           <select id="websiteCategoryOverride">
-            <option value="">Dùng danh mục Shopee${source.category_id ? ` (${escapeHtml(source.category_id)})` : ''}</option>
+            <option value="">Dùng danh mục nguồn${source.category_id ? ` (${escapeHtml(source.category_id)})` : ''}</option>
             ${categoryOptions(categories, overrides.category_id_override)}
           </select>
         </div>
@@ -223,7 +246,7 @@
       <section class="website-publication-section" data-step="3">
         <div class="website-section-heading">
           <span>3</span>
-          <div><h3>Đăng lên shophuyvan.vn</h3><p>Sản phẩm chỉ hiện khi đã đăng và Nhà Kho còn tồn khả dụng.</p></div>
+          <div><h3>Đăng lên website</h3><p>Sản phẩm chỉ hiện khi đã đăng và Nhà Kho còn tồn khả dụng.</p></div>
         </div>
         <div class="website-publish-grid">
           <div class="website-field"><label for="websitePublicationStatus">Trạng thái</label><select id="websitePublicationStatus"><option value="published">Đang đăng</option><option value="draft">Bản nháp</option><option value="archived">Lưu trữ</option></select></div>
@@ -288,7 +311,7 @@
       field(ids.save).textContent = 'Lưu cho website'
     }
     if (!sources.length) {
-      root.innerHTML = '<div class="website-source-result-empty">Không tìm thấy bài Shopee phù hợp.</div>'
+      root.innerHTML = '<div class="website-source-result-empty">Không tìm thấy bài nguồn phù hợp.</div>'
       return
     }
     root.innerHTML = sources.map(source => {
@@ -302,7 +325,7 @@
       return `
         <article class="website-source-result" data-relationship="${escapeHtml(source.relationship_status)}">
           <div class="website-source-result-thumb">${thumb ? `<img src="${thumb}" alt="">` : '<span>Ảnh</span>'}</div>
-          <div><strong>${escapeHtml(source.product_name || 'Bài Shopee')}</strong><small>${escapeHtml(source.item_sku || '-')} · ${escapeHtml(source.platform_item_id)}</small><small>${mergeNeeded ? `${candidates.length} nhóm SKU cần gộp` : escapeHtml(source.item_status || 'UNKNOWN')}</small></div>
+          <div><strong>${escapeHtml(source.product_name || 'Bài nguồn')}</strong><small>${escapeHtml(source.item_sku || '-')} · ${escapeHtml(source.platform_item_id)}</small><small>${mergeNeeded ? `${candidates.length} nhóm SKU cần gộp` : escapeHtml(source.item_status || 'UNKNOWN')}</small></div>
           ${button}
         </article>
       `
@@ -334,7 +357,7 @@
       : ''
     root.innerHTML = `
       <section class="website-root-merge-preview">
-        <header><strong>Gộp thành một bài sản phẩm trên website?</strong><span>Bài Shopee này chứa ${Number(preview.member_count || 0)} phân loại đang nằm ở ${Number(preview.root_count || 0)} nhóm kho.</span></header>
+        <header><strong>Gộp thành một bài sản phẩm trên website?</strong><span>Bài nguồn này chứa ${Number(preview.member_count || 0)} phân loại đang nằm ở ${Number(preview.root_count || 0)} nhóm kho.</span></header>
         <div class="website-root-merge-list">${rootRows}</div>
         <div class="website-root-merge-safe"><b>Không thay đổi dữ liệu vận hành và không tự đăng bài</b><span>SKU, tồn kho, giá vốn và liên kết các sàn vẫn giữ riêng. Trạng thái đăng của nhóm được giữ lại không đổi.</span></div>
         ${publishedAbsorbed ? '<div class="website-root-merge-warning">Có nhóm đang đăng sẽ được gộp vào bài giữ lại. Đường dẫn cũ được lưu để chuyển tiếp, trạng thái đăng của bài giữ lại không đổi.</div>' : ''}
@@ -364,7 +387,7 @@
       <section class="website-publication-section">
         <div class="website-section-heading">
           <span>!</span>
-          <div><h3>Hệ thống không tự gộp</h3><p>SKU ${escapeHtml(requestedSku)} đang nằm trong nhóm có nhiều liên kết. Mở từng nhóm để đối chiếu bài Shopee và nội dung website trước khi xác nhận.</p></div>
+          <div><h3>Hệ thống không tự gộp</h3><p>SKU ${escapeHtml(requestedSku)} đang nằm trong nhóm có nhiều liên kết. Mở từng nhóm để đối chiếu bài nguồn và nội dung website trước khi xác nhận.</p></div>
         </div>
         <div class="website-root-merge-list">${rows || '<div class="website-source-result-empty">Không còn xung đột cần xử lý.</div>'}</div>
         <div class="website-root-merge-safe"><b>Dữ liệu vận hành được giữ nguyên</b><span>Không SKU, tồn kho, giá vốn hay bài sàn nào bị thay đổi trong bước đối chiếu này.</span></div>
@@ -384,6 +407,7 @@
     render,
     renderSources,
     renderMergePreview,
+    renderSourceSetup,
     renderConflicts,
     readForm,
     applyModes

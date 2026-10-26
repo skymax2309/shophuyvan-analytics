@@ -15,6 +15,9 @@ const WEBHOOK_RETENTION_DAYS = 21
 const TIKTOK_FINANCE_RAW_RETENTION_DAYS = 90
 const ORDER_ANALYTICS_RETENTION_DAYS = 90
 const JOB_HISTORY_RETENTION_DAYS = 14
+const ORDER_PUSH_DEDUPE_RETENTION_DAYS = 30
+const ORDER_PUSH_DEDUPE_BATCH_SIZE = 100
+const ORDER_PUSH_DEDUPE_MAX_BATCHES = 10
 const WEBHOOK_BATCH_SIZE = 100
 const ORDER_ANALYTICS_BATCH_SIZE = 50
 const JOB_HISTORY_BATCH_SIZE = 100
@@ -528,6 +531,50 @@ async function compactHistoricalTiktokFinanceRawData(env, now, options = {}) {
   return summary
 }
 
+// Step 3: order_push_dedupe grows on every order push (INSERT OR IGNORE
+// in the chat bridge) and previously had no cleanup. This lane deletes
+// rows older than the cutoff in bounded batches so a first run after a
+// long backlog cannot spike one day's writes. The table lives in the
+// main analytics DB (env.DB, the same binding the bridge writes), NOT
+// in the operations-database resolver (LOG_DB first), so the lane uses
+// env.DB directly. A missing table is a clean skip, never a throw: the
+// table is created lazily on first push, and a throw here would abort
+// the backup + warehouse steps that follow retention in the daily cron.
+export async function cleanupExpiredOrderPushDedupe(env, now, options = {}) {
+  if (!env?.DB?.prepare) {
+    return { status: 'skipped', reason: 'db_unavailable', table: 'order_push_dedupe', cutoff_date: '', cutoff_days: 0, batches: 0, archive_objects: 0, rows_deleted: 0, rows_compacted: 0, approx_bytes_archived: 0, approx_bytes_freed: 0 }
+  }
+  const opts = options && typeof options === 'object' ? options : {}
+  const cutoffDays = positiveInt(opts.cutoff_days ?? opts.retention_days, ORDER_PUSH_DEDUPE_RETENTION_DAYS)
+  const batchSize = positiveInt(opts.batch_size, ORDER_PUSH_DEDUPE_BATCH_SIZE)
+  const maxBatches = positiveInt(opts.max_batches, ORDER_PUSH_DEDUPE_MAX_BATCHES)
+  const cutoffDate = subtractDays(bangkokDateString(now), cutoffDays)
+  let rowsDeleted = 0
+  let batches = 0
+  try {
+    for (let batch = 0; batch < maxBatches; batch += 1) {
+      const result = await env.DB.prepare(`
+        DELETE FROM order_push_dedupe
+        WHERE dedupe_key IN (
+          SELECT dedupe_key FROM order_push_dedupe
+          WHERE created_at <> '' AND date(created_at) < date(?)
+          LIMIT ?
+        )
+      `).bind(cutoffDate, batchSize).run()
+      const deleted = Number(result?.meta?.changes || 0)
+      rowsDeleted += deleted
+      batches += 1
+      if (deleted < batchSize) break
+    }
+  } catch (error) {
+    if (/no such table/i.test(error?.message || '')) {
+      return { status: 'skipped', reason: 'table_missing', table: 'order_push_dedupe', cutoff_date: cutoffDate, cutoff_days: cutoffDays, batches, archive_objects: 0, rows_deleted: rowsDeleted, rows_compacted: 0, approx_bytes_archived: 0, approx_bytes_freed: 0 }
+    }
+    throw error
+  }
+  return { status: 'ok', table: 'order_push_dedupe', cutoff_date: cutoffDate, cutoff_days: cutoffDays, batches, archive_objects: 0, rows_deleted: rowsDeleted, rows_compacted: 0, approx_bytes_archived: 0, approx_bytes_freed: 0 }
+}
+
 export async function runD1RetentionMaintenance(env, options = {}) {
   const now = options.now instanceof Date ? options.now : new Date()
   if (!env?.DB) return { status: 'skipped', reason: 'db_unavailable' }
@@ -565,6 +612,9 @@ export async function runD1RetentionMaintenance(env, options = {}) {
   const tiktokFinance = options.tiktok_finance
     ? await compactHistoricalTiktokFinanceRawData(env, now, options.tiktok_finance)
     : skippedLane
+  const orderPushDedupe = (defaultLanes || options.order_push_dedupe)
+    ? await cleanupExpiredOrderPushDedupe(env, now, options.order_push_dedupe)
+    : skippedLane
   return {
     status: 'ok',
     order_workflow_audit: orderWorkflowAudit,
@@ -577,8 +627,9 @@ export async function runD1RetentionMaintenance(env, options = {}) {
     review_raw_data: reviewRawData,
     order_analytics: orderAnalytics,
     tiktok_finance: tiktokFinance,
-    archive_objects: orderWorkflowAudit.archive_objects + webhook.archive_objects + pushQueue.archive_objects + adsSnapshots.archive_objects + adsHourlySnapshots.archive_objects + adsActionLogs.archive_objects + jobHistory.archive_objects + reviewRawData.archive_objects + orderAnalytics.archive_objects + tiktokFinance.archive_objects,
-    approx_bytes_freed: orderWorkflowAudit.approx_bytes_freed + pushQueue.approx_bytes_freed + adsSnapshots.approx_bytes_freed + adsHourlySnapshots.approx_bytes_freed + adsActionLogs.approx_bytes_freed + jobHistory.approx_bytes_freed + reviewRawData.approx_bytes_freed + orderAnalytics.approx_bytes_freed + tiktokFinance.approx_bytes_freed,
-    approx_bytes_archived: orderWorkflowAudit.approx_bytes_archived + webhook.approx_bytes_archived + pushQueue.approx_bytes_archived + adsSnapshots.approx_bytes_archived + adsHourlySnapshots.approx_bytes_archived + adsActionLogs.approx_bytes_archived + jobHistory.approx_bytes_archived + reviewRawData.approx_bytes_archived + orderAnalytics.approx_bytes_archived + tiktokFinance.approx_bytes_archived
+    order_push_dedupe: orderPushDedupe,
+    archive_objects: orderWorkflowAudit.archive_objects + webhook.archive_objects + pushQueue.archive_objects + adsSnapshots.archive_objects + adsHourlySnapshots.archive_objects + adsActionLogs.archive_objects + jobHistory.archive_objects + reviewRawData.archive_objects + orderAnalytics.archive_objects + tiktokFinance.archive_objects + orderPushDedupe.archive_objects,
+    approx_bytes_freed: orderWorkflowAudit.approx_bytes_freed + pushQueue.approx_bytes_freed + adsSnapshots.approx_bytes_freed + adsHourlySnapshots.approx_bytes_freed + adsActionLogs.approx_bytes_freed + jobHistory.approx_bytes_freed + reviewRawData.approx_bytes_freed + orderAnalytics.approx_bytes_freed + tiktokFinance.approx_bytes_freed + orderPushDedupe.approx_bytes_freed,
+    approx_bytes_archived: orderWorkflowAudit.approx_bytes_archived + webhook.approx_bytes_archived + pushQueue.approx_bytes_archived + adsSnapshots.approx_bytes_archived + adsHourlySnapshots.approx_bytes_archived + adsActionLogs.approx_bytes_archived + jobHistory.approx_bytes_archived + reviewRawData.approx_bytes_archived + orderAnalytics.approx_bytes_archived + tiktokFinance.approx_bytes_archived + orderPushDedupe.approx_bytes_archived
   }
 }

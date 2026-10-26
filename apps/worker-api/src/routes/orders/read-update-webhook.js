@@ -1,4 +1,4 @@
-﻿import { customerRiskKeySql, customerRiskOrderFilterSql, ensureCustomerRiskTables } from '../../core/customer/risk-core.js'
+import { customerRiskKeySql, customerRiskOrderFilterSql, ensureCustomerRiskTables } from '../../core/customer/risk-core.js'
 import { buildLogisticsWatchFilterCondition } from '../../core/logistics/watch-core.js'
 import { ensureOrderTrackingCore } from '../../core/logistics/tracking-core.js'
 import { applyOrderFeePhase1ToOrderRow } from '../../core/orders/fee-phase1-core.js'
@@ -7,10 +7,110 @@ import { ensureOrderStatusAutomationColumns } from '../../core/orders/status-aut
 import { toOmsListRow } from '../../core/orders/oms-list-read-model.js'
 import { activePendingOrderWindowSql } from '../../core/orders/status-core.js'
 import { actualCarrierSql, ensureOrderFeeDetailsReadTable, feeRawNumberSql, loadOrderFeePhase1Context } from './cost-resolution.js'
-import { dirtyOrderItemMarkerSql, productCoreUnitCostSql, withItemCostReadModel } from './orders-list-route-helpers.js'
+import { comboUnitCostSql, dirtyOrderItemMarkerSql, productCoreUnitCostSql, withItemCostReadModel } from './orders-list-route-helpers.js'
 import { buildOrdersJsonHeaders, ordersRequestId, ordersErrorResponse, cleanYmdParam, addDaysYmd } from './orders-route-shared.js'
 import { addCancelledWorkflowCondition, addReturnWorkflowCondition, cleanOrderText, ensureOrderReturnComplaintColumns, expandOmsStatusFilter, normalizeDisplayItemsForOrder, shouldLimitActivePendingWindow, summarizeOrderItemDataStatus } from './status-workflow.js'
 
+function findBestMatchingVariation(item, variations = []) {
+  const itemPlatform = cleanOrderText(item.order_platform).toLowerCase()
+  const itemShop = cleanOrderText(item.order_shop)
+  const itemSku = cleanOrderText(item.sku)
+  const itemVarName = cleanOrderText(item.variation_name)
+  const itemProdName = cleanOrderText(item.product_name)
+
+  let best = null
+  let bestShopExact = -1 // 1: exact shop match, 0: global fallback (v.shop is empty)
+  let bestScore = -1     // 3: sku match, 2: variation_name match, 1: product_name match
+  let bestUpdatedAt = -Infinity
+
+  for (const v of variations) {
+    const vPlatform = cleanOrderText(v.platform).toLowerCase()
+    if (vPlatform !== itemPlatform) continue
+
+    const vShop = cleanOrderText(v.shop)
+    let shopExact = -1
+    if (vShop && vShop === itemShop) {
+      shopExact = 1
+    } else if (!vShop) {
+      shopExact = 0
+    } else {
+      // Belongs to another shop -> strictly skip
+      continue
+    }
+
+    const vPlatformSku = cleanOrderText(v.platform_sku)
+    const vInternalSku = cleanOrderText(v.internal_sku)
+    const vVarName = cleanOrderText(v.variation_name)
+    const vProdName = cleanOrderText(v.product_name)
+
+    let score = -1
+    if (itemSku && (vPlatformSku === itemSku || vInternalSku === itemSku)) {
+      score = 3
+    } else if (itemVarName && vVarName && vVarName === itemVarName) {
+      score = 2
+    } else if (itemProdName && vProdName && vProdName === itemProdName) {
+      score = 1
+    }
+
+    if (score < 0) continue
+
+    const vUpdatedAt = v.updated_at ? new Date(v.updated_at).getTime() : 0
+
+    if (
+      best === null ||
+      shopExact > bestShopExact ||
+      (shopExact === bestShopExact && score > bestScore) ||
+      (shopExact === bestShopExact && score === bestScore && vUpdatedAt > bestUpdatedAt)
+    ) {
+      best = v
+      bestShopExact = shopExact
+      bestScore = score
+      bestUpdatedAt = vUpdatedAt
+    }
+  }
+
+  return best
+}
+
+
+const orderCountCache = new Map()
+const ORDER_COUNT_CACHE_TTL_MS = 60 * 1000
+
+export function clearOrderCountCache() {
+  orderCountCache.clear()
+}
+
+let isOrderReadSchemaEnsured = false
+let orderReadSchemaPromise = null
+
+export function resetOrderReadSchemaEnsuredForTest() {
+  isOrderReadSchemaEnsured = false
+  orderReadSchemaPromise = null
+}
+
+export async function ensureOrderReadSchema(env) {
+  if (isOrderReadSchemaEnsured) return
+  if (orderReadSchemaPromise) return orderReadSchemaPromise
+
+  orderReadSchemaPromise = (async () => {
+    try {
+      if (env?.SKIP_RUNTIME_DDL || env?.DB_SCHEMA_MIGRATED) {
+        isOrderReadSchemaEnsured = true
+        return
+      }
+      await ensureOrderReturnComplaintColumns(env)
+      await ensureOrderFeeDetailsReadTable(env)
+      await ensureOrderTrackingCore(env)
+      await ensureOrderStatusAutomationColumns(env)
+      await ensureCustomerRiskTables(env)
+      isOrderReadSchemaEnsured = true
+    } finally {
+      orderReadSchemaPromise = null
+    }
+  })()
+
+  return orderReadSchemaPromise
+}
 
 export async function getOrders(request, env, cors) {
   const requestId = ordersRequestId(request)
@@ -22,7 +122,7 @@ export async function getOrders(request, env, cors) {
   }
 }
 async function getOrdersUnsafe(request, env, cors, requestId, startedAt) {
-  await ensureOrderReturnComplaintColumns(env)
+  await ensureOrderReadSchema(env)
   const url    = new URL(request.url)
   const from   = url.searchParams.get("from")
   const to     = url.searchParams.get("to")
@@ -217,18 +317,23 @@ if (shipping) {
   }
 
   const where = conds.join(" AND ")
-  await ensureOrderFeeDetailsReadTable(env)
-  await ensureOrderTrackingCore(env)
-  await ensureOrderStatusAutomationColumns(env)
-  await ensureCustomerRiskTables(env)
   let queryCount = 0
 
-  // Đếm tổng để trả về totalPages
-  const { results: countRows } = await env.DB.prepare(`
-    SELECT COUNT(*) AS total FROM orders_v2 o WHERE ${where}
-  `).bind(...params).all()
-  queryCount += 1
-  const total = countRows[0]?.total || 0
+  // skip_count is a cache hint: never serve a total after its TTL expires.
+  // A missing/expired isolate cache requires one exact COUNT and fresh cache entry.
+  const countKey = `${where}:${JSON.stringify(params)}`
+  const cachedCount = orderCountCache.get(countKey)
+  let total
+  if (cachedCount && cachedCount.expiresAt > Date.now()) {
+    total = cachedCount.total
+  } else {
+    const { results: countRows } = await env.DB.prepare(`
+      SELECT COUNT(*) AS total FROM orders_v2 o WHERE ${where}
+    `).bind(...params).all()
+    queryCount += 1
+    total = countRows[0]?.total || 0
+    orderCountCache.set(countKey, { total, expiresAt: Date.now() + ORDER_COUNT_CACHE_TTL_MS })
+  }
 
   // Lấy các cột OMS đang dùng, tránh SELECT o.* vượt giới hạn cột của D1 sau khi Order Core mở rộng metadata.
   const { results: orders } = await env.DB.prepare(`
@@ -406,6 +511,8 @@ if (shipping) {
 
   // Lấy order_items của các đơn này
   const orderIds = orders.map(o => o.order_id)
+  // Reuse the selected Order Core rows instead of joining orders_v2 for each item.
+  const selectedOrderById = new Map(orders.map(order => [order.order_id, order]))
   const trackingByOrder = {}
   const returnMarkersByOrder = {}
   if (orderIds.length > 0) {
@@ -455,7 +562,7 @@ if (shipping) {
     for (let i = 0; i < orderIds.length; i += BATCH) {
       const chunk = orderIds.slice(i, i + BATCH)
       const placeholders = chunk.map(() => "?").join(",")
-      const { results } = await env.DB.prepare(`
+      const { results: rawItems } = await env.DB.prepare(`
         SELECT
           oi.id,
           oi.order_id,
@@ -466,67 +573,154 @@ if (shipping) {
           oi.revenue_line,
           oi.cost_real,
           oi.cost_invoice,
-          COALESCE(
-            NULLIF(TRIM(oi.image_url), ''),
-            NULLIF(TRIM(p.image_url), ''),
-            (
-              SELECT NULLIF(TRIM(v.image_url), '')
-              FROM product_variations v
-              WHERE LOWER(COALESCE(v.platform, '')) = LOWER(COALESCE(oix.platform, ''))
-                AND (COALESCE(v.shop, '') = COALESCE(oix.shop, '') OR COALESCE(v.shop, '') = '')
-                AND (
-                  COALESCE(v.platform_sku, '') = COALESCE(oi.sku, '')
-                  OR COALESCE(v.internal_sku, '') = COALESCE(oi.sku, '')
-                  OR COALESCE(v.variation_name, '') = COALESCE(oi.variation_name, '')
-                  OR COALESCE(v.product_name, '') = COALESCE(oi.product_name, '')
-                )
-                AND NULLIF(TRIM(v.image_url), '') IS NOT NULL
-              ORDER BY datetime(COALESCE(NULLIF(v.updated_at, ''), '1970-01-01')) DESC
-              LIMIT 1
-            ),
-            (
-              SELECT NULLIF(TRIM(p2.image_url), '')
-              FROM product_variations v
-              JOIN products p2 ON p2.sku = v.internal_sku
-              WHERE LOWER(COALESCE(v.platform, '')) = LOWER(COALESCE(oix.platform, ''))
-                AND (COALESCE(v.shop, '') = COALESCE(oix.shop, '') OR COALESCE(v.shop, '') = '')
-                AND (
-                  COALESCE(v.platform_sku, '') = COALESCE(oi.sku, '')
-                  OR COALESCE(v.internal_sku, '') = COALESCE(oi.sku, '')
-                  OR COALESCE(v.variation_name, '') = COALESCE(oi.variation_name, '')
-                  OR COALESCE(v.product_name, '') = COALESCE(oi.product_name, '')
-                )
-                AND NULLIF(TRIM(p2.image_url), '') IS NOT NULL
-              ORDER BY datetime(COALESCE(NULLIF(v.updated_at, ''), '1970-01-01')) DESC
-              LIMIT 1
-            ),
-            ''
-          ) AS image_url,
-          COALESCE(
-            p.sku,
-            (
-              SELECT NULLIF(TRIM(v.internal_sku), '')
-              FROM product_variations v
-              WHERE LOWER(COALESCE(v.platform, '')) = LOWER(COALESCE(oix.platform, ''))
-                AND (COALESCE(v.shop, '') = COALESCE(oix.shop, '') OR COALESCE(v.shop, '') = '')
-                AND (
-                  COALESCE(v.platform_sku, '') = COALESCE(oi.sku, '')
-                  OR COALESCE(v.internal_sku, '') = COALESCE(oi.sku, '')
-                  OR COALESCE(v.variation_name, '') = COALESCE(oi.variation_name, '')
-                  OR COALESCE(v.product_name, '') = COALESCE(oi.product_name, '')
-                )
-              ORDER BY datetime(COALESCE(NULLIF(v.updated_at, ''), '1970-01-01')) DESC
-              LIMIT 1
-            )
-          ) AS db_sku_check,
-          ${productCoreUnitCostSql('oi', 'oix')} AS product_core_unit_cost
+          oi.image_url AS oi_image_url,
+          p.image_url AS p_image_url,
+          p.sku AS p_sku,
+          p.cost_real AS p_cost_real,
+          ${comboUnitCostSql('p')} AS p_combo_cost,
+          p.cost_invoice AS p_cost_invoice
         FROM order_items oi
-        LEFT JOIN orders_v2 oix ON oix.order_id = oi.order_id
         LEFT JOIN products p ON p.sku = oi.sku
         WHERE oi.order_id IN (${placeholders})
       `).bind(...chunk).all()
       queryCount += 1
-      items.push(...results)
+      for (const item of rawItems || []) {
+        const orderContext = selectedOrderById.get(item.order_id)
+        item.order_platform = orderContext?.platform || ''
+        item.order_shop = orderContext?.shop || ''
+      }
+
+      // Chỉ tra cứu product_variations cho các item chưa map hoặc khuyết ảnh/giá vốn
+      const candidateItems = []
+      const platformsSet = new Set()
+      const shopsSet = new Set()
+      const skusSet = new Set()
+      const varNamesSet = new Set()
+      const prodNamesSet = new Set()
+
+      for (const item of rawItems || []) {
+        const pUnitCost = Number(item.p_cost_real || 0) > 0
+          ? Number(item.p_cost_real)
+          : (Number(item.p_combo_cost || 0) > 0
+            ? Number(item.p_combo_cost)
+            : (Number(item.p_cost_invoice || 0) > 0 ? Number(item.p_cost_invoice) : 0))
+        const hasCore = Boolean(cleanOrderText(item.p_sku))
+        const hasImg = Boolean(cleanOrderText(item.oi_image_url) || cleanOrderText(item.p_image_url))
+
+        if (!hasCore || !hasImg || pUnitCost === 0) {
+          candidateItems.push(item)
+          const plt = cleanOrderText(item.order_platform).toLowerCase()
+          const shp = cleanOrderText(item.order_shop)
+          if (plt) platformsSet.add(plt)
+          if (shp) shopsSet.add(shp)
+          if (item.sku) skusSet.add(item.sku)
+          if (item.variation_name) varNamesSet.add(item.variation_name)
+          if (item.product_name) prodNamesSet.add(item.product_name)
+        }
+      }
+
+      const candidateVariations = []
+      if (candidateItems.length > 0 && platformsSet.size > 0) {
+        const pltList = [...platformsSet]
+        const shpList = [...shopsSet]
+        const skuList = [...skusSet]
+        const pltPlaceholders = pltList.map(() => '?').join(',')
+        const shpPlaceholders = shpList.length > 0 ? shpList.map(() => '?').join(',') : "''"
+        const shopCondition = shpList.length > 0
+          ? `(v.shop IN (${shpPlaceholders}) OR COALESCE(v.shop, '') = '')`
+          : `COALESCE(v.shop, '') = ''`
+
+        if (skuList.length > 0) {
+          for (let sIdx = 0; sIdx < skuList.length; sIdx += 40) {
+            const skuChunk = skuList.slice(sIdx, sIdx + 40)
+            const skuPlaceholders = skuChunk.map(() => '?').join(',')
+            try {
+              const { results: vRows } = await env.DB.prepare(`
+                SELECT
+                  v.platform, v.shop, v.platform_sku, v.internal_sku, v.variation_name, v.product_name, v.image_url, v.updated_at,
+                  p2.image_url AS p2_image_url, p2.cost_real AS p2_cost_real, p2.cost_invoice AS p2_cost_invoice,
+                  ${comboUnitCostSql('p2')} AS p2_combo_cost
+                FROM product_variations v
+                LEFT JOIN products p2 ON p2.sku = v.internal_sku
+                WHERE LOWER(COALESCE(v.platform, '')) IN (${pltPlaceholders})
+                  AND ${shopCondition}
+                  AND (v.platform_sku IN (${skuPlaceholders}) OR v.internal_sku IN (${skuPlaceholders}))
+                ORDER BY datetime(COALESCE(NULLIF(v.updated_at, ''), '1970-01-01')) DESC
+              `).bind(...pltList, ...shpList, ...skuChunk, ...skuChunk).all()
+              queryCount += 1
+              if (vRows?.length) candidateVariations.push(...vRows)
+            } catch (err) {
+              console.warn('[OMS orders] variation batch SKU lookup error:', err.message)
+            }
+          }
+        }
+
+        const nameList = [...new Set([...varNamesSet, ...prodNamesSet])].filter(Boolean)
+        if (nameList.length > 0) {
+          for (let nIdx = 0; nIdx < nameList.length; nIdx += 40) {
+            const nameChunk = nameList.slice(nIdx, nIdx + 40)
+            const namePlaceholders = nameChunk.map(() => '?').join(',')
+            try {
+              const { results: vNameRows } = await env.DB.prepare(`
+                SELECT
+                  v.platform, v.shop, v.platform_sku, v.internal_sku, v.variation_name, v.product_name, v.image_url, v.updated_at,
+                  p2.image_url AS p2_image_url, p2.cost_real AS p2_cost_real, p2.cost_invoice AS p2_cost_invoice,
+                  ${comboUnitCostSql('p2')} AS p2_combo_cost
+                FROM product_variations v
+                LEFT JOIN products p2 ON p2.sku = v.internal_sku
+                WHERE LOWER(COALESCE(v.platform, '')) IN (${pltPlaceholders})
+                  AND ${shopCondition}
+                  AND (v.variation_name IN (${namePlaceholders}) OR v.product_name IN (${namePlaceholders}))
+                ORDER BY datetime(COALESCE(NULLIF(v.updated_at, ''), '1970-01-01')) DESC
+              `).bind(...pltList, ...shpList, ...nameChunk, ...nameChunk).all()
+              queryCount += 1
+              if (vNameRows?.length) candidateVariations.push(...vNameRows)
+            } catch (err) {
+              console.warn('[OMS orders] variation batch name lookup error:', err.message)
+            }
+          }
+        }
+      }
+
+      for (const item of rawItems || []) {
+        let img = cleanOrderText(item.oi_image_url) || cleanOrderText(item.p_image_url) || ''
+        let dbSku = cleanOrderText(item.p_sku) || null
+        let unitCost = Number(item.p_cost_real || 0) > 0
+          ? Number(item.p_cost_real)
+          : (Number(item.p_combo_cost || 0) > 0
+            ? Number(item.p_combo_cost)
+            : (Number(item.p_cost_invoice || 0) > 0 ? Number(item.p_cost_invoice) : 0))
+
+        if (!img || !dbSku || unitCost === 0) {
+          const v = findBestMatchingVariation(item, candidateVariations)
+          if (v) {
+            if (!img) img = cleanOrderText(v.image_url) || cleanOrderText(v.p2_image_url) || ''
+            if (!dbSku) dbSku = cleanOrderText(v.internal_sku) || null
+            if (unitCost === 0) {
+              unitCost = Number(v.p2_cost_real || 0) > 0
+                ? Number(v.p2_cost_real)
+                : (Number(v.p2_combo_cost || 0) > 0
+                  ? Number(v.p2_combo_cost)
+                  : (Number(v.p2_cost_invoice || 0) > 0 ? Number(v.p2_cost_invoice) : 0))
+            }
+          }
+        }
+
+        items.push({
+          id: item.id,
+          order_id: item.order_id,
+          sku: item.sku,
+          variation_name: item.variation_name,
+          product_name: item.product_name,
+          qty: item.qty,
+          revenue_line: item.revenue_line,
+          cost_real: item.cost_real,
+          cost_invoice: item.cost_invoice,
+          image_url: img,
+          db_sku_check: dbSku,
+          product_core_unit_cost: unitCost
+        })
+      }
     }
   }
 
@@ -598,7 +792,7 @@ if (shipping) {
     data,
     total,
     page,
-    totalPages: Math.ceil(total / limit)
+    totalPages: total !== null ? Math.max(1, Math.ceil(total / limit)) : null
   }, {
     headers: buildOrdersJsonHeaders(cors, {
       'X-Request-Id': requestId,

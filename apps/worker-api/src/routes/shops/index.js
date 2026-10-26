@@ -1,4 +1,5 @@
 import { getShopeeAppForShop, signHmacHex } from '../../utils/shopee-apps.js'
+import { requireAdminPermission } from '../admin/index.js'
 import { listMarketplaceShopCapabilities } from '../../core/marketplace/shop-capability-core.js'
 import {
   SHOPEE_SHOP_READ_ENDPOINTS,
@@ -20,7 +21,6 @@ export { refreshShopeeVideoTokenForShop }
 const SHOPEE_REFRESH_DAYS = 30
 const DEFAULT_SHOPEE_CALLBACK = 'https://huyvan-worker-api.nghiemchihuy.workers.dev/channels/shopee/callback'
 const LAZADA_APP_KEY = '135731'
-const LAZADA_SECRET = 'UHMS2CUNhAspEYgNMYZ1ywytbHhCx1wK'
 
 function json(data, cors, status = 200) {
   return Response.json(data, { status, headers: cors })
@@ -324,7 +324,9 @@ export async function refreshLazadaTokenForShop(env, shop) {
   for (const key of Object.keys(params).sort()) {
     signString += `${key}${params[key]}`
   }
-  const sign = (await signHmacHex(LAZADA_SECRET, signString)).toUpperCase()
+  const appSecret = cleanText(env.LAZADA_APP_SECRET || env.LAZADA_SECRET)
+  if (!appSecret) throw new Error('lazada_secret_unavailable')
+  const sign = (await signHmacHex(appSecret, signString)).toUpperCase()
 
   const formData = new URLSearchParams()
   for (const [key, value] of Object.entries(params)) {
@@ -398,6 +400,24 @@ export async function autoRefreshShopeeTokens(env) {
 export async function handleShopsWarehouse(request, env, cors) {
   const url = new URL(request.url)
 
+  // Một ranh giới phân quyền chuẩn cho các thao tác thay đổi thông tin xác thực sàn.
+  // UI/Cloudflare không thay thế việc kiểm quyền Admin ở phía Worker.
+  const credentialMutationPaths = new Set([
+    '/api/shops/shopee-app-config',
+    '/api/shops/shopee-video-app-config',
+    '/api/shops/disconnect-api',
+    '/api/shops/disconnect-video-api',
+    '/api/shops/disconnect-chat-api',
+    '/api/shops/force-refresh-token',
+    '/api/shops/force-refresh-video-token'
+  ])
+  if (request.method === 'POST' && credentialMutationPaths.has(url.pathname)) {
+    const permission = await requireAdminPermission(request, env, '*')
+    if (!permission.allowed) {
+      return json({ ok: false, error: 'Chỉ tài khoản Admin được thay đổi cấu hình xác thực API.' }, cors, 403)
+    }
+  }
+
   if (request.method === 'GET' && url.pathname.endsWith('/shops-warehouse-list')) {
     const { results } = await env.DB.prepare(`
       SELECT id, shop_name, platform, COALESCE(warehouse_source, 'main') as warehouse_source,
@@ -417,7 +437,7 @@ export async function handleShopsWarehouse(request, env, cors) {
 
   if (request.method === 'GET' && url.pathname.endsWith('/api-configs')) {
     const includeDiagnostics = ['1', 'true', 'yes'].includes(String(url.searchParams.get('diagnostics') || '').toLowerCase())
-    const rows = await listMarketplaceShopCapabilities(env, { limit: 300, includeDiagnostics })
+    const rows = await listMarketplaceShopCapabilities(env, { limit: 300, includeDiagnostics, noCache: true })
     return json(rows.map(row => ({
       ...row,
       api_redirect_url: cleanText(row.api_redirect_url) || DEFAULT_SHOPEE_CALLBACK
@@ -465,6 +485,18 @@ export async function handleShopsWarehouse(request, env, cors) {
       const partnerId = String(body.partner_id || body.partnerId || '').trim()
       const partnerKey = String(body.partner_key || body.partnerKey || '').trim()
       const redirectUrl = String(body.redirect || body.redirect_url || DEFAULT_SHOPEE_CALLBACK).trim()
+      const resetOn = String(body.key_reset_on || '').trim()
+      if (resetOn) {
+        const parsed = new Date(resetOn + 'T00:00:00Z')
+        const todayVN = new Date(Date.now() + 7 * 3600000).toISOString().slice(0, 10)
+        if (!/^\d{4}-\d{2}-\d{2}$/.test(resetOn)
+          || !Number.isFinite(parsed.getTime())
+          || parsed.toISOString().slice(0, 10) !== resetOn
+          || resetOn > todayVN
+          || !partnerKey) {
+          return json({ error: 'Ngày reset phải hợp lệ, không ở tương lai và chỉ lưu kèm Partner Key mới.' }, cors, 400)
+        }
+      }
 
       if (!shopName || !partnerId) {
         return json({ error: 'Thiếu shop hoặc Partner ID' }, cors, 400)
@@ -494,12 +526,20 @@ export async function handleShopsWarehouse(request, env, cors) {
       }
 
       if (existing) {
-        const partnerChanged = existing.api_partner_id && existing.api_partner_id !== partnerId ? 1 : 0
+        const partnerChanged = existing.api_partner_id !== partnerId ? 1 : 0
+        if (partnerChanged && !partnerKey) {
+          return json({ error: 'Đổi Partner ID phải nhập Partner Key mới của đúng shop.' }, cors, 400)
+        }
         await env.DB.prepare(`
           UPDATE shops
           SET api_partner_id = ?,
               api_partner_key = CASE WHEN ? != '' THEN ? ELSE api_partner_key END,
               api_redirect_url = ?,
+              api_partner_key_reset_on = CASE
+                WHEN ? != '' THEN ?
+                WHEN ? != '' OR ? THEN NULL
+                ELSE api_partner_key_reset_on
+              END,
               api_shop_id = CASE WHEN ? THEN NULL ELSE api_shop_id END,
               access_token = CASE WHEN ? THEN NULL ELSE access_token END,
               refresh_token = CASE WHEN ? THEN NULL ELSE refresh_token END,
@@ -513,6 +553,10 @@ export async function handleShopsWarehouse(request, env, cors) {
           partnerKey,
           partnerKey,
           redirectUrl,
+          resetOn,
+          resetOn,
+          partnerKey,
+          partnerChanged,
           partnerChanged,
           partnerChanged,
           partnerChanged,
@@ -531,9 +575,9 @@ export async function handleShopsWarehouse(request, env, cors) {
 }
 
 await env.DB.prepare(`
-  INSERT INTO shops (shop_name, platform, user_name, api_partner_id, api_partner_key, api_redirect_url)
-  VALUES (?, 'shopee', ?, ?, ?, ?)
-`).bind(shopName, shopName, partnerId, partnerKey, redirectUrl).run()
+  INSERT INTO shops (shop_name, platform, user_name, api_partner_id, api_partner_key, api_redirect_url, api_partner_key_reset_on)
+  VALUES (?, 'shopee', ?, ?, ?, ?, ?)
+`).bind(shopName, shopName, partnerId, partnerKey, redirectUrl, resetOn || null).run()
       }
 
       return json({

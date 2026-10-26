@@ -121,10 +121,10 @@
           <div class="income-detail-filters income-report-filters">
             <input type="date" id="incomeReportFrom">
             <input type="date" id="incomeReportTo">
-            <button type="button" id="incomeReportGenerateBtn" onclick="generateIncomeReport()">Tạo báo cáo</button>
+            <button type="button" id="incomeReportGenerateBtn" onclick="generateIncomeReport()" disabled style="opacity:0.5;cursor:not-allowed;" title="Đã chuyển sang dự án S2A">Tạo báo cáo (Đã chuyển S2A)</button>
           </div>
           <div class="income-source-notice compact">
-            Dùng khi cần file Excel/PDF từ Shopee để đối soát hoặc lưu hồ sơ thuế. Bước 1 gửi yêu cầu tạo file; Shopee trả mã báo cáo theo từng shop. Bước 2 bấm Kiểm tra báo cáo ở đúng dòng shop đó để lấy trạng thái/link tải.
+            Tính năng tạo báo cáo doanh thu Shopee đã được chuyển sang dự án S2A. Bảng bên dưới hỗ trợ kiểm tra và xem các báo cáo đã tạo lịch sử.
           </div>
           <div class="income-detail-table-wrap">
             <table class="income-detail-table income-report-table">
@@ -187,10 +187,10 @@
             </select>
             <input type="date" id="incomeStatementFrom">
             <input type="date" id="incomeStatementTo">
-            <button type="button" id="incomeStatementGenerateBtn" onclick="generateIncomeStatement()">Tạo sao kê</button>
+            <button type="button" id="incomeStatementGenerateBtn" onclick="generateIncomeStatement()" disabled style="opacity:0.5;cursor:not-allowed;" title="Đã chuyển sang dự án S2A">Tạo sao kê (Đã chuyển S2A)</button>
           </div>
           <div class="income-source-notice compact">
-            Dùng khi cần sao kê tuần/tháng để lưu hồ sơ đối soát. Theo tuần phải đúng Thứ 2 - Chủ nhật. Theo tháng phải đúng ngày 1 - ngày cuối tháng. Mã trả về dùng để kiểm tra trạng thái và link tải ở phần dưới.
+            Tính năng tạo file sao kê thu nhập Shopee đã được chuyển sang dự án S2A. Bảng bên dưới hỗ trợ kiểm tra và xem các sao kê đã tạo lịch sử.
           </div>
           <div class="income-detail-table-wrap">
             <table class="income-detail-table income-statement-generate-table">

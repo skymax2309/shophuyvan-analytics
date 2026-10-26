@@ -268,6 +268,7 @@ function createMockEnv(options = {}) {
     jobRows: buildJobRows(3),
     adsActionLogRows: buildAdsActionLogRows(2),
     orderAnalyticsRows: buildOrderAnalyticsRows(2),
+    dedupeRows: [],
     archiveRows: [],
     r2Objects: new Map(),
     logR2Objects: new Map(),
@@ -298,7 +299,12 @@ function createMockEnv(options = {}) {
           }
           if (normalized.includes('FROM marketplace_push_sync_queue')) {
             const cutoffDate = String(params[0] || '')
-            const statuses = new Set(params.slice(1, -1).map(String))
+            const statusMatch = normalized.match(/AND status IN \(([^)]+)\)/)
+            if (!statusMatch) throw new Error('retention_query_missing_literal_status_clause')
+            const statuses = new Set(statusMatch[1]
+              .split(',')
+              .map(value => value.trim().replace(/^'(.*)'$/, '$1').replace(/''/g, "'"))
+              .filter(Boolean))
             const limit = Number(params.at(-1))
             return {
               results: state.pushQueueRows
@@ -440,6 +446,22 @@ function createMockEnv(options = {}) {
             if (row) row.source_json = sourceJson
             state.events.push('order_analytics_compact')
             return { success: true }
+          }
+          if (normalized.startsWith('DELETE FROM order_push_dedupe')) {
+            const cutoffDate = String(params[0] || '')
+            const limit = Number(params[1] || 0)
+            const oldKeys = new Set(state.dedupeRows
+              .filter(row => {
+                const dateValue = String(row.created_at || '').slice(0, 10)
+                return dateValue && dateValue < cutoffDate
+              })
+              .slice(0, limit)
+              .map(row => row.dedupe_key))
+            const before = state.dedupeRows.length
+            state.dedupeRows = state.dedupeRows.filter(row => !oldKeys.has(row.dedupe_key))
+            const deleted = before - state.dedupeRows.length
+            if (deleted > 0) state.events.push('dedupe_delete')
+            return { success: true, meta: { changes: deleted } }
           }
           throw new Error(`Unexpected run query: ${normalized}`)
         }
@@ -828,6 +850,41 @@ function firstIndexAfter(events, target, afterIndex) {
   assert.deepEqual(result, { status: 'skipped', reason: 'storage_unavailable' })
 }
 
+{
+  const { env, state } = createMockEnv()
+  state.dedupeRows = [
+    { dedupe_key: 'old-1', order_id: 'o1', created_at: '2026-05-10 08:00:00' },
+    { dedupe_key: 'old-2', order_id: 'o2', created_at: '2026-05-20 08:00:00' },
+    { dedupe_key: 'old-3', order_id: 'o3', created_at: '2026-05-23 08:00:00' },
+    { dedupe_key: 'boundary', order_id: 'o4', created_at: '2026-05-24 00:00:00' },
+    { dedupe_key: 'recent', order_id: 'o5', created_at: '2026-06-20 08:00:00' },
+    { dedupe_key: 'empty', order_id: 'o6', created_at: '' }
+  ]
+  const first = await runD1RetentionMaintenance(env, {
+    now: new Date('2026-06-23T00:00:00.000Z'),
+    default_lanes: false,
+    order_push_dedupe: { cutoff_days: 30, max_batches: 1, batch_size: 2 }
+  })
+  assert.equal(first.order_push_dedupe.status, 'ok')
+  assert.equal(first.order_push_dedupe.cutoff_date, '2026-05-24')
+  assert.equal(first.order_push_dedupe.rows_deleted, 2)
+  assert.deepEqual(state.dedupeRows.map(row => row.dedupe_key), ['old-3', 'boundary', 'recent', 'empty'])
+  const second = await runD1RetentionMaintenance(env, {
+    now: new Date('2026-06-23T00:00:00.000Z'),
+    default_lanes: false,
+    order_push_dedupe: { cutoff_days: 30 }
+  })
+  assert.equal(second.order_push_dedupe.rows_deleted, 1)
+  assert.deepEqual(state.dedupeRows.map(row => row.dedupe_key), ['boundary', 'recent', 'empty'])
+  const third = await runD1RetentionMaintenance(env, {
+    now: new Date('2026-06-23T00:00:00.000Z'),
+    default_lanes: false,
+    order_push_dedupe: { cutoff_days: 30 }
+  })
+  assert.equal(third.order_push_dedupe.rows_deleted, 0)
+  assert.ok(state.events.includes('dedupe_delete'))
+}
+
 writeJson({
   ok: true,
   cases: [
@@ -845,6 +902,7 @@ writeJson({
     'separate_log_bindings_receive_archive_payload_and_metadata',
     'partial_log_binding_falls_back_to_primary_resource_pair',
     'idempotent_after_delete_or_compaction',
-    'storage_binding_required'
+    'storage_binding_required',
+    'order_push_dedupe_expires_after_30_days'
   ]
 })

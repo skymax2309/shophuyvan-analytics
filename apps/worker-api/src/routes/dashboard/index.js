@@ -262,6 +262,12 @@ async function dashboard(request, env, cors) {
   let feeBucketRow = {}
   try {
     feeBucketRow = await env.DB.prepare(`
+      -- Bound the fee aggregation by the same normal-order/date/shop scope as the Dashboard.
+      WITH scoped_fee_orders AS (
+        SELECT o.order_id, LOWER(COALESCE(o.platform, '')) AS platform_key
+        FROM orders_v2 o
+        ${whereAlias}
+      )
       SELECT
         COUNT(DISTINCT o.order_id) AS fee_scope_orders,
         COUNT(DISTINCT CASE WHEN f.order_id IS NOT NULL THEN o.order_id END) AS fee_detail_orders,
@@ -289,8 +295,8 @@ async function dashboard(request, env, cors) {
       FROM orders_v2 o
       LEFT JOIN (
         SELECT
-          LOWER(COALESCE(platform, '')) AS platform_key,
-          order_id,
+          LOWER(COALESCE(fd.platform, '')) AS platform_key,
+          fd.order_id,
           SUM(COALESCE(fee_commission, 0)) AS fee_commission,
           SUM(COALESCE(fee_payment, 0)) AS fee_payment,
           SUM(COALESCE(fee_service, 0)) AS fee_service,
@@ -302,11 +308,13 @@ async function dashboard(request, env, cors) {
           SUM(COALESCE(tax_vat, 0)) AS tax_vat,
           SUM(COALESCE(tax_pit, 0)) AS tax_pit,
           SUM(COALESCE(total_fees, 0)) AS total_fees
-        FROM order_fee_details
-        GROUP BY LOWER(COALESCE(platform, '')), order_id
+        FROM scoped_fee_orders so
+        INNER JOIN order_fee_details fd ON fd.order_id = so.order_id
+          AND LOWER(COALESCE(fd.platform, '')) = so.platform_key
+        GROUP BY LOWER(COALESCE(fd.platform, '')), fd.order_id
       ) f ON f.platform_key = LOWER(COALESCE(o.platform, '')) AND f.order_id = o.order_id
       ${whereAlias}
-    `).bind(...aliasParams).first() || {}
+    `).bind(...aliasParams, ...aliasParams).first() || {}
   } catch (err) {
     // Nếu bảng chi tiết phí chưa sẵn sàng, Dashboard vẫn dùng tổng phí trong orders_v2 để không làm sai lợi nhuận.
     console.warn('Không gom được order_fee_details cho Dashboard:', err?.message || err)

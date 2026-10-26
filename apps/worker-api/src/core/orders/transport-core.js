@@ -60,7 +60,10 @@ async function addColumnIfMissing(env, table, column, definition) {
   if (!exists) await env.DB.prepare(`ALTER TABLE ${table} ADD COLUMN ${column} ${definition}`).run()
 }
 
+let transportColumnsEnsured = false
+
 export async function ensureOrderTransportColumns(env) {
+  if (transportColumnsEnsured) return
   await addColumnIfMissing(env, 'orders_v2', 'source_mode', `TEXT DEFAULT '${ORDER_SOURCE_MODES.MANUAL_REFERENCE}'`)
   await addColumnIfMissing(env, 'orders_v2', 'source_detail', `TEXT DEFAULT ''`)
   await addColumnIfMissing(env, 'orders_v2', 'source_updated_at', `TEXT DEFAULT ''`)
@@ -71,6 +74,7 @@ export async function ensureOrderTransportColumns(env) {
   await addColumnIfMissing(env, 'orders_v2', 'payment_time_source', `TEXT DEFAULT ''`)
   await addColumnIfMissing(env, 'orders_v2', 'customer_note', `TEXT DEFAULT ''`)
   await addColumnIfMissing(env, 'orders_v2', 'customer_note_source', `TEXT DEFAULT ''`)
+  transportColumnsEnsured = true
 }
 
 function cleanupSourceGuide(mode) {
@@ -281,23 +285,23 @@ export async function buildOrderTransportSummary(env, options = {}) {
   const binds = []
   const conds = ['1=1']
   if (platform) {
-    conds.push(`LOWER(COALESCE(platform, '')) = ?`)
+    conds.push(`platform = ?`)
     binds.push(platform)
   }
   if (cleanOrderTransportText(options.shop)) {
-    conds.push(`LOWER(TRIM(COALESCE(shop, ''))) = ?`)
-    binds.push(cleanOrderTransportText(options.shop).toLowerCase())
+    conds.push(`shop = ?`)
+    binds.push(cleanOrderTransportText(options.shop))
   }
 
   const orderRows = await env.DB.prepare(`
-    SELECT LOWER(COALESCE(platform, '')) AS platform,
-           TRIM(COALESCE(shop, '')) AS shop,
+    SELECT platform,
+           shop,
            COALESCE(source_mode, '${ORDER_SOURCE_MODES.MANUAL_REFERENCE}') AS source_mode,
            MAX(COALESCE(NULLIF(source_updated_at, ''), NULLIF(oms_updated_at, ''), order_date, created_at)) AS last_sync_at,
            COUNT(*) AS total_orders
     FROM orders_v2
     WHERE ${conds.join(' AND ')}
-    GROUP BY LOWER(COALESCE(platform, '')), TRIM(COALESCE(shop, '')), COALESCE(source_mode, '${ORDER_SOURCE_MODES.MANUAL_REFERENCE}')
+    GROUP BY platform, shop, source_mode
   `).bind(...binds).all()
 
   const orderMap = new Map()

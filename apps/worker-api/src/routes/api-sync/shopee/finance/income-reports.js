@@ -159,7 +159,7 @@ export function installApiSyncShopeeFinanceIncomeReports(core) {
 
   async function generateShopeeIncomeReportShop(env, shop, options = {}) {
     const range = cleanIncomeReportRange(options)
-    const resultBase = {
+    return {
       shop: shop.shop_name || shop.user_name || String(shop.api_shop_id || ''),
       api_shop_id: shop.api_shop_id ? String(shop.api_shop_id) : '',
       platform: 'shopee',
@@ -171,70 +171,27 @@ export function installApiSyncShopeeFinanceIncomeReports(core) {
       release_time_from_at: unixToIso(range.release_time_from),
       release_time_to_at: unixToIso(range.release_time_to),
       request_id: '',
-      error: '',
-      message: ''
-    }
-    if (!range.release_time_from || !range.release_time_to || range.release_time_from > range.release_time_to) {
-      return {
-        ...resultBase,
-        error: 'invalid_release_time_range',
-        message: 'release_time_from and release_time_to are required and from must be <= to'
-      }
-    }
-    if (!shop.api_shop_id) {
-      return { ...resultBase, error: 'missing_shop_id', message: 'Missing Shopee shop id' }
-    }
-    try {
-      const app = getShopeeAppFromRow(env, shop, shop.api_partner_id || shop.shop_name || shop.user_name)
-      const buildUrl = signShopeeUrl(app, SHOPEE_PAYMENT_GENERATE_INCOME_REPORT_PATH, shop.access_token, shop.api_shop_id)
-      const data = await fetchShopeeJson(buildUrl, {
-        release_time_from: range.release_time_from,
-        release_time_to: range.release_time_to
-      })
-      return normalizeShopeeIncomeReportGeneration(data, shop, range)
-    } catch (error) {
-      return {
-        ...resultBase,
-        error: 'shopee_generate_income_report_failed',
-        message: error?.message || String(error)
-      }
+      error: 'report_download_retired_to_s2a',
+      message: 'Tính năng tạo báo cáo thu nhập Shopee qua API sàn đã được chuyển hẳn sang dự án S2A.'
     }
   }
   core.generateShopeeIncomeReportShop = generateShopeeIncomeReportShop
 
   async function generateShopeeIncomeReport(env, options = {}) {
     const range = cleanIncomeReportRange(options)
-    if (!range.release_time_from || !range.release_time_to || range.release_time_from > range.release_time_to) {
-      return {
-        status: 'error',
-        mode: 'shopee_payment_generate_income_report',
-        endpoint: SHOPEE_PAYMENT_GENERATE_INCOME_REPORT_PATH,
-        error: 'invalid_release_time_range',
-        message: 'release_time_from and release_time_to are required and from must be <= to',
-        release_time_from: range.release_time_from,
-        release_time_to: range.release_time_to,
-        shop_count: 0,
-        ok_count: 0,
-        reports: []
-      }
-    }
-    const shopLimit = Math.min(Math.max(Number(options.shopLimit || options.shop_limit || 50) || 50, 1), 200)
-    const shops = await getApiShops(env, 'shopee', options.shop, shopLimit)
-    const rows = []
-    for (const shop of shops) rows.push(await generateShopeeIncomeReportShop(env, shop, { ...options, ...range }))
-    const okRows = rows.filter(item => item.ok)
     return {
-      status: 'ok',
-      mode: 'shopee_payment_generate_income_report',
+      status: 'error',
+      code: 'report_download_retired_to_s2a',
       endpoint: SHOPEE_PAYMENT_GENERATE_INCOME_REPORT_PATH,
-      note: 'Tao file income report tu Shopee Payment generate_income_report. Shopee tra income report id; get_income_statement co the yeu cau income_statement_id rieng.',
+      error: 'report_download_retired_to_s2a',
+      message: 'Tính năng tạo báo cáo thu nhập Shopee qua API sàn đã được chuyển hẳn sang dự án S2A. ShopHuyVan không còn tạo báo cáo qua API.',
       release_time_from: range.release_time_from,
       release_time_to: range.release_time_to,
       release_time_from_at: unixToIso(range.release_time_from),
       release_time_to_at: unixToIso(range.release_time_to),
-      shop_count: rows.length,
-      ok_count: okRows.length,
-      reports: rows
+      shop_count: 0,
+      ok_count: 0,
+      reports: []
     }
   }
   core.generateShopeeIncomeReport = generateShopeeIncomeReport
@@ -264,8 +221,7 @@ export function installApiSyncShopeeFinanceIncomeReports(core) {
 
   async function generateShopeeIncomeStatementShop(env, shop, options = {}) {
     const range = cleanIncomeStatementGenerationRange(options)
-    const rangeError = incomeStatementGenerationRangeError(range)
-    const resultBase = {
+    return {
       shop: shop.shop_name || shop.user_name || String(shop.api_shop_id || ''),
       api_shop_id: shop.api_shop_id ? String(shop.api_shop_id) : '',
       platform: 'shopee',
@@ -278,70 +234,28 @@ export function installApiSyncShopeeFinanceIncomeReports(core) {
       release_time_from_at: unixToIso(range.release_time_from),
       release_time_to_at: unixToIso(range.release_time_to),
       request_id: '',
-      error: '',
-      message: ''
-    }
-    if (rangeError) {
-      return { ...resultBase, error: 'invalid_income_statement_range', message: rangeError }
-    }
-    if (!shop.api_shop_id) {
-      return { ...resultBase, error: 'missing_shop_id', message: 'Missing Shopee shop id' }
-    }
-    try {
-      const app = getShopeeAppFromRow(env, shop, shop.api_partner_id || shop.shop_name || shop.user_name)
-      const buildUrl = signShopeeUrl(app, SHOPEE_PAYMENT_GENERATE_INCOME_STATEMENT_PATH, shop.access_token, shop.api_shop_id)
-      const data = await fetchShopeeJson(buildUrl, {
-        release_time_from: range.release_time_from,
-        release_time_to: range.release_time_to,
-        statement_type: range.statement_type
-      })
-      return normalizeShopeeIncomeStatementGeneration(data, shop, range)
-    } catch (error) {
-      return {
-        ...resultBase,
-        error: 'shopee_generate_income_statement_failed',
-        message: error?.message || String(error)
-      }
+      error: 'report_download_retired_to_s2a',
+      message: 'Tính năng tạo sao kê thu nhập Shopee qua API sàn đã được chuyển hẳn sang dự án S2A.'
     }
   }
   core.generateShopeeIncomeStatementShop = generateShopeeIncomeStatementShop
 
   async function generateShopeeIncomeStatement(env, options = {}) {
     const range = cleanIncomeStatementGenerationRange(options)
-    const rangeError = incomeStatementGenerationRangeError(range)
-    if (rangeError) {
-      return {
-        status: 'error',
-        mode: 'shopee_payment_generate_income_statement',
-        endpoint: SHOPEE_PAYMENT_GENERATE_INCOME_STATEMENT_PATH,
-        error: 'invalid_income_statement_range',
-        message: rangeError,
-        statement_type: range.statement_type,
-        release_time_from: range.release_time_from,
-        release_time_to: range.release_time_to,
-        shop_count: 0,
-        ok_count: 0,
-        statements: []
-      }
-    }
-    const shopLimit = Math.min(Math.max(Number(options.shopLimit || options.shop_limit || 50) || 50, 1), 200)
-    const shops = await getApiShops(env, 'shopee', options.shop, shopLimit)
-    const rows = []
-    for (const shop of shops) rows.push(await generateShopeeIncomeStatementShop(env, shop, { ...options, ...range }))
-    const okRows = rows.filter(item => item.ok)
     return {
-      status: 'ok',
-      mode: 'shopee_payment_generate_income_statement',
+      status: 'error',
+      code: 'report_download_retired_to_s2a',
       endpoint: SHOPEE_PAYMENT_GENERATE_INCOME_STATEMENT_PATH,
-      note: 'Tao income statement tu Shopee Payment generate_income_statement. ID tra ve dung de kiem tra trang thai va link bang get_income_statement.',
+      error: 'report_download_retired_to_s2a',
+      message: 'Tính năng tạo sao kê thu nhập Shopee qua API sàn đã được chuyển hẳn sang dự án S2A. ShopHuyVan không còn tạo sao kê qua API.',
       statement_type: range.statement_type,
       release_time_from: range.release_time_from,
       release_time_to: range.release_time_to,
       release_time_from_at: unixToIso(range.release_time_from),
       release_time_to_at: unixToIso(range.release_time_to),
-      shop_count: rows.length,
-      ok_count: okRows.length,
-      statements: rows
+      shop_count: 0,
+      ok_count: 0,
+      statements: []
     }
   }
   core.generateShopeeIncomeStatement = generateShopeeIncomeStatement

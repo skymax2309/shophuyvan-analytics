@@ -53,9 +53,13 @@ function scheduleReconnect(generation) {
 
 function startFallbackPolling() {
   if (fallbackPollTimer) return
+  // Step 3: fallback polling only while the tab is visible, and at 60s
+  // instead of 15s, so a hidden tab stops burning D1 reads while the
+  // websocket is down. The next visible tick refreshes the list.
   fallbackPollTimer = setInterval(() => {
+    if (document.visibilityState !== 'visible') return
     loadConversations({ keepActive: true, notify: true }).catch(() => {})
-  }, 15000)
+  }, 60000)
 }
 
 function stopFallbackPolling() {

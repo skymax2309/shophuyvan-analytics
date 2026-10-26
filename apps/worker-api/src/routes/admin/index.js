@@ -14,6 +14,8 @@ const ROLE_DEFINITIONS = {
       'dashboard.read',
       'orders.read',
       'orders.sync',
+      'customers.read',
+      'customers.write',
       'products.read',
       'products.write',
       'reports.read',
@@ -47,6 +49,8 @@ const ROLE_DEFINITIONS = {
       'chat.read',
       'chat.reply',
       'orders.read',
+      'customers.read',
+      'customers.write',
       'products.read'
     ]
   },
@@ -56,6 +60,7 @@ const ROLE_DEFINITIONS = {
     permissions: [
       'dashboard.read',
       'orders.read',
+      'customers.read',
       'products.read',
       'reports.read',
       'chat.read',
@@ -248,8 +253,8 @@ function sessionTokenFromRequest(request) {
   return request.headers.get('X-Admin-Session') || ''
 }
 
-export async function getAdminUserFromRequest(request, env) {
-  await ensureAuthTables(env)
+export async function getAdminUserFromRequest(request, env, { readOnly = false } = {}) {
+  if (!readOnly) await ensureAuthTables(env)
   const token = sessionTokenFromRequest(request)
   if (!token) return null
   const tokenHash = await sha256Text(token)
@@ -262,11 +267,13 @@ export async function getAdminUserFromRequest(request, env) {
     LIMIT 1
   `).bind(tokenHash).first()
   if (!row) return null
-  await env.DB.prepare(`
-    UPDATE app_sessions
-    SET last_seen_at = datetime('now')
-    WHERE token_hash = ?
-  `).bind(tokenHash).run()
+  if (!readOnly) {
+    await env.DB.prepare(`
+      UPDATE app_sessions
+      SET last_seen_at = datetime('now')
+      WHERE token_hash = ?
+    `).bind(tokenHash).run()
+  }
   return sanitizeUser(row)
 }
 

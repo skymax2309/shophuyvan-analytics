@@ -23,6 +23,21 @@ import { buildR2UsageReport, runR2RetentionMaintenance } from '../core/operation
 import { runLightweightBackup } from '../core/operations/lightweight-backup-core.js'
 import { listScheduledShopSyncRows } from '../core/marketplace/shop-sync-settings-core.js'
 import { requireReviewDatabase } from '../core/reviews/review-database-core.js'
+import { getQuotaStatus, resolveCronDeferral, resolveQuotaStatus } from '../core/operations/d1-quota-guard.js'
+
+// Emits operational counters only. Never write shop identities, object keys or API credentials to Cron telemetry.
+function logCronProgress(event, fields = {}) {
+  const allowedStatuses = new Set(["ok", "error", "success", "complete", "completed", "partial", "skipped", "failed", "pending", "running", "ready", "no_data", "noop"])
+  const counters = {}
+  for (const [key, value] of Object.entries(fields)) {
+    if (!/^[a-z][a-z0-9_]{0,39}$/.test(key) || /(shop|name|id|token|secret|key|url|path|email)/i.test(key)) continue
+    if (typeof value === "number" && Number.isFinite(value)) counters[key] = value
+    else if (typeof value === "boolean") counters[key] = value
+    else if (key === "status" && allowedStatuses.has(value)) counters[key] = value
+    else if (key === "platform" && (value === "shopee" || value === "lazada")) counters[key] = value
+  }
+  console.info("[CRON]", JSON.stringify({ event, counters }))
+}
 
 function localJsonRequest(path, body = {}) {
   return new Request(`https://worker.local${path}`, {
@@ -93,7 +108,7 @@ async function runReviewCoverageJobs(event, env) {
           subrequest_budget: 18,
           coverage_interval_hours: 6
         }).catch(error => ({ status: 'error', error: error.message || String(error), fetched: 0, saved: 0 }))
-    console.log(`[CRON] Review sync ${platform}/${reviewShopName || 'unknown'}: status=${reviewSync.status}, fetched=${reviewSync.fetched || 0}, saved=${reviewSync.saved || 0}, warnings=${reviewSync.warnings?.length || 0}`)
+    logCronProgress('review_sync', { platform, status: reviewSync.status, fetched: reviewSync.fetched, saved: reviewSync.saved, warnings: reviewSync.warnings?.length })
   }
 }
 
@@ -112,7 +127,15 @@ async function listScheduledApiShops(env, platform, action) {
   return credentials.filter(shop => shopIdentityTerms(shop).some(term => enabledTerms.has(term)))
 }
 
-async function runRealtimeMarketplaceJobs(event, env) {
+// Night hour-gate (Step 2): 22:00-06:00 VN = 15:00-23:00 UTC.
+// The 5-minute tick calls this function only every 15 minutes at
+// night; inside, promotion/video/ads sections are night-skipped
+// and daytime queues are staggered (promotion %15, video %10).
+// The status-sync window is 3 days by day; night %15 ticks keep
+// 30 days because no warehouse step performs an order-status deep
+// scan (verified: warehouse does ads 30d, returns, reverse, top
+// picks, discounts, analytics rebuild - no syncApiOrderStatuses).
+async function runRealtimeMarketplaceJobs(event, env, minute, isNightWindow = false) {
   const scheduledTime = Number(event.scheduledTime || Date.now())
   const realtimePlatforms = ['shopee', 'lazada']
   const reviewSlot = Math.floor(scheduledTime / (30 * 60 * 1000))
@@ -130,24 +153,25 @@ async function runRealtimeMarketplaceJobs(event, env) {
       fetch_tracking: platform === 'shopee' ? '0' : '',
       fetch_trace: platform === 'lazada' ? '0' : '',
       trace_budget: platform === 'lazada' ? 0 : undefined,
+      use_watermark: true,
       suppress_push: true,
       statuses: 'PENDING,READY_TO_SHIP,PROCESSED,SHIPPED,COMPLETED,CANCELLED,IN_CANCEL'
     })
-    console.log(`[CRON] API order pull ${platform}/${shopName}: fetched=${imported.fetched}, imported=${imported.imported_orders}, status=${imported.status}`)
+    logCronProgress('api_order_pull', { platform, fetched: imported.fetched, imported: imported.imported_orders, status: imported.status })
 
     const synced = await syncApiOrderStatuses(env, {
       platform,
       shop: shopName,
       limit: platform === 'lazada' ? 2 : 10,
       offset: 0,
-      days: 30,
+      days: isNightWindow ? 30 : 3,
       fetch_fees: '0',
       fetch_tracking: platform === 'shopee' ? '1' : '',
       fetch_tracking_timeline: platform === 'shopee' ? '0' : '',
       fetch_trace: platform === 'lazada' ? '0' : '',
       suppress_push: true
     })
-    console.log(`[CRON] API status sync ${platform}/${shopName}: checked=${synced.checked}, updated=${synced.updated}, status=${synced.status}`)
+    logCronProgress('api_status_sync', { platform, checked: synced.checked, updated: synced.updated, status: synced.status })
   }
 
   // Inventory/product sync is hourly per platform: Shopee at :05, Lazada at :35.
@@ -166,7 +190,7 @@ async function runRealtimeMarketplaceJobs(event, env) {
         limit: 30,
         suppress_push: true
       })
-      console.log(`[CRON] API inventory sync ${inventoryPlatform}/${shopName}: fetched=${inventory.fetched_products}, synced=${inventory.synced_products}, status=${inventory.status}`)
+      logCronProgress('api_inventory_sync', { platform: inventoryPlatform, fetched: inventory.fetched_products, synced: inventory.synced_products, status: inventory.status })
     }
   }
 
@@ -184,12 +208,14 @@ async function runRealtimeMarketplaceJobs(event, env) {
     }), env, {})
       .then(res => res.json())
       .catch(error => ({ error: error.message || String(error) }))
-    console.log(`[CRON] Auto label retry ${platform}: eligible=${labels.eligible || 0}, downloaded=${labels.downloaded || 0}, manual=${labels.manual_required || 0}, errors=${labels.errors || 0}`)
+    logCronProgress('auto_label_retry', { platform, eligible: labels.eligible, downloaded: labels.downloaded, manual: labels.manual_required, errors: labels.errors })
   }
-  console.log('[CRON] Skipped no-API Chrome fallback in Worker cron; Radar/local scheduler owns browser jobs.')
+  logCronProgress('browser_fallback_skipped')
 
   // ADS snapshots are hourly per platform: Shopee at :20, Lazada at :50.
-  if (minute === 20 || minute === 50) {
+  // Night-skipped (Step 2); unreachable at night via the tick gate,
+  // guarded here as well for any direct caller.
+  if (!isNightWindow && (minute === 20 || minute === 50)) {
     const adsPlatform = minute === 20 ? 'shopee' : 'lazada'
     const adsToday = new Date(Date.now() + 7 * 60 * 60 * 1000).toISOString().slice(0, 10)
     const ads = await syncAdsCampaignSnapshots(env, {
@@ -201,7 +227,7 @@ async function runRealtimeMarketplaceJobs(event, env) {
       limit: 80,
       shopLimit: 20
     })
-    console.log(`[CRON] ADS hourly snapshot ${adsPlatform}/${adsToday}: fetched=${ads.fetched_campaigns}, saved=${ads.saved}, warnings=${ads.warnings?.length || 0}`)
+    logCronProgress('ads_hourly_snapshot', { platform: adsPlatform, fetched: ads.fetched_campaigns, saved: ads.saved, warnings: ads.warnings?.length })
   }
   const promotionTasks = [
     'shopee_vouchers',
@@ -214,18 +240,23 @@ async function runRealtimeMarketplaceJobs(event, env) {
   ]
   const promotionTask = promotionTasks[Math.floor(minute / 5) % promotionTasks.length]
   const promotionPlatform = promotionTask.startsWith('lazada') ? 'lazada' : 'shopee'
-  const promotionShops = await getApiShops(env, promotionPlatform)
-  const promotionShop = promotionShops.length
-    ? promotionShops[Math.floor(minute / 5) % promotionShops.length].shop_name
-    : ''
-  if (promotionShop) {
-    const promo = await runPromotionDeepCacheBatch(env, {
-      task: promotionTask,
-      shop: promotionShop,
-      max_jobs: 1,
-      shop_limit: 1
-    })
-    console.log(`[CRON] Promotion ${promotionTask}/${promotionShop}: jobs=${promo.selected_jobs}, available=${promo.available_jobs}`)
+  // Daytime stagger (Step 2): promotion cache only every 15 minutes;
+  // never at night. The gate sits before the shops read so a
+  // skipped tick costs no D1 read at all.
+  if (!isNightWindow && minute % 15 === 0) {
+    const promotionShops = await getApiShops(env, promotionPlatform)
+    const promotionShop = promotionShops.length
+      ? promotionShops[Math.floor(minute / 5) % promotionShops.length].shop_name
+      : ''
+    if (promotionShop) {
+      const promo = await runPromotionDeepCacheBatch(env, {
+        task: promotionTask,
+        shop: promotionShop,
+        max_jobs: 1,
+        shop_limit: 1
+      })
+      logCronProgress('promotion_cache', { platform: promotionPlatform, jobs: promo.selected_jobs, available: promo.available_jobs })
+    }
   }
 
   const pushQueue = await runMarketplacePushSyncQueueBatch(env, {}, {
@@ -233,23 +264,31 @@ async function runRealtimeMarketplaceJobs(event, env) {
     include_failed: false
   })
   if (pushQueue.selected_jobs) {
-    console.log(`[CRON] Push queue incremental: jobs=${pushQueue.selected_jobs}, done=${pushQueue.done}, failed=${pushQueue.failed}`)
+    logCronProgress('push_queue', { jobs: pushQueue.selected_jobs, done: pushQueue.done, failed: pushQueue.failed })
   }
 
-  const videoQueue = await runVideoUploadQueueBatch(env, {
-    max_jobs: 1
-  })
-  if (videoQueue.selected_jobs) {
-    console.log(`[CRON] Video upload queue: jobs=${videoQueue.selected_jobs}, done=${videoQueue.done}, failed=${videoQueue.failed}`)
+  // Daytime stagger (Step 2): video upload queue only every 10
+  // minutes; never at night.
+  if (!isNightWindow && minute % 10 === 0) {
+    const videoQueue = await runVideoUploadQueueBatch(env, {
+      max_jobs: 1
+    })
+    if (videoQueue.selected_jobs) {
+      logCronProgress('video_upload_queue', { jobs: videoQueue.selected_jobs, done: videoQueue.done, failed: videoQueue.failed })
+    }
   }
 }
 
-async function runDailyWarehouseJobs(env, scheduledAt) {
-  const ads = await syncAdsCampaignSnapshots(env, {
-    days: 30,
-    limit: 150
-  })
-  console.log(`[CRON] ADS 30-day snapshot: fetched=${ads.fetched_campaigns}, saved=${ads.saved}, warnings=${ads.warnings?.length || 0}`)
+async function runDailyWarehouseJobs(env, scheduledAt, defer = new Set()) {
+  // Option B: ads snapshots are nonessential and deferred while quota
+  // telemetry is UNKNOWN; returns/reverse (finance) always run.
+  if (!defer.has('ads_snapshot')) {
+    const ads = await syncAdsCampaignSnapshots(env, {
+      days: 30,
+      limit: 150
+    })
+    logCronProgress('ads_30day_snapshot', { fetched: ads.fetched_campaigns, saved: ads.saved, warnings: ads.warnings?.length })
+  }
 
   const returns = await syncShopeeReturns(env, {
     hours: 24,
@@ -257,61 +296,92 @@ async function runDailyWarehouseJobs(env, scheduledAt) {
     max_pages: 10,
     include_detail: true
   })
-  console.log(`[CRON] Returns Shopee 24h: fetched=${returns.fetched_returns}, saved=${returns.saved}, closed=${returns.closed_returns}, refund=${returns.refund_amount}`)
+  logCronProgress('shopee_returns_24h', { fetched: returns.fetched_returns, saved: returns.saved, closed: returns.closed_returns, refund: returns.refund_amount })
 
   const lazadaReverse = await syncLazadaReverseOrders(env, {
     days: 30,
     page_size: 80,
     max_pages: 4
   })
-  console.log(`[CRON] Reverse Lazada 30-day sync: fetched=${lazadaReverse.fetched_returns}, ledger=${lazadaReverse.ledger_saved}, warnings=${lazadaReverse.warnings?.length || 0}`)
+  logCronProgress('lazada_reverse_30day', { fetched: lazadaReverse.fetched_returns, saved: lazadaReverse.ledger_saved, warnings: lazadaReverse.warnings?.length })
 
-  const topPicks = await syncShopeeTopPicks(env, {
-    shopLimit: 100
-  })
-  console.log(`[CRON] TopPicks Shopee: collections=${topPicks.total_collections}, active=${topPicks.active_collections}, saved=${topPicks.saved_collections}`)
+  if (!defer.has('top_picks')) {
+    const topPicks = await syncShopeeTopPicks(env, {
+      shopLimit: 100
+    })
+    logCronProgress('shopee_top_picks', { collections: topPicks.total_collections, active: topPicks.active_collections, saved: topPicks.saved_collections })
+  }
 
-  const discounts = await syncShopeeDiscounts(env, {
-    discount_status: 'ongoing',
-    include_detail: 1,
-    shopLimit: 100
-  })
-  console.log(`[CRON] Discount Shopee: discounts=${discounts.total_discounts}, items=${discounts.total_items}, saved=${discounts.saved_discounts}`)
+  if (!defer.has('discounts')) {
+    const discounts = await syncShopeeDiscounts(env, {
+      discount_status: 'ongoing',
+      include_detail: 1,
+      shopLimit: 100
+    })
+    logCronProgress('shopee_discounts', { discounts: discounts.total_discounts, items: discounts.total_items, saved: discounts.saved_discounts })
+  }
 
-  const analytics = await rebuildOrderAnalytics(env, {
-    days: 30,
-    sync_payment: false,
-    income_statuses: ['1', '2'],
-    page_size: 30,
-    shopLimit: 100
-  })
-  console.log(`[CRON] Order analytics 30-day rebuild: orders=${analytics.orders}, saved=${analytics.saved}, payment=${analytics.payment_sync?.saved || 0}`)
+  if (!defer.has('analytics_rebuild')) {
+    // Explicit Bangkok window (same semantics as defaultRange(30)): the
+    // rebuild core does not translate `days` into from/to itself, and the
+    // ads loader binds options.from/options.to directly. Base time is the
+    // scheduledAt Date passed by the caller (a previous revision read
+    // event.scheduledTime here, which is not in scope in this function).
+    const analyticsBaseMs = (scheduledAt instanceof Date ? scheduledAt.getTime() : Number(scheduledAt)) || Date.now()
+    const analyticsTo = new Date(analyticsBaseMs + 7 * 60 * 60 * 1000).toISOString().slice(0, 10)
+    const analyticsFrom = new Date(analyticsBaseMs + 7 * 60 * 60 * 1000 - 29 * 86400 * 1000).toISOString().slice(0, 10)
+    const analytics = await rebuildOrderAnalytics(env, {
+      days: 30,
+      from: analyticsFrom,
+      to: analyticsTo,
+      sync_payment: false,
+      income_statuses: ['1', '2'],
+      page_size: 30,
+      shopLimit: 100
+    })
+    logCronProgress('order_analytics_30day', { orders: analytics.orders, saved: analytics.saved, payment: analytics.payment_sync?.saved })
+  }
 
   const packingVideoRetention = await runPackingVideoRetentionMaintenance(env, { now: scheduledAt })
-  console.log(`[CRON] Packing video retention: status=${packingVideoRetention.status}, rows_deleted=${packingVideoRetention.rows_deleted || 0}, storage_deleted=${packingVideoRetention.storage_objects_deleted || 0}, batches=${packingVideoRetention.batches || 0}`)
+  logCronProgress('packing_video_retention', { rows_deleted: packingVideoRetention.rows_deleted, storage_deleted: packingVideoRetention.storage_objects_deleted, batches: packingVideoRetention.batches, status: packingVideoRetention.status })
 
   const r2Retention = await runR2RetentionMaintenance(env, { now: scheduledAt })
-  console.log(`[CRON] R2 retention: status=${r2Retention.status}, full_db_deleted=${r2Retention.full_db?.objects_deleted || 0}, archive_deleted=${r2Retention.archives?.objects_deleted || 0}, archive_metadata_deleted=${r2Retention.archives?.metadata_rows_deleted || 0}, lightweight_backup_deleted=${r2Retention.lightweight_backups?.objects_deleted || 0}`)
+  logCronProgress('r2_retention', { full_db_deleted: r2Retention.full_db?.objects_deleted, archive_deleted: r2Retention.archives?.objects_deleted, archive_metadata_deleted: r2Retention.archives?.metadata_rows_deleted, backup_deleted: r2Retention.lightweight_backups?.objects_deleted, status: r2Retention.status })
 
   const r2Usage = await buildR2UsageReport(env)
   const heaviestGroup = [...(r2Usage.groups || []), r2Usage.untracked_other || {}]
     .sort((left, right) => (Number(right.total_bytes || 0) || 0) - (Number(left.total_bytes || 0) || 0))[0]
-  console.log(`[CRON] R2 usage: status=${r2Usage.status}, total_bytes=${r2Usage.total?.total_bytes || 0}, total_objects=${r2Usage.total?.object_count || 0}, heaviest_group=${heaviestGroup?.key || 'none'}, heaviest_bytes=${heaviestGroup?.total_bytes || 0}`)
+  logCronProgress('r2_usage', { total_bytes: r2Usage.total?.total_bytes, total_objects: r2Usage.total?.object_count, heaviest_bytes: heaviestGroup?.total_bytes, status: r2Usage.status })
 }
 
 export async function runWorkerScheduledJobs(event, env, ctx) {
   void ctx
   try {
+    const quotaStatus = await resolveQuotaStatus(env)
+    if (quotaStatus.level === 'EXCEEDED') {
+      logCronProgress('quota_exceeded_skip_all', { level: 'EXCEEDED', reset_seconds: quotaStatus.secondsUntilReset })
+      return
+    }
+    // Graduated deferral (Step 1 + Step 2): UNKNOWN, THROTTLE (>=80%)
+    // or SHED (>=90%) telemetry defers nonessential cron groups only;
+    // orders, token refresh, returns, retention and backups run. The
+    // log records the real level, never a hardcoded label.
+    const deferral = resolveCronDeferral(quotaStatus)
+    const deferNonessential = new Set(deferral.deferred)
+    if (deferNonessential.size) {
+      logCronProgress('quota_defer_nonessential', { level: quotaStatus.level, groups: deferNonessential.size })
+    }
+
     const scheduledAt = new Date(event.scheduledTime || Date.now())
     if (event.cron === '17 1 * * *') {
       const retention = await runD1RetentionMaintenance(env, { now: scheduledAt })
-      console.log(`[CRON] D1 retention first: status=${retention.status}, archives=${retention.archive_objects || 0}, order_audit_deleted=${retention.order_workflow_audit?.rows_deleted || 0}, webhook_deleted=${retention.webhook?.rows_deleted || 0}, ads_compacted=${retention.ads_snapshots?.rows_compacted || 0}, bytes_freed=${retention.approx_bytes_freed || 0}`)
+      logCronProgress('d1_retention', { archives: retention.archive_objects, audit_deleted: retention.order_workflow_audit?.rows_deleted, webhook_deleted: retention.webhook?.rows_deleted, ads_compacted: retention.ads_snapshots?.rows_compacted, bytes_freed: retention.approx_bytes_freed, dedupe_deleted: retention.order_push_dedupe?.rows_deleted, status: retention.status })
 
       const backup = await runLightweightBackup(env, {
         now: scheduledAt,
         source: 'worker_cron'
       })
-      console.log(`[CRON] Lightweight backup: status=${backup.status}, key=${backup.key || ''}, bytes=${backup.bytes_written || 0}, replaced=${backup.replaced_existing ? 1 : 0}`)
+      logCronProgress('lightweight_backup', { status: backup.status, bytes: backup.bytes_written, replaced: backup.replaced_existing })
     }
 
     // NEO: Lỗi refresh token không được chặn cron ADS và các job độc lập phía sau.
@@ -319,20 +389,22 @@ export async function runWorkerScheduledJobs(event, env, ctx) {
       'Shopee token auto-refresh',
       () => autoRefreshShopeeTokens(env)
     )
-    console.log(`[CRON] Shopee token auto-refresh: status=${tokenRefresh.ok ? 'ok' : 'error'}, refreshed=${tokenRefresh.value || 0}`)
+    logCronProgress('shopee_token_refresh', { status: tokenRefresh.ok ? 'ok' : 'error', refreshed: tokenRefresh.value })
 
-    if (event.cron === '23 * * * *') {
+    if (event.cron === '23 * * * *' && !deferNonessential.has('ads_automation')) {
       const adsAutomation = await runAdsAutomationCron(env)
-      console.log(`[CRON] ADS automation: shops=${adsAutomation.shops_processed}, evaluated=${adsAutomation.campaigns_evaluated}, executed=${adsAutomation.actions_executed}, skipped=${adsAutomation.actions_skipped}, errors=${adsAutomation.errors}`)
+      logCronProgress('ads_automation', { shops_processed: adsAutomation.shops_processed, evaluated: adsAutomation.campaigns_evaluated, executed: adsAutomation.actions_executed, skipped: adsAutomation.actions_skipped, errors: adsAutomation.errors })
     }
 
     if (event.cron === '*/5 * * * *') {
       const minute = scheduledAt.getUTCMinutes()
-      if (minute % 30 === 0) await runReviewCoverageJobs(event, env)
-      await runRealtimeMarketplaceJobs(event, env)
+      const utcHour = scheduledAt.getUTCHours()
+      const isNightWindow = utcHour >= 15 && utcHour < 23
+      if (!isNightWindow && minute % 30 === 0 && !deferNonessential.has('review_coverage')) await runReviewCoverageJobs(event, env)
+      if (!isNightWindow || minute % 15 === 0) await runRealtimeMarketplaceJobs(event, env, minute, isNightWindow)
     }
     if (event.cron === '17 1 * * *') {
-      await runDailyWarehouseJobs(env, scheduledAt)
+      await runDailyWarehouseJobs(env, scheduledAt, deferNonessential)
     }
   } catch (error) {
     console.error('[CRON] Scheduled worker job failed:', error)

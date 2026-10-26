@@ -83,7 +83,6 @@
       </div>
       <div class="rp-card__head-actions" id="bulkBar" style="display:none">
         <span id="selectedCount" class="rp-muted"></span>
-        <button type="button" class="rp-btn" onclick="bulkDownload()">Tải đã chọn</button>
         <button type="button" class="rp-btn rp-btn--danger" onclick="bulkDelete()">Xóa đã chọn</button>
       </div>
     </div>
@@ -147,7 +146,7 @@
   <!-- ── BOT COMMAND ──────────────────────────────────────── -->
   <details class="rp-collapsible" id="botPanel">
     <summary>
-      <span>Tạo lệnh cho bot tải báo cáo</span>
+      <span>Tạo lệnh cho bot tải báo cáo (Đã chuyển S2A)</span>
       <small id="botWorkerBadge" class="rp-badge rp-badge--pending">Đang kiểm tra</small>
     </summary>
     <div class="rp-collapsible__body">
@@ -239,7 +238,7 @@
       <div id="botPlatformHelp" class="rp-note" style="display:none"></div>
 
       <div class="rp-actions">
-        <button class="rp-btn rp-btn--warning" id="btnCreateJob" onclick="createAutomationJob()">Tạo lệnh cho bot</button>
+        <div class="rp-note" style="display:block;margin-bottom:12px;background:#fef3c7;color:#92400e;padding:10px 14px;border-radius:6px;border:1px solid #fde68a;"><strong>Thông báo chuyển giao:</strong> Nghiệp vụ tải báo cáo sàn đã chuyển sang dự án S2A. ShopHuyVan duy trì quản lý đơn hàng, kho và vận hành.</div><button class="rp-btn rp-btn--warning" id="btnCreateJob" disabled style="opacity:0.5;cursor:not-allowed;" title="Đã chuyển sang dự án S2A">Đã chuyển sang S2A</button>
       </div>
       <div id="botStatusLog" class="rp-status-log"></div>
 
@@ -262,8 +261,8 @@
   <!-- ── TẢI TRỰC TIẾP TỪ SÀN ──────────────────────────────── -->
   <details class="rp-collapsible" id="apiPanel">
     <summary>
-      <span>Tải trực tiếp từ sàn</span>
-      <small>Chỉ shop đã kết nối sàn</small>
+      <span>Tải trực tiếp từ sàn (Đã chuyển S2A)</span>
+      <small>Đã ngừng nhận lệnh</small>
     </summary>
     <div class="rp-collapsible__body">
       <div class="rp-pills" aria-label="Chọn sàn tải trực tiếp">
@@ -319,7 +318,7 @@
       </div>
 
       <div class="rp-actions">
-        <button class="rp-btn rp-btn--primary" id="btnCreateApiReport" onclick="createApiReport()">Tải trực tiếp từ sàn</button>
+        <div class="rp-note" style="display:block;margin-bottom:12px;background:#fef3c7;color:#92400e;padding:10px 14px;border-radius:6px;border:1px solid #fde68a;"><strong>Thông báo chuyển giao:</strong> Tải báo cáo qua API sàn đã chuyển sang dự án S2A.</div><button class="rp-btn rp-btn--primary" id="btnCreateApiReport" disabled style="opacity:0.5;cursor:not-allowed;" title="Đã chuyển sang dự án S2A">Đã chuyển sang S2A</button>
       </div>
       <div id="apiStatusLog" class="rp-status-log"></div>
     </div>
@@ -382,7 +381,6 @@
 
       <div class="rp-actions">
         <button class="rp-btn rp-btn--primary" id="btnPreviewDataLane" onclick="reportDataPreview()">Xem dữ liệu</button>
-        <button class="rp-btn" id="btnDownloadDataLane" onclick="reportDataDownloadCsv()">Tải CSV</button>
       </div>
       <div id="dataLaneStatus" class="rp-status-log">Chưa xem dữ liệu.</div>
 

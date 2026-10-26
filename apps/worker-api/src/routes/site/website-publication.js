@@ -16,6 +16,8 @@ import {
   confirmWebsiteRootMerge,
   previewWebsiteRootMerge
 } from '../../core/products/website-publication/root-merge-core.js'
+import { ensureWebsitePublicationTables } from '../../core/products/website-publication/schema.js'
+import { configureWebsiteSource, readWebsiteSourceConfiguration, listWebsiteSourceOptions } from '../../core/products/website-publication/website-source-config.js'
 import {
   getWebsitePublicationCatalogMode,
   setWebsitePublicationCatalogMode,
@@ -55,21 +57,27 @@ function errorStatus(code) {
 
 function errorMessage(code) {
   return {
+    WEBSITE_SOURCE_CONFIGURATION_REQUIRED: 'Chưa thiết lập kênh website và tài khoản bán hàng làm nguồn.',
+    WEBSITE_SOURCE_CONFIGURATION_INVALID: 'Cấu hình nguồn website không hợp lệ.',
+    WEBSITE_SOURCE_ACCOUNT_MISMATCH: 'Tài khoản nguồn không khớp nhà cung cấp.',
+    WEBSITE_SOURCE_ACCOUNT_UNVERIFIED: 'Chưa xác minh được tài khoản nguồn với dữ liệu nhập.',
+    WEBSITE_SOURCE_SCOPE_MISMATCH: 'Tài khoản nguồn yêu cầu không khớp cấu hình website.',
+    WEBSITE_SOURCE_EXISTING_LINKS_CONFLICT: 'Sản phẩm website đang liên kết với một nguồn khác. Cần chuyển liên kết sản phẩm trước khi đổi tài khoản nguồn.',
     WEBSITE_PROFILE_VERSION_REQUIRED: 'Dữ liệu vừa thay đổi. Vui lòng tải lại sản phẩm rồi thử lại.',
     WEBSITE_PROFILE_VERSION_CONFLICT: 'Nội dung đã được cập nhật ở nơi khác. Màn hình sẽ tải lại bản mới nhất.',
     WEBSITE_PROFILE_NOT_FOUND: 'Chưa có cấu hình website cho sản phẩm này.',
     WEBSITE_PROFILE_STATUS_INVALID: 'Trạng thái đăng website không hợp lệ.',
     WEBSITE_PROFILE_CHANGES_REQUIRED: 'Chưa có nội dung nào cần lưu.',
     WEBSITE_PROFILE_SLUG_DUPLICATE: 'Đường dẫn website này đang được một sản phẩm khác sử dụng.',
-    WEBSITE_SOURCE_NOT_FOUND: 'Không tìm thấy bài Shopee đã chọn.',
-    WEBSITE_SOURCE_ALREADY_LINKED: 'Bài Shopee này đã liên kết với một sản phẩm gốc khác.',
-    WEBSITE_SOURCE_REQUIRED: 'Vui lòng chọn bài Shopee cần dùng làm nguồn.',
+    WEBSITE_SOURCE_NOT_FOUND: 'Không tìm thấy bài nguồn của tài khoản đã chọn.',
+    WEBSITE_SOURCE_ALREADY_LINKED: 'Bài nguồn này đã liên kết với một sản phẩm gốc khác.',
+    WEBSITE_SOURCE_REQUIRED: 'Vui lòng chọn bài nguồn cần dùng cho website.',
     WEBSITE_PROFILE_IMAGES_INVALID: 'Danh sách ảnh website không hợp lệ.',
     WEBSITE_PROFILE_IMAGE_URL_INVALID: 'Có đường dẫn ảnh không hợp lệ.',
     WEBSITE_PROFILE_IMAGES_LIMIT: 'Mỗi sản phẩm dùng tối đa 40 ảnh website.',
     WEBSITE_CATALOG_MODE_INVALID: 'Chế độ dữ liệu website không hợp lệ.',
-    WEBSITE_ROOT_MERGE_SOURCE_NOT_FOUND: 'Không tìm thấy bài Shopee cần gộp.',
-    WEBSITE_ROOT_MERGE_SOURCE_INVALID: 'Chỉ bài Shopee của shop chihuy1984 mới được dùng để gộp sản phẩm website.',
+    WEBSITE_ROOT_MERGE_SOURCE_NOT_FOUND: 'Không tìm thấy bài nguồn cần gộp.',
+    WEBSITE_ROOT_MERGE_SOURCE_INVALID: 'Chỉ bài nguồn của tài khoản đang cấu hình cho website mới được gộp.',
     WEBSITE_ROOT_MERGE_NOT_REQUIRED: 'Bài Shopee này đã thuộc đúng một sản phẩm gốc, không cần gộp.',
     WEBSITE_ROOT_MERGE_PROFILE_CONFLICT: 'Có từ hai sản phẩm đã được sửa nội dung website riêng. Vui lòng chọn và xử lý nội dung trước khi gộp.',
     WEBSITE_ROOT_MERGE_PREVIEW_STALE: 'Dữ liệu kho vừa thay đổi. Vui lòng xem trước lại rồi mới xác nhận gộp.',
@@ -109,13 +117,33 @@ export async function handleWebsitePublicationAdmin(request, env, cors, getAdmin
     }), cors)
   }
 
+  if (path === '/api/site-admin/website-products/source-config' && request.method === 'GET') {
+    const auth = await requirePermission(request, env, cors, getAdminUserFromRequest, 'site_content.read')
+    if (auth.response) return auth.response
+    return execute(async () => ({ ok: true, ...await readWebsiteSourceConfiguration(env) }), cors)
+  }
+
+  if (path === '/api/site-admin/website-products/source-options' && request.method === 'GET') {
+    const auth = await requirePermission(request, env, cors, getAdminUserFromRequest, 'site_content.read')
+    if (auth.response) return auth.response
+    return execute(async () => ({ ok: true, ...await listWebsiteSourceOptions(env) }), cors)
+  }
+
+  if (path === '/api/site-admin/website-products/source-config' && request.method === 'PUT') {
+    const auth = await requirePermission(request, env, cors, getAdminUserFromRequest, 'site_content.write')
+    if (auth.response) return auth.response
+    const body = await request.json().catch(() => ({}))
+    return execute(async () => {
+      await ensureWebsitePublicationTables(env)
+      return configureWebsiteSource(env, body, auth.user)
+    }, cors)
+  }
+
   if (path === '/api/site-admin/website-products/bootstrap' && request.method === 'POST') {
     const auth = await requirePermission(request, env, cors, getAdminUserFromRequest, 'site_content.write')
     if (auth.response) return auth.response
     const body = await request.json().catch(() => ({}))
-    return execute(() => bootstrapWebsitePublicationCore(env, {
-      shop: body.shop || 'chihuy1984'
-    }, auth.user), cors)
+    return execute(() => bootstrapWebsitePublicationCore(env, body, auth.user), cors)
   }
 
   if (path === '/api/site-admin/website-products/conflicts' && request.method === 'GET') {
@@ -142,7 +170,7 @@ export async function handleWebsitePublicationAdmin(request, env, cors, getAdmin
     return execute(async () => ({
       ok: true,
       sources: await searchWebsiteSourceListings(env, {
-        shop: url.searchParams.get('shop') || 'chihuy1984',
+        shop: url.searchParams.get('shop'),
         q: url.searchParams.get('q'),
         limit: url.searchParams.get('limit')
       })

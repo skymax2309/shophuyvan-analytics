@@ -1,4 +1,5 @@
 import { ensureWebsitePublicationTables } from './schema.js'
+import { resolveWebsiteSource } from './website-source-config.js'
 import { resolveInheritedValue, resolveWebsiteProductState, websiteStateIsPublic } from './profile-core.js'
 import { computeRootInventory, warehouseSkuKey } from './root-planner.js'
 import { slugifyWebsiteProduct } from './root-core.js'
@@ -94,8 +95,8 @@ export function composeWebsitePublicationRecord(input = {}) {
       is_combo: Number(member.is_combo || 0) === 1
     }))
   const warnings = []
-  if (state === 'pending_link') warnings.push('Chưa liên kết bài nguồn của shop chihuy1984.')
-  if (state === 'source_stale') warnings.push('Bài nguồn Shopee không còn ở trạng thái đang bán; nội dung gần nhất vẫn được giữ.')
+  if (state === 'pending_link') warnings.push('Chưa liên kết bài nguồn được cấu hình cho website.')
+  if (state === 'source_stale') warnings.push('Bài nguồn không còn ở trạng thái đang bán; nội dung gần nhất vẫn được giữ.')
   if (state === 'duplicate_suspected') warnings.push('Nguồn đang khớp với nhiều sản phẩm gốc; cần xác nhận trước khi đăng.')
   if (state === 'out_of_stock') warnings.push('Nhà Kho hiện không còn tồn khả dụng nên website tự ẩn sản phẩm.')
   return {
@@ -290,7 +291,8 @@ export async function getWebsitePublicationProduct(env, rootId) {
 
 export async function searchWebsiteSourceListings(env, options = {}) {
   await ensureWebsitePublicationTables(env)
-  const shop = cleanText(options.shop || 'chihuy1984')
+  const selected = await resolveWebsiteSource(env, options)
+  const shop = selected.listing_shop_key
   const query = cleanText(options.q || options.query)
   const like = `%${query.toLowerCase()}%`
   const limit = Math.min(Math.max(Number(options.limit || 30) || 30, 1), 80)
@@ -301,16 +303,16 @@ export async function searchWebsiteSourceListings(env, options = {}) {
            link.candidate_root_ids_json, link.matched_skus_json
     FROM marketplace_product_knowledge knowledge
     LEFT JOIN website_product_source_links link
-      ON link.platform = 'shopee'
+      ON LOWER(link.platform) = ?
      AND LOWER(link.shop) = LOWER(knowledge.shop)
      AND link.platform_item_id = knowledge.platform_item_id
-    WHERE LOWER(COALESCE(knowledge.platform, '')) = 'shopee'
+    WHERE LOWER(COALESCE(knowledge.platform, '')) = ?
       AND LOWER(COALESCE(knowledge.shop, '')) = LOWER(?)
       AND (? = '' OR LOWER(COALESCE(knowledge.product_name, '')) LIKE ? OR LOWER(COALESCE(knowledge.item_sku, '')) LIKE ? OR LOWER(COALESCE(knowledge.variations, '')) LIKE ? OR knowledge.platform_item_id LIKE ?)
     ORDER BY CASE WHEN UPPER(COALESCE(knowledge.item_status, 'NORMAL')) = 'NORMAL' THEN 0 ELSE 1 END,
              datetime(COALESCE(NULLIF(knowledge.last_seen_at, ''), knowledge.updated_at)) DESC
     LIMIT ?
-  `).bind(shop, query, like, like, like, like, limit).all()
+  `).bind(selected.provider_id, selected.provider_id, shop, query, like, like, like, like, limit).all()
   return (results || []).map(row => ({
     ...row,
     images: parseArray(row.images),

@@ -7,7 +7,10 @@
     bootstrapConflicts: [],
     categories: null,
     indexLoaded: false,
-    bootstrapRunning: false
+    bootstrapRunning: false,
+    pendingSku: '',
+    sourceOptions: [],
+    sourceSaving: false
   }
 
   function cleanText(value) {
@@ -121,6 +124,14 @@
     drawer.setNotice('', 'info')
     drawer.setLoading()
     try {
+      const config = await window.WebsitePublicationApi.sourceConfig()
+      if (!config.configured) {
+        const sourceChoices = await window.WebsitePublicationApi.sourceOptions()
+        state.pendingSku = sku
+        state.sourceOptions = Array.isArray(sourceChoices.options) ? sourceChoices.options : []
+        drawer.renderSourceSetup(sourceChoices)
+        return
+      }
       const bootstrap = await bootstrapIfNeeded(sku)
       if (!bootstrap.ready && bootstrap.conflict) {
         drawer.renderConflicts(state.bootstrapConflicts, sku)
@@ -172,7 +183,7 @@
       updateProductState(data.product)
       drawer.render(data.product, await categories())
       if (typeof window.renderSkuTables === 'function') window.renderSkuTables()
-      drawer.setNotice('Đã lưu nội dung và trạng thái cho shophuyvan.vn.', 'success')
+      drawer.setNotice('Đã lưu nội dung và trạng thái sản phẩm trên website.', 'success')
       if (typeof window.showToast === 'function') window.showToast('Đã lưu cấu hình website')
     } catch (error) {
       if (error.code === 'WEBSITE_PROFILE_VERSION_CONFLICT') {
@@ -189,16 +200,48 @@
     }
   }
 
+  async function saveSourceConfiguration() {
+    if (state.sourceSaving) return
+    const selected = cleanText(document.getElementById('websiteSourceAccountSelect')?.value)
+    if (!/^\d+$/.test(selected)) {
+      window.WebsitePublicationDrawer.setNotice('Vui lòng chọn tài khoản nguồn.', 'warning')
+      return
+    }
+    const option = state.sourceOptions[Number(selected)]
+    if (!option) return
+    if (option.can_configure === false) {
+      window.WebsitePublicationDrawer.setNotice('Tài khoản này cần chuyển liên kết sản phẩm website trước khi chọn làm nguồn.', 'warning')
+      return
+    }
+    const drawer = window.WebsitePublicationDrawer
+    drawer.setNotice('', 'info')
+    state.sourceSaving = true
+    try {
+      await window.WebsitePublicationApi.saveSourceConfig({
+        provider_id: option.provider_id, account_id: option.account_id, listing_shop_key: option.listing_shop_key
+      })
+      state.sourceOptions = []
+      const sku = state.pendingSku
+      state.pendingSku = ''
+      drawer.setNotice('Đã xác nhận tài khoản nguồn từ dữ liệu.', 'success')
+      if (sku) await window.openWebsitePublication(sku)
+    } catch (error) {
+      drawer.setNotice(error.message || 'Không thể lưu tài khoản nguồn.', 'error')
+    } finally {
+      state.sourceSaving = false
+    }
+  }
+
   async function searchSources() {
     state.mergePreview = null
     const query = cleanText(document.getElementById('websiteSourceSearch')?.value)
     const target = document.getElementById('websiteSourceResults')
-    if (target) target.innerHTML = '<div class="website-source-result-empty">Đang tìm bài Shopee...</div>'
+    if (target) target.innerHTML = '<div class="website-source-result-empty">Đang tìm bài nguồn...</div>'
     try {
       const data = await window.WebsitePublicationApi.sources(query)
       window.WebsitePublicationDrawer.renderSources(data.sources || [], state.current?.root_id || '')
     } catch (error) {
-      if (target) target.innerHTML = `<div class="website-source-result-empty">${escapeHtml(error.message || 'Không tìm được bài Shopee.')}</div>`
+      if (target) target.innerHTML = `<div class="website-source-result-empty">${escapeHtml(error.message || 'Không tìm được bài nguồn.')}</div>`
     }
   }
 
@@ -264,9 +307,9 @@
       updateProductState(data.product)
       drawer.render(data.product, await categories())
       if (typeof window.renderSkuTables === 'function') window.renderSkuTables()
-      drawer.setNotice('Đã chọn bài Shopee làm nguồn cho sản phẩm website.', 'success')
+      drawer.setNotice('Đã chọn bài nguồn cho sản phẩm website.', 'success')
     } catch (error) {
-      drawer.setNotice(error.message || 'Không liên kết được bài Shopee.', 'error')
+      drawer.setNotice(error.message || 'Không liên kết được bài nguồn.', 'error')
     } finally {
       drawer.setBusy(false)
     }
@@ -278,6 +321,7 @@
     if (action === 'website-close') window.WebsitePublicationDrawer.close()
     if (action === 'website-save') saveCurrent()
     if (action === 'website-source-search') searchSources()
+    if (action === 'website-source-config-confirm') saveSourceConfiguration()
     if (action === 'website-source-link') linkSource(event.target.closest('[data-item-id]')?.dataset.itemId)
     if (action === 'website-root-merge-preview') previewRootMerge(event.target.closest('[data-source-link-id]')?.dataset.sourceLinkId)
     if (action === 'website-root-merge-confirm') confirmRootMerge()

@@ -1,4 +1,5 @@
 import { ensureWebsitePublicationTables } from './schema.js'
+import { resolveWebsiteSource } from './website-source-config.js'
 import { slugifyWebsiteProduct } from './root-core.js'
 
 function cleanText(value) {
@@ -138,14 +139,16 @@ export async function updateWebsiteProductProfile(env, rootId, input = {}, actor
   return { ok: true, profile: await currentProfile(env, id) }
 }
 
-function manualSourceLinkId(shop, itemId) {
-  return `src_shopee_${shop}_${itemId}`.replace(/[^a-zA-Z0-9_-]+/g, '_').slice(0, 220)
+function manualSourceLinkId(platform, shop, itemId) {
+  return `src_${platform}_${shop}_${itemId}`.replace(/[^a-zA-Z0-9_-]+/g, '_').slice(0, 220)
 }
 
 export async function linkWebsiteProductSource(env, rootId, input = {}, actor = {}) {
   await ensureWebsitePublicationTables(env)
   const id = cleanText(rootId)
-  const shop = cleanText(input.shop || 'chihuy1984')
+  const selected = await resolveWebsiteSource(env, input)
+  const platform = selected.provider_id
+  const shop = selected.listing_shop_key
   const itemId = cleanText(input.platform_item_id || input.item_id)
   const expectedVersion = Number(input.expected_version ?? input.version)
   if (!id || !itemId) throw new Error('WEBSITE_SOURCE_REQUIRED')
@@ -158,24 +161,24 @@ export async function linkWebsiteProductSource(env, rootId, input = {}, actor = 
   const listing = await env.DB.prepare(`
     SELECT platform, shop, shop_id, platform_item_id, item_status, last_seen_at, updated_at
     FROM marketplace_product_knowledge
-    WHERE LOWER(COALESCE(platform, '')) = 'shopee'
+    WHERE LOWER(COALESCE(platform, '')) = ?
       AND LOWER(COALESCE(shop, '')) = LOWER(?)
       AND platform_item_id = ?
     LIMIT 1
-  `).bind(shop, itemId).first()
+  `).bind(platform, shop, itemId).first()
   if (!listing) throw new Error('WEBSITE_SOURCE_NOT_FOUND')
   const existing = await env.DB.prepare(`
     SELECT source_link_id, root_id, relationship_status
     FROM website_product_source_links
-    WHERE platform = 'shopee' AND shop = ? AND platform_item_id = ?
+    WHERE platform = ? AND shop = ? AND platform_item_id = ?
     LIMIT 1
-  `).bind(shop, itemId).first()
+  `).bind(platform, shop, itemId).first()
   if (existing?.root_id && existing.root_id !== id && existing.relationship_status === 'linked') {
     throw new Error('WEBSITE_SOURCE_ALREADY_LINKED')
   }
 
   const by = actorId(actor)
-  const sourceId = existing?.source_link_id || manualSourceLinkId(shop, itemId)
+  const sourceId = existing?.source_link_id || manualSourceLinkId(platform, shop, itemId)
   const results = await env.DB.batch([
     env.DB.prepare(`
       INSERT INTO website_product_source_links
@@ -183,7 +186,7 @@ export async function linkWebsiteProductSource(env, rootId, input = {}, actor = 
          relationship_status, source_listing_status, link_type,
          candidate_root_ids_json, matched_skus_json, last_seen_at,
          created_by, updated_by, created_at, updated_at)
-      SELECT ?, ?, 'shopee', ?, ?, ?, 'linked', ?, 'manual', '[]', '[]', ?, ?, ?,
+      SELECT ?, ?, ?, ?, ?, ?, 'linked', ?, 'manual', '[]', '[]', ?, ?, ?,
              datetime('now', '+7 hours'), datetime('now', '+7 hours')
       FROM website_product_profiles
       WHERE root_id = ? AND version = ?
@@ -198,6 +201,7 @@ export async function linkWebsiteProductSource(env, rootId, input = {}, actor = 
     `).bind(
       sourceId,
       id,
+      platform,
       shop,
       cleanText(listing.shop_id),
       itemId,

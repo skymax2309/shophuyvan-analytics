@@ -1,0 +1,46 @@
+
+      SELECT
+        COUNT(DISTINCT o.order_id) AS fee_scope_orders,
+        COUNT(DISTINCT CASE WHEN f.order_id IS NOT NULL THEN o.order_id END) AS fee_detail_orders,
+        SUM(CASE WHEN f.order_id IS NOT NULL THEN COALESCE(f.fee_commission, 0) ELSE COALESCE(o.fee_platform, 0) END) AS total_platform_fee,
+        SUM(CASE WHEN f.order_id IS NOT NULL THEN COALESCE(f.fee_payment, 0) ELSE COALESCE(o.fee_payment, 0) END) AS total_payment_fee,
+        SUM(CASE WHEN f.order_id IS NOT NULL THEN COALESCE(f.fee_service, 0) ELSE COALESCE(o.fee_service, 0) END) AS total_service_fee,
+        SUM(CASE WHEN f.order_id IS NOT NULL THEN COALESCE(f.fee_affiliate, 0) ELSE COALESCE(o.fee_affiliate, 0) END) AS total_affiliate_fee,
+        SUM(CASE WHEN f.order_id IS NOT NULL THEN COALESCE(f.fee_ads, 0) ELSE COALESCE(o.fee_ads, 0) END) AS total_ads_fee,
+        SUM(CASE WHEN f.order_id IS NOT NULL THEN COALESCE(f.fee_piship, 0) ELSE COALESCE(o.fee_piship, 0) END) AS total_piship_fee,
+        SUM(CASE WHEN f.order_id IS NOT NULL THEN COALESCE(f.fee_piship, 0) ELSE 0 END) AS total_piship_fee_api,
+        SUM(CASE WHEN f.order_id IS NULL THEN COALESCE(o.fee_piship, 0) ELSE 0 END) AS total_piship_fee_cost_setting,
+        SUM(CASE WHEN f.order_id IS NOT NULL THEN COALESCE(f.fee_handling, 0) ELSE 0 END) AS total_handling_fee,
+        SUM(CASE WHEN f.order_id IS NOT NULL THEN COALESCE(f.fee_shipping, 0) ELSE 0 END) AS total_shipping_fee,
+        SUM(CASE WHEN f.order_id IS NOT NULL THEN COALESCE(f.tax_vat, 0) ELSE 0 END) AS total_fee_tax_vat,
+        SUM(CASE WHEN f.order_id IS NOT NULL THEN COALESCE(f.tax_pit, 0) ELSE 0 END) AS total_fee_tax_pit,
+        SUM(CASE WHEN f.order_id IS NOT NULL THEN
+          COALESCE(NULLIF(f.total_fees, 0),
+            COALESCE(f.fee_commission, 0) + COALESCE(f.fee_payment, 0) + COALESCE(f.fee_service, 0) +
+            COALESCE(f.fee_affiliate, 0) + COALESCE(f.fee_ads, 0) + COALESCE(f.fee_piship, 0) +
+            COALESCE(f.fee_handling, 0) + COALESCE(f.fee_shipping, 0) + COALESCE(f.tax_vat, 0) +
+            COALESCE(f.tax_pit, 0)
+          )
+        ELSE 0 END) AS total_fee_from_details,
+        SUM(CASE WHEN f.order_id IS NULL THEN COALESCE(o.fee, 0) ELSE 0 END) AS total_fee_without_detail
+      FROM orders_v2 o
+      LEFT JOIN (
+        SELECT
+          LOWER(COALESCE(platform, '')) AS platform_key,
+          order_id,
+          SUM(COALESCE(fee_commission, 0)) AS fee_commission,
+          SUM(COALESCE(fee_payment, 0)) AS fee_payment,
+          SUM(COALESCE(fee_service, 0)) AS fee_service,
+          SUM(COALESCE(fee_affiliate, 0)) AS fee_affiliate,
+          SUM(COALESCE(fee_ads, 0)) AS fee_ads,
+          SUM(COALESCE(fee_piship, 0)) AS fee_piship,
+          SUM(COALESCE(fee_handling, 0)) AS fee_handling,
+          SUM(COALESCE(fee_shipping, 0)) AS fee_shipping,
+          SUM(COALESCE(tax_vat, 0)) AS tax_vat,
+          SUM(COALESCE(tax_pit, 0)) AS tax_pit,
+          SUM(COALESCE(total_fees, 0)) AS total_fees
+        FROM order_fee_details
+        GROUP BY LOWER(COALESCE(platform, '')), order_id
+      ) f ON f.platform_key = LOWER(COALESCE(o.platform, '')) AND f.order_id = o.order_id
+      ${whereAlias}
+    

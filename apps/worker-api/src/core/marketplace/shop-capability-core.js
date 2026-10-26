@@ -191,6 +191,7 @@ async function queryMarketplaceShopRows(env, options = {}) {
     : ''
   const { results } = await env.DB.prepare(`
     SELECT id, shop_name, user_name, platform, api_shop_id, api_user_id, api_partner_id, api_redirect_url,
+           api_partner_key_reset_on,
            video_partner_id, video_redirect_url, video_api_shop_id, video_api_user_id,
            video_auth_subject_type, video_token_expire_at, video_api_connected_at,
            video_api_refresh_expire_at, video_last_api_refresh_at,
@@ -211,7 +212,7 @@ async function queryMarketplaceShopRows(env, options = {}) {
            last_webhook_event_at, last_webhook_event_status, last_webhook_event_error
            ${secretColumns}
     FROM shops
-    WHERE LOWER(COALESCE(platform, '')) IN ('shopee', 'lazada', 'tiktok')
+    WHERE TRIM(COALESCE(platform, '')) <> ''
     ORDER BY platform, shop_name, id
   `).all()
   return results || []

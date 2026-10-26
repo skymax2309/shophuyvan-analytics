@@ -118,40 +118,18 @@ window.useIncomePayoutId = function(id) {
 }
 
 window.generateIncomeReport = async function() {
-  incomeInitReportDates()
   const btn = incomeEl('incomeReportGenerateBtn')
   const tbody = incomeEl('incomeReportTable')
   const summary = incomeEl('incomeReportSummary')
-  const dateFrom = incomeEl('incomeReportFrom')?.value || ''
-  const dateTo = incomeEl('incomeReportTo')?.value || ''
-  if (!dateFrom || !dateTo || dateFrom > dateTo) {
-    incomeState.reportRows = []
-    if (summary) summary.textContent = 'Khoảng ngày không hợp lệ'
-    if (tbody) tbody.innerHTML = '<tr><td colspan="6" class="income-detail-empty income-detail-error">Vui lòng chọn ngày bắt đầu và ngày kết thúc hợp lệ.</td></tr>'
-    return
-  }
-  const oldText = btn?.textContent || ''
   if (btn) {
     btn.disabled = true
-    btn.textContent = 'Đang tạo...'
+    btn.textContent = 'Đã chuyển S2A'
   }
-  try {
-    const data = await incomeFetch(`/api/income/shopee/generate-report?${incomeReportQuery()}`)
-    renderIncomeReportRows(data)
-    const firstId = (data.reports || []).find(row => row.ok && (row.income_report_id || row.report_id))
-    if (firstId) {
-      const input = incomeEl('incomeReportId')
-      if (input) input.value = firstId.income_report_id || firstId.report_id
-    }
-  } catch (error) {
-    incomeState.reportRows = []
-    if (tbody) tbody.innerHTML = `<tr><td colspan="6" class="income-detail-empty income-detail-error">Không tạo được báo cáo thu nhập: ${incomeEscape(error.message)}</td></tr>`
-    if (summary) summary.textContent = 'Lỗi tạo báo cáo'
-  } finally {
-    if (btn) {
-      btn.disabled = false
-      btn.textContent = oldText || 'Tạo báo cáo'
-    }
+  incomeState.reportRows = []
+  if (summary) summary.textContent = 'Đã chuyển S2A'
+  if (tbody) tbody.innerHTML = '<tr><td colspan="6" class="income-detail-empty">Tính năng tạo báo cáo thu nhập qua API sàn đã được chuyển hẳn sang dự án S2A. Vui lòng sử dụng tính năng tra cứu báo cáo lịch sử.</td></tr>'
+  if (typeof window.showToast === 'function') {
+    window.showToast('Tính năng tạo báo cáo thu nhập đã chuyển sang dự án S2A.', 'info')
   }
 }
 
@@ -187,40 +165,18 @@ window.loadIncomeReport = async function() {
 }
 
 window.generateIncomeStatement = async function() {
-  incomeInitStatementDates()
   const btn = incomeEl('incomeStatementGenerateBtn')
   const tbody = incomeEl('incomeStatementGenerateTable')
   const summary = incomeEl('incomeStatementGenerateSummary')
-  const dateFrom = incomeEl('incomeStatementFrom')?.value || ''
-  const dateTo = incomeEl('incomeStatementTo')?.value || ''
-  if (!dateFrom || !dateTo || dateFrom > dateTo) {
-    incomeState.statementGenerateRows = []
-    if (summary) summary.textContent = 'Khoảng ngày không hợp lệ'
-    if (tbody) tbody.innerHTML = '<tr><td colspan="7" class="income-detail-empty income-detail-error">Vui lòng chọn ngày bắt đầu và ngày kết thúc hợp lệ.</td></tr>'
-    return
-  }
-  const oldText = btn?.textContent || ''
   if (btn) {
     btn.disabled = true
-    btn.textContent = 'Đang tạo...'
+    btn.textContent = 'Đã chuyển S2A'
   }
-  try {
-    const data = await incomeFetch(`/api/income/shopee/generate-statement?${incomeStatementGenerateQuery()}`)
-    renderIncomeStatementGenerateRows(data)
-    const firstId = (data.statements || []).find(row => row.ok && (row.income_statement_id || row.statement_id))
-    if (firstId) {
-      const input = incomeEl('incomeStatementId')
-      if (input) input.value = firstId.income_statement_id || firstId.statement_id
-    }
-  } catch (error) {
-    incomeState.statementGenerateRows = []
-    if (tbody) tbody.innerHTML = `<tr><td colspan="7" class="income-detail-empty income-detail-error">Không tạo được sao kê thu nhập: ${incomeEscape(error.message)}</td></tr>`
-    if (summary) summary.textContent = 'Lỗi tạo sao kê'
-  } finally {
-    if (btn) {
-      btn.disabled = false
-      btn.textContent = oldText || 'Tạo sao kê'
-    }
+  incomeState.statementGenerateRows = []
+  if (summary) summary.textContent = 'Đã chuyển S2A'
+  if (tbody) tbody.innerHTML = '<tr><td colspan="7" class="income-detail-empty">Tính năng tạo sao kê thu nhập qua API sàn đã được chuyển hẳn sang dự án S2A. Vui lòng sử dụng tính năng tra cứu sao kê lịch sử.</td></tr>'
+  if (typeof window.showToast === 'function') {
+    window.showToast('Tính năng tạo sao kê thu nhập đã chuyển sang dự án S2A.', 'info')
   }
 }
 

@@ -45,9 +45,20 @@
     categories() {
       return request('/api/site-admin/website-products/categories?language=vi')
     },
+    sourceConfig() {
+      return request('/api/site-admin/website-products/source-config')
+    },
+    sourceOptions() {
+      return request('/api/site-admin/website-products/source-options')
+    },
+    saveSourceConfig(payload) {
+      return request('/api/site-admin/website-products/source-config', {
+        method: 'PUT',
+        body: JSON.stringify(payload)
+      })
+    },
     sources(query = '') {
       return request(queryPath('/api/site-admin/website-products/sources', {
-        shop: 'chihuy1984',
         q: query,
         limit: 30
       }))
@@ -55,7 +66,7 @@
     bootstrap() {
       return request('/api/site-admin/website-products/bootstrap', {
         method: 'POST',
-        body: JSON.stringify({ shop: 'chihuy1984' })
+        body: JSON.stringify({})
       })
     },
     conflicts() {
@@ -70,7 +81,7 @@
     linkSource(rootId, payload) {
       return request(`/api/site-admin/website-products/${encodeURIComponent(rootId)}/link-source`, {
         method: 'POST',
-        body: JSON.stringify({ shop: 'chihuy1984', ...payload })
+        body: JSON.stringify(payload)
       })
     },
     mergePreview(sourceLinkId) {

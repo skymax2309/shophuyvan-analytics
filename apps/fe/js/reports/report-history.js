@@ -58,10 +58,6 @@ function reportTypeLabel(value) {
   return REPORT_TYPE_LABELS[String(value || '').trim()] || String(value || 'Khác')
 }
 
-function reportFileUrl(row) {
-  if (row?.id) return `${API}/api/report-file?id=${encodeURIComponent(row.id)}`
-  return `${API}/api/report-file?key=${encodeURIComponent(row?.storage_key || row?.r2_key || '')}`
-}
 
 function reportMoneySummary(row) {
   const type = String(row.report_type || '')
@@ -252,11 +248,6 @@ function renderHistoryRows(rows = []) {
           <small>${reportEscapeHtml(row.id ? `Mã #${row.id}` : '')}</small>
         </div>
         <div class="report-history-actions">
-          <a class="report-history-link" href="${reportEscapeHtml(reportFileUrl(row))}" target="_blank" rel="noopener">Mở</a>
-          <a class="report-history-link" href="${reportEscapeHtml(reportFileUrl(row))}" download="${reportEscapeHtml(row.file_name || '')}">Tải</a>
-          ${row.platform === 'tiktok' && row.report_type === 'income'
-            ? `<button type="button" class="report-history-btn" onclick='exportPDF(${JSON.stringify(row)})'>PDF</button>`
-            : ''}
           <button type="button" class="report-history-btn report-history-btn--danger" onclick="deleteReport(${Number(row.id || 0)})">Xóa</button>
         </div>
       </article>
@@ -353,30 +344,10 @@ async function bulkDelete() {
   loadHistory()
 }
 
-async function bulkDownload() {
-  const checked = selectedReportCheckboxes()
-  if (!checked.length) {
-    reportToast('Bạn chưa chọn file nào.', 'error')
-    return
-  }
-  reportToast(`Đang mở ${checked.length} file để tải...`)
-  for (const checkbox of checked) {
-    const url = `${API}/api/report-file?id=${encodeURIComponent(checkbox.value)}`
-    const anchor = document.createElement('a')
-    anchor.href = url
-    anchor.download = checkbox.dataset.file || ''
-    anchor.target = '_blank'
-    document.body.appendChild(anchor)
-    anchor.click()
-    document.body.removeChild(anchor)
-    await new Promise(resolve => setTimeout(resolve, 350))
-  }
-}
 
 window.toggleAllReports = toggleAllReports
 window.updateSelectedCount = updateSelectedCount
 window.bulkDelete = bulkDelete
-window.bulkDownload = bulkDownload
 window.deleteReport = deleteReport
 window.loadHistory = loadHistory
 window.onFilterPlatformChange = onFilterPlatformChange

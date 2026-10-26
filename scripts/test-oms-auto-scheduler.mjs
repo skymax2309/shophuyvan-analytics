@@ -3,6 +3,7 @@ import { readFileSync } from 'node:fs'
 import path from 'node:path'
 import { buildOrderRunnerDiagnostic, nextWorkerCronSyncAt } from '../apps/worker-api/src/core/marketplace/shop-capability-core.js'
 import { writeLine } from './test-output.mjs'
+import { pythonAutomationFile } from './test-project-paths.mjs'
 
 const cwd = process.cwd()
 const repo = path.basename(cwd) === 'worker-api' && path.basename(path.dirname(cwd)) === 'apps'
@@ -35,7 +36,7 @@ assert.match(workerIndex, /suppress_push:\s*true/, 'Cron API không được g�
 assert.match(workerIndex, /Bỏ qua Chrome fallback no-API trong Worker cron/, 'Worker cron không được tự queue Chrome fallback cho shop no-API')
 assert.match(workerIndex, /sync_payment:\s*false/, 'Cron lượt này không được sync Payment live')
 
-const helper = read('E:/shophuyvan-python-automation/oms_python/features/local_helper/server.py')
+const helper = read(pythonAutomationFile('features/local_helper/server.py'))
 assert.match(helper, /SCHEDULER_STATUS_FILE/, 'Local helper phải đọc status scheduler')
 assert.match(helper, /SCHEDULER_WAKE_FILE/, 'Local helper phải có wake file cho scheduler')
 assert.match(helper, /immediate_check_result/, 'Wake now phải trả immediate_check_result')
@@ -45,7 +46,7 @@ assert.match(helper, /auto_chat_enabled/, 'Helper config phải lưu auto_chat_e
 assert.match(helper, /last_chat_run_at/, 'Helper health phải expose last_chat_run_at')
 assert.match(helper, /next_chat_run_at/, 'Helper health phải expose next_chat_run_at')
 
-const radarTab = read('E:/shophuyvan-python-automation/oms_python/ui/tabs/oms_radar_tab.py')
+const radarTab = read(pythonAutomationFile('ui/tabs/oms_radar_tab.py'))
 assert.match(radarTab, /API_SYNC_SHOPS/, 'Radar phải có danh sách shop API để không quét Chrome')
 assert.match(radarTab, /last_order_result/, 'Radar scheduler phải ghi kết quả kéo đơn')
 assert.match(radarTab, /last_status_result/, 'Radar scheduler phải ghi kết quả trạng thái')

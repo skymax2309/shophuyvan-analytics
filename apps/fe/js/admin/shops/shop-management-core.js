@@ -1,7 +1,7 @@
 (() => {
   const apiOrigin = typeof API !== 'undefined' ? API : (window.SHV_API || window.location.origin);
-  const platforms = ['shopee', 'tiktok', 'lazada'];
-  const labels = { shopee: 'Shopee', tiktok: 'TikTok', lazada: 'Lazada' };
+  const platforms = [];
+  const labels = new Map();
   const management = window.ShopManagement = window.ShopManagement || {};
 
   function text(value, fallback = '—') {
@@ -31,7 +31,7 @@
   }
 
   function platformLabel(platform) {
-    return labels[String(platform || '').toLowerCase()] || text(platform, 'Khác');
+    return labels.get(String(platform || '').toLowerCase()) || text(platform, 'Khác');
   }
 
   function shopName(shop) {
@@ -72,12 +72,39 @@
   }
 
   async function getShops() {
-    const payloads = await Promise.all(platforms.map((platform) => request(
-      `/api/core/shops?platform=${encodeURIComponent(platform)}&limit=200`
-    )));
-    return payloads.flatMap((payload) => Array.isArray(payload.shops) ? payload.shops : []);
+    const payload = await request('/api/core/shops?limit=500');
+    const shops = Array.isArray(payload.shops) ? payload.shops : [];
+    const availablePlatforms = new Set();
+    labels.clear();
+    for (const shop of shops) {
+      const platform = String(shop.platform || '').trim().toLowerCase();
+      if (!platform) continue;
+      availablePlatforms.add(platform);
+      const label = String(shop.platform_label || shop.provider_label || '').trim();
+      if (label) labels.set(platform, label);
+    }
+    platforms.splice(0, platforms.length, ...availablePlatforms);
+    return shops;
   }
 
+  async function getShopeeAppConfigs() {
+    const rows = await request('/api/shops/api-configs');
+    if (!Array.isArray(rows)) throw new Error('Dữ liệu cấu hình API không hợp lệ.');
+    return rows.filter((shop) => shop.platform === 'shopee');
+  }
+
+  async function saveShopeeAppConfig({ shopName, partnerId, partnerKey, redirect, resetOn }) {
+    return request('/api/shops/shopee-app-config', {
+      method: 'POST',
+      body: JSON.stringify({
+        shop_name: shopName,
+        partner_id: partnerId,
+        partner_key: partnerKey,
+        redirect,
+        key_reset_on: resetOn
+      })
+    });
+  }
   async function getShopProducts(platform, shop) {
     const query = new URLSearchParams({
       platform: String(platform || ''),
@@ -210,6 +237,8 @@
   management.api = {
     getShops,
     getShopSummary,
+    getShopeeAppConfigs,
+    saveShopeeAppConfig,
     saveShopSyncSettings,
     getShopProducts,
     getInternalProducts,

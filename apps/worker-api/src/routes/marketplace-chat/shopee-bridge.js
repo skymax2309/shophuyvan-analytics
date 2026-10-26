@@ -139,11 +139,30 @@ function verifyBridgeAuth(request, env, cors) {
   return null
 }
 
+// Step 3: isolate-local shop-row cache (60s). The bridge loads the same
+// shop row on every sync/read/send call, so a burst of conversations for
+// one shop re-reads one D1 row dozens of times. The cache holds the row
+// the caller needs for signing (tokens included) in isolate RAM only - it
+// is never logged or returned to clients - and expires after 60s so a
+// token refresh takes effect within a minute. Errors are never cached.
+// Callers receive a copy so they cannot mutate the cached row.
+const BRIDGE_SHOP_CACHE_TTL_MS = 60 * 1000
+function bridgeShopCacheStore(env) {
+  if (!env.__BRIDGE_SHOP_CACHE) env.__BRIDGE_SHOP_CACHE = new Map()
+  return env.__BRIDGE_SHOP_CACHE
+}
+function bridgeShopCacheKeyFor(platform, shop, shopId) {
+  return [platform, cleanText(shop).toLowerCase(), cleanText(shopId)].join('|')
+}
 export async function loadShopeeBridgeShop(env, input = {}) {
   const shop = cleanText(input.shop || input.shop_name || input.user_name)
   const shopId = cleanText(input.shop_id || input.api_shop_id || input.seller_id)
   const values = [...new Set([shop, shopId].filter(Boolean))]
   if (!values.length) return { error_code: 'missing_shop', error_message: 'Thiáº¿u shop/shop_id Ä‘á»ƒ chá»n shop Shopee.' }
+  const shopCache = bridgeShopCacheStore(env)
+  const cacheKey = bridgeShopCacheKeyFor('shopee', shop, shopId)
+  const shopCached = shopCache.get(cacheKey)
+  if (shopCached && shopCached.expiresAt > Date.now()) return { shop: { ...shopCached.shop } }
   const placeholders = values.map(() => '?').join(',')
   const { results } = await env.DB.prepare(`
     SELECT id, platform, shop_name, user_name, api_shop_id, access_token, refresh_token,
@@ -159,6 +178,10 @@ export async function loadShopeeBridgeShop(env, input = {}) {
     LIMIT 1
   `).bind(...values, ...values, ...values, ...values, shopId, shop, shop).all()
   const row = (results || [])[0] || null
+  if (row) {
+    if (shopCache.size >= 100) shopCache.clear()
+    shopCache.set(cacheKey, { shop: { ...row }, expiresAt: Date.now() + BRIDGE_SHOP_CACHE_TTL_MS })
+  }
   if (!row) return { error_code: 'shop_not_found', error_message: 'KhÃ´ng tÃ¬m tháº¥y shop Shopee tÆ°Æ¡ng á»©ng.' }
   return { shop: row }
 }

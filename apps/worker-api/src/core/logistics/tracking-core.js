@@ -79,6 +79,14 @@ export async function saveOrderTrackingCore(env, payload = {}) {
       last_tracking_sync_at = excluded.last_tracking_sync_at,
       last_tracking_error = excluded.last_tracking_error,
       raw_data = excluded.raw_data
+    WHERE
+      order_tracking_core.tracking_status_core != excluded.tracking_status_core
+      OR order_tracking_core.tracking_number != excluded.tracking_number
+      OR order_tracking_core.logistics_provider != excluded.logistics_provider
+      OR order_tracking_core.tracking_events != excluded.tracking_events
+      OR order_tracking_core.last_tracking_sync_at IS NULL
+      OR order_tracking_core.last_tracking_sync_at = ''
+      OR order_tracking_core.last_tracking_sync_at < datetime('now', '+1 hour')
   `).bind(
     orderId,
     cleanText(payload.platform),

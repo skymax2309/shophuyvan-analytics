@@ -14,3 +14,5 @@ jobs:
           node-version: 20
       - name: Block code files over 30KB
         run: node scripts/check-code-size.mjs
+      - name: D1 ownership and trusted-quota security gate
+        run: npm run gate:d1:source

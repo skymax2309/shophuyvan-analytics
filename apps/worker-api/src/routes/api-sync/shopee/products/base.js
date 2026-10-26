@@ -1,3 +1,5 @@
+import { advanceSyncWatermark, loadSyncWatermark, resolveWatermarkMaxCatchupSeconds, resolveWatermarkOverlapSeconds, syncWindowStartEpoch } from '../../../../core/marketplace/sync-watermark-core.js'
+
 export function installApiSyncShopeeProductsBase(core) {
   const buildShopeeImportPayload = (...args) => core.buildShopeeImportPayload(...args)
   const cleanText = (...args) => core.cleanText(...args)
@@ -54,8 +56,25 @@ export function installApiSyncShopeeProductsBase(core) {
     const fetchTrackingNumber = params => fetchShopeeShopJson(env, shop, '/api/v2/logistics/get_tracking_number', params)
     const fetchEscrowDetail = params => fetchShopeeShopJson(env, shop, '/api/v2/payment/get_escrow_detail', params)
     const warnings = []
-    const orderSns = await listShopeeOrderSns(fetchOrderList, { ...options, warnings })
+    // Change-only sync (scheduled runs pass use_watermark): start from the
+    // durable per-shop watermark instead of re-scanning the full window.
+    const useWatermark = options.use_watermark === true || options.useWatermark === true
+    let fromEpoch = 0
+    if (useWatermark) {
+      const watermark = await loadSyncWatermark(env, { platform: 'shopee', shop, flow: 'orders' }).catch(() => null)
+      fromEpoch = syncWindowStartEpoch({
+        nowEpoch: Math.floor(Date.now() / 1000),
+        lookbackSeconds: Math.max(1, Math.min(Number(options.days || 15) || 15, 120)) * 86400,
+        watermarkEpoch: watermark?.epoch || 0,
+        overlapSeconds: resolveWatermarkOverlapSeconds(env, options),
+        maxCatchupSeconds: resolveWatermarkMaxCatchupSeconds(env, options)
+      })
+    }
+    const listWarningsBefore = warnings.length
+    const orderSns = await listShopeeOrderSns(fetchOrderList, { ...options, warnings, ...(useWatermark ? { fromEpoch } : {}) })
+    const listWarnings = warnings.slice(listWarningsBefore)
     let details = await fetchShopeeOrderDetails(fetchOrderDetail, orderSns)
+    const maxUpdateEpoch = (details || []).reduce((max, detail) => Math.max(max, Number(detail?.update_time || 0) || 0), 0)
     const changedFilter = await filterChangedShopeeOrderDetails(env, details)
     details = changedFilter.details
     const feeDetails = []
@@ -87,8 +106,17 @@ export function installApiSyncShopeeProductsBase(core) {
     const saved_fee_details = await saveOrderFeeDetails(env, feeDetails)
     const payload = buildShopeeImportPayload(shop, details, options)
     const imported = await importPayload(env, cors, payload)
+    // Advance the watermark only after a clean list + successful import;
+    // any list warning keeps the old watermark so the next run retries
+    // the same window (idempotent through the import change filter).
+    let watermarkAdvanced = false
+    if (useWatermark && !listWarnings.length && maxUpdateEpoch > 0) {
+      const advance = await advanceSyncWatermark(env, { platform: 'shopee', shop, flow: 'orders', epoch: maxUpdateEpoch, fetched: orderSns.length }).catch(() => ({ advanced: false }))
+      watermarkAdvanced = Boolean(advance.advanced)
+    }
     return {
       shop: shop.shop_name,
+      watermark_advanced: watermarkAdvanced,
       fetched: orderSns.length,
       imported_orders: imported.imported_orders || 0,
       imported_items: imported.imported_items || 0,

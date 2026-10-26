@@ -235,116 +235,21 @@ function selectedApiShops() {
 }
 
 function buildApiJobs() {
-  const platform = document.getElementById("apiPlatform")?.value || "shopee"
-  const taskType = document.getElementById("apiTaskType")?.value || ""
-  const shops = selectedApiShops()
-  const mode = apiTimeMode()
-  const year = Number.parseInt(document.getElementById("apiYear")?.value || String(new Date().getFullYear()), 10)
-  const monthStart = Number.parseInt(document.getElementById("apiMonthStart")?.value || "1", 10)
-  const monthEnd = Number.parseInt(document.getElementById("apiMonthEnd")?.value || "1", 10)
-  const fromDate = document.getElementById("apiFromDate")?.value || ""
-  const toDate = document.getElementById("apiToDate")?.value || ""
-
-  if (!shops.length) throw new Error("Chọn ít nhất 1 shop để tải thẳng.")
-  if (!taskType) throw new Error("Chưa có loại báo cáo tải thẳng khả dụng.")
-
-  const jobs = []
-  if (mode === "day") {
-    if (!fromDate || !toDate) throw new Error("Vui lòng chọn từ ngày và đến ngày.")
-    if (fromDate > toDate) throw new Error("Từ ngày không được lớn hơn đến ngày.")
-    for (const shop of shops) jobs.push({ platform, taskType, shop, fromDate, toDate, label: `${fromDate} → ${toDate}` })
-    return jobs
-  }
-
-  if (monthStart > monthEnd) throw new Error("Tháng bắt đầu không được lớn hơn tháng kết thúc.")
-  for (const shop of shops) {
-    for (let month = monthStart; month <= monthEnd; month += 1) {
-      const range = formatMonthRange(year, month)
-      jobs.push({
-        platform,
-        taskType,
-        shop,
-        fromDate: range.from,
-        toDate: range.to,
-        label: range.monthLabel
-      })
-    }
-  }
-  return jobs
+  return []
 }
 
 async function callShopeeIncomeReport(job) {
-  const generateParams = new URLSearchParams({
-    shop: job.shop,
-    date_from: job.fromDate,
-    date_to: job.toDate,
-    shop_limit: "100",
-  })
-  const generateResponse = await fetch(`${REPORT_API_BASE}/api/income/shopee/generate-report?${generateParams.toString()}`)
-  const generated = await generateResponse.json()
-  if (!generateResponse.ok || generated.status === "error") {
-    throw new Error(generated.message || generated.error || "Không tạo được file API.")
-  }
-
-  const generatedRow = Array.isArray(generated.reports) ? (generated.reports[0] || null) : null
-  if (generatedRow && generatedRow.ok === false) {
-    return {
-      shop: job.shop,
-      label: job.label,
-      fromDate: job.fromDate,
-      toDate: job.toDate,
-      mode: "api",
-      income_report_id: "",
-      status_label: "Lỗi",
-      file_link: "",
-      downloadable: false,
-      error: generatedRow.message || generatedRow.error || "Shopee chưa tạo được file API."
-    }
-  }
-  const result = {
-    shop: job.shop,
-    label: job.label,
-    fromDate: job.fromDate,
-    toDate: job.toDate,
+  return {
+    shop: job?.shop || '',
+    label: job?.label || '',
+    fromDate: job?.fromDate || '',
+    toDate: job?.toDate || '',
     mode: "api",
-    income_report_id: generatedRow?.income_report_id || generatedRow?.report_id || "",
-    status_label: generatedRow?.message || "Đã tạo yêu cầu",
+    income_report_id: "",
+    status_label: "Đã chuyển S2A",
     file_link: "",
     downloadable: false,
-    error: "",
-  }
-
-  if (!result.income_report_id) return result
-
-  const checkParams = new URLSearchParams({
-    shop: job.shop,
-    income_report_id: result.income_report_id,
-    shop_limit: "100",
-  })
-  const checkResponse = await fetch(`${REPORT_API_BASE}/api/income/shopee/report?${checkParams.toString()}`)
-  const checked = await checkResponse.json()
-  if (!checkResponse.ok || checked.status === "error") {
-    return {
-      ...result,
-      status_label: generatedRow?.message || "Đã tạo yêu cầu, chưa kiểm tra được trạng thái file",
-      error: checked.message || checked.error || ""
-    }
-  }
-
-  const checkedRow = Array.isArray(checked.reports) ? (checked.reports[0] || null) : null
-  if (checkedRow && checkedRow.ok === false) {
-    return {
-      ...result,
-      status_label: "Lỗi",
-      error: checkedRow.message || checkedRow.error || "Không kiểm tra được trạng thái file API."
-    }
-  }
-  return {
-    ...result,
-    status_label: checkedRow?.status_label || result.status_label,
-    file_link: checkedRow?.file_link || "",
-    downloadable: Boolean(checkedRow?.downloadable || checkedRow?.file_link),
-    error: checkedRow?.error || "",
+    error: "Tính năng tải báo cáo sàn qua API đã được chuyển sang dự án S2A."
   }
 }
 
@@ -386,32 +291,12 @@ function renderApiRunResults(results = [], errorMessage = "") {
 
 async function createApiReport() {
   const button = document.getElementById("btnCreateApiReport")
-  const oldText = button?.textContent || ""
   if (button) {
     button.disabled = true
-    button.textContent = "Đang tải..."
+    button.textContent = "Đã chuyển S2A"
   }
-
-  try {
-    const jobs = buildApiJobs()
-    const platform = document.getElementById("apiPlatform")?.value || "shopee"
-    const taskType = document.getElementById("apiTaskType")?.value || ""
-    if (platform !== "shopee" || taskType !== "doanh_thu") {
-      throw new Error("Hiện tại chỉ có Shopee doanh thu tải thẳng được trên màn này.")
-    }
-    const results = []
-    for (const job of jobs) results.push(await callShopeeIncomeReport(job))
-    renderApiRunResults(results)
-    reportLaneToast(`Đã chạy ${results.length} yêu cầu tải thẳng`)
-  } catch (error) {
-    renderApiRunResults([], error.message || "Không tải thẳng được.")
-    reportLaneToast(error.message || "Không tải thẳng được.", "error")
-  } finally {
-    if (button) {
-      button.disabled = false
-      button.textContent = oldText || "Tải thẳng bằng API"
-    }
-  }
+  renderApiRunResults([], "Tính năng tải báo cáo sàn qua API đã được chuyển sang dự án S2A. ShopHuyVan không còn tạo báo cáo.")
+  reportLaneToast("Tính năng tải báo cáo sàn (tự động và thủ công) đã chuyển sang dự án S2A.", "info")
 }
 
 function renderLaneOverview() {

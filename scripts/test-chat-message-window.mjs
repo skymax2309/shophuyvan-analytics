@@ -54,7 +54,7 @@ const env = {
 }
 
 const messages = await listMessagesByConversation(env, 'conv-1', { limit: 20 })
-assert.match(capturedSql, /ORDER BY created_at DESC, id DESC/)
+assert.match(capturedSql, /ORDER BY (?:unixepoch\(created_at\)\s+DESC,\s+)?created_at DESC, id DESC/)
 assert.equal(messages.length, 20)
 assert.equal(messages[0].id, 'msg_101')
 assert.equal(messages[messages.length - 1].id, 'msg_120')

@@ -290,6 +290,22 @@ export function installApiSyncCommonFoundationOrders(core) {
           settlement = excluded.settlement,
           raw_data = excluded.raw_data,
           updated_at = excluded.updated_at
+        WHERE order_fee_details.platform IS NOT excluded.platform
+           OR order_fee_details.shop IS NOT excluded.shop
+           OR order_fee_details.source IS NOT excluded.source
+           OR order_fee_details.fee_commission IS NOT excluded.fee_commission
+           OR order_fee_details.fee_payment IS NOT excluded.fee_payment
+           OR order_fee_details.fee_service IS NOT excluded.fee_service
+           OR order_fee_details.fee_affiliate IS NOT excluded.fee_affiliate
+           OR order_fee_details.fee_piship IS NOT excluded.fee_piship
+           OR order_fee_details.fee_handling IS NOT excluded.fee_handling
+           OR order_fee_details.fee_ads IS NOT excluded.fee_ads
+           OR order_fee_details.fee_shipping IS NOT excluded.fee_shipping
+           OR order_fee_details.tax_vat IS NOT excluded.tax_vat
+           OR order_fee_details.tax_pit IS NOT excluded.tax_pit
+           OR order_fee_details.total_fees IS NOT excluded.total_fees
+           OR order_fee_details.settlement IS NOT excluded.settlement
+           OR order_fee_details.raw_data IS NOT excluded.raw_data
       `).bind(
         row.order_id,
         row.platform,
@@ -475,7 +491,16 @@ export function installApiSyncCommonFoundationOrders(core) {
       UPDATE orders_v2
       SET ${metadataSets.join(', ')}
       WHERE order_id = ?
-    `).bind(syncStatus, syncError, 'api_open_platform_sync', id).run()
+        AND (
+          ? = 1
+          OR COALESCE(last_status_sync_status, '') != ?
+          OR COALESCE(last_status_sync_at, '') = ''
+          OR COALESCE(last_status_sync_at, '') < datetime('now', '+1 hours')
+          -- last_status_sync_at is stored as Bangkok wall time (now +7h);
+          -- comparing against now +1h yields the intended 6-hour
+          -- suppression window (the previous +6h compared to ~1 hour).
+        )
+    `).bind(syncStatus, syncError, 'api_open_platform_sync', id, statusChanged ? 1 : 0, syncStatus).run()
     return mutation.ok && mutation.changed ? 1 : 0
   }
   core.updateSyncedOrder = updateSyncedOrder
@@ -507,7 +532,11 @@ export function installApiSyncCommonFoundationOrders(core) {
       SET buyer_id = CASE WHEN ? != '' THEN ? ELSE buyer_id END,
           buyer_username = CASE WHEN ? != '' THEN ? ELSE buyer_username END
       WHERE order_id = ?
-    `).bind(buyerId, buyerId, buyerUsername, buyerUsername, orderId).run()
+        AND (
+          (? != '' AND COALESCE(buyer_id, '') != ?)
+          OR (? != '' AND COALESCE(buyer_username, '') != ?)
+        )
+    `).bind(buyerId, buyerId, buyerUsername, buyerUsername, orderId, buyerId, buyerId, buyerUsername, buyerUsername).run()
     return result.meta?.changes || 0
   }
   core.updateSyncedOrderBuyerIdentity = updateSyncedOrderBuyerIdentity
@@ -558,6 +587,19 @@ export function installApiSyncCommonFoundationOrders(core) {
           fee_service = ?,
           oms_updated_at = datetime('now', '+7 hours')
       WHERE order_id = ?
+        AND (
+          fee IS NOT ?
+          OR profit_invoice IS NOT ?
+          OR profit_real IS NOT ?
+          OR tax_flat IS NOT ?
+          OR tax_income IS NOT ?
+          OR fee_platform IS NOT ?
+          OR fee_payment IS NOT ?
+          OR fee_affiliate IS NOT ?
+          OR fee_ads IS NOT ?
+          OR fee_piship IS NOT ?
+          OR fee_service IS NOT ?
+        )
     `).bind(
       p.total_fee || 0,
       p.profit_invoice || 0,
@@ -570,7 +612,18 @@ export function installApiSyncCommonFoundationOrders(core) {
       p.fee_ads || 0,
       p.fee_piship || 0,
       p.fee_service || 0,
-      orderId
+      orderId,
+      p.total_fee || 0,
+      p.profit_invoice || 0,
+      p.profit_real || 0,
+      p.tax_flat || 0,
+      p.tax_income || 0,
+      p.fee_platform || 0,
+      p.fee_payment || 0,
+      p.fee_affiliate || 0,
+      p.fee_ads || 0,
+      p.fee_piship || 0,
+      p.fee_service || 0
     ).run()
     return result.meta?.changes || 0
   }

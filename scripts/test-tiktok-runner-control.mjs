@@ -1,14 +1,13 @@
 ﻿import { existsSync, readFileSync } from 'node:fs'
 import path from 'node:path'
 import { writeLine } from './test-output.mjs'
+import { pythonAutomationRoot } from './test-project-paths.mjs'
 
 const cwd = process.cwd()
 const repo = path.basename(cwd) === 'worker-api' && path.basename(path.dirname(cwd)) === 'apps'
   ? path.resolve(cwd, '../..')
   : cwd
-const automationRoot = 'E:/shophuyvan-python-automation/oms_python'
-const automationProfileRoot = 'E:\\shophuyvan-python-automation\\profiles\\browser'
-const automationProfileRootJson = 'E:\\\\shophuyvan-python-automation\\\\profiles\\\\browser'
+const automationRoot = pythonAutomationRoot
 const controlPath = path.join(automationRoot, 'core/automation_safety/tiktok_runner_control.py')
 const automationProfilesPath = path.join(automationRoot, 'core/automation_profiles.py')
 const reportWorkerPath = path.join(automationRoot, 'features/reports/run_report_jobs.py')
@@ -19,7 +18,7 @@ const tiktokBackfillPath = path.join(automationRoot, 'platforms/tiktok/orders/do
 const shopeeBackfillPath = path.join(automationRoot, 'platforms/shopee/orders/dongbochitiet.py')
 const tiktokReadOnlyPath = path.join(automationRoot, 'platforms/tiktok/orders/kiemtrareadonly.py')
 const tiktokStatusDryRunPath = path.join(automationRoot, 'platforms/tiktok/orders/kiemtra.py')
-const shopsDataPath = 'E:/shophuyvan-python-automation/data/shops.json'
+const shopsDataPath = path.resolve(automationRoot, '..', 'data', 'shops.json')
 
 function read(file) {
   if (!existsSync(file)) throw new Error(`missing file: ${file}`)
@@ -41,6 +40,7 @@ const shopeeBackfill = read(shopeeBackfillPath)
 const tiktokReadOnly = read(tiktokReadOnlyPath)
 const tiktokStatusDryRun = read(tiktokStatusDryRunPath)
 const shopsData = read(shopsDataPath)
+const appPaths = read(path.join(automationRoot, 'core/app_paths.py'))
 
 for (const [name, source] of [
   ['report worker', reportWorker],
@@ -76,7 +76,8 @@ assert(reportWorker.includes('profile_for_job'), 'Report worker must resolve Chr
 assert(reportWorker.includes('acquire_job_locks'), 'Report worker must acquire profile/action/order locks')
 assert(reportWorker.includes('ensure_default_pause_after_loop'), 'Report worker must default TikTok runner to pause after restart')
 assert(reportWorker.includes('one_shot_batch_completed'), 'One-shot report worker must pause TikTok runner after batch')
-assert(automationProfiles.includes(automationProfileRoot), 'Automation profile map must use the fixed profile root')
+assert(automationProfiles.includes('AUTOMATION_PROFILE_ROOT = PROFILE_ROOT'), 'Automation profile map must reuse canonical profile resolver')
+assert(appPaths.includes('PROFILE_ROOT = APP_ROOT / "profiles" / "browser"'), 'App path owner must derive profiles from project root')
 assert(automationProfiles.includes('HuyVan_Bot_Data_khogiadungcona'), 'Automation profile map must include Shopee no-API khogiadungcona')
 assert(automationProfiles.includes('api_shop_no_chrome'), 'API shops must be marked no Chrome automation')
 assert(automationProfiles.includes('source="local_browser"'), 'Local fallback profiles must carry source=local_browser')
@@ -92,7 +93,7 @@ assert(localHelper.includes('allow_run'), 'Local helper resume must not clear pa
 assert(syncTab.includes('tiktok_runner_control.acquire_lock'), 'Radar/manual TikTok flow must acquire runner lock')
 assert(syncTab.includes('tiktok_runner_control.runner_profile_dir'), 'Radar/manual TikTok flow must use dedicated profile')
 assert(!syncTab.includes('TikTokOrderProcessor'), 'Radar/manual flow must not call TikTok process/arrange label helper')
-assert(read('E:/shophuyvan-python-automation/oms_python/ui/tabs/oms_radar_tab.py').includes('legacy_print_label_disabled'), 'Radar print-label legacy flow must be disabled in favor of retry_label')
+assert(read(path.join(automationRoot, 'ui/tabs/oms_radar_tab.py')).includes('legacy_print_label_disabled'), 'Radar print-label legacy flow must be disabled in favor of retry_label')
 assert(chatBrowser.includes('Không kill Chrome'), 'Shared browser helper must document no generic Chrome kill')
 assert(tiktokBackfill.includes('profile_for_tiktok_runner'), 'TikTok seller detail CLI must resolve profile from the shared map')
 assert(!tiktokBackfill.includes('shophuyvan-test'), 'TikTok seller detail CLI must not use user profile')
@@ -107,7 +108,7 @@ for (const [name, source] of [
   assert(!source.includes('shophuyvan-test'), `${name} must not use the user Chrome profile`)
 }
 assert(shopsData.includes('shophuyvan-runner-tiktok'), 'shops data must use the dedicated TikTok runner profile')
-assert(shopsData.includes(automationProfileRootJson), 'shops data must use the fixed automation profile root')
+assert(shopsData.includes(path.resolve(automationRoot, '..', 'profiles', 'browser').replaceAll('\\', '\\\\')), 'shops data must point to the current project profile root')
 assert(shopsData.includes('HuyVan_Bot_Data_lazada_kinhdoanhonlinegiasoc'), 'shops data must use the standard Lazada manual-check profile')
 assert(!shopsData.includes('HuyVan_Bot_Data_TikTok'), 'shops data must not use the old uncontrolled TikTok profile')
 assert(!shopsData.includes('shophuyvan-test'), 'shops data must not use the user Chrome profile')

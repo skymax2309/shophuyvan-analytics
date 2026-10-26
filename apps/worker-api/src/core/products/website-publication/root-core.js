@@ -1,4 +1,5 @@
 import { ensureWebsitePublicationTables } from './schema.js'
+import { resolveWebsiteSource } from './website-source-config.js'
 import {
   buildProductRootBackfillPlan,
   computeRootInventory,
@@ -150,17 +151,18 @@ async function loadMarketplaceListings(env) {
     WHERE COALESCE(platform, '') != ''
       AND COALESCE(shop, '') != ''
       AND COALESCE(platform_item_id, '') != ''
-    ORDER BY CASE WHEN LOWER(COALESCE(platform, '')) = 'shopee' AND LOWER(COALESCE(shop, '')) = 'chihuy1984' THEN 0 ELSE 1 END,
-             CASE WHEN UPPER(COALESCE(item_status, 'NORMAL')) = 'NORMAL' THEN 0 ELSE 1 END,
+    ORDER BY CASE WHEN UPPER(COALESCE(item_status, 'NORMAL')) = 'NORMAL' THEN 0 ELSE 1 END,
              datetime(COALESCE(NULLIF(last_seen_at, ''), updated_at)) DESC,
              platform_item_id
   `).all()
   return results || []
 }
 
-export async function synchronizePinnedShopeeSources(env, options = {}, actor = {}) {
+export async function synchronizeWebsiteSourceLinks(env, options = {}, actor = {}) {
   await ensureWebsitePublicationTables(env)
-  const shop = cleanText(options.shop || 'chihuy1984')
+  const selected = await resolveWebsiteSource(env, options)
+  const shop = selected.listing_shop_key
+  const selectedProvider = selected.provider_id
   const products = await loadProducts(env)
   const memberships = await loadActiveMemberships(env)
   const listings = await loadMarketplaceListings(env)
@@ -175,7 +177,7 @@ export async function synchronizePinnedShopeeSources(env, options = {}, actor = 
   for (const listing of listings) {
     const platform = cleanText(listing.platform).toLowerCase()
     const listingShop = cleanText(listing.shop)
-    const isPinnedSource = platform === 'shopee' && listingShop.toLowerCase() === shop.toLowerCase()
+    const isPinnedSource = platform === selectedProvider && listingShop.toLowerCase() === shop.toLowerCase()
     if (isPinnedSource) pinnedListings += 1
     const linkPlan = planSourceLink(listing, memberships)
     counts[linkPlan.relationship_status] += 1
@@ -252,6 +254,9 @@ export async function synchronizePinnedShopeeSources(env, options = {}, actor = 
   return {
     ok: true,
     shop,
+    provider_id: selectedProvider,
+    account_id: selected.account_id,
+    channel_id: selected.channel_id,
     listings: listings.length,
     pinned_listings: pinnedListings,
     ...counts,
@@ -262,8 +267,11 @@ export async function synchronizePinnedShopeeSources(env, options = {}, actor = 
 }
 
 async function runWebsitePublicationBootstrap(env, options = {}, actor = {}) {
+  // Verify source configuration before any root or publication writes.
+  await ensureWebsitePublicationTables(env)
+  await resolveWebsiteSource(env, options)
   const roots = await backfillProductRoots(env, actor)
-  const sources = await synchronizePinnedShopeeSources(env, options, actor)
+  const sources = await synchronizeWebsiteSourceLinks(env, options, actor)
   return { ok: true, roots, sources }
 }
 

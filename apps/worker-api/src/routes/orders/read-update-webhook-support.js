@@ -6,7 +6,7 @@ import { ensureExternalApiTables } from '../../core/external/schema-core.js'
 import { externalOrderStatusWebhookPayload } from '../../core/external/order-core.js'
 import { sendFacebookCrmWebhook } from '../../core/external/webhook-core.js'
 import { mutateOrderWorkflowState, shouldPersistNormalizedOrderType } from '../../core/orders/status-mutation-core.js'
-import { actualCarrierSql, ensureOrderFeeDetailsReadTable, feeRawNumberSql, loadOrderFeePhase1Context } from './cost-resolution.js'
+import { actualCarrierSql, ensureOrderFeeDetailsReadTable, feeRawNumberSql, loadOrderFeePhase1Context, normalizeCarrierFromRow } from './cost-resolution.js'
 import { refreshInventoryMovementsForOrders } from './export-cost-stock.js'
 import { cleanOrderText, normalizeImportedWorkflowStatus, normalizeOmsStatusPair, normalizePlatform, orderTypeFromWorkflowStatus, keepHigherPendingProgress } from './status-workflow.js'
 import { buildOrdersJsonHeaders, ordersErrorResponse, ordersRequestId } from './orders-route-shared.js'
@@ -238,58 +238,137 @@ export async function cleanupOrderFeePhase1(request, env, cors) {
   }, { headers: cors })
 }
 
+const filterOptionsCache = new Map()
+const filterOptionsInFlight = new Map()
+const FILTER_OPTIONS_CACHE_TTL_MS = 60 * 1000
+let filterOptionsGeneration = 0
+
+export function clearFilterOptionsCache() {
+  filterOptionsGeneration += 1
+  filterOptionsCache.clear()
+  filterOptionsInFlight.clear()
+}
+
 export async function getOrderFilterOptions(request, env, cors) {
   const url = new URL(request.url)
   const platform = normalizePlatform(url.searchParams.get("platform"))
   const shop = cleanOrderText(url.searchParams.get("shop"))
-  await ensureOrderTransportColumns(env)
-  const shopConds = ["o.shop IS NOT NULL", "TRIM(o.shop) != ''"]
-  const shopParams = []
-  const carrierConds = ["1=1"]
-  const carrierParams = []
+  const forceFresh = url.searchParams.get("fresh") === "1"
+  const cacheKey = JSON.stringify([platform, shop])
 
-  if (platform) {
-    shopConds.push(`LOWER(o.platform) = ?`)
-    shopParams.push(platform)
-    carrierConds.push(`LOWER(o.platform) = ?`)
-    carrierParams.push(platform)
+  if (!forceFresh) {
+    const cached = filterOptionsCache.get(cacheKey)
+    if (cached && cached.expiresAt > Date.now()) {
+      return Response.json(cached.payload, {
+        headers: { ...cors, 'X-Filter-Options-Cache': 'hit' }
+      })
+    }
+    const inFlight = filterOptionsInFlight.get(cacheKey)
+    if (inFlight) {
+      const payload = await inFlight
+      return Response.json(payload, {
+        headers: { ...cors, 'X-Filter-Options-Cache': 'deduped' }
+      })
+    }
   }
-  if (shop) {
-    carrierConds.push(`LOWER(TRIM(o.shop)) = LOWER(TRIM(?))`)
-    carrierParams.push(shop)
+
+  const generation = filterOptionsGeneration
+  const computePromise = (async () => {
+    await ensureOrderTransportColumns(env)
+
+    // 1. Shops: read from shops Core table + distinct from orders_v2
+    const shopSet = new Set()
+    try {
+      const { results: dbShops } = await env.DB.prepare(`
+        SELECT DISTINCT TRIM(shop_name) AS shop FROM shops
+        WHERE shop_name IS NOT NULL AND TRIM(shop_name) != ''
+          AND (? = '' OR LOWER(platform) = ?)
+      `).bind(platform, platform).all()
+      for (const r of dbShops || []) if (r.shop) shopSet.add(r.shop)
+    } catch {}
+
+    const orderShopConds = ["shop IS NOT NULL", "shop != ''"]
+    const orderShopParams = []
+    if (platform) {
+      orderShopConds.push("LOWER(COALESCE(platform, '')) = ?")
+      orderShopParams.push(platform)
+    }
+    const { results: orderShops } = await env.DB.prepare(`
+      SELECT DISTINCT shop FROM orders_v2
+      WHERE ${orderShopConds.join(' AND ')}
+      LIMIT 500
+    `).bind(...orderShopParams).all()
+    for (const r of orderShops || []) if (r.shop) shopSet.add(cleanOrderText(r.shop))
+    const finalShops = [...shopSet].sort((a, b) => a.localeCompare(b, 'vi', { sensitivity: 'base' }))
+
+    // 2. Carriers: query distinct shipping_carrier and tracking prefixes together
+    const carrierConds = ["1=1"]
+    const carrierParams = []
+    if (platform) {
+      carrierConds.push("LOWER(COALESCE(platform, '')) = ?")
+      carrierParams.push(platform)
+    }
+    if (shop) {
+      carrierConds.push("shop = ?")
+      carrierParams.push(shop)
+    }
+    const carrierWhere = carrierConds.join(" AND ")
+    // Do not cap raw pairs before normalization: LIMIT 500 silently loses valid carriers.
+    const { results: rawCarriers } = await env.DB.prepare(`
+      SELECT DISTINCT
+        shipping_carrier,
+        UPPER(SUBSTR(COALESCE(tracking_number, ''), 1, 4)) AS tracking_prefix
+      FROM orders_v2
+      WHERE ${carrierWhere}
+        AND (
+          (shipping_carrier IS NOT NULL AND shipping_carrier != '')
+          OR (tracking_number IS NOT NULL AND tracking_number != '')
+        )
+    `).bind(...carrierParams).all()
+
+    const carrierSet = new Set()
+    for (const r of rawCarriers || []) {
+      const norm = normalizeCarrierFromRow(r.shipping_carrier, r.tracking_prefix)
+      if (norm) carrierSet.add(norm)
+    }
+    const finalCarriers = [...carrierSet].sort((a, b) => a.localeCompare(b, 'vi', { sensitivity: 'base' }))
+
+    // 3. Transport modes summary
+    const transportModes = await buildOrderTransportSummary(env, {
+      platform,
+      shop,
+      limit: 200
+    })
+
+    const payload = {
+      shops: finalShops,
+      carriers: finalCarriers,
+      transport_modes: transportModes
+    }
+
+    // An invalidated read must never repopulate the cache after a mutation.
+    if (generation === filterOptionsGeneration) {
+      filterOptionsCache.set(cacheKey, {
+        payload,
+        expiresAt: Date.now() + FILTER_OPTIONS_CACHE_TTL_MS
+      })
+    }
+
+    return payload
+  })()
+
+  filterOptionsInFlight.set(cacheKey, computePromise)
+  try {
+    const payload = await computePromise
+    return Response.json(payload, {
+      headers: { ...cors, 'X-Filter-Options-Cache': 'miss' }
+    })
+  } finally {
+    // A stale request cannot delete the newer request registered for this key.
+    if (filterOptionsInFlight.get(cacheKey) === computePromise) {
+      filterOptionsInFlight.delete(cacheKey)
+    }
   }
-
-  const shopWhere = shopConds.join(" AND ")
-  const carrierWhere = carrierConds.join(" AND ")
-  const carrierExpr = actualCarrierSql('o')
-  const { results: shopRows } = await env.DB.prepare(`
-    SELECT DISTINCT TRIM(o.shop) AS shop
-    FROM orders_v2 o
-    WHERE ${shopWhere}
-    ORDER BY shop COLLATE NOCASE
-    LIMIT 500
-  `).bind(...shopParams).all()
-
-  const { results: carrierRows } = await env.DB.prepare(`
-    SELECT DISTINCT ${carrierExpr} AS carrier
-    FROM orders_v2 o
-    WHERE ${carrierWhere}
-      AND ${carrierExpr} != ''
-    ORDER BY carrier COLLATE NOCASE
-    LIMIT 300
-  `).bind(...carrierParams).all()
-
-  const transportModes = await buildOrderTransportSummary(env, {
-    platform,
-    shop,
-    limit: 200
-  })
-
-  return Response.json({
-    shops: (shopRows || []).map(row => row.shop).filter(Boolean),
-    carriers: (carrierRows || []).map(row => row.carrier).filter(Boolean),
-    transport_modes: transportModes
-  }, { headers: cors })
 }
 
 function encodeOrderChangesCursor(value) {

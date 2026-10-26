@@ -17,7 +17,7 @@ export function dirtyOrderItemMarkerSql(alias = 'oi') {
   )`
 }
 
-function comboUnitCostSql(productAlias) {
+export function comboUnitCostSql(productAlias) {
   return `(
     SELECT NULLIF(SUM(
       COALESCE(NULLIF(child.cost_real, 0), NULLIF(child.cost_invoice, 0), 0)

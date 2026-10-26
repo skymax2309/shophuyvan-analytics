@@ -9,12 +9,10 @@ import {
 import { calculateOperationCosts } from '../../core/operations/cost-core.js'
 import {
   storePlatformReportFile,
-  findPlatformReportRow,
-  fetchPlatformReportBinary,
   ensurePlatformReportStorageColumns
 } from '../../core/operations/report-storage-core.js'
 import { listReportLaneCapabilities } from '../../core/operations/report-lane-capability-core.js'
-import { getReportDataLane, rowsToCsv } from '../../core/operations/report-data-lane-core.js'
+import { getReportDataLane } from '../../core/operations/report-data-lane-core.js';
 import { normalizeShopeeIncomeReport } from '../../handlers/shopee-income-report.js'
 
 const REPORT_BACKFILL_TASKS = ['doanh_thu', 'hoa_don', 'don_hang']
@@ -211,31 +209,7 @@ async function hasExistingMonthlyReportJob(env, candidate) {
 }
 
 async function insertReportBackfillJob(env, candidate, trigger) {
-  const payload = {
-    source: 'report-backfill-core',
-    trigger: reportCleanText(trigger) || 'radar_monthly_report_queue',
-    time_mode: 'month',
-    action_type: 'legacy_report',
-    task_type: candidate.task,
-    report_key: candidate.task,
-    platform: candidate.platform,
-    shop: candidate.shop,
-    month: candidate.month,
-    year: candidate.year,
-    report_month: candidate.report_month
-  }
-  const result = await env.DB.prepare(`
-    INSERT INTO jobs (user_id, shop_name, platform, month, year, status, scheduled_at, task_type, from_date, to_date, payload)
-    VALUES ('admin', ?, ?, ?, ?, 'queued', NULL, ?, NULL, NULL, ?)
-  `).bind(
-    candidate.shop,
-    candidate.platform,
-    candidate.month,
-    candidate.year,
-    candidate.task,
-    JSON.stringify(payload)
-  ).run()
-  return result?.meta?.last_row_id || result?.lastRowId || result?.lastRowID || null
+  throw new Error('report_download_retired_to_s2a: Không tạo job backfill báo cáo sàn trong ShopHuyVan')
 }
 
 function reportBackfillCandidatesFromCapabilities(capabilities, months) {
@@ -602,70 +576,11 @@ async function createReportBackfillRun(request, env, cors) {
   if (request.method !== 'POST') {
     return new Response('Method not allowed', { status: 405, headers: cors })
   }
-
-  const body = await request.json().catch(() => ({}))
-  const maxJobs = reportInt(body.max_jobs ?? body.maxJobs, 1, 1, 20)
-  const dryRun = reportBool(body.dry_run ?? body.dryRun, false)
-  const force = reportBool(body.force, false)
-  const platformFilter = reportCleanText(body.platform).toLowerCase()
-  const months = buildReportBackfillMonths(body)
-  const capabilities = await listReportLaneCapabilities(env, {
-    platform: platformFilter,
-    limit: 300
-  })
-  const candidates = reportBackfillCandidatesFromCapabilities(capabilities, months)
-  const createdJobIds = []
-  const samples = []
-  let hasReport = 0
-  let existingJob = 0
-  let skippedUnsupported = 0
-
-  for (const candidate of candidates) {
-    const stored = force ? false : await hasStoredMonthlyReport(env, candidate)
-    if (stored) {
-      hasReport += 1
-      continue
-    }
-
-    const existing = force ? null : await hasExistingMonthlyReportJob(env, candidate)
-    if (existing) {
-      existingJob += 1
-      if (samples.length < 10) {
-        samples.push({ ...candidate, status: 'existing_job', job_id: existing.id, job_status: existing.status })
-      }
-      continue
-    }
-
-    if (!REPORT_BACKFILL_TASKS.includes(candidate.task)) {
-      skippedUnsupported += 1
-      continue
-    }
-
-    if (samples.length < 10) samples.push({ ...candidate, status: dryRun ? 'would_create' : 'created' })
-    if (!dryRun && createdJobIds.length < maxJobs) {
-      createdJobIds.push(await insertReportBackfillJob(env, candidate, body.trigger))
-    }
-    if (createdJobIds.length >= maxJobs) break
-  }
-
-  const status = createdJobIds.length
-    ? 'queued'
-    : (candidates.length === hasReport + existingJob + skippedUnsupported ? 'no_report_job' : (dryRun ? 'dry_run' : 'no_report_job'))
-
   return Response.json({
-    status,
-    dry_run: dryRun,
-    force,
-    max_jobs: maxJobs,
-    evaluated_count: candidates.length,
-    has_report: hasReport,
-    existing_job: existingJob,
-    skipped_unsupported: skippedUnsupported,
-    created_count: createdJobIds.filter(Boolean).length,
-    created_job_ids: createdJobIds.filter(Boolean),
-    months,
-    samples
-  }, { headers: cors })
+    status: 'error',
+    code: 'report_download_retired_to_s2a',
+    error: 'Tính năng backfill báo cáo sàn (tự động và thủ công) đã được chuyển hẳn sang dự án S2A. ShopHuyVan không còn tạo job backfill báo cáo.'
+  }, { status: 410, headers: cors })
 }
 
 async function getReports(request, env, cors) {
@@ -673,6 +588,14 @@ async function getReports(request, env, cors) {
   const url = new URL(request.url)
   const mode = String(url.searchParams.get('mode') || '').trim().toLowerCase()
   if (mode === 'data_lane') {
+    const format = String(url.searchParams.get('format') || '').trim().toLowerCase()
+    if (format === 'csv') {
+      return Response.json({
+        status: 'error',
+        code: 'report_download_retired_to_s2a',
+        error: 'Tinh nang xuat CSV bao cao san (don hang, doanh thu, chi phi) da duoc chuyen han sang du an S2A. ShopHuyVan khong con xuat file bao cao.'
+      }, { status: 410, headers: cors })
+    }
     const result = await getReportDataLane(env, {
       platform: url.searchParams.get('platform') || '',
       report_key: url.searchParams.get('report_key') || '',
@@ -686,26 +609,6 @@ async function getReports(request, env, cors) {
       return Response.json(result, { status: 400, headers: cors })
     }
 
-    const format = String(url.searchParams.get('format') || '').trim().toLowerCase()
-    if (format === 'csv') {
-      const fromToken = String(result.from_date || '').replace(/-/g, '')
-      const toToken = String(result.to_date || '').replace(/-/g, '')
-      const fileName = [
-        result.platform || 'report',
-        result.report_key || 'data',
-        'normalized',
-        fromToken,
-        toToken
-      ].filter(Boolean).join('-') + '.csv'
-
-      return new Response(rowsToCsv(result.columns || [], result.rows || []), {
-        headers: {
-          ...cors,
-          'Content-Type': 'text/csv; charset=utf-8',
-          'Content-Disposition': `attachment; filename="${fileName}"`
-        }
-      })
-    }
 
     return Response.json(result, { headers: cors })
   }
@@ -728,30 +631,11 @@ async function getReports(request, env, cors) {
 }
 
 async function getReportFile(request, env, cors) {
-  const url = new URL(request.url)
-  const row = await findPlatformReportRow(env, {
-    id: url.searchParams.get('id'),
-    key: url.searchParams.get('key')
-  })
-  if (!row) {
-    return new Response('File not found', { status: 404, headers: cors })
-  }
-
-  let file
-  try {
-    file = await fetchPlatformReportBinary(env, row)
-  } catch (error) {
-    const message = String(error?.message || error)
-    const status = /not_found|missing/i.test(message) ? 404 : 500
-    return new Response(message, { status, headers: cors })
-  }
-  return new Response(file.body, {
-    headers: {
-      ...cors,
-      'Content-Type': file.content_type || 'application/octet-stream',
-      'Content-Disposition': `attachment; filename="${file.file_name || row.file_name || 'report-file'}"`
-    }
-  })
+  return Response.json({
+    status: 'error',
+    code: 'report_download_retired_to_s2a',
+    error: 'Tinh nang tai file bao cao san (don hang, doanh thu, chi phi) da duoc chuyen han sang du an S2A. ShopHuyVan khong con phuc vu tai file bao cao.'
+  }, { status: 410, headers: cors })
 }
 
 export {

@@ -358,20 +358,11 @@ export async function handleIncome(request, env, cors) {
   }
 
   if (url.pathname === '/api/income/shopee/generate-report' || url.pathname === '/api/income/shopee/income-report/generate') {
-    if (!['GET', 'POST'].includes(request.method)) return json({ error: 'Method not allowed' }, cors, 405)
-    let body = {}
-    if (request.method === 'POST') {
-      try { body = await request.json() } catch {}
-    }
-    const result = await generateShopeeIncomeReport(env, {
-      shop: body.shop || url.searchParams.get('shop'),
-      shopLimit: body.shopLimit || body.shop_limit || url.searchParams.get('shop_limit'),
-      release_time_from: body.release_time_from || body.releaseTimeFrom || url.searchParams.get('release_time_from'),
-      release_time_to: body.release_time_to || body.releaseTimeTo || url.searchParams.get('release_time_to'),
-      date_from: body.date_from || body.dateFrom || url.searchParams.get('date_from'),
-      date_to: body.date_to || body.dateTo || url.searchParams.get('date_to')
-    })
-    return json(result, cors, result.status === 'error' ? 400 : 200)
+    return json({
+      status: 'error',
+      code: 'report_download_retired_to_s2a',
+      error: 'Tính năng tạo báo cáo doanh thu Shopee qua API sàn đã được chuyển hẳn sang dự án S2A. ShopHuyVan không còn tạo báo cáo doanh thu qua API.'
+    }, cors, 410)
   }
 
   if (url.pathname === '/api/income/shopee/report' || url.pathname === '/api/income/shopee/income-report') {
@@ -389,21 +380,11 @@ export async function handleIncome(request, env, cors) {
   }
 
   if (url.pathname === '/api/income/shopee/generate-statement' || url.pathname === '/api/income/shopee/income-statement/generate') {
-    if (!['GET', 'POST'].includes(request.method)) return json({ error: 'Method not allowed' }, cors, 405)
-    let body = {}
-    if (request.method === 'POST') {
-      try { body = await request.json() } catch {}
-    }
-    const result = await generateShopeeIncomeStatement(env, {
-      shop: body.shop || url.searchParams.get('shop'),
-      shopLimit: body.shopLimit || body.shop_limit || url.searchParams.get('shop_limit'),
-      release_time_from: body.release_time_from || body.releaseTimeFrom || url.searchParams.get('release_time_from'),
-      release_time_to: body.release_time_to || body.releaseTimeTo || url.searchParams.get('release_time_to'),
-      date_from: body.date_from || body.dateFrom || url.searchParams.get('date_from'),
-      date_to: body.date_to || body.dateTo || url.searchParams.get('date_to'),
-      statement_type: body.statement_type || body.statementType || url.searchParams.get('statement_type')
-    })
-    return json(result, cors, result.status === 'error' ? 400 : 200)
+    return json({
+      status: 'error',
+      code: 'report_download_retired_to_s2a',
+      error: 'Tính năng tạo sao kê doanh thu Shopee qua API sàn đã được chuyển hẳn sang dự án S2A. ShopHuyVan không còn tạo sao kê qua API.'
+    }, cors, 410)
   }
 
   if (url.pathname === '/api/income/lazada/transactions' || url.pathname === '/api/income/lazada/finance-transactions' || url.pathname === '/api/income/lazada/transactions/sync') {

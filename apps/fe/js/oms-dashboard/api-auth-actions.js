@@ -1,16 +1,21 @@
-  async function saveShopeeApiConfig() {
+async function saveShopeeApiConfig() {
     const shopName = document.getElementById('shopeeApiShop')?.value;
     const partnerId = document.getElementById('shopeePartnerId')?.value.trim();
     const partnerKey = document.getElementById('shopeePartnerKey')?.value.trim();
+    const keyResetOn = document.getElementById('shopeePartnerKeyResetOn')?.value.trim() || '';
     const redirect = document.getElementById('shopeeRedirectUrl')?.value.trim();
     if (!shopName || !partnerId) {
       alert('Vui lòng chọn shop và nhập Partner ID.');
       return;
     }
+    if (keyResetOn && !partnerKey) {
+      alert('Để xác nhận ngày reset, bạn phải nhập Partner Key mới đúng shop.');
+      return;
+    }
     const res = await fetch(`${API_BASE_URL}/api/shops/shopee-app-config`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ shop_name: shopName, partner_id: partnerId, partner_key: partnerKey, redirect })
+      body: JSON.stringify({ shop_name: shopName, partner_id: partnerId, partner_key: partnerKey, redirect, key_reset_on: keyResetOn })
     });
     const data = await res.json();
     if (!res.ok) {

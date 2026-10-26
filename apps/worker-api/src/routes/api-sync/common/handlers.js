@@ -132,7 +132,8 @@ export function installApiSyncCommonHandlers(core) {
             statuses,
             fetch_tracking: shopeeFetchTracking,
             fetch_fees: shopeeFetchFees,
-            suppress_push: options.suppress_push ?? options.suppressPush
+            suppress_push: options.suppress_push ?? options.suppressPush,
+            use_watermark: options.use_watermark ?? options.useWatermark
           })))
         }
         if (platform === 'lazada') {
@@ -143,7 +144,8 @@ export function installApiSyncCommonHandlers(core) {
             offset: options.offset,
             fetch_trace: options.fetch_trace ?? options.fetchTrace,
             trace_budget: options.trace_budget ?? options.traceBudget,
-            suppress_push: options.suppress_push ?? options.suppressPush
+            suppress_push: options.suppress_push ?? options.suppressPush,
+            use_watermark: options.use_watermark ?? options.useWatermark
           })))
         }
       }

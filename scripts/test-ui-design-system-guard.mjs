@@ -68,66 +68,35 @@ const legacyEncodingMarkers = [
 ]
 const mojibakePattern = new RegExp(mojibakeMarkers.map(escapeRegExp).join('|'))
 
-const skillPaths = [
-  'skills/shophuyvan-ui-design-system-guard/SKILL.md',
-  'C:/Users/Admin/.codex/skills/shophuyvan-ui-design-system-guard/SKILL.md'
-]
-
-for (const path of skillPaths) {
-  assert(existsSync(path), `Missing UI guard skill: ${path}`)
-  const text = read(path)
-  assertIncludesAll(
-    text,
-    [
-      'ShopHuyVan UI Design System Guard',
-      'desktop/tablet/mobile',
-      'font-variant-numeric: tabular-nums',
-      '30%'
-    ],
-    path
-  )
-  assert(text.toLowerCase().includes('tooltip'), `${path} missing tooltip restraint`)
-  assert(!text.includes(pendingMarker), `${path} still contains pending marker`)
+// UI controls must be testable from their canonical, in-repository sources.
+ // Do not depend on an unrelated agent installation under C:/Users/.../.codex.
+const canonicalUiDocs = [
+  'docs/features/ui-ux.md',
+  'skills/shophuyvan-ui-end-user-guard/SKILL.md',
+  'skills/shophuyvan-ui-ux-master-skill/SKILL.md'
+];
+for (const path of canonicalUiDocs) {
+  assert(existsSync(path), `Missing in-repository UI contract: ${path}`);
+  const text = read(path);
+  assert(text.length > 100, `Empty or incomplete UI contract: ${path}`);
+  assert(!text.includes(pendingMarker), `${path} contains pending marker`);
 }
 
-const masterPromptSkillPath = 'C:/Users/Admin/.codex/skills/shophuyvan-ui-master-prompt/SKILL.md'
-assert(existsSync(masterPromptSkillPath), `Missing UI master prompt skill: ${masterPromptSkillPath}`)
-const masterPromptSkill = read(masterPromptSkillPath)
-assertIncludesAll(
-  masterPromptSkill,
-  [
-    'open-provider-runtime',
-    'local-ai-gateway/chat',
-    'bundle_path',
-    'screenshot_paths',
-    'claude_response_artifact'
-  ],
-  masterPromptSkillPath
-)
-assert(!masterPromptSkill.includes(pendingMarker), `${masterPromptSkillPath} still contains pending marker`)
-
-const masterPromptReferencePath = 'C:/Users/Admin/.codex/skills/shophuyvan-ui-master-prompt/references/ui-master-prompt.md'
-assert(existsSync(masterPromptReferencePath), `Missing UI master prompt reference: ${masterPromptReferencePath}`)
-const masterPromptReference = read(masterPromptReferencePath)
-assertIncludesAll(
-  masterPromptReference,
-  ['open-provider-runtime', 'local-ai-gateway/chat', 'claude_response_artifact'],
-  masterPromptReferencePath
-)
-assert(!masterPromptReference.includes(pendingMarker), `${masterPromptReferencePath} still contains pending marker`)
-
-const agents = read('AGENTS.md')
+const agents = read('AGENTS.md');
 assertIncludesAll(
   agents,
   [
-    'shophuyvan-ui-design-system-guard',
-    'desktop/tablet/mobile',
-    'open-provider-runtime',
-    'local-ai-gateway/chat',
-    'claude_response_artifact'
+    'docs/features/ui-ux.md',
+    'shophuyvan-ui-end-user-guard',
+    'shophuyvan-ui-ux-master-skill',
+    'scripts/test-ui-design-system-guard.mjs',
+    'desktop/tablet/mobile'
   ],
   'AGENTS.md'
-)
+);
+
+// Existing design-token, responsive layout, sidebar, mobile and copy checks below
+// remain mandatory regardless of which assistant skills are installed.
 
 const uiUxPath = 'docs/features/ui-ux.md'
 assert(existsSync(uiUxPath), `Missing UI/UX source of truth: ${uiUxPath}`)

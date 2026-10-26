@@ -265,16 +265,6 @@ async function reportDataPreview() {
   }
 }
 
-function reportDataDownloadCsv() {
-  try {
-    const params = reportDataBuildQuery(5000)
-    params.set("format", "csv")
-    window.open(`${REPORT_DATA_API_BASE}/api/reports?${params.toString()}`, "_blank", "noopener")
-    reportDataSetStatus("Đã mở link tải CSV dữ liệu đã chuẩn hóa.", "success")
-  } catch (error) {
-    reportDataSetStatus(error.message || "Không tạo được link tải CSV.", "error")
-  }
-}
 
 function reportDataInit() {
   reportDataOnTimeModeChange()
@@ -287,7 +277,6 @@ window.reportDataOnTaskChange = reportDataOnTaskChange
 window.reportDataSelectAll = reportDataSelectAll
 window.reportDataClearAll = reportDataClearAll
 window.reportDataPreview = reportDataPreview
-window.reportDataDownloadCsv = reportDataDownloadCsv
 
 window.addEventListener("report-lanes-loaded", reportDataInit)
 reportDataInit()

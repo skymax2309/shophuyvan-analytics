@@ -72,7 +72,7 @@ export async function handleCoreData(request, env, cors) {
     const includeDiagnostics = ['1', 'true', 'yes'].includes(String(url.searchParams.get('diagnostics') || '').toLowerCase())
     const includeCounts = ['1', 'true', 'yes'].includes(String(url.searchParams.get('counts') || '').toLowerCase())
     const shops = await listCoreShops(env, {
-      platform: url.searchParams.get('platform') || 'shopee',
+      platform: url.searchParams.get('platform'),
       shop: url.searchParams.get('shop') || url.searchParams.get('search'),
       limit: url.searchParams.get('limit'),
       connectionOrigin: url.origin,
@@ -84,8 +84,9 @@ export async function handleCoreData(request, env, cors) {
 
   const shopSummaryMatch = url.pathname.match(/^\/api\/core\/shops\/([^/]+)\/summary$/)
   if (shopSummaryMatch) {
+    if (!url.searchParams.get('platform')) return json({ ok: false, error: 'Thiếu provider của shop.' }, cors, 400)
     const shop = await getCoreShopSummary(env, cleanPathPart(shopSummaryMatch[1]), {
-      platform: url.searchParams.get('platform') || 'shopee',
+      platform: url.searchParams.get('platform'),
       connectionOrigin: url.origin,
       includeDiagnostics: ['1', 'true', 'yes'].includes(String(url.searchParams.get('diagnostics') || '').toLowerCase()),
       includeCounts: ['1', 'true', 'yes'].includes(String(url.searchParams.get('counts') || '').toLowerCase())

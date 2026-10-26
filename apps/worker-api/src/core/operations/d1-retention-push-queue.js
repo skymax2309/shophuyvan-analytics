@@ -6,6 +6,19 @@ const PUSH_QUEUE_RETENTION_DAYS = 14
 const PUSH_QUEUE_BATCH_SIZE = 100
 const PUSH_QUEUE_MAX_BATCHES = 10
 const TERMINAL_STATUSES = ['done', 'log_only', 'skipped']
+const TERMINAL_STATUS_SQL = TERMINAL_STATUSES.map(status => `'${status.replace(/'/g, "''")}'`).join(', ')
+const PUSH_QUEUE_RETENTION_QUERY = `
+      SELECT id, queue_key, platform, shop, shop_id, event_code, event_group,
+             action_taken, entity_id, order_id, payload, status, priority,
+             attempts, last_error, result, run_after, created_at, updated_at,
+             processed_at
+      FROM marketplace_push_sync_queue INDEXED BY idx_marketplace_push_sync_queue_terminal_retention
+      WHERE COALESCE(NULLIF(processed_at, ''), NULLIF(updated_at, ''), created_at) <> ''
+        AND date(COALESCE(NULLIF(processed_at, ''), NULLIF(updated_at, ''), created_at)) < date(?)
+        AND status IN (${TERMINAL_STATUS_SQL})
+      ORDER BY id ASC
+      LIMIT ?
+    `
 
 function cleanText(value) {
   return String(value ?? '').replace(/\u00a0/g, ' ').trim()
@@ -127,7 +140,6 @@ export async function archiveMarketplacePushSyncQueue(env, now, options = {}) {
   const maxBatches = positiveInt(options.max_batches, PUSH_QUEUE_MAX_BATCHES)
   const batchSize = positiveInt(options.batch_size, PUSH_QUEUE_BATCH_SIZE)
   const dryRun = options.dry_run === true
-  const statusMarks = TERMINAL_STATUSES.map(() => '?').join(',')
   const summary = {
     cutoff_date: cutoffDate,
     dry_run: dryRun,
@@ -140,18 +152,7 @@ export async function archiveMarketplacePushSyncQueue(env, now, options = {}) {
   const batches = dryRun ? 1 : maxBatches
 
   for (let batchNumber = 1; batchNumber <= batches; batchNumber += 1) {
-    const { results } = await env.DB.prepare(`
-      SELECT id, queue_key, platform, shop, shop_id, event_code, event_group,
-             action_taken, entity_id, order_id, payload, status, priority,
-             attempts, last_error, result, run_after, created_at, updated_at,
-             processed_at
-      FROM marketplace_push_sync_queue INDEXED BY idx_marketplace_push_sync_queue_terminal_retention
-      WHERE COALESCE(NULLIF(processed_at, ''), NULLIF(updated_at, ''), created_at) <> ''
-        AND date(COALESCE(NULLIF(processed_at, ''), NULLIF(updated_at, ''), created_at)) < date(?)
-        AND status IN (${statusMarks})
-      ORDER BY id ASC
-      LIMIT ?
-    `).bind(cutoffDate, ...TERMINAL_STATUSES, batchSize).all()
+    const { results } = await env.DB.prepare(PUSH_QUEUE_RETENTION_QUERY).bind(cutoffDate, batchSize).all()
     const rows = results || []
     if (!rows.length) break
 

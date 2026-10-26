@@ -1,5 +1,9 @@
 # ShopHuyVan — Hướng Dẫn Cho Codex / Agent
 
+> Quy chuẩn chung: `D:\rule\AGENT_START_HERE.md`. Luật toàn dự án: `E:\ShopHuyVan\AGENTS.md`. Các luật nghiệp vụ bên dưới tiếp tục có hiệu lực.
+
+> **NEW CHAT / MANDATORY:** Trước bất kỳ chỉnh sửa nào, đọc `E:\ShopHuyVan\docs\governance\PROJECT_RULES.md`, `E:\ShopHuyVan\state\CURRENT_HANDOFF.md`, chính file này, và chạy `E:\ShopHuyVan\tools\START_CHAT_GATE.ps1` với `-Scope analytics` + SessionId mới. Ghi bằng chứng Graphify/ECC, bảo vệ branch và quyết định giữ nguyên production Cloudflare hiện tại. Không dựa prompt cũ.
+
 > File UTF-8. PowerShell: chạy `chcp 65001` trước khi xử lý tiếng Việt.
 
 ## 1. Vai trò của AGENTS.md
@@ -74,17 +78,17 @@ Không làm lại phần đã chốt trong `PROJECT-CURRENT-STATE.md`.
 | ADS/campaign/adgroup/bid/budget | `shophuyvan-ads-core-guard` |
 | Python/Radar/runner/browser helper/repo hygiene | `shophuyvan-automation-guard` |
 | Xoá file/cleanup/legacy/dirty data | `shophuyvan-cleanup-guard` |
-| Sửa UI/CSS/layout/copy/responsive | `shophuyvan-ui-design-system-guard` + `shophuyvan-ui-master-prompt` |
+| Sửa UI/CSS/layout/copy/responsive | `docs/features/ui-ux.md` + các skill hiện có `shophuyvan-ui-end-user-guard`, `shophuyvan-ui-ux-master-skill`; cổng kiểm tra độc lập `scripts/test-ui-design-system-guard.mjs` |
 | UI vận hành/mobile-first | `shophuyvan-ui-end-user-guard` + `shophuyvan-ui-ux-master-skill` |
 | Tiếp tục việc dở/handoff | `shophuyvan-progress-handoff` |
 
 Nguyên tắc UI bổ sung: cứ đụng đến giao diện hoặc review code kỹ thuật có screenshot/file thật thì phải đưa brief, đường dẫn code chuẩn và ảnh lỗi mới nhất cho Claude qua MCP Aki tư vấn trước. Không được đổi lane này sang Gemini; nếu một account Claude lỗi thì xoay sang account Claude khác, hết toàn bộ account usable thì báo `claude_runtime_blocked`.
 
-Lane chạy AI local bắt buộc ghi nhớ để khỏi dò lại:
-- Status provider: `GET http://127.0.0.1:7096/api/local-ai-gateway/providers`
-- Lane mặc định cho UI/code review là Claude có connector MCP Aki tại `D:\ALEX_LAB`; Codex gửi prompt qua pool Claude của ImageFlow và yêu cầu Claude gọi Aki để đọc file/ảnh theo đường dẫn tuyệt đối.
-- Dùng `POST http://127.0.0.1:7096/api/local-ai-gateway/chat` để gửi một prompt lớn có `provider=claude`, đường dẫn tuyệt đối, `close_after=true` và cơ chế xoay account. Việc route này chỉ mang prompt text không phải hạn chế, vì Claude đọc file thật qua MCP Aki.
-- `POST http://127.0.0.1:7096/api/open-provider-runtime` với `account_id` + `target=claude` là fallback visible/headful khi Aki báo không đọc được đường dẫn, connector lỗi, hoặc user cần quan sát trực tiếp runtime.
+Lane AI review sau khi ngừng phụ thuộc ImageFlow:
+- Kiểm tra provider qua connector hiện được cấp quyền; không dùng gateway ImageFlow hoặc cổng 7096 làm phụ thuộc.
+- Lane mặc định cho UI/code review là Claude có connector MCP Aki tại `D:\ALEX_LAB`; Codex chỉ dùng tuyến Claude/Aki được cấp quyền độc lập với ImageFlow để đọc file/ảnh theo đường dẫn tuyệt đối.
+- Gửi review qua connector Claude hợp lệ hiện có với một brief lớn và đường dẫn tuyệt đối; không gọi API ImageFlow. Nếu connector không khả dụng, ghi nhận blocker thay vì tạo gateway thay thế.
+- Runtime visible/headful chỉ mở qua owner/connector được cấp quyền riêng và khi người dùng yêu cầu; không sử dụng đường dẫn mở runtime của ImageFlow.
 - Không mở browser tạm, profile tạm, hay runtime khác rồi tự coi là tương đương lane Claude + Aki hoặc runtime fallback chuẩn.
 - Nếu Claude báo `provider_session_unusable`, session lỗi, quota lỗi, hoặc không gửi được prompt thì phải xoay sang account Claude khác trước; không tự fallback Gemini cho task UI/code khi user đã chốt bắt buộc dùng Claude.
 - Mỗi request phải gửi kèm: mục tiêu sửa, ràng buộc, đường dẫn tuyệt đối của file code chuẩn, DOM/state hiện tại, ảnh lỗi/reference mới nhất, vấn đề user phản ánh và output format mong muốn.
@@ -93,14 +97,14 @@ Lane chạy AI local bắt buộc ghi nhớ để khỏi dò lại:
 - Với task UI/UX hoặc tác vụ cần user quan sát AI runtime: mở runtime fallback visible/headful. Không dùng hidden/headless/minimized cho phần user cần quan sát; gateway/API ẩn vẫn được dùng cho lane Aki không chiếm chuột/phím.
 - Nếu buộc phải mở runtime CDP/browser cho lane này thì chỉ dùng chế độ visible/headful; không hidden, không minimized, không để user hiểu nhầm là agent đang chạy ẩn.
 - Bằng chứng bắt buộc cho mọi UI/code review hợp lệ: `review_lane_used`, `account_id`, `canonical_file_paths`, `screenshot_paths`, `claude_response_artifact`; thêm `runtime_route_used` và `cdp_port` chỉ khi dùng runtime fallback.
-- Nguồn quy định duy nhất cho lane này: `AGENTS.md`, skill `shophuyvan-ui-master-prompt`, và `docs/features/ui-ux.md`; không tạo note song song ở file khác.
+- Nguồn quy định hiện hành cho lane này: `AGENTS.md`, `docs/features/ui-ux.md`, các design token/CSS chuẩn và kiểm tra tự động `scripts/test-ui-design-system-guard.mjs`. Các skill giao diện cũ phụ thuộc thư mục `.codex` đã ngừng dùng; không tạo skill thay thế trong checkpoint này.
 - Với Claude free quota: mặc định coi mỗi profile/account chỉ dùng cho **một prompt lớn**. Không spam follow-up nhiều lần trên cùng profile; nếu cần hỏi tiếp thì xoay sang profile Claude khác trước. Nếu hết toàn bộ account Claude usable thì báo `claude_runtime_blocked`.
 - Khi dùng Claude để review UI/UX, phải bám đúng screenshot reference/wireframe: mở ảnh, click/soi các vùng layout chính của reference rồi mới kết luận patch plan. Không chỉ nhìn tổng quan rồi trả lời chung chung.
 - Prompt gửi qua gateway phải là UTF-8. Nếu dùng runtime web fallback và composer lỗi font/mojibake, đính kèm brief UTF-8 đã loại secret/PII và dùng prompt ngắn để hướng dẫn Claude đọc file.
 
 Nguyên tắc UI cho người vận hành: được phép thiết kế giao diện PC và mobile khác nhau nếu giúp thao tác rõ hơn. Mọi nút chính phải dễ thấy, dễ bấm với người không rành máy tính; trạng thái thành công/cảnh báo/lỗi phải có màu xanh/vàng/đỏ rõ ràng; bố cục phải phân nhóm, ít rối, không dồn quá nhiều chức năng vào một vùng.
 
-Nguyên tắc AI runtime bổ sung: có thể dùng ImageFlow local runtime Claude/ChatGPT/Gemini theo đúng domain routing; riêng UI/UX, review code kỹ thuật và hướng kỹ thuật của ShopHuyVan phải khóa ở Claude runtime. Dữ liệu đầu vào phải lấy từ Product/Chat/Warehouse Core, output AI chỉ là nháp/chờ duyệt cho tới khi operator xác nhận.
+Nguyên tắc AI runtime bổ sung: ShopHuyVan không còn phụ thuộc ImageFlow; nếu cần review UI/UX hay code thì ưu tiên Claude qua tuyến độc lập có quyền hợp lệ, không dùng runtime ImageFlow hoặc fallback tự tạo. Dữ liệu đầu vào phải lấy từ Product/Chat/Warehouse Core, output AI chỉ là nháp/chờ duyệt cho tới khi operator xác nhận.
 
 Runtime cleanup bắt buộc: sau khi dùng xong Claude/Gemini/ChatGPT runtime hoặc Chrome profile phụ để hỏi/verify, phải đóng đúng tab/profile/runtime do lượt đó mở; không để profile chạy nền gây nặng RAM.
 

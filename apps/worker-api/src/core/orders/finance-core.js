@@ -242,16 +242,22 @@ async function readFinanceSnapshotHealth(env, options) {
     ${analyticsFilter.where}
   `).bind(FINANCE_CORE_CALC_VERSION, ...analyticsFilter.params).first()
 
+  // Restrict the health check to the selected normal orders before aggregating items/fees.
+  const scopedOrdersCte = `scoped_orders AS (
+    SELECT o.order_id, o.revenue FROM orders_v2 o
+    ${sourceFilter.where}
+  )`
   const itemRevenueCte = hasItems
     ? `item_revenue AS (
-        SELECT order_id, SUM(COALESCE(revenue_line, 0)) AS item_revenue
-        FROM order_items
-        GROUP BY order_id
+        SELECT oi.order_id, SUM(COALESCE(oi.revenue_line, 0)) AS item_revenue
+        FROM scoped_orders so
+        INNER JOIN order_items oi ON oi.order_id = so.order_id
+        GROUP BY oi.order_id
       )`
     : `item_revenue AS (SELECT '' AS order_id, 0 AS item_revenue WHERE 0)`
   const feeRevenueCte = hasFees
     ? `fee_revenue AS (
-        SELECT order_id,
+        SELECT f.order_id,
                MAX(CASE WHEN json_valid(COALESCE(raw_data, '')) THEN max(
                  COALESCE(CAST(json_extract(raw_data, '$.order_income.order_selling_price') AS REAL), 0) +
                    COALESCE(CAST(json_extract(raw_data, '$.order_income.buyer_paid_shipping_fee') AS REAL), 0),
@@ -280,13 +286,14 @@ async function readFinanceSnapshotHealth(env, options) {
                  COALESCE(CAST(json_extract(raw_data, '$.escrow_detail.order_income.buyer_payment_info.order_amount') AS REAL), 0),
                  COALESCE(CAST(json_extract(raw_data, '$.buyer_payment_info.order_amount') AS REAL), 0)
                ) ELSE 0 END) AS finance_revenue_basis
-        FROM order_fee_details
-        GROUP BY order_id
+        FROM scoped_orders so
+        INNER JOIN order_fee_details f ON f.order_id = so.order_id
+        GROUP BY f.order_id
       )`
     : `fee_revenue AS (SELECT '' AS order_id, 0 AS finance_revenue_basis WHERE 0)`
 
   const formulaRow = await env.DB.prepare(`
-    WITH ${itemRevenueCte}, ${feeRevenueCte}, expected_orders AS (
+    WITH ${scopedOrdersCte}, ${itemRevenueCte}, ${feeRevenueCte}, expected_orders AS (
       SELECT o.order_id,
              max(
                COALESCE(o.revenue, 0),
@@ -295,11 +302,10 @@ async function readFinanceSnapshotHealth(env, options) {
              ) AS expected_revenue,
              COALESCE(oa.revenue, 0) AS analytics_revenue,
              oa.order_sn AS analytics_order_sn
-      FROM orders_v2 o
+      FROM scoped_orders o
       LEFT JOIN order_analytics oa ON oa.order_sn = o.order_id
       LEFT JOIN item_revenue ir ON ir.order_id = o.order_id
       LEFT JOIN fee_revenue fr ON fr.order_id = o.order_id
-      ${sourceFilter.where}
     )
     SELECT COUNT(*) AS source_normal_orders,
            COUNT(CASE WHEN analytics_order_sn IS NULL THEN 1 END) AS missing_order_analytics_rows,
@@ -432,6 +438,18 @@ export async function rebuildOrderFinanceDailySnapshots(env, rawOptions = {}) {
         loss_orders = excluded.loss_orders,
         source_json = excluded.source_json,
         updated_at = datetime('now', '+7 hours')
+      WHERE marketplace_order_finance_daily_snapshots.orders IS NOT excluded.orders
+         OR marketplace_order_finance_daily_snapshots.actual_income IS NOT excluded.actual_income
+         OR marketplace_order_finance_daily_snapshots.platform_fees IS NOT excluded.platform_fees
+         OR marketplace_order_finance_daily_snapshots.cost_of_goods IS NOT excluded.cost_of_goods
+         OR marketplace_order_finance_daily_snapshots.ads_cost_allocated IS NOT excluded.ads_cost_allocated
+         OR marketplace_order_finance_daily_snapshots.refund_deduction IS NOT excluded.refund_deduction
+         OR marketplace_order_finance_daily_snapshots.net_profit IS NOT excluded.net_profit
+         OR marketplace_order_finance_daily_snapshots.payment_api_orders IS NOT excluded.payment_api_orders
+         OR marketplace_order_finance_daily_snapshots.escrow_orders IS NOT excluded.escrow_orders
+         OR marketplace_order_finance_daily_snapshots.estimated_orders IS NOT excluded.estimated_orders
+         OR marketplace_order_finance_daily_snapshots.loss_orders IS NOT excluded.loss_orders
+         OR marketplace_order_finance_daily_snapshots.source_json IS NOT excluded.source_json
     `).bind(
       snapshotKey,
       cleanText(row.platform).toLowerCase(),

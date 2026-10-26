@@ -31,7 +31,7 @@ description: Guard chung cho ShopHuyVan Core-first work. Dùng trước mọi ta
 | ADS / campaign / budget / ROAS / automation ADS | ADS Core | `shophuyvan-ads-core-guard` |
 | Khuyến mãi / Discount / Voucher / Flash Sale / Bundle / Add-On | Promotion Core | `shophuyvan-ads-core-guard` |
 | Python / local runner / profile / action routing | — | `shophuyvan-automation-guard` |
-| Sửa giao diện bất kỳ | — | `shophuyvan-ui-design-system-guard`, `shophuyvan-ui-end-user-guard`, `shophuyvan-ui-ux-master-skill` |
+| Sửa giao diện bất kỳ | — | `docs/features/ui-ux.md`, `shophuyvan-ui-end-user-guard`, `shophuyvan-ui-ux-master-skill` |
 
 ---
 

@@ -47,7 +47,8 @@ for (const hash of ['#shop-list', '#shop-link-sku', '#shop-update-products', '#s
   assert.ok(router.includes(`'${hash.slice(1)}'`), `router is missing ${hash}`);
 }
 
-assert.match(core, /\/api\/core\/shops\?platform=/);
+assert.match(core, /\/api\/core\/shops\?limit=500/);
+assert.doesNotMatch(core, /const platforms = \[\s*['"]/, 'Shop list must not enumerate marketplace providers.');
 assert.match(core, /\/api\/core\/shops\/\$\{encodeURIComponent\(shopId\)\}\/summary/);
 assert.match(core, /\/api\/shops\/sync-settings/);
 assert.match(core, /async function saveShopSyncSettings/);
@@ -58,9 +59,9 @@ assert.match(core, /execute:\s*true/);
 
 assert.match(listing, /shop-management-slot/);
 assert.doesNotMatch(listing, /sm-page-head/, 'Shop list must not reintroduce a large page header.');
-assert.match(listing, /api_capability === 'await_api_auth'/);
-assert.match(listing, /sm-connect-action/);
-assert.match(listing, /connect_url \|\| shop\.shop_connect_url/,
+assert.match(listing, /function configurationCell/);
+assert.match(listing, /data-sm-action/);
+assert.match(syncSettings, /state\.shop\.connect_url \|\| state\.shop\.shop_connect_url/,
   'The connection action must only be rendered from a Shop Core URL.');
 assert.doesNotMatch(listing, /sm-overflow-menu|toggle-menu|open-bulk/,
   'The shop list must not reopen SKU, product, or bulk-price menus.');
@@ -86,9 +87,9 @@ assert.match(listing, /sm-workflow-heading/);
 assert.match(listing, /sm-picker-action/);
 
 assert.match(syncSettings, /saveShopSyncSettings/);
-assert.match(syncSettings, /Lưu thay đổi lịch đồng bộ/);
+assert.match(syncSettings, /Lưu thay đổi đồng bộ/);
 assert.match(syncSettings, /Xác nhận lưu/);
-assert.match(syncSettings, /changedActions/);
+assert.match(syncSettings, /function changes/);
 assert.match(syncSettings, /state\.saving/);
 assert.doesNotMatch([core, listing, syncSettings, details, bulk].join('\n'), /window\.(?:confirm|alert)\s*\(/,
   'Shop Management must use in-page confirmation instead of native dialogs.');
@@ -140,19 +141,24 @@ assert.match(syncStyles, /sm-sync-config-button/);
 assert.match(syncStyles, /sm-mobile-sync-row/);
 assert.match(syncStyles, /@media \(max-width: 600px\)/);
 
-assert.ok(![core, listing, syncSettings, details, bulk].some((source) => source.includes('/api/shops/api-configs')),
-  'Shop Management must not use the old shop config endpoint.');
+assert.match(core, /getShopeeAppConfigs/);
+assert.match(core, /\/api\/shops\/api-configs/);
+assert.match(core, /\/api\/shops\/shopee-app-config/);
+assert.match(syncSettings, /saveShopeeAppConfig/);
+assert.match(syncSettings, /Live Partner Key mới/);
+assert.match(syncStyles, /sm-api-tabs/);
+assert.match(syncStyles, /box-sizing: border-box/);
 assert.match(page, /auth-guard\.js\?v=account-widget-20260725a/);
-assert.match(page, /shop-management-listing\.js\?v=shop-management-20260726d/);
+assert.match(page, /shop-management-listing\.js\?v=shop-settings-cp033/);
 assert.match(page, /shop-management-workflows\.css\?v=shop-management-workflows-20260726a/);
-assert.match(page, /shop-management-sync-settings\.js\?v=shop-sync-settings-20260726a/);
-assert.match(page, /shop-sync-settings\.css\?v=shop-sync-settings-20260726a/);
+assert.match(page, /shop-management-sync-settings\.js\?v=shop-settings-cp040/);
+assert.match(page, /shop-sync-settings\.css\?v=shop-settings-cp039/);
 assert.match(page, /shop-management\.css\?v=shop-management-20260726h/);
-assert.match(page, /shop-management-core\.js\?v=shop-management-20260726e/);
+assert.match(page, /shop-management-core\.js\?v=shop-settings-cp033/);
 assert.match(page, /shop-management-details\.js\?v=shop-management-20260726d/);
 assert.match(page, /shop-management-content-editor\.js\?v=shop-content-editor-20260726b/);
 assert.match(page, /shop-management-content-editor\.css\?v=shop-content-editor-20260726b/);
 assert.match(authGuard, /async function getCurrentUser\(\)\s*\{[\s\S]*?try\s*\{/);
 assert.match(authGuard, /catch\s*\{[\s\S]*?return null/);
 
-console.log('Shop Management UI source checks passed.');
+process.stdout.write('Shop Management UI source checks passed.' + '\n');

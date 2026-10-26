@@ -2,6 +2,8 @@ import { mutateOrderWorkflowState } from '../core/orders/status-mutation-core.js
 import { customerRiskOrderFilterSql } from '../core/customer/risk-core.js'
 import { actualCarrierSql } from '../routes/orders/cost-resolution.js'
 import { dirtyOrderItemMarkerSql } from '../routes/orders/orders-list-route-helpers.js'
+import { clearOrderCountCache } from '../routes/orders/read-update-webhook.js'
+import { clearFilterOptionsCache } from '../routes/orders/read-update-webhook-support.js'
 
 async function responseJsonSafe(response) {
   try {
@@ -11,8 +13,16 @@ async function responseJsonSafe(response) {
   }
 }
 
-const OMS_BADGE_CACHE_TTL_MS = 30 * 1000
+const OMS_BADGE_CACHE_TTL_MS = 60 * 1000
 const omsBadgeCache = new Map()
+const badgeInFlight = new Map()
+let omsBadgeGeneration = 0
+
+export function clearOmsBadgeCache() {
+  omsBadgeGeneration += 1
+  omsBadgeCache.clear()
+  badgeInFlight.clear()
+}
 
 function readOmsBadgeCache(key) {
   const cached = omsBadgeCache.get(key)
@@ -201,18 +211,27 @@ export async function handleOrderWorkerRoutes(request, env, ctx, cors, url, deps
   if (url.pathname === "/api/orders/changes" && request.method === "GET")
     return getOrderChanges(request, env, cors)
 
-  if (url.pathname === "/api/orders/normalize-workflow-status" && request.method === "POST")
+  if (url.pathname === "/api/orders/normalize-workflow-status" && request.method === "POST") {
+    clearOmsBadgeCache()
+    clearOrderCountCache()
     return normalizeOrderWorkflowStatuses(request, env, cors)
+  }
 
   if (url.pathname === "/api/orders/buyer-cancellation/decide" && request.method === "POST") {
     const body = await request.json().catch(() => ({}))
     const result = await handleBuyerCancellationDecision(env, body)
     const status = result.status === 'error' ? 400 : (result.status === 'blocked' ? 409 : 200)
+    if (result.status === 'ok') {
+      clearOmsBadgeCache()
+      clearOrderCountCache()
+    }
     return Response.json(result, { status, headers: cors })
   }
 
   if (url.pathname.startsWith("/api/orders/") && url.pathname.endsWith("/oms-status") && request.method === "PATCH") {
     const orderId = decodeURIComponent(url.pathname.split("/")[3])
+    clearOmsBadgeCache()
+    clearOrderCountCache()
     return updateOmsStatus(request, env, cors, orderId, ctx)
   }
 
@@ -257,6 +276,10 @@ export async function handleOrderWorkerRoutes(request, env, ctx, cors, url, deps
         refreshOrderLabel
       }).catch(error => ({ checked: orderIds.length, errors: [{ error: error.message || String(error) }] }))
     }
+    if (updatedIds.length > 0) {
+      clearOmsBadgeCache()
+      clearOrderCountCache()
+    }
     return Response.json({
       status: "ok",
       updated: updatedIds.length,
@@ -287,6 +310,9 @@ export async function handleOrderWorkerRoutes(request, env, ctx, cors, url, deps
       }
       
       console.info(`[BULK DELETE] Đã xóa thành công ${order_ids.length} đơn hàng lỗi khỏi Database.`)
+      clearOmsBadgeCache()
+      clearOrderCountCache()
+      clearFilterOptionsCache()
       return Response.json({ status: "ok", count: order_ids.length }, { headers: cors })
     } catch (e) {
       console.error(`[BULK DELETE] Lỗi Server: ${e.message}`);
@@ -333,73 +359,87 @@ export async function handleOrderWorkerRoutes(request, env, ctx, cors, url, deps
           headers: { ...cors, 'X-OMS-Cache': 'hit', 'X-OMS-Data-Source': 'orders_badge_ttl_cache' }
         })
       }
-      // Badge phải nhận cùng bộ lọc thời gian/shop/search với bảng để người vận hành không thấy lệch số lượng.
-      const badgeConds = ['1=1']
-      const badgeParams = []
-      const from = cleanText(url.searchParams.get('from'))
-      const to = cleanText(url.searchParams.get('to'))
-      const platform = cleanText(url.searchParams.get('platform')).toLowerCase()
-      const shop = cleanText(url.searchParams.get('shop'))
-      const search = cleanText(url.searchParams.get('search'))
-      const carrier = cleanText(url.searchParams.get('carrier'))
-      const express = cleanText(url.searchParams.get('express'))
-      const dataStatus = cleanText(url.searchParams.get('data_status'))
-      const customerRisk = cleanText(url.searchParams.get('customer_risk'))
-      if (from) { badgeConds.push(`date(order_date) >= ?`); badgeParams.push(from) }
-      if (to) { badgeConds.push(`date(order_date) <= ?`); badgeParams.push(to) }
-      if (platform) { badgeConds.push(`LOWER(platform) = ?`); badgeParams.push(platform) }
-      if (shop) { badgeConds.push(`LOWER(TRIM(shop)) = LOWER(TRIM(?))`); badgeParams.push(shop) }
-      if (search) {
-        badgeConds.push(`(order_id LIKE ? OR shop LIKE ? OR customer_name LIKE ? OR tracking_number LIKE ?)`)
-        const q = `%${search}%`
-        badgeParams.push(q, q, q, q)
+      if (badgeInFlight.has(badgeCacheKey)) {
+        const dedupedBadges = await badgeInFlight.get(badgeCacheKey)
+        return Response.json(dedupedBadges, {
+          headers: { ...cors, 'X-OMS-Cache': 'deduped', 'X-OMS-Data-Source': 'orders_badge_in_flight' }
+        })
       }
-      if (carrier) {
-        badgeConds.push(`LOWER(${actualCarrierSql('o')}) LIKE LOWER(?)`)
-        badgeParams.push(`%${carrier}%`)
-      }
-      if (express === '1') {
-        const carrierExpr = `LOWER(${actualCarrierSql('o')})`
-        badgeConds.push(`(${carrierExpr} LIKE '%ahamove%' OR ${carrierExpr} LIKE '%grab%' OR ${carrierExpr} LIKE '%bedelivery%' OR ${carrierExpr} LIKE '%instant%' OR ${carrierExpr} LIKE '%hỏa tốc%')`)
-      }
-      if (dataStatus === 'unmapped') {
-        badgeConds.push(`EXISTS (SELECT 1 FROM order_items oi WHERE oi.order_id = o.order_id AND NOT ${dirtyOrderItemMarkerSql('oi')} AND (oi.sku IS NULL OR oi.sku = '' OR oi.sku LIKE '%Chưa Map%'))`)
-      } else if (dataStatus === 'no_cost') {
-        badgeConds.push(`EXISTS (SELECT 1 FROM order_items oi WHERE oi.order_id = o.order_id AND NOT ${dirtyOrderItemMarkerSql('oi')} AND oi.sku IS NOT NULL AND oi.sku != '' AND oi.sku NOT LIKE '%Chưa Map%' AND (oi.cost_real IS NULL OR oi.cost_real <= 0))`)
-      }
-      const customerRiskCondition = customerRiskOrderFilterSql(customerRisk, 'o')
-      if (customerRiskCondition) badgeConds.push(customerRiskCondition)
-      const badgeWhere = badgeConds.join(' AND ')
 
-      const { results: sCount } = await env.DB.prepare(`SELECT oms_status, COUNT(*) as c FROM orders_v2 o WHERE ${badgeWhere} GROUP BY oms_status`).bind(...badgeParams).all()
-      const { results: shipCount } = await env.DB.prepare(`SELECT oms_status, shipping_status, COUNT(*) as c FROM orders_v2 o WHERE ${badgeWhere} GROUP BY oms_status, shipping_status`).bind(...badgeParams).all()
-      const { results: tCount } = await env.DB.prepare(`SELECT order_type, COUNT(*) as c FROM orders_v2 o WHERE ${badgeWhere} GROUP BY order_type`).bind(...badgeParams).all()
-      const { results: pCount } = await env.DB.prepare(`SELECT platform, COUNT(*) as c FROM orders_v2 o WHERE ${badgeWhere} GROUP BY platform`).bind(...badgeParams).all()
-      const { results: allCount } = await env.DB.prepare(`SELECT COUNT(*) as c FROM orders_v2 o WHERE ${badgeWhere}`).bind(...badgeParams).all()
-      const { results: statusRows } = await env.DB.prepare(`
-        SELECT o.order_id, o.order_date, o.created_at, o.order_type, o.oms_status, o.shipping_status,
-               '' AS logistics_status, '' AS delivery_status,
-               o.cancel_reason,
-               CASE WHEN date(o.order_date) >= date('now', '-${ACTIVE_PENDING_ORDER_WINDOW_DAYS} days')
-                 THEN 1 ELSE 0 END AS pending_in_active_window
-        FROM orders_v2 o
-        WHERE ${badgeWhere}
-      `).bind(...badgeParams).all()
+      const computeBadges = async () => {
+        // Badge phải nhận cùng bộ lọc thời gian/shop/search với bảng để người vận hành không thấy lệch số lượng.
+        const badgeConds = ['1=1']
+        const badgeParams = []
+        const from = cleanText(url.searchParams.get('from'))
+        const to = cleanText(url.searchParams.get('to'))
+        const platform = cleanText(url.searchParams.get('platform')).toLowerCase()
+        const shop = cleanText(url.searchParams.get('shop'))
+        const search = cleanText(url.searchParams.get('search'))
+        const carrier = cleanText(url.searchParams.get('carrier'))
+        const express = cleanText(url.searchParams.get('express'))
+        const dataStatus = cleanText(url.searchParams.get('data_status'))
+        const customerRisk = cleanText(url.searchParams.get('customer_risk'))
+        if (from) { badgeConds.push(`date(order_date) >= ?`); badgeParams.push(from) }
+        if (to) { badgeConds.push(`date(order_date) <= ?`); badgeParams.push(to) }
+        if (platform) { badgeConds.push(`LOWER(platform) = ?`); badgeParams.push(platform) }
+        if (shop) { badgeConds.push(`LOWER(TRIM(shop)) = LOWER(TRIM(?))`); badgeParams.push(shop) }
+        if (search) {
+          badgeConds.push(`(order_id LIKE ? OR shop LIKE ? OR customer_name LIKE ? OR tracking_number LIKE ?)`)
+          const q = `%${search}%`
+          badgeParams.push(q, q, q, q)
+        }
+        if (carrier) {
+          badgeConds.push(`LOWER(${actualCarrierSql('o')}) LIKE LOWER(?)`)
+          badgeParams.push(`%${carrier}%`)
+        }
+        if (express === '1') {
+          const carrierExpr = `LOWER(${actualCarrierSql('o')})`
+          badgeConds.push(`(${carrierExpr} LIKE '%ahamove%' OR ${carrierExpr} LIKE '%grab%' OR ${carrierExpr} LIKE '%bedelivery%' OR ${carrierExpr} LIKE '%instant%' OR ${carrierExpr} LIKE '%hỏa tốc%')`)
+        }
+        if (dataStatus === 'unmapped') {
+          badgeConds.push(`EXISTS (SELECT 1 FROM order_items oi WHERE oi.order_id = o.order_id AND NOT ${dirtyOrderItemMarkerSql('oi')} AND (oi.sku IS NULL OR oi.sku = '' OR oi.sku LIKE '%Chưa Map%'))`)
+        } else if (dataStatus === 'no_cost') {
+          badgeConds.push(`EXISTS (SELECT 1 FROM order_items oi WHERE oi.order_id = o.order_id AND NOT ${dirtyOrderItemMarkerSql('oi')} AND oi.sku IS NOT NULL AND oi.sku != '' AND oi.sku NOT LIKE '%Chưa Map%' AND (oi.cost_real IS NULL OR oi.cost_real <= 0))`)
+        }
+        const customerRiskCondition = customerRiskOrderFilterSql(customerRisk, 'o')
+        if (customerRiskCondition) badgeConds.push(customerRiskCondition)
+        const badgeWhere = badgeConds.join(' AND ')
 
-      const badges = { ALL: allCount[0]?.c || 0 }
-      sCount.forEach(r => {
-        const key = r.oms_status || 'PENDING'
-        badges[key] = r.c
-        badges[`oms:${key}`] = r.c
-      })
-      shipCount.forEach(r => {
-        const oms = r.oms_status || 'PENDING'
-        const key = r.shipping_status || 'UNKNOWN'
-        badges[`${oms}:shipping:${key}`] = r.c
-        if (oms === 'PENDING') badges[`shipping:${key}`] = r.c
-      })
-      tCount.forEach(r => badges[r.order_type || 'normal'] = r.c)
-      pCount.forEach(r => badges[r.platform || 'shopee'] = r.c)
+        const { results: shipCount } = await env.DB.prepare(`SELECT oms_status, shipping_status, COUNT(*) as c FROM orders_v2 o WHERE ${badgeWhere} GROUP BY oms_status, shipping_status`).bind(...badgeParams).all()
+        const { results: tCount } = await env.DB.prepare(`SELECT order_type, COUNT(*) as c FROM orders_v2 o WHERE ${badgeWhere} GROUP BY order_type`).bind(...badgeParams).all()
+        const { results: pCount } = await env.DB.prepare(`SELECT platform, COUNT(*) as c FROM orders_v2 o WHERE ${badgeWhere} GROUP BY platform`).bind(...badgeParams).all()
+        const { results: statusRows } = await env.DB.prepare(`
+          SELECT o.order_id, o.order_date, o.created_at, o.order_type, o.oms_status, o.shipping_status,
+                 '' AS logistics_status, '' AS delivery_status,
+                 o.cancel_reason,
+                 CASE WHEN date(o.order_date) >= date('now', '-${ACTIVE_PENDING_ORDER_WINDOW_DAYS} days')
+                   THEN 1 ELSE 0 END AS pending_in_active_window
+          FROM orders_v2 o
+          WHERE ${badgeWhere}
+        `).bind(...badgeParams).all()
+
+        let totalAll = 0
+        const sCountMap = {}
+        ;(shipCount || []).forEach(r => {
+          const count = Number(r.c || 0)
+          totalAll += count
+          const oms = r.oms_status || 'PENDING'
+          sCountMap[oms] = (sCountMap[oms] || 0) + count
+        })
+
+        const badges = { ALL: totalAll }
+        Object.entries(sCountMap).forEach(([key, count]) => {
+          badges[key] = count
+          badges[`oms:${key}`] = count
+        })
+        ;(shipCount || []).forEach(r => {
+          const oms = r.oms_status || 'PENDING'
+          const key = r.shipping_status || 'UNKNOWN'
+          badges[`${oms}:shipping:${key}`] = r.c
+          if (oms === 'PENDING') badges[`shipping:${key}`] = r.c
+        })
+        tCount.forEach(r => badges[r.order_type || 'normal'] = r.c)
+        pCount.forEach(r => badges[r.platform || 'shopee'] = r.c)
       const mainBadgeStatuses = ['UNPAID', 'PENDING', 'SHIPPING', 'COMPLETED', 'CANCELLED', 'RETURN']
       const coreMainCounts = Object.fromEntries(mainBadgeStatuses.map(key => [key, 0]))
       const scopedShippingCounts = {}
@@ -541,7 +581,22 @@ export async function handleOrderWorkerRoutes(request, env, ctx, cors, url, deps
         badges['shipping:RETURN_COMPLAINT'] = Number(complaint?.c || 0)
       } catch {}
 
-      writeOmsBadgeCache(badgeCacheKey, badges)
+        return badges
+      }
+
+      const generation = omsBadgeGeneration
+      const flightPromise = computeBadges()
+      badgeInFlight.set(badgeCacheKey, flightPromise)
+      let badges
+      try {
+        badges = await flightPromise
+      } finally {
+        if (badgeInFlight.get(badgeCacheKey) === flightPromise) {
+          badgeInFlight.delete(badgeCacheKey)
+        }
+      }
+
+      if (generation === omsBadgeGeneration) writeOmsBadgeCache(badgeCacheKey, badges)
       return Response.json(badges, { headers: { ...cors, 'X-OMS-Cache': 'miss', 'X-OMS-Data-Source': 'orders_v2_badge_queries' } })
     } catch (e) {
       return Response.json({ error: e.message }, { headers: cors })

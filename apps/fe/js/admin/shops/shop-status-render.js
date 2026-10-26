@@ -598,10 +598,13 @@ function renderActions(shop) {
         if (shop.supports_manual_reference || shop.supports_browser_reference) {
             mainButtons.push(actionButton('Xem hướng dẫn', `showNonApiGuide(${id})`, 'soft'));
         }
-        if (!state.hasPartnerConfig) {
-            mainButtons.push(actionButton('Cấu hình', `openApiDashboard(${id})`, 'soft'));
+        const hasCompleteApp = !!String(shop.api_partner_id || '').trim()
+            && truthyApiFlag(shop.has_partner_key);
+        if (!hasCompleteApp) {
+            mainButtons.push(actionButton('Nhập Partner Key', `openApiDashboard(${id}, 'main')`, 'soft'));
         } else {
-            mainButtons.push(actionButton('Kết nối', `connectShopApi(${id})`, 'shopee'));
+            mainButtons.push(actionButton(state.refreshExpired ? 'Kết nối lại' : 'Kết nối / Gia hạn', `connectShopApi(${id})`, 'shopee'));
+            mainButtons.push(actionButton('Sửa Partner Key', `openApiDashboard(${id}, 'main')`, 'soft'));
         }
 
         if (state.connected && !state.refreshExpired) {

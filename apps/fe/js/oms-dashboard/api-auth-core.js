@@ -161,6 +161,11 @@ var API_SECTION_STORAGE_KEY = 'shv_api_selected_section';
           </div>
         </div>
         <div>
+          <label for="shopeePartnerKeyResetOn" style="font-size:12px; font-weight:700; color:var(--muted);">Ngày bạn reset Partner Key trên Shopee (theo từng shop)</label>
+          <input id="shopeePartnerKeyResetOn" type="date" class="filter-input" style="width:100%; padding:10px;" aria-describedby="shopeePartnerKeyResetHint">
+          <div id="shopeePartnerKeyResetHint" style="font-size:12px; color:var(--muted); margin-top:4px;">Chỉ điền ngày reset khi bạn nhập Partner Key mới. Nếu chưa chắc, để trống; hệ thống không đoán ngày hết hạn.</div>
+        </div>
+        <div>
           <label style="font-size:12px; font-weight:700; color:var(--muted);">Callback URL</label>
           <input id="shopeeRedirectUrl" class="filter-input" style="width:100%; padding:10px;" value="${API_BASE_URL}/channels/shopee/callback">
         </div>
@@ -257,6 +262,23 @@ var API_SECTION_STORAGE_KEY = 'shv_api_selected_section';
     `).join('');
   }
 
+  function partnerKeyRotationNotice(resetOn, now = Date.now()) {
+    const raw = String(resetOn || '').trim();
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(raw)) return 'Chưa xác nhận ngày reset Partner Key';
+    const date = new Date(raw + 'T00:00:00Z');
+    if (!Number.isFinite(date.getTime()) || date.toISOString().slice(0, 10) !== raw) {
+      return 'Chưa xác nhận ngày reset Partner Key';
+    }
+    const due = new Date(date.getTime() + 180 * 86400000);
+    const vnToday = new Date(now + 7 * 3600000).toISOString().slice(0, 10);
+    const days = Math.round((due.getTime() - Date.parse(vnToday + 'T00:00:00Z')) / 86400000);
+    if (days <= 0) return 'Đến hạn đổi Partner Key — hãy kiểm tra trên Shopee';
+    if (days <= 1) return 'Cảnh báo Partner Key: còn ' + days + ' ngày';
+    if (days <= 7) return 'Sắp đến hạn Partner Key: còn ' + days + ' ngày';
+    if (days <= 30) return 'Nhắc đổi Partner Key: còn ' + days + ' ngày';
+    return 'Partner Key: còn khoảng ' + days + ' ngày theo ngày reset đã xác nhận';
+  }
+
   function renderShopeeApiRows() {
     const rows = document.getElementById('shopeeApiRows');
     if (!rows) return;
@@ -271,6 +293,7 @@ var API_SECTION_STORAGE_KEY = 'shv_api_selected_section';
           <td style="padding:10px;">${remainingText(cfg.api_refresh_expire_at, 'days')}<br><span style="color:var(--muted);">${formatDateTime(cfg.api_refresh_expire_at)}</span></td>
           <td style="padding:10px;">
             API chính: ${cfg.api_partner_id || 'Chưa lưu'}<br>
+            <span style="font-size:11px;">${partnerKeyRotationNotice(cfg.api_partner_key_reset_on)}</span><br>
             <span style="color:${videoState.color}; font-weight:700;">Video: ${videoState.text}</span>
           </td>
         </tr>
@@ -319,6 +342,7 @@ var API_SECTION_STORAGE_KEY = 'shv_api_selected_section';
     }
     document.getElementById('shopeePartnerId').value = cfg.api_partner_id || '';
     document.getElementById('shopeePartnerKey').value = '';
+    document.getElementById('shopeePartnerKeyResetOn').value = '';
     document.getElementById('shopeeRedirectUrl').value = cfg.api_redirect_url || `${API_BASE_URL}/channels/shopee/callback`;
     document.getElementById('shopeeVideoPartnerId').value = cfg.video_partner_id || '';
     document.getElementById('shopeeVideoPartnerKey').value = '';
@@ -329,7 +353,8 @@ var API_SECTION_STORAGE_KEY = 'shv_api_selected_section';
     if (status) {
       status.innerHTML = `
         <b style="color:${state.color};">${state.text}</b> cho shop <b>${selected}</b>.<br>
-        Access token: ${remainingText(cfg.token_expire_at)}. Hệ thống sẽ tự làm mới bằng refresh token khi gần hết hạn.<br>
+        ${partnerKeyRotationNotice(cfg.api_partner_key_reset_on)}.<br>
+Access token: ${remainingText(cfg.token_expire_at)}. Hệ thống sẽ tự làm mới bằng refresh token khi gần hết hạn.<br>
         Hạn ủy quyền refresh token: ${remainingText(cfg.api_refresh_expire_at, 'days')}. Nếu mục này hết hạn, bấm <b>Kết nối / Gia hạn</b> để đăng nhập lại.
       `;
     }

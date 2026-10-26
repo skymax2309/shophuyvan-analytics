@@ -77,3 +77,30 @@ body.shv-product-workspace-page .sm-sync-error { margin: 0; padding: 10px 12px; 
   body.shv-product-workspace-page .sm-sync-drawer-footer { align-items: stretch; flex-direction: column-reverse; }
   body.shv-product-workspace-page .sm-sync-drawer-footer .sm-button { width: 100%; min-height: 40px; }
 }
+
+/* Cửa sổ cấu hình phải nằm trên widget tài khoản nổi khi người dùng đã đăng nhập. */
+body.shv-product-workspace-page .sm-sync-drawer-backdrop { z-index: 2200; }
+body.shv-product-workspace-page .sm-sync-drawer { z-index: 2201; }
+
+/* Một cửa sổ cấu hình cho từng shop: API, đồng bộ và thông tin. */
+body.shv-product-workspace-page .sm-sync-drawer { width: min(520px, 100%); min-width: 0; box-sizing: border-box; }
+body.shv-product-workspace-page .sm-api-tabs { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 6px; padding: 12px 16px; border-bottom: 1px solid var(--shv-shop-border); }
+body.shv-product-workspace-page .sm-api-tabs button { min-width: 0; min-height: 42px; padding: 8px 4px; border: 1px solid var(--shv-shop-border); border-radius: 8px; background: var(--shv-shop-panel-alt); color: var(--shv-shop-text-muted); cursor: pointer; font: inherit; font-size: 12px; font-weight: 700; }
+body.shv-product-workspace-page .sm-api-tabs button.is-active { border-color: var(--shv-shop-brand-hover); background: rgb(61 123 240 / 18%); color: var(--shv-shop-text); }
+body.shv-product-workspace-page .sm-api-tabs button:focus-visible, body.shv-product-workspace-page .sm-api-field input:focus-visible { outline: 2px solid var(--shv-shop-brand-hover); outline-offset: 2px; }
+body.shv-product-workspace-page .sm-api-field { display: grid; gap: 6px; min-width: 0; color: var(--shv-shop-text); font-size: 13px; font-weight: 700; }
+body.shv-product-workspace-page .sm-api-field input { display: block; width: 100%; min-width: 0; min-height: 42px; padding: 10px; border: 1px solid var(--shv-shop-border-strong); border-radius: 8px; background: var(--shv-shop-panel-alt); color: var(--shv-shop-text); box-sizing: border-box; font: inherit; font-size: 14px; }
+body.shv-product-workspace-page .sm-api-field small { color: var(--shv-shop-text-muted); font-size: 12px; font-weight: 400; line-height: 1.45; }
+body.shv-product-workspace-page .sm-api-status { margin: 0; color: var(--shv-shop-success-text); font-size: 13px; }
+body.shv-product-workspace-page .sm-api-connect { display: flex; align-items: center; flex-wrap: wrap; gap: 10px; padding-top: 4px; }
+body.shv-product-workspace-page .sm-api-info { display: grid; gap: 0; margin: 0; }
+body.shv-product-workspace-page .sm-api-info div { display: grid; gap: 5px; padding: 12px 0; border-bottom: 1px solid var(--shv-shop-border); }
+body.shv-product-workspace-page .sm-api-info dt { color: var(--shv-shop-text-muted); font-size: 12px; }
+body.shv-product-workspace-page .sm-api-info dd { min-width: 0; margin: 0; overflow-wrap: anywhere; color: var(--shv-shop-text); font-size: 14px; }
+@media (max-width: 600px) {
+  body.shv-product-workspace-page .sm-sync-drawer { right: 0; left: auto; width: 100%; max-width: 100%; min-width: 0; box-sizing: border-box; }
+  body.shv-product-workspace-page .sm-api-tabs { gap: 4px; padding: 10px; }
+  body.shv-product-workspace-page .sm-api-tabs button { font-size: 11px; }
+  body.shv-product-workspace-page .sm-sync-drawer .sm-drawer-head { padding: 16px; }
+  body.shv-product-workspace-page .sm-sync-drawer-body { padding: 14px 16px; }
+}
