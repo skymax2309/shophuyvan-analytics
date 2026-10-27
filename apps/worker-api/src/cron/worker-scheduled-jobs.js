@@ -322,16 +322,19 @@ async function runDailyWarehouseJobs(env, scheduledAt, defer = new Set()) {
   }
 
   if (!defer.has('analytics_rebuild')) {
-    // Explicit Bangkok window (same semantics as defaultRange(30)): the
-    // rebuild core does not translate `days` into from/to itself, and the
-    // ads loader binds options.from/options.to directly. Base time is the
-    // scheduledAt Date passed by the caller (a previous revision read
-    // event.scheduledTime here, which is not in scope in this function).
+    // Explicit Bangkok window, narrowed 30d -> 7d on 2026-10-27 (D1 quota
+    // decision: the 30d warehouse rebuild drove 5.26M main-DB reads on
+    // 2026-10-27; only the last 7 days refresh daily, older analytics rows
+    // stay as last built). The rebuild core does not translate `days`
+    // into from/to itself, and the ads loader binds options.from/options.to
+    // directly. Base time is the scheduledAt Date passed by the caller
+    // (a previous revision read event.scheduledTime here, which is not in
+    // scope in this function).
     const analyticsBaseMs = (scheduledAt instanceof Date ? scheduledAt.getTime() : Number(scheduledAt)) || Date.now()
     const analyticsTo = new Date(analyticsBaseMs + 7 * 60 * 60 * 1000).toISOString().slice(0, 10)
-    const analyticsFrom = new Date(analyticsBaseMs + 7 * 60 * 60 * 1000 - 29 * 86400 * 1000).toISOString().slice(0, 10)
+    const analyticsFrom = new Date(analyticsBaseMs + 7 * 60 * 60 * 1000 - 6 * 86400 * 1000).toISOString().slice(0, 10)
     const analytics = await rebuildOrderAnalytics(env, {
-      days: 30,
+      days: 7,
       from: analyticsFrom,
       to: analyticsTo,
       sync_payment: false,
