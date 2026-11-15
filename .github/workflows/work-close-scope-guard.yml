@@ -1,0 +1,33 @@
+name: ShopHuyVan Work Close Scope Guard
+
+on:
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  work-close-scope:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout full Git history
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Node runtime
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+      - name: Verify each new commit WorkId and path ownership
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: node scripts/ci-work-scope-guard.mjs --base "$BASE_SHA" --head "$HEAD_SHA"
+      - name: Independent guard regression
+        env:
+          SHV_TEST_RUN_ROOT: ${{ runner.temp }}/shv-work-close-checks
+        run: |
+          mkdir -p "$SHV_TEST_RUN_ROOT"
+          trap 'rm -rf "$SHV_TEST_RUN_ROOT"' EXIT
+          node --test scripts/test-ci-work-scope-guard.mjs scripts/test-shv-work-close-gate.mjs

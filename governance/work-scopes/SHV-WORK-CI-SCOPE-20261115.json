@@ -1,0 +1,15 @@
+{
+  "schema": "shv-ci-work-scope/v1",
+  "id": "SHV-WORK-CI-SCOPE-20261115",
+  "repo": "analytics",
+  "owner": "GPT-6 controller",
+  "baseCommit": "3f45630db1a1250538c3dca44cbd75cc24a72530",
+  "paths": [
+    "scripts/ci-work-scope-guard.mjs",
+    "scripts/test-ci-work-scope-guard.mjs",
+    ".github/workflows/work-close-scope-guard.yml",
+    "governance/work-scopes/SHV-WORK-CI-SCOPE-20261115.json",
+    "skills/shophuyvan-work-close-guard/SKILL.md"
+  ],
+  "purpose": "Portable CI path ownership snapshot for commits with Work-Id trailer. NOT canonical lifecycle status, which remains in root state/work-items."
+}
