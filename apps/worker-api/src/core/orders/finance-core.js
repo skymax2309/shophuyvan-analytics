@@ -480,6 +480,51 @@ function normalizeFinanceDirtyScopes(scopes = []) {
   return out
 }
 
+// Finance-owned SQL factory: source and dirty marker belong to ONE D1 batch.
+// Capture old and new groups when a source row moves dates/shops. Only internal
+// query-builder predicates and bound IDs reach these SQL statements.
+function prepareFinanceDirtyMarkFromSource(env, predicate, bindings = []) {
+  return env.DB.prepare(`
+    INSERT INTO marketplace_order_finance_snapshot_dirty
+      (scope_key, snapshot_date, platform, shop, generation, updated_at)
+    SELECT src.snapshot_date || '|' || src.platform || '|' || LOWER(src.shop),
+           src.snapshot_date, src.platform, src.shop, 1,
+           datetime('now', '+7 hours')
+    FROM (
+      SELECT DISTINCT
+             date(COALESCE(NULLIF(a.order_date, ''), o.order_date)) AS snapshot_date,
+             LOWER(COALESCE(NULLIF(a.platform, ''), o.platform, '')) AS platform,
+             COALESCE(NULLIF(a.shop, ''), o.shop, '') AS shop
+      FROM order_analytics a
+      LEFT JOIN orders_v2 o ON o.order_id = a.order_sn
+      WHERE ${predicate}
+    ) AS src
+    WHERE src.snapshot_date IS NOT NULL
+      AND (src.platform <> '' OR src.shop <> '')
+    ON CONFLICT(scope_key) DO UPDATE SET
+      generation = marketplace_order_finance_snapshot_dirty.generation + 1,
+      updated_at = datetime('now', '+7 hours')
+  `).bind(...bindings)
+}
+
+export function prepareFinanceDirtyMarkForOrderIds(env, orderIds = []) {
+  const ids = [...new Set((orderIds || []).map(cleanText).filter(Boolean))]
+  if (!ids.length || ids.length > 100) throw new Error('FINANCE_DIRTY_ORDER_IDS_OUT_OF_BOUNDS')
+  return prepareFinanceDirtyMarkFromSource(
+    env, `a.order_sn IN (${ids.map(() => '?').join(',')})`, ids
+  )
+}
+
+export function prepareFinanceDirtyMarkForStaleOrders(env, filter) {
+  if (!filter || !/^WHERE\s/i.test(filter.where || '') || !Array.isArray(filter.params)) {
+    throw new Error('FINANCE_DIRTY_STALE_FILTER_INVALID')
+  }
+  const internalWhere = filter.where.replace(/^WHERE\s+/i, '')
+  return prepareFinanceDirtyMarkFromSource(env,
+    `(${internalWhere}) AND (o.order_id IS NULL OR COALESCE(o.order_type, '') != 'normal')`,
+    filter.params)
+}
+
 export async function markFinanceSnapshotsDirty(env, scopes = []) {
   const list = normalizeFinanceDirtyScopes(scopes)
   if (!list.length) return { marked: 0 }

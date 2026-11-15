@@ -2,11 +2,11 @@ import { fetchShopeeEscrowDetail, fetchShopeeIncomeDetail, syncLazadaFinanceTran
 import { buildReturnInfo, chooseActualIncome, computeOrderRevenueBasis, extractShopeeFinanceInfo, isAdsCpoEligibleOrder } from '../../core/orders/analytics-finance-core.js'
 import { buildZeroRevenueReturnFinance } from '../../core/orders/return-inference-core.js'
 import { loadReturnReverseOrderMap } from '../../core/returns/reverse-core.js'
-import { rebuildOrderFinanceDailySnapshots } from '../../core/orders/finance-core.js'
+import { ensureOrderFinanceCoreTables, prepareFinanceDirtyMarkForOrderIds, prepareFinanceDirtyMarkForStaleOrders, rebuildOrderFinanceDailySnapshots } from '../../core/orders/finance-core.js'
 import { buildAnalyticsWhere, buildOrderWhere, cleanText, ensureOrderAnalyticsTable, ensureSourceTables, ESTIMATE_SOURCE, ESCROW_SOURCE, FINANCE_CORE_CALC_VERSION, FINANCE_CORE_SOURCE_MARKER, INFERRED_RETURN_SOURCE, LAZADA_FINANCE_SOURCE, PAYMENT_SOURCE, mapKey, normalizeSku, num, round2 } from '../../core/orders/analytics-shared-core.js'
 import { buildOrderFeePhase1Snapshot } from '../../core/orders/fee-phase1-core.js'
 import { getCostSettings } from '../../utils/db.js'
-import { allocateAdsForOrder, loadAdsSpend, loadItemSkuMap } from './order-analytics-ads-core.js'
+import { allocateAdsForOrder, loadAdsSpend } from './order-analytics-ads-core.js'
 import { classifyOrderAnalyticsLoss } from './order-analytics-loss-taxonomy.js'
 
 async function loadShopeeOrdersForEscrowSync(env, options = {}) {
@@ -64,6 +64,7 @@ async function syncShopeeEscrowFeeDetails(env, options = {}) {
 
 export async function syncOrderAnalyticsIncome(env, options = {}) {
   await ensureOrderAnalyticsTable(env)
+  await ensureOrderFinanceCoreTables(env)
   const statuses = (options.income_statuses?.length ? options.income_statuses : ['1', '2'])
     .filter(status => ['0', '1', '2'].includes(String(status)))
   const shopFilters = options.shops?.length ? options.shops : [options.shop || '']
@@ -95,7 +96,7 @@ export async function syncOrderAnalyticsIncome(env, options = {}) {
         for (let i = 0; i < details.length; i += 40) {
           const chunk = details.slice(i, i + 40).filter(row => cleanText(row.order_sn))
           if (!chunk.length) continue
-          await env.DB.batch(chunk.map(row => env.DB.prepare(`
+          const sourceStatements = chunk.map(row => env.DB.prepare(`
             INSERT INTO order_analytics (
               order_sn, platform, shop, actual_income, actual_income_source,
               income_status, income_synced_at, source_json, computed_at
@@ -123,7 +124,13 @@ export async function syncOrderAnalyticsIncome(env, options = {}) {
               stale_requires_rebuild: true,
               payment_detail: row
             }).slice(0, 12000)
-          )))
+          ))
+          const changedIds = chunk.map(row => cleanText(row.order_sn))
+          await env.DB.batch([
+            prepareFinanceDirtyMarkForOrderIds(env, changedIds),
+            ...sourceStatements,
+            prepareFinanceDirtyMarkForOrderIds(env, changedIds)
+          ])
           saved += chunk.length
         }
       }
@@ -169,6 +176,11 @@ export async function syncOrderAnalyticsIncome(env, options = {}) {
     lazada: lazadaResult
   }
 }
+
+// C4: cap on the orders load. The single source of truth for the cap:
+// the SQL below and the truncation check in rebuildOrderAnalytics
+// both use this constant, so they cannot drift apart.
+const ORDER_ANALYTICS_ORDER_LIMIT = 3000
 
 async function loadOrdersForAnalytics(env, options) {
   const filter = buildOrderWhere(options, 'o')
@@ -221,7 +233,7 @@ async function loadOrdersForAnalytics(env, options) {
     LEFT JOIN order_analytics a ON a.order_sn = o.order_id
     ${filter.where}
     ORDER BY date(o.order_date) DESC, o.order_id DESC
-    LIMIT 3000
+    LIMIT ${ORDER_ANALYTICS_ORDER_LIMIT}
   `).bind(...filter.params).all()
   return orders.results || []
 }
@@ -229,7 +241,8 @@ async function loadOrdersForAnalytics(env, options) {
 async function pruneStaleOrderAnalyticsRows(env, options) {
   const filter = buildAnalyticsWhere(options, 'a')
   // Rebuild theo kỳ phải dọn row cũ không còn là đơn hợp lệ, nếu không snapshot cũ vẫn lẫn vào Finance Core.
-  const result = await env.DB.prepare(`
+  const markStaleScopes = prepareFinanceDirtyMarkForStaleOrders(env, filter)
+  const deleteStatement = env.DB.prepare(`
     DELETE FROM order_analytics
     WHERE order_sn IN (
       SELECT a.order_sn
@@ -238,8 +251,10 @@ async function pruneStaleOrderAnalyticsRows(env, options) {
       ${filter.where}
         AND (o.order_id IS NULL OR COALESCE(o.order_type, '') != 'normal')
     )
-  `).bind(...filter.params).run()
-  return Number(result?.meta?.changes ?? result?.changes ?? 0) || 0
+  `).bind(...filter.params)
+  const results = await env.DB.batch([markStaleScopes, deleteStatement])
+  const deleted = results?.[1]
+  return Number(deleted?.meta?.changes ?? deleted?.changes ?? 0) || 0
 }
 
 async function loadOrderItems(env, options) {
@@ -264,12 +279,40 @@ async function loadOrderItems(env, options) {
   return rows.results || []
 }
 
-async function loadReturns(env) {
-  return loadReturnReverseOrderMap(env)
+async function loadReturns(env, orders = []) {
+  // C2: the rebuild only ever looks up window orders (returnsMap.get by
+  // platform|orderId for loaded orders), so scope the ledger read to the
+  // loaded (platform, order_id) pairs instead of scanning full history.
+  // Pairs use exactly the lookup key's components (lowercased platform,
+  // cleaned order_id), so the scoped map contains precisely the entries
+  // the rebuild can look up, no more and no fewer.
+  const seen = new Set()
+  const orderPairs = []
+  for (const order of orders) {
+    const platform = cleanText(order.platform).toLowerCase()
+    const orderId = cleanText(order.order_id)
+    if (!platform || !orderId) continue
+    const key = `${platform}|${orderId}`
+    if (seen.has(key)) continue
+    seen.add(key)
+    orderPairs.push([platform, orderId])
+  }
+  return loadReturnReverseOrderMap(env, { orderPairs })
+}
+
+async function countOrdersForAnalytics(env, options) {
+  const filter = buildOrderWhere(options, 'o')
+  const row = await env.DB.prepare(`
+    SELECT COUNT(*) AS total
+    FROM orders_v2 o
+    ${filter.where}
+  `).bind(...filter.params).first()
+  return Number(row?.total || 0)
 }
 
 export async function rebuildOrderAnalytics(env, options = {}) {
   await ensureSourceTables(env)
+  await ensureOrderFinanceCoreTables(env)
   const warnings = []
   let paymentSync = null
   if (options.sync_payment) {
@@ -305,10 +348,30 @@ export async function rebuildOrderAnalytics(env, options = {}) {
       ops_cost_setting_total: phase1.ops_cost_setting_total
     }
   })
+  // C4: the orders load above is capped at ORDER_ANALYTICS_ORDER_LIMIT.
+  // Without a truncation signal, an overfull window silently reports
+  // status 'ok' while its oldest orders are never processed (the same
+  // newest-N rows every run: stable incompleteness, not transient lag).
+  // When the cap binds, count the window with the same filter as the
+  // load. The fee/analytics joins are 1:1 (both join keys are PRIMARY
+  // KEYs), so joined rows == orders_v2 rows and the comparison is exact.
+  // The count runs only when the cap binds, so the common path costs no
+  // extra read. Keyset pagination was NOT chosen here: (order_date,
+  // order_id) ties across platforms/shops make keyset boundaries unsafe
+  // without a proven-unique tiebreaker, and orders_v2's schema is not
+  // proven from worker-api source (created outside it).
+  let truncated = false
+  let totalOrdersInWindow = orders.length
+  if (orders.length >= ORDER_ANALYTICS_ORDER_LIMIT) {
+    totalOrdersInWindow = await countOrdersForAnalytics(env, options)
+    truncated = totalOrdersInWindow > orders.length
+  }
+  if (truncated) {
+    warnings.push(`rebuild_truncated_window: ${totalOrdersInWindow} orders in window, processed ${orders.length}`)
+  }
   const items = await loadOrderItems(env, options)
-  const returnsMap = await loadReturns(env)
-  const itemSkuMap = await loadItemSkuMap(env)
-  const ads = await loadAdsSpend(env, options, itemSkuMap)
+  const returnsMap = await loadReturns(env, orders)
+  const ads = await loadAdsSpend(env, options)
 
   const byOrder = new Map()
   const skuOrderCount = new Map()
@@ -494,8 +557,9 @@ export async function rebuildOrderAnalytics(env, options = {}) {
   }
   const analyticsFingerprint = (row) => ANALYTICS_COMPARE_FIELDS.map(field => normAnalyticsValue(row?.[field])).join('|')
   const existingAnalytics = new Map()
-  for (let i = 0; i < rows.length; i += 400) {
-    const ids = rows.slice(i, i + 400).map(row => row.order_sn).filter(Boolean)
+  const CHUNK_SIZE = 100
+  for (let i = 0; i < rows.length; i += CHUNK_SIZE) {
+    const ids = rows.slice(i, i + CHUNK_SIZE).map(row => row.order_sn).filter(Boolean)
     if (!ids.length) continue
     const found = await env.DB.prepare(`SELECT order_sn, ${ANALYTICS_COMPARE_FIELDS.join(', ')} FROM order_analytics WHERE order_sn IN (${ids.map(() => '?').join(',')})`).bind(...ids).all()
     for (const foundRow of found.results || []) existingAnalytics.set(foundRow.order_sn, foundRow)
@@ -509,7 +573,7 @@ export async function rebuildOrderAnalytics(env, options = {}) {
   let saved = 0
   for (let i = 0; i < rowsToSave.length; i += 40) {
     const chunk = rowsToSave.slice(i, i + 40)
-    await env.DB.batch(chunk.map(row => env.DB.prepare(`
+    const sourceStatements = chunk.map(row => env.DB.prepare(`
       INSERT INTO order_analytics (
         order_sn, platform, shop, order_date, order_hour, customer_name,
         oms_status, shipping_status, revenue, actual_income, actual_income_source,
@@ -573,7 +637,13 @@ export async function rebuildOrderAnalytics(env, options = {}) {
       row.loss_reason_label_vi, row.loss_priority, row.suggested_action_code,
       row.suggested_action_label_vi, row.data_confidence, row.ads_note_label_vi,
       row.formula_display_json, row.source_json
-    )))
+    ))
+    const changedIds = chunk.map(row => cleanText(row.order_sn))
+    await env.DB.batch([
+      prepareFinanceDirtyMarkForOrderIds(env, changedIds),
+      ...sourceStatements,
+      prepareFinanceDirtyMarkForOrderIds(env, changedIds)
+    ])
     saved += chunk.length
   }
 
@@ -587,11 +657,13 @@ export async function rebuildOrderAnalytics(env, options = {}) {
   }
 
   return {
-    status: 'ok',
+    status: truncated ? 'incomplete' : 'ok',
     mode: 'rebuild_order_analytics',
     from: options.from,
     to: options.to,
     orders: rows.length,
+    truncated,
+    total_orders_in_window: totalOrdersInWindow,
     saved,
     skipped_unchanged: skippedUnchanged,
     deleted_stale: deletedStale,

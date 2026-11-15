@@ -1,0 +1,15 @@
+{
+  "schema": "shv-ci-work-scope/v1",
+  "id": "SHV-FINANCE-P7B2-WRITER-20261115",
+  "repo": "analytics",
+  "owner": "GPT-6 owner-approved controlled WIP takeover",
+  "baseCommit": "9dd72cc31d905971a8ac08bb37bb59b2c1e5566b",
+  "paths": [
+    "apps/worker-api/src/core/orders/finance-core.js",
+    "apps/worker-api/src/routes/order-analytics/order-analytics-rebuild-core.js",
+    "scripts/test-finance-p7b2-writer-atomic.mjs",
+    "governance/work-scopes/SHV-FINANCE-P7B2-WRITER-20261115.json"
+  ],
+  "purpose": "Write finance source mutation plus dirty scope marker within one D1 batch for income-upsert/rebuild-upsert/stale-delete; preserve WIP and verify on real local Worker D1.",
+  "limit": "Does not cover fee_details mutation without OA rebuild, cross-service writers, LIVE business endpoints, or production D1 rows-read budgets; do not claim full P7/B2 release."
+}
