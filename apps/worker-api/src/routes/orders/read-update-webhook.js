@@ -99,6 +99,23 @@ export async function ensureOrderReadSchema(env) {
         return
       }
       await ensureOrderReturnComplaintColumns(env)
+      // The order list joins order_labels even on a fresh database before any
+      // packing/label route has run. Keep this DDL behind the existing
+      // single-flight and SKIP_RUNTIME_DDL/DB_SCHEMA_MIGRATED guards.
+      await env.DB.prepare(`
+        CREATE TABLE IF NOT EXISTS order_labels (
+          order_id TEXT PRIMARY KEY,
+          platform TEXT DEFAULT '',
+          shop TEXT DEFAULT '',
+          storage_key TEXT NOT NULL,
+          content_type TEXT DEFAULT '',
+          source TEXT DEFAULT '',
+          size_bytes INTEGER DEFAULT 0,
+          refreshed_at TEXT DEFAULT (datetime('now', '+7 hours')),
+          last_checked_at TEXT,
+          error TEXT DEFAULT ''
+        )
+      `).run()
       await ensureOrderFeeDetailsReadTable(env)
       await ensureOrderTrackingCore(env)
       await ensureOrderStatusAutomationColumns(env)

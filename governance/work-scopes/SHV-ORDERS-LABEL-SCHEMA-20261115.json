@@ -1,0 +1,13 @@
+{
+  "schema": "shv-ci-work-scope/v1",
+  "id": "SHV-ORDERS-LABEL-SCHEMA-20261115",
+  "repo": "analytics",
+  "owner": "GPT-6 controller",
+  "baseCommit": "44465788c3b6da8362263fc6c7dbfe1eb21daff7",
+  "paths": [
+    "apps/worker-api/src/routes/orders/read-update-webhook.js",
+    "scripts/test-orders-label-schema-r05.mjs",
+    "governance/work-scopes/SHV-ORDERS-LABEL-SCHEMA-20261115.json"
+  ],
+  "purpose": "Fix actual Worker GET /api/orders on fresh local D1 without order_labels. Existing labels/index.js and Worker index.js WIP not touched."
+}
