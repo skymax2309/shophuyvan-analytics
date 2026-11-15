@@ -1,0 +1,14 @@
+{
+  "schema": "shv-ci-work-scope/v1",
+  "id": "SHV-FINANCE-P7B2-CAS-20261115",
+  "repo": "analytics",
+  "owner": "GPT-6 owner-approved WIP takeover",
+  "baseCommit": "8aab439e97562db81c7fb3c031531a5bcedcf465",
+  "paths": [
+    "apps/worker-api/src/core/orders/finance-core.js",
+    "scripts/test-finance-p7b2-cas.mjs",
+    "governance/work-scopes/SHV-FINANCE-P7B2-CAS-20261115.json"
+  ],
+  "purpose": "Retain pre-existing finance-core WIP singleflight/stale snapshot cleanup and integrate bounded finance dirty-flag with generation CAS. Unit + real Worker/D1 LOCAL races. Scope does NOT claim actual business writer source+dirty atomicity resolved.",
+  "preTakeoverBackup": "E:\\ShopHuyVan\\output\\evidence\\engineering-governance\\SHV_FINANCE_P7B2_PRETAKEOVER_WIP_20261115.json"
+}

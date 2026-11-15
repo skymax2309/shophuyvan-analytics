@@ -1,4 +1,4 @@
-import { FINANCE_CORE_CALC_VERSION, FINANCE_CORE_SOURCE_MARKER, LAZADA_FINANCE_SOURCE } from './analytics-shared-core.js'
+import { FINANCE_CORE_CALC_VERSION, FINANCE_CORE_SOURCE_MARKER, LAZADA_FINANCE_SOURCE, runFinanceSchemaEnsure } from './analytics-shared-core.js'
 
 const PAYMENT_SOURCE = 'shopee.payment.get_income_detail'
 const ESCROW_SOURCE = 'shopee.payment.get_escrow_detail'
@@ -182,7 +182,9 @@ export function summarizeFinanceSnapshotHealth(raw = {}) {
     revenue_formula_mismatch_delta: roundMoney(raw.revenue_formula_mismatch_delta),
     daily_snapshot_rows: num(raw.daily_snapshot_rows),
     daily_snapshot_missing_calc_version_rows: num(raw.daily_snapshot_missing_calc_version_rows),
-    daily_snapshot_outdated_calc_version_rows: num(raw.daily_snapshot_outdated_calc_version_rows)
+    daily_snapshot_outdated_calc_version_rows: num(raw.daily_snapshot_outdated_calc_version_rows),
+    daily_snapshot_dirty_scopes: num(raw.daily_snapshot_dirty_scopes),
+    dirty_snapshot_scope_sample: Array.isArray(raw.dirty_snapshot_scope_sample) ? raw.dirty_snapshot_scope_sample.slice(0, 5) : []
   }
   const reasons = []
   if (health.missing_order_analytics_rows) reasons.push('missing_order_analytics_rows')
@@ -194,6 +196,7 @@ export function summarizeFinanceSnapshotHealth(raw = {}) {
   if (health.revenue_formula_mismatch_orders) reasons.push('revenue_formula_mismatch')
   if (health.daily_snapshot_missing_calc_version_rows) reasons.push('daily_snapshot_missing_calc_version')
   if (health.daily_snapshot_outdated_calc_version_rows) reasons.push('daily_snapshot_outdated_calc_version')
+  if (health.daily_snapshot_dirty_scopes) reasons.push('finance_snapshot_dirty_since_rebuild')
   return {
     ...health,
     is_stale: reasons.length > 0,
@@ -343,15 +346,59 @@ async function readFinanceSnapshotHealth(env, options) {
     `).bind(FINANCE_CORE_CALC_VERSION, ...snapshotFilter.params).first()
   }
 
+  let dirtyRow = {}
+  if (hasDailySnapshots) {
+    const hasDirtyTable = await tableExists(env, 'marketplace_order_finance_snapshot_dirty')
+    if (!hasDirtyTable) {
+      dirtyRow = { daily_snapshot_dirty_scopes: 1, dirty_snapshot_scope_sample: ['finance_dirty_state_unknown'] }
+    } else {
+      const dirtyConds = [`s.snapshot_date >= ?`, `s.snapshot_date <= ?`, `s.platform != '__seed__'`]
+      const dirtyParams = [options.from || '0000-01-01', options.to || '9999-12-31']
+      if (options.platform) {
+        dirtyConds.push(`LOWER(COALESCE(s.platform, '')) = ?`)
+        dirtyParams.push(options.platform)
+      }
+      const dirtyShops = Array.isArray(options.shops) && options.shops.length
+        ? options.shops.map(cleanText).filter(Boolean)
+        : (options.shop ? [cleanText(options.shop)] : [])
+      if (dirtyShops.length > 1) {
+        dirtyConds.push(`s.shop IN (${dirtyShops.map(() => '?').join(',')})`)
+        dirtyParams.push(...dirtyShops)
+      } else if (dirtyShops.length === 1) {
+        dirtyConds.push(`s.shop = ?`)
+        dirtyParams.push(dirtyShops[0])
+      }
+      const dirtyWhere = 'WHERE ' + dirtyConds.join(' AND ')
+      const dirtyCount = await env.DB.prepare(`
+        SELECT COUNT(*) AS dirty_scopes
+        FROM marketplace_order_finance_snapshot_dirty s
+        ${dirtyWhere}
+      `).bind(...dirtyParams).first()
+      let dirtySample = []
+      if (num(dirtyCount?.dirty_scopes) > 0) {
+        const sample = await env.DB.prepare(`
+          SELECT scope_key
+          FROM marketplace_order_finance_snapshot_dirty s
+          ${dirtyWhere}
+          ORDER BY snapshot_date, platform, shop
+          LIMIT 5
+        `).bind(...dirtyParams).all()
+        dirtySample = (sample.results || []).map((r) => r.scope_key)
+      }
+      dirtyRow = { daily_snapshot_dirty_scopes: num(dirtyCount?.dirty_scopes), dirty_snapshot_scope_sample: dirtySample }
+    }
+  }
+
   return summarizeFinanceSnapshotHealth({
     ...analyticsRow,
     ...formulaRow,
     ...orphanRow,
-    ...dailyRow
+    ...dailyRow,
+    ...dirtyRow
   })
 }
 
-export async function ensureOrderFinanceCoreTables(env) {
+async function ensureOrderFinanceCoreTablesInner(env) {
   await env.DB.prepare(`
     CREATE TABLE IF NOT EXISTS marketplace_order_finance_daily_snapshots (
       snapshot_key TEXT PRIMARY KEY,
@@ -377,6 +424,185 @@ export async function ensureOrderFinanceCoreTables(env) {
     CREATE INDEX IF NOT EXISTS idx_order_finance_daily_snapshots_date
     ON marketplace_order_finance_daily_snapshots(snapshot_date, platform, shop)
   `).run()
+  await env.DB.prepare(`
+    CREATE TABLE IF NOT EXISTS marketplace_order_finance_snapshot_dirty (
+      scope_key TEXT PRIMARY KEY,
+      snapshot_date TEXT DEFAULT '',
+      platform TEXT DEFAULT '',
+      shop TEXT DEFAULT '',
+      generation INTEGER DEFAULT 1,
+      updated_at TEXT DEFAULT (datetime('now', '+7 hours'))
+    )
+  `).run()
+  await env.DB.prepare(`
+    CREATE INDEX IF NOT EXISTS idx_order_finance_snapshot_dirty_date
+    ON marketplace_order_finance_snapshot_dirty(snapshot_date, platform, shop)
+  `).run()
+  await seedFinanceSnapshotDirtyState(env)
+}
+
+
+// P7/B2 v2 (R04): bounded dirty-flag design. A snapshot scope is trusted only
+// until a finance-value mutation marks its (date, platform, shop) scope dirty;
+// the health check then costs ONE small indexed lookup on the dirty table
+// instead of recomputing live GROUP BY aggregates over the whole window (the
+// R03 candidate's cost, which GPT-6 blocked for D1 quota/CPU/memory risk).
+// The full value comparison lives in verifyDailySnapshotFingerprint, which is
+// NOT on the dashboard read path: it runs on demand / on schedule as a
+// backstop for mutations that bypass the mark (unknown write path).
+// CAS: a mutation marked dirty between the rebuild's GROUP BY read and
+// its compare-and-delete stays dirty (fail-closed) for the next rebuild;
+// a mutation landing after the clear step is marked dirty by its writer and
+// likewise cleared by the next rebuild. The dirty table never claims fresh a
+// scope a later mutation touched. The R13 orphan cleanup (stale-DELETE in the
+// snapshot rebuild) is untouched by this design.
+const FINANCE_DIRTY_SEED_MARKER = '__finance_dirty_seed_v1__'
+
+function financeDirtyScopeKey(date, platform, shop) {
+  return [cleanText(date), cleanText(platform).toLowerCase(), cleanText(shop).toLowerCase()].join('|')
+}
+
+function normalizeFinanceDirtyScopes(scopes = []) {
+  const seen = new Set()
+  const out = []
+  for (const scope of scopes || []) {
+    if (!scope) continue
+    const date = cleanYmd(scope.date || scope.snapshot_date || '')
+    if (!date) continue
+    const platform = cleanText(scope.platform).toLowerCase()
+    const shop = cleanText(scope.shop)
+    if (!platform && !shop) continue
+    const key = financeDirtyScopeKey(date, platform, shop)
+    if (seen.has(key)) continue
+    seen.add(key)
+    out.push({ key, date, platform, shop })
+  }
+  return out
+}
+
+export async function markFinanceSnapshotsDirty(env, scopes = []) {
+  const list = normalizeFinanceDirtyScopes(scopes)
+  if (!list.length) return { marked: 0 }
+  await ensureOrderFinanceCoreTables(env)
+  const stmts = list.map((s) => env.DB.prepare(`
+    INSERT INTO marketplace_order_finance_snapshot_dirty
+      (scope_key, snapshot_date, platform, shop, generation, updated_at)
+    VALUES (?, ?, ?, ?, 1, datetime('now', '+7 hours'))
+    ON CONFLICT(scope_key) DO UPDATE SET
+      generation = marketplace_order_finance_snapshot_dirty.generation + 1,
+      updated_at = datetime('now', '+7 hours')
+  `).bind(s.key, s.date, s.platform, s.shop))
+  for (let i = 0; i < stmts.length; i += 50) {
+    await env.DB.batch(stmts.slice(i, i + 50))
+  }
+  return { marked: list.length }
+}
+
+async function clearFinanceSnapshotsDirty(env, scopes = [], observedGenerations = new Map()) {
+  const list = normalizeFinanceDirtyScopes(scopes).filter((scope) => observedGenerations.has(scope.key))
+  if (!list.length) return { cleared: 0 }
+  let cleared = 0
+  for (let i = 0; i < list.length; i += 50) {
+    const chunk = list.slice(i, i + 50)
+    const results = await env.DB.batch(chunk.map((s) => env.DB.prepare(`
+      DELETE FROM marketplace_order_finance_snapshot_dirty WHERE scope_key = ? AND generation = ?
+    `).bind(s.key, observedGenerations.get(s.key))))
+    for (const r of results || []) cleared += Number(r?.meta?.changes ?? r?.changes ?? 0) || 0
+  }
+  return { cleared }
+}
+
+async function seedFinanceSnapshotDirtyState(env) {
+  // One-time legacy backfill, fail-closed: if snapshots already exist but the
+  // dirty table was never populated, assume every snapshot scope is dirty
+  // until a rebuild clears it. Exact-date rows (not wildcards) so a windowed
+  // rebuild only clears the dates it re-proved. The marker row (platform
+  // '__seed__') is never matched by health queries.
+  const marker = await env.DB.prepare(`
+    SELECT scope_key FROM marketplace_order_finance_snapshot_dirty WHERE scope_key = ?
+  `).bind(FINANCE_DIRTY_SEED_MARKER).first()
+  if (marker) return { seeded: false, reason: 'marker_present' }
+  const snaps = await env.DB.prepare(`
+    SELECT DISTINCT snapshot_date, LOWER(COALESCE(platform, '')) AS platform, COALESCE(shop, '') AS shop
+    FROM marketplace_order_finance_daily_snapshots
+  `).all()
+  const rows = snaps.results || []
+  const stmts = rows.map((r) => env.DB.prepare(`
+    INSERT OR IGNORE INTO marketplace_order_finance_snapshot_dirty
+      (scope_key, snapshot_date, platform, shop, generation, updated_at)
+    VALUES (?, ?, ?, ?, 1, datetime('now', '+7 hours'))
+  `).bind(financeDirtyScopeKey(r.snapshot_date, r.platform, r.shop), cleanText(r.snapshot_date), cleanText(r.platform).toLowerCase(), cleanText(r.shop)))
+  stmts.push(env.DB.prepare(`
+    INSERT OR IGNORE INTO marketplace_order_finance_snapshot_dirty
+      (scope_key, snapshot_date, platform, shop, generation, updated_at)
+    VALUES (?, '', '__seed__', '', 1, datetime('now', '+7 hours'))
+  `).bind(FINANCE_DIRTY_SEED_MARKER))
+  for (let i = 0; i < stmts.length; i += 50) {
+    await env.DB.batch(stmts.slice(i, i + 50))
+  }
+  return { seeded: true, scopes: rows.length }
+}
+
+export async function verifyDailySnapshotFingerprint(env, rawOptions = {}) {
+  // Bounded backstop (NOT on the dashboard read path): two single-row
+  // aggregates over the requested scope — live order_analytics totals +
+  // group count vs snapshot totals + row count — compared with a 0.01
+  // epsilon. Catches missing/orphan groups and value drift, including
+  // mutations that bypassed markFinanceSnapshotsDirty. Limitation: scope
+  // totals can mask compensating per-group errors of equal size; per-group
+  // comparison remains the R03 candidate's checkDailySnapshotValues, kept
+  // off-tree for on-demand use.
+  const options = parseOrderFinanceOptions(rawOptions)
+  const liveFilter = financeWhere(options, 'oa')
+  const live = await env.DB.prepare(`
+    SELECT COUNT(*) AS orders,
+           COUNT(DISTINCT date(oa.order_date) || '|' || LOWER(COALESCE(oa.platform, '')) || '|' || COALESCE(oa.shop, '')) AS groups_count,
+           SUM(COALESCE(oa.actual_income, 0)) AS actual_income,
+           SUM(COALESCE(oa.net_profit, 0)) AS net_profit,
+           SUM(COALESCE(oa.platform_fees, 0)) AS platform_fees,
+           SUM(COALESCE(oa.cost_of_goods, 0)) AS cost_of_goods,
+           SUM(COALESCE(oa.ads_cost_allocated, 0)) AS ads_cost_allocated,
+           SUM(COALESCE(oa.refund_deduction, 0)) AS refund_deduction
+    FROM order_analytics oa
+    ${liveFilter.where}
+  `).bind(...liveFilter.params).first()
+  const snapFilter = financeDailySnapshotWhere(options, 's')
+  const snap = await env.DB.prepare(`
+    SELECT COUNT(*) AS groups_count,
+           SUM(COALESCE(s.orders, 0)) AS orders,
+           SUM(COALESCE(s.actual_income, 0)) AS actual_income,
+           SUM(COALESCE(s.net_profit, 0)) AS net_profit,
+           SUM(COALESCE(s.platform_fees, 0)) AS platform_fees,
+           SUM(COALESCE(s.cost_of_goods, 0)) AS cost_of_goods,
+           SUM(COALESCE(s.ads_cost_allocated, 0)) AS ads_cost_allocated,
+           SUM(COALESCE(s.refund_deduction, 0)) AS refund_deduction
+    FROM marketplace_order_finance_daily_snapshots s
+    ${snapFilter.where}
+  `).bind(...snapFilter.params).first()
+  const eps = 0.01
+  const diffs = []
+  const cmpMoney = (name, a, b) => {
+    if (Math.abs(roundMoney(a) - roundMoney(b)) > eps) diffs.push(name + ' live=' + roundMoney(a) + ' snapshot=' + roundMoney(b))
+  }
+  if (num(live?.groups_count) !== num(snap?.groups_count)) diffs.push('groups_count live=' + num(live?.groups_count) + ' snapshot=' + num(snap?.groups_count))
+  cmpMoney('orders', live?.orders, snap?.orders)
+  cmpMoney('actual_income', live?.actual_income, snap?.actual_income)
+  cmpMoney('net_profit', live?.net_profit, snap?.net_profit)
+  cmpMoney('platform_fees', live?.platform_fees, snap?.platform_fees)
+  cmpMoney('cost_of_goods', live?.cost_of_goods, snap?.cost_of_goods)
+  cmpMoney('ads_cost_allocated', live?.ads_cost_allocated, snap?.ads_cost_allocated)
+  cmpMoney('refund_deduction', live?.refund_deduction, snap?.refund_deduction)
+  return {
+    match: diffs.length === 0,
+    diffs,
+    live: { orders: num(live?.orders), groups_count: num(live?.groups_count), actual_income: roundMoney(live?.actual_income), net_profit: roundMoney(live?.net_profit) },
+    snapshot: { orders: num(snap?.orders), groups_count: num(snap?.groups_count), actual_income: roundMoney(snap?.actual_income), net_profit: roundMoney(snap?.net_profit) },
+    filters: options
+  }
+}
+
+export async function ensureOrderFinanceCoreTables(env) {
+  await runFinanceSchemaEnsure(env, 'finance-core-tables', () => ensureOrderFinanceCoreTablesInner(env));
 }
 
 export async function rebuildOrderFinanceDailySnapshots(env, rawOptions = {}) {
@@ -386,6 +612,18 @@ export async function rebuildOrderFinanceDailySnapshots(env, rawOptions = {}) {
     return { status: 'ok', saved: 0, skipped: true, message: 'Chưa có bảng order_analytics để tạo snapshot tài chính.' }
   }
 
+  // Capture every dirty generation before reading the source aggregate. If a
+  // concurrent source writer marks a newer generation during this rebuild,
+  // the final compare-and-delete cannot erase its newer dirty signal.
+  const dirtyScopeCap = Math.max(1, Math.min(10000, Math.floor(Number(env?.FINANCE_DIRTY_CAS_MAX_SCOPES) || 2500)))
+  const dirtyFilter = financeDailySnapshotWhere(options, 'd')
+  const observedDirtyRows = await env.DB.prepare(
+    'SELECT d.scope_key, d.generation FROM marketplace_order_finance_snapshot_dirty d ' + dirtyFilter.where + ' LIMIT ?'
+  ).bind(...dirtyFilter.params, dirtyScopeCap + 1).all()
+  if ((observedDirtyRows.results || []).length > dirtyScopeCap) {
+    throw new Error('FINANCE_DIRTY_CAS_SCOPE_CAP_EXCEEDED')
+  }
+  const observedDirtyGenerations = new Map((observedDirtyRows.results || []).map((row) => [row.scope_key, Number(row.generation)]))
   const filter = financeWhere(options, 'oa')
   const rows = await env.DB.prepare(`
     SELECT date(oa.order_date) AS snapshot_date,
@@ -483,12 +721,51 @@ export async function rebuildOrderFinanceDailySnapshots(env, rawOptions = {}) {
     await env.DB.batch(stmts.slice(index, index + 50))
   }
 
+  // A cancel/return or date correction may remove the last analytics order
+  // from a day. UPSERT alone leaves that day's old finance snapshot behind.
+  // Retire only snapshots within the requested date/platform/shop window.
+  const staleFilter = financeDailySnapshotWhere(options, 's')
+  // P7/B2 v2: capture the snapshot scopes about to be retired BEFORE the
+  // DELETE, so the dirty-clear below can also cover scopes whose last live
+  // row is gone (the GROUP BY above has no row for them).
+  const preDeletePairs = await env.DB.prepare(`
+    SELECT DISTINCT snapshot_date, platform, shop
+    FROM marketplace_order_finance_daily_snapshots AS s
+    ${staleFilter.where}
+  `).bind(...staleFilter.params).all()
+  const stale = await env.DB.prepare(`
+    DELETE FROM marketplace_order_finance_daily_snapshots AS s
+    ${staleFilter.where}
+      AND NOT EXISTS (
+        SELECT 1 FROM order_analytics oa
+        WHERE date(oa.order_date) = s.snapshot_date
+          AND LOWER(COALESCE(oa.platform, '')) = LOWER(COALESCE(s.platform, ''))
+          AND COALESCE(oa.shop, '') = COALESCE(s.shop, '')
+      )
+  `).bind(...staleFilter.params).run()
+  const deletedStale = Number(stale?.meta?.changes ?? stale?.changes ?? 0) || 0
+
+  // P7/B2 v2: this rebuild just proved the processed scopes fresh. Clear
+  // their dirty marks (exact-date pairs from the GROUP BY rows + the retired
+  // pairs above). Scopes outside this window keep their marks, so a windowed
+  // rebuild never clears staleness it did not re-prove.
+  const clearScopes = []
+  const addClearScope = (date, platform, shop) => {
+    const exact = { date: cleanText(date), platform: cleanText(platform).toLowerCase(), shop: cleanText(shop) }
+    if (cleanYmd(exact.date)) clearScopes.push(exact)
+  }
+  for (const row of rows.results || []) addClearScope(row.snapshot_date, row.platform, row.shop)
+  for (const pair of preDeletePairs.results || []) addClearScope(pair.snapshot_date, pair.platform, pair.shop)
+  const dirtyCleared = await clearFinanceSnapshotsDirty(env, clearScopes, observedDirtyGenerations)
+
   return {
     status: 'ok',
     mode: 'order_finance_daily_snapshot',
     from: options.from,
     to: options.to,
-    saved: stmts.length
+    saved: stmts.length,
+    deleted_stale: deletedStale,
+    dirty_cleared: dirtyCleared.cleared
   }
 }
 
