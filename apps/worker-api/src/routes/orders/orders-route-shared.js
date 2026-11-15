@@ -14,6 +14,10 @@ export function ordersRequestId(request) {
 
 export function ordersErrorResponse(error, cors, requestId, status = 500) {
   const message = error?.message || String(error || 'Không rõ lỗi')
+  // Missing schema objects are deterministic until migration/deployment fixes
+  // the DB. Advertising them as retryable amplifies readback polling without
+  // changing the outcome. Keep quota/timeout/lock errors retryable.
+  const retryable = !/\b(?:no such table|no such column|has no column named)\b/i.test(message)
   console.error('[OMS orders] fetch failed', { requestId, message })
   return Response.json({
     status: 'error',
@@ -21,7 +25,7 @@ export function ordersErrorResponse(error, cors, requestId, status = 500) {
     message: 'Không tải được danh sách đơn.',
     detail: message,
     request_id: requestId,
-    retryable: true
+    retryable
   }, {
     status,
     headers: buildOrdersJsonHeaders(cors, {

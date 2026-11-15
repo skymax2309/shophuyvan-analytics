@@ -1,0 +1,13 @@
+{
+  "schema": "shv-ci-work-scope/v1",
+  "id": "SHV-ORDERS-SCHEMA-RETRY-20261115",
+  "repo": "analytics",
+  "owner": "GPT-6 controller",
+  "baseCommit": "5b0ad75a840ede4c53187f065d121e3f1d882f36",
+  "paths": [
+    "apps/worker-api/src/routes/orders/orders-route-shared.js",
+    "scripts/test-orders-schema-retry-metadata.mjs",
+    "governance/work-scopes/SHV-ORDERS-SCHEMA-RETRY-20261115.json"
+  ],
+  "purpose": "Classify deterministic missing schema on GET orders as nonretryable in response contract while preserving temporary D1 errors as retryable. R05 importer Python does not yet consume flag."
+}
