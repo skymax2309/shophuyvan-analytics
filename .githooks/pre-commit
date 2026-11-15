@@ -1,0 +1,13 @@
+#!/bin/sh
+# ShopHuyVan local commit gate. A declared WorkId must own every staged path.
+set -eu
+if [ -z "${SHV_WORK_ID:-}" ]; then
+  echo "SHV_COMMIT_GATE=BLOCKED_WORK_ID_REQUIRED" >&2
+  exit 1
+fi
+repo="$(git rev-parse --show-toplevel)"
+if [ ! -f "$repo/scripts/shv-work-close-gate.mjs" ]; then
+  echo "SHV_COMMIT_GATE=BLOCKED_GATE_MISSING" >&2
+  exit 1
+fi
+node "$repo/scripts/shv-work-close-gate.mjs" --work-id "$SHV_WORK_ID" --phase PreCommit
