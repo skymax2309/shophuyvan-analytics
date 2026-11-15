@@ -1,0 +1,16 @@
+{
+  "schema": "shv-ci-work-scope/v1",
+  "id": "SHV-FINANCE-FEE-PENDING-20261116",
+  "repo": "analytics",
+  "owner": "GPT-6 owner-authorized controlled WIP takeover",
+  "baseCommit": "c2f3774e63cc81ce3261f810921cad37ced2d2df",
+  "paths": [
+    "apps/worker-api/src/core/orders/finance-core.js",
+    "apps/worker-api/src/routes/api-sync/common/foundation-orders.js",
+    "apps/worker-api/src/routes/order-analytics/order-analytics-rebuild-core.js",
+    "scripts/test-finance-fee-pending.mjs",
+    "governance/work-scopes/SHV-FINANCE-FEE-PENDING-20261116.json"
+  ],
+  "purpose": "On common Shopee/Lazada API fee source changes, atomically emit conditional fee_pending marker; never clear with snapshot-only rebuild; CAS clear only when order analytics rebuild fully completes with snapshot. Preserve prior foundation-orders owner WIP and no-op D1 write optimization.",
+  "limits": "Does not cover Shopee/TikTok direct Seller Center writers, old fee-only order IDs without orders_v2 dated row, live D1 quota, production deploy."
+}

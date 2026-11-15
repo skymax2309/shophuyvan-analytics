@@ -1,4 +1,5 @@
 import { mapMarketplaceOrderStatus } from '../../../core/orders/status-core.js'
+import { ensureOrderFinanceCoreTables, prepareFinanceFeePendingForRow } from '../../../core/orders/finance-core.js'
 import { guardMarketplaceWorkflowRollback, mutateOrderWorkflowState } from '../../../core/orders/status-mutation-core.js'
 
 export function installApiSyncCommonFoundationOrders(core) {
@@ -261,10 +262,45 @@ export function installApiSyncCommonFoundationOrders(core) {
     const rows = (details || []).filter(Boolean)
     if (!rows.length) return 0
     await ensureOrderFeeDetailsTable(env)
+    await ensureOrderFinanceCoreTables(env)
+    // Distinguish a legitimate change-only no-op from a cross-shop owner collision.
+    const incomingOwners = new Map()
+    const ownerConflict = () => {
+      const error = new Error('ORDER_ID_OWNER_CONFLICT')
+      error.code = 'ORDER_ID_OWNER_CONFLICT'
+      error.status = 409
+      return error
+    }
+    for (const row of rows) {
+      const id = cleanText(row.order_id)
+      const platform = cleanText(row.platform)
+      const shop = cleanText(row.shop)
+      const prior = incomingOwners.get(id)
+      if (!id || !platform || !shop ||
+          (prior && (prior.platform !== platform || prior.shop !== shop))) {
+        throw ownerConflict()
+      }
+      incomingOwners.set(id, { platform, shop })
+    }
+    const ids = [...incomingOwners.keys()]
+    for (let offset = 0; offset < ids.length; offset += 80) {
+      const part = ids.slice(offset, offset + 80)
+      const placeholders = part.map(() => '?').join(',')
+      for (const table of ['order_fee_details', 'orders_v2']) {
+        const existing = await env.DB.prepare(
+          `SELECT order_id, platform, shop FROM ${table} WHERE order_id IN (${placeholders})`
+        ).bind(...part).all()
+        for (const found of existing.results || []) {
+          const expected = incomingOwners.get(cleanText(found.order_id))
+          if (!expected || expected.platform !== cleanText(found.platform) ||
+              expected.shop !== cleanText(found.shop)) throw ownerConflict()
+        }
+      }
+    }
     let saved = 0
     for (let i = 0; i < rows.length; i += 50) {
       const chunk = rows.slice(i, i + 50)
-      await env.DB.batch(chunk.map(row => env.DB.prepare(`
+      const feeStatements = chunk.map(row => env.DB.prepare(`
         INSERT INTO order_fee_details (
           order_id, platform, shop, source,
           fee_commission, fee_payment, fee_service, fee_affiliate, fee_piship,
@@ -290,9 +326,9 @@ export function installApiSyncCommonFoundationOrders(core) {
           settlement = excluded.settlement,
           raw_data = excluded.raw_data,
           updated_at = excluded.updated_at
-        WHERE order_fee_details.platform IS NOT excluded.platform
-           OR order_fee_details.shop IS NOT excluded.shop
-           OR order_fee_details.source IS NOT excluded.source
+        WHERE order_fee_details.platform IS excluded.platform
+          AND order_fee_details.shop IS excluded.shop
+          AND (order_fee_details.source IS NOT excluded.source
            OR order_fee_details.fee_commission IS NOT excluded.fee_commission
            OR order_fee_details.fee_payment IS NOT excluded.fee_payment
            OR order_fee_details.fee_service IS NOT excluded.fee_service
@@ -305,7 +341,7 @@ export function installApiSyncCommonFoundationOrders(core) {
            OR order_fee_details.tax_pit IS NOT excluded.tax_pit
            OR order_fee_details.total_fees IS NOT excluded.total_fees
            OR order_fee_details.settlement IS NOT excluded.settlement
-           OR order_fee_details.raw_data IS NOT excluded.raw_data
+           OR order_fee_details.raw_data IS NOT excluded.raw_data)
       `).bind(
         row.order_id,
         row.platform,
@@ -324,7 +360,34 @@ export function installApiSyncCommonFoundationOrders(core) {
         row.total_fees,
         row.settlement,
         row.raw_data || null
-      )))
+      ))
+      // Only real financial changes increment a fee_pending marker. D1.batch
+      // keeps each conditional marker + its fee UPSERT in ONE transaction.
+      const feeBatchResults = await env.DB.batch(chunk.flatMap((row, index) => [
+        prepareFinanceFeePendingForRow(env, row),
+        feeStatements[index]
+      ]))
+      const feeBatch = chunk.map((_, index) => feeBatchResults?.[index * 2 + 1])
+      if (!Array.isArray(feeBatchResults) || feeBatchResults.length !== chunk.length * 2 || !Array.isArray(feeBatch) || feeBatch.length !== chunk.length ||
+          feeBatch.some(result => !result?.success || !Number.isInteger(result?.meta?.changes) ||
+            result.meta.changes < 0 || result.meta.changes > 1)) throw ownerConflict()
+      // The change-only UPSERT returns 0 on a valid unchanged same-owner row,
+      // but also on a blocked owner change. Read back ONLY those zero-change IDs.
+      const unchangedIds = [...new Set(chunk.filter((row, index) =>
+        feeBatch[index].meta.changes === 0).map(row => cleanText(row.order_id)))]
+      if (unchangedIds.length) {
+        const verified = await env.DB.prepare(
+          `SELECT order_id, platform, shop FROM order_fee_details WHERE order_id IN (${unchangedIds.map(() => '?').join(',')})`
+        ).bind(...unchangedIds).all()
+        const verifiedMap = new Map((verified.results || []).map(row => [cleanText(row.order_id), row]))
+        if (unchangedIds.some(id => {
+          const expected = incomingOwners.get(id)
+          const actual = verifiedMap.get(id)
+          return !actual || !expected ||
+            expected.platform !== cleanText(actual.platform) ||
+            expected.shop !== cleanText(actual.shop)
+        })) throw ownerConflict()
+      }
       saved += chunk.length
     }
     return saved

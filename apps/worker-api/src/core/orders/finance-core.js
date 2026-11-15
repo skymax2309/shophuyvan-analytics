@@ -525,6 +525,67 @@ export function prepareFinanceDirtyMarkForStaleOrders(env, filter) {
     filter.params)
 }
 
+// Fee rows are upstream inputs to order_analytics. Keep a separate pending
+// dirty key until the analytics rebuild, NOT the snapshot-only rebuild,
+// completes. The conditional mark and fee UPSERT run in one D1.batch.
+const FINANCE_FEE_CHANGE_COLUMNS = [
+  'source', 'fee_commission', 'fee_payment', 'fee_service',
+  'fee_affiliate', 'fee_piship', 'fee_handling', 'fee_ads',
+  'fee_shipping', 'tax_vat', 'tax_pit', 'total_fees', 'settlement',
+  'raw_data'
+]
+
+export function prepareFinanceFeePendingForRow(env, row) {
+  const orderId = cleanText(row?.order_id)
+  const platform = cleanText(row?.platform)
+  const shop = cleanText(row?.shop)
+  if (!orderId || !platform || !shop) throw new Error('FINANCE_FEE_PENDING_SCOPE_INVALID')
+  const comparison = FINANCE_FEE_CHANGE_COLUMNS.map(field => `f.${field} IS NOT ?`).join(' OR ')
+  const values = FINANCE_FEE_CHANGE_COLUMNS.map(field => field === 'raw_data' ? row.raw_data || null : row[field] ?? null)
+  return env.DB.prepare(`
+    INSERT INTO marketplace_order_finance_snapshot_dirty
+      (scope_key, snapshot_date, platform, shop, generation, updated_at)
+    SELECT 'fee_pending:' || date(o.order_date) || '|' || LOWER(o.platform) || '|' || LOWER(o.shop),
+           date(o.order_date), LOWER(o.platform), o.shop, 1, datetime('now', '+7 hours')
+    FROM orders_v2 o
+    LEFT JOIN order_fee_details f ON f.order_id = o.order_id
+    WHERE o.order_id = ? AND o.platform = ? AND o.shop = ?
+      AND date(o.order_date) IS NOT NULL
+      AND (f.order_id IS NULL OR (f.platform IS ? AND f.shop IS ? AND (${comparison})))
+    ON CONFLICT(scope_key) DO UPDATE SET
+      generation = marketplace_order_finance_snapshot_dirty.generation + 1,
+      updated_at = datetime('now', '+7 hours')
+  `).bind(orderId, platform, shop, platform, shop, ...values)
+}
+
+export async function readFinanceFeePendingForRebuild(env, rawOptions = {}) {
+  await ensureOrderFinanceCoreTables(env)
+  const options = parseOrderFinanceOptions(rawOptions)
+  const filter = financeDailySnapshotWhere(options, 'd')
+  const cap = Math.max(1, Math.min(10000, Math.floor(Number(env?.FINANCE_DIRTY_CAS_MAX_SCOPES) || 2500)))
+  const rows = await env.DB.prepare(`
+    SELECT d.scope_key, d.generation
+    FROM marketplace_order_finance_snapshot_dirty d
+    ${filter.where} AND d.scope_key LIKE 'fee_pending:%'
+    LIMIT ?
+  `).bind(...filter.params, cap + 1).all()
+  if ((rows.results || []).length > cap) throw new Error('FINANCE_FEE_PENDING_SCOPE_CAP_EXCEEDED')
+  return (rows.results || []).map(row => ({ key: row.scope_key, generation: Number(row.generation) }))
+}
+
+export async function clearFinanceFeePendingAfterRebuild(env, observed = []) {
+  if (!observed.length) return { cleared: 0 }
+  let cleared = 0
+  for (let i = 0; i < observed.length; i += 50) {
+    const result = await env.DB.batch(observed.slice(i, i + 50).map(row => env.DB.prepare(`
+      DELETE FROM marketplace_order_finance_snapshot_dirty
+      WHERE scope_key = ? AND generation = ? AND scope_key LIKE 'fee_pending:%'
+    `).bind(row.key, row.generation)))
+    for (const item of result || []) cleared += Number(item?.meta?.changes ?? item?.changes ?? 0) || 0
+  }
+  return { cleared }
+}
+
 export async function markFinanceSnapshotsDirty(env, scopes = []) {
   const list = normalizeFinanceDirtyScopes(scopes)
   if (!list.length) return { marked: 0 }

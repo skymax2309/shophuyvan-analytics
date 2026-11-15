@@ -2,7 +2,7 @@ import { fetchShopeeEscrowDetail, fetchShopeeIncomeDetail, syncLazadaFinanceTran
 import { buildReturnInfo, chooseActualIncome, computeOrderRevenueBasis, extractShopeeFinanceInfo, isAdsCpoEligibleOrder } from '../../core/orders/analytics-finance-core.js'
 import { buildZeroRevenueReturnFinance } from '../../core/orders/return-inference-core.js'
 import { loadReturnReverseOrderMap } from '../../core/returns/reverse-core.js'
-import { ensureOrderFinanceCoreTables, prepareFinanceDirtyMarkForOrderIds, prepareFinanceDirtyMarkForStaleOrders, rebuildOrderFinanceDailySnapshots } from '../../core/orders/finance-core.js'
+import { clearFinanceFeePendingAfterRebuild, ensureOrderFinanceCoreTables, prepareFinanceDirtyMarkForOrderIds, prepareFinanceDirtyMarkForStaleOrders, readFinanceFeePendingForRebuild, rebuildOrderFinanceDailySnapshots } from '../../core/orders/finance-core.js'
 import { buildAnalyticsWhere, buildOrderWhere, cleanText, ensureOrderAnalyticsTable, ensureSourceTables, ESTIMATE_SOURCE, ESCROW_SOURCE, FINANCE_CORE_CALC_VERSION, FINANCE_CORE_SOURCE_MARKER, INFERRED_RETURN_SOURCE, LAZADA_FINANCE_SOURCE, PAYMENT_SOURCE, mapKey, normalizeSku, num, round2 } from '../../core/orders/analytics-shared-core.js'
 import { buildOrderFeePhase1Snapshot } from '../../core/orders/fee-phase1-core.js'
 import { getCostSettings } from '../../utils/db.js'
@@ -313,6 +313,9 @@ async function countOrdersForAnalytics(env, options) {
 export async function rebuildOrderAnalytics(env, options = {}) {
   await ensureSourceTables(env)
   await ensureOrderFinanceCoreTables(env)
+  // Snapshot fee-pending generations BEFORE reading the source fee rows.
+  // A newer concurrent fee write cannot be cleared by an older rebuild.
+  const observedFeePending = await readFinanceFeePendingForRebuild(env, options)
   const warnings = []
   let paymentSync = null
   if (options.sync_payment) {
@@ -655,6 +658,12 @@ export async function rebuildOrderAnalytics(env, options = {}) {
   } catch (error) {
     warnings.push(`order_finance_daily_snapshot_failed: ${error.message}`)
   }
+  // A snapshot-only rebuild must never clear upstream fee-pending entries.
+  // Only a COMPLETE analytics rebuild with a successful snapshot may ACK
+  // the observed generations; CAS preserves a later fee write.
+  const feePendingCleared = !truncated && financeSnapshot?.status === 'ok'
+    ? (await clearFinanceFeePendingAfterRebuild(env, observedFeePending)).cleared
+    : 0
 
   return {
     status: truncated ? 'incomplete' : 'ok',
@@ -667,6 +676,7 @@ export async function rebuildOrderAnalytics(env, options = {}) {
     saved,
     skipped_unchanged: skippedUnchanged,
     deleted_stale: deletedStale,
+    fee_pending_cleared: feePendingCleared,
     payment_sync: paymentSync ? {
       saved: paymentSync.saved,
       total_rows: paymentSync.total_rows,
