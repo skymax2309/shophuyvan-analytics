@@ -1,0 +1,16 @@
+{
+  "schema": "shv-ci-work-scope/v1",
+  "id": "SHV-FINANCE-LEGACY-MARKER-OWNER-20261116",
+  "repo": "analytics",
+  "baseCommit": "daec092259a5930a376c3ec7c8a476d6077dfc61",
+  "owner": "GPT-6 scoped Finance marker-owner fail-closed remediation",
+  "paths": [
+    "apps/worker-api/src/core/orders/finance-core.js",
+    "scripts/test-finance-legacy-marker-owner.mjs",
+    "scripts/test-finance-legacy-marker-owner-worker.mjs",
+    "scripts/test-finance-legacy-marker-owner-e2e.mjs",
+    "governance/work-scopes/SHV-FINANCE-LEGACY-MARKER-OWNER-20261116.json"
+  ],
+  "purpose": "Verify dirty marker platform/shop/snapshot_date/generation during legacy fee preview and after D1.batch. Block whole page for mismatched historical marker metadata and refuse false-green after concurrent marker corruption. Real workerd local D1 E2E, isolate unrelated WIP.",
+  "limits": "Only LOCAL; no production D1/R2, deploy or marketplace LIVE; do not touch FE/UI due Claude reviewer unavailable; original Finance core fee writer and previous WorkIds remain unchanged."
+}

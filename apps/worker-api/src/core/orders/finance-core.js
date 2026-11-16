@@ -576,6 +576,15 @@ export function prepareFinanceFeePendingForRow(env, row) {
 // No synthetic order date or owner can be invented for historical fee rows.
 const FINANCE_LEGACY_FEE_BACKFILL_MAX_PAGE = 50
 
+// A scope key alone is not proof of marker ownership or valid generation.
+function isOwnedHistoricalFinanceFeeMarker(marker, platform, shop, date) {
+  return Boolean(marker &&
+    String(marker.platform ?? '').toLowerCase() === String(platform).toLowerCase() &&
+    marker.shop === shop &&
+    marker.snapshot_date === date &&
+    Number.isSafeInteger(Number(marker.generation)) && Number(marker.generation) > 0)
+}
+
 export async function backfillHistoricalFinanceFeeReceipts(env, options = {}) {
   const mode = options.mode ?? 'preview'
   if (mode !== 'preview' && mode !== 'apply') throw new Error('FINANCE_LEGACY_BACKFILL_MODE_INVALID')
@@ -591,7 +600,12 @@ export async function backfillHistoricalFinanceFeeReceipts(env, options = {}) {
     'SELECT f.order_id, f.platform, f.shop,',
     'o.order_id AS owning_order_id, o.platform AS order_platform,',
     'o.shop AS order_shop, date(o.order_date) AS snapshot_date,',
-    'u.scope_key AS unresolved_receipt, d.scope_key AS dated_receipt',
+    'u.scope_key AS unresolved_receipt, u.platform AS unresolved_platform,',
+    'u.shop AS unresolved_shop, u.snapshot_date AS unresolved_date,',
+    'u.generation AS unresolved_generation,',
+    'd.scope_key AS dated_receipt, d.platform AS dated_platform,',
+    'd.shop AS dated_shop, d.snapshot_date AS dated_date,',
+    'd.generation AS dated_generation',
     'FROM order_fee_details f',
     'LEFT JOIN orders_v2 o ON o.order_id = f.order_id',
     "LEFT JOIN marketplace_order_finance_snapshot_dirty u ON u.scope_key = 'fee_unresolved:' || f.order_id",
@@ -605,7 +619,8 @@ export async function backfillHistoricalFinanceFeeReceipts(env, options = {}) {
   const records = []
   const blocked = []
   const counts = { scanned: rows.length, dated: 0, unresolved: 0,
-    alreadyProtected: 0, planned: 0, invalidIdentity: 0, ownerConflicts: 0 }
+    alreadyProtected: 0, planned: 0, invalidIdentity: 0, ownerConflicts: 0,
+    markerConflicts: 0 }
 
   for (const row of rows) {
     const id = cleanText(row.order_id)
@@ -630,10 +645,25 @@ export async function backfillHistoricalFinanceFeeReceipts(env, options = {}) {
       : unresolvedKey
     if (date) counts.dated++
     else counts.unresolved++
-    const protectedByMarker = !!row.unresolved_receipt || (date && !!row.dated_receipt)
+    const hasUnresolved = !!row.unresolved_receipt
+    const hasDated = !!row.dated_receipt
+    const unresolvedValid = !hasUnresolved || isOwnedHistoricalFinanceFeeMarker({
+      platform: row.unresolved_platform, shop: row.unresolved_shop,
+      snapshot_date: row.unresolved_date, generation: row.unresolved_generation
+    }, platform, shop, '')
+    const datedValid = !hasDated || isOwnedHistoricalFinanceFeeMarker({
+      platform: row.dated_platform, shop: row.dated_shop,
+      snapshot_date: row.dated_date, generation: row.dated_generation
+    }, platform, shop, date)
+    if (!unresolvedValid || !datedValid) {
+      counts.markerConflicts++
+      blocked.push({ order_id: id, reason: 'DIRTY_MARKER_OWNER_CONFLICT' })
+      continue
+    }
+    const protectedByMarker = hasUnresolved || (date && hasDated)
     if (protectedByMarker) counts.alreadyProtected++
     else counts.planned++
-    records.push({ order_id: id, platform, shop, key, unresolvedKey,
+    records.push({ order_id: id, platform, shop, date, key, unresolvedKey,
       needsMark: !protectedByMarker })
   }
 
@@ -682,15 +712,38 @@ export async function backfillHistoricalFinanceFeeReceipts(env, options = {}) {
   const keys = [...new Set(records.flatMap(row => [row.key, row.unresolvedKey]))]
   if (keys.length) {
     const actual = await env.DB.prepare(
-      'SELECT scope_key FROM marketplace_order_finance_snapshot_dirty WHERE scope_key IN (' +
+      'SELECT scope_key, snapshot_date, platform, shop, generation ' +
+      'FROM marketplace_order_finance_snapshot_dirty WHERE scope_key IN (' +
         keys.map(() => '?').join(',') + ')'
     ).bind(...keys).all()
-    const present = new Set((actual.results || []).map(row => row.scope_key))
-    const unprotected = records.filter(row => !present.has(row.key) && !present.has(row.unresolvedKey))
-    if (unprotected.length) {
+    const present = new Map((actual.results || []).map(row => [row.scope_key, row]))
+    const unprotected = []
+    const conflicted = []
+    for (const row of records) {
+      const pending = present.get(row.key)
+      const unresolved = present.get(row.unresolvedKey)
+      const pendingInvalid = pending && !isOwnedHistoricalFinanceFeeMarker(
+        pending, row.platform, row.shop, row.date)
+      const unresolvedInvalid = unresolved && !isOwnedHistoricalFinanceFeeMarker(
+        unresolved, row.platform, row.shop, '')
+      if (pendingInvalid || unresolvedInvalid) conflicted.push(row.order_id)
+      else if (!pending && !unresolved) unprotected.push(row.order_id)
+    }
+    if (conflicted.length) {
+      // This batch already committed. Never claim an after-the-fact rollback;
+      // block and rewind so the operator can reconcile the offending marker.
+      receipt.status = 'BLOCKED'
+      receipt.nextCursor = afterOrderId
+      receipt.counts.markerConflicts += conflicted.length
+      receipt.blocked = [
+        ...receipt.blocked, ...conflicted.map(id => ({
+          order_id: id, reason: 'DIRTY_MARKER_OWNER_CONFLICT'
+        }))
+      ].slice(0, 5)
+    } else if (unprotected.length) {
       receipt.status = 'PARTIAL_RETRY'
       receipt.nextCursor = afterOrderId
-      receipt.unprotected = unprotected.slice(0, 5).map(row => row.order_id)
+      receipt.unprotected = unprotected.slice(0, 5)
     }
   }
   return receipt
