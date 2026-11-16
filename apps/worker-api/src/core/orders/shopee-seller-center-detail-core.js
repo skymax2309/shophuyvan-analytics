@@ -1,5 +1,6 @@
 import { saveOrderTrackingCore } from '../logistics/tracking-core.js'
 import { ensureSourceTables, round2 } from './analytics-shared-core.js'
+import { ensureOrderFinanceCoreTables, prepareFinanceFeePendingForRow } from './finance-core.js'
 import {
   cleanStatusAutomationText as cleanText,
   ensureOrderStatusAutomationColumns
@@ -39,7 +40,7 @@ function parseJsonSafe(value) {
   }
 }
 
-async function ensureJobsTable(env) {
+export async function ensureJobsTable(env) {
   await env.DB.prepare(`
     CREATE TABLE IF NOT EXISTS jobs (
       id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -61,6 +62,9 @@ async function ensureJobsTable(env) {
       completed_at TEXT
     )
   `).run()
+  // D1 quota 2026-10-30 (R05 Track 1, B1): retention lane Q11 filters jobs
+  // by created_at. Rollback: DROP INDEX IF EXISTS idx_jobs_created_at.
+  await env.DB.prepare(`CREATE INDEX IF NOT EXISTS idx_jobs_created_at ON jobs(created_at)`).run()
 }
 
 export function buildShopeeSellerCenterRawData(detail = {}) {
@@ -410,7 +414,7 @@ async function maybeReplaceShopeeDetailItems(env, orderId, items = [], options =
   return { inserted_items: stmts.length, skipped_items: 0 }
 }
 
-async function maybeUpsertShopeeFinance(env, order, detail = {}) {
+export async function maybeUpsertShopeeFinance(env, order, detail = {}) {
   const finance = detail.finance || {}
   const rawData = buildShopeeSellerCenterRawData(detail)
   if (detail.finance_detail_missing) return { finance_status: 'missing', finance_detail_missing: true }
@@ -429,16 +433,35 @@ async function maybeUpsertShopeeFinance(env, order, detail = {}) {
   const taxFallback = !taxVat && !taxPit ? Math.abs(finance.tax_amount || 0) : 0
   const totalFees = round2(feeCommission + feePayment + feeService + feeShipping + taxVat + taxPit + taxFallback)
   await ensureSourceTables(env)
-  await env.DB.prepare(`
+  await ensureOrderFinanceCoreTables(env)
+  // Preserve finance fields not provided by this Seller Center detail source.
+  const hasExistingFee = !!cleanText(order.existing_fee_platform)
+  const feeRow = {
+    order_id: detail.order_sn, platform: 'shopee', shop: cleanText(order.shop),
+    source: SHOPEE_SELLER_CENTER_DETAIL_SOURCE,
+    fee_commission: feeCommission, fee_payment: feePayment, fee_service: feeService,
+    fee_affiliate: hasExistingFee ? order.existing_fee_affiliate : 0,
+    fee_piship: hasExistingFee ? order.existing_fee_piship : 0,
+    fee_handling: hasExistingFee ? order.existing_fee_handling : 0,
+    fee_ads: hasExistingFee ? order.existing_fee_ads : 0,
+    fee_shipping: feeShipping, tax_vat: taxVat || taxFallback, tax_pit: taxPit,
+    total_fees: totalFees, settlement: finance.actual_income ?? null,
+    raw_data: JSON.stringify(rawData)
+  }
+  if (hasExistingFee && (cleanText(order.existing_fee_platform).toLowerCase() !== 'shopee' ||
+      cleanText(order.existing_fee_shop) !== feeRow.shop)) throw new Error('ORDER_ID_OWNER_CONFLICT')
+  // The conditional marker and guarded fee UPSERT are one atomic D1 transaction.
+  const feeStatement = env.DB.prepare(`
     INSERT INTO order_fee_details (
       order_id, platform, shop, source,
       fee_commission, fee_payment, fee_service, fee_affiliate, fee_piship, fee_handling,
       fee_ads, fee_shipping, tax_vat, tax_pit, total_fees, settlement, raw_data, updated_at
     )
-    VALUES (?, 'shopee', ?, ?, ?, ?, ?, 0, 0, 0, 0, ?, ?, ?, ?, ?, ?, datetime('now', '+7 hours'))
+    SELECT ?, 'shopee', ?, ?, ?, ?, ?, 0, 0, 0, 0, ?, ?, ?, ?, ?, ?, datetime('now', '+7 hours')
+    FROM orders_v2 o
+    WHERE o.order_id = ? AND LOWER(o.platform) = 'shopee'
+      AND o.shop = ? AND date(o.order_date) IS NOT NULL
     ON CONFLICT(order_id) DO UPDATE SET
-      platform = 'shopee',
-      shop = excluded.shop,
       source = excluded.source,
       fee_commission = excluded.fee_commission,
       fee_payment = excluded.fee_payment,
@@ -450,20 +473,32 @@ async function maybeUpsertShopeeFinance(env, order, detail = {}) {
       settlement = excluded.settlement,
       raw_data = excluded.raw_data,
       updated_at = excluded.updated_at
+    WHERE order_fee_details.platform IS excluded.platform
+      AND order_fee_details.shop IS excluded.shop
+      AND (order_fee_details.source IS NOT excluded.source
+        OR order_fee_details.fee_commission IS NOT excluded.fee_commission
+        OR order_fee_details.fee_payment IS NOT excluded.fee_payment
+        OR order_fee_details.fee_service IS NOT excluded.fee_service
+        OR order_fee_details.fee_shipping IS NOT excluded.fee_shipping
+        OR order_fee_details.tax_vat IS NOT excluded.tax_vat
+        OR order_fee_details.tax_pit IS NOT excluded.tax_pit
+        OR order_fee_details.total_fees IS NOT excluded.total_fees
+        OR order_fee_details.settlement IS NOT excluded.settlement
+        OR order_fee_details.raw_data IS NOT excluded.raw_data)
   `).bind(
-    detail.order_sn,
-    cleanText(order.shop),
-    SHOPEE_SELLER_CENTER_DETAIL_SOURCE,
-    feeCommission,
-    feePayment,
-    feeService,
-    feeShipping,
-    taxVat || taxFallback,
-    taxPit,
-    totalFees,
-    finance.actual_income,
-    JSON.stringify(rawData)
-  ).run()
+    feeRow.order_id, feeRow.shop, feeRow.source,
+    feeCommission, feePayment, feeService, feeShipping, feeRow.tax_vat,
+    taxPit, totalFees, feeRow.settlement, feeRow.raw_data, feeRow.order_id, feeRow.shop
+  )
+  const feeBatch = await env.DB.batch([prepareFinanceFeePendingForRow(env, feeRow), feeStatement])
+  if (!Array.isArray(feeBatch) || feeBatch.length !== 2 ||
+      feeBatch.some(result => result?.success !== true)) throw new Error('FINANCE_SELLER_FEE_BATCH_INVALID')
+  if (Number(feeBatch[1]?.meta?.changes) === 0) {
+    const owner = await env.DB.prepare('SELECT platform, shop FROM order_fee_details WHERE order_id = ?')
+      .bind(feeRow.order_id).first()
+    if (!owner || cleanText(owner.platform).toLowerCase() !== 'shopee' ||
+        cleanText(owner.shop) !== feeRow.shop) throw new Error('ORDER_ID_OWNER_CONFLICT')
+  }
   return { finance_status: finance.finance_confidence || 'estimated', finance_detail_missing: false }
 }
 
@@ -483,7 +518,14 @@ export async function upsertShopeeSellerCenterDetail(env, payload = {}) {
       o.tracking_number,
       o.shipping_carrier,
       f.source AS existing_fee_source,
-      f.raw_data AS existing_fee_raw_data
+      f.raw_data AS existing_fee_raw_data,
+      f.platform AS existing_fee_platform,
+      f.shop AS existing_fee_shop,
+      f.fee_affiliate AS existing_fee_affiliate,
+      f.fee_piship AS existing_fee_piship,
+      f.fee_handling AS existing_fee_handling,
+      f.fee_ads AS existing_fee_ads,
+      date(o.order_date) AS fee_snapshot_date
     FROM orders_v2 o
     LEFT JOIN order_fee_details f ON f.order_id = o.order_id
     WHERE o.order_id = ?
@@ -491,6 +533,12 @@ export async function upsertShopeeSellerCenterDetail(env, payload = {}) {
   if (!order) return { status: 'error', error: 'order_not_found', order_sn: normalized.order_sn }
   if (cleanText(order.platform).toLowerCase() !== 'shopee') {
     return { status: 'error', error: 'not_shopee_order', order_sn: normalized.order_sn, platform: cleanText(order.platform) }
+  }
+  if (!cleanText(order.shop) || (normalized.shop && cleanText(normalized.shop) !== cleanText(order.shop))) {
+    return { status: 'error', error: 'order_shop_mismatch', order_sn: normalized.order_sn }
+  }
+  if (!normalized.finance_detail_missing && !cleanText(order.fee_snapshot_date)) {
+    return { status: 'error', error: 'finance_fee_scope_unresolved', order_sn: normalized.order_sn }
   }
   const sourceResolution = resolveOrderDataSource(order)
   if (!sourceResolution.seller_center_allowed) {

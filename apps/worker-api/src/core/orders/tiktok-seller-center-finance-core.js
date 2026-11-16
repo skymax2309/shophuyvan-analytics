@@ -1,5 +1,6 @@
 import { saveOrderTrackingCore } from '../logistics/tracking-core.js'
 import { cleanText, ensureSourceTables, round2 } from './analytics-shared-core.js'
+import { ensureOrderFinanceCoreTables, prepareFinanceFeePendingForRow } from './finance-core.js'
 import { mapMarketplaceOrderStatus } from './status-core.js'
 import {
   TIKTOK_SELLER_CENTER_DETAIL_SOURCE,
@@ -87,7 +88,7 @@ async function maybeReplaceTiktokDetailItems(env, orderId, items = [], options =
   return { inserted_items: stmts.length, skipped_items: 0 }
 }
 
-async function ensureJobsTable(env) {
+export async function ensureJobsTable(env) {
   await env.DB.prepare(`
     CREATE TABLE IF NOT EXISTS jobs (
       id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -109,6 +110,9 @@ async function ensureJobsTable(env) {
       completed_at TEXT
     )
   `).run()
+  // D1 quota 2026-10-30 (R05 Track 1, B1): retention lane Q11 filters jobs
+  // by created_at. Rollback: DROP INDEX IF EXISTS idx_jobs_created_at.
+  await env.DB.prepare(`CREATE INDEX IF NOT EXISTS idx_jobs_created_at ON jobs(created_at)`).run()
 }
 
 export async function listTiktokSellerCenterFinanceEligibleOrders(env, options = {}) {
@@ -249,7 +253,12 @@ export async function upsertTiktokSellerCenterFinanceDetail(env, payload = {}) {
       o.shipping_status,
       o.shipping_carrier,
       f.raw_data AS existing_fee_raw_data,
-      f.settlement AS existing_settlement
+      f.settlement AS existing_settlement,
+      f.platform AS existing_fee_platform,
+      f.shop AS existing_fee_shop,
+      f.fee_affiliate AS existing_fee_affiliate,
+      f.fee_ads AS existing_fee_ads,
+      date(o.order_date) AS fee_snapshot_date
     FROM orders_v2 o
     LEFT JOIN order_fee_details f ON f.order_id = o.order_id
     WHERE o.order_id = ?
@@ -262,7 +271,14 @@ export async function upsertTiktokSellerCenterFinanceDetail(env, payload = {}) {
         })
       : { oms: 'PENDING', shipping: 'LOGISTICS_REQUEST_CREATED', type: '' }
     const mappedForNewOrder = promoteTiktokStatusFromTracking(mappedForNewOrderBase, normalized)
-    const orderDate = normalizeVietnamDateTime(normalized.order_created_at || normalized.parsed_at)
+    // Never substitute sync/parse time for an unknown original order date.
+    if (!cleanText(normalized.shop) || !cleanText(normalized.order_created_at)) {
+      return { status: 'error', error: 'finance_fee_scope_unresolved', order_no: normalized.order_no }
+    }
+    const orderDate = normalizeVietnamDateTime(normalized.order_created_at)
+    if (!/^\d{4}-\d{2}-\d{2}/.test(orderDate)) {
+      return { status: 'error', error: 'finance_fee_scope_unresolved', order_no: normalized.order_no }
+    }
     await env.DB.prepare(`
       INSERT INTO orders_v2
         (order_id, platform, shop, order_date, order_type, revenue, raw_revenue, cost_invoice, cost_real, fee, profit_invoice, profit_real, tax_flat, tax_income, fee_platform, fee_payment, fee_affiliate, fee_ads, fee_piship, fee_service, fee_packaging, fee_operation, fee_labor, cancel_reason, return_fee, shipped, discount_shop, discount_shopee, discount_combo, shipping_return_fee, shipping_status, shipping_carrier, tracking_number, customer_name, buyer_id, buyer_username, oms_status, source_mode, source_detail, source_updated_at)
@@ -293,7 +309,12 @@ export async function upsertTiktokSellerCenterFinanceDetail(env, payload = {}) {
         o.shipping_status,
         o.shipping_carrier,
         f.raw_data AS existing_fee_raw_data,
-        f.settlement AS existing_settlement
+        f.settlement AS existing_settlement,
+        f.platform AS existing_fee_platform,
+        f.shop AS existing_fee_shop,
+        f.fee_affiliate AS existing_fee_affiliate,
+        f.fee_ads AS existing_fee_ads,
+        date(o.order_date) AS fee_snapshot_date
       FROM orders_v2 o
       LEFT JOIN order_fee_details f ON f.order_id = o.order_id
       WHERE o.order_id = ?
@@ -304,6 +325,12 @@ export async function upsertTiktokSellerCenterFinanceDetail(env, payload = {}) {
   }
   if (cleanText(order.platform).toLowerCase() !== 'tiktok') {
     return { status: 'error', error: 'not_tiktok_order', order_no: normalized.order_no, platform: cleanText(order.platform) }
+  }
+  if (!cleanText(order.shop) || (normalized.shop && cleanText(normalized.shop) !== cleanText(order.shop))) {
+    return { status: 'error', error: 'order_shop_mismatch', order_no: normalized.order_no }
+  }
+  if (!cleanText(order.fee_snapshot_date)) {
+    return { status: 'error', error: 'finance_fee_scope_unresolved', order_no: normalized.order_no }
   }
 
   const pendingFinanceTransaction = normalized.actual_income_available !== true
@@ -389,13 +416,31 @@ export async function upsertTiktokSellerCenterFinanceDetail(env, payload = {}) {
   const statusChanged = workflowMutation.status === 'applied'
   const workflowBlockedReason = workflowMutation.status === 'blocked' ? cleanText(workflowMutation.reason) : ''
   const clearInvalidCarrier = !finalDetail.shipping_carrier && isInvalidTiktokCarrier(order.shipping_carrier)
-  await env.DB.prepare(`
+  await ensureOrderFinanceCoreTables(env)
+  const hasExistingFee = !!cleanText(order.existing_fee_platform)
+  // Preserve fee fields not populated by TikTok Seller Center on update.
+  const feeRow = {
+    order_id: finalDetail.order_no, platform: 'tiktok', shop: cleanText(order.shop),
+    source: cleanText(finalDetail.finance_source) || TIKTOK_SELLER_CENTER_DETAIL_SOURCE,
+    fee_commission: feeCommission, fee_payment: feePayment, fee_service: feeService,
+    fee_affiliate: hasExistingFee ? order.existing_fee_affiliate : 0,
+    fee_piship: feePiship, fee_handling: feeHandling,
+    fee_ads: hasExistingFee ? order.existing_fee_ads : 0,
+    fee_shipping: feeShipping, tax_vat: taxVat, tax_pit: taxPit,
+    total_fees: totalFees, settlement, raw_data: JSON.stringify(rawData)
+  }
+  if (hasExistingFee && (cleanText(order.existing_fee_platform).toLowerCase() !== 'tiktok' ||
+      cleanText(order.existing_fee_shop) !== feeRow.shop)) throw new Error('ORDER_ID_OWNER_CONFLICT')
+  const feeStatement = env.DB.prepare(`
     INSERT INTO order_fee_details (
       order_id, platform, shop, source,
       fee_commission, fee_payment, fee_service, fee_affiliate, fee_piship, fee_handling,
       fee_ads, fee_shipping, tax_vat, tax_pit, total_fees, settlement, raw_data, updated_at
     )
-    VALUES (?, 'tiktok', ?, ?, ?, ?, ?, 0, ?, ?, 0, ?, ?, ?, ?, ?, ?, datetime('now', '+7 hours'))
+    SELECT ?, 'tiktok', ?, ?, ?, ?, ?, 0, ?, ?, 0, ?, ?, ?, ?, ?, ?, datetime('now', '+7 hours')
+    FROM orders_v2 o
+    WHERE o.order_id = ? AND LOWER(o.platform) = 'tiktok'
+      AND o.shop = ? AND date(o.order_date) IS NOT NULL
     ON CONFLICT(order_id) DO UPDATE SET
       platform = 'tiktok',
       shop = excluded.shop,
@@ -412,6 +457,20 @@ export async function upsertTiktokSellerCenterFinanceDetail(env, payload = {}) {
       settlement = excluded.settlement,
       raw_data = excluded.raw_data,
       updated_at = excluded.updated_at
+    WHERE order_fee_details.platform IS excluded.platform
+      AND order_fee_details.shop IS excluded.shop
+      AND (order_fee_details.source IS NOT excluded.source
+        OR order_fee_details.fee_commission IS NOT excluded.fee_commission
+        OR order_fee_details.fee_payment IS NOT excluded.fee_payment
+        OR order_fee_details.fee_service IS NOT excluded.fee_service
+        OR order_fee_details.fee_piship IS NOT excluded.fee_piship
+        OR order_fee_details.fee_handling IS NOT excluded.fee_handling
+        OR order_fee_details.fee_shipping IS NOT excluded.fee_shipping
+        OR order_fee_details.tax_vat IS NOT excluded.tax_vat
+        OR order_fee_details.tax_pit IS NOT excluded.tax_pit
+        OR order_fee_details.total_fees IS NOT excluded.total_fees
+        OR order_fee_details.settlement IS NOT excluded.settlement
+        OR order_fee_details.raw_data IS NOT excluded.raw_data)
   `).bind(
     normalized.order_no,
     cleanText(order.shop),
@@ -426,8 +485,20 @@ export async function upsertTiktokSellerCenterFinanceDetail(env, payload = {}) {
     taxPit,
     totalFees,
     settlement,
-    JSON.stringify(rawData)
-  ).run()
+    feeRow.raw_data,
+    feeRow.order_id,
+    feeRow.shop
+  )
+  // Marker and fee UPSERT share the same D1 transaction; a fee failure rolls both back.
+  const feeBatch = await env.DB.batch([prepareFinanceFeePendingForRow(env, feeRow), feeStatement])
+  if (!Array.isArray(feeBatch) || feeBatch.length !== 2 ||
+      feeBatch.some(result => result?.success !== true)) throw new Error('FINANCE_SELLER_FEE_BATCH_INVALID')
+  if (Number(feeBatch[1]?.meta?.changes) === 0) {
+    const owner = await env.DB.prepare('SELECT platform, shop FROM order_fee_details WHERE order_id = ?')
+      .bind(feeRow.order_id).first()
+    if (!owner || cleanText(owner.platform).toLowerCase() !== 'tiktok' ||
+        cleanText(owner.shop) !== feeRow.shop) throw new Error('ORDER_ID_OWNER_CONFLICT')
+  }
 
   await env.DB.prepare(`
     UPDATE orders_v2

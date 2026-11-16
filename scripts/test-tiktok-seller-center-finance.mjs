@@ -458,10 +458,14 @@ function makeFakeEnv(rows = []) {
       discount_shopee: row.discount_shopee || 0
     }])),
     fees: new Map(rows.map(row => [row.order_id, {
+      platform: row.platform,
+      shop: row.shop,
       source: row.fee_source,
       settlement: row.settlement,
       raw_data: row.fee_raw_data,
-      updated_at: row.fee_updated_at
+      updated_at: row.fee_updated_at,
+      fee_affiliate: row.fee_affiliate ?? 0,
+      fee_ads: row.fee_ads ?? 0
     }]))
   }
   const prepare = sql => ({
@@ -486,7 +490,12 @@ function makeFakeEnv(rows = []) {
         return {
           ...order,
           existing_fee_raw_data: fee.raw_data,
-          existing_settlement: fee.settlement
+          existing_settlement: fee.settlement,
+          existing_fee_platform: fee.platform,
+          existing_fee_shop: fee.shop,
+          existing_fee_affiliate: fee.fee_affiliate,
+          existing_fee_ads: fee.fee_ads,
+          fee_snapshot_date: order.order_date
         }
       }
       return null
@@ -496,9 +505,10 @@ function makeFakeEnv(rows = []) {
         const orderId = args[0]
         const shop = args[1]
         const source = args[2]
-        const settlement = args[args.length - 2]
-        const rawData = args[args.length - 1]
-        state.fees.set(orderId, { shop, source, settlement, raw_data: rawData, updated_at: 'now' })
+        const settlement = args[args.length - 4]
+        const rawData = args[args.length - 3]
+        state.fees.set(orderId, { platform: 'tiktok', shop, source, settlement,
+          raw_data: rawData, updated_at: 'now', fee_affiliate: 0, fee_ads: 0 })
       }
       if (sql.includes('UPDATE orders_v2')) {
         const orderId = args[args.length - 1]
@@ -514,7 +524,17 @@ function makeFakeEnv(rows = []) {
       return { meta: { changes: 1, last_row_id: 1 } }
     }
   })
-  return { DB: { prepare }, state }
+  // The legacy unit fixture now implements the D1.batch contract used by fee writers.
+  // Transaction rollback is covered separately against real D1, not claimed here.
+  const batch = async stmts => {
+    const output = []
+    for (const stmt of stmts) {
+      const result = await stmt.run()
+      output.push({ ...result, success: true })
+    }
+    return output
+  }
+  return { DB: { prepare, batch }, state }
 }
 
 const oldPendingIso = new Date(Date.now() - 6 * 60 * 60 * 1000).toISOString()

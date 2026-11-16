@@ -1,0 +1,17 @@
+{
+  "schema": "shv-ci-work-scope/v1",
+  "id": "SHV-FINANCE-SELLER-FEE-PENDING-20261116",
+  "repo": "analytics",
+  "owner": "GPT-6 owner-authorized controlled WIP takeover",
+  "baseCommit": "4ff8335bd0a9eee3f86eeb51088c05e292763896",
+  "paths": [
+    "apps/worker-api/src/core/orders/shopee-seller-center-detail-core.js",
+    "apps/worker-api/src/core/orders/tiktok-seller-center-finance-core.js",
+    "scripts/test-finance-seller-fee-pending.mjs",
+    "scripts/test-finance-seller-fee-pending-worker.mjs",
+    "scripts/test-tiktok-seller-center-finance.mjs",
+    "governance/work-scopes/SHV-FINANCE-SELLER-FEE-PENDING-20261116.json"
+  ],
+  "purpose": "Atomic conditional finance fee_pending and change-only seller fee UPSERT on actual Shopee and TikTok Seller Center writer flows. Preserve existing seller workflow and WIP; source/marker transaction with real local workerd+D1 regression.",
+  "limits": "LOCAL_ONLY. No production deployment, live marketplace API, other WIP, global rule updates; unrelated fee writers and production quota excluded."
+}
