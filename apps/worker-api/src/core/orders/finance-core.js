@@ -570,6 +570,132 @@ export function prepareFinanceFeePendingForRow(env, row) {
 // matching shop's Finance range stale until a dated, same-owner orders_v2 row
 // has been incorporated by a full analytics rebuild. Never guess a date from
 // sync/parse time.
+// Opt-in, bounded legacy reconciliation. The default is a NO-WRITE preview.
+// One call scans at most 51 indexed fee rows (50 writable records); a caller
+// must explicitly request each page and should not run this on dashboard reads.
+// No synthetic order date or owner can be invented for historical fee rows.
+const FINANCE_LEGACY_FEE_BACKFILL_MAX_PAGE = 50
+
+export async function backfillHistoricalFinanceFeeReceipts(env, options = {}) {
+  const mode = options.mode ?? 'preview'
+  if (mode !== 'preview' && mode !== 'apply') throw new Error('FINANCE_LEGACY_BACKFILL_MODE_INVALID')
+  const limit = options.limit === undefined ? 25 : Number(options.limit)
+  if (!Number.isSafeInteger(limit) || limit < 1 || limit > FINANCE_LEGACY_FEE_BACKFILL_MAX_PAGE)
+    throw new Error('FINANCE_LEGACY_BACKFILL_PAGE_LIMIT_INVALID')
+  const afterOrderId = cleanText(options.afterOrderId)
+  if (afterOrderId.length > 240) throw new Error('FINANCE_LEGACY_BACKFILL_CURSOR_INVALID')
+
+  // The fee PK is the keyset index; no unbounded OFFSET or COUNT(*) scan.
+  // Only project-owned tables participate, with no outbound marketplace calls.
+  const result = await env.DB.prepare([
+    'SELECT f.order_id, f.platform, f.shop,',
+    'o.order_id AS owning_order_id, o.platform AS order_platform,',
+    'o.shop AS order_shop, date(o.order_date) AS snapshot_date,',
+    'u.scope_key AS unresolved_receipt, d.scope_key AS dated_receipt',
+    'FROM order_fee_details f',
+    'LEFT JOIN orders_v2 o ON o.order_id = f.order_id',
+    "LEFT JOIN marketplace_order_finance_snapshot_dirty u ON u.scope_key = 'fee_unresolved:' || f.order_id",
+    'LEFT JOIN marketplace_order_finance_snapshot_dirty d ON d.scope_key =',
+    "  'fee_pending:' || date(o.order_date) || '|' || LOWER(o.platform) || '|' || LOWER(o.shop)",
+    'WHERE f.order_id > ? ORDER BY f.order_id LIMIT ?'
+  ].join(' ')).bind(afterOrderId, limit + 1).all()
+  const allRows = result?.results || []
+  const hasMore = allRows.length > limit
+  const rows = allRows.slice(0, limit)
+  const records = []
+  const blocked = []
+  const counts = { scanned: rows.length, dated: 0, unresolved: 0,
+    alreadyProtected: 0, planned: 0, invalidIdentity: 0, ownerConflicts: 0 }
+
+  for (const row of rows) {
+    const id = cleanText(row.order_id)
+    const platform = cleanText(row.platform)
+    const shop = cleanText(row.shop)
+    if (!id || !platform || !shop || id !== row.order_id ||
+        platform !== row.platform || shop !== row.shop) {
+      counts.invalidIdentity++
+      blocked.push({ order_id: id, reason: 'INVALID_FEE_IDENTITY' })
+      continue
+    }
+    if (row.owning_order_id &&
+        (cleanText(row.order_platform) !== platform || cleanText(row.order_shop) !== shop)) {
+      counts.ownerConflicts++
+      blocked.push({ order_id: id, reason: 'ORDER_ID_OWNER_CONFLICT' })
+      continue
+    }
+    const date = row.snapshot_date || ''
+    const unresolvedKey = 'fee_unresolved:' + id
+    const key = date
+      ? 'fee_pending:' + date + '|' + platform.toLowerCase() + '|' + shop.toLowerCase()
+      : unresolvedKey
+    if (date) counts.dated++
+    else counts.unresolved++
+    const protectedByMarker = !!row.unresolved_receipt || (date && !!row.dated_receipt)
+    if (protectedByMarker) counts.alreadyProtected++
+    else counts.planned++
+    records.push({ order_id: id, platform, shop, key, unresolvedKey,
+      needsMark: !protectedByMarker })
+  }
+
+  const nextCursor = rows.length ? rows[rows.length - 1].order_id : afterOrderId
+  const receipt = {
+    mode, status: blocked.length ? 'BLOCKED' : 'PASS',
+    cursor: afterOrderId, nextCursor: blocked.length ? afterOrderId : nextCursor,
+    hasMore, counts, blocked: blocked.slice(0, 5), marked: 0
+  }
+  // Never partially apply a page if even one fee row has unknown or
+  // conflicting ownership; surface it for explicit reconciliation instead.
+  if (mode === 'preview' || blocked.length || !counts.planned) return receipt
+
+  const statements = records.filter(record => record.needsMark).map(record =>
+    env.DB.prepare([
+      'INSERT INTO marketplace_order_finance_snapshot_dirty',
+      '(scope_key, snapshot_date, platform, shop, generation, updated_at)',
+      'SELECT CASE WHEN o.order_id IS NOT NULL AND o.platform = f.platform',
+      '  AND o.shop = f.shop AND date(o.order_date) IS NOT NULL',
+      "THEN 'fee_pending:' || date(o.order_date) || '|' || LOWER(o.platform) || '|' || LOWER(o.shop)",
+      "ELSE 'fee_unresolved:' || f.order_id END,",
+      'CASE WHEN o.order_id IS NOT NULL AND o.platform = f.platform',
+      "  AND o.shop = f.shop THEN COALESCE(date(o.order_date), '') ELSE '' END,",
+      "LOWER(f.platform), f.shop, 1, datetime('now', '+7 hours')",
+      'FROM order_fee_details f LEFT JOIN orders_v2 o ON o.order_id = f.order_id',
+      'WHERE f.order_id = ? AND f.platform = ? AND f.shop = ?',
+      '  AND (o.order_id IS NULL OR (o.platform = f.platform AND o.shop = f.shop))',
+      '  AND NOT EXISTS (SELECT 1 FROM marketplace_order_finance_snapshot_dirty existing',
+      "    WHERE existing.scope_key = 'fee_unresolved:' || f.order_id",
+      '      OR (o.order_id IS NOT NULL AND o.platform = f.platform AND o.shop = f.shop',
+      '        AND date(o.order_date) IS NOT NULL AND existing.scope_key =',
+      "        'fee_pending:' || date(o.order_date) || '|' || LOWER(o.platform) || '|' || LOWER(o.shop)))",
+      'ON CONFLICT(scope_key) DO NOTHING'
+    ].join(' ')).bind(record.order_id, record.platform, record.shop))
+  // A D1.batch is a single transaction; any SQL error must roll the page back.
+  const batch = await env.DB.batch(statements)
+  if (!Array.isArray(batch) || batch.length !== statements.length ||
+      batch.some(r => r?.success !== true || !Number.isInteger(r?.meta?.changes) ||
+        r.meta.changes < 0 || r.meta.changes > 1)) {
+    throw new Error('FINANCE_LEGACY_BACKFILL_BATCH_INVALID')
+  }
+  receipt.marked = batch.reduce((sum, entry) => sum + entry.meta.changes, 0)
+
+  // A change-only concurrent writer or a grouped receipt can make the insert a
+  // no-op. Check actual protection rather than treating changes=0 as success.
+  const keys = [...new Set(records.flatMap(row => [row.key, row.unresolvedKey]))]
+  if (keys.length) {
+    const actual = await env.DB.prepare(
+      'SELECT scope_key FROM marketplace_order_finance_snapshot_dirty WHERE scope_key IN (' +
+        keys.map(() => '?').join(',') + ')'
+    ).bind(...keys).all()
+    const present = new Set((actual.results || []).map(row => row.scope_key))
+    const unprotected = records.filter(row => !present.has(row.key) && !present.has(row.unresolvedKey))
+    if (unprotected.length) {
+      receipt.status = 'PARTIAL_RETRY'
+      receipt.nextCursor = afterOrderId
+      receipt.unprotected = unprotected.slice(0, 5).map(row => row.order_id)
+    }
+  }
+  return receipt
+}
+
 export async function readFinanceFeePendingForRebuild(env, rawOptions = {}) {
   await ensureOrderFinanceCoreTables(env)
   const options = parseOrderFinanceOptions(rawOptions)

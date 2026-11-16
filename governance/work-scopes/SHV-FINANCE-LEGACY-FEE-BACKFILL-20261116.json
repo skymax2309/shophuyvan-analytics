@@ -1,0 +1,16 @@
+{
+  "schema": "shv-ci-work-scope/v1",
+  "id": "SHV-FINANCE-LEGACY-FEE-BACKFILL-20261116",
+  "repo": "analytics",
+  "owner": "GPT-6 Owner-authorized continuation Finance historical fee reconciliation",
+  "baseCommit": "c24ded6efc0f4bdebbc8c0a3cd159e59263070ca",
+  "paths": [
+    "apps/worker-api/src/core/orders/finance-core.js",
+    "scripts/test-finance-legacy-fee-backfill.mjs",
+    "scripts/test-finance-legacy-fee-backfill-worker.mjs",
+    "scripts/test-finance-legacy-fee-backfill-e2e.mjs",
+    "governance/work-scopes/SHV-FINANCE-LEGACY-FEE-BACKFILL-20261116.json"
+  ],
+  "purpose": "Opt-in preview-first indexed-keyset historical finance fee receipt reconciliation in Finance Core: bounded local D1 preview/apply, same-owner verification, idempotent fee_pending / fee_unresolved marker, atomic batch rollback and race-safe legacy snapshot health.",
+  "limits": "LOCAL_ONLY; no production or LIVE marketplace calls/deploy; prior DONE Finance writers untouched; untrusted/mismatched owner page fail-closed; historical actual production backfill requires separate release/approval."
+}
