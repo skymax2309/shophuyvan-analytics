@@ -6,6 +6,13 @@
 
 > File UTF-8. PowerShell: chạy `chcp 65001` trước khi xử lý tiếng Việt.
 
+## 0A. SHV_TEST_ARTIFACT_RETENTION_ZERO — test sạch sau mỗi lượt
+
+- Test Worker/FE/D1/Playwright/CLI phải tạo run-scoped temp ở `E:\ShopHuyVan\output\test-tmp\<RunId>`, dùng `E:\ShopHuyVan\tools\SHV_TEST_ARTIFACT_LIFECYCLE.ps1 -Action Create -RunId <RunId>`. Mọi bản copy source, `.wrangler/tmp`, fake DB, node_modules cài tạm phải nằm trong scope này thay vì tạo clone rải rác.
+- BẮT BUỘC cleanup trong `finally` dù PASS, FAIL, thrown error, timeout; gọi `-Action Cleanup -RunId <RunId>`, sau đó `-Action VerifyAll`. Chỉ lưu summary/manifest evidence gọn, không lưu bundle dựng lại. Cancel/kill thì lần chạy tiếp theo phải dọn residue của run cũ trước.
+- `E:\ShopHuyVan\tools\VERIFY_EDIT_GATE.ps1` đã được nối hard gate BeforeFinal: còn bất kỳ `output\test-tmp` nào thì BLOCKED. Muse phải trả `TEST_ARTIFACT_GATE=PASS` trong report. Không xóa actual regression test source, Git WIP, state D1/R2, browser profiles, backups, GateGuard-protected paths hay production.
+- Áp dụng từ 13/11/2026 cho các harness/test mới; mọi runner cũ khi sửa phải chuyển vào lifecycle này. Quyền xóa chỉ trong run-scoped root, không phải bypass hệ thống.
+
 ## 1. Vai trò của AGENTS.md
 
 `AGENTS.md` chỉ giữ luật nền móng, routing Skill, ranh giới project, quy tắc an toàn, deploy và điều kiện hoàn thành.
@@ -82,48 +89,22 @@ Không làm lại phần đã chốt trong `PROJECT-CURRENT-STATE.md`.
 | UI vận hành/mobile-first | `shophuyvan-ui-end-user-guard` + `shophuyvan-ui-ux-master-skill` |
 | Tiếp tục việc dở/handoff | `shophuyvan-progress-handoff` |
 
-Nguyên tắc UI bổ sung: cứ đụng đến giao diện hoặc review code kỹ thuật có screenshot/file thật thì phải đưa brief, đường dẫn code chuẩn và ảnh lỗi mới nhất cho Claude qua MCP Aki tư vấn trước. Không được đổi lane này sang Gemini; nếu một account Claude lỗi thì xoay sang account Claude khác, hết toàn bộ account usable thì báo `claude_runtime_blocked`.
-
-Lane AI review sau khi ngừng phụ thuộc ImageFlow:
-- Kiểm tra provider qua connector hiện được cấp quyền; không dùng gateway ImageFlow hoặc cổng 7096 làm phụ thuộc.
-- Lane mặc định cho UI/code review là Claude có connector MCP Aki tại `D:\ALEX_LAB`; Codex chỉ dùng tuyến Claude/Aki được cấp quyền độc lập với ImageFlow để đọc file/ảnh theo đường dẫn tuyệt đối.
-- Gửi review qua connector Claude hợp lệ hiện có với một brief lớn và đường dẫn tuyệt đối; không gọi API ImageFlow. Nếu connector không khả dụng, ghi nhận blocker thay vì tạo gateway thay thế.
-- Runtime visible/headful chỉ mở qua owner/connector được cấp quyền riêng và khi người dùng yêu cầu; không sử dụng đường dẫn mở runtime của ImageFlow.
-- Không mở browser tạm, profile tạm, hay runtime khác rồi tự coi là tương đương lane Claude + Aki hoặc runtime fallback chuẩn.
-- Nếu Claude báo `provider_session_unusable`, session lỗi, quota lỗi, hoặc không gửi được prompt thì phải xoay sang account Claude khác trước; không tự fallback Gemini cho task UI/code khi user đã chốt bắt buộc dùng Claude.
-- Mỗi request phải gửi kèm: mục tiêu sửa, ràng buộc, đường dẫn tuyệt đối của file code chuẩn, DOM/state hiện tại, ảnh lỗi/reference mới nhất, vấn đề user phản ánh và output format mong muốn.
-- Aki phải đọc lại file theo đường dẫn tại thời điểm review; không dùng nội dung copy cũ hoặc screenshot cũ sau khi trạng thái UI đã thay đổi.
-- Chỉ upload bundle/file/ảnh thật khi Aki trả `path_not_allowed`, `file_not_found`, nội dung stale hoặc connector không khả dụng. Trước khi upload phải loại secret/PII.
-- Với task UI/UX hoặc tác vụ cần user quan sát AI runtime: mở runtime fallback visible/headful. Không dùng hidden/headless/minimized cho phần user cần quan sát; gateway/API ẩn vẫn được dùng cho lane Aki không chiếm chuột/phím.
-- Nếu buộc phải mở runtime CDP/browser cho lane này thì chỉ dùng chế độ visible/headful; không hidden, không minimized, không để user hiểu nhầm là agent đang chạy ẩn.
-- Bằng chứng bắt buộc cho mọi UI/code review hợp lệ: `review_lane_used`, `account_id`, `canonical_file_paths`, `screenshot_paths`, `claude_response_artifact`; thêm `runtime_route_used` và `cdp_port` chỉ khi dùng runtime fallback.
-- Nguồn quy định hiện hành cho lane này: `AGENTS.md`, `docs/features/ui-ux.md`, các design token/CSS chuẩn và kiểm tra tự động `scripts/test-ui-design-system-guard.mjs`. Các skill giao diện cũ phụ thuộc thư mục `.codex` đã ngừng dùng; không tạo skill thay thế trong checkpoint này.
-- Với Claude free quota: mặc định coi mỗi profile/account chỉ dùng cho **một prompt lớn**. Không spam follow-up nhiều lần trên cùng profile; nếu cần hỏi tiếp thì xoay sang profile Claude khác trước. Nếu hết toàn bộ account Claude usable thì báo `claude_runtime_blocked`.
-- Khi dùng Claude để review UI/UX, phải bám đúng screenshot reference/wireframe: mở ảnh, click/soi các vùng layout chính của reference rồi mới kết luận patch plan. Không chỉ nhìn tổng quan rồi trả lời chung chung.
-- Prompt gửi qua gateway phải là UTF-8. Nếu dùng runtime web fallback và composer lỗi font/mojibake, đính kèm brief UTF-8 đã loại secret/PII và dùng prompt ngắn để hướng dẫn Claude đọc file.
+Nguyên tắc UI/code review — **ROLE & CAPABILITY ROUTING, KHÔNG HARDCODE PROVIDER**:
+- Owner đã chốt: không cố định nhà cung cấp/model, connector, account, profile, hostname, cổng, gateway hoặc máy chủ cho review UI/code. Tuân thủ `D:\rule\domains\CORE_ANTI_HARDCODE_RULES.md` và `AI_AGENT_RULES.md`; không lấy sự cố một provider làm nguyên nhân khóa toàn bộ lane UI.
+- Vai trò quyết định trách nhiệm: UI implementer/điều phối, engineering executor, reviewer độc lập, Owner duyệt. Provider/connector được chọn động qua registry cấu hình đã xác thực theo capability (`read_project_files`, `inspect_dom`, `inspect_screenshot`, `ui_design_review`, `technical_review`, `independent_review`); không đặt tên provider trong điều kiện bắt buộc hoặc source UI.
+- Trước review, xác minh quyền đọc nguồn thật, capability, account/profile không đang bị agent khác sử dụng, scope workspace, confidentiality và mức độc lập reviewer. Nếu provider ưu tiên không khả dụng, thử adapter/provider khác **đã được cấu hình và được cấp quyền** có cùng capability; không tự chế gateway hoặc giả định reviewer đã nhận việc.
+- Nếu không tìm được reviewer độc lập hợp lệ, ghi trạng thái `REVIEW_PENDING_CAPABILITY` cho **bước nghiệm thu review**, không đồng nhất với `UI_IMPLEMENTATION_BLOCKED`. Có thể tiếp tục mockup, CSS, code thuộc scope sạch và E2E LOCAL theo các gate. Không tuyên bố UI DONE/independent review PASS khi thiếu bằng chứng.
+- Brief review phải chỉ rõ mục tiêu, constraints, canonical source paths, DOM/current state, ảnh mới nhất nếu có, expected output và quyền/đơn vị sở hữu. File/ảnh cần được readback hiện thời; nếu đường dẫn không truy cập được thì dùng adapter file được cấp quyền hoặc bundle đã loại secret/PII; không tự dùng bản copy stale.
+- Với tác vụ browser/UI mà user muốn quan sát, mở giao diện **visible/headful**, không chạy ẩn, không chiếm chuột/bàn phím của user; chỉ dùng profile/connector đã được cấp quyền. Bằng chứng review: `review_role`, `capability`, `provider_id` được resolve từ registry, `canonical_file_paths`, `screenshot_paths` nếu có, `review_response_artifact`, `status`; chứng cứ browser gồm `runtime_route_used` và `cdp_port` khi thật sự dùng.
+- Tránh phụ thuộc gateway/port/profile cũ. Quy tắc thiết kế và E2E UI tại `docs/features/ui-ux.md`, design tokens/CSS chuẩn và `scripts/test-ui-design-system-guard.mjs`; không thay gate kiểm tra bằng một tên thương mại. Sau test/QA phải dọn run-scoped artifacts đúng lifecycle.
 
 Nguyên tắc UI cho người vận hành: được phép thiết kế giao diện PC và mobile khác nhau nếu giúp thao tác rõ hơn. Mọi nút chính phải dễ thấy, dễ bấm với người không rành máy tính; trạng thái thành công/cảnh báo/lỗi phải có màu xanh/vàng/đỏ rõ ràng; bố cục phải phân nhóm, ít rối, không dồn quá nhiều chức năng vào một vùng.
 
-Nguyên tắc AI runtime bổ sung: ShopHuyVan không còn phụ thuộc ImageFlow; nếu cần review UI/UX hay code thì ưu tiên Claude qua tuyến độc lập có quyền hợp lệ, không dùng runtime ImageFlow hoặc fallback tự tạo. Dữ liệu đầu vào phải lấy từ Product/Chat/Warehouse Core, output AI chỉ là nháp/chờ duyệt cho tới khi operator xác nhận.
+Nguyên tắc AI runtime bổ sung: các capability review, listing/policy, image generation và chat-CSKH phải định tuyến qua **provider registry + adapter hợp lệ** theo scope và policy; không hardcode một thương hiệu trong nghiệp vụ hoặc UI. Dữ liệu đầu vào AI chỉ lấy từ Product/Chat/Warehouse Core; output vẫn là nháp/chờ operator xác nhận.
 
-Runtime cleanup bắt buộc: sau khi dùng xong Claude/Gemini/ChatGPT runtime hoặc Chrome profile phụ để hỏi/verify, phải đóng đúng tab/profile/runtime do lượt đó mở; không để profile chạy nền gây nặng RAM.
+Runtime cleanup bắt buộc: đóng đúng tab/profile/runtime được mở cho WorkId sau khi lưu chứng cứ, không đóng session WIP của agent khác. Trước khi mở profile/browser, xác minh quyền sở hữu và trạng thái; profile đang bận thì chọn instance khác được cấp quyền. Browser cần quan sát phải visible/headful; ưu tiên DOM/CDP không chiếm chuột/phím của user; nếu tương tác độc quyền cần Owner xác nhận. Không khởi tạo runtime không được cấp quyền để thay thế adapter lỗi.
 
-Rule vận hành AI runtime — bắt buộc, không được vi phạm:
-- Không dùng profile/account đang có job khác chạy dở hoặc đang online ở lane khác.
-- Trước khi mở Claude/Gemini/ChatGPT runtime phải kiểm tra account/profile active; nếu đang bận thì xoay sang account/profile khác.
-- Không dùng lane UIA/desktop automation nếu nó chiếm chuột hoặc bàn phím của máy user.
-- Với tác vụ hỏi AI để review UI/code, phải ưu tiên lane CDP/DOM/file-input không chiếm input của user; browser vẫn phải visible/headful nếu user yêu cầu thấy trình duyệt.
-- Browser AI runtime visible vẫn không được chiếm chuột/bàn phím; cấm UIA click/type nếu làm mất quyền điều khiển máy của user.
-- Khi mở Claude/Gemini/ChatGPT visible, phải chờ trang load xong và xác định rõ trạng thái cuối (`ready`, `login_required`, `quota_limited`, hoặc `session_unusable`) trước khi đóng/chuyển profile. Không được vừa mở chưa load xong đã tắt.
-- Nếu chưa chắc tab đã load xong, giữ nguyên trình duyệt visible và báo trạng thái cho user; chỉ đóng sau khi đã lưu kết quả hoặc user cho phép đóng.
-- Nếu chỉ còn cách chiếm chuột/phím mới làm được thì phải dừng và xin user xác nhận trước, không tự ý chạy.
-
-Routing AI bắt buộc:
-- Vấn đề cần giải pháp code hoặc hướng kỹ thuật: hỏi Claude.
-- Vấn đề giao diện UI/UX: hỏi Claude.
-- Nội dung đăng bài/listing: hỏi Gemini, bắt buộc kiểm chuẩn chính sách sàn và tự khóa website, số điện thoại, Zalo, Facebook hoặc thông tin kéo khách ra ngoài sàn.
-- Render/chỉnh ảnh sản phẩm: hỏi ChatGPT.
-- Chat AI/CSKH: hỏi ChatGPT và Gemini, nhưng prompt/context bắt buộc lấy từ Product Core/Chat Core/Warehouse Core; chỉ trả lời theo hình ảnh, nội dung, thông số, tồn/giá và chính sách thật đang có, không nói quá, không bịa đặt, không tự hứa ngoài dữ liệu.
+Routing năng lực bắt buộc: vấn đề UI/UX dùng `ui_design_review`; vấn đề code/kiến trúc dùng `technical_review`; nội dung listing dùng `marketplace_policy_review`; ảnh sản phẩm dùng `image_generation` kèm product reference; chat/CSKH dùng `chat_grounded_response` qua Product/Chat/Warehouse Core. Nhà cung cấp/model và chiến lược fallback do registry cấu hình, không sửa logic UI/kinh doanh khi đổi nhà cung cấp. Mọi thiếu capability hoặc quyền ghi phải fail-closed tại thao tác đó, không mở quyền vượt scope.
 
 Nếu task thuộc nhiều domain, dùng tất cả guard liên quan nhưng chỉ đọc phần cần thiết.
 

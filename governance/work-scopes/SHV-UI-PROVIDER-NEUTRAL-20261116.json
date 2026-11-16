@@ -1,0 +1,25 @@
+{
+  "schema": "shv-ci-work-scope/v1",
+  "id": "SHV-UI-PROVIDER-NEUTRAL-20261116",
+  "repo": "analytics",
+  "baseCommit": "f44bed49950a6ea1987bc542513fa25f49e65057",
+  "owner": "GPT-6 controlled provider-neutral policy correction + independently validated inherited 7-line retention WIP",
+  "paths": [
+    "AGENTS.md",
+    "docs/features/ui-ux.md",
+    "scripts/test-ui-design-system-guard.mjs",
+    "scripts/test-ui-provider-neutral-policy.mjs",
+    "governance/work-scopes/SHV-UI-PROVIDER-NEUTRAL-20261116.json"
+  ],
+  "purpose": "Unblock owner-approved no-hardcoded-provider UI review by replacing named provider/connector requirements with role+capability registry selection, changing stale UI design guard, and conservatively adopting exactly 7 lines of already-inherited AGENTS retention policy after validating canonical root rule and existing lifecycle/VERIFY_EDIT enforcement.",
+  "limits": "LOCAL_ONLY. Controlled takeover of 7-line AGENTS.md block unchanged (SHA256 EB490E938CA4D09B25E7E388014D9E543CA02E482F9C8DF566551339DD6EA6B2) is explicitly in scope; no other WIP affected. Do not edit D:\\rule, root E:\\ShopHuyVan\\AGENTS.md, production D1/R2, LIVE vendor or other agent source.",
+  "inheritedWip": {
+    "path": "AGENTS.md",
+    "section": "SHV_TEST_ARTIFACT_RETENTION_ZERO",
+    "sha256": "EB490E938CA4D09B25E7E388014D9E543CA02E482F9C8DF566551339DD6EA6B2",
+    "lines": 7,
+    "identicalToPreExisting": true,
+    "rootRuleValidated": true,
+    "existingCleanupGateValidated": true
+  }
+}

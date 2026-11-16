@@ -52,15 +52,14 @@ Da bi xoa khoi repo sau caller audit:
 
 Pages ngoai shell moi nhung van con caller runtime thi chua duoc xoa; muon cleanup phai doi caller sang shell moi hoac xoa caller truoc.
 
-## 4. Claude + MCP Aki Rule For UI Review
+## 4. UI/Code Review: Provider-Neutral, Capability-First
 
-- Claude co connector MCP Aki tai `D:\ALEX_LAB` la lane mac dinh cho UI/code review.
-- Gui mot prompt UTF-8 qua `POST http://127.0.0.1:7096/api/local-ai-gateway/chat`; prompt phai yeu cau Claude doc file code va screenshot moi nhat bang duong dan tuyet doi qua Aki.
-- Duong dan la source of truth. Chi upload file/anh khi Aki bao path khong truy cap duoc, khong ton tai, stale hoac connector loi; loai secret/PII truoc khi upload.
-- Runtime ImageFlow visible/headful qua `POST /api/open-provider-runtime` voi `account_id + target=claude` chi la fallback khi Aki khong kha dung hoac user can quan sat truc tiep.
-- Neu account loi, xoay account khac truoc khi bao `claude_runtime_blocked`.
-- Khong tu fallback Gemini cho UI/code review khi chua het account Claude kha dung.
-- Bang chung hop le: `review_lane_used`, `account_id`, `canonical_file_paths`, `screenshot_paths`, `claude_response_artifact`; them `runtime_route_used`, `cdp_port` neu dung fallback.
+- Quyết định Owner: **không hardcode bất kỳ AI provider, connector, tên tài khoản, profile, gateway, hostname hoặc port nào** cho UI hay review. Rule gốc: `D:\rule\domains\CORE_ANTI_HARDCODE_RULES.md` và `D:\rule\domains\AI_AGENT_RULES.md`; chọn adapter từ registry/cấu hình đã xác thực.
+- Trách nhiệm gắn với **vai trò** (UI implementer, reviewer độc lập, executor, Owner); provider nào thực hiện là chi tiết triển khai có thể thay đổi. Chọn theo capability: đọc file workspace đúng quyền, đọc DOM/screenshot mới nhất, review UI/CSS/responsive, technical review, independent review.
+- Luồng chuẩn: xác định owner/WIP → Graphify/ECC BeforeEdit → thiết kế mockup và feature → code source đúng scope → test + E2E LOCAL (mobile/tablet/desktop) → reviewer độc lập qua provider/adapter **được cấp quyền hiện có** → commit đúng scope → dọn test → báo cáo DONE. Không tái dựng project/clone hoặc triển khai production.
+- Nếu provider ưu tiên unavailable/quota/session lỗi: thử adapter có capability tương đương trong registry và được cấp quyền; không phụ thuộc tên cố định hoặc tự tạo gateway trái phép. Nếu chưa có reviewer độc lập phù hợp: ghi `REVIEW_PENDING_CAPABILITY` cho **gate review**, vẫn được triển khai UI và test LOCAL trong scope đã duyệt. Không ghi `UI_IMPLEMENTATION_BLOCKED` chỉ vì một provider hỏng; không được giả vờ independent review PASS.
+- Brief review gồm mục tiêu, constraint, canonical paths, dữ liệu DOM hiện tại, ảnh UI/reference mới nhất (nếu có), tiêu chí 390x844, 820x1180, 1366x900 và kết quả cần trả. Luôn readback file/ảnh hiện thời; loại secret/PII trước khi chuyển qua adapter.
+- Browser phục vụ người dùng phải visible/headful khi user yêu cầu; không chiếm chuột/bàn phím hoặc profile đang thuộc agent khác. Proof gồm `review_role`, `provider_id` được resolve từ registry, `capability`, `canonical_file_paths`, `screenshot_paths` nếu có, `review_response_artifact` và tình trạng thực. Đóng runtime/file test theo lifecycle sau QA.
 
 ## 5. Verification Rule
 

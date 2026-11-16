@@ -109,9 +109,11 @@ assertIncludesAll(
     'font-variant-numeric: tabular-nums',
     'Desktop/tablet/mobile',
     'Product/Operator UI standard',
-    'open-provider-runtime',
-    'local-ai-gateway/chat',
-    'claude_response_artifact'
+    'CORE_ANTI_HARDCODE_RULES.md',
+    'Provider-Neutral, Capability-First',
+    'REVIEW_PENDING_CAPABILITY',
+    'provider_id',
+    'reviewer độc lập'
   ],
   uiUxPath
 )
