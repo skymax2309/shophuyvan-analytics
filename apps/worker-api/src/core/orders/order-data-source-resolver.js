@@ -25,6 +25,26 @@ export const TIKTOK_MANUAL_SHOPS = new Set([
   '0909128999'
 ])
 
+// SHV-TIKTOK-API-BRIDGE-20261116: TikTok adapter source modes. This is a
+// SEPARATE vocabulary from the OMS source_mode values owned by
+// transport-core.js (api_sync / browser_sync / import_file_sync /
+// manual_reference). The adapter mode is carried in tiktok_source_mode and
+// source_detail; only file_import maps to an OMS sync mode
+// (import_file_sync). mock_fixture stays manual_reference: a LOCAL fixture
+// is not a live API sync and must never be reported as one.
+export const TIKTOK_SOURCE_MODES = {
+  MOCK_FIXTURE: 'mock_fixture',
+  FILE_IMPORT: 'file_import',
+  OFFICIAL_PARTNER_API: 'official_partner_api'
+}
+
+const TIKTOK_ADAPTER_MODES = new Set(Object.values(TIKTOK_SOURCE_MODES))
+
+export function normalizeTikTokSourceMode(value) {
+  const text = lowerSourceText(value)
+  return TIKTOK_ADAPTER_MODES.has(text) ? text : ''
+}
+
 function hasSellerCenterSource(row = {}) {
   return [
     row.source,
@@ -92,6 +112,77 @@ export function resolveOrderDataSource(order = {}) {
   }
 
   if (platform === 'tiktok') {
+    // SHV-TIKTOK-API-BRIDGE-20261116: route TikTok to the adapter ONLY when
+    // a tiktok sourceMode is explicitly configured (mock_fixture /
+    // file_import / official_partner_api). The default stays the existing
+    // Seller Center / manual path below. Mock is never api_sync and never
+    // sets order_api_available; official_partner_api is interface-only.
+    const tiktokSourceMode = normalizeTikTokSourceMode(
+      order.tiktok_source_mode || order.tiktokSourceMode || order.sourceMode
+    )
+    if (tiktokSourceMode === TIKTOK_SOURCE_MODES.MOCK_FIXTURE) {
+      return {
+        platform,
+        shop,
+        source_priority: 'tiktok_adapter_mock',
+        source: 'tiktok_mock_api',
+        source_mode: 'manual_reference',
+        status_source: 'tiktok_mock_api',
+        source_label: 'Mock (LOCAL)',
+        seller_center_allowed: true,
+        docs_checked: true,
+        api_missing_reason: 'tiktok_api_not_enabled_in_order_core',
+        source_mismatch: '',
+        fallback_allowed: true,
+        tiktok_source_mode: tiktokSourceMode,
+        tiktok_adapter: 'tiktok-order-source',
+        tiktok_live_api: false,
+        oms_source_mode: 'manual_reference',
+        source_detail: 'tiktok_mock_fixture'
+      }
+    }
+    if (tiktokSourceMode === TIKTOK_SOURCE_MODES.FILE_IMPORT) {
+      return {
+        platform,
+        shop,
+        source_priority: 'tiktok_adapter_file',
+        source: 'tiktok_file_import',
+        source_mode: 'import_file_sync',
+        status_source: 'tiktok_file_import',
+        source_label: 'File import',
+        seller_center_allowed: true,
+        docs_checked: true,
+        api_missing_reason: 'tiktok_api_not_enabled_in_order_core',
+        source_mismatch: '',
+        fallback_allowed: true,
+        tiktok_source_mode: tiktokSourceMode,
+        tiktok_adapter: 'tiktok-order-source',
+        tiktok_live_api: false,
+        oms_source_mode: 'import_file_sync',
+        source_detail: 'tiktok_file_import'
+      }
+    }
+    if (tiktokSourceMode === TIKTOK_SOURCE_MODES.OFFICIAL_PARTNER_API) {
+      return {
+        platform,
+        shop,
+        source_priority: 'tiktok_adapter_official_not_activated',
+        source: 'tiktok_partner_api',
+        source_mode: 'manual_reference',
+        status_source: 'tiktok_partner_api',
+        source_label: 'Manual',
+        seller_center_allowed: true,
+        docs_checked: true,
+        api_missing_reason: 'tiktok_partner_api_not_activated',
+        source_mismatch: '',
+        fallback_allowed: true,
+        tiktok_source_mode: tiktokSourceMode,
+        tiktok_adapter: 'tiktok-order-source',
+        tiktok_live_api: false,
+        oms_source_mode: 'manual_reference',
+        source_detail: 'tiktok_partner_api'
+      }
+    }
     return {
       platform,
       shop,
