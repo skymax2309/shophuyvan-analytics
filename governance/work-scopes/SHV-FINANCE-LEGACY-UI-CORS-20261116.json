@@ -1,0 +1,13 @@
+{
+  "schema": "shv-ci-work-scope/v1",
+  "id": "SHV-FINANCE-LEGACY-UI-CORS-20261116",
+  "repo": "analytics",
+  "owner": "GPT-6 scoped LOCAL-only frontend-to-Worker cross-origin CORS browser acceptance",
+  "baseCommit": "c47189505a16e3adcc6a697350698f9e247523ae",
+  "paths": [
+    "scripts/test-finance-legacy-ui-cors-e2e.mjs",
+    "governance/work-scopes/SHV-FINANCE-LEGACY-UI-CORS-20261116.json"
+  ],
+  "purpose": "Run actual product frontend JS/auth + full product index.js Workerd and fake persisted D1 in visible Chrome against simulated official allowed FE and Worker origins, with all browser HTTP(S) requests intercepted and served locally. Confirm CORS preflight/ACAO allowlist, reject unknown Origin, real admin browser GET preview, real opt-in POST apply, generation idempotency, no source changes.",
+  "limits": "LOCAL_ONLY, no live network/production D1 or R2/marketplace calls, no deploy; no source modification of index.js currently WIP, no edits of other agents' changes. Independent external review is separate REVIEW_PENDING_CAPABILITY."
+}
