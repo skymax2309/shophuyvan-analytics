@@ -13,8 +13,10 @@
 <link rel="stylesheet" href="../css/theme/shophuyvan-design-tokens.css?v=ui-phase0-20260628">
 <link rel="stylesheet" href="../css/theme/shv-workspace-shell.css?v=workspace-shell-20260707a">
 <link rel="stylesheet" href="../css/oms-dashboard/oms-dashboard.css?v=oms-order-list-20260718a">
+<link rel="stylesheet" href="../css/components/recalc-status-ui.css?v=r13-ui-20261110">
 <script src="https://unpkg.com/@zxing/library@latest"></script>
 <script src="../js/auth/auth-guard.js?v=toolbar-clean-20260508"></script>
+<script defer src="../js/components/recalc-status-ui.js?v=r13-ui-20261110"></script>
 </head>
 <body class="shv-workspace-page shv-oms-workspace-page" data-shell-page="oms-dashboard">
 <div class="shv-workspace-shell">
@@ -84,43 +86,40 @@
       </header>
 
       <section class="oms-workspace-body">
-        <div class="layout">
+        <!-- 1. HORIZONTAL TABS & RETURN ALERT PILL (SHIPXANH ERP STANDARD) -->
+        <div class="shv-tabs-row">
+          <div class="shv-main-tabs">
+            <button class="shv-main-tab active" id="tab-ALL" onclick="switchMainTab('ALL')">
+              TẤT CẢ <span class="shv-badge-count" id="cnt-ALL">0</span>
+            </button>
+            <button class="shv-main-tab" id="tab-PENDING" onclick="switchMainTab('PENDING')">
+              CHỜ LẤY HÀNG <span class="shv-badge-count" id="cnt-PENDING">0</span>
+            </button>
+            <button class="shv-main-tab" id="tab-SHIPPING" onclick="switchMainTab('SHIPPING')">
+              ĐANG GIAO <span class="shv-badge-count" id="cnt-SHIPPING">0</span>
+            </button>
+            <button class="shv-main-tab" id="tab-COMPLETED" onclick="switchMainTab('COMPLETED')">
+              Đã Giao <span class="shv-badge-count" id="cnt-COMPLETED">0</span>
+            </button>
+            <button class="shv-main-tab" id="tab-UNPAID" onclick="switchMainTab('UNPAID')">
+              CHỜ THANH TOÁN <span class="shv-badge-count" id="cnt-UNPAID">0</span>
+            </button>
+            <button class="shv-main-tab" id="tab-CANCELLED" onclick="switchMainTab('CANCELLED')">
+              Đã Huỷ <span class="shv-badge-count" id="cnt-CANCELLED">0</span>
+            </button>
+            <button class="shv-main-tab" id="tab-RETURN" onclick="switchMainTab('RETURN')">
+              HOÀN HÀNG <span class="shv-badge-count" id="cnt-RETURN">0</span>
+            </button>
+          </div>
+          <a href="#returns" class="shv-return-alert-pill" onclick="switchMainTab('RETURN');return false;">
+            ⚠️ QUẢN LÝ TRẢ HÀNG [ 0 | 2 ]
+          </a>
+        </div>
+
+        <div class="layout" style="display:block; width:100%;">
 
   <!-- SIDEBAR -->
-  <div class="sidebar">
-    <div class="status-tab active" id="tab-ALL" onclick="switchMainTab('ALL')">
-        Tất cả <span class="badge" id="cnt-ALL">0</span>
-    </div>
-    <div class="status-tab" id="tab-UNPAID" onclick="switchMainTab('UNPAID')">
-        Chờ Thanh Toán <span class="badge" id="cnt-UNPAID">0</span>
-    </div>
-    <div class="status-tab" id="tab-PENDING" onclick="switchMainTab('PENDING')">
-        Chờ Xử Lý <span class="badge" id="cnt-PENDING">0</span>
-    </div>
-    <div class="status-tab" id="tab-SHIPPING" onclick="switchMainTab('SHIPPING')">
-        Đang Giao <span class="badge" id="cnt-SHIPPING">0</span>
-    </div>
-    <div class="status-tab" id="tab-COMPLETED" onclick="switchMainTab('COMPLETED')">
-        Đã Giao <span class="badge" id="cnt-COMPLETED">0</span>
-    </div>
-    <div class="status-tab" id="tab-CANCELLED" onclick="switchMainTab('CANCELLED')">
-        Đã Huỷ <span class="badge" id="cnt-CANCELLED">0</span>
-    </div>
-    <div class="status-tab" id="tab-RETURN" onclick="switchMainTab('RETURN')">
-        Hoàn Hàng <span class="badge" id="cnt-RETURN">0</span>
-    </div>
-    <div class="sidebar-ops-settings">
-      <button type="button" class="sidebar-settings-btn sidebar-pull-all-btn" id="btnPullAllCoreShops" onclick="pullAllCoreShopsNow()" title="Kéo đơn mới cho tất cả shop qua API/Core hoặc runner local đúng profile">
-        <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" aria-hidden="true"><path d="M21 12a9 9 0 0 1-15.3 6.4"></path><path d="M3 12A9 9 0 0 1 18.3 5.6"></path><path d="M3 18v-6h6"></path><path d="M21 6v6h-6"></path></svg>
-        <span>Kéo đơn toàn bộ shop</span>
-      </button>
-      <button type="button" class="sidebar-settings-btn" onclick="openBotSettingsModal()" title="Cài đặt vận hành OMS">
-        <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" aria-hidden="true"><circle cx="12" cy="12" r="3"></circle><path d="M19.4 15a1.7 1.7 0 0 0 .34 1.88l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06A1.7 1.7 0 0 0 15 19.4a1.7 1.7 0 0 0-1 .6 1.7 1.7 0 0 0-.4 1.1V21a2 2 0 1 1-4 0v-.09A1.7 1.7 0 0 0 8.6 19.4a1.7 1.7 0 0 0-1.88.34l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06A1.7 1.7 0 0 0 4.6 15a1.7 1.7 0 0 0-.6-1 1.7 1.7 0 0 0-1.1-.4H3a2 2 0 1 1 0-4h.09A1.7 1.7 0 0 0 4.6 8.6a1.7 1.7 0 0 0-.34-1.88l-.06-.06A2 2 0 1 1 7.03 3.83l.06.06A1.7 1.7 0 0 0 9 4.6a1.7 1.7 0 0 0 1-.6 1.7 1.7 0 0 0 .4-1.1V3a2 2 0 1 1 4 0v.09A1.7 1.7 0 0 0 15.4 4.6a1.7 1.7 0 0 0 1.88-.34l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06A1.7 1.7 0 0 0 19.4 9c.2.38.6.6 1 .6h.6a2 2 0 1 1 0 4h-.09a1.7 1.7 0 0 0-1.51 1.4Z"></path></svg>
-        <span>Cài đặt vận hành</span>
-      </button>
-    </div>
-  </div>
-  <!-- /sidebar -->
+  
 
   <div class="oms-workspace-main-column">
   <div id="sub-tabs-bar" class="sub-tabs-container" aria-label="Loc chi tiet trang thai"></div>
@@ -130,19 +129,21 @@
 
     
 
-    <div class="toolbar">
-      <div class="toolbar-actions">
-        <button class="btn btn-warning" id="btnPrepare" onclick="markPrepare()" disabled>🖨️ Chuẩn bị hàng + In PDF</button>
-        <button class="btn btn-primary" id="btnPacked" onclick="markPacked()" disabled>📦 Đã đóng gói</button>
-        <button class="btn btn-success" id="btnHandedOver" onclick="markHandedOver()" disabled title="Dùng sau khi đã giao kiện cho bưu tá/ĐVVC. Shop có API sẽ được đối soát lại ở lần đồng bộ sau, shop không API dùng đây là xác nhận tay.">🚚 Bàn giao ĐVVC</button>
-        <button class="btn btn-warning" id="btnAcceptBuyerCancel" onclick="decideBuyerCancellation('ACCEPT')" disabled title="Chỉ dùng cho đơn đang ở trạng thái Khách yêu cầu hủy. Shop có API sẽ xác nhận hủy thật lên sàn.">Đồng ý hủy</button>
-        <button class="btn btn-ghost" id="btnRejectBuyerCancel" onclick="decideBuyerCancellation('REJECT')" disabled title="Chỉ dùng cho đơn đang ở trạng thái Khách yêu cầu hủy. Shop có API sẽ từ chối yêu cầu hủy thật lên sàn.">Từ chối hủy</button>
-        <div class="divider"></div>
-        <button class="btn btn-ghost" id="btnPickList" onclick="showPickList()" disabled>📋 Bảng soạn hàng</button>
-        <button class="btn btn-ghost" id="btnLabelSettings" onclick="openLabelSettings()">Kho tem in</button>
+    <div class="shv-action-toolbar">
+        <div class="shv-action-group">
+          <button class="btn-shv-step btn-step-prepare" id="btnPrepare" onclick="markPrepare()" disabled>⚡ Chuẩn bị hàng</button>
+          <button class="btn-shv-step btn-step-print" id="btnPrintLabel" onclick="markPrepare()" disabled>🖨️ In tem A6</button>
+          <button class="btn-shv-step btn-step-pack" id="btnPacked" onclick="markPacked()" disabled>📦 Đã đóng gói</button>
+          <button class="btn-shv-step btn-step-handover" id="btnHandedOver" onclick="showDeliveryBillModal()" disabled title="Lập phiếu giao nhận ĐVVC và chuyển sang Đang giao">🚚 Phiếu giao ĐVVC</button>
+          <button class="btn-shv-step btn-step-ghost" id="btnPickList" onclick="showPickList()" disabled>📋 Soạn kho (Nhặt hàng)</button>
+          <button class="btn-shv-step btn-step-ghost" id="btnLabelSettings" onclick="openLabelSettings()">📁 Kho tem in</button>
+        </div>
+        <div class="shv-action-group">
+          <button class="btn-shv-step btn-step-ghost" id="btnPullAllCoreShops" onclick="pullAllCoreShopsNow()" title="Kéo đơn mới toàn bộ shop">🔄 Kéo đơn shop</button>
+          <button class="btn btn-warning" id="btnAcceptBuyerCancel" onclick="decideBuyerCancellation('ACCEPT')" disabled style="display:none; font-size:11px;">Đồng ý hủy</button>
+          <button class="btn btn-ghost" id="btnRejectBuyerCancel" onclick="decideBuyerCancellation('REJECT')" disabled style="display:none; font-size:11px;">Từ chối hủy</button>
+        </div>
       </div>
-    </div>
-
     <button type="button" class="oms-mobile-filter-toggle" id="omsFilterToggle" aria-controls="omsFilterbar" aria-expanded="false">
       <span>Bộ lọc</span>
       <small>Sàn, shop, mã đơn, khách</small>
@@ -231,13 +232,22 @@
         </colgroup>
         <thead>
           <tr>
-            <th><input type="checkbox" id="chkAll" onchange="toggleAllCheck(this.checked)"></th>
+            <th class="oms-col-check"><input type="checkbox" id="chkAll" onchange="toggleAllCheck(this.checked)"></th>
             <th>Mặt hàng</th>
             <th>Đơn hàng</th>
             <th>Thời gian</th>
             <th>Vận chuyển</th>
             <th>Tổng quan tiền</th>
             <th>Thao tác</th>
+          </tr>
+          <tr class="th-search-row" style="background:var(--shv-bg-surface-inset, #F8FAFC);">
+            <th></th>
+            <th></th>
+            <th><div class="th-search-box"><input type="search" placeholder="🔍 Mã đơn..." oninput="window.filterByColumn && window.filterByColumn('order', this.value)"></div></th>
+            <th><div class="th-search-box"><input type="search" placeholder="🔍 Tên/SĐT..." oninput="window.filterByColumn && window.filterByColumn('customer', this.value)"></div></th>
+            <th><div class="th-search-box"><input type="search" placeholder="🔍 Vận đơn..." oninput="window.filterByColumn && window.filterByColumn('tracking', this.value)"></div></th>
+            <th></th>
+            <th></th>
           </tr>
         </thead>
         <tbody id="omsTable">
@@ -412,5 +422,45 @@
 <script src="../js/oms-dashboard/api-auth-core.js?v=core-first-20260514a"></script>
 <script src="../js/oms-dashboard/api-auth-actions.js?v=core-first-20260514a"></script>
 <script type="module" src="../js/oms-dashboard/off-market-order.js?v=s2a-hkd-20260716a"></script>
+
+<!-- MODAL PHIẾU GIAO NHẬN ĐVVC (SHIPXANH ERP STANDARD) -->
+<div class="shv-modal-backdrop" id="deliveryBillModal" style="display:none;">
+  <div class="shv-modal-box">
+    <div class="shv-modal-head">
+      <h3>🚚 Biên bản bàn giao hàng cho Đơn Vị Vận Chuyển</h3>
+      <button type="button" class="shv-modal-close-btn" onclick="document.getElementById('deliveryBillModal').style.display='none'">✕</button>
+    </div>
+    <div class="shv-modal-body" id="deliveryBillContent"></div>
+    <div class="shv-modal-foot">
+      <button class="btn btn-ghost" type="button" onclick="document.getElementById('deliveryBillModal').style.display='none'">Đóng</button>
+      <button class="btn btn-primary" type="button" onclick="window.print()">🖨️ In phiếu bàn giao</button>
+      <button class="btn btn-success" type="button" onclick="markHandedOver(); document.getElementById('deliveryBillModal').style.display='none';">✅ Xác nhận đã giao ĐVVC</button>
+    </div>
+  </div>
+</div>
+
+
+<script>
+window.filterByColumn = function(col, query) {
+  const val = String(query || '').trim().toLowerCase();
+  const rows = document.querySelectorAll('#omsTable tr');
+  rows.forEach(r => {
+    if (!val) { r.style.display = ''; return; }
+    let cellText = '';
+    if (col === 'order') {
+      const cell = r.querySelector('.oms-order-cell') || r.cells[2];
+      cellText = cell ? cell.textContent.toLowerCase() : '';
+    } else if (col === 'customer') {
+      const cell = r.querySelector('.oms-customer-cell') || r.cells[3];
+      cellText = cell ? cell.textContent.toLowerCase() : '';
+    } else if (col === 'tracking') {
+      const cell = r.querySelector('.oms-shipping-cell') || r.cells[4];
+      cellText = cell ? cell.textContent.toLowerCase() : '';
+    }
+    r.style.display = cellText.includes(val) ? '' : 'none';
+  });
+};
+</script>
+
 </body>
 </html>

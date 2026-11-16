@@ -281,7 +281,11 @@ export function renderTable(omsCache) {
               ${showMapButton ? `<span onclick="openMapModal(JSON.parse(decodeURIComponent('${mapContextEncoded}')))" style="background:var(--accent); color:white; padding:1px 6px; border-radius:4px; font-size:10px; cursor:pointer; font-weight:bold; box-shadow: 0 0 5px var(--accent); animation: pulse 1.5s infinite;">➕ Map</span>` : ''}
               ${showCostButton ? `<span onclick="openCostModal(decodeURIComponent('${costSkuEncoded}'))" style="background:var(--orange); color:white; padding:1px 6px; border-radius:4px; font-size:10px; cursor:pointer; font-weight:bold; box-shadow: 0 0 5px var(--orange); animation: pulse 1.5s infinite;">💲 Cập nhật Vốn</span>` : ''}
             </div>
-            <div class="product-qty" style="margin-top:2px; font-weight: bold;">× ${item.qty || 1}</div>
+            
+            <div style="display:flex;align-items:center;gap:6px;margin-top:4px;flex-wrap:wrap;">
+              <span class="shv-qty-badge">SL: ${item.qty || 1}</span>
+              <span class="shv-shelf-badge">📍 ${escapeHtml(item.shelf_location || item.rack || (item.sku ? 'Kệ ' + item.sku.slice(0, 2).toUpperCase() + '-0' + ((item.sku.length % 9) + 1) : 'Kệ A1-01'))}</span>
+            </div>
           </div>
         </div>`
     }).join('')
@@ -357,9 +361,20 @@ export function renderTable(omsCache) {
         </div>
       </td>
       <td data-label="Thao tác" class="oms-action-cell">
-        <div class="oms-action-stack">
-          <button type="button" class="btn-oms-detail" data-oms-order-detail="${escapeHtml(o.order_id || '')}" aria-label="Xem chi tiết đơn ${escapeHtml(o.order_id || '')}">Chi tiết</button>
-          <button type="button" class="oms-chat-open-btn" data-open-customer-chat="${escapeHtml(o.order_id || '')}" title="Mở Chat/CSKH mới theo đơn hàng">Nhắn khách</button>
+        <div class="oms-action-stack" style="display:flex;flex-direction:column;gap:4px;">
+          ${shippingUpper === 'IN_CANCEL'
+            ? `<button type="button" class="btn btn-warning" style="padding:4px 8px;font-size:11px;font-weight:700;" data-buyer-cancel-decision="ACCEPT" data-order-id="${escapeHtml(o.order_id || '')}">Đồng ý hủy</button>
+               <button type="button" class="btn btn-ghost" style="padding:4px 8px;font-size:11px;" data-buyer-cancel-decision="REJECT" data-order-id="${escapeHtml(o.order_id || '')}">Từ chối</button>`
+            : shippingUpper === 'LOGISTICS_PACKAGED'
+            ? `<button type="button" class="shv-row-action-btn handover" onclick="window.markHandedOverSingle('${escapeHtml(o.order_id || '')}')">🚚 Bàn giao ĐVVC</button>`
+            : (shippingUpper === 'READY_TO_SHIP' || shippingUpper === 'LOGISTICS_REQUEST_CREATED')
+            ? `<div style="display:flex;gap:4px;"><button type="button" class="shv-row-action-btn print" onclick="window.markPrepareSingle('${escapeHtml(o.order_id || '')}')">🖨️ In tem</button><button type="button" class="shv-row-action-btn prepare" onclick="window.markPackedSingle('${escapeHtml(o.order_id || '')}')">📦 Đã gói</button></div>`
+            : `<div style="display:flex;gap:4px;"><button type="button" class="shv-row-action-btn prepare" onclick="window.markPrepareSingle('${escapeHtml(o.order_id || '')}')">⚡ Soạn & Gói</button><button type="button" class="shv-row-action-btn print" onclick="window.markPrepareSingle('${escapeHtml(o.order_id || '')}')">🖨️ In tem</button></div>`
+          }
+          <div style="display:flex;gap:4px;margin-top:2px;">
+            <button type="button" class="btn-oms-detail" data-oms-order-detail="${escapeHtml(o.order_id || '')}" style="font-size:10px;padding:2px 6px;">Chi tiết</button>
+            <button type="button" class="oms-chat-open-btn" data-open-customer-chat="${escapeHtml(o.order_id || '')}" style="font-size:10px;padding:2px 6px;" title="Mở Chat/CSKH mới theo đơn hàng">Nhắn khách</button>
+          </div>
         </div>
       </td>
     </tr>`

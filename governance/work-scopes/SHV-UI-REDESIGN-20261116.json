@@ -1,0 +1,20 @@
+{
+  "schema": "shv-ci-work-scope/v1",
+  "id": "SHV-UI-REDESIGN-20261116",
+  "repo": "analytics",
+  "baseCommit": "c2d444ddad6de4a6f2962fff6bb3591424b70cd1",
+  "owner": "Agy UI/UX Lead - SaaS UI/UX Redesign based on ShipXanh ERP",
+  "paths": [
+    "apps/fe/css/theme/shophuyvan-design-tokens.css",
+    "apps/fe/layout/sidebar.html",
+    "apps/fe/pages/oms-dashboard.html",
+    "apps/fe/css/oms-dashboard/oms-dashboard.css",
+    "apps/fe/css/oms-dashboard/shipxanh-oms-redesign.css",
+    "apps/fe/js/modules/oms-render.js",
+    "apps/fe/js/modules/oms-actions.js",
+    "scripts/test-shv-ui-redesign-shipxanh.mjs",
+    "governance/work-scopes/SHV-UI-REDESIGN-20261116.json"
+  ],
+  "purpose": "Implement ShipXanh ERP workflow and ergonomic standards into ShopHuyVan analytics frontend: 5-group sidebar, independent CCTV workstation, 4-step fulfillment lifecycle, in-column header search, shelf-location pick list modal, carrier handover bill modal, synchronized theme tokens.",
+  "limits": "LOCAL_ONLY. No Cloudflare worker deploy, no production DB mutations, zero test artifact retention."
+}

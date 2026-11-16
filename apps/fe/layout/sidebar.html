@@ -1,4 +1,4 @@
-<aside class="shv-shell-sidebar" aria-label="Điều hướng ShopHuyVan">
+<aside class="shv-shell-sidebar" aria-label="Điều hướng ShopHuyVan SaaS">
   <div class="shv-shell-brand">
     <span class="shv-shell-brand-mark">SHV</span>
     <div class="shv-shell-brand-copy">
@@ -8,63 +8,52 @@
   </div>
 
   <nav class="shv-shell-nav">
-    <div class="shv-shell-nav-group shv-shell-tree shv-shell-nav-tree" data-shell-section="operations" data-shell-tree="group-operations" role="group" aria-label="Điều phối">
+    <!-- 1. BÁO CÁO & ĐƠN HÀNG TMĐT -->
+    <div class="shv-shell-nav-group shv-shell-tree shv-shell-nav-tree" data-shell-section="operations" data-shell-tree="group-operations" role="group" aria-label="Đơn Hàng TMĐT">
       <button
         class="shv-shell-link shv-shell-link-parent shv-shell-tree-toggle shv-shell-nav-label-button"
         type="button"
         data-shell-tree-toggle="group-operations"
-        aria-expanded="false"
+        aria-expanded="true"
         aria-controls="shv-shell-subnav-operations"
       >
-        <span class="shv-shell-tree-toggle-label">Điều phối</span>
+        <span class="shv-shell-tree-toggle-label">📦 Đơn hàng TMĐT</span>
         <span class="shv-shell-tree-toggle-indicator" aria-hidden="true"></span>
       </button>
-      <div id="shv-shell-subnav-operations" class="shv-shell-subnav shv-shell-group-subnav" aria-label="Menu Điều phối" hidden>
-        <a class="shv-shell-link shv-shell-sublink" data-shell-page="profit-dashboard" href="/pages/profit-dashboard.html">Bảng điều khiển</a>
-        <a class="shv-shell-link shv-shell-sublink" data-shell-page="oms-dashboard" href="/pages/oms-dashboard.html">OMS đơn hàng</a>
-        <a class="shv-shell-link shv-shell-sublink" data-shell-page="admin-purchase" href="/pages/admin-purchase.html">Nhập hàng</a>
+      <div id="shv-shell-subnav-operations" class="shv-shell-subnav shv-shell-group-subnav" aria-label="Menu Đơn hàng TMĐT">
+        <a class="shv-shell-link shv-shell-sublink" data-shell-page="oms-dashboard" href="/pages/oms-dashboard.html">Quản lý đơn bán</a>
+        <a class="shv-shell-link shv-shell-sublink" data-shell-page="oms-returns" href="/pages/oms-dashboard.html?tab=RETURN">Quản lý trả hàng</a>
+        <a class="shv-shell-link shv-shell-sublink" data-shell-page="oms-picklist" href="/pages/oms-dashboard.html?action=picklist">Nhặt hàng (Soạn kho)</a>
+        <a class="shv-shell-link shv-shell-sublink" data-shell-page="oms-deliverybill" href="/pages/oms-dashboard.html?action=deliverybill">Phiếu giao / nhận</a>
+        <a class="shv-shell-link shv-shell-sublink" data-shell-page="profit-dashboard" href="/pages/profit-dashboard.html">Bảng điều khiển (P&L)</a>
         <a class="shv-shell-link shv-shell-sublink" data-shell-page="report-upload" href="/pages/report-upload.html">Báo cáo sàn</a>
+        <a class="shv-shell-link shv-shell-sublink" data-shell-page="admin-purchase" href="/pages/admin-purchase.html">Nhập hàng</a>
       </div>
     </div>
 
-    <div class="shv-shell-nav-group shv-shell-tree shv-shell-nav-tree" data-shell-section="growth" data-shell-tree="group-growth" role="group" aria-label="Tăng trưởng">
+    <!-- 2. TRẠM CCTV & ĐÓNG GÓI (ĐỘC LẬP HOÀN TOÀN) -->
+    <div class="shv-shell-nav-group shv-shell-tree shv-shell-nav-tree" data-shell-section="growth" data-shell-tree="cctv" role="group" aria-label="Trạm CCTV & Đóng gói">
       <button
         class="shv-shell-link shv-shell-link-parent shv-shell-tree-toggle shv-shell-nav-label-button"
         type="button"
-        data-shell-tree-toggle="group-growth"
+        data-shell-page="cctv-packing"
+        data-shell-tree-toggle="cctv"
         aria-expanded="false"
-        aria-controls="shv-shell-subnav-growth"
+        aria-controls="shv-shell-subnav-cctv"
       >
-        <span class="shv-shell-tree-toggle-label">Tăng trưởng</span>
+        <span class="shv-shell-tree-toggle-label">📹 Trạm CCTV & Đóng gói</span>
         <span class="shv-shell-tree-toggle-indicator" aria-hidden="true"></span>
       </button>
-      <div id="shv-shell-subnav-growth" class="shv-shell-subnav shv-shell-group-subnav" aria-label="Menu Tăng trưởng" hidden>
-        <a class="shv-shell-link shv-shell-sublink" data-shell-page="ads" href="/pages/ads.html">ADS quảng cáo</a>
-        <a class="shv-shell-link shv-shell-sublink" data-shell-page="promotions" href="/pages/promotions.html">Khuyến mãi sàn</a>
-        <a class="shv-shell-link shv-shell-sublink" data-shell-page="site-content" href="/pages/site-content.html">Website bán hàng</a>
+      <div id="shv-shell-subnav-cctv" class="shv-shell-subnav shv-shell-group-subnav" aria-label="Menu con CCTV" hidden>
+        <a class="shv-shell-link shv-shell-sublink" data-shell-page="cctv-ghi-hinh" href="/pages/cctv_packing.html">Ghi hình trạm đóng gói</a>
+        <a class="shv-shell-link shv-shell-sublink" data-shell-page="video-packing" href="/pages/video_dong_goi.html">Kho video đối soát</a>
+        <a class="shv-shell-link shv-shell-sublink" data-shell-page="scan-qr" href="/pages/scan-qr.html">Quét mã QR</a>
         <a class="shv-shell-link shv-shell-sublink" data-shell-page="dashboard-video" href="/pages/dashboard_video.html">Trung tâm video</a>
-        <div class="shv-shell-tree" data-shell-tree="cctv" role="group" aria-label="CCTV">
-          <button
-            class="shv-shell-link shv-shell-link-parent shv-shell-tree-toggle"
-            type="button"
-            data-shell-page="cctv-packing"
-            data-shell-tree-toggle="cctv"
-            aria-expanded="false"
-            aria-controls="shv-shell-subnav-cctv"
-          >
-            <span class="shv-shell-tree-toggle-label">CCTV</span>
-            <span class="shv-shell-tree-toggle-indicator" aria-hidden="true"></span>
-          </button>
-          <div id="shv-shell-subnav-cctv" class="shv-shell-subnav" aria-label="Menu con CCTV" hidden>
-            <a class="shv-shell-link shv-shell-sublink" data-shell-page="cctv-ghi-hinh" href="/pages/cctv_packing.html">Ghi hình</a>
-            <a class="shv-shell-link shv-shell-sublink" data-shell-page="video-packing" href="/pages/video_dong_goi.html">Video đóng gói</a>
-            <a class="shv-shell-link shv-shell-sublink" data-shell-page="scan-qr" href="/pages/scan-qr.html">Quét mã QR</a>
-          </div>
-        </div>
       </div>
     </div>
 
-    <div class="shv-shell-nav-group shv-shell-tree shv-shell-nav-tree" data-shell-section="product" data-shell-tree="group-product" role="group" aria-label="Sản phẩm">
+    <!-- 3. SẢN PHẨM & TỒN KHO -->
+    <div class="shv-shell-nav-group shv-shell-tree shv-shell-nav-tree" data-shell-section="product" data-shell-tree="group-product" role="group" aria-label="Sản phẩm & Tồn kho">
       <button
         class="shv-shell-link shv-shell-link-parent shv-shell-tree-toggle shv-shell-nav-label-button"
         type="button"
@@ -72,56 +61,41 @@
         aria-expanded="false"
         aria-controls="shv-shell-subnav-product"
       >
-        <span class="shv-shell-tree-toggle-label">Sản phẩm</span>
+        <span class="shv-shell-tree-toggle-label">📦 Sản phẩm & Tồn kho</span>
         <span class="shv-shell-tree-toggle-indicator" aria-hidden="true"></span>
       </button>
       <div id="shv-shell-subnav-product" class="shv-shell-subnav shv-shell-group-subnav" aria-label="Menu Sản phẩm" hidden>
-        <a class="shv-shell-link shv-shell-sublink" data-shell-page="admin-products" data-shell-hash="#invoice" href="/pages/admin-products.html#invoice">Hóa đơn nhập hàng</a>
-        <a class="shv-shell-link shv-shell-sublink" data-shell-page="sku" href="/pages/sku.html">Tất cả sản phẩm</a>
-        <a class="shv-shell-link shv-shell-sublink" data-shell-page="inventory-control" data-shell-query="view=bulk" href="/pages/inventory-control.html?view=bulk">Sửa hàng loạt</a>
-        <a class="shv-shell-link shv-shell-sublink" data-shell-page="inventory-control" data-shell-query="view=history" href="/pages/inventory-control.html?view=history">Lịch sử trừ tồn</a>
-        <a class="shv-shell-link shv-shell-sublink" data-shell-page="inventory-control" data-shell-query="view=warning" href="/pages/inventory-control.html?view=warning">Cảnh báo hết hàng</a>
+        <a class="shv-shell-link shv-shell-sublink" data-shell-page="sku" href="/pages/sku.html">Tất cả sản phẩm (SKU)</a>
+        <a class="shv-shell-link shv-shell-sublink" data-shell-page="admin-products" href="/pages/admin-products.html">Sản phẩm sàn & Shop</a>
+        <a class="shv-shell-link shv-shell-sublink" data-shell-page="inventory-control" data-shell-query="view=bulk" href="/pages/inventory-control.html?view=bulk">Sửa hàng loạt & Tồn</a>
         <a class="shv-shell-link shv-shell-sublink" data-shell-page="product-knowledge" href="/pages/product-knowledge.html">Kho tri thức sản phẩm</a>
+        <a class="shv-shell-link shv-shell-sublink" data-shell-page="admin-products" data-shell-hash="#invoice" href="/pages/admin-products.html#invoice">Hóa đơn nhập hàng</a>
       </div>
     </div>
 
-    <div class="shv-shell-nav-group shv-shell-tree shv-shell-nav-tree" data-shell-section="product" data-shell-tree="group-shop-management" role="group" aria-label="Quản lý shop">
+    <!-- 4. TĂNG TRƯỞNG & CSKH -->
+    <div class="shv-shell-nav-group shv-shell-tree shv-shell-nav-tree" data-shell-section="customer" data-shell-tree="group-growth-cskh" role="group" aria-label="Tăng trưởng & CSKH">
       <button
         class="shv-shell-link shv-shell-link-parent shv-shell-tree-toggle shv-shell-nav-label-button"
         type="button"
-        data-shell-tree-toggle="group-shop-management"
+        data-shell-tree-toggle="group-growth-cskh"
         aria-expanded="false"
-        aria-controls="shv-shell-subnav-shop-management"
+        aria-controls="shv-shell-subnav-growth-cskh"
       >
-        <span class="shv-shell-tree-toggle-label">Quản lý shop</span>
+        <span class="shv-shell-tree-toggle-label">🚀 Tăng trưởng & CSKH</span>
         <span class="shv-shell-tree-toggle-indicator" aria-hidden="true"></span>
       </button>
-      <div id="shv-shell-subnav-shop-management" class="shv-shell-subnav shv-shell-group-subnav" aria-label="Menu Quản lý shop" hidden>
-        <a class="shv-shell-link shv-shell-sublink" data-shell-page="admin-products" data-shell-hash="#shop-list" href="/pages/admin-products.html">Danh sách shop</a>
-        <a class="shv-shell-link shv-shell-sublink" data-shell-page="admin-products" data-shell-hash="#shop-link-sku" data-shell-hash-prefix="true" href="/pages/admin-products.html#shop-link-sku">Liên kết SKU</a>
-        <a class="shv-shell-link shv-shell-sublink" data-shell-page="admin-products" data-shell-hash="#shop-update-products" data-shell-hash-prefix="true" href="/pages/admin-products.html#shop-update-products">Cập nhật sản phẩm</a>
-        <a class="shv-shell-link shv-shell-sublink" data-shell-page="admin-products" data-shell-hash="#shop-bulk-price" href="/pages/admin-products.html#shop-bulk-price">Sửa giá hàng loạt</a>
-      </div>
-    </div>
-
-    <div class="shv-shell-nav-group shv-shell-tree shv-shell-nav-tree" data-shell-section="customer" data-shell-tree="group-customer" role="group" aria-label="Khách hàng">
-      <button
-        class="shv-shell-link shv-shell-link-parent shv-shell-tree-toggle shv-shell-nav-label-button"
-        type="button"
-        data-shell-tree-toggle="group-customer"
-        aria-expanded="false"
-        aria-controls="shv-shell-subnav-customer"
-      >
-        <span class="shv-shell-tree-toggle-label">Khách hàng</span>
-        <span class="shv-shell-tree-toggle-indicator" aria-hidden="true"></span>
-      </button>
-      <div id="shv-shell-subnav-customer" class="shv-shell-subnav shv-shell-group-subnav" aria-label="Menu Khách hàng" hidden>
-        <a class="shv-shell-link shv-shell-sublink" data-shell-page="chat-cskh" href="/pages/chat-cskh.html">Chat/CSKH</a>
-        <a class="shv-shell-link shv-shell-sublink" data-shell-page="chat-ai-playground" href="/pages/chat-ai-playground.html">Train AI nội bộ</a>
+      <div id="shv-shell-subnav-growth-cskh" class="shv-shell-subnav shv-shell-group-subnav" aria-label="Menu Tăng trưởng" hidden>
+        <a class="shv-shell-link shv-shell-sublink" data-shell-page="ads" href="/pages/ads.html">ADS quảng cáo</a>
+        <a class="shv-shell-link shv-shell-sublink" data-shell-page="promotions" href="/pages/promotions.html">Khuyến mãi sàn</a>
+        <a class="shv-shell-link shv-shell-sublink" data-shell-page="chat-cskh" href="/pages/chat-cskh.html">Chat / CSKH đa kênh</a>
         <a class="shv-shell-link shv-shell-sublink" data-shell-page="customer-database" href="/pages/customer-database.html">Khách hàng sàn</a>
+        <a class="shv-shell-link shv-shell-sublink" data-shell-page="chat-ai-playground" href="/pages/chat-ai-playground.html">Train AI nội bộ</a>
+        <a class="shv-shell-link shv-shell-sublink" data-shell-page="site-content" href="/pages/site-content.html">Website bán hàng</a>
       </div>
     </div>
 
+    <!-- 5. HỆ THỐNG & CÀI ĐẶT -->
     <div class="shv-shell-nav-group shv-shell-tree shv-shell-nav-tree" data-shell-section="system" data-shell-tree="group-system" role="group" aria-label="Hệ thống">
       <button
         class="shv-shell-link shv-shell-link-parent shv-shell-tree-toggle shv-shell-nav-label-button"
@@ -130,15 +104,25 @@
         aria-expanded="false"
         aria-controls="shv-shell-subnav-system"
       >
-        <span class="shv-shell-tree-toggle-label">Hệ thống</span>
+        <span class="shv-shell-tree-toggle-label">⚙️ Hệ thống & Cài đặt</span>
         <span class="shv-shell-tree-toggle-indicator" aria-hidden="true"></span>
       </button>
       <div id="shv-shell-subnav-system" class="shv-shell-subnav shv-shell-group-subnav" aria-label="Menu Hệ thống" hidden>
+        <a class="shv-shell-link shv-shell-sublink" data-shell-page="admin-users" href="/pages/admin-users.html">Quản trị tài khoản & Shop</a>
         <a class="shv-shell-link shv-shell-sublink" data-shell-page="admin-storage" href="/pages/admin-storage.html">Tổng quan lưu trữ</a>
-        <a class="shv-shell-link shv-shell-sublink" data-shell-page="admin-users" href="/pages/admin-users.html">Quản trị tài khoản</a>
-        <a class="shv-shell-link shv-shell-sublink" data-shell-page="finance-legacy-backfill" href="/pages/finance-legacy-backfill.html">Đối soát phí lịch sử</a>
-        <a class="shv-shell-link shv-shell-sublink" data-shell-page="settings" href="/settings.html">Cài đặt Chat/AI</a>
+        <a class="shv-shell-link shv-shell-sublink" data-shell-page="settings" href="/settings.html">Cài đặt hệ thống</a>
       </div>
     </div>
   </nav>
+
+  <!-- SIDEBAR FOOTER (SHIPXANH OPERATOR CARD) -->
+  <div class="shv-shell-sidebar-footer" style="padding: 12px 14px; border-top: 1px solid var(--shv-border-subtle, rgba(255,255,255,0.08)); margin-top: auto;">
+    <div style="display: flex; align-items: center; gap: 10px;">
+      <div style="width: 34px; height: 34px; border-radius: 8px; background: linear-gradient(135deg, #2563EB, #1D4ED8); color: white; display: flex; align-items: center; justify-content: center; font-weight: 700; font-size: 13px;">HV</div>
+      <div style="display: flex; flex-direction: column; overflow: hidden; line-height: 1.3;">
+        <span style="font-size: 11px; font-weight: 700; color: var(--shv-text-primary, #0F172A); white-space: nowrap; text-overflow: ellipsis; overflow: hidden;">KHO GIA DỤNG HUY VÂN</span>
+        <span style="font-size: 10px; color: var(--shv-text-muted, #94A3B8);">@SHOP HUY VÂN · Chủ sở hữu</span>
+      </div>
+    </div>
+  </div>
 </aside>

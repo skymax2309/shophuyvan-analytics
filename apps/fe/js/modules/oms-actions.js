@@ -425,3 +425,91 @@ export async function triggerBotUploadInventory() {
   decideBuyerCancellation, markCancelledTransit, markFailedDelivery, markReturnRefund,
   triggerBotUploadInventory
 });
+
+
+export async function markPrepareSingle(orderId) {
+  if (!orderId) return;
+  const groups = getSelectedGroups([orderId]);
+  const groupText = groups.map(g => g.shop).join(', ');
+  if (!confirm('Tạo lệnh chuẩn bị hàng cho đơn ' + orderId + ' (' + groupText + ')?')) return;
+  showToast('🖨️ Đang tạo lệnh in phiếu cho đơn ' + orderId + '...');
+  try {
+    const jobs = await Promise.all(groups.map(createPrintJob));
+    if (jobs[0]?.id) await wakeRadarForJob('print_label', jobs[0].id, 'in phiếu ' + orderId);
+    await patchOmsStatus([orderId], 'PENDING', 'LOGISTICS_REQUEST_CREATED');
+    showToast('✅ Đã chuyển đơn ' + orderId + ' sang Chờ in tem / Chờ đóng gói.');
+    if (reloadFn) reloadFn(getPageFn ? getPageFn() : 1);
+  } catch (e) {
+    showToast('❌ Lỗi chuẩn bị đơn: ' + e.message);
+  }
+}
+
+export async function markPackedSingle(orderId) {
+  if (!orderId) return;
+  if (!confirm('Xác nhận đã đóng gói xong đơn ' + orderId + '?')) return;
+  try {
+    if (!(await ensureLabelsBeforePacked([orderId]))) return;
+    await patchOmsStatus([orderId], 'PENDING', 'LOGISTICS_PACKAGED');
+    notifyStatusUpdated([orderId], 'PENDING', 'LOGISTICS_PACKAGED', 'Đã chuyển sang Đã đóng gói.');
+    showToast('📦 Đã đóng gói xong đơn ' + orderId);
+    if (reloadFn) reloadFn(getPageFn ? getPageFn() : 1);
+  } catch (error) {
+    showToast('❌ Không chuyển được: ' + error.message, 6000);
+  }
+}
+
+export async function markHandedOverSingle(orderId) {
+  if (!orderId) return;
+  if (!confirm('Xác nhận đã bàn giao đơn ' + orderId + ' cho ĐVVC?')) return;
+  try {
+    await patchOmsStatus([orderId], 'SHIPPING', 'SHIPPED');
+    showToast('🚚 Đã chuyển đơn ' + orderId + ' sang Đang giao');
+    if (reloadFn) reloadFn(getPageFn ? getPageFn() : 1);
+  } catch (error) {
+    showToast('❌ Không bàn giao được: ' + error.message, 6000);
+  }
+}
+
+export function showDeliveryBillModal() {
+  const ids = getChecked();
+  if (!ids.length) {
+    showToast('⚠️ Vui lòng chọn ít nhất 1 đơn hàng để tạo Phiếu giao nhận ĐVVC');
+    return;
+  }
+  const cache = Array.isArray(getCacheFn?.()) ? getCacheFn() : [];
+  const selected = cache.filter(o => ids.includes(String(o.order_id || '')));
+  renderDeliveryBillModal(selected);
+}
+
+export function renderDeliveryBillModal(selectedOrders) {
+  const modal = document.getElementById('deliveryBillModal');
+  const content = document.getElementById('deliveryBillContent');
+  if (!modal || !content) return;
+
+  const carrierMap = new Map();
+  for (const o of selectedOrders) {
+    const carrier = o.shipping_carrier || o.tracking_core_logistics_provider || 'SPX Express';
+    if (!carrierMap.has(carrier)) carrierMap.set(carrier, []);
+    carrierMap.get(carrier).push(o);
+  }
+
+  const dateStr = new Date().toLocaleString('vi-VN');
+  let html = '<div style="font-size:12px;color:#64748B;margin-bottom:12px;display:flex;justify-content:space-between;border-bottom:1px solid #E2E8F0;padding-bottom:8px;"><span>Ngày lập: <b>' + dateStr + '</b></span><span>Tổng số kiện: <b style="color:#2563EB;font-size:14px;">' + selectedOrders.length + ' kiện</b></span></div>';
+
+  for (const [carrier, orders] of carrierMap.entries()) {
+    html += '<div style="margin-bottom:16px;border:1px solid #CBD5E1;border-radius:8px;overflow:hidden;"><div style="background:#F1F5F9;padding:8px 12px;font-weight:700;font-size:13px;display:flex;justify-content:space-between;"><span>🚚 Đơn vị vận chuyển: ' + carrier + '</span><span>' + orders.length + ' đơn</span></div><table style="width:100%;border-collapse:collapse;font-size:11px;"><thead><tr style="background:#F8FAFC;border-bottom:1px solid #CBD5E1;"><th style="padding:6px;text-align:left;">STT</th><th style="padding:6px;text-align:left;">Mã đơn</th><th style="padding:6px;text-align:left;">Mã vận đơn</th><th style="padding:6px;text-align:left;">Người nhận</th><th style="padding:6px;text-align:right;">Thu hộ (COD)</th></tr></thead><tbody>' + orders.map((o, idx) => '<tr style="border-bottom:1px solid #E2E8F0;"><td style="padding:6px;">' + (idx + 1) + '</td><td style="padding:6px;font-weight:600;">' + (o.order_id || '') + '</td><td style="padding:6px;font-family:monospace;color:#2563EB;">' + (o.tracking_number || '—') + '</td><td style="padding:6px;">' + (o.customer_name || 'Khách hàng') + '</td><td style="padding:6px;text-align:right;font-weight:600;">' + Number(o.cod_amount || 0).toLocaleString('vi-VN') + ' đ</td></tr>').join('') + '</tbody></table></div>';
+  }
+
+  html += '<div style="display:flex;justify-content:space-between;margin-top:24px;padding:0 20px;text-align:center;"><div><b>ĐẠI DIỆN BÊN GIAO</b><br><span style="font-size:11px;color:#64748B;">(Ký & ghi rõ họ tên)</span><br><br><br><b>Shop Huy Vân</b></div><div><b>ĐẠI DIỆN BÊN NHẬN (BƯU TÁ)</b><br><span style="font-size:11px;color:#64748B;">(Ký & ghi rõ họ tên)</span><br><br><br><span>................................................</span></div></div>';
+
+  content.innerHTML = html;
+  modal.style.display = 'flex';
+}
+
+Object.assign(window, {
+  markPrepareSingle,
+  markPackedSingle,
+  markHandedOverSingle,
+  showDeliveryBillModal,
+  renderDeliveryBillModal
+});

@@ -84,4 +84,179 @@
   --shv-op-badge-warning-bg: #fef3c7;
   --shv-op-badge-danger-bg: #fee2e2;
   --shv-op-badge-neutral-bg: #e2e8f0;
+
+/**
+ * ShopHuyVan Design System - Unified Tokens
+ * Light & Dark Mode Synchronized Architecture
+ */
+
+
+  /* Color Palette - Light Mode (Default) */
+  --shv-bg-app: #F8FAFC;
+  --shv-bg-surface: #FFFFFF;
+  --shv-bg-surface-hover: #F1F5F9;
+  --shv-bg-surface-elevated: #FFFFFF;
+  --shv-bg-surface-inset: #F1F5F9;
+  
+  --shv-border-subtle: #E2E8F0;
+  --shv-border-strong: #CBD5E1;
+  --shv-border-focus: #3B82F6;
+
+  /* Typography Colors */
+  --shv-text-primary: #0F172A;
+  --shv-text-secondary: #475569;
+  --shv-text-muted: #94A3B8;
+  --shv-text-inverse: #FFFFFF;
+
+  /* Brand & Status Colors */
+  --shv-primary: #2563EB;
+  --shv-primary-hover: #1D4ED8;
+  --shv-primary-active: #1E40AF;
+  --shv-primary-light: #EFF6FF;
+  --shv-primary-text: #1E40AF;
+
+  --shv-success: #10B981;
+  --shv-success-hover: #059669;
+  --shv-success-light: #ECFDF5;
+  --shv-success-text: #065F46;
+
+  --shv-warning: #F59E0B;
+  --shv-warning-hover: #D97706;
+  --shv-warning-light: #FFFBEB;
+  --shv-warning-text: #92400E;
+
+  --shv-danger: #EF4444;
+  --shv-danger-hover: #DC2626;
+  --shv-danger-light: #FEF2F2;
+  --shv-danger-text: #991B1B;
+
+  --shv-info: #06B6D4;
+  --shv-info-hover: #0891B2;
+  --shv-info-light: #ECFEFF;
+  --shv-info-text: #155E75;
+
+  /* Interaction States */
+  --shv-hover-overlay: rgba(15, 23, 42, 0.04);
+  --shv-active-overlay: rgba(15, 23, 42, 0.08);
+  --shv-selected-bg: #EFF6FF;
+  --shv-disabled-bg: #E2E8F0;
+  --shv-disabled-text: #94A3B8;
+
+  /* Shadows */
+  --shv-shadow-xs: 0 1px 2px 0 rgba(0, 0, 0, 0.05);
+  --shv-shadow-sm: 0 1px 3px 0 rgba(0, 0, 0, 0.1), 0 1px 2px -1px rgba(0, 0, 0, 0.1);
+  --shv-shadow-md: 0 4px 6px -1px rgba(0, 0, 0, 0.1), 0 2px 4px -2px rgba(0, 0, 0, 0.1);
+  --shv-shadow-lg: 0 10px 15px -3px rgba(0, 0, 0, 0.1), 0 4px 6px -4px rgba(0, 0, 0, 0.1);
+  --shv-shadow-xl: 0 20px 25px -5px rgba(0, 0, 0, 0.1), 0 8px 10px -6px rgba(0, 0, 0, 0.1);
+
+  /* Typography Scale */
+  --shv-font-family: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif;
+  --shv-font-mono: 'JetBrains Mono', 'IBM Plex Mono', Menlo, Monaco, Consolas, monospace;
+
+  --shv-font-size-xs: 0.75rem;     /* 12px */
+  --shv-font-size-sm: 0.875rem;    /* 14px */
+  --shv-font-size-base: 1rem;       /* 16px */
+  --shv-font-size-lg: 1.125rem;    /* 18px */
+  --shv-font-size-xl: 1.25rem;     /* 20px */
+  --shv-font-size-2xl: 1.5rem;     /* 24px */
+  --shv-font-size-3xl: 1.875rem;   /* 30px */
+
+  --shv-font-weight-normal: 400;
+  --shv-font-weight-medium: 500;
+  --shv-font-weight-semibold: 600;
+  --shv-font-weight-bold: 700;
+
+  /* Spacing Scale (4px base) */
+  --shv-space-1: 4px;
+  --shv-space-2: 8px;
+  --shv-space-3: 12px;
+  --shv-space-4: 16px;
+  --shv-space-5: 20px;
+  --shv-space-6: 24px;
+  --shv-space-8: 32px;
+  --shv-space-10: 40px;
+  --shv-space-12: 48px;
+
+  /* Border Radius */
+  --shv-radius-sm: 6px;
+  --shv-radius-md: 8px;
+  --shv-radius-lg: 12px;
+  --shv-radius-xl: 16px;
+  --shv-radius-full: 9999px;
+
+  /* Animation & Transitions */
+  --shv-transition-fast: 150ms cubic-bezier(0.4, 0, 0.2, 1);
+  --shv-transition-base: 250ms cubic-bezier(0.4, 0, 0.2, 1);
+  --shv-transition-slow: 350ms cubic-bezier(0.4, 0, 0.2, 1);
+
+  /* Tabular Numerals for Finance */
+  --shv-tnum: "tnum" 1, "cv01" 1;
+
+  /* Layout Constants */
+  --shv-sidebar-width: 250px;
+  --shv-sidebar-collapsed-width: 68px;
+  --shv-topbar-height: 60px;
+  --shv-bottomnav-height: 64px;
+}
+
+/* ==========================================================================
+   Dark Mode Theme Overrides
+   ========================================================================== */
+[data-theme="dark"] {
+  --shv-bg-app: #0B0F19;
+  --shv-bg-surface: #111827;
+  --shv-bg-surface-hover: #1F2937;
+  --shv-bg-surface-elevated: #1E293B;
+  --shv-bg-surface-inset: #0F172A;
+
+  --shv-border-subtle: #1F2937;
+  --shv-border-strong: #374151;
+  --shv-border-focus: #60A5FA;
+
+  /* Typography Colors */
+  --shv-text-primary: #F8FAFC;
+  --shv-text-secondary: #94A3B8;
+  --shv-text-muted: #64748B;
+  --shv-text-inverse: #0F172A;
+
+  /* Brand & Status Colors for Dark Backgrounds */
+  --shv-primary: #3B82F6;
+  --shv-primary-hover: #60A5FA;
+  --shv-primary-active: #2563EB;
+  --shv-primary-light: rgba(59, 130, 246, 0.15);
+  --shv-primary-text: #93C5FD;
+
+  --shv-success: #10B981;
+  --shv-success-hover: #34D399;
+  --shv-success-light: rgba(16, 185, 129, 0.15);
+  --shv-success-text: #6EE7B7;
+
+  --shv-warning: #F59E0B;
+  --shv-warning-hover: #FBBF24;
+  --shv-warning-light: rgba(245, 158, 11, 0.15);
+  --shv-warning-text: #FCD34D;
+
+  --shv-danger: #EF4444;
+  --shv-danger-hover: #F87171;
+  --shv-danger-light: rgba(239, 68, 68, 0.15);
+  --shv-danger-text: #FCA5A5;
+
+  --shv-info: #06B6D4;
+  --shv-info-hover: #22D3EE;
+  --shv-info-light: rgba(6, 182, 212, 0.15);
+  --shv-info-text: #67E8F9;
+
+  /* Interaction States */
+  --shv-hover-overlay: rgba(255, 255, 255, 0.05);
+  --shv-active-overlay: rgba(255, 255, 255, 0.1);
+  --shv-selected-bg: rgba(59, 130, 246, 0.2);
+  --shv-disabled-bg: #1F2937;
+  --shv-disabled-text: #4B5563;
+
+  /* Shadows in Dark Mode (more diffuse with subtle ring glow) */
+  --shv-shadow-xs: 0 1px 2px 0 rgba(0, 0, 0, 0.4);
+  --shv-shadow-sm: 0 1px 3px 0 rgba(0, 0, 0, 0.5), 0 1px 2px -1px rgba(0, 0, 0, 0.4);
+  --shv-shadow-md: 0 4px 6px -1px rgba(0, 0, 0, 0.6), 0 2px 4px -2px rgba(0, 0, 0, 0.5);
+  --shv-shadow-lg: 0 10px 15px -3px rgba(0, 0, 0, 0.7), 0 4px 6px -4px rgba(0, 0, 0, 0.6);
+  --shv-shadow-xl: 0 20px 25px -5px rgba(0, 0, 0, 0.8), 0 8px 10px -6px rgba(0, 0, 0, 0.7);
 }
