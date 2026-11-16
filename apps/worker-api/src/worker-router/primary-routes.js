@@ -152,7 +152,8 @@ export async function handlePrimaryWorkerRoutes(request, env, ctx, cors, url, de
     return handleOffMarketOrderRoutes(request, env, cors, getAdminUserFromRequest)
   }
 
-  if (url.pathname === '/api/finance/legacy-fee-backfill') {
+  if (url.pathname === '/api/finance/legacy-fee-backfill' ||
+      url.pathname === '/api/finance/legacy-fee-backfill/preview') {
     return handleFinanceLegacyFeeBackfill(request, env, cors, getAdminUserFromRequest)
   }
 

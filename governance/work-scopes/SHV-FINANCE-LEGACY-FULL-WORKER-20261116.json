@@ -1,0 +1,16 @@
+{
+  "schema": "shv-ci-work-scope/v1",
+  "id": "SHV-FINANCE-LEGACY-FULL-WORKER-20261116",
+  "repo": "analytics",
+  "owner": "GPT-6 Finance full Worker entry E2E and safe read-only preview",
+  "baseCommit": "4444ead6c16d61915d0cec68b4e59755865fe62f",
+  "paths": [
+    "apps/worker-api/src/routes/finance/legacy-fee-backfill.js",
+    "apps/worker-api/src/worker-router/primary-routes.js",
+    "scripts/test-finance-legacy-full-worker-worker.mjs",
+    "scripts/test-finance-legacy-full-worker-e2e.mjs",
+    "governance/work-scopes/SHV-FINANCE-LEGACY-FULL-WORKER-20261116.json"
+  ],
+  "purpose": "Full production index.js real local Workerd+D1 E2E for Finance legacy backfill: non-critical quota shedding at 80% without touching global quota guard WIP; dedicated admin GET readonly preview bypasses index.js POST session touch, while legacy POST and confirmed opt-in apply remain compatible; bounded 50+15 indexed preview.",
+  "limits": "LOCAL_ONLY; D1/R2 production untouched, no deploy/live marketplaces. Keep index.js/auth.js/d1-quota-guard.js WIP unchanged; no change to historical Finance Core DONE logic."
+}
