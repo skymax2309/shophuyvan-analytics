@@ -1,0 +1,137 @@
+<!doctype html>
+<html lang="vi">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#071321">
+  <title>Đối soát phí lịch sử | ShopHuyVan</title>
+  <link rel="manifest" href="../manifest.webmanifest">
+  <link rel="icon" href="../icons/shophuyvan-icon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="../css/theme/shophuyvan-design-tokens.css">
+  <link rel="stylesheet" href="../css/theme/shv-workspace-shell.css">
+  <link rel="stylesheet" href="../css/system/system-core.css">
+  <link rel="stylesheet" href="../css/system/system-desktop.css" media="screen and (min-width: 901px)">
+  <link rel="stylesheet" href="../css/system/system-mobile.css" media="screen and (max-width: 900px)">
+  <link rel="stylesheet" href="../css/system/finance-legacy-backfill.css">
+  <script src="../js/auth/auth-guard.js"></script>
+  <script src="../js/admin/finance-legacy-backfill.js" defer></script>
+  <script src="/layout/shell-loader.js" defer></script>
+</head>
+<body class="shv-workspace-page shv-system-workspace-page shv-finance-legacy-page" data-shell-page="finance-legacy-backfill" data-shell-lane="system">
+  <div class="shv-workspace-shell">
+    <div class="shv-workspace-sidebar shv-workspace-sidebar-host" data-shell-sidebar></div>
+    <div class="shv-shell-overlay" data-shell-overlay id="sidebarOverlay"></div>
+
+    <div class="shv-workspace-main">
+      <main class="shv-system-main finance-legacy-main">
+        <header class="shv-workspace-header shv-system-header finance-legacy-header">
+          <div class="shv-system-title-block">
+            <p class="shv-system-breadcrumb">Hệ thống / Tài chính</p>
+            <h1 class="shv-workspace-title">Đối soát phí lịch sử</h1>
+            <p class="shv-workspace-subtitle">Kiểm tra những khoản phí cũ cần đồng bộ lại trạng thái tính toán. Xem trước không chỉnh sửa doanh thu hoặc đơn hàng.</p>
+          </div>
+          <div class="shv-system-header-actions">
+            <div data-account-widget-host></div>
+            <a class="shv-system-btn finance-legacy-login" id="financeLegacyLoginLink" href="login.html" hidden>Đăng nhập quản trị</a>
+            <button type="button" class="shv-shell-mobile-toggle shv-system-btn" data-shell-toggle aria-label="Mở điều hướng" aria-expanded="false">☰</button>
+          </div>
+        </header>
+
+        <div class="finance-legacy-banner" role="note">
+          <span class="finance-legacy-banner-icon" aria-hidden="true">ⓘ</span>
+          <div>
+            <strong>Mặc định chỉ xem trước</strong>
+            <p>Chỉ quản trị viên được sử dụng trang này. Thao tác ghi phải được máy chủ cho phép, xem trước hợp lệ và xác nhận riêng. Mỗi lượt chỉ xử lý tối đa 50 bản ghi.</p>
+          </div>
+        </div>
+
+        <div class="finance-legacy-layout">
+          <section class="shv-system-card finance-legacy-panel" aria-labelledby="financeLegacyPreviewTitle">
+            <div class="finance-legacy-panel-heading">
+              <span class="finance-legacy-step" aria-hidden="true">01</span>
+              <div>
+                <h2 id="financeLegacyPreviewTitle">Kiểm tra phí cần đối soát</h2>
+                <p>Chọn số bản ghi rồi bấm kiểm tra. Hệ thống không tự quét khi mở trang.</p>
+              </div>
+            </div>
+
+            <form id="financeLegacyPreviewForm" class="finance-legacy-form">
+              <label for="financeLegacyLimit">Số bản ghi mỗi lượt</label>
+              <select id="financeLegacyLimit" name="limit" disabled>
+                <option value="10">10 bản ghi</option>
+                <option value="25" selected>25 bản ghi</option>
+                <option value="50">50 bản ghi</option>
+              </select>
+              <button class="shv-system-btn shv-system-btn-primary finance-legacy-primary" id="financeLegacyPreviewButton" type="submit" disabled>Xem trước</button>
+            </form>
+
+            <div class="finance-legacy-paging">
+              <span id="financeLegacyPageLabel" class="finance-legacy-page-label">Chưa kiểm tra trang nào</span>
+              <div class="finance-legacy-paging-actions">
+                <button type="button" class="shv-system-btn" id="financeLegacyStartOver" disabled>Về trang đầu</button>
+                <button type="button" class="shv-system-btn" id="financeLegacyNext" disabled>Trang tiếp theo</button>
+              </div>
+            </div>
+
+            <div id="financeLegacyResults" class="finance-legacy-results" hidden>
+              <div class="finance-legacy-stat-grid" aria-label="Kết quả kiểm tra">
+                <div class="finance-legacy-stat">
+                  <span>Đã kiểm tra</span>
+                  <strong id="financeLegacyScanned" class="finance-legacy-number">0</strong>
+                </div>
+                <div class="finance-legacy-stat">
+                  <span>Cần đánh dấu</span>
+                  <strong id="financeLegacyPlanned" class="finance-legacy-number">0</strong>
+                </div>
+                <div class="finance-legacy-stat">
+                  <span>Thiếu ngày đơn</span>
+                  <strong id="financeLegacyUnresolved" class="finance-legacy-number">0</strong>
+                </div>
+                <div class="finance-legacy-stat">
+                  <span>Đã được bảo vệ</span>
+                  <strong id="financeLegacyProtected" class="finance-legacy-number">0</strong>
+                </div>
+              </div>
+              <p id="financeLegacyResultNote" class="finance-legacy-result-note"></p>
+            </div>
+
+            <div id="financeLegacyConflict" class="finance-legacy-warning" role="alert" hidden>
+              <strong>Phát hiện dữ liệu không khớp</strong>
+              <p>Trang này có bản ghi thiếu định danh hoặc sai chủ sở hữu. Hệ thống đã khóa ghi để tránh nhầm shop. Cần xử lý dữ liệu gốc trước khi tiếp tục.</p>
+            </div>
+          </section>
+
+          <section class="shv-system-card finance-legacy-panel finance-legacy-apply-panel" aria-labelledby="financeLegacyApplyTitle">
+            <div class="finance-legacy-panel-heading">
+              <span class="finance-legacy-step" aria-hidden="true">02</span>
+              <div>
+                <h2 id="financeLegacyApplyTitle">Xác nhận ghi dấu đối soát</h2>
+                <p>Chỉ tạo dấu hiệu để Finance tính toán lại. Không thực hiện rebuild, không thay đổi phí gốc và không gửi dữ liệu lên sàn.</p>
+              </div>
+            </div>
+
+            <div class="finance-legacy-safe-note">
+              <strong>Trước khi xác nhận</strong>
+              <ul>
+                <li>Đọc kết quả xem trước của đúng trang hiện tại.</li>
+                <li>Không có cảnh báo sai shop, thiếu định danh hoặc xung đột.</li>
+                <li>Máy chủ đã được quản trị viên cho phép thao tác ghi.</li>
+              </ul>
+            </div>
+            <label class="finance-legacy-confirm" for="financeLegacyConfirm">
+              <input type="checkbox" id="financeLegacyConfirm" disabled>
+              <span>Tôi đã kiểm tra kết quả xem trước và đồng ý đánh dấu những bản ghi hợp lệ của trang này.</span>
+            </label>
+            <button type="button" id="financeLegacyApplyButton" class="shv-system-btn finance-legacy-apply-button" disabled>Ghi dấu đối soát</button>
+            <p class="finance-legacy-hint">Nếu máy chủ chưa bật quyền ghi, kết quả xem trước vẫn sử dụng được. Không tự động thử lại khi gặp giới hạn D1.</p>
+          </section>
+        </div>
+
+        <div id="financeLegacyMessage" class="finance-legacy-message" role="status" aria-live="polite" data-state="idle">
+          Chưa chạy kiểm tra. Vui lòng dùng tài khoản quản trị để bắt đầu.
+        </div>
+      </main>
+    </div>
+  </div>
+</body>
+</html>

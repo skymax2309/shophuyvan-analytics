@@ -1,0 +1,17 @@
+{
+  "schema": "shv-ci-work-scope/v1",
+  "id": "SHV-FINANCE-LEGACY-UI-20261116",
+  "repo": "analytics",
+  "baseCommit": "18f2f328616fbf6959cbc4e15e5338081ad496c7",
+  "owner": "GPT-6 scoped UI implementation for historical Finance receipt preview and confirmed apply",
+  "paths": [
+    "apps/fe/layout/sidebar.html",
+    "apps/fe/pages/finance-legacy-backfill.html",
+    "apps/fe/js/admin/finance-legacy-backfill.js",
+    "apps/fe/css/system/finance-legacy-backfill.css",
+    "scripts/test-finance-legacy-ui-contract.mjs",
+    "governance/work-scopes/SHV-FINANCE-LEGACY-UI-20261116.json"
+  ],
+  "purpose": "Add actual dark-shell admin Finance legacy fee maintenance UI, single navigation link, scoped CSS, safe manual GET preview and separately confirmed POST apply via existing SHV_AUTH API config. Browser synthetic LOCAL fixture verified 3 responsive viewports, preview, navigation, 403 apply disabled, 409 conflict, 429 quota guard.",
+  "limits": "UI work is LOCAL_ONLY. No production deploy/D1/R2/LIVE marketplace calls; preserve auth-guard.js WIP and other agents. Mock-only browser session is visual smoke, not authenticated Admin/Manager E2E; independent reviewer remains REVIEW_PENDING_CAPABILITY until real evidence."
+}
