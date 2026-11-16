@@ -1,0 +1,15 @@
+{
+  "schema": "shv-ci-work-scope/v1",
+  "id": "SHV-LAZADA-GPT6-REVIEW-HARDEN-20261116",
+  "repo": "analytics",
+  "owner": "GPT-6 independent security/reconciliation reviewer, Owner-directed follow-up to Muse WorkIds",
+  "baseCommit": "c2d444ddad6de4a6f2962fff6bb3591424b70cd1",
+  "paths": [
+    "apps/worker-api/src/core/marketplace/lazada-webhook-verifier.js",
+    "apps/worker-api/src/routes/orders/status-only-import.js",
+    "scripts/test-lazada-review-hardening.mjs",
+    "governance/work-scopes/SHV-LAZADA-GPT6-REVIEW-HARDEN-20261116.json"
+  ],
+  "purpose": "Fail closed if any Lazada push seller ID conflicts with canonical shop, reject app partner id as shop identity, and persist newer full import source_updated_at once so subsequent Lazada watermark overlap does not re-import same remote version; keep status-only updates from mutating source version. Existing importer WIP untouched.",
+  "limits": "LOCAL_ONLY; no LIVE vendor calls, no production D1/R2/deploy. Official Lazada signature contract remains HOLD_VENDOR_CONTRACT. Existing Muse 36/36 and TikTok 32/32 evidence is historical and not independently rerun; committed Lazada E2E runner lacks its evidence-harness helper; separate stale D1 test fixture fails independently. Preserve unrelated WIP."
+}

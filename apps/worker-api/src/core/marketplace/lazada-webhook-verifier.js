@@ -123,18 +123,19 @@ export function extractLazadaSellerIds(body = {}) {
     data.sellerId,
     data.shop_id,
     data.user_id,
-    Array.isArray(list) ? list[0] : ''
+    ...(Array.isArray(list) ? list : [])
   ]
   return [...new Set(values.map(lowerText).filter(Boolean))]
 }
 
 function shopIdentitySet(shop = {}) {
-  return new Set([
-    shop.api_shop_id,
-    shop.shop_name,
-    shop.user_name,
-    shop.api_partner_id
-  ].map(lowerText).filter(Boolean))
+  // api_partner_id is an application identity, NOT a seller/shop owner.
+  // It can be shared by multiple shops and must never authorize a push.
+  // Prefer the canonical Lazada shop id; legacy rows lacking that id may
+  // still resolve against their configured shop/user aliases.
+  const canonical = lowerText(shop.api_shop_id)
+  if (canonical) return new Set([canonical])
+  return new Set([shop.shop_name, shop.user_name].map(lowerText).filter(Boolean))
 }
 
 function normalizeAuthorization(header) {
@@ -171,10 +172,12 @@ export async function verifyLazadaWebhook(request, env = {}, bodyText = '', body
     return fail('missing_seller_id', 'Webhook Lazada không có seller_id/shop_id để ràng buộc shop.')
   }
   const knownIds = shopIdentitySet(shop)
-  if (!sellerIds.some(id => knownIds.has(id))) {
+  // A push containing both a valid seller id and a foreign seller id is
+  // NOT safe to route to one shop. Reject the whole event (fail-closed).
+  if (!sellerIds.every(id => knownIds.has(id))) {
     return fail(
       'shop_mismatch',
-      'seller_id trong webhook không khớp shop đã xác định; từ chối để tránh dùng token shop khác.',
+      'Một hoặc nhiều seller_id trong webhook không khớp shop đã xác định; từ chối để tránh dùng token shop khác.',
       { seller_ids: sellerIds }
     )
   }

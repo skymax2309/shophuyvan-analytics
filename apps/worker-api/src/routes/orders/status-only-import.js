@@ -32,6 +32,25 @@ export function isMoneyChanged(existingVal, incomingVal) {
   return Math.abs(Number(existingVal) - Number(incomingVal)) > 0.01
 }
 
+// Source revision is metadata, not a workflow or finance mutation. Persist
+// a genuinely newer full-import version once so the next incremental fetch
+// does not re-import the same remote version forever (PHANTOM_REIMPORT).
+// The OMS uses Asia/Bangkok (+07:00) for SQL-style wall-clock timestamps.
+// Unknown/unparseable revisions are not used to force writes.
+export function isSourceTimestampAdvanced(storedValue, incomingValue) {
+  const stored = cleanOrderText(storedValue)
+  const incoming = cleanOrderText(incomingValue)
+  if (!incoming || incoming === stored) return false
+  const parse = value => {
+    const sqlLocal = /^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}(?:\.\d+)?$/.test(value)
+    return Date.parse(sqlLocal ? `${value.replace(' ', 'T')}+07:00` : value)
+  }
+  const newMs = parse(incoming)
+  if (!Number.isFinite(newMs)) return false
+  if (!stored) return true
+  const oldMs = parse(stored)
+  return !Number.isFinite(oldMs) || newMs > oldMs
+}
 export function isOrderRowChanged(existingRow, incomingOrder = {}, statusOnly = false, workflowStatus = {}, carrier = '', tracking = '', orderType = '') {
   if (!existingRow) return true
   const incomingShipping = cleanOrderText(workflowStatus.shipping || incomingOrder.shipping_status)
@@ -49,6 +68,7 @@ export function isOrderRowChanged(existingRow, incomingOrder = {}, statusOnly = 
   if (incomingCancel && cleanOrderText(existingRow.cancel_reason) !== incomingCancel) return true
 
   if (!statusOnly) {
+    if (isSourceTimestampAdvanced(existingRow.source_updated_at, incomingOrder.source_updated_at || incomingOrder.sourceUpdatedAt)) return true
     // Parity for all persisted financial fields
     const financeFields = [
       'revenue', 'raw_revenue', 'cost_invoice', 'cost_real', 'fee',
@@ -160,7 +180,7 @@ export async function loadExistingWorkflowRows(env, chunk = []) {
            fee_platform, fee_payment, fee_affiliate, fee_ads, fee_piship, fee_service, fee_packaging, fee_operation, fee_labor,
            return_fee, discount_shop, discount_shopee, discount_combo, shipping_return_fee,
            customer_name, buyer_id, buyer_username, payment_method, payment_time, customer_note, cancel_reason,
-           last_status_sync_at
+           source_updated_at, last_status_sync_at
     FROM orders_v2
     WHERE order_id IN (${placeholders})
   `).bind(...orderIds).all()
