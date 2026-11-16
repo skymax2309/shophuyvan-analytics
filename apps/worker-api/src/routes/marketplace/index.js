@@ -1,4 +1,4 @@
-import { getShopeeAppFromRow, signHmacHex } from '../../utils/shopee-apps.js'
+import { getShopeeAppFromRow } from '../../utils/shopee-apps.js'
 import { syncApiOrders, syncApiOrderStatuses, syncApiProducts, syncShopeeReturns, syncLazadaReverseOrders } from '../api/index.js'
 import { recordChatWebhook } from '../marketplace-chat/index.js'
 import { recordShopWebhookDiagnostic } from '../../modules/api-sync/sync-diagnostics.js'
@@ -7,6 +7,7 @@ import {
   cleanText,
   eventCode,
   findApiShop,
+  firstTextFrom,
   lazadaIdentifiers,
   lazadaOrderId,
   readJsonBody,
@@ -16,12 +17,18 @@ import {
   shopeeOrderId,
   shopeePushMeta
 } from './webhook-utils.js'
+import { requireAdminPermission } from '../admin/index.js'
+import { verifyWebhookSignature } from '../../core/external/security-core.js'
+import { verifyLazadaWebhook } from '../../core/marketplace/lazada-webhook-verifier.js'
 import {
+  claimMarketplacePushSyncJob,
   classifyMarketplacePush,
   ensureMarketplacePushCoreTables,
+  isVerifiedMarketplacePushSyncJob,
   loadMarketplacePushCore,
   listMarketplacePushSyncQueue,
   markMarketplacePushSyncQueue,
+  quarantineUntrustedMarketplacePushSyncJobs,
   queueMarketplacePushSync,
   takeMarketplacePushSyncJobs
 } from '../../core/marketplace/push-core.js'
@@ -75,16 +82,18 @@ async function saveWebhookEvent(env, event) {
 
 async function verifyShopeeWebhook(request, env, bodyText, shop) {
   const authorization = cleanText(request.headers.get('authorization') || request.headers.get('Authorization'))
-  if (!authorization) return { ok: true, verified: false, message: 'Không có header Authorization, vẫn nhận để tránh mất sự kiện.' }
+  if (!authorization) return { ok: false, verified: false, reason: 'missing_authorization', message: 'Không có header Authorization.' }
   const app = getShopeeAppFromRow(env, shop || {}, cleanText(shop?.api_partner_id))
-  if (!app?.partnerKey) return { ok: false, verified: false, message: 'Không tìm thấy Partner Key để kiểm chữ ký Shopee.' }
+  if (!app?.partnerKey) return { ok: false, verified: false, reason: 'no_partner_key', message: 'Không tìm thấy Partner Key để kiểm chữ ký Shopee.' }
 
-  const expected = await signHmacHex(app.partnerKey, `${request.url}|${bodyText}`)
   const actual = (authorization.match(/Signature=([a-f0-9]+)/i)?.[1] || authorization.replace(/^sha256\s+/i, '')).trim().toLowerCase()
-  const ok = actual === expected.toLowerCase()
+  // Constant-time compare via the in-repo verifier (wraps constantTimeEqual);
+  // expected value is HMAC-SHA-256 over `${request.url}|${bodyText}`.
+  const ok = await verifyWebhookSignature(app.partnerKey, `${request.url}|${bodyText}`, `sha256=${actual}`)
   return {
     ok,
     verified: ok,
+    reason: ok ? 'verified' : 'signature_mismatch',
     message: ok ? 'Đã xác thực chữ ký Shopee.' : 'Sai chữ ký Shopee.'
   }
 }
@@ -277,10 +286,26 @@ async function processShopeeWebhook(request, env, cors, bodyText, body, parseErr
   }
 
   const verification = await verifyShopeeWebhook(request, env, bodyText, shop).catch(error => ({
-    ok: true,
+    ok: false,
     verified: false,
+    reason: 'verify_error',
     message: `Không kiểm được chữ ký: ${error.message}`
   }))
+
+  if (!verification.verified) {
+    await saveWebhookEvent(env, {
+      platform: 'shopee',
+      shop: shopName,
+      shop_id: shop?.api_shop_id,
+      event_code: meta.key || code,
+      order_id: orderId,
+      status: 'quarantined',
+      verified: false,
+      message: `${meta.key || code}: ${verification.message}`,
+      payload: { body, push: meta, entity_id: entityId, reason: verification.reason || 'unverified' }
+    }).catch(() => null)
+    return
+  }
 
   let result = null
   let labelResult = null
@@ -291,6 +316,11 @@ async function processShopeeWebhook(request, env, cors, bodyText, body, parseErr
     const queueMeta = queueActionForPush('shopee', meta.key || code, body, meta.action, orderId)
     queueJob = await queueWebhookSyncJob(env, {
       platform: 'shopee',
+      // S1 R03: this branch is only reached after verifyShopeeWebhook
+      // passed, so the producer attests verification explicitly. The
+      // core stores verified=1 + a payload fingerprint; unverified
+      // events never reach this call (they return quarantined above).
+      verified: verification.verified === true,
       shop: shopName,
       shop_id: shop?.api_shop_id,
       event_code: meta.key || code,
@@ -415,6 +445,34 @@ async function processLazadaWebhook(request, env, cors, bodyText, body, parseErr
     return
   }
 
+  // SHV-LAZADA-REALTIME-20261116 (A2): Lazada push verification.
+  // Contract HOLD_VENDOR_CONTRACT — the HMAC construction is corroborated by
+  // the official-portal mirror + SDK, NOT confirmed against the live portal,
+  // so production acceptance stays gated inside verifyLazadaWebhook
+  // (LAZADA_WEBHOOK_VENDOR_CONTRACT_CONFIRMED=1). Until then every push is
+  // quarantined exactly as before. NEVER remove verified:false to make
+  // webhooks run. The sync path below runs only for a verified event.
+  const verification = await verifyLazadaWebhook(request, env, bodyText, body, shop).catch(error => ({
+    ok: false,
+    verified: false,
+    reason: 'verify_error',
+    message: `Không kiểm được chữ ký: ${error.message}`
+  }))
+  if (!verification.verified) {
+    await saveWebhookEvent(env, {
+      platform: 'lazada',
+      shop: shopName,
+      shop_id: shop?.api_shop_id,
+      event_code: code,
+      order_id: orderId,
+      status: 'quarantined',
+      verified: false,
+      message: verification.message,
+      payload: { body, reason: verification.reason, contract: verification.contract || null }
+    }).catch(() => null)
+    return
+  }
+
   let result = null
   let labelResult = null
   let chatResult = null
@@ -423,6 +481,11 @@ async function processLazadaWebhook(request, env, cors, bodyText, body, parseErr
     const queueMeta = queueActionForPush('lazada', code, body, '', orderId)
     queueJob = await queueWebhookSyncJob(env, {
       platform: 'lazada',
+      // SHV-LAZADA-REALTIME-20261116 (A2): this branch is only reached after
+      // verifyLazadaWebhook passed, so the producer attests verification
+      // explicitly (mirrors the Shopee branch). The core stores verified=1 +
+      // a payload fingerprint; unverified events never reach this call.
+      verified: verification.verified === true,
       shop: shopName,
       shop_id: shop?.api_shop_id,
       event_code: code,
@@ -480,7 +543,7 @@ async function processLazadaWebhook(request, env, cors, bodyText, body, parseErr
       event_code: code,
       order_id: orderId,
       status: 'ok',
-      verified: false,
+      verified: verification.verified,
       message: 'Đã nhận webhook Lazada và đồng bộ lại dữ liệu liên quan.',
       payload: { body, result, label: labelResult, chat: chatResult }
     })
@@ -525,6 +588,17 @@ async function executePushSyncQueueJob(env, cors, job) {
   const orderId = cleanText(job.order_id)
   const shop = cleanText(job.shop)
   const result = { action, platform, shop, order_id: orderId }
+
+  // S1 R03 defense in depth: the batch only hands over verified jobs,
+  // but execute() never trusts its caller. A row without verified
+  // provenance is skipped with no sync call, no label refresh, and no
+  // shop-token use.
+  if (!isVerifiedMarketplacePushSyncJob(job)) {
+    return {
+      status: 'skipped',
+      result: { ...result, note: 'Queue row lacks verified provenance; skipped without sync or token use.' }
+    }
+  }
 
   if (!MARKETPLACE_QUEUE_EXECUTABLE_ACTIONS.has(action)) {
     return {
@@ -579,30 +653,40 @@ const MARKETPLACE_QUEUE_EXECUTABLE_ACTIONS = new Set([
 ])
 
 export async function runMarketplacePushSyncQueueBatch(env, cors = {}, options = {}) {
+  // S1 R03: the quarantine sweep is the single choke point every consumer
+  // funnels through (cron, admin HTTP sync-queue, module drain_push_queue).
+  // take() revalidates provenance and claims are atomic, so no consumer
+  // can execute a legacy unverified row or double-run a verified one.
+  const quarantinedUntrusted = await quarantineUntrustedMarketplacePushSyncJobs(env)
   const jobs = await takeMarketplacePushSyncJobs(env, options)
   const results = []
   for (const job of jobs) {
-    await markMarketplacePushSyncQueue(env, job.id, { status: 'processing', incrementAttempt: true })
+    const claimed = await claimMarketplacePushSyncJob(env, job)
+    if (!claimed) {
+      results.push({ id: job.id, status: 'skipped', reason: 'already_claimed' })
+      continue
+    }
     try {
-      const executed = await executePushSyncQueueJob(env, cors, job)
-      const row = await markMarketplacePushSyncQueue(env, job.id, {
+      const executed = await executePushSyncQueueJob(env, cors, claimed)
+      const row = await markMarketplacePushSyncQueue(env, claimed.id, {
         status: executed.status || 'done',
         result: executed.result || executed
       })
-      results.push({ id: job.id, status: row?.status || executed.status || 'done', result: executed.result || executed })
+      results.push({ id: claimed.id, status: row?.status || executed.status || 'done', result: executed.result || executed })
     } catch (error) {
-      await markMarketplacePushSyncQueue(env, job.id, {
+      await markMarketplacePushSyncQueue(env, claimed.id, {
         status: 'failed',
-        result: { action: job.action_taken, platform: job.platform, shop: job.shop },
+        result: { action: claimed.action_taken, platform: claimed.platform, shop: claimed.shop },
         last_error: error.message
       })
-      results.push({ id: job.id, status: 'failed', error: error.message })
+      results.push({ id: claimed.id, status: 'failed', error: error.message })
     }
   }
   return {
     status: 'ok',
     mode: 'marketplace_push_sync_queue_run',
     selected_jobs: jobs.length,
+    quarantined_untrusted: quarantinedUntrusted,
     done: results.filter(row => row.status === 'done').length,
     failed: results.filter(row => row.status === 'failed').length,
     skipped: results.filter(row => row.status === 'skipped').length,
@@ -628,6 +712,15 @@ export async function handleWebhookSyncQueue(request, env, cors) {
   const action = cleanText(body.action || url.searchParams.get('action') || 'run')
   if (action === 'list') {
     return json(await listMarketplacePushSyncQueue(env, { limit, status: cleanText(body.status) }), cors)
+  }
+  const auth = await requireAdminPermission(request, env, 'orders.sync')
+  if (!auth.allowed) {
+    return json({
+      ok: false,
+      error: auth.user
+        ? 'Tài khoản không có quyền thao tác mục này.'
+        : 'Chưa đăng nhập hoặc phiên đã hết hạn.'
+    }, cors, auth.user ? 403 : 401)
   }
   const result = await runMarketplacePushSyncQueueBatch(env, cors, {
     limit: Math.min(Math.max(Number(body.limit || body.max_jobs || limit || 3) || 3, 1), 10),

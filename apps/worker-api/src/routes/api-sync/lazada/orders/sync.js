@@ -333,36 +333,72 @@ export function installApiSyncLazadaOrdersSync(core) {
   }
   core.buildLazadaImportPayload = buildLazadaImportPayload
 
-  async function filterChangedLazadaOrders(env, orderRows = []) {
+  async function filterChangedLazadaOrders(env, orderRows = [], shop = {}) {
     const rows = Array.isArray(orderRows) ? orderRows.filter(order => cleanText(order?.order_id)) : []
     const orderIds = [...new Set(rows.map(order => cleanText(order.order_id)).filter(Boolean))]
-    if (!orderIds.length) return { orders: [], skipped: 0 }
+    if (!orderIds.length) return { orders: [], skipped: 0, owner_conflicts: 0, owner_conflict_order_ids: [] }
+    // SHV-LAZADA-REALTIME-20261116 (A3): ORDER_ID_OWNER_CONFLICT pre-check,
+    // mirroring the import-orders-v2 409 guard. Comparison matches that guard
+    // (exact cleanText platform+shop). Rows without owner info are not
+    // provable conflicts at list stage; the 409 guard stays the backstop.
+    const expectedShopNames = new Set(
+      [shop.shop_name, shop.user_name, shop.api_shop_id].map(cleanText).filter(Boolean)
+    )
 
     const placeholders = orderIds.map(() => '?').join(',')
     const { results } = await env.DB.prepare(`
       SELECT order_id,
+             COALESCE(platform, '') AS platform,
+             COALESCE(shop, '') AS shop,
              COALESCE(source_mode, '') AS source_mode,
-             COALESCE(source_updated_at, '') AS source_updated_at
+             COALESCE(source_updated_at, '') AS source_updated_at,
+             revenue
       FROM orders_v2
       WHERE order_id IN (${placeholders})
     `).bind(...orderIds).all()
     const existing = new Map((results || []).map(row => [cleanText(row.order_id), row]))
     const changed = []
     let skipped = 0
+    let ownerConflicts = 0
+    const ownerConflictOrderIds = []
 
     for (const order of rows) {
       const orderId = cleanText(order.order_id)
       const current = existing.get(orderId)
+      if (current) {
+        const existingPlatform = cleanText(current.platform)
+        const existingShop = cleanText(current.shop)
+        const ownerConflict =
+          (existingPlatform && existingPlatform !== 'lazada') ||
+          (existingShop && !expectedShopNames.has(existingShop))
+        if (ownerConflict) {
+          ownerConflicts += 1
+          ownerConflictOrderIds.push(orderId)
+          continue
+        }
+      }
       const remoteUpdatedAt = normalizeLazadaDate(order.updated_at || order.updated_time || order.update_time)
       const sameApiSource = current
         && cleanText(current.source_mode).toLowerCase() === ORDER_SOURCE_MODES.API_SYNC
       if (sameApiSource && remoteUpdatedAt && cleanText(current.source_updated_at) >= remoteUpdatedAt) {
-        skipped += 1
-        continue
+        // Only API-owned exact-second revenue corrections pass; older rows remain blocked.
+        const sameSecond = cleanText(current.source_updated_at) === remoteUpdatedAt
+        const rawTotal = order.price || order.order_total || order.total_amount
+        const remoteTotal = Number(rawTotal)
+        const storedTotal = Number(current.revenue)
+        const correctedTotal = [
+          sameSecond, rawTotal !== undefined, rawTotal !== null,
+          String(rawTotal).trim() !== '', Number.isFinite(remoteTotal), remoteTotal > 0,
+          Number.isFinite(storedTotal), Math.abs(storedTotal - remoteTotal) > 0.01
+        ].every(Boolean)
+        if (!correctedTotal) {
+          skipped += 1
+          continue
+        }
       }
       changed.push(order)
     }
-    return { orders: changed, skipped }
+    return { orders: changed, skipped, owner_conflicts: ownerConflicts, owner_conflict_order_ids: ownerConflictOrderIds }
   }
   async function importLazadaShop(env, cors, shop, options = {}) {
     const warnings = []
@@ -389,7 +425,7 @@ export function installApiSyncLazadaOrdersSync(core) {
       const ms = Date.parse(`${text.replace(' ', 'T')}+07:00`)
       return Number.isFinite(ms) ? Math.max(max, Math.floor(ms / 1000)) : max
     }, 0)
-    const changedFilter = await filterChangedLazadaOrders(env, orderRows)
+    const changedFilter = await filterChangedLazadaOrders(env, orderRows, shop)
     orderRows = changedFilter.orders
     const itemRowsByOrder = new Map()
     const traceStatusByOrder = new Map()
@@ -447,17 +483,43 @@ export function installApiSyncLazadaOrdersSync(core) {
     }
     const saved_fee_details = await saveOrderFeeDetails(env, payload.feeDetails)
     const imported = await importPayload(env, cors, payload)
+    // SHV-LAZADA-REALTIME-20261116 (A3): explicit coverage. The
+    // update_after -> created_after fallback (an 'orders/get' warning) and a
+    // run with no usable updated_at are DEGRADED, never healthy realtime.
+    // The watermark already refuses to advance on fallback / partial import.
+    const fallbackToCreatedWindow = warnings.some(warning => warning?.stage === 'orders/get')
+    const missingUpdatedAtCount = fetchedRows.reduce((count, row) => {
+      const text = normalizeLazadaDate(row?.updated_at || row?.updated_time || row?.update_time || '')
+      return count + (text ? 0 : 1)
+    }, 0)
+    const coverage = fallbackToCreatedWindow
+      ? 'degraded_created_window'
+      : (fetchedRows.length > 0 && missingUpdatedAtCount >= fetchedRows.length ? 'degraded_missing_updated_at' : 'full')
     // Advance only when the orders/get stage stayed clean (no fallback to
     // the created_at window and no list error); otherwise the next run
     // retries the same window and the change filter deduplicates.
     let watermarkAdvanced = false
-    if (useWatermark && maxUpdatedEpoch > 0 && !warnings.some(warning => warning?.stage === 'orders/get')) {
+    // A partial import must not advance the watermark: imported_orders counts
+    // the payload orders importOrdersV2 persisted, so fewer imported than
+    // changed rows means at least one changed order did not commit.
+    const importedOrders = Number(imported?.imported_orders || 0)
+    if (useWatermark && maxUpdatedEpoch > 0 && !warnings.some(warning => warning?.stage === 'orders/get') && importedOrders >= orderRows.length) {
       const advance = await advanceSyncWatermark(env, { platform: 'lazada', shop, flow: 'orders', epoch: maxUpdatedEpoch, fetched: fetchedRows.length }).catch(() => ({ advanced: false }))
       watermarkAdvanced = Boolean(advance.advanced)
     }
     return {
       shop: shop.shop_name,
       watermark_advanced: watermarkAdvanced,
+      coverage,
+      degraded: coverage !== 'full',
+      coverage_reasons: fallbackToCreatedWindow
+        ? ['degraded_created_window']
+        : (coverage === 'degraded_missing_updated_at' ? ['degraded_missing_updated_at'] : []),
+      fallback_to_created_window: fallbackToCreatedWindow,
+      missing_updated_at_count: missingUpdatedAtCount,
+      max_updated_epoch: maxUpdatedEpoch,
+      owner_conflicts: changedFilter.owner_conflicts || 0,
+      owner_conflict_order_ids: changedFilter.owner_conflict_order_ids || [],
       fetched: orderRows.length,
       imported_orders: imported.imported_orders || 0,
       imported_items: imported.imported_items || 0,

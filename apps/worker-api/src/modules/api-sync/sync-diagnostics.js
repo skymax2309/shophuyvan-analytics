@@ -7,7 +7,12 @@ const SHOP_SYNC_COLUMNS = [
   ['last_order_status_sync_error', "TEXT DEFAULT ''"],
   ['last_webhook_event_at', "TEXT DEFAULT ''"],
   ['last_webhook_event_status', "TEXT DEFAULT ''"],
-  ['last_webhook_event_error', "TEXT DEFAULT ''"]
+  ['last_webhook_event_error', "TEXT DEFAULT ''"],
+  // SHV-LAZADA-REALTIME-20261116 (A5): verified-only timestamp. Only a webhook
+  // that passed signature verification AND was processed with status 'ok'
+  // may set it. Quarantined / unverified / failed events must never feed
+  // realtime_active (shop-capability-core.js reads this column).
+  ['last_verified_webhook_event_at', "TEXT DEFAULT ''"]
 ]
 
 function cleanText(value) {
@@ -74,9 +79,9 @@ function diagnosticsHeartbeatSeconds(env) {
 // status changes, so they are always recorded immediately. Schema comes
 // from managed migrations; if a legacy database misses a column, the
 // ensure runs once as a self-heal and the update is retried.
-async function updateShopDiagnostics(env, shop, fields) {
+async function updateShopDiagnostics(env, shop, fields, force = false) {
   try {
-    return await writeShopDiagnostics(env, shop, fields, false)
+    return await writeShopDiagnostics(env, shop, fields, force)
   } catch (error) {
     const message = String(error?.message || '').toLowerCase()
     if (!message.includes('no such column')) throw error
@@ -220,14 +225,24 @@ export async function recordShopOrderStatusSyncDiagnostic(env, shop, result = {}
 
 export async function recordShopWebhookDiagnostic(env, event = {}, error = null) {
   const status = error ? 'error' : cleanText(event.status || 'ok')
+  // SHV-LAZADA-REALTIME-20261116 (A5): a quarantined event must NOT set the
+  // timestamps that feed realtime_active. Only a verified + processed ('ok')
+  // event sets last_verified_webhook_event_at, and the write is forced: the
+  // change-only dedupe in writeShopDiagnostics would otherwise skip a
+  // verified 'ok' that follows an unverified 'ok' (e.g. a GET verify probe),
+  // leaving the verified timestamp unset.
+  const verified = event.verified === true && status === 'ok'
+  const timestamp = new Date().toISOString()
+  const fields = {
+    last_webhook_event_at: timestamp,
+    last_webhook_event_status: status,
+    last_webhook_event_error: sanitizeApiSyncError(error || event.error || '')
+  }
+  if (verified) fields.last_verified_webhook_event_at = timestamp
   await updateShopDiagnostics(env, {
     platform: event.platform,
     shop_name: event.shop,
     user_name: event.shop,
     api_shop_id: event.shop_id
-  }, {
-    last_webhook_event_at: new Date().toISOString(),
-    last_webhook_event_status: status,
-    last_webhook_event_error: sanitizeApiSyncError(error || event.error || '')
-  })
+  }, fields, verified)
 }

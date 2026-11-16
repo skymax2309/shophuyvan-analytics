@@ -55,6 +55,10 @@ function capabilityModeToOrderSourceMode(mode) {
 }
 
 const WORKER_CRON_ORDER_PLATFORMS = new Set(['shopee', 'lazada'])
+// SHV-LAZADA-REALTIME-20261116 (A5): a verified webhook proves a live push
+// path only while it is fresh. Older than this, the shop falls back to
+// polling in the capability read-model (no verified evidence on record).
+const VERIFIED_WEBHOOK_FRESHNESS_MS = 24 * 60 * 60 * 1000
 const SHOP_CAPABILITY_CACHE_TTL_MS = 60 * 1000
 const shopCapabilityListCache = new Map()
 
@@ -92,7 +96,9 @@ function writeCapabilityCache(key, rows = []) {
   })
 }
 
-export function nextWorkerCronSyncAt(now = new Date(), intervalMinutes = 5) {
+// SHV-LAZADA-REALTIME-20261116 (A5): the real configured cron is */30
+// (wrangler.toml), not */5. The 5-minute default was never the schedule.
+export function nextWorkerCronSyncAt(now = new Date(), intervalMinutes = 30) {
   const date = now instanceof Date ? now : new Date(now)
   const timestamp = Number.isFinite(date.getTime()) ? date.getTime() : Date.now()
   const intervalMs = Math.max(1, Number(intervalMinutes) || 5) * 60 * 1000
@@ -108,11 +114,11 @@ export function buildOrderRunnerDiagnostic(row = {}) {
   const isApiRunner = capabilityMode === 'api_active' || sourceMode === ORDER_SOURCE_MODES.API_SYNC
 
   if (isApiRunner && WORKER_CRON_ORDER_PLATFORMS.has(platform)) {
-    const nextSyncAt = nextWorkerCronSyncAt()
+    const nextSyncAt = nextWorkerCronSyncAt(new Date(), 30)
     return {
       order_runner_type: 'worker_cron_api',
       order_runner_name: 'Cloudflare Cron syncApiOrders/syncApiOrderStatuses',
-      order_runner_schedule: '*/5 * * * *',
+      order_runner_schedule: '*/30 * * * *',
       order_runner_scope: 'shopee,lazada',
       order_runner_running_source: 'apps/worker-api/src/index.js scheduled handler + wrangler.toml',
       order_runner_configured: 1,
@@ -189,7 +195,15 @@ async function queryMarketplaceShopRows(env, options = {}) {
            chat_access_token,
            chat_refresh_token`
     : ''
-  const { results } = await env.DB.prepare(`
+  // SHV-LAZADA-REALTIME-20261116 (A5): the verified-only column is added by
+  // ensureShopSyncDiagnosticsColumns on first webhook write. A legacy DB
+  // that never had a webhook write has no such column; fall back to the old
+  // select instead of failing the whole capability read (those rows simply
+  // report realtime_active 0 — no verified evidence on record).
+  const runQuery = async (withVerifiedColumn) => {
+    const verifiedColumn = withVerifiedColumn ? `,
+           last_verified_webhook_event_at` : ''
+    const { results } = await env.DB.prepare(`
     SELECT id, shop_name, user_name, platform, api_shop_id, api_user_id, api_partner_id, api_redirect_url,
            api_partner_key_reset_on,
            video_partner_id, video_redirect_url, video_api_shop_id, video_api_user_id,
@@ -209,13 +223,20 @@ async function queryMarketplaceShopRows(env, options = {}) {
            chat_token_expire_at, chat_api_connected_at, chat_api_refresh_expire_at, chat_last_api_refresh_at,
            last_order_sync_at, last_order_sync_status, last_order_sync_error,
            last_order_status_sync_at, last_order_status_sync_status, last_order_status_sync_error,
-           last_webhook_event_at, last_webhook_event_status, last_webhook_event_error
+           last_webhook_event_at, last_webhook_event_status, last_webhook_event_error${verifiedColumn}
            ${secretColumns}
     FROM shops
     WHERE TRIM(COALESCE(platform, '')) <> ''
     ORDER BY platform, shop_name, id
   `).all()
-  return results || []
+    return results || []
+  }
+  try {
+    return await runQuery(true)
+  } catch (error) {
+    if (!String(error?.message || '').toLowerCase().includes('no such column')) throw error
+    return runQuery(false)
+  }
 }
 
 async function loadRecentOrderSourceSummary(env, options = {}) {
@@ -636,7 +657,16 @@ function buildMarketplaceCapability(row = {}) {
   const accessLive = hasAccessToken && isTokenLive(accessAt)
   const refreshLive = hasRefreshToken && (!Number.isFinite(refreshAt) || isTokenLive(refreshAt))
   const lastWebhookAt = cleanCapabilityText(row.last_webhook_event_at)
-  const realtimeActive = Boolean(lastWebhookAt && parseCapabilityDate(lastWebhookAt))
+  // SHV-LAZADA-REALTIME-20261116 (A5): realtime is PROVEN only by a VERIFIED
+  // processed webhook. last_webhook_event_at is set for every event including
+  // quarantined ones (and GET verify probes), so it must never feed this flag.
+  // Rows without a verified timestamp (legacy DBs, or shops with only
+  // quarantined pushes) report realtime_active 0: no verified evidence.
+  const lastVerifiedWebhookAt = cleanCapabilityText(row.last_verified_webhook_event_at)
+  const verifiedWebhookMs = parseCapabilityDate(lastVerifiedWebhookAt)
+  const realtimeActive = Boolean(
+    verifiedWebhookMs && Date.now() - verifiedWebhookMs <= VERIFIED_WEBHOOK_FRESHNESS_MS
+  )
 
   let mode = 'manual_reference'
   let syncStrategy = 'manual_reference'
@@ -702,6 +732,7 @@ function buildMarketplaceCapability(row = {}) {
     last_order_status_sync_status: cleanCapabilityText(row.last_order_status_sync_status),
     last_order_status_sync_error: cleanCapabilityText(row.last_order_status_sync_error),
     last_webhook_event_at: lastWebhookAt,
+    last_verified_webhook_event_at: lastVerifiedWebhookAt,
     last_webhook_event_status: cleanCapabilityText(row.last_webhook_event_status),
     last_webhook_event_error: cleanCapabilityText(row.last_webhook_event_error),
     realtime_mode: realtimeActive ? 'webhook_plus_polling' : (mode === 'api_active' ? 'fallback_polling' : 'manual_or_browser'),
