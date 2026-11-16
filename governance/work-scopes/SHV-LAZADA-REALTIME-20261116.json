@@ -1,1 +1,22 @@
-{"baseCommit":"c007adb011dd345b0b55ab8bfb28a721607e1a54","id":"SHV-LAZADA-REALTIME-20261116","owner":"Muse (Owner master prompt 20261116; GPT-6 independent review)","paths":["apps/worker-api/src/routes/marketplace/index.js","apps/worker-api/src/routes/marketplace/webhook-utils.js","apps/worker-api/src/routes/api-sync/lazada/orders/sync.js","apps/worker-api/src/routes/api-sync/common/handlers.js","apps/worker-api/src/core/marketplace/push-subscriptions-core.js","apps/worker-api/src/cron/worker-scheduled-jobs.js","apps/worker-api/src/core/marketplace/shop-capability-core.js","apps/worker-api/src/modules/api-sync/sync-diagnostics.js","apps/worker-api/src/core/operations/d1-quota-guard.js","apps/worker-api/src/core/marketplace/lazada-webhook-verifier.js","apps/worker-api/src/core/marketplace/lazada-incremental-sync.js","apps/worker-api/src/core/marketplace/lazada-sync-scheduler.js","scripts/test-lazada-realtime-e2e.mjs","scripts/test-lazada-webhook-verifier.mjs","scripts/test-lazada-incremental-sync.mjs","governance/work-scopes/SHV-LAZADA-REALTIME-20261116.json"],"preTakeoverBackup":"E:\\ShopHuyVan\\output\\evidence\\engineering-governance\\SHV_LAZADA_REALTIME_PRETAKEOVER_WIP_20261116.json","purpose":"Lazada realtime recovery (P0): verified-only webhook verifier layer (fail-closed), incremental sync watermark/catch-up without the update_after->created_after silent coverage loss, D1-budget scheduler design with quota guard, truthful realtime status (realtime_active only from verified processed events; real cron schedule, not hardcoded 5 min). Real Worker + D1 LOCAL HTTP E2E. No production deploy, no live Lazada calls, no production cron change without LOCAL benchmark + Owner approval.","repo":"analytics","schema":"shv-ci-work-scope/v1"}
+{
+ "baseCommit": "c007adb011dd345b0b55ab8bfb28a721607e1a54",
+ "id": "SHV-LAZADA-REALTIME-20261116",
+ "owner": "Muse (Owner master prompt 20261116; GPT-6 independent review)",
+ "paths": [
+  "apps/worker-api/src/routes/marketplace/index.js",
+  "apps/worker-api/src/routes/api-sync/lazada/orders/sync.js",
+  "apps/worker-api/src/core/marketplace/shop-capability-core.js",
+  "apps/worker-api/src/modules/api-sync/sync-diagnostics.js",
+  "apps/worker-api/src/core/marketplace/lazada-webhook-verifier.js",
+  "apps/worker-api/src/core/marketplace/lazada-incremental-sync.js",
+  "apps/worker-api/src/core/marketplace/lazada-sync-scheduler.js",
+  "scripts/test-lazada-realtime-e2e.mjs",
+  "scripts/test-lazada-webhook-verifier.mjs",
+  "scripts/test-lazada-incremental-sync.mjs",
+  "governance/work-scopes/SHV-LAZADA-REALTIME-20261116.json"
+ ],
+ "preTakeoverBackup": "E:\\ShopHuyVan\\output\\evidence\\engineering-governance\\SHV_LAZADA_REALTIME_PRETAKEOVER_WIP_20261116.json",
+ "purpose": "Lazada realtime recovery (P0): verified-only webhook verifier layer (fail-closed), incremental sync watermark/catch-up without the update_after->created_after silent coverage loss, D1-budget scheduler design with quota guard, truthful realtime status (realtime_active only from verified processed events; real cron schedule, not hardcoded 5 min). Real Worker + D1 LOCAL HTTP E2E. No production deploy, no live Lazada calls, no production cron change without LOCAL benchmark + Owner approval.",
+ "repo": "analytics",
+ "schema": "shv-ci-work-scope/v1"
+}
