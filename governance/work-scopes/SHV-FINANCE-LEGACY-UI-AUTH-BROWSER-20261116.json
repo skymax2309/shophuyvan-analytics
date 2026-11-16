@@ -1,0 +1,14 @@
+{
+  "schema": "shv-ci-work-scope/v1",
+  "id": "SHV-FINANCE-LEGACY-UI-AUTH-BROWSER-20261116",
+  "repo": "analytics",
+  "owner": "GPT-6 scoped authenticated browser E2E for Finance legacy admin UI",
+  "baseCommit": "859421d4b98fbe82221bfbbd13ae4cb2ee84eabe",
+  "paths": [
+    "scripts/test-finance-legacy-ui-auth-browser.mjs",
+    "scripts/test-finance-legacy-ui-auth-worker.mjs",
+    "governance/work-scopes/SHV-FINANCE-LEGACY-UI-AUTH-BROWSER-20261116.json"
+  ],
+  "purpose": "True visible Chrome/Playwright local-browser E2E using existing ShopHuyVan frontend login guard + existing UI unchanged + full Worker index.js + persisted fake D1 admin/manager sessions, auth GET route, manual preview/apply with server flag OFF/ON, D1 quota and responsive 3 viewports. Isolated test-only wrapper and safe Node reverse proxy.",
+  "limits": "LOCAL_ONLY, synthetic sessions and fee data, no real credential or production D1/R2/deploy/marketplace LIVE; independent visual review remains REVIEW_PENDING_CAPABILITY; screenshot scratch auto-removed. No existing FE or prior DONE Worker product source modified."
+}
