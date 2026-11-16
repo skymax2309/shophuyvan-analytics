@@ -9,6 +9,7 @@ import { handleSkuCardEditorRoutes } from '../routes/products/sku-card-editor-ha
 import { handleSkuCardEditorMediaRoutes } from '../routes/products/sku-card-editor-media-handler.js'
 import { handleSiteAdmin } from '../routes/site/index.js'
 import { handleShopSyncSettings } from '../routes/shops/sync-settings.js'
+import { handleFinanceLegacyFeeBackfill } from '../routes/finance/legacy-fee-backfill.js'
 
 async function responseJsonSafe(response) {
   try {
@@ -149,6 +150,10 @@ export async function handlePrimaryWorkerRoutes(request, env, ctx, cors, url, de
 
   if (url.pathname.startsWith('/api/orders/off-market')) {
     return handleOffMarketOrderRoutes(request, env, cors, getAdminUserFromRequest)
+  }
+
+  if (url.pathname === '/api/finance/legacy-fee-backfill') {
+    return handleFinanceLegacyFeeBackfill(request, env, cors, getAdminUserFromRequest)
   }
 
   if (url.pathname === '/api/finance/annual-summary' && request.method === 'GET') {

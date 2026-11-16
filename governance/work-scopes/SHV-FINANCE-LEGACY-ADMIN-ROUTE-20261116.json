@@ -1,0 +1,16 @@
+{
+  "schema": "shv-ci-work-scope/v1",
+  "id": "SHV-FINANCE-LEGACY-ADMIN-ROUTE-20261116",
+  "repo": "analytics",
+  "owner": "GPT-6 scoped continued Finance historical backfill admin route",
+  "baseCommit": "9c5c3a7601d6cdb128b3690ce5fdaf993de73a90",
+  "paths": [
+    "apps/worker-api/src/worker-router/primary-routes.js",
+    "apps/worker-api/src/routes/finance/legacy-fee-backfill.js",
+    "scripts/test-finance-legacy-fee-route-worker.mjs",
+    "scripts/test-finance-legacy-fee-route-e2e.mjs",
+    "governance/work-scopes/SHV-FINANCE-LEGACY-ADMIN-ROUTE-20261116.json"
+  ],
+  "purpose": "Authenticated admin-only POST API for bounded historical Finance fee preview/apply with zero-write read-only preview, env opt-in apply and confirmation guard; production primary router and true session auth tested on actual workerd+D1 LOCAL.",
+  "limits": "No production deploy or LIVE marketplace calls; do not edit ongoing auth/index/finance WIP; previous DONE Finance Core unchanged. Server flag OFF by default; no automatic cron/background run."
+}
