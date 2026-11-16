@@ -352,7 +352,10 @@ async function readFinanceSnapshotHealth(env, options) {
     if (!hasDirtyTable) {
       dirtyRow = { daily_snapshot_dirty_scopes: 1, dirty_snapshot_scope_sample: ['finance_dirty_state_unknown'] }
     } else {
-      const dirtyConds = [`s.snapshot_date >= ?`, `s.snapshot_date <= ?`, `s.platform != '__seed__'`]
+      const dirtyConds = [
+        "(s.snapshot_date >= ? AND s.snapshot_date <= ? OR (s.snapshot_date = '' AND s.scope_key LIKE 'fee_unresolved:%'))",
+        "s.platform != '__seed__'"
+      ]
       const dirtyParams = [options.from || '0000-01-01', options.to || '9999-12-31']
       if (options.platform) {
         dirtyConds.push(`LOWER(COALESCE(s.platform, '')) = ?`)
@@ -545,19 +548,28 @@ export function prepareFinanceFeePendingForRow(env, row) {
   return env.DB.prepare(`
     INSERT INTO marketplace_order_finance_snapshot_dirty
       (scope_key, snapshot_date, platform, shop, generation, updated_at)
-    SELECT 'fee_pending:' || date(o.order_date) || '|' || LOWER(o.platform) || '|' || LOWER(o.shop),
-           date(o.order_date), LOWER(o.platform), o.shop, 1, datetime('now', '+7 hours')
-    FROM orders_v2 o
-    LEFT JOIN order_fee_details f ON f.order_id = o.order_id
-    WHERE o.order_id = ? AND o.platform = ? AND o.shop = ?
-      AND date(o.order_date) IS NOT NULL
-      AND (f.order_id IS NULL OR (f.platform IS ? AND f.shop IS ? AND (${comparison})))
+    SELECT
+      CASE WHEN date(o.order_date) IS NOT NULL
+        THEN 'fee_pending:' || date(o.order_date) || '|' || LOWER(o.platform) || '|' || LOWER(o.shop)
+        ELSE 'fee_unresolved:' || input.order_id END,
+      COALESCE(date(o.order_date), ''),
+      LOWER(input.platform), input.shop, 1, datetime('now', '+7 hours')
+    FROM (SELECT ? AS order_id, ? AS platform, ? AS shop) AS input
+    LEFT JOIN orders_v2 o ON o.order_id = input.order_id
+    LEFT JOIN order_fee_details f ON f.order_id = input.order_id
+    WHERE (o.order_id IS NULL OR (o.platform = input.platform AND o.shop = input.shop))
+      AND (f.order_id IS NULL
+        OR (f.platform IS input.platform AND f.shop IS input.shop AND (${comparison})))
     ON CONFLICT(scope_key) DO UPDATE SET
       generation = marketplace_order_finance_snapshot_dirty.generation + 1,
       updated_at = datetime('now', '+7 hours')
-  `).bind(orderId, platform, shop, platform, shop, ...values)
+  `).bind(orderId, platform, shop, ...values)
 }
 
+// 'fee_unresolved:<order_id>' has no trustworthy date. It must keep every
+// matching shop's Finance range stale until a dated, same-owner orders_v2 row
+// has been incorporated by a full analytics rebuild. Never guess a date from
+// sync/parse time.
 export async function readFinanceFeePendingForRebuild(env, rawOptions = {}) {
   await ensureOrderFinanceCoreTables(env)
   const options = parseOrderFinanceOptions(rawOptions)
@@ -569,8 +581,46 @@ export async function readFinanceFeePendingForRebuild(env, rawOptions = {}) {
     ${filter.where} AND d.scope_key LIKE 'fee_pending:%'
     LIMIT ?
   `).bind(...filter.params, cap + 1).all()
-  if ((rows.results || []).length > cap) throw new Error('FINANCE_FEE_PENDING_SCOPE_CAP_EXCEEDED')
-  return (rows.results || []).map(row => ({ key: row.scope_key, generation: Number(row.generation) }))
+  const pending = rows.results || []
+  if (pending.length > cap) throw new Error('FINANCE_FEE_PENDING_SCOPE_CAP_EXCEEDED')
+
+  // Resolve previously undated fees ONLY after the owning order has a real
+  // date. Look up the unresolved key by its order-id suffix through indexed
+  // fee/order PK joins; never scan all orders or arbitrarily assign a day.
+  const conds = [
+    "d.snapshot_date = ''",
+    "d.scope_key LIKE 'fee_unresolved:%'",
+    'd.platform = LOWER(f.platform)',
+    'd.shop = f.shop',
+    'o.platform = f.platform',
+    'o.shop = f.shop',
+    'date(o.order_date) >= ?',
+    'date(o.order_date) <= ?'
+  ]
+  const params = [options.from, options.to]
+  if (options.platform) {
+    conds.push('d.platform = ?')
+    params.push(options.platform)
+  }
+  const shops = Array.isArray(options.shops) && options.shops.length
+    ? options.shops.map(cleanText).filter(Boolean)
+    : (options.shop ? [cleanText(options.shop)] : [])
+  if (shops.length) {
+    conds.push(`d.shop IN (${shops.map(() => '?').join(',')})`)
+    params.push(...shops)
+  }
+  const unresolved = await env.DB.prepare(`
+    SELECT d.scope_key, d.generation
+    FROM marketplace_order_finance_snapshot_dirty d
+    JOIN order_fee_details f ON f.order_id = substr(d.scope_key, 16)
+    JOIN orders_v2 o ON o.order_id = f.order_id
+    WHERE ${conds.join(' AND ')}
+    LIMIT ?
+  `).bind(...params, cap - pending.length + 1).all()
+  if ((unresolved.results || []).length > cap - pending.length)
+    throw new Error('FINANCE_FEE_PENDING_SCOPE_CAP_EXCEEDED')
+  return [...pending, ...(unresolved.results || [])]
+    .map(row => ({ key: row.scope_key, generation: Number(row.generation) }))
 }
 
 export async function clearFinanceFeePendingAfterRebuild(env, observed = []) {
@@ -579,7 +629,16 @@ export async function clearFinanceFeePendingAfterRebuild(env, observed = []) {
   for (let i = 0; i < observed.length; i += 50) {
     const result = await env.DB.batch(observed.slice(i, i + 50).map(row => env.DB.prepare(`
       DELETE FROM marketplace_order_finance_snapshot_dirty
-      WHERE scope_key = ? AND generation = ? AND scope_key LIKE 'fee_pending:%'
+      WHERE scope_key = ? AND generation = ?
+        AND (scope_key LIKE 'fee_pending:%'
+          OR (scope_key LIKE 'fee_unresolved:%'
+            AND EXISTS (
+              SELECT 1 FROM order_fee_details f
+              JOIN orders_v2 o ON o.order_id = f.order_id
+              WHERE f.order_id = substr(marketplace_order_finance_snapshot_dirty.scope_key, 16)
+                AND o.platform = f.platform AND o.shop = f.shop
+                AND date(o.order_date) IS NOT NULL
+            )))
     `).bind(row.key, row.generation)))
     for (const item of result || []) cleared += Number(item?.meta?.changes ?? item?.changes ?? 0) || 0
   }

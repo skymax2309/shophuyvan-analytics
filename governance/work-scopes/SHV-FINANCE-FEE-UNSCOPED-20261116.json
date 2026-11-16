@@ -1,0 +1,16 @@
+{
+  "schema": "shv-ci-work-scope/v1",
+  "id": "SHV-FINANCE-FEE-UNSCOPED-20261116",
+  "repo": "analytics",
+  "owner": "GPT-6 owner-authorized Finance follow-on, separate from closed fee pending writers",
+  "baseCommit": "10b08d24fecfebe1889f9a95bcfa7242a69a92b5",
+  "paths": [
+    "apps/worker-api/src/core/orders/finance-core.js",
+    "scripts/test-finance-fee-unscoped.mjs",
+    "scripts/test-finance-fee-unscoped-worker.mjs",
+    "scripts/test-finance-fee-unscoped-e2e.mjs",
+    "governance/work-scopes/SHV-FINANCE-FEE-UNSCOPED-20261116.json"
+  ],
+  "purpose": "Finance fee-first orphan receipts: mark unresolved D1 fee input without guessing order date; conservative Finance health; bounded CAS ACK after valid dated orders_v2 reconciliation, with actual local Worker+D1 proof.",
+  "limits": "LOCAL_ONLY, no production D1/R2, no deploy/live marketplace, no historical orphan backfill or completed Seller Center refactor."
+}
