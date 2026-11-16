@@ -1,7 +1,9 @@
 import assert from 'node:assert/strict'
 import { areOrderItemsChanged, isMoneyChanged, isOrderRowChanged } from '../apps/worker-api/src/routes/orders/status-only-import.js'
 
-console.log('Testing D1 Write Deduplication & Change Detection...')
+const report = value => process.stdout.write(`${String(value)}\n`)
+
+report('Testing D1 Write Deduplication & Change Detection...')
 
 // ── 1. Unit Tests for isOrderRowChanged ─────────────────────────────
 const baseExisting = {
@@ -210,7 +212,7 @@ assert.equal(
   'tax_flat change must be marked changed'
 )
 
-console.log('Unit tests for isOrderRowChanged: PASS')
+report('Unit tests for isOrderRowChanged: PASS')
 
 // ── 1.B Unit Tests for isMoneyChanged & Presence Semantics ─────────
 assert.equal(isMoneyChanged(100, 100), false, 'Identical money must not be changed')
@@ -221,7 +223,7 @@ assert.equal(isMoneyChanged(null, null), false, 'Both null must not be changed')
 assert.equal(isMoneyChanged(null, 0), true, 'Null to 0 must be marked changed')
 assert.equal(isMoneyChanged(0, null), true, '0 to null must be marked changed')
 assert.equal(isMoneyChanged(undefined, 5000), true, 'Missing to value must be marked changed')
-console.log('Unit tests for isMoneyChanged: PASS')
+report('Unit tests for isMoneyChanged: PASS')
 
 // ── 1.C Unit Tests for areOrderItemsChanged ─────────────────────────
 const sampleItem = {
@@ -244,7 +246,7 @@ assert.equal(areOrderItemsChanged([sampleItem], [{ ...sampleItem, cost_invoice: 
 assert.equal(areOrderItemsChanged([sampleItem], [{ ...sampleItem, variation_name: 'Trang' }]), true, 'Variation change must return true')
 assert.equal(areOrderItemsChanged([sampleItem], [sampleItem, { ...sampleItem, sku: 'SKU-02' }]), true, 'Item addition must return true')
 assert.equal(areOrderItemsChanged([sampleItem, { ...sampleItem, sku: 'SKU-02' }], [sampleItem]), true, 'Item removal must return true')
-console.log('Unit tests for areOrderItemsChanged: PASS')
+report('Unit tests for areOrderItemsChanged: PASS')
 
 // ── 2. Mock DB Test for importOrdersV2 Write Deduplication ─────────
 import { importOrdersV2 } from '../apps/worker-api/src/routes/orders/import-orders-v2.js'
@@ -396,7 +398,10 @@ function makeInstrumentedDb() {
             writes.ordersBatchStatements += 1
           }
         }
-        return []
+        // D1.batch returns one success/meta result per statement. The
+        // production importer validates this to fail closed on owner races.
+        // A stale [] fake masked genuine new-order writes as conflicts.
+        return stmts.map(() => ({ success: true, meta: { changes: 1 } }))
       }
     }
   }
@@ -451,7 +456,7 @@ const cors = { 'Access-Control-Allow-Origin': '*' }
   assert.equal(writes.ordersBatchStatements, 0, 'D1 batch writes to orders_v2 must be 0 for unchanged order')
   assert.equal(writes.orderItemsInitialDeletes, 0, 'D1 order_items DELETE writes must be 0 for unchanged order')
   assert.equal(writes.orderItemsDedupeDeletes, 0, 'D1 order_items dedupe writes must be 0 for unchanged order')
-  console.log('Test 2.1 (Unchanged re-import -> 0 D1 writes): PASS')
+  report('Test 2.1 (Unchanged re-import -> 0 D1 writes): PASS')
 }
 
 // 2.2 Importing NEW order -> writes executed
@@ -491,7 +496,7 @@ const cors = { 'Access-Control-Allow-Origin': '*' }
   assert.equal(data.imported_orders, 1)
   assert.equal(writes.ordersBatchStatements, 1, 'Brand new order must write to orders_v2')
   assert.equal(writes.orderItemsInitialDeletes, 1, 'Brand new order must write items')
-  console.log('Test 2.2 (New order -> 1 D1 write executed): PASS')
+  report('Test 2.2 (New order -> 1 D1 write executed): PASS')
 }
 
 // 2.3 Mixed batch: 1 unchanged + 1 changed -> exactly 1 write to orders_v2
@@ -546,7 +551,7 @@ const cors = { 'Access-Control-Allow-Origin': '*' }
   assert.equal(data.imported_orders, 2)
   assert.equal(writes.ordersBatchStatements, 1, 'Only the changed order must write to orders_v2')
   assert.equal(writes.orderItemsInitialDeletes, 1, 'Only items of the changed order must be rewritten')
-  console.log('Test 2.3 (Mixed batch -> only changed order written): PASS')
+  report('Test 2.3 (Mixed batch -> only changed order written): PASS')
 }
 
 // 2.4 Order header UNCHANGED, but items CHANGED -> must update order_items!
@@ -591,7 +596,7 @@ const cors = { 'Access-Control-Allow-Origin': '*' }
 
   assert.equal(data.imported_orders, 1)
   assert.equal(writes.orderItemsInitialDeletes, 1, 'Items of existing order must be rewritten when items changed!')
-  console.log('Test 2.4 (Header unchanged + item changed -> order_items updated): PASS')
+  report('Test 2.4 (Header unchanged + item changed -> order_items updated): PASS')
 }
 
 // 2.5 Incomplete/empty items array must NOT delete existing items (preserve-old contract)
@@ -631,7 +636,7 @@ const cors = { 'Access-Control-Allow-Origin': '*' }
   assert.equal(data.imported_orders, 1)
   assert.equal(writes.ordersBatchStatements, 0, 'No write to orders_v2 for unchanged order')
   assert.equal(writes.orderItemsInitialDeletes, 0, 'Must NOT delete existing items when payload has empty items!')
-  console.log('Test 2.5 (Empty items payload -> preserve existing items, 0 deletes): PASS')
+  report('Test 2.5 (Empty items payload -> preserve existing items, 0 deletes): PASS')
 }
 
 // ── 3. Timezone / Cooldown Math Verification ────────────────────────
@@ -662,9 +667,9 @@ const cors = { 'Access-Control-Allow-Origin': '*' }
   const at61m = new Date('2026-10-22T11:01:00Z')
   assert.equal(isStatusSyncCooldownExpired(storedSyncAt, at61m), true, 'Cooldown must expire at 61 minutes (1 hour elapsed)')
 
-  console.log('Test 3 (Timezone & 1-hour cooldown exactness): PASS')
+  report('Test 3 (Timezone & 1-hour cooldown exactness): PASS')
 }
 
-console.log('\n========================================')
-console.log('ALL D1 WRITE DEDUPLICATION TESTS PASSED!')
-console.log('========================================')
+report('\n========================================')
+report('ALL D1 WRITE DEDUPLICATION TESTS PASSED!')
+report('========================================')

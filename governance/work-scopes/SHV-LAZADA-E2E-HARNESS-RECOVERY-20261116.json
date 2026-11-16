@@ -1,0 +1,20 @@
+{
+  "schema": "shv-ci-work-scope/v1",
+  "id": "SHV-LAZADA-E2E-HARNESS-RECOVERY-20261116",
+  "repo": "analytics",
+  "owner": "GPT-6 Controller",
+  "baseCommit": "c2241cae003efd4333bcc7d5ef80b5f4d79daff0",
+  "paths": [
+    "scripts/test-lazada-realtime-e2e.mjs",
+    "scripts/test-d1-import-write-dedupe.mjs",
+    "scripts/fixtures/lazada/lazada-mock-vendor.mjs",
+    "scripts/fixtures/lazada/lazada-entry.mjs",
+    "scripts/fixtures/lazada/wrangler.lazada-local-test.toml",
+    "scripts/fixtures/lazada/fixture-base-r01.sql",
+    "scripts/fixtures/lazada/fixture-additions.sql",
+    "scripts/fixtures/lazada/fixture-lazada-additions.sql",
+    "governance/work-scopes/SHV-LAZADA-E2E-HARNESS-RECOVERY-20261116.json"
+  ],
+  "purpose": "Recover reproducible Lazada 36-case LOCAL real Worker + D1 HTTP E2E from committed Git with six synthetic local fixture files; run-scoped test artifact lifecycle and pinned offline cached workerd 1.20261114.1; update stale D1.batch test mock to return actual success/meta.changes, no production changes.",
+  "limits": "Read/modify only explicit test harness paths. No production deploy, no LIVE marketplace requests, no production D1/R2, no external unreviewed package installs, no changes to shared D:\\rule, no WIP of parallel agents. Historic Muse E2E evidence is immutable. Official Lazada signature verification contract remains HOLD."
+}

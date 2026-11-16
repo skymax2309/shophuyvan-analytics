@@ -6,9 +6,10 @@
 // production D1/R2, no real secrets, no product source change.
 //
 // Ports: Worker 18982, mock vendor 18983, quota worker 18984.
-// Run from harness-lazada/ (this file's own directory): the entry, config,
-// fixtures and mock are resolved relative to it. The identical file is also
-// committed as analytics/scripts/test-lazada-realtime-e2e.mjs.
+// Reproducible from committed Git: node scripts/test-lazada-realtime-e2e.mjs.
+// Test-only config, mock and synthetic SQL fixtures are under scripts/fixtures/lazada.
+// Official lifecycle puts temporary workerd/D1/logs in output/test-tmp/<run>,
+// with a run-scoped JSON evidence summary retained after cleanup.
 //
 // Webhook verification here uses ONLY the TEST_ONLY fixture contract
 // (LAZADA_WEBHOOK_TEST_FIXTURE_KEY, domain LAZADA-FIXTURE-V1). A fixture
@@ -25,12 +26,15 @@ import fs from 'node:fs';
 import net from 'node:net';
 import path from 'node:path';
 import process from 'node:process';
-import { fileURLToPath } from 'node:url';
-import { createLazadaMockVendor } from './lazada-mock-vendor.mjs';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+import { createLazadaMockVendor } from './fixtures/lazada/lazada-mock-vendor.mjs';
 
-const HARNESS = path.dirname(fileURLToPath(import.meta.url));
-const ROOT = path.dirname(HARNESS);
-const RUNID = 'E:\\ShopHuyVan\\output\\test-tmp\\SHV-LAZTIK-LAZADA-20261116T1200Z';
+const SCRIPT_DIR = path.dirname(fileURLToPath(import.meta.url));
+const ANALYTICS_ROOT = path.resolve(SCRIPT_DIR, '..');
+const PROJECT_ROOT = path.resolve(ANALYTICS_ROOT, '..');
+const HARNESS = path.join(SCRIPT_DIR, 'fixtures', 'lazada');
+const RUN_TAG = 'SHV-LAZADA-E2E-REPLAY-' + Date.now() + '-' + process.pid;
+const RUNID = path.join(PROJECT_ROOT, 'output', 'test-tmp', RUN_TAG);
 const PERSIST = path.join(RUNID, 'persist');
 const QUOTA_PERSIST = path.join(RUNID, 'quota-persist');
 const CONFIG = path.join(HARNESS, 'wrangler.lazada-local-test.toml');
@@ -38,22 +42,24 @@ const ENTRY = path.join(HARNESS, 'lazada-entry.mjs');
 const FIXTURE_BASE = path.join(HARNESS, 'fixture-base-r01.sql');
 const FIXTURE_ADD = path.join(HARNESS, 'fixture-additions.sql');
 const FIXTURE_LAZADA = path.join(HARNESS, 'fixture-lazada-additions.sql');
-const RESULTS = path.join(ROOT, 'LAZADA_REALTIME_E2E_RUN_20261116.json');
+const RESULTS = path.join(PROJECT_ROOT, 'output', 'evidence', 'engineering-governance',
+  'SHV_LAZADA_E2E_REPLAY_' + RUN_TAG + '.json');
 const RUN_LOG = path.join(RUNID, 'run-lazada-realtime-e2e.log');
 const DEV_LOG = path.join(RUNID, 'dev-lazada-realtime.log');
 const QUOTA_DEV_LOG = path.join(RUNID, 'dev-lazada-quota.log');
-const ISOLATED_WORKERD = path.join(RUNID, 'workerd-pkg', 'node_modules', '@cloudflare', 'workerd-windows-64', 'bin', 'workerd.exe');
-
+const WORKERD_PACKAGE = '@cloudflare/workerd-windows-64@1.20261114.1';
+const WORKERD_EXPECTED_SHA256 = '889531D977D736BA4D263BEA87B972EA41CEDF9DE350A77469D11A9D771E11BD';
+const WORKERD_PREFIX = path.join(RUNID, 'workerd-pkg');
+const ISOLATED_WORKERD = path.join(WORKERD_PREFIX, 'node_modules', '@cloudflare',
+  'workerd-windows-64', 'bin', 'workerd.exe');
+const TEST_LIFECYCLE = path.join(PROJECT_ROOT, 'tools', 'SHV_TEST_ARTIFACT_LIFECYCLE.ps1');
 const WORKER_PORT = 18982;
 const MOCK_PORT = 18983;
 const QUOTA_PORT = 18984;
 const WORKER = `http://127.0.0.1:${WORKER_PORT}`;
 const QUOTA_WORKER = `http://127.0.0.1:${QUOTA_PORT}`;
-const WRANGLER_CANDIDATES = [
-  'C:\\Users\\Admin\\AppData\\Roaming\\npm\\wrangler.cmd',
-  'wrangler',
-];
-const WRANGLER = WRANGLER_CANDIDATES.find((p) => p === 'wrangler' || fs.existsSync(p)) || 'wrangler';
+// Wrangler must be on PATH; never hardcode a Windows user profile.
+const WRANGLER = 'wrangler';
 
 // TEST_ONLY fake secrets (never real values; the worker env gets these via --var).
 const RUNNER_TOKEN = 'LAZADA_E2E_FAKE_RUNNER_TOKEN';
@@ -163,10 +169,11 @@ function isolatedWorkerdPids() {
 // ---- FIXED TEARDOWN (R03/R04 v3.2): poll until the port is closed AND the
 // dev pid tree is gone. Fail closed on enumeration error/shape. ----
 async function teardownVerified(dev, port) {
-  try { dev.kill('SIGTERM'); } catch {}
-  log('TEARDOWN_SIGTERM dev_pid=' + dev.pid);
+  // Kill the owned launcher tree FIRST: signaling the shell parent alone
+  // can orphan Wrangler's Node children (and leave local SQLite locked).
   taskkillPid(dev.pid);
-  log('TEARDOWN_TASKKILL dev_pid=' + dev.pid);
+  log('TEARDOWN_TASKKILL_TREE dev_pid=' + dev.pid);
+  try { dev.kill('SIGTERM'); } catch {}
   let listener = findListenerPid(port);
   if (listener) {
     log('TEARDOWN_KILL_LISTENER pid=' + listener);
@@ -208,20 +215,53 @@ async function pollFor(label, fn, timeoutMs = 90000, intervalMs = 3000) {
 
 // ---- D1 snapshots (row counts; the write evidence) ----
 async function snapshotCounts(persist = PERSIST) {
-  const q = async (sql, label, binding = 'DB') => d1Count(sql, label, binding, persist);
+  // One D1 CLI invocation per database instead of 12 separate invocations.
+  // Each scalar subquery preserves the previous exact per-table COUNT
+  // semantics and keeps LOG_DB strictly separate from DB. This prevents
+  // test-induced SQLite contention while a live workerd holds the DB.
+  const mainSql = `SELECT
+    (SELECT COUNT(*) FROM orders_v2 WHERE platform='lazada') AS orders_lazada,
+    (SELECT COUNT(*) FROM orders_v2 WHERE platform='lazada' AND shop='shop-gamma') AS orders_gamma,
+    (SELECT COUNT(*) FROM orders_v2 WHERE platform='lazada' AND shop='shop-delta') AS orders_delta,
+    (SELECT COUNT(*) FROM order_items WHERE order_id IN (SELECT order_id FROM orders_v2 WHERE platform='lazada')) AS items_lazada,
+    (SELECT COUNT(*) FROM order_fee_details WHERE platform='lazada') AS fees_lazada,
+    (SELECT COUNT(*) FROM marketplace_push_sync_queue WHERE platform='lazada') AS queue,
+    (SELECT COUNT(*) FROM marketplace_push_sync_queue WHERE platform='lazada' AND shop='shop-gamma') AS queue_gamma,
+    (SELECT COUNT(*) FROM marketplace_push_sync_queue WHERE platform='lazada' AND shop='shop-delta') AS queue_delta,
+    (SELECT watermark_epoch FROM marketplace_sync_watermarks
+       WHERE platform='lazada' AND shop_key='2001' AND flow='orders' LIMIT 1) AS watermark_gamma`;
+  const eventSql = `SELECT
+    (SELECT COUNT(*) FROM marketplace_webhook_events WHERE platform='lazada') AS events,
+    (SELECT COUNT(*) FROM marketplace_webhook_events WHERE platform='lazada' AND status='quarantined') AS events_quarantined,
+    (SELECT COUNT(*) FROM marketplace_webhook_events WHERE platform='lazada' AND status='ok') AS events_ok`;
+  const main = await d1Json(mainSql, 'snap-batched-main', 'DB', persist);
+  // The separate quota-only D1 fixture does not provision LOG_DB at all;
+  // retain the prior optional -1 counters there, while strictly requiring
+  // the real webhook LOG_DB on the primary Worker run.
+  const events = persist === PERSIST
+    ? await d1Json(eventSql, 'snap-batched-events', 'LOG_DB', persist)
+    : { cliOk: true, rows: [{ events: -1, events_quarantined: -1, events_ok: -1 }] };
+  if (!main.cliOk || !events.cliOk) {
+    log('SNAPSHOT_BATCH_FAILURE main=' + String(main.stderr || '').slice(-300) +
+      ' events=' + String(events.stderr || '').slice(-300));
+    throw new Error('SNAPSHOT_LOCAL_D1_READ_FAILED');
+  }
+  const mainRow = main.rows?.[0] || {};
+  const eventRow = events.rows?.[0] || {};
+  const numeric = (row, key) => row[key] === null || row[key] === undefined ? -1 : Number(row[key]);
   return {
-    orders_lazada: await q(`SELECT COUNT(*) AS n FROM orders_v2 WHERE platform='lazada'`, 'snap-orders-lazada'),
-    orders_gamma: await q(`SELECT COUNT(*) AS n FROM orders_v2 WHERE platform='lazada' AND shop='shop-gamma'`, 'snap-orders-gamma'),
-    orders_delta: await q(`SELECT COUNT(*) AS n FROM orders_v2 WHERE platform='lazada' AND shop='shop-delta'`, 'snap-orders-delta'),
-    items_lazada: await q(`SELECT COUNT(*) AS n FROM order_items WHERE order_id IN (SELECT order_id FROM orders_v2 WHERE platform='lazada')`, 'snap-items-lazada'),
-    fees_lazada: await q(`SELECT COUNT(*) AS n FROM order_fee_details WHERE platform='lazada'`, 'snap-fees-lazada'),
-    queue: await q(`SELECT COUNT(*) AS n FROM marketplace_push_sync_queue WHERE platform='lazada'`, 'snap-queue'),
-    queue_gamma: await q(`SELECT COUNT(*) AS n FROM marketplace_push_sync_queue WHERE platform='lazada' AND shop='shop-gamma'`, 'snap-queue-gamma'),
-    queue_delta: await q(`SELECT COUNT(*) AS n FROM marketplace_push_sync_queue WHERE platform='lazada' AND shop='shop-delta'`, 'snap-queue-delta'),
-    events: await q(`SELECT COUNT(*) AS n FROM marketplace_webhook_events WHERE platform='lazada'`, 'snap-events', 'LOG_DB'),
-    events_quarantined: await q(`SELECT COUNT(*) AS n FROM marketplace_webhook_events WHERE platform='lazada' AND status='quarantined'`, 'snap-events-q', 'LOG_DB'),
-    events_ok: await q(`SELECT COUNT(*) AS n FROM marketplace_webhook_events WHERE platform='lazada' AND status='ok'`, 'snap-events-ok', 'LOG_DB'),
-    watermark_gamma: await q(`SELECT watermark_epoch AS n FROM marketplace_sync_watermarks WHERE platform='lazada' AND shop_key='2001' AND flow='orders'`, 'snap-wm-gamma'),
+    orders_lazada: numeric(mainRow, 'orders_lazada'),
+    orders_gamma: numeric(mainRow, 'orders_gamma'),
+    orders_delta: numeric(mainRow, 'orders_delta'),
+    items_lazada: numeric(mainRow, 'items_lazada'),
+    fees_lazada: numeric(mainRow, 'fees_lazada'),
+    queue: numeric(mainRow, 'queue'),
+    queue_gamma: numeric(mainRow, 'queue_gamma'),
+    queue_delta: numeric(mainRow, 'queue_delta'),
+    events: numeric(eventRow, 'events'),
+    events_quarantined: numeric(eventRow, 'events_quarantined'),
+    events_ok: numeric(eventRow, 'events_ok'),
+    watermark_gamma: numeric(mainRow, 'watermark_gamma'),
   };
 }
 function deltaCounts(before, after) {
@@ -392,7 +432,7 @@ function loadFixtureFile(file, label, persist = PERSIST) {
     const one = d1(stmt, label + '-stmt', 'DB', persist);
     if (one.status !== 0) {
       log('FIXTURE_STMT_FAILED ' + label + ' STDOUT=' + (one.stdout || '').slice(-500) + ' STDERR=' + (one.stderr || '').slice(-500) + ' STMT=' + stmt.slice(0, 160));
-      process.exit(1);
+      throw new Error('FIXTURE_STMT_FAILED');
     }
   }
   log('FIXTURE_OK ' + label + ' stmts=' + stmts.length);
@@ -400,23 +440,23 @@ function loadFixtureFile(file, label, persist = PERSIST) {
 }
 
 async function main() {
-  if (!fs.existsSync(ISOLATED_WORKERD)) { log('ISOLATED_WORKERD_MISSING ' + ISOLATED_WORKERD); process.exit(1); }
+  if (!fs.existsSync(ISOLATED_WORKERD)) { log('ISOLATED_WORKERD_MISSING ' + ISOLATED_WORKERD); throw new Error('ISOLATED_WORKERD_MISSING'); }
   process.env.MINIFLARE_WORKERD_PATH = ISOLATED_WORKERD;
   if (fs.existsSync(PERSIST) || fs.existsSync(QUOTA_PERSIST) || fs.existsSync(RESULTS)) {
     log('PERSIST_OR_REPORT_EXISTS');
-    process.exit(1);
+    throw new Error('PERSIST_OR_REPORT_EXISTS');
   }
   const configText = fs.readFileSync(CONFIG, 'utf8');
   if (configText.includes('account_id') || configText.includes('43063e62')) {
     log('CONFIG_NOT_LOCAL_ONLY');
-    process.exit(1);
+    throw new Error('CONFIG_NOT_LOCAL_ONLY');
   }
   if (!configText.includes('main = "./lazada-entry.mjs"')) {
     log('CONFIG_MAIN_NOT_WRAPPER');
-    process.exit(1);
+    throw new Error('CONFIG_MAIN_NOT_WRAPPER');
   }
   for (const f of [ENTRY, FIXTURE_BASE, FIXTURE_ADD, FIXTURE_LAZADA]) {
-    if (!fs.existsSync(f)) { log('HARNESS_FILE_MISSING ' + f); process.exit(1); }
+    if (!fs.existsSync(f)) { log('HARNESS_FILE_MISSING ' + f); throw new Error('HARNESS_FILE_MISSING'); }
   }
   check('setup-isolated-workerd', true, { path: ISOLATED_WORKERD });
   log('RUNNER_START workerd=' + ISOLATED_WORKERD);
@@ -427,7 +467,7 @@ async function main() {
   loadFixtureFile(FIXTURE_LAZADA, 'fixture-lazada');
   const evDdl = "CREATE TABLE IF NOT EXISTS marketplace_webhook_events ( id INTEGER PRIMARY KEY AUTOINCREMENT, platform TEXT NOT NULL, shop TEXT DEFAULT '', shop_id TEXT DEFAULT '', event_code TEXT DEFAULT '', event_group TEXT DEFAULT '', action_taken TEXT DEFAULT '', entity_id TEXT DEFAULT '', order_id TEXT DEFAULT '', status TEXT DEFAULT '', verified INTEGER DEFAULT 0, received_mode TEXT DEFAULT 'push', message TEXT DEFAULT '', payload TEXT DEFAULT '', processed_at TEXT DEFAULT (datetime('now', '+7 hours')) )";
   const ev = d1(evDdl, 'fixture-logdb-events', 'LOG_DB');
-  if (ev.status !== 0) { log('FIXTURE_LOGDB_FAILED STDOUT=' + (ev.stdout || '').slice(-500) + ' STDERR=' + (ev.stderr || '').slice(-500)); process.exit(1); }
+  if (ev.status !== 0) { log('FIXTURE_LOGDB_FAILED STDOUT=' + (ev.stdout || '').slice(-500) + ' STDERR=' + (ev.stderr || '').slice(-500)); throw new Error('FIXTURE_LOGDB_FAILED'); }
   log('FIXTURE_OK fixture-logdb-events stmts=1');
   const wmSeed = await d1Json(`SELECT watermark_epoch AS n FROM marketplace_sync_watermarks WHERE platform='lazada' AND shop_key='2001' AND flow='orders'`, 'seed-wm-check');
   check('setup-watermark-seed', wmSeed.cliOk && Number(wmSeed.rows?.[0]?.n) === WATERMARK_SEED_EPOCH, { epoch: wmSeed.rows?.[0]?.n, expected: WATERMARK_SEED_EPOCH });
@@ -437,7 +477,7 @@ async function main() {
   ADMIN.auth = { Authorization: 'Bearer ' + ADMIN.token };
   const adminHashB64 = Buffer.from(crypto.createHash('sha256').update(ADMIN.token).digest()).toString('base64url');
   const s1 = d1(`INSERT INTO app_sessions (token_hash, user_id, expires_at) VALUES ('${adminHashB64}', 'r01-manager', '2035-12-31 23:59:59')`, 'seed-admin-session');
-  if (s1.status !== 0) { log('SESSION_SEED_FAILED'); process.exit(1); }
+  if (s1.status !== 0) { log('SESSION_SEED_FAILED'); throw new Error('SESSION_SEED_FAILED'); }
   log('SESSION_SEEDED admin');
 
   // ---- Mock vendor + dev server ----
@@ -557,22 +597,29 @@ async function main() {
         delta_row_before: deltaBefore, delta_row_after: deltaAfter, gamma_rows_for_delta_order: gammaRowsForDeltaOrder,
         expected: { queue_shop: 'shop-gamma', queue_verified: 1, delta_row: 'unchanged', gamma_rows: 0 },
       });
-      // C2c (OBSERVATION): mixed seller ids — body 2001 + data.seller_id 2002.
-      // The verifier's check is `some` (ANY id matching the resolved shop
-      // passes). Expected per current code: verified for gamma, sync stays
-      // gamma-scoped, no delta write. Tightening to ALL-ids-match is an open
-      // item for GPT-6 (see evidence), not a silent pass.
+      // C2c: a signed fixture containing sellers for TWO shops must be
+      // quarantined by the verifier, not accepted merely because one matches.
+      // This regression reflects GPT-6 security hardening commit 560a963c.
+      const beforeC = await snapshotCounts();
+      const evMaxC = await maxEventId();
       const tsC = Date.now();
       const bodyC = webhookBodyText({ sellerId: '2001', orderId: 'LZ-DUP-1', timestamp: tsC, extraData: { seller_id: '2002' } });
       const rC = await postWebhook(WORKER, bodyC, fixtureSignature(bodyC));
-      const evC = await pollEvent({ orderId: 'LZ-DUP-1', status: 'ok' });
+      const evC = await pollEvent({ orderId: 'LZ-DUP-1', status: 'quarantined', afterId: evMaxC });
+      const payloadC = evC ? safeJson(await eventPayloadD1(evC.id)) : {};
+      const afterC = await snapshotCounts();
       const deltaAfterC = await orderRow('LZ-DELTA-OWNED-1');
-      check('c02c-mixed-seller-ids-observed', rC.status === 200 && !!evC && Number(evC.verified) === 1 && JSON.stringify(deltaAfter) === JSON.stringify(deltaAfterC), {
+      check('c02c-mixed-seller-ids-quarantined', rC.status === 200 && !!evC &&
+        Number(evC.verified) === 0 && String(payloadC?.reason || '') === 'shop_mismatch' &&
+        afterC.queue === beforeC.queue && afterC.orders_lazada === beforeC.orders_lazada &&
+        afterC.events_quarantined === beforeC.events_quarantined + 1 &&
+        JSON.stringify(deltaAfter) === JSON.stringify(deltaAfterC), {
         request: { method: 'POST', path: '/api/webhooks/lazada', body_seller_id: '2001', data_seller_id: '2002' },
         response: { status: rC.status, text: rC.text.slice(0, 120) },
-        event: evC ? { id: evC.id, status: evC.status, verified: evC.verified, shop: evC.shop } : null,
-        observation: 'verifier accepts when ANY seller id matches the resolved shop (some-match); cross-shop write is prevented by shop-scoped sync, not by the verifier. Open item: tighten to ALL-ids-match.',
-        expected: { verified_for: 'shop-gamma', delta_row: 'unchanged' },
+        event: evC ? { id: evC.id, status: evC.status, verified: evC.verified, shop: evC.shop, reason: payloadC?.reason } : null,
+        expected: { status: 'quarantined', verified: 0, reason: 'shop_mismatch',
+          queue_delta: 0, orders_delta: 0, quarantined_events_delta: 1, delta_row: 'unchanged' },
+        d1_delta: deltaCounts(beforeC, afterC),
       });
     }
 
@@ -629,12 +676,10 @@ async function main() {
     }
 
     // ================= C3: duplicate no double-write =================
-    // Counts are before/after deltas, not hardcoded totals: C2c already
-    // left one ok event + one queue row for LZ-DUP-1, and C4b added one
-    // more of each. A byte-identical re-delivery must add exactly one
-    // more ok event (the handler records each delivery) and ZERO new
-    // queue rows (same queue_key -> ON CONFLICT dedupe) and ZERO new
-    // order/item rows.
+    // Counts are before/after deltas, not hardcoded totals: C2c now
+    // quarantines the cross-shop event, while C4b adds the first verified
+    // LZ-DUP-1 event and queue entry. Byte-identical replay must add one
+    // transport event but no additional queue, order or item row.
     {
       const before = await snapshotCounts();
       const itemsBefore = await orderItemsCount('LZ-DUP-1');
@@ -900,7 +945,7 @@ async function main() {
       loadFixtureFile(FIXTURE_ADD, 'quota-fixture-add', QUOTA_PERSIST);
       loadFixtureFile(FIXTURE_LAZADA, 'quota-fixture-lazada', QUOTA_PERSIST);
       const qSeed = d1(`INSERT INTO app_sessions (token_hash, user_id, expires_at) VALUES ('${adminHashB64}', 'r01-manager', '2035-12-31 23:59:59')`, 'quota-seed-admin-session', 'DB', QUOTA_PERSIST);
-      if (qSeed.status !== 0) { log('QUOTA_SESSION_SEED_FAILED'); process.exit(1); }
+      if (qSeed.status !== 0) { log('QUOTA_SESSION_SEED_FAILED'); throw new Error('QUOTA_SESSION_SEED_FAILED'); }
       const quotaBaseline = await snapshotCounts(QUOTA_PERSIST);
       const mockBeforeQ = mock.getLog().length;
       const quotaDev = startDev({ port: QUOTA_PORT, persist: QUOTA_PERSIST, devLogPath: QUOTA_DEV_LOG, extraVars: ['--var', 'D1_QUOTA_SIMULATED_LEVEL:EXCEEDED'] });
@@ -976,12 +1021,11 @@ async function main() {
     let cost = null;
     try {
       const schedulerCandidates = [
-        'E:\\ShopHuyVan\\analytics\\apps\\worker-api\\src\\core\\marketplace\\lazada-sync-scheduler.js',
-        path.join(HARNESS, '..', '..', '..', '..', '..', 'analytics', 'apps', 'worker-api', 'src', 'core', 'marketplace', 'lazada-sync-scheduler.js'),
+        path.join(ANALYTICS_ROOT, 'apps', 'worker-api', 'src', 'core', 'marketplace', 'lazada-sync-scheduler.js'),
       ];
       let mod = null;
       for (const cand of schedulerCandidates) {
-        if (fs.existsSync(cand)) { mod = await import('file:///' + cand.replace(/\\/g, '/')); break; }
+        if (fs.existsSync(cand)) { mod = await import(pathToFileURL(cand).href); break; }
       }
       if (mod) {
         const changed = Number(measuredSync?.imported_orders || 0);
@@ -1018,7 +1062,7 @@ async function main() {
   const report = {
     task: 'SHV-LAZADA-REALTIME-20261116',
     round: 'LAZADA-REALTIME-E2E',
-    run_id: 'SHV-LAZTIK-LAZADA-20261116T1200Z',
+    run_id: RUN_TAG,
     status: exitCode === 0 ? 'PASS_LAZADA_REALTIME_E2E_LOCAL' : 'MIXED',
     cases,
     counts: { total: cases.length, pass: cases.filter((c) => c.pass).length, fail: cases.filter((c) => !c.pass).length },
@@ -1033,8 +1077,110 @@ async function main() {
   };
   fs.writeFileSync(RESULTS, JSON.stringify(report, null, 2));
   log('RESULTS_WRITTEN ' + RESULTS + ' ' + report.counts.pass + '/' + report.counts.total);
-  process.exit(process.exitCode || exitCode || 0);
+  process.exitCode = process.exitCode || exitCode || 0;
 }
 
 let mockLogTotal = 0;
-main().catch((e) => { log('RUNNER_FATAL ' + (e?.stack || e?.message || e)); process.exit(1); });
+// Own the entire temporary lifecycle, including a fatal exit before Worker starts.
+// The only surviving artifact is the run-scoped JSON evidence under output/evidence.
+function lifecycle(action) {
+  const result = spawnSync('powershell.exe', [
+    '-NoProfile', '-File', TEST_LIFECYCLE, '-Action', action,
+    ...(action === 'VerifyAll' ? [] : ['-RunId', RUN_TAG])
+  ], { encoding: 'utf8', cwd: PROJECT_ROOT, timeout: 120000 });
+  if (result.status !== 0) {
+    throw new Error('TEST_LIFECYCLE_' + action + '_FAILED: ' +
+      String(result.stderr || result.stdout || result.error || '').slice(-600));
+  }
+}
+// A terminated Wrangler shell can leave descendant Node processes holding
+// Miniflare SQLite handles even after its listener and workerd are gone.
+// Enumerate only processes whose command line contains this UNIQUE run tag,
+// exclude unrelated PIDs, and terminate that exact owned test subtree.
+function stopOwnedOrphanNodes() {
+  const ps = "$tag='" + RUN_TAG + "'; Get-CimInstance Win32_Process | " +
+    "Where-Object { $_.CommandLine -and $_.CommandLine.Contains($tag) -and " +
+    "($_.Name -eq 'node.exe' -or $_.Name -eq 'cmd.exe' -or $_.Name -eq 'workerd.exe') } | " +
+    "Select-Object -ExpandProperty ProcessId | ConvertTo-Json -Compress";
+  const result = spawnSync('powershell.exe', ['-NoProfile', '-Command', ps], {
+    encoding: 'utf8', cwd: PROJECT_ROOT, timeout: 30000
+  });
+  if (result.status !== 0) throw new Error('OWNED_TEST_PROCESS_ENUMERATION_FAILED');
+  const output = String(result.stdout || '').trim();
+  const parsed = output ? JSON.parse(output) : [];
+  const ids = Array.isArray(parsed) ? parsed : [parsed];
+  for (const value of ids) {
+    const id = Number(value);
+    if (Number.isSafeInteger(id) && id > 0 && id !== process.pid) {
+      taskkillPid(id);
+    }
+  }
+}
+function installWorkerdFromOfflineCache() {
+  const result = spawnSync('npm.cmd', [
+    'install', '--offline', '--prefix', WORKERD_PREFIX,
+    '--ignore-scripts', '--no-audit', '--no-fund', WORKERD_PACKAGE
+  ], { encoding: 'utf8', cwd: RUNID, shell: true, timeout: 120000 });
+  if (result.status !== 0 || !fs.existsSync(ISOLATED_WORKERD)) {
+    throw new Error('WORKERD_OFFLINE_CACHE_NOT_READY: ' +
+      String(result.stderr || result.stdout || result.error || '').slice(-600));
+  }
+  if (sha256File(ISOLATED_WORKERD) !== WORKERD_EXPECTED_SHA256) {
+    throw new Error('WORKERD_SHA256_MISMATCH: only pinned 1.20261114.1 is accepted');
+  }
+}
+async function replay() {
+  let created = false;
+  try {
+    lifecycle('Create');
+    created = true;
+    installWorkerdFromOfflineCache();
+    if (await isPortOpen(WORKER_PORT) || await isPortOpen(MOCK_PORT) ||
+        await isPortOpen(QUOTA_PORT)) {
+      throw new Error('E2E_PORT_IN_USE: refusing to kill any other agent process');
+    }
+    await main();
+  } catch (error) {
+    process.exitCode = 1;
+    const message = String(error?.message || error).slice(0, 1200);
+    if (created && fs.existsSync(RUNID)) log('RUNNER_FATAL ' + message);
+    if (!fs.existsSync(RESULTS)) {
+      fs.mkdirSync(path.dirname(RESULTS), { recursive: true });
+      fs.writeFileSync(RESULTS, JSON.stringify({
+        task: 'SHV-LAZADA-E2E-HARNESS-RECOVERY-20261116', run_id: RUN_TAG,
+        status: 'FAIL_LAZADA_E2E_REPLAY_LOCAL', error: message,
+        counts: { total: cases.length, pass: cases.filter(x => x.pass).length,
+          fail: cases.filter(x => !x.pass).length }
+      }, null, 2));
+    }
+  } finally {
+    // Kill only this run's orphaned Wrangler children, never global Node,
+    // Chrome or another agent's Worker. Wait for SQLite file locks to release.
+    let cleaned = false;
+    let cleanupError = null;
+    if (created || fs.existsSync(RUNID)) {
+      for (let attempt = 0; attempt < 6 && !cleaned; attempt += 1) {
+        try {
+          stopOwnedOrphanNodes();
+          pause(attempt === 0 ? 300 : 1500);
+          lifecycle('Cleanup');
+          cleaned = true;
+        } catch (error) {
+          cleanupError = error;
+          pause(1200);
+        }
+      }
+      if (!cleaned) {
+        process.exitCode = 1;
+        process.stderr.write('TEST_CLEANUP_FAILED ' + String(cleanupError?.message || cleanupError) + '\n');
+      }
+    }
+    try { lifecycle('VerifyAll'); } catch (error) {
+      process.exitCode = 1;
+      process.stderr.write(String(error?.message || error) + '\n');
+    }
+    process.stdout.write('LAZADA_E2E_RESULT=' + RESULTS + '\n');
+    process.stdout.write('LAZADA_E2E_EXIT=' + (process.exitCode || 0) + '\n');
+  }
+}
+replay();
