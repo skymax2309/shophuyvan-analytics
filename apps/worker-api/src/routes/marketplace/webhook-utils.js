@@ -13,7 +13,7 @@ function valueAt(value, path) {
   }, value)
 }
 
-function firstTextFrom(body, paths) {
+export function firstTextFrom(body, paths) {
   for (const path of paths) {
     const value = Array.isArray(path) ? valueAt(body, path) : body[path]
     const text = cleanText(value)

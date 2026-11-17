@@ -11,14 +11,20 @@ import {
   queueMarketplacePushSync,
   readShopeePushConfigs,
   subscriptionRowFromCoverage,
+  claimMarketplacePushSyncJob,
+  isVerifiedMarketplacePushSyncJob,
+  quarantineUntrustedMarketplacePushSyncJobs,
   takeMarketplacePushSyncJobs,
   webhookCallbackUrl
 } from './push-subscriptions-core.js'
 export {
+  claimMarketplacePushSyncJob,
   classifyMarketplacePush,
   ensureMarketplacePushCoreTables,
+  isVerifiedMarketplacePushSyncJob,
   listMarketplacePushSyncQueue,
   markMarketplacePushSyncQueue,
+  quarantineUntrustedMarketplacePushSyncJobs,
   queueMarketplacePushSync,
   takeMarketplacePushSyncJobs
 }

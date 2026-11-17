@@ -1,0 +1,15 @@
+{
+  "schema": "shv-work-scope/v1",
+  "id": "SHV-R13-HEAD-BUNDLE-EXPORT-PARITY-20261117",
+  "owner": "GPT-6",
+  "baseCommit": "68710bb1280e0da5dd049348f80e448d38ad738f",
+  "paths": [
+    "apps/worker-api/src/core/orders/analytics-shared-core.js",
+    "apps/worker-api/src/core/marketplace/push-core.js",
+    "apps/worker-api/src/core/marketplace/push-subscriptions-core.js",
+    "apps/worker-api/src/routes/marketplace/webhook-utils.js",
+    "scripts/test-r13-head-bundle-export-parity.mjs",
+    "scripts/test-d1-r13-g9-e2e.mjs",
+    "governance/work-scopes/SHV-R13-HEAD-BUNDLE-EXPORT-PARITY-20261117.json"
+  ]
+}

@@ -10,10 +10,45 @@ function num(value) {
   return Number.isFinite(n) ? n : 0
 }
 
-async function ensureColumn(database, table, column, definition) {
+// WP-A (hardening R01): parse a column definition into its type and
+// DEFAULT value, for the compatibility comparison after a raced ALTER.
+function parseColumnDefinition(definition) {
+  const match = cleanText(definition).match(/^(\S+)(?:\s+DEFAULT\s+(.+))?$/i)
+  if (!match) return { type: "", defaultValue: null }
+  return { type: match[1].toUpperCase(), defaultValue: match[2] === undefined ? null : match[2].trim() }
+}
+
+function normalizeDefaultValue(value) {
+  const text = cleanText(value)
+  if (text.length >= 2 && text[0] === "'" && text[text.length - 1] === "'") return text.slice(1, -1).replace(/''/g, "'")
+  return text
+}
+
+async function columnMatchesDefinition(database, table, column, definition) {
   const info = await database.prepare(`PRAGMA table_info(${table})`).all()
-  const exists = (info.results || []).some(row => cleanText(row.name).toLowerCase() === column.toLowerCase())
-  if (!exists) await database.prepare(`ALTER TABLE ${table} ADD COLUMN ${column} ${definition}`).run()
+  const row = (info.results || []).find(candidate => cleanText(candidate.name).toLowerCase() === column.toLowerCase())
+  if (!row) return false
+  const expected = parseColumnDefinition(definition)
+  if (expected.type && cleanText(row.type).toUpperCase() !== expected.type) return false
+  if (expected.defaultValue !== null && normalizeDefaultValue(row.dflt_value) !== normalizeDefaultValue(expected.defaultValue)) return false
+  return true
+}
+
+async function ensureColumn(database, table, column, definition) {
+  if (await columnMatchesDefinition(database, table, column, definition)) return
+  try {
+    await database.prepare(`ALTER TABLE ${table} ADD COLUMN ${column} ${definition}`).run()
+  } catch (error) {
+    // WP-A: PRAGMA -> ALTER is a TOCTOU race across concurrent Workers
+    // isolates. A duplicate-column failure is only safe to absorb when a
+    // fresh PRAGMA proves the expected column actually exists with a
+    // compatible type/default (i.e. a racing initializer already added
+    // it). Any other failure, or a column that exists with a different
+    // type/default, is rethrown - never suppress arbitrary D1 failures.
+    const message = cleanText(error && error.message ? error.message : error)
+    if (/duplicate column/i.test(message) && await columnMatchesDefinition(database, table, column, definition)) return
+    throw error
+  }
 }
 
 function parseJson(value, fallback = {}) {
@@ -34,6 +69,28 @@ function compactHash(value) {
     hash = Math.imul(hash, 16777619)
   }
   return (hash >>> 0).toString(16)
+}
+
+// S1 R03 trust boundary: a queue row is executable ONLY when it carries
+// producer-written verified provenance created in the same trusted Worker
+// request that passed HMAC verification. The fingerprint binds the queue
+// key to the exact stored payload text, so a later payload/action rewrite
+// (including a duplicate-delivery ON CONFLICT) cannot confer trust.
+const MARKETPLACE_PUSH_PROVENANCE_PREFIX = 'shopee_verified:'
+
+function provenanceForQueue(queueKey, payloadText) {
+  return MARKETPLACE_PUSH_PROVENANCE_PREFIX + compactHash(`${cleanText(queueKey)}|${cleanText(payloadText)}`)
+}
+
+export function isVerifiedMarketplacePushSyncJob(job = {}) {
+  if (!job) return false
+  if (num(job.verified) !== 1) return false
+  const provenance = cleanText(job.provenance)
+  if (!provenance || !provenance.startsWith(MARKETPLACE_PUSH_PROVENANCE_PREFIX)) return false
+  const payloadText = typeof job.payload === 'string'
+    ? job.payload
+    : JSON.stringify(job.payload || {})
+  return provenance === provenanceForQueue(job.queue_key, payloadText)
 }
 
 const MARKETPLACE_PUSH_SYNC_ACTIONS = new Set([
@@ -91,6 +148,8 @@ function normalizeQueueRow(row = {}, options = {}) {
     entity_id: cleanText(row.entity_id),
     order_id: cleanText(row.order_id),
     status: cleanText(row.status),
+    verified: num(row.verified),
+    provenance: cleanText(row.provenance),
     priority: num(row.priority),
     attempts: num(row.attempts),
     last_error: cleanText(row.last_error),
@@ -229,6 +288,12 @@ export async function ensureMarketplacePushCoreTables(env) {
     CREATE INDEX IF NOT EXISTS idx_marketplace_webhook_events_core
     ON marketplace_webhook_events(platform, event_group, event_code, processed_at)
   `).run()
+  // D1 quota 2026-10-30 (R05 Track 1, B2): retention lane Q10 filters
+  // marketplace_webhook_events by processed_at alone; the composite index
+  // above has processed_at last and cannot serve a processed_at-only seek.
+  // Same binding as the table (operationsDb: LOG_DB-first). Rollback:
+  // DROP INDEX IF EXISTS idx_marketplace_webhook_events_processed_at.
+  await operationsDb.prepare(`CREATE INDEX IF NOT EXISTS idx_marketplace_webhook_events_processed_at ON marketplace_webhook_events(processed_at)`).run()
 
   await env.DB.prepare(`
     CREATE TABLE IF NOT EXISTS marketplace_push_sync_queue (
@@ -244,6 +309,8 @@ export async function ensureMarketplacePushCoreTables(env) {
       order_id TEXT DEFAULT '',
       payload TEXT DEFAULT '',
       status TEXT DEFAULT 'queued',
+      verified INTEGER DEFAULT 0,
+      provenance TEXT DEFAULT '',
       priority INTEGER DEFAULT 50,
       attempts INTEGER DEFAULT 0,
       last_error TEXT DEFAULT '',
@@ -269,6 +336,15 @@ export async function ensureMarketplacePushCoreTables(env) {
   await ensureColumn(env.DB, 'marketplace_push_sync_queue', 'created_at', "TEXT DEFAULT ''")
   await ensureColumn(env.DB, 'marketplace_push_sync_queue', 'updated_at', "TEXT DEFAULT ''")
   await ensureColumn(env.DB, 'marketplace_push_sync_queue', 'processed_at', "TEXT DEFAULT ''")
+  // S1 hardening R01 (WP-A): verified/provenance are now declared in
+  // the CREATE TABLE DDL above for fresh databases, so concurrent
+  // first-run initializers no longer race on ALTER. Legacy databases
+  // (table created before this change) still receive the columns
+  // through the same additive ensureColumn pattern below (no migration
+  // file): every pre-fix row gets verified=0 / provenance='' and is
+  // therefore untrusted by construction until the sweep quarantines it.
+  await ensureColumn(env.DB, 'marketplace_push_sync_queue', 'verified', "INTEGER DEFAULT 0")
+  await ensureColumn(env.DB, 'marketplace_push_sync_queue', 'provenance', "TEXT DEFAULT ''")
   await env.DB.prepare(`
     CREATE INDEX IF NOT EXISTS idx_marketplace_push_sync_queue_status
     ON marketplace_push_sync_queue(status, priority, run_after, id)
@@ -295,7 +371,15 @@ export async function queueMarketplacePushSync(env, event = {}) {
   const eventCode = cleanText(classified.key || event.event_code || 'unknown_push')
   const eventGroup = cleanText(event.event_group || classified.event_group)
   const action = cleanText(event.action_taken || classified.action_taken)
-  const status = MARKETPLACE_PUSH_SYNC_ACTIONS.has(action) ? 'queued' : 'log_only'
+  // S1 R03: trust is producer-written and explicit. Only an event the
+  // caller attests was HMAC-verified in this same request (event.verified
+  // === true) becomes executable. Anything else with an executable action
+  // is quarantined at birth: it can never be selected, claimed, or
+  // executed, and no later delivery may promote it (see ON CONFLICT).
+  const verifiedProducer = event.verified === true
+  const status = !MARKETPLACE_PUSH_SYNC_ACTIONS.has(action)
+    ? 'log_only'
+    : verifiedProducer ? 'queued' : 'quarantined'
   const priority = pushQueuePriority(action, eventGroup)
   const payloadText = JSON.stringify(event.payload || {})
   const queueKey = cleanText(event.queue_key) || queueKeyForPush({
@@ -304,25 +388,21 @@ export async function queueMarketplacePushSync(env, event = {}) {
     event_code: eventCode,
     payload: event.payload || {}
   })
+  const verifiedFlag = verifiedProducer ? 1 : 0
+  const provenance = verifiedProducer ? provenanceForQueue(queueKey, payloadText) : ''
 
   await env.DB.prepare(`
     INSERT INTO marketplace_push_sync_queue
       (queue_key, platform, shop, shop_id, event_code, event_group, action_taken,
-       entity_id, order_id, payload, status, priority, run_after, created_at, updated_at)
-    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, datetime('now', '+7 hours'), datetime('now', '+7 hours'), datetime('now', '+7 hours'))
+       entity_id, order_id, payload, status, priority, verified, provenance,
+       run_after, created_at, updated_at)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, datetime('now', '+7 hours'), datetime('now', '+7 hours'), datetime('now', '+7 hours'))
     ON CONFLICT(queue_key) DO UPDATE SET
-      shop = excluded.shop,
-      shop_id = excluded.shop_id,
-      event_group = excluded.event_group,
-      action_taken = excluded.action_taken,
-      entity_id = excluded.entity_id,
-      order_id = excluded.order_id,
-      payload = excluded.payload,
       status = CASE
-        WHEN marketplace_push_sync_queue.status IN ('done', 'processing', 'log_only') THEN marketplace_push_sync_queue.status
-        ELSE excluded.status
+        WHEN marketplace_push_sync_queue.status IN ('done', 'processing', 'log_only', 'quarantined') THEN marketplace_push_sync_queue.status
+        WHEN marketplace_push_sync_queue.verified = 0 AND excluded.verified = 1 THEN 'quarantined'
+        ELSE marketplace_push_sync_queue.status
       END,
-      priority = excluded.priority,
       updated_at = datetime('now', '+7 hours')
   `).bind(
     queueKey,
@@ -336,7 +416,9 @@ export async function queueMarketplacePushSync(env, event = {}) {
     cleanText(event.order_id),
     payloadText,
     status,
-    priority
+    priority,
+    verifiedFlag,
+    provenance
   ).run()
 
   const row = await env.DB.prepare(`
@@ -358,6 +440,37 @@ export async function markMarketplacePushSyncQueue(env, queueIdOrKey, update = {
   const resultText = JSON.stringify(update.result || {})
   const lastError = cleanText(update.last_error || update.error || '')
 
+  // S1 R03: terminal/quarantine transitions are one-way. A quarantined
+  // row can never be promoted to done/processing/queued/failed by a later
+  // finish/retry, and a done row can never be resurrected. The 'processing'
+  // transition is only reachable from queued/failed (the atomic claim in
+  // claimMarketplacePushSyncJob enforces this in SQL as well).
+  const current = await env.DB.prepare(`
+    SELECT *
+    FROM marketplace_push_sync_queue
+    WHERE id = ? OR queue_key = ?
+    LIMIT 1
+  `).bind(Number.isFinite(id) ? id : -1, key).first()
+  if (current) {
+    const currentStatus = cleanText(current.status)
+    if (currentStatus === 'quarantined' && status !== 'quarantined') {
+      return normalizeQueueRow(current, { includePayload: true })
+    }
+    if (currentStatus === 'done' && ['processing', 'queued', 'failed'].includes(status)) {
+      return normalizeQueueRow(current, { includePayload: true })
+    }
+    if (status === 'processing' && !['queued', 'failed'].includes(currentStatus)) {
+      return normalizeQueueRow(current, { includePayload: true })
+    }
+  }
+
+  // WP-B (hardening R01): compare-and-swap. The expected current status
+  // (observed by the pre-read above) is part of the atomic UPDATE WHERE,
+  // so a stale mark whose row moved on between the read and the write
+  // affects 0 rows and cannot overwrite the winner. The re-read below
+  // returns the ACTUAL persisted state, so the loser sees the winner's
+  // transition instead of its own.
+  const expectedStatus = current ? cleanText(current.status) : null
   await env.DB.prepare(`
     UPDATE marketplace_push_sync_queue
     SET status = ?,
@@ -366,8 +479,9 @@ export async function markMarketplacePushSyncQueue(env, queueIdOrKey, update = {
         result = ?,
         updated_at = datetime('now', '+7 hours'),
         processed_at = CASE WHEN ? != '' THEN datetime('now', '+7 hours') ELSE processed_at END
-    WHERE id = ? OR queue_key = ?
-  `).bind(status, attemptsIncrement, lastError, resultText, finished, Number.isFinite(id) ? id : -1, key).run()
+    WHERE (id = ? OR queue_key = ?)
+      AND status = ?
+  `).bind(status, attemptsIncrement, lastError, resultText, finished, Number.isFinite(id) ? id : -1, key, expectedStatus).run()
 
   const row = await env.DB.prepare(`
     SELECT *
@@ -436,8 +550,113 @@ export async function listMarketplacePushSyncQueue(env, options = {}) {
   }
 }
 
+// S1 R03: fail-closed sweep. Any row that claims to be executable but
+// carries no producer-written verified provenance is quarantined in
+// place: pre-fix legacy rows (verified defaults to 0, provenance ''),
+// and any row whose fingerprint no longer matches its stored payload.
+// The sweep is idempotent and runs inside every take(), so every consumer
+// shares the same choke point. It never deletes rows and never touches
+// done/log_only/skipped/processing rows.
+export async function quarantineUntrustedMarketplacePushSyncJobs(env) {
+  await ensureMarketplacePushCoreTables(env)
+  const result = await env.DB.prepare(`
+    UPDATE marketplace_push_sync_queue
+    SET status = 'quarantined',
+        last_error = 'legacy_unverified_provenance',
+        updated_at = datetime('now', '+7 hours')
+    WHERE status IN ('queued', 'failed')
+      AND (verified IS NULL OR verified <> 1 OR provenance IS NULL OR provenance = '')
+  `).run()
+  return num(result?.meta?.changes ?? result?.changes ?? 0)
+}
+
+// S1 R03: atomic claim. Exactly one consumer can move a verified row
+// from queued/failed to processing; the D1 UPDATE is the claim, so two
+// concurrent drains cannot double-run the same job. Returns the claimed
+// row, or null when another consumer already claimed it (or the row lost
+// trust between take() and claim()).
+// S1 hardening R01 (WP-C): the claim first validates the CURRENT
+// persisted row's fingerprint (stored queue_key + stored payload), and
+// the atomic UPDATE pins those stored values, so a direct claim can no
+// longer bypass the fingerprint check with a verified=1 flag alone.
+export async function claimMarketplacePushSyncJob(env, job = {}) {
+  await ensureMarketplacePushCoreTables(env)
+  const id = Number(job.id)
+  const key = cleanText(job.queue_key)
+  const idBind = Number.isFinite(id) ? id : -1
+  // WP-C (hardening R01): validate the CURRENT persisted D1 row, never
+  // the job object argument. The fingerprint is recomputed over the
+  // stored queue_key + stored payload text.
+  const current = await env.DB.prepare(`
+    SELECT *
+    FROM marketplace_push_sync_queue
+    WHERE id = ? OR queue_key = ?
+    LIMIT 1
+  `).bind(idBind, key).first()
+  if (!current) return null
+  if (!isVerifiedMarketplacePushSyncJob({ ...current, payload: current.payload })) {
+    // Fail closed: a row whose fingerprint no longer matches its stored
+    // payload (or which never carried producer-written provenance) must
+    // never reach processing and must not increment attempts. Quarantine
+    // in place - the same outcome take() applies to the same condition -
+    // so a later drain cannot execute it either. Only executable states
+    // are touched; done/log_only/skipped/processing rows are left alone.
+    await env.DB.prepare(`
+      UPDATE marketplace_push_sync_queue
+      SET status = 'quarantined',
+          last_error = 'provenance_mismatch',
+          updated_at = datetime('now', '+7 hours')
+      WHERE (id = ? OR queue_key = ?)
+        AND status IN ('queued', 'failed')
+    `).bind(idBind, key).run()
+    return null
+  }
+  // Race-safe claim: the atomic UPDATE additionally pins the exact
+  // stored queue_key, payload and provenance observed above, so a row
+  // rewritten after validation cannot be claimed.
+  const result = await env.DB.prepare(`
+    UPDATE marketplace_push_sync_queue
+    SET status = 'processing',
+        attempts = attempts + 1,
+        updated_at = datetime('now', '+7 hours')
+    WHERE (id = ? OR queue_key = ?)
+      AND status IN ('queued', 'failed')
+      AND verified = 1
+      AND provenance = ?
+      AND payload = ?
+      AND queue_key = ?
+  `).bind(idBind, key, current.provenance, current.payload, current.queue_key).run()
+  const claimed = num(result?.meta?.changes ?? result?.changes ?? 0) > 0
+  if (!claimed) return null
+  // Re-read and re-verify before returning for execute.
+  const row = await env.DB.prepare(`
+    SELECT *
+    FROM marketplace_push_sync_queue
+    WHERE id = ? OR queue_key = ?
+    LIMIT 1
+  `).bind(idBind, key).first()
+  if (!row || !isVerifiedMarketplacePushSyncJob({ ...row, payload: row.payload })) {
+    // Near-unreachable (the UPDATE already pinned payload/provenance):
+    // a row that fails re-verification after claim must not stay in
+    // processing unexecuted. Quarantine it best-effort and report null.
+    await env.DB.prepare(`
+      UPDATE marketplace_push_sync_queue
+      SET status = 'quarantined',
+          last_error = 'provenance_mismatch',
+          updated_at = datetime('now', '+7 hours')
+      WHERE (id = ? OR queue_key = ?)
+        AND status = 'processing'
+        AND provenance = ?
+        AND payload = ?
+    `).bind(idBind, key, current.provenance, current.payload).run()
+    return null
+  }
+  return normalizeQueueRow(row, { includePayload: true })
+}
+
 export async function takeMarketplacePushSyncJobs(env, options = {}) {
   await ensureMarketplacePushCoreTables(env)
+  await quarantineUntrustedMarketplacePushSyncJobs(env)
   const limit = Math.min(Math.max(Number(options.limit || options.max_jobs || 3) || 3, 1), 10)
   const includeFailed = options.include_failed === true || options.includeFailed === true || options.include_failed === '1'
   const statuses = includeFailed ? ['queued', 'failed'] : ['queued']
@@ -450,7 +669,25 @@ export async function takeMarketplacePushSyncJobs(env, options = {}) {
     ORDER BY priority ASC, id ASC
     LIMIT ?
   `).bind(...statuses, limit).all()
-  return (results || []).map(row => normalizeQueueRow(row, { includePayload: true }))
+  // S1 R03: revalidate provenance at dequeue. A row whose fingerprint no
+  // longer matches its stored payload (rewritten out of band, or a
+  // verified flag set without the matching fingerprint) is quarantined
+  // here and never returned, even if its verified flag says 1.
+  const verifiedRows = []
+  for (const row of (results || [])) {
+    if (isVerifiedMarketplacePushSyncJob({ ...row, payload: row.payload })) {
+      verifiedRows.push(row)
+    } else {
+      await env.DB.prepare(`
+        UPDATE marketplace_push_sync_queue
+        SET status = 'quarantined',
+            last_error = 'provenance_mismatch',
+            updated_at = datetime('now', '+7 hours')
+        WHERE id = ?
+      `).bind(row.id).run()
+    }
+  }
+  return verifiedRows.map(row => normalizeQueueRow(row, { includePayload: true }))
 }
 
 export function coverageRows() {
