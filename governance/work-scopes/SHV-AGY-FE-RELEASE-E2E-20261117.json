@@ -1,0 +1,15 @@
+{
+  "schema": "shv-work-scope/v1",
+  "id": "SHV-AGY-FE-RELEASE-E2E-20261117",
+  "owner": "GPT-6",
+  "baseCommit": "2fa0da049e8737a7671c04faaf6f8043df506f4d",
+  "paths": [
+    "apps/fe/index.html",
+    "apps/fe/pages/import-orders.html",
+    "apps/fe/js/components/recalc-status-ui.js",
+    "apps/fe/css/components/recalc-status-ui.css",
+    "scripts/test-shv-ui-redesign-shipxanh.mjs",
+    "scripts/test-shv-agy-browser-e2e.mjs",
+    "governance/work-scopes/SHV-AGY-FE-RELEASE-E2E-20261117.json"
+  ]
+}

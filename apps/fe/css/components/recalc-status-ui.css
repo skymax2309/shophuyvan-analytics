@@ -1,0 +1,25 @@
+/* UI-only R13 status card; uses existing workspace dark palette. */
+.shv-recalc-panel {
+  display: block;
+  min-width: 0;
+  margin: 0 0 14px;
+  padding: 16px 18px;
+  color: var(--shv-ws-text, #edf4ff);
+  background: linear-gradient(120deg, rgba(24, 52, 86, .92), rgba(11, 26, 48, .97));
+  border: 1px solid var(--shv-ws-border, rgba(140, 174, 211, .24));
+  border-radius: var(--shv-ws-radius-panel, 12px);
+  box-shadow: var(--shv-shadow-card, 0 3px 16px rgba(0,0,0,.15));
+}
+.shv-recalc-head {display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap}
+.shv-recalc-eyebrow {display:block;color:#a6bddb;font-size:10px;letter-spacing:.075em;font-weight:700;margin-bottom:5px}
+.shv-recalc-heading {display:block;font-size:15px;line-height:1.35;color:#f0f6ff}
+.shv-recalc-pill {font-size:11px;line-height:1.2;font-weight:700;color:#b4d1fd;padding:6px 10px;border-radius:99px;background:rgba(55,108,198,.22)}
+.shv-recalc-message {font-size:12px;line-height:1.55;color:#d0dcee;margin:11px 0 0}
+.shv-recalc-meta {font-size:11px;color:#acc0d8;margin:8px 0 0;overflow-wrap:anywhere}
+.shv-recalc-track {height:8px;border-radius:8px;background:rgba(158,185,218,.18);overflow:hidden;margin-top:13px}
+.shv-recalc-track span {display:block;height:100%;background:#5b9afe;border-radius:8px;transition:width .18s ease}
+.shv-recalc-panel[data-recalc-state="completed"] .shv-recalc-pill {background:rgba(21,128,90,.2);color:#a3f5d4}
+.shv-recalc-panel[data-recalc-state="error"] .shv-recalc-pill,
+.shv-recalc-panel[data-recalc-state="partial"] .shv-recalc-pill {background:rgba(182,53,50,.25);color:#ffc0b9}
+.shv-recalc-panel[data-recalc-state="conflict"] .shv-recalc-pill {background:rgba(170,107,23,.25);color:#ffe1a5}
+@media(max-width:600px){.shv-recalc-panel{padding:13px 14px}.shv-recalc-heading{font-size:14px}}

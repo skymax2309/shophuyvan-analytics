@@ -37,6 +37,8 @@ const scopedFiles = [
   'apps/fe/css/oms-dashboard/shipxanh-oms-redesign.css',
   'apps/fe/js/modules/oms-render.js',
   'apps/fe/js/modules/oms-actions.js',
+  'apps/fe/js/components/recalc-status-ui.js',
+  'apps/fe/css/components/recalc-status-ui.css',
   'governance/work-scopes/SHV-UI-REDESIGN-20261116.json'
 ];
 
@@ -64,6 +66,12 @@ assert(sidebarHtml.includes('Sản phẩm & Tồn kho'), 'Sidebar contains Sản
 assert(sidebarHtml.includes('Tăng trưởng & CSKH'), 'Sidebar contains Tăng trưởng & CSKH group');
 assert(sidebarHtml.includes('Hệ thống & Cài đặt'), 'Sidebar contains Hệ thống & Cài đặt group');
 assert(sidebarHtml.includes('@SHOP HUY VÂN'), 'Sidebar contains @SHOP HUY VÂN operator footer');
+
+// Clean release must not request the deleted legacy config.js; runtime API has an existing default.
+const homeHtml = fs.readFileSync(path.join(ROOT, 'apps/fe/index.html'), 'utf8');
+const importHtml = fs.readFileSync(path.join(ROOT, 'apps/fe/pages/import-orders.html'), 'utf8');
+assert(!homeHtml.includes('src="js/config.js'), 'Home does not request non-existent legacy config.js');
+assert(!importHtml.includes('src="../js/config.js'), 'Import does not request non-existent legacy config.js');
 
 // 4. OMS Dashboard & Table Validation
 const omsHtml = fs.readFileSync(path.join(ROOT, 'apps/fe/pages/oms-dashboard.html'), 'utf8');
