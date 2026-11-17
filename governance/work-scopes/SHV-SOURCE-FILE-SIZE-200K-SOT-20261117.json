@@ -1,0 +1,22 @@
+{
+  "schema": "shv-ci-work-scope/v1",
+  "id": "SHV-SOURCE-FILE-SIZE-200K-SOT-20261117",
+  "repo": "analytics",
+  "owner": "GPT-6 Controller",
+  "baseCommit": "bf04d09808a072451ada313deb018bd52d2264a1",
+  "paths": [
+    "AGENTS.md",
+    ".github/workflows/code-size-guard.yml",
+    "governance/source-file-size-policy.json",
+    "governance/work-scopes/SHV-SOURCE-FILE-SIZE-200K-SOT-20261117.json",
+    "scripts/source-file-size-policy.mjs",
+    "scripts/check-code-size.mjs",
+    "scripts/export-project-tree-kb.mjs",
+    "scripts/test-shv-ui-redesign-shipxanh.mjs",
+    "scripts/test-source-file-size-policy.mjs",
+    "docs/README.md",
+    "docs/features/repository-operations.md"
+  ],
+  "purpose": "One machine-readable source of truth for 200KB file size policy and dependent CI/docs/scripts; no duplicates or hidden old gates.",
+  "limits": "Only owned paths, no production deploy, no D:\\rule, no other agent WIP."
+}

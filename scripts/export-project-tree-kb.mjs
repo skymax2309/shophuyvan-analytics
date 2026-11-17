@@ -1,16 +1,18 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { MAX_SOURCE_FILE_BYTES, WARN_SOURCE_FILE_BYTES, MAX_SOURCE_FILE_KB, WARN_SOURCE_FILE_KB, formatSourceFileSizeKB } from './source-file-size-policy.mjs';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const RUNTIME_ROOT = process.env.SHOPHUYVAN_RUNTIME_DIR || 'E:\\ShopHuyVan\\runtime';
 const OUT_DIR = path.join(RUNTIME_ROOT, 'debug-payloads', 'project-tree');
 const OUT_FILE = path.join(OUT_DIR, `project-tree-kb-${new Date().toISOString().slice(0, 10)}.txt`);
-const WARN_BYTES = 28 * 1024;
-const LIMIT_BYTES = 30 * 1024;
+const WARN_BYTES = WARN_SOURCE_FILE_BYTES;
+const LIMIT_BYTES = MAX_SOURCE_FILE_BYTES;
 const SKIP_DIRS = new Set([
   '.git',
   '.wrangler',
+  'graphify-out',
   'node_modules',
   '__pycache__',
   '.pytest_cache',
@@ -31,15 +33,15 @@ const SKIP_DIRS = new Set([
 ]);
 
 function shouldSkipDir(name) {
-  return SKIP_DIRS.has(name) || name.startsWith('.codex-chrome-');
+  return SKIP_DIRS.has(name) || name.startsWith('.wrangler') || name.startsWith('.codex-chrome-');
 }
 
 function sizeLabel(filePath) {
   const size = fs.statSync(filePath).size;
-  const kb = (size / 1024).toFixed(1);
-  if (size > LIMIT_BYTES) return `${kb}KB - Vượt ngưỡng 30KB`;
-  if (size >= WARN_BYTES) return `${kb}KB - Cảnh báo 28KB`;
-  return `${kb}KB`;
+  const kb = formatSourceFileSizeKB(size);
+  if (size > LIMIT_BYTES) return `${kb} - Vượt ngưỡng ${MAX_SOURCE_FILE_KB}KB`;
+  if (size >= WARN_BYTES) return `${kb} - Cảnh báo ${WARN_SOURCE_FILE_KB}KB`;
+  return kb;
 }
 
 function groupLabel(relPath) {
@@ -86,4 +88,4 @@ const lines = [
   ...walk(ROOT)
 ];
 fs.writeFileSync(OUT_FILE, lines.join('\n'), 'utf8');
-console.log(OUT_FILE);
+process.stdout.write(`${OUT_FILE}\n`);

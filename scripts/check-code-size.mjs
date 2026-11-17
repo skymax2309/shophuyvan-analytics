@@ -1,14 +1,18 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { MAX_SOURCE_FILE_BYTES, WARN_SOURCE_FILE_BYTES, MAX_SOURCE_FILE_KB, WARN_SOURCE_FILE_KB, formatSourceFileSizeKB } from './source-file-size-policy.mjs';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
-const LIMIT_BYTES = 30 * 1024;
-const WARN_BYTES = 28 * 1024;
-const CODE_EXTENSIONS = new Set(['.js', '.mjs', '.cjs', '.ts', '.tsx', '.jsx', '.css', '.html', '.py', '.ps1']);
+const LIMIT_BYTES = MAX_SOURCE_FILE_BYTES;
+const WARN_BYTES = WARN_SOURCE_FILE_BYTES;
+const CODE_EXTENSIONS = new Set(['.js', '.mjs', '.cjs', '.ts', '.tsx', '.jsx', '.css', '.html', '.py', '.ps1', '.md']);
 const SKIP_DIRS = new Set([
   '.git',
   '.wrangler',
+  'graphify-out',
+  'archive',
+  'handoff',
   'node_modules',
   '__pycache__',
   '.pytest_cache',
@@ -41,7 +45,7 @@ function shouldSkipFile(filePath) {
 }
 
 function shouldSkipDir(name) {
-  return SKIP_DIRS.has(name) || name.startsWith('.codex-chrome-');
+  return SKIP_DIRS.has(name) || name.startsWith('.wrangler') || name.startsWith('.codex-chrome-');
 }
 
 function collectFiles(dir, out = []) {
@@ -66,21 +70,21 @@ const oversized = files
 
 const warnings = files
   .map(file => ({ file, size: fs.statSync(file).size }))
-  .filter(row => row.size > WARN_BYTES && row.size <= LIMIT_BYTES)
+  .filter(row => row.size >= WARN_BYTES && row.size <= LIMIT_BYTES)
   .sort((a, b) => b.size - a.size);
 
 if (!oversized.length) {
   if (warnings.length) {
-    process.stderr.write('WARN: code files over 28KB should be split before they reach 30KB:\n');
+    process.stderr.write(`WARN: first-party source/canonical files at or over ${WARN_SOURCE_FILE_KB}KB should be reviewed before reaching ${MAX_SOURCE_FILE_KB}KB:\n`);
     for (const row of warnings) {
-      process.stderr.write(`- ${toDisplayPath(row.file)} ${(row.size / 1024).toFixed(1)}KB\n`);
+      process.stderr.write(`- ${toDisplayPath(row.file)} ${formatSourceFileSizeKB(row.size)}\n`);
     }
   }
-  process.stdout.write('OK: no code file exceeds 30KB.\n');
+  process.stdout.write(`OK: no first-party source/canonical file exceeds ${MAX_SOURCE_FILE_KB}KB (source-file-size-policy.json).\n`);
   process.exit(0);
 }
 
-process.stderr.write('FAIL: code files over 30KB:\n');
+process.stderr.write(`FAIL: first-party source/canonical files over ${MAX_SOURCE_FILE_KB}KB (source-file-size-policy.json):\n`);
 for (const row of oversized) {
   process.stderr.write(`- ${toDisplayPath(row.file)} ${(row.size / 1024).toFixed(1)}KB\n`);
 }

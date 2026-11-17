@@ -78,7 +78,7 @@ Chi gom khi du cac dieu kien sau:
 - Tat ca file dirty trong `apps/fe/**` da duoc classify theo owner lane ro rang; khong con lane `hold` dang chen chung vao bundle se publish.
 - Moi file FE trong scope deu dat guard:
   - JS/CSS/HTML owner hop le.
-  - File first-party không vượt `100KB`; từ `70KB` trở lên là vùng cảnh báo và không tiếp tục dồn thêm trách nhiệm. Generated/minified/vendor được ngoại lệ.
+  - File first-party source/canonical áp dụng giới hạn và vùng cảnh báo từ `governance/source-file-size-policy.json` (nguồn máy duy nhất); generated/minified/vendor ngoại lệ.
   - `node --check` pass cho JS touched.
   - `node scripts/test-ui-design-system-guard.mjs` pass neu co lien quan UI shell/copy/responsive.
 - Worker dependency ma FE can doc da ton tai tren production, hoac duoc deploy worker truoc va da readback pass.

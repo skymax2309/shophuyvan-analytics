@@ -1,0 +1,11 @@
+{
+  "schema": "shv-source-file-size-policy/v1",
+  "policyId": "SHV_SOURCE_FILE_SIZE",
+  "effectiveDate": "2026-11-17",
+  "units": "KiB (1 KiB = 1024 bytes; UI label KB)",
+  "maxFileBytes": 204800,
+  "warningRatio": 0.7,
+  "appliesTo": "First-party source files and current/canonical project documentation only",
+  "exempt": "Generated artifacts, vendor/minified libraries, lockfiles, historical evidence and runtime data are not source files; operational upload/billing limits are out of scope",
+  "owner": "ShopHuyVan project; authoritative version-controlled machine policy"
+}

@@ -5,7 +5,7 @@
 ## Rule
 
 - Mot domain co mot file canonical.
-- File docs van phai giu gon; mac dinh khong de vuot `30KB`.
+- File tài liệu canonical phải giữ gọn và tuân thủ `governance/source-file-size-policy.json`; không duy trì giới hạn phụ riêng trong docs.
 - `PROJECT-CURRENT-STATE.md` chi giu trang thai con hieu luc.
 - Lich su dai phai dua vao changelog hoac he thong rollout ben ngoai repo, khong phinh file feature.
 - `generated/`, `audits/`, `contracts/`, `migrations/` chi giu file do script/tool doc truc tiep.

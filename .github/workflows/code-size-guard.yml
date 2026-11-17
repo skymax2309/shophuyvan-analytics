@@ -12,7 +12,7 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 20
-      - name: Block code files over 30KB
+      - name: Enforce canonical source-file-size-policy.json (first-party code)
         run: node scripts/check-code-size.mjs
       - name: D1 ownership and trusted-quota security gate
         run: npm run gate:d1:source

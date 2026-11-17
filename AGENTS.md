@@ -21,7 +21,7 @@
 - Trạng thái, kiến trúc, mapping, endpoint progress → `docs/`.
 - Kiểm tra lặp lại → script/test.
 - Không đưa secret, token, cookie, session hoặc trạng thái đăng nhập vào AGENTS/Skill/docs.
-- File này phải dưới `100KB`; từ `70KB` trở lên phải ưu tiên rút gọn/tách tài liệu trước khi bổ sung nội dung lớn.
+- Giới hạn kích thước của file hướng dẫn này và mọi source/canonical được đọc từ `governance/source-file-size-policy.json` (một nguồn sự thật duy nhất); không đặt ngưỡng riêng trong AGENTS.md.
 
 Thứ tự ưu tiên khi có xung đột:
 
@@ -182,10 +182,10 @@ Tài liệu trùng/legacy: chuyển nội dung duy nhất sang nguồn chuẩn t
 
 ## 8. Cấu trúc và kích thước file
 
-Mọi file source/canonical do agent tạo hoặc sửa phải không vượt `100KB`. Từ `70KB` trở lên là ngưỡng cảnh báo và phải ưu tiên tách trước khi thêm chức năng lớn.
+Mọi file source/canonical do agent tạo hoặc sửa phải tuân theo `governance/source-file-size-policy.json`; ngưỡng tối đa và cảnh báo được xác định tại đó, không lặp số cố định ở các rule khác.
 
-- File đang vượt `100KB` và nằm trong scope sửa → tách theo core logic / route / adapter / UI / helper.
-- File 70–100KB → không bắt buộc tách ngay nếu scope nhỏ, nhưng không được tiếp tục biến thành monolith.
+- File vượt ngưỡng tối đa do policy hiện hành quy định và thuộc scope sửa → tách theo core logic / route / adapter / UI / helper.
+- File ở vùng cảnh báo của policy → ưu tiên tách khi thêm tính năng lớn, tránh monolith.
 - Ngoại lệ: generated/minified/vendor/lockfile/dump sinh tự động; phải được nhận diện rõ và không chỉnh tay chỉ để đạt giới hạn.
 - Có từ hai file cùng prefix/feature → đặt trong folder feature.
 - Không tạo wrapper mỏng chỉ để re-export.

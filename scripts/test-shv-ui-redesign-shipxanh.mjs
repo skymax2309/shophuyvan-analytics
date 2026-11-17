@@ -7,6 +7,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { MAX_SOURCE_FILE_BYTES, MAX_SOURCE_FILE_KB } from './source-file-size-policy.mjs';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -27,7 +28,7 @@ function assert(condition, name, details = '') {
   }
 }
 
-// 1. File Size Guard (<= 100KB per file)
+// 1. File Size Guard (single canonical repository policy)
 const scopedFiles = [
   'apps/fe/css/theme/shophuyvan-design-tokens.css',
   'apps/fe/layout/sidebar.html',
@@ -45,7 +46,7 @@ for (const rel of scopedFiles) {
   assert(exists, `File exists: ${rel}`);
   if (exists) {
     const size = fs.statSync(full).size;
-    assert(size <= 102400, `File size <= 100KB: ${rel} (${size} bytes)`);
+    assert(size <= MAX_SOURCE_FILE_BYTES, `File size <= ${MAX_SOURCE_FILE_KB}KB: ${rel} (${size} bytes)`);
   }
 }
 
@@ -90,7 +91,7 @@ assert(renderJs.includes('shv-qty-badge'), 'oms-render contains quantity badge')
 assert(renderJs.includes('shv-row-action-btn'), 'oms-render contains contextual row action buttons');
 
 // Print summary
-console.log(`\nTest results: ${total - failed}/${total} PASS (Failed: ${failed})`);
+process.stdout.write(`\nTest results: ${total - failed}/${total} PASS (Failed: ${failed})` + '\n');
 
 const report = {
   status: failed === 0 ? 'PASS' : 'FAIL',
@@ -109,7 +110,7 @@ const evidenceDir = path.resolve(ROOT, '..', 'output', 'evidence', 'ui-redesign-
 if (fs.existsSync(evidenceDir)) {
   const evidenceFile = path.join(evidenceDir, 'SHV_UI_REDESIGN_SOURCE_TEST_EVIDENCE.json');
   fs.writeFileSync(evidenceFile, JSON.stringify(report, null, 2), 'utf8');
-  console.log('Saved evidence to:', evidenceFile);
+  process.stdout.write(`Saved evidence to: ${evidenceFile}\n`);
 }
 
 if (failed > 0) process.exit(1);
