@@ -362,7 +362,11 @@ url.pathname === "/api/products/publish-draft" ||
       dry_run: dryRun,
       action_type: 'refresh_status',
       action_scope: ['status', 'fulfillment', 'tracking', 'timeline', 'items'],
-      realtime_mode: 'webhook_plus_polling_or_cron',
+      // This POST is a manually triggered status refresh, not proof of a verified
+      // webhook. The canonical per-shop realtime status is /api/shops/api-configs.
+      // Do not query capability here: each extra D1 read would add sync cost.
+      realtime_mode: 'not_evaluated',
+      realtime_active: null,
       api_status_sync: apiSummary,
       shopee_seller_detail: { ...shopeeEligible, ...shopeeQueued },
       tiktok_seller_detail: { ...tiktokEligible, ...tiktokQueued },

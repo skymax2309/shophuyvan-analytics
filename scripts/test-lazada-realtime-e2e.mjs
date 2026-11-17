@@ -984,14 +984,13 @@ async function main() {
         expected: { realtime_active: 1, realtime_mode: 'webhook_plus_polling', order_runner_schedule: '*/30 * * * *', last_verified_webhook_event_at: 'non-empty', last_webhook_event_status: 'ok' },
         d1_delta: deltaCounts(before, await snapshotCounts()),
       });
-      // Hardcoded label in the status/sync response (primary-routes.js:365,
-      // OUT of this workstream's file list): observed + flagged, not hidden.
+      // A manual status refresh must not assert webhook realtime on its own;
+      // shop capability remains the canonical verified realtime read-model.
       const rs = await fetchFrom(WORKER, 'POST', '/api/orders/status/sync', { headers: { ...ADMIN.auth, 'Content-Type': 'application/json' }, body: JSON.stringify({ platform: 'lazada', shop: 'shop-gamma', dry_run: true, limit: 1 }) });
-      check('c13c-hardcoded-realtime-mode-flagged', rs.status === 200 && rs.json?.realtime_mode === 'webhook_plus_polling_or_cron', {
+      check('c13c-manual-status-sync-does-not-claim-realtime', rs.status === 200 && rs.json?.realtime_mode === 'not_evaluated' && rs.json?.realtime_active === null, {
         request: { method: 'POST', path: '/api/orders/status/sync', body: { platform: 'lazada', shop: 'shop-gamma', dry_run: true, limit: 1 } },
-        response: { status: rs.status, realtime_mode: rs.json?.realtime_mode },
-        open_item: 'primary-routes.js:365 hardcodes realtime_mode=webhook_plus_polling_or_cron in the /api/orders/status/sync response regardless of verification state. It is NOT in this workstream file list; the owning agent must gate it on verified realtime. The capability row (c13a/c13b) is the truthful surface.',
-        expected: { realtime_mode: 'webhook_plus_polling_or_cron (hardcoded, observed)' },
+        response: { status: rs.status, realtime_mode: rs.json?.realtime_mode, realtime_active: rs.json?.realtime_active },
+        expected: { realtime_mode: 'not_evaluated', realtime_active: null, source_of_truth: '/api/shops/api-configs' },
       });
     }
 

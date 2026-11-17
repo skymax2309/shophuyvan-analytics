@@ -1,0 +1,14 @@
+{
+  "schema": "shv-ci-work-scope/v1",
+  "id": "SHV-LAZADA-STATUS-TRUTH-20261117",
+  "repo": "analytics",
+  "owner": "GPT-6 Controller",
+  "baseCommit": "fe7427b31f0d1a161c276d1a1db0f11390f4d7eb",
+  "paths": [
+    "apps/worker-api/src/worker-router/primary-routes.js",
+    "scripts/test-lazada-realtime-e2e.mjs",
+    "governance/work-scopes/SHV-LAZADA-STATUS-TRUTH-20261117.json"
+  ],
+  "purpose": "Remove a false realtime assertion from manual status sync response; preserve canonical verified capability /api/shops/api-configs; update real Worker+D1 LOCAL regression.",
+  "limits": "Only these three clean owned paths. No other-agent WIP, no LIVE marketplace, no production Cloudflare/D1/R2, no cron change."
+}
