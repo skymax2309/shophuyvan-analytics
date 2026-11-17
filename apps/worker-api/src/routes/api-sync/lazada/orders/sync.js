@@ -1,4 +1,4 @@
-import { advanceSyncWatermark, bangkokIsoFromEpoch, loadSyncWatermark, resolveWatermarkMaxCatchupSeconds, resolveWatermarkOverlapSeconds, syncWindowStartEpoch } from '../../../../core/marketplace/sync-watermark-core.js'
+import { advanceSyncWatermark, bangkokIsoFromEpoch, ensureSyncWatermarkTable, loadSyncWatermark, syncShopKey, resolveWatermarkMaxCatchupSeconds, resolveWatermarkOverlapSeconds, syncWindowStartEpoch } from '../../../../core/marketplace/sync-watermark-core.js'
 
 export function installApiSyncLazadaOrdersSync(core) {
   const ORDER_SOURCE_MODES = core.ORDER_SOURCE_MODES
@@ -24,6 +24,45 @@ export function installApiSyncLazadaOrdersSync(core) {
   const trackingSummary = (...args) => core.trackingSummary(...args)
   const uniqueTexts = (...args) => core.uniqueTexts(...args)
 
+  // Durable, shop-scoped pagination state in the existing canonical D1
+  // watermark table, isolated under its own flow (no production DDL change).
+  // last_error holds cursor JSON only for this dedicated flow, not an error.
+  const LAZADA_BACKLOG_CURSOR_FLOW = 'orders_backlog_cursor'
+
+  async function loadLazadaBacklogCursor(env, shop) {
+    await ensureSyncWatermarkTable(env)
+    const row = await env.DB.prepare(
+      'SELECT watermark_epoch, last_fetched, last_error FROM marketplace_sync_watermarks WHERE platform = ? AND shop_key = ? AND flow = ? LIMIT 1'
+    ).bind('lazada', syncShopKey(shop), LAZADA_BACKLOG_CURSOR_FLOW).first()
+    if (!row) return null
+    let window
+    try { window = JSON.parse(row.last_error || '') } catch { throw new Error('LAZADA_BACKLOG_CURSOR_CORRUPT') }
+    const nextOffset = Number(row.last_fetched)
+    const maxUpdatedEpoch = Number(row.watermark_epoch)
+    if (!window || window.version !== 1 ||
+        !Number.isFinite(Date.parse(window.from)) || !Number.isFinite(Date.parse(window.to)) ||
+        !Number.isSafeInteger(nextOffset) || nextOffset <= 0 ||
+        !Number.isSafeInteger(maxUpdatedEpoch) || maxUpdatedEpoch < 0) {
+      throw new Error('LAZADA_BACKLOG_CURSOR_CORRUPT')
+    }
+    return { from: window.from, to: window.to, nextOffset, maxUpdatedEpoch }
+  }
+
+  async function saveLazadaBacklogCursor(env, shop, cursor) {
+    await ensureSyncWatermarkTable(env)
+    const payload = JSON.stringify({ version: 1, from: cursor.from, to: cursor.to })
+    await env.DB.prepare(
+      "INSERT INTO marketplace_sync_watermarks (platform, shop_key, flow, watermark_epoch, last_status, last_error, last_fetched, updated_at) VALUES (?, ?, ?, ?, 'catch_up_pending', ?, ?, datetime('now', '+7 hours')) " +
+      "ON CONFLICT(platform, shop_key, flow) DO UPDATE SET watermark_epoch=excluded.watermark_epoch, last_status=excluded.last_status, last_error=excluded.last_error, last_fetched=excluded.last_fetched, updated_at=excluded.updated_at"
+    ).bind('lazada', syncShopKey(shop), LAZADA_BACKLOG_CURSOR_FLOW, cursor.maxUpdatedEpoch, payload, cursor.nextOffset).run()
+  }
+
+  async function clearLazadaBacklogCursor(env, shop) {
+    await env.DB.prepare(
+      'DELETE FROM marketplace_sync_watermarks WHERE platform = ? AND shop_key = ? AND flow = ?'
+    ).bind('lazada', syncShopKey(shop), LAZADA_BACKLOG_CURSOR_FLOW).run()
+  }
+
   function parseLazadaSyncBooleanOption(value, defaultValue = true) {
     if (value === undefined || value === null || value === '') return defaultValue
     if (typeof value === 'boolean') return value
@@ -41,6 +80,7 @@ export function installApiSyncLazadaOrdersSync(core) {
     // authoritative in both directions: it narrows the window in steady
     // state and widens it when a stale watermark must catch up after a
     // pause. Ignoring an older watermark here would silently skip orders.
+    if (options.watermarkToIso) window.update_before = options.watermarkToIso
     if (options.watermarkFromIso) {
       const watermarkMs = Date.parse(options.watermarkFromIso)
       if (Number.isFinite(watermarkMs)) {
@@ -51,6 +91,8 @@ export function installApiSyncLazadaOrdersSync(core) {
     const rows = []
     let offset = startOffset
     let useUpdatedWindow = true
+    let exhausted = false
+    let reportedTotal = null
 
     while (rows.length < limit) {
       const batchLimit = Math.min(100, limit - rows.length)
@@ -88,11 +130,21 @@ export function installApiSyncLazadaOrdersSync(core) {
       }
 
       const batch = Array.isArray(data?.data?.orders) ? data.data.orders : []
+      const total = Number(data?.data?.countTotal)
+      if (data?.data?.countTotal !== undefined && Number.isSafeInteger(total) && total >= 0) reportedTotal = total
       rows.push(...batch)
-      if (batch.length < batchLimit) break
       offset += batch.length
+      if (batch.length < batchLimit || (reportedTotal !== null && offset >= reportedTotal)) {
+        exhausted = true
+        break
+      }
     }
 
+    if (options.pageState) {
+      options.pageState.exhausted = exhausted
+      options.pageState.nextOffset = startOffset + rows.length
+      options.pageState.reportedTotal = reportedTotal
+    }
     return rows.slice(0, limit)
   }
   core.listLazadaOrders = listLazadaOrders
@@ -403,8 +455,9 @@ export function installApiSyncLazadaOrdersSync(core) {
   async function importLazadaShop(env, cors, shop, options = {}) {
     const warnings = []
     const useWatermark = options.use_watermark === true || options.useWatermark === true
-    let watermarkFromIso = ''
-    if (useWatermark) {
+    const backlogCursor = useWatermark ? await loadLazadaBacklogCursor(env, shop) : null
+    let watermarkFromIso = backlogCursor?.from || ''
+    if (useWatermark && !backlogCursor) {
       const watermark = await loadSyncWatermark(env, { platform: 'lazada', shop, flow: 'orders' }).catch(() => null)
       if (watermark?.epoch) {
         const startEpoch = syncWindowStartEpoch({
@@ -417,7 +470,19 @@ export function installApiSyncLazadaOrdersSync(core) {
         watermarkFromIso = bangkokIsoFromEpoch(startEpoch)
       }
     }
-    let orderRows = await listLazadaOrders(env, shop, { ...options, warnings, ...(watermarkFromIso ? { watermarkFromIso } : {}) })
+    const scanWindow = useWatermark ? buildLazadaOrderWindow(options) : null
+    if (useWatermark && !watermarkFromIso) watermarkFromIso = scanWindow.update_after
+    const scanFrom = backlogCursor?.from || watermarkFromIso
+    const scanTo = backlogCursor?.to || scanWindow?.update_before
+    const pageState = {}
+    let orderRows = await listLazadaOrders(env, shop, {
+      ...options, warnings, pageState,
+      ...(useWatermark ? {
+        watermarkFromIso: scanFrom,
+        watermarkToIso: scanTo,
+        offset: backlogCursor?.nextOffset ?? (options.offset || 0)
+      } : {})
+    })
     const fetchedRows = orderRows
     const maxUpdatedEpoch = fetchedRows.reduce((max, row) => {
       const text = normalizeLazadaDate(row?.updated_at || row?.updated_time || row?.update_time || '')
@@ -428,6 +493,7 @@ export function installApiSyncLazadaOrdersSync(core) {
     const changedFilter = await filterChangedLazadaOrders(env, orderRows, shop)
     orderRows = changedFilter.orders
     const itemRowsByOrder = new Map()
+    const failedItemOrders = new Set()
     const traceStatusByOrder = new Map()
     let traced = 0
     const focusedShopSync = !!cleanText(options.shop)
@@ -470,13 +536,16 @@ export function installApiSyncLazadaOrdersSync(core) {
         }
       } catch (error) {
         warnings.push({ order_id: orderId, stage: 'order/items/get', message: error.message })
-        itemRowsByOrder.set(orderId, [])
+        failedItemOrders.add(orderId)
       }
     }
 
-    const payload = buildLazadaImportPayload(shop, orderRows, itemRowsByOrder, traceStatusByOrder)
+    // Never persist a source revision without its items: otherwise a retry
+    // would incorrectly classify the order as already up-to-date.
+    const readyRows = orderRows.filter(order => !failedItemOrders.has(cleanText(order?.order_id)))
+    const payload = buildLazadaImportPayload(shop, readyRows, itemRowsByOrder, traceStatusByOrder)
     let saved_customer_contacts = 0
-    for (const order of orderRows) {
+    for (const order of readyRows) {
       const contact = marketplaceContactFromLazadaOrder(shop, order)
       const savedContact = await upsertMarketplaceCustomerContact(env, contact)
       if (savedContact.status === 'ok') saved_customer_contacts += 1
@@ -499,15 +568,39 @@ export function installApiSyncLazadaOrdersSync(core) {
     // the created_at window and no list error); otherwise the next run
     // retries the same window and the change filter deduplicates.
     let watermarkAdvanced = false
-    // A partial import must not advance the watermark: imported_orders counts
-    // the payload orders importOrdersV2 persisted, so fewer imported than
-    // changed rows means at least one changed order did not commit.
     const importedOrders = Number(imported?.imported_orders || 0)
-    if (useWatermark && maxUpdatedEpoch > 0 && !warnings.some(warning => warning?.stage === 'orders/get') && importedOrders >= orderRows.length) {
-      const advance = await advanceSyncWatermark(env, { platform: 'lazada', shop, flow: 'orders', epoch: maxUpdatedEpoch, fetched: fetchedRows.length }).catch(() => ({ advanced: false }))
-      watermarkAdvanced = Boolean(advance.advanced)
+    const maxScanUpdatedEpoch = Math.max(backlogCursor?.maxUpdatedEpoch || 0, maxUpdatedEpoch)
+    // Never advance a cursor or watermark on partial remote reads, item
+    // errors, ownership conflicts, missing timestamps, or partial D1 import.
+    const safePage = !warnings.some(warning => ['orders/get', 'order/items/get'].includes(warning?.stage)) &&
+      changedFilter.owner_conflicts === 0 && missingUpdatedAtCount === 0 &&
+      importedOrders >= orderRows.length
+    let catchUpPending = useWatermark && (!safePage || Boolean(backlogCursor) || !pageState.exhausted)
+    let backlogNextOffset = backlogCursor?.nextOffset || 0
+    if (useWatermark && safePage) {
+      if (pageState.exhausted) {
+        if (maxScanUpdatedEpoch > 0) {
+          const advance = await advanceSyncWatermark(env, {
+            platform: 'lazada', shop, flow: 'orders', epoch: maxScanUpdatedEpoch,
+            fetched: (backlogCursor?.nextOffset || 0) + fetchedRows.length
+          })
+          watermarkAdvanced = Boolean(advance.advanced)
+        }
+        if (backlogCursor) await clearLazadaBacklogCursor(env, shop)
+        catchUpPending = false
+        backlogNextOffset = 0
+      } else if (fetchedRows.length > 0) {
+        backlogNextOffset = pageState.nextOffset
+        await saveLazadaBacklogCursor(env, shop, {
+          from: scanFrom, to: scanTo, nextOffset: backlogNextOffset,
+          maxUpdatedEpoch: maxScanUpdatedEpoch
+        })
+        catchUpPending = true
+      }
     }
     return {
+      catch_up_pending: Boolean(catchUpPending),
+      backlog_next_offset: backlogNextOffset,
       shop: shop.shop_name,
       watermark_advanced: watermarkAdvanced,
       coverage,

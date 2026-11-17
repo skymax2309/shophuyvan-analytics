@@ -1,0 +1,14 @@
+{
+  "schema": "shv-ci-work-scope/v1",
+  "id": "SHV-LAZADA-BACKLOG-CURSOR-20261117",
+  "repo": "analytics",
+  "owner": "GPT-6 Controller",
+  "baseCommit": "815bc8cb8b03520368c5de6cc773f2026e5b7ceb",
+  "paths": [
+    "apps/worker-api/src/routes/api-sync/lazada/orders/sync.js",
+    "scripts/test-lazada-backlog-cursor.mjs",
+    "governance/work-scopes/SHV-LAZADA-BACKLOG-CURSOR-20261117.json"
+  ],
+  "purpose": "Protect Lazada backlog pagination and watermark across bounded local runs with existing D1 watermark table, regressions and real Worker LOCAL D1, preserve source owner files.",
+  "limits": "No deployment, no LIVE, no other agent WIP, no cron change."
+}
