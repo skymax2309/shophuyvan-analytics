@@ -177,7 +177,13 @@ export function getJobPriority(taskType = '') {
 // Graduated throttle (2026-10-26, cron plane only): the same cron
 // deferral also applies at THROTTLE (>=80%) and SHED (>=90%) on measured
 // quota. Job-task deferral (shouldDeferJobTask) is unchanged.
-export const NONESSENTIAL_CRON_GROUPS = ['ads_automation', 'ads_snapshot', 'review_coverage', 'top_picks', 'discounts', 'analytics_rebuild']
+// Video upload added 2026-10-27: scheduled Shopee video uploads are
+// persisted as 'queued' rows; skipping a tick leaves the row queued
+// with attempts unchanged (claim is an atomic status='queued' transition
+// in upload-queue-core.js), so deferral delays, never loses or duplicates
+// a job. Promotion deep cache is mapped to the existing 'discounts'
+// group (voucher/bundle/add-on/flash/free-shipping/flexicombo cache).
+export const NONESSENTIAL_CRON_GROUPS = ['ads_automation', 'ads_snapshot', 'review_coverage', 'top_picks', 'discounts', 'analytics_rebuild', 'video_upload']
 
 export function resolveCronDeferral(quotaStatus) {
   if (quotaStatus?.level === 'EXCEEDED') return { skipAll: true, deferred: [] }

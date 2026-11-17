@@ -1,0 +1,16 @@
+{
+  "schema": "shv-work-scope/v1",
+  "id": "SHV-R13-CRON-INTEGRATION-20261117",
+  "owner": "GPT-6",
+  "baseCommit": "397eca4cbb783f1ffce429922510d4de706cfe4c",
+  "paths": [
+    "apps/worker-api/wrangler.toml",
+    "apps/worker-api/src/cron/worker-scheduled-jobs.js",
+    "apps/worker-api/src/core/operations/d1-quota-guard.js",
+    "scripts/test-d1-quota-cron-deferral.mjs",
+    "scripts/test-d1-r13-wp4-singleflight.mjs",
+    "scripts/test-d1-r13-g9-rebuild-e2e.mjs",
+    "scripts/test-d1-r13-wp1-cron-dispatch.mjs",
+    "governance/work-scopes/SHV-R13-CRON-INTEGRATION-20261117.json"
+  ]
+}

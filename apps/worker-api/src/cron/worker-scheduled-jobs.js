@@ -128,14 +128,18 @@ async function listScheduledApiShops(env, platform, action) {
 }
 
 // Night hour-gate (Step 2): 22:00-06:00 VN = 15:00-23:00 UTC.
-// The 5-minute tick calls this function only every 15 minutes at
-// night; inside, promotion/video/ads sections are night-skipped
+// The 30-minute tick calls this function every 30 minutes; at night
+// both ticks run (minute % 15 === 0); promotion/video/ads sections are night-skipped
 // and daytime queues are staggered (promotion %15, video %10).
 // The status-sync window is 3 days by day; night %15 ticks keep
 // 30 days because no warehouse step performs an order-status deep
 // scan (verified: warehouse does ads 30d, returns, reverse, top
 // picks, discounts, analytics rebuild - no syncApiOrderStatuses).
-async function runRealtimeMarketplaceJobs(event, env, minute, isNightWindow = false) {
+async function runRealtimeMarketplaceJobs(event, env, minute, isNightWindow = false, defer = new Set()) {
+  // Defer set is passed by runWorkerScheduledJobs from resolveCronDeferral.
+  // Groups used here: ads_snapshot (hourly ADS), discounts (promotion
+  // deep cache: voucher/bundle/add-on/flash/free-shipping/flexicombo),
+  // video_upload (scheduled video queue, persisted as queued rows).
   const scheduledTime = Number(event.scheduledTime || Date.now())
   const realtimePlatforms = ['shopee', 'lazada']
   const reviewSlot = Math.floor(scheduledTime / (30 * 60 * 1000))
@@ -174,10 +178,10 @@ async function runRealtimeMarketplaceJobs(event, env, minute, isNightWindow = fa
     logCronProgress('api_status_sync', { platform, checked: synced.checked, updated: synced.updated, status: synced.status })
   }
 
-  // Inventory/product sync is hourly per platform: Shopee at :05, Lazada at :35.
-  // This keeps product data fresh without running the 30-product pipeline every 5 minutes.
-  if (minute === 5 || minute === 35) {
-    const inventoryPlatform = minute === 5 ? 'shopee' : 'lazada'
+  // Inventory/product sync is hourly per platform: Shopee at :00, Lazada at :30 (R13: 30-min cadence).
+  // This keeps product data fresh without running the 30-product pipeline every tick.
+  if (minute === 0 || minute === 30) {
+    const inventoryPlatform = minute === 0 ? 'shopee' : 'lazada'
     const scheduledInventoryShops = await listScheduledApiShops(env, inventoryPlatform, 'inventory')
     const inventoryShop = scheduledInventoryShops.length
       ? scheduledInventoryShops[reviewSlot % scheduledInventoryShops.length]
@@ -212,11 +216,11 @@ async function runRealtimeMarketplaceJobs(event, env, minute, isNightWindow = fa
   }
   logCronProgress('browser_fallback_skipped')
 
-  // ADS snapshots are hourly per platform: Shopee at :20, Lazada at :50.
+  // ADS snapshots are hourly per platform: Shopee at :00, Lazada at :30 (R13: 30-min cadence).
   // Night-skipped (Step 2); unreachable at night via the tick gate,
   // guarded here as well for any direct caller.
-  if (!isNightWindow && (minute === 20 || minute === 50)) {
-    const adsPlatform = minute === 20 ? 'shopee' : 'lazada'
+  if (!isNightWindow && !defer.has('ads_snapshot') && (minute === 0 || minute === 30)) {
+    const adsPlatform = minute === 0 ? 'shopee' : 'lazada'
     const adsToday = new Date(Date.now() + 7 * 60 * 60 * 1000).toISOString().slice(0, 10)
     const ads = await syncAdsCampaignSnapshots(env, {
       platform: adsPlatform,
@@ -238,15 +242,15 @@ async function runRealtimeMarketplaceJobs(event, env, minute, isNightWindow = fa
     'lazada_free_shipping',
     'lazada_flexicombo'
   ]
-  const promotionTask = promotionTasks[Math.floor(minute / 5) % promotionTasks.length]
+  const promotionTask = promotionTasks[reviewSlot % promotionTasks.length]
   const promotionPlatform = promotionTask.startsWith('lazada') ? 'lazada' : 'shopee'
   // Daytime stagger (Step 2): promotion cache only every 15 minutes;
   // never at night. The gate sits before the shops read so a
   // skipped tick costs no D1 read at all.
-  if (!isNightWindow && minute % 15 === 0) {
+  if (!isNightWindow && !defer.has('discounts') && minute % 15 === 0) {
     const promotionShops = await getApiShops(env, promotionPlatform)
     const promotionShop = promotionShops.length
-      ? promotionShops[Math.floor(minute / 5) % promotionShops.length].shop_name
+      ? promotionShops[reviewSlot % promotionShops.length].shop_name
       : ''
     if (promotionShop) {
       const promo = await runPromotionDeepCacheBatch(env, {
@@ -269,7 +273,7 @@ async function runRealtimeMarketplaceJobs(event, env, minute, isNightWindow = fa
 
   // Daytime stagger (Step 2): video upload queue only every 10
   // minutes; never at night.
-  if (!isNightWindow && minute % 10 === 0) {
+  if (!isNightWindow && !defer.has('video_upload') && minute % 10 === 0) {
     const videoQueue = await runVideoUploadQueueBatch(env, {
       max_jobs: 1
     })
@@ -323,8 +327,10 @@ async function runDailyWarehouseJobs(env, scheduledAt, defer = new Set()) {
 
   if (!defer.has('analytics_rebuild')) {
     // Explicit Bangkok window, narrowed 30d -> 7d on 2026-10-27 (D1 quota
-    // decision: the 30d warehouse rebuild drove 5.26M main-DB reads on
-    // 2026-10-27; only the last 7 days refresh daily, older analytics rows
+    // decision: the 30d warehouse rebuild is timing-correlated with the
+    // 01:17 UTC spike on 2026-10-27 (query-level attribution still
+    // unmeasured - see D1_QUERY_TOP_CONSUMERS_20261027.json BLOCKED record);
+    // only the last 7 days refresh daily, older analytics rows
     // stay as last built). The rebuild core does not translate `days`
     // into from/to itself, and the ads loader binds options.from/options.to
     // directly. Base time is the scheduledAt Date passed by the caller
@@ -342,7 +348,7 @@ async function runDailyWarehouseJobs(env, scheduledAt, defer = new Set()) {
       page_size: 30,
       shopLimit: 100
     })
-    logCronProgress('order_analytics_30day', { orders: analytics.orders, saved: analytics.saved, payment: analytics.payment_sync?.saved })
+    logCronProgress('order_analytics_rebuild', { orders: analytics.orders, saved: analytics.saved, payment: analytics.payment_sync?.saved, truncated: analytics.truncated === true, total_orders: analytics.total_orders_in_window })
   }
 
   const packingVideoRetention = await runPackingVideoRetentionMaintenance(env, { now: scheduledAt })
@@ -399,12 +405,12 @@ export async function runWorkerScheduledJobs(event, env, ctx) {
       logCronProgress('ads_automation', { shops_processed: adsAutomation.shops_processed, evaluated: adsAutomation.campaigns_evaluated, executed: adsAutomation.actions_executed, skipped: adsAutomation.actions_skipped, errors: adsAutomation.errors })
     }
 
-    if (event.cron === '*/5 * * * *') {
+    if (event.cron === '*/30 * * * *') {
       const minute = scheduledAt.getUTCMinutes()
       const utcHour = scheduledAt.getUTCHours()
       const isNightWindow = utcHour >= 15 && utcHour < 23
       if (!isNightWindow && minute % 30 === 0 && !deferNonessential.has('review_coverage')) await runReviewCoverageJobs(event, env)
-      if (!isNightWindow || minute % 15 === 0) await runRealtimeMarketplaceJobs(event, env, minute, isNightWindow)
+      if (!isNightWindow || minute % 15 === 0) await runRealtimeMarketplaceJobs(event, env, minute, isNightWindow, deferNonessential)
     }
     if (event.cron === '17 1 * * *') {
       await runDailyWarehouseJobs(env, scheduledAt, deferNonessential)
