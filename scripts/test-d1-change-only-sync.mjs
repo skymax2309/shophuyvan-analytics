@@ -23,7 +23,7 @@ const DB = {
   batch: async (stmts) => { const out = []; for (const s of stmts) out.push(await s.run()); return out },
   exec: async (sql) => { db.exec(sql); return { count: 1 } }
 }
-db.exec(`CREATE TABLE orders_v2 (order_id TEXT PRIMARY KEY, source_mode TEXT DEFAULT '', source_updated_at TEXT DEFAULT '');
+db.exec(`CREATE TABLE orders_v2 (order_id TEXT PRIMARY KEY, platform TEXT DEFAULT '', shop TEXT DEFAULT '', source_mode TEXT DEFAULT '', source_updated_at TEXT DEFAULT '', revenue REAL);
 CREATE TABLE shops (id INTEGER PRIMARY KEY, platform TEXT, shop_name TEXT, user_name TEXT, api_shop_id TEXT);`)
 const env = { DB }
 const fmt = (seconds) => {
@@ -48,7 +48,7 @@ const fmt = (seconds) => {
   assert.equal(resolveWatermarkMaxCatchupSeconds({ SYNC_WATERMARK_MAX_CATCHUP_SECONDS: '172800' }, {}), 2 * 86400, 'env catch-up override honored')
   assert.equal(resolveWatermarkMaxCatchupSeconds({ SYNC_WATERMARK_MAX_CATCHUP_SECONDS: '99999999' }, {}), 90 * 86400, 'catch-up cap clamped at 90d')
   assert.equal(syncWindowStartEpoch({ nowEpoch: now, lookbackSeconds: 7 * 86400, watermarkEpoch: now - 3600, overlapSeconds: 0 }), now - 3600, 'zero overlap honored')
-  console.log('1. window math PASS')
+  process.stdout.write('1. window math PASS' + '\n')
 }
 
 // ---------- 2. Watermark store: advance-only + isolation ----------
@@ -66,7 +66,7 @@ const fmt = (seconds) => {
   assert.equal(r.advanced, false, 'equal epoch is a no-op')
   assert.equal(await loadSyncWatermark(env, { platform: 'shopee', shop: shopB, flow: 'orders' }), null, 'shop isolation')
   assert.equal(await loadSyncWatermark(env, { platform: 'lazada', shop: shopA, flow: 'orders' }), null, 'platform isolation')
-  console.log('2. watermark store PASS')
+  process.stdout.write('2. watermark store PASS' + '\n')
 }
 
 // ---------- 3. Shopee: window narrows, advance on clean run only ----------
@@ -99,7 +99,7 @@ const fmt = (seconds) => {
     getShopeeTrackingNumber: async () => '',
     handleVariations: async () => Response.json({}),
     buildShopeeImportPayload: (shop, details) => ({ orders: details.map((d) => ({ order_id: d.order_sn })), items: [] }),
-    importPayload: async () => ({ imported_orders: 1, imported_items: 0, order_push: { sent: 0, total: 0, notified: 0 } }),
+    importPayload: async (envArg, corsArg, payload) => ({ imported_orders: Array.isArray(payload?.orders) ? payload.orders.length : 0, imported_items: 0, order_push: { sent: 0, total: 0, notified: 0 } }),
     saveOrderFeeDetails: async () => 0,
     shouldFetchShopeeFee: () => false,
     parseBooleanOption: (v, d) => (v === undefined ? d : Boolean(v))
@@ -159,7 +159,7 @@ const fmt = (seconds) => {
   assert.equal(res.watermark_advanced, true, 'gap order imported and watermark advanced')
   wm = await loadSyncWatermark(env, { platform: 'shopee', shop: staleShop, flow: 'orders' })
   assert.equal(wm.epoch, nowS - 9 * 86400, 'watermark advanced to the caught-up order')
-  console.log('3. shopee watermark flow PASS')
+  process.stdout.write('3. shopee watermark flow PASS' + '\n')
 }
 
 // ---------- 4. Lazada: update_after clamped; fallback blocks advance ----------
@@ -179,7 +179,7 @@ const fmt = (seconds) => {
     callLazadaWithShop: async (envArg, shop, path, params) => {
       calls.push({ path, params })
       if (params?.update_after && failUpdateWindow) throw new Error('update_after rejected')
-      return { data: { orders: rows } }
+      return { data: { orders: rows.slice(Number(params?.offset || 0), Number(params?.offset || 0) + Number(params?.limit || 100)), countTotal: rows.length } }
     },
     importOrdersV2: async () => Response.json({ imported_orders: 2, imported_items: 0 }),
     marketplaceContactFromLazadaOrder: () => ({}),
@@ -217,7 +217,7 @@ const fmt = (seconds) => {
   res = await core.importLazadaShop(env, {}, shop, { days: 7, limit: 2, use_watermark: true, fetch_trace: '0' })
   const wmAfter = await loadSyncWatermark(env, { platform: 'lazada', shop, flow: 'orders' })
   assert.equal(wmAfter.epoch, before.epoch, 'created_at fallback must not advance the update watermark')
-  console.log('4. lazada watermark flow PASS')
+  process.stdout.write('4. lazada watermark flow PASS' + '\n')
 }
 
-console.log('D1 CHANGE-ONLY SYNC (CP2) TESTS PASSED')
+process.stdout.write('D1 CHANGE-ONLY SYNC (CP2) TESTS PASSED' + '\n')

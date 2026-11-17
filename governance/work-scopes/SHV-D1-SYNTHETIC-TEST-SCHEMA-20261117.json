@@ -1,0 +1,14 @@
+{
+  "schema": "shv-ci-work-scope/v1",
+  "id": "SHV-D1-SYNTHETIC-TEST-SCHEMA-20261117",
+  "repo": "analytics",
+  "owner": "GPT-6 Controller",
+  "baseCommit": "558b8aeef6d82ce678b43e7eddb4d50d39f8fc68",
+  "paths": [
+    "scripts/test-d1-change-only-sync.mjs",
+    "scripts/test-d1-r13-wp2-watermark.mjs",
+    "governance/work-scopes/SHV-D1-SYNTHETIC-TEST-SCHEMA-20261117.json"
+  ],
+  "purpose": "Preserve tracked and untracked legacy test WIP while aligning only synthetic SQLite orders_v2 schema with canonical Lazada order-ownership SELECT, test and commit.",
+  "limits": "No app source, deploy, prod database, migration, real secret, schedule or other agent paths."
+}
