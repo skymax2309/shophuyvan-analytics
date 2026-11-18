@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict'
+import { createHash } from 'node:crypto'
 import { readFileSync } from 'node:fs'
 import { runD1RetentionMaintenance } from '../apps/worker-api/src/core/operations/d1-retention-core.js'
 import { writeJson } from './test-output.mjs'
@@ -245,7 +246,12 @@ function createMockEnv() {
     return new Response(JSON.stringify({
       data: {
         archive_key: parsedBody.archive_key,
-        approx_bytes: parsedBody.approx_bytes
+        idempotency_key: parsedBody.idempotency_key,
+        row_count: parsedBody.row_count,
+        approx_bytes: parsedBody.approx_bytes,
+        payload_bytes: Buffer.byteLength(parsedBody.payload, 'utf8'),
+        object_sha256: createHash('sha256').update(parsedBody.payload).digest('hex'),
+        archive_state: 'uploaded'
       }
     }), {
       status: 201,
@@ -287,6 +293,7 @@ function createMockEnv() {
   const { env, state } = createMockEnv()
   const result = await runD1RetentionMaintenance(env, {
     now: new Date('2026-07-05T00:00:00.000Z'),
+    default_lanes: false,
     ads_snapshots: { batch_size: 10 },
     ads_hourly_snapshots: { batch_size: 10 }
   })
@@ -308,11 +315,80 @@ function createMockEnv() {
   assert.equal(state.hourlyRows[1].raw_data.includes('rrrr'), true)
 }
 
+{
+  // The former ADS Archive Worker is no longer present in the live account.
+  // A missing remote must never trigger local fallback or source-row compaction.
+  const { env, state } = createMockEnv()
+  const originalFetch = globalThis.fetch
+  globalThis.fetch = async () => new Response('not found', { status: 404 })
+  try {
+    env.ADS_ARCHIVE_EXTERNAL_ENABLED = 'true'
+    env.ADS_ARCHIVE_API_URL = 'https://ads-archive.example'
+    env.ADS_ARCHIVE_HMAC_SECRET = 'test-secret'
+    await assert.rejects(runD1RetentionMaintenance(env, {
+      now: new Date('2026-07-05T00:00:00.000Z'),
+      default_lanes: false,
+      ads_snapshots: { retention_days: 30, batch_size: 10 }
+    }), /ads_archive_external_write_failed:404/)
+    assert.equal(state.campaignRows[0].raw_data.includes('cccc'), true)
+    assert.equal(state.events.includes('campaign_compact'), false)
+    assert.equal(state.archiveRows.length, 0)
+    assert.equal(state.r2Objects.size, 0)
+  } finally {
+    globalThis.fetch = originalFetch
+  }
+}
+
+{
+  const originalFetch = globalThis.fetch
+  try {
+    for (const corrupted of ['archive_key', 'idempotency_key', 'row_count',
+      'approx_bytes', 'payload_bytes', 'object_sha256', 'archive_state']) {
+      const { env, state } = createMockEnv()
+      env.ADS_ARCHIVE_EXTERNAL_ENABLED = 'true'
+      env.ADS_ARCHIVE_API_URL = 'https://ads-archive.example'
+      env.ADS_ARCHIVE_HMAC_SECRET = 'test-secret'
+      globalThis.fetch = async (_url, init) => {
+        const request = JSON.parse(init.body)
+        const data = {
+          archive_key: request.archive_key,
+          idempotency_key: request.idempotency_key,
+          row_count: request.row_count,
+          approx_bytes: request.approx_bytes,
+          payload_bytes: Buffer.byteLength(request.payload, 'utf8'),
+          object_sha256: createHash('sha256').update(request.payload).digest('hex'),
+          archive_state: 'uploaded'
+        }
+        data[corrupted] = corrupted === 'archive_key' ? 'wrong' :
+          corrupted === 'idempotency_key' ? 'wrong' :
+          corrupted === 'archive_state' ? 'incomplete' :
+          corrupted === 'object_sha256' ? '0'.repeat(64) : -1
+        return new Response(JSON.stringify({ data }), {
+          status: 200, headers: { 'content-type': 'application/json' }
+        })
+      }
+      await assert.rejects(runD1RetentionMaintenance(env, {
+        now: new Date('2026-07-05T00:00:00.000Z'),
+        default_lanes: false,
+        ads_snapshots: { retention_days: 30, batch_size: 10 }
+      }), /ads_archive_external_receipt_mismatch/)
+      assert.equal(state.events.includes('campaign_compact'), false, corrupted)
+      assert.equal(state.archiveRows.length, 0, corrupted)
+      assert.equal(state.r2Objects.size, 0, corrupted)
+      assert.equal(state.campaignRows[0].raw_data.includes('cccc'), true, corrupted)
+    }
+  } finally {
+    globalThis.fetch = originalFetch
+  }
+}
+
 writeJson({
   ok: true,
   cases: [
     'ads_campaign_retention_days_override_dry_run',
     'ads_default_campaign_and_hourly_retention_use_30_days',
-    'ads_archive_external_hmac_client_when_enabled'
+    'ads_archive_external_hmac_client_when_enabled',
+    'ads_archive_external_missing_worker_fails_closed',
+    'ads_archive_external_mismatched_receipt_fails_closed'
   ]
 })

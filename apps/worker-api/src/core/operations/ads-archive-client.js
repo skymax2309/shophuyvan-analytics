@@ -8,6 +8,11 @@ function trimTrailingSlash(value) {
   return cleanText(value).replace(/\/+$/, '')
 }
 
+async function sha256Hex(payload) {
+  const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(payload))
+  return [...new Uint8Array(digest)].map(byte => byte.toString(16).padStart(2, '0')).join('')
+}
+
 async function hmacHex(secret, message) {
   const key = await crypto.subtle.importKey(
     'raw',
@@ -67,5 +72,19 @@ export async function putExternalAdsArchiveObject(env = {}, entry = {}) {
   }
 
   const body = await response.json()
-  return body?.data || null
+  const receipt = body?.data
+  const payload = String(entry.payload ?? '')
+  const bytes = new TextEncoder().encode(payload).byteLength
+  const expectedSha = await sha256Hex(payload)
+  if (!receipt || typeof receipt !== 'object' || Array.isArray(receipt) ||
+      cleanText(receipt.archive_key) !== cleanText(entry.archive_key) ||
+      cleanText(receipt.idempotency_key) !== cleanText(entry.idempotency_key) ||
+      receipt.row_count !== Number(entry.row_count) ||
+      receipt.approx_bytes !== Number(entry.approx_bytes) ||
+      receipt.payload_bytes !== bytes ||
+      cleanText(receipt.object_sha256).toLowerCase() !== expectedSha ||
+      cleanText(receipt.archive_state) !== 'uploaded') {
+    throw new Error('ads_archive_external_receipt_mismatch')
+  }
+  return receipt
 }

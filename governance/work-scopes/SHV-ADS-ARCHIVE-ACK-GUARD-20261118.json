@@ -1,0 +1,12 @@
+{
+  "schema": "shv-ci-work-scope/v1",
+  "id": "SHV-ADS-ARCHIVE-ACK-GUARD-20261118",
+  "repo": "analytics",
+  "owner": "GPT-6",
+  "baseCommit": "b3b29c9c9f842c469baecef712e82a21826c9dc8",
+  "paths": [
+    "apps/worker-api/src/core/operations/ads-archive-client.js",
+    "scripts/test-d1-retention-ads-core.mjs",
+    "governance/work-scopes/SHV-ADS-ARCHIVE-ACK-GUARD-20261118.json"
+  ]
+}
