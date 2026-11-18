@@ -1,0 +1,12 @@
+{
+  "schema": "shv-ci-work-scope/v1",
+  "id": "SHV-FE-LOGINLESS-LOCAL-PREVIEW-20261118",
+  "repo": "analytics",
+  "owner": "GPT-6",
+  "baseCommit": "90401aed34f5f788ffea2a6d8638afaec64bc437",
+  "paths": [
+    "scripts/serve-fe-preview.mjs",
+    "scripts/test-fe-preview-local.mjs",
+    "governance/work-scopes/SHV-FE-LOGINLESS-LOCAL-PREVIEW-20261118.json"
+  ]
+}
