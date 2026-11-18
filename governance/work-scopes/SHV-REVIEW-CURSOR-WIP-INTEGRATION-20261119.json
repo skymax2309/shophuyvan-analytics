@@ -1,0 +1,16 @@
+{
+  "schema": "shv-ci-work-scope/v1",
+  "id": "SHV-REVIEW-CURSOR-WIP-INTEGRATION-20261119",
+  "repo": "analytics",
+  "owner": "GPT-6",
+  "baseCommit": "75f5ebfc4b978ac050d31fd907151c216dab86fc",
+  "paths": [
+    "apps/worker-api/src/core/reviews/sync-coverage-cursor.js",
+    "apps/worker-api/src/core/reviews/workspace-core.js",
+    "apps/worker-api/src/core/reviews/core.js",
+    "apps/worker-api/src/core/operations/d1-retention-review-core.js",
+    "scripts/test-review-sync-coverage-cursor.mjs",
+    "scripts/test-review-wip-integration.mjs",
+    "governance/work-scopes/SHV-REVIEW-CURSOR-WIP-INTEGRATION-20261119.json"
+  ]
+}

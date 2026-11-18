@@ -90,7 +90,7 @@ export async function loadReviewCoverageCandidates(env, options = {}) {
     SELECT s.platform, s.shop, s.shop_id, s.platform_item_id, s.item_sku,
            s.product_name, s.comment_count, s.rating_star, s.updated_at
     FROM marketplace_product_catalog_snapshots s
-    WHERE LOWER(s.platform) = ?
+    WHERE s.platform = ?
       AND COALESCE(s.platform_item_id, '') != ''
       ${shopFilter}
     ORDER BY COALESCE(s.comment_count, 0) DESC,
@@ -104,7 +104,7 @@ export async function loadReviewCoverageCandidates(env, options = {}) {
   const { results: cursorRows } = await reviewDb.prepare(`
     SELECT platform, shop, platform_item_id, last_checked_at, last_status
     FROM ${COVERAGE_TABLE}
-    WHERE LOWER(platform) = ?
+    WHERE platform = ?
       ${cursorShopFilter}
   `).bind(...cursorParams).all()
   const cursorByKey = new Map((cursorRows || []).map(row => [
@@ -124,6 +124,8 @@ export async function loadReviewCoverageCandidates(env, options = {}) {
 
 export async function markReviewCoverageItem(env, item = {}, result = {}) {
   const platform = cleanText(item.platform).toLowerCase()
+  // Keep the existing shop identity: cursor UNIQUE(platform, shop, item) is case-sensitive.
+  // Lowercasing here would create a duplicate beside a legacy 'ShopA' cursor row.
   const shop = cleanText(item.shop)
   const platformItemId = cleanText(item.platform_item_id)
   if (!platform || !platformItemId) return

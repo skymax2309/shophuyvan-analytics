@@ -77,7 +77,7 @@ export function createReviewWorkspaceCore(ctx) {
     ]
     const candidateParams = []
     if (platform) {
-      candidateFilters.push('LOWER(platform) = ?')
+      candidateFilters.push('platform = ?')
       candidateParams.push(platform)
     }
     if (shop) {
@@ -110,7 +110,7 @@ export function createReviewWorkspaceCore(ctx) {
     const catalogFilters = ["COALESCE(platform_item_id, '') != ''"]
     const catalogParams = []
     if (platform) {
-      catalogFilters.push('LOWER(platform) = ?')
+      catalogFilters.push('platform = ?')
       catalogParams.push(platform)
     }
     if (shop) {
@@ -122,11 +122,24 @@ export function createReviewWorkspaceCore(ctx) {
       FROM marketplace_product_catalog_snapshots
       WHERE ${catalogFilters.join(' AND ')}
     `, catalogParams)
+    // D1 quota 2026-10-28: knowledge platform casing is not proven lowercase, so the
+    // knowledge query keeps its LOWER(platform) predicate (behavior unchanged), while
+    // the catalog query above uses the index-friendly plain platform predicate.
+    const knowledgeFilters = [`COALESCE(platform_item_id, '') != ''`]
+    const knowledgeParams = []
+    if (platform) {
+      knowledgeFilters.push('LOWER(platform) = ?')
+      knowledgeParams.push(platform)
+    }
+    if (shop) {
+      knowledgeFilters.push('shop = ?')
+      knowledgeParams.push(shop)
+    }
     const knowledgeRows = await safeAll(mainDb, `
       SELECT LOWER(platform) AS platform, shop, shop_id, platform_item_id, item_sku, product_name, variations, updated_at
       FROM marketplace_product_knowledge
-      WHERE ${catalogFilters.join(' AND ')}
-    `, catalogParams)
+      WHERE ${knowledgeFilters.join(' AND ')}
+    `, knowledgeParams)
     const maps = buildReviewCatalogMaps(catalogRows)
     const knowledgeMaps = buildReviewKnowledgeMaps(knowledgeRows)
     const matchModes = {

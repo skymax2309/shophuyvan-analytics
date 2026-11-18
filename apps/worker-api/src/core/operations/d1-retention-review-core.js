@@ -131,7 +131,7 @@ export async function compactHistoricalReviewRawData(env, now, options = {}) {
         FROM marketplace_product_reviews
         WHERE COALESCE(raw_data, '') NOT IN ('', '{}')
           AND updated_at <> ''
-          AND date(updated_at) < date(?)
+          AND updated_at < ?
         ORDER BY LENGTH(COALESCE(raw_data, '')) DESC, id ASC
         LIMIT ?
       `).bind(cutoffDate, batchSize).all())

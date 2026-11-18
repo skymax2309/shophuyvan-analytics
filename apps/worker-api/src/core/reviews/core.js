@@ -188,6 +188,10 @@ export async function ensureReviewCoreTables(env) {
     CREATE INDEX IF NOT EXISTS idx_marketplace_product_reviews_sku_public
     ON marketplace_product_reviews(platform, item_sku, reviewed_at)
   `).run()
+  // D1 quota 2026-10-30 (R05 Track 1, B6): retention lane Q17 filters
+  // marketplace_product_reviews by updated_at. Same binding as the table
+  // (reviewDb). Rollback: DROP INDEX IF EXISTS idx_marketplace_product_reviews_updated_at.
+  await reviewDb.prepare(`CREATE INDEX IF NOT EXISTS idx_marketplace_product_reviews_updated_at ON marketplace_product_reviews(updated_at)`).run()
 
   await reviewDb.prepare(`
     CREATE TABLE IF NOT EXISTS marketplace_review_action_logs (
