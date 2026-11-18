@@ -58,6 +58,70 @@ function setProfitDashboardDataWarning(show) {
   grid.prepend(warning)
 }
 
+// D1 remediation R01 (WP-B): bounded + deduped dashboard fetching, stale
+// render guard, and failure-preserving opCosts mapping. No visual redesign.
+const shvInflightFetches = new Map()
+let shvDashboardLoadGeneration = 0
+let shvDashboardAbort = null
+let shvLastGoodQs = null
+let shvHasGoodRender = false
+
+function shvMarkFailed(value) {
+  if (value && typeof value === 'object') {
+    Object.defineProperty(value, '__shvFetchFailed', { value: true, enumerable: false })
+  }
+  return value
+}
+
+function shvBoundedFetchJson(url, fallback, options) {
+  const existing = shvInflightFetches.get(url)
+  if (existing) return existing
+  const promise = profitFetchJson(url, fallback, options)
+  shvInflightFetches.set(url, promise)
+  const cleanup = () => { if (shvInflightFetches.get(url) === promise) shvInflightFetches.delete(url) }
+  promise.then(cleanup, cleanup)
+  return promise
+}
+
+async function shvFetchAllBounded(specs, limit) {
+  const results = new Array(specs.length)
+  let next = 0
+  async function worker() {
+    while (next < specs.length) {
+      const i = next++
+      results[i] = await specs[i]()
+    }
+  }
+  const workers = []
+  for (let w = 0; w < Math.min(limit, specs.length); w++) workers.push(worker())
+  await Promise.all(workers)
+  return results
+}
+
+function shvMapOperationCosts(raw) {
+  try {
+    if (isProfitFetchFallback(raw)) return shvMarkFailed([])
+    if (!raw || typeof raw !== 'object') return shvMarkFailed([])
+    if (Array.isArray(raw)) return raw
+    if (Array.isArray(raw.costs)) return raw.costs
+    return shvMarkFailed([])
+  } catch (e) {
+    return shvMarkFailed([])
+  }
+}
+
+function setProfitDashboardStaleLabel(show) {
+  const grid = document.getElementById("kpiGrid")
+  if (!grid) return
+  const old = grid.querySelector(".profit-data-stale")
+  if (old) old.remove()
+  if (!show) return
+  const label = document.createElement("div")
+  label.className = "profit-table-state profit-data-stale"
+  label.textContent = "Đang hiển thị dữ liệu cũ từ lần tải trước."
+  grid.prepend(label)
+}
+
 // ── DASHBOARD ────────────────────────────────────────────────────────
 async function loadDashboard() {
   const qs = getFilterParams()
@@ -102,22 +166,47 @@ async function loadDashboard() {
     return parts.length === 3 ? `${parts[2]}/${parts[1]}/${parts[0]}` : value
   }
 
-  const [dash, revDay, profDay, platforms, shops, shopTreeRows, allShopRows, rptSum, opCosts, cancelStats] = await Promise.all([
-    profitFetchJson(API + "/api/dashboard"        + qs, {}),
-    profitFetchJson(API + "/api/revenue-by-day"   + qs, []),
-    profitFetchJson(API + "/api/profit-by-day"    + qs, []),
-    profitFetchJson(API + "/api/top-platform"     + qs, []),
-    profitFetchJson(API + "/api/top-shop"         + qs, []),
-    profitFetchJson(API + "/api/top-shop"         + makeDateOnlyQs(), []),
-    profitFetchJson(API + "/api/shops?t=" + Date.now(), []),
-    profitFetchJson(API + "/api/report-summary"   + rqs, {}),
-    profitFetchJson(API + "/api/operation-costs"  + oqs, [])
-      .then(d => Array.isArray(d) ? d : (Array.isArray(d.costs) ? d.costs : []))
-      .catch(() => []),
-    profitFetchJson(API + "/api/cancel-stats" + qs, []),
-  ])
+  const myGeneration = ++shvDashboardLoadGeneration
+  if (shvDashboardAbort) shvDashboardAbort.abort()
+  shvInflightFetches.clear()
+  shvDashboardAbort = new AbortController()
+  const fetchOptions = { signal: shvDashboardAbort.signal }
+  const specs = [
+    () => shvBoundedFetchJson(API + "/api/dashboard"        + qs, {}, fetchOptions),
+    () => shvBoundedFetchJson(API + "/api/revenue-by-day"   + qs, [], fetchOptions),
+    () => shvBoundedFetchJson(API + "/api/profit-by-day"    + qs, [], fetchOptions),
+    () => shvBoundedFetchJson(API + "/api/top-platform"     + qs, [], fetchOptions),
+    () => shvBoundedFetchJson(API + "/api/top-shop"         + qs, [], fetchOptions),
+    () => shvBoundedFetchJson(API + "/api/top-shop"         + makeDateOnlyQs(), [], fetchOptions),
+    () => shvBoundedFetchJson(API + "/api/shops?t=" + Date.now(), [], fetchOptions),
+    () => shvBoundedFetchJson(API + "/api/report-summary"   + rqs, {}, fetchOptions),
+    () => shvBoundedFetchJson(API + "/api/operation-costs"  + oqs, [], fetchOptions).then(shvMapOperationCosts),
+    () => shvBoundedFetchJson(API + "/api/cancel-stats" + qs, [], fetchOptions),
+  ]
+  let fetchResults
+  try {
+    fetchResults = await shvFetchAllBounded(specs, 4)
+  } catch (e) {
+    if (myGeneration !== shvDashboardLoadGeneration) return
+    throw e
+  }
+  if (myGeneration !== shvDashboardLoadGeneration) return
+  const [dash, revDay, profDay, platforms, shops, shopTreeRows, allShopRows, rptSum, opCosts, cancelStats] = fetchResults
   const dataLoadFailed = [dash, revDay, profDay, platforms, shops, shopTreeRows, allShopRows, rptSum, opCosts, cancelStats]
     .some(isProfitFetchFallback)
+  const criticalFailed = [dash, revDay, profDay].some(isProfitFetchFallback)
+  if (criticalFailed) {
+    if (shvHasGoodRender && qs === shvLastGoodQs) {
+      setProfitDashboardDataWarning(true)
+      setProfitDashboardStaleLabel(true)
+      return
+    }
+    const grid = document.getElementById("kpiGrid")
+    if (grid) grid.innerHTML = ""
+    setProfitDashboardStaleLabel(false)
+    setProfitDashboardDataWarning(true)
+    return
+  }
 
   const filterInfo = document.getElementById("filterInfo")
   if (filterInfo) {
@@ -244,6 +333,9 @@ async function loadDashboard() {
   if (!window.SHV_KPI_CARDS || !window.SHV_KPI_DAILY) {
     throw new Error('Thiếu module render KPI Dashboard')
   }
+  shvLastGoodQs = qs
+  shvHasGoodRender = true
+  setProfitDashboardStaleLabel(false)
   window.SHV_KPI_CARDS.render(renderContext)
   window.SHV_KPI_DAILY.render(renderContext)
   setProfitDashboardDataWarning(dataLoadFailed)

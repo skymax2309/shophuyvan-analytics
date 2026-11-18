@@ -609,7 +609,7 @@ function renderActions(shop) {
 
         if (state.connected && !state.refreshExpired) {
             mainButtons.push(actionButton('Làm mới', `refreshShopToken(${id})`, 'soft'));
-            mainButtons.push(actionButton('Đơn API', `syncApiOrdersForShop(${id})`, 'soft'));
+            mainButtons.push(actionButton('Đồng bộ đơn hàng', `syncApiOrdersForShop(${id})`, 'soft'));
         }
         if (state.connected) {
             mainButtons.push(actionButton('Ngắt', `disconnectShopApi(${id})`, 'danger'));
@@ -643,7 +643,7 @@ function renderActions(shop) {
         }
         mainButtons.push(actionButton(state.connected ? 'Gia hạn' : 'Kết nối', `connectLazadaApi(${id})`, 'lazada'));
         if (state.connected) {
-            mainButtons.push(actionButton('Đơn API', `syncApiOrdersForShop(${id})`, 'soft'));
+            mainButtons.push(actionButton('Đồng bộ đơn hàng', `syncApiOrdersForShop(${id})`, 'soft'));
             mainButtons.push(actionButton('Ngắt', `disconnectShopApi(${id})`, 'danger'));
         }
         return `

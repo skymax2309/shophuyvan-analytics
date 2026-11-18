@@ -142,16 +142,48 @@ function oaSetStatus(message, tone = "") {
 function oaBuildUrl(options = {}) {
   const params = new URLSearchParams((getFilterParams() || "").replace(/^\?/, ""))
   params.set("limit", options.limit || 120)
-  if (options.rebuild) params.set("rebuild", "1")
-  if (options.syncPayment) params.set("sync_payment", "1")
   return `${API}/api/order-analytics?${params.toString()}`
 }
 
 async function oaFetchJson(options = {}) {
   const res = await fetch(oaBuildUrl(options))
   const data = await res.json().catch(() => ({}))
-  if (!res.ok || data.error) throw new Error(data.message || data.error || `HTTP ${res.status}`)
+  if (!res.ok || data.error) {
+    const error = new Error(data.message || data.error || `HTTP ${res.status}`)
+    error.status = res.status
+    error.code = data.code || data.error || ""
+    throw error
+  }
   return data
+}
+
+async function oaPostRebuildJson(bodyObj = {}) {
+  const res = await fetch(`${API}/api/order-analytics/rebuild`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(bodyObj)
+  })
+  const data = await res.json().catch(() => ({}))
+  if (!res.ok || data.error) {
+    const error = new Error(data.message || data.error || `HTTP ${res.status}`)
+    error.status = res.status
+    error.code = data.code || data.error || ""
+    const retryAfter = res.headers ? res.headers.get("Retry-After") : null
+    if (retryAfter) error.retryAfter = retryAfter
+    throw error
+  }
+  return data
+}
+
+function oaMutationErrorMessage(error) {
+  const status = Number(error && error.status) || 0
+  const code = String((error && error.code) || "")
+  if (status === 401) return "Phiên đăng nhập đã hết hạn, vui lòng đăng nhập lại."
+  if (status === 403) return "Tài khoản này không có quyền tính lại/đồng bộ lãi ròng."
+  if (status === 405) return "Yêu cầu không hợp lệ (đã cũ), vui lòng tải lại trang."
+  if (status === 429 || status === 507) return "Hệ thống đang quá tải, vui lòng thử lại sau 00:00 UTC."
+  if (status === 503 && code === "ANALYTICS_NOT_READY") return "Dữ liệu lãi ròng chưa sẵn sàng, cần tính lại trước khi xem."
+  return "Không tải được bảng lãi ròng. Vui lòng thử lại."
 }
 
 function renderOrderAnalyticsKpis(data) {
@@ -359,15 +391,34 @@ window.toggleOrderAnalyticsDetail = function(orderSn) {
 window.loadOrderAnalytics = async function(options = {}) {
   if (orderAnalyticsState.loading) return
   orderAnalyticsState.loading = true
+  const isWrite = Boolean(options.rebuild || options.syncPayment)
   oaSetStatus(options.syncPayment ? "Đang đồng bộ thanh toán và tính lại lãi ròng..." : options.rebuild ? "Đang tính lại lãi ròng..." : "Đang tải lãi ròng từng đơn...")
   try {
-    const data = await oaFetchJson(options)
+    let data
+    if (isWrite) {
+      // R03: rebuild/sync go through ONE authenticated POST; the read that
+      // follows is a separate read-only GET. Never a write-capable GET.
+      const filters = new URLSearchParams((getFilterParams() || "").replace(/^\?/, ""))
+      const shops = filters.getAll("shop").filter(Boolean)
+      const body = {
+        from: filters.get("from") || filters.get("date_from") || undefined,
+        to: filters.get("to") || filters.get("date_to") || undefined,
+        platform: filters.get("platform") || undefined,
+        sync_payment: Boolean(options.syncPayment)
+      }
+      if (shops.length === 1) body.shop = shops[0]
+      else if (shops.length > 1) body.shops = shops
+      await oaPostRebuildJson(body)
+      data = await oaFetchJson({})
+    } else {
+      data = await oaFetchJson(options)
+    }
     renderOrderAnalytics(data)
     const s = data.summary || {}
     const actionCount = oaNum(s.action_required_count || s.loss_orders)
     oaSetStatus(`Đã tải ${oaNum(s.total_orders).toLocaleString("vi-VN")} đơn. ${actionCount.toLocaleString("vi-VN")} đơn cần xử lý. ${data.source_summary_vi || ""}`.trim(), actionCount ? "warn" : "ok")
   } catch (error) {
-    oaSetStatus("Không tải được bảng lãi ròng. Vui lòng thử lại.", "error")
+    oaSetStatus(oaMutationErrorMessage(error), "error")
   } finally {
     orderAnalyticsState.loading = false
   }

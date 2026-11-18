@@ -13,8 +13,8 @@
           </div>
           <div class="netprofit-actions">
             <button type="button" onclick="loadOrderAnalytics()">Tải dữ liệu</button>
-            <button type="button" class="secondary" onclick="rebuildOrderAnalytics()">Tính lại</button>
-            <button type="button" class="strong" onclick="syncPaymentAndRebuildAnalytics()">Đồng bộ & tính lại</button>
+            <button type="button" data-requires-permission="orders.sync" class="secondary" onclick="rebuildOrderAnalytics()">Tính lại</button>
+            <button type="button" data-requires-permission="orders.sync" class="strong" onclick="syncPaymentAndRebuildAnalytics()">Đồng bộ & tính lại</button>
           </div>
         </section>
 

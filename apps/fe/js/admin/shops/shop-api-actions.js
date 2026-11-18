@@ -240,6 +240,19 @@ function summarizeOrderSyncResult(orderData, statusData) {
     return '';
 }
 
+// R13 WP3: translate machine error codes into Vietnamese for the toast.
+// D1_QUOTA_EXCEEDED (507) means the daily D1 quota is spent until 00:00 UTC;
+// anything else prefers the server's own error text.
+function describeOrderSyncError(data, fallback) {
+    const code = data?.errors?.[0]?.error || data?.error || '';
+    if (code === 'D1_QUOTA_EXCEEDED') return 'Tạm dừng do hết quota D1 — thử lại sau 00:00 UTC.';
+    return code || fallback;
+}
+
+// R13 WP3: in-flight runs per shop — the button used to fire the sync twice
+// on a double-click (no guard, two identical imports).
+window.orderSyncInFlight = window.orderSyncInFlight || new Set();
+
 window.syncApiOrdersForShop = async function(shopId) {
     const shop = getCachedShop(shopId);
     if (!shop?.id) {
@@ -253,6 +266,18 @@ window.syncApiOrdersForShop = async function(shopId) {
     }
 
     const shopName = shop.shop_name || shop.user_name || shop.api_shop_id || '';
+    // R13 WP3: one live run per shop. A second click while a run is live is
+    // refused with the server's own 409 wording, and the clicked button is
+    // disabled until the run settles (re-enabled in finally).
+    // The displayed name can be shared by different connected shops.
+    const inFlightKey = `${state.platform}|${String(shop.id)}`;
+    if (window.orderSyncInFlight.has(inFlightKey)) {
+        notifyShopApi('Đang có 1 lần đồng bộ đơn hàng cho shop này, vui lòng thử lại sau.', true);
+        return;
+    }
+    window.orderSyncInFlight.add(inFlightKey);
+    const clickedButton = window.event?.target?.closest?.('button');
+    if (clickedButton) clickedButton.disabled = true;
     notifyShopApi(`Äang kÃ©o Ä‘Æ¡n vÃ  Ä‘á»‘i soÃ¡t tráº¡ng thÃ¡i API cho ${shopName}...`);
     try {
         const orderRes = await fetch(API + '/api/orders/sync-api-orders', {
@@ -264,12 +289,14 @@ window.syncApiOrdersForShop = async function(shopId) {
                 days: state.platform === 'lazada' ? 90 : 15,
                 limit: state.platform === 'lazada' ? 40 : 120,
                 fetch_tracking: true,
-                fetch_fees: true
+                fetch_fees: true,
+                // R13 WP3: incremental watermark window instead of re-scanning the full range.
+                use_watermark: true
             })
         });
         const orderData = await orderRes.json().catch(() => ({}));
         if (!orderRes.ok || orderData.status === 'error') {
-            throw new Error(orderData.errors?.[0]?.error || orderData.error || 'KhÃ´ng kÃ©o Ä‘Æ°á»£c Ä‘Æ¡n API.');
+            throw new Error(describeOrderSyncError(orderData, 'Không kéo được đơn API.'));
         }
 
         const statusRes = await fetch(API + '/api/orders/sync-api-status', {
@@ -284,7 +311,7 @@ window.syncApiOrdersForShop = async function(shopId) {
         });
         const statusData = await statusRes.json().catch(() => ({}));
         if (!statusRes.ok || statusData.status === 'error') {
-            throw new Error(statusData.errors?.[0]?.error || statusData.error || 'KhÃ´ng Ä‘á»‘i soÃ¡t Ä‘Æ°á»£c tráº¡ng thÃ¡i Ä‘Æ¡n.');
+            throw new Error(describeOrderSyncError(statusData, 'Không đối soát được trạng thái đơn.'));
         }
 
         const detail = summarizeOrderSyncResult(orderData, statusData);
@@ -294,6 +321,9 @@ window.syncApiOrdersForShop = async function(shopId) {
     } catch (e) {
         notifyShopApi(`Lá»—i kÃ©o Ä‘Æ¡n API ${shopName}: ${e.message}`, true);
         loadShopWarehouses();
+    } finally {
+        window.orderSyncInFlight.delete(inFlightKey);
+        if (clickedButton) clickedButton.disabled = false;
     }
 };
 

@@ -39,6 +39,8 @@
     'button[onclick*="disconnect"]',
     'button[onclick*="send"]',
     'button[onclick*="window.print"]',
+    'button[onclick*="rebuildOrderAnalytics"]',
+    'button[onclick*="syncPaymentAndRebuildAnalytics"]',
     'a[href*="/api/auth/"]'
   ]
   const REVIEWER_BLOCKED_GLOBALS = [
@@ -62,7 +64,9 @@
     'uploadReport',
     'createJob',
     'updateJob',
-    'deleteJob'
+    'deleteJob',
+    'rebuildOrderAnalytics',
+    'syncPaymentAndRebuildAnalytics'
   ]
 
   const PAGE_ROLES = {
@@ -398,6 +402,20 @@
     setTimeout(() => renderAccountWidget(user), 1800)
   }
 
+  // R03: hide the net-profit mutation buttons from accounts without the
+  // orders.sync permission (CSKH/reviewer). The Worker 403 is the real
+  // enforcement; this only keeps the button from looking usable. Read and
+  // export buttons are untouched.
+  function applySyncPermissionVisibility(user) {
+    const permissions = Array.isArray(user?.permissions) ? user.permissions : []
+    if (permissions.includes('*') || permissions.includes('orders.sync')) return
+    document.querySelectorAll('[data-requires-permission="orders.sync"]').forEach(el => {
+      if ('disabled' in el) el.disabled = true
+      el.setAttribute('aria-disabled', 'true')
+      el.title = "Tài khoản này không có quyền đồng bộ/tính lại lãi ròng."
+    })
+  }
+
   function applyRoleVisibility(user) {
     if (!user) return
     if (user.role !== 'admin') {
@@ -415,6 +433,7 @@
         }
       })
     }
+    applySyncPermissionVisibility(user)
   }
 
   function scheduleRoleVisibility(user) {
@@ -424,6 +443,18 @@
     setTimeout(() => applyRoleVisibility(user), 600)
     setTimeout(() => applyRoleVisibility(user), 1800)
     setTimeout(() => applyRoleVisibility(user), 3500)
+    // Net-profit controls can be created after initial authentication when
+    // the tab template mounts. Keep write actions disabled for read-only
+    // accounts without relying on fixed timeout windows.
+    const permissions = Array.isArray(user?.permissions) ? user.permissions : []
+    if (!permissions.includes('*') && !permissions.includes('orders.sync') &&
+        !window.__shvSyncPermissionObserver) {
+      window.__shvSyncPermissionObserver = new MutationObserver(() =>
+        applySyncPermissionVisibility(user))
+      window.__shvSyncPermissionObserver.observe(document.documentElement, {
+        childList: true, subtree: true
+      })
+    }
     if (user?.role === 'reviewer') {
       applyReviewerLockdown()
       document.addEventListener('DOMContentLoaded', applyReviewerLockdown, { once: true })

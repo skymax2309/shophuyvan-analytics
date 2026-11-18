@@ -133,33 +133,51 @@ async function searchDbSku() {
 
 export async function saveMapSku(internalSku) {
   const rawName = document.getElementById('mapTargetRawSku').value;
-  document.getElementById('mapSkuResults').innerHTML = '<div style="padding:10px;text-align:center;color:var(--green);font-weight:bold;">Đang lưu liên kết sản phẩm...</div>';
+  document.getElementById('mapSkuResults').textContent = 'Đang lưu liên kết sản phẩm...';
+  const ui = typeof window !== 'undefined' ? window.ShvRecalcStatus : null;
+  let linked = false;
   try {
     const payload = {
       ...currentMapContext,
       platform_sku: currentMapContext.platform_sku || rawName,
       internal_sku: internalSku
     };
-    const response = await fetch(`${API}/api/sync-variations`, {
-      method: 'PATCH',
-      headers: { 'Content-Type': 'application/json' },
+    const response = await fetch(API + '/api/sync-variations', {
+      method: 'PATCH', headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(payload)
     });
-    
-    const resData = await response.json();
-    if (!response.ok || resData.error) throw new Error('link_save_failed');
-    
-    await fetch(`${API}/api/orders/recalc-cost`, { 
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+    const result = await response.json().catch(() => ({}));
+    if (!response.ok || result.error) throw new Error('link_save_failed');
+    linked = true;
+    ui?.update({ context: 'oms', state: 'requesting', sku: internalSku,
+      message: 'Đã lưu liên kết SKU; đang yêu cầu tính lại lợi nhuận.' });
+    const recalc = await fetch(API + '/api/orders/recalc-cost', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ sku: internalSku })
     });
-    
-    showToast(`Đã liên kết sản phẩm ${internalSku}.`);
+    const data = await recalc.json().catch(() => ({}));
+    const state = ui?.fromResponse({ context: 'oms', response: recalc,
+      payload: data, productSaved: true, sku: internalSku });
+    if (!recalc.ok) {
+      showToast('Đã liên kết SKU; tính lại lợi nhuận chưa thành công.');
+    } else if (state === 'completed') {
+      showToast('Đã liên kết SKU và máy chủ xác nhận tính lại lợi nhuận.');
+    } else {
+      showToast('Đã liên kết SKU; chờ máy chủ xác nhận tính lại lợi nhuận.');
+    }
     closeModal('mapSkuModal');
-    if (reloadTableFn) reloadTableFn(); // Bắn lệnh về file main để F5 lại bảng
-  } catch (e) {
-    showToast(omsModalErr('linkSave'));
+    if (reloadTableFn) reloadTableFn();
+  } catch (error) {
+    if (linked) {
+      ui?.update({ context: 'oms', state: 'partial', sku: internalSku });
+      showToast('Đã liên kết SKU; tính lại lợi nhuận chưa thành công.');
+      closeModal('mapSkuModal');
+      if (reloadTableFn) reloadTableFn();
+    } else {
+      ui?.update({ context: 'oms', state: 'error', sku: internalSku,
+        message: 'Không thể lưu liên kết SKU.' });
+      showToast(omsModalErr('linkSave'));
+    }
   }
 }
 
@@ -176,39 +194,57 @@ export async function saveCostPrice() {
   const sku = document.getElementById('costTargetSku').textContent;
   const costInvoice = parseFloat(document.getElementById('costInvoiceInput').value) || 0;
   const costReal = parseFloat(document.getElementById('costRealInput').value) || 0;
-
   if (costReal <= 0) {
     showToast('Vui lòng nhập vốn thực tế lớn hơn 0.');
     return;
   }
-
   const btn = document.querySelector('#costPriceModal .btn-primary');
+  const originalLabel = btn.textContent;
+  const ui = typeof window !== 'undefined' ? window.ShvRecalcStatus : null;
   btn.textContent = 'Đang xử lý...';
   btn.disabled = true;
-
+  let productSaved = false;
   try {
-    const payload = { sku: sku, cost_invoice: costInvoice, cost_real: costReal };
-    const res = await fetch(`${API}/api/products`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+    const payload = { sku, cost_invoice: costInvoice, cost_real: costReal };
+    const saved = await fetch(API + '/api/products', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(payload)
     });
-
-    if (!res.ok) throw new Error("Server từ chối cập nhật sản phẩm");
-
-    await fetch(`${API}/api/orders/recalc-cost`, { 
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ sku: sku })
+    if (!saved.ok) throw new Error('product_save_failed');
+    productSaved = true;
+    ui?.update({ context: 'oms', state: 'requesting', sku,
+      message: 'Đã lưu giá vốn sản phẩm. Đang yêu cầu tính lại lợi nhuận.' });
+    const recalc = await fetch(API + '/api/orders/recalc-cost', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ sku })
     });
-
-    showToast(`Đã cập nhật giá vốn cho ${sku}.`);
+    const data = await recalc.json().catch(() => ({}));
+    const state = ui?.fromResponse({
+      context: 'oms', response: recalc, payload: data, productSaved: true, sku
+    });
+    if (!recalc.ok) {
+      showToast('Đã lưu giá vốn sản phẩm; tính lại lợi nhuận chưa thành công.');
+    } else if (state === 'completed') {
+      showToast('Đã lưu giá vốn và máy chủ xác nhận tính lại lợi nhuận cho ' + sku + '.');
+    } else {
+      showToast('Đã lưu giá vốn ' + sku + '; chờ máy chủ xác nhận tính lại lợi nhuận.');
+    }
     closeModal('costPriceModal');
-    if (reloadTableFn) reloadTableFn(); // Bắn lệnh về file main để F5 lại bảng
-  } catch (e) {
-    showToast(omsModalErr('costSave'));
+    if (reloadTableFn) reloadTableFn();
+  } catch (error) {
+    if (productSaved) {
+      ui?.update({ context: 'oms', state: 'partial', sku,
+        message: 'Đã lưu giá vốn sản phẩm; yêu cầu tính lại lợi nhuận chưa hoàn tất.' });
+      showToast('Đã lưu giá vốn sản phẩm; tính lại lợi nhuận chưa thành công.');
+      closeModal('costPriceModal');
+      if (reloadTableFn) reloadTableFn();
+    } else {
+      ui?.update({ context: 'oms', state: 'error', sku,
+        message: 'Không thể lưu giá vốn sản phẩm.' });
+      showToast(omsModalErr('costSave'));
+    }
   } finally {
-    btn.textContent = 'Lưu và tính lại lãi/lỗ';
+    btn.textContent = originalLabel;
     btn.disabled = false;
   }
 }

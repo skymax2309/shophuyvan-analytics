@@ -1,0 +1,20 @@
+{
+  "schema": "shv-ci-work-scope/v1",
+  "id": "SHV-AGENT-FE-WIP-INTEGRATION-20261118",
+  "repo": "analytics",
+  "owner": "GPT-6",
+  "baseCommit": "d8e5fec97bce699d18815835eb4889110bd4da5c",
+  "paths": [
+    "apps/fe/js/admin/shops/shop-api-actions.js",
+    "apps/fe/js/admin/shops/shop-status-render.js",
+    "apps/fe/js/auth/auth-guard.js",
+    "apps/fe/js/dashboard/filters.js",
+    "apps/fe/js/dashboard/kpi.js",
+    "apps/fe/js/dashboard/order-analytics.js",
+    "apps/fe/js/dashboard/templates/netprofit-template.js",
+    "apps/fe/js/modules/oms-modals.js",
+    "apps/fe/pages/profit-dashboard.html",
+    "scripts/test-shv-fe-wip-integration.mjs",
+    "governance/work-scopes/SHV-AGENT-FE-WIP-INTEGRATION-20261118.json"
+  ]
+}

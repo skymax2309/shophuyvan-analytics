@@ -18,7 +18,32 @@ function getFilterParams() {
   return p.toString() ? "?" + p.toString() : ""
 }
 
+// D1 remediation R01 (WP-B): coalesce rapid filter interactions (200ms
+// quiet window). All callers awaiting the same burst share one result.
+let shvApplyFilterTimer = null
+let shvApplyFilterWaiters = []
+
 function applyFilter() {
+  if (shvApplyFilterTimer) clearTimeout(shvApplyFilterTimer)
+  const promise = new Promise((resolve, reject) => {
+    shvApplyFilterWaiters.push({ resolve, reject })
+  })
+  shvApplyFilterTimer = setTimeout(() => {
+    shvApplyFilterTimer = null
+    const waiters = shvApplyFilterWaiters
+    shvApplyFilterWaiters = []
+    Promise.resolve().then(applyFilterNow).then(
+      result => waiters.forEach(waiter => waiter.resolve(result)),
+      error => waiters.forEach(waiter => waiter.reject(error))
+    )
+  }, 200)
+  // Some UI callers use fire-and-forget; register a handler without changing
+  // the returned promise so awaited callers still see failures, never hang.
+  promise.catch(() => {})
+  return promise
+}
+
+function applyFilterNow() {
   const activeTab = document.querySelector(".tab-content.active")
   const name = activeTab?.id?.replace("tab-", "") || "daily"
   const promises = []
@@ -75,10 +100,6 @@ function setQuickDateRange(key) {
   setActiveDatePreset(key)
   const monthSelector = document.getElementById("monthSelector")
   if (monthSelector) monthSelector.value = ""
-  const financeChannel = document.getElementById("financeChannel")
-  const financeTaxPolicy = document.getElementById("financeTaxPolicy")
-  if (financeChannel) financeChannel.value = "marketplace"
-  if (financeTaxPolicy) financeTaxPolicy.value = "none"
   return applyFilter()
 }
 
@@ -156,19 +177,33 @@ function setFilterYear() {
 }
 
 async function recalcCost() {
-  if (!confirm("Cập nhật lại giá vốn cho tất cả đơn hàng?")) return
-  const btn = event.target
-  btn.disabled    = true
-  btn.textContent = "⏳ Đang cập nhật..."
+  if (!confirm('Tính lại giá vốn và lợi nhuận cho toàn bộ đơn hàng?')) return;
+  const btn = (typeof event !== 'undefined' && event && event.target) ||
+    document.querySelector('button[onclick="recalcCost()"]');
+  if (!btn) return;
+  const originalLabel = btn.textContent;
+  const ui = typeof window !== 'undefined' ? window.ShvRecalcStatus : null;
+  btn.disabled = true;
+  btn.textContent = 'Đang gửi yêu cầu...';
+  ui?.update({ context: 'dashboard', state: 'requesting' });
   try {
-    const res  = await fetch(API + "/api/recalc-cost", { method: "POST" })
-    const data = await res.json()
-    alert(`✅ Đã cập nhật ${data.updated_v2 || data.updated} đơn hàng!`)
-    loadDashboard()
-  } catch (e) {
-    alert("Lỗi: " + e.message)
+    const response = await fetch(API + '/api/recalc-cost', { method: 'POST' });
+    const data = await response.json().catch(() => ({}));
+    const state = ui?.fromResponse({ context: 'dashboard', response, payload: data });
+    if (!response.ok) {
+      if (!ui) alert('Tính lại lợi nhuận chưa thành công (HTTP ' + response.status + ').');
+      return;
+    }
+    // The shared status component is the single owner of completion validation.
+    // Do not bypass it with a separate status/count interpretation.
+    if (state === 'completed') loadDashboard();
+    // Accepted/queued responses must NEVER be reported as completed.
+  } catch (error) {
+    ui?.update({ context: 'dashboard', state: 'error',
+      message: 'Chưa thể xác nhận tính lại lợi nhuận. Vui lòng kiểm tra trạng thái hệ thống.' });
+    if (!ui) alert('Tính lại lợi nhuận chưa thành công.');
   } finally {
-    btn.disabled    = false
-    btn.textContent = "🔄 Cập nhật vốn"
+    btn.disabled = false;
+    btn.textContent = originalLabel;
   }
 }
