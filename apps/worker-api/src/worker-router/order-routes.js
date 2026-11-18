@@ -40,6 +40,48 @@ function writeOmsBadgeCache(key, badges = {}) {
   })
 }
 
+// Reuse the filtered status snapshot for the legacy raw GROUP BY badges.
+// Keep SQL NULL and empty strings distinct until the existing badge-key fallback.
+function countBadgeGroups(rows) {
+  const shipping = new Map()
+  const types = new Map()
+  const platforms = new Map()
+  const increment = (groups, value) => groups.set(value, (groups.get(value) || 0) + 1)
+  for (const row of rows) {
+    const key = JSON.stringify([row.oms_status, row.shipping_status])
+    increment(shipping, key)
+    increment(types, row.order_type ?? null)
+    increment(platforms, row.platform ?? null)
+  }
+
+  // orders_v2 declares these fields TEXT with SQLite's default BINARY collation.
+  // Preserve raw group ordering for legacy aliases that collapse NULL/empty/default.
+  const encoder = new TextEncoder()
+  const compare = (left, right) => {
+    if (left === right) return 0
+    if (left == null) return -1
+    if (right == null) return 1
+    const a = encoder.encode(String(left))
+    const b = encoder.encode(String(right))
+    for (let i = 0; i < Math.min(a.length, b.length); i++) {
+      if (a[i] !== b[i]) return a[i] - b[i]
+    }
+    return a.length - b.length
+  }
+  const shipCount = [...shipping].map(([key, c]) => {
+    const [oms_status, shipping_status] = JSON.parse(key)
+    return { oms_status, shipping_status, c }
+  }).sort((a, b) => compare(a.oms_status, b.oms_status) || compare(a.shipping_status, b.shipping_status))
+  const singleGroups = (groups, field) => [...groups]
+    .sort(([a], [b]) => compare(a, b))
+    .map(([value, c]) => ({ [field]: value, c }))
+  return {
+    shipCount,
+    tCount: singleGroups(types, 'order_type'),
+    pCount: singleGroups(platforms, 'platform')
+  }
+}
+
 function localRequest(path, init = {}) {
   return new Request(`https://worker.local${path}`, init)
 }
@@ -405,11 +447,8 @@ export async function handleOrderWorkerRoutes(request, env, ctx, cors, url, deps
         if (customerRiskCondition) badgeConds.push(customerRiskCondition)
         const badgeWhere = badgeConds.join(' AND ')
 
-        const { results: shipCount } = await env.DB.prepare(`SELECT oms_status, shipping_status, COUNT(*) as c FROM orders_v2 o WHERE ${badgeWhere} GROUP BY oms_status, shipping_status`).bind(...badgeParams).all()
-        const { results: tCount } = await env.DB.prepare(`SELECT order_type, COUNT(*) as c FROM orders_v2 o WHERE ${badgeWhere} GROUP BY order_type`).bind(...badgeParams).all()
-        const { results: pCount } = await env.DB.prepare(`SELECT platform, COUNT(*) as c FROM orders_v2 o WHERE ${badgeWhere} GROUP BY platform`).bind(...badgeParams).all()
         const { results: statusRows } = await env.DB.prepare(`
-          SELECT o.order_id, o.order_date, o.created_at, o.order_type, o.oms_status, o.shipping_status,
+          SELECT o.order_id, o.order_date, o.created_at, o.order_type, o.platform, o.oms_status, o.shipping_status,
                  '' AS logistics_status, '' AS delivery_status,
                  o.cancel_reason,
                  CASE WHEN date(o.order_date) >= date('now', '-${ACTIVE_PENDING_ORDER_WINDOW_DAYS} days')
@@ -418,6 +457,7 @@ export async function handleOrderWorkerRoutes(request, env, ctx, cors, url, deps
           WHERE ${badgeWhere}
         `).bind(...badgeParams).all()
 
+        const { shipCount, tCount, pCount } = countBadgeGroups(statusRows || [])
         let totalAll = 0
         const sCountMap = {}
         ;(shipCount || []).forEach(r => {

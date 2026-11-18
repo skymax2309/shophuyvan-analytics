@@ -1,0 +1,12 @@
+{
+  "schema": "shv-ci-work-scope/v1",
+  "id": "SHV-OMS-BADGE-SINGLE-READ-20261118",
+  "repo": "analytics",
+  "owner": "GPT-6",
+  "baseCommit": "85472ed6def628d3a89d00458cf99ade2532eee9",
+  "paths": [
+    "apps/worker-api/src/worker-router/order-routes.js",
+    "scripts/test-oms-badge-single-read.mjs",
+    "governance/work-scopes/SHV-OMS-BADGE-SINGLE-READ-20261118.json"
+  ]
+}
