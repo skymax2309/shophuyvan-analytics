@@ -133,14 +133,6 @@ function hasOrderItems(row = {}) {
   return Number.isFinite(count) && count > 0
 }
 
-function hasTrackingSignal(row = {}) {
-  return Boolean(
-    trackingNumberFromCore(row)
-    || parseTrackingEventsCount(row) > 0
-    || cleanOrderReadText(row.tracking_core_source || row.tracking_source)
-  )
-}
-
 function hasProcessedLabel(label = {}) {
   if (label.label_valid !== true) return false
   const status = lowerOrderReadText(label.label_status)

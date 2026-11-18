@@ -731,10 +731,6 @@ function adsProductReferenceForRow(row = {}, references = []) {
   }
 }
 
-function lightweightAdsDecisionRows(rows = []) {
-  return rows.map(row => lightweightAdsDecisionRow(row))
-}
-
 function lightweightAdsDecisionRow(row = {}, reference = null) {
   // Giữ đường tải mặc định nhẹ để Worker không quá tải; field thiếu phải giữ null/missing, không tự vá số liệu.
   const base = {

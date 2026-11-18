@@ -93,36 +93,12 @@ function parseJsonLoose(value) {
   return null
 }
 
-function collectActionText(content = {}) {
-  const parts = []
-  const add = value => {
-    const text = localizedText(value)
-    if (text && !parts.includes(text)) parts.push(text)
-  }
-  add(content.actionTxt)
-  for (let index = 1; index <= 12; index += 1) add(content[`action${index}Txt`])
-  return parts.join(' · ')
-}
-
 function localizedText(value) {
   const parsed = parseJsonLoose(value)
   if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
     return firstText(parsed, ['vi', 'en', 'text', 'txt', 'message', 'title', 'value', 'content'])
   }
   return cleanText(parsed || value)
-}
-
-function lazadaContentText(value) {
-  const parsed = parseJsonLoose(value)
-  const content = parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : value
-  if (content && typeof content === 'object' && !Array.isArray(content)) {
-    const rawText = firstText(content, ['txt', 'text', 'message', 'content', 'summary', 'title', 'display_text', 'body'])
-    const text = localizedText(rawText)
-    if (text) return text
-    const actionText = collectActionText(content)
-    if (actionText) return actionText
-  }
-  return typeof content === 'string' ? cleanText(content) : ''
 }
 
 function compactApiError(data = {}) {
@@ -159,10 +135,6 @@ function lazadaRawTimestamp(row = {}) {
 
 function messageText(row = {}) {
   return normalizeLazadaMessagePayload(row).text
-}
-
-function messageMedia(row = {}) {
-  return normalizeLazadaMessagePayload(row).attachments
 }
 
 function moneyNumber(value) {

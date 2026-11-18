@@ -4,10 +4,6 @@ function numberOption(value, fallback, min, max) {
   return Math.min(Math.max(Math.floor(number), min), max)
 }
 
-function forceHistory(body = {}) {
-  return body.force_history === true || body.force_history === 'true' || body.force === true || body.force === 'true'
-}
-
 export function lazadaHistoryStartTime(body = {}) {
   const explicit = body.start_time || body.before_time || body.message_start_time
   if (explicit) return String(explicit)

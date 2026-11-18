@@ -1,0 +1,17 @@
+{
+  "schema": "shv-ci-work-scope/v1",
+  "id": "SHV-BACKEND-DEAD-HELPERS-20261118",
+  "repo": "analytics",
+  "owner": "GPT-6",
+  "baseCommit": "9a72f509c61b5880ccf991a73f3be2364ce301b7",
+  "paths": [
+    "apps/worker-api/src/core/orders/read-core.js",
+    "apps/worker-api/src/handlers/report-parsers.js",
+    "apps/worker-api/src/routes/ads/dashboard.js",
+    "apps/worker-api/src/routes/marketplace-chat/lazada-bridge-paging.js",
+    "apps/worker-api/src/routes/marketplace-chat/lazada-bridge.js",
+    "apps/worker-api/src/routes/reports/index.js",
+    "scripts/test-backend-dead-helper-retirement.mjs",
+    "governance/work-scopes/SHV-BACKEND-DEAD-HELPERS-20261118.json"
+  ]
+}

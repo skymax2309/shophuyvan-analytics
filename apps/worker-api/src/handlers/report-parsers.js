@@ -50,12 +50,6 @@ async function extractPdfText(bytes) {
   }
 }
 
-async function extractExcelText(arrayBuffer) {
-  // Trả về raw bytes để parse bên ngoài
-  // Worker không có thư viện xlsx — dùng cách khác: client parse rồi gửi JSON
-  return ""
-}
-
 function parseMoneyValue(value) {
   const text = String(value || '').replace(/[₫đ\s]/gi, '').trim()
   if (!text) return 0
