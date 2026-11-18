@@ -84,7 +84,7 @@ try{
  if(!fs.statSync(root).isDirectory())throw Error('SOURCE_ROOT_MISSING');
  await new Promise((resolve,reject)=>server.listen(0,'127.0.0.1',e=>e?reject(e):resolve()));
  const base='http://127.0.0.1:'+server.address().port;
- browser=await chromium.launch({executablePath:browserPath,headless:true,
+ browser=await chromium.launch({executablePath:browserPath,headless:process.env.SHV_E2E_HEADED!=='1',
    args:['--no-first-run','--disable-extensions','--disable-background-networking']});
  const unauth=await browser.newContext({viewport:{width:1365,height:900},serviceWorkers:'block'});
  await setRoute(unauth,base);
@@ -93,6 +93,11 @@ try{
  await noToken.waitForTimeout(850);
  check('real auth guard redirects missing session to login',new URL(noToken.url()).pathname==='/pages/login.html',new URL(noToken.url()).pathname);
  check('login form actually present',await noToken.locator('#loginForm').count()>0);
+ const loginIcon=noToken.locator('link[rel="icon"]');
+ const iconHref=await loginIcon.getAttribute('href',{timeout:1500}).catch(()=>null);
+ check('login uses canonical SVG favicon',iconHref==='/icons/shophuyvan-icon.svg');
+ const iconResponse=iconHref&&iconHref.startsWith('/')&&!iconHref.startsWith('//')?await noToken.request.get(base+iconHref):null;
+ check('login favicon HTTP 200 SVG',iconResponse?.status()===200&&/image\/svg\+xml/i.test(iconResponse.headers()['content-type']||''));
  await unauth.close();
  const context=await browser.newContext({viewport:{width:1365,height:900},locale:'vi-VN',serviceWorkers:'block'});
  await context.addInitScript(()=>{

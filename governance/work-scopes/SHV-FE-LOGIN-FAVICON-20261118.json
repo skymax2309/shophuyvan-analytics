@@ -1,0 +1,12 @@
+{
+  "schema": "shv-ci-work-scope/v1",
+  "id": "SHV-FE-LOGIN-FAVICON-20261118",
+  "repo": "analytics",
+  "owner": "GPT-6",
+  "baseCommit": "3806dd804b7dc56fbf3c118f61209c729d893c7b",
+  "paths": [
+    "apps/fe/pages/login.html",
+    "scripts/test-shv-agy-browser-e2e.mjs",
+    "governance/work-scopes/SHV-FE-LOGIN-FAVICON-20261118.json"
+  ]
+}
