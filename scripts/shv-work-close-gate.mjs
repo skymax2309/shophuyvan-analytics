@@ -80,8 +80,19 @@ function stagedChanges(it,repo,exec) {
     const stillDirty=exec('git',['diff','--name-only','--',rel],repo);
     requireGate(stillDirty==='', 'UNSTAGED_CHANGES_IN_SCOPED_PATH:'+rel);
   }
-  const deleted=exec('git',['diff','--cached','--name-only','--diff-filter=D'],repo);
-  requireGate(deleted==='', 'STAGED_DELETE_NEEDS_REVIEW');
+  const deleted=exec('git',['diff','--cached','--name-only','--diff-filter=D'],repo)
+    .split(/\r?\n/).map(s=>s.trim()).filter(Boolean);
+  if(deleted.length){
+    const review=it.deletionReview;
+    const reviewed=Array.isArray(review?.paths)?review.paths:[];
+    const exact=review?.decision==='OWNER_APPROVED_DELETE' &&
+      typeof review.approvalReference==='string' && review.approvalReference.length>15 &&
+      typeof review.reason==='string' && review.reason.length>30 &&
+      review.evidenceSha256===it.tests?.sha256 &&
+      reviewed.length===deleted.length && new Set(reviewed).size===deleted.length &&
+      reviewed.every(p=>it.paths.includes(p) && deleted.includes(p));
+    requireGate(exact===true, 'STAGED_DELETE_NEEDS_REVIEW');
+  }
   return staged;
 }
 function committed(it,repo,exec) {

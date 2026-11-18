@@ -81,7 +81,6 @@
     'oms-dashboard.html': ['admin', 'manager', 'warehouse', 'reviewer'],
     'admin-products.html': ['admin', 'manager', 'warehouse', 'reviewer'],
     'product-knowledge.html': ['admin', 'manager', 'warehouse', 'reviewer'],
-    'product-knowledge-20260707.html': ['admin', 'manager', 'warehouse', 'reviewer'],
     'product-detail.html': ['admin', 'manager', 'warehouse', 'reviewer'],
     'product-create.html': ['admin', 'manager', 'warehouse'],
     'sku.html': ['admin', 'manager', 'warehouse'],

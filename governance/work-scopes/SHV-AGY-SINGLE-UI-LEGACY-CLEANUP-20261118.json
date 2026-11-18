@@ -1,0 +1,17 @@
+{
+  "schema": "shv-ci-work-scope/v1",
+  "id": "SHV-AGY-SINGLE-UI-LEGACY-CLEANUP-20261118",
+  "repo": "analytics",
+  "owner": "GPT-6",
+  "baseCommit": "6e9672d0250363edb1039d800e4ad66650bbe5fd",
+  "paths": [
+    "apps/fe/pages/product-knowledge-20260707.html",
+    "apps/fe/js/features/chat-ai-playground/chat-ai-playground-20260707.js",
+    "apps/fe/js/features/chat-ai-playground/chat-ai-playground-reasons-20260707.js",
+    "apps/fe/js/auth/auth-guard.js",
+    "scripts/test-imageflow-retirement.mjs",
+    "scripts/shv-work-close-gate.mjs",
+    "scripts/test-shv-work-close-gate.mjs",
+    "governance/work-scopes/SHV-AGY-SINGLE-UI-LEGACY-CLEANUP-20261118.json"
+  ]
+}

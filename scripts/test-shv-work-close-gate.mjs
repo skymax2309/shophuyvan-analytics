@@ -81,6 +81,33 @@ try {
    const t=ready();t.switches.deleted=true;
    assert.throws(()=>t.verify('PreCommit'),/STAGED_DELETE_NEEDS_REVIEW/);
  });
+ test('pre-commit accepts an exact owner-reviewed deletion with hash-linked test evidence',()=>{
+   const t=ready();t.switches.deleted=true;
+   t.it.deletionReview={decision:'OWNER_APPROVED_DELETE',
+     approvalReference:'OWNER_CHAT_20261118_REMOVE_SPECIFIC_RETIRED_UI',
+     reason:'One obsolete duplicate UI file has no remaining production consumer.',
+     paths:['scripts/changed.mjs'],evidenceSha256:t.it.tests.sha256};
+   t.save();
+   assert.deepEqual(t.verify('PreCommit').staged,['scripts/changed.mjs']);
+ });
+ test('pre-commit blocks deletion even if owner review lists a different path',()=>{
+   const t=ready();t.switches.deleted=true;
+   t.it.deletionReview={decision:'OWNER_APPROVED_DELETE',
+     approvalReference:'OWNER_CHAT_20261118_REMOVE_SPECIFIC_RETIRED_UI',
+     reason:'Attempt to delete an unrelated file must remain blocked by exact scope.',
+     paths:['scripts/other.mjs'],evidenceSha256:t.it.tests.sha256};
+   t.save();
+   assert.throws(()=>t.verify('PreCommit'),/STAGED_DELETE_NEEDS_REVIEW/);
+ });
+ test('pre-commit blocks reviewed deletion when test-evidence hash has changed',()=>{
+   const t=ready();t.switches.deleted=true;
+   t.it.deletionReview={decision:'OWNER_APPROVED_DELETE',
+     approvalReference:'OWNER_CHAT_20261118_REMOVE_SPECIFIC_RETIRED_UI',
+     reason:'Review must be bound to the tests for exactly these retired assets.',
+     paths:['scripts/changed.mjs'],evidenceSha256:'0'.repeat(64)};
+   t.save();
+   assert.throws(()=>t.verify('PreCommit'),/STAGED_DELETE_NEEDS_REVIEW/);
+ });
  test('pre-commit refuses stale Graphify after source change',()=>{
    const t=ready();fs.utimesSync(path.join(t.repo,'graphify-out','graph.json'),new Date(0),new Date(0));
    assert.throws(()=>t.verify('PreCommit'),/GRAPHIFY_NOT_REFRESHED/);
