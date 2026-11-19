@@ -1,0 +1,14 @@
+{
+  "schema": "shv-ci-work-scope/v1",
+  "id": "SHV-STABLE-CORE-ORPHAN-RETIRE-20261119",
+  "repo": "analytics",
+  "owner": "GPT-6",
+  "baseCommit": "88818bf30f604c507087105373e9d478c0189510",
+  "paths": [
+    "apps/chat-worker-api/src/core/customer-core.js",
+    "apps/chat-worker-api/src/core/identity-core.js",
+    "apps/worker-api/src/features/shopee/api/marketplaceClient.js",
+    "scripts/test-stable-core-orphan-retirement.ps1",
+    "governance/work-scopes/SHV-STABLE-CORE-ORPHAN-RETIRE-20261119.json"
+  ]
+}
