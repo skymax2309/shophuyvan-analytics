@@ -1,0 +1,13 @@
+{
+  "schema": "shv-ci-work-scope/v1",
+  "id": "SHV-ADS-ARCHIVE-ACCOUNT-SCOPE-20261119",
+  "repo": "analytics",
+  "owner": "GPT-6",
+  "baseCommit": "946013567faa2b6166cdd58d9a8211a16b023784",
+  "paths": [
+    "scripts/check-ads-archive-account-scope.mjs",
+    "scripts/test-ads-archive-account-scope.mjs",
+    "package.json",
+    "governance/work-scopes/SHV-ADS-ARCHIVE-ACCOUNT-SCOPE-20261119.json"
+  ]
+}
