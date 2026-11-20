@@ -4127,11 +4127,6 @@
       window.open(targetUrl, '_blank');
     }
 
-      if (previewEl) previewEl.innerText = targetUrl;
-      showToast(`🚀 Đang chuyển hướng sang cổng ủy quyền ${names[channel] || channel}...`);
-      window.open(targetUrl, '_blank');
-    }
-
     async function testShopeeApiPing() {
       const resultBox = document.getElementById('cfg-ping-result');
       const channel = document.getElementById('cfg-shop-channel').value;
