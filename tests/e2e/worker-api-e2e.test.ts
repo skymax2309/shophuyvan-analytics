@@ -69,6 +69,14 @@ describe('Phase 7 Full-Stack E2E: Hono Worker API Runtime', () => {
       return { meta: { changes: 1 }, success: true };
     },
     async first() {
+      if (sql.includes('FROM shops WHERE channel = ? AND shop_id = ?')) {
+        for (const shop of d1Tables.shops.values()) {
+          if (shop.channel === boundArgs[0] && shop.shop_id === boundArgs[1]) {
+            return shop;
+          }
+        }
+        return null;
+      }
       if (sql.includes('COUNT(*) as total FROM orders')) {
         return { total: d1Tables.orders.size };
       }
@@ -154,7 +162,7 @@ describe('Phase 7 Full-Stack E2E: Hono Worker API Runtime', () => {
       shop_id: 'giadunghuyvan_shopee',
       shop_name: 'Gia Dụng Huy Vân (Shopee Live)',
       partner_id: '2032909',
-      partner_key: 'shpk656e95247584c4f54514374784459786e6168',
+      partner_key: 'synthetic_partner_key_test_0123456789',
       ads_partner_id: '2034206',
       ads_partner_key: 'shopee_ads_partner_key_2034206',
     };
@@ -275,7 +283,7 @@ describe('Phase 7 Full-Stack E2E: Hono Worker API Runtime', () => {
   });
 
   it('9. GET /channels/:channel/callback must not claim OAuth success for an unregistered shop', async () => {
-    const callbackReq = new Request('https://huyvan-worker-api.nghiemchihuy.workers.dev/channels/shopee/callback?code=mock_code_123&shop_id=404918204');
+    const callbackReq = new Request('https://huyvan-worker-api.nghiemchihuy.workers.dev/channels/shopee/callback?code=mock_code_123&state=unregistered_nonce_123&shop_id=404918204');
     const callbackRes = await app.fetch(callbackReq, mockEnv as any);
     assert.equal(callbackRes.status, 502);
     const location = callbackRes.headers.get('Location') || '';

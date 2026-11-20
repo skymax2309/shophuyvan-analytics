@@ -42,9 +42,12 @@ describe('Step 4A Unit & Contract: OmiHubApiClient against Hono Worker Runtime',
           updated_at: args[19],
         });
       }
-      return {};
+      return { meta: { changes: 1 }, success: true };
     },
     async first() {
+      if (sql.includes('FROM shops WHERE channel = ? AND shop_id = ?')) {
+        return shopsStore.get(`${args[0]}:${args[1]}`) || null;
+      }
       if (sql.includes('COUNT(*) as total_orders')) {
         return { total_orders: 4, total_gmv: 363000 };
       }

@@ -152,7 +152,7 @@ describe('Phase 2 Integration: Webhook Ingestion, R2 Offloading & D1 Batch', () 
           sync_orders: 1,
           sync_inventory: 1,
         });
-        return {};
+        return { meta: { changes: 1 }, success: true };
       },
       async first() {
         const shopKey = `${boundArgs[0]}:${boundArgs[1]}`;

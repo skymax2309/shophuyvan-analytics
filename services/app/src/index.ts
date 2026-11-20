@@ -473,6 +473,9 @@ app.post('/api/v1/shops', async (c) => {
     if (isForbiddenError(err)) {
       return c.json(createErrorResponse(StandardErrorCodes.FORBIDDEN, err.message), 403);
     }
+    if (err?.message?.startsWith('PERSISTENCE_READBACK_FAILED') || err?.message?.startsWith('D1_WRITE_FAILED')) {
+      return c.json(createErrorResponse(StandardErrorCodes.INTERNAL_ERROR, err.message), 500);
+    }
     return c.json(createErrorResponse(StandardErrorCodes.BAD_REQUEST, err.message), 400);
   }
 });
@@ -943,13 +946,14 @@ app.get('/api/v1/auth/callback/:channel', async (c) => {
         const updateNameRes = await validatedEnv.DB.prepare(`
           UPDATE shops SET shop_name = ?, updated_at = ? WHERE id = ?;
         `).bind(actualShopName, Date.now(), shopPk).run();
-        if (updateNameRes && typeof updateNameRes.meta?.changes === 'number' && updateNameRes.meta.changes >= 1) {
-          const nameReadback = await validatedEnv.DB.prepare('SELECT shop_name FROM shops WHERE id = ? LIMIT 1')
-            .bind(shopPk)
-            .first<{ shop_name: string }>();
-          if (nameReadback && nameReadback.shop_name === actualShopName) {
-            console.log(`[OAuth Callback] Verified and updated shop name for ${shopPk}: ${actualShopName}`);
-          }
+        if (!updateNameRes || !updateNameRes.meta || typeof updateNameRes.meta.changes !== 'number' || updateNameRes.meta.changes < 1) {
+          throw new Error(`D1_UPDATE_FAILED: Failed to update shop_name for ${shopPk}`);
+        }
+        const nameReadback = await validatedEnv.DB.prepare('SELECT shop_name FROM shops WHERE id = ? LIMIT 1')
+          .bind(shopPk)
+          .first<{ shop_name: string }>();
+        if (!nameReadback || nameReadback.shop_name !== actualShopName) {
+          throw new Error(`PERSISTENCE_READBACK_FAILED: Verified shop_name readback mismatch for ${shopPk}`);
         }
       }
     }
@@ -1265,13 +1269,14 @@ app.get('/channels/:channel/callback', async (c) => {
         const updateNameRes = await validatedEnv.DB.prepare(`
           UPDATE shops SET shop_name = ?, updated_at = ? WHERE id = ?;
         `).bind(actualShopName, Date.now(), shopPk).run();
-        if (updateNameRes && typeof updateNameRes.meta?.changes === 'number' && updateNameRes.meta.changes >= 1) {
-          const nameReadback = await validatedEnv.DB.prepare('SELECT shop_name FROM shops WHERE id = ? LIMIT 1')
-            .bind(shopPk)
-            .first<{ shop_name: string }>();
-          if (nameReadback && nameReadback.shop_name === actualShopName) {
-            console.log(`[OAuth Callback] Verified and updated shop name for ${shopPk}: ${actualShopName}`);
-          }
+        if (!updateNameRes || !updateNameRes.meta || typeof updateNameRes.meta.changes !== 'number' || updateNameRes.meta.changes < 1) {
+          throw new Error(`D1_UPDATE_FAILED: Failed to update shop_name for ${shopPk}`);
+        }
+        const nameReadback = await validatedEnv.DB.prepare('SELECT shop_name FROM shops WHERE id = ? LIMIT 1')
+          .bind(shopPk)
+          .first<{ shop_name: string }>();
+        if (!nameReadback || nameReadback.shop_name !== actualShopName) {
+          throw new Error(`PERSISTENCE_READBACK_FAILED: Verified shop_name readback mismatch for ${shopPk}`);
         }
       }
     }

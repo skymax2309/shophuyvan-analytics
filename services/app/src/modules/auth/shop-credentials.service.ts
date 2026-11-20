@@ -159,16 +159,20 @@ export class ShopCredentialsService {
       initialAuthStatus
     ).run();
 
-    if (res && res.meta && typeof res.meta.changes === 'number' && res.meta.changes < 1) {
-      throw new Error(`D1_WRITE_FAILED: Failed to upsert shop ${shop.channel}:${shop.shop_id} (changes < 1)`);
+    if (!res || !res.meta || typeof res.meta.changes !== 'number' || !Number.isFinite(res.meta.changes) || res.meta.changes < 1) {
+      throw new Error(`D1_WRITE_FAILED: Failed to upsert shop ${shop.channel}:${shop.shop_id} (changes < 1 or invalid metadata)`);
     }
 
     const readback = await db.prepare('SELECT id, channel, shop_id, shop_name, auth_status FROM shops WHERE channel = ? AND shop_id = ? LIMIT 1')
       .bind(shop.channel, shop.shop_id)
       .first<{ id: string; channel: string; shop_id: string; shop_name: string; auth_status: string }>();
 
-    if (readback && (readback.channel !== shop.channel || readback.shop_id !== shop.shop_id)) {
-      throw new Error(`PERSISTENCE_READBACK_FAILED: Shop ${shop.channel}:${shop.shop_id} readback failed.`);
+    if (!readback) {
+      throw new Error(`PERSISTENCE_READBACK_FAILED: Shop ${shop.channel}:${shop.shop_id} not found after write.`);
+    }
+
+    if (readback.channel !== shop.channel || readback.shop_id !== shop.shop_id) {
+      throw new Error(`PERSISTENCE_READBACK_FAILED: Shop ${shop.channel}:${shop.shop_id} readback attributes mismatch.`);
     }
   }
 
