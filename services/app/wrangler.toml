@@ -2,12 +2,12 @@
 # FAIL-CLOSED: database UUID is deliberately unassigned; never deploy until a NEW
 # D1 owned by ShopHuyVan is provisioned, migrated and explicitly verified.
 # Do not bind OmiHub production D1/R2 or legacy ShopHuyVan D1 here.
-name = "huyvan-omihub-candidate"
+name = "huyvan-worker-api"
 main = "src/index.ts"
 compatibility_date = "2024-11-01"
 compatibility_flags = ["nodejs_compat"]
 account_id = "efe50fab1dd644088d681fb14a4838ae"
-workers_dev = false
+workers_dev = true
 
 [[d1_databases]]
 binding = "DB"
