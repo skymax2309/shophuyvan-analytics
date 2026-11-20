@@ -163,6 +163,7 @@ app.use('/api/v1/*', async (c, next) => {
 
   // Public authentication endpoints (login, initial admin bootstrap, OAuth redirect callbacks)
   if (
+    (c.req.method === 'GET' && path === '/api/v1/public/shop-preview') ||
     path === '/api/v1/auth/login' ||
     path === '/api/v1/auth/bootstrap-admin' ||
     path.startsWith('/api/v1/auth/callback/')
@@ -353,6 +354,34 @@ app.get('/api/v1/dashboard/stats', async (c) => {
 });
 
 // 3. Shop Management, OAuth & Single-Flight Token Rotation
+// Owner-facing public read-only preview: never return shop IDs, credentials, grants,
+// tokens, expiry, order data, customer information or any permission to mutate.
+app.get('/api/v1/public/shop-preview', async (c) => {
+  try {
+    const { DB } = validateCloudflareEnv(c.env);
+    const result = await DB.prepare(
+      'SELECT channel, shop_name FROM shops ORDER BY created_at DESC LIMIT 100'
+    ).all<{ channel: string; shop_name: string }>();
+    const shops = (result.results || []).map((shop, index) => {
+      const rawName = String(shop.shop_name || '').trim();
+      const displayName = (rawName || `Gian hàng ${index + 1}`)
+        .replace(/[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}/gi, '[email ẩn]')
+        .replace(/\b\d{9,11}\b/g, (number) => `****${number.slice(-4)}`)
+        .slice(0, 80);
+      const channel = ['shopee', 'tiktok', 'lazada'].includes(shop.channel)
+        ? shop.channel : 'other';
+      return { displayName, channel };
+    });
+    c.header('Cache-Control', 'public, max-age=60, s-maxage=60');
+    return c.json(createSuccessResponse({ count: shops.length, shops, mode: 'READ_ONLY' }));
+  } catch {
+    return c.json(createErrorResponse(
+      StandardErrorCodes.INTERNAL_ERROR,
+      'PUBLIC_SHOP_PREVIEW_UNAVAILABLE'
+    ), 503);
+  }
+});
+
 app.get('/api/v1/shops', async (c) => {
   try {
     const validatedEnv = validateCloudflareEnv(c.env);

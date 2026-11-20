@@ -4601,7 +4601,7 @@
           html += `
             <div class="action-chip" style="padding:10px 14px; width:100%; justify-content:space-between; cursor:pointer;" onclick="switchShopFilter('${safeJsName}')">
               <span>${icon} <strong>${escapedName}</strong> (${escapeHtml(s.channel)})</span>
-              <span style="font-size:11px; color:#16a34a; font-weight:700;">Đã kết nối</span>
+              <span style="font-size:11px; color:#16a34a; font-weight:700;">${s.publicPreview ? 'Chỉ xem' : 'Đã kết nối'}</span>
             </div>
           `;
         });
@@ -5188,6 +5188,52 @@
         }
       }
 
+      function renderPublicShopPreview(shops) {
+        const tbody = document.getElementById('shop-table-tbody');
+        if (!tbody) return;
+        const safeShops = shops.slice(0, 100);
+        shopList = safeShops.map((shop, index) => ({
+          id: 'public-preview-' + index,
+          name: String(shop.displayName || 'Gian hàng'),
+          channel: ['shopee', 'tiktok', 'lazada'].includes(shop.channel) ? shop.channel : 'other',
+          status: 'unverified',
+          publicPreview: true
+        }));
+        tbody.replaceChildren();
+        shopList.forEach((shop, index) => {
+          const tr = document.createElement('tr');
+          tr.setAttribute('data-shopid', shop.id);
+          tr.setAttribute('data-shoptype', shop.channel);
+          const values = [
+            String(index + 1), shop.name, shop.channel.toUpperCase(), '—',
+            'Có trong D1 · chưa kiểm tra kết nối', '—', '—', 'Ẩn khi xem công khai'
+          ];
+          values.forEach((value) => {
+            const td = document.createElement('td');
+            td.textContent = value;
+            tr.appendChild(td);
+          });
+          const actionCell = document.createElement('td');
+          const loginButton = document.createElement('button');
+          loginButton.type = 'button';
+          loginButton.className = 'btn btn-primary';
+          loginButton.textContent = 'Đăng nhập để thao tác';
+          loginButton.addEventListener('click', openOmihubStaffLoginModal);
+          actionCell.appendChild(loginButton);
+          tr.appendChild(actionCell);
+          tbody.appendChild(tr);
+        });
+        if (typeof updateShopTabCounters === 'function') updateShopTabCounters();
+        const subtitle = document.getElementById('shop-list-subtitle');
+        if (subtitle) subtitle.textContent = safeShops.length +
+          ' gian hàng thật từ D1 · Chế độ xem công khai chỉ đọc (không công khai dữ liệu kết nối)';
+        const chip = document.getElementById('header-shops-chip-text');
+        if (chip) chip.textContent = safeShops.length + ' Shop (chỉ xem)';
+        const staff = document.getElementById('staff-auth-badge');
+        if (staff) staff.textContent = 'Chế độ chỉ xem';
+        window.__OMIHUB_LIVE_STATE__.publicShopPreview = safeShops;
+      }
+
       async function hydrateFromLiveApi() {
         try {
           const healthRes = await apiRequest('GET', '/health');
@@ -5222,6 +5268,20 @@
           const headerChipText = document.getElementById('header-shops-chip-text');
           const subtitleEl = document.getElementById('shop-list-subtitle');
           const staffBadge = document.getElementById('staff-auth-badge');
+
+          // Owner requested a usable public view without exposing private shop actions.
+          // A missing staff session only grants a narrowly projected D1 preview.
+          if (shopsRes.status === 401) {
+            try {
+              const previewRes = await apiRequest('GET', '/api/v1/public/shop-preview');
+              if (previewRes.ok && Array.isArray(previewRes.json?.data?.shops)) {
+                renderPublicShopPreview(previewRes.json.data.shops);
+                return window.__OMIHUB_LIVE_STATE__;
+              }
+            } catch (_) {
+              // Keep the explicit auth notice if the public preview is unavailable.
+            }
+          }
 
           const is401 = shopsRes.status === 401;
           const is403 = shopsRes.status === 403;
