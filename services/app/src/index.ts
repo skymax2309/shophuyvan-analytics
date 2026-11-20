@@ -427,6 +427,9 @@ app.post('/api/v1/shops', async (c) => {
     enforceStaffRbac(c, { allowedRoles: ['ADMIN'] });
     const credService = getCredentialsService(c);
     const body = await c.req.json();
+    if (!body.id && body.channel && body.shop_id) {
+      body.id = 'shop_' + body.channel + '_' + body.shop_id;
+    }
 
     // Prevent masked/placeholder keys from overwriting or being saved as raw ciphertext
     if (body.partner_key && isMaskedOrPlaceholderKey(body.partner_key)) {
@@ -882,6 +885,24 @@ app.get('/api/v1/auth/callback/:channel', async (c) => {
           };
           await connector.getAdsTotalBalance(checkAuthCtx);
           verifiedAt = Date.now();
+        } else if (appCategory === 'video' && connector.getShopInfo) {
+          const checkAuthCtx = {
+            tenantId: 'inhouse_default',
+            shopId: targetShopId,
+            channelId: channel,
+            credentials: {
+              channelId: channel,
+              shopId: targetShopId,
+              partnerId: session.partner_id,
+              partnerKey: resolvedPartnerKey,
+              environment: 'live' as const,
+            },
+            tokens: tokenPair,
+          };
+          const shopInfo = await connector.getShopInfo(checkAuthCtx);
+          if (shopInfo.shopName) {
+            verifiedAt = Date.now();
+          }
         }
       }
     } catch {
@@ -1178,6 +1199,24 @@ app.get('/channels/:channel/callback', async (c) => {
           };
           await connector.getAdsTotalBalance(checkAuthCtx);
           verifiedAt = Date.now();
+        } else if (appCategory === 'video' && connector.getShopInfo) {
+          const checkAuthCtx = {
+            tenantId: 'inhouse_default',
+            shopId: targetShopId,
+            channelId: channel,
+            credentials: {
+              channelId: channel,
+              shopId: targetShopId,
+              partnerId: session.partner_id,
+              partnerKey: resolvedPartnerKey,
+              environment: 'live' as const,
+            },
+            tokens: tokenPair,
+          };
+          const shopInfo = await connector.getShopInfo(checkAuthCtx);
+          if (shopInfo.shopName) {
+            verifiedAt = Date.now();
+          }
         }
       }
     } catch {

@@ -1249,8 +1249,11 @@
       <button class="action-chip" onclick="switchMainView('view-scan-packing', 'Quét Mã Đóng Gói')">
         📷 Quét mã
       </button>
-      <button class="action-chip" onclick="switchMainView('view-shop-list', 'Quản Lý Shop')">
-        🏪 9 Shop sàn
+      <button class="action-chip" id="header-shops-chip" onclick="switchMainView('view-shop-list', 'Quản Lý Shop')">
+        <span id="header-shops-chip-text">🏪 Đang tải...</span>
+      </button>
+      <button class="action-chip" id="btn-staff-login-header" onclick="openOmihubStaffLoginModal()" style="background:rgba(234,88,12,0.1); border-color:rgba(234,88,12,0.4); color:#ea580c; font-weight:600;">
+        <span id="staff-auth-badge">🔑 Đăng nhập</span>
       </button>
       <button class="action-chip" onclick="switchMainView('view-copy-products', 'Copy Sản Phẩm')">
         📑 Copy đa sàn
@@ -3279,13 +3282,13 @@
         <div class="menu-item-left"><span>📊</span> <span>Báo Cáo Tổng Quan</span></div>
       </a>
       <a class="menu-item" href="#" onclick="toggleMobileDrawer(); switchMainView('view-order-list', 'Quản Lý Đơn Bán TMĐT');">
-        <div class="menu-item-left"><span>🛍️</span> <span>Quản lý đơn bán TMĐT (4 đơn)</span></div>
+        <div class="menu-item-left"><span>🛍️</span> <span>Quản lý đơn bán TMĐT</span></div>
       </a>
       <a class="menu-item" href="#" onclick="toggleMobileDrawer(); switchMainView('view-product-list', 'Sản Phẩm Kho');">
-        <div class="menu-item-left"><span>📦</span> <span>Sản Phẩm Kho (482 SKU)</span></div>
+        <div class="menu-item-left"><span>📦</span> <span>Sản Phẩm Kho</span></div>
       </a>
       <a class="menu-item" href="#" onclick="toggleMobileDrawer(); switchMainView('view-shop-list', 'Quản Lý Shop');">
-        <div class="menu-item-left"><span>🏪</span> <span>Danh Sách 9 Shop Sàn</span></div>
+        <div class="menu-item-left"><span>🏪</span> <span id="mobile-menu-shops-text">Danh Sách Shop Sàn</span></div>
       </a>
       <a class="menu-item" href="#" onclick="toggleMobileDrawer(); switchMainView('view-copy-products', 'Copy Sản Phẩm');">
         <div class="menu-item-left"><span>📑</span> <span>Copy Sản Phẩm Đối Thủ</span></div>
@@ -3526,10 +3529,40 @@
         </div>
         <div style="display:flex; gap:8px;">
           <button type="button" class="btn btn-secondary" onclick="closeModal('modal-shop-api-config')">Đóng</button>
-          <button type="button" class="btn btn-primary" onclick="saveCurrentShopConfig()">
+          <button type="button" class="btn btn-primary" id="btn-save-shop-config" onclick="saveCurrentShopConfig()">
             💾 Lưu Cấu Hình
           </button>
         </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- MODAL: OMIHUB STAFF LOGIN (F69 / P0 Staff Authentication) -->
+  <div class="modal-backdrop" id="modal-omihub-staff-login">
+    <div class="modal-box" style="max-width: 440px;">
+      <div class="modal-header">
+        <div class="modal-title">🔐 Đăng Nhập Nhân Viên OmiHub</div>
+        <button class="modal-close" onclick="closeModal('modal-omihub-staff-login')">✕</button>
+      </div>
+      <div class="modal-body">
+        <p style="font-size:12.5px; color:#64748b; margin-bottom:14px; line-height:1.5;">
+          Đăng nhập tài khoản nội bộ OmiHub để truy xuất và quản lý danh sách gian hàng trên Cloudflare D1 với phân quyền RBAC.
+        </p>
+        <div class="form-group">
+          <label class="form-label">Email tài khoản</label>
+          <input type="email" class="form-input" id="omihub-login-email" placeholder="admin@shophuyvan.vn hoặc email nhân viên" value="admin@shophuyvan.vn">
+        </div>
+        <div class="form-group">
+          <label class="form-label">Mật khẩu</label>
+          <input type="password" class="form-input" id="omihub-login-password" placeholder="Nhập mật khẩu OmiHub">
+        </div>
+        <div id="omihub-login-alert" style="display:none; padding:8px 12px; border-radius:6px; font-size:12px; margin-bottom:12px;"></div>
+      </div>
+      <div class="modal-footer" style="display:flex; justify-content:flex-end; gap:8px;">
+        <button type="button" class="btn btn-secondary" onclick="closeModal('modal-omihub-staff-login')">Đóng</button>
+        <button type="button" class="btn btn-primary" id="btn-omihub-login" onclick="submitOmihubStaffLogin()">
+          🔑 Đăng Nhập
+        </button>
       </div>
     </div>
   </div>
@@ -4399,81 +4432,71 @@
       confirmDeleteShop(id, name);
     }
 
-    function saveCurrentShopConfig() {
-      const id = document.getElementById('cfg-shop-internal-id').value;
-      const channel = document.getElementById('cfg-shop-channel').value;
+    async function saveCurrentShopConfig() {
+      const internalId = (document.getElementById('cfg-shop-internal-id')?.value || '').trim();
+      const channel = (document.getElementById('cfg-shop-channel')?.value || 'shopee').trim();
       const partnerId = (document.getElementById('cfg-partner-id')?.value || '').trim();
       const partnerKey = (document.getElementById('cfg-partner-key')?.value || '').trim();
-      const region = document.getElementById('cfg-shop-region')?.value || 'VN';
-      const syncOrders = document.getElementById('cfg-sync-orders')?.checked !== false;
-      const syncInventory = document.getElementById('cfg-sync-inventory')?.checked !== false;
+      const rawShopId = (document.getElementById('cfg-shop-id')?.value || document.getElementById('cfg-shop-id-input')?.value || '').trim();
+      const name = (document.getElementById('cfg-shop-name')?.value || document.getElementById('cfg-shop-name-input')?.value || '').trim();
+      const redirectUrl = (document.getElementById('cfg-redirect-url')?.value || '').trim();
+      const appCategory = document.getElementById('cfg-cat-inhouse')?.checked ? 'inhouse' : 'thirdparty';
+      const environment = document.getElementById('cfg-env-live')?.checked ? 'live' : 'test';
 
-      const defaultNames = {
-        shopee: '@SHOP SHOPEE MỚI',
-        tiktok: '@SHOP TIKTOK MỚI',
-        lazada: '@SHOP LAZADA MỚI'
+      if (!partnerId && !rawShopId) {
+        showToast('⚠️ Vui lòng nhập Partner ID hoặc Shop ID hợp lệ!');
+        return;
+      }
+
+      const isMaskedOrEmpty = !partnerKey || partnerKey.includes('•') || partnerKey.includes('*') || partnerKey.length < 8;
+
+      const saveBtn = document.getElementById('btn-save-shop-config');
+      if (saveBtn) {
+        saveBtn.disabled = true;
+        saveBtn.innerText = '⏳ Đang lưu D1...';
+      }
+
+      const payload = {
+        id: internalId || undefined,
+        channel: channel,
+        shop_id: rawShopId || partnerId,
+        shop_name: name || undefined,
+        partner_id: partnerId || undefined,
+        partner_key: isMaskedOrEmpty ? undefined : partnerKey,
+        redirect_url: redirectUrl || undefined,
+        app_category: appCategory,
+        environment: environment,
       };
-      let name = (document.getElementById('cfg-shop-name')?.value || '').trim();
-      if (!name || name === '@KHO GIA DỤNG HCM') {
-        const inputName = (document.getElementById('cfg-shop-name-input')?.value || '').trim();
-        name = inputName || defaultNames[channel] || '@SHOP MỚI';
-      }
-      document.getElementById('cfg-shop-name').value = name;
 
-      let rawShopId = (document.getElementById('cfg-shop-id')?.value || '').trim();
-      if (!rawShopId) {
-        const inputShopId = (document.getElementById('cfg-shop-id-input')?.value || '').trim();
-        rawShopId = inputShopId || partnerId || ('shop_' + Date.now());
-      }
-      document.getElementById('cfg-shop-id').value = rawShopId;
-
-      let s = shopList.find(x => x.id === id);
-      if (!s) {
-        s = {
-          id: id,
-          name: name,
-          isMain: false,
-          channel: channel,
-          region: region,
-          country: region === 'VN' ? 'Việt Nam' : region,
-          type: region === 'VN' ? 'domestic' : 'intl',
-          status: 'connected',
-          partnerId: partnerId,
-          partnerKey: partnerKey,
-          shopId: rawShopId,
-          redirectUrl: `https://huyvan-worker-api.nghiemchihuy.workers.dev/api/v1/auth/callback/${channel}`,
-          syncOrders: syncOrders,
-          syncInventory: syncInventory,
-          expireDate: '12/04/2027'
-        };
-        shopList.push(s);
-        appendShopRowToTable(s);
-      } else {
-        s.name = name;
-        s.channel = channel;
-        s.partnerId = partnerId;
-        s.partnerKey = partnerKey;
-        s.shopId = rawShopId;
-        s.region = region;
-        s.syncOrders = syncOrders;
-        s.syncInventory = syncInventory;
-
-        // Update row in DOM
-        const tr = document.querySelector(`tr[data-shopid="${id}"]`);
-        if (tr) {
-          const strong = tr.querySelector('strong');
-          if (strong) strong.innerText = name;
-          const sub = tr.querySelectorAll('code');
-          if (sub.length >= 2) {
-            sub[0].innerText = partnerId;
-            sub[1].innerText = rawShopId;
+      try {
+        const fetchFn = window.apiRequest || apiRequest;
+        const res = await fetchFn('POST', '/api/v1/shops', { body: payload });
+        if (!res.ok) {
+          const errMsg = res.json?.error || res.json?.message || `HTTP ${res.status}`;
+          if (res.status === 401) {
+            showToast('❌ Phiên chưa xác thực (HTTP 401). Vui lòng đăng nhập nhân viên.');
+            openOmihubStaffLoginModal();
+          } else {
+            showToast(`❌ Lưu cấu hình thất bại (${res.status}): ${errMsg}`);
           }
+          return;
+        }
+
+        showToast('☁️ Đã lưu cấu hình Shop bền vững lên Cloudflare D1!');
+        closeModal('modal-shop-api-config');
+        if (typeof hydrateFromLiveApi === 'function') {
+          await hydrateFromLiveApi();
+        }
+      } catch (err) {
+        showToast(`❌ Lỗi kết nối máy chủ: ${err.message}`);
+      } finally {
+        if (saveBtn) {
+          saveBtn.disabled = false;
+          saveBtn.innerText = '💾 Lưu Cấu Hình';
         }
       }
-
-      closeModal('modal-shop-api-config');
-      showToast(`💾 Đã lưu cấu hình API cho ${name}!`);
     }
+    window.saveCurrentShopConfig = saveCurrentShopConfig;
 
     function updateShopSelectorModal() {
       const listEl = document.getElementById('shop-selector-list');
@@ -4528,11 +4551,19 @@
       const intlCounter = document.getElementById('tab-cnt-intl') || document.querySelector('.feature-tabs-bar button:nth-child(6) .tab-counter');
       if (intlCounter) intlCounter.innerText = intlCount;
       
-      const subtitle = document.querySelector('#view-shop-list .page-subtitle');
+      const subtitle = document.querySelector('#view-shop-list .page-subtitle') || document.getElementById('shop-list-subtitle');
       if (subtitle) {
         subtitle.innerText = total === 0 
           ? '0 shop đang kết nối qua Open API'
           : `${total} shop đang kết nối qua Open API (Shopee ${shopeeCount}, TikTok ${tiktokCount}, Lazada ${lazadaCount})`;
+      }
+      const headerChipText = document.getElementById('header-shops-chip-text');
+      if (headerChipText) {
+        headerChipText.innerText = `🏪 ${total} Shop sàn`;
+      }
+      const mobileMenuText = document.getElementById('mobile-menu-shops-text');
+      if (mobileMenuText) {
+        mobileMenuText.innerText = `Danh Sách Shop Sàn (${total})`;
       }
       if (typeof updateShopSelectorModal === 'function') {
         updateShopSelectorModal();
@@ -5105,36 +5136,81 @@
             if (profEl) profEl.innerText = '0 ₫';
           }
 
-          if (shopsRes.ok && Array.isArray(shopsRes.json.data)) {
+          const tbody = document.getElementById('shop-table-tbody');
+          const headerChipText = document.getElementById('header-shops-chip-text');
+          const subtitleEl = document.getElementById('shop-list-subtitle');
+          const staffBadge = document.getElementById('staff-auth-badge');
+
+          if (shopsRes.status === 401 || shopsRes.status === 403) {
+            // Unauthenticated (F69: Never show false 0 count on 401)
+            if (headerChipText) headerChipText.innerText = '🏪 Cần đăng nhập';
+            if (subtitleEl) subtitleEl.innerText = '🔒 Chưa xác thực phiên nhân viên — Vui lòng đăng nhập để xem danh sách gian hàng';
+            if (staffBadge) staffBadge.innerText = '🔑 Đăng nhập';
+            if (tbody) {
+              tbody.innerHTML = `
+                <tr id="shops-auth-error-row">
+                  <td colspan="9" style="text-align:center; padding:36px 20px; background:rgba(239, 68, 68, 0.05); border:1px dashed #ef4444; border-radius:8px;">
+                    <div style="font-size:32px; margin-bottom:8px;">🔒</div>
+                    <div style="font-weight:700; font-size:15px; color:#ef4444; margin-bottom:6px;">Chưa xác thực phiên nhân viên OmiHub (HTTP 401: AUTH_REQUIRED)</div>
+                    <div style="font-size:13px; color:#64748b; max-width:540px; margin:0 auto 16px; line-height:1.5;">
+                      Danh sách gian hàng trên Cloudflare D1 được bảo vệ bằng cơ chế xác thực nội bộ. Vui lòng đăng nhập tài khoản nhân viên OmiHub để tải dữ liệu.
+                    </div>
+                    <button class="btn btn-primary" onclick="openOmihubStaffLoginModal()" style="font-weight:700; padding:8px 20px;">
+                      🔑 Đăng Nhập Nhân Viên OmiHub
+                    </button>
+                  </td>
+                </tr>
+              `;
+            }
+          } else if (shopsRes.ok && Array.isArray(shopsRes.json.data)) {
             window.__OMIHUB_LIVE_STATE__.shops = shopsRes.json.data;
-            shopsRes.json.data.forEach((s) => {
-              const liveShopObj = {
-                id: s.id || ('shop_' + s.shop_id),
-                name: s.shop_name || ('@' + s.shop_id),
-                channel: s.channel || 'shopee',
-                partnerId: s.partner_id || '',
-                partnerKey: s.partner_key_masked || '',
-                shopId: s.shop_id || '',
-                redirectUrl: s.redirect_url || '',
-                appCategory: s.app_category || 'inhouse',
-                adsPartnerId: s.ads_partner_id || '',
-                videoPartnerId: s.video_partner_id || '',
-                environment: s.environment || 'live',
-                syncOrders: s.sync_orders !== 0,
-                syncInventory: s.sync_inventory !== 0,
-                isMain: false,
-                region: 'VN',
-                country: 'Việt Nam',
-                expireDate: s.token_expire_at ? new Date(s.token_expire_at).toLocaleDateString('vi-VN') : '12/04/2027',
-              };
-              const existingIdx = shopList.findIndex(x => x.id === liveShopObj.id || (x.shopId && x.shopId === liveShopObj.shopId));
-              if (existingIdx === -1) {
+            if (staffBadge) staffBadge.innerText = '👤 Nhân viên';
+            shopList = [];
+            if (tbody) tbody.innerHTML = '';
+
+            if (shopsRes.json.data.length === 0) {
+              if (tbody) {
+                tbody.innerHTML = `
+                  <tr id="empty-shops-row">
+                    <td colspan="9" style="text-align:center; padding:48px 20px; color:#64748b;">
+                      <div style="font-size:36px; margin-bottom:10px;">🏪</div>
+                      <div style="font-weight:700; font-size:14px; color:#0f172a;">Chưa có gian hàng nào được kết nối</div>
+                      <div style="font-size:12px; margin-top:4px; margin-bottom:14px;">Hãy bấm nút bên dưới để liên kết gian hàng Shopee, TikTok Shop hoặc Lazada đầu tiên.</div>
+                      <button class="btn btn-primary" onclick="openShopApiConfigModal('new')">+ Liên kết shop mới ngay</button>
+                    </td>
+                  </tr>
+                `;
+              }
+            } else {
+              shopsRes.json.data.forEach((s) => {
+                const liveShopObj = {
+                  id: s.id || ('shop_' + s.shop_id),
+                  name: s.shop_name || ('@' + s.shop_id),
+                  channel: s.channel || 'shopee',
+                  partnerId: s.partner_id || '',
+                  partnerKey: s.partner_key_masked || '',
+                  shopId: s.shop_id || '',
+                  redirectUrl: s.redirect_url || '',
+                  appCategory: s.app_category || 'inhouse',
+                  adsPartnerId: s.ads_partner_id || '',
+                  videoPartnerId: s.video_partner_id || '',
+                  environment: s.environment || 'live',
+                  syncOrders: s.sync_orders !== 0,
+                  syncInventory: s.sync_inventory !== 0,
+                  isMain: false,
+                  region: 'VN',
+                  country: 'Việt Nam',
+                  type: 'domestic',
+                  status: 'connected',
+                  expireDate: s.token_expire_at ? new Date(s.token_expire_at).toLocaleDateString('vi-VN') : '12/04/2027',
+                };
                 shopList.push(liveShopObj);
                 if (typeof appendShopRowToTable === 'function') {
                   appendShopRowToTable(liveShopObj);
                 }
-              }
-            });
+              });
+            }
+
             if (typeof updateShopTabCounters === 'function') {
               updateShopTabCounters();
             }
@@ -5154,37 +5230,64 @@
         return window.__OMIHUB_LIVE_STATE__;
       }
 
-      // Wrap interactive UI actions so mutations persist to Cloudflare D1/R2 when online
-      const origSaveShop = window.saveCurrentShopConfig;
-      window.saveCurrentShopConfig = async function () {
-        if (typeof origSaveShop === 'function') origSaveShop();
-        if (!window.__OMIHUB_LIVE_STATE__.connected) return;
-        try {
-          const rawShopId = (document.getElementById('cfg-shop-id')?.value || '').trim();
-          const rawPartnerId = (document.getElementById('cfg-partner-id')?.value || '').trim();
-          const effectiveShopId = rawShopId || rawPartnerId || ('shop_' + Date.now());
-          const rawKey = (document.getElementById('cfg-partner-key')?.value || '').trim();
-          const isMaskedOrEmpty = !rawKey || rawKey.includes('•') || rawKey.includes('*') || rawKey.length < 8;
-          const payload = {
-            id: (document.getElementById('cfg-shop-internal-id')?.value || 'shop_' + Date.now()).trim(),
-            channel: (document.getElementById('cfg-shop-channel')?.value || 'shopee').trim(),
-            shop_id: effectiveShopId,
-            shop_name: (document.getElementById('cfg-shop-name')?.value || '@SHOP OMIHUB').trim(),
-            partner_id: rawPartnerId || undefined,
-            partner_key: isMaskedOrEmpty ? undefined : rawKey,
-            redirect_url: (document.getElementById('cfg-redirect-url')?.value || '').trim() || undefined,
-            app_category: document.getElementById('cfg-cat-inhouse')?.checked ? 'inhouse' : 'thirdparty',
-            environment: document.getElementById('cfg-env-live')?.checked ? 'live' : 'test',
-          };
-          const res = await apiRequest('POST', '/api/v1/shops', { body: payload });
-          if (res.ok) {
-            showToast('☁️ Đã đồng bộ cấu hình Shop lên Cloudflare D1 (mã hóa AES-256-GCM)!');
-            await hydrateFromLiveApi();
+      function openOmihubStaffLoginModal() {
+        openModal('modal-omihub-staff-login');
+      }
+      window.openOmihubStaffLoginModal = openOmihubStaffLoginModal;
+
+      async function submitOmihubStaffLogin() {
+        const email = (document.getElementById('omihub-login-email')?.value || '').trim();
+        const password = (document.getElementById('omihub-login-password')?.value || '').trim();
+        const alertEl = document.getElementById('omihub-login-alert');
+        const loginBtn = document.getElementById('btn-omihub-login');
+
+        if (!email || !password) {
+          if (alertEl) {
+            alertEl.style.display = 'block';
+            alertEl.style.background = '#fee2e2';
+            alertEl.style.color = '#dc2626';
+            alertEl.innerText = '⚠️ Vui lòng nhập đầy đủ Email và Mật khẩu!';
           }
-        } catch (e) {
-          console.warn('Live shop save fallback:', e);
+          return;
         }
-      };
+
+        if (loginBtn) {
+          loginBtn.disabled = true;
+          loginBtn.innerText = '⏳ Đang xác thực...';
+        }
+        if (alertEl) alertEl.style.display = 'none';
+
+        try {
+          const res = await apiRequest('POST', '/api/v1/auth/login', { body: { email, password } });
+          if (res.ok && res.json && res.json.data && res.json.data.token) {
+            window.localStorage.setItem('omihub_staff_token', res.json.data.token);
+            showToast('✅ Đăng nhập OmiHub thành công!');
+            closeModal('modal-omihub-staff-login');
+            await hydrateFromLiveApi();
+          } else {
+            const errMsg = res.json?.error || res.json?.message || 'Sai email hoặc mật khẩu.';
+            if (alertEl) {
+              alertEl.style.display = 'block';
+              alertEl.style.background = '#fee2e2';
+              alertEl.style.color = '#dc2626';
+              alertEl.innerText = '❌ Đăng nhập thất bại: ' + errMsg;
+            }
+          }
+        } catch (err) {
+          if (alertEl) {
+            alertEl.style.display = 'block';
+            alertEl.style.background = '#fee2e2';
+            alertEl.style.color = '#dc2626';
+            alertEl.innerText = '❌ Lỗi kết nối: ' + err.message;
+          }
+        } finally {
+          if (loginBtn) {
+            loginBtn.disabled = false;
+            loginBtn.innerText = '🔑 Đăng Nhập';
+          }
+        }
+      }
+      window.submitOmihubStaffLogin = submitOmihubStaffLogin;
 
       const origCompletePos = window.completePosOrder;
       window.completePosOrder = async function () {

@@ -88,50 +88,13 @@ export class MarketplaceAppsService {
   }
 
   /**
-   * Idempotently ensures required tables exist in D1 at runtime.
+   * Verifies required tables exist in D1 (F73: removes runtime DDL catch).
    */
   async ensureAppTables(db: D1Database): Promise<void> {
-    if (typeof (db as any)?.exec === 'function') {
-      try {
-        await (db as any).exec(`
-          CREATE TABLE IF NOT EXISTS marketplace_app_credentials (
-            app_id TEXT PRIMARY KEY,
-            channel TEXT NOT NULL,
-            app_category TEXT NOT NULL,
-            app_name TEXT,
-            partner_id TEXT NOT NULL,
-            encrypted_partner_key TEXT NOT NULL,
-            environment TEXT NOT NULL DEFAULT 'live',
-            redirect_uri TEXT,
-            created_at INTEGER NOT NULL,
-            updated_at INTEGER NOT NULL,
-            UNIQUE(channel, partner_id, environment)
-          );
-          CREATE INDEX IF NOT EXISTS idx_marketplace_apps_channel_cat ON marketplace_app_credentials(channel, app_category);
-          CREATE INDEX IF NOT EXISTS idx_marketplace_apps_partner_id ON marketplace_app_credentials(partner_id);
-
-          CREATE TABLE IF NOT EXISTS shop_app_authorizations (
-            id TEXT PRIMARY KEY,
-            shop_pk TEXT NOT NULL,
-            shop_id TEXT NOT NULL,
-            app_id TEXT NOT NULL,
-            app_category TEXT NOT NULL,
-            encrypted_access_token TEXT,
-            encrypted_refresh_token TEXT,
-            token_expire_at INTEGER,
-            auth_status TEXT NOT NULL DEFAULT 'ACTIVE',
-            scope TEXT,
-            verified_at INTEGER,
-            created_at INTEGER NOT NULL,
-            updated_at INTEGER NOT NULL,
-            UNIQUE(shop_pk, app_id)
-          );
-          CREATE INDEX IF NOT EXISTS idx_shop_app_auth_shop_pk ON shop_app_authorizations(shop_pk);
-          CREATE INDEX IF NOT EXISTS idx_shop_app_auth_shop_id ON shop_app_authorizations(shop_id);
-        `);
-      } catch {
-        // Table or index might already exist or DDL execution unsupported on mock
-      }
+    try {
+      await db.prepare('SELECT 1 FROM marketplace_app_credentials LIMIT 1').first();
+    } catch (err: any) {
+      throw new Error(`SCHEMA_NOT_MIGRATED: Required table marketplace_app_credentials missing in D1: ${err?.message || err}`);
     }
   }
 
@@ -311,7 +274,7 @@ export class MarketplaceAppsService {
         token_expire_at = excluded.token_expire_at,
         auth_status = excluded.auth_status,
         scope = COALESCE(excluded.scope, shop_app_authorizations.scope),
-        verified_at = COALESCE(excluded.verified_at, shop_app_authorizations.verified_at),
+        verified_at = excluded.verified_at,
         updated_at = excluded.updated_at;
     `).bind(
       authId,
