@@ -4292,13 +4292,36 @@
       }
     }
 
-    function quickSyncShop(shopId) {
+    async function quickSyncShop(shopId) {
       const s = shopList.find(x => x.id === shopId);
       const name = s ? s.name : 'Shop';
-      showToast(`🔄 Đang kết nối Open API đồng bộ đơn hàng cho ${name}...`);
-      setTimeout(() => {
-        showToast(`✅ ${name}: Kéo 0 đơn mới, đồng bộ SKU thành công!`);
-      }, 900);
+      if (!s || s.status !== 'connected') {
+        showToast(`⚠️ ${name}: Gian hàng chưa được kết nối hoặc token chưa xác thực.`);
+        return;
+      }
+      showToast(`🔄 Đang gửi lệnh đồng bộ đơn hàng cho ${name}...`);
+      try {
+        const fetchFn = window.apiRequest || apiRequest;
+        const res = await fetchFn('POST', `/api/v1/shops/${encodeURIComponent(s.shopId || shopId)}/sync-orders`, {
+          body: { channel: s.channel }
+        });
+        if (!res.ok) {
+          const errMsg = res.json?.error || res.json?.message || `HTTP ${res.status}`;
+          if (res.status === 401) {
+            showToast(`❌ Chưa xác thực (HTTP 401). Vui lòng đăng nhập nhân viên.`);
+            openOmihubStaffLoginModal();
+          } else if (res.status === 403) {
+            showToast(`❌ Không đủ quyền đồng bộ đơn hàng (HTTP 403).`);
+          } else {
+            showToast(`❌ Đồng bộ thất bại (${res.status}): ${errMsg}`);
+          }
+          return;
+        }
+        const count = res.json?.data?.orders?.length || res.json?.data?.count || 0;
+        showToast(`✅ ${name}: Đồng bộ thành công, cập nhật ${count} đơn hàng từ sàn!`);
+      } catch (err) {
+        showToast(`❌ Lỗi kết nối đồng bộ: ${err.message}`);
+      }
     }
 
     function appendShopRowToTable(s) {
@@ -4319,6 +4342,24 @@
       tr.setAttribute('data-shoptype', s.channel);
       tr.setAttribute('data-region', s.region === 'VN' ? 'domestic' : 'intl');
       const safeName = (s.name || '@SHOP').replace(/'/g, "\'");
+
+      let statusBadge = '<span class="status-badge warning" style="background:#fef3c7; color:#b45309; border:1px solid #fde68a; padding:2px 8px; border-radius:4px; font-size:11px; font-weight:600;">⏳ Chưa xác thực</span>';
+      if (s.status === 'connected') {
+        statusBadge = '<span class="status-badge success" style="background:#ecfdf5; color:#15803d; border:1px solid #a7f3d0; padding:2px 8px; border-radius:4px; font-size:11px; font-weight:600;"><span class="dot-live"></span> Đã kết nối</span>';
+      } else if (s.status === 'expired') {
+        statusBadge = '<span class="status-badge danger" style="background:#fef2f2; color:#b91c1c; border:1px solid #fecaca; padding:2px 8px; border-radius:4px; font-size:11px; font-weight:600;">⚠️ Hết hạn token</span>';
+      } else if (s.status === 'token_stored') {
+        statusBadge = '<span class="status-badge info" style="background:#eff6ff; color:#1d4ed8; border:1px solid #bfdbfe; padding:2px 8px; border-radius:4px; font-size:11px; font-weight:600;">🔑 Đã lưu token</span>';
+      }
+
+      const expireBadge = s.expireDate
+        ? `<span style="font-size:11px; font-weight:600; color:${s.status === 'connected' ? '#15803d' : '#64748b'}; background:${s.status === 'connected' ? '#ecfdf5' : '#f1f5f9'}; border:1px solid ${s.status === 'connected' ? '#a7f3d0' : '#e2e8f0'}; padding:2px 8px; border-radius:4px;">${s.expireDate}</span>`
+        : '<span style="font-size:11px; font-weight:600; color:#94a3b8; background:#f8fafc; border:1px solid #e2e8f0; padding:2px 8px; border-radius:4px;">Chưa có token</span>';
+
+      const inhouseStatus = s.auth_status === 'ACTIVE' ? 'ACTIVE' : (s.auth_status || 'Chưa gắn');
+      const adsStatus = s.adsPartnerId ? 'ACTIVE' : 'Chưa gắn';
+      const videoStatus = s.videoPartnerId ? 'ACTIVE' : 'Chưa gắn';
+
       tr.innerHTML = `
         <td style="font-weight:600; color:#64748b;">${count}</td>
         <td>
@@ -4327,12 +4368,12 @@
             <div>
               <div style="display:flex; align-items:center; gap:6px;">
                 <strong style="color:#0f172a; font-size:13px;">${s.name}</strong>
-                <span style="font-size:10px; background:#dcfce7; color:#15803d; font-weight:700; padding:1px 6px; border-radius:4px;">${s.isMain ? 'Chính' : 'Đã Lưu'}</span>
+                <span style="font-size:10px; background:${s.status === 'connected' ? '#dcfce7' : '#f1f5f9'}; color:${s.status === 'connected' ? '#15803d' : '#475569'}; font-weight:700; padding:1px 6px; border-radius:4px;">${s.status === 'connected' ? 'Hoạt động' : (s.auth_status || 'Chưa xác thực')}</span>
               </div>
               <div style="font-size:11px; color:#64748b; margin-top:3px; display:flex; gap:6px; flex-wrap:wrap; align-items:center;">
-                <span style="background:#dcfce7; color:#15803d; font-size:10px; font-weight:700; padding:1px 6px; border-radius:3px;">📦 Bán hàng: ACTIVE</span>
-                <span style="background:${s.adsPartnerId ? '#dbeafe' : '#f1f5f9'}; color:${s.adsPartnerId ? '#1d4ed8' : '#64748b'}; font-size:10px; font-weight:700; padding:1px 6px; border-radius:3px;">📢 Ads: ${s.adsPartnerId ? 'ACTIVE' : 'Chưa gắn'}</span>
-                <span style="background:${s.videoPartnerId ? '#f3e8ff' : '#f1f5f9'}; color:${s.videoPartnerId ? '#7e22ce' : '#64748b'}; font-size:10px; font-weight:700; padding:1px 6px; border-radius:3px;">🎬 Video: ${s.videoPartnerId ? 'ACTIVE' : 'Chưa gắn'}</span>
+                <span style="background:${s.auth_status === 'ACTIVE' ? '#dcfce7' : '#f1f5f9'}; color:${s.auth_status === 'ACTIVE' ? '#15803d' : '#64748b'}; font-size:10px; font-weight:700; padding:1px 6px; border-radius:3px;">📦 Bán hàng: ${inhouseStatus}</span>
+                <span style="background:${s.adsPartnerId ? '#dbeafe' : '#f1f5f9'}; color:${s.adsPartnerId ? '#1d4ed8' : '#64748b'}; font-size:10px; font-weight:700; padding:1px 6px; border-radius:3px;">📢 Ads: ${adsStatus}</span>
+                <span style="background:${s.videoPartnerId ? '#f3e8ff' : '#f1f5f9'}; color:${s.videoPartnerId ? '#7e22ce' : '#64748b'}; font-size:10px; font-weight:700; padding:1px 6px; border-radius:3px;">🎬 Video: ${videoStatus}</span>
                 <span>•</span>
                 <span>Partner: <code style="color:#0f172a; font-weight:600;">${s.partnerId || '-'}</code></span>
                 <span>•</span>
@@ -4343,7 +4384,7 @@
         </td>
         <td>${channelBadge}</td>
         <td>${s.region === 'VN' ? '🇻🇳 Việt Nam' : (s.country || s.region || 'Quốc tế')}</td>
-        <td style="text-align:center;"><span class="status-badge success"><span class="dot-live"></span> Đã kết nối</span></td>
+        <td style="text-align:center;">${statusBadge}</td>
         <td style="text-align:center;">
           <div class="toggle-switch-wrapper" onclick="toggleShopSync(this, 'orders', '${s.id}')" title="Bật/Tắt tự động đồng bộ đơn hàng">
             <div class="toggle-switch-track ${s.syncOrders !== false ? 'active' : ''}"><div class="toggle-switch-thumb"></div></div>
@@ -4356,7 +4397,7 @@
             <span class="toggle-label ${s.syncInventory !== false ? 'active' : 'inactive'}">${s.syncInventory !== false ? 'Tự động' : 'Tắt tồn'}</span>
           </div>
         </td>
-        <td><span style="font-size:11px; font-weight:600; color:#15803d; background:#ecfdf5; border:1px solid #a7f3d0; padding:2px 8px; border-radius:4px;">${s.expireDate || '12/04/2027'}</span></td>
+        <td>${expireBadge}</td>
         <td style="text-align:right;">
           <div style="display:inline-flex; align-items:center; gap:6px;">
             <button class="btn-api-add-app" onclick="openShopApiConfigModal('${s.id}', 'ads')" style="padding:4px 8px; font-size:11px; border-radius:6px; border:1px solid #bfdbfe; background:#eff6ff; color:#1d4ed8; font-weight:600; cursor:pointer;" title="Gắn thêm App Ads hoặc Video vào gian hàng này">
@@ -4443,8 +4484,18 @@
       const appCategory = document.getElementById('cfg-cat-inhouse')?.checked ? 'inhouse' : 'thirdparty';
       const environment = document.getElementById('cfg-env-live')?.checked ? 'live' : 'test';
 
-      if (!partnerId && !rawShopId) {
-        showToast('⚠️ Vui lòng nhập Partner ID hoặc Shop ID hợp lệ!');
+      if (!rawShopId) {
+        showToast('⚠️ Vui lòng nhập Shop ID của gian hàng sàn!');
+        return;
+      }
+
+      if (partnerId && rawShopId === partnerId) {
+        showToast('⚠️ Shop ID không thể trùng với Partner ID! Shop ID là mã định danh gian hàng từ sàn.');
+        return;
+      }
+
+      if (rawShopId.startsWith('shop_') || /^\d{13,}$/.test(rawShopId)) {
+        showToast('⚠️ Vui lòng nhập Shop ID thật của sàn, không dùng mã tạm hay timestamp.');
         return;
       }
 
@@ -4459,7 +4510,7 @@
       const payload = {
         id: internalId || undefined,
         channel: channel,
-        shop_id: rawShopId || partnerId,
+        shop_id: rawShopId,
         shop_name: name || undefined,
         partner_id: partnerId || undefined,
         partner_key: isMaskedOrEmpty ? undefined : partnerKey,
@@ -4476,17 +4527,27 @@
           if (res.status === 401) {
             showToast('❌ Phiên chưa xác thực (HTTP 401). Vui lòng đăng nhập nhân viên.');
             openOmihubStaffLoginModal();
+          } else if (res.status === 403) {
+            showToast('❌ Không đủ quyền lưu cấu hình gian hàng (HTTP 403: FORBIDDEN).');
           } else {
             showToast(`❌ Lưu cấu hình thất bại (${res.status}): ${errMsg}`);
           }
           return;
         }
 
-        showToast('☁️ Đã lưu cấu hình Shop bền vững lên Cloudflare D1!');
-        closeModal('modal-shop-api-config');
+        // Post-save readback verification
         if (typeof hydrateFromLiveApi === 'function') {
           await hydrateFromLiveApi();
         }
+
+        const readbackExists = shopList.some(s => s.channel === channel && s.shopId === rawShopId);
+        if (!readbackExists) {
+          showToast('⚠️ Cảnh báo: API đã lưu nhưng chưa đối soát được bản ghi trên D1. Vui lòng kiểm tra lại.');
+          return;
+        }
+
+        showToast('☁️ Đã lưu cấu hình Shop bền vững lên Cloudflare D1!');
+        closeModal('modal-shop-api-config');
       } catch (err) {
         showToast(`❌ Lỗi kết nối máy chủ: ${err.message}`);
       } finally {
@@ -5141,23 +5202,28 @@
           const subtitleEl = document.getElementById('shop-list-subtitle');
           const staffBadge = document.getElementById('staff-auth-badge');
 
-          if (shopsRes.status === 401 || shopsRes.status === 403) {
-            // Unauthenticated (F69: Never show false 0 count on 401)
-            if (headerChipText) headerChipText.innerText = '🏪 Cần đăng nhập';
-            if (subtitleEl) subtitleEl.innerText = '🔒 Chưa xác thực phiên nhân viên — Vui lòng đăng nhập để xem danh sách gian hàng';
-            if (staffBadge) staffBadge.innerText = '🔑 Đăng nhập';
+          const is401 = shopsRes.status === 401;
+          const is403 = shopsRes.status === 403;
+          const isErr = !shopsRes.ok;
+
+          if (isErr) {
+            const errTitle = is401
+              ? 'Chưa xác thực phiên nhân viên OmiHub (HTTP 401: AUTH_REQUIRED)'
+              : (is403 ? 'Tài khoản không đủ quyền truy cập danh sách shop (HTTP 403: FORBIDDEN)' : `Lỗi tải danh sách gian hàng (HTTP ${shopsRes.status})`);
+            const errDesc = is401
+              ? 'Danh sách gian hàng trên Cloudflare D1 được bảo vệ bằng cơ chế xác thực nội bộ. Vui lòng đăng nhập tài khoản nhân viên OmiHub để tải dữ liệu.'
+              : (is403 ? 'Tài khoản hiện tại không có quyền xem cấu hình gian hàng này. Vui lòng liên hệ Quản trị viên.' : 'Không thể kết nối đến Cloudflare D1. Vui lòng thử lại sau.');
+            if (headerChipText) headerChipText.innerText = is401 ? '🏪 Cần đăng nhập' : '🏪 Lỗi kết nối';
+            if (subtitleEl) subtitleEl.innerText = `🔒 ${errTitle}`;
+            if (staffBadge) staffBadge.innerText = is401 ? '🔑 Đăng nhập' : '⚠️ Lỗi';
             if (tbody) {
               tbody.innerHTML = `
                 <tr id="shops-auth-error-row">
                   <td colspan="9" style="text-align:center; padding:36px 20px; background:rgba(239, 68, 68, 0.05); border:1px dashed #ef4444; border-radius:8px;">
-                    <div style="font-size:32px; margin-bottom:8px;">🔒</div>
-                    <div style="font-weight:700; font-size:15px; color:#ef4444; margin-bottom:6px;">Chưa xác thực phiên nhân viên OmiHub (HTTP 401: AUTH_REQUIRED)</div>
-                    <div style="font-size:13px; color:#64748b; max-width:540px; margin:0 auto 16px; line-height:1.5;">
-                      Danh sách gian hàng trên Cloudflare D1 được bảo vệ bằng cơ chế xác thực nội bộ. Vui lòng đăng nhập tài khoản nhân viên OmiHub để tải dữ liệu.
-                    </div>
-                    <button class="btn btn-primary" onclick="openOmihubStaffLoginModal()" style="font-weight:700; padding:8px 20px;">
-                      🔑 Đăng Nhập Nhân Viên OmiHub
-                    </button>
+                    <div style="font-size:32px; margin-bottom:8px;">${is401 ? '🔒' : '⚠️'}</div>
+                    <div style="font-weight:700; font-size:15px; color:#ef4444; margin-bottom:6px;">${errTitle}</div>
+                    <div style="font-size:13px; color:#64748b; max-width:540px; margin:0 auto 16px; line-height:1.5;">${errDesc}</div>
+                    ${is401 ? '<button class="btn btn-primary" onclick="openOmihubStaffLoginModal()" style="font-weight:700; padding:8px 20px;">🔑 Đăng Nhập Nhân Viên OmiHub</button>' : '<button class="btn btn-secondary" onclick="hydrateFromLiveApi()" style="font-weight:700; padding:8px 20px;">🔄 Thử Lại</button>'}
                   </td>
                 </tr>
               `;
@@ -5183,8 +5249,25 @@
               }
             } else {
               shopsRes.json.data.forEach((s) => {
+                const hasValidToken = !!(s.token_expire_at && s.token_expire_at > Date.now());
+                const isTokenExpired = !!(s.token_expire_at && s.token_expire_at <= Date.now());
+                let honestStatus = 'unverified';
+                if (s.auth_status === 'ACTIVE' && hasValidToken) {
+                  honestStatus = 'connected';
+                } else if (isTokenExpired) {
+                  honestStatus = 'expired';
+                } else if (s.auth_status === 'TOKEN_STORED') {
+                  honestStatus = 'token_stored';
+                } else if (s.auth_status) {
+                  honestStatus = s.auth_status.toLowerCase();
+                }
+
+                const honestExpireDate = s.token_expire_at
+                  ? new Date(s.token_expire_at).toLocaleDateString('vi-VN')
+                  : null;
+
                 const liveShopObj = {
-                  id: s.id || ('shop_' + s.shop_id),
+                  id: s.id || ('shop_' + s.channel + '_' + s.shop_id),
                   name: s.shop_name || ('@' + s.shop_id),
                   channel: s.channel || 'shopee',
                   partnerId: s.partner_id || '',
@@ -5201,8 +5284,10 @@
                   region: 'VN',
                   country: 'Việt Nam',
                   type: 'domestic',
-                  status: 'connected',
-                  expireDate: s.token_expire_at ? new Date(s.token_expire_at).toLocaleDateString('vi-VN') : '12/04/2027',
+                  status: honestStatus,
+                  auth_status: s.auth_status || 'UNVERIFIED',
+                  token_expire_at: s.token_expire_at || null,
+                  expireDate: honestExpireDate,
                 };
                 shopList.push(liveShopObj);
                 if (typeof appendShopRowToTable === 'function') {

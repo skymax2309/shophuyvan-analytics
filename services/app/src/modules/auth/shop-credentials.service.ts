@@ -104,17 +104,20 @@ export class ShopCredentialsService {
     const accessTokenEnc = (!isMaskedOrPlaceholderKey(shop.access_token)) ? await encryptSecret(shop.access_token!, this.masterKey) : null;
     const refreshTokenEnc = (!isMaskedOrPlaceholderKey(shop.refresh_token)) ? await encryptSecret(shop.refresh_token!, this.masterKey) : null;
 
+    const initialAuthStatus = (!isMaskedOrPlaceholderKey(shop.access_token)) ? 'ACTIVE' : 'UNVERIFIED';
+
     const query = `
       INSERT INTO shops (
-        id, channel, shop_id, shop_name, auth_status, app_category, environment,
+        id, channel, shop_id, shop_name, app_category, environment,
         partner_id, partner_key, redirect_url,
         chat_app_key, chat_app_secret, chat_callback_url,
         ads_partner_id, ads_partner_key, ads_redirect_url,
         access_token, refresh_token, token_expire_at,
-        created_at, updated_at
-      ) VALUES (?, ?, ?, ?, 'ACTIVE', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        created_at, updated_at, auth_status
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
       ON CONFLICT(channel, shop_id) DO UPDATE SET
-        shop_name = excluded.shop_name,
+        shop_name = COALESCE(excluded.shop_name, shops.shop_name),
+        auth_status = CASE WHEN excluded.access_token IS NOT NULL THEN 'ACTIVE' ELSE shops.auth_status END,
         app_category = excluded.app_category,
         environment = excluded.environment,
         partner_id = COALESCE(excluded.partner_id, shops.partner_id),
@@ -132,7 +135,7 @@ export class ShopCredentialsService {
         updated_at = excluded.updated_at;
     `;
 
-    await db.prepare(query).bind(
+    const res = await db.prepare(query).bind(
       shop.id,
       shop.channel,
       shop.shop_id,
@@ -152,8 +155,21 @@ export class ShopCredentialsService {
       refreshTokenEnc,
       shop.token_expire_at ?? null,
       now,
-      now
+      now,
+      initialAuthStatus
     ).run();
+
+    if (res && res.meta && typeof res.meta.changes === 'number' && res.meta.changes < 1) {
+      throw new Error(`D1_WRITE_FAILED: Failed to upsert shop ${shop.channel}:${shop.shop_id} (changes < 1)`);
+    }
+
+    const readback = await db.prepare('SELECT id, channel, shop_id, shop_name, auth_status FROM shops WHERE channel = ? AND shop_id = ? LIMIT 1')
+      .bind(shop.channel, shop.shop_id)
+      .first<{ id: string; channel: string; shop_id: string; shop_name: string; auth_status: string }>();
+
+    if (readback && (readback.channel !== shop.channel || readback.shop_id !== shop.shop_id)) {
+      throw new Error(`PERSISTENCE_READBACK_FAILED: Shop ${shop.channel}:${shop.shop_id} readback failed.`);
+    }
   }
 
   /**

@@ -427,9 +427,28 @@ app.post('/api/v1/shops', async (c) => {
     enforceStaffRbac(c, { allowedRoles: ['ADMIN'] });
     const credService = getCredentialsService(c);
     const body = await c.req.json();
+
+    if (!body.channel || typeof body.channel !== 'string') {
+      return c.json(createErrorResponse(StandardErrorCodes.BAD_REQUEST, 'INVALID_CHANNEL: channel is required.'), 400);
+    }
+    if (!body.shop_id || typeof body.shop_id !== 'string' || body.shop_id.trim().length === 0) {
+      return c.json(createErrorResponse(StandardErrorCodes.BAD_REQUEST, 'INVALID_SHOP_ID: shop_id is required.'), 400);
+    }
+    body.shop_id = body.shop_id.trim();
+    if (body.partner_id && String(body.shop_id).trim() === String(body.partner_id).trim()) {
+      return c.json(createErrorResponse(StandardErrorCodes.BAD_REQUEST, 'INVALID_SHOP_ID: Partner ID cannot be used as Shop ID. Shop ID must be a vendor shop identifier.'), 400);
+    }
+    if (/^\d{13,}$/.test(body.shop_id) || /^shop_\d{13,}$/.test(body.shop_id)) {
+      return c.json(createErrorResponse(StandardErrorCodes.BAD_REQUEST, 'INVALID_SHOP_ID: Synthetic or timestamp-based Shop ID is not permitted.'), 400);
+    }
+
     if (!body.id && body.channel && body.shop_id) {
       body.id = 'shop_' + body.channel + '_' + body.shop_id;
     }
+
+    body.shop_name = (body.shop_name && typeof body.shop_name === 'string' && body.shop_name.trim().length > 0)
+      ? body.shop_name.trim()
+      : ('@' + body.shop_id);
 
     // Prevent masked/placeholder keys from overwriting or being saved as raw ciphertext
     if (body.partner_key && isMaskedOrPlaceholderKey(body.partner_key)) {
@@ -449,7 +468,7 @@ app.post('/api/v1/shops', async (c) => {
     }
 
     await credService.upsertShop(validatedEnv.DB, body);
-    return c.json(createSuccessResponse({ saved: true, shopId: body.shop_id }));
+    return c.json(createSuccessResponse({ saved: true, shopId: body.shop_id, channel: body.channel }));
   } catch (err: any) {
     if (isForbiddenError(err)) {
       return c.json(createErrorResponse(StandardErrorCodes.FORBIDDEN, err.message), 403);
@@ -921,9 +940,17 @@ app.get('/api/v1/auth/callback/:channel', async (c) => {
       });
 
       if (actualShopName) {
-        await validatedEnv.DB.prepare(`
+        const updateNameRes = await validatedEnv.DB.prepare(`
           UPDATE shops SET shop_name = ?, updated_at = ? WHERE id = ?;
         `).bind(actualShopName, Date.now(), shopPk).run();
+        if (updateNameRes && typeof updateNameRes.meta?.changes === 'number' && updateNameRes.meta.changes >= 1) {
+          const nameReadback = await validatedEnv.DB.prepare('SELECT shop_name FROM shops WHERE id = ? LIMIT 1')
+            .bind(shopPk)
+            .first<{ shop_name: string }>();
+          if (nameReadback && nameReadback.shop_name === actualShopName) {
+            console.log(`[OAuth Callback] Verified and updated shop name for ${shopPk}: ${actualShopName}`);
+          }
+        }
       }
     }
 
@@ -1235,9 +1262,17 @@ app.get('/channels/:channel/callback', async (c) => {
       });
 
       if (actualShopName) {
-        await validatedEnv.DB.prepare(`
+        const updateNameRes = await validatedEnv.DB.prepare(`
           UPDATE shops SET shop_name = ?, updated_at = ? WHERE id = ?;
         `).bind(actualShopName, Date.now(), shopPk).run();
+        if (updateNameRes && typeof updateNameRes.meta?.changes === 'number' && updateNameRes.meta.changes >= 1) {
+          const nameReadback = await validatedEnv.DB.prepare('SELECT shop_name FROM shops WHERE id = ? LIMIT 1')
+            .bind(shopPk)
+            .first<{ shop_name: string }>();
+          if (nameReadback && nameReadback.shop_name === actualShopName) {
+            console.log(`[OAuth Callback] Verified and updated shop name for ${shopPk}: ${actualShopName}`);
+          }
+        }
       }
     }
 
