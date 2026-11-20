@@ -1,0 +1,74 @@
+/**
+ * Cloudflare Workers Runtime Environment & Bindings Validation Boundary (Rule 10 / Rule 28)
+ * Validates D1 (DB), R2 (BUCKET), and Master Encryption Key bindings.
+ */
+
+export interface CloudflareEnv {
+  readonly DB: D1Database;
+  readonly BUCKET: R2Bucket;
+  readonly OMIHUB_MASTER_ENCRYPTION_KEY?: string;
+  readonly OMIHUB_JWT_SECRET?: string;
+  readonly OMIHUB_ENFORCE_AUTH?: string;
+  readonly ENVIRONMENT?: 'development' | 'test' | 'production';
+  readonly OMIHUB_API_BASE_URL?: string;
+  readonly OMIHUB_WEB_BASE_URL?: string;
+  readonly OMIHUB_REQUEST_TIMEOUT_MS?: string;
+}
+
+export interface ValidatedWorkerConfig {
+  readonly environment: 'development' | 'test' | 'production';
+  readonly apiBaseUrl: string;
+  readonly webBaseUrl: string;
+  readonly requestTimeoutMs: number;
+  readonly hasMasterEncryptionKey: boolean;
+  readonly enforceAuth: boolean;
+}
+
+/**
+ * Validates Cloudflare Workers env bindings at request/bootstrap boundary.
+ */
+export function validateCloudflareEnv(env: unknown): CloudflareEnv {
+  if (!env || typeof env !== 'object') {
+    throw new Error('INVALID_WORKER_ENV: Worker environment bindings object is missing or null.');
+  }
+
+  const candidate = env as Partial<CloudflareEnv>;
+
+  // Validate D1 Database Binding
+  if (!candidate.DB || typeof candidate.DB !== 'object' || typeof candidate.DB.prepare !== 'function') {
+    throw new Error('MISSING_D1_BINDING: Cloudflare D1 binding "DB" is missing or invalid.');
+  }
+
+  // Validate R2 Bucket Binding
+  if (!candidate.BUCKET || typeof candidate.BUCKET !== 'object' || typeof candidate.BUCKET.get !== 'function') {
+    throw new Error('MISSING_R2_BINDING: Cloudflare R2 binding "BUCKET" is missing or invalid.');
+  }
+
+  return candidate as CloudflareEnv;
+}
+
+/**
+ * Resolves configuration parameters with safe fallbacks
+ */
+export function resolveWorkerConfig(env: CloudflareEnv): ValidatedWorkerConfig {
+  const environment = env.ENVIRONMENT ?? 'production';
+  const apiBaseUrl = env.OMIHUB_API_BASE_URL?.trim() || 'https://huyvan-worker-api.nghiemchihuy.workers.dev';
+  const webBaseUrl = env.OMIHUB_WEB_BASE_URL?.trim() || 'https://shophuyvan-analytics.nghiemchihuy.workers.dev';
+
+  let requestTimeoutMs = 15000;
+  if (env.OMIHUB_REQUEST_TIMEOUT_MS) {
+    const parsed = Number.parseInt(env.OMIHUB_REQUEST_TIMEOUT_MS, 10);
+    if (Number.isFinite(parsed) && parsed > 0) {
+      requestTimeoutMs = parsed;
+    }
+  }
+
+  return {
+    environment,
+    apiBaseUrl,
+    webBaseUrl,
+    requestTimeoutMs,
+    hasMasterEncryptionKey: Boolean(env.OMIHUB_MASTER_ENCRYPTION_KEY && env.OMIHUB_MASTER_ENCRYPTION_KEY.length >= 16),
+    enforceAuth: environment === 'production' || env.OMIHUB_ENFORCE_AUTH !== 'false',
+  };
+}

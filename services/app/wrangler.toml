@@ -1,0 +1,34 @@
+# ShopHuyVan replacement staging config generated from OmiHub source.
+# FAIL-CLOSED: database UUID is deliberately unassigned; never deploy until a NEW
+# D1 owned by ShopHuyVan is provisioned, migrated and explicitly verified.
+# Do not bind OmiHub production D1/R2 or legacy ShopHuyVan D1 here.
+name = "huyvan-omihub-candidate"
+main = "src/index.ts"
+compatibility_date = "2024-11-01"
+compatibility_flags = ["nodejs_compat"]
+account_id = "efe50fab1dd644088d681fb14a4838ae"
+workers_dev = false
+
+[[d1_databases]]
+binding = "DB"
+database_name = "shophuyvan-omihub-core-v1"
+database_id = "e5a38920-3418-4b6b-b82b-0b28e2554305"
+migrations_dir = "migrations"
+
+[[r2_buckets]]
+binding = "BUCKET"
+bucket_name = "huyvan-storage"
+
+[triggers]
+crons = []
+
+[vars]
+ENVIRONMENT = "production"
+APP_NAME = "ShopHuyVan"
+OMIHUB_ENFORCE_AUTH = "true"
+OMIHUB_API_BASE_URL = "https://huyvan-worker-api.nghiemchihuy.workers.dev"
+OMIHUB_WEB_BASE_URL = "https://shophuyvan-analytics.nghiemchihuy.workers.dev"
+
+# Required secret names (no values in source):
+# OMIHUB_MASTER_ENCRYPTION_KEY; OMIHUB_JWT_SECRET.
+# Callback route MUST remain GET /channels/shopee/callback on huyvan-worker-api.

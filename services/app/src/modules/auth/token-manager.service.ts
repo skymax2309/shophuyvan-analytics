@@ -1,0 +1,222 @@
+/**
+ * Single-Flight OAuth Token Manager & Atomic D1 Vault Rotation (Rule 10, Rule 22, Rule 28)
+ * Prevents concurrent token refresh stampedes (Token Invalidation) when multiple requests
+ * hit an expiring Shopee (4h) or Lazada (30d) access token simultaneously.
+ */
+
+import { encryptSecret } from '../../core/crypto-vault.ts';
+import type { ConnectorRegistry } from '../../core/connector-registry.ts';
+import type {
+  ChannelAuthContext,
+  ChannelTokenPair,
+  ShopAppCredentials,
+} from '../../../../packages/contracts/channel-connector.contract.ts';
+import { ShopCredentialsService } from './shop-credentials.service.ts';
+
+const DEFAULT_REFRESH_BUFFER_MS = 15 * 60 * 1000; // Refresh 15 minutes before expiry
+
+export class TokenManagerService {
+  private readonly masterKey: string;
+  private readonly credentialsService: ShopCredentialsService;
+  private readonly inFlightRefreshes = new Map<string, Promise<ChannelTokenPair>>();
+
+  constructor(masterKey: string) {
+    this.masterKey = masterKey;
+    this.credentialsService = new ShopCredentialsService(masterKey);
+  }
+
+  /**
+   * Checks whether an access token is missing or within the refresh buffer window.
+   */
+  isTokenExpiringSoon(tokens?: ChannelTokenPair, bufferMs: number = DEFAULT_REFRESH_BUFFER_MS): boolean {
+    if (!tokens || !tokens.accessToken || !tokens.refreshToken) {
+      return true;
+    }
+    if (!tokens.expireAtEpochMs || tokens.expireAtEpochMs <= 0) {
+      return false;
+    }
+    return tokens.expireAtEpochMs - Date.now() <= bufferMs;
+  }
+
+  /**
+   * Persists newly obtained or rotated tokens into Cloudflare D1 with AES-256-GCM encryption.
+   * Uses optimistic compare-and-swap on `token_expire_at` when `expectedPreviousExpireAt` is provided.
+   */
+  async persistTokens(
+    db: D1Database,
+    params: {
+      readonly channel: string;
+      readonly shopId: string;
+      readonly tokens: ChannelTokenPair;
+      readonly expectedPreviousExpireAt?: number | null;
+    }
+  ): Promise<void> {
+    const now = Date.now();
+    const accessTokenEnc = await encryptSecret(params.tokens.accessToken, this.masterKey);
+    const refreshTokenEnc = await encryptSecret(params.tokens.refreshToken, this.masterKey);
+
+    if (params.expectedPreviousExpireAt !== undefined) {
+      const sql = `
+        UPDATE shops
+        SET access_token = ?,
+            refresh_token = ?,
+            token_expire_at = ?,
+            auth_status = 'ACTIVE',
+            updated_at = ?
+        WHERE channel = ?
+          AND shop_id = ?
+          AND (token_expire_at IS NULL OR token_expire_at = ?);
+      `;
+      await db
+        .prepare(sql)
+        .bind(
+          accessTokenEnc,
+          refreshTokenEnc,
+          params.tokens.expireAtEpochMs,
+          now,
+          params.channel,
+          params.shopId,
+          params.expectedPreviousExpireAt
+        )
+        .run();
+      return;
+    }
+
+    await db
+      .prepare(
+        `
+        UPDATE shops
+        SET access_token = ?,
+            refresh_token = ?,
+            token_expire_at = ?,
+            auth_status = 'ACTIVE',
+            updated_at = ?
+        WHERE channel = ? AND shop_id = ?;
+      `
+      )
+      .bind(
+        accessTokenEnc,
+        refreshTokenEnc,
+        params.tokens.expireAtEpochMs,
+        now,
+        params.channel,
+        params.shopId
+      )
+      .run();
+  }
+
+  /**
+   * Exchanges OAuth callback authorization code via channel connector and stores encrypted tokens.
+   */
+  async completeOAuthCallback(
+    db: D1Database,
+    registry: ConnectorRegistry,
+    params: {
+      readonly channel: string;
+      readonly shopId: string;
+      readonly code: string;
+    }
+  ): Promise<ChannelTokenPair> {
+    const decrypted = await this.credentialsService.getDecryptedShop(db, params.channel, params.shopId);
+    if (!decrypted) {
+      throw new Error(`SHOP_NOT_FOUND: Cannot complete OAuth for unregistered shop ${params.channel}:${params.shopId}`);
+    }
+
+    const connector = registry.resolve(params.channel);
+    if (!connector.exchangeCodeForToken) {
+      throw new Error(`OAUTH_EXCHANGE_UNSUPPORTED: Connector ${params.channel} does not implement exchangeCodeForToken.`);
+    }
+
+    const tokenPair = await connector.exchangeCodeForToken(decrypted.credentials, params.code);
+    await this.persistTokens(db, {
+      channel: params.channel,
+      shopId: params.shopId,
+      tokens: tokenPair,
+    });
+
+    return tokenPair;
+  }
+
+  /**
+   * Single-Flight Token Refresh:
+   * Coalesces concurrent refresh calls for the same `${channel}:${shopId}` into a single HTTP request,
+   * then atomically rotates both access_token and refresh_token in D1.
+   */
+  async ensureValidShopAuth(
+    db: D1Database,
+    registry: ConnectorRegistry,
+    params: {
+      readonly channel: string;
+      readonly shopId: string;
+      readonly forceRefresh?: boolean;
+      readonly bufferMs?: number;
+    }
+  ): Promise<ChannelAuthContext> {
+    const decrypted = await this.credentialsService.getDecryptedShop(db, params.channel, params.shopId);
+    if (!decrypted) {
+      throw new Error(`SHOP_NOT_FOUND: Shop ${params.channel}:${params.shopId} is not configured.`);
+    }
+
+    const currentTokens = decrypted.tokens;
+    const shouldRefresh =
+      Boolean(params.forceRefresh) || this.isTokenExpiringSoon(currentTokens, params.bufferMs);
+
+    if (!shouldRefresh && currentTokens) {
+      return {
+        tenantId: 'inhouse_default',
+        shopId: decrypted.shopRecord.shop_id,
+        channelId: decrypted.shopRecord.channel,
+        credentials: decrypted.credentials,
+        tokens: currentTokens,
+      };
+    }
+
+    if (!currentTokens?.refreshToken) {
+      throw new Error(
+        `MISSING_REFRESH_TOKEN: Shop ${params.channel}:${params.shopId} has no refresh token. Re-authorize via OAuth.`
+      );
+    }
+
+    const flightKey = `${params.channel}:${params.shopId}`;
+    let pending = this.inFlightRefreshes.get(flightKey);
+
+    if (!pending) {
+      pending = (async () => {
+        const connector = registry.resolve(params.channel);
+        if (!connector.refreshAccessToken) {
+          throw new Error(
+            `TOKEN_REFRESH_UNSUPPORTED: Connector ${params.channel} does not implement refreshAccessToken.`
+          );
+        }
+
+        const rotated = await connector.refreshAccessToken(
+          decrypted.credentials,
+          currentTokens.refreshToken
+        );
+
+        await this.persistTokens(db, {
+          channel: params.channel,
+          shopId: params.shopId,
+          tokens: rotated,
+          expectedPreviousExpireAt: decrypted.shopRecord.token_expire_at ?? null,
+        });
+
+        return rotated;
+      })().finally(() => {
+        this.inFlightRefreshes.delete(flightKey);
+      });
+
+      this.inFlightRefreshes.set(flightKey, pending);
+    }
+
+    const freshTokens = await pending;
+
+    return {
+      tenantId: 'inhouse_default',
+      shopId: decrypted.shopRecord.shop_id,
+      channelId: decrypted.shopRecord.channel,
+      credentials: decrypted.credentials,
+      tokens: freshTokens,
+    };
+  }
+}

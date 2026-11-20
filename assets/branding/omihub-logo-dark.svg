@@ -1,0 +1,41 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 920 300" width="920" height="300" fill="none">
+  <rect width="920" height="300" rx="24" fill="#0B1A33"/>
+  <defs>
+    <linearGradient id="omiOrangeDark" x1="30" y1="30" x2="210" y2="210" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#FF851B"/>
+      <stop offset="100%" stop-color="#FF5E00"/>
+    </linearGradient>
+  </defs>
+
+  <g transform="translate(44, 30)">
+    <line x1="120" y1="38" x2="120" y2="72" stroke="url(#omiOrangeDark)" stroke-width="8" stroke-linecap="round"/>
+    <line x1="120" y1="168" x2="120" y2="202" stroke="url(#omiOrangeDark)" stroke-width="8" stroke-linecap="round"/>
+    <line x1="38" y1="120" x2="72" y2="120" stroke="url(#omiOrangeDark)" stroke-width="8" stroke-linecap="round"/>
+    <line x1="168" y1="120" x2="202" y2="120" stroke="#38BDF8" stroke-width="8" stroke-linecap="round"/>
+
+    <circle cx="120" cy="30" r="11" fill="url(#omiOrangeDark)"/>
+    <circle cx="120" cy="210" r="11" fill="url(#omiOrangeDark)"/>
+    <circle cx="30" cy="120" r="11" fill="url(#omiOrangeDark)"/>
+    <circle cx="210" cy="120" r="11" fill="#38BDF8"/>
+
+    <circle cx="60" cy="60" r="7.5" fill="#FFFFFF"/>
+    <circle cx="180" cy="60" r="7.5" fill="#38BDF8"/>
+    <circle cx="60" cy="180" r="7.5" fill="#38BDF8"/>
+    <circle cx="180" cy="180" r="7.5" fill="#FF7A00"/>
+
+    <circle cx="120" cy="120" r="46" stroke="url(#omiOrangeDark)" stroke-width="20"/>
+
+    <rect x="97" y="90" width="12" height="60" rx="6" fill="#FFFFFF"/>
+    <rect x="131" y="90" width="12" height="60" rx="6" fill="#FFFFFF"/>
+    <rect x="97" y="114" width="46" height="12" rx="6" fill="#FFFFFF"/>
+
+    <path d="M 62 148 C 46 128, 74 96, 122 76 C 148 65, 168 62, 178 68" stroke="#38BDF8" stroke-width="7.5" stroke-linecap="round" fill="none"/>
+    <polygon points="187,64 167,60 175,78" fill="#38BDF8"/>
+  </g>
+
+  <text x="312" y="166" font-family="'Plus Jakarta Sans', 'Inter', 'Segoe UI', system-ui, -apple-system, sans-serif" font-size="116" font-weight="800" letter-spacing="-3">
+    <tspan fill="#FF7A00">Omi</tspan><tspan fill="#FFFFFF">Hub</tspan>
+  </text>
+
+  <text x="316" y="218" font-family="'Plus Jakarta Sans', 'Inter', 'Segoe UI', system-ui, -apple-system, sans-serif" font-size="25" font-weight="700" letter-spacing="2.8" fill="#CBD5E1">MỘT ĐIỂM CHẠM, VẠN ĐƠN HÀNG</text>
+</svg>

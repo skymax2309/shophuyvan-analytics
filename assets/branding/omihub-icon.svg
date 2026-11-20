@@ -1,0 +1,42 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 240 240" width="240" height="240" fill="none">
+  <defs>
+    <linearGradient id="omiOrange" x1="30" y1="30" x2="210" y2="210" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#FF7A00"/>
+      <stop offset="100%" stop-color="#F25600"/>
+    </linearGradient>
+    <linearGradient id="omiNavy" x1="60" y1="60" x2="190" y2="190" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#13294B"/>
+      <stop offset="100%" stop-color="#0B1A33"/>
+    </linearGradient>
+  </defs>
+
+  <!-- Channel Connector Lines -->
+  <line x1="120" y1="38" x2="120" y2="72" stroke="url(#omiOrange)" stroke-width="8" stroke-linecap="round"/>
+  <line x1="120" y1="168" x2="120" y2="202" stroke="url(#omiOrange)" stroke-width="8" stroke-linecap="round"/>
+  <line x1="38" y1="120" x2="72" y2="120" stroke="url(#omiOrange)" stroke-width="8" stroke-linecap="round"/>
+  <line x1="168" y1="120" x2="202" y2="120" stroke="url(#omiNavy)" stroke-width="8" stroke-linecap="round"/>
+
+  <!-- Outer Channel Nodes (Marketplaces & Website) -->
+  <circle cx="120" cy="30" r="11" fill="url(#omiOrange)"/>
+  <circle cx="120" cy="210" r="11" fill="url(#omiOrange)"/>
+  <circle cx="30" cy="120" r="11" fill="url(#omiOrange)"/>
+  <circle cx="210" cy="120" r="11" fill="url(#omiNavy)"/>
+
+  <!-- Satellite Sync Dots -->
+  <circle cx="60" cy="60" r="7.5" fill="#0B1A33"/>
+  <circle cx="180" cy="60" r="7.5" fill="#38BDF8"/>
+  <circle cx="60" cy="180" r="7.5" fill="#38BDF8"/>
+  <circle cx="180" cy="180" r="7.5" fill="#FF6B00"/>
+
+  <!-- Main Hub Ring (O) -->
+  <circle cx="120" cy="120" r="46" stroke="url(#omiOrange)" stroke-width="20"/>
+
+  <!-- Inner Core H Monogram -->
+  <rect x="97" y="90" width="12" height="60" rx="6" fill="url(#omiNavy)"/>
+  <rect x="131" y="90" width="12" height="60" rx="6" fill="url(#omiNavy)"/>
+  <rect x="97" y="114" width="46" height="12" rx="6" fill="url(#omiNavy)"/>
+
+  <!-- Orbital Sync Flow Arc & Arrow -->
+  <path d="M 62 148 C 46 128, 74 96, 122 76 C 148 65, 168 62, 178 68" stroke="#0B1A33" stroke-width="7.5" stroke-linecap="round" fill="none"/>
+  <polygon points="187,64 167,60 175,78" fill="#0B1A33"/>
+</svg>

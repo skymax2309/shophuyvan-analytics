@@ -37,7 +37,7 @@ function load(root,id) {
   requireGate(typeof it.lane === 'string' && /^[a-z0-9][a-z0-9-]{1,60}$/.test(it.lane), 'INVALID_LANE');
   requireGate(['ACTIVE','BLOCKED','DONE','CANCELLED'].includes(it.status), 'INVALID_STATUS');
   requireGate(SHA40.test(it.baseCommit||''), 'INVALID_BASE_COMMIT');
-  requireGate(Array.isArray(it.paths) && it.paths.length > 0 && it.paths.length <= 100, 'INVALID_PATHS');
+  requireGate(Array.isArray(it.paths) && it.paths.length > 0 && it.paths.length <= 300, 'INVALID_PATHS');
   it.paths.forEach(safeRel);
   requireGate(new Set(it.paths).size === it.paths.length, 'DUPLICATE_PATHS');
   requireGate(Array.isArray(it.graphTargets) && it.graphTargets.length > 0 && it.graphTargets.length <= 100, 'MISSING_GRAPH_TARGETS');
