@@ -248,6 +248,7 @@ export interface IChannelConnector {
   buildAuthorizationUrl?(config: ShopAppCredentials, state: string): string | Promise<string>;
   exchangeCodeForToken?(config: ShopAppCredentials, code: string): Promise<ChannelTokenPair>;
   refreshAccessToken?(config: ShopAppCredentials, refreshToken: string): Promise<ChannelTokenPair>;
+  getShopInfo?(auth: ChannelAuthContext): Promise<{ shopName: string; region?: string; status?: string }>;
 
   // Group 2: Webhook & Order Ingestion
   verifyWebhookSignature?(config: ShopAppCredentials, rawBody: string, headers: Record<string, string>): Promise<boolean>;

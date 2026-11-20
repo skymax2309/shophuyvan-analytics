@@ -208,6 +208,40 @@ export class ShopeeConnector implements IChannelConnector {
     };
   }
 
+  async getShopInfo(auth: ChannelAuthContext): Promise<{ shopName: string; region?: string; status?: string }> {
+    const { partnerId, partnerKey, shopId, accessToken, baseUrl } = this.requireShopAuth(auth);
+    const path = '/api/v2/shop/get_shop_info';
+    const timestamp = Math.floor(Date.now() / 1000);
+    const sign = await signShopeeShopApi({
+      partnerId,
+      partnerKey,
+      path,
+      timestamp,
+      accessToken,
+      shopId,
+    });
+
+    const url = new URL(`${baseUrl}${path}`);
+    url.searchParams.set('partner_id', partnerId);
+    url.searchParams.set('timestamp', String(timestamp));
+    url.searchParams.set('access_token', accessToken);
+    url.searchParams.set('shop_id', shopId);
+    url.searchParams.set('sign', sign);
+
+    const res = await this.fetcher(url.toString(), { method: 'GET' });
+    const json = (await res.json()) as any;
+    if (!res.ok || json?.error) {
+      throw new Error(`SHOPEE_GET_SHOP_INFO_FAILED: ${json?.error || res.status} - ${json?.message || 'Unknown error'}`);
+    }
+
+    const payload = json.response ?? json;
+    return {
+      shopName: String(payload.shop_name || '').trim(),
+      region: payload.region ? String(payload.region) : undefined,
+      status: payload.status ? String(payload.status) : undefined,
+    };
+  }
+
   async verifyWebhookSignature(
     config: ShopAppCredentials,
     rawBody: string,

@@ -4,7 +4,7 @@
  * hit an expiring Shopee (4h) or Lazada (30d) access token simultaneously.
  */
 
-import { encryptSecret } from '../../core/crypto-vault.ts';
+import { encryptSecret, decryptSecret } from '../../core/crypto-vault.ts';
 import type { ConnectorRegistry } from '../../core/connector-registry.ts';
 import type {
   ChannelAuthContext,
@@ -12,6 +12,11 @@ import type {
   ShopAppCredentials,
 } from '../../../../packages/contracts/channel-connector.contract.ts';
 import { ShopCredentialsService } from './shop-credentials.service.ts';
+import {
+  MarketplaceAppsService,
+  type ShopAppAuthorizationRecord,
+  type AppCategory,
+} from './marketplace-apps.service.ts';
 
 const DEFAULT_REFRESH_BUFFER_MS = 15 * 60 * 1000; // Refresh 15 minutes before expiry
 
@@ -183,27 +188,55 @@ export class TokenManagerService {
 
     const tokenPair = await connector.exchangeCodeForToken(appCreds, params.code);
 
+    const isMainInHouse = !params.appCategory || params.appCategory === 'inhouse';
+
     if (!decrypted) {
-      // Dynamic creation of verified shop upon receiving official vendor callback
+      // Dynamic creation of shop record upon receiving first vendor callback
+      // If In-House app is authorized first: initialize partner_id, partner_key, and main tokens
+      // If Ads/Video app is authorized first: create canonical shop row with null partner credentials and null main tokens
       await this.credentialsService.upsertShop(db, {
         id: `${params.channel}_${params.shopId}`,
         channel: params.channel,
         shop_id: params.shopId,
         shop_name: `Gian hàng ${params.channel.toUpperCase()} ${params.shopId}`,
-        app_category: params.appCategory || 'inhouse',
-        partner_id: appCreds.partnerId,
-        partner_key: appCreds.partnerKey,
-        redirect_url: appCreds.redirectUrl,
-        access_token: tokenPair.accessToken,
-        refresh_token: tokenPair.refreshToken,
-        token_expire_at: tokenPair.expireAtEpochMs,
+        app_category: 'inhouse',
+        partner_id: isMainInHouse ? appCreds.partnerId : undefined,
+        partner_key: isMainInHouse ? appCreds.partnerKey : undefined,
+        redirect_url: isMainInHouse ? appCreds.redirectUrl : undefined,
+        access_token: isMainInHouse ? tokenPair.accessToken : undefined,
+        refresh_token: isMainInHouse ? tokenPair.refreshToken : undefined,
+        token_expire_at: isMainInHouse ? tokenPair.expireAtEpochMs : undefined,
       });
     } else {
-      await this.persistTokens(db, {
-        channel: params.channel,
-        shopId: params.shopId,
-        tokens: tokenPair,
-      });
+      // Shop row already exists in `shops` table
+      if (isMainInHouse) {
+        // If shop existed but lacked partner_id or partner_key (e.g. Video/Ads was created first),
+        // or this is In-House authorization: update partner credentials and main tokens!
+        if (!decrypted.credentials.partnerKey || !decrypted.credentials.partnerId) {
+          await this.credentialsService.upsertShop(db, {
+            id: `${params.channel}_${params.shopId}`,
+            channel: params.channel,
+            shop_id: params.shopId,
+            shop_name: decrypted.shopRecord.shop_name || `Gian hàng ${params.channel.toUpperCase()} ${params.shopId}`,
+            app_category: 'inhouse',
+            partner_id: appCreds.partnerId,
+            partner_key: appCreds.partnerKey,
+            redirect_url: appCreds.redirectUrl,
+            access_token: tokenPair.accessToken,
+            refresh_token: tokenPair.refreshToken,
+            token_expire_at: tokenPair.expireAtEpochMs,
+          });
+        } else {
+          await this.persistTokens(db, {
+            channel: params.channel,
+            shopId: params.shopId,
+            tokens: tokenPair,
+          });
+        }
+      }
+      // CRITICAL FOR F60: When isMainInHouse is FALSE (e.g. ads or video),
+      // DO NOT CALL persistTokens()!
+      // Do NOT modify shops.partner_id, shops.partner_key, shops.access_token, or shops.refresh_token!
     }
 
     return tokenPair;
@@ -220,10 +253,139 @@ export class TokenManagerService {
     params: {
       readonly channel: string;
       readonly shopId: string;
+      readonly appCategory?: string;
+      readonly appId?: string;
       readonly forceRefresh?: boolean;
       readonly bufferMs?: number;
     }
   ): Promise<ChannelAuthContext> {
+    const isMainInHouse = !params.appCategory || params.appCategory === 'inhouse';
+
+    if (!isMainInHouse) {
+      // Secondary Marketplace App (e.g. Shopee Ads, Shopee Video) Token Management (F60)
+      const appsService = new MarketplaceAppsService(this.masterKey);
+      await appsService.ensureAppTables(db);
+      const shopPk = `${params.channel}_${params.shopId}`;
+      const appCat = params.appCategory as AppCategory;
+
+      const row = await db.prepare(
+        'SELECT * FROM shop_app_authorizations WHERE shop_pk = ? AND app_category = ? LIMIT 1'
+      ).bind(shopPk, appCat).first<ShopAppAuthorizationRecord>();
+
+      if (!row || !row.encrypted_refresh_token) {
+        throw new Error(`MISSING_REFRESH_TOKEN: Grant for app ${appCat} on shop ${params.channel}:${params.shopId} not found or missing refresh token.`);
+      }
+
+      const appCred = await appsService.getDecryptedApp(db, row.app_id);
+      if (!appCred) {
+        throw new Error(`APP_CREDENTIAL_MISSING: Credentials for ${row.app_id} not found.`);
+      }
+
+      const currentAccessToken = row.encrypted_access_token ? await decryptSecret(row.encrypted_access_token, this.masterKey) : '';
+      const currentRefreshToken = await decryptSecret(row.encrypted_refresh_token, this.masterKey);
+
+      const currentTokens: ChannelTokenPair = {
+        accessToken: currentAccessToken,
+        refreshToken: currentRefreshToken,
+        expireAtEpochMs: row.token_expire_at ?? undefined,
+      };
+
+      const shouldRefresh =
+        Boolean(params.forceRefresh) || this.isTokenExpiringSoon(currentTokens, params.bufferMs);
+
+      if (!shouldRefresh) {
+        return {
+          tenantId: 'inhouse_default',
+          shopId: params.shopId,
+          channelId: params.channel,
+          credentials: {
+            channelId: params.channel,
+            shopId: params.shopId,
+            partnerId: appCred.partnerId,
+            partnerKey: appCred.partnerKey,
+            adsPartnerId: appCat === 'ads' ? appCred.partnerId : undefined,
+            adsPartnerKey: appCat === 'ads' ? appCred.partnerKey : undefined,
+            environment: (appCred.environment as any) || 'live',
+          },
+          tokens: currentTokens,
+        };
+      }
+
+      const flightKey = `${params.channel}:${params.shopId}:${appCat}`;
+      let pending = this.inFlightRefreshes.get(flightKey);
+
+      if (!pending) {
+        pending = (async () => {
+          const connector = registry.resolve(params.channel);
+          if (!connector.refreshAccessToken) {
+            throw new Error(
+              `TOKEN_REFRESH_UNSUPPORTED: Connector ${params.channel} does not implement refreshAccessToken.`
+            );
+          }
+
+          const rotated = await connector.refreshAccessToken(
+            {
+              channelId: params.channel,
+              shopId: params.shopId,
+              partnerId: appCred.partnerId,
+              partnerKey: appCred.partnerKey,
+              adsPartnerId: appCat === 'ads' ? appCred.partnerId : undefined,
+              adsPartnerKey: appCat === 'ads' ? appCred.partnerKey : undefined,
+              environment: (appCred.environment as any) || 'live',
+            },
+            currentRefreshToken
+          );
+
+          // Save rotated tokens ONLY in shop_app_authorizations row! (F60)
+          await appsService.saveShopAppAuthorization(db, {
+            shopPk,
+            shopId: params.shopId,
+            appId: row.app_id,
+            appCategory: row.app_category,
+            tokens: rotated,
+          });
+
+          // If Ads, update legacy ads columns for backward compatibility (NEVER touches main columns!)
+          if (appCat === 'ads') {
+            const encAdsAccess = await encryptSecret(rotated.accessToken, this.masterKey);
+            const encAdsRefresh = await encryptSecret(rotated.refreshToken, this.masterKey);
+            await db.prepare(`
+              UPDATE shops
+              SET ads_access_token = ?,
+                  ads_refresh_token = ?,
+                  updated_at = ?
+              WHERE channel = ? AND shop_id = ?;
+            `).bind(encAdsAccess, encAdsRefresh, Date.now(), params.channel, params.shopId).run();
+          }
+
+          return rotated;
+        })().finally(() => {
+          this.inFlightRefreshes.delete(flightKey);
+        });
+
+        this.inFlightRefreshes.set(flightKey, pending);
+      }
+
+      const freshTokens = await pending;
+
+      return {
+        tenantId: 'inhouse_default',
+        shopId: params.shopId,
+        channelId: params.channel,
+        credentials: {
+          channelId: params.channel,
+          shopId: params.shopId,
+          partnerId: appCred.partnerId,
+          partnerKey: appCred.partnerKey,
+          adsPartnerId: appCat === 'ads' ? appCred.partnerId : undefined,
+          adsPartnerKey: appCat === 'ads' ? appCred.partnerKey : undefined,
+          environment: (appCred.environment as any) || 'live',
+        },
+        tokens: freshTokens,
+      };
+    }
+
+    // Default: Canonical In-House Shop Credentials & Tokens (Rule 21.9)
     const decrypted = await this.credentialsService.getDecryptedShop(db, params.channel, params.shopId);
     if (!decrypted) {
       throw new Error(`SHOP_NOT_FOUND: Shop ${params.channel}:${params.shopId} is not configured.`);
@@ -249,7 +411,7 @@ export class TokenManagerService {
       );
     }
 
-    const flightKey = `${params.channel}:${params.shopId}`;
+    const flightKey = `${params.channel}:${params.shopId}:${params.appCategory || params.appId || 'inhouse'}`;
     let pending = this.inFlightRefreshes.get(flightKey);
 
     if (!pending) {

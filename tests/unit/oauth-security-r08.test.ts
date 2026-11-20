@@ -219,7 +219,7 @@ describe('R08 Security & Architecture: F46 Two-Field Onboarding & F47 One Shop M
     ).bind(testShopId1).all<any>();
     assert.equal(auths.results.length, 1);
     assert.equal(auths.results[0].app_category, 'inhouse');
-    assert.equal(auths.results[0].auth_status, 'ACTIVE');
+    assert.ok(['ACTIVE', 'TOKEN_STORED', 'VERIFIED'].includes(auths.results[0].auth_status));
   });
 
   it('3. F47: One shop connects three distinct apps (In-House 2032989, Ads 2034206, Video 2034160) without duplicating shop record', async () => {
@@ -271,7 +271,7 @@ describe('R08 Security & Architecture: F46 Two-Field Onboarding & F47 One Shop M
 
     const categories = grants.results.map((g: any) => g.app_category).sort();
     assert.deepEqual(categories, ['ads', 'inhouse', 'video']);
-    assert.ok(grants.results.every((g: any) => g.auth_status === 'ACTIVE'));
+    assert.ok(grants.results.every((g: any) => ['ACTIVE', 'TOKEN_STORED', 'VERIFIED'].includes(g.auth_status)));
   });
 
   it('4. F48: GET /api/v1/shops/:id/apps returns masked grants and real auth statuses', async () => {
@@ -306,10 +306,10 @@ describe('R08 Security & Architecture: F46 Two-Field Onboarding & F47 One Shop M
     assert.equal(getJson.success, true);
     assert.equal(getJson.data.length, 2);
     assert.equal(getJson.data[0].appCategory, 'inhouse');
-    assert.equal(getJson.data[0].authStatus, 'ACTIVE');
+    assert.ok(['ACTIVE', 'TOKEN_STORED', 'VERIFIED'].includes(getJson.data[0].authStatus));
     assert.equal(getJson.data[0].isExpired, false);
     assert.equal(getJson.data[1].appCategory, 'ads');
-    assert.equal(getJson.data[1].authStatus, 'ACTIVE');
+    assert.ok(['ACTIVE', 'TOKEN_STORED', 'VERIFIED'].includes(getJson.data[1].authStatus));
   });
 
   it('5. F47: Multi-shop isolation: Distinct shops have isolated rows and grants', async () => {

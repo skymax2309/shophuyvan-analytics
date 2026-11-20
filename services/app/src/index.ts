@@ -12,6 +12,7 @@ import { cors } from 'hono/cors';
 import { getCookie, setCookie, deleteCookie } from 'hono/cookie';
 import type { CloudflareEnv } from './config/env.schema.ts';
 import { validateCloudflareEnv } from './config/env.schema.ts';
+import { encryptSecret } from './core/crypto-vault.ts';
 import { ConnectorRegistry } from './core/connector-registry.ts';
 import { ShopeeConnector } from './modules/channels/shopee/shopee.connector.ts';
 import { LazadaOmsConnector } from './modules/channels/lazada/lazada.connector.ts';
@@ -828,14 +829,82 @@ app.get('/api/v1/auth/callback/:channel', async (c) => {
         // Safe fallback if already registered or mock D1
       }
     }
+    // Initial save: store tokens with TOKEN_STORED status, verifiedAt is null until signed vendor verification (F61)
     await appsService.saveShopAppAuthorization(validatedEnv.DB, {
       shopPk,
       shopId: targetShopId,
       appId,
       appCategory,
       tokens: tokenPair,
-      verifiedAt: Date.now(),
+      authStatus: 'TOKEN_STORED',
+      verifiedAt: undefined,
     });
+
+    // F61 & F63: Real vendor verification check (read-only get_shop_info or ads balance)
+    let verifiedAt: number | null = null;
+    let actualShopName: string | null = null;
+
+    try {
+      if (channel === 'shopee') {
+        const connector = registry.resolve(channel);
+        if (appCategory === 'inhouse' && connector.getShopInfo) {
+          const checkAuthCtx = {
+            tenantId: 'inhouse_default',
+            shopId: targetShopId,
+            channelId: channel,
+            credentials: {
+              channelId: channel,
+              shopId: targetShopId,
+              partnerId: session.partner_id,
+              partnerKey: resolvedPartnerKey,
+              environment: 'live' as const,
+            },
+            tokens: tokenPair,
+          };
+          const shopInfo = await connector.getShopInfo(checkAuthCtx);
+          if (shopInfo.shopName) {
+            actualShopName = shopInfo.shopName;
+            verifiedAt = Date.now();
+          }
+        } else if (appCategory === 'ads' && connector.getAdsTotalBalance) {
+          const checkAuthCtx = {
+            tenantId: 'inhouse_default',
+            shopId: targetShopId,
+            channelId: channel,
+            credentials: {
+              channelId: channel,
+              shopId: targetShopId,
+              adsPartnerId: session.partner_id,
+              adsPartnerKey: resolvedPartnerKey,
+              environment: 'live' as const,
+            },
+            tokens: tokenPair,
+          };
+          await connector.getAdsTotalBalance(checkAuthCtx);
+          verifiedAt = Date.now();
+        }
+      }
+    } catch {
+      // Vendor check failed; token is stored but auth_status remains TOKEN_STORED, verifiedAt null
+    }
+
+    if (verifiedAt) {
+      await appsService.saveShopAppAuthorization(validatedEnv.DB, {
+        shopPk,
+        shopId: targetShopId,
+        appId,
+        appCategory,
+        tokens: tokenPair,
+        authStatus: 'VERIFIED',
+        verifiedAt,
+      });
+
+      if (actualShopName) {
+        await validatedEnv.DB.prepare(`
+          UPDATE shops SET shop_name = ?, updated_at = ? WHERE id = ?;
+        `).bind(actualShopName, Date.now(), shopPk).run();
+      }
+    }
 
     // If appCategory === 'ads', also update ads columns in shops for backward compatibility
     if (appCategory === 'ads') {
@@ -849,8 +918,8 @@ app.get('/api/v1/auth/callback/:channel', async (c) => {
             ads_access_token = ?,
             ads_refresh_token = ?,
             updated_at = ?
-        WHERE id = ?;
-      `).bind(session.partner_id, encAdsPartnerKey, encAdsAccess, encAdsRefresh, Date.now(), shopPk).run();
+        WHERE channel = ? AND shop_id = ?;
+      `).bind(session.partner_id, encAdsPartnerKey, encAdsAccess, encAdsRefresh, Date.now(), channel, targetShopId).run();
     }
 
     deleteCookie(c, 'shv_oauth_session', { path: '/' });
@@ -1056,14 +1125,82 @@ app.get('/channels/:channel/callback', async (c) => {
         // Safe fallback if already registered or mock D1
       }
     }
+    // Initial save: store tokens with TOKEN_STORED status, verifiedAt is null until signed vendor verification (F61)
     await appsService.saveShopAppAuthorization(validatedEnv.DB, {
       shopPk,
       shopId: targetShopId,
       appId,
       appCategory,
       tokens: tokenPair,
-      verifiedAt: Date.now(),
+      authStatus: 'TOKEN_STORED',
+      verifiedAt: undefined,
     });
+
+    // F61 & F63: Real vendor verification check (read-only get_shop_info or ads balance)
+    let verifiedAt: number | null = null;
+    let actualShopName: string | null = null;
+
+    try {
+      if (channel === 'shopee') {
+        const connector = registry.resolve(channel);
+        if (appCategory === 'inhouse' && connector.getShopInfo) {
+          const checkAuthCtx = {
+            tenantId: 'inhouse_default',
+            shopId: targetShopId,
+            channelId: channel,
+            credentials: {
+              channelId: channel,
+              shopId: targetShopId,
+              partnerId: session.partner_id,
+              partnerKey: resolvedPartnerKey,
+              environment: 'live' as const,
+            },
+            tokens: tokenPair,
+          };
+          const shopInfo = await connector.getShopInfo(checkAuthCtx);
+          if (shopInfo.shopName) {
+            actualShopName = shopInfo.shopName;
+            verifiedAt = Date.now();
+          }
+        } else if (appCategory === 'ads' && connector.getAdsTotalBalance) {
+          const checkAuthCtx = {
+            tenantId: 'inhouse_default',
+            shopId: targetShopId,
+            channelId: channel,
+            credentials: {
+              channelId: channel,
+              shopId: targetShopId,
+              adsPartnerId: session.partner_id,
+              adsPartnerKey: resolvedPartnerKey,
+              environment: 'live' as const,
+            },
+            tokens: tokenPair,
+          };
+          await connector.getAdsTotalBalance(checkAuthCtx);
+          verifiedAt = Date.now();
+        }
+      }
+    } catch {
+      // Vendor check failed; token is stored but auth_status remains TOKEN_STORED, verifiedAt null
+    }
+
+    if (verifiedAt) {
+      await appsService.saveShopAppAuthorization(validatedEnv.DB, {
+        shopPk,
+        shopId: targetShopId,
+        appId,
+        appCategory,
+        tokens: tokenPair,
+        authStatus: 'VERIFIED',
+        verifiedAt,
+      });
+
+      if (actualShopName) {
+        await validatedEnv.DB.prepare(`
+          UPDATE shops SET shop_name = ?, updated_at = ? WHERE id = ?;
+        `).bind(actualShopName, Date.now(), shopPk).run();
+      }
+    }
 
     // If appCategory === 'ads', also update ads columns in shops for backward compatibility
     if (appCategory === 'ads') {
@@ -1077,8 +1214,8 @@ app.get('/channels/:channel/callback', async (c) => {
             ads_access_token = ?,
             ads_refresh_token = ?,
             updated_at = ?
-        WHERE id = ?;
-      `).bind(session.partner_id, encAdsPartnerKey, encAdsAccess, encAdsRefresh, Date.now(), shopPk).run();
+        WHERE channel = ? AND shop_id = ?;
+      `).bind(session.partner_id, encAdsPartnerKey, encAdsAccess, encAdsRefresh, Date.now(), channel, targetShopId).run();
     }
 
     // Success redirect
@@ -1139,6 +1276,8 @@ app.post('/api/v1/shops/:shopId/refresh-token', async (c) => {
     enforceStaffRbac(c, { shopId, allowedRoles: ['ADMIN'] });
     const body = await c.req.json().catch(() => ({} as Record<string, unknown>));
     const channel = String(body.channel || c.req.query('channel') || '');
+    const appCategory = (body.app_category || body.appCategory || c.req.query('app_category')) as AppCategory | undefined;
+    const appId = (body.app_id || body.appId || c.req.query('app_id')) as string | undefined;
     if (!channel) {
       return c.json(createErrorResponse(StandardErrorCodes.BAD_REQUEST, 'Channel is required for token refresh.'), 400);
     }
@@ -1147,6 +1286,8 @@ app.post('/api/v1/shops/:shopId/refresh-token', async (c) => {
     const authCtx = await tokenManager.ensureValidShopAuth(validatedEnv.DB, registry, {
       channel,
       shopId,
+      appCategory,
+      appId,
       forceRefresh: true,
     });
 

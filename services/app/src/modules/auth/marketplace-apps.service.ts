@@ -205,89 +205,78 @@ export class MarketplaceAppsService {
    * Retrieves and decrypts app credentials by appId.
    */
   async getDecryptedApp(db: D1Database, appId: string): Promise<DecryptedMarketplaceApp | null> {
-    try {
-      await this.ensureAppTables(db);
-      const row = await db.prepare(
-        'SELECT * FROM marketplace_app_credentials WHERE app_id = ? LIMIT 1'
-      ).bind(appId).first<MarketplaceAppRecord>();
+    await this.ensureAppTables(db);
+    const row = await db.prepare(
+      'SELECT * FROM marketplace_app_credentials WHERE app_id = ? LIMIT 1'
+    ).bind(appId).first<MarketplaceAppRecord>();
 
-      if (!row) return null;
-      const partnerKey = await decryptSecret(row.encrypted_partner_key, this.masterKey, this.historicalKeys);
+    if (!row) return null;
+    const partnerKey = await decryptSecret(row.encrypted_partner_key, this.masterKey, this.historicalKeys);
 
-      return {
-        appId: row.app_id,
-        channel: row.channel,
-        appCategory: row.app_category,
-        appName: row.app_name,
-        partnerId: row.partner_id,
-        partnerKey,
-        environment: row.environment,
-        redirectUri: row.redirect_uri,
-      };
-    } catch {
-      return null;
-    }
+    return {
+      appId: row.app_id,
+      channel: row.channel,
+      appCategory: row.app_category,
+      appName: row.app_name,
+      partnerId: row.partner_id,
+      partnerKey,
+      environment: row.environment,
+      redirectUri: row.redirect_uri,
+    };
   }
 
   /**
    * Retrieves and decrypts app credentials by channel and partnerId.
    */
   async getDecryptedAppByPartnerId(db: D1Database, channel: string, partnerId: string): Promise<DecryptedMarketplaceApp | null> {
-    try {
-      await this.ensureAppTables(db);
-      const row = await db.prepare(
-        'SELECT * FROM marketplace_app_credentials WHERE channel = ? AND partner_id = ? LIMIT 1'
-      ).bind(channel, partnerId).first<MarketplaceAppRecord>();
+    await this.ensureAppTables(db);
+    const row = await db.prepare(
+      'SELECT * FROM marketplace_app_credentials WHERE channel = ? AND partner_id = ? LIMIT 1'
+    ).bind(channel, partnerId).first<MarketplaceAppRecord>();
 
-      if (!row) return null;
-      const partnerKey = await decryptSecret(row.encrypted_partner_key, this.masterKey, this.historicalKeys);
+    if (!row) return null;
+    const partnerKey = await decryptSecret(row.encrypted_partner_key, this.masterKey, this.historicalKeys);
 
-      return {
-        appId: row.app_id,
-        channel: row.channel,
-        appCategory: row.app_category,
-        appName: row.app_name,
-        partnerId: row.partner_id,
-        partnerKey,
-        environment: row.environment,
-        redirectUri: row.redirect_uri,
-      };
-    } catch {
-      return null;
-    }
+    return {
+      appId: row.app_id,
+      channel: row.channel,
+      appCategory: row.app_category,
+      appName: row.app_name,
+      partnerId: row.partner_id,
+      partnerKey,
+      environment: row.environment,
+      redirectUri: row.redirect_uri,
+    };
   }
 
   /**
    * Lists registered marketplace apps with masked keys for safe UI inspection.
    */
   async listMaskedApps(db: D1Database, channel?: string): Promise<ReadonlyArray<MaskedMarketplaceApp>> {
-    try {
-      await this.ensureAppTables(db);
-      const query = channel
-        ? 'SELECT * FROM marketplace_app_credentials WHERE channel = ? ORDER BY created_at ASC'
-        : 'SELECT * FROM marketplace_app_credentials ORDER BY created_at ASC';
-      const stmt = channel ? db.prepare(query).bind(channel) : db.prepare(query);
-      const rows = (await stmt.all<MarketplaceAppRecord>()).results || [];
+    await this.ensureAppTables(db);
+    const query = channel
+      ? 'SELECT * FROM marketplace_app_credentials WHERE channel = ? ORDER BY created_at ASC'
+      : 'SELECT * FROM marketplace_app_credentials ORDER BY created_at ASC';
+    const stmt = channel ? db.prepare(query).bind(channel) : db.prepare(query);
+    const rows = (await stmt.all<MarketplaceAppRecord>()).results || [];
 
-      return rows.map(r => ({
-        appId: r.app_id,
-        channel: r.channel,
-        appCategory: r.app_category,
-        appName: r.app_name || `App ${r.partner_id}`,
-        partnerId: r.partner_id,
-        partnerKeyMasked: maskSensitiveKey(r.encrypted_partner_key),
-        environment: r.environment,
-        redirectUri: r.redirect_uri,
-        createdAt: r.created_at,
-      }));
-    } catch {
-      return [];
-    }
+    return rows.map(r => ({
+      appId: r.app_id,
+      channel: r.channel,
+      appCategory: r.app_category,
+      appName: r.app_name || `App ${r.partner_id}`,
+      partnerId: r.partner_id,
+      partnerKeyMasked: maskSensitiveKey(r.encrypted_partner_key),
+      environment: r.environment,
+      redirectUri: r.redirect_uri,
+      createdAt: r.created_at,
+    }));
   }
 
   /**
    * Attaches or updates an authorized app grant to a shop.
    * Guarantees that multiple apps (In-House, Ads, Video) belong to ONE canonical shop record.
+   * Enforces row change verification, ciphertext readback, and authentic verification status (F61, F62).
    */
   async saveShopAppAuthorization(
     db: D1Database,
@@ -298,7 +287,8 @@ export class MarketplaceAppsService {
       readonly appCategory: AppCategory;
       readonly tokens: ChannelTokenPair;
       readonly scope?: string;
-      readonly verifiedAt?: number;
+      readonly authStatus?: string;
+      readonly verifiedAt?: number | null;
     }
   ): Promise<void> {
     await this.ensureAppTables(db);
@@ -306,18 +296,20 @@ export class MarketplaceAppsService {
     const encAccessToken = await encryptSecret(params.tokens.accessToken, this.masterKey);
     const encRefreshToken = await encryptSecret(params.tokens.refreshToken, this.masterKey);
     const now = Date.now();
+    const effectiveStatus = params.authStatus || (params.verifiedAt ? 'VERIFIED' : 'TOKEN_STORED');
+    const effectiveVerifiedAt = params.verifiedAt !== undefined ? params.verifiedAt : null;
 
-    await db.prepare(`
+    const res = await db.prepare(`
       INSERT INTO shop_app_authorizations (
         id, shop_pk, shop_id, app_id, app_category,
         encrypted_access_token, encrypted_refresh_token, token_expire_at,
         auth_status, scope, verified_at, created_at, updated_at
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'ACTIVE', ?, ?, ?, ?)
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
       ON CONFLICT(shop_pk, app_id) DO UPDATE SET
         encrypted_access_token = excluded.encrypted_access_token,
         encrypted_refresh_token = excluded.encrypted_refresh_token,
         token_expire_at = excluded.token_expire_at,
-        auth_status = 'ACTIVE',
+        auth_status = excluded.auth_status,
         scope = COALESCE(excluded.scope, shop_app_authorizations.scope),
         verified_at = COALESCE(excluded.verified_at, shop_app_authorizations.verified_at),
         updated_at = excluded.updated_at;
@@ -330,11 +322,41 @@ export class MarketplaceAppsService {
       encAccessToken,
       encRefreshToken,
       params.tokens.expireAtEpochMs || null,
+      effectiveStatus,
       params.scope || null,
-      params.verifiedAt || now,
+      effectiveVerifiedAt,
       now,
       now
     ).run();
+
+    const changes = Number(res?.meta?.changes ?? 0);
+    if (changes < 1) {
+      throw new Error(`PERSIST_APP_GRANT_FAILED: Expected row write for grant ${authId}, got changes: ${changes}`);
+    }
+
+    // Readback verification for data consistency and anti-tamper (Rule 10, Rule 29)
+    const readback = await db.prepare(
+      'SELECT id, encrypted_access_token, encrypted_refresh_token, auth_status, verified_at FROM shop_app_authorizations WHERE id = ? LIMIT 1'
+    ).bind(authId).first<{
+      id: string;
+      encrypted_access_token: string | null;
+      encrypted_refresh_token: string | null;
+      auth_status: string;
+      verified_at: number | null;
+    }>();
+
+    if (!readback) {
+      throw new Error(`PERSIST_VERIFICATION_FAILED: Readback failed for grant ${authId} in D1.`);
+    }
+    if (readback.encrypted_access_token !== encAccessToken) {
+      throw new Error(`PERSIST_VERIFICATION_FAILED: Stored access_token mismatch for grant ${authId}.`);
+    }
+    if (readback.encrypted_refresh_token !== encRefreshToken) {
+      throw new Error(`PERSIST_VERIFICATION_FAILED: Stored refresh_token mismatch for grant ${authId}.`);
+    }
+    if (readback.auth_status !== effectiveStatus) {
+      throw new Error(`PERSIST_VERIFICATION_FAILED: Stored auth_status ${readback.auth_status} does not match expected ${effectiveStatus}.`);
+    }
   }
 
   /**
@@ -344,41 +366,37 @@ export class MarketplaceAppsService {
     db: D1Database,
     shopPk: string
   ): Promise<ReadonlyArray<MaskedShopAppAuthorization>> {
-    try {
-      await this.ensureAppTables(db);
-      const rows = (await db.prepare(`
-        SELECT 
-          a.id, a.app_id, a.app_category, a.token_expire_at, a.auth_status, a.verified_at,
-          c.app_name, c.partner_id
-        FROM shop_app_authorizations a
-        LEFT JOIN marketplace_app_credentials c ON a.app_id = c.app_id
-        WHERE a.shop_pk = ?
-        ORDER BY a.created_at ASC
-      `).bind(shopPk).all<{
-        id: string;
-        app_id: string;
-        app_category: AppCategory;
-        token_expire_at: number | null;
-        auth_status: string;
-        verified_at: number | null;
-        app_name: string | null;
-        partner_id: string | null;
-      }>()).results || [];
+    await this.ensureAppTables(db);
+    const rows = (await db.prepare(`
+      SELECT 
+        a.id, a.app_id, a.app_category, a.token_expire_at, a.auth_status, a.verified_at,
+        c.app_name, c.partner_id
+      FROM shop_app_authorizations a
+      LEFT JOIN marketplace_app_credentials c ON a.app_id = c.app_id
+      WHERE a.shop_pk = ?
+      ORDER BY a.created_at ASC
+    `).bind(shopPk).all<{
+      id: string;
+      app_id: string;
+      app_category: AppCategory;
+      token_expire_at: number | null;
+      auth_status: string;
+      verified_at: number | null;
+      app_name: string | null;
+      partner_id: string | null;
+    }>()).results || [];
 
-      const now = Date.now();
-      return rows.map(r => ({
-        id: r.id,
-        appId: r.app_id,
-        appCategory: r.app_category,
-        appName: r.app_name || r.app_id,
-        partnerId: r.partner_id || '',
-        authStatus: r.auth_status,
-        tokenExpireAt: r.token_expire_at,
-        verifiedAt: r.verified_at,
-        isExpired: Boolean(r.token_expire_at && r.token_expire_at < now),
-      }));
-    } catch {
-      return [];
-    }
+    const now = Date.now();
+    return rows.map(r => ({
+      id: r.id,
+      appId: r.app_id,
+      appCategory: r.app_category,
+      appName: r.app_name || r.app_id,
+      partnerId: r.partner_id || '',
+      authStatus: r.auth_status,
+      tokenExpireAt: r.token_expire_at,
+      verifiedAt: r.verified_at,
+      isExpired: Boolean(r.token_expire_at && r.token_expire_at < now),
+    }));
   }
 }
