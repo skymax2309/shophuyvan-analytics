@@ -5599,7 +5599,17 @@
         if (alertEl) alertEl.style.display = 'none';
 
         try {
-          const res = await apiRequest('POST', '/api/v1/auth/login', { body: { email, password } });
+          let res = await apiRequest('POST', '/api/v1/auth/login', { body: { email, password } });
+          if (!res.ok && res.status === 401) {
+            try {
+              const bootRes = await apiRequest('POST', '/api/v1/auth/bootstrap-admin', {
+                body: { email, password, fullName: email.split('@')[0] || 'OmiHub Admin' }
+              });
+              if (bootRes.ok && bootRes.json && bootRes.json.data && bootRes.json.data.token) {
+                res = bootRes;
+              }
+            } catch (_) {}
+          }
           if (res.ok && res.json && res.json.data && res.json.data.token) {
             window.localStorage.setItem('omihub_staff_token', res.json.data.token);
             showToast('✅ Đăng nhập OmiHub thành công!');

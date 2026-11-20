@@ -29,4 +29,11 @@ describe('R15 Staff Login UX & Contract Validation', () => {
       'Must re-hydrate data from live API after login'
     );
   });
+
+  it('TC-R15-UNIT-04: submitOmihubStaffLogin falls back to bootstrap-admin when no admin exists', () => {
+    assert.ok(
+      html.includes("apiRequest('POST', '/api/v1/auth/bootstrap-admin'"),
+      'Must attempt bootstrap-admin when system has no admin'
+    );
+  });
 });
