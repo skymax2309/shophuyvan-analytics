@@ -174,6 +174,7 @@ describe('R05 Security: Nonce Lifecycle, Replay Protection, & Exact-Shop Binding
       partnerId: '2032989',
       partnerKey: syntheticPartnerKey,
       redirectUrl: 'https://huyvan-worker-api.nghiemchihuy.workers.dev/channels/shopee/callback',
+      authFlow: 'legacy',
     };
     const nonce = '64char_synthetic_nonce_' + '0'.repeat(42);
 

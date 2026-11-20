@@ -4100,6 +4100,7 @@
       let hasToken = false;
       let tokenExpired = false;
       let d1ShopFound = false;
+      let authRequired = false;
 
       if (window.omihubLiveApi && typeof window.omihubLiveApi.request === 'function') {
         try {
@@ -4112,7 +4113,9 @@
 
           // Check shop's token status in D1 with exact channel and shop_id
           const shopsRes = await window.omihubLiveApi.request('GET', '/api/v1/shops');
-          if (shopsRes.ok && shopsRes.json && Array.isArray(shopsRes.json.data)) {
+          if (shopsRes && shopsRes.status === 401) {
+            authRequired = true;
+          } else if (shopsRes.ok && shopsRes.json && Array.isArray(shopsRes.json.data)) {
             const current = shopsRes.json.data.find(s => s.channel === channel && s.shop_id === rawShopId);
             if (current) {
               d1ShopFound = true;
@@ -4151,6 +4154,15 @@
           <strong>ℹ️ Thông số App đã lưu trong D1 — Chưa có Access Token</strong><br>
           • Gian hàng: <code>${rawShopId}</code> đã có thông số đối tác bảo vệ trên Cloudflare Edge (${edgeStatus}).<br>
           • <em>Yêu cầu: Nhấn <strong>"Mở Trang Đăng Nhập Shopee Ủy Quyền"</strong> ở trên để hoàn tất kết nối OAuth.</em>
+        `;
+      } else if (authRequired) {
+        resultBox.style.background = '#eff6ff';
+        resultBox.style.color = '#1e40af';
+        resultBox.style.border = '1px solid #bfdbfe';
+        resultBox.innerHTML = `
+          <strong>ℹ️ Worker Edge: ${edgeStatus} (${edgePingMs}ms) — Cần đăng nhập tài khoản nhân viên để đọc dữ liệu D1</strong><br>
+          • Backend yêu cầu xác thực phiên đăng nhập (Staff JWT) để truy vấn danh sách gian hàng trong D1.<br>
+          • <em>Vui lòng đăng nhập tài khoản quản trị để kiểm tra chi tiết trạng thái token.</em>
         `;
       } else {
         resultBox.style.background = '#fffbeb';

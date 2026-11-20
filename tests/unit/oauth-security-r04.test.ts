@@ -41,6 +41,7 @@ describe('R04 Security: OAuth Credential Vault & Server Signing Guard', () => {
       partnerId: '2032989',
       partnerKey: syntheticTestPartnerKey,
       redirectUrl: 'https://huyvan-worker-api.nghiemchihuy.workers.dev/channels/shopee/callback',
+      authFlow: 'legacy',
     };
     const state = 'shopee:170044686:test_state';
 

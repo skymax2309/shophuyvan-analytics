@@ -9,6 +9,7 @@
 
 import { Hono } from 'hono';
 import { cors } from 'hono/cors';
+import { getCookie, setCookie, deleteCookie } from 'hono/cookie';
 import type { CloudflareEnv } from './config/env.schema.ts';
 import { validateCloudflareEnv } from './config/env.schema.ts';
 import { ConnectorRegistry } from './core/connector-registry.ts';
@@ -459,6 +460,16 @@ app.get('/api/v1/auth/oauth-url/:channel', async (c) => {
     ).run();
 
     const authUrl = await connector.buildAuthorizationUrl(decrypted.credentials, stateNonce);
+
+    // Cryptographically bind initiating browser to this OAuth session via secure cookie
+    setCookie(c, 'shv_oauth_session', stateNonce, {
+      path: '/',
+      httpOnly: true,
+      secure: true,
+      sameSite: 'Lax',
+      maxAge: 900,
+    });
+
     return c.json(createSuccessResponse({
       channel,
       shopId,
@@ -480,10 +491,13 @@ app.get('/api/v1/auth/callback/:channel', async (c) => {
     const validatedEnv = validateCloudflareEnv(c.env);
     const channel = c.req.param('channel');
     const code = (c.req.query('code') || '').trim();
-    const state = (c.req.query('state') || '').trim();
+    const queryState = (c.req.query('state') || '').trim();
+    const cookieState = (getCookie(c, 'shv_oauth_session') || '').trim();
+    const state = queryState || cookieState;
     const rawShopId = (c.req.query('shop_id') || '').trim();
 
     if (!code || !state) {
+      deleteCookie(c, 'shv_oauth_session', { path: '/' });
       return c.json(createErrorResponse(StandardErrorCodes.BAD_REQUEST, !code ? 'MISSING_OAUTH_CODE' : 'MISSING_OAUTH_STATE'), 400);
     }
 
@@ -553,6 +567,7 @@ app.get('/api/v1/auth/callback/:channel', async (c) => {
       code,
     });
 
+    deleteCookie(c, 'shv_oauth_session', { path: '/' });
     return c.json(createSuccessResponse({
       authorized: true,
       channel,
@@ -560,6 +575,7 @@ app.get('/api/v1/auth/callback/:channel', async (c) => {
       expireAtEpochMs: tokenPair.expireAtEpochMs,
     }));
   } catch (err: any) {
+    deleteCookie(c, 'shv_oauth_session', { path: '/' });
     const rawMsg = String(err?.message || 'UNKNOWN_ERROR');
     let reasonCode = 'TOKEN_EXCHANGE_FAILED';
     if (rawMsg.includes('INVALID_OAUTH_STATE')) reasonCode = 'INVALID_OAUTH_STATE';
@@ -593,12 +609,15 @@ app.get('/channels/:channel/callback', async (c) => {
   const correlationId = crypto.randomUUID().slice(0, 8);
   const channel = c.req.param('channel');
   const code = (c.req.query('code') || '').trim();
-  const state = (c.req.query('state') || '').trim();
+  const queryState = (c.req.query('state') || '').trim();
+  const cookieState = (getCookie(c, 'shv_oauth_session') || '').trim();
+  const state = queryState || cookieState;
   const rawShopId = (c.req.query('shop_id') || '').trim();
 
   let reasonCode = 'UNKNOWN_ERROR';
 
   if (!code || !state) {
+    deleteCookie(c, 'shv_oauth_session', { path: '/' });
     reasonCode = !code ? 'MISSING_OAUTH_CODE' : 'MISSING_OAUTH_STATE';
     console.error(JSON.stringify({
       event: 'oauth_callback_failed',
@@ -709,8 +728,10 @@ app.get('/channels/:channel/callback', async (c) => {
     });
 
     // Success redirect
+    deleteCookie(c, 'shv_oauth_session', { path: '/' });
     return c.redirect(`https://shophuyvan-analytics.nghiemchihuy.workers.dev/dashboard.html#shops?auth=success&channel=${encodeURIComponent(channel)}&shop_id=${encodeURIComponent(targetShopId)}`);
   } catch (err: any) {
+    deleteCookie(c, 'shv_oauth_session', { path: '/' });
     const rawMsg = String(err?.message || 'UNKNOWN_ERROR');
     if (rawMsg.includes('INVALID_OAUTH_STATE')) reasonCode = 'INVALID_OAUTH_STATE';
     else if (rawMsg.includes('OAUTH_SESSION_ALREADY_CONSUMED')) reasonCode = 'OAUTH_SESSION_ALREADY_CONSUMED';
