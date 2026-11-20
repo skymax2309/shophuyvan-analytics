@@ -4203,6 +4203,8 @@
       document.getElementById('cfg-redirect-url').value = canonicalCallback;
       if (redirectDisplay) redirectDisplay.value = canonicalCallback;
 
+      const channelShortName = channel === 'lazada' ? 'Lazada' : (channel === 'tiktok' ? 'TikTok' : 'Shopee');
+
       if (channel === 'shopee') {
         if (badge) { badge.className = 'channel-badge shopee'; badge.innerHTML = '🟠 Shopee'; }
         if (lblPartner) lblPartner.innerText = 'Partner ID (Mã đối tác)';
@@ -4216,32 +4218,55 @@
         }
         keyInput.value = '';
         keyInput.placeholder = '•••••••• (Đã lưu trong D1 - chỉ nhập khi đổi key mới)';
+        const catSelect = document.getElementById('cfg-app-category');
+        if (catSelect) {
+          catSelect.innerHTML = `
+            <option value="inhouse" selected>📦 Bán Hàng & Vận Hành (App chihuy1984 - Partner ID 2032989)</option>
+            <option value="ads">📢 Quảng Cáo Shopee Ads (App ADS GIADUNGHUYVAN - Partner ID 2034206)</option>
+            <option value="video">🎬 Quản Lý Video & Livestream (App GiaDungHuyVan Video - Partner ID 2034160)</option>
+            <option value="custom">⚙️ Tùy chỉnh (Nhập Partner ID / Key riêng)</option>
+          `;
+        }
       } else if (channel === 'lazada') {
         if (badge) { badge.className = 'channel-badge lazada'; badge.innerHTML = '🔵 Lazada'; }
         if (lblPartner) lblPartner.innerText = 'App Key (Mã ứng dụng)';
         if (hintPartner) hintPartner.innerText = '(App Huy OMS)';
         if (lblKey) lblKey.innerText = 'App Secret (Khóa bí mật)';
-        if (hintKey) hintKey.innerText = 'Đã mã hóa trong D1';
+        if (hintKey) hintKey.innerText = 'Nhập secret nếu chưa lưu D1';
         if (lblOAuth) lblOAuth.innerText = '3. Link Ủy Quyền Chính Thức Lazada Open Platform:';
         if (btnAuthText) btnAuthText.innerText = 'Mở Trang Đăng Nhập Lazada Ủy Quyền';
         if (!partnerInput.value || partnerInput.value === '2032909' || partnerInput.value === '2032989' || partnerInput.value === '739201982') {
           partnerInput.value = '135731';
         }
         keyInput.value = '';
-        keyInput.placeholder = '•••••••• (Đã lưu trong D1 - chỉ nhập khi đổi secret mới)';
+        keyInput.placeholder = 'Nhập App Secret từ Lazada Open Platform...';
+        const catSelect = document.getElementById('cfg-app-category');
+        if (catSelect) {
+          catSelect.innerHTML = `
+            <option value="inhouse" selected>📦 Bán Hàng & Vận Hành (App Huy OMS - App Key 135731)</option>
+            <option value="custom">⚙️ Tùy chỉnh (Nhập App Key / Secret riêng)</option>
+          `;
+        }
       } else if (channel === 'tiktok') {
         if (badge) { badge.className = 'channel-badge tiktok'; badge.innerHTML = '⚫ TikTok Shop'; }
         if (lblPartner) lblPartner.innerText = 'App Key (Mã ứng dụng)';
         if (hintPartner) hintPartner.innerText = '(Live Partner API)';
         if (lblKey) lblKey.innerText = 'App Secret (Khóa bí mật)';
-        if (hintKey) hintKey.innerText = 'Đã mã hóa trong D1';
+        if (hintKey) hintKey.innerText = 'Nhập secret nếu chưa lưu D1';
         if (lblOAuth) lblOAuth.innerText = '3. Link Ủy Quyền Chính Thức TikTok Shop Partner API:';
         if (btnAuthText) btnAuthText.innerText = 'Mở Trang Đăng Nhập TikTok Shop Ủy Quyền';
         if (!partnerInput.value || partnerInput.value === '2032909' || partnerInput.value === '2032989' || partnerInput.value === '135731') {
           partnerInput.value = '739201982';
         }
         keyInput.value = '';
-        keyInput.placeholder = '•••••••• (Đã lưu trong D1 - chỉ nhập khi đổi secret mới)';
+        keyInput.placeholder = 'Nhập App Secret từ TikTok Shop Partner Platform...';
+        const catSelect = document.getElementById('cfg-app-category');
+        if (catSelect) {
+          catSelect.innerHTML = `
+            <option value="inhouse" selected>📦 Bán Hàng & Vận Hành (TikTok Shop Live API - App Key 739201982)</option>
+            <option value="custom">⚙️ Tùy chỉnh (Nhập App Key / Secret riêng)</option>
+          `;
+        }
       }
     }
 
@@ -4254,7 +4279,7 @@
 
       if (channel === 'shopee') {
         const canonicalRedirect = 'https://huyvan-worker-api.nghiemchihuy.workers.dev/channels/shopee/callback';
-        previewEl.innerText = `https://open.shopee.com/auth?partner_id=${partnerId || '2032989'}&auth_type=seller&redirect_uri=${encodeURIComponent(canonicalRedirect)}&response_type=code&state=[SERVER_GENERATED_NONCE]`;
+        previewEl.innerText = `https://partner.shopeemobile.com/api/v2/shop/auth_partner?partner_id=${partnerId || '2032989'}&timestamp=[TIMESTAMP]&sign=[HMAC_SHA256]&redirect=${encodeURIComponent(canonicalRedirect)}&state=[SERVER_GENERATED_NONCE]`;
       } else {
         previewEl.innerText = 'Chưa tạo liên kết ủy quyền. Nhấn nút bên dưới để server ký link.';
       }
@@ -4391,13 +4416,15 @@
         } catch (_) {}
       }
 
+      const channelShortName = channel === 'lazada' ? 'Lazada' : (channel === 'tiktok' ? 'TikTok' : 'Shopee');
+
       if (hasToken && !tokenExpired) {
         resultBox.style.background = '#ecfdf5';
         resultBox.style.color = '#065f46';
         resultBox.style.border = '1px solid #a7f3d0';
         resultBox.innerHTML = `
-          <strong>ℹ️ D1 token chưa hết hạn — chưa xác minh kết nối trực tiếp với Shopee</strong><br>
-          • Trạng thái: <strong>D1 token chưa hết hạn — chưa xác minh kết nối trực tiếp với Shopee (cần gọi API có ký số của Shopee)</strong> (Edge: ${edgeStatus})<br>
+          <strong>ℹ️ D1 token chưa hết hạn — chưa xác minh kết nối trực tiếp với ${channelShortName}</strong><br>
+          • Trạng thái: <strong>D1 token chưa hết hạn — chưa xác minh kết nối trực tiếp với ${channelShortName} (cần gọi API có ký số của ${channelShortName})</strong> (Edge: ${edgeStatus})<br>
           • Thời gian phản hồi Worker: <strong>${edgePingMs}ms</strong> • Đối tác App: <code>${partnerId || 'N/A'}</code>.
         `;
       } else if (hasToken && tokenExpired) {
@@ -4407,7 +4434,7 @@
         resultBox.innerHTML = `
           <strong>⚠️ Access Token trong D1 đã hết hạn</strong><br>
           • Gian hàng <code>${rawShopId}</code> cần ủy quyền lại để nhận token mới.<br>
-          • <em>Nhấn <strong>"Mở Trang Đăng Nhập Shopee Ủy Quyền"</strong> ở trên để làm mới phiên.</em>
+          • <em>Nhấn <strong>"Mở Trang Đăng Nhập ${channelShortName} Ủy Quyền"</strong> ở trên để làm mới phiên.</em>
         `;
       } else if (d1ShopFound) {
         resultBox.style.background = '#eff6ff';
@@ -4416,7 +4443,7 @@
         resultBox.innerHTML = `
           <strong>ℹ️ Thông số App đã lưu trong D1 — Chưa có Access Token</strong><br>
           • Gian hàng: <code>${rawShopId}</code> đã có thông số đối tác bảo vệ trên Cloudflare Edge (${edgeStatus}).<br>
-          • <em>Yêu cầu: Nhấn <strong>"Mở Trang Đăng Nhập Shopee Ủy Quyền"</strong> ở trên để hoàn tất kết nối OAuth.</em>
+          • <em>Yêu cầu: Nhấn <strong>"Mở Trang Đăng Nhập ${channelShortName} Ủy Quyền"</strong> ở trên để hoàn tất kết nối OAuth.</em>
         `;
       } else if (authRequired) {
         resultBox.style.background = '#eff6ff';

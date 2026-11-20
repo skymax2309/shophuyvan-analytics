@@ -115,28 +115,18 @@ export class ShopeeConnector implements IChannelConnector {
   }
 
   async buildAuthorizationUrl(config: ShopAppCredentials, state: string): Promise<string> {
-    const partnerId = (config.partnerId ?? '2032909').trim();
+    const partnerId = (config.partnerId ?? '2032989').trim();
     const partnerKey = (config.partnerKey ?? '').trim();
     const redirectUrl = (config.redirectUrl ?? 'https://huyvan-worker-api.nghiemchihuy.workers.dev/channels/shopee/callback').trim();
     const isTest = config.environment === 'test';
 
-    // Legacy auth_partner flow (if explicitly configured via authFlow: 'legacy')
-    if ((config as any).authFlow === 'legacy') {
-      const path = '/api/v2/shop/auth_partner';
-      const timestamp = Math.floor(Date.now() / 1000);
-      const sign = partnerKey ? await signShopeePublicApi({ partnerId, partnerKey, path, timestamp }) : '';
-      const base = isTest ? 'https://partner.test-stable.shopeemobile.com' : 'https://partner.shopeemobile.com';
-      let url = `${base}${path}?partner_id=${encodeURIComponent(partnerId)}&timestamp=${timestamp}&sign=${sign}&redirect=${encodeURIComponent(redirectUrl)}`;
-      if (state) url += `&state=${encodeURIComponent(state)}`;
-      return url;
-    }
-
-    // Default: Shopee 2024 Official Open Platform state-echoing authorization flow
-    const baseAuthUrl = isTest ? 'https://open.test-stable.shopeemobile.com/auth' : 'https://open.shopee.com/auth';
-    let url = `${baseAuthUrl}?partner_id=${encodeURIComponent(partnerId)}&auth_type=seller&redirect_uri=${encodeURIComponent(redirectUrl)}&response_type=code`;
-    if (state) {
-      url += `&state=${encodeURIComponent(state)}`;
-    }
+    // Shopee V2 Shop/Partner Authorization URL (Signed HMAC-SHA256)
+    const path = '/api/v2/shop/auth_partner';
+    const timestamp = Math.floor(Date.now() / 1000);
+    const sign = partnerKey ? await signShopeePublicApi({ partnerId, partnerKey, path, timestamp }) : '';
+    const base = isTest ? 'https://partner.test-stable.shopeemobile.com' : 'https://partner.shopeemobile.com';
+    let url = `${base}${path}?partner_id=${encodeURIComponent(partnerId)}&timestamp=${timestamp}&sign=${sign}&redirect=${encodeURIComponent(redirectUrl)}`;
+    if (state) url += `&state=${encodeURIComponent(state)}`;
     return url;
   }
 
@@ -147,14 +137,18 @@ export class ShopeeConnector implements IChannelConnector {
     const sign = await signShopeePublicApi({ partnerId, partnerKey, path, timestamp });
 
     const url = `${baseUrl}${path}?partner_id=${encodeURIComponent(partnerId)}&timestamp=${timestamp}&sign=${sign}`;
+    const tokenBody: Record<string, unknown> = {
+      code,
+      partner_id: Number(partnerId),
+    };
+    if (shopId && !isNaN(Number(shopId))) {
+      tokenBody.shop_id = Number(shopId);
+    }
+
     const response = await this.fetcher(url, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        code,
-        partner_id: Number(partnerId),
-        shop_id: Number(shopId),
-      }),
+      body: JSON.stringify(tokenBody),
     });
 
     const data = (await response.json()) as any;

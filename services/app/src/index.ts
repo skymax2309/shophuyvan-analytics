@@ -1344,7 +1344,7 @@ app.get('/channels/:channel/callback', async (c) => {
     else if (rawMsg.includes('DECRYPT_FAILED') || rawMsg.includes('DECRYPTION_FAILED')) reasonCode = 'DECRYPT_FAILED';
     else if (rawMsg.includes('PERSIST_FAILED') || rawMsg.includes('PERSIST_ZERO_ROWS') || rawMsg.includes('PERSIST_VERIFICATION_FAILED')) reasonCode = 'PERSIST_FAILED';
     else if (rawMsg.includes('OAUTH_EXCHANGE_UNSUPPORTED')) reasonCode = 'OAUTH_EXCHANGE_UNSUPPORTED';
-    else if (rawMsg.includes('invalid_grant') || rawMsg.includes('error_auth') || rawMsg.includes('400') || rawMsg.includes('403')) reasonCode = 'TOKEN_EXCHANGE_REJECTED';
+    else if (rawMsg.includes('invalid_grant') || rawMsg.includes('error_auth') || rawMsg.includes('invalid_code') || rawMsg.includes('error_sign') || rawMsg.includes('error_param') || rawMsg.includes('400') || rawMsg.includes('403')) reasonCode = 'TOKEN_EXCHANGE_REJECTED';
     else if (reasonCode === 'UNKNOWN_ERROR') reasonCode = 'TOKEN_EXCHANGE_FAILED';
 
     // Structured logging WITHOUT secrets, raw OAuth code, raw upstream error text, or shop PII
@@ -1356,6 +1356,10 @@ app.get('/channels/:channel/callback', async (c) => {
       timestamp: new Date().toISOString()
     }));
 
+    const sanitizedDetail = rawMsg !== reasonCode && rawMsg !== 'UNKNOWN_ERROR'
+      ? rawMsg.replace(/https?:\/\/[^\s]+/g, '[URL]').replace(/key=[^\s&]+/g, 'key=[REDACTED]').slice(0, 150)
+      : '';
+
     return c.html(`
       <!DOCTYPE html>
       <html>
@@ -1366,6 +1370,7 @@ app.get('/channels/:channel/callback', async (c) => {
           <p style="color:#64748b; font-size:14px;">Không thể hoàn tất ủy quyền OAuth cho kênh <b>${escapeHtml(channel)}</b>.</p>
           <div style="background:#fef2f2; border:1px solid #fee2e2; border-radius:6px; padding:12px; margin:15px 0; font-family:monospace; font-size:13px; color:#991b1b; text-align:left;">
             <div><b>Mã nguyên nhân:</b> ${escapeHtml(reasonCode)}</div>
+            ${sanitizedDetail ? `<div style="margin-top:4px; font-size:12px; color:#b91c1c;"><b>Chi tiết:</b> ${escapeHtml(sanitizedDetail)}</div>` : ''}
             <div style="margin-top:4px; font-size:12px; color:#7f1d1d;"><b>Mã tra cứu:</b> ${escapeHtml(correlationId)}</div>
           </div>
           <p style="color:#94a3b8; font-size:12px;">Gợi ý: Kiểm tra Partner ID, Partner Key trong Cấu Hình Gian Hàng và thử tạo liên kết ủy quyền mới.</p>

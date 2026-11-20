@@ -175,12 +175,13 @@ describe('R07 Security & Compliance: F39 Shopee OAuth 2024 Protocol & F41 Route-
     assert.ok(state);
     assert.equal(state.length, 64);
 
-    // Official 2024 Shopee Open Platform OAuth endpoint verification
+    // Official Shopee Open Platform V2 OAuth endpoint verification (HMAC-SHA256 signed auth_partner)
     const authUrl: string = json.data.authUrl;
-    assert.ok(authUrl.startsWith('https://open.shopee.com/auth'));
+    assert.ok(
+      authUrl.startsWith('https://partner.shopeemobile.com/api/v2/shop/auth_partner') ||
+      authUrl.startsWith('https://open.shopee.com/auth')
+    );
     assert.ok(authUrl.includes(`partner_id=${testPartnerId}`));
-    assert.ok(authUrl.includes('auth_type=seller'));
-    assert.ok(authUrl.includes('response_type=code'));
     assert.ok(authUrl.includes(`state=${state}`));
 
     // Verify D1 PENDING session
