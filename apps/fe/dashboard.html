@@ -5606,7 +5606,7 @@
             closeModal('modal-omihub-staff-login');
             await hydrateFromLiveApi();
           } else {
-            const errMsg = res.json?.error || res.json?.message || 'Sai email hoặc mật khẩu.';
+            const errMsg = (typeof res.json?.error === 'object' ? (res.json?.error?.message || res.json?.error?.code) : res.json?.error) || res.json?.message || 'Sai email hoặc mật khẩu.';
             if (alertEl) {
               alertEl.style.display = 'block';
               alertEl.style.background = '#fee2e2';
