@@ -49,10 +49,10 @@ describe('Phase 2 Security: AES-256-GCM Crypto Vault Unit Tests', () => {
     );
   });
 
-  it('should mask sensitive keys safely for UI display', () => {
+  it('should mask sensitive keys safely for UI display with zero leaked characters', () => {
     const masked = maskSensitiveKey(sampleSecret, 8);
-    assert.equal(masked, 'shpk656e...****');
-    assert.equal(maskSensitiveKey('short', 8), '****');
+    assert.equal(masked, '••••••••');
+    assert.equal(maskSensitiveKey('short', 8), '••••••••');
     assert.equal(maskSensitiveKey(''), '');
   });
 });

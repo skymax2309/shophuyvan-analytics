@@ -368,12 +368,9 @@ const migratedShellPages = [
   {
     path: 'apps/fe/pages/oms-dashboard.html',
     required: [
-      'class="shv-workspace-page shv-oms-workspace-page"',
-      'data-shell-page="oms-dashboard"',
-      '/layout/shell-loader.js?v=workspace-shell-20260702c',
-      'shv-workspace-shell',
-      'shv-workspace-sidebar-host',
-      'oms-workspace-header'
+      'url=/dashboard.html#orders',
+      'OmiHub ERP',
+      '/dashboard.html#orders'
     ],
     forbidden: [
       'oms-dashboard-light.css',

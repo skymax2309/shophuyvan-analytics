@@ -15,7 +15,11 @@ import { ConnectorRegistry } from './core/connector-registry.ts';
 import { ShopeeConnector } from './modules/channels/shopee/shopee.connector.ts';
 import { LazadaOmsConnector } from './modules/channels/lazada/lazada.connector.ts';
 import { TikTokConnector } from './modules/channels/tiktok/tiktok.connector.ts';
-import { ShopCredentialsService } from './modules/auth/shop-credentials.service.ts';
+import {
+  ShopCredentialsService,
+  isMaskedOrPlaceholderKey,
+  type ShopRecord,
+} from './modules/auth/shop-credentials.service.ts';
 import { TokenManagerService } from './modules/auth/token-manager.service.ts';
 import {
   StaffAuthService,
@@ -88,6 +92,15 @@ function resolveMasterKey(env: CloudflareEnv): string {
     throw new Error('PRODUCTION_MASTER_ENCRYPTION_KEY_REQUIRED');
   }
   return key || 'omihub-default-master-encryption-key-32chars!';
+}
+
+function escapeHtml(str: string): string {
+  return String(str)
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#039;');
 }
 
 function getCredentialsService(c: { env: CloudflareEnv }): ShopCredentialsService {
@@ -348,6 +361,24 @@ app.post('/api/v1/shops', async (c) => {
     enforceStaffRbac(c, { allowedRoles: ['ADMIN'] });
     const credService = getCredentialsService(c);
     const body = await c.req.json();
+
+    // Prevent masked/placeholder keys from overwriting or being saved as raw ciphertext
+    if (body.partner_key && isMaskedOrPlaceholderKey(body.partner_key)) {
+      const existing = await validatedEnv.DB.prepare('SELECT partner_key FROM shops WHERE channel = ? AND shop_id = ?')
+        .bind(body.channel, body.shop_id)
+        .first();
+      if (!existing) {
+        return c.json(createErrorResponse(StandardErrorCodes.BAD_REQUEST, 'INVALID_PARTNER_KEY: Cannot create new shop with masked or placeholder partner_key.'), 400);
+      }
+      delete body.partner_key;
+    }
+    if (body.chat_app_secret && isMaskedOrPlaceholderKey(body.chat_app_secret)) {
+      delete body.chat_app_secret;
+    }
+    if (body.ads_partner_key && isMaskedOrPlaceholderKey(body.ads_partner_key)) {
+      delete body.ads_partner_key;
+    }
+
     await credService.upsertShop(validatedEnv.DB, body);
     return c.json(createSuccessResponse({ saved: true, shopId: body.shop_id }));
   } catch (err: any) {
@@ -383,9 +414,18 @@ app.get('/api/v1/auth/oauth-url/:channel', async (c) => {
     const state = c.req.query('state') || `${channel}:${shopId}:${Date.now()}`;
 
     const credService = getCredentialsService(c);
-    const decrypted = await credService.getDecryptedShop(validatedEnv.DB, channel, shopId);
+    let decrypted = await credService.getDecryptedShop(validatedEnv.DB, channel, shopId);
     if (!decrypted) {
-      return c.json(createErrorResponse(StandardErrorCodes.NOT_FOUND, `Shop ${channel}:${shopId} not found.`), 404);
+      // If shopId is new/unregistered, try to resolve channel default app credentials from existing shop of this channel
+      const fallback = await validatedEnv.DB.prepare(
+        'SELECT * FROM shops WHERE channel = ? AND partner_key IS NOT NULL LIMIT 1'
+      ).bind(channel).first<ShopRecord>();
+      if (fallback) {
+        decrypted = await credService.getDecryptedShop(validatedEnv.DB, channel, fallback.shop_id);
+      }
+    }
+    if (!decrypted || !decrypted.credentials.partnerKey || !decrypted.credentials.partnerId) {
+      return c.json(createErrorResponse(StandardErrorCodes.NOT_FOUND, `Shop credentials for ${channel}:${shopId} not found in D1.`), 404);
     }
 
     const connector = registry.resolve(channel);
@@ -393,7 +433,7 @@ app.get('/api/v1/auth/oauth-url/:channel', async (c) => {
       return c.json(createErrorResponse(StandardErrorCodes.BAD_REQUEST, `Channel ${channel} does not support OAuth URL.`), 400);
     }
 
-    const authUrl = connector.buildAuthorizationUrl(decrypted.credentials, state);
+    const authUrl = await connector.buildAuthorizationUrl(decrypted.credentials, state);
     return c.json(createSuccessResponse({ channel, shopId, authUrl, state }));
   } catch (err: any) {
     if (isForbiddenError(err)) {
@@ -444,11 +484,16 @@ app.get('/channels/:channel/callback', async (c) => {
     return c.html(`
       <!DOCTYPE html>
       <html>
-      <head><meta charset="utf-8"><title>Ủy Quyền Gian Hàng</title></head>
-      <body style="font-family:sans-serif; text-align:center; padding:50px;">
-        <h2 style="color:#ef4444;">⚠️ Không tìm thấy mã xác thực (code) hoặc Shop ID từ sàn</h2>
-        <p>Vui lòng đóng cửa sổ này và quay lại OmiHub Dashboard để thử lại.</p>
-        <a href="https://shophuyvan-analytics.nghiemchihuy.workers.dev/dashboard.html#shops" style="display:inline-block; margin-top:20px; padding:10px 24px; background:#ea580c; color:#fff; text-decoration:none; border-radius:6px; font-weight:bold;">Về OmiHub Dashboard</a>
+      <head><meta charset="utf-8"><title>Ủy Quyền Gian Hàng - Thiếu Mã</title></head>
+      <body style="font-family:sans-serif; text-align:center; padding:50px; background:#f8fafc; color:#1e293b;">
+        <div style="max-width:500px; margin:0 auto; background:#fff; padding:30px; border-radius:12px; box-shadow:0 4px 6px -1px rgba(0,0,0,0.1); border:1px solid #e2e8f0;">
+          <h2 style="color:#ef4444; margin-top:0;">⚠️ Thiếu Mã Xác Thực</h2>
+          <p style="color:#64748b; font-size:14px;">Không tìm thấy mã xác thực (code) hoặc Shop ID từ sàn <b>${escapeHtml(channel)}</b>.</p>
+          <div style="background:#fef2f2; border:1px solid #fee2e2; border-radius:6px; padding:10px; margin:15px 0; font-family:monospace; font-size:12px; color:#991b1b;">
+            Mã lỗi: MISSING_CODE_OR_SHOP_ID
+          </div>
+          <a href="https://shophuyvan-analytics.nghiemchihuy.workers.dev/dashboard.html#shops" style="display:inline-block; margin-top:15px; padding:10px 24px; background:#ea580c; color:#fff; text-decoration:none; border-radius:6px; font-weight:bold;">Về OmiHub Dashboard</a>
+        </div>
       </body>
       </html>
     `, 400);
@@ -463,8 +508,43 @@ app.get('/channels/:channel/callback', async (c) => {
       code,
     });
   } catch (err: any) {
-    // Do not claim a successful OAuth authorization unless tokens were actually saved.
-    return c.html('<h2>Không thể hoàn tất kết nối gian hàng. Vui lòng kiểm tra cấu hình và thử lại.</h2>', 502);
+    const rawMsg = String(err?.message || 'UNKNOWN_ERROR');
+    let reasonCode = 'TOKEN_EXCHANGE_FAILED';
+    if (rawMsg.includes('SHOP_NOT_FOUND')) reasonCode = 'SHOP_NOT_FOUND';
+    else if (rawMsg.includes('APP_CREDENTIAL_MISSING')) reasonCode = 'APP_CREDENTIAL_MISSING';
+    else if (rawMsg.includes('DECRYPT_FAILED') || rawMsg.includes('DECRYPTION_FAILED')) reasonCode = 'DECRYPT_FAILED';
+    else if (rawMsg.includes('PERSIST_ZERO_ROWS')) reasonCode = 'PERSIST_ZERO_ROWS';
+    else if (rawMsg.includes('OAUTH_EXCHANGE_UNSUPPORTED')) reasonCode = 'OAUTH_EXCHANGE_UNSUPPORTED';
+    else if (rawMsg.includes('invalid_grant') || rawMsg.includes('error_auth') || rawMsg.includes('400') || rawMsg.includes('403')) reasonCode = 'TOKEN_EXCHANGE_REJECTED';
+
+    // Structured logging WITHOUT secrets or code
+    console.error(JSON.stringify({
+      event: 'oauth_callback_failed',
+      channel,
+      shopId,
+      reasonCode,
+      errorDetail: rawMsg.slice(0, 100),
+      timestamp: new Date().toISOString()
+    }));
+
+    return c.html(`
+      <!DOCTYPE html>
+      <html>
+      <head><meta charset="utf-8"><title>Ủy Quyền Gian Hàng - Thất Bại</title></head>
+      <body style="font-family:sans-serif; text-align:center; padding:50px; background:#f8fafc; color:#1e293b;">
+        <div style="max-width:500px; margin:0 auto; background:#fff; padding:30px; border-radius:12px; box-shadow:0 4px 6px -1px rgba(0,0,0,0.1); border:1px solid #e2e8f0;">
+          <h2 style="color:#ef4444; margin-top:0;">⚠️ Kết Nối Gian Hàng Thất Bại</h2>
+          <p style="color:#64748b; font-size:14px;">Không thể hoàn tất ủy quyền OAuth cho gian hàng <b>${escapeHtml(shopId)}</b> trên kênh <b>${escapeHtml(channel)}</b>.</p>
+          <div style="background:#fef2f2; border:1px solid #fee2e2; border-radius:6px; padding:10px; margin:15px 0; font-family:monospace; font-size:12px; color:#991b1b; text-align:left;">
+            <div><b>Mã nguyên nhân:</b> ${reasonCode}</div>
+            <div style="margin-top:4px; font-size:11px; color:#7f1d1d;">${escapeHtml(rawMsg.slice(0, 120))}</div>
+          </div>
+          <p style="color:#94a3b8; font-size:12px;">Gợi ý: Kiểm tra Partner ID, Partner Key trong Cấu Hình Gian Hàng và thử tạo liên kết ủy quyền mới.</p>
+          <a href="https://shophuyvan-analytics.nghiemchihuy.workers.dev/dashboard.html#shops" style="display:inline-block; margin-top:15px; padding:10px 24px; background:#ea580c; color:#fff; text-decoration:none; border-radius:6px; font-weight:bold;">Quay Lại Cấu Hình Gian Hàng</a>
+        </div>
+      </body>
+      </html>
+    `, 502);
   }
 
   // Redirect to Dashboard with success indicator

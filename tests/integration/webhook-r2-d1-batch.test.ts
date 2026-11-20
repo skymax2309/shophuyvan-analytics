@@ -227,7 +227,7 @@ describe('Phase 2 Integration: Webhook Ingestion, R2 Offloading & D1 Batch', () 
     for (const shop of maskedList) {
       assert.equal((shop as any).partner_key, undefined);
       assert.equal((shop as any).chat_app_secret, undefined);
-      assert.ok(shop.partner_key_masked.includes('...****') || shop.partner_key_masked === '****');
+      assert.ok(shop.partner_key_masked === '••••••••' || shop.partner_key_masked.includes('...****') || shop.partner_key_masked === '****');
       assert.equal(shop.has_access_token, true);
     }
   });

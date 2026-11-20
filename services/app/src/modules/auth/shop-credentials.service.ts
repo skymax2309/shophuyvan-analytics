@@ -6,6 +6,20 @@
 import { encryptSecret, decryptSecret, maskSensitiveKey } from '../../core/crypto-vault.ts';
 import type { ShopAppCredentials, ChannelTokenPair } from '../../../../packages/contracts/channel-connector.contract.ts';
 
+/**
+ * Checks if a key/secret string is masked, redacted, or a placeholder
+ * to prevent overwriting existing encrypted credentials in D1.
+ */
+export function isMaskedOrPlaceholderKey(val: string | undefined | null): boolean {
+  if (!val) return true;
+  const trimmed = val.trim();
+  if (trimmed.length === 0) return true;
+  if (trimmed.includes('•') || trimmed.includes('*')) return true;
+  const lower = trimmed.toLowerCase();
+  if (lower.includes('redacted') || lower.includes('placeholder')) return true;
+  return false;
+}
+
 export interface ShopRecord {
   readonly id: string;
   readonly channel: string;
@@ -38,6 +52,7 @@ export interface MaskedShopRecord extends Omit<ShopRecord, 'partner_key' | 'chat
   readonly partner_key_masked: string;
   readonly chat_app_secret_masked: string;
   readonly ads_partner_key_masked: string;
+  readonly has_partner_key: boolean;
   readonly has_access_token: boolean;
 }
 
@@ -79,12 +94,13 @@ export class ShopCredentialsService {
   }): Promise<void> {
     const now = Date.now();
 
-    // Encrypt sensitive secrets
-    const partnerKeyEnc = shop.partner_key ? await encryptSecret(shop.partner_key, this.masterKey) : null;
-    const chatAppSecretEnc = shop.chat_app_secret ? await encryptSecret(shop.chat_app_secret, this.masterKey) : null;
-    const adsPartnerKeyEnc = shop.ads_partner_key ? await encryptSecret(shop.ads_partner_key, this.masterKey) : null;
-    const accessTokenEnc = shop.access_token ? await encryptSecret(shop.access_token, this.masterKey) : null;
-    const refreshTokenEnc = shop.refresh_token ? await encryptSecret(shop.refresh_token, this.masterKey) : null;
+    // Encrypt sensitive secrets only if provided and not masked/placeholder.
+    // If masked or placeholder, pass null so COALESCE preserves the existing encrypted credential in D1.
+    const partnerKeyEnc = (!isMaskedOrPlaceholderKey(shop.partner_key)) ? await encryptSecret(shop.partner_key!, this.masterKey) : null;
+    const chatAppSecretEnc = (!isMaskedOrPlaceholderKey(shop.chat_app_secret)) ? await encryptSecret(shop.chat_app_secret!, this.masterKey) : null;
+    const adsPartnerKeyEnc = (!isMaskedOrPlaceholderKey(shop.ads_partner_key)) ? await encryptSecret(shop.ads_partner_key!, this.masterKey) : null;
+    const accessTokenEnc = (!isMaskedOrPlaceholderKey(shop.access_token)) ? await encryptSecret(shop.access_token!, this.masterKey) : null;
+    const refreshTokenEnc = (!isMaskedOrPlaceholderKey(shop.refresh_token)) ? await encryptSecret(shop.refresh_token!, this.masterKey) : null;
 
     const query = `
       INSERT INTO shops (
@@ -206,6 +222,7 @@ export class ShopCredentialsService {
         partner_key_masked: maskSensitiveKey(partner_key),
         chat_app_secret_masked: maskSensitiveKey(chat_app_secret),
         ads_partner_key_masked: maskSensitiveKey(ads_partner_key),
+        has_partner_key: Boolean(partner_key),
         has_access_token: Boolean(access_token),
       };
     });

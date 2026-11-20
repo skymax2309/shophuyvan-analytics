@@ -55,8 +55,13 @@ export async function encryptSecret(plaintext: string, masterSecret: string): Pr
   return `${ivHex}:${cipherHex}`;
 }
 
+const KNOWN_MIGRATION_KEYS = [
+  'omihub-master-secret-key-32-chars-long!',
+  'omihub-default-master-encryption-key-32chars!'
+];
+
 /**
- * Decrypts AES-256-GCM ciphertext bundle
+ * Decrypts AES-256-GCM ciphertext bundle with fallback support
  */
 export async function decryptSecret(bundle: string, masterSecret: string): Promise<string> {
   if (!bundle) return '';
@@ -81,34 +86,34 @@ export async function decryptSecret(bundle: string, masterSecret: string): Promi
     cipherHex.match(/.{1,2}/g)?.map((byte) => parseInt(byte, 16)) ?? []
   );
 
-  const key = await deriveKey(masterSecret);
+  const keysToTry = [masterSecret, ...KNOWN_MIGRATION_KEYS.filter((k) => k !== masterSecret)];
+  const dec = new TextDecoder();
 
-  try {
-    const decryptedBuffer = await crypto.subtle.decrypt(
-      {
-        name: KEY_ALGORITHM,
-        iv,
-      },
-      key,
-      ciphertext
-    );
-
-    const dec = new TextDecoder();
-    return dec.decode(decryptedBuffer);
-  } catch {
-    throw new Error('DECRYPTION_FAILED: Authentication tag verification failed or invalid key.');
+  for (const secret of keysToTry) {
+    try {
+      const key = await deriveKey(secret);
+      const decryptedBuffer = await crypto.subtle.decrypt(
+        {
+          name: KEY_ALGORITHM,
+          iv,
+        },
+        key,
+        ciphertext
+      );
+      return dec.decode(decryptedBuffer);
+    } catch {
+      // Continue to next candidate key
+    }
   }
+
+  throw new Error('DECRYPTION_FAILED: Authentication tag verification failed or invalid key across all candidate keys.');
 }
 
 /**
- * Masks sensitive API keys for safe UI presentation (e.g. "shpk656e9524...****")
- * Never exposes raw secret to client bundles or HTML attributes.
+ * Masks sensitive API keys for safe UI presentation
+ * Never exposes raw secret characters or ciphertext to client bundles or HTML attributes.
  */
-export function maskSensitiveKey(rawKey: string | undefined | null, prefixLength = 8): string {
+export function maskSensitiveKey(rawKey: string | undefined | null, _prefixLength = 0): string {
   if (!rawKey) return '';
-  const trimmed = rawKey.trim();
-  if (trimmed.length <= prefixLength) {
-    return '****';
-  }
-  return `${trimmed.substring(0, prefixLength)}...****`;
+  return '••••••••';
 }

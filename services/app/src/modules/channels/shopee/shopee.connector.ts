@@ -114,15 +114,18 @@ export class ShopeeConnector implements IChannelConnector {
     };
   }
 
-  buildAuthorizationUrl(config: ShopAppCredentials, state: string): string {
+  async buildAuthorizationUrl(config: ShopAppCredentials, state: string): Promise<string> {
     const partnerId = (config.partnerId ?? '2032909').trim();
+    const partnerKey = (config.partnerKey ?? '').trim();
     const redirectUrl = (config.redirectUrl ?? 'https://huyvan-worker-api.nghiemchihuy.workers.dev/channels/shopee/callback').trim();
-    return (
-      `https://partner.shopeemobile.com/api/v2/shop/auth_partner` +
-      `?partner_id=${encodeURIComponent(partnerId)}` +
-      `&redirect=${encodeURIComponent(redirectUrl)}` +
-      `&state=${encodeURIComponent(state)}`
-    );
+    const path = '/api/v2/shop/auth_partner';
+    const timestamp = Math.floor(Date.now() / 1000);
+    const sign = partnerKey ? await signShopeePublicApi({ partnerId, partnerKey, path, timestamp }) : '';
+    let url = `https://partner.shopeemobile.com${path}?partner_id=${encodeURIComponent(partnerId)}&timestamp=${timestamp}&sign=${sign}&redirect=${encodeURIComponent(redirectUrl)}`;
+    if (state) {
+      url += `&state=${encodeURIComponent(state)}`;
+    }
+    return url;
   }
 
   async exchangeCodeForToken(config: ShopAppCredentials, code: string): Promise<ChannelTokenPair> {

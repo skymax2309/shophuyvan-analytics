@@ -182,7 +182,7 @@ describe('Phase 7 Full-Stack E2E: Hono Worker API Runtime', () => {
     assert.equal(json.data.length, 1);
     // Verify raw key is NOT present
     assert.equal(json.data[0].partner_key, undefined);
-    assert.ok(json.data[0].partner_key_masked.includes('...****') || json.data[0].partner_key_masked === '****');
+    assert.ok(json.data[0].partner_key_masked === '••••••••' || json.data[0].partner_key_masked.includes('...****') || json.data[0].partner_key_masked === '****');
   });
 
   it('5. POST /api/webhooks/shopee should stream raw payload to R2 and batch write to D1', async () => {

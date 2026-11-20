@@ -245,7 +245,7 @@ export interface IChannelConnector {
   readonly manifest: ChannelManifest;
 
   // Group 1: Per-Shop OAuth & Token Management
-  buildAuthorizationUrl?(config: ShopAppCredentials, state: string): string;
+  buildAuthorizationUrl?(config: ShopAppCredentials, state: string): string | Promise<string>;
   exchangeCodeForToken?(config: ShopAppCredentials, code: string): Promise<ChannelTokenPair>;
   refreshAccessToken?(config: ShopAppCredentials, refreshToken: string): Promise<ChannelTokenPair>;
 

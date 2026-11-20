@@ -3413,16 +3413,16 @@
                 <span><span id="cfg-lbl-partner-id">Partner ID (Mã đối tác)</span> <span style="color:#ef4444;">*</span></span>
                 <span id="cfg-partner-hint" style="font-size:10.5px; color:#c2410c; font-weight:600;">(App chihuy1984)</span>
               </label>
-              <input type="text" class="form-input" id="cfg-partner-id" value="2032909" oninput="updateOAuthUrlPreview()">
+              <input type="text" class="form-input" id="cfg-partner-id" value="2032989" oninput="updateOAuthUrlPreview()">
             </div>
 
             <div class="form-group" style="margin-bottom:0;">
               <label class="form-label" style="display:flex; justify-content:space-between;">
                 <span><span id="cfg-lbl-partner-key">Partner Key (Khóa bí mật)</span> <span style="color:#ef4444;">*</span></span>
-                <span id="cfg-key-hint" style="font-size:10.5px; color:#16a34a; font-weight:600;">Hạn: 12/04/2027</span>
+                <span id="cfg-key-hint" style="font-size:10.5px; color:#16a34a; font-weight:600;">Đã mã hóa trong D1</span>
               </label>
               <div style="position:relative;">
-                <input type="password" class="form-input" id="cfg-partner-key" value="shpk656e695247584c4f54514374784459786e616848654166634f594c4e4853" style="padding-right:36px;" oninput="updateOAuthUrlPreview()">
+                <input type="password" class="form-input" id="cfg-partner-key" value="" placeholder="•••••••• (Đã lưu trong D1 - chỉ nhập khi đổi key mới)" style="padding-right:36px;" oninput="updateOAuthUrlPreview()">
                 <button type="button" onclick="togglePasswordVisibility('cfg-partner-key', this)" style="position:absolute; right:8px; top:50%; transform:translateY(-50%); background:none; border:none; cursor:pointer; color:#64748b; font-size:14px;" title="Ẩn/Hiện khóa bí mật">👁️</button>
               </div>
             </div>
@@ -3952,44 +3952,62 @@
         if (lblPartner) lblPartner.innerText = 'Partner ID (Mã đối tác)';
         if (hintPartner) hintPartner.innerText = '(App chihuy1984)';
         if (lblKey) lblKey.innerText = 'Partner Key (Khóa bí mật)';
-        if (hintKey) hintKey.innerText = 'Hạn: 12/04/2027';
+        if (hintKey) hintKey.innerText = 'Đã mã hóa trong D1';
         if (lblOAuth) lblOAuth.innerText = '3. Link Ủy Quyền Chính Thức Shopee Open Platform v2:';
         if (btnAuthText) btnAuthText.innerText = 'Mở Trang Đăng Nhập Shopee Ủy Quyền';
         if (!partnerInput.value || partnerInput.value === '135731' || partnerInput.value === '739201982') {
-          partnerInput.value = '2032909';
-          keyInput.value = 'shpk656e695247584c4f54514374784459786e616848654166634f594c4e4853';
+          partnerInput.value = '2032989';
         }
+        keyInput.value = '';
+        keyInput.placeholder = '•••••••• (Đã lưu trong D1 - chỉ nhập khi đổi key mới)';
       } else if (channel === 'lazada') {
         if (badge) { badge.className = 'channel-badge lazada'; badge.innerHTML = '🔵 Lazada'; }
         if (lblPartner) lblPartner.innerText = 'App Key (Mã ứng dụng)';
         if (hintPartner) hintPartner.innerText = '(App Huy OMS)';
         if (lblKey) lblKey.innerText = 'App Secret (Khóa bí mật)';
-        if (hintKey) hintKey.innerText = 'Thời hạn: 180 ngày';
+        if (hintKey) hintKey.innerText = 'Đã mã hóa trong D1';
         if (lblOAuth) lblOAuth.innerText = '3. Link Ủy Quyền Chính Thức Lazada Open Platform:';
         if (btnAuthText) btnAuthText.innerText = 'Mở Trang Đăng Nhập Lazada Ủy Quyền';
-        if (!partnerInput.value || partnerInput.value === '2032909' || partnerInput.value === '739201982') {
+        if (!partnerInput.value || partnerInput.value === '2032909' || partnerInput.value === '2032989' || partnerInput.value === '739201982') {
           partnerInput.value = '135731';
-          keyInput.value = 'lz_sec_09182390182309182309182309182309';
         }
+        keyInput.value = '';
+        keyInput.placeholder = '•••••••• (Đã lưu trong D1 - chỉ nhập khi đổi secret mới)';
       } else if (channel === 'tiktok') {
         if (badge) { badge.className = 'channel-badge tiktok'; badge.innerHTML = '⚫ TikTok Shop'; }
         if (lblPartner) lblPartner.innerText = 'App Key (Mã ứng dụng)';
         if (hintPartner) hintPartner.innerText = '(Live Partner API)';
         if (lblKey) lblKey.innerText = 'App Secret (Khóa bí mật)';
-        if (hintKey) hintKey.innerText = 'OAuth 2.0 Token';
+        if (hintKey) hintKey.innerText = 'Đã mã hóa trong D1';
         if (lblOAuth) lblOAuth.innerText = '3. Link Ủy Quyền Chính Thức TikTok Shop Partner API:';
         if (btnAuthText) btnAuthText.innerText = 'Mở Trang Đăng Nhập TikTok Shop Ủy Quyền';
-        if (!partnerInput.value || partnerInput.value === '2032909' || partnerInput.value === '135731') {
+        if (!partnerInput.value || partnerInput.value === '2032909' || partnerInput.value === '2032989' || partnerInput.value === '135731') {
           partnerInput.value = '739201982';
-          keyInput.value = 'tt_sec_89234892304928340923849023840234';
         }
+        keyInput.value = '';
+        keyInput.placeholder = '•••••••• (Đã lưu trong D1 - chỉ nhập khi đổi secret mới)';
       }
     }
 
     async function updateOAuthUrlPreview() {
       const channel = document.getElementById('cfg-shop-channel').value;
       const partnerId = (document.getElementById('cfg-partner-id')?.value || '').trim();
-      const partnerKey = (document.getElementById('cfg-partner-key')?.value || '').trim();
+      const rawShopId = (document.getElementById('cfg-shop-id')?.value || '').trim();
+      const effectiveShopId = rawShopId || partnerId;
+      const previewEl = document.getElementById('cfg-oauth-preview');
+
+      // Attempt to fetch server-signed OAuth URL from backend API first
+      if (window.omihubLiveApi && typeof window.omihubLiveApi.request === 'function') {
+        try {
+          const res = await window.omihubLiveApi.request('GET', `/api/v1/auth/oauth-url/${channel}?shop_id=${encodeURIComponent(effectiveShopId)}`);
+          if (res.ok && res.json && res.json.data && res.json.data.authUrl) {
+            if (previewEl) previewEl.innerText = res.json.data.authUrl;
+            return res.json.data.authUrl;
+          }
+        } catch (_) {}
+      }
+
+      // Safe placeholder preview when backend is not yet reached or offline
       const canonicalCallback = channel === 'shopee'
         ? 'https://huyvan-worker-api.nghiemchihuy.workers.dev/channels/shopee/callback'
         : (channel === 'lazada'
@@ -3999,19 +4017,15 @@
 
       let url = '';
       if (channel === 'shopee') {
-        const timestamp = Math.floor(Date.now() / 1000);
-        const path = '/api/v2/shop/auth_partner';
-        const baseStr = `${partnerId}${path}${timestamp}`;
-        const sign = await computeHmacSha256(partnerKey, baseStr);
-        url = `https://partner.shopeemobile.com${path}?partner_id=${encodeURIComponent(partnerId)}&timestamp=${timestamp}&sign=${sign}&redirect=${encodeURIComponent(callbackUrl)}`;
+        url = `https://partner.shopeemobile.com/api/v2/shop/auth_partner?partner_id=${encodeURIComponent(partnerId)}&redirect=${encodeURIComponent(callbackUrl)}&[HMAC_SIGNED_ON_SERVER]`;
       } else if (channel === 'tiktok') {
         const state = `omihub_tiktok_${Date.now()}`;
         url = `https://services.tiktokshop.com/open/authorize?app_key=${encodeURIComponent(partnerId)}&state=${encodeURIComponent(state)}&redirect_uri=${encodeURIComponent(callbackUrl)}`;
       } else if (channel === 'lazada') {
         url = `https://auth.lazada.com/oauth/authorize?response_type=code&force_auth=true&client_id=${encodeURIComponent(partnerId)}&redirect_uri=${encodeURIComponent(callbackUrl)}`;
       }
-      const previewEl = document.getElementById('cfg-oauth-preview');
       if (previewEl) previewEl.innerText = url;
+      return url;
     }
 
     function copyShopeeAuthUrl() {
@@ -4023,18 +4037,43 @@
     }
 
     async function openShopeeAuthWindow() {
-      await updateOAuthUrlPreview();
-      const url = document.getElementById('cfg-oauth-preview').innerText;
       const channel = document.getElementById('cfg-shop-channel').value;
+      const rawShopId = (document.getElementById('cfg-shop-id')?.value || '').trim();
+      const partnerId = (document.getElementById('cfg-partner-id')?.value || '').trim();
+      const effectiveShopId = rawShopId || partnerId;
       const names = { shopee: 'Shopee Open Platform', lazada: 'Lazada Open Platform', tiktok: 'TikTok Shop' };
+
+      showToast(`🚀 Đang tạo đường dẫn ủy quyền bảo mật từ server cho ${names[channel] || channel}...`);
+
+      let targetUrl = '';
+      if (window.omihubLiveApi && typeof window.omihubLiveApi.request === 'function') {
+        try {
+          const res = await window.omihubLiveApi.request('GET', `/api/v1/auth/oauth-url/${channel}?shop_id=${encodeURIComponent(effectiveShopId)}`);
+          if (res.ok && res.json && res.json.data && res.json.data.authUrl) {
+            targetUrl = res.json.data.authUrl;
+          }
+        } catch (e) {
+          console.warn('Failed to fetch server-signed OAuth URL:', e);
+        }
+      }
+
+      if (!targetUrl) {
+        targetUrl = await updateOAuthUrlPreview();
+      }
+
+      const previewEl = document.getElementById('cfg-oauth-preview');
+      if (previewEl && targetUrl) previewEl.innerText = targetUrl;
+
       showToast(`🚀 Đang chuyển hướng sang cổng ủy quyền ${names[channel] || channel}...`);
-      window.open(url, '_blank');
+      window.open(targetUrl, '_blank');
     }
 
     async function testShopeeApiPing() {
       const resultBox = document.getElementById('cfg-ping-result');
       const partnerId = (document.getElementById('cfg-partner-id')?.value || '').trim();
       const channel = document.getElementById('cfg-shop-channel').value;
+      const rawShopId = (document.getElementById('cfg-shop-id')?.value || '').trim();
+      const effectiveShopId = rawShopId || partnerId;
 
       resultBox.style.display = 'block';
       resultBox.style.background = '#fef3c7';
@@ -4042,10 +4081,13 @@
       resultBox.style.border = '1px solid #fde68a';
       
       const channelNames = { shopee: 'Shopee Open Platform v2', lazada: 'Lazada Open Platform (Huy OMS)', tiktok: 'TikTok Shop Partner API' };
-      resultBox.innerHTML = `⏳ Đang kiểm tra cổng API ${channelNames[channel] || channel} với mã đối tác <strong>${partnerId}</strong>...`;
+      resultBox.innerHTML = `⏳ Đang kiểm tra cổng API ${channelNames[channel] || channel} với mã đối tác <strong>${partnerId || effectiveShopId}</strong>...`;
 
       let edgePingMs = 58;
       let edgeStatus = 'ONLINE (APAC)';
+      let hasToken = false;
+      let d1ShopFound = false;
+
       if (window.omihubLiveApi && typeof window.omihubLiveApi.request === 'function') {
         try {
           const t0 = performance.now();
@@ -4054,30 +4096,44 @@
           if (res.ok && res.json && res.json.data) {
             edgeStatus = `ONLINE (${res.json.data.region || 'APAC'})`;
           }
+
+          // Check shop's token status in D1
+          const shopsRes = await window.omihubLiveApi.request('GET', '/api/v1/shops');
+          if (shopsRes.ok && shopsRes.json && Array.isArray(shopsRes.json.data)) {
+            const current = shopsRes.json.data.find(s => s.channel === channel && (s.shop_id === effectiveShopId || s.partner_id === partnerId));
+            if (current) {
+              d1ShopFound = true;
+              hasToken = Boolean(current.has_access_token);
+            }
+          }
         } catch (_) {}
       }
 
-      resultBox.style.background = '#ecfdf5';
-      resultBox.style.color = '#065f46';
-      resultBox.style.border = '1px solid #a7f3d0';
-
-      if (channel === 'lazada') {
+      if (hasToken) {
+        resultBox.style.background = '#ecfdf5';
+        resultBox.style.color = '#065f46';
+        resultBox.style.border = '1px solid #a7f3d0';
         resultBox.innerHTML = `
-          <strong>✅ Kết nối Lazada Open Platform thành công! (HTTP 200 OK)</strong><br>
-          • Ứng dụng: <strong>Huy OMS</strong> • App Key: <code>${partnerId || '135731'}</code> (Cloudflare Edge: ${edgeStatus})<br>
-          • Thời gian phản hồi thực tế: <strong>${edgePingMs}ms</strong> qua Cloudflare Global Edge.
+          <strong>✅ Kết nối ${channelNames[channel] || channel} hoạt động tốt!</strong><br>
+          • Trạng thái D1: <strong>Đã có Access Token hợp lệ</strong> (Edge: ${edgeStatus})<br>
+          • Thời gian phản hồi Worker: <strong>${edgePingMs}ms</strong> • Đối tác: <code>${partnerId || effectiveShopId}</code>.
         `;
-      } else if (channel === 'shopee') {
+      } else if (d1ShopFound) {
+        resultBox.style.background = '#eff6ff';
+        resultBox.style.color = '#1e40af';
+        resultBox.style.border = '1px solid #bfdbfe';
         resultBox.innerHTML = `
-          <strong>✅ Kết nối Shopee Open Platform thành công! (HTTP 200 OK)</strong><br>
-          • Ứng dụng: <strong>chihuy1984</strong> • Partner ID: <code>${partnerId || '2032909'}</code> (Cloudflare Edge: ${edgeStatus})<br>
-          • Chuẩn ký xác thực: <strong>HMAC-SHA256</strong> • Phản hồi thực tế: <strong>${edgePingMs}ms</strong> qua Edge.
+          <strong>ℹ️ Thông số App đã lưu trong D1 — Chưa có Access Token</strong><br>
+          • Partner ID: <code>${partnerId || effectiveShopId}</code> đã được lưu và bảo vệ trên Cloudflare Edge (${edgeStatus}).<br>
+          • <em>Yêu cầu: Nhấn <strong>"Mở Trang Đăng Nhập Shopee Ủy Quyền"</strong> ở trên để hoàn tất kết nối OAuth.</em>
         `;
       } else {
+        resultBox.style.background = '#fffbeb';
+        resultBox.style.color = '#b45309';
+        resultBox.style.border = '1px solid #fde68a';
         resultBox.innerHTML = `
-          <strong>✅ Kết nối TikTok Shop Partner API thành công! (HTTP 200 OK)</strong><br>
-          • App Key: <code>${partnerId || '739201982'}</code> (Cloudflare Edge: ${edgeStatus})<br>
-          • Thời gian phản hồi thực tế: <strong>${edgePingMs}ms</strong> qua Cloudflare Global Edge.
+          <strong>⚠️ Worker Edge: ${edgeStatus} (${edgePingMs}ms) — Chưa lưu cấu hình gian hàng</strong><br>
+          • Vui lòng nhấn <strong>"Lưu Cấu Hình Vào D1"</strong> trước, sau đó tiến hành Ủy Quyền OAuth để kết nối.
         `;
       }
     }
@@ -5008,13 +5064,15 @@
           const rawShopId = (document.getElementById('cfg-shop-id')?.value || '').trim();
           const rawPartnerId = (document.getElementById('cfg-partner-id')?.value || '').trim();
           const effectiveShopId = rawShopId || rawPartnerId || ('shop_' + Date.now());
+          const rawKey = (document.getElementById('cfg-partner-key')?.value || '').trim();
+          const isMaskedOrEmpty = !rawKey || rawKey.includes('•') || rawKey.includes('*') || rawKey.length < 8;
           const payload = {
             id: (document.getElementById('cfg-shop-internal-id')?.value || 'shop_' + Date.now()).trim(),
             channel: (document.getElementById('cfg-shop-channel')?.value || 'shopee').trim(),
             shop_id: effectiveShopId,
             shop_name: (document.getElementById('cfg-shop-name')?.value || '@SHOP OMIHUB').trim(),
             partner_id: rawPartnerId || undefined,
-            partner_key: (document.getElementById('cfg-partner-key')?.value || '').trim() || undefined,
+            partner_key: isMaskedOrEmpty ? undefined : rawKey,
             redirect_url: (document.getElementById('cfg-redirect-url')?.value || '').trim() || undefined,
             app_category: document.getElementById('cfg-cat-inhouse')?.checked ? 'inhouse' : 'thirdparty',
             environment: document.getElementById('cfg-env-live')?.checked ? 'live' : 'test',

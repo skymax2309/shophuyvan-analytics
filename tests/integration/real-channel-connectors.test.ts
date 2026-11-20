@@ -145,7 +145,7 @@ describe('Step 2 Integration: Real HTTP Channel Connectors & Single-Flight Token
     };
 
     // 1. OAuth Authorization URL
-    const authUrl = connector.buildAuthorizationUrl(creds, 'csrf_state_123');
+    const authUrl = await connector.buildAuthorizationUrl(creds, 'csrf_state_123');
     assert.ok(authUrl.startsWith('https://partner.shopeemobile.com/api/v2/shop/auth_partner?') || authUrl.startsWith('https://open.shopee.com/auth?'));
     assert.ok(authUrl.includes('partner_id=2032909'));
     assert.ok(authUrl.includes('state=csrf_state_123'));

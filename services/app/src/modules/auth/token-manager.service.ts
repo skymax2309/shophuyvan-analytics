@@ -67,7 +67,7 @@ export class TokenManagerService {
           AND shop_id = ?
           AND (token_expire_at IS NULL OR token_expire_at = ?);
       `;
-      await db
+      const res = await db
         .prepare(sql)
         .bind(
           accessTokenEnc,
@@ -79,10 +79,16 @@ export class TokenManagerService {
           params.expectedPreviousExpireAt
         )
         .run();
+      const changes = res?.meta?.changes;
+      if (changes !== undefined && changes < 1) {
+        throw new Error(
+          `PERSIST_ZERO_ROWS: Failed to update tokens for shop ${params.channel}:${params.shopId} (optimistic lock mismatch or shop missing). Changes: ${changes}`
+        );
+      }
       return;
     }
 
-    await db
+    const res = await db
       .prepare(
         `
         UPDATE shops
@@ -103,6 +109,12 @@ export class TokenManagerService {
         params.shopId
       )
       .run();
+    const changes = res?.meta?.changes;
+    if (changes !== undefined && changes < 1) {
+      throw new Error(
+        `PERSIST_ZERO_ROWS: Failed to update tokens for shop ${params.channel}:${params.shopId}. Changes: ${changes}`
+      );
+    }
   }
 
   /**
@@ -120,6 +132,10 @@ export class TokenManagerService {
     const decrypted = await this.credentialsService.getDecryptedShop(db, params.channel, params.shopId);
     if (!decrypted) {
       throw new Error(`SHOP_NOT_FOUND: Cannot complete OAuth for unregistered shop ${params.channel}:${params.shopId}`);
+    }
+
+    if (!decrypted.credentials.partnerKey || !decrypted.credentials.partnerId) {
+      throw new Error(`APP_CREDENTIAL_MISSING: Shop ${params.channel}:${params.shopId} lacks partnerKey or partnerId in D1.`);
     }
 
     const connector = registry.resolve(params.channel);
