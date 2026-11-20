@@ -4130,8 +4130,8 @@
         resultBox.style.color = '#065f46';
         resultBox.style.border = '1px solid #a7f3d0';
         resultBox.innerHTML = `
-          <strong>ℹ️ D1 đã lưu Access Token cho gian hàng <code>${rawShopId}</code></strong><br>
-          • Trạng thái D1: <strong>Token còn hiệu lực trong DB (Chưa kiểm tra trực tiếp với Shopee)</strong> (Edge: ${edgeStatus})<br>
+          <strong>ℹ️ D1 token chưa hết hạn — chưa xác minh kết nối trực tiếp với Shopee</strong><br>
+          • Trạng thái: <strong>D1 token chưa hết hạn — chưa xác minh kết nối trực tiếp với Shopee (cần gọi API có ký số của Shopee)</strong> (Edge: ${edgeStatus})<br>
           • Thời gian phản hồi Worker: <strong>${edgePingMs}ms</strong> • Đối tác App: <code>${partnerId || 'N/A'}</code>.
         `;
       } else if (hasToken && tokenExpired) {

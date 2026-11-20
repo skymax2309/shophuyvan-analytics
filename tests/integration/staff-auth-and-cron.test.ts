@@ -62,16 +62,21 @@ describe('Step 3 Integration: Internal Staff RBAC & 10-Minute Scheduled Cron Rec
           const channel = args[4];
           const shopId = args[5];
           const existing = shopsTable.get(`${channel}:${shopId}`);
+          let changes = 0;
           if (existing) {
             existing.access_token = args[0];
             existing.refresh_token = args[1];
             existing.token_expire_at = args[2];
+            existing.auth_status = 'ACTIVE';
             existing.updated_at = args[3];
+            changes = 1;
           }
+          return { meta: { changes }, success: true };
         } else if (sql.includes('INSERT INTO audit_logs')) {
           auditLogs.push({ sql, args });
+          return { meta: { changes: 1 }, success: true };
         }
-        return {};
+        return { meta: { changes: 1 }, success: true };
       },
       async first() {
         if (sql.includes("SELECT id FROM users WHERE role = 'ADMIN'")) {

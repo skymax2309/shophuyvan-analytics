@@ -10,8 +10,8 @@ import { ShopeeConnector } from '../../services/app/src/modules/channels/shopee/
 import { ConnectorRegistry } from '../../services/app/src/core/connector-registry.ts';
 
 describe('R05 Security: Nonce Lifecycle, Replay Protection, & Exact-Shop Binding', () => {
-  const masterKey = 'omihub-default-master-encryption-key-32chars!';
-  const historicalKey = 'historical-migration-key-32-chars-long!';
+  const masterKey = 'mock-unit-test-master-key-32-chars-long-xyz!';
+  const historicalKey = 'mock-unit-test-historical-key-32-chars-long!';
   const syntheticPartnerKey = 'synthetic_partner_key_0123456789abcdef0123456789abcdef';
 
   // Helper to build in-memory SQLite DB with migrations 0001-0004

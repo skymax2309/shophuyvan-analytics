@@ -80,16 +80,25 @@ export class TokenManagerService {
         )
         .run();
       const changes = res?.meta?.changes;
-      if (changes !== undefined && changes !== 1) {
+      if (typeof changes !== 'number' || changes !== 1) {
         throw new Error(
           `PERSIST_FAILED: Expected exactly 1 row updated for shop ${params.channel}:${params.shopId} (optimistic lock mismatch or shop missing). Changes: ${changes}`
         );
       }
       const readback = await db.prepare(
-        'SELECT auth_status, access_token, token_expire_at FROM shops WHERE channel = ? AND shop_id = ? LIMIT 1'
-      ).bind(params.channel, params.shopId).first<{ auth_status: string; access_token: string | null; token_expire_at: number | null }>();
-      if (!readback || readback.auth_status !== 'ACTIVE' || !readback.access_token) {
-        throw new Error(`PERSIST_VERIFICATION_FAILED: D1 readback failed for shop ${params.channel}:${params.shopId}`);
+        'SELECT auth_status, access_token, refresh_token, token_expire_at FROM shops WHERE channel = ? AND shop_id = ? LIMIT 1'
+      ).bind(params.channel, params.shopId).first<{ auth_status: string; access_token: string | null; refresh_token: string | null; token_expire_at: number | null }>();
+      if (!readback || readback.auth_status !== 'ACTIVE') {
+        throw new Error(`PERSIST_VERIFICATION_FAILED: D1 readback failed or inactive for shop ${params.channel}:${params.shopId}`);
+      }
+      if (!readback.access_token || readback.access_token !== accessTokenEnc) {
+        throw new Error(`PERSIST_VERIFICATION_FAILED: Stored access_token does not match newly encrypted token for shop ${params.channel}:${params.shopId}`);
+      }
+      if (!readback.refresh_token || readback.refresh_token !== refreshTokenEnc) {
+        throw new Error(`PERSIST_VERIFICATION_FAILED: Stored refresh_token does not match newly encrypted token for shop ${params.channel}:${params.shopId}`);
+      }
+      if (readback.token_expire_at !== params.tokens.expireAtEpochMs) {
+        throw new Error(`PERSIST_VERIFICATION_FAILED: Stored token_expire_at does not match expected expiry for shop ${params.channel}:${params.shopId}`);
       }
       return;
     }
@@ -116,17 +125,26 @@ export class TokenManagerService {
       )
       .run();
     const changes = res?.meta?.changes;
-    if (changes !== undefined && changes !== 1) {
+    if (typeof changes !== 'number' || changes !== 1) {
       throw new Error(
         `PERSIST_FAILED: Expected exactly 1 row updated for shop ${params.channel}:${params.shopId}. Changes: ${changes}`
       );
     }
 
     const readback = await db.prepare(
-      'SELECT auth_status, access_token, token_expire_at FROM shops WHERE channel = ? AND shop_id = ? LIMIT 1'
-    ).bind(params.channel, params.shopId).first<{ auth_status: string; access_token: string | null; token_expire_at: number | null }>();
-    if (!readback || readback.auth_status !== 'ACTIVE' || !readback.access_token) {
-      throw new Error(`PERSIST_VERIFICATION_FAILED: D1 readback failed for shop ${params.channel}:${params.shopId}`);
+      'SELECT auth_status, access_token, refresh_token, token_expire_at FROM shops WHERE channel = ? AND shop_id = ? LIMIT 1'
+    ).bind(params.channel, params.shopId).first<{ auth_status: string; access_token: string | null; refresh_token: string | null; token_expire_at: number | null }>();
+    if (!readback || readback.auth_status !== 'ACTIVE') {
+      throw new Error(`PERSIST_VERIFICATION_FAILED: D1 readback failed or inactive for shop ${params.channel}:${params.shopId}`);
+    }
+    if (!readback.access_token || readback.access_token !== accessTokenEnc) {
+      throw new Error(`PERSIST_VERIFICATION_FAILED: Stored access_token does not match newly encrypted token for shop ${params.channel}:${params.shopId}`);
+    }
+    if (!readback.refresh_token || readback.refresh_token !== refreshTokenEnc) {
+      throw new Error(`PERSIST_VERIFICATION_FAILED: Stored refresh_token does not match newly encrypted token for shop ${params.channel}:${params.shopId}`);
+    }
+    if (readback.token_expire_at !== params.tokens.expireAtEpochMs) {
+      throw new Error(`PERSIST_VERIFICATION_FAILED: Stored token_expire_at does not match expected expiry for shop ${params.channel}:${params.shopId}`);
     }
   }
 

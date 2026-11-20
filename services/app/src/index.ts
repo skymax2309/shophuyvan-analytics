@@ -88,10 +88,10 @@ const cronReconciler = new CronReconcilerService(webhookService);
 
 function resolveMasterKey(env: CloudflareEnv): string {
   const key = env.OMIHUB_MASTER_ENCRYPTION_KEY;
-  if (env.ENVIRONMENT === 'production' && (!key || key.length < 32)) {
-    throw new Error('PRODUCTION_MASTER_ENCRYPTION_KEY_REQUIRED');
+  if (!key || key.length < 32) {
+    throw new Error('MASTER_ENCRYPTION_KEY_REQUIRED_MIN_32_CHARS');
   }
-  return key || 'omihub-default-master-encryption-key-32chars!';
+  return key;
 }
 
 function escapeHtml(str: string): string {
@@ -118,11 +118,11 @@ function getTokenManagerService(c: { env: CloudflareEnv }): TokenManagerService 
 }
 
 function getStaffAuthService(c: { env: CloudflareEnv }): StaffAuthService {
-  const jwtSecret = c.env.OMIHUB_JWT_SECRET;
-  if (c.env.ENVIRONMENT === 'production' && (!jwtSecret || jwtSecret.length < 32)) {
-    throw new Error('PRODUCTION_JWT_SECRET_REQUIRED');
+  const jwtSecret = c.env.OMIHUB_JWT_SECRET || c.env.OMIHUB_MASTER_ENCRYPTION_KEY;
+  if (!jwtSecret || jwtSecret.length < 32) {
+    throw new Error('JWT_OR_MASTER_SECRET_REQUIRED_MIN_32_CHARS');
   }
-  return new StaffAuthService(jwtSecret || resolveMasterKey(c.env));
+  return new StaffAuthService(jwtSecret);
 }
 
 function enforceStaffRbac(
@@ -462,7 +462,6 @@ app.get('/api/v1/auth/oauth-url/:channel', async (c) => {
     return c.json(createSuccessResponse({
       channel,
       shopId,
-      partnerId: decrypted.credentials.partnerId,
       authUrl,
       state: stateNonce,
       expiresAtEpochMs: expiresAt
@@ -496,6 +495,7 @@ app.get('/api/v1/auth/callback/:channel', async (c) => {
       channel: string;
       shop_id: string | null;
       partner_id: string;
+      redirect_url: string | null;
       status: string;
       expires_at: number;
     }>();
@@ -518,10 +518,29 @@ app.get('/api/v1/auth/callback/:channel', async (c) => {
       return c.json(createErrorResponse(StandardErrorCodes.BAD_REQUEST, 'MISSING_SHOP_ID'), 400);
     }
 
-    // Atomically consume session
+    // Verify exact app identity and shop association against current shop credentials in D1
+    const credsService = getCredentialsService(c);
+    const shopData = await credsService.getDecryptedShop(validatedEnv.DB, channel, targetShopId);
+    if (!shopData) {
+      return c.json(createErrorResponse(StandardErrorCodes.CHANNEL_AUTH_FAILED, 'SHOP_NOT_FOUND'), 400);
+    }
+    if (session.partner_id && shopData.credentials.partnerId && session.partner_id !== shopData.credentials.partnerId) {
+      return c.json(createErrorResponse(StandardErrorCodes.CHANNEL_AUTH_FAILED, 'PARTNER_ID_MISMATCH'), 400);
+    }
+    if (session.redirect_url && shopData.credentials.redirectUrl && session.redirect_url !== shopData.credentials.redirectUrl) {
+      return c.json(createErrorResponse(StandardErrorCodes.CHANNEL_AUTH_FAILED, 'REDIRECT_URL_MISMATCH'), 400);
+    }
+
+    // Atomically consume session with strict channel, shop association, and TTL check
     const consumeRes = await validatedEnv.DB.prepare(
-      'UPDATE oauth_sessions SET status = \'CONSUMED\', consumed_at = ? WHERE state_nonce = ? AND status = \'PENDING\''
-    ).bind(Date.now(), state).run();
+      `UPDATE oauth_sessions 
+       SET status = 'CONSUMED', consumed_at = ? 
+       WHERE state_nonce = ? 
+         AND channel = ? 
+         AND (shop_id = ? OR shop_id IS NULL) 
+         AND status = 'PENDING' 
+         AND expires_at >= ?`
+    ).bind(Date.now(), state, channel, targetShopId, Date.now()).run();
 
     if ((consumeRes?.meta?.changes ?? 0) !== 1) {
       return c.json(createErrorResponse(StandardErrorCodes.CHANNEL_AUTH_FAILED, 'REPLAY_ATTACK_DETECTED'), 400);
@@ -543,7 +562,14 @@ app.get('/api/v1/auth/callback/:channel', async (c) => {
   } catch (err: any) {
     const rawMsg = String(err?.message || 'UNKNOWN_ERROR');
     let reasonCode = 'TOKEN_EXCHANGE_FAILED';
-    if (rawMsg.includes('SHOP_NOT_FOUND')) reasonCode = 'SHOP_NOT_FOUND';
+    if (rawMsg.includes('INVALID_OAUTH_STATE')) reasonCode = 'INVALID_OAUTH_STATE';
+    else if (rawMsg.includes('OAUTH_SESSION_ALREADY_CONSUMED')) reasonCode = 'OAUTH_SESSION_ALREADY_CONSUMED';
+    else if (rawMsg.includes('OAUTH_SESSION_EXPIRED')) reasonCode = 'OAUTH_SESSION_EXPIRED';
+    else if (rawMsg.includes('SHOP_ID_MISMATCH')) reasonCode = 'SHOP_ID_MISMATCH';
+    else if (rawMsg.includes('PARTNER_ID_MISMATCH')) reasonCode = 'PARTNER_ID_MISMATCH';
+    else if (rawMsg.includes('REDIRECT_URL_MISMATCH')) reasonCode = 'REDIRECT_URL_MISMATCH';
+    else if (rawMsg.includes('REPLAY_ATTACK_DETECTED')) reasonCode = 'REPLAY_ATTACK_DETECTED';
+    else if (rawMsg.includes('SHOP_NOT_FOUND')) reasonCode = 'SHOP_NOT_FOUND';
     else if (rawMsg.includes('APP_CREDENTIAL_MISSING')) reasonCode = 'APP_CREDENTIAL_MISSING';
     else if (rawMsg.includes('DECRYPT_FAILED') || rawMsg.includes('DECRYPTION_FAILED')) reasonCode = 'DECRYPT_FAILED';
     else if (rawMsg.includes('PERSIST_FAILED') || rawMsg.includes('PERSIST_VERIFICATION_FAILED')) reasonCode = 'PERSIST_FAILED';
@@ -611,6 +637,7 @@ app.get('/channels/:channel/callback', async (c) => {
       channel: string;
       shop_id: string | null;
       partner_id: string;
+      redirect_url: string | null;
       status: string;
       expires_at: number;
     }>();
@@ -641,10 +668,32 @@ app.get('/channels/:channel/callback', async (c) => {
       throw new Error(reasonCode);
     }
 
-    // Atomically consume session to prevent replay attacks
+    // Verify exact app identity and shop association against current shop credentials in D1
+    const credsService = getCredentialsService(c);
+    const shopData = await credsService.getDecryptedShop(validatedEnv.DB, channel, targetShopId);
+    if (!shopData) {
+      reasonCode = 'SHOP_NOT_FOUND';
+      throw new Error(reasonCode);
+    }
+    if (session.partner_id && shopData.credentials.partnerId && session.partner_id !== shopData.credentials.partnerId) {
+      reasonCode = 'PARTNER_ID_MISMATCH';
+      throw new Error(reasonCode);
+    }
+    if (session.redirect_url && shopData.credentials.redirectUrl && session.redirect_url !== shopData.credentials.redirectUrl) {
+      reasonCode = 'REDIRECT_URL_MISMATCH';
+      throw new Error(reasonCode);
+    }
+
+    // Atomically consume session with strict channel, shop association, and TTL check
     const consumeRes = await validatedEnv.DB.prepare(
-      'UPDATE oauth_sessions SET status = \'CONSUMED\', consumed_at = ? WHERE state_nonce = ? AND status = \'PENDING\''
-    ).bind(Date.now(), state).run();
+      `UPDATE oauth_sessions 
+       SET status = 'CONSUMED', consumed_at = ? 
+       WHERE state_nonce = ? 
+         AND channel = ? 
+         AND (shop_id = ? OR shop_id IS NULL) 
+         AND status = 'PENDING' 
+         AND expires_at >= ?`
+    ).bind(Date.now(), state, channel, targetShopId, Date.now()).run();
 
     if ((consumeRes?.meta?.changes ?? 0) !== 1) {
       reasonCode = 'REPLAY_ATTACK_DETECTED';
@@ -667,6 +716,8 @@ app.get('/channels/:channel/callback', async (c) => {
     else if (rawMsg.includes('OAUTH_SESSION_ALREADY_CONSUMED')) reasonCode = 'OAUTH_SESSION_ALREADY_CONSUMED';
     else if (rawMsg.includes('OAUTH_SESSION_EXPIRED')) reasonCode = 'OAUTH_SESSION_EXPIRED';
     else if (rawMsg.includes('SHOP_ID_MISMATCH')) reasonCode = 'SHOP_ID_MISMATCH';
+    else if (rawMsg.includes('PARTNER_ID_MISMATCH')) reasonCode = 'PARTNER_ID_MISMATCH';
+    else if (rawMsg.includes('REDIRECT_URL_MISMATCH')) reasonCode = 'REDIRECT_URL_MISMATCH';
     else if (rawMsg.includes('REPLAY_ATTACK_DETECTED')) reasonCode = 'REPLAY_ATTACK_DETECTED';
     else if (rawMsg.includes('SHOP_NOT_FOUND')) reasonCode = 'SHOP_NOT_FOUND';
     else if (rawMsg.includes('APP_CREDENTIAL_MISSING')) reasonCode = 'APP_CREDENTIAL_MISSING';
