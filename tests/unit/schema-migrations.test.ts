@@ -4,16 +4,17 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 
-describe('Step 1 Schema Verification: D1 Migrations 0001-0003 & Index Query Plans', () => {
+describe('Step 1 Schema Verification: D1 Migrations 0001-0004 & Index Query Plans', () => {
   const projectRoot = path.resolve(import.meta.dirname, '..', '..');
   const migrationsDir = path.join(projectRoot, 'services', 'app', 'migrations');
   const migrationFiles = [
     '0001_initial_schema.sql',
     '0002_saas_modules_schema.sql',
     '0003_schema_fixes.sql',
+    '0004_oauth_sessions.sql',
   ];
 
-  it('should execute migrations 0001 through 0003 sequentially with zero SQLite errors', () => {
+  it('should execute migrations 0001 through 0004 sequentially with zero SQLite errors', () => {
     const db = new DatabaseSync(':memory:');
 
     for (const file of migrationFiles) {
@@ -22,6 +23,14 @@ describe('Step 1 Schema Verification: D1 Migrations 0001-0003 & Index Query Plan
       const sql = fs.readFileSync(sqlPath, 'utf8');
       db.exec(sql);
     }
+
+    // Verify oauth_sessions table exists and has proper columns
+    const oauthCols = db.prepare('PRAGMA table_info(oauth_sessions);').all() as Array<{ name: string; type: string }>;
+    assert.ok(oauthCols.some(c => c.name === 'state_nonce'));
+    assert.ok(oauthCols.some(c => c.name === 'channel'));
+    assert.ok(oauthCols.some(c => c.name === 'partner_id'));
+    assert.ok(oauthCols.some(c => c.name === 'status'));
+    assert.ok(oauthCols.some(c => c.name === 'expires_at'));
 
     // Verify orders table contains patched label_r2_key column
     const ordersCols = db.prepare('PRAGMA table_info(orders);').all() as Array<{ name: string; type: string }>;

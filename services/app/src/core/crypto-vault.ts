@@ -55,15 +55,14 @@ export async function encryptSecret(plaintext: string, masterSecret: string): Pr
   return `${ivHex}:${cipherHex}`;
 }
 
-const KNOWN_MIGRATION_KEYS = [
-  'omihub-master-secret-key-32-chars-long!',
-  'omihub-default-master-encryption-key-32chars!'
-];
-
 /**
- * Decrypts AES-256-GCM ciphertext bundle with fallback support
+ * Decrypts AES-256-GCM ciphertext bundle with optional historical key fallback
  */
-export async function decryptSecret(bundle: string, masterSecret: string): Promise<string> {
+export async function decryptSecret(
+  bundle: string,
+  masterSecret: string,
+  historicalKeys: string[] = []
+): Promise<string> {
   if (!bundle) return '';
   if (!masterSecret || masterSecret.length < 16) {
     throw new Error('INVALID_MASTER_KEY: Master encryption key must be at least 16 characters.');
@@ -86,7 +85,7 @@ export async function decryptSecret(bundle: string, masterSecret: string): Promi
     cipherHex.match(/.{1,2}/g)?.map((byte) => parseInt(byte, 16)) ?? []
   );
 
-  const keysToTry = [masterSecret, ...KNOWN_MIGRATION_KEYS.filter((k) => k !== masterSecret)];
+  const keysToTry = [masterSecret, ...historicalKeys.filter((k) => k && k !== masterSecret)];
   const dec = new TextDecoder();
 
   for (const secret of keysToTry) {

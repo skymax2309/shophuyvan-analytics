@@ -84,7 +84,7 @@ describe('Step 3 Integration: Internal Staff RBAC & 10-Minute Scheduled Cron Rec
         if (sql.includes('SELECT * FROM users WHERE id = ?')) {
           return Array.from(usersTable.values()).find((u) => u.id === args[0]) ?? null;
         }
-        if (sql.includes('SELECT * FROM shops WHERE channel = ? AND shop_id = ?')) {
+        if (sql.includes('FROM shops WHERE channel = ? AND shop_id = ?')) {
           return shopsTable.get(`${args[0]}:${args[1]}`) ?? null;
         }
         if (sql.includes('COUNT(*) as total FROM orders')) {

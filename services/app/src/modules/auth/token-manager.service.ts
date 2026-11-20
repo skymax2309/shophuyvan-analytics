@@ -20,9 +20,9 @@ export class TokenManagerService {
   private readonly credentialsService: ShopCredentialsService;
   private readonly inFlightRefreshes = new Map<string, Promise<ChannelTokenPair>>();
 
-  constructor(masterKey: string) {
+  constructor(masterKey: string, historicalKeys: string[] = []) {
     this.masterKey = masterKey;
-    this.credentialsService = new ShopCredentialsService(masterKey);
+    this.credentialsService = new ShopCredentialsService(masterKey, historicalKeys);
   }
 
   /**
@@ -80,10 +80,16 @@ export class TokenManagerService {
         )
         .run();
       const changes = res?.meta?.changes;
-      if (changes !== undefined && changes < 1) {
+      if (changes !== undefined && changes !== 1) {
         throw new Error(
-          `PERSIST_ZERO_ROWS: Failed to update tokens for shop ${params.channel}:${params.shopId} (optimistic lock mismatch or shop missing). Changes: ${changes}`
+          `PERSIST_FAILED: Expected exactly 1 row updated for shop ${params.channel}:${params.shopId} (optimistic lock mismatch or shop missing). Changes: ${changes}`
         );
+      }
+      const readback = await db.prepare(
+        'SELECT auth_status, access_token, token_expire_at FROM shops WHERE channel = ? AND shop_id = ? LIMIT 1'
+      ).bind(params.channel, params.shopId).first<{ auth_status: string; access_token: string | null; token_expire_at: number | null }>();
+      if (!readback || readback.auth_status !== 'ACTIVE' || !readback.access_token) {
+        throw new Error(`PERSIST_VERIFICATION_FAILED: D1 readback failed for shop ${params.channel}:${params.shopId}`);
       }
       return;
     }
@@ -110,10 +116,17 @@ export class TokenManagerService {
       )
       .run();
     const changes = res?.meta?.changes;
-    if (changes !== undefined && changes < 1) {
+    if (changes !== undefined && changes !== 1) {
       throw new Error(
-        `PERSIST_ZERO_ROWS: Failed to update tokens for shop ${params.channel}:${params.shopId}. Changes: ${changes}`
+        `PERSIST_FAILED: Expected exactly 1 row updated for shop ${params.channel}:${params.shopId}. Changes: ${changes}`
       );
+    }
+
+    const readback = await db.prepare(
+      'SELECT auth_status, access_token, token_expire_at FROM shops WHERE channel = ? AND shop_id = ? LIMIT 1'
+    ).bind(params.channel, params.shopId).first<{ auth_status: string; access_token: string | null; token_expire_at: number | null }>();
+    if (!readback || readback.auth_status !== 'ACTIVE' || !readback.access_token) {
+      throw new Error(`PERSIST_VERIFICATION_FAILED: D1 readback failed for shop ${params.channel}:${params.shopId}`);
     }
   }
 

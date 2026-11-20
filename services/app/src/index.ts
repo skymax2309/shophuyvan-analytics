@@ -103,12 +103,18 @@ function escapeHtml(str: string): string {
     .replace(/'/g, '&#039;');
 }
 
+function resolveHistoricalKeys(env: CloudflareEnv): string[] {
+  const raw = env.HISTORICAL_ENCRYPTION_KEYS;
+  if (!raw) return [];
+  return raw.split(',').map((k) => k.trim()).filter((k) => k.length >= 16);
+}
+
 function getCredentialsService(c: { env: CloudflareEnv }): ShopCredentialsService {
-  return new ShopCredentialsService(resolveMasterKey(c.env));
+  return new ShopCredentialsService(resolveMasterKey(c.env), resolveHistoricalKeys(c.env));
 }
 
 function getTokenManagerService(c: { env: CloudflareEnv }): TokenManagerService {
-  return new TokenManagerService(resolveMasterKey(c.env));
+  return new TokenManagerService(resolveMasterKey(c.env), resolveHistoricalKeys(c.env));
 }
 
 function getStaffAuthService(c: { env: CloudflareEnv }): StaffAuthService {
@@ -409,23 +415,19 @@ app.get('/api/v1/auth/oauth-url/:channel', async (c) => {
   try {
     const validatedEnv = validateCloudflareEnv(c.env);
     const channel = c.req.param('channel');
-    const shopId = c.req.query('shop_id') || '';
+    const shopId = (c.req.query('shop_id') || '').trim();
+    if (!shopId) {
+      return c.json(createErrorResponse(StandardErrorCodes.BAD_REQUEST, 'Missing required query parameter: shop_id.'), 400);
+    }
     enforceStaffRbac(c, { shopId, allowedRoles: ['ADMIN'] });
-    const state = c.req.query('state') || `${channel}:${shopId}:${Date.now()}`;
 
     const credService = getCredentialsService(c);
-    let decrypted = await credService.getDecryptedShop(validatedEnv.DB, channel, shopId);
+    const decrypted = await credService.getDecryptedShop(validatedEnv.DB, channel, shopId);
     if (!decrypted) {
-      // If shopId is new/unregistered, try to resolve channel default app credentials from existing shop of this channel
-      const fallback = await validatedEnv.DB.prepare(
-        'SELECT * FROM shops WHERE channel = ? AND partner_key IS NOT NULL LIMIT 1'
-      ).bind(channel).first<ShopRecord>();
-      if (fallback) {
-        decrypted = await credService.getDecryptedShop(validatedEnv.DB, channel, fallback.shop_id);
-      }
+      return c.json(createErrorResponse(StandardErrorCodes.NOT_FOUND, `Shop credentials for ${channel}:${shopId} not found in D1. Please configure Partner ID and Partner Key first.`), 404);
     }
-    if (!decrypted || !decrypted.credentials.partnerKey || !decrypted.credentials.partnerId) {
-      return c.json(createErrorResponse(StandardErrorCodes.NOT_FOUND, `Shop credentials for ${channel}:${shopId} not found in D1.`), 404);
+    if (!decrypted.credentials.partnerKey || !decrypted.credentials.partnerId) {
+      return c.json(createErrorResponse(StandardErrorCodes.BAD_REQUEST, `Partner ID or Partner Key not configured for shop ${channel}:${shopId}.`), 400);
     }
 
     const connector = registry.resolve(channel);
@@ -433,8 +435,38 @@ app.get('/api/v1/auth/oauth-url/:channel', async (c) => {
       return c.json(createErrorResponse(StandardErrorCodes.BAD_REQUEST, `Channel ${channel} does not support OAuth URL.`), 400);
     }
 
-    const authUrl = await connector.buildAuthorizationUrl(decrypted.credentials, state);
-    return c.json(createSuccessResponse({ channel, shopId, authUrl, state }));
+    // Cryptographically secure random single-use state nonce (64 hex characters)
+    const stateNonce = crypto.randomUUID().replace(/-/g, '') + crypto.randomUUID().replace(/-/g, '');
+    const now = Date.now();
+    const expiresAt = now + 15 * 60 * 1000; // 15-minute TTL
+
+    const staffClaims = c.get('staffClaims');
+    const operatorId = staffClaims?.userId || 'admin';
+
+    // Persist pending OAuth session to D1
+    await validatedEnv.DB.prepare(`
+      INSERT INTO oauth_sessions (state_nonce, channel, shop_id, partner_id, operator_id, status, redirect_url, created_at, expires_at)
+      VALUES (?, ?, ?, ?, ?, 'PENDING', ?, ?, ?);
+    `).bind(
+      stateNonce,
+      channel,
+      shopId,
+      decrypted.credentials.partnerId,
+      operatorId,
+      decrypted.credentials.redirectUrl || null,
+      now,
+      expiresAt
+    ).run();
+
+    const authUrl = await connector.buildAuthorizationUrl(decrypted.credentials, stateNonce);
+    return c.json(createSuccessResponse({
+      channel,
+      shopId,
+      partnerId: decrypted.credentials.partnerId,
+      authUrl,
+      state: stateNonce,
+      expiresAtEpochMs: expiresAt
+    }));
   } catch (err: any) {
     if (isForbiddenError(err)) {
       return c.json(createErrorResponse(StandardErrorCodes.FORBIDDEN, err.message), 403);
@@ -444,53 +476,122 @@ app.get('/api/v1/auth/oauth-url/:channel', async (c) => {
 });
 
 app.get('/api/v1/auth/callback/:channel', async (c) => {
+  const correlationId = crypto.randomUUID().slice(0, 8);
   try {
     const validatedEnv = validateCloudflareEnv(c.env);
     const channel = c.req.param('channel');
-    const code = c.req.query('code') || '';
-    const state = c.req.query('state') || '';
-    const shopId = c.req.query('shop_id') || state.split(':')[1] || '';
+    const code = (c.req.query('code') || '').trim();
+    const state = (c.req.query('state') || '').trim();
+    const rawShopId = (c.req.query('shop_id') || '').trim();
 
-    if (!code || !shopId) {
-      return c.json(createErrorResponse(StandardErrorCodes.BAD_REQUEST, 'Missing OAuth code or shop_id.'), 400);
+    if (!code || !state) {
+      return c.json(createErrorResponse(StandardErrorCodes.BAD_REQUEST, !code ? 'MISSING_OAUTH_CODE' : 'MISSING_OAUTH_STATE'), 400);
+    }
+
+    // Validate state session in D1
+    const session = await validatedEnv.DB.prepare(
+      'SELECT * FROM oauth_sessions WHERE state_nonce = ? AND channel = ? LIMIT 1'
+    ).bind(state, channel).first<{
+      state_nonce: string;
+      channel: string;
+      shop_id: string | null;
+      partner_id: string;
+      status: string;
+      expires_at: number;
+    }>();
+
+    if (!session) {
+      return c.json(createErrorResponse(StandardErrorCodes.CHANNEL_AUTH_FAILED, 'INVALID_OAUTH_STATE'), 400);
+    }
+    if (session.status !== 'PENDING') {
+      return c.json(createErrorResponse(StandardErrorCodes.CHANNEL_AUTH_FAILED, 'OAUTH_SESSION_ALREADY_CONSUMED'), 400);
+    }
+    if (Date.now() > session.expires_at) {
+      return c.json(createErrorResponse(StandardErrorCodes.CHANNEL_AUTH_FAILED, 'OAUTH_SESSION_EXPIRED'), 400);
+    }
+
+    const targetShopId = session.shop_id || rawShopId;
+    if (session.shop_id && rawShopId && rawShopId !== session.shop_id) {
+      return c.json(createErrorResponse(StandardErrorCodes.CHANNEL_AUTH_FAILED, 'SHOP_ID_MISMATCH'), 400);
+    }
+    if (!targetShopId) {
+      return c.json(createErrorResponse(StandardErrorCodes.BAD_REQUEST, 'MISSING_SHOP_ID'), 400);
+    }
+
+    // Atomically consume session
+    const consumeRes = await validatedEnv.DB.prepare(
+      'UPDATE oauth_sessions SET status = \'CONSUMED\', consumed_at = ? WHERE state_nonce = ? AND status = \'PENDING\''
+    ).bind(Date.now(), state).run();
+
+    if ((consumeRes?.meta?.changes ?? 0) !== 1) {
+      return c.json(createErrorResponse(StandardErrorCodes.CHANNEL_AUTH_FAILED, 'REPLAY_ATTACK_DETECTED'), 400);
     }
 
     const tokenManager = getTokenManagerService(c);
     const tokenPair = await tokenManager.completeOAuthCallback(validatedEnv.DB, registry, {
       channel,
-      shopId,
+      shopId: targetShopId,
       code,
     });
 
     return c.json(createSuccessResponse({
       authorized: true,
       channel,
-      shopId,
+      shopId: targetShopId,
       expireAtEpochMs: tokenPair.expireAtEpochMs,
     }));
   } catch (err: any) {
-    return c.json(createErrorResponse(StandardErrorCodes.CHANNEL_AUTH_FAILED, err.message), 400);
+    const rawMsg = String(err?.message || 'UNKNOWN_ERROR');
+    let reasonCode = 'TOKEN_EXCHANGE_FAILED';
+    if (rawMsg.includes('SHOP_NOT_FOUND')) reasonCode = 'SHOP_NOT_FOUND';
+    else if (rawMsg.includes('APP_CREDENTIAL_MISSING')) reasonCode = 'APP_CREDENTIAL_MISSING';
+    else if (rawMsg.includes('DECRYPT_FAILED') || rawMsg.includes('DECRYPTION_FAILED')) reasonCode = 'DECRYPT_FAILED';
+    else if (rawMsg.includes('PERSIST_FAILED') || rawMsg.includes('PERSIST_VERIFICATION_FAILED')) reasonCode = 'PERSIST_FAILED';
+    else if (rawMsg.includes('OAUTH_EXCHANGE_UNSUPPORTED')) reasonCode = 'OAUTH_EXCHANGE_UNSUPPORTED';
+    else if (rawMsg.includes('invalid_grant') || rawMsg.includes('error_auth') || rawMsg.includes('400') || rawMsg.includes('403')) reasonCode = 'TOKEN_EXCHANGE_REJECTED';
+
+    console.error(JSON.stringify({
+      event: 'oauth_api_callback_failed',
+      channel: c.req.param('channel'),
+      correlationId,
+      reasonCode,
+      timestamp: new Date().toISOString()
+    }));
+
+    return c.json(createErrorResponse(StandardErrorCodes.CHANNEL_AUTH_FAILED, reasonCode), 400);
   }
 });
 
 // Browser OAuth Callback Redirect Handler (e.g. https://huyvan-worker-api.nghiemchihuy.workers.dev/channels/shopee/callback)
 app.get('/channels/:channel/callback', async (c) => {
+  const correlationId = crypto.randomUUID().slice(0, 8);
   const channel = c.req.param('channel');
-  const code = c.req.query('code') || '';
-  const state = c.req.query('state') || '';
-  const shopId = c.req.query('shop_id') || state.split(':')[1] || '';
+  const code = (c.req.query('code') || '').trim();
+  const state = (c.req.query('state') || '').trim();
+  const rawShopId = (c.req.query('shop_id') || '').trim();
 
-  if (!code || !shopId) {
+  let reasonCode = 'UNKNOWN_ERROR';
+
+  if (!code || !state) {
+    reasonCode = !code ? 'MISSING_OAUTH_CODE' : 'MISSING_OAUTH_STATE';
+    console.error(JSON.stringify({
+      event: 'oauth_callback_failed',
+      channel,
+      correlationId,
+      reasonCode,
+      timestamp: new Date().toISOString()
+    }));
     return c.html(`
       <!DOCTYPE html>
       <html>
-      <head><meta charset="utf-8"><title>Ủy Quyền Gian Hàng - Thiếu Mã</title></head>
+      <head><meta charset="utf-8"><title>Ủy Quyền Gian Hàng - Thiếu Thông Tin</title></head>
       <body style="font-family:sans-serif; text-align:center; padding:50px; background:#f8fafc; color:#1e293b;">
         <div style="max-width:500px; margin:0 auto; background:#fff; padding:30px; border-radius:12px; box-shadow:0 4px 6px -1px rgba(0,0,0,0.1); border:1px solid #e2e8f0;">
-          <h2 style="color:#ef4444; margin-top:0;">⚠️ Thiếu Mã Xác Thực</h2>
-          <p style="color:#64748b; font-size:14px;">Không tìm thấy mã xác thực (code) hoặc Shop ID từ sàn <b>${escapeHtml(channel)}</b>.</p>
-          <div style="background:#fef2f2; border:1px solid #fee2e2; border-radius:6px; padding:10px; margin:15px 0; font-family:monospace; font-size:12px; color:#991b1b;">
-            Mã lỗi: MISSING_CODE_OR_SHOP_ID
+          <h2 style="color:#ef4444; margin-top:0;">⚠️ Thiếu Thông Tin Xác Thực</h2>
+          <p style="color:#64748b; font-size:14px;">Không tìm thấy mã xác thực (code) hoặc mã phiên (state) hợp lệ từ sàn <b>${escapeHtml(channel)}</b>.</p>
+          <div style="background:#fef2f2; border:1px solid #fee2e2; border-radius:6px; padding:10px; margin:15px 0; font-family:monospace; font-size:12px; color:#991b1b; text-align:left;">
+            <div><b>Mã nguyên nhân:</b> ${escapeHtml(reasonCode)}</div>
+            <div><b>Mã tra cứu:</b> ${escapeHtml(correlationId)}</div>
           </div>
           <a href="https://shophuyvan-analytics.nghiemchihuy.workers.dev/dashboard.html#shops" style="display:inline-block; margin-top:15px; padding:10px 24px; background:#ea580c; color:#fff; text-decoration:none; border-radius:6px; font-weight:bold;">Về OmiHub Dashboard</a>
         </div>
@@ -501,29 +602,86 @@ app.get('/channels/:channel/callback', async (c) => {
 
   try {
     const validatedEnv = validateCloudflareEnv(c.env);
+
+    // Validate single-use state nonce in D1
+    const session = await validatedEnv.DB.prepare(
+      'SELECT * FROM oauth_sessions WHERE state_nonce = ? AND channel = ? LIMIT 1'
+    ).bind(state, channel).first<{
+      state_nonce: string;
+      channel: string;
+      shop_id: string | null;
+      partner_id: string;
+      status: string;
+      expires_at: number;
+    }>();
+
+    if (!session) {
+      reasonCode = 'INVALID_OAUTH_STATE';
+      throw new Error(reasonCode);
+    }
+
+    if (session.status !== 'PENDING') {
+      reasonCode = 'OAUTH_SESSION_ALREADY_CONSUMED';
+      throw new Error(reasonCode);
+    }
+
+    if (Date.now() > session.expires_at) {
+      reasonCode = 'OAUTH_SESSION_EXPIRED';
+      throw new Error(reasonCode);
+    }
+
+    let targetShopId = session.shop_id || rawShopId;
+    if (session.shop_id && rawShopId && rawShopId !== session.shop_id) {
+      reasonCode = 'SHOP_ID_MISMATCH';
+      throw new Error(reasonCode);
+    }
+
+    if (!targetShopId) {
+      reasonCode = 'MISSING_SHOP_ID';
+      throw new Error(reasonCode);
+    }
+
+    // Atomically consume session to prevent replay attacks
+    const consumeRes = await validatedEnv.DB.prepare(
+      'UPDATE oauth_sessions SET status = \'CONSUMED\', consumed_at = ? WHERE state_nonce = ? AND status = \'PENDING\''
+    ).bind(Date.now(), state).run();
+
+    if ((consumeRes?.meta?.changes ?? 0) !== 1) {
+      reasonCode = 'REPLAY_ATTACK_DETECTED';
+      throw new Error(reasonCode);
+    }
+
+    // Complete token exchange and persistence
     const tokenManager = getTokenManagerService(c);
     await tokenManager.completeOAuthCallback(validatedEnv.DB, registry, {
       channel,
-      shopId,
+      shopId: targetShopId,
       code,
     });
+
+    // Success redirect
+    return c.redirect(`https://shophuyvan-analytics.nghiemchihuy.workers.dev/dashboard.html#shops?auth=success&channel=${encodeURIComponent(channel)}&shop_id=${encodeURIComponent(targetShopId)}`);
   } catch (err: any) {
     const rawMsg = String(err?.message || 'UNKNOWN_ERROR');
-    let reasonCode = 'TOKEN_EXCHANGE_FAILED';
-    if (rawMsg.includes('SHOP_NOT_FOUND')) reasonCode = 'SHOP_NOT_FOUND';
+    if (rawMsg.includes('INVALID_OAUTH_STATE')) reasonCode = 'INVALID_OAUTH_STATE';
+    else if (rawMsg.includes('OAUTH_SESSION_ALREADY_CONSUMED')) reasonCode = 'OAUTH_SESSION_ALREADY_CONSUMED';
+    else if (rawMsg.includes('OAUTH_SESSION_EXPIRED')) reasonCode = 'OAUTH_SESSION_EXPIRED';
+    else if (rawMsg.includes('SHOP_ID_MISMATCH')) reasonCode = 'SHOP_ID_MISMATCH';
+    else if (rawMsg.includes('REPLAY_ATTACK_DETECTED')) reasonCode = 'REPLAY_ATTACK_DETECTED';
+    else if (rawMsg.includes('SHOP_NOT_FOUND')) reasonCode = 'SHOP_NOT_FOUND';
     else if (rawMsg.includes('APP_CREDENTIAL_MISSING')) reasonCode = 'APP_CREDENTIAL_MISSING';
     else if (rawMsg.includes('DECRYPT_FAILED') || rawMsg.includes('DECRYPTION_FAILED')) reasonCode = 'DECRYPT_FAILED';
-    else if (rawMsg.includes('PERSIST_ZERO_ROWS')) reasonCode = 'PERSIST_ZERO_ROWS';
+    else if (rawMsg.includes('PERSIST_FAILED') || rawMsg.includes('PERSIST_ZERO_ROWS') || rawMsg.includes('PERSIST_VERIFICATION_FAILED')) reasonCode = 'PERSIST_FAILED';
     else if (rawMsg.includes('OAUTH_EXCHANGE_UNSUPPORTED')) reasonCode = 'OAUTH_EXCHANGE_UNSUPPORTED';
     else if (rawMsg.includes('invalid_grant') || rawMsg.includes('error_auth') || rawMsg.includes('400') || rawMsg.includes('403')) reasonCode = 'TOKEN_EXCHANGE_REJECTED';
+    else if (reasonCode === 'UNKNOWN_ERROR') reasonCode = 'TOKEN_EXCHANGE_FAILED';
 
-    // Structured logging WITHOUT secrets or code
+    // Structured logging WITHOUT secrets, raw OAuth code, raw upstream error text, or shop PII
     console.error(JSON.stringify({
       event: 'oauth_callback_failed',
       channel,
-      shopId,
+      correlationId,
       reasonCode,
-      errorDetail: rawMsg.slice(0, 100),
       timestamp: new Date().toISOString()
     }));
 
@@ -534,10 +692,10 @@ app.get('/channels/:channel/callback', async (c) => {
       <body style="font-family:sans-serif; text-align:center; padding:50px; background:#f8fafc; color:#1e293b;">
         <div style="max-width:500px; margin:0 auto; background:#fff; padding:30px; border-radius:12px; box-shadow:0 4px 6px -1px rgba(0,0,0,0.1); border:1px solid #e2e8f0;">
           <h2 style="color:#ef4444; margin-top:0;">⚠️ Kết Nối Gian Hàng Thất Bại</h2>
-          <p style="color:#64748b; font-size:14px;">Không thể hoàn tất ủy quyền OAuth cho gian hàng <b>${escapeHtml(shopId)}</b> trên kênh <b>${escapeHtml(channel)}</b>.</p>
-          <div style="background:#fef2f2; border:1px solid #fee2e2; border-radius:6px; padding:10px; margin:15px 0; font-family:monospace; font-size:12px; color:#991b1b; text-align:left;">
-            <div><b>Mã nguyên nhân:</b> ${reasonCode}</div>
-            <div style="margin-top:4px; font-size:11px; color:#7f1d1d;">${escapeHtml(rawMsg.slice(0, 120))}</div>
+          <p style="color:#64748b; font-size:14px;">Không thể hoàn tất ủy quyền OAuth cho kênh <b>${escapeHtml(channel)}</b>.</p>
+          <div style="background:#fef2f2; border:1px solid #fee2e2; border-radius:6px; padding:12px; margin:15px 0; font-family:monospace; font-size:13px; color:#991b1b; text-align:left;">
+            <div><b>Mã nguyên nhân:</b> ${escapeHtml(reasonCode)}</div>
+            <div style="margin-top:4px; font-size:12px; color:#7f1d1d;"><b>Mã tra cứu:</b> ${escapeHtml(correlationId)}</div>
           </div>
           <p style="color:#94a3b8; font-size:12px;">Gợi ý: Kiểm tra Partner ID, Partner Key trong Cấu Hình Gian Hàng và thử tạo liên kết ủy quyền mới.</p>
           <a href="https://shophuyvan-analytics.nghiemchihuy.workers.dev/dashboard.html#shops" style="display:inline-block; margin-top:15px; padding:10px 24px; background:#ea580c; color:#fff; text-decoration:none; border-radius:6px; font-weight:bold;">Quay Lại Cấu Hình Gian Hàng</a>
@@ -546,9 +704,6 @@ app.get('/channels/:channel/callback', async (c) => {
       </html>
     `, 502);
   }
-
-  // Redirect to Dashboard with success indicator
-  return c.redirect(`https://shophuyvan-analytics.nghiemchihuy.workers.dev/dashboard.html#shops?auth=success&channel=${encodeURIComponent(channel)}&shop_id=${encodeURIComponent(shopId)}`);
 });
 
 app.post('/api/v1/shops/:shopId/refresh-token', async (c) => {

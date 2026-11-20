@@ -5,7 +5,7 @@ import { maskSensitiveKey } from '../../services/app/src/core/crypto-vault.ts';
 import { ShopeeConnector } from '../../services/app/src/modules/channels/shopee/shopee.connector.ts';
 
 describe('R04 Security: OAuth Credential Vault & Server Signing Guard', () => {
-  const genuinePartnerKey = 'shpk656e695247584c4f54514374784459786e616848654166634f594c4e4853';
+  const syntheticTestPartnerKey = 'synthetic_test_partner_key_0123456789abcdef0123456789abcdef0123456789';
 
   it('should detect masked, redacted, and placeholder keys accurately', () => {
     assert.equal(isMaskedOrPlaceholderKey(undefined), true);
@@ -20,15 +20,15 @@ describe('R04 Security: OAuth Credential Vault & Server Signing Guard', () => {
     assert.equal(isMaskedOrPlaceholderKey('placeholder_key'), true);
     assert.equal(isMaskedOrPlaceholderKey('key_with_***'), true);
 
-    // Genuine key must not be detected as masked
-    assert.equal(isMaskedOrPlaceholderKey(genuinePartnerKey), false);
+    // Synthetic key must not be detected as masked
+    assert.equal(isMaskedOrPlaceholderKey(syntheticTestPartnerKey), false);
     assert.equal(isMaskedOrPlaceholderKey('lz_sec_09182390182309182309182309182309'), false);
   });
 
   it('should never expose sensitive secret characters in maskSensitiveKey', () => {
-    const masked = maskSensitiveKey(genuinePartnerKey);
+    const masked = maskSensitiveKey(syntheticTestPartnerKey);
     assert.equal(masked, '••••••••');
-    assert.equal(masked.includes('shpk'), false);
+    assert.equal(masked.includes('synthetic'), false);
     assert.equal(maskSensitiveKey(undefined), '');
   });
 
@@ -39,7 +39,7 @@ describe('R04 Security: OAuth Credential Vault & Server Signing Guard', () => {
       shopId: '170044686',
       environment: 'live' as const,
       partnerId: '2032989',
-      partnerKey: genuinePartnerKey,
+      partnerKey: syntheticTestPartnerKey,
       redirectUrl: 'https://huyvan-worker-api.nghiemchihuy.workers.dev/channels/shopee/callback',
     };
     const state = 'shopee:170044686:test_state';

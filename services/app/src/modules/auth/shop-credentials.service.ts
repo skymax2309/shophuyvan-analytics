@@ -64,9 +64,11 @@ export interface DecryptedShopCredentials {
 
 export class ShopCredentialsService {
   private readonly masterKey: string;
+  private readonly historicalKeys: string[];
 
-  constructor(masterKey: string) {
+  constructor(masterKey: string, historicalKeys: string[] = []) {
     this.masterKey = masterKey;
+    this.historicalKeys = historicalKeys;
   }
 
   /**
@@ -164,11 +166,11 @@ export class ShopCredentialsService {
 
     if (!raw) return null;
 
-    const partnerKey = raw.partner_key ? await decryptSecret(raw.partner_key, this.masterKey) : undefined;
-    const chatAppSecret = raw.chat_app_secret ? await decryptSecret(raw.chat_app_secret, this.masterKey) : undefined;
-    const adsPartnerKey = raw.ads_partner_key ? await decryptSecret(raw.ads_partner_key, this.masterKey) : undefined;
-    const accessToken = raw.access_token ? await decryptSecret(raw.access_token, this.masterKey) : undefined;
-    const refreshToken = raw.refresh_token ? await decryptSecret(raw.refresh_token, this.masterKey) : undefined;
+    const partnerKey = raw.partner_key ? await decryptSecret(raw.partner_key, this.masterKey, this.historicalKeys) : undefined;
+    const chatAppSecret = raw.chat_app_secret ? await decryptSecret(raw.chat_app_secret, this.masterKey, this.historicalKeys) : undefined;
+    const adsPartnerKey = raw.ads_partner_key ? await decryptSecret(raw.ads_partner_key, this.masterKey, this.historicalKeys) : undefined;
+    const accessToken = raw.access_token ? await decryptSecret(raw.access_token, this.masterKey, this.historicalKeys) : undefined;
+    const refreshToken = raw.refresh_token ? await decryptSecret(raw.refresh_token, this.masterKey, this.historicalKeys) : undefined;
 
     const credentials: ShopAppCredentials = {
       channelId: raw.channel,

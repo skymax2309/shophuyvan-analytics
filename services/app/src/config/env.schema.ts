@@ -10,6 +10,7 @@ export interface CloudflareEnv {
   readonly LOGS_BUCKET?: R2Bucket;
   readonly EVIDENCE_BUCKET?: R2Bucket;
   readonly OMIHUB_MASTER_ENCRYPTION_KEY?: string;
+  readonly HISTORICAL_ENCRYPTION_KEYS?: string;
   readonly OMIHUB_JWT_SECRET?: string;
   readonly OMIHUB_ENFORCE_AUTH?: string;
   readonly ENVIRONMENT?: 'development' | 'test' | 'production';
