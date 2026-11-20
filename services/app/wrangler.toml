@@ -19,8 +19,20 @@ migrations_dir = "migrations"
 binding = "BUCKET"
 bucket_name = "huyvan-storage"
 
+[[r2_buckets]]
+binding = "REPORTS_BUCKET"
+bucket_name = "shophuyvan-reports"
+
+[[r2_buckets]]
+binding = "LOGS_BUCKET"
+bucket_name = "huyvan-logs"
+
+[[r2_buckets]]
+binding = "EVIDENCE_BUCKET"
+bucket_name = "huyvan-evidence"
+
 [triggers]
-crons = []
+crons = ["*/10 * * * *"]
 
 [vars]
 ENVIRONMENT = "production"

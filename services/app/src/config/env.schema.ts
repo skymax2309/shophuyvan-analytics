@@ -6,6 +6,9 @@
 export interface CloudflareEnv {
   readonly DB: D1Database;
   readonly BUCKET: R2Bucket;
+  readonly REPORTS_BUCKET?: R2Bucket;
+  readonly LOGS_BUCKET?: R2Bucket;
+  readonly EVIDENCE_BUCKET?: R2Bucket;
   readonly OMIHUB_MASTER_ENCRYPTION_KEY?: string;
   readonly OMIHUB_JWT_SECRET?: string;
   readonly OMIHUB_ENFORCE_AUTH?: string;
