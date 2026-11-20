@@ -21,6 +21,10 @@ import {
   isMaskedOrPlaceholderKey,
   type ShopRecord,
 } from './modules/auth/shop-credentials.service.ts';
+import {
+  MarketplaceAppsService,
+  type AppCategory,
+} from './modules/auth/marketplace-apps.service.ts';
 import { TokenManagerService } from './modules/auth/token-manager.service.ts';
 import {
   StaffAuthService,
@@ -116,6 +120,10 @@ function getCredentialsService(c: { env: CloudflareEnv }): ShopCredentialsServic
 
 function getTokenManagerService(c: { env: CloudflareEnv }): TokenManagerService {
   return new TokenManagerService(resolveMasterKey(c.env), resolveHistoricalKeys(c.env));
+}
+
+function getMarketplaceAppsService(c: { env: CloudflareEnv }): MarketplaceAppsService {
+  return new MarketplaceAppsService(resolveMasterKey(c.env), resolveHistoricalKeys(c.env));
 }
 
 function getStaffAuthService(c: { env: CloudflareEnv }): StaffAuthService {
@@ -348,17 +356,67 @@ app.get('/api/v1/shops', async (c) => {
   try {
     const validatedEnv = validateCloudflareEnv(c.env);
     const credService = getCredentialsService(c);
+    const appsService = getMarketplaceAppsService(c);
     const shops = await credService.listMaskedShops(validatedEnv.DB);
 
     const claims = c.get('staffClaims');
+    let filteredShops = shops;
     if (claims && claims.role !== 'ADMIN' && !claims.allowedShopIds.includes('*')) {
       const allowedSet = new Set(claims.allowedShopIds);
-      return c.json(createSuccessResponse(shops.filter((s) => allowedSet.has(s.shop_id))));
+      filteredShops = shops.filter((s) => allowedSet.has(s.shop_id));
     }
 
-    return c.json(createSuccessResponse(shops));
+    const enrichedShops = await Promise.all(filteredShops.map(async (s) => {
+      const appGrants = await appsService.getShopAppAuthorizations(validatedEnv.DB, s.id);
+      return {
+        ...s,
+        apps: appGrants,
+      };
+    }));
+
+    return c.json(createSuccessResponse(enrichedShops));
   } catch (err: any) {
     return c.json(createErrorResponse(StandardErrorCodes.INTERNAL_ERROR, err.message), 500);
+  }
+});
+
+app.get('/api/v1/apps', async (c) => {
+  try {
+    const validatedEnv = validateCloudflareEnv(c.env);
+    enforceStaffRbac(c, { allowedRoles: ['ADMIN'] });
+    const appsService = getMarketplaceAppsService(c);
+    const channel = c.req.query('channel');
+    const apps = await appsService.listMaskedApps(validatedEnv.DB, channel);
+    return c.json(createSuccessResponse(apps));
+  } catch (err: any) {
+    if (isForbiddenError(err)) {
+      return c.json(createErrorResponse(StandardErrorCodes.FORBIDDEN, err.message), 403);
+    }
+    return c.json(createErrorResponse(StandardErrorCodes.INTERNAL_ERROR, err.message), 500);
+  }
+});
+
+app.post('/api/v1/apps', async (c) => {
+  try {
+    const validatedEnv = validateCloudflareEnv(c.env);
+    enforceStaffRbac(c, { allowedRoles: ['ADMIN'] });
+    const appsService = getMarketplaceAppsService(c);
+    const body = await c.req.json();
+    const appId = await appsService.registerApp(validatedEnv.DB, {
+      channel: String(body.channel || 'shopee'),
+      appCategory: (String(body.appCategory || body.app_category || 'inhouse')) as AppCategory,
+      partnerId: String(body.partnerId || body.partner_id || ''),
+      partnerKey: String(body.partnerKey || body.partner_key || ''),
+      appName: body.appName || body.app_name,
+      redirectUri: body.redirectUri || body.redirect_uri,
+      environment: body.environment || 'live',
+    });
+    return c.json(createSuccessResponse({ registered: true, appId }));
+  } catch (err: any) {
+    if (isForbiddenError(err)) {
+      return c.json(createErrorResponse(StandardErrorCodes.FORBIDDEN, err.message), 403);
+    }
+    return c.json(createErrorResponse(StandardErrorCodes.BAD_REQUEST, err.message), 400);
   }
 });
 
@@ -412,23 +470,173 @@ app.delete('/api/v1/shops/:id', async (c) => {
   }
 });
 
+app.get('/api/v1/shops/:id/apps', async (c) => {
+  try {
+    const validatedEnv = validateCloudflareEnv(c.env);
+    enforceStaffRbac(c, { allowedRoles: ['ADMIN', 'OPERATOR', 'VIEWER'] });
+    const id = c.req.param('id');
+    const appsService = getMarketplaceAppsService(c);
+    const auths = await appsService.getShopAppAuthorizations(validatedEnv.DB, id);
+    return c.json(createSuccessResponse(auths));
+  } catch (err: any) {
+    if (isForbiddenError(err)) {
+      return c.json(createErrorResponse(StandardErrorCodes.FORBIDDEN, err.message), 403);
+    }
+    return c.json(createErrorResponse(StandardErrorCodes.BAD_REQUEST, err.message), 400);
+  }
+});
+
+// 4. OAuth Initiation & Callbacks (Two-field Onboarding & Multi-App Support - F46 & F47)
+app.post('/api/v1/auth/oauth-initiate/:channel', async (c) => {
+  try {
+    const validatedEnv = validateCloudflareEnv(c.env);
+    const channel = c.req.param('channel').toLowerCase();
+    enforceStaffRbac(c, { allowedRoles: ['ADMIN'] });
+
+    const body = await c.req.json().catch(() => ({}));
+    const partnerId = String(body.partner_id || body.partnerId || '').trim();
+    const partnerKey = String(body.partner_key || body.partnerKey || '').trim();
+    const appCategory = (String(body.app_category || body.appCategory || 'inhouse').toLowerCase()) as AppCategory;
+    const shopId = String(body.shop_id || body.shopId || '').trim() || null;
+    const redirectUrl = String(body.redirect_url || body.redirectUrl || '').trim() || null;
+
+    if (!partnerId || !/^\d+$/.test(partnerId)) {
+      return c.json(createErrorResponse(StandardErrorCodes.BAD_REQUEST, 'Missing or invalid required parameter: partnerId (must be numeric digits).'), 400);
+    }
+
+    const appsService = getMarketplaceAppsService(c);
+    await appsService.ensureAppTables(validatedEnv.DB);
+
+    let resolvedPartnerKey = partnerKey;
+
+    if (partnerKey && partnerKey.length >= 16) {
+      await appsService.registerApp(validatedEnv.DB, {
+        channel,
+        appCategory,
+        partnerId,
+        partnerKey,
+        redirectUri: redirectUrl || undefined,
+      });
+    } else {
+      const existingApp = await appsService.getDecryptedAppByPartnerId(validatedEnv.DB, channel, partnerId);
+      if (existingApp) {
+        resolvedPartnerKey = existingApp.partnerKey;
+      } else if (shopId) {
+        const credService = getCredentialsService(c);
+        const decryptedShop = await credService.getDecryptedShop(validatedEnv.DB, channel, shopId);
+        if (decryptedShop && decryptedShop.credentials.partnerKey) {
+          resolvedPartnerKey = decryptedShop.credentials.partnerKey;
+        }
+      }
+    }
+
+    if (!resolvedPartnerKey) {
+      return c.json(createErrorResponse(StandardErrorCodes.BAD_REQUEST, 'Partner Key is required for this Partner ID to initiate authorization.'), 400);
+    }
+
+    const connector = registry.resolve(channel);
+    if (!connector.buildAuthorizationUrl) {
+      return c.json(createErrorResponse(StandardErrorCodes.BAD_REQUEST, `Channel ${channel} does not support OAuth URL.`), 400);
+    }
+
+    const stateNonce = crypto.randomUUID().replace(/-/g, '') + crypto.randomUUID().replace(/-/g, '');
+    const now = Date.now();
+    const expiresAt = now + 15 * 60 * 1000;
+    const staffClaims = c.get('staffClaims');
+    const operatorId = staffClaims?.userId || 'admin';
+
+    await validatedEnv.DB.prepare(`
+      INSERT INTO oauth_sessions (state_nonce, channel, shop_id, partner_id, operator_id, status, redirect_url, created_at, expires_at)
+      VALUES (?, ?, ?, ?, ?, 'PENDING', ?, ?, ?);
+    `).bind(
+      stateNonce,
+      channel,
+      shopId,
+      partnerId,
+      operatorId,
+      redirectUrl,
+      now,
+      expiresAt
+    ).run();
+
+    const appId = `${channel}_${appCategory}_${partnerId}`;
+    const credentials = {
+      channelId: channel,
+      shopId: shopId || 'pending',
+      partnerId,
+      partnerKey: resolvedPartnerKey,
+      redirectUrl: redirectUrl || undefined,
+      environment: 'live' as const,
+    };
+
+    const authUrl = await connector.buildAuthorizationUrl(credentials, stateNonce);
+
+    setCookie(c, 'shv_oauth_session', stateNonce, {
+      path: '/',
+      httpOnly: true,
+      secure: true,
+      sameSite: 'Lax',
+      maxAge: 900,
+    });
+
+    return c.json(createSuccessResponse({
+      channel,
+      shopId,
+      appId,
+      appCategory,
+      partnerId,
+      authUrl,
+      state: stateNonce,
+      expiresAtEpochMs: expiresAt,
+    }));
+  } catch (err: any) {
+    if (isForbiddenError(err)) {
+      return c.json(createErrorResponse(StandardErrorCodes.FORBIDDEN, err.message), 403);
+    }
+    return c.json(createErrorResponse(StandardErrorCodes.BAD_REQUEST, err.message), 400);
+  }
+});
+
 app.get('/api/v1/auth/oauth-url/:channel', async (c) => {
   try {
     const validatedEnv = validateCloudflareEnv(c.env);
-    const channel = c.req.param('channel');
-    const shopId = (c.req.query('shop_id') || '').trim();
-    if (!shopId) {
-      return c.json(createErrorResponse(StandardErrorCodes.BAD_REQUEST, 'Missing required query parameter: shop_id.'), 400);
+    const channel = c.req.param('channel').toLowerCase();
+    const shopId = (c.req.query('shop_id') || '').trim() || null;
+    const queryPartnerId = (c.req.query('partner_id') || '').trim();
+    const appCategory = ((c.req.query('app_category') || 'inhouse').toLowerCase()) as AppCategory;
+
+    if (!shopId && !queryPartnerId) {
+      return c.json(createErrorResponse(StandardErrorCodes.BAD_REQUEST, 'Missing required query parameter: shop_id or partner_id.'), 400);
     }
-    enforceStaffRbac(c, { shopId, allowedRoles: ['ADMIN'] });
+    enforceStaffRbac(c, { shopId: shopId || undefined, allowedRoles: ['ADMIN'] });
 
     const credService = getCredentialsService(c);
-    const decrypted = await credService.getDecryptedShop(validatedEnv.DB, channel, shopId);
-    if (!decrypted) {
-      return c.json(createErrorResponse(StandardErrorCodes.NOT_FOUND, `Shop credentials for ${channel}:${shopId} not found in D1. Please configure Partner ID and Partner Key first.`), 404);
+    const appsService = getMarketplaceAppsService(c);
+    await appsService.ensureAppTables(validatedEnv.DB);
+
+    let partnerId = queryPartnerId;
+    let partnerKey = '';
+    let redirectUrl: string | undefined;
+
+    if (queryPartnerId) {
+      const app = await appsService.getDecryptedAppByPartnerId(validatedEnv.DB, channel, queryPartnerId);
+      if (app) {
+        partnerKey = app.partnerKey;
+        redirectUrl = app.redirectUri || undefined;
+      }
     }
-    if (!decrypted.credentials.partnerKey || !decrypted.credentials.partnerId) {
-      return c.json(createErrorResponse(StandardErrorCodes.BAD_REQUEST, `Partner ID or Partner Key not configured for shop ${channel}:${shopId}.`), 400);
+
+    if (!partnerKey && shopId) {
+      const decrypted = await credService.getDecryptedShop(validatedEnv.DB, channel, shopId);
+      if (decrypted && decrypted.credentials.partnerKey && decrypted.credentials.partnerId) {
+        partnerId = decrypted.credentials.partnerId;
+        partnerKey = decrypted.credentials.partnerKey;
+        redirectUrl = decrypted.credentials.redirectUrl;
+      }
+    }
+
+    if (!partnerId || !partnerKey) {
+      return c.json(createErrorResponse(StandardErrorCodes.BAD_REQUEST, `Partner ID or Partner Key not configured for shop ${channel}:${shopId || queryPartnerId}.`), 400);
     }
 
     const connector = registry.resolve(channel);
@@ -452,14 +660,23 @@ app.get('/api/v1/auth/oauth-url/:channel', async (c) => {
       stateNonce,
       channel,
       shopId,
-      decrypted.credentials.partnerId,
+      partnerId,
       operatorId,
-      decrypted.credentials.redirectUrl || null,
+      redirectUrl || null,
       now,
       expiresAt
     ).run();
 
-    const authUrl = await connector.buildAuthorizationUrl(decrypted.credentials, stateNonce);
+    const credentials = {
+      channelId: channel,
+      shopId: shopId || 'pending',
+      partnerId,
+      partnerKey,
+      redirectUrl,
+      environment: 'live' as const,
+    };
+
+    const authUrl = await connector.buildAuthorizationUrl(credentials, stateNonce);
 
     // Cryptographically bind initiating browser to this OAuth session via secure cookie
     setCookie(c, 'shv_oauth_session', stateNonce, {
@@ -473,6 +690,7 @@ app.get('/api/v1/auth/oauth-url/:channel', async (c) => {
     return c.json(createSuccessResponse({
       channel,
       shopId,
+      partnerId,
       authUrl,
       state: stateNonce,
       expiresAtEpochMs: expiresAt
@@ -532,46 +750,115 @@ app.get('/api/v1/auth/callback/:channel', async (c) => {
       return c.json(createErrorResponse(StandardErrorCodes.BAD_REQUEST, 'MISSING_SHOP_ID'), 400);
     }
 
-    // Verify exact app identity and shop association against current shop credentials in D1
     const credsService = getCredentialsService(c);
-    const shopData = await credsService.getDecryptedShop(validatedEnv.DB, channel, targetShopId);
-    if (!shopData) {
-      return c.json(createErrorResponse(StandardErrorCodes.CHANNEL_AUTH_FAILED, 'SHOP_NOT_FOUND'), 400);
-    }
-    if (session.partner_id && shopData.credentials.partnerId && session.partner_id !== shopData.credentials.partnerId) {
-      return c.json(createErrorResponse(StandardErrorCodes.CHANNEL_AUTH_FAILED, 'PARTNER_ID_MISMATCH'), 400);
-    }
-    if (session.redirect_url && shopData.credentials.redirectUrl && session.redirect_url !== shopData.credentials.redirectUrl) {
-      return c.json(createErrorResponse(StandardErrorCodes.CHANNEL_AUTH_FAILED, 'REDIRECT_URL_MISMATCH'), 400);
+    const appsService = getMarketplaceAppsService(c);
+    await appsService.ensureAppTables(validatedEnv.DB);
+
+    // Look up credentials from registered apps first, then fall back to shop credentials
+    let appRecord = await appsService.getDecryptedAppByPartnerId(validatedEnv.DB, channel, session.partner_id);
+    let resolvedPartnerKey = appRecord?.partnerKey;
+    let appCategory: AppCategory = appRecord?.appCategory || 'inhouse';
+
+    if (!resolvedPartnerKey) {
+      const shopData = await credsService.getDecryptedShop(validatedEnv.DB, channel, targetShopId);
+      if (shopData && shopData.credentials.partnerKey) {
+        resolvedPartnerKey = shopData.credentials.partnerKey;
+        if (session.partner_id && shopData.credentials.partnerId && session.partner_id !== shopData.credentials.partnerId) {
+          return c.json(createErrorResponse(StandardErrorCodes.CHANNEL_AUTH_FAILED, 'PARTNER_ID_MISMATCH'), 400);
+        }
+      }
     }
 
-    // Atomically consume session with strict channel, shop association, and TTL check
+    if (!resolvedPartnerKey) {
+      return c.json(createErrorResponse(StandardErrorCodes.CHANNEL_AUTH_FAILED, 'APP_CREDENTIAL_MISSING'), 400);
+    }
+
+    // Atomically consume session with strict CAS
     const consumeRes = await validatedEnv.DB.prepare(
       `UPDATE oauth_sessions 
        SET status = 'CONSUMED', consumed_at = ? 
        WHERE state_nonce = ? 
          AND channel = ? 
-         AND (shop_id = ? OR shop_id IS NULL) 
          AND status = 'PENDING' 
          AND expires_at >= ?`
-    ).bind(Date.now(), state, channel, targetShopId, Date.now()).run();
+    ).bind(Date.now(), state, channel, Date.now()).run();
 
     if ((consumeRes?.meta?.changes ?? 0) !== 1) {
       return c.json(createErrorResponse(StandardErrorCodes.CHANNEL_AUTH_FAILED, 'REPLAY_ATTACK_DETECTED'), 400);
     }
+
+    const appCreds = {
+      channelId: channel,
+      shopId: targetShopId,
+      partnerId: session.partner_id,
+      partnerKey: resolvedPartnerKey,
+      redirectUrl: session.redirect_url || undefined,
+      environment: 'live' as const,
+    };
 
     const tokenManager = getTokenManagerService(c);
     const tokenPair = await tokenManager.completeOAuthCallback(validatedEnv.DB, registry, {
       channel,
       shopId: targetShopId,
       code,
+      credentials: appCreds,
+      appCategory,
     });
+
+    // Check if canonical shop row exists
+    let existingShop = await validatedEnv.DB.prepare(
+      'SELECT id, shop_name FROM shops WHERE channel = ? AND shop_id = ? LIMIT 1'
+    ).bind(channel, targetShopId).first<{ id: string; shop_name: string }>();
+
+    const shopPk = existingShop?.id || `${channel}_${targetShopId}`;
+
+    // Attach normalized grant to shop_app_authorizations
+    const appId = appRecord ? appRecord.appId : `${channel}_${appCategory}_${session.partner_id}`;
+    if (!appRecord) {
+      try {
+        await appsService.registerApp(validatedEnv.DB, {
+          channel,
+          appCategory,
+          partnerId: session.partner_id,
+          partnerKey: resolvedPartnerKey,
+          appName: `${channel.toUpperCase()} App ${session.partner_id}`,
+          redirectUri: session.redirect_url || undefined,
+        });
+      } catch {
+        // Safe fallback if already registered or mock D1
+      }
+    }
+    await appsService.saveShopAppAuthorization(validatedEnv.DB, {
+      shopPk,
+      shopId: targetShopId,
+      appId,
+      appCategory,
+      tokens: tokenPair,
+      verifiedAt: Date.now(),
+    });
+
+    // If appCategory === 'ads', also update ads columns in shops for backward compatibility
+    if (appCategory === 'ads') {
+      const encAdsPartnerKey = await encryptSecret(resolvedPartnerKey, resolveMasterKey(validatedEnv));
+      const encAdsAccess = await encryptSecret(tokenPair.accessToken, resolveMasterKey(validatedEnv));
+      const encAdsRefresh = await encryptSecret(tokenPair.refreshToken, resolveMasterKey(validatedEnv));
+      await validatedEnv.DB.prepare(`
+        UPDATE shops
+        SET ads_partner_id = ?,
+            ads_partner_key = ?,
+            ads_access_token = ?,
+            ads_refresh_token = ?,
+            updated_at = ?
+        WHERE id = ?;
+      `).bind(session.partner_id, encAdsPartnerKey, encAdsAccess, encAdsRefresh, Date.now(), shopPk).run();
+    }
 
     deleteCookie(c, 'shv_oauth_session', { path: '/' });
     return c.json(createSuccessResponse({
       authorized: true,
       channel,
       shopId: targetShopId,
+      appCategory,
       expireAtEpochMs: tokenPair.expireAtEpochMs,
     }));
   } catch (err: any) {
@@ -687,19 +974,28 @@ app.get('/channels/:channel/callback', async (c) => {
       throw new Error(reasonCode);
     }
 
-    // Verify exact app identity and shop association against current shop credentials in D1
     const credsService = getCredentialsService(c);
-    const shopData = await credsService.getDecryptedShop(validatedEnv.DB, channel, targetShopId);
-    if (!shopData) {
-      reasonCode = 'SHOP_NOT_FOUND';
-      throw new Error(reasonCode);
+    const appsService = getMarketplaceAppsService(c);
+    await appsService.ensureAppTables(validatedEnv.DB);
+
+    // Look up credentials from registered apps first, then fall back to shop credentials
+    let appRecord = await appsService.getDecryptedAppByPartnerId(validatedEnv.DB, channel, session.partner_id);
+    let resolvedPartnerKey = appRecord?.partnerKey;
+    let appCategory: AppCategory = appRecord?.appCategory || 'inhouse';
+
+    if (!resolvedPartnerKey) {
+      const shopData = await credsService.getDecryptedShop(validatedEnv.DB, channel, targetShopId);
+      if (shopData && shopData.credentials.partnerKey) {
+        resolvedPartnerKey = shopData.credentials.partnerKey;
+        if (session.partner_id && shopData.credentials.partnerId && session.partner_id !== shopData.credentials.partnerId) {
+          reasonCode = 'PARTNER_ID_MISMATCH';
+          throw new Error(reasonCode);
+        }
+      }
     }
-    if (session.partner_id && shopData.credentials.partnerId && session.partner_id !== shopData.credentials.partnerId) {
-      reasonCode = 'PARTNER_ID_MISMATCH';
-      throw new Error(reasonCode);
-    }
-    if (session.redirect_url && shopData.credentials.redirectUrl && session.redirect_url !== shopData.credentials.redirectUrl) {
-      reasonCode = 'REDIRECT_URL_MISMATCH';
+
+    if (!resolvedPartnerKey) {
+      reasonCode = 'APP_CREDENTIAL_MISSING';
       throw new Error(reasonCode);
     }
 
@@ -709,27 +1005,85 @@ app.get('/channels/:channel/callback', async (c) => {
        SET status = 'CONSUMED', consumed_at = ? 
        WHERE state_nonce = ? 
          AND channel = ? 
-         AND (shop_id = ? OR shop_id IS NULL) 
          AND status = 'PENDING' 
          AND expires_at >= ?`
-    ).bind(Date.now(), state, channel, targetShopId, Date.now()).run();
+    ).bind(Date.now(), state, channel, Date.now()).run();
 
     if ((consumeRes?.meta?.changes ?? 0) !== 1) {
       reasonCode = 'REPLAY_ATTACK_DETECTED';
       throw new Error(reasonCode);
     }
 
+    const appCreds = {
+      channelId: channel,
+      shopId: targetShopId,
+      partnerId: session.partner_id,
+      partnerKey: resolvedPartnerKey,
+      redirectUrl: session.redirect_url || undefined,
+      environment: 'live' as const,
+    };
+
     // Complete token exchange and persistence
     const tokenManager = getTokenManagerService(c);
-    await tokenManager.completeOAuthCallback(validatedEnv.DB, registry, {
+    const tokenPair = await tokenManager.completeOAuthCallback(validatedEnv.DB, registry, {
       channel,
       shopId: targetShopId,
       code,
+      credentials: appCreds,
+      appCategory,
     });
+
+    // Check if canonical shop row exists
+    let existingShop = await validatedEnv.DB.prepare(
+      'SELECT id, shop_name FROM shops WHERE channel = ? AND shop_id = ? LIMIT 1'
+    ).bind(channel, targetShopId).first<{ id: string; shop_name: string }>();
+
+    const shopPk = existingShop?.id || `${channel}_${targetShopId}`;
+
+    // Attach normalized grant to shop_app_authorizations
+    const appId = appRecord ? appRecord.appId : `${channel}_${appCategory}_${session.partner_id}`;
+    if (!appRecord) {
+      try {
+        await appsService.registerApp(validatedEnv.DB, {
+          channel,
+          appCategory,
+          partnerId: session.partner_id,
+          partnerKey: resolvedPartnerKey,
+          appName: `${channel.toUpperCase()} App ${session.partner_id}`,
+          redirectUri: session.redirect_url || undefined,
+        });
+      } catch {
+        // Safe fallback if already registered or mock D1
+      }
+    }
+    await appsService.saveShopAppAuthorization(validatedEnv.DB, {
+      shopPk,
+      shopId: targetShopId,
+      appId,
+      appCategory,
+      tokens: tokenPair,
+      verifiedAt: Date.now(),
+    });
+
+    // If appCategory === 'ads', also update ads columns in shops for backward compatibility
+    if (appCategory === 'ads') {
+      const encAdsPartnerKey = await encryptSecret(resolvedPartnerKey, resolveMasterKey(validatedEnv));
+      const encAdsAccess = await encryptSecret(tokenPair.accessToken, resolveMasterKey(validatedEnv));
+      const encAdsRefresh = await encryptSecret(tokenPair.refreshToken, resolveMasterKey(validatedEnv));
+      await validatedEnv.DB.prepare(`
+        UPDATE shops
+        SET ads_partner_id = ?,
+            ads_partner_key = ?,
+            ads_access_token = ?,
+            ads_refresh_token = ?,
+            updated_at = ?
+        WHERE id = ?;
+      `).bind(session.partner_id, encAdsPartnerKey, encAdsAccess, encAdsRefresh, Date.now(), shopPk).run();
+    }
 
     // Success redirect
     deleteCookie(c, 'shv_oauth_session', { path: '/' });
-    return c.redirect(`https://shophuyvan-analytics.nghiemchihuy.workers.dev/dashboard.html#shops?auth=success&channel=${encodeURIComponent(channel)}&shop_id=${encodeURIComponent(targetShopId)}`);
+    return c.redirect(`https://shophuyvan-analytics.nghiemchihuy.workers.dev/dashboard.html#shops?auth=success&channel=${encodeURIComponent(channel)}&shop_id=${encodeURIComponent(targetShopId)}&app=${encodeURIComponent(appCategory)}`);
   } catch (err: any) {
     deleteCookie(c, 'shv_oauth_session', { path: '/' });
     const rawMsg = String(err?.message || 'UNKNOWN_ERROR');

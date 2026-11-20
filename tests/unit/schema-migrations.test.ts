@@ -12,9 +12,10 @@ describe('Step 1 Schema Verification: D1 Migrations 0001-0004 & Index Query Plan
     '0002_saas_modules_schema.sql',
     '0003_schema_fixes.sql',
     '0004_oauth_sessions.sql',
+    '0005_marketplace_apps.sql',
   ];
 
-  it('should execute migrations 0001 through 0004 sequentially with zero SQLite errors', () => {
+  it('should execute migrations 0001 through 0005 sequentially with zero SQLite errors', () => {
     const db = new DatabaseSync(':memory:');
 
     for (const file of migrationFiles) {
@@ -23,6 +24,20 @@ describe('Step 1 Schema Verification: D1 Migrations 0001-0004 & Index Query Plan
       const sql = fs.readFileSync(sqlPath, 'utf8');
       db.exec(sql);
     }
+
+    // Verify marketplace_app_credentials table exists and has proper columns
+    const appCols = db.prepare('PRAGMA table_info(marketplace_app_credentials);').all() as Array<{ name: string; type: string }>;
+    assert.ok(appCols.some(c => c.name === 'app_id'));
+    assert.ok(appCols.some(c => c.name === 'partner_id'));
+    assert.ok(appCols.some(c => c.name === 'encrypted_partner_key'));
+    assert.ok(appCols.some(c => c.name === 'app_category'));
+
+    // Verify shop_app_authorizations table exists and has proper columns
+    const authCols = db.prepare('PRAGMA table_info(shop_app_authorizations);').all() as Array<{ name: string; type: string }>;
+    assert.ok(authCols.some(c => c.name === 'shop_pk'));
+    assert.ok(authCols.some(c => c.name === 'app_id'));
+    assert.ok(authCols.some(c => c.name === 'encrypted_access_token'));
+    assert.ok(authCols.some(c => c.name === 'auth_status'));
 
     // Verify oauth_sessions table exists and has proper columns
     const oauthCols = db.prepare('PRAGMA table_info(oauth_sessions);').all() as Array<{ name: string; type: string }>;

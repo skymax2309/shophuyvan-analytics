@@ -48,7 +48,7 @@ describe('R07 Security & Compliance: F39 Shopee OAuth 2024 Protocol & F41 Route-
     const db = new DatabaseSync(':memory:');
     const projectRoot = path.resolve(import.meta.dirname, '..', '..');
     const migrationsDir = path.join(projectRoot, 'services', 'app', 'migrations');
-    for (const file of ['0001_initial_schema.sql', '0002_saas_modules_schema.sql', '0003_schema_fixes.sql', '0004_oauth_sessions.sql']) {
+    for (const file of ['0001_initial_schema.sql', '0002_saas_modules_schema.sql', '0003_schema_fixes.sql', '0004_oauth_sessions.sql', '0005_marketplace_apps.sql']) {
       db.exec(fs.readFileSync(path.join(migrationsDir, file), 'utf8'));
     }
 
@@ -78,6 +78,9 @@ describe('R07 Security & Compliance: F39 Shopee OAuth 2024 Protocol & F41 Route-
     const d1Shim = {
       prepare(sql: string) {
         return makeBound(sql, []);
+      },
+      async exec(sql: string) {
+        db.exec(sql);
       }
     };
 

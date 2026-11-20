@@ -3404,7 +3404,21 @@
               <span>🔑</span>
               <span>2. Cặp Khóa Ứng Dụng (App Credentials)</span>
             </div>
-            <span style="font-size:10.5px; color:#15803d; font-weight:600; background:#dcfce7; padding:2px 8px; border-radius:4px;">In-House Live API</span>
+            <span style="font-size:10.5px; color:#15803d; font-weight:600; background:#dcfce7; padding:2px 8px; border-radius:4px;" id="cfg-app-badge-pill">In-House Live API</span>
+          </div>
+
+          <!-- PHÂN HỆ ỨNG DỤNG (F47 HỖ TRỢ 1 SHOP GẮN NHIỀU APP: BÁN HÀNG, ADS, VIDEO) -->
+          <div class="form-group" style="margin-bottom:10px;" id="cfg-app-category-group">
+            <label class="form-label" style="display:flex; justify-content:space-between; font-size:12px; font-weight:600; color:#0f172a;">
+              <span>Phân hệ ứng dụng kết nối (App Category)</span>
+              <span style="font-size:10.5px; color:#2563eb; font-weight:600;">1 Shop hỗ trợ gắn nhiều App</span>
+            </label>
+            <select class="form-select" id="cfg-app-category" onchange="onAppCategoryChange(this.value)">
+              <option value="inhouse" selected>📦 Bán Hàng & Vận Hành (App chihuy1984 - Partner ID 2032989)</option>
+              <option value="ads">📢 Quảng Cáo Shopee Ads (App ADS GIADUNGHUYVAN - Partner ID 2034206)</option>
+              <option value="video">🎬 Quản Lý Video & Livestream (App GiaDungHuyVan Video - Partner ID 2034160)</option>
+              <option value="custom">⚙️ Tùy chỉnh (Nhập Partner ID / Key riêng)</option>
+            </select>
           </div>
 
           <div class="form-grid-2">
@@ -3863,10 +3877,42 @@
       updateOAuthUrlPreview();
     }
 
-    function openShopApiConfigModal(shopId) {
+    function onAppCategoryChange(val) {
+      const pInput = document.getElementById('cfg-partner-id');
+      const pHint = document.getElementById('cfg-partner-hint');
+      const pill = document.getElementById('cfg-app-badge-pill');
+      if (val === 'inhouse') {
+        if (pInput) pInput.value = '2032989';
+        if (pHint) pHint.innerText = '(App chihuy1984)';
+        if (pill) { pill.innerText = 'In-House Live API'; pill.style.background = '#dcfce7'; pill.style.color = '#15803d'; }
+      } else if (val === 'ads') {
+        if (pInput) pInput.value = '2034206';
+        if (pHint) pHint.innerText = '(App ADS GIADUNGHUYVAN)';
+        if (pill) { pill.innerText = 'Shopee Ads API'; pill.style.background = '#fee2e2'; pill.style.color = '#b91c1c'; }
+      } else if (val === 'video') {
+        if (pInput) pInput.value = '2034160';
+        if (pHint) pHint.innerText = '(App GiaDungHuyVan Video)';
+        if (pill) { pill.innerText = 'Shopee Video API'; pill.style.background = '#e0e7ff'; pill.style.color = '#4338ca'; }
+      } else {
+        if (pHint) pHint.innerText = '(Tùy chỉnh)';
+        if (pill) { pill.innerText = 'Custom App API'; pill.style.background = '#f1f5f9'; pill.style.color = '#475569'; }
+      }
+      updateOAuthUrlPreview();
+    }
+    window.onAppCategoryChange = onAppCategoryChange;
+
+    function openShopApiConfigModal(shopId, defaultCategory) {
       const pingResult = document.getElementById('cfg-ping-result');
       if (pingResult) pingResult.style.display = 'none';
       let s = null;
+
+      if (defaultCategory) {
+        const catSelect = document.getElementById('cfg-app-category');
+        if (catSelect) {
+          catSelect.value = defaultCategory;
+          onAppCategoryChange(defaultCategory);
+        }
+      }
 
       if (shopId === 'new' || (typeof shopId === 'string' && shopId.startsWith('new_'))) {
         document.getElementById('cfg-shop-internal-id').value = 'new_' + Date.now();
@@ -3994,28 +4040,17 @@
     async function updateOAuthUrlPreview() {
       const channel = document.getElementById('cfg-shop-channel').value;
       const rawShopId = (document.getElementById('cfg-shop-id')?.value || '').trim();
+      const partnerId = (document.getElementById('cfg-partner-id')?.value || '').trim();
       const previewEl = document.getElementById('cfg-oauth-preview');
+      if (!previewEl) return '';
 
-      if (!rawShopId) {
-        if (previewEl) previewEl.innerText = 'Vui lòng nhập/chọn Mã Gian Hàng (Shop ID) để lấy đường link ủy quyền server-signed.';
-        return '';
+      if (channel === 'shopee') {
+        const canonicalRedirect = 'https://huyvan-worker-api.nghiemchihuy.workers.dev/channels/shopee/callback';
+        previewEl.innerText = `https://open.shopee.com/auth?partner_id=${partnerId || '2032989'}&auth_type=seller&redirect_uri=${encodeURIComponent(canonicalRedirect)}&response_type=code&state=[SERVER_GENERATED_NONCE]`;
+      } else {
+        previewEl.innerText = 'Chưa tạo liên kết ủy quyền. Nhấn nút bên dưới để server ký link.';
       }
-
-      // Attempt to fetch server-signed OAuth URL from backend API
-      if (window.omihubLiveApi && typeof window.omihubLiveApi.request === 'function') {
-        try {
-          const res = await window.omihubLiveApi.request('GET', `/api/v1/auth/oauth-url/${channel}?shop_id=${encodeURIComponent(rawShopId)}`);
-          if (res.ok && res.json && res.json.data && res.json.data.authUrl) {
-            if (previewEl) previewEl.innerText = res.json.data.authUrl;
-            return res.json.data.authUrl;
-          }
-        } catch (_) {}
-      }
-
-      if (previewEl) {
-        previewEl.innerText = 'Chưa tạo liên kết ủy quyền. Nhấn "Mở Trang Đăng Nhập Shopee Ủy Quyền" để server ký link.';
-      }
-      return '';
+      return previewEl.innerText;
     }
 
     function copyShopeeAuthUrl() {
@@ -4034,12 +4069,16 @@
     async function openShopeeAuthWindow() {
       const channel = document.getElementById('cfg-shop-channel').value;
       const rawShopId = (document.getElementById('cfg-shop-id')?.value || '').trim();
+      const partnerId = (document.getElementById('cfg-partner-id')?.value || '').trim();
+      const partnerKey = (document.getElementById('cfg-partner-key')?.value || '').trim();
+      const appCategory = (document.getElementById('cfg-app-category')?.value || 'inhouse').toLowerCase();
+      const catSelect = document.getElementById('cfg-app-category');
+      const appName = catSelect ? catSelect.options[catSelect.selectedIndex]?.text || '' : '';
       const previewEl = document.getElementById('cfg-oauth-preview');
       const names = { shopee: 'Shopee Open Platform', lazada: 'Lazada Open Platform', tiktok: 'TikTok Shop' };
 
-      if (!rawShopId) {
-        showToast('⚠️ Vui lòng nhập/chọn Mã Gian Hàng (Shop ID) trước khi ủy quyền!');
-        if (previewEl) previewEl.innerText = 'Vui lòng chọn hoặc nhập Shop ID trước.';
+      if (!partnerId) {
+        showToast('⚠️ Vui lòng nhập Partner ID (Mã đối tác)!');
         return;
       }
 
@@ -4049,11 +4088,27 @@
       let errMsg = '';
       if (window.omihubLiveApi && typeof window.omihubLiveApi.request === 'function') {
         try {
-          const res = await window.omihubLiveApi.request('GET', `/api/v1/auth/oauth-url/${channel}?shop_id=${encodeURIComponent(rawShopId)}`);
+          // Priority: call POST /api/v1/auth/oauth-initiate/:channel (two-field onboarding without pre-known Shop ID)
+          const res = await window.omihubLiveApi.request('POST', `/api/v1/auth/oauth-initiate/${channel}`, {
+            body: {
+              partnerId,
+              partnerKey,
+              appCategory,
+              appName,
+              shopId: rawShopId || undefined,
+            }
+          });
           if (res.ok && res.json && res.json.data && res.json.data.authUrl) {
             targetUrl = res.json.data.authUrl;
           } else {
-            errMsg = res.json?.error?.message || `HTTP ${res.status}`;
+            // Fallback: GET /api/v1/auth/oauth-url/:channel
+            const queryParam = rawShopId ? `shop_id=${encodeURIComponent(rawShopId)}` : `partner_id=${encodeURIComponent(partnerId)}`;
+            const fbRes = await window.omihubLiveApi.request('GET', `/api/v1/auth/oauth-url/${channel}?${queryParam}`);
+            if (fbRes.ok && fbRes.json && fbRes.json.data && fbRes.json.data.authUrl) {
+              targetUrl = fbRes.json.data.authUrl;
+            } else {
+              errMsg = res.json?.error?.message || fbRes.json?.error?.message || `HTTP ${res.status}`;
+            }
           }
         } catch (e) {
           errMsg = String(e?.message || e);
@@ -4061,11 +4116,16 @@
       }
 
       if (!targetUrl) {
-        const displayErr = errMsg || 'Không thể kết nối API hoặc thông số App chưa được lưu trong D1';
+        const displayErr = errMsg || 'Không thể kết nối API hoặc thông số App chưa hợp lệ';
         if (previewEl) previewEl.innerText = `❌ Không thể tạo link ủy quyền từ server: ${displayErr}`;
         showToast(`❌ Không thể mở trang ủy quyền: ${displayErr}`);
         return;
       }
+
+      if (previewEl) previewEl.innerText = targetUrl;
+      showToast(`🚀 Đang mở cửa sổ ủy quyền ${names[channel] || channel}...`);
+      window.open(targetUrl, '_blank');
+    }
 
       if (previewEl) previewEl.innerText = targetUrl;
       showToast(`🚀 Đang chuyển hướng sang cổng ủy quyền ${names[channel] || channel}...`);
@@ -4241,8 +4301,10 @@
                 <strong style="color:#0f172a; font-size:13px;">${s.name}</strong>
                 <span style="font-size:10px; background:#dcfce7; color:#15803d; font-weight:700; padding:1px 6px; border-radius:4px;">${s.isMain ? 'Chính' : 'Đã Lưu'}</span>
               </div>
-              <div style="font-size:11px; color:#64748b; margin-top:2px; display:flex; gap:6px; flex-wrap:wrap;">
-                <span style="color:#c2410c; font-weight:600;">In-House</span>
+              <div style="font-size:11px; color:#64748b; margin-top:3px; display:flex; gap:6px; flex-wrap:wrap; align-items:center;">
+                <span style="background:#dcfce7; color:#15803d; font-size:10px; font-weight:700; padding:1px 6px; border-radius:3px;">📦 Bán hàng: ACTIVE</span>
+                <span style="background:${s.adsPartnerId ? '#dbeafe' : '#f1f5f9'}; color:${s.adsPartnerId ? '#1d4ed8' : '#64748b'}; font-size:10px; font-weight:700; padding:1px 6px; border-radius:3px;">📢 Ads: ${s.adsPartnerId ? 'ACTIVE' : 'Chưa gắn'}</span>
+                <span style="background:${s.videoPartnerId ? '#f3e8ff' : '#f1f5f9'}; color:${s.videoPartnerId ? '#7e22ce' : '#64748b'}; font-size:10px; font-weight:700; padding:1px 6px; border-radius:3px;">🎬 Video: ${s.videoPartnerId ? 'ACTIVE' : 'Chưa gắn'}</span>
                 <span>•</span>
                 <span>Partner: <code style="color:#0f172a; font-weight:600;">${s.partnerId || '-'}</code></span>
                 <span>•</span>
@@ -4269,8 +4331,11 @@
         <td><span style="font-size:11px; font-weight:600; color:#15803d; background:#ecfdf5; border:1px solid #a7f3d0; padding:2px 8px; border-radius:4px;">${s.expireDate || '12/04/2027'}</span></td>
         <td style="text-align:right;">
           <div style="display:inline-flex; align-items:center; gap:6px;">
+            <button class="btn-api-add-app" onclick="openShopApiConfigModal('${s.id}', 'ads')" style="padding:4px 8px; font-size:11px; border-radius:6px; border:1px solid #bfdbfe; background:#eff6ff; color:#1d4ed8; font-weight:600; cursor:pointer;" title="Gắn thêm App Ads hoặc Video vào gian hàng này">
+              + Thêm App
+            </button>
             <button class="btn-api-config" onclick="openShopApiConfigModal('${s.id}')" title="Cấu hình API gian hàng">
-              ⚙️ Cấu hình API
+              ⚙️ Cấu hình
             </button>
             <button class="btn-api-sync" onclick="quickSyncShop('${s.id}')" title="Đồng bộ ngay">
               🔄 Đồng bộ
@@ -5057,6 +5122,8 @@
                 shopId: s.shop_id || '',
                 redirectUrl: s.redirect_url || '',
                 appCategory: s.app_category || 'inhouse',
+                adsPartnerId: s.ads_partner_id || '',
+                videoPartnerId: s.video_partner_id || '',
                 environment: s.environment || 'live',
                 syncOrders: s.sync_orders !== 0,
                 syncInventory: s.sync_inventory !== 0,

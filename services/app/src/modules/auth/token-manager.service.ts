@@ -150,6 +150,7 @@ export class TokenManagerService {
 
   /**
    * Exchanges OAuth callback authorization code via channel connector and stores encrypted tokens.
+   * Supports new shop onboarding where shop record is created dynamically after OAuth callback.
    */
   async completeOAuthCallback(
     db: D1Database,
@@ -158,14 +159,20 @@ export class TokenManagerService {
       readonly channel: string;
       readonly shopId: string;
       readonly code: string;
+      readonly credentials?: ShopAppCredentials;
+      readonly appCategory?: string;
     }
   ): Promise<ChannelTokenPair> {
     const decrypted = await this.credentialsService.getDecryptedShop(db, params.channel, params.shopId);
-    if (!decrypted) {
-      throw new Error(`SHOP_NOT_FOUND: Cannot complete OAuth for unregistered shop ${params.channel}:${params.shopId}`);
+    let appCreds = params.credentials;
+    if (!appCreds) {
+      if (!decrypted) {
+        throw new Error(`SHOP_NOT_FOUND: Cannot complete OAuth for unregistered shop ${params.channel}:${params.shopId}`);
+      }
+      appCreds = decrypted.credentials;
     }
 
-    if (!decrypted.credentials.partnerKey || !decrypted.credentials.partnerId) {
+    if (!appCreds.partnerKey || !appCreds.partnerId) {
       throw new Error(`APP_CREDENTIAL_MISSING: Shop ${params.channel}:${params.shopId} lacks partnerKey or partnerId in D1.`);
     }
 
@@ -174,12 +181,30 @@ export class TokenManagerService {
       throw new Error(`OAUTH_EXCHANGE_UNSUPPORTED: Connector ${params.channel} does not implement exchangeCodeForToken.`);
     }
 
-    const tokenPair = await connector.exchangeCodeForToken(decrypted.credentials, params.code);
-    await this.persistTokens(db, {
-      channel: params.channel,
-      shopId: params.shopId,
-      tokens: tokenPair,
-    });
+    const tokenPair = await connector.exchangeCodeForToken(appCreds, params.code);
+
+    if (!decrypted) {
+      // Dynamic creation of verified shop upon receiving official vendor callback
+      await this.credentialsService.upsertShop(db, {
+        id: `${params.channel}_${params.shopId}`,
+        channel: params.channel,
+        shop_id: params.shopId,
+        shop_name: `Gian hàng ${params.channel.toUpperCase()} ${params.shopId}`,
+        app_category: params.appCategory || 'inhouse',
+        partner_id: appCreds.partnerId,
+        partner_key: appCreds.partnerKey,
+        redirect_url: appCreds.redirectUrl,
+        access_token: tokenPair.accessToken,
+        refresh_token: tokenPair.refreshToken,
+        token_expire_at: tokenPair.expireAtEpochMs,
+      });
+    } else {
+      await this.persistTokens(db, {
+        channel: params.channel,
+        shopId: params.shopId,
+        tokens: tokenPair,
+      });
+    }
 
     return tokenPair;
   }
