@@ -1910,9 +1910,19 @@ app.post('/api/webhooks/lazada', async (c) => {
       queryParams[k] = v;
     });
 
-    const shopId = String(
-      parsed.seller_id || parsed.shop_id || queryParams.seller_id || queryParams.shop_id || ''
-    ).trim();
+    const bodyShopId = String(parsed.seller_id || parsed.shop_id || '').trim();
+    const queryShopId = String(queryParams.seller_id || queryParams.shop_id || '').trim();
+    if (bodyShopId && queryShopId && bodyShopId !== queryShopId) {
+      return c.json(
+        createErrorResponse(
+          StandardErrorCodes.FORBIDDEN,
+          'FORBIDDEN_SHOP_MISMATCH: Query shop_id does not match body seller_id'
+        ),
+        403
+      );
+    }
+
+    const shopId = (bodyShopId || queryShopId).trim();
     if (!shopId || shopId.endsWith('_default')) {
       return c.json(
         createErrorResponse(
@@ -2052,6 +2062,17 @@ app.post('/api/webhooks/tiktok', async (c) => {
     }
 
     const tiktokConnector = registry.resolve('tiktok') as TikTokConnector;
+    const integrationMode = tiktokConnector.getIntegrationMode(shopData.credentials, shopData.shopRecord);
+    if (integrationMode !== 'OFFICIAL_PARTNER_API') {
+      return c.json(
+        createErrorResponse(
+          StandardErrorCodes.FORBIDDEN,
+          `TIKTOK_OFFICIAL_PARTNER_UNCONFIGURED: Shop '${shopId}' is operating in SELLER_CENTER_CHROME_OR_CSV_BRIDGE mode. Public vendor webhooks are disabled for this shop.`
+        ),
+        403
+      );
+    }
+
     const reqHeaders: Record<string, string> = {
       authorization: signHeader,
       'x-tts-signature': signHeader,
@@ -2059,7 +2080,8 @@ app.post('/api/webhooks/tiktok', async (c) => {
     const isValid = await tiktokConnector.verifyWebhookSignature(
       shopData.credentials,
       rawBody,
-      reqHeaders
+      reqHeaders,
+      shopData.shopRecord
     );
     if (!isValid) {
       return c.json(

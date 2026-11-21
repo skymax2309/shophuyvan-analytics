@@ -4,6 +4,23 @@
  * In-House IM Chat App: CHAT FOR SHOPHUYVAN LAZADA (App Key: 138495)
  */
 
+import crypto from 'node:crypto';
+
+/**
+ * Compares two hex strings using timing-safe comparison to prevent side-channel timing attacks
+ */
+export function timingSafeCompareHex(a: string, b: string): boolean {
+  if (typeof a !== 'string' || typeof b !== 'string') return false;
+  const cleanA = a.trim().toUpperCase();
+  const cleanB = b.trim().toUpperCase();
+  if (cleanA.length === 0 || cleanB.length === 0 || cleanA.length !== cleanB.length) return false;
+  try {
+    return crypto.timingSafeEqual(Buffer.from(cleanA, 'utf8'), Buffer.from(cleanB, 'utf8'));
+  } catch {
+    return false;
+  }
+}
+
 /**
  * Computes HMAC-SHA256 uppercase hex string using Web Crypto API
  */
@@ -55,18 +72,51 @@ export async function signLazadaApi(params: {
 
 /**
  * Verifies Lazada Webhook Callback signature
+ * If rawBody is non-empty, the signature MUST cryptographically bind rawBody
+ * (either direct HMAC of rawBody or HMAC of apiPath + sortedQueryParams + rawBody).
+ * If rawBody is empty (e.g. GET handshake), verifies query parameters alone.
  */
 export async function verifyLazadaWebhookSignature(params: {
   readonly appSecret: string;
   readonly apiPath: string;
   readonly queryParams: Record<string, string | number | boolean | undefined>;
   readonly receivedSign: string;
+  readonly rawBody?: string;
 }): Promise<boolean> {
   if (!params.receivedSign) return false;
+
+  // When rawBody is provided and non-empty (as in order push POSTs),
+  // a query-only signature that does not incorporate rawBody CANNOT authorize the request.
+  if (params.rawBody && params.rawBody.trim().length > 0) {
+    // 1. Direct raw body signature: HMAC-SHA256(appSecret, rawBody)
+    const bodySig = await hmacSha256UpperHex(params.appSecret, params.rawBody);
+    if (timingSafeCompareHex(bodySig, params.receivedSign)) {
+      return true;
+    }
+
+    // 2. Bound query + rawBody signature: apiPath + sortedQueryParams + rawBody
+    const sortedKeys = Object.keys(params.queryParams)
+      .filter((k) => k !== 'sign' && params.queryParams[k] !== undefined && params.queryParams[k] !== null)
+      .sort();
+    let signSource = params.apiPath;
+    for (const key of sortedKeys) {
+      signSource += `${key}${params.queryParams[key]}`;
+    }
+    signSource += params.rawBody;
+    const boundSig = await hmacSha256UpperHex(params.appSecret, signSource);
+    if (timingSafeCompareHex(boundSig, params.receivedSign)) {
+      return true;
+    }
+
+    // Fail closed: rawBody is present but not cryptographically bound by receivedSign
+    return false;
+  }
+
+  // Only if rawBody is completely absent/empty (e.g. GET handshake), verify query parameters
   const expectedSign = await signLazadaApi({
     apiPath: params.apiPath,
     appSecret: params.appSecret,
     queryParams: params.queryParams,
   });
-  return expectedSign.toUpperCase() === params.receivedSign.trim().toUpperCase();
+  return timingSafeCompareHex(expectedSign, params.receivedSign);
 }

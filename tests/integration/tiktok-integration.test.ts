@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import crypto from 'node:crypto';
 import { app } from '../../services/app/src/index.ts';
 import { encryptSecret } from '../../services/app/src/core/crypto-vault.ts';
+import { computeOfficialTikTokWebhookSignature } from '../../services/app/src/modules/channels/tiktok/tiktok-signer.ts';
 
 describe('Step 5 Integration: TikTok Shop Webhook Ingestion & CSV Import Endpoint', () => {
   const r2Storage = new Map<string, { body: any; metadata?: any }>();
@@ -119,7 +120,9 @@ describe('Step 5 Integration: TikTok Shop Webhook Ingestion & CSV Import Endpoin
       id: 'shop_tts_01',
       channel: 'tiktok',
       shop_id: 'giadunghuyvan_tiktok',
+      partner_id: 'tts_partner_app_key',
       partner_key: encryptedSecret,
+      app_category: 'official_partner',
     });
 
     const webhookPayload = JSON.stringify({
@@ -135,10 +138,7 @@ describe('Step 5 Integration: TikTok Shop Webhook Ingestion & CSV Import Endpoin
       },
     });
 
-    const signature = crypto
-      .createHmac('sha256', appSecret)
-      .update(webhookPayload, 'utf8')
-      .digest('hex');
+    const signature = computeOfficialTikTokWebhookSignature(appSecret, 'tts_partner_app_key', webhookPayload);
 
     const req = new Request('https://omihub.api/api/webhooks/tiktok', {
       method: 'POST',

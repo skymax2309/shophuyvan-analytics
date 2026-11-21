@@ -2,7 +2,7 @@ import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import { ShopeeConnector } from '../../services/app/src/modules/channels/shopee/shopee.connector.ts';
 import { LazadaOmsConnector } from '../../services/app/src/modules/channels/lazada/lazada.connector.ts';
-import { signLazadaApi } from '../../services/app/src/modules/channels/lazada/lazada.signer.ts';
+import { signLazadaApi, hmacSha256UpperHex } from '../../services/app/src/modules/channels/lazada/lazada.signer.ts';
 import { TokenManagerService } from '../../services/app/src/modules/auth/token-manager.service.ts';
 import { ShopCredentialsService } from '../../services/app/src/modules/auth/shop-credentials.service.ts';
 import { ConnectorRegistry } from '../../services/app/src/core/connector-registry.ts';
@@ -352,23 +352,20 @@ describe('Step 2 Integration: Real HTTP Channel Connectors & Single-Flight Token
     assert.equal(tokens.accessToken, 'lzd_access_token_live');
     assert.equal(tokens.sellerId, 'VN10023456');
 
-    // 2. Webhook signature verification with query params
+    // 2. Webhook signature verification with payload-bound signature
     const queryParams = {
       app_key: '138495',
       timestamp: '1732000000000',
       sign_method: 'sha256',
       session_id: 'sess_lz_900',
     };
-    const validSign = await signLazadaApi({
-      apiPath: '/channels/lazada/chat/callback',
-      appSecret: 'lazada_chat_secret_138495',
-      queryParams,
-    });
+    const rawBody = '{"event":"message"}';
+    const validSign = await hmacSha256UpperHex('lazada_chat_secret_138495', rawBody);
     const verified = await connector.verifyWebhookSignature(
       creds,
-      '{"event":"message"}',
-      { 'x-webhook-path': '/channels/lazada/chat/callback' },
-      { ...queryParams, sign: validSign }
+      rawBody,
+      { 'x-webhook-path': '/channels/lazada/chat/callback', sign: validSign },
+      queryParams
     );
     assert.equal(verified, true);
 

@@ -16,12 +16,33 @@ import type {
 import { signTikTokRequest, verifyTikTokWebhookSignature } from './tiktok-signer.ts';
 import { parseTikTokOrderCsv, type CsvOrderParseResult } from './tiktok-csv-parser.ts';
 
+export type TikTokIntegrationMode = 'OFFICIAL_PARTNER_API' | 'SELLER_CENTER_CHROME_OR_CSV_BRIDGE';
+
+export function getTikTokIntegrationMode(
+  config: ShopAppCredentials,
+  shopRecord?: { app_category?: string }
+): TikTokIntegrationMode {
+  // If explicitly declared as official_partner in app_category:
+  if (shopRecord?.app_category === 'official_partner') {
+    return 'OFFICIAL_PARTNER_API';
+  }
+  // Default for Shop Huy Van owner account: Seller Center Chrome / CSV Bridge
+  return 'SELLER_CENTER_CHROME_OR_CSV_BRIDGE';
+}
+
 /**
  * TikTok Shop Channel Connector
  * Implements IChannelConnector according to TikTok Shop Open API v2 specifications
  * and supports seller-export offline fallback ingestion.
  */
 export class TikTokConnector implements IChannelConnector {
+  getIntegrationMode(
+    config: ShopAppCredentials,
+    shopRecord?: { app_category?: string }
+  ): TikTokIntegrationMode {
+    return getTikTokIntegrationMode(config, shopRecord);
+  }
+
   private readonly baseUrl = 'https://open-api.tiktokglobalshop.com';
   private readonly authUrl = 'https://auth.tiktok-shops.com';
 
@@ -141,16 +162,29 @@ export class TikTokConnector implements IChannelConnector {
   async verifyWebhookSignature(
     config: ShopAppCredentials,
     rawBody: string,
-    headers: Record<string, string>
+    headers: Record<string, string>,
+    shopRecord?: { app_category?: string }
   ): Promise<boolean> {
+    const mode = this.getIntegrationMode(config, shopRecord);
+    // If shop is operating in SELLER_CENTER_CHROME_OR_CSV_BRIDGE mode,
+    // public vendor webhooks are disabled (fail-closed)
+    if (mode !== 'OFFICIAL_PARTNER_API') {
+      return false;
+    }
+
+    const appKey = config.partnerId || '';
     const appSecret = config.partnerKey || '';
+    if (!appKey || !appSecret) {
+      return false;
+    }
+
     const sig =
       headers['authorization'] ||
       headers['Authorization'] ||
       headers['x-tts-signature'] ||
       headers['signature'] ||
       '';
-    return verifyTikTokWebhookSignature(appSecret, rawBody, sig);
+    return verifyTikTokWebhookSignature(appSecret, rawBody, sig, appKey);
   }
 
   async parseWebhookEvent(rawBody: string): Promise<NormalizedWebhookEvent> {

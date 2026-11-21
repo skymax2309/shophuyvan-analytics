@@ -47,25 +47,68 @@ export function signTikTokRequest(options: TikTokSignOptions): string {
 }
 
 /**
+ * Computes official TikTok Shop Partner webhook signature
+ * String to sign = app_key + rawBody
+ * Signature = HMAC-SHA256(app_secret, app_key + rawBody)
+ */
+export function computeOfficialTikTokWebhookSignature(
+  appSecret: string,
+  appKey: string,
+  rawBody: string
+): string {
+  if (!appSecret || !appKey) {
+    throw new Error('TIKTOK_SIGN_ERROR: appSecret and appKey are required for official webhook signature.');
+  }
+  return crypto
+    .createHmac('sha256', appSecret)
+    .update(appKey + rawBody, 'utf8')
+    .digest('hex')
+    .toLowerCase();
+}
+
+/**
  * Verifies incoming TikTok Shop webhook signature.
  * Compares timing-safely to prevent side-channel timing attacks.
+ * In OFFICIAL_PARTNER_API mode with appKey, enforces HMAC-SHA256(app_secret, app_key + rawBody).
  */
 export function verifyTikTokWebhookSignature(
   appSecret: string,
   rawBody: string,
-  providedSignature: string
+  providedSignature: string,
+  appKey?: string
 ): boolean {
   if (!appSecret || !rawBody || !providedSignature) {
     return false;
   }
 
+  const cleanProvided = providedSignature.trim().toLowerCase();
+
+  // 1. If appKey is provided (Official TikTok Shop Partner Webhook contract):
+  if (appKey && appKey.trim().length > 0) {
+    const expectedOfficial = computeOfficialTikTokWebhookSignature(appSecret, appKey.trim(), rawBody);
+    if (expectedOfficial.length === cleanProvided.length) {
+      try {
+        if (
+          crypto.timingSafeEqual(
+            Buffer.from(expectedOfficial, 'utf8'),
+            Buffer.from(cleanProvided, 'utf8')
+          )
+        ) {
+          return true;
+        }
+      } catch {
+        // Fall through to direct fallback
+      }
+    }
+  }
+
+  // 2. Direct rawBody HMAC (legacy / fallback)
   const expected = crypto
     .createHmac('sha256', appSecret)
     .update(rawBody, 'utf8')
     .digest('hex')
     .toLowerCase();
 
-  const cleanProvided = providedSignature.trim().toLowerCase();
   if (expected.length !== cleanProvided.length) {
     return false;
   }

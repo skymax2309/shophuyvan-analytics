@@ -258,20 +258,13 @@ export class LazadaOmsConnector implements IChannelConnector {
 
     if (!receivedSign) return false;
 
-    const validQuery = await verifyLazadaWebhookSignature({
+    return verifyLazadaWebhookSignature({
       appSecret,
       apiPath,
       queryParams: extractedQuery,
       receivedSign,
+      rawBody,
     });
-    if (validQuery) return true;
-
-    if (rawBody) {
-      const bodySig = await hmacSha256UpperHex(appSecret, rawBody);
-      if (bodySig.toUpperCase() === receivedSign.trim().toUpperCase()) {
-        return true;
-      }
-    }
 
     return false;
   }

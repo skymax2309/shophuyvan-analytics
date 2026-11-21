@@ -9,6 +9,7 @@ import { StaffAuthService } from '../../services/app/src/modules/auth/staff-auth
 import { encryptSecret } from '../../services/app/src/core/crypto-vault.ts';
 import { hmacSha256Hex } from '../../services/app/src/modules/channels/shopee/shopee.signer.ts';
 import { hmacSha256UpperHex } from '../../services/app/src/modules/channels/lazada/lazada.signer.ts';
+import { computeOfficialTikTokWebhookSignature } from '../../services/app/src/modules/channels/tiktok/tiktok-signer.ts';
 import { createD1, createR2 } from '../helpers/d1-r2-fixtures.ts';
 
 const MIGRATIONS_DIR = path.resolve(import.meta.dirname, '../../services/app/migrations');
@@ -50,13 +51,14 @@ describe('R32 Integration: Marketplace Webhook Signatures, Server-Resolved OAuth
     sqlite: DatabaseSync,
     channel: string,
     shopId: string,
-    partnerKeyRaw: string
+    partnerKeyRaw: string,
+    appCategory: string = 'inhouse'
   ) {
     const encKey = await encryptSecret(partnerKeyRaw, masterKey);
     sqlite
       .prepare(
         `INSERT INTO shops (id, channel, shop_id, shop_name, partner_id, partner_key, app_category, auth_status, created_at, updated_at)
-         VALUES (?, ?, ?, ?, 'PID_TEST', ?, 'inhouse', 'ACTIVE', ?, ?)`
+         VALUES (?, ?, ?, ?, 'PID_TEST', ?, ?, 'ACTIVE', ?, ?)`
       )
       .run(
         `shop_${channel}_${shopId}`,
@@ -64,6 +66,7 @@ describe('R32 Integration: Marketplace Webhook Signatures, Server-Resolved OAuth
         shopId,
         `Shop ${channel.toUpperCase()} ${shopId}`,
         encKey,
+        appCategory,
         Date.now(),
         Date.now()
       );
@@ -419,11 +422,11 @@ describe('R32 Integration: Marketplace Webhook Signatures, Server-Resolved OAuth
       assert.equal(sqlite.prepare('SELECT * FROM orders WHERE order_sn = ?').get('TTS-UNSIG-01'), undefined);
     });
 
-    it('rejects forged TikTok signature with 401', async () => {
+    it('rejects forged TikTok signature with 401 in official partner mode', async () => {
       const sqlite = buildTestSqlite();
       const r2 = createR2();
       const env = createTestEnv(sqlite, r2.bucket);
-      await seedTestShop(sqlite, 'tiktok', shopId, appSecret);
+      await seedTestShop(sqlite, 'tiktok', shopId, appSecret, 'official_partner');
 
       const payload = JSON.stringify({
         shop_id: shopId,
@@ -447,11 +450,39 @@ describe('R32 Integration: Marketplace Webhook Signatures, Server-Resolved OAuth
       assert.match(json.error.message, /INVALID_WEBHOOK_SIGNATURE/);
     });
 
-    it('accepts valid signed TikTok webhook and persists to D1 and R2', async () => {
+    it('rejects TikTok webhook with 403 when shop is in SELLER_CENTER_CHROME_OR_CSV_BRIDGE mode', async () => {
       const sqlite = buildTestSqlite();
       const r2 = createR2();
       const env = createTestEnv(sqlite, r2.bucket);
-      await seedTestShop(sqlite, 'tiktok', shopId, appSecret);
+      await seedTestShop(sqlite, 'tiktok', shopId, appSecret, 'inhouse');
+
+      const payload = JSON.stringify({
+        shop_id: shopId,
+        data: { order_id: 'TTS-CHROME-01', order_status: 'READY_TO_SHIP' },
+      });
+
+      const res = await app.fetch(
+        new Request('https://omihub.api/api/webhooks/tiktok', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            'x-tts-signature': '0000000000000000000000000000000000000000000000000000000000000000',
+          },
+          body: payload,
+        }),
+        env as any
+      );
+
+      assert.equal(res.status, 403);
+      const json = (await res.json()) as any;
+      assert.match(json.error.message, /TIKTOK_OFFICIAL_PARTNER_UNCONFIGURED/);
+    });
+
+    it('accepts valid signed TikTok webhook and persists to D1 and R2 in official partner mode', async () => {
+      const sqlite = buildTestSqlite();
+      const r2 = createR2();
+      const env = createTestEnv(sqlite, r2.bucket);
+      await seedTestShop(sqlite, 'tiktok', shopId, appSecret, 'official_partner');
 
       const payload = JSON.stringify({
         shop_id: shopId,
@@ -464,7 +495,7 @@ describe('R32 Integration: Marketplace Webhook Signatures, Server-Resolved OAuth
         },
       });
 
-      const signature = crypto.createHmac('sha256', appSecret).update(payload, 'utf8').digest('hex');
+      const signature = computeOfficialTikTokWebhookSignature(appSecret, 'PID_TEST', payload);
 
       const res = await app.fetch(
         new Request('https://omihub.api/api/webhooks/tiktok', {
