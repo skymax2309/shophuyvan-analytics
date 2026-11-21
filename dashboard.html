@@ -969,6 +969,49 @@
       font-size: 12.5px; box-shadow: 0 10px 25px rgba(0,0,0,0.25); border-left: 4px solid var(--primary);
       display: flex; align-items: center; gap: 10px;
     }
+
+    /* SLIDE-IN DRAWER */
+    .drawer-backdrop {
+      position: fixed; top: 0; left: 0; right: 0; bottom: 0;
+      background: rgba(15, 23, 42, 0.45); backdrop-filter: blur(2px); z-index: 2150;
+      display: none; justify-content: flex-end;
+    }
+    .drawer-backdrop.open { display: flex; }
+    .drawer-box {
+      background: #ffffff; width: 100%; max-width: 660px; height: 100%;
+      box-shadow: -10px 0 35px rgba(0,0,0,0.18); display: flex; flex-direction: column;
+      animation: drawerSlideInRight 0.22s cubic-bezier(0.16, 1, 0.3, 1);
+    }
+    @keyframes drawerSlideInRight {
+      from { transform: translateX(100%); }
+      to { transform: translateX(0); }
+    }
+    .watermark-switch {
+      position: relative; display: inline-block; width: 44px; height: 24px;
+    }
+    .watermark-switch input { opacity: 0; width: 0; height: 0; }
+    .watermark-slider {
+      position: absolute; cursor: pointer; top: 0; left: 0; right: 0; bottom: 0;
+      background-color: #cbd5e1; transition: .3s; border-radius: 24px;
+    }
+    .watermark-slider:before {
+      position: absolute; content: ""; height: 18px; width: 18px; left: 3px; bottom: 3px;
+      background-color: white; transition: .3s; border-radius: 50%;
+    }
+    input:checked + .watermark-slider { background-color: #0284c7; }
+    input:checked + .watermark-slider:before { transform: translateX(20px); }
+
+    /* FLOATING DROPDOWN */
+    .floating-dropdown-menu {
+      position: absolute; background: #ffffff; border: 1px solid #e2e8f0;
+      border-radius: 8px; box-shadow: 0 10px 25px rgba(0,0,0,0.15); z-index: 2500;
+      min-width: 210px; padding: 6px 0; display: none;
+    }
+    .floating-dropdown-item {
+      padding: 9px 16px; font-size: 12.5px; color: #1e293b; cursor: pointer;
+      display: flex; align-items: center; gap: 8px; text-decoration: none;
+    }
+    .floating-dropdown-item:hover { background: #f8fafc; color: var(--primary); }
   
     /* OMIHUB DESIGN SYSTEM EXTENSIONS */
     .brand-logo-wrap {
@@ -1915,28 +1958,28 @@
             <!-- OMIHUB FULFILLMENT ACTION TOOLBAR -->
             <div class="feature-card" style="padding:10px 14px; margin-bottom:14px; background:#ffffff;">
               <div style="display:flex; align-items:center; justify-content:space-between; flex-wrap:wrap; gap:10px;">
-                <div style="display:flex; align-items:center; gap:8px; flex-wrap:wrap; flex:1;">
+                <div id="order-fulfillment-actions-container" style="display:flex; align-items:center; gap:8px; flex-wrap:wrap; flex:1;">
                   <div style="position:relative; width:260px;">
                     <input type="search" class="search-input" id="order-search-input" name="order_search_filter" autocomplete="new-password" placeholder="🔍 Tìm đơn hàng, mã vận đơn, SKU..." onkeyup="filterOrderSearch(this.value)" style="width:100%; height:34px; font-size:12px;"/>
                   </div>
-                  <button class="btn btn-primary" style="height:34px; padding:0 12px; font-size:12px;" onclick="openModal('modal-prepare-orders')">
-                    📦 Chuẩn bị hàng
-                  </button>
-                  <button class="btn btn-outline" style="height:34px; padding:0 12px; font-size:12px;" onclick="showToast('Đang lọc và in đơn hỏa tốc...')">
-                    ⚡ In đơn hoả tốc
-                  </button>
-                  <button class="btn btn-outline" style="height:34px; padding:0 12px; font-size:12px;" onclick="printBatchOrders()">
-                    🖨️ In hàng loạt (A6)
-                  </button>
-                  <button class="btn btn-outline" style="height:34px; padding:0 12px; font-size:12px;" onclick="openDrawerOrderItems()">
-                    👁️ Xem hàng
-                  </button>
-                  <button class="btn btn-outline" style="height:34px; padding:0 12px; font-size:12px;" onclick="switchMainView('view-pick-list', 'Phiếu Nhặt Hàng Gom Đơn')">
-                    📋 Nhặt hàng
-                  </button>
-                  <button class="btn btn-outline" style="height:34px; padding:0 10px; font-size:12px;" onclick="openModal('modal-order-settings')">
-                    ⚙️ Cài đặt
-                  </button>
+                  <div id="order-subtab-dynamic-buttons" style="display:flex; align-items:center; gap:8px; flex-wrap:wrap;">
+                    <!-- Dynamically populated by renderOrderFulfillmentToolbar() -->
+                    <button class="btn btn-primary" style="height:34px; padding:0 12px; font-size:12px;" onclick="openModal('modal-prepare-orders')">
+                      📦 Chuẩn bị hàng
+                    </button>
+                    <button class="btn btn-outline" style="height:34px; padding:0 12px; font-size:12px;" onclick="printInstantOrders()">
+                      ⚡ In đơn hoả tốc
+                    </button>
+                    <button class="btn btn-outline" style="height:34px; padding:0 12px; font-size:12px;" onclick="openModalViewItems()">
+                      👁️ Xem hàng
+                    </button>
+                    <button class="btn btn-outline" style="height:34px; padding:0 12px; font-size:12px;" onclick="openModalAssignPick()">
+                      📋 Nhặt hàng
+                    </button>
+                    <button class="btn btn-outline" style="height:34px; padding:0 10px; font-size:12px;" onclick="openModalThermalConfig()">
+                      ⚙️ Cài đặt
+                    </button>
+                  </div>
                   <button class="btn btn-outline" style="height:34px; padding:0 10px; font-size:12px;" onclick="showToast('Mở bộ lọc nâng cao theo ĐVVC (SPX, J&T, GHN)')">
                     🌪️ Lọc
                   </button>
@@ -1944,6 +1987,14 @@
                     <input type="checkbox" id="cb-filter-instant" onchange="toggleFilterInstant(this.checked)"/>
                     <span>⚡ Hỏa tốc</span>
                   </label>
+                </div>
+
+                <!-- FLOATING MORE DROPDOWN MENU (⋮) -->
+                <div class="floating-dropdown-menu" id="dropdown-more-order-menu">
+                  <div class="floating-dropdown-item" onclick="triggerOrdersSync(this)">🔄 Đồng bộ đơn mới từ sàn</div>
+                  <div class="floating-dropdown-item" onclick="showToast('Xuất danh sách đơn ra file Excel')">📊 Xuất file Excel</div>
+                  <div class="floating-dropdown-item" onclick="switchMainView('view-pick-list', 'Phiếu Bàn Giao Vận Chuyển')">📄 In phiếu giao nhận vận chuyển</div>
+                  <div class="floating-dropdown-item" onclick="switchMainView('view-recorder-list', 'Tra Cứu Video Đóng Gói R2')">🎥 Tra cứu video đóng gói R2</div>
                 </div>
 
                 <div style="display:flex; align-items:center; gap:10px; font-size:12px; color:#64748b;">
@@ -5285,6 +5336,7 @@
       btn.parentElement.querySelectorAll('.feature-tab-btn').forEach(b => b.classList.remove('active'));
       btn.classList.add('active');
 
+      renderOrderFulfillmentToolbar(subStatus);
       applyOrderFilters();
       showToast('Tiến trình kho: ' + btn.innerText.trim());
     }
@@ -5785,6 +5837,430 @@
         showToast(`✅ Đã in hoàn tất ${selected.length} phiếu gửi!`);
       }, 1000);
     }
+
+    // =========================================================================
+    // SHIPXANH COMPLETE FULFILLMENT CLONED TOOLBAR & ACTION HANDLERS
+    // =========================================================================
+    let currentWatermarkPlatform = 'Shopee';
+    let currentWatermarkTemplate = 'mau-7';
+    let isWatermarkEnabled = true;
+    let isGroupSkuQuickView = false;
+
+    function renderOrderFulfillmentToolbar(subStatus) {
+      const container = document.getElementById('order-subtab-dynamic-buttons');
+      if (!container) return;
+      if (subStatus === 'da-xu-ly') {
+        container.innerHTML = `
+          <button class="btn btn-primary" style="height:34px; padding:0 14px; font-size:12px; font-weight:700;" onclick="openModalPrintLabel()">
+            🖨️ In phiếu sàn
+          </button>
+          <button class="btn btn-outline" style="height:34px; padding:0 12px; font-size:12px;" onclick="openModalAssignPick()">
+            📋 Nhặt hàng
+          </button>
+          <button class="btn btn-outline" style="height:34px; padding:0 12px; font-size:12px;" onclick="openModalViewItems()">
+            👁️ Xem hàng
+          </button>
+          <button class="btn btn-outline" style="height:34px; padding:0 12px; font-size:12px;" onclick="openDrawerBatchPacking()">
+            📦 Đóng gói hàng loạt
+          </button>
+          <button class="btn btn-outline" style="height:34px; padding:0 10px; font-size:12px;" onclick="openModalThermalConfig()">
+            📱 In QR
+          </button>
+          <button class="btn btn-outline" style="height:34px; padding:0 10px; font-size:12px;" onclick="openModalThermalConfig()">
+            ⚙️ Cài đặt
+          </button>
+          <button class="btn btn-outline" style="height:34px; padding:0 10px; font-size:12px; font-weight:700;" onclick="toggleMoreOrderMenu(event)">
+            ⋮
+          </button>
+        `;
+      } else if (subStatus === 'da-dong-goi') {
+        container.innerHTML = `
+          <button class="btn btn-primary" style="height:34px; padding:0 14px; font-size:12px; font-weight:700;" onclick="showToast('🚚 Đang tạo phiếu bàn giao vận chuyển cho bưu tá...')">
+            🚚 Tạo phiếu giao
+          </button>
+          <button class="btn btn-outline" style="height:34px; padding:0 12px; font-size:12px;" onclick="openModalPrintLabel()">
+            🖨️ In lại phiếu
+          </button>
+          <button class="btn btn-outline" style="height:34px; padding:0 12px; font-size:12px;" onclick="openModalViewItems()">
+            👁️ Xem hàng
+          </button>
+          <button class="btn btn-outline" style="height:34px; padding:0 12px; font-size:12px;" onclick="switchMainView('view-recorder-list', 'Tra Cứu Video Đóng Gói')">
+            🎥 Xem video đóng gói
+          </button>
+          <button class="btn btn-outline" style="height:34px; padding:0 10px; font-size:12px;" onclick="openModalThermalConfig()">
+            ⚙️ Cài đặt
+          </button>
+          <button class="btn btn-outline" style="height:34px; padding:0 10px; font-size:12px; font-weight:700;" onclick="toggleMoreOrderMenu(event)">
+            ⋮
+          </button>
+        `;
+      } else {
+        // chua-xu-ly or cho-thanh-toan
+        container.innerHTML = `
+          <button class="btn btn-primary" style="height:34px; padding:0 12px; font-size:12px;" onclick="openModal('modal-prepare-orders')">
+            📦 Chuẩn bị hàng
+          </button>
+          <button class="btn btn-outline" style="height:34px; padding:0 12px; font-size:12px;" onclick="printInstantOrders()">
+            ⚡ In đơn hoả tốc
+          </button>
+          <button class="btn btn-outline" style="height:34px; padding:0 12px; font-size:12px;" onclick="openModalViewItems()">
+            👁️ Xem hàng
+          </button>
+          <button class="btn btn-outline" style="height:34px; padding:0 12px; font-size:12px;" onclick="openModalAssignPick()">
+            📋 Nhặt hàng
+          </button>
+          <button class="btn btn-outline" style="height:34px; padding:0 10px; font-size:12px;" onclick="openModalThermalConfig()">
+            ⚙️ Cài đặt
+          </button>
+        `;
+      }
+    }
+
+    function getSelectedOrders() {
+      const cbs = Array.from(document.querySelectorAll('.order-cb:checked'));
+      const orders = window.__OMIHUB_LIVE_STATE__?.orders || [];
+      if (cbs.length === 0) return [];
+      const selectedSns = cbs.map(cb => cb.closest('tr')?.getAttribute('data-ordersn')).filter(Boolean);
+      return orders.filter(o => selectedSns.includes(o.order_sn));
+    }
+
+    function printInstantOrders() {
+      const instantRows = Array.from(document.querySelectorAll('tr[data-isexpress="true"]'));
+      if (instantRows.length === 0) {
+        showToast('ℹ️ Hiện tại không có đơn hàng hỏa tốc trong danh sách.');
+        return;
+      }
+      showToast(`⚡ Đang chuẩn bị in ${instantRows.length} đơn hỏa tốc (SPX Instant, Grab, Aha)...`);
+      openModalPrintLabel();
+    }
+
+    function openModalPrintLabel() {
+      const selected = getSelectedOrders();
+      const count = selected.length;
+      const countEl = document.getElementById('print-selected-count');
+      const willPrintEl = document.getElementById('print-will-print-count');
+      const summaryEl = document.getElementById('print-modal-summary-box');
+      if (countEl) countEl.innerText = count;
+      if (willPrintEl) willPrintEl.innerText = count;
+      if (summaryEl) {
+        if (count === 0) {
+          summaryEl.innerHTML = '⚠️ Chưa có đơn hàng nào được chọn. Hãy chọn ít nhất 1 đơn hàng để in phiếu.';
+        } else {
+          summaryEl.innerHTML = `Bạn đang chọn <strong>${count}</strong> đơn hàng. Hệ thống sẽ in tem A6 kèm Watermark & Hotline đã lưu.`;
+        }
+      }
+      openModal('modal-print-shipping-label');
+    }
+
+    function switchPrintFilterTab(tab) {
+      document.querySelectorAll('#modal-print-shipping-label .feature-tab-btn').forEach(b => b.classList.remove('active'));
+      const activeBtn = document.getElementById('print-tab-' + tab);
+      if (activeBtn) activeBtn.classList.add('active');
+      const selected = getSelectedOrders();
+      const willPrintEl = document.getElementById('print-will-print-count');
+      if (tab === 'unprinted') {
+        const unprinted = selected.filter(o => o.warehouse_status !== 'DA_IN_DON');
+        if (willPrintEl) willPrintEl.innerText = unprinted.length;
+      } else if (tab === 'printed') {
+        const printed = selected.filter(o => o.warehouse_status === 'DA_IN_DON');
+        if (willPrintEl) willPrintEl.innerText = printed.length;
+      } else {
+        if (willPrintEl) willPrintEl.innerText = selected.length;
+      }
+    }
+
+    function executePrintShippingLabels(isReprint) {
+      const selected = getSelectedOrders();
+      const willPrintCount = parseInt(document.getElementById('print-will-print-count')?.innerText || '0', 10);
+      if (willPrintCount === 0 && selected.length === 0) {
+        showToast('⚠️ Vui lòng tick chọn ít nhất một đơn hàng để in phiếu!');
+        return;
+      }
+      closeModal('modal-print-shipping-label');
+      showToast(`🖨️ ${isReprint ? 'In lại' : 'Bắt đầu in'} ${willPrintCount || selected.length} phiếu sàn A6 (100x150mm)...`);
+      selected.forEach(o => { o.warehouse_status = 'DA_IN_DON'; });
+      setTimeout(() => {
+        showToast(`✅ Đã gửi lệnh in thành công cho ${willPrintCount || selected.length} đơn hàng!`);
+      }, 1200);
+    }
+
+    // WATERMARK DRAWER HANDLERS
+    function openDrawerWatermark() {
+      document.getElementById('drawer-edit-watermark')?.classList.add('open');
+      updateWatermarkPreview();
+    }
+    function closeDrawerWatermark() {
+      document.getElementById('drawer-edit-watermark')?.classList.remove('open');
+    }
+    function toggleWatermarkSwitch(el) {
+      isWatermarkEnabled = el.checked;
+      const statusLabel = document.getElementById('watermark-status-label');
+      if (statusLabel) statusLabel.innerText = isWatermarkEnabled ? 'Đang bật' : 'Đang tắt';
+      updateWatermarkPreview();
+      showToast(isWatermarkEnabled ? '✅ Đã BẬT đóng dấu Watermark trên phiếu in' : '⚠️ Đã TẮT đóng dấu Watermark');
+    }
+    function switchWatermarkPlatform(platform) {
+      currentWatermarkPlatform = platform;
+      document.querySelectorAll('#watermark-platform-tabs .feature-tab-btn').forEach(b => b.classList.remove('active'));
+      const activeBtn = document.getElementById('wm-tab-' + platform.toLowerCase());
+      if (activeBtn) activeBtn.classList.add('active');
+      updateWatermarkPreview();
+    }
+    function selectWatermarkTemplate(tmplId) {
+      currentWatermarkTemplate = tmplId;
+      document.querySelectorAll('.wm-template-item').forEach(it => it.style.borderColor = '#e2e8f0');
+      const active = document.getElementById('wm-item-' + tmplId);
+      if (active) active.style.borderColor = '#0284c7';
+      const textInput = document.getElementById('wm-input-note');
+      if (tmplId === 'mau-7' && textInput) textInput.value = 'Lời nhắn mẫu: Vui lòng quay video mở kiện hàng để được hỗ trợ khiếu nại!';
+      if (tmplId === 'mau-6' && textInput) textInput.value = 'Shop Huy Vân — Phục vụ từ tâm, cam kết chính hãng 100%';
+      if (tmplId === 'mau-3' && textInput) textInput.value = 'Sản phẩm dễ vỡ, xin nhẹ tay!';
+      if (tmplId === 'mau-2' && textInput) textInput.value = 'Giao hàng giờ hành chính, gọi trước khi giao.';
+      updateWatermarkPreview();
+    }
+    function updateWatermarkPreview() {
+      const carrierLogo = document.getElementById('wm-prev-carrier-logo');
+      const watermarkBox = document.getElementById('wm-prev-watermark-box');
+      const hotlineBanner = document.getElementById('wm-prev-hotline-banner');
+      const textInput = document.getElementById('wm-input-note');
+      const hotlineInput = document.getElementById('wm-input-hotline');
+
+      if (carrierLogo) {
+        if (currentWatermarkPlatform === 'Tiktok') carrierLogo.innerText = '🎵 TikTok Shop Express';
+        else if (currentWatermarkPlatform === 'Lazada') carrierLogo.innerText = '💜 Lazada Logistics';
+        else carrierLogo.innerText = '🟠 Shopee Express (SPX)';
+      }
+
+      if (!isWatermarkEnabled) {
+        if (watermarkBox) watermarkBox.style.display = 'none';
+        if (hotlineBanner) hotlineBanner.style.display = 'none';
+        return;
+      }
+
+      if (watermarkBox) {
+        watermarkBox.style.display = 'block';
+        watermarkBox.innerText = (textInput?.value || 'Lời nhắn mẫu: Shop Huy Vân cảm ơn quý khách!');
+      }
+      if (hotlineBanner) {
+        hotlineBanner.style.display = 'block';
+        hotlineBanner.innerText = `Hotline khiếu nại và đổi trả sản phẩm | ${hotlineInput?.value || '0909 128 999'}`;
+      }
+    }
+
+    // PICKING ASSIGNMENT
+    function openModalAssignPick() {
+      const selected = getSelectedOrders();
+      const count = selected.length;
+      const subtitle = document.getElementById('assign-pick-subtitle');
+      if (subtitle) {
+        subtitle.innerText = `Gom hàng của ${count > 0 ? count : 'tất cả'} đơn chưa phân công rồi phân công cho người đi lấy trong kho`;
+      }
+      openModal('modal-assign-picking');
+    }
+    function savePickAssignment() {
+      const picker = document.getElementById('assign-pick-staff-select')?.value || 'Nhân viên kho 1';
+      closeModal('modal-assign-picking');
+      showToast(`✅ Đã phân công nhặt hàng cho: ${picker}! Chuyển sang Phiếu Nhặt Hàng.`);
+      switchMainView('view-pick-list', 'Phiếu Nhặt Hàng Gom Đơn');
+    }
+
+    // QUICK VIEW ITEMS (XEM HÀNG)
+    function openModalViewItems() {
+      const selected = getSelectedOrders();
+      const allOrders = window.__OMIHUB_LIVE_STATE__?.orders || [];
+      const targetOrders = selected.length > 0 ? selected : allOrders.slice(0, 6);
+      renderItemsInQuickView(targetOrders, isGroupSkuQuickView);
+      openModal('modal-view-items');
+    }
+    function toggleViewItemsGroupSku(cb) {
+      isGroupSkuQuickView = cb.checked;
+      openModalViewItems();
+    }
+    function filterQuickViewItems(query) {
+      const q = (query || '').toLowerCase().trim();
+      document.querySelectorAll('#modal-view-items-list .quick-item-card').forEach(card => {
+        const text = card.innerText.toLowerCase();
+        card.style.display = (!q || text.includes(q)) ? 'flex' : 'none';
+      });
+    }
+    function renderItemsInQuickView(orders, groupBySku) {
+      const listEl = document.getElementById('modal-view-items-list');
+      const searchInput = document.getElementById('modal-view-search-input');
+      if (!listEl) return;
+
+      const rawItems = [];
+      let totalQty = 0;
+      orders.forEach(o => {
+        const items = Array.isArray(o.items) && o.items.length > 0 ? o.items : [
+          {
+            item_name: 'Đơn hàng #' + o.order_sn,
+            sku: 'SKU_' + o.order_sn.slice(-8),
+            quantity: 1,
+            price: o.total_amount || 50000,
+            image_url: ''
+          }
+        ];
+        items.forEach(it => {
+          rawItems.push({ ...it, order_sn: o.order_sn });
+          totalQty += (it.quantity || 1);
+        });
+      });
+
+      let displayItems = [];
+      if (groupBySku) {
+        const skuMap = new Map();
+        rawItems.forEach(it => {
+          const key = it.sku || it.item_name;
+          if (!skuMap.has(key)) {
+            skuMap.set(key, { ...it, totalQuantity: it.quantity || 1, orderCount: 1 });
+          } else {
+            const existing = skuMap.get(key);
+            existing.totalQuantity += (it.quantity || 1);
+            existing.orderCount += 1;
+          }
+        });
+        displayItems = Array.from(skuMap.values());
+      } else {
+        displayItems = rawItems.map(it => ({ ...it, totalQuantity: it.quantity || 1, orderCount: 1 }));
+      }
+
+      if (searchInput) {
+        searchInput.placeholder = `Tìm kiếm trong ${displayItems.length} mặt hàng, ${totalQty} sản phẩm, ${orders.length} đơn hàng`;
+      }
+
+      if (displayItems.length === 0) {
+        listEl.innerHTML = `
+          <div style="display:flex; flex-direction:column; align-items:center; justify-content:center; padding:32px 16px; color:#64748b;">
+            <div style="font-size:32px; margin-bottom:8px;">📦</div>
+            <div style="font-weight:700; font-size:14px; color:#0f172a;">Không có mặt hàng nào để hiển thị</div>
+          </div>
+        `;
+        return;
+      }
+
+      let html = '';
+      displayItems.forEach((it, idx) => {
+        const thumb = it.image_url ? `<img src="${escapeHtml(it.image_url)}" style="width:48px; height:48px; object-fit:cover; border-radius:6px; border:1px solid #e2e8f0;"/>` :
+          `<div style="width:48px; height:48px; border-radius:6px; background:#f1f5f9; display:flex; align-items:center; justify-content:center; font-size:20px; border:1px solid #cbd5e1;">📦</div>`;
+        html += `
+          <div class="quick-item-card" style="display:flex; align-items:center; justify-content:space-between; padding:10px 14px; border-bottom:1px solid #f1f5f9; gap:12px;">
+            <div style="display:flex; align-items:center; gap:12px; flex:1;">
+              <span style="font-size:12px; font-weight:700; color:#94a3b8; width:18px;">${idx + 1}</span>
+              ${thumb}
+              <div style="display:flex; flex-direction:column; gap:2px; flex:1;">
+                <div style="font-size:12.5px; font-weight:700; color:#0f172a;">${escapeHtml(it.model_name || it.item_name)}</div>
+                <div style="font-size:11px; color:#64748b; font-family:monospace;">SKU: <strong style="color:#0284c7;">${escapeHtml(it.sku || 'N/A')}</strong></div>
+              </div>
+            </div>
+            <div style="display:flex; align-items:center; gap:12px;">
+              <span class="status-badge" style="background:#eff6ff; color:#1d4ed8; font-size:11px; padding:3px 8px; border-radius:4px; font-weight:600;">${it.orderCount || 1} đơn</span>
+              <span style="font-size:14px; font-weight:800; color:#ea580c; min-width:32px; text-align:right;">x ${it.totalQuantity}</span>
+            </div>
+          </div>
+        `;
+      });
+      listEl.innerHTML = html;
+    }
+
+    // BATCH PACKING DRAWER
+    function openDrawerBatchPacking() {
+      const selected = getSelectedOrders();
+      const textarea = document.getElementById('batch-pack-textarea');
+      const countEl = document.getElementById('batch-pack-count-display');
+      const trackingCodes = selected.map(o => o.tracking_number || o.order_sn).filter(Boolean);
+      if (textarea) textarea.value = trackingCodes.join('\n');
+      if (countEl) countEl.innerText = `${trackingCodes.length} mã đơn hàng / vận đơn`;
+      document.getElementById('drawer-batch-packing')?.classList.add('open');
+    }
+    function closeDrawerBatchPacking() {
+      document.getElementById('drawer-batch-packing')?.classList.remove('open');
+    }
+    function switchBatchPackAction(actionBtn, action) {
+      document.querySelectorAll('#batch-pack-action-tabs .feature-tab-btn').forEach(b => b.classList.remove('active'));
+      actionBtn.classList.add('active');
+      showToast(`Chế độ xử lý hàng loạt: ${actionBtn.innerText.trim()}`);
+    }
+    function executeBatchPacking() {
+      const textarea = document.getElementById('batch-pack-textarea');
+      const codes = (textarea?.value || '').split('\n').map(s => s.trim()).filter(Boolean);
+      if (codes.length === 0) {
+        showToast('⚠️ Vui lòng dán danh sách mã đơn hàng hoặc mã vận đơn cần đóng gói!');
+        return;
+      }
+      closeDrawerBatchPacking();
+      showToast(`📦 Đang xác nhận đóng gói cho ${codes.length} đơn hàng...`);
+      const allOrders = window.__OMIHUB_LIVE_STATE__?.orders || [];
+      allOrders.forEach(o => {
+        if (codes.includes(o.order_sn) || codes.includes(o.tracking_number)) {
+          o.warehouse_status = 'CHO_GIAO_HANG';
+        }
+      });
+      setTimeout(() => {
+        showToast(`✅ Đã đóng gói thành công ${codes.length} đơn hàng! Đang mở Camera quay đóng gói...`);
+        switchMainView('view-scan-packing', 'Quét Mã Vạch Đóng Gói (Bulk Scan Packing)');
+      }, 1000);
+    }
+
+    // THERMAL BARCODE & QR CONFIG MODAL
+    function openModalThermalConfig() {
+      openModal('modal-thermal-barcode-config');
+      updateThermalPreview();
+    }
+    function updateThermalPreview() {
+      const width = document.getElementById('thermal-input-width')?.value || '35';
+      const height = document.getElementById('thermal-input-height')?.value || '22';
+      const qrChecked = document.getElementById('thermal-radio-qr')?.checked;
+      const previewBarcode = document.getElementById('thermal-preview-barcode-area');
+      const previewDim = document.getElementById('thermal-preview-dim');
+      if (previewDim) previewDim.innerText = `${width}mm × ${height}mm`;
+      if (previewBarcode) {
+        if (qrChecked) {
+          previewBarcode.innerHTML = `
+            <div style="display:flex; align-items:center; gap:8px;">
+              <div style="width:48px; height:48px; background:#000; border-radius:4px; display:flex; align-items:center; justify-content:center; color:#fff; font-size:10px; font-weight:800;">QR</div>
+              <div style="font-size:10px; color:#1e293b; line-height:1.2;">
+                <div style="font-weight:700; font-family:monospace;">SPXVN06189855781B</div>
+                <div style="color:#64748b;">******06 (TP.HCM)</div>
+              </div>
+            </div>
+          `;
+        } else {
+          previewBarcode.innerHTML = `
+            <div style="display:flex; flex-direction:column; align-items:center; gap:2px;">
+              <div style="width:140px; height:32px; background:repeating-linear-gradient(90deg, #000 0px, #000 2px, transparent 2px, transparent 4px);"></div>
+              <div style="font-size:9.5px; font-weight:700; font-family:monospace; color:#0f172a;">SPXVN06189855781B</div>
+            </div>
+          `;
+        }
+      }
+    }
+    function executeThermalPrint() {
+      closeModal('modal-thermal-barcode-config');
+      showToast('🖨️ Đang in tem nhãn phụ Mini Barcode/QR ra máy in nhiệt...');
+      setTimeout(() => {
+        showToast('✅ Đã in hoàn tất tem mã QR/Barcode!');
+      }, 1000);
+    }
+
+    // FLOATING MORE DROPDOWN
+    function toggleMoreOrderMenu(e) {
+      if (e) e.stopPropagation();
+      const menu = document.getElementById('dropdown-more-order-menu');
+      if (!menu) return;
+      const isVisible = menu.style.display === 'block';
+      menu.style.display = isVisible ? 'none' : 'block';
+      if (!isVisible && e) {
+        const btnRect = e.target.getBoundingClientRect();
+        menu.style.top = (btnRect.bottom + window.scrollY + 4) + 'px';
+        menu.style.left = Math.max(10, (btnRect.right - 210 + window.scrollX)) + 'px';
+      }
+    }
+    document.addEventListener('click', (e) => {
+      const menu = document.getElementById('dropdown-more-order-menu');
+      if (menu && !menu.contains(e.target)) {
+        menu.style.display = 'none';
+      }
+    });
 
     // =========================================================================
     // OMIHUB LIVE CLOUDFLARE EDGE API BRIDGE (Step 4A)
@@ -6303,26 +6779,406 @@
   </div>
 
   <!-- ============================================================
-       DRAWER XEM HÀNG (QUICK ITEMS DRAWER)
+       MODAL IN PHIẾU SÀN (A6 THERMAL PRINT MODAL - SHIPXANH CLONED)
        ============================================================ -->
-  <div class="modal-backdrop" id="modal-view-items">
-    <div class="modal-box" style="max-width:620px;">
-      <div class="modal-header" style="border-bottom:1px solid #f1f5f9; padding:16px 20px;">
-        <div style="font-weight:700; font-size:15px; color:#0f172a;">👁️ Tổng Hợp Mặt Hàng Cần Đóng Gói</div>
-        <button class="modal-close-btn" onclick="closeModal('modal-view-items')">✕</button>
+  <div class="modal-backdrop" id="modal-print-shipping-label">
+    <div class="modal-box" style="max-width:540px;">
+      <div class="modal-header" style="border-bottom:1px solid #f1f5f9; padding:14px 20px;">
+        <div style="font-weight:700; font-size:15px; color:#0f172a;">🖨️ In Phiếu Giao Hàng Chuẩn Sàn (A6)</div>
+        <button class="modal-close-btn" onclick="closeModal('modal-print-shipping-label')">✕</button>
       </div>
-      <div class="modal-body" style="padding:16px 20px; max-height:400px; overflow-y:auto;">
-        <div style="display:flex; flex-direction:column; gap:12px; align-items:center; justify-content:center; padding:32px 16px; color:#64748b; text-align:center;">
-          <div style="font-size:32px; margin-bottom:8px;">📦</div>
-          <div style="font-weight:700; font-size:14px; color:#0f172a;">Chưa có đơn hàng nào được chọn</div>
-          <div style="font-size:12px; margin-top:2px;">Hãy tích chọn các đơn hàng từ danh sách để xem tổng hợp mặt hàng cần đóng gói.</div>
+      <div class="modal-body" style="padding:20px;">
+        <div style="background:#f8fafc; border:1px solid #e2e8f0; border-radius:8px; padding:12px; margin-bottom:16px;">
+          <div style="font-size:11.5px; color:#64748b; margin-bottom:4px;">
+            📞 Hỗ trợ: <strong style="color:#0f172a;">038.797.6660</strong> — <strong style="color:#0f172a;">032.880.3015</strong>
+          </div>
+          <div style="font-size:12.5px; color:#1e293b; font-weight:600;">
+            💡 Để có thể in lại đơn hàng trong 45 ngày, hãy in đơn sàn bằng OmiHub Cloud.
+          </div>
+        </div>
+
+        <!-- TABS CHƯA IN / ĐÃ IN / TẤT CẢ -->
+        <div class="feature-tabs" style="margin-bottom:14px; background:#f1f5f9; padding:3px; border-radius:8px; display:flex;">
+          <button class="feature-tab-btn active" id="print-tab-unprinted" onclick="switchPrintFilterTab('unprinted')" style="font-size:12px; flex:1;">Chưa in</button>
+          <button class="feature-tab-btn" id="print-tab-printed" onclick="switchPrintFilterTab('printed')" style="font-size:12px; flex:1;">Đã in</button>
+          <button class="feature-tab-btn" id="print-tab-all" onclick="switchPrintFilterTab('all')" style="font-size:12px; flex:1;">Tất cả</button>
+        </div>
+
+        <div id="print-modal-summary-box" style="background:#eff6ff; border:1px solid #bfdbfe; border-radius:8px; padding:12px; font-size:12.5px; color:#1e40af; margin-bottom:16px;">
+          Bạn đang chọn <strong id="print-selected-count">0</strong> đơn. Bạn có thể in lại nếu muốn.
+        </div>
+
+        <div style="display:flex; justify-content:space-between; align-items:center; padding-top:4px;">
+          <div style="font-size:13px; font-weight:600; color:#334155;">Số đơn sẽ in: <span id="print-will-print-count" style="color:var(--primary); font-size:18px; font-weight:800; margin-left:4px;">0</span></div>
+          <div style="display:flex; gap:8px;">
+            <button class="btn btn-outline" style="font-size:12px;" onclick="executePrintShippingLabels(true)">In lại</button>
+            <button class="btn btn-primary" style="font-size:12.5px; font-weight:700; padding:6px 18px;" onclick="executePrintShippingLabels(false)">Bắt đầu IN</button>
+          </div>
         </div>
       </div>
-      <div class="modal-footer" style="padding:12px 20px;">
-        <button class="btn btn-outline" onclick="closeModal('modal-view-items')">Đóng</button>
-        <button class="btn btn-primary" onclick="closeModal('modal-view-items'); switchMainView('view-pick-list', 'Phiếu Nhặt Hàng');">
+      <div class="modal-footer" style="padding:12px 20px; border-top:1px solid #f1f5f9; display:flex; justify-content:space-between; align-items:center; background:#f8fafc;">
+        <div style="display:flex; gap:14px; font-size:12px;">
+          <a href="javascript:void(0)" onclick="closeModal('modal-print-shipping-label'); switchMainView('view-print-history', 'Lịch Sử In Đơn');" style="color:var(--primary); text-decoration:none; font-weight:600;">📜 Lịch sử in</a>
+          <a href="javascript:void(0)" onclick="showToast('⚡ Chế độ in tự động: Đang kích hoạt')" style="color:#64748b; text-decoration:none;">⚡ In tự động</a>
+          <a href="javascript:void(0)" onclick="closeModal('modal-print-shipping-label'); openDrawerWatermark();" style="color:#0284c7; text-decoration:none; font-weight:700;">🎨 Tuỳ chỉnh phiếu giao hàng</a>
+        </div>
+        <button class="btn btn-outline" style="font-size:12px;" onclick="closeModal('modal-print-shipping-label')">Đóng</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- ============================================================
+       DRAWER CHỈNH SỬA WATERMARK (SHIPXANH WATERMARK DRAWER)
+       ============================================================ -->
+  <div class="drawer-backdrop" id="drawer-edit-watermark">
+    <div class="drawer-box" style="max-width:760px;">
+      <div style="padding:14px 20px; border-bottom:1px solid #e2e8f0; display:flex; align-items:center; justify-content:space-between; background:#ffffff;">
+        <div style="display:flex; align-items:center; gap:12px;">
+          <button style="background:none; border:none; font-size:18px; cursor:pointer; color:#64748b;" onclick="closeDrawerWatermark()">✕</button>
+          <div style="font-weight:700; font-size:15px; color:#0f172a;">Chỉnh sửa watermark</div>
+        </div>
+        <div style="display:flex; align-items:center; gap:8px;">
+          <span style="font-size:12px; font-weight:600; color:#0284c7;" id="watermark-status-label">Đang bật</span>
+          <label class="watermark-switch">
+            <input type="checkbox" id="cb-watermark-active" checked onchange="toggleWatermarkSwitch(this)"/>
+            <span class="watermark-slider"></span>
+          </label>
+        </div>
+      </div>
+
+      <div style="display:flex; flex:1; overflow-y:auto;">
+        <!-- CỘT TRÁI: TEMPLATE LIST & SETTINGS -->
+        <div style="flex:1; border-right:1px solid #e2e8f0; padding:16px 20px; display:flex; flex-direction:column; gap:16px;">
+          <!-- PLATFORM TABS -->
+          <div class="feature-tabs" id="watermark-platform-tabs" style="background:#f1f5f9; padding:3px; border-radius:8px; display:flex;">
+            <button class="feature-tab-btn active" id="wm-tab-shopee" onclick="switchWatermarkPlatform('Shopee')" style="font-size:12px; flex:1;">🟠 Shopee</button>
+            <button class="feature-tab-btn" id="wm-tab-tiktok" onclick="switchWatermarkPlatform('Tiktok')" style="font-size:12px; flex:1;">🎵 Tiktok</button>
+            <button class="feature-tab-btn" id="wm-tab-lazada" onclick="switchWatermarkPlatform('Lazada')" style="font-size:12px; flex:1;">💜 Lazada</button>
+          </div>
+
+          <div style="display:flex; justify-content:flex-end;">
+            <button class="btn btn-primary" style="font-size:12px; padding:6px 14px;" onclick="showToast('Thêm mẫu watermark mới')">
+              + Tạo watermark
+            </button>
+          </div>
+
+          <!-- TEMPLATE CARDS -->
+          <div style="display:flex; flex-direction:column; gap:8px;">
+            <div class="wm-template-item" id="wm-item-mau-7" onclick="selectWatermarkTemplate('mau-7')" style="border:2px solid #0284c7; border-radius:8px; padding:10px 14px; display:flex; align-items:center; justify-content:space-between; cursor:pointer; background:#fff;">
+              <div style="display:flex; align-items:center; gap:8px;">
+                <span style="font-size:12px; color:#64748b;">›</span>
+                <span style="font-weight:700; font-size:13px; color:#0f172a;">Mẫu 7</span>
+                <span style="font-size:11px; color:#64748b;">✏️</span>
+              </div>
+              <div style="display:flex; align-items:center; gap:8px;">
+                <span class="status-badge" style="background:#f0fdf4; color:#15803d; font-size:10.5px; padding:2px 8px; border-radius:4px; font-weight:600;">Hình ảnh</span>
+                <span style="font-size:12px; color:#ef4444; cursor:pointer;" onclick="showToast('Xóa mẫu')">🗑️</span>
+              </div>
+            </div>
+
+            <div class="wm-template-item" id="wm-item-mau-6" onclick="selectWatermarkTemplate('mau-6')" style="border:1px solid #e2e8f0; border-radius:8px; padding:10px 14px; display:flex; align-items:center; justify-content:space-between; cursor:pointer; background:#fff;">
+              <div style="display:flex; align-items:center; gap:8px;">
+                <span style="font-size:12px; color:#64748b;">›</span>
+                <span style="font-weight:700; font-size:13px; color:#0f172a;">Mẫu 6</span>
+                <span style="font-size:11px; color:#64748b;">✏️</span>
+              </div>
+              <div style="display:flex; align-items:center; gap:8px;">
+                <span class="status-badge" style="background:#fff7ed; color:#c2410c; font-size:10.5px; padding:2px 8px; border-radius:4px; font-weight:600;">Thông tin đơn hàng</span>
+                <span style="font-size:12px; color:#ef4444; cursor:pointer;" onclick="showToast('Xóa mẫu')">🗑️</span>
+              </div>
+            </div>
+
+            <div class="wm-template-item" id="wm-item-mau-3" onclick="selectWatermarkTemplate('mau-3')" style="border:1px solid #e2e8f0; border-radius:8px; padding:10px 14px; display:flex; align-items:center; justify-content:space-between; cursor:pointer; background:#fff;">
+              <div style="display:flex; align-items:center; gap:8px;">
+                <span style="font-size:12px; color:#64748b;">›</span>
+                <span style="font-weight:700; font-size:13px; color:#0f172a;">Mẫu 3</span>
+                <span style="font-size:11px; color:#64748b;">✏️</span>
+              </div>
+              <div style="display:flex; align-items:center; gap:8px;">
+                <span class="status-badge" style="background:#f0fdf4; color:#15803d; font-size:10.5px; padding:2px 8px; border-radius:4px; font-weight:600;">Hình ảnh</span>
+                <span style="font-size:12px; color:#ef4444; cursor:pointer;" onclick="showToast('Xóa mẫu')">🗑️</span>
+              </div>
+            </div>
+
+            <div class="wm-template-item" id="wm-item-mau-2" onclick="selectWatermarkTemplate('mau-2')" style="border:1px solid #e2e8f0; border-radius:8px; padding:10px 14px; display:flex; align-items:center; justify-content:space-between; cursor:pointer; background:#fff;">
+              <div style="display:flex; align-items:center; gap:8px;">
+                <span style="font-size:12px; color:#64748b;">›</span>
+                <span style="font-weight:700; font-size:13px; color:#0f172a;">Mẫu 2</span>
+                <span style="font-size:11px; color:#64748b;">✏️</span>
+              </div>
+              <div style="display:flex; align-items:center; gap:8px;">
+                <span class="status-badge" style="background:#fff7ed; color:#c2410c; font-size:10.5px; padding:2px 8px; border-radius:4px; font-weight:600;">Thông tin đơn hàng</span>
+                <span style="font-size:12px; color:#ef4444; cursor:pointer;" onclick="showToast('Xóa mẫu')">🗑️</span>
+              </div>
+            </div>
+          </div>
+
+          <!-- EDIT FORM -->
+          <div style="background:#f8fafc; border:1px solid #e2e8f0; border-radius:8px; padding:14px; display:flex; flex-direction:column; gap:10px;">
+            <div style="font-weight:700; font-size:12.5px; color:#0f172a;">Nội dung watermark tem in:</div>
+            <div>
+              <label style="font-size:11.5px; font-weight:600; color:#475569; display:block; margin-bottom:4px;">Lời nhắn mẫu trên tem:</label>
+              <input type="text" class="search-input" id="wm-input-note" value="Lời nhắn mẫu: Vui lòng quay video mở kiện hàng để được hỗ trợ khiếu nại!" oninput="updateWatermarkPreview()" style="width:100%; height:32px; font-size:12px;"/>
+            </div>
+            <div>
+              <label style="font-size:11.5px; font-weight:600; color:#475569; display:block; margin-bottom:4px;">Hotline khiếu nại & đổi trả:</label>
+              <input type="text" class="search-input" id="wm-input-hotline" value="0909 128 999" oninput="updateWatermarkPreview()" style="width:100%; height:32px; font-size:12px;"/>
+            </div>
+          </div>
+        </div>
+
+        <!-- CỘT PHẢI: LIVE A6 THERMAL SHIPPING LABEL PREVIEW -->
+        <div style="width:310px; padding:20px; background:#f1f5f9; display:flex; flex-direction:column; align-items:center; justify-content:flex-start;">
+          <div style="font-size:11px; font-weight:700; color:#64748b; margin-bottom:10px; text-transform:uppercase; letter-spacing:0.5px;">Bản xem trước A6 (100×150mm)</div>
+          <!-- A6 PREVIEW CARD -->
+          <div style="width:260px; min-height:380px; background:#ffffff; border:2px solid #0f172a; border-radius:4px; box-shadow:0 8px 20px rgba(0,0,0,0.12); padding:10px; display:flex; flex-direction:column; font-family:Arial, sans-serif; font-size:10px;">
+            <!-- Header -->
+            <div style="display:flex; justify-content:space-between; align-items:center; border-bottom:1px solid #000; padding-bottom:6px; margin-bottom:6px;">
+              <div id="wm-prev-carrier-logo" style="font-weight:800; font-size:11px; color:#ea580c;">🟠 Shopee Express (SPX)</div>
+              <div style="font-family:monospace; font-size:9px; font-weight:700;">G1KDYG8A</div>
+            </div>
+            <!-- Sorting Code -->
+            <div style="text-align:center; font-size:16px; font-weight:900; letter-spacing:1px; padding:4px 0; border-bottom:1px solid #000;">
+              17-HY-101-C2
+            </div>
+            <!-- Mock Barcode & QR -->
+            <div style="display:flex; align-items:center; justify-content:space-between; padding:8px 0; border-bottom:1px solid #000;">
+              <div style="display:flex; flex-direction:column; align-items:center; flex:1;">
+                <div style="width:140px; height:28px; background:repeating-linear-gradient(90deg, #000 0px, #000 2px, transparent 2px, transparent 4px);"></div>
+                <div style="font-size:9px; font-weight:700; font-family:monospace; margin-top:2px;">VN1234567890</div>
+              </div>
+              <div style="width:40px; height:40px; background:#000; color:#fff; display:flex; align-items:center; justify-content:center; font-size:8px; font-weight:800; border-radius:2px;">
+                QR
+              </div>
+            </div>
+            <!-- Addresses -->
+            <div style="padding:6px 0; border-bottom:1px dashed #000; font-size:8.5px; line-height:1.3;">
+              <div><strong>Từ:</strong> Shop Huy Vân — TP. Hồ Chí Minh</div>
+              <div><strong>Đến:</strong> Nguyễn Văn A — 25 An Phú, TP Thủ Đức, HCM</div>
+            </div>
+            <!-- Content & Watermark -->
+            <div style="flex:1; padding:6px 0; display:flex; flex-direction:column; justify-content:space-between;">
+              <div style="font-size:8.5px; color:#475569;">
+                <div>• Kẹp Cố Định Dây Điện K114 (x1)</div>
+                <div>• Miếng Dán Dây Điện H55 (x2)</div>
+              </div>
+              <div id="wm-prev-watermark-box" style="margin-top:8px; padding:4px 6px; border:1px solid #000; background:#f8fafc; font-size:8.5px; font-weight:700; text-align:center;">
+                Lời nhắn mẫu: Vui lòng quay video mở kiện hàng để được hỗ trợ khiếu nại!
+              </div>
+            </div>
+            <!-- Price and Hotline Banner -->
+            <div style="display:flex; justify-content:space-between; font-weight:700; font-size:9px; padding:4px 0; border-top:1px solid #000;">
+              <span>Trị giá (COD):</span>
+              <span>150.000 đ</span>
+            </div>
+            <div id="wm-prev-hotline-banner" style="background:#000; color:#fff; text-align:center; font-size:8px; font-weight:700; padding:3px 2px; margin-top:4px;">
+              Hotline khiếu nại và đổi trả sản phẩm | 0909 128 999
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- ============================================================
+       MODAL PHÂN CÔNG NHẶT HÀNG (SHIPXANH PICK ASSIGNMENT MODAL)
+       ============================================================ -->
+  <div class="modal-backdrop" id="modal-assign-picking">
+    <div class="modal-box" style="max-width:500px;">
+      <div class="modal-header" style="border-bottom:1px solid #f1f5f9; padding:14px 20px;">
+        <div style="font-weight:700; font-size:15px; color:#0f172a;">Phân công nhặt hàng</div>
+        <button class="modal-close-btn" onclick="closeModal('modal-assign-picking')">✕</button>
+      </div>
+      <div class="modal-body" style="padding:20px; display:flex; flex-direction:column; gap:14px;">
+        <div id="assign-pick-subtitle" style="font-size:12.5px; color:#64748b; line-height:1.4;">
+          Gom hàng của tất cả đơn chưa phân công rồi phân công cho người đi lấy trong kho
+        </div>
+        <div>
+          <label style="font-size:12px; font-weight:700; color:#0f172a; display:block; margin-bottom:6px;">Người đi nhặt <span style="color:#ef4444;">*</span></label>
+          <select class="select-input" id="assign-pick-staff-select" style="width:100%; height:36px; font-size:12.5px;">
+            <option value="Nhân viên kho 1 (Khu vực A)">Nhân viên kho 1 (Khu vực A)</option>
+            <option value="Nhân viên kho 2 (Khu vực B)">Nhân viên kho 2 (Khu vực B)</option>
+            <option value="Nhân viên đóng gói 1">Nhân viên đóng gói 1</option>
+            <option value="Quản lý kho Huy Vân">Quản lý kho Huy Vân</option>
+          </select>
+        </div>
+        <div>
+          <label style="font-size:12px; font-weight:700; color:#0f172a; display:block; margin-bottom:6px;">Ghi chú thêm:</label>
+          <textarea class="search-input" id="assign-pick-notes" placeholder="Ghi chú thêm cho người đi nhặt (ưu tiên đơn hỏa tốc, sản phẩm dễ vỡ)..." style="width:100%; height:70px; font-size:12px; resize:none; padding:8px 10px;"></textarea>
+        </div>
+        <div style="display:flex; justify-content:space-between; align-items:center; font-size:12px;">
+          <a href="javascript:void(0)" onclick="closeModal('modal-assign-picking'); switchMainView('view-pick-list', 'Lịch Sử Nhặt Hàng');" style="color:var(--primary); text-decoration:none; font-weight:600;">📜 Lịch sử nhặt hàng</a>
+        </div>
+      </div>
+      <div class="modal-footer" style="padding:12px 20px; border-top:1px solid #f1f5f9; display:flex; justify-content:flex-end; gap:8px;">
+        <button class="btn btn-outline" style="font-size:12px;" onclick="closeModal('modal-assign-picking')">Hủy</button>
+        <button class="btn btn-primary" style="font-size:12.5px; font-weight:700;" onclick="savePickAssignment()">Lưu & Xuất phiếu nhặt</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- ============================================================
+       MODAL XEM HÀNG (QUICK ITEMS VIEW MODAL - SHIPXANH CLONED)
+       ============================================================ -->
+  <div class="modal-backdrop" id="modal-view-items">
+    <div class="modal-box" style="max-width:680px; max-height:85vh; display:flex; flex-direction:column;">
+      <div class="modal-header" style="border-bottom:1px solid #f1f5f9; padding:14px 20px;">
+        <div style="font-weight:700; font-size:15px; color:#0f172a;">Xem hàng</div>
+        <button class="modal-close-btn" onclick="closeModal('modal-view-items')">✕</button>
+      </div>
+      <!-- TOP ACTION BAR IN MODAL -->
+      <div style="padding:10px 20px; background:#f8fafc; border-bottom:1px solid #e2e8f0; display:flex; align-items:center; justify-content:space-between; gap:12px; flex-wrap:wrap;">
+        <button class="btn btn-primary" style="height:32px; padding:0 12px; font-size:12px;" onclick="closeModal('modal-view-items'); openModalPrintLabel();">
+          🖨️ In phiếu sàn
+        </button>
+        <label style="display:flex; align-items:center; gap:6px; font-size:12px; font-weight:600; cursor:pointer;">
+          <input type="checkbox" id="cb-view-group-sku" onchange="toggleViewItemsGroupSku(this)"/>
+          <span>Gộp SKU</span>
+        </label>
+        <div style="flex:1; min-width:220px;">
+          <input type="search" class="search-input" id="modal-view-search-input" placeholder="Tìm kiếm trong danh sách mặt hàng..." onkeyup="filterQuickViewItems(this.value)" style="width:100%; height:32px; font-size:11.5px;"/>
+        </div>
+      </div>
+      <!-- ITEMS CONTAINER -->
+      <div class="modal-body" id="modal-view-items-list" style="padding:0; flex:1; overflow-y:auto; max-height:450px;">
+        <!-- Dynamically rendered by renderItemsInQuickView() -->
+      </div>
+      <div class="modal-footer" style="padding:12px 20px; border-top:1px solid #f1f5f9; display:flex; justify-content:space-between; align-items:center;">
+        <button class="btn btn-outline" style="font-size:12px;" onclick="closeModal('modal-view-items')">Đóng</button>
+        <button class="btn btn-primary" style="font-size:12px;" onclick="closeModal('modal-view-items'); switchMainView('view-pick-list', 'Phiếu Nhặt Hàng');">
           📋 Xuất Phiếu Nhặt Hàng
         </button>
+      </div>
+    </div>
+  </div>
+
+  <!-- ============================================================
+       DRAWER ĐÓNG GÓI HÀNG LOẠT (SHIPXANH BATCH PACKING DRAWER)
+       ============================================================ -->
+  <div class="drawer-backdrop" id="drawer-batch-packing">
+    <div class="drawer-box" style="max-width:540px;">
+      <div style="padding:14px 20px; border-bottom:1px solid #e2e8f0; display:flex; align-items:center; justify-content:space-between;">
+        <div style="font-weight:700; font-size:15px; color:#0f172a;">Đóng gói hàng loạt & Xử lý đơn</div>
+        <button style="background:none; border:none; font-size:18px; cursor:pointer; color:#64748b;" onclick="closeDrawerBatchPacking()">✕</button>
+      </div>
+      <div style="padding:16px 20px; display:flex; flex-direction:column; gap:14px; flex:1; overflow-y:auto;">
+        <!-- ACTION TABS -->
+        <div class="feature-tabs" id="batch-pack-action-tabs" style="background:#f1f5f9; padding:3px; border-radius:8px; display:flex;">
+          <button class="feature-tab-btn active" onclick="switchBatchPackAction(this, 'pack')" style="font-size:12px; flex:1;">📦 Đóng gói</button>
+          <button class="feature-tab-btn" onclick="switchBatchPackAction(this, 'return')" style="font-size:12px; flex:1;">↩️ Hoàn hàng</button>
+          <button class="feature-tab-btn" onclick="switchBatchPackAction(this, 'handover')" style="font-size:12px; flex:1;">🚚 Tạo phiếu giao</button>
+          <button class="feature-tab-btn" onclick="switchBatchPackAction(this, 'return_slip')" style="font-size:12px; flex:1;">📦 Tạo phiếu hoàn</button>
+        </div>
+
+        <!-- MODE RADIOS -->
+        <div style="display:flex; gap:14px; font-size:12px; border-bottom:1px solid #f1f5f9; padding-bottom:10px;">
+          <label style="display:flex; align-items:center; gap:6px; cursor:pointer;">
+            <input type="radio" name="batch-pack-mode" value="search"/>
+            <span>Tìm kiếm đơn hàng</span>
+          </label>
+          <label style="display:flex; align-items:center; gap:6px; cursor:pointer;">
+            <input type="radio" name="batch-pack-mode" value="quick"/>
+            <span>Nhập nhanh</span>
+          </label>
+          <label style="display:flex; align-items:center; gap:6px; cursor:pointer;">
+            <input type="radio" name="batch-pack-mode" value="serial"/>
+            <span>Serial</span>
+          </label>
+          <label style="display:flex; align-items:center; gap:6px; cursor:pointer;">
+            <input type="radio" name="batch-pack-mode" value="list" checked/>
+            <span style="font-weight:700; color:#0284c7;">Nhập danh sách</span>
+          </label>
+        </div>
+
+        <div>
+          <div style="font-size:12px; font-weight:600; color:#475569; margin-bottom:6px;">Dán danh sách mã đơn hàng hoặc mã vận đơn, mỗi mã một dòng:</div>
+          <textarea class="search-input" id="batch-pack-textarea" placeholder="Dán danh sách mã đơn hàng, mỗi mã một dòng..." style="width:100%; height:160px; font-family:monospace; font-size:12px; line-height:1.5; resize:none; padding:10px;"></textarea>
+          <div style="font-size:11.5px; color:#0284c7; font-weight:600; margin-top:4px;" id="batch-pack-count-display">0 mã đơn hàng</div>
+        </div>
+
+        <div style="background:#eff6ff; border:1px solid #bfdbfe; border-radius:8px; padding:12px; font-size:12px; color:#1e40af;">
+          💡 Sau khi bấm <strong>Xử lý</strong>, các đơn hàng sẽ được chuyển trạng thái sang <strong>ĐÃ ĐÓNG GÓI</strong> và kích hoạt Camera quay video bằng chứng R2 tự động.
+        </div>
+      </div>
+      <div style="padding:14px 20px; border-top:1px solid #e2e8f0; display:flex; justify-content:flex-end; gap:10px; background:#f8fafc;">
+        <button class="btn btn-outline" style="font-size:12px;" onclick="closeDrawerBatchPacking()">Đóng</button>
+        <button class="btn btn-primary" style="font-size:12.5px; font-weight:700; padding:6px 20px;" onclick="executeBatchPacking()">🚀 Xử lý</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- ============================================================
+       MODAL CẤU HÌNH IN TEM & IN QR (SHIPXANH CLONED)
+       ============================================================ -->
+  <div class="modal-backdrop" id="modal-thermal-barcode-config">
+    <div class="modal-box" style="max-width:620px;">
+      <div class="modal-header" style="border-bottom:1px solid #f1f5f9; padding:14px 20px;">
+        <div style="font-weight:700; font-size:15px; color:#0f172a;">Cấu hình in tem & Mã QR/Barcode</div>
+        <button class="modal-close-btn" onclick="closeModal('modal-thermal-barcode-config')">✕</button>
+      </div>
+      <div class="modal-body" style="padding:16px 20px; display:flex; gap:16px;">
+        <!-- FORM CẤU HÌNH -->
+        <div style="flex:1; display:flex; flex-direction:column; gap:10px; font-size:12px;">
+          <div style="display:grid; grid-template-columns:1fr 1fr; gap:8px;">
+            <div>
+              <label style="font-weight:600; color:#475569; display:block; margin-bottom:4px;">Rộng (mm):</label>
+              <input type="number" class="search-input" id="thermal-input-width" value="35" oninput="updateThermalPreview()" style="width:100%; height:30px; font-size:12px;"/>
+            </div>
+            <div>
+              <label style="font-weight:600; color:#475569; display:block; margin-bottom:4px;">Cao (mm):</label>
+              <input type="number" class="search-input" id="thermal-input-height" value="22" oninput="updateThermalPreview()" style="width:100%; height:30px; font-size:12px;"/>
+            </div>
+          </div>
+          <div style="display:grid; grid-template-columns:1fr 1fr; gap:8px;">
+            <div>
+              <label style="font-weight:600; color:#475569; display:block; margin-bottom:4px;">Lề trên (mm):</label>
+              <input type="number" class="search-input" value="0" style="width:100%; height:30px; font-size:12px;"/>
+            </div>
+            <div>
+              <label style="font-weight:600; color:#475569; display:block; margin-bottom:4px;">Lề dưới (mm):</label>
+              <input type="number" class="search-input" value="0" style="width:100%; height:30px; font-size:12px;"/>
+            </div>
+          </div>
+          <div>
+            <label style="font-weight:600; color:#475569; display:block; margin-bottom:4px;">Loại mã in:</label>
+            <div style="display:flex; gap:16px;">
+              <label style="display:flex; align-items:center; gap:6px; cursor:pointer;">
+                <input type="radio" name="thermal-code-type" id="thermal-radio-qr" value="qr" checked onchange="updateThermalPreview()"/>
+                <span>Mã QR</span>
+              </label>
+              <label style="display:flex; align-items:center; gap:6px; cursor:pointer;">
+                <input type="radio" name="thermal-code-type" id="thermal-radio-barcode" value="barcode" onchange="updateThermalPreview()"/>
+                <span>Mã vạch (Barcode 128)</span>
+              </label>
+            </div>
+          </div>
+          <div style="display:grid; grid-template-columns:1fr 1fr; gap:8px;">
+            <div>
+              <label style="font-weight:600; color:#475569; display:block; margin-bottom:4px;">Kích thước mã:</label>
+              <input type="text" class="search-input" value="32%" style="width:100%; height:30px; font-size:12px;"/>
+            </div>
+            <div>
+              <label style="font-weight:600; color:#475569; display:block; margin-bottom:4px;">Cỡ chữ:</label>
+              <input type="text" class="search-input" value="12px" style="width:100%; height:30px; font-size:12px;"/>
+            </div>
+          </div>
+          <label style="display:flex; align-items:center; gap:8px; cursor:pointer; margin-top:2px;">
+            <input type="checkbox" checked/>
+            <span>In SKU thay cho tên phân loại hàng</span>
+          </label>
+        </div>
+
+        <!-- BẢN XEM TRƯỚC TEM NHIỆT MINI -->
+        <div style="width:230px; background:#f8fafc; border:1px solid #cbd5e1; border-radius:8px; padding:12px; display:flex; flex-direction:column; align-items:center; justify-content:center;">
+          <div style="font-size:10.5px; font-weight:700; color:#64748b; margin-bottom:8px;" id="thermal-preview-dim">35mm × 22mm</div>
+          <div id="thermal-preview-barcode-area" style="width:190px; min-height:85px; background:#fff; border:1px dashed #94a3b8; border-radius:4px; padding:8px; display:flex; align-items:center; justify-content:center;">
+            <!-- Dynamically updated -->
+          </div>
+        </div>
+      </div>
+      <div class="modal-footer" style="padding:12px 20px; border-top:1px solid #f1f5f9; display:flex; justify-content:flex-end; gap:10px;">
+        <button class="btn btn-outline" style="font-size:12px;" onclick="closeModal('modal-thermal-barcode-config')">Đóng</button>
+        <button class="btn btn-primary" style="font-size:12.5px; font-weight:700;" onclick="executeThermalPrint()">🖨️ Bắt đầu in</button>
       </div>
     </div>
   </div>
