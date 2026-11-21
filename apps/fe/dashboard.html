@@ -5470,7 +5470,6 @@
 
         // Financials (ShipXanh estimated fee & net)
         const feePercent = 24;
-        const totalAmt = order.total_amount || 0;
         const estFee = Math.round(totalAmt * (feePercent / 100));
         const estNet = totalAmt - estFee;
 
