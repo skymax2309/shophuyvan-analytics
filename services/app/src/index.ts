@@ -1562,7 +1562,15 @@ app.post('/api/v1/shops/:shopId/sync-orders', async (c) => {
     const shopId = c.req.param('shopId');
     enforceStaffRbac(c, { shopId });
     const body = await c.req.json().catch(() => ({} as Record<string, unknown>));
-    const channel = String(body.channel || c.req.query('channel') || '');
+    let channel = String(body.channel || c.req.query('channel') || '').trim();
+    if (!channel) {
+      const row = await validatedEnv.DB.prepare('SELECT channel FROM shops WHERE shop_id = ? OR id = ? LIMIT 1')
+        .bind(shopId, shopId)
+        .first<{ channel: string }>();
+      if (row?.channel) {
+        channel = row.channel;
+      }
+    }
     if (!channel) {
       return c.json(createErrorResponse(StandardErrorCodes.BAD_REQUEST, 'Channel is required for order sync.'), 400);
     }

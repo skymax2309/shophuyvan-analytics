@@ -73,7 +73,15 @@ export class WebhookIngestionService {
     });
 
     // 2. Prepare atomic batch for D1
-    const orderId = `ord_${parsed.channel}_${parsed.orderSn}`;
+    // Resolve existing order ID if this order_sn was previously ingested to preserve FK integrity with order_items
+    let existingOrder: { id: string } | null = null;
+    try {
+      const checkStmt = db.prepare('SELECT id FROM orders WHERE order_sn = ? LIMIT 1').bind(parsed.orderSn);
+      if (typeof (checkStmt as any)?.first === 'function') {
+        existingOrder = await (checkStmt as any).first();
+      }
+    } catch (_) {}
+    const orderId = existingOrder?.id || `ord_${parsed.channel}_${parsed.orderSn}`;
     const warehouseStatus = parsed.warehouseStatus || 'CHO_XAC_NHAN';
     const totalAmount = parsed.totalAmount || 0;
     const currency = parsed.currency || 'VND';

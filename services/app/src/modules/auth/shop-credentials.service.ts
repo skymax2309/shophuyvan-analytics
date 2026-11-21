@@ -180,8 +180,8 @@ export class ShopCredentialsService {
    * Retrieves and decrypts credentials for a specific shop
    */
   async getDecryptedShop(db: D1Database, channel: string, shopId: string): Promise<DecryptedShopCredentials | null> {
-    const raw = await db.prepare('SELECT * FROM shops WHERE channel = ? AND shop_id = ? LIMIT 1')
-      .bind(channel, shopId)
+    const raw = await db.prepare('SELECT * FROM shops WHERE channel = ? AND (shop_id = ? OR id = ?) LIMIT 1')
+      .bind(channel, shopId, shopId)
       .first<ShopRecord>();
 
     if (!raw) return null;

@@ -4311,13 +4311,44 @@
       }
     }
 
-    function quickSyncShop(shopId) {
+    async function quickSyncShop(shopId) {
       const s = shopList.find(x => x.id === shopId);
       const name = s ? s.name : 'Shop';
-      showToast(`🔄 Đang kết nối Open API đồng bộ đơn hàng cho ${name}...`);
-      setTimeout(() => {
-        showToast(`✅ ${name}: Kéo 0 đơn mới, đồng bộ SKU thành công!`);
-      }, 900);
+      if (!s || s.status !== 'connected') {
+        showToast(`⚠️ ${name}: Gian hàng chưa được kết nối hoặc token chưa xác thực.`);
+        return;
+      }
+      showToast(`🔄 Đang gửi lệnh đồng bộ đơn hàng cho ${name}...`);
+      try {
+        const fetchFn = window.apiRequest || apiRequest;
+        const res = await fetchFn('POST', `/api/v1/shops/${encodeURIComponent(s.shopId || shopId)}/sync-orders`, {
+          body: { channel: s.channel }
+        });
+        if (!res.ok) {
+          const errMsg = (typeof res.json?.error === 'object' ? (res.json?.error?.message || res.json?.error?.code) : res.json?.error)
+            || res.json?.message
+            || `HTTP ${res.status}`;
+          if (res.status === 401) {
+            showToast(`❌ Chưa xác thực (HTTP 401). Vui lòng đăng nhập nhân viên.`);
+            openOmihubStaffLoginModal();
+          } else if (res.status === 403) {
+            showToast(`❌ Không đủ quyền đồng bộ đơn hàng (HTTP 403).`);
+          } else {
+            showToast(`❌ Đồng bộ thất bại (${res.status}): ${errMsg}`);
+          }
+          return;
+        }
+        const count = typeof res.json?.data?.syncedCount === 'number'
+          ? res.json.data.syncedCount
+          : (res.json?.data?.orders?.length || res.json?.data?.count || 0);
+        if (count > 0) {
+          showToast(`✅ ${name}: Đồng bộ thành công, cập nhật ${count} đơn hàng từ sàn!`);
+        } else {
+          showToast(`ℹ️ ${name}: Đồng bộ hoàn tất, không có đơn hàng mới từ sàn.`);
+        }
+      } catch (err) {
+        showToast(`❌ Lỗi kết nối đồng bộ: ${err.message}`);
+      }
     }
 
     function appendShopRowToTable(s) {

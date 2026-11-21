@@ -4533,7 +4533,9 @@
           body: { channel: s.channel }
         });
         if (!res.ok) {
-          const errMsg = res.json?.error || res.json?.message || `HTTP ${res.status}`;
+          const errMsg = (typeof res.json?.error === 'object' ? (res.json?.error?.message || res.json?.error?.code) : res.json?.error)
+            || res.json?.message
+            || `HTTP ${res.status}`;
           if (res.status === 401) {
             showToast(`❌ Chưa xác thực (HTTP 401). Vui lòng đăng nhập nhân viên.`);
             openOmihubStaffLoginModal();
@@ -4768,7 +4770,9 @@
         const fetchFn = window.apiRequest || apiRequest;
         const res = await fetchFn('POST', '/api/v1/shops', { body: payload });
         if (!res.ok) {
-          const errMsg = res.json?.error || res.json?.message || `HTTP ${res.status}`;
+          const errMsg = (typeof res.json?.error === 'object' ? (res.json?.error?.message || res.json?.error?.code) : res.json?.error)
+            || res.json?.message
+            || `HTTP ${res.status}`;
           if (res.status === 401) {
             showToast('❌ Phiên chưa xác thực (HTTP 401). Vui lòng đăng nhập nhân viên.');
             openOmihubStaffLoginModal();
