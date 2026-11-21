@@ -1627,9 +1627,13 @@ app.post('/api/v1/shops/:shopId/sync-orders', async (c) => {
 app.get('/api/v1/orders', async (c) => {
   try {
     const validatedEnv = validateCloudflareEnv(c.env);
-    const shopId = c.req.query('shop_id');
+    const shopId = c.req.query('shop_id') || c.req.query('shopId');
     enforceStaffRbac(c, { shopId });
-    const warehouseStatus = c.req.query('warehouse_status') as any;
+    const warehouseStatus = (c.req.query('warehouse_status') || c.req.query('warehouseStatus')) as any;
+    const orderSn = c.req.query('order_sn') || c.req.query('orderSn');
+    const channel = c.req.query('channel');
+    const search = c.req.query('search');
+    const status = c.req.query('status');
     const page = c.req.query('page') ? parseInt(c.req.query('page')!, 10) : 1;
     const limit = Math.min(200, Math.max(1, c.req.query('limit') ? parseInt(c.req.query('limit')!, 10) : 50));
 
@@ -1642,6 +1646,10 @@ app.get('/api/v1/orders', async (c) => {
       const scopedResult = await orderService.listOrders(validatedEnv.DB, {
         shopId: claims!.allowedShopIds[0],
         warehouseStatus,
+        status,
+        search,
+        orderSn,
+        channel,
         page,
         limit,
       });
@@ -1657,6 +1665,10 @@ app.get('/api/v1/orders', async (c) => {
     const result = await orderService.listOrders(validatedEnv.DB, {
       shopId,
       warehouseStatus,
+      status,
+      search,
+      orderSn,
+      channel,
       page,
       limit,
     });

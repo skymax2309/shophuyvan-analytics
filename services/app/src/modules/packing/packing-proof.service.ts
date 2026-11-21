@@ -18,6 +18,7 @@ import type {
   IPackingRecorderService,
   PackingErrorCode,
   PackingOrderItem,
+  PackingShopOption,
   PackingOrderRef,
   PackingVideoContentType,
   PackingVideoLookupItem,
@@ -74,6 +75,12 @@ function escapeLike(term: string): string {
 
 function scopePlaceholders(scope: ReadonlyArray<string>): string {
   return scope.map(() => '?').join(', ');
+}
+
+/** Hex SHA-256 used for transit-integrity checks and idempotent upload replays. */
+export async function sha256Hex(bytes: Uint8Array): Promise<string> {
+  const digest = await crypto.subtle.digest('SHA-256', bytes);
+  return Array.from(new Uint8Array(digest), (b) => b.toString(16).padStart(2, '0')).join('');
 }
 
 /** Detects the real container from magic bytes; never trusts the client MIME header. */
@@ -151,6 +158,32 @@ export class PackingProofService implements IPackingRecorderService {
     return toOrderRef(rows[0]);
   }
 
+  /** Shops the caller may record for (explicit selector in the recorder UI). */
+  async listScopedShops(
+    db: D1Database,
+    scopeShopIds: ReadonlyArray<string> | null
+  ): Promise<ReadonlyArray<PackingShopOption>> {
+    if (scopeShopIds && (scopeShopIds.length === 0 || scopeShopIds.length > MAX_SCOPE_SHOPS)) return [];
+    const where = scopeShopIds ? `WHERE shop_id IN (${scopePlaceholders(scopeShopIds)})` : '';
+    const result = await db
+      .prepare(`SELECT shop_id, shop_name, channel FROM shops ${where} ORDER BY shop_name LIMIT ${MAX_SCOPE_SHOPS};`)
+      .bind(...(scopeShopIds ?? []))
+      .all<{ shop_id: string; shop_name: string | null; channel: string }>();
+    return (result.results ?? []).map((row) => ({
+      shopId: row.shop_id,
+      shopName: row.shop_name ?? row.shop_id,
+      channel: row.channel,
+    }));
+  }
+
+  async getShopName(db: D1Database, shopId: string, channel: string): Promise<string | null> {
+    const row = await db
+      .prepare('SELECT shop_name FROM shops WHERE shop_id = ? AND channel = ? LIMIT 1;')
+      .bind(shopId, channel)
+      .first<{ shop_name: string | null }>();
+    return row?.shop_name ?? null;
+  }
+
   /** Real line items of a resolved order, for the packer's check-before-packing list. */
   async getOrderItems(db: D1Database, orderId: string): Promise<ReadonlyArray<PackingOrderItem>> {
     const result = await db
@@ -188,11 +221,36 @@ export class PackingProofService implements IPackingRecorderService {
     if (!contentType) {
       throw new PackingError('PACK_VIDEO_INVALID_FORMAT', 400, 'Body is not a WebM or MP4 video container.');
     }
+    const sha256 = await sha256Hex(bytes);
+    if (params.expectedSha256 && params.expectedSha256.trim().toLowerCase() !== sha256) {
+      throw new PackingError('PACK_VIDEO_HASH_MISMATCH', 400, 'Uploaded bytes do not match the client SHA-256 (corrupted in transit).');
+    }
 
     const order = await this.resolveOrder(db, params.code, params.shopId, scopeShopIds);
     const previousKey = order.packProofVideoKey;
-    if (previousKey && !params.replaceExisting) {
-      throw new PackingError('PACK_VIDEO_EXISTS', 409, `Order ${order.orderSn} already has a proof video.`);
+
+    if (previousKey) {
+      // Idempotent replay: a retry of an upload that already committed (lost response / timeout)
+      // must succeed without writing again; any other existing video is protected.
+      const existing = await this.headQuietly(bucket, previousKey);
+      if (existing && existing.size === bytes.length && existing.customMetadata?.sha256 === sha256) {
+        return {
+          success: true,
+          videoId: `replay_${order.orderId}`,
+          orderSn: order.orderSn,
+          trackingNumber: order.trackingNumber ?? '',
+          shopId: order.shopId,
+          r2ObjectKey: previousKey,
+          contentType,
+          fileSizeBytes: bytes.length,
+          sha256,
+          idempotentReplay: true,
+          verified: true,
+        };
+      }
+      if (!params.replaceExisting) {
+        throw new PackingError('PACK_VIDEO_EXISTS', 409, `Order ${order.orderSn} already has a proof video.`);
+      }
     }
 
     const now = Date.now();
@@ -214,6 +272,7 @@ export class PackingProofService implements IPackingRecorderService {
           operatorId,
           uploadedAt: new Date(now).toISOString(),
           durationSeconds: durationSeconds === null ? '' : String(durationSeconds),
+          sha256,
         },
       });
     } catch (err) {
@@ -237,37 +296,70 @@ export class PackingProofService implements IPackingRecorderService {
       )
       .bind(videoId, operatorId, order.orderSn, description, now, order.orderId, r2Key);
 
-    let linkChanges = 0;
+    let linked = false;
     try {
       const results = await db.batch([linkStmt, auditStmt]);
-      linkChanges = Number((results?.[0] as { meta?: { changes?: number } } | undefined)?.meta?.changes ?? 0);
+      const changes = Number((results?.[0] as { meta?: { changes?: number } } | undefined)?.meta?.changes ?? 0);
+      if (changes !== 1) {
+        // CAS lost to a concurrent writer: nothing of ours is referenced by D1.
+        await this.deleteQuietly(bucket, r2Key);
+        throw new PackingError(
+          'PACK_VIDEO_EXISTS',
+          409,
+          `Order ${order.orderSn} changed concurrently; proof video was not linked.`
+        );
+      }
+      linked = true;
     } catch (err) {
-      await this.deleteQuietly(bucket, r2Key);
-      throw new PackingError('PACK_PERSIST_FAILED', 500, `D1 link failed: ${(err as Error)?.message ?? 'unknown'}`);
-    }
-    if (linkChanges !== 1) {
-      await this.deleteQuietly(bucket, r2Key);
-      throw new PackingError(
-        'PACK_VIDEO_EXISTS',
-        409,
-        `Order ${order.orderSn} changed concurrently; proof video was not linked.`
-      );
+      if (err instanceof PackingError) throw err;
+      // The batch outcome is AMBIGUOUS (it may have committed before the error surfaced).
+      // Never delete the R2 object unless D1 provably does not reference it.
+      const current = await this.readLinkedKey(db, order.orderId);
+      if (current.ok && current.key === r2Key) {
+        linked = true; // committed after all; continue to verification
+      } else if (current.ok) {
+        await this.deleteQuietly(bucket, r2Key);
+        throw new PackingError('PACK_PERSIST_FAILED', 500, `D1 link failed: ${(err as Error)?.message ?? 'unknown'}`);
+      } else {
+        throw new PackingError(
+          'PACK_PERSIST_FAILED',
+          500,
+          `D1 link outcome unknown (${(err as Error)?.message ?? 'unknown'}); retrying the same upload is idempotent.`
+        );
+      }
     }
 
     // Read-back: D1 must hold exactly this key and R2 must hold exactly these bytes.
-    const persisted = await db
-      .prepare('SELECT pack_proof_video_key FROM orders WHERE id = ?;')
-      .bind(order.orderId)
-      .first<{ pack_proof_video_key: string | null }>();
-    const head = await bucket.head(r2Key);
-    if (persisted?.pack_proof_video_key !== r2Key || !head || head.size !== bytes.length) {
-      throw new PackingError(
-        'PACK_READBACK_MISMATCH',
-        500,
-        `Read-back mismatch for order ${order.orderSn} (d1=${persisted?.pack_proof_video_key ?? 'null'}, r2Size=${head?.size ?? 'missing'}).`
-      );
+    if (linked) {
+      let mismatch: string | null = null;
+      try {
+        const persisted = await this.readLinkedKey(db, order.orderId);
+        const head = await bucket.head(r2Key);
+        if (!persisted.ok) mismatch = 'D1 read-back failed';
+        else if (persisted.key !== r2Key) mismatch = `d1=${persisted.key ?? 'null'}`;
+        else if (!head) mismatch = 'r2=missing';
+        else if (head.size !== bytes.length) mismatch = `r2Size=${head.size}`;
+      } catch (err) {
+        mismatch = `read-back error: ${(err as Error)?.message ?? 'unknown'}`;
+      }
+      if (mismatch) {
+        await this.rollbackLink(bucket, db, {
+          orderId: order.orderId,
+          orderSn: order.orderSn,
+          operatorId,
+          newKey: r2Key,
+          previousKey,
+          reason: mismatch,
+        });
+        throw new PackingError(
+          'PACK_READBACK_MISMATCH',
+          500,
+          `Read-back mismatch for order ${order.orderSn} (${mismatch}); link rolled back, previous video preserved. Retry is safe.`
+        );
+      }
     }
 
+    // Only after a verified link may the superseded object be removed.
     if (previousKey && previousKey !== r2Key && previousKey.startsWith(KEY_PREFIX)) {
       await this.deleteQuietly(bucket, previousKey);
     }
@@ -281,8 +373,91 @@ export class PackingProofService implements IPackingRecorderService {
       r2ObjectKey: r2Key,
       contentType,
       fileSizeBytes: bytes.length,
+      sha256,
+      idempotentReplay: false,
       verified: true,
     };
+  }
+
+  /** Reads the persisted D1 key; `ok:false` means the read itself failed (state unknown). */
+  private async readLinkedKey(
+    db: D1Database,
+    orderId: string
+  ): Promise<{ ok: true; key: string | null } | { ok: false }> {
+    try {
+      const row = await db
+        .prepare('SELECT pack_proof_video_key FROM orders WHERE id = ?;')
+        .bind(orderId)
+        .first<{ pack_proof_video_key: string | null }>();
+      return { ok: true, key: row?.pack_proof_video_key ?? null };
+    } catch {
+      return { ok: false };
+    }
+  }
+
+  private async headQuietly(bucket: R2Bucket, key: string): Promise<R2Object | null> {
+    try {
+      return await bucket.head(key);
+    } catch {
+      return null;
+    }
+  }
+
+  /**
+   * Compare-and-set rollback: restores the previous key only if D1 still references the new one,
+   * records an audit row, then removes the new object. The previous video is never touched.
+   * If D1 cannot be reached the new object is KEPT (a dangling D1 pointer is worse than an orphan).
+   */
+  private async rollbackLink(
+    bucket: R2Bucket,
+    db: D1Database,
+    ctx: {
+      readonly orderId: string;
+      readonly orderSn: string;
+      readonly operatorId: string;
+      readonly newKey: string;
+      readonly previousKey: string | null;
+      readonly reason: string;
+    }
+  ): Promise<void> {
+    const now = Date.now();
+    const revert = db
+      .prepare(
+        `UPDATE orders SET pack_proof_video_key = ?, updated_at = ?
+         WHERE id = ? AND pack_proof_video_key = ?;`
+      )
+      .bind(ctx.previousKey, now, ctx.orderId, ctx.newKey);
+    const audit = db
+      .prepare(
+        `INSERT INTO audit_logs (id, operator_id, action, target_type, target_id, description, created_at)
+         SELECT ?, ?, 'PACKING_VIDEO_ROLLED_BACK', 'ORDER', ?, ?, ?
+         WHERE EXISTS (SELECT 1 FROM orders WHERE id = ? AND COALESCE(pack_proof_video_key, '') = ?);`
+      )
+      .bind(
+        `aud_vid_rb_${ctx.orderId}_${now}`,
+        ctx.operatorId,
+        ctx.orderSn,
+        `Rolled back ${ctx.newKey}: ${ctx.reason}`,
+        now,
+        ctx.orderId,
+        ctx.previousKey ?? ''
+      );
+    try {
+      await db.batch([revert, audit]);
+    } catch (err) {
+      const current = await this.readLinkedKey(db, ctx.orderId);
+      if (!(current.ok && current.key !== ctx.newKey)) {
+        throw new PackingError(
+          'PACK_ROLLBACK_FAILED',
+          500,
+          `Could not restore previous proof video for order ${ctx.orderSn} (${(err as Error)?.message ?? 'unknown'}); new object kept; retrying the same upload is idempotent.`
+        );
+      }
+    }
+    const after = await this.readLinkedKey(db, ctx.orderId);
+    if (after.ok && after.key !== ctx.newKey) {
+      await this.deleteQuietly(bucket, ctx.newKey);
+    }
   }
 
   async lookupPackingVideos(db: D1Database, query: PackingVideoLookupQuery): Promise<PackingVideoLookupResult> {

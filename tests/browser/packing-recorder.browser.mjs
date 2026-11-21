@@ -39,7 +39,7 @@ function lifecycle(action) {
 
 const PAGE_HTML = `<!doctype html><html lang="vi"><head><meta charset="utf-8"><title>Packing recorder E2E</title></head>
 <body style="margin:0;padding:16px;background:#f8fafc">
-<div data-shv-packing-recorder data-shop-id="shopA" data-operator="Nhân viên kiểm thử"></div>
+<div data-shv-packing-recorder data-operator="Nhân viên kiểm thử"></div>
 <script>window.SHV_API = location.origin</script>
 <script src="/packing-recorder.js"></script></body></html>`;
 
@@ -69,6 +69,14 @@ try {
   ins.run('o1', 'shopA', 'SN-A-001', 'shopee', 'SPXVN0001');
   ins.run('o2', 'shopA', 'SN-A-002', 'lazada', 'SPXVN0002');
   ins.run('o4', 'shopA', 'SN-A-004', 'shopee', 'SPXVN0004');
+  ins.run('o3', 'shopB', 'SN-B-001', 'tiktok', 'GHN0003');
+  const shopIns = sqlite.prepare(`INSERT INTO shops (id, channel, shop_id, shop_name, created_at, updated_at) VALUES (?, ?, ?, ?, 1, 1)`);
+  shopIns.run('s1', 'shopee', 'shopA', 'Shop Gia Dụng A');
+  shopIns.run('s2', 'tiktok', 'shopB', 'Shop Thời Trang B');
+  const itemIns = sqlite.prepare(`INSERT INTO order_items (id, order_id, order_sn, sku, item_name, quantity, price, image_url, created_at) VALUES (?, ?, ?, ?, ?, ?, 1000, NULL, ?)`);
+  itemIns.run('i1', 'o1', 'SN-A-001', 'SKU-RED', 'Áo thun đỏ', 2, 1);
+  itemIns.run('i2', 'o1', 'SN-A-001', 'SKU-BLUE', 'Áo thun xanh', 1, 2);
+  itemIns.run('i3', 'o4', 'SN-A-004', 'SKU-HAT', 'Nón lưỡi trai', 3, 1);
 
   const evidence = createR2();
   const general = createR2();
@@ -86,7 +94,7 @@ try {
     email: 'packer_e2e@test.local',
     fullName: 'Nhân viên kiểm thử',
     role: 'PACKER',
-    allowedShopIds: ['shopA'],
+    allowedShopIds: ['shopA', 'shopB'],
     status: 'ACTIVE',
     createdAt: Date.now(),
   });
@@ -159,6 +167,16 @@ try {
   await waitPhase('idle-ready');
   step('camera started with fake device', { chip: await chip.textContent() });
 
+  // A2. two allowed shops => NO silent default; scanning before choosing is refused
+  assert.equal(await page.locator('.shv-pr-shop-select').inputValue(), '');
+  await scan('SPXVN0001');
+  await page.waitForFunction(() => document.querySelector('.shv-pr-status')?.textContent.includes('chọn gian hàng'), null, { timeout: 10000 });
+  assert.equal(evidence.store.size, 0);
+  const shopOptions = await page.locator('.shv-pr-shop-select option').allTextContents();
+  assert.deepEqual(shopOptions, ['-- Chọn gian hàng đóng gói --', 'Shop Gia Dụng A (shopee)', 'Shop Thời Trang B (tiktok)']);
+  await page.selectOption('.shv-pr-shop-select', 'shopA');
+  step('explicit shop selection required, options come from server scope', { shopOptions });
+
   // B. unknown code => no recording, no storage
   await scan('NOPE-123');
   await page.waitForFunction(() => document.querySelector('.shv-pr-status')?.textContent.includes('Không tìm thấy'), null, { timeout: 10000 });
@@ -170,6 +188,12 @@ try {
   await scan('SPXVN0001');
   await waitPhase('recording');
   assert.match(await chip.textContent(), /SN-A-001/);
+  assert.equal(await page.locator('.shv-pr-shop-select').isDisabled(), true, 'shop cannot change mid-recording');
+  const checklist = await page.locator('.shv-pr-order').innerText();
+  assert.match(checklist, /SKU-RED/);
+  assert.match(checklist, /x2/);
+  assert.match(checklist, /Áo thun xanh/);
+  assert.match(checklist, /Shop Gia Dụng A/);
   await page.waitForTimeout(3500);
   await page.locator('.shv-pr-stage').screenshot({ path: path.join(EVIDENCE_DIR, 'recording-canvas-watermark.png') });
   const recorderState = await page.evaluate(() => ({

@@ -54,6 +54,8 @@ export interface OrderQueryFilter {
   readonly warehouseStatus?: WarehouseStatus;
   readonly status?: string;
   readonly search?: string;
+  readonly orderSn?: string;
+  readonly channel?: string;
   readonly page?: number;
   readonly limit?: number;
 }
@@ -99,6 +101,16 @@ export class OrderService {
     } else if (filter.status) {
       whereClauses.push('status = ?');
       bindArgs.push(filter.status);
+    }
+
+    if (filter.orderSn?.trim()) {
+      whereClauses.push('order_sn = ?');
+      bindArgs.push(filter.orderSn.trim());
+    }
+
+    if (filter.channel?.trim()) {
+      whereClauses.push('channel = ?');
+      bindArgs.push(filter.channel.trim());
     }
 
     if (filter.search?.trim()) {

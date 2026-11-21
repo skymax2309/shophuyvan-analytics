@@ -58,6 +58,18 @@ describe('Packing recorder: real SQLite + R2 contract through the Hono app', () 
     ins.run('o2', 'shopA', 'SN-A-002', 'lazada', 'SPXVN0002');
     ins.run('o3', 'shopB', 'SN-B-001', 'tiktok', 'GHN0003');
     ins.run('o4', 'shopA', 'SN-A-004', 'shopee', 'SPXVN0004');
+    const shop = sqlite.prepare(
+      `INSERT INTO shops (id, channel, shop_id, shop_name, created_at, updated_at) VALUES (?, ?, ?, ?, 1, 1)`
+    );
+    shop.run('s1', 'shopee', 'shopA', 'Shop A Shopee');
+    shop.run('s2', 'lazada', 'shopA', 'Shop A Lazada');
+    shop.run('s3', 'tiktok', 'shopB', 'Shop B TikTok');
+    const item = sqlite.prepare(
+      `INSERT INTO order_items (id, order_id, order_sn, sku, item_name, quantity, price, image_url, created_at)
+       VALUES (?, ?, ?, ?, ?, ?, 1000, ?, ?)`
+    );
+    item.run('i1', 'o1', 'SN-A-001', 'SKU-RED', 'Áo thun đỏ', 2, 'https://img.example/red.jpg', 1);
+    item.run('i2', 'o1', 'SN-A-001', 'SKU-BLUE', 'Áo thun xanh', 1, null, 2);
     env = {
       DB: createD1(sqlite, d1Hooks),
       BUCKET: general.bucket,
@@ -286,5 +298,50 @@ describe('Packing recorder: real SQLite + R2 contract through the Hono app', () 
     assert.equal((await call('/api/v1/packing/videos/stream?code=SN-A-001&shop_id=shopA', { jwt: await token('SHIPPER', ['shopA']) })).status, 403);
     // CSKH may review evidence for disputes
     assert.equal((await call('/api/v1/packing/videos/stream?code=SN-A-001&shop_id=shopA', { jwt: await token('CSKH', ['shopA']) })).status, 200);
+  });
+  it('lists only the shops the caller may record for (explicit selector source) and exposes no credentials', async () => {
+    const packerA = await (await call('/api/v1/packing/shops', { jwt: await token('PACKER', ['shopA']) })).json();
+    assert.deepEqual(
+      packerA.data.map((s: any) => [s.shopId, s.shopName, s.channel]).sort(),
+      [['shopA', 'Shop A Lazada', 'lazada'], ['shopA', 'Shop A Shopee', 'shopee']]
+    );
+    assert.deepEqual(Object.keys(packerA.data[0]).sort(), ['channel', 'shopId', 'shopName']);
+
+    const admin = await (await call('/api/v1/packing/shops', { jwt: await token('ADMIN', ['*']) })).json();
+    assert.equal(admin.data.length, 3);
+    assert.equal((await call('/api/v1/packing/shops', { jwt: await token('SHIPPER', ['shopA']) })).status, 403);
+    assert.equal((await call('/api/v1/packing/shops')).status, 401);
+  });
+
+  it('resolve returns the real shop name and D1 order_items for the check-before-packing list', async () => {
+    const jwtA = await token('PACKER', ['shopA']);
+    const res = await (await call('/api/v1/packing/orders/resolve?code=SPXVN0001&shop_id=shopA', { jwt: jwtA })).json();
+    assert.equal(res.data.shopName, 'Shop A Shopee');
+    assert.deepEqual(
+      res.data.items.map((i: any) => [i.sku, i.itemName, i.quantity, i.imageUrl]),
+      [['SKU-RED', 'Áo thun đỏ', 2, 'https://img.example/red.jpg'], ['SKU-BLUE', 'Áo thun xanh', 1, null]]
+    );
+    const noItems = await (await call('/api/v1/packing/orders/resolve?code=SPXVN0002&shop_id=shopA', { jwt: jwtA })).json();
+    assert.deepEqual(noItems.data.items, []);
+  });
+
+  it('a lost-response retry of the same upload succeeds idempotently over HTTP (no second copy, no 409)', async () => {
+    const jwtB = await token('PACKER', ['shopB']);
+    const key = orderRow('o3').pack_proof_video_key;
+    const bytes = evidence.store.get(key)!.bytes;
+    const before = evidence.store.size;
+    const digest = Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256', bytes)), (b) => b.toString(16).padStart(2, '0')).join('');
+    const again = await call(`/api/v1/packing/videos?code=GHN0003&shop_id=shopB&sha256=${digest}`, { method: 'POST', jwt: jwtB, body: bytes });
+    assert.equal(again.status, 200);
+    const body = await again.json();
+    assert.equal(body.data.idempotentReplay, true);
+    assert.equal(body.data.sha256, digest);
+    assert.equal(evidence.store.size, before);
+
+    const corrupted = await call(`/api/v1/packing/videos?code=SPXVN0002&shop_id=shopA&sha256=${'0'.repeat(64)}`, {
+      method: 'POST', jwt: await token('PACKER', ['shopA']), body: bytes,
+    });
+    assert.equal(corrupted.status, 400);
+    assert.equal((await corrupted.json()).error.details.packingCode, 'PACK_VIDEO_HASH_MISMATCH');
   });
 });

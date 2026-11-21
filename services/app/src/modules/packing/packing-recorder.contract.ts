@@ -25,6 +25,13 @@ export interface PackingOrderItem {
   readonly imageUrl: string | null;
 }
 
+/** Shop the signed-in staff may record for (explicit selector in the UI). */
+export interface PackingShopOption {
+  readonly shopId: string;
+  readonly shopName: string;
+  readonly channel: string;
+}
+
 /** Identifies an order from a scanned barcode: tracking number or order_sn. */
 export interface PackingOrderRef {
   readonly orderId: string;
@@ -56,6 +63,8 @@ export interface PackingVideoUploadRequest {
   readonly videoBytes: Uint8Array;
   /** Allow overwriting an existing proof video (privileged roles only). */
   readonly replaceExisting?: boolean;
+  /** Hex SHA-256 computed by the browser; rejected when the received bytes differ. */
+  readonly expectedSha256?: string;
 }
 
 export interface PackingVideoUploadResult {
@@ -67,6 +76,9 @@ export interface PackingVideoUploadResult {
   readonly r2ObjectKey: string;
   readonly contentType: PackingVideoContentType;
   readonly fileSizeBytes: number;
+  readonly sha256: string;
+  /** True when a retry matched the already-committed video (nothing was rewritten). */
+  readonly idempotentReplay: boolean;
   /**
    * True only after read-back: D1 `pack_proof_video_key` equals the stored key
    * AND the R2 object size equals the uploaded byte length.
@@ -118,11 +130,13 @@ export type PackingErrorCode =
   | 'PACK_VIDEO_EMPTY'
   | 'PACK_VIDEO_TOO_SMALL'
   | 'PACK_VIDEO_TOO_LARGE'
+  | 'PACK_VIDEO_HASH_MISMATCH'
   | 'PACK_VIDEO_INVALID_FORMAT'
   | 'PACK_VIDEO_EXISTS'
   | 'PACK_VIDEO_NOT_FOUND'
   | 'PACK_STORAGE_FAILED'
   | 'PACK_PERSIST_FAILED'
+  | 'PACK_ROLLBACK_FAILED'
   | 'PACK_READBACK_MISMATCH';
 
 export interface IPackingRecorderService {

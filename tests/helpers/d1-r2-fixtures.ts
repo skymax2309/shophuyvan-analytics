@@ -7,10 +7,20 @@ import { DatabaseSync } from 'node:sqlite';
 
 export interface D1Hooks {
   failBatch: boolean;
+  /** Throw BEFORE the batch commits when any statement SQL matches (clean failure). */
+  failBatchWhen?: (sqls: string[]) => boolean;
+  /** Commit the batch, then throw (ambiguous timeout: the write really happened). */
+  throwAfterCommitWhen?: (sqls: string[]) => boolean;
+  /** Throw from first()/all() for matching SQL (read-back failure). */
+  failReadWhen?: (sql: string) => boolean;
 }
 
 export interface R2Hooks {
   failPut: boolean;
+  /** Throw from head() for matching keys. */
+  failHeadWhen?: (key: string) => boolean;
+  /** Report a different size from head() for matching keys. */
+  headSizeFor?: (key: string, actual: number) => number;
 }
 
 export function createD1(db: DatabaseSync, hooks: D1Hooks = { failBatch: false }) {
@@ -21,9 +31,11 @@ export function createD1(db: DatabaseSync, hooks: D1Hooks = { failBatch: false }
       return makeStmt(sql, args);
     },
     async first() {
+      if (hooks.failReadWhen?.(sql)) throw new Error('simulated D1 read failure');
       return (db.prepare(sql).get(...(params as any[])) as any) ?? null;
     },
     async all() {
+      if (hooks.failReadWhen?.(sql)) throw new Error('simulated D1 read failure');
       return { results: db.prepare(sql).all(...(params as any[])) as any[] };
     },
     async run() {
@@ -34,15 +46,17 @@ export function createD1(db: DatabaseSync, hooks: D1Hooks = { failBatch: false }
   return {
     prepare: (sql: string) => makeStmt(sql),
     async batch(stmts: any[]) {
-      if (hooks.failBatch) throw new Error('simulated D1 batch failure');
+      const sqls = stmts.map((s) => String(s.sql));
+      if (hooks.failBatch || hooks.failBatchWhen?.(sqls)) throw new Error('simulated D1 batch failure');
       db.exec('BEGIN');
       try {
         const out = [];
         for (const s of stmts) out.push(await s.run());
         db.exec('COMMIT');
+        if (hooks.throwAfterCommitWhen?.(sqls)) throw new Error('simulated D1 timeout after commit');
         return out;
       } catch (err) {
-        db.exec('ROLLBACK');
+        if (db.isTransaction) db.exec('ROLLBACK');
         throw err;
       }
     },
@@ -62,8 +76,11 @@ export function createR2(hooks: R2Hooks = { failPut: false }) {
       return {} as any;
     },
     async head(key: string) {
+      if (hooks.failHeadWhen?.(key)) throw new Error('simulated R2 head failure');
       const o = store.get(key);
-      return o ? ({ key, size: o.bytes.length } as any) : null;
+      if (!o) return null;
+      const size = hooks.headSizeFor ? hooks.headSizeFor(key, o.bytes.length) : o.bytes.length;
+      return { key, size, httpMetadata: o.httpMetadata, customMetadata: o.customMetadata } as any;
     },
     async get(key: string, options?: any) {
       const o = store.get(key);

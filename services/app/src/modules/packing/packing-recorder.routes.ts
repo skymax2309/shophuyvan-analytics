@@ -79,6 +79,19 @@ function unauthorized(c: PackingContext): Response {
 export function createPackingRoutes(deps: PackingRouteDeps) {
   const routes = new Hono<{ Bindings: CloudflareEnv; Variables: PackingRouteVariables }>();
 
+  // Shops the caller may record for (drives the explicit shop selector in the recorder UI).
+  routes.get('/shops', async (c) => {
+    try {
+      const claims = requireClaims(c);
+      if (!claims) return unauthorized(c);
+      const env = validateCloudflareEnv(c.env);
+      deps.enforceRbac(c, { allowedRoles: VIEW_ROLES });
+      return c.json(createSuccessResponse(await deps.service.listScopedShops(env.DB, shopScope(claims))));
+    } catch (err) {
+      return fail(c, deps, err);
+    }
+  });
+
   // Resolve a scanned code to a real order and report whether proof video already exists.
   routes.get('/orders/resolve', async (c) => {
     try {
@@ -89,12 +102,16 @@ export function createPackingRoutes(deps: PackingRouteDeps) {
       deps.enforceRbac(c, { shopId, allowedRoles: VIEW_ROLES });
 
       const order = await deps.service.resolveOrder(env.DB, c.req.query('code') ?? '', shopId, shopScope(claims));
-      const items = await deps.service.getOrderItems(env.DB, order.orderId);
+      const [items, shopName] = await Promise.all([
+        deps.service.getOrderItems(env.DB, order.orderId),
+        deps.service.getShopName(env.DB, order.shopId, order.channel),
+      ]);
       return c.json(
         createSuccessResponse({
           orderId: order.orderId,
           orderSn: order.orderSn,
           shopId: order.shopId,
+          shopName: shopName ?? order.shopId,
           channel: order.channel,
           trackingNumber: order.trackingNumber,
           hasVideo: order.packProofVideoKey !== null,
@@ -136,6 +153,7 @@ export function createPackingRoutes(deps: PackingRouteDeps) {
           durationSeconds: Number.isFinite(durationMs) && c.req.query('duration_ms') ? durationMs / 1000 : undefined,
           videoBytes,
           replaceExisting,
+          expectedSha256: c.req.query('sha256') ?? undefined,
         },
         claims.sub,
         shopScope(claims)
@@ -149,6 +167,8 @@ export function createPackingRoutes(deps: PackingRouteDeps) {
           shopId: result.shopId,
           contentType: result.contentType,
           fileSizeBytes: result.fileSizeBytes,
+          sha256: result.sha256,
+          idempotentReplay: result.idempotentReplay,
           verified: result.verified,
         })
       );

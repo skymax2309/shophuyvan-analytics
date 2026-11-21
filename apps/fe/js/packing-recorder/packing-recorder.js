@@ -67,7 +67,15 @@
     '.shv-pr-list .sub{color:#64748b;font-size:12px}',
     '.shv-pr-player{width:100%;margin-top:12px;border-radius:10px;background:#000;max-height:420px}',
     '.shv-pr label.inline{display:flex;gap:6px;align-items:center;font-size:14px;color:#334155}',
-    '.shv-pr h3{margin:0 0 4px;font-size:15px}'
+    '.shv-pr h3{margin:0 0 4px;font-size:15px}',
+    '.shv-pr-order{margin-top:12px;padding:12px 14px;background:#f8fafc;border:1px solid #cbd5e1;border-radius:10px;font-size:14px;width:100%}',
+    '.shv-pr-order .sub{color:#64748b;font-size:12px;margin-top:2px}',
+    '.shv-pr-items{list-style:none;margin:8px 0 0;padding:0;display:grid;gap:6px}',
+    '.shv-pr-items li{display:flex;gap:10px;align-items:center}',
+    '.shv-pr-items img{width:40px;height:40px;object-fit:cover;border-radius:6px;background:#e2e8f0}',
+    '.shv-pr-items .qty{font-weight:700;min-width:32px;color:#0f766e}',
+    '.shv-pr-items .name{flex:1}',
+    '.shv-pr-items .sku{color:#64748b;font-size:12px}'
   ].join('\n')
 
   function injectStyle() {
@@ -157,7 +165,7 @@
     if (!container) throw new Error('ShvPackingRecorder.create: container is required')
 
     var apiBase = resolveApiBase(options)
-    var shopId = options.shopId || ''
+    var shopId = ''
     var operatorName = options.operatorName || readOperatorName()
     var getToken = options.getToken || function () { return global.localStorage.getItem(TOKEN_KEY) || '' }
 
@@ -187,6 +195,7 @@
     var emptyMsg = h('div', { class: 'shv-pr-empty', text: 'Bật camera để bắt đầu. Sau đó quét mã vận đơn trên tem để tự động quay.' })
     var stage = h('div', { class: 'shv-pr-stage' }, [canvas, emptyMsg])
     var cameraSelect = h('select', { 'aria-label': 'Chọn camera' })
+    var shopSelect = h('select', { 'aria-label': 'Chọn gian hàng đóng gói', class: 'shv-pr-shop-select' })
     var btnCamera = h('button', { type: 'button', text: 'Bật camera' })
     var manualInput = h('input', { type: 'text', placeholder: 'Quét hoặc nhập mã vận đơn / mã đơn', autocomplete: 'off', 'aria-label': 'Mã vận đơn hoặc mã đơn' })
     var btnStart = h('button', { type: 'button', text: 'Bắt đầu quay' })
@@ -194,6 +203,8 @@
     var replaceBox = h('input', { type: 'checkbox', id: 'shv-pr-replace' })
     var replaceLabel = h('label', { class: 'inline', for: 'shv-pr-replace' }, [replaceBox, h('span', { text: 'Quay lại đơn đã có video (chỉ quản lý kho)' })])
     var status = h('div', { class: 'shv-pr-status', role: 'status', 'aria-live': 'polite', text: 'Chưa bật camera.' })
+    var orderDetails = h('div', { class: 'shv-pr-order', 'aria-live': 'polite' })
+    orderDetails.style.display = 'none'
     var pendingList = h('ul', { class: 'shv-pr-list' })
     var pendingTitle = h('h3', { text: 'Video đang chờ lưu' })
     var pendingCard = h('section', { class: 'shv-pr-card' }, [pendingTitle, pendingList])
@@ -208,8 +219,9 @@
 
     var recorderCard = h('section', { class: 'shv-pr-card' }, [
       h('div', { class: 'shv-pr-head' }, [h('h2', { text: 'Ghi hình đóng gói' }), chip]),
-      h('div', { class: 'shv-pr-row' }, [cameraSelect, btnCamera]),
+      h('div', { class: 'shv-pr-row' }, [shopSelect, cameraSelect, btnCamera]),
       h('div', { class: 'shv-pr-row' }, [stage]),
+      orderDetails,
       h('div', { class: 'shv-pr-row' }, [manualInput, btnStart, btnStop]),
       h('div', { class: 'shv-pr-row' }, [replaceLabel]),
       status
@@ -231,6 +243,56 @@
     canvas.width = 640
     canvas.height = 360
 
+    // ---------- shop selector (server-scoped; explicit choice, never a silent default) ----------
+    var presetShopId = options.shopId || ''
+    var shopsLoaded = false
+
+    function renderShopOptions(shops) {
+      shopSelect.textContent = ''
+      var seen = {}
+      var unique = shops.filter(function (s) {
+        if (seen[s.shopId]) return false
+        seen[s.shopId] = true
+        return true
+      })
+      if (unique.length !== 1) {
+        shopSelect.appendChild(h('option', { value: '', text: unique.length ? '-- Chọn gian hàng đóng gói --' : '-- Không có gian hàng được phép --' }))
+      }
+      unique.forEach(function (s) {
+        shopSelect.appendChild(h('option', { value: s.shopId, text: s.shopName + ' (' + s.channel + ')' }))
+      })
+      var preset = presetShopId && seen[presetShopId] ? presetShopId : ''
+      if (preset) {
+        shopSelect.value = preset
+        shopSelect.disabled = true
+      } else if (unique.length === 1) {
+        shopSelect.value = unique[0].shopId
+      }
+      shopId = shopSelect.value
+    }
+
+    async function loadShops() {
+      try {
+        var body = await requestJson('/api/v1/packing/shops')
+        renderShopOptions(body.data || [])
+        shopsLoaded = true
+        if (shopId) setStatus('Gian hàng: ' + shopSelect.selectedOptions[0].text + '. Bật camera để bắt đầu.', null)
+        else if (shopSelect.options.length > 1) setStatus('Hãy chọn gian hàng đóng gói trước khi quét mã.', 'warn')
+        else setStatus('Tài khoản chưa được cấp quyền gian hàng nào để ghi hình đóng gói.', 'error')
+        loadLibrary(true)
+      } catch (e) {
+        shopSelect.textContent = ''
+        shopSelect.appendChild(h('option', { value: '', text: '-- Không tải được danh sách gian hàng --' }))
+        setStatus('Không tải được danh sách gian hàng: ' + e.message, 'error')
+      }
+    }
+
+    shopSelect.addEventListener('change', function () {
+      shopId = shopSelect.value
+      setStatus(shopId ? 'Đã chọn gian hàng: ' + shopSelect.selectedOptions[0].text : 'Hãy chọn gian hàng đóng gói trước khi quét mã.', shopId ? null : 'warn')
+      if (shopsLoaded) loadLibrary(true)
+    })
+
     // ---------- helpers ----------
     function setStatus(text, tone) {
       status.textContent = text
@@ -246,6 +308,62 @@
       btnStop.disabled = !recording
       btnStart.disabled = !state.stream || phase === 'starting'
       manualInput.disabled = !state.stream
+      shopSelect.disabled = presetLocked() || recording || phase === 'starting'
+    }
+
+    function presetLocked() {
+      return Boolean(presetShopId && shopId === presetShopId)
+    }
+
+    // ---------- feedback beep (best effort, never blocks recording) ----------
+    var audioCtx = null
+    function beep(kind) {
+      try {
+        var AC = global.AudioContext || global.webkitAudioContext
+        if (!AC) return
+        if (!audioCtx) audioCtx = new AC()
+        var osc = audioCtx.createOscillator()
+        var gain = audioCtx.createGain()
+        osc.frequency.value = kind === 'error' ? 220 : kind === 'stop' ? 520 : 880
+        gain.gain.value = 0.08
+        osc.connect(gain)
+        gain.connect(audioCtx.destination)
+        osc.start()
+        osc.stop(audioCtx.currentTime + (kind === 'error' ? 0.35 : 0.12))
+      } catch (e) { /* audio is optional */ }
+    }
+
+    // ---------- order checklist (real D1 order_items) ----------
+    function renderOrderItems(order) {
+      orderDetails.textContent = ''
+      var title = h('strong', { text: 'Hàng cần đóng gói — đơn ' + order.orderSn })
+      orderDetails.appendChild(title)
+      var meta = [order.shopName, order.channel, order.trackingNumber ? 'Vận đơn ' + order.trackingNumber : ''].filter(Boolean).join(' · ')
+      orderDetails.appendChild(h('div', { class: 'sub', text: meta }))
+      var items = order.items || []
+      if (!items.length) {
+        orderDetails.appendChild(h('div', { class: 'sub', text: 'Đơn này chưa có dòng hàng trong kho dữ liệu. Đối chiếu trực tiếp trên tem / đơn sàn.' }))
+      } else {
+        var ul = h('ul', { class: 'shv-pr-items' })
+        items.forEach(function (it) {
+          var li = h('li')
+          if (it.imageUrl && /^https:\/\//i.test(it.imageUrl)) {
+            var img = h('img', { src: it.imageUrl, alt: '', width: '40', height: '40', loading: 'lazy', referrerpolicy: 'no-referrer' })
+            li.appendChild(img)
+          }
+          li.appendChild(h('span', { class: 'qty', text: 'x' + it.quantity }))
+          li.appendChild(h('span', { class: 'name', text: it.itemName }))
+          li.appendChild(h('span', { class: 'sku', text: it.sku }))
+          ul.appendChild(li)
+        })
+        orderDetails.appendChild(ul)
+      }
+      orderDetails.style.display = ''
+    }
+
+    function hideOrderItems() {
+      orderDetails.style.display = 'none'
+      orderDetails.textContent = ''
     }
 
     function authHeaders(extra) {
@@ -323,7 +441,13 @@
       if (session) {
         lines.push('ĐƠN: ' + session.order.orderSn)
         if (session.order.trackingNumber) lines.push('VẬN ĐƠN: ' + session.order.trackingNumber)
-        lines.push('SHOP: ' + session.order.shopId + (operatorName ? '  |  ' + operatorName : ''))
+        lines.push('SHOP: ' + (session.order.shopName || session.order.shopId) + (operatorName ? '  |  ' + operatorName : ''))
+        if (Array.isArray(session.order.items) && session.order.items.length > 0) {
+          var firstIt = session.order.items[0]
+          var totalQty = session.order.items.reduce(function (sum, it) { return sum + (Number(it.quantity) || 0) }, 0)
+          lines.push('SP: ' + firstIt.sku + ' x' + firstIt.quantity +
+            (session.order.items.length > 1 ? ' (+' + (session.order.items.length - 1) + ' dòng, tổng ' + totalQty + ')' : ''))
+        }
         lines.push('THỜI LƯỢNG: ' + formatElapsed(now - session.startedAtWall))
       }
       lines.push(formatClock(now))
@@ -433,6 +557,7 @@
       var code = String(rawCode || '').trim()
       if (!code) { setStatus('Hãy quét hoặc nhập mã vận đơn / mã đơn.', 'warn'); return }
       if (!state.stream) { setStatus('Hãy bật camera trước khi quay.', 'warn'); return }
+      if (!shopId) { setStatus('Hãy chọn gian hàng đóng gói trước khi quét mã.', 'warn'); beep('error'); return }
       setPhase('starting', 'Đang kiểm tra đơn…')
       var order
       try {
@@ -440,13 +565,16 @@
         order = body.data
       } catch (e) {
         setPhase('idle-ready', 'Sẵn sàng quét mã')
+        beep('error')
         setStatus(e.code === 'PACK_ORDER_NOT_FOUND' || e.status === 404
-          ? 'Không tìm thấy đơn với mã "' + code + '". Không quay video.'
+          ? 'Không tìm thấy đơn với mã "' + code + '" trong gian hàng đã chọn. Không quay video.'
           : e.message, 'error')
         return
       }
       if (order.hasVideo && !replaceBox.checked) {
         setPhase('idle-ready', 'Sẵn sàng quét mã')
+        beep('error')
+        renderOrderItems(order)
         setStatus('Đơn ' + order.orderSn + ' đã có video đóng gói. Chỉ quản lý kho được quay lại (tick "Quay lại đơn đã có video").', 'warn')
         return
       }
@@ -501,6 +629,8 @@
         }
       }, cfg.maxDurationMs)
       setPhase('recording', 'Đang quay: ' + order.orderSn)
+      renderOrderItems(order)
+      beep('start')
       setStatus('Đang quay đơn ' + order.orderSn + (order.trackingNumber ? ' (vận đơn ' + order.trackingNumber + ')' : '') +
         '. Quét mã đơn kế tiếp hoặc mã "' + cfg.stopCode + '" để kết thúc.', 'success')
       manualInput.value = ''
@@ -510,6 +640,8 @@
       var session = state.session
       if (!session) return null
       state.session = null
+      hideOrderItems()
+      beep('stop')
       if (session.autoStopTimer) clearTimeout(session.autoStopTimer)
       try {
         if (session.recorder.state !== 'inactive') session.recorder.stop()
@@ -545,15 +677,23 @@
 
     // ---------- upload queue (sequential, bounded retries, verified by server read-back) ----------
     function isRetryable(err) {
-      return err.status === 0 || err.status >= 500 && err.code !== 'PACK_READBACK_MISMATCH'
+      // Server failures roll back (or replay idempotently), so re-sending the same bytes is always safe.
+      return err.status === 0 || err.status >= 500
+    }
+
+    async function sha256Hex(blob) {
+      var digest = await global.crypto.subtle.digest('SHA-256', await blob.arrayBuffer())
+      return Array.prototype.map.call(new Uint8Array(digest), function (b) { return ('0' + b.toString(16)).slice(-2) }).join('')
     }
 
     async function uploadOnce(item) {
+      if (!item.sha256) item.sha256 = await sha256Hex(item.blob)
       var path = '/api/v1/packing/videos' + query({
         code: item.code,
         shop_id: item.shopId,
         duration_ms: item.durationMs,
-        replace: item.replace ? 'true' : ''
+        replace: item.replace ? 'true' : '',
+        sha256: item.sha256
       })
       var res = await request(path, {
         method: 'POST',
@@ -568,8 +708,8 @@
           res.status === 401 ? 'Phiên đăng nhập hết hạn. Hãy đăng nhập lại rồi bấm "Thử lại".' : (err.message || 'Tải video thất bại (HTTP ' + res.status + ')'))
       }
       var data = body.data || {}
-      if (data.verified !== true || data.fileSizeBytes !== item.blob.size) {
-        throw ApiError(500, 'PACK_READBACK_MISMATCH', 'Máy chủ chưa xác nhận đã lưu đủ video (kích thước không khớp). Video CHƯA được tính là đã lưu.')
+      if (data.verified !== true || data.fileSizeBytes !== item.blob.size || data.sha256 !== item.sha256) {
+        throw ApiError(500, 'PACK_READBACK_MISMATCH', 'Máy chủ chưa xác nhận đã lưu đúng video (kích thước/mã băm không khớp). Video CHƯA được tính là đã lưu.')
       }
       return data
     }
@@ -583,7 +723,9 @@
           var data = await uploadOnce(item)
           state.queue = state.queue.filter(function (q) { return q !== item })
           renderPending()
-          setStatus('Đã lưu video đơn ' + data.orderSn + ' (' + formatBytes(data.fileSizeBytes) + ') — máy chủ đã xác nhận.', 'success')
+          beep('stop')
+          setStatus('Đã lưu video đơn ' + data.orderSn + ' (' + formatBytes(data.fileSizeBytes) + ') — máy chủ đã xác nhận' +
+            (data.idempotentReplay ? ' (video này đã được lưu ở lần gửi trước, không ghi trùng).' : '.'), 'success')
           if (libraryCard.isConnected) loadLibrary(true)
           return
         } catch (e) {
@@ -787,7 +929,7 @@
     document.addEventListener('visibilitychange', onVisibility)
 
     setPhase('idle', 'Chưa bật camera')
-    loadLibrary(true)
+    loadShops()
 
     return {
       startCamera: startCamera,

@@ -145,6 +145,19 @@
         return;
       }
 
+      // Anti-Duplicate Booking Pre-check: Check if order already has genuine tracking or transitioned warehouse status
+      if (matchedOrder.tracking_number && String(matchedOrder.tracking_number).trim() && !/^OFG/i.test(matchedOrder.tracking_number)) {
+        window.showToast(`ℹ️ Đơn #${escapeHtml(orderId)} đã có MVĐ (${matchedOrder.tracking_number}). Không gọi sàn trùng lặp.`);
+        if (btn) { btn.innerHTML = '✅ Đã chuẩn bị'; btn.disabled = true; }
+        return;
+      }
+      const currentWh = String(matchedOrder.warehouse_status || '').toUpperCase();
+      if (currentWh === 'CHO_IN_DON' || currentWh === 'CHO_DONG_GOI' || currentWh === 'CHO_GIAO_HANG' || currentWh === 'DA_IN_DON') {
+        window.showToast(`ℹ️ Đơn #${escapeHtml(orderId)} đã ở trạng thái '${currentWh}' (đã qua bước chuẩn bị hàng).`);
+        if (btn) { btn.innerHTML = '✅ Đã chuẩn bị'; btn.disabled = true; }
+        return;
+      }
+
       // Canonical Hono /api/v1/orders/arrange-shipment Contract
       const payload = {
         shopId: String(shopId),
@@ -172,20 +185,31 @@
           return;
         }
 
-        // Authoritative D1 Readback: Require exact match of D1 persisted tracking with vendor genuineTracking
+        // Authoritative D1 Readback: Require exact match of shop_id, channel, order_sn, tracking_number, and warehouse_status transition
         let readbackSuccess = false;
         let readbackFailureReason = '';
         try {
-          const verifyRes = await fetchFn('GET', `/api/v1/orders?order_sn=${encodeURIComponent(orderId)}`);
+          const verifyUrl = `/api/v1/orders?order_sn=${encodeURIComponent(orderId)}&shop_id=${encodeURIComponent(shopId)}&channel=${encodeURIComponent(channelId)}`;
+          const verifyRes = await fetchFn('GET', verifyUrl);
           if (verifyRes.ok && Array.isArray(verifyRes.json?.data)) {
             const persisted = verifyRes.json.data.find(o => o.order_sn === orderId || o.id === orderId);
             const persistedTracking = persisted?.tracking_number ? String(persisted.tracking_number).trim() : '';
-            if (persisted && persistedTracking === genuineTracking) {
-              readbackSuccess = true;
-            } else if (!persisted) {
+            const persistedShop = persisted?.shop_id ? String(persisted.shop_id).trim() : '';
+            const persistedChannel = persisted?.channel ? String(persisted.channel).trim() : '';
+            const validStatusTransitions = ['CHO_IN_DON', 'CHO_DONG_GOI', 'CHO_GIAO_HANG', 'DA_XU_LY'];
+
+            if (!persisted) {
               readbackFailureReason = `Không tìm thấy đơn #${orderId} trong cơ sở dữ liệu D1`;
-            } else {
+            } else if (persistedShop && persistedShop !== String(shopId)) {
+              readbackFailureReason = `Sai lệch Shop ID trong D1 (${persistedShop}) so với đơn chuẩn bị (${shopId})`;
+            } else if (persistedChannel && persistedChannel !== String(channelId)) {
+              readbackFailureReason = `Sai lệch Kênh sàn trong D1 (${persistedChannel}) so với đơn chuẩn bị (${channelId})`;
+            } else if (persisted.warehouse_status && !validStatusTransitions.includes(persisted.warehouse_status)) {
+              readbackFailureReason = `Trạng thái kho chưa chuyển dịch hợp lệ (hiện tại: ${persisted.warehouse_status || 'chưa rõ'})`;
+            } else if (persistedTracking !== genuineTracking) {
               readbackFailureReason = `MVĐ trong D1 (${persistedTracking || 'trống'}) không khớp với MVĐ sàn cấp (${genuineTracking})`;
+            } else if (persisted && persistedTracking === genuineTracking) {
+              readbackSuccess = true;
             }
           } else {
             readbackFailureReason = 'Không nhận được dữ liệu hợp lệ khi đối soát D1';
@@ -226,6 +250,29 @@
         }
       }
     } catch (err) {
+      // Reconcile timeout or network drop with read-only D1 check before blind retry
+      try {
+        const fetchFn = getApiRequester();
+        const allOrders = window.__OMIHUB_LIVE_STATE__?.orders || [];
+        const matchedOrder = allOrders.find(o => o.order_sn === orderId || o.id === orderId);
+        const sId = matchedOrder?.shop_id || matchedOrder?.shopId;
+        const cId = matchedOrder?.channel || matchedOrder?.channelId;
+        if (fetchFn && sId && cId) {
+          const recUrl = `/api/v1/orders?shop_id=${encodeURIComponent(sId)}&channel=${encodeURIComponent(cId)}&order_sn=${encodeURIComponent(orderId)}`;
+          const recRes = await fetchFn('GET', recUrl);
+          if (recRes.ok && Array.isArray(recRes.json?.data)) {
+            const recOrder = recRes.json.data.find(o => o.order_sn === orderId || o.id === orderId);
+            if (recOrder && recOrder.tracking_number && ['CHO_IN_DON', 'CHO_DONG_GOI', 'CHO_GIAO_HANG', 'DA_XU_LY'].includes(recOrder.warehouse_status)) {
+              window.showToast(`✅ Đối soát D1: Đơn hàng đã được ghi nhận MVĐ ${recOrder.tracking_number}`);
+              if (typeof window.hydrateFromLiveApi === 'function') await window.hydrateFromLiveApi();
+              if (btn) { btn.innerHTML = '✅ Đã chuẩn bị'; btn.disabled = true; }
+              return;
+            }
+          }
+        }
+      } catch (_recErr) {
+        // Fall through to display error toast
+      }
       window.showToast('❌ Lỗi kết nối khi chuẩn bị hàng: ' + err.message);
       if (btn) {
         btn.innerHTML = '📦 Chuẩn bị';
