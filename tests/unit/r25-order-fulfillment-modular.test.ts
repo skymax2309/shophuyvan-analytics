@@ -78,8 +78,8 @@ describe('R25 Modular Order Fulfillment & Clean Architecture (Diátaxis)', () =>
       'Must NOT generate fabricated 50000 VND fallback price'
     );
     assert.ok(
-      moduleJs.includes('CHUA_DONG_BO'),
-      'Must display honest unsynced SKU notice when items not available'
+      !moduleJs.includes("sku: 'CHUA_DONG_BO'"),
+      'Must NOT generate synthetic CHUA_DONG_BO item row'
     );
   });
 
