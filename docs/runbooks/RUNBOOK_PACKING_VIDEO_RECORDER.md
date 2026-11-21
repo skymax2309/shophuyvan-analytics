@@ -125,3 +125,29 @@ CREATE TABLE IF NOT EXISTS packing_videos (
 CREATE INDEX IF NOT EXISTS idx_packing_videos_order_sn ON packing_videos(order_sn);
 CREATE INDEX IF NOT EXISTS idx_packing_videos_tracking ON packing_videos(tracking_number);
 ```
+
+---
+
+## 6. Bảng Mã Vạch Lệnh Rảnh Tay & Âm Thanh Cảnh Báo (Hands-Free Cheatsheet)
+
+Để đảm bảo nhân viên kho đạt năng suất **60 - 80 đơn/giờ/bàn đóng gói**, hệ thống hỗ trợ bộ lệnh điều khiển qua máy quét mã vạch và âm thanh phản hồi:
+
+### 6.1. Bảng Mã Barcode Lệnh Dán Góc Bàn Kho
+| Mã vạch in sẵn | Lệnh thực thi | Ý nghĩa thao tác |
+|---|---|---|
+| `[SCAN_ORDER]` | Quét MVĐ trên nhãn A6 | Tự động BẮT ĐẦU ghi hình và hiển thị danh sách sản phẩm |
+| `[NEXT_ORDER]` | Quét MVĐ của đơn tiếp theo | Tự động KẾT THÚC đơn cũ, UPLOAD R2 và MỞ phiên quay đơn mới |
+| `[STOP_PACKING]`| Lệnh dừng đóng gói | Dừng ghi hình đơn hiện tại, lưu video lên R2 |
+| `[REDO_VIDEO]`  | Lệnh quay lại | Hủy file quay hỏng, đặt lại camera và quay lại từ đầu |
+
+### 6.2. Phản Hồi Âm Thanh (Audio Feedback Cues)
+- **🔊 1 Tiếng "Bíp" cao**: Quét nhận diện đơn thành công, camera đang ghi hình (`● REC`).
+- **🔊 2 Tiếng "Bíp - Bíp" liên tiếp**: Video đã nén và tải lên Cloudflare R2 an toàn, D1 đã cập nhật `DA_DONG_GOI`.
+- **⚠️ 3 Tiếng "Buzzer" trầm kéo dài**: Cảnh báo lỗi (Mã vận đơn không tìm thấy trong danh sách chờ đóng gói, hoặc đơn hàng đang có yêu cầu huỷ từ người mua).
+
+### 6.3. Quy Định Watermark Pháp Lý Chống Gian Lận (Anti-Fraud Watermark Rules)
+Mỗi khung hình video đóng gói được OmiHub nén trực tiếp 4 lớp dữ liệu không thể tẩy xóa:
+1. **Lớp 1 (Định danh):** `Mã đơn hàng` + `Mã vận đơn` (đối chiếu chính xác với kiện hàng bưu cục nhận).
+2. **Lớp 2 (Tính thời điểm):** Đồng hồ đếm thời gian thực `HH:mm:ss.SSS` chạy liên tục từng mili-giây (sàn TMĐT dùng tiêu chí này để bác bỏ cáo buộc video cắt ghép từ bên mua).
+3. **Lớp 3 (Chủ quyền):** Tên gian hàng (ví dụ: `GIA DỤNG HUY VÂN`) và ID tài khoản nhân viên phụ trách ca đóng gói.
+4. **Lớp 4 (Cảnh báo):** Dòng chữ dập nổi: `BẰNG CHỨNG ĐÓNG GÓI CHỐNG GIAN LẬN — SHOP HUY VÂN`.
