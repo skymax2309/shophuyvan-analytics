@@ -219,8 +219,14 @@ export class LazadaOmsConnector implements IChannelConnector {
     headers: Record<string, string>,
     queryParams?: Record<string, string>
   ): Promise<boolean> {
-    const appSecret = config.chatAppSecret || config.partnerKey;
+    const apiPath = headers['x-webhook-path'] || '/api/webhooks/lazada';
+    const isChatPath = apiPath.includes('/chat');
+
+    const appKey = isChatPath ? config.chatAppKey?.trim() : config.partnerId?.trim();
+    const appSecret = isChatPath ? config.chatAppSecret?.trim() : config.partnerKey?.trim();
+
     if (!appSecret) return false;
+    if (rawBody && rawBody.trim().length > 0 && !appKey) return false;
 
     const extractedQuery: Record<string, string> = { ...(queryParams ?? {}) };
 
@@ -254,19 +260,16 @@ export class LazadaOmsConnector implements IChannelConnector {
       headers['Authorization'] ||
       '';
 
-    const apiPath = headers['x-webhook-path'] || '/api/webhooks/lazada';
-
     if (!receivedSign) return false;
 
     return verifyLazadaWebhookSignature({
+      appKey,
       appSecret,
       apiPath,
       queryParams: extractedQuery,
       receivedSign,
       rawBody,
     });
-
-    return false;
   }
 
   async fetchOrders(auth: ChannelAuthContext, filter: OrderFetchFilter): Promise<NormalizedOrderPage> {

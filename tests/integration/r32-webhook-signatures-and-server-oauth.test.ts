@@ -348,7 +348,7 @@ describe('R32 Integration: Marketplace Webhook Signatures, Server-Resolved OAuth
       assert.match(json.error.message, /INVALID_WEBHOOK_SIGNATURE/);
     });
 
-    it('accepts valid signed Lazada webhook via rawBody HMAC-SHA256 and persists to D1 and R2', async () => {
+    it('accepts valid signed Lazada webhook via official Push HMAC-SHA256(appSecret, appKey + rawBody) and persists to D1 and R2', async () => {
       const sqlite = buildTestSqlite();
       const r2 = createR2();
       const env = createTestEnv(sqlite, r2.bucket);
@@ -356,12 +356,21 @@ describe('R32 Integration: Marketplace Webhook Signatures, Server-Resolved OAuth
 
       const payload = JSON.stringify({
         seller_id: shopId,
-        order_id: 'LZD-VALID-01',
-        order_status: 'READY_TO_SHIP',
-        price: 450000,
+        message_type: 0,
+        data: {
+          trade_order_id: 'LZD-VALID-01',
+          order_status: 'ready_to_ship',
+          price: 450000,
+        },
+        site: 'lazada_vn',
       });
 
-      const signature = await hmacSha256UpperHex(partnerKey, payload);
+      // Official Lazada Push Mechanism signature: HMAC-SHA256(appSecret, appKey + rawBody)
+      const signature = crypto
+        .createHmac('sha256', partnerKey)
+        .update(`PID_TEST${payload}`)
+        .digest('hex')
+        .toUpperCase();
 
       const res = await app.fetch(
         new Request('https://omihub.api/api/webhooks/lazada', {
@@ -384,6 +393,8 @@ describe('R32 Integration: Marketplace Webhook Signatures, Server-Resolved OAuth
       assert.ok(d1Row);
       assert.equal(d1Row.shop_id, shopId);
       assert.equal(d1Row.channel, 'lazada');
+      assert.equal(d1Row.status, 'READY_TO_SHIP');
+      assert.equal(d1Row.total_amount, 450000);
       assert.equal(r2.store.size, 1);
     });
   });

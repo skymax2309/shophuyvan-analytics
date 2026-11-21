@@ -122,10 +122,14 @@ export class WebhookIngestionService {
     }
 
     const existingOrder = existingOrderBySn;
+    const hasExplicitTotal =
+      parsed.totalAmount !== undefined &&
+      parsed.totalAmount !== null &&
+      Number.isFinite(parsed.totalAmount);
 
-    // 1B. D1 Quota Optimization: Skip redundant R2 upload & D1 batch write if cron snapshot is unchanged
+    // 1B. D1 Quota Optimization: Skip redundant R2 upload & D1 batch write if cron/webhook snapshot is unchanged
     if (options?.skipIfUnchanged && existingOrder) {
-      const incomingTotal = parsed.totalAmount ?? existingOrder.total_amount ?? 0;
+      const incomingTotal = hasExplicitTotal ? parsed.totalAmount! : (existingOrder.total_amount ?? 0);
       const incomingTracking = parsed.trackingNumber ?? existingOrder.tracking_number ?? null;
       const incomingCarrier = parsed.shippingCarrier ?? existingOrder.shipping_carrier ?? null;
       const isSameStatus = existingOrder.status === parsed.status;
@@ -161,7 +165,7 @@ export class WebhookIngestionService {
     // 3. Prepare atomic batch for D1
     const orderId = existingOrder?.id || `ord_${parsed.channel}_${parsed.orderSn}`;
     const warehouseStatus = parsed.warehouseStatus || 'CHO_XAC_NHAN';
-    const totalAmount = parsed.totalAmount || 0;
+    const totalAmount = hasExplicitTotal ? parsed.totalAmount! : (existingOrder?.total_amount ?? 0);
     const currency = parsed.currency || 'VND';
 
     const orderUpsertQuery = `
@@ -179,7 +183,7 @@ export class WebhookIngestionService {
           THEN orders.warehouse_status
           ELSE excluded.warehouse_status
         END,
-        total_amount = excluded.total_amount,
+        total_amount = CASE WHEN ? = 1 THEN excluded.total_amount ELSE orders.total_amount END,
         buyer_name = COALESCE(excluded.buyer_name, orders.buyer_name),
         buyer_phone = COALESCE(excluded.buyer_phone, orders.buyer_phone),
         tracking_number = COALESCE(excluded.tracking_number, orders.tracking_number),
@@ -205,7 +209,8 @@ export class WebhookIngestionService {
         parsed.shippingCarrier ?? null,
         r2Key,
         now,
-        now
+        now,
+        hasExplicitTotal ? 1 : 0
       ),
     ];
 

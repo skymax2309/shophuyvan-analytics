@@ -71,45 +71,39 @@ export async function signLazadaApi(params: {
 }
 
 /**
+ * Computes official Lazada Push Mechanism HMAC-SHA256 uppercase hex signature over `appKey + rawBody`
+ */
+export async function computeLazadaPushSignature(
+  appSecret: string,
+  appKey: string,
+  rawBody: string
+): Promise<string> {
+  return hmacSha256UpperHex(appSecret, `${appKey}${rawBody}`);
+}
+
+/**
  * Verifies Lazada Webhook Callback signature
- * If rawBody is non-empty, the signature MUST cryptographically bind rawBody
- * (either direct HMAC of rawBody or HMAC of apiPath + sortedQueryParams + rawBody).
- * If rawBody is empty (e.g. GET handshake), verifies query parameters alone.
+ * When rawBody is non-empty (POST push), requires appKey and verifies ONLY
+ * official Lazada Push Mechanism HMAC-SHA256(appSecret, appKey + rawBody).
+ * Only when rawBody is completely absent/empty (e.g. GET callback verification handshake),
+ * verifies query parameters via signLazadaApi.
  */
 export async function verifyLazadaWebhookSignature(params: {
+  readonly appKey?: string;
   readonly appSecret: string;
   readonly apiPath: string;
   readonly queryParams: Record<string, string | number | boolean | undefined>;
   readonly receivedSign: string;
   readonly rawBody?: string;
 }): Promise<boolean> {
-  if (!params.receivedSign) return false;
+  if (!params.receivedSign || !params.appSecret || !params.appSecret.trim()) return false;
 
-  // When rawBody is provided and non-empty (as in order push POSTs),
-  // a query-only signature that does not incorporate rawBody CANNOT authorize the request.
   if (params.rawBody && params.rawBody.trim().length > 0) {
-    // 1. Direct raw body signature: HMAC-SHA256(appSecret, rawBody)
-    const bodySig = await hmacSha256UpperHex(params.appSecret, params.rawBody);
-    if (timingSafeCompareHex(bodySig, params.receivedSign)) {
-      return true;
-    }
+    const cleanAppKey = params.appKey ? params.appKey.trim() : '';
+    if (!cleanAppKey) return false;
 
-    // 2. Bound query + rawBody signature: apiPath + sortedQueryParams + rawBody
-    const sortedKeys = Object.keys(params.queryParams)
-      .filter((k) => k !== 'sign' && params.queryParams[k] !== undefined && params.queryParams[k] !== null)
-      .sort();
-    let signSource = params.apiPath;
-    for (const key of sortedKeys) {
-      signSource += `${key}${params.queryParams[key]}`;
-    }
-    signSource += params.rawBody;
-    const boundSig = await hmacSha256UpperHex(params.appSecret, signSource);
-    if (timingSafeCompareHex(boundSig, params.receivedSign)) {
-      return true;
-    }
-
-    // Fail closed: rawBody is present but not cryptographically bound by receivedSign
-    return false;
+    const pushSig = await computeLazadaPushSignature(params.appSecret, cleanAppKey, params.rawBody);
+    return timingSafeCompareHex(pushSig, params.receivedSign);
   }
 
   // Only if rawBody is completely absent/empty (e.g. GET handshake), verify query parameters

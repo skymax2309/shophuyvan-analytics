@@ -352,7 +352,7 @@ describe('Step 2 Integration: Real HTTP Channel Connectors & Single-Flight Token
     assert.equal(tokens.accessToken, 'lzd_access_token_live');
     assert.equal(tokens.sellerId, 'VN10023456');
 
-    // 2. Webhook signature verification with payload-bound signature
+    // 2. Webhook signature verification with official Push Mechanism HMAC-SHA256(chatAppSecret, chatAppKey + rawBody)
     const queryParams = {
       app_key: '138495',
       timestamp: '1732000000000',
@@ -360,14 +360,25 @@ describe('Step 2 Integration: Real HTTP Channel Connectors & Single-Flight Token
       session_id: 'sess_lz_900',
     };
     const rawBody = '{"event":"message"}';
-    const validSign = await hmacSha256UpperHex('lazada_chat_secret_138495', rawBody);
+    const validSign = await hmacSha256UpperHex('lazada_chat_secret_138495', `138495${rawBody}`);
     const verified = await connector.verifyWebhookSignature(
       creds,
       rawBody,
-      { 'x-webhook-path': '/channels/lazada/chat/callback', sign: validSign },
+      { 'x-webhook-path': '/channels/lazada/chat/callback', authorization: validSign },
       queryParams
     );
     assert.equal(verified, true);
+    // Cross-app check: OMS app credentials MUST NOT verify IM Chat callback
+    const wrongOmsSignOnChat = await hmacSha256UpperHex('lazada_oms_secret_135731', `135731${rawBody}`);
+    assert.equal(
+      await connector.verifyWebhookSignature(
+        creds,
+        rawBody,
+        { 'x-webhook-path': '/channels/lazada/chat/callback', authorization: wrongOmsSignOnChat },
+        queryParams
+      ),
+      false
+    );
 
     const authCtx: ChannelAuthContext = {
       tenantId: 'inhouse_default',

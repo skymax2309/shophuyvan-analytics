@@ -128,20 +128,42 @@ describe('R33 Integration: Lazada Replay Prevention, TikTok Modes & Truthful D1 
       assert.equal(r2.store.size, 0);
     });
 
-    it('TC-R33-LZD-02: accepts authentic direct rawBody-bound signature', async () => {
+    it('TC-R33-LZD-02: accepts authentic official Lazada Push HMAC(appSecret, appKey + rawBody) and rejects bare rawBody HMAC', async () => {
       const sqlite = buildTestSqlite();
       const r2 = createR2();
       const env = createTestEnv(sqlite, r2.bucket);
-      await seedShop(sqlite, 'lazada', lazadaShopId, lazadaSecret);
+      await seedShop(sqlite, 'lazada', lazadaShopId, lazadaSecret, 'PID_TEST');
 
       const payload = JSON.stringify({
         seller_id: lazadaShopId,
-        order_id: 'LZD-VALID-001',
-        order_status: 'READY_TO_SHIP',
-        price: 250000,
+        message_type: 0,
+        data: {
+          trade_order_id: 'LZD-VALID-001',
+          order_status: 'ready_to_ship',
+          price: 250000,
+        },
+        site: 'lazada_vn',
       });
 
-      const bodySig = await hmacSha256UpperHex(lazadaSecret, payload);
+      // Bare rawBody-only signature (missing appKey) MUST be rejected with 401
+      const bareBodySig = crypto.createHmac('sha256', lazadaSecret).update(payload).digest('hex').toUpperCase();
+      const bareRes = await app.fetch(
+        new Request(`https://omihub.api/api/webhooks/lazada?shop_id=${encodeURIComponent(lazadaShopId)}`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', Authorization: bareBodySig },
+          body: payload,
+        }),
+        env as any
+      );
+      assert.equal(bareRes.status, 401);
+      assert.equal(r2.store.size, 0);
+
+      // Official Push signature: HMAC-SHA256(appSecret, appKey + rawBody)
+      const officialSig = crypto
+        .createHmac('sha256', lazadaSecret)
+        .update(`PID_TEST${payload}`)
+        .digest('hex')
+        .toUpperCase();
       const url = `https://omihub.api/api/webhooks/lazada?shop_id=${encodeURIComponent(lazadaShopId)}`;
 
       const res = await app.fetch(
@@ -149,7 +171,7 @@ describe('R33 Integration: Lazada Replay Prevention, TikTok Modes & Truthful D1 
           method: 'POST',
           headers: {
             'Content-Type': 'application/json',
-            sign: bodySig,
+            Authorization: officialSig,
           },
           body: payload,
         }),
@@ -168,29 +190,32 @@ describe('R33 Integration: Lazada Replay Prevention, TikTok Modes & Truthful D1 
       assert.equal(row.order_sn, 'LZD-VALID-001');
       assert.equal(row.shop_id, lazadaShopId);
       assert.equal(row.status, 'READY_TO_SHIP');
+      assert.equal(row.total_amount, 250000);
       assert.equal(r2.store.size, 1);
     });
 
-    it('TC-R33-LZD-03: rejects altered body with replayed signature from TC-R33-LZD-02', async () => {
+    it('TC-R33-LZD-03: rejects altered body with replayed official signature from TC-R33-LZD-02', async () => {
       const sqlite = buildTestSqlite();
       const r2 = createR2();
       const env = createTestEnv(sqlite, r2.bucket);
-      await seedShop(sqlite, 'lazada', lazadaShopId, lazadaSecret);
+      await seedShop(sqlite, 'lazada', lazadaShopId, lazadaSecret, 'PID_TEST');
 
       const originalPayload = JSON.stringify({
         seller_id: lazadaShopId,
-        order_id: 'LZD-VALID-001',
-        order_status: 'READY_TO_SHIP',
-        price: 250000,
+        message_type: 0,
+        data: { trade_order_id: 'LZD-VALID-001', order_status: 'ready_to_ship', price: 250000 },
       });
-      const originalSig = await hmacSha256UpperHex(lazadaSecret, originalPayload);
+      const originalSig = crypto
+        .createHmac('sha256', lazadaSecret)
+        .update(`PID_TEST${originalPayload}`)
+        .digest('hex')
+        .toUpperCase();
 
       // Attacker attempts to change order_id and price to 999999 using the same signature
       const tamperedPayload = JSON.stringify({
         seller_id: lazadaShopId,
-        order_id: 'LZD-TAMPERED-002',
-        order_status: 'SHIPPED',
-        price: 999999,
+        message_type: 0,
+        data: { trade_order_id: 'LZD-TAMPERED-002', order_status: 'shipped', price: 999999 },
       });
 
       const url = `https://omihub.api/api/webhooks/lazada?shop_id=${encodeURIComponent(lazadaShopId)}`;
@@ -200,7 +225,7 @@ describe('R33 Integration: Lazada Replay Prevention, TikTok Modes & Truthful D1 
           method: 'POST',
           headers: {
             'Content-Type': 'application/json',
-            sign: originalSig,
+            Authorization: originalSig,
           },
           body: tamperedPayload,
         }),
@@ -218,17 +243,16 @@ describe('R33 Integration: Lazada Replay Prevention, TikTok Modes & Truthful D1 
       assert.equal(r2.store.size, 0);
     });
 
-    it('TC-R33-LZD-04: accepts authentic bound query+body signature', async () => {
+    it('TC-R33-LZD-04: rejects non-official bound apiPath+query+rawBody fallback in favor of official appKey+rawBody Push contract', async () => {
       const sqlite = buildTestSqlite();
       const r2 = createR2();
       const env = createTestEnv(sqlite, r2.bucket);
-      await seedShop(sqlite, 'lazada', lazadaShopId, lazadaSecret);
+      await seedShop(sqlite, 'lazada', lazadaShopId, lazadaSecret, 'PID_TEST');
 
       const payload = JSON.stringify({
         seller_id: lazadaShopId,
-        order_id: 'LZD-BOUND-001',
-        order_status: 'READY_TO_SHIP',
-        price: 500000,
+        message_type: 0,
+        data: { trade_order_id: 'LZD-BOUND-001', order_status: 'ready_to_ship', price: 500000 },
       });
 
       const apiPath = '/api/webhooks/lazada';
@@ -246,11 +270,8 @@ describe('R33 Integration: Lazada Replay Prevention, TikTok Modes & Truthful D1 
         env as any
       );
 
-      assert.equal(res.status, 200);
-      const json = (await res.json()) as any;
-      assert.equal(json.success, true);
-      assert.equal(json.data.orderSn, 'LZD-BOUND-001');
-      assert.equal(r2.store.size, 1);
+      assert.equal(res.status, 401);
+      assert.equal(r2.store.size, 0);
     });
 
     it('TC-R33-LZD-05: rejects cross-shop parameter mismatch (query shopA vs body shopB)', async () => {

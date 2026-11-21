@@ -67,9 +67,11 @@ export function computeOfficialTikTokWebhookSignature(
 }
 
 /**
- * Verifies incoming TikTok Shop webhook signature.
- * Compares timing-safely to prevent side-channel timing attacks.
- * In OFFICIAL_PARTNER_API mode with appKey, enforces HMAC-SHA256(app_secret, app_key + rawBody).
+ * Verifies an incoming TikTok Shop Partner webhook signature (fail-closed).
+ * The ONLY accepted scheme is the official one: HMAC-SHA256(app_secret, app_key + rawBody), lowercase hex.
+ * `appKey` is mandatory; there is deliberately no rawBody-only fallback, so a body-only HMAC
+ * (computed without the app key) is rejected.
+ * Comparison is timing-safe.
  */
 export function verifyTikTokWebhookSignature(
   appSecret: string,
@@ -80,44 +82,19 @@ export function verifyTikTokWebhookSignature(
   if (!appSecret || !rawBody || !providedSignature) {
     return false;
   }
-
-  const cleanProvided = providedSignature.trim().toLowerCase();
-
-  // 1. If appKey is provided (Official TikTok Shop Partner Webhook contract):
-  if (appKey && appKey.trim().length > 0) {
-    const expectedOfficial = computeOfficialTikTokWebhookSignature(appSecret, appKey.trim(), rawBody);
-    if (expectedOfficial.length === cleanProvided.length) {
-      try {
-        if (
-          crypto.timingSafeEqual(
-            Buffer.from(expectedOfficial, 'utf8'),
-            Buffer.from(cleanProvided, 'utf8')
-          )
-        ) {
-          return true;
-        }
-      } catch {
-        // Fall through to direct fallback
-      }
-    }
+  const cleanAppKey = typeof appKey === 'string' ? appKey.trim() : '';
+  if (cleanAppKey.length === 0) {
+    return false;
   }
 
-  // 2. Direct rawBody HMAC (legacy / fallback)
-  const expected = crypto
-    .createHmac('sha256', appSecret)
-    .update(rawBody, 'utf8')
-    .digest('hex')
-    .toLowerCase();
-
+  const cleanProvided = providedSignature.trim().toLowerCase();
+  const expected = computeOfficialTikTokWebhookSignature(appSecret, cleanAppKey, rawBody);
   if (expected.length !== cleanProvided.length) {
     return false;
   }
 
   try {
-    return crypto.timingSafeEqual(
-      Buffer.from(expected, 'utf8'),
-      Buffer.from(cleanProvided, 'utf8')
-    );
+    return crypto.timingSafeEqual(Buffer.from(expected, 'utf8'), Buffer.from(cleanProvided, 'utf8'));
   } catch {
     return false;
   }

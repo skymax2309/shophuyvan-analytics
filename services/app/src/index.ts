@@ -1951,11 +1951,11 @@ app.post('/api/webhooks/lazada', async (c) => {
 
     const credService = getCredentialsService(c);
     const shopData = await credService.getDecryptedShop(validatedEnv.DB, 'lazada', shopId);
-    if (!shopData || (!shopData.credentials.partnerKey && !shopData.credentials.chatAppSecret)) {
+    if (!shopData || !shopData.credentials.partnerId || !shopData.credentials.partnerKey) {
       return c.json(
         createErrorResponse(
           StandardErrorCodes.UNAUTHORIZED,
-          `UNAUTHORIZED_SHOP: Shop '${shopId}' is not configured or missing secret key`
+          `UNAUTHORIZED_SHOP: Shop '${shopId}' is not configured or missing Lazada OMS appKey/appSecret`
         ),
         401
       );
@@ -1984,23 +1984,71 @@ app.post('/api/webhooks/lazada', async (c) => {
       );
     }
 
-    const orderSn = parsed.order_id
-      ? String(parsed.order_id)
-      : parsed.data?.order_id
-      ? String(parsed.data.order_id)
-      : null;
+    // Parse official Lazada Open Platform Push Mechanism event fields (message_type, data.trade_order_id, data.order_status)
+    const messageType = parsed.message_type;
+    const rawOrderSn =
+      parsed.data?.trade_order_id ??
+      parsed.data?.order_id ??
+      parsed.trade_order_id ??
+      parsed.order_id;
+    const orderSn =
+      rawOrderSn !== undefined && rawOrderSn !== null ? String(rawOrderSn).trim() : '';
+
     if (!orderSn) {
-      return c.json(createSuccessResponse({ acknowledged: true, testPing: true }));
+      const isExplicitTestPing =
+        parsed.event_type === 'TEST_PING' ||
+        parsed.event_type === 'PING' ||
+        parsed.type === 'TEST' ||
+        parsed.type === 'PING' ||
+        messageType === 'PING' ||
+        messageType === 'TEST';
+      if (isExplicitTestPing) {
+        return c.json(createSuccessResponse({ acknowledged: true, testPing: true }));
+      }
+      return c.json(
+        createErrorResponse(
+          StandardErrorCodes.BAD_REQUEST,
+          `UNSUPPORTED_LAZADA_WEBHOOK_EVENT: Missing data.trade_order_id / order_id (message_type=${String(messageType ?? 'unknown')})`
+        ),
+        400
+      );
     }
 
-    const res = await webhookService.ingestOrderWebhook(validatedEnv.BUCKET, validatedEnv.DB, rawBody, {
-      orderSn: String(orderSn),
-      channel: 'lazada',
-      shopId,
-      status: parsed.order_status || 'READY_TO_SHIP',
-      warehouseStatus: 'CHO_XAC_NHAN',
-      totalAmount: parsed.price || 0,
-    });
+    const rawStatus =
+      parsed.data?.order_status ??
+      parsed.order_status ??
+      parsed.data?.status;
+    const normalizedStatus = rawStatus
+      ? String(rawStatus).trim().toUpperCase()
+      : messageType === 2
+      ? 'REVERSE_ORDER'
+      : 'READY_TO_SHIP';
+
+    // Status-only Lazada pushes omit price; never coerce missing price to 0 so prior order total_amount is preserved.
+    const rawPrice = parsed.data?.price ?? parsed.price ?? parsed.data?.total_amount;
+    const hasExplicitPrice =
+      rawPrice !== undefined &&
+      rawPrice !== null &&
+      rawPrice !== '' &&
+      Number.isFinite(Number(rawPrice));
+    const totalAmount = hasExplicitPrice ? Number(rawPrice) : undefined;
+
+    const res = await webhookService.ingestOrderWebhook(
+      validatedEnv.BUCKET,
+      validatedEnv.DB,
+      rawBody,
+      {
+        orderSn,
+        channel: 'lazada',
+        shopId,
+        status: normalizedStatus,
+        warehouseStatus: 'CHO_XAC_NHAN',
+        totalAmount,
+        trackingNumber: parsed.data?.tracking_code || parsed.data?.tracking_number || parsed.tracking_number,
+        shippingCarrier: parsed.data?.shipment_provider || parsed.shipping_carrier,
+      },
+      { skipIfUnchanged: true }
+    );
 
     return c.json(createSuccessResponse(res));
   } catch (err: any) {

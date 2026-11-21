@@ -80,14 +80,17 @@ describe('Step 5 Unit: TikTok Shop Connector, HMAC Signer & CSV Normalizer', () 
       assert.notEqual(sigWithBody, sigWithoutBody);
     });
 
-    it('should verify valid webhook signature and reject tampered body', () => {
+    it('should verify official TikTok Partner webhook signature (appKey + rawBody) and reject legacy rawBody-only or tampered body', () => {
       const rawBody = JSON.stringify({ type: 1, event: 'ORDER_STATUS_CHANGE', order_id: '57889900' });
-      const validSig = crypto.createHmac('sha256', mockAppSecret).update(rawBody, 'utf8').digest('hex');
+      const officialSig = crypto.createHmac('sha256', mockAppSecret).update(mockAppKey + rawBody, 'utf8').digest('hex');
+      const legacyBodyOnlySig = crypto.createHmac('sha256', mockAppSecret).update(rawBody, 'utf8').digest('hex');
 
-      assert.equal(verifyTikTokWebhookSignature(mockAppSecret, rawBody, validSig), true);
-      assert.equal(verifyTikTokWebhookSignature(mockAppSecret, rawBody, 'tampered_or_invalid_sig'), false);
-      assert.equal(verifyTikTokWebhookSignature(mockAppSecret, rawBody + ' ', validSig), false);
-      assert.equal(verifyTikTokWebhookSignature('', rawBody, validSig), false);
+      assert.equal(verifyTikTokWebhookSignature(mockAppSecret, rawBody, officialSig, mockAppKey), true);
+      assert.equal(verifyTikTokWebhookSignature(mockAppSecret, rawBody, legacyBodyOnlySig, mockAppKey), false);
+      assert.equal(verifyTikTokWebhookSignature(mockAppSecret, rawBody, legacyBodyOnlySig), false);
+      assert.equal(verifyTikTokWebhookSignature(mockAppSecret, rawBody, 'tampered_or_invalid_sig', mockAppKey), false);
+      assert.equal(verifyTikTokWebhookSignature(mockAppSecret, rawBody + ' ', officialSig, mockAppKey), false);
+      assert.equal(verifyTikTokWebhookSignature('', rawBody, officialSig, mockAppKey), false);
     });
   });
 
@@ -192,56 +195,79 @@ describe('Step 5 Unit: TikTok Shop Connector, HMAC Signer & CSV Normalizer', () 
       assert.ok(url.includes('redirect_uri='));
     });
 
-    it('should exchange code for tokens and refresh tokens', async () => {
-      const tokens = await connector.exchangeCodeForToken(
-        {
-          channelId: 'tiktok',
-          shopId: mockShopId,
-          environment: 'live',
-          partnerId: mockAppKey,
-          partnerKey: mockAppSecret,
-        },
-        'test_auth_code_999'
-      );
+    it('should exchange and refresh tokens via injected upstream fetcher and throw TIKTOK_AUTH_FAILED on HTTP 401', async () => {
+      const mockSuccessFetcher: typeof fetch = async (input) => {
+        const url = String(input);
+        if (url.includes('/api/v2/token/get')) {
+          return new Response(
+            JSON.stringify({
+              code: 0,
+              data: {
+                access_token: 'real_upstream_access_token_01',
+                refresh_token: 'real_upstream_refresh_token_01',
+                access_token_expire_in: 86400,
+                refresh_token_expire_in: 2592000,
+                seller_id: mockShopId,
+              },
+            }),
+            { status: 200, headers: { 'Content-Type': 'application/json' } }
+          );
+        }
+        return new Response(
+          JSON.stringify({
+            code: 0,
+            data: {
+              access_token: 'real_upstream_access_token_02',
+              refresh_token: 'real_upstream_refresh_token_01',
+              access_token_expire_in: 86400,
+              refresh_token_expire_in: 2592000,
+              seller_id: mockShopId,
+            },
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } }
+        );
+      };
 
-      assert.ok(tokens.accessToken);
-      assert.ok(tokens.refreshToken);
+      const officialConnector = new TikTokConnector(mockSuccessFetcher);
+      const creds = {
+        channelId: 'tiktok',
+        shopId: mockShopId,
+        environment: 'live' as const,
+        partnerId: mockAppKey,
+        partnerKey: mockAppSecret,
+      };
+      const tokens = await officialConnector.exchangeCodeForToken(creds, 'test_auth_code_999');
+      assert.equal(tokens.accessToken, 'real_upstream_access_token_01');
+      assert.equal(tokens.refreshToken, 'real_upstream_refresh_token_01');
       assert.ok(tokens.expireAtEpochMs > Date.now());
 
-      const refreshed = await connector.refreshAccessToken(
-        {
-          channelId: 'tiktok',
-          shopId: mockShopId,
-          environment: 'live',
-          partnerId: mockAppKey,
-          partnerKey: mockAppSecret,
-        },
-        tokens.refreshToken
-      );
-
-      assert.ok(refreshed.accessToken);
+      const refreshed = await officialConnector.refreshAccessToken(creds, tokens.refreshToken);
+      assert.equal(refreshed.accessToken, 'real_upstream_access_token_02');
       assert.equal(refreshed.refreshToken, tokens.refreshToken);
+
+      // Fail-closed on HTTP 401: NEVER fabricate tts_mock_* tokens
+      const mock401Fetcher: typeof fetch = async () =>
+        new Response(JSON.stringify({ code: 401, message: 'UNAUTHORIZED' }), {
+          status: 401,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      const failingConnector = new TikTokConnector(mock401Fetcher);
+      await assert.rejects(
+        () => failingConnector.exchangeCodeForToken(creds, 'bad_code'),
+        /TIKTOK_AUTH_FAILED/
+      );
+      await assert.rejects(
+        () => failingConnector.refreshAccessToken(creds, 'bad_refresh'),
+        /TIKTOK_AUTH_FAILED/
+      );
     });
 
-    it('should arrange shipment and produce tracking number receipt', async () => {
-      const auth = {
-        tenantId: 'inhouse',
-        shopId: mockShopId,
-        channelId: 'tiktok',
-        credentials: { channelId: 'tiktok', shopId: mockShopId, environment: 'live' as const },
-      };
-
-      const result = await connector.arrangeShipment(auth, {
-        orderId: '57889901',
-        shippingMethod: 'PICKUP',
+    it('should fail closed (UNSUPPORTED) on arrangeShipment when no verified official partner session exists', async () => {
+      let networkCalls = 0;
+      const guardedConnector = new TikTokConnector(async () => {
+        networkCalls++;
+        throw new Error('NETWORK_FORBIDDEN');
       });
-
-      assert.equal(result.success, true);
-      assert.equal(result.channelId, 'tiktok');
-      assert.ok(result.trackingNumber?.startsWith('TTSVN'));
-    });
-
-    it('should push inventory updates returning valid receipts', async () => {
       const auth = {
         tenantId: 'inhouse',
         shopId: mockShopId,
@@ -249,21 +275,46 @@ describe('Step 5 Unit: TikTok Shop Connector, HMAC Signer & CSV Normalizer', () 
         credentials: { channelId: 'tiktok', shopId: mockShopId, environment: 'live' as const },
       };
 
-      const result = await connector.pushInventory(auth, [
-        { sku: 'NOI-INOX-01', quantity: 75 },
-        { sku: 'CHAO-CHONG-DINH', quantity: 30 },
-      ]);
+      const result = (await guardedConnector.arrangeShipment(auth, {
+        orderSn: '57889901',
+      })) as any;
 
-      assert.equal(result.totalRequested, 2);
-      assert.equal(result.successCount, 2);
-      assert.equal(result.receipts.length, 2);
-      assert.equal(result.receipts[0].channelId, 'tiktok');
-      assert.equal(result.receipts[0].updatedQuantity, 75);
+      assert.equal(networkCalls, 0);
+      assert.equal(result.success, false);
+      assert.equal(result.status, 'UNSUPPORTED');
+      assert.equal(result.trackingNumber, '');
     });
 
-    it('should return online health status', async () => {
-      const health = await connector.healthCheck();
-      assert.equal(health.healthy, true);
+    it('should fail closed (UNSUPPORTED) on pushInventory when no verified official partner session exists', async () => {
+      let networkCalls = 0;
+      const guardedConnector = new TikTokConnector(async () => {
+        networkCalls++;
+        throw new Error('NETWORK_FORBIDDEN');
+      });
+      const auth = {
+        tenantId: 'inhouse',
+        shopId: mockShopId,
+        channelId: 'tiktok',
+        credentials: { channelId: 'tiktok', shopId: mockShopId, environment: 'live' as const },
+      };
+
+      const result = (await guardedConnector.pushInventory(auth, [
+        { externalSku: 'NOI-INOX-01', availableQty: 75 },
+        { externalSku: 'CHAO-CHONG-DINH', availableQty: 30 },
+      ])) as any;
+
+      assert.equal(networkCalls, 0);
+      assert.equal(result.successCount, 0);
+      assert.equal(result.failedCount, 2);
+      assert.equal(result.status, 'UNSUPPORTED');
+      assert.equal(result.receipts.length, 2);
+      assert.equal(result.receipts[0].success, false);
+    });
+
+    it('should report unhealthy/UNSUPPORTED on healthCheck without verified upstream session', async () => {
+      const health = (await connector.healthCheck()) as any;
+      assert.equal(health.healthy, false);
+      assert.equal(health.status, 'UNSUPPORTED');
       assert.equal(health.channelId, 'tiktok');
     });
 
