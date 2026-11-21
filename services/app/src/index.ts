@@ -1696,25 +1696,41 @@ app.post('/api/v1/orders/arrange-shipment', async (c) => {
   try {
     const validatedEnv = validateCloudflareEnv(c.env);
     const body = await c.req.json();
+    const shopId = typeof body?.shopId === 'string' ? body.shopId.trim() : '';
+    const channelId = typeof body?.channelId === 'string' ? body.channelId.trim() : '';
+    const orderSns = Array.isArray(body?.orderSns)
+      ? body.orderSns.map((s: unknown) => String(s || '').trim()).filter(Boolean)
+      : [];
+
+    if (!shopId) {
+      return c.json(createErrorResponse(StandardErrorCodes.BAD_REQUEST, 'MISSING_SHOP_ID: shopId is required for arrange-shipment.'), 400);
+    }
+    if (!channelId) {
+      return c.json(createErrorResponse(StandardErrorCodes.BAD_REQUEST, 'MISSING_CHANNEL_ID: channelId is required for arrange-shipment.'), 400);
+    }
+    if (orderSns.length === 0) {
+      return c.json(createErrorResponse(StandardErrorCodes.BAD_REQUEST, 'MISSING_ORDER_SNS: orderSns must contain at least one order.'), 400);
+    }
+
     enforceStaffRbac(c, {
-      shopId: body.shopId,
+      shopId,
       allowedRoles: ['ADMIN', 'WAREHOUSE_LEAD', 'OPERATOR'],
     });
     const claims = c.get('staffClaims');
 
     let authContext = body.authContext;
-    if (!authContext && body.channelId && body.shopId) {
+    if (!authContext && channelId && shopId) {
       const tokenManager = getTokenManagerService(c);
       authContext = await tokenManager.ensureValidShopAuth(validatedEnv.DB, registry, {
-        channel: body.channelId,
-        shopId: body.shopId,
+        channel: channelId,
+        shopId,
       });
     }
 
     const result = await orderService.batchArrangeShipment(validatedEnv.DB, registry, {
-      shopId: body.shopId,
-      channelId: body.channelId,
-      orderSns: body.orderSns,
+      shopId,
+      channelId,
+      orderSns,
       authContext,
       operatorId: claims?.sub || body.operatorId || 'lead_operator',
     });

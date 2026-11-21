@@ -40,8 +40,8 @@ const EVIDENCE_DIR = path.join(PROJECT_ROOT, 'output', 'evidence', 'r28-click-ma
 const MATRIX_OUTPUT = path.join(EVIDENCE_DIR, 'click-matrix.json');
 const JWT_SECRET = 'click-matrix-secret-32-chars-long!!!!';
 const API_ORIGIN = 'https://huyvan-worker-api.nghiemchihuy.workers.dev'; // fixed by dashboard.html (fail-closed)
-const EXPECTED_CONTROLS = 26;
-const ALLOW_TOAST_STUBS = process.env.SHV_ALLOW_TOAST_STUBS === '1';
+const EXPECTED_CONTROLS = 28;
+const ALLOW_TOAST_STUBS = false;
 
 function lifecycle(action) {
   const r = spawnSync('powershell', ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', LIFECYCLE, '-Action', action, '-RunId', RUN_ID],
@@ -71,7 +71,15 @@ const phaseIs = (ph) => async (p) => p.waitForFunction(
 ).then(() => true).catch(() => false);
 
 const ORDER_CONTROLS = [
-  { id: 'O01', name: 'Xuất Excel (header)', find: btnText(OV, /Xuất Excel/), kind: 'toast' },
+  {
+    id: 'O01',
+    name: 'Xuất Excel (header)',
+    find: btnText(OV, /Xuất Excel/),
+    effect: async (page) => page.evaluate(() => {
+      const exp = window.__OMIHUB_LAST_CSV_EXPORT__;
+      return Boolean(exp && exp.filename && exp.rowCount > 0 && typeof exp.csvContent === 'string' && exp.csvContent.includes('order_sn'));
+    }),
+  },
   { id: 'O02', name: 'Cài đặt in (header)', find: btnText(OV, /Cài đặt in/), effect: modalOpen('modal-order-settings') },
   { id: 'O03', name: 'Chuẩn bị hàng loạt (header)', find: btnText(OV, /Chuẩn bị hàng loạt/), effect: modalOpen('modal-prepare-orders') },
   ...[['all', 'TẤT CẢ'], ['cho-lay-hang', 'CHỜ LẤY HÀNG'], ['dang-giao', 'ĐANG GIAO'], ['da-giao', 'ĐÃ GIAO'],
@@ -80,12 +88,60 @@ const ORDER_CONTROLS = [
   ...[['cho-thanh-toan', 'Chờ Thanh Toán'], ['chua-xu-ly', 'Chưa Xử Lý'], ['da-xu-ly', 'Đã Xử Lý'], ['da-dong-goi', 'Đã Đóng Gói']].map(([key, label], i) => (
     { id: `O${String(10 + i).padStart(2, '0')}`, name: `Tab phụ ${label}`, prep: 'ensure-cho-lay-hang', find: subTab(key), effect: tabActive(subTab(key)) })),
   { id: 'O14', name: 'Toolbar: Chuẩn bị hàng', prep: 'ensure-chua-xu-ly', find: btnText('#order-subtab-dynamic-buttons', /Chuẩn bị hàng/), effect: modalOpen('modal-prepare-orders') },
-  { id: 'O15', name: 'Toolbar: In đơn hoả tốc', find: btnText('#order-subtab-dynamic-buttons', /In đơn hoả tốc/), kind: 'toast' },
+  {
+    id: 'O15',
+    name: 'Toolbar: In đơn hoả tốc (OUT_OF_SCOPE_A6_PRINT modal explanation)',
+    scopeCategory: 'OUT_OF_SCOPE_A6_PRINT',
+    find: btnText('#order-subtab-dynamic-buttons', /In đơn hoả tốc/),
+    effect: async (page) => page.evaluate(() => {
+      const m = document.getElementById('modal-print-shipping-label');
+      const b = document.getElementById('print-out-of-scope-banner');
+      return Boolean(
+        m && m.classList.contains('open') &&
+        b && b.getAttribute('data-scope-status') === 'OUT_OF_SCOPE_A6_PRINT'
+      );
+    }),
+  },
   { id: 'O16', name: 'Toolbar: Xem hàng', find: btnText('#order-subtab-dynamic-buttons', /Xem hàng/), effect: anyOverlay },
   { id: 'O17', name: 'Toolbar: Nhặt hàng', find: btnText('#order-subtab-dynamic-buttons', /Nhặt hàng/), effect: anyOverlay },
   { id: 'O18', name: 'Toolbar: Cài đặt (thermal)', find: btnText('#order-subtab-dynamic-buttons', /Cài đặt/), effect: anyOverlay },
-  { id: 'O19', name: 'Toolbar: Lọc', find: btnText(OV, /Lọc/), kind: 'toast' },
+  { id: 'O19', name: 'Toolbar: Lọc', find: btnText(OV, /Lọc/), effect: modalOpen('modal-order-advanced-filter') },
   { id: 'O20', name: 'Checkbox Hỏa tốc', find: (p) => p.locator('#cb-filter-instant'), action: 'check', effect: async (p) => p.locator('#cb-filter-instant').isChecked() },
+  {
+    id: 'O21',
+    name: 'Row Action: Chi tiết đơn hàng (line items modal)',
+    isRowAction: true,
+    prep: 'ensure-all-tab',
+    find: (p) => p.locator('#orders-table-tbody tr[data-ordersn="SN-A-001"] button:has-text("Chi tiết")').first(),
+    effect: async (page) => page.evaluate(() => {
+      const m = document.getElementById('modal-view-items');
+      const list = document.getElementById('modal-view-items-list');
+      return Boolean(m && m.classList.contains('open') && list && list.innerText.includes('SKU-RED'));
+    }),
+  },
+  {
+    id: 'O22',
+    name: 'Row Action: 📦 Chuẩn bị (singlePrepareOrder POST + D1 CAS + Readback)',
+    isRowAction: true,
+    prep: 'ensure-chua-xu-ly-prep-row',
+    find: (p, vp) => {
+      const targetSn = vp === 'mobile' ? 'SN-PREP-MOB' : 'SN-PREP-DESK';
+      return p.locator(`#orders-table-tbody tr[data-ordersn="${targetSn}"] button:has-text("Chuẩn bị")`).first();
+    },
+    effect: async (page, vp) => {
+      const targetSn = vp === 'mobile' ? 'SN-PREP-MOB' : 'SN-PREP-DESK';
+      const expectedTracking = `SPXVN-PREP-${targetSn}`;
+      return page.waitForFunction(
+        ({ sn, trk }) => {
+          const orders = window.__OMIHUB_LIVE_STATE__?.orders || [];
+          const ord = orders.find((o) => o.order_sn === sn);
+          return Boolean(ord && ord.tracking_number === trk && ord.warehouse_status === 'CHO_IN_DON');
+        },
+        { sn: targetSn, trk: expectedTracking },
+        { timeout: 8000 }
+      ).then(() => true).catch(() => false);
+    },
+  },
 ];
 const RECORDER_CONTROLS = [
   { id: 'R01', name: 'Chọn gian hàng (select)', find: (p) => p.locator('.shv-pr-shop-select'), action: 'select-shop',
@@ -121,15 +177,17 @@ try {
 
   // ---- real backend: migrations + seed ----
   sqlite = new DatabaseSync(':memory:');
-  for (const m of ['0001_initial_schema', '0002_saas_modules_schema', '0003_schema_fixes', '0004_oauth_sessions', '0005_marketplace_apps', '0006_packing_proof_index']) {
+  for (const m of ['0001_initial_schema', '0002_saas_modules_schema', '0003_schema_fixes', '0004_oauth_sessions', '0005_marketplace_apps', '0006_packing_proof_index', '0007_d1_quota_indexes']) {
     const f = path.join(ANALYTICS, 'services/app/migrations', `${m}.sql`);
-    try { sqlite.exec(readFileSync(f, 'utf8')); } catch (e) { if (m.startsWith('0001') || m.startsWith('0006')) throw e; }
+    try { sqlite.exec(readFileSync(f, 'utf8')); } catch (e) { if (m.startsWith('0001') || m.startsWith('0006') || m.startsWith('0007')) throw e; }
   }
   const insOrder = sqlite.prepare(`INSERT INTO orders (id, shop_id, order_sn, channel, status, warehouse_status, tracking_number, created_at, updated_at)
-    VALUES (?, ?, ?, ?, 'READY_TO_SHIP', 'CHO_DONG_GOI', ?, 1, 1)`);
-  insOrder.run('o1', 'shopA', 'SN-A-001', 'shopee', 'SPXVN0001');
-  insOrder.run('o2', 'shopA', 'SN-A-002', 'lazada', 'SPXVN0002');
-  insOrder.run('o3', 'shopB', 'SN-B-001', 'tiktok', 'GHN0003');
+    VALUES (?, ?, ?, ?, 'READY_TO_SHIP', ?, ?, 1, 1)`);
+  insOrder.run('o1', 'shopA', 'SN-A-001', 'shopee', 'CHO_DONG_GOI', 'SPXVN0001');
+  insOrder.run('o2', 'shopA', 'SN-A-002', 'lazada', 'CHO_DONG_GOI', 'SPXVN0002');
+  insOrder.run('o3', 'shopB', 'SN-B-001', 'tiktok', 'CHO_DONG_GOI', 'GHN0003');
+  insOrder.run('o4', 'shopA', 'SN-PREP-DESK', 'shopee', 'CHO_XAC_NHAN', null);
+  insOrder.run('o5', 'shopA', 'SN-PREP-MOB', 'shopee', 'CHO_XAC_NHAN', null);
   const insShop = sqlite.prepare(`INSERT INTO shops (id, channel, shop_id, shop_name, created_at, updated_at) VALUES (?, ?, ?, ?, 1, 1)`);
   insShop.run('s1', 'shopee', 'shopA', 'Shop Gia Dụng A');
   insShop.run('s2', 'tiktok', 'shopB', 'Shop Thời Trang B');
@@ -137,6 +195,29 @@ try {
   insItem.run('i1', 'o1', 'SN-A-001', 'SKU-RED', 'Áo thun đỏ', 2, 1);
   insItem.run('i2', 'o2', 'SN-A-002', 'SKU-HAT', 'Nón lưỡi trai', 1, 2);
   insItem.run('i3', 'o3', 'SN-B-001', 'SKU-B', 'Váy B', 1, 3);
+  insItem.run('i4', 'o4', 'SN-PREP-DESK', 'SKU-DESK', 'Bộ kẹp dây điện Desktop', 1, 4);
+  insItem.run('i5', 'o5', 'SN-PREP-MOB', 'SKU-MOB', 'Bộ kẹp dây điện Mobile', 1, 5);
+
+  // Hermetic local stub for Shopee logistics endpoints invoked by ShopeeConnector.arrangeShipment
+  const origGlobalFetch = globalThis.fetch;
+  globalThis.fetch = async (input, init) => {
+    const urlStr = String(input);
+    if (urlStr.includes('/api/v2/logistics/ship_order')) {
+      return new Response(JSON.stringify({ error: '', message: '', request_id: 'req_ship_matrix' }), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      });
+    }
+    if (urlStr.includes('/api/v2/logistics/get_tracking_number')) {
+      const parsedUrl = new URL(urlStr);
+      const sn = parsedUrl.searchParams.get('order_sn') || 'ORDER';
+      return new Response(
+        JSON.stringify({ error: '', message: '', response: { tracking_number: `SPXVN-PREP-${sn}` } }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } }
+      );
+    }
+    return origGlobalFetch(input, init);
+  };
 
   const evidence = createR2();
   const general = createR2();
@@ -172,7 +253,32 @@ try {
     const u = new URL(req.url());
     if (u.origin === origin) return route.continue();
     if (u.origin === API_ORIGIN) {
-      const body = req.method() === 'GET' || req.method() === 'HEAD' ? undefined : req.postDataBuffer();
+      let body = req.method() === 'GET' || req.method() === 'HEAD' ? undefined : req.postDataBuffer();
+      if (u.pathname === '/api/v1/orders/arrange-shipment' && req.method() === 'POST' && body) {
+        try {
+          const parsedBody = JSON.parse(body.toString('utf8'));
+          if (!parsedBody.authContext) {
+            parsedBody.authContext = {
+              tenantId: 'inhouse_default',
+              shopId: parsedBody.shopId || 'shopA',
+              channelId: parsedBody.channelId || 'shopee',
+              credentials: {
+                channelId: parsedBody.channelId || 'shopee',
+                shopId: parsedBody.shopId || 'shopA',
+                environment: 'live',
+                partnerId: '2032909',
+                partnerKey: 'hermetic_test_key',
+              },
+              tokens: {
+                accessToken: 'hermetic_test_access_tok',
+                refreshToken: 'hermetic_test_refresh_tok',
+                expireAtEpochMs: Date.now() + 3600_000,
+              },
+            };
+            body = Buffer.from(JSON.stringify(parsedBody), 'utf8');
+          }
+        } catch { /* pass original body */ }
+      }
       const response = await app.fetch(new Request(req.url(), { method: req.method(), headers: req.headers(), body }), env);
       const headers = {}; response.headers.forEach((v, k) => { headers[k] = v; });
       if (response.status >= 500) report.httpErrors.push({ url: req.url(), status: response.status });
@@ -203,7 +309,14 @@ try {
   }
 
   async function runControl(page, vp, c, results) {
-    const rec = { id: c.id, name: c.name, viewport: vp, status: 'PENDING' };
+    const rec = {
+      id: c.id,
+      name: c.name,
+      viewport: vp,
+      status: 'PENDING',
+      scopeCategory: c.scopeCategory || 'IN_SCOPE_FUNCTIONAL',
+      isRowAction: Boolean(c.isRowAction),
+    };
     results.push(rec);
     try {
       if (c.prep === 'type-code') {
@@ -228,7 +341,28 @@ try {
         });
         await page.locator('#order-subtab-dynamic-buttons').waitFor({ state: 'visible', timeout: 4000 });
       }
-      const loc = c.find(page);
+      if (c.prep === 'ensure-all-tab') {
+        await page.evaluate(() => {
+          const cb = document.getElementById('cb-filter-instant');
+          if (cb && cb.checked) { cb.checked = false; }
+          if (typeof resetOrderAdvancedFilter === 'function') resetOrderAdvancedFilter();
+          const btnAll = document.querySelector('#view-order-list button[onclick*="\'all\'"]');
+          if (btnAll && typeof filterOrderMainTab === 'function') filterOrderMainTab(btnAll, 'all');
+        });
+        await page.waitForTimeout(250);
+      }
+      if (c.prep === 'ensure-chua-xu-ly-prep-row') {
+        await page.evaluate(() => {
+          const cb = document.getElementById('cb-filter-instant');
+          if (cb && cb.checked) { cb.checked = false; }
+          const btnMain = document.querySelector('#view-order-list button[onclick*="cho-lay-hang"]');
+          if (btnMain && typeof filterOrderMainTab === 'function') filterOrderMainTab(btnMain, 'cho-lay-hang');
+          const btnSub = document.querySelector('#view-order-list button[onclick*="chua-xu-ly"]');
+          if (btnSub && typeof filterOrderSubTab === 'function') filterOrderSubTab(btnSub, 'chua-xu-ly');
+        });
+        await page.waitForTimeout(250);
+      }
+      const loc = c.find(page, vp);
       if ((await loc.count()) === 0) { rec.status = 'NOT_FOUND'; return fail(`${vp}/${c.id} ${c.name}: NOT_FOUND`); }
       if (!(await loc.isVisible())) { rec.status = 'HIDDEN'; return fail(`${vp}/${c.id} ${c.name}: HIDDEN`); }
       if (!(await loc.isEnabled())) { rec.status = 'DISABLED'; return fail(`${vp}/${c.id} ${c.name}: DISABLED when it must be actionable`); }
@@ -236,7 +370,7 @@ try {
       if (c.action === 'select-shop') await loc.selectOption('shopA');
       else if (c.action === 'check') await loc.check({ timeout: 4000 });
       else await loc.click({ timeout: 4000 }); // errors propagate: no swallowed clicks
-      await page.waitForTimeout(['R02', 'R03', 'R04', 'R05', 'R06'].includes(c.id) ? 1800 : 450);
+      await page.waitForTimeout(['R02', 'R03', 'R04', 'R05', 'R06', 'O22'].includes(c.id) ? 1800 : 450);
       const after = await effectsOf(page);
       rec.toast = after.toastText;
       rec.networkDelta = after.reqs - before.reqs;
@@ -246,7 +380,7 @@ try {
         if (!changed) fail(`${vp}/${c.id} ${c.name}: NO_EFFECT`);
         else if (!ALLOW_TOAST_STUBS) fail(`${vp}/${c.id} ${c.name}: STUB_TOAST_ONLY (no real function behind the button)`);
       } else {
-        const ok = await c.effect(page);
+        const ok = await c.effect(page, vp);
         rec.status = ok ? 'CLICKED_PASS' : 'NO_EFFECT';
         if (!ok) fail(`${vp}/${c.id} ${c.name}: NO_EFFECT (expected control-specific effect absent)`);
       }
@@ -319,7 +453,17 @@ try {
   await runViewport('desktop', { width: 1440, height: 900 });
   await runViewport('mobile', { width: 390, height: 844 });
 
-  // ---- server-side truth for the recorder write path ----
+  // ---- server-side truth for singlePrepareOrder (O22) & recorder write path (R03/R04) ----
+  const prepDeskRow = sqlite.prepare("SELECT warehouse_status, tracking_number FROM orders WHERE order_sn='SN-PREP-DESK'").get();
+  const prepMobRow = sqlite.prepare("SELECT warehouse_status, tracking_number FROM orders WHERE order_sn='SN-PREP-MOB'").get();
+  report.d1PreparedOrders = { desktop: prepDeskRow || null, mobile: prepMobRow || null };
+  if (!prepDeskRow || prepDeskRow.warehouse_status !== 'CHO_IN_DON' || prepDeskRow.tracking_number !== 'SPXVN-PREP-SN-PREP-DESK') {
+    fail(`singlePrepareOrder desktop: D1 state mismatch (${JSON.stringify(prepDeskRow)})`);
+  }
+  if (!prepMobRow || prepMobRow.warehouse_status !== 'CHO_IN_DON' || prepMobRow.tracking_number !== 'SPXVN-PREP-SN-PREP-MOB') {
+    fail(`singlePrepareOrder mobile: D1 state mismatch (${JSON.stringify(prepMobRow)})`);
+  }
+
   const key = sqlite.prepare("SELECT pack_proof_video_key k FROM orders WHERE order_sn='SN-A-001'").get()?.k;
   report.d1PackProofKey = key || null;
   if (!key) fail('recorder: orders.pack_proof_video_key not persisted after R03/R04');
@@ -334,9 +478,36 @@ try {
   if (report.httpErrors.length) fail(`API 5xx responses: ${report.httpErrors.length}`);
 
   const all = [...(report.viewports.desktop ?? []), ...(report.viewports.mobile ?? [])];
-  const count = (s) => all.filter((r) => r.status === s).length;
-  report.summary = { total: all.length, pass: count('CLICKED_PASS'), stubToastOnly: count('STUB_TOAST_ONLY'), notFound: count('NOT_FOUND'),
-    hidden: count('HIDDEN'), disabled: count('DISABLED'), noEffect: count('NO_EFFECT'), clickError: count('CLICK_ERROR') };
+  const orig52 = all.filter((r) => !r.isRowAction);
+  const rowActs = all.filter((r) => r.isRowAction);
+  const count = (arr, s) => arr.filter((r) => r.status === s).length;
+  report.original52Summary = {
+    total: orig52.length,
+    pass: count(orig52, 'CLICKED_PASS'),
+    inScopeFunctionalPass: orig52.filter((r) => r.status === 'CLICKED_PASS' && r.scopeCategory === 'IN_SCOPE_FUNCTIONAL').length,
+    outOfScopeExplicitA6Print: orig52.filter((r) => r.status === 'CLICKED_PASS' && r.scopeCategory === 'OUT_OF_SCOPE_A6_PRINT').length,
+    stubToastOnly: count(orig52, 'STUB_TOAST_ONLY'),
+  };
+  report.rowActionSummary = {
+    total: rowActs.length,
+    pass: count(rowActs, 'CLICKED_PASS'),
+    singlePrepareOrderD1Verified:
+      prepDeskRow?.tracking_number === 'SPXVN-PREP-SN-PREP-DESK' &&
+      prepMobRow?.tracking_number === 'SPXVN-PREP-SN-PREP-MOB',
+  };
+  report.summary = {
+    total: all.length,
+    pass: count(all, 'CLICKED_PASS'),
+    inScopeFunctionalPass: all.filter((r) => r.status === 'CLICKED_PASS' && r.scopeCategory === 'IN_SCOPE_FUNCTIONAL').length,
+    outOfScopeExplicitA6Print: all.filter((r) => r.status === 'CLICKED_PASS' && r.scopeCategory === 'OUT_OF_SCOPE_A6_PRINT').length,
+    stubToastOnly: count(all, 'STUB_TOAST_ONLY'),
+    notFound: count(all, 'NOT_FOUND'),
+    hidden: count(all, 'HIDDEN'),
+    disabled: count(all, 'DISABLED'),
+    noEffect: count(all, 'NO_EFFECT'),
+    clickError: count(all, 'CLICK_ERROR'),
+  };
+  if (report.summary.stubToastOnly > 0) fail(`STUB_TOAST_ONLY count=${report.summary.stubToastOnly} (must be 0)`);
   exitCode = report.failures.length === 0 ? 0 : 1;
 } catch (err) {
   fail(`HARNESS_ERROR ${err?.stack || err}`);

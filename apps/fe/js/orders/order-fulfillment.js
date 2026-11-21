@@ -15,6 +15,11 @@
   let currentWatermarkTemplate = 'mau-7';
   let isWatermarkEnabled = true;
   let isGroupSkuQuickView = false;
+  let activeAdvancedFilters = {
+    channel: 'all',
+    carrier: 'all',
+    videoStatus: 'all'
+  };
 
   function escapeHtml(str) {
     if (typeof str !== 'string') return String(str || '');
@@ -200,6 +205,7 @@
         // Authoritative D1 Readback: Require exact match of shop_id, channel, order_sn, tracking_number, and warehouse_status transition
         let readbackSuccess = false;
         let readbackFailureReason = '';
+        let verifiedD1Order = null;
         try {
           const verifyUrl = `/api/v1/orders?order_sn=${encodeURIComponent(orderId)}&shop_id=${encodeURIComponent(shopId)}&channel=${encodeURIComponent(channelId)}`;
           const verifyRes = await fetchFn('GET', verifyUrl);
@@ -230,6 +236,7 @@
               readbackFailureReason = `MVĐ trong D1 (${persistedTracking || 'trống'}) không khớp với MVĐ sàn cấp (${genuineTracking})`;
             } else if (persistedTracking === genuineTracking) {
               readbackSuccess = true;
+              verifiedD1Order = persisted;
             }
           } else {
             readbackFailureReason = 'Không nhận được dữ liệu hợp lệ khi đối soát D1';
@@ -249,11 +256,22 @@
           return;
         }
 
-        // Reload fresh authoritative state from D1
+        // Synchronize authoritative D1 readback state into live session & re-render
+        if (verifiedD1Order && matchedOrder) {
+          Object.assign(matchedOrder, verifiedD1Order);
+        }
         if (typeof window.hydrateFromLiveApi === 'function') {
           await window.hydrateFromLiveApi();
-        } else if (typeof window.applyOrderFilters === 'function') {
-          window.applyOrderFilters();
+        } else {
+          if (typeof renderOrdersTable === 'function' && Array.isArray(window.__OMIHUB_LIVE_STATE__?.orders)) {
+            renderOrdersTable(window.__OMIHUB_LIVE_STATE__.orders);
+          }
+          if (typeof updateOrderTabCounters === 'function' && Array.isArray(window.__OMIHUB_LIVE_STATE__?.orders)) {
+            updateOrderTabCounters(window.__OMIHUB_LIVE_STATE__.orders);
+          }
+          if (typeof window.applyOrderFilters === 'function') {
+            window.applyOrderFilters();
+          }
         }
 
         window.showToast(`✅ Chuẩn bị hàng thành công! MVĐ: ${genuineTracking} (Đã đối soát ghi D1)`);
@@ -341,20 +359,33 @@
   // 5. PRINT SHIPPING LABELS (HONEST CONTRACT — NO FAKE SUCCESS OR CLIENT-ONLY STATUS)
   function printInstantOrders() {
     const instantRows = Array.from(document.querySelectorAll('tr[data-isexpress="true"]'));
+    openModalPrintLabel();
+    const summaryEl = document.getElementById('print-modal-summary-box');
+    const bannerEl = document.getElementById('print-out-of-scope-banner');
+    if (bannerEl) {
+      bannerEl.style.display = 'block';
+    }
     if (instantRows.length === 0) {
+      if (summaryEl) {
+        summaryEl.innerHTML = 'ℹ️ Hiện tại không có đơn hàng hỏa tốc trong danh sách (0 đơn hỏa tốc). Tính năng in tem A6 thuộc phạm vi OUT_OF_SCOPE_NOT_ACCEPTED trong R30.';
+      }
       window.showToast('ℹ️ Hiện tại không có đơn hàng hỏa tốc trong danh sách.');
       return;
     }
     window.showToast(`⚡ Đang chuẩn bị in ${instantRows.length} đơn hỏa tốc...`);
-    openModalPrintLabel();
   }
 
   function openModalPrintLabel() {
+    if (!document.getElementById('modal-print-shipping-label')) {
+      mountOrderFulfillmentModals();
+    }
     const selected = getSelectedOrders();
     const count = selected.length;
     const countEl = document.getElementById('print-selected-count');
     const willPrintEl = document.getElementById('print-will-print-count');
     const summaryEl = document.getElementById('print-modal-summary-box');
+    const bannerEl = document.getElementById('print-out-of-scope-banner');
+    if (bannerEl) bannerEl.style.display = 'block';
     if (countEl) countEl.innerText = count;
     if (willPrintEl) willPrintEl.innerText = count;
     if (summaryEl) {
@@ -365,6 +396,114 @@
       }
     }
     window.openModal('modal-print-shipping-label');
+  }
+
+  // 5B. EXPORT ORDERS CSV & ADVANCED FILTER MODAL
+  function csvCell(val) {
+    const str = val == null ? '' : String(val);
+    return `"${str.replace(/"/g, '""')}"`;
+  }
+
+  function exportOrdersCsv() {
+    const selected = getSelectedOrders();
+    const allOrders = (window.__OMIHUB_LIVE_STATE__?.orders || []).filter(o => !/^(SHP_|LZD_|TTS_)\d+$/.test(o.order_sn || ''));
+    const sourceOrders = selected.length > 0 ? selected : allOrders;
+    const headers = [
+      'order_sn',
+      'shop_id',
+      'channel',
+      'status',
+      'warehouse_status',
+      'tracking_number',
+      'shipping_carrier',
+      'total_amount',
+      'buyer_username',
+      'pack_proof_video_key'
+    ];
+    const lines = [headers.join(',')];
+    sourceOrders.forEach(o => {
+      lines.push([
+        o.order_sn || o.id || '',
+        o.shop_id || o.shopId || '',
+        o.channel || o.channelId || '',
+        o.status || '',
+        o.warehouse_status || '',
+        o.tracking_number || '',
+        o.shipping_carrier || '',
+        o.total_amount ?? 0,
+        o.buyer_username || '',
+        o.pack_proof_video_key || ''
+      ].map(csvCell).join(','));
+    });
+    const csvContent = '\uFEFF' + lines.join('\r\n');
+    const filename = 'omihub-orders-' + new Date().toISOString().slice(0, 10) + '.csv';
+    window.__OMIHUB_LAST_CSV_EXPORT__ = {
+      filename,
+      rowCount: sourceOrders.length,
+      csvContent,
+      exportedAt: new Date().toISOString()
+    };
+    try {
+      if (typeof Blob !== 'undefined' && typeof URL !== 'undefined' && typeof URL.createObjectURL === 'function') {
+        const blob = new Blob([csvContent], { type: 'text/csv;charset=utf-8;' });
+        const url = URL.createObjectURL(blob);
+        const link = document.createElement('a');
+        link.setAttribute('href', url);
+        link.setAttribute('download', filename);
+        if (link.style) link.style.display = 'none';
+        if (document.body && typeof document.body.appendChild === 'function') {
+          document.body.appendChild(link);
+          if (typeof link.click === 'function') link.click();
+          if (typeof link.remove === 'function') link.remove();
+        }
+        setTimeout(() => {
+          if (typeof URL.revokeObjectURL === 'function') URL.revokeObjectURL(url);
+        }, 1000);
+      }
+    } catch (_dlErr) {
+      // Safe fallback in headless or non-DOM test contexts
+    }
+    window.showToast(`📊 Đã xuất ${sourceOrders.length} đơn hàng ra file CSV (${filename})`);
+    return window.__OMIHUB_LAST_CSV_EXPORT__;
+  }
+
+  function openModalOrderFilter() {
+    if (!document.getElementById('modal-order-advanced-filter')) {
+      mountOrderFulfillmentModals();
+    }
+    const chEl = document.getElementById('adv-filter-channel');
+    const crEl = document.getElementById('adv-filter-carrier');
+    const vdEl = document.getElementById('adv-filter-video');
+    if (chEl) chEl.value = activeAdvancedFilters.channel || 'all';
+    if (crEl) crEl.value = activeAdvancedFilters.carrier || 'all';
+    if (vdEl) vdEl.value = activeAdvancedFilters.videoStatus || 'all';
+    window.openModal('modal-order-advanced-filter');
+  }
+
+  function applyOrderAdvancedFilter() {
+    const chEl = document.getElementById('adv-filter-channel');
+    const crEl = document.getElementById('adv-filter-carrier');
+    const vdEl = document.getElementById('adv-filter-video');
+    activeAdvancedFilters = {
+      channel: chEl ? chEl.value : 'all',
+      carrier: crEl ? crEl.value : 'all',
+      videoStatus: vdEl ? vdEl.value : 'all'
+    };
+    window.closeModal('modal-order-advanced-filter');
+    applyOrderFilters();
+    window.showToast('🌪️ Đã áp dụng bộ lọc đơn hàng nâng cao.');
+  }
+
+  function resetOrderAdvancedFilter() {
+    activeAdvancedFilters = { channel: 'all', carrier: 'all', videoStatus: 'all' };
+    const chEl = document.getElementById('adv-filter-channel');
+    const crEl = document.getElementById('adv-filter-carrier');
+    const vdEl = document.getElementById('adv-filter-video');
+    if (chEl) chEl.value = 'all';
+    if (crEl) crEl.value = 'all';
+    if (vdEl) vdEl.value = 'all';
+    applyOrderFilters();
+    window.showToast('🔄 Đã đặt lại bộ lọc đơn hàng.');
   }
 
   function switchPrintFilterTab(tab) {
@@ -758,6 +897,21 @@
         match = searchTxt.includes(q);
       }
 
+      if (match && activeAdvancedFilters.channel && activeAdvancedFilters.channel !== 'all') {
+        const rowCh = (r.getAttribute('data-channel') || '').toLowerCase();
+        match = rowCh === activeAdvancedFilters.channel.toLowerCase();
+      }
+
+      if (match && activeAdvancedFilters.carrier && activeAdvancedFilters.carrier !== 'all') {
+        const rowCr = (r.getAttribute('data-carrier') || '').toLowerCase();
+        match = rowCr.includes(activeAdvancedFilters.carrier.toLowerCase());
+      }
+
+      if (match && activeAdvancedFilters.videoStatus && activeAdvancedFilters.videoStatus !== 'all') {
+        const rowVd = r.getAttribute('data-hasvideo') || 'no-video';
+        match = rowVd === activeAdvancedFilters.videoStatus;
+      }
+
       if (match) {
         r.style.display = 'table-row';
         visibleCount++;
@@ -851,9 +1005,13 @@
         subStatus = 'da-dong-goi';
       }
 
+      const hasPackVideo = Boolean(order.pack_proof_video_key && String(order.pack_proof_video_key).trim());
       tr.setAttribute('data-mainstatus', mainStatus);
       tr.setAttribute('data-substatus', subStatus);
       tr.setAttribute('data-ordersn', orderId);
+      tr.setAttribute('data-channel', channel);
+      tr.setAttribute('data-carrier', carrier.toLowerCase());
+      tr.setAttribute('data-hasvideo', hasPackVideo ? 'has-video' : 'no-video');
       tr.setAttribute('data-isexpress', isExpress ? 'true' : 'false');
       tr.setAttribute('data-search', `${orderId} ${channel} ${carrier} ${tracking} ${order.buyer_username || ''}`);
 
@@ -1125,6 +1283,10 @@
             <button class="modal-close-btn" onclick="window.closeModal('modal-print-shipping-label')">✕</button>
           </div>
           <div class="modal-body" style="padding:20px;">
+            <div id="print-out-of-scope-banner" data-scope-status="OUT_OF_SCOPE_A6_PRINT" style="background:#fff7ed; border:1px solid #fed7aa; border-radius:8px; padding:12px; margin-bottom:14px; font-size:12px; color:#9a3412;">
+              <div style="font-weight:700; margin-bottom:4px;">⚠️ Trạng thái phạm vi R30: OUT_OF_SCOPE_NOT_ACCEPTED (OUT_OF_SCOPE_A6_PRINT)</div>
+              <div>Tính năng kết xuất &amp; in tem nhiệt chuẩn sàn A6 (ShippingLabelService) nằm ngoài phạm vi nghiệm thu R30. Hệ thống giữ nguyên trạng thái đơn hàng và không tự động giả lập hoàn tất in.</div>
+            </div>
             <div style="background:#f8fafc; border:1px solid #e2e8f0; border-radius:8px; padding:12px; margin-bottom:16px;">
               <div style="font-size:11.5px; color:#64748b; margin-bottom:4px;">
                 📞 Hỗ trợ: <strong style="color:#0f172a;">038.797.6660</strong> — <strong style="color:#0f172a;">032.880.3015</strong>
@@ -1359,6 +1521,53 @@
           </div>
         </div>
       </div>
+
+      <!-- MODAL BỘ LỌC ĐƠN HÀNG NÂNG CAO -->
+      <div class="modal-backdrop" id="modal-order-advanced-filter">
+        <div class="modal-box" style="max-width:480px;">
+          <div class="modal-header" style="border-bottom:1px solid #f1f5f9; padding:14px 20px;">
+            <div style="font-weight:700; font-size:15px; color:#0f172a;">🌪️ Bộ Lọc Đơn Hàng Nâng Cao</div>
+            <button class="modal-close-btn" onclick="window.closeModal('modal-order-advanced-filter')">✕</button>
+          </div>
+          <div class="modal-body" style="padding:20px; display:flex; flex-direction:column; gap:14px;">
+            <div>
+              <label style="font-weight:600; font-size:12px; color:#475569; display:block; margin-bottom:6px;">Sàn TMĐT (Channel):</label>
+              <select id="adv-filter-channel" class="select-input" style="width:100%; height:36px; font-size:12.5px;">
+                <option value="all">Tất cả sàn TMĐT</option>
+                <option value="shopee">Shopee</option>
+                <option value="lazada">Lazada</option>
+                <option value="tiktok">TikTok Shop</option>
+              </select>
+            </div>
+            <div>
+              <label style="font-weight:600; font-size:12px; color:#475569; display:block; margin-bottom:6px;">Đơn vị vận chuyển (Carrier):</label>
+              <select id="adv-filter-carrier" class="select-input" style="width:100%; height:36px; font-size:12.5px;">
+                <option value="all">Tất cả ĐVVC</option>
+                <option value="spx">SPX</option>
+                <option value="ghn">GHN</option>
+                <option value="j&amp;t">J&amp;T</option>
+                <option value="lex">LEX</option>
+                <option value="viettel">Viettel</option>
+              </select>
+            </div>
+            <div>
+              <label style="font-weight:600; font-size:12px; color:#475569; display:block; margin-bottom:6px;">Trạng thái Video đóng gói (R2 Proof):</label>
+              <select id="adv-filter-video" class="select-input" style="width:100%; height:36px; font-size:12.5px;">
+                <option value="all">Tất cả trạng thái video</option>
+                <option value="has-video">Đã có video đóng gói</option>
+                <option value="no-video">Chưa có video đóng gói</option>
+              </select>
+            </div>
+          </div>
+          <div class="modal-footer" style="padding:12px 20px; border-top:1px solid #f1f5f9; display:flex; justify-content:space-between; align-items:center; background:#f8fafc;">
+            <button class="btn btn-outline" style="font-size:12px;" onclick="resetOrderAdvancedFilter()">🔄 Đặt lại</button>
+            <div style="display:flex; gap:8px;">
+              <button class="btn btn-outline" style="font-size:12px;" onclick="window.closeModal('modal-order-advanced-filter')">Đóng</button>
+              <button class="btn btn-primary" style="font-size:12.5px; font-weight:700;" onclick="applyOrderAdvancedFilter()">✅ Áp dụng lọc</button>
+            </div>
+          </div>
+        </div>
+      </div>
     `;
 
     document.body.appendChild(container);
@@ -1380,6 +1589,10 @@
   window.openModalPrintLabel = openModalPrintLabel;
   window.switchPrintFilterTab = switchPrintFilterTab;
   window.executePrintShippingLabels = executePrintShippingLabels;
+  window.exportOrdersCsv = exportOrdersCsv;
+  window.openModalOrderFilter = openModalOrderFilter;
+  window.applyOrderAdvancedFilter = applyOrderAdvancedFilter;
+  window.resetOrderAdvancedFilter = resetOrderAdvancedFilter;
   window.openDrawerWatermark = openDrawerWatermark;
   window.closeDrawerWatermark = closeDrawerWatermark;
   window.switchWatermarkPlatform = switchWatermarkPlatform;

@@ -581,4 +581,93 @@ describe('R28-F01 Order Readback, Query Filtering & Anti-Duplicate Booking', () 
       assert.equal(btnHtml, '⚠️ Cần đối soát');
     }
   });
+
+  it('TC-R30-01: exportOrdersCsv, openModalOrderFilter, and printInstantOrders real DOM/state effects', () => {
+    const feHtmlPath = path.resolve(process.cwd(), 'apps/fe/dashboard.html');
+    const feHtml = fs.readFileSync(feHtmlPath, 'utf8');
+
+    assert.ok(
+      feHtml.includes('onclick="exportOrdersCsv()"'),
+      'dashboard.html O01 must wire onclick="exportOrdersCsv()"'
+    );
+    assert.ok(
+      feHtml.includes('onclick="openModalOrderFilter()"'),
+      'dashboard.html O19 must wire onclick="openModalOrderFilter()"'
+    );
+    assert.ok(
+      feJs.includes('id="print-out-of-scope-banner"') && feJs.includes('data-scope-status="OUT_OF_SCOPE_A6_PRINT"'),
+      'order-fulfillment.js must include #print-out-of-scope-banner with OUT_OF_SCOPE_A6_PRINT'
+    );
+    assert.ok(
+      feJs.includes('id="modal-order-advanced-filter"'),
+      'order-fulfillment.js must mount #modal-order-advanced-filter'
+    );
+
+    const toasts: string[] = [];
+    const openedModals: string[] = [];
+    const mockWindow: any = {
+      __OMIHUB_LIVE_STATE__: {
+        orders: [
+          {
+            order_sn: 'SN-R30-001',
+            shop_id: 'shopA',
+            channel: 'shopee',
+            status: 'READY_TO_SHIP',
+            warehouse_status: 'CHO_DONG_GOI',
+            tracking_number: 'SPX001',
+            shipping_carrier: 'SPX Express',
+            total_amount: 120000,
+            buyer_username: 'buyer_a',
+          },
+          {
+            order_sn: 'SN-R30-002',
+            shop_id: 'shopB',
+            channel: 'tiktok',
+            status: 'READY_TO_SHIP',
+            warehouse_status: 'CHO_IN_DON',
+            tracking_number: 'GHN002',
+            shipping_carrier: 'GHN',
+            total_amount: 250000,
+            buyer_username: 'buyer_b',
+          },
+        ],
+      },
+      showToast: (msg: string) => toasts.push(msg),
+      openModal: (id: string) => openedModals.push(id),
+      closeModal: (_id: string) => {},
+    };
+
+    const mockDoc = {
+      readyState: 'complete',
+      getElementById: () => null,
+      querySelectorAll: () => [],
+      querySelector: () => null,
+      createElement: () => ({ setAttribute: () => {}, appendChild: () => {}, style: {} }),
+      body: { appendChild: () => {} },
+      addEventListener: () => {},
+    };
+
+    const fn = new Function('window', 'document', `
+      ${feJs}
+      return {
+        exportOrdersCsv: window.exportOrdersCsv,
+        openModalOrderFilter: window.openModalOrderFilter,
+        printInstantOrders: window.printInstantOrders,
+      };
+    `);
+
+    const api = fn(mockWindow, mockDoc);
+    const exp = api.exportOrdersCsv();
+    assert.ok(exp, 'exportOrdersCsv must return export receipt');
+    assert.equal(exp.rowCount, 2);
+    assert.ok(exp.csvContent.startsWith('\uFEFF'), 'CSV must start with UTF-8 BOM');
+    assert.ok(exp.csvContent.includes('SN-R30-001') && exp.csvContent.includes('SN-R30-002'));
+    assert.strictEqual(mockWindow.__OMIHUB_LAST_CSV_EXPORT__, exp);
+
+    api.openModalOrderFilter();
+    assert.ok(openedModals.includes('modal-order-advanced-filter'), 'openModalOrderFilter must open modal-order-advanced-filter');
+
+    api.printInstantOrders();
+    assert.ok(openedModals.includes('modal-print-shipping-label'), 'printInstantOrders must always open modal-print-shipping-label');
+  });
 });

@@ -1,8 +1,10 @@
 /**
  * Scheduled 10-Minute Cron Reconciliation & Proactive Token Rotation Service (Rule 28)
  * Triggered by Cloudflare Workers `scheduled` event (every 10 minutes):
- * 1. Proactively refreshes expiring OAuth tokens (Shopee 4h / Lazada 30d) via Single-Flight TokenManager.
- * 2. Pulls recent orders across active shops to catch any missed webhook events and offloads to R2 + D1.
+ * 1. Single-Flight execution guard prevents overlapping cron cycles in the same isolate.
+ * 2. Proactively refreshes expiring OAuth tokens (Shopee 4h / Lazada 30d) via Single-Flight TokenManager.
+ * 3. Pulls recent orders across active shops to catch any missed webhook events and offloads ONLY
+ *    new or changed orders to R2 + D1 (`skipIfUnchanged: true`).
  */
 
 import type { ConnectorRegistry } from '../../core/connector-registry.ts';
@@ -16,6 +18,7 @@ export interface ShopReconcileOutcome {
   readonly shopName: string;
   readonly tokenRefreshed: boolean;
   readonly ordersSyncedCount: number;
+  readonly ordersSkippedUnchangedCount?: number;
   readonly status: 'OK' | 'SKIPPED' | 'ERROR';
   readonly error?: string;
 }
@@ -26,6 +29,8 @@ export interface CronReconciliationReport {
   readonly finishedAtIso: string;
   readonly totalShopsProcessed: number;
   readonly totalOrdersSynced: number;
+  readonly totalOrdersSkippedUnchanged?: number;
+  readonly deduplicatedSingleFlight?: boolean;
   readonly errorCount: number;
   readonly outcomes: ReadonlyArray<ShopReconcileOutcome>;
 }
@@ -34,15 +39,42 @@ const DEFAULT_CATCHUP_WINDOW_MS = 24 * 60 * 60 * 1000; // 24 hours rolling catch
 
 export class CronReconcilerService {
   private readonly webhookService: WebhookIngestionService;
+  private activeCyclePromise: Promise<CronReconciliationReport> | null = null;
 
   constructor(webhookService?: WebhookIngestionService) {
     this.webhookService = webhookService ?? new WebhookIngestionService();
   }
 
   /**
-   * Executes one full 10-minute reconciliation cycle across all ACTIVE shops in D1.
+   * Executes one full 10-minute reconciliation cycle across all ACTIVE shops in D1
+   * with Single-Flight overlap protection and unchanged-order D1/R2 deduplication.
    */
   async runCycle(params: {
+    readonly db: D1Database;
+    readonly bucket: R2Bucket;
+    readonly registry: ConnectorRegistry;
+    readonly masterEncryptionKey: string;
+    readonly cronExpression?: string;
+    readonly catchupWindowMs?: number;
+  }): Promise<CronReconciliationReport> {
+    if (this.activeCyclePromise) {
+      const joined = await this.activeCyclePromise;
+      return {
+        ...joined,
+        deduplicatedSingleFlight: true,
+      };
+    }
+
+    const cycleTask = this.executeCycleInternal(params);
+    this.activeCyclePromise = cycleTask;
+    try {
+      return await cycleTask;
+    } finally {
+      this.activeCyclePromise = null;
+    }
+  }
+
+  private async executeCycleInternal(params: {
     readonly db: D1Database;
     readonly bucket: R2Bucket;
     readonly registry: ConnectorRegistry;
@@ -62,6 +94,7 @@ export class CronReconcilerService {
 
     const outcomes: ShopReconcileOutcome[] = [];
     let totalOrdersSynced = 0;
+    let totalOrdersSkippedUnchanged = 0;
     let errorCount = 0;
 
     for (const shop of activeShops) {
@@ -72,6 +105,7 @@ export class CronReconcilerService {
           shopName: shop.shop_name,
           tokenRefreshed: false,
           ordersSyncedCount: 0,
+          ordersSkippedUnchangedCount: 0,
           status: 'SKIPPED',
           error: `No connector registered for channel "${shop.channel}"`,
         });
@@ -93,6 +127,7 @@ export class CronReconcilerService {
 
         // 2. Catch up missed orders if sync_orders is enabled for this shop
         let syncedForShop = 0;
+        let skippedForShop = 0;
         if (shop.sync_orders === 1) {
           const connector = params.registry.resolve(shop.channel);
           const page = await connector.fetchOrders(authCtx, {
@@ -101,7 +136,7 @@ export class CronReconcilerService {
           });
 
           for (const order of page.orders) {
-            await this.webhookService.ingestOrderWebhook(
+            const ingestRes = await this.webhookService.ingestOrderWebhook(
               params.bucket,
               params.db,
               JSON.stringify(order),
@@ -124,19 +159,26 @@ export class CronReconcilerService {
                   price: it.unitPrice,
                   imageUrl: it.imageUrl,
                 })),
-              }
+              },
+              { skipIfUnchanged: true }
             );
-            syncedForShop++;
+            if (ingestRes.skippedUnchanged) {
+              skippedForShop++;
+            } else {
+              syncedForShop++;
+            }
           }
         }
 
         totalOrdersSynced += syncedForShop;
+        totalOrdersSkippedUnchanged += skippedForShop;
         outcomes.push({
           channel: shop.channel,
           shopId: shop.shop_id,
           shopName: shop.shop_name,
           tokenRefreshed,
           ordersSyncedCount: syncedForShop,
+          ordersSkippedUnchangedCount: skippedForShop,
           status: 'OK',
         });
       } catch (err: any) {
@@ -147,6 +189,7 @@ export class CronReconcilerService {
           shopName: shop.shop_name,
           tokenRefreshed: false,
           ordersSyncedCount: 0,
+          ordersSkippedUnchangedCount: 0,
           status: 'ERROR',
           error: err?.message || 'Unknown reconciliation error',
         });
@@ -164,7 +207,7 @@ export class CronReconcilerService {
       .bind(
         `aud_cron_${finishedAt}`,
         cronExpr,
-        `Processed ${activeShops.length} active shops, synced ${totalOrdersSynced} orders, errors=${errorCount}`,
+        `Processed ${activeShops.length} active shops, synced ${totalOrdersSynced} orders, skippedUnchanged=${totalOrdersSkippedUnchanged}, errors=${errorCount}`,
         finishedAt
       )
       .run();
@@ -175,6 +218,8 @@ export class CronReconcilerService {
       finishedAtIso: new Date(finishedAt).toISOString(),
       totalShopsProcessed: activeShops.length,
       totalOrdersSynced,
+      totalOrdersSkippedUnchanged,
+      deduplicatedSingleFlight: false,
       errorCount,
       outcomes,
     };

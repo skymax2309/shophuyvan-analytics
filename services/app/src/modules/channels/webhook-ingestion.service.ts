@@ -1,8 +1,9 @@
 /**
  * High-Throughput Webhook Ingestion Service (Rule 28 Free-Tier Architecture)
- * 1. Streams Raw Webhook JSON payload directly to Cloudflare R2 (r2://omihub/webhooks/...)
- * 2. Parses critical indexed metadata (order_sn, status, total_amount, tracking_number)
+ * 1. Deduplicates unchanged cron/webhook order snapshots before writing to R2 or D1
+ * 2. Streams new/changed Raw Webhook JSON payload to Cloudflare R2 (r2://omihub/webhooks/...)
  * 3. Persists lean records into Cloudflare D1 using atomic batch transactions (db.batch)
+ *    while preserving progressed warehouse_status transitions.
  */
 
 export interface IngestedWebhookResult {
@@ -11,6 +12,7 @@ export interface IngestedWebhookResult {
   readonly orderSn: string;
   readonly status: string;
   readonly insertedItemsCount: number;
+  readonly skippedUnchanged?: boolean;
 }
 
 export interface WebhookRawOrderInput {
@@ -34,6 +36,22 @@ export interface WebhookRawOrderInput {
   }>;
 }
 
+export interface WebhookIngestOptions {
+  readonly skipIfUnchanged?: boolean;
+}
+
+interface ExistingOrderSnapshot {
+  readonly id: string;
+  readonly shop_id?: string;
+  readonly channel?: string;
+  readonly status?: string;
+  readonly warehouse_status?: string;
+  readonly total_amount?: number;
+  readonly tracking_number?: string | null;
+  readonly shipping_carrier?: string | null;
+  readonly r2_payload_key?: string | null;
+}
+
 export class WebhookIngestionService {
   /**
    * Generates deterministic R2 storage key without listing
@@ -46,20 +64,69 @@ export class WebhookIngestionService {
   }
 
   /**
-   * Ingests a raw webhook event:
-   * 1. Puts raw body into R2
-   * 2. Writes order + items atomically into D1 via db.batch()
+   * Ingests a raw webhook event or cron catch-up order:
+   * 1. Checks existing order state in D1 (if skipIfUnchanged is true, skips redundant R2 put + D1 writes)
+   * 2. Puts raw body into R2
+   * 3. Writes order + items atomically into D1 via db.batch()
    */
   async ingestOrderWebhook(
     bucket: R2Bucket,
     db: D1Database,
     rawPayloadString: string,
-    parsed: WebhookRawOrderInput
+    parsed: WebhookRawOrderInput,
+    options?: WebhookIngestOptions
   ): Promise<IngestedWebhookResult> {
     const now = Date.now();
     const r2Key = this.buildR2Key(parsed.channel, parsed.orderSn, now);
 
-    // 1. Offload raw JSON payload to Cloudflare R2
+    // 1. Resolve existing order record in D1 (scoped by order_sn + shop_id + channel) to preserve FK integrity and avoid redundant writes
+    let existingOrder: ExistingOrderSnapshot | null = null;
+    try {
+      const scopedStmt = db
+        .prepare(
+          'SELECT id, shop_id, channel, status, warehouse_status, total_amount, tracking_number, shipping_carrier, r2_payload_key FROM orders WHERE order_sn = ? AND shop_id = ? AND channel = ? LIMIT 1'
+        )
+        .bind(parsed.orderSn, parsed.shopId, parsed.channel);
+      if (typeof (scopedStmt as any)?.first === 'function') {
+        existingOrder = await (scopedStmt as any).first();
+      }
+      if (!existingOrder) {
+        const fallbackStmt = db
+          .prepare(
+            'SELECT id, shop_id, channel, status, warehouse_status, total_amount, tracking_number, shipping_carrier, r2_payload_key FROM orders WHERE order_sn = ? LIMIT 1'
+          )
+          .bind(parsed.orderSn);
+        if (typeof (fallbackStmt as any)?.first === 'function') {
+          existingOrder = await (fallbackStmt as any).first();
+        }
+      }
+    } catch (_) {
+      // Safe fallback for bare statement mocks in unit tests
+    }
+
+    // 1B. D1 Quota Optimization: Skip redundant R2 upload & D1 batch write if cron snapshot is unchanged
+    if (options?.skipIfUnchanged && existingOrder) {
+      const incomingTotal = parsed.totalAmount ?? existingOrder.total_amount ?? 0;
+      const incomingTracking = parsed.trackingNumber ?? existingOrder.tracking_number ?? null;
+      const incomingCarrier = parsed.shippingCarrier ?? existingOrder.shipping_carrier ?? null;
+      const isSameStatus = existingOrder.status === parsed.status;
+      const isSameTotal = (existingOrder.total_amount ?? 0) === incomingTotal;
+      const isSameTracking = (existingOrder.tracking_number ?? null) === incomingTracking;
+      const isSameCarrier = (existingOrder.shipping_carrier ?? null) === incomingCarrier;
+
+      if (isSameStatus && isSameTotal && isSameTracking && isSameCarrier) {
+        return {
+          success: true,
+          r2PayloadKey: existingOrder.r2_payload_key || r2Key,
+          orderSn: parsed.orderSn,
+          status: parsed.status,
+          insertedItemsCount: 0,
+          skippedUnchanged: true,
+        };
+      }
+    }
+
+    // 2. Offload raw JSON payload to Cloudflare R2
     await bucket.put(r2Key, rawPayloadString, {
       httpMetadata: {
         contentType: 'application/json',
@@ -72,15 +139,7 @@ export class WebhookIngestionService {
       },
     });
 
-    // 2. Prepare atomic batch for D1
-    // Resolve existing order ID if this order_sn was previously ingested to preserve FK integrity with order_items
-    let existingOrder: { id: string } | null = null;
-    try {
-      const checkStmt = db.prepare('SELECT id FROM orders WHERE order_sn = ? LIMIT 1').bind(parsed.orderSn);
-      if (typeof (checkStmt as any)?.first === 'function') {
-        existingOrder = await (checkStmt as any).first();
-      }
-    } catch (_) {}
+    // 3. Prepare atomic batch for D1
     const orderId = existingOrder?.id || `ord_${parsed.channel}_${parsed.orderSn}`;
     const warehouseStatus = parsed.warehouseStatus || 'CHO_XAC_NHAN';
     const totalAmount = parsed.totalAmount || 0;
@@ -95,7 +154,12 @@ export class WebhookIngestionService {
       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
       ON CONFLICT(order_sn) DO UPDATE SET
         status = excluded.status,
-        warehouse_status = excluded.warehouse_status,
+        warehouse_status = CASE
+          WHEN orders.warehouse_status IN ('CHO_IN_DON', 'CHO_DONG_GOI', 'CHO_GIAO_HANG', 'DA_GIAO_HANG', 'KHIEU_NAI')
+               AND excluded.warehouse_status = 'CHO_XAC_NHAN'
+          THEN orders.warehouse_status
+          ELSE excluded.warehouse_status
+        END,
         total_amount = excluded.total_amount,
         buyer_name = COALESCE(excluded.buyer_name, orders.buyer_name),
         buyer_phone = COALESCE(excluded.buyer_phone, orders.buyer_phone),
@@ -161,6 +225,7 @@ export class WebhookIngestionService {
       orderSn: parsed.orderSn,
       status: parsed.status,
       insertedItemsCount: parsed.items?.length ?? 0,
+      skippedUnchanged: false,
     };
   }
 }

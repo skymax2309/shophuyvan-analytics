@@ -1892,7 +1892,7 @@
                 <div class="page-subtitle">Xử lý tập trung đơn hàng Shopee, TikTok Shop, Lazada — Chuẩn bị hàng, in phiếu, chia nhặt và đóng gói</div>
               </div>
               <div style="display:flex; gap:8px;">
-                <button class="btn btn-outline" onclick="showToast('Xuất danh sách đơn hàng ra file Excel')">📊 Xuất Excel</button>
+                <button class="btn btn-outline" onclick="exportOrdersCsv()">📊 Xuất Excel</button>
                 <button class="btn btn-outline" onclick="openModal('modal-order-settings')">⚙️ Cài đặt in</button>
                 <button class="btn btn-primary" onclick="openModal('modal-prepare-orders')">📦 Chuẩn bị hàng loạt</button>
               </div>
@@ -1942,7 +1942,7 @@
                       ⚙️ Cài đặt
                     </button>
                   </div>
-                  <button class="btn btn-outline" style="height:34px; padding:0 10px; font-size:12px;" onclick="showToast('Mở bộ lọc nâng cao theo ĐVVC (SPX, J&T, GHN)')">
+                  <button class="btn btn-outline" style="height:34px; padding:0 10px; font-size:12px;" onclick="openModalOrderFilter()">
                     🌪️ Lọc
                   </button>
                   <label style="display:flex; align-items:center; gap:6px; font-size:12px; font-weight:600; cursor:pointer; margin-left:4px;">
@@ -1954,7 +1954,7 @@
                 <!-- FLOATING MORE DROPDOWN MENU (⋮) -->
                 <div class="floating-dropdown-menu" id="dropdown-more-order-menu">
                   <div class="floating-dropdown-item" onclick="triggerOrdersSync(this)">🔄 Đồng bộ đơn mới từ sàn</div>
-                  <div class="floating-dropdown-item" onclick="showToast('Xuất danh sách đơn ra file Excel')">📊 Xuất file Excel</div>
+                  <div class="floating-dropdown-item" onclick="exportOrdersCsv()">📊 Xuất file Excel</div>
                   <div class="floating-dropdown-item" onclick="switchMainView('view-pick-list', 'Phiếu Bàn Giao Vận Chuyển')">📄 In phiếu giao nhận vận chuyển</div>
                   <div class="floating-dropdown-item" onclick="switchMainView('view-recorder-list', 'Tra Cứu Video Đóng Gói R2')">🎥 Tra cứu video đóng gói R2</div>
                 </div>

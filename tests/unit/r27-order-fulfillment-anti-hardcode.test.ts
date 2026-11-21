@@ -309,6 +309,9 @@ describe('R27 Order Fulfillment Anti-Hardcode & Exact-Match Readback Verificatio
               data: [
                 {
                   order_sn: 'TEST_SN_MATCH',
+                  shop_id: 'shop_test',
+                  channel: 'shopee',
+                  warehouse_status: 'CHO_IN_DON',
                   tracking_number: 'GENUINE_EXACT_123',
                   status: 'READY_TO_SHIP',
                 },
