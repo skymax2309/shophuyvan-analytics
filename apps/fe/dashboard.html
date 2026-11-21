@@ -5425,7 +5425,9 @@
         const itemName = firstItem.item_name || ('Đơn hàng #' + order.order_sn);
         const itemSku = firstItem.sku || 'N/A';
         const itemQty = firstItem.quantity || 1;
-        const itemPrice = firstItem.item_price || Math.round((order.total_amount || 0) / (itemQty || 1));
+        const calcItemsTotal = items.reduce((sum, it) => sum + ((it.price || it.item_price || 0) * (it.quantity || 1)), 0);
+        const totalAmt = (order.total_amount && order.total_amount > 0) ? order.total_amount : calcItemsTotal;
+        const itemPrice = firstItem.price || firstItem.item_price || (totalAmt ? Math.round(totalAmt / (itemQty || 1)) : 0);
         const extraCount = items.length > 1 ? `<span style="font-size:10.5px; background:#f1f5f9; color:#475569; padding:1px 6px; border-radius:4px; font-weight:600;">+${items.length - 1} món</span>` : '';
 
         // Extract short variation/title header like ShipXanh ("1 PHÍCH CẮM K259", "10 miếng màu trắng")
