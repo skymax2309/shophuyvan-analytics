@@ -85,6 +85,9 @@ export class OrderService {
     const whereClauses: string[] = [];
     const bindArgs: any[] = [];
 
+    // Filter out synthetic test pings (SHP_... / LZD_...)
+    whereClauses.push("(order_sn NOT LIKE 'SHP_%' AND order_sn NOT LIKE 'LZD_%')");
+
     if (filter.shopId) {
       whereClauses.push('shop_id = ?');
       bindArgs.push(filter.shopId);

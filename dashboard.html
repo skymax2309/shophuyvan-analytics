@@ -5365,6 +5365,7 @@
       });
 
       orders.forEach((order) => {
+        if (/^(SHP_|LZD_|TTS_)\d+$/.test(order.order_sn || '')) return;
         const tr = document.createElement('tr');
         const st = String(order.status || '').toUpperCase();
         const wh = String(order.warehouse_status || '').toUpperCase();
@@ -5512,8 +5513,9 @@
 
     function updateOrderTabCounters(orders) {
       if (!Array.isArray(orders)) return;
+      const validOrders = orders.filter(o => !/^(SHP_|LZD_|TTS_)\d+$/.test(o.order_sn || ''));
 
-      let allCount = orders.length;
+      let allCount = validOrders.length;
       let readyCount = 0;
       let shippingCount = 0;
       let deliveredCount = 0;
@@ -5525,7 +5527,7 @@
       let processedCount = 0;
       let packedCount = 0;
 
-      orders.forEach(order => {
+      validOrders.forEach(order => {
         const st = String(order.status || '').toUpperCase();
         const wh = String(order.warehouse_status || '').toUpperCase();
         const hasTracking = Boolean(order.tracking_number && String(order.tracking_number).trim());

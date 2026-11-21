@@ -1749,8 +1749,13 @@ app.post('/api/webhooks/shopee', async (c) => {
     const rawBody = await c.req.text();
     const parsed = JSON.parse(rawBody);
 
+    const orderSn = parsed.data?.ordersn || parsed.ordersn || parsed.order_sn;
+    if (!orderSn) {
+      return c.json(createSuccessResponse({ acknowledged: true, testPing: true }));
+    }
+
     const res = await webhookService.ingestOrderWebhook(validatedEnv.BUCKET, validatedEnv.DB, rawBody, {
-      orderSn: parsed.data?.ordersn || `SHP_${Date.now()}`,
+      orderSn: String(orderSn),
       channel: 'shopee',
       shopId: String(parsed.shop_id || 'shopee_default'),
       status: parsed.data?.status || 'READY_TO_SHIP',
@@ -1771,8 +1776,13 @@ app.post('/api/webhooks/lazada', async (c) => {
     const rawBody = await c.req.text();
     const parsed = JSON.parse(rawBody);
 
+    const orderSn = parsed.order_id ? String(parsed.order_id) : (parsed.data?.order_id ? String(parsed.data.order_id) : null);
+    if (!orderSn) {
+      return c.json(createSuccessResponse({ acknowledged: true, testPing: true }));
+    }
+
     const res = await webhookService.ingestOrderWebhook(validatedEnv.BUCKET, validatedEnv.DB, rawBody, {
-      orderSn: parsed.order_id ? String(parsed.order_id) : `LZD_${Date.now()}`,
+      orderSn: String(orderSn),
       channel: 'lazada',
       shopId: String(parsed.seller_id || 'lazada_default'),
       status: parsed.order_status || 'READY_TO_SHIP',
