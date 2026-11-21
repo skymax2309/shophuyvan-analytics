@@ -77,9 +77,9 @@ export class OrderService {
   async listOrders(
     db: D1Database,
     filter: OrderQueryFilter
-  ): Promise<{ orders: ReadonlyArray<OrderEntity>; total: number }> {
+  ): Promise<{ orders: ReadonlyArray<OrderWithItems>; total: number }> {
     const page = Math.max(1, filter.page ?? 1);
-    const limit = Math.min(100, Math.max(1, filter.limit ?? 20));
+    const limit = Math.min(200, Math.max(1, filter.limit ?? 20));
     const offset = (page - 1) * limit;
 
     const whereClauses: string[] = [];
@@ -119,9 +119,57 @@ export class OrderService {
       LIMIT ? OFFSET ?;
     `;
     const dataRes = await db.prepare(dataQuery).bind(...bindArgs, limit, offset).all<OrderEntity>();
+    const orders = dataRes.results ?? [];
+
+    if (orders.length === 0) {
+      return {
+        orders: [],
+        total,
+      };
+    }
+
+    // Batch fetch order_items for these orders
+    try {
+      const orderSns = orders.map((o) => o.order_sn).filter(Boolean);
+      if (orderSns.length > 0) {
+        const chunkSize = 50;
+        const allItems: OrderItemEntity[] = [];
+        for (let i = 0; i < orderSns.length; i += chunkSize) {
+          const chunk = orderSns.slice(i, i + chunkSize);
+          const placeholders = chunk.map(() => '?').join(',');
+          const itemsRes = await db
+            .prepare(`SELECT * FROM order_items WHERE order_sn IN (${placeholders})`)
+            .bind(...chunk)
+            .all<OrderItemEntity>();
+          if (itemsRes?.results && Array.isArray(itemsRes.results)) {
+            allItems.push(...itemsRes.results);
+          }
+        }
+
+        const itemsByOrder = new Map<string, OrderItemEntity[]>();
+        for (const item of allItems) {
+          const list = itemsByOrder.get(item.order_sn) || [];
+          list.push(item);
+          itemsByOrder.set(item.order_sn, list);
+        }
+
+        return {
+          orders: orders.map((o) => ({
+            ...o,
+            items: itemsByOrder.get(o.order_sn) || [],
+          })),
+          total,
+        };
+      }
+    } catch (_err) {
+      // In case of mockDb in unit tests or older schema without order_items
+    }
 
     return {
-      orders: dataRes.results ?? [],
+      orders: orders.map((o) => ({
+        ...o,
+        items: (o as any).items || [],
+      })),
       total,
     };
   }

@@ -1895,21 +1895,21 @@
 
             <!-- CẤP 1: ORDER STATUS TABS CHÍNH -->
             <div class="feature-tabs-bar" style="margin-bottom:8px;">
-              <button class="feature-tab-btn" onclick="filterOrderMainTab(this, 'all')">TẤT CẢ <span class="tab-counter">4</span></button>
-              <button class="feature-tab-btn active" onclick="filterOrderMainTab(this, 'cho-lay-hang')">CHỜ LẤY HÀNG <span class="tab-counter" style="background:#dbeafe; color:#1e40af;">2</span></button>
-              <button class="feature-tab-btn" onclick="filterOrderMainTab(this, 'dang-giao')">ĐANG GIAO <span class="tab-counter">0</span></button>
-              <button class="feature-tab-btn" onclick="filterOrderMainTab(this, 'da-giao')">ĐÃ GIAO <span class="tab-counter">2</span></button>
-              <button class="feature-tab-btn" onclick="filterOrderMainTab(this, 'hoan-thanh')">HOÀN THÀNH <span class="tab-counter">0</span></button>
-              <button class="feature-tab-btn" onclick="filterOrderMainTab(this, 'da-huy')">ĐÃ HUỶ <span class="tab-counter">0</span></button>
-              <button class="feature-tab-btn" onclick="switchMainView('view-order-return', 'Quản Lý Trả Hàng');" style="color:#ef4444;">QUẢN LÝ TRẢ HÀNG <span class="tab-counter" style="background:#fee2e2; color:#ef4444;">[ 0 2 ]</span></button>
+              <button class="feature-tab-btn" onclick="filterOrderMainTab(this, 'all')">TẤT CẢ <span class="tab-counter" id="order-tab-cnt-all">0</span></button>
+              <button class="feature-tab-btn active" onclick="filterOrderMainTab(this, 'cho-lay-hang')">CHỜ LẤY HÀNG <span class="tab-counter" id="order-tab-cnt-ready" style="background:#dbeafe; color:#1e40af;">0</span></button>
+              <button class="feature-tab-btn" onclick="filterOrderMainTab(this, 'dang-giao')">ĐANG GIAO <span class="tab-counter" id="order-tab-cnt-shipping">0</span></button>
+              <button class="feature-tab-btn" onclick="filterOrderMainTab(this, 'da-giao')">ĐÃ GIAO <span class="tab-counter" id="order-tab-cnt-delivered">0</span></button>
+              <button class="feature-tab-btn" onclick="filterOrderMainTab(this, 'hoan-thanh')">HOÀN THÀNH <span class="tab-counter" id="order-tab-cnt-completed">0</span></button>
+              <button class="feature-tab-btn" onclick="filterOrderMainTab(this, 'da-huy')">ĐÃ HUỶ <span class="tab-counter" id="order-tab-cnt-cancelled">0</span></button>
+              <button class="feature-tab-btn" onclick="switchMainView('view-order-return', 'Quản Lý Trả Hàng');" style="color:#ef4444;">QUẢN LÝ TRẢ HÀNG <span class="tab-counter" id="order-tab-cnt-return" style="background:#fee2e2; color:#ef4444;">[ 0 2 ]</span></button>
             </div>
 
             <!-- CẤP 2: SUB-TABS QUY TRÌNH VẬN HÀNH KHO -->
             <div class="feature-tabs" id="order-sub-tabs-bar" style="background:#f1f5f9; padding:4px 6px; border-radius:8px; gap:4px; margin-bottom:14px;">
-              <button class="feature-tab-btn" style="font-size:12px; padding:5px 12px;" onclick="filterOrderSubTab(this, 'cho-thanh-toan')">Chờ Thanh Toán (0)</button>
-              <button class="feature-tab-btn active" style="font-size:12px; padding:5px 12px;" onclick="filterOrderSubTab(this, 'chua-xu-ly')">Chưa Xử Lý (1)</button>
-              <button class="feature-tab-btn" style="font-size:12px; padding:5px 12px;" onclick="filterOrderSubTab(this, 'da-xu-ly')">Đã Xử Lý (1)</button>
-              <button class="feature-tab-btn" style="font-size:12px; padding:5px 12px;" onclick="filterOrderSubTab(this, 'da-dong-goi')">Đã Đóng Gói (0)</button>
+              <button class="feature-tab-btn" style="font-size:12px; padding:5px 12px;" onclick="filterOrderSubTab(this, 'cho-thanh-toan')" id="btn-sub-unpaid">Chờ Thanh Toán (<span id="sub-cnt-unpaid">0</span>)</button>
+              <button class="feature-tab-btn active" style="font-size:12px; padding:5px 12px;" onclick="filterOrderSubTab(this, 'chua-xu-ly')" id="btn-sub-pending">Chưa Xử Lý (<span id="sub-cnt-pending">0</span>)</button>
+              <button class="feature-tab-btn" style="font-size:12px; padding:5px 12px;" onclick="filterOrderSubTab(this, 'da-xu-ly')" id="btn-sub-processed">Đã Xử Lý (<span id="sub-cnt-processed">0</span>)</button>
+              <button class="feature-tab-btn" style="font-size:12px; padding:5px 12px;" onclick="filterOrderSubTab(this, 'da-dong-goi')" id="btn-sub-packed">Đã Đóng Gói (<span id="sub-cnt-packed">0</span>)</button>
             </div>
 
             <!-- OMIHUB FULFILLMENT ACTION TOOLBAR -->
@@ -1979,11 +1979,18 @@
                 </thead>
                 <tbody id="orders-table-tbody">
                   <tr id="empty-orders-row">
-                    <td colspan="7" style="text-align:center; padding:48px 20px; color:#64748b;">
+                    <td colspan="8" style="text-align:center; padding:48px 20px; color:#64748b;">
                       <div style="font-size:36px; margin-bottom:10px;">📋</div>
                       <div style="font-weight:700; font-size:14px; color:#0f172a;">Chưa có đơn hàng nào phát sinh</div>
                       <div style="font-size:12px; margin-top:4px; margin-bottom:14px;">Đơn hàng mới từ Shopee, TikTok Shop và Lazada sẽ tự động đồng bộ về đây theo thời gian thực.</div>
                       <button class="btn btn-secondary" onclick="hydrateFromLiveApi()">🔄 Kiểm tra & Đồng bộ đơn mới</button>
+                    </td>
+                  </tr>
+                  <tr id="filter-empty-orders-row" style="display:none;">
+                    <td colspan="8" style="text-align:center; padding:40px 20px; color:#64748b;">
+                      <div style="font-size:28px; margin-bottom:8px;">🔍</div>
+                      <div style="font-weight:600; font-size:13.5px; color:#0f172a;">Không có đơn hàng nào trong trạng thái này</div>
+                      <div style="font-size:12px; margin-top:4px;">Hãy chọn tab trạng thái khác hoặc bấm "TẤT CẢ" để xem toàn bộ danh sách.</div>
                     </td>
                   </tr>
                 </tbody>
@@ -3835,6 +3842,14 @@
       const hash = (window.location.hash || '').toLowerCase();
       if (hash === '#shops' || hash === '#view-shop-list' || hash === '#gian-hang') {
         switchMainView('view-shop-list', 'Quản Lý Shop');
+      } else if (hash === '#order-list' || hash === '#orders' || hash === '#view-order-list' || hash === '#don-hang') {
+        switchMainView('view-order-list', 'Quản Lý Đơn Bán TMĐT');
+      } else if (hash === '#product-list' || hash === '#products' || hash === '#view-product-list' || hash === '#san-pham') {
+        switchMainView('view-product-list', 'Sản Phẩm Kho');
+      } else if (hash === '#pos' || hash === '#view-pos-retail') {
+        switchMainView('view-pos-retail', 'Đơn Hàng POS');
+      } else if (hash === '#chat' || hash === '#view-multi-chat') {
+        switchMainView('view-multi-chat', 'Chat Đa Kênh');
       } else if (hash.startsWith('#view-')) {
         const viewId = hash.slice(1);
         const target = document.getElementById(viewId);
@@ -3972,10 +3987,14 @@
     }
 
     function filterOrderSearch(query) {
+      if (typeof applyOrderFilters === 'function') {
+        applyOrderFilters();
+        return;
+      }
       const q = query.toLowerCase().trim();
       const rows = document.querySelectorAll('#orders-table-tbody tr');
       rows.forEach(r => {
-        const text = r.getAttribute('data-search').toLowerCase();
+        const text = (r.getAttribute('data-search') || '').toLowerCase();
         r.style.display = text.includes(q) ? 'table-row' : 'none';
       });
     }
@@ -4551,6 +4570,9 @@
           : (res.json?.data?.orders?.length || res.json?.data?.count || 0);
         if (count > 0) {
           showToast(`✅ ${name}: Đồng bộ thành công, cập nhật ${count} đơn hàng từ sàn!`);
+          if (typeof hydrateFromLiveApi === 'function') {
+            hydrateFromLiveApi();
+          }
         } else {
           showToast(`ℹ️ ${name}: Đồng bộ hoàn tất, không có đơn hàng mới từ sàn.`);
         }
@@ -5238,45 +5260,338 @@
     }
 
   
-    // ORDER FULFILLMENT INTERACTIVE HANDLERS
+    // ORDER FULFILLMENT INTERACTIVE HANDLERS & TABLE RENDERING
+    let currentOrderMainStatus = 'cho-lay-hang';
+    let currentOrderSubStatus = 'chua-xu-ly';
+
     function filterOrderMainTab(btn, mainStatus) {
+      currentOrderMainStatus = mainStatus;
       btn.parentElement.querySelectorAll('.feature-tab-btn').forEach(b => b.classList.remove('active'));
       btn.classList.add('active');
 
       const subBar = document.getElementById('order-sub-tabs-bar');
       if (mainStatus === 'cho-lay-hang') {
-        subBar.style.display = 'flex';
+        if (subBar) subBar.style.display = 'flex';
       } else {
-        subBar.style.display = 'none';
+        if (subBar) subBar.style.display = 'none';
       }
 
-      const rows = document.querySelectorAll('#orders-table-tbody tr');
-      rows.forEach(r => {
-        const ms = r.getAttribute('data-mainstatus');
-        if (mainStatus === 'all' || ms === mainStatus) {
-          r.style.display = 'table-row';
-        } else {
-          r.style.display = 'none';
-        }
-      });
+      applyOrderFilters();
       showToast('Lọc đơn hàng: ' + btn.innerText.trim());
     }
 
     function filterOrderSubTab(btn, subStatus) {
+      currentOrderSubStatus = subStatus;
       btn.parentElement.querySelectorAll('.feature-tab-btn').forEach(b => b.classList.remove('active'));
       btn.classList.add('active');
 
+      applyOrderFilters();
+      showToast('Tiến trình kho: ' + btn.innerText.trim());
+    }
+
+    function applyOrderFilters() {
       const rows = document.querySelectorAll('#orders-table-tbody tr');
+      const emptyRow = document.getElementById('empty-orders-row');
+      const filterEmptyRow = document.getElementById('filter-empty-orders-row');
+      const authRow = document.getElementById('orders-auth-error-row');
+      if (authRow) return;
+
+      const hasOrders = (window.__OMIHUB_LIVE_STATE__?.orders || []).length > 0;
+      if (!hasOrders) {
+        if (emptyRow) emptyRow.style.display = 'table-row';
+        if (filterEmptyRow) filterEmptyRow.style.display = 'none';
+        return;
+      }
+      if (emptyRow) emptyRow.style.display = 'none';
+
+      const searchInput = document.getElementById('order-search-input');
+      const q = (searchInput?.value || '').toLowerCase().trim();
+
+      let visibleCount = 0;
       rows.forEach(r => {
+        if (r.id === 'empty-orders-row' || r.id === 'filter-empty-orders-row' || r.id === 'orders-auth-error-row') return;
         const ms = r.getAttribute('data-mainstatus');
         const ss = r.getAttribute('data-substatus');
-        if (ms === 'cho-lay-hang' && (subStatus === 'all' || ss === subStatus)) {
+        const searchTxt = (r.getAttribute('data-search') || '').toLowerCase();
+
+        let match = false;
+        if (currentOrderMainStatus === 'all') {
+          match = true;
+        } else if (currentOrderMainStatus === 'cho-lay-hang') {
+          match = (ms === 'cho-lay-hang') && (currentOrderSubStatus === 'all' || ss === currentOrderSubStatus);
+        } else {
+          match = (ms === currentOrderMainStatus);
+        }
+
+        if (match && q) {
+          match = searchTxt.includes(q);
+        }
+
+        if (match) {
           r.style.display = 'table-row';
+          visibleCount++;
         } else {
           r.style.display = 'none';
         }
       });
-      showToast('Tiến trình kho: ' + btn.innerText.trim());
+
+      if (filterEmptyRow) {
+        filterEmptyRow.style.display = visibleCount === 0 ? 'table-row' : 'none';
+      }
+    }
+
+    function renderOrdersTable(orders) {
+      const tbody = document.getElementById('orders-table-tbody');
+      if (!tbody) return;
+
+      const existingRows = tbody.querySelectorAll('tr:not(#empty-orders-row):not(#filter-empty-orders-row):not(#orders-auth-error-row)');
+      existingRows.forEach(r => r.remove());
+
+      const emptyRow = document.getElementById('empty-orders-row');
+      const filterEmptyRow = document.getElementById('filter-empty-orders-row');
+      const authRow = document.getElementById('orders-auth-error-row');
+      if (authRow) authRow.remove();
+
+      if (!orders || orders.length === 0) {
+        if (emptyRow) emptyRow.style.display = 'table-row';
+        if (filterEmptyRow) filterEmptyRow.style.display = 'none';
+        return;
+      }
+      if (emptyRow) emptyRow.style.display = 'none';
+
+      const shopMap = new Map();
+      (window.__OMIHUB_LIVE_STATE__.shops || []).forEach(s => {
+        shopMap.set(String(s.shop_id), s.shop_name || s.name || s.shop_id);
+      });
+
+      orders.forEach((order) => {
+        const tr = document.createElement('tr');
+        const st = String(order.status || '').toUpperCase();
+        const wh = String(order.warehouse_status || '').toUpperCase();
+        const hasTracking = Boolean(order.tracking_number && String(order.tracking_number).trim());
+
+        let mainStatus = 'cho-lay-hang';
+        let subStatus = 'chua-xu-ly';
+        let statusBadge = '<span class="status-badge" style="font-size:10px; padding:2px 8px; border-radius:4px; background:#eff6ff; color:#1d4ed8; font-weight:600;">Chờ xác nhận</span>';
+
+        if (st === 'UNPAID') {
+          mainStatus = 'cho-lay-hang';
+          subStatus = 'cho-thanh-toan';
+          statusBadge = '<span class="status-badge" style="font-size:10px; padding:2px 8px; border-radius:4px; background:#fef3c7; color:#92400e; font-weight:600;">Chờ thanh toán</span>';
+        } else if (st === 'READY_TO_SHIP') {
+          mainStatus = 'cho-lay-hang';
+          if (wh === 'CHO_IN_DON' || (hasTracking && wh !== 'CHO_DONG_GOI')) {
+            subStatus = 'da-xu-ly';
+            statusBadge = '<span class="status-badge" style="font-size:10px; padding:2px 8px; border-radius:4px; background:#dbeafe; color:#1e40af; font-weight:600;">Đã xử lý (Có MVĐ)</span>';
+          } else if (wh === 'CHO_DONG_GOI' || wh === 'CHO_GIAO_HANG') {
+            subStatus = 'da-dong-goi';
+            statusBadge = '<span class="status-badge" style="font-size:10px; padding:2px 8px; border-radius:4px; background:#f3e8ff; color:#7e22ce; font-weight:600;">Đã đóng gói</span>';
+          } else {
+            subStatus = 'chua-xu-ly';
+            statusBadge = '<span class="status-badge" style="font-size:10px; padding:2px 8px; border-radius:4px; background:#fef9c3; color:#854d0e; font-weight:600;">Chưa xử lý</span>';
+          }
+        } else if (st === 'PROCESSED') {
+          mainStatus = 'cho-lay-hang';
+          subStatus = 'da-xu-ly';
+          statusBadge = '<span class="status-badge" style="font-size:10px; padding:2px 8px; border-radius:4px; background:#dbeafe; color:#1e40af; font-weight:600;">Đã xử lý</span>';
+        } else if (st === 'SHIPPED' || st === 'TO_CONFIRM_RECEIVE') {
+          mainStatus = 'dang-giao';
+          subStatus = 'dang-giao';
+          statusBadge = '<span class="status-badge" style="font-size:10px; padding:2px 8px; border-radius:4px; background:#e0f2fe; color:#0369a1; font-weight:600;">Đang giao hàng</span>';
+        } else if (st === 'DELIVERED') {
+          mainStatus = 'da-giao';
+          subStatus = 'da-giao';
+          statusBadge = '<span class="status-badge" style="font-size:10px; padding:2px 8px; border-radius:4px; background:#ecfdf5; color:#065f46; font-weight:600;">Đã giao hàng</span>';
+        } else if (st === 'COMPLETED') {
+          mainStatus = 'hoan-thanh';
+          subStatus = 'hoan-thanh';
+          statusBadge = '<span class="status-badge" style="font-size:10px; padding:2px 8px; border-radius:4px; background:#f0fdf4; color:#15803d; font-weight:600;">Hoàn thành</span>';
+        } else if (st === 'CANCELLED' || st === 'IN_CANCEL') {
+          mainStatus = 'da-huy';
+          subStatus = 'da-huy';
+          statusBadge = '<span class="status-badge" style="font-size:10px; padding:2px 8px; border-radius:4px; background:#fee2e2; color:#b91c1c; font-weight:600;">Đã huỷ</span>';
+        }
+
+        tr.setAttribute('data-mainstatus', mainStatus);
+        tr.setAttribute('data-substatus', subStatus);
+        tr.setAttribute('data-ordersn', order.order_sn || '');
+
+        const items = Array.isArray(order.items) ? order.items : [];
+        const firstItem = items[0] || {};
+        const itemName = firstItem.item_name || ('Đơn hàng #' + order.order_sn);
+        const itemSku = firstItem.sku || 'N/A';
+        const itemQty = firstItem.quantity || 1;
+        const extraCount = items.length > 1 ? `<span style="font-size:10.5px; background:#f1f5f9; color:#475569; padding:1px 6px; border-radius:4px; font-weight:600;">+${items.length - 1} món</span>` : '';
+
+        const imgHtml = firstItem.image_url
+          ? `<img src="${escapeHtml(firstItem.image_url)}" alt="thumb" style="width:40px; height:40px; border-radius:6px; object-fit:cover; border:1px solid #e2e8f0; flex-shrink:0;" onerror="this.onerror=null;this.parentElement.innerHTML='<div style=\\'width:40px;height:40px;border-radius:6px;background:#f1f5f9;display:flex;align-items:center;justify-content:center;font-size:18px;border:1px solid #e2e8f0;flex-shrink:0;\\'>📦</div>'" />`
+          : `<div style="width:40px; height:40px; border-radius:6px; background:#f1f5f9; display:flex; align-items:center; justify-content:center; font-size:18px; border:1px solid #e2e8f0; flex-shrink:0;">📦</div>`;
+
+        const buyerName = order.buyer_name || 'Khách sàn TMĐT';
+        const searchTxt = `${order.order_sn} ${order.tracking_number || ''} ${buyerName} ${itemName} ${itemSku} ${order.channel || ''}`.toLowerCase();
+        tr.setAttribute('data-search', searchTxt);
+
+        const ch = String(order.channel || 'shopee').toLowerCase();
+        let chBadge = '';
+        if (ch === 'shopee') {
+          chBadge = `<span style="display:inline-flex; align-items:center; gap:4px; font-size:11px; font-weight:700; color:#ea580c; background:#fff7ed; padding:2px 6px; border-radius:4px;"><span class="dot-shopee" style="display:inline-block; width:6px; height:6px; border-radius:50%; background:#ea580c;"></span>Shopee</span>`;
+        } else if (ch === 'lazada') {
+          chBadge = `<span style="display:inline-flex; align-items:center; gap:4px; font-size:11px; font-weight:700; color:#2563eb; background:#eff6ff; padding:2px 6px; border-radius:4px;"><span style="display:inline-block; width:6px; height:6px; border-radius:50%; background:#2563eb;"></span>Lazada</span>`;
+        } else {
+          chBadge = `<span style="display:inline-flex; align-items:center; gap:4px; font-size:11px; font-weight:700; color:#0f172a; background:#f1f5f9; padding:2px 6px; border-radius:4px;"><span style="display:inline-block; width:6px; height:6px; border-radius:50%; background:#0f172a;"></span>TikTok</span>`;
+        }
+
+        const shopName = shopMap.get(String(order.shop_id)) || ('Shop ' + order.shop_id);
+
+        const d = new Date(order.created_at || Date.now());
+        const dateStr = !isNaN(d.getTime())
+          ? (d.toLocaleDateString('vi-VN') + ' ' + d.toLocaleTimeString('vi-VN', { hour: '2-digit', minute: '2-digit' }))
+          : 'N/A';
+
+        let actionBtn = '';
+        if (subStatus === 'chua-xu-ly') {
+          actionBtn = `<button class="btn btn-primary" style="padding:4px 10px; font-size:11.5px; font-weight:600;" onclick="singlePrepareOrder('${escapeHtml(order.order_sn)}', this)">📦 Chuẩn bị</button>`;
+        } else if (subStatus === 'da-xu-ly') {
+          actionBtn = `<button class="btn btn-outline" style="padding:4px 8px; font-size:11.5px; font-weight:600;" onclick="showToast('🖨️ In phiếu gửi A6 đơn #${escapeHtml(order.order_sn)}')">🖨️ In phiếu</button>`;
+        } else {
+          actionBtn = `<button class="btn btn-secondary" style="padding:4px 8px; font-size:11.5px;" onclick="showToast('ℹ️ Trạng thái: ${escapeHtml(order.status || 'N/A')}')">Chi tiết</button>`;
+        }
+
+        tr.innerHTML = `
+          <td style="width:36px; text-align:center;">
+            <input type="checkbox" class="order-cb" data-ordersn="${escapeHtml(order.order_sn)}" onchange="updateSelectedOrders()" />
+          </td>
+          <td>
+            <div style="display:flex; align-items:center; gap:10px;">
+              ${imgHtml}
+              <div style="min-width:0;">
+                <div style="font-weight:600; font-size:12.5px; color:#0f172a; line-height:1.35; max-width:260px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap;" title="${escapeHtml(itemName)}">${escapeHtml(itemName)}</div>
+                <div style="display:flex; align-items:center; gap:6px; margin-top:3px; flex-wrap:wrap;">
+                  <span style="font-size:10.5px; font-weight:700; color:#2563eb; background:#eff6ff; padding:1px 6px; border-radius:4px;">SKU: ${escapeHtml(itemSku)}</span>
+                  <span style="font-size:11px; color:#64748b; font-weight:600;">x${itemQty}</span>
+                  ${extraCount}
+                </div>
+              </div>
+            </div>
+          </td>
+          <td>
+            <div style="font-weight:700; font-size:12.5px; color:#0f172a; font-family:monospace;">${escapeHtml(order.order_sn)}</div>
+            <div style="font-size:11px; color:#64748b; margin-top:2px;">👤 ${escapeHtml(buyerName)}</div>
+          </td>
+          <td>
+            <div style="font-weight:700; font-size:13px; color:#0f172a;">${(order.total_amount || 0).toLocaleString('vi-VN')} ₫</div>
+            <div style="font-size:10.5px; color:#10b981; font-weight:600; margin-top:2px;">Đã thanh toán</div>
+          </td>
+          <td>
+            <div style="font-weight:700; font-size:12px; color:#0f172a; font-family:monospace;">${order.tracking_number ? escapeHtml(order.tracking_number) : '<span style="color:#94a3b8; font-style:italic; font-size:11px;">Chưa tạo mã</span>'}</div>
+            <div style="font-size:11px; color:#64748b; margin-top:2px;">🚚 ${escapeHtml(order.shipping_carrier || 'Chờ phân bổ')}</div>
+            <div style="margin-top:4px;">${statusBadge}</div>
+          </td>
+          <td>
+            <div style="font-size:11.5px; color:#0f172a; font-weight:500;">${dateStr}</div>
+            <div style="font-size:10.5px; color:#64748b; margin-top:2px;">⏱️ SLA Chuẩn</div>
+          </td>
+          <td>
+            <div style="display:flex; align-items:center; gap:6px;">
+              ${chBadge}
+              <div style="font-size:11.5px; font-weight:600; color:#0f172a; max-width:140px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap;" title="${escapeHtml(shopName)}">${escapeHtml(shopName)}</div>
+            </div>
+          </td>
+          <td style="text-align:right;">
+            <div style="display:flex; gap:4px; justify-content:flex-end; align-items:center;">
+              ${actionBtn}
+            </div>
+          </td>
+        `;
+
+        tbody.appendChild(tr);
+      });
+
+      applyOrderFilters();
+    }
+
+    function updateOrderTabCounters(orders) {
+      if (!Array.isArray(orders)) return;
+
+      let allCount = orders.length;
+      let readyCount = 0;
+      let shippingCount = 0;
+      let deliveredCount = 0;
+      let completedCount = 0;
+      let cancelledCount = 0;
+
+      let unpaidCount = 0;
+      let pendingCount = 0;
+      let processedCount = 0;
+      let packedCount = 0;
+
+      orders.forEach(order => {
+        const st = String(order.status || '').toUpperCase();
+        const wh = String(order.warehouse_status || '').toUpperCase();
+        const hasTracking = Boolean(order.tracking_number && String(order.tracking_number).trim());
+
+        if (st === 'UNPAID') {
+          readyCount++;
+          unpaidCount++;
+        } else if (st === 'READY_TO_SHIP') {
+          readyCount++;
+          if (wh === 'CHO_IN_DON' || (hasTracking && wh !== 'CHO_DONG_GOI')) {
+            processedCount++;
+          } else if (wh === 'CHO_DONG_GOI' || wh === 'CHO_GIAO_HANG') {
+            packedCount++;
+          } else {
+            pendingCount++;
+          }
+        } else if (st === 'PROCESSED') {
+          readyCount++;
+          processedCount++;
+        } else if (st === 'SHIPPED' || st === 'TO_CONFIRM_RECEIVE') {
+          shippingCount++;
+        } else if (st === 'DELIVERED') {
+          deliveredCount++;
+        } else if (st === 'COMPLETED') {
+          completedCount++;
+        } else if (st === 'CANCELLED' || st === 'IN_CANCEL') {
+          cancelledCount++;
+        }
+      });
+
+      const setEl = (id, val) => {
+        const el = document.getElementById(id);
+        if (el) el.innerText = val;
+      };
+
+      setEl('order-tab-cnt-all', allCount);
+      setEl('order-tab-cnt-ready', readyCount);
+      setEl('order-tab-cnt-shipping', shippingCount);
+      setEl('order-tab-cnt-delivered', deliveredCount);
+      setEl('order-tab-cnt-completed', completedCount);
+      setEl('order-tab-cnt-cancelled', cancelledCount);
+
+      setEl('sub-cnt-unpaid', unpaidCount);
+      setEl('sub-cnt-pending', pendingCount);
+      setEl('sub-cnt-processed', processedCount);
+      setEl('sub-cnt-packed', packedCount);
+
+      const selCountEl = document.getElementById('selected-orders-count');
+      if (selCountEl && selCountEl.parentElement) {
+        selCountEl.parentElement.innerHTML = `Đã chọn: <strong id="selected-orders-count" style="color:var(--primary);">0</strong> / ${allCount} đơn`;
+      }
+    }
+
+    function renderOrdersAuthNotice() {
+      const tbody = document.getElementById('orders-table-tbody');
+      if (!tbody) return;
+      tbody.innerHTML = `
+        <tr id="orders-auth-error-row">
+          <td colspan="8" style="text-align:center; padding:36px 20px; background:rgba(239, 68, 68, 0.05); border:1px dashed #ef4444; border-radius:8px;">
+            <div style="font-size:32px; margin-bottom:8px;">🔒</div>
+            <div style="font-weight:700; font-size:15px; color:#ef4444; margin-bottom:6px;">Chưa xác thực phiên nhân viên OmiHub</div>
+            <div style="font-size:13px; color:#64748b; max-width:540px; margin:0 auto 16px; line-height:1.5;">Vui lòng đăng nhập tài khoản Quản trị / Nhân viên để quản lý đơn bán sàn TMĐT.</div>
+            <button class="btn btn-primary" onclick="openOmihubStaffLoginModal()" style="font-weight:700; padding:8px 20px;">🔑 Đăng Nhập Nhân Viên OmiHub</button>
+          </td>
+        </tr>
+      `;
     }
 
     function toggleFilterInstant(checked) {
@@ -5303,49 +5618,79 @@
       }
     }
 
-    function singlePrepareOrder(orderId, btn) {
-      btn.innerHTML = '⏳ Đang gọi sàn...';
-      btn.disabled = true;
-      setTimeout(() => {
-        const tr = btn.closest('tr');
-        tr.setAttribute('data-substatus', 'da-xu-ly');
-        // Update column 5
-        const trackingTd = tr.querySelectorAll('td')[4];
-        trackingTd.innerHTML = `
-          <div style="font-weight:700; color:#0f172a;">SPXNVN${Math.floor(100000000 + Math.random()*900000000)}</div>
-          <div style="font-size:10.5px; color:#64748b;">Shopee Xpress</div>
-          <div style="display:flex; gap:4px; margin-top:4px;">
-            <span class="status-badge" style="font-size:10px; padding:2px 6px; background:#f1f5f9; color:#64748b;">Chưa In</span>
-            <span class="status-badge" style="font-size:10px; padding:2px 6px; background:#f1f5f9; color:#64748b;">Chưa Nhặt</span>
-            <span class="status-badge" style="font-size:10px; padding:2px 6px; background:#f1f5f9; color:#64748b;">Chưa Đóng Gói</span>
-          </div>
-        `;
-        btn.parentElement.innerHTML = `
-          <button class="btn btn-outline" style="padding:4px 8px; font-size:11.5px;" onclick="showToast('🖨️ Đang in phiếu A6...')">🖨️ In phiếu</button>
-          <button class="btn btn-primary" style="padding:4px 8px; font-size:11.5px; margin-left:4px;" onclick="switchMainView('view-scan-packing', 'Quét Đóng Gói')">📷 Đóng gói</button>
-        `;
-        showToast('✅ Đã chuẩn bị hàng thành công! Sàn Shopee đã cấp mã vận đơn mới.');
-      }, 1000);
+    async function singlePrepareOrder(orderId, btn) {
+      if (btn) {
+        btn.innerHTML = '⏳ Đang gọi sàn...';
+        btn.disabled = true;
+      }
+      try {
+        const fetchFn = window.apiRequest || apiRequest;
+        const res = await fetchFn('POST', '/api/v1/orders/arrange-shipment', {
+          body: { orders: [{ orderSn: orderId }] }
+        });
+        const tr = btn ? btn.closest('tr') : document.querySelector(`tr[data-ordersn="${orderId}"]`);
+        if (res.ok && res.json?.data?.succeeded?.length > 0) {
+          const succ = res.json.data.succeeded[0];
+          if (tr) {
+            tr.setAttribute('data-substatus', 'da-xu-ly');
+            const trackingTd = tr.querySelectorAll('td')[4];
+            if (trackingTd) {
+              trackingTd.innerHTML = `
+                <div style="font-weight:700; font-size:12px; color:#0f172a; font-family:monospace;">${escapeHtml(succ.trackingNumber || 'MVD_OK')}</div>
+                <div style="font-size:11px; color:#64748b; margin-top:2px;">🚚 ${escapeHtml(succ.carrier || 'ĐVVC')}</div>
+                <div style="margin-top:4px;"><span class="status-badge" style="font-size:10px; padding:2px 8px; border-radius:4px; background:#dbeafe; color:#1e40af; font-weight:600;">Đã xử lý (Có MVĐ)</span></div>
+              `;
+            }
+            const actionTd = tr.querySelectorAll('td')[7];
+            if (actionTd) {
+              actionTd.innerHTML = `
+                <div style="display:flex; gap:4px; justify-content:flex-end; align-items:center;">
+                  <button class="btn btn-outline" style="padding:4px 8px; font-size:11.5px; font-weight:600;" onclick="showToast('🖨️ In phiếu gửi A6 đơn #${escapeHtml(orderId)}')">🖨️ In phiếu</button>
+                  <button class="btn btn-secondary" style="padding:4px 8px; font-size:11.5px;" onclick="showToast('ℹ️ Đơn đã cấp mã vận đơn')">Chi tiết</button>
+                </div>
+              `;
+            }
+          }
+          showToast(`✅ Đã chuẩn bị hàng thành công! Mã vận đơn: ${succ.trackingNumber || ''}`);
+        } else {
+          const errMsg = res.json?.data?.failed?.[0]?.reason || (typeof res.json?.error === 'object' ? (res.json?.error?.message || res.json?.error?.code) : res.json?.error) || 'Sàn từ chối cấp mã vận đơn.';
+          showToast(`⚠️ Không thể chuẩn bị hàng: ${errMsg}`);
+          if (btn) {
+            btn.innerHTML = '📦 Chuẩn bị';
+            btn.disabled = false;
+          }
+        }
+      } catch (err) {
+        showToast('❌ Lỗi kết nối khi chuẩn bị hàng: ' + err.message);
+        if (btn) {
+          btn.innerHTML = '📦 Chuẩn bị';
+          btn.disabled = false;
+        }
+      }
+      applyOrderFilters();
     }
 
     function confirmBatchPrepareOrders() {
       closeModal('modal-prepare-orders');
-      showToast('🚀 Đang gọi API Shopee & TikTok để sinh mã vận đơn cho các đơn chờ...');
-      setTimeout(() => {
-        const row = document.querySelector('tr[data-substatus="chua-xu-ly"]');
-        if (row) {
-          const btn = row.querySelector('button.btn-primary');
-          if (btn) singlePrepareOrder('261118SKU881', btn);
-        }
-        showToast('✅ Đã hoàn tất chuẩn bị hàng loạt! Tất cả đơn đã có mã vận đơn.');
-      }, 1200);
+      showToast('🚀 Đang gọi API sàn để sinh mã vận đơn cho các đơn hàng...');
+      const row = document.querySelector('tr[data-substatus="chua-xu-ly"]');
+      if (row) {
+        const orderId = row.getAttribute('data-ordersn');
+        const btn = row.querySelector('button.btn-primary');
+        if (orderId && btn) singlePrepareOrder(orderId, btn);
+      }
     }
 
     function printBatchOrders() {
-      showToast('🖨️ Đang gửi lệnh in hàng loạt 2 phiếu tem A6 ra máy in Xprinter XP-420B...');
+      const selected = document.querySelectorAll('.order-cb:checked');
+      if (selected.length === 0) {
+        showToast('⚠️ Vui lòng tick chọn ít nhất một đơn hàng để in phiếu!');
+        return;
+      }
+      showToast(`🖨️ Đang gửi lệnh in hàng loạt ${selected.length} phiếu tem A6 ra máy in...`);
       setTimeout(() => {
-        showToast('✅ Đã in hoàn tất 2 phiếu gửi! Cờ trạng thái đã chuyển [Đã In].');
-      }, 1200);
+        showToast(`✅ Đã in hoàn tất ${selected.length} phiếu gửi!`);
+      }, 1000);
     }
 
     // =========================================================================
@@ -5480,7 +5825,7 @@
           const [statsRes, shopsRes, ordersRes, botsRes] = await Promise.all([
             apiRequest('GET', '/api/v1/dashboard/stats'),
             apiRequest('GET', '/api/v1/shops'),
-            apiRequest('GET', '/api/v1/orders', { query: { page: 1, limit: 20 } }),
+            apiRequest('GET', '/api/v1/orders', { query: { page: 1, limit: 100 } }),
             apiRequest('GET', '/api/v1/ai/bots'),
           ]);
 
@@ -5613,8 +5958,18 @@
             }
           }
 
-          if (ordersRes.ok && Array.isArray(ordersRes.json.data)) {
+          if (ordersRes.ok && Array.isArray(ordersRes.json?.data)) {
             window.__OMIHUB_LIVE_STATE__.orders = ordersRes.json.data;
+            if (typeof renderOrdersTable === 'function') {
+              renderOrdersTable(ordersRes.json.data);
+            }
+            if (typeof updateOrderTabCounters === 'function') {
+              updateOrderTabCounters(ordersRes.json.data);
+            }
+          } else if (ordersRes.status === 401) {
+            if (typeof renderOrdersAuthNotice === 'function') {
+              renderOrdersAuthNotice();
+            }
           }
 
           if (botsRes.ok && Array.isArray(botsRes.json.data)) {

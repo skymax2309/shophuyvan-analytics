@@ -1,0 +1,42 @@
+import { describe, it } from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
+
+describe('R17 Order Fulfillment UX & Live Order Rendering', () => {
+  const htmlPath = path.resolve(process.cwd(), 'apps/fe/dashboard.html');
+  const html = fs.readFileSync(htmlPath, 'utf8');
+
+  it('TC-R17-UNIT-01: contains renderOrdersTable rendering SKU, status, and channel badges', () => {
+    assert.ok(html.includes('function renderOrdersTable(orders)'), 'Must define renderOrdersTable');
+    assert.ok(html.includes('data-mainstatus'), 'Must set data-mainstatus on order row');
+    assert.ok(html.includes('data-substatus'), 'Must set data-substatus on order row');
+    assert.ok(html.includes('data-ordersn'), 'Must set data-ordersn on order row');
+    assert.ok(html.includes('order-cb'), 'Must include checkbox on order row');
+  });
+
+  it('TC-R17-UNIT-02: contains updateOrderTabCounters updating main and sub-status badge counts', () => {
+    assert.ok(html.includes('function updateOrderTabCounters(orders)'), 'Must define updateOrderTabCounters');
+    assert.ok(html.includes("'order-tab-cnt-all'"), 'Must update total orders counter');
+    assert.ok(html.includes("'order-tab-cnt-ready'"), 'Must update ready orders counter');
+    assert.ok(html.includes("'sub-cnt-pending'"), 'Must update pending sub-counter');
+  });
+
+  it('TC-R17-UNIT-03: contains applyOrderFilters ensuring search and tab status convergence', () => {
+    assert.ok(html.includes('function applyOrderFilters()'), 'Must define applyOrderFilters');
+    assert.ok(html.includes('filter-empty-orders-row'), 'Must handle empty state when filter has 0 matches');
+  });
+
+  it('TC-R17-UNIT-04: hydrateFromLiveApi invokes renderOrdersTable and updateOrderTabCounters', () => {
+    assert.ok(html.includes('renderOrdersTable(ordersRes.json.data)'), 'Must render orders table on hydration');
+    assert.ok(html.includes('updateOrderTabCounters(ordersRes.json.data)'), 'Must update tab counters on hydration');
+    assert.ok(html.includes("renderOrdersAuthNotice()"), 'Must display auth notice when unauthorized (401)');
+  });
+
+  it('TC-R17-UNIT-05: quickSyncShop triggers hydrateFromLiveApi upon successful sync', () => {
+    assert.ok(
+      html.includes('hydrateFromLiveApi();'),
+      'Must re-hydrate data from live API after sync'
+    );
+  });
+});

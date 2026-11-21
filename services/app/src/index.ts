@@ -1630,7 +1630,7 @@ app.get('/api/v1/orders', async (c) => {
     enforceStaffRbac(c, { shopId });
     const warehouseStatus = c.req.query('warehouse_status') as any;
     const page = c.req.query('page') ? parseInt(c.req.query('page')!, 10) : 1;
-    const limit = c.req.query('limit') ? parseInt(c.req.query('limit')!, 10) : 20;
+    const limit = Math.min(200, Math.max(1, c.req.query('limit') ? parseInt(c.req.query('limit')!, 10) : 50));
 
     const claims = c.get('staffClaims');
     const isRestrictedStaff =
