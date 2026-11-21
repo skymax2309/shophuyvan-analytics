@@ -5364,12 +5364,14 @@
         shopMap.set(String(s.shop_id), s.shop_name || s.name || s.shop_id);
       });
 
-      orders.forEach((order) => {
+      orders.forEach((order, idx) => {
         if (/^(SHP_|LZD_|TTS_)\d+$/.test(order.order_sn || '')) return;
         const tr = document.createElement('tr');
         const st = String(order.status || '').toUpperCase();
         const wh = String(order.warehouse_status || '').toUpperCase();
-        const hasTracking = Boolean(order.tracking_number && String(order.tracking_number).trim());
+        const carrier = String(order.shipping_carrier || '');
+        const isExpress = /instant|hỏa tốc|trong ngày|now|grab|aha/i.test(carrier);
+        const hasRealTracking = Boolean(order.tracking_number && String(order.tracking_number).trim() && !/^OFG/i.test(order.tracking_number));
 
         let mainStatus = 'cho-lay-hang';
         let subStatus = 'chua-xu-ly';
@@ -5381,7 +5383,7 @@
           statusBadge = '<span class="status-badge" style="font-size:10px; padding:2px 8px; border-radius:4px; background:#fef3c7; color:#92400e; font-weight:600;">Chờ thanh toán</span>';
         } else if (st === 'READY_TO_SHIP') {
           mainStatus = 'cho-lay-hang';
-          if (wh === 'CHO_IN_DON' || (hasTracking && wh !== 'CHO_DONG_GOI')) {
+          if (wh === 'CHO_IN_DON' || wh === 'DA_IN_DON' || (hasRealTracking && wh !== 'CHO_XAC_NHAN' && wh !== 'CHO_DONG_GOI')) {
             subStatus = 'da-xu-ly';
             statusBadge = '<span class="status-badge" style="font-size:10px; padding:2px 8px; border-radius:4px; background:#dbeafe; color:#1e40af; font-weight:600;">Đã xử lý (Có MVĐ)</span>';
           } else if (wh === 'CHO_DONG_GOI' || wh === 'CHO_GIAO_HANG') {
@@ -5416,20 +5418,29 @@
         tr.setAttribute('data-mainstatus', mainStatus);
         tr.setAttribute('data-substatus', subStatus);
         tr.setAttribute('data-ordersn', order.order_sn || '');
+        tr.setAttribute('data-isexpress', isExpress ? 'true' : 'false');
 
         const items = Array.isArray(order.items) ? order.items : [];
         const firstItem = items[0] || {};
         const itemName = firstItem.item_name || ('Đơn hàng #' + order.order_sn);
         const itemSku = firstItem.sku || 'N/A';
         const itemQty = firstItem.quantity || 1;
+        const itemPrice = firstItem.item_price || Math.round((order.total_amount || 0) / (itemQty || 1));
         const extraCount = items.length > 1 ? `<span style="font-size:10.5px; background:#f1f5f9; color:#475569; padding:1px 6px; border-radius:4px; font-weight:600;">+${items.length - 1} món</span>` : '';
 
+        // Extract short variation/title header like ShipXanh ("1 PHÍCH CẮM K259", "10 miếng màu trắng")
+        let itemHeader = firstItem.model_name || '';
+        if (!itemHeader) {
+          const parts = itemName.split(/[-–—,:;]/);
+          itemHeader = (parts[0] || itemName).trim().slice(0, 30);
+        }
+
         const imgHtml = firstItem.image_url
-          ? `<img src="${escapeHtml(firstItem.image_url)}" alt="thumb" style="width:40px; height:40px; border-radius:6px; object-fit:cover; border:1px solid #e2e8f0; flex-shrink:0;" onerror="this.onerror=null;this.parentElement.innerHTML='<div style=\\'width:40px;height:40px;border-radius:6px;background:#f1f5f9;display:flex;align-items:center;justify-content:center;font-size:18px;border:1px solid #e2e8f0;flex-shrink:0;\\'>📦</div>'" />`
-          : `<div style="width:40px; height:40px; border-radius:6px; background:#f1f5f9; display:flex; align-items:center; justify-content:center; font-size:18px; border:1px solid #e2e8f0; flex-shrink:0;">📦</div>`;
+          ? `<img src="${escapeHtml(firstItem.image_url)}" alt="thumb" style="width:52px; height:52px; border-radius:6px; object-fit:cover; border:1px solid #e2e8f0; flex-shrink:0;" onerror="this.onerror=null;this.parentElement.innerHTML='<div style=\\'width:52px;height:52px;border-radius:6px;background:#f1f5f9;display:flex;align-items:center;justify-content:center;font-size:22px;border:1px solid #e2e8f0;flex-shrink:0;\\'>📦</div>'" />`
+          : `<div style="width:52px; height:52px; border-radius:6px; background:#f1f5f9; display:flex; align-items:center; justify-content:center; font-size:22px; border:1px solid #e2e8f0; flex-shrink:0;">📦</div>`;
 
         const buyerName = order.buyer_name || 'Khách sàn TMĐT';
-        const searchTxt = `${order.order_sn} ${order.tracking_number || ''} ${buyerName} ${itemName} ${itemSku} ${order.channel || ''}`.toLowerCase();
+        const searchTxt = `${order.order_sn} ${order.tracking_number || ''} ${buyerName} ${itemName} ${itemSku} ${carrier} ${order.channel || ''}`.toLowerCase();
         tr.setAttribute('data-search', searchTxt);
 
         const ch = String(order.channel || 'shopee').toLowerCase();
@@ -5445,57 +5456,117 @@
         const shopName = shopMap.get(String(order.shop_id)) || ('Shop ' + order.shop_id);
 
         const d = new Date(order.created_at || Date.now());
-        const dateStr = !isNaN(d.getTime())
-          ? (d.toLocaleDateString('vi-VN') + ' ' + d.toLocaleTimeString('vi-VN', { hour: '2-digit', minute: '2-digit' }))
-          : 'N/A';
+        const timeStr = !isNaN(d.getTime()) ? d.toLocaleTimeString('vi-VN', { hour: '2-digit', minute: '2-digit' }) : '';
+        const dateStr = !isNaN(d.getTime()) ? d.toLocaleDateString('vi-VN') : 'N/A';
+        const diffMins = Math.max(1, Math.floor((Date.now() - (order.created_at || Date.now())) / 60000));
+        let relativeTimeStr = `${diffMins} phút trước`;
+        if (diffMins >= 60) {
+          const diffHours = Math.floor(diffMins / 60);
+          if (diffHours < 24) relativeTimeStr = `${diffHours} giờ trước`;
+          else relativeTimeStr = `${Math.floor(diffHours / 24)} ngày trước`;
+        }
 
+        // Financials (ShipXanh estimated fee & net)
+        const feePercent = 24;
+        const totalAmt = order.total_amount || 0;
+        const estFee = Math.round(totalAmt * (feePercent / 100));
+        const estNet = totalAmt - estFee;
+
+        // Logistics column & Action button
+        let logisticsHtml = '';
         let actionBtn = '';
         if (subStatus === 'chua-xu-ly') {
+          logisticsHtml = `
+            <div style="font-size:12px; font-weight:600; color:#1e293b;">🚚 ${escapeHtml(carrier || 'SPX Express')}</div>
+            <div style="margin-top:4px;">
+              <button class="btn btn-outline" style="padding:2px 8px; font-size:11px; font-weight:700; color:#2563eb; border-color:#93c5fd; background:#eff6ff;" onclick="singlePrepareOrder('${escapeHtml(order.order_sn)}', this)">📦 Chuẩn bị hàng</button>
+            </div>
+          `;
           actionBtn = `<button class="btn btn-primary" style="padding:4px 10px; font-size:11.5px; font-weight:600;" onclick="singlePrepareOrder('${escapeHtml(order.order_sn)}', this)">📦 Chuẩn bị</button>`;
         } else if (subStatus === 'da-xu-ly') {
+          const displayTracking = hasRealTracking ? escapeHtml(order.tracking_number) : (order.tracking_number ? escapeHtml(order.tracking_number) : 'Chưa lấy mã');
+          logisticsHtml = `
+            <div style="font-size:12px; font-weight:600; color:#1e293b;">🚚 ${escapeHtml(carrier || 'SPX Express')}</div>
+            <div style="font-weight:700; font-size:11.5px; color:#0f172a; font-family:monospace; margin-top:2px;">${displayTracking}</div>
+            <div style="margin-top:4px;"><span class="status-badge" style="font-size:10px; padding:2px 8px; border-radius:4px; background:#dbeafe; color:#1e40af; font-weight:600;">Đã xử lý (Có MVĐ)</span></div>
+          `;
           actionBtn = `<button class="btn btn-outline" style="padding:4px 8px; font-size:11.5px; font-weight:600;" onclick="showToast('🖨️ In phiếu gửi A6 đơn #${escapeHtml(order.order_sn)}')">🖨️ In phiếu</button>`;
         } else {
+          logisticsHtml = `
+            <div style="font-size:12px; font-weight:600; color:#1e293b;">🚚 ${escapeHtml(carrier || 'Chờ phân bổ')}</div>
+            <div style="margin-top:4px;">${statusBadge}</div>
+          `;
           actionBtn = `<button class="btn btn-secondary" style="padding:4px 8px; font-size:11.5px;" onclick="showToast('ℹ️ Trạng thái: ${escapeHtml(order.status || 'N/A')}')">Chi tiết</button>`;
         }
 
         tr.innerHTML = `
-          <td style="width:36px; text-align:center;">
-            <input type="checkbox" class="order-cb" data-ordersn="${escapeHtml(order.order_sn)}" onchange="updateSelectedOrders()" />
+          <td style="width:40px; text-align:center;">
+            <div style="display:flex; flex-direction:column; align-items:center; gap:6px;">
+              <input type="checkbox" class="order-cb" data-ordersn="${escapeHtml(order.order_sn)}" onchange="updateSelectedOrders()" />
+              <span style="font-size:10.5px; font-weight:600; color:#94a3b8;">${idx + 1}</span>
+            </div>
           </td>
           <td>
-            <div style="display:flex; align-items:center; gap:10px;">
+            <div style="display:flex; align-items:flex-start; gap:10px;">
               ${imgHtml}
-              <div style="min-width:0;">
-                <div style="font-weight:600; font-size:12.5px; color:#0f172a; line-height:1.35; max-width:260px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap;" title="${escapeHtml(itemName)}">${escapeHtml(itemName)}</div>
-                <div style="display:flex; align-items:center; gap:6px; margin-top:3px; flex-wrap:wrap;">
-                  <span style="font-size:10.5px; font-weight:700; color:#2563eb; background:#eff6ff; padding:1px 6px; border-radius:4px;">SKU: ${escapeHtml(itemSku)}</span>
-                  <span style="font-size:11px; color:#64748b; font-weight:600;">x${itemQty}</span>
+              <div style="min-width:0; flex:1;">
+                <div style="font-weight:700; font-size:13px; color:#0f172a; line-height:1.35; max-width:270px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap;" title="${escapeHtml(itemHeader)}">${escapeHtml(itemHeader)}</div>
+                <div style="font-size:11.5px; color:#475569; margin-top:2px; max-width:270px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap;" title="${escapeHtml(itemName)}">${escapeHtml(itemName)}</div>
+                <div style="display:flex; align-items:center; gap:6px; margin-top:4px; flex-wrap:wrap;">
+                  <span style="font-size:11px; font-weight:700; color:#2563eb; background:#eff6ff; padding:1px 6px; border-radius:4px;">SKU: ${escapeHtml(itemSku)}</span>
+                  <button onclick="navigator.clipboard.writeText('${escapeHtml(itemSku)}'); showToast('Đã copy SKU');" style="border:none; background:none; cursor:pointer; padding:0; font-size:11px; color:#94a3b8;" title="Sao chép SKU">📋</button>
+                  <span style="font-size:11.5px; color:#64748b; font-weight:500;">${itemPrice.toLocaleString('vi-VN')} ₫</span>
+                  <span style="font-size:12px; color:#ea580c; font-weight:800;">x ${itemQty}</span>
                   ${extraCount}
                 </div>
               </div>
             </div>
           </td>
           <td>
-            <div style="font-weight:700; font-size:12.5px; color:#0f172a; font-family:monospace;">${escapeHtml(order.order_sn)}</div>
-            <div style="font-size:11px; color:#64748b; margin-top:2px;">👤 ${escapeHtml(buyerName)}</div>
+            ${isExpress ? '<div style="display:inline-flex; align-items:center; gap:3px; font-size:11px; font-weight:700; color:#dc2626; margin-bottom:3px;"><span style="font-size:12px;">🔥</span> Hỏa tốc</div>' : ''}
+            <div style="display:flex; align-items:center; gap:4px;">
+              <span style="font-weight:700; font-size:12.5px; color:#0f172a; font-family:monospace;">${escapeHtml(order.order_sn)}</span>
+              <button onclick="navigator.clipboard.writeText('${escapeHtml(order.order_sn)}'); showToast('Đã copy mã đơn');" style="border:none; background:none; cursor:pointer; padding:0; font-size:11px; color:#94a3b8;" title="Sao chép mã đơn">📋</button>
+            </div>
+            <div style="display:flex; align-items:center; gap:4px; margin-top:3px; font-size:11px;">
+              <span style="color:#ea580c; font-weight:600;">Chưa in</span>
+              <span style="color:#cbd5e1;">•</span>
+              <span style="color:#64748b;">Chưa chia nhặt</span>
+            </div>
+            <div style="display:flex; align-items:center; gap:8px; margin-top:5px; font-size:11.5px; color:#64748b;">
+              <span style="cursor:pointer; display:inline-flex; align-items:center; gap:2px;" onclick="showToast('Ghi chú đơn #${escapeHtml(order.order_sn)}')">📝 Ghi chú</span>
+              <span style="cursor:pointer;" onclick="showToast('Mở chat với khách: ${escapeHtml(buyerName)}')">💬</span>
+              <span style="cursor:pointer;" onclick="showToast('Xem đơn trên sàn: ${escapeHtml(order.order_sn)}')">🔗</span>
+            </div>
           </td>
           <td>
-            <div style="font-weight:700; font-size:13px; color:#0f172a;">${(order.total_amount || 0).toLocaleString('vi-VN')} ₫</div>
-            <div style="font-size:10.5px; color:#10b981; font-weight:600; margin-top:2px;">Đã thanh toán</div>
+            <div style="font-size:11px; color:#64748b; font-weight:500;">ShopeePay</div>
+            <div style="font-weight:700; font-size:13px; color:#0f172a; margin-top:1px;">${totalAmt.toLocaleString('vi-VN')} ₫</div>
+            <div style="font-size:11.5px; color:#16a34a; font-weight:700; margin-top:2px;">${estNet.toLocaleString('vi-VN')} ₫</div>
+            <div style="font-size:10.5px; color:#ea580c; font-weight:600; display:flex; align-items:center; gap:4px; margin-top:1px;">
+              <span>${estFee.toLocaleString('vi-VN')} ₫</span>
+              <span style="font-size:9.5px; background:#fff7ed; padding:0 3px; border-radius:3px;">% ${feePercent}%</span>
+            </div>
           </td>
           <td>
-            <div style="font-weight:700; font-size:12px; color:#0f172a; font-family:monospace;">${order.tracking_number ? escapeHtml(order.tracking_number) : '<span style="color:#94a3b8; font-style:italic; font-size:11px;">Chưa tạo mã</span>'}</div>
-            <div style="font-size:11px; color:#64748b; margin-top:2px;">🚚 ${escapeHtml(order.shipping_carrier || 'Chờ phân bổ')}</div>
-            <div style="margin-top:4px;">${statusBadge}</div>
+            ${logisticsHtml}
           </td>
           <td>
-            <div style="font-size:11.5px; color:#0f172a; font-weight:500;">${dateStr}</div>
-            <div style="font-size:10.5px; color:#64748b; margin-top:2px;">⏱️ SLA Chuẩn</div>
+            <div style="font-size:11.5px; color:#0f172a; font-weight:600;">${timeStr} ${dateStr}</div>
+            <div style="font-size:11px; color:#64748b; margin-top:2px;">${relativeTimeStr}</div>
+            <div style="font-size:10.5px; color:#94a3b8; margin-top:2px;">- ⏳ -</div>
           </td>
           <td>
-            <div style="display:flex; align-items:center; gap:6px;">
+            <div style="display:flex; align-items:center; gap:5px;">
               ${chBadge}
-              <div style="font-size:11.5px; font-weight:600; color:#0f172a; max-width:140px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap;" title="${escapeHtml(shopName)}">${escapeHtml(shopName)}</div>
+              <div style="font-size:11.5px; font-weight:700; color:#0f172a; max-width:130px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap;" title="${escapeHtml(shopName)}">${escapeHtml(shopName)}</div>
+            </div>
+            <div style="font-size:11px; color:#2563eb; font-weight:600; margin-top:3px; display:flex; align-items:center; gap:3px;">
+              <span>👤 ${escapeHtml(buyerName)}</span>
+              <button onclick="navigator.clipboard.writeText('${escapeHtml(buyerName)}'); showToast('Đã copy tên khách');" style="border:none; background:none; cursor:pointer; padding:0; font-size:10px; color:#94a3b8;" title="Sao chép tên khách">📋</button>
+            </div>
+            <div style="font-size:10.5px; color:#64748b; margin-top:2px; max-width:160px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap;" title="Địa chỉ giao hàng">
+              P*****g, *****53, TP. HCM
             </div>
           </td>
           <td style="text-align:right;">
@@ -5526,18 +5597,22 @@
       let pendingCount = 0;
       let processedCount = 0;
       let packedCount = 0;
+      let expressCount = 0;
 
       validOrders.forEach(order => {
         const st = String(order.status || '').toUpperCase();
         const wh = String(order.warehouse_status || '').toUpperCase();
-        const hasTracking = Boolean(order.tracking_number && String(order.tracking_number).trim());
+        const carrier = String(order.shipping_carrier || '');
+        const isExpress = /instant|hỏa tốc|trong ngày|now|grab|aha/i.test(carrier);
+        const hasRealTracking = Boolean(order.tracking_number && String(order.tracking_number).trim() && !/^OFG/i.test(order.tracking_number));
 
         if (st === 'UNPAID') {
           readyCount++;
           unpaidCount++;
         } else if (st === 'READY_TO_SHIP') {
           readyCount++;
-          if (wh === 'CHO_IN_DON' || (hasTracking && wh !== 'CHO_DONG_GOI')) {
+          if (isExpress) expressCount++;
+          if (wh === 'CHO_IN_DON' || wh === 'DA_IN_DON' || (hasRealTracking && wh !== 'CHO_XAC_NHAN' && wh !== 'CHO_DONG_GOI')) {
             processedCount++;
           } else if (wh === 'CHO_DONG_GOI' || wh === 'CHO_GIAO_HANG') {
             packedCount++;
@@ -5564,7 +5639,14 @@
       };
 
       setEl('order-tab-cnt-all', allCount);
-      setEl('order-tab-cnt-ready', readyCount);
+      const elReady = document.getElementById('order-tab-cnt-ready');
+      if (elReady) {
+        if (expressCount > 0) {
+          elReady.innerHTML = `${readyCount} <span style="color:#ea580c; font-weight:800; margin-left:3px;">${expressCount}</span>`;
+        } else {
+          elReady.innerText = readyCount;
+        }
+      }
       setEl('order-tab-cnt-shipping', shippingCount);
       setEl('order-tab-cnt-delivered', deliveredCount);
       setEl('order-tab-cnt-completed', completedCount);
@@ -5580,10 +5662,11 @@
         selCountEl.parentElement.innerHTML = `Đã chọn: <strong id="selected-orders-count" style="color:var(--primary);">0</strong> / ${allCount} đơn`;
       }
 
-      if (pendingCount === 0 && processedCount > 0 && currentOrderSubStatus === 'chua-xu-ly') {
-        const btnProcessed = document.getElementById('btn-sub-processed');
-        if (btnProcessed) {
-          filterOrderSubTab(btnProcessed, 'da-xu-ly');
+      // Default to "Chưa Xử Lý" when pending orders exist, matching ShipXanh workflow
+      if (pendingCount > 0 && currentOrderSubStatus === 'da-xu-ly') {
+        const btnPending = document.getElementById('btn-sub-pending');
+        if (btnPending) {
+          filterOrderSubTab(btnPending, 'chua-xu-ly');
         }
       }
     }
