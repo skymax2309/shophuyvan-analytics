@@ -1,0 +1,134 @@
+/* =========================================================================
+   OMIHUB ERP - ORDER FULFILLMENT FEATURE STYLES (Diátaxis Modular Component)
+   Owner: analytics/apps/fe/css/orders/order-fulfillment.css
+   Responsibility: order-fulfillment-styling
+   ========================================================================= */
+
+/* SLIDE-IN DRAWER */
+.drawer-backdrop {
+  position: fixed;
+  top: 0;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  background: rgba(15, 23, 42, 0.45);
+  backdrop-filter: blur(2px);
+  z-index: 2150;
+  display: none;
+  justify-content: flex-end;
+}
+.drawer-backdrop.open {
+  display: flex;
+}
+.drawer-box {
+  background: #ffffff;
+  width: 100%;
+  max-width: 660px;
+  height: 100%;
+  box-shadow: -10px 0 35px rgba(0, 0, 0, 0.18);
+  display: flex;
+  flex-direction: column;
+  animation: drawerSlideInRight 0.22s cubic-bezier(0.16, 1, 0.3, 1);
+}
+@keyframes drawerSlideInRight {
+  from { transform: translateX(100%); }
+  to { transform: translateX(0); }
+}
+
+/* WATERMARK TOGGLE SWITCH */
+.watermark-switch {
+  position: relative;
+  display: inline-block;
+  width: 44px;
+  height: 24px;
+}
+.watermark-switch input {
+  opacity: 0;
+  width: 0;
+  height: 0;
+}
+.watermark-slider {
+  position: absolute;
+  cursor: pointer;
+  top: 0;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  background-color: #cbd5e1;
+  transition: 0.3s;
+  border-radius: 24px;
+}
+.watermark-slider:before {
+  position: absolute;
+  content: "";
+  height: 18px;
+  width: 18px;
+  left: 3px;
+  bottom: 3px;
+  background-color: white;
+  transition: 0.3s;
+  border-radius: 50%;
+}
+input:checked + .watermark-slider {
+  background-color: #0284c7;
+}
+input:checked + .watermark-slider:before {
+  transform: translateX(20px);
+}
+
+/* FLOATING DROPDOWN */
+.floating-dropdown-menu {
+  position: absolute;
+  background: #ffffff;
+  border: 1px solid #e2e8f0;
+  border-radius: 8px;
+  box-shadow: 0 10px 25px rgba(0, 0, 0, 0.15);
+  z-index: 2500;
+  min-width: 210px;
+  padding: 6px 0;
+  display: none;
+}
+.floating-dropdown-item {
+  padding: 9px 16px;
+  font-size: 12.5px;
+  color: #1e293b;
+  cursor: pointer;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  text-decoration: none;
+}
+.floating-dropdown-item:hover {
+  background: #f8fafc;
+  color: var(--primary, #0284c7);
+}
+
+/* WATERMARK TEMPLATE CARDS & THERMAL PREVIEW */
+.wm-template-item {
+  border: 1px solid #e2e8f0;
+  border-radius: 6px;
+  padding: 8px 10px;
+  cursor: pointer;
+  transition: all 0.15s;
+  background: #ffffff;
+}
+.wm-template-item:hover {
+  border-color: #94a3b8;
+  background: #f8fafc;
+}
+.wm-preview-sheet {
+  background: #ffffff;
+  box-shadow: 0 4px 15px rgba(0, 0, 0, 0.1);
+  border-radius: 4px;
+  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+}
+.prep-method-box {
+  border: 2px solid #cbd5e1;
+  border-radius: 8px;
+  padding: 12px;
+  cursor: pointer;
+  transition: all 0.15s;
+}
+.prep-method-box:hover {
+  border-color: #94a3b8;
+}
