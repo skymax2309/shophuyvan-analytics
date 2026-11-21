@@ -79,22 +79,22 @@ describe('R28-F01 Order Readback, Query Filtering & Anti-Duplicate Booking', () 
     assert.ok(ordersQuery.includes('shop_id = ?'), 'SQL must filter by shop_id');
   });
 
-  it('TC-R28-F01-03: singlePrepareOrder verifies shop_id, channel, tracking_number and warehouse_status transition', () => {
+  it('TC-R28-F01-03: singlePrepareOrder verifies shop_id, channel, tracking_number and warehouse_status transition fail-closed', () => {
     assert.ok(
-      feJs.includes('persistedShop && persistedShop !== String(shopId)'),
-      'Must verify shop_id match in readback'
+      feJs.includes('!persistedShop') && feJs.includes('persistedShop !== String(shopId)'),
+      'Must verify shop_id presence and match in readback fail-closed'
     );
     assert.ok(
-      feJs.includes('persistedChannel && persistedChannel !== String(channelId)'),
-      'Must verify channel match in readback'
+      feJs.includes('!persistedChannel') && feJs.includes('persistedChannel !== String(channelId)'),
+      'Must verify channel presence and match in readback fail-closed'
     );
     assert.ok(
-      feJs.includes('persistedTracking !== genuineTracking'),
-      'Must verify exact tracking_number match'
+      feJs.includes('!persisted.warehouse_status') && feJs.includes('validStatusTransitions.includes(persisted.warehouse_status)'),
+      'Must verify warehouse_status presence and transition in readback fail-closed'
     );
     assert.ok(
-      feJs.includes('validStatusTransitions.includes(persisted.warehouse_status)'),
-      'Must verify warehouse_status transition in readback'
+      feJs.includes('!persistedTracking') && feJs.includes('persistedTracking !== genuineTracking'),
+      'Must verify exact tracking_number presence and match fail-closed'
     );
   });
 
@@ -220,5 +220,365 @@ describe('R28-F01 Order Readback, Query Filtering & Anti-Duplicate Booking', () 
       'Must report recovered order from D1'
     );
     assert.equal(buttonDisabled, true, 'Button must be marked complete on recovered order');
+  });
+
+  it('TC-R28-F02-01: singlePrepareOrder fails closed when D1 readback has missing shop_id, channel, or warehouse_status', async () => {
+    const fn = new Function('window', 'document', `
+      ${feJs}
+      return window.singlePrepareOrder;
+    `);
+
+    const mockDoc = {
+      readyState: 'complete',
+      getElementById: () => null,
+      querySelectorAll: () => [],
+      querySelector: () => null,
+      createElement: () => ({ setAttribute: () => {}, appendChild: () => {} }),
+      body: { appendChild: () => {} },
+      addEventListener: () => {},
+    };
+
+    // Case 1: D1 order is missing shop_id
+    {
+      const toasts: string[] = [];
+      let btnHtml = '';
+      let btnDisabled = true;
+      const mockBtn = {
+        set innerHTML(v: string) { btnHtml = v; },
+        get innerHTML() { return btnHtml; },
+        set disabled(v: boolean) { btnDisabled = v; },
+        get disabled() { return btnDisabled; },
+      };
+
+      const mockWindow: any = {
+        __OMIHUB_LIVE_STATE__: {
+          orders: [{
+            order_sn: 'SN_MISSING_SHOP',
+            shop_id: 'shop_target_1',
+            channel: 'shopee',
+            status: 'READY_TO_SHIP',
+            warehouse_status: 'CHO_XAC_NHAN',
+          }],
+        },
+        showToast: (msg: string) => toasts.push(msg),
+        apiRequest: async (_method: string, url: string) => {
+          if (url === '/api/v1/orders/arrange-shipment') {
+            return {
+              ok: true,
+              json: { data: { succeeded: [{ trackingNumber: 'SPX_GENUINE_123', carrier: 'SPX' }] } },
+            };
+          }
+          if (url.includes('/api/v1/orders?order_sn=')) {
+            return {
+              ok: true,
+              json: {
+                data: [{
+                  order_sn: 'SN_MISSING_SHOP',
+                  // shop_id is missing!
+                  channel: 'shopee',
+                  warehouse_status: 'CHO_IN_DON',
+                  tracking_number: 'SPX_GENUINE_123',
+                }],
+              },
+            };
+          }
+          return { ok: false };
+        },
+      };
+
+      const singlePrepareOrder = fn(mockWindow, mockDoc);
+      await singlePrepareOrder('SN_MISSING_SHOP', mockBtn);
+
+      assert.ok(
+        toasts.some(t => t.includes('D1 thiếu trường shop_id')),
+        'Must toast fail-closed error for missing shop_id'
+      );
+      assert.equal(btnHtml, '📦 Chuẩn bị', 'Must restore button text on fail-closed rejection');
+      assert.equal(btnDisabled, false, 'Must enable button to allow retry');
+    }
+
+    // Case 2: D1 order is missing channel
+    {
+      const toasts: string[] = [];
+      let btnHtml = '';
+      let btnDisabled = true;
+      const mockBtn = {
+        set innerHTML(v: string) { btnHtml = v; },
+        get innerHTML() { return btnHtml; },
+        set disabled(v: boolean) { btnDisabled = v; },
+        get disabled() { return btnDisabled; },
+      };
+
+      const mockWindow: any = {
+        __OMIHUB_LIVE_STATE__: {
+          orders: [{
+            order_sn: 'SN_MISSING_CHANNEL',
+            shop_id: 'shop_target_1',
+            channel: 'shopee',
+            status: 'READY_TO_SHIP',
+            warehouse_status: 'CHO_XAC_NHAN',
+          }],
+        },
+        showToast: (msg: string) => toasts.push(msg),
+        apiRequest: async (_method: string, url: string) => {
+          if (url === '/api/v1/orders/arrange-shipment') {
+            return {
+              ok: true,
+              json: { data: { succeeded: [{ trackingNumber: 'SPX_GENUINE_123', carrier: 'SPX' }] } },
+            };
+          }
+          if (url.includes('/api/v1/orders?order_sn=')) {
+            return {
+              ok: true,
+              json: {
+                data: [{
+                  order_sn: 'SN_MISSING_CHANNEL',
+                  shop_id: 'shop_target_1',
+                  // channel is missing!
+                  warehouse_status: 'CHO_IN_DON',
+                  tracking_number: 'SPX_GENUINE_123',
+                }],
+              },
+            };
+          }
+          return { ok: false };
+        },
+      };
+
+      const singlePrepareOrder = fn(mockWindow, mockDoc);
+      await singlePrepareOrder('SN_MISSING_CHANNEL', mockBtn);
+
+      assert.ok(
+        toasts.some(t => t.includes('D1 thiếu trường channel')),
+        'Must toast fail-closed error for missing channel'
+      );
+      assert.equal(btnHtml, '📦 Chuẩn bị');
+      assert.equal(btnDisabled, false);
+    }
+
+    // Case 3: D1 order is missing warehouse_status
+    {
+      const toasts: string[] = [];
+      let btnHtml = '';
+      let btnDisabled = true;
+      const mockBtn = {
+        set innerHTML(v: string) { btnHtml = v; },
+        get innerHTML() { return btnHtml; },
+        set disabled(v: boolean) { btnDisabled = v; },
+        get disabled() { return btnDisabled; },
+      };
+
+      const mockWindow: any = {
+        __OMIHUB_LIVE_STATE__: {
+          orders: [{
+            order_sn: 'SN_MISSING_WH',
+            shop_id: 'shop_target_1',
+            channel: 'shopee',
+            status: 'READY_TO_SHIP',
+            warehouse_status: 'CHO_XAC_NHAN',
+          }],
+        },
+        showToast: (msg: string) => toasts.push(msg),
+        apiRequest: async (_method: string, url: string) => {
+          if (url === '/api/v1/orders/arrange-shipment') {
+            return {
+              ok: true,
+              json: { data: { succeeded: [{ trackingNumber: 'SPX_GENUINE_123', carrier: 'SPX' }] } },
+            };
+          }
+          if (url.includes('/api/v1/orders?order_sn=')) {
+            return {
+              ok: true,
+              json: {
+                data: [{
+                  order_sn: 'SN_MISSING_WH',
+                  shop_id: 'shop_target_1',
+                  channel: 'shopee',
+                  // warehouse_status is missing!
+                  tracking_number: 'SPX_GENUINE_123',
+                }],
+              },
+            };
+          }
+          return { ok: false };
+        },
+      };
+
+      const singlePrepareOrder = fn(mockWindow, mockDoc);
+      await singlePrepareOrder('SN_MISSING_WH', mockBtn);
+
+      assert.ok(
+        toasts.some(t => t.includes('D1 thiếu trường warehouse_status')),
+        'Must toast fail-closed error for missing warehouse_status'
+      );
+      assert.equal(btnHtml, '📦 Chuẩn bị');
+      assert.equal(btnDisabled, false);
+    }
+  });
+
+  it('TC-R28-F02-02: singlePrepareOrder represents unknown carrier result as NEEDS_RECONCILIATION without fake success toast', async () => {
+    const fn = new Function('window', 'document', `
+      ${feJs}
+      return window.singlePrepareOrder;
+    `);
+
+    const mockDoc = {
+      readyState: 'complete',
+      getElementById: () => null,
+      querySelectorAll: () => [],
+      querySelector: () => null,
+      createElement: () => ({ setAttribute: () => {}, appendChild: () => {} }),
+      body: { appendChild: () => {} },
+      addEventListener: () => {},
+    };
+
+    // Subcase A: succeeded with carrier === 'UNKNOWN'
+    {
+      const toasts: string[] = [];
+      let btnHtml = '';
+      let btnDisabled = true;
+      const mockBtn = {
+        set innerHTML(v: string) { btnHtml = v; },
+        get innerHTML() { return btnHtml; },
+        set disabled(v: boolean) { btnDisabled = v; },
+        get disabled() { return btnDisabled; },
+      };
+
+      const mockWindow: any = {
+        __OMIHUB_LIVE_STATE__: {
+          orders: [{
+            order_sn: 'SN_UNKNOWN_CARRIER',
+            shop_id: 'shop_1',
+            channel: 'tiktok',
+            status: 'AWAITING_SHIPMENT',
+            warehouse_status: 'CHO_XAC_NHAN',
+          }],
+        },
+        showToast: (msg: string) => toasts.push(msg),
+        apiRequest: async () => ({
+          ok: true,
+          json: {
+            data: {
+              succeeded: [{
+                trackingNumber: 'TT_TRACK_999',
+                carrier: 'UNKNOWN', // unknown carrier!
+              }],
+            },
+          },
+        }),
+      };
+
+      const singlePrepareOrder = fn(mockWindow, mockDoc);
+      await singlePrepareOrder('SN_UNKNOWN_CARRIER', mockBtn);
+
+      assert.ok(
+        toasts.some(t => t.includes('NEEDS_RECONCILIATION')),
+        'Must toast NEEDS_RECONCILIATION for UNKNOWN carrier'
+      );
+      assert.ok(
+        !toasts.some(t => t.includes('✅ Chuẩn bị hàng thành công')),
+        'Must NOT emit fake success toast for UNKNOWN carrier'
+      );
+      assert.equal(btnHtml, '⚠️ Cần đối soát', 'Button must indicate reconciliation needed');
+      assert.equal(btnDisabled, false);
+    }
+
+    // Subcase B: succeeded with status === 'NEEDS_RECONCILIATION'
+    {
+      const toasts: string[] = [];
+      let btnHtml = '';
+      let btnDisabled = true;
+      const mockBtn = {
+        set innerHTML(v: string) { btnHtml = v; },
+        get innerHTML() { return btnHtml; },
+        set disabled(v: boolean) { btnDisabled = v; },
+        get disabled() { return btnDisabled; },
+      };
+
+      const mockWindow: any = {
+        __OMIHUB_LIVE_STATE__: {
+          orders: [{
+            order_sn: 'SN_EXPLICIT_RECON',
+            shop_id: 'shop_1',
+            channel: 'shopee',
+            status: 'READY_TO_SHIP',
+            warehouse_status: 'CHO_XAC_NHAN',
+          }],
+        },
+        showToast: (msg: string) => toasts.push(msg),
+        apiRequest: async () => ({
+          ok: true,
+          json: {
+            data: {
+              succeeded: [{
+                trackingNumber: 'SPX_PENDING_001',
+                status: 'NEEDS_RECONCILIATION',
+              }],
+            },
+          },
+        }),
+      };
+
+      const singlePrepareOrder = fn(mockWindow, mockDoc);
+      await singlePrepareOrder('SN_EXPLICIT_RECON', mockBtn);
+
+      assert.ok(
+        toasts.some(t => t.includes('NEEDS_RECONCILIATION')),
+        'Must toast NEEDS_RECONCILIATION for explicit status'
+      );
+      assert.ok(
+        !toasts.some(t => t.includes('✅ Chuẩn bị hàng thành công')),
+        'Must NOT emit fake success toast'
+      );
+      assert.equal(btnHtml, '⚠️ Cần đối soát');
+      assert.equal(btnDisabled, false);
+    }
+
+    // Subcase C: failed with carrier === 'UNKNOWN' or status === 'NEEDS_RECONCILIATION'
+    {
+      const toasts: string[] = [];
+      let btnHtml = '';
+      let btnDisabled = true;
+      const mockBtn = {
+        set innerHTML(v: string) { btnHtml = v; },
+        get innerHTML() { return btnHtml; },
+        set disabled(v: boolean) { btnDisabled = v; },
+        get disabled() { return btnDisabled; },
+      };
+
+      const mockWindow: any = {
+        __OMIHUB_LIVE_STATE__: {
+          orders: [{
+            order_sn: 'SN_FAIL_RECON',
+            shop_id: 'shop_1',
+            channel: 'lazada',
+            status: 'READY_TO_SHIP',
+            warehouse_status: 'CHO_XAC_NHAN',
+          }],
+        },
+        showToast: (msg: string) => toasts.push(msg),
+        apiRequest: async () => ({
+          ok: true,
+          json: {
+            data: {
+              failed: [{
+                orderSn: 'SN_FAIL_RECON',
+                carrier: 'UNKNOWN',
+                status: 'NEEDS_RECONCILIATION',
+              }],
+            },
+          },
+        }),
+      };
+
+      const singlePrepareOrder = fn(mockWindow, mockDoc);
+      await singlePrepareOrder('SN_FAIL_RECON', mockBtn);
+
+      assert.ok(
+        toasts.some(t => t.includes('NEEDS_RECONCILIATION')),
+        'Must toast NEEDS_RECONCILIATION for failed result with unknown carrier'
+      );
+      assert.equal(btnHtml, '⚠️ Cần đối soát');
+    }
   });
 });

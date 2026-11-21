@@ -176,6 +176,18 @@
 
       if (res.ok && res.json?.data?.succeeded?.length > 0) {
         const succ = res.json.data.succeeded[0];
+
+        // Fail-Closed R28-F02: Represent unknown carrier result or explicit NEEDS_RECONCILIATION without fake success toast
+        const carrierResult = String(succ?.carrier || succ?.shippingCarrier || succ?.shipping_carrier || '').trim().toUpperCase();
+        if (carrierResult === 'UNKNOWN' || succ?.status === 'NEEDS_RECONCILIATION') {
+          window.showToast(`⚠️ Kết quả từ sàn chưa xác định đơn vị vận chuyển (NEEDS_RECONCILIATION): Đơn #${escapeHtml(orderId)} cần đối soát.`);
+          if (btn) {
+            btn.innerHTML = '⚠️ Cần đối soát';
+            btn.disabled = false;
+          }
+          return;
+        }
+
         const genuineTracking = succ?.trackingNumber && String(succ.trackingNumber).trim();
 
         // Strict Anti-Mock: Reject empty tracking or placeholder MVD_OK
@@ -200,15 +212,23 @@
 
             if (!persisted) {
               readbackFailureReason = `Không tìm thấy đơn #${orderId} trong cơ sở dữ liệu D1`;
-            } else if (persistedShop && persistedShop !== String(shopId)) {
+            } else if (!persistedShop) {
+              readbackFailureReason = `D1 thiếu trường shop_id (bắt buộc đối soát fail-closed)`;
+            } else if (persistedShop !== String(shopId)) {
               readbackFailureReason = `Sai lệch Shop ID trong D1 (${persistedShop}) so với đơn chuẩn bị (${shopId})`;
-            } else if (persistedChannel && persistedChannel !== String(channelId)) {
+            } else if (!persistedChannel) {
+              readbackFailureReason = `D1 thiếu trường channel (bắt buộc đối soát fail-closed)`;
+            } else if (persistedChannel !== String(channelId)) {
               readbackFailureReason = `Sai lệch Kênh sàn trong D1 (${persistedChannel}) so với đơn chuẩn bị (${channelId})`;
-            } else if (persisted.warehouse_status && !validStatusTransitions.includes(persisted.warehouse_status)) {
+            } else if (!persisted.warehouse_status) {
+              readbackFailureReason = `D1 thiếu trường warehouse_status (bắt buộc đối soát fail-closed)`;
+            } else if (!validStatusTransitions.includes(persisted.warehouse_status)) {
               readbackFailureReason = `Trạng thái kho chưa chuyển dịch hợp lệ (hiện tại: ${persisted.warehouse_status || 'chưa rõ'})`;
+            } else if (!persistedTracking) {
+              readbackFailureReason = `D1 thiếu mã vận đơn tracking_number (bắt buộc đối soát fail-closed)`;
             } else if (persistedTracking !== genuineTracking) {
               readbackFailureReason = `MVĐ trong D1 (${persistedTracking || 'trống'}) không khớp với MVĐ sàn cấp (${genuineTracking})`;
-            } else if (persisted && persistedTracking === genuineTracking) {
+            } else if (persistedTracking === genuineTracking) {
               readbackSuccess = true;
             }
           } else {
@@ -242,7 +262,18 @@
           btn.disabled = true;
         }
       } else {
-        const errMsg = res.json?.data?.failed?.[0]?.reason || (typeof res.json?.error === 'object' ? (res.json?.error?.message || res.json?.error?.code) : res.json?.error) || 'Sàn từ chối cấp mã vận đơn.';
+        const failedItem = res.json?.data?.failed?.[0];
+        const failStatus = failedItem?.status || '';
+        const failCarrier = String(failedItem?.carrier || failedItem?.shippingCarrier || '').trim().toUpperCase();
+        if (failStatus === 'NEEDS_RECONCILIATION' || failCarrier === 'UNKNOWN') {
+          window.showToast(`⚠️ Kết quả từ sàn chưa xác định đơn vị vận chuyển (NEEDS_RECONCILIATION): Đơn #${escapeHtml(orderId)} cần đối soát.`);
+          if (btn) {
+            btn.innerHTML = '⚠️ Cần đối soát';
+            btn.disabled = false;
+          }
+          return;
+        }
+        const errMsg = failedItem?.reason || (typeof res.json?.error === 'object' ? (res.json?.error?.message || res.json?.error?.code) : res.json?.error) || 'Sàn từ chối cấp mã vận đơn.';
         window.showToast(`⚠️ Không thể chuẩn bị hàng: ${errMsg}`);
         if (btn) {
           btn.innerHTML = '📦 Chuẩn bị';
@@ -262,8 +293,12 @@
           const recRes = await fetchFn('GET', recUrl);
           if (recRes.ok && Array.isArray(recRes.json?.data)) {
             const recOrder = recRes.json.data.find(o => o.order_sn === orderId || o.id === orderId);
-            if (recOrder && recOrder.tracking_number && ['CHO_IN_DON', 'CHO_DONG_GOI', 'CHO_GIAO_HANG', 'DA_XU_LY'].includes(recOrder.warehouse_status)) {
-              window.showToast(`✅ Đối soát D1: Đơn hàng đã được ghi nhận MVĐ ${recOrder.tracking_number}`);
+            const recShop = recOrder?.shop_id ? String(recOrder.shop_id).trim() : '';
+            const recChannel = recOrder?.channel ? String(recOrder.channel).trim() : '';
+            const recWh = recOrder?.warehouse_status ? String(recOrder.warehouse_status).trim() : '';
+            const recTracking = recOrder?.tracking_number ? String(recOrder.tracking_number).trim() : '';
+            if (recOrder && recShop === String(sId) && recChannel === String(cId) && ['CHO_IN_DON', 'CHO_DONG_GOI', 'CHO_GIAO_HANG', 'DA_XU_LY'].includes(recWh) && recTracking && !/^OFG/i.test(recTracking)) {
+              window.showToast(`✅ Đối soát D1: Đơn hàng đã được ghi nhận MVĐ ${recTracking}`);
               if (typeof window.hydrateFromLiveApi === 'function') await window.hydrateFromLiveApi();
               if (btn) { btn.innerHTML = '✅ Đã chuẩn bị'; btn.disabled = true; }
               return;
@@ -989,7 +1024,7 @@
 
     const btnUnpaid = document.getElementById('btn-sub-unpaid');
     if (btnUnpaid) {
-      btnUnpaid.style.display = unpaidCount > 0 ? 'inline-flex' : 'none';
+      btnUnpaid.style.display = 'inline-flex';
     }
 
     const currentOrderSubStatus = window.currentOrderSubStatus || 'all';

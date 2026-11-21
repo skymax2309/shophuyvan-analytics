@@ -143,35 +143,33 @@ export class OrderService {
       };
     }
 
-    // Batch fetch order_items for these orders
+    // Batch fetch order_items keyed by the SCOPED order ids selected above (never by order_sn:
+    // the same order_sn can exist in more than one shop/channel, which would leak line items).
     try {
-      const orderSns = orders.map((o) => o.order_sn).filter(Boolean);
-      if (orderSns.length > 0) {
+      const orderIds = orders.map((o) => o.id).filter(Boolean);
+      if (orderIds.length > 0) {
+        const wanted = new Set(orderIds);
         const chunkSize = 50;
-        const allItems: OrderItemEntity[] = [];
-        for (let i = 0; i < orderSns.length; i += chunkSize) {
-          const chunk = orderSns.slice(i, i + chunkSize);
+        const itemsByOrderId = new Map<string, OrderItemEntity[]>();
+        for (let i = 0; i < orderIds.length; i += chunkSize) {
+          const chunk = orderIds.slice(i, i + chunkSize);
           const placeholders = chunk.map(() => '?').join(',');
           const itemsRes = await db
-            .prepare(`SELECT * FROM order_items WHERE order_sn IN (${placeholders})`)
+            .prepare(`SELECT * FROM order_items WHERE order_id IN (${placeholders})`)
             .bind(...chunk)
             .all<OrderItemEntity>();
-          if (itemsRes?.results && Array.isArray(itemsRes.results)) {
-            allItems.push(...itemsRes.results);
+          for (const item of itemsRes?.results ?? []) {
+            if (!wanted.has(item.order_id)) continue; // isolation: ignore rows outside the scoped order set
+            const list = itemsByOrderId.get(item.order_id) || [];
+            list.push(item);
+            itemsByOrderId.set(item.order_id, list);
           }
-        }
-
-        const itemsByOrder = new Map<string, OrderItemEntity[]>();
-        for (const item of allItems) {
-          const list = itemsByOrder.get(item.order_sn) || [];
-          list.push(item);
-          itemsByOrder.set(item.order_sn, list);
         }
 
         return {
           orders: orders.map((o) => ({
             ...o,
-            items: itemsByOrder.get(o.order_sn) || [],
+            items: itemsByOrderId.get(o.id) || [],
           })),
           total,
         };
@@ -179,7 +177,6 @@ export class OrderService {
     } catch (_err) {
       // In case of mockDb in unit tests or older schema without order_items
     }
-
     return {
       orders: orders.map((o) => ({
         ...o,
@@ -190,24 +187,45 @@ export class OrderService {
   }
 
   /**
-   * Retrieves full order detail including line items
+   * Retrieves full order detail including line items.
+   * Items are fetched by the resolved order id (never order_sn). When the same order_sn exists in
+   * more than one shop/channel the caller MUST pass `scope`; otherwise the lookup fails closed.
    */
-  async getOrderDetail(db: D1Database, orderSn: string): Promise<OrderWithItems | null> {
-    const order = await db
-      .prepare('SELECT * FROM orders WHERE order_sn = ? LIMIT 1')
-      .bind(orderSn)
-      .first<OrderEntity>();
+  async getOrderDetail(
+    db: D1Database,
+    orderSn: string,
+    scope: { readonly shopId?: string; readonly channel?: string } = {}
+  ): Promise<OrderWithItems | null> {
+    const clauses = ['order_sn = ?'];
+    const binds: unknown[] = [orderSn];
+    if (scope.shopId?.trim()) {
+      clauses.push('shop_id = ?');
+      binds.push(scope.shopId.trim());
+    }
+    if (scope.channel?.trim()) {
+      clauses.push('channel = ?');
+      binds.push(scope.channel.trim());
+    }
+    const matches = await db
+      .prepare(`SELECT * FROM orders WHERE ${clauses.join(' AND ')} LIMIT 2`)
+      .bind(...binds)
+      .all<OrderEntity>();
+    const rows = matches.results ?? [];
 
-    if (!order) return null;
+    if (rows.length === 0) return null;
+    if (rows.length > 1) {
+      throw new Error(`ORDER_AMBIGUOUS: order_sn "${orderSn}" exists in more than one shop/channel; pass shopId and channel.`);
+    }
+    const order = rows[0];
 
     const itemsRes = await db
-      .prepare('SELECT * FROM order_items WHERE order_sn = ?')
-      .bind(orderSn)
+      .prepare('SELECT * FROM order_items WHERE order_id = ?')
+      .bind(order.id)
       .all<OrderItemEntity>();
 
     return {
       ...order,
-      items: itemsRes.results ?? [],
+      items: (itemsRes.results ?? []).filter((item) => item.order_id === order.id),
     };
   }
 

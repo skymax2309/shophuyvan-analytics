@@ -142,8 +142,10 @@
   }
 
   function resolveApiBase(options) {
-    if (options.apiBase) return String(options.apiBase).replace(/\/+$/, '')
+    if (options && options.apiBase) return String(options.apiBase).replace(/\/+$/, '')
     if (global.SHV_API) return String(global.SHV_API).replace(/\/+$/, '')
+    if (global.__OMIHUB_API_BASE__) return String(global.__OMIHUB_API_BASE__).replace(/\/+$/, '')
+    if (global.__OMIHUB_LIVE_STATE__ && global.__OMIHUB_LIVE_STATE__.apiBaseUrl) return String(global.__OMIHUB_LIVE_STATE__.apiBaseUrl).replace(/\/+$/, '')
     if (typeof global.API === 'string' && global.API) return global.API.replace(/\/+$/, '')
     return ''
   }
@@ -167,7 +169,7 @@
     var apiBase = resolveApiBase(options)
     var shopId = ''
     var operatorName = options.operatorName || readOperatorName()
-    var getToken = options.getToken || function () { return global.localStorage.getItem(TOKEN_KEY) || '' }
+    var getToken = options.getToken || function () { return global.localStorage.getItem(TOKEN_KEY) || global.localStorage.getItem('omihub_staff_token') || '' }
 
     var state = {
       phase: 'idle',
@@ -964,7 +966,7 @@
       node.__shvPackingRecorder = create({
         container: node,
         shopId: node.getAttribute('data-shop-id') || '',
-        apiBase: node.getAttribute('data-api-base') || '',
+        apiBase: node.getAttribute('data-api-base') || resolveApiBase({}),
         operatorName: node.getAttribute('data-operator') || ''
       })
     })
