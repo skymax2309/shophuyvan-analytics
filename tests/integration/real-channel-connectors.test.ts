@@ -484,9 +484,11 @@ describe('Step 2 Integration: Real HTTP Channel Connectors & Single-Flight Token
             existing.token_expire_at = args[2];
             existing.updated_at = args[3];
             d1TokenUpdates++;
+            return { meta: { changes: 1 } };
           }
+          return { meta: { changes: 0 } };
         }
-        return {};
+        return { meta: { changes: 1 } };
       },
       async first() {
         return shopsTable.get(`${args[0]}:${args[1]}`) ?? null;

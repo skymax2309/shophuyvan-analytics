@@ -172,18 +172,37 @@
           return;
         }
 
-        // Authoritative D1 Readback: Verify persisted order in Core
+        // Authoritative D1 Readback: Require exact match of D1 persisted tracking with vendor genuineTracking
         let readbackSuccess = false;
+        let readbackFailureReason = '';
         try {
           const verifyRes = await fetchFn('GET', `/api/v1/orders?order_sn=${encodeURIComponent(orderId)}`);
           if (verifyRes.ok && Array.isArray(verifyRes.json?.data)) {
-            const persisted = verifyRes.json.data.find(o => o.order_sn === orderId);
-            if (persisted && (persisted.tracking_number || persisted.status === 'READY_TO_SHIP' || persisted.status === 'PROCESSED')) {
+            const persisted = verifyRes.json.data.find(o => o.order_sn === orderId || o.id === orderId);
+            const persistedTracking = persisted?.tracking_number ? String(persisted.tracking_number).trim() : '';
+            if (persisted && persistedTracking === genuineTracking) {
               readbackSuccess = true;
+            } else if (!persisted) {
+              readbackFailureReason = `Không tìm thấy đơn #${orderId} trong cơ sở dữ liệu D1`;
+            } else {
+              readbackFailureReason = `MVĐ trong D1 (${persistedTracking || 'trống'}) không khớp với MVĐ sàn cấp (${genuineTracking})`;
             }
+          } else {
+            readbackFailureReason = 'Không nhận được dữ liệu hợp lệ khi đối soát D1';
           }
         } catch (readErr) {
           console.warn('[D1 Readback Notice]', readErr);
+          readbackFailureReason = readErr.message || 'Lỗi kết nối khi đối soát D1';
+        }
+
+        // Prevent false success toasts: if readback does not match exactly, fail closed
+        if (!readbackSuccess) {
+          window.showToast(`⚠️ Không thể xác nhận chuẩn bị hàng: ${readbackFailureReason}. Chưa ghi nhận D1.`);
+          if (btn) {
+            btn.innerHTML = '📦 Chuẩn bị';
+            btn.disabled = false;
+          }
+          return;
         }
 
         // Reload fresh authoritative state from D1
@@ -193,7 +212,11 @@
           window.applyOrderFilters();
         }
 
-        window.showToast(`✅ Chuẩn bị hàng thành công! MVĐ: ${genuineTracking}${readbackSuccess ? ' (Đã ghi D1)' : ''}`);
+        window.showToast(`✅ Chuẩn bị hàng thành công! MVĐ: ${genuineTracking} (Đã đối soát ghi D1)`);
+        if (btn) {
+          btn.innerHTML = '✅ Đã chuẩn bị';
+          btn.disabled = true;
+        }
       } else {
         const errMsg = res.json?.data?.failed?.[0]?.reason || (typeof res.json?.error === 'object' ? (res.json?.error?.message || res.json?.error?.code) : res.json?.error) || 'Sàn từ chối cấp mã vận đơn.';
         window.showToast(`⚠️ Không thể chuẩn bị hàng: ${errMsg}`);
@@ -240,7 +263,7 @@
       window.showToast('ℹ️ Hiện tại không có đơn hàng hỏa tốc trong danh sách.');
       return;
     }
-    window.showToast(`⚡ Đang chuẩn bị in ${instantRows.length} đơn hỏa tốc (SPX Instant, Grab, Aha)...`);
+    window.showToast(`⚡ Đang chuẩn bị in ${instantRows.length} đơn hỏa tốc...`);
     openModalPrintLabel();
   }
 
@@ -300,6 +323,10 @@
         btn.classList.add('active');
       }
     });
+    const titleEl = document.getElementById('watermark-preview-platform-title');
+    if (titleEl) {
+      titleEl.innerText = platform;
+    }
     updateWatermarkPreview();
   }
 
@@ -319,9 +346,13 @@
   }
 
   function updateWatermarkPreview() {
-    const message = document.getElementById('watermark-input-message')?.value || 'Quay video khi khui hàng';
-    const hotline = document.getElementById('watermark-input-hotline')?.value || '0909128999';
+    const message = document.getElementById('watermark-input-message')?.value || '';
+    const hotline = document.getElementById('watermark-input-hotline')?.value || '';
     const previewBox = document.getElementById('watermark-live-preview-box');
+    const footerHotline = document.getElementById('watermark-preview-hotline-footer');
+    if (footerHotline) {
+      footerHotline.innerText = hotline ? `Hotline khiếu nại & đổi trả sản phẩm: ${hotline}` : 'Hotline khiếu nại & đổi trả sản phẩm: Chưa thiết lập';
+    }
     if (!previewBox) return;
 
     if (!isWatermarkEnabled) {
@@ -333,11 +364,14 @@
       return;
     }
 
+    const platformLabel = escapeHtml(currentWatermarkPlatform || 'TMĐT');
+    const templateLabel = escapeHtml(currentWatermarkTemplate || 'Mẫu chuẩn');
+
     previewBox.innerHTML = `
       <div style="border:2px dashed #0284c7; padding:8px; border-radius:6px; background:#f0f9ff;">
-        <div style="font-weight:800; font-size:11px; color:#0369a1; text-transform:uppercase;">[${escapeHtml(currentWatermarkPlatform)} - ${escapeHtml(currentWatermarkTemplate)}]</div>
-        <div style="font-size:11px; font-weight:700; color:#0f172a; margin-top:4px;">💬 ${escapeHtml(message)}</div>
-        <div style="font-size:10.5px; color:#dc2626; font-weight:700; margin-top:2px;">📞 Hotline: ${escapeHtml(hotline)}</div>
+        <div style="font-weight:800; font-size:11px; color:#0369a1; text-transform:uppercase;">[${platformLabel} - ${templateLabel}]</div>
+        ${message ? `<div style="font-size:11px; font-weight:700; color:#0f172a; margin-top:4px;">💬 ${escapeHtml(message)}</div>` : '<div style="font-size:11px; color:#94a3b8; font-style:italic; margin-top:4px;">💬 (Chưa có lời nhắn)</div>'}
+        ${hotline ? `<div style="font-size:10.5px; color:#dc2626; font-weight:700; margin-top:2px;">📞 Hotline: ${escapeHtml(hotline)}</div>` : ''}
       </div>
     `;
   }
@@ -502,7 +536,7 @@
     const selectedOrders = getSelectedOrders();
     const orderWithTracking = selectedOrders.find(o => o.tracking_number && String(o.tracking_number).trim() && !/^OFG/i.test(o.tracking_number));
     const realTracking = orderWithTracking ? String(orderWithTracking.tracking_number).trim() : null;
-    const carrier = orderWithTracking ? (orderWithTracking.shipping_carrier || 'ĐVVC') : '';
+    const carrier = orderWithTracking && orderWithTracking.shipping_carrier ? String(orderWithTracking.shipping_carrier).trim() : '';
 
     const width = document.getElementById('thermal-width-input')?.value || 35;
     const height = document.getElementById('thermal-height-input')?.value || 22;
@@ -528,7 +562,7 @@
             <div style="width:48px; height:48px; background:#000; border-radius:4px; display:flex; align-items:center; justify-content:center; color:#fff; font-size:10px; font-weight:800;">QR</div>
             <div style="font-size:10px; color:#1e293b; line-height:1.2;">
               <div style="font-weight:700; font-family:monospace;">${escapeHtml(realTracking)}</div>
-              <div style="color:#64748b;">${escapeHtml(carrier)}</div>
+              ${carrier ? `<div style="color:#64748b;">${escapeHtml(carrier)}</div>` : ''}
             </div>
           </div>
         `;
@@ -537,6 +571,7 @@
           <div style="display:flex; flex-direction:column; align-items:center; gap:2px;">
             <div style="width:140px; height:32px; background:repeating-linear-gradient(90deg, #000 0px, #000 2px, transparent 2px, transparent 4px);"></div>
             <div style="font-size:9.5px; font-weight:700; font-family:monospace; color:#0f172a;">${escapeHtml(realTracking)}</div>
+            ${carrier ? `<div style="font-size:9px; color:#64748b; margin-top:2px;">${escapeHtml(carrier)}</div>` : ''}
           </div>
         `;
       }
@@ -654,6 +689,30 @@
     }
   }
 
+  function openSingleOrderPrint(orderId) {
+    const row = document.querySelector(`tr[data-ordersn="${orderId}"]`);
+    const cb = row?.querySelector('.order-cb');
+    if (cb) {
+      document.querySelectorAll('.order-cb').forEach(c => { c.checked = false; });
+      cb.checked = true;
+      if (typeof window.updateSelectedOrdersCount === 'function') {
+        window.updateSelectedOrdersCount();
+      }
+    }
+    openModalPrintLabel();
+  }
+
+  function viewOrderDetail(orderId) {
+    const orders = window.__OMIHUB_LIVE_STATE__?.orders || [];
+    const matched = orders.find(o => o.order_sn === orderId || o.id === orderId);
+    if (matched) {
+      renderItemsInQuickView([matched], false);
+      window.openModal('modal-view-items');
+    } else {
+      window.showToast(`ℹ️ Chi tiết đơn hàng #${escapeHtml(orderId)}`);
+    }
+  }
+
   function renderOrdersTable(orders) {
     const tbody = document.getElementById('orders-table-tbody');
     if (!tbody) return;
@@ -675,20 +734,31 @@
 
     validOrders.forEach((order, idx) => {
       const tr = document.createElement('tr');
-      const orderId = order.order_sn || order.id || `ORD-${idx + 1}`;
-      const channel = (order.channel || 'shopee').toLowerCase();
-      const status = (order.status || 'READY_TO_SHIP').toUpperCase();
-      const whStatus = (order.warehouse_status || 'CHO_XAC_NHAN').toUpperCase();
-      const carrier = order.shipping_carrier || 'SPX Express';
-      const isExpress = /instant|hỏa tốc|trong ngày|now|grab|aha/i.test(carrier);
-      const tracking = order.tracking_number || '';
-      const hasRealTracking = Boolean(tracking && String(tracking).trim() && !/^OFG/i.test(tracking));
+      const orderId = order.order_sn || order.id || '';
+      const channel = order.channel ? String(order.channel).trim().toLowerCase() : '';
+      const status = order.status ? String(order.status).trim().toUpperCase() : '';
+      const whStatus = order.warehouse_status ? String(order.warehouse_status).trim().toUpperCase() : '';
+      const carrier = order.shipping_carrier ? String(order.shipping_carrier).trim() : '';
+      const isExpress = carrier ? /instant|hỏa tốc|trong ngày|now|grab|aha/i.test(carrier) : false;
+      const tracking = order.tracking_number ? String(order.tracking_number).trim() : '';
+      const hasRealTracking = Boolean(tracking && !/^OFG/i.test(tracking));
 
-      let mainStatus = 'cho-lay-hang';
-      if (status === 'SHIPPED' || status === 'TO_CONFIRM_RECEIVE') mainStatus = 'dang-giao';
-      else if (status === 'DELIVERED') mainStatus = 'da-giao';
-      else if (status === 'COMPLETED') mainStatus = 'hoan-thanh';
-      else if (status === 'CANCELLED' || status === 'IN_CANCEL') mainStatus = 'da-huy';
+      let mainStatus = 'chua-phan-loai';
+      if (status === 'READY_TO_SHIP' || status === 'PROCESSED') {
+        mainStatus = 'cho-lay-hang';
+      } else if (status === 'SHIPPED' || status === 'TO_CONFIRM_RECEIVE') {
+        mainStatus = 'dang-giao';
+      } else if (status === 'DELIVERED') {
+        mainStatus = 'da-giao';
+      } else if (status === 'COMPLETED') {
+        mainStatus = 'hoan-thanh';
+      } else if (status === 'CANCELLED' || status === 'IN_CANCEL') {
+        mainStatus = 'da-huy';
+      } else if (status === 'UNPAID') {
+        mainStatus = 'cho-lay-hang';
+      } else if (!status && whStatus) {
+        mainStatus = 'cho-lay-hang';
+      }
 
       let subStatus = 'chua-xu-ly';
       if (status === 'UNPAID') {
@@ -709,27 +779,41 @@
         ? '<span class="status-badge" style="background:#ff5722; color:#fff; font-size:10px; padding:2px 6px; border-radius:4px;">Shopee</span>'
         : channel === 'lazada'
         ? '<span class="status-badge" style="background:#0f146d; color:#fff; font-size:10px; padding:2px 6px; border-radius:4px;">Lazada</span>'
-        : '<span class="status-badge" style="background:#000; color:#fff; font-size:10px; padding:2px 6px; border-radius:4px;">TikTok</span>';
+        : channel === 'tiktok'
+        ? '<span class="status-badge" style="background:#000; color:#fff; font-size:10px; padding:2px 6px; border-radius:4px;">TikTok</span>'
+        : (channel ? `<span class="status-badge" style="background:#64748b; color:#fff; font-size:10px; padding:2px 6px; border-radius:4px;">${escapeHtml(channel.toUpperCase())}</span>` : '<span class="status-badge" style="background:#94a3b8; color:#fff; font-size:10px; padding:2px 6px; border-radius:4px;">Chưa rõ sàn</span>');
 
       const expressBadge = isExpress
         ? '<span class="status-badge" style="background:#fee2e2; color:#dc2626; font-size:10.5px; font-weight:700; border:1px solid #fecaca; padding:2px 6px; border-radius:4px; margin-left:4px;">⚡ HỎA TỐC</span>'
         : '';
 
+      const carrierDisplay = carrier
+        ? `<div style="font-size:11px; color:#64748b; margin-top:2px;">🚚 ${escapeHtml(carrier)}</div>`
+        : `<div style="font-size:11px; color:#94a3b8; margin-top:2px; font-style:italic;">🚚 Chưa gán ĐVVC</div>`;
+
       const trackingDisplay = hasRealTracking
         ? `<div style="font-weight:700; font-size:12px; color:#0f172a; font-family:monospace;">${escapeHtml(tracking)}</div>
-           <div style="font-size:11px; color:#64748b; margin-top:2px;">🚚 ${escapeHtml(carrier)}</div>
+           ${carrierDisplay}
            <div style="margin-top:4px;"><span class="status-badge" style="font-size:10px; padding:2px 8px; border-radius:4px; background:#dbeafe; color:#1e40af; font-weight:600;">Đã xử lý (Có MVĐ)</span></div>`
         : `<div style="color:#94a3b8; font-size:11.5px; font-style:italic;">Chưa có MVĐ</div>
-           <div style="font-size:11px; color:#64748b; margin-top:2px;">🚚 ${escapeHtml(carrier)}</div>
+           ${carrierDisplay}
            <div style="margin-top:6px;">
              <button class="btn btn-primary" style="padding:4px 10px; font-size:11.5px; font-weight:700; border-radius:6px;" onclick="singlePrepareOrder('${escapeHtml(orderId)}', this)">📦 Chuẩn bị</button>
            </div>`;
 
       const firstItem = Array.isArray(order.items) && order.items.length > 0 ? order.items[0] : null;
-      const itemName = firstItem ? firstItem.item_name : `Đơn hàng #${orderId}`;
-      const itemSku = firstItem ? firstItem.sku : (order.buyer_username || 'Sản phẩm sàn');
+      const itemName = firstItem ? firstItem.item_name : (orderId ? `Đơn hàng #${orderId}` : 'Đơn hàng');
+      const itemSku = firstItem ? (firstItem.sku || firstItem.item_name || 'N/A') : (order.sku || 'N/A');
       const itemQty = firstItem ? (firstItem.quantity || 1) : 1;
       const extraItemsCount = Array.isArray(order.items) && order.items.length > 1 ? ` (+${order.items.length - 1} món)` : '';
+
+      const paymentDisplay = order.payment_method
+        ? `<div style="font-size:11px; color:#64748b; margin-top:2px;">${escapeHtml(order.payment_method)}</div>`
+        : `<div style="font-size:11px; color:#94a3b8; margin-top:2px; font-style:italic;">Chưa rõ phương thức</div>`;
+
+      const buyerDisplay = order.buyer_username
+        ? `<div style="font-size:12px; color:#334155;">${escapeHtml(order.buyer_username)}</div>`
+        : `<div style="font-size:12px; color:#94a3b8; font-style:italic;">Chưa có tên khách</div>`;
 
       tr.innerHTML = `
         <td style="width:40px; text-align:center;">
@@ -748,7 +832,7 @@
           </div>
         </td>
         <td>
-          <div style="font-weight:700; font-size:12.5px; color:var(--primary); font-family:monospace;">${escapeHtml(orderId)}</div>
+          <div style="font-weight:700; font-size:12.5px; color:var(--primary); font-family:monospace;">${orderId ? escapeHtml(orderId) : '<span style="color:#94a3b8; font-style:italic;">Chưa có mã</span>'}</div>
           <div style="display:flex; align-items:center; gap:4px; margin-top:4px;">
             ${channelBadge}
             ${expressBadge}
@@ -759,18 +843,18 @@
         </td>
         <td>
           <div style="font-weight:700; font-size:12.5px; color:#0f172a;">${Number(order.total_amount || 0).toLocaleString('vi-VN')} đ</div>
-          <div style="font-size:11px; color:#64748b; margin-top:2px;">${escapeHtml(order.payment_method || 'Thanh toán trực tiếp')}</div>
+          ${paymentDisplay}
         </td>
         <td>
-          <div style="font-size:12px; color:#334155;">${escapeHtml(order.buyer_username || 'Khách hàng')}</div>
+          ${buyerDisplay}
           <div style="font-size:11px; color:#94a3b8; margin-top:2px;">${new Date(order.created_at || Date.now()).toLocaleTimeString('vi-VN', { hour: '2-digit', minute: '2-digit' })} - ${new Date(order.created_at || Date.now()).toLocaleDateString('vi-VN')}</div>
         </td>
         <td style="text-align:right;">
           <div style="display:flex; gap:4px; justify-content:flex-end; align-items:center;">
             ${hasRealTracking
-              ? `<button class="btn btn-outline" style="padding:4px 8px; font-size:11.5px; font-weight:600;" onclick="window.showToast('🖨️ In phiếu gửi A6 đơn #${escapeHtml(orderId)}')">🖨️ In</button>`
+              ? `<button class="btn btn-outline" style="padding:4px 8px; font-size:11.5px; font-weight:600;" onclick="openSingleOrderPrint('${escapeHtml(orderId)}')">🖨️ In</button>`
               : ''}
-            <button class="btn btn-secondary" style="padding:4px 8px; font-size:11.5px;" onclick="window.showToast('Thông tin đơn: #${escapeHtml(orderId)}')">Chi tiết</button>
+            <button class="btn btn-secondary" style="padding:4px 8px; font-size:11.5px;" onclick="viewOrderDetail('${escapeHtml(orderId)}')">Chi tiết</button>
           </div>
         </td>
       `;
@@ -1038,11 +1122,11 @@
                 <div style="font-weight:700; font-size:13px; margin-bottom:12px;">⚙️ Tùy Chỉnh Lời Nhắn & Hotline:</div>
                 <div style="margin-bottom:12px;">
                   <label style="font-weight:600; font-size:11.5px; color:#475569; display:block; margin-bottom:4px;">Lời nhắn Watermark:</label>
-                  <input type="text" id="watermark-input-message" class="text-input" style="width:100%; font-size:12px;" value="Quay video khi khui hàng" oninput="updateWatermarkPreview()"/>
+                  <input type="text" id="watermark-input-message" class="text-input" style="width:100%; font-size:12px;" placeholder="Nhập lời nhắn watermark (VD: Quay video khi khui hàng)..." oninput="updateWatermarkPreview()"/>
                 </div>
                 <div>
                   <label style="font-weight:600; font-size:11.5px; color:#475569; display:block; margin-bottom:4px;">Hotline khiếu nại & đổi trả:</label>
-                  <input type="text" id="watermark-input-hotline" class="text-input" style="width:100%; font-size:12px;" value="0909128999" oninput="updateWatermarkPreview()"/>
+                  <input type="text" id="watermark-input-hotline" class="text-input" style="width:100%; font-size:12px;" placeholder="Nhập số điện thoại hotline hỗ trợ..." oninput="updateWatermarkPreview()"/>
                 </div>
               </div>
             </div>
@@ -1051,8 +1135,8 @@
               <div style="width:230px; height:340px; background:#ffffff; border:1px solid #cbd5e1; border-radius:4px; box-shadow:0 4px 12px rgba(0,0,0,0.06); padding:10px; display:flex; flex-direction:column; justify-content:space-between;">
                 <div>
                   <div style="display:flex; justify-content:space-between; align-items:center; border-bottom:1px solid #000; padding-bottom:6px;">
-                    <div style="font-weight:900; font-size:13px; color:#ee4d2d;">Shopee</div>
-                    <div style="font-size:9px; font-family:monospace;">SPX Express</div>
+                    <div id="watermark-preview-platform-title" style="font-weight:900; font-size:13px; color:var(--primary);">Shopee</div>
+                    <div id="watermark-preview-carrier-title" style="font-size:9px; font-family:monospace; color:#64748b;">Phiếu giao hàng</div>
                   </div>
                   <div style="padding:10px 0; text-align:center;">
                     <div style="font-size:16px; font-weight:900; font-family:monospace;">17-HY-101-C2</div>
@@ -1060,8 +1144,8 @@
                   </div>
                 </div>
                 <div id="watermark-live-preview-box"></div>
-                <div style="border-top:1px solid #e2e8f0; padding-top:6px; font-size:9.5px; color:#64748b; text-align:center;">
-                  Hotline khiếu nại & đổi trả sản phẩm: 0909128999
+                <div id="watermark-preview-hotline-footer" style="border-top:1px solid #e2e8f0; padding-top:6px; font-size:9.5px; color:#64748b; text-align:center;">
+                  Hotline khiếu nại & đổi trả sản phẩm: Chưa thiết lập
                 </div>
               </div>
             </div>
@@ -1243,5 +1327,7 @@
   window.updateOrderTabCounters = updateOrderTabCounters;
   window.renderOrdersAuthNotice = renderOrdersAuthNotice;
   window.mountOrderFulfillmentModals = mountOrderFulfillmentModals;
+  window.openSingleOrderPrint = openSingleOrderPrint;
+  window.viewOrderDetail = viewOrderDetail;
 
 })(typeof window !== 'undefined' ? window : globalThis);

@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { AnalyticsService } from '../../services/app/src/modules/analytics/analytics.service.ts';
 import { PackingProofService } from '../../services/app/src/modules/packing/packing-proof.service.ts';
 
-describe('Phase 6 Integration: Edge Cache Hit Bypassing D1 & Packing Video R2', () => {
+describe('Phase 6 Integration: Edge Cache Hit Bypassing D1 (packing video coverage: packing-recorder.test.ts)', () => {
   it('should serve cached dashboard stats on subsequent requests without querying D1', async () => {
     const analytics = new AnalyticsService(60);
 
@@ -56,66 +56,5 @@ describe('Phase 6 Integration: Edge Cache Hit Bypassing D1 & Packing Video R2', 
     assert.equal(res2.todayGmv, 4500000);
     // D1 queries count MUST NOT increase!
     assert.equal(d1QueryCount, initialD1Queries);
-  });
-
-  it('should upload WebRTC video to R2 and link key to D1 order tracking number', async () => {
-    const packingService = new PackingProofService();
-
-    let uploadedR2Key = '';
-    let uploadedR2Bytes: Uint8Array | null = null;
-    let uploadedR2Options: any = null;
-
-    const mockBucket = {
-      async put(key: string, bytes: Uint8Array, options: any) {
-        uploadedR2Key = key;
-        uploadedR2Bytes = bytes;
-        uploadedR2Options = options;
-        return {} as any;
-      },
-      async get(key: string) {
-        if (key === uploadedR2Key) {
-          return { key, size: uploadedR2Bytes?.length ?? 0 } as any;
-        }
-        return null;
-      },
-    } as any;
-
-    let executedD1Batch: any[] = [];
-    const mockDb = {
-      prepare(sql: string) {
-        return {
-          bind(...args: any[]) {
-            return { sql, args };
-          },
-        };
-      },
-      async batch(statements: any[]) {
-        executedD1Batch = statements;
-        return [];
-      },
-    } as any;
-
-    // Emulate 100KB WebRTC video recording bytes
-    const sampleVideoBytes = new Uint8Array(102400);
-
-    const res = await packingService.uploadPackingVideo(mockBucket, mockDb, {
-      trackingNumber: 'SPXVN99887766',
-      videoBytes: sampleVideoBytes,
-      operatorId: 'packer_lead_01',
-    });
-
-    assert.equal(res.success, true);
-    assert.equal(res.trackingNumber, 'SPXVN99887766');
-    assert.equal(res.sizeBytes, 102400);
-    assert.ok(uploadedR2Key.startsWith('videos/'));
-    assert.equal(uploadedR2Options.httpMetadata.contentType, 'video/webm');
-    assert.equal(uploadedR2Options.httpMetadata.cacheControl, 'public, max-age=2592000, immutable');
-
-    // Verify D1 batch execution: 1 order update + 1 audit_logs insert = 2 statements
-    assert.equal(executedD1Batch.length, 2);
-    assert.ok(executedD1Batch[0].sql.includes('UPDATE orders'));
-    assert.equal(executedD1Batch[0].args[0], uploadedR2Key);
-    assert.equal(executedD1Batch[0].args[2], 'SPXVN99887766');
-    assert.ok(executedD1Batch[1].sql.includes('INSERT INTO audit_logs'));
   });
 });

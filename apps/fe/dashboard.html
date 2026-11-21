@@ -10,6 +10,7 @@
   <link href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap" rel="stylesheet">
   <link rel="stylesheet" href="./css/orders/order-fulfillment.css">
   <script src="./js/orders/order-fulfillment.js"></script>
+  <script src="./js/packing-recorder/packing-recorder.js"></script>
   
   <style>
     :root {
@@ -3200,107 +3201,8 @@
        VIEW: QUAY VIDEO CAMERA ĐÓNG HÀNG
        ============================================================ -->
   <div class="view-panel" id="view-recorder" style="display:none;">
-    <div class="page-header-row">
-      <div>
-        <h2 class="page-title">Quay Video & Lưu Trữ Bằng Chứng Đóng Hàng</h2>
-        <p class="page-subtitle">Tự động quay video khi quét mã vận đơn, lưu video lên đám mây làm bằng chứng khiếu nại chống tráo hàng / hàng hoàn rỗng</p>
-      </div>
-      <div class="header-action-btns">
-        <button class="btn btn-outline" onclick="showToast('Mở danh sách video đã quay trong ngày')">Thư Viện Video (48)</button>
-        <button class="btn btn-primary" onclick="toggleSimCam()">🔴 Bắt Đầu Ghi Hình</button>
-      </div>
-    </div>
-
-    <div style="display:grid; grid-template-columns: 2fr 1fr; gap:16px;">
-      <!-- CAMERA PREVIEW -->
-      <div class="feature-card" style="background:#000; color:#fff; border-radius:12px; min-height:360px; display:flex; flex-direction:column; justify-content:space-between; padding:20px; position:relative; overflow:hidden;">
-        <div style="display:flex; justify-content:space-between; z-index:2;">
-          <div style="display:flex; align-items:center; gap:8px;">
-            <span style="display:inline-block; width:12px; height:12px; border-radius:50%; background:#ef4444; animation:pulse 1.5s infinite;" id="cam-rec-dot"></span>
-            <span style="font-weight:700; font-size:12px; letter-spacing:1px;" id="cam-rec-label">CAMERA LIVE 1080P</span>
-          </div>
-          <div style="font-size:12px; color:#cbd5e1;" id="cam-timer">00:00:15</div>
-        </div>
-
-        <!-- WATERMARK OVERLAY -->
-        <div style="text-align:center; z-index:2; margin:auto;">
-          <div style="background:rgba(0,0,0,0.6); padding:10px 20px; border-radius:8px; border:1px solid rgba(255,255,255,0.2); display:inline-block;">
-            <div style="font-size:11px; color:#38bdf8;">ĐƠN HÀNG ĐANG ĐÓNG GÓI</div>
-            <div style="font-size:20px; font-weight:800; color:#fff;" id="cam-order-code">SPX029918291VN</div>
-            <div style="font-size:11px; color:#94a3b8;">Shop: @KHO GIA DỤNG HCM • 19/11/2026</div>
-          </div>
-        </div>
-
-        <div style="display:flex; justify-content:space-between; z-index:2;">
-          <span style="font-size:11px; color:#94a3b8;">Thiết bị: Logitech Brio 4K / USB Webcam</span>
-          <span style="font-size:11px; color:#22c55e;">FPS: 60 • Bitrate: 4.2 Mbps</span>
-        </div>
-      </div>
-
-      <!-- CAMERA SETTINGS & LOG -->
-      <div class="feature-card">
-        <h3 style="font-size:14px; font-weight:700; margin-bottom:12px;">Cấu Hình Tự Động Ghi</h3>
-        <div style="display:flex; flex-direction:column; gap:10px; font-size:12px;">
-          <label style="display:flex; align-items:center; gap:8px; cursor:pointer;">
-            <input type="checkbox" checked/>
-            <span>Tự động quay khi quét mã đơn</span>
-          </label>
-          <label style="display:flex; align-items:center; gap:8px; cursor:pointer;">
-            <input type="checkbox" checked/>
-            <span>Tự dừng & lưu khi quét đơn tiếp theo</span>
-          </label>
-          <label style="display:flex; align-items:center; gap:8px; cursor:pointer;">
-            <input type="checkbox" checked/>
-            <span>Đóng dấu Watermark ngày giờ & mã đơn</span>
-          </label>
-          <label style="display:flex; align-items:center; gap:8px; cursor:pointer;">
-            <input type="checkbox" checked/>
-            <span>Lưu trữ Cloud dự phòng 30 ngày</span>
-          </label>
-        </div>
-        <div style="margin-top:20px; padding-top:12px; border-top:1px solid var(--border-light);">
-          <div style="font-weight:600; margin-bottom:8px; font-size:12px;">Video vừa hoàn thành:</div>
-          <div style="font-size:11px; color:#64748b; margin-bottom:4px;">📹 SPX029918291VN_1010.mp4 (4.2 MB)</div>
-          <div style="font-size:11px; color:#64748b;">📹 JNT8827104921_0955.mp4 (3.8 MB)</div>
-        </div>
-      </div>
-    </div>
-
-    <!-- RECENT RECORDED PACKING VIDEOS TABLE -->
-    <div class="feature-card" style="margin-top:16px;">
-      <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:12px;">
-        <h3 style="font-size:14px; font-weight:700;">Danh Sách Video Đóng Hàng Gần Đây (Bằng Chứng Pháp Lý)</h3>
-        <span style="font-size:12px; color:#64748b;">Dung lượng lưu trữ: <strong>48/500 video (2.4 GB / 25 GB)</strong></span>
-      </div>
-      <div class="table-wrap">
-        <table class="custom-table">
-          <thead>
-            <tr>
-              <th>Xem Trước</th>
-              <th>Mã Vận Đơn</th>
-              <th>Mã Đơn Hàng</th>
-              <th>Kênh Bán</th>
-              <th>Thời Lượng</th>
-              <th>Dung Lượng</th>
-              <th>Thời Gian Ghi</th>
-              <th style="text-align:right;">Thao Tác</th>
-            </tr>
-          </thead>
-          <tbody>
-            <tr id="empty-recorder-row">
-              <td colspan="8" style="text-align:center; padding:36px 16px; color:#64748b;">
-                <div style="font-size:24px; margin-bottom:6px;">🎥</div>
-                <div style="font-weight:600; font-size:13px; color:#0f172a;">Chưa có video đóng gói nào được ghi nhận</div>
-                <div style="font-size:11px; margin-top:2px;">Video quay đóng hàng bảo chứng đối soát shipper sẽ được lưu trữ tự động tại Cloudflare R2.</div>
-              </td>
-            </tr>
-          </tbody>
-        </table>
-      </div>
-    </div>
+    <div data-shv-packing-recorder id="shv-packing-recorder-root"></div>
   </div>
-
-
 
   <!-- ============================================================
        VIEW: QUẢN LÝ NHÂN SỰ & PHÂN QUYỀN
@@ -5254,24 +5156,6 @@
       renderPosCart();
     }
 
-    // SIMULATED CAMERA
-    let isCamRecording = true;
-    function toggleSimCam() {
-      isCamRecording = !isCamRecording;
-      const dot = document.getElementById('cam-rec-dot');
-      const label = document.getElementById('cam-rec-label');
-      if (isCamRecording) {
-        dot.style.background = '#ef4444';
-        label.innerText = 'CAMERA LIVE 1080P - RECORDING';
-        showToast('🔴 Đang ghi hình video đóng gói');
-      } else {
-        dot.style.background = '#94a3b8';
-        label.innerText = 'CAMERA TẠM DỪNG';
-        showToast('⏹️ Đã dừng ghi hình và lưu video bằng chứng');
-      }
-    }
-
-  
     // ORDER FULFILLMENT INTERACTIVE HANDLERS & TABLE RENDERING
     let currentOrderMainStatus = 'cho-lay-hang';
     let currentOrderSubStatus = 'chua-xu-ly';

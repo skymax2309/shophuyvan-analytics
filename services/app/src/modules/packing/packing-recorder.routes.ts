@@ -1,0 +1,227 @@
+/**
+ * Packing Recorder HTTP routes — mounted at /api/v1/packing by services/app/src/index.ts.
+ *
+ * Every route requires an authenticated staff session (the /api/v1/* JWT middleware sets
+ * `staffClaims`; this module additionally refuses requests without claims), enforces role
+ * and per-shop access, and scopes every D1 read to the caller's allowed shops.
+ */
+
+import { Hono } from 'hono';
+import type { Context } from 'hono';
+import type { CloudflareEnv } from '../../config/env.schema.ts';
+import { validateCloudflareEnv } from '../../config/env.schema.ts';
+import type { StaffJwtClaims, StaffRole } from '../auth/staff-auth.service.ts';
+import {
+  createErrorResponse,
+  createSuccessResponse,
+  StandardErrorCodes,
+} from '../../../../../packages/contracts/api-envelope.contract.ts';
+import { PACKING_VIDEO_MAX_BYTES } from './packing-recorder.contract.ts';
+import { PackingError } from './packing-proof.service.ts';
+import type { PackingProofService } from './packing-proof.service.ts';
+
+export type PackingRouteVariables = { staffClaims?: StaffJwtClaims };
+type PackingContext = Context<{ Bindings: CloudflareEnv; Variables: PackingRouteVariables }>;
+
+export interface PackingRouteDeps {
+  readonly service: PackingProofService;
+  /** Throws ROLE_ACCESS_DENIED / SHOP_ACCESS_DENIED errors (shared RBAC from index.ts). */
+  readonly enforceRbac: (
+    c: PackingContext,
+    options: { readonly shopId?: string | null; readonly allowedRoles?: ReadonlyArray<StaffRole> }
+  ) => void;
+  readonly isForbiddenError: (err: unknown) => boolean;
+}
+
+const RECORD_ROLES: ReadonlyArray<StaffRole> = ['ADMIN', 'WAREHOUSE_LEAD', 'PACKER', 'OPERATOR'];
+const VIEW_ROLES: ReadonlyArray<StaffRole> = ['ADMIN', 'WAREHOUSE_LEAD', 'PACKER', 'OPERATOR', 'CSKH'];
+const REPLACE_ROLES: ReadonlyArray<StaffRole> = ['ADMIN', 'WAREHOUSE_LEAD'];
+
+function evidenceBucket(env: CloudflareEnv): R2Bucket {
+  return env.EVIDENCE_BUCKET ?? env.BUCKET;
+}
+
+/** `null` = unrestricted (ADMIN or wildcard shop); otherwise the explicit shop allow-list. */
+function shopScope(claims: StaffJwtClaims): ReadonlyArray<string> | null {
+  if (claims.role === 'ADMIN' || claims.allowedShopIds.includes('*')) return null;
+  return claims.allowedShopIds;
+}
+
+function fail(c: PackingContext, deps: PackingRouteDeps, err: unknown): Response {
+  if (err instanceof PackingError) {
+    const code =
+      err.httpStatus === 404
+        ? StandardErrorCodes.NOT_FOUND
+        : err.httpStatus === 409
+          ? StandardErrorCodes.CONFLICT
+          : err.httpStatus === 500
+            ? StandardErrorCodes.INTERNAL_ERROR
+            : StandardErrorCodes.BAD_REQUEST;
+    return c.json(createErrorResponse(code, err.message, { packingCode: err.code }), err.httpStatus);
+  }
+  if (deps.isForbiddenError(err)) {
+    return c.json(createErrorResponse(StandardErrorCodes.FORBIDDEN, (err as Error).message), 403);
+  }
+  return c.json(createErrorResponse(StandardErrorCodes.INTERNAL_ERROR, (err as Error)?.message ?? 'Packing error'), 500);
+}
+
+function requireClaims(c: PackingContext): StaffJwtClaims | null {
+  return c.get('staffClaims') ?? null;
+}
+
+function unauthorized(c: PackingContext): Response {
+  return c.json(
+    createErrorResponse(StandardErrorCodes.UNAUTHORIZED, 'Packing evidence requires an authenticated staff session.'),
+    401
+  );
+}
+
+export function createPackingRoutes(deps: PackingRouteDeps) {
+  const routes = new Hono<{ Bindings: CloudflareEnv; Variables: PackingRouteVariables }>();
+
+  // Resolve a scanned code to a real order and report whether proof video already exists.
+  routes.get('/orders/resolve', async (c) => {
+    try {
+      const claims = requireClaims(c);
+      if (!claims) return unauthorized(c);
+      const env = validateCloudflareEnv(c.env);
+      const shopId = c.req.query('shop_id');
+      deps.enforceRbac(c, { shopId, allowedRoles: VIEW_ROLES });
+
+      const order = await deps.service.resolveOrder(env.DB, c.req.query('code') ?? '', shopId, shopScope(claims));
+      const items = await deps.service.getOrderItems(env.DB, order.orderId);
+      return c.json(
+        createSuccessResponse({
+          orderId: order.orderId,
+          orderSn: order.orderSn,
+          shopId: order.shopId,
+          channel: order.channel,
+          trackingNumber: order.trackingNumber,
+          hasVideo: order.packProofVideoKey !== null,
+          items,
+        })
+      );
+    } catch (err) {
+      return fail(c, deps, err);
+    }
+  });
+
+  // Upload a recorded video (raw body). Order is resolved from the scanned code, never trusted from the client.
+  routes.post('/videos', async (c) => {
+    try {
+      const claims = requireClaims(c);
+      if (!claims) return unauthorized(c);
+      const env = validateCloudflareEnv(c.env);
+      const shopId = c.req.query('shop_id');
+      deps.enforceRbac(c, { shopId, allowedRoles: RECORD_ROLES });
+
+      const replaceExisting = c.req.query('replace') === 'true';
+      if (replaceExisting) {
+        deps.enforceRbac(c, { shopId, allowedRoles: REPLACE_ROLES });
+      }
+
+      const declared = Number(c.req.header('content-length') ?? '0');
+      if (Number.isFinite(declared) && declared > PACKING_VIDEO_MAX_BYTES) {
+        throw new PackingError('PACK_VIDEO_TOO_LARGE', 413, `Video exceeds ${PACKING_VIDEO_MAX_BYTES} bytes.`);
+      }
+      const videoBytes = new Uint8Array(await c.req.arrayBuffer());
+
+      const durationMs = Number(c.req.query('duration_ms'));
+      const result = await deps.service.uploadPackingVideo(
+        evidenceBucket(env),
+        env.DB,
+        {
+          code: c.req.query('code') ?? '',
+          shopId,
+          durationSeconds: Number.isFinite(durationMs) && c.req.query('duration_ms') ? durationMs / 1000 : undefined,
+          videoBytes,
+          replaceExisting,
+        },
+        claims.sub,
+        shopScope(claims)
+      );
+
+      return c.json(
+        createSuccessResponse({
+          videoId: result.videoId,
+          orderSn: result.orderSn,
+          trackingNumber: result.trackingNumber,
+          shopId: result.shopId,
+          contentType: result.contentType,
+          fileSizeBytes: result.fileSizeBytes,
+          verified: result.verified,
+        })
+      );
+    } catch (err) {
+      return fail(c, deps, err);
+    }
+  });
+
+  // Paginated lookup of orders that have persisted proof video.
+  routes.get('/videos', async (c) => {
+    try {
+      const claims = requireClaims(c);
+      if (!claims) return unauthorized(c);
+      const env = validateCloudflareEnv(c.env);
+      const shopId = c.req.query('shop_id');
+      deps.enforceRbac(c, { shopId, allowedRoles: VIEW_ROLES });
+
+      const result = await deps.service.lookupPackingVideos(env.DB, {
+        search: c.req.query('search') ?? undefined,
+        shopId,
+        scopeShopIds: shopScope(claims),
+        page: c.req.query('page') ? Number.parseInt(c.req.query('page')!, 10) : undefined,
+        limit: c.req.query('limit') ? Number.parseInt(c.req.query('limit')!, 10) : undefined,
+      });
+      return c.json(
+        createSuccessResponse(result.items, {
+          page: result.page,
+          limit: result.limit,
+          total: result.total,
+          totalPages: Math.ceil(result.total / result.limit),
+          hasNext: result.page * result.limit < result.total,
+        })
+      );
+    } catch (err) {
+      return fail(c, deps, err);
+    }
+  });
+
+  // Authenticated playback with HTTP Range support (fetch with Bearer token; not a public URL).
+  routes.get('/videos/stream', async (c) => {
+    try {
+      const claims = requireClaims(c);
+      if (!claims) return unauthorized(c);
+      const env = validateCloudflareEnv(c.env);
+      const shopId = c.req.query('shop_id');
+      deps.enforceRbac(c, { shopId, allowedRoles: VIEW_ROLES });
+
+      const playback = await deps.service.getPackingVideoPlayback(
+        evidenceBucket(env),
+        env.DB,
+        { code: c.req.query('code') ?? '', shopId, scopeShopIds: shopScope(claims) },
+        c.req.header('range')
+      );
+
+      const headers = new Headers({
+        'Content-Type': playback.contentType,
+        'Accept-Ranges': 'bytes',
+        'Cache-Control': 'private, no-store',
+        'X-Content-Type-Options': 'nosniff',
+      });
+      if (playback.etag) headers.set('ETag', playback.etag);
+
+      if (playback.range) {
+        headers.set('Content-Range', `bytes ${playback.range.start}-${playback.range.end}/${playback.totalSize}`);
+        headers.set('Content-Length', String(playback.range.end - playback.range.start + 1));
+        return new Response(playback.body, { status: 206, headers });
+      }
+      headers.set('Content-Length', String(playback.totalSize));
+      return new Response(playback.body, { status: 200, headers });
+    } catch (err) {
+      return fail(c, deps, err);
+    }
+  });
+
+  return routes;
+}

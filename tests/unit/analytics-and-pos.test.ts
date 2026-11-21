@@ -14,8 +14,10 @@ describe('Phase 6 Unit: Analytics Cache, POS Checkout & Packing Video', () => {
   it('should generate deterministic R2 video storage keys', () => {
     const packing = new PackingProofService();
     const epoch = 1732000000000;
-    const key = packing.buildVideoKey('SPXVN0123456789', epoch);
-    assert.match(key, /^videos\/\d{4}-\d{2}-\d{2}\/SPXVN0123456789\.webm$/);
+    const key = packing.buildVideoKey('shop_01', 'SN-0001', 'SPXVN0123456789', epoch);
+    assert.equal(key, `videos/shop_01/2024-11-19/SN-0001_SPXVN0123456789_${epoch}.webm`);
+    assert.equal(packing.buildVideoKey('shop_01', 'SN-0001', 'SPXVN0123456789', epoch), key, 'same inputs => same key');
+    assert.match(packing.buildVideoKey('a/../b', 'x y', 'z?', epoch, 'mp4'), /^videos\/a____b\/2024-11-19\/x_y_z__1732000000000\.mp4$/, 'path characters are sanitised');
   });
 
   it('should calculate POS checkout total and generate atomic D1 statements', async () => {

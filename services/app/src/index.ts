@@ -44,6 +44,7 @@ import { BotOrchestratorService } from './modules/ai/bot-orchestrator.service.ts
 import { AnalyticsService } from './modules/analytics/analytics.service.ts';
 import { PosService } from './modules/pos/pos.service.ts';
 import { PackingProofService } from './modules/packing/packing-proof.service.ts';
+import { createPackingRoutes } from './modules/packing/packing-recorder.routes.ts';
 import {
   createSuccessResponse,
   createErrorResponse,
@@ -1741,6 +1742,17 @@ app.get('/api/v1/orders/:orderSn/label', async (c) => {
     return c.json(createErrorResponse(StandardErrorCodes.INTERNAL_ERROR, err.message), 500);
   }
 });
+
+// 5B. Packing Proof Video (MediaRecorder upload -> R2 + D1 pack_proof_video_key, authenticated lookup/playback)
+// Mounted after the /api/v1/* JWT middleware so every packing route runs behind staff authentication.
+app.route(
+  '/api/v1/packing',
+  createPackingRoutes({
+    service: packingService,
+    enforceRbac: (c, options) => enforceStaffRbac(c, options),
+    isForbiddenError,
+  })
+);
 
 // 6. Webhooks (Shopee, Lazada OMS & Lazada IM Chat Callback 138495)
 app.post('/api/webhooks/shopee', async (c) => {
