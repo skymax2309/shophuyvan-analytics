@@ -79,30 +79,39 @@ export class WebhookIngestionService {
     const now = Date.now();
     const r2Key = this.buildR2Key(parsed.channel, parsed.orderSn, now);
 
-    // 1. Resolve existing order record in D1 (scoped by order_sn + shop_id + channel) to preserve FK integrity and avoid redundant writes
-    let existingOrder: ExistingOrderSnapshot | null = null;
+    // 1. Resolve existing order record in D1 by order_sn to verify tenant ownership and prevent cross-shop corruption
+    let existingOrderBySn: ExistingOrderSnapshot | null = null;
     try {
-      const scopedStmt = db
+      const stmt = db
         .prepare(
-          'SELECT id, shop_id, channel, status, warehouse_status, total_amount, tracking_number, shipping_carrier, r2_payload_key FROM orders WHERE order_sn = ? AND shop_id = ? AND channel = ? LIMIT 1'
+          'SELECT id, shop_id, channel, status, warehouse_status, total_amount, tracking_number, shipping_carrier, r2_payload_key FROM orders WHERE order_sn = ? LIMIT 1'
         )
-        .bind(parsed.orderSn, parsed.shopId, parsed.channel);
-      if (typeof (scopedStmt as any)?.first === 'function') {
-        existingOrder = await (scopedStmt as any).first();
-      }
-      if (!existingOrder) {
-        const fallbackStmt = db
-          .prepare(
-            'SELECT id, shop_id, channel, status, warehouse_status, total_amount, tracking_number, shipping_carrier, r2_payload_key FROM orders WHERE order_sn = ? LIMIT 1'
-          )
-          .bind(parsed.orderSn);
-        if (typeof (fallbackStmt as any)?.first === 'function') {
-          existingOrder = await (fallbackStmt as any).first();
-        }
+        .bind(parsed.orderSn);
+      if (typeof (stmt as any)?.first === 'function') {
+        existingOrderBySn = await (stmt as any).first();
       }
     } catch (_) {
-      // Safe fallback for bare statement mocks in unit tests
+      // Safe fallback for mock statements in test fixtures
     }
+
+    // Tenant Isolation Guard: If an order already exists with this order_sn, it MUST belong to the exact same shop_id and channel
+    if (existingOrderBySn) {
+      const existingShopId = existingOrderBySn.shop_id ? String(existingOrderBySn.shop_id).trim() : '';
+      const incomingShopId = parsed.shopId ? String(parsed.shopId).trim() : '';
+      const existingChannel = existingOrderBySn.channel ? String(existingOrderBySn.channel).trim().toLowerCase() : '';
+      const incomingChannel = parsed.channel ? String(parsed.channel).trim().toLowerCase() : '';
+
+      if (
+        (existingShopId && incomingShopId && existingShopId !== incomingShopId) ||
+        (existingChannel && incomingChannel && existingChannel !== incomingChannel)
+      ) {
+        throw new Error(
+          `ORDER_TENANT_COLLISION: order_sn '${parsed.orderSn}' is already registered under shop '${existingShopId}' on channel '${existingChannel}'; incoming webhook from shop '${incomingShopId}' on channel '${incomingChannel}' rejected.`
+        );
+      }
+    }
+
+    const existingOrder = existingOrderBySn;
 
     // 1B. D1 Quota Optimization: Skip redundant R2 upload & D1 batch write if cron snapshot is unchanged
     if (options?.skipIfUnchanged && existingOrder) {
@@ -166,7 +175,8 @@ export class WebhookIngestionService {
         tracking_number = COALESCE(excluded.tracking_number, orders.tracking_number),
         shipping_carrier = COALESCE(excluded.shipping_carrier, orders.shipping_carrier),
         r2_payload_key = excluded.r2_payload_key,
-        updated_at = excluded.updated_at;
+        updated_at = excluded.updated_at
+      WHERE orders.shop_id = excluded.shop_id AND orders.channel = excluded.channel;
     `;
 
     const statements: Array<D1PreparedStatement> = [

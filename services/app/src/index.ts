@@ -1641,29 +1641,18 @@ app.get('/api/v1/orders', async (c) => {
     const isRestrictedStaff =
       Boolean(claims) && claims!.role !== 'ADMIN' && !claims!.allowedShopIds.includes('*');
 
-    if (!shopId && isRestrictedStaff && claims!.allowedShopIds.length === 1) {
-      // Automatically scope single-shop staff to their sole assigned shop
-      const scopedResult = await orderService.listOrders(validatedEnv.DB, {
-        shopId: claims!.allowedShopIds[0],
-        warehouseStatus,
-        status,
-        search,
-        orderSn,
-        channel,
-        page,
-        limit,
-      });
-      return c.json(createSuccessResponse(scopedResult.orders, {
-        page,
-        limit,
-        total: scopedResult.total,
-        totalPages: Math.ceil(scopedResult.total / limit),
-        hasNext: page * limit < scopedResult.total,
-      }));
+    if (isRestrictedStaff) {
+      if (!claims!.allowedShopIds || claims!.allowedShopIds.length === 0) {
+        return c.json(createErrorResponse(StandardErrorCodes.FORBIDDEN, 'FORBIDDEN: Staff has no assigned shops.'), 403);
+      }
+      if (shopId && !claims!.allowedShopIds.includes(shopId)) {
+        return c.json(createErrorResponse(StandardErrorCodes.FORBIDDEN, `FORBIDDEN_SHOP_ACCESS: Access denied to shop "${shopId}".`), 403);
+      }
     }
 
     const result = await orderService.listOrders(validatedEnv.DB, {
       shopId,
+      allowedShopIds: isRestrictedStaff && !shopId ? claims!.allowedShopIds : undefined,
       warehouseStatus,
       status,
       search,
@@ -1673,16 +1662,12 @@ app.get('/api/v1/orders', async (c) => {
       limit,
     });
 
-    const filteredOrders = isRestrictedStaff
-      ? result.orders.filter((o) => claims!.allowedShopIds.includes(o.shop_id))
-      : result.orders;
-
-    return c.json(createSuccessResponse(filteredOrders, {
+    return c.json(createSuccessResponse(result.orders, {
       page,
       limit,
-      total: isRestrictedStaff ? filteredOrders.length : result.total,
-      totalPages: Math.ceil((isRestrictedStaff ? filteredOrders.length : result.total) / limit),
-      hasNext: page * limit < (isRestrictedStaff ? filteredOrders.length : result.total),
+      total: result.total,
+      totalPages: Math.ceil(result.total / limit),
+      hasNext: page * limit < result.total,
     }));
   } catch (err: any) {
     if (isForbiddenError(err)) {
@@ -1718,9 +1703,29 @@ app.post('/api/v1/orders/arrange-shipment', async (c) => {
     });
     const claims = c.get('staffClaims');
 
-    let authContext = body.authContext;
-    if (!authContext && channelId && shopId) {
-      const tokenManager = getTokenManagerService(c);
+    // Validate or server-resolve seller OAuth authorization context (R30-F02)
+    let authContext = null;
+    const tokenManager = getTokenManagerService(c);
+
+    // If client supplied authContext, verify it strictly matches the scoped shopId and channelId
+    if (body.authContext) {
+      const clientAuth = body.authContext;
+      const clientShopId = String(clientAuth.shopId || clientAuth.shop_id || '').trim();
+      const clientChannel = String(clientAuth.channel || clientAuth.channelId || '').trim();
+      if ((clientShopId && clientShopId !== shopId) || (clientChannel && clientChannel !== channelId)) {
+        return c.json(
+          createErrorResponse(
+            StandardErrorCodes.FORBIDDEN,
+            `FORBIDDEN_AUTH_CONTEXT_MISMATCH: Provided authContext belongs to shop "${clientShopId}" / channel "${clientChannel}", rejected for target shop "${shopId}" / channel "${channelId}".`
+          ),
+          403
+        );
+      }
+      authContext = clientAuth;
+    }
+
+    // Always ensure server-resolved valid OAuth credentials bound to shopId and channelId
+    if (!authContext) {
       authContext = await tokenManager.ensureValidShopAuth(validatedEnv.DB, registry, {
         channel: channelId,
         shopId,

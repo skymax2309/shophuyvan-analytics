@@ -1,8 +1,14 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { DatabaseSync } from 'node:sqlite';
+import { fileURLToPath } from 'node:url';
 import { OrderService, type OrderEntity } from '../../services/app/src/modules/orders/order.service.ts';
 import { ConnectorRegistry } from '../../services/app/src/core/connector-registry.ts';
 import { ShopeeConnector } from '../../services/app/src/modules/channels/shopee/shopee.connector.ts';
+import { createD1 } from '../helpers/d1-r2-fixtures.ts';
+
+const migration0001Path = fileURLToPath(new URL('../../services/app/migrations/0001_initial_schema.sql', import.meta.url));
 
 describe('Phase 3 Unit: Order Fulfillment Engine & Status Transitions', () => {
   const sampleOrders: OrderEntity[] = [
@@ -76,23 +82,21 @@ describe('Phase 3 Unit: Order Fulfillment Engine & Status Transitions', () => {
 
   it('should update warehouse status and record audit log inside atomic batch', async () => {
     const orderService = new OrderService();
-    let executedBatch: any[] = [];
+    const sqlite = new DatabaseSync(':memory:');
+    const initialSql = readFileSync(migration0001Path, 'utf8');
+    sqlite.exec(initialSql);
+    const db = createD1(sqlite);
 
-    const mockDb = {
-      prepare(sql: string) {
-        return {
-          bind(...args: any[]) {
-            return { sql, args };
-          },
-        };
-      },
-      async batch(statements: any[]) {
-        executedBatch = statements;
-        return [];
-      },
-    } as any;
+    // Seed test order
+    sqlite
+      .prepare(
+        'INSERT INTO orders (id, shop_id, order_sn, channel, status, warehouse_status, total_amount, currency, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)'
+      )
+      .run('ord_1', 'shop_001', '241119ORDER01', 'shopee', 'READY_TO_SHIP', 'CHO_XAC_NHAN', 350000, 'VND', 1732000000000, 1732000000000);
 
-    const ok = await orderService.updateWarehouseStatus(mockDb, {
+    const ok = await orderService.updateWarehouseStatus(db, {
+      shopId: 'shop_001',
+      channel: 'shopee',
       orderSn: '241119ORDER01',
       newStatus: 'CHO_DONG_GOI',
       operatorId: 'operator_lead_01',
@@ -100,15 +104,17 @@ describe('Phase 3 Unit: Order Fulfillment Engine & Status Transitions', () => {
     });
 
     assert.equal(ok, true);
-    assert.equal(executedBatch.length, 2);
-    // Statement 1: UPDATE orders
-    assert.ok(executedBatch[0].sql.includes('UPDATE orders'));
-    assert.equal(executedBatch[0].args[0], 'CHO_DONG_GOI');
-    assert.equal(executedBatch[0].args[2], '241119ORDER01');
-    // Statement 2: INSERT audit_logs
-    assert.ok(executedBatch[1].sql.includes('INSERT INTO audit_logs'));
-    assert.equal(executedBatch[1].args[1], 'operator_lead_01');
-    assert.equal(executedBatch[1].args[2], 'STATUS_CHANGE_TO_CHO_DONG_GOI');
+
+    // Verify order state in D1
+    const updated = sqlite.prepare('SELECT warehouse_status FROM orders WHERE order_sn = ?').get('241119ORDER01') as any;
+    assert.equal(updated?.warehouse_status, 'CHO_DONG_GOI');
+
+    // Verify audit log
+    const audit = sqlite.prepare('SELECT * FROM audit_logs WHERE target_id = ?').get('241119ORDER01') as any;
+    assert.ok(audit);
+    assert.equal(audit.operator_id, 'operator_lead_01');
+    assert.equal(audit.action, 'STATUS_CHANGE_TO_CHO_DONG_GOI');
+    sqlite.close();
   });
 
   it('should batch arrange shipment via channel connector and produce D1 batch statements', async () => {
@@ -138,20 +144,17 @@ describe('Phase 3 Unit: Order Fulfillment Engine & Status Transitions', () => {
 
     registry.register(new ShopeeConnector(mockShopeeFetcher));
 
-    let executedBatch: any[] = [];
-    const mockDb = {
-      prepare(sql: string) {
-        return {
-          bind(...args: any[]) {
-            return { sql, args };
-          },
-        };
-      },
-      async batch(statements: any[]) {
-        executedBatch = statements;
-        return [];
-      },
-    } as any;
+    const sqlite = new DatabaseSync(':memory:');
+    const initialSql = readFileSync(migration0001Path, 'utf8');
+    sqlite.exec(initialSql);
+    const db = createD1(sqlite);
+
+    // Seed test order
+    sqlite
+      .prepare(
+        'INSERT INTO orders (id, shop_id, order_sn, channel, status, warehouse_status, total_amount, currency, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)'
+      )
+      .run('ord_1', 'shop_001', '241119ORDER01', 'shopee', 'READY_TO_SHIP', 'CHO_XAC_NHAN', 350000, 'VND', 1732000000000, 1732000000000);
 
     const authContext = {
       tenantId: 'inhouse_default',
@@ -171,7 +174,7 @@ describe('Phase 3 Unit: Order Fulfillment Engine & Status Transitions', () => {
       },
     };
 
-    const res = await orderService.batchArrangeShipment(mockDb, registry, {
+    const res = await orderService.batchArrangeShipment(db, registry, {
       shopId: 'shop_001',
       channelId: 'shopee',
       orderSns: ['241119ORDER01'],
@@ -184,9 +187,10 @@ describe('Phase 3 Unit: Order Fulfillment Engine & Status Transitions', () => {
     assert.equal(res.succeeded[0].orderSn, '241119ORDER01');
     assert.equal(res.succeeded[0].trackingNumber, 'SPXVN241119ORDER01');
 
-    // Verify D1 batch statements: 1 order update + 1 audit insert = 2 statements
-    assert.equal(executedBatch.length, 2);
-    assert.ok(executedBatch[0].sql.includes("SET warehouse_status = 'CHO_IN_DON'"));
-    assert.equal(executedBatch[0].args[3], '241119ORDER01');
+    // Verify D1 CAS update took effect
+    const updated = sqlite.prepare('SELECT warehouse_status, tracking_number FROM orders WHERE order_sn = ?').get('241119ORDER01') as any;
+    assert.equal(updated?.warehouse_status, 'CHO_IN_DON');
+    assert.equal(updated?.tracking_number, 'SPXVN241119ORDER01');
+    sqlite.close();
   });
 });
