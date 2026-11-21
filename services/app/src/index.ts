@@ -1873,15 +1873,32 @@ app.post('/api/webhooks/shopee', async (c) => {
       return c.json(createSuccessResponse({ acknowledged: true, testPing: true }));
     }
 
-    const res = await webhookService.ingestOrderWebhook(validatedEnv.BUCKET, validatedEnv.DB, rawBody, {
-      orderSn: String(orderSn),
-      channel: 'shopee',
-      shopId,
-      status: parsed.data?.status || 'READY_TO_SHIP',
-      warehouseStatus: 'CHO_XAC_NHAN',
-      totalAmount: parsed.data?.total_amount || 0,
-      trackingNumber: parsed.data?.tracking_number,
-    });
+    const rawShopeeAmount = parsed.data?.total_amount ?? parsed.total_amount;
+    const hasShopeeAmount =
+      rawShopeeAmount !== undefined &&
+      rawShopeeAmount !== null &&
+      rawShopeeAmount !== '' &&
+      Number.isFinite(Number(rawShopeeAmount));
+    const providerEventTimestamp =
+      parsed.data?.update_time ?? parsed.update_time ?? parsed.timestamp;
+
+    const res = await webhookService.ingestOrderWebhook(
+      validatedEnv.BUCKET,
+      validatedEnv.DB,
+      rawBody,
+      {
+        orderSn: String(orderSn),
+        channel: 'shopee',
+        shopId,
+        status: parsed.data?.status || 'READY_TO_SHIP',
+        warehouseStatus: 'CHO_XAC_NHAN',
+        totalAmount: hasShopeeAmount ? Number(rawShopeeAmount) : undefined,
+        trackingNumber: parsed.data?.tracking_number,
+        providerEventTimestamp,
+        providerEventType: parsed.code !== undefined ? String(parsed.code) : parsed.event_type ?? null,
+      },
+      { skipIfUnchanged: true }
+    );
 
     return c.json(createSuccessResponse(res));
   } catch (err: any) {
@@ -2032,6 +2049,12 @@ app.post('/api/webhooks/lazada', async (c) => {
       rawPrice !== '' &&
       Number.isFinite(Number(rawPrice));
     const totalAmount = hasExplicitPrice ? Number(rawPrice) : undefined;
+    const providerEventTimestamp =
+      parsed.data?.status_update_time ??
+      parsed.data?.update_time ??
+      parsed.update_time ??
+      parsed.timestamp ??
+      parsed.data?.timestamp;
 
     const res = await webhookService.ingestOrderWebhook(
       validatedEnv.BUCKET,
@@ -2046,6 +2069,9 @@ app.post('/api/webhooks/lazada', async (c) => {
         totalAmount,
         trackingNumber: parsed.data?.tracking_code || parsed.data?.tracking_number || parsed.tracking_number,
         shippingCarrier: parsed.data?.shipment_provider || parsed.shipping_carrier,
+        providerEventTimestamp,
+        providerEventId: parsed.data?.trade_order_line_id ? String(parsed.data.trade_order_line_id) : null,
+        providerEventType: messageType !== undefined ? String(messageType) : parsed.event_type ?? null,
       },
       { skipIfUnchanged: true }
     );
@@ -2156,16 +2182,33 @@ app.post('/api/webhooks/tiktok', async (c) => {
       );
     }
 
-    const res = await webhookService.ingestOrderWebhook(validatedEnv.BUCKET, validatedEnv.DB, rawBody, {
-      orderSn: String(rawOrderSn),
-      channel: 'tiktok',
-      shopId,
-      status: parsed.data?.order_status || parsed.order_status || 'READY_TO_SHIP',
-      warehouseStatus: 'CHO_XAC_NHAN',
-      totalAmount: parsed.data?.payment?.total_amount || parsed.total_amount || 0,
-      trackingNumber: parsed.data?.tracking_number || parsed.tracking_number,
-      shippingCarrier: parsed.data?.shipping_provider || parsed.shipping_provider,
-    });
+    const rawTtsAmount = parsed.data?.payment?.total_amount ?? parsed.total_amount;
+    const hasTtsAmount =
+      rawTtsAmount !== undefined &&
+      rawTtsAmount !== null &&
+      rawTtsAmount !== '' &&
+      Number.isFinite(Number(rawTtsAmount));
+    const providerEventTimestamp =
+      parsed.data?.update_time ?? parsed.update_time ?? parsed.timestamp ?? parsed.data?.create_time;
+
+    const res = await webhookService.ingestOrderWebhook(
+      validatedEnv.BUCKET,
+      validatedEnv.DB,
+      rawBody,
+      {
+        orderSn: String(rawOrderSn),
+        channel: 'tiktok',
+        shopId,
+        status: parsed.data?.order_status || parsed.order_status || 'READY_TO_SHIP',
+        warehouseStatus: 'CHO_XAC_NHAN',
+        totalAmount: hasTtsAmount ? Number(rawTtsAmount) : undefined,
+        trackingNumber: parsed.data?.tracking_number || parsed.tracking_number,
+        shippingCarrier: parsed.data?.shipping_provider || parsed.shipping_provider,
+        providerEventTimestamp,
+        providerEventType: parsed.type !== undefined ? String(parsed.type) : parsed.event_type ?? null,
+      },
+      { skipIfUnchanged: true }
+    );
 
     return c.json(createSuccessResponse(res));
   } catch (err: any) {

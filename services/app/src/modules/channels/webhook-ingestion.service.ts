@@ -6,6 +6,8 @@
  *    while preserving progressed warehouse_status transitions.
  */
 
+import { OrderEventCursorService, type EvaluatedOrderEvent } from './order-event-cursor.service.ts';
+
 export interface IngestedWebhookResult {
   readonly success: boolean;
   readonly r2PayloadKey: string;
@@ -13,6 +15,12 @@ export interface IngestedWebhookResult {
   readonly status: string;
   readonly insertedItemsCount: number;
   readonly skippedUnchanged?: boolean;
+  readonly acknowledged?: boolean;
+  readonly action?: string;
+  readonly skippedStale?: boolean;
+  readonly conflictFlagged?: boolean;
+  readonly cursorEventTs?: number | null;
+  readonly eventVersion?: number;
 }
 
 export interface WebhookRawOrderInput {
@@ -27,6 +35,9 @@ export interface WebhookRawOrderInput {
   readonly buyerPhone?: string;
   readonly trackingNumber?: string;
   readonly shippingCarrier?: string;
+  readonly providerEventTimestamp?: unknown;
+  readonly providerEventId?: string | null;
+  readonly providerEventType?: string | null;
   readonly items?: ReadonlyArray<{
     readonly sku: string;
     readonly itemName: string;
@@ -53,6 +64,12 @@ interface ExistingOrderSnapshot {
 }
 
 export class WebhookIngestionService {
+  private readonly eventCursorService: OrderEventCursorService;
+
+  constructor(eventCursorService?: OrderEventCursorService) {
+    this.eventCursorService = eventCursorService ?? new OrderEventCursorService();
+  }
+
   /**
    * Generates deterministic R2 storage key without listing
    * Pattern: webhooks/{channel}/{YYYY-MM-DD}/{order_sn}_{timestamp}.json
@@ -127,48 +144,108 @@ export class WebhookIngestionService {
       parsed.totalAmount !== null &&
       Number.isFinite(parsed.totalAmount);
 
-    // 1B. D1 Quota Optimization: Skip redundant R2 upload & D1 batch write if cron/webhook snapshot is unchanged
-    if (options?.skipIfUnchanged && existingOrder) {
-      const incomingTotal = hasExplicitTotal ? parsed.totalAmount! : (existingOrder.total_amount ?? 0);
-      const incomingTracking = parsed.trackingNumber ?? existingOrder.tracking_number ?? null;
-      const incomingCarrier = parsed.shippingCarrier ?? existingOrder.shipping_carrier ?? null;
-      const isSameStatus = existingOrder.status === parsed.status;
-      const isSameTotal = (existingOrder.total_amount ?? 0) === incomingTotal;
-      const isSameTracking = (existingOrder.tracking_number ?? null) === incomingTracking;
-      const isSameCarrier = (existingOrder.shipping_carrier ?? null) === incomingCarrier;
-
-      if (isSameStatus && isSameTotal && isSameTracking && isSameCarrier) {
-        return {
-          success: true,
-          r2PayloadKey: existingOrder.r2_payload_key || r2Key,
-          orderSn: parsed.orderSn,
-          status: parsed.status,
-          insertedItemsCount: 0,
-          skippedUnchanged: true,
-        };
-      }
-    }
-
-    // 2. Offload raw JSON payload to Cloudflare R2
-    await bucket.put(r2Key, rawPayloadString, {
-      httpMetadata: {
-        contentType: 'application/json',
-      },
-      customMetadata: {
+    // 1B. R35 Phase A: Tenant-scoped event sequencing & state-graph guard BEFORE R2/D1 writes.
+    // Max 3 CAS attempts handles simultaneous Promise.all races deterministically.
+    const maxAttempts = 3;
+    for (let attempt = 0; attempt < maxAttempts; attempt++) {
+      const evaluated: EvaluatedOrderEvent = await this.eventCursorService.evaluateEvent(db, {
         channel: parsed.channel,
         shopId: parsed.shopId,
         orderSn: parsed.orderSn,
-        ingestedAt: new Date(now).toISOString(),
-      },
-    });
+        incomingStatus: parsed.status,
+        rawEventTimestamp: parsed.providerEventTimestamp,
+        rawPayloadString,
+        existingOrderStatus: existingOrder?.status ?? null,
+        existingTotalAmount: existingOrder?.total_amount ?? null,
+        existingTracking: existingOrder?.tracking_number ?? null,
+        existingCarrier: existingOrder?.shipping_carrier ?? null,
+        incomingTotalAmount: parsed.totalAmount,
+        incomingTracking: parsed.trackingNumber,
+        incomingCarrier: parsed.shippingCarrier,
+        skipIfUnchanged: options?.skipIfUnchanged,
+      });
 
-    // 3. Prepare atomic batch for D1
-    const orderId = existingOrder?.id || `ord_${parsed.channel}_${parsed.orderSn}`;
-    const warehouseStatus = parsed.warehouseStatus || 'CHO_XAC_NHAN';
-    const totalAmount = hasExplicitTotal ? parsed.totalAmount! : (existingOrder?.total_amount ?? 0);
-    const currency = parsed.currency || 'VND';
+      if (!evaluated.shouldApply) {
+        await this.eventCursorService.recordSkippedEvent(db, {
+          channel: parsed.channel,
+          shopId: parsed.shopId,
+          orderSn: parsed.orderSn,
+          evaluated,
+        });
+        const isStaleOrRegression =
+          evaluated.decision === 'ACK_SKIPPED_STALE' ||
+          evaluated.decision === 'ACK_SKIPPED_REGRESSION' ||
+          evaluated.decision === 'ACK_MISSING_TS_SKIPPED';
+        return {
+          success: true,
+          acknowledged: true,
+          action: evaluated.decision,
+          skippedStale: isStaleOrRegression,
+          skippedUnchanged: true,
+          conflictFlagged: evaluated.conflictFlagged,
+          r2PayloadKey: existingOrder?.r2_payload_key || '',
+          orderSn: parsed.orderSn,
+          status: existingOrder?.status || evaluated.existingCursor?.last_status || evaluated.normalizedStatus,
+          insertedItemsCount: 0,
+          cursorEventTs: evaluated.existingCursor?.last_event_ts ?? null,
+          eventVersion: evaluated.existingCursor?.event_version,
+        };
+      }
 
-    const orderUpsertQuery = `
+      // Preserve legacy R28/cron mock-DB compatibility when SQLite reads are absent
+      if (!evaluated.hasRealSql && options?.skipIfUnchanged && existingOrder) {
+        const incomingTotal = hasExplicitTotal ? parsed.totalAmount! : (existingOrder.total_amount ?? 0);
+        const incomingTracking = parsed.trackingNumber ?? existingOrder.tracking_number ?? null;
+        const incomingCarrier = parsed.shippingCarrier ?? existingOrder.shipping_carrier ?? null;
+        if (
+          existingOrder.status === evaluated.normalizedStatus &&
+          (existingOrder.total_amount ?? 0) === incomingTotal &&
+          (existingOrder.tracking_number ?? null) === incomingTracking &&
+          (existingOrder.shipping_carrier ?? null) === incomingCarrier
+        ) {
+          return {
+            success: true,
+            acknowledged: true,
+            action: 'ACK_DUPLICATE',
+            r2PayloadKey: existingOrder.r2_payload_key || r2Key,
+            orderSn: parsed.orderSn,
+            status: evaluated.normalizedStatus,
+            insertedItemsCount: 0,
+            skippedUnchanged: true,
+          };
+        }
+      }
+
+      // 2. Offload raw JSON payload to Cloudflare R2 (rolled back via delete if concurrent CAS loses)
+      await bucket.put(r2Key, rawPayloadString, {
+        httpMetadata: {
+          contentType: 'application/json',
+        },
+        customMetadata: {
+          channel: parsed.channel,
+          shopId: parsed.shopId,
+          orderSn: parsed.orderSn,
+          ingestedAt: new Date(now).toISOString(),
+        },
+      });
+
+      // 3. Prepare atomic batch for D1
+      const orderId = existingOrder?.id || `ord_${parsed.channel}_${parsed.orderSn}`;
+      const warehouseStatus = parsed.warehouseStatus || 'CHO_XAC_NHAN';
+      const totalAmount = hasExplicitTotal ? parsed.totalAmount! : (existingOrder?.total_amount ?? 0);
+      const currency = parsed.currency || 'VND';
+      const cursorChannel = String(parsed.channel).trim().toLowerCase();
+      const cursorShopId = String(parsed.shopId).trim();
+
+      const casGuardClause = evaluated.hasRealSql
+        ? ` AND EXISTS (
+            SELECT 1 FROM order_event_cursors c
+            WHERE c.channel = ? AND c.shop_id = ? AND c.order_sn = ?
+              AND c.last_event_ts = ? AND c.last_event_hash = ?
+          )`
+        : '';
+
+      const orderUpsertQuery = `
       INSERT INTO orders (
         id, shop_id, order_sn, channel, status, warehouse_status,
         total_amount, currency, buyer_name, buyer_phone,
@@ -190,16 +267,15 @@ export class WebhookIngestionService {
         shipping_carrier = COALESCE(excluded.shipping_carrier, orders.shipping_carrier),
         r2_payload_key = excluded.r2_payload_key,
         updated_at = excluded.updated_at
-      WHERE orders.shop_id = excluded.shop_id AND orders.channel = excluded.channel;
+      WHERE orders.shop_id = excluded.shop_id AND orders.channel = excluded.channel${casGuardClause};
     `;
 
-    const statements: Array<D1PreparedStatement> = [
-      db.prepare(orderUpsertQuery).bind(
+      const orderBinds: unknown[] = [
         orderId,
         parsed.shopId,
         parsed.orderSn,
         parsed.channel,
-        parsed.status,
+        evaluated.normalizedStatus,
         warehouseStatus,
         totalAmount,
         currency,
@@ -210,47 +286,156 @@ export class WebhookIngestionService {
         r2Key,
         now,
         now,
-        hasExplicitTotal ? 1 : 0
-      ),
-    ];
-
-    // If items are provided, add item inserts to the same atomic batch
-    if (parsed.items && parsed.items.length > 0) {
-      const itemInsertQuery = `
-        INSERT OR REPLACE INTO order_items (
-          id, order_id, order_sn, sku, item_name, quantity, price, image_url, created_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?);
-      `;
-
-      for (let i = 0; i < parsed.items.length; i++) {
-        const item = parsed.items[i];
-        const itemId = `item_${parsed.orderSn}_${i}`;
-        statements.push(
-          db.prepare(itemInsertQuery).bind(
-            itemId,
-            orderId,
-            parsed.orderSn,
-            item.sku,
-            item.itemName,
-            item.quantity,
-            item.price,
-            item.imageUrl ?? null,
-            now
-          )
+        hasExplicitTotal ? 1 : 0,
+      ];
+      if (evaluated.hasRealSql) {
+        orderBinds.push(
+          cursorChannel,
+          cursorShopId,
+          parsed.orderSn,
+          evaluated.effectiveEventTs,
+          evaluated.payloadHash
         );
       }
+
+      const statements: Array<D1PreparedStatement> = [];
+      let applyTuple: { readonly cursorCasStmt: D1PreparedStatement; readonly ledgerStmt: D1PreparedStatement } | null = null;
+      if (evaluated.hasRealSql) {
+        applyTuple = this.eventCursorService.buildApplyStatements(db, {
+          channel: parsed.channel,
+          shopId: parsed.shopId,
+          orderSn: parsed.orderSn,
+          evaluated,
+          nowMs: now,
+        });
+        statements.push(applyTuple.cursorCasStmt);
+      }
+
+      statements.push(db.prepare(orderUpsertQuery).bind(...orderBinds));
+
+      if (parsed.items && parsed.items.length > 0) {
+        if (evaluated.hasRealSql) {
+          const itemInsertQuery = `
+            INSERT OR REPLACE INTO order_items (
+              id, order_id, order_sn, sku, item_name, quantity, price, image_url, created_at
+            )
+            SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?
+            WHERE EXISTS (
+              SELECT 1 FROM order_event_cursors c
+              WHERE c.channel = ? AND c.shop_id = ? AND c.order_sn = ?
+                AND c.last_event_ts = ? AND c.last_event_hash = ?
+            );
+          `;
+          for (let i = 0; i < parsed.items.length; i++) {
+            const item = parsed.items[i];
+            const itemId = `item_${parsed.orderSn}_${i}`;
+            statements.push(
+              db.prepare(itemInsertQuery).bind(
+                itemId,
+                orderId,
+                parsed.orderSn,
+                item.sku,
+                item.itemName,
+                item.quantity,
+                item.price,
+                item.imageUrl ?? null,
+                now,
+                cursorChannel,
+                cursorShopId,
+                parsed.orderSn,
+                evaluated.effectiveEventTs,
+                evaluated.payloadHash
+              )
+            );
+          }
+        } else {
+          const itemInsertQuery = `
+            INSERT OR REPLACE INTO order_items (
+              id, order_id, order_sn, sku, item_name, quantity, price, image_url, created_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?);
+          `;
+          for (let i = 0; i < parsed.items.length; i++) {
+            const item = parsed.items[i];
+            const itemId = `item_${parsed.orderSn}_${i}`;
+            statements.push(
+              db.prepare(itemInsertQuery).bind(
+                itemId,
+                orderId,
+                parsed.orderSn,
+                item.sku,
+                item.itemName,
+                item.quantity,
+                item.price,
+                item.imageUrl ?? null,
+                now
+              )
+            );
+          }
+        }
+      }
+
+      if (applyTuple) {
+        statements.push(applyTuple.ledgerStmt);
+      }
+
+      const batchResults = await db.batch(statements);
+
+      if (evaluated.hasRealSql) {
+        const cursorChanges = (batchResults?.[0] as { meta?: { changes?: number } } | undefined)?.meta?.changes;
+        if (typeof cursorChanges === 'number' && cursorChanges === 0) {
+          // Concurrent race lost to another writer: clean up speculative R2 object and retry evaluation
+          if (typeof (bucket as any).delete === 'function') {
+            try {
+              await (bucket as any).delete(r2Key);
+            } catch {
+              // Best effort cleanup
+            }
+          }
+          continue;
+        }
+      }
+
+      return {
+        success: true,
+        acknowledged: true,
+        action: evaluated.decision,
+        skippedStale: false,
+        r2PayloadKey: r2Key,
+        orderSn: parsed.orderSn,
+        status: evaluated.normalizedStatus,
+        insertedItemsCount: parsed.items?.length ?? 0,
+        skippedUnchanged: false,
+        cursorEventTs: evaluated.effectiveEventTs,
+        eventVersion: evaluated.nextVersion,
+      };
     }
 
-    // Execute atomic batch on D1
-    await db.batch(statements);
+    // Defensive fallback if max concurrent CAS retries exhausted
+    await this.eventCursorService.recordSkippedEvent(db, {
+      channel: parsed.channel,
+      shopId: parsed.shopId,
+      orderSn: parsed.orderSn,
+      evaluated: await this.eventCursorService.evaluateEvent(db, {
+        channel: parsed.channel,
+        shopId: parsed.shopId,
+        orderSn: parsed.orderSn,
+        incomingStatus: parsed.status,
+        rawEventTimestamp: parsed.providerEventTimestamp,
+        rawPayloadString,
+      }),
+      overrideOutcome: 'ACK_SKIPPED_CONCURRENT_RACE',
+    });
 
     return {
       success: true,
-      r2PayloadKey: r2Key,
+      acknowledged: true,
+      action: 'ACK_SKIPPED_CONCURRENT_RACE',
+      skippedStale: true,
+      skippedUnchanged: true,
+      r2PayloadKey: existingOrder?.r2_payload_key || '',
       orderSn: parsed.orderSn,
-      status: parsed.status,
-      insertedItemsCount: parsed.items?.length ?? 0,
-      skippedUnchanged: false,
+      status: existingOrder?.status || parsed.status,
+      insertedItemsCount: 0,
     };
   }
 }
