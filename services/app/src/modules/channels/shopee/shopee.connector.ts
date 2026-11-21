@@ -152,11 +152,10 @@ export class ShopeeConnector implements IChannelConnector {
     });
 
     const data = (await response.json()) as any;
-    if (!response.ok || data?.error) {
-      throw new Error(`SHOPEE_TOKEN_EXCHANGE_FAILED: ${data?.error || response.status} - ${data?.message || 'Unknown error'}`);
-    }
-
     const payload = data.response ?? data;
+    if (!response.ok || (data?.error && data.error !== '') || !payload?.access_token) {
+      throw new Error(`SHOPEE_TOKEN_EXCHANGE_FAILED: ${data?.error || response.status} - ${data?.message || 'Vendor response did not contain access_token'}`);
+    }
     const expireInSec = Number(payload.expire_in ?? 14400);
     const refreshExpireInSec = Number(payload.refresh_expires_in ?? 30 * 86400);
 

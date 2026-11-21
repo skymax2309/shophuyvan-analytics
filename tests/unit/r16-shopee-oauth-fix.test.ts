@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { ShopeeConnector } from '../../services/app/src/modules/channels/shopee/shopee.connector.ts';
+import { LazadaOmsConnector } from '../../services/app/src/modules/channels/lazada/lazada.connector.ts';
 import type { ShopAppCredentials } from '../../packages/contracts/channel-connector.contract.ts';
 
 test('R16: Shopee OAuth V2 Authorization URL & Error Diagnostics Fix', async (t) => {
@@ -131,5 +132,63 @@ test('R16: Shopee OAuth V2 Authorization URL & Error Diagnostics Fix', async (t)
         );
       }
     );
+  });
+
+  await t.test('TC-R16-05: Lazada buildAuthorizationUrl defaults to canonical /channels/lazada/callback', () => {
+    const lazada = new LazadaOmsConnector();
+    const creds: ShopAppCredentials = {
+      channelId: 'lazada',
+      partnerId: '135731',
+      partnerKey: 'UHMS2CUNhAspEYgNMYZ1ywytbHhCx1wK',
+    };
+    const authUrl = lazada.buildAuthorizationUrl(creds, 'state_lazada_test_123');
+    assert.ok(authUrl.startsWith('https://auth.lazada.com/oauth/authorize?'));
+    assert.ok(authUrl.includes('client_id=135731'));
+    assert.ok(authUrl.includes('state=state_lazada_test_123'));
+    assert.ok(authUrl.includes('redirect_uri=https%3A%2F%2Fhuyvan-worker-api.nghiemchihuy.workers.dev%2Fchannels%2Flazada%2Fcallback'));
+  });
+
+  await t.test('TC-R16-06: Lazada exchangeCodeForToken sends all params in query string (legacy ShopHuyVan match)', async () => {
+    let capturedUrl = '';
+    let capturedMethod = '';
+
+    const mockFetch: typeof fetch = async (input, init) => {
+      capturedUrl = String(input);
+      capturedMethod = init?.method || 'GET';
+      return new Response(
+        JSON.stringify({
+          access_token: 'lazada_live_access_token_123',
+          refresh_token: 'lazada_live_refresh_token_456',
+          expires_in: 2592000,
+          refresh_expires_in: 15552000,
+          country_user_info: [{ country: 'vn', seller_id: 'vn_seller_100234' }],
+          account: 'kinhdoanhonlinegiasoc@gmail.com',
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } }
+      );
+    };
+
+    const lazada = new LazadaOmsConnector(mockFetch);
+    const creds: ShopAppCredentials = {
+      channelId: 'lazada',
+      partnerId: '135731',
+      partnerKey: 'UHMS2CUNhAspEYgNMYZ1ywytbHhCx1wK',
+      shopId: 'shop-lazada-200166591213',
+    };
+
+    const tokens = await lazada.exchangeCodeForToken(creds, '0_135731_testcode');
+
+    assert.equal(capturedMethod, 'POST');
+    assert.ok(capturedUrl.startsWith('https://auth.lazada.com/rest/auth/token/create?'));
+    const parsed = new URL(capturedUrl);
+    assert.equal(parsed.searchParams.get('app_key'), '135731');
+    assert.equal(parsed.searchParams.get('code'), '0_135731_testcode');
+    assert.equal(parsed.searchParams.get('sign_method'), 'sha256');
+    const sign = parsed.searchParams.get('sign');
+    assert.ok(sign && /^[0-9A-F]{64}$/.test(sign), `Expected uppercase 64-hex sign, got: ${sign}`);
+
+    assert.equal(tokens.accessToken, 'lazada_live_access_token_123');
+    assert.equal(tokens.refreshToken, 'lazada_live_refresh_token_456');
+    assert.equal(tokens.sellerId, 'vn_seller_100234');
   });
 });

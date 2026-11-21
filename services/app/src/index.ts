@@ -583,6 +583,16 @@ app.post('/api/v1/auth/oauth-initiate/:channel', async (c) => {
           resolvedPartnerKey = decryptedShop.credentials.partnerKey;
         }
       }
+      if (!resolvedPartnerKey) {
+        const fallbackShop = await validatedEnv.DB.prepare(
+          'SELECT partner_key FROM shops WHERE channel = ? AND partner_id = ? AND partner_key IS NOT NULL LIMIT 1'
+        ).bind(channel, partnerId).first<{ partner_key: string }>();
+        if (fallbackShop && fallbackShop.partner_key) {
+          try {
+            resolvedPartnerKey = await decryptSecret(fallbackShop.partner_key, resolveMasterKey(validatedEnv), resolveHistoricalKeys(validatedEnv));
+          } catch {}
+        }
+      }
     }
 
     if (!resolvedPartnerKey) {
@@ -768,16 +778,47 @@ app.get('/api/v1/auth/callback/:channel', async (c) => {
     const cookieState = (getCookie(c, 'shv_oauth_session') || '').trim();
     const state = queryState || cookieState;
     const rawShopId = (c.req.query('shop_id') || '').trim();
+    const isBrowserRequest = (c.req.header('Accept') || '').includes('text/html');
 
-    if (!code || !state) {
+    if (!code) {
       deleteCookie(c, 'shv_oauth_session', { path: '/' });
-      return c.json(createErrorResponse(StandardErrorCodes.BAD_REQUEST, !code ? 'MISSING_OAUTH_CODE' : 'MISSING_OAUTH_STATE'), 400);
+      return c.json(createErrorResponse(StandardErrorCodes.BAD_REQUEST, 'MISSING_OAUTH_CODE'), 400);
+    }
+
+    let resolvedState = state;
+    // Graceful recovery when marketplace strips state in callback (legacy flow compatibility)
+    if (!resolvedState) {
+      const now = Date.now();
+      const candidate = await validatedEnv.DB.prepare(
+        `SELECT * FROM oauth_sessions 
+         WHERE channel = ? 
+           AND status = 'PENDING' 
+           AND expires_at >= ? 
+           AND (shop_id = ? OR shop_id IS NULL OR ? = '')
+         ORDER BY created_at DESC LIMIT 1`
+      ).bind(channel, now, rawShopId, rawShopId).first<{
+        state_nonce: string;
+        channel: string;
+        shop_id: string | null;
+        partner_id: string;
+        redirect_url: string | null;
+        status: string;
+        expires_at: number;
+      }>();
+      if (candidate) {
+        resolvedState = candidate.state_nonce;
+      }
+    }
+
+    if (!resolvedState) {
+      deleteCookie(c, 'shv_oauth_session', { path: '/' });
+      return c.json(createErrorResponse(StandardErrorCodes.BAD_REQUEST, 'MISSING_OAUTH_STATE'), 400);
     }
 
     // Validate state session in D1
     const session = await validatedEnv.DB.prepare(
       'SELECT * FROM oauth_sessions WHERE state_nonce = ? AND channel = ? LIMIT 1'
-    ).bind(state, channel).first<{
+    ).bind(resolvedState, channel).first<{
       state_nonce: string;
       channel: string;
       shop_id: string | null;
@@ -822,6 +863,16 @@ app.get('/api/v1/auth/callback/:channel', async (c) => {
           return c.json(createErrorResponse(StandardErrorCodes.CHANNEL_AUTH_FAILED, 'PARTNER_ID_MISMATCH'), 400);
         }
       }
+      if (!resolvedPartnerKey) {
+        const fallbackShop = await validatedEnv.DB.prepare(
+          'SELECT partner_key FROM shops WHERE channel = ? AND partner_id = ? AND partner_key IS NOT NULL LIMIT 1'
+        ).bind(channel, session.partner_id).first<{ partner_key: string }>();
+        if (fallbackShop && fallbackShop.partner_key) {
+          try {
+            resolvedPartnerKey = await decryptSecret(fallbackShop.partner_key, resolveMasterKey(validatedEnv), resolveHistoricalKeys(validatedEnv));
+          } catch {}
+        }
+      }
     }
 
     if (!resolvedPartnerKey) {
@@ -836,7 +887,7 @@ app.get('/api/v1/auth/callback/:channel', async (c) => {
          AND channel = ? 
          AND status = 'PENDING' 
          AND expires_at >= ?`
-    ).bind(Date.now(), state, channel, Date.now()).run();
+    ).bind(Date.now(), resolvedState, channel, Date.now()).run();
 
     if ((consumeRes?.meta?.changes ?? 0) !== 1) {
       return c.json(createErrorResponse(StandardErrorCodes.CHANNEL_AUTH_FAILED, 'REPLAY_ATTACK_DETECTED'), 400);
@@ -1004,6 +1055,10 @@ app.get('/api/v1/auth/callback/:channel', async (c) => {
     }
 
     deleteCookie(c, 'shv_oauth_session', { path: '/' });
+    if (isBrowserRequest) {
+      return c.redirect(`https://shophuyvan-analytics.nghiemchihuy.workers.dev/dashboard.html#shops?auth=success&channel=${encodeURIComponent(channel)}&shop_id=${encodeURIComponent(targetShopId)}&app=${encodeURIComponent(appCategory)}`);
+    }
+
     return c.json(createSuccessResponse({
       authorized: true,
       channel,
@@ -1037,6 +1092,26 @@ app.get('/api/v1/auth/callback/:channel', async (c) => {
       timestamp: new Date().toISOString()
     }));
 
+    if (c.req.header('Accept')?.includes('text/html')) {
+      return c.html(`
+        <!DOCTYPE html>
+        <html>
+        <head><meta charset="utf-8"><title>Ủy Quyền Gian Hàng - Thất Bại</title></head>
+        <body style="font-family:sans-serif; text-align:center; padding:50px; background:#f8fafc; color:#1e293b;">
+          <div style="max-width:500px; margin:0 auto; background:#fff; padding:30px; border-radius:12px; box-shadow:0 4px 6px -1px rgba(0,0,0,0.1); border:1px solid #e2e8f0;">
+            <h2 style="color:#ef4444; margin-top:0;">⚠️ Kết Nối Gian Hàng Thất Bại</h2>
+            <p style="color:#64748b; font-size:14px;">Không thể hoàn tất ủy quyền OAuth cho kênh <b>${escapeHtml(c.req.param('channel'))}</b>.</p>
+            <div style="background:#fef2f2; border:1px solid #fee2e2; border-radius:6px; padding:12px; margin:15px 0; font-family:monospace; font-size:13px; color:#991b1b; text-align:left;">
+              <div><b>Mã nguyên nhân:</b> ${escapeHtml(reasonCode)}</div>
+              <div style="margin-top:4px; font-size:12px; color:#7f1d1d;"><b>Mã tra cứu:</b> ${escapeHtml(correlationId)}</div>
+            </div>
+            <a href="https://shophuyvan-analytics.nghiemchihuy.workers.dev/dashboard.html#shops" style="display:inline-block; margin-top:10px; padding:10px 24px; background:#ea580c; color:#fff; text-decoration:none; border-radius:6px; font-weight:bold;">Quay Lại Cấu Hình Gian Hàng</a>
+          </div>
+        </body>
+        </html>
+      `, 400);
+    }
+
     return c.json(createErrorResponse(StandardErrorCodes.CHANNEL_AUTH_FAILED, reasonCode), 400);
   }
 });
@@ -1048,14 +1123,14 @@ app.get('/channels/:channel/callback', async (c) => {
   const code = (c.req.query('code') || '').trim();
   const queryState = (c.req.query('state') || '').trim();
   const cookieState = (getCookie(c, 'shv_oauth_session') || '').trim();
-  const state = queryState || cookieState;
+  let state = queryState || cookieState;
   const rawShopId = (c.req.query('shop_id') || '').trim();
 
   let reasonCode = 'UNKNOWN_ERROR';
 
-  if (!code || !state) {
+  if (!code) {
     deleteCookie(c, 'shv_oauth_session', { path: '/' });
-    reasonCode = !code ? 'MISSING_OAUTH_CODE' : 'MISSING_OAUTH_STATE';
+    reasonCode = 'MISSING_OAUTH_CODE';
     console.error(JSON.stringify({
       event: 'oauth_callback_failed',
       channel,
@@ -1070,7 +1145,7 @@ app.get('/channels/:channel/callback', async (c) => {
       <body style="font-family:sans-serif; text-align:center; padding:50px; background:#f8fafc; color:#1e293b;">
         <div style="max-width:500px; margin:0 auto; background:#fff; padding:30px; border-radius:12px; box-shadow:0 4px 6px -1px rgba(0,0,0,0.1); border:1px solid #e2e8f0;">
           <h2 style="color:#ef4444; margin-top:0;">⚠️ Thiếu Thông Tin Xác Thực</h2>
-          <p style="color:#64748b; font-size:14px;">Không tìm thấy mã xác thực (code) hoặc mã phiên (state) hợp lệ từ sàn <b>${escapeHtml(channel)}</b>.</p>
+          <p style="color:#64748b; font-size:14px;">Không tìm thấy mã xác thực (code) từ sàn <b>${escapeHtml(channel)}</b>.</p>
           <div style="background:#fef2f2; border:1px solid #fee2e2; border-radius:6px; padding:10px; margin:15px 0; font-family:monospace; font-size:12px; color:#991b1b; text-align:left;">
             <div><b>Mã nguyên nhân:</b> ${escapeHtml(reasonCode)}</div>
             <div><b>Mã tra cứu:</b> ${escapeHtml(correlationId)}</div>
@@ -1084,6 +1159,59 @@ app.get('/channels/:channel/callback', async (c) => {
 
   try {
     const validatedEnv = validateCloudflareEnv(c.env);
+
+    // Graceful recovery when marketplace (e.g. Shopee) strips state in callback
+    if (!state) {
+      const now = Date.now();
+      const candidate = await validatedEnv.DB.prepare(
+        `SELECT * FROM oauth_sessions 
+         WHERE channel = ? 
+           AND status = 'PENDING' 
+           AND expires_at >= ? 
+           AND (shop_id = ? OR shop_id IS NULL OR ? = '')
+         ORDER BY created_at DESC LIMIT 1`
+      ).bind(channel, now, rawShopId, rawShopId).first<{
+        state_nonce: string;
+        channel: string;
+        shop_id: string | null;
+        partner_id: string;
+        redirect_url: string | null;
+        status: string;
+        expires_at: number;
+      }>();
+      if (candidate) {
+        state = candidate.state_nonce;
+      }
+    }
+
+    if (!state) {
+      deleteCookie(c, 'shv_oauth_session', { path: '/' });
+      reasonCode = 'MISSING_OAUTH_STATE';
+      console.error(JSON.stringify({
+        event: 'oauth_callback_failed',
+        channel,
+        correlationId,
+        reasonCode,
+        timestamp: new Date().toISOString()
+      }));
+      return c.html(`
+        <!DOCTYPE html>
+        <html>
+        <head><meta charset="utf-8"><title>Ủy Quyền Gian Hàng - Thiếu Thông Tin</title></head>
+        <body style="font-family:sans-serif; text-align:center; padding:50px; background:#f8fafc; color:#1e293b;">
+          <div style="max-width:500px; margin:0 auto; background:#fff; padding:30px; border-radius:12px; box-shadow:0 4px 6px -1px rgba(0,0,0,0.1); border:1px solid #e2e8f0;">
+            <h2 style="color:#ef4444; margin-top:0;">⚠️ Thiếu Thông Tin Xác Thực</h2>
+            <p style="color:#64748b; font-size:14px;">Không tìm thấy mã phiên (state) hợp lệ từ sàn <b>${escapeHtml(channel)}</b>.</p>
+            <div style="background:#fef2f2; border:1px solid #fee2e2; border-radius:6px; padding:10px; margin:15px 0; font-family:monospace; font-size:12px; color:#991b1b; text-align:left;">
+              <div><b>Mã nguyên nhân:</b> ${escapeHtml(reasonCode)}</div>
+              <div><b>Mã tra cứu:</b> ${escapeHtml(correlationId)}</div>
+            </div>
+            <a href="https://shophuyvan-analytics.nghiemchihuy.workers.dev/dashboard.html#shops" style="display:inline-block; margin-top:15px; padding:10px 24px; background:#ea580c; color:#fff; text-decoration:none; border-radius:6px; font-weight:bold;">Về OmiHub Dashboard</a>
+          </div>
+        </body>
+        </html>
+      `, 400);
+    }
 
     // Validate single-use state nonce in D1
     const session = await validatedEnv.DB.prepare(
@@ -1140,6 +1268,16 @@ app.get('/channels/:channel/callback', async (c) => {
         if (session.partner_id && shopData.credentials.partnerId && session.partner_id !== shopData.credentials.partnerId) {
           reasonCode = 'PARTNER_ID_MISMATCH';
           throw new Error(reasonCode);
+        }
+      }
+      if (!resolvedPartnerKey) {
+        const fallbackShop = await validatedEnv.DB.prepare(
+          'SELECT partner_key FROM shops WHERE channel = ? AND partner_id = ? AND partner_key IS NOT NULL LIMIT 1'
+        ).bind(channel, session.partner_id).first<{ partner_key: string }>();
+        if (fallbackShop && fallbackShop.partner_key) {
+          try {
+            resolvedPartnerKey = await decryptSecret(fallbackShop.partner_key, resolveMasterKey(validatedEnv), resolveHistoricalKeys(validatedEnv));
+          } catch {}
         }
       }
     }

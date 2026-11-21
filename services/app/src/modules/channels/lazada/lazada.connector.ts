@@ -104,7 +104,10 @@ export class LazadaOmsConnector implements IChannelConnector {
 
     const url = new URL(`${params.baseUrl}${params.apiPath}`);
 
-    if (params.method === 'GET') {
+    // In Lazada Open Platform (matching legacy ShopHuyVan exchangeLazadaToken flow):
+    // GET requests and Auth token endpoints (/auth/token/create, /auth/token/refresh) MUST pass all parameters
+    // and uppercase HMAC-SHA256 sign in the URL query string, even when the HTTP method is POST.
+    if (params.method === 'GET' || params.apiPath.startsWith('/auth/token/')) {
       for (const [k, v] of Object.entries(allParams)) {
         if (v !== undefined && v !== null) {
           url.searchParams.set(k, String(v));
@@ -112,7 +115,10 @@ export class LazadaOmsConnector implements IChannelConnector {
       }
       url.searchParams.set('sign', sign);
 
-      const response = await this.fetcher(url.toString(), { method: 'GET' });
+      const response = await this.fetcher(url.toString(), {
+        method: params.method,
+        headers: { Accept: 'application/json' },
+      });
       const data = (await response.json()) as any;
       if (!response.ok || (data?.code && data.code !== '0')) {
         throw new Error(`LAZADA_API_ERROR [${params.apiPath}]: code=${data?.code || response.status} message=${data?.message || 'Unknown error'}`);
@@ -143,7 +149,7 @@ export class LazadaOmsConnector implements IChannelConnector {
 
   buildAuthorizationUrl(config: ShopAppCredentials, state: string): string {
     const appKey = (config.partnerId ?? '135731').trim();
-    const redirectUrl = (config.redirectUrl ?? 'https://huyvan-worker-api.nghiemchihuy.workers.dev/api/v1/auth/callback/lazada').trim();
+    const redirectUrl = (config.redirectUrl ?? 'https://huyvan-worker-api.nghiemchihuy.workers.dev/channels/lazada/callback').trim();
     return (
       `https://auth.lazada.com/oauth/authorize` +
       `?response_type=code` +
@@ -171,12 +177,16 @@ export class LazadaOmsConnector implements IChannelConnector {
       ? data.country_user_info.find((u: any) => u.country === 'vn') ?? data.country_user_info[0]
       : undefined;
 
+    const resolvedSellerId = vnInfo?.seller_id
+      ? String(vnInfo.seller_id)
+      : (data?.seller_id ? String(data.seller_id) : (data?.account ? String(data.account) : shopId));
+
     return {
       accessToken: String(data.access_token),
       refreshToken: String(data.refresh_token),
       expireAtEpochMs: Date.now() + expiresInSec * 1000,
       refreshTokenExpireAtEpochMs: Date.now() + refreshExpiresInSec * 1000,
-      sellerId: vnInfo?.seller_id ? String(vnInfo.seller_id) : shopId,
+      sellerId: resolvedSellerId,
     };
   }
 

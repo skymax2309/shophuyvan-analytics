@@ -3878,24 +3878,46 @@
     }
 
     function onAppCategoryChange(val) {
+      const channel = (document.getElementById('cfg-shop-channel')?.value || 'shopee').toLowerCase();
       const pInput = document.getElementById('cfg-partner-id');
       const pHint = document.getElementById('cfg-partner-hint');
       const pill = document.getElementById('cfg-app-badge-pill');
-      if (val === 'inhouse') {
-        if (pInput) pInput.value = '2032989';
-        if (pHint) pHint.innerText = '(App chihuy1984)';
-        if (pill) { pill.innerText = 'In-House Live API'; pill.style.background = '#dcfce7'; pill.style.color = '#15803d'; }
-      } else if (val === 'ads') {
-        if (pInput) pInput.value = '2034206';
-        if (pHint) pHint.innerText = '(App ADS GIADUNGHUYVAN)';
-        if (pill) { pill.innerText = 'Shopee Ads API'; pill.style.background = '#fee2e2'; pill.style.color = '#b91c1c'; }
-      } else if (val === 'video') {
-        if (pInput) pInput.value = '2034160';
-        if (pHint) pHint.innerText = '(App GiaDungHuyVan Video)';
-        if (pill) { pill.innerText = 'Shopee Video API'; pill.style.background = '#e0e7ff'; pill.style.color = '#4338ca'; }
+      if (channel === 'lazada') {
+        if (val === 'inhouse') {
+          if (pInput) pInput.value = '135731';
+          if (pHint) pHint.innerText = '(App Huy OMS)';
+          if (pill) { pill.innerText = 'Lazada Live API'; pill.style.background = '#eff6ff'; pill.style.color = '#1d4ed8'; }
+        } else {
+          if (pHint) pHint.innerText = '(Tùy chỉnh)';
+          if (pill) { pill.innerText = 'Custom App API'; pill.style.background = '#f1f5f9'; pill.style.color = '#475569'; }
+        }
+      } else if (channel === 'tiktok') {
+        if (val === 'inhouse') {
+          if (pInput) pInput.value = '739201982';
+          if (pHint) pHint.innerText = '(Live Partner API)';
+          if (pill) { pill.innerText = 'TikTok Live API'; pill.style.background = '#f8fafc'; pill.style.color = '#0f172a'; }
+        } else {
+          if (pHint) pHint.innerText = '(Tùy chỉnh)';
+          if (pill) { pill.innerText = 'Custom App API'; pill.style.background = '#f1f5f9'; pill.style.color = '#475569'; }
+        }
       } else {
-        if (pHint) pHint.innerText = '(Tùy chỉnh)';
-        if (pill) { pill.innerText = 'Custom App API'; pill.style.background = '#f1f5f9'; pill.style.color = '#475569'; }
+        // Shopee
+        if (val === 'inhouse') {
+          if (pInput) pInput.value = '2032989';
+          if (pHint) pHint.innerText = '(App chihuy1984)';
+          if (pill) { pill.innerText = 'In-House Live API'; pill.style.background = '#dcfce7'; pill.style.color = '#15803d'; }
+        } else if (val === 'ads') {
+          if (pInput) pInput.value = '2034206';
+          if (pHint) pHint.innerText = '(App ADS GIADUNGHUYVAN)';
+          if (pill) { pill.innerText = 'Shopee Ads API'; pill.style.background = '#fee2e2'; pill.style.color = '#b91c1c'; }
+        } else if (val === 'video') {
+          if (pInput) pInput.value = '2034160';
+          if (pHint) pHint.innerText = '(App GiaDungHuyVan Video)';
+          if (pill) { pill.innerText = 'Shopee Video API'; pill.style.background = '#e0e7ff'; pill.style.color = '#4338ca'; }
+        } else {
+          if (pHint) pHint.innerText = '(Tùy chỉnh)';
+          if (pill) { pill.innerText = 'Custom App API'; pill.style.background = '#f1f5f9'; pill.style.color = '#475569'; }
+        }
       }
       updateOAuthUrlPreview();
     }
@@ -3956,6 +3978,9 @@
           
           if (s.partnerId) {
             document.getElementById('cfg-partner-id').value = s.partnerId;
+          } else {
+            const ch = (s.channel || 'shopee').toLowerCase();
+            document.getElementById('cfg-partner-id').value = ch === 'lazada' ? '135731' : (ch === 'tiktok' ? '739201982' : '2032989');
           }
           document.getElementById('cfg-partner-key').value = s.partnerKey || '';
           document.getElementById('cfg-shop-region').value = s.region || 'VN';
