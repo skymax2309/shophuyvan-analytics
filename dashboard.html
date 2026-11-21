@@ -1917,7 +1917,7 @@
               <div style="display:flex; align-items:center; justify-content:space-between; flex-wrap:wrap; gap:10px;">
                 <div style="display:flex; align-items:center; gap:8px; flex-wrap:wrap; flex:1;">
                   <div style="position:relative; width:260px;">
-                    <input type="text" class="search-input" id="order-search-input" name="order_search_filter" autocomplete="off" placeholder="🔍 Tìm đơn hàng, mã vận đơn, SKU..." onkeyup="filterOrderSearch(this.value)" style="width:100%; height:34px; font-size:12px;"/>
+                    <input type="search" class="search-input" id="order-search-input" name="order_search_filter" autocomplete="new-password" placeholder="🔍 Tìm đơn hàng, mã vận đơn, SKU..." onkeyup="filterOrderSearch(this.value)" style="width:100%; height:34px; font-size:12px;"/>
                   </div>
                   <button class="btn btn-primary" style="height:34px; padding:0 12px; font-size:12px;" onclick="openModal('modal-prepare-orders')">
                     📦 Chuẩn bị hàng
@@ -5578,6 +5578,13 @@
       const selCountEl = document.getElementById('selected-orders-count');
       if (selCountEl && selCountEl.parentElement) {
         selCountEl.parentElement.innerHTML = `Đã chọn: <strong id="selected-orders-count" style="color:var(--primary);">0</strong> / ${allCount} đơn`;
+      }
+
+      if (pendingCount === 0 && processedCount > 0 && currentOrderSubStatus === 'chua-xu-ly') {
+        const btnProcessed = document.getElementById('btn-sub-processed');
+        if (btnProcessed) {
+          filterOrderSubTab(btnProcessed, 'da-xu-ly');
+        }
       }
     }
 
