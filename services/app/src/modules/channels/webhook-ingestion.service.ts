@@ -76,6 +76,16 @@ export class WebhookIngestionService {
     parsed: WebhookRawOrderInput,
     options?: WebhookIngestOptions
   ): Promise<IngestedWebhookResult> {
+    if (!parsed.orderSn || !String(parsed.orderSn).trim()) {
+      throw new Error('INVALID_ORDER_SN: orderSn is required');
+    }
+    if (!parsed.shopId || !String(parsed.shopId).trim() || String(parsed.shopId).trim().endsWith('_default')) {
+      throw new Error(`INVALID_SHOP_ID: Valid configured seller shopId is required (received '${parsed.shopId}')`);
+    }
+    if (!parsed.channel || !String(parsed.channel).trim()) {
+      throw new Error('INVALID_CHANNEL: channel is required');
+    }
+
     const now = Date.now();
     const r2Key = this.buildR2Key(parsed.channel, parsed.orderSn, now);
 

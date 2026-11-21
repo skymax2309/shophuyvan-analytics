@@ -7,7 +7,7 @@
 /**
  * Computes HMAC-SHA256 hex string using Web Crypto API
  */
-async function hmacSha256Hex(keyString: string, message: string): Promise<string> {
+export async function hmacSha256Hex(keyString: string, message: string): Promise<string> {
   const enc = new TextEncoder();
   const keyData = enc.encode(keyString);
   const messageData = enc.encode(message);

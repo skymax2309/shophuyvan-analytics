@@ -1,6 +1,8 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
+import crypto from 'node:crypto';
 import { app } from '../../services/app/src/index.ts';
+import { encryptSecret } from '../../services/app/src/core/crypto-vault.ts';
 
 describe('Step 5 Integration: TikTok Shop Webhook Ingestion & CSV Import Endpoint', () => {
   const r2Storage = new Map<string, { body: any; metadata?: any }>();
@@ -23,6 +25,7 @@ describe('Step 5 Integration: TikTok Shop Webhook Ingestion & CSV Import Endpoin
   } as any;
 
   const d1Tables = {
+    shops: new Map<string, any>(),
     orders: new Map<string, any>(),
     order_items: [] as any[],
   };
@@ -46,6 +49,21 @@ describe('Step 5 Integration: TikTok Shop Webhook Ingestion & CSV Import Endpoin
       return {};
     },
     async first() {
+      if (sql.includes('FROM shops WHERE channel = ?')) {
+        for (const shop of d1Tables.shops.values()) {
+          if (
+            shop.channel === boundArgs[0] &&
+            (boundArgs.length === 1 ||
+              shop.shop_id === boundArgs[1] ||
+              shop.id === boundArgs[1] ||
+              shop.shop_id === boundArgs[2] ||
+              shop.id === boundArgs[2])
+          ) {
+            return shop;
+          }
+        }
+        return null;
+      }
       return null;
     },
     async all() {
@@ -95,6 +113,15 @@ describe('Step 5 Integration: TikTok Shop Webhook Ingestion & CSV Import Endpoin
   });
 
   it('2. POST /api/webhooks/tiktok should stream payload to R2 and batch write to D1', async () => {
+    const appSecret = 'synthetic_tiktok_secret_test_123456';
+    const encryptedSecret = await encryptSecret(appSecret, mockEnv.OMIHUB_MASTER_ENCRYPTION_KEY);
+    d1Tables.shops.set('giadunghuyvan_tiktok', {
+      id: 'shop_tts_01',
+      channel: 'tiktok',
+      shop_id: 'giadunghuyvan_tiktok',
+      partner_key: encryptedSecret,
+    });
+
     const webhookPayload = JSON.stringify({
       shop_id: 'giadunghuyvan_tiktok',
       type: 1,
@@ -108,9 +135,17 @@ describe('Step 5 Integration: TikTok Shop Webhook Ingestion & CSV Import Endpoin
       },
     });
 
+    const signature = crypto
+      .createHmac('sha256', appSecret)
+      .update(webhookPayload, 'utf8')
+      .digest('hex');
+
     const req = new Request('https://omihub.api/api/webhooks/tiktok', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: signature,
+      },
       body: webhookPayload,
     });
 

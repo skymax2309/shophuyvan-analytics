@@ -1,5 +1,6 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
+import crypto from 'node:crypto';
 import { app } from '../../services/app/src/index.ts';
 
 describe('Phase 7 Full-Stack E2E: Hono Worker API Runtime', () => {
@@ -69,9 +70,16 @@ describe('Phase 7 Full-Stack E2E: Hono Worker API Runtime', () => {
       return { meta: { changes: 1 }, success: true };
     },
     async first() {
-      if (sql.includes('FROM shops WHERE channel = ? AND shop_id = ?')) {
+      if (sql.includes('FROM shops WHERE channel = ?')) {
         for (const shop of d1Tables.shops.values()) {
-          if (shop.channel === boundArgs[0] && shop.shop_id === boundArgs[1]) {
+          if (
+            shop.channel === boundArgs[0] &&
+            (boundArgs.length === 1 ||
+              shop.shop_id === boundArgs[1] ||
+              shop.id === boundArgs[1] ||
+              shop.shop_id === boundArgs[2] ||
+              shop.id === boundArgs[2])
+          ) {
             return shop;
           }
         }
@@ -194,6 +202,7 @@ describe('Phase 7 Full-Stack E2E: Hono Worker API Runtime', () => {
   });
 
   it('5. POST /api/webhooks/shopee should stream raw payload to R2 and batch write to D1', async () => {
+    const webhookUrl = 'https://omihub.api/api/webhooks/shopee';
     const webhookPayload = JSON.stringify({
       shop_id: 'giadunghuyvan_shopee',
       code: 3,
@@ -206,9 +215,18 @@ describe('Phase 7 Full-Stack E2E: Hono Worker API Runtime', () => {
       },
     });
 
-    const req = new Request('https://omihub.api/api/webhooks/shopee', {
+    const partnerKey = 'synthetic_partner_key_test_0123456789';
+    const signature = crypto
+      .createHmac('sha256', partnerKey)
+      .update(`${webhookUrl}|${webhookPayload}`)
+      .digest('hex');
+
+    const req = new Request(webhookUrl, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: signature,
+      },
       body: webhookPayload,
     });
 

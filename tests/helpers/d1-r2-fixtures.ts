@@ -66,10 +66,14 @@ export function createD1(db: DatabaseSync, hooks: D1Hooks = { failBatch: false }
 export function createR2(hooks: R2Hooks = { failPut: false }) {
   const store = new Map<string, { bytes: Uint8Array; httpMetadata: any; customMetadata: any }>();
   const bucket = {
-    async put(key: string, value: Uint8Array, options: any) {
+    async put(key: string, value: Uint8Array | string, options: any) {
       if (hooks.failPut) throw new Error('simulated R2 outage');
+      const bytes =
+        typeof value === 'string'
+          ? new TextEncoder().encode(value)
+          : new Uint8Array(value as any);
       store.set(key, {
-        bytes: new Uint8Array(value),
+        bytes,
         httpMetadata: options?.httpMetadata,
         customMetadata: options?.customMetadata,
       });

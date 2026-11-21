@@ -238,20 +238,34 @@ export class ShopeeConnector implements IChannelConnector {
   async verifyWebhookSignature(
     config: ShopAppCredentials,
     rawBody: string,
-    headers: Record<string, string>
+    headers: Record<string, string>,
+    webhookUrl?: string
   ): Promise<boolean> {
     const partnerKey = config.partnerKey;
     if (!partnerKey) return false;
 
     const authHeader = headers['authorization'] || headers['Authorization'] || '';
-    const webhookUrl = config.redirectUrl || 'https://huyvan-worker-api.nghiemchihuy.workers.dev/api/v1/webhooks/shopee';
+    if (!authHeader) return false;
 
-    return verifyShopeeWebhookSignature({
-      partnerKey,
+    const candidateUrls = [
       webhookUrl,
-      rawBody,
-      authorizationHeader: authHeader,
-    });
+      headers['x-request-url'],
+      config.redirectUrl,
+      'https://omihub.api/api/webhooks/shopee',
+      'https://huyvan-worker-api.nghiemchihuy.workers.dev/api/v1/webhooks/shopee',
+    ].filter((u): u is string => Boolean(u && u.trim()));
+
+    for (const url of candidateUrls) {
+      const valid = await verifyShopeeWebhookSignature({
+        partnerKey,
+        webhookUrl: url,
+        rawBody,
+        authorizationHeader: authHeader,
+      });
+      if (valid) return true;
+    }
+
+    return false;
   }
 
   async fetchOrders(auth: ChannelAuthContext, filter: OrderFetchFilter): Promise<NormalizedOrderPage> {

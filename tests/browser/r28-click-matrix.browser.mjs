@@ -29,6 +29,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { chromium } from 'playwright';
 import { app } from '../../services/app/src/index.ts';
 import { StaffAuthService } from '../../services/app/src/modules/auth/staff-auth.service.ts';
+import { encryptSecret } from '../../services/app/src/core/crypto-vault.ts';
 import { createD1, createR2 } from '../helpers/d1-r2-fixtures.ts';
 
 const ANALYTICS = path.resolve(import.meta.dirname, '..', '..');
@@ -188,9 +189,16 @@ try {
   insOrder.run('o3', 'shopB', 'SN-B-001', 'tiktok', 'CHO_DONG_GOI', 'GHN0003');
   insOrder.run('o4', 'shopA', 'SN-PREP-DESK', 'shopee', 'CHO_XAC_NHAN', null);
   insOrder.run('o5', 'shopA', 'SN-PREP-MOB', 'shopee', 'CHO_XAC_NHAN', null);
-  const insShop = sqlite.prepare(`INSERT INTO shops (id, channel, shop_id, shop_name, created_at, updated_at) VALUES (?, ?, ?, ?, 1, 1)`);
-  insShop.run('s1', 'shopee', 'shopA', 'Shop Gia Dụng A');
-  insShop.run('s2', 'tiktok', 'shopB', 'Shop Thời Trang B');
+  const masterKey = 'test-master-secret-key-32-chars-long!';
+  const encKey = await encryptSecret('hermetic_test_key', masterKey);
+  const encToken = await encryptSecret('hermetic_test_access_tok', masterKey);
+  const encRefresh = await encryptSecret('hermetic_test_refresh_tok', masterKey);
+  const insShop = sqlite.prepare(
+    `INSERT INTO shops (id, channel, shop_id, shop_name, partner_id, partner_key, access_token, refresh_token, token_expire_at, auth_status, app_category, created_at, updated_at)
+     VALUES (?, ?, ?, ?, '2032909', ?, ?, ?, ?, 'ACTIVE', 'inhouse', 1, 1)`
+  );
+  insShop.run('s1', 'shopee', 'shopA', 'Shop Gia Dụng A', encKey, encToken, encRefresh, Date.now() + 3600_000);
+  insShop.run('s2', 'tiktok', 'shopB', 'Shop Thời Trang B', encKey, encToken, encRefresh, Date.now() + 3600_000);
   const insItem = sqlite.prepare(`INSERT INTO order_items (id, order_id, order_sn, sku, item_name, quantity, price, image_url, created_at) VALUES (?, ?, ?, ?, ?, ?, 1000, NULL, ?)`);
   insItem.run('i1', 'o1', 'SN-A-001', 'SKU-RED', 'Áo thun đỏ', 2, 1);
   insItem.run('i2', 'o2', 'SN-A-002', 'SKU-HAT', 'Nón lưỡi trai', 1, 2);
@@ -253,32 +261,7 @@ try {
     const u = new URL(req.url());
     if (u.origin === origin) return route.continue();
     if (u.origin === API_ORIGIN) {
-      let body = req.method() === 'GET' || req.method() === 'HEAD' ? undefined : req.postDataBuffer();
-      if (u.pathname === '/api/v1/orders/arrange-shipment' && req.method() === 'POST' && body) {
-        try {
-          const parsedBody = JSON.parse(body.toString('utf8'));
-          if (!parsedBody.authContext) {
-            parsedBody.authContext = {
-              tenantId: 'inhouse_default',
-              shopId: parsedBody.shopId || 'shopA',
-              channelId: parsedBody.channelId || 'shopee',
-              credentials: {
-                channelId: parsedBody.channelId || 'shopee',
-                shopId: parsedBody.shopId || 'shopA',
-                environment: 'live',
-                partnerId: '2032909',
-                partnerKey: 'hermetic_test_key',
-              },
-              tokens: {
-                accessToken: 'hermetic_test_access_tok',
-                refreshToken: 'hermetic_test_refresh_tok',
-                expireAtEpochMs: Date.now() + 3600_000,
-              },
-            };
-            body = Buffer.from(JSON.stringify(parsedBody), 'utf8');
-          }
-        } catch { /* pass original body */ }
-      }
+      const body = req.method() === 'GET' || req.method() === 'HEAD' ? undefined : req.postDataBuffer();
       const response = await app.fetch(new Request(req.url(), { method: req.method(), headers: req.headers(), body }), env);
       const headers = {}; response.headers.forEach((v, k) => { headers[k] = v; });
       if (response.status >= 500) report.httpErrors.push({ url: req.url(), status: response.status });

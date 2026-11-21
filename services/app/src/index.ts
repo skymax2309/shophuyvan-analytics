@@ -1703,11 +1703,11 @@ app.post('/api/v1/orders/arrange-shipment', async (c) => {
     });
     const claims = c.get('staffClaims');
 
-    // Validate or server-resolve seller OAuth authorization context (R30-F02)
-    let authContext = null;
+    // Validate or server-resolve seller OAuth authorization context (R30-F02 / R31-F02)
     const tokenManager = getTokenManagerService(c);
 
-    // If client supplied authContext, verify it strictly matches the scoped shopId and channelId
+    // R31-F02 P0 Remediation: Reject any client-provided authContext.
+    // Seller credentials must always originate server-side via trusted TokenManager.
     if (body.authContext) {
       const clientAuth = body.authContext;
       const clientShopId = String(clientAuth.shopId || clientAuth.shop_id || '').trim();
@@ -1721,23 +1721,30 @@ app.post('/api/v1/orders/arrange-shipment', async (c) => {
           403
         );
       }
-      authContext = clientAuth;
+      return c.json(
+        createErrorResponse(
+          StandardErrorCodes.BAD_REQUEST,
+          'CLIENT_AUTH_CONTEXT_FORBIDDEN: Client-provided authContext is not permitted; seller credentials must be resolved server-side.'
+        ),
+        400
+      );
     }
 
     // Always ensure server-resolved valid OAuth credentials bound to shopId and channelId
-    if (!authContext) {
-      authContext = await tokenManager.ensureValidShopAuth(validatedEnv.DB, registry, {
-        channel: channelId,
-        shopId,
-      });
-    }
+    const authContext = await tokenManager.ensureValidShopAuth(validatedEnv.DB, registry, {
+      channel: channelId,
+      shopId,
+    });
+
+    // Operator ID strictly from verified JWT claims
+    const operatorId = claims?.sub || 'lead_operator';
 
     const result = await orderService.batchArrangeShipment(validatedEnv.DB, registry, {
       shopId,
       channelId,
       orderSns,
       authContext,
-      operatorId: claims?.sub || body.operatorId || 'lead_operator',
+      operatorId,
     });
     return c.json(createSuccessResponse(result));
   } catch (err: any) {
@@ -1787,12 +1794,79 @@ app.route(
   })
 );
 
-// 6. Webhooks (Shopee, Lazada OMS & Lazada IM Chat Callback 138495)
+// 6. Webhooks (Shopee, Lazada OMS & Lazada IM Chat Callback 138495, TikTok Shop)
+// R31-F01 P0 Remediation: Enforce cryptographic vendor authenticity and server-side seller validation
+// BEFORE storing to Cloudflare R2 or persisting mutations in Cloudflare D1.
+
 app.post('/api/webhooks/shopee', async (c) => {
   try {
     const validatedEnv = validateCloudflareEnv(c.env);
     const rawBody = await c.req.text();
-    const parsed = JSON.parse(rawBody);
+    if (!rawBody || !rawBody.trim()) {
+      return c.json(createErrorResponse(StandardErrorCodes.BAD_REQUEST, 'EMPTY_REQUEST_BODY'), 400);
+    }
+
+    let parsed: any;
+    try {
+      parsed = JSON.parse(rawBody);
+    } catch {
+      return c.json(createErrorResponse(StandardErrorCodes.BAD_REQUEST, 'INVALID_JSON_BODY'), 400);
+    }
+
+    const shopId = String(parsed.shop_id || '').trim();
+    if (!shopId || shopId.endsWith('_default')) {
+      return c.json(
+        createErrorResponse(
+          StandardErrorCodes.BAD_REQUEST,
+          'INVALID_SHOP_ID: Valid configured seller shop_id is required'
+        ),
+        400
+      );
+    }
+
+    const authHeader = c.req.header('authorization') || c.req.header('Authorization');
+    if (!authHeader) {
+      return c.json(
+        createErrorResponse(
+          StandardErrorCodes.UNAUTHORIZED,
+          'MISSING_WEBHOOK_SIGNATURE: Shopee webhook requires Authorization signature header'
+        ),
+        401
+      );
+    }
+
+    const credService = getCredentialsService(c);
+    const shopData = await credService.getDecryptedShop(validatedEnv.DB, 'shopee', shopId);
+    if (!shopData || !shopData.credentials.partnerKey) {
+      return c.json(
+        createErrorResponse(
+          StandardErrorCodes.UNAUTHORIZED,
+          `UNAUTHORIZED_SHOP: Shop '${shopId}' is not configured or missing partner key`
+        ),
+        401
+      );
+    }
+
+    const shopeeConnector = registry.resolve('shopee') as ShopeeConnector;
+    const reqHeaders: Record<string, string> = {
+      authorization: authHeader,
+      'x-request-url': c.req.url,
+    };
+    const isValid = await shopeeConnector.verifyWebhookSignature(
+      shopData.credentials,
+      rawBody,
+      reqHeaders,
+      c.req.url
+    );
+    if (!isValid) {
+      return c.json(
+        createErrorResponse(
+          StandardErrorCodes.UNAUTHORIZED,
+          'INVALID_WEBHOOK_SIGNATURE: Shopee webhook signature verification failed'
+        ),
+        401
+      );
+    }
 
     const orderSn = parsed.data?.ordersn || parsed.ordersn || parsed.order_sn;
     if (!orderSn) {
@@ -1802,7 +1876,7 @@ app.post('/api/webhooks/shopee', async (c) => {
     const res = await webhookService.ingestOrderWebhook(validatedEnv.BUCKET, validatedEnv.DB, rawBody, {
       orderSn: String(orderSn),
       channel: 'shopee',
-      shopId: String(parsed.shop_id || 'shopee_default'),
+      shopId,
       status: parsed.data?.status || 'READY_TO_SHIP',
       warehouseStatus: 'CHO_XAC_NHAN',
       totalAmount: parsed.data?.total_amount || 0,
@@ -1819,9 +1893,92 @@ app.post('/api/webhooks/lazada', async (c) => {
   try {
     const validatedEnv = validateCloudflareEnv(c.env);
     const rawBody = await c.req.text();
-    const parsed = JSON.parse(rawBody);
+    if (!rawBody || !rawBody.trim()) {
+      return c.json(createErrorResponse(StandardErrorCodes.BAD_REQUEST, 'EMPTY_REQUEST_BODY'), 400);
+    }
 
-    const orderSn = parsed.order_id ? String(parsed.order_id) : (parsed.data?.order_id ? String(parsed.data.order_id) : null);
+    let parsed: any;
+    try {
+      parsed = JSON.parse(rawBody);
+    } catch {
+      return c.json(createErrorResponse(StandardErrorCodes.BAD_REQUEST, 'INVALID_JSON_BODY'), 400);
+    }
+
+    const url = new URL(c.req.url);
+    const queryParams: Record<string, string> = {};
+    url.searchParams.forEach((v, k) => {
+      queryParams[k] = v;
+    });
+
+    const shopId = String(
+      parsed.seller_id || parsed.shop_id || queryParams.seller_id || queryParams.shop_id || ''
+    ).trim();
+    if (!shopId || shopId.endsWith('_default')) {
+      return c.json(
+        createErrorResponse(
+          StandardErrorCodes.BAD_REQUEST,
+          'INVALID_SHOP_ID: Valid configured seller seller_id is required'
+        ),
+        400
+      );
+    }
+
+    const signHeader =
+      c.req.header('authorization') ||
+      c.req.header('Authorization') ||
+      c.req.header('sign') ||
+      c.req.header('Sign') ||
+      queryParams.sign;
+    if (!signHeader) {
+      return c.json(
+        createErrorResponse(
+          StandardErrorCodes.UNAUTHORIZED,
+          'MISSING_WEBHOOK_SIGNATURE: Lazada webhook requires sign header or query parameter'
+        ),
+        401
+      );
+    }
+
+    const credService = getCredentialsService(c);
+    const shopData = await credService.getDecryptedShop(validatedEnv.DB, 'lazada', shopId);
+    if (!shopData || (!shopData.credentials.partnerKey && !shopData.credentials.chatAppSecret)) {
+      return c.json(
+        createErrorResponse(
+          StandardErrorCodes.UNAUTHORIZED,
+          `UNAUTHORIZED_SHOP: Shop '${shopId}' is not configured or missing secret key`
+        ),
+        401
+      );
+    }
+
+    const lazadaConnector = registry.resolve('lazada') as LazadaOmsConnector;
+    const reqHeaders: Record<string, string> = {
+      authorization: signHeader,
+      sign: signHeader,
+      'x-request-url': c.req.url,
+      'x-webhook-path': url.pathname,
+    };
+    const isValid = await lazadaConnector.verifyWebhookSignature(
+      shopData.credentials,
+      rawBody,
+      reqHeaders,
+      queryParams
+    );
+    if (!isValid) {
+      return c.json(
+        createErrorResponse(
+          StandardErrorCodes.UNAUTHORIZED,
+          'INVALID_WEBHOOK_SIGNATURE: Lazada webhook signature verification failed'
+        ),
+        401
+      );
+    }
+
+    const orderSn = parsed.order_id
+      ? String(parsed.order_id)
+      : parsed.data?.order_id
+      ? String(parsed.data.order_id)
+      : null;
     if (!orderSn) {
       return c.json(createSuccessResponse({ acknowledged: true, testPing: true }));
     }
@@ -1829,7 +1986,7 @@ app.post('/api/webhooks/lazada', async (c) => {
     const res = await webhookService.ingestOrderWebhook(validatedEnv.BUCKET, validatedEnv.DB, rawBody, {
       orderSn: String(orderSn),
       channel: 'lazada',
-      shopId: String(parsed.seller_id || 'lazada_default'),
+      shopId,
       status: parsed.order_status || 'READY_TO_SHIP',
       warehouseStatus: 'CHO_XAC_NHAN',
       totalAmount: parsed.price || 0,
@@ -1845,12 +2002,94 @@ app.post('/api/webhooks/tiktok', async (c) => {
   try {
     const validatedEnv = validateCloudflareEnv(c.env);
     const rawBody = await c.req.text();
-    const parsed = JSON.parse(rawBody);
+    if (!rawBody || !rawBody.trim()) {
+      return c.json(createErrorResponse(StandardErrorCodes.BAD_REQUEST, 'EMPTY_REQUEST_BODY'), 400);
+    }
+
+    let parsed: any;
+    try {
+      parsed = JSON.parse(rawBody);
+    } catch {
+      return c.json(createErrorResponse(StandardErrorCodes.BAD_REQUEST, 'INVALID_JSON_BODY'), 400);
+    }
+
+    const shopId = String(parsed.shop_id || parsed.seller_id || '').trim();
+    if (!shopId || shopId.endsWith('_default')) {
+      return c.json(
+        createErrorResponse(
+          StandardErrorCodes.BAD_REQUEST,
+          'INVALID_SHOP_ID: Valid configured seller shop_id is required'
+        ),
+        400
+      );
+    }
+
+    const signHeader =
+      c.req.header('authorization') ||
+      c.req.header('Authorization') ||
+      c.req.header('x-tts-signature') ||
+      c.req.header('signature');
+    if (!signHeader) {
+      return c.json(
+        createErrorResponse(
+          StandardErrorCodes.UNAUTHORIZED,
+          'MISSING_WEBHOOK_SIGNATURE: TikTok webhook requires signature header'
+        ),
+        401
+      );
+    }
+
+    const credService = getCredentialsService(c);
+    const shopData = await credService.getDecryptedShop(validatedEnv.DB, 'tiktok', shopId);
+    if (!shopData || !shopData.credentials.partnerKey) {
+      return c.json(
+        createErrorResponse(
+          StandardErrorCodes.UNAUTHORIZED,
+          `UNAUTHORIZED_SHOP: Shop '${shopId}' is not configured or missing app secret`
+        ),
+        401
+      );
+    }
+
+    const tiktokConnector = registry.resolve('tiktok') as TikTokConnector;
+    const reqHeaders: Record<string, string> = {
+      authorization: signHeader,
+      'x-tts-signature': signHeader,
+    };
+    const isValid = await tiktokConnector.verifyWebhookSignature(
+      shopData.credentials,
+      rawBody,
+      reqHeaders
+    );
+    if (!isValid) {
+      return c.json(
+        createErrorResponse(
+          StandardErrorCodes.UNAUTHORIZED,
+          'INVALID_WEBHOOK_SIGNATURE: TikTok webhook signature verification failed'
+        ),
+        401
+      );
+    }
+
+    const rawOrderSn = parsed.data?.order_id || parsed.order_id;
+    if (!rawOrderSn) {
+      const eventType = parsed.type ?? parsed.event_type;
+      if (eventType === 0 || eventType === 'TEST' || eventType === 'PING') {
+        return c.json(createSuccessResponse({ acknowledged: true, testPing: true }));
+      }
+      return c.json(
+        createErrorResponse(
+          StandardErrorCodes.BAD_REQUEST,
+          'INVALID_ORDER_SN: order_id is required for TikTok order event'
+        ),
+        400
+      );
+    }
 
     const res = await webhookService.ingestOrderWebhook(validatedEnv.BUCKET, validatedEnv.DB, rawBody, {
-      orderSn: parsed.data?.order_id || parsed.order_id || `TTS_${Date.now()}`,
+      orderSn: String(rawOrderSn),
       channel: 'tiktok',
-      shopId: String(parsed.shop_id || parsed.seller_id || 'tiktok_default'),
+      shopId,
       status: parsed.data?.order_status || parsed.order_status || 'READY_TO_SHIP',
       warehouseStatus: 'CHO_XAC_NHAN',
       totalAmount: parsed.data?.payment?.total_amount || parsed.total_amount || 0,

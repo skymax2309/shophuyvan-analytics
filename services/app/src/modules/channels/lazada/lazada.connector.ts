@@ -22,7 +22,7 @@ import type {
   SendChatMessageInput,
   SendChatMessageResult,
 } from '../../../../../packages/contracts/channel-connector.contract.ts';
-import { signLazadaApi, verifyLazadaWebhookSignature } from './lazada.signer.ts';
+import { signLazadaApi, verifyLazadaWebhookSignature, hmacSha256UpperHex } from './lazada.signer.ts';
 
 const LAZADA_AUTH_BASE_URL = 'https://auth.lazada.com/rest';
 const LAZADA_VN_API_BASE_URL = 'https://api.lazada.vn/rest';
@@ -256,12 +256,24 @@ export class LazadaOmsConnector implements IChannelConnector {
 
     const apiPath = headers['x-webhook-path'] || '/api/webhooks/lazada';
 
-    return verifyLazadaWebhookSignature({
+    if (!receivedSign) return false;
+
+    const validQuery = await verifyLazadaWebhookSignature({
       appSecret,
       apiPath,
       queryParams: extractedQuery,
       receivedSign,
     });
+    if (validQuery) return true;
+
+    if (rawBody) {
+      const bodySig = await hmacSha256UpperHex(appSecret, rawBody);
+      if (bodySig.toUpperCase() === receivedSign.trim().toUpperCase()) {
+        return true;
+      }
+    }
+
+    return false;
   }
 
   async fetchOrders(auth: ChannelAuthContext, filter: OrderFetchFilter): Promise<NormalizedOrderPage> {
