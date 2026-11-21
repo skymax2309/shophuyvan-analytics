@@ -28,6 +28,15 @@ export interface SkuChannelMappingInput {
   readonly ratio?: number;
 }
 
+export interface ListMappingsParams {
+  readonly tenantId?: string;
+  readonly shopId?: string;
+  readonly channel?: string;
+  readonly masterSku?: string;
+  readonly limit?: number;
+  readonly offset?: number;
+}
+
 export class SkuMappingService {
   /**
    * Calculates channel available stock based on Master SKU stock and combo conversion ratio
@@ -108,5 +117,70 @@ export class SkuMappingService {
       .first<SkuChannelMappingEntity>();
 
     return res || null;
+  }
+
+  /**
+   * Lists SKU channel mappings with optional filters and pagination
+   */
+  async listMappings(
+    db: D1Database,
+    params: ListMappingsParams = {}
+  ): Promise<{ mappings: ReadonlyArray<SkuChannelMappingEntity>; total: number }> {
+    const whereClauses: string[] = [];
+    const binds: any[] = [];
+
+    if (params.tenantId) {
+      whereClauses.push('tenant_id = ?');
+      binds.push(params.tenantId);
+    }
+    if (params.shopId) {
+      whereClauses.push('shop_id = ?');
+      binds.push(params.shopId);
+    }
+    if (params.channel) {
+      whereClauses.push('channel = ?');
+      binds.push(params.channel);
+    }
+    if (params.masterSku) {
+      whereClauses.push('master_sku = ?');
+      binds.push(params.masterSku);
+    }
+
+    const whereSql = whereClauses.length > 0 ? `WHERE ${whereClauses.join(' AND ')}` : '';
+    const countRes = await db
+      .prepare(`SELECT COUNT(*) as total FROM sku_channel_mappings ${whereSql}`)
+      .bind(...binds)
+      .first<{ total: number }>();
+    const total = Number(countRes?.total || 0);
+
+    const limit = Math.max(1, Math.min(params.limit || 50, 200));
+    const offset = Math.max(0, params.offset || 0);
+
+    const query = `SELECT * FROM sku_channel_mappings ${whereSql} ORDER BY updated_at DESC LIMIT ? OFFSET ?`;
+    const res = await db.prepare(query).bind(...binds, limit, offset).all<SkuChannelMappingEntity>();
+
+    return {
+      mappings: res.results ?? [],
+      total,
+    };
+  }
+
+  /**
+   * Deletes a channel SKU mapping by id
+   */
+  async deleteMapping(
+    db: D1Database,
+    id: string,
+    tenantId?: string
+  ): Promise<{ success: boolean; deleted: boolean }> {
+    let query = 'DELETE FROM sku_channel_mappings WHERE id = ?';
+    const binds: any[] = [id];
+    if (tenantId) {
+      query += ' AND tenant_id = ?';
+      binds.push(tenantId);
+    }
+    const res = await db.prepare(query).bind(...binds).run();
+    const changes = Number((res as any)?.meta?.changes ?? 0);
+    return { success: true, deleted: changes > 0 };
   }
 }

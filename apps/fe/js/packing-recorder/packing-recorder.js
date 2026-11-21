@@ -25,8 +25,17 @@
     'video/webm;codecs=vp9',
     'video/webm;codecs=vp8',
     'video/webm',
+    'video/mp4;codecs=avc1.42E01E,mp4a.40.2',
     'video/mp4;codecs=avc1',
     'video/mp4'
+  ]
+  var IOS_MIME_CANDIDATES = [
+    'video/mp4;codecs=avc1.42E01E,mp4a.40.2',
+    'video/mp4;codecs=avc1',
+    'video/mp4',
+    'video/webm;codecs=vp9',
+    'video/webm;codecs=vp8',
+    'video/webm'
   ]
   var DEFAULTS = {
     stopCode: 'SHV_STOP_PACKING',
@@ -127,10 +136,18 @@
     return e
   }
 
+  function isIosOrSafari() {
+    var ua = (global.navigator && global.navigator.userAgent) || ''
+    if (/(iPhone|iPad|iPod)/i.test(ua)) return true
+    if (/Safari/i.test(ua) && !/(Chrome|Chromium|CriOS|Edg)/i.test(ua)) return true
+    return false
+  }
+
   function pickMimeType() {
     if (typeof MediaRecorder === 'undefined' || typeof MediaRecorder.isTypeSupported !== 'function') return ''
-    for (var i = 0; i < MIME_CANDIDATES.length; i++) {
-      if (MediaRecorder.isTypeSupported(MIME_CANDIDATES[i])) return MIME_CANDIDATES[i]
+    var list = isIosOrSafari() ? IOS_MIME_CANDIDATES : MIME_CANDIDATES
+    for (var i = 0; i < list.length; i++) {
+      if (MediaRecorder.isTypeSupported(list[i])) return list[i]
     }
     return ''
   }
@@ -918,16 +935,31 @@
     btnMore.addEventListener('click', function () { state.libraryPage += 1; loadLibrary(false) })
     document.addEventListener('keydown', onKeyDown, true)
 
+    function stopRecording(reason) {
+      return finishRecording(reason || 'Dừng thủ công')
+    }
     function onBeforeUnload(ev) {
       var busy = state.session || state.queue.length > 0
       if (busy) { ev.preventDefault(); ev.returnValue = '' }
     }
     function onVisibility() {
       if (document.hidden && state.session) {
+        if (isIosOrSafari() && state.phase === 'recording') {
+          setStatus('Ứng dụng chuyển sang nền trên iOS Safari (PAGE_BACKGROUNDED) — tự động kết thúc & lưu video.', 'warn')
+          stopRecording('PAGE_BACKGROUNDED')
+          return
+        }
         setStatus('Tab đang bị ẩn — hãy giữ tab này hiển thị khi đang quay để video không bị giật.', 'warn')
       }
     }
+    function onPageHide() {
+      if (state.session && state.phase === 'recording') {
+        setStatus('Trang chuyển sang nền (PAGE_BACKGROUNDED) — tự động kết thúc & lưu video.', 'warn')
+        stopRecording('PAGE_BACKGROUNDED')
+      }
+    }
     global.addEventListener('beforeunload', onBeforeUnload)
+    global.addEventListener('pagehide', onPageHide)
     document.addEventListener('visibilitychange', onVisibility)
 
     setPhase('idle', 'Chưa bật camera')
@@ -937,7 +969,7 @@
       startCamera: startCamera,
       stopCamera: stopCamera,
       scan: handleScan,
-      stopRecording: function () { return finishRecording('Dừng thủ công') },
+      stopRecording: stopRecording,
       search: function (term) { searchInput.value = term || ''; return loadLibrary(true) },
       getState: function () {
         return {
@@ -951,6 +983,7 @@
         state.destroyed = true
         document.removeEventListener('keydown', onKeyDown, true)
         document.removeEventListener('visibilitychange', onVisibility)
+        global.removeEventListener('pagehide', onPageHide)
         global.removeEventListener('beforeunload', onBeforeUnload)
         stopCamera()
         if (state.playerUrl) URL.revokeObjectURL(state.playerUrl)

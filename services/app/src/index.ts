@@ -45,6 +45,14 @@ import { AnalyticsService } from './modules/analytics/analytics.service.ts';
 import { PosService } from './modules/pos/pos.service.ts';
 import { PackingProofService } from './modules/packing/packing-proof.service.ts';
 import { createPackingRoutes } from './modules/packing/packing-recorder.routes.ts';
+import { createAnalyticsRoutes } from './modules/analytics/analytics.routes.ts';
+import { InventoryLedgerService } from './modules/inventory/inventory-ledger.service.ts';
+import { createInventoryRoutes } from './modules/inventory/inventory.routes.ts';
+import { TikTokBridgeService } from './modules/channels/tiktok/tiktok-bridge.service.ts';
+import {
+  createTikTokBridgeRoutes,
+  createTikTokInternalBridgeRoutes,
+} from './modules/channels/tiktok/tiktok-bridge.routes.ts';
 import {
   createSuccessResponse,
   createErrorResponse,
@@ -90,6 +98,8 @@ const adsService = new ShopeeAdsService();
 const botService = new BotOrchestratorService();
 const analyticsService = new AnalyticsService();
 const posService = new PosService(inventoryService);
+const inventoryLedgerService = new InventoryLedgerService(skuMappingService);
+const tiktokBridgeService = new TikTokBridgeService();
 const packingService = new PackingProofService();
 const cronReconciler = new CronReconcilerService(webhookService);
 
@@ -1794,6 +1804,47 @@ app.route(
   })
 );
 
+// 5C. Sales & Settlement Analytics (R35 Phase B1)
+app.route(
+  '/api/v1/analytics',
+  createAnalyticsRoutes({
+    service: analyticsService,
+    enforceRbac: (c, options) => enforceStaffRbac(c, options),
+    isForbiddenError,
+  })
+);
+
+// 5D. Warehouse Inventory & Stock Movement Ledger (R35 Phase B2)
+const inventoryRouter = createInventoryRoutes({
+  ledgerService: inventoryLedgerService,
+  inventoryService,
+  skuMappingService,
+  enforceRbac: (c, options) => enforceStaffRbac(c, options),
+  isForbiddenError,
+});
+app.route('/api/v1/inventory', inventoryRouter);
+app.route('/api/v1/products', inventoryRouter);
+
+// 5E. TikTok Chrome Seller Center Bridge UI Routes (R35 Phase C)
+app.route(
+  '/api/v1/channels/tiktok/bridge',
+  createTikTokBridgeRoutes({
+    bridgeService: tiktokBridgeService,
+    ingestionService: webhookService,
+    enforceRbac: (c, options) => enforceStaffRbac(c, options),
+    isForbiddenError,
+  })
+);
+
+// 5F. TikTok Chrome Bridge Internal Collector Routes (HMAC Authenticated)
+app.route(
+  '/api/internal/tiktok-bridge',
+  createTikTokInternalBridgeRoutes({
+    bridgeService: tiktokBridgeService,
+    ingestionService: webhookService,
+  })
+);
+
 // 6. Webhooks (Shopee, Lazada OMS & Lazada IM Chat Callback 138495, TikTok Shop)
 // R31-F01 P0 Remediation: Enforce cryptographic vendor authenticity and server-side seller validation
 // BEFORE storing to Cloudflare R2 or persisting mutations in Cloudflare D1.
@@ -2220,7 +2271,7 @@ app.post('/api/v1/channels/tiktok/import-csv', async (c) => {
   try {
     const validatedEnv = validateCloudflareEnv(c.env);
     const body = await c.req.json();
-    const csvContent = String(body.csvContent || body.content || '');
+    const csvContent = String(body.csvContent || body.content || body.csvText || '');
     const shopId = String(body.shopId || body.shop_id || 'tiktok_default');
     enforceStaffRbac(c, { shopId });
 

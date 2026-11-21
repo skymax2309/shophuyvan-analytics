@@ -12,6 +12,7 @@ export interface CloudflareEnv {
   readonly OMIHUB_MASTER_ENCRYPTION_KEY?: string;
   readonly HISTORICAL_ENCRYPTION_KEYS?: string;
   readonly OMIHUB_JWT_SECRET?: string;
+  readonly TIKTOK_BRIDGE_SECRET?: string;
   readonly OMIHUB_ENFORCE_AUTH?: string;
   readonly ENVIRONMENT?: 'development' | 'test' | 'production';
   readonly OMIHUB_API_BASE_URL?: string;

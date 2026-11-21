@@ -44,6 +44,20 @@ export interface StockAlertAnalysis {
   readonly suggestedPoQuantity: number;
 }
 
+export interface ChannelSyncStatus {
+  readonly channel: string;
+  readonly shopId: string;
+  readonly status: 'SUCCESS' | 'FAILED' | 'UNSUPPORTED' | 'SKIPPED';
+  readonly reason?: string;
+  readonly pushedCount?: number;
+  readonly error?: string;
+}
+
+export interface SyncChannelsResult {
+  readonly masterSku?: string;
+  readonly results: ReadonlyArray<ChannelSyncStatus>;
+}
+
 export class InventoryService {
   private readonly skuMappingService: SkuMappingService;
 
@@ -186,6 +200,18 @@ export class InventoryService {
         continue;
       }
 
+      // R35 Phase B2 & C: TikTok unofficial mode explicitly unsupported for outbound stock push
+      if (firstMap.channel === 'tiktok') {
+        const isOfficial = (auth as any)?.appCategory === 'official_partner' || (auth as any)?.isOfficialPartner === true;
+        if (!isOfficial) {
+          errors.push({
+            shopId: firstMap.shop_id,
+            error: 'UNSUPPORTED: TikTok unofficial mode does not support automated stock push; use Seller Center or CSV import.',
+          });
+          continue;
+        }
+      }
+
       try {
         const connector = registry.resolve(firstMap.channel);
         const updates = mapList.map((m) => ({
@@ -245,5 +271,121 @@ export class InventoryService {
         });
       }
     }
+  }
+
+  /**
+   * Capability-aware multi-channel stock sync (Rule 24, Rule 28)
+   * TikTok in unofficial bridge mode explicitly returns UNSUPPORTED.
+   */
+  async syncChannels(
+    db: D1Database,
+    registry: ConnectorRegistry,
+    params: {
+      readonly masterSku?: string;
+      readonly shopId?: string;
+      readonly channel?: string;
+      readonly authContextMap?: Record<string, ChannelAuthContext>;
+    }
+  ): Promise<SyncChannelsResult> {
+    const results: ChannelSyncStatus[] = [];
+
+    // If channel is explicitly tiktok
+    if (params.channel === 'tiktok') {
+      results.push({
+        channel: 'tiktok',
+        shopId: params.shopId || 'all',
+        status: 'UNSUPPORTED',
+        reason: 'TIKTOK_UNOFFICIAL_NO_OUTBOUND_STOCK_PUSH',
+      });
+      return { masterSku: params.masterSku, results };
+    }
+
+    // If masterSku provided, find mappings and sync
+    if (params.masterSku) {
+      const current = await db
+        .prepare('SELECT * FROM inventory WHERE sku = ? LIMIT 1')
+        .bind(params.masterSku)
+        .first<InventoryEntity>();
+
+      if (!current) {
+        return {
+          masterSku: params.masterSku,
+          results: [{ channel: params.channel || 'all', shopId: params.shopId || 'all', status: 'FAILED', error: 'SKU_NOT_FOUND' }],
+        };
+      }
+
+      const availableStock = Math.max(0, current.stock_quantity - current.reserved_quantity);
+      const mappings = await this.skuMappingService.getMappingsByMasterSku(db, params.masterSku, true);
+
+      // Group by shop/channel
+      const shopGroups = new Map<string, typeof mappings>();
+      for (const m of mappings) {
+        if (params.channel && m.channel !== params.channel) continue;
+        if (params.shopId && m.shop_id !== params.shopId) continue;
+        const key = `${m.channel}:${m.shop_id}`;
+        const group = shopGroups.get(key) || [];
+        group.push(m);
+        shopGroups.set(key, group);
+      }
+
+      for (const [key, mapList] of shopGroups.entries()) {
+        const m = mapList[0];
+        if (m.channel === 'tiktok') {
+          results.push({
+            channel: 'tiktok',
+            shopId: m.shop_id,
+            status: 'UNSUPPORTED',
+            reason: 'TIKTOK_UNOFFICIAL_NO_OUTBOUND_STOCK_PUSH',
+          });
+          continue;
+        }
+
+        const auth = params.authContextMap?.[key];
+        if (!auth) {
+          results.push({
+            channel: m.channel,
+            shopId: m.shop_id,
+            status: 'FAILED',
+            error: `Missing auth context for ${key}`,
+          });
+          continue;
+        }
+
+        try {
+          const connector = registry.resolve(m.channel);
+          const updates = mapList.map((item) => ({
+            externalSku: item.external_sku,
+            externalItemId: item.external_item_id,
+            availableQty: this.skuMappingService.calculateChannelStock(availableStock, item.ratio),
+          }));
+          const pushRes = await connector.pushInventory(auth, updates);
+          results.push({
+            channel: m.channel,
+            shopId: m.shop_id,
+            status: pushRes.successCount > 0 ? 'SUCCESS' : 'FAILED',
+            pushedCount: pushRes.successCount,
+          });
+        } catch (err: any) {
+          results.push({
+            channel: m.channel,
+            shopId: m.shop_id,
+            status: 'FAILED',
+            error: err.message || 'Push sync failed',
+          });
+        }
+      }
+    } else {
+      // General channel sync query
+      if (!params.channel || params.channel === 'tiktok') {
+        results.push({
+          channel: 'tiktok',
+          shopId: params.shopId || 'all',
+          status: 'UNSUPPORTED',
+          reason: 'TIKTOK_UNOFFICIAL_NO_OUTBOUND_STOCK_PUSH',
+        });
+      }
+    }
+
+    return { masterSku: params.masterSku, results };
   }
 }
