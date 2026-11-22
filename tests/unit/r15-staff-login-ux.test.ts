@@ -30,10 +30,24 @@ describe('R15 Staff Login UX & Contract Validation', () => {
     );
   });
 
-  it('TC-R15-UNIT-04: submitOmihubStaffLogin falls back to bootstrap-admin when no admin exists', () => {
+  it('TC-R15-UNIT-04: dashboard.html does not auto-fallback to bootstrap-admin and loads verified owner-access flow', () => {
+    const ownerAccessPath = path.resolve(process.cwd(), 'apps/fe/js/auth/owner-access.js');
+    const ownerAccessJs = fs.readFileSync(ownerAccessPath, 'utf8');
+
     assert.ok(
-      html.includes("apiRequest('POST', '/api/v1/auth/bootstrap-admin'"),
-      'Must attempt bootstrap-admin when system has no admin'
+      !html.includes("apiRequest('POST', '/api/v1/auth/bootstrap-admin'"),
+      'Must NOT silently fallback to public bootstrap-admin on login failure'
+    );
+    assert.ok(
+      html.includes('./js/auth/owner-access.js'),
+      'dashboard.html must load modular owner-access.js controller'
+    );
+    assert.ok(
+      ownerAccessJs.includes('owner_setup_token') &&
+        ownerAccessJs.includes('history.replaceState') &&
+        ownerAccessJs.includes('/api/v1/auth/owner-setup/verify') &&
+        ownerAccessJs.includes('/api/v1/auth/owner-setup/complete'),
+      'owner-access.js must capture one-time setup token in memory, scrub URL, verify, and complete password setup'
     );
   });
 });

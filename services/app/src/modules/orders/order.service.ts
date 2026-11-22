@@ -5,6 +5,14 @@
 
 import type { ConnectorRegistry } from '../../core/connector-registry.ts';
 import type { ChannelAuthContext } from '../../../../packages/contracts/channel-connector.contract.ts';
+import {
+  getVietnamCurrentMonthKey,
+  isValidOrderPeriodScope,
+  resolveVietnamMonthRange,
+  type OrderPeriodScope,
+} from './order-period.util.ts';
+
+export type { OrderPeriodScope } from './order-period.util.ts';
 
 export type WarehouseStatus =
   | 'CHO_XAC_NHAN'
@@ -57,8 +65,38 @@ export interface OrderQueryFilter {
   readonly search?: string;
   readonly orderSn?: string;
   readonly channel?: string;
+  readonly scope?: OrderPeriodScope;
+  readonly month?: string;
+  readonly createdFromMs?: number;
+  readonly createdToMs?: number;
+  readonly referenceNowMs?: number;
   readonly page?: number;
   readonly limit?: number;
+}
+
+export interface OrderListPeriodMeta {
+  readonly scope: OrderPeriodScope | 'custom';
+  readonly month?: string;
+  readonly startMs?: number;
+  readonly endMs?: number;
+  readonly currentMonth: string;
+  readonly timezone: 'Asia/Ho_Chi_Minh';
+}
+
+export interface OrderPeriodSummaryFilter {
+  readonly shopId?: string;
+  readonly allowedShopIds?: ReadonlyArray<string>;
+  readonly referenceNowMs?: number;
+}
+
+export interface OrderPeriodSummary {
+  readonly currentMonth: string;
+  readonly startMs: number;
+  readonly endMs: number;
+  readonly currentMonthOrders: number;
+  readonly historyOrders: number;
+  readonly oldPendingCount: number;
+  readonly oldComplaintsCount: number;
 }
 
 export interface BatchArrangeShipmentResult {
@@ -92,7 +130,7 @@ export class OrderService {
   async listOrders(
     db: D1Database,
     filter: OrderQueryFilter
-  ): Promise<{ orders: ReadonlyArray<OrderWithItems>; total: number }> {
+  ): Promise<{ orders: ReadonlyArray<OrderWithItems>; total: number; period?: OrderListPeriodMeta }> {
     const rawPage = Number(filter.page);
     const page = Number.isFinite(rawPage) ? Math.max(1, Math.trunc(rawPage)) : 1;
     const rawLimit = Number(filter.limit);
@@ -138,13 +176,120 @@ export class OrderService {
       bindArgs.push(search, search);
     }
 
-    const whereSql = whereClauses.length > 0 ? `WHERE ${whereClauses.join(' AND ')}` : '';
+    const hasExactLookup = Boolean(filter.orderSn?.trim() || filter.search?.trim());
+    const hasExplicitFrom = typeof filter.createdFromMs === 'number' && Number.isFinite(filter.createdFromMs);
+    const hasExplicitTo = typeof filter.createdToMs === 'number' && Number.isFinite(filter.createdToMs);
+    const rawScope = typeof filter.scope === 'string' ? filter.scope.trim() : undefined;
+    if (rawScope !== undefined && rawScope !== '' && !isValidOrderPeriodScope(rawScope)) {
+      throw new Error(`INVALID_ORDER_PERIOD_SCOPE: Unsupported order period scope "${rawScope}".`);
+    }
+    const rawMonth = typeof filter.month === 'string' ? filter.month.trim() : '';
+    const hasPeriodParam = Boolean(hasExplicitFrom || hasExplicitTo || rawScope || rawMonth);
 
-    // Data query FIRST using composite index (updated_at DESC / shop_id + warehouse_status + updated_at DESC)
+    let dateFilterApplied = false;
+    let periodMeta: OrderListPeriodMeta | undefined;
+
+    if (!hasExactLookup && hasPeriodParam) {
+      const currentMonth = getVietnamCurrentMonthKey(filter.referenceNowMs);
+      const currentMonthRange = resolveVietnamMonthRange(currentMonth);
+
+      if (hasExplicitFrom || hasExplicitTo) {
+        if (hasExplicitFrom) {
+          whereClauses.push('created_at >= ?');
+          bindArgs.push(filter.createdFromMs);
+        }
+        if (hasExplicitTo) {
+          whereClauses.push('created_at < ?');
+          bindArgs.push(filter.createdToMs);
+        }
+        dateFilterApplied = true;
+        periodMeta = {
+          scope: rawScope && isValidOrderPeriodScope(rawScope) ? rawScope : 'custom',
+          ...(hasExplicitFrom ? { startMs: filter.createdFromMs } : {}),
+          ...(hasExplicitTo ? { endMs: filter.createdToMs } : {}),
+          currentMonth,
+          timezone: 'Asia/Ho_Chi_Minh',
+        };
+      } else if (rawScope === 'month' || (rawMonth !== '' && rawScope !== 'all')) {
+        const range = resolveVietnamMonthRange(rawMonth);
+        whereClauses.push('created_at >= ?');
+        bindArgs.push(range.startMs);
+        whereClauses.push('created_at < ?');
+        bindArgs.push(range.endMs);
+        dateFilterApplied = true;
+        periodMeta = {
+          scope: 'month',
+          month: range.month,
+          startMs: range.startMs,
+          endMs: range.endMs,
+          currentMonth,
+          timezone: 'Asia/Ho_Chi_Minh',
+        };
+      } else if (rawScope === 'current_month') {
+        whereClauses.push('created_at >= ?');
+        bindArgs.push(currentMonthRange.startMs);
+        whereClauses.push('created_at < ?');
+        bindArgs.push(currentMonthRange.endMs);
+        dateFilterApplied = true;
+        periodMeta = {
+          scope: 'current_month',
+          month: currentMonthRange.month,
+          startMs: currentMonthRange.startMs,
+          endMs: currentMonthRange.endMs,
+          currentMonth,
+          timezone: 'Asia/Ho_Chi_Minh',
+        };
+      } else if (rawScope === 'history') {
+        whereClauses.push('created_at < ?');
+        bindArgs.push(currentMonthRange.startMs);
+        dateFilterApplied = true;
+        periodMeta = {
+          scope: 'history',
+          endMs: currentMonthRange.startMs,
+          currentMonth,
+          timezone: 'Asia/Ho_Chi_Minh',
+        };
+      } else if (rawScope === 'old_pending') {
+        whereClauses.push('created_at < ?');
+        bindArgs.push(currentMonthRange.startMs);
+        whereClauses.push(
+          "warehouse_status IN ('CHO_XAC_NHAN', 'CHO_IN_DON', 'CHO_DONG_GOI', 'CHO_GIAO_HANG')"
+        );
+        dateFilterApplied = true;
+        periodMeta = {
+          scope: 'old_pending',
+          endMs: currentMonthRange.startMs,
+          currentMonth,
+          timezone: 'Asia/Ho_Chi_Minh',
+        };
+      } else if (rawScope === 'old_complaints') {
+        whereClauses.push('created_at < ?');
+        bindArgs.push(currentMonthRange.startMs);
+        whereClauses.push("warehouse_status = 'KHIEU_NAI'");
+        dateFilterApplied = true;
+        periodMeta = {
+          scope: 'old_complaints',
+          endMs: currentMonthRange.startMs,
+          currentMonth,
+          timezone: 'Asia/Ho_Chi_Minh',
+        };
+      } else if (rawScope === 'all') {
+        periodMeta = {
+          scope: 'all',
+          currentMonth,
+          timezone: 'Asia/Ho_Chi_Minh',
+        };
+      }
+    }
+
+    const whereSql = whereClauses.length > 0 ? `WHERE ${whereClauses.join(' AND ')}` : '';
+    const orderBySql = dateFilterApplied ? 'ORDER BY created_at DESC' : 'ORDER BY updated_at DESC';
+
+    // Data query FIRST using composite index (updated_at DESC or created_at DESC when date-scoped)
     const dataQuery = `
       SELECT * FROM orders
       ${whereSql}
-      ORDER BY updated_at DESC
+      ${orderBySql}
       LIMIT ? OFFSET ?;
     `;
     const dataRes = await db.prepare(dataQuery).bind(...bindArgs, limit, offset).all<OrderEntity>();
@@ -166,6 +311,7 @@ export class OrderService {
       return {
         orders: [],
         total,
+        ...(periodMeta ? { period: periodMeta } : {}),
       };
     }
 
@@ -198,6 +344,7 @@ export class OrderService {
             items: itemsByOrderId.get(o.id) || [],
           })),
           total,
+          ...(periodMeta ? { period: periodMeta } : {}),
         };
       }
     } catch (_err) {
@@ -209,6 +356,92 @@ export class OrderService {
         items: (o as any).items || [],
       })),
       total,
+      ...(periodMeta ? { period: periodMeta } : {}),
+    };
+  }
+
+  /**
+   * Computes exact RBAC-scoped order counts across current Vietnam month, prior history,
+   * historical pending fulfillment queues, and historical complaints.
+   */
+  async getOrderPeriodSummary(
+    db: D1Database,
+    filter: OrderPeriodSummaryFilter = {}
+  ): Promise<OrderPeriodSummary> {
+    const currentMonth = getVietnamCurrentMonthKey(filter.referenceNowMs);
+    const range = resolveVietnamMonthRange(currentMonth);
+    const requestedShopId = filter.shopId?.trim() || '';
+
+    if (filter.allowedShopIds && !filter.allowedShopIds.includes('*')) {
+      if (
+        filter.allowedShopIds.length === 0 ||
+        (requestedShopId && !filter.allowedShopIds.includes(requestedShopId))
+      ) {
+        return {
+          currentMonth,
+          startMs: range.startMs,
+          endMs: range.endMs,
+          currentMonthOrders: 0,
+          historyOrders: 0,
+          oldPendingCount: 0,
+          oldComplaintsCount: 0,
+        };
+      }
+    }
+
+    const baseClauses: string[] = [
+      "(order_sn NOT LIKE 'SHP_%' AND order_sn NOT LIKE 'LZD_%')",
+    ];
+    const baseBinds: unknown[] = [];
+
+    if (requestedShopId) {
+      baseClauses.push('shop_id = ?');
+      baseBinds.push(requestedShopId);
+    } else if (
+      filter.allowedShopIds &&
+      filter.allowedShopIds.length > 0 &&
+      !filter.allowedShopIds.includes('*')
+    ) {
+      const ph = filter.allowedShopIds.map(() => '?').join(',');
+      baseClauses.push(`shop_id IN (${ph})`);
+      baseBinds.push(...filter.allowedShopIds);
+    }
+
+    const baseWhere = baseClauses.join(' AND ');
+
+    const [currentRes, historyRes, pendingRes, complaintsRes] = await Promise.all([
+      db
+        .prepare(
+          `SELECT COUNT(*) as total FROM orders WHERE ${baseWhere} AND created_at >= ? AND created_at < ?;`
+        )
+        .bind(...baseBinds, range.startMs, range.endMs)
+        .first<{ total: number }>(),
+      db
+        .prepare(`SELECT COUNT(*) as total FROM orders WHERE ${baseWhere} AND created_at < ?;`)
+        .bind(...baseBinds, range.startMs)
+        .first<{ total: number }>(),
+      db
+        .prepare(
+          `SELECT COUNT(*) as total FROM orders WHERE ${baseWhere} AND created_at < ? AND warehouse_status IN ('CHO_XAC_NHAN', 'CHO_IN_DON', 'CHO_DONG_GOI', 'CHO_GIAO_HANG');`
+        )
+        .bind(...baseBinds, range.startMs)
+        .first<{ total: number }>(),
+      db
+        .prepare(
+          `SELECT COUNT(*) as total FROM orders WHERE ${baseWhere} AND created_at < ? AND warehouse_status = 'KHIEU_NAI';`
+        )
+        .bind(...baseBinds, range.startMs)
+        .first<{ total: number }>(),
+    ]);
+
+    return {
+      currentMonth,
+      startMs: range.startMs,
+      endMs: range.endMs,
+      currentMonthOrders: Number(currentRes?.total ?? 0),
+      historyOrders: Number(historyRes?.total ?? 0),
+      oldPendingCount: Number(pendingRes?.total ?? 0),
+      oldComplaintsCount: Number(complaintsRes?.total ?? 0),
     };
   }
 

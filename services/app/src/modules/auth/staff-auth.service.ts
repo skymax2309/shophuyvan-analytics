@@ -46,11 +46,45 @@ export interface StaffJwtClaims {
   readonly allowedShopIds: ReadonlyArray<string>;
   readonly iat: number;
   readonly exp: number;
+  readonly tv?: number;
+  readonly sv?: 1;
+}
+
+export interface StaffSessionControlRecord {
+  readonly user_id: string;
+  readonly token_version: number;
+  readonly min_iat_sec: number;
+  readonly is_owner: number;
+  readonly revoked_permanently: number;
+  readonly updated_at: number;
 }
 
 const INHOUSE_WORKSPACE_ID = 'inhouse_default';
 const PBKDF2_ITERATIONS = 100_000;
 const DEFAULT_JWT_TTL_SECONDS = 24 * 60 * 60; // 24 hours
+const TRIVIAL_PASSWORDS: ReadonlySet<string> = new Set([
+  '1234567890',
+  '0123456789',
+  'admin123456',
+  'password123',
+  'password1234',
+  'shophuyvan',
+  'shophuyvan123',
+  'qwerty12345',
+  'qwerty123456',
+]);
+
+function isMissingTableError(err: unknown, tableName?: string): boolean {
+  const msg = err instanceof Error ? err.message : String(err ?? '');
+  if (!/no such table/i.test(msg)) return false;
+  if (!tableName) return true;
+  return msg.toLowerCase().includes(tableName.toLowerCase());
+}
+
+export function isTrivialPassword(password: string): boolean {
+  const normalized = password.trim().toLowerCase();
+  return TRIVIAL_PASSWORDS.has(normalized);
+}
 
 function toBase64Url(bytes: Uint8Array): string {
   let binary = '';
@@ -183,8 +217,12 @@ export class StaffAuthService {
 
   /**
    * Issues an HS256 JWT token for an authenticated internal staff user.
+   * Stateless callers (`issueJwt(profile)`) retain backwards-compatible claims without `tv`/`sv`.
    */
-  async issueJwt(profile: SafeStaffProfile): Promise<string> {
+  async issueJwt(
+    profile: SafeStaffProfile,
+    options?: { readonly tv?: number; readonly sv?: 1 }
+  ): Promise<string> {
     const nowSec = Math.floor(Date.now() / 1000);
     const claims: StaffJwtClaims = {
       sub: profile.id,
@@ -194,6 +232,8 @@ export class StaffAuthService {
       allowedShopIds: profile.allowedShopIds,
       iat: nowSec,
       exp: nowSec + this.tokenTtlSeconds,
+      ...(options?.tv !== undefined ? { tv: options.tv } : {}),
+      ...(options?.sv !== undefined ? { sv: options.sv } : {}),
     };
 
     const enc = new TextEncoder();
@@ -284,6 +324,24 @@ export class StaffAuthService {
       readonly fullName: string;
     }
   ): Promise<{ user: SafeStaffProfile; token: string }> {
+    try {
+      const disabledSetting = await db
+        .prepare("SELECT value FROM system_auth_settings WHERE key = 'public_bootstrap_disabled' LIMIT 1;")
+        .first<{ value: string }>();
+      if (disabledSetting?.value === 'true') {
+        throw new Error(
+          'PUBLIC_BOOTSTRAP_DISABLED: Public admin bootstrap is permanently disabled after owner enrollment.'
+        );
+      }
+    } catch (err) {
+      if (err instanceof Error && err.message.startsWith('PUBLIC_BOOTSTRAP_DISABLED')) {
+        throw err;
+      }
+      if (!isMissingTableError(err, 'system_auth_settings')) {
+        throw err;
+      }
+    }
+
     const existingAdmin = await db
       .prepare("SELECT id FROM users WHERE role = 'ADMIN' LIMIT 1;")
       .first<{ id: string }>();
@@ -372,7 +430,8 @@ export class StaffAuthService {
       createdAt: now,
     };
 
-    const token = await this.issueJwt(profile);
+    const tv = await ensureUserTokenVersion(db, userId);
+    const token = await this.issueJwt(profile, { tv, sv: 1 });
     return { user: profile, token };
   }
 
@@ -403,6 +462,30 @@ export class StaffAuthService {
       throw new Error('INVALID_CREDENTIALS: Email or password is incorrect.');
     }
 
+    let tokenVersion = 1;
+    try {
+      const ctrl = await db
+        .prepare('SELECT token_version, revoked_permanently FROM staff_session_controls WHERE user_id = ? LIMIT 1;')
+        .bind(row.id)
+        .first<Pick<StaffSessionControlRecord, 'token_version' | 'revoked_permanently'>>();
+      if (ctrl) {
+        if (Number(ctrl.revoked_permanently) === 1) {
+          throw new Error('ACCOUNT_LOCKED: This internal staff account session is permanently revoked.');
+        }
+        const parsedTv = Number(ctrl.token_version);
+        if (Number.isFinite(parsedTv) && parsedTv >= 1) {
+          tokenVersion = parsedTv;
+        }
+      }
+    } catch (err) {
+      if (err instanceof Error && err.message.startsWith('ACCOUNT_LOCKED')) {
+        throw err;
+      }
+      if (!isMissingTableError(err, 'staff_session_controls')) {
+        throw err;
+      }
+    }
+
     const profile: SafeStaffProfile = {
       id: row.id,
       email: row.email,
@@ -413,7 +496,7 @@ export class StaffAuthService {
       createdAt: row.created_at,
     };
 
-    const token = await this.issueJwt(profile);
+    const token = await this.issueJwt(profile, { tv: tokenVersion, sv: 1 });
     return { user: profile, token };
   }
 
@@ -514,4 +597,274 @@ export class StaffAuthService {
       `ROLE_ACCESS_DENIED: Role "${claims.role}" is not permitted for this endpoint.`
     );
   }
+
+  /**
+   * Verifies that a decoded JWT session has not been revoked, superseded, or purged.
+   */
+  async verifyActiveSession(db: D1Database, claims: StaffJwtClaims): Promise<void> {
+    return verifyActiveSession(db, claims);
+  }
+
+  /**
+   * Revokes all active sessions for a staff user by bumping token_version & min_iat_sec.
+   */
+  async revokeUserSessions(
+    db: D1Database,
+    userId: string
+  ): Promise<{ tokenVersion: number; minIatSec: number }> {
+    return revokeUserSessions(db, userId);
+  }
+
+  /**
+   * Verifies currentPassword, updates password_hash, bumps token_version, and returns fresh JWT.
+   */
+  async changePassword(
+    db: D1Database,
+    params: {
+      readonly userId: string;
+      readonly currentPassword: string;
+      readonly newPassword: string;
+    }
+  ): Promise<{ user: SafeStaffProfile; token: string }> {
+    return changePassword(db, {
+      userId: params.userId,
+      currentPassword: params.currentPassword,
+      newPassword: params.newPassword,
+      staffAuth: this,
+    });
+  }
+}
+
+/**
+ * Reads the authoritative `token_version` for a user from `staff_session_controls`.
+ * Returns `1` when the row or migration 0010 table does not exist yet.
+ */
+export async function ensureUserTokenVersion(db: D1Database, userId: string): Promise<number> {
+  try {
+    const row = await db
+      .prepare('SELECT token_version FROM staff_session_controls WHERE user_id = ? LIMIT 1;')
+      .bind(userId)
+      .first<{ token_version: number }>();
+    const tv = Number(row?.token_version);
+    return Number.isFinite(tv) && tv >= 1 ? tv : 1;
+  } catch (err) {
+    if (isMissingTableError(err, 'staff_session_controls')) {
+      return 1;
+    }
+    throw err;
+  }
+}
+
+/**
+ * Server-side session verification against `system_auth_settings`, `staff_session_controls`, and `users`.
+ * Preserves backwards-compatibility with stateless test JWTs (`sv` unset) until `strict_user_existence` is enabled.
+ */
+export async function verifyActiveSession(db: D1Database, claims: StaffJwtClaims): Promise<void> {
+  if (!claims || typeof claims.sub !== 'string' || !claims.sub.trim()) {
+    throw new Error('SESSION_REVOKED: Missing subject claim in session token.');
+  }
+
+  let strictUserExistence = false;
+  try {
+    const setting = await db
+      .prepare("SELECT value FROM system_auth_settings WHERE key = 'strict_user_existence' LIMIT 1;")
+      .first<{ value: string }>();
+    strictUserExistence = setting?.value === 'true';
+  } catch (err) {
+    if (!isMissingTableError(err, 'system_auth_settings')) {
+      throw err;
+    }
+  }
+
+  try {
+    const ctrl = await db
+      .prepare(
+        'SELECT user_id, token_version, min_iat_sec, is_owner, revoked_permanently, updated_at FROM staff_session_controls WHERE user_id = ? LIMIT 1;'
+      )
+      .bind(claims.sub)
+      .first<StaffSessionControlRecord>();
+
+    if (ctrl) {
+      if (Number(ctrl.revoked_permanently) === 1) {
+        throw new Error('SESSION_REVOKED: This staff session has been permanently revoked.');
+      }
+      const currentVersion = Number(ctrl.token_version) || 1;
+      if (claims.tv !== undefined && claims.tv < currentVersion) {
+        throw new Error('SESSION_REVOKED: Session token version has been superseded or logged out.');
+      }
+      const minIatSec = Number(ctrl.min_iat_sec) || 0;
+      if (claims.tv === undefined && minIatSec > 0 && claims.iat < minIatSec) {
+        throw new Error('SESSION_REVOKED: Stateless session token predates revocation boundary.');
+      }
+    }
+  } catch (err) {
+    if (err instanceof Error && err.message.startsWith('SESSION_REVOKED')) {
+      throw err;
+    }
+    if (!isMissingTableError(err, 'staff_session_controls')) {
+      throw err;
+    }
+  }
+
+  if (claims.sv === 1 || strictUserExistence) {
+    const userRow = await db
+      .prepare('SELECT * FROM users WHERE id = ? LIMIT 1;')
+      .bind(claims.sub)
+      .first<Pick<StaffUserRecord, 'id' | 'status'>>();
+
+    if (!userRow) {
+      throw new Error('SESSION_USER_REVOKED: Staff account does not exist or has been purged.');
+    }
+    if (userRow.status !== 'ACTIVE') {
+      throw new Error('ACCOUNT_LOCKED: This internal staff account is locked.');
+    }
+    return;
+  }
+
+  try {
+    const userRow = await db
+      .prepare('SELECT * FROM users WHERE id = ? LIMIT 1;')
+      .bind(claims.sub)
+      .first<Pick<StaffUserRecord, 'id' | 'status'>>();
+    if (userRow && userRow.status !== 'ACTIVE') {
+      throw new Error('ACCOUNT_LOCKED: This internal staff account is locked.');
+    }
+  } catch (err) {
+    if (err instanceof Error && err.message.startsWith('ACCOUNT_LOCKED')) {
+      throw err;
+    }
+    if (!isMissingTableError(err, 'users')) {
+      throw err;
+    }
+  }
+}
+
+/**
+ * Revokes existing sessions for a staff account by bumping `token_version` and advancing `min_iat_sec`.
+ * Same-second re-login receives the newer `tv` and remains valid while older tokens fail immediately.
+ */
+export async function revokeUserSessions(
+  db: D1Database,
+  userId: string
+): Promise<{ tokenVersion: number; minIatSec: number }> {
+  const cleanUserId = userId.trim();
+  if (!cleanUserId) {
+    throw new Error('USER_NOT_FOUND: Target userId is required.');
+  }
+
+  const nowMs = Date.now();
+  const minIatSec = Math.floor(nowMs / 1000) + 1;
+
+  await db
+    .prepare(
+      `INSERT INTO staff_session_controls (user_id, token_version, min_iat_sec, is_owner, revoked_permanently, updated_at)
+       VALUES (?, 2, ?, 0, 0, ?)
+       ON CONFLICT(user_id) DO UPDATE SET
+         token_version = staff_session_controls.token_version + 1,
+         min_iat_sec = MAX(staff_session_controls.min_iat_sec, excluded.min_iat_sec),
+         updated_at = excluded.updated_at;`
+    )
+    .bind(cleanUserId, minIatSec, nowMs)
+    .run();
+
+  const updated = await db
+    .prepare('SELECT token_version, min_iat_sec FROM staff_session_controls WHERE user_id = ? LIMIT 1;')
+    .bind(cleanUserId)
+    .first<{ token_version: number; min_iat_sec: number }>();
+
+  return {
+    tokenVersion: Number(updated?.token_version) || 2,
+    minIatSec: Number(updated?.min_iat_sec) || minIatSec,
+  };
+}
+
+/**
+ * Verifies currentPassword, stores a new PBKDF2-SHA256 hash (>= 10 chars), bumps token_version,
+ * writes a sanitized CHANGE_STAFF_PASSWORD audit log, and returns a fresh `{ user, token }`.
+ */
+export async function changePassword(
+  db: D1Database,
+  params: {
+    readonly userId: string;
+    readonly currentPassword: string;
+    readonly newPassword: string;
+    readonly staffAuth?: StaffAuthService;
+    readonly jwtSecret?: string;
+  }
+): Promise<{ user: SafeStaffProfile; token: string }> {
+  const auth =
+    params.staffAuth ??
+    (params.jwtSecret ? new StaffAuthService(params.jwtSecret) : null);
+  if (!auth) {
+    throw new Error('INVALID_JWT_SECRET: StaffAuthService or jwtSecret is required to issue fresh JWT.');
+  }
+
+  const cleanUserId = String(params.userId ?? '').trim();
+  if (!cleanUserId) {
+    throw new Error('USER_NOT_FOUND: User ID is required.');
+  }
+  if (!params.currentPassword) {
+    throw new Error('INVALID_CREDENTIALS: Current password is required.');
+  }
+  if (!params.newPassword || params.newPassword.length < 10) {
+    throw new Error('WEAK_PASSWORD: New password must be at least 10 characters.');
+  }
+  if (isTrivialPassword(params.newPassword)) {
+    throw new Error('WEAK_PASSWORD: New password is too common or trivial.');
+  }
+
+  const row = await db
+    .prepare('SELECT * FROM users WHERE id = ? LIMIT 1;')
+    .bind(cleanUserId)
+    .first<StaffUserRecord>();
+
+  if (!row) {
+    throw new Error(`USER_NOT_FOUND: Staff user "${cleanUserId}" does not exist.`);
+  }
+  if (row.status !== 'ACTIVE') {
+    throw new Error('ACCOUNT_LOCKED: This internal staff account is locked.');
+  }
+
+  const validCurrent = await auth.verifyPassword(params.currentPassword, row.password_hash);
+  if (!validCurrent) {
+    throw new Error('INVALID_CREDENTIALS: Current password is incorrect.');
+  }
+
+  const nextHash = await auth.hashPassword(params.newPassword);
+  const nowMs = Date.now();
+
+  await db
+    .prepare('UPDATE users SET password_hash = ?, updated_at = ? WHERE id = ?;')
+    .bind(nextHash, nowMs, cleanUserId)
+    .run();
+
+  const { tokenVersion } = await revokeUserSessions(db, cleanUserId);
+
+  const auditId = `aud_pwd_${cleanUserId}_${nowMs}_${Math.random().toString(36).slice(2, 7)}`;
+  await db
+    .prepare(
+      `INSERT INTO audit_logs (id, operator_id, action, target_type, target_id, description, created_at)
+       VALUES (?, ?, 'CHANGE_STAFF_PASSWORD', 'USER', ?, ?, ?);`
+    )
+    .bind(
+      auditId,
+      cleanUserId,
+      cleanUserId,
+      `Rotated staff password and bumped token_version=${tokenVersion}`,
+      nowMs
+    )
+    .run();
+
+  const profile: SafeStaffProfile = {
+    id: row.id,
+    email: row.email,
+    fullName: row.full_name,
+    role: row.role,
+    allowedShopIds: parseAllowedShopIds(row.allowed_shop_ids_json),
+    status: row.status,
+    createdAt: row.created_at,
+  };
+
+  const token = await auth.issueJwt(profile, { tv: tokenVersion, sv: 1 });
+  return { user: profile, token };
 }

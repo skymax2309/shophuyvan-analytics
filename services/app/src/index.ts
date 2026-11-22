@@ -29,10 +29,17 @@ import {
 import { TokenManagerService } from './modules/auth/token-manager.service.ts';
 import {
   StaffAuthService,
+  verifyActiveSession,
   type StaffJwtClaims,
   type StaffRole,
 } from './modules/auth/staff-auth.service.ts';
+import { registerOwnerAccessRoutes } from './modules/auth/owner-access.routes.ts';
 import { CronReconcilerService } from './modules/ops/cron-reconciler.service.ts';
+import { registerMonthlyArchiveRoutes } from './modules/ops/monthly-archive.routes.ts';
+import {
+  isValidOrderPeriodScope,
+  type OrderPeriodScope,
+} from './modules/orders/order-period.util.ts';
 import { OrderService } from './modules/orders/order.service.ts';
 import { ShippingLabelService } from './modules/orders/shipping-label.service.ts';
 import { WebhookIngestionService } from './modules/channels/webhook-ingestion.service.ts';
@@ -79,7 +86,7 @@ app.use('*', cors({
     }
     return 'https://shophuyvan-analytics.nghiemchihuy.workers.dev';
   },
-  allowHeaders: ['Content-Type', 'Authorization', 'X-Requested-With'],
+  allowHeaders: ['Content-Type', 'Authorization', 'X-Requested-With', 'X-Owner-Setup-Provision-Key'],
   allowMethods: ['GET', 'POST', 'PUT', 'DELETE', 'OPTIONS'],
 }));
 
@@ -173,11 +180,13 @@ function isForbiddenError(err: unknown): boolean {
 app.use('/api/v1/*', async (c, next) => {
   const path = new URL(c.req.url).pathname;
 
-  // Public authentication endpoints (login, initial admin bootstrap, OAuth redirect callbacks)
+  // Public authentication endpoints (login, one-time owner setup, OAuth redirect callbacks)
   if (
     (c.req.method === 'GET' && path === '/api/v1/public/shop-preview') ||
     path === '/api/v1/auth/login' ||
     path === '/api/v1/auth/bootstrap-admin' ||
+    (c.req.method === 'GET' && path === '/api/v1/auth/owner-setup/verify') ||
+    (c.req.method === 'POST' && path === '/api/v1/auth/owner-setup/complete') ||
     path.startsWith('/api/v1/auth/callback/')
   ) {
     return next();
@@ -185,6 +194,12 @@ app.use('/api/v1/*', async (c, next) => {
 
   const authHeader = c.req.header('Authorization') || c.req.header('authorization') || '';
   const hasBearer = authHeader.toLowerCase().startsWith('bearer ');
+
+  // POST /api/v1/auth/owner-setup/issue accepts either an ADMIN Bearer JWT (verified below)
+  // OR constant-time X-Owner-Setup-Provision-Key verified fail-closed in owner-access.routes.ts.
+  if (!hasBearer && c.req.method === 'POST' && path === '/api/v1/auth/owner-setup/issue') {
+    return next();
+  }
 
   if (!hasBearer) {
     if (c.env?.ENVIRONMENT === 'production' || c.env?.OMIHUB_ENFORCE_AUTH !== 'false') {
@@ -207,6 +222,9 @@ app.use('/api/v1/*', async (c, next) => {
   try {
     const staffAuth = getStaffAuthService(c);
     const claims = await staffAuth.verifyJwt(token);
+    if (c.env?.DB && typeof c.env.DB.prepare === 'function') {
+      await verifyActiveSession(c.env.DB, claims);
+    }
     c.set('staffClaims', claims);
     return next();
   } catch (err: any) {
@@ -242,11 +260,18 @@ app.post('/api/v1/auth/bootstrap-admin', async (c) => {
       password: String(body.password || ''),
       fullName: String(body.fullName || body.full_name || 'OmiHub Admin'),
     });
+    c.header('Cache-Control', 'no-store');
     return c.json(createSuccessResponse(result));
   } catch (err: any) {
     const msg = err?.message || 'Bootstrap admin failed';
-    const status = msg.startsWith('ADMIN_ALREADY_EXISTS') ? 409 : 400;
-    return c.json(createErrorResponse(StandardErrorCodes.CONFLICT, msg), status);
+    c.header('Cache-Control', 'no-store');
+    if (msg.startsWith('PUBLIC_BOOTSTRAP_DISABLED')) {
+      return c.json(createErrorResponse(StandardErrorCodes.FORBIDDEN, msg), 403);
+    }
+    if (msg.startsWith('ADMIN_ALREADY_EXISTS')) {
+      return c.json(createErrorResponse(StandardErrorCodes.CONFLICT, msg), 409);
+    }
+    return c.json(createErrorResponse(StandardErrorCodes.BAD_REQUEST, msg), 400);
   }
 });
 
@@ -346,6 +371,17 @@ app.put('/api/v1/staff/:userId/permissions', async (c) => {
     }
     return c.json(createErrorResponse(StandardErrorCodes.BAD_REQUEST, err.message), 400);
   }
+});
+
+// 1C. Owner Initial Setup, Session Revocation, Legacy Staff Purge & Monthly 60-Day Archive Routes (R39)
+registerOwnerAccessRoutes(app, {
+  getStaffAuthService,
+  enforceRbac: (c, options) => enforceStaffRbac(c, options),
+  isForbiddenError,
+});
+registerMonthlyArchiveRoutes(app, {
+  enforceRbac: (c, options) => enforceStaffRbac(c, options),
+  isForbiddenError,
 });
 
 // 2. Dashboard KPIs (Edge-Cached)
@@ -1648,8 +1684,38 @@ app.get('/api/v1/orders', async (c) => {
     const channel = c.req.query('channel');
     const search = c.req.query('search');
     const status = c.req.query('status');
-    const page = c.req.query('page') ? parseInt(c.req.query('page')!, 10) : 1;
-    const limit = Math.min(200, Math.max(1, c.req.query('limit') ? parseInt(c.req.query('limit')!, 10) : 50));
+    const rawPage = c.req.query('page') ? Number.parseInt(c.req.query('page')!, 10) : 1;
+    const page = Number.isFinite(rawPage) && rawPage > 0 ? rawPage : 1;
+    const rawLimit = c.req.query('limit') ? Number.parseInt(c.req.query('limit')!, 10) : 50;
+    const limit = Math.min(200, Math.max(1, Number.isFinite(rawLimit) ? rawLimit : 50));
+
+    const rawScope = (c.req.query('scope') || '').trim();
+    if (rawScope && !isValidOrderPeriodScope(rawScope)) {
+      return c.json(
+        createErrorResponse(
+          StandardErrorCodes.BAD_REQUEST,
+          `INVALID_ORDER_PERIOD_SCOPE: Unsupported order period scope "${rawScope}".`
+        ),
+        400
+      );
+    }
+    const month = (c.req.query('month') || '').trim() || undefined;
+    const createdFromRaw = c.req.query('created_from') || c.req.query('createdFrom');
+    const createdToRaw = c.req.query('created_to') || c.req.query('createdTo');
+    const refNowRaw = c.req.query('reference_now_ms') || c.req.query('referenceNowMs');
+
+    const parseOptionalEpoch = (raw: string | undefined, label: string): number | undefined => {
+      if (raw === undefined || raw.trim() === '') return undefined;
+      const n = Number(raw.trim());
+      if (!Number.isFinite(n)) {
+        throw new Error(`INVALID_REFERENCE_TIME: ${label} must be a finite epoch millisecond timestamp.`);
+      }
+      return n;
+    };
+
+    const createdFromMs = parseOptionalEpoch(createdFromRaw, 'created_from');
+    const createdToMs = parseOptionalEpoch(createdToRaw, 'created_to');
+    const referenceNowMs = parseOptionalEpoch(refNowRaw, 'reference_now_ms');
 
     const claims = c.get('staffClaims');
     const isRestrictedStaff =
@@ -1664,6 +1730,22 @@ app.get('/api/v1/orders', async (c) => {
       }
     }
 
+    const hasExplicitPeriod =
+      Boolean(rawScope) ||
+      Boolean(month) ||
+      createdFromMs !== undefined ||
+      createdToMs !== undefined ||
+      Boolean(orderSn?.trim()) ||
+      Boolean(search?.trim());
+    const configuredDefault =
+      typeof validatedEnv.OMIHUB_DEFAULT_ORDERS_SCOPE === 'string' &&
+      validatedEnv.OMIHUB_DEFAULT_ORDERS_SCOPE.trim().toLowerCase() === 'current_month';
+    const resolvedScope: OrderPeriodScope | undefined = rawScope
+      ? (rawScope as OrderPeriodScope)
+      : !hasExplicitPeriod && configuredDefault
+        ? 'current_month'
+        : undefined;
+
     const result = await orderService.listOrders(validatedEnv.DB, {
       shopId,
       allowedShopIds: isRestrictedStaff && !shopId ? claims!.allowedShopIds : undefined,
@@ -1672,17 +1754,89 @@ app.get('/api/v1/orders', async (c) => {
       search,
       orderSn,
       channel,
+      scope: resolvedScope,
+      month,
+      createdFromMs,
+      createdToMs,
+      referenceNowMs,
       page,
       limit,
     });
 
-    return c.json(createSuccessResponse(result.orders, {
+    const envelope = createSuccessResponse(result.orders, {
       page,
       limit,
       total: result.total,
       totalPages: Math.ceil(result.total / limit),
       hasNext: page * limit < result.total,
-    }));
+    });
+    if (result.period) {
+      return c.json({
+        ...envelope,
+        meta: {
+          ...envelope.meta,
+          period: result.period,
+        },
+      });
+    }
+    return c.json(envelope);
+  } catch (err: any) {
+    if (isForbiddenError(err)) {
+      return c.json(createErrorResponse(StandardErrorCodes.FORBIDDEN, err.message), 403);
+    }
+    const msg = String(err?.message || 'Orders query failed');
+    if (
+      msg.startsWith('INVALID_ORDER_MONTH') ||
+      msg.startsWith('INVALID_ORDER_PERIOD_SCOPE') ||
+      msg.startsWith('INVALID_REFERENCE_TIME')
+    ) {
+      return c.json(createErrorResponse(StandardErrorCodes.BAD_REQUEST, msg), 400);
+    }
+    return c.json(createErrorResponse(StandardErrorCodes.INTERNAL_ERROR, msg), 500);
+  }
+});
+
+app.get('/api/v1/orders/period-summary', async (c) => {
+  try {
+    const validatedEnv = validateCloudflareEnv(c.env);
+    const shopId = c.req.query('shop_id') || c.req.query('shopId');
+    enforceStaffRbac(c, { shopId });
+
+    const claims = c.get('staffClaims');
+    const isRestrictedStaff =
+      Boolean(claims) && claims!.role !== 'ADMIN' && !claims!.allowedShopIds.includes('*');
+
+    if (isRestrictedStaff) {
+      if (!claims!.allowedShopIds || claims!.allowedShopIds.length === 0) {
+        return c.json(createErrorResponse(StandardErrorCodes.FORBIDDEN, 'FORBIDDEN: Staff has no assigned shops.'), 403);
+      }
+      if (shopId && !claims!.allowedShopIds.includes(shopId)) {
+        return c.json(createErrorResponse(StandardErrorCodes.FORBIDDEN, `FORBIDDEN_SHOP_ACCESS: Access denied to shop "${shopId}".`), 403);
+      }
+    }
+
+    const refNowRaw = c.req.query('reference_now_ms') || c.req.query('referenceNowMs');
+    let referenceNowMs: number | undefined;
+    if (refNowRaw !== undefined && refNowRaw.trim() !== '') {
+      const parsed = Number(refNowRaw.trim());
+      if (!Number.isFinite(parsed)) {
+        return c.json(
+          createErrorResponse(
+            StandardErrorCodes.BAD_REQUEST,
+            'INVALID_REFERENCE_TIME: reference_now_ms must be a finite epoch millisecond timestamp.'
+          ),
+          400
+        );
+      }
+      referenceNowMs = parsed;
+    }
+
+    const summary = await orderService.getOrderPeriodSummary(validatedEnv.DB, {
+      shopId,
+      allowedShopIds: isRestrictedStaff && !shopId ? claims!.allowedShopIds : undefined,
+      referenceNowMs,
+    });
+    return c.json(createSuccessResponse(summary));
   } catch (err: any) {
     if (isForbiddenError(err)) {
       return c.json(createErrorResponse(StandardErrorCodes.FORBIDDEN, err.message), 403);

@@ -18,6 +18,24 @@ export interface CloudflareEnv {
   readonly OMIHUB_API_BASE_URL?: string;
   readonly OMIHUB_WEB_BASE_URL?: string;
   readonly OMIHUB_REQUEST_TIMEOUT_MS?: string;
+  readonly OMIHUB_DEFAULT_ORDERS_SCOPE?: string;
+  readonly OMIHUB_OWNER_PROVISION_SECRET?: string;
+  readonly OMIHUB_DRIVE_OAUTH_CLIENT_ID?: string;
+  readonly OMIHUB_DRIVE_OAUTH_CLIENT_SECRET?: string;
+  readonly OMIHUB_DRIVE_OAUTH_REFRESH_TOKEN?: string;
+  readonly OMIHUB_DRIVE_FOLDER_ID?: string;
+}
+
+export type DefaultOrdersScope = 'current_month' | 'all';
+
+/**
+ * Resolves the default orders listing scope with a safe fallback to current Vietnam month.
+ */
+export function resolveDefaultOrdersScope(
+  env?: Pick<CloudflareEnv, 'OMIHUB_DEFAULT_ORDERS_SCOPE'> | null
+): DefaultOrdersScope {
+  const normalized = String(env?.OMIHUB_DEFAULT_ORDERS_SCOPE ?? '').trim().toLowerCase();
+  return normalized === 'all' ? 'all' : 'current_month';
 }
 
 export interface ValidatedWorkerConfig {

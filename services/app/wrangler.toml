@@ -38,9 +38,13 @@ crons = ["*/10 * * * *"]
 ENVIRONMENT = "production"
 APP_NAME = "ShopHuyVan"
 OMIHUB_ENFORCE_AUTH = "true"
+OMIHUB_DEFAULT_ORDERS_SCOPE = "current_month"
 OMIHUB_API_BASE_URL = "https://huyvan-worker-api.nghiemchihuy.workers.dev"
 OMIHUB_WEB_BASE_URL = "https://shophuyvan-analytics.nghiemchihuy.workers.dev"
 
 # Required secret names (no values in source):
 # OMIHUB_MASTER_ENCRYPTION_KEY; OMIHUB_JWT_SECRET.
+# Optional secret names (no values in source):
+# OMIHUB_OWNER_PROVISION_SECRET; OMIHUB_DRIVE_OAUTH_CLIENT_ID;
+# OMIHUB_DRIVE_OAUTH_CLIENT_SECRET; OMIHUB_DRIVE_OAUTH_REFRESH_TOKEN; OMIHUB_DRIVE_FOLDER_ID.
 # Callback route MUST remain GET /channels/shopee/callback on huyvan-worker-api.

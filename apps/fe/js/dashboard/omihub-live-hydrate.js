@@ -1,0 +1,1318 @@
+/**
+ * OmiHub ERP — Dashboard Shell & Interactive UI Controllers
+ * Extracted cleanly out of apps/fe/dashboard.html to comply with 200KB source-file-size-policy.
+ */
+window.shopList = window.shopList || [];
+var shopList = window.shopList;
+window.currentOrderMainStatus = window.currentOrderMainStatus || 'cho-lay-hang';
+window.currentOrderSubStatus = window.currentOrderSubStatus || 'chua-xu-ly';
+
+    // DEVICE SWITCHER
+    function setDeviceMode(mode) {
+      state.deviceMode = mode;
+      document.querySelectorAll('.device-btn').forEach(btn => btn.classList.remove('active'));
+      const activeBtn = document.getElementById('btn-mode-' + mode);
+      if (activeBtn) activeBtn.classList.add('active');
+
+      const stage = document.getElementById('canvas-stage');
+      const root = document.getElementById('app-root');
+
+      if (mode === 'mobile') {
+        stage.classList.add('mobile-frame-active');
+        root.style.maxWidth = '390px';
+        root.style.margin = '0 auto';
+        showToast('Đang hiển thị chế độ Mobile iPhone (390px × 844px)');
+      } else if (mode === 'desktop') {
+        stage.classList.remove('mobile-frame-active');
+        root.style.maxWidth = '100%';
+        root.style.margin = '0';
+        showToast('Đang hiển thị chế độ Desktop toàn diện OmiHub (Full-width)');
+      } else {
+        stage.classList.remove('mobile-frame-active');
+        root.style.maxWidth = '100%';
+        root.style.margin = '0';
+        showToast('Đang hiển thị chế độ Toàn màn hình (Fluid)');
+      }
+    }
+
+    // THEME SWITCHER
+    function toggleBrandTheme() {
+      // OmiHub Signature Brand
+      state.brandTheme = 'omihub';
+
+      const root = document.documentElement;
+      const bullet = document.getElementById('theme-color-bullet');
+      const label = document.getElementById('theme-text-label');
+      const titles = document.querySelectorAll('.brand-title-text');
+
+      if (state.brandTheme === 'omihub') {
+        root.setAttribute('data-brand', 'omihub');
+        bullet.style.background = '#FF6B00';
+        label.innerText = 'OmiHub Enterprise';
+        titles.forEach(t => t.innerText = 'OmiHub ERP');
+        showToast('Đã áp dụng Brand Identity OmiHub (#FF6B00 / #0B1A33)');
+      } else {
+        root.removeAttribute('data-brand');
+        bullet.style.background = '#106af2';
+        label.innerText = 'OmiHub Enterprise';
+        titles.forEach(t => t.innerText = 'OmiHub ERP');
+        showToast('Đã khôi phục Theme gốc OmiHub (#106af2)');
+      }
+    }
+
+    // SIDEBAR & DRAWER
+    function toggleSidebarCollapse() {
+      state.sidebarCollapsed = !state.sidebarCollapsed;
+      document.getElementById('sidebar').classList.toggle('collapsed');
+    }
+    function toggleMenuGroup(el) {
+      el.closest('.menu-group').classList.toggle('open');
+    }
+    function toggleMobileDrawer() {
+      document.getElementById('mobile-drawer').classList.toggle('active');
+      document.getElementById('mobile-drawer-overlay').classList.toggle('active');
+    }
+
+    // DATE FILTER
+    function setDateFilter(filter, el) {
+      state.activeDateFilter = filter;
+      if (el) {
+        document.querySelectorAll('.date-pill').forEach(b => b.classList.remove('active'));
+        el.classList.add('active');
+      }
+      const display = document.getElementById('active-date-display');
+      const sub = document.getElementById('chart-date-subtitle');
+
+      if (filter === 'today') {
+        display.innerText = '19/11/2026 — 19/11/2026';
+        sub.innerText = '13/11 - 19/11';
+        updateMetrics(363000, -481125, 0, 4);
+      } else if (filter === 'yesterday') {
+        display.innerText = '18/11/2026 — 18/11/2026';
+        sub.innerText = '12/11 - 18/11';
+        updateMetrics(2540000, 420000, 3, 24);
+      } else if (filter === '7days') {
+        display.innerText = '13/11/2026 — 19/11/2026';
+        sub.innerText = '13/11 - 19/11 (7 ngày)';
+        updateMetrics(14264000, 3850000, 20, 137);
+      } else if (filter === '30days') {
+        display.innerText = '21/10/2026 — 19/11/2026';
+        sub.innerText = '30 ngày qua';
+        updateMetrics(64890000, 18920000, 74, 612);
+      }
+      showToast('Đã cập nhật dữ liệu lọc: ' + (el ? el.innerText : filter));
+    }
+
+    function updateMetrics(rev, prof, ret, ord) {
+      document.getElementById('metric-revenue').innerText = rev.toLocaleString('vi-VN');
+      document.getElementById('metric-profit').innerText = (prof >= 0 ? '+' : '') + prof.toLocaleString('vi-VN');
+      document.getElementById('metric-returns').innerText = ret.toLocaleString('vi-VN');
+      document.getElementById('metric-orders').innerText = ord.toLocaleString('vi-VN');
+      document.getElementById('profit-total-revenue').innerText = rev.toLocaleString('vi-VN') + ' đ';
+    }
+
+    // ORDER VIEW FILTERING
+    function filterOrderTab(btn, status) {
+      btn.parentElement.querySelectorAll('.feature-tab-btn').forEach(b => b.classList.remove('active'));
+      btn.classList.add('active');
+
+      const rows = document.querySelectorAll('#orders-table-tbody tr');
+      rows.forEach(r => {
+        if (status === 'all' || r.getAttribute('data-status') === status) {
+          r.style.display = 'table-row';
+        } else {
+          r.style.display = 'none';
+        }
+      });
+      showToast('Lọc danh sách đơn: ' + btn.innerText.trim());
+    }
+
+    function filterOrderSearch(query) {
+      if (typeof applyOrderFilters === 'function') {
+        applyOrderFilters();
+        return;
+      }
+      const q = query.toLowerCase().trim();
+      const rows = document.querySelectorAll('#orders-table-tbody tr');
+      rows.forEach(r => {
+        const text = (r.getAttribute('data-search') || '').toLowerCase();
+        r.style.display = text.includes(q) ? 'table-row' : 'none';
+      });
+    }
+
+    function toggleSelectAllOrders(master) {
+      document.querySelectorAll('.order-cb').forEach(cb => cb.checked = master.checked);
+      updateSelectedOrders();
+    }
+    function updateSelectedOrders() {
+      const count = document.querySelectorAll('.order-cb:checked').length;
+      document.getElementById('selected-orders-count').innerText = count;
+    }
+
+    // PRODUCT VIEW FILTERING
+    function filterProductTab(btn, pstatus) {
+      btn.parentElement.querySelectorAll('.feature-tab-btn').forEach(b => b.classList.remove('active'));
+      btn.classList.add('active');
+
+      const rows = document.querySelectorAll('#products-table-tbody tr');
+      rows.forEach(r => {
+        if (pstatus === 'all' || r.getAttribute('data-pstatus') === pstatus) {
+          r.style.display = 'table-row';
+        } else {
+          r.style.display = 'none';
+        }
+      });
+      showToast('Lọc kho hàng: ' + btn.innerText.trim());
+    }
+
+    function filterProductSearch(query) {
+      const q = query.toLowerCase().trim();
+      const rows = document.querySelectorAll('#products-table-tbody tr');
+      rows.forEach(r => {
+        const text = r.getAttribute('data-psearch').toLowerCase();
+        r.style.display = text.includes(q) ? 'table-row' : 'none';
+      });
+    }
+
+    // SHOP VIEW FILTERING
+    function filterShopTab(btn, filterType) {
+      btn.parentElement.querySelectorAll('.feature-tab-btn').forEach(b => b.classList.remove('active'));
+      btn.classList.add('active');
+
+      const rows = document.querySelectorAll('#shop-table-tbody tr');
+      rows.forEach(r => {
+        const type = r.getAttribute('data-shoptype');
+        const region = r.getAttribute('data-region');
+        if (filterType === 'all' || type === filterType || region === filterType) {
+          r.style.display = 'table-row';
+        } else {
+          r.style.display = 'none';
+        }
+      });
+    }
+
+    // =========================================================================
+    // SHOP API CONFIGURATION & CREDENTIAL MANAGEMENT (PER-SHOP ARCHITECTURE)
+    // 100% Production Data-Driven — Initialized empty and hydrated from Cloudflare D1
+    // =========================================================================
+    shopList = window.shopList = Array.isArray(window.shopList) ? window.shopList : [];
+
+    async function computeHmacSha256(keyStr, messageStr) {
+      try {
+        const enc = new TextEncoder();
+        const cryptoKey = await window.crypto.subtle.importKey(
+          'raw',
+          enc.encode(keyStr),
+          { name: 'HMAC', hash: { name: 'SHA-256' } },
+          false,
+          ['sign']
+        );
+        const signatureBuffer = await window.crypto.subtle.sign('HMAC', cryptoKey, enc.encode(messageStr));
+        const hashArray = Array.from(new Uint8Array(signatureBuffer));
+        return hashArray.map(b => b.toString(16).padStart(2, '0')).join('');
+      } catch (err) {
+        console.warn('HMAC sign fallback:', err);
+        return 'sig_' + Date.now();
+      }
+    }
+
+    function selectChannel(channel) {
+      document.getElementById('cfg-shop-channel').value = channel;
+      document.querySelectorAll('.channel-select-btn').forEach(btn => {
+        btn.style.border = '1px solid #cbd5e1';
+        btn.style.background = '#ffffff';
+        btn.style.color = '#334155';
+        btn.classList.remove('active');
+      });
+      const activeBtn = document.getElementById('btn-chan-' + channel);
+      if (activeBtn) {
+        activeBtn.classList.add('active');
+        if (channel === 'shopee') {
+          activeBtn.style.border = '2px solid #ea580c';
+          activeBtn.style.background = '#fff7ed';
+          activeBtn.style.color = '#c2410c';
+        } else if (channel === 'tiktok') {
+          activeBtn.style.border = '2px solid #0f172a';
+          activeBtn.style.background = '#f8fafc';
+          activeBtn.style.color = '#0f172a';
+        } else if (channel === 'lazada') {
+          activeBtn.style.border = '2px solid #2563eb';
+          activeBtn.style.background = '#eff6ff';
+          activeBtn.style.color = '#1d4ed8';
+        }
+      }
+      updateApiConfigChannel();
+      updateOAuthUrlPreview();
+    }
+
+    function onAppCategoryChange(val) {
+      const channel = (document.getElementById('cfg-shop-channel')?.value || 'shopee').toLowerCase();
+      const pInput = document.getElementById('cfg-partner-id');
+      const pHint = document.getElementById('cfg-partner-hint');
+      const pill = document.getElementById('cfg-app-badge-pill');
+      if (channel === 'lazada') {
+        if (val === 'inhouse') {
+          if (pInput) pInput.value = '135731';
+          if (pHint) pHint.innerText = '(App Huy OMS)';
+          if (pill) { pill.innerText = 'Lazada Live API'; pill.style.background = '#eff6ff'; pill.style.color = '#1d4ed8'; }
+        } else {
+          if (pHint) pHint.innerText = '(Tùy chỉnh)';
+          if (pill) { pill.innerText = 'Custom App API'; pill.style.background = '#f1f5f9'; pill.style.color = '#475569'; }
+        }
+      } else if (channel === 'tiktok') {
+        if (val === 'inhouse') {
+          if (pInput) pInput.value = '739201982';
+          if (pHint) pHint.innerText = '(Live Partner API)';
+          if (pill) { pill.innerText = 'TikTok Live API'; pill.style.background = '#f8fafc'; pill.style.color = '#0f172a'; }
+        } else {
+          if (pHint) pHint.innerText = '(Tùy chỉnh)';
+          if (pill) { pill.innerText = 'Custom App API'; pill.style.background = '#f1f5f9'; pill.style.color = '#475569'; }
+        }
+      } else {
+        // Shopee
+        if (val === 'inhouse') {
+          if (pInput) pInput.value = '2032989';
+          if (pHint) pHint.innerText = '(App chihuy1984)';
+          if (pill) { pill.innerText = 'In-House Live API'; pill.style.background = '#dcfce7'; pill.style.color = '#15803d'; }
+        } else if (val === 'ads') {
+          if (pInput) pInput.value = '2034206';
+          if (pHint) pHint.innerText = '(App ADS GIADUNGHUYVAN)';
+          if (pill) { pill.innerText = 'Shopee Ads API'; pill.style.background = '#fee2e2'; pill.style.color = '#b91c1c'; }
+        } else if (val === 'video') {
+          if (pInput) pInput.value = '2034160';
+          if (pHint) pHint.innerText = '(App GiaDungHuyVan Video)';
+          if (pill) { pill.innerText = 'Shopee Video API'; pill.style.background = '#e0e7ff'; pill.style.color = '#4338ca'; }
+        } else {
+          if (pHint) pHint.innerText = '(Tùy chỉnh)';
+          if (pill) { pill.innerText = 'Custom App API'; pill.style.background = '#f1f5f9'; pill.style.color = '#475569'; }
+        }
+      }
+      updateOAuthUrlPreview();
+    }
+    window.onAppCategoryChange = onAppCategoryChange;
+
+    function openShopApiConfigModal(shopId, defaultCategory) {
+      const pingResult = document.getElementById('cfg-ping-result');
+      if (pingResult) pingResult.style.display = 'none';
+      let s = null;
+
+      if (defaultCategory) {
+        const catSelect = document.getElementById('cfg-app-category');
+        if (catSelect) {
+          catSelect.value = defaultCategory;
+          onAppCategoryChange(defaultCategory);
+        }
+      }
+
+      if (shopId === 'new' || (typeof shopId === 'string' && shopId.startsWith('new_'))) {
+        document.getElementById('cfg-shop-internal-id').value = 'new_' + Date.now();
+        document.getElementById('cfg-shop-name').value = '';
+        const nameInput = document.getElementById('cfg-shop-name-input');
+        if (nameInput) nameInput.value = '';
+        document.getElementById('cfg-shop-id').value = '';
+        const shopIdInput = document.getElementById('cfg-shop-id-input');
+        if (shopIdInput) shopIdInput.value = '';
+        document.getElementById('cfg-shop-name-header').innerText = 'Thêm Gian Hàng Mới';
+        const delBtn = document.getElementById('btn-delete-shop');
+        if (delBtn) delBtn.style.display = 'none';
+
+        let channel = 'shopee';
+        if (shopId === 'new_tiktok') channel = 'tiktok';
+        if (shopId === 'new_lazada') channel = 'lazada';
+        selectChannel(channel);
+
+        const syncOrd = document.getElementById('cfg-sync-orders');
+        if (syncOrd) syncOrd.checked = true;
+        const syncInv = document.getElementById('cfg-sync-inventory');
+        if (syncInv) syncInv.checked = true;
+      } else {
+        s = shopList.find(x => x.id === shopId || (x.shopId && String(x.shopId) === String(shopId))) || shopList[0] || null;
+        if (!s) {
+          document.getElementById('cfg-shop-internal-id').value = shopId || ('shop_' + Date.now());
+          document.getElementById('cfg-shop-name').value = '';
+          document.getElementById('cfg-shop-id').value = '';
+          document.getElementById('cfg-shop-name-header').innerText = 'Cấu Hình Gian Hàng';
+          selectChannel('shopee');
+        } else {
+          selectChannel(s.channel || 'shopee');
+          document.getElementById('cfg-shop-internal-id').value = s.id;
+          document.getElementById('cfg-shop-name').value = s.name;
+          const nameInput = document.getElementById('cfg-shop-name-input');
+          if (nameInput) nameInput.value = s.name;
+          document.getElementById('cfg-shop-name-header').innerText = s.name;
+          document.getElementById('cfg-shop-id').value = s.shopId || '';
+          const shopIdInput = document.getElementById('cfg-shop-id-input');
+          if (shopIdInput) shopIdInput.value = s.shopId || '';
+
+          if (s.partnerId) {
+            document.getElementById('cfg-partner-id').value = s.partnerId;
+          } else {
+            const ch = (s.channel || 'shopee').toLowerCase();
+            document.getElementById('cfg-partner-id').value = ch === 'lazada' ? '135731' : (ch === 'tiktok' ? '739201982' : '2032989');
+          }
+          document.getElementById('cfg-partner-key').value = s.partnerKey || '';
+          document.getElementById('cfg-shop-region').value = s.region || 'VN';
+
+          const syncOrd = document.getElementById('cfg-sync-orders');
+          if (syncOrd) syncOrd.checked = s.syncOrders !== false;
+          const syncInv = document.getElementById('cfg-sync-inventory');
+          if (syncInv) syncInv.checked = s.syncInventory !== false;
+
+          const delBtn = document.getElementById('btn-delete-shop');
+          if (delBtn) delBtn.style.display = 'inline-flex';
+          updateOAuthUrlPreview();
+        }
+      }
+
+      openModal('modal-shop-api-config');
+    }
+
+    function updateApiConfigChannel() {
+      const channel = document.getElementById('cfg-shop-channel').value;
+      const badge = document.getElementById('cfg-shop-channel-badge');
+      const lblPartner = document.getElementById('cfg-lbl-partner-id');
+      const hintPartner = document.getElementById('cfg-partner-hint');
+      const lblKey = document.getElementById('cfg-lbl-partner-key');
+      const hintKey = document.getElementById('cfg-key-hint');
+      const lblOAuth = document.getElementById('cfg-lbl-oauth-title');
+      const btnAuthText = document.getElementById('cfg-btn-auth-text');
+      const redirectDisplay = document.getElementById('cfg-redirect-url-display');
+      const partnerInput = document.getElementById('cfg-partner-id');
+      const keyInput = document.getElementById('cfg-partner-key');
+
+      const canonicalCallback = channel === 'shopee'
+        ? 'https://huyvan-worker-api.nghiemchihuy.workers.dev/channels/shopee/callback'
+        : (channel === 'lazada'
+            ? 'https://huyvan-worker-api.nghiemchihuy.workers.dev/channels/lazada/callback'
+            : 'https://huyvan-worker-api.nghiemchihuy.workers.dev/channels/tiktok/callback');
+      document.getElementById('cfg-redirect-url').value = canonicalCallback;
+      if (redirectDisplay) redirectDisplay.value = canonicalCallback;
+
+      const channelShortName = channel === 'lazada' ? 'Lazada' : (channel === 'tiktok' ? 'TikTok' : 'Shopee');
+
+      if (channel === 'shopee') {
+        if (badge) { badge.className = 'channel-badge shopee'; badge.innerHTML = '🟠 Shopee'; }
+        if (lblPartner) lblPartner.innerText = 'Partner ID (Mã đối tác)';
+        if (hintPartner) hintPartner.innerText = '(App chihuy1984)';
+        if (lblKey) lblKey.innerText = 'Partner Key (Khóa bí mật)';
+        if (hintKey) hintKey.innerText = 'Đã mã hóa trong D1';
+        if (lblOAuth) lblOAuth.innerText = '3. Link Ủy Quyền Chính Thức Shopee Open Platform v2:';
+        if (btnAuthText) btnAuthText.innerText = 'Mở Trang Đăng Nhập Shopee Ủy Quyền';
+        if (!partnerInput.value || partnerInput.value === '135731' || partnerInput.value === '739201982') {
+          partnerInput.value = '2032989';
+        }
+        keyInput.value = '';
+        keyInput.placeholder = '•••••••• (Đã lưu trong D1 - chỉ nhập khi đổi key mới)';
+        const catSelect = document.getElementById('cfg-app-category');
+        if (catSelect) {
+          catSelect.innerHTML = `
+            <option value="inhouse" selected>📦 Bán Hàng & Vận Hành (App chihuy1984 - Partner ID 2032989)</option>
+            <option value="ads">📢 Quảng Cáo Shopee Ads (App ADS GIADUNGHUYVAN - Partner ID 2034206)</option>
+            <option value="video">🎬 Quản Lý Video & Livestream (App GiaDungHuyVan Video - Partner ID 2034160)</option>
+            <option value="custom">⚙️ Tùy chỉnh (Nhập Partner ID / Key riêng)</option>
+          `;
+        }
+      } else if (channel === 'lazada') {
+        if (badge) { badge.className = 'channel-badge lazada'; badge.innerHTML = '🔵 Lazada'; }
+        if (lblPartner) lblPartner.innerText = 'App Key (Mã ứng dụng)';
+        if (hintPartner) hintPartner.innerText = '(App Huy OMS)';
+        if (lblKey) lblKey.innerText = 'App Secret (Khóa bí mật)';
+        if (hintKey) hintKey.innerText = 'Nhập secret nếu chưa lưu D1';
+        if (lblOAuth) lblOAuth.innerText = '3. Link Ủy Quyền Chính Thức Lazada Open Platform:';
+        if (btnAuthText) btnAuthText.innerText = 'Mở Trang Đăng Nhập Lazada Ủy Quyền';
+        if (!partnerInput.value || partnerInput.value === '2032909' || partnerInput.value === '2032989' || partnerInput.value === '739201982') {
+          partnerInput.value = '135731';
+        }
+        keyInput.value = '';
+        keyInput.placeholder = 'Nhập App Secret từ Lazada Open Platform...';
+        const catSelect = document.getElementById('cfg-app-category');
+        if (catSelect) {
+          catSelect.innerHTML = `
+            <option value="inhouse" selected>📦 Bán Hàng & Vận Hành (App Huy OMS - App Key 135731)</option>
+            <option value="custom">⚙️ Tùy chỉnh (Nhập App Key / Secret riêng)</option>
+          `;
+        }
+      } else if (channel === 'tiktok') {
+        if (badge) { badge.className = 'channel-badge tiktok'; badge.innerHTML = '⚫ TikTok Shop'; }
+        if (lblPartner) lblPartner.innerText = 'App Key (Mã ứng dụng)';
+        if (hintPartner) hintPartner.innerText = '(Live Partner API)';
+        if (lblKey) lblKey.innerText = 'App Secret (Khóa bí mật)';
+        if (hintKey) hintKey.innerText = 'Nhập secret nếu chưa lưu D1';
+        if (lblOAuth) lblOAuth.innerText = '3. Link Ủy Quyền Chính Thức TikTok Shop Partner API:';
+        if (btnAuthText) btnAuthText.innerText = 'Mở Trang Đăng Nhập TikTok Shop Ủy Quyền';
+        if (!partnerInput.value || partnerInput.value === '2032909' || partnerInput.value === '2032989' || partnerInput.value === '135731') {
+          partnerInput.value = '739201982';
+        }
+        keyInput.value = '';
+        keyInput.placeholder = 'Nhập App Secret từ TikTok Shop Partner Platform...';
+        const catSelect = document.getElementById('cfg-app-category');
+        if (catSelect) {
+          catSelect.innerHTML = `
+            <option value="inhouse" selected>📦 Bán Hàng & Vận Hành (TikTok Shop Live API - App Key 739201982)</option>
+            <option value="custom">⚙️ Tùy chỉnh (Nhập App Key / Secret riêng)</option>
+          `;
+        }
+      }
+    }
+
+    async function updateOAuthUrlPreview() {
+      const channel = document.getElementById('cfg-shop-channel').value;
+      const rawShopId = (document.getElementById('cfg-shop-id')?.value || '').trim();
+      const partnerId = (document.getElementById('cfg-partner-id')?.value || '').trim();
+      const previewEl = document.getElementById('cfg-oauth-preview');
+      if (!previewEl) return '';
+
+      if (channel === 'shopee') {
+        const canonicalRedirect = 'https://huyvan-worker-api.nghiemchihuy.workers.dev/channels/shopee/callback';
+        previewEl.innerText = `https://partner.shopeemobile.com/api/v2/shop/auth_partner?partner_id=${partnerId || '2032989'}&timestamp=[TIMESTAMP]&sign=[HMAC_SHA256]&redirect=${encodeURIComponent(canonicalRedirect)}&state=[SERVER_GENERATED_NONCE]`;
+      } else {
+        previewEl.innerText = 'Chưa tạo liên kết ủy quyền. Nhấn nút bên dưới để server ký link.';
+      }
+      return previewEl.innerText;
+    }
+
+    function copyShopeeAuthUrl() {
+      const previewEl = document.getElementById('cfg-oauth-preview');
+      const url = previewEl ? previewEl.innerText.trim() : '';
+      if (!url || !url.startsWith('https://') || url.includes('[') || url.includes('Chưa tạo') || url.includes('❌') || url.includes('Vui lòng')) {
+        showToast('⚠️ Chưa có link ủy quyền server-signed hợp lệ để sao chép!');
+        return;
+      }
+      if (navigator.clipboard) {
+        navigator.clipboard.writeText(url);
+      }
+      showToast('📋 Đã sao chép đường link ủy quyền vào bộ nhớ tạm!');
+    }
+
+    async function openShopeeAuthWindow() {
+      const channel = document.getElementById('cfg-shop-channel').value;
+      const rawShopId = (document.getElementById('cfg-shop-id')?.value || '').trim();
+      const partnerId = (document.getElementById('cfg-partner-id')?.value || '').trim();
+      const partnerKey = (document.getElementById('cfg-partner-key')?.value || '').trim();
+      const appCategory = (document.getElementById('cfg-app-category')?.value || 'inhouse').toLowerCase();
+      const catSelect = document.getElementById('cfg-app-category');
+      const appName = catSelect ? catSelect.options[catSelect.selectedIndex]?.text || '' : '';
+      const previewEl = document.getElementById('cfg-oauth-preview');
+      const names = { shopee: 'Shopee Open Platform', lazada: 'Lazada Open Platform', tiktok: 'TikTok Shop' };
+
+      if (!partnerId) {
+        showToast('⚠️ Vui lòng nhập Partner ID (Mã đối tác)!');
+        return;
+      }
+
+      showToast(`🚀 Đang tạo đường dẫn ủy quyền bảo mật từ server cho ${names[channel] || channel}...`);
+
+      let targetUrl = '';
+      let errMsg = '';
+      if (window.omihubLiveApi && typeof window.omihubLiveApi.request === 'function') {
+        try {
+          // Priority: call POST /api/v1/auth/oauth-initiate/:channel (two-field onboarding without pre-known Shop ID)
+          const res = await window.omihubLiveApi.request('POST', `/api/v1/auth/oauth-initiate/${channel}`, {
+            body: {
+              partnerId,
+              partnerKey,
+              appCategory,
+              appName,
+              shopId: rawShopId || undefined,
+            }
+          });
+          if (res.ok && res.json && res.json.data && res.json.data.authUrl) {
+            targetUrl = res.json.data.authUrl;
+          } else {
+            // Fallback: GET /api/v1/auth/oauth-url/:channel
+            const queryParam = rawShopId ? `shop_id=${encodeURIComponent(rawShopId)}` : `partner_id=${encodeURIComponent(partnerId)}`;
+            const fbRes = await window.omihubLiveApi.request('GET', `/api/v1/auth/oauth-url/${channel}?${queryParam}`);
+            if (fbRes.ok && fbRes.json && fbRes.json.data && fbRes.json.data.authUrl) {
+              targetUrl = fbRes.json.data.authUrl;
+            } else {
+              errMsg = res.json?.error?.message || fbRes.json?.error?.message || `HTTP ${res.status}`;
+            }
+          }
+        } catch (e) {
+          errMsg = String(e?.message || e);
+        }
+      }
+
+      if (!targetUrl) {
+        const displayErr = errMsg || 'Không thể kết nối API hoặc thông số App chưa hợp lệ';
+        if (previewEl) previewEl.innerText = `❌ Không thể tạo link ủy quyền từ server: ${displayErr}`;
+        showToast(`❌ Không thể mở trang ủy quyền: ${displayErr}`);
+        return;
+      }
+
+      if (previewEl) previewEl.innerText = targetUrl;
+      showToast(`🚀 Đang mở cửa sổ ủy quyền ${names[channel] || channel}...`);
+      window.open(targetUrl, '_blank');
+    }
+
+    async function testShopeeApiPing() {
+      const resultBox = document.getElementById('cfg-ping-result');
+      const channel = document.getElementById('cfg-shop-channel').value;
+      const rawShopId = (document.getElementById('cfg-shop-id')?.value || '').trim();
+      const partnerId = (document.getElementById('cfg-partner-id')?.value || '').trim();
+
+      if (!rawShopId) {
+        resultBox.style.display = 'block';
+        resultBox.style.background = '#fffbeb';
+        resultBox.style.color = '#b45309';
+        resultBox.style.border = '1px solid #fde68a';
+        resultBox.innerHTML = '⚠️ Vui lòng chọn gian hàng trước khi kiểm tra trạng thái.';
+        return;
+      }
+
+      resultBox.style.display = 'block';
+      resultBox.style.background = '#fef3c7';
+      resultBox.style.color = '#92400e';
+      resultBox.style.border = '1px solid #fde68a';
+
+      const channelNames = { shopee: 'Shopee Open Platform v2', lazada: 'Lazada Open Platform (Huy OMS)', tiktok: 'TikTok Shop Partner API' };
+      resultBox.innerHTML = `⏳ Đang kiểm tra trạng thái D1 cho gian hàng <strong>${rawShopId}</strong> (${channelNames[channel] || channel})...`;
+
+      let edgePingMs = 58;
+      let edgeStatus = 'ONLINE (APAC)';
+      let hasToken = false;
+      let tokenExpired = false;
+      let d1ShopFound = false;
+      let authRequired = false;
+
+      if (window.omihubLiveApi && typeof window.omihubLiveApi.request === 'function') {
+        try {
+          const t0 = performance.now();
+          const res = await window.omihubLiveApi.request('GET', '/health');
+          edgePingMs = Math.round(performance.now() - t0);
+          if (res.ok && res.json && res.json.data) {
+            edgeStatus = `ONLINE (${res.json.data.region || 'APAC'})`;
+          }
+
+          // Check shop's token status in D1 with exact channel and shop_id
+          const shopsRes = await window.omihubLiveApi.request('GET', '/api/v1/shops');
+          if (shopsRes && shopsRes.status === 401) {
+            authRequired = true;
+          } else if (shopsRes.ok && shopsRes.json && Array.isArray(shopsRes.json.data)) {
+            const current = shopsRes.json.data.find(s => s.channel === channel && s.shop_id === rawShopId);
+            if (current) {
+              d1ShopFound = true;
+              hasToken = Boolean(current.has_access_token);
+              if (current.token_expire_at && Number(current.token_expire_at) < Date.now()) {
+                tokenExpired = true;
+              }
+            }
+          }
+        } catch (_) {}
+      }
+
+      const channelShortName = channel === 'lazada' ? 'Lazada' : (channel === 'tiktok' ? 'TikTok' : 'Shopee');
+
+      if (hasToken && !tokenExpired) {
+        resultBox.style.background = '#ecfdf5';
+        resultBox.style.color = '#065f46';
+        resultBox.style.border = '1px solid #a7f3d0';
+        resultBox.innerHTML = `
+          <strong>ℹ️ D1 token chưa hết hạn — chưa xác minh kết nối trực tiếp với ${channelShortName}</strong><br>
+          • Trạng thái: <strong>D1 token chưa hết hạn — chưa xác minh kết nối trực tiếp với ${channelShortName} (cần gọi API có ký số của ${channelShortName})</strong> (Edge: ${edgeStatus})<br>
+          • Thời gian phản hồi Worker: <strong>${edgePingMs}ms</strong> • Đối tác App: <code>${partnerId || 'N/A'}</code>.
+        `;
+      } else if (hasToken && tokenExpired) {
+        resultBox.style.background = '#fef2f2';
+        resultBox.style.color = '#991b1b';
+        resultBox.style.border = '1px solid #fecaca';
+        resultBox.innerHTML = `
+          <strong>⚠️ Access Token trong D1 đã hết hạn</strong><br>
+          • Gian hàng <code>${rawShopId}</code> cần ủy quyền lại để nhận token mới.<br>
+          • <em>Nhấn <strong>"Mở Trang Đăng Nhập ${channelShortName} Ủy Quyền"</strong> ở trên để làm mới phiên.</em>
+        `;
+      } else if (d1ShopFound) {
+        resultBox.style.background = '#eff6ff';
+        resultBox.style.color = '#1e40af';
+        resultBox.style.border = '1px solid #bfdbfe';
+        resultBox.innerHTML = `
+          <strong>ℹ️ Thông số App đã lưu trong D1 — Chưa có Access Token</strong><br>
+          • Gian hàng: <code>${rawShopId}</code> đã có thông số đối tác bảo vệ trên Cloudflare Edge (${edgeStatus}).<br>
+          • <em>Yêu cầu: Nhấn <strong>"Mở Trang Đăng Nhập ${channelShortName} Ủy Quyền"</strong> ở trên để hoàn tất kết nối OAuth.</em>
+        `;
+      } else if (authRequired) {
+        resultBox.style.background = '#eff6ff';
+        resultBox.style.color = '#1e40af';
+        resultBox.style.border = '1px solid #bfdbfe';
+        resultBox.innerHTML = `
+          <strong>ℹ️ Worker Edge: ${edgeStatus} (${edgePingMs}ms) — Cần đăng nhập tài khoản nhân viên để đọc dữ liệu D1</strong><br>
+          • Backend yêu cầu xác thực phiên đăng nhập (Staff JWT) để truy vấn danh sách gian hàng trong D1.<br>
+          • <em>Vui lòng đăng nhập tài khoản quản trị để kiểm tra chi tiết trạng thái token.</em>
+        `;
+      } else {
+        resultBox.style.background = '#fffbeb';
+        resultBox.style.color = '#b45309';
+        resultBox.style.border = '1px solid #fde68a';
+        resultBox.innerHTML = `
+          <strong>⚠️ Worker Edge: ${edgeStatus} (${edgePingMs}ms) — Gian hàng chưa lưu trong D1</strong><br>
+          • Vui lòng nhấn <strong>"Lưu Cấu Hình Vào D1"</strong> trước, sau đó tiến hành Ủy Quyền OAuth để kết nối.
+        `;
+      }
+    }
+
+    function toggleShopSync(el, type, shopId) {
+      const s = shopList.find(x => x.id === shopId);
+      const track = el.querySelector('.toggle-switch-track');
+      const label = el.querySelector('.toggle-label');
+      const isActive = track.classList.contains('active');
+
+      if (isActive) {
+        track.classList.remove('active');
+        label.classList.remove('active');
+        label.classList.add('inactive');
+        label.innerText = type === 'orders' ? 'Tắt đơn' : 'Tắt tồn';
+        if (s) {
+          if (type === 'orders') s.syncOrders = false;
+          if (type === 'inventory') s.syncInventory = false;
+        }
+        showToast(`Đã tắt tự động đồng bộ ${type === 'orders' ? 'đơn hàng' : 'tồn kho'} cho shop này`);
+      } else {
+        track.classList.add('active');
+        label.classList.add('active');
+        label.classList.remove('inactive');
+        label.innerText = 'Tự động';
+        if (s) {
+          if (type === 'orders') s.syncOrders = true;
+          if (type === 'inventory') s.syncInventory = true;
+        }
+        showToast(`Đã bật tự động đồng bộ ${type === 'orders' ? 'đơn hàng' : 'tồn kho'}`);
+      }
+    }
+
+    async function confirmDeleteShop(shopId, shopName) {
+      const displayName = shopName || 'Gian hàng';
+      if (!confirm(`Bạn có chắc chắn muốn xóa và hủy kết nối gian hàng "${displayName}" không?\n\nHành động này sẽ xóa dữ liệu cấu hình gian hàng khỏi hệ thống và Cloudflare D1.`)) {
+        return;
+      }
+      try {
+        if (window.__OMIHUB_LIVE_STATE__ && window.__OMIHUB_LIVE_STATE__.connected) {
+          const res = await apiRequest('DELETE', '/api/v1/shops/' + encodeURIComponent(shopId));
+          if (!res.ok) {
+            console.warn('DELETE /api/v1/shops returned status:', res.status);
+          }
+        }
+      } catch (err) {
+        console.warn('Error deleting shop via API:', err);
+      }
+
+      // Remove row from DOM
+      const tr = document.querySelector(`tr[data-shopid="${shopId}"]`);
+      if (tr) tr.remove();
+
+      // Remove from in-memory shopList
+      const idx = shopList.findIndex(x => x.id === shopId || (x.shopId && x.shopId === shopId));
+      if (idx !== -1) {
+        shopList.splice(idx, 1);
+      }
+
+      // Check if table is now empty
+      const tbody = document.getElementById('shop-table-tbody');
+      if (tbody && tbody.querySelectorAll('tr[data-shopid]').length === 0) {
+        tbody.innerHTML = `
+          <tr id="empty-shops-row">
+            <td colspan="9" style="text-align:center; padding:48px 20px; color:#64748b;">
+              <div style="font-size:36px; margin-bottom:10px;">🏪</div>
+              <div style="font-weight:700; font-size:14px; color:#0f172a;">Chưa có gian hàng nào được kết nối</div>
+              <div style="font-size:12px; margin-top:4px; margin-bottom:14px;">Hãy bấm nút bên dưới để liên kết gian hàng Shopee, TikTok Shop hoặc Lazada đầu tiên.</div>
+              <button class="btn btn-primary" onclick="openShopApiConfigModal('new')">+ Liên kết shop mới ngay</button>
+            </td>
+          </tr>
+        `;
+      }
+
+      updateShopTabCounters();
+      closeModal('modal-shop-api-config');
+      showToast(`🗑️ Đã xóa thành công gian hàng "${displayName}"!`);
+    }
+    window.confirmDeleteShop = confirmDeleteShop;
+
+    function deleteCurrentShopConfig() {
+      const id = document.getElementById('cfg-shop-internal-id').value;
+      const s = shopList.find(x => x.id === id);
+      const name = s ? s.name : (document.getElementById('cfg-shop-name')?.value || 'Gian hàng');
+      confirmDeleteShop(id, name);
+    }
+
+    async function saveCurrentShopConfig() {
+      const internalId = (document.getElementById('cfg-shop-internal-id')?.value || '').trim();
+      const channel = (document.getElementById('cfg-shop-channel')?.value || 'shopee').trim();
+      const partnerId = (document.getElementById('cfg-partner-id')?.value || '').trim();
+      const partnerKey = (document.getElementById('cfg-partner-key')?.value || '').trim();
+      const rawShopId = (document.getElementById('cfg-shop-id')?.value || document.getElementById('cfg-shop-id-input')?.value || '').trim();
+      const name = (document.getElementById('cfg-shop-name')?.value || document.getElementById('cfg-shop-name-input')?.value || '').trim();
+      const redirectUrl = (document.getElementById('cfg-redirect-url')?.value || '').trim();
+      const appCategory = document.getElementById('cfg-cat-inhouse')?.checked ? 'inhouse' : 'thirdparty';
+      const environment = document.getElementById('cfg-env-live')?.checked ? 'live' : 'test';
+
+      if (!rawShopId) {
+        showToast('⚠️ Vui lòng nhập Shop ID của gian hàng sàn!');
+        return;
+      }
+
+      if (partnerId && rawShopId === partnerId) {
+        showToast('⚠️ Shop ID không thể trùng với Partner ID! Shop ID là mã định danh gian hàng từ sàn.');
+        return;
+      }
+
+      if (rawShopId.startsWith('shop_') || /^\d{13,}$/.test(rawShopId)) {
+        showToast('⚠️ Vui lòng nhập Shop ID thật của sàn, không dùng mã tạm hay timestamp.');
+        return;
+      }
+
+      const isMaskedOrEmpty = !partnerKey || partnerKey.includes('•') || partnerKey.includes('*') || partnerKey.length < 8;
+
+      const saveBtn = document.getElementById('btn-save-shop-config');
+      if (saveBtn) {
+        saveBtn.disabled = true;
+        saveBtn.innerText = '⏳ Đang lưu D1...';
+      }
+
+      const payload = {
+        id: internalId || undefined,
+        channel: channel,
+        shop_id: rawShopId,
+        shop_name: name || undefined,
+        partner_id: partnerId || undefined,
+        partner_key: isMaskedOrEmpty ? undefined : partnerKey,
+        redirect_url: redirectUrl || undefined,
+        app_category: appCategory,
+        environment: environment,
+      };
+
+      try {
+        const fetchFn = window.apiRequest || apiRequest;
+        const res = await fetchFn('POST', '/api/v1/shops', { body: payload });
+        if (!res.ok) {
+          const errMsg = (typeof res.json?.error === 'object' ? (res.json?.error?.message || res.json?.error?.code) : res.json?.error)
+            || res.json?.message
+            || `HTTP ${res.status}`;
+          if (res.status === 401) {
+            showToast('❌ Phiên chưa xác thực (HTTP 401). Vui lòng đăng nhập nhân viên.');
+            openOmihubStaffLoginModal();
+          } else if (res.status === 403) {
+            showToast('❌ Không đủ quyền lưu cấu hình gian hàng (HTTP 403: FORBIDDEN).');
+          } else {
+            showToast(`❌ Lưu cấu hình thất bại (${res.status}): ${errMsg}`);
+          }
+          return;
+        }
+
+        // Post-save readback verification
+        if (typeof hydrateFromLiveApi === 'function') {
+          await hydrateFromLiveApi();
+        }
+
+        const readbackExists = shopList.some(s => s.channel === channel && s.shopId === rawShopId);
+        if (!readbackExists) {
+          showToast('⚠️ Cảnh báo: API đã lưu nhưng chưa đối soát được bản ghi trên D1. Vui lòng kiểm tra lại.');
+          return;
+        }
+
+        showToast('☁️ Đã lưu cấu hình Shop bền vững lên Cloudflare D1!');
+        closeModal('modal-shop-api-config');
+      } catch (err) {
+        showToast(`❌ Lỗi kết nối máy chủ: ${err.message}`);
+      } finally {
+        if (saveBtn) {
+          saveBtn.disabled = false;
+          saveBtn.innerText = '💾 Lưu Cấu Hình';
+        }
+      }
+    }
+    window.saveCurrentShopConfig = saveCurrentShopConfig;
+
+    function updateShopSelectorModal() {
+      const listEl = document.getElementById('shop-selector-list');
+      if (!listEl) return;
+      let html = `
+        <div class="action-chip" style="padding:10px 14px; width:100%; justify-content:space-between; background:#eff6ff; border-color:#bfdbfe; color:#1e40af; cursor:pointer;" onclick="switchShopFilter('Tất cả shop')">
+          <strong>Tất cả shop (${shopList.length} gian hàng liên kết)</strong>
+          <span>✓ Đang chọn</span>
+        </div>
+      `;
+      if (shopList.length === 0) {
+        html += `
+          <div style="text-align:center; padding:16px 8px; color:#64748b; font-size:12px;">
+            Chưa có gian hàng nào liên kết. Vui lòng bấm "+ Liên kết shop mới" bên dưới.
+          </div>
+        `;
+      } else {
+        shopList.forEach(s => {
+          const icon = s.channel === 'shopee' ? '🟠' : (s.channel === 'lazada' ? '🔵' : '⚫');
+          const rawName = s.name || '';
+          const escapedName = escapeHtml(rawName);
+          const safeJsName = rawName.replace(/\\/g, '\\\\').replace(/'/g, "\\'");
+          html += `
+            <div class="action-chip" style="padding:10px 14px; width:100%; justify-content:space-between; cursor:pointer;" onclick="switchShopFilter('${safeJsName}')">
+              <span>${icon} <strong>${escapedName}</strong> (${escapeHtml(s.channel)})</span>
+              <span style="font-size:11px; color:#16a34a; font-weight:700;">${s.publicPreview ? 'Chỉ xem' : 'Đã kết nối'}</span>
+            </div>
+          `;
+        });
+      }
+      listEl.innerHTML = html;
+    }
+
+    function updateShopTabCounters() {
+      const tbody = document.getElementById('shop-table-tbody');
+      if (!tbody) return;
+      const rows = Array.from(tbody.querySelectorAll('tr[data-shopid]'));
+      const total = rows.length;
+      const shopeeCount = rows.filter(r => r.getAttribute('data-shoptype') === 'shopee').length;
+      const tiktokCount = rows.filter(r => r.getAttribute('data-shoptype') === 'tiktok').length;
+      const lazadaCount = rows.filter(r => r.getAttribute('data-shoptype') === 'lazada').length;
+      const domesticCount = rows.filter(r => r.getAttribute('data-region') === 'domestic').length;
+      const intlCount = rows.filter(r => r.getAttribute('data-region') === 'intl').length;
+
+      const allCounter = document.getElementById('tab-cnt-all') || document.querySelector('.feature-tabs-bar button:nth-child(1) .tab-counter');
+      if (allCounter) allCounter.innerText = total;
+      const shopeeCounter = document.getElementById('tab-cnt-shopee') || document.querySelector('.feature-tabs-bar button:nth-child(2) .tab-counter');
+      if (shopeeCounter) shopeeCounter.innerText = shopeeCount;
+      const tiktokCounter = document.getElementById('tab-cnt-tiktok') || document.querySelector('.feature-tabs-bar button:nth-child(3) .tab-counter');
+      if (tiktokCounter) tiktokCounter.innerText = tiktokCount;
+      const lazadaCounter = document.getElementById('tab-cnt-lazada') || document.querySelector('.feature-tabs-bar button:nth-child(4) .tab-counter');
+      if (lazadaCounter) lazadaCounter.innerText = lazadaCount;
+      const domesticCounter = document.getElementById('tab-cnt-domestic') || document.querySelector('.feature-tabs-bar button:nth-child(5) .tab-counter');
+      if (domesticCounter) domesticCounter.innerText = domesticCount;
+      const intlCounter = document.getElementById('tab-cnt-intl') || document.querySelector('.feature-tabs-bar button:nth-child(6) .tab-counter');
+      if (intlCounter) intlCounter.innerText = intlCount;
+
+      const subtitle = document.querySelector('#view-shop-list .page-subtitle') || document.getElementById('shop-list-subtitle');
+      if (subtitle) {
+        subtitle.innerText = total === 0
+          ? '0 shop đang kết nối qua Open API'
+          : `${total} shop đang kết nối qua Open API (Shopee ${shopeeCount}, TikTok ${tiktokCount}, Lazada ${lazadaCount})`;
+      }
+      const headerChipText = document.getElementById('header-shops-chip-text');
+      if (headerChipText) {
+        headerChipText.innerText = `🏪 ${total} Shop sàn`;
+      }
+      const mobileMenuText = document.getElementById('mobile-menu-shops-text');
+      if (mobileMenuText) {
+        mobileMenuText.innerText = `Danh Sách Shop Sàn (${total})`;
+      }
+      if (typeof updateShopSelectorModal === 'function') {
+        updateShopSelectorModal();
+      }
+    }
+
+    // ==========================================
+    // CHAT ĐA KÊNH & LAZADA IN-HOUSE IM CHAT
+    // ==========================================
+    const chatConversations = {
+      shopee: {
+        channel: 'shopee',
+        channelBadge: '🟠 Shopee VN',
+        channelClass: 'channel-badge shopee',
+        appKey: 'chihuy1984',
+        name: 'Nguyễn Văn A',
+        shopName: 'Shopee: @KHO GIA DỤNG HCM',
+        sub: 'App: chihuy1984 • Phiên chat: #SH-981204',
+        tag: 'Hỏi về phích cắm K259',
+        userMsg: 'Shop ơi phích cắm này dùng cho nồi chiên không dầu được không?',
+        userTime: '09:15',
+        replyMsg: 'Dạ chào bạn! Phích cắm K259 chịu tải đến 2500W (10A-250V), hoàn toàn an toàn khi dùng cho nồi chiên không dầu, bếp từ và lò vi sóng ạ!',
+        replyTime: '09:16 • AI trả lời tự động',
+        phone: '098****123',
+        address: 'Quận 1, TP. Hồ Chí Minh',
+        orders: '3 đơn',
+        spend: '420.000 ₫',
+        recentOrder: '<div>Mã: <strong>261119SH001</strong></div><div>1x Phích cắm thông minh K259</div><div style="color:#16a34a; font-weight:600; margin-top:2px;">Đang chuẩn bị hàng</div>'
+      },
+      lazada: {
+        channel: 'lazada',
+        channelBadge: '🔵 Lazada VN',
+        channelClass: 'channel-badge lazada',
+        appKey: '138495 (In-house IM Chat)',
+        name: 'Lê Hoàng C',
+        shopName: 'Lazada: @HUY VÂN STORE',
+        sub: 'App: CHAT FOR SHOPHUYVAN LAZADA (138495) • Token 180 ngày',
+        tag: 'Hỏi bảo hành Nồi chiên 8L',
+        userMsg: 'Shop ơi mẫu nồi chiên không dầu 8L này bảo hành chính hãng mấy năm vậy shop?',
+        userTime: '10:14',
+        replyMsg: 'Dạ chào bạn! Bộ nồi chiên không dầu 8L tại gian hàng chính hãng @HUY VÂN STORE trên Lazada hiện được bảo hành chính hãng 24 tháng toàn quốc, lỗi 1 đổi 1 trong 30 ngày tại kho HCM và HN ạ!',
+        replyTime: '10:15 • Gửi qua IM Chat API',
+        phone: '091****888',
+        address: 'Cầu Giấy, TP. Hà Nội',
+        orders: '5 đơn',
+        spend: '1.850.000 ₫',
+        recentOrder: '<div>Mã: <strong>LZD2910482901</strong></div><div>1x Nồi chiên không dầu Huy Vân 8L AirFryer</div><div style="color:#2563eb; font-weight:600; margin-top:2px;">Đang vận chuyển (LEX VN)</div>'
+      },
+      tiktok: {
+        channel: 'tiktok',
+        channelBadge: '⚫ TikTok Shop',
+        channelClass: 'channel-badge tiktok',
+        appKey: '739201982',
+        name: 'Trần Thị B',
+        shopName: 'TikTok: @HUY VÂN OFFICIAL',
+        sub: 'App: TikTok Partner • Phiên chat: #TT-204918',
+        tag: 'Hỏi thời gian giao hàng',
+        userMsg: 'Giao ra Hà Nội thì khoảng mấy ngày nhận được ạ?',
+        userTime: '08:42',
+        replyMsg: 'Dạ chào bạn, đơn giao hỏa tốc từ kho HCM ra Hà Nội qua J&T/Shopee Xpress mất 2-3 ngày làm việc bạn nhé!',
+        replyTime: '08:45 • Trực tiếp từ kho',
+        phone: '093****999',
+        address: 'Thanh Xuân, Hà Nội',
+        orders: '2 đơn',
+        spend: '310.000 ₫',
+        recentOrder: '<div>Mã: <strong>TT104928104</strong></div><div>1x Máy xay tỏi ớt mini cầm tay</div><div style="color:#16a34a; font-weight:600; margin-top:2px;">Đã giao thành công</div>'
+      }
+    };
+
+    let currentChatChannel = 'shopee';
+
+    function selectChatConv(channel) {
+      currentChatChannel = channel;
+      document.querySelectorAll('.chat-conv-item').forEach(el => {
+        el.classList.remove('active');
+        el.style.background = '#fff';
+      });
+      const selected = document.getElementById(`conv-${channel}`);
+      if (selected) {
+        selected.classList.add('active');
+        selected.style.background = (channel === 'lazada' ? '#eff6ff' : (channel === 'shopee' ? '#fff7ed' : '#f8fafc'));
+      }
+
+      const d = chatConversations[channel] || chatConversations.shopee;
+      document.getElementById('chat-header-title').innerText = `${d.name} (${d.shopName})`;
+      document.getElementById('chat-header-sub').innerHTML = d.sub;
+      document.getElementById('chat-header-tag').innerText = d.tag;
+      document.getElementById('chat-msg-user').innerText = d.userMsg;
+      document.getElementById('chat-msg-time').innerText = d.userTime;
+      document.getElementById('chat-msg-reply').innerText = d.replyMsg;
+      document.getElementById('chat-msg-reply-time').innerText = d.replyTime;
+
+      document.getElementById('cust-name').innerText = d.name;
+      document.getElementById('cust-phone').innerText = d.phone;
+      document.getElementById('cust-address').innerText = d.address;
+      document.getElementById('cust-orders').innerText = d.orders;
+      document.getElementById('cust-spend').innerText = d.spend;
+      document.getElementById('cust-app-key').innerText = d.appKey;
+      document.getElementById('cust-recent-order').innerHTML = d.recentOrder;
+
+      const badge = document.getElementById('cust-channel-badge');
+      badge.className = d.channelClass;
+      badge.innerText = d.channelBadge;
+    }
+
+    function filterChatTab(btn, channel) {
+      btn.parentElement.querySelectorAll('.feature-tab-btn').forEach(b => b.classList.remove('active'));
+      btn.classList.add('active');
+      document.querySelectorAll('.chat-conv-item').forEach(item => {
+        if (channel === 'all' || item.getAttribute('data-channel') === channel) {
+          item.style.display = 'block';
+        } else {
+          item.style.display = 'none';
+        }
+      });
+    }
+
+    function sendChatMessage() {
+      const input = document.getElementById('chat-reply-input');
+      const text = input.value.trim();
+      if (!text) return;
+      input.value = '';
+
+      const stream = document.getElementById('chat-message-stream');
+      const bubble = document.createElement('div');
+      bubble.style.cssText = 'align-self:flex-end; max-width:75%; background:var(--primary); color:#fff; padding:10px 14px; border-radius:12px; font-size:12.5px;';
+      const now = new Date();
+      const timeStr = now.getHours().toString().padStart(2, '0') + ':' + now.getMinutes().toString().padStart(2, '0');
+
+      const channelLabel = currentChatChannel === 'lazada' ? 'Lazada IM Chat (/im/message/send)' : 'Open API Chat';
+      bubble.innerHTML = `<div>${text}</div><div style="font-size:10px; color:#bfdbfe; text-align:right; margin-top:4px;">${timeStr} • Gửi qua ${channelLabel}</div>`;
+      stream.appendChild(bubble);
+      stream.scrollTop = stream.scrollHeight;
+      showToast(`💬 Đã gửi tin nhắn đến khách hàng qua API ${currentChatChannel.toUpperCase()}!`);
+    }
+
+    function recallLastMessage() {
+      if (currentChatChannel === 'lazada') {
+        showToast('↩️ Đang gọi Lazada API /im/message/recall để thu hồi tin nhắn...');
+      } else {
+        showToast('↩️ Đã thu hồi tin nhắn gần nhất');
+      }
+    }
+
+    function sendLazadaVoucher() {
+      if (currentChatChannel === 'lazada') {
+        showToast('🎟️ Đã đính kèm Voucher giảm 30K gian hàng @HUY VÂN STORE vào tin nhắn chat!');
+      } else {
+        showToast('🎟️ Đã đính kèm Voucher cửa hàng!');
+      }
+    }
+
+    // SIMULATE SCANNING
+    function simulateScanPageCode() {
+      const input = document.getElementById('scan-page-input');
+      const val = input.value.trim() || 'SPX' + Math.floor(100000000 + Math.random() * 900000000) + 'VN';
+      input.value = '';
+
+      const tbody = document.getElementById('scan-log-tbody');
+      const tr = document.createElement('tr');
+      const now = new Date();
+      const timeStr = now.toTimeString().split(' ')[0];
+      tr.innerHTML = `
+        <td>${tbody.children.length + 1}</td>
+        <td><strong style="color:var(--primary);">${val}</strong></td>
+        <td>Shopee Xpress / TikTok</td>
+        <td>Sản phẩm gia dụng</td>
+        <td>${timeStr}</td>
+        <td style="text-align:center;"><span class="status-badge success">✅ Hợp lệ</span></td>
+      `;
+      tbody.prepend(tr);
+      showToast('✅ Đã quét thành công mã vận đơn: ' + val);
+    }
+
+    function simulateCopyProduct() {
+      const input = document.getElementById('copy-url-input');
+      const url = input.value.trim() || 'https://shopee.vn/product/k259-phich-cam';
+      input.value = '';
+      showToast('🚀 Đang crawl ảnh HD & thông số từ: ' + url);
+      setTimeout(() => {
+        showToast('✅ Đã sao chép thành công sản phẩm vào hàng đợi đăng bán!');
+      }, 1500);
+    }
+
+    function toggleScanSound() {
+      showToast('Đã đổi chế độ âm thanh quét');
+    }
+
+    // MODALS & TOOLTIPS
+    function openModal(id) { document.getElementById(id)?.classList.add('open'); }
+    function closeModal(id) { document.getElementById(id)?.classList.remove('open'); }
+    function switchShopFilter(name) {
+      document.getElementById('active-shop-label').innerText = name;
+      closeModal('modal-shop-selector');
+      showToast('Lọc theo: ' + name);
+    }
+    function connectShopAccount(s) {
+      closeModal('modal-connect-shop');
+      showToast('Đang kết nối ' + s + '...');
+      setTimeout(() => showToast('Kết nối ' + s + ' thành công!'), 1500);
+    }
+    function applyCustomDate() {
+      const f = document.getElementById('input-date-from').value;
+      const t = document.getElementById('input-date-to').value;
+      document.getElementById('active-date-display').innerText = f + ' — ' + t;
+      closeModal('modal-date-picker');
+      showToast('Áp dụng khoảng ngày: ' + f + ' đến ' + t);
+    }
+
+    function showChartTip(e, date, rev, sold, cancel) {
+      const tip = document.getElementById('chart-tooltip');
+      tip.innerHTML = `
+        <div style="font-weight:700; color:#38bdf8; margin-bottom:4px;">${date}</div>
+        <div>💰 Doanh thu: <strong>${rev}</strong></div>
+        <div>📦 Đơn đã bán: <strong>${sold} đơn</strong></div>
+        <div>❌ Đơn hoàn/huỷ: <strong>${cancel} đơn</strong></div>
+      `;
+      tip.style.display = 'block';
+      const rect = document.getElementById('chart-container').getBoundingClientRect();
+      tip.style.left = Math.min(e.clientX - rect.left + 10, rect.width - 160) + 'px';
+      tip.style.top = Math.max(10, e.clientY - rect.top - 80) + 'px';
+    }
+    function hideChartTip() { document.getElementById('chart-tooltip').style.display = 'none'; }
+
+    function showToast(msg, duration = 2400) {
+      const c = document.getElementById('toast-container');
+      if (!c) return;
+      // Cap at 3 toasts max
+      while (c.children.length >= 3) {
+        c.removeChild(c.firstChild);
+      }
+      const t = document.createElement('div');
+      t.className = 'toast';
+      t.style.cursor = 'pointer';
+      t.innerHTML = `<span>💬</span> <span style="flex:1;">${msg}</span> <span style="font-size:11px; opacity:0.5; margin-left:6px;" onclick="this.parentElement.remove()">✕</span>`;
+      t.onclick = () => {
+        t.style.opacity = '0';
+        t.style.transform = 'translateY(10px)';
+        setTimeout(() => t.remove(), 200);
+      };
+      c.appendChild(t);
+      setTimeout(() => {
+        if (t.parentElement) {
+          t.style.opacity = '0';
+          t.style.transform = 'translateY(10px)';
+          t.style.transition = 'all 0.25s ease';
+          setTimeout(() => { if (t.parentElement) t.remove(); }, 250);
+        }
+      }, duration);
+    }
+
+    // Laser scan animation
+    const style = document.createElement('style');
+    style.innerHTML = `
+      @keyframes scanBeam {
+        0% { top: 15%; opacity: 0.4; }
+        50% { top: 80%; opacity: 1; }
+        100% { top: 15%; opacity: 0.4; }
+      }
+    `;
+    document.head.appendChild(style);
+
+
+    // SUB-FEATURE SWITCHERS & INTERACTIONS
+    function switchReturnTab(btn, tab) {
+      btn.parentElement.querySelectorAll('.feature-tab-btn').forEach(b => b.classList.remove('active'));
+      btn.classList.add('active');
+      showToast('Chuyển tab trả hàng: ' + btn.innerText.trim());
+    }
+
+    function filterReturnSub(btn, sub) {
+      btn.parentElement.querySelectorAll('.feature-tab-btn').forEach(b => b.classList.remove('active'));
+      btn.classList.add('active');
+      showToast('Lọc đơn hoàn: ' + btn.innerText.trim());
+    }
+
+    // POS LOGIC
+    window.posCart = [];
+    var posCart = window.posCart;
+
+    function addPosItem(sku, name, price) {
+      const existing = posCart.find(i => i.sku === sku);
+      if (existing) {
+        existing.qty += 1;
+      } else {
+        posCart.push({ sku, name, price, qty: 1 });
+      }
+      renderPosCart();
+      showToast('Đã thêm ' + sku + ' vào giỏ hàng POS');
+    }
+
+    function addPosSku(val) {
+      if (!val) return;
+      val = val.trim().toUpperCase();
+      document.getElementById('pos-barcode-input').value = '';
+      if (val === 'K259') addPosItem('K259', 'Phích cắm chuyển đổi', 37400);
+      else if (val === 'K258') addPosItem('K258', 'Bộ tua vít 24 chi tiết', 70000);
+      else if (val === 'H168') addPosItem('H168', 'Kệ nhà tắm inox 304', 159000);
+      else if (val === 'H55') addPosItem('H55', 'Dụng cụ gọt hoa quả', 90000);
+      else {
+        addPosItem(val, 'Sản phẩm ' + val, 50000);
+      }
+    }
+
+    function renderPosCart() {
+      const container = document.getElementById('pos-cart-items');
+      if (!container) return;
+      container.innerHTML = '';
+      if (!posCart || posCart.length === 0) {
+        container.innerHTML = '<div style="text-align:center; padding:24px 10px; color:#94a3b8; font-size:12px;">Giỏ hàng trống</div>';
+        const sub = document.getElementById('pos-subtotal');
+        if (sub) sub.innerText = '0 ₫';
+        const tot = document.getElementById('pos-total');
+        if (tot) tot.innerText = '0 ₫';
+        return;
+      }
+      let sum = 0;
+      posCart.forEach((item, idx) => {
+        sum += item.price * item.qty;
+        const div = document.createElement('div');
+        div.style = 'display:flex; justify-content:space-between; align-items:center; margin-bottom:8px; font-size:12px;';
+        div.innerHTML = `
+          <div>
+            <div style="font-weight:600;">${item.sku} - ${item.name}</div>
+            <div style="color:#64748b;">${item.qty} x ${item.price.toLocaleString('vi-VN')} ₫</div>
+          </div>
+          <div style="display:flex; align-items:center; gap:8px;">
+            <strong>${(item.price * item.qty).toLocaleString('vi-VN')} ₫</strong>
+            <button onclick="posCart.splice(${idx},1); renderPosCart();" style="border:none; background:transparent; color:#ef4444; cursor:pointer;">✕</button>
+          </div>
+        `;
+        container.appendChild(div);
+      });
+      document.getElementById('pos-subtotal').innerText = sum.toLocaleString('vi-VN') + ' ₫';
+      document.getElementById('pos-total').innerText = sum.toLocaleString('vi-VN') + ' ₫';
+    }
+
+    function completePosOrder() {
+      showToast('✅ Đã thanh toán thành công đơn hàng POS! Đang in hoá đơn...');
+      posCart = [];
+      renderPosCart();
+    }
+
+    // ORDER FULFILLMENT INTERACTIVE HANDLERS & TABLE RENDERING
+    var currentOrderMainStatus = window.currentOrderMainStatus;
+    var currentOrderSubStatus = window.currentOrderSubStatus;
+
+    function filterOrderMainTab(btn, mainStatus) {
+      window.currentOrderMainStatus = mainStatus;
+      currentOrderMainStatus = mainStatus;
+      btn.parentElement.querySelectorAll('.feature-tab-btn').forEach(b => b.classList.remove('active'));
+      btn.classList.add('active');
+
+      const subBar = document.getElementById('order-sub-tabs-bar');
+      if (mainStatus === 'cho-lay-hang') {
+        if (subBar) subBar.style.display = 'flex';
+      } else {
+        if (subBar) subBar.style.display = 'none';
+      }
+
+      applyOrderFilters();
+      showToast('Lọc đơn hàng: ' + btn.innerText.trim());
+    }
+
+    function filterOrderSubTab(btn, subStatus) {
+      window.currentOrderSubStatus = subStatus;
+      currentOrderSubStatus = subStatus;
+      btn.parentElement.querySelectorAll('.feature-tab-btn').forEach(b => b.classList.remove('active'));
+      btn.classList.add('active');
+
+      renderOrderFulfillmentToolbar(subStatus);
+      applyOrderFilters();
+      showToast('Tiến trình kho: ' + btn.innerText.trim());
+    }
+
+
+window.setDeviceMode = setDeviceMode;
+window.toggleBrandTheme = toggleBrandTheme;
+window.toggleSidebarCollapse = toggleSidebarCollapse;
+window.toggleMenuGroup = toggleMenuGroup;
+window.toggleMobileDrawer = toggleMobileDrawer;
+window.setDateFilter = setDateFilter;
+window.updateMetrics = updateMetrics;
+window.filterOrderTab = filterOrderTab;
+window.filterOrderSearch = filterOrderSearch;
+window.toggleSelectAllOrders = toggleSelectAllOrders;
+window.updateSelectedOrders = updateSelectedOrders;
+window.updateSelectedOrdersCount = updateSelectedOrders;
+window.filterProductTab = filterProductTab;
+window.filterProductSearch = filterProductSearch;
+window.filterShopTab = filterShopTab;
+window.selectChannel = selectChannel;
+window.openShopApiConfigModal = openShopApiConfigModal;
+window.updateApiConfigChannel = updateApiConfigChannel;
+window.updateOAuthUrlPreview = updateOAuthUrlPreview;
+window.copyShopeeAuthUrl = copyShopeeAuthUrl;
+window.openShopeeAuthWindow = openShopeeAuthWindow;
+window.testShopeeApiPing = testShopeeApiPing;
+window.toggleShopSync = toggleShopSync;
+window.deleteCurrentShopConfig = deleteCurrentShopConfig;
+window.updateShopSelectorModal = updateShopSelectorModal;
+window.updateShopTabCounters = updateShopTabCounters;
+window.selectChatConv = selectChatConv;
+window.filterChatTab = filterChatTab;
+window.sendChatMessage = sendChatMessage;
+window.recallLastMessage = recallLastMessage;
+window.sendLazadaVoucher = sendLazadaVoucher;
+window.simulateScanPageCode = simulateScanPageCode;
+window.simulateCopyProduct = simulateCopyProduct;
+window.toggleScanSound = toggleScanSound;
+window.openModal = openModal;
+window.closeModal = closeModal;
+window.switchShopFilter = switchShopFilter;
+window.connectShopAccount = connectShopAccount;
+window.applyCustomDate = applyCustomDate;
+window.showChartTip = showChartTip;
+window.hideChartTip = hideChartTip;
+window.showToast = showToast;
+window.switchReturnTab = switchReturnTab;
+window.filterReturnSub = filterReturnSub;
+window.addPosItem = addPosItem;
+window.addPosSku = addPosSku;
+window.renderPosCart = renderPosCart;
+window.completePosOrder = completePosOrder;
+window.filterOrderMainTab = filterOrderMainTab;
+window.filterOrderSubTab = filterOrderSubTab;
