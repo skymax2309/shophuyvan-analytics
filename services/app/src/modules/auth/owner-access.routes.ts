@@ -196,7 +196,7 @@ export function registerOwnerAccessRoutes<
       const allowedOwnerEmails = new Set<string>(
         configuredOwnerEmail
           ? [configuredOwnerEmail]
-          : ['owner@shophuyvan.vn', 'nghiemchihuy@gmail.com']
+          : ['nghiemchihuy@gmail.com', 'owner@shophuyvan.vn']
       );
       const claims = ctx.get('staffClaims');
       let issuedBy = '';
@@ -264,7 +264,7 @@ export function registerOwnerAccessRoutes<
       }
 
       const body = await parseJsonBody(ctx);
-      const defaultOwnerEmail = configuredOwnerEmail || 'owner@shophuyvan.vn';
+      const defaultOwnerEmail = configuredOwnerEmail || 'nghiemchihuy@gmail.com';
       const requestedEmail = String(body.targetEmail ?? body.email ?? defaultOwnerEmail).trim().toLowerCase();
       if (!allowedOwnerEmails.has(requestedEmail)) {
         throw new OwnerAccessError(

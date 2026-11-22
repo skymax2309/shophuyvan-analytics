@@ -2620,20 +2620,13 @@ export default {
 
       const archivePassphrase =
         validatedEnv.OMIHUB_ARCHIVE_PASSPHRASE?.trim() ||
-        validatedEnv.OMIHUB_OWNER_RECOVERY_KEY?.trim() ||
-        (() => {
-          try {
-            return resolveMasterKey(validatedEnv);
-          } catch (_) {
-            return '';
-          }
-        })();
+        validatedEnv.OMIHUB_OWNER_RECOVERY_KEY?.trim();
 
       if (!archivePassphrase) {
         // Record an observable failure in order_archive_batches instead of silent failure or fall-through
         const batchId = `arch_err_${periodKey.replace('-', '')}_${crypto.randomUUID().slice(0, 8)}`;
         const errMsg =
-          'ARCHIVE_PASSPHRASE_MISSING: Independent OMIHUB_ARCHIVE_PASSPHRASE or master recovery key required for monthly scheduled archive.';
+          'ARCHIVE_PASSPHRASE_MISSING: Independent OMIHUB_ARCHIVE_PASSPHRASE or OMIHUB_OWNER_RECOVERY_KEY required for monthly scheduled archive. Master encryption key fallback is strictly forbidden for portable archive recovery.';
         const recordErrorTask = validatedEnv.DB.prepare(
           `INSERT INTO order_archive_batches (
              id, period_key, cutoff_epoch_ms, status, order_count, item_count,

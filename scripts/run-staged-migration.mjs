@@ -262,8 +262,16 @@ async function main() {
         process.exit(1);
       }
 
-      log('\n[INFRA] Authenticated Cloudflare operator execution requested...');
-      return;
+      // Under Rule 0C (SHV_INFRAGUARD_CLOUDFLARE_MASTER), direct unmediated remote execution from
+      // local scripts is disabled to prevent uncoordinated schema mutations and false-positive completions.
+      // Live remote D1 migrations must be dispatched through the InfraGuard controller (D:\\InfraGuard)
+      // with pre-execution snapshot, quota ledger audit, and immutable provider mutation receipts.
+      logErr('\n[FAIL-CLOSED] REMOTE_MIGRATION_EXECUTION_BLOCKED:');
+      logErr('Direct unmediated remote Cloudflare D1 execution is disabled to prevent uncoordinated schema mutations.');
+      logErr('Under Rule 0C (SHV_INFRAGUARD_CLOUDFLARE_MASTER), live migrations must be dispatched via InfraGuard');
+      logErr('with pre-execution snapshot, quota ledger audit, and immutable provider mutation receipts.');
+      logErr('Exiting with non-zero exit code (1).\n');
+      process.exit(1);
     }
 
     if (env === 'local') {

@@ -162,6 +162,12 @@ export function resetOwnerSetupRateLimitForTest(): void {
   failedAttemptsByClient.clear();
 }
 
+let casWinnerSequence = 0;
+
+export function resetCasWinnerSequenceForTest(): void {
+  casWinnerSequence = 0;
+}
+
 function toBase64Url(bytes: Uint8Array): string {
   let binary = '';
   for (let i = 0; i < bytes.length; i++) {
@@ -590,24 +596,25 @@ export async function completeOwnerPasswordSetup(
   const minIatSec = Math.floor(nowMs / 1000) + 1;
   const auditId = `aud_owner_setup_${ownerId}_${nowMs}_${crypto.randomUUID().replace(/-/g, '').slice(0, 8)}`;
 
-  // Generate a unique safe integer timestamp for winner-only CAS gating.
-  // JavaScript MAX_SAFE_INTEGER is 9,007,199,254,740,991 (~9.007e15).
-  // nowMs (~1.77e12) * 1,000 + entropy (100..999) is ~1.77e15, strictly
-  // within MAX_SAFE_INTEGER so node:sqlite and Cloudflare D1 never throw integer overflow.
-  const casEntropy = Math.floor(Math.random() * 900) + 100;
-  const casConsumedTimestamp = nowMs * 1000 + casEntropy;
+  // Generate an unforgeable, cryptographically unique claim nonce for single-winner CAS gating.
+  // Combines CSPRNG crypto.randomUUID(), nowMs timestamp, and process-level monotonic sequence.
+  // This claim nonce is atomically written into `issued_by` of the token row during CAS consumption.
+  // All dependent statements verify `WHERE id = ? AND issued_by = casWinnerNonce`.
+  // Even if two callers have identical mocked clocks and mocked Math.random(), their claim nonces are
+  // guaranteed strictly distinct, preventing any losing caller from altering rows in users or auth settings.
+  const casWinnerNonce = `win_${crypto.randomUUID().replace(/-/g, '')}_${nowMs}_${++casWinnerSequence}`;
 
   // 1. Atomic CAS consume statement: only one concurrent caller can win `changes === 1`.
   const consumeStmt = db
     .prepare(
       `UPDATE owner_password_setup_tokens
-       SET consumed_at = ?
+       SET consumed_at = ?, issued_by = ?
        WHERE id = ?
          AND consumed_at IS NULL
          AND revoked_at IS NULL
          AND expires_at > ?;`
     )
-    .bind(casConsumedTimestamp, row.id, nowMs);
+    .bind(nowMs, casWinnerNonce, row.id, nowMs);
 
   // 2. User statement: strictly conditional upon THIS request winning the CAS
   const userStmt = existingUser
@@ -618,10 +625,10 @@ export async function completeOwnerPasswordSetup(
            WHERE id = ?
              AND EXISTS (
                SELECT 1 FROM owner_password_setup_tokens
-               WHERE id = ? AND consumed_at = ?
+               WHERE id = ? AND issued_by = ?
              );`
         )
-        .bind(passwordHash, effectiveFullName, nowMs, ownerId, row.id, casConsumedTimestamp)
+        .bind(passwordHash, effectiveFullName, nowMs, ownerId, row.id, casWinnerNonce)
     : db
         .prepare(
           `INSERT INTO users (
@@ -630,10 +637,10 @@ export async function completeOwnerPasswordSetup(
           SELECT ?, 'inhouse_default', ?, ?, ?, 'ADMIN', '["*"]', 'ACTIVE', ?, ?
           WHERE EXISTS (
             SELECT 1 FROM owner_password_setup_tokens
-            WHERE id = ? AND consumed_at = ?
+            WHERE id = ? AND issued_by = ?
           );`
         )
-        .bind(ownerId, row.target_email, passwordHash, effectiveFullName, createdAtMs, nowMs, row.id, casConsumedTimestamp);
+        .bind(ownerId, row.target_email, passwordHash, effectiveFullName, createdAtMs, nowMs, row.id, casWinnerNonce);
 
   // 3. Clear other owners: strictly conditional upon CAS winner
   const clearOtherOwnersStmt = db
@@ -643,10 +650,10 @@ export async function completeOwnerPasswordSetup(
        WHERE user_id != ? AND is_owner = 1
          AND EXISTS (
            SELECT 1 FROM owner_password_setup_tokens
-           WHERE id = ? AND consumed_at = ?
+           WHERE id = ? AND issued_by = ?
          );`
     )
-    .bind(ownerId, row.id, casConsumedTimestamp);
+    .bind(ownerId, row.id, casWinnerNonce);
 
   // 4. Session control: strictly conditional upon CAS winner
   const sessionCtrlStmt = db
@@ -655,7 +662,7 @@ export async function completeOwnerPasswordSetup(
        SELECT ?, 2, ?, 1, 0, ?
        WHERE EXISTS (
          SELECT 1 FROM owner_password_setup_tokens
-         WHERE id = ? AND consumed_at = ?
+         WHERE id = ? AND issued_by = ?
        )
        ON CONFLICT(user_id) DO UPDATE SET
          token_version = staff_session_controls.token_version + 1,
@@ -665,10 +672,10 @@ export async function completeOwnerPasswordSetup(
          updated_at = excluded.updated_at
        WHERE EXISTS (
          SELECT 1 FROM owner_password_setup_tokens
-         WHERE id = ? AND consumed_at = ?
+         WHERE id = ? AND issued_by = ?
        );`
     )
-    .bind(ownerId, minIatSec, nowMs, row.id, casConsumedTimestamp, row.id, casConsumedTimestamp);
+    .bind(ownerId, minIatSec, nowMs, row.id, casWinnerNonce, row.id, casWinnerNonce);
 
   // 5. System auth settings: strictly conditional upon CAS winner
   const settingBootstrapStmt = db
@@ -677,15 +684,15 @@ export async function completeOwnerPasswordSetup(
        SELECT 'public_bootstrap_disabled', 'true', ?
        WHERE EXISTS (
          SELECT 1 FROM owner_password_setup_tokens
-         WHERE id = ? AND consumed_at = ?
+         WHERE id = ? AND issued_by = ?
        )
        ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at
        WHERE EXISTS (
          SELECT 1 FROM owner_password_setup_tokens
-         WHERE id = ? AND consumed_at = ?
+         WHERE id = ? AND issued_by = ?
        );`
     )
-    .bind(nowMs, row.id, casConsumedTimestamp, row.id, casConsumedTimestamp);
+    .bind(nowMs, row.id, casWinnerNonce, row.id, casWinnerNonce);
 
   const settingStrictStmt = db
     .prepare(
@@ -693,15 +700,15 @@ export async function completeOwnerPasswordSetup(
        SELECT 'strict_user_existence', 'true', ?
        WHERE EXISTS (
          SELECT 1 FROM owner_password_setup_tokens
-         WHERE id = ? AND consumed_at = ?
+         WHERE id = ? AND issued_by = ?
        )
        ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at
        WHERE EXISTS (
          SELECT 1 FROM owner_password_setup_tokens
-         WHERE id = ? AND consumed_at = ?
+         WHERE id = ? AND issued_by = ?
        );`
     )
-    .bind(nowMs, row.id, casConsumedTimestamp, row.id, casConsumedTimestamp);
+    .bind(nowMs, row.id, casWinnerNonce, row.id, casWinnerNonce);
 
   const settingOwnerIdStmt = db
     .prepare(
@@ -709,15 +716,15 @@ export async function completeOwnerPasswordSetup(
        SELECT 'owner_user_id', ?, ?
        WHERE EXISTS (
          SELECT 1 FROM owner_password_setup_tokens
-         WHERE id = ? AND consumed_at = ?
+         WHERE id = ? AND issued_by = ?
        )
        ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at
        WHERE EXISTS (
          SELECT 1 FROM owner_password_setup_tokens
-         WHERE id = ? AND consumed_at = ?
+         WHERE id = ? AND issued_by = ?
        );`
     )
-    .bind(ownerId, nowMs, row.id, casConsumedTimestamp, row.id, casConsumedTimestamp);
+    .bind(ownerId, nowMs, row.id, casWinnerNonce, row.id, casWinnerNonce);
 
   // 6. Audit log: strictly conditional upon CAS winner
   const auditStmt = db
@@ -726,7 +733,7 @@ export async function completeOwnerPasswordSetup(
        SELECT ?, ?, 'OWNER_PASSWORD_SETUP', 'USER', ?, ?, ?
        WHERE EXISTS (
          SELECT 1 FROM owner_password_setup_tokens
-         WHERE id = ? AND consumed_at = ?
+         WHERE id = ? AND issued_by = ?
        );`
     )
     .bind(
@@ -736,7 +743,7 @@ export async function completeOwnerPasswordSetup(
       `Completed owner password setup for ${maskEmail(row.target_email)} via ${row.verification_channel}`,
       nowMs,
       row.id,
-      casConsumedTimestamp
+      casWinnerNonce
     );
 
   if (typeof db.batch === 'function') {
@@ -779,8 +786,8 @@ export async function completeOwnerPasswordSetup(
     } catch (err) {
       try {
         await db
-          .prepare('UPDATE owner_password_setup_tokens SET consumed_at = NULL WHERE id = ?;')
-          .bind(row.id)
+          .prepare('UPDATE owner_password_setup_tokens SET consumed_at = NULL, issued_by = ? WHERE id = ?;')
+          .bind(row.issued_by, row.id)
           .run();
       } catch (_) {}
       throw err;

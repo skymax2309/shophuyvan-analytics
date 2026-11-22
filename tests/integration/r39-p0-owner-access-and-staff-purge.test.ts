@@ -1118,6 +1118,7 @@ describe('R39 P0: Owner Initial Access, Session Revocation & Legacy Staff Purge'
     const sqlite = buildTestDb();
     const env = createEnv(sqlite, {
       OMIHUB_MASTER_ENCRYPTION_KEY: MASTER_KEY,
+      OMIHUB_ARCHIVE_PASSPHRASE: 'OwnerArchiveSecret#2026!',
     });
 
     let scheduledTasks: Promise<unknown>[] = [];
@@ -1143,14 +1144,14 @@ describe('R39 P0: Owner Initial Access, Session Revocation & Legacy Staff Purge'
     assert.ok(batches.length >= 1, 'Monthly archive batch must be created by scheduled cron');
   });
 
-  it('P0-08: Stale-read CAS race test: losing caller returning 409 alters ZERO rows in users, auth_settings, or audit_logs', async () => {
+  it('P0-08: Stale-read CAS race test under fixed clock & mocked random: loser alters ZERO rows and throws 409', async () => {
     const sqlite = buildTestDb();
     const env = createEnv(sqlite);
     const staffAuth = new StaffAuthService(JWT_SECRET);
 
     // 1. Issue fresh Owner setup link
     const issued = await issueOwnerSetupLink(env.DB, {
-      targetEmail: 'owner@shophuyvan.vn',
+      targetEmail: 'nghiemchihuy@gmail.com',
       targetFullName: 'Nghiem Chi Huy',
       verificationChannel: 'VERIFIED_OWNER_EMAIL',
       webBaseUrl: 'https://shophuyvan-analytics.nghiemchihuy.workers.dev',
@@ -1158,61 +1159,103 @@ describe('R39 P0: Owner Initial Access, Session Revocation & Legacy Staff Purge'
     });
     const rawToken = extractSetupToken(issued.setupUrl);
 
-    // 2. Caller A wins the race and commits password
-    const winnerRes = await completeOwnerPasswordSetup(env.DB, {
-      rawToken,
-      newPassword: 'WinnerGenuinePassword#2026!',
-      confirmPassword: 'WinnerGenuinePassword#2026!',
-      clientKey: 'caller-winner',
-      staffAuth,
+    // 2. Mock Date.now and Math.random to simulate identical timestamp and entropy collision
+    const fixedNow = 1795350000000;
+    const originalDateNow = Date.now;
+    const originalMathRandom = Math.random;
+    Date.now = () => fixedNow;
+    Math.random = () => 0.5;
+
+    try {
+      // 3. Caller A wins the race and commits password
+      const winnerRes = await completeOwnerPasswordSetup(env.DB, {
+        rawToken,
+        newPassword: 'WinnerGenuinePassword#2026!',
+        confirmPassword: 'WinnerGenuinePassword#2026!',
+        clientKey: 'caller-winner',
+        staffAuth,
+      });
+      assert.equal(winnerRes.ownerEnrolled, true);
+
+      const userAfterWinner = sqlite.prepare('SELECT password_hash, updated_at FROM users WHERE email = ?').get('nghiemchihuy@gmail.com') as any;
+      assert.ok(userAfterWinner);
+      assert.equal(await staffAuth.verifyPassword('WinnerGenuinePassword#2026!', userAfterWinner.password_hash), true);
+      const winnerUpdatedAt = userAfterWinner.updated_at;
+
+      const auditCountAfterWinner = (sqlite.prepare("SELECT COUNT(*) as cnt FROM audit_logs WHERE action = 'OWNER_PASSWORD_SETUP'").get() as any).cnt;
+      assert.equal(auditCountAfterWinner, 1);
+
+      // 4. Caller B (concurrent loser with identical mocked clock, mocked random, and stale read)
+      await assert.rejects(
+        () =>
+          completeOwnerPasswordSetup(env.DB, {
+            rawToken,
+            newPassword: 'LoserAttackerPassword#2026!',
+            confirmPassword: 'LoserAttackerPassword#2026!',
+            clientKey: 'caller-loser',
+            staffAuth,
+          }),
+        (err: any) => {
+          assert.ok(
+            err.code === 'TOKEN_ALREADY_USED_OR_EXPIRED' || err.code === 'TOKEN_ALREADY_CONSUMED',
+            `Unexpected error code: ${err.code}`
+          );
+          assert.ok(err.httpStatus === 409 || err.httpStatus === 410);
+          return true;
+        }
+      );
+
+      // 5. CRITICAL VERIFICATION: Database state must be 100% UNTOUCHED by Caller B
+      const userAfterLoser = sqlite.prepare('SELECT password_hash, updated_at FROM users WHERE email = ?').get('nghiemchihuy@gmail.com') as any;
+      // Password MUST still match Winner, and must NOT match Loser
+      assert.equal(
+        await staffAuth.verifyPassword('WinnerGenuinePassword#2026!', userAfterLoser.password_hash),
+        true,
+        'Winner password must remain intact'
+      );
+      assert.equal(
+        await staffAuth.verifyPassword('LoserAttackerPassword#2026!', userAfterLoser.password_hash),
+        false,
+        'Loser password must NEVER overwrite winner'
+      );
+      assert.equal(userAfterLoser.updated_at, winnerUpdatedAt, 'User updated_at must NOT be bumped by losing request');
+
+      // Audit logs must NOT have an entry from the losing caller
+      const auditCountAfterLoser = (sqlite.prepare("SELECT COUNT(*) as cnt FROM audit_logs WHERE action = 'OWNER_PASSWORD_SETUP'").get() as any).cnt;
+      assert.equal(auditCountAfterLoser, 1, 'Losing request must NOT insert audit logs');
+
+      // Check system_auth_settings: owner_user_id must match winner's ownerId
+      const ownerSetting = sqlite.prepare("SELECT value FROM system_auth_settings WHERE key = 'owner_user_id'").get() as any;
+      assert.equal(ownerSetting?.value, winnerRes.user.id);
+    } finally {
+      Date.now = originalDateNow;
+      Math.random = originalMathRandom;
+    }
+  });
+
+  it('P0-09: Scheduled monthly archive without independent archive passphrase records ARCHIVE_FAILED and forbids master key fallback', async () => {
+    const sqlite = buildTestDb();
+    // Only master key present, independent archive passphrase absent
+    const env = createEnv(sqlite, {
+      OMIHUB_MASTER_ENCRYPTION_KEY: MASTER_KEY,
     });
-    assert.equal(winnerRes.ownerEnrolled, true);
 
-    const userAfterWinner = sqlite.prepare('SELECT password_hash, updated_at FROM users WHERE email = ?').get('owner@shophuyvan.vn') as any;
-    assert.ok(userAfterWinner);
-    assert.equal(await staffAuth.verifyPassword('WinnerGenuinePassword#2026!', userAfterWinner.password_hash), true);
-    const winnerUpdatedAt = userAfterWinner.updated_at;
+    let scheduledTasks: Promise<unknown>[] = [];
+    const ctx = {
+      waitUntil: (p: Promise<unknown>) => {
+        scheduledTasks.push(p);
+      },
+    };
 
-    const auditCountAfterWinner = (sqlite.prepare("SELECT COUNT(*) as cnt FROM audit_logs WHERE action = 'OWNER_PASSWORD_SETUP'").get() as any).cnt;
-    assert.equal(auditCountAfterWinner, 1);
+    await canonicalWorker.scheduled({ cron: '0 3 1 * *' }, env as any, ctx);
+    await Promise.all(scheduledTasks);
 
-    // 3. Caller B (concurrent loser with stale pre-CAS token read) attempts completion with different password
-    await assert.rejects(
-      () =>
-        completeOwnerPasswordSetup(env.DB, {
-          rawToken,
-          newPassword: 'LoserAttackerPassword#2026!',
-          confirmPassword: 'LoserAttackerPassword#2026!',
-          clientKey: 'caller-loser',
-          staffAuth,
-        }),
-      (err: any) => {
-        assert.ok(
-          err.code === 'TOKEN_ALREADY_USED_OR_EXPIRED' || err.code === 'TOKEN_ALREADY_CONSUMED',
-          `Unexpected error code: ${err.code}`
-        );
-        assert.ok(err.httpStatus === 409 || err.httpStatus === 410);
-        return true;
-      }
+    const batch = sqlite.prepare('SELECT * FROM order_archive_batches LIMIT 1').get() as any;
+    assert.ok(batch, 'Failure record must exist in order_archive_batches');
+    assert.equal(batch.status, 'ARCHIVE_FAILED');
+    assert.ok(
+      String(batch.last_error).includes('ARCHIVE_PASSPHRASE_MISSING'),
+      `Expected ARCHIVE_PASSPHRASE_MISSING error, got: ${batch.last_error}`
     );
-
-    // 4. CRITICAL VERIFICATION: Database state must be 100% UNTOUCHED by Caller B
-    const userAfterLoser = sqlite.prepare('SELECT password_hash, updated_at FROM users WHERE email = ?').get('owner@shophuyvan.vn') as any;
-    // Password MUST still match Winner, and must NOT match Loser
-    assert.equal(
-      await staffAuth.verifyPassword('WinnerGenuinePassword#2026!', userAfterLoser.password_hash),
-      true,
-      'Winner password must remain intact'
-    );
-    assert.equal(
-      await staffAuth.verifyPassword('LoserAttackerPassword#2026!', userAfterLoser.password_hash),
-      false,
-      'Loser password must NEVER overwrite winner'
-    );
-    assert.equal(userAfterLoser.updated_at, winnerUpdatedAt, 'User updated_at must NOT be bumped by losing request');
-
-    // Audit logs must NOT have an entry from the losing caller
-    const auditCountAfterLoser = (sqlite.prepare("SELECT COUNT(*) as cnt FROM audit_logs WHERE action = 'OWNER_PASSWORD_SETUP'").get() as any).cnt;
-    assert.equal(auditCountAfterLoser, 1, 'Losing request must NOT insert audit logs');
   });
 });
