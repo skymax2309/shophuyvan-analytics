@@ -11,7 +11,6 @@ import {
   type EvaluatedOrderEvent,
   type OrderEventIngestSource,
 } from './order-event-cursor.service.ts';
-import { invalidateOrderCountCache } from '../orders/order.service.ts';
 
 export interface IngestedWebhookResult {
   readonly success: boolean;
@@ -410,8 +409,6 @@ export class WebhookIngestionService {
           continue;
         }
       }
-
-      invalidateOrderCountCache(db);
 
       return {
         success: true,

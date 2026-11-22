@@ -6,7 +6,6 @@ import { DatabaseSync } from 'node:sqlite';
 import { app } from '../../services/app/src/index.ts';
 import {
   OrderService,
-  invalidateOrderCountCache,
   type WarehouseStatus,
 } from '../../services/app/src/modules/orders/order.service.ts';
 import { WebhookIngestionService } from '../../services/app/src/modules/channels/webhook-ingestion.service.ts';
@@ -186,20 +185,13 @@ function insertOrderRow(sqlite: DatabaseSync, spec: SeedOrderSpec): void {
     );
 }
 
-describe('R38 Lane B: Exact Order Count Optimization, Pagination Short-Circuit & Watermark Cache', () => {
-  it('EXPLAIN QUERY PLAN proves index usage and zero temp B-trees across watermark, COUNT(*), and data shapes', () => {
+describe('R38/R39 Exact Order Count: Pagination Short-Circuit & Uncached Authoritative COUNT(*)', () => {
+  it('EXPLAIN QUERY PLAN proves index usage and zero temp B-trees across COUNT(*) and data shapes', () => {
     const sqlite = buildSqliteWithMigrations();
     const explain = (sql: string): string => {
       const rows = sqlite.prepare(`EXPLAIN QUERY PLAN ${sql}`).all() as Array<{ detail: string }>;
       return rows.map((r) => r.detail).join(' | ');
     };
-
-    const watermarkEqp = explain(
-      'SELECT updated_at AS max_updated_at, order_sn AS head_order_sn, status AS head_status, warehouse_status AS head_warehouse_status, (SELECT MAX(rowid) FROM orders) AS max_rowid FROM orders ORDER BY updated_at DESC LIMIT 1;'
-    );
-    assert.match(watermarkEqp, /USING INDEX idx_orders_updated_at/);
-    assert.match(watermarkEqp, /SCALAR SUBQUERY 1 \| SEARCH orders/);
-    assert.doesNotMatch(watermarkEqp, /USE TEMP B-TREE/);
 
     const countShapes: Array<{ name: string; sql: string; expected: RegExp }> = [
       {
@@ -281,7 +273,7 @@ describe('R38 Lane B: Exact Order Count Optimization, Pagination Short-Circuit &
     sqlite.close();
   });
 
-  it('short-circuits exact counts (0 COUNT(*)) on orderSn/search/narrow/last-page, reduces 5-page sweep to 1 COUNT(*), and coalesces 10 concurrent cold requests', async () => {
+  it('short-circuits exact counts (0 COUNT(*)) on orderSn/search/narrow/last-page, runs uncached COUNT(*) on full/out-of-range pages with 0 watermark/probe overhead', async () => {
     const sqlite = buildSqliteWithMigrations();
     const baseTs = 1732000000000;
     const shops = ['shopA', 'shopB'] as const;
@@ -370,17 +362,18 @@ describe('R38 Lane B: Exact Order Count Optimization, Pagination Short-Circuit &
       assert.equal(counters.watermarkQueries, 0);
     }
 
-    // 6. Out-of-range page (page > 1 && orders.length === 0) MUST NOT guess offset; resolves exact total 250
+    // 6. Out-of-range page (page > 1 && orders.length === 0) MUST NOT guess offset; resolves exact total 250 with uncached COUNT(*)
     {
       const { db, counters } = createInstrumentedD1(sqlite);
       const res = await service.listOrders(db, { shopId: 'shopA', page: 4, limit: 100 });
       assert.equal(res.orders.length, 0);
       assert.equal(res.total, 250);
       assert.equal(counters.countQueries, 1);
-      assert.equal(counters.watermarkQueries, 1);
+      assert.equal(counters.watermarkQueries, 0);
+      assert.equal(counters.sqliteMasterProbes, 0);
     }
 
-    // 7. Full 5-page sweep at limit=100 across 500 total orders -> ONLY 1 COUNT(*) (vs 5 baseline)
+    // 7. Full 5-page sweep at limit=100 across 500 total orders -> 5 exact uncached COUNT(*) calls (0 watermark/probe queries)
     {
       const { db, counters } = createInstrumentedD1(sqlite);
       for (let p = 1; p <= 5; p++) {
@@ -388,13 +381,13 @@ describe('R38 Lane B: Exact Order Count Optimization, Pagination Short-Circuit &
         assert.equal(res.orders.length, 100);
         assert.equal(res.total, 500);
       }
-      assert.equal(counters.countQueries, 1, 'Pages 1..5 at limit=100 must execute only 1 COUNT(*) total');
-      assert.equal(counters.sqliteMasterProbes, 1, 'Capability probe must run once per db');
-      assert.equal(counters.watermarkQueries, 5, 'Each full-page call verifies O(1) watermark');
+      assert.equal(counters.countQueries, 5, 'Measured full-page tradeoff: 5 full pages execute 5 exact uncached COUNT(*)');
+      assert.equal(counters.sqliteMasterProbes, 0, 'No sqlite_master watermark probe overhead');
+      assert.equal(counters.watermarkQueries, 0, 'No unsafe global watermark queries');
       assert.equal(counters.dataQueries, 5);
     }
 
-    // 8. 10 concurrent cold requests -> Single-Flight coalesces into 1 COUNT(*) and 1 capability probe
+    // 8. 10 concurrent full-page requests -> each executes independent exact COUNT(*) (zero cross-request stale cache sharing)
     {
       let releaseGate!: () => void;
       const gatePromise = new Promise<void>((resolve) => {
@@ -411,9 +404,8 @@ describe('R38 Lane B: Exact Order Count Optimization, Pagination Short-Circuit &
       const pending = Promise.all(
         Array.from({ length: 10 }, () => service.listOrders(db, { page: 1, limit: 100 }))
       );
-      // Wait for all 10 coroutines to reach the single-flight COUNT(*) barrier
       await new Promise((r) => setTimeout(r, 25));
-      assert.equal(countEntered, 1, 'Only 1 request must enter COUNT(*) while 9 wait on single-flight');
+      assert.equal(countEntered, 10, 'All 10 concurrent full-page calls must issue independent COUNT(*)');
       releaseGate();
 
       const results = await pending;
@@ -422,8 +414,9 @@ describe('R38 Lane B: Exact Order Count Optimization, Pagination Short-Circuit &
         assert.equal(r.total, 500);
         assert.equal(r.orders.length, 100);
       }
-      assert.equal(counters.countQueries, 1);
-      assert.equal(counters.sqliteMasterProbes, 1);
+      assert.equal(counters.countQueries, 10);
+      assert.equal(counters.watermarkQueries, 0);
+      assert.equal(counters.sqliteMasterProbes, 0);
     }
 
     sqlite.close();
@@ -511,11 +504,13 @@ describe('R38 Lane B: Exact Order Count Optimization, Pagination Short-Circuit &
       assert.equal(page2.total, tc.expected, `${tc.label} page 2: expected total=${tc.expected}, got ${page2.total}`);
     }
 
-    // Verify canonical allowedShopIds deduplication/sort hits cache (0 new COUNT(*))
+    // Verify unsorted/duplicate allowedShopIds returns exact uncached total with 0 watermark/probe overhead
     const countBeforeCanonical = c1.countQueries;
     const resCanonical = await service.listOrders(db1, { allowedShopIds: ['shopB', 'shopA', 'shopA'], limit: 2 });
     assert.equal(resCanonical.total, 11);
-    assert.equal(c1.countQueries, countBeforeCanonical, 'Equivalent sorted/deduplicated allowedShopIds must hit cache');
+    assert.equal(c1.countQueries, countBeforeCanonical + 1);
+    assert.equal(c1.watermarkQueries, 0);
+    assert.equal(c1.sqliteMasterProbes, 0);
 
     // Verify WeakMap isolation: db2 returns 3 (never 6 from db1 shopA!)
     const db2Res = await service.listOrders(db2, { shopId: 'shopA', limit: 2 });
@@ -617,10 +612,11 @@ describe('R38 Lane B: Exact Order Count Optimization, Pagination Short-Circuit &
     // Warm cache for CHO_XAC_NHAN (total=25) and shopA CHO_XAC_NHAN (total=20)
     assert.equal((await service.listOrders(db, { warehouseStatus: 'CHO_XAC_NHAN', limit: 10 })).total, 25);
     assert.equal((await service.listOrders(db, { shopId: 'shopA', warehouseStatus: 'CHO_XAC_NHAN', limit: 10 })).total, 20);
-    // Repeat page 2 -> cache hit (0 new COUNT(*))
+    // Verify uncached full-page read on page 2 matches authoritative count 25 with 0 watermark queries
     const countAfterWarm = counters.countQueries;
     assert.equal((await service.listOrders(db, { warehouseStatus: 'CHO_XAC_NHAN', page: 2, limit: 10 })).total, 25);
-    assert.equal(counters.countQueries, countAfterWarm);
+    assert.equal(counters.countQueries, countAfterWarm + 1);
+    assert.equal(counters.watermarkQueries, 0);
 
     // 1. updateWarehouseStatus (even with frozen same-ms Date.now) invalidates cache immediately
     const realDateNow = Date.now;
@@ -737,27 +733,8 @@ describe('R38 Lane B: Exact Order Count Optimization, Pagination Short-Circuit &
       .run(shopAHead.id);
     assert.equal((await service.listOrders(db, { shopId: 'shopA', warehouseStatus: 'CHO_XAC_NHAN', page: 1, limit: 10 })).total, 18);
 
-    // 6. Manual invalidateOrderCountCache(db) and 30s TTL expiry force fresh COUNT(*) on next full-page call
-    const countsBeforeManualInv = counters.countQueries;
-    assert.equal((await service.listOrders(db, { shopId: 'shopA', warehouseStatus: 'CHO_XAC_NHAN', page: 1, limit: 10 })).total, 18);
-    assert.equal(counters.countQueries, countsBeforeManualInv, 'Warm cache hit before manual invalidation');
-    invalidateOrderCountCache(db);
-    assert.equal((await service.listOrders(db, { shopId: 'shopA', warehouseStatus: 'CHO_XAC_NHAN', page: 1, limit: 10 })).total, 18);
-    assert.equal(counters.countQueries, countsBeforeManualInv + 1, 'Manual invalidateOrderCountCache must force recompute');
-
-    const countBeforeTtl = counters.countQueries;
-    const realNowForTtl = Date.now;
-    const t0 = realNowForTtl();
-    Date.now = () => t0 + 30_001;
-    try {
-      assert.equal((await service.listOrders(db, { shopId: 'shopA', warehouseStatus: 'CHO_XAC_NHAN', page: 1, limit: 10 })).total, 18);
-      assert.equal(counters.countQueries, countBeforeTtl + 1, 'TTL >= 30_000ms expiry must recompute COUNT(*)');
-    } finally {
-      Date.now = realNowForTtl;
-    }
-
-    // 7. Concurrent write race while inFlight COUNT(*) already read stale 18 and is suspended before caching:
-    // Mutation happens mid-COUNT(*) -> stale COUNT(*) result (18) must NOT poison cache; subsequent read sees exact 17!
+    // 6. Concurrent write race while COUNT(*) already read stale 18 and is suspended:
+    // Mutation happens mid-COUNT(*) -> subsequent read must see exact post-mutation 17 (never stale 18).
     let pausedAfterStaleRead = false;
     let releaseRaceCount!: () => void;
     const raceGate = new Promise<void>((resolve) => {
@@ -776,7 +753,7 @@ describe('R38 Lane B: Exact Order Count Optimization, Pagination Short-Circuit &
     await new Promise((r) => setTimeout(r, 20));
     assert.equal(pausedAfterStaleRead, true);
 
-    // Concurrent mutation completes and invalidates raceDb while Request 1 holds stale snapshot 18!
+    // Concurrent mutation completes while Request 1 is still holding pre-mutation snapshot 18
     const movedOk = await service.updateWarehouseStatus(raceDb, {
       orderSn: 'MUT-003',
       shopId: 'shopA',
@@ -786,14 +763,190 @@ describe('R38 Lane B: Exact Order Count Optimization, Pagination Short-Circuit &
     });
     assert.equal(movedOk, true);
 
-    // Release Request 1 now; its epochBefore != state.mutationEpoch so stale 18 must NOT be stored in cache
+    // Request 1 returns its snapshot total 18; next request MUST run fresh COUNT(*) and return exact 17
     releaseRaceCount();
     const staleInFlightRes = await inFlightReq;
     assert.equal(staleInFlightRes.total, 18);
 
-    // Next query MUST miss cache and return exact post-mutation 17 (never poisoned with 18!)
     const afterRaceRes = await service.listOrders(raceDb, { shopId: 'shopA', warehouseStatus: 'CHO_XAC_NHAN', page: 1, limit: 10 });
-    assert.equal(afterRaceRes.total, 17, 'Concurrent write during in-flight COUNT(*) must never poison cache');
+    assert.equal(afterRaceRes.total, 17, 'Concurrent write during in-flight COUNT(*) must never poison subsequent reads');
+
+    sqlite.close();
+  });
+
+  it('R38-IR-F01 fail-if-bug-persists: guarantees exact counts across non-head/off-page out-of-band UPDATE, DELETE, backdated INSERT, same-ms writes, boundary transitions, and simulated cross-isolate readers', async () => {
+    const sqlite = buildSqliteWithMigrations();
+    const sqlCount = (sqlWhere: string, ...args: any[]): number => {
+      const rows = sqlite
+        .prepare(
+          `SELECT COUNT(*) as total FROM orders WHERE (order_sn NOT LIKE 'SHP_%' AND order_sn NOT LIKE 'LZD_%') AND ${sqlWhere}`
+        )
+        .all(...args) as Array<{ total: number }>;
+      return Number(rows[0]?.total ?? 0);
+    };
+
+    // Part A: Exact R38-IR-F01 counterexample (20 orders in shopA, 15 CHO_XAC_NHAN, updated_at=1000..1019)
+    for (let i = 0; i < 20; i++) {
+      insertOrderRow(sqlite, {
+        id: `row${i}`,
+        shopId: 'shopA',
+        orderSn: `R39-F01-${String(i).padStart(3, '0')}`,
+        channel: 'shopee',
+        status: 'READY_TO_SHIP',
+        warehouseStatus: i < 15 ? 'CHO_XAC_NHAN' : 'CHO_IN_DON',
+        createdAt: 1000 + i,
+        updatedAt: 1000 + i,
+      });
+    }
+
+    const isolateAService = new OrderService();
+    const isolateBService = new OrderService();
+    const { db: dbIsolateA } = createInstrumentedD1(sqlite);
+    const { db: dbIsolateB, counters: countersB } = createInstrumentedD1(sqlite);
+
+    const beforeA = await isolateAService.listOrders(dbIsolateA, {
+      shopId: 'shopA',
+      warehouseStatus: 'CHO_XAC_NHAN',
+      page: 1,
+      limit: 10,
+    });
+    assert.equal(beforeA.total, 15);
+    assert.equal(beforeA.orders.length, 10);
+
+    // Out-of-band non-head update on row0 (below global max updated_at=1019; MAX(rowid) & page1 head unchanged)
+    sqlite
+      .prepare('UPDATE orders SET warehouse_status = ?, updated_at = ? WHERE id = ?')
+      .run('CHO_IN_DON', 1002, 'row0');
+
+    const exactAfterUpdate = sqlCount('shop_id = ? AND warehouse_status = ?', 'shopA', 'CHO_XAC_NHAN');
+    assert.equal(exactAfterUpdate, 14);
+    const afterA = await isolateAService.listOrders(dbIsolateA, {
+      shopId: 'shopA',
+      warehouseStatus: 'CHO_XAC_NHAN',
+      page: 1,
+      limit: 10,
+    });
+    assert.equal(afterA.total, 14, 'Same isolate must immediately reflect off-page non-head SQL UPDATE');
+    const afterB = await isolateBService.listOrders(dbIsolateB, {
+      shopId: 'shopA',
+      warehouseStatus: 'CHO_XAC_NHAN',
+      page: 1,
+      limit: 10,
+    });
+    assert.equal(afterB.total, 14, 'Second isolate must reflect off-page non-head SQL UPDATE');
+
+    // Part B: Expand multi-shop dataset to exact 20 CHO_XAC_NHAN in shopA + 12 in shopB + newer global head in shopB
+    for (let i = 20; i < 26; i++) {
+      insertOrderRow(sqlite, {
+        id: `rowA_extra_${i}`,
+        shopId: 'shopA',
+        orderSn: `R39-A-EX-${i}`,
+        channel: i % 2 === 0 ? 'shopee' : 'lazada',
+        status: 'READY_TO_SHIP',
+        warehouseStatus: 'CHO_XAC_NHAN',
+        createdAt: 2000 + i,
+        updatedAt: 2000 + i,
+      });
+    }
+    for (let i = 0; i < 12; i++) {
+      insertOrderRow(sqlite, {
+        id: `rowB_${i}`,
+        shopId: 'shopB',
+        orderSn: `R39-B-${String(i).padStart(3, '0')}`,
+        channel: i % 2 === 0 ? 'shopee' : 'tiktok',
+        status: 'READY_TO_SHIP',
+        warehouseStatus: 'CHO_XAC_NHAN',
+        createdAt: 3000 + i,
+        updatedAt: 3000 + i,
+      });
+    }
+    // Keep highest updated_at and max_rowid cleanly above any off-page mutations
+    insertOrderRow(sqlite, {
+      id: 'row_head_cap',
+      shopId: 'shopB',
+      orderSn: 'R39-HEAD-CAP',
+      channel: 'tiktok',
+      status: 'COMPLETED',
+      warehouseStatus: 'DA_GIAO_HANG',
+      createdAt: 999999,
+      updatedAt: 999999,
+    });
+
+    // Exact full-page boundary: shopA CHO_XAC_NHAN has 20 rows (page 2 @ limit 10 is exact full page -> total 20)
+    assert.equal(sqlCount('shop_id = ? AND warehouse_status = ?', 'shopA', 'CHO_XAC_NHAN'), 20);
+    const exactFullP2 = await isolateAService.listOrders(dbIsolateA, {
+      shopId: 'shopA',
+      warehouseStatus: 'CHO_XAC_NHAN',
+      page: 2,
+      limit: 10,
+    });
+    assert.equal(exactFullP2.orders.length, 10);
+    assert.equal(exactFullP2.total, 20);
+
+    // Same-millisecond non-head status + warehouse_status update on middle shopA row (keeping updated_at unchanged)
+    sqlite
+      .prepare("UPDATE orders SET status = 'SHIPPED', warehouse_status = 'CHO_GIAO_HANG' WHERE id = ?")
+      .run('row1');
+    assert.equal(
+      (await isolateAService.listOrders(dbIsolateA, { shopId: 'shopA', warehouseStatus: 'CHO_XAC_NHAN', page: 1, limit: 10 })).total,
+      sqlCount('shop_id = ? AND warehouse_status = ?', 'shopA', 'CHO_XAC_NHAN')
+    );
+    assert.equal(
+      (await isolateBService.listOrders(dbIsolateB, { shopId: 'shopA', status: 'READY_TO_SHIP', page: 1, limit: 10 })).total,
+      sqlCount('shop_id = ? AND status = ?', 'shopA', 'READY_TO_SHIP')
+    );
+
+    // Shrunk from 20 -> 19: page 2 @ limit 10 now returns 9 rows -> partial short-circuit (0 COUNT(*)) exact total=19; page 3 uses 1 COUNT(*) exact total=19
+    countersB.reset();
+    const partialP2 = await isolateBService.listOrders(dbIsolateB, {
+      shopId: 'shopA',
+      warehouseStatus: 'CHO_XAC_NHAN',
+      page: 2,
+      limit: 10,
+    });
+    assert.equal(partialP2.orders.length, 9);
+    assert.equal(partialP2.total, 19);
+    assert.equal(countersB.countQueries, 0);
+    assert.equal(countersB.watermarkQueries, 0);
+
+    const outOfRangeP3 = await isolateBService.listOrders(dbIsolateB, {
+      shopId: 'shopA',
+      warehouseStatus: 'CHO_XAC_NHAN',
+      page: 3,
+      limit: 10,
+    });
+    assert.equal(outOfRangeP3.orders.length, 0);
+    assert.equal(outOfRangeP3.total, 19);
+    assert.equal(countersB.countQueries, 1);
+
+    // Off-page non-head DELETE in shopA + off-page UPDATE in shopB + backdated INSERT in shopA (all keeping MAX(rowid) & max_updated_at untouched)
+    sqlite.prepare('DELETE FROM orders WHERE id = ?').run('row2');
+    sqlite.prepare("UPDATE orders SET warehouse_status = 'CHO_IN_DON' WHERE id = ?").run('rowB_0');
+    insertOrderRow(sqlite, {
+      id: 'rowA_backdated',
+      shopId: 'shopA',
+      orderSn: 'R39-BACKDATED-01',
+      channel: 'lazada',
+      status: 'READY_TO_SHIP',
+      warehouseStatus: 'CHO_XAC_NHAN',
+      createdAt: 500,
+      updatedAt: 500,
+    });
+
+    const filtersToVerify = [
+      { label: 'shopA CHO_XAC_NHAN', filter: { shopId: 'shopA', warehouseStatus: 'CHO_XAC_NHAN' as const, limit: 10 }, where: "shop_id = 'shopA' AND warehouse_status = 'CHO_XAC_NHAN'" },
+      { label: 'shopB CHO_XAC_NHAN', filter: { shopId: 'shopB', warehouseStatus: 'CHO_XAC_NHAN' as const, limit: 10 }, where: "shop_id = 'shopB' AND warehouse_status = 'CHO_XAC_NHAN'" },
+      { label: 'allowedShopIds [shopA, shopB] CHO_XAC_NHAN', filter: { allowedShopIds: ['shopA', 'shopB'], warehouseStatus: 'CHO_XAC_NHAN' as const, limit: 10 }, where: "shop_id IN ('shopA','shopB') AND warehouse_status = 'CHO_XAC_NHAN'" },
+      { label: 'channel shopee CHO_XAC_NHAN', filter: { channel: 'shopee', warehouseStatus: 'CHO_XAC_NHAN' as const, limit: 10 }, where: "channel = 'shopee' AND warehouse_status = 'CHO_XAC_NHAN'" },
+      { label: 'status READY_TO_SHIP', filter: { status: 'READY_TO_SHIP', limit: 10 }, where: "status = 'READY_TO_SHIP'" },
+    ];
+    for (const check of filtersToVerify) {
+      const expected = sqlCount(check.where);
+      const gotA = await isolateAService.listOrders(dbIsolateA, { ...check.filter, page: 1 });
+      const gotB = await isolateBService.listOrders(dbIsolateB, { ...check.filter, page: 1 });
+      assert.equal(gotA.total, expected, `Isolate A ${check.label} mismatch`);
+      assert.equal(gotB.total, expected, `Isolate B ${check.label} mismatch`);
+    }
 
     sqlite.close();
   });
@@ -944,6 +1097,33 @@ describe('R38 Lane B: Exact Order Count Optimization, Pagination Short-Circuit &
     assert.equal(updatedOk, true);
     const f1After = await callOrdersApi('?shop_id=shopA&warehouse_status=CHO_XAC_NHAN&page=1&limit=5', restrictedToken);
     assert.deepEqual(f1After.meta.pagination, { page: 1, limit: 5, total: 7, totalPages: 2, hasNext: true });
+
+    // Off-page non-head direct SQL UPDATE on api_a_1 (oldest CHO_XAC_NHAN in shopA, below shopC head):
+    // HTTP API pagination metadata must immediately drop from 7 -> 6 without any service invalidation call.
+    sqlite
+      .prepare("UPDATE orders SET warehouse_status = 'CHO_IN_DON', updated_at = ? WHERE id = ?")
+      .run(baseTs + 1, 'api_a_1');
+    const f1OffPageAfter = await callOrdersApi('?shop_id=shopA&warehouse_status=CHO_XAC_NHAN&page=1&limit=5', restrictedToken);
+    assert.deepEqual(f1OffPageAfter.meta.pagination, { page: 1, limit: 5, total: 6, totalPages: 2, hasNext: true });
+
+    // Off-page SQL DELETE on shopC row (api_c_0): restrictedToken total (shopA+shopB=19) stays invariant, admin drops 25 -> 24
+    sqlite.prepare('DELETE FROM orders WHERE id = ?').run('api_c_0');
+    const rbacAfterShopCDelete = await callOrdersApi('?page=1&limit=10', restrictedToken);
+    assert.deepEqual(rbacAfterShopCDelete.meta.pagination, { page: 1, limit: 10, total: 19, totalPages: 2, hasNext: true });
+    const adminAfterShopCDelete = await callOrdersApi('?page=1&limit=10', adminToken);
+    assert.deepEqual(adminAfterShopCDelete.meta.pagination, { page: 1, limit: 10, total: 24, totalPages: 3, hasNext: true });
+
+    // Security / RBAC error scoping: unauthenticated -> 401; restrictedToken querying unassigned shopC -> 403
+    const unauthRes = await app.fetch(new Request('https://omihub.api/api/v1/orders?page=1&limit=10'), env as any);
+    assert.equal(unauthRes.status, 401);
+    const forbiddenShopRes = await app.fetch(
+      new Request('https://omihub.api/api/v1/orders?shop_id=shopC&page=1&limit=10', {
+        method: 'GET',
+        headers: { Authorization: `Bearer ${restrictedToken}` },
+      }),
+      env as any
+    );
+    assert.equal(forbiddenShopRes.status, 403);
 
     // Narrow search via API returns exact total=1 with 0 COUNT(*) queries
     const countBeforeSearch = counters.countQueries;
