@@ -590,7 +590,14 @@ export async function completeOwnerPasswordSetup(
   const minIatSec = Math.floor(nowMs / 1000) + 1;
   const auditId = `aud_owner_setup_${ownerId}_${nowMs}_${crypto.randomUUID().replace(/-/g, '').slice(0, 8)}`;
 
-  // Atomic CAS consume statement: only one concurrent caller can win `changes === 1`.
+  // Generate a unique safe integer timestamp for winner-only CAS gating.
+  // JavaScript MAX_SAFE_INTEGER is 9,007,199,254,740,991 (~9.007e15).
+  // nowMs (~1.77e12) * 1,000 + entropy (100..999) is ~1.77e15, strictly
+  // within MAX_SAFE_INTEGER so node:sqlite and Cloudflare D1 never throw integer overflow.
+  const casEntropy = Math.floor(Math.random() * 900) + 100;
+  const casConsumedTimestamp = nowMs * 1000 + casEntropy;
+
+  // 1. Atomic CAS consume statement: only one concurrent caller can win `changes === 1`.
   const consumeStmt = db
     .prepare(
       `UPDATE owner_password_setup_tokens
@@ -600,76 +607,136 @@ export async function completeOwnerPasswordSetup(
          AND revoked_at IS NULL
          AND expires_at > ?;`
     )
-    .bind(nowMs, row.id, nowMs);
+    .bind(casConsumedTimestamp, row.id, nowMs);
 
+  // 2. User statement: strictly conditional upon THIS request winning the CAS
   const userStmt = existingUser
     ? db
         .prepare(
           `UPDATE users
            SET password_hash = ?, full_name = ?, role = 'ADMIN', allowed_shop_ids_json = '["*"]', status = 'ACTIVE', updated_at = ?
-           WHERE id = ?;`
+           WHERE id = ?
+             AND EXISTS (
+               SELECT 1 FROM owner_password_setup_tokens
+               WHERE id = ? AND consumed_at = ?
+             );`
         )
-        .bind(passwordHash, effectiveFullName, nowMs, ownerId)
+        .bind(passwordHash, effectiveFullName, nowMs, ownerId, row.id, casConsumedTimestamp)
     : db
         .prepare(
           `INSERT INTO users (
             id, tenant_id, email, password_hash, full_name, role, allowed_shop_ids_json, status, created_at, updated_at
-          ) VALUES (?, 'inhouse_default', ?, ?, ?, 'ADMIN', '["*"]', 'ACTIVE', ?, ?);`
+          )
+          SELECT ?, 'inhouse_default', ?, ?, ?, 'ADMIN', '["*"]', 'ACTIVE', ?, ?
+          WHERE EXISTS (
+            SELECT 1 FROM owner_password_setup_tokens
+            WHERE id = ? AND consumed_at = ?
+          );`
         )
-        .bind(ownerId, row.target_email, passwordHash, effectiveFullName, createdAtMs, nowMs);
+        .bind(ownerId, row.target_email, passwordHash, effectiveFullName, createdAtMs, nowMs, row.id, casConsumedTimestamp);
 
+  // 3. Clear other owners: strictly conditional upon CAS winner
   const clearOtherOwnersStmt = db
-    .prepare('UPDATE staff_session_controls SET is_owner = 0 WHERE user_id != ? AND is_owner = 1;')
-    .bind(ownerId);
+    .prepare(
+      `UPDATE staff_session_controls
+       SET is_owner = 0
+       WHERE user_id != ? AND is_owner = 1
+         AND EXISTS (
+           SELECT 1 FROM owner_password_setup_tokens
+           WHERE id = ? AND consumed_at = ?
+         );`
+    )
+    .bind(ownerId, row.id, casConsumedTimestamp);
 
+  // 4. Session control: strictly conditional upon CAS winner
   const sessionCtrlStmt = db
     .prepare(
       `INSERT INTO staff_session_controls (user_id, token_version, min_iat_sec, is_owner, revoked_permanently, updated_at)
-       VALUES (?, 2, ?, 1, 0, ?)
+       SELECT ?, 2, ?, 1, 0, ?
+       WHERE EXISTS (
+         SELECT 1 FROM owner_password_setup_tokens
+         WHERE id = ? AND consumed_at = ?
+       )
        ON CONFLICT(user_id) DO UPDATE SET
          token_version = staff_session_controls.token_version + 1,
          min_iat_sec = MAX(staff_session_controls.min_iat_sec, excluded.min_iat_sec),
          is_owner = 1,
          revoked_permanently = 0,
-         updated_at = excluded.updated_at;`
+         updated_at = excluded.updated_at
+       WHERE EXISTS (
+         SELECT 1 FROM owner_password_setup_tokens
+         WHERE id = ? AND consumed_at = ?
+       );`
     )
-    .bind(ownerId, minIatSec, nowMs);
+    .bind(ownerId, minIatSec, nowMs, row.id, casConsumedTimestamp, row.id, casConsumedTimestamp);
 
+  // 5. System auth settings: strictly conditional upon CAS winner
   const settingBootstrapStmt = db
     .prepare(
       `INSERT INTO system_auth_settings (key, value, updated_at)
-       VALUES ('public_bootstrap_disabled', 'true', ?)
-       ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at;`
+       SELECT 'public_bootstrap_disabled', 'true', ?
+       WHERE EXISTS (
+         SELECT 1 FROM owner_password_setup_tokens
+         WHERE id = ? AND consumed_at = ?
+       )
+       ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at
+       WHERE EXISTS (
+         SELECT 1 FROM owner_password_setup_tokens
+         WHERE id = ? AND consumed_at = ?
+       );`
     )
-    .bind(nowMs);
+    .bind(nowMs, row.id, casConsumedTimestamp, row.id, casConsumedTimestamp);
 
   const settingStrictStmt = db
     .prepare(
       `INSERT INTO system_auth_settings (key, value, updated_at)
-       VALUES ('strict_user_existence', 'true', ?)
-       ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at;`
+       SELECT 'strict_user_existence', 'true', ?
+       WHERE EXISTS (
+         SELECT 1 FROM owner_password_setup_tokens
+         WHERE id = ? AND consumed_at = ?
+       )
+       ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at
+       WHERE EXISTS (
+         SELECT 1 FROM owner_password_setup_tokens
+         WHERE id = ? AND consumed_at = ?
+       );`
     )
-    .bind(nowMs);
+    .bind(nowMs, row.id, casConsumedTimestamp, row.id, casConsumedTimestamp);
 
   const settingOwnerIdStmt = db
     .prepare(
       `INSERT INTO system_auth_settings (key, value, updated_at)
-       VALUES ('owner_user_id', ?, ?)
-       ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at;`
+       SELECT 'owner_user_id', ?, ?
+       WHERE EXISTS (
+         SELECT 1 FROM owner_password_setup_tokens
+         WHERE id = ? AND consumed_at = ?
+       )
+       ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at
+       WHERE EXISTS (
+         SELECT 1 FROM owner_password_setup_tokens
+         WHERE id = ? AND consumed_at = ?
+       );`
     )
-    .bind(ownerId, nowMs);
+    .bind(ownerId, nowMs, row.id, casConsumedTimestamp, row.id, casConsumedTimestamp);
 
+  // 6. Audit log: strictly conditional upon CAS winner
   const auditStmt = db
     .prepare(
       `INSERT INTO audit_logs (id, operator_id, action, target_type, target_id, description, created_at)
-       VALUES (?, ?, 'OWNER_PASSWORD_SETUP', 'USER', ?, ?, ?);`
+       SELECT ?, ?, 'OWNER_PASSWORD_SETUP', 'USER', ?, ?, ?
+       WHERE EXISTS (
+         SELECT 1 FROM owner_password_setup_tokens
+         WHERE id = ? AND consumed_at = ?
+       );`
     )
     .bind(
       auditId,
       ownerId,
       ownerId,
       `Completed owner password setup for ${maskEmail(row.target_email)} via ${row.verification_channel}`,
-      nowMs
+      nowMs,
+      row.id,
+      casConsumedTimestamp
     );
 
   if (typeof db.batch === 'function') {

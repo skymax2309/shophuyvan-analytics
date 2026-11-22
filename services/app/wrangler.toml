@@ -41,6 +41,8 @@ OMIHUB_ENFORCE_AUTH = "true"
 OMIHUB_DEFAULT_ORDERS_SCOPE = "current_month"
 OMIHUB_API_BASE_URL = "https://huyvan-worker-api.nghiemchihuy.workers.dev"
 OMIHUB_WEB_BASE_URL = "https://shophuyvan-analytics.nghiemchihuy.workers.dev"
+OMIHUB_OWNER_EMAIL = "owner@shophuyvan.vn"
+OMIHUB_ARCHIVE_PASSPHRASE = ""
 
 # Required secret names (no values in source):
 # OMIHUB_MASTER_ENCRYPTION_KEY; OMIHUB_JWT_SECRET.

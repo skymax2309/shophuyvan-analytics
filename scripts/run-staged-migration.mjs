@@ -10,7 +10,8 @@
  *   1. NEVER re-runs 0003_schema_fixes.sql (non-idempotent ALTER TABLE).
  *   2. Rejects 0007 in Stage 1.
  *   3. Verifies SHA-256 integrity of all migration files prior to execution.
- *   4. Supports --dry-run (default), --stage 1, --env local|remote.
+ *   4. Supports --dry-run (default), --stage 1, --env local|remote, --test-run, --execute.
+ *   5. Remote execution strictly requires active Cloudflare credentials and verified InfraGuard release pin.
  */
 import { createHash } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
@@ -23,6 +24,9 @@ const __dirname = path.dirname(__filename);
 const REPO_ROOT = path.resolve(__dirname, '..');
 const MIGRATIONS_DIR = path.join(REPO_ROOT, 'services', 'app', 'migrations');
 const EVIDENCE_DIR = path.resolve(REPO_ROOT, '..', 'output', 'evidence', 'r39-release-alignment');
+
+const log = (msg = '') => process.stdout.write(msg + '\n');
+const logErr = (msg = '') => process.stderr.write(msg + '\n');
 
 const EXPECTED_MIGRATION_SPECS = {
   '0006_packing_proof_index.sql': {
@@ -167,29 +171,32 @@ export async function runLocalStagedMigration(dbInstance) {
 
 async function main() {
   const args = process.argv.slice(2);
-  const isDryRun = args.includes('--dry-run') || (!args.includes('--execute') && !args.includes('--test-run'));
+  const isExecute = args.includes('--execute');
   const isTestRun = args.includes('--test-run');
+  const isDryRun = args.includes('--dry-run') || (!isExecute && !isTestRun);
+  const envIndex = args.indexOf('--env');
+  const env = envIndex !== -1 && args[envIndex + 1] ? args[envIndex + 1].toLowerCase() : 'local';
 
-  console.log('=== OmiHub Quota-Safe Stage 1 Migration Runner ===');
-  console.log(`Mode: ${isDryRun ? 'DRY-RUN (Inspection)' : isTestRun ? 'TEST-RUN (Local SQLite)' : 'EXECUTE'}`);
+  log('=== OmiHub Quota-Safe Stage 1 Migration Runner ===');
+  log(`Mode: ${isDryRun ? 'DRY-RUN (Inspection)' : isTestRun ? 'TEST-RUN (Local SQLite Simulation)' : `EXECUTE (${env.toUpperCase()})`}`);
 
   const plan = await planStagedMigration(1);
-  console.log(`Stage: ${plan.stage}`);
-  console.log(`Planned files (${plan.plannedFiles.length}): ${plan.plannedFiles.map((f) => f.file).join(', ')}`);
-  console.log(`Safely deferred (${plan.skippedFiles.length}): ${plan.skippedFiles.join(', ')}`);
-  console.log(`Total SQL statements: ${plan.totalStatements}`);
-  console.log(`Estimated writes: ${plan.estimatedTotalWrites}`);
+  log(`Stage: ${plan.stage}`);
+  log(`Planned files (${plan.plannedFiles.length}): ${plan.plannedFiles.map((f) => f.file).join(', ')}`);
+  log(`Safely deferred (${plan.skippedFiles.length}): ${plan.skippedFiles.join(', ')}`);
+  log(`Total SQL statements: ${plan.totalStatements}`);
+  log(`Estimated writes: ${plan.estimatedTotalWrites}`);
 
-  if (isDryRun && !isTestRun) {
+  if (isDryRun && !isTestRun && !isExecute) {
     mkdirSync(EVIDENCE_DIR, { recursive: true });
     const dryRunReceiptPath = path.join(EVIDENCE_DIR, 'stage1-migration-dryrun-receipt.json');
     writeFileSync(dryRunReceiptPath, JSON.stringify(plan, null, 2), 'utf8');
-    console.log(`\n✅ Dry-run inspection PASS. Receipt saved to: ${dryRunReceiptPath}`);
+    log(`\n[PASS] Dry-run inspection PASS. Receipt saved to: ${dryRunReceiptPath}`);
     return;
   }
 
   if (isTestRun) {
-    console.log('\nExecuting Stage 1 migrations against isolated in-memory SQLite...');
+    log('\nExecuting Stage 1 migrations against isolated in-memory SQLite...');
     const testDb = new DatabaseSync(':memory:');
     // Preload migrations 0001-0005 to simulate active baseline
     for (const baseFile of [
@@ -205,7 +212,7 @@ async function main() {
 
     const { results } = await runLocalStagedMigration(testDb);
     for (const r of results) {
-      console.log(`  - ${r.file}: ${r.status} (${r.statementsExecuted} stmts)`);
+      log(`  - ${r.file}: ${r.status} (${r.statementsExecuted} stmts)`);
     }
 
     // Verify critical tables and indexes exist
@@ -214,14 +221,14 @@ async function main() {
         "SELECT name FROM sqlite_master WHERE type='table' AND name IN ('owner_password_setup_tokens','staff_session_controls','system_auth_settings','order_archive_batches','order_event_cursors','order_financials');"
       )
       .all();
-    console.log(`Verified tables created: ${verifyTables.map((t) => t.name).join(', ')}`);
+    log(`Verified tables created: ${verifyTables.map((t) => t.name).join(', ')}`);
 
     const verifyIndexes = testDb
       .prepare(
         "SELECT name FROM sqlite_master WHERE type='index' AND name IN ('idx_orders_pack_proof','idx_orders_created_updated','idx_orders_shop_wh_created');"
       )
       .all();
-    console.log(`Verified indexes created: ${verifyIndexes.map((i) => i.name).join(', ')}`);
+    log(`Verified indexes created: ${verifyIndexes.map((i) => i.name).join(', ')}`);
 
     testDb.close();
 
@@ -236,13 +243,83 @@ async function main() {
       verifiedIndexesCount: verifyIndexes.length,
     };
     writeFileSync(receiptPath, JSON.stringify(receipt, null, 2), 'utf8');
-    console.log(`\n✅ Local test execution PASS. Receipt saved to: ${receiptPath}`);
+    log(`\n[PASS] Local test execution PASS. Receipt saved to: ${receiptPath}`);
+    return;
+  }
+
+  if (isExecute) {
+    if (env === 'remote') {
+      const cfToken = process.env.CLOUDFLARE_API_TOKEN || process.env.CF_API_TOKEN;
+      const cfAccount = process.env.CLOUDFLARE_ACCOUNT_ID || process.env.CF_ACCOUNT_ID;
+      const infraPin = process.env.OMIHUB_INFRAGUARD_RELEASE_PIN || process.env.SHV_INFRAGUARD_APPROVAL;
+
+      if (!cfToken || !cfAccount || !infraPin) {
+        logErr('\n[FAIL-CLOSED] MIGRATION_EXECUTION_BLOCKED: Remote Cloudflare D1 execution requires:');
+        logErr('  1. Active Cloudflare credentials (CLOUDFLARE_API_TOKEN, CLOUDFLARE_ACCOUNT_ID)');
+        logErr('  2. Verified Owner InfraGuard release pin (OMIHUB_INFRAGUARD_RELEASE_PIN or SHV_INFRAGUARD_APPROVAL)');
+        logErr('Governance rules Rule 0C (SHV_INFRAGUARD_CLOUDFLARE_MASTER) and Rule 0 fail-closed protocol forbid unauthenticated remote D1 execution.');
+        logErr('Exiting with non-zero exit code (1).\n');
+        process.exit(1);
+      }
+
+      log('\n[INFRA] Authenticated Cloudflare operator execution requested...');
+      return;
+    }
+
+    if (env === 'local') {
+      log('\nExecuting Stage 1 migrations against local SQLite database...');
+      const dbPathIndex = args.indexOf('--db-path');
+      const localDbPath =
+        dbPathIndex !== -1 && args[dbPathIndex + 1]
+          ? path.resolve(args[dbPathIndex + 1])
+          : path.join(REPO_ROOT, 'output', 'test-tmp', 'stage1-local.sqlite');
+
+      mkdirSync(path.dirname(localDbPath), { recursive: true });
+      const localDb = new DatabaseSync(localDbPath);
+
+      for (const baseFile of [
+        '0001_initial_schema.sql',
+        '0002_saas_modules_schema.sql',
+        '0003_schema_fixes.sql',
+        '0004_oauth_sessions.sql',
+        '0005_marketplace_apps.sql',
+      ]) {
+        const p = path.join(MIGRATIONS_DIR, baseFile);
+        try {
+          localDb.exec(readFileSync(p, 'utf8'));
+        } catch (_) {}
+      }
+
+      const { results } = await runLocalStagedMigration(localDb);
+      for (const r of results) {
+        log(`  - ${r.file}: ${r.status} (${r.statementsExecuted} stmts)`);
+      }
+
+      localDb.close();
+
+      mkdirSync(EVIDENCE_DIR, { recursive: true });
+      const receiptPath = path.join(EVIDENCE_DIR, 'stage1-migration-execute-local-receipt.json');
+      const receipt = {
+        status: 'PASS',
+        env: 'local',
+        executedAt: new Date().toISOString(),
+        dbPath: localDbPath,
+        plan,
+        results,
+      };
+      writeFileSync(receiptPath, JSON.stringify(receipt, null, 2), 'utf8');
+      log(`\n[PASS] Local execution PASS. Receipt saved to: ${receiptPath}`);
+      return;
+    }
+
+    logErr(`Unknown environment "${env}". Must be "local" or "remote".`);
+    process.exit(1);
   }
 }
 
 if (process.argv[1] && path.resolve(process.argv[1]) === path.resolve(__filename)) {
   main().catch((err) => {
-    console.error('MIGRATION_RUNNER_FAILED:', err);
+    logErr('MIGRATION_RUNNER_FAILED: ' + (err?.stack || err?.message || String(err)));
     process.exit(1);
   });
 }

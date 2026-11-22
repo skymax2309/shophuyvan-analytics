@@ -36,10 +36,14 @@ import {
 import { registerOwnerAccessRoutes } from './modules/auth/owner-access.routes.ts';
 import { CronReconcilerService } from './modules/ops/cron-reconciler.service.ts';
 import { registerMonthlyArchiveRoutes } from './modules/ops/monthly-archive.routes.ts';
-import { runMonthlyClosedOrderArchive } from './modules/ops/monthly-archive.service.ts';
+import {
+  runMonthlyClosedOrderArchive,
+} from './modules/ops/monthly-archive.service.ts';
 import { resolveGoogleDriveArchiveConfig } from './modules/ops/google-drive-archive.adapter.ts';
 import {
   isValidOrderPeriodScope,
+  getVietnamCurrentMonthKey,
+  resolveVietnamSixtyDayCutoffMs,
   type OrderPeriodScope,
 } from './modules/orders/order-period.util.ts';
 import { OrderService } from './modules/orders/order.service.ts';
@@ -2610,21 +2614,55 @@ export default {
 
     // 1. Monthly 60-day closed-orders archive schedule (`0 3 1 * *`)
     if (cronExpr === '0 3 1 * *') {
-      let masterKey = '';
-      try {
-        masterKey = resolveMasterKey(validatedEnv);
-      } catch (_) {}
+      const nowMs = controller.scheduledTime ?? Date.now();
+      const periodKey = getVietnamCurrentMonthKey(nowMs);
+      const cutoffMs = resolveVietnamSixtyDayCutoffMs(nowMs);
 
-      if (masterKey) {
-        const reportsBucket = validatedEnv.REPORTS_BUCKET || validatedEnv.BUCKET;
-        const driveConfig = resolveGoogleDriveArchiveConfig(validatedEnv);
-        const archiveTask = runMonthlyClosedOrderArchive(validatedEnv.DB, reportsBucket, {
-          passphrase: masterKey,
-          driveConfig,
-        });
-        ctx.waitUntil(archiveTask);
+      const archivePassphrase =
+        validatedEnv.OMIHUB_ARCHIVE_PASSPHRASE?.trim() ||
+        validatedEnv.OMIHUB_OWNER_RECOVERY_KEY?.trim() ||
+        (() => {
+          try {
+            return resolveMasterKey(validatedEnv);
+          } catch (_) {
+            return '';
+          }
+        })();
+
+      if (!archivePassphrase) {
+        // Record an observable failure in order_archive_batches instead of silent failure or fall-through
+        const batchId = `arch_err_${periodKey.replace('-', '')}_${crypto.randomUUID().slice(0, 8)}`;
+        const errMsg =
+          'ARCHIVE_PASSPHRASE_MISSING: Independent OMIHUB_ARCHIVE_PASSPHRASE or master recovery key required for monthly scheduled archive.';
+        const recordErrorTask = validatedEnv.DB.prepare(
+          `INSERT INTO order_archive_batches (
+             id, period_key, cutoff_epoch_ms, status, order_count, item_count,
+             skipped_pending_count, skipped_complaint_count,
+             encryption_mode, last_error, created_at, updated_at
+           ) VALUES (?, ?, ?, 'ARCHIVE_FAILED', 0, 0, 0, 0, 'UNENCRYPTED_ERROR', ?, ?, ?)
+           ON CONFLICT(period_key) DO UPDATE SET
+             status = 'ARCHIVE_FAILED',
+             last_error = excluded.last_error,
+             updated_at = excluded.updated_at;`
+        )
+          .bind(batchId, periodKey, cutoffMs, errMsg, nowMs, nowMs)
+          .run()
+          .catch(() => {});
+
+        ctx.waitUntil(recordErrorTask);
         return;
       }
+
+      const reportsBucket = validatedEnv.REPORTS_BUCKET || validatedEnv.BUCKET;
+      const driveConfig = resolveGoogleDriveArchiveConfig(validatedEnv);
+      const archiveTask = runMonthlyClosedOrderArchive(validatedEnv.DB, reportsBucket, {
+        passphrase: archivePassphrase,
+        referenceNowMs: nowMs,
+        periodKey,
+        driveConfig,
+      });
+      ctx.waitUntil(archiveTask);
+      return;
     }
 
     // 2. Regular 10-minute order & channel reconciliation cycle

@@ -459,6 +459,10 @@ describe('R39 P0: Owner Initial Access, Session Revocation & Legacy Staff Purge'
     assert.equal(JSON.stringify(auditRows).includes(rawToken1), false);
 
     // 7. Re-issuing by verified Owner session revokes previous unconsumed token
+    sqlite
+      .prepare('INSERT INTO staff_session_controls (user_id, token_version, min_iat_sec, is_owner, revoked_permanently, updated_at) VALUES (?, 1, 0, 1, 0, ?);')
+      .run('usr_verified_owner', Date.now());
+
     const ownerAdminToken = await staffAuth.issueJwt({
       id: 'usr_verified_owner',
       email: 'owner@shophuyvan.vn',
@@ -608,15 +612,15 @@ describe('R39 P0: Owner Initial Access, Session Revocation & Legacy Staff Purge'
     const raceOutcomes = await Promise.allSettled([
       completeOwnerPasswordSetup(env.DB, {
         rawToken: rawRace,
-        newPassword: 'OwnerStrongPassword#2026!',
-        confirmPassword: 'OwnerStrongPassword#2026!',
+        newPassword: 'WinnerPassword#2026!',
+        confirmPassword: 'WinnerPassword#2026!',
         clientKey: 'race-1',
         staffAuth,
       }),
       completeOwnerPasswordSetup(env.DB, {
         rawToken: rawRace,
-        newPassword: 'OwnerStrongPassword#2026!',
-        confirmPassword: 'OwnerStrongPassword#2026!',
+        newPassword: 'LoserPassword#2026!',
+        confirmPassword: 'LoserPassword#2026!',
         clientKey: 'race-2',
         staffAuth,
       }),
@@ -627,6 +631,13 @@ describe('R39 P0: Owner Initial Access, Session Revocation & Legacy Staff Purge'
     assert.equal(fulfilled.length, 1, 'Strictly one concurrent CAS caller may consume the setup token');
     assert.equal(rejected.length, 1);
     assert.ok(rejected[0].reason.httpStatus === 409 || rejected[0].reason.httpStatus === 410);
+
+    // Verify database state: the winning password was set, NOT overwritten by loser!
+    const ownerUser = sqlite.prepare('SELECT password_hash FROM users WHERE email = ?').get('owner@shophuyvan.vn') as any;
+    assert.ok(ownerUser, 'Owner user must exist');
+    const winningPassOk = await staffAuth.verifyPassword('WinnerPassword#2026!', ownerUser.password_hash);
+    const losingPassOk = await staffAuth.verifyPassword('LoserPassword#2026!', ownerUser.password_hash);
+    assert.ok(winningPassOk !== losingPassOk, 'Strictly the winning password must be present, never corrupted by loser');
 
     // 5. Replay via HTTP must return 410 TOKEN_ALREADY_CONSUMED
     const replayRes = await testApp.fetch(
@@ -1130,5 +1141,78 @@ describe('R39 P0: Owner Initial Access, Session Revocation & Legacy Staff Purge'
     // Batch record created in order_archive_batches
     const batches = sqlite.prepare('SELECT * FROM order_archive_batches').all() as any[];
     assert.ok(batches.length >= 1, 'Monthly archive batch must be created by scheduled cron');
+  });
+
+  it('P0-08: Stale-read CAS race test: losing caller returning 409 alters ZERO rows in users, auth_settings, or audit_logs', async () => {
+    const sqlite = buildTestDb();
+    const env = createEnv(sqlite);
+    const staffAuth = new StaffAuthService(JWT_SECRET);
+
+    // 1. Issue fresh Owner setup link
+    const issued = await issueOwnerSetupLink(env.DB, {
+      targetEmail: 'owner@shophuyvan.vn',
+      targetFullName: 'Nghiem Chi Huy',
+      verificationChannel: 'VERIFIED_OWNER_EMAIL',
+      webBaseUrl: 'https://shophuyvan-analytics.nghiemchihuy.workers.dev',
+      issuedBy: 'owner_provision_secret',
+    });
+    const rawToken = extractSetupToken(issued.setupUrl);
+
+    // 2. Caller A wins the race and commits password
+    const winnerRes = await completeOwnerPasswordSetup(env.DB, {
+      rawToken,
+      newPassword: 'WinnerGenuinePassword#2026!',
+      confirmPassword: 'WinnerGenuinePassword#2026!',
+      clientKey: 'caller-winner',
+      staffAuth,
+    });
+    assert.equal(winnerRes.ownerEnrolled, true);
+
+    const userAfterWinner = sqlite.prepare('SELECT password_hash, updated_at FROM users WHERE email = ?').get('owner@shophuyvan.vn') as any;
+    assert.ok(userAfterWinner);
+    assert.equal(await staffAuth.verifyPassword('WinnerGenuinePassword#2026!', userAfterWinner.password_hash), true);
+    const winnerUpdatedAt = userAfterWinner.updated_at;
+
+    const auditCountAfterWinner = (sqlite.prepare("SELECT COUNT(*) as cnt FROM audit_logs WHERE action = 'OWNER_PASSWORD_SETUP'").get() as any).cnt;
+    assert.equal(auditCountAfterWinner, 1);
+
+    // 3. Caller B (concurrent loser with stale pre-CAS token read) attempts completion with different password
+    await assert.rejects(
+      () =>
+        completeOwnerPasswordSetup(env.DB, {
+          rawToken,
+          newPassword: 'LoserAttackerPassword#2026!',
+          confirmPassword: 'LoserAttackerPassword#2026!',
+          clientKey: 'caller-loser',
+          staffAuth,
+        }),
+      (err: any) => {
+        assert.ok(
+          err.code === 'TOKEN_ALREADY_USED_OR_EXPIRED' || err.code === 'TOKEN_ALREADY_CONSUMED',
+          `Unexpected error code: ${err.code}`
+        );
+        assert.ok(err.httpStatus === 409 || err.httpStatus === 410);
+        return true;
+      }
+    );
+
+    // 4. CRITICAL VERIFICATION: Database state must be 100% UNTOUCHED by Caller B
+    const userAfterLoser = sqlite.prepare('SELECT password_hash, updated_at FROM users WHERE email = ?').get('owner@shophuyvan.vn') as any;
+    // Password MUST still match Winner, and must NOT match Loser
+    assert.equal(
+      await staffAuth.verifyPassword('WinnerGenuinePassword#2026!', userAfterLoser.password_hash),
+      true,
+      'Winner password must remain intact'
+    );
+    assert.equal(
+      await staffAuth.verifyPassword('LoserAttackerPassword#2026!', userAfterLoser.password_hash),
+      false,
+      'Loser password must NEVER overwrite winner'
+    );
+    assert.equal(userAfterLoser.updated_at, winnerUpdatedAt, 'User updated_at must NOT be bumped by losing request');
+
+    // Audit logs must NOT have an entry from the losing caller
+    const auditCountAfterLoser = (sqlite.prepare("SELECT COUNT(*) as cnt FROM audit_logs WHERE action = 'OWNER_PASSWORD_SETUP'").get() as any).cnt;
+    assert.equal(auditCountAfterLoser, 1, 'Losing request must NOT insert audit logs');
   });
 });

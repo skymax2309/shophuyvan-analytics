@@ -191,7 +191,9 @@ export function registerOwnerAccessRoutes<
     try {
       const env = validateCloudflareEnv(ctx.env);
       const configuredOwnerEmail = (env.OMIHUB_OWNER_EMAIL || '').trim().toLowerCase();
-      const allowedOwnerEmails = new Set(
+      // When OMIHUB_OWNER_EMAIL is configured (e.g. in production wrangler.toml), strictly pin to that single email.
+      // In unconfigured/test environments, admit canonical owner addresses.
+      const allowedOwnerEmails = new Set<string>(
         configuredOwnerEmail
           ? [configuredOwnerEmail]
           : ['owner@shophuyvan.vn', 'nghiemchihuy@gmail.com']
@@ -213,6 +215,20 @@ export function registerOwnerAccessRoutes<
             403
           );
         }
+
+        // Verify that the active session is already a certified enrolled Owner in staff_session_controls
+        const sessionControl = await env.DB
+          .prepare('SELECT is_owner FROM staff_session_controls WHERE user_id = ? LIMIT 1;')
+          .bind(claims.sub)
+          .first<{ is_owner: number }>();
+        if (!sessionControl || sessionControl.is_owner !== 1) {
+          throw new OwnerAccessError(
+            'LEGACY_ADMIN_CANNOT_ISSUE_OWNER_SETUP',
+            'Unenrolled legacy staff accounts cannot issue Owner setup credentials.',
+            403
+          );
+        }
+
         issuedBy = claims.sub;
         verificationChannel = 'VERIFIED_OWNER_LOCAL_SESSION';
       } else {
