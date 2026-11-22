@@ -15,7 +15,7 @@ import { readFileSync } from 'node:fs';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { Hono } from 'hono';
-import { app as canonicalWorkerApp } from '../../services/app/src/index.ts';
+import canonicalWorker, { app as canonicalWorkerApp } from '../../services/app/src/index.ts';
 import {
   resolveDefaultOrdersScope,
   resolveWorkerConfig,
@@ -60,6 +60,12 @@ const ALL_MIGRATIONS = [
 const JWT_SECRET = 'r39-p0-test-jwt-secret-min-32-chars-long!';
 const MASTER_KEY = 'r39-p0-test-master-key-min-32-chars-long!';
 const PROVISION_SECRET = 'r39-p0-provision-secret-min-32-chars-long!';
+
+function extractSetupToken(urlStr: string): string {
+  const u = new URL(urlStr);
+  const hashMatch = u.hash.match(/owner_setup_token=([^&]+)/);
+  return (u.searchParams.get('owner_setup_token') || (hashMatch ? hashMatch[1] : '')) ?? '';
+}
 
 function buildTestDb(migrations: ReadonlyArray<string> = ALL_MIGRATIONS): DatabaseSync {
   const sqlite = new DatabaseSync(':memory:');
@@ -341,8 +347,29 @@ describe('R39 P0: Owner Initial Access, Session Revocation & Legacy Staff Purge'
     );
     assert.equal(res403Packer.status, 403);
 
-    // 5. Valid provision key but ownerEmailVerified !== true -> fail closed 403 OWNER_EMAIL_UNVERIFIED (0 DB rows)
-    const resUnverified = await testApp.fetch(
+    // 5. Anti-takeover: caller supplying foreign email -> 403 OWNER_EMAIL_MISMATCH (0 DB rows)
+    const resMismatchedEmail = await testApp.fetch(
+      new Request('https://omihub.api/api/v1/auth/owner-setup/issue', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'X-Owner-Setup-Provision-Key': PROVISION_SECRET,
+        },
+        body: JSON.stringify({
+          targetEmail: 'attacker@evil.invalid',
+          targetFullName: 'Attacker Malicious',
+          verificationChannel: 'VERIFIED_OWNER_EMAIL',
+        }),
+      }),
+      configuredEnv as any
+    );
+    assert.equal(resMismatchedEmail.status, 403);
+    const bodyMismatched = (await resMismatchedEmail.json()) as any;
+    assert.equal(bodyMismatched.error.details.ownerAccessCode, 'OWNER_EMAIL_MISMATCH');
+    assert.equal((sqlite.prepare('SELECT COUNT(*) as c FROM owner_password_setup_tokens').get() as any).c, 0);
+
+    // 5B. Untrusted / HTTP origin in production -> 400 UNTRUSTED_WEB_BASE_URL (0 DB rows)
+    const resUntrustedUrl = await testApp.fetch(
       new Request('https://omihub.api/api/v1/auth/owner-setup/issue', {
         method: 'POST',
         headers: {
@@ -352,18 +379,46 @@ describe('R39 P0: Owner Initial Access, Session Revocation & Legacy Staff Purge'
         body: JSON.stringify({
           targetEmail: 'owner@shophuyvan.vn',
           targetFullName: 'Nghiem Chi Huy',
-          ownerEmailVerified: false,
+          webBaseUrl: 'http://untrusted.example.invalid',
           verificationChannel: 'VERIFIED_OWNER_EMAIL',
         }),
       }),
       configuredEnv as any
     );
-    assert.equal(resUnverified.status, 403);
-    const bodyUnverified = (await resUnverified.json()) as any;
-    assert.equal(bodyUnverified.error.details.ownerAccessCode, 'OWNER_EMAIL_UNVERIFIED');
+    assert.equal(resUntrustedUrl.status, 400);
+    const bodyUntrusted = (await resUntrustedUrl.json()) as any;
+    assert.equal(bodyUntrusted.error.details.ownerAccessCode, 'UNTRUSTED_WEB_BASE_URL');
     assert.equal((sqlite.prepare('SELECT COUNT(*) as c FROM owner_password_setup_tokens').get() as any).c, 0);
 
-    // 6. Valid provision key + ownerEmailVerified=true -> 200, TTL capped at 30m, only SHA-256 stored
+    // 5C. Legacy untrusted ADMIN session trying to issue owner setup link -> 403 LEGACY_ADMIN_CANNOT_ISSUE_OWNER_SETUP
+    const legacyAdminToken = await staffAuth.issueJwt({
+      id: 'usr_legacy_admin',
+      email: 'legacy_staff@omihub.vn',
+      fullName: 'Legacy Staff',
+      role: 'ADMIN',
+      allowedShopIds: ['*'],
+      status: 'ACTIVE',
+      createdAt: Date.now(),
+    });
+    const resLegacyAdmin = await testApp.fetch(
+      new Request('https://omihub.api/api/v1/auth/owner-setup/issue', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${legacyAdminToken}`,
+        },
+        body: JSON.stringify({
+          targetEmail: 'owner@shophuyvan.vn',
+          targetFullName: 'Nghiem Chi Huy',
+        }),
+      }),
+      configuredEnv as any
+    );
+    assert.equal(resLegacyAdmin.status, 403);
+    const bodyLegacy = (await resLegacyAdmin.json()) as any;
+    assert.equal(bodyLegacy.error.details.ownerAccessCode, 'LEGACY_ADMIN_CANNOT_ISSUE_OWNER_SETUP');
+
+    // 6. Valid provision key + server-verified owner email -> 200, TTL capped at 30m, only SHA-256 stored
     const issue1Res = await testApp.fetch(
       new Request('https://omihub.api/api/v1/auth/owner-setup/issue', {
         method: 'POST',
@@ -374,7 +429,6 @@ describe('R39 P0: Owner Initial Access, Session Revocation & Legacy Staff Purge'
         body: JSON.stringify({
           targetEmail: 'Owner@ShopHuyVan.vn',
           targetFullName: 'Nghiem Chi Huy',
-          ownerEmailVerified: true,
           verificationChannel: 'VERIFIED_OWNER_EMAIL',
           ttlMinutes: 120,
         }),
@@ -388,8 +442,7 @@ describe('R39 P0: Owner Initial Access, Session Revocation & Legacy Staff Purge'
     assert.equal(issue1Json.data.verificationChannel, 'VERIFIED_OWNER_EMAIL');
     assert.match(issue1Json.data.maskedEmail, /\*\*\*.*@shophuyvan\.vn$/);
 
-    const parsedUrl1 = new URL(issue1Json.data.setupUrl);
-    const rawToken1 = parsedUrl1.searchParams.get('owner_setup_token') ?? '';
+    const rawToken1 = extractSetupToken(issue1Json.data.setupUrl);
     assert.ok(rawToken1.length >= 40);
     const ttlRemainingMs = issue1Json.data.expiresAt - Date.now();
     assert.ok(ttlRemainingMs > 25 * 60_000 && ttlRemainingMs <= 30 * 60_000 + 2000);
@@ -405,11 +458,11 @@ describe('R39 P0: Owner Initial Access, Session Revocation & Legacy Staff Purge'
     const auditRows = sqlite.prepare('SELECT * FROM audit_logs').all();
     assert.equal(JSON.stringify(auditRows).includes(rawToken1), false);
 
-    // 7. Re-issuing revokes previous unconsumed token
-    const adminToken = await staffAuth.issueJwt({
-      id: 'usr_existing_admin',
-      email: 'admin@shophuyvan.vn',
-      fullName: 'Existing Admin',
+    // 7. Re-issuing by verified Owner session revokes previous unconsumed token
+    const ownerAdminToken = await staffAuth.issueJwt({
+      id: 'usr_verified_owner',
+      email: 'owner@shophuyvan.vn',
+      fullName: 'Nghiem Chi Huy',
       role: 'ADMIN',
       allowedShopIds: ['*'],
       status: 'ACTIVE',
@@ -420,13 +473,11 @@ describe('R39 P0: Owner Initial Access, Session Revocation & Legacy Staff Purge'
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
-          Authorization: `Bearer ${adminToken}`,
+          Authorization: `Bearer ${ownerAdminToken}`,
         },
         body: JSON.stringify({
           targetEmail: 'owner@shophuyvan.vn',
           targetFullName: 'Nghiem Chi Huy',
-          ownerEmailVerified: true,
-          verificationChannel: 'VERIFIED_OWNER_LOCAL_SESSION',
           ttlMinutes: 1,
         }),
       }),
@@ -462,7 +513,7 @@ describe('R39 P0: Owner Initial Access, Session Revocation & Legacy Staff Purge'
       webBaseUrl: 'https://shophuyvan-analytics.nghiemchihuy.workers.dev',
       issuedBy: 'owner_provision_secret',
     });
-    const rawToken = new URL(issued.setupUrl).searchParams.get('owner_setup_token')!;
+    const rawToken = extractSetupToken(issued.setupUrl);
 
     // 1. Sliding-window rate limit: 5 forged probes from same IP -> 6th blocked with 429 even with valid token
     for (let i = 0; i < 5; i++) {
@@ -529,7 +580,7 @@ describe('R39 P0: Owner Initial Access, Session Revocation & Legacy Staff Purge'
       webBaseUrl: 'https://shophuyvan-analytics.nghiemchihuy.workers.dev',
       issuedBy: 'owner_provision_secret',
     });
-    const rawExpired = new URL(issuedExpired.setupUrl).searchParams.get('owner_setup_token')!;
+    const rawExpired = extractSetupToken(issuedExpired.setupUrl);
     sqlite
       .prepare('UPDATE owner_password_setup_tokens SET expires_at = ? WHERE id = ?')
       .run(Date.now() - 1000, issuedExpired.tokenId);
@@ -551,7 +602,7 @@ describe('R39 P0: Owner Initial Access, Session Revocation & Legacy Staff Purge'
       webBaseUrl: 'https://shophuyvan-analytics.nghiemchihuy.workers.dev',
       issuedBy: 'owner_provision_secret',
     });
-    const rawRace = new URL(issuedRace.setupUrl).searchParams.get('owner_setup_token')!;
+    const rawRace = extractSetupToken(issuedRace.setupUrl);
     const staffAuth = new StaffAuthService(JWT_SECRET);
 
     const raceOutcomes = await Promise.allSettled([
@@ -666,7 +717,7 @@ describe('R39 P0: Owner Initial Access, Session Revocation & Legacy Staff Purge'
       env as any
     );
     assert.equal(issueRes.status, 200);
-    const rawToken = new URL(((await issueRes.json()) as any).data.setupUrl).searchParams.get('owner_setup_token')!;
+    const rawToken = extractSetupToken(((await issueRes.json()) as any).data.setupUrl);
 
     const verifyRes = await testApp.fetch(
       new Request(`https://omihub.api/api/v1/auth/owner-setup/verify?token=${rawToken}`, {
@@ -996,5 +1047,88 @@ describe('R39 P0: Owner Initial Access, Session Revocation & Legacy Staff Purge'
         err.httpStatus === 403
     );
     assert.equal((sqliteFull.prepare('SELECT COUNT(*) as c FROM users').get() as any).c, 1);
+  });
+
+  it('P0-06: Atomic CAS batch transaction rolls back all mutations on injected DB error, leaving token un-consumed', async () => {
+    const sqlite = buildTestDb();
+    const env = createEnv(sqlite);
+
+    const issued = await issueOwnerSetupLink(env.DB, {
+      targetEmail: 'owner@shophuyvan.vn',
+      targetFullName: 'Nghiem Chi Huy',
+      verificationChannel: 'VERIFIED_OWNER_EMAIL',
+      webBaseUrl: 'https://shophuyvan-analytics.nghiemchihuy.workers.dev',
+      issuedBy: 'owner_provision_secret',
+    });
+    const rawToken = extractSetupToken(issued.setupUrl);
+
+    // Create a proxy D1 where db.batch fails
+    let batchAttempted = false;
+    const failingDb = {
+      ...env.DB,
+      batch: async (_stmts: any[]) => {
+        batchAttempted = true;
+        throw new Error('SIMULATED_D1_DISK_FULL_DURING_USER_UPSERT');
+      },
+      prepare: env.DB.prepare.bind(env.DB),
+    };
+
+    const staffAuth = new StaffAuthService(JWT_SECRET);
+    await assert.rejects(
+      () =>
+        completeOwnerPasswordSetup(failingDb as any, {
+          rawToken,
+          newPassword: 'HuyVanOwner#2026Strong!',
+          confirmPassword: 'HuyVanOwner#2026Strong!',
+          staffAuth,
+        }),
+      /SIMULATED_D1_DISK_FULL_DURING_USER_UPSERT/
+    );
+    assert.equal(batchAttempted, true);
+
+    // Crucial security invariant: token must NOT be consumed or burned
+    const tokenRow = sqlite
+      .prepare('SELECT consumed_at FROM owner_password_setup_tokens WHERE id = ?')
+      .get(issued.tokenId) as any;
+    assert.equal(tokenRow.consumed_at, null, 'Setup token must remain un-consumed after partial failure');
+
+    // And after DB recovers, completion succeeds normally
+    const completeSuccess = await completeOwnerPasswordSetup(env.DB, {
+      rawToken,
+      newPassword: 'HuyVanOwner#2026Strong!',
+      confirmPassword: 'HuyVanOwner#2026Strong!',
+      staffAuth,
+    });
+    assert.equal(completeSuccess.ownerEnrolled, true);
+    assert.equal(completeSuccess.user.email, 'owner@shophuyvan.vn');
+  });
+
+  it('P0-07: Scheduled cron trigger 0 3 1 * * executes monthly archive and preserves 10-minute reconciler isolation', async () => {
+    const sqlite = buildTestDb();
+    const env = createEnv(sqlite, {
+      OMIHUB_MASTER_ENCRYPTION_KEY: MASTER_KEY,
+    });
+
+    let scheduledTasks: Promise<unknown>[] = [];
+    const ctx = {
+      waitUntil: (p: Promise<unknown>) => {
+        scheduledTasks.push(p);
+      },
+    };
+
+    // 1. Regular 10-min cron reconciler
+    await canonicalWorker.scheduled({ cron: '*/10 * * * *' }, env as any, ctx);
+    assert.equal(scheduledTasks.length, 1);
+    await Promise.all(scheduledTasks);
+
+    // 2. Monthly archive cron `0 3 1 * *`
+    scheduledTasks = [];
+    await canonicalWorker.scheduled({ cron: '0 3 1 * *' }, env as any, ctx);
+    assert.equal(scheduledTasks.length, 1);
+    await Promise.all(scheduledTasks);
+
+    // Batch record created in order_archive_batches
+    const batches = sqlite.prepare('SELECT * FROM order_archive_batches').all() as any[];
+    assert.ok(batches.length >= 1, 'Monthly archive batch must be created by scheduled cron');
   });
 });

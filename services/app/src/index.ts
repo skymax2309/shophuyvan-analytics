@@ -36,6 +36,8 @@ import {
 import { registerOwnerAccessRoutes } from './modules/auth/owner-access.routes.ts';
 import { CronReconcilerService } from './modules/ops/cron-reconciler.service.ts';
 import { registerMonthlyArchiveRoutes } from './modules/ops/monthly-archive.routes.ts';
+import { runMonthlyClosedOrderArchive } from './modules/ops/monthly-archive.service.ts';
+import { resolveGoogleDriveArchiveConfig } from './modules/ops/google-drive-archive.adapter.ts';
 import {
   isValidOrderPeriodScope,
   type OrderPeriodScope,
@@ -185,7 +187,7 @@ app.use('/api/v1/*', async (c, next) => {
     (c.req.method === 'GET' && path === '/api/v1/public/shop-preview') ||
     path === '/api/v1/auth/login' ||
     path === '/api/v1/auth/bootstrap-admin' ||
-    (c.req.method === 'GET' && path === '/api/v1/auth/owner-setup/verify') ||
+    path === '/api/v1/auth/owner-setup/verify' ||
     (c.req.method === 'POST' && path === '/api/v1/auth/owner-setup/complete') ||
     path.startsWith('/api/v1/auth/callback/')
   ) {
@@ -2604,12 +2606,34 @@ export default {
     ctx: { waitUntil(promise: Promise<unknown>): void }
   ): Promise<void> {
     const validatedEnv = validateCloudflareEnv(env);
+    const cronExpr = controller.cron || '*/10 * * * *';
+
+    // 1. Monthly 60-day closed-orders archive schedule (`0 3 1 * *`)
+    if (cronExpr === '0 3 1 * *') {
+      let masterKey = '';
+      try {
+        masterKey = resolveMasterKey(validatedEnv);
+      } catch (_) {}
+
+      if (masterKey) {
+        const reportsBucket = validatedEnv.REPORTS_BUCKET || validatedEnv.BUCKET;
+        const driveConfig = resolveGoogleDriveArchiveConfig(validatedEnv);
+        const archiveTask = runMonthlyClosedOrderArchive(validatedEnv.DB, reportsBucket, {
+          passphrase: masterKey,
+          driveConfig,
+        });
+        ctx.waitUntil(archiveTask);
+        return;
+      }
+    }
+
+    // 2. Regular 10-minute order & channel reconciliation cycle
     const task = cronReconciler.runCycle({
       db: validatedEnv.DB,
       bucket: validatedEnv.BUCKET,
       registry,
       masterEncryptionKey: resolveMasterKey(validatedEnv),
-      cronExpression: controller.cron || '*/10 * * * *',
+      cronExpression: cronExpr,
     });
     ctx.waitUntil(task);
   },

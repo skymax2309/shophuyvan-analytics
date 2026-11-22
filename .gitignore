@@ -13,6 +13,7 @@ node_modules
 !apps/worker-api/migrations/logs-core/*.sql
 !apps/worker-api/migrations/reviews-core/*.sql
 !apps/chat-worker-api/migrations/*.sql
+!services/app/migrations/*.sql
 !docs/audits/*.sql
 !docs/migrations/*.sql
 cau_truc_thu_muc.txt

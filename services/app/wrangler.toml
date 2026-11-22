@@ -32,7 +32,7 @@ binding = "EVIDENCE_BUCKET"
 bucket_name = "huyvan-evidence"
 
 [triggers]
-crons = ["*/10 * * * *"]
+crons = ["*/10 * * * *", "0 3 1 * *"]
 
 [vars]
 ENVIRONMENT = "production"

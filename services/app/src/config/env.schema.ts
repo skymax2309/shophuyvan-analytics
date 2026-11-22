@@ -19,6 +19,7 @@ export interface CloudflareEnv {
   readonly OMIHUB_WEB_BASE_URL?: string;
   readonly OMIHUB_REQUEST_TIMEOUT_MS?: string;
   readonly OMIHUB_DEFAULT_ORDERS_SCOPE?: string;
+  readonly OMIHUB_OWNER_EMAIL?: string;
   readonly OMIHUB_OWNER_PROVISION_SECRET?: string;
   readonly OMIHUB_DRIVE_OAUTH_CLIENT_ID?: string;
   readonly OMIHUB_DRIVE_OAUTH_CLIENT_SECRET?: string;

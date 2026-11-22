@@ -11,7 +11,7 @@
   'use strict';
 
   var pendingSetupToken = null;
-  var setupCheckTriggered = false;
+  var isProcessingSetupToken = false;
   var currentProfile = null;
   var currentOwnerStatus = null;
 
@@ -121,18 +121,23 @@
   }
 
   async function processInitialSetupTokenInUrl() {
-    if (setupCheckTriggered) return false;
-    setupCheckTriggered = true;
+    if (isProcessingSetupToken) return false;
 
     try {
       var url = new URL(window.location.href);
-      var rawToken = (url.searchParams.get('owner_setup_token') || '').trim();
+      var queryToken = (url.searchParams.get('owner_setup_token') || '').trim();
+      var hashMatch = (window.location.hash || '').match(/[#&]owner_setup_token=([^&]+)/);
+      var hashToken = hashMatch && hashMatch[1] ? decodeURIComponent(hashMatch[1]).trim() : '';
+      var rawToken = queryToken || hashToken;
       if (!rawToken) return false;
 
+      isProcessingSetupToken = true;
       pendingSetupToken = rawToken;
       url.searchParams.delete('owner_setup_token');
+      var cleanHash = (window.location.hash || '').replace(/[#&]owner_setup_token=[^&]+/g, '').replace(/^&/, '#');
+      if (cleanHash === '#') cleanHash = '';
       var remainingQuery = url.searchParams.toString();
-      var scrubbedRelative = url.pathname + (remainingQuery ? '?' + remainingQuery : '') + url.hash;
+      var scrubbedRelative = url.pathname + (remainingQuery ? '?' + remainingQuery : '') + cleanHash;
       try {
         window.history.replaceState({}, document.title, scrubbedRelative);
       } catch (_) {}
@@ -145,11 +150,16 @@
       var reqFn = requester();
       if (!reqFn) {
         if (infoEl) infoEl.textContent = '❌ Bridge API chưa sẵn sàng để xác thực liên kết.';
+        isProcessingSetupToken = false;
         return true;
       }
 
-      var verifyRes = await reqFn('GET', '/api/v1/auth/owner-setup/verify', {
-        query: { token: pendingSetupToken },
+      var verifyRes = await reqFn('POST', '/api/v1/auth/owner-setup/verify', {
+        body: { token: pendingSetupToken },
+      }).catch(function () {
+        return reqFn('GET', '/api/v1/auth/owner-setup/verify', {
+          query: { token: pendingSetupToken },
+        });
       });
 
       if (!verifyRes.ok || !verifyRes.json || !verifyRes.json.data) {
@@ -161,6 +171,7 @@
           infoEl.style.color = '#991b1b';
           infoEl.textContent = '❌ Liên kết thiết lập không hợp lệ hoặc đã hết hạn: ' + errText;
         }
+        isProcessingSetupToken = false;
         return true;
       }
 
@@ -178,8 +189,10 @@
           '<div style="font-size:11px; margin-top:3px;">Hiệu lực đến: <strong>' + esc(formatEpochVn(info.expiresAt)) + '</strong> (chỉ dùng 1 lần)</div>';
       }
       setSetupInputsDisabled(false);
+      isProcessingSetupToken = false;
       return true;
     } catch (_) {
+      isProcessingSetupToken = false;
       return false;
     }
   }
@@ -561,6 +574,14 @@
     if (window.omihubLiveApi && typeof window.omihubLiveApi.hydrate === 'function') {
       await window.omihubLiveApi.hydrate();
     }
+  }
+
+  if (typeof window !== 'undefined') {
+    window.addEventListener('hashchange', function () {
+      if ((window.location.hash || '').includes('owner_setup_token=')) {
+        processInitialSetupTokenInUrl();
+      }
+    });
   }
 
   window.OmiHubOwnerAccess = {

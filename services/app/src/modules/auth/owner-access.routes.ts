@@ -185,18 +185,36 @@ function fail(c: OwnerAccessContext, deps: OwnerAccessRouteDeps, err: unknown): 
 export function registerOwnerAccessRoutes<
   TEnv extends { Bindings: CloudflareEnv; Variables: OwnerAccessRouteVariables },
 >(app: Hono<TEnv>, deps: OwnerAccessRouteDeps = {}): void {
-  // 1. Issue a one-time owner password setup link (ADMIN session OR constant-time provision secret)
+  // 1. Issue a one-time owner password setup link (verified Owner ADMIN session OR constant-time provision secret)
   app.post('/api/v1/auth/owner-setup/issue', async (c) => {
     const ctx = c as unknown as OwnerAccessContext;
     try {
       const env = validateCloudflareEnv(ctx.env);
+      const configuredOwnerEmail = (env.OMIHUB_OWNER_EMAIL || '').trim().toLowerCase();
+      const allowedOwnerEmails = new Set(
+        configuredOwnerEmail
+          ? [configuredOwnerEmail]
+          : ['owner@shophuyvan.vn', 'nghiemchihuy@gmail.com']
+      );
       const claims = ctx.get('staffClaims');
       let issuedBy = '';
+      let verificationChannel = 'VERIFIED_OWNER_EMAIL';
 
       if (claims) {
         await verifyActiveSession(env.DB, claims);
         defaultEnforceRbac(ctx, deps, { allowedRoles: ['ADMIN'] });
+
+        // Anti-takeover check: legacy or untrusted staff cannot issue or claim Owner credentials
+        const claimEmail = String(claims.email || '').trim().toLowerCase();
+        if (!allowedOwnerEmails.has(claimEmail)) {
+          throw new OwnerAccessError(
+            'LEGACY_ADMIN_CANNOT_ISSUE_OWNER_SETUP',
+            'Legacy or non-owner staff sessions cannot issue Owner setup credentials.',
+            403
+          );
+        }
         issuedBy = claims.sub;
+        verificationChannel = 'VERIFIED_OWNER_LOCAL_SESSION';
       } else {
         const provisionKey = (
           ctx.req.header('X-Owner-Setup-Provision-Key') ||
@@ -215,7 +233,7 @@ export function registerOwnerAccessRoutes<
         if (!provisionKey) {
           return unauthorized(
             ctx,
-            'Owner setup link issuance requires an authenticated ADMIN session or X-Owner-Setup-Provision-Key.'
+            'Owner setup link issuance requires an authenticated Owner session or X-Owner-Setup-Provision-Key.'
           );
         }
         if (!constantTimeEqual(provisionKey, configuredSecret)) {
@@ -226,38 +244,68 @@ export function registerOwnerAccessRoutes<
           );
         }
         issuedBy = 'owner_provision_secret';
+        verificationChannel = 'VERIFIED_OWNER_EMAIL';
       }
 
       const body = await parseJsonBody(ctx);
+      const defaultOwnerEmail = configuredOwnerEmail || 'owner@shophuyvan.vn';
+      const requestedEmail = String(body.targetEmail ?? body.email ?? defaultOwnerEmail).trim().toLowerCase();
+      if (!allowedOwnerEmails.has(requestedEmail)) {
+        throw new OwnerAccessError(
+          'OWNER_EMAIL_MISMATCH',
+          `Only authorized owner emails (${Array.from(allowedOwnerEmails).join(', ')}) can be enrolled.`,
+          403
+        );
+      }
+
       const defaultWebBaseUrl = resolveWorkerConfig(env).webBaseUrl;
+      const requestedUrl =
+        typeof body.webBaseUrl === 'string' && body.webBaseUrl.trim()
+          ? body.webBaseUrl.trim()
+          : defaultWebBaseUrl;
+
       const result = await issueOwnerSetupLink(env.DB, {
-        targetEmail: String(body.targetEmail ?? body.email ?? ''),
-        targetFullName: String(body.targetFullName ?? body.fullName ?? body.full_name ?? ''),
-        ownerEmailVerified: body.ownerEmailVerified === true,
-        verificationChannel: String(body.verificationChannel ?? ''),
-        webBaseUrl:
-          typeof body.webBaseUrl === 'string' && body.webBaseUrl.trim()
-            ? body.webBaseUrl.trim()
-            : defaultWebBaseUrl,
+        targetEmail: requestedEmail,
+        targetFullName: String(body.targetFullName ?? body.fullName ?? body.full_name ?? 'ShopHuyVan Owner'),
+        verificationChannel,
+        webBaseUrl: requestedUrl,
         issuedBy,
         ttlMinutes: body.ttlMinutes !== undefined ? Number(body.ttlMinutes) : undefined,
+        isProduction: env.ENVIRONMENT === 'production',
       });
 
-      ctx.header('Cache-Control', 'no-store');
+      ctx.header('Cache-Control', 'no-store, no-cache, must-revalidate, private');
+      ctx.header('Referrer-Policy', 'no-referrer');
       return ctx.json(createSuccessResponse(result));
     } catch (err) {
       return fail(ctx, deps, err);
     }
   });
 
-  // 2. Public verification of one-time owner setup link (?token=...)
+  // 2. Public verification of one-time owner setup link (GET ?token=... OR POST body { token })
   app.get('/api/v1/auth/owner-setup/verify', async (c) => {
     const ctx = c as unknown as OwnerAccessContext;
     try {
       const env = validateCloudflareEnv(ctx.env);
       const rawToken = ctx.req.query('token') ?? '';
       const result = await verifyOwnerSetupToken(env.DB, rawToken, resolveClientKey(ctx));
-      ctx.header('Cache-Control', 'no-store');
+      ctx.header('Cache-Control', 'no-store, no-cache, must-revalidate, private');
+      ctx.header('Referrer-Policy', 'no-referrer');
+      return ctx.json(createSuccessResponse(result));
+    } catch (err) {
+      return fail(ctx, deps, err);
+    }
+  });
+
+  app.post('/api/v1/auth/owner-setup/verify', async (c) => {
+    const ctx = c as unknown as OwnerAccessContext;
+    try {
+      const env = validateCloudflareEnv(ctx.env);
+      const body = await parseJsonBody(ctx);
+      const rawToken = String(body.token ?? '').trim();
+      const result = await verifyOwnerSetupToken(env.DB, rawToken, resolveClientKey(ctx));
+      ctx.header('Cache-Control', 'no-store, no-cache, must-revalidate, private');
+      ctx.header('Referrer-Policy', 'no-referrer');
       return ctx.json(createSuccessResponse(result));
     } catch (err) {
       return fail(ctx, deps, err);

@@ -53,11 +53,12 @@ export interface OwnerSetupTokenRecord {
 export interface IssueOwnerSetupLinkInput {
   readonly targetEmail: string;
   readonly targetFullName: string;
-  readonly ownerEmailVerified: boolean;
+  readonly ownerEmailVerified?: boolean;
   readonly verificationChannel: string;
   readonly webBaseUrl: string;
   readonly issuedBy: string;
   readonly ttlMinutes?: number;
+  readonly isProduction?: boolean;
 }
 
 export interface IssueOwnerSetupLinkResult {
@@ -208,7 +209,28 @@ function normalizeEmail(rawEmail: string): string {
   return normalized;
 }
 
-function normalizeWebBaseUrl(rawUrl: string): string {
+const TRUSTED_PRODUCTION_HOSTS: ReadonlyArray<string> = [
+  'shophuyvan-analytics.nghiemchihuy.workers.dev',
+  'huyvan-worker-api.nghiemchihuy.workers.dev',
+  'shophuyvan.vn',
+];
+
+export function isAuthorizedHost(hostname: string, isProduction = false): boolean {
+  const host = hostname.toLowerCase();
+  for (const trusted of TRUSTED_PRODUCTION_HOSTS) {
+    if (host === trusted || host.endsWith(`.${trusted}`)) {
+      return true;
+    }
+  }
+  if (!isProduction) {
+    if (host === 'localhost' || host === '127.0.0.1' || host.endsWith('.local')) {
+      return true;
+    }
+  }
+  return false;
+}
+
+export function normalizeWebBaseUrl(rawUrl: string, isProduction = false): string {
   const trimmed = String(rawUrl ?? '').trim();
   if (!trimmed) {
     throw new OwnerAccessError('INVALID_WEB_BASE_URL', 'webBaseUrl is required.', 400);
@@ -221,6 +243,20 @@ function normalizeWebBaseUrl(rawUrl: string): string {
   }
   if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') {
     throw new OwnerAccessError('INVALID_WEB_BASE_URL', 'webBaseUrl protocol must be http or https.', 400);
+  }
+  if (isProduction && parsed.protocol !== 'https:') {
+    throw new OwnerAccessError(
+      'UNTRUSTED_WEB_BASE_URL',
+      'webBaseUrl must use HTTPS in production environments.',
+      400
+    );
+  }
+  if (!isAuthorizedHost(parsed.hostname, isProduction)) {
+    throw new OwnerAccessError(
+      'UNTRUSTED_WEB_BASE_URL',
+      `webBaseUrl host "${parsed.hostname}" is not an authorized ShopHuyVan origin.`,
+      400
+    );
   }
   const cleanPath = parsed.pathname.replace(/\/+$/, '');
   return `${parsed.origin}${cleanPath}`;
@@ -373,14 +409,6 @@ export async function issueOwnerSetupLink(
   db: D1Database,
   params: IssueOwnerSetupLinkInput
 ): Promise<IssueOwnerSetupLinkResult> {
-  if (params.ownerEmailVerified !== true) {
-    throw new OwnerAccessError(
-      'OWNER_EMAIL_UNVERIFIED',
-      'Owner email verification or active local verified owner session is required before issuing a setup link.',
-      403
-    );
-  }
-
   const channel = String(params.verificationChannel ?? '').trim();
   if (!VALID_CHANNELS.has(channel)) {
     throw new OwnerAccessError(
@@ -391,7 +419,7 @@ export async function issueOwnerSetupLink(
   }
 
   const normalizedEmail = normalizeEmail(params.targetEmail);
-  const cleanFullName = String(params.targetFullName ?? '').trim();
+  const cleanFullName = String(params.targetFullName ?? '').trim() || 'ShopHuyVan Owner';
   if (cleanFullName.length < 2 || cleanFullName.length > 120) {
     throw new OwnerAccessError(
       'INVALID_FULL_NAME',
@@ -405,7 +433,7 @@ export async function issueOwnerSetupLink(
     throw new OwnerAccessError('INVALID_ISSUER', 'issuedBy is required.', 400);
   }
 
-  const baseUrl = normalizeWebBaseUrl(params.webBaseUrl);
+  const baseUrl = normalizeWebBaseUrl(params.webBaseUrl, params.isProduction);
 
   let effectiveTtlMinutes = 30;
   if (params.ttlMinutes !== undefined) {
@@ -470,7 +498,7 @@ export async function issueOwnerSetupLink(
 
   return {
     tokenId,
-    setupUrl: `${baseUrl}/dashboard.html?owner_setup_token=${rawToken}`,
+    setupUrl: `${baseUrl}/dashboard.html#owner_setup_token=${rawToken}`,
     expiresAt,
     verificationChannel: channel as OwnerVerificationChannel,
     maskedEmail: masked,
@@ -548,27 +576,6 @@ export async function completeOwnerPasswordSetup(
     throw new OwnerAccessError(passwordCheck.code, passwordCheck.message, 400);
   }
 
-  // Atomic CAS consumption: only one concurrent caller can win `changes === 1`.
-  const consumeRes = await db
-    .prepare(
-      `UPDATE owner_password_setup_tokens
-       SET consumed_at = ?
-       WHERE id = ?
-         AND consumed_at IS NULL
-         AND revoked_at IS NULL
-         AND expires_at > ?;`
-    )
-    .bind(nowMs, row.id, nowMs)
-    .run();
-
-  if (Number(consumeRes?.meta?.changes ?? 0) !== 1) {
-    throw new OwnerAccessError(
-      'TOKEN_ALREADY_USED_OR_EXPIRED',
-      'Owner setup link was already used, revoked, or expired.',
-      409
-    );
-  }
-
   await staffAuth.ensureInhouseWorkspace(db);
 
   const passwordHash = await staffAuth.hashPassword(params.newPassword);
@@ -578,41 +585,44 @@ export async function completeOwnerPasswordSetup(
     .bind(row.target_email)
     .first<StaffUserRecord>();
 
-  let ownerId: string;
-  let createdAtMs: number;
-
-  if (existingUser) {
-    ownerId = existingUser.id;
-    createdAtMs = Number(existingUser.created_at) || nowMs;
-    await db
-      .prepare(
-        `UPDATE users
-         SET password_hash = ?, full_name = ?, role = 'ADMIN', allowed_shop_ids_json = '["*"]', status = 'ACTIVE', updated_at = ?
-         WHERE id = ?;`
-      )
-      .bind(passwordHash, effectiveFullName, nowMs, ownerId)
-      .run();
-  } else {
-    ownerId = `usr_owner_${crypto.randomUUID().replace(/-/g, '').slice(0, 16)}`;
-    createdAtMs = nowMs;
-    await db
-      .prepare(
-        `INSERT INTO users (
-          id, tenant_id, email, password_hash, full_name, role, allowed_shop_ids_json, status, created_at, updated_at
-        ) VALUES (?, 'inhouse_default', ?, ?, ?, 'ADMIN', '["*"]', 'ACTIVE', ?, ?);`
-      )
-      .bind(ownerId, row.target_email, passwordHash, effectiveFullName, createdAtMs, nowMs)
-      .run();
-  }
-
-  // Ensure strictly a single owner flag across staff_session_controls.
-  await db
-    .prepare('UPDATE staff_session_controls SET is_owner = 0 WHERE user_id != ? AND is_owner = 1;')
-    .bind(ownerId)
-    .run();
-
+  const ownerId = existingUser ? existingUser.id : `usr_owner_${crypto.randomUUID().replace(/-/g, '').slice(0, 16)}`;
+  const createdAtMs = existingUser ? (Number(existingUser.created_at) || nowMs) : nowMs;
   const minIatSec = Math.floor(nowMs / 1000) + 1;
-  await db
+  const auditId = `aud_owner_setup_${ownerId}_${nowMs}_${crypto.randomUUID().replace(/-/g, '').slice(0, 8)}`;
+
+  // Atomic CAS consume statement: only one concurrent caller can win `changes === 1`.
+  const consumeStmt = db
+    .prepare(
+      `UPDATE owner_password_setup_tokens
+       SET consumed_at = ?
+       WHERE id = ?
+         AND consumed_at IS NULL
+         AND revoked_at IS NULL
+         AND expires_at > ?;`
+    )
+    .bind(nowMs, row.id, nowMs);
+
+  const userStmt = existingUser
+    ? db
+        .prepare(
+          `UPDATE users
+           SET password_hash = ?, full_name = ?, role = 'ADMIN', allowed_shop_ids_json = '["*"]', status = 'ACTIVE', updated_at = ?
+           WHERE id = ?;`
+        )
+        .bind(passwordHash, effectiveFullName, nowMs, ownerId)
+    : db
+        .prepare(
+          `INSERT INTO users (
+            id, tenant_id, email, password_hash, full_name, role, allowed_shop_ids_json, status, created_at, updated_at
+          ) VALUES (?, 'inhouse_default', ?, ?, ?, 'ADMIN', '["*"]', 'ACTIVE', ?, ?);`
+        )
+        .bind(ownerId, row.target_email, passwordHash, effectiveFullName, createdAtMs, nowMs);
+
+  const clearOtherOwnersStmt = db
+    .prepare('UPDATE staff_session_controls SET is_owner = 0 WHERE user_id != ? AND is_owner = 1;')
+    .bind(ownerId);
+
+  const sessionCtrlStmt = db
     .prepare(
       `INSERT INTO staff_session_controls (user_id, token_version, min_iat_sec, is_owner, revoked_permanently, updated_at)
        VALUES (?, 2, ?, 1, 0, ?)
@@ -623,21 +633,33 @@ export async function completeOwnerPasswordSetup(
          revoked_permanently = 0,
          updated_at = excluded.updated_at;`
     )
-    .bind(ownerId, minIatSec, nowMs)
-    .run();
+    .bind(ownerId, minIatSec, nowMs);
 
-  const ctrlRow = await db
-    .prepare('SELECT token_version FROM staff_session_controls WHERE user_id = ? LIMIT 1;')
-    .bind(ownerId)
-    .first<{ token_version: number }>();
-  const tokenVersion = Number(ctrlRow?.token_version) || 2;
+  const settingBootstrapStmt = db
+    .prepare(
+      `INSERT INTO system_auth_settings (key, value, updated_at)
+       VALUES ('public_bootstrap_disabled', 'true', ?)
+       ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at;`
+    )
+    .bind(nowMs);
 
-  await upsertSystemSetting(db, 'public_bootstrap_disabled', 'true', nowMs);
-  await upsertSystemSetting(db, 'strict_user_existence', 'true', nowMs);
-  await upsertSystemSetting(db, 'owner_user_id', ownerId, nowMs);
+  const settingStrictStmt = db
+    .prepare(
+      `INSERT INTO system_auth_settings (key, value, updated_at)
+       VALUES ('strict_user_existence', 'true', ?)
+       ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at;`
+    )
+    .bind(nowMs);
 
-  const auditId = `aud_owner_setup_${ownerId}_${nowMs}`;
-  await db
+  const settingOwnerIdStmt = db
+    .prepare(
+      `INSERT INTO system_auth_settings (key, value, updated_at)
+       VALUES ('owner_user_id', ?, ?)
+       ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at;`
+    )
+    .bind(ownerId, nowMs);
+
+  const auditStmt = db
     .prepare(
       `INSERT INTO audit_logs (id, operator_id, action, target_type, target_id, description, created_at)
        VALUES (?, ?, 'OWNER_PASSWORD_SETUP', 'USER', ?, ?, ?);`
@@ -648,8 +670,61 @@ export async function completeOwnerPasswordSetup(
       ownerId,
       `Completed owner password setup for ${maskEmail(row.target_email)} via ${row.verification_channel}`,
       nowMs
-    )
-    .run();
+    );
+
+  if (typeof db.batch === 'function') {
+    const batchRes = await db.batch([
+      consumeStmt,
+      userStmt,
+      clearOtherOwnersStmt,
+      sessionCtrlStmt,
+      settingBootstrapStmt,
+      settingStrictStmt,
+      settingOwnerIdStmt,
+      auditStmt,
+    ]);
+    const consumeChanges = Number(batchRes?.[0]?.meta?.changes ?? 0);
+    if (consumeChanges !== 1) {
+      throw new OwnerAccessError(
+        'TOKEN_ALREADY_USED_OR_EXPIRED',
+        'Owner setup link was already used, revoked, or expired.',
+        409
+      );
+    }
+  } else {
+    // Sequential fallback with fail-safe rollback recovery to prevent orphaned consumed tokens
+    const consumeRes = await consumeStmt.run();
+    if (Number(consumeRes?.meta?.changes ?? 0) !== 1) {
+      throw new OwnerAccessError(
+        'TOKEN_ALREADY_USED_OR_EXPIRED',
+        'Owner setup link was already used, revoked, or expired.',
+        409
+      );
+    }
+    try {
+      await userStmt.run();
+      await clearOtherOwnersStmt.run();
+      await sessionCtrlStmt.run();
+      await settingBootstrapStmt.run();
+      await settingStrictStmt.run();
+      await settingOwnerIdStmt.run();
+      await auditStmt.run();
+    } catch (err) {
+      try {
+        await db
+          .prepare('UPDATE owner_password_setup_tokens SET consumed_at = NULL WHERE id = ?;')
+          .bind(row.id)
+          .run();
+      } catch (_) {}
+      throw err;
+    }
+  }
+
+  const ctrlRow = await db
+    .prepare('SELECT token_version FROM staff_session_controls WHERE user_id = ? LIMIT 1;')
+    .bind(ownerId)
+    .first<{ token_version: number }>();
+  const tokenVersion = Number(ctrlRow?.token_version) || 2;
 
   const profile: SafeStaffProfile = {
     id: ownerId,

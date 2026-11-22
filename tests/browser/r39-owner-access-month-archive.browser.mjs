@@ -303,12 +303,13 @@ async function run() {
   const seeded = await seedTestDatabase();
 
   const env = {
-    ENVIRONMENT: 'production',
+    ENVIRONMENT: 'test',
     OMIHUB_ENFORCE_AUTH: 'true',
     OMIHUB_DEFAULT_ORDERS_SCOPE: 'current_month',
     OMIHUB_JWT_SECRET: JWT_SECRET,
     OMIHUB_MASTER_ENCRYPTION_KEY: MASTER_KEY,
     OMIHUB_OWNER_PROVISION_SECRET: PROVISION_SECRET,
+    OMIHUB_OWNER_EMAIL: OWNER_EMAIL,
     DB: seeded.db,
     BUCKET: seeded.bucket,
     REPORTS_BUCKET: seeded.reportsBucket,
@@ -406,7 +407,11 @@ async function run() {
     const setupUrl = issueJson.data.setupUrl;
     assert.ok(setupUrl.includes('owner_setup_token='), 'Issued URL must contain setup token');
 
-    await page.goto(`${setupUrl}&api_base=${encodeURIComponent(origin)}`, {
+    const [basePart, hashPart] = setupUrl.split('#');
+    const separator = basePart.includes('?') ? '&' : '?';
+    const targetUrl = `${basePart}${separator}api_base=${encodeURIComponent(origin)}${hashPart ? '#' + hashPart : ''}`;
+
+    await page.goto(targetUrl, {
       waitUntil: 'domcontentloaded',
     });
 
