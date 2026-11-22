@@ -439,7 +439,7 @@ describe('R39 P0: Owner Initial Access, Session Revocation & Legacy Staff Purge'
     const issue1Json = (await issue1Res.json()) as any;
     assert.equal(issue1Json.success, true);
     assert.equal(issue1Json.data.emailDeliveryConfigured, false);
-    assert.equal(issue1Json.data.verificationChannel, 'VERIFIED_OWNER_EMAIL');
+    assert.equal(issue1Json.data.verificationChannel, 'OWNER_DIRECT_SECURE_HANDOFF');
     assert.match(issue1Json.data.maskedEmail, /\*\*\*.*@shophuyvan\.vn$/);
 
     const rawToken1 = extractSetupToken(issue1Json.data.setupUrl);
@@ -1256,6 +1256,63 @@ describe('R39 P0: Owner Initial Access, Session Revocation & Legacy Staff Purge'
     assert.ok(
       String(batch.last_error).includes('ARCHIVE_PASSPHRASE_MISSING'),
       `Expected ARCHIVE_PASSPHRASE_MISSING error, got: ${batch.last_error}`
+    );
+  });
+
+  it('P0-10: Verifies confirmEmail possession check and audit log original_issued_by preservation', async () => {
+    const sqlite = buildTestDb();
+    const env = createEnv(sqlite);
+    const db = env.DB;
+    const staffAuth = new StaffAuthService(JWT_SECRET);
+
+    const issueRes = await issueOwnerSetupLink(db, {
+      targetEmail: 'nghiemchihuy@gmail.com',
+      targetFullName: 'Nghiem Chi Huy',
+      verificationChannel: 'OWNER_DIRECT_SECURE_HANDOFF',
+      webBaseUrl: 'https://shophuyvan.vn',
+      issuedBy: 'prov_initial_admin',
+    });
+    const rawToken = extractSetupToken(issueRes.setupUrl);
+
+    // Wrong confirmEmail throws 403 OWNER_EMAIL_MISMATCH
+    try {
+      await completeOwnerPasswordSetup(db, {
+        rawToken,
+        newPassword: 'HuyVanOwner#2026Strong!',
+        confirmPassword: 'HuyVanOwner#2026Strong!',
+        confirmEmail: 'attacker@evil.com',
+        staffAuth,
+      });
+      assert.fail('Should have thrown OWNER_EMAIL_MISMATCH');
+    } catch (err: any) {
+      assert.ok(err instanceof OwnerAccessError, `Expected OwnerAccessError, got: ${err}`);
+      assert.equal(err.code, 'OWNER_EMAIL_MISMATCH');
+      assert.equal(err.httpStatus, 403);
+    }
+
+    // Matching confirmEmail succeeds
+    const completed = await completeOwnerPasswordSetup(db, {
+      rawToken,
+      newPassword: 'HuyVanOwner#2026Strong!',
+      confirmPassword: 'HuyVanOwner#2026Strong!',
+      confirmEmail: 'nghiemchihuy@gmail.com',
+      staffAuth,
+    });
+    assert.equal(completed.ownerEnrolled, true);
+    assert.equal(completed.user.email, 'nghiemchihuy@gmail.com');
+
+    // Audit log must preserve original_issued_by
+    const auditRow = sqlite
+      .prepare("SELECT * FROM audit_logs WHERE action = 'OWNER_PASSWORD_SETUP' LIMIT 1")
+      .get() as any;
+    assert.ok(auditRow, 'Audit log row must exist');
+    assert.ok(
+      auditRow.description.includes('original_issued_by: prov_initial_admin'),
+      `Expected original_issued_by in audit description, got: ${auditRow.description}`
+    );
+    assert.ok(
+      auditRow.description.includes('winner_nonce: win_'),
+      `Expected winner_nonce in audit description, got: ${auditRow.description}`
     );
   });
 });

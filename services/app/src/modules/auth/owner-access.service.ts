@@ -21,7 +21,10 @@ import {
 
 export type OwnerAccessHttpStatus = 400 | 401 | 403 | 404 | 409 | 410 | 429 | 500 | 503;
 
-export type OwnerVerificationChannel = 'VERIFIED_OWNER_EMAIL' | 'VERIFIED_OWNER_LOCAL_SESSION';
+export type OwnerVerificationChannel =
+  | 'VERIFIED_OWNER_EMAIL'
+  | 'VERIFIED_OWNER_LOCAL_SESSION'
+  | 'OWNER_DIRECT_SECURE_HANDOFF';
 
 export class OwnerAccessError extends Error {
   readonly code: string;
@@ -85,6 +88,7 @@ export interface CompleteOwnerPasswordSetupInput {
   readonly rawToken: string;
   readonly newPassword: string;
   readonly confirmPassword: string;
+  readonly confirmEmail?: string;
   readonly fullName?: string;
   readonly clientKey?: string;
   readonly staffAuth?: StaffAuthService;
@@ -113,6 +117,7 @@ export interface OwnerAccessStatusResult {
 const VALID_CHANNELS: ReadonlySet<string> = new Set([
   'VERIFIED_OWNER_EMAIL',
   'VERIFIED_OWNER_LOCAL_SESSION',
+  'OWNER_DIRECT_SECURE_HANDOFF',
 ]);
 const EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 const BASE64URL_TOKEN_PATTERN = /^[A-Za-z0-9_-]{20,128}$/;
@@ -568,6 +573,23 @@ export async function completeOwnerPasswordSetup(
     incrementAttempt: false,
   });
 
+  if (params.confirmEmail) {
+    const normConfirm = params.confirmEmail.trim().toLowerCase();
+    const normTarget = row.target_email.trim().toLowerCase();
+    if (normConfirm !== normTarget) {
+      await db
+        .prepare('UPDATE owner_password_setup_tokens SET attempt_count = attempt_count + 1 WHERE id = ?;')
+        .bind(row.id)
+        .run();
+      recordClientFailure(normalizedKey, nowMs);
+      throw new OwnerAccessError(
+        'OWNER_EMAIL_MISMATCH',
+        'Confirmation email does not match the enrolled owner identity.',
+        403
+      );
+    }
+  }
+
   const passwordCheck = validateStrongOwnerPassword(
     params.newPassword,
     params.confirmPassword,
@@ -727,6 +749,7 @@ export async function completeOwnerPasswordSetup(
     .bind(ownerId, nowMs, row.id, casWinnerNonce, row.id, casWinnerNonce);
 
   // 6. Audit log: strictly conditional upon CAS winner
+  const auditDesc = `Completed owner password setup for ${maskEmail(row.target_email)} via ${row.verification_channel} (original_issued_by: ${row.issued_by}, winner_nonce: ${casWinnerNonce})`;
   const auditStmt = db
     .prepare(
       `INSERT INTO audit_logs (id, operator_id, action, target_type, target_id, description, created_at)
@@ -740,7 +763,7 @@ export async function completeOwnerPasswordSetup(
       auditId,
       ownerId,
       ownerId,
-      `Completed owner password setup for ${maskEmail(row.target_email)} via ${row.verification_channel}`,
+      auditDesc,
       nowMs,
       row.id,
       casWinnerNonce

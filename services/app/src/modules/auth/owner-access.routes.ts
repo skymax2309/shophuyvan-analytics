@@ -260,7 +260,7 @@ export function registerOwnerAccessRoutes<
           );
         }
         issuedBy = 'owner_provision_secret';
-        verificationChannel = 'VERIFIED_OWNER_EMAIL';
+        verificationChannel = 'OWNER_DIRECT_SECURE_HANDOFF';
       }
 
       const body = await parseJsonBody(ctx);
@@ -339,6 +339,12 @@ export function registerOwnerAccessRoutes<
         rawToken: String(body.token ?? body.rawToken ?? ''),
         newPassword: String(body.newPassword ?? ''),
         confirmPassword: String(body.confirmPassword ?? ''),
+        confirmEmail:
+          typeof body.confirmEmail === 'string'
+            ? body.confirmEmail
+            : typeof body.confirm_email === 'string'
+              ? body.confirm_email
+              : undefined,
         fullName:
           typeof body.fullName === 'string'
             ? body.fullName
