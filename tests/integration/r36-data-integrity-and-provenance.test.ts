@@ -514,11 +514,23 @@ describe('R36 Data Integrity, Fail-Closed Migrations & Provenance', () => {
     assert.equal(rCrossShop.status, 403);
 
     // 2D. Mid-batch multi-SKU failure -> ZERO partial writes (LOCAL_SKU stays 10, LOW_SKU stays 2)
+    sqlite.prepare("UPDATE inventory SET stock_quantity = 10 WHERE sku = 'LOW_SKU'").run();
+    const prevMidFail = await ledger.previewBulkAdjust(d1, {
+      items: [
+        { sku: 'LOCAL_SKU', deltaStock: 5 },
+        { sku: 'LOW_SKU', deltaStock: -10 },
+      ],
+    });
+    assert.equal(prevMidFail.valid, true);
+    assert.ok(prevMidFail.previewToken);
+    sqlite.prepare("UPDATE inventory SET stock_quantity = 2 WHERE sku = 'LOW_SKU'").run();
+
     await assert.rejects(
       async () => {
         await ledger.applyBulkAdjust(d1, {
           operatorId: 'admin',
           confirmed: true,
+          previewToken: prevMidFail.previewToken,
           batchId: 'partial_fail_batch',
           items: [
             { sku: 'LOCAL_SKU', deltaStock: 5 },
@@ -574,6 +586,291 @@ describe('R36 Data Integrity, Fail-Closed Migrations & Provenance', () => {
     });
     assert.equal(rbRes.status, 200);
     assert.equal((sqlite.prepare("SELECT stock_quantity FROM inventory WHERE sku = 'LOCAL_SKU'").get() as any).stock_quantity, 10);
+
+    sqlite.close();
+  });
+
+  it('R37-F01: direct-service applyBulkAdjust strictly requires live-preview-bound previewToken without opt-in bypass', async () => {
+    const sqlite = buildDbUpTo(8);
+    const now = Date.now();
+    sqlite
+      .prepare(
+        "INSERT INTO inventory (id,sku,product_name,stock_quantity,reserved_quantity,min_stock_alert,cost_price,selling_price,updated_at) VALUES ('inv_r37_1','TEST_ONLY_SKU','R37 Item 1',10,0,2,10000,25000,?), ('inv_r37_2','SKU_PRICE_37','R37 Price Item',20,0,2,15000,30000,?)"
+      )
+      .run(now, now);
+    const d1 = createD1(sqlite);
+    const mappingSvc = new SkuMappingService();
+    await mappingSvc.upsertMapping(d1, {
+      tenantId: 'default',
+      masterSku: 'TEST_ONLY_SKU',
+      shopId: 'shopA',
+      channel: 'shopee',
+      externalItemId: 'ext-r37-1',
+      externalSku: 'TEST_ONLY_SKU',
+      ratio: 1,
+    });
+    const ledger = new InventoryLedgerService(mappingSvc);
+
+    // 1. Exact GPT-6 R36 direct-service repro (no previewToken) MUST fail closed with 400 PREVIEW_TOKEN_REQUIRED & zero DB writes
+    await assert.rejects(
+      () =>
+        ledger.applyBulkAdjust(d1, {
+          confirmed: true,
+          items: [{ sku: 'TEST_ONLY_SKU', deltaStock: 1 }],
+          operatorId: 'TEST_ONLY',
+        }),
+      (err: any) => err instanceof InventoryLedgerError && err.code === 'PREVIEW_TOKEN_REQUIRED' && err.httpStatus === 400
+    );
+    assert.equal((sqlite.prepare("SELECT stock_quantity FROM inventory WHERE sku = 'TEST_ONLY_SKU'").get() as any).stock_quantity, 10);
+    assert.equal(sqlite.prepare('SELECT COUNT(*) as cnt FROM stock_movements_ledger').get().cnt, 0);
+
+    // 2. Opt-out requirePreviewToken:false, whitespace, and non-string tokens all fail with 400 PREVIEW_TOKEN_REQUIRED & zero DB writes
+    for (const payload of [
+      { confirmed: true, requirePreviewToken: false, items: [{ sku: 'TEST_ONLY_SKU', deltaStock: 1 }], operatorId: 'TEST_ONLY' },
+      { confirmed: true, requirePreviewToken: false, previewToken: '', items: [{ sku: 'TEST_ONLY_SKU', deltaStock: 1 }], operatorId: 'TEST_ONLY' },
+      { confirmed: true, previewToken: '   \t ', items: [{ sku: 'TEST_ONLY_SKU', deltaStock: 1 }], operatorId: 'TEST_ONLY' },
+      { confirmed: true, previewToken: null, items: [{ sku: 'TEST_ONLY_SKU', deltaStock: 1 }], operatorId: 'TEST_ONLY' },
+      { confirmed: true, previewToken: 12345, items: [{ sku: 'TEST_ONLY_SKU', deltaStock: 1 }], operatorId: 'TEST_ONLY' },
+      { confirmed: true, previewToken: { token: 'blkprev_fake' }, items: [{ sku: 'TEST_ONLY_SKU', deltaStock: 1 }], operatorId: 'TEST_ONLY' },
+    ]) {
+      await assert.rejects(
+        () => ledger.applyBulkAdjust(d1, payload),
+        (err: any) => err instanceof InventoryLedgerError && err.code === 'PREVIEW_TOKEN_REQUIRED' && err.httpStatus === 400
+      );
+    }
+    assert.equal((sqlite.prepare("SELECT stock_quantity FROM inventory WHERE sku = 'TEST_ONLY_SKU'").get() as any).stock_quantity, 10);
+    assert.equal(sqlite.prepare('SELECT COUNT(*) as cnt FROM stock_movements_ledger').get().cnt, 0);
+
+    // 3. Duplicate SKU rejected with 400 INVALID_INPUT (both items & skus modes)
+    await assert.rejects(
+      () =>
+        ledger.applyBulkAdjust(d1, {
+          confirmed: true,
+          previewToken: 'blkprev_dup',
+          items: [
+            { sku: 'TEST_ONLY_SKU', deltaStock: 1 },
+            { sku: 'TEST_ONLY_SKU', deltaStock: 2 },
+          ],
+          operatorId: 'TEST_ONLY',
+        }),
+      (err: any) => err instanceof InventoryLedgerError && err.code === 'INVALID_INPUT' && err.httpStatus === 400
+    );
+    await assert.rejects(
+      () =>
+        ledger.applyBulkAdjust(d1, {
+          confirmed: true,
+          previewToken: 'blkprev_dup',
+          skus: ['TEST_ONLY_SKU', 'TEST_ONLY_SKU'],
+          attribute: 'stock',
+          operator: 'ADD',
+          value: 1,
+          operatorId: 'TEST_ONLY',
+        }),
+      (err: any) => err instanceof InventoryLedgerError && err.code === 'INVALID_INPUT' && err.httpStatus === 400
+    );
+
+    // 4. Tampered & stale post-concurrent-mutation previewTokens rejected with 409 PREVIEW_TOKEN_MISMATCH & zero bulk writes
+    await assert.rejects(
+      () =>
+        ledger.applyBulkAdjust(d1, {
+          confirmed: true,
+          previewToken: 'blkprev_tampered_r37_0000',
+          items: [{ sku: 'TEST_ONLY_SKU', deltaStock: 2 }],
+          operatorId: 'TEST_ONLY',
+        }),
+      (err: any) => err instanceof InventoryLedgerError && err.code === 'PREVIEW_TOKEN_MISMATCH' && err.httpStatus === 409
+    );
+
+    const prevBeforeConc = await ledger.previewBulkAdjust(d1, {
+      items: [{ sku: 'TEST_ONLY_SKU', deltaStock: 2 }],
+    });
+    assert.equal(prevBeforeConc.valid, true);
+    assert.ok(prevBeforeConc.previewToken);
+
+    await ledger.adjustStockAtomic(d1, {
+      sku: 'TEST_ONLY_SKU',
+      idempotencyKey: 'r37_conc_mutation_1',
+      deltaPhysical: 3,
+      movementType: 'MANUAL_EDIT',
+      operatorId: 'concurrent-staff',
+    });
+    assert.equal((sqlite.prepare("SELECT stock_quantity FROM inventory WHERE sku = 'TEST_ONLY_SKU'").get() as any).stock_quantity, 13);
+
+    await assert.rejects(
+      () =>
+        ledger.applyBulkAdjust(d1, {
+          confirmed: true,
+          previewToken: prevBeforeConc.previewToken,
+          items: [{ sku: 'TEST_ONLY_SKU', deltaStock: 2 }],
+          operatorId: 'TEST_ONLY',
+        }),
+      (err: any) => err instanceof InventoryLedgerError && err.code === 'PREVIEW_TOKEN_MISMATCH' && err.httpStatus === 409
+    );
+    assert.equal((sqlite.prepare("SELECT stock_quantity FROM inventory WHERE sku = 'TEST_ONLY_SKU'").get() as any).stock_quantity, 13);
+    assert.equal(
+      sqlite.prepare("SELECT COUNT(*) as cnt FROM stock_movements_ledger WHERE movement_type = 'BULK_ADJUST'").get().cnt,
+      0
+    );
+
+    // 5. Cross-shop direct service call (scopeShopIds: ['shopB']) rejected with 403 & zero writes
+    const prevShopA = await ledger.previewBulkAdjust(d1, {
+      items: [{ sku: 'TEST_ONLY_SKU', deltaStock: 2 }],
+    });
+    assert.equal(prevShopA.valid, true);
+    await assert.rejects(
+      () =>
+        ledger.applyBulkAdjust(d1, {
+          confirmed: true,
+          previewToken: prevShopA.previewToken,
+          scopeShopIds: ['shopB'],
+          items: [{ sku: 'TEST_ONLY_SKU', deltaStock: 2 }],
+          operatorId: 'cross-shop-caller',
+        }),
+      (err: any) => err instanceof InventoryLedgerError && err.code === 'SHOP_ACCESS_DENIED' && err.httpStatus === 403
+    );
+    assert.equal((sqlite.prepare("SELECT stock_quantity FROM inventory WHERE sku = 'TEST_ONLY_SKU'").get() as any).stock_quantity, 13);
+    assert.equal(
+      sqlite.prepare("SELECT COUNT(*) as cnt FROM stock_movements_ledger WHERE movement_type = 'BULK_ADJUST'").get().cnt,
+      0
+    );
+
+    // 6a. Valid direct-service preview -> apply (items mode), matching replay, mismatched-token replay (409), and rollback
+    const prevItems = await ledger.previewBulkAdjust(d1, {
+      shopId: 'shopA',
+      scopeShopIds: ['shopA'],
+      items: [{ sku: 'TEST_ONLY_SKU', deltaStock: 4 }],
+    });
+    assert.equal(prevItems.valid, true);
+    const itemsApply = await ledger.applyBulkAdjust(d1, {
+      confirmed: true,
+      previewToken: prevItems.previewToken,
+      batchId: 'r37_batch_items',
+      shopId: 'shopA',
+      scopeShopIds: ['shopA'],
+      items: [{ sku: 'TEST_ONLY_SKU', deltaStock: 4 }],
+      operatorId: 'staff-r37',
+    });
+    assert.equal(itemsApply.updatedCount, 1);
+    assert.equal(itemsApply.replayed, undefined);
+    assert.equal((sqlite.prepare("SELECT stock_quantity FROM inventory WHERE sku = 'TEST_ONLY_SKU'").get() as any).stock_quantity, 17);
+
+    const itemsReplay = await ledger.applyBulkAdjust(d1, {
+      confirmed: true,
+      previewToken: prevItems.previewToken,
+      batchId: 'r37_batch_items',
+      shopId: 'shopA',
+      scopeShopIds: ['shopA'],
+      items: [{ sku: 'TEST_ONLY_SKU', deltaStock: 4 }],
+      operatorId: 'staff-r37',
+    });
+    assert.equal(itemsReplay.replayed, true);
+    assert.equal(itemsReplay.updatedCount, 1);
+    assert.equal((sqlite.prepare("SELECT stock_quantity FROM inventory WHERE sku = 'TEST_ONLY_SKU'").get() as any).stock_quantity, 17);
+
+    await assert.rejects(
+      () =>
+        ledger.applyBulkAdjust(d1, {
+          confirmed: true,
+          previewToken: 'blkprev_mismatched_replay',
+          batchId: 'r37_batch_items',
+          shopId: 'shopA',
+          scopeShopIds: ['shopA'],
+          items: [{ sku: 'TEST_ONLY_SKU', deltaStock: 4 }],
+          operatorId: 'staff-r37',
+        }),
+      (err: any) => err instanceof InventoryLedgerError && err.code === 'PREVIEW_TOKEN_MISMATCH' && err.httpStatus === 409
+    );
+
+    const rbItems = await ledger.rollbackBulkAdjust(d1, 'r37_batch_items', 'staff-r37', {
+      shopId: 'shopA',
+      scopeShopIds: ['shopA'],
+    });
+    assert.equal(rbItems.rolledBackCount, 1);
+    assert.equal((sqlite.prepare("SELECT stock_quantity FROM inventory WHERE sku = 'TEST_ONLY_SKU'").get() as any).stock_quantity, 13);
+
+    // 6b. Valid direct-service preview -> apply (skus stock mode), matching replay, mismatched-token replay (409), and rollback
+    const prevSkus = await ledger.previewBulkAdjust(d1, {
+      skus: ['TEST_ONLY_SKU'],
+      attribute: 'stock',
+      operator: 'ADD',
+      value: 5,
+    });
+    assert.equal(prevSkus.valid, true);
+    const skusApply = await ledger.applyBulkAdjust(d1, {
+      confirmed: true,
+      previewToken: prevSkus.previewToken,
+      batchId: 'r37_batch_skus',
+      skus: ['TEST_ONLY_SKU'],
+      attribute: 'stock',
+      operator: 'ADD',
+      value: 5,
+      operatorId: 'staff-r37',
+    });
+    assert.equal(skusApply.updatedCount, 1);
+    assert.equal((sqlite.prepare("SELECT stock_quantity FROM inventory WHERE sku = 'TEST_ONLY_SKU'").get() as any).stock_quantity, 18);
+
+    const skusReplay = await ledger.applyBulkAdjust(d1, {
+      confirmed: true,
+      previewToken: prevSkus.previewToken,
+      batchId: 'r37_batch_skus',
+      skus: ['TEST_ONLY_SKU'],
+      attribute: 'stock',
+      operator: 'ADD',
+      value: 5,
+      operatorId: 'staff-r37',
+    });
+    assert.equal(skusReplay.replayed, true);
+
+    await assert.rejects(
+      () =>
+        ledger.applyBulkAdjust(d1, {
+          confirmed: true,
+          previewToken: 'blkprev_mismatched_skus_replay',
+          batchId: 'r37_batch_skus',
+          skus: ['TEST_ONLY_SKU'],
+          attribute: 'stock',
+          operator: 'ADD',
+          value: 5,
+          operatorId: 'staff-r37',
+        }),
+      (err: any) => err instanceof InventoryLedgerError && err.code === 'PREVIEW_TOKEN_MISMATCH' && err.httpStatus === 409
+    );
+
+    const rbSkus = await ledger.rollbackBulkAdjust(d1, 'r37_batch_skus', 'staff-r37');
+    assert.equal(rbSkus.rolledBackCount, 1);
+    assert.equal((sqlite.prepare("SELECT stock_quantity FROM inventory WHERE sku = 'TEST_ONLY_SKU'").get() as any).stock_quantity, 13);
+
+    // 6c. skus mode price adjustment enforces previewToken too
+    await assert.rejects(
+      () =>
+        ledger.applyBulkAdjust(d1, {
+          confirmed: true,
+          skus: ['SKU_PRICE_37'],
+          attribute: 'selling_price',
+          operator: 'ADD',
+          value: 5000,
+          operatorId: 'staff-r37',
+        }),
+      (err: any) => err instanceof InventoryLedgerError && err.code === 'PREVIEW_TOKEN_REQUIRED' && err.httpStatus === 400
+    );
+    const prevPrice = await ledger.previewBulkAdjust(d1, {
+      skus: ['SKU_PRICE_37'],
+      attribute: 'selling_price',
+      operator: 'ADD',
+      value: 5000,
+    });
+    assert.equal(prevPrice.valid, true);
+    const priceApply = await ledger.applyBulkAdjust(d1, {
+      confirmed: true,
+      previewToken: prevPrice.previewToken,
+      skus: ['SKU_PRICE_37'],
+      attribute: 'selling_price',
+      operator: 'ADD',
+      value: 5000,
+      operatorId: 'staff-r37',
+    });
+    assert.equal(priceApply.updatedCount, 1);
+    assert.equal((sqlite.prepare("SELECT selling_price FROM inventory WHERE sku = 'SKU_PRICE_37'").get() as any).selling_price, 35000);
 
     sqlite.close();
   });

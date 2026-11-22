@@ -1321,7 +1321,8 @@ export class InventoryLedgerService {
 
   /**
    * Applies bulk adjustment. Requires strict `confirmed: true`, valid schema, shop/SKU scope,
-   * preview token verification (when supplied/required), and single-batch all-or-nothing atomicity.
+   * mandatory live-preview-bound `previewToken` for ALL callers (HTTP and direct service),
+   * and single-batch all-or-nothing atomicity.
    */
   async applyBulkAdjust(
     db: D1Database,
@@ -1431,18 +1432,14 @@ export class InventoryLedgerService {
       }
     }
 
-    const requireToken = params.previewToken !== undefined || params.requirePreviewToken === true;
-    let suppliedPreviewToken: string | null = null;
-    if (requireToken) {
-      if (typeof params.previewToken !== 'string' || !params.previewToken.trim()) {
-        throw new InventoryLedgerError(
-          'PREVIEW_TOKEN_REQUIRED',
-          400,
-          'A non-empty previewToken from bulk preview is required.'
-        );
-      }
-      suppliedPreviewToken = params.previewToken.trim();
+    if (typeof params.previewToken !== 'string' || !params.previewToken.trim()) {
+      throw new InventoryLedgerError(
+        'PREVIEW_TOKEN_REQUIRED',
+        400,
+        'A non-empty previewToken from bulk preview is required.'
+      );
     }
+    const suppliedPreviewToken = params.previewToken.trim();
 
     let batchId: string;
     if (params.batchId !== undefined && params.batchId !== null) {
@@ -1523,24 +1520,22 @@ export class InventoryLedgerService {
           `Batch ${batchId} already exists with different adjustment items.`
         );
       }
-      if (requireToken) {
-        const expectedExistingToken = computeBulkPreviewToken({
-          shopId,
-          attribute: 'stock',
-          rows: orderedExisting.map((r) => ({
-            sku: r.sku,
-            currentValue: r.physical_after - r.delta_physical,
-            newValue: r.physical_after,
-            delta: r.delta_physical,
-          })),
-        });
-        if (suppliedPreviewToken !== expectedExistingToken) {
-          throw new InventoryLedgerError(
-            'PREVIEW_TOKEN_MISMATCH',
-            409,
-            'Bulk preview token does not match the existing batch.'
-          );
-        }
+      const expectedExistingToken = computeBulkPreviewToken({
+        shopId,
+        attribute: 'stock',
+        rows: orderedExisting.map((r) => ({
+          sku: r.sku,
+          currentValue: r.physical_after - r.delta_physical,
+          newValue: r.physical_after,
+          delta: r.delta_physical,
+        })),
+      });
+      if (suppliedPreviewToken !== expectedExistingToken) {
+        throw new InventoryLedgerError(
+          'PREVIEW_TOKEN_MISMATCH',
+          409,
+          'Bulk preview token does not match the existing batch.'
+        );
       }
       return {
         batchId,
@@ -1632,7 +1627,7 @@ export class InventoryLedgerService {
       rows: computedRows,
     });
 
-    if (requireToken && suppliedPreviewToken !== expectedPreviewToken) {
+    if (suppliedPreviewToken !== expectedPreviewToken) {
       throw new InventoryLedgerError(
         'PREVIEW_TOKEN_MISMATCH',
         409,

@@ -258,6 +258,15 @@ describe('R35 Phase B — Sales Analytics & Warehouse Inventory SSOT Ledger', ()
     assert.equal(prev[0].sku, 'SKU-B1');
     assert.equal(prev[0].newValue, 40);
 
+    const prevApply = await ledger.previewBulkAdjust(d1, {
+      skus: ['SKU-B1'],
+      attribute: 'stock',
+      operator: 'ADD',
+      value: 10,
+    });
+    assert.equal(prevApply.valid, true);
+    assert.ok(prevApply.previewToken);
+
     // Apply batch
     const applied = await ledger.applyBulkAdjust(d1, {
       operatorId: 'staff-lead',
@@ -266,6 +275,7 @@ describe('R35 Phase B — Sales Analytics & Warehouse Inventory SSOT Ledger', ()
       operator: 'ADD',
       value: 10,
       confirmed: true,
+      previewToken: prevApply.previewToken,
     });
 
     let s1 = rawDb.prepare(`SELECT stock_quantity FROM inventory WHERE sku = 'SKU-B1'`).get() as any;
@@ -869,24 +879,61 @@ describe('R35 Phase B — Sales Analytics & Warehouse Inventory SSOT Ledger', ()
     assert.equal((rawDb.prepare("SELECT stock_quantity FROM inventory WHERE sku = 'SKU-A1'").get() as any).stock_quantity, 20);
     assert.equal((rawDb.prepare('SELECT COUNT(*) as cnt FROM stock_movements_ledger').get() as any).cnt, 0);
 
-    // 2. All-or-nothing multi-SKU batch: SKU-A1 (+10) & SKU-A2 (-99) fails with ZERO partial mutation on SKU-A1
+    // 1b. Direct-service omitted, blank, null, or requirePreviewToken:false MUST throw 400 PREVIEW_TOKEN_REQUIRED with zero DB mutation
+    for (const badTokenPayload of [
+      { confirmed: true, items: [{ sku: 'SKU-A1', deltaStock: 5 }], operatorId: 'admin' },
+      { confirmed: true, previewToken: '', items: [{ sku: 'SKU-A1', deltaStock: 5 }], operatorId: 'admin' },
+      { confirmed: true, previewToken: '   ', items: [{ sku: 'SKU-A1', deltaStock: 5 }], operatorId: 'admin' },
+      { confirmed: true, previewToken: null, items: [{ sku: 'SKU-A1', deltaStock: 5 }], operatorId: 'admin' },
+      { confirmed: true, requirePreviewToken: false, items: [{ sku: 'SKU-A1', deltaStock: 5 }], operatorId: 'admin' },
+    ]) {
+      await assert.rejects(
+        () => ledger.applyBulkAdjust(d1, badTokenPayload),
+        (err: any) => err instanceof InventoryLedgerError && err.code === 'PREVIEW_TOKEN_REQUIRED' && err.httpStatus === 400
+      );
+    }
+    assert.equal((rawDb.prepare("SELECT stock_quantity FROM inventory WHERE sku = 'SKU-A1'").get() as any).stock_quantity, 20);
+    assert.equal((rawDb.prepare('SELECT COUNT(*) as cnt FROM stock_movements_ledger').get() as any).cnt, 0);
+
+    // 2. All-or-nothing multi-SKU batch: preview SKU-A1 (+10) & SKU-A2 (-10) while SKU-A2=15, then drop SKU-A2 to 5 -> ZERO partial mutation on SKU-A1
+    const prevAtom = await ledger.previewBulkAdjust(d1, {
+      items: [
+        { sku: 'SKU-A1', deltaStock: 10 },
+        { sku: 'SKU-A2', deltaStock: -10 },
+      ],
+    });
+    assert.equal(prevAtom.valid, true);
+    assert.ok(prevAtom.previewToken);
+    rawDb.prepare('UPDATE inventory SET stock_quantity = 5, updated_at = ? WHERE sku = ?').run(now + 1, 'SKU-A2');
+
     await assert.rejects(
       () =>
         ledger.applyBulkAdjust(d1, {
           confirmed: true,
+          previewToken: prevAtom.previewToken,
           items: [
             { sku: 'SKU-A1', deltaStock: 10 },
-            { sku: 'SKU-A2', deltaStock: -99 },
+            { sku: 'SKU-A2', deltaStock: -10 },
           ],
           operatorId: 'admin',
         }),
       (err: any) => err instanceof InventoryLedgerError && err.code === 'INSUFFICIENT_STOCK'
     );
     assert.equal((rawDb.prepare("SELECT stock_quantity FROM inventory WHERE sku = 'SKU-A1'").get() as any).stock_quantity, 20);
-    assert.equal((rawDb.prepare("SELECT stock_quantity FROM inventory WHERE sku = 'SKU-A2'").get() as any).stock_quantity, 15);
+    assert.equal((rawDb.prepare("SELECT stock_quantity FROM inventory WHERE sku = 'SKU-A2'").get() as any).stock_quantity, 5);
     assert.equal((rawDb.prepare('SELECT COUNT(*) as cnt FROM stock_movements_ledger').get() as any).cnt, 0);
+    rawDb.prepare('UPDATE inventory SET stock_quantity = 15, updated_at = ? WHERE sku = ?').run(now + 2, 'SKU-A2');
 
     // 3. Mid-batch concurrent CAS conflict rolls back ALL SKUs in the batch atomically
+    const prevConflict = await ledger.previewBulkAdjust(d1, {
+      items: [
+        { sku: 'SKU-A1', deltaStock: 10 },
+        { sku: 'SKU-A2', deltaStock: -5 },
+      ],
+    });
+    assert.equal(prevConflict.valid, true);
+    assert.ok(prevConflict.previewToken);
+
     let midBatchConflictInjected = false;
     const conflictBatchDb = {
       ...d1,
@@ -903,6 +950,7 @@ describe('R35 Phase B — Sales Analytics & Warehouse Inventory SSOT Ledger', ()
       () =>
         ledger.applyBulkAdjust(conflictBatchDb, {
           confirmed: true,
+          previewToken: prevConflict.previewToken,
           items: [
             { sku: 'SKU-A1', deltaStock: 10 },
             { sku: 'SKU-A2', deltaStock: -5 },
