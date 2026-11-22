@@ -99,6 +99,9 @@
     if (st === 'VERIFIED_SETTLED') {
       return '<span class="r35-badge r35-badge-verified" data-settlement-badge="VERIFIED_SETTLED">✓ Đã đối soát</span>';
     }
+    if (st === 'MANUALLY_ENTERED_UNVERIFIED') {
+      return '<span class="r35-badge r35-badge-estimated" data-settlement-badge="MANUALLY_ENTERED_UNVERIFIED">✍️ Nhập thủ công (chưa đối soát sàn)</span>';
+    }
     if (st === 'ESTIMATED') {
       return '<span class="r35-badge r35-badge-estimated" data-settlement-badge="ESTIMATED">≈ Ước tính</span>';
     }
@@ -130,7 +133,7 @@
         </div>
         <div class="modal-body r35-modal-body">
           <div style="background:#eff6ff;border:1px solid #bfdbfe;border-radius:8px;padding:10px 12px;font-size:12px;color:#1e40af;margin-bottom:14px;">
-            Hệ thống không tự nhân tỷ lệ % phí sàn giả định. Dữ liệu đối soát thực tế từ bảng quyết toán sàn sẽ được lưu vào <code>order_financials</code> trên D1.
+            Hệ thống không tự nhân tỷ lệ % phí sàn giả định. Nhập tay không có chứng từ sàn/ngân hàng sẽ được lưu dưới trạng thái <strong>Nhập thủ công (MANUALLY_ENTERED_UNVERIFIED)</strong>; chọn <strong>Đã đối soát (VERIFIED_SETTLED)</strong> bắt buộc có mã chứng từ (<code>sourceRef</code>), thời điểm đối soát và thực nhận khớp khấu trừ.
           </div>
           <div class="r35-grid-2">
             <div>
@@ -152,6 +155,7 @@
             <div>
               <label style="font-size:12px;font-weight:600;display:block;margin-bottom:4px;">Trạng thái đối soát *</label>
               <select id="r35-settle-status" class="r35-select" style="width:100%;">
+                <option value="MANUALLY_ENTERED_UNVERIFIED" selected>Nhập thủ công - Chưa có chứng từ sàn (MANUALLY_ENTERED_UNVERIFIED)</option>
                 <option value="VERIFIED_SETTLED">Đã đối soát (VERIFIED_SETTLED)</option>
                 <option value="ESTIMATED">Ước tính (ESTIMATED)</option>
                 <option value="PENDING">Chờ quyết toán (PENDING)</option>
@@ -174,12 +178,24 @@
               <input type="number" id="r35-settle-service-fee" class="r35-input" style="width:100%;" value="8000" />
             </div>
             <div>
+              <label style="font-size:12px;font-weight:600;display:block;margin-bottom:4px;">Phí khác (₫)</label>
+              <input type="number" id="r35-settle-other-fees" class="r35-input" style="width:100%;" value="0" />
+            </div>
+            <div>
               <label style="font-size:12px;font-weight:600;display:block;margin-bottom:4px;">Thực nhận (Net Payout ₫)</label>
               <input type="number" id="r35-settle-net-payout" class="r35-input" style="width:100%;" value="220000" />
             </div>
             <div>
               <label style="font-size:12px;font-weight:600;display:block;margin-bottom:4px;">Giá vốn COGS (₫)</label>
               <input type="number" id="r35-settle-cogs" class="r35-input" style="width:100%;" value="140000" />
+            </div>
+            <div>
+              <label style="font-size:12px;font-weight:600;display:block;margin-bottom:4px;">Thời điểm đối soát (bắt buộc cho Đã đối soát)</label>
+              <input type="text" id="r35-settle-settled-at" class="r35-input" style="width:100%;" placeholder="YYYY-MM-DD hoặc epoch ms (trống nếu nhập tay)" />
+            </div>
+            <div style="grid-column: 1 / -1;">
+              <label style="font-size:12px;font-weight:600;display:block;margin-bottom:4px;">Mã chứng từ sàn / sao kê ngân hàng — bắt buộc cho Đã đối soát</label>
+              <input type="text" id="r35-settle-source-ref" class="r35-input" style="width:100%;" placeholder="shopee_payout:PAYOUT-20261122-001" />
             </div>
           </div>
           <div id="r35-settle-feedback" style="margin-top:10px;font-size:12.5px;"></div>
@@ -275,7 +291,7 @@
     const totalOrders = ov.totalOrders ?? ov.orderCount ?? 0;
     const cancelledOrders = ov.cancelledOrders ?? ov.cancelledAndReturnedOrders ?? ov.returnCancelCount ?? 0;
     const missingPriceCount = Number(ov.missingPriceOrderCount ?? cf.missingPriceOrderCount ?? 0);
-    const dataQualityStatus = ov.settlementStatus || cf.settlementStatus || (netProfit === null ? 'MISSING_SOURCE' : 'VERIFIED_SETTLED');
+    const dataQualityStatus = ov.settlementStatus || cf.settlementStatus || 'MISSING_SOURCE';
     const timeSeries = ov.timeSeries || ov.series || ov.dailySeries || [];
     const byChannel = ov.byChannel || ov.channelBreakdown || cf.byChannel || [];
 
@@ -343,7 +359,7 @@
 
         <div class="r35-kpi-grid">
           <div class="r35-kpi-box">
-            <div class="r35-kpi-label"><span>Doanh thu (GMV)</span> ${renderStatusBadge(ov.gmvSourceStatus || 'VERIFIED_SETTLED')}</div>
+            <div class="r35-kpi-label"><span>Doanh thu (GMV)</span> ${renderStatusBadge(ov.gmvSourceStatus || 'MISSING_SOURCE')}</div>
             <div class="r35-kpi-val" id="metric-revenue">${escapeHtml(formatVnd(netRevenue))}</div>
             <div class="r35-kpi-sub">Tổng giá trị đơn hợp lệ</div>
           </div>
@@ -619,6 +635,8 @@
     const snEl = document.getElementById('r35-settle-order-sn');
     const shopEl = document.getElementById('r35-settle-shop-id');
     const chEl = document.getElementById('r35-settle-channel');
+    const fb = document.getElementById('r35-settle-feedback');
+    if (fb) fb.innerHTML = '';
     if (firstOrder) {
       if (snEl && !snEl.value) snEl.value = firstOrder.order_sn || '';
       if (shopEl && !shopEl.value) shopEl.value = firstOrder.shop_id || 'shopA';
@@ -630,22 +648,57 @@
     }
   }
 
+  function parseSettledAtInput(raw) {
+    const trimmed = String(raw || '').trim();
+    if (!trimmed) return null;
+    if (/^\d+$/.test(trimmed)) {
+      const num = Number(trimmed);
+      return Number.isFinite(num) && num > 0 ? num : NaN;
+    }
+    const parsed = Date.parse(trimmed);
+    return Number.isFinite(parsed) && parsed > 0 ? parsed : NaN;
+  }
+
   async function submitSettlement() {
     const orderSn = (document.getElementById('r35-settle-order-sn')?.value || '').trim();
     const shopId = (document.getElementById('r35-settle-shop-id')?.value || '').trim();
     const channel = (document.getElementById('r35-settle-channel')?.value || 'shopee').trim();
-    const settlementStatus = (document.getElementById('r35-settle-status')?.value || 'VERIFIED_SETTLED').trim();
+    const settlementStatus = (document.getElementById('r35-settle-status')?.value || 'MANUALLY_ENTERED_UNVERIFIED').trim();
     const gmvAmount = Number(document.getElementById('r35-settle-gmv')?.value || 0);
     const shopVoucher = Number(document.getElementById('r35-settle-voucher')?.value || 0);
     const fixedFee = Number(document.getElementById('r35-settle-fixed-fee')?.value || 0);
     const serviceFee = Number(document.getElementById('r35-settle-service-fee')?.value || 0);
-    const netPayout = Number(document.getElementById('r35-settle-net-payout')?.value || 0);
-    const cogsSnapshot = Number(document.getElementById('r35-settle-cogs')?.value || 0);
+    const otherFees = Number(document.getElementById('r35-settle-other-fees')?.value || 0);
+    const rawNetPayout = (document.getElementById('r35-settle-net-payout')?.value || '').trim();
+    const netPayout = rawNetPayout === '' ? null : Number(rawNetPayout);
+    const rawCogs = (document.getElementById('r35-settle-cogs')?.value || '').trim();
+    const cogsSnapshot = rawCogs === '' ? null : Number(rawCogs);
+    const sourceRef = (document.getElementById('r35-settle-source-ref')?.value || '').trim();
+    const settledAtRaw = document.getElementById('r35-settle-settled-at')?.value || '';
+    const settledAtEpochMs = parseSettledAtInput(settledAtRaw);
     const fb = document.getElementById('r35-settle-feedback');
 
     if (!orderSn || !shopId) {
       if (fb) fb.innerHTML = '<span style="color:#dc2626;">⚠️ Vui lòng nhập đầy đủ Mã đơn hàng và Gian hàng.</span>';
       return { ok: false };
+    }
+    if (Number.isNaN(settledAtEpochMs)) {
+      if (fb) fb.innerHTML = '<span style="color:#dc2626;">⚠️ Thời điểm đối soát không hợp lệ. Nhập ngày YYYY-MM-DD, ISO datetime hoặc epoch ms.</span>';
+      return { ok: false };
+    }
+    if (settlementStatus === 'VERIFIED_SETTLED') {
+      if (!sourceRef) {
+        if (fb) fb.innerHTML = '<span style="color:#dc2626;">⚠️ Trạng thái Đã đối soát (VERIFIED_SETTLED) bắt buộc phải có Mã chứng từ sàn / sao kê ngân hàng (sourceRef).</span>';
+        return { ok: false };
+      }
+      if (settledAtEpochMs === null || !Number.isFinite(settledAtEpochMs) || settledAtEpochMs <= 0) {
+        if (fb) fb.innerHTML = '<span style="color:#dc2626;">⚠️ Trạng thái Đã đối soát (VERIFIED_SETTLED) bắt buộc phải có Thời điểm đối soát hợp lệ (settledAt).</span>';
+        return { ok: false };
+      }
+      if (netPayout === null || !Number.isFinite(netPayout)) {
+        if (fb) fb.innerHTML = '<span style="color:#dc2626;">⚠️ Trạng thái Đã đối soát (VERIFIED_SETTLED) bắt buộc phải có số tiền Thực nhận (Net Payout).</span>';
+        return { ok: false };
+      }
     }
 
     const res = await apiRequest('POST', '/api/v1/analytics/settlements', {
@@ -665,10 +718,16 @@
         fixed_fee: fixedFee,
         serviceFee,
         service_fee: serviceFee,
+        otherFees,
+        other_fees: otherFees,
         netPayout,
         net_payout: netPayout,
         cogsSnapshot,
-        cogs_snapshot: cogsSnapshot
+        cogs_snapshot: cogsSnapshot,
+        sourceRef: sourceRef || null,
+        source_ref: sourceRef || null,
+        settledAtEpochMs,
+        settled_at: settledAtEpochMs
       }
     });
 
@@ -679,7 +738,14 @@
         modal.style.display = 'none';
       }
       if (typeof window.showToast === 'function') {
-        window.showToast(`✅ Đã lưu đối soát tài chính đơn #${orderSn} vào D1`);
+        const statusLabels = {
+          VERIFIED_SETTLED: 'đối soát tài chính',
+          MANUALLY_ENTERED_UNVERIFIED: 'nhập thủ công (chưa đối soát sàn)',
+          ESTIMATED: 'ước tính tài chính',
+          PENDING: 'chờ quyết toán',
+        };
+        const statusLabel = statusLabels[settlementStatus] || 'dữ liệu tài chính';
+        window.showToast(`✅ Đã lưu ${statusLabel} đơn #${orderSn} vào D1`);
       }
       await refresh();
     } else if (fb) {

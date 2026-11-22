@@ -24,6 +24,7 @@ function buildTestSqlite(options?: { relaxUniqueOrderSn?: boolean }): DatabaseSy
     '0005_marketplace_apps.sql',
     '0006_packing_proof_index.sql',
     '0007_d1_quota_indexes.sql',
+    '0008_order_event_sequencing.sql',
   ]) {
     let sql = readFileSync(path.join(MIGRATIONS_DIR, m), 'utf8');
     if (m === '0001_initial_schema.sql' && options?.relaxUniqueOrderSn) {

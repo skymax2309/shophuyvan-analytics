@@ -18,14 +18,15 @@ import { SkuMappingService } from '../../services/app/src/modules/inventory/sku-
 import { InventoryService } from '../../services/app/src/modules/inventory/inventory.service.ts';
 import { ConnectorRegistry } from '../../services/app/src/core/connector-registry.ts';
 import { TikTokConnector } from '../../services/app/src/modules/channels/tiktok/tiktok.connector.ts';
+import { StaffAuthService } from '../../services/app/src/modules/auth/staff-auth.service.ts';
 import { createD1 } from '../helpers/d1-r2-fixtures.ts';
 
 const MIGRATIONS_DIR = path.resolve(import.meta.dirname, '../../services/app/migrations');
 
-function buildTestDb(): DatabaseSync {
+function buildTestDb(maxMigrationPrefix?: string): DatabaseSync {
   const db = new DatabaseSync(':memory:');
   const files = readdirSync(MIGRATIONS_DIR)
-    .filter((f) => f.endsWith('.sql'))
+    .filter((f) => f.endsWith('.sql') && (!maxMigrationPrefix || f <= maxMigrationPrefix))
     .sort();
   for (const f of files) {
     db.exec(readFileSync(path.join(MIGRATIONS_DIR, f), 'utf8'));
@@ -77,9 +78,12 @@ describe('R35 Phase B — Sales Analytics & Warehouse Inventory SSOT Ledger', ()
       fixedFee: 6000,
       serviceFee: 10000,
       paymentFee: 4000,
+      otherFees: 0,
       netPayout: 180000,
       cogsSnapshot: 100000,
       operatingCosts: 10000,
+      sourceRef: 'shopee_payout:PAYOUT-20261122-SN001',
+      settledAtEpochMs: now,
       operatorId: 'staff-01',
       scopeShopIds: null,
     });
@@ -447,5 +451,633 @@ describe('R35 Phase B — Sales Analytics & Warehouse Inventory SSOT Ledger', ()
     });
     const locs = await ledger.listLocations(d1);
     assert.ok(locs.some((l) => l.code === 'KHO-A1'));
+  });
+
+  it('B2-R36-F01: atomic CAS eliminates phantom ledger rows, retries cleanly, and survives timeout-after-commit idempotently', async () => {
+    const rawDb = buildTestDb();
+    const realD1 = createD1(rawDb);
+    const ledger = new InventoryLedgerService();
+
+    rawDb.exec(`
+      INSERT INTO inventory (id, sku, product_name, shelf_location, stock_quantity, reserved_quantity, min_stock_alert, updated_at)
+      VALUES
+        ('inv-cas-1', 'SKU-CAS-RACE', 'Race SKU', 'A-01', 5, 0, 2, 1000),
+        ('inv-cas-2', 'SKU-CAS-RETRY', 'Retry SKU', 'A-02', 10, 0, 2, 1000),
+        ('inv-cas-3', 'SKU-CAS-TIMEOUT', 'Timeout SKU', 'A-03', 10, 0, 2, 1000);
+    `);
+
+    // 1. Phantom-ledger repro interleaving: concurrent actor reserves 4 -> our +4 must fail AND commit 0 ledger rows
+    let raceInjected = false;
+    const raceDb = {
+      ...realD1,
+      prepare(sql: string) {
+        const stmt = realD1.prepare(sql);
+        if (!/SELECT \* FROM inventory WHERE sku = \? LIMIT 1/i.test(sql)) return stmt;
+        return {
+          ...stmt,
+          bind(...params: unknown[]) {
+            const bound = stmt.bind(...params);
+            return {
+              ...bound,
+              async first() {
+                const prior = await bound.first();
+                if (!raceInjected && params[0] === 'SKU-CAS-RACE') {
+                  raceInjected = true;
+                  rawDb.prepare('UPDATE inventory SET reserved_quantity = 4 WHERE sku = ?').run('SKU-CAS-RACE');
+                }
+                return prior;
+              },
+            };
+          },
+        };
+      },
+    } as any;
+
+    await assert.rejects(
+      async () => {
+        await ledger.adjustStockAtomic(raceDb, {
+          sku: 'SKU-CAS-RACE',
+          idempotencyKey: 'race_key_001',
+          deltaPhysical: 0,
+          deltaReserved: 4,
+          movementType: 'RESERVE',
+          operatorId: 'op-1',
+        });
+      },
+      (err: any) => err instanceof InventoryLedgerError && err.code === 'INSUFFICIENT_STOCK'
+    );
+
+    const ledgerAfterRace = rawDb
+      .prepare("SELECT * FROM stock_movements_ledger WHERE idempotency_key = 'race_key_001'")
+      .all();
+    assert.equal(ledgerAfterRace.length, 0);
+    const stockAfterRace = rawDb
+      .prepare("SELECT stock_quantity, reserved_quantity FROM inventory WHERE sku = 'SKU-CAS-RACE'")
+      .get() as any;
+    assert.equal(stockAfterRace.stock_quantity, 5);
+    assert.equal(stockAfterRace.reserved_quantity, 4);
+
+    // Calling again with same key must NOT falsely replay a phantom entry
+    await assert.rejects(
+      async () => {
+        await ledger.adjustStockAtomic(realD1, {
+          sku: 'SKU-CAS-RACE',
+          idempotencyKey: 'race_key_001',
+          deltaPhysical: 0,
+          deltaReserved: 4,
+          movementType: 'RESERVE',
+          operatorId: 'op-1',
+        });
+      },
+      (err: any) => err instanceof InventoryLedgerError && err.code === 'INSUFFICIENT_STOCK'
+    );
+
+    // 2. Concurrent reserve that still leaves enough stock: retries CAS cleanly with accurate reserved_after
+    let retryInjected = false;
+    const retryDb = {
+      ...realD1,
+      prepare(sql: string) {
+        const stmt = realD1.prepare(sql);
+        if (!/SELECT \* FROM inventory WHERE sku = \? LIMIT 1/i.test(sql)) return stmt;
+        return {
+          ...stmt,
+          bind(...params: unknown[]) {
+            const bound = stmt.bind(...params);
+            return {
+              ...bound,
+              async first() {
+                const prior = await bound.first();
+                if (!retryInjected && params[0] === 'SKU-CAS-RETRY') {
+                  retryInjected = true;
+                  rawDb.prepare('UPDATE inventory SET reserved_quantity = 2, updated_at = updated_at + 1 WHERE sku = ?').run('SKU-CAS-RETRY');
+                }
+                return prior;
+              },
+            };
+          },
+        };
+      },
+    } as any;
+
+    const retryRes = await ledger.adjustStockAtomic(retryDb, {
+      sku: 'SKU-CAS-RETRY',
+      idempotencyKey: 'retry_key_001',
+      deltaPhysical: 0,
+      deltaReserved: 4,
+      movementType: 'RESERVE',
+      operatorId: 'op-1',
+    });
+    assert.equal(retryRes.replayed, false);
+    assert.equal(retryRes.reservedAfter, 6);
+    assert.equal(retryRes.availableAfter, 4);
+
+    // 3. Exhausting MAX_CAS_ATTEMPTS (5) throws 409 INSUFFICIENT_STOCK with 0 ledger rows
+    let alwaysLoseCount = 0;
+    const alwaysLoseDb = {
+      ...realD1,
+      prepare(sql: string) {
+        const stmt = realD1.prepare(sql);
+        if (!/SELECT \* FROM inventory WHERE sku = \? LIMIT 1/i.test(sql)) return stmt;
+        return {
+          ...stmt,
+          bind(...params: unknown[]) {
+            const bound = stmt.bind(...params);
+            return {
+              ...bound,
+              async first() {
+                const prior = await bound.first();
+                if (params[0] === 'SKU-CAS-RETRY') {
+                  alwaysLoseCount++;
+                  rawDb.prepare('UPDATE inventory SET updated_at = updated_at + 1 WHERE sku = ?').run('SKU-CAS-RETRY');
+                }
+                return prior;
+              },
+            };
+          },
+        };
+      },
+    } as any;
+
+    await assert.rejects(
+      async () => {
+        await ledger.adjustStockAtomic(alwaysLoseDb, {
+          sku: 'SKU-CAS-RETRY',
+          idempotencyKey: 'always_lose_001',
+          deltaPhysical: 0,
+          deltaReserved: 1,
+          movementType: 'RESERVE',
+          operatorId: 'op-1',
+        });
+      },
+      (err: any) => err instanceof InventoryLedgerError && err.code === 'INSUFFICIENT_STOCK' && err.httpStatus === 409
+    );
+    assert.equal(alwaysLoseCount, 5);
+    assert.equal(
+      rawDb.prepare("SELECT COUNT(*) as cnt FROM stock_movements_ledger WHERE idempotency_key = 'always_lose_001'").get().cnt,
+      0
+    );
+
+    // 4. Ambiguous timeout after batch COMMIT: retry returns idempotent replay without double deduction
+    let throwOnce = true;
+    const timeoutDb = createD1(rawDb, {
+      failBatch: false,
+      throwAfterCommitWhen: (sqls) => {
+        if (throwOnce && sqls.some((s) => s.includes('stock_movements_ledger'))) {
+          throwOnce = false;
+          return true;
+        }
+        return false;
+      },
+    });
+
+    await assert.rejects(
+      async () => {
+        await ledger.adjustStockAtomic(timeoutDb, {
+          sku: 'SKU-CAS-TIMEOUT',
+          idempotencyKey: 'timeout_key_001',
+          deltaPhysical: 0,
+          deltaReserved: 3,
+          movementType: 'RESERVE',
+          operatorId: 'op-1',
+        });
+      },
+      /simulated D1 timeout after commit/
+    );
+
+    const replayedAfterTimeout = await ledger.adjustStockAtomic(realD1, {
+      sku: 'SKU-CAS-TIMEOUT',
+      idempotencyKey: 'timeout_key_001',
+      deltaPhysical: 0,
+      deltaReserved: 3,
+      movementType: 'RESERVE',
+      operatorId: 'op-1',
+    });
+    assert.equal(replayedAfterTimeout.replayed, true);
+    assert.equal(replayedAfterTimeout.reservedAfter, 3);
+    assert.equal(
+      (rawDb.prepare("SELECT reserved_quantity FROM inventory WHERE sku = 'SKU-CAS-TIMEOUT'").get() as any).reserved_quantity,
+      3
+    );
+  });
+
+  it('B2-R36-F02: all write paths and HTTP routes fail closed with MIGRATION_0009_REQUIRED (503) when 0009 is absent', async () => {
+    const rawDb = buildTestDb('0008_order_event_sequencing.sql');
+    const d1 = createD1(rawDb);
+    const ledger = new InventoryLedgerService();
+
+    const now = Date.now();
+    rawDb.exec(`
+      INSERT INTO inventory (id, sku, product_name, shelf_location, stock_quantity, reserved_quantity, min_stock_alert, cost_price, selling_price, updated_at)
+      VALUES ('inv-pre', 'SKU-PRE-0009', 'Legacy SKU', 'A-01', 10, 0, 2, 10000, 20000, ${now});
+      INSERT INTO purchase_orders (id, po_code, supplier_name, total_cost, status, created_at, updated_at)
+      VALUES ('po-pre-1', 'PO001', 'Supplier', 10000, 'ORDERED', ${now}, ${now});
+    `);
+
+    const is503Missing0009 = (err: any) =>
+      err instanceof InventoryLedgerError && err.code === 'MIGRATION_0009_REQUIRED' && err.httpStatus === 503;
+
+    await assert.rejects(
+      () =>
+        ledger.adjustStockAtomic(d1, {
+          sku: 'SKU-PRE-0009',
+          idempotencyKey: 'pre0009_adj',
+          deltaPhysical: 5,
+          movementType: 'MANUAL_EDIT',
+        }),
+      is503Missing0009
+    );
+    await assert.rejects(
+      () =>
+        ledger.reserveStockForOrder(d1, {
+          channel: 'shopee',
+          shopId: 'shop-1',
+          orderSn: 'ORD-PRE-1',
+          items: [{ sku: 'SKU-PRE-0009', quantity: 2 }],
+          operatorId: 'sys',
+        }),
+      is503Missing0009
+    );
+    await assert.rejects(
+      () =>
+        ledger.commitOrderFulfillment(d1, {
+          channel: 'shopee',
+          shopId: 'shop-1',
+          orderSn: 'ORD-PRE-1',
+          items: [{ sku: 'SKU-PRE-0009', quantity: 2 }],
+          operatorId: 'sys',
+        }),
+      is503Missing0009
+    );
+    await assert.rejects(
+      () =>
+        ledger.releaseOrderReservation(d1, {
+          channel: 'shopee',
+          shopId: 'shop-1',
+          orderSn: 'ORD-PRE-1',
+          items: [{ sku: 'SKU-PRE-0009', quantity: 2 }],
+          operatorId: 'sys',
+        }),
+      is503Missing0009
+    );
+    await assert.rejects(
+      () =>
+        ledger.restockReturnedOrder(d1, {
+          channel: 'shopee',
+          shopId: 'shop-1',
+          orderSn: 'ORD-PRE-1',
+          items: [{ sku: 'SKU-PRE-0009', quantity: 2 }],
+          operatorId: 'sys',
+        }),
+      is503Missing0009
+    );
+    await assert.rejects(
+      () =>
+        ledger.upsertProduct(d1, {
+          sku: 'SKU-NEW-PRE',
+          productName: 'New Pre',
+          stockQuantity: 5,
+          operatorId: 'admin',
+        }),
+      is503Missing0009
+    );
+    await assert.rejects(
+      () =>
+        ledger.quickEditSku(d1, {
+          sku: 'SKU-PRE-0009',
+          stockQuantity: 15,
+          sellingPrice: 25000,
+          operatorId: 'admin',
+        }),
+      is503Missing0009
+    );
+    await assert.rejects(() => ledger.hideOrDeleteProduct(d1, 'SKU-PRE-0009', 'HIDE'), is503Missing0009);
+    await assert.rejects(
+      () =>
+        ledger.createPurchaseOrder(d1, {
+          supplierName: 'Supp 2',
+          items: [{ sku: 'SKU-PRE-0009', quantity: 5, unitCost: 10000 }],
+          operatorId: 'admin',
+        }),
+      is503Missing0009
+    );
+    await assert.rejects(
+      () =>
+        ledger.receivePurchaseOrder(d1, {
+          poId: 'po-pre-1',
+          operatorId: 'admin',
+          items: [{ sku: 'SKU-PRE-0009', receivedQuantity: 5 }],
+        }),
+      is503Missing0009
+    );
+    await assert.rejects(
+      () =>
+        ledger.applyBulkAdjust(d1, {
+          confirmed: true,
+          items: [{ sku: 'SKU-PRE-0009', deltaStock: 5 }],
+          operatorId: 'admin',
+        }),
+      is503Missing0009
+    );
+    await assert.rejects(() => ledger.rollbackBulkAdjust(d1, 'batch-pre-1', 'admin'), is503Missing0009);
+
+    // Zero silent writes to inventory or purchase_orders
+    assert.equal(
+      (rawDb.prepare("SELECT stock_quantity FROM inventory WHERE sku = 'SKU-PRE-0009'").get() as any).stock_quantity,
+      10
+    );
+    assert.equal((rawDb.prepare('SELECT COUNT(*) as cnt FROM purchase_orders').get() as any).cnt, 1);
+
+    // HTTP route returns 503 with MIGRATION_0009_REQUIRED
+    const app = new Hono<{ Bindings: any; Variables: any }>();
+    app.use('*', async (c, next) => {
+      c.env = { DB: d1 };
+      c.set('staffClaims', { sub: 'admin-1', role: 'ADMIN', allowedShopIds: ['*'], email: 'a@shv.vn', fullName: 'Admin', iat: 1, exp: 9999999999 });
+      return next();
+    });
+    app.route(
+      '/api/v1/inventory',
+      createInventoryRoutes({
+        ledgerService: ledger,
+        enforceRbac: () => {},
+        isForbiddenError: () => false,
+      })
+    );
+
+    const resProd = await app.request('/api/v1/inventory/products', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ sku: 'SKU-NEW-PRE', productName: 'Test', stockQuantity: 5 }),
+    });
+    assert.equal(resProd.status, 503);
+    const jsonProd = await resProd.json();
+    assert.equal(jsonProd.error.code, 'MIGRATION_0009_REQUIRED');
+    assert.equal(jsonProd.error.details.inventoryCode, 'MIGRATION_0009_REQUIRED');
+  });
+
+  it('B2-R36-F03: bulk adjust enforces confirmed:true, previewToken, shop/SKU scope, and all-or-nothing batch rollback', async () => {
+    const rawDb = buildTestDb();
+    const d1 = createD1(rawDb);
+    const ledger = new InventoryLedgerService();
+    const mappingSvc = new SkuMappingService();
+    const staffAuth = new StaffAuthService('test-jwt-secret-min-32-characters-long!!');
+    const now = Date.now();
+
+    rawDb.exec(`
+      INSERT INTO inventory (id, sku, product_name, shelf_location, stock_quantity, reserved_quantity, min_stock_alert, cost_price, selling_price, updated_at)
+      VALUES
+        ('inv-1', 'SKU-A1', 'Shop A Item 1', 'A-01', 20, 2, 5, 10000, 20000, ${now}),
+        ('inv-2', 'SKU-A2', 'Shop A Item 2', 'A-02', 15, 0, 5, 10000, 20000, ${now}),
+        ('inv-3', 'SKU-B1', 'Shop B Item 1', 'B-01', 30, 0, 5, 10000, 20000, ${now});
+    `);
+    await mappingSvc.upsertMapping(d1, {
+      tenantId: 'default',
+      masterSku: 'SKU-A1',
+      shopId: 'shop-a',
+      channel: 'shopee',
+      externalItemId: 'ext-a1',
+      externalSku: 'EXT-A1',
+    });
+    await mappingSvc.upsertMapping(d1, {
+      tenantId: 'default',
+      masterSku: 'SKU-A2',
+      shopId: 'shop-a',
+      channel: 'shopee',
+      externalItemId: 'ext-a2',
+      externalSku: 'EXT-A2',
+    });
+    await mappingSvc.upsertMapping(d1, {
+      tenantId: 'default',
+      masterSku: 'SKU-B1',
+      shopId: 'shop-b',
+      channel: 'shopee',
+      externalItemId: 'ext-b1',
+      externalSku: 'EXT-B1',
+    });
+
+    // 1. Service-level confirmed:false / non-boolean confirmation rejected BEFORE any DB mutation
+    for (const badConfirmed of [false, undefined, 'true', 1]) {
+      await assert.rejects(
+        () =>
+          ledger.applyBulkAdjust(d1, {
+            confirmed: badConfirmed,
+            items: [{ sku: 'SKU-A1', deltaStock: 5 }],
+            operatorId: 'admin',
+          }),
+        (err: any) => err instanceof InventoryLedgerError && err.code === 'CONFIRMATION_REQUIRED' && err.httpStatus === 400
+      );
+    }
+    assert.equal((rawDb.prepare("SELECT stock_quantity FROM inventory WHERE sku = 'SKU-A1'").get() as any).stock_quantity, 20);
+    assert.equal((rawDb.prepare('SELECT COUNT(*) as cnt FROM stock_movements_ledger').get() as any).cnt, 0);
+
+    // 2. All-or-nothing multi-SKU batch: SKU-A1 (+10) & SKU-A2 (-99) fails with ZERO partial mutation on SKU-A1
+    await assert.rejects(
+      () =>
+        ledger.applyBulkAdjust(d1, {
+          confirmed: true,
+          items: [
+            { sku: 'SKU-A1', deltaStock: 10 },
+            { sku: 'SKU-A2', deltaStock: -99 },
+          ],
+          operatorId: 'admin',
+        }),
+      (err: any) => err instanceof InventoryLedgerError && err.code === 'INSUFFICIENT_STOCK'
+    );
+    assert.equal((rawDb.prepare("SELECT stock_quantity FROM inventory WHERE sku = 'SKU-A1'").get() as any).stock_quantity, 20);
+    assert.equal((rawDb.prepare("SELECT stock_quantity FROM inventory WHERE sku = 'SKU-A2'").get() as any).stock_quantity, 15);
+    assert.equal((rawDb.prepare('SELECT COUNT(*) as cnt FROM stock_movements_ledger').get() as any).cnt, 0);
+
+    // 3. Mid-batch concurrent CAS conflict rolls back ALL SKUs in the batch atomically
+    let midBatchConflictInjected = false;
+    const conflictBatchDb = {
+      ...d1,
+      async batch(stmts: any[]) {
+        if (!midBatchConflictInjected && stmts.some((s) => String(s.sql).includes('BULK_ADJUST'))) {
+          midBatchConflictInjected = true;
+          rawDb.prepare('UPDATE inventory SET stock_quantity = 1, updated_at = updated_at + 1 WHERE sku = ?').run('SKU-A2');
+        }
+        return d1.batch(stmts);
+      },
+    } as any;
+
+    await assert.rejects(
+      () =>
+        ledger.applyBulkAdjust(conflictBatchDb, {
+          confirmed: true,
+          items: [
+            { sku: 'SKU-A1', deltaStock: 10 },
+            { sku: 'SKU-A2', deltaStock: -5 },
+          ],
+          operatorId: 'admin',
+        }),
+      (err: any) => err instanceof InventoryLedgerError && err.code === 'INSUFFICIENT_STOCK' && err.httpStatus === 409
+    );
+    assert.equal((rawDb.prepare("SELECT stock_quantity FROM inventory WHERE sku = 'SKU-A1'").get() as any).stock_quantity, 20);
+    assert.equal((rawDb.prepare("SELECT stock_quantity FROM inventory WHERE sku = 'SKU-A2'").get() as any).stock_quantity, 1);
+    assert.equal((rawDb.prepare('SELECT COUNT(*) as cnt FROM stock_movements_ledger').get() as any).cnt, 0);
+    // Restore SKU-A2 to 15 for HTTP tests
+    rawDb.prepare('UPDATE inventory SET stock_quantity = 15, updated_at = ? WHERE sku = ?').run(now + 10, 'SKU-A2');
+
+    // 4. HTTP routes (/bulk-adjust/* AND /bulk-update/*) RBAC, confirmation, previewToken, and shop scoping
+    let currentClaims: any = {
+      sub: 'lead-a',
+      email: 'leada@shv.vn',
+      fullName: 'Lead A',
+      role: 'WAREHOUSE_LEAD',
+      allowedShopIds: ['shop-a'],
+      iat: 1,
+      exp: 9999999999,
+    };
+
+    const app = new Hono<{ Bindings: any; Variables: any }>();
+    app.use('*', async (c, next) => {
+      c.env = { DB: d1 };
+      c.set('staffClaims', currentClaims);
+      return next();
+    });
+    app.route(
+      '/api/v1/inventory',
+      createInventoryRoutes({
+        ledgerService: ledger,
+        skuMappingService: mappingSvc,
+        enforceRbac: (c, opts) => {
+          const claims = c.get('staffClaims');
+          if (opts.allowedRoles?.length) staffAuth.assertRoleAccess(claims, opts.allowedRoles);
+          if (opts.shopId) staffAuth.assertShopAccess(claims, opts.shopId);
+        },
+        isForbiddenError: (err) => {
+          const msg = (err as Error)?.message || '';
+          return msg.startsWith('SHOP_ACCESS_DENIED') || msg.startsWith('ROLE_ACCESS_DENIED');
+        },
+      })
+    );
+
+    // 4a. Non-admin role (OPERATOR) rejected with 403
+    currentClaims = { ...currentClaims, role: 'OPERATOR', allowedShopIds: ['*'] };
+    const resRole = await app.request('/api/v1/inventory/bulk-adjust/apply', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ confirmed: true, previewToken: 'tok', items: [{ sku: 'SKU-A1', deltaStock: 5 }] }),
+    });
+    assert.equal(resRole.status, 403);
+
+    // 4b. WAREHOUSE_LEAD scoped to shop-a cannot bulk-update shop-b or SKU-B1
+    currentClaims = { ...currentClaims, role: 'WAREHOUSE_LEAD', allowedShopIds: ['shop-a'] };
+    const resShopHeader = await app.request('/api/v1/inventory/bulk-update/apply', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        confirmed: true,
+        previewToken: 'tok',
+        shopId: 'shop-b',
+        items: [{ sku: 'SKU-B1', deltaStock: 5 }],
+      }),
+    });
+    assert.equal(resShopHeader.status, 403);
+
+    const prevB = await ledger.previewBulkAdjust(d1, { items: [{ sku: 'SKU-B1', deltaStock: 5 }] });
+    assert.equal(prevB.valid, true);
+    const resCrossShopSku = await app.request('/api/v1/inventory/bulk-adjust/apply', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        confirmed: true,
+        previewToken: prevB.previewToken,
+        items: [{ sku: 'SKU-B1', deltaStock: 5 }],
+      }),
+    });
+    assert.equal(resCrossShopSku.status, 403);
+
+    // 4c. Route rejects confirmed:false (400) and missing previewToken (400)
+    const resUnconf = await app.request('/api/v1/inventory/bulk-adjust/apply', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ confirmed: false, previewToken: 'tok', items: [{ sku: 'SKU-A1', deltaStock: 5 }] }),
+    });
+    assert.equal(resUnconf.status, 400);
+    assert.equal((await resUnconf.json()).error.details.inventoryCode, 'CONFIRMATION_REQUIRED');
+
+    const resNoTok = await app.request('/api/v1/inventory/bulk-update/apply', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ confirmed: true, items: [{ sku: 'SKU-A1', deltaStock: 5 }] }),
+    });
+    assert.equal(resNoTok.status, 400);
+    assert.equal((await resNoTok.json()).error.details.inventoryCode, 'PREVIEW_TOKEN_REQUIRED');
+
+    // 4d. Preview -> stale token (409) -> fresh preview -> confirmed apply (200) -> idempotent replay (200) -> rollback (200)
+    const resPrev = await app.request('/api/v1/inventory/bulk-adjust/preview', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        shopId: 'shop-a',
+        items: [
+          { sku: 'SKU-A1', deltaStock: 5 },
+          { sku: 'SKU-A2', deltaStock: -3 },
+        ],
+      }),
+    });
+    assert.equal(resPrev.status, 200);
+    const prevJson = await resPrev.json();
+    assert.equal(prevJson.data.valid, true);
+    assert.ok(prevJson.data.previewToken);
+
+    const resBadTok = await app.request('/api/v1/inventory/bulk-adjust/apply', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        confirmed: true,
+        previewToken: 'blkprev_tampered_0000',
+        shopId: 'shop-a',
+        items: [
+          { sku: 'SKU-A1', deltaStock: 5 },
+          { sku: 'SKU-A2', deltaStock: -3 },
+        ],
+      }),
+    });
+    assert.equal(resBadTok.status, 409);
+    assert.equal((await resBadTok.json()).error.details.inventoryCode, 'PREVIEW_TOKEN_MISMATCH');
+
+    const batchId = 'batch-r36-shop-a-01';
+    const applyBody = {
+      confirmed: true,
+      previewToken: prevJson.data.previewToken,
+      batchId,
+      shopId: 'shop-a',
+      items: [
+        { sku: 'SKU-A1', deltaStock: 5 },
+        { sku: 'SKU-A2', deltaStock: -3 },
+      ],
+    };
+    const resApply = await app.request('/api/v1/inventory/bulk-adjust/apply', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(applyBody),
+    });
+    assert.equal(resApply.status, 200);
+    const applyJson = await resApply.json();
+    assert.equal(applyJson.data.updatedCount, 2);
+    assert.equal((rawDb.prepare("SELECT stock_quantity FROM inventory WHERE sku = 'SKU-A1'").get() as any).stock_quantity, 25);
+    assert.equal((rawDb.prepare("SELECT stock_quantity FROM inventory WHERE sku = 'SKU-A2'").get() as any).stock_quantity, 12);
+
+    // Idempotent replay via /bulk-update/apply returns replayed:true without double mutating stock
+    const resReplay = await app.request('/api/v1/inventory/bulk-update/apply', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(applyBody),
+    });
+    assert.equal(resReplay.status, 200);
+    const replayJson = await resReplay.json();
+    assert.equal(replayJson.data.replayed, true);
+    assert.equal((rawDb.prepare("SELECT stock_quantity FROM inventory WHERE sku = 'SKU-A1'").get() as any).stock_quantity, 25);
+
+    // Atomic rollback via /bulk-adjust/rollback restores both SKUs
+    const resRb = await app.request('/api/v1/inventory/bulk-adjust/rollback', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ batchId, shopId: 'shop-a' }),
+    });
+    assert.equal(resRb.status, 200);
+    assert.equal((rawDb.prepare("SELECT stock_quantity FROM inventory WHERE sku = 'SKU-A1'").get() as any).stock_quantity, 20);
+    assert.equal((rawDb.prepare("SELECT stock_quantity FROM inventory WHERE sku = 'SKU-A2'").get() as any).stock_quantity, 15);
   });
 });

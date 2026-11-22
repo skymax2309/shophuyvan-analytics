@@ -36,6 +36,7 @@ import { CronReconcilerService } from './modules/ops/cron-reconciler.service.ts'
 import { OrderService } from './modules/orders/order.service.ts';
 import { ShippingLabelService } from './modules/orders/shipping-label.service.ts';
 import { WebhookIngestionService } from './modules/channels/webhook-ingestion.service.ts';
+import { OrderEventSchemaError } from './modules/channels/order-event-cursor.service.ts';
 import { InventoryService } from './modules/inventory/inventory.service.ts';
 import { SkuMappingService } from './modules/inventory/sku-mapping.service.ts';
 import { ChatService } from './modules/chat/chat.service.ts';
@@ -1629,6 +1630,9 @@ app.post('/api/v1/shops/:shopId/sync-orders', async (c) => {
     if (isForbiddenError(err)) {
       return c.json(createErrorResponse(StandardErrorCodes.FORBIDDEN, err.message), 403);
     }
+    if (err instanceof OrderEventSchemaError) {
+      return c.json(createErrorResponse(err.code, err.message), err.httpStatus);
+    }
     return c.json(createErrorResponse(StandardErrorCodes.BAD_REQUEST, err.message), 400);
   }
 });
@@ -1953,6 +1957,9 @@ app.post('/api/webhooks/shopee', async (c) => {
 
     return c.json(createSuccessResponse(res));
   } catch (err: any) {
+    if (err instanceof OrderEventSchemaError) {
+      return c.json(createErrorResponse(err.code, err.message, { migrationCode: err.code }), err.httpStatus);
+    }
     return c.json(createErrorResponse(StandardErrorCodes.BAD_REQUEST, err.message), 400);
   }
 });
@@ -2129,6 +2136,9 @@ app.post('/api/webhooks/lazada', async (c) => {
 
     return c.json(createSuccessResponse(res));
   } catch (err: any) {
+    if (err instanceof OrderEventSchemaError) {
+      return c.json(createErrorResponse(err.code, err.message, { migrationCode: err.code }), err.httpStatus);
+    }
     return c.json(createErrorResponse(StandardErrorCodes.BAD_REQUEST, err.message), 400);
   }
 });
@@ -2263,6 +2273,9 @@ app.post('/api/webhooks/tiktok', async (c) => {
 
     return c.json(createSuccessResponse(res));
   } catch (err: any) {
+    if (err instanceof OrderEventSchemaError) {
+      return c.json(createErrorResponse(err.code, err.message, { migrationCode: err.code }), err.httpStatus);
+    }
     return c.json(createErrorResponse(StandardErrorCodes.BAD_REQUEST, err.message), 400);
   }
 });
@@ -2317,6 +2330,9 @@ app.post('/api/v1/channels/tiktok/import-csv', async (c) => {
       committedCount,
     }));
   } catch (err: any) {
+    if (err instanceof OrderEventSchemaError) {
+      return c.json(createErrorResponse(err.code, err.message, { migrationCode: err.code }), err.httpStatus);
+    }
     if (isForbiddenError(err)) {
       return c.json(createErrorResponse(StandardErrorCodes.FORBIDDEN, err.message), 403);
     }

@@ -124,6 +124,9 @@ function createInMemoryD1() {
       created_at INTEGER NOT NULL
     );
   `);
+  sqlite.exec(
+    readFileSync(resolve(__dirname, '../../services/app/migrations/0008_order_event_sequencing.sql'), 'utf8')
+  );
 
   function createStatement(sql: string, boundArgs: any[] = []) {
     return {

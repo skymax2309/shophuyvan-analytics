@@ -309,10 +309,17 @@ const CONTROLS = [
   },
   {
     id: 'T03',
-    name: 'TikTok: Đồng bộ thử chỉ đọc (Sync read-only)',
+    name: 'TikTok: Đồng bộ thử chỉ đọc (Sync read-only honest state)',
     view: 'view-shop-list',
     find: (p, vp) => (vp === 'mobile' ? p.locator('#r35-btn-bridge-reauth-mobile') : p.locator('#r35-btn-bridge-sync')),
-    effect: async (p) => true
+    effect: async (p, vp) => {
+      if (vp === 'mobile') return true;
+      return p.waitForFunction(() => {
+        const cur = window.OmiHubTikTokBridge?.getState()?.bridgeData;
+        const toastText = document.getElementById('toast-container')?.innerText || '';
+        return cur?.effectiveStatus !== 'SYNCING_READ_ONLY' && (toastText.includes('Worker cannot launch Chrome') || toastText.includes('collector'));
+      }, null, { timeout: 6000 }).then(() => true).catch(() => false);
+    }
   },
   {
     id: 'T04',
@@ -649,14 +656,25 @@ try {
         const orderSn = body.orderSn || body.order_sn || 'SN-TEST';
         const shopId = body.shopId || body.shop_id || 'shopA';
         const channel = body.channel || 'shopee';
+        const status = body.settlementStatus || body.settlement_status || 'MANUALLY_ENTERED_UNVERIFIED';
         const gmv = Number(body.gmvAmount || body.gmv_amount || 200000);
-        const net = Number(body.netPayout || body.net_payout || 180000);
+        const net = Number(body.netPayout ?? body.net_payout ?? 180000);
+        const sourceRef = String(body.sourceRef || body.source_ref || '').trim();
+        const settledAt = Number(body.settledAtEpochMs ?? body.settled_at ?? 0);
+
+        if (status === 'VERIFIED_SETTLED' && (!sourceRef || !Number.isFinite(settledAt) || settledAt <= 0)) {
+          return route.fulfill({
+            status: 400,
+            contentType: 'application/json',
+            body: JSON.stringify({ success: false, error: { code: 'SETTLEMENT_PROVENANCE_REQUIRED', message: 'sourceRef and settledAtEpochMs required' } })
+          });
+        }
 
         sqlite.prepare(`
-          INSERT INTO order_financials (order_sn, shop_id, channel, settlement_status, gmv_amount, net_payout, updated_at)
-          VALUES (?, ?, ?, 'VERIFIED_SETTLED', ?, ?, ?)
-          ON CONFLICT(shop_id, order_sn) DO UPDATE SET settlement_status = 'VERIFIED_SETTLED', net_payout = excluded.net_payout, updated_at = excluded.updated_at
-        `).run(orderSn, shopId, channel, gmv, net, Date.now());
+          INSERT INTO order_financials (order_sn, shop_id, channel, settlement_status, gmv_amount, net_payout, source_ref, settled_at, updated_at)
+          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+          ON CONFLICT(shop_id, order_sn) DO UPDATE SET settlement_status = excluded.settlement_status, net_payout = excluded.net_payout, source_ref = excluded.source_ref, settled_at = excluded.settled_at, updated_at = excluded.updated_at
+        `).run(orderSn, shopId, channel, status, gmv, net, sourceRef || null, settledAt || null, Date.now());
 
         return route.fulfill({
           status: 200,
@@ -796,13 +814,38 @@ try {
           contentType: 'application/json',
           body: JSON.stringify({
             success: true,
-            data: { valid: true, itemCount: Math.max(1, items.length), changes: [] }
+            data: {
+              valid: true,
+              itemCount: Math.max(1, items.length),
+              previewToken: `r36_matrix_preview_${Math.max(1, items.length)}`,
+              changes: []
+            }
           })
         });
       }
 
       if ((pathname === '/api/v1/inventory/bulk-adjust/apply' || pathname === '/api/v1/inventory/bulk-update/apply') && method === 'POST') {
         const body = JSON.parse(req.postData() || '{}');
+        if (body.confirmed !== true) {
+          return route.fulfill({
+            status: 400,
+            contentType: 'application/json',
+            body: JSON.stringify({
+              success: false,
+              error: { code: 'CONFIRMATION_REQUIRED', message: 'Bulk adjustment requires explicit confirmed: true' }
+            })
+          });
+        }
+        if (!body.previewToken || typeof body.previewToken !== 'string') {
+          return route.fulfill({
+            status: 400,
+            contentType: 'application/json',
+            body: JSON.stringify({
+              success: false,
+              error: { code: 'PREVIEW_TOKEN_REQUIRED', message: 'Bulk adjustment requires valid previewToken' }
+            })
+          });
+        }
         const batchId = body.batchId || `bulk_${Date.now()}`;
         sqlite.prepare(`
           UPDATE inventory SET stock_quantity = stock_quantity + 10 WHERE sku = 'H148_DEN'
@@ -985,12 +1028,20 @@ try {
       }
 
       if (pathname === '/api/v1/channels/tiktok/bridge/sync-readonly' && method === 'POST') {
+        const session = sqlite.prepare('SELECT * FROM tiktok_bridge_sessions WHERE shop_id = ?').get('shopB');
+        const effectiveStatus = session?.status || 'NOT_CONNECTED';
         return route.fulfill({
           status: 200,
           contentType: 'application/json',
           body: JSON.stringify({
             success: true,
-            data: { requested: true, status: 'SYNCING_READ_ONLY', note: 'Read-only sync initiated' }
+            data: {
+              requested: false,
+              dispatched: false,
+              status: effectiveStatus,
+              mode: 'MANUAL_COLLECTOR_PUSH_OR_CSV_ONLY',
+              note: 'Worker cannot launch Chrome or pull Seller Center directly. Orders sync only when an authorized local collector pushes an HMAC-signed snapshot or via authorized CSV import.'
+            }
           })
         });
       }
@@ -1110,7 +1161,10 @@ try {
         await page.waitForSelector('#r35-settle-order-sn', { state: 'visible', timeout: 5000 }).catch(() => {});
         await page.locator('#r35-settle-order-sn').fill('SN-A-001');
         await page.locator('#r35-settle-shop-id').fill('shopA');
-        await page.locator('#r35-settle-net-payout').fill('225000');
+        await page.locator('#r35-settle-status').selectOption('VERIFIED_SETTLED');
+        await page.locator('#r35-settle-net-payout').fill('220000');
+        await page.locator('#r35-settle-settled-at').fill('2026-11-22');
+        await page.locator('#r35-settle-source-ref').fill('shopee_payout:PAYOUT-MATRIX-20261122-01');
       }
       if (c.prep === 'fill-quick-edit') {
         await page.waitForSelector('#qe-input-stock', { state: 'visible', timeout: 5000 }).catch(() => {});

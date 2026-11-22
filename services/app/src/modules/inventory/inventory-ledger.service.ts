@@ -10,6 +10,7 @@
  * 6. ROP alerts, Purchase Order receipt with atomic stock import, and warehouse locations CRUD
  */
 
+import { createHash } from 'node:crypto';
 import { SkuMappingService } from './sku-mapping.service.ts';
 import type { InventoryEntity } from './inventory.service.ts';
 
@@ -27,14 +28,86 @@ export type ProductStatusTab = 'ALL' | 'ACTIVE' | 'LOW_STOCK' | 'OUT_OF_STOCK' |
 
 export class InventoryLedgerError extends Error {
   readonly code: string;
-  readonly httpStatus: 400 | 404 | 409 | 500;
+  readonly httpStatus: 400 | 403 | 404 | 409 | 500 | 503;
 
-  constructor(code: string, httpStatus: 400 | 404 | 409 | 500, message: string) {
+  constructor(code: string, httpStatus: 400 | 403 | 404 | 409 | 500 | 503, message: string) {
     super(`${code}: ${message}`);
     this.name = 'InventoryLedgerError';
     this.code = code;
     this.httpStatus = httpStatus;
   }
+}
+
+let lastCasStamp = 0;
+
+function nextCasTimestamp(prevUpdatedAt: number): number {
+  const prev = Number.isFinite(Number(prevUpdatedAt)) ? Math.trunc(Number(prevUpdatedAt)) : 0;
+  const next = Math.max(Date.now(), prev + 1, lastCasStamp + 1);
+  lastCasStamp = next;
+  return next;
+}
+
+function getErrorMessage(err: unknown): string {
+  if (!err) return '';
+  if (typeof err === 'string') return err;
+  if (err instanceof Error) {
+    const causeMsg = (err as any).cause?.message;
+    return causeMsg ? `${err.message} ${String(causeMsg)}` : err.message;
+  }
+  return String((err as any)?.message ?? err);
+}
+
+export function isMissingTableError(err: unknown): boolean {
+  return /no such table/i.test(getErrorMessage(err));
+}
+
+function isCasSkuNotNullError(err: unknown): boolean {
+  return /NOT NULL constraint failed:\s*stock_movements_ledger\.sku/i.test(getErrorMessage(err));
+}
+
+function isAuditTargetNotNullError(err: unknown): boolean {
+  return /NOT NULL constraint failed:\s*audit_logs\.target_id/i.test(getErrorMessage(err));
+}
+
+function isLedgerIdempotencyUniqueError(err: unknown): boolean {
+  return /UNIQUE constraint failed:\s*stock_movements_ledger\.idempotency_key/i.test(getErrorMessage(err));
+}
+
+function parseFiniteNumber(val: unknown): number | null {
+  if (val === undefined || val === null || typeof val === 'boolean') return null;
+  if (typeof val === 'string' && val.trim() === '') return null;
+  const n = Number(val);
+  return Number.isFinite(n) ? n : null;
+}
+
+function parseFiniteInteger(val: unknown): number | null {
+  const n = parseFiniteNumber(val);
+  return n !== null && Number.isInteger(n) ? n : null;
+}
+
+function normalizeScopeShopIds(scopeShopIds: unknown): ReadonlyArray<string> | null {
+  if (!Array.isArray(scopeShopIds)) return null;
+  const cleaned = scopeShopIds.map((s) => String(s).trim()).filter(Boolean);
+  if (cleaned.includes('*')) return null;
+  return cleaned;
+}
+
+function computeBulkPreviewToken(payload: {
+  shopId: string | null;
+  attribute: 'stock' | 'selling_price' | 'cost_price';
+  rows: ReadonlyArray<{ sku: string; currentValue: number; newValue: number; delta: number }>;
+}): string {
+  const canonical = JSON.stringify({
+    shopId: payload.shopId || null,
+    attribute: payload.attribute,
+    rows: payload.rows.map((r) => ({
+      sku: r.sku,
+      currentValue: r.currentValue,
+      newValue: r.newValue,
+      delta: r.delta,
+    })),
+  });
+  return `blkprev_${createHash('sha256').update(canonical, 'utf8').digest('hex').slice(0, 32)}`;
 }
 
 export interface StockMovementLedgerEntity {
@@ -201,192 +274,301 @@ export class InventoryLedgerService {
   }
 
   /**
+   * Verifies that Migration 0009 tables (`stock_movements_ledger` & `inventory_products`) exist.
+   * Non-SQL test doubles lacking `.first`/`.run` on `SELECT 1` are skipped gracefully.
+   */
+  async assertMigration0009Ready(db: D1Database): Promise<void> {
+    if (!db || typeof db.prepare !== 'function') {
+      return;
+    }
+    const probe = db.prepare('SELECT 1') as any;
+    if (!probe || typeof probe.first !== 'function' || typeof probe.run !== 'function') {
+      return;
+    }
+    const masterStmt = db.prepare(
+      "SELECT COUNT(*) as cnt FROM sqlite_master WHERE type = 'table' AND name IN ('stock_movements_ledger', 'inventory_products')"
+    ) as any;
+    if (!masterStmt || typeof masterStmt.first !== 'function') {
+      return;
+    }
+    const row = await masterStmt.first<{ cnt?: number }>();
+    if (Number(row?.cnt ?? 0) < 2) {
+      throw new InventoryLedgerError(
+        'MIGRATION_0009_REQUIRED',
+        503,
+        'Migration 0009 (stock_movements_ledger & inventory_products) is required before any inventory write operation.'
+      );
+    }
+  }
+
+  private mapLedgerReplay(existing: StockMovementLedgerEntity): AdjustStockResult {
+    return {
+      id: existing.id,
+      ledgerId: existing.id,
+      replayed: true,
+      sku: existing.sku,
+      movementType: existing.movement_type,
+      deltaPhysical: existing.delta_physical,
+      deltaReserved: existing.delta_reserved,
+      physicalAfter: existing.physical_after,
+      reservedAfter: existing.reserved_after,
+      availableAfter: Math.max(0, existing.physical_after - existing.reserved_after),
+      previous_stock: existing.physical_after - existing.delta_physical,
+      new_stock: existing.physical_after,
+      reserved_delta: existing.delta_reserved,
+    };
+  }
+
+  private async findLedgerByIdempotencyKey(
+    db: D1Database,
+    cleanIdempotencyKey: string
+  ): Promise<StockMovementLedgerEntity | null> {
+    try {
+      const existing = await db
+        .prepare('SELECT * FROM stock_movements_ledger WHERE idempotency_key = ? LIMIT 1')
+        .bind(cleanIdempotencyKey)
+        .first<StockMovementLedgerEntity>();
+      return existing || null;
+    } catch (err: unknown) {
+      if (isMissingTableError(err)) {
+        throw new InventoryLedgerError(
+          'MIGRATION_0009_REQUIRED',
+          503,
+          'Migration 0009 (stock_movements_ledger & inventory_products) is required before any inventory write operation.'
+        );
+      }
+      throw err;
+    }
+  }
+
+  private async assertShopAndSkuOwnership(
+    db: D1Database,
+    skus: ReadonlyArray<string>,
+    shopId: string | null,
+    scopeShopIds: ReadonlyArray<string> | null
+  ): Promise<void> {
+    if (!shopId && scopeShopIds === null) {
+      return;
+    }
+    if (shopId && scopeShopIds !== null && !scopeShopIds.includes(shopId)) {
+      throw new InventoryLedgerError(
+        'SHOP_ACCESS_DENIED',
+        403,
+        `Shop "${shopId}" is not within your authorized shop scope.`
+      );
+    }
+    for (const sku of skus) {
+      const mappingsRes = await db
+        .prepare('SELECT shop_id FROM sku_channel_mappings WHERE master_sku = ?')
+        .bind(sku)
+        .all<{ shop_id: string }>();
+      const mappedShops = (mappingsRes.results || []).map((m) => String(m.shop_id).trim()).filter(Boolean);
+      if (mappedShops.length > 0) {
+        if (shopId && !mappedShops.includes(shopId)) {
+          throw new InventoryLedgerError(
+            'SHOP_ACCESS_DENIED',
+            403,
+            `SKU "${sku}" does not belong to shop "${shopId}".`
+          );
+        }
+        if (scopeShopIds !== null && !mappedShops.some((s) => scopeShopIds.includes(s))) {
+          throw new InventoryLedgerError(
+            'SHOP_ACCESS_DENIED',
+            403,
+            `SKU "${sku}" belongs to shops outside your authorized scope.`
+          );
+        }
+      }
+    }
+  }
+
+  /**
    * Atomic CAS Stock Adjustment with Idempotency & Immutable Ledger (Rule 24, Rule 28)
    */
   async adjustStockAtomic(
     db: D1Database,
     params: AdjustStockAtomicParams
   ): Promise<AdjustStockResult> {
-    const cleanSku = params.sku.trim();
+    const cleanSku = typeof params?.sku === 'string' ? params.sku.trim() : '';
     if (!cleanSku) {
       throw new InventoryLedgerError('INVALID_SKU', 400, 'SKU is required.');
     }
-    if (!params.idempotencyKey?.trim()) {
+    const cleanIdempotencyKey = typeof params?.idempotencyKey === 'string' ? params.idempotencyKey.trim() : '';
+    if (!cleanIdempotencyKey) {
       throw new InventoryLedgerError('INVALID_IDEMPOTENCY_KEY', 400, 'idempotencyKey is required.');
     }
 
-    // 1. Idempotent check
-    try {
-      const existing = await db
-        .prepare('SELECT * FROM stock_movements_ledger WHERE idempotency_key = ? LIMIT 1')
-        .bind(params.idempotencyKey.trim())
-        .first<StockMovementLedgerEntity>();
-
-      if (existing) {
-        return {
-          id: existing.id,
-          ledgerId: existing.id,
-          replayed: true,
-          sku: existing.sku,
-          movementType: existing.movement_type,
-          deltaPhysical: existing.delta_physical,
-          deltaReserved: existing.delta_reserved,
-          physicalAfter: existing.physical_after,
-          reservedAfter: existing.reserved_after,
-          availableAfter: Math.max(0, existing.physical_after - existing.reserved_after),
-          previous_stock: existing.physical_after - existing.delta_physical,
-          new_stock: existing.physical_after,
-          reserved_delta: existing.delta_reserved,
-        };
+    const rawDeltaPhysical = params.deltaPhysical !== undefined ? params.deltaPhysical : params.deltaStock;
+    let deltaPhysical = 0;
+    if (rawDeltaPhysical !== undefined) {
+      const parsed = parseFiniteInteger(rawDeltaPhysical);
+      if (parsed === null) {
+        throw new InventoryLedgerError('INVALID_INPUT', 400, 'deltaPhysical must be a finite integer.');
       }
-    } catch (err: any) {
-      // If table doesn't exist yet, we continue for legacy migration compatibility
-      if (!err?.message?.includes('no such table')) {
-        throw err;
-      }
+      deltaPhysical = parsed;
     }
 
-    // 2. Read current inventory
-    const current = await db
-      .prepare('SELECT * FROM inventory WHERE sku = ? LIMIT 1')
-      .bind(cleanSku)
-      .first<InventoryEntity>();
-
-    if (!current) {
-      throw new InventoryLedgerError('SKU_NOT_FOUND', 404, `SKU "${cleanSku}" not found in inventory.`);
+    let deltaReserved = 0;
+    if (params.deltaReserved !== undefined) {
+      const parsed = parseFiniteInteger(params.deltaReserved);
+      if (parsed === null) {
+        throw new InventoryLedgerError('INVALID_INPUT', 400, 'deltaReserved must be a finite integer.');
+      }
+      deltaReserved = parsed;
     }
 
-    const currentPhysical = Number(current.stock_quantity || 0);
-    const currentReserved = Number(current.reserved_quantity || 0);
-    const deltaPhysical = Math.round((params.deltaPhysical !== undefined ? params.deltaPhysical : params.deltaStock) || 0);
-    const deltaReserved = Math.round(params.deltaReserved || 0);
-
-    const targetPhysical = currentPhysical + deltaPhysical;
-    const targetReserved = currentReserved + deltaReserved;
-    const targetAvailable = targetPhysical - targetReserved;
+    await this.assertMigration0009Ready(db);
 
     const enforceNonNegative = params.enforceAvailableNonNegative ?? !params.allowNegativeAvailable;
-
-    // Fast-fail checks before DB call
-    if (targetPhysical < 0) {
-      throw new InventoryLedgerError(
-        'INSUFFICIENT_STOCK',
-        400,
-        `Cannot reduce physical stock below 0 for ${cleanSku}. Current: ${currentPhysical}, Delta: ${deltaPhysical}`
-      );
-    }
-    if (targetReserved < 0) {
-      throw new InventoryLedgerError(
-        'INSUFFICIENT_STOCK',
-        400,
-        `Cannot reduce reserved stock below 0 for ${cleanSku}. Current: ${currentReserved}, Delta: ${deltaReserved}`
-      );
-    }
-    if (enforceNonNegative && targetAvailable < 0) {
-      throw new InventoryLedgerError(
-        'INSUFFICIENT_STOCK',
-        400,
-        `Insufficient available stock for ${cleanSku}. Available: ${currentPhysical - currentReserved}, Required: ${Math.abs(deltaPhysical || deltaReserved)}`
-      );
-    }
-
-    const now = Date.now();
-    const ledgerId = `mov_${now}_${Math.random().toString(36).slice(2, 8)}`;
     const allowNegativeFlag = enforceNonNegative ? 0 : 1;
     const movementType = (params.movementType || 'MANUAL_EDIT') as StockMovementType;
+    const MAX_CAS_ATTEMPTS = 5;
 
-    // 3. Atomic CAS statement
-    const updateStmt = db
-      .prepare(`
-        UPDATE inventory
-        SET stock_quantity = stock_quantity + ?,
-            reserved_quantity = reserved_quantity + ?,
-            updated_at = ?
-        WHERE sku = ?
-          AND (stock_quantity + ?) >= 0
-          AND (reserved_quantity + ?) >= 0
-          AND (? = 1 OR ((stock_quantity + ?) - (reserved_quantity + ?)) >= 0);
-      `)
-      .bind(
-        deltaPhysical,
-        deltaReserved,
-        now,
-        cleanSku,
-        deltaPhysical,
-        deltaReserved,
-        allowNegativeFlag,
-        deltaPhysical,
-        deltaReserved
-      );
+    for (let attempt = 0; attempt < MAX_CAS_ATTEMPTS; attempt++) {
+      // 1. Idempotent check
+      const existing = await this.findLedgerByIdempotencyKey(db, cleanIdempotencyKey);
+      if (existing) {
+        return this.mapLedgerReplay(existing);
+      }
 
-    const ledgerStmt = db
-      .prepare(`
-        INSERT INTO stock_movements_ledger (
-          id, idempotency_key, sku, shop_id, order_sn, batch_id, movement_type,
-          delta_physical, delta_reserved, physical_after, reserved_after,
-          operator_id, note, created_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
-      `)
-      .bind(
-        ledgerId,
-        params.idempotencyKey.trim(),
-        cleanSku,
-        params.shopId ?? null,
-        params.orderSn ?? null,
-        params.batchId ?? null,
-        movementType,
-        deltaPhysical,
-        deltaReserved,
-        targetPhysical,
-        targetReserved,
-        params.operatorId || 'system',
-        params.note ?? null,
-        now
-      );
+      // 2. Read current inventory (exact SQL preserved for concurrent interleaving hooks)
+      const current = await db
+        .prepare('SELECT * FROM inventory WHERE sku = ? LIMIT 1')
+        .bind(cleanSku)
+        .first<InventoryEntity>();
 
-    try {
-      const results = await db.batch([updateStmt, ledgerStmt]);
-      const updateChanges = Number((results?.[0] as any)?.meta?.changes ?? 0);
-      if (updateChanges !== 1) {
+      if (!current) {
+        throw new InventoryLedgerError('SKU_NOT_FOUND', 404, `SKU "${cleanSku}" not found in inventory.`);
+      }
+
+      const currentPhysical = Number(current.stock_quantity || 0);
+      const currentReserved = Number(current.reserved_quantity || 0);
+      const currentUpdatedAt = Number(current.updated_at || 0);
+
+      const targetPhysical = currentPhysical + deltaPhysical;
+      const targetReserved = currentReserved + deltaReserved;
+      const targetAvailable = targetPhysical - targetReserved;
+
+      // Fast-fail checks before DB call
+      if (targetPhysical < 0) {
         throw new InventoryLedgerError(
           'INSUFFICIENT_STOCK',
-          409,
-          `CAS failed for SKU ${cleanSku}: stock changed concurrently or constraint violated.`
+          400,
+          `Cannot reduce physical stock below 0 for ${cleanSku}. Current: ${currentPhysical}, Delta: ${deltaPhysical}`
         );
       }
-    } catch (err: any) {
-      if (err instanceof InventoryLedgerError) throw err;
-      if (err?.message?.includes('no such table')) {
-        // Fallback for legacy database without stock_movements_ledger
-        const res = await updateStmt.run();
-        const changes = Number((res as any)?.meta?.changes ?? 0);
-        if (changes !== 1) {
+      if (targetReserved < 0) {
+        throw new InventoryLedgerError(
+          'INSUFFICIENT_STOCK',
+          400,
+          `Cannot reduce reserved stock below 0 for ${cleanSku}. Current: ${currentReserved}, Delta: ${deltaReserved}`
+        );
+      }
+      if (enforceNonNegative && targetAvailable < 0) {
+        throw new InventoryLedgerError(
+          'INSUFFICIENT_STOCK',
+          400,
+          `Insufficient available stock for ${cleanSku}. Available: ${currentPhysical - currentReserved}, Required: ${Math.abs(deltaPhysical || deltaReserved)}`
+        );
+      }
+
+      const casUpdatedAt = nextCasTimestamp(currentUpdatedAt);
+      const ledgerId = `mov_${casUpdatedAt}_${attempt}_${Math.random().toString(36).slice(2, 8)}`;
+
+      // 3. Truly atomic CAS + conditional ledger write inside single transaction
+      const updateStmt = db
+        .prepare(
+          `UPDATE inventory SET stock_quantity = stock_quantity + ?, reserved_quantity = reserved_quantity + ?, updated_at = ? WHERE sku = ? AND stock_quantity = ? AND reserved_quantity = ? AND updated_at = ? AND (stock_quantity + ?) >= 0 AND (reserved_quantity + ?) >= 0 AND (? = 1 OR ((stock_quantity + ?) - (reserved_quantity + ?)) >= 0) AND NOT EXISTS (SELECT 1 FROM stock_movements_ledger WHERE idempotency_key = ?);`
+        )
+        .bind(
+          deltaPhysical,
+          deltaReserved,
+          casUpdatedAt,
+          cleanSku,
+          currentPhysical,
+          currentReserved,
+          currentUpdatedAt,
+          deltaPhysical,
+          deltaReserved,
+          allowNegativeFlag,
+          deltaPhysical,
+          deltaReserved,
+          cleanIdempotencyKey
+        );
+
+      const ledgerStmt = db
+        .prepare(
+          `INSERT INTO stock_movements_ledger (id, idempotency_key, sku, shop_id, order_sn, batch_id, movement_type, delta_physical, delta_reserved, physical_after, reserved_after, operator_id, note, created_at) VALUES (?, ?, CASE WHEN changes() = 1 THEN ? ELSE NULL END, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);`
+        )
+        .bind(
+          ledgerId,
+          cleanIdempotencyKey,
+          cleanSku,
+          params.shopId ?? null,
+          params.orderSn ?? null,
+          params.batchId ?? null,
+          movementType,
+          deltaPhysical,
+          deltaReserved,
+          targetPhysical,
+          targetReserved,
+          params.operatorId || 'system',
+          params.note ?? null,
+          casUpdatedAt
+        );
+
+      try {
+        const results = await db.batch([updateStmt, ledgerStmt]);
+        const updateChanges = Number((results?.[0] as any)?.meta?.changes ?? 0);
+        const ledgerChanges = Number((results?.[1] as any)?.meta?.changes ?? 0);
+        if (updateChanges !== 1 || ledgerChanges !== 1) {
           throw new InventoryLedgerError(
             'INSUFFICIENT_STOCK',
             409,
-            `CAS failed for SKU ${cleanSku}.`
+            `CAS failed for SKU ${cleanSku}: stock changed concurrently or constraint violated.`
           );
         }
-      } else {
+
+        return {
+          id: ledgerId,
+          ledgerId,
+          replayed: false,
+          sku: cleanSku,
+          movementType,
+          deltaPhysical,
+          deltaReserved,
+          physicalAfter: targetPhysical,
+          reservedAfter: targetReserved,
+          availableAfter: Math.max(0, targetAvailable),
+          previous_stock: currentPhysical,
+          new_stock: targetPhysical,
+          reserved_delta: deltaReserved,
+        };
+      } catch (err: unknown) {
+        if (err instanceof InventoryLedgerError) throw err;
+        if (isMissingTableError(err)) {
+          throw new InventoryLedgerError(
+            'MIGRATION_0009_REQUIRED',
+            503,
+            'Migration 0009 (stock_movements_ledger & inventory_products) is required before any inventory write operation.'
+          );
+        }
+        if (isCasSkuNotNullError(err) || isLedgerIdempotencyUniqueError(err)) {
+          const replayed = await this.findLedgerByIdempotencyKey(db, cleanIdempotencyKey);
+          if (replayed) {
+            return this.mapLedgerReplay(replayed);
+          }
+          continue;
+        }
         throw err;
       }
     }
 
-    return {
-      id: ledgerId,
-      ledgerId,
-      replayed: false,
-      sku: cleanSku,
-      movementType,
-      deltaPhysical,
-      deltaReserved,
-      physicalAfter: targetPhysical,
-      reservedAfter: targetReserved,
-      availableAfter: Math.max(0, targetAvailable),
-      previous_stock: currentPhysical,
-      new_stock: targetPhysical,
-      reserved_delta: deltaReserved,
-    };
+    throw new InventoryLedgerError(
+      'INSUFFICIENT_STOCK',
+      409,
+      `CAS failed for SKU ${cleanSku} after ${MAX_CAS_ATTEMPTS} concurrent retry attempts.`
+    );
   }
 
   // ==============================================================================
@@ -412,25 +594,21 @@ export class InventoryLedgerService {
    * Reserves stock when an order is created / confirmed.
    */
   async reserveStockForOrder(db: D1Database, params: OrderLifecycleParams): Promise<void> {
+    await this.assertMigration0009Ready(db);
     for (const item of params.items) {
       const { masterSku, quantity } = await this.resolveMasterSkuAndQty(db, params.shopId, item.sku, item.quantity);
       const idempotencyKey = `res:${params.channel}:${params.shopId}:${params.orderSn}:${masterSku}`;
-      try {
-        await this.adjustStockAtomic(db, {
-          idempotencyKey,
-          sku: masterSku,
-          deltaPhysical: 0,
-          deltaReserved: quantity,
-          movementType: 'RESERVE',
-          operatorId: params.operatorId,
-          shopId: params.shopId,
-          orderSn: params.orderSn,
-          note: params.note || `Order ${params.orderSn} reserved`,
-        });
-      } catch (err: any) {
-        if (err?.message?.includes('no such table')) return;
-        throw err;
-      }
+      await this.adjustStockAtomic(db, {
+        idempotencyKey,
+        sku: masterSku,
+        deltaPhysical: 0,
+        deltaReserved: quantity,
+        movementType: 'RESERVE',
+        operatorId: params.operatorId,
+        shopId: params.shopId,
+        orderSn: params.orderSn,
+        note: params.note || `Order ${params.orderSn} reserved`,
+      });
     }
   }
 
@@ -438,25 +616,21 @@ export class InventoryLedgerService {
    * Commits fulfillment when order is packed/shipped (deducts physical stock & reservation).
    */
   async commitOrderFulfillment(db: D1Database, params: OrderLifecycleParams): Promise<void> {
+    await this.assertMigration0009Ready(db);
     for (const item of params.items) {
       const { masterSku, quantity } = await this.resolveMasterSkuAndQty(db, params.shopId, item.sku, item.quantity);
       const idempotencyKey = `fulfill:${params.channel}:${params.shopId}:${params.orderSn}:${masterSku}`;
-      try {
-        await this.adjustStockAtomic(db, {
-          idempotencyKey,
-          sku: masterSku,
-          deltaPhysical: -quantity,
-          deltaReserved: -quantity,
-          movementType: 'FULFILL_DEDUCT',
-          operatorId: params.operatorId,
-          shopId: params.shopId,
-          orderSn: params.orderSn,
-          note: params.note || `Order ${params.orderSn} fulfilled`,
-        });
-      } catch (err: any) {
-        if (err?.message?.includes('no such table')) return;
-        throw err;
-      }
+      await this.adjustStockAtomic(db, {
+        idempotencyKey,
+        sku: masterSku,
+        deltaPhysical: -quantity,
+        deltaReserved: -quantity,
+        movementType: 'FULFILL_DEDUCT',
+        operatorId: params.operatorId,
+        shopId: params.shopId,
+        orderSn: params.orderSn,
+        note: params.note || `Order ${params.orderSn} fulfilled`,
+      });
     }
   }
 
@@ -464,25 +638,21 @@ export class InventoryLedgerService {
    * Releases stock reservation when order is cancelled before shipping.
    */
   async releaseOrderReservation(db: D1Database, params: OrderLifecycleParams): Promise<void> {
+    await this.assertMigration0009Ready(db);
     for (const item of params.items) {
       const { masterSku, quantity } = await this.resolveMasterSkuAndQty(db, params.shopId, item.sku, item.quantity);
       const idempotencyKey = `cancel:${params.channel}:${params.shopId}:${params.orderSn}:${masterSku}`;
-      try {
-        await this.adjustStockAtomic(db, {
-          idempotencyKey,
-          sku: masterSku,
-          deltaPhysical: 0,
-          deltaReserved: -quantity,
-          movementType: 'CANCEL_RELEASE',
-          operatorId: params.operatorId,
-          shopId: params.shopId,
-          orderSn: params.orderSn,
-          note: params.note || `Order ${params.orderSn} cancelled`,
-        });
-      } catch (err: any) {
-        if (err?.message?.includes('no such table')) return;
-        throw err;
-      }
+      await this.adjustStockAtomic(db, {
+        idempotencyKey,
+        sku: masterSku,
+        deltaPhysical: 0,
+        deltaReserved: -quantity,
+        movementType: 'CANCEL_RELEASE',
+        operatorId: params.operatorId,
+        shopId: params.shopId,
+        orderSn: params.orderSn,
+        note: params.note || `Order ${params.orderSn} cancelled`,
+      });
     }
   }
 
@@ -490,25 +660,21 @@ export class InventoryLedgerService {
    * Restocks physical inventory when a returned order arrives at the warehouse.
    */
   async restockReturnedOrder(db: D1Database, params: OrderLifecycleParams): Promise<void> {
+    await this.assertMigration0009Ready(db);
     for (const item of params.items) {
       const { masterSku, quantity } = await this.resolveMasterSkuAndQty(db, params.shopId, item.sku, item.quantity);
       const idempotencyKey = `return:${params.channel}:${params.shopId}:${params.orderSn}:${masterSku}`;
-      try {
-        await this.adjustStockAtomic(db, {
-          idempotencyKey,
-          sku: masterSku,
-          deltaPhysical: quantity,
-          deltaReserved: 0,
-          movementType: 'RETURN_RESTOCK',
-          operatorId: params.operatorId,
-          shopId: params.shopId,
-          orderSn: params.orderSn,
-          note: params.note || `Order ${params.orderSn} returned restock`,
-        });
-      } catch (err: any) {
-        if (err?.message?.includes('no such table')) return;
-        throw err;
-      }
+      await this.adjustStockAtomic(db, {
+        idempotencyKey,
+        sku: masterSku,
+        deltaPhysical: quantity,
+        deltaReserved: 0,
+        movementType: 'RETURN_RESTOCK',
+        operatorId: params.operatorId,
+        shopId: params.shopId,
+        orderSn: params.orderSn,
+        note: params.note || `Order ${params.orderSn} returned restock`,
+      });
     }
   }
 
@@ -666,14 +832,16 @@ export class InventoryLedgerService {
    * Creates or updates product across both `inventory` and `inventory_products` tables.
    */
   async upsertProduct(db: D1Database, input: UpsertProductInput): Promise<{ success: boolean; sku: string }> {
-    const cleanSku = input.sku.trim();
+    const cleanSku = typeof input?.sku === 'string' ? input.sku.trim() : '';
     if (!cleanSku) {
       throw new InventoryLedgerError('INVALID_INPUT', 400, 'SKU is required.');
     }
-    const cleanName = (input.productName ?? (input as any).variantName ?? '').trim();
+    const cleanName = String(input?.productName ?? (input as any)?.variantName ?? '').trim();
     if (!cleanName) {
       throw new InventoryLedgerError('INVALID_INPUT', 400, 'productName is required.');
     }
+
+    await this.assertMigration0009Ready(db);
 
     const now = Date.now();
     const invId = `inv_${cleanSku}`;
@@ -745,12 +913,15 @@ export class InventoryLedgerService {
 
     try {
       await db.batch([invStmt, prodStmt]);
-    } catch (err: any) {
-      if (err?.message?.includes('no such table')) {
-        await invStmt.run();
-      } else {
-        throw err;
+    } catch (err: unknown) {
+      if (isMissingTableError(err)) {
+        throw new InventoryLedgerError(
+          'MIGRATION_0009_REQUIRED',
+          503,
+          'Migration 0009 (stock_movements_ledger & inventory_products) is required before any inventory write operation.'
+        );
       }
+      throw err;
     }
 
     return { success: true, sku: cleanSku };
@@ -770,7 +941,13 @@ export class InventoryLedgerService {
       readonly note?: string;
     }
   ): Promise<{ success: boolean; sku: string }> {
-    const cleanSku = params.sku.trim();
+    const cleanSku = typeof params?.sku === 'string' ? params.sku.trim() : '';
+    if (!cleanSku) {
+      throw new InventoryLedgerError('INVALID_INPUT', 400, 'SKU is required.');
+    }
+
+    await this.assertMigration0009Ready(db);
+
     const current = await db
       .prepare('SELECT * FROM inventory WHERE sku = ? LIMIT 1')
       .bind(cleanSku)
@@ -780,39 +957,53 @@ export class InventoryLedgerService {
       throw new InventoryLedgerError('SKU_NOT_FOUND', 404, `SKU ${cleanSku} not found.`);
     }
 
-    const now = Date.now();
-
-    // 1. If stock changed, run atomic adjust with MANUAL_EDIT movement
-    if (params.stockQuantity !== undefined && params.stockQuantity !== current.stock_quantity) {
-      const deltaPhysical = params.stockQuantity - current.stock_quantity;
-      const idempotencyKey = `manual:${cleanSku}:${now}_${Math.random().toString(36).slice(2, 6)}`;
-      await this.adjustStockAtomic(db, {
-        idempotencyKey,
-        sku: cleanSku,
-        deltaPhysical,
-        deltaReserved: 0,
-        movementType: 'MANUAL_EDIT',
-        operatorId: params.operatorId,
-        note: params.note || `Quick stock edit to ${params.stockQuantity}`,
-      });
+    if (params.stockQuantity !== undefined) {
+      const parsedStock = parseFiniteInteger(params.stockQuantity);
+      if (parsedStock === null || parsedStock < 0) {
+        throw new InventoryLedgerError('INVALID_INPUT', 400, 'stockQuantity must be a non-negative integer.');
+      }
+      if (parsedStock !== current.stock_quantity) {
+        const deltaPhysical = parsedStock - current.stock_quantity;
+        const now = Date.now();
+        const idempotencyKey = `manual:${cleanSku}:${now}_${Math.random().toString(36).slice(2, 6)}`;
+        await this.adjustStockAtomic(db, {
+          idempotencyKey,
+          sku: cleanSku,
+          deltaPhysical,
+          deltaReserved: 0,
+          movementType: 'MANUAL_EDIT',
+          operatorId: params.operatorId,
+          note: params.note || `Quick stock edit to ${parsedStock}`,
+        });
+      }
     }
 
-    // 2. Update prices in inventory and inventory_products
-    const newSelling = params.sellingPrice ?? current.selling_price;
-    const newCost = params.costPrice ?? current.cost_price;
+    // 2. Update prices atomically in inventory and inventory_products
+    const newSelling = params.sellingPrice !== undefined ? parseFiniteNumber(params.sellingPrice) : current.selling_price;
+    const newCost = params.costPrice !== undefined ? parseFiniteNumber(params.costPrice) : current.cost_price;
+    if (newSelling === null || newSelling < 0 || newCost === null || newCost < 0) {
+      throw new InventoryLedgerError('INVALID_INPUT', 400, 'sellingPrice and costPrice must be non-negative numbers.');
+    }
 
-    await db
+    const now = Date.now();
+    const invPriceStmt = db
       .prepare('UPDATE inventory SET selling_price = ?, cost_price = ?, updated_at = ? WHERE sku = ?')
-      .bind(newSelling, newCost, now, cleanSku)
-      .run();
+      .bind(newSelling, newCost, now, cleanSku);
+    const prodPriceStmt = db
+      .prepare('UPDATE inventory_products SET unit_price = ?, cost_price = ?, updated_at = ? WHERE sku = ?')
+      .bind(newSelling, newCost, now, cleanSku);
 
     try {
-      await db
-        .prepare('UPDATE inventory_products SET unit_price = ?, cost_price = ?, updated_at = ? WHERE sku = ?')
-        .bind(newSelling, newCost, now, cleanSku)
-        .run();
-    } catch {
-      // Ignore if table missing
+      await db.batch([invPriceStmt, prodPriceStmt]);
+    } catch (err: unknown) {
+      if (isMissingTableError(err)) {
+        throw new InventoryLedgerError(
+          'MIGRATION_0009_REQUIRED',
+          503,
+          'Migration 0009 (stock_movements_ledger & inventory_products) is required before any inventory write operation.'
+        );
+      }
+      throw err;
     }
 
     return { success: true, sku: cleanSku };
@@ -826,7 +1017,13 @@ export class InventoryLedgerService {
     sku: string,
     action: 'HIDE' | 'DELETE'
   ): Promise<{ success: boolean; action: string }> {
-    const cleanSku = sku.trim();
+    const cleanSku = typeof sku === 'string' ? sku.trim() : '';
+    if (!cleanSku) {
+      throw new InventoryLedgerError('INVALID_INPUT', 400, 'SKU is required.');
+    }
+
+    await this.assertMigration0009Ready(db);
+
     const current = await db
       .prepare('SELECT * FROM inventory WHERE sku = ? LIMIT 1')
       .bind(cleanSku)
@@ -846,10 +1043,21 @@ export class InventoryLedgerService {
           `Cannot delete SKU ${cleanSku} with positive stock (${current.stock_quantity}) or reservations (${current.reserved_quantity}). Hide product instead.`
         );
       }
-      await db.prepare('DELETE FROM inventory WHERE sku = ?').bind(cleanSku).run();
       try {
-        await db.prepare('DELETE FROM inventory_products WHERE sku = ?').bind(cleanSku).run();
-      } catch {}
+        await db.batch([
+          db.prepare('DELETE FROM inventory WHERE sku = ?').bind(cleanSku),
+          db.prepare('DELETE FROM inventory_products WHERE sku = ?').bind(cleanSku),
+        ]);
+      } catch (err: unknown) {
+        if (isMissingTableError(err)) {
+          throw new InventoryLedgerError(
+            'MIGRATION_0009_REQUIRED',
+            503,
+            'Migration 0009 (stock_movements_ledger & inventory_products) is required before any inventory write operation.'
+          );
+        }
+        throw err;
+      }
       return { success: true, action: 'DELETED' };
     }
 
@@ -859,8 +1067,15 @@ export class InventoryLedgerService {
         .prepare("UPDATE inventory_products SET status = 'HIDDEN', updated_at = ? WHERE sku = ?")
         .bind(now, cleanSku)
         .run();
-    } catch {
-      // If table doesn't exist, we can't hide it
+    } catch (err: unknown) {
+      if (isMissingTableError(err)) {
+        throw new InventoryLedgerError(
+          'MIGRATION_0009_REQUIRED',
+          503,
+          'Migration 0009 (stock_movements_ledger & inventory_products) is required before any inventory write operation.'
+        );
+      }
+      throw err;
     }
 
     return { success: true, action: 'HIDDEN' };
@@ -871,71 +1086,217 @@ export class InventoryLedgerService {
   // ==============================================================================
 
   /**
-   * Previews mathematical bulk adjustments on stock or prices.
+   * Previews mathematical bulk adjustments on stock or prices and emits an immutable SHA-256 previewToken.
    */
   async previewBulkAdjust(db: D1Database, params: any): Promise<any> {
-    if (Array.isArray(params)) {
+    const isArrayInput = Array.isArray(params);
+    const shopId = !isArrayInput && typeof params?.shopId === 'string' ? params.shopId.trim() || null : null;
+    const scopeShopIds = !isArrayInput ? normalizeScopeShopIds(params?.scopeShopIds) : null;
+
+    if (isArrayInput || (params && typeof params === 'object' && params.items !== undefined)) {
+      const rawItems = isArrayInput ? params : params.items;
+      const errors: Array<{ sku?: string; code: string; message: string }> = [];
       const rows: any[] = [];
-      for (const item of params) {
+
+      if (!Array.isArray(rawItems) || rawItems.length === 0) {
+        errors.push({ code: 'INVALID_INPUT', message: 'items must be a non-empty array.' });
+        return { valid: false, errors, itemCount: 0, items: [], rows: [], previewToken: null };
+      }
+      if (rawItems.length > 100) {
+        errors.push({ code: 'INVALID_INPUT', message: 'Bulk adjustment is limited to at most 100 items.' });
+        return { valid: false, errors, itemCount: 0, items: [], rows: [], previewToken: null };
+      }
+
+      const seenSkus = new Set<string>();
+      const validSkusForScope: string[] = [];
+
+      for (const item of rawItems) {
+        const sku = typeof item?.sku === 'string' ? item.sku.trim() : '';
+        if (!sku) {
+          errors.push({ code: 'INVALID_INPUT', message: 'Each bulk item requires a non-empty string sku.' });
+          continue;
+        }
+        if (seenSkus.has(sku)) {
+          errors.push({ sku, code: 'INVALID_INPUT', message: `Duplicate SKU "${sku}" in bulk preview.` });
+          continue;
+        }
+        seenSkus.add(sku);
+        validSkusForScope.push(sku);
+
+        const rawDelta = item?.deltaStock !== undefined ? item.deltaStock : item?.deltaPhysical;
+        const delta = parseFiniteInteger(rawDelta);
+        if (delta === null || item?.deltaReserved !== undefined) {
+          errors.push({
+            sku,
+            code: 'INVALID_INPUT',
+            message: `SKU "${sku}" requires a finite integer deltaStock/deltaPhysical.`,
+          });
+          continue;
+        }
+
         const current = await db
           .prepare('SELECT * FROM inventory WHERE sku = ? LIMIT 1')
-          .bind(item.sku)
+          .bind(sku)
           .first<InventoryEntity>();
-        if (!current) continue;
-        const delta = item.deltaStock ?? item.deltaPhysical ?? 0;
+
+        if (!current) {
+          errors.push({ sku, code: 'SKU_NOT_FOUND', message: `SKU "${sku}" not found in inventory.` });
+          continue;
+        }
+
+        const currentPhysical = Number(current.stock_quantity || 0);
+        const currentReserved = Number(current.reserved_quantity || 0);
+        const newPhysical = currentPhysical + delta;
+        const availableAfter = newPhysical - currentReserved;
+        let warning: string | undefined;
+
+        if (newPhysical < 0) {
+          errors.push({
+            sku,
+            code: 'INSUFFICIENT_STOCK',
+            message: `Resulting physical stock for "${sku}" would be negative (${newPhysical}).`,
+          });
+        } else if (availableAfter < 0) {
+          warning = `Cảnh báo: Tồn khả dụng sẽ âm (${availableAfter}) do đang có ${currentReserved} đơn giữ hàng.`;
+          errors.push({
+            sku,
+            code: 'INSUFFICIENT_STOCK',
+            message: `Resulting available stock for "${sku}" would be negative (${availableAfter}).`,
+          });
+        }
+
         rows.push({
-          sku: item.sku,
+          sku,
           productName: current.product_name,
-          currentValue: current.stock_quantity,
-          newValue: current.stock_quantity + delta,
+          currentValue: currentPhysical,
+          newValue: newPhysical,
           delta,
+          reservedQuantity: currentReserved,
+          availableAfter,
+          ...(warning ? { warning } : {}),
         });
       }
-      return { valid: true, items: rows };
+
+      if (validSkusForScope.length > 0 && (shopId || scopeShopIds !== null)) {
+        await this.assertShopAndSkuOwnership(db, validSkusForScope, shopId, scopeShopIds);
+      }
+
+      const valid = errors.length === 0 && rows.length === rawItems.length && rows.length > 0;
+      const previewToken = valid ? computeBulkPreviewToken({ shopId, attribute: 'stock', rows }) : null;
+      return { valid, errors, itemCount: rows.length, items: rows, rows, previewToken };
     }
 
-    if (!params.skus || params.skus.length === 0) return Object.assign([], { valid: true });
+    if (!params || typeof params !== 'object' || !Array.isArray(params.skus) || params.skus.length === 0) {
+      const emptyErrors = [{ code: 'INVALID_INPUT', message: 'Either non-empty items or skus is required.' }];
+      return Object.assign([], {
+        valid: false,
+        itemCount: 0,
+        previewToken: null,
+        errors: emptyErrors,
+        items: [],
+        rows: [],
+      });
+    }
 
+    const errors: Array<{ sku?: string; code: string; message: string }> = [];
     const rows: BulkAdjustPreviewRow[] = [];
+    const validAttrs = new Set(['stock', 'selling_price', 'cost_price']);
+    const validOps = new Set(['SET', 'ADD', 'SUBTRACT', 'PERCENT']);
+    const attribute = params.attribute as 'stock' | 'selling_price' | 'cost_price';
+    const operator = params.operator as 'SET' | 'ADD' | 'SUBTRACT' | 'PERCENT';
+    const parsedVal = parseFiniteNumber(params.value);
+
+    if (!validAttrs.has(attribute)) {
+      errors.push({ code: 'INVALID_INPUT', message: 'attribute must be stock, selling_price, or cost_price.' });
+    }
+    if (!validOps.has(operator)) {
+      errors.push({ code: 'INVALID_INPUT', message: 'operator must be SET, ADD, SUBTRACT, or PERCENT.' });
+    }
+    if (parsedVal === null) {
+      errors.push({ code: 'INVALID_INPUT', message: 'value must be a finite number.' });
+    } else if (attribute === 'stock' && operator !== 'PERCENT' && !Number.isInteger(parsedVal)) {
+      errors.push({ code: 'INVALID_INPUT', message: 'Stock adjustment value must be an integer.' });
+    }
+    if (params.skus.length > 100) {
+      errors.push({ code: 'INVALID_INPUT', message: 'Bulk adjustment is limited to at most 100 SKUs.' });
+    }
+
+    if (errors.length > 0) {
+      return Object.assign(rows, { valid: false, itemCount: 0, previewToken: null, errors, items: rows, rows });
+    }
+
+    const seenSkus = new Set<string>();
+    const validSkusForScope: string[] = [];
+
     for (const rawSku of params.skus) {
-      const sku = rawSku.trim();
+      const sku = typeof rawSku === 'string' ? rawSku.trim() : '';
+      if (!sku) {
+        errors.push({ code: 'INVALID_INPUT', message: 'Each SKU must be a non-empty string.' });
+        continue;
+      }
+      if (seenSkus.has(sku)) {
+        errors.push({ sku, code: 'INVALID_INPUT', message: `Duplicate SKU "${sku}" in bulk preview.` });
+        continue;
+      }
+      seenSkus.add(sku);
+      validSkusForScope.push(sku);
+
       const current = await db
         .prepare('SELECT * FROM inventory WHERE sku = ? LIMIT 1')
         .bind(sku)
         .first<InventoryEntity>();
 
-      if (!current) continue;
+      if (!current) {
+        errors.push({ sku, code: 'SKU_NOT_FOUND', message: `SKU "${sku}" not found in inventory.` });
+        continue;
+      }
 
       let currentVal = 0;
-      if (params.attribute === 'stock') currentVal = current.stock_quantity;
-      else if (params.attribute === 'selling_price') currentVal = current.selling_price;
-      else if (params.attribute === 'cost_price') currentVal = current.cost_price;
+      if (attribute === 'stock') currentVal = Number(current.stock_quantity || 0);
+      else if (attribute === 'selling_price') currentVal = Number(current.selling_price || 0);
+      else if (attribute === 'cost_price') currentVal = Number(current.cost_price || 0);
 
       let newVal = currentVal;
-      switch (params.operator) {
+      switch (operator) {
         case 'SET':
-          newVal = params.value;
+          newVal = parsedVal!;
           break;
         case 'ADD':
-          newVal = currentVal + params.value;
+          newVal = currentVal + parsedVal!;
           break;
         case 'SUBTRACT':
-          newVal = currentVal - params.value;
+          newVal = currentVal - parsedVal!;
           break;
         case 'PERCENT':
-          newVal = Math.round(currentVal * (1 + params.value / 100));
+          newVal = Math.round(currentVal * (1 + parsedVal! / 100));
           break;
       }
 
-      newVal = Math.max(0, newVal);
       const delta = newVal - currentVal;
       let warning: string | undefined;
 
-      if (params.attribute === 'stock') {
-        const availableAfter = newVal - current.reserved_quantity;
-        if (availableAfter < 0) {
-          warning = `Cảnh báo: Tồn khả dụng sẽ âm (${availableAfter}) do đang có ${current.reserved_quantity} đơn giữ hàng.`;
+      if (attribute === 'stock') {
+        if (!Number.isInteger(newVal) || !Number.isInteger(delta)) {
+          errors.push({ sku, code: 'INVALID_INPUT', message: `Stock delta for "${sku}" must be an integer.` });
+        } else if (newVal < 0) {
+          errors.push({
+            sku,
+            code: 'INSUFFICIENT_STOCK',
+            message: `Resulting physical stock for "${sku}" would be negative (${newVal}).`,
+          });
+        } else {
+          const availableAfter = newVal - Number(current.reserved_quantity || 0);
+          if (availableAfter < 0) {
+            warning = `Cảnh báo: Tồn khả dụng sẽ âm (${availableAfter}) do đang có ${current.reserved_quantity} đơn giữ hàng.`;
+            errors.push({
+              sku,
+              code: 'INSUFFICIENT_STOCK',
+              message: `Resulting available stock for "${sku}" would be negative (${availableAfter}).`,
+            });
+          }
         }
+      } else if (newVal < 0) {
+        errors.push({ sku, code: 'INVALID_INPUT', message: `Resulting price for "${sku}" cannot be negative (${newVal}).` });
       }
 
       rows.push({
@@ -948,118 +1309,518 @@ export class InventoryLedgerService {
       });
     }
 
-    return Object.assign(rows, { valid: true });
+    if (validSkusForScope.length > 0 && (shopId || scopeShopIds !== null)) {
+      await this.assertShopAndSkuOwnership(db, validSkusForScope, shopId, scopeShopIds);
+    }
+
+    const valid = errors.length === 0 && rows.length === params.skus.length && rows.length > 0;
+    const previewToken = valid ? computeBulkPreviewToken({ shopId, attribute, rows }) : null;
+
+    return Object.assign(rows, { valid, itemCount: rows.length, previewToken, errors, items: rows, rows });
   }
 
   /**
-   * Applies bulk adjustment. Requires `confirmed: true`. Writes atomic ledger rows with `batchId`.
+   * Applies bulk adjustment. Requires strict `confirmed: true`, valid schema, shop/SKU scope,
+   * preview token verification (when supplied/required), and single-batch all-or-nothing atomicity.
    */
   async applyBulkAdjust(
     db: D1Database,
     params: any
-  ): Promise<{ batchId: string; updatedCount: number; affectedSkus?: ReadonlyArray<string> }> {
-    if (params.items && Array.isArray(params.items)) {
-      const batchId = params.batchId || `bulk_${Date.now()}`;
-      for (const item of params.items) {
-        const delta = item.deltaStock ?? item.deltaPhysical ?? 0;
-        await this.adjustStockAtomic(db, {
-          idempotencyKey: `bulk:${batchId}:${item.sku}`,
-          sku: item.sku,
-          deltaPhysical: delta,
-          deltaReserved: 0,
-          movementType: 'BULK_ADJUST',
-          operatorId: params.operatorId || 'system',
-          batchId,
-        });
-      }
-      return { batchId, updatedCount: params.items.length, affectedSkus: params.items.map((i: any) => i.sku) };
-    }
-
-    if (!params.confirmed) {
+  ): Promise<{ batchId: string; updatedCount: number; affectedSkus?: ReadonlyArray<string>; replayed?: boolean }> {
+    // FIRST CHECK: fail-closed confirmation gate BEFORE all branches and BEFORE any DB read/write
+    if (params?.confirmed !== true) {
       throw new InventoryLedgerError(
         'CONFIRMATION_REQUIRED',
         400,
         'Bulk adjustment requires explicit confirmation (confirmed: true).'
       );
     }
-    if (!params.skus || params.skus.length === 0) {
-      throw new InventoryLedgerError('INVALID_INPUT', 400, 'No SKUs provided for bulk adjustment.');
+
+    await this.assertMigration0009Ready(db);
+
+    if (!params || typeof params !== 'object' || Array.isArray(params)) {
+      throw new InventoryLedgerError('INVALID_INPUT', 400, 'Bulk adjustment payload must be an object.');
     }
 
-    const preview = await this.previewBulkAdjust(db, params);
-    const now = Date.now();
-    const batchId = `bulk_${now}_${Math.random().toString(36).slice(2, 8)}`;
-    const affectedSkus: string[] = [];
+    const hasItems = params.items !== undefined;
+    const hasSkus = params.skus !== undefined;
+    if (hasItems && hasSkus) {
+      throw new InventoryLedgerError('INVALID_INPUT', 400, 'Cannot specify both items and skus in one bulk adjustment.');
+    }
+    if (!hasItems && !hasSkus) {
+      throw new InventoryLedgerError('INVALID_INPUT', 400, 'Either items or skus is required for bulk adjustment.');
+    }
 
-    for (const row of preview) {
-      if (params.attribute === 'stock') {
-        const idempotencyKey = `bulk:${batchId}:${row.sku}`;
-        await this.adjustStockAtomic(db, {
-          idempotencyKey,
-          sku: row.sku,
-          deltaPhysical: row.delta,
-          deltaReserved: 0,
-          movementType: 'BULK_ADJUST',
-          operatorId: params.operatorId,
-          batchId,
-          note: params.note || `Bulk adjust ${params.operator} ${params.value}`,
-        });
-      } else {
-        const col = params.attribute === 'selling_price' ? 'selling_price' : 'cost_price';
-        await db
-          .prepare(`UPDATE inventory SET ${col} = ?, updated_at = ? WHERE sku = ?`)
-          .bind(row.newValue, now, row.sku)
-          .run();
+    let mode: 'items' | 'skus' = 'items';
+    let attribute: 'stock' | 'selling_price' | 'cost_price' = 'stock';
+    let operator: 'SET' | 'ADD' | 'SUBTRACT' | 'PERCENT' = 'ADD';
+    let valueNum = 0;
+    const normalizedItems: Array<{ sku: string; delta: number }> = [];
+    const normalizedSkus: string[] = [];
 
-        try {
-          const prodCol = params.attribute === 'selling_price' ? 'unit_price' : 'cost_price';
-          await db
-            .prepare(`UPDATE inventory_products SET ${prodCol} = ?, updated_at = ? WHERE sku = ?`)
-            .bind(row.newValue, now, row.sku)
-            .run();
-        } catch {}
+    if (hasItems) {
+      mode = 'items';
+      if (!Array.isArray(params.items) || params.items.length === 0 || params.items.length > 100) {
+        throw new InventoryLedgerError('INVALID_INPUT', 400, 'items must be a non-empty array of at most 100 items.');
       }
-      affectedSkus.push(row.sku);
+      const seen = new Set<string>();
+      for (const item of params.items) {
+        if (!item || typeof item !== 'object' || Array.isArray(item)) {
+          throw new InventoryLedgerError('INVALID_INPUT', 400, 'Each bulk item must be an object.');
+        }
+        if (item.deltaReserved !== undefined) {
+          throw new InventoryLedgerError('INVALID_INPUT', 400, 'Bulk stock adjustments cannot mutate reserved_quantity.');
+        }
+        const sku = typeof item.sku === 'string' ? item.sku.trim() : '';
+        if (!sku) {
+          throw new InventoryLedgerError('INVALID_INPUT', 400, 'Each bulk item requires a non-empty string sku.');
+        }
+        if (seen.has(sku)) {
+          throw new InventoryLedgerError('INVALID_INPUT', 400, `Duplicate SKU "${sku}" in bulk adjustment.`);
+        }
+        seen.add(sku);
+        const rawDelta = item.deltaStock !== undefined ? item.deltaStock : item.deltaPhysical;
+        const delta = parseFiniteInteger(rawDelta);
+        if (delta === null) {
+          throw new InventoryLedgerError(
+            'INVALID_INPUT',
+            400,
+            `Bulk item "${sku}" requires a finite integer deltaStock or deltaPhysical.`
+          );
+        }
+        normalizedItems.push({ sku, delta });
+      }
+    } else {
+      mode = 'skus';
+      if (!Array.isArray(params.skus) || params.skus.length === 0 || params.skus.length > 100) {
+        throw new InventoryLedgerError('INVALID_INPUT', 400, 'skus must be a non-empty array of at most 100 SKUs.');
+      }
+      if (params.attribute !== 'stock' && params.attribute !== 'selling_price' && params.attribute !== 'cost_price') {
+        throw new InventoryLedgerError('INVALID_INPUT', 400, 'attribute must be stock, selling_price, or cost_price.');
+      }
+      if (
+        params.operator !== 'SET' &&
+        params.operator !== 'ADD' &&
+        params.operator !== 'SUBTRACT' &&
+        params.operator !== 'PERCENT'
+      ) {
+        throw new InventoryLedgerError('INVALID_INPUT', 400, 'operator must be SET, ADD, SUBTRACT, or PERCENT.');
+      }
+      const parsedVal = parseFiniteNumber(params.value);
+      if (parsedVal === null) {
+        throw new InventoryLedgerError('INVALID_INPUT', 400, 'value must be a finite number.');
+      }
+      if (params.attribute === 'stock' && params.operator !== 'PERCENT' && !Number.isInteger(parsedVal)) {
+        throw new InventoryLedgerError('INVALID_INPUT', 400, 'Stock bulk adjustment value must be an integer.');
+      }
+      attribute = params.attribute;
+      operator = params.operator;
+      valueNum = parsedVal;
+
+      const seen = new Set<string>();
+      for (const rawSku of params.skus) {
+        const sku = typeof rawSku === 'string' ? rawSku.trim() : '';
+        if (!sku) {
+          throw new InventoryLedgerError('INVALID_INPUT', 400, 'All SKUs must be non-empty strings.');
+        }
+        if (seen.has(sku)) {
+          throw new InventoryLedgerError('INVALID_INPUT', 400, `Duplicate SKU "${sku}" in bulk adjustment.`);
+        }
+        seen.add(sku);
+        normalizedSkus.push(sku);
+      }
     }
 
-    // Write audit log
+    const requireToken = params.previewToken !== undefined || params.requirePreviewToken === true;
+    let suppliedPreviewToken: string | null = null;
+    if (requireToken) {
+      if (typeof params.previewToken !== 'string' || !params.previewToken.trim()) {
+        throw new InventoryLedgerError(
+          'PREVIEW_TOKEN_REQUIRED',
+          400,
+          'A non-empty previewToken from bulk preview is required.'
+        );
+      }
+      suppliedPreviewToken = params.previewToken.trim();
+    }
+
+    let batchId: string;
+    if (params.batchId !== undefined && params.batchId !== null) {
+      if (typeof params.batchId !== 'string' || !params.batchId.trim() || params.batchId.trim().length > 128) {
+        throw new InventoryLedgerError('INVALID_INPUT', 400, 'batchId must be a non-empty string up to 128 characters.');
+      }
+      batchId = params.batchId.trim();
+    } else {
+      batchId = `bulk_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
+    }
+
+    const shopId = typeof params.shopId === 'string' ? params.shopId.trim() || null : null;
+    const scopeShopIds = normalizeScopeShopIds(params.scopeShopIds);
+    const operatorId = typeof params.operatorId === 'string' && params.operatorId.trim() ? params.operatorId.trim() : 'system';
+    const targetSkuList = mode === 'items' ? normalizedItems.map((i) => i.sku) : normalizedSkus;
+
+    await this.assertShopAndSkuOwnership(db, targetSkuList, shopId, scopeShopIds);
+
+    // Check idempotent replay if batchId already exists in stock_movements_ledger
+    const existingBatchRes = await db
+      .prepare("SELECT * FROM stock_movements_ledger WHERE batch_id = ? AND movement_type = 'BULK_ADJUST'")
+      .bind(batchId)
+      .all<StockMovementLedgerEntity>();
+    const existingBatchRows = existingBatchRes.results || [];
+    if (existingBatchRows.length > 0) {
+      const rollbackCheck = await db
+        .prepare("SELECT COUNT(*) as count FROM stock_movements_ledger WHERE batch_id = ? AND movement_type = 'BULK_ROLLBACK'")
+        .bind(batchId)
+        .first<{ count: number }>();
+      if (Number(rollbackCheck?.count || 0) > 0) {
+        throw new InventoryLedgerError(
+          'ALREADY_ROLLED_BACK',
+          409,
+          `Batch ${batchId} has already been rolled back.`
+        );
+      }
+      if (attribute !== 'stock') {
+        throw new InventoryLedgerError('BATCH_ID_CONFLICT', 409, `Batch ${batchId} already exists.`);
+      }
+      const existingBySku = new Map(existingBatchRows.map((r) => [r.sku, r]));
+      const orderedExisting: StockMovementLedgerEntity[] = [];
+      let matches = existingBatchRows.length === targetSkuList.length;
+      if (matches) {
+        for (let i = 0; i < targetSkuList.length; i++) {
+          const sku = targetSkuList[i];
+          const prev = existingBySku.get(sku);
+          if (!prev) {
+            matches = false;
+            break;
+          }
+          if (mode === 'items') {
+            if (prev.delta_physical !== normalizedItems[i].delta) {
+              matches = false;
+              break;
+            }
+          } else {
+            const orig = prev.physical_after - prev.delta_physical;
+            const expectedNew =
+              operator === 'SET'
+                ? valueNum
+                : operator === 'ADD'
+                  ? orig + valueNum
+                  : operator === 'SUBTRACT'
+                    ? orig - valueNum
+                    : Math.round(orig * (1 + valueNum / 100));
+            if (prev.physical_after !== expectedNew) {
+              matches = false;
+              break;
+            }
+          }
+          orderedExisting.push(prev);
+        }
+      }
+      if (!matches) {
+        throw new InventoryLedgerError(
+          'BATCH_ID_CONFLICT',
+          409,
+          `Batch ${batchId} already exists with different adjustment items.`
+        );
+      }
+      if (requireToken) {
+        const expectedExistingToken = computeBulkPreviewToken({
+          shopId,
+          attribute: 'stock',
+          rows: orderedExisting.map((r) => ({
+            sku: r.sku,
+            currentValue: r.physical_after - r.delta_physical,
+            newValue: r.physical_after,
+            delta: r.delta_physical,
+          })),
+        });
+        if (suppliedPreviewToken !== expectedExistingToken) {
+          throw new InventoryLedgerError(
+            'PREVIEW_TOKEN_MISMATCH',
+            409,
+            'Bulk preview token does not match the existing batch.'
+          );
+        }
+      }
+      return {
+        batchId,
+        updatedCount: orderedExisting.length,
+        affectedSkus: orderedExisting.map((r) => r.sku),
+        replayed: true,
+      };
+    }
+
+    // Recompute canonical preview against live inventory rows BEFORE any write
+    const computedRows: Array<{
+      sku: string;
+      currentValue: number;
+      newValue: number;
+      delta: number;
+      current: InventoryEntity;
+    }> = [];
+
+    for (let i = 0; i < targetSkuList.length; i++) {
+      const sku = targetSkuList[i];
+      const current = await db
+        .prepare('SELECT * FROM inventory WHERE sku = ? LIMIT 1')
+        .bind(sku)
+        .first<InventoryEntity>();
+
+      if (!current) {
+        throw new InventoryLedgerError('SKU_NOT_FOUND', 404, `SKU "${sku}" not found in inventory.`);
+      }
+
+      if (mode === 'items') {
+        const currentPhysical = Number(current.stock_quantity || 0);
+        const currentReserved = Number(current.reserved_quantity || 0);
+        const delta = normalizedItems[i].delta;
+        const newPhysical = currentPhysical + delta;
+        const availableAfter = newPhysical - currentReserved;
+        if (newPhysical < 0 || availableAfter < 0) {
+          throw new InventoryLedgerError(
+            'INSUFFICIENT_STOCK',
+            400,
+            `Bulk adjustment rejected for ${sku}: physical=${newPhysical}, available=${availableAfter}.`
+          );
+        }
+        computedRows.push({ sku, currentValue: currentPhysical, newValue: newPhysical, delta, current });
+      } else {
+        const currentVal =
+          attribute === 'stock'
+            ? Number(current.stock_quantity || 0)
+            : attribute === 'selling_price'
+              ? Number(current.selling_price || 0)
+              : Number(current.cost_price || 0);
+        let newVal = currentVal;
+        switch (operator) {
+          case 'SET':
+            newVal = valueNum;
+            break;
+          case 'ADD':
+            newVal = currentVal + valueNum;
+            break;
+          case 'SUBTRACT':
+            newVal = currentVal - valueNum;
+            break;
+          case 'PERCENT':
+            newVal = Math.round(currentVal * (1 + valueNum / 100));
+            break;
+        }
+        const delta = newVal - currentVal;
+        if (attribute === 'stock') {
+          const currentReserved = Number(current.reserved_quantity || 0);
+          if (!Number.isInteger(newVal) || !Number.isInteger(delta)) {
+            throw new InventoryLedgerError('INVALID_INPUT', 400, `Stock delta for ${sku} must be an integer.`);
+          }
+          if (newVal < 0 || newVal - currentReserved < 0) {
+            throw new InventoryLedgerError(
+              'INSUFFICIENT_STOCK',
+              400,
+              `Bulk adjustment rejected for ${sku}: physical=${newVal}, available=${newVal - currentReserved}.`
+            );
+          }
+        } else if (newVal < 0) {
+          throw new InventoryLedgerError('INVALID_INPUT', 400, `Price for ${sku} cannot be negative.`);
+        }
+        computedRows.push({ sku, currentValue: currentVal, newValue: newVal, delta, current });
+      }
+    }
+
+    const expectedPreviewToken = computeBulkPreviewToken({
+      shopId,
+      attribute,
+      rows: computedRows,
+    });
+
+    if (requireToken && suppliedPreviewToken !== expectedPreviewToken) {
+      throw new InventoryLedgerError(
+        'PREVIEW_TOKEN_MISMATCH',
+        409,
+        'Bulk preview token is stale or does not match current stock/payload. Please re-run preview.'
+      );
+    }
+
+    const stmts: D1PreparedStatement[] = [];
+    const batchStamp = nextCasTimestamp(0);
+    const noteText =
+      typeof params.note === 'string' && params.note.trim()
+        ? params.note.trim()
+        : mode === 'items'
+          ? 'Bulk stock adjustment'
+          : `Bulk adjust ${operator} ${valueNum}`;
+
+    if (attribute === 'stock') {
+      for (let idx = 0; idx < computedRows.length; idx++) {
+        const row = computedRows[idx];
+        const currentPhysical = Number(row.current.stock_quantity || 0);
+        const currentReserved = Number(row.current.reserved_quantity || 0);
+        const currentUpdatedAt = Number(row.current.updated_at || 0);
+        const casUpdatedAt = nextCasTimestamp(currentUpdatedAt);
+        const idempotencyKey = `bulk:${batchId}:${row.sku}`;
+        const ledgerId = `mov_${casUpdatedAt}_${idx}_${Math.random().toString(36).slice(2, 8)}`;
+
+        stmts.push(
+          db
+            .prepare(
+              `UPDATE inventory SET stock_quantity = stock_quantity + ?, reserved_quantity = reserved_quantity + 0, updated_at = ? WHERE sku = ? AND stock_quantity = ? AND reserved_quantity = ? AND updated_at = ? AND (stock_quantity + ?) >= 0 AND ((stock_quantity + ?) - reserved_quantity) >= 0 AND NOT EXISTS (SELECT 1 FROM stock_movements_ledger WHERE idempotency_key = ?);`
+            )
+            .bind(
+              row.delta,
+              casUpdatedAt,
+              row.sku,
+              currentPhysical,
+              currentReserved,
+              currentUpdatedAt,
+              row.delta,
+              row.delta,
+              idempotencyKey
+            )
+        );
+
+        stmts.push(
+          db
+            .prepare(
+              `INSERT INTO stock_movements_ledger (id, idempotency_key, sku, shop_id, order_sn, batch_id, movement_type, delta_physical, delta_reserved, physical_after, reserved_after, operator_id, note, created_at) VALUES (?, ?, CASE WHEN changes() = 1 THEN ? ELSE NULL END, ?, NULL, ?, 'BULK_ADJUST', ?, 0, ?, ?, ?, ?, ?);`
+            )
+            .bind(
+              ledgerId,
+              idempotencyKey,
+              row.sku,
+              shopId,
+              batchId,
+              row.delta,
+              row.newValue,
+              currentReserved,
+              operatorId,
+              noteText,
+              casUpdatedAt
+            )
+        );
+      }
+
+      stmts.push(
+        db
+          .prepare(
+            `INSERT INTO audit_logs (id, operator_id, action, target_type, target_id, description, created_at) VALUES (?, ?, 'BULK_ADJUST', 'INVENTORY', ?, ?, ?);`
+          )
+          .bind(
+            `audit_${batchId}_${batchStamp}`,
+            operatorId,
+            batchId,
+            `Bulk adjust ${attribute} on ${computedRows.length} SKUs`,
+            batchStamp
+          )
+      );
+    } else {
+      const col = attribute === 'selling_price' ? 'selling_price' : 'cost_price';
+      const prodCol = attribute === 'selling_price' ? 'unit_price' : 'cost_price';
+
+      for (let idx = 0; idx < computedRows.length; idx++) {
+        const row = computedRows[idx];
+        const currentUpdatedAt = Number(row.current.updated_at || 0);
+        const casUpdatedAt = nextCasTimestamp(currentUpdatedAt);
+
+        stmts.push(
+          db
+            .prepare(`UPDATE inventory SET ${col} = ?, updated_at = ? WHERE sku = ? AND ${col} = ? AND updated_at = ?;`)
+            .bind(row.newValue, casUpdatedAt, row.sku, row.currentValue, currentUpdatedAt)
+        );
+        stmts.push(
+          db
+            .prepare(
+              `INSERT INTO audit_logs (id, operator_id, action, target_type, target_id, description, created_at) VALUES (?, ?, 'BULK_ADJUST', 'INVENTORY', CASE WHEN changes() = 1 THEN ? ELSE NULL END, ?, ?);`
+            )
+            .bind(
+              `audit_${batchId}_${idx}_${casUpdatedAt}`,
+              operatorId,
+              batchId,
+              `Bulk adjust ${attribute} on ${row.sku}: ${row.currentValue} -> ${row.newValue}`,
+              casUpdatedAt
+            )
+        );
+        stmts.push(
+          db
+            .prepare(`UPDATE inventory_products SET ${prodCol} = ?, updated_at = ? WHERE sku = ?;`)
+            .bind(row.newValue, casUpdatedAt, row.sku)
+        );
+      }
+    }
+
     try {
-      await db
-        .prepare(`
-          INSERT INTO audit_logs (id, operator_id, action, target_type, target_id, description, created_at)
-          VALUES (?, ?, 'BULK_ADJUST', 'INVENTORY', ?, ?, ?);
-        `)
-        .bind(
-          `audit_${batchId}`,
-          params.operatorId,
-          batchId,
-          `Bulk adjust ${params.attribute} on ${affectedSkus.length} SKUs`,
-          now
-        )
-        .run();
-    } catch {}
+      const results = await db.batch(stmts);
+      if (attribute === 'stock') {
+        for (let idx = 0; idx < computedRows.length; idx++) {
+          const updChanges = Number((results?.[idx * 2] as any)?.meta?.changes ?? 0);
+          const ledChanges = Number((results?.[idx * 2 + 1] as any)?.meta?.changes ?? 0);
+          if (updChanges !== 1 || ledChanges !== 1) {
+            throw new InventoryLedgerError(
+              'INSUFFICIENT_STOCK',
+              409,
+              `Bulk CAS conflict on SKU ${computedRows[idx].sku}; batch ${batchId} aborted.`
+            );
+          }
+        }
+      } else {
+        for (let idx = 0; idx < computedRows.length; idx++) {
+          const updChanges = Number((results?.[idx * 3] as any)?.meta?.changes ?? 0);
+          if (updChanges !== 1) {
+            throw new InventoryLedgerError(
+              'CAS_CONFLICT',
+              409,
+              `Bulk price CAS conflict on SKU ${computedRows[idx].sku}; batch ${batchId} aborted.`
+            );
+          }
+        }
+      }
+    } catch (err: unknown) {
+      if (err instanceof InventoryLedgerError) throw err;
+      if (isMissingTableError(err)) {
+        throw new InventoryLedgerError(
+          'MIGRATION_0009_REQUIRED',
+          503,
+          'Migration 0009 (stock_movements_ledger & inventory_products) is required before any inventory write operation.'
+        );
+      }
+      if (isCasSkuNotNullError(err) || isAuditTargetNotNullError(err)) {
+        throw new InventoryLedgerError(
+          'INSUFFICIENT_STOCK',
+          409,
+          `Bulk batch ${batchId} rolled back because stock/price changed concurrently or constraint failed.`
+        );
+      }
+      if (isLedgerIdempotencyUniqueError(err)) {
+        throw new InventoryLedgerError(
+          'BATCH_ID_CONFLICT',
+          409,
+          `Batch ${batchId} conflicted with a concurrent bulk adjustment.`
+        );
+      }
+      throw err;
+    }
 
     return {
       batchId,
-      updatedCount: affectedSkus.length,
-      affectedSkus,
+      updatedCount: computedRows.length,
+      affectedSkus: computedRows.map((r) => r.sku),
     };
   }
 
   /**
-   * Idempotent rollback of a bulk adjustment batch. Prevents double-rollback.
+   * Idempotent atomic rollback of a bulk adjustment batch. Prevents double-rollback and partial rollback.
    */
   async rollbackBulkAdjust(
     db: D1Database,
     batchId: string,
-    operatorId: string = 'system'
+    operatorId: string = 'system',
+    options?: { readonly shopId?: string | null; readonly scopeShopIds?: ReadonlyArray<string> | null }
   ): Promise<{ batchId: string; rolledBackCount: number }> {
-    const cleanBatchId = batchId.trim();
+    const cleanBatchId = typeof batchId === 'string' ? batchId.trim() : '';
     if (!cleanBatchId) {
       throw new InventoryLedgerError('INVALID_INPUT', 400, 'batchId is required.');
     }
 
-    // 1. Check if already rolled back
+    await this.assertMigration0009Ready(db);
+
     const rollbackCheck = await db
       .prepare("SELECT COUNT(*) as count FROM stock_movements_ledger WHERE batch_id = ? AND movement_type = 'BULK_ROLLBACK'")
       .bind(cleanBatchId)
@@ -1073,7 +1834,6 @@ export class InventoryLedgerService {
       );
     }
 
-    // 2. Fetch original adjustments
     const originalRows = await db
       .prepare("SELECT * FROM stock_movements_ledger WHERE batch_id = ? AND movement_type = 'BULK_ADJUST'")
       .bind(cleanBatchId)
@@ -1084,22 +1844,135 @@ export class InventoryLedgerService {
       throw new InventoryLedgerError('BATCH_NOT_FOUND', 404, `No stock adjustments found for batch ${cleanBatchId}`);
     }
 
-    // 3. Invert each movement
-    for (const r of rows) {
-      const rollbackKey = `rollback:${r.id}`;
-      await this.adjustStockAtomic(db, {
-        idempotencyKey: rollbackKey,
-        sku: r.sku,
-        deltaPhysical: -r.delta_physical,
-        deltaReserved: -r.delta_reserved,
-        movementType: 'BULK_ROLLBACK',
-        operatorId,
-        batchId: cleanBatchId,
-        note: `Rollback of bulk adjustment ${cleanBatchId}`,
-      });
+    const shopId = typeof options?.shopId === 'string' ? options.shopId.trim() || null : null;
+    const scopeShopIds = normalizeScopeShopIds(options?.scopeShopIds);
+    if (shopId || scopeShopIds !== null) {
+      await this.assertShopAndSkuOwnership(
+        db,
+        Array.from(new Set(rows.map((r) => r.sku))),
+        shopId,
+        scopeShopIds
+      );
     }
 
-    return { batchId: cleanBatchId, rolledBackCount: rows.length };
+    const MAX_CAS_ATTEMPTS = 5;
+    for (let attempt = 0; attempt < MAX_CAS_ATTEMPTS; attempt++) {
+      const stmts: D1PreparedStatement[] = [];
+      for (let idx = 0; idx < rows.length; idx++) {
+        const r = rows[idx];
+        const current = await db
+          .prepare('SELECT * FROM inventory WHERE sku = ? LIMIT 1')
+          .bind(r.sku)
+          .first<InventoryEntity>();
+        if (!current) {
+          throw new InventoryLedgerError('SKU_NOT_FOUND', 404, `SKU "${r.sku}" not found for rollback.`);
+        }
+        const currentPhysical = Number(current.stock_quantity || 0);
+        const currentReserved = Number(current.reserved_quantity || 0);
+        const currentUpdatedAt = Number(current.updated_at || 0);
+        const deltaPhysical = -r.delta_physical;
+        const deltaReserved = -r.delta_reserved;
+        const targetPhysical = currentPhysical + deltaPhysical;
+        const targetReserved = currentReserved + deltaReserved;
+        const targetAvailable = targetPhysical - targetReserved;
+
+        if (targetPhysical < 0 || targetReserved < 0 || targetAvailable < 0) {
+          throw new InventoryLedgerError(
+            'INSUFFICIENT_STOCK',
+            400,
+            `Cannot rollback batch ${cleanBatchId}: insufficient available stock for SKU ${r.sku}.`
+          );
+        }
+
+        const casUpdatedAt = nextCasTimestamp(currentUpdatedAt);
+        const rollbackKey = `rollback:${r.id}`;
+        const ledgerId = `mov_${casUpdatedAt}_rb_${attempt}_${idx}_${Math.random().toString(36).slice(2, 8)}`;
+
+        stmts.push(
+          db
+            .prepare(
+              `UPDATE inventory SET stock_quantity = stock_quantity + ?, reserved_quantity = reserved_quantity + ?, updated_at = ? WHERE sku = ? AND stock_quantity = ? AND reserved_quantity = ? AND updated_at = ? AND (stock_quantity + ?) >= 0 AND (reserved_quantity + ?) >= 0 AND ((stock_quantity + ?) - (reserved_quantity + ?)) >= 0 AND NOT EXISTS (SELECT 1 FROM stock_movements_ledger WHERE idempotency_key = ?);`
+            )
+            .bind(
+              deltaPhysical,
+              deltaReserved,
+              casUpdatedAt,
+              r.sku,
+              currentPhysical,
+              currentReserved,
+              currentUpdatedAt,
+              deltaPhysical,
+              deltaReserved,
+              deltaPhysical,
+              deltaReserved,
+              rollbackKey
+            )
+        );
+
+        stmts.push(
+          db
+            .prepare(
+              `INSERT INTO stock_movements_ledger (id, idempotency_key, sku, shop_id, order_sn, batch_id, movement_type, delta_physical, delta_reserved, physical_after, reserved_after, operator_id, note, created_at) VALUES (?, ?, CASE WHEN changes() = 1 THEN ? ELSE NULL END, ?, NULL, ?, 'BULK_ROLLBACK', ?, ?, ?, ?, ?, ?, ?);`
+            )
+            .bind(
+              ledgerId,
+              rollbackKey,
+              r.sku,
+              r.shop_id ?? shopId,
+              cleanBatchId,
+              deltaPhysical,
+              deltaReserved,
+              targetPhysical,
+              targetReserved,
+              operatorId || 'system',
+              `Rollback of bulk adjustment ${cleanBatchId}`,
+              casUpdatedAt
+            )
+        );
+      }
+
+      try {
+        const results = await db.batch(stmts);
+        for (let idx = 0; idx < rows.length; idx++) {
+          const updChanges = Number((results?.[idx * 2] as any)?.meta?.changes ?? 0);
+          const ledChanges = Number((results?.[idx * 2 + 1] as any)?.meta?.changes ?? 0);
+          if (updChanges !== 1 || ledChanges !== 1) {
+            throw new InventoryLedgerError('INSUFFICIENT_STOCK', 409, `CAS rollback conflict on SKU ${rows[idx].sku}.`);
+          }
+        }
+        return { batchId: cleanBatchId, rolledBackCount: rows.length };
+      } catch (err: unknown) {
+        if (err instanceof InventoryLedgerError) throw err;
+        if (isMissingTableError(err)) {
+          throw new InventoryLedgerError(
+            'MIGRATION_0009_REQUIRED',
+            503,
+            'Migration 0009 (stock_movements_ledger & inventory_products) is required before any inventory write operation.'
+          );
+        }
+        if (isCasSkuNotNullError(err) || isLedgerIdempotencyUniqueError(err)) {
+          const recheck = await db
+            .prepare("SELECT COUNT(*) as count FROM stock_movements_ledger WHERE batch_id = ? AND movement_type = 'BULK_ROLLBACK'")
+            .bind(cleanBatchId)
+            .first<{ count: number }>();
+          if (Number(recheck?.count || 0) > 0) {
+            throw new InventoryLedgerError(
+              'ALREADY_ROLLED_BACK',
+              409,
+              `Batch ${cleanBatchId} has already been rolled back.`
+            );
+          }
+          continue;
+        }
+        throw err;
+      }
+    }
+
+    throw new InventoryLedgerError(
+      'INSUFFICIENT_STOCK',
+      409,
+      `Rollback CAS failed for batch ${cleanBatchId} after ${MAX_CAS_ATTEMPTS} attempts.`
+    );
   }
 
   // ==============================================================================
@@ -1176,6 +2049,25 @@ export class InventoryLedgerService {
     db: D1Database,
     input: CreatePurchaseOrderInput
   ): Promise<{ id: string; poCode: string }> {
+    const cleanSupplier = typeof input?.supplierName === 'string' ? input.supplierName.trim() : '';
+    if (!cleanSupplier) {
+      throw new InventoryLedgerError('INVALID_INPUT', 400, 'supplierName is required.');
+    }
+    if (!Array.isArray(input?.items) || input.items.length === 0) {
+      throw new InventoryLedgerError('INVALID_INPUT', 400, 'At least one purchase order item is required.');
+    }
+
+    await this.assertMigration0009Ready(db);
+
+    for (const item of input.items) {
+      const sku = typeof item?.sku === 'string' ? item.sku.trim() : '';
+      const qty = parseFiniteInteger(item?.quantity);
+      const unitCost = parseFiniteNumber(item?.unitCost);
+      if (!sku || qty === null || qty <= 0 || unitCost === null || unitCost < 0) {
+        throw new InventoryLedgerError('INVALID_INPUT', 400, 'Each PO item requires a valid sku, positive integer quantity, and non-negative unitCost.');
+      }
+    }
+
     const now = Date.now();
     const poCode = `PO${now.toString().slice(-6)}`;
     const poId = `po_${now}_${Math.random().toString(36).slice(2, 6)}`;
@@ -1186,7 +2078,7 @@ export class InventoryLedgerService {
         INSERT INTO purchase_orders (id, po_code, supplier_name, total_cost, status, expected_delivery_at, created_at, updated_at)
         VALUES (?, ?, ?, ?, 'ORDERED', ?, ?, ?);
       `)
-      .bind(poId, poCode, input.supplierName, totalCost, input.expectedDeliveryAt ?? null, now, now);
+      .bind(poId, poCode, cleanSupplier, totalCost, input.expectedDeliveryAt ?? null, now, now);
 
     const itemStmts = input.items.map((item, idx) => {
       const itemId = `poi_${now}_${idx}`;
@@ -1195,17 +2087,20 @@ export class InventoryLedgerService {
           INSERT INTO purchase_order_items (id, po_id, sku, quantity, unit_cost, received_quantity, created_at)
           VALUES (?, ?, ?, ?, ?, 0, ?);
         `)
-        .bind(itemId, poId, item.sku, item.quantity, item.unitCost, now);
+        .bind(itemId, poId, item.sku.trim(), item.quantity, item.unitCost, now);
     });
 
     try {
       await db.batch([poStmt, ...itemStmts]);
-    } catch (err: any) {
-      if (err?.message?.includes('no such table')) {
-        await poStmt.run();
-      } else {
-        throw err;
+    } catch (err: unknown) {
+      if (isMissingTableError(err)) {
+        throw new InventoryLedgerError(
+          'MIGRATION_0009_REQUIRED',
+          503,
+          'Migration 0009 (stock_movements_ledger & inventory_products & purchase_order_items) is required before any inventory write operation.'
+        );
       }
+      throw err;
     }
 
     return { id: poId, poCode };
@@ -1218,33 +2113,47 @@ export class InventoryLedgerService {
     db: D1Database,
     params: { poId: string; operatorId: string; items?: ReadonlyArray<{ sku: string; receivedQuantity: number }> }
   ): Promise<{ success: boolean; poId: string; receivedItemsCount: number }> {
+    const cleanPoId = typeof params?.poId === 'string' ? params.poId.trim() : '';
+    if (!cleanPoId) {
+      throw new InventoryLedgerError('INVALID_INPUT', 400, 'poId is required.');
+    }
+
+    await this.assertMigration0009Ready(db);
+
     const po = await db
       .prepare('SELECT * FROM purchase_orders WHERE id = ? LIMIT 1')
-      .bind(params.poId)
+      .bind(cleanPoId)
       .first<any>();
 
     if (!po) {
-      throw new InventoryLedgerError('PO_NOT_FOUND', 404, `Purchase Order ${params.poId} not found.`);
+      throw new InventoryLedgerError('PO_NOT_FOUND', 404, `Purchase Order ${cleanPoId} not found.`);
     }
 
     const now = Date.now();
     let itemsToReceive = params.items;
 
     if (!itemsToReceive || itemsToReceive.length === 0) {
-      // Load PO items from DB
+      // Load PO items from DB (fail-closed if purchase_order_items missing)
       try {
         const poItems = await db
           .prepare('SELECT sku, quantity FROM purchase_order_items WHERE po_id = ?')
-          .bind(params.poId)
+          .bind(cleanPoId)
           .all<any>();
         itemsToReceive = (poItems.results || []).map((i) => ({ sku: i.sku, receivedQuantity: i.quantity }));
-      } catch {
-        itemsToReceive = [];
+      } catch (err: unknown) {
+        if (isMissingTableError(err)) {
+          throw new InventoryLedgerError(
+            'MIGRATION_0009_REQUIRED',
+            503,
+            'Migration 0009 (purchase_order_items) is required before receiving purchase orders.'
+          );
+        }
+        throw err;
       }
     }
 
     for (const item of itemsToReceive) {
-      const idempotencyKey = `po_recv:${params.poId}:${item.sku}`;
+      const idempotencyKey = `po_recv:${cleanPoId}:${item.sku}`;
       await this.adjustStockAtomic(db, {
         idempotencyKey,
         sku: item.sku,
@@ -1258,19 +2167,28 @@ export class InventoryLedgerService {
       try {
         await db
           .prepare('UPDATE purchase_order_items SET received_quantity = received_quantity + ? WHERE po_id = ? AND sku = ?')
-          .bind(item.receivedQuantity, params.poId, item.sku)
+          .bind(item.receivedQuantity, cleanPoId, item.sku)
           .run();
-      } catch {}
+      } catch (err: unknown) {
+        if (isMissingTableError(err)) {
+          throw new InventoryLedgerError(
+            'MIGRATION_0009_REQUIRED',
+            503,
+            'Migration 0009 (purchase_order_items) is required before receiving purchase orders.'
+          );
+        }
+        throw err;
+      }
     }
 
     await db
       .prepare("UPDATE purchase_orders SET status = 'RECEIVED', updated_at = ? WHERE id = ?")
-      .bind(now, params.poId)
+      .bind(now, cleanPoId)
       .run();
 
     return {
       success: true,
-      poId: params.poId,
+      poId: cleanPoId,
       receivedItemsCount: itemsToReceive.length,
     };
   }
@@ -1291,6 +2209,7 @@ export class InventoryLedgerService {
     db: D1Database,
     location: { code: string; zone: string; description?: string; capacity?: number }
   ): Promise<{ success: boolean; code: string }> {
+    await this.assertMigration0009Ready(db);
     const now = Date.now();
     const query = `
       INSERT INTO warehouse_locations (code, zone, description, capacity, updated_at)
@@ -1301,7 +2220,18 @@ export class InventoryLedgerService {
         capacity = excluded.capacity,
         updated_at = excluded.updated_at;
     `;
-    await db.prepare(query).bind(location.code, location.zone, location.description ?? null, location.capacity ?? 0, now).run();
+    try {
+      await db.prepare(query).bind(location.code, location.zone, location.description ?? null, location.capacity ?? 0, now).run();
+    } catch (err: unknown) {
+      if (isMissingTableError(err)) {
+        throw new InventoryLedgerError(
+          'MIGRATION_0009_REQUIRED',
+          503,
+          'Migration 0009 (warehouse_locations) is required before managing warehouse locations.'
+        );
+      }
+      throw err;
+    }
     return { success: true, code: location.code };
   }
 

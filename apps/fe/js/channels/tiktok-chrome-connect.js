@@ -2,7 +2,7 @@
  * =========================================================================
  * OMIHUB ERP — TIKTOK CHROME SELLER CENTER BRIDGE UI (R35 Phase C & D)
  * File: analytics/apps/fe/js/channels/tiktok-chrome-connect.js
- * 10 Canonical Bridge States · Isolated Profile Launch Notice · Mobile Fallback
+ * 11 Canonical Bridge States · Isolated Profile Launch Notice · Mobile Fallback
  * =========================================================================
  */
 (function (window) {
@@ -90,6 +90,8 @@
     switch (status) {
       case 'CONNECTED_VERIFIED':
         return '<span class="r35-badge r35-badge-verified">🟢 Đã kết nối & Đồng bộ</span>';
+      case 'COLLECTOR_HEARTBEAT_ONLY':
+        return '<span class="r35-badge r35-badge-warn">🟡 Có tín hiệu máy tính (Chưa xác minh Seller Center)</span>';
       case 'WAITING_USER_LOGIN':
         return '<span class="r35-badge r35-badge-warn">🟡 Chờ người dùng đăng nhập</span>';
       case 'SYNCING_READ_ONLY':
@@ -119,7 +121,7 @@
       shopId: state.shopId,
       storedStatus: 'NOT_CONNECTED',
       effectiveStatus: 'NOT_CONNECTED',
-      profileKey: `tiktok-shop-${state.shopId}`,
+      profileKey: 'Chưa khởi tạo',
       maskedAccountIdentity: null,
       lastHeartbeatAt: null,
       lastSuccessAt: null,
@@ -270,12 +272,14 @@
         body: { shopId: state.shopId },
       });
       if (res.ok && res.json.data) {
-        const spec = res.json.data.launchSpec || {};
+        const spec = res.json.data.launchSpec || res.json.data || {};
+        const argsText = escapeHtml((spec.chromeArgs || []).join(' '));
+        const profileKeyText = escapeHtml(res.json.data.profileKey || spec.profileKey || '');
         state._launchNoticeHtml = `
-          <strong>Hướng dẫn mở Chrome cô lập:</strong><br/>
-          Vui lòng chạy lệnh sau trên máy tính để đăng nhập thủ công an toàn:<br/>
-          <pre style="background:#0f172a;color:#f8fafc;padding:8px;border-radius:4px;overflow-x:auto;margin:6px 0;">google-chrome / chrome.exe ${(spec.chromeArgs || []).join(' ')}</pre>
-          <em>Lưu ý: Hệ thống không yêu cầu mật khẩu. Bạn tự đăng nhập an toàn trong cửa sổ này.</em>
+          <strong>Hướng dẫn mở Chrome cô lập (Thao tác thủ công trên PC):</strong><br/>
+          Trình duyệt web không tự khởi chạy Chrome. Vui lòng copy lệnh sau để mở profile cô lập${profileKeyText ? ` (<code>${profileKeyText}</code>)` : ''} và tự đăng nhập Seller Center:<br/>
+          <pre style="background:#0f172a;color:#f8fafc;padding:8px;border-radius:4px;overflow-x:auto;margin:6px 0;">google-chrome / chrome.exe ${argsText}</pre>
+          <em>Lưu ý: Hệ thống không thu thập mật khẩu hay cookie. Trạng thái chỉ chuyển sang Đã kết nối sau khi collector xác thực HMAC gửi bằng chứng phiên Seller Center hợp lệ.</em>
         `;
         if (res.json.data) state.bridgeData = res.json.data;
         await loadStatus();
@@ -293,7 +297,13 @@
         if (res.json.data) state.bridgeData = res.json.data;
         await loadStatus();
         if (typeof window.showToast === 'function') {
-          window.showToast(`Kiểm tra phiên: ${res.json.data?.verified ? 'Đang hoạt động tốt' : 'Chưa nhận được tín hiệu từ Chrome collector'}`);
+          const d = res.json.data || {};
+          const msg = d.verified
+            ? '🟢 Phiên Seller Center đã được xác minh hợp lệ'
+            : d.status === 'COLLECTOR_HEARTBEAT_ONLY'
+              ? '🟡 Máy tính có tín hiệu nhưng chưa xác minh đăng nhập Seller Center'
+              : `🟡 Chưa xác minh được phiên Seller Center (${d.reason || d.status || 'chưa có tín hiệu'})`;
+          window.showToast(msg);
         }
       } else {
         if (typeof window.showToast === 'function') {
@@ -309,7 +319,10 @@
         if (res.json.data) state.bridgeData = res.json.data;
         await loadStatus();
         if (typeof window.showToast === 'function') {
-          window.showToast(res.json.data?.note || 'Đã gửi yêu cầu đọc dữ liệu');
+          window.showToast(
+            res.json.data?.note ||
+              'Worker không tự kéo đơn trực tiếp — đồng bộ khi collector đẩy snapshot HMAC hoặc nhập CSV'
+          );
         }
       } else {
         if (typeof window.showToast === 'function') {

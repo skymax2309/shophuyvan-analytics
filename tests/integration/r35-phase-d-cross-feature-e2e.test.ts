@@ -23,7 +23,13 @@ import assert from 'node:assert/strict';
 import { readFileSync, readdirSync } from 'node:fs';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
-import { AnalyticsService } from '../../services/app/src/modules/analytics/analytics.service.ts';
+import { Hono } from 'hono';
+import {
+  AnalyticsError,
+  AnalyticsService,
+  isValidSettlementSourceRef,
+} from '../../services/app/src/modules/analytics/analytics.service.ts';
+import { createAnalyticsRoutes } from '../../services/app/src/modules/analytics/analytics.routes.ts';
 import {
   InventoryLedgerService,
   InventoryLedgerError,
@@ -33,10 +39,10 @@ import { createD1, createR2 } from '../helpers/d1-r2-fixtures.ts';
 
 const MIGRATIONS_DIR = path.resolve(import.meta.dirname, '../../services/app/migrations');
 
-function buildTestDb(): DatabaseSync {
+function buildTestDb(maxMigrationPrefix?: string): DatabaseSync {
   const db = new DatabaseSync(':memory:');
   const files = readdirSync(MIGRATIONS_DIR)
-    .filter((f) => f.endsWith('.sql'))
+    .filter((f) => f.endsWith('.sql') && (!maxMigrationPrefix || f <= maxMigrationPrefix))
     .sort();
   for (const f of files) {
     db.exec(readFileSync(path.join(MIGRATIONS_DIR, f), 'utf8'));
@@ -209,10 +215,13 @@ describe('R35 Phase D — Cross-Feature SSOT, D1 Index Plan & Quota Budget', () 
       channel: 'shopee',
       settlementStatus: 'VERIFIED_SETTLED',
       gmvAmount: 1000000,
-      netPayout: 880000, // Real platform fee: 120,000 (12%)
+      otherFees: 120000, // Real platform fee: 120,000 (12%)
+      netPayout: 880000,
       cogsSnapshot: 600000,
-      settledAt: now,
+      sourceRef: 'shopee_payout:PAYOUT-20261122-D02',
+      settledAtEpochMs: now,
       operatorId: 'accountant-01',
+      scopeShopIds: null,
     });
 
     // 2. Estimated order (Shopee, in transit)
@@ -485,5 +494,303 @@ describe('R35 Phase D — Cross-Feature SSOT, D1 Index Plan & Quota Budget', () 
     // Check background pause handlers
     assert.ok(recorder.includes('visibilitychange'), 'packing-recorder.js must handle visibilitychange');
     assert.ok(recorder.includes('pagehide'), 'packing-recorder.js must handle pagehide');
+  });
+
+  // -------------------------------------------------------------------------
+  // D06: Financial Settlement Provenance & Honesty Guard (R36 Lane 3)
+  // -------------------------------------------------------------------------
+  it('D06: enforces independent provenance for VERIFIED_SETTLED, isolates MANUALLY_ENTERED_UNVERIFIED, and handles pre-0009 cleanly', async () => {
+    // 1. Helper unit validation
+    assert.equal(isValidSettlementSourceRef('shopee_payout:PAYOUT-20261122-001'), true);
+    assert.equal(isValidSettlementSourceRef('lazada_statement:STMT-20261122-01'), true);
+    assert.equal(isValidSettlementSourceRef('tiktok_settlement:TTS-882910'), true);
+    assert.equal(isValidSettlementSourceRef('bank_tx:VCB-99182736'), true);
+    assert.equal(isValidSettlementSourceRef('csv_payout:shopee_20261122.csv'), true);
+    assert.equal(isValidSettlementSourceRef('r2:payouts/2026/11/payout-01.json'), true);
+
+    for (const bad of [null, undefined, '', '   ', 'manual', 'test', 'none', 'n/a', 'staff', 'payout:test', 'bank_tx:manual', 'r2:none', 'short']) {
+      assert.equal(isValidSettlementSourceRef(bad), false, `Expected sourceRef ${String(bad)} to be rejected`);
+    }
+
+    const rawDb = buildTestDb();
+    const d1 = createD1(rawDb);
+    const analytics = new AnalyticsService();
+    const now = Date.now();
+
+    rawDb.exec(`
+      INSERT INTO shops (id, shop_id, channel, shop_name, auth_status, created_at, updated_at)
+      VALUES ('shop-d06', 'shop-d06', 'shopee', 'Shop D06', 'ACTIVE', ${now}, ${now});
+
+      INSERT INTO orders (id, shop_id, order_sn, channel, status, warehouse_status, total_amount, created_at, updated_at)
+      VALUES ('ord-d06-1', 'shop-d06', 'SN-D06-01', 'shopee', 'DELIVERED', 'DA_GIAO_HANG', 250000, ${now}, ${now}),
+             ('ord-d06-2', 'shop-d06', 'SN-D06-02', 'shopee', 'DELIVERED', 'DA_GIAO_HANG', 300000, ${now}, ${now});
+    `);
+
+    // 2. Reject VERIFIED_SETTLED without sourceRef
+    await assert.rejects(
+      async () =>
+        analytics.upsertOrderFinancials(d1, {
+          shopId: 'shop-d06',
+          orderSn: 'SN-D06-01',
+          settlementStatus: 'VERIFIED_SETTLED',
+          gmvAmount: 250000,
+          fixedFee: 20000,
+          netPayout: 230000,
+          sourceRef: null,
+          settledAtEpochMs: now,
+          operatorId: 'staff-01',
+          scopeShopIds: null,
+        }),
+      (err: any) => err instanceof AnalyticsError && err.code === 'SETTLEMENT_PROVENANCE_REQUIRED' && err.httpStatus === 400
+    );
+
+    // 3. Reject VERIFIED_SETTLED without explicit positive settledAtEpochMs (never auto-populates Date.now())
+    await assert.rejects(
+      async () =>
+        analytics.upsertOrderFinancials(d1, {
+          shopId: 'shop-d06',
+          orderSn: 'SN-D06-01',
+          settlementStatus: 'VERIFIED_SETTLED',
+          gmvAmount: 250000,
+          fixedFee: 20000,
+          netPayout: 230000,
+          sourceRef: 'shopee_payout:PAYOUT-20261122-001',
+          operatorId: 'staff-01',
+          scopeShopIds: null,
+        }),
+      (err: any) => err instanceof AnalyticsError && err.code === 'SETTLEMENT_PROVENANCE_REQUIRED' && err.httpStatus === 400
+    );
+
+    // 4. Reject VERIFIED_SETTLED without explicit numeric netPayout
+    await assert.rejects(
+      async () =>
+        analytics.upsertOrderFinancials(d1, {
+          shopId: 'shop-d06',
+          orderSn: 'SN-D06-01',
+          settlementStatus: 'VERIFIED_SETTLED',
+          gmvAmount: 250000,
+          fixedFee: 20000,
+          sourceRef: 'shopee_payout:PAYOUT-20261122-001',
+          settledAtEpochMs: now,
+          operatorId: 'staff-01',
+          scopeShopIds: null,
+        }),
+      (err: any) => err instanceof AnalyticsError && err.code === 'SETTLEMENT_PROVENANCE_REQUIRED' && err.httpStatus === 400
+    );
+
+    // 5. Reject VERIFIED_SETTLED on payout arithmetic mismatch or out-of-bounds payout
+    await assert.rejects(
+      async () =>
+        analytics.upsertOrderFinancials(d1, {
+          shopId: 'shop-d06',
+          orderSn: 'SN-D06-01',
+          settlementStatus: 'VERIFIED_SETTLED',
+          gmvAmount: 250000,
+          fixedFee: 20000,
+          netPayout: 245000, // Should be 230000
+          sourceRef: 'shopee_payout:PAYOUT-20261122-001',
+          settledAtEpochMs: now,
+          operatorId: 'staff-01',
+          scopeShopIds: null,
+        }),
+      (err: any) => err instanceof AnalyticsError && err.code === 'SETTLEMENT_AMOUNT_MISMATCH' && err.httpStatus === 400
+    );
+    await assert.rejects(
+      async () =>
+        analytics.upsertOrderFinancials(d1, {
+          shopId: 'shop-d06',
+          orderSn: 'SN-D06-01',
+          settlementStatus: 'VERIFIED_SETTLED',
+          gmvAmount: 250000,
+          netPayout: 300000, // > gmv
+          sourceRef: 'shopee_payout:PAYOUT-20261122-001',
+          settledAtEpochMs: now,
+          operatorId: 'staff-01',
+          scopeShopIds: null,
+        }),
+      (err: any) => err instanceof AnalyticsError && err.code === 'SETTLEMENT_AMOUNT_MISMATCH' && err.httpStatus === 400
+    );
+
+    // Zero rows persisted from all rejected VERIFIED_SETTLED calls
+    const countAfterRejects = rawDb.prepare('SELECT COUNT(*) as cnt FROM order_financials').get() as { cnt: number };
+    assert.equal(countAfterRejects.cnt, 0);
+
+    // 6. Save SN-D06-01 as VERIFIED_SETTLED with full provenance
+    await analytics.upsertOrderFinancials(d1, {
+      shopId: 'shop-d06',
+      orderSn: 'SN-D06-01',
+      settlementStatus: 'VERIFIED_SETTLED',
+      gmvAmount: 250000,
+      shopVoucher: 10000,
+      fixedFee: 12000,
+      serviceFee: 8000,
+      netPayout: 220000,
+      cogsSnapshot: 140000,
+      sourceRef: 'shopee_payout:PAYOUT-20261122-D06',
+      settledAtEpochMs: now,
+      operatorId: 'accountant-01',
+      scopeShopIds: null,
+    });
+
+    // 7. Save SN-D06-02 as MANUALLY_ENTERED_UNVERIFIED without platform proof; settled_at must stay null
+    await analytics.upsertOrderFinancials(d1, {
+      shopId: 'shop-d06',
+      orderSn: 'SN-D06-02',
+      settlementStatus: 'MANUALLY_ENTERED_UNVERIFIED',
+      gmvAmount: 300000,
+      otherFees: 30000,
+      netPayout: 270000,
+      cogsSnapshot: 180000,
+      operatorId: 'staff-01',
+      scopeShopIds: null,
+    });
+
+    const manualRow = rawDb
+      .prepare('SELECT settlement_status, source_ref, settled_at FROM order_financials WHERE order_sn = ?')
+      .get('SN-D06-02') as { settlement_status: string; source_ref: string | null; settled_at: number | null };
+    assert.equal(manualRow.settlement_status, 'MANUALLY_ENTERED_UNVERIFIED');
+    assert.equal(manualRow.source_ref, null);
+    assert.equal(manualRow.settled_at, null);
+
+    // 8. Overview & Cashflow aggregate honesty: MANUALLY_ENTERED_UNVERIFIED is NEVER counted as VERIFIED_SETTLED
+    const ov = await analytics.getSalesOverview(d1, { shopId: 'shop-d06', preset: 'today', now, scopeShopIds: null });
+    assert.equal(ov.totalOrders, 2);
+    assert.equal(ov.settledOrdersCount, 1);
+    assert.equal(ov.manuallyEnteredCount, 1);
+    assert.equal(ov.settlementStatus, 'MANUALLY_ENTERED_UNVERIFIED');
+
+    const settledOnlyOv = await analytics.getSalesOverview(d1, {
+      shopId: 'shop-d06',
+      preset: 'today',
+      now,
+      tab: 'SETTLED',
+      scopeShopIds: null,
+    });
+    assert.equal(settledOnlyOv.totalOrders, 1);
+    assert.equal(settledOnlyOv.settlementStatus, 'VERIFIED_SETTLED');
+
+    const cf = await analytics.getCashflowBreakdown(d1, { shopId: 'shop-d06', preset: 'today', now, scopeShopIds: null });
+    assert.equal(cf.verifiedCount, 1);
+    assert.equal(cf.settledOrdersCount, 1);
+    assert.equal(cf.manuallyEnteredCount, 1);
+    assert.equal(cf.settlementStatus, 'MANUALLY_ENTERED_UNVERIFIED');
+
+    // 9. HTTP route tests: 400 on bad VERIFIED_SETTLED, 200 on snake_case provenance + MANUALLY_ENTERED_UNVERIFIED
+    const app = new Hono<{ Bindings: any; Variables: any }>();
+    app.use('*', async (c, next) => {
+      c.env = { DB: d1 };
+      c.set('staffClaims', {
+        sub: 'staff-d06',
+        role: 'ADMIN',
+        allowedShopIds: ['*'],
+        tenantId: 'default',
+      });
+      return next();
+    });
+    app.route(
+      '/api/v1/analytics',
+      createAnalyticsRoutes({
+        service: analytics,
+        enforceRbac: () => {},
+        isForbiddenError: () => false,
+      })
+    );
+
+    const badRouteRes = await app.request('/api/v1/analytics/settlements', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        shop_id: 'shop-d06',
+        order_sn: 'SN-D06-02',
+        settlement_status: 'VERIFIED_SETTLED',
+        gmv_amount: 300000,
+        net_payout: 270000,
+      }),
+    });
+    assert.equal(badRouteRes.status, 400);
+
+    const snakeOkRes = await app.request('/api/v1/analytics/settlements', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        shop_id: 'shop-d06',
+        order_sn: 'SN-D06-02',
+        settlement_status: 'VERIFIED_SETTLED',
+        gmv_amount: 300000,
+        other_fees: 30000,
+        net_payout: 270000,
+        source_ref: 'bank_tx:VCB-20261122-D06',
+        settled_at: now,
+      }),
+    });
+    assert.equal(snakeOkRes.status, 200);
+    const snakeJson = await snakeOkRes.json();
+    assert.equal(snakeJson.success, true);
+    assert.equal(snakeJson.data.settlementStatus, 'VERIFIED_SETTLED');
+
+    // 10. Pre-0009 (0001..0008 only): write fails closed with 503 MIGRATION_0009_REQUIRED, reads stay 200 fallback
+    const pre0009RawDb = buildTestDb('0008');
+    const pre0009D1 = createD1(pre0009RawDb);
+    pre0009RawDb.exec(`
+      INSERT INTO shops (id, shop_id, channel, shop_name, auth_status, created_at, updated_at)
+      VALUES ('shop-pre', 'shop-pre', 'shopee', 'Shop Pre0009', 'ACTIVE', ${now}, ${now});
+      INSERT INTO orders (id, shop_id, order_sn, channel, status, warehouse_status, total_amount, created_at, updated_at)
+      VALUES ('ord-pre', 'shop-pre', 'SN-PRE-01', 'shopee', 'DELIVERED', 'DA_GIAO_HANG', 200000, ${now}, ${now});
+    `);
+
+    const preAnalytics = new AnalyticsService();
+    const preApp = new Hono<{ Bindings: any; Variables: any }>();
+    preApp.use('*', async (c, next) => {
+      c.env = { DB: pre0009D1 };
+      c.set('staffClaims', { sub: 'staff-pre', role: 'ADMIN', allowedShopIds: ['*'], tenantId: 'default' });
+      return next();
+    });
+    preApp.route(
+      '/api/v1/analytics',
+      createAnalyticsRoutes({
+        service: preAnalytics,
+        enforceRbac: () => {},
+        isForbiddenError: () => false,
+      })
+    );
+
+    const preWriteRes = await preApp.request('/api/v1/analytics/settlements', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        shopId: 'shop-pre',
+        orderSn: 'SN-PRE-01',
+        settlementStatus: 'MANUALLY_ENTERED_UNVERIFIED',
+        gmvAmount: 200000,
+        netPayout: 180000,
+      }),
+    });
+    assert.equal(preWriteRes.status, 503);
+    const preWriteJson = await preWriteRes.json();
+    assert.equal(preWriteJson.success, false);
+    assert.equal(preWriteJson.error.code, 'MIGRATION_0009_REQUIRED');
+
+    const preOvRes = await preApp.request('/api/v1/analytics/overview?preset=today');
+    assert.equal(preOvRes.status, 200);
+    const preOvJson = await preOvRes.json();
+    assert.equal(preOvJson.data.settlementStatus, 'MISSING_SOURCE');
+    assert.equal(preOvJson.data.migrationWarning, 'MIGRATION_0009_PENDING_ORDER_FINANCIALS');
+
+    const preCfRes = await preApp.request('/api/v1/analytics/cashflow-breakdown?preset=today');
+    assert.equal(preCfRes.status, 200);
+    const preCfJson = await preCfRes.json();
+    assert.equal(preCfJson.data.settlementStatus, 'MISSING_SOURCE');
+
+    // 11. FE sales-report.js provenance UI contract check
+    const salesReportPath = path.resolve(import.meta.dirname, '../../apps/fe/js/analytics/sales-report.js');
+    const salesReportJs = readFileSync(salesReportPath, 'utf8');
+    assert.ok(salesReportJs.includes('data-settlement-badge="MANUALLY_ENTERED_UNVERIFIED"'));
+    assert.ok(salesReportJs.includes('<option value="MANUALLY_ENTERED_UNVERIFIED" selected>'));
+    assert.ok(salesReportJs.includes('id="r35-settle-source-ref"'));
+    assert.ok(salesReportJs.includes('id="r35-settle-settled-at"'));
+    assert.ok(salesReportJs.includes('id="r35-settle-order-sn"'));
+    assert.ok(salesReportJs.includes('id="r35-settle-shop-id"'));
+    assert.ok(salesReportJs.includes('id="r35-settle-net-payout"'));
+    assert.ok(salesReportJs.includes('id="r35-btn-save-settlement"'));
   });
 });

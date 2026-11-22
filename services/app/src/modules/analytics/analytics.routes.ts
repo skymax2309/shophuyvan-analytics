@@ -58,6 +58,9 @@ function unauthorized(c: AnalyticsContext): Response {
 
 function fail(c: AnalyticsContext, deps: AnalyticsRouteDeps, err: unknown): Response {
   if (err instanceof AnalyticsError) {
+    if (err.httpStatus === 503) {
+      return c.json(createErrorResponse(err.code, err.message, { analyticsCode: err.code }), 503);
+    }
     const code =
       err.httpStatus === 404
         ? StandardErrorCodes.NOT_FOUND
@@ -74,6 +77,10 @@ function fail(c: AnalyticsContext, deps: AnalyticsRouteDeps, err: unknown): Resp
     return c.json(createErrorResponse(StandardErrorCodes.FORBIDDEN, (err as Error).message), 403);
   }
   return c.json(createErrorResponse(StandardErrorCodes.INTERNAL_ERROR, (err as Error)?.message ?? 'Analytics error'), 500);
+}
+
+function pickOpt<T>(primary: T | undefined, fallback: T | undefined): T | undefined {
+  return primary !== undefined ? primary : fallback;
 }
 
 export function createAnalyticsRoutes(deps: AnalyticsRouteDeps) {
@@ -193,9 +200,19 @@ export function createAnalyticsRoutes(deps: AnalyticsRouteDeps) {
       const claims = requireClaims(c);
       if (!claims) return unauthorized(c);
       const db = getDb(c);
-      const body = await c.req.json();
+      let body: Record<string, any>;
+      try {
+        body = await c.req.json();
+      } catch {
+        throw new AnalyticsError('INVALID_INPUT', 400, 'Request body must be valid JSON.');
+      }
+      if (!body || typeof body !== 'object' || Array.isArray(body)) {
+        throw new AnalyticsError('INVALID_INPUT', 400, 'Request body must be a JSON object.');
+      }
 
-      const shopId = String(body.shopId || '').trim();
+      const shopId = String(body.shopId ?? body.shop_id ?? '').trim();
+      const orderSn = String(body.orderSn ?? body.order_sn ?? '').trim();
+      const settlementStatus = body.settlementStatus ?? body.settlement_status;
       if (!shopId) {
         throw new AnalyticsError('INVALID_INPUT', 400, 'shopId is required.');
       }
@@ -203,8 +220,24 @@ export function createAnalyticsRoutes(deps: AnalyticsRouteDeps) {
       deps.enforceRbac(c, { shopId, allowedRoles: MUTATE_ROLES });
 
       const result = await deps.service.upsertOrderFinancials(db, {
-        ...body,
         shopId,
+        orderSn,
+        channel: pickOpt(body.channel, body.platform),
+        settlementStatus,
+        gmvAmount: pickOpt(body.gmvAmount, body.gmv_amount),
+        productDiscount: pickOpt(body.productDiscount, body.product_discount),
+        shopVoucher: pickOpt(body.shopVoucher, body.shop_voucher),
+        taxWithheld: pickOpt(body.taxWithheld, body.tax_withheld),
+        fixedFee: pickOpt(body.fixedFee, body.fixed_fee),
+        serviceFee: pickOpt(body.serviceFee, body.service_fee),
+        paymentFee: pickOpt(body.paymentFee, body.payment_fee),
+        affiliateFee: pickOpt(body.affiliateFee, body.affiliate_fee),
+        otherFees: pickOpt(body.otherFees, body.other_fees),
+        netPayout: pickOpt(body.netPayout, body.net_payout),
+        cogsSnapshot: pickOpt(body.cogsSnapshot, body.cogs_snapshot),
+        operatingCosts: pickOpt(body.operatingCosts, body.operating_costs),
+        sourceRef: body.sourceRef ?? body.source_ref ?? null,
+        settledAtEpochMs: body.settledAtEpochMs ?? body.settled_at ?? body.settledAt ?? null,
         operatorId: claims.sub,
         scopeShopIds: shopScope(claims),
       });

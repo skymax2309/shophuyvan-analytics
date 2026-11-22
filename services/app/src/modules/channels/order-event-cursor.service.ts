@@ -168,67 +168,63 @@ export async function sha256Hex(text: string): Promise<string> {
   return Array.from(new Uint8Array(digest), (b) => b.toString(16).padStart(2, '0')).join('');
 }
 
+export class OrderEventSchemaError extends Error {
+  readonly code: string;
+  readonly httpStatus: 503;
+
+  constructor(code: string, httpStatus: 503, message: string) {
+    super(`${code}: ${message}`);
+    this.name = 'OrderEventSchemaError';
+    this.code = code;
+    this.httpStatus = httpStatus;
+  }
+}
+
 export class OrderEventCursorService {
   /**
-   * Detects real SQL capability vs minimal unit-test mock DBs and ensures cursor/ledger tables exist
-   * lazily on local test fixtures that only apply migrations 0001..0007.
+   * Read-only schema-readiness check (R36): distinguishes non-SQL unit-test mock DBs
+   * from real SQLite/D1 databases and fails closed with MIGRATION_0008_REQUIRED when
+   * `order_event_cursors` or `order_event_ledger` is missing. Never runs request-time DDL.
    */
   async ensureSchema(db: D1Database): Promise<boolean> {
     if (!db || typeof (db as any).prepare !== 'function') return false;
     let probe: any;
     try {
-      probe = db.prepare('SELECT 1');
+      probe = db.prepare(
+        "SELECT 1 AS sql_ok, (SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name IN ('order_event_cursors', 'order_event_ledger')) AS tbl_cnt"
+      );
     } catch {
       return false;
     }
-    const hasRealSql = typeof probe?.first === 'function' && typeof probe?.run === 'function';
-    if (!hasRealSql) return false;
+    if (typeof probe?.first !== 'function' || typeof probe?.run !== 'function') {
+      return false;
+    }
 
     if (ensuredDbInstances.has(db as unknown as object)) {
       return true;
     }
 
+    let row: { sql_ok?: number; tbl_cnt?: number } | null = null;
     try {
-      await db
-        .prepare(
-          `CREATE TABLE IF NOT EXISTS order_event_cursors (
-             channel TEXT NOT NULL,
-             shop_id TEXT NOT NULL,
-             order_sn TEXT NOT NULL,
-             last_event_ts INTEGER NOT NULL DEFAULT 0,
-             last_status TEXT NOT NULL,
-             last_event_hash TEXT NOT NULL,
-             event_version INTEGER NOT NULL DEFAULT 1,
-             updated_at INTEGER NOT NULL,
-             PRIMARY KEY (channel, shop_id, order_sn)
-           );`
-        )
-        .run();
-      await db
-        .prepare(
-          `CREATE TABLE IF NOT EXISTS order_event_ledger (
-             event_id TEXT PRIMARY KEY,
-             channel TEXT NOT NULL,
-             shop_id TEXT NOT NULL,
-             order_sn TEXT NOT NULL,
-             event_ts INTEGER,
-             status TEXT NOT NULL,
-             outcome TEXT NOT NULL,
-             payload_hash TEXT NOT NULL,
-             created_at INTEGER NOT NULL
-           );`
-        )
-        .run();
-      await db
-        .prepare(
-          `CREATE INDEX IF NOT EXISTS idx_order_event_ledger_lookup
-             ON order_event_ledger(channel, shop_id, order_sn, created_at DESC);`
-        )
-        .run();
-      ensuredDbInstances.add(db as unknown as object);
+      row = await probe.first();
     } catch {
-      // Allow read-only checks to continue if DDL already ran in migration
+      return false;
     }
+
+    // Minimal unit-test mock DBs without SQLite engine return null/undefined for SELECT 1
+    if (!row || Number(row.sql_ok) !== 1) {
+      return false;
+    }
+
+    if (Number(row.tbl_cnt ?? 0) < 2) {
+      throw new OrderEventSchemaError(
+        'MIGRATION_0008_REQUIRED',
+        503,
+        'Migration 0008 (order_event_cursors and order_event_ledger) must be applied before processing webhook events; request-time DDL is disabled.'
+      );
+    }
+
+    ensuredDbInstances.add(db as unknown as object);
     return true;
   }
 

@@ -1,17 +1,17 @@
 /**
- * TikTok Chrome Seller Center Bridge Service (R35 Phase C)
+ * TikTok Chrome Seller Center Bridge Service (R35 Phase C -> R36 Hardened)
  *
  * Manages isolated Chrome-profile session metadata for TikTok Seller Center.
  * Zero credential storage - no cookies, tokens, passwords, localStorage.
- * All session state: 10 canonical statuses with read-time staleness computation.
+ * All session state: 11 canonical statuses with read-time staleness computation.
  *
  * HMAC-SHA256 signature string (canonical):
  *   `${timestamp}.${nonce}.${rawBody}`
  * Where timestamp is epoch SECONDS (string), nonce is arbitrary string, rawBody is the raw request body.
  */
 
-import type { D1Database } from '@cloudflare/workers-types';
-import { createHmac, timingSafeEqual } from 'node:crypto';
+import type { D1Database, R2Bucket } from '@cloudflare/workers-types';
+import { createHash, createHmac, timingSafeEqual } from 'node:crypto';
 
 // ---------------------------------------------------------------------------
 // Types
@@ -20,6 +20,7 @@ import { createHmac, timingSafeEqual } from 'node:crypto';
 export type BridgeStatus =
   | 'NOT_CONNECTED'
   | 'WAITING_USER_LOGIN'
+  | 'COLLECTOR_HEARTBEAT_ONLY'
   | 'CONNECTED_VERIFIED'
   | 'SESSION_EXPIRED'
   | 'REAUTH_REQUIRED'
@@ -28,6 +29,22 @@ export type BridgeStatus =
   | 'SYNC_ERROR'
   | 'PAUSED_PC_OFFLINE'
   | 'DISCONNECTED';
+
+export const OFFICIAL_SELLER_CENTER_ORIGINS = [
+  'https://seller-vn.tiktok.com',
+  'https://seller.tiktokglobalshop.com',
+  'https://seller-us.tiktok.com',
+] as const;
+
+export interface SellerIdentityProof {
+  readonly proofType: 'SELLER_CENTER_SESSION_VERIFIED' | 'AUTHORIZED_EXPORT_PROVENANCE';
+  readonly verifiedShopId: string;
+  readonly verifiedSellerOrigin: string;
+  readonly maskedAccountIdentity: string;
+  readonly verifiedAtEpochMs: number;
+  readonly proofDigest: string;
+  readonly collectorAuthenticated?: boolean;
+}
 
 export interface BridgeSessionRow {
   readonly shop_id: string;
@@ -71,12 +88,15 @@ export interface ConnectResult {
 
 export interface VerifySessionResult {
   readonly status: BridgeStatus;
+  readonly verified: boolean;
   readonly reason?: string;
 }
 
 export interface SyncReadOnlyResult {
-  readonly requested: true;
+  readonly requested: false;
+  readonly dispatched: false;
   readonly status: BridgeStatus;
+  readonly mode: 'MANUAL_COLLECTOR_PUSH_OR_CSV_ONLY';
   readonly note: string;
 }
 
@@ -110,8 +130,20 @@ export interface IngestSnapshotResult {
   readonly rejected: number;
   readonly rejectedCount?: number;
   readonly errors: ReadonlyArray<{ orderSn: string; reason: string }>;
-  readonly lastSuccessAt: number;
+  readonly lastSuccessAt: number | null;
   readonly orderCount: number;
+}
+
+export interface IngestSnapshotOptions {
+  readonly allowSessionVerification?: boolean;
+}
+
+export interface RecordHeartbeatOptions {
+  readonly shopId?: string;
+  readonly maskedAccountIdentity?: string;
+  readonly hostLabel?: string;
+  readonly now?: number;
+  readonly sellerVerificationProof?: SellerIdentityProof;
 }
 
 export interface HeartbeatResult {
@@ -143,10 +175,37 @@ const SUCCESS_STALE_MS = 24 * 60 * 60 * 1000; // 24h -> SYNC_STALE
 const MAX_SIGNATURE_WINDOW_S = 300; // +/- 5 minutes
 const MIN_SECRET_LENGTH = 32;
 const BRIDGE_BATCH_CAP = 100;
+const PROOF_FRESHNESS_WINDOW_MS = 300_000; // +/- 5 minutes
+const PROOF_DIGEST_REGEX = /^[a-fA-F0-9]{16,128}$/;
 
-/** Sanitize shopId for profile key derivation. */
+function bridgeError(code: string, httpStatus: number, message: string): Error {
+  return Object.assign(new Error(`${code}: ${message}`), { code, httpStatus });
+}
+
+/** Validate and normalize shopId before derivation or DB operations. */
+export function validateAndNormalizeShopId(shopId: string): string {
+  if (typeof shopId !== 'string') {
+    throw bridgeError('INVALID_SHOP_ID', 400, 'shopId must be a non-empty string');
+  }
+  if (/[\u0000-\u001f\u007f]/.test(shopId)) {
+    throw bridgeError('INVALID_SHOP_ID', 400, 'shopId contains control characters or null bytes');
+  }
+  const raw = shopId.trim();
+  if (raw.length < 1 || raw.length > 256) {
+    throw bridgeError('INVALID_SHOP_ID', 400, 'shopId must be between 1 and 256 characters');
+  }
+  if (raw.includes('..') || raw.includes('/') || raw.includes('\\') || raw.includes(':')) {
+    throw bridgeError('INVALID_SHOP_ID', 400, `shopId contains forbidden path or drive characters: '${raw}'`);
+  }
+  return raw;
+}
+
+/** Collision-resistant deterministic shopId sanitization with SHA-256 suffixing. */
 export function sanitizeShopId(shopId: string): string {
-  return shopId.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 64);
+  const raw = validateAndNormalizeShopId(shopId);
+  const hashHex = createHash('sha256').update(raw, 'utf8').digest('hex').slice(0, 16);
+  const prefix = raw.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 32) || 'shop';
+  return `${prefix}__${hashHex}`;
 }
 
 /** Derive the isolated Chrome profile key for a shopId. */
@@ -198,6 +257,37 @@ export function hasForbiddenSecretKeys(value: unknown): boolean {
   return containsForbiddenField(value) !== null;
 }
 
+const FORBIDDEN_PROFILE_OVERRIDE_KEYS = new Set([
+  'profiledir',
+  'profile_dir',
+  'profilepath',
+  'profile_path',
+  'userdatadir',
+  'user_data_dir',
+  'profilekey',
+  'profile_key',
+]);
+
+export function containsForbiddenProfileOverride(value: unknown, depth = 0): string | null {
+  if (depth > 20 || value === null || value === undefined) return null;
+  if (Array.isArray(value)) {
+    for (const item of value) {
+      const r = containsForbiddenProfileOverride(item, depth + 1);
+      if (r !== null) return r;
+    }
+    return null;
+  }
+  if (typeof value === 'object') {
+    for (const key of Object.keys(value as Record<string, unknown>)) {
+      if (FORBIDDEN_PROFILE_OVERRIDE_KEYS.has(key.toLowerCase())) return key;
+      const r = containsForbiddenProfileOverride((value as Record<string, unknown>)[key], depth + 1);
+      if (r !== null) return r;
+    }
+    return null;
+  }
+  return null;
+}
+
 // ---------------------------------------------------------------------------
 // Staleness computation (computed on READ, never stored)
 // ---------------------------------------------------------------------------
@@ -205,11 +295,11 @@ export function hasForbiddenSecretKeys(value: unknown): boolean {
 function computeEffectiveStatus(row: BridgeSessionRow, now: number): { effectiveStatus: BridgeStatus; stalenessReason?: string } {
   const { status, last_heartbeat_at, last_success_at } = row;
 
-  if (status === 'CONNECTED_VERIFIED' || status === 'SYNCING_READ_ONLY') {
+  if (status === 'COLLECTOR_HEARTBEAT_ONLY' || status === 'CONNECTED_VERIFIED' || status === 'SYNCING_READ_ONLY') {
     if (last_heartbeat_at !== null && now - last_heartbeat_at > HEARTBEAT_STALE_MS) {
       return { effectiveStatus: 'PAUSED_PC_OFFLINE', stalenessReason: `No heartbeat for ${Math.floor((now - last_heartbeat_at) / 1000)}s (threshold ${HEARTBEAT_STALE_MS / 1000}s)` };
     }
-    if (last_success_at !== null && now - last_success_at > SUCCESS_STALE_MS) {
+    if ((status === 'CONNECTED_VERIFIED' || status === 'SYNCING_READ_ONLY') && last_success_at !== null && now - last_success_at > SUCCESS_STALE_MS) {
       return { effectiveStatus: 'SYNC_STALE', stalenessReason: `No successful sync for ${Math.floor((now - last_success_at) / 1000)}s (threshold ${SUCCESS_STALE_MS / 1000}s)` };
     }
   }
@@ -255,6 +345,7 @@ async function upsertRow(db: D1Database, row: Partial<BridgeSessionRow> & { shop
     ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     ON CONFLICT(shop_id) DO UPDATE SET
       status = excluded.status,
+      profile_key = excluded.profile_key,
       masked_account_identity = COALESCE(excluded.masked_account_identity, tiktok_bridge_sessions.masked_account_identity),
       host_label = COALESCE(excluded.host_label, tiktok_bridge_sessions.host_label),
       last_heartbeat_at = COALESCE(excluded.last_heartbeat_at, tiktok_bridge_sessions.last_heartbeat_at),
@@ -324,8 +415,9 @@ async function assertTikTokShop(db: D1Database, shopId: string): Promise<void> {
 export class TikTokBridgeService {
   // ---- getStatus ----
   async getStatus(db: D1Database, shopId: string, now?: number): Promise<BridgeStatusResult | null> {
-    await assertTikTokShop(db, shopId);
-    const row = await getRow(db, shopId);
+    const cleanShopId = validateAndNormalizeShopId(shopId);
+    await assertTikTokShop(db, cleanShopId);
+    const row = await getRow(db, cleanShopId);
     if (!row) {
       return null;
     }
@@ -350,9 +442,10 @@ export class TikTokBridgeService {
 
   // ---- connect ----
   async connect(db: D1Database, shopId: string, _operatorId: string): Promise<ConnectResult> {
-    await assertTikTokShop(db, shopId);
-    const profileKey = deriveProfileKey(shopId);
-    const profileDir = `E:\\ShopHuyVan\\runtime\\browser-profiles\\tiktok\\${sanitizeShopId(shopId)}`;
+    const cleanShopId = validateAndNormalizeShopId(shopId);
+    await assertTikTokShop(db, cleanShopId);
+    const profileKey = deriveProfileKey(cleanShopId);
+    const profileDir = `E:\\ShopHuyVan\\runtime\\browser-profiles\\tiktok\\${sanitizeShopId(cleanShopId)}`;
     const chromeArgs = [
       `--user-data-dir=${profileDir}`,
       '--no-first-run',
@@ -361,9 +454,9 @@ export class TikTokBridgeService {
       'https://seller-vn.tiktok.com',
     ];
 
-    const existing = await getRow(db, shopId);
+    const existing = await getRow(db, cleanShopId);
     await upsertRow(db, {
-      shop_id: shopId,
+      shop_id: cleanShopId,
       status: 'WAITING_USER_LOGIN',
       source_mode: 'SELLER_CENTER_CHROME_OR_CSV_BRIDGE',
       masked_account_identity: existing?.masked_account_identity ?? null,
@@ -388,94 +481,210 @@ export class TikTokBridgeService {
   }
 
   // ---- verifySession ----
-  async verifySession(db: D1Database, shopId: string): Promise<VerifySessionResult> {
-    const row = await getRow(db, shopId);
-    if (!row) return { status: 'NOT_CONNECTED', reason: 'NO_SESSION_ROW' };
+  async verifySession(db: D1Database, shopId: string, nowOverride?: number): Promise<VerifySessionResult> {
+    const cleanShopId = validateAndNormalizeShopId(shopId);
+    const row = await getRow(db, cleanShopId);
+    if (!row) return { status: 'NOT_CONNECTED', verified: false, reason: 'NO_SESSION_ROW' };
 
-    const now = Date.now();
-    // A "fresh" heartbeat = last_heartbeat_at within the stale window
-    const hasRecentHeartbeat = row.last_heartbeat_at !== null && now - row.last_heartbeat_at <= HEARTBEAT_STALE_MS;
+    const now = nowOverride ?? Date.now();
+    const eff = computeEffectiveStatus(row, now);
 
-    if (!hasRecentHeartbeat) {
-      // Cannot verify without fresh collector heartbeat
-      return { status: row.status, reason: 'NO_COLLECTOR_HEARTBEAT' };
+    if (eff.effectiveStatus === 'PAUSED_PC_OFFLINE') {
+      return { status: 'PAUSED_PC_OFFLINE', verified: false, reason: 'NO_COLLECTOR_HEARTBEAT' };
     }
 
-    if (row.status === 'WAITING_USER_LOGIN') {
-      await updateRow(db, shopId, { status: 'CONNECTED_VERIFIED' });
-      return { status: 'CONNECTED_VERIFIED' };
+    if (row.status === 'WAITING_USER_LOGIN' || row.status === 'COLLECTOR_HEARTBEAT_ONLY') {
+      return { status: row.status, verified: false, reason: 'SELLER_IDENTITY_NOT_VERIFIED' };
     }
 
-    return { status: row.status };
+    if (
+      eff.effectiveStatus === 'REAUTH_REQUIRED' ||
+      eff.effectiveStatus === 'SESSION_EXPIRED' ||
+      eff.effectiveStatus === 'DISCONNECTED' ||
+      eff.effectiveStatus === 'SYNC_ERROR' ||
+      eff.effectiveStatus === 'SYNC_STALE'
+    ) {
+      return {
+        status: eff.effectiveStatus,
+        verified: false,
+        reason: eff.stalenessReason ?? eff.effectiveStatus,
+      };
+    }
+
+    if (eff.effectiveStatus === 'CONNECTED_VERIFIED') {
+      return { status: 'CONNECTED_VERIFIED', verified: true };
+    }
+
+    return { status: eff.effectiveStatus, verified: false, reason: eff.effectiveStatus };
   }
 
   // ---- requestReauth ----
   async requestReauth(db: D1Database, shopId: string, opts: { requestedFrom?: string }): Promise<BridgeStatusResult> {
-    const row = await getRow(db, shopId);
-    if (!row) throw Object.assign(new Error(`SESSION_NOT_FOUND: no bridge session for shop '${shopId}'`), { httpStatus: 404 });
+    const cleanShopId = validateAndNormalizeShopId(shopId);
+    const row = await getRow(db, cleanShopId);
+    if (!row) throw bridgeError('SESSION_NOT_FOUND', 404, `no bridge session for shop '${cleanShopId}'`);
 
     const now = Date.now();
-    await updateRow(db, shopId, { status: 'REAUTH_REQUIRED', reauth_requested_at: now, last_error: opts.requestedFrom ? `Reauth requested from: ${opts.requestedFrom}` : null });
-    const updated = await getRow(db, shopId);
+    await updateRow(db, cleanShopId, {
+      status: 'REAUTH_REQUIRED',
+      reauth_requested_at: now,
+      last_error: opts.requestedFrom ? `Reauth requested from: ${opts.requestedFrom}` : null,
+    });
+    const updated = await getRow(db, cleanShopId);
     return rowToStatusResult(updated!, now);
   }
 
   // ---- syncReadOnly ----
   async syncReadOnly(db: D1Database, shopId: string): Promise<SyncReadOnlyResult> {
-    const row = await getRow(db, shopId);
-    const status: BridgeStatus = row ? (computeEffectiveStatus(row, Date.now()).effectiveStatus) : 'NOT_CONNECTED';
+    const cleanShopId = validateAndNormalizeShopId(shopId);
+    const row = await getRow(db, cleanShopId);
+    const status: BridgeStatus = row ? computeEffectiveStatus(row, Date.now()).effectiveStatus : 'NOT_CONNECTED';
     return {
-      requested: true,
+      requested: false,
+      dispatched: false,
       status,
-      note: 'Read-only bridge: the collector pushes order snapshots via POST /heartbeat + /ingest-snapshot. This endpoint cannot pull orders itself.',
+      mode: 'MANUAL_COLLECTOR_PUSH_OR_CSV_ONLY',
+      note: 'Worker cannot launch Chrome or pull Seller Center directly. Orders sync only when an authorized local collector pushes an HMAC-signed snapshot or via authorized CSV import.',
     };
   }
 
   // ---- disconnectSession ----
   async disconnectSession(db: D1Database, shopId: string, confirmed: boolean): Promise<BridgeStatusResult> {
-    if (!confirmed) throw Object.assign(new Error('DISCONNECT_NOT_CONFIRMED: body must include { confirmed: true }'), { httpStatus: 400 });
-    const row = await getRow(db, shopId);
-    if (!row) throw Object.assign(new Error(`SESSION_NOT_FOUND: no bridge session for shop '${shopId}'`), { httpStatus: 404 });
+    if (!confirmed) throw bridgeError('DISCONNECT_NOT_CONFIRMED', 400, 'body must include { confirmed: true }');
+    const cleanShopId = validateAndNormalizeShopId(shopId);
+    const row = await getRow(db, cleanShopId);
+    if (!row) throw bridgeError('SESSION_NOT_FOUND', 404, `no bridge session for shop '${cleanShopId}'`);
 
     const now = Date.now();
     // Must NOT delete or modify orders/inventory/stock
-    await updateRow(db, shopId, { status: 'DISCONNECTED', last_error: null, reauth_requested_at: null });
-    const updated = await getRow(db, shopId);
+    await updateRow(db, cleanShopId, { status: 'DISCONNECTED', last_error: null, reauth_requested_at: null });
+    const updated = await getRow(db, cleanShopId);
     return rowToStatusResult(updated!, now);
   }
 
   // ---- recordHeartbeat ----
   async recordHeartbeat(
     db: D1Database,
-    shopIdOrOpts: string | { shopId: string; maskedAccountIdentity?: string; hostLabel?: string; now?: number },
-    opts?: { maskedAccountIdentity?: string; hostLabel?: string; now?: number }
+    shopIdOrOpts: string | (RecordHeartbeatOptions & { readonly shopId: string }),
+    opts?: RecordHeartbeatOptions
   ): Promise<HeartbeatResult> {
-    const shopId = typeof shopIdOrOpts === 'string' ? shopIdOrOpts : shopIdOrOpts.shopId;
-    const finalOpts = typeof shopIdOrOpts === 'object' ? shopIdOrOpts : (opts ?? {});
-    await assertTikTokShop(db, shopId);
+    const rawShopId = typeof shopIdOrOpts === 'string' ? shopIdOrOpts : shopIdOrOpts.shopId;
+    const cleanShopId = validateAndNormalizeShopId(rawShopId);
+    const finalOpts: RecordHeartbeatOptions = typeof shopIdOrOpts === 'object' ? shopIdOrOpts : (opts ?? {});
+    await assertTikTokShop(db, cleanShopId);
     const now = finalOpts.now ?? Date.now();
 
     if (finalOpts.maskedAccountIdentity !== undefined) {
-      if (!isMaskedIdentitySafe(finalOpts.maskedAccountIdentity)) {
-        throw Object.assign(new Error('UNMASKED_IDENTITY: masked_account_identity looks unmasked (contains @ without *)'), { httpStatus: 400 });
+      if (typeof finalOpts.maskedAccountIdentity !== 'string' || !isMaskedIdentitySafe(finalOpts.maskedAccountIdentity)) {
+        throw bridgeError('UNMASKED_IDENTITY', 400, 'masked_account_identity looks unmasked (contains @ without *)');
       }
     }
 
-    const existing = await getRow(db, shopId);
-    const newStatus: BridgeStatus = existing?.status === 'REAUTH_REQUIRED' ? 'REAUTH_REQUIRED' : 'CONNECTED_VERIFIED';
+    const existing = await getRow(db, cleanShopId);
+    const isStickyBlocked =
+      existing !== null &&
+      (existing.status === 'REAUTH_REQUIRED' ||
+        existing.status === 'SESSION_EXPIRED' ||
+        existing.status === 'DISCONNECTED');
+
+    const proof = finalOpts.sellerVerificationProof;
+    let newStatus: BridgeStatus;
+    let maskedAccountIdentity: string | null = existing?.masked_account_identity ?? null;
+    const hostLabel: string | null = finalOpts.hostLabel ?? existing?.host_label ?? null;
+    const lastSuccessAt: number | null = existing?.last_success_at ?? null;
+    let lastError: string | null = existing?.last_error ?? null;
+    let reauthRequestedAt: number | null = existing?.reauth_requested_at ?? null;
+
+    if (proof !== undefined) {
+      if (!proof || typeof proof !== 'object' || Array.isArray(proof)) {
+        throw bridgeError('INVALID_SELLER_VERIFICATION_PROOF', 400, 'sellerVerificationProof must be an object');
+      }
+      if (proof.collectorAuthenticated !== true) {
+        throw bridgeError(
+          'UNAUTHORIZED_SELLER_PROOF',
+          403,
+          'Seller verification proof must originate from an HMAC-authenticated collector'
+        );
+      }
+      if (typeof proof.verifiedShopId !== 'string' || proof.verifiedShopId !== cleanShopId) {
+        throw bridgeError(
+          'SHOP_IDENTITY_MISMATCH',
+          403,
+          `Seller verification proof verifiedShopId '${String(proof.verifiedShopId ?? '')}' does not match '${cleanShopId}'`
+        );
+      }
+      if (proof.proofType !== 'SELLER_CENTER_SESSION_VERIFIED' && proof.proofType !== 'AUTHORIZED_EXPORT_PROVENANCE') {
+        throw bridgeError('INVALID_SELLER_VERIFICATION_PROOF', 400, 'Unsupported sellerVerificationProof.proofType');
+      }
+      if (!(OFFICIAL_SELLER_CENTER_ORIGINS as ReadonlyArray<string>).includes(proof.verifiedSellerOrigin)) {
+        throw bridgeError(
+          'INVALID_SELLER_VERIFICATION_PROOF',
+          400,
+          'verifiedSellerOrigin must be an exact official TikTok Seller Center HTTPS origin'
+        );
+      }
+      const proofMasked = typeof proof.maskedAccountIdentity === 'string' ? proof.maskedAccountIdentity.trim() : '';
+      if (!proofMasked || !isMaskedIdentitySafe(proofMasked)) {
+        throw bridgeError(
+          'INVALID_SELLER_VERIFICATION_PROOF',
+          400,
+          'proof.maskedAccountIdentity must be non-empty and properly masked (UNMASKED_IDENTITY)'
+        );
+      }
+      if (
+        typeof proof.verifiedAtEpochMs !== 'number' ||
+        !Number.isFinite(proof.verifiedAtEpochMs) ||
+        !Number.isInteger(proof.verifiedAtEpochMs) ||
+        Math.abs(now - proof.verifiedAtEpochMs) > PROOF_FRESHNESS_WINDOW_MS
+      ) {
+        throw bridgeError(
+          'INVALID_SELLER_VERIFICATION_PROOF',
+          400,
+          `proof.verifiedAtEpochMs must be a finite integer within ±${PROOF_FRESHNESS_WINDOW_MS}ms of server time`
+        );
+      }
+      if (typeof proof.proofDigest !== 'string' || !PROOF_DIGEST_REGEX.test(proof.proofDigest)) {
+        throw bridgeError(
+          'INVALID_SELLER_VERIFICATION_PROOF',
+          400,
+          'proof.proofDigest must be a 16-128 character hex digest'
+        );
+      }
+
+      if (isStickyBlocked) {
+        newStatus = existing!.status;
+      } else {
+        newStatus = 'CONNECTED_VERIFIED';
+        maskedAccountIdentity = proofMasked;
+        lastError = null;
+        reauthRequestedAt = null;
+      }
+    } else if (isStickyBlocked) {
+      newStatus = existing!.status;
+    } else if (existing?.status === 'CONNECTED_VERIFIED') {
+      newStatus = 'CONNECTED_VERIFIED';
+      if (finalOpts.maskedAccountIdentity !== undefined) {
+        maskedAccountIdentity = finalOpts.maskedAccountIdentity.trim() || maskedAccountIdentity;
+      }
+    } else {
+      newStatus = 'COLLECTOR_HEARTBEAT_ONLY';
+      if (finalOpts.maskedAccountIdentity !== undefined) {
+        maskedAccountIdentity = finalOpts.maskedAccountIdentity.trim() || maskedAccountIdentity;
+      }
+    }
 
     await upsertRow(db, {
-      shop_id: shopId,
+      shop_id: cleanShopId,
       status: newStatus,
       source_mode: existing?.source_mode ?? 'SELLER_CENTER_CHROME_OR_CSV_BRIDGE',
-      masked_account_identity: finalOpts.maskedAccountIdentity ?? existing?.masked_account_identity ?? null,
-      profile_key: existing?.profile_key ?? deriveProfileKey(shopId),
-      host_label: finalOpts.hostLabel ?? existing?.host_label ?? null,
+      masked_account_identity: maskedAccountIdentity,
+      profile_key: deriveProfileKey(cleanShopId),
+      host_label: hostLabel,
       last_heartbeat_at: now,
-      last_success_at: existing?.last_success_at ?? now,
+      last_success_at: lastSuccessAt,
       last_sync_orders_count: existing?.last_sync_orders_count ?? 0,
-      last_error: existing?.last_error ?? null,
-      reauth_requested_at: existing?.reauth_requested_at ?? null,
+      last_error: lastError,
+      reauth_requested_at: reauthRequestedAt,
       updated_at: now,
     });
 
@@ -489,9 +698,25 @@ export class TikTokBridgeService {
     shopId: string,
     orders: ReadonlyArray<IngestSnapshotOrder>,
     webhookService: { ingestOrderWebhook(bucket: R2Bucket, db: D1Database, raw: string, parsed: any, opts?: any): Promise<any> },
-    now?: number
+    now?: number,
+    opts?: IngestSnapshotOptions
   ): Promise<IngestSnapshotResult> {
-    await assertTikTokShop(db, shopId);
+    const cleanShopId = validateAndNormalizeShopId(shopId);
+    await assertTikTokShop(db, cleanShopId);
+    const existing = await getRow(db, cleanShopId);
+    if (
+      existing &&
+      (existing.status === 'REAUTH_REQUIRED' ||
+        existing.status === 'SESSION_EXPIRED' ||
+        existing.status === 'DISCONNECTED')
+    ) {
+      throw bridgeError(
+        'SESSION_REAUTH_REQUIRED',
+        409,
+        `Bridge session for shop '${cleanShopId}' is '${existing.status}' and requires reconnection before ingesting snapshots.`
+      );
+    }
+
     const actualBucket = typeof (bucket as any)?.put === 'function' ? bucket : ((bucket as any)?.bucket ?? bucket);
     const ts = now ?? Date.now();
     const batch = orders.slice(0, BRIDGE_BATCH_CAP);
@@ -509,7 +734,7 @@ export class TikTokBridgeService {
         const parsed = {
           orderSn,
           channel: 'tiktok',
-          shopId,
+          shopId: cleanShopId,
           status,
           totalAmount: (order as any).totalAmount ?? (order as any).total_amount,
           currency: (order as any).currency || 'VND',
@@ -545,16 +770,30 @@ export class TikTokBridgeService {
       }
     }
 
-    // Update session on success
-    if (ingested > 0 || duplicate > 0) {
-      await updateRow(db, shopId, {
-        status: 'CONNECTED_VERIFIED',
-        last_success_at: ts,
-        last_sync_orders_count: batch.length,
-        last_error: rejected > 0 ? `${rejected} order(s) rejected` : null,
-      });
-    } else if (rejected > 0) {
-      await updateRow(db, shopId, { last_error: `${rejected} order(s) rejected` });
+    const allowSessionVerification = opts?.allowSessionVerification !== false;
+    const hasSyncedOrders = ingested > 0 || duplicate > 0;
+
+    if (hasSyncedOrders) {
+      if (existing) {
+        await updateRow(db, cleanShopId, {
+          ...(allowSessionVerification ? { status: 'CONNECTED_VERIFIED' as BridgeStatus } : {}),
+          last_success_at: ts,
+          last_sync_orders_count: batch.length,
+          last_error: rejected > 0 ? `${rejected} order(s) rejected` : null,
+        });
+      } else {
+        await upsertRow(db, {
+          shop_id: cleanShopId,
+          status: allowSessionVerification ? 'CONNECTED_VERIFIED' : 'NOT_CONNECTED',
+          profile_key: deriveProfileKey(cleanShopId),
+          last_success_at: ts,
+          last_sync_orders_count: batch.length,
+          last_error: rejected > 0 ? `${rejected} order(s) rejected` : null,
+          updated_at: ts,
+        });
+      }
+    } else if (rejected > 0 && existing) {
+      await updateRow(db, cleanShopId, { last_error: `${rejected} order(s) rejected` });
     }
 
     return {
@@ -568,7 +807,7 @@ export class TikTokBridgeService {
       rejected,
       rejectedCount: rejected,
       errors,
-      lastSuccessAt: ts,
+      lastSuccessAt: hasSyncedOrders ? ts : (existing?.last_success_at ?? null),
       orderCount: batch.length,
     };
   }

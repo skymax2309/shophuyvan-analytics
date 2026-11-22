@@ -38,9 +38,10 @@ import {
 import {
   TikTokBridgeService,
   containsForbiddenField,
-  hasForbiddenSecretKeys,
+  containsForbiddenProfileOverride,
+  validateAndNormalizeShopId,
   verifyBridgeSignature,
-  type BridgeStatusResult,
+  type SellerIdentityProof,
 } from './tiktok-bridge.service.ts';
 import type { WebhookIngestionService } from '../webhook-ingestion.service.ts';
 
@@ -115,14 +116,23 @@ function fail(c: BridgeContext, deps: TikTokBridgeRouteDeps, err: unknown): Resp
     return c.json(createErrorResponse(StandardErrorCodes.FORBIDDEN, (err as Error).message), 403) as unknown as Response;
   }
   const e = err as any;
-  if (e?.httpStatus === 400 || e?.message?.startsWith('DISCONNECT_NOT_CONFIRMED') || e?.message?.startsWith('UNMASKED_IDENTITY')) {
-    return c.json(createErrorResponse(StandardErrorCodes.BAD_REQUEST, e.message), 400) as unknown as Response;
+  if (
+    e?.httpStatus === 400 ||
+    e?.code === 'INVALID_SHOP_ID' ||
+    e?.code === 'INVALID_SELLER_VERIFICATION_PROOF' ||
+    e?.message?.startsWith('DISCONNECT_NOT_CONFIRMED') ||
+    e?.message?.startsWith('UNMASKED_IDENTITY')
+  ) {
+    return c.json(createErrorResponse(e?.code || StandardErrorCodes.BAD_REQUEST, e.message), 400) as unknown as Response;
+  }
+  if (e?.httpStatus === 409 || e?.code === 'SESSION_REAUTH_REQUIRED' || e?.message?.startsWith('SESSION_REAUTH_REQUIRED')) {
+    return c.json(createErrorResponse(e?.code || 'SESSION_REAUTH_REQUIRED', e.message), 409) as unknown as Response;
   }
   if (e?.httpStatus === 404 || e?.message?.startsWith('SHOP_NOT_FOUND') || e?.message?.startsWith('SESSION_NOT_FOUND')) {
-    return c.json(createErrorResponse(StandardErrorCodes.NOT_FOUND, e.message), 404) as unknown as Response;
+    return c.json(createErrorResponse(e?.code || StandardErrorCodes.NOT_FOUND, e.message), 404) as unknown as Response;
   }
   if (e?.httpStatus === 403 || e?.message?.startsWith('WRONG_CHANNEL_SHOP')) {
-    return c.json(createErrorResponse(StandardErrorCodes.FORBIDDEN, e.message), 403) as unknown as Response;
+    return c.json(createErrorResponse(e?.code || StandardErrorCodes.FORBIDDEN, e.message), 403) as unknown as Response;
   }
   return c.json(createErrorResponse(StandardErrorCodes.INTERNAL_ERROR, e?.message ?? 'Internal bridge error'), 500) as unknown as Response;
 }
@@ -138,9 +148,68 @@ function rejectForbiddenFields(c: BridgeContext, body: unknown): Response | null
   return null;
 }
 
+function rejectForbiddenProfileOverride(c: Context<any>, body?: unknown): Response | null {
+  const queryHit = containsForbiddenProfileOverride(c.req.query());
+  if (queryHit !== null) {
+    return c.json(
+      createErrorResponse(
+        'BRIDGE_FORBIDDEN_PROFILE_OVERRIDE',
+        `Query parameter '${queryHit}' cannot override isolated Chrome profile directory or key.`
+      ),
+      400
+    ) as unknown as Response;
+  }
+  if (body !== undefined) {
+    const bodyHit = containsForbiddenProfileOverride(body);
+    if (bodyHit !== null) {
+      return c.json(
+        createErrorResponse(
+          'BRIDGE_FORBIDDEN_PROFILE_OVERRIDE',
+          `Request payload field '${bodyHit}' cannot override isolated Chrome profile directory or key.`
+        ),
+        400
+      ) as unknown as Response;
+    }
+  }
+  return null;
+}
+
 // ---------------------------------------------------------------------------
 // UI Routes: createTikTokBridgeRoutes
 // ---------------------------------------------------------------------------
+
+async function parseBodyOrEmpty(c: BridgeContext): Promise<unknown> {
+  try {
+    return await c.req.json();
+  } catch {
+    return {};
+  }
+}
+
+function extractValidatedShopId(c: BridgeContext, body: unknown): { shopId?: string; errorResponse?: Response } {
+  const raw = (body as any)?.shopId ?? (body as any)?.shop_id ?? c.req.query('shop_id') ?? c.req.query('shopId');
+  if (raw === undefined || raw === null || raw === '') {
+    return { errorResponse: c.json(createErrorResponse(StandardErrorCodes.BAD_REQUEST, 'shopId is required'), 400) as unknown as Response };
+  }
+  if (typeof raw !== 'string') {
+    return { errorResponse: c.json(createErrorResponse('INVALID_SHOP_ID', 'shopId must be a string'), 400) as unknown as Response };
+  }
+  const clean = validateAndNormalizeShopId(raw);
+  return { shopId: clean };
+}
+
+function stripUntrustedCollectorAuth(value: unknown, depth = 0): unknown {
+  if (depth > 20 || value === null || value === undefined || typeof value !== 'object') return value;
+  if (Array.isArray(value)) {
+    return value.map((item) => stripUntrustedCollectorAuth(item, depth + 1));
+  }
+  const out: Record<string, unknown> = {};
+  for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
+    if (k === 'collectorAuthenticated') continue;
+    out[k] = stripUntrustedCollectorAuth(v, depth + 1);
+  }
+  return out;
+}
 
 export function createTikTokBridgeRoutes(deps: TikTokBridgeRouteDeps) {
   const routes = new Hono<{ Bindings: CloudflareEnv; Variables: BridgeRouteVariables }>();
@@ -154,15 +223,19 @@ export function createTikTokBridgeRoutes(deps: TikTokBridgeRouteDeps) {
       if (!claims) return unauthorized(c);
       deps.enforceRbac(c, { allowedRoles: VIEW_ROLES });
 
+      const override = rejectForbiddenProfileOverride(c);
+      if (override) return override;
+
       const env = c.env;
       const db = env.DB;
       const shopId = c.req.query('shop_id') || c.req.query('shopId');
 
       if (shopId) {
         deps.enforceRbac(c, { shopId, allowedRoles: VIEW_ROLES });
-        const result = await service.getStatus(db, shopId);
+        const cleanShopId = validateAndNormalizeShopId(shopId);
+        const result = await service.getStatus(db, cleanShopId);
         if (!result) {
-          return c.json(createErrorResponse(StandardErrorCodes.NOT_FOUND, `No bridge session found for shop '${shopId}'`), 404);
+          return c.json(createErrorResponse(StandardErrorCodes.NOT_FOUND, `No bridge session found for shop '${cleanShopId}'`), 404);
         }
         return c.json(createSuccessResponse(result));
       }
@@ -181,44 +254,44 @@ export function createTikTokBridgeRoutes(deps: TikTokBridgeRouteDeps) {
       const claims = requireClaims(c);
       if (!claims) return unauthorized(c);
 
-      let body: unknown;
-      try { body = await c.req.json(); } catch { body = {}; }
-
+      const body = await parseBodyOrEmpty(c);
       const forbidden = rejectForbiddenFields(c, body);
       if (forbidden) return forbidden;
+      const override = rejectForbiddenProfileOverride(c, body);
+      if (override) return override;
 
-      const shopId = (body as any)?.shopId ?? (body as any)?.shop_id ?? c.req.query('shop_id') ?? c.req.query('shopId');
-      if (!shopId) return c.json(createErrorResponse(StandardErrorCodes.BAD_REQUEST, 'shopId is required'), 400);
+      const extracted = extractValidatedShopId(c, body);
+      if (extracted.errorResponse) return extracted.errorResponse;
+      const shopId = extracted.shopId!;
 
       deps.enforceRbac(c, { shopId, allowedRoles: MUTATION_ROLES });
 
-      const env = c.env;
-      const result = await service.connect(env.DB, shopId, claims.sub);
+      const result = await service.connect(c.env.DB, shopId, claims.sub);
       return c.json(createSuccessResponse(result));
     } catch (err) {
       return fail(c, deps, err);
     }
   });
 
-  // 3. POST /verify-session - check if collector has sent a fresh heartbeat
+  // 3. POST /verify-session - check whether Seller Center identity is verified
   routes.post('/verify-session', async (c) => {
     try {
       const claims = requireClaims(c);
       if (!claims) return unauthorized(c);
 
-      let body: unknown;
-      try { body = await c.req.json(); } catch { body = {}; }
-
+      const body = await parseBodyOrEmpty(c);
       const forbidden = rejectForbiddenFields(c, body);
       if (forbidden) return forbidden;
+      const override = rejectForbiddenProfileOverride(c, body);
+      if (override) return override;
 
-      const shopId = (body as any)?.shopId ?? (body as any)?.shop_id ?? c.req.query('shop_id') ?? c.req.query('shopId');
-      if (!shopId) return c.json(createErrorResponse(StandardErrorCodes.BAD_REQUEST, 'shopId is required'), 400);
+      const extracted = extractValidatedShopId(c, body);
+      if (extracted.errorResponse) return extracted.errorResponse;
+      const shopId = extracted.shopId!;
 
       deps.enforceRbac(c, { shopId, allowedRoles: MUTATION_ROLES });
 
-      const env = c.env;
-      const result = await service.verifySession(env.DB, shopId);
+      const result = await service.verifySession(c.env.DB, shopId);
       return c.json(createSuccessResponse(result));
     } catch (err) {
       return fail(c, deps, err);
@@ -231,19 +304,19 @@ export function createTikTokBridgeRoutes(deps: TikTokBridgeRouteDeps) {
       const claims = requireClaims(c);
       if (!claims) return unauthorized(c);
 
-      let body: unknown;
-      try { body = await c.req.json(); } catch { body = {}; }
-
+      const body = await parseBodyOrEmpty(c);
       const forbidden = rejectForbiddenFields(c, body);
       if (forbidden) return forbidden;
+      const override = rejectForbiddenProfileOverride(c, body);
+      if (override) return override;
 
-      const shopId = (body as any)?.shopId ?? (body as any)?.shop_id ?? c.req.query('shop_id') ?? c.req.query('shopId');
-      if (!shopId) return c.json(createErrorResponse(StandardErrorCodes.BAD_REQUEST, 'shopId is required'), 400);
+      const extracted = extractValidatedShopId(c, body);
+      if (extracted.errorResponse) return extracted.errorResponse;
+      const shopId = extracted.shopId!;
 
       deps.enforceRbac(c, { shopId, allowedRoles: MUTATION_ROLES });
 
-      const env = c.env;
-      const result = await service.requestReauth(env.DB, shopId, {
+      const result = await service.requestReauth(c.env.DB, shopId, {
         requestedFrom: (body as any)?.requestedFrom ?? claims.sub,
       });
       return c.json(createSuccessResponse(result));
@@ -252,25 +325,25 @@ export function createTikTokBridgeRoutes(deps: TikTokBridgeRouteDeps) {
     }
   });
 
-  // 5. POST /sync-readonly - report honest sync state
+  // 5. POST /sync-readonly - report honest sync state (never claims Worker can pull directly)
   routes.post('/sync-readonly', async (c) => {
     try {
       const claims = requireClaims(c);
       if (!claims) return unauthorized(c);
 
-      let body: unknown;
-      try { body = await c.req.json(); } catch { body = {}; }
-
+      const body = await parseBodyOrEmpty(c);
       const forbidden = rejectForbiddenFields(c, body);
       if (forbidden) return forbidden;
+      const override = rejectForbiddenProfileOverride(c, body);
+      if (override) return override;
 
-      const shopId = (body as any)?.shopId ?? (body as any)?.shop_id ?? c.req.query('shop_id') ?? c.req.query('shopId');
-      if (!shopId) return c.json(createErrorResponse(StandardErrorCodes.BAD_REQUEST, 'shopId is required'), 400);
+      const extracted = extractValidatedShopId(c, body);
+      if (extracted.errorResponse) return extracted.errorResponse;
+      const shopId = extracted.shopId!;
 
       deps.enforceRbac(c, { shopId, allowedRoles: MUTATION_ROLES });
 
-      const env = c.env;
-      const result = await service.syncReadOnly(env.DB, shopId);
+      const result = await service.syncReadOnly(c.env.DB, shopId);
       return c.json(createSuccessResponse(result));
     } catch (err) {
       return fail(c, deps, err);
@@ -283,74 +356,86 @@ export function createTikTokBridgeRoutes(deps: TikTokBridgeRouteDeps) {
       const claims = requireClaims(c);
       if (!claims) return unauthorized(c);
 
-      let body: unknown;
-      try { body = await c.req.json(); } catch { body = {}; }
-
+      const body = await parseBodyOrEmpty(c);
       const forbidden = rejectForbiddenFields(c, body);
       if (forbidden) return forbidden;
+      const override = rejectForbiddenProfileOverride(c, body);
+      if (override) return override;
 
-      const shopId = (body as any)?.shopId ?? (body as any)?.shop_id ?? c.req.query('shop_id') ?? c.req.query('shopId');
-      if (!shopId) return c.json(createErrorResponse(StandardErrorCodes.BAD_REQUEST, 'shopId is required'), 400);
+      const extracted = extractValidatedShopId(c, body);
+      if (extracted.errorResponse) return extracted.errorResponse;
+      const shopId = extracted.shopId!;
 
       deps.enforceRbac(c, { shopId, allowedRoles: MUTATION_ROLES });
 
       const confirmed = (body as any)?.confirmed === true;
-      const env = c.env;
-      const result = await service.disconnectSession(env.DB, shopId, confirmed);
+      const result = await service.disconnectSession(c.env.DB, shopId, confirmed);
       return c.json(createSuccessResponse(result));
     } catch (err) {
       return fail(c, deps, err);
     }
   });
 
-  // 7. POST /heartbeat - UI-facing heartbeat
+  // 7. POST /heartbeat - Staff JWT sessions MUST FAIL CLOSED (cannot forge collector heartbeats)
   routes.post('/heartbeat', async (c) => {
     try {
       const claims = requireClaims(c);
       if (!claims) return unauthorized(c);
 
-      let body: unknown;
-      try { body = await c.req.json(); } catch { body = {}; }
-
+      const body = await parseBodyOrEmpty(c);
       const forbidden = rejectForbiddenFields(c, body);
       if (forbidden) return forbidden;
+      const override = rejectForbiddenProfileOverride(c, body);
+      if (override) return override;
 
-      const shopId = (body as any)?.shopId ?? (body as any)?.shop_id ?? c.req.query('shop_id') ?? c.req.query('shopId');
-      if (!shopId) return c.json(createErrorResponse(StandardErrorCodes.BAD_REQUEST, 'shopId is required'), 400);
+      const rawShopId = (body as any)?.shopId ?? (body as any)?.shop_id ?? c.req.query('shop_id') ?? c.req.query('shopId');
+      if (typeof rawShopId === 'string' && rawShopId.trim()) {
+        deps.enforceRbac(c, { shopId: rawShopId, allowedRoles: MUTATION_ROLES });
+      } else {
+        deps.enforceRbac(c, { allowedRoles: MUTATION_ROLES });
+      }
 
-      deps.enforceRbac(c, { shopId, allowedRoles: MUTATION_ROLES });
-
-      const env = c.env;
-      const result = await service.recordHeartbeat(env.DB, shopId, {
-        maskedAccountIdentity: (body as any)?.maskedAccountIdentity,
-        hostLabel: (body as any)?.hostLabel,
-      });
-      return c.json(createSuccessResponse(result));
+      return c.json(
+        createErrorResponse(
+          'STAFF_HEARTBEAT_FORBIDDEN',
+          'Staff JWT sessions cannot emit collector heartbeats. Use the HMAC-authenticated internal collector endpoint (/api/internal/tiktok-bridge/heartbeat).'
+        ),
+        403
+      );
     } catch (err) {
       return fail(c, deps, err);
     }
   });
 
-  // 8. POST /ingest-snapshot - UI-facing snapshot ingestion
+  // 8. POST /ingest-snapshot - UI-facing snapshot ingestion (never verifies Chrome session!)
   routes.post('/ingest-snapshot', async (c) => {
     try {
       const claims = requireClaims(c);
       if (!claims) return unauthorized(c);
 
-      let body: unknown;
-      try { body = await c.req.json(); } catch { body = {}; }
-
+      const body = await parseBodyOrEmpty(c);
       const forbidden = rejectForbiddenFields(c, body);
       if (forbidden) return forbidden;
+      const override = rejectForbiddenProfileOverride(c, body);
+      if (override) return override;
 
-      const shopId = (body as any)?.shopId ?? (body as any)?.shop_id ?? c.req.query('shop_id') ?? c.req.query('shopId');
-      if (!shopId) return c.json(createErrorResponse(StandardErrorCodes.BAD_REQUEST, 'shopId is required'), 400);
+      const extracted = extractValidatedShopId(c, body);
+      if (extracted.errorResponse) return extracted.errorResponse;
+      const shopId = extracted.shopId!;
 
       deps.enforceRbac(c, { shopId, allowedRoles: MUTATION_ROLES });
 
       const env = c.env;
       const orders = Array.isArray((body as any)?.orders) ? (body as any).orders : [];
-      const result = await service.ingestSnapshot(env.DB, env.BUCKET, shopId, orders, webhookService);
+      const result = await service.ingestSnapshot(
+        env.DB,
+        env.BUCKET,
+        shopId,
+        orders,
+        webhookService,
+        undefined,
+        { allowSessionVerification: false }
+      );
       return c.json(createSuccessResponse(result));
     } catch (err) {
       return fail(c, deps, err);
@@ -427,39 +512,80 @@ export function createTikTokInternalBridgeRoutes(deps: TikTokInternalBridgeRoute
       return c.json(createErrorResponse(auth.code, auth.message), auth.status as any);
     }
 
-    let body: unknown;
-    try { body = JSON.parse(rawBody); } catch {
+    let parsedBody: unknown;
+    try { parsedBody = JSON.parse(rawBody); } catch {
       return c.json(createErrorResponse(StandardErrorCodes.BAD_REQUEST, 'Invalid JSON body'), 400);
     }
+
+    // Strip any client-supplied collectorAuthenticated claim from untrusted JSON
+    const body = stripUntrustedCollectorAuth(parsedBody) as Record<string, any>;
 
     const forbidden = containsForbiddenField(body);
     if (forbidden !== null) {
       return c.json(createErrorResponse('BRIDGE_FORBIDDEN_SECRET_FIELD', `Forbidden field '${forbidden}' in payload`), 400);
     }
 
-    const shopId = (body as any)?.shopId ?? (body as any)?.shop_id;
-    if (!shopId) return c.json(createErrorResponse(StandardErrorCodes.BAD_REQUEST, 'shopId is required'), 400);
+    const override = rejectForbiddenProfileOverride(c, body);
+    if (override) return override;
+
+    const rawShopId = body?.shopId ?? body?.shop_id;
+    if (!rawShopId || typeof rawShopId !== 'string') {
+      return c.json(createErrorResponse(StandardErrorCodes.BAD_REQUEST, 'shopId is required'), 400);
+    }
+
+    let cleanShopId: string;
+    try {
+      cleanShopId = validateAndNormalizeShopId(rawShopId);
+    } catch (err) {
+      return c.json(createErrorResponse('INVALID_SHOP_ID', (err as Error).message), 400);
+    }
 
     // Verify shop exists and has channel='tiktok'
     try {
-      const shopRow = await (env.DB.prepare('SELECT channel FROM shops WHERE shop_id = ? LIMIT 1').bind(shopId) as any).first<{ channel: string }>();
-      if (!shopRow) return c.json(createErrorResponse(StandardErrorCodes.NOT_FOUND, `Shop '${shopId}' not found`), 404);
-      if (shopRow.channel !== 'tiktok') return c.json(createErrorResponse(StandardErrorCodes.FORBIDDEN, `Shop '${shopId}' is channel '${shopRow.channel}', not 'tiktok'`), 403);
+      const shopRow = await (env.DB.prepare('SELECT channel FROM shops WHERE shop_id = ? LIMIT 1').bind(cleanShopId) as any).first<{ channel: string }>();
+      if (!shopRow) return c.json(createErrorResponse(StandardErrorCodes.NOT_FOUND, `Shop '${cleanShopId}' not found`), 404);
+      if (shopRow.channel !== 'tiktok') return c.json(createErrorResponse(StandardErrorCodes.FORBIDDEN, `Shop '${cleanShopId}' is channel '${shopRow.channel}', not 'tiktok'`), 403);
     } catch (err) {
       return c.json(createErrorResponse(StandardErrorCodes.INTERNAL_ERROR, (err as Error).message), 500);
     }
 
+    let verifiedProof: SellerIdentityProof | undefined;
+    if (body?.sellerVerificationProof !== undefined && body?.sellerVerificationProof !== null) {
+      if (typeof body.sellerVerificationProof !== 'object' || Array.isArray(body.sellerVerificationProof)) {
+        return c.json(createErrorResponse('INVALID_SELLER_VERIFICATION_PROOF', 'sellerVerificationProof must be a JSON object'), 400);
+      }
+      // Grant collectorAuthenticated ONLY after verifyAndConsumeNonce succeeded
+      verifiedProof = {
+        ...body.sellerVerificationProof,
+        collectorAuthenticated: true,
+      } as SellerIdentityProof;
+    }
+
     try {
-      const result = await service.recordHeartbeat(env.DB, shopId, {
-        maskedAccountIdentity: (body as any)?.maskedAccountIdentity,
-        hostLabel: (body as any)?.hostLabel,
+      const result = await service.recordHeartbeat(env.DB, cleanShopId, {
+        maskedAccountIdentity: body?.maskedAccountIdentity,
+        hostLabel: body?.hostLabel,
         now,
+        ...(verifiedProof ? { sellerVerificationProof: verifiedProof } : {}),
       });
       return c.json(createSuccessResponse(result));
     } catch (err) {
       const e = err as any;
-      if (e?.httpStatus === 400 || e?.message?.startsWith('UNMASKED_IDENTITY')) {
-        return c.json(createErrorResponse(StandardErrorCodes.BAD_REQUEST, e.message), 400);
+      if (
+        e?.httpStatus === 403 ||
+        e?.code === 'SHOP_IDENTITY_MISMATCH' ||
+        e?.code === 'UNAUTHORIZED_SELLER_PROOF'
+      ) {
+        return c.json(createErrorResponse(e?.code || StandardErrorCodes.FORBIDDEN, e.message), 403);
+      }
+      if (
+        e?.httpStatus === 400 ||
+        e?.code === 'INVALID_SELLER_VERIFICATION_PROOF' ||
+        e?.code === 'UNMASKED_IDENTITY' ||
+        e?.code === 'INVALID_SHOP_ID' ||
+        e?.message?.startsWith('UNMASKED_IDENTITY')
+      ) {
+        return c.json(createErrorResponse(e?.code || StandardErrorCodes.BAD_REQUEST, e.message), 400);
       }
       return c.json(createErrorResponse(StandardErrorCodes.INTERNAL_ERROR, e?.message ?? 'Internal error'), 500);
     }
@@ -482,34 +608,81 @@ export function createTikTokInternalBridgeRoutes(deps: TikTokInternalBridgeRoute
       return c.json(createErrorResponse(auth.code, auth.message), auth.status as any);
     }
 
-    let body: unknown;
-    try { body = JSON.parse(rawBody); } catch {
+    let parsedBody: unknown;
+    try { parsedBody = JSON.parse(rawBody); } catch {
       return c.json(createErrorResponse(StandardErrorCodes.BAD_REQUEST, 'Invalid JSON body'), 400);
     }
+
+    const body = stripUntrustedCollectorAuth(parsedBody) as Record<string, any>;
 
     const forbidden = containsForbiddenField(body);
     if (forbidden !== null) {
       return c.json(createErrorResponse('BRIDGE_FORBIDDEN_SECRET_FIELD', `Forbidden field '${forbidden}' in payload`), 400);
     }
 
-    const shopId = (body as any)?.shopId ?? (body as any)?.shop_id;
-    if (!shopId) return c.json(createErrorResponse(StandardErrorCodes.BAD_REQUEST, 'shopId is required'), 400);
+    const override = rejectForbiddenProfileOverride(c, body);
+    if (override) return override;
+
+    const rawShopId = body?.shopId ?? body?.shop_id;
+    if (!rawShopId || typeof rawShopId !== 'string') {
+      return c.json(createErrorResponse(StandardErrorCodes.BAD_REQUEST, 'shopId is required'), 400);
+    }
+
+    let cleanShopId: string;
+    try {
+      cleanShopId = validateAndNormalizeShopId(rawShopId);
+    } catch (err) {
+      return c.json(createErrorResponse('INVALID_SHOP_ID', (err as Error).message), 400);
+    }
+
+    const declaredSourceShopId = body?.sourceShopId ?? body?.source_shop_id;
+    if (declaredSourceShopId !== undefined && declaredSourceShopId !== null) {
+      if (typeof declaredSourceShopId !== 'string' || declaredSourceShopId.trim() !== cleanShopId) {
+        return c.json(
+          createErrorResponse('SHOP_IDENTITY_MISMATCH', `sourceShopId '${String(declaredSourceShopId)}' does not match shopId '${cleanShopId}'`),
+          403
+        );
+      }
+    }
+
+    const declaredVerifiedShopId = body?.verifiedShopId ?? body?.verified_shop_id;
+    if (declaredVerifiedShopId !== undefined && declaredVerifiedShopId !== null) {
+      if (typeof declaredVerifiedShopId !== 'string' || declaredVerifiedShopId.trim() !== cleanShopId) {
+        return c.json(
+          createErrorResponse('SHOP_IDENTITY_MISMATCH', `verifiedShopId '${String(declaredVerifiedShopId)}' does not match shopId '${cleanShopId}'`),
+          403
+        );
+      }
+    }
 
     try {
-      const shopRow = await (env.DB.prepare('SELECT channel FROM shops WHERE shop_id = ? LIMIT 1').bind(shopId) as any).first<{ channel: string }>();
-      if (!shopRow) return c.json(createErrorResponse(StandardErrorCodes.NOT_FOUND, `Shop '${shopId}' not found`), 404);
-      if (shopRow.channel !== 'tiktok') return c.json(createErrorResponse(StandardErrorCodes.FORBIDDEN, `Shop '${shopId}' is channel '${shopRow.channel}', not 'tiktok'`), 403);
+      const shopRow = await (env.DB.prepare('SELECT channel FROM shops WHERE shop_id = ? LIMIT 1').bind(cleanShopId) as any).first<{ channel: string }>();
+      if (!shopRow) return c.json(createErrorResponse(StandardErrorCodes.NOT_FOUND, `Shop '${cleanShopId}' not found`), 404);
+      if (shopRow.channel !== 'tiktok') return c.json(createErrorResponse(StandardErrorCodes.FORBIDDEN, `Shop '${cleanShopId}' is channel '${shopRow.channel}', not 'tiktok'`), 403);
     } catch (err) {
       return c.json(createErrorResponse(StandardErrorCodes.INTERNAL_ERROR, (err as Error).message), 500);
     }
 
     try {
-      const orders = Array.isArray((body as any)?.orders) ? (body as any).orders : [];
+      const orders = Array.isArray(body?.orders) ? body.orders : [];
       const bucket = env.BUCKET;
-      const result = await service.ingestSnapshot(env.DB, bucket, shopId, orders, webhookService, now);
+      const result = await service.ingestSnapshot(env.DB, bucket, cleanShopId, orders, webhookService, now);
       return c.json(createSuccessResponse(result));
     } catch (err) {
-      return c.json(createErrorResponse(StandardErrorCodes.INTERNAL_ERROR, (err as Error).message), 500);
+      const e = err as any;
+      if (e?.httpStatus === 409 || e?.code === 'SESSION_REAUTH_REQUIRED' || e?.message?.startsWith('SESSION_REAUTH_REQUIRED')) {
+        return c.json(createErrorResponse('SESSION_REAUTH_REQUIRED', e.message), 409);
+      }
+      if (e?.httpStatus === 403) {
+        return c.json(createErrorResponse(e?.code || StandardErrorCodes.FORBIDDEN, e.message), 403);
+      }
+      if (e?.httpStatus === 404) {
+        return c.json(createErrorResponse(e?.code || StandardErrorCodes.NOT_FOUND, e.message), 404);
+      }
+      if (e?.httpStatus === 400) {
+        return c.json(createErrorResponse(e?.code || StandardErrorCodes.BAD_REQUEST, e.message), 400);
+      }
+      return c.json(createErrorResponse(StandardErrorCodes.INTERNAL_ERROR, e?.message ?? 'Internal error'), 500);
     }
   });
 

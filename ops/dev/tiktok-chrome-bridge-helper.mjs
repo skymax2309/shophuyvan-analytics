@@ -1,10 +1,10 @@
 /**
- * TikTok Chrome Bridge Helper (R35 Phase C)
+ * TikTok Chrome Bridge Helper (R35 Phase C -> R36 Hardened)
  * Pure functions only. Zero side-effects on import (no spawn, no filesystem writes, no network).
  * Protects everyday user profiles: strictly resolves to isolated ShopHuyVan runtime profiles.
  */
 
-import { createHmac } from 'node:crypto';
+import { createHash, createHmac } from 'node:crypto';
 import path from 'node:path';
 
 const FORBIDDEN_PROFILE_SUBSTRINGS = [
@@ -15,14 +15,26 @@ const FORBIDDEN_PROFILE_SUBSTRINGS = [
 ];
 
 export function sanitizeShopId(shopId) {
-  if (typeof shopId !== 'string' || !shopId.trim()) {
-    throw new Error('shopId must be a non-empty string');
+  if (typeof shopId !== 'string') {
+    throw new Error('INVALID_SHOP_ID: shopId must be a non-empty string');
   }
-  const clean = shopId.trim().replace(/[^a-zA-Z0-9_-]/g, '_');
-  if (!clean) {
-    throw new Error('shopId contains no alphanumeric characters');
+  if (/[\u0000-\u001f\u007f]/.test(shopId)) {
+    throw new Error('INVALID_SHOP_ID: shopId contains control characters or null bytes');
   }
-  return clean;
+  const raw = shopId.trim();
+  if (raw.length < 1 || raw.length > 256) {
+    throw new Error('INVALID_SHOP_ID: shopId must be between 1 and 256 characters');
+  }
+  if (raw.includes('..') || raw.includes('/') || raw.includes('\\') || raw.includes(':')) {
+    throw new Error(`INVALID_SHOP_ID: Path traversal or forbidden character detected in shopId: ${shopId}`);
+  }
+  const hashHex = createHash('sha256').update(raw, 'utf8').digest('hex').slice(0, 16);
+  const prefix = raw.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 32) || 'shop';
+  return `${prefix}__${hashHex}`;
+}
+
+export function deriveProfileKey(shopId) {
+  return `tiktok-shop-${sanitizeShopId(shopId)}`;
 }
 
 /**
@@ -30,15 +42,6 @@ export function sanitizeShopId(shopId) {
  * Throws if path traversal is attempted or if pointing toward standard Chrome user data.
  */
 export function resolveIsolatedProfileDir(shopId, baseDir) {
-  if (typeof shopId !== 'string' || !shopId.trim()) {
-    throw new Error('shopId must be a non-empty string');
-  }
-
-  // Explicit path traversal detection before sanitization
-  if (shopId.includes('..') || shopId.includes('/') || shopId.includes('\\')) {
-    throw new Error(`Path traversal detected in shopId: ${shopId}`);
-  }
-
   const sanitized = sanitizeShopId(shopId);
   const rootDir = baseDir
     ? path.resolve(baseDir)
@@ -48,7 +51,7 @@ export function resolveIsolatedProfileDir(shopId, baseDir) {
 
   // Path traversal check
   const rel = path.relative(rootDir, targetPath);
-  if (rel.startsWith('..') || path.isAbsolute(rel)) {
+  if (!rel || rel.startsWith('..') || path.isAbsolute(rel)) {
     throw new Error(`Path traversal detected for shopId: ${shopId}`);
   }
 

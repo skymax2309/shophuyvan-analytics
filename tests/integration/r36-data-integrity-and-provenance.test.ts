@@ -1,0 +1,885 @@
+/**
+ * =========================================================================
+ * R36 Integration & Negative Regression Suite
+ * Covers ALL GPT-6 R35 Findings (R35-F01..F04, Migration 0008 Runtime DDL,
+ * Financial Settlement Provenance, Concurrency, Rollback, & Local D1 Metering)
+ * with explicit assertions that FAIL if any bug regresses.
+ * =========================================================================
+ */
+
+import { describe, it } from 'node:test';
+import assert from 'node:assert/strict';
+import crypto from 'node:crypto';
+import { readFileSync } from 'node:fs';
+import path from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
+import { Hono } from 'hono';
+import { app } from '../../services/app/src/index.ts';
+import { encryptSecret } from '../../services/app/src/core/crypto-vault.ts';
+import {
+  InventoryLedgerService,
+  InventoryLedgerError,
+} from '../../services/app/src/modules/inventory/inventory-ledger.service.ts';
+import { createInventoryRoutes } from '../../services/app/src/modules/inventory/inventory.routes.ts';
+import { SkuMappingService } from '../../services/app/src/modules/inventory/sku-mapping.service.ts';
+import { InventoryService } from '../../services/app/src/modules/inventory/inventory.service.ts';
+import { OrderEventSchemaError } from '../../services/app/src/modules/channels/order-event-cursor.service.ts';
+import {
+  TikTokBridgeService,
+  sanitizeShopId as serverSanitizeShopId,
+  deriveProfileKey,
+} from '../../services/app/src/modules/channels/tiktok/tiktok-bridge.service.ts';
+import {
+  createTikTokBridgeRoutes,
+  createTikTokInternalBridgeRoutes,
+} from '../../services/app/src/modules/channels/tiktok/tiktok-bridge.routes.ts';
+import {
+  sanitizeShopId as helperSanitizeShopId,
+  resolveIsolatedProfileDir,
+  buildManualLoginLaunchSpec,
+  signBridgeRequest,
+} from '../../ops/dev/tiktok-chrome-bridge-helper.mjs';
+import { WebhookIngestionService } from '../../services/app/src/modules/channels/webhook-ingestion.service.ts';
+import {
+  AnalyticsService,
+  AnalyticsError,
+} from '../../services/app/src/modules/analytics/analytics.service.ts';
+import { createAnalyticsRoutes } from '../../services/app/src/modules/analytics/analytics.routes.ts';
+import { StaffAuthService } from '../../services/app/src/modules/auth/staff-auth.service.ts';
+import { createD1, createR2, type D1Hooks } from '../helpers/d1-r2-fixtures.ts';
+
+const MIGRATIONS_DIR = path.resolve(import.meta.dirname, '../../services/app/migrations');
+const ALL_MIGRATIONS = [
+  '0001_initial_schema.sql',
+  '0002_saas_modules_schema.sql',
+  '0003_schema_fixes.sql',
+  '0004_oauth_sessions.sql',
+  '0005_marketplace_apps.sql',
+  '0006_packing_proof_index.sql',
+  '0007_d1_quota_indexes.sql',
+  '0008_order_event_sequencing.sql',
+  '0009_sales_inventory_tiktok_bridge.sql',
+] as const;
+
+function buildDbUpTo(maxMigrationIndexInclusive: number): DatabaseSync {
+  const db = new DatabaseSync(':memory:');
+  for (let i = 0; i <= maxMigrationIndexInclusive; i++) {
+    db.exec(readFileSync(path.join(MIGRATIONS_DIR, ALL_MIGRATIONS[i]), 'utf8'));
+  }
+  return db;
+}
+
+describe('R36 Data Integrity, Fail-Closed Migrations & Provenance', () => {
+  // -------------------------------------------------------------------------
+  // 1. P0 R35-F01: Inventory CAS Failure -> Zero Phantom Ledger Row + Lifecycle
+  // -------------------------------------------------------------------------
+  it('R36-F01A: failed CAS race writes ZERO phantom ledger rows and subsequent replay cannot claim fake success', async () => {
+    const sqlite = buildDbUpTo(8); // 0001..0009
+    sqlite
+      .prepare(
+        "INSERT INTO inventory (id,sku,product_name,stock_quantity,reserved_quantity,min_stock_alert,cost_price,selling_price,updated_at) VALUES ('local_inv','LOCAL_SKU','Local item',5,0,2,100,200,?)"
+      )
+      .run(Date.now());
+
+    const real = createD1(sqlite);
+    let concurrentInjected = false;
+    const racingDb = {
+      ...real,
+      prepare(sql: string) {
+        const stmt = real.prepare(sql);
+        if (!/SELECT \* FROM inventory WHERE sku = \? LIMIT 1/i.test(sql)) return stmt;
+        return {
+          ...stmt,
+          bind(...params: unknown[]) {
+            const bound = stmt.bind(...params);
+            return {
+              ...bound,
+              async first() {
+                const prior = await bound.first();
+                if (!concurrentInjected) {
+                  concurrentInjected = true;
+                  sqlite
+                    .prepare('UPDATE inventory SET reserved_quantity = 4, updated_at = updated_at + 1 WHERE sku = ?')
+                    .run('LOCAL_SKU');
+                }
+                return prior;
+              },
+            };
+          },
+        };
+      },
+    } as any;
+
+    const svc = new InventoryLedgerService();
+    let rejected: any = null;
+    try {
+      await svc.adjustStockAtomic(racingDb, {
+        sku: 'LOCAL_SKU',
+        idempotencyKey: 'race_local_order_reserve_002',
+        deltaPhysical: 0,
+        deltaReserved: 4,
+        movementType: 'RESERVE',
+        operatorId: 'LOCAL_OWNER_TEST',
+        orderSn: 'ORDER_B',
+        shopId: 'SHOP_LOCAL',
+      });
+    } catch (e) {
+      rejected = e;
+    }
+
+    assert.ok(rejected instanceof InventoryLedgerError, 'Must throw InventoryLedgerError on CAS failure');
+    assert.equal(rejected.code, 'INSUFFICIENT_STOCK');
+    assert.equal(concurrentInjected, true, 'Interleaving hook must have fired');
+
+    const stock = sqlite.prepare("SELECT stock_quantity, reserved_quantity FROM inventory WHERE sku = 'LOCAL_SKU'").get() as any;
+    assert.deepEqual({ stock_quantity: stock.stock_quantity, reserved_quantity: stock.reserved_quantity }, { stock_quantity: 5, reserved_quantity: 4 });
+
+    const phantomRows = sqlite
+      .prepare("SELECT * FROM stock_movements_ledger WHERE idempotency_key = 'race_local_order_reserve_002'")
+      .all();
+    assert.equal(phantomRows.length, 0, 'ZERO phantom ledger rows may exist after rejected CAS');
+
+    // Replay with exact same idempotencyKey MUST STILL reject with INSUFFICIENT_STOCK (cannot fake replay success)
+    await assert.rejects(
+      async () => {
+        await svc.adjustStockAtomic(createD1(sqlite), {
+          sku: 'LOCAL_SKU',
+          idempotencyKey: 'race_local_order_reserve_002',
+          deltaPhysical: 0,
+          deltaReserved: 4,
+          movementType: 'RESERVE',
+          operatorId: 'LOCAL_OWNER_TEST',
+          orderSn: 'ORDER_B',
+          shopId: 'SHOP_LOCAL',
+        });
+      },
+      (err: any) => err instanceof InventoryLedgerError && err.code === 'INSUFFICIENT_STOCK'
+    );
+
+    sqlite.close();
+  });
+
+  it('R36-F01B: concurrent last-item reserve, ambiguous post-commit timeout replay, ratio mapping & full order lifecycle', async () => {
+    const sqlite = buildDbUpTo(8);
+    const now = Date.now();
+    sqlite
+      .prepare(
+        "INSERT INTO inventory (id,sku,product_name,stock_quantity,reserved_quantity,min_stock_alert,cost_price,selling_price,updated_at) VALUES ('inv_last','SKU-MASTER-1','Master Item',3,0,1,50000,120000,?)"
+      )
+      .run(now);
+
+    const hooks: D1Hooks = { failBatch: false };
+    const rawDb = createD1(sqlite, hooks);
+    let batchChain = Promise.resolve();
+    const db = {
+      ...rawDb,
+      batch(stmts: any[]) {
+        const next = batchChain.then(() => rawDb.batch(stmts));
+        batchChain = next.catch(() => {});
+        return next;
+      },
+    } as any;
+    const mappingSvc = new SkuMappingService();
+    const svc = new InventoryLedgerService(mappingSvc);
+
+    await mappingSvc.upsertMapping(db, {
+      tenantId: 'default',
+      masterSku: 'SKU-MASTER-1',
+      shopId: 'shop-1',
+      channel: 'shopee',
+      externalItemId: 'ext-item-1',
+      externalSku: 'PACK-2X',
+      ratio: 2,
+    });
+
+    // Two competing reservations via PACK-2X (each needs 2 physical units out of 3 total): only 1 may win!
+    const [r1, r2] = await Promise.allSettled([
+      svc.reserveStockForOrder(db, {
+        channel: 'shopee',
+        shopId: 'shop-1',
+        orderSn: 'ORD-CONC-1',
+        items: [{ sku: 'PACK-2X', quantity: 1 }],
+        operatorId: 'op-1',
+      }),
+      svc.reserveStockForOrder(db, {
+        channel: 'shopee',
+        shopId: 'shop-1',
+        orderSn: 'ORD-CONC-2',
+        items: [{ sku: 'PACK-2X', quantity: 1 }],
+        operatorId: 'op-2',
+      }),
+    ]);
+
+    const wins = [r1, r2].filter((r) => r.status === 'fulfilled');
+    const losses = [r1, r2].filter((r) => r.status === 'rejected') as PromiseRejectedResult[];
+    assert.equal(wins.length, 1, 'Exactly one competing last-item reservation must succeed');
+    assert.equal(losses.length, 1, 'Exactly one competing last-item reservation must reject');
+    assert.equal((losses[0].reason as any)?.code, 'INSUFFICIENT_STOCK');
+
+    let row = sqlite.prepare("SELECT stock_quantity, reserved_quantity FROM inventory WHERE sku = 'SKU-MASTER-1'").get() as any;
+    assert.equal(row.stock_quantity, 3);
+    assert.equal(row.reserved_quantity, 2);
+    assert.equal(sqlite.prepare('SELECT COUNT(*) as cnt FROM stock_movements_ledger').get().cnt, 1);
+
+    // Non-conflicting concurrent reserves (2 separate 1-unit orders against 10 units): both should succeed via CAS retry
+    sqlite
+      .prepare(
+        "INSERT INTO inventory (id,sku,product_name,stock_quantity,reserved_quantity,min_stock_alert,cost_price,selling_price,updated_at) VALUES ('inv_many','SKU-CONC','Concurrent OK',10,0,1,10000,20000,?)"
+      )
+      .run(now);
+    await Promise.all([
+      svc.adjustStockAtomic(db, {
+        sku: 'SKU-CONC',
+        idempotencyKey: 'conc-ok-1',
+        deltaReserved: 2,
+        movementType: 'RESERVE',
+      }),
+      svc.adjustStockAtomic(db, {
+        sku: 'SKU-CONC',
+        idempotencyKey: 'conc-ok-2',
+        deltaReserved: 3,
+        movementType: 'RESERVE',
+      }),
+    ]);
+    const concRow = sqlite.prepare("SELECT reserved_quantity FROM inventory WHERE sku = 'SKU-CONC'").get() as any;
+    assert.equal(concRow.reserved_quantity, 5, 'Optimistic CAS retry must allow both non-conflicting concurrent reserves');
+
+    // Ambiguous post-commit timeout followed by idempotent retry must replay cleanly without double deduction
+    hooks.throwAfterCommitWhen = (sqls) => sqls.some((s) => s.includes('stock_movements_ledger'));
+    await assert.rejects(
+      async () => {
+        await svc.adjustStockAtomic(db, {
+          sku: 'SKU-CONC',
+          idempotencyKey: 'ambig-timeout-1',
+          deltaReserved: 1,
+          movementType: 'RESERVE',
+        });
+      },
+      /simulated D1 timeout after commit/
+    );
+    hooks.throwAfterCommitWhen = undefined;
+    const replay = await svc.adjustStockAtomic(db, {
+      sku: 'SKU-CONC',
+      idempotencyKey: 'ambig-timeout-1',
+      deltaReserved: 1,
+      movementType: 'RESERVE',
+    });
+    assert.equal(replay.replayed, true, 'Retry after committed timeout must detect existing ledger row and replay idempotently');
+    assert.equal((sqlite.prepare("SELECT reserved_quantity FROM inventory WHERE sku = 'SKU-CONC'").get() as any).reserved_quantity, 6);
+
+    // Fulfill + return restock on winning order
+    const winnerSn = r1.status === 'fulfilled' ? 'ORD-CONC-1' : 'ORD-CONC-2';
+    await svc.commitOrderFulfillment(db, {
+      channel: 'shopee',
+      shopId: 'shop-1',
+      orderSn: winnerSn,
+      items: [{ sku: 'PACK-2X', quantity: 1 }],
+      operatorId: 'packer',
+    });
+    row = sqlite.prepare("SELECT stock_quantity, reserved_quantity FROM inventory WHERE sku = 'SKU-MASTER-1'").get() as any;
+    assert.deepEqual({ s: row.stock_quantity, r: row.reserved_quantity }, { s: 1, r: 0 });
+
+    await svc.restockReturnedOrder(db, {
+      channel: 'shopee',
+      shopId: 'shop-1',
+      orderSn: winnerSn,
+      items: [{ sku: 'PACK-2X', quantity: 1 }],
+      operatorId: 'returns',
+    });
+    row = sqlite.prepare("SELECT stock_quantity, reserved_quantity FROM inventory WHERE sku = 'SKU-MASTER-1'").get() as any;
+    assert.deepEqual({ s: row.stock_quantity, r: row.reserved_quantity }, { s: 3, r: 0 });
+
+    sqlite.close();
+  });
+
+  // -------------------------------------------------------------------------
+  // 2. P0 R35-F02: Pre-0009 Stock Write Fail-Closed & Pre-0008 No Runtime DDL
+  // -------------------------------------------------------------------------
+  it('R36-F02A: pre-0009 database fails closed with MIGRATION_0009_REQUIRED on all stock mutations', async () => {
+    const sqlite = buildDbUpTo(7); // 0001..0008 only (NO 0009)
+    sqlite
+      .prepare(
+        "INSERT INTO inventory (id,sku,product_name,stock_quantity,reserved_quantity,min_stock_alert,cost_price,selling_price,updated_at) VALUES ('id','LOCAL_SKU','Local',10,0,2,10,20,?)"
+      )
+      .run(Date.now());
+    const db = createD1(sqlite);
+    const svc = new InventoryLedgerService();
+
+    await assert.rejects(
+      async () => {
+        await svc.adjustStockAtomic(db, {
+          sku: 'LOCAL_SKU',
+          idempotencyKey: 'UNMIGRATED_TEST_EDIT',
+          deltaPhysical: 5,
+          deltaReserved: 0,
+          movementType: 'MANUAL_EDIT',
+          operatorId: 'LOCAL_USER',
+        });
+      },
+      (err: any) => err instanceof InventoryLedgerError && err.code === 'MIGRATION_0009_REQUIRED' && err.httpStatus === 503
+    );
+
+    await assert.rejects(
+      async () => {
+        await svc.reserveStockForOrder(db, {
+          channel: 'shopee',
+          shopId: 'shop-1',
+          orderSn: 'ORD-PRE0009',
+          items: [{ sku: 'LOCAL_SKU', quantity: 2 }],
+          operatorId: 'system',
+        });
+      },
+      (err: any) => err instanceof InventoryLedgerError && err.code === 'MIGRATION_0009_REQUIRED'
+    );
+
+    const row = sqlite.prepare("SELECT stock_quantity, reserved_quantity FROM inventory WHERE sku = 'LOCAL_SKU'").get() as any;
+    assert.equal(row.stock_quantity, 10, 'Stock must remain completely untouched without 0009');
+    assert.equal(row.reserved_quantity, 0);
+    assert.equal(
+      Boolean(sqlite.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name='stock_movements_ledger'").get()),
+      false
+    );
+
+    sqlite.close();
+  });
+
+  it('R36-F02B: pre-0008 webhook fails closed with HTTP 503 MIGRATION_0008_REQUIRED and creates ZERO runtime DDL', async () => {
+    const sqlite = buildDbUpTo(6); // 0001..0007 ONLY (NO 0008)
+    const masterKey = 'r36-master-encryption-key-32-chars!';
+    const appKey = 'LZD_KEY_36';
+    const secret = 'LZD_SEC_36';
+    const shopId = 'LZD_SHOP_36';
+    const enc = await encryptSecret(secret, masterKey);
+    sqlite
+      .prepare(
+        "INSERT INTO shops(id,channel,shop_id,shop_name,partner_id,partner_key,app_category,auth_status,created_at,updated_at) VALUES(?,?,?,?,?,?,'inhouse','ACTIVE',?,?)"
+      )
+      .run('s_lzd_36', 'lazada', shopId, 'Lazada 36', appKey, enc, Date.now(), Date.now());
+
+    const r2 = createR2();
+    const env = {
+      DB: createD1(sqlite),
+      BUCKET: r2.bucket,
+      EVIDENCE_BUCKET: r2.bucket,
+      OMIHUB_JWT_SECRET: 'r36-jwt-secret-32-chars-minimum!!',
+      OMIHUB_MASTER_ENCRYPTION_KEY: masterKey,
+      OMIHUB_ENFORCE_AUTH: 'true',
+      ENVIRONMENT: 'production',
+    } as any;
+
+    const raw = JSON.stringify({
+      seller_id: shopId,
+      message_type: 0,
+      data: { trade_order_id: 'SN-PRE-0008', order_status: 'shipped', status_update_time: 1800000200, price: 300000 },
+    });
+    const sig = crypto.createHmac('sha256', secret).update(appKey + raw).digest('hex').toUpperCase();
+    const res = await app.fetch(
+      new Request('https://omihub.api/api/webhooks/lazada', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Authorization: sig },
+        body: raw,
+      }),
+      env
+    );
+
+    assert.equal(res.status, 503, 'Pre-0008 webhook MUST fail closed with 503');
+    const json = (await res.json()) as any;
+    assert.equal(json.success, false);
+    assert.equal(json.error?.code, 'MIGRATION_0008_REQUIRED');
+    assert.equal(r2.store.size, 0, 'Pre-0008 rejection must write ZERO R2 objects');
+    assert.equal(sqlite.prepare('SELECT COUNT(*) as cnt FROM orders').get().cnt, 0);
+    assert.equal(
+      Boolean(sqlite.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name='order_event_cursors'").get()),
+      false,
+      'Runtime webhook path MUST NOT create order_event_cursors via hidden DDL'
+    );
+    assert.equal(
+      Boolean(sqlite.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name='order_event_ledger'").get()),
+      false,
+      'Runtime webhook path MUST NOT create order_event_ledger via hidden DDL'
+    );
+
+    // Apply 0008 now -> exact same DB wrapper re-checks readiness cleanly and processes webhook + blocks older stale push
+    sqlite.exec(readFileSync(path.join(MIGRATIONS_DIR, '0008_order_event_sequencing.sql'), 'utf8'));
+    const okRes = await app.fetch(
+      new Request('https://omihub.api/api/webhooks/lazada', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Authorization: sig },
+        body: raw,
+      }),
+      env
+    );
+    assert.equal(okRes.status, 200);
+    assert.equal((sqlite.prepare("SELECT status FROM orders WHERE order_sn = 'SN-PRE-0008'").get() as any).status, 'SHIPPED');
+
+    sqlite.close();
+  });
+
+  // -------------------------------------------------------------------------
+  // 3. P1 R35-F03: Bulk Confirmation, Preview Token, Scope & All-or-Nothing Batch
+  // -------------------------------------------------------------------------
+  it('R36-F03: rejects confirmed:false at service AND HTTP routes, enforces previewToken, RBAC/shop scope, and atomic all-or-nothing rollback', async () => {
+    const sqlite = buildDbUpTo(8);
+    const now = Date.now();
+    sqlite
+      .prepare(
+        "INSERT INTO inventory (id,sku,product_name,stock_quantity,reserved_quantity,min_stock_alert,cost_price,selling_price,updated_at) VALUES ('inv1','LOCAL_SKU','Item 1',10,0,2,10,20,?), ('inv2','LOW_SKU','Item 2',2,0,2,10,20,?)"
+      )
+      .run(now, now);
+    const d1 = createD1(sqlite);
+    const mappingSvc = new SkuMappingService();
+    await mappingSvc.upsertMapping(d1, {
+      tenantId: 'default',
+      masterSku: 'LOCAL_SKU',
+      shopId: 'shopA',
+      channel: 'shopee',
+      externalItemId: 'ext-1',
+      externalSku: 'LOCAL_SKU',
+      ratio: 1,
+    });
+
+    const ledger = new InventoryLedgerService(mappingSvc);
+
+    // 1. Direct service confirmed:false MUST throw
+    await assert.rejects(
+      async () => {
+        await ledger.applyBulkAdjust(d1, {
+          operatorId: 'LOCAL_TEST_ADMIN',
+          confirmed: false,
+          items: [{ sku: 'LOCAL_SKU', deltaStock: 5 }],
+          batchId: 'LOCAL_UNCONFIRMED_BULK',
+        });
+      },
+      (err: any) => err instanceof InventoryLedgerError && err.code === 'CONFIRMATION_REQUIRED'
+    );
+    assert.equal((sqlite.prepare("SELECT stock_quantity FROM inventory WHERE sku = 'LOCAL_SKU'").get() as any).stock_quantity, 10);
+    assert.equal(sqlite.prepare('SELECT COUNT(*) as cnt FROM stock_movements_ledger').get().cnt, 0);
+
+    // 2. HTTP app routes (/bulk-update/apply AND /bulk-adjust/apply) with role/shop RBAC
+    const hono = new Hono<{ Bindings: any; Variables: any }>();
+    hono.use('*', async (c, next) => {
+      c.env = { DB: d1 };
+      const hdrRole = (c.req.header('x-test-role') || 'ADMIN') as any;
+      const hdrShops = (c.req.header('x-test-shops') || '*').split(',');
+      c.set('staffClaims', {
+        sub: 'staff-1',
+        role: hdrRole,
+        allowedShopIds: hdrShops,
+        tenantId: 'default',
+      });
+      return next();
+    });
+    hono.route(
+      '/api/v1/inventory',
+      createInventoryRoutes({
+        ledgerService: ledger,
+        skuMappingService: mappingSvc,
+        enforceRbac: (c, opts) => {
+          const claims = c.get('staffClaims')!;
+          if (opts.allowedRoles && !opts.allowedRoles.includes(claims.role)) {
+            throw Object.assign(new Error('FORBIDDEN_ROLE'), { isForbidden: true });
+          }
+          if (opts.shopId && !claims.allowedShopIds.includes('*') && !claims.allowedShopIds.includes(opts.shopId)) {
+            throw Object.assign(new Error('FORBIDDEN_SHOP'), { isForbidden: true });
+          }
+        },
+        isForbiddenError: (err: any) => Boolean(err?.isForbidden),
+      })
+    );
+
+    // 2A. Route confirmed:false -> 400
+    for (const endpoint of ['/api/v1/inventory/bulk-update/apply', '/api/v1/inventory/bulk-adjust/apply']) {
+      const rUnconf = await hono.request(endpoint, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ confirmed: false, items: [{ sku: 'LOCAL_SKU', deltaStock: 5 }] }),
+      });
+      assert.equal(rUnconf.status, 400);
+    }
+
+    // 2B. Non-admin role -> 403
+    const rPacker = await hono.request('/api/v1/inventory/bulk-update/apply', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'x-test-role': 'OPERATOR' },
+      body: JSON.stringify({ confirmed: true, previewToken: 'tok', items: [{ sku: 'LOCAL_SKU', deltaStock: 5 }] }),
+    });
+    assert.equal(rPacker.status, 403);
+
+    // 2C. Cross-shop owner attempt -> 403 SHOP_ACCESS_DENIED
+    const rCrossShop = await hono.request('/api/v1/inventory/bulk-update/apply', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'x-test-role': 'WAREHOUSE_LEAD', 'x-test-shops': 'shopB' },
+      body: JSON.stringify({ confirmed: true, previewToken: 'tok', items: [{ sku: 'LOCAL_SKU', deltaStock: 5 }] }),
+    });
+    assert.equal(rCrossShop.status, 403);
+
+    // 2D. Mid-batch multi-SKU failure -> ZERO partial writes (LOCAL_SKU stays 10, LOW_SKU stays 2)
+    await assert.rejects(
+      async () => {
+        await ledger.applyBulkAdjust(d1, {
+          operatorId: 'admin',
+          confirmed: true,
+          batchId: 'partial_fail_batch',
+          items: [
+            { sku: 'LOCAL_SKU', deltaStock: 5 },
+            { sku: 'LOW_SKU', deltaStock: -10 }, // invalid negative
+          ],
+        });
+      },
+      (err: any) => err instanceof InventoryLedgerError && err.code === 'INSUFFICIENT_STOCK'
+    );
+    assert.equal((sqlite.prepare("SELECT stock_quantity FROM inventory WHERE sku = 'LOCAL_SKU'").get() as any).stock_quantity, 10);
+    assert.equal((sqlite.prepare("SELECT stock_quantity FROM inventory WHERE sku = 'LOW_SKU'").get() as any).stock_quantity, 2);
+    assert.equal(sqlite.prepare('SELECT COUNT(*) as cnt FROM stock_movements_ledger').get().cnt, 0);
+
+    // 2E. Happy path: Preview -> Confirmed Apply with matching previewToken -> Rollback
+    const prevRes = await hono.request('/api/v1/inventory/bulk-adjust/preview', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ items: [{ sku: 'LOCAL_SKU', deltaStock: 5 }] }),
+    });
+    assert.equal(prevRes.status, 200);
+    const prevJson = (await prevRes.json()) as any;
+    assert.ok(prevJson.data.previewToken);
+
+    // Tampered token rejected
+    const badTokRes = await hono.request('/api/v1/inventory/bulk-adjust/apply', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        confirmed: true,
+        previewToken: 'stale-or-wrong-token',
+        items: [{ sku: 'LOCAL_SKU', deltaStock: 5 }],
+      }),
+    });
+    assert.equal(badTokRes.status, 409);
+
+    const applyRes = await hono.request('/api/v1/inventory/bulk-adjust/apply', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        confirmed: true,
+        previewToken: prevJson.data.previewToken,
+        batchId: 'confirmed_batch_36',
+        items: [{ sku: 'LOCAL_SKU', deltaStock: 5 }],
+      }),
+    });
+    assert.equal(applyRes.status, 200);
+    assert.equal((sqlite.prepare("SELECT stock_quantity FROM inventory WHERE sku = 'LOCAL_SKU'").get() as any).stock_quantity, 15);
+
+    const rbRes = await hono.request('/api/v1/inventory/bulk-adjust/rollback', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ batchId: 'confirmed_batch_36' }),
+    });
+    assert.equal(rbRes.status, 200);
+    assert.equal((sqlite.prepare("SELECT stock_quantity FROM inventory WHERE sku = 'LOCAL_SKU'").get() as any).stock_quantity, 10);
+
+    sqlite.close();
+  });
+
+  // -------------------------------------------------------------------------
+  // 4. P1 R35-F04A & F04B: TikTok Profile Isolation & Honest Seller Proof
+  // -------------------------------------------------------------------------
+  it('R36-F04A: distinct shop IDs never collide on Chrome profileDir or server profileKey and reject overrides', () => {
+    const ids = [
+      'shop.a',
+      'shop_a',
+      'ShopA',
+      'shopa',
+      'longprefix_' + 'a'.repeat(72) + '1',
+      'longprefix_' + 'a'.repeat(72) + '2',
+    ];
+    const sanitized = ids.map((id) => serverSanitizeShopId(id));
+    const helperSanitized = ids.map((id) => helperSanitizeShopId(id));
+    const keys = ids.map((id) => deriveProfileKey(id));
+    const dirs = ids.map((id) => resolveIsolatedProfileDir(id));
+
+    assert.deepEqual(sanitized, helperSanitized);
+    assert.equal(new Set(sanitized).size, ids.length, 'Every distinct shopId must have a unique sanitized dir name');
+    assert.equal(new Set(keys).size, ids.length, 'Every distinct shopId must have a unique profileKey');
+    assert.equal(new Set(dirs).size, ids.length, 'Every distinct shopId must have a unique Chrome user-data-dir');
+
+    assert.throws(() => resolveIsolatedProfileDir('../escape'));
+    assert.throws(() => resolveIsolatedProfileDir('shop1', 'C:\\Users\\Admin\\AppData\\Local\\Google\\Chrome\\User Data'));
+    const spec = buildManualLoginLaunchSpec('shop.a');
+    assert.ok(spec.profileDir.includes('shop_a__'));
+  });
+
+  it('R36-F04B: bare heartbeat cannot fake CONNECTED_VERIFIED; enforces HMAC, seller identity proof, reauth stickiness, and sync honesty', async () => {
+    const sqlite = buildDbUpTo(8);
+    const now = Date.now();
+    sqlite
+      .prepare(
+        "INSERT INTO shops(id,channel,shop_id,shop_name,created_at,updated_at) VALUES ('tt_1','tiktok','SHOP_TT_1','TikTok 1',?,?), ('tt_2','tiktok','SHOP_TT_2','TikTok 2',?,?)"
+      )
+      .run(now, now, now, now);
+
+    const d1 = createD1(sqlite);
+    const r2 = createR2();
+    const bridge = new TikTokBridgeService();
+    const ingestion = new WebhookIngestionService();
+    const secret = 'r36-tiktok-bridge-secret-32-chars-long!';
+
+    const appBridge = new Hono<{ Bindings: any; Variables: any }>();
+    appBridge.use('*', async (c, next) => {
+      c.env = { DB: d1, BUCKET: r2.bucket, TIKTOK_BRIDGE_SECRET: secret };
+      c.set('staffClaims', { sub: 'staff-1', role: 'ADMIN', allowedShopIds: ['*'], tenantId: 'default' });
+      return next();
+    });
+    appBridge.route(
+      '/api/v1/channels/tiktok/bridge',
+      createTikTokBridgeRoutes({ bridgeService: bridge, ingestionService: ingestion, enforceRbac: () => {}, isForbiddenError: () => false })
+    );
+    appBridge.route(
+      '/api/internal/tiktok-bridge',
+      createTikTokInternalBridgeRoutes({ bridgeService: bridge, ingestionService: ingestion, bridgeSecret: secret })
+    );
+
+    // 1. Connect -> WAITING_USER_LOGIN
+    const conn = await bridge.connect(d1, 'SHOP_TT_1', 'staff-1');
+    assert.equal(conn.status, 'WAITING_USER_LOGIN');
+
+    // 2. Staff JWT /heartbeat MUST be forbidden (403 STAFF_HEARTBEAT_FORBIDDEN)
+    const staffHbRes = await appBridge.request('/api/v1/channels/tiktok/bridge/heartbeat', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ shopId: 'SHOP_TT_1', hostLabel: 'STAFF_SPOOF' }),
+    });
+    assert.equal(staffHbRes.status, 403);
+
+    // 3. Client override of profileDir / profileKey MUST be rejected (400)
+    const overrideRes = await appBridge.request('/api/v1/channels/tiktok/bridge/connect', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ shopId: 'SHOP_TT_1', profileDir: 'C:\\evil' }),
+    });
+    assert.equal(overrideRes.status, 400);
+
+    // 4. Signed internal bare heartbeat (no seller proof) -> COLLECTOR_HEARTBEAT_ONLY, lastSuccessAt === null
+    const nowS = Math.floor(Date.now() / 1000);
+    const bareBody = JSON.stringify({ shopId: 'SHOP_TT_1', maskedAccountIdentity: 's***@example.com', hostLabel: 'WIN_PC' });
+    const bareSig = signBridgeRequest({ secret, timestamp: String(nowS), nonce: 'n-bare-1', rawBody: bareBody });
+    const bareHbRes = await appBridge.request('/api/internal/tiktok-bridge/heartbeat', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'x-omihub-bridge-signature': bareSig,
+        'x-omihub-bridge-timestamp': String(nowS),
+        'x-omihub-bridge-nonce': 'n-bare-1',
+      },
+      body: bareBody,
+    });
+    assert.equal(bareHbRes.status, 200);
+    const bareJson = (await bareHbRes.json()) as any;
+    assert.equal(bareJson.data.status, 'COLLECTOR_HEARTBEAT_ONLY');
+
+    const verifyUnproven = await bridge.verifySession(d1, 'SHOP_TT_1');
+    assert.equal(verifyUnproven.status, 'COLLECTOR_HEARTBEAT_ONLY');
+    assert.equal(verifyUnproven.verified, false);
+    const stAfterBare = await bridge.getStatus(d1, 'SHOP_TT_1');
+    assert.equal(stAfterBare?.lastSuccessAt, null);
+
+    // 5. syncReadOnly must NOT falsely claim dispatch/pull
+    const syncHonest = await bridge.syncReadOnly(d1, 'SHOP_TT_1');
+    assert.equal(syncHonest.requested, false);
+
+    // 6. Forged shopId mismatch in proof -> 403 SHOP_IDENTITY_MISMATCH
+    const mismatchBody = JSON.stringify({
+      shopId: 'SHOP_TT_1',
+      sellerVerificationProof: {
+        proofType: 'SELLER_CENTER_SESSION_VERIFIED',
+        verifiedShopId: 'SHOP_TT_2',
+        verifiedSellerOrigin: 'https://seller-vn.tiktok.com',
+        maskedAccountIdentity: 's***@example.com',
+        verifiedAtEpochMs: Date.now(),
+        proofDigest: 'a'.repeat(32),
+      },
+    });
+    const mismatchSig = signBridgeRequest({ secret, timestamp: String(nowS), nonce: 'n-mis-1', rawBody: mismatchBody });
+    const misRes = await appBridge.request('/api/internal/tiktok-bridge/heartbeat', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'x-omihub-bridge-signature': mismatchSig,
+        'x-omihub-bridge-timestamp': String(nowS),
+        'x-omihub-bridge-nonce': 'n-mis-1',
+      },
+      body: mismatchBody,
+    });
+    assert.equal(misRes.status, 403);
+
+    // 7. Genuine signed collector heartbeat + seller proof -> CONNECTED_VERIFIED (still lastSuccessAt === null until sync)
+    const proofBody = JSON.stringify({
+      shopId: 'SHOP_TT_1',
+      hostLabel: 'WIN_PC',
+      sellerVerificationProof: {
+        proofType: 'SELLER_CENTER_SESSION_VERIFIED',
+        verifiedShopId: 'SHOP_TT_1',
+        verifiedSellerOrigin: 'https://seller-vn.tiktok.com',
+        maskedAccountIdentity: 'sh***@gmail.com',
+        verifiedAtEpochMs: Date.now(),
+        proofDigest: 'b'.repeat(32),
+      },
+    });
+    const proofSig = signBridgeRequest({ secret, timestamp: String(nowS), nonce: 'n-proof-1', rawBody: proofBody });
+    const okProofRes = await appBridge.request('/api/internal/tiktok-bridge/heartbeat', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'x-omihub-bridge-signature': proofSig,
+        'x-omihub-bridge-timestamp': String(nowS),
+        'x-omihub-bridge-nonce': 'n-proof-1',
+      },
+      body: proofBody,
+    });
+    assert.equal(okProofRes.status, 200);
+    assert.equal(((await okProofRes.json()) as any).data.status, 'CONNECTED_VERIFIED');
+    const verifiedRes = await bridge.verifySession(d1, 'SHOP_TT_1');
+    assert.equal(verifiedRes.verified, true);
+
+    // 8. Reauth sticky -> rejects subsequent snapshot with 409 SESSION_REAUTH_REQUIRED
+    await bridge.requestReauth(d1, 'SHOP_TT_1', { requestedFrom: 'iphone_safari' });
+    const snapBody = JSON.stringify({ shopId: 'SHOP_TT_1', orders: [{ orderSn: 'TT-REAUTH-1', status: 'READY_TO_SHIP', providerEventTimestamp: nowS }] });
+    const snapSig = signBridgeRequest({ secret, timestamp: String(nowS), nonce: 'n-snap-1', rawBody: snapBody });
+    const snapRes = await appBridge.request('/api/internal/tiktok-bridge/snapshot', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'x-omihub-bridge-signature': snapSig,
+        'x-omihub-bridge-timestamp': String(nowS),
+        'x-omihub-bridge-nonce': 'n-snap-1',
+      },
+      body: snapBody,
+    });
+    assert.equal(snapRes.status, 409);
+
+    sqlite.close();
+  });
+
+  // -------------------------------------------------------------------------
+  // 5. P1 Financial Settlement Provenance & D1 Local Metering
+  // -------------------------------------------------------------------------
+  it('R36-FIN: enforces settlement provenance for VERIFIED_SETTLED, preserves 45s cache, and pre-0009 read fallback', async () => {
+    const sqlite = buildDbUpTo(8);
+    const now = Date.now();
+    sqlite.exec(`
+      INSERT INTO shops (id, shop_id, channel, shop_name, auth_status, created_at, updated_at)
+      VALUES ('s1', 'shop-a', 'shopee', 'Shop A', 'ACTIVE', ${now}, ${now});
+      INSERT INTO orders (id, order_sn, shop_id, channel, status, warehouse_status, total_amount, currency, created_at, updated_at)
+      VALUES ('o1', 'SN-FIN-01', 'shop-a', 'shopee', 'DELIVERED', 'DA_GIAO_HANG', 250000, 'VND', ${now}, ${now});
+    `);
+    const d1 = createD1(sqlite);
+    const analytics = new AnalyticsService();
+
+    // 1. VERIFIED_SETTLED without sourceRef MUST FAIL (400 SETTLEMENT_PROVENANCE_REQUIRED)
+    await assert.rejects(
+      async () => {
+        await analytics.upsertOrderFinancials(d1, {
+          shopId: 'shop-a',
+          orderSn: 'SN-FIN-01',
+          settlementStatus: 'VERIFIED_SETTLED',
+          gmvAmount: 250000,
+          fixedFee: 10000,
+          netPayout: 240000,
+          sourceRef: null,
+          settledAtEpochMs: now,
+          operatorId: 'staff-1',
+          scopeShopIds: null,
+        });
+      },
+      (err: any) => err instanceof AnalyticsError && err.code === 'SETTLEMENT_PROVENANCE_REQUIRED'
+    );
+
+    // 2. VERIFIED_SETTLED without settledAtEpochMs MUST FAIL
+    await assert.rejects(
+      async () => {
+        await analytics.upsertOrderFinancials(d1, {
+          shopId: 'shop-a',
+          orderSn: 'SN-FIN-01',
+          settlementStatus: 'VERIFIED_SETTLED',
+          gmvAmount: 250000,
+          fixedFee: 10000,
+          netPayout: 240000,
+          sourceRef: 'shopee_payout:PAYOUT-20261122-01',
+          settledAtEpochMs: null,
+          operatorId: 'staff-1',
+          scopeShopIds: null,
+        });
+      },
+      (err: any) => err instanceof AnalyticsError && err.code === 'SETTLEMENT_PROVENANCE_REQUIRED'
+    );
+
+    // 3. Amount mismatch MUST FAIL (SETTLEMENT_AMOUNT_MISMATCH)
+    await assert.rejects(
+      async () => {
+        await analytics.upsertOrderFinancials(d1, {
+          shopId: 'shop-a',
+          orderSn: 'SN-FIN-01',
+          settlementStatus: 'VERIFIED_SETTLED',
+          gmvAmount: 250000,
+          fixedFee: 10000,
+          netPayout: 245000, // doesn't match 250k - 10k = 240k
+          sourceRef: 'shopee_payout:PAYOUT-20261122-01',
+          settledAtEpochMs: now,
+          operatorId: 'staff-1',
+          scopeShopIds: null,
+        });
+      },
+      (err: any) => err instanceof AnalyticsError && err.code === 'SETTLEMENT_AMOUNT_MISMATCH'
+    );
+
+    // 4. MANUALLY_ENTERED_UNVERIFIED accepted without sourceRef and NEVER badged VERIFIED_SETTLED
+    await analytics.upsertOrderFinancials(d1, {
+      shopId: 'shop-a',
+      orderSn: 'SN-FIN-01',
+      settlementStatus: 'MANUALLY_ENTERED_UNVERIFIED',
+      gmvAmount: 250000,
+      netPayout: 240000,
+      operatorId: 'staff-1',
+      scopeShopIds: null,
+    });
+    const manualOverview = await analytics.getSalesOverview(d1, { scopeShopIds: null, preset: 'today', now });
+    assert.notEqual(manualOverview.settlementStatus, 'VERIFIED_SETTLED');
+    assert.equal(manualOverview.settlementStatus, 'MANUALLY_ENTERED_UNVERIFIED');
+
+    // 5. Provenance-backed VERIFIED_SETTLED succeeds + 45s cache hits (0 extra SQL on repeated call)
+    await analytics.upsertOrderFinancials(d1, {
+      shopId: 'shop-a',
+      orderSn: 'SN-FIN-01',
+      settlementStatus: 'VERIFIED_SETTLED',
+      gmvAmount: 250000,
+      fixedFee: 10000,
+      netPayout: 240000,
+      sourceRef: 'shopee_payout:PAYOUT-20261122-01',
+      settledAtEpochMs: now,
+      operatorId: 'staff-1',
+      scopeShopIds: null,
+    });
+
+    let queryCount = 0;
+    const meteredDb = {
+      ...d1,
+      prepare(sql: string) {
+        queryCount++;
+        return d1.prepare(sql);
+      },
+    } as any;
+    const ov1 = await analytics.getSalesOverview(meteredDb, { scopeShopIds: null, preset: 'today', now });
+    assert.equal(ov1.settlementStatus, 'VERIFIED_SETTLED');
+    const qAfterMiss = queryCount;
+    assert.ok(qAfterMiss > 0);
+    await analytics.getSalesOverview(meteredDb, { scopeShopIds: null, preset: 'today', now });
+    assert.equal(queryCount, qAfterMiss, 'Second read within 45s TTL MUST hit isolate cache with 0 D1 queries');
+
+    sqlite.close();
+
+    // 6. Pre-0009 read-only fallback intact for legacy compatibility, while write fails closed
+    const pre0009 = buildDbUpTo(7);
+    const preD1 = createD1(pre0009);
+    const legacyOv = await new AnalyticsService().getSalesOverview(preD1, { scopeShopIds: null, preset: 'today', now });
+    assert.equal(legacyOv.settlementStatus, 'MISSING_SOURCE');
+    assert.equal(legacyOv.migrationWarning, 'MIGRATION_0009_PENDING_ORDER_FINANCIALS');
+    pre0009.close();
+  });
+});

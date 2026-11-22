@@ -25,8 +25,8 @@ import {
 } from '../../../../../packages/contracts/api-envelope.contract.ts';
 import { InventoryLedgerError } from './inventory-ledger.service.ts';
 import type { InventoryLedgerService, ProductStatusTab } from './inventory-ledger.service.ts';
-import type { InventoryService } from './inventory.service.ts';
-import type { SkuMappingService } from './sku-mapping.service.ts';
+import { InventoryService } from './inventory.service.ts';
+import { SkuMappingService } from './sku-mapping.service.ts';
 
 export type InventoryRouteVariables = { staffClaims?: StaffJwtClaims };
 type InventoryContext = Context<{ Bindings: CloudflareEnv; Variables: InventoryRouteVariables }>;
@@ -58,6 +58,12 @@ function requireClaims(c: InventoryContext): StaffJwtClaims | null {
   return c.get('staffClaims') ?? null;
 }
 
+function shopScope(claims: StaffJwtClaims): ReadonlyArray<string> | null {
+  const allowed = Array.isArray(claims.allowedShopIds) ? claims.allowedShopIds : [];
+  if (claims.role === 'ADMIN' || allowed.includes('*')) return null;
+  return allowed;
+}
+
 function unauthorized(c: InventoryContext): Response {
   return c.json(
     createErrorResponse(StandardErrorCodes.UNAUTHORIZED, 'Inventory operations require an authenticated staff session.'),
@@ -67,6 +73,9 @@ function unauthorized(c: InventoryContext): Response {
 
 function fail(c: InventoryContext, deps: InventoryRouteDeps, err: unknown): Response {
   if (err instanceof InventoryLedgerError) {
+    if (err.httpStatus === 503) {
+      return c.json(createErrorResponse(err.code, err.message, { inventoryCode: err.code }), 503);
+    }
     const code =
       err.httpStatus === 404
         ? StandardErrorCodes.NOT_FOUND
@@ -200,64 +209,129 @@ export function createInventoryRoutes(deps: InventoryRouteDeps) {
   });
 
   // ==============================================================================
-  // Bulk Adjustments Endpoints
+  // Bulk Adjustments Endpoints (/bulk-update/* and /bulk-adjust/*)
   // ==============================================================================
 
-  // POST /bulk-update/preview — mathematical preview
-  routes.post('/bulk-update/preview', async (c) => {
+  const handleBulkPreview = async (c: InventoryContext): Promise<Response> => {
     try {
       const claims = requireClaims(c);
       if (!claims) return unauthorized(c);
-      deps.enforceRbac(c, { allowedRoles: VIEW_ROLES });
+      const body = await c.req.json().catch(() => null);
+      if (!body || (typeof body !== 'object' && !Array.isArray(body))) {
+        throw new InventoryLedgerError('INVALID_INPUT', 400, 'Bulk preview requires a JSON body.');
+      }
+      const requestedShopId =
+        !Array.isArray(body) && typeof body.shopId === 'string' ? body.shopId.trim() || undefined : undefined;
+      deps.enforceRbac(c, { shopId: requestedShopId ?? null, allowedRoles: VIEW_ROLES });
       const db = getDb(c);
-      const body = await c.req.json();
+      const scopeShopIds = shopScope(claims);
 
-      const preview = await deps.ledgerService.previewBulkAdjust(db, {
-        ...body,
-        operatorId: claims.sub,
-      });
+      const previewPayload = Array.isArray(body)
+        ? { items: body, operatorId: claims.sub, scopeShopIds }
+        : {
+            items: body.items,
+            skus: body.skus,
+            attribute: body.attribute,
+            operator: body.operator,
+            value: body.value,
+            shopId: requestedShopId,
+            operatorId: claims.sub,
+            scopeShopIds,
+          };
 
+      const preview = await deps.ledgerService.previewBulkAdjust(db, previewPayload);
       return c.json(createSuccessResponse(preview));
     } catch (err) {
       return fail(c, deps, err);
     }
-  });
+  };
 
-  // POST /bulk-update/apply — confirmed apply
-  routes.post('/bulk-update/apply', async (c) => {
+  const handleBulkApply = async (c: InventoryContext): Promise<Response> => {
     try {
       const claims = requireClaims(c);
       if (!claims) return unauthorized(c);
-      deps.enforceRbac(c, { allowedRoles: ADMIN_ROLES });
-      const db = getDb(c);
-      const body = await c.req.json();
+      const body = await c.req.json().catch(() => null);
+      if (!body || typeof body !== 'object' || Array.isArray(body)) {
+        throw new InventoryLedgerError('INVALID_INPUT', 400, 'Bulk apply requires a JSON object body.');
+      }
 
-      const result = await deps.ledgerService.applyBulkAdjust(db, {
-        ...body,
+      const requestedShopId = typeof body.shopId === 'string' ? body.shopId.trim() || undefined : undefined;
+      deps.enforceRbac(c, { shopId: requestedShopId ?? null, allowedRoles: ADMIN_ROLES });
+
+      // Explicit confirmation gate at route boundary before service invocation
+      if (body?.confirmed !== true) {
+        throw new InventoryLedgerError(
+          'CONFIRMATION_REQUIRED',
+          400,
+          'Bulk adjustment requires explicit confirmation (confirmed: true).'
+        );
+      }
+
+      if (typeof body.previewToken !== 'string' || !body.previewToken.trim()) {
+        throw new InventoryLedgerError(
+          'PREVIEW_TOKEN_REQUIRED',
+          400,
+          'A valid previewToken from bulk preview is required before applying changes.'
+        );
+      }
+
+      const db = getDb(c);
+      const whitelistedPayload: Record<string, unknown> = {
+        confirmed: true,
+        previewToken: body.previewToken.trim(),
+        requirePreviewToken: true,
         operatorId: claims.sub,
-      });
+        scopeShopIds: shopScope(claims),
+      };
+      if (body.batchId !== undefined) whitelistedPayload.batchId = body.batchId;
+      if (requestedShopId !== undefined) whitelistedPayload.shopId = requestedShopId;
+      if (body.note !== undefined) whitelistedPayload.note = body.note;
+      if (body.items !== undefined) whitelistedPayload.items = body.items;
+      if (body.skus !== undefined) whitelistedPayload.skus = body.skus;
+      if (body.attribute !== undefined) whitelistedPayload.attribute = body.attribute;
+      if (body.operator !== undefined) whitelistedPayload.operator = body.operator;
+      if (body.value !== undefined) whitelistedPayload.value = body.value;
 
+      const result = await deps.ledgerService.applyBulkAdjust(db, whitelistedPayload);
       return c.json(createSuccessResponse(result));
     } catch (err) {
       return fail(c, deps, err);
     }
-  });
+  };
 
-  // POST /bulk-update/rollback — idempotent rollback
-  routes.post('/bulk-update/rollback', async (c) => {
+  const handleBulkRollback = async (c: InventoryContext): Promise<Response> => {
     try {
       const claims = requireClaims(c);
       if (!claims) return unauthorized(c);
-      deps.enforceRbac(c, { allowedRoles: ADMIN_ROLES });
-      const db = getDb(c);
-      const body = await c.req.json();
+      const body = await c.req.json().catch(() => null);
+      if (!body || typeof body !== 'object' || Array.isArray(body)) {
+        throw new InventoryLedgerError('INVALID_INPUT', 400, 'Bulk rollback requires a JSON object body.');
+      }
+      const requestedShopId = typeof body.shopId === 'string' ? body.shopId.trim() || undefined : undefined;
+      deps.enforceRbac(c, { shopId: requestedShopId ?? null, allowedRoles: ADMIN_ROLES });
+      if (typeof body.batchId !== 'string' || !body.batchId.trim()) {
+        throw new InventoryLedgerError('INVALID_INPUT', 400, 'batchId is required.');
+      }
 
-      const result = await deps.ledgerService.rollbackBulkAdjust(db, body.batchId, claims.sub);
+      const db = getDb(c);
+      const result = await deps.ledgerService.rollbackBulkAdjust(db, body.batchId, claims.sub, {
+        shopId: requestedShopId,
+        scopeShopIds: shopScope(claims),
+      });
       return c.json(createSuccessResponse(result));
     } catch (err) {
       return fail(c, deps, err);
     }
-  });
+  };
+
+  routes.post('/bulk-update/preview', handleBulkPreview);
+  routes.post('/bulk-adjust/preview', handleBulkPreview);
+
+  routes.post('/bulk-update/apply', handleBulkApply);
+  routes.post('/bulk-adjust/apply', handleBulkApply);
+
+  routes.post('/bulk-update/rollback', handleBulkRollback);
+  routes.post('/bulk-adjust/rollback', handleBulkRollback);
 
   // ==============================================================================
   // Ledger & ROP Warnings Endpoints

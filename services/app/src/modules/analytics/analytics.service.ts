@@ -22,13 +22,50 @@ interface MemoryCacheEntry {
 // R35 Phase B1 — Sales analytics over verified / estimated / pending / missing settlements
 // ==============================================================================
 
-export type SettlementStatus = 'VERIFIED_SETTLED' | 'ESTIMATED' | 'PENDING' | 'MISSING_SOURCE';
+export type SettlementStatus =
+  | 'VERIFIED_SETTLED'
+  | 'MANUALLY_ENTERED_UNVERIFIED'
+  | 'ESTIMATED'
+  | 'PENDING'
+  | 'MISSING_SOURCE';
 export const SETTLEMENT_STATUSES: ReadonlyArray<SettlementStatus> = [
   'VERIFIED_SETTLED',
+  'MANUALLY_ENTERED_UNVERIFIED',
   'ESTIMATED',
   'PENDING',
   'MISSING_SOURCE',
 ];
+
+const SETTLEMENT_SOURCE_REF_RE =
+  /^(?:shopee_payout|lazada_statement|tiktok_settlement|bank_tx|csv_payout|r2|payout|stmt|settle|bank)[:\/_-]([a-zA-Z0-9._:/-]{4,})$/i;
+const GENERIC_SOURCE_REF_PLACEHOLDERS = new Set([
+  'manual',
+  'test',
+  'none',
+  'n/a',
+  'na',
+  'staff',
+  'null',
+  'undefined',
+  'unknown',
+  'fake',
+  'mock',
+  'placeholder',
+]);
+
+/**
+ * Validates that a settlement sourceRef identifies an independent platform payout,
+ * statement, bank transaction, or archived R2/CSV artifact (rejects placeholders).
+ */
+export function isValidSettlementSourceRef(sourceRef: unknown): boolean {
+  if (typeof sourceRef !== 'string') return false;
+  const trimmed = sourceRef.trim();
+  if (trimmed.length < 8 || trimmed.length > 200) return false;
+  if (GENERIC_SOURCE_REF_PLACEHOLDERS.has(trimmed.toLowerCase())) return false;
+  const match = SETTLEMENT_SOURCE_REF_RE.exec(trimmed);
+  if (!match) return false;
+  return !GENERIC_SOURCE_REF_PLACEHOLDERS.has(match[1].toLowerCase());
+}
 
 export type DatePreset = 'today' | 'yesterday' | '7d' | '30d' | 'custom';
 export type SettlementTab = 'ALL' | 'PENDING_SETTLEMENT' | 'SETTLED' | 'CANCELLED';
@@ -52,9 +89,9 @@ const TOP_PRODUCT_STATUSES: Record<TopProductTab, ReadonlyArray<string>> = {
 
 export class AnalyticsError extends Error {
   readonly code: string;
-  readonly httpStatus: 400 | 404 | 409 | 500;
+  readonly httpStatus: 400 | 403 | 404 | 409 | 500 | 503;
 
-  constructor(code: string, httpStatus: 400 | 404 | 409 | 500, message: string) {
+  constructor(code: string, httpStatus: 400 | 403 | 404 | 409 | 500 | 503, message: string) {
     super(`${code}: ${message}`);
     this.name = 'AnalyticsError';
     this.code = code;
@@ -167,6 +204,7 @@ export interface SalesOverviewParams extends ReportParams {
 export interface OrderFinancialsInput {
   readonly shopId: string;
   readonly orderSn: string;
+  readonly channel?: string;
   readonly settlementStatus: SettlementStatus;
   readonly gmvAmount?: number;
   readonly productDiscount?: number;
@@ -182,8 +220,9 @@ export interface OrderFinancialsInput {
   readonly operatingCosts?: number;
   readonly sourceRef?: string | null;
   readonly settledAtEpochMs?: number | null;
+  readonly settledAt?: number | null;
   readonly operatorId: string;
-  readonly scopeShopIds: ReadonlyArray<string> | null;
+  readonly scopeShopIds?: ReadonlyArray<string> | null;
 }
 
 const FINANCIAL_AMOUNT_FIELDS = [
@@ -256,6 +295,7 @@ export interface SalesSummaryKpis {
   readonly totalTax: number;
   readonly operatingCosts: number;
   readonly settledOrdersCount: number;
+  readonly manuallyEnteredCount?: number;
   readonly pendingSettlementCount: number;
   readonly estimatedOrdersCount: number;
   readonly missingFinancialCount: number;
@@ -303,6 +343,7 @@ export interface OrderSettlementRow {
   readonly netPayout: number | null;
   readonly cogsSnapshot: number | null;
   readonly operatingCosts: number;
+  readonly sourceRef?: string | null;
   readonly settledAt: number | null;
 }
 
@@ -335,6 +376,7 @@ export interface CashflowBreakdown {
   readonly operatingCosts: number;
   readonly netProfit: number | null;
   readonly verifiedCount: number;
+  readonly manuallyEnteredCount?: number;
   readonly estimatedCount: number;
   readonly pendingCount: number;
   readonly missingSourceCount: number;
@@ -588,6 +630,7 @@ export class AnalyticsService {
           SUM(CASE WHEN f.net_payout IS NOT NULL AND f.cogs_snapshot IS NOT NULL THEN (f.net_payout - f.cogs_snapshot - COALESCE(f.operating_costs, 0)) ELSE NULL END) as sum_net_profit,
           COUNT(f.order_sn) as financial_rows_count,
           SUM(CASE WHEN f.settlement_status = 'VERIFIED_SETTLED' THEN 1 ELSE 0 END) as verified_settled_count,
+          SUM(CASE WHEN f.settlement_status = 'MANUALLY_ENTERED_UNVERIFIED' THEN 1 ELSE 0 END) as manually_entered_count,
           SUM(CASE WHEN f.settlement_status = 'ESTIMATED' THEN 1 ELSE 0 END) as estimated_count
         FROM orders o
         LEFT JOIN order_financials f ON (o.shop_id = f.shop_id AND o.order_sn = f.order_sn)
@@ -628,6 +671,7 @@ export class AnalyticsService {
       const netPayout = !missingOrderFinancials && agg?.sum_net_payout !== null && agg?.sum_net_payout !== undefined ? Number(agg.sum_net_payout) : null;
       const netProfit = !missingOrderFinancials && agg?.sum_net_profit !== null && agg?.sum_net_profit !== undefined ? Number(agg.sum_net_profit) : null;
       const verifiedCount = missingOrderFinancials ? 0 : Number(agg?.verified_settled_count || 0);
+      const manuallyEnteredCount = missingOrderFinancials ? 0 : Number(agg?.manually_entered_count || 0);
       const estimatedCount = missingOrderFinancials ? 0 : Number(agg?.estimated_count || 0);
 
       let settlementStatus: SettlementStatus = 'PENDING';
@@ -639,6 +683,8 @@ export class AnalyticsService {
         settlementStatus = 'MISSING_SOURCE';
       } else if (verifiedCount === totalOrders) {
         settlementStatus = 'VERIFIED_SETTLED';
+      } else if (manuallyEnteredCount > 0) {
+        settlementStatus = 'MANUALLY_ENTERED_UNVERIFIED';
       } else if (estimatedCount > 0) {
         settlementStatus = 'ESTIMATED';
       }
@@ -721,6 +767,10 @@ export class AnalyticsService {
         missingPriceOrderCount,
         settlementStatus,
         gmvSourceStatus: missingOrderFinancials ? 'MISSING_SOURCE' : (missingPriceOrderCount > 0 ? 'ESTIMATED' : 'VERIFIED_SETTLED'),
+        settledOrdersCount: verifiedCount,
+        verifiedSettledCount: verifiedCount,
+        manuallyEnteredCount,
+        estimatedCount,
         ...(missingOrderFinancials ? { migrationWarning: 'MIGRATION_0009_PENDING_ORDER_FINANCIALS' } : {}),
         timeSeries,
         byChannel,
@@ -733,6 +783,10 @@ export class AnalyticsService {
           cancelledOrders,
           missingPriceOrderCount,
           settlementStatus,
+          settledOrdersCount: verifiedCount,
+          verifiedSettledCount: verifiedCount,
+          manuallyEnteredCount,
+          estimatedCount,
         },
         channels: byChannel,
         timeline: timeSeries,
@@ -799,6 +853,8 @@ export class AnalyticsService {
           SUM(f.operating_costs) as operating_costs,
           COUNT(f.order_sn) as financial_rows_count,
           SUM(CASE WHEN f.settlement_status = 'VERIFIED_SETTLED' THEN 1 ELSE 0 END) as verified_count,
+          SUM(CASE WHEN f.settlement_status = 'MANUALLY_ENTERED_UNVERIFIED' THEN 1 ELSE 0 END) as manually_entered_count,
+          SUM(CASE WHEN f.settlement_status = 'ESTIMATED' THEN 1 ELSE 0 END) as estimated_count,
           SUM(CASE WHEN (f.gmv_amount IS NULL OR f.gmv_amount = 0) AND (o.total_amount IS NULL OR o.total_amount = 0) THEN 1 ELSE 0 END) as missing_price_count
         FROM orders o
         LEFT JOIN order_financials f ON (o.shop_id = f.shop_id AND o.order_sn = f.order_sn)
@@ -837,6 +893,8 @@ export class AnalyticsService {
       const cogsSnapshot = missingOrderFinancials ? null : numberOrNull(agg?.cogs_snapshot);
       const operatingCosts = missingOrderFinancials ? 0 : Number(agg?.operating_costs || 0);
       const verifiedCount = missingOrderFinancials ? 0 : Number(agg?.verified_count || 0);
+      const manuallyEnteredCount = missingOrderFinancials ? 0 : Number(agg?.manually_entered_count || 0);
+      const estimatedCount = missingOrderFinancials ? 0 : Number(agg?.estimated_count || 0);
       const missingPriceOrderCount = Number(agg?.missing_price_count || 0);
 
       const hasFeeData = !missingOrderFinancials && (fixedFee !== null || serviceFee !== null || paymentFee !== null || affiliateFee !== null || otherFees !== null);
@@ -859,6 +917,10 @@ export class AnalyticsService {
         settlementStatus = 'MISSING_SOURCE';
       } else if (verifiedCount === totalOrders) {
         settlementStatus = 'VERIFIED_SETTLED';
+      } else if (manuallyEnteredCount > 0) {
+        settlementStatus = 'MANUALLY_ENTERED_UNVERIFIED';
+      } else if (estimatedCount > 0) {
+        settlementStatus = 'ESTIMATED';
       }
 
       return {
@@ -879,6 +941,9 @@ export class AnalyticsService {
         netProfit,
         settlementStatus,
         settledOrdersCount: verifiedCount,
+        verifiedCount,
+        manuallyEnteredCount,
+        estimatedCount,
         pendingSettlementCount: Math.max(0, totalOrders - verifiedCount),
         missingPriceOrderCount,
         ...(missingOrderFinancials ? { migrationWarning: 'MIGRATION_0009_PENDING_ORDER_FINANCIALS' } : {}),
@@ -984,39 +1049,174 @@ export class AnalyticsService {
 
   /**
    * Upserts order financial settlement entry.
+   * Enforces independent settlement provenance for VERIFIED_SETTLED; manual staff
+   * entries without platform/bank proof must use MANUALLY_ENTERED_UNVERIFIED.
    */
-  async upsertOrderFinancials(db: any, input: OrderFinancialsInput): Promise<{ success: boolean; orderSn: string }> {
-    if (!input.orderSn?.trim() || !input.shopId?.trim()) {
+  async upsertOrderFinancials(
+    db: any,
+    input: OrderFinancialsInput
+  ): Promise<{
+    success: boolean;
+    orderSn: string;
+    settlementStatus: SettlementStatus;
+    sourceRef: string | null;
+    settledAt: number | null;
+  }> {
+    const orderSn = input.orderSn?.trim() || '';
+    const shopId = input.shopId?.trim() || '';
+    if (!orderSn || !shopId) {
       throw new AnalyticsError('INVALID_INPUT', 400, 'orderSn and shopId are required.');
     }
     if (!SETTLEMENT_STATUSES.includes(input.settlementStatus)) {
       throw new AnalyticsError('INVALID_INPUT', 400, `Invalid settlementStatus: ${input.settlementStatus}`);
     }
-    if (input.scopeShopIds && !input.scopeShopIds.includes('*') && !input.scopeShopIds.includes(input.shopId)) {
-      throw new AnalyticsError('SHOP_ACCESS_DENIED', 403, `Access denied for shop ${input.shopId}`);
+    if (input.scopeShopIds && !input.scopeShopIds.includes('*') && !input.scopeShopIds.includes(shopId)) {
+      throw new AnalyticsError('SHOP_ACCESS_DENIED', 403, `Access denied for shop ${shopId}`);
     }
 
     const order = await db
       .prepare('SELECT channel, total_amount FROM orders WHERE shop_id = ? AND order_sn = ? LIMIT 1')
-      .bind(input.shopId, input.orderSn)
+      .bind(shopId, orderSn)
       .first();
 
     if (!order) {
-      throw new AnalyticsError('ORDER_NOT_FOUND', 404, `Order ${input.orderSn} not found in shop ${input.shopId}`);
+      throw new AnalyticsError('ORDER_NOT_FOUND', 404, `Order ${orderSn} not found in shop ${shopId}`);
     }
 
     const now = Date.now();
-    const gmv = input.gmvAmount ?? order.total_amount ?? 0;
+    const gmv =
+      input.gmvAmount !== undefined && input.gmvAmount !== null
+        ? Number(input.gmvAmount)
+        : Number(order.total_amount ?? 0);
+    const discount = Number(input.productDiscount ?? 0);
+    const voucher = Number(input.shopVoucher ?? 0);
+    const tax = Number(input.taxWithheld ?? 0);
+    const fixedFee = Number(input.fixedFee ?? 0);
+    const serviceFee = Number(input.serviceFee ?? 0);
+    const paymentFee = Number(input.paymentFee ?? 0);
+    const affiliateFee = Number(input.affiliateFee ?? 0);
+    const otherFees = Number(input.otherFees ?? 0);
+    const operatingCosts = Number(input.operatingCosts ?? 0);
+    const fees = fixedFee + serviceFee + paymentFee + affiliateFee + otherFees;
 
-    // Calculate netPayout if not explicitly provided
-    let netPayout = input.netPayout;
-    if (netPayout === undefined && input.gmvAmount !== undefined) {
-      const discount = input.productDiscount || 0;
-      const voucher = input.shopVoucher || 0;
-      const tax = input.taxWithheld || 0;
-      const fees = (input.fixedFee || 0) + (input.serviceFee || 0) + (input.paymentFee || 0) + (input.affiliateFee || 0) + (input.otherFees || 0);
-      netPayout = gmv - discount - voucher - tax - fees;
+    if (
+      !Number.isFinite(gmv) ||
+      !Number.isFinite(discount) ||
+      !Number.isFinite(voucher) ||
+      !Number.isFinite(tax) ||
+      !Number.isFinite(fixedFee) ||
+      !Number.isFinite(serviceFee) ||
+      !Number.isFinite(paymentFee) ||
+      !Number.isFinite(affiliateFee) ||
+      !Number.isFinite(otherFees) ||
+      !Number.isFinite(operatingCosts)
+    ) {
+      throw new AnalyticsError('INVALID_INPUT', 400, 'Financial amounts must be finite numbers.');
     }
+    if (
+      gmv < 0 ||
+      discount < 0 ||
+      voucher < 0 ||
+      tax < 0 ||
+      fixedFee < 0 ||
+      serviceFee < 0 ||
+      paymentFee < 0 ||
+      affiliateFee < 0 ||
+      otherFees < 0 ||
+      operatingCosts < 0
+    ) {
+      throw new AnalyticsError('INVALID_INPUT', 400, 'Financial amounts and fees must not be negative.');
+    }
+
+    const rawCogs = input.cogsSnapshot;
+    const hasCogs =
+      rawCogs !== undefined &&
+      rawCogs !== null &&
+      !(typeof rawCogs === 'string' && String(rawCogs).trim() === '') &&
+      typeof rawCogs !== 'boolean';
+    const cogsSnapshot = hasCogs ? Number(rawCogs) : null;
+    if (cogsSnapshot !== null && (!Number.isFinite(cogsSnapshot) || cogsSnapshot < 0)) {
+      throw new AnalyticsError('INVALID_INPUT', 400, 'cogsSnapshot must be a non-negative finite number.');
+    }
+
+    const sourceRef = typeof input.sourceRef === 'string' && input.sourceRef.trim() ? input.sourceRef.trim() : null;
+    const rawSettledAt =
+      input.settledAtEpochMs !== undefined &&
+      input.settledAtEpochMs !== null &&
+      !(typeof input.settledAtEpochMs === 'string' && String(input.settledAtEpochMs).trim() === '')
+        ? input.settledAtEpochMs
+        : (input as { settledAt?: unknown }).settledAt !== undefined &&
+            (input as { settledAt?: unknown }).settledAt !== null &&
+            !(
+              typeof (input as { settledAt?: unknown }).settledAt === 'string' &&
+              String((input as { settledAt?: unknown }).settledAt).trim() === ''
+            )
+          ? (input as { settledAt?: unknown }).settledAt
+          : null;
+    const settledAtEpochMs = rawSettledAt !== null && typeof rawSettledAt !== 'boolean' ? Number(rawSettledAt) : null;
+
+    const rawNetPayout = input.netPayout;
+    const hasExplicitNetPayout =
+      rawNetPayout !== undefined &&
+      rawNetPayout !== null &&
+      !(typeof rawNetPayout === 'string' && String(rawNetPayout).trim() === '') &&
+      typeof rawNetPayout !== 'boolean';
+
+    let netPayout: number | null;
+    if (input.settlementStatus === 'VERIFIED_SETTLED') {
+      if (!isValidSettlementSourceRef(sourceRef)) {
+        throw new AnalyticsError(
+          'SETTLEMENT_PROVENANCE_REQUIRED',
+          400,
+          'VERIFIED_SETTLED requires an independent platform/bank sourceRef (e.g. shopee_payout:..., lazada_statement:..., tiktok_settlement:..., bank_tx:...). Use MANUALLY_ENTERED_UNVERIFIED for manual staff entries.'
+        );
+      }
+      if (settledAtEpochMs === null || !Number.isFinite(settledAtEpochMs) || settledAtEpochMs <= 0) {
+        throw new AnalyticsError(
+          'SETTLEMENT_PROVENANCE_REQUIRED',
+          400,
+          'VERIFIED_SETTLED requires explicit positive settledAtEpochMs; server never auto-populates settled_at.'
+        );
+      }
+      if (!hasExplicitNetPayout || !Number.isFinite(Number(rawNetPayout))) {
+        throw new AnalyticsError(
+          'SETTLEMENT_PROVENANCE_REQUIRED',
+          400,
+          'VERIFIED_SETTLED requires explicit numeric netPayout.'
+        );
+      }
+      const numericPayout = Number(rawNetPayout);
+      if (
+        numericPayout < 0 ||
+        numericPayout > gmv ||
+        (discount + voucher + tax + fees > 0 &&
+          Math.abs(numericPayout - (gmv - discount - voucher - tax - fees)) > 1)
+      ) {
+        throw new AnalyticsError(
+          'SETTLEMENT_AMOUNT_MISMATCH',
+          400,
+          'netPayout does not reconcile with GMV minus discounts, vouchers, tax, and platform fees.'
+        );
+      }
+      netPayout = numericPayout;
+    } else if (hasExplicitNetPayout) {
+      const numericPayout = Number(rawNetPayout);
+      if (!Number.isFinite(numericPayout)) {
+        throw new AnalyticsError('INVALID_INPUT', 400, 'netPayout must be a finite number.');
+      }
+      netPayout = numericPayout;
+    } else if (rawNetPayout === undefined && input.gmvAmount !== undefined) {
+      netPayout = gmv - discount - voucher - tax - fees;
+    } else {
+      netPayout = null;
+    }
+
+    const persistedSettledAt =
+      input.settlementStatus === 'VERIFIED_SETTLED'
+        ? settledAtEpochMs
+        : settledAtEpochMs !== null && Number.isFinite(settledAtEpochMs) && settledAtEpochMs > 0
+          ? settledAtEpochMs
+          : null;
 
     const query = `
       INSERT INTO order_financials (
@@ -1046,30 +1246,47 @@ export class AnalyticsService {
         updated_at = excluded.updated_at;
     `;
 
-    await db.prepare(query).bind(
-      input.orderSn,
-      input.shopId,
-      order.channel,
-      input.settlementStatus,
-      gmv,
-      input.productDiscount ?? 0,
-      input.shopVoucher ?? 0,
-      input.taxWithheld ?? 0,
-      input.fixedFee ?? 0,
-      input.serviceFee ?? 0,
-      input.paymentFee ?? 0,
-      input.affiliateFee ?? 0,
-      input.otherFees ?? 0,
-      netPayout ?? null,
-      input.cogsSnapshot ?? null,
-      input.operatingCosts ?? 0,
-      input.sourceRef ?? null,
-      input.settledAtEpochMs ?? (input.settlementStatus === 'VERIFIED_SETTLED' ? now : null),
-      now
-    ).run();
+    try {
+      await db.prepare(query).bind(
+        orderSn,
+        shopId,
+        order.channel,
+        input.settlementStatus,
+        gmv,
+        discount,
+        voucher,
+        tax,
+        fixedFee,
+        serviceFee,
+        paymentFee,
+        affiliateFee,
+        otherFees,
+        netPayout,
+        cogsSnapshot,
+        operatingCosts,
+        sourceRef,
+        persistedSettledAt,
+        now
+      ).run();
+    } catch (err) {
+      if (isMissingOrderFinancialsTable(err)) {
+        throw new AnalyticsError(
+          'MIGRATION_0009_REQUIRED',
+          503,
+          'Migration 0009 (order_financials) is required before saving settlements.'
+        );
+      }
+      throw err;
+    }
 
-    this.invalidateCache(input.shopId);
+    this.invalidateCache(shopId);
 
-    return { success: true, orderSn: input.orderSn };
+    return {
+      success: true,
+      orderSn,
+      settlementStatus: input.settlementStatus,
+      sourceRef,
+      settledAt: persistedSettledAt,
+    };
   }
 }

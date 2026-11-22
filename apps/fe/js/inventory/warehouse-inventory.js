@@ -20,6 +20,7 @@
     _loaded: false,
     selectedSkus: new Set(),
     lastBatchId: null,
+    lastPreviewToken: null,
   };
 
   function escapeHtml(val) {
@@ -191,7 +192,7 @@
             <div style="font-size:12.5px;color:#64748b;margin-bottom:12px;">
               Nhập danh sách điều chỉnh (mỗi dòng một SKU, định dạng: <code>SKU,+10</code> hoặc <code>SKU,-5</code>)
             </div>
-            <textarea id="r35-bulk-input" class="r35-input" style="height:120px;font-family:monospace;" placeholder="SKU-001,+10&#10;SKU-002,-5"></textarea>
+            <textarea id="r35-bulk-input" class="r35-input" style="height:120px;font-family:monospace;" placeholder="SKU-001,+10&#10;SKU-002,-5" oninput="window.OmiHubWarehouseInventory.invalidateBulkPreview()"></textarea>
             <div id="r35-bulk-preview-result" style="margin-top:12px;font-size:12.5px;"></div>
           </div>
           <div class="r35-modal-footer">
@@ -515,11 +516,17 @@
       }
     },
     openBulkModal: function () {
+      state.lastPreviewToken = null;
       document.getElementById('r35-bulk-input').value = '';
       document.getElementById('r35-bulk-preview-result').innerHTML = '';
       document.getElementById('r35-btn-bulk-apply').style.display = 'none';
       document.getElementById('r35-btn-bulk-rollback').style.display = state.lastBatchId ? 'inline-block' : 'none';
       document.getElementById('r35-modal-inventory-bulk').style.display = 'flex';
+    },
+    invalidateBulkPreview: function () {
+      state.lastPreviewToken = null;
+      const applyBtn = document.getElementById('r35-btn-bulk-apply');
+      if (applyBtn) applyBtn.style.display = 'none';
     },
     previewBulk: async function () {
       const text = document.getElementById('r35-bulk-input').value.trim();
@@ -532,6 +539,7 @@
         }
       }
 
+      state.lastPreviewToken = null;
       const res = await apiRequest('POST', '/api/v1/inventory/bulk-adjust/preview', {
         body: { items },
       });
@@ -539,14 +547,18 @@
       if (res.ok && res.json.data) {
         const data = res.json.data;
         if (data.valid) {
+          state.lastPreviewToken = data.previewToken || null;
           el.innerHTML = `<span style="color:#16a34a;font-weight:600;">✓ Hợp lệ: ${data.itemCount} SKU sẵn sàng điều chỉnh.</span>`;
           document.getElementById('r35-btn-bulk-apply').style.display = 'inline-block';
         } else {
+          state.lastPreviewToken = null;
           el.innerHTML = `<span style="color:#dc2626;font-weight:600;">✕ Có lỗi trong danh sách (tồn âm hoặc SKU không tồn tại).</span>`;
           document.getElementById('r35-btn-bulk-apply').style.display = 'none';
         }
       } else {
+        state.lastPreviewToken = null;
         el.innerHTML = `<span style="color:#dc2626;">Lỗi kiểm tra</span>`;
+        document.getElementById('r35-btn-bulk-apply').style.display = 'none';
       }
     },
     applyBulk: async function () {
@@ -558,11 +570,16 @@
       });
 
       const batchId = `bulk_${Date.now()}`;
+      const bodyPayload = Object.assign(
+        { batchId, items, confirmed: true },
+        state.lastPreviewToken ? { previewToken: state.lastPreviewToken } : {}
+      );
       const res = await apiRequest('POST', '/api/v1/inventory/bulk-adjust/apply', {
-        body: { batchId, items },
+        body: bodyPayload,
       });
       if (res.ok) {
         state.lastBatchId = batchId;
+        state.lastPreviewToken = null;
         window.OmiHubWarehouseInventory.closeModals();
         loadData();
       } else {
