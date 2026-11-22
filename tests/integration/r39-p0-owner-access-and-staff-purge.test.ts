@@ -1119,6 +1119,7 @@ describe('R39 P0: Owner Initial Access, Session Revocation & Legacy Staff Purge'
     const env = createEnv(sqlite, {
       OMIHUB_MASTER_ENCRYPTION_KEY: MASTER_KEY,
       OMIHUB_ARCHIVE_PASSPHRASE: 'OwnerArchiveSecret#2026!',
+      OMIHUB_ENABLE_MONTHLY_ARCHIVE: 'true',
     });
 
     let scheduledTasks: Promise<unknown>[] = [];
@@ -1238,6 +1239,7 @@ describe('R39 P0: Owner Initial Access, Session Revocation & Legacy Staff Purge'
     // Only master key present, independent archive passphrase absent
     const env = createEnv(sqlite, {
       OMIHUB_MASTER_ENCRYPTION_KEY: MASTER_KEY,
+      OMIHUB_ENABLE_MONTHLY_ARCHIVE: 'true',
     });
 
     let scheduledTasks: Promise<unknown>[] = [];
@@ -1314,5 +1316,238 @@ describe('R39 P0: Owner Initial Access, Session Revocation & Legacy Staff Purge'
       auditRow.description.includes('winner_nonce: win_'),
       `Expected winner_nonce in audit description, got: ${auditRow.description}`
     );
+  });
+
+  it('P0-11: Feature flag isolation fails closed (default absent and explicit false) on ALL real /api/v1/ops/archive/* and /api/v1/auth/owner-setup/* routes and 0 3 1 * * cron with ZERO D1/R2 calls', async () => {
+    const staffAuth = new StaffAuthService(JWT_SECRET);
+    const { token: adminToken } = await staffAuth.issueJwt({
+      id: 'usr_admin_iso',
+      email: 'nghiemchihuy@gmail.com',
+      fullName: 'Isolation Test Admin',
+      role: 'ADMIN',
+      allowedShopIds: ['shop_1'],
+      status: 'ACTIVE',
+      createdAt: Date.now(),
+    });
+
+    let dbCalls = 0;
+    let r2Calls = 0;
+    const spyDb = {
+      prepare() {
+        dbCalls += 1;
+        throw new Error('DB_MUST_NOT_BE_CALLED');
+      },
+      async batch() {
+        dbCalls += 1;
+        throw new Error('DB_MUST_NOT_BE_CALLED');
+      },
+    } as unknown as D1Database;
+
+    const spyBucket = {
+      async get() {
+        r2Calls += 1;
+        throw new Error('R2_MUST_NOT_BE_CALLED');
+      },
+      async put() {
+        r2Calls += 1;
+        throw new Error('R2_MUST_NOT_BE_CALLED');
+      },
+      async list() {
+        r2Calls += 1;
+        throw new Error('R2_MUST_NOT_BE_CALLED');
+      },
+      async delete() {
+        r2Calls += 1;
+        throw new Error('R2_MUST_NOT_BE_CALLED');
+      },
+    } as unknown as R2Bucket;
+
+    const modes: Array<{
+      readonly label: string;
+      readonly flags: Partial<CloudflareEnv>;
+    }> = [
+      { label: 'flags_absent_default', flags: {} },
+      {
+        label: 'flags_explicit_false',
+        flags: {
+          OMIHUB_ENABLE_OWNER_SETUP: 'false',
+          OMIHUB_ENABLE_MONTHLY_ARCHIVE: 'false',
+        },
+      },
+    ];
+
+    for (const mode of modes) {
+      const spyEnv: CloudflareEnv = {
+        DB: spyDb,
+        BUCKET: spyBucket,
+        REPORTS_BUCKET: spyBucket,
+        OMIHUB_JWT_SECRET: JWT_SECRET,
+        OMIHUB_MASTER_ENCRYPTION_KEY: MASTER_KEY,
+        OMIHUB_ENFORCE_AUTH: 'true',
+        ENVIRONMENT: 'production',
+        OMIHUB_OWNER_PROVISION_SECRET: PROVISION_SECRET,
+        ...mode.flags,
+      };
+
+      const requests: Array<{ readonly desc: string; readonly req: Request }> = [
+        {
+          desc: `${mode.label}: GET /api/v1/ops/archive/batches (ADMIN JWT)`,
+          req: new Request('https://omihub.api/api/v1/ops/archive/batches', {
+            headers: { Authorization: `Bearer ${adminToken}` },
+          }),
+        },
+        {
+          desc: `${mode.label}: POST /api/v1/ops/archive/monthly-run (ADMIN JWT)`,
+          req: new Request('https://omihub.api/api/v1/ops/archive/monthly-run', {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+              Authorization: `Bearer ${adminToken}`,
+            },
+            body: JSON.stringify({ passphrase: 'x' }),
+          }),
+        },
+        {
+          desc: `${mode.label}: POST /api/v1/ops/archive/verify-restore (ADMIN JWT)`,
+          req: new Request('https://omihub.api/api/v1/ops/archive/verify-restore', {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+              Authorization: `Bearer ${adminToken}`,
+            },
+            body: JSON.stringify({ batchId: 'b1', passphrase: 'x' }),
+          }),
+        },
+        {
+          desc: `${mode.label}: GET /api/v1/ops/archive//batches (double-slash ADMIN JWT)`,
+          req: new Request('https://omihub.api/api/v1/ops/archive//batches', {
+            headers: { Authorization: `Bearer ${adminToken}` },
+          }),
+        },
+        {
+          desc: `${mode.label}: GET /api/v1/ops/monthly-archive/batches (alias ADMIN JWT)`,
+          req: new Request('https://omihub.api/api/v1/ops/monthly-archive/batches', {
+            headers: { Authorization: `Bearer ${adminToken}` },
+          }),
+        },
+        {
+          desc: `${mode.label}: POST /api/v1/auth/owner-setup/issue (provision header)`,
+          req: new Request('https://omihub.api/api/v1/auth/owner-setup/issue', {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+              'X-Owner-Setup-Provision-Key': PROVISION_SECRET,
+            },
+            body: JSON.stringify({ targetEmail: 'nghiemchihuy@gmail.com' }),
+          }),
+        },
+        {
+          desc: `${mode.label}: POST /api/v1/auth/owner-setup/issue (ADMIN JWT)`,
+          req: new Request('https://omihub.api/api/v1/auth/owner-setup/issue', {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+              Authorization: `Bearer ${adminToken}`,
+            },
+            body: JSON.stringify({ targetEmail: 'nghiemchihuy@gmail.com' }),
+          }),
+        },
+        {
+          desc: `${mode.label}: GET /api/v1/auth/owner-setup/verify`,
+          req: new Request('https://omihub.api/api/v1/auth/owner-setup/verify?token=testtoken'),
+        },
+        {
+          desc: `${mode.label}: POST /api/v1/auth/owner-setup/verify`,
+          req: new Request('https://omihub.api/api/v1/auth/owner-setup/verify', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ token: 'testtoken' }),
+          }),
+        },
+        {
+          desc: `${mode.label}: POST /api/v1/auth/owner-setup/complete`,
+          req: new Request('https://omihub.api/api/v1/auth/owner-setup/complete', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              rawToken: 'testtoken',
+              newPassword: 'HuyVanOwner#2026Strong!',
+              confirmPassword: 'HuyVanOwner#2026Strong!',
+            }),
+          }),
+        },
+        {
+          desc: `${mode.label}: GET /api/v1/auth/owner-setup/status (ADMIN JWT)`,
+          req: new Request('https://omihub.api/api/v1/auth/owner-setup/status', {
+            headers: { Authorization: `Bearer ${adminToken}` },
+          }),
+        },
+        {
+          desc: `${mode.label}: POST /api/v1/auth/owner-setup/purge-legacy-staff (ADMIN JWT)`,
+          req: new Request('https://omihub.api/api/v1/auth/owner-setup/purge-legacy-staff', {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+              Authorization: `Bearer ${adminToken}`,
+            },
+            body: JSON.stringify({ confirmPurgeLegacyStaff: true }),
+          }),
+        },
+      ];
+
+      for (const { desc, req } of requests) {
+        const res = await canonicalWorkerApp.fetch(req, spyEnv as any);
+        assert.equal(res.status, 404, `${desc} must return 404`);
+        const body = (await res.json()) as {
+          success?: boolean;
+          error?: { code?: string; message?: string };
+        };
+        assert.equal(body.success, false, `${desc} must return success=false`);
+        assert.ok(
+          String(body.error?.message || '').includes('FEATURE_DISABLED'),
+          `${desc} must return FEATURE_DISABLED, got: ${JSON.stringify(body)}`
+        );
+      }
+
+      // Monthly archive cron `0 3 1 * *` must return early with ZERO waitUntil / DB / R2 calls (both with spyEnv and DB-less env)
+      const waitUntilCalls: Promise<unknown>[] = [];
+      const ctx = {
+        waitUntil: (p: Promise<unknown>) => {
+          waitUntilCalls.push(p);
+        },
+      };
+      await canonicalWorker.scheduled({ cron: '0 3 1 * *' }, spyEnv, ctx);
+      await canonicalWorker.scheduled(
+        { cron: '0 3 1 * *' },
+        { ...mode.flags } as unknown as CloudflareEnv,
+        ctx
+      );
+      assert.equal(waitUntilCalls.length, 0, `${mode.label}: 0 3 1 * * must enqueue zero waitUntil tasks`);
+    }
+
+    assert.equal(dbCalls, 0, 'Disabled owner-setup & archive routes/cron must make ZERO D1 calls');
+    assert.equal(r2Calls, 0, 'Disabled owner-setup & archive routes/cron must make ZERO R2 calls');
+
+    // Verify core health & 10-minute cron remain intact even when both flags are 'false'
+    const sqlite = buildTestDb();
+    const coreEnv = createEnv(sqlite, {
+      OMIHUB_ENABLE_OWNER_SETUP: 'false',
+      OMIHUB_ENABLE_MONTHLY_ARCHIVE: 'false',
+    });
+    const healthRes = await canonicalWorkerApp.fetch(
+      new Request('https://omihub.api/health'),
+      coreEnv as any
+    );
+    assert.equal(healthRes.status, 200, 'Core /health must remain 200 when R39 features are disabled');
+
+    const tenMinTasks: Promise<unknown>[] = [];
+    await canonicalWorker.scheduled(
+      { cron: '*/10 * * * *' },
+      coreEnv,
+      { waitUntil: (p) => { tenMinTasks.push(p); } }
+    );
+    assert.equal(tenMinTasks.length, 1, '10-minute cron reconciler must still enqueue 1 task');
+    await Promise.all(tenMinTasks);
+    sqlite.close();
   });
 });

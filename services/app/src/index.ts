@@ -185,6 +185,40 @@ function isForbiddenError(err: unknown): boolean {
 // ==============================================================================
 app.use('/api/v1/*', async (c, next) => {
   const path = new URL(c.req.url).pathname;
+  const normalizedPath = path.replace(/\/+/g, '/').toLowerCase();
+
+  // Fail-closed feature isolation gates BEFORE any auth DB lookup (verifyActiveSession)
+  if (
+    (normalizedPath === '/api/v1/auth/owner-setup' ||
+      normalizedPath.startsWith('/api/v1/auth/owner-setup/')) &&
+    c.env?.OMIHUB_ENABLE_OWNER_SETUP?.trim().toLowerCase() !== 'true'
+  ) {
+    c.header('Cache-Control', 'no-store');
+    return c.json(
+      createErrorResponse(
+        StandardErrorCodes.NOT_FOUND,
+        'FEATURE_DISABLED: Owner setup routes are disabled in this slice.'
+      ),
+      404
+    );
+  }
+
+  if (
+    (normalizedPath === '/api/v1/ops/archive' ||
+      normalizedPath.startsWith('/api/v1/ops/archive/') ||
+      normalizedPath === '/api/v1/ops/monthly-archive' ||
+      normalizedPath.startsWith('/api/v1/ops/monthly-archive/')) &&
+    c.env?.OMIHUB_ENABLE_MONTHLY_ARCHIVE?.trim().toLowerCase() !== 'true'
+  ) {
+    c.header('Cache-Control', 'no-store');
+    return c.json(
+      createErrorResponse(
+        StandardErrorCodes.NOT_FOUND,
+        'FEATURE_DISABLED: Monthly archive routes are disabled in this slice.'
+      ),
+      404
+    );
+  }
 
   // Public authentication endpoints (login, one-time owner setup, OAuth redirect callbacks)
   if (
@@ -380,27 +414,8 @@ app.put('/api/v1/staff/:userId/permissions', async (c) => {
 });
 
 // 1C. Owner Initial Setup, Session Revocation, Legacy Staff Purge & Monthly 60-Day Archive Routes (R39)
-// Incremental Release Safety: Unverified Owner access & Monthly archive slices are gated fail-closed (404)
-// when explicitly disabled via environment configuration (e.g. during standalone cron hotfix rollout).
-app.use('/api/v1/auth/owner-setup/*', async (c, next) => {
-  if (c.env.OMIHUB_ENABLE_OWNER_SETUP === 'false') {
-    return c.json(
-      createErrorResponse(StandardErrorCodes.NOT_FOUND, 'FEATURE_DISABLED: Owner setup routes are disabled in this slice.'),
-      404
-    );
-  }
-  return next();
-});
-app.use('/api/v1/ops/monthly-archive/*', async (c, next) => {
-  if (c.env.OMIHUB_ENABLE_MONTHLY_ARCHIVE === 'false') {
-    return c.json(
-      createErrorResponse(StandardErrorCodes.NOT_FOUND, 'FEATURE_DISABLED: Monthly archive routes are disabled in this slice.'),
-      404
-    );
-  }
-  return next();
-});
-
+// Feature isolation gates live at the top of app.use('/api/v1/*') so disabled routes fail closed (404)
+// before any auth DB lookup (verifyActiveSession).
 registerOwnerAccessRoutes(app, {
   getStaffAuthService,
   enforceRbac: (c, options) => enforceStaffRbac(c, options),
@@ -2630,14 +2645,14 @@ export default {
     env: CloudflareEnv,
     ctx: { waitUntil(promise: Promise<unknown>): void }
   ): Promise<void> {
-    const validatedEnv = validateCloudflareEnv(env);
     const cronExpr = controller.cron || '*/10 * * * *';
 
-    // 1. Monthly 60-day closed-orders archive schedule (`0 3 1 * *`)
+    // 1. Monthly 60-day closed-orders archive schedule (`0 3 1 * *`) — fail-closed unless explicitly enabled
     if (cronExpr === '0 3 1 * *') {
-      if (validatedEnv.OMIHUB_ENABLE_MONTHLY_ARCHIVE === 'false') {
+      if (env?.OMIHUB_ENABLE_MONTHLY_ARCHIVE?.trim().toLowerCase() !== 'true') {
         return;
       }
+      const validatedEnv = validateCloudflareEnv(env);
       const nowMs = controller.scheduledTime ?? Date.now();
       const periodKey = getVietnamCurrentMonthKey(nowMs);
       const cutoffMs = resolveVietnamSixtyDayCutoffMs(nowMs);
@@ -2681,6 +2696,8 @@ export default {
       ctx.waitUntil(archiveTask);
       return;
     }
+
+    const validatedEnv = validateCloudflareEnv(env);
 
     // 2. Regular 10-minute order & channel reconciliation cycle
     const task = cronReconciler.runCycle({
