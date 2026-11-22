@@ -17,6 +17,8 @@ export type EventDecisionKind =
   | 'ACK_MISSING_TS_SKIPPED'
   | 'ACK_SKIPPED_REGRESSION';
 
+export type OrderEventIngestSource = 'external_webhook' | 'cron_reconciler';
+
 export type StatusTransitionClass =
   | 'INITIAL'
   | 'SAME_STATE'
@@ -24,6 +26,24 @@ export type StatusTransitionClass =
   | 'SAME_RANK'
   | 'VALID_POST_SHIP_REVERSAL'
   | 'BACKWARD_REGRESSION';
+
+export interface EvaluateOrderEventInput {
+  readonly channel: string;
+  readonly shopId: string;
+  readonly orderSn: string;
+  readonly incomingStatus: string;
+  readonly rawEventTimestamp?: unknown;
+  readonly rawPayloadString: string;
+  readonly existingOrderStatus?: string | null;
+  readonly existingTotalAmount?: number | null;
+  readonly existingTracking?: string | null;
+  readonly existingCarrier?: string | null;
+  readonly incomingTotalAmount?: number;
+  readonly incomingTracking?: string | null;
+  readonly incomingCarrier?: string | null;
+  readonly skipIfUnchanged?: boolean;
+  readonly ingestSource?: OrderEventIngestSource;
+}
 
 export interface OrderEventCursorRow {
   readonly channel: string;
@@ -162,6 +182,28 @@ export function classifyStatusTransition(
   return 'FORWARD';
 }
 
+/**
+ * Checks whether the incoming normalized order fields match the existing order snapshot
+ * across status, totalAmount, trackingNumber, and shippingCarrier.
+ */
+export function isOrderSnapshotUnchanged(
+  params: EvaluateOrderEventInput,
+  normalizedStatus: string
+): boolean {
+  if (!params.existingOrderStatus) return false;
+  const incomingTotal =
+    params.incomingTotalAmount !== undefined && Number.isFinite(params.incomingTotalAmount)
+      ? params.incomingTotalAmount
+      : (params.existingTotalAmount ?? 0);
+  const incomingTracking = params.incomingTracking ?? params.existingTracking ?? null;
+  const incomingCarrier = params.incomingCarrier ?? params.existingCarrier ?? null;
+  const sameStatus = String(params.existingOrderStatus).trim().toUpperCase() === normalizedStatus;
+  const sameTotal = (params.existingTotalAmount ?? 0) === incomingTotal;
+  const sameTracking = (params.existingTracking ?? null) === incomingTracking;
+  const sameCarrier = (params.existingCarrier ?? null) === incomingCarrier;
+  return sameStatus && sameTotal && sameTracking && sameCarrier;
+}
+
 export async function sha256Hex(text: string): Promise<string> {
   const bytes = new TextEncoder().encode(text);
   const digest = await crypto.subtle.digest('SHA-256', bytes);
@@ -230,28 +272,14 @@ export class OrderEventCursorService {
 
   async evaluateEvent(
     db: D1Database,
-    params: {
-      readonly channel: string;
-      readonly shopId: string;
-      readonly orderSn: string;
-      readonly incomingStatus: string;
-      readonly rawEventTimestamp?: unknown;
-      readonly rawPayloadString: string;
-      readonly existingOrderStatus?: string | null;
-      readonly existingTotalAmount?: number | null;
-      readonly existingTracking?: string | null;
-      readonly existingCarrier?: string | null;
-      readonly incomingTotalAmount?: number;
-      readonly incomingTracking?: string | null;
-      readonly incomingCarrier?: string | null;
-      readonly skipIfUnchanged?: boolean;
-    }
+    params: EvaluateOrderEventInput
   ): Promise<EvaluatedOrderEvent> {
     const channel = String(params.channel).trim().toLowerCase();
     const shopId = String(params.shopId).trim();
     const orderSn = String(params.orderSn).trim();
     const normalizedStatus = String(params.incomingStatus || 'READY_TO_SHIP').trim().toUpperCase();
     const normalizedEventTs = normalizeProviderTimestampMs(params.rawEventTimestamp);
+    const ingestSource: OrderEventIngestSource = params.ingestSource ?? 'external_webhook';
     const payloadHash = await sha256Hex(params.rawPayloadString);
     const hasRealSql = await this.ensureSchema(db);
 
@@ -362,6 +390,27 @@ export class OrderEventCursorService {
             hasRealSql: true,
           };
         }
+        if (
+          ingestSource === 'cron_reconciler' &&
+          params.skipIfUnchanged &&
+          String(cursor.last_status || '').trim().toUpperCase() === normalizedStatus &&
+          isOrderSnapshotUnchanged(params, normalizedStatus)
+        ) {
+          return {
+            decision: 'ACK_DUPLICATE',
+            shouldApply: false,
+            normalizedStatus,
+            normalizedEventTs,
+            effectiveEventTs: cursor.last_event_ts,
+            payloadHash,
+            existingCursor: cursor,
+            expectedVersion: cursor.event_version,
+            nextVersion: cursor.event_version,
+            reason: `Cron reconciler snapshot unchanged at identical vendor timestamp ts=${normalizedEventTs}; deduplicated without conflict.`,
+            conflictFlagged: false,
+            hasRealSql: true,
+          };
+        }
         return {
           decision: 'ACK_CONFLICT_SKIPPED',
           shouldApply: false,
@@ -398,19 +447,8 @@ export class OrderEventCursorService {
     }
 
     // 4. Preserve unchanged-payload quota optimization when status/total/tracking/carrier match existing order
-    if (params.skipIfUnchanged && params.existingOrderStatus) {
-      const incomingTotal =
-        params.incomingTotalAmount !== undefined && Number.isFinite(params.incomingTotalAmount)
-          ? params.incomingTotalAmount
-          : (params.existingTotalAmount ?? 0);
-      const incomingTracking = params.incomingTracking ?? params.existingTracking ?? null;
-      const incomingCarrier = params.incomingCarrier ?? params.existingCarrier ?? null;
-      const sameStatus = String(params.existingOrderStatus).toUpperCase() === normalizedStatus;
-      const sameTotal = (params.existingTotalAmount ?? 0) === incomingTotal;
-      const sameTracking = (params.existingTracking ?? null) === incomingTracking;
-      const sameCarrier = (params.existingCarrier ?? null) === incomingCarrier;
-
-      if (sameStatus && sameTotal && sameTracking && sameCarrier && (!cursor || payloadHash === cursor.last_event_hash || normalizedEventTs === null)) {
+    if (params.skipIfUnchanged && isOrderSnapshotUnchanged(params, normalizedStatus)) {
+      if (!cursor || payloadHash === cursor.last_event_hash || normalizedEventTs === null) {
         return {
           decision: 'ACK_DUPLICATE',
           shouldApply: false,

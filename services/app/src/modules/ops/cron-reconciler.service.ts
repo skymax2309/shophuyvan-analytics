@@ -19,6 +19,10 @@ export interface ShopReconcileOutcome {
   readonly tokenRefreshed: boolean;
   readonly ordersSyncedCount: number;
   readonly ordersSkippedUnchangedCount?: number;
+  readonly ordersSkippedStaleCount?: number;
+  readonly ordersSkippedMissingTimestampCount?: number;
+  readonly ordersConflictSkippedCount?: number;
+  readonly ordersFailedCount?: number;
   readonly status: 'OK' | 'SKIPPED' | 'ERROR';
   readonly error?: string;
 }
@@ -30,6 +34,9 @@ export interface CronReconciliationReport {
   readonly totalShopsProcessed: number;
   readonly totalOrdersSynced: number;
   readonly totalOrdersSkippedUnchanged?: number;
+  readonly totalOrdersSkippedStale?: number;
+  readonly totalOrdersSkippedMissingTimestamp?: number;
+  readonly totalOrdersConflictSkipped?: number;
   readonly deduplicatedSingleFlight?: boolean;
   readonly errorCount: number;
   readonly outcomes: ReadonlyArray<ShopReconcileOutcome>;
@@ -95,6 +102,9 @@ export class CronReconcilerService {
     const outcomes: ShopReconcileOutcome[] = [];
     let totalOrdersSynced = 0;
     let totalOrdersSkippedUnchanged = 0;
+    let totalOrdersSkippedStale = 0;
+    let totalOrdersSkippedMissingTimestamp = 0;
+    let totalOrdersConflictSkipped = 0;
     let errorCount = 0;
 
     for (const shop of activeShops) {
@@ -106,6 +116,10 @@ export class CronReconcilerService {
           tokenRefreshed: false,
           ordersSyncedCount: 0,
           ordersSkippedUnchangedCount: 0,
+          ordersSkippedStaleCount: 0,
+          ordersSkippedMissingTimestampCount: 0,
+          ordersConflictSkippedCount: 0,
+          ordersFailedCount: 0,
           status: 'SKIPPED',
           error: `No connector registered for channel "${shop.channel}"`,
         });
@@ -127,7 +141,13 @@ export class CronReconcilerService {
 
         // 2. Catch up missed orders if sync_orders is enabled for this shop
         let syncedForShop = 0;
-        let skippedForShop = 0;
+        let skippedUnchangedForShop = 0;
+        let skippedStaleForShop = 0;
+        let skippedMissingTsForShop = 0;
+        let conflictSkippedForShop = 0;
+        let failedOrdersForShop = 0;
+        let firstOrderError: string | undefined;
+
         if (shop.sync_orders === 1) {
           const connector = params.registry.resolve(shop.channel);
           const page = await connector.fetchOrders(authCtx, {
@@ -136,50 +156,90 @@ export class CronReconcilerService {
           });
 
           for (const order of page.orders) {
-            const ingestRes = await this.webhookService.ingestOrderWebhook(
-              params.bucket,
-              params.db,
-              JSON.stringify(order),
-              {
-                orderSn: order.externalOrderId,
-                channel: shop.channel,
-                shopId: shop.shop_id,
-                status: order.status,
-                warehouseStatus: 'CHO_XAC_NHAN',
-                totalAmount: order.totalAmount,
-                currency: order.currency,
-                buyerName: order.buyerName,
-                buyerPhone: order.buyerPhoneMasked,
-                trackingNumber: order.trackingNumber,
-                shippingCarrier: order.shippingCarrier,
-                items: order.items.map((it) => ({
-                  sku: it.externalSku,
-                  itemName: it.itemName,
-                  quantity: it.quantity,
-                  price: it.unitPrice,
-                  imageUrl: it.imageUrl,
-                })),
-              },
-              { skipIfUnchanged: true }
-            );
-            if (ingestRes.skippedUnchanged) {
-              skippedForShop++;
-            } else {
-              syncedForShop++;
+            try {
+              const providerEventTimestamp =
+                typeof order.updatedAtIso === 'string' && order.updatedAtIso.trim().length > 0
+                  ? order.updatedAtIso.trim()
+                  : undefined;
+
+              const ingestRes = await this.webhookService.ingestOrderWebhook(
+                params.bucket,
+                params.db,
+                JSON.stringify(order),
+                {
+                  orderSn: order.externalOrderId,
+                  channel: shop.channel,
+                  shopId: shop.shop_id,
+                  status: order.status,
+                  warehouseStatus: 'CHO_XAC_NHAN',
+                  totalAmount: order.totalAmount,
+                  currency: order.currency,
+                  buyerName: order.buyerName,
+                  buyerPhone: order.buyerPhoneMasked,
+                  trackingNumber: order.trackingNumber,
+                  shippingCarrier: order.shippingCarrier,
+                  providerEventTimestamp,
+                  providerEventType: 'CRON_RECONCILE_POLL',
+                  items: order.items.map((it) => ({
+                    sku: it.externalSku,
+                    itemName: it.itemName,
+                    quantity: it.quantity,
+                    price: it.unitPrice,
+                    imageUrl: it.imageUrl,
+                  })),
+                },
+                { skipIfUnchanged: true, ingestSource: 'cron_reconciler' }
+              );
+
+              if (ingestRes.action === 'ACK_DUPLICATE' || (!ingestRes.action && ingestRes.skippedUnchanged)) {
+                skippedUnchangedForShop++;
+              } else if (ingestRes.action === 'ACK_MISSING_TS_SKIPPED') {
+                skippedMissingTsForShop++;
+              } else if (ingestRes.action === 'ACK_CONFLICT_SKIPPED') {
+                conflictSkippedForShop++;
+              } else if (
+                ingestRes.action === 'ACK_SKIPPED_STALE' ||
+                ingestRes.action === 'ACK_SKIPPED_REGRESSION' ||
+                ingestRes.action === 'ACK_SKIPPED_CONCURRENT_RACE' ||
+                ingestRes.skippedStale
+              ) {
+                skippedStaleForShop++;
+              } else {
+                syncedForShop++;
+              }
+            } catch (orderErr: any) {
+              failedOrdersForShop++;
+              if (!firstOrderError) {
+                firstOrderError = orderErr?.message || 'Unknown order reconciliation error';
+              }
             }
           }
         }
 
         totalOrdersSynced += syncedForShop;
-        totalOrdersSkippedUnchanged += skippedForShop;
+        totalOrdersSkippedUnchanged += skippedUnchangedForShop;
+        totalOrdersSkippedStale += skippedStaleForShop;
+        totalOrdersSkippedMissingTimestamp += skippedMissingTsForShop;
+        totalOrdersConflictSkipped += conflictSkippedForShop;
+        if (failedOrdersForShop > 0) {
+          errorCount++;
+        }
+
         outcomes.push({
           channel: shop.channel,
           shopId: shop.shop_id,
           shopName: shop.shop_name,
           tokenRefreshed,
           ordersSyncedCount: syncedForShop,
-          ordersSkippedUnchangedCount: skippedForShop,
-          status: 'OK',
+          ordersSkippedUnchangedCount: skippedUnchangedForShop,
+          ordersSkippedStaleCount: skippedStaleForShop,
+          ordersSkippedMissingTimestampCount: skippedMissingTsForShop,
+          ordersConflictSkippedCount: conflictSkippedForShop,
+          ordersFailedCount: failedOrdersForShop,
+          status: failedOrdersForShop > 0 ? 'ERROR' : 'OK',
+          ...(failedOrdersForShop > 0
+            ? { error: `${failedOrdersForShop} order(s) failed during reconciliation: ${firstOrderError}` }
+            : {}),
         });
       } catch (err: any) {
         errorCount++;
@@ -190,6 +250,10 @@ export class CronReconcilerService {
           tokenRefreshed: false,
           ordersSyncedCount: 0,
           ordersSkippedUnchangedCount: 0,
+          ordersSkippedStaleCount: 0,
+          ordersSkippedMissingTimestampCount: 0,
+          ordersConflictSkippedCount: 0,
+          ordersFailedCount: 0,
           status: 'ERROR',
           error: err?.message || 'Unknown reconciliation error',
         });
@@ -205,9 +269,9 @@ export class CronReconcilerService {
          VALUES (?, 'system_cron', 'CRON_RECONCILE_SUMMARY', 'SYSTEM', ?, ?, ?);`
       )
       .bind(
-        `aud_cron_${finishedAt}`,
+        `aud_cron_${finishedAt}_${crypto.randomUUID().slice(0, 8)}`,
         cronExpr,
-        `Processed ${activeShops.length} active shops, synced ${totalOrdersSynced} orders, skippedUnchanged=${totalOrdersSkippedUnchanged}, errors=${errorCount}`,
+        `Processed ${activeShops.length} active shops, synced ${totalOrdersSynced} orders, skippedUnchanged=${totalOrdersSkippedUnchanged}, skippedStale=${totalOrdersSkippedStale}, skippedMissingTs=${totalOrdersSkippedMissingTimestamp}, conflicts=${totalOrdersConflictSkipped}, errors=${errorCount}`,
         finishedAt
       )
       .run();
@@ -219,6 +283,9 @@ export class CronReconcilerService {
       totalShopsProcessed: activeShops.length,
       totalOrdersSynced,
       totalOrdersSkippedUnchanged,
+      totalOrdersSkippedStale,
+      totalOrdersSkippedMissingTimestamp,
+      totalOrdersConflictSkipped,
       deduplicatedSingleFlight: false,
       errorCount,
       outcomes,

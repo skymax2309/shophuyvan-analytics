@@ -6,7 +6,12 @@
  *    while preserving progressed warehouse_status transitions.
  */
 
-import { OrderEventCursorService, type EvaluatedOrderEvent } from './order-event-cursor.service.ts';
+import {
+  OrderEventCursorService,
+  type EvaluatedOrderEvent,
+  type OrderEventIngestSource,
+} from './order-event-cursor.service.ts';
+import { invalidateOrderCountCache } from '../orders/order.service.ts';
 
 export interface IngestedWebhookResult {
   readonly success: boolean;
@@ -49,6 +54,7 @@ export interface WebhookRawOrderInput {
 
 export interface WebhookIngestOptions {
   readonly skipIfUnchanged?: boolean;
+  readonly ingestSource?: OrderEventIngestSource;
 }
 
 interface ExistingOrderSnapshot {
@@ -139,6 +145,7 @@ export class WebhookIngestionService {
     }
 
     const existingOrder = existingOrderBySn;
+    const ingestSource: OrderEventIngestSource = options?.ingestSource ?? 'external_webhook';
     const hasExplicitTotal =
       parsed.totalAmount !== undefined &&
       parsed.totalAmount !== null &&
@@ -163,15 +170,24 @@ export class WebhookIngestionService {
         incomingTracking: parsed.trackingNumber,
         incomingCarrier: parsed.shippingCarrier,
         skipIfUnchanged: options?.skipIfUnchanged,
+        ingestSource,
       });
 
       if (!evaluated.shouldApply) {
-        await this.eventCursorService.recordSkippedEvent(db, {
-          channel: parsed.channel,
-          shopId: parsed.shopId,
-          orderSn: parsed.orderSn,
-          evaluated,
-        });
+        const shouldSuppressSkipLedger =
+          ingestSource === 'cron_reconciler' &&
+          options?.skipIfUnchanged === true &&
+          evaluated.decision === 'ACK_DUPLICATE' &&
+          !evaluated.conflictFlagged;
+
+        if (!shouldSuppressSkipLedger) {
+          await this.eventCursorService.recordSkippedEvent(db, {
+            channel: parsed.channel,
+            shopId: parsed.shopId,
+            orderSn: parsed.orderSn,
+            evaluated,
+          });
+        }
         const isStaleOrRegression =
           evaluated.decision === 'ACK_SKIPPED_STALE' ||
           evaluated.decision === 'ACK_SKIPPED_REGRESSION' ||
@@ -181,7 +197,7 @@ export class WebhookIngestionService {
           acknowledged: true,
           action: evaluated.decision,
           skippedStale: isStaleOrRegression,
-          skippedUnchanged: true,
+          skippedUnchanged: evaluated.decision === 'ACK_DUPLICATE',
           conflictFlagged: evaluated.conflictFlagged,
           r2PayloadKey: existingOrder?.r2_payload_key || '',
           orderSn: parsed.orderSn,
@@ -395,6 +411,8 @@ export class WebhookIngestionService {
         }
       }
 
+      invalidateOrderCountCache(db);
+
       return {
         success: true,
         acknowledged: true,
@@ -422,6 +440,7 @@ export class WebhookIngestionService {
         incomingStatus: parsed.status,
         rawEventTimestamp: parsed.providerEventTimestamp,
         rawPayloadString,
+        ingestSource,
       }),
       overrideOutcome: 'ACK_SKIPPED_CONCURRENT_RACE',
     });
@@ -431,7 +450,7 @@ export class WebhookIngestionService {
       acknowledged: true,
       action: 'ACK_SKIPPED_CONCURRENT_RACE',
       skippedStale: true,
-      skippedUnchanged: true,
+      skippedUnchanged: false,
       r2PayloadKey: existingOrder?.r2_payload_key || '',
       orderSn: parsed.orderSn,
       status: existingOrder?.status || parsed.status,

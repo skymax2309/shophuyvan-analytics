@@ -83,6 +83,271 @@ const ARRANGED_WAREHOUSE_STATUSES: ReadonlySet<string> = new Set([
   'DA_GIAO_HANG',
 ]);
 
+const ORDER_COUNT_CACHE_TTL_MS = 30_000;
+const ORDER_COUNT_CACHE_MAX_ENTRIES = 256;
+
+interface CachedOrderCountEntry {
+  readonly total: number;
+  readonly expiresAt: number;
+  readonly mutationEpoch: number;
+  readonly watermark: string;
+  readonly page1Head: string | null;
+}
+
+interface DbCountCacheState {
+  readonly entries: Map<string, CachedOrderCountEntry>;
+  readonly inFlight: Map<string, Promise<number>>;
+  mutationEpoch: number;
+  watermarkCapability?: 'SUPPORTED' | 'UNSUPPORTED';
+  watermarkCapabilityProbe?: Promise<'SUPPORTED' | 'UNSUPPORTED'>;
+}
+
+interface OrderWatermarkRow {
+  readonly max_updated_at: number | string | null;
+  readonly head_order_sn: string | null;
+  readonly head_status: string | null;
+  readonly head_warehouse_status: string | null;
+  readonly max_rowid: number | null;
+}
+
+const orderCountCacheByDb = new WeakMap<object, DbCountCacheState>();
+
+function getOrCreateCountCacheState(db: D1Database): DbCountCacheState | null {
+  if (!db || typeof db !== 'object') {
+    return null;
+  }
+  let state = orderCountCacheByDb.get(db as unknown as object);
+  if (!state) {
+    state = {
+      entries: new Map<string, CachedOrderCountEntry>(),
+      inFlight: new Map<string, Promise<number>>(),
+      mutationEpoch: 0,
+    };
+    orderCountCacheByDb.set(db as unknown as object, state);
+  }
+  return state;
+}
+
+/**
+ * Invalidates the per-DB isolate order count cache and advances the mutation epoch
+ * so any concurrently in-flight COUNT(*) cannot poison the cache with stale totals.
+ */
+export function invalidateOrderCountCache(db: D1Database): void {
+  const state = getOrCreateCountCacheState(db);
+  if (!state) {
+    return;
+  }
+  state.mutationEpoch += 1;
+  state.entries.clear();
+  state.inFlight.clear();
+}
+
+async function getWatermarkCapability(
+  db: D1Database,
+  state: DbCountCacheState
+): Promise<'SUPPORTED' | 'UNSUPPORTED'> {
+  if (state.watermarkCapability) {
+    return state.watermarkCapability;
+  }
+  if (state.watermarkCapabilityProbe) {
+    return state.watermarkCapabilityProbe;
+  }
+
+  const probePromise = (async (): Promise<'SUPPORTED' | 'UNSUPPORTED'> => {
+    try {
+      const stmt = db.prepare(
+        "SELECT name FROM sqlite_master WHERE type = 'index' AND name = 'idx_orders_updated_at' LIMIT 1;"
+      );
+      const row =
+        typeof (stmt as any)?.first === 'function'
+          ? await (stmt as any).first()
+          : typeof (stmt as any)?.bind === 'function'
+            ? await (stmt as any).bind().first()
+            : null;
+      const capability: 'SUPPORTED' | 'UNSUPPORTED' =
+        row && (row as { name?: unknown }).name === 'idx_orders_updated_at'
+          ? 'SUPPORTED'
+          : 'UNSUPPORTED';
+      state.watermarkCapability = capability;
+      return capability;
+    } catch {
+      state.watermarkCapability = 'UNSUPPORTED';
+      return 'UNSUPPORTED';
+    } finally {
+      state.watermarkCapabilityProbe = undefined;
+    }
+  })();
+
+  state.watermarkCapabilityProbe = probePromise;
+  return probePromise;
+}
+
+function formatWatermarkKey(row: OrderWatermarkRow | null | undefined): string {
+  if (!row) {
+    return '__EMPTY__';
+  }
+  return JSON.stringify([
+    row.max_updated_at ?? null,
+    row.head_order_sn ?? null,
+    row.head_status ?? null,
+    row.head_warehouse_status ?? null,
+    row.max_rowid ?? null,
+  ]);
+}
+
+function buildCanonicalOrderCountFilterKey(filter: OrderQueryFilter): string {
+  const canonicalAllowedShopIds =
+    !filter.shopId &&
+    filter.allowedShopIds &&
+    filter.allowedShopIds.length > 0 &&
+    !filter.allowedShopIds.includes('*')
+      ? Array.from(new Set(filter.allowedShopIds)).sort()
+      : null;
+
+  return JSON.stringify([
+    filter.shopId || '',
+    canonicalAllowedShopIds,
+    filter.warehouseStatus || '',
+    !filter.warehouseStatus && filter.status ? filter.status : '',
+    filter.orderSn?.trim() || '',
+    filter.channel?.trim() || '',
+    filter.search?.trim() || '',
+  ]);
+}
+
+function buildPage1HeadSignature(page: number, orders: ReadonlyArray<OrderEntity>): string | null {
+  if (page !== 1 || orders.length === 0) {
+    return null;
+  }
+  const head = orders[0];
+  return JSON.stringify([
+    head?.id ?? null,
+    head?.updated_at ?? null,
+    head?.status ?? null,
+    head?.warehouse_status ?? null,
+  ]);
+}
+
+function pruneAndInsertCountEntry(
+  entries: Map<string, CachedOrderCountEntry>,
+  filterKey: string,
+  entry: CachedOrderCountEntry,
+  now: number
+): void {
+  if (entries.size >= ORDER_COUNT_CACHE_MAX_ENTRIES && !entries.has(filterKey)) {
+    for (const [k, v] of entries) {
+      if (now >= v.expiresAt) {
+        entries.delete(k);
+      }
+    }
+  }
+  if (entries.size >= ORDER_COUNT_CACHE_MAX_ENTRIES && !entries.has(filterKey)) {
+    const oldestKey = entries.keys().next().value;
+    if (oldestKey !== undefined) {
+      entries.delete(oldestKey);
+    }
+  }
+  entries.set(filterKey, entry);
+}
+
+async function resolveExactOrderCount(
+  db: D1Database,
+  whereSql: string,
+  bindArgs: ReadonlyArray<unknown>,
+  filterKey: string,
+  page1Head: string | null
+): Promise<number> {
+  const runCountQuery = async (): Promise<number> => {
+    const countQuery = `SELECT COUNT(*) as total FROM orders ${whereSql};`;
+    const countRes = await db.prepare(countQuery).bind(...bindArgs).first<{ total: number }>();
+    return Number(countRes?.total ?? 0);
+  };
+
+  const state = getOrCreateCountCacheState(db);
+  if (!state) {
+    return runCountQuery();
+  }
+
+  const capability = await getWatermarkCapability(db, state);
+  if (capability !== 'SUPPORTED') {
+    return runCountQuery();
+  }
+
+  const epochBefore = state.mutationEpoch;
+  let watermark = '__EMPTY__';
+  try {
+    const wmStmt = db.prepare(
+      'SELECT updated_at AS max_updated_at, order_sn AS head_order_sn, status AS head_status, warehouse_status AS head_warehouse_status, (SELECT MAX(rowid) FROM orders) AS max_rowid FROM orders ORDER BY updated_at DESC LIMIT 1;'
+    );
+    const wmRow = (
+      typeof (wmStmt as any)?.first === 'function'
+        ? await (wmStmt as any).first()
+        : typeof (wmStmt as any)?.bind === 'function'
+          ? await (wmStmt as any).bind().first()
+          : null
+    ) as OrderWatermarkRow | null;
+    watermark = formatWatermarkKey(wmRow);
+  } catch {
+    return runCountQuery();
+  }
+
+  // Mutation occurred while watermark was being read: bypass cache to guarantee fresh exact count
+  if (state.mutationEpoch !== epochBefore) {
+    return runCountQuery();
+  }
+
+  const now = Date.now();
+  const existing = state.entries.get(filterKey);
+  if (existing) {
+    if (
+      now < existing.expiresAt &&
+      existing.mutationEpoch === state.mutationEpoch &&
+      existing.watermark === watermark &&
+      (!page1Head || !existing.page1Head || existing.page1Head === page1Head)
+    ) {
+      state.entries.delete(filterKey);
+      state.entries.set(filterKey, existing);
+      return existing.total;
+    }
+    state.entries.delete(filterKey);
+  }
+
+  const inFlightKey = `${filterKey}|${epochBefore}|${watermark}`;
+  const existingFlight = state.inFlight.get(inFlightKey);
+  if (existingFlight) {
+    return existingFlight;
+  }
+
+  const computePromise = (async (): Promise<number> => {
+    const total = await runCountQuery();
+    if (state.mutationEpoch === epochBefore) {
+      const storeNow = Date.now();
+      pruneAndInsertCountEntry(
+        state.entries,
+        filterKey,
+        {
+          total,
+          expiresAt: storeNow + ORDER_COUNT_CACHE_TTL_MS,
+          mutationEpoch: epochBefore,
+          watermark,
+          page1Head,
+        },
+        storeNow
+      );
+    }
+    return total;
+  })();
+
+  state.inFlight.set(inFlightKey, computePromise);
+  try {
+    return await computePromise;
+  } finally {
+    if (state.inFlight.get(inFlightKey) === computePromise) {
+      state.inFlight.delete(inFlightKey);
+    }
+  }
+}
+
 export class OrderService {
   private readonly inFlightArrangements = new Set<string>();
 
@@ -93,8 +358,10 @@ export class OrderService {
     db: D1Database,
     filter: OrderQueryFilter
   ): Promise<{ orders: ReadonlyArray<OrderWithItems>; total: number }> {
-    const page = Math.max(1, filter.page ?? 1);
-    const limit = Math.min(200, Math.max(1, filter.limit ?? 20));
+    const rawPage = Number(filter.page);
+    const page = Number.isFinite(rawPage) ? Math.max(1, Math.trunc(rawPage)) : 1;
+    const rawLimit = Number(filter.limit);
+    const limit = Number.isFinite(rawLimit) ? Math.min(200, Math.max(1, Math.trunc(rawLimit))) : 20;
     const offset = (page - 1) * limit;
 
     const whereClauses: string[] = [];
@@ -138,12 +405,7 @@ export class OrderService {
 
     const whereSql = whereClauses.length > 0 ? `WHERE ${whereClauses.join(' AND ')}` : '';
 
-    // Count query (uses covering composite indexes from 0007_d1_quota_indexes.sql)
-    const countQuery = `SELECT COUNT(*) as total FROM orders ${whereSql};`;
-    const countRes = await db.prepare(countQuery).bind(...bindArgs).first<{ total: number }>();
-    const total = countRes?.total ?? 0;
-
-    // Data query using composite index (updated_at DESC / shop_id + warehouse_status + updated_at DESC)
+    // Data query FIRST using composite index (updated_at DESC / shop_id + warehouse_status + updated_at DESC)
     const dataQuery = `
       SELECT * FROM orders
       ${whereSql}
@@ -152,6 +414,17 @@ export class OrderService {
     `;
     const dataRes = await db.prepare(dataQuery).bind(...bindArgs, limit, offset).all<OrderEntity>();
     const orders = dataRes.results ?? [];
+
+    let total: number;
+    if (page === 1 && orders.length < limit) {
+      total = orders.length;
+    } else if (page > 1 && orders.length > 0 && orders.length < limit) {
+      total = offset + orders.length;
+    } else {
+      const filterKey = buildCanonicalOrderCountFilterKey(filter);
+      const page1Head = buildPage1HeadSignature(page, orders);
+      total = await resolveExactOrderCount(db, whereSql, bindArgs, filterKey, page1Head);
+    }
 
     if (orders.length === 0) {
       return {
@@ -329,6 +602,7 @@ export class OrderService {
     if (typeof changes === 'number' && changes !== 1) {
       return false;
     }
+    invalidateOrderCountCache(db);
 
     const auditStmt = db
       .prepare(`
@@ -561,6 +835,7 @@ export class OrderService {
           });
           continue;
         }
+        invalidateOrderCountCache(db);
 
         const auditStmt = db
           .prepare(`
