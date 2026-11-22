@@ -12,7 +12,8 @@ import {
   OFFICIAL_SELLER_CENTER_ORIGINS,
   maskSellerIdentity,
   assertNoForbiddenFields,
-  buildSellerVerificationProof,
+  buildManualLoginReport,
+  inspectIsolatedProfileState,
   postSignedBridgeRequest,
   launchIsolatedSellerCenterChrome,
   parseCsvOrdersForSnapshot,
@@ -139,10 +140,30 @@ describe('R39 TikTok Seller Center Login Slice — Security, UI Contract, Collec
     assert.equal(/type\s*=\s*["']password["']/i.test(connectJs), false, 'TikTok UI must never include password inputs');
     assert.ok(connectJs.includes('https://seller-vn.tiktok.com'), 'Must link strictly to official TikTok Seller Center');
     assert.ok(
+      connectJs.includes('Đã mở Seller Center — chờ chủ shop tự đăng nhập'),
+      'WAITING_USER_LOGIN must honestly show Seller Center opened and waiting for manual login'
+    );
+    assert.ok(
+      connectJs.includes('Đang chờ xác minh phiên TikTok'),
+      'MANUAL_LOGIN_REPORTED_UNVERIFIED must honestly show awaiting TikTok session verification'
+    );
+    assert.equal(
       connectJs.includes('Đã đăng nhập Seller Center — chưa thể đồng bộ tự động'),
-      'Verified Seller Center session without order sync must state honest status'
+      false,
+      'UI must never display false "Đã đăng nhập Seller Center" wording without verified server attestation'
     );
     assert.ok(connectJs.includes('Official Partner API (OAuth)'), 'Must visually separate Official Partner API OAuth');
+
+    const collectorJs = readFileSync(path.join(ANALYTICS_ROOT, 'ops/dev/tiktok-chrome-bridge-collector.mjs'), 'utf8');
+    assert.equal(
+      collectorJs.includes('SELLER_CENTER_SESSION_VERIFIED'),
+      false,
+      'Collector CLI must never emit self-attested SELLER_CENTER_SESSION_VERIFIED proofType'
+    );
+    assert.ok(
+      collectorJs.includes('MANUAL_LOGIN_REPORTED_UNVERIFIED'),
+      'Collector CLI must emit honest MANUAL_LOGIN_REPORTED_UNVERIFIED status'
+    );
     assert.equal(/\bconsole\.log\s*\(/.test(connectJs), false, 'tiktok-chrome-connect.js must have zero console.log');
 
     assert.ok(feDashboard.includes('btn-api-tiktok-login'), 'dashboard.html must render TikTok row login button');
@@ -344,26 +365,60 @@ describe('R39 TikTok Seller Center Login Slice — Security, UI Contract, Collec
     assert.equal(verifyUnverified.data.verified, false);
     assert.equal(verifyUnverified.data.status, 'COLLECTOR_HEARTBEAT_ONLY');
 
-    // 3. Verified Seller Center proof on Alpha -> CONNECTED_VERIFIED (officialPartnerApiAuthorized remains false!)
-    const proof = buildSellerVerificationProof({
+    // 3a. P0 Fail-Closed: self-attested SELLER_CENTER_SESSION_VERIFIED over HMAC collector MUST reject 403 VENDOR_ATTESTATION_REQUIRED
+    const forgedProof = {
+      proofType: 'SELLER_CENTER_SESSION_VERIFIED',
+      verifiedShopId: 'shop_tt_alpha',
+      verifiedSellerOrigin: 'https://seller-vn.tiktok.com',
+      maskedAccountIdentity: maskSellerIdentity('0909128999'),
+      verifiedAtEpochMs: Date.now(),
+      proofDigest: 'f'.repeat(64),
+      collectorAuthenticated: true,
+      vendorAttestedByServer: true,
+    };
+    const forgedRes = await postSignedBridgeRequest({
+      apiBase: 'https://omihub.test',
+      endpointPath: '/api/internal/tiktok-bridge/heartbeat',
+      secret: BRIDGE_SECRET,
+      payload: {
+        shopId: 'shop_tt_alpha',
+        hostLabel: 'WAREHOUSE-PC',
+        maskedAccountIdentity: forgedProof.maskedAccountIdentity,
+        sellerVerificationProof: forgedProof,
+      },
+      fetcher: appFetcher,
+    });
+    assert.equal(forgedRes.status, 403);
+    assert.equal(forgedRes.json?.error?.code, 'VENDOR_ATTESTATION_REQUIRED');
+    const alphaAfterForged = await (await callApp('/api/v1/channels/tiktok/bridge/status?shopId=shop_tt_alpha')).json() as any;
+    assert.equal(alphaAfterForged.data.effectiveStatus, 'COLLECTOR_HEARTBEAT_ONLY');
+
+    // 3b. Honest manual login report on Alpha -> MANUAL_LOGIN_REPORTED_UNVERIFIED (verified=false, officialPartnerApiAuthorized=false)
+    const manualReport = buildManualLoginReport({
       shopId: 'shop_tt_alpha',
       sellerOrigin: 'https://seller-vn.tiktok.com',
       maskedAccountIdentity: '0909128999',
       verifiedAtEpochMs: Date.now(),
       sessionMarker: 'seller-session-1',
     });
-    const proofRes = await postSignedBridgeRequest({
+    assert.equal(manualReport.proofType, 'MANUAL_LOGIN_REPORTED_UNVERIFIED');
+    const reportRes = await postSignedBridgeRequest({
       apiBase: 'https://omihub.test',
       endpointPath: '/api/internal/tiktok-bridge/heartbeat',
       secret: BRIDGE_SECRET,
-      payload: { shopId: 'shop_tt_alpha', hostLabel: 'WAREHOUSE-PC', maskedAccountIdentity: proof.maskedAccountIdentity, sellerVerificationProof: proof },
+      payload: { shopId: 'shop_tt_alpha', hostLabel: 'WAREHOUSE-PC', maskedAccountIdentity: manualReport.maskedAccountIdentity, sellerVerificationProof: manualReport },
       fetcher: appFetcher,
     });
-    assert.equal(proofRes.status, 200);
-    assert.equal(proofRes.json?.data?.status, 'CONNECTED_VERIFIED');
+    assert.equal(reportRes.status, 200);
+    assert.equal(reportRes.json?.data?.status, 'MANUAL_LOGIN_REPORTED_UNVERIFIED');
+
+    const verifyAfterReport = await (await callApp('/api/v1/channels/tiktok/bridge/verify-session', 'POST', adminToken, { shopId: 'shop_tt_alpha' })).json() as any;
+    assert.equal(verifyAfterReport.data.verified, false);
+    assert.equal(verifyAfterReport.data.status, 'MANUAL_LOGIN_REPORTED_UNVERIFIED');
+    assert.equal(verifyAfterReport.data.reason, 'VENDOR_ATTESTATION_UNAVAILABLE');
 
     const alphaStatusJson = await (await callApp('/api/v1/channels/tiktok/bridge/status?shopId=shop_tt_alpha')).json() as any;
-    assert.equal(alphaStatusJson.data.effectiveStatus, 'CONNECTED_VERIFIED');
+    assert.equal(alphaStatusJson.data.effectiveStatus, 'MANUAL_LOGIN_REPORTED_UNVERIFIED');
     assert.equal(alphaStatusJson.data.officialPartnerApiAuthorized, false);
     assert.equal(alphaStatusJson.data.canAutoSyncOrders, false);
     assert.equal(alphaStatusJson.data.lastSuccessAt, null);
@@ -572,12 +627,20 @@ describe('R39 TikTok Seller Center Login Slice — Security, UI Contract, Collec
     assert.throws(() => assertNoForbiddenFields({ nested: [{ cookie: 'abc' }] }), /BRIDGE_FORBIDDEN_SECRET_FIELD/);
     assert.throws(() => assertNoForbiddenFields({ password: 'raw' }), /BRIDGE_FORBIDDEN_SECRET_FIELD/);
     assert.throws(() =>
-      buildSellerVerificationProof({
+      buildManualLoginReport({
         shopId: 'tt1',
         sellerOrigin: 'https://evil.example.com',
         maskedAccountIdentity: '0909128999',
       })
     );
+    const validReport = buildManualLoginReport({
+      shopId: 'tt1',
+      sellerOrigin: 'https://seller-vn.tiktok.com',
+      maskedAccountIdentity: '0909128999',
+    });
+    assert.equal(validReport.proofType, 'MANUAL_LOGIN_REPORTED_UNVERIFIED');
+    assert.equal((validReport as any).vendorAttestedByServer, undefined);
+    assert.equal((validReport as any).collectorAuthenticated, undefined);
 
     const parsedCsv = parseCsvOrdersForSnapshot([
       'Order ID,Order Status,Seller SKU,Quantity,SKU Unit Original Price,Recipient,Phone Number,Tracking ID,Shipping Provider Name,Created Time',
@@ -610,8 +673,48 @@ describe('R39 TikTok Seller Center Login Slice — Security, UI Contract, Collec
         () => runCli(['--mode', 'verify', '--shop-id', 'tt_cli_01', '--base-dir', tmpBase, '--masked-identity', '0909128999', '--confirm-manual-login', 'true']),
         /ISOLATED_PROFILE_NOT_FOUND/
       );
-      mkdirSync(path.join(tmpBase, 'tiktok-shop-tt_cli_01'), { recursive: true });
-      assert.equal(existsSync(path.join(tmpBase, 'tiktok-shop-tt_cli_01')), true);
+      const profileDir = inspectIsolatedProfileState({ shopId: 'tt_cli_01', baseDir: tmpBase }).profileDir;
+      mkdirSync(profileDir, { recursive: true });
+      assert.equal(existsSync(profileDir), true);
+
+      const capturedPayloads: string[] = [];
+      const stdoutLines: string[] = [];
+      const prevFetch = globalThis.fetch;
+      const prevWrite = process.stdout.write.bind(process.stdout);
+      globalThis.fetch = (async (_url: any, init: any) => {
+        capturedPayloads.push(String(init?.body || ''));
+        return new Response(JSON.stringify({ success: true, data: { status: 'MANUAL_LOGIN_REPORTED_UNVERIFIED' } }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }) as typeof fetch;
+      (process.stdout as any).write = (chunk: any) => {
+        stdoutLines.push(String(chunk));
+        return true;
+      };
+      try {
+        const exit = await runCli([
+          '--mode', 'report-manual-login',
+          '--shop-id', 'tt_cli_01',
+          '--api-base', 'https://omihub.test',
+          '--base-dir', tmpBase,
+          '--masked-identity', '0909128999',
+          '--confirm-manual-login', 'true',
+        ]);
+        assert.equal(exit, 0);
+        assert.equal(capturedPayloads.length, 1);
+        assert.equal(capturedPayloads[0].includes('SELLER_CENTER_SESSION_VERIFIED'), false);
+        const sent = JSON.parse(capturedPayloads[0]);
+        assert.equal(sent.sellerVerificationProof.proofType, 'MANUAL_LOGIN_REPORTED_UNVERIFIED');
+        assert.equal(sent.sellerVerificationProof.vendorAttestedByServer, undefined);
+        const cliOut = JSON.parse(stdoutLines.join('').trim());
+        assert.equal(cliOut.vendorAttestationAvailable, false);
+        assert.equal(cliOut.sellerSessionVerified, false);
+        assert.equal(cliOut.statusReported, 'MANUAL_LOGIN_REPORTED_UNVERIFIED');
+      } finally {
+        globalThis.fetch = prevFetch;
+        (process.stdout as any).write = prevWrite;
+      }
     } finally {
       if (prevSecret === undefined) delete process.env.TIKTOK_BRIDGE_SECRET;
       else process.env.TIKTOK_BRIDGE_SECRET = prevSecret;

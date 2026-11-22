@@ -198,6 +198,15 @@ function extractValidatedShopId(c: BridgeContext, body: unknown): { shopId?: str
   return { shopId: clean };
 }
 
+const STRIPPED_UNTRUSTED_ATTESTATION_KEYS = new Set([
+  'collectorauthenticated',
+  'collector_authenticated',
+  'vendorattestedbyserver',
+  'vendor_attested_by_server',
+  'vendorattestationverified',
+  'vendor_attestation_verified',
+]);
+
 function stripUntrustedCollectorAuth(value: unknown, depth = 0): unknown {
   if (depth > 20 || value === null || value === undefined || typeof value !== 'object') return value;
   if (Array.isArray(value)) {
@@ -205,7 +214,7 @@ function stripUntrustedCollectorAuth(value: unknown, depth = 0): unknown {
   }
   const out: Record<string, unknown> = {};
   for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
-    if (k === 'collectorAuthenticated') continue;
+    if (STRIPPED_UNTRUSTED_ATTESTATION_KEYS.has(k.toLowerCase())) continue;
     out[k] = stripUntrustedCollectorAuth(v, depth + 1);
   }
   return out;
@@ -574,7 +583,8 @@ export function createTikTokInternalBridgeRoutes(deps: TikTokInternalBridgeRoute
       if (
         e?.httpStatus === 403 ||
         e?.code === 'SHOP_IDENTITY_MISMATCH' ||
-        e?.code === 'UNAUTHORIZED_SELLER_PROOF'
+        e?.code === 'UNAUTHORIZED_SELLER_PROOF' ||
+        e?.code === 'VENDOR_ATTESTATION_REQUIRED'
       ) {
         return c.json(createErrorResponse(e?.code || StandardErrorCodes.FORBIDDEN, e.message), 403);
       }

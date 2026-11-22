@@ -1006,8 +1006,8 @@ describe('R36 Data Integrity, Fail-Closed Migrations & Provenance', () => {
     });
     assert.equal(misRes.status, 403);
 
-    // 7. Genuine signed collector heartbeat + seller proof -> CONNECTED_VERIFIED (still lastSuccessAt === null until sync)
-    const proofBody = JSON.stringify({
+    // 7a. Self-attested SELLER_CENTER_SESSION_VERIFIED over HMAC collector MUST fail closed (403 VENDOR_ATTESTATION_REQUIRED)
+    const selfAttestedBody = JSON.stringify({
       shopId: 'SHOP_TT_1',
       hostLabel: 'WIN_PC',
       sellerVerificationProof: {
@@ -1017,23 +1017,54 @@ describe('R36 Data Integrity, Fail-Closed Migrations & Provenance', () => {
         maskedAccountIdentity: 'sh***@gmail.com',
         verifiedAtEpochMs: Date.now(),
         proofDigest: 'b'.repeat(32),
+        collectorAuthenticated: true,
+        vendorAttestedByServer: true,
       },
     });
-    const proofSig = signBridgeRequest({ secret, timestamp: String(nowS), nonce: 'n-proof-1', rawBody: proofBody });
-    const okProofRes = await appBridge.request('/api/internal/tiktok-bridge/heartbeat', {
+    const selfAttestedSig = signBridgeRequest({ secret, timestamp: String(nowS), nonce: 'n-proof-self-1', rawBody: selfAttestedBody });
+    const rejectedProofRes = await appBridge.request('/api/internal/tiktok-bridge/heartbeat', {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
-        'x-omihub-bridge-signature': proofSig,
+        'x-omihub-bridge-signature': selfAttestedSig,
+        'x-omihub-bridge-timestamp': String(nowS),
+        'x-omihub-bridge-nonce': 'n-proof-self-1',
+      },
+      body: selfAttestedBody,
+    });
+    assert.equal(rejectedProofRes.status, 403);
+    assert.equal(((await rejectedProofRes.json()) as any).error?.code, 'VENDOR_ATTESTATION_REQUIRED');
+
+    // 7b. Honest signed collector MANUAL_LOGIN_REPORTED_UNVERIFIED -> MANUAL_LOGIN_REPORTED_UNVERIFIED (verified=false)
+    const manualBody = JSON.stringify({
+      shopId: 'SHOP_TT_1',
+      hostLabel: 'WIN_PC',
+      sellerVerificationProof: {
+        proofType: 'MANUAL_LOGIN_REPORTED_UNVERIFIED',
+        verifiedShopId: 'SHOP_TT_1',
+        verifiedSellerOrigin: 'https://seller-vn.tiktok.com',
+        maskedAccountIdentity: 'sh***@gmail.com',
+        verifiedAtEpochMs: Date.now(),
+        proofDigest: 'b'.repeat(32),
+      },
+    });
+    const manualSig = signBridgeRequest({ secret, timestamp: String(nowS), nonce: 'n-proof-1', rawBody: manualBody });
+    const okReportRes = await appBridge.request('/api/internal/tiktok-bridge/heartbeat', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'x-omihub-bridge-signature': manualSig,
         'x-omihub-bridge-timestamp': String(nowS),
         'x-omihub-bridge-nonce': 'n-proof-1',
       },
-      body: proofBody,
+      body: manualBody,
     });
-    assert.equal(okProofRes.status, 200);
-    assert.equal(((await okProofRes.json()) as any).data.status, 'CONNECTED_VERIFIED');
+    assert.equal(okReportRes.status, 200);
+    assert.equal(((await okReportRes.json()) as any).data.status, 'MANUAL_LOGIN_REPORTED_UNVERIFIED');
     const verifiedRes = await bridge.verifySession(d1, 'SHOP_TT_1');
-    assert.equal(verifiedRes.verified, true);
+    assert.equal(verifiedRes.verified, false);
+    assert.equal(verifiedRes.status, 'MANUAL_LOGIN_REPORTED_UNVERIFIED');
+    assert.equal(verifiedRes.reason, 'VENDOR_ATTESTATION_UNAVAILABLE');
 
     // 8. Reauth sticky -> rejects subsequent snapshot with 409 SESSION_REAUTH_REQUIRED
     await bridge.requestReauth(d1, 'SHOP_TT_1', { requestedFrom: 'iphone_safari' });

@@ -90,10 +90,12 @@ export function assertNoForbiddenFields(value, depth = 0) {
 }
 
 /**
- * Builds an explicit SellerIdentityProof after verifying official Seller Center origin.
- * Never sets collectorAuthenticated client-side (only backend grants that after HMAC verification).
+ * Builds an explicit manual-login report payload after checking official Seller Center origin.
+ * Marked STRICTLY as MANUAL_LOGIN_REPORTED_UNVERIFIED because local desktop scripts cannot
+ * independently attest a live TikTok session without reading browser cookies/credentials.
+ * Never sets collectorAuthenticated or vendorAttestedByServer.
  */
-export function buildSellerVerificationProof({
+export function buildManualLoginReport({
   shopId,
   sellerOrigin,
   maskedAccountIdentity,
@@ -114,7 +116,7 @@ export function buildSellerVerificationProof({
   const proofDigest = createHash('sha256').update(digestInput, 'utf8').digest('hex');
 
   return {
-    proofType: 'SELLER_CENTER_SESSION_VERIFIED',
+    proofType: 'MANUAL_LOGIN_REPORTED_UNVERIFIED',
     verifiedShopId: cleanShopId,
     verifiedSellerOrigin: sellerOrigin,
     maskedAccountIdentity: masked,
@@ -418,7 +420,7 @@ export async function runCli(argv) {
     return res.ok ? 0 : 1;
   }
 
-  if (mode === 'verify') {
+  if (mode === 'report-manual-login' || mode === 'verify') {
     if (String(opts['confirm-manual-login'] || '').toLowerCase() !== 'true') {
       throw new Error('VERIFY_CONFIRMATION_REQUIRED: pass --confirm-manual-login true only after human Seller Center login completes');
     }
@@ -428,7 +430,7 @@ export async function runCli(argv) {
     }
     const sellerOrigin = opts['seller-origin'] || 'https://seller-vn.tiktok.com';
     const rawIdentity = opts['masked-identity'] || '';
-    const proof = buildSellerVerificationProof({
+    const manualReport = buildManualLoginReport({
       shopId,
       sellerOrigin,
       maskedAccountIdentity: rawIdentity,
@@ -441,11 +443,19 @@ export async function runCli(argv) {
       payload: {
         shopId,
         hostLabel,
-        maskedAccountIdentity: proof.maskedAccountIdentity,
-        sellerVerificationProof: proof,
+        maskedAccountIdentity: manualReport.maskedAccountIdentity,
+        sellerVerificationProof: manualReport,
       },
     });
-    process.stdout.write(`${JSON.stringify({ ...res, profileDirVerified: true })}\n`);
+    process.stdout.write(
+      `${JSON.stringify({
+        ...res,
+        profileDirVerified: true,
+        vendorAttestationAvailable: false,
+        sellerSessionVerified: false,
+        statusReported: 'MANUAL_LOGIN_REPORTED_UNVERIFIED',
+      })}\n`
+    );
     return res.ok ? 0 : 1;
   }
 
@@ -470,7 +480,7 @@ export async function runCli(argv) {
     return res.ok ? 0 : 1;
   }
 
-  throw new Error(`UNSUPPORTED_MODE: '${mode}' (supported: launch, heartbeat, verify, snapshot-csv)`);
+  throw new Error(`UNSUPPORTED_MODE: '${mode}' (supported: launch, heartbeat, report-manual-login, verify, snapshot-csv)`);
 }
 
 const isEntrypoint = Boolean(process.argv[1]) && import.meta.url === pathToFileURL(path.resolve(process.argv[1])).href;

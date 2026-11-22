@@ -159,11 +159,16 @@
         if (hasSyncedOrders) {
           return '<span class="r35-badge r35-badge-verified">🟢 Phiên Seller Center đã xác minh (Đã nhận đơn qua Collector/CSV)</span>';
         }
-        return '<span class="r35-badge r35-badge-verified">🟢 Đã đăng nhập Seller Center — chưa thể đồng bộ tự động</span>';
+        return '<span class="r35-badge r35-badge-verified">🟢 Phiên Seller Center đã xác minh (Tách biệt Official Partner API)</span>';
+      case 'MANUAL_LOGIN_REPORTED_UNVERIFIED':
+        if (hasSyncedOrders) {
+          return '<span class="r35-badge r35-badge-warn">🟡 Đang chờ xác minh phiên TikTok (Đã nhận đơn qua Collector/CSV)</span>';
+        }
+        return '<span class="r35-badge r35-badge-warn">🟡 Đang chờ xác minh phiên TikTok — chưa thể đồng bộ tự động</span>';
       case 'COLLECTOR_HEARTBEAT_ONLY':
         return '<span class="r35-badge r35-badge-warn">🟡 Máy tính có tín hiệu nhưng chưa xác minh Seller Center</span>';
       case 'WAITING_USER_LOGIN':
-        return '<span class="r35-badge r35-badge-warn">🟡 Chờ chủ shop đăng nhập trên Seller Center chính thức</span>';
+        return '<span class="r35-badge r35-badge-warn">🟡 Đã mở Seller Center — chờ chủ shop tự đăng nhập</span>';
       case 'SYNCING_READ_ONLY':
         return '<span class="r35-badge r35-badge-verified">🔄 Đang đọc dữ liệu chỉ đọc</span>';
       case 'PAUSED_PC_OFFLINE':
@@ -187,11 +192,13 @@
     const hasSyncedOrders = Boolean(data && data.lastSuccessAt);
     switch (status) {
       case 'CONNECTED_VERIFIED':
-        return hasSyncedOrders ? '🟢 Seller Center: Đã xác minh & có đơn' : '🟢 Đã đăng nhập Seller Center — chưa thể đồng bộ tự động';
+        return hasSyncedOrders ? '🟢 Seller Center: Đã xác minh & có đơn' : '🟢 Phiên Seller Center đã xác minh';
+      case 'MANUAL_LOGIN_REPORTED_UNVERIFIED':
+        return '🟡 Đang chờ xác minh phiên TikTok';
       case 'COLLECTOR_HEARTBEAT_ONLY':
         return '🟡 PC có tín hiệu — chưa xác minh Seller Center';
       case 'WAITING_USER_LOGIN':
-        return '🟡 Chờ đăng nhập tại seller-vn.tiktok.com';
+        return '🟡 Đã mở Seller Center';
       case 'PAUSED_PC_OFFLINE':
         return '⏸️ Máy tính offline';
       case 'REAUTH_REQUIRED':
@@ -251,8 +258,9 @@
       2. Tự nhập tài khoản/mật khẩu + CAPTCHA/2FA trực tiếp trên <a href="${OFFICIAL_SELLER_CENTER_URL}" target="_blank" rel="noopener noreferrer"><strong>${OFFICIAL_SELLER_CENTER_URL}</strong></a> bằng profile Chrome cô lập${profileKeyText ? ` (<code>${profileKeyText}</code>)` : ''}:<br/>
       <pre style="background:#0f172a;color:#f8fafc;padding:8px;border-radius:4px;overflow-x:auto;margin:6px 0;">google-chrome / chrome.exe ${argsText}</pre>
       3. Hoặc chạy collector hợp lệ trên PC đã cấp <code>TIKTOK_BRIDGE_SECRET</code>:<br/>
-      <pre style="background:#1e293b;color:#e2e8f0;padding:8px;border-radius:4px;overflow-x:auto;margin:6px 0;">node ops/dev/tiktok-chrome-bridge-collector.mjs --mode launch --shop-id ${safeShopArg}</pre>
-      <em>Lưu ý: Đăng nhập trình duyệt Seller Center không phải ủy quyền Official Partner API (OAuth). Đồng bộ đơn chỉ thực hiện khi collector gửi snapshot ký HMAC hoặc khi nhập CSV từ Seller Center.</em>
+      <pre style="background:#1e293b;color:#e2e8f0;padding:8px;border-radius:4px;overflow-x:auto;margin:6px 0;">node ops/dev/tiktok-chrome-bridge-collector.mjs --mode launch --shop-id ${safeShopArg}
+node ops/dev/tiktok-chrome-bridge-collector.mjs --mode report-manual-login --shop-id ${safeShopArg} --confirm-manual-login true</pre>
+      <em>Lưu ý: Chờ chủ shop đăng nhập / đang chờ xác minh phiên TikTok không phải xác minh phiên thành công và không phải ủy quyền Official Partner API (OAuth). Đồng bộ đơn chỉ thực hiện khi có chứng thực hợp lệ hoặc khi nhập CSV từ Seller Center.</em>
     `;
   }
 
@@ -332,6 +340,7 @@
       status === 'PAUSED_PC_OFFLINE' ||
       status === 'NOT_CONNECTED' ||
       status === 'WAITING_USER_LOGIN' ||
+      status === 'MANUAL_LOGIN_REPORTED_UNVERIFIED' ||
       status === 'REAUTH_REQUIRED' ||
       status === 'SESSION_EXPIRED' ||
       status === 'DISCONNECTED';
@@ -700,9 +709,13 @@
         await loadStatus(sid);
         const msg = d.verified
           ? '🟢 Phiên Seller Center đã được xác minh hợp lệ (Tách biệt Official Partner API)'
-          : d.status === 'COLLECTOR_HEARTBEAT_ONLY'
-            ? '🟡 Máy tính có tín hiệu nhưng chưa xác minh đăng nhập Seller Center'
-            : `🟡 Chưa xác minh được phiên Seller Center (${d.reason || d.status || 'chưa có tín hiệu'})`;
+          : d.status === 'MANUAL_LOGIN_REPORTED_UNVERIFIED'
+            ? '🟡 Đang chờ xác minh phiên TikTok — chưa có chứng thực máy chủ (Tách biệt Official Partner API)'
+            : d.status === 'WAITING_USER_LOGIN'
+              ? '🟡 Đã mở Seller Center — chờ chủ shop tự đăng nhập (Tách biệt Official Partner API)'
+              : d.status === 'COLLECTOR_HEARTBEAT_ONLY'
+                ? '🟡 Máy tính có tín hiệu nhưng chưa xác minh đăng nhập Seller Center'
+                : `🟡 Chưa xác minh được phiên Seller Center (${d.reason || d.status || 'chưa có tín hiệu'})`;
         notifyToast(msg);
       } else {
         notifyToast((res.json && res.json.error && res.json.error.message) || 'Lỗi kiểm tra phiên Seller Center');

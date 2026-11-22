@@ -9,7 +9,8 @@
  *     "Đăng nhập TikTok Shop", bound strictly to canonical shops.shop_id (never 'shopB').
  *  3. Separate status: Seller Center Browser Session vs Official Partner API (OAuth).
  *  4. Collector bare heartbeat -> COLLECTOR_HEARTBEAT_ONLY (not verified);
- *     verified proof -> CONNECTED_VERIFIED ("Đã đăng nhập Seller Center — chưa thể đồng bộ tự động");
+ *     self-attested SELLER_CENTER_SESSION_VERIFIED rejected 403 VENDOR_ATTESTATION_REQUIRED;
+ *     manual login report -> MANUAL_LOGIN_REPORTED_UNVERIFIED ("🟡 Đang chờ xác minh phiên TikTok ...", verified=false);
  *     signed snapshot -> order visible in #view-order-list under exact shop_id.
  *  5. Multi-TikTok-shop isolation & switching + mobile 390px iPhone layout & reauth request.
  *  6. 0 console errors, 0 page errors, 0 HTTP 5xx, 0 external network leaks, 0 test-tmp residue.
@@ -28,7 +29,7 @@ import { StaffAuthService } from '../../services/app/src/modules/auth/staff-auth
 import { encryptSecret } from '../../services/app/src/core/crypto-vault.ts';
 import { createD1, createR2 } from '../helpers/d1-r2-fixtures.ts';
 import {
-  buildSellerVerificationProof,
+  buildManualLoginReport,
   postSignedBridgeRequest,
 } from '../../ops/dev/tiktok-chrome-bridge-collector.mjs';
 
@@ -264,7 +265,14 @@ try {
   const connectRes = await connectPromise;
   const connectReqBody = JSON.parse(connectRes.request().postData() || '{}');
   await page.waitForFunction(
-    () => (document.getElementById('r35-bridge-launch-notice')?.innerText || '').includes('seller-vn.tiktok.com'),
+    () => {
+      const notice = document.getElementById('r35-bridge-launch-notice')?.innerText || '';
+      const card = document.getElementById('r35-tiktok-bridge-card')?.innerText || '';
+      const row = document.querySelector('#shop-table-tbody tr[data-canonical-shopid="74990123456"] .tt-row-bridge-status')?.innerText || '';
+      return notice.includes('seller-vn.tiktok.com') &&
+        card.includes('Đã mở Seller Center — chờ chủ shop tự đăng nhập') &&
+        row.includes('Đã mở Seller Center');
+    },
     null,
     { timeout: 8000 }
   );
@@ -292,32 +300,71 @@ try {
   );
   recordCheck('4_bare_heartbeat_shows_unverified_pc_signal', true, 'COLLECTOR_HEARTBEAT_ONLY honest message rendered');
 
-  // Collector posts verified Seller Center proof -> shows "Đã đăng nhập Seller Center — chưa thể đồng bộ tự động" + separate OAuth badge
-  const proof = buildSellerVerificationProof({
+  // Forged self-attested SELLER_CENTER_SESSION_VERIFIED proof via collector HMAC MUST fail closed 403
+  const forgedProofRes = await postSignedBridgeRequest({
+    apiBase: 'https://omihub.test',
+    endpointPath: '/api/internal/tiktok-bridge/heartbeat',
+    secret: BRIDGE_SECRET,
+    payload: {
+      shopId: '74990123456',
+      hostLabel: 'WAREHOUSE-PC',
+      maskedAccountIdentity: '09******99',
+      sellerVerificationProof: {
+        proofType: 'SELLER_CENTER_SESSION_VERIFIED',
+        verifiedShopId: '74990123456',
+        verifiedSellerOrigin: 'https://seller-vn.tiktok.com',
+        maskedAccountIdentity: '09******99',
+        verifiedAtEpochMs: Date.now(),
+        proofDigest: 'e'.repeat(64),
+        collectorAuthenticated: true,
+        vendorAttestedByServer: true,
+      },
+    },
+    fetcher: appFetcher,
+  });
+  if (forgedProofRes.status !== 403 || forgedProofRes.json?.error?.code !== 'VENDOR_ATTESTATION_REQUIRED') {
+    throw new Error(`Expected 403 VENDOR_ATTESTATION_REQUIRED for self-attested proof, got ${JSON.stringify(forgedProofRes)}`);
+  }
+
+  // Collector posts honest manual login report -> MANUAL_LOGIN_REPORTED_UNVERIFIED + separate OAuth badge + verified=false
+  const manualReport = buildManualLoginReport({
     shopId: '74990123456',
     sellerOrigin: 'https://seller-vn.tiktok.com',
     maskedAccountIdentity: '0909128999',
     verifiedAtEpochMs: Date.now(),
-    sessionMarker: 'e2e-verified-1',
+    sessionMarker: 'e2e-manual-report-1',
   });
   await postSignedBridgeRequest({
     apiBase: 'https://omihub.test',
     endpointPath: '/api/internal/tiktok-bridge/heartbeat',
     secret: BRIDGE_SECRET,
-    payload: { shopId: '74990123456', hostLabel: 'WAREHOUSE-PC', maskedAccountIdentity: proof.maskedAccountIdentity, sellerVerificationProof: proof },
+    payload: { shopId: '74990123456', hostLabel: 'WAREHOUSE-PC', maskedAccountIdentity: manualReport.maskedAccountIdentity, sellerVerificationProof: manualReport },
     fetcher: appFetcher,
   });
+  const verifyAfterReportPromise = page.waitForResponse(
+    (res) => res.url().includes('/api/v1/channels/tiktok/bridge/verify-session') && res.request().method() === 'POST',
+    { timeout: 10000 }
+  );
   await page.locator('#r35-btn-bridge-verify').click();
+  const verifyAfterReportJson = await (await verifyAfterReportPromise).json();
+  if (
+    verifyAfterReportJson?.data?.verified !== false ||
+    verifyAfterReportJson?.data?.status !== 'MANUAL_LOGIN_REPORTED_UNVERIFIED' ||
+    verifyAfterReportJson?.data?.reason !== 'VENDOR_ATTESTATION_UNAVAILABLE'
+  ) {
+    throw new Error(`Expected verified=false MANUAL_LOGIN_REPORTED_UNVERIFIED, got ${JSON.stringify(verifyAfterReportJson)}`);
+  }
   await page.waitForFunction(
     () => {
       const txt = document.getElementById('r35-tiktok-bridge-card')?.innerText || '';
-      return txt.includes('Đã đăng nhập Seller Center — chưa thể đồng bộ tự động') &&
+      return txt.includes('Đang chờ xác minh phiên TikTok') &&
+        !txt.includes('Đã đăng nhập Seller Center') &&
         txt.includes('Official Partner API (OAuth): Chưa ủy quyền');
     },
     null,
     { timeout: 8000 }
   );
-  recordCheck('5_verified_seller_session_separates_official_api_mode', true, 'Separate Seller Center vs Official API badges rendered');
+  recordCheck('5_manual_login_report_honest_unverified_and_rejects_self_attested_proof', true, 'Rejected self-attested 403; rendered MANUAL_LOGIN_REPORTED_UNVERIFIED & separate OAuth badge');
 
   // Signed snapshot -> order visible in #view-order-list
   await postSignedBridgeRequest({
@@ -342,7 +389,10 @@ try {
   // Row '✓ Phiên' action + honest syncReadOnly + Row '📁 CSV' modal preview & commit E2E
   await page.locator('button.btn-api-tiktok-verify[data-tiktok-verify-shop="74990123456"]').click();
   await page.waitForFunction(
-    () => (document.getElementById('r35-tiktok-bridge-card')?.innerText || '').includes('Đã nhận đơn qua Collector/CSV'),
+    () => {
+      const txt = document.getElementById('r35-tiktok-bridge-card')?.innerText || '';
+      return txt.includes('Đang chờ xác minh phiên TikTok') && txt.includes('Đã nhận đơn qua Collector/CSV');
+    },
     null,
     { timeout: 8000 }
   );
@@ -392,7 +442,10 @@ try {
     }
   });
   await page.waitForFunction(
-    () => (document.getElementById('r35-tiktok-bridge-card')?.innerText || '').includes('Đã nhận đơn qua Collector/CSV'),
+    () => {
+      const txt = document.getElementById('r35-tiktok-bridge-card')?.innerText || '';
+      return txt.includes('Đang chờ xác minh phiên TikTok') && txt.includes('Đã nhận đơn qua Collector/CSV');
+    },
     null,
     { timeout: 8000 }
   );

@@ -21,6 +21,7 @@ export type BridgeStatus =
   | 'NOT_CONNECTED'
   | 'WAITING_USER_LOGIN'
   | 'COLLECTOR_HEARTBEAT_ONLY'
+  | 'MANUAL_LOGIN_REPORTED_UNVERIFIED'
   | 'CONNECTED_VERIFIED'
   | 'SESSION_EXPIRED'
   | 'REAUTH_REQUIRED'
@@ -37,13 +38,18 @@ export const OFFICIAL_SELLER_CENTER_ORIGINS = [
 ] as const;
 
 export interface SellerIdentityProof {
-  readonly proofType: 'SELLER_CENTER_SESSION_VERIFIED' | 'AUTHORIZED_EXPORT_PROVENANCE';
+  readonly proofType:
+    | 'MANUAL_LOGIN_REPORTED_UNVERIFIED'
+    | 'SELLER_CENTER_SESSION_VERIFIED'
+    | 'AUTHORIZED_EXPORT_PROVENANCE';
   readonly verifiedShopId: string;
   readonly verifiedSellerOrigin: string;
   readonly maskedAccountIdentity: string;
   readonly verifiedAtEpochMs: number;
   readonly proofDigest: string;
   readonly collectorAuthenticated?: boolean;
+  /** Server-only attestation flag. Never trusted from HTTP collector JSON payloads. */
+  readonly vendorAttestedByServer?: boolean;
 }
 
 export interface BridgeSessionRow {
@@ -310,7 +316,12 @@ export function containsForbiddenProfileOverride(value: unknown, depth = 0): str
 function computeEffectiveStatus(row: BridgeSessionRow, now: number): { effectiveStatus: BridgeStatus; stalenessReason?: string } {
   const { status, last_heartbeat_at, last_success_at } = row;
 
-  if (status === 'COLLECTOR_HEARTBEAT_ONLY' || status === 'CONNECTED_VERIFIED' || status === 'SYNCING_READ_ONLY') {
+  if (
+    status === 'COLLECTOR_HEARTBEAT_ONLY' ||
+    status === 'MANUAL_LOGIN_REPORTED_UNVERIFIED' ||
+    status === 'CONNECTED_VERIFIED' ||
+    status === 'SYNCING_READ_ONLY'
+  ) {
     if (last_heartbeat_at !== null && now - last_heartbeat_at > HEARTBEAT_STALE_MS) {
       return { effectiveStatus: 'PAUSED_PC_OFFLINE', stalenessReason: `No heartbeat for ${Math.floor((now - last_heartbeat_at) / 1000)}s (threshold ${HEARTBEAT_STALE_MS / 1000}s)` };
     }
@@ -529,6 +540,14 @@ export class TikTokBridgeService {
       return { status: row.status, verified: false, reason: 'SELLER_IDENTITY_NOT_VERIFIED' };
     }
 
+    if (row.status === 'MANUAL_LOGIN_REPORTED_UNVERIFIED') {
+      return {
+        status: 'MANUAL_LOGIN_REPORTED_UNVERIFIED',
+        verified: false,
+        reason: 'VENDOR_ATTESTATION_UNAVAILABLE',
+      };
+    }
+
     if (
       eff.effectiveStatus === 'REAUTH_REQUIRED' ||
       eff.effectiveStatus === 'SESSION_EXPIRED' ||
@@ -651,7 +670,11 @@ export class TikTokBridgeService {
           `Seller verification proof verifiedShopId '${String(proof.verifiedShopId ?? '')}' does not match '${cleanShopId}'`
         );
       }
-      if (proof.proofType !== 'SELLER_CENTER_SESSION_VERIFIED' && proof.proofType !== 'AUTHORIZED_EXPORT_PROVENANCE') {
+      if (
+        proof.proofType !== 'MANUAL_LOGIN_REPORTED_UNVERIFIED' &&
+        proof.proofType !== 'SELLER_CENTER_SESSION_VERIFIED' &&
+        proof.proofType !== 'AUTHORIZED_EXPORT_PROVENANCE'
+      ) {
         throw bridgeError('INVALID_SELLER_VERIFICATION_PROOF', 400, 'Unsupported sellerVerificationProof.proofType');
       }
       if (!(OFFICIAL_SELLER_CENTER_ORIGINS as ReadonlyArray<string>).includes(proof.verifiedSellerOrigin)) {
@@ -689,18 +712,38 @@ export class TikTokBridgeService {
         );
       }
 
-      if (isStickyBlocked) {
-        newStatus = existing!.status;
+      if (proof.proofType === 'MANUAL_LOGIN_REPORTED_UNVERIFIED') {
+        if (isStickyBlocked) {
+          newStatus = existing!.status;
+        } else {
+          newStatus = 'MANUAL_LOGIN_REPORTED_UNVERIFIED';
+          maskedAccountIdentity = proofMasked;
+          lastError = null;
+          reauthRequestedAt = null;
+        }
       } else {
-        newStatus = 'CONNECTED_VERIFIED';
-        maskedAccountIdentity = proofMasked;
-        lastError = null;
-        reauthRequestedAt = null;
+        // P0 Fail-Closed Guard: self-attested collector payloads cannot grant CONNECTED_VERIFIED
+        // without independent server-side TikTok vendor attestation.
+        if (proof.vendorAttestedByServer !== true) {
+          throw bridgeError(
+            'VENDOR_ATTESTATION_REQUIRED',
+            403,
+            'Self-attested SELLER_CENTER_SESSION_VERIFIED proof from HMAC collector cannot promote session to CONNECTED_VERIFIED without independent server-side TikTok vendor attestation. Use proofType=MANUAL_LOGIN_REPORTED_UNVERIFIED instead.'
+          );
+        }
+        if (isStickyBlocked) {
+          newStatus = existing!.status;
+        } else {
+          newStatus = 'CONNECTED_VERIFIED';
+          maskedAccountIdentity = proofMasked;
+          lastError = null;
+          reauthRequestedAt = null;
+        }
       }
     } else if (isStickyBlocked) {
       newStatus = existing!.status;
-    } else if (existing?.status === 'CONNECTED_VERIFIED') {
-      newStatus = 'CONNECTED_VERIFIED';
+    } else if (existing?.status === 'CONNECTED_VERIFIED' || existing?.status === 'MANUAL_LOGIN_REPORTED_UNVERIFIED') {
+      newStatus = existing.status;
       if (finalOpts.maskedAccountIdentity !== undefined) {
         maskedAccountIdentity = finalOpts.maskedAccountIdentity.trim() || maskedAccountIdentity;
       }

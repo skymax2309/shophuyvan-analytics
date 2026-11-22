@@ -49,6 +49,8 @@ function makeValidProof(shopId: string, now: number, overrides: Partial<SellerId
     verifiedAtEpochMs: now,
     proofDigest: 'a1b2c3d4e5f60718293a4b5c6d7e8f90',
     collectorAuthenticated: true,
+    // Server-attested unit fixture only; untrusted HTTP collector routes strip this flag.
+    vendorAttestedByServer: true,
     ...overrides,
   };
 }
@@ -223,7 +225,34 @@ describe('R35 Phase C — TikTok Chrome Seller Center Bridge', () => {
       (err: any) => err?.httpStatus === 400 && err?.code === 'INVALID_SELLER_VERIFICATION_PROOF'
     );
 
-    // 6. Valid authenticated SellerIdentityProof -> CONNECTED_VERIFIED (still preserves lastSuccessAt: null!)
+    await assert.rejects(
+      () =>
+        bridge.recordHeartbeat(d1, {
+          shopId: 'shop-tt-01',
+          now,
+          sellerVerificationProof: makeValidProof('shop-tt-01', now, { vendorAttestedByServer: false }),
+        }),
+      (err: any) => err?.httpStatus === 403 && err?.code === 'VENDOR_ATTESTATION_REQUIRED'
+    );
+
+    // 5b. Honest MANUAL_LOGIN_REPORTED_UNVERIFIED -> MANUAL_LOGIN_REPORTED_UNVERIFIED (verified=false)
+    const manualHb = await bridge.recordHeartbeat(d1, {
+      shopId: 'shop-tt-01',
+      hostLabel: 'PC-WAREHOUSE-01',
+      now,
+      sellerVerificationProof: makeValidProof('shop-tt-01', now, {
+        proofType: 'MANUAL_LOGIN_REPORTED_UNVERIFIED',
+        vendorAttestedByServer: false,
+      }),
+    });
+    assert.equal(manualHb.status, 'MANUAL_LOGIN_REPORTED_UNVERIFIED');
+    assert.deepEqual(await bridge.verifySession(d1, 'shop-tt-01', now), {
+      status: 'MANUAL_LOGIN_REPORTED_UNVERIFIED',
+      verified: false,
+      reason: 'VENDOR_ATTESTATION_UNAVAILABLE',
+    });
+
+    // 6. Server-attested SellerIdentityProof -> CONNECTED_VERIFIED (still preserves lastSuccessAt: null!)
     const verifiedHb = await bridge.recordHeartbeat(d1, {
       shopId: 'shop-tt-01',
       hostLabel: 'PC-WAREHOUSE-01',
@@ -624,20 +653,43 @@ describe('R35 Phase C — TikTok Chrome Seller Center Bridge', () => {
     const jsonMismatchProof = await resMismatchProof.json();
     assert.equal(jsonMismatchProof.error?.code, 'SHOP_IDENTITY_MISMATCH');
 
-    // 8. Internal route: Valid proof without client collectorAuthenticated -> server authenticates -> CONNECTED_VERIFIED
-    const { collectorAuthenticated: _stripMe, ...unflaggedProof } = makeValidProof('shop-tt-02', proofNow);
-    const resValidProof = await signAndSendInternal(
+    // 8. Internal route: Self-attested SELLER_CENTER_SESSION_VERIFIED (even spoofing flags) rejects 403 VENDOR_ATTESTATION_REQUIRED;
+    //    MANUAL_LOGIN_REPORTED_UNVERIFIED persists honestly as unverified manual login report.
+    const resForgedSelfAttested = await signAndSendInternal(
       '/api/internal/tiktok-bridge/heartbeat',
       {
         shopId: 'shop-tt-02',
         hostLabel: 'WAREHOUSE-PC-2',
-        sellerVerificationProof: unflaggedProof,
+        sellerVerificationProof: makeValidProof('shop-tt-02', proofNow, {
+          collectorAuthenticated: true,
+          vendorAttestedByServer: true,
+        }),
       },
       'internal-nonce-004'
     );
-    assert.equal(resValidProof.status, 200);
-    const jsonValidProof = await resValidProof.json();
-    assert.equal(jsonValidProof.data?.status, 'CONNECTED_VERIFIED');
+    assert.equal(resForgedSelfAttested.status, 403);
+    const jsonForgedSelfAttested = await resForgedSelfAttested.json();
+    assert.equal(jsonForgedSelfAttested.error?.code, 'VENDOR_ATTESTATION_REQUIRED');
+
+    const resManualReport = await signAndSendInternal(
+      '/api/internal/tiktok-bridge/heartbeat',
+      {
+        shopId: 'shop-tt-02',
+        hostLabel: 'WAREHOUSE-PC-2',
+        sellerVerificationProof: {
+          proofType: 'MANUAL_LOGIN_REPORTED_UNVERIFIED',
+          verifiedShopId: 'shop-tt-02',
+          verifiedSellerOrigin: 'https://seller-vn.tiktok.com',
+          maskedAccountIdentity: 'shop_***@gmail.com',
+          verifiedAtEpochMs: proofNow,
+          proofDigest: 'a1b2c3d4e5f60718293a4b5c6d7e8f90',
+        },
+      },
+      'internal-nonce-004b'
+    );
+    assert.equal(resManualReport.status, 200);
+    const jsonManualReport = await resManualReport.json();
+    assert.equal(jsonManualReport.data?.status, 'MANUAL_LOGIN_REPORTED_UNVERIFIED');
 
     // 9. Internal route: Snapshot sourceShopId mismatch -> 403 SHOP_IDENTITY_MISMATCH; REAUTH_REQUIRED -> 409
     const resSnapMismatch = await signAndSendInternal(
