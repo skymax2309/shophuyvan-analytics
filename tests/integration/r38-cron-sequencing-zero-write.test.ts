@@ -804,6 +804,123 @@ describe('R38 Lane A: Cron Event Sequencing, Vendor Timestamp Provenance & Zero-
       assert.deepEqual(ledger.map((l) => l.outcome), ['APPLY_NEW', 'ACK_MISSING_TS_SKIPPED']);
       assert.equal(ledger[1].event_ts, null);
     }
+
+    // -------------------------------------------------------------------------
+    // CYCLE 2: Repeat cron cycle with identical missing-timestamp payload
+    // Must suppress duplicate event_ledger writes (Rule: zero repeat spam)
+    // -------------------------------------------------------------------------
+    const report2 = await reconciler.runCycle({
+      db: env.DB,
+      bucket: r2.bucket,
+      registry,
+      masterEncryptionKey: MASTER_KEY,
+    });
+
+    assert.equal(report2.errorCount, 0);
+    assert.equal(report2.totalOrdersSynced, 0);
+    assert.equal(report2.totalOrdersSkippedMissingTimestamp, 2);
+
+    for (const sn of [shpSn, lzdSn]) {
+      const ledgerAfterCycle2 = sqlite
+        .prepare('SELECT outcome FROM order_event_ledger WHERE order_sn = ? ORDER BY created_at ASC')
+        .all(sn) as Array<{ outcome: string }>;
+      assert.equal(
+        ledgerAfterCycle2.length,
+        2,
+        `Repeat cron cycle with identical missing-timestamp payload must NOT append duplicate ledger row for ${sn}`
+      );
+      assert.deepEqual(ledgerAfterCycle2.map((l) => l.outcome), ['APPLY_NEW', 'ACK_MISSING_TS_SKIPPED']);
+    }
+
+    // -------------------------------------------------------------------------
+    // CYCLE 3: Real update arrives with valid vendor timestamp (t3Sec > t2Sec)
+    // Guarantees real vendor updates are NEVER lost
+    // -------------------------------------------------------------------------
+    const t3Sec = 1800003000;
+    const mockFetchWithRealUpdate: typeof fetch = async (input) => {
+      const url = String(input);
+      if (url.includes('/api/v2/order/get_order_list')) {
+        return new Response(
+          JSON.stringify({ error: '', message: '', response: { more: false, order_list: [{ order_sn: shpSn }] } }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } }
+        );
+      }
+      if (url.includes('/api/v2/order/get_order_detail')) {
+        return new Response(
+          JSON.stringify({
+            error: '',
+            message: '',
+            response: {
+              order_list: [
+                {
+                  order_sn: shpSn,
+                  order_status: 'COMPLETED',
+                  currency: 'VND',
+                  total_amount: 300000,
+                  create_time: futureCreateSec,
+                  update_time: t3Sec, // Real valid timestamp!
+                  item_list: [],
+                },
+              ],
+            },
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } }
+        );
+      }
+      if (url.includes('/orders/get')) {
+        return new Response(
+          JSON.stringify({
+            code: '0',
+            data: {
+              countTotal: 1,
+              orders: [
+                {
+                  order_id: lzdSn,
+                  statuses: ['delivered'],
+                  price: '450000',
+                  created_at: new Date(futureCreateSec * 1000).toISOString(),
+                  updated_at: new Date(t3Sec * 1000).toISOString(), // Real valid timestamp!
+                },
+              ],
+            },
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } }
+        );
+      }
+      if (url.includes('/orders/items/get')) {
+        return new Response(JSON.stringify({ code: '0', data: [{ order_id: lzdSn, order_items: [] }] }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      return new Response(JSON.stringify({ error: 'UNEXPECTED' }), { status: 400 });
+    };
+
+    const registryWithUpdate = new ConnectorRegistry();
+    registryWithUpdate.register(new ShopeeConnector(mockFetchWithRealUpdate));
+    registryWithUpdate.register(new LazadaOmsConnector(mockFetchWithRealUpdate));
+
+    const report3 = await reconciler.runCycle({
+      db: env.DB,
+      bucket: r2.bucket,
+      registry: registryWithUpdate,
+      masterEncryptionKey: MASTER_KEY,
+    });
+
+    assert.equal(report3.errorCount, 0);
+    assert.equal(report3.totalOrdersSynced, 2, 'Real valid timestamped updates must be applied');
+    assert.equal(report3.totalOrdersSkippedMissingTimestamp, 0);
+
+    const shpFinal = sqlite.prepare('SELECT status FROM orders WHERE order_sn = ?').get(shpSn) as { status: string };
+    assert.equal(shpFinal.status, 'COMPLETED');
+    const lzdFinal = sqlite.prepare('SELECT status FROM orders WHERE order_sn = ?').get(lzdSn) as { status: string };
+    assert.equal(lzdFinal.status, 'DELIVERED');
+
+    const shpLedger = sqlite
+      .prepare('SELECT outcome, event_ts FROM order_event_ledger WHERE order_sn = ? ORDER BY created_at ASC')
+      .all(shpSn) as Array<{ outcome: string; event_ts: number | null }>;
+    assert.deepEqual(shpLedger.map((l) => l.outcome), ['APPLY_NEW', 'ACK_MISSING_TS_SKIPPED', 'APPLY_UPDATE']);
+    assert.equal(shpLedger[2].event_ts, t3Sec * 1000);
   });
 
   it('TC-R38-CRON-04: Stale reordering, backward status regression (even at T3 > T2), and same-ts conflicting cron payload (ACK_CONFLICT_SKIPPED) fail closed and log ledger', async () => {

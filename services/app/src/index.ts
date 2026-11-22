@@ -380,6 +380,27 @@ app.put('/api/v1/staff/:userId/permissions', async (c) => {
 });
 
 // 1C. Owner Initial Setup, Session Revocation, Legacy Staff Purge & Monthly 60-Day Archive Routes (R39)
+// Incremental Release Safety: Unverified Owner access & Monthly archive slices are gated fail-closed (404)
+// when explicitly disabled via environment configuration (e.g. during standalone cron hotfix rollout).
+app.use('/api/v1/auth/owner-setup/*', async (c, next) => {
+  if (c.env.OMIHUB_ENABLE_OWNER_SETUP === 'false') {
+    return c.json(
+      createErrorResponse(StandardErrorCodes.NOT_FOUND, 'FEATURE_DISABLED: Owner setup routes are disabled in this slice.'),
+      404
+    );
+  }
+  return next();
+});
+app.use('/api/v1/ops/monthly-archive/*', async (c, next) => {
+  if (c.env.OMIHUB_ENABLE_MONTHLY_ARCHIVE === 'false') {
+    return c.json(
+      createErrorResponse(StandardErrorCodes.NOT_FOUND, 'FEATURE_DISABLED: Monthly archive routes are disabled in this slice.'),
+      404
+    );
+  }
+  return next();
+});
+
 registerOwnerAccessRoutes(app, {
   getStaffAuthService,
   enforceRbac: (c, options) => enforceStaffRbac(c, options),
@@ -2614,6 +2635,9 @@ export default {
 
     // 1. Monthly 60-day closed-orders archive schedule (`0 3 1 * *`)
     if (cronExpr === '0 3 1 * *') {
+      if (validatedEnv.OMIHUB_ENABLE_MONTHLY_ARCHIVE === 'false') {
+        return;
+      }
       const nowMs = controller.scheduledTime ?? Date.now();
       const periodKey = getVietnamCurrentMonthKey(nowMs);
       const cutoffMs = resolveVietnamSixtyDayCutoffMs(nowMs);

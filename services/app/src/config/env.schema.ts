@@ -21,6 +21,8 @@ export interface CloudflareEnv {
   readonly OMIHUB_DEFAULT_ORDERS_SCOPE?: string;
   readonly OMIHUB_OWNER_EMAIL?: string;
   readonly OMIHUB_OWNER_PROVISION_SECRET?: string;
+  readonly OMIHUB_ENABLE_OWNER_SETUP?: string;
+  readonly OMIHUB_ENABLE_MONTHLY_ARCHIVE?: string;
   readonly OMIHUB_ARCHIVE_PASSPHRASE?: string;
   readonly OMIHUB_OWNER_RECOVERY_KEY?: string;
   readonly OMIHUB_DRIVE_OAUTH_CLIENT_ID?: string;

@@ -321,6 +321,22 @@ export class OrderEventCursorService {
     // 1. Missing or invalid (<= 0) timestamp policy
     if (normalizedEventTs === null) {
       if (cursor && cursor.last_event_ts > 0) {
+        if (payloadHash === cursor.last_event_hash) {
+          return {
+            decision: 'ACK_DUPLICATE',
+            shouldApply: false,
+            normalizedStatus,
+            normalizedEventTs: null,
+            effectiveEventTs: cursor.last_event_ts,
+            payloadHash,
+            existingCursor: cursor,
+            expectedVersion: cursor.event_version,
+            nextVersion: cursor.event_version,
+            reason: `Incoming event omitted valid provider timestamp but payload matches cursor hash=${payloadHash}.`,
+            conflictFlagged: false,
+            hasRealSql: true,
+          };
+        }
         return {
           decision: 'ACK_MISSING_TS_SKIPPED',
           shouldApply: false,
@@ -595,6 +611,32 @@ export class OrderEventCursorService {
     if (!params.evaluated.hasRealSql) return;
     const now = Date.now();
     const channel = String(params.channel).trim().toLowerCase();
+    const shopId = String(params.shopId).trim();
+    const orderSn = String(params.orderSn).trim();
+
+    // Prevent duplicate event ledger spam on repeat cron cycles for identical skipped payload
+    if (params.evaluated.decision === 'ACK_MISSING_TS_SKIPPED') {
+      try {
+        const lastRow = await db
+          .prepare(
+            `SELECT outcome, payload_hash FROM order_event_ledger
+             WHERE channel = ? AND shop_id = ? AND order_sn = ?
+             ORDER BY created_at DESC LIMIT 1;`
+          )
+          .bind(channel, shopId, orderSn)
+          .first<{ outcome: string; payload_hash: string }>();
+        if (
+          lastRow &&
+          lastRow.outcome === 'ACK_MISSING_TS_SKIPPED' &&
+          lastRow.payload_hash === params.evaluated.payloadHash
+        ) {
+          return;
+        }
+      } catch {
+        // Safe fallback for test fixtures or DB timeout
+      }
+    }
+
     const ledgerId = `ev_skip_${channel}_${params.orderSn}_${now}_${crypto.randomUUID().slice(0, 8)}`;
     try {
       await db
@@ -606,8 +648,8 @@ export class OrderEventCursorService {
         .bind(
           ledgerId,
           channel,
-          String(params.shopId).trim(),
-          String(params.orderSn).trim(),
+          shopId,
+          orderSn,
           params.evaluated.normalizedEventTs,
           params.evaluated.normalizedStatus,
           params.overrideOutcome ?? params.evaluated.decision,
