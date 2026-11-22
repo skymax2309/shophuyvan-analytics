@@ -65,6 +65,9 @@ export interface BridgeStatusResult {
   readonly shopId: string;
   readonly storedStatus: BridgeStatus;
   readonly effectiveStatus: BridgeStatus;
+  readonly sourceMode: string;
+  readonly officialPartnerApiAuthorized: false;
+  readonly canAutoSyncOrders: false;
   readonly profileKey: string;
   readonly maskedAccountIdentity: string | null;
   readonly hostLabel: string | null;
@@ -77,12 +80,24 @@ export interface BridgeStatusResult {
   readonly stalenessReason?: string;
 }
 
-export interface ConnectResult {
-  readonly status: BridgeStatus;
+export interface ConnectLaunchSpec {
+  readonly shopId: string;
   readonly profileKey: string;
   readonly profileDir: string;
   readonly manualLoginUrl: string;
   readonly chromeArgs: ReadonlyArray<string>;
+}
+
+export interface ConnectResult {
+  readonly shopId: string;
+  readonly status: BridgeStatus;
+  readonly sourceMode: string;
+  readonly officialPartnerApiAuthorized: false;
+  readonly profileKey: string;
+  readonly profileDir: string;
+  readonly manualLoginUrl: string;
+  readonly chromeArgs: ReadonlyArray<string>;
+  readonly launchSpec: ConnectLaunchSpec;
   readonly notes: string;
 }
 
@@ -313,6 +328,9 @@ function rowToStatusResult(row: BridgeSessionRow, now: number): BridgeStatusResu
     shopId: row.shop_id,
     storedStatus: row.status,
     effectiveStatus,
+    sourceMode: row.source_mode || 'SELLER_CENTER_CHROME_OR_CSV_BRIDGE',
+    officialPartnerApiAuthorized: false,
+    canAutoSyncOrders: false,
     profileKey: row.profile_key,
     maskedAccountIdentity: row.masked_account_identity,
     hostLabel: row.host_label,
@@ -393,8 +411,11 @@ async function updateRow(db: D1Database, shopId: string, patch: Partial<BridgeSe
 // ---------------------------------------------------------------------------
 
 function isMaskedIdentitySafe(value: string): boolean {
-  // Reject if looks unmasked: contains '@' but no '*'
+  if (/[\u0000-\u001f\u007f]/.test(value) || value.length > 120) return false;
+  // Reject if looks unmasked: contains '@' without '*', or unmasked phone digits
   if (value.includes('@') && !value.includes('*')) return false;
+  const trimmed = value.trim();
+  if (!trimmed.includes('*') && /^\+?\d[\d\s().-]{6,}$/.test(trimmed)) return false;
   return true;
 }
 
@@ -404,8 +425,8 @@ function isMaskedIdentitySafe(value: string): boolean {
 
 async function assertTikTokShop(db: D1Database, shopId: string): Promise<void> {
   const row = await (db.prepare('SELECT channel FROM shops WHERE shop_id = ? LIMIT 1').bind(shopId) as any).first<{ channel: string }>();
-  if (!row) throw Object.assign(new Error(`SHOP_NOT_FOUND: shop '${shopId}' does not exist`), { httpStatus: 404 });
-  if (row.channel !== 'tiktok') throw Object.assign(new Error(`WRONG_CHANNEL_SHOP: shop '${shopId}' is channel '${row.channel}', not 'tiktok'`), { httpStatus: 403 });
+  if (!row) throw bridgeError('SHOP_NOT_FOUND', 404, `shop '${shopId}' does not exist`);
+  if (row.channel !== 'tiktok') throw bridgeError('WRONG_CHANNEL_SHOP', 403, `shop '${shopId}' is channel '${row.channel}', not 'tiktok'`);
 }
 
 // ---------------------------------------------------------------------------
@@ -471,11 +492,21 @@ export class TikTokBridgeService {
     });
 
     return {
+      shopId: cleanShopId,
       status: 'WAITING_USER_LOGIN',
+      sourceMode: 'SELLER_CENTER_CHROME_OR_CSV_BRIDGE',
+      officialPartnerApiAuthorized: false,
       profileKey,
       profileDir,
       manualLoginUrl: 'https://seller-vn.tiktok.com',
       chromeArgs,
+      launchSpec: {
+        shopId: cleanShopId,
+        profileKey,
+        profileDir,
+        manualLoginUrl: 'https://seller-vn.tiktok.com',
+        chromeArgs,
+      },
       notes: 'User must log in MANUALLY in the isolated Chrome profile. The system never collects credentials.',
     };
   }
@@ -483,6 +514,7 @@ export class TikTokBridgeService {
   // ---- verifySession ----
   async verifySession(db: D1Database, shopId: string, nowOverride?: number): Promise<VerifySessionResult> {
     const cleanShopId = validateAndNormalizeShopId(shopId);
+    await assertTikTokShop(db, cleanShopId);
     const row = await getRow(db, cleanShopId);
     if (!row) return { status: 'NOT_CONNECTED', verified: false, reason: 'NO_SESSION_ROW' };
 
@@ -512,6 +544,9 @@ export class TikTokBridgeService {
     }
 
     if (eff.effectiveStatus === 'CONNECTED_VERIFIED') {
+      if (row.last_heartbeat_at === null) {
+        return { status: 'PAUSED_PC_OFFLINE', verified: false, reason: 'NO_COLLECTOR_HEARTBEAT' };
+      }
       return { status: 'CONNECTED_VERIFIED', verified: true };
     }
 
@@ -521,6 +556,7 @@ export class TikTokBridgeService {
   // ---- requestReauth ----
   async requestReauth(db: D1Database, shopId: string, opts: { requestedFrom?: string }): Promise<BridgeStatusResult> {
     const cleanShopId = validateAndNormalizeShopId(shopId);
+    await assertTikTokShop(db, cleanShopId);
     const row = await getRow(db, cleanShopId);
     if (!row) throw bridgeError('SESSION_NOT_FOUND', 404, `no bridge session for shop '${cleanShopId}'`);
 
@@ -537,6 +573,7 @@ export class TikTokBridgeService {
   // ---- syncReadOnly ----
   async syncReadOnly(db: D1Database, shopId: string): Promise<SyncReadOnlyResult> {
     const cleanShopId = validateAndNormalizeShopId(shopId);
+    await assertTikTokShop(db, cleanShopId);
     const row = await getRow(db, cleanShopId);
     const status: BridgeStatus = row ? computeEffectiveStatus(row, Date.now()).effectiveStatus : 'NOT_CONNECTED';
     return {
@@ -552,6 +589,7 @@ export class TikTokBridgeService {
   async disconnectSession(db: D1Database, shopId: string, confirmed: boolean): Promise<BridgeStatusResult> {
     if (!confirmed) throw bridgeError('DISCONNECT_NOT_CONFIRMED', 400, 'body must include { confirmed: true }');
     const cleanShopId = validateAndNormalizeShopId(shopId);
+    await assertTikTokShop(db, cleanShopId);
     const row = await getRow(db, cleanShopId);
     if (!row) throw bridgeError('SESSION_NOT_FOUND', 404, `no bridge session for shop '${cleanShopId}'`);
 
@@ -753,9 +791,16 @@ export class TikTokBridgeService {
         const rawStr = JSON.stringify(parsed);
         const result = await webhookService.ingestOrderWebhook(actualBucket, db, rawStr, parsed, { skipIfUnchanged: true });
 
-        if (result.skippedUnchanged || result.action === 'ACK_DUPLICATE') {
+        const actionStr = String(result?.action || '');
+        if (result.skippedUnchanged || actionStr === 'ACK_DUPLICATE') {
           duplicate++;
-        } else if (result.skippedStale) {
+        } else if (
+          result.skippedStale ||
+          result.conflictFlagged ||
+          actionStr === 'ACK_CONFLICT_SKIPPED' ||
+          actionStr === 'ACK_MISSING_TS_SKIPPED' ||
+          actionStr.startsWith('ACK_SKIPPED')
+        ) {
           skipped++;
         } else if (result.success) {
           ingested++;
@@ -772,11 +817,13 @@ export class TikTokBridgeService {
 
     const allowSessionVerification = opts?.allowSessionVerification !== false;
     const hasSyncedOrders = ingested > 0 || duplicate > 0;
+    const keepVerifiedStatus =
+      allowSessionVerification && existing !== null && existing.status === 'CONNECTED_VERIFIED';
 
     if (hasSyncedOrders) {
       if (existing) {
         await updateRow(db, cleanShopId, {
-          ...(allowSessionVerification ? { status: 'CONNECTED_VERIFIED' as BridgeStatus } : {}),
+          ...(keepVerifiedStatus ? { status: 'CONNECTED_VERIFIED' as BridgeStatus } : {}),
           last_success_at: ts,
           last_sync_orders_count: batch.length,
           last_error: rejected > 0 ? `${rejected} order(s) rejected` : null,
@@ -784,7 +831,7 @@ export class TikTokBridgeService {
       } else {
         await upsertRow(db, {
           shop_id: cleanShopId,
-          status: allowSessionVerification ? 'CONNECTED_VERIFIED' : 'NOT_CONNECTED',
+          status: 'NOT_CONNECTED',
           profile_key: deriveProfileKey(cleanShopId),
           last_success_at: ts,
           last_sync_orders_count: batch.length,

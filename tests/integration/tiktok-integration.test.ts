@@ -50,6 +50,15 @@ describe('Step 5 Integration: TikTok Shop Webhook Ingestion & CSV Import Endpoin
       return {};
     },
     async first() {
+      if (sql.includes('FROM shops WHERE shop_id = ?')) {
+        const shopIdArg = String(boundArgs[0] ?? '').trim();
+        for (const shop of d1Tables.shops.values()) {
+          if (shop.shop_id === shopIdArg || shop.id === shopIdArg) {
+            return shop;
+          }
+        }
+        return null;
+      }
       if (sql.includes('FROM shops WHERE channel = ?')) {
         for (const shop of d1Tables.shops.values()) {
           if (

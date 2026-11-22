@@ -62,7 +62,12 @@ import { createPackingRoutes } from './modules/packing/packing-recorder.routes.t
 import { createAnalyticsRoutes } from './modules/analytics/analytics.routes.ts';
 import { InventoryLedgerService } from './modules/inventory/inventory-ledger.service.ts';
 import { createInventoryRoutes } from './modules/inventory/inventory.routes.ts';
-import { TikTokBridgeService } from './modules/channels/tiktok/tiktok-bridge.service.ts';
+import {
+  TikTokBridgeService,
+  containsForbiddenField,
+  containsForbiddenProfileOverride,
+  validateAndNormalizeShopId,
+} from './modules/channels/tiktok/tiktok-bridge.service.ts';
 import {
   createTikTokBridgeRoutes,
   createTikTokInternalBridgeRoutes,
@@ -2480,54 +2485,130 @@ app.post('/api/v1/channels/tiktok/import-csv', async (c) => {
   try {
     const validatedEnv = validateCloudflareEnv(c.env);
     const body = await c.req.json();
-    const csvContent = String(body.csvContent || body.content || body.csvText || '');
-    const shopId = String(body.shopId || body.shop_id || 'tiktok_default');
-    enforceStaffRbac(c, { shopId });
+    if (!body || typeof body !== 'object' || Array.isArray(body)) {
+      return c.json(createErrorResponse(StandardErrorCodes.BAD_REQUEST, 'CSV import payload must be a JSON object'), 400);
+    }
 
+    const forbiddenSecretKey = containsForbiddenField(body);
+    if (forbiddenSecretKey !== null) {
+      return c.json(
+        createErrorResponse(
+          'BRIDGE_FORBIDDEN_SECRET_FIELD',
+          `Request payload contains forbidden credential/secret field: '${forbiddenSecretKey}'. Nothing was persisted.`
+        ),
+        400
+      );
+    }
+    const forbiddenOverrideKey = containsForbiddenProfileOverride(body);
+    if (forbiddenOverrideKey !== null) {
+      return c.json(
+        createErrorResponse(
+          'BRIDGE_FORBIDDEN_PROFILE_OVERRIDE',
+          `Request payload field '${forbiddenOverrideKey}' cannot override isolated Chrome profile directory or key.`
+        ),
+        400
+      );
+    }
+
+    const rawShopId = (body as any).shopId ?? (body as any).shop_id;
+    if (typeof rawShopId !== 'string' || !rawShopId.trim()) {
+      return c.json(createErrorResponse('INVALID_SHOP_ID', 'Valid TikTok shopId is required'), 400);
+    }
+    const shopId = validateAndNormalizeShopId(rawShopId);
+    enforceStaffRbac(c, { shopId, allowedRoles: ['ADMIN', 'WAREHOUSE_LEAD', 'OPERATOR'] });
+
+    const shopRow = await (
+      validatedEnv.DB.prepare('SELECT channel FROM shops WHERE shop_id = ? LIMIT 1').bind(shopId) as any
+    ).first<{ channel: string }>();
+    if (!shopRow) {
+      return c.json(createErrorResponse('SHOP_NOT_FOUND', `Shop '${shopId}' not found`), 404);
+    }
+    if (shopRow.channel !== 'tiktok') {
+      return c.json(
+        createErrorResponse('WRONG_CHANNEL_SHOP', `Shop '${shopId}' is channel '${shopRow.channel}', not 'tiktok'`),
+        403
+      );
+    }
+
+    const csvContent = String((body as any).csvContent || (body as any).content || (body as any).csvText || '');
     const tiktokConnector = registry.resolve('tiktok') as TikTokConnector;
     const parseResult = tiktokConnector.parseSellerExportOrders(csvContent, shopId);
 
-    const shouldCommit = body.commit === true;
+    const shouldCommit = (body as any).commit === true;
     let committedCount = 0;
+    let duplicateCount = 0;
+    let skippedCount = 0;
 
     if (shouldCommit && parseResult.validOrders.length > 0) {
       for (const order of parseResult.validOrders) {
-        await webhookService.ingestOrderWebhook(
+        // Omit volatile fallback timestamps (e.g. Date.now() when CSV lacks Created Time) and static
+        // Created Time from rawPayloadString/providerEventTimestamp so identical CSVs deduplicate cleanly
+        // across time and legitimate status progressions (Awaiting -> Shipped -> Completed) are not
+        // rejected as equal-timestamp ACK_CONFLICT_SKIPPED.
+        const canonicalCsvPayload = {
+          orderSn: order.externalOrderId,
+          channel: 'tiktok',
+          shopId,
+          status: order.status,
+          warehouseStatus: 'CHO_XAC_NHAN',
+          totalAmount: order.totalAmount,
+          currency: order.currency,
+          buyerName: order.buyerName ?? null,
+          buyerPhone: order.buyerPhoneMasked ?? null,
+          trackingNumber: order.trackingNumber ?? null,
+          shippingCarrier: order.shippingCarrier ?? null,
+          items: order.items.map((it) => ({
+            sku: it.externalSku,
+            itemName: it.itemName,
+            quantity: it.quantity,
+            price: it.unitPrice,
+          })),
+        };
+        const ingestRes = await webhookService.ingestOrderWebhook(
           validatedEnv.BUCKET,
           validatedEnv.DB,
-          JSON.stringify(order),
-          {
-            orderSn: order.externalOrderId,
-            channel: 'tiktok',
-            shopId,
-            status: order.status,
-            warehouseStatus: 'CHO_XAC_NHAN',
-            totalAmount: order.totalAmount,
-            currency: order.currency,
-            buyerName: order.buyerName,
-            buyerPhone: order.buyerPhoneMasked,
-            trackingNumber: order.trackingNumber,
-            shippingCarrier: order.shippingCarrier,
-            items: order.items.map((it) => ({
-              sku: it.externalSku,
-              itemName: it.itemName,
-              quantity: it.quantity,
-              price: it.unitPrice,
-            })),
-          }
+          JSON.stringify(canonicalCsvPayload),
+          canonicalCsvPayload,
+          { skipIfUnchanged: true }
         );
-        committedCount++;
+        const actionStr = String(ingestRes?.action || '');
+        if (ingestRes?.skippedUnchanged || actionStr === 'ACK_DUPLICATE') {
+          duplicateCount++;
+        } else if (
+          ingestRes?.skippedStale ||
+          ingestRes?.conflictFlagged ||
+          actionStr === 'ACK_CONFLICT_SKIPPED' ||
+          actionStr === 'ACK_MISSING_TS_SKIPPED' ||
+          actionStr.startsWith('ACK_SKIPPED')
+        ) {
+          skippedCount++;
+        } else if (ingestRes?.success !== false) {
+          committedCount++;
+        } else {
+          skippedCount++;
+        }
       }
     }
 
     return c.json(createSuccessResponse({
+      shopId,
+      sourceMode: 'SELLER_CENTER_CSV_IMPORT',
+      officialPartnerApiAuthorized: false,
       parseResult,
+      totalOrders: parseResult.validOrders.length,
+      validCount: parseResult.validOrders.length,
+      rejectedCount: parseResult.rejectedRows.length,
       committed: shouldCommit,
       committedCount,
+      duplicateCount,
+      skippedCount,
     }));
   } catch (err: any) {
     if (err instanceof OrderEventSchemaError) {
       return c.json(createErrorResponse(err.code, err.message, { migrationCode: err.code }), err.httpStatus);
+    }
+    if (err?.code === 'INVALID_SHOP_ID') {
+      return c.json(createErrorResponse('INVALID_SHOP_ID', err.message), 400);
     }
     if (isForbiddenError(err)) {
       return c.json(createErrorResponse(StandardErrorCodes.FORBIDDEN, err.message), 403);

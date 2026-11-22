@@ -2379,7 +2379,9 @@
         : (s.channel === 'lazada' ? '<span class="channel-badge lazada">🔵 Lazada</span>' : '<span class="channel-badge tiktok">⚫ TikTok</span>');
       const channelIcon = s.channel === 'shopee' ? 'SHP' : (s.channel === 'lazada' ? 'LZD' : 'TTK');
       const tr = document.createElement('tr');
-      tr.setAttribute('data-shopid', s.id);
+      const canonicalShopId = String(s.shopId || '').trim();
+tr.setAttribute('data-shopid', s.id);
+      tr.setAttribute('data-canonical-shopid', canonicalShopId);
       tr.setAttribute('data-shoptype', s.channel);
       tr.setAttribute('data-region', s.region === 'VN' ? 'domestic' : 'intl');
       const rawName = s.name || '@SHOP';
@@ -2394,6 +2396,9 @@
       } else if (s.status === 'token_stored') {
         statusBadge = '<span class="status-badge info" style="background:#eff6ff; color:#1d4ed8; border:1px solid #bfdbfe; padding:2px 8px; border-radius:4px; font-size:11px; font-weight:600;">🔑 Đã lưu token</span>';
       }
+      if (s.channel === 'tiktok') {
+        statusBadge += `<div class="tt-row-bridge-status" data-tt-bridge-shop="${escapeHtml(canonicalShopId)}" style="margin-top:4px; font-size:10.5px; color:#475569;">${canonicalShopId ? 'Seller Center: Chưa kiểm tra' : '⚠️ Thiếu Shop ID chuẩn'}</div>`;
+      }
 
       const expireBadge = s.expireDate
         ? `<span style="font-size:11px; font-weight:600; color:${s.status === 'connected' ? '#15803d' : '#64748b'}; background:${s.status === 'connected' ? '#ecfdf5' : '#f1f5f9'}; border:1px solid ${s.status === 'connected' ? '#a7f3d0' : '#e2e8f0'}; padding:2px 8px; border-radius:4px;">${s.expireDate}</span>`
@@ -2402,6 +2407,25 @@
       const inhouseStatus = s.auth_status === 'ACTIVE' ? 'ACTIVE' : (s.auth_status || 'Chưa gắn');
       const adsStatus = s.adsPartnerId ? 'ACTIVE' : 'Chưa gắn';
       const videoStatus = s.videoPartnerId ? 'ACTIVE' : 'Chưa gắn';
+      const tiktokActionButtons = s.channel === 'tiktok'
+        ? (canonicalShopId
+          ? `
+            <button type="button" class="btn-api-tiktok-login" data-tiktok-login-shop="${escapeHtml(canonicalShopId)}" onclick="window.OmiHubTikTokBridge && window.OmiHubTikTokBridge.openShopLogin(this.getAttribute('data-tiktok-login-shop') || '')" style="padding:4px 9px; font-size:11px; border-radius:6px; border:1px solid #0f172a; background:#0f172a; color:#ffffff; font-weight:700; cursor:pointer;" title="Đăng nhập TikTok Shop qua Seller Center chính thức">
+              🎵 Đăng nhập TikTok Shop
+            </button>
+            <button type="button" class="btn-api-tiktok-verify" data-tiktok-verify-shop="${escapeHtml(canonicalShopId)}" onclick="window.OmiHubTikTokBridge && window.OmiHubTikTokBridge.openShopVerify(this.getAttribute('data-tiktok-verify-shop') || '')" style="padding:4px 7px; font-size:11px; border-radius:6px; border:1px solid #cbd5e1; background:#ffffff; color:#0f172a; font-weight:600; cursor:pointer;" title="Kiểm tra phiên Seller Center">
+              ✓ Phiên
+            </button>
+            <button type="button" class="btn-api-tiktok-csv" data-tiktok-csv-shop="${escapeHtml(canonicalShopId)}" onclick="window.OmiHubTikTokBridge && window.OmiHubTikTokBridge.openShopCsv(this.getAttribute('data-tiktok-csv-shop') || '')" style="padding:4px 7px; font-size:11px; border-radius:6px; border:1px solid #cbd5e1; background:#ffffff; color:#0f172a; font-weight:600; cursor:pointer;" title="Nhập đơn CSV từ Seller Center">
+              📁 CSV
+            </button>
+          `
+          : `
+            <button type="button" class="btn-api-tiktok-login" disabled style="padding:4px 9px; font-size:11px; border-radius:6px; border:1px solid #fecaca; background:#fef2f2; color:#b91c1c; font-weight:600; cursor:not-allowed;" title="Thiếu shops.shop_id chuẩn từ máy chủ">
+              ⚠️ Thiếu Shop ID
+            </button>
+          `)
+        : '';
 
       tr.innerHTML = `
         <td style="font-weight:600; color:#64748b;">${count}</td>
@@ -2418,9 +2442,9 @@
                 <span style="background:${s.adsPartnerId ? '#dbeafe' : '#f1f5f9'}; color:${s.adsPartnerId ? '#1d4ed8' : '#64748b'}; font-size:10px; font-weight:700; padding:1px 6px; border-radius:3px;">📢 Ads: ${adsStatus}</span>
                 <span style="background:${s.videoPartnerId ? '#f3e8ff' : '#f1f5f9'}; color:${s.videoPartnerId ? '#7e22ce' : '#64748b'}; font-size:10px; font-weight:700; padding:1px 6px; border-radius:3px;">🎬 Video: ${videoStatus}</span>
                 <span>•</span>
-                <span>Partner: <code style="color:#0f172a; font-weight:600;">${s.partnerId || '-'}</code></span>
+                <span>Partner: <code style="color:#0f172a; font-weight:600;">${escapeHtml(s.partnerId || '-')}</code></span>
                 <span>•</span>
-                <span>Shop ID: <code style="color:#0284c7; font-weight:600;">${s.shopId || '-'}</code></span>
+                <span>Shop ID: <code style="color:#0284c7; font-weight:600;">${escapeHtml(canonicalShopId || '-')}</code></span>
               </div>
             </div>
           </div>
@@ -2442,7 +2466,8 @@
         </td>
         <td>${expireBadge}</td>
         <td style="text-align:right;">
-          <div style="display:inline-flex; align-items:center; gap:6px;">
+          <div style="display:inline-flex; align-items:center; gap:6px; flex-wrap:wrap; justify-content:flex-end;">
+            ${tiktokActionButtons}
             <button class="btn-api-add-app" onclick="openShopApiConfigModal('${s.id}', 'ads')" style="padding:4px 8px; font-size:11px; border-radius:6px; border:1px solid #bfdbfe; background:#eff6ff; color:#1d4ed8; font-weight:600; cursor:pointer;" title="Gắn thêm App Ads hoặc Video vào gian hàng này">
               + Thêm App
             </button>
@@ -2630,6 +2655,9 @@
           // Owner requested a usable public view without exposing private shop actions.
           // A missing staff session only grants a narrowly projected D1 preview.
           if (shopsRes.status === 401) {
+            if (window.OmiHubTikTokBridge?.syncShops) {
+              window.OmiHubTikTokBridge.syncShops([], { authenticated: false });
+            }
             if (ordersRes.status === 401 && typeof renderOrdersAuthNotice === 'function') {
               renderOrdersAuthNotice();
             }
@@ -2652,6 +2680,9 @@
           const isErr = !shopsRes.ok;
 
           if (isErr) {
+            if (window.OmiHubTikTokBridge?.syncShops) {
+              window.OmiHubTikTokBridge.syncShops([], { authenticated: false });
+            }
             const errTitle = is401
               ? 'Chưa xác thực phiên nhân viên OmiHub (HTTP 401: AUTH_REQUIRED)'
               : (is403 ? 'Tài khoản không đủ quyền truy cập danh sách shop (HTTP 403: FORBIDDEN)' : `Lỗi tải danh sách gian hàng (HTTP ${shopsRes.status})`);
@@ -2743,6 +2774,9 @@
 
             if (typeof updateShopTabCounters === 'function') {
               updateShopTabCounters();
+            }
+            if (window.OmiHubTikTokBridge?.syncShops) {
+              await window.OmiHubTikTokBridge.syncShops(shopList, { authenticated: true });
             }
           }
 
