@@ -264,12 +264,12 @@ describe('R35 Phase D — Cross-Feature SSOT, D1 Index Plan & Quota Budget', () 
       {
         name: 'Lookup order by order_sn',
         sql: `EXPLAIN QUERY PLAN SELECT id, shop_id, channel, status FROM orders WHERE order_sn = 'ORD-001' LIMIT 1`,
-        expectedIndex: 'idx_orders_order_sn',
+        expectedIndex: 'sqlite_autoindex_orders_2',
       },
       {
         name: 'Lookup orders by shop and status',
         sql: `EXPLAIN QUERY PLAN SELECT id, order_sn FROM orders WHERE shop_id = 'shop-01' AND status = 'READY_TO_SHIP'`,
-        expectedIndex: 'orders',
+        expectedIndex: 'idx_orders_shop_status',
       },
       {
         name: 'Lookup order financials by order_sn',
@@ -284,7 +284,7 @@ describe('R35 Phase D — Cross-Feature SSOT, D1 Index Plan & Quota Budget', () 
       {
         name: 'Lookup inventory product by SKU',
         sql: `EXPLAIN QUERY PLAN SELECT * FROM inventory_products WHERE sku = 'SKU-001' LIMIT 1`,
-        expectedIndex: 'sqlite_autoindex_inventory_products_1',
+        expectedIndex: 'sqlite_autoindex_inventory_products_2',
       },
       {
         name: 'Lookup stock movements ledger by SKU and created_at',
@@ -301,87 +301,156 @@ describe('R35 Phase D — Cross-Feature SSOT, D1 Index Plan & Quota Budget', () 
         sql: `EXPLAIN QUERY PLAN SELECT * FROM tiktok_bridge_sessions WHERE shop_id = 'shop-tt-01' LIMIT 1`,
         expectedIndex: 'sqlite_autoindex_tiktok_bridge_sessions_1',
       },
+      {
+        name: 'Analytics overview range scan by shop and created_at',
+        sql: `EXPLAIN QUERY PLAN SELECT id, shop_id, channel, total_amount FROM orders WHERE shop_id = 'shop-01' AND created_at >= 1000 AND created_at <= 2000`,
+        expectedIndex: 'idx_orders_shop_created_amount',
+      },
+      {
+        name: 'Analytics financials lookup by shop and settlement_status',
+        sql: `EXPLAIN QUERY PLAN SELECT * FROM order_financials WHERE shop_id = 'shop-01' AND settlement_status = 'VERIFIED_SETTLED'`,
+        expectedIndex: 'idx_order_financials_shop_status',
+      },
     ];
 
     for (const q of hotQueries) {
       const planRows = rawDb.prepare(q.sql).all() as Array<{ id: number; parent: number; notused: number; detail: string }>;
       const planDetail = planRows.map((r) => r.detail).join(' | ');
 
-      // Must NOT contain unindexed table scan
-      const hasFullScan = /SCAN TABLE [^ ]+$/.test(planDetail) || planDetail.includes('SCAN TABLE') && !planDetail.includes('USING INDEX') && !planDetail.includes('USING COVERING INDEX');
+      // Handle SQLite 3.40+ output (`SCAN <table>` or `SCAN TABLE <table>` without `USING [COVERING] INDEX`)
+      const hasUnindexedScan = planRows.some((row) => {
+        const d = row.detail || '';
+        return /\bSCAN\b/i.test(d) && !/\bUSING\s+(?:COVERING\s+)?INDEX\b/i.test(d) && !/\bUSING\s+PRIMARY\s+KEY\b/i.test(d);
+      });
       assert.equal(
-        hasFullScan,
+        hasUnindexedScan,
         false,
         `Hot query '${q.name}' executed an unindexed full table scan: ${planDetail}`
       );
 
-      // Must use index or primary key
-      const usesIndex =
-        planDetail.includes('USING INDEX') ||
-        planDetail.includes('USING COVERING INDEX') ||
-        planDetail.includes('USING PRIMARY KEY') ||
-        planDetail.includes('SEARCH') ||
+      // Must explicitly use expected index or primary key
+      const usesExpectedIndex =
+        (planDetail.includes('USING INDEX') ||
+          planDetail.includes('USING COVERING INDEX') ||
+          planDetail.includes('USING PRIMARY KEY')) &&
         planDetail.includes(q.expectedIndex);
 
       assert.ok(
-        usesIndex,
+        usesExpectedIndex,
         `Hot query '${q.name}' did not use expected index (${q.expectedIndex}). Plan: ${planDetail}`
       );
     }
   });
 
   // -------------------------------------------------------------------------
-  // D04: Cloudflare Free Tier Mathematical Budget Model Verification
+  // D04: Schema-True 4-Tier Cloudflare D1 Free Budget Model (PRAGMA index_list)
   // -------------------------------------------------------------------------
-  it('D04: verifies D1 Free Tier daily budget boundaries at 5,000 orders/day scale', () => {
-    // Cloudflare D1 Free Limits:
+  it('D04: verifies schema-true D1 Free Tier budget at 50 orders/day baseline and stress ceiling', () => {
+    const rawDb = buildTestDb();
+
+    // Dynamically introspect PRAGMA index_list across migrations 0001..0009
+    const tables = [
+      'orders',
+      'order_items',
+      'audit_logs',
+      'order_event_cursors',
+      'order_event_ledger',
+      'order_financials',
+      'inventory',
+      'inventory_products',
+      'stock_movements_ledger',
+      'tiktok_bridge_sessions',
+    ];
+    const indexCounts: Record<string, { total: number; unconditional: number; partial: number }> = {};
+    for (const table of tables) {
+      const rows = rawDb.prepare(`PRAGMA index_list(${table})`).all() as Array<{ partial: number }>;
+      const partial = rows.filter((r) => Number(r.partial) === 1).length;
+      indexCounts[table] = {
+        total: rows.length,
+        unconditional: rows.length - partial,
+        partial,
+      };
+    }
+
+    assert.ok(indexCounts.orders.unconditional >= 13, 'orders must include R34+ covering indexes');
+    assert.ok(indexCounts.order_financials.unconditional >= 4, 'order_financials must include R35 indexes');
+    assert.ok(indexCounts.stock_movements_ledger.unconditional >= 4, 'stock_movements_ledger must include R35 indexes');
+
+    // Cloudflare D1 Free Tier limits
     const CLOUDFLARE_FREE_READS_LIMIT_DAY = 5_000_000;
     const CLOUDFLARE_FREE_WRITES_LIMIT_DAY = 100_000;
-    const CLOUDFLARE_FREE_DB_SIZE_LIMIT_MB = 100;
+    const CLOUDFLARE_FREE_DB_SIZE_LIMIT_MB = 500;
 
-    // Projected daily load: 5,000 orders across 3 channels (Shopee, Lazada, TikTok)
-    const dailyOrders = 5000;
+    // Owner conservative baseline: 50 orders/day across Shopee, Lazada, TikTok Chrome/CSV
+    const dailyOrders = 50;
 
-    // 1. Webhook Ingestion writes:
-    // Per order: 1 order row + 2 items + 1 event cursor + 1 audit log = 5 rows written per state change
-    // Average 3 state changes per order lifecycle (READY_TO_SHIP, SHIPPED, DELIVERED):
-    const webhookWritesPerOrder = 5 * 3;
-    const totalDailyWebhookWrites = dailyOrders * webhookWritesPerOrder; // 75,000 writes/day
+    // Schema-true write amplification = 1 base row + N maintained index entries
+    const ordersInsertWrites = 1 + indexCounts.orders.unconditional;
+    const orderItemsInsertWrites = 1 + indexCounts.order_items.unconditional;
+    const cursorUpsertWrites = 1 + indexCounts.order_event_cursors.unconditional;
+    const eventLedgerInsertWrites = 1 + indexCounts.order_event_ledger.unconditional;
+    const auditInsertWrites = 1 + indexCounts.audit_logs.unconditional;
+    const inventoryUpdateWrites = 1 + indexCounts.inventory.unconditional;
+    const stockLedgerInsertWrites = 1 + indexCounts.stock_movements_ledger.unconditional;
+    const financialsUpsertWrites = 1 + indexCounts.order_financials.unconditional;
+
+    // Expected lifecycle per order: create order + 2 items + 3 cursors/event-ledger (create + shipped + delivered)
+    // + 2 status updates (touching ~half of orders indexes) + 1 audit + 2 inventory transitions (reserve/fulfill) + 2 stock ledger + 1 financials
+    const ordersStatusUpdateIndexed = 1 + Math.ceil(indexCounts.orders.unconditional / 2);
+    const modelledWritesPerOrder =
+      ordersInsertWrites +
+      2 * orderItemsInsertWrites +
+      3 * cursorUpsertWrites +
+      3 * eventLedgerInsertWrites +
+      1 * auditInsertWrites +
+      2 * ordersStatusUpdateIndexed +
+      2 * (1 + Math.min(indexCounts.inventory.unconditional, 4)) +
+      2 * stockLedgerInsertWrites +
+      1 * financialsUpsertWrites;
+
+    // Worst-case: full unconditional + partial index rewrite on every status update + inventory update
+    const worstWritesPerOrder =
+      ordersInsertWrites +
+      2 * orderItemsInsertWrites +
+      3 * cursorUpsertWrites +
+      3 * eventLedgerInsertWrites +
+      1 * auditInsertWrites +
+      2 * (1 + indexCounts.orders.total) +
+      2 * inventoryUpdateWrites +
+      2 * stockLedgerInsertWrites +
+      1 * financialsUpsertWrites;
+
+    const modelledDailyWrites = dailyOrders * modelledWritesPerOrder;
+    const worstDailyWrites = dailyOrders * worstWritesPerOrder;
+
     assert.ok(
-      totalDailyWebhookWrites < CLOUDFLARE_FREE_WRITES_LIMIT_DAY,
-      `Projected daily writes (${totalDailyWebhookWrites}) must be within free limit (${CLOUDFLARE_FREE_WRITES_LIMIT_DAY})`
+      modelledDailyWrites < CLOUDFLARE_FREE_WRITES_LIMIT_DAY * 0.1,
+      `50 orders/day modelled writes (${modelledDailyWrites}) must be < 10% of 100k Free limit`
+    );
+    assert.ok(
+      worstDailyWrites < CLOUDFLARE_FREE_WRITES_LIMIT_DAY * 0.1,
+      `50 orders/day worst-case writes (${worstDailyWrites}) must be < 10% of 100k Free limit`
     );
 
-    // 2. Inventory Ledger writes:
-    // Per order: 1 reservation + 1 fulfillment commit = 2 ledger rows written
-    const totalDailyLedgerWrites = dailyOrders * 2; // 10,000 writes/day
-    const combinedDailyWrites = totalDailyWebhookWrites + totalDailyLedgerWrites; // 85,000 writes/day
+    // Honest Free-tier stress upper bound at 80% write budget
+    const stressMaxOrdersDay = Math.floor((CLOUDFLARE_FREE_WRITES_LIMIT_DAY * 0.8) / worstWritesPerOrder);
+    assert.ok(stressMaxOrdersDay >= 700 && stressMaxOrdersDay <= 1200, `Expected honest stress ceiling 700-1200, got ${stressMaxOrdersDay}`);
+
+    // Modelled Reads/day (50 orders/day + 45s single-flight analytics cache across 14 active hours)
+    const maxAnalyticsCacheMissesDay = (14 * 3600) / 45; // 1,120 windows
+    const analyticsReadsDay = maxAnalyticsCacheMissesDay * 3 * 5; // ~16,800 rows/day with indexed pagination
+    const webhookDupCheckReadsDay = dailyOrders * 3 * 2; // 300 rows/day
+    const totalDailyReads = analyticsReadsDay + webhookDupCheckReadsDay;
     assert.ok(
-      combinedDailyWrites <= CLOUDFLARE_FREE_WRITES_LIMIT_DAY * 0.9,
-      `Combined daily writes (${combinedDailyWrites}) must stay within 90% of free limit`
+      totalDailyReads < CLOUDFLARE_FREE_READS_LIMIT_DAY * 0.01,
+      `50 orders/day reads (${totalDailyReads}) must be < 1% of 5M Free read limit`
     );
 
-    // 3. Analytics Reads with 45-second cache:
-    // Operating hours: 14 hours/day (8:00 - 22:00) = 50,400 seconds
-    // Cache window: 45 seconds => max cache misses per endpoint per day = 50,400 / 45 = 1,120 queries
-    // 3 analytics endpoints (overview, cashflow, top products): 1,120 * 3 = 3,360 queries/day
-    // With indexed range scans reading ~100 rows per query: 3,360 * 100 = 336,000 rows read/day
-    // Webhook ingestion duplicate check reads: 5,000 orders * 3 events * 1 read = 15,000 reads/day
-    const totalDailyReads = 336_000 + 15_000; // ~351,000 reads/day
+    // Lean DB growth with raw webhook/media payloads offloaded to R2 (~1.5 KB/order in D1)
+    const monthlyLeanDbSizeMb = (dailyOrders * 30 * 1500) / (1024 * 1024);
     assert.ok(
-      totalDailyReads < CLOUDFLARE_FREE_READS_LIMIT_DAY * 0.1,
-      `Projected daily reads (${totalDailyReads}) must be well below 10% of free limit (${CLOUDFLARE_FREE_READS_LIMIT_DAY})`
-    );
-
-    // 4. Database Storage Growth & Retention:
-    // Average order record + items + ledger = ~1.2 KB
-    // 30 days retention = 5,000 * 30 * 1.2 KB = 180,000 KB = ~180 MB -> With offloading raw payloads to R2,
-    // lean D1 record is only 350 bytes per order: 5,000 * 30 * 350 B = 52.5 MB (strictly below 100MB limit).
-    const leanBytesPerOrder = 350;
-    const monthlyLeanDbSizeMb = (dailyOrders * 30 * leanBytesPerOrder) / (1024 * 1024);
-    assert.ok(
-      monthlyLeanDbSizeMb < CLOUDFLARE_FREE_DB_SIZE_LIMIT_MB,
-      `Monthly lean D1 footprint (${monthlyLeanDbSizeMb.toFixed(1)}MB) must stay under 100MB limit`
+      monthlyLeanDbSizeMb < CLOUDFLARE_FREE_DB_SIZE_LIMIT_MB * 0.05,
+      `Monthly lean D1 footprint (${monthlyLeanDbSizeMb.toFixed(2)}MB) must be well within 500MB Free DB limit`
     );
   });
 

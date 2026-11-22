@@ -11,6 +11,10 @@
   <link rel="stylesheet" href="./css/orders/order-fulfillment.css">
   <script src="./js/orders/order-fulfillment.js"></script>
   <script src="./js/packing-recorder/packing-recorder.js"></script>
+  <link rel="stylesheet" href="./css/r35-erp-mobile.css">
+  <script src="./js/analytics/sales-report.js"></script>
+  <script src="./js/inventory/warehouse-inventory.js"></script>
+  <script src="./js/channels/tiktok-chrome-connect.js"></script>
   
   <style>
     :root {
@@ -1669,219 +1673,9 @@
                VIEW 1: BÁO CÁO HIỆU SUẤT TỔNG QUAN (SALES STATISTICS)
                ============================================================ -->
           <div class="view-panel" id="view-sales-statistics">
-            <!-- 4 KPI Cards -->
-            <section class="kpi-grid">
-              <div class="kpi-card" onclick="showToast('Doanh thu hôm nay: ' + (document.getElementById('metric-revenue')?.innerText || '0 ₫'))">
-                <div class="kpi-icon-wrap green">
-                  <svg width="22" height="22" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path d="M6 2L3 6v14a2 2 0 002 2h14a2 2 0 002-2V6l-3-4zM3 6h18M16 10a4 4 0 01-8 0"/></svg>
-                </div>
-                <div class="kpi-content">
-                  <div class="kpi-label">Doanh thu <span style="font-size:10px; opacity:0.7;">ⓘ</span></div>
-                  <div class="kpi-value green" id="metric-revenue">0 ₫</div>
-                </div>
-              </div>
-
-              <div class="kpi-card" onclick="showToast('Lợi nhuận tạm tính hôm nay: ' + (document.getElementById('metric-profit')?.innerText || '0 ₫'))">
-                <div class="kpi-icon-wrap yellow">
-                  <svg width="22" height="22" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path d="M19 5c-1.5 0-2.8 1.4-3 2-3.5-1.5-11-.3-11 5 0 1.8 0 3 2 4.5V20h4v-2h3v2h4v-4c1-.5 1.5-1 2-2.5V8c0-1.5-1.5-3-3-3z"/><path d="M16 9h.01"/></svg>
-                </div>
-                <div class="kpi-content">
-                  <div class="kpi-label">Lợi nhuận</div>
-                  <div class="kpi-value yellow" id="metric-profit">0 ₫</div>
-                </div>
-              </div>
-
-              <div class="kpi-card" onclick="showToast('Tỉ lệ đơn hoàn huỷ hôm nay: 0 đơn (0%)')">
-                <div class="kpi-icon-wrap red">
-                  <svg width="22" height="22" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><rect x="1" y="4" width="22" height="16" rx="2"/><line x1="1" y1="10" x2="23" y2="10"/></svg>
-                </div>
-                <div class="kpi-content">
-                  <div class="kpi-label">Đơn hoàn/huỷ <span style="font-size:10px; opacity:0.7;">ⓘ</span></div>
-                  <div class="kpi-value red" id="metric-returns">0</div>
-                </div>
-              </div>
-
-              <div class="kpi-card" onclick="showToast('Tổng đơn hàng hôm nay: ' + (document.getElementById('metric-orders')?.innerText || '0') + ' đơn')">
-                <div class="kpi-icon-wrap blue">
-                  <svg width="22" height="22" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path d="M21 16V8a2 2 0 00-1-1.73l-7-4a2 2 0 00-2 0l-7 4A2 2 0 003 8v8a2 2 0 001 1.73l7 4a2 2 0 002 0l7-4A2 2 0 0021 16z"/></svg>
-                </div>
-                <div class="kpi-content">
-                  <div class="kpi-label">Đơn đã bán <span style="font-size:10px; opacity:0.7;">ⓘ</span></div>
-                  <div class="kpi-value blue" id="metric-orders">0</div>
-                </div>
-              </div>
-            </section>
-
-            <!-- Chart -->
-            <section class="chart-card" style="margin-top:20px;">
-              <div class="chart-header">
-                <div class="chart-title-left">
-                  <div class="chart-icon-box">
-                    <svg width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path d="M3 3v18h18M18 9l-5 5-4-4-3 3"/></svg>
-                  </div>
-                  <div>
-                    <div class="chart-title">Hiệu suất theo ngày</div>
-                    <div class="chart-subtitle" id="chart-date-subtitle">13/11 - 19/11</div>
-                  </div>
-                </div>
-                <div class="chart-legend">
-                  <div class="legend-item"><span class="legend-line"></span><span>Doanh thu</span></div>
-                  <div class="legend-item"><span class="legend-bar-blue"></span><span>Đơn đã bán</span></div>
-                  <div class="legend-item"><span class="legend-bar-red"></span><span>Đơn huỷ</span></div>
-                </div>
-              </div>
-
-              <div class="chart-svg-container" id="chart-container">
-                <svg viewBox="0 0 1000 300" preserveAspectRatio="none">
-                  <defs>
-                    <linearGradient id="revenueGradient" x1="0" y1="0" x2="0" y2="1">
-                      <stop offset="0%" stop-color="#22c55e" stop-opacity="0.32"/>
-                      <stop offset="85%" stop-color="#22c55e" stop-opacity="0.02"/>
-                      <stop offset="100%" stop-color="#22c55e" stop-opacity="0"/>
-                    </linearGradient>
-                  </defs>
-                  <line x1="60" y1="30" x2="940" y2="30" stroke="#f1f5f9" stroke-dasharray="4"/>
-                  <line x1="60" y1="90" x2="940" y2="90" stroke="#f1f5f9" stroke-dasharray="4"/>
-                  <line x1="60" y1="150" x2="940" y2="150" stroke="#f1f5f9" stroke-dasharray="4"/>
-                  <line x1="60" y1="210" x2="940" y2="210" stroke="#f1f5f9" stroke-dasharray="4"/>
-                  <line x1="60" y1="260" x2="940" y2="260" stroke="#e2e8f0"/>
-
-                  <text x="50" y="35" text-anchor="end" fill="#94a3b8" font-size="11">3,2.Tr</text>
-                  <text x="50" y="95" text-anchor="end" fill="#94a3b8" font-size="11">2,4.Tr</text>
-                  <text x="50" y="155" text-anchor="end" fill="#94a3b8" font-size="11">1,6.Tr</text>
-                  <text x="50" y="215" text-anchor="end" fill="#94a3b8" font-size="11">800.K</text>
-                  <text x="50" y="264" text-anchor="end" fill="#94a3b8" font-size="11">0</text>
-
-                  <text x="950" y="35" text-anchor="start" fill="#94a3b8" font-size="11">32</text>
-                  <text x="950" y="95" text-anchor="start" fill="#94a3b8" font-size="11">24</text>
-                  <text x="950" y="155" text-anchor="start" fill="#94a3b8" font-size="11">16</text>
-                  <text x="950" y="215" text-anchor="start" fill="#94a3b8" font-size="11">8</text>
-                  <text x="950" y="264" text-anchor="start" fill="#94a3b8" font-size="11">0</text>
-
-                  <!-- Columns -->
-                  <g class="chart-col" onmouseenter="showChartTip(event, '13/11/2026', '1.620.000 đ', 20, 4)" onmouseleave="hideChartTip()">
-                    <rect x="116" y="125" width="28" height="135" fill="#106af2" rx="3"/><rect x="116" y="235" width="28" height="25" fill="#ef4444" rx="2"/>
-                    <text x="130" y="282" text-anchor="middle" fill="#64748b" font-size="11.5">13/11</text>
-                  </g>
-                  <g class="chart-col" onmouseenter="showChartTip(event, '14/11/2026', '2.450.000 đ', 22, 5)" onmouseleave="hideChartTip()">
-                    <rect x="241" y="110" width="28" height="150" fill="#106af2" rx="3"/><rect x="241" y="230" width="28" height="30" fill="#ef4444" rx="2"/>
-                    <text x="255" y="282" text-anchor="middle" fill="#64748b" font-size="11.5">14/11</text>
-                  </g>
-                  <g class="chart-col" onmouseenter="showChartTip(event, '15/11/2026', '2.180.000 đ', 20, 4)" onmouseleave="hideChartTip()">
-                    <rect x="366" y="125" width="28" height="135" fill="#106af2" rx="3"/><rect x="366" y="235" width="28" height="25" fill="#ef4444" rx="2"/>
-                    <text x="380" y="282" text-anchor="middle" fill="#64748b" font-size="11.5">15/11</text>
-                  </g>
-                  <g class="chart-col" onmouseenter="showChartTip(event, '16/11/2026 (Đỉnh sale)', '3.120.000 đ', 28, 4)" onmouseleave="hideChartTip()">
-                    <rect x="491" y="70" width="28" height="190" fill="#106af2" rx="3"/><rect x="491" y="235" width="28" height="25" fill="#ef4444" rx="2"/>
-                    <text x="505" y="282" text-anchor="middle" fill="#64748b" font-size="11.5">16/11</text>
-                  </g>
-                  <g class="chart-col" onmouseenter="showChartTip(event, '17/11/2026', '2.250.000 đ', 21, 3)" onmouseleave="hideChartTip()">
-                    <rect x="616" y="118" width="28" height="142" fill="#106af2" rx="3"/><rect x="616" y="240" width="28" height="20" fill="#ef4444" rx="2"/>
-                    <text x="630" y="282" text-anchor="middle" fill="#64748b" font-size="11.5">17/11</text>
-                  </g>
-                  <g class="chart-col" onmouseenter="showChartTip(event, '18/11/2026', '2.540.000 đ', 24, 3)" onmouseleave="hideChartTip()">
-                    <rect x="741" y="100" width="28" height="160" fill="#106af2" rx="3"/><rect x="741" y="240" width="28" height="20" fill="#ef4444" rx="2"/>
-                    <text x="755" y="282" text-anchor="middle" fill="#64748b" font-size="11.5">18/11</text>
-                  </g>
-                  <g class="chart-col" onmouseenter="showChartTip(event, '19/11/2026 (Hôm nay)', '363.000 đ', 4, 0)" onmouseleave="hideChartTip()">
-                    <rect x="866" y="235" width="28" height="25" fill="#106af2" rx="2"/>
-                    <text x="880" y="282" text-anchor="middle" fill="#106af2" font-weight="700" font-size="11.5">19/11</text>
-                  </g>
-
-                  <!-- Spline -->
-                  <path d="M 130 160 C 190 145, 200 135, 255 130 C 310 125, 340 145, 380 140 C 430 135, 460 40, 505 40 C 550 40, 590 140, 630 135 C 670 130, 710 110, 755 115 C 800 120, 830 240, 880 240 L 880 260 L 130 260 Z" fill="url(#revenueGradient)"/>
-                  <path d="M 130 160 C 190 145, 200 135, 255 130 C 310 125, 340 145, 380 140 C 430 135, 460 40, 505 40 C 550 40, 590 140, 630 135 C 670 130, 710 110, 755 115 C 800 120, 830 240, 880 240" fill="none" stroke="#22c55e" stroke-width="3" stroke-linecap="round"/>
-                  <circle cx="130" cy="160" r="5" fill="#fff" stroke="#22c55e" stroke-width="3"/>
-                  <circle cx="255" cy="130" r="5" fill="#fff" stroke="#22c55e" stroke-width="3"/>
-                  <circle cx="380" cy="140" r="5" fill="#fff" stroke="#22c55e" stroke-width="3"/>
-                  <circle cx="505" cy="40" r="6" fill="#fff" stroke="#22c55e" stroke-width="3"/>
-                  <circle cx="630" cy="135" r="5" fill="#fff" stroke="#22c55e" stroke-width="3"/>
-                  <circle cx="755" cy="115" r="5" fill="#fff" stroke="#22c55e" stroke-width="3"/>
-                  <circle cx="880" cy="240" r="5" fill="#fff" stroke="#22c55e" stroke-width="3"/>
-                </svg>
-                <div class="chart-tooltip" id="chart-tooltip"></div>
-              </div>
-            </section>
-
-            <!-- Bottom Breakdown -->
-            <section class="bottom-grid" style="margin-top:20px;">
-              <div class="bottom-card">
-                <div class="tab-header">
-                  <button class="tab-btn active" onclick="switchProfitTab(this, 'cho-quyet-toan')">Chờ quyết toán</button>
-                  <button class="tab-btn" onclick="switchProfitTab(this, 'da-quyet-toan')">Đã quyết toán</button>
-                  <button class="tab-btn" onclick="switchProfitTab(this, 'da-huy')">Đã huỷ</button>
-                </div>
-                <div class="breakdown-section-title">Phân tích lợi nhuận</div>
-                <div class="breakdown-list">
-                  <div class="breakdown-row">
-                    <div class="breakdown-item-left"><span class="item-icon-circle green">🛒</span><span>Tiền hàng</span></div>
-                    <span class="item-val" id="profit-item-goods">485.000 đ</span>
-                  </div>
-                  <div class="breakdown-row">
-                    <div class="breakdown-item-left"><span class="item-icon-circle orange">%</span><span>Giảm giá sản phẩm</span></div>
-                    <span class="item-val" style="color:#ea580c;" id="profit-item-discount">- 122.000 đ</span>
-                  </div>
-                  <div class="breakdown-row">
-                    <div class="breakdown-item-left"><span class="item-icon-circle orange">🏷️</span><span>Voucher của shop</span></div>
-                    <span class="item-val" style="color:#ea580c;" id="profit-item-voucher">- 0 đ</span>
-                  </div>
-                </div>
-                <div class="total-revenue-banner">
-                  <span>DOANH THU</span>
-                  <span class="val"><span id="profit-total-revenue">363.000 đ</span> ↵</span>
-                </div>
-              </div>
-
-              <div class="bottom-card">
-                <div style="font-size:14px; font-weight:700; color:var(--dark); margin-bottom:12px;">Phân bổ theo sàn</div>
-                <div class="donuts-wrap">
-                  <div class="donut-chart-box">
-                    <svg width="100" height="100" viewBox="0 0 36 36">
-                      <path d="M18 2.0845 a 15.9155 15.9155 0 0 1 0 31.831 a 15.9155 15.9155 0 0 1 0 -31.831" fill="none" stroke="#e2e8f0" stroke-width="3.8"/>
-                      <path d="M18 2.0845 a 15.9155 15.9155 0 0 1 0 31.831 a 15.9155 15.9155 0 0 1 0 -31.831" fill="none" stroke="#ea580c" stroke-width="3.8" stroke-dasharray="50, 100"/>
-                      <path d="M18 2.0845 a 15.9155 15.9155 0 0 1 0 31.831 a 15.9155 15.9155 0 0 1 0 -31.831" fill="none" stroke="#0f172a" stroke-width="3.8" stroke-dasharray="50, 100" stroke-dashoffset="-50"/>
-                    </svg>
-                    <div class="donut-center-label"><div class="donut-val">4</div><div class="donut-sub">Đơn hàng</div></div>
-                  </div>
-                  <div class="donut-chart-box">
-                    <svg width="100" height="100" viewBox="0 0 36 36">
-                      <path d="M18 2.0845 a 15.9155 15.9155 0 0 1 0 31.831 a 15.9155 15.9155 0 0 1 0 -31.831" fill="none" stroke="#e2e8f0" stroke-width="3.8"/>
-                      <path d="M18 2.0845 a 15.9155 15.9155 0 0 1 0 31.831 a 15.9155 15.9155 0 0 1 0 -31.831" fill="none" stroke="#ea580c" stroke-width="3.8" stroke-dasharray="74, 100"/>
-                      <path d="M18 2.0845 a 15.9155 15.9155 0 0 1 0 31.831 a 15.9155 15.9155 0 0 1 0 -31.831" fill="none" stroke="#0f172a" stroke-width="3.8" stroke-dasharray="26, 100" stroke-dashoffset="-74"/>
-                    </svg>
-                    <div class="donut-center-label"><div class="donut-val" style="font-size:13px;">363.000</div><div class="donut-sub">Doanh thu</div></div>
-                  </div>
-                </div>
-                <div class="channel-legend">
-                  <span class="channel-badge"><span class="dot-shopee"></span> Shopee (2 đơn)</span>
-                  <span class="channel-badge"><span class="dot-tiktok"></span> TikTok (2 đơn)</span>
-                  <span class="channel-badge"><span class="dot-lazada"></span> Lazada (0)</span>
-                  <span class="channel-badge"><span class="dot-omihub"></span> OmiHub POS (0)</span>
-                </div>
-                <table class="channel-table">
-                  <thead>
-                    <tr><th>Sàn</th><th style="text-align:center;">Đơn phát sinh</th><th style="text-align:right;">Tiền hàng</th></tr>
-                  </thead>
-                  <tbody id="channel-breakdown-tbody">
-                    <tr>
-                      <td><strong style="color:#ea580c;">shopee</strong></td>
-                      <td style="text-align:center;">0</td><td style="text-align:right; font-weight:600;">0 ₫</td>
-                    </tr>
-                    <tr>
-                      <td><strong style="color:#0f172a;">tiktok</strong></td>
-                      <td style="text-align:center;">0</td><td style="text-align:right; font-weight:600;">0 ₫</td>
-                    </tr>
-                    <tr>
-                      <td><strong style="color:#2563eb;">lazada</strong></td>
-                      <td style="text-align:center;">0</td><td style="text-align:right; font-weight:600;">0 ₫</td>
-                    </tr>
-                  </tbody>
-                </table>
-              </div>
-            </section>
+            <div id="sales-report-dynamic-root" class="r35-module-root"></div>
           </div>
 
-          
           <!-- ============================================================
                VIEW 2: QUẢN LÝ ĐƠN BÁN TMĐT (ORDER-SELL/LIST) - OMIHUB ENTERPRISE STANDARD
                ============================================================ -->
@@ -2011,80 +1805,16 @@
             </div>
           </div>
 
-          <!-- ============================================================
-               VIEW 3: QUẢN LÝ SẢN PHẨM KHO (PRODUCT-LIST)
-               ============================================================ -->
+          
           <div class="view-panel" id="view-product-list" style="display:none;">
-            <div class="page-header-row">
-              <div>
-                <div class="page-title">Sản Phẩm Kho & Tồn Kho Đa Kênh</div>
-                <div class="page-subtitle">Quản lý 482 SKU sản phẩm, liên kết tồn kho Shopee, TikTok Shop, Lazada</div>
-              </div>
-              <div style="display:flex; gap:8px;">
-                <button class="btn btn-secondary" onclick="showToast('Bật chế độ sửa giá & tồn kho hàng loạt')">✏️ Sửa hàng loạt</button>
-                <button class="btn btn-secondary" onclick="showToast('Đang đồng bộ tồn kho sang 9 gian hàng sàn')">⚡ Đồng bộ tồn sàn</button>
-                <button class="btn btn-primary" onclick="showToast('Mở form tạo sản phẩm mới')">+ Tạo sản phẩm</button>
-              </div>
-            </div>
-
-            <!-- Product Tabs matching OmiHub Live exactly -->
-            <div class="feature-tabs-bar">
-              <button class="feature-tab-btn active" onclick="filterProductTab(this, 'all')">Tất Cả <span class="tab-counter">482</span></button>
-              <button class="feature-tab-btn" onclick="filterProductTab(this, 'active')">Đang Hoạt Động <span class="tab-counter" style="background:#ecfdf5; color:#065f46;">245</span></button>
-              <button class="feature-tab-btn" onclick="filterProductTab(this, 'warning')">Sắp Hết Hàng <span class="tab-counter" style="background:#fef3c7; color:#92400e;">121</span></button>
-              <button class="feature-tab-btn" onclick="filterProductTab(this, 'out')">Hết Hàng <span class="tab-counter" style="background:#fee2e2; color:#991b1b;">116</span></button>
-              <button class="feature-tab-btn" onclick="filterProductTab(this, 'hidden')">Đã Ẩn <span class="tab-counter">0</span></button>
-            </div>
-
-            <!-- Filter Toolbar -->
-            <div class="filter-toolbar">
-              <div class="filter-toolbar-left">
-                <input type="text" class="search-input" id="product-search-input" placeholder="🔍 Tìm theo tên sản phẩm, mã SKU..." onkeyup="filterProductSearch(this.value)" />
-                <select class="select-input">
-                  <option>Tất cả danh mục</option>
-                  <option>Thiết bị điện & gia dụng</option>
-                  <option>Phụ kiện nhà tắm</option>
-                  <option>Tiện ích phòng khách</option>
-                </select>
-              </div>
-              <div style="display:flex; gap:8px;">
-                <button class="btn btn-secondary" onclick="showToast('Áp dụng bộ lọc nâng cao')">Bộ lọc nâng cao</button>
-              </div>
-            </div>
-
-            <!-- Products Table -->
-            <div class="data-card">
-              <table class="data-table">
-                <thead>
-                  <tr>
-                    <th style="width:36px;"><input type="checkbox" /></th>
-                    <th>Sản phẩm / SKU</th>
-                    <th>Danh mục</th>
-                    <th style="text-align:right;">Giá bán lẻ</th>
-                    <th style="text-align:right;">Giá vốn</th>
-                    <th style="text-align:center;">Tồn kho</th>
-                    <th style="text-align:center;">Trạng thái</th>
-                    <th style="text-align:right;">Thao tác</th>
-                  </tr>
-                </thead>
-                <tbody id="products-table-tbody">
-                  <tr id="empty-products-row">
-                    <td colspan="8" style="text-align:center; padding:48px 20px; color:#64748b;">
-                      <div style="font-size:36px; margin-bottom:10px;">📦</div>
-                      <div style="font-weight:700; font-size:14px; color:#0f172a;">Kho hàng chưa có SKU sản phẩm nào</div>
-                      <div style="font-size:12px; margin-top:4px; margin-bottom:14px;">Bạn có thể đồng bộ sản phẩm từ các gian hàng liên kết hoặc thêm SKU mới.</div>
-                      <button class="btn btn-primary" onclick="showToast('Vui lòng liên kết gian hàng để đồng bộ sản phẩm')">+ Thêm SKU mới</button>
-                    </td>
-                  </tr>
-                </tbody>
-              </table>
-            </div>
+            <div id="inventory-dynamic-root" class="r35-module-root"></div>
           </div>
 
           <!-- ============================================================
                VIEW 4: QUẢN LÝ SHOP LIÊN KẾT (SHOP-LIST - 9 SHOPS)
                ============================================================ -->
           <div class="view-panel" id="view-shop-list" style="display:none;">
+            <div id="tiktok-chrome-connect-mount"></div>
             <div class="page-header-row">
               <div>
                 <div class="page-title">Danh Sách Gian Hàng Liên Kết</div>
@@ -3745,6 +3475,14 @@
         if (window.location.hash !== '#shops') {
           try { window.history.replaceState(null, '', '#shops'); } catch (_) {}
         }
+      }
+
+      if (viewId === 'view-sales-statistics' && window.OmiHubSalesReport?.ensureLoaded) {
+        window.OmiHubSalesReport.ensureLoaded();
+      } else if (viewId === 'view-product-list' && window.OmiHubWarehouseInventory?.ensureLoaded) {
+        window.OmiHubWarehouseInventory.ensureLoaded();
+      } else if (viewId === 'view-shop-list' && window.OmiHubTikTokBridge?.ensureLoaded) {
+        window.OmiHubTikTokBridge.ensureLoaded();
       }
 
       showToast('Đang mở: ' + (title || viewId));

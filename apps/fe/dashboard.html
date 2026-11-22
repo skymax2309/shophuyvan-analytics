@@ -3477,6 +3477,14 @@
         }
       }
 
+      if (viewId === 'view-sales-statistics' && window.OmiHubSalesReport?.ensureLoaded) {
+        window.OmiHubSalesReport.ensureLoaded();
+      } else if (viewId === 'view-product-list' && window.OmiHubWarehouseInventory?.ensureLoaded) {
+        window.OmiHubWarehouseInventory.ensureLoaded();
+      } else if (viewId === 'view-shop-list' && window.OmiHubTikTokBridge?.ensureLoaded) {
+        window.OmiHubTikTokBridge.ensureLoaded();
+      }
+
       showToast('Đang mở: ' + (title || viewId));
       window.scrollTo({ top: 0, behavior: 'smooth' });
     }

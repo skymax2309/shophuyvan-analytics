@@ -17,6 +17,7 @@
     tabCounts: { all: 0, active: 0, warning: 0, out: 0, hidden: 0 },
     products: [],
     loading: false,
+    _loaded: false,
     selectedSkus: new Set(),
     lastBatchId: null,
   };
@@ -388,6 +389,7 @@
   }
 
   async function loadData() {
+    state._loaded = true;
     state.loading = true;
     try {
       const tabParam = state.tab === 'warning' ? 'LOW_STOCK' : state.tab === 'out' ? 'OUT_OF_STOCK' : state.tab.toUpperCase();
@@ -408,7 +410,18 @@
   // Public Controller API
   window.OmiHubWarehouseInventory = {
     init: function () {
-      loadData();
+      renderView();
+      const panel = document.getElementById('view-product-list');
+      if (panel && panel.style.display !== 'none') {
+        state._loaded = true;
+        return loadData();
+      }
+    },
+    ensureLoaded: function () {
+      if (!state._loaded && !state.loading) {
+        state._loaded = true;
+        return loadData();
+      }
     },
     setTab: function (tab) {
       state.tab = tab;

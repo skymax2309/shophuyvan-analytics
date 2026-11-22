@@ -207,6 +207,11 @@ function numberOrNull(value: unknown): number | null {
   return value === null || value === undefined ? null : Number(value);
 }
 
+function isMissingOrderFinancialsTable(err: unknown): boolean {
+  const msg = String((err as { message?: unknown })?.message ?? err ?? '');
+  return /no such table:\s*order_financials/i.test(msg);
+}
+
 interface ScopeSql {
   readonly clauses: string[];
   readonly binds: unknown[];
@@ -589,19 +594,46 @@ export class AnalyticsService {
         ${whereSql};
       `;
 
-      const agg = await db.prepare(query).bind(...binds).first();
+      let agg: any;
+      let missingOrderFinancials = false;
+      try {
+        agg = await db.prepare(query).bind(...binds).first();
+      } catch (err) {
+        if (!isMissingOrderFinancialsTable(err)) throw err;
+        missingOrderFinancials = true;
+        const baseClauses = [`o.created_at >= ?`, `o.created_at < ?`, ...scopeSql.clauses];
+        if (params.tab === 'SETTLED') {
+          baseClauses.push('1 = 0');
+        } else if (params.tab === 'PENDING_SETTLEMENT') {
+          baseClauses.push(`o.status NOT IN ('CANCELLED', 'CANCELED', 'IN_CANCEL', 'RETURNED', 'REFUNDED')`);
+        } else if (params.tab === 'CANCELLED') {
+          baseClauses.push(`o.status IN ('CANCELLED', 'CANCELED', 'IN_CANCEL')`);
+        }
+        const fallbackQuery = `
+          SELECT
+            COUNT(o.id) as total_orders,
+            SUM(COALESCE(o.total_amount, 0)) as total_gmv,
+            SUM(CASE WHEN o.status IN ('CANCELLED', 'CANCELED', 'IN_CANCEL', 'RETURNED', 'REFUNDED') THEN 1 ELSE 0 END) as cancelled_orders,
+            SUM(CASE WHEN o.total_amount IS NULL OR o.total_amount = 0 THEN 1 ELSE 0 END) as missing_price_count
+          FROM orders o
+          WHERE ${baseClauses.join(' AND ')};
+        `;
+        agg = await db.prepare(fallbackQuery).bind(...binds).first();
+      }
 
       const totalOrders = Number(agg?.total_orders || 0);
       const totalGmv = Number(agg?.total_gmv || 0);
       const cancelledOrders = Number(agg?.cancelled_orders || 0);
       const missingPriceOrderCount = Number(agg?.missing_price_count || 0);
-      const netPayout = agg?.sum_net_payout !== null && agg?.sum_net_payout !== undefined ? Number(agg.sum_net_payout) : null;
-      const netProfit = agg?.sum_net_profit !== null && agg?.sum_net_profit !== undefined ? Number(agg.sum_net_profit) : null;
-      const verifiedCount = Number(agg?.verified_settled_count || 0);
-      const estimatedCount = Number(agg?.estimated_count || 0);
+      const netPayout = !missingOrderFinancials && agg?.sum_net_payout !== null && agg?.sum_net_payout !== undefined ? Number(agg.sum_net_payout) : null;
+      const netProfit = !missingOrderFinancials && agg?.sum_net_profit !== null && agg?.sum_net_profit !== undefined ? Number(agg.sum_net_profit) : null;
+      const verifiedCount = missingOrderFinancials ? 0 : Number(agg?.verified_settled_count || 0);
+      const estimatedCount = missingOrderFinancials ? 0 : Number(agg?.estimated_count || 0);
 
       let settlementStatus: SettlementStatus = 'PENDING';
-      if (totalOrders === 0) {
+      if (missingOrderFinancials) {
+        settlementStatus = 'MISSING_SOURCE';
+      } else if (totalOrders === 0) {
         settlementStatus = 'VERIFIED_SETTLED';
       } else if (missingPriceOrderCount > 0) {
         settlementStatus = 'MISSING_SOURCE';
@@ -612,7 +644,19 @@ export class AnalyticsService {
       }
 
       // Time series query by Vietnam date
-      const tsQuery = `
+      const tsQuery = missingOrderFinancials
+        ? `
+        SELECT
+          ((o.created_at + ${VIETNAM_UTC_OFFSET_MS}) / ${DAY_MS}) as day_bucket,
+          COUNT(o.id) as orders,
+          SUM(COALESCE(o.total_amount, 0)) as gmv,
+          NULL as profit
+        FROM orders o
+        WHERE o.created_at >= ? AND o.created_at < ?${scopeSql.clauses.length ? ' AND ' + scopeSql.clauses.join(' AND ') : ''}
+        GROUP BY day_bucket
+        ORDER BY day_bucket ASC;
+      `
+        : `
         SELECT
           ((o.created_at + ${VIETNAM_UTC_OFFSET_MS}) / ${DAY_MS}) as day_bucket,
           COUNT(o.id) as orders,
@@ -637,7 +681,18 @@ export class AnalyticsService {
       });
 
       // Channel breakdown query
-      const chQuery = `
+      const chQuery = missingOrderFinancials
+        ? `
+        SELECT
+          o.channel,
+          COUNT(o.id) as orders,
+          SUM(COALESCE(o.total_amount, 0)) as gmv
+        FROM orders o
+        WHERE o.created_at >= ? AND o.created_at < ?${scopeSql.clauses.length ? ' AND ' + scopeSql.clauses.join(' AND ') : ''}
+        GROUP BY o.channel
+        ORDER BY gmv DESC;
+      `
+        : `
         SELECT
           o.channel,
           COUNT(o.id) as orders,
@@ -665,7 +720,8 @@ export class AnalyticsService {
         cancelledOrders,
         missingPriceOrderCount,
         settlementStatus,
-        gmvSourceStatus: missingPriceOrderCount > 0 ? 'ESTIMATED' : 'VERIFIED_SETTLED',
+        gmvSourceStatus: missingOrderFinancials ? 'MISSING_SOURCE' : (missingPriceOrderCount > 0 ? 'ESTIMATED' : 'VERIFIED_SETTLED'),
+        ...(missingOrderFinancials ? { migrationWarning: 'MIGRATION_0009_PENDING_ORDER_FINANCIALS' } : {}),
         timeSeries,
         byChannel,
         summary: {
@@ -749,35 +805,55 @@ export class AnalyticsService {
         ${whereSql};
       `;
 
-      const agg = await db.prepare(query).bind(...binds).first();
+      let agg: any;
+      let missingOrderFinancials = false;
+      try {
+        agg = await db.prepare(query).bind(...binds).first();
+      } catch (err) {
+        if (!isMissingOrderFinancialsTable(err)) throw err;
+        missingOrderFinancials = true;
+        const fallbackQuery = `
+          SELECT
+            COUNT(o.id) as total_orders,
+            SUM(COALESCE(o.total_amount, 0)) as gmv_amount,
+            SUM(CASE WHEN o.total_amount IS NULL OR o.total_amount = 0 THEN 1 ELSE 0 END) as missing_price_count
+          FROM orders o
+          ${whereSql};
+        `;
+        agg = await db.prepare(fallbackQuery).bind(...binds).first();
+      }
 
       const totalOrders = Number(agg?.total_orders || 0);
       const gmvAmount = Number(agg?.gmv_amount || 0);
-      const productDiscount = Number(agg?.product_discount || 0);
-      const shopVoucher = Number(agg?.shop_voucher || 0);
-      const fixedFee = numberOrNull(agg?.fixed_fee);
-      const serviceFee = numberOrNull(agg?.service_fee);
-      const paymentFee = numberOrNull(agg?.payment_fee);
-      const affiliateFee = numberOrNull(agg?.affiliate_fee);
-      const otherFees = numberOrNull(agg?.other_fees);
-      const taxWithheld = numberOrNull(agg?.tax_withheld);
-      const netPayout = numberOrNull(agg?.net_payout);
-      const cogsSnapshot = numberOrNull(agg?.cogs_snapshot);
-      const operatingCosts = Number(agg?.operating_costs || 0);
-      const verifiedCount = Number(agg?.verified_count || 0);
+      const productDiscount = missingOrderFinancials ? 0 : Number(agg?.product_discount || 0);
+      const shopVoucher = missingOrderFinancials ? 0 : Number(agg?.shop_voucher || 0);
+      const fixedFee = missingOrderFinancials ? null : numberOrNull(agg?.fixed_fee);
+      const serviceFee = missingOrderFinancials ? null : numberOrNull(agg?.service_fee);
+      const paymentFee = missingOrderFinancials ? null : numberOrNull(agg?.payment_fee);
+      const affiliateFee = missingOrderFinancials ? null : numberOrNull(agg?.affiliate_fee);
+      const otherFees = missingOrderFinancials ? null : numberOrNull(agg?.other_fees);
+      const taxWithheld = missingOrderFinancials ? null : numberOrNull(agg?.tax_withheld);
+      const netPayout = missingOrderFinancials ? null : numberOrNull(agg?.net_payout);
+      const cogsSnapshot = missingOrderFinancials ? null : numberOrNull(agg?.cogs_snapshot);
+      const operatingCosts = missingOrderFinancials ? 0 : Number(agg?.operating_costs || 0);
+      const verifiedCount = missingOrderFinancials ? 0 : Number(agg?.verified_count || 0);
       const missingPriceOrderCount = Number(agg?.missing_price_count || 0);
 
-      const hasFeeData = fixedFee !== null || serviceFee !== null || paymentFee !== null || affiliateFee !== null || otherFees !== null;
-      const totalFees = hasFeeData
-        ? Number(fixedFee || 0) + Number(serviceFee || 0) + Number(paymentFee || 0) + Number(affiliateFee || 0) + Number(otherFees || 0)
-        : null;
+      const hasFeeData = !missingOrderFinancials && (fixedFee !== null || serviceFee !== null || paymentFee !== null || affiliateFee !== null || otherFees !== null);
+      const totalFees = missingOrderFinancials
+        ? 0
+        : hasFeeData
+          ? Number(fixedFee || 0) + Number(serviceFee || 0) + Number(paymentFee || 0) + Number(affiliateFee || 0) + Number(otherFees || 0)
+          : null;
 
-      const netProfit = netPayout !== null && cogsSnapshot !== null
+      const netProfit = !missingOrderFinancials && netPayout !== null && cogsSnapshot !== null
         ? netPayout - cogsSnapshot - operatingCosts
         : null;
 
       let settlementStatus: SettlementStatus = 'PENDING';
-      if (totalOrders === 0) {
+      if (missingOrderFinancials) {
+        settlementStatus = 'MISSING_SOURCE';
+      } else if (totalOrders === 0) {
         settlementStatus = 'VERIFIED_SETTLED';
       } else if (missingPriceOrderCount > 0) {
         settlementStatus = 'MISSING_SOURCE';
@@ -805,6 +881,7 @@ export class AnalyticsService {
         settledOrdersCount: verifiedCount,
         pendingSettlementCount: Math.max(0, totalOrders - verifiedCount),
         missingPriceOrderCount,
+        ...(missingOrderFinancials ? { migrationWarning: 'MIGRATION_0009_PENDING_ORDER_FINANCIALS' } : {}),
       };
     });
   }

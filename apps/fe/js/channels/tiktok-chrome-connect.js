@@ -12,6 +12,7 @@
     shopId: 'shopB',
     bridgeData: null,
     loading: false,
+    _loaded: false,
     csvOrders: [],
   };
 
@@ -229,6 +230,7 @@
   }
 
   async function loadStatus() {
+    state._loaded = true;
     state.loading = true;
     try {
       const res = await apiRequest('GET', `/api/v1/channels/tiktok/bridge/status?shopId=${encodeURIComponent(state.shopId)}`);
@@ -247,7 +249,18 @@
   window.OmiHubTikTokBridge = {
     init: function (shopId) {
       if (shopId) state.shopId = shopId;
-      loadStatus();
+      renderCard();
+      const panel = document.getElementById('view-shop-list');
+      if (panel && panel.style.display !== 'none') {
+        state._loaded = true;
+        return loadStatus();
+      }
+    },
+    ensureLoaded: function () {
+      if (!state._loaded && !state.loading) {
+        state._loaded = true;
+        return loadStatus();
+      }
     },
     refresh: function () {
       return loadStatus();

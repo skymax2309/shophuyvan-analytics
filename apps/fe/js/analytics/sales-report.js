@@ -21,6 +21,7 @@
     topProducts: [],
     staffPacking: [],
     loading: false,
+    _loaded: false,
     lastUpdatedAt: null
   };
 
@@ -514,6 +515,7 @@
   }
 
   async function refresh() {
+    state._loaded = true;
     state.loading = true;
     const baseQuery = {
       preset: state.preset,
@@ -687,9 +689,26 @@
     return res;
   }
 
+  function isSalesViewActiveOnBoot() {
+    const panel = document.getElementById('view-sales-statistics');
+    if (!panel || panel.style.display === 'none') return false;
+    const hash = String(window.location.hash || '').toLowerCase();
+    return !hash || hash === '#' || hash === '#sales' || hash === '#view-sales-statistics';
+  }
+
+  function ensureLoaded() {
+    if (!state._loaded && !state.loading) {
+      state._loaded = true;
+      return refresh();
+    }
+    return Promise.resolve(state);
+  }
+
   function init() {
     renderView();
-    refresh();
+    if (isSalesViewActiveOnBoot()) {
+      refresh();
+    }
   }
 
   // Hook legacy dashboard globals so topbar buttons trigger real D1 queries
@@ -708,6 +727,7 @@
 
   window.OmiHubSalesReport = {
     init,
+    ensureLoaded,
     refresh,
     setPreset,
     applyCustomDates,
