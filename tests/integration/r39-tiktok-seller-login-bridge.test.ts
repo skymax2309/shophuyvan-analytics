@@ -169,6 +169,34 @@ describe('R39 TikTok Seller Center Login Slice — Security, UI Contract, Collec
     assert.ok(feDashboard.includes('btn-api-tiktok-login'), 'dashboard.html must render TikTok row login button');
     assert.ok(feDashboard.includes('OmiHubTikTokBridge.openShopLogin'), 'TikTok row button must invoke openShopLogin with canonical shopId');
     assert.ok(feDashboard.includes('window.OmiHubTikTokBridge?.syncShops'), 'hydrateFromLiveApi must sync authorized shops to OmiHubTikTokBridge');
+
+    // R39 UI Separation Contract: Seller Center browser login (default) vs Partner API OAuth (optional)
+    const hydrateJs = readFileSync(path.join(ANALYTICS_ROOT, 'apps/fe/js/dashboard/omihub-live-hydrate.js'), 'utf8');
+    assert.ok(feDashboard.includes('id="cfg-tiktok-mode-switcher"'), 'modal must expose separated TikTok mode switcher');
+    assert.ok(feDashboard.includes('id="cfg-tiktok-seller-panel"'), 'modal must expose dedicated TikTok Seller Center panel');
+    assert.ok(feDashboard.includes('id="cfg-open-api-sections"'), 'modal must wrap Open API / Partner credentials inside #cfg-open-api-sections');
+    assert.ok(feDashboard.includes('id="btn-tt-open-official-seller"'), 'Seller Center panel must provide direct official login button');
+    assert.ok(hydrateJs.includes("currentTikTokConnectMode = 'seller_center'"), 'TikTok modal must default to seller_center mode');
+    assert.ok(hydrateJs.includes('window.selectTikTokConnectMode = selectTikTokConnectMode'), 'Must export selectTikTokConnectMode');
+    assert.ok(hydrateJs.includes('window.openTikTokSellerCenterDirect = openTikTokSellerCenterDirect'), 'Must export openTikTokSellerCenterDirect');
+    assert.ok(hydrateJs.includes('window.verifyTikTokSellerModalSession = verifyTikTokSellerModalSession'), 'Must export verifyTikTokSellerModalSession');
+    assert.ok(hydrateJs.includes('window.openTikTokCsvFromModal = openTikTokCsvFromModal'), 'Must export openTikTokCsvFromModal');
+    assert.equal(
+      hydrateJs.includes("'noopener,noreferrer'"),
+      false,
+      'Must not pass noopener,noreferrer windowFeatures to window.open (returns null in real browsers and triggers false popup-blocked errors)'
+    );
+    assert.ok(hydrateJs.includes('popup.opener = null'), 'Must isolate window.opener explicitly after window.open');
+    assert.ok(hydrateJs.includes('applyValidDefaultAppCategory'), 'Must filter defaultCategory against channel options after selectChannel');
+    assert.equal(
+      hydrateJs.includes("partnerInput.value = '739201982'") ||
+        hydrateJs.includes("pInput.value = '739201982'") ||
+        hydrateJs.includes(": '739201982' :"),
+      false,
+      'Must not prefill hardcoded TikTok Partner App Key 739201982 into modal config'
+    );
+    assert.equal(hydrateJs.includes("'shopB'") || hydrateJs.includes('"shopB"'), false, 'omihub-live-hydrate.js must never hardcode shopB');
+    assert.ok(connectJs.includes('--masked-identity &lt;email_hoac_sdt&gt;'), 'CLI hint in bridge notice must include --masked-identity');
   });
 
   it('T02: enforces 401/403 RBAC, channel isolation, secret/profile rejections, unmasked identity blocks, and no tiktok_default fallback', async () => {

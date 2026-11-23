@@ -42,6 +42,8 @@ const EVIDENCE_DIR = path.join(PROJECT_ROOT, 'output', 'evidence', 'r39-tiktok-s
 const REPORT_PATH = path.join(EVIDENCE_DIR, 'browser-e2e-report.json');
 const DESKTOP_SHOT = path.join(EVIDENCE_DIR, 'desktop-tiktok-login.png');
 const MOBILE_SHOT = path.join(EVIDENCE_DIR, 'mobile-tiktok-login.png');
+const DESKTOP_MODAL_SHOT = path.join(EVIDENCE_DIR, 'desktop-tiktok-modal.png');
+const MOBILE_MODAL_SHOT = path.join(EVIDENCE_DIR, 'mobile-tiktok-modal.png');
 const API_ORIGIN = 'https://huyvan-worker-api.nghiemchihuy.workers.dev';
 const JWT_SECRET = 'r39-tiktok-browser-jwt-32-chars-long!!';
 const MASTER_KEY = 'r39-tiktok-browser-master-32-chars-!!';
@@ -196,6 +198,13 @@ try {
         body: Buffer.from(await response.arrayBuffer()),
       });
     }
+    if (u.origin === 'https://seller-vn.tiktok.com') {
+      return route.fulfill({
+        status: 200,
+        contentType: 'text/html; charset=utf-8',
+        body: '<!doctype html><html><head><title>TikTok Seller Center</title></head><body>TikTok Seller Center</body></html>',
+      });
+    }
     if (/fonts\.(googleapis|gstatic)\.com$/.test(u.hostname)) {
       return route.fulfill({ status: 200, contentType: 'text/css', body: '' });
     }
@@ -281,6 +290,294 @@ try {
     '3_row_click_binds_canonical_shop_id_and_official_url',
     connectReqBody.shopId === '74990123456' && officialLinkHref === 'https://seller-vn.tiktok.com',
     `reqShopId=${connectReqBody.shopId}, officialHref=${officialLinkHref}`
+  );
+
+  // Phase 2b: Modal separation check — opening "+ Liên kết shop mới" -> TikTok AND row "⚙️ Cấu hình" on TikTok
+  // defaults to Mode A (Seller Center, NO App Key/Secret, NO Save API button), toggles cleanly to Mode B (Partner API),
+  // preserves Shopee/Lazada Open API form, handles double-click & close/reopen context without losing shopId.
+  await page.evaluate(() => window.openShopApiConfigModal('new_tiktok'));
+  await page.waitForSelector('#modal-shop-api-config.open', { state: 'visible', timeout: 6000 });
+  const modalNewTikTokState = await page.evaluate(() => ({
+    channel: document.getElementById('cfg-shop-channel')?.value,
+    sellerPanelVisible: getComputedStyle(document.getElementById('cfg-tiktok-seller-panel')).display !== 'none',
+    openApiHidden: getComputedStyle(document.getElementById('cfg-open-api-sections')).display === 'none',
+    partnerKeyHidden: document.getElementById('cfg-partner-key')?.offsetParent === null,
+    saveBtnHidden: getComputedStyle(document.getElementById('btn-save-shop-config')).display === 'none',
+    shopIdVal: document.getElementById('cfg-shop-id')?.value || '',
+  }));
+
+  // Toggle Mode B Partner API -> App Credentials + Save button become visible, Seller Center hidden, zero prefilled App Secret
+  await page.locator('#btn-tiktok-mode-partner-api').click();
+  const modalPartnerApiState = await page.evaluate(() => ({
+    sellerPanelHidden: getComputedStyle(document.getElementById('cfg-tiktok-seller-panel')).display === 'none',
+    openApiVisible: getComputedStyle(document.getElementById('cfg-open-api-sections')).display !== 'none',
+    partnerKeyVisible: document.getElementById('cfg-partner-key')?.offsetParent !== null,
+    partnerKeyValue: document.getElementById('cfg-partner-key')?.value || '',
+    partnerIdValue: document.getElementById('cfg-partner-id')?.value || '',
+    saveBtnVisible: getComputedStyle(document.getElementById('btn-save-shop-config')).display !== 'none',
+  }));
+
+  // Toggle back to Mode A Seller Center and click Shopee/Lazada to confirm Open API compatibility
+  await page.locator('#btn-tiktok-mode-seller').click();
+  await page.locator('#btn-chan-shopee').click();
+  const shopeeModalState = await page.evaluate(() => ({
+    channel: document.getElementById('cfg-shop-channel')?.value,
+    tiktokSwitcherHidden: getComputedStyle(document.getElementById('cfg-tiktok-mode-switcher')).display === 'none',
+    openApiVisible: getComputedStyle(document.getElementById('cfg-open-api-sections')).display !== 'none',
+    partnerIdValue: document.getElementById('cfg-partner-id')?.value || '',
+    saveBtnVisible: getComputedStyle(document.getElementById('btn-save-shop-config')).display !== 'none',
+  }));
+  await page.locator('#btn-chan-lazada').click();
+  const lazadaModalState = await page.evaluate(() => ({
+    channel: document.getElementById('cfg-shop-channel')?.value,
+    tiktokSwitcherHidden: getComputedStyle(document.getElementById('cfg-tiktok-mode-switcher')).display === 'none',
+    openApiVisible: getComputedStyle(document.getElementById('cfg-open-api-sections')).display !== 'none',
+    partnerIdValue: document.getElementById('cfg-partner-id')?.value || '',
+    saveBtnVisible: getComputedStyle(document.getElementById('btn-save-shop-config')).display !== 'none',
+  }));
+  await page.evaluate(() => window.closeModal('modal-shop-api-config'));
+
+  // Open row "⚙️ Cấu hình" on canonical TikTok row 74990123456 -> defaults to Seller Center with 74990123456 context
+  await page.locator('#shop-table-tbody tr[data-canonical-shopid="74990123456"] button.btn-api-config').click();
+  await page.waitForSelector('#modal-shop-api-config.open', { state: 'visible', timeout: 6000 });
+  const modalRowConfigState = await page.evaluate(() => ({
+    channel: document.getElementById('cfg-shop-channel')?.value,
+    shopId: document.getElementById('cfg-shop-id')?.value,
+    sellerPanelVisible: getComputedStyle(document.getElementById('cfg-tiktok-seller-panel')).display !== 'none',
+    openApiHidden: getComputedStyle(document.getElementById('cfg-open-api-sections')).display === 'none',
+    saveBtnHidden: getComputedStyle(document.getElementById('btn-save-shop-config')).display === 'none',
+  }));
+  await page.screenshot({ path: DESKTOP_MODAL_SHOT, fullPage: false });
+  report.screenshots.desktopModal = { path: DESKTOP_MODAL_SHOT, sha256: fileSha256(DESKTOP_MODAL_SHOT) };
+
+  // Click direct Seller Center button inside modal with REAL window.open (zero mock)
+  // Verify real popup opens with opener isolated (window.opener === null), NO false popup-blocked error,
+  // official URL, WAITING_USER_LOGIN + no CONNECTED_VERIFIED, and double-click debouncing -> 1 POST
+  const preConnectCount = report.bridgeRequests.length;
+  const popupPromise = context.waitForEvent('page', { timeout: 10000 });
+  const modalConnectPromise = page.waitForResponse(
+    (res) => res.url().includes('/api/v1/channels/tiktok/bridge/connect') && res.request().method() === 'POST',
+    { timeout: 10000 }
+  );
+  await page.locator('#btn-tt-open-official-seller').click();
+  await page.evaluate(() => document.getElementById('btn-tt-open-official-seller')?.click());
+  const [popupPage] = await Promise.all([popupPromise, modalConnectPromise]);
+  await popupPage.waitForLoadState('domcontentloaded');
+  const popupCheck = {
+    url: popupPage.url(),
+    openerIsNull: await popupPage.evaluate(() => window.opener === null),
+  };
+  await popupPage.close();
+  await page.waitForTimeout(150);
+  const modalConnectCountDelta = report.bridgeRequests
+    .slice(preConnectCount)
+    .filter((r) => r.startsWith('POST /api/v1/channels/tiktok/bridge/connect')).length;
+
+  // Verify modal "✓ Kiểm tra phiên Seller Center" button calls verify-session cleanly
+  const modalVerifyPromise = page.waitForResponse(
+    (res) => res.url().includes('/api/v1/channels/tiktok/bridge/verify-session') && res.request().method() === 'POST',
+    { timeout: 10000 }
+  );
+  await page.locator('#btn-tt-verify-seller-session').click();
+  await modalVerifyPromise;
+
+  const afterModalOpenSeller = await page.evaluate(() => {
+    const statusTxt = document.getElementById('cfg-tt-seller-status')?.innerText || '';
+    const feedbackTxt = document.getElementById('cfg-tt-seller-feedback')?.innerText || '';
+    return { statusTxt, feedbackTxt };
+  });
+
+  // Close & reopen modal via new_tiktok -> keeps shared form #cfg-shop-id empty while Mode A panel retains canonical 74990123456
+  await page.evaluate(() => window.closeModal('modal-shop-api-config'));
+  await page.evaluate(() => window.openShopApiConfigModal('new_tiktok'));
+  await page.waitForSelector('#modal-shop-api-config.open', { state: 'visible', timeout: 6000 });
+  const reopenedState = await page.evaluate(() => ({
+    formShopId: document.getElementById('cfg-shop-id')?.value || '',
+    headerText: document.getElementById('cfg-shop-name-header')?.innerText || '',
+    panelSelectVal: document.getElementById('cfg-tt-modal-shop-select')?.value || '',
+    panelText: document.getElementById('cfg-tt-seller-shop-context')?.innerText || '',
+    sellerPanelVisible: getComputedStyle(document.getElementById('cfg-tiktok-seller-panel')).display !== 'none',
+  }));
+  await page.evaluate(() => window.closeModal('modal-shop-api-config'));
+
+  recordCheck(
+    '3b_modal_separates_tiktok_seller_center_vs_partner_api_and_keeps_shopee_lazada',
+    modalNewTikTokState.channel === 'tiktok' &&
+      modalNewTikTokState.sellerPanelVisible &&
+      modalNewTikTokState.openApiHidden &&
+      modalNewTikTokState.partnerKeyHidden &&
+      modalNewTikTokState.saveBtnHidden &&
+      modalNewTikTokState.shopIdVal === '' &&
+      modalPartnerApiState.sellerPanelHidden &&
+      modalPartnerApiState.openApiVisible &&
+      modalPartnerApiState.partnerKeyVisible &&
+      modalPartnerApiState.partnerKeyValue === '' &&
+      modalPartnerApiState.partnerIdValue === '' &&
+      modalPartnerApiState.saveBtnVisible &&
+      shopeeModalState.channel === 'shopee' &&
+      shopeeModalState.tiktokSwitcherHidden &&
+      shopeeModalState.openApiVisible &&
+      shopeeModalState.partnerIdValue === '2032989' &&
+      shopeeModalState.saveBtnVisible &&
+      lazadaModalState.channel === 'lazada' &&
+      lazadaModalState.tiktokSwitcherHidden &&
+      lazadaModalState.openApiVisible &&
+      lazadaModalState.partnerIdValue === '135731' &&
+      lazadaModalState.saveBtnVisible &&
+      modalRowConfigState.channel === 'tiktok' &&
+      modalRowConfigState.shopId === '74990123456' &&
+      modalRowConfigState.sellerPanelVisible &&
+      modalRowConfigState.openApiHidden &&
+      modalRowConfigState.saveBtnHidden &&
+      modalConnectCountDelta === 1 &&
+      popupCheck.url.startsWith('https://seller-vn.tiktok.com') &&
+      popupCheck.openerIsNull &&
+      !afterModalOpenSeller.feedbackTxt.includes('Popup bị trình duyệt chặn') &&
+      afterModalOpenSeller.statusTxt.includes('Đã mở Seller Center') &&
+      !afterModalOpenSeller.statusTxt.includes('Đã xác minh') &&
+      reopenedState.formShopId === '' &&
+      reopenedState.headerText === 'Thêm Gian Hàng Mới' &&
+      (reopenedState.panelSelectVal === '74990123456' || reopenedState.panelText.includes('74990123456')) &&
+      reopenedState.sellerPanelVisible,
+    JSON.stringify({
+      modalNewTikTokState,
+      modalPartnerApiState,
+      shopeeModalState,
+      lazadaModalState,
+      modalRowConfigState,
+      popupCheck,
+      feedback: afterModalOpenSeller.feedbackTxt,
+      reopenedState,
+    })
+  );
+
+  // Flow 3c: Cross-channel & button-driven regressions
+  // (1) Real "+ Liên kết shop mới" -> TikTok -> Mode B Partner API (no TikTok ID/name leak) -> Shopee -> Lazada
+  await page.locator('#view-shop-list .page-header-row button.btn-primary').click();
+  await page.waitForSelector('#modal-shop-api-config.open', { state: 'visible', timeout: 6000 });
+  await page.locator('#btn-chan-tiktok').click();
+  const addNewTikTokModeA = await page.evaluate(() => ({
+    shopId: document.getElementById('cfg-shop-id')?.value || '',
+    header: document.getElementById('cfg-shop-name-header')?.innerText || '',
+  }));
+  await page.locator('#btn-tiktok-mode-partner-api').click();
+  const addNewTikTokModeB = await page.evaluate(() => ({
+    shopId: document.getElementById('cfg-shop-id')?.value || '',
+    shopName: document.getElementById('cfg-shop-name')?.value || '',
+    header: document.getElementById('cfg-shop-name-header')?.innerText || '',
+    partnerId: document.getElementById('cfg-partner-id')?.value || '',
+    pill: document.getElementById('cfg-app-badge-pill')?.innerText || '',
+  }));
+  await page.locator('#btn-chan-shopee').click();
+  await page.locator('#btn-chan-lazada').click();
+  const addNewThenLazada = await page.evaluate(() => ({
+    channel: document.getElementById('cfg-shop-channel')?.value || '',
+    shopId: document.getElementById('cfg-shop-id')?.value || '',
+    shopName: document.getElementById('cfg-shop-name')?.value || '',
+    header: document.getElementById('cfg-shop-name-header')?.innerText || '',
+    partnerId: document.getElementById('cfg-partner-id')?.value || '',
+  }));
+  await page.evaluate(() => window.closeModal('modal-shop-api-config'));
+
+  // (2) Shopee row "⚙️ Cấu hình" -> click TikTok -> verify resolves 74990123456 with HTTP 200 (never 403 WRONG_CHANNEL_SHOP)
+  //     then click Shopee back -> original Shopee row ID/shopId preserved
+  await page.locator('#shop-table-tbody tr[data-shoptype="shopee"] button.btn-api-config').first().click();
+  await page.waitForSelector('#modal-shop-api-config.open', { state: 'visible', timeout: 6000 });
+  const beforeSwitchShopee = await page.evaluate(() => ({
+    internalId: document.getElementById('cfg-shop-internal-id')?.value || '',
+    shopId: document.getElementById('cfg-shop-id')?.value || '',
+    shopName: document.getElementById('cfg-shop-name')?.value || '',
+  }));
+  await page.locator('#btn-chan-tiktok').click();
+  const verifyFromShopeeRowPromise = page.waitForResponse(
+    (res) => res.url().includes('/api/v1/channels/tiktok/bridge/verify-session') && res.request().method() === 'POST',
+    { timeout: 10000 }
+  );
+  await page.locator('#btn-tt-verify-seller-session').click();
+  const verifyFromShopeeRowRes = await verifyFromShopeeRowPromise;
+  const verifyFromShopeeRowReq = JSON.parse(verifyFromShopeeRowRes.request().postData() || '{}');
+  await page.locator('#btn-chan-shopee').click();
+  const afterReturnShopee = await page.evaluate(() => ({
+    internalId: document.getElementById('cfg-shop-internal-id')?.value || '',
+    shopId: document.getElementById('cfg-shop-id')?.value || '',
+    shopName: document.getElementById('cfg-shop-name')?.value || '',
+  }));
+  await page.evaluate(() => window.closeModal('modal-shop-api-config'));
+
+  // (3) Shopee "+ Thêm App" (preserves Shopee Ads 2034206 & pill), then TikTok "+ Thêm App" (Mode B, TikTok Partner API pill, empty partnerId)
+  await page.locator('#shop-table-tbody tr[data-shoptype="shopee"] button.btn-api-add-app').first().click();
+  await page.waitForSelector('#modal-shop-api-config.open', { state: 'visible', timeout: 6000 });
+  const shopeeAddAppState = await page.evaluate(() => ({
+    partnerId: document.getElementById('cfg-partner-id')?.value || '',
+    pill: document.getElementById('cfg-app-badge-pill')?.innerText || '',
+  }));
+  await page.evaluate(() => window.closeModal('modal-shop-api-config'));
+
+  await page.locator('#shop-table-tbody tr[data-canonical-shopid="74990123456"] button.btn-api-add-app').click();
+  await page.waitForSelector('#modal-shop-api-config.open', { state: 'visible', timeout: 6000 });
+  const tiktokAddAppState = await page.evaluate(() => ({
+    channel: document.getElementById('cfg-shop-channel')?.value || '',
+    openApiVisible: getComputedStyle(document.getElementById('cfg-open-api-sections')).display !== 'none',
+    partnerId: document.getElementById('cfg-partner-id')?.value || '',
+    pill: document.getElementById('cfg-app-badge-pill')?.innerText || '',
+  }));
+  await page.evaluate(() => window.closeModal('modal-shop-api-config'));
+
+  // (4) Modal 401 feedback when token is cleared
+  await page.evaluate(() => window.localStorage.removeItem('omihub_staff_token'));
+  await page.locator('#shop-table-tbody tr[data-canonical-shopid="74990123456"] button.btn-api-config').click();
+  await page.waitForSelector('#modal-shop-api-config.open', { state: 'visible', timeout: 6000 });
+  const modal401Promise = page.waitForResponse(
+    (res) => res.url().includes('/api/v1/channels/tiktok/bridge/verify-session') && res.request().method() === 'POST',
+    { timeout: 10000 }
+  );
+  await page.locator('#btn-tt-verify-seller-session').click();
+  const modal401Res = await modal401Promise;
+  const modal401Feedback = await page.evaluate(() => document.getElementById('cfg-tt-seller-feedback')?.innerText || '');
+  await page.evaluate((t) => {
+    window.localStorage.setItem('omihub_staff_token', t);
+    window.closeModal('modal-shop-api-config');
+  }, token);
+
+  recordCheck(
+    '3c_modal_no_cross_channel_contamination_add_app_pill_and_401_feedback',
+    addNewTikTokModeA.shopId === '' &&
+      addNewTikTokModeA.header === 'Thêm Gian Hàng Mới' &&
+      addNewTikTokModeB.shopId === '' &&
+      addNewTikTokModeB.shopName === '' &&
+      addNewTikTokModeB.header === 'Thêm Gian Hàng Mới' &&
+      addNewTikTokModeB.partnerId === '' &&
+      addNewTikTokModeB.pill === 'TikTok Partner API' &&
+      addNewThenLazada.channel === 'lazada' &&
+      addNewThenLazada.shopId === '' &&
+      addNewThenLazada.shopName === '' &&
+      addNewThenLazada.header === 'Thêm Gian Hàng Mới' &&
+      addNewThenLazada.partnerId === '135731' &&
+      verifyFromShopeeRowRes.status() === 200 &&
+      verifyFromShopeeRowReq.shopId === '74990123456' &&
+      afterReturnShopee.internalId === beforeSwitchShopee.internalId &&
+      afterReturnShopee.shopId === beforeSwitchShopee.shopId &&
+      afterReturnShopee.shopName === beforeSwitchShopee.shopName &&
+      shopeeAddAppState.partnerId === '2034206' &&
+      shopeeAddAppState.pill === 'Shopee Ads API' &&
+      tiktokAddAppState.channel === 'tiktok' &&
+      tiktokAddAppState.openApiVisible &&
+      tiktokAddAppState.partnerId === '' &&
+      tiktokAddAppState.pill === 'TikTok Partner API' &&
+      modal401Res.status() === 401 &&
+      modal401Feedback.includes('401'),
+    JSON.stringify({
+      addNewTikTokModeA,
+      addNewTikTokModeB,
+      addNewThenLazada,
+      verifyFromShopeeRow: { status: verifyFromShopeeRowRes.status(), shopId: verifyFromShopeeRowReq.shopId },
+      beforeSwitchShopee,
+      afterReturnShopee,
+      shopeeAddAppState,
+      tiktokAddAppState,
+      modal401Status: modal401Res.status(),
+      modal401Feedback,
+    })
   );
 
   // Collector posts bare heartbeat -> verifySession shows COLLECTOR_HEARTBEAT_ONLY (NOT verified)
@@ -484,6 +781,37 @@ try {
   );
   recordCheck('7_multi_tiktok_shop_isolation', true, 'Switching to 74990999888 shows isolated NOT_CONNECTED state');
 
+  // Multi-TikTok-shop modal edit-mode switch keeps #cfg-shop-internal-id, #cfg-shop-id, #cfg-shop-name synchronized
+  await page.locator('#shop-table-tbody tr[data-canonical-shopid="74990123456"] button.btn-api-config').click();
+  await page.waitForSelector('#modal-shop-api-config.open', { state: 'visible', timeout: 6000 });
+  const beforeMultiSwitch = await page.evaluate(() => ({
+    internalId: document.getElementById('cfg-shop-internal-id')?.value || '',
+    shopId: document.getElementById('cfg-shop-id')?.value || '',
+  }));
+  await page.locator('#cfg-tt-modal-shop-select').selectOption('74990999888');
+  await page.waitForFunction(
+    () => (document.getElementById('cfg-shop-internal-id')?.value || '') === 'row_t2',
+    null,
+    { timeout: 6000 }
+  );
+  const afterMultiSwitch = await page.evaluate(() => ({
+    internalId: document.getElementById('cfg-shop-internal-id')?.value || '',
+    shopId: document.getElementById('cfg-shop-id')?.value || '',
+    shopName: document.getElementById('cfg-shop-name')?.value || '',
+    header: document.getElementById('cfg-shop-name-header')?.innerText || '',
+  }));
+  await page.evaluate(() => window.closeModal('modal-shop-api-config'));
+  recordCheck(
+    '7b_modal_edit_multi_tiktok_switch_syncs_internal_id_and_shop_fields',
+    beforeMultiSwitch.internalId === 'row_t1' &&
+      beforeMultiSwitch.shopId === '74990123456' &&
+      afterMultiSwitch.internalId === 'row_t2' &&
+      afterMultiSwitch.shopId === '74990999888' &&
+      afterMultiSwitch.shopName === 'TikTok Shop Huy Van 2' &&
+      afterMultiSwitch.header === 'TikTok Shop Huy Van 2',
+    JSON.stringify({ beforeMultiSwitch, afterMultiSwitch })
+  );
+
   // -----------------------------------------------------------------------
   // Phase 3: Mobile iPhone 390x844 viewport & reauth flow
   // -----------------------------------------------------------------------
@@ -512,13 +840,42 @@ try {
   await page.screenshot({ path: MOBILE_SHOT, fullPage: false });
   report.screenshots.mobile = { path: MOBILE_SHOT, sha256: fileSha256(MOBILE_SHOT) };
 
+  // Also check mobile 390px modal scrollability & footer visibility inside #modal-shop-api-config
+  await page.evaluate(() => window.openShopApiConfigModal('new_tiktok'));
+  await page.waitForSelector('#modal-shop-api-config.open', { state: 'visible', timeout: 6000 });
+  await page.screenshot({ path: MOBILE_MODAL_SHOT, fullPage: false });
+  report.screenshots.mobileModal = { path: MOBILE_MODAL_SHOT, sha256: fileSha256(MOBILE_MODAL_SHOT) };
+  const mobileModalGeom = await page.evaluate(() => {
+    const body = document.querySelector('#modal-shop-api-config .modal-body');
+    const footer = document.querySelector('#modal-shop-api-config .modal-footer');
+    const closeBtn = document.querySelector('#modal-shop-api-config .modal-footer .btn-secondary');
+    const bodyStyle = body ? getComputedStyle(body) : null;
+    const closeRect = closeBtn ? closeBtn.getBoundingClientRect() : null;
+    const footerRect = footer ? footer.getBoundingClientRect() : null;
+    return {
+      docScrollWidth: document.documentElement.scrollWidth,
+      innerWidth: window.innerWidth,
+      innerHeight: window.innerHeight,
+      overflowY: bodyStyle ? bodyStyle.overflowY : '',
+      footerBottom: footerRect ? Math.round(footerRect.bottom) : -1,
+      closeBtnBottom: closeRect ? Math.round(closeRect.bottom) : -1,
+      closeBtnTop: closeRect ? Math.round(closeRect.top) : -1,
+    };
+  });
+  await page.evaluate(() => window.closeModal('modal-shop-api-config'));
+
   recordCheck(
-    '8_mobile_390px_honest_notice_no_overflow_reauth',
+    '8_mobile_390px_honest_notice_no_overflow_reauth_and_modal_unclipped',
     mobileState.scrollWidth <= 392 &&
       mobileState.hasOfficialLink &&
       mobileState.noticeText.includes('không tự xác thực collector trên máy tính') &&
-      mobileState.desktopNoticeDisplay === 'none',
-    JSON.stringify({ scrollWidth: mobileState.scrollWidth, hasOfficialLink: mobileState.hasOfficialLink, desktopNoticeDisplay: mobileState.desktopNoticeDisplay })
+      mobileState.desktopNoticeDisplay === 'none' &&
+      mobileModalGeom.docScrollWidth <= 392 &&
+      (mobileModalGeom.overflowY === 'auto' || mobileModalGeom.overflowY === 'scroll') &&
+      mobileModalGeom.footerBottom <= mobileModalGeom.innerHeight &&
+      mobileModalGeom.closeBtnBottom <= mobileModalGeom.innerHeight &&
+      mobileModalGeom.closeBtnTop >= 0,
+    JSON.stringify({ scrollWidth: mobileState.scrollWidth, hasOfficialLink: mobileState.hasOfficialLink, desktopNoticeDisplay: mobileState.desktopNoticeDisplay, mobileModalGeom })
   );
 
   // Global error invariants

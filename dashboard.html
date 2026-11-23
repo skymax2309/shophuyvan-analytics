@@ -1915,7 +1915,7 @@
           </div>
           <div style="border:1px solid #cbd5e1; background:#f8fafc; padding:12px; border-radius:10px; cursor:pointer;" onclick="closeModal('modal-connect-shop'); openShopApiConfigModal('new_tiktok');">
             <strong style="color:#0f172a;">⚫ TikTok Shop</strong>
-            <p style="font-size:11px; color:#475569; margin-top:4px;">Đồng bộ đơn & Flash Sale TikTok</p>
+            <p style="font-size:11px; color:#475569; margin-top:4px;">Đăng nhập Seller Center trực tiếp (mặc định) hoặc Partner API</p>
           </div>
           <div style="border:1px solid #bfdbfe; background:#eff6ff; padding:12px; border-radius:10px; cursor:pointer;" onclick="closeModal('modal-connect-shop'); openShopApiConfigModal('new_lazada');">
             <strong style="color:#2563eb;">🔵 Lazada</strong>
@@ -1936,28 +1936,28 @@
   <!-- MODAL: CẤU HÌNH & LIÊN KẾT GIAN HÀNG SÀN TMĐT -->
   <div class="modal-backdrop" id="modal-shop-api-config">
     <div class="modal-box modal-box-lg">
-      <div class="modal-header">
+      <div class="modal-header" style="flex-shrink:0;">
         <div>
-          <div class="modal-title" style="display:flex; align-items:center; gap:8px;">
+          <div class="modal-title" style="display:flex; align-items:center; gap:8px; flex-wrap:wrap;">
             <span>🔗 Kết Nối Gian Hàng Sàn TMĐT</span>
             <span id="cfg-shop-channel-badge" class="channel-badge shopee">🟠 Shopee</span>
           </div>
           <div style="font-size:11.5px; color:#64748b; margin-top:2px;">
-            Gian hàng: <strong id="cfg-shop-name-header" style="color:var(--primary);">Thêm Gian Hàng Mới</strong> • Ủy quyền trực tiếp qua Open API chính thức của sàn
+            Gian hàng: <strong id="cfg-shop-name-header" style="color:var(--primary);">Thêm Gian Hàng Mới</strong> • <span id="cfg-shop-subtitle-mode">Ủy quyền trực tiếp qua Open API chính thức của sàn</span>
           </div>
         </div>
         <button class="modal-close" onclick="closeModal('modal-shop-api-config')">✕</button>
       </div>
 
-      <div class="modal-body" style="padding:16px 20px;">
+      <div class="modal-body" style="padding:16px 20px; flex:1 1 auto; min-height:0; overflow-y:auto; max-height:none;">
         <input type="hidden" id="cfg-shop-internal-id" value="new_shop">
         <input type="hidden" id="cfg-shop-name" value="">
         <input type="hidden" id="cfg-shop-id" value="">
         <input type="hidden" id="cfg-redirect-url" value="https://huyvan-worker-api.nghiemchihuy.workers.dev/channels/shopee/callback">
         <input type="hidden" id="cfg-shop-channel" value="shopee">
 
-        <!-- THÔNG BÁO TỰ ĐỘNG ĐỒNG BỘ THÔNG MINH -->
-        <div style="background:#f0fdf4; border:1px solid #bbf7d0; border-radius:8px; padding:12px 14px; margin-bottom:14px; display:flex; align-items:flex-start; gap:10px;">
+        <!-- THÔNG BÁO TỰ ĐỘNG ĐỒNG BỘ THÔNG MINH (SHOPEE / LAZADA / PARTNER API) -->
+        <div id="cfg-api-smart-banner" style="background:#f0fdf4; border:1px solid #bbf7d0; border-radius:8px; padding:12px 14px; margin-bottom:14px; display:flex; align-items:flex-start; gap:10px;">
           <span style="font-size:20px;">✨</span>
           <div style="font-size:12px; color:#166534; line-height:1.5;">
             <strong>Tự động nhận diện & đồng bộ thông tin:</strong> Sau khi bấm <strong>"Mở Trang Đăng Nhập Ủy Quyền"</strong> và xác nhận trên sàn, OmiHub sẽ tự động đồng bộ <strong>Tên gian hàng</strong>, <strong>Shop ID</strong> và <strong>Token truy cập</strong>. Bạn <u>không cần điền trước</u> Tên Shop hay Shop ID!
@@ -1967,22 +1967,63 @@
         <!-- BƯỚC 1: CHỌN SÀN KẾT NỐI -->
         <div class="form-group" style="margin-bottom:14px;">
           <label class="form-label" style="font-weight:700; font-size:12.5px; color:#0f172a; margin-bottom:6px;">1. Chọn Sàn Thương Mại Điện Tử Cần Kết Nối</label>
-          <div style="display:grid; grid-template-columns:1fr 1fr 1fr; gap:10px;">
-            <button type="button" class="channel-select-btn active" id="btn-chan-shopee" onclick="selectChannel('shopee')" style="padding:10px; border-radius:8px; border:2px solid #ea580c; background:#fff7ed; cursor:pointer; text-align:center; font-weight:700; color:#c2410c; display:flex; flex-direction:column; align-items:center; gap:4px;">
+          <div style="display:grid; grid-template-columns:repeat(3, minmax(0, 1fr)); gap:8px;">
+            <button type="button" class="channel-select-btn active" id="btn-chan-shopee" onclick="selectChannel('shopee')" style="padding:10px 6px; border-radius:8px; border:2px solid #ea580c; background:#fff7ed; cursor:pointer; text-align:center; font-weight:700; color:#c2410c; display:flex; flex-direction:column; align-items:center; gap:4px;">
               <span style="font-size:22px;">🟠</span>
-              <span style="font-size:12px;">Shopee Open Platform</span>
+              <span style="font-size:11.5px; line-height:1.25;">Shopee Open Platform</span>
             </button>
-            <button type="button" class="channel-select-btn" id="btn-chan-tiktok" onclick="selectChannel('tiktok')" style="padding:10px; border-radius:8px; border:1px solid #cbd5e1; background:#ffffff; cursor:pointer; text-align:center; font-weight:600; color:#334155; display:flex; flex-direction:column; align-items:center; gap:4px;">
+            <button type="button" class="channel-select-btn" id="btn-chan-tiktok" onclick="selectChannel('tiktok')" style="padding:10px 6px; border-radius:8px; border:1px solid #cbd5e1; background:#ffffff; cursor:pointer; text-align:center; font-weight:600; color:#334155; display:flex; flex-direction:column; align-items:center; gap:4px;">
               <span style="font-size:22px;">⚫</span>
-              <span style="font-size:12px;">TikTok Shop</span>
+              <span style="font-size:11.5px; line-height:1.25;">TikTok Shop</span>
             </button>
-            <button type="button" class="channel-select-btn" id="btn-chan-lazada" onclick="selectChannel('lazada')" style="padding:10px; border-radius:8px; border:1px solid #cbd5e1; background:#ffffff; cursor:pointer; text-align:center; font-weight:600; color:#334155; display:flex; flex-direction:column; align-items:center; gap:4px;">
+            <button type="button" class="channel-select-btn" id="btn-chan-lazada" onclick="selectChannel('lazada')" style="padding:10px 6px; border-radius:8px; border:1px solid #cbd5e1; background:#ffffff; cursor:pointer; text-align:center; font-weight:600; color:#334155; display:flex; flex-direction:column; align-items:center; gap:4px;">
               <span style="font-size:22px;">🔵</span>
-              <span style="font-size:12px;">Lazada Open Platform</span>
+              <span style="font-size:11.5px; line-height:1.25;">Lazada Open Platform</span>
             </button>
           </div>
         </div>
 
+        <!-- TIKTOK SHOP: LỰA CHỌN TÁCH BIỆT SELLER CENTER (MẶC ĐỊNH) VS PARTNER API (TÙY CHỌN) -->
+        <div id="cfg-tiktok-mode-switcher" style="display:none; margin-bottom:14px;">
+          <label class="form-label" style="font-weight:700; font-size:12.5px; color:#0f172a; margin-bottom:6px;">2. Chọn Phương Thức Kết Nối TikTok Shop</label>
+          <div style="display:grid; grid-template-columns:repeat(auto-fit, minmax(210px, 1fr)); gap:8px;">
+            <button type="button" id="btn-tiktok-mode-seller" aria-pressed="true" onclick="selectTikTokConnectMode('seller_center')" style="padding:10px 12px; border-radius:8px; border:2px solid #0f172a; background:#f8fafc; cursor:pointer; text-align:left; color:#0f172a;">
+              <div style="font-size:12.5px; font-weight:700;">🎵 (A) TikTok Seller Center (Mặc định)</div>
+              <div style="font-size:11px; color:#475569; margin-top:3px; line-height:1.35;">Chủ shop tự đăng nhập trực tiếp trên seller-vn.tiktok.com • Không cần App Key / App Secret</div>
+            </button>
+            <button type="button" id="btn-tiktok-mode-partner-api" aria-pressed="false" onclick="selectTikTokConnectMode('partner_api')" style="padding:10px 12px; border-radius:8px; border:1px solid #cbd5e1; background:#ffffff; cursor:pointer; text-align:left; color:#334155;">
+              <div style="font-size:12.5px; font-weight:700;">⚙️ (B) TikTok Shop Partner API (Tùy chọn)</div>
+              <div style="font-size:11px; color:#64748b; margin-top:3px; line-height:1.35;">Ủy quyền OAuth chính thức bằng App Key / App Secret (dành cho shop có ứng dụng Partner)</div>
+            </button>
+          </div>
+        </div>
+
+        <!-- LUỒNG A: TIKTOK SELLER CENTER TRỰC TIẾP (KHÔNG YÊU CẦU APP KEY / APP SECRET) -->
+        <div id="cfg-tiktok-seller-panel" style="display:none; background:#f8fafc; border:1px solid #cbd5e1; border-radius:10px; padding:14px; margin-bottom:14px;">
+          <div style="font-size:13px; font-weight:700; color:#0f172a; margin-bottom:6px; display:flex; align-items:center; gap:6px; flex-wrap:wrap;">
+            <span>🔐 Đăng Nhập TikTok Seller Center Chính Thức</span>
+            <span style="font-size:10.5px; background:#e2e8f0; color:#0f172a; padding:2px 8px; border-radius:4px; font-weight:600;">Không cần App Key / App Secret</span>
+          </div>
+          <p style="font-size:12px; color:#334155; line-height:1.5; margin:0 0 10px 0;">
+            Chủ shop đăng nhập bằng tài khoản/mật khẩu/CAPTCHA/2FA trực tiếp trên trang chính thức <strong>https://seller-vn.tiktok.com</strong> trong trình duyệt Chrome. OmiHub <strong>không thu thập mật khẩu/cookie/OTP</strong> và tách biệt hoàn toàn khỏi luồng Partner API (OAuth). Mở Seller Center chưa kích hoạt đồng bộ đơn API tự động; bạn có thể kiểm tra phiên, chạy collector hợp lệ hoặc nhập đơn qua CSV từ Seller Center.
+          </p>
+          <div id="cfg-tt-seller-shop-context" style="background:#ffffff; border:1px solid #e2e8f0; border-radius:8px; padding:10px 12px; margin-bottom:10px; font-size:12px;"></div>
+          <div id="cfg-tt-seller-status" style="display:flex; flex-direction:column; gap:6px; margin-bottom:12px;"></div>
+          <div style="display:flex; flex-wrap:wrap; gap:8px;">
+            <button type="button" id="btn-tt-open-official-seller" class="btn btn-primary" style="padding:9px 14px; font-size:12px; font-weight:700; background:#0f172a; border-color:#0f172a;" onclick="openTikTokSellerCenterDirect()">
+              🌐 Mở TikTok Seller Center
+            </button>
+            <button type="button" id="btn-tt-verify-seller-session" class="btn btn-secondary" style="padding:9px 12px; font-size:12px; font-weight:600;" onclick="verifyTikTokSellerModalSession()">
+              ✓ Kiểm tra phiên Seller Center
+            </button>
+            <button type="button" id="btn-tt-import-csv-modal" class="btn btn-outline" style="padding:9px 12px; font-size:12px; font-weight:600;" onclick="openTikTokCsvFromModal()">
+              📁 Import đơn từ file CSV
+            </button>
+          </div>
+          <div id="cfg-tt-seller-feedback" style="display:none; margin-top:10px; padding:10px 12px; border-radius:8px; font-size:12px; line-height:1.5;"></div>
+        </div>
+
+        <div id="cfg-open-api-sections">
         <!-- BƯỚC 2: CẶP KHÓA XÁC THỰC ỨNG DỤNG (APP CREDENTIALS) -->
         <div style="background:#f8fafc; border:1px solid #e2e8f0; border-radius:8px; padding:12px 14px; margin-bottom:14px;">
           <div style="font-size:12.5px; font-weight:700; color:#0f172a; margin-bottom:8px; display:flex; align-items:center; justify-content:space-between;">
@@ -2102,15 +2143,16 @@
             </div>
           </div>
         </details>
+        </div>
       </div>
 
-      <div class="modal-footer" style="display:flex; justify-content:space-between; align-items:center;">
+      <div class="modal-footer" style="display:flex; justify-content:space-between; align-items:center; flex-shrink:0; flex-wrap:wrap; gap:8px;">
         <div>
           <button type="button" class="btn" style="background:#fee2e2; border:1px solid #fca5a5; color:#dc2626; font-weight:700; padding:8px 14px; border-radius:6px; cursor:pointer;" onclick="deleteCurrentShopConfig()" id="btn-delete-shop">
             🗑️ Xóa Gian Hàng Này
           </button>
         </div>
-        <div style="display:flex; gap:8px;">
+        <div style="display:flex; gap:8px; flex-wrap:wrap;">
           <button type="button" class="btn btn-secondary" onclick="closeModal('modal-shop-api-config')">Đóng</button>
           <button type="button" class="btn btn-primary" id="btn-save-shop-config" onclick="saveCurrentShopConfig()">
             💾 Lưu Cấu Hình

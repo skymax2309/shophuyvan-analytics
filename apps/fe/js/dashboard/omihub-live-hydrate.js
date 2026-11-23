@@ -216,8 +216,425 @@ window.currentOrderSubStatus = window.currentOrderSubStatus || 'chua-xu-ly';
       }
     }
 
-    function selectChannel(channel) {
+    let currentTikTokConnectMode = 'seller_center';
+    let modalShopOriginMode = 'new';
+    let modalOriginalShop = null;
+    let activeTikTokSellerShopId = '';
+    let tiktokModalActionBusy = false;
+
+    function escapeModalHtml(val) {
+      if (typeof window.escapeHtml === 'function') return window.escapeHtml(val);
+      return String(val ?? '')
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;')
+        .replace(/'/g, '&#39;');
+    }
+
+    function getKnownTikTokShops() {
+      const bridgeShops = window.OmiHubTikTokBridge && typeof window.OmiHubTikTokBridge.getState === 'function'
+        ? (window.OmiHubTikTokBridge.getState().tiktokShops || [])
+        : [];
+      const byShopId = new Map();
+      bridgeShops.forEach((s) => {
+        const sid = String(s && s.shopId ? s.shopId : '').trim();
+        if (sid) byShopId.set(sid, s);
+      });
+      (Array.isArray(shopList) ? shopList : []).forEach((s) => {
+        if (!s || (s.channel || '').toLowerCase() !== 'tiktok' || s.publicPreview) return;
+        const sid = String(s.shopId || '').trim();
+        if (!sid || byShopId.has(sid)) return;
+        byShopId.set(sid, {
+          id: s.id || '',
+          shopId: sid,
+          name: s.name || sid,
+          channel: 'tiktok',
+          authStatus: s.auth_status || 'UNVERIFIED',
+          appCategory: (s.appCategory || '').toLowerCase(),
+          tokenExpireAt: s.token_expire_at || null,
+          officialPartnerApiAuthorized: Boolean(
+            (s.appCategory || '').toLowerCase() === 'official_partner' &&
+            s.partnerId &&
+            s.auth_status === 'ACTIVE' &&
+            s.token_expire_at &&
+            Number(s.token_expire_at) > Date.now()
+          ),
+        });
+      });
+      return Array.from(byShopId.values());
+    }
+
+    function applyTikTokModeButtonStyles() {
+      const btnSeller = document.getElementById('btn-tiktok-mode-seller');
+      const btnPartner = document.getElementById('btn-tiktok-mode-partner-api');
+      const isSeller = currentTikTokConnectMode !== 'partner_api';
+      if (btnSeller) {
+        btnSeller.setAttribute('aria-pressed', isSeller ? 'true' : 'false');
+        btnSeller.style.border = isSeller ? '2px solid #0f172a' : '1px solid #cbd5e1';
+        btnSeller.style.background = isSeller ? '#f8fafc' : '#ffffff';
+        btnSeller.style.color = isSeller ? '#0f172a' : '#334155';
+      }
+      if (btnPartner) {
+        btnPartner.setAttribute('aria-pressed', isSeller ? 'false' : 'true');
+        btnPartner.style.border = !isSeller ? '2px solid #0f172a' : '1px solid #cbd5e1';
+        btnPartner.style.background = !isSeller ? '#f8fafc' : '#ffffff';
+        btnPartner.style.color = !isSeller ? '#0f172a' : '#334155';
+      }
+    }
+
+    function setTikTokModalFeedback(tone, html) {
+      const box = document.getElementById('cfg-tt-seller-feedback');
+      if (!box) return;
+      if (!html) {
+        box.style.display = 'none';
+        box.innerHTML = '';
+        return;
+      }
+      const styles = {
+        warn: { bg: '#fffbeb', fg: '#92400e', bd: '#fde68a' },
+        error: { bg: '#fef2f2', fg: '#991b1b', bd: '#fecaca' },
+        info: { bg: '#eff6ff', fg: '#1e40af', bd: '#bfdbfe' },
+        ok: { bg: '#ecfdf5', fg: '#065f46', bd: '#a7f3d0' },
+      };
+      const palette = styles[tone] || styles.info;
+      box.style.display = 'block';
+      box.style.background = palette.bg;
+      box.style.color = palette.fg;
+      box.style.border = `1px solid ${palette.bd}`;
+      box.innerHTML = html;
+    }
+
+    function resolveActiveTikTokModalShopId() {
+      const knownShops = getKnownTikTokShops();
+      if (knownShops.length === 0) return '';
+      const hasKnown = (id) => Boolean(id && knownShops.some((s) => s.shopId === String(id).trim()));
+
+      if (hasKnown(activeTikTokSellerShopId)) {
+        return String(activeTikTokSellerShopId).trim();
+      }
+      if (
+        modalShopOriginMode === 'edit' &&
+        (modalOriginalShop?.channel || '').toLowerCase() === 'tiktok' &&
+        hasKnown(modalOriginalShop?.shopId)
+      ) {
+        return String(modalOriginalShop.shopId).trim();
+      }
+      const bridgeShopId = window.OmiHubTikTokBridge?.getState?.().shopId || '';
+      if (hasKnown(bridgeShopId)) return String(bridgeShopId).trim();
+      return knownShops[0].shopId;
+    }
+
+    function renderTikTokModalSellerPanel() {
+      const ctxEl = document.getElementById('cfg-tt-seller-shop-context');
+      const statusEl = document.getElementById('cfg-tt-seller-status');
+      if (!ctxEl || !statusEl) return;
+
+      const knownShops = getKnownTikTokShops();
+      const activeShopId = resolveActiveTikTokModalShopId();
+      const selectedShop = knownShops.find((s) => s.shopId === activeShopId) || null;
+      const bridgeState = window.OmiHubTikTokBridge?.getState?.() || {};
+      const bridgeRow = (activeShopId && bridgeState.statusesByShopId && bridgeState.statusesByShopId[activeShopId]) || null;
+      const effStatus = bridgeRow ? (bridgeRow.effectiveStatus || bridgeRow.storedStatus || bridgeRow.status || 'NOT_CONNECTED') : 'NOT_CONNECTED';
+
+      if (selectedShop) {
+        activeTikTokSellerShopId = selectedShop.shopId;
+      }
+
+      const showSelector =
+        knownShops.length > 1 ||
+        (knownShops.length >= 1 &&
+          (modalShopOriginMode === 'new' || (modalOriginalShop?.channel || '').toLowerCase() !== 'tiktok'));
+      if (showSelector) {
+        ctxEl.innerHTML = `
+          <div style="display:flex; flex-direction:column; gap:6px;">
+            <label for="cfg-tt-modal-shop-select" style="font-weight:700; color:#0f172a; font-size:12px;">Gian hàng TikTok trên D1 (Shop ID chuẩn):</label>
+            <select id="cfg-tt-modal-shop-select" class="form-select" style="font-size:12.5px;" onchange="onTikTokModalShopChange(this.value)">
+              ${knownShops.map((s) => `<option value="${escapeModalHtml(s.shopId)}"${s.shopId === activeShopId ? ' selected' : ''}>${escapeModalHtml(s.name)} (Shop ID: ${escapeModalHtml(s.shopId)})</option>`).join('')}
+            </select>
+          </div>
+        `;
+      } else if (selectedShop) {
+        ctxEl.innerHTML = `
+          <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:6px;">
+            <div><strong>${escapeModalHtml(selectedShop.name)}</strong></div>
+            <div style="color:#475569;">Shop ID chuẩn: <code>${escapeModalHtml(selectedShop.shopId)}</code></div>
+          </div>
+        `;
+      } else {
+        ctxEl.innerHTML = `
+          <div style="color:#475569; line-height:1.45;">
+            Chưa có gian hàng TikTok Shop được tải từ D1 (hoặc chưa đăng nhập tài khoản OmiHub). Bạn vẫn có thể mở trang chính thức <strong>https://seller-vn.tiktok.com</strong> để đăng nhập trên TikTok, hoặc đăng nhập OmiHub để gắn với đúng Shop ID trong D1.
+          </div>
+        `;
+      }
+
+      const sellerBadgeHtml = typeof window.OmiHubTikTokBridge?.getStatusBadgeHtml === 'function'
+        ? window.OmiHubTikTokBridge.getStatusBadgeHtml(effStatus, bridgeRow)
+        : `<span class="r35-badge">${escapeModalHtml(effStatus)}</span>`;
+      const partnerBadgeHtml = typeof window.OmiHubTikTokBridge?.getOfficialApiBadgeHtml === 'function'
+        ? window.OmiHubTikTokBridge.getOfficialApiBadgeHtml(selectedShop)
+        : '<span class="r35-badge">⚪ Official Partner API (OAuth): Chưa ủy quyền</span>';
+
+      statusEl.innerHTML = `
+        <div style="display:flex; align-items:center; gap:8px; flex-wrap:wrap;">
+          <span style="font-size:11.5px; color:#475569; min-width:130px;">Phiên Seller Center:</span>
+          ${sellerBadgeHtml}
+        </div>
+        <div style="display:flex; align-items:center; gap:8px; flex-wrap:wrap;">
+          <span style="font-size:11.5px; color:#475569; min-width:130px;">Partner API (OAuth):</span>
+          ${partnerBadgeHtml}
+        </div>
+      `;
+
+      const launchNotice = activeShopId && window.OmiHubTikTokBridge?.getLaunchNoticeHtml
+        ? window.OmiHubTikTokBridge.getLaunchNoticeHtml(activeShopId)
+        : '';
+      if (launchNotice) {
+        setTikTokModalFeedback('warn', launchNotice);
+      } else {
+        setTikTokModalFeedback('', '');
+      }
+    }
+
+    function syncModalChannelModeVisibility() {
+      const channel = (document.getElementById('cfg-shop-channel')?.value || 'shopee').toLowerCase();
+      const smartBanner = document.getElementById('cfg-api-smart-banner');
+      const switcher = document.getElementById('cfg-tiktok-mode-switcher');
+      const sellerPanel = document.getElementById('cfg-tiktok-seller-panel');
+      const openApiSections = document.getElementById('cfg-open-api-sections');
+      const saveBtn = document.getElementById('btn-save-shop-config');
+      const subtitleMode = document.getElementById('cfg-shop-subtitle-mode');
+
+      if (channel === 'tiktok') {
+        const isSellerMode = currentTikTokConnectMode !== 'partner_api';
+        if (smartBanner) smartBanner.style.display = 'none';
+        if (switcher) switcher.style.display = 'block';
+        applyTikTokModeButtonStyles();
+        if (sellerPanel) sellerPanel.style.display = isSellerMode ? 'block' : 'none';
+        if (openApiSections) openApiSections.style.display = isSellerMode ? 'none' : 'block';
+        if (saveBtn) saveBtn.style.display = isSellerMode ? 'none' : 'inline-flex';
+        if (subtitleMode) {
+          subtitleMode.innerText = isSellerMode
+            ? 'Đăng nhập trực tiếp trên TikTok Seller Center (Không cần App Key / App Secret)'
+            : 'Tùy chọn nâng cao: TikTok Shop Partner API (OAuth / App Key / App Secret)';
+        }
+        if (isSellerMode) {
+          renderTikTokModalSellerPanel();
+        }
+      } else {
+        if (smartBanner) smartBanner.style.display = 'flex';
+        if (switcher) switcher.style.display = 'none';
+        if (sellerPanel) sellerPanel.style.display = 'none';
+        if (openApiSections) openApiSections.style.display = 'block';
+        if (saveBtn) saveBtn.style.display = 'inline-flex';
+        if (subtitleMode) {
+          subtitleMode.innerText = 'Ủy quyền trực tiếp qua Open API chính thức của sàn';
+        }
+      }
+    }
+
+    function selectTikTokConnectMode(mode) {
+      currentTikTokConnectMode = mode === 'partner_api' ? 'partner_api' : 'seller_center';
+      syncModalChannelModeVisibility();
+    }
+
+    async function onTikTokModalShopChange(shopId) {
+      const cleanId = String(shopId || '').trim();
+      if (!cleanId) return;
+      const known = getKnownTikTokShops().find((s) => s.shopId === cleanId) || null;
+      const fullShop =
+        (Array.isArray(shopList)
+          ? shopList.find((x) => (x.channel || '').toLowerCase() === 'tiktok' && String(x.shopId || '') === cleanId)
+          : null) || known;
+
+      activeTikTokSellerShopId = cleanId;
+
+      if (modalShopOriginMode === 'edit' && (modalOriginalShop?.channel || '').toLowerCase() === 'tiktok' && fullShop) {
+        modalOriginalShop = fullShop;
+        const internalEl = document.getElementById('cfg-shop-internal-id');
+        const cfgId = document.getElementById('cfg-shop-id');
+        const cfgIdInput = document.getElementById('cfg-shop-id-input');
+        const cfgName = document.getElementById('cfg-shop-name');
+        const cfgNameInput = document.getElementById('cfg-shop-name-input');
+        const cfgHeader = document.getElementById('cfg-shop-name-header');
+        const cfgPartnerId = document.getElementById('cfg-partner-id');
+        const cfgPartnerKey = document.getElementById('cfg-partner-key');
+        if (internalEl && fullShop.id) internalEl.value = fullShop.id;
+        if (cfgId) cfgId.value = cleanId;
+        if (cfgIdInput) cfgIdInput.value = cleanId;
+        if (cfgName) cfgName.value = fullShop.name || '';
+        if (cfgNameInput) cfgNameInput.value = fullShop.name || '';
+        if (cfgHeader && fullShop.name) cfgHeader.innerText = fullShop.name;
+        if (cfgPartnerId) cfgPartnerId.value = fullShop.partnerId || '';
+        if (cfgPartnerKey) cfgPartnerKey.value = fullShop.partnerKey || '';
+        updateOAuthUrlPreview();
+      }
+
+      if (window.OmiHubTikTokBridge?.selectShop) {
+        await window.OmiHubTikTokBridge.selectShop(cleanId, { skipStatusIfUncreated: true });
+      }
+      renderTikTokModalSellerPanel();
+    }
+
+    async function openTikTokSellerCenterDirect() {
+      if (tiktokModalActionBusy) return;
+      const officialUrl = window.OmiHubTikTokBridge?.getOfficialSellerCenterUrl?.() || 'https://seller-vn.tiktok.com';
+      if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+        setTikTokModalFeedback('error', '⚠️ Trình duyệt đang offline — vui lòng kiểm tra kết nối mạng trước khi mở TikTok Seller Center.');
+        return;
+      }
+
+      const popup = typeof window.open === 'function'
+        ? window.open(officialUrl, '_blank')
+        : null;
+      if (popup) {
+        try { popup.opener = null; } catch (_) {}
+      }
+      const popupBlocked = !popup || popup.closed === true;
+
+      const shopId = resolveActiveTikTokModalShopId();
+      if (!shopId) {
+        if (popupBlocked) {
+          setTikTokModalFeedback(
+            'warn',
+            `⚠️ Trình duyệt đang chặn cửa sổ bật lên (popup). Hãy bấm liên kết chính thức: <a id="link-tt-seller-fallback" href="${escapeModalHtml(officialUrl)}" target="_blank" rel="noopener noreferrer"><strong>${escapeModalHtml(officialUrl)}</strong></a>.`
+          );
+        } else {
+          setTikTokModalFeedback(
+            'info',
+            `🌐 Đã mở <a href="${escapeModalHtml(officialUrl)}" target="_blank" rel="noopener noreferrer"><strong>${escapeModalHtml(officialUrl)}</strong></a> trong tab mới. Đăng nhập tài khoản OmiHub để ghi nhận trạng thái theo Shop ID.`
+          );
+        }
+        return;
+      }
+
+      const btn = document.getElementById('btn-tt-open-official-seller');
+      tiktokModalActionBusy = true;
+      if (btn) {
+        btn.disabled = true;
+        btn.innerText = '⏳ Đang mở Seller Center...';
+      }
+      try {
+        if (window.OmiHubTikTokBridge?.selectShop) {
+          await window.OmiHubTikTokBridge.selectShop(shopId, { skipStatusIfUncreated: true });
+        }
+        const res = window.OmiHubTikTokBridge?.connect
+          ? await window.OmiHubTikTokBridge.connect(shopId)
+          : { ok: false, status: 0, error: 'Chưa tải module OmiHubTikTokBridge.' };
+        renderTikTokModalSellerPanel();
+
+        if (res && res.ok) {
+          const popupBanner = popupBlocked
+            ? `<div style="margin-bottom:8px;color:#991b1b;font-weight:700;">⚠️ Popup bị trình duyệt chặn — hãy bấm trực tiếp liên kết chính thức: <a id="link-tt-seller-fallback" href="${escapeModalHtml(officialUrl)}" target="_blank" rel="noopener noreferrer">${escapeModalHtml(officialUrl)}</a></div>`
+            : `<div style="margin-bottom:6px;color:#166534;font-weight:700;">🌐 Đã mở <a href="${escapeModalHtml(officialUrl)}" target="_blank" rel="noopener noreferrer">${escapeModalHtml(officialUrl)}</a> • Trạng thái: CHỜ CHỦ SHOP ĐĂNG NHẬP</div>`;
+          const launchHtml = window.OmiHubTikTokBridge?.getLaunchNoticeHtml?.(shopId) || '';
+          setTikTokModalFeedback('warn', `${popupBanner}${launchHtml}`);
+        } else if (res && res.status === 401) {
+          setTikTokModalFeedback(
+            'error',
+            `🔒 Cần đăng nhập phiên nhân viên/chủ shop OmiHub (HTTP 401) để ghi nhận trạng thái cho Shop ID <code>${escapeModalHtml(shopId)}</code>. <button type="button" class="btn btn-primary" style="margin-left:8px;padding:4px 10px;font-size:11px;" onclick="closeModal('modal-shop-api-config'); window.openOmihubStaffLoginModal && window.openOmihubStaffLoginModal();">🔑 Đăng nhập OmiHub</button>`
+          );
+        } else if (res && res.status === 403) {
+          setTikTokModalFeedback('error', `⛔ Tài khoản hiện tại không đủ quyền thao tác Shop ID <code>${escapeModalHtml(shopId)}</code> (HTTP 403).`);
+        } else {
+          setTikTokModalFeedback('error', `⚠️ ${escapeModalHtml((res && res.error) || 'Không thể khởi tạo phiên Seller Center lúc này.')}`);
+        }
+      } finally {
+        tiktokModalActionBusy = false;
+        if (btn) {
+          btn.disabled = false;
+          btn.innerText = '🌐 Mở TikTok Seller Center';
+        }
+      }
+    }
+
+    async function verifyTikTokSellerModalSession() {
+      if (tiktokModalActionBusy) return;
+      if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+        setTikTokModalFeedback('error', '⚠️ Trình duyệt đang offline — không thể kiểm tra phiên với OmiHub Worker.');
+        return;
+      }
+      const shopId = resolveActiveTikTokModalShopId();
+      if (!shopId) {
+        setTikTokModalFeedback('warn', '⚠️ Chưa có Shop ID TikTok chuẩn từ D1 để kiểm tra phiên.');
+        return;
+      }
+      const btn = document.getElementById('btn-tt-verify-seller-session');
+      tiktokModalActionBusy = true;
+      if (btn) {
+        btn.disabled = true;
+        btn.innerText = '⏳ Đang kiểm tra...';
+      }
+      try {
+        const res = window.OmiHubTikTokBridge?.verifySession
+          ? await window.OmiHubTikTokBridge.verifySession(shopId)
+          : { ok: false, status: 0, error: 'Chưa tải module OmiHubTikTokBridge.' };
+        renderTikTokModalSellerPanel();
+        if (res && res.ok && res.data) {
+          const d = res.data;
+          if (d.verified) {
+            setTikTokModalFeedback('ok', '🟢 Phiên Seller Center đã được xác minh hợp lệ qua chứng thực máy chủ.');
+          } else if (d.status === 'MANUAL_LOGIN_REPORTED_UNVERIFIED') {
+            setTikTokModalFeedback('warn', '🟡 Đang chờ xác minh phiên TikTok — đã nhận báo cáo thủ công nhưng chưa có chứng thực độc lập từ TikTok, chưa thể đồng bộ tự động.');
+          } else if (d.status === 'WAITING_USER_LOGIN') {
+            setTikTokModalFeedback('warn', '🟡 Đã mở Seller Center — chờ chủ shop tự đăng nhập trực tiếp trên seller-vn.tiktok.com.');
+          } else {
+            setTikTokModalFeedback('warn', `🟡 Trạng thái hiện tại: <strong>${escapeModalHtml(d.status || 'NOT_CONNECTED')}</strong>${d.reason ? ` (${escapeModalHtml(d.reason)})` : ''}.`);
+          }
+        } else if (res && (res.status === 401 || res.status === 403)) {
+          setTikTokModalFeedback('error', `🔒 Phiên OmiHub chưa xác thực hoặc không đủ quyền (HTTP ${res.status}).`);
+        } else {
+          setTikTokModalFeedback('error', `⚠️ ${escapeModalHtml((res && res.error) || 'Không thể kiểm tra phiên Seller Center.')}`);
+        }
+      } finally {
+        tiktokModalActionBusy = false;
+        if (btn) {
+          btn.disabled = false;
+          btn.innerText = '✓ Kiểm tra phiên Seller Center';
+        }
+      }
+    }
+
+    async function openTikTokCsvFromModal() {
+      const shopId = resolveActiveTikTokModalShopId();
+      closeModal('modal-shop-api-config');
+      if (shopId && window.OmiHubTikTokBridge?.openShopCsv) {
+        await window.OmiHubTikTokBridge.openShopCsv(shopId);
+      } else if (window.OmiHubTikTokBridge?.openCsvModal) {
+        window.OmiHubTikTokBridge.openCsvModal();
+      } else if (typeof showToast === 'function') {
+        showToast('⚠️ Chưa tải module nhập CSV TikTok.');
+      }
+    }
+
+    if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
+      window.addEventListener('omihub:tiktok-bridge-updated', () => {
+        const modal = document.getElementById('modal-shop-api-config');
+        const ch = (document.getElementById('cfg-shop-channel')?.value || '').toLowerCase();
+        if (modal && modal.classList.contains('open') && ch === 'tiktok' && currentTikTokConnectMode !== 'partner_api') {
+          renderTikTokModalSellerPanel();
+        }
+      });
+    }
+
+    function selectChannel(channel, opts) {
+      if (channel === 'tiktok') {
+        currentTikTokConnectMode = opts && opts.tiktokMode === 'partner_api' ? 'partner_api' : 'seller_center';
+      }
       document.getElementById('cfg-shop-channel').value = channel;
+      if (modalShopOriginMode === 'new') {
+        const nameEl = document.getElementById('cfg-shop-name');
+        const nameInputEl = document.getElementById('cfg-shop-name-input');
+        const idEl = document.getElementById('cfg-shop-id');
+        const idInputEl = document.getElementById('cfg-shop-id-input');
+        const headerEl = document.getElementById('cfg-shop-name-header');
+        if (nameEl) nameEl.value = '';
+        if (nameInputEl) nameInputEl.value = '';
+        if (idEl) idEl.value = '';
+        if (idInputEl) idInputEl.value = '';
+        if (headerEl) headerEl.innerText = 'Thêm Gian Hàng Mới';
+      }
       document.querySelectorAll('.channel-select-btn').forEach(btn => {
         btn.style.border = '1px solid #cbd5e1';
         btn.style.background = '#ffffff';
@@ -261,9 +678,8 @@ window.currentOrderSubStatus = window.currentOrderSubStatus || 'chua-xu-ly';
         }
       } else if (channel === 'tiktok') {
         if (val === 'inhouse') {
-          if (pInput) pInput.value = '739201982';
-          if (pHint) pHint.innerText = '(Live Partner API)';
-          if (pill) { pill.innerText = 'TikTok Live API'; pill.style.background = '#f8fafc'; pill.style.color = '#0f172a'; }
+          if (pHint) pHint.innerText = '(Partner API - Tùy chọn)';
+          if (pill) { pill.innerText = 'TikTok Partner API'; pill.style.background = '#f8fafc'; pill.style.color = '#0f172a'; }
         } else {
           if (pHint) pHint.innerText = '(Tùy chỉnh)';
           if (pill) { pill.innerText = 'Custom App API'; pill.style.background = '#f1f5f9'; pill.style.color = '#475569'; }
@@ -291,20 +707,28 @@ window.currentOrderSubStatus = window.currentOrderSubStatus || 'chua-xu-ly';
     }
     window.onAppCategoryChange = onAppCategoryChange;
 
+    function applyValidDefaultAppCategory(defaultCategory) {
+      if (!defaultCategory) return '';
+      const catSelect = document.getElementById('cfg-app-category');
+      if (!catSelect) return '';
+      const valid = Array.from(catSelect.options).map((o) => o.value);
+      if (!valid.includes(defaultCategory)) return '';
+      catSelect.value = defaultCategory;
+      onAppCategoryChange(defaultCategory);
+      return defaultCategory;
+    }
+
     function openShopApiConfigModal(shopId, defaultCategory) {
       const pingResult = document.getElementById('cfg-ping-result');
       if (pingResult) pingResult.style.display = 'none';
       let s = null;
 
-      if (defaultCategory) {
-        const catSelect = document.getElementById('cfg-app-category');
-        if (catSelect) {
-          catSelect.value = defaultCategory;
-          onAppCategoryChange(defaultCategory);
-        }
-      }
-
       if (shopId === 'new' || (typeof shopId === 'string' && shopId.startsWith('new_'))) {
+        modalShopOriginMode = 'new';
+        modalOriginalShop = null;
+        if (shopId !== 'new_tiktok') {
+          activeTikTokSellerShopId = '';
+        }
         document.getElementById('cfg-shop-internal-id').value = 'new_' + Date.now();
         document.getElementById('cfg-shop-name').value = '';
         const nameInput = document.getElementById('cfg-shop-name-input');
@@ -319,7 +743,8 @@ window.currentOrderSubStatus = window.currentOrderSubStatus || 'chua-xu-ly';
         let channel = 'shopee';
         if (shopId === 'new_tiktok') channel = 'tiktok';
         if (shopId === 'new_lazada') channel = 'lazada';
-        selectChannel(channel);
+        selectChannel(channel, { tiktokMode: defaultCategory ? 'partner_api' : 'seller_center' });
+        applyValidDefaultAppCategory(defaultCategory);
 
         const syncOrd = document.getElementById('cfg-sync-orders');
         if (syncOrd) syncOrd.checked = true;
@@ -327,14 +752,26 @@ window.currentOrderSubStatus = window.currentOrderSubStatus || 'chua-xu-ly';
         if (syncInv) syncInv.checked = true;
       } else {
         s = shopList.find(x => x.id === shopId || (x.shopId && String(x.shopId) === String(shopId))) || shopList[0] || null;
+        modalShopOriginMode = 'edit';
+        modalOriginalShop = s || null;
         if (!s) {
+          activeTikTokSellerShopId = '';
           document.getElementById('cfg-shop-internal-id').value = shopId || ('shop_' + Date.now());
           document.getElementById('cfg-shop-name').value = '';
           document.getElementById('cfg-shop-id').value = '';
           document.getElementById('cfg-shop-name-header').innerText = 'Cấu Hình Gian Hàng';
           selectChannel('shopee');
+          applyValidDefaultAppCategory(defaultCategory);
         } else {
-          selectChannel(s.channel || 'shopee');
+          const shopChannel = (s.channel || 'shopee').toLowerCase();
+          if (shopChannel === 'tiktok') {
+            activeTikTokSellerShopId = s.shopId || '';
+            if (s.shopId && window.OmiHubTikTokBridge?.selectShop) {
+              window.OmiHubTikTokBridge.selectShop(s.shopId, { skipStatusIfUncreated: true });
+            }
+          } else {
+            activeTikTokSellerShopId = '';
+          }
           document.getElementById('cfg-shop-internal-id').value = s.id;
           document.getElementById('cfg-shop-name').value = s.name;
           const nameInput = document.getElementById('cfg-shop-name-input');
@@ -344,11 +781,16 @@ window.currentOrderSubStatus = window.currentOrderSubStatus || 'chua-xu-ly';
           const shopIdInput = document.getElementById('cfg-shop-id-input');
           if (shopIdInput) shopIdInput.value = s.shopId || '';
 
-          if (s.partnerId) {
-            document.getElementById('cfg-partner-id').value = s.partnerId;
-          } else {
-            const ch = (s.channel || 'shopee').toLowerCase();
-            document.getElementById('cfg-partner-id').value = ch === 'lazada' ? '135731' : (ch === 'tiktok' ? '739201982' : '2032989');
+          selectChannel(shopChannel, { tiktokMode: defaultCategory ? 'partner_api' : 'seller_center' });
+          const appliedCategory = applyValidDefaultAppCategory(defaultCategory);
+          const isSpecializedShopeeCat = shopChannel === 'shopee' && (appliedCategory === 'ads' || appliedCategory === 'video');
+
+          if (!isSpecializedShopeeCat) {
+            if (s.partnerId) {
+              document.getElementById('cfg-partner-id').value = s.partnerId;
+            } else {
+              document.getElementById('cfg-partner-id').value = shopChannel === 'lazada' ? '135731' : (shopChannel === 'tiktok' ? '' : '2032989');
+            }
           }
           document.getElementById('cfg-partner-key').value = s.partnerKey || '';
           document.getElementById('cfg-shop-region').value = s.region || 'VN';
@@ -370,6 +812,7 @@ window.currentOrderSubStatus = window.currentOrderSubStatus || 'chua-xu-ly';
     function updateApiConfigChannel() {
       const channel = document.getElementById('cfg-shop-channel').value;
       const badge = document.getElementById('cfg-shop-channel-badge');
+      const pill = document.getElementById('cfg-app-badge-pill');
       const lblPartner = document.getElementById('cfg-lbl-partner-id');
       const hintPartner = document.getElementById('cfg-partner-hint');
       const lblKey = document.getElementById('cfg-lbl-partner-key');
@@ -398,7 +841,7 @@ window.currentOrderSubStatus = window.currentOrderSubStatus || 'chua-xu-ly';
         if (hintKey) hintKey.innerText = 'Đã mã hóa trong D1';
         if (lblOAuth) lblOAuth.innerText = '3. Link Ủy Quyền Chính Thức Shopee Open Platform v2:';
         if (btnAuthText) btnAuthText.innerText = 'Mở Trang Đăng Nhập Shopee Ủy Quyền';
-        if (!partnerInput.value || partnerInput.value === '135731' || partnerInput.value === '739201982') {
+        if (!partnerInput.value || partnerInput.value === '135731' || partnerInput.value === '739201982' || partnerInput.value === '2034206' || partnerInput.value === '2034160') {
           partnerInput.value = '2032989';
         }
         keyInput.value = '';
@@ -412,6 +855,7 @@ window.currentOrderSubStatus = window.currentOrderSubStatus || 'chua-xu-ly';
             <option value="custom">⚙️ Tùy chỉnh (Nhập Partner ID / Key riêng)</option>
           `;
         }
+        if (pill) { pill.innerText = 'In-House Live API'; pill.style.background = '#dcfce7'; pill.style.color = '#15803d'; }
       } else if (channel === 'lazada') {
         if (badge) { badge.className = 'channel-badge lazada'; badge.innerHTML = '🔵 Lazada'; }
         if (lblPartner) lblPartner.innerText = 'App Key (Mã ứng dụng)';
@@ -420,7 +864,7 @@ window.currentOrderSubStatus = window.currentOrderSubStatus || 'chua-xu-ly';
         if (hintKey) hintKey.innerText = 'Nhập secret nếu chưa lưu D1';
         if (lblOAuth) lblOAuth.innerText = '3. Link Ủy Quyền Chính Thức Lazada Open Platform:';
         if (btnAuthText) btnAuthText.innerText = 'Mở Trang Đăng Nhập Lazada Ủy Quyền';
-        if (!partnerInput.value || partnerInput.value === '2032909' || partnerInput.value === '2032989' || partnerInput.value === '739201982') {
+        if (!partnerInput.value || partnerInput.value === '2032909' || partnerInput.value === '2032989' || partnerInput.value === '739201982' || partnerInput.value === '2034206' || partnerInput.value === '2034160') {
           partnerInput.value = '135731';
         }
         keyInput.value = '';
@@ -432,27 +876,33 @@ window.currentOrderSubStatus = window.currentOrderSubStatus || 'chua-xu-ly';
             <option value="custom">⚙️ Tùy chỉnh (Nhập App Key / Secret riêng)</option>
           `;
         }
+        if (pill) { pill.innerText = 'Lazada Live API'; pill.style.background = '#eff6ff'; pill.style.color = '#1d4ed8'; }
       } else if (channel === 'tiktok') {
         if (badge) { badge.className = 'channel-badge tiktok'; badge.innerHTML = '⚫ TikTok Shop'; }
         if (lblPartner) lblPartner.innerText = 'App Key (Mã ứng dụng)';
-        if (hintPartner) hintPartner.innerText = '(Live Partner API)';
+        if (hintPartner) hintPartner.innerText = '(Partner API - Tùy chọn)';
         if (lblKey) lblKey.innerText = 'App Secret (Khóa bí mật)';
-        if (hintKey) hintKey.innerText = 'Nhập secret nếu chưa lưu D1';
+        if (hintKey) hintKey.innerText = 'Chỉ dùng nếu kết nối Partner API OAuth';
         if (lblOAuth) lblOAuth.innerText = '3. Link Ủy Quyền Chính Thức TikTok Shop Partner API:';
         if (btnAuthText) btnAuthText.innerText = 'Mở Trang Đăng Nhập TikTok Shop Ủy Quyền';
-        if (!partnerInput.value || partnerInput.value === '2032909' || partnerInput.value === '2032989' || partnerInput.value === '135731') {
-          partnerInput.value = '739201982';
+        if (partnerInput) {
+          if (partnerInput.value === '2032909' || partnerInput.value === '2032989' || partnerInput.value === '135731' || partnerInput.value === '739201982' || partnerInput.value === '2034206' || partnerInput.value === '2034160') {
+            partnerInput.value = '';
+          }
+          partnerInput.placeholder = 'Nhập App Key từ TikTok Shop Partner Center';
         }
         keyInput.value = '';
         keyInput.placeholder = 'Nhập App Secret từ TikTok Shop Partner Platform...';
         const catSelect = document.getElementById('cfg-app-category');
         if (catSelect) {
           catSelect.innerHTML = `
-            <option value="inhouse" selected>📦 Bán Hàng & Vận Hành (TikTok Shop Live API - App Key 739201982)</option>
+            <option value="inhouse" selected>📦 Bán Hàng & Vận Hành (TikTok Shop Partner API - OAuth)</option>
             <option value="custom">⚙️ Tùy chỉnh (Nhập App Key / Secret riêng)</option>
           `;
         }
+        if (pill) { pill.innerText = 'TikTok Partner API'; pill.style.background = '#f8fafc'; pill.style.color = '#0f172a'; }
       }
+      syncModalChannelModeVisibility();
     }
 
     async function updateOAuthUrlPreview() {
@@ -1282,6 +1732,11 @@ window.filterProductTab = filterProductTab;
 window.filterProductSearch = filterProductSearch;
 window.filterShopTab = filterShopTab;
 window.selectChannel = selectChannel;
+window.selectTikTokConnectMode = selectTikTokConnectMode;
+window.onTikTokModalShopChange = onTikTokModalShopChange;
+window.openTikTokSellerCenterDirect = openTikTokSellerCenterDirect;
+window.verifyTikTokSellerModalSession = verifyTikTokSellerModalSession;
+window.openTikTokCsvFromModal = openTikTokCsvFromModal;
 window.openShopApiConfigModal = openShopApiConfigModal;
 window.updateApiConfigChannel = updateApiConfigChannel;
 window.updateOAuthUrlPreview = updateOAuthUrlPreview;
