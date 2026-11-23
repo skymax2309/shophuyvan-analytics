@@ -188,38 +188,47 @@
     return document.getElementById('inventory-dynamic-root');
   }
 
+  function focusModalElement(id) {
+    try {
+      const el = document.getElementById(id);
+      if (el && typeof el.focus === 'function') {
+        el.focus();
+      }
+    } catch (_) {}
+  }
+
   function ensureModals() {
     if (document.getElementById('r35-modal-inventory-quick-edit')) return;
     const modalHtml = `
-      <div id="r35-modal-inventory-quick-edit" class="r35-modal-backdrop" style="display:none;">
-        <div class="r35-modal">
+      <div id="r35-modal-inventory-quick-edit" class="r35-modal-backdrop" style="display:none;" onclick="if(event.target===this) window.OmiHubWarehouseInventory.closeModals()">
+        <div class="r35-modal r35-modal-box" role="dialog" aria-modal="true" aria-labelledby="r35-title-modal-quick-edit">
           <div class="r35-modal-header">
-            <h3 style="margin:0;font-size:16px;">Sửa nhanh SKU</h3>
-            <button type="button" class="r35-btn r35-btn-sm" onclick="window.OmiHubWarehouseInventory.closeModals()">✕</button>
+            <h3 id="r35-title-modal-quick-edit" style="margin:0;font-size:16px;">Sửa nhanh SKU</h3>
+            <button type="button" class="r35-btn r35-btn-sm" aria-label="Đóng hộp thoại sửa nhanh SKU" onclick="window.OmiHubWarehouseInventory.closeModals()">✕</button>
           </div>
           <div class="r35-modal-body">
             <div class="r35-form-group">
-              <label class="r35-label">Mã SKU</label>
+              <label class="r35-label" for="r35-edit-sku">Mã SKU</label>
               <input type="text" id="r35-edit-sku" class="r35-input" readonly style="background:#f1f5f9;" />
             </div>
             <div class="r35-form-group">
-              <label class="r35-label">Vị trí kệ</label>
+              <label class="r35-label" for="r35-edit-location">Vị trí kệ</label>
               <input type="text" id="r35-edit-location" class="r35-input" />
             </div>
             <div class="r35-form-group">
-              <label class="r35-label">Tồn kho thực tế</label>
-              <input type="number" id="qe-input-stock" class="r35-input" min="0" />
+              <label class="r35-label" for="qe-input-stock">Tồn kho thực tế</label>
+              <input type="number" id="qe-input-stock" class="r35-input" />
             </div>
             <div class="r35-form-group">
-              <label class="r35-label">Giá bán lẻ (₫)</label>
+              <label class="r35-label" for="r35-edit-price">Giá bán lẻ (₫)</label>
               <input type="number" id="r35-edit-price" class="r35-input" min="0" step="1000" />
             </div>
             <div class="r35-form-group">
-              <label class="r35-label">Giá vốn (₫)</label>
+              <label class="r35-label" for="r35-edit-cost">Giá vốn (₫)</label>
               <input type="number" id="r35-edit-cost" class="r35-input" min="0" step="1000" />
             </div>
             <div class="r35-form-group">
-              <label class="r35-label">Cảnh báo tồn tối thiểu</label>
+              <label class="r35-label" for="r35-edit-alert">Cảnh báo tồn tối thiểu</label>
               <input type="number" id="r35-edit-alert" class="r35-input" min="0" />
             </div>
           </div>
@@ -230,41 +239,41 @@
         </div>
       </div>
 
-      <div id="r35-modal-inventory-create" class="r35-modal-backdrop" style="display:none;">
-        <div class="r35-modal">
+      <div id="r35-modal-inventory-create" class="r35-modal-backdrop" style="display:none;" onclick="if(event.target===this) window.OmiHubWarehouseInventory.closeModals()">
+        <div class="r35-modal r35-modal-box" role="dialog" aria-modal="true" aria-labelledby="r35-title-modal-create">
           <div class="r35-modal-header">
-            <h3 style="margin:0;font-size:16px;">Tạo sản phẩm / SKU mới</h3>
-            <button type="button" class="r35-btn r35-btn-sm" onclick="window.OmiHubWarehouseInventory.closeModals()">✕</button>
+            <h3 id="r35-title-modal-create" style="margin:0;font-size:16px;">Tạo sản phẩm / SKU mới</h3>
+            <button type="button" class="r35-btn r35-btn-sm" aria-label="Đóng hộp thoại tạo sản phẩm" onclick="window.OmiHubWarehouseInventory.closeModals()">✕</button>
           </div>
           <div class="r35-modal-body">
             <div class="r35-form-group">
-              <label class="r35-label">Mã SKU *</label>
+              <label class="r35-label" for="create-sku">Mã SKU *</label>
               <input type="text" id="create-sku" class="r35-input" placeholder="Ví dụ: SP-001" oninput="if(document.getElementById('r35-new-sku')) document.getElementById('r35-new-sku').value=this.value" />
               <input type="hidden" id="r35-new-sku" />
             </div>
             <div class="r35-form-group">
-              <label class="r35-label">Tên sản phẩm *</label>
+              <label class="r35-label" for="create-name">Tên sản phẩm *</label>
               <input type="text" id="create-name" class="r35-input" placeholder="Tên sản phẩm đầy đủ" oninput="if(document.getElementById('r35-new-name')) document.getElementById('r35-new-name').value=this.value" />
               <input type="hidden" id="r35-new-name" />
             </div>
             <div class="r35-form-group">
-              <label class="r35-label">Mã vạch (Barcode)</label>
+              <label class="r35-label" for="r35-new-barcode">Mã vạch (Barcode)</label>
               <input type="text" id="r35-new-barcode" class="r35-input" placeholder="893..." />
             </div>
             <div class="r35-form-group">
-              <label class="r35-label">Vị trí kệ</label>
+              <label class="r35-label" for="r35-new-location">Vị trí kệ</label>
               <input type="text" id="r35-new-location" class="r35-input" value="A-01" />
             </div>
             <div class="r35-form-group">
-              <label class="r35-label">Tồn kho ban đầu</label>
+              <label class="r35-label" for="r35-new-stock">Tồn kho ban đầu</label>
               <input type="number" id="r35-new-stock" class="r35-input" value="0" min="0" />
             </div>
             <div class="r35-form-group">
-              <label class="r35-label">Giá bán lẻ (₫)</label>
+              <label class="r35-label" for="r35-new-price">Giá bán lẻ (₫)</label>
               <input type="number" id="r35-new-price" class="r35-input" value="0" min="0" step="1000" />
             </div>
             <div class="r35-form-group">
-              <label class="r35-label">Giá vốn (₫)</label>
+              <label class="r35-label" for="r35-new-cost">Giá vốn (₫)</label>
               <input type="number" id="r35-new-cost" class="r35-input" value="0" min="0" step="1000" />
             </div>
           </div>
@@ -275,17 +284,17 @@
         </div>
       </div>
 
-      <div id="r35-modal-inventory-bulk" class="r35-modal-backdrop" style="display:none;">
-        <div class="r35-modal" style="max-width:600px;">
+      <div id="r35-modal-inventory-bulk" class="r35-modal-backdrop" style="display:none;" onclick="if(event.target===this) window.OmiHubWarehouseInventory.closeModals()">
+        <div class="r35-modal r35-modal-box" role="dialog" aria-modal="true" aria-labelledby="r35-title-modal-bulk" style="max-width:600px;">
           <div class="r35-modal-header">
-            <h3 style="margin:0;font-size:16px;">Sửa tồn kho hàng loạt</h3>
-            <button type="button" class="r35-btn r35-btn-sm" onclick="window.OmiHubWarehouseInventory.closeModals()">✕</button>
+            <h3 id="r35-title-modal-bulk" style="margin:0;font-size:16px;">Sửa tồn kho hàng loạt</h3>
+            <button type="button" class="r35-btn r35-btn-sm" aria-label="Đóng hộp thoại sửa hàng loạt" onclick="window.OmiHubWarehouseInventory.closeModals()">✕</button>
           </div>
           <div class="r35-modal-body">
             <div style="font-size:12.5px;color:#64748b;margin-bottom:12px;">
               Nhập danh sách điều chỉnh (mỗi dòng một SKU, định dạng: <code>SKU,+10</code> hoặc <code>SKU,-5</code>)
             </div>
-            <textarea id="r35-bulk-input" class="r35-input" style="height:120px;font-family:monospace;" placeholder="SKU-001,+10&#10;SKU-002,-5" oninput="window.OmiHubWarehouseInventory.invalidateBulkPreview()"></textarea>
+            <textarea id="r35-bulk-input" class="r35-input" style="height:120px;font-family:monospace;width:100%;" placeholder="SKU-001,+10&#10;SKU-002,-5" oninput="window.OmiHubWarehouseInventory.invalidateBulkPreview()"></textarea>
             <div id="r35-bulk-preview-result" style="margin-top:12px;font-size:12.5px;"></div>
           </div>
           <div class="r35-modal-footer">
@@ -297,27 +306,27 @@
         </div>
       </div>
 
-      <div id="r35-modal-inventory-po" class="r35-modal-backdrop" style="display:none;">
-        <div class="r35-modal">
+      <div id="r35-modal-inventory-po" class="r35-modal-backdrop" style="display:none;" onclick="if(event.target===this) window.OmiHubWarehouseInventory.closeModals()">
+        <div class="r35-modal r35-modal-box" role="dialog" aria-modal="true" aria-labelledby="r35-title-modal-po">
           <div class="r35-modal-header">
-            <h3 style="margin:0;font-size:16px;">Nhập hàng theo đơn mua (PO)</h3>
-            <button type="button" class="r35-btn r35-btn-sm" onclick="window.OmiHubWarehouseInventory.closeModals()">✕</button>
+            <h3 id="r35-title-modal-po" style="margin:0;font-size:16px;">Nhập hàng theo đơn mua (PO)</h3>
+            <button type="button" class="r35-btn r35-btn-sm" aria-label="Đóng hộp thoại nhập PO" onclick="window.OmiHubWarehouseInventory.closeModals()">✕</button>
           </div>
           <div class="r35-modal-body">
             <div class="r35-form-group">
-              <label class="r35-label">Mã đơn mua (PO ID)</label>
+              <label class="r35-label" for="r35-po-id">Mã đơn mua (PO ID)</label>
               <input type="text" id="r35-po-id" class="r35-input" placeholder="PO-20261122-01" />
             </div>
             <div class="r35-form-group">
-              <label class="r35-label">Mã SKU nhận hàng</label>
+              <label class="r35-label" for="r35-po-sku">Mã SKU nhận hàng</label>
               <input type="text" id="r35-po-sku" class="r35-input" />
             </div>
             <div class="r35-form-group">
-              <label class="r35-label">Số lượng thực nhận</label>
+              <label class="r35-label" for="r35-po-qty">Số lượng thực nhận</label>
               <input type="number" id="r35-po-qty" class="r35-input" min="1" value="10" />
             </div>
             <div class="r35-form-group">
-              <label class="r35-label">Đơn giá nhập mới (₫)</label>
+              <label class="r35-label" for="r35-po-cost">Đơn giá nhập mới (₫)</label>
               <input type="number" id="r35-po-cost" class="r35-input" min="0" step="1000" />
             </div>
           </div>
@@ -328,11 +337,11 @@
         </div>
       </div>
 
-      <div id="r35-modal-channel-sync" class="r35-modal-backdrop" style="display:none;">
-        <div class="r35-modal">
+      <div id="r35-modal-channel-sync" class="r35-modal-backdrop" style="display:none;" onclick="if(event.target===this) window.OmiHubWarehouseInventory.closeModals()">
+        <div class="r35-modal r35-modal-box" role="dialog" aria-modal="true" aria-labelledby="r35-title-modal-sync">
           <div class="r35-modal-header">
-            <h3 style="margin:0;font-size:16px;">Đồng bộ tồn kho đa kênh</h3>
-            <button type="button" class="r35-btn r35-btn-sm" onclick="window.OmiHubWarehouseInventory.closeModals()">✕</button>
+            <h3 id="r35-title-modal-sync" style="margin:0;font-size:16px;">Đồng bộ tồn kho đa kênh</h3>
+            <button type="button" id="r35-btn-sync-close" class="r35-btn r35-btn-sm" aria-label="Đóng hộp thoại đồng bộ tồn kho" onclick="window.OmiHubWarehouseInventory.closeModals()">✕</button>
           </div>
           <div class="r35-modal-body">
             <div style="font-size:13px;line-height:1.6;color:#334155;">
@@ -352,8 +361,23 @@
     `;
 
     const div = document.createElement('div');
+    div.id = 'r35-inventory-modals-host';
     div.innerHTML = modalHtml;
     document.body.appendChild(div);
+
+    if (!state._escBound && typeof document.addEventListener === 'function') {
+      state._escBound = true;
+      document.addEventListener('keydown', function (ev) {
+        if (ev && (ev.key === 'Escape' || ev.key === 'Esc')) {
+          if (
+            window.OmiHubWarehouseInventory &&
+            typeof window.OmiHubWarehouseInventory.closeModals === 'function'
+          ) {
+            window.OmiHubWarehouseInventory.closeModals();
+          }
+        }
+      });
+    }
   }
 
   function renderCategoryOptions() {
@@ -758,9 +782,27 @@
       renderView();
     },
     closeModals: function () {
-      document.querySelectorAll('.r35-modal-backdrop').forEach(el => el.style.display = 'none');
+      const modalIds = [
+        'r35-modal-inventory-quick-edit',
+        'r35-modal-inventory-create',
+        'r35-modal-inventory-bulk',
+        'r35-modal-inventory-po',
+        'r35-modal-channel-sync',
+      ];
+      for (const id of modalIds) {
+        const modalEl = document.getElementById(id);
+        if (modalEl && modalEl.style) {
+          modalEl.style.display = 'none';
+        }
+      }
+      if (typeof document.querySelectorAll === 'function') {
+        document.querySelectorAll('.r35-modal-backdrop').forEach(el => {
+          if (el && el.style) el.style.display = 'none';
+        });
+      }
     },
     openQuickEdit: function (sku) {
+      ensureModals();
       const p = state.products.find(x => x.sku === sku);
       if (!p) return;
       document.getElementById('r35-edit-sku').value = p.sku;
@@ -771,6 +813,7 @@
       document.getElementById('r35-edit-cost').value = p.costPrice ?? p.cost_price ?? 0;
       document.getElementById('r35-edit-alert').value = p.minStockAlert ?? p.min_stock_alert ?? 10;
       document.getElementById('r35-modal-inventory-quick-edit').style.display = 'flex';
+      focusModalElement('r35-edit-location');
     },
     saveQuickEdit: async function () {
       const sku = document.getElementById('r35-edit-sku').value;
@@ -791,12 +834,14 @@
       }
     },
     openCreateModal: function () {
+      ensureModals();
       if (document.getElementById('create-sku')) document.getElementById('create-sku').value = '';
       if (document.getElementById('create-name')) document.getElementById('create-name').value = '';
       if (document.getElementById('r35-new-sku')) document.getElementById('r35-new-sku').value = '';
       if (document.getElementById('r35-new-name')) document.getElementById('r35-new-name').value = '';
       document.getElementById('r35-new-barcode').value = '';
       document.getElementById('r35-modal-inventory-create').style.display = 'flex';
+      focusModalElement('create-sku');
     },
     saveNewProduct: async function () {
       const sku = (document.getElementById('create-sku')?.value || document.getElementById('r35-new-sku')?.value || '').trim();
@@ -823,12 +868,14 @@
       }
     },
     openBulkModal: function () {
+      ensureModals();
       state.lastPreviewToken = null;
       document.getElementById('r35-bulk-input').value = '';
       document.getElementById('r35-bulk-preview-result').innerHTML = '';
       document.getElementById('r35-btn-bulk-apply').style.display = 'none';
       document.getElementById('r35-btn-bulk-rollback').style.display = state.lastBatchId ? 'inline-block' : 'none';
       document.getElementById('r35-modal-inventory-bulk').style.display = 'flex';
+      focusModalElement('r35-bulk-input');
     },
     invalidateBulkPreview: function () {
       state.lastPreviewToken = null;
@@ -907,9 +954,11 @@
       }
     },
     openPoModal: function () {
+      ensureModals();
       document.getElementById('r35-po-id').value = `PO-${new Date().toISOString().slice(0, 10).replace(/-/g, '')}-01`;
       document.getElementById('r35-po-sku').value = state.products[0]?.sku || '';
       document.getElementById('r35-modal-inventory-po').style.display = 'flex';
+      focusModalElement('r35-po-id');
     },
     submitPoReceipt: async function () {
       const poId = (document.getElementById('r35-po-id').value || '').trim();
@@ -933,7 +982,9 @@
       }
     },
     openSyncModal: function () {
+      ensureModals();
       document.getElementById('r35-modal-channel-sync').style.display = 'flex';
+      focusModalElement('r35-btn-sync-close');
     },
     getState: function () {
       return Object.assign({}, state);

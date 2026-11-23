@@ -8,6 +8,10 @@ const WAREHOUSE_INVENTORY_PATH = path.resolve(
   process.cwd(),
   'apps/fe/js/inventory/warehouse-inventory.js'
 );
+const R35_ERP_MOBILE_CSS_PATH = path.resolve(
+  process.cwd(),
+  'apps/fe/css/r35-erp-mobile.css'
+);
 
 interface MockElement {
   id: string;
@@ -16,6 +20,7 @@ interface MockElement {
   value: string;
   style: Record<string, string>;
   children: MockElement[];
+  focus: () => void;
   appendChild: (child: MockElement) => MockElement;
 }
 
@@ -24,6 +29,7 @@ function createHarness(
 ) {
   const calls: Array<{ method: string; url: string; options?: any }> = [];
   const elements = new Map<string, MockElement>();
+  const keydownListeners: Array<(ev: any) => void> = [];
 
   function makeEl(id: string, tagName = 'DIV'): MockElement {
     const el: MockElement = {
@@ -33,6 +39,9 @@ function createHarness(
       value: '',
       style: { display: 'block' },
       children: [],
+      focus() {
+        documentMock.activeElement = this;
+      },
       appendChild(child: MockElement) {
         this.children.push(child);
         return child;
@@ -40,6 +49,21 @@ function createHarness(
     };
     elements.set(id, el);
     return el;
+  }
+
+  function registerIdsFromHtml(html: string) {
+    const idRegex = /<([a-zA-Z0-9-]+)[^>]*\bid="([^"]+)"[^>]*>/g;
+    let match: RegExpExecArray | null;
+    while ((match = idRegex.exec(html)) !== null) {
+      const tag = match[1].toUpperCase();
+      const foundId = match[2];
+      if (!elements.has(foundId)) {
+        const created = makeEl(foundId, tag);
+        if (match[0].includes('display:none')) {
+          created.style.display = 'none';
+        }
+      }
+    }
   }
 
   const panel = makeEl('view-product-list', 'DIV');
@@ -53,10 +77,20 @@ function createHarness(
       children: [] as MockElement[],
       appendChild(child: MockElement) {
         this.children.push(child);
+        if (child && child.id) {
+          elements.set(child.id, child);
+        }
+        if (child && child.innerHTML) {
+          registerIdsFromHtml(child.innerHTML);
+        }
         return child;
       },
     },
-    addEventListener() {},
+    addEventListener(event: string, cb: (ev: any) => void) {
+      if (event === 'keydown') {
+        keydownListeners.push(cb);
+      }
+    },
     createElement(tag: string) {
       return makeEl(`created-${Math.random().toString(36).slice(2, 8)}`, tag.toUpperCase());
     },
@@ -111,6 +145,7 @@ function createHarness(
     getRootHtml: () => root.innerHTML,
     elements,
     windowMock,
+    keydownListeners,
   };
 }
 
@@ -454,4 +489,117 @@ test('TC-R39-M2-04: renders explicit error banner on HTTP 401/403/500 and networ
   html = harness.getRootHtml();
   assert.ok(!html.includes('data-state="error"'), '200 empty must not render error');
   assert.ok(html.includes('Không có sản phẩm nào phù hợp'), '200 empty must render genuine empty message');
+});
+
+test('TC-R39-UIA-01: aligns all 5 inventory modal dialog classes (.r35-modal.r35-modal-box), form-group/label CSS rules, and open/close/Escape handlers with 0 write mutations', async () => {
+  const css = fs.readFileSync(R35_ERP_MOBILE_CSS_PATH, 'utf8');
+  assert.ok(
+    /\.r35-modal,\s*\.r35-modal-box\s*\{/.test(css),
+    'r35-erp-mobile.css must style both .r35-modal and .r35-modal-box identically'
+  );
+  assert.ok(
+    /\.r35-form-group\s*\{/.test(css),
+    'r35-erp-mobile.css must define .r35-form-group layout rule'
+  );
+  assert.ok(
+    /\.r35-label\s*\{/.test(css),
+    'r35-erp-mobile.css must define .r35-label block typography rule'
+  );
+  assert.ok(
+    css.includes('max-width: calc(100vw - 24px)'),
+    'r35-erp-mobile.css must define responsive mobile max-width for modals'
+  );
+
+  const sampleItems = [
+    {
+      sku: '1_BO_CS_300W_K268',
+      product_name: '1 BỘ CS 300W K268',
+      shelf_location: 'A-01',
+      stock_quantity: 126,
+      reserved_quantity: 0,
+      available_stock: 126,
+      min_stock_alert: 5,
+      selling_price: 189000,
+      cost_price: 67000,
+      status: 'ACTIVE',
+    },
+    {
+      sku: '1_BO_NHONG_DIEN_K269',
+      product_name: '1 Bộ nhông điện K269',
+      shelf_location: 'A-01',
+      stock_quantity: -10,
+      reserved_quantity: 0,
+      available_stock: -10,
+      min_stock_alert: 5,
+      selling_price: 85000,
+      cost_price: 25000,
+      status: 'ACTIVE',
+    },
+  ];
+
+  const harness = createHarness(async () => ({
+    status: 200,
+    ok: true,
+    json: {
+      success: true,
+      data: {
+        items: sampleItems,
+        total: 2,
+        tabCounts: { all: 2, active: 1, lowStock: 0, outOfStock: 1, hidden: 0 },
+      },
+    },
+  }));
+
+  await harness.controller.init();
+  const modalsHost = harness.elements.get('r35-inventory-modals-host');
+  assert.ok(modalsHost, 'Must mount #r35-inventory-modals-host container');
+
+  const modalHtml = modalsHost.innerHTML;
+  const dialogMatches = modalHtml.match(/class="r35-modal r35-modal-box" role="dialog" aria-modal="true"/g) || [];
+  assert.equal(dialogMatches.length, 5, 'All 5 inventory modals must render .r35-modal.r35-modal-box with role=dialog and aria-modal=true');
+
+  // Open Quick Edit for active SKU
+  harness.controller.openQuickEdit('1_BO_CS_300W_K268');
+  assert.equal(harness.elements.get('r35-modal-inventory-quick-edit')?.style.display, 'flex');
+  assert.equal(harness.elements.get('r35-edit-sku')?.value, '1_BO_CS_300W_K268');
+  assert.equal(harness.elements.get('r35-edit-location')?.value, 'A-01');
+  assert.equal(String(harness.elements.get('qe-input-stock')?.value), '126');
+  assert.equal(String(harness.elements.get('r35-edit-price')?.value), '189000');
+  assert.equal(String(harness.elements.get('r35-edit-cost')?.value), '67000');
+  assert.equal(String(harness.elements.get('r35-edit-alert')?.value), '5');
+
+  // Open Quick Edit for negative-stock SKU (-10 preserved)
+  harness.controller.openQuickEdit('1_BO_NHONG_DIEN_K269');
+  assert.equal(String(harness.elements.get('qe-input-stock')?.value), '-10');
+
+  // Escape key closes modal
+  assert.ok(harness.keydownListeners.length >= 1, 'Must register keydown Escape listener');
+  harness.keydownListeners[0]({ key: 'Escape' });
+  assert.equal(harness.elements.get('r35-modal-inventory-quick-edit')?.style.display, 'none');
+
+  // Open & close remaining 4 modals
+  harness.controller.openCreateModal();
+  assert.equal(harness.elements.get('r35-modal-inventory-create')?.style.display, 'flex');
+  harness.controller.closeModals();
+  assert.equal(harness.elements.get('r35-modal-inventory-create')?.style.display, 'none');
+
+  harness.controller.openBulkModal();
+  assert.equal(harness.elements.get('r35-modal-inventory-bulk')?.style.display, 'flex');
+  harness.controller.closeModals();
+  assert.equal(harness.elements.get('r35-modal-inventory-bulk')?.style.display, 'none');
+
+  harness.controller.openPoModal();
+  assert.equal(harness.elements.get('r35-modal-inventory-po')?.style.display, 'flex');
+  assert.equal(harness.elements.get('r35-po-sku')?.value, '1_BO_CS_300W_K268');
+  harness.controller.closeModals();
+  assert.equal(harness.elements.get('r35-modal-inventory-po')?.style.display, 'none');
+
+  harness.controller.openSyncModal();
+  assert.equal(harness.elements.get('r35-modal-channel-sync')?.style.display, 'flex');
+  harness.controller.closeModals();
+  assert.equal(harness.elements.get('r35-modal-channel-sync')?.style.display, 'none');
+
+  // Confirm 0 write requests were made
+  const writeCalls = harness.calls.filter(c => c.method !== 'GET');
+  assert.equal(writeCalls.length, 0, 'Modal open/close lifecycle must emit 0 write API calls');
 });
