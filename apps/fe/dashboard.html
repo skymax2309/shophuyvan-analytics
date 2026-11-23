@@ -18,6 +18,7 @@
   <link rel="stylesheet" href="./css/omihub-dashboard-shell.css">
   <script src="./js/auth/owner-access.js"></script>
   <script src="./js/orders/order-period-history.js"></script>
+  <script src="./js/scanner/omihub-camera-scanner.js"></script>
   <style>
     /* R14 RESPONSIVE SHOP CARDS FOR MOBILE */
     @media (max-width: 768px) {
@@ -459,7 +460,7 @@
             </div>
             <div class="date-range-box" onclick="openModal('modal-date-picker')" title="Chọn ngày tùy chỉnh">
               <svg width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="18" rx="2"/><line x1="16" y1="2" x2="16" y2="6"/><line x1="8" y1="2" x2="8" y2="6"/><line x1="3" y1="10" x2="21" y2="10"/></svg>
-              <span id="active-date-display">19/11/2026 — 19/11/2026</span>
+              <span id="active-date-display">Hôm nay</span>
             </div>
           </div>
           <div class="shop-select-box" onclick="openModal('modal-shop-selector')" title="Lọc theo cửa hàng">
@@ -751,32 +752,54 @@
                 <div class="page-title">Quét Mã Vạch Đóng Gói (Bulk Scan Packing)</div>
                 <div class="page-subtitle">Kiểm soát đơn trùng lặp, chống giao nhầm hàng và tạo biên bản giao ca</div>
               </div>
-              <div style="display:flex; gap:8px;">
-                <button class="btn btn-secondary" onclick="toggleScanSound()">🔊 Âm thanh bíp: Bật</button>
+                            <div style="display:flex; gap:8px;">
+                <button class="btn btn-secondary" id="btn-scanner-toggle-sound" onclick="OmiHubScanner.toggleSound()">🔊 Âm thanh: Bật</button>
                 <button class="btn btn-primary" onclick="showToast('Kết xuất biên bản bàn giao ca vận chuyển')">📝 Xuất biên bản giao</button>
               </div>
             </div>
 
-            <!-- Subtabs -->
-            <div class="feature-tabs-bar">
-              <button class="feature-tab-btn active">📦 Đóng gói hàng loạt</button>
-              <button class="feature-tab-btn" onclick="showToast('Chuyển sang chế độ Quét hoàn hàng')">↩️ Quét hoàn hàng</button>
-              <button class="feature-tab-btn" onclick="showToast('Chuyển sang chế độ Tạo phiếu giao ca')">📋 Tạo phiếu giao</button>
-              <button class="feature-tab-btn" onclick="showToast('Chuyển sang chế độ Tạo phiếu hoàn')">📑 Tạo phiếu hoàn</button>
+            <!-- Subtabs / Workflows -->
+            <div class="feature-tabs-bar scanner-mode-tabs" style="margin-bottom:16px;">
+              <button class="feature-tab-btn scanner-mode-tab active" data-mode="packing" onclick="OmiHubScanner.setScannerMode('packing')">📦 Đóng gói hàng</button>
+              <button class="feature-tab-btn scanner-mode-tab" data-mode="view" onclick="OmiHubScanner.setScannerMode('view')">🔍 Xem đơn / Hành trình</button>
+              <button class="feature-tab-btn scanner-mode-tab" data-mode="return" onclick="OmiHubScanner.setScannerMode('return')">↩️ Quét nhận hoàn</button>
             </div>
 
-            <!-- Laser Scanner Simulation -->
-            <div style="background:#0b1120; border-radius:14px; padding:24px; color:#fff; margin-bottom:20px; display:flex; flex-direction:column; align-items:center; position:relative; overflow:hidden; border:1px solid #1e293b;">
-              <div style="position:absolute; width:90%; height:2px; background:#ef4444; animation:scanBeam 1.8s infinite ease-in-out; box-shadow:0 0 12px #ef4444;"></div>
-              <div style="font-size:15px; font-weight:700; color:#38bdf8; margin-bottom:6px;">MÁY QUÉT ĐANG HOẠT ĐỘNG</div>
-              <div style="font-size:12px; color:#94a3b8; margin-bottom:16px;">Hướng máy quét barcode hoặc camera vào mã vận đơn SPX / J&T / GHN / NinjaVan</div>
-              <div style="display:flex; gap:10px; width:100%; max-width:540px;">
-                <input type="text" id="scan-page-input" class="search-input" style="background:#1e293b; border-color:#334155; color:#fff; flex:1;" placeholder="Quét hoặc nhập mã vận đơn..." />
-                <button class="btn btn-primary" onclick="simulateScanPageCode()">Xác nhận (Enter)</button>
+            <!-- Real Camera Viewfinder Stage -->
+            <div class="scanner-viewfinder-container">
+              <div class="scanner-camera-status-bar" id="scanner-camera-status" style="font-size:12px; color:#94a3b8; margin-bottom:10px; text-align:center;">Camera đang tắt. Bấm "Bật Camera" hoặc nhập mã thủ công.</div>
+              <div class="scanner-camera-stage">
+                <video id="scanner-camera-video" class="scanner-camera-video" playsinline muted autoplay style="display:none;"></video>
+                <div id="scanner-camera-placeholder" style="display:flex; flex-direction:column; align-items:center; justify-content:center; height:100%; color:#94a3b8; text-align:center; padding:20px;">
+                  <div style="font-size:36px; margin-bottom:8px;">📷</div>
+                  <div style="font-weight:600; font-size:14px; color:#f8fafc;">Camera Quét Mã Vận Đơn / QR</div>
+                  <div style="font-size:12px; margin-top:4px;">Nhấn "Bật Camera" bên dưới để quét trực tiếp qua camera sau điện thoại</div>
+                </div>
+                <div class="scanner-reticle-overlay">
+                  <div class="scanner-reticle-laser"></div>
+                </div>
+              </div>
+
+              <!-- Controls Toolbar -->
+              <div class="scanner-toolbar-controls">
+                <button class="scanner-tool-btn" id="btn-scanner-start-camera" onclick="OmiHubScanner.toggleCamera()">▶️ Bật Camera</button>
+                <button class="scanner-tool-btn" id="btn-scanner-flip-camera" onclick="OmiHubScanner.flipCamera()">🔄 Đổi Camera</button>
+                <button class="scanner-tool-btn" id="btn-scanner-toggle-torch" onclick="OmiHubScanner.toggleTorch()" disabled>💡 Bật Đèn Flash</button>
+                <label style="display:flex; align-items:center; gap:6px; font-size:12px; color:#cbd5e1; cursor:pointer; margin-left:auto;">
+                  <input type="checkbox" id="scanner-auto-photo-check" checked onchange="OmiHubScanner.toggleAutoPhoto()" /> Chụp ảnh tự động
+                </label>
               </div>
             </div>
 
-            <!-- Scanned Live Table -->
+            <!-- Physical Scanner / Keyboard Input Fallback -->
+            <div style="background:#1e293b; border-radius:10px; padding:12px 16px; margin-bottom:16px; display:flex; gap:10px; align-items:center; border:1px solid #334155;">
+              <input type="text" id="scan-page-input" class="search-input" style="background:#0f172a; border-color:#334155; color:#fff; flex:1;" placeholder="Quét mã bằng súng barcode USB/Bluetooth, hoặc nhập mã vận đơn / mã đơn..." />
+              <button class="btn btn-primary" onclick="OmiHubScanner.manualSubmit()">Xác nhận (Enter)</button>
+            </div>
+
+            <!-- Resolved Order Card & Timeline -->
+            <div id="scanner-resolved-order-card" class="scanner-resolved-card" style="display:none;"></div>
+<!-- Scanned Live Table -->
             <div class="data-card">
               <div style="padding:14px 16px; border-bottom:1px solid var(--border); display:flex; justify-content:space-between; align-items:center;">
                 <strong>Danh Sách Đơn Đã Đóng Gói Trong Ca Hôm Nay</strong>

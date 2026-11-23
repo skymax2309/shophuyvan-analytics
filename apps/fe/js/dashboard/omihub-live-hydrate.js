@@ -7,7 +7,7 @@ var shopList = window.shopList;
 window.currentOrderMainStatus = window.currentOrderMainStatus || 'cho-lay-hang';
 window.currentOrderSubStatus = window.currentOrderSubStatus || 'chua-xu-ly';
 
-    // DEVICE SWITCHER
+    // DEVICE SWITCHER (Preview Only on Desktop; Native Full-Width on Mobile)
     function setDeviceMode(mode) {
       state.deviceMode = mode;
       document.querySelectorAll('.device-btn').forEach(btn => btn.classList.remove('active'));
@@ -16,21 +16,28 @@ window.currentOrderSubStatus = window.currentOrderSubStatus || 'chua-xu-ly';
 
       const stage = document.getElementById('canvas-stage');
       const root = document.getElementById('app-root');
+      const isMobileScreen = typeof window !== 'undefined' && window.innerWidth <= 1024;
 
       if (mode === 'mobile') {
-        stage.classList.add('mobile-frame-active');
-        root.style.maxWidth = '390px';
-        root.style.margin = '0 auto';
-        showToast('Đang hiển thị chế độ Mobile iPhone (390px × 844px)');
+        if (!isMobileScreen && stage) stage.classList.add('mobile-frame-active');
+        if (root) {
+          root.style.maxWidth = isMobileScreen ? '100%' : '390px';
+          root.style.margin = isMobileScreen ? '0' : '0 auto';
+        }
+        showToast('Đang hiển thị chế độ Mobile iPhone (390px)');
       } else if (mode === 'desktop') {
-        stage.classList.remove('mobile-frame-active');
-        root.style.maxWidth = '100%';
-        root.style.margin = '0';
+        if (stage) stage.classList.remove('mobile-frame-active');
+        if (root) {
+          root.style.maxWidth = '100%';
+          root.style.margin = '0';
+        }
         showToast('Đang hiển thị chế độ Desktop toàn diện OmiHub (Full-width)');
       } else {
-        stage.classList.remove('mobile-frame-active');
-        root.style.maxWidth = '100%';
-        root.style.margin = '0';
+        if (stage) stage.classList.remove('mobile-frame-active');
+        if (root) {
+          root.style.maxWidth = '100%';
+          root.style.margin = '0';
+        }
         showToast('Đang hiển thị chế độ Toàn màn hình (Fluid)');
       }
     }
@@ -73,7 +80,21 @@ window.currentOrderSubStatus = window.currentOrderSubStatus || 'chua-xu-ly';
       document.getElementById('mobile-drawer-overlay').classList.toggle('active');
     }
 
-    // DATE FILTER
+    // DYNAMIC DATE UTILITIES (Vietnam Asia/Ho_Chi_Minh Timezone UTC+7)
+    function formatVnDate(date) {
+      const d = String(date.getDate()).padStart(2, '0');
+      const m = String(date.getMonth() + 1).padStart(2, '0');
+      const y = date.getFullYear();
+      return `${d}/${m}/${y}`;
+    }
+
+    function getVnNow() {
+      const now = new Date();
+      const utc = now.getTime() + (now.getTimezoneOffset() * 60000);
+      return new Date(utc + (3600000 * 7));
+    }
+
+    // DATE FILTER (Dynamic real date calculation & delegation to real D1 sales report)
     function setDateFilter(filter, el) {
       state.activeDateFilter = filter;
       if (el) {
@@ -82,25 +103,41 @@ window.currentOrderSubStatus = window.currentOrderSubStatus || 'chua-xu-ly';
       }
       const display = document.getElementById('active-date-display');
       const sub = document.getElementById('chart-date-subtitle');
+      const vnNow = getVnNow();
+      const todayStr = formatVnDate(vnNow);
 
       if (filter === 'today') {
-        display.innerText = '19/11/2026 — 19/11/2026';
-        sub.innerText = '13/11 - 19/11';
-        updateMetrics(363000, -481125, 0, 4);
+        if (display) display.innerText = `${todayStr} — ${todayStr}`;
+        if (sub) sub.innerText = `Hôm nay (${todayStr})`;
       } else if (filter === 'yesterday') {
-        display.innerText = '18/11/2026 — 18/11/2026';
-        sub.innerText = '12/11 - 18/11';
-        updateMetrics(2540000, 420000, 3, 24);
+        const yest = new Date(vnNow.getTime() - 86400000);
+        const yestStr = formatVnDate(yest);
+        if (display) display.innerText = `${yestStr} — ${yestStr}`;
+        if (sub) sub.innerText = `Hôm qua (${yestStr})`;
       } else if (filter === '7days') {
-        display.innerText = '13/11/2026 — 19/11/2026';
-        sub.innerText = '13/11 - 19/11 (7 ngày)';
-        updateMetrics(14264000, 3850000, 20, 137);
+        const d7 = new Date(vnNow.getTime() - 6 * 86400000);
+        const d7Str = formatVnDate(d7);
+        if (display) display.innerText = `${d7Str} — ${todayStr}`;
+        if (sub) sub.innerText = `${d7Str} - ${todayStr} (7 ngày)`;
       } else if (filter === '30days') {
-        display.innerText = '21/10/2026 — 19/11/2026';
-        sub.innerText = '30 ngày qua';
-        updateMetrics(64890000, 18920000, 74, 612);
+        const d30 = new Date(vnNow.getTime() - 29 * 86400000);
+        const d30Str = formatVnDate(d30);
+        if (display) display.innerText = `${d30Str} — ${todayStr}`;
+        if (sub) sub.innerText = `30 ngày qua (${d30Str} - ${todayStr})`;
       }
-      showToast('Đã cập nhật dữ liệu lọc: ' + (el ? el.innerText : filter));
+
+      // Delegate to real D1 sales analytics if loaded
+      if (window.OmiHubSalesReport && typeof window.OmiHubSalesReport.setPreset === 'function') {
+        window.OmiHubSalesReport.setPreset(filter);
+      } else if (window.__OMIHUB_LIVE_STATE__?.stats) {
+        const s = window.__OMIHUB_LIVE_STATE__.stats;
+        const ordEl = document.getElementById('metric-orders');
+        if (ordEl) ordEl.innerText = (typeof s.todayOrders === 'number' ? s.todayOrders : 0).toLocaleString('vi-VN');
+        const revEl = document.getElementById('metric-revenue');
+        if (revEl) revEl.innerText = (typeof s.todayGmv === 'number' ? s.todayGmv : 0).toLocaleString('vi-VN') + ' ₫';
+      }
+
+      showToast('Đã chọn khoảng thời gian: ' + (el ? el.innerText : filter));
     }
 
     function updateMetrics(rev, prof, ret, ord) {
