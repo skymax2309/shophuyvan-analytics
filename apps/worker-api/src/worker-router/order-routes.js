@@ -4,6 +4,7 @@ import { actualCarrierSql } from '../routes/orders/cost-resolution.js'
 import { dirtyOrderItemMarkerSql } from '../routes/orders/orders-list-route-helpers.js'
 import { clearOrderCountCache } from '../routes/orders/read-update-webhook.js'
 import { clearFilterOptionsCache } from '../routes/orders/read-update-webhook-support.js'
+import { authenticateWarehouseOperator, authorizeShopAccess } from '../routes/admin/index.js'
 
 async function responseJsonSafe(response) {
   try {
@@ -271,15 +272,53 @@ export async function handleOrderWorkerRoutes(request, env, ctx, cors, url, deps
   }
 
   if (url.pathname.startsWith("/api/orders/") && url.pathname.endsWith("/oms-status") && request.method === "PATCH") {
+    const auth = await authenticateWarehouseOperator(request, env, 'orders.fulfill')
+    if (!auth.ok) {
+      return Response.json({
+        status: auth.status === 401 ? 'unauthorized' : 'forbidden',
+        error: auth.error
+      }, { status: auth.status, headers: cors })
+    }
+
     const orderId = decodeURIComponent(url.pathname.split("/")[3])
+    if (auth.user && auth.user.role !== 'admin') {
+      const existing = await env.DB.prepare('SELECT order_id, shop FROM orders_v2 WHERE order_id = ? LIMIT 1').bind(orderId).first().catch(() => null)
+      if (existing && !authorizeShopAccess(auth.user, existing.shop)) {
+        return Response.json({
+          status: 'forbidden',
+          error: `Tài khoản ${auth.user.username} không có quyền xử lý đơn thuộc shop "${existing.shop}".`
+        }, { status: 403, headers: cors })
+      }
+    }
+
     clearOmsBadgeCache()
     clearOrderCountCache()
-    return updateOmsStatus(request, env, cors, orderId, ctx)
+    const res = await updateOmsStatus(request, env, cors, orderId, ctx)
+    try {
+      const updatedOrder = await env.DB.prepare('SELECT order_id, platform, shop, oms_status, shipping_status, tracking_number FROM orders_v2 WHERE order_id = ? LIMIT 1').bind(orderId).first().catch(() => null)
+      if (updatedOrder && res && typeof res.clone === 'function') {
+        const cloned = res.clone()
+        const data = await cloned.json().catch(() => null)
+        if (data && (data.status === 'ok' || data.changed !== undefined)) {
+          data.order = updatedOrder
+          return Response.json(data, { status: res.status, headers: res.headers })
+        }
+      }
+    } catch (_) {}
+    return res
   }
 
   // Cập nhật nhiều đơn cùng lúc (HỖ TRỢ 2 TẦNG TRẠNG THÁI)
   if (url.pathname === "/api/orders/bulk-oms-status" && request.method === "POST") {
-    const { order_ids, oms_status, shipping_status } = await request.json()
+    const auth = await authenticateWarehouseOperator(request, env, 'orders.fulfill')
+    if (!auth.ok) {
+      return Response.json({
+        status: auth.status === 401 ? 'unauthorized' : 'forbidden',
+        error: auth.error
+      }, { status: auth.status, headers: cors })
+    }
+
+    const { order_ids, oms_status, shipping_status } = await request.json().catch(() => ({}))
     const normalizedStatus = normalizeOmsStatusPair(oms_status, shipping_status)
     const orderIds = [...new Set((order_ids || []).map(id => String(id ?? '').trim()).filter(Boolean))]
     if (!orderIds.length || !normalizedStatus.oms)
@@ -294,13 +333,25 @@ export async function handleOrderWorkerRoutes(request, env, ctx, cors, url, deps
     const skippedIds = []
     const errors = []
     for (const orderId of orderIds) {
+      if (auth.user && auth.user.role !== 'admin') {
+        const existing = await env.DB.prepare('SELECT order_id, shop FROM orders_v2 WHERE order_id = ? LIMIT 1').bind(orderId).first().catch(() => null)
+        if (existing && !authorizeShopAccess(auth.user, existing.shop)) {
+          errors.push({
+            order_id: orderId,
+            error: `Tài khoản không có quyền thao tác shop "${existing.shop}"`
+          })
+          continue
+        }
+      }
+
       const mutation = await mutateOrderWorkflowState(env, {
         orderId,
         source: 'orders.bulkOmsStatus',
         reason: 'bulk_status_update',
         requested,
         metadata: {
-          via: '/api/orders/bulk-oms-status'
+          via: '/api/orders/bulk-oms-status',
+          operator: auth.user.username
         }
       })
       if (mutation.ok && mutation.changed) updatedIds.push(orderId)
@@ -324,6 +375,12 @@ export async function handleOrderWorkerRoutes(request, env, ctx, cors, url, deps
     }
     const allFailed = orderIds.length > 0 && errors.length === orderIds.length
     const overallStatus = allFailed ? 'error' : (errors.length > 0 ? 'partial' : 'ok')
+
+    let targetOrderReadback = null
+    if (orderIds.length === 1) {
+      targetOrderReadback = await env.DB.prepare('SELECT order_id, platform, shop, oms_status, shipping_status, tracking_number FROM orders_v2 WHERE order_id = ? LIMIT 1').bind(orderIds[0]).first().catch(() => null)
+    }
+
     return Response.json({
       status: overallStatus,
       updated: updatedIds.length,
@@ -333,6 +390,7 @@ export async function handleOrderWorkerRoutes(request, env, ctx, cors, url, deps
       skipped_ids: skippedIds,
       errors,
       label_autofill,
+      order: targetOrderReadback,
       ...(allFailed ? { error: errors[0]?.error || 'Cập nhật trạng thái đơn hàng thất bại' } : {})
     }, {
       status: allFailed ? 400 : 200,

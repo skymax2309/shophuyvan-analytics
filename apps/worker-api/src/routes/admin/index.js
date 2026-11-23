@@ -107,18 +107,30 @@ function sanitizeUsername(value) {
 function sanitizeUser(row) {
   if (!row) return null
   const role = normalizeRole(row.role)
+  let assignedShops = []
+  if (row.assigned_shops) {
+    try {
+      assignedShops = typeof row.assigned_shops === 'string' ? JSON.parse(row.assigned_shops) : row.assigned_shops
+    } catch (_) {
+      assignedShops = String(row.assigned_shops).split(',').map(s => s.trim()).filter(Boolean)
+    }
+  } else if (row.shop) {
+    assignedShops = [String(row.shop).trim()]
+  }
   return {
     id: row.id,
     username: row.username,
     role,
     role_label: ROLE_DEFINITIONS[role].label,
     permissions: ROLE_DEFINITIONS[role].permissions,
+    shop: row.shop || '',
+    assigned_shops: assignedShops,
     license_expire_at: row.license_expire_at || '',
     created_at: row.created_at || ''
   }
 }
 
-function hasPermission(user, permission) {
+export function hasPermission(user, permission) {
   if (!user) return false
   const role = normalizeRole(user.role)
   const permissions = ROLE_DEFINITIONS[role]?.permissions || []
@@ -233,6 +245,10 @@ async function ensureAuthTables(env) {
       created_at DATETIME DEFAULT CURRENT_TIMESTAMP
     )
   `).run()
+  try {
+    await env.DB.prepare("ALTER TABLE users ADD COLUMN shop TEXT DEFAULT ''").run().catch(() => null)
+    await env.DB.prepare("ALTER TABLE users ADD COLUMN assigned_shops TEXT DEFAULT ''").run().catch(() => null)
+  } catch (_) {}
   await env.DB.prepare(`
     CREATE TABLE IF NOT EXISTS app_sessions (
       token_hash TEXT PRIMARY KEY,
@@ -258,14 +274,23 @@ export async function getAdminUserFromRequest(request, env, { readOnly = false }
   const token = sessionTokenFromRequest(request)
   if (!token) return null
   const tokenHash = await sha256Text(token)
-  const row = await env.DB.prepare(`
-    SELECT users.id, users.username, users.role, users.license_expire_at, users.created_at
+  let row = await env.DB.prepare(`
+    SELECT users.id, users.username, users.role, users.shop, users.assigned_shops, users.license_expire_at, users.created_at
     FROM app_sessions
     JOIN users ON users.id = app_sessions.user_id
     WHERE app_sessions.token_hash = ?
       AND datetime(app_sessions.expires_at) > datetime('now')
     LIMIT 1
-  `).bind(tokenHash).first()
+  `).bind(tokenHash).first().catch(async () => {
+    return await env.DB.prepare(`
+      SELECT users.id, users.username, users.role, users.license_expire_at, users.created_at
+      FROM app_sessions
+      JOIN users ON users.id = app_sessions.user_id
+      WHERE app_sessions.token_hash = ?
+        AND datetime(app_sessions.expires_at) > datetime('now')
+      LIMIT 1
+    `).bind(tokenHash).first().catch(() => null)
+  })
   if (!row) return null
   if (!readOnly) {
     await env.DB.prepare(`
@@ -279,8 +304,56 @@ export async function getAdminUserFromRequest(request, env, { readOnly = false }
 
 export async function requireAdminPermission(request, env, permission) {
   const user = await getAdminUserFromRequest(request, env)
-  if (!hasPermission(user, permission)) return { user: null, allowed: false }
+  if (!user) return { user: null, allowed: false, status: 401, error: 'Chưa đăng nhập hoặc phiên đã hết hạn.' }
+  if (!hasPermission(user, permission)) return { user, allowed: false, status: 403, error: 'Tài khoản không có quyền thao tác mục này.' }
   return { user, allowed: true }
+}
+
+export async function authenticateWarehouseOperator(request, env, requiredPermission = 'orders.fulfill') {
+  const user = await getAdminUserFromRequest(request, env).catch(() => null)
+  if (!user) {
+    return {
+      ok: false,
+      status: 401,
+      error: 'Yêu cầu đăng nhập để thực hiện thao tác kho (chưa đăng nhập hoặc phiên đã hết hạn).'
+    }
+  }
+
+  const role = normalizeRole(user.role)
+  const permissions = Array.isArray(user.permissions) ? user.permissions : []
+  const hasWildcard = permissions.includes('*') || role === 'admin'
+  const hasRight = hasWildcard ||
+                   permissions.includes(requiredPermission) ||
+                   permissions.includes('orders.fulfill') ||
+                   permissions.includes('warehouse.write') ||
+                   role === 'warehouse' ||
+                   role === 'manager'
+
+  if (!hasRight) {
+    return {
+      ok: false,
+      user,
+      status: 403,
+      error: `Tài khoản ${user.username} (vai trò ${ROLE_DEFINITIONS[role]?.label || role}) không có quyền thao tác kho (${requiredPermission}).`
+    }
+  }
+
+  return { ok: true, user }
+}
+
+export function authorizeShopAccess(user, targetShop) {
+  if (!user) return false
+  const role = normalizeRole(user.role)
+  if (role === 'admin' || (user.permissions && user.permissions.includes('*'))) return true
+  const userShop = String(user.shop || user.assigned_shop || '').trim().toLowerCase()
+  const userShops = Array.isArray(user.shops || user.assigned_shops)
+    ? (user.shops || user.assigned_shops).map(s => String(s || '').trim().toLowerCase()).filter(Boolean)
+    : (userShop ? [userShop] : [])
+
+  if (userShops.length === 0) return true
+  const target = String(targetShop || '').trim().toLowerCase()
+  if (!target) return true
+  return userShops.includes(target)
 }
 
 async function createSession(request, env, userId) {

@@ -2616,8 +2616,9 @@ tr.setAttribute('data-shopid', s.id);
           method,
           headers,
           body: options.body !== undefined ? JSON.stringify(options.body) : undefined,
+          signal: options.signal
         });
-        const json = await res.json();
+        const json = await res.json().catch(() => null);
         return { ok: res.ok && json && json.success === true, status: res.status, json };
       }
       window.apiRequest = apiRequest;

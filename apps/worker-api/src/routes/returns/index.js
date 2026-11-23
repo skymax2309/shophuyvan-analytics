@@ -18,7 +18,7 @@ import {
   uploadShopeeReturnShippingProof
 } from '../api/index.js'
 import { loadReturnReverseLedgerSummary } from '../../core/returns/reverse-core.js'
-import { getAdminUserFromRequest, requireAdminPermission } from '../admin/index.js'
+import { getAdminUserFromRequest, requireAdminPermission, authenticateWarehouseOperator, authorizeShopAccess } from '../admin/index.js'
 import { collectOrderScanCodes } from '../../core/orders/scan-code-core.js'
 import { mutateOrderWorkflowState } from '../../core/orders/status-mutation-core.js'
 import { createReturnComplaintHandlers } from './complaints.js'
@@ -119,6 +119,8 @@ async function ensureReturnReceiveSchema(env) {
   await addOrderColumnIfMissing(env, "return_complaint_status TEXT DEFAULT ''")
   await addOrderColumnIfMissing(env, "return_complaint_updated_at TEXT DEFAULT ''")
   await addOrderColumnIfMissing(env, "return_complaint_note TEXT DEFAULT ''")
+  await addOrderColumnIfMissing(env, "reverse_tracking_number TEXT DEFAULT ''")
+  await addOrderColumnIfMissing(env, "rma_number TEXT DEFAULT ''")
   await env.DB.prepare(`
     CREATE TABLE IF NOT EXISTS packing_videos (
       id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -207,15 +209,38 @@ async function findReturnOrderByScan(env, code, options = {}) {
   const placeholders = upperCodes.map(() => '?').join(', ')
 
   const targetOrderId = cleanText(options.order_id || options.orderId)
+  const targetShop = cleanText(options.shop)
+
+  // Check reverse ledger for reverse tracking or RMA/return_sn
+  let reverseMatches = []
+  try {
+    const revRes = await env.DB.prepare(`
+      SELECT order_id, platform, shop, reverse_id, tracking_number AS reverse_tracking_number, reverse_status
+      FROM marketplace_return_reverse_ledger
+      WHERE UPPER(TRIM(COALESCE(reverse_id, ''))) IN (${placeholders})
+         OR UPPER(TRIM(COALESCE(tracking_number, ''))) IN (${placeholders})
+      LIMIT 5
+    `).bind(...upperCodes, ...upperCodes).all()
+    reverseMatches = revRes?.results || []
+  } catch (_) {}
+
+  const revOrderIds = [...new Set(reverseMatches.map(r => String(r.order_id || '').toUpperCase()).filter(Boolean))]
 
   let query = `
     SELECT order_id, platform, shop, oms_status, shipping_status, order_type,
            tracking_number, shipping_carrier, return_received_at, return_received_by, return_received_note
     FROM orders_v2
     WHERE (UPPER(TRIM(COALESCE(order_id, ''))) IN (${placeholders})
-       OR UPPER(TRIM(COALESCE(tracking_number, ''))) IN (${placeholders}))
+       OR UPPER(TRIM(COALESCE(tracking_number, ''))) IN (${placeholders})
   `
   const binds = [...upperCodes, ...upperCodes]
+
+  if (revOrderIds.length > 0) {
+    const revPlaceholders = revOrderIds.map(() => '?').join(', ')
+    query += ` OR UPPER(TRIM(COALESCE(order_id, ''))) IN (${revPlaceholders})`
+    binds.push(...revOrderIds)
+  }
+  query += `)`
 
   if (targetOrderId) {
     query += ` AND UPPER(TRIM(COALESCE(order_id, ''))) = ?`
@@ -252,7 +277,30 @@ async function findReturnOrderByScan(env, code, options = {}) {
     }
   }
 
-  return rows[0]
+  const row = rows[0]
+  const rowOrderIdUpper = String(row.order_id || '').toUpperCase()
+  const rowTrackingUpper = String(row.tracking_number || '').toUpperCase()
+
+  const matchedByOrderId = upperCodes.includes(rowOrderIdUpper)
+  const matchedReverse = reverseMatches.find(r => String(r.order_id || '').toUpperCase() === rowOrderIdUpper)
+  const matchedByReverse = !!matchedReverse
+  const matchedByOutboundTracking = upperCodes.includes(rowTrackingUpper)
+
+  // Label Direction Guard: If the code matched ONLY the original outbound tracking,
+  // and NOT the order ID, and NOT any verified reverse tracking/RMA:
+  let isOutboundTrackingOnly = false
+  if (matchedByOutboundTracking && !matchedByOrderId && !matchedByReverse) {
+    isOutboundTrackingOnly = true
+  }
+
+  return {
+    ...row,
+    matched_by_order_id: matchedByOrderId,
+    matched_by_reverse: matchedByReverse,
+    matched_by_outbound_tracking: matchedByOutboundTracking,
+    is_outbound_tracking_only: isOutboundTrackingOnly,
+    reverse_info: matchedReverse || null
+  }
 }
 
 async function listReturnReceiveOrders(env, options = {}) {
@@ -408,7 +456,27 @@ async function receiveReturnByScan(env, options = {}) {
     }
   }
 
-  const operator = cleanText(options.operator) || 'Kho'
+  // Outbound vs Reverse Label Direction Guard:
+  // If the scanned code is ONLY the original outbound tracking, and no explicit vendor RTS evidence confirms same code:
+  if (row.is_outbound_tracking_only && !options.allow_outbound_rts && !options.outbound_is_reverse) {
+    return {
+      status: 'blocked',
+      blocked_code: 'BLOCKED_RETURN_LABEL_IDENTITY',
+      error: 'Mã quét là mã vận đơn giao đi ban đầu, không phải tem vận đơn chiều hoàn (reverse tracking/RMA). Vui lòng quét tem hoàn hàng hoặc mã đơn.',
+      order: returnOrderPayload(row)
+    }
+  }
+
+  // Shop Authorization Guard (Server Session Tenant Check)
+  if (options.authUser && !authorizeShopAccess(options.authUser, row.shop)) {
+    return {
+      status: 'forbidden',
+      error: `Tài khoản ${options.authUser.username} không có quyền xử lý đơn thuộc shop "${row.shop}".`,
+      order: returnOrderPayload(row)
+    }
+  }
+
+  const operator = cleanText(options.authUser?.username) || cleanText(options.authUser?.name) || cleanText(options.operator) || 'Kho'
   const note = cleanText(options.note)
   const alreadyReceived = !!receivedLike(row)
   if (!alreadyReceived) {
@@ -509,10 +577,30 @@ export async function handleReturns(request, env, cors) {
   if (request.method === 'POST' && (
       url.pathname === '/api/returns/receive-scan' ||
       url.pathname === '/api/returns/receive/scan')) {
-    const adminUser = await getAdminUserFromRequest(request, env).catch(() => null)
-    const canonicalOperator = adminUser?.username || adminUser?.name || cleanText(options.operator) || 'Kho'
-    const result = await receiveReturnByScan(env, { ...options, operator: canonicalOperator })
-    return json(result, cors, result.status === 'error' ? 404 : result.status === 'blocked' ? 409 : 200)
+    const auth = await authenticateWarehouseOperator(request, env, 'warehouse.write')
+    if (!auth.ok) {
+      return json({
+        status: auth.status === 401 ? 'unauthorized' : 'forbidden',
+        error: auth.error
+      }, cors, auth.status)
+    }
+
+    const adminUser = auth.user
+    if (options.shop && !authorizeShopAccess(adminUser, options.shop)) {
+      return json({
+        status: 'forbidden',
+        error: `Tài khoản ${adminUser.username} không có quyền xử lý đơn thuộc shop "${options.shop}".`
+      }, cors, 403)
+    }
+
+    const canonicalOperator = adminUser.username || adminUser.name || 'Kho'
+    const result = await receiveReturnByScan(env, { ...options, operator: canonicalOperator, authUser: adminUser })
+    const httpStatus = result.status === 'unauthorized' ? 401
+                     : result.status === 'forbidden' ? 403
+                     : result.status === 'error' ? 404
+                     : result.status === 'blocked' ? 409
+                     : 200
+    return json(result, cors, httpStatus)
   }
 
   if (url.pathname === '/api/returns' ||

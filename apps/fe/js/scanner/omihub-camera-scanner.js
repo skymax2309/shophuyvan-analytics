@@ -773,8 +773,16 @@
       if (resInfo.isSuccess) {
         // ONLY mutate local state AFTER verified server confirmation!
         order.warehouse_status = 'DA_DONG_GOI';
-        order.shipping_status = 'LOGISTICS_PACKAGED';
-        order.packed_at = new Date().toISOString();
+        if (resInfo.json && resInfo.json.order) {
+          var sOrd = resInfo.json.order;
+          order.shipping_status = sOrd.shipping_status || 'LOGISTICS_PACKAGED';
+          if (sOrd.oms_status) order.oms_status = sOrd.oms_status;
+          if (sOrd.status) order.status = sOrd.status;
+          order.packed_at = sOrd.packed_at || new Date().toISOString();
+        } else {
+          order.shipping_status = 'LOGISTICS_PACKAGED';
+          order.packed_at = new Date().toISOString();
+        }
         if (photoThumb) order.pack_proof_thumbnail = photoThumb;
 
         state.pendingAction = null;
@@ -784,17 +792,20 @@
           ? '✅ Đã đóng gói (Server Match - Trùng lặp)'
           : '✅ Đã đóng gói (Server Confirmed)';
 
-        addShiftScanRecord({
-          orderSn: orderSn,
-          tracking: order.tracking_number || '--',
-          carrier: order.shipping_carrier || 'SPX / J&T / GHN',
-          itemsCount: Array.isArray(order.items) ? order.items.length : 1,
-          itemsName: Array.isArray(order.items) && order.items[0] ? order.items[0].item_name : 'Sản phẩm kho',
-          time: new Date().toLocaleTimeString('vi-VN'),
-          status: 'DA_DONG_GOI',
-          statusLabel: statusLabel,
-          photoThumb: photoThumb
-        });
+        var alreadyLogged = resInfo.isIdempotentNoOp && hasShiftScanRecord(orderSn, 'DA_DONG_GOI');
+        if (!alreadyLogged) {
+          addShiftScanRecord({
+            orderSn: orderSn,
+            tracking: order.tracking_number || '--',
+            carrier: order.shipping_carrier || 'SPX / J&T / GHN',
+            itemsCount: Array.isArray(order.items) ? order.items.length : 1,
+            itemsName: Array.isArray(order.items) && order.items[0] ? order.items[0].item_name : 'Sản phẩm kho',
+            time: new Date().toLocaleTimeString('vi-VN'),
+            status: 'DA_DONG_GOI',
+            statusLabel: statusLabel,
+            photoThumb: photoThumb
+          });
+        }
 
         renderResolvedCard(orderSn, 'barcode', order, photoThumb);
         playScanBeep('ok');
@@ -924,8 +935,16 @@
       if (resInfo.isSuccess) {
         // ONLY mutate local state AFTER verified server confirmation!
         order.warehouse_status = 'DA_NHAN_HOAN';
-        order.shipping_status = 'LOGISTICS_RETURN_PACKAGE_RECEIVED';
-        order.returned_at = new Date().toISOString();
+        if (resInfo.json && resInfo.json.order) {
+          var sOrd = resInfo.json.order;
+          order.shipping_status = sOrd.shipping_status || 'LOGISTICS_RETURN_PACKAGE_RECEIVED';
+          if (sOrd.oms_status) order.oms_status = sOrd.oms_status;
+          if (sOrd.status) order.status = sOrd.status;
+          order.returned_at = sOrd.return_received_at || sOrd.returned_at || new Date().toISOString();
+        } else {
+          order.shipping_status = 'LOGISTICS_RETURN_PACKAGE_RECEIVED';
+          order.returned_at = new Date().toISOString();
+        }
         if (photoThumb) order.return_proof_thumbnail = photoThumb;
 
         state.pendingAction = null;
@@ -935,17 +954,20 @@
           ? '↩️ Đã nhận hoàn (Server Match - Trùng lặp)'
           : '↩️ Đã nhận hoàn (Server Confirmed)';
 
-        addShiftScanRecord({
-          orderSn: orderSn,
-          tracking: order.tracking_number || '--',
-          carrier: order.shipping_carrier || 'ĐVVC Hoàn',
-          itemsCount: Array.isArray(order.items) ? order.items.length : 1,
-          itemsName: Array.isArray(order.items) && order.items[0] ? order.items[0].item_name : 'Hàng hoàn trả',
-          time: new Date().toLocaleTimeString('vi-VN'),
-          status: 'DA_NHAN_HOAN',
-          statusLabel: statusLabel,
-          photoThumb: photoThumb
-        });
+        var alreadyLogged = resInfo.isIdempotentNoOp && hasShiftScanRecord(orderSn, 'DA_NHAN_HOAN');
+        if (!alreadyLogged) {
+          addShiftScanRecord({
+            orderSn: orderSn,
+            tracking: order.tracking_number || '--',
+            carrier: order.shipping_carrier || 'ĐVVC Hoàn',
+            itemsCount: Array.isArray(order.items) ? order.items.length : 1,
+            itemsName: Array.isArray(order.items) && order.items[0] ? order.items[0].item_name : 'Hàng hoàn trả',
+            time: new Date().toLocaleTimeString('vi-VN'),
+            status: 'DA_NHAN_HOAN',
+            statusLabel: statusLabel,
+            photoThumb: photoThumb
+          });
+        }
 
         renderResolvedCard(orderSn, 'barcode', order, photoThumb);
         playScanBeep('ok');
@@ -1029,6 +1051,20 @@
     }
     // Re-enable action button for retry
     updateActionButtonState('retry', state.mode === 'packing' ? '🔄 Thử lại Đóng gói' : '🔄 Thử lại Nhận hoàn');
+  }
+
+  function hasShiftScanRecord(orderSn, status) {
+    if (!Array.isArray(state.shiftScans)) return false;
+    var target = String(orderSn || '').trim().toUpperCase();
+    if (!target) return false;
+    return state.shiftScans.some(function(rec) {
+      var sn = String(rec.orderSn || '').trim().toUpperCase();
+      var st = String(rec.status || '').trim().toUpperCase();
+      if (status) {
+        return sn === target && st === String(status).trim().toUpperCase();
+      }
+      return sn === target;
+    });
   }
 
   function addShiftScanRecord(rec) {

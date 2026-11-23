@@ -1038,3 +1038,165 @@ test('R39-SUITE-8: Per-Order Server ACK & Cross-Shop Return Guard (GPT-6 Watchdo
     assert.equal(receivedSignal.aborted, false, 'Signal must not be aborted during normal completion');
   }
 });
+
+test('R39-SUITE-9: Shift Scan Idempotency Deduplication & Authoritative Server D1 State Readback', async () => {
+  const vm = await import('node:vm');
+  const jsPath = path.join(ROOT, 'apps/fe/js/scanner/omihub-camera-scanner.js');
+  const code = fs.readFileSync(jsPath, 'utf8');
+
+  // 9.1: Packing Idempotency Deduplication & Server D1 Readback
+  {
+    let callCount = 0;
+    const mockDOM = createMockDOM();
+    const mockWindow = {
+      document: mockDOM,
+      showToast: () => {},
+      setTimeout: (fn, ms) => setTimeout(fn, ms),
+      clearTimeout: (id) => clearTimeout(id),
+      URL: globalThis.URL,
+      Date: globalThis.Date,
+      Math: globalThis.Math,
+      console: globalThis.console,
+      AbortController: globalThis.AbortController,
+      localStorage: { getItem: () => 'Kho' },
+      apiRequest: async (method, path) => {
+        callCount++;
+        if (callCount === 1) {
+          return {
+            ok: true,
+            status: 200,
+            json: {
+              status: 'ok',
+              changed: true,
+              order: {
+                order_id: 'ord_dedup_pack',
+                shipping_status: 'LOGISTICS_PACKAGED',
+                oms_status: 'PENDING'
+              }
+            }
+          };
+        } else {
+          // Second call: idempotent no-op (server returns changed: false)
+          return {
+            ok: true,
+            status: 200,
+            json: {
+              status: 'ok',
+              changed: false,
+              order: {
+                order_id: 'ord_dedup_pack',
+                shipping_status: 'LOGISTICS_PACKAGED',
+                oms_status: 'PENDING'
+              }
+            }
+          };
+        }
+      },
+      __OMIHUB_LIVE_STATE__: {
+        orders: [{ id: 'ord_dedup_pack', order_sn: 'SN_DEDUP_P', channel: 'shopee', tracking_number: 'TRK_DEDUP_P', warehouse_status: 'CHO_XAC_NHAN' }]
+      }
+    };
+    const ctx = vm.createContext(mockWindow);
+    vm.runInContext(code, ctx);
+    const scanner = mockWindow.OmiHubScanner;
+
+    // Scan 1: First pack
+    mockDOM.getElementById('scan-page-input').value = 'SN_DEDUP_P';
+    scanner.manualSubmit();
+    await new Promise(r => setTimeout(r, 50));
+    await scanner.confirmPackCurrentOrder();
+
+    const st1 = scanner.getState();
+    assert.equal(st1.shiftScans.length, 1, 'First pack must add 1 shift scan entry');
+    assert.equal(st1.currentResolvedOrder.shipping_status, 'LOGISTICS_PACKAGED', 'Must adopt authoritative server shipping_status');
+    assert.equal(st1.currentResolvedOrder.oms_status, 'PENDING', 'Must adopt authoritative server oms_status');
+
+    // Scan 2: Reset order state to allow re-scan, then confirm idempotent pack
+    mockWindow.__OMIHUB_LIVE_STATE__.orders[0].warehouse_status = 'CHO_XAC_NHAN';
+    mockDOM.getElementById('scan-page-input').value = 'SN_DEDUP_P';
+    scanner.manualSubmit();
+    await new Promise(r => setTimeout(r, 50));
+    await scanner.confirmPackCurrentOrder();
+
+    const st2 = scanner.getState();
+    assert.equal(st2.shiftScans.length, 1, 'Idempotent duplicate pack scan must NOT add duplicate shift scan entry');
+  }
+
+  // 9.2: Return Idempotency Deduplication & Server D1 Readback
+  {
+    let callCount = 0;
+    const mockDOM = createMockDOM();
+    const mockWindow = {
+      document: mockDOM,
+      showToast: () => {},
+      setTimeout: (fn, ms) => setTimeout(fn, ms),
+      clearTimeout: (id) => clearTimeout(id),
+      URL: globalThis.URL,
+      Date: globalThis.Date,
+      Math: globalThis.Math,
+      console: globalThis.console,
+      AbortController: globalThis.AbortController,
+      localStorage: { getItem: () => 'Kho Huy Vân' },
+      apiRequest: async () => {
+        callCount++;
+        if (callCount === 1) {
+          return {
+            ok: true,
+            status: 200,
+            json: {
+              status: 'ok',
+              already_received: false,
+              order: {
+                order_id: 'ord_dedup_ret',
+                shipping_status: 'LOGISTICS_RETURN_PACKAGE_RECEIVED',
+                oms_status: 'RETURN'
+              }
+            }
+          };
+        } else {
+          return {
+            ok: true,
+            status: 200,
+            json: {
+              status: 'ok',
+              already_received: true,
+              order: {
+                order_id: 'ord_dedup_ret',
+                shipping_status: 'LOGISTICS_RETURN_PACKAGE_RECEIVED',
+                oms_status: 'RETURN'
+              }
+            }
+          };
+        }
+      },
+      __OMIHUB_LIVE_STATE__: {
+        orders: [{ id: 'ord_dedup_ret', order_sn: 'SN_DEDUP_R', channel: 'shopee', tracking_number: 'TRK_DEDUP_R', warehouse_status: 'RETURN', status: 'RETURN' }]
+      }
+    };
+    const ctx = vm.createContext(mockWindow);
+    vm.runInContext(code, ctx);
+    const scanner = mockWindow.OmiHubScanner;
+
+    scanner.setScannerMode('return');
+
+    // Return Scan 1
+    mockDOM.getElementById('scan-page-input').value = 'TRK_DEDUP_R';
+    scanner.manualSubmit();
+    await new Promise(r => setTimeout(r, 50));
+    await scanner.confirmReturnCurrentOrder();
+
+    const st1 = scanner.getState();
+    assert.equal(st1.shiftScans.length, 1, 'First return must add 1 shift scan entry');
+    assert.equal(st1.currentResolvedOrder.warehouse_status, 'DA_NHAN_HOAN');
+    assert.equal(st1.currentResolvedOrder.shipping_status, 'LOGISTICS_RETURN_PACKAGE_RECEIVED');
+
+    // Return Scan 2 (Idempotent duplicate return)
+    mockDOM.getElementById('scan-page-input').value = 'TRK_DEDUP_R';
+    scanner.manualSubmit();
+    await new Promise(r => setTimeout(r, 50));
+    await scanner.confirmReturnCurrentOrder();
+
+    const st2 = scanner.getState();
+    assert.equal(st2.shiftScans.length, 1, 'Idempotent duplicate return scan must NOT add duplicate shift scan entry');
+  }
+});
