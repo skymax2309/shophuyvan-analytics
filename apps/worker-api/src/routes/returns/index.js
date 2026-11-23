@@ -219,10 +219,24 @@ async function findReturnOrderByScan(env, code, options = {}) {
       FROM marketplace_return_reverse_ledger
       WHERE UPPER(TRIM(COALESCE(reverse_id, ''))) IN (${placeholders})
          OR UPPER(TRIM(COALESCE(tracking_number, ''))) IN (${placeholders})
-      LIMIT 5
+      LIMIT 10
     `).bind(...upperCodes, ...upperCodes).all()
     reverseMatches = revRes?.results || []
   } catch (_) {}
+
+  if (!targetOrderId && reverseMatches.length > 1) {
+    const distinctRevOrders = [...new Set(reverseMatches.map(r => String(r.order_id || '').trim()).filter(Boolean))]
+    const distinctRevShops = [...new Set(reverseMatches.map(r => String(r.shop || '').trim()).filter(Boolean))]
+    if (distinctRevOrders.length > 1 || distinctRevShops.length > 1) {
+      return {
+        ambiguous: true,
+        count: reverseMatches.length,
+        distinct_orders: distinctRevOrders,
+        distinct_shops: distinctRevShops,
+        rows: reverseMatches
+      }
+    }
+  }
 
   const revOrderIds = [...new Set(reverseMatches.map(r => String(r.order_id || '').toUpperCase()).filter(Boolean))]
 
@@ -259,7 +273,20 @@ async function findReturnOrderByScan(env, code, options = {}) {
   binds.push(upperCodes[0], upperCodes[0])
 
   const res = await env.DB.prepare(query).bind(...binds).all()
-  const rows = res?.results || []
+  let rows = res?.results || []
+
+  // If reverse ledger matched a different order_id than the explicit targetOrderId, load targetOrderId to report mismatch (409)
+  if (!rows.length && targetOrderId && reverseMatches.length > 0) {
+    const targetRes = await env.DB.prepare(`
+      SELECT order_id, platform, shop, oms_status, shipping_status, order_type,
+             tracking_number, shipping_carrier, return_received_at, return_received_by, return_received_note
+      FROM orders_v2
+      WHERE UPPER(TRIM(COALESCE(order_id, ''))) = ?
+      LIMIT 1
+    `).bind(targetOrderId.toUpperCase()).all().catch(() => null)
+    rows = targetRes?.results || []
+  }
+
   if (!rows.length) return null
 
   // If caller did not provide an explicit order_id, detect ambiguity across distinct orders or shops
@@ -278,16 +305,61 @@ async function findReturnOrderByScan(env, code, options = {}) {
   }
 
   const row = rows[0]
-  const rowOrderIdUpper = String(row.order_id || '').toUpperCase()
-  const rowTrackingUpper = String(row.tracking_number || '').toUpperCase()
+  const rowOrderIdUpper = String(row.order_id || '').trim().toUpperCase()
+  const rowTrackingUpper = String(row.tracking_number || '').trim().toUpperCase()
+  const rowShopLower = String(row.shop || '').trim().toLowerCase()
+  const rowPlatformLower = String(row.platform || '').trim().toLowerCase()
 
   const matchedByOrderId = upperCodes.includes(rowOrderIdUpper)
-  const matchedReverse = reverseMatches.find(r => String(r.order_id || '').toUpperCase() === rowOrderIdUpper)
-  const matchedByReverse = !!matchedReverse
-  const matchedByOutboundTracking = upperCodes.includes(rowTrackingUpper)
+  const matchedByOutboundTracking = Boolean(rowTrackingUpper && upperCodes.includes(rowTrackingUpper))
 
-  // Label Direction Guard: If the code matched ONLY the original outbound tracking,
-  // and NOT the order ID, and NOT any verified reverse tracking/RMA:
+  const candidateReverseRows = reverseMatches.filter(r => String(r.order_id || '').trim().toUpperCase() === rowOrderIdUpper)
+  let validReverseMatch = null
+  let reverseIdentityMismatch = false
+  let reverseMismatchReason = ''
+
+  if (reverseMatches.length > 0 && candidateReverseRows.length === 0) {
+    reverseIdentityMismatch = true
+    reverseMismatchReason = `Mã vận đơn hoàn/RMA thuộc đơn hàng khác (${reverseMatches[0].order_id || 'UNKNOWN'}), không khớp với đơn yêu cầu (${row.order_id}).`
+  }
+
+  for (const rev of candidateReverseRows) {
+    const revIdUpper = String(rev.reverse_id || '').trim().toUpperCase()
+    const revTrkUpper = String(rev.reverse_tracking_number || '').trim().toUpperCase()
+    const revShopLower = String(rev.shop || '').trim().toLowerCase()
+    const revPlatformLower = String(rev.platform || '').trim().toLowerCase()
+    const revStatusUpper = String(rev.reverse_status || '').trim().toUpperCase()
+
+    const codeMatchedRevId = Boolean(revIdUpper && upperCodes.includes(revIdUpper))
+    const codeMatchedRevTrk = Boolean(revTrkUpper && upperCodes.includes(revTrkUpper) && revTrkUpper !== rowTrackingUpper)
+    if (!codeMatchedRevId && !codeMatchedRevTrk) {
+      continue
+    }
+    if (revShopLower && rowShopLower && revShopLower !== rowShopLower) {
+      reverseIdentityMismatch = true
+      reverseMismatchReason = `Sổ hoàn trả ghi nhận shop "${rev.shop}" không khớp với shop của đơn "${row.shop}".`
+      continue
+    }
+    if (revPlatformLower && rowPlatformLower && revPlatformLower !== rowPlatformLower) {
+      reverseIdentityMismatch = true
+      reverseMismatchReason = `Sổ hoàn trả ghi nhận sàn "${rev.platform}" không khớp với sàn của đơn "${row.platform}".`
+      continue
+    }
+    if (/^(CANCELLED|CANCELED|REJECTED|INVALID|DENIED|CLOSED_NO_RETURN)$/.test(revStatusUpper)) {
+      reverseIdentityMismatch = true
+      reverseMismatchReason = `Phiếu hoàn trả/RMA đang ở trạng thái không hợp lệ để nhận hàng (${rev.reverse_status}).`
+      continue
+    }
+    validReverseMatch = rev
+    break
+  }
+
+  const matchedByReverse = Boolean(validReverseMatch)
+  if (validReverseMatch) {
+    reverseIdentityMismatch = false
+    reverseMismatchReason = ''
+  }
+
   let isOutboundTrackingOnly = false
   if (matchedByOutboundTracking && !matchedByOrderId && !matchedByReverse) {
     isOutboundTrackingOnly = true
@@ -299,7 +371,9 @@ async function findReturnOrderByScan(env, code, options = {}) {
     matched_by_reverse: matchedByReverse,
     matched_by_outbound_tracking: matchedByOutboundTracking,
     is_outbound_tracking_only: isOutboundTrackingOnly,
-    reverse_info: matchedReverse || null
+    reverse_identity_mismatch: reverseIdentityMismatch,
+    reverse_mismatch_reason: reverseMismatchReason,
+    reverse_info: validReverseMatch || null
   }
 }
 
@@ -431,10 +505,20 @@ async function receiveReturnByScan(env, options = {}) {
 
   const row = lookupResult
 
-  // Identity guard: verify order_id and shop if provided by client
-  if (targetOrderId && String(row.order_id || '').trim() !== targetOrderId) {
+  // Shop Authorization Guard (Server Session Tenant Check — Fail-Closed first)
+  if (options.authUser && !authorizeShopAccess(options.authUser, row.shop)) {
+    return {
+      status: 'forbidden',
+      error: `Tài khoản ${options.authUser.username} không có quyền xử lý đơn thuộc shop "${row.shop}".`,
+      order: returnOrderPayload(row)
+    }
+  }
+
+  // Identity guard: verify order_id, shop, and platform if provided by client
+  if (targetOrderId && String(row.order_id || '').trim().toUpperCase() !== targetOrderId.toUpperCase()) {
     return {
       status: 'blocked',
+      blocked_code: 'BLOCKED_RETURN_LABEL_IDENTITY',
       error: `Mã đơn tìm thấy (${row.order_id}) không khớp với mã đơn yêu cầu (${targetOrderId}).`,
       order: returnOrderPayload(row)
     }
@@ -443,7 +527,18 @@ async function receiveReturnByScan(env, options = {}) {
   if (targetShop && row.shop && String(row.shop).trim().toLowerCase() !== targetShop.toLowerCase()) {
     return {
       status: 'blocked',
+      blocked_code: 'BLOCKED_RETURN_LABEL_IDENTITY',
       error: `Đơn thuộc shop "${row.shop}", không khớp với shop yêu cầu "${targetShop}".`,
+      order: returnOrderPayload(row)
+    }
+  }
+
+  const targetPlatform = cleanText(options.platform)
+  if (targetPlatform && row.platform && String(row.platform).trim().toLowerCase() !== targetPlatform.toLowerCase()) {
+    return {
+      status: 'blocked',
+      blocked_code: 'BLOCKED_RETURN_LABEL_IDENTITY',
+      error: `Đơn thuộc sàn "${row.platform}", không khớp với sàn yêu cầu "${targetPlatform}".`,
       order: returnOrderPayload(row)
     }
   }
@@ -456,27 +551,23 @@ async function receiveReturnByScan(env, options = {}) {
     }
   }
 
-  // Outbound vs Reverse Label Direction Guard:
-  // If the scanned code is ONLY the original outbound tracking, and no explicit vendor RTS evidence confirms same code:
-  if (row.is_outbound_tracking_only && !options.allow_outbound_rts && !options.outbound_is_reverse) {
+  // Strict Reverse Label & Parcel Identity Guard (P0-2 Fail-Closed):
+  // Plain order_id is READ-ONLY lookup only; receiving a physical return parcel MUST match
+  // a verified reverse tracking number or RMA in marketplace_return_reverse_ledger for the same order/shop/platform.
+  if (!row.matched_by_reverse || row.reverse_identity_mismatch) {
     return {
       status: 'blocked',
       blocked_code: 'BLOCKED_RETURN_LABEL_IDENTITY',
-      error: 'Mã quét là mã vận đơn giao đi ban đầu, không phải tem vận đơn chiều hoàn (reverse tracking/RMA). Vui lòng quét tem hoàn hàng hoặc mã đơn.',
+      error: row.reverse_identity_mismatch
+        ? (row.reverse_mismatch_reason || 'Thông tin vận đơn hoàn/RMA trong sổ hoàn trả không khớp với đơn hàng.')
+        : row.matched_by_order_id
+          ? 'Mã đơn hàng (order_id) chỉ dùng để tra cứu (Read-Only), không phải chứng từ/tem vận đơn chiều hoàn (reverse tracking/RMA). Vui lòng quét mã vận đơn chiều hoàn hoặc mã RMA hợp lệ.'
+          : 'Mã quét là mã vận đơn giao đi ban đầu hoặc chưa có dữ liệu vận đơn chiều hoàn (reverse tracking/RMA) được xác thực trong sổ hoàn trả.',
       order: returnOrderPayload(row)
     }
   }
 
-  // Shop Authorization Guard (Server Session Tenant Check)
-  if (options.authUser && !authorizeShopAccess(options.authUser, row.shop)) {
-    return {
-      status: 'forbidden',
-      error: `Tài khoản ${options.authUser.username} không có quyền xử lý đơn thuộc shop "${row.shop}".`,
-      order: returnOrderPayload(row)
-    }
-  }
-
-  const operator = cleanText(options.authUser?.username) || cleanText(options.authUser?.name) || cleanText(options.operator) || 'Kho'
+  const operator = cleanText(options.authUser?.username) || cleanText(options.authUser?.name) || 'Kho'
   const note = cleanText(options.note)
   const alreadyReceived = !!receivedLike(row)
   if (!alreadyReceived) {

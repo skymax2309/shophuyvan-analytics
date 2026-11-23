@@ -384,7 +384,9 @@
       var sn = String(o.order_sn || '').trim().toUpperCase();
       var id = String(o.id || o.order_id || '').trim().toUpperCase();
       var trk = String(o.tracking_number || '').trim().toUpperCase();
-      return (cleanCode === sn || cleanCode === id || cleanCode === trk);
+      var revTrk = String(o.reverse_tracking_number || '').trim().toUpperCase();
+      var rma = String(o.rma_number || o.reverse_id || o.return_sn || '').trim().toUpperCase();
+      return (cleanCode === sn || cleanCode === id || cleanCode === trk || (revTrk && cleanCode === revTrk) || (rma && cleanCode === rma));
     });
 
     if (matches.length > 1) {
@@ -417,7 +419,9 @@
               var sn = String(o.order_sn || '').trim().toUpperCase();
               var id = String(o.id || o.order_id || '').trim().toUpperCase();
               var trk = String(o.tracking_number || '').trim().toUpperCase();
-              return (cleanCode === sn || cleanCode === id || cleanCode === trk);
+              var revTrk = String(o.reverse_tracking_number || '').trim().toUpperCase();
+              var rma = String(o.rma_number || o.reverse_id || o.return_sn || '').trim().toUpperCase();
+              return (cleanCode === sn || cleanCode === id || cleanCode === trk || (revTrk && cleanCode === revTrk) || (rma && cleanCode === rma));
             });
             if (remoteMatches.length > 1) {
               order = { _ambiguous: true, count: remoteMatches.length, code: cleanCode };
@@ -568,7 +572,7 @@
     }
   }
 
-  // Server Response Inspector & Typed Contract Adapter (P0-1, P0-2, P0-3, R39 Fix)
+  // Server Response Inspector & Typed Contract Adapter (P0-1, P0-2, P0-3, P1-1 Typed Poststate Fix)
   function inspectServerResponse(res, context) {
     context = context || {};
     if (!res) {
@@ -576,85 +580,144 @@
         isSuccess: false,
         httpStatus: 0,
         json: null,
+        serverOrder: null,
         isIdempotentNoOp: false,
         isBlocked: false,
+        blockedCode: 'NETWORK_TIMEOUT',
         errorMessage: 'Không có phản hồi từ máy chủ (Network Timeout / Offline).'
       };
     }
-    // res can be from window.apiRequest ({ ok, status, json }) or raw Response
     var httpStatus = typeof res.status === 'number' ? res.status : (res.ok ? 200 : 500);
     var httpOk = (httpStatus >= 200 && httpStatus < 300);
     var json = res.json || {};
 
     var statusField = String(json.status || '').toLowerCase();
     var hasOkStatus = (statusField === 'ok');
-    var isErrorStatus = (statusField === 'error');
+    var isErrorStatus = (statusField === 'error' || statusField === 'unauthorized' || statusField === 'forbidden');
 
     var isBlocked = (httpStatus === 409 || statusField === 'blocked' || Boolean(json.ambiguous));
+    var blockedCode = json.blocked_code || (isBlocked ? 'MUTATION_BLOCKED' : '');
 
-    // Per-order inspection variables
     var targetOrderId = context.targetOrderId ? String(context.targetOrderId).trim() : '';
+    var targetOrderSn = context.targetOrderSn ? String(context.targetOrderSn).trim() : '';
     var targetShop = context.targetShop ? String(context.targetShop).trim().toLowerCase() : '';
+    var targetPlatform = context.targetPlatform ? String(context.targetPlatform).trim().toLowerCase() : '';
     var orderSpecificError = '';
 
     // 1. Inspect error lists for target order (e.g. bulk-oms-status)
     if (Array.isArray(json.errors) && targetOrderId) {
       var matchedErr = json.errors.find(function(e) {
-        return String(e.order_id || e.id || '').trim() === targetOrderId;
+        var eid = String(e.order_id || e.id || '').trim();
+        return eid === targetOrderId || (targetOrderSn && eid === targetOrderSn);
       });
       if (matchedErr) {
         orderSpecificError = matchedErr.error || matchedErr.message || 'Lỗi cập nhật đơn hàng trên máy chủ.';
       }
     }
 
-    // 2. Check return operation identity matching
-    if (context.operation === 'return' && json.order) {
-      var serverOrderId = String(json.order.order_id || json.order.id || '').trim();
-      var serverShop = String(json.order.shop || '').trim().toLowerCase();
-      if (targetOrderId && serverOrderId && serverOrderId !== targetOrderId) {
-        isBlocked = true;
-        orderSpecificError = 'Máy chủ trả về đơn khác (' + serverOrderId + ') không khớp với đơn yêu cầu (' + targetOrderId + ').';
-      } else if (targetShop && serverShop && serverShop !== targetShop) {
-        isBlocked = true;
-        orderSpecificError = 'Máy chủ trả về shop khác (' + json.order.shop + ') không khớp với shop yêu cầu (' + context.targetShop + ').';
-      }
+    // 2. Resolve authoritative serverOrder readback from json.order or json.orders
+    var serverOrder = null;
+    if (json && json.order && typeof json.order === 'object') {
+      serverOrder = json.order;
+    } else if (json && Array.isArray(json.orders) && targetOrderId) {
+      serverOrder = json.orders.find(function(o) {
+        var oid = String(o.order_id || o.id || o.order_sn || '').trim();
+        return oid === targetOrderId || (targetOrderSn && oid === targetOrderSn);
+      }) || null;
     }
 
     // 3. Check bulk operation membership
     var targetInUpdated = false;
     var targetInSkipped = false;
     if (Array.isArray(json.updated_ids) && targetOrderId) {
-      targetInUpdated = json.updated_ids.some(function(id) { return String(id).trim() === targetOrderId; });
+      targetInUpdated = json.updated_ids.some(function(id) {
+        var cid = String(id).trim();
+        return cid === targetOrderId || (targetOrderSn && cid === targetOrderSn);
+      });
     }
     if (Array.isArray(json.skipped_ids) && targetOrderId) {
-      targetInSkipped = json.skipped_ids.some(function(id) { return String(id).trim() === targetOrderId; });
+      targetInSkipped = json.skipped_ids.some(function(id) {
+        var cid = String(id).trim();
+        return cid === targetOrderId || (targetOrderSn && cid === targetOrderSn);
+      });
     }
 
-    // 4. Idempotent no-op check:
+    // 4. Operation-specific typed poststate validation (FAIL-CLOSED on BOTH pack and return)
+    var poststateVerified = false;
+    if (httpOk && !isErrorStatus && !isBlocked && !orderSpecificError) {
+      if (context.operation === 'pack' || context.operation === 'return') {
+        if (!serverOrder) {
+          isBlocked = true;
+          blockedCode = 'BLOCKED_SERVER_READBACK_MISMATCH';
+          orderSpecificError = 'BLOCKED_SERVER_READBACK_MISMATCH: Máy chủ không trả về trạng thái đơn hàng D1 xác thực sau khi ghi.';
+        } else {
+          var serverOrderId = String(serverOrder.order_id || serverOrder.id || serverOrder.order_sn || '').trim();
+          var serverShop = String(serverOrder.shop || serverOrder.shop_id || '').trim().toLowerCase();
+          var serverPlatform = String(serverOrder.platform || serverOrder.channel || '').trim().toLowerCase();
+          var serverShipping = String(serverOrder.shipping_status || '').trim().toUpperCase();
+          var serverOms = String(serverOrder.oms_status || serverOrder.status || '').trim().toUpperCase();
+          var serverReceivedAt = String(serverOrder.return_received_at || serverOrder.returned_at || '').trim();
+
+          var idMatches = !targetOrderId || (serverOrderId && (serverOrderId === targetOrderId || (targetOrderSn && serverOrderId === targetOrderSn)));
+          if (!idMatches) {
+            isBlocked = true;
+            blockedCode = 'BLOCKED_SERVER_READBACK_MISMATCH';
+            orderSpecificError = 'BLOCKED_SERVER_READBACK_MISMATCH: Máy chủ trả về đơn khác (' + (serverOrderId || 'MISSING') + ') không khớp với đơn yêu cầu (' + targetOrderId + ').';
+          } else if (targetShop && serverShop && serverShop !== targetShop) {
+            isBlocked = true;
+            blockedCode = 'BLOCKED_SERVER_READBACK_MISMATCH';
+            orderSpecificError = 'BLOCKED_SERVER_READBACK_MISMATCH: Máy chủ trả về shop khác (' + serverOrder.shop + ') không khớp với shop yêu cầu (' + context.targetShop + ').';
+          } else if (targetPlatform && serverPlatform && serverPlatform !== targetPlatform) {
+            isBlocked = true;
+            blockedCode = 'BLOCKED_SERVER_READBACK_MISMATCH';
+            orderSpecificError = 'BLOCKED_SERVER_READBACK_MISMATCH: Máy chủ trả về sàn khác (' + serverPlatform + ') không khớp với sàn yêu cầu (' + context.targetPlatform + ').';
+          } else if (context.operation === 'pack') {
+            var isTerminalNonPack = /^(RETURN|CANCELLED|CANCELED|REFUND)$/.test(serverOms);
+            if (serverShipping !== 'LOGISTICS_PACKAGED' || isTerminalNonPack) {
+              isBlocked = true;
+              blockedCode = 'BLOCKED_SERVER_READBACK_MISMATCH';
+              orderSpecificError = 'BLOCKED_SERVER_READBACK_MISMATCH: Trạng thái đơn trên D1 là (' + (serverOms || '--') + ' / ' + (serverShipping || 'MISSING') + '), không đạt LOGISTICS_PACKAGED.';
+            } else {
+              poststateVerified = true;
+            }
+          } else if (context.operation === 'return') {
+            if (serverShipping !== 'LOGISTICS_RETURN_PACKAGE_RECEIVED' || !serverReceivedAt) {
+              isBlocked = true;
+              blockedCode = 'BLOCKED_SERVER_READBACK_MISMATCH';
+              orderSpecificError = 'BLOCKED_SERVER_READBACK_MISMATCH: Trạng thái đơn hoàn trên D1 (' + (serverShipping || 'MISSING') + ') chưa đạt LOGISTICS_RETURN_PACKAGE_RECEIVED hoặc thiếu thời gian nhận hoàn (return_received_at).';
+            } else {
+              poststateVerified = true;
+            }
+          }
+        }
+      } else {
+        poststateVerified = true;
+      }
+    }
+
+    // 5. Idempotent no-op check (ONLY valid if poststateVerified is true!)
     var isIdempotentNoOp = Boolean(
-      hasOkStatus && (
+      poststateVerified &&
+      !isBlocked &&
+      !orderSpecificError &&
+      (hasOkStatus || statusField === 'partial') &&
+      (
         json.changed === false ||
         json.already_received === true ||
         targetInSkipped ||
-        (typeof json.skipped_no_change === 'number' && json.skipped_no_change > 0 && json.updated === 0 && !orderSpecificError)
+        (typeof json.skipped_no_change === 'number' && json.skipped_no_change > 0 && json.updated === 0)
       )
     );
 
-    // 5. Semantic success evaluation (FAIL-CLOSED):
+    // 6. Semantic success evaluation (FAIL-CLOSED):
     var isSemanticSuccess = false;
-    if (!isErrorStatus && !isBlocked && !orderSpecificError) {
+    if (!isErrorStatus && !isBlocked && !orderSpecificError && poststateVerified) {
       if (context.operation === 'pack') {
         if (Array.isArray(json.updated_ids) || Array.isArray(json.skipped_ids)) {
-          // Strict bulk ACK: target order MUST be in updated_ids or skipped_ids!
           isSemanticSuccess = Boolean(targetInUpdated || targetInSkipped);
         } else if (typeof json.error_count === 'number' && json.error_count > 0 && json.updated === 0 && !isIdempotentNoOp) {
-          // Bulk response with errors and zero success
           isSemanticSuccess = false;
-        } else if (json.changed === true || (typeof json.updated === 'number' && json.updated > 0)) {
-          isSemanticSuccess = true;
-        } else if (isIdempotentNoOp) {
-          isSemanticSuccess = true;
-        } else if (hasOkStatus && (!json.errors || !json.errors.length)) {
+        } else if (json.changed === true || (typeof json.updated === 'number' && json.updated > 0) || isIdempotentNoOp || (hasOkStatus && (!json.errors || !json.errors.length))) {
           isSemanticSuccess = true;
         }
       } else if (context.operation === 'return') {
@@ -672,7 +735,7 @@
       }
     }
 
-    var isSuccess = httpOk && isSemanticSuccess && !orderSpecificError && !isBlocked;
+    var isSuccess = httpOk && isSemanticSuccess && poststateVerified && !orderSpecificError && !isBlocked;
 
     var errorMessage = '';
     if (!isSuccess) {
@@ -688,10 +751,45 @@
       isSuccess: isSuccess,
       httpStatus: httpStatus,
       json: json,
+      serverOrder: serverOrder,
       isIdempotentNoOp: isIdempotentNoOp,
       isBlocked: isBlocked,
+      blockedCode: blockedCode,
       errorMessage: errorMessage
     };
+  }
+
+  // Scoped GET Reconciliation after Timeout / Abort (Prevents double mutation when server already committed)
+  async function reconcileOrderFromServer(order, operation, fetchFn) {
+    if (!order || !fetchFn) return null;
+    var orderSn = String(order.order_sn || order.id || '').trim();
+    var orderId = String(order.order_id || order.id || orderSn).trim();
+    var targetShop = String(order.shop || '').trim().toLowerCase();
+    try {
+      var probeRes = await fetchFn('GET', '/api/v1/orders', {
+        query: { search: orderId, limit: 10 }
+      });
+      if (!probeRes || !probeRes.json) return null;
+      var list = Array.isArray(probeRes.json.data) ? probeRes.json.data : (Array.isArray(probeRes.json.orders) ? probeRes.json.orders : (probeRes.json.order ? [probeRes.json.order] : []));
+      var matched = list.find(function(o) {
+        var oid = String(o.order_id || o.id || o.order_sn || '').trim();
+        var oshop = String(o.shop || o.shop_id || '').trim().toLowerCase();
+        var idOk = (oid === orderId || (orderSn && oid === orderSn));
+        var shopOk = (!targetShop || !oshop || oshop === targetShop);
+        return idOk && shopOk;
+      });
+      if (!matched) return null;
+      var ship = String(matched.shipping_status || '').trim().toUpperCase();
+      var oms = String(matched.oms_status || matched.status || '').trim().toUpperCase();
+      var recvAt = String(matched.return_received_at || matched.returned_at || '').trim();
+      if (operation === 'pack' && ship === 'LOGISTICS_PACKAGED' && !/^(RETURN|CANCELLED|CANCELED|REFUND)$/.test(oms)) {
+        return matched;
+      }
+      if (operation === 'return' && ship === 'LOGISTICS_RETURN_PACKAGE_RECEIVED' && recvAt.length > 0) {
+        return matched;
+      }
+    } catch (_) {}
+    return null;
   }
 
   // Canonical API Mutation Engine (P0-1, P0-2, P0-3 Server-Verified Transitions)
@@ -767,22 +865,18 @@
         operation: 'pack',
         targetOrderId: orderId,
         targetOrderSn: orderSn,
-        targetShop: order.shop || ''
+        targetShop: order.shop || '',
+        targetPlatform: order.platform || order.channel || ''
       });
 
-      if (resInfo.isSuccess) {
-        // ONLY mutate local state AFTER verified server confirmation!
+      if (resInfo.isSuccess && resInfo.serverOrder) {
+        // ONLY mutate local state AFTER verified server D1 poststate confirmation!
+        var sOrd = resInfo.serverOrder;
         order.warehouse_status = 'DA_DONG_GOI';
-        if (resInfo.json && resInfo.json.order) {
-          var sOrd = resInfo.json.order;
-          order.shipping_status = sOrd.shipping_status || 'LOGISTICS_PACKAGED';
-          if (sOrd.oms_status) order.oms_status = sOrd.oms_status;
-          if (sOrd.status) order.status = sOrd.status;
-          order.packed_at = sOrd.packed_at || new Date().toISOString();
-        } else {
-          order.shipping_status = 'LOGISTICS_PACKAGED';
-          order.packed_at = new Date().toISOString();
-        }
+        order.shipping_status = sOrd.shipping_status;
+        if (sOrd.oms_status) order.oms_status = sOrd.oms_status;
+        if (sOrd.status) order.status = sOrd.status;
+        order.packed_at = sOrd.packed_at || new Date().toISOString();
         if (photoThumb) order.pack_proof_thumbnail = photoThumb;
 
         state.pendingAction = null;
@@ -818,15 +912,13 @@
           }
         }
       } else if (resInfo.isBlocked) {
-        // Server blocked: order is cancelled or in terminal status
         playScanBeep('error');
         state.lastError = resInfo.errorMessage;
         if (typeof window.showToast === 'function') {
           window.showToast('⚠️ Máy chủ từ chối: ' + resInfo.errorMessage, 'warn');
         }
-        renderMutationError(order, 'KHÓA THAO TÁC (HTTP 409): ' + resInfo.errorMessage);
+        renderMutationError(order, 'KHÓA THAO TÁC (' + (resInfo.blockedCode || 'HTTP 409') + '): ' + resInfo.errorMessage);
       } else {
-        // Server call failed (401, 403, 404, 500, etc.)
         playScanBeep('error');
         state.lastError = resInfo.errorMessage;
         if (typeof window.showToast === 'function') {
@@ -836,6 +928,34 @@
       }
     } catch (err) {
       if (state.activeRequestToken !== currentToken) return;
+      var reconciledPack = await reconcileOrderFromServer(order, 'pack', fetchFn);
+      if (reconciledPack && state.activeRequestToken === currentToken) {
+        order.warehouse_status = 'DA_DONG_GOI';
+        order.shipping_status = reconciledPack.shipping_status;
+        if (reconciledPack.oms_status) order.oms_status = reconciledPack.oms_status;
+        order.packed_at = reconciledPack.packed_at || new Date().toISOString();
+        state.pendingAction = null;
+        state.lastError = null;
+        if (!hasShiftScanRecord(orderSn, 'DA_DONG_GOI')) {
+          addShiftScanRecord({
+            orderSn: orderSn,
+            tracking: order.tracking_number || '--',
+            carrier: order.shipping_carrier || 'SPX / J&T / GHN',
+            itemsCount: Array.isArray(order.items) ? order.items.length : 1,
+            itemsName: Array.isArray(order.items) && order.items[0] ? order.items[0].item_name : 'Sản phẩm kho',
+            time: new Date().toLocaleTimeString('vi-VN'),
+            status: 'DA_DONG_GOI',
+            statusLabel: '✅ Đã đóng gói (Reconciled D1)',
+            photoThumb: photoThumb
+          });
+        }
+        renderResolvedCard(orderSn, 'barcode', order, photoThumb);
+        playScanBeep('ok');
+        if (typeof window.showToast === 'function') {
+          window.showToast('✅ Đã đối soát lại D1 sau gián đoạn mạng: Đơn #' + orderSn + ' đã được đóng gói trên máy chủ!');
+        }
+        return;
+      }
       playScanBeep('error');
       var catchErr = err.message || 'Lỗi ngoại lệ mạng khi gọi máy chủ.';
       state.lastError = catchErr;
@@ -929,22 +1049,18 @@
         operation: 'return',
         targetOrderId: orderId,
         targetOrderSn: orderSn,
-        targetShop: order.shop || ''
+        targetShop: order.shop || '',
+        targetPlatform: order.platform || order.channel || ''
       });
 
-      if (resInfo.isSuccess) {
-        // ONLY mutate local state AFTER verified server confirmation!
+      if (resInfo.isSuccess && resInfo.serverOrder) {
+        // ONLY mutate local state AFTER verified server D1 poststate confirmation!
+        var sOrd = resInfo.serverOrder;
         order.warehouse_status = 'DA_NHAN_HOAN';
-        if (resInfo.json && resInfo.json.order) {
-          var sOrd = resInfo.json.order;
-          order.shipping_status = sOrd.shipping_status || 'LOGISTICS_RETURN_PACKAGE_RECEIVED';
-          if (sOrd.oms_status) order.oms_status = sOrd.oms_status;
-          if (sOrd.status) order.status = sOrd.status;
-          order.returned_at = sOrd.return_received_at || sOrd.returned_at || new Date().toISOString();
-        } else {
-          order.shipping_status = 'LOGISTICS_RETURN_PACKAGE_RECEIVED';
-          order.returned_at = new Date().toISOString();
-        }
+        order.shipping_status = sOrd.shipping_status;
+        if (sOrd.oms_status) order.oms_status = sOrd.oms_status;
+        if (sOrd.status) order.status = sOrd.status;
+        order.returned_at = sOrd.return_received_at || sOrd.returned_at;
         if (photoThumb) order.return_proof_thumbnail = photoThumb;
 
         state.pendingAction = null;
@@ -980,15 +1096,13 @@
           }
         }
       } else if (resInfo.isBlocked) {
-        // Server blocked: order not in return workflow (e.g. normal outbound parcel)
         playScanBeep('error');
         state.lastError = resInfo.errorMessage;
         if (typeof window.showToast === 'function') {
           window.showToast('⚠️ Máy chủ từ chối nhận hoàn: ' + resInfo.errorMessage, 'warn');
         }
-        renderMutationError(order, 'KHÓA NHẬN HOÀN (HTTP 409): ' + resInfo.errorMessage);
+        renderMutationError(order, 'KHÓA NHẬN HOÀN (' + (resInfo.blockedCode || 'HTTP 409') + '): ' + resInfo.errorMessage);
       } else {
-        // Server call failed (401, 403, 404, 500, etc.)
         playScanBeep('error');
         state.lastError = resInfo.errorMessage;
         if (typeof window.showToast === 'function') {
@@ -998,6 +1112,34 @@
       }
     } catch (err) {
       if (state.activeRequestToken !== currentToken) return;
+      var reconciledRet = await reconcileOrderFromServer(order, 'return', fetchFn);
+      if (reconciledRet && state.activeRequestToken === currentToken) {
+        order.warehouse_status = 'DA_NHAN_HOAN';
+        order.shipping_status = reconciledRet.shipping_status;
+        if (reconciledRet.oms_status) order.oms_status = reconciledRet.oms_status;
+        order.returned_at = reconciledRet.return_received_at || reconciledRet.returned_at;
+        state.pendingAction = null;
+        state.lastError = null;
+        if (!hasShiftScanRecord(orderSn, 'DA_NHAN_HOAN')) {
+          addShiftScanRecord({
+            orderSn: orderSn,
+            tracking: order.tracking_number || '--',
+            carrier: order.shipping_carrier || 'ĐVVC Hoàn',
+            itemsCount: Array.isArray(order.items) ? order.items.length : 1,
+            itemsName: Array.isArray(order.items) && order.items[0] ? order.items[0].item_name : 'Hàng hoàn trả',
+            time: new Date().toLocaleTimeString('vi-VN'),
+            status: 'DA_NHAN_HOAN',
+            statusLabel: '↩️ Đã nhận hoàn (Reconciled D1)',
+            photoThumb: photoThumb
+          });
+        }
+        renderResolvedCard(orderSn, 'barcode', order, photoThumb);
+        playScanBeep('ok');
+        if (typeof window.showToast === 'function') {
+          window.showToast('✅ Đã đối soát lại D1 sau gián đoạn mạng: Đơn hoàn #' + orderSn + ' đã được ghi nhận trên máy chủ!');
+        }
+        return;
+      }
       playScanBeep('error');
       var catchErr = err.message || 'Lỗi ngoại lệ mạng khi gọi máy chủ.';
       state.lastError = catchErr;

@@ -192,11 +192,37 @@ test('R39-PART-B/D: Scanner Logic Execution, Normalization & Two-Step Confirmati
     Math: globalThis.Math,
     console: globalThis.console,
     apiRequest: async (method, path, options) => {
-      // Mock successful server mutation
+      if (path.includes('/returns/')) {
+        return {
+          ok: true,
+          status: 200,
+          json: {
+            status: 'ok',
+            already_received: false,
+            order: {
+              order_id: options?.body?.order_id || 'ord_shopee_return_9999',
+              oms_status: 'RETURN',
+              shipping_status: 'LOGISTICS_RETURN_PACKAGE_RECEIVED',
+              return_received_at: '2026-11-23 14:00:00'
+            }
+          }
+        };
+      }
+      var decodedId = path.split('/')[3] ? decodeURIComponent(path.split('/')[3]) : (options?.body?.order_ids?.[0] || 'ord_shopee_2611231XU9TD80');
       return {
         ok: true,
         status: 200,
-        json: { success: true, status: 'ok', data: { orderSn: options?.body?.orderSns?.[0] } }
+        json: {
+          success: true,
+          status: 'ok',
+          changed: true,
+          order: {
+            order_id: decodedId,
+            oms_status: 'PENDING',
+            shipping_status: 'LOGISTICS_PACKAGED'
+          },
+          data: { orderSn: options?.body?.orderSns?.[0] }
+        }
       };
     },
     __OMIHUB_LIVE_STATE__: {
@@ -522,7 +548,15 @@ test('R39-SUITE-7: Real Backend Contract & Mutation Semantics (P0-1, P0-2, P0-3,
         return {
           ok: false,
           status: 200,
-          json: { status: 'ok', changed: true }
+          json: {
+            status: 'ok',
+            changed: true,
+            order: {
+              order_id: 'ord_env_1',
+              oms_status: 'PENDING',
+              shipping_status: 'LOGISTICS_PACKAGED'
+            }
+          }
         };
       },
       __OMIHUB_LIVE_STATE__: {
@@ -566,7 +600,15 @@ test('R39-SUITE-7: Real Backend Contract & Mutation Semantics (P0-1, P0-2, P0-3,
       apiRequest: async () => ({
         ok: false,
         status: 200,
-        json: { status: 'ok', changed: false }
+        json: {
+          status: 'ok',
+          changed: false,
+          order: {
+            order_id: 'ord_idemp',
+            oms_status: 'PENDING',
+            shipping_status: 'LOGISTICS_PACKAGED'
+          }
+        }
       }),
       __OMIHUB_LIVE_STATE__: {
         orders: [{ id: 'ord_idemp', order_sn: 'SN_IDEMP', channel: 'tiktok', tracking_number: 'TRK_IDEMP', warehouse_status: 'CHO_XAC_NHAN' }]
@@ -647,7 +689,12 @@ test('R39-SUITE-7: Real Backend Contract & Mutation Semantics (P0-1, P0-2, P0-3,
           json: {
             status: 'ok',
             already_received: false,
-            order: { order_id: 'ord_ret_canonical', oms_status: 'RETURN' },
+            order: {
+              order_id: 'ord_ret_canonical',
+              oms_status: 'RETURN',
+              shipping_status: 'LOGISTICS_RETURN_PACKAGE_RECEIVED',
+              return_received_at: '2026-11-23 14:00:00'
+            },
             message: 'Đã xác nhận hàng hoàn về kho.'
           }
         };
@@ -848,6 +895,7 @@ test('R39-SUITE-8: Per-Order Server ACK & Cross-Shop Return Guard (GPT-6 Watchdo
             error_count: 1,
             updated_ids: ['ord_ok'],
             skipped_ids: [],
+            orders: [{ order_id: 'ord_ok', oms_status: 'PENDING', shipping_status: 'LOGISTICS_PACKAGED' }],
             errors: [{ order_id: 'other_order', error: 'locked' }]
           }
         };
@@ -1019,7 +1067,15 @@ test('R39-SUITE-8: Per-Order Server ACK & Cross-Shop Return Guard (GPT-6 Watchdo
       localStorage: { getItem: () => 'Kho' },
       apiRequest: async (method, path, options) => {
         receivedSignal = options?.signal;
-        return { ok: true, status: 200, json: { status: 'ok', changed: true } };
+        return {
+          ok: true,
+          status: 200,
+          json: {
+            status: 'ok',
+            changed: true,
+            order: { order_id: 'ord_signal', oms_status: 'PENDING', shipping_status: 'LOGISTICS_PACKAGED' }
+          }
+        };
       },
       __OMIHUB_LIVE_STATE__: {
         orders: [{ id: 'ord_signal', order_sn: 'SN_SIG', channel: 'shopee', tracking_number: 'TRK_SIG', warehouse_status: 'CHO_XAC_NHAN' }]
@@ -1149,7 +1205,8 @@ test('R39-SUITE-9: Shift Scan Idempotency Deduplication & Authoritative Server D
               order: {
                 order_id: 'ord_dedup_ret',
                 shipping_status: 'LOGISTICS_RETURN_PACKAGE_RECEIVED',
-                oms_status: 'RETURN'
+                oms_status: 'RETURN',
+                return_received_at: '2026-11-23 14:00:00'
               }
             }
           };
@@ -1163,7 +1220,8 @@ test('R39-SUITE-9: Shift Scan Idempotency Deduplication & Authoritative Server D
               order: {
                 order_id: 'ord_dedup_ret',
                 shipping_status: 'LOGISTICS_RETURN_PACKAGE_RECEIVED',
-                oms_status: 'RETURN'
+                oms_status: 'RETURN',
+                return_received_at: '2026-11-23 14:00:00'
               }
             }
           };
@@ -1198,5 +1256,179 @@ test('R39-SUITE-9: Shift Scan Idempotency Deduplication & Authoritative Server D
 
     const st2 = scanner.getState();
     assert.equal(st2.shiftScans.length, 1, 'Idempotent duplicate return scan must NOT add duplicate shift scan entry');
+  }
+});
+
+test('R39-SUITE-10: Typed Poststate Verification, Adversarial HTTP 200 Readback Mismatch & Timeout Reconciliation', async () => {
+  const vm = await import('node:vm');
+  const jsPath = path.join(ROOT, 'apps/fe/js/scanner/omihub-camera-scanner.js');
+  const code = fs.readFileSync(jsPath, 'utf8');
+
+  // 10.1: Direct evaluation of 3 adversarial HTTP 200 payloads reproduced by GPT-6 Watchdog + missing order readback
+  {
+    const mockDOM = createMockDOM();
+    const mockWindow = {
+      document: mockDOM,
+      showToast: () => {},
+      setTimeout: (fn, ms) => setTimeout(fn, ms),
+      clearTimeout: (id) => clearTimeout(id),
+      URL: globalThis.URL,
+      Date: globalThis.Date,
+      Math: globalThis.Math,
+      console: globalThis.console,
+      localStorage: { getItem: () => 'Kho' }
+    };
+    const ctx = vm.createContext(mockWindow);
+    vm.runInContext(code, ctx);
+    const inspect = mockWindow.OmiHubScanner.inspectServerResponse;
+
+    // Adversarial Case 1: pack_wrong_order_same_http200
+    const r1 = inspect({
+      ok: true,
+      status: 200,
+      json: {
+        status: 'ok',
+        changed: true,
+        order: { order_id: 'OTHER_ORDER', shop: 'OtherShop', oms_status: 'RETURN', shipping_status: 'TO_RETURN' }
+      }
+    }, { operation: 'pack', targetOrderId: 'ORDER_A', targetShop: 'Shop_A' });
+    assert.equal(r1.isSuccess, false, 'pack_wrong_order_same_http200 MUST NOT return isSuccess: true');
+    assert.equal(r1.isBlocked, true);
+    assert.equal(r1.blockedCode, 'BLOCKED_SERVER_READBACK_MISMATCH');
+
+    // Adversarial Case 2: pack_noop_wrong_status
+    const r2 = inspect({
+      ok: true,
+      status: 200,
+      json: {
+        status: 'ok',
+        changed: false,
+        order: { order_id: 'ORDER_A', shop: 'Shop_A', oms_status: 'RETURN', shipping_status: 'TO_RETURN' }
+      }
+    }, { operation: 'pack', targetOrderId: 'ORDER_A', targetShop: 'Shop_A' });
+    assert.equal(r2.isSuccess, false, 'pack_noop_wrong_status MUST NOT return isSuccess: true');
+    assert.equal(r2.isIdempotentNoOp, false, 'Must NOT treat TO_RETURN as idempotent packed no-op');
+    assert.equal(r2.isBlocked, true);
+    assert.equal(r2.blockedCode, 'BLOCKED_SERVER_READBACK_MISMATCH');
+
+    // Adversarial Case 3: return_status_not_received
+    const r3 = inspect({
+      ok: true,
+      status: 200,
+      json: {
+        status: 'ok',
+        already_received: false,
+        order: { order_id: 'ORDER_A', shop: 'Shop_A', oms_status: 'RETURN', shipping_status: 'TO_RETURN', return_received_at: '' }
+      }
+    }, { operation: 'return', targetOrderId: 'ORDER_A', targetShop: 'Shop_A' });
+    assert.equal(r3.isSuccess, false, 'return_status_not_received MUST NOT return isSuccess: true');
+    assert.equal(r3.isBlocked, true);
+    assert.equal(r3.blockedCode, 'BLOCKED_SERVER_READBACK_MISMATCH');
+
+    // Adversarial Case 4: HTTP 200 missing json.order readback on pack
+    const r4 = inspect({
+      ok: true,
+      status: 200,
+      json: { status: 'ok', changed: true }
+    }, { operation: 'pack', targetOrderId: 'ORDER_A', targetShop: 'Shop_A' });
+    assert.equal(r4.isSuccess, false, 'Missing json.order readback MUST fail closed');
+    assert.equal(r4.blockedCode, 'BLOCKED_SERVER_READBACK_MISMATCH');
+  }
+
+  // 10.2: End-to-End Scanner Mutation Refuses to Update Local State or ShiftScans When Poststate Mismatches
+  {
+    const toasts = [];
+    const mockDOM = createMockDOM();
+    const mockWindow = {
+      document: mockDOM,
+      showToast: (msg, type) => toasts.push({ msg, type }),
+      setTimeout: (fn, ms) => setTimeout(fn, ms),
+      clearTimeout: (id) => clearTimeout(id),
+      URL: globalThis.URL,
+      Date: globalThis.Date,
+      Math: globalThis.Math,
+      console: globalThis.console,
+      localStorage: { getItem: () => 'Kho' },
+      apiRequest: async () => ({
+        ok: true,
+        status: 200,
+        json: {
+          status: 'ok',
+          changed: false,
+          order: { order_id: 'ord_bad_post', shop: 'Shop_A', oms_status: 'RETURN', shipping_status: 'TO_RETURN' }
+        }
+      }),
+      __OMIHUB_LIVE_STATE__: {
+        orders: [{ id: 'ord_bad_post', order_sn: 'SN_BAD_POST', shop: 'Shop_A', channel: 'shopee', tracking_number: 'TRK_BAD_POST', warehouse_status: 'CHO_XAC_NHAN' }]
+      }
+    };
+    const ctx = vm.createContext(mockWindow);
+    vm.runInContext(code, ctx);
+    const scanner = mockWindow.OmiHubScanner;
+
+    mockDOM.getElementById('scan-page-input').value = 'SN_BAD_POST';
+    scanner.manualSubmit();
+    await new Promise(r => setTimeout(r, 50));
+    await scanner.confirmPackCurrentOrder();
+
+    const st = scanner.getState();
+    assert.equal(st.currentResolvedOrder.warehouse_status, 'CHO_XAC_NHAN', 'Must NOT set DA_DONG_GOI when server poststate is TO_RETURN');
+    assert.equal(st.shiftScans.length, 0, 'Must NOT add shift scan on poststate mismatch');
+    assert.ok(st.lastError.includes('BLOCKED_SERVER_READBACK_MISMATCH'));
+  }
+
+  // 10.3: Timeout / Aborted Request Scoped GET Reconciliation Before Retry
+  {
+    const toasts = [];
+    const mockDOM = createMockDOM();
+    const mockWindow = {
+      document: mockDOM,
+      showToast: (msg, type) => toasts.push({ msg, type }),
+      setTimeout: (fn, ms) => setTimeout(fn, ms),
+      clearTimeout: (id) => clearTimeout(id),
+      URL: globalThis.URL,
+      Date: globalThis.Date,
+      Math: globalThis.Math,
+      console: globalThis.console,
+      localStorage: { getItem: () => 'Kho' },
+      apiRequest: async (method, path) => {
+        if (method === 'PATCH') {
+          throw new Error('Network timeout after server commit');
+        }
+        if (method === 'GET' && path === '/api/v1/orders') {
+          return {
+            ok: true,
+            status: 200,
+            json: {
+              data: [{
+                order_id: 'ord_reconcile',
+                order_sn: 'SN_RECON',
+                shop: 'Shop_A',
+                oms_status: 'PENDING',
+                shipping_status: 'LOGISTICS_PACKAGED'
+              }]
+            }
+          };
+        }
+        return { ok: false, status: 500, json: {} };
+      },
+      __OMIHUB_LIVE_STATE__: {
+        orders: [{ id: 'ord_reconcile', order_sn: 'SN_RECON', shop: 'Shop_A', channel: 'shopee', tracking_number: 'TRK_RECON', warehouse_status: 'CHO_XAC_NHAN' }]
+      }
+    };
+    const ctx = vm.createContext(mockWindow);
+    vm.runInContext(code, ctx);
+    const scanner = mockWindow.OmiHubScanner;
+
+    mockDOM.getElementById('scan-page-input').value = 'SN_RECON';
+    scanner.manualSubmit();
+    await new Promise(r => setTimeout(r, 50));
+    await scanner.confirmPackCurrentOrder();
+
+    const st = scanner.getState();
+    assert.equal(st.currentResolvedOrder.warehouse_status, 'DA_DONG_GOI', 'Must reconcile to DA_DONG_GOI when GET probe confirms server committed LOGISTICS_PACKAGED');
+    assert.equal(st.currentResolvedOrder.shipping_status, 'LOGISTICS_PACKAGED');
+    assert.equal(st.pendingAction, null, 'Must clear pendingAction after successful D1 reconciliation');
+    assert.equal(st.shiftScans.length, 1, 'Must record 1 reconciled shift scan');
   }
 });

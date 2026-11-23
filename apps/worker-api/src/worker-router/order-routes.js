@@ -329,21 +329,24 @@ export async function handleOrderWorkerRoutes(request, env, ctx, cors, url, deps
       ...(normalizedStatus.shipping ? { shipping_status: normalizedStatus.shipping } : {})
     }
 
+    if (auth.user && auth.user.role !== 'admin') {
+      for (const orderId of orderIds) {
+        const existing = await env.DB.prepare('SELECT order_id, shop FROM orders_v2 WHERE order_id = ? LIMIT 1').bind(orderId).first().catch(() => null)
+        if (existing && !authorizeShopAccess(auth.user, existing.shop)) {
+          return Response.json({
+            status: 'forbidden',
+            code: 'FORBIDDEN',
+            order_id: orderId,
+            error: `Tài khoản ${auth.user.username} không có quyền xử lý đơn thuộc shop "${existing.shop}".`
+          }, { status: 403, headers: cors })
+        }
+      }
+    }
+
     const updatedIds = []
     const skippedIds = []
     const errors = []
     for (const orderId of orderIds) {
-      if (auth.user && auth.user.role !== 'admin') {
-        const existing = await env.DB.prepare('SELECT order_id, shop FROM orders_v2 WHERE order_id = ? LIMIT 1').bind(orderId).first().catch(() => null)
-        if (existing && !authorizeShopAccess(auth.user, existing.shop)) {
-          errors.push({
-            order_id: orderId,
-            error: `Tài khoản không có quyền thao tác shop "${existing.shop}"`
-          })
-          continue
-        }
-      }
-
       const mutation = await mutateOrderWorkflowState(env, {
         orderId,
         source: 'orders.bulkOmsStatus',
@@ -377,8 +380,14 @@ export async function handleOrderWorkerRoutes(request, env, ctx, cors, url, deps
     const overallStatus = allFailed ? 'error' : (errors.length > 0 ? 'partial' : 'ok')
 
     let targetOrderReadback = null
-    if (orderIds.length === 1) {
-      targetOrderReadback = await env.DB.prepare('SELECT order_id, platform, shop, oms_status, shipping_status, tracking_number FROM orders_v2 WHERE order_id = ? LIMIT 1').bind(orderIds[0]).first().catch(() => null)
+    let ordersReadback = []
+    if (orderIds.length > 0 && orderIds.length <= 50) {
+      const ph = orderIds.map(() => '?').join(', ')
+      const rbRes = await env.DB.prepare(`SELECT order_id, platform, shop, oms_status, shipping_status, tracking_number FROM orders_v2 WHERE order_id IN (${ph})`).bind(...orderIds).all().catch(() => null)
+      ordersReadback = rbRes?.results || []
+      if (orderIds.length === 1) {
+        targetOrderReadback = ordersReadback[0] || null
+      }
     }
 
     return Response.json({
@@ -391,6 +400,7 @@ export async function handleOrderWorkerRoutes(request, env, ctx, cors, url, deps
       errors,
       label_autofill,
       order: targetOrderReadback,
+      orders: ordersReadback,
       ...(allFailed ? { error: errors[0]?.error || 'Cập nhật trạng thái đơn hàng thất bại' } : {})
     }, {
       status: allFailed ? 400 : 200,

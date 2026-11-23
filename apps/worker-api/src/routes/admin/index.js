@@ -104,27 +104,88 @@ function sanitizeUsername(value) {
     .replace(/\s+/g, '')
 }
 
+function parseShopListInput(raw) {
+  if (raw === null || raw === undefined) return { list: [], explicitlyEmptyArray: false }
+  if (Array.isArray(raw)) {
+    const cleaned = raw.map(s => String(s || '').trim()).filter(Boolean)
+    return { list: cleaned, explicitlyEmptyArray: raw.length === 0 }
+  }
+  const str = String(raw).trim()
+  if (!str) return { list: [], explicitlyEmptyArray: false }
+  if (str.startsWith('[')) {
+    try {
+      const parsed = JSON.parse(str)
+      if (Array.isArray(parsed)) {
+        const cleaned = parsed.map(s => String(s || '').trim()).filter(Boolean)
+        return { list: cleaned, explicitlyEmptyArray: parsed.length === 0 }
+      }
+    } catch (_) {
+      return { list: [], explicitlyEmptyArray: true }
+    }
+  }
+  const cleaned = str.split(',').map(s => s.trim()).filter(Boolean)
+  return { list: cleaned, explicitlyEmptyArray: false }
+}
+
+export function normalizeAllowedShopScope(userOrRow) {
+  if (!userOrRow || typeof userOrRow !== 'object') {
+    return { unrestricted: false, allowedShops: [], explicitlyEmptyScope: true }
+  }
+  const role = normalizeRole(userOrRow.role)
+  const perms = Array.isArray(userOrRow.permissions)
+    ? userOrRow.permissions
+    : (ROLE_DEFINITIONS[role]?.permissions || [])
+  if (role === 'admin' || perms.includes('*')) {
+    return { unrestricted: true, allowedShops: ['*'], explicitlyEmptyScope: false }
+  }
+
+  const singleShop = String(userOrRow.shop || userOrRow.assigned_shop || '').trim()
+  const parsedAssigned = parseShopListInput(userOrRow.assigned_shops)
+  const parsedShops = parseShopListInput(userOrRow.shops)
+
+  const combined = []
+  const seen = new Set()
+  for (const s of [singleShop, ...parsedAssigned.list, ...parsedShops.list]) {
+    const trimmed = String(s || '').trim()
+    if (!trimmed) continue
+    const lower = trimmed.toLowerCase()
+    if (!seen.has(lower)) {
+      seen.add(lower)
+      combined.push(trimmed)
+    }
+  }
+
+  if (combined.includes('*')) {
+    return { unrestricted: true, allowedShops: ['*'], explicitlyEmptyScope: false }
+  }
+
+  if (combined.length > 0) {
+    return { unrestricted: false, allowedShops: combined, explicitlyEmptyScope: false }
+  }
+
+  const rawAssignedStr = typeof userOrRow.assigned_shops === 'string' ? userOrRow.assigned_shops.trim() : ''
+  const hasExplicitEmptyJson = rawAssignedStr === '[]' || (userOrRow.explicitly_empty_shops === true)
+  if (hasExplicitEmptyJson) {
+    return { unrestricted: false, allowedShops: [], explicitlyEmptyScope: true }
+  }
+
+  return { unrestricted: true, allowedShops: [], explicitlyEmptyScope: false }
+}
+
 function sanitizeUser(row) {
   if (!row) return null
   const role = normalizeRole(row.role)
-  let assignedShops = []
-  if (row.assigned_shops) {
-    try {
-      assignedShops = typeof row.assigned_shops === 'string' ? JSON.parse(row.assigned_shops) : row.assigned_shops
-    } catch (_) {
-      assignedShops = String(row.assigned_shops).split(',').map(s => s.trim()).filter(Boolean)
-    }
-  } else if (row.shop) {
-    assignedShops = [String(row.shop).trim()]
-  }
+  const scope = normalizeAllowedShopScope(row)
   return {
     id: row.id,
     username: row.username,
     role,
     role_label: ROLE_DEFINITIONS[role].label,
     permissions: ROLE_DEFINITIONS[role].permissions,
-    shop: row.shop || '',
-    assigned_shops: assignedShops,
+    shop: row.shop || (scope.allowedShops[0] && scope.allowedShops[0] !== '*' ? scope.allowedShops[0] : ''),
+    assigned_shops: scope.allowedShops.filter(s => s !== '*'),
+    explicitly_empty_shops: scope.explicitlyEmptyScope,
+    shop_scope_unrestricted: scope.unrestricted,
     license_expire_at: row.license_expire_at || '',
     created_at: row.created_at || ''
   }
@@ -342,18 +403,13 @@ export async function authenticateWarehouseOperator(request, env, requiredPermis
 }
 
 export function authorizeShopAccess(user, targetShop) {
-  if (!user) return false
-  const role = normalizeRole(user.role)
-  if (role === 'admin' || (user.permissions && user.permissions.includes('*'))) return true
-  const userShop = String(user.shop || user.assigned_shop || '').trim().toLowerCase()
-  const userShops = Array.isArray(user.shops || user.assigned_shops)
-    ? (user.shops || user.assigned_shops).map(s => String(s || '').trim().toLowerCase()).filter(Boolean)
-    : (userShop ? [userShop] : [])
-
-  if (userShops.length === 0) return true
+  if (!user || typeof user !== 'object') return false
+  const scope = normalizeAllowedShopScope(user)
+  if (scope.explicitlyEmptyScope) return false
+  if (scope.unrestricted) return true
   const target = String(targetShop || '').trim().toLowerCase()
-  if (!target) return true
-  return userShops.includes(target)
+  if (!target) return false
+  return scope.allowedShops.some(s => String(s || '').trim().toLowerCase() === target)
 }
 
 async function createSession(request, env, userId) {
