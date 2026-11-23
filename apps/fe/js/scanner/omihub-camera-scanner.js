@@ -34,7 +34,10 @@
     currentResolvedOrder: null,
     pendingAction: null, // { type: 'pack' | 'return', order: Object, code: string, photoThumb: string }
     shiftScans: [],
-    lastError: null
+    lastError: null,
+    scanLoopToken: 0,
+    activeRequestToken: 0,
+    currentAbortController: null
   };
 
   // Audio Context for scan beep
@@ -126,7 +129,7 @@
       }
       if (statusText) statusText.innerText = 'Camera đang hoạt động (Đưa mã vào khung)';
 
-      initBarcodeDetector();
+      await initBarcodeDetector();
       startScanLoop();
       if (typeof window.showToast === 'function') window.showToast('📷 Đã bật camera quét mã.');
     } catch (err) {
@@ -203,27 +206,36 @@
   }
 
   // Detection Engine
-  function initBarcodeDetector() {
+  async function initBarcodeDetector() {
     if (typeof window.BarcodeDetector === 'undefined') {
       state.detector = null;
       state.barcodeDetectorSupported = false;
-      renderBarcodeDetectorWarning(false);
+      renderBarcodeDetectorWarning(false, 'Thiết bị/trình duyệt chưa hỗ trợ BarcodeDetector phần cứng.');
       return;
     }
     try {
-      state.detector = new window.BarcodeDetector({
-        formats: ['qr_code', 'code_128', 'code_39', 'ean_13', 'ean_8', 'itf', 'codabar', 'upc_a', 'upc_e']
-      });
+      var requestedFormats = ['qr_code', 'code_128', 'code_39', 'ean_13', 'ean_8', 'itf', 'codabar', 'upc_a', 'upc_e'];
+      var formatsToUse = requestedFormats;
+      if (typeof window.BarcodeDetector.getSupportedFormats === 'function') {
+        try {
+          var supported = await window.BarcodeDetector.getSupportedFormats();
+          if (Array.isArray(supported) && supported.length > 0) {
+            formatsToUse = requestedFormats.filter(function (f) { return supported.includes(f); });
+            if (formatsToUse.length === 0) formatsToUse = supported;
+          }
+        } catch (_) {}
+      }
+      state.detector = new window.BarcodeDetector({ formats: formatsToUse });
       state.barcodeDetectorSupported = true;
       renderBarcodeDetectorWarning(true);
     } catch (e) {
       state.detector = null;
       state.barcodeDetectorSupported = false;
-      renderBarcodeDetectorWarning(false);
+      renderBarcodeDetectorWarning(false, e.message || 'Lỗi khởi tạo BarcodeDetector.');
     }
   }
 
-  function renderBarcodeDetectorWarning(isSupported) {
+  function renderBarcodeDetectorWarning(isSupported, reason) {
     var warningContainer = document.getElementById('scanner-detector-warning-box');
     if (!warningContainer) return;
     if (isSupported) {
@@ -234,7 +246,7 @@
       warningContainer.innerHTML = [
         '<div style="background:#fffbeb; color:#92400e; border:1px solid #fcd34d; border-radius:6px; padding:8px 12px; font-size:12px; margin-bottom:10px; display:flex; align-items:center; gap:8px;">',
         '  <span style="font-size:16px;">⚠️</span>',
-        '  <span><strong>CAMERA_DECODE_UNSUPPORTED:</strong> Trình duyệt/thiết bị này chưa hỗ trợ <code>BarcodeDetector</code> phần cứng trực tiếp. Vui lòng sử dụng máy quét mã vạch (Barcode Gun) hoặc nhập mã thủ công vào ô bên dưới.</span>',
+        '  <span><strong>CAMERA_DECODE_UNSUPPORTED:</strong> Trình duyệt/thiết bị này chưa hỗ trợ <code>BarcodeDetector</code> phần cứng trực tiếp' + (reason ? ' (' + escapeHtml(reason) + ')' : '') + '. Vui lòng sử dụng máy quét mã vạch (Barcode Gun) hoặc nhập mã thủ công vào ô bên dưới.</span>',
         '</div>'
       ].join('');
     }
@@ -260,24 +272,30 @@
 
   function startScanLoop() {
     state.scanning = true;
+    state.scanLoopToken = (state.scanLoopToken || 0) + 1;
+    var myLoopToken = state.scanLoopToken;
     var video = document.getElementById('scanner-camera-video');
 
     async function checkFrame() {
-      if (!state.scanning || !video || !video.videoWidth) {
-        if (state.scanning) requestAnimationFrame(checkFrame);
+      if (!state.scanning || state.scanLoopToken !== myLoopToken || !video || !video.videoWidth) {
+        if (state.scanning && state.scanLoopToken === myLoopToken) {
+          requestAnimationFrame(checkFrame);
+        }
         return;
       }
 
       // Mutex: Do not scan frame if another resolution or mutation is in flight
       if (state.resolving || state.mutating) {
-        if (state.scanning) requestAnimationFrame(checkFrame);
+        if (state.scanning && state.scanLoopToken === myLoopToken) {
+          requestAnimationFrame(checkFrame);
+        }
         return;
       }
 
       if (state.detector) {
         try {
           var codes = await state.detector.detect(video);
-          if (codes && codes.length > 0 && codes[0].rawValue) {
+          if (codes && codes.length > 0 && codes[0].rawValue && state.scanLoopToken === myLoopToken) {
             handleScanCode(codes[0].rawValue, codes[0].format || 'barcode');
             return;
           }
@@ -285,7 +303,7 @@
           var cCanvas = getReticleCropCanvas(video);
           if (cCanvas) {
             var cropCodes = await state.detector.detect(cCanvas);
-            if (cropCodes && cropCodes.length > 0 && cropCodes[0].rawValue) {
+            if (cropCodes && cropCodes.length > 0 && cropCodes[0].rawValue && state.scanLoopToken === myLoopToken) {
               handleScanCode(cropCodes[0].rawValue, cropCodes[0].format || 'barcode');
               return;
             }
@@ -293,7 +311,7 @@
         } catch (_) {}
       }
 
-      if (state.scanning) {
+      if (state.scanning && state.scanLoopToken === myLoopToken) {
         requestAnimationFrame(checkFrame);
       }
     }
@@ -303,6 +321,7 @@
 
   function stopScanLoop() {
     state.scanning = false;
+    state.scanLoopToken = (state.scanLoopToken || 0) + 1;
   }
 
   // Snapshot photo from current video frame
@@ -549,7 +568,71 @@
     }
   }
 
-  // Canonical API Mutation Engine (P0-1 & P0-2 Fix: Server-Verified Transitions Only)
+  // Server Response Inspector & Typed Contract Adapter (P0-1, P0-2, P0-3 Fix)
+  function inspectServerResponse(res) {
+    if (!res) {
+      return {
+        isSuccess: false,
+        httpStatus: 0,
+        json: null,
+        isIdempotentNoOp: false,
+        isBlocked: false,
+        errorMessage: 'Không có phản hồi từ máy chủ (Network Timeout / Offline).'
+      };
+    }
+    // res can be from window.apiRequest ({ ok, status, json }) or raw Response
+    var httpStatus = typeof res.status === 'number' ? res.status : (res.ok ? 200 : 500);
+    var httpOk = (httpStatus >= 200 && httpStatus < 300);
+    var json = res.json || {};
+
+    var statusField = String(json.status || '').toLowerCase();
+    var hasOkStatus = (statusField === 'ok');
+
+    var isBlocked = (httpStatus === 409 || statusField === 'blocked');
+
+    // Idempotent no-op check:
+    // When updating packing status on an order already packed: backend returns { status: 'ok', changed: false }
+    // When scanning a return order already received: backend returns { status: 'ok', already_received: true }
+    // In bulk update: { status: 'ok', updated: 0, skipped_no_change: 1 }
+    var isIdempotentNoOp = Boolean(
+      hasOkStatus && (
+        json.changed === false ||
+        json.already_received === true ||
+        (typeof json.skipped_no_change === 'number' && json.skipped_no_change > 0 && json.updated === 0)
+      )
+    );
+
+    var isSemanticSuccess = Boolean(
+      json.success === true ||
+      hasOkStatus ||
+      (json.data && (json.data.status === 'ok' || json.data.success === true)) ||
+      json.changed === true ||
+      (typeof json.updated === 'number' && json.updated > 0) ||
+      isIdempotentNoOp
+    );
+
+    var isSuccess = httpOk && isSemanticSuccess;
+
+    var errorMessage = '';
+    if (!isSuccess) {
+      if (typeof json.error === 'string') errorMessage = json.error;
+      else if (json.error && typeof json.error.message === 'string') errorMessage = json.error.message;
+      else if (typeof json.message === 'string') errorMessage = json.message;
+      else if (isBlocked) errorMessage = 'Thao tác bị máy chủ từ chối / khóa (HTTP 409 - Mutation Blocked).';
+      else errorMessage = 'Lỗi máy chủ trả về mã HTTP ' + httpStatus;
+    }
+
+    return {
+      isSuccess: isSuccess,
+      httpStatus: httpStatus,
+      json: json,
+      isIdempotentNoOp: isIdempotentNoOp,
+      isBlocked: isBlocked,
+      errorMessage: errorMessage
+    };
+  }
+
+  // Canonical API Mutation Engine (P0-1, P0-2, P0-3 Server-Verified Transitions)
   async function confirmPackCurrentOrder() {
     if (state.mutating) return;
     if (!state.pendingAction || state.pendingAction.type !== 'pack' || !state.pendingAction.order) {
@@ -559,6 +642,7 @@
 
     var order = state.pendingAction.order;
     var orderSn = String(order.order_sn || order.id || '').trim();
+    var orderId = String(order.order_id || order.id || orderSn).trim();
     var photoThumb = state.pendingAction.photoThumb;
     var fetchFn = window.apiRequest || (window.omihubLiveApi && window.omihubLiveApi.request) || null;
 
@@ -574,40 +658,51 @@
     state.mutating = true;
     updateActionButtonState('loading', '⏳ Đang xác nhận lên máy chủ...');
 
-    try {
-      var shopId = String(order.shop_id || order.shopId || '').trim();
-      var channelId = String(order.channel || order.channelId || order.platform || 'shopee').trim().toLowerCase();
+    state.activeRequestToken = (state.activeRequestToken || 0) + 1;
+    var currentToken = state.activeRequestToken;
 
-      // Canonical OMS Mutation Contract: arrange-shipment or oms-status update
-      var res = await fetchFn('POST', '/api/v1/orders/arrange-shipment', {
+    try {
+      // Canonical Warehouse Packing Mutation:
+      // Sets OMS workflow status to PENDING / LOGISTICS_PACKAGED.
+      // DOES NOT call arrange-shipment (which is carrier booking).
+      var res = await fetchFn('PATCH', '/api/orders/' + encodeURIComponent(orderId) + '/oms-status', {
         body: {
-          shopId: shopId,
-          channelId: channelId,
-          orderSns: [orderSn]
+          oms_status: 'PENDING',
+          shipping_status: 'LOGISTICS_PACKAGED'
         }
       });
 
-      // If arrange-shipment route not mapped or returns 404, fallback to canonical OMS status PATCH
-      if (!res.ok && (res.status === 404 || res.status === 405)) {
-        res = await fetchFn('PATCH', '/api/orders/' + encodeURIComponent(orderSn) + '/oms-status', {
+      // If single PATCH route returns 404/405, fallback to bulk OMS status endpoint
+      if (res && (res.status === 404 || res.status === 405)) {
+        res = await fetchFn('POST', '/api/orders/bulk-oms-status', {
           body: {
-            oms_status: 'PACKED',
+            order_ids: [orderId],
+            oms_status: 'PENDING',
             shipping_status: 'LOGISTICS_PACKAGED'
           }
         });
       }
 
-      // Check strictly for server authorization & success response
-      var isServerSuccess = Boolean(res && res.ok && res.json && (res.json.success === true || res.json.status === 'ok'));
+      // Check if stale response due to teardown / view switch
+      if (state.activeRequestToken !== currentToken) {
+        return;
+      }
 
-      if (isServerSuccess) {
+      var resInfo = inspectServerResponse(res);
+
+      if (resInfo.isSuccess) {
         // ONLY mutate local state AFTER verified server confirmation!
         order.warehouse_status = 'DA_DONG_GOI';
+        order.shipping_status = 'LOGISTICS_PACKAGED';
         order.packed_at = new Date().toISOString();
         if (photoThumb) order.pack_proof_thumbnail = photoThumb;
 
         state.pendingAction = null;
         state.lastError = null;
+
+        var statusLabel = resInfo.isIdempotentNoOp
+          ? '✅ Đã đóng gói (Server Match - Trùng lặp)'
+          : '✅ Đã đóng gói (Server Confirmed)';
 
         addShiftScanRecord({
           orderSn: orderSn,
@@ -617,26 +712,39 @@
           itemsName: Array.isArray(order.items) && order.items[0] ? order.items[0].item_name : 'Sản phẩm kho',
           time: new Date().toLocaleTimeString('vi-VN'),
           status: 'DA_DONG_GOI',
-          statusLabel: '✅ Đã đóng gói (Server Confirmed)',
+          statusLabel: statusLabel,
           photoThumb: photoThumb
         });
 
         renderResolvedCard(orderSn, 'barcode', order, photoThumb);
         playScanBeep('ok');
+
         if (typeof window.showToast === 'function') {
-          window.showToast('📦 Đã xác nhận đóng gói thành công đơn #' + orderSn + ' trên máy chủ!');
+          if (resInfo.isIdempotentNoOp) {
+            window.showToast('ℹ️ Đơn hàng #' + orderSn + ' đã được ghi nhận đóng gói trước đó.');
+          } else {
+            window.showToast('📦 Đã xác nhận đóng gói thành công đơn #' + orderSn + ' trên máy chủ!');
+          }
         }
-      } else {
-        // SERVER CALL FAILED: DO NOT MUTATE LOCAL STATE!
-        var errMsg = extractErrorMessage(res);
+      } else if (resInfo.isBlocked) {
+        // Server blocked: order is cancelled or in terminal status
         playScanBeep('error');
-        state.lastError = errMsg;
+        state.lastError = resInfo.errorMessage;
         if (typeof window.showToast === 'function') {
-          window.showToast('❌ Máy chủ từ chối đóng gói [HTTP ' + (res ? res.status : 'ERR') + ']: ' + errMsg, 'error');
+          window.showToast('⚠️ Máy chủ từ chối: ' + resInfo.errorMessage, 'warn');
         }
-        renderMutationError(order, errMsg);
+        renderMutationError(order, 'KHÓA THAO TÁC (HTTP 409): ' + resInfo.errorMessage);
+      } else {
+        // Server call failed (401, 403, 404, 500, etc.)
+        playScanBeep('error');
+        state.lastError = resInfo.errorMessage;
+        if (typeof window.showToast === 'function') {
+          window.showToast('❌ Máy chủ từ chối đóng gói [HTTP ' + resInfo.httpStatus + ']: ' + resInfo.errorMessage, 'error');
+        }
+        renderMutationError(order, resInfo.errorMessage);
       }
     } catch (err) {
+      if (state.activeRequestToken !== currentToken) return;
       playScanBeep('error');
       var catchErr = err.message || 'Lỗi ngoại lệ mạng khi gọi máy chủ.';
       state.lastError = catchErr;
@@ -658,6 +766,8 @@
 
     var order = state.pendingAction.order;
     var orderSn = String(order.order_sn || order.id || '').trim();
+    var orderId = String(order.order_id || order.id || orderSn).trim();
+    var trackingNumber = String(order.tracking_number || '').trim();
     var photoThumb = state.pendingAction.photoThumb;
     var fetchFn = window.apiRequest || (window.omihubLiveApi && window.omihubLiveApi.request) || null;
 
@@ -673,25 +783,55 @@
     state.mutating = true;
     updateActionButtonState('loading', '⏳ Đang xác nhận lên máy chủ...');
 
+    state.activeRequestToken = (state.activeRequestToken || 0) + 1;
+    var currentToken = state.activeRequestToken;
+
     try {
-      // Canonical OMS Return Mutation Contract
-      var res = await fetchFn('PATCH', '/api/orders/' + encodeURIComponent(orderSn) + '/oms-status', {
+      var staffName = (window.localStorage && typeof window.localStorage.getItem === 'function' ? (window.localStorage.getItem('omihub_staff_name') || '') : '').trim() || 'Kho Huy Vân';
+      var scanCode = state.pendingAction.code || trackingNumber || orderSn;
+
+      // Canonical Return Receipt Endpoint: POST /api/returns/receive-scan
+      var res = await fetchFn('POST', '/api/returns/receive-scan', {
         body: {
-          oms_status: 'RETURN',
-          shipping_status: 'LOGISTICS_RETURN_PACKAGE_RECEIVED'
+          code: scanCode,
+          order_id: orderId,
+          operator: staffName,
+          note: 'Quét nhận hoàn kho OmiHub Scanner'
         }
       });
 
-      var isServerSuccess = Boolean(res && res.ok && res.json && (res.json.success === true || res.json.status === 'ok'));
+      // Fallback endpoint if /api/returns/receive-scan is 404
+      if (res && (res.status === 404 || res.status === 405)) {
+        res = await fetchFn('POST', '/api/returns/receive/scan', {
+          body: {
+            code: scanCode,
+            order_id: orderId,
+            operator: staffName,
+            note: 'Quét nhận hoàn kho OmiHub Scanner'
+          }
+        });
+      }
 
-      if (isServerSuccess) {
+      // Check if stale response
+      if (state.activeRequestToken !== currentToken) {
+        return;
+      }
+
+      var resInfo = inspectServerResponse(res);
+
+      if (resInfo.isSuccess) {
         // ONLY mutate local state AFTER verified server confirmation!
         order.warehouse_status = 'DA_NHAN_HOAN';
+        order.shipping_status = 'LOGISTICS_RETURN_PACKAGE_RECEIVED';
         order.returned_at = new Date().toISOString();
         if (photoThumb) order.return_proof_thumbnail = photoThumb;
 
         state.pendingAction = null;
         state.lastError = null;
+
+        var statusLabel = resInfo.isIdempotentNoOp
+          ? '↩️ Đã nhận hoàn (Server Match - Trùng lặp)'
+          : '↩️ Đã nhận hoàn (Server Confirmed)';
 
         addShiftScanRecord({
           orderSn: orderSn,
@@ -701,26 +841,39 @@
           itemsName: Array.isArray(order.items) && order.items[0] ? order.items[0].item_name : 'Hàng hoàn trả',
           time: new Date().toLocaleTimeString('vi-VN'),
           status: 'DA_NHAN_HOAN',
-          statusLabel: '↩️ Đã nhận hoàn (Server Confirmed)',
+          statusLabel: statusLabel,
           photoThumb: photoThumb
         });
 
         renderResolvedCard(orderSn, 'barcode', order, photoThumb);
         playScanBeep('ok');
+
         if (typeof window.showToast === 'function') {
-          window.showToast('📥 Đã ghi nhận nhận hàng hoàn đơn #' + orderSn + ' trên máy chủ!');
+          if (resInfo.isIdempotentNoOp) {
+            window.showToast('ℹ️ Đơn hàng #' + orderSn + ' đã được nhận hoàn trước đó.');
+          } else {
+            window.showToast('📥 Đã ghi nhận nhận hàng hoàn đơn #' + orderSn + ' trên máy chủ!');
+          }
         }
-      } else {
-        // SERVER CALL FAILED: DO NOT MUTATE LOCAL STATE!
-        var errMsg = extractErrorMessage(res);
+      } else if (resInfo.isBlocked) {
+        // Server blocked: order not in return workflow (e.g. normal outbound parcel)
         playScanBeep('error');
-        state.lastError = errMsg;
+        state.lastError = resInfo.errorMessage;
         if (typeof window.showToast === 'function') {
-          window.showToast('❌ Máy chủ từ chối nhận hoàn [HTTP ' + (res ? res.status : 'ERR') + ']: ' + errMsg, 'error');
+          window.showToast('⚠️ Máy chủ từ chối nhận hoàn: ' + resInfo.errorMessage, 'warn');
         }
-        renderMutationError(order, errMsg);
+        renderMutationError(order, 'KHÓA NHẬN HOÀN (HTTP 409): ' + resInfo.errorMessage);
+      } else {
+        // Server call failed (401, 403, 404, 500, etc.)
+        playScanBeep('error');
+        state.lastError = resInfo.errorMessage;
+        if (typeof window.showToast === 'function') {
+          window.showToast('❌ Máy chủ từ chối nhận hoàn [HTTP ' + resInfo.httpStatus + ']: ' + resInfo.errorMessage, 'error');
+        }
+        renderMutationError(order, resInfo.errorMessage);
       }
     } catch (err) {
+      if (state.activeRequestToken !== currentToken) return;
       playScanBeep('error');
       var catchErr = err.message || 'Lỗi ngoại lệ mạng khi gọi máy chủ.';
       state.lastError = catchErr;
@@ -734,13 +887,8 @@
   }
 
   function extractErrorMessage(res) {
-    if (!res) return 'Không có phản hồi từ máy chủ (Network Timeout / Offline).';
-    if (res.json) {
-      if (typeof res.json.error === 'string') return res.json.error;
-      if (res.json.error && typeof res.json.error.message === 'string') return res.json.error.message;
-      if (typeof res.json.message === 'string') return res.json.message;
-    }
-    return 'Lỗi máy chủ trả về mã HTTP ' + res.status;
+    var info = inspectServerResponse(res);
+    return info.errorMessage || 'Lỗi không xác định từ máy chủ.';
   }
 
   function updateActionButtonState(mode, label) {
@@ -1008,9 +1156,17 @@
     }
   }
 
-  // Lifecycle teardown on navigation away
+  // Lifecycle teardown on navigation away (P1-1 & P1-4 Fix: Safe Request & Stream Invalidation)
   function teardownOnViewSwitch() {
     stopCamera();
+    stopScanLoop();
+    state.activeRequestToken = (state.activeRequestToken || 0) + 1;
+    if (state.currentAbortController) {
+      try {
+        state.currentAbortController.abort();
+      } catch (_) {}
+      state.currentAbortController = null;
+    }
     state.resolving = false;
     state.mutating = false;
   }
@@ -1029,6 +1185,7 @@
     teardown: teardownOnViewSwitch,
     confirmPackCurrentOrder: confirmPackCurrentOrder,
     confirmReturnCurrentOrder: confirmReturnCurrentOrder,
+    inspectServerResponse: inspectServerResponse,
     getState: function () {
       return {
         mode: state.mode,

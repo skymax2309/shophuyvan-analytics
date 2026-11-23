@@ -494,3 +494,269 @@ test('R39-SUITE-6: P0 & P1 Negative Regression Tests (Fail-Closed Backend Bounda
     assert.equal(scanner.getState().stream, null, 'Teardown must release camera stream');
   }
 });
+
+test('R39-SUITE-7: Real Backend Contract & Mutation Semantics (P0-1, P0-2, P0-3, P1-1)', async () => {
+  const scannerPath = path.join(ROOT, 'apps/fe/js/scanner/omihub-camera-scanner.js');
+  const code = fs.readFileSync(scannerPath, 'utf8');
+  const vm = await import('node:vm');
+
+  // 7.1: Genuine window.apiRequest envelope: HTTP 200 { status: 'ok', changed: true } where json.success is undefined
+  // Must NOT trigger false failure!
+  {
+    const recordedCalls = [];
+    const toasts = [];
+    const mockDOM = createMockDOM();
+    const mockWindow = {
+      document: mockDOM,
+      showToast: (msg, type) => toasts.push({ msg, type }),
+      setTimeout: (fn, ms) => setTimeout(fn, ms),
+      clearTimeout: (id) => clearTimeout(id),
+      URL: globalThis.URL,
+      Date: globalThis.Date,
+      Math: globalThis.Math,
+      console: globalThis.console,
+      localStorage: { getItem: (k) => 'Kho Huy Vân Test' },
+      apiRequest: async (method, path, options) => {
+        recordedCalls.push({ method, path, options });
+        // Genuine dashboard.html apiRequest wrapper returns ok: false because json.success is undefined!
+        return {
+          ok: false,
+          status: 200,
+          json: { status: 'ok', changed: true }
+        };
+      },
+      __OMIHUB_LIVE_STATE__: {
+        orders: [{ id: 'ord_env_1', order_sn: 'SN_ENV_1', channel: 'shopee', tracking_number: 'TRK_ENV_1', warehouse_status: 'CHO_XAC_NHAN' }]
+      }
+    };
+    const ctx = vm.createContext(mockWindow);
+    vm.runInContext(code, ctx);
+    const scanner = mockWindow.OmiHubScanner;
+
+    mockDOM.getElementById('scan-page-input').value = 'TRK_ENV_1';
+    scanner.manualSubmit();
+    await new Promise(r => setTimeout(r, 50));
+    assert.equal(scanner.getState().pendingAction.type, 'pack');
+
+    await scanner.confirmPackCurrentOrder();
+    const st = scanner.getState();
+    assert.equal(st.currentResolvedOrder.warehouse_status, 'DA_DONG_GOI', 'Must succeed on HTTP 200 status:ok despite json.success being undefined');
+    assert.equal(st.shiftScans.length, 1, 'Must record shift scan');
+    assert.ok(toasts.some(t => t.msg.includes('thành công')), 'Must show success toast');
+
+    // 7.2 Verify NO arrange-shipment was called for warehouse packing!
+    assert.ok(recordedCalls.every(c => !c.path.includes('arrange-shipment')), 'Must NEVER call arrange-shipment for warehouse packing');
+    assert.ok(recordedCalls.some(c => c.path.includes('/api/orders/')), 'Must call canonical OMS status PATCH route');
+  }
+
+  // 7.3: Idempotent packing (HTTP 200 status: 'ok', changed: false)
+  {
+    const toasts = [];
+    const mockDOM = createMockDOM();
+    const mockWindow = {
+      document: mockDOM,
+      showToast: (msg, type) => toasts.push({ msg, type }),
+      setTimeout: (fn, ms) => setTimeout(fn, ms),
+      clearTimeout: (id) => clearTimeout(id),
+      URL: globalThis.URL,
+      Date: globalThis.Date,
+      Math: globalThis.Math,
+      console: globalThis.console,
+      localStorage: { getItem: () => 'Kho Huy Vân' },
+      apiRequest: async () => ({
+        ok: false,
+        status: 200,
+        json: { status: 'ok', changed: false }
+      }),
+      __OMIHUB_LIVE_STATE__: {
+        orders: [{ id: 'ord_idemp', order_sn: 'SN_IDEMP', channel: 'tiktok', tracking_number: 'TRK_IDEMP', warehouse_status: 'CHO_XAC_NHAN' }]
+      }
+    };
+    const ctx = vm.createContext(mockWindow);
+    vm.runInContext(code, ctx);
+    const scanner = mockWindow.OmiHubScanner;
+
+    mockDOM.getElementById('scan-page-input').value = 'SN_IDEMP';
+    scanner.manualSubmit();
+    await new Promise(r => setTimeout(r, 50));
+    await scanner.confirmPackCurrentOrder();
+
+    const st = scanner.getState();
+    assert.equal(st.currentResolvedOrder.warehouse_status, 'DA_DONG_GOI');
+    assert.ok(toasts.some(t => t.msg.includes('đã được ghi nhận đóng gói trước đó')), 'Must notify user of idempotent match');
+  }
+
+  // 7.4: Mutation Blocked (HTTP 409 status: 'blocked') -> Fail Closed
+  {
+    const toasts = [];
+    const mockDOM = createMockDOM();
+    const mockWindow = {
+      document: mockDOM,
+      showToast: (msg, type) => toasts.push({ msg, type }),
+      setTimeout: (fn, ms) => setTimeout(fn, ms),
+      clearTimeout: (id) => clearTimeout(id),
+      URL: globalThis.URL,
+      Date: globalThis.Date,
+      Math: globalThis.Math,
+      console: globalThis.console,
+      localStorage: { getItem: () => 'Kho Huy Vân' },
+      apiRequest: async () => ({
+        ok: false,
+        status: 409,
+        json: { status: 'blocked', error: 'Đơn hàng đã hủy bởi người mua, không thể đóng gói!' }
+      }),
+      __OMIHUB_LIVE_STATE__: {
+        orders: [{ id: 'ord_blk', order_sn: 'SN_BLK', channel: 'shopee', tracking_number: 'TRK_BLK', warehouse_status: 'CHO_XAC_NHAN' }]
+      }
+    };
+    const ctx = vm.createContext(mockWindow);
+    vm.runInContext(code, ctx);
+    const scanner = mockWindow.OmiHubScanner;
+
+    mockDOM.getElementById('scan-page-input').value = 'SN_BLK';
+    scanner.manualSubmit();
+    await new Promise(r => setTimeout(r, 50));
+    await scanner.confirmPackCurrentOrder();
+
+    const st = scanner.getState();
+    assert.equal(st.currentResolvedOrder.warehouse_status, 'CHO_XAC_NHAN', 'Status must NOT mutate on HTTP 409 blocked');
+    assert.equal(st.shiftScans.length, 0, 'No shift scan on HTTP 409');
+    assert.ok(st.lastError.includes('Đơn hàng đã hủy'), 'Last error records server blocked message');
+  }
+
+  // 7.5: Canonical Return Route: POST /api/returns/receive-scan
+  {
+    const returnCalls = [];
+    const toasts = [];
+    const mockDOM = createMockDOM();
+    const mockWindow = {
+      document: mockDOM,
+      showToast: (msg, type) => toasts.push({ msg, type }),
+      setTimeout: (fn, ms) => setTimeout(fn, ms),
+      clearTimeout: (id) => clearTimeout(id),
+      URL: globalThis.URL,
+      Date: globalThis.Date,
+      Math: globalThis.Math,
+      console: globalThis.console,
+      localStorage: { getItem: (k) => 'KiemKho01' },
+      apiRequest: async (method, path, options) => {
+        returnCalls.push({ method, path, options });
+        return {
+          ok: false,
+          status: 200,
+          json: {
+            status: 'ok',
+            already_received: false,
+            order: { order_id: 'ord_ret_canonical', oms_status: 'RETURN' },
+            message: 'Đã xác nhận hàng hoàn về kho.'
+          }
+        };
+      },
+      __OMIHUB_LIVE_STATE__: {
+        orders: [{ id: 'ord_ret_canonical', order_sn: 'SN_RET_CANON', channel: 'shopee', tracking_number: 'TRK_RET_CANON', warehouse_status: 'RETURN', status: 'RETURN' }]
+      }
+    };
+    const ctx = vm.createContext(mockWindow);
+    vm.runInContext(code, ctx);
+    const scanner = mockWindow.OmiHubScanner;
+
+    scanner.setScannerMode('return');
+    mockDOM.getElementById('scan-page-input').value = 'TRK_RET_CANON';
+    scanner.manualSubmit();
+    await new Promise(r => setTimeout(r, 50));
+    await scanner.confirmReturnCurrentOrder();
+
+    const st = scanner.getState();
+    assert.equal(st.currentResolvedOrder.warehouse_status, 'DA_NHAN_HOAN');
+    assert.ok(returnCalls.some(c => c.path === '/api/returns/receive-scan' && c.method === 'POST'), 'Must invoke canonical return route');
+    assert.equal(returnCalls[0].options.body.operator, 'KiemKho01', 'Must pass authentic operator from localStorage');
+  }
+
+  // 7.6: Return Route Blocked (HTTP 409 when order is not return-like) -> Fail Closed
+  {
+    const toasts = [];
+    const mockDOM = createMockDOM();
+    const mockWindow = {
+      document: mockDOM,
+      showToast: (msg, type) => toasts.push({ msg, type }),
+      setTimeout: (fn, ms) => setTimeout(fn, ms),
+      clearTimeout: (id) => clearTimeout(id),
+      URL: globalThis.URL,
+      Date: globalThis.Date,
+      Math: globalThis.Math,
+      console: globalThis.console,
+      localStorage: { getItem: () => 'Kho' },
+      apiRequest: async () => ({
+        ok: false,
+        status: 409,
+        json: {
+          status: 'blocked',
+          error: 'Đơn này chưa nằm trong luồng hoàn/trả hoặc giao lỗi, không tự xác nhận nhận hoàn.'
+        }
+      }),
+      __OMIHUB_LIVE_STATE__: {
+        orders: [{ id: 'ord_outbound', order_sn: 'SN_OUTBOUND', channel: 'shopee', tracking_number: 'TRK_OUTBOUND', warehouse_status: 'RETURN', status: 'RETURN' }]
+      }
+    };
+    const ctx = vm.createContext(mockWindow);
+    vm.runInContext(code, ctx);
+    const scanner = mockWindow.OmiHubScanner;
+
+    scanner.setScannerMode('return');
+    mockDOM.getElementById('scan-page-input').value = 'TRK_OUTBOUND';
+    scanner.manualSubmit();
+    await new Promise(r => setTimeout(r, 50));
+    await scanner.confirmReturnCurrentOrder();
+
+    const st = scanner.getState();
+    assert.equal(st.currentResolvedOrder.warehouse_status, 'RETURN', 'Outbound parcel must NOT be marked received when server returns 409');
+    assert.equal(st.shiftScans.length, 0);
+    assert.ok(toasts.some(t => t.msg.includes('chưa nằm trong luồng hoàn/trả')), 'Must warn user that parcel is not return-like');
+  }
+
+  // 7.7: Teardown & Stale In-Flight Request Protection
+  {
+    const mockDOM = createMockDOM();
+    let resolveSlowFetch;
+    const slowFetchPromise = new Promise(r => { resolveSlowFetch = r; });
+    const mockWindow = {
+      document: mockDOM,
+      showToast: () => {},
+      setTimeout: (fn, ms) => setTimeout(fn, ms),
+      clearTimeout: (id) => clearTimeout(id),
+      URL: globalThis.URL,
+      Date: globalThis.Date,
+      Math: globalThis.Math,
+      console: globalThis.console,
+      localStorage: { getItem: () => 'Kho' },
+      apiRequest: async () => {
+        await slowFetchPromise;
+        return { ok: true, status: 200, json: { status: 'ok', changed: true } };
+      },
+      __OMIHUB_LIVE_STATE__: {
+        orders: [{ id: 'ord_stale', order_sn: 'SN_STALE', channel: 'shopee', tracking_number: 'TRK_STALE', warehouse_status: 'CHO_XAC_NHAN' }]
+      }
+    };
+    const ctx = vm.createContext(mockWindow);
+    vm.runInContext(code, ctx);
+    const scanner = mockWindow.OmiHubScanner;
+
+    mockDOM.getElementById('scan-page-input').value = 'SN_STALE';
+    scanner.manualSubmit();
+    await new Promise(r => setTimeout(r, 50));
+
+    // Trigger confirmation (promise is now pending in background)
+    const packPromise = scanner.confirmPackCurrentOrder();
+
+    // User navigates away -> teardown is called
+    scanner.teardown();
+
+    // Now slow fetch resolves
+    resolveSlowFetch();
+    await packPromise;
+
+    const st = scanner.getState();
+    assert.equal(st.currentResolvedOrder.warehouse_status, 'CHO_XAC_NHAN', 'Stale response after teardown must NOT mutate state');
+    assert.equal(st.shiftScans.length, 0, 'Stale response must NOT add shift scan');
+  }
+});
