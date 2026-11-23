@@ -562,7 +562,11 @@ app.post('/api/v1/shops', async (c) => {
     if (body.partner_id && String(body.shop_id).trim() === String(body.partner_id).trim()) {
       return c.json(createErrorResponse(StandardErrorCodes.BAD_REQUEST, 'INVALID_SHOP_ID: Partner ID cannot be used as Shop ID. Shop ID must be a vendor shop identifier.'), 400);
     }
-    if (/^\d{13,}$/.test(body.shop_id) || /^shop_\d{13,}$/.test(body.shop_id)) {
+    const isSyntheticShopId =
+      /^shop_\d{13,}$/i.test(body.shop_id) ||
+      /^\d{13,14}$/.test(body.shop_id) ||
+      (String(body.channel).trim().toLowerCase() !== 'tiktok' && /^\d{13,}$/.test(body.shop_id));
+    if (isSyntheticShopId) {
       return c.json(createErrorResponse(StandardErrorCodes.BAD_REQUEST, 'INVALID_SHOP_ID: Synthetic or timestamp-based Shop ID is not permitted.'), 400);
     }
 

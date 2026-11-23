@@ -1,0 +1,777 @@
+/**
+ * Read-only contract for the Seller Center network response observed from an
+ * owner-authorized Chrome session on 2026-11-23 (VN region).
+ *
+ * NOT a TikTok Partner/Open API SDK and NOT a credential/session transport.
+ * Runtime must obtain these responses through an authorized seller session;
+ * do not import or store browser cookies, access tokens or request signatures.
+ * Keep all provider numeric status enums raw until a separately tested mapping
+ * exists in OMS Core. Never infer shipping/packing from a tracking number.
+ */
+
+import { createHash, timingSafeEqual } from 'node:crypto';
+
+export const TIKTOK_SELLER_ORDER_LIST = '/api/fulfillment/order/list' as const;
+export const TIKTOK_SELLER_REGISTRY = '/api/v1/seller/workbench/get_all_sellers' as const;
+export const TIKTOK_SELLER_CENTER_PROVIDER_LABEL = 'TikTok Shop — Seller Center (NO API)' as const;
+
+export interface SellerCenterIdentity {
+  readonly sellerId: string;
+  readonly region: string;
+  readonly shopName: string | null;
+  readonly isVisible: boolean | null;
+}
+
+export interface SellerCenterLineStatus {
+  readonly orderLineId: string | null;
+  readonly mainOrderStatus: number | null;
+  readonly mainSubOrderStatus: number | null;
+  readonly skuDisplayStatus: number | null;
+}
+
+export interface SellerCenterSku {
+  readonly skuId: string | null;
+  readonly productId: string | null;
+  readonly sellerSku: string | null;
+  readonly productName: string | null;
+  readonly skuName: string | null;
+  readonly quantity: number | null;
+  readonly itemPriceValue: string | null;
+  readonly itemTotalValue: string | null;
+  readonly currency: string | null;
+}
+
+export interface SellerCenterOrder {
+  readonly orderId: string;
+  readonly createTimeRaw: string | null;
+  readonly updateTimeRaw: string | null;
+  readonly lineStatuses: readonly SellerCenterLineStatus[];
+  readonly fulfillmentStatuses: readonly (number | null)[];
+  readonly packageStatuses: readonly (number | null)[];
+  readonly items: readonly SellerCenterSku[];
+  readonly trackingNumbers: readonly string[];
+  readonly statusComplete: boolean;
+  readonly warnings: readonly string[];
+}
+
+export interface SellerCenterOrderPage {
+  readonly source: 'TIKTOK_SELLER_CENTER_PRIVATE_ENDPOINT';
+  readonly sellerId: string;
+  readonly endpoint: typeof TIKTOK_SELLER_ORDER_LIST;
+  readonly totalCount: number;
+  readonly pageCount: number;
+  readonly hasMore: boolean;
+  readonly nextCursorToken: string | null;
+  readonly orders: readonly SellerCenterOrder[];
+}
+
+type JsonRecord = Record<string, unknown>;
+
+function record(value: unknown): JsonRecord | null {
+  return value !== null && typeof value === 'object' && !Array.isArray(value)
+    ? value as JsonRecord
+    : null;
+}
+function strictRecord(value: unknown, label: string): JsonRecord {
+  const r = record(value);
+  if (!r) throw new Error('TIKTOK_SELLER_CONTRACT_INVALID_' + label);
+  return r;
+}
+function optionalText(value: unknown): string | null {
+  return typeof value === 'string' && value.trim() ? value.trim() : null;
+}
+function rawStatus(value: unknown): number | null {
+  return typeof value === 'number' && Number.isInteger(value) && value >= 0
+    ? value
+    : null;
+}
+function safeCount(value: unknown, label: string): number {
+  if (typeof value !== 'number' || !Number.isSafeInteger(value) || value < 0) {
+    throw new Error('TIKTOK_SELLER_CONTRACT_INVALID_' + label);
+  }
+  return value;
+}
+function records(value: unknown, label: string): JsonRecord[] {
+  if (value == null) return [];
+  if (!Array.isArray(value)) throw new Error('TIKTOK_SELLER_CONTRACT_INVALID_' + label);
+  return value.map((v) => strictRecord(v, label + '_ITEM'));
+}
+function priceValue(value: unknown): string | null {
+  const r = record(value);
+  return optionalText(r?.price_val);
+}
+function priceCurrency(value: unknown): string | null {
+  const r = record(value);
+  return optionalText(r?.currency);
+}
+function isSellerId(value: string): boolean {
+  // Seller Center seller_map.seller_id is a string identifier, not a number.
+  return /^\d{6,32}$/.test(value);
+}
+
+/**
+ * Only exposed seller-map identities from a genuine, authorized browser
+ * response are candidates. This function does NOT prove session authenticity.
+ */
+export function parseSellerCenterSellerRegistry(raw: unknown): SellerCenterIdentity[] {
+  const response = strictRecord(raw, 'REGISTRY');
+  if (response.code !== 0) throw new Error('TIKTOK_SELLER_REGISTRY_REJECTED');
+  const data = strictRecord(response.data, 'REGISTRY_DATA');
+  const sellers = strictRecord(data.sellers_data, 'SELLERS_DATA');
+  const unique = new Map<string, SellerCenterIdentity>();
+  for (const value of Object.values(sellers)) {
+    const globalSeller = record(record(value)?.global_seller);
+    const list = globalSeller?.seller_map;
+    if (!Array.isArray(list)) continue;
+    for (const row of list) {
+      const seller = record(row);
+      const sellerId = optionalText(seller?.seller_id);
+      const region = optionalText(seller?.region);
+      if (!sellerId || !isSellerId(sellerId) || !region) continue;
+      unique.set(sellerId, {
+        sellerId,
+        region,
+        shopName: optionalText(seller?.shop_name),
+        isVisible: typeof seller?.is_visible === 'boolean' ? seller.is_visible : null,
+      });
+    }
+  }
+  return [...unique.values()];
+}
+
+/**
+ * Parse only the fields actually observed in Seller Center /order/list.
+ * Verified seller identity must come from the SAME authorized browser session,
+ * then be scoped against OmiHub's canonical D1 shop row before any write.
+ */
+export function parseSellerCenterOrderPage(
+  raw: unknown,
+  sellerId: string,
+  sessionSellerIds: readonly string[],
+): SellerCenterOrderPage {
+  if (!isSellerId(sellerId) || !sessionSellerIds.includes(sellerId)) {
+    throw new Error('TIKTOK_SELLER_IDENTITY_UNVERIFIED');
+  }
+  const response = strictRecord(raw, 'ORDER_LIST');
+  if (response.code !== 0) throw new Error('TIKTOK_SELLER_ORDER_LIST_REJECTED');
+  const data = strictRecord(response.data, 'ORDER_LIST_DATA');
+  if (!Array.isArray(data.main_orders)) throw new Error('TIKTOK_SELLER_MAIN_ORDERS_MISSING');
+  if (typeof data.has_more !== 'boolean') throw new Error('TIKTOK_SELLER_PAGINATION_INVALID');
+  const totalCount = safeCount(data.total_count, 'TOTAL_COUNT');
+  const orders: SellerCenterOrder[] = [];
+  const seen = new Set<string>();
+  for (const value of data.main_orders) {
+    const row = strictRecord(value, 'MAIN_ORDER');
+    const orderId = optionalText(row.main_order_id);
+    if (!orderId) throw new Error('TIKTOK_SELLER_ORDER_ID_MISSING');
+    if (seen.has(orderId)) throw new Error('TIKTOK_SELLER_DUPLICATE_ORDER_ID');
+    seen.add(orderId);
+    const trade = record(row.trade_order_module);
+    const lineStatuses = records(row.order_status_module, 'ORDER_STATUS_MODULE')
+      .map((line): SellerCenterLineStatus => ({
+        orderLineId: optionalText(line.order_line_id),
+        mainOrderStatus: rawStatus(line.main_order_status),
+        mainSubOrderStatus: rawStatus(line.main_sub_order_status),
+        skuDisplayStatus: rawStatus(line.sku_display_status),
+      }));
+    const fulfillments = records(row.fulfillment_module, 'FULFILLMENT_MODULE');
+    const deliveries = records(row.delivery_module, 'DELIVERY_MODULE');
+    const items = records(row.sku_module, 'SKU_MODULE').map((sku): SellerCenterSku => {
+      const quantity = sku.quantity;
+      return {
+        skuId: optionalText(sku.sku_id),
+        productId: optionalText(sku.product_id),
+        sellerSku: optionalText(sku.seller_sku_name),
+        productName: optionalText(sku.product_name),
+        skuName: optionalText(sku.sku_name),
+        quantity: typeof quantity === 'number' && Number.isSafeInteger(quantity) && quantity >= 0 ? quantity : null,
+        itemPriceValue: priceValue(sku.sku_unit_price),
+        itemTotalValue: priceValue(sku.sku_total_price),
+        currency: priceCurrency(sku.sku_total_price) ?? priceCurrency(sku.sku_unit_price),
+      };
+    });
+    const warnings: string[] = [];
+    if (!lineStatuses.length || lineStatuses.some((line) => line.mainOrderStatus === null)) {
+      warnings.push('PROVIDER_STATUS_UNVERIFIED');
+    }
+    if (!items.length) warnings.push('ORDER_SKU_NOT_PRESENT');
+    orders.push({
+      orderId,
+      createTimeRaw: optionalText(trade?.create_time),
+      updateTimeRaw: optionalText(trade?.update_time),
+      lineStatuses,
+      fulfillmentStatuses: fulfillments.map((f) => rawStatus(f.fulfillment_status_v2)),
+      packageStatuses: deliveries.map((d) => rawStatus(d.package_sub_status)),
+      items,
+      trackingNumbers: deliveries.map((d) => optionalText(d.last_tracking_no)).filter((v): v is string => v !== null),
+      statusComplete: !warnings.includes('PROVIDER_STATUS_UNVERIFIED'),
+      warnings,
+    });
+  }
+  // A page with 0 orders is valid; do not turn "missing" into a fabricated 0.
+  return {
+    source: 'TIKTOK_SELLER_CENTER_PRIVATE_ENDPOINT',
+    sellerId,
+    endpoint: TIKTOK_SELLER_ORDER_LIST,
+    totalCount,
+    pageCount: orders.length,
+    hasMore: data.has_more,
+    nextCursorToken: optionalText(data.next_cursor_token),
+    orders,
+  };
+}
+
+export type VerifiedSellerCenterOmsStatus =
+  | 'SHIPPED'
+  | 'DELIVERED'
+  | 'COMPLETED'
+  | 'CANCELLED';
+
+export interface ProviderStatusMappingRule {
+  readonly tupleKey: string;
+  readonly mainOrderStatus: number;
+  readonly mainSubOrderStatus: number;
+  readonly skuDisplayStatus: number;
+  readonly fulfillmentStatusV2: number;
+  readonly packageSubStatus: number;
+  readonly providerUiLabel: string;
+  readonly coreOmsStatus: VerifiedSellerCenterOmsStatus | null;
+  readonly verified: boolean;
+  readonly provenance: string;
+}
+
+/**
+ * T1 Empirical Per-Order Status Mapping Table (2026-11-23, VN Seller Center).
+ * Proven by matching identical main_order_id values between
+ * POST /api/fulfillment/order/list and live Seller Center UI order cards.
+ * Unobserved/unverified provider codes (e.g. 101 with live count=0) remain
+ * verified=false and MUST fail closed (never default to READY_TO_SHIP).
+ */
+export const PROVIDER_STATUS_MAPPING_EVIDENCE: readonly ProviderStatusMappingRule[] = [
+  {
+    tupleKey: '102:305:121',
+    mainOrderStatus: 102,
+    mainSubOrderStatus: 305,
+    skuDisplayStatus: 121,
+    fulfillmentStatusV2: 15000,
+    packageSubStatus: 15000,
+    providerUiLabel: 'Đang trung chuyển',
+    coreOmsStatus: 'SHIPPED',
+    verified: true,
+    provenance: 'LIVE_PER_ORDER_MATCH_20261123: 587***8069, 587***7314, 587***0237, 587***4291, 587***7631, 587***6066, 587***7890',
+  },
+  {
+    tupleKey: '102:310:122',
+    mainOrderStatus: 102,
+    mainSubOrderStatus: 310,
+    skuDisplayStatus: 122,
+    fulfillmentStatusV2: 17000,
+    packageSubStatus: 17000,
+    providerUiLabel: 'Đã giao hàng',
+    coreOmsStatus: 'DELIVERED',
+    verified: true,
+    provenance: 'LIVE_PER_ORDER_MATCH_20261123: 587***4497, 587***9854, 587***5701, 587***0619, 587***0365, 587***8586, 587***1520, 587***1517, 587***3477',
+  },
+  {
+    tupleKey: '103:0:130',
+    mainOrderStatus: 103,
+    mainSubOrderStatus: 0,
+    skuDisplayStatus: 130,
+    fulfillmentStatusV2: 17000,
+    packageSubStatus: 17000,
+    providerUiLabel: 'Đã hoàn thành',
+    coreOmsStatus: 'COMPLETED',
+    verified: true,
+    provenance: 'LIVE_PER_ORDER_MATCH_20261123: 587***6293, 586***4452, 586***0547, 586***0351, 586***2482',
+  },
+  {
+    tupleKey: '104:0:140',
+    mainOrderStatus: 104,
+    mainSubOrderStatus: 0,
+    skuDisplayStatus: 140,
+    fulfillmentStatusV2: 19000,
+    packageSubStatus: 19000,
+    providerUiLabel: 'Đã hủy',
+    coreOmsStatus: 'CANCELLED',
+    verified: true,
+    provenance: 'LIVE_PER_ORDER_MATCH_20261123: 587***7717, 587***0687, 587***0958, 587***0508, 587***0159',
+  },
+  {
+    tupleKey: '101:*:*',
+    mainOrderStatus: 101,
+    mainSubOrderStatus: -1,
+    skuDisplayStatus: -1,
+    fulfillmentStatusV2: -1,
+    packageSubStatus: -1,
+    providerUiLabel: 'UNVERIFIED_IN_LIVE_ORDERS_COUNT_ZERO',
+    coreOmsStatus: null,
+    verified: false,
+    provenance: 'UNVERIFIED_FAIL_CLOSED_20261123: search_count.count_map[101]=0; never infer from search_tab or tracking',
+  },
+] as const;
+
+const VERIFIED_TUPLE_LOOKUP = new Map<string, ProviderStatusMappingRule>(
+  PROVIDER_STATUS_MAPPING_EVIDENCE
+    .filter((rule) => rule.verified && rule.coreOmsStatus !== null)
+    .map((rule) => [rule.tupleKey, rule]),
+);
+
+export interface ResolvedSellerCenterOrderStatus {
+  readonly verified: boolean;
+  readonly omsStatus: VerifiedSellerCenterOmsStatus | null;
+  readonly providerUiLabel: string | null;
+  readonly tupleKey: string | null;
+  readonly reason: 'VERIFIED' | 'PROVIDER_STATUS_UNVERIFIED' | 'MIXED_LINE_STATUS_UNVERIFIED';
+}
+
+/**
+ * Resolves a SellerCenterOrder's lineStatuses strictly against live-verified
+ * per-order tuples. Never guesses from trackingNumbers or defaults to READY_TO_SHIP.
+ */
+export function resolveVerifiedSellerCenterOmsStatus(
+  order: Pick<SellerCenterOrder, 'lineStatuses'>,
+): ResolvedSellerCenterOrderStatus {
+  const lines = order?.lineStatuses;
+  if (!Array.isArray(lines) || lines.length === 0) {
+    return {
+      verified: false,
+      omsStatus: null,
+      providerUiLabel: null,
+      tupleKey: null,
+      reason: 'PROVIDER_STATUS_UNVERIFIED',
+    };
+  }
+
+  let matchedRule: ProviderStatusMappingRule | null = null;
+  for (const line of lines) {
+    if (
+      line.mainOrderStatus === null ||
+      line.mainSubOrderStatus === null ||
+      line.skuDisplayStatus === null
+    ) {
+      return {
+        verified: false,
+        omsStatus: null,
+        providerUiLabel: null,
+        tupleKey: null,
+        reason: 'PROVIDER_STATUS_UNVERIFIED',
+      };
+    }
+    const key = `${line.mainOrderStatus}:${line.mainSubOrderStatus}:${line.skuDisplayStatus}`;
+    const rule = VERIFIED_TUPLE_LOOKUP.get(key);
+    if (!rule || !rule.coreOmsStatus) {
+      return {
+        verified: false,
+        omsStatus: null,
+        providerUiLabel: null,
+        tupleKey: key,
+        reason: 'PROVIDER_STATUS_UNVERIFIED',
+      };
+    }
+    if (matchedRule && matchedRule.coreOmsStatus !== rule.coreOmsStatus) {
+      return {
+        verified: false,
+        omsStatus: null,
+        providerUiLabel: null,
+        tupleKey: key,
+        reason: 'MIXED_LINE_STATUS_UNVERIFIED',
+      };
+    }
+    matchedRule = rule;
+  }
+
+  return {
+    verified: true,
+    omsStatus: matchedRule!.coreOmsStatus,
+    providerUiLabel: matchedRule!.providerUiLabel,
+    tupleKey: matchedRule!.tupleKey,
+    reason: 'VERIFIED',
+  };
+}
+
+export interface VerifiedCoreIngestOrderItem {
+  readonly sku: string;
+  readonly itemName: string;
+  readonly quantity: number;
+  readonly price: number;
+}
+
+export interface VerifiedCoreIngestOrder {
+  readonly orderSn: string;
+  readonly shopId: string;
+  readonly status: VerifiedSellerCenterOmsStatus;
+  readonly providerTupleKey: string;
+  readonly providerUiLabel: string;
+  readonly totalAmount: number;
+  readonly currency: string;
+  readonly trackingNumber?: string;
+  readonly providerEventTimestamp: number;
+  readonly items: readonly VerifiedCoreIngestOrderItem[];
+}
+
+export interface BlockedSellerCenterOrder {
+  readonly orderSn: string;
+  readonly reason: string;
+  readonly tupleKey: string | null;
+}
+
+export function mapSellerCenterPageToVerifiedCoreOrders(
+  page: SellerCenterOrderPage,
+  expectedShopId: string,
+): {
+  readonly sellerId: string;
+  readonly verifiedOrders: readonly VerifiedCoreIngestOrder[];
+  readonly blockedOrders: readonly BlockedSellerCenterOrder[];
+} {
+  const cleanExpected = typeof expectedShopId === 'string' ? expectedShopId.trim() : '';
+  if (!cleanExpected || !isSellerId(cleanExpected) || page.sellerId !== cleanExpected) {
+    throw new Error('TIKTOK_SELLER_SHOP_SCOPE_MISMATCH');
+  }
+
+  const verifiedOrders: VerifiedCoreIngestOrder[] = [];
+  const blockedOrders: BlockedSellerCenterOrder[] = [];
+
+  for (const order of page.orders) {
+    const resolved = resolveVerifiedSellerCenterOmsStatus(order);
+    if (!resolved.verified || !resolved.omsStatus || !resolved.tupleKey || !resolved.providerUiLabel) {
+      blockedOrders.push({
+        orderSn: order.orderId,
+        reason: resolved.reason,
+        tupleKey: resolved.tupleKey,
+      });
+      continue;
+    }
+
+    const rawTsStr = order.updateTimeRaw ?? order.createTimeRaw;
+    const rawTsNum = rawTsStr && /^\d+$/.test(rawTsStr) ? Number(rawTsStr) : NaN;
+    if (!Number.isFinite(rawTsNum) || rawTsNum <= 0) {
+      blockedOrders.push({
+        orderSn: order.orderId,
+        reason: 'ORDER_TIMESTAMP_MISSING',
+        tupleKey: resolved.tupleKey,
+      });
+      continue;
+    }
+
+    if (!order.items.length) {
+      blockedOrders.push({
+        orderSn: order.orderId,
+        reason: 'ORDER_SKU_NOT_PRESENT',
+        tupleKey: resolved.tupleKey,
+      });
+      continue;
+    }
+
+    const mappedItems: VerifiedCoreIngestOrderItem[] = [];
+    let totalAmount = 0;
+    let currency = 'VND';
+    let itemInvalid = false;
+
+    for (const item of order.items) {
+      if (item.quantity === null || item.quantity <= 0) {
+        itemInvalid = true;
+        break;
+      }
+      const unitPrice = item.itemPriceValue !== null && /^\d+$/.test(item.itemPriceValue)
+        ? Number(item.itemPriceValue)
+        : null;
+      const lineTotal = item.itemTotalValue !== null && /^\d+$/.test(item.itemTotalValue)
+        ? Number(item.itemTotalValue)
+        : (unitPrice !== null ? unitPrice * item.quantity : null);
+      if (unitPrice === null || lineTotal === null) {
+        itemInvalid = true;
+        break;
+      }
+      if (item.currency) currency = item.currency;
+      totalAmount += lineTotal;
+      mappedItems.push({
+        sku: item.sellerSku ?? item.skuId ?? item.productId ?? 'TIKTOK_SKU',
+        itemName: item.productName ?? item.skuName ?? 'TikTok Shop Item',
+        quantity: item.quantity,
+        price: unitPrice,
+      });
+    }
+
+    if (itemInvalid) {
+      blockedOrders.push({
+        orderSn: order.orderId,
+        reason: 'ORDER_ITEM_PRICE_OR_QTY_UNVERIFIED',
+        tupleKey: resolved.tupleKey,
+      });
+      continue;
+    }
+
+    verifiedOrders.push({
+      orderSn: order.orderId,
+      shopId: page.sellerId,
+      status: resolved.omsStatus,
+      providerTupleKey: resolved.tupleKey,
+      providerUiLabel: resolved.providerUiLabel,
+      totalAmount,
+      currency,
+      ...(order.trackingNumbers[0] ? { trackingNumber: order.trackingNumbers[0] } : {}),
+      providerEventTimestamp: rawTsNum,
+      items: mappedItems,
+    });
+  }
+
+  return {
+    sellerId: page.sellerId,
+    verifiedOrders,
+    blockedOrders,
+  };
+}
+
+export interface SellerCenterEndpointAttestation {
+  readonly source: 'TIKTOK_SELLER_CENTER_PRIVATE_ENDPOINT';
+  readonly verifiedSellerOrigin: string;
+  readonly verifiedShopId: string;
+  readonly shopName: string | null;
+  readonly region: string;
+  readonly maskedAccountIdentity: string;
+  readonly registryEndpoint: typeof TIKTOK_SELLER_REGISTRY;
+  readonly orderListEndpoint: typeof TIKTOK_SELLER_ORDER_LIST;
+  readonly endpointHttpStatus: 200;
+  readonly endpointAppCode: 0;
+  readonly totalCount: number;
+  readonly pageCount: number;
+  readonly verifiedStatusCount: number;
+  readonly hasMore: boolean;
+  readonly verifiedAtEpochMs: number;
+  readonly nonce: string;
+  readonly proofDigest: string;
+}
+
+const ATTESTATION_FRESHNESS_WINDOW_MS = 300_000;
+const ATTESTATION_NONCE_REGEX = /^[a-zA-Z0-9_-]{16,128}$/;
+
+function isAttestationIdentityMaskedSafe(value: string): boolean {
+  if (!value || /[\u0000-\u001f\u007f]/.test(value) || value.length > 120) return false;
+  if (!value.includes('*')) return false;
+  if (/[^*\s]+@/.test(value) && !/\*[^@]*@/.test(value)) return false;
+  if (/\d{7,}/.test(value)) return false;
+  return true;
+}
+
+/**
+ * Produces a deterministic masked Seller Center operator identity that always
+ * includes '*' and never leaks raw phone/email/full seller ID into storage.
+ */
+export function maskSellerCenterIdentity(
+  identity: Pick<SellerCenterIdentity, 'sellerId' | 'shopName'>,
+): string {
+  const id = String(identity.sellerId ?? '').trim();
+  const maskedId = id.length >= 6 ? `${id.slice(0, 3)}***${id.slice(-4)}` : '***';
+  const rawName = typeof identity.shopName === 'string' ? identity.shopName.trim() : '';
+  const safeName = rawName
+    .replace(/[\u0000-\u001f\u007f]/g, '')
+    .replace(/[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}/gi, '[email ẩn]')
+    .replace(/\d{7,}/g, (m) => `${m.slice(0, 2)}***${m.slice(-2)}`)
+    .replace(/\s+/g, ' ')
+    .slice(0, 40);
+  return safeName ? `${safeName} (${maskedId})` : `seller_${maskedId}`;
+}
+
+export function computeSellerCenterAttestationDigest(input: {
+  readonly verifiedSellerOrigin: string;
+  readonly verifiedShopId: string;
+  readonly region: string;
+  readonly registryEndpoint: string;
+  readonly orderListEndpoint: string;
+  readonly endpointHttpStatus: number;
+  readonly endpointAppCode: number;
+  readonly totalCount: number;
+  readonly pageCount: number;
+  readonly verifiedStatusCount: number;
+  readonly verifiedAtEpochMs: number;
+  readonly nonce: string;
+}): string {
+  const canonical = [
+    'TIKTOK_SELLER_CENTER_PRIVATE_ENDPOINT',
+    input.verifiedSellerOrigin,
+    input.verifiedShopId,
+    input.region,
+    input.registryEndpoint,
+    input.orderListEndpoint,
+    String(input.endpointHttpStatus),
+    String(input.endpointAppCode),
+    String(input.totalCount),
+    String(input.pageCount),
+    String(input.verifiedStatusCount),
+    String(input.verifiedAtEpochMs),
+    input.nonce,
+  ].join('|');
+  return createHash('sha256').update(canonical, 'utf8').digest('hex');
+}
+
+export function buildSellerCenterEndpointAttestation(params: {
+  readonly identity: SellerCenterIdentity;
+  readonly page: SellerCenterOrderPage;
+  readonly verifiedAtEpochMs: number;
+  readonly nonce: string;
+  readonly verifiedSellerOrigin?: string;
+}): SellerCenterEndpointAttestation {
+  const verifiedSellerOrigin = params.verifiedSellerOrigin ?? 'https://seller-vn.tiktok.com';
+  const { identity, page, verifiedAtEpochMs, nonce } = params;
+  if (!isSellerId(identity.sellerId) || identity.sellerId !== page.sellerId) {
+    throw new Error('TIKTOK_SELLER_IDENTITY_UNVERIFIED');
+  }
+  if (!Number.isSafeInteger(verifiedAtEpochMs) || verifiedAtEpochMs <= 0) {
+    throw new Error('TIKTOK_ATTESTATION_TIMESTAMP_INVALID');
+  }
+  if (!ATTESTATION_NONCE_REGEX.test(nonce)) {
+    throw new Error('TIKTOK_ATTESTATION_NONCE_INVALID');
+  }
+  const verifiedStatusCount = page.orders.filter(
+    (o) => resolveVerifiedSellerCenterOmsStatus(o).verified,
+  ).length;
+  const maskedAccountIdentity = maskSellerCenterIdentity(identity);
+  const proofDigest = computeSellerCenterAttestationDigest({
+    verifiedSellerOrigin,
+    verifiedShopId: identity.sellerId,
+    region: identity.region,
+    registryEndpoint: TIKTOK_SELLER_REGISTRY,
+    orderListEndpoint: TIKTOK_SELLER_ORDER_LIST,
+    endpointHttpStatus: 200,
+    endpointAppCode: 0,
+    totalCount: page.totalCount,
+    pageCount: page.pageCount,
+    verifiedStatusCount,
+    verifiedAtEpochMs,
+    nonce,
+  });
+
+  return {
+    source: 'TIKTOK_SELLER_CENTER_PRIVATE_ENDPOINT',
+    verifiedSellerOrigin,
+    verifiedShopId: identity.sellerId,
+    shopName: identity.shopName,
+    region: identity.region,
+    maskedAccountIdentity,
+    registryEndpoint: TIKTOK_SELLER_REGISTRY,
+    orderListEndpoint: TIKTOK_SELLER_ORDER_LIST,
+    endpointHttpStatus: 200,
+    endpointAppCode: 0,
+    totalCount: page.totalCount,
+    pageCount: page.pageCount,
+    verifiedStatusCount,
+    hasMore: page.hasMore,
+    verifiedAtEpochMs,
+    nonce,
+    proofDigest,
+  };
+}
+
+export function verifySellerCenterEndpointAttestation(
+  raw: unknown,
+  expectedShopId: string,
+  nowEpochMs: number,
+  allowedOrigins: readonly string[],
+):
+  | { readonly ok: true; readonly attestation: SellerCenterEndpointAttestation }
+  | { readonly ok: false; readonly code: 'SHOP_IDENTITY_MISMATCH' | 'INVALID_SELLER_VERIFICATION_PROOF'; readonly message: string } {
+  const obj = record(raw);
+  if (!obj) {
+    return { ok: false, code: 'INVALID_SELLER_VERIFICATION_PROOF', message: 'attestation must be a JSON object' };
+  }
+  if (obj.source !== 'TIKTOK_SELLER_CENTER_PRIVATE_ENDPOINT') {
+    return { ok: false, code: 'INVALID_SELLER_VERIFICATION_PROOF', message: 'attestation.source invalid' };
+  }
+  const verifiedSellerOrigin = optionalText(obj.verifiedSellerOrigin);
+  if (!verifiedSellerOrigin || !allowedOrigins.includes(verifiedSellerOrigin)) {
+    return { ok: false, code: 'INVALID_SELLER_VERIFICATION_PROOF', message: 'attestation.verifiedSellerOrigin is not an allowed official Seller Center origin' };
+  }
+  const verifiedShopId = optionalText(obj.verifiedShopId);
+  if (!verifiedShopId || !isSellerId(verifiedShopId) || /^\d{13,14}$/.test(verifiedShopId)) {
+    return { ok: false, code: 'INVALID_SELLER_VERIFICATION_PROOF', message: 'attestation.verifiedShopId invalid' };
+  }
+  if (verifiedShopId !== expectedShopId) {
+    return { ok: false, code: 'SHOP_IDENTITY_MISMATCH', message: `attestation.verifiedShopId '${verifiedShopId}' does not match '${expectedShopId}'` };
+  }
+  const region = optionalText(obj.region);
+  if (!region || !/^[A-Z]{2,8}$/.test(region)) {
+    return { ok: false, code: 'INVALID_SELLER_VERIFICATION_PROOF', message: 'attestation.region invalid' };
+  }
+  if (obj.registryEndpoint !== TIKTOK_SELLER_REGISTRY || obj.orderListEndpoint !== TIKTOK_SELLER_ORDER_LIST) {
+    return { ok: false, code: 'INVALID_SELLER_VERIFICATION_PROOF', message: 'attestation endpoint paths do not match Seller Center contract' };
+  }
+  if (obj.endpointHttpStatus !== 200 || obj.endpointAppCode !== 0) {
+    return { ok: false, code: 'INVALID_SELLER_VERIFICATION_PROOF', message: 'attestation endpoint HTTP status or app code invalid' };
+  }
+  const totalCount = obj.totalCount;
+  const pageCount = obj.pageCount;
+  const verifiedStatusCount = obj.verifiedStatusCount;
+  if (
+    typeof totalCount !== 'number' || !Number.isSafeInteger(totalCount) || totalCount < 0 ||
+    typeof pageCount !== 'number' || !Number.isSafeInteger(pageCount) || pageCount < 0 ||
+    typeof verifiedStatusCount !== 'number' || !Number.isSafeInteger(verifiedStatusCount) || verifiedStatusCount < 0 ||
+    verifiedStatusCount > pageCount
+  ) {
+    return { ok: false, code: 'INVALID_SELLER_VERIFICATION_PROOF', message: 'attestation counts invalid' };
+  }
+  if (typeof obj.hasMore !== 'boolean') {
+    return { ok: false, code: 'INVALID_SELLER_VERIFICATION_PROOF', message: 'attestation.hasMore must be boolean' };
+  }
+  const verifiedAtEpochMs = obj.verifiedAtEpochMs;
+  if (
+    typeof verifiedAtEpochMs !== 'number' ||
+    !Number.isSafeInteger(verifiedAtEpochMs) ||
+    Math.abs(nowEpochMs - verifiedAtEpochMs) > ATTESTATION_FRESHNESS_WINDOW_MS
+  ) {
+    return { ok: false, code: 'INVALID_SELLER_VERIFICATION_PROOF', message: 'attestation timestamp expired or out of window' };
+  }
+  const nonce = typeof obj.nonce === 'string' ? obj.nonce : '';
+  if (!ATTESTATION_NONCE_REGEX.test(nonce)) {
+    return { ok: false, code: 'INVALID_SELLER_VERIFICATION_PROOF', message: 'attestation.nonce format invalid' };
+  }
+  const maskedAccountIdentity = typeof obj.maskedAccountIdentity === 'string' ? obj.maskedAccountIdentity.trim() : '';
+  if (!isAttestationIdentityMaskedSafe(maskedAccountIdentity)) {
+    return { ok: false, code: 'INVALID_SELLER_VERIFICATION_PROOF', message: 'attestation.maskedAccountIdentity must be masked safely' };
+  }
+  const proofDigest = typeof obj.proofDigest === 'string' ? obj.proofDigest.trim().toLowerCase() : '';
+  if (!/^[a-f0-9]{64}$/.test(proofDigest)) {
+    return { ok: false, code: 'INVALID_SELLER_VERIFICATION_PROOF', message: 'attestation.proofDigest must be 64-char hex' };
+  }
+  const expectedDigest = computeSellerCenterAttestationDigest({
+    verifiedSellerOrigin,
+    verifiedShopId,
+    region,
+    registryEndpoint: obj.registryEndpoint,
+    orderListEndpoint: obj.orderListEndpoint,
+    endpointHttpStatus: obj.endpointHttpStatus,
+    endpointAppCode: obj.endpointAppCode,
+    totalCount,
+    pageCount,
+    verifiedStatusCount,
+    verifiedAtEpochMs,
+    nonce,
+  });
+  const gotBuf = Buffer.from(proofDigest, 'hex');
+  const expBuf = Buffer.from(expectedDigest, 'hex');
+  if (gotBuf.length !== expBuf.length || !timingSafeEqual(gotBuf, expBuf)) {
+    return { ok: false, code: 'INVALID_SELLER_VERIFICATION_PROOF', message: 'attestation.proofDigest mismatch' };
+  }
+
+  return {
+    ok: true,
+    attestation: {
+      source: 'TIKTOK_SELLER_CENTER_PRIVATE_ENDPOINT',
+      verifiedSellerOrigin,
+      verifiedShopId,
+      shopName: optionalText(obj.shopName),
+      region,
+      maskedAccountIdentity,
+      registryEndpoint: TIKTOK_SELLER_REGISTRY,
+      orderListEndpoint: TIKTOK_SELLER_ORDER_LIST,
+      endpointHttpStatus: 200,
+      endpointAppCode: 0,
+      totalCount,
+      pageCount,
+      verifiedStatusCount,
+      hasMore: obj.hasMore,
+      verifiedAtEpochMs,
+      nonce,
+      proofDigest,
+    },
+  };
+}

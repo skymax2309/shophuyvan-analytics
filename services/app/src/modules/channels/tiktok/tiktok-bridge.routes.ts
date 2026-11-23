@@ -37,12 +37,17 @@ import {
 } from '../../../../../../packages/contracts/api-envelope.contract.ts';
 import {
   TikTokBridgeService,
+  OFFICIAL_SELLER_CENTER_ORIGINS,
   containsForbiddenField,
   containsForbiddenProfileOverride,
   validateAndNormalizeShopId,
   verifyBridgeSignature,
   type SellerIdentityProof,
 } from './tiktok-bridge.service.ts';
+import {
+  TIKTOK_SELLER_CENTER_PROVIDER_LABEL,
+  verifySellerCenterEndpointAttestation,
+} from './tiktok-seller-private-readmodel.ts';
 import type { WebhookIngestionService } from '../webhook-ingestion.service.ts';
 
 // ---------------------------------------------------------------------------
@@ -451,6 +456,178 @@ export function createTikTokBridgeRoutes(deps: TikTokBridgeRouteDeps) {
     }
   });
 
+  // 9. POST /attest-seller-center - verifies Seller Center endpoint attestation in Chrome session (0 order writes)
+  routes.post('/attest-seller-center', async (c) => {
+    try {
+      const claims = requireClaims(c);
+      if (!claims) return unauthorized(c);
+
+      const rawBody = await parseBodyOrEmpty(c);
+      const body = stripUntrustedCollectorAuth(rawBody) as Record<string, any>;
+      const forbidden = rejectForbiddenFields(c, body);
+      if (forbidden) return forbidden;
+      const override = rejectForbiddenProfileOverride(c, body);
+      if (override) return override;
+
+      const extracted = extractValidatedShopId(c, body);
+      if (extracted.errorResponse) return extracted.errorResponse;
+      const shopId = extracted.shopId!;
+
+      deps.enforceRbac(c, { shopId, allowedRoles: MUTATION_ROLES });
+
+      const now = Date.now();
+      const attCheck = verifySellerCenterEndpointAttestation(
+        body?.attestation,
+        shopId,
+        now,
+        OFFICIAL_SELLER_CENTER_ORIGINS,
+      );
+      if (!attCheck.ok) {
+        return c.json(
+          createErrorResponse(attCheck.code, attCheck.message),
+          attCheck.code === 'SHOP_IDENTITY_MISMATCH' ? 403 : 400,
+        );
+      }
+
+      const db = c.env.DB;
+      const att = attCheck.attestation;
+
+      // Check existing shop channel integrity before consuming nonce or persisting
+      const existingShop = await (
+        db.prepare(
+          `SELECT id, channel, shop_name, auth_status
+           FROM shops
+           WHERE shop_id = ?
+           ORDER BY CASE WHEN channel = 'tiktok' THEN 0 ELSE 1 END
+           LIMIT 1`,
+        ).bind(shopId) as any
+      ).first<{ id: string; channel: string; shop_name: string; auth_status: string }>();
+
+      if (existingShop && existingShop.channel !== 'tiktok') {
+        return c.json(
+          createErrorResponse(
+            StandardErrorCodes.FORBIDDEN,
+            `WRONG_CHANNEL_SHOP: shop '${shopId}' is channel '${existingShop.channel}', not 'tiktok'`,
+          ),
+          403,
+        );
+      }
+
+      if (!existingShop && claims.role !== 'ADMIN' && !claims.allowedShopIds.includes('*')) {
+        return c.json(
+          createErrorResponse(
+            StandardErrorCodes.NOT_FOUND,
+            `SHOP_NOT_FOUND: shop '${shopId}' is not registered and caller lacks wildcard provisioning permission`,
+          ),
+          404,
+        );
+      }
+
+      // Consume one-time attestation nonce in audit_logs to block replays
+      const nonceInsert = await db.prepare(
+        `INSERT OR IGNORE INTO audit_logs (id, operator_id, action, target_type, target_id, description, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?)`
+      ).bind(
+        `tts_attest_nonce_${att.nonce}`,
+        claims.sub || 'staff_bridge',
+        'TIKTOK_SELLER_CENTER_ATTEST_NONCE',
+        'BRIDGE',
+        shopId,
+        `Attested Seller Center endpoint nonce at ${att.verifiedAtEpochMs}`,
+        Math.floor(now / 1000),
+      ).run();
+
+      const nonceChanges = (nonceInsert as any)?.meta?.changes;
+      if (typeof nonceChanges === 'number' && nonceChanges === 0) {
+        return c.json(
+          createErrorResponse('BRIDGE_REPLAY', 'Attestation nonce has already been consumed (replay rejected)'),
+          401,
+        );
+      }
+
+      const cleanShopName = att.shopName && att.shopName.trim()
+        ? att.shopName.trim().slice(0, 120)
+        : (existingShop?.shop_name || `TikTok Shop ${shopId.slice(0, 3)}***${shopId.slice(-4)}`);
+
+      if (!existingShop) {
+        const shopPk = `shop_tiktok_${shopId}`;
+        await db.prepare(
+          `INSERT INTO shops (
+            id, channel, shop_id, shop_name, auth_status, app_category, environment,
+            sync_orders, sync_inventory, created_at, updated_at
+          ) VALUES (?, 'tiktok', ?, ?, 'VERIFIED', 'seller_center', 'live', 1, 0, ?, ?)`
+        ).bind(shopPk, shopId, cleanShopName, now, now).run();
+      } else {
+        const nextAuthStatus = existingShop.auth_status === 'ACTIVE' ? 'ACTIVE' : 'VERIFIED';
+        await db.prepare(
+          `UPDATE shops
+           SET shop_name = ?,
+               auth_status = ?,
+               app_category = CASE WHEN app_category = 'official_partner' THEN app_category ELSE 'seller_center' END,
+               updated_at = ?
+           WHERE id = ? AND channel = 'tiktok'`
+        ).bind(cleanShopName, nextAuthStatus, now, existingShop.id).run();
+      }
+
+      const readbackShop = await (
+        db.prepare('SELECT id, channel, shop_id, shop_name, auth_status FROM shops WHERE channel = ? AND shop_id = ? LIMIT 1')
+          .bind('tiktok', shopId) as any
+      ).first<{ id: string; channel: string; shop_id: string; shop_name: string; auth_status: string }>();
+
+      if (!readbackShop) {
+        return c.json(
+          createErrorResponse(StandardErrorCodes.INTERNAL_ERROR, `PERSISTENCE_READBACK_FAILED: TikTok shop '${shopId}' not readable after write`),
+          500,
+        );
+      }
+
+      const hostLabel = typeof body?.hostLabel === 'string' && body.hostLabel.trim()
+        ? body.hostLabel.trim().slice(0, 80)
+        : 'OWNER_CHROME_CDP';
+
+      await service.recordHeartbeat(db, shopId, {
+        sourceMode: 'TIKTOK_SELLER_CENTER_PRIVATE_ENDPOINT',
+        maskedAccountIdentity: att.maskedAccountIdentity,
+        hostLabel,
+        now,
+        allowStickyBlockRecovery: body?.recoverBlockedSession === true,
+        sellerVerificationProof: {
+          proofType: 'SELLER_CENTER_SESSION_VERIFIED',
+          verifiedShopId: shopId,
+          verifiedSellerOrigin: att.verifiedSellerOrigin,
+          maskedAccountIdentity: att.maskedAccountIdentity,
+          verifiedAtEpochMs: att.verifiedAtEpochMs,
+          proofDigest: att.proofDigest,
+          collectorAuthenticated: true,
+          vendorAttestedByServer: true,
+        },
+      });
+
+      const status = await service.getStatus(db, shopId, now);
+      return c.json(createSuccessResponse({
+        providerLabel: TIKTOK_SELLER_CENTER_PROVIDER_LABEL,
+        shopId: readbackShop.shop_id,
+        shopName: readbackShop.shop_name,
+        authStatus: readbackShop.auth_status,
+        providerConnectionState: status?.providerConnectionState ?? 'VERIFIED',
+        status,
+        endpointObserved: {
+          registry: att.registryEndpoint,
+          orderList: att.orderListEndpoint,
+          httpStatus: att.endpointHttpStatus,
+          appCode: att.endpointAppCode,
+          sellerReportedTotalCount: att.totalCount,
+          pageCount: att.pageCount,
+          verifiedStatusCount: att.verifiedStatusCount,
+          hasMore: att.hasMore,
+        },
+        d1OrderWrites: 0,
+      }));
+    } catch (err) {
+      return fail(c, deps, err);
+    }
+  });
+
   return routes;
 }
 
@@ -559,7 +736,49 @@ export function createTikTokInternalBridgeRoutes(deps: TikTokInternalBridgeRoute
     }
 
     let verifiedProof: SellerIdentityProof | undefined;
-    if (body?.sellerVerificationProof !== undefined && body?.sellerVerificationProof !== null) {
+    let resolvedSourceMode: string | undefined;
+    if (body?.sellerCenterEndpointAttestation !== undefined && body?.sellerCenterEndpointAttestation !== null) {
+      const attCheck = verifySellerCenterEndpointAttestation(
+        body.sellerCenterEndpointAttestation,
+        cleanShopId,
+        now,
+        OFFICIAL_SELLER_CENTER_ORIGINS,
+      );
+      if (!attCheck.ok) {
+        return c.json(
+          createErrorResponse(attCheck.code, attCheck.message),
+          attCheck.code === 'SHOP_IDENTITY_MISMATCH' ? 403 : 400,
+        );
+      }
+      const att = attCheck.attestation;
+      const attNonceInsert = await env.DB.prepare(
+        `INSERT OR IGNORE INTO audit_logs (id, operator_id, action, target_type, target_id, description, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?)`
+      ).bind(
+        `tts_attest_nonce_${att.nonce}`,
+        'tiktok_bridge_collector',
+        'TIKTOK_SELLER_CENTER_ATTEST_NONCE',
+        'BRIDGE',
+        cleanShopId,
+        `Attested internal heartbeat nonce at ${att.verifiedAtEpochMs}`,
+        Math.floor(now / 1000),
+      ).run();
+      const attChanges = (attNonceInsert as any)?.meta?.changes;
+      if (typeof attChanges === 'number' && attChanges === 0) {
+        return c.json(createErrorResponse('BRIDGE_REPLAY', 'Attestation nonce has already been consumed'), 401);
+      }
+      resolvedSourceMode = 'TIKTOK_SELLER_CENTER_PRIVATE_ENDPOINT';
+      verifiedProof = {
+        proofType: 'SELLER_CENTER_SESSION_VERIFIED',
+        verifiedShopId: cleanShopId,
+        verifiedSellerOrigin: att.verifiedSellerOrigin,
+        maskedAccountIdentity: att.maskedAccountIdentity,
+        verifiedAtEpochMs: att.verifiedAtEpochMs,
+        proofDigest: att.proofDigest,
+        collectorAuthenticated: true,
+        vendorAttestedByServer: true,
+      };
+    } else if (body?.sellerVerificationProof !== undefined && body?.sellerVerificationProof !== null) {
       if (typeof body.sellerVerificationProof !== 'object' || Array.isArray(body.sellerVerificationProof)) {
         return c.json(createErrorResponse('INVALID_SELLER_VERIFICATION_PROOF', 'sellerVerificationProof must be a JSON object'), 400);
       }
@@ -572,7 +791,8 @@ export function createTikTokInternalBridgeRoutes(deps: TikTokInternalBridgeRoute
 
     try {
       const result = await service.recordHeartbeat(env.DB, cleanShopId, {
-        maskedAccountIdentity: body?.maskedAccountIdentity,
+        ...(resolvedSourceMode ? { sourceMode: resolvedSourceMode } : {}),
+        maskedAccountIdentity: verifiedProof?.maskedAccountIdentity ?? body?.maskedAccountIdentity,
         hostLabel: body?.hostLabel,
         now,
         ...(verifiedProof ? { sellerVerificationProof: verifiedProof } : {}),

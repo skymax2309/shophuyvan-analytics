@@ -1,0 +1,314 @@
+/**
+ * R39: one read-only browser-origin Seller Center endpoint reader for new OmiHub.
+ * Uses an existing authorized Chrome session; no cookies, secrets, tokens,
+ * private request replay, Partner API, legacy runner, D1 write or new Worker.
+ * TikTok's own page issues the private POST; this tool reads the JSON response.
+ */
+import {randomBytes} from 'node:crypto';
+import {pathToFileURL} from 'node:url';
+import {
+  TIKTOK_SELLER_ORDER_LIST, TIKTOK_SELLER_REGISTRY, TIKTOK_SELLER_CENTER_PROVIDER_LABEL,
+  parseSellerCenterSellerRegistry, parseSellerCenterOrderPage,
+  resolveVerifiedSellerCenterOmsStatus, buildSellerCenterEndpointAttestation, maskSellerCenterIdentity,
+} from './tiktok-seller-private-readmodel.ts';
+
+const ORIGIN = 'seller-vn.tiktok.com';
+const ORDER_PAGE = 'https://' + ORIGIN + '/order?tab=all&shop_region=VN';
+const pause = ms => new Promise(resolve => setTimeout(resolve, ms));
+
+export function validateLoopbackCdpUrl(value) {
+  let u;
+  try { u = new URL(value); } catch { throw Error('CDP_INVALID_URL'); }
+  if (u.protocol !== 'http:' || !['localhost','127.0.0.1'].includes(u.hostname) ||
+      u.username || u.password || u.search || u.hash || u.pathname !== '/' ||
+      !u.port || Number(u.port) < 1024) {
+    throw Error('CDP_LOOPBACK_ONLY');
+  }
+  return u.origin;
+}
+async function metadata(base, path) {
+  const r = await fetch(base + path, {signal:AbortSignal.timeout(6500)});
+  if (!r.ok) throw Error('CDP_METADATA_UNAVAILABLE');
+  return r.json();
+}
+async function attach(socketUrl) {
+  const socket = new WebSocket(socketUrl);
+  await new Promise((resolve, reject) => {
+    const t = setTimeout(()=>reject(Error('CDP_WS_TIMEOUT')), 5000);
+    socket.addEventListener('open', ()=>{clearTimeout(t);resolve();},{once:true});
+    socket.addEventListener('error', ()=>{clearTimeout(t);reject(Error('CDP_WS_REFUSED'));},{once:true});
+  });
+  let seq=0;
+  const pending=new Map(),listeners=[];
+  socket.addEventListener('message', ev=>{
+    let message; try {message=JSON.parse(ev.data)} catch {return}
+    if (message.id) {
+      const p=pending.get(message.id);if(!p)return;pending.delete(message.id);
+      message.error?p.reject(Error('CDP_COMMAND_REJECTED')):p.resolve(message.result??{});
+    } else if (message.method) {
+      for (const cb of listeners) { try {cb(message.method,message.params??{})} catch {} }
+    }
+  });
+  return {
+    send(method,params={}){
+      return new Promise((resolve,reject)=>{
+        const id=++seq;
+        pending.set(id,{resolve,reject});
+        socket.send(JSON.stringify({id,method,params}));
+        setTimeout(()=>{if(pending.has(id)){pending.delete(id);reject(Error('CDP_COMMAND_TIMEOUT'));}},9000);
+      });
+    },
+    on(cb){listeners.push(cb)},
+    close(){try{socket.close()}catch{}},
+  };
+}
+export function validateHttpOrigin(value, label='ORIGIN'){
+  let u;
+  try{u=new URL(value)}catch{throw Error(label+'_INVALID')}
+  const isLoopback=['localhost','127.0.0.1'].includes(u.hostname);
+  if(u.username||u.password||u.search||u.hash)throw Error(label+'_INVALID');
+  if(u.protocol==='https:'||(u.protocol==='http:'&&isLoopback))return u.origin;
+  throw Error(label+'_HTTPS_OR_LOOPBACK_ONLY');
+}
+/** Reads one verified Seller Center page + identity IN MEMORY. Does NOT write D1. */
+export async function readSellerCenterWithIdentity({cdpUrl, timeoutMs=24000}={}) {
+  const base=validateLoopbackCdpUrl(cdpUrl);
+  if (!Number.isInteger(timeoutMs)||timeoutMs<7000||timeoutMs>60000) throw Error('CDP_TIMEOUT_INVALID');
+  let browser,tab,targetId=null;
+  const requests=new Map(),responses=new Map();
+  try {
+    const version=await metadata(base,'/json/version');
+    browser=await attach(version.webSocketDebuggerUrl);
+    ({targetId}=await browser.send('Target.createTarget',{url:'about:blank',background:true}));
+    if (!targetId) throw Error('CDP_TARGET_MISSING');
+    let page=null;
+    for(let i=0;i<18;i++){
+      page=(await metadata(base,'/json/list')).find(p=>p.id===targetId);
+      if(page?.webSocketDebuggerUrl)break;
+      await pause(160);
+    }
+    if(!page?.webSocketDebuggerUrl)throw Error('CDP_PAGE_MISSING');
+    tab=await attach(page.webSocketDebuggerUrl);
+    await tab.send('Network.enable',{maxTotalBufferSize:6500000,maxResourceBufferSize:2100000});
+    await tab.send('Page.enable');
+    tab.on((method,p)=>{
+      if(method==='Network.requestWillBeSent'){
+        let u;
+        try{u=new URL(p.request?.url??'')}catch{return}
+        if(u.hostname!==ORIGIN||p.request?.method!=='POST'||
+          ![TIKTOK_SELLER_ORDER_LIST,TIKTOK_SELLER_REGISTRY].includes(u.pathname))return;
+        requests.set(p.requestId,{
+          path:u.pathname,
+          // Transient identity comparison only: NEVER log or persist seller ID.
+          sellerId:u.searchParams.get('seller_id')??u.searchParams.get('oec_seller_id'),
+        });
+      }
+      if(method==='Network.loadingFinished'&&requests.has(p.requestId)){
+        const info=requests.get(p.requestId);
+        tab.send('Network.getResponseBody',{requestId:p.requestId}).then(reply=>{
+          try{
+            if(!reply.base64Encoded&&!responses.has(info.path)){
+              responses.set(info.path,JSON.parse(reply.body));
+            }
+          }catch{}
+        }).catch(()=>{});
+      }
+    });
+    await tab.send('Page.navigate',{url:ORDER_PAGE});
+    const until=Date.now()+timeoutMs;
+    while(Date.now()<until){
+      if(responses.has(TIKTOK_SELLER_ORDER_LIST)&&responses.has(TIKTOK_SELLER_REGISTRY))break;
+      await pause(320);
+    }
+    if(!responses.has(TIKTOK_SELLER_ORDER_LIST))throw Error('SELLER_ORDER_ENDPOINT_NOT_OBSERVED');
+    if(!responses.has(TIKTOK_SELLER_REGISTRY))throw Error('SELLER_REGISTRY_ENDPOINT_NOT_OBSERVED');
+    const sellers=parseSellerCenterSellerRegistry(responses.get(TIKTOK_SELLER_REGISTRY));
+    const orderReq=[...requests.values()].find(x=>x.path===TIKTOK_SELLER_ORDER_LIST);
+    const identity=sellers.find(x=>x.sellerId===orderReq?.sellerId&&x.region==='VN');
+    if(!identity)throw Error('SELLER_IDENTITY_NOT_VERIFIED');
+    return {
+      identity,
+      page:parseSellerCenterOrderPage(responses.get(TIKTOK_SELLER_ORDER_LIST),
+        identity.sellerId,sellers.map(x=>x.sellerId)),
+    };
+  } finally {
+    if(targetId&&browser){try{await browser.send('Target.closeTarget',{targetId})}catch{}}
+    tab?.close();
+    browser?.close();
+  }
+}
+/** Returns one verified source page IN MEMORY. Does NOT upsert Core/D1. */
+export async function readSellerCenterOrderPage(opts={}) {
+  const {page}=await readSellerCenterWithIdentity(opts);
+  return page;
+}
+/** Runs inside authenticated OmiHub tab in Chrome CDP so staff JWT never leaves browser memory. */
+export async function invokeOmihubApiInChromeTab({cdpUrl, omihubOrigin, apiBaseUrl, path, body, timeoutMs=24000}){
+  const cdpBase=validateLoopbackCdpUrl(cdpUrl);
+  const webOrigin=validateHttpOrigin(omihubOrigin,'OMIHUB_ORIGIN');
+  const apiOrigin=validateHttpOrigin(apiBaseUrl||omihubOrigin,'API_BASE');
+  if(!path||typeof path!=='string'||!path.startsWith('/api/'))throw Error('OMIHUB_API_PATH_INVALID');
+  let browser,tab,targetId=null;
+  try{
+    const version=await metadata(cdpBase,'/json/version');
+    browser=await attach(version.webSocketDebuggerUrl);
+    ({targetId}=await browser.send('Target.createTarget',{url:'about:blank',background:true}));
+    if(!targetId)throw Error('CDP_TARGET_MISSING');
+    let page=null;
+    for(let i=0;i<18;i++){
+      page=(await metadata(cdpBase,'/json/list')).find(p=>p.id===targetId);
+      if(page?.webSocketDebuggerUrl)break;
+      await pause(160);
+    }
+    if(!page?.webSocketDebuggerUrl)throw Error('CDP_PAGE_MISSING');
+    tab=await attach(page.webSocketDebuggerUrl);
+    await tab.send('Page.enable');
+    await tab.send('Runtime.enable');
+    await tab.send('Page.navigate',{url:webOrigin+'/dashboard'});
+    const until=Date.now()+Math.min(timeoutMs,15000);
+    while(Date.now()<until){
+      const probe=await tab.send('Runtime.evaluate',{
+        expression:`({origin:location.origin,ready:document.readyState})`,
+        returnByValue:true,
+      }).catch(()=>null);
+      const val=probe?.result?.value;
+      if(val?.origin===webOrigin&&val?.ready!=='loading')break;
+      await pause(250);
+    }
+    const expr=`(async(apiUrl,reqBody)=>{
+      const t=window.localStorage.getItem('omihub_staff_token')||window.localStorage.getItem('shv_admin_token')||'';
+      if(!t)return {ok:false,status:401,code:'OMIHUB_STAFF_SESSION_REQUIRED'};
+      const res=await fetch(apiUrl,{
+        method:'POST',
+        headers:{'Content-Type':'application/json',Authorization:'Bearer '+t},
+        body:JSON.stringify(reqBody),
+      });
+      const j=await res.json().catch(()=>({}));
+      return {
+        ok:Boolean(res.ok&&j&&j.success!==false),
+        status:res.status,
+        code:j?.error?.code||(res.ok?'OK':'HTTP_'+res.status),
+        data:j?.data??null,
+      };
+    })(${JSON.stringify(apiOrigin+path)},${JSON.stringify(body)})`;
+    return await tab.send('Runtime.evaluate',{
+      expression:expr,
+      awaitPromise:true,
+      returnByValue:true,
+    }).then(r=>{
+      if(r?.exceptionDetails)throw Error('CHROME_API_EVAL_FAILED');
+      return r?.result?.value??{ok:false,status:0,code:'CHROME_EVAL_EMPTY'};
+    });
+  } finally {
+    if(targetId&&browser){try{await browser.send('Target.closeTarget',{targetId})}catch{}}
+    tab?.close();
+    browser?.close();
+  }
+}
+export async function attestSellerCenterProviderViaCdp({
+  cdpUrl,
+  omihubOrigin,
+  apiBaseUrl,
+  hostLabel='OWNER_CHROME_CDP',
+  recoverBlockedSession=false,
+  timeoutMs=24000,
+}={}){
+  const webOrigin=validateHttpOrigin(omihubOrigin,'OMIHUB_ORIGIN');
+  const apiOrigin=validateHttpOrigin(apiBaseUrl||omihubOrigin,'API_BASE');
+  const {identity,page}=await readSellerCenterWithIdentity({cdpUrl,timeoutMs});
+  const attestation=buildSellerCenterEndpointAttestation({
+    identity,
+    page,
+    verifiedAtEpochMs:Date.now(),
+    nonce:randomBytes(16).toString('hex'),
+  });
+  const reqPayload={
+    shopId:identity.sellerId,
+    attestation,
+    hostLabel,
+    recoverBlockedSession:Boolean(recoverBlockedSession),
+  };
+  const apiReply=await invokeOmihubApiInChromeTab({
+    cdpUrl,
+    omihubOrigin:webOrigin,
+    apiBaseUrl:apiOrigin,
+    path:'/api/v1/channels/tiktok/bridge/attest-seller-center',
+    body:reqPayload,
+    timeoutMs,
+  });
+  if(!apiReply?.ok){
+    const code=/^[A-Z][A-Z0-9_]+$/.test(apiReply?.code??'')?apiReply.code:'PROVIDER_ATTESTATION_FAILED';
+    throw Error(code);
+  }
+  const d=apiReply.data||{};
+  return {
+    status:'PROVIDER_ATTESTED',
+    providerLabel:d.providerLabel||TIKTOK_SELLER_CENTER_PROVIDER_LABEL,
+    shopIdMasked:maskSellerCenterIdentity(identity),
+    authStatus:d.authStatus||null,
+    providerConnectionState:d.providerConnectionState||null,
+    effectiveStatus:d.status?.effectiveStatus||null,
+    sourceMode:d.status?.sourceMode||null,
+    endpointHttpStatus:200,
+    endpointAppCode:0,
+    sellerReportedTotalCount:page.totalCount,
+    ordersOnPage:page.pageCount,
+    verifiedStatusCount:attestation.verifiedStatusCount,
+    d1OrderWrites:d.d1OrderWrites??0,
+  };
+}
+export function summarizeSellerOrderPage(page){
+  const verifiedOmsStatusCounts={};
+  let verifiedStatusRows=0,unverifiedStatusRows=0;
+  for(const o of page.orders){
+    const r=resolveVerifiedSellerCenterOmsStatus(o);
+    if(r.verified&&r.omsStatus){
+      verifiedStatusRows++;
+      verifiedOmsStatusCounts[r.omsStatus]=(verifiedOmsStatusCounts[r.omsStatus]??0)+1;
+    }else{
+      unverifiedStatusRows++;
+    }
+  }
+  return {
+    status:'LIVE_READ_ONLY',source:page.source,totalCount:page.totalCount,
+    ordersOnPage:page.pageCount,hasMore:page.hasMore,hasCursor:page.nextCursorToken!==null,
+    skuRows:page.orders.reduce((n,o)=>n+o.items.length,0),
+    completeStatusRows:page.orders.filter(o=>o.statusComplete).length,
+    verifiedStatusRows,unverifiedStatusRows,verifiedOmsStatusCounts,
+    trackingRows:page.orders.filter(o=>o.trackingNumbers.length).length,
+    rawStatusCodes:[...new Set(page.orders.flatMap(o=>o.lineStatuses.map(s=>s.mainOrderStatus)).filter(x=>x!==null))].sort((a,b)=>a-b),
+    d1Writes:0,sellerSideWrites:0,
+  };
+}
+if (process.argv[1]&&import.meta.url===pathToFileURL(process.argv[1]).href) {
+  const flag=(name)=>{
+    const idx=process.argv.indexOf(name);
+    return idx>=0?process.argv[idx+1]:undefined;
+  };
+  const cdpUrl=flag('--cdp-url')??process.env.OMIHUB_CHROME_CDP_URL;
+  const attestProvider=process.argv.includes('--attest-provider');
+  const recoverBlocked=process.argv.includes('--recover-blocked');
+  const omihubOrigin=flag('--omihub-origin')||'https://shophuyvan-analytics.nghiemchihuy.workers.dev';
+  const apiBaseUrl=flag('--api-base')||'https://huyvan-worker-api.nghiemchihuy.workers.dev';
+  if(!cdpUrl){
+    process.stderr.write('TIKTOK_READ_BLOCKED: CDP_URL_REQUIRED\n');
+    process.exitCode=2;
+  } else if (attestProvider) {
+    attestSellerCenterProviderViaCdp({cdpUrl,omihubOrigin,apiBaseUrl,recoverBlockedSession:recoverBlocked})
+      .then(res=>{process.stdout.write(JSON.stringify(res)+'\n');})
+      .catch(err=>{
+        const code=/^[A-Z][A-Z0-9_]+$/.test(err?.message??'')?err.message:'TIKTOK_ATTEST_BLOCKED';
+        process.stderr.write('TIKTOK_ATTEST_BLOCKED: '+code+'\n');
+        process.exitCode=1;
+      });
+  } else {
+    readSellerCenterOrderPage({cdpUrl})
+      .then(page=>{process.stdout.write(JSON.stringify(summarizeSellerOrderPage(page))+'\n');})
+      .catch(err=>{
+        // Error code only; never leak raw URL, account identity or HTTP payload.
+        const code=/^[A-Z][A-Z0-9_]+$/.test(err?.message??'')?err.message:'TIKTOK_READ_BLOCKED';
+        process.stderr.write('TIKTOK_READ_BLOCKED: '+code+'\n');
+        process.exitCode=1;
+      });
+  }
+}

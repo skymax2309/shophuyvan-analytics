@@ -10,6 +10,7 @@
   'use strict';
 
   const OFFICIAL_SELLER_CENTER_URL = 'https://seller-vn.tiktok.com';
+  const PROVIDER_LABEL = 'TikTok Shop — Seller Center (NO API)';
 
   const state = {
     shopId: null,
@@ -152,10 +153,49 @@
     return mount;
   }
 
+  function resolveProviderConnectionState(status, data) {
+    if (
+      status === 'REAUTH_REQUIRED' ||
+      status === 'SESSION_EXPIRED' ||
+      status === 'PAUSED_PC_OFFLINE' ||
+      status === 'SYNC_ERROR' ||
+      status === 'DISCONNECTED'
+    ) {
+      return 'BLOCKED';
+    }
+    if (status === 'SYNCING_READ_ONLY') {
+      return 'SYNCING';
+    }
+    if (status === 'CONNECTED_VERIFIED') {
+      const hasSyncedOrders = Boolean(data && data.lastSuccessAt && Number(data.lastSyncOrdersCount || 0) > 0);
+      return hasSyncedOrders ? 'CONNECTED' : 'VERIFIED';
+    }
+    return 'PENDING_SESSION';
+  }
+
+  function getProviderStatePill(providerState) {
+    switch (providerState) {
+      case 'CONNECTED':
+        return '<span class="r35-badge r35-badge-verified" data-provider-connection-state="CONNECTED">CONNECTED</span>';
+      case 'VERIFIED':
+        return '<span class="r35-badge r35-badge-verified" data-provider-connection-state="VERIFIED">VERIFIED</span>';
+      case 'SYNCING':
+        return '<span class="r35-badge r35-badge-verified" data-provider-connection-state="SYNCING">SYNCING</span>';
+      case 'BLOCKED':
+        return '<span class="r35-badge r35-badge-missing" data-provider-connection-state="BLOCKED">BLOCKED</span>';
+      default:
+        return '<span class="r35-badge r35-badge-warn" data-provider-connection-state="PENDING_SESSION">PENDING_SESSION</span>';
+    }
+  }
+
   function getStatusBadge(status, data) {
     const hasSyncedOrders = Boolean(data && data.lastSuccessAt);
+    const syncedCount = Number((data && data.lastSyncOrdersCount) || 0);
     switch (status) {
       case 'CONNECTED_VERIFIED':
+        if (hasSyncedOrders && syncedCount > 0) {
+          return `<span class="r35-badge r35-badge-verified">🟢 Phiên Seller Center đã xác minh (Đã nhận ${syncedCount} đơn)</span>`;
+        }
         if (hasSyncedOrders) {
           return '<span class="r35-badge r35-badge-verified">🟢 Phiên Seller Center đã xác minh (Đã nhận đơn qua Collector/CSV)</span>';
         }
@@ -189,30 +229,35 @@
   }
 
   function getRowStatusText(status, data) {
-    const hasSyncedOrders = Boolean(data && data.lastSuccessAt);
+    const providerState = resolveProviderConnectionState(status, data);
+    const hasSyncedOrders = Boolean(data && data.lastSuccessAt && Number(data.lastSyncOrdersCount || 0) > 0);
     switch (status) {
       case 'CONNECTED_VERIFIED':
-        return hasSyncedOrders ? '🟢 Seller Center: Đã xác minh & có đơn' : '🟢 Phiên Seller Center đã xác minh';
+        return hasSyncedOrders
+          ? `${PROVIDER_LABEL} [CONNECTED] · 🟢 Đã xác minh & có đơn`
+          : `${PROVIDER_LABEL} [VERIFIED] · 🟢 Phiên Seller Center đã xác minh`;
       case 'MANUAL_LOGIN_REPORTED_UNVERIFIED':
-        return '🟡 Đang chờ xác minh phiên TikTok';
+        return `${PROVIDER_LABEL} [${providerState}] · 🟡 Đang chờ xác minh phiên TikTok`;
       case 'COLLECTOR_HEARTBEAT_ONLY':
-        return '🟡 PC có tín hiệu — chưa xác minh Seller Center';
+        return `${PROVIDER_LABEL} [${providerState}] · 🟡 PC có tín hiệu — chưa xác minh Seller Center`;
       case 'WAITING_USER_LOGIN':
-        return '🟡 Đã mở Seller Center';
+        return `${PROVIDER_LABEL} [${providerState}] · 🟡 Đã mở Seller Center`;
+      case 'SYNCING_READ_ONLY':
+        return `${PROVIDER_LABEL} [SYNCING] · 🔄 Đang đọc dữ liệu chỉ đọc`;
       case 'PAUSED_PC_OFFLINE':
-        return '⏸️ Máy tính offline';
+        return `${PROVIDER_LABEL} [BLOCKED] · ⏸️ Máy tính offline`;
       case 'REAUTH_REQUIRED':
-        return '⚠️ Cần đăng nhập lại Seller Center';
+        return `${PROVIDER_LABEL} [BLOCKED] · ⚠️ Cần đăng nhập lại Seller Center`;
       case 'SESSION_EXPIRED':
-        return '🔴 Phiên Seller Center hết hạn';
+        return `${PROVIDER_LABEL} [BLOCKED] · 🔴 Phiên Seller Center hết hạn`;
       case 'SYNC_STALE':
-        return '⏳ Đồng bộ Seller Center chậm (>24h)';
+        return `${PROVIDER_LABEL} [${providerState}] · ⏳ Đồng bộ Seller Center chậm (>24h)`;
       case 'SYNC_ERROR':
-        return '✕ Lỗi đồng bộ Seller Center';
+        return `${PROVIDER_LABEL} [BLOCKED] · ✕ Lỗi đồng bộ Seller Center`;
       case 'DISCONNECTED':
-        return '⚪ Đã ngắt kết nối Seller Center';
+        return `${PROVIDER_LABEL} [BLOCKED] · ⚪ Đã ngắt kết nối Seller Center`;
       default:
-        return '⚪ Chưa đăng nhập Seller Center';
+        return `${PROVIDER_LABEL} [${providerState}] · ⚪ Chưa đăng nhập Seller Center`;
     }
   }
 
@@ -273,7 +318,7 @@ node ops/dev/tiktok-chrome-bridge-collector.mjs --mode report-manual-login --sho
         <div class="r35-card" style="border-left:4px solid #64748b;">
           <div class="r35-header-bar">
             <div>
-              <h3 style="margin:0;font-size:16px;color:#0f172a;">🎵 TikTok Shop Seller Center (Trình duyệt cô lập)</h3>
+              <h3 style="margin:0;font-size:16px;color:#0f172a;">🎵 ${PROVIDER_LABEL}</h3>
               <div style="font-size:12.5px;color:#64748b;margin-top:4px;">
                 Vui lòng đăng nhập tài khoản nhân viên / Chủ sở hữu OmiHub để xem đúng Shop ID TikTok và thực hiện kết nối Seller Center chính thức.
               </div>
@@ -293,7 +338,7 @@ node ops/dev/tiktok-chrome-bridge-collector.mjs --mode report-manual-login --sho
         <div class="r35-card" style="border-left:4px solid #0f172a;">
           <div class="r35-header-bar">
             <div>
-              <h3 style="margin:0;font-size:16px;color:#0f172a;">🎵 TikTok Shop Seller Center (Trình duyệt cô lập)</h3>
+              <h3 style="margin:0;font-size:16px;color:#0f172a;">🎵 ${PROVIDER_LABEL}</h3>
               <div style="font-size:12.5px;color:#64748b;margin-top:4px;">
                 Chưa có gian hàng TikTok Shop nào được phân quyền trong danh sách shop hiện tại.
               </div>
@@ -310,15 +355,18 @@ node ops/dev/tiktok-chrome-bridge-collector.mjs --mode report-manual-login --sho
       shopId: state.shopId,
       storedStatus: 'NOT_CONNECTED',
       effectiveStatus: 'NOT_CONNECTED',
+      sourceMode: 'SELLER_CENTER_CHROME_OR_CSV_BRIDGE',
       profileKey: 'Chưa khởi tạo',
       maskedAccountIdentity: null,
       lastHeartbeatAt: null,
       lastSuccessAt: null,
+      lastSyncOrdersCount: 0,
       lastError: state._lastErrorMessage,
     };
 
     const isIos = isMobileIos();
     const status = data.effectiveStatus || data.storedStatus || data.status || 'NOT_CONNECTED';
+    const providerState = resolveProviderConnectionState(status, data);
     const noticeHtml = state._launchNoticeByShopId[state.shopId] || '';
     const shopOptionsHtml = state.tiktokShops.length > 1
       ? `
@@ -346,11 +394,12 @@ node ops/dev/tiktok-chrome-bridge-collector.mjs --mode report-manual-login --sho
       status === 'DISCONNECTED';
 
     root.innerHTML = `
-      <div class="r35-card" id="r35-tiktok-bridge-card" data-selected-shopid="${escapeHtml(state.shopId)}" style="border-left:4px solid #0f172a;scroll-margin-top:88px;">
+      <div class="r35-card" id="r35-tiktok-bridge-card" data-selected-shopid="${escapeHtml(state.shopId)}" data-provider-state="${escapeHtml(providerState)}" style="border-left:4px solid #0f172a;scroll-margin-top:88px;">
         <div class="r35-header-bar">
           <div>
             <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
-              <h3 style="margin:0;font-size:16px;color:#0f172a;">🎵 TikTok Shop Seller Center Bridge${activeShop ? ` — ${escapeHtml(activeShop.name)}` : ''}</h3>
+              <h3 style="margin:0;font-size:16px;color:#0f172a;">🎵 ${PROVIDER_LABEL}${activeShop ? ` — ${escapeHtml(activeShop.name)}` : ''}</h3>
+              ${getProviderStatePill(providerState)}
               ${getStatusBadge(status, data)}
             </div>
             <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-top:6px;">
@@ -358,7 +407,7 @@ node ops/dev/tiktok-chrome-bridge-collector.mjs --mode report-manual-login --sho
               <span style="font-size:12px;color:#475569;">Shop ID chuẩn: <code id="r35-bridge-active-shop-id">${escapeHtml(state.shopId)}</code></span>
             </div>
             <div style="font-size:12px;color:#64748b;margin-top:4px;">
-              Profile cô lập: <code>${escapeHtml(data.profileKey || 'Chưa khởi tạo')}</code> · Đăng nhập trực tiếp trên ${OFFICIAL_SELLER_CENTER_URL} (không lưu mật khẩu/cookie vào OmiHub)
+              Profile cô lập: <code>${escapeHtml(data.profileKey || 'Chưa khởi tạo')}</code> · Nguồn: <code id="r35-bridge-source-mode">${escapeHtml(data.sourceMode || 'SELLER_CENTER_CHROME_OR_CSV_BRIDGE')}</code> · Đăng nhập trực tiếp trên ${OFFICIAL_SELLER_CENTER_URL} (không lưu mật khẩu/cookie vào OmiHub)
             </div>
             ${shopOptionsHtml}
           </div>
@@ -373,12 +422,12 @@ node ops/dev/tiktok-chrome-bridge-collector.mjs --mode report-manual-login --sho
             <div style="font-weight:600;font-size:13px;color:#0f172a;">${escapeHtml(data.maskedAccountIdentity || 'Chưa nhận diện')}</div>
           </div>
           <div>
-            <div style="font-size:11.5px;color:#64748b;">Tín hiệu máy tính gần nhất (PC Collector)</div>
+            <div style="font-size:11.5px;color:#64748b;">Tín hiệu kiểm tra gần nhất</div>
             <div id="r35-bridge-last-heartbeat" style="font-weight:600;font-size:13px;color:#0f172a;">${escapeHtml(heartbeatTimeText)}</div>
           </div>
           <div>
             <div style="font-size:11.5px;color:#64748b;">Lần nhận đơn thành công gần nhất</div>
-            <div style="font-weight:600;font-size:13px;color:#0f172a;">${data.lastSuccessAt ? new Date(data.lastSuccessAt).toLocaleString('vi-VN') : 'Chưa có'}</div>
+            <div style="font-weight:600;font-size:13px;color:#0f172a;">${data.lastSuccessAt ? new Date(data.lastSuccessAt).toLocaleString('vi-VN') : 'Chưa đồng bộ đơn'} (${Number(data.lastSyncOrdersCount || 0)} đơn)</div>
           </div>
           ${(data.lastError || state._lastErrorMessage) ? `
             <div style="grid-column:1/-1;color:#dc2626;font-size:12px;">
@@ -505,7 +554,10 @@ node ops/dev/tiktok-chrome-bridge-collector.mjs --mode report-manual-login --sho
     try {
       const res = await apiRequest('GET', `/api/v1/channels/tiktok/bridge/status?shopId=${encodeURIComponent(sid)}`);
       if (res.ok && res.json && res.json.data) {
-        state.statusesByShopId[sid] = res.json.data;
+        const item = Array.isArray(res.json.data)
+          ? res.json.data.find((x) => x && (x.shopId === sid || x.shop_id === sid)) || res.json.data[0] || null
+          : res.json.data;
+        state.statusesByShopId[sid] = item;
         state._lastErrorMessage = null;
       } else if (res.status === 404) {
         state.statusesByShopId[sid] = null;
@@ -890,6 +942,14 @@ node ops/dev/tiktok-chrome-bridge-collector.mjs --mode report-manual-login --sho
 
     getStatusBadgeHtml: function (status, data) {
       return getStatusBadge(status, data);
+    },
+
+    getProviderConnectionState: function (status, data) {
+      return resolveProviderConnectionState(status, data);
+    },
+
+    getProviderLabel: function () {
+      return PROVIDER_LABEL;
     },
 
     getOfficialApiBadgeHtml: function (shopRecord) {

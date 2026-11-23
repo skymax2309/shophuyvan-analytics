@@ -12,6 +12,11 @@
 
 import type { D1Database, R2Bucket } from '@cloudflare/workers-types';
 import { createHash, createHmac, timingSafeEqual } from 'node:crypto';
+import {
+  TIKTOK_SELLER_CENTER_PROVIDER_LABEL,
+  resolveVerifiedSellerCenterOmsStatus,
+  type SellerCenterLineStatus,
+} from './tiktok-seller-private-readmodel.ts';
 
 // ---------------------------------------------------------------------------
 // Types
@@ -67,10 +72,19 @@ export interface BridgeSessionRow {
   readonly updated_at: number;
 }
 
+export type ProviderConnectionState =
+  | 'PENDING_SESSION'
+  | 'VERIFIED'
+  | 'SYNCING'
+  | 'CONNECTED'
+  | 'BLOCKED';
+
 export interface BridgeStatusResult {
   readonly shopId: string;
   readonly storedStatus: BridgeStatus;
   readonly effectiveStatus: BridgeStatus;
+  readonly providerConnectionState: ProviderConnectionState;
+  readonly providerLabel: typeof TIKTOK_SELLER_CENTER_PROVIDER_LABEL;
   readonly sourceMode: string;
   readonly officialPartnerApiAuthorized: false;
   readonly canAutoSyncOrders: false;
@@ -161,9 +175,11 @@ export interface IngestSnapshotOptions {
 
 export interface RecordHeartbeatOptions {
   readonly shopId?: string;
+  readonly sourceMode?: string;
   readonly maskedAccountIdentity?: string;
   readonly hostLabel?: string;
   readonly now?: number;
+  readonly allowStickyBlockRecovery?: boolean;
   readonly sellerVerificationProof?: SellerIdentityProof;
 }
 
@@ -313,8 +329,35 @@ export function containsForbiddenProfileOverride(value: unknown, depth = 0): str
 // Staleness computation (computed on READ, never stored)
 // ---------------------------------------------------------------------------
 
+export function computeProviderConnectionState(
+  effectiveStatus: BridgeStatus,
+  lastSuccessAt: number | null,
+  lastSyncOrdersCount: number,
+): ProviderConnectionState {
+  if (
+    effectiveStatus === 'REAUTH_REQUIRED' ||
+    effectiveStatus === 'SESSION_EXPIRED' ||
+    effectiveStatus === 'PAUSED_PC_OFFLINE' ||
+    effectiveStatus === 'SYNC_ERROR' ||
+    effectiveStatus === 'DISCONNECTED'
+  ) {
+    return 'BLOCKED';
+  }
+  if (effectiveStatus === 'SYNCING_READ_ONLY') {
+    return 'SYNCING';
+  }
+  if (effectiveStatus === 'CONNECTED_VERIFIED') {
+    return lastSuccessAt !== null && lastSyncOrdersCount > 0 ? 'CONNECTED' : 'VERIFIED';
+  }
+  return 'PENDING_SESSION';
+}
+
 function computeEffectiveStatus(row: BridgeSessionRow, now: number): { effectiveStatus: BridgeStatus; stalenessReason?: string } {
-  const { status, last_heartbeat_at, last_success_at } = row;
+  const { status, last_heartbeat_at, last_success_at, source_mode } = row;
+  const heartbeatStaleWindowMs =
+    source_mode === 'TIKTOK_SELLER_CENTER_PRIVATE_ENDPOINT' && status === 'CONNECTED_VERIFIED'
+      ? SUCCESS_STALE_MS
+      : HEARTBEAT_STALE_MS;
 
   if (
     status === 'COLLECTOR_HEARTBEAT_ONLY' ||
@@ -322,8 +365,8 @@ function computeEffectiveStatus(row: BridgeSessionRow, now: number): { effective
     status === 'CONNECTED_VERIFIED' ||
     status === 'SYNCING_READ_ONLY'
   ) {
-    if (last_heartbeat_at !== null && now - last_heartbeat_at > HEARTBEAT_STALE_MS) {
-      return { effectiveStatus: 'PAUSED_PC_OFFLINE', stalenessReason: `No heartbeat for ${Math.floor((now - last_heartbeat_at) / 1000)}s (threshold ${HEARTBEAT_STALE_MS / 1000}s)` };
+    if (last_heartbeat_at !== null && now - last_heartbeat_at > heartbeatStaleWindowMs) {
+      return { effectiveStatus: 'PAUSED_PC_OFFLINE', stalenessReason: `No heartbeat for ${Math.floor((now - last_heartbeat_at) / 1000)}s (threshold ${heartbeatStaleWindowMs / 1000}s)` };
     }
     if ((status === 'CONNECTED_VERIFIED' || status === 'SYNCING_READ_ONLY') && last_success_at !== null && now - last_success_at > SUCCESS_STALE_MS) {
       return { effectiveStatus: 'SYNC_STALE', stalenessReason: `No successful sync for ${Math.floor((now - last_success_at) / 1000)}s (threshold ${SUCCESS_STALE_MS / 1000}s)` };
@@ -335,10 +378,17 @@ function computeEffectiveStatus(row: BridgeSessionRow, now: number): { effective
 
 function rowToStatusResult(row: BridgeSessionRow, now: number): BridgeStatusResult {
   const { effectiveStatus, stalenessReason } = computeEffectiveStatus(row, now);
+  const providerConnectionState = computeProviderConnectionState(
+    effectiveStatus,
+    row.last_success_at,
+    row.last_sync_orders_count,
+  );
   return {
     shopId: row.shop_id,
     storedStatus: row.status,
     effectiveStatus,
+    providerConnectionState,
+    providerLabel: TIKTOK_SELLER_CENTER_PROVIDER_LABEL,
     sourceMode: row.source_mode || 'SELLER_CENTER_CHROME_OR_CSV_BRIDGE',
     officialPartnerApiAuthorized: false,
     canAutoSyncOrders: false,
@@ -374,6 +424,7 @@ async function upsertRow(db: D1Database, row: Partial<BridgeSessionRow> & { shop
     ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     ON CONFLICT(shop_id) DO UPDATE SET
       status = excluded.status,
+      source_mode = excluded.source_mode,
       profile_key = excluded.profile_key,
       masked_account_identity = COALESCE(excluded.masked_account_identity, tiktok_bridge_sessions.masked_account_identity),
       host_label = COALESCE(excluded.host_label, tiktok_bridge_sessions.host_label),
@@ -428,6 +479,103 @@ function isMaskedIdentitySafe(value: string): boolean {
   const trimmed = value.trim();
   if (!trimmed.includes('*') && /^\+?\d[\d\s().-]{6,}$/.test(trimmed)) return false;
   return true;
+}
+
+// ---------------------------------------------------------------------------
+// Verified order status guard (T1: zero READY_TO_SHIP fallback on unknown/numeric)
+// ---------------------------------------------------------------------------
+
+export const VERIFIED_CANONICAL_OMS_STATUSES: ReadonlySet<string> = new Set([
+  'UNPAID',
+  'PENDING',
+  'AWAITING_PAYMENT',
+  'PROCESSED',
+  'CONFIRMED',
+  'READY_TO_SHIP',
+  'AWAITING_SHIPMENT',
+  'TO_SHIP',
+  'AWAITING_COLLECTION',
+  'PACKED',
+  'REPACKED',
+  'SHIPPED',
+  'IN_TRANSIT',
+  'PICKED_UP',
+  'ON_THE_WAY',
+  'DELIVERED',
+  'BUYER_CONFIRMED',
+  'COMPLETED',
+  'FINISHED',
+  'CANCELLED',
+  'CANCELED',
+  'IN_CANCEL',
+  'RETURNED',
+  'TO_RETURN',
+  'REFUNDED',
+  'REVERSE_ORDER',
+  'REVERSE_REQUEST',
+  'REVERSE_APPROVED',
+  'FAILED_DELIVERY',
+  'DELIVERY_FAILED',
+  'LOST_BY_3PL',
+  'DAMAGED_BY_3PL',
+]);
+
+function extractLineStatuses(order: any): SellerCenterLineStatus[] | null {
+  if (Array.isArray(order?.lineStatuses)) {
+    return order.lineStatuses as SellerCenterLineStatus[];
+  }
+  if (Array.isArray(order?.order_status_module)) {
+    return order.order_status_module.map((l: any): SellerCenterLineStatus => ({
+      orderLineId: typeof l?.order_line_id === 'string' ? l.order_line_id : null,
+      mainOrderStatus: typeof l?.main_order_status === 'number' && Number.isInteger(l.main_order_status) ? l.main_order_status : null,
+      mainSubOrderStatus: typeof l?.main_sub_order_status === 'number' && Number.isInteger(l.main_sub_order_status) ? l.main_sub_order_status : null,
+      skuDisplayStatus: typeof l?.sku_display_status === 'number' && Number.isInteger(l.sku_display_status) ? l.sku_display_status : null,
+    }));
+  }
+  return null;
+}
+
+export function resolveAndValidateIngestOrderStatus(
+  order: unknown,
+): { readonly ok: true; readonly status: string } | { readonly ok: false; readonly reason: string } {
+  if (!order || typeof order !== 'object' || Array.isArray(order)) {
+    return { ok: false, reason: 'UNVERIFIED_OR_MISSING_ORDER_STATUS' };
+  }
+  const o = order as Record<string, unknown>;
+  const rawLines = extractLineStatuses(o);
+  const rawStatusField = o.status ?? o.orderStatus;
+
+  if (rawLines !== null) {
+    const resolved = resolveVerifiedSellerCenterOmsStatus({ lineStatuses: rawLines });
+    if (!resolved.verified || !resolved.omsStatus) {
+      return { ok: false, reason: resolved.reason };
+    }
+    if (rawStatusField !== undefined && rawStatusField !== null && rawStatusField !== '') {
+      if (typeof rawStatusField !== 'string') {
+        return { ok: false, reason: 'UNVERIFIED_OR_MISSING_ORDER_STATUS' };
+      }
+      const norm = rawStatusField.trim().toUpperCase();
+      if (norm !== resolved.omsStatus) {
+        return { ok: false, reason: 'PROVIDER_STATUS_MISMATCH_WITH_DECLARED_STATUS' };
+      }
+    }
+    return { ok: true, status: resolved.omsStatus };
+  }
+
+  if (typeof rawStatusField !== 'string') {
+    return { ok: false, reason: 'UNVERIFIED_OR_MISSING_ORDER_STATUS' };
+  }
+  let normalized = rawStatusField.trim().toUpperCase();
+  if (!normalized || normalized === 'UNKNOWN' || normalized === 'BLOCKED' || /^\d+$/.test(normalized)) {
+    return { ok: false, reason: 'UNVERIFIED_OR_MISSING_ORDER_STATUS' };
+  }
+  if (!VERIFIED_CANONICAL_OMS_STATUSES.has(normalized)) {
+    return { ok: false, reason: 'UNVERIFIED_OR_MISSING_ORDER_STATUS' };
+  }
+  if (normalized === 'AWAITING_SHIPMENT') {
+    normalized = 'READY_TO_SHIP';
+  }
+  return { ok: true, status: normalized };
 }
 
 // ---------------------------------------------------------------------------
@@ -731,7 +879,7 @@ export class TikTokBridgeService {
             'Self-attested SELLER_CENTER_SESSION_VERIFIED proof from HMAC collector cannot promote session to CONNECTED_VERIFIED without independent server-side TikTok vendor attestation. Use proofType=MANUAL_LOGIN_REPORTED_UNVERIFIED instead.'
           );
         }
-        if (isStickyBlocked) {
+        if (isStickyBlocked && finalOpts.allowStickyBlockRecovery !== true) {
           newStatus = existing!.status;
         } else {
           newStatus = 'CONNECTED_VERIFIED';
@@ -757,7 +905,7 @@ export class TikTokBridgeService {
     await upsertRow(db, {
       shop_id: cleanShopId,
       status: newStatus,
-      source_mode: existing?.source_mode ?? 'SELLER_CENTER_CHROME_OR_CSV_BRIDGE',
+      source_mode: finalOpts.sourceMode ?? existing?.source_mode ?? 'SELLER_CENTER_CHROME_OR_CSV_BRIDGE',
       masked_account_identity: maskedAccountIdentity,
       profile_key: deriveProfileKey(cleanShopId),
       host_label: hostLabel,
@@ -809,9 +957,30 @@ export class TikTokBridgeService {
 
     for (const order of batch) {
       try {
-        const orderSn = (order as any).orderSn || (order as any).orderId || (order as any).order_sn || '';
-        let status = (order as any).status || (order as any).orderStatus || 'READY_TO_SHIP';
-        if (status === 'AWAITING_SHIPMENT') status = 'READY_TO_SHIP';
+        const orderSn = String((order as any).orderSn || (order as any).orderId || (order as any).order_sn || (order as any).main_order_id || '').trim();
+        const declaredOrderShop =
+          (order as any)?.shopId ??
+          (order as any)?.shop_id ??
+          (order as any)?.sellerId ??
+          (order as any)?.seller_id;
+        if (
+          declaredOrderShop !== undefined &&
+          declaredOrderShop !== null &&
+          String(declaredOrderShop).trim() !== cleanShopId
+        ) {
+          rejected++;
+          errors.push({ orderSn: orderSn || 'UNKNOWN', reason: 'ORDER_SHOP_ID_MISMATCH' });
+          continue;
+        }
+
+        const statusRes = resolveAndValidateIngestOrderStatus(order);
+        if (!statusRes.ok) {
+          rejected++;
+          errors.push({ orderSn: orderSn || 'UNKNOWN', reason: statusRes.reason });
+          continue;
+        }
+
+        const status = statusRes.status;
         const parsed = {
           orderSn,
           channel: 'tiktok',
