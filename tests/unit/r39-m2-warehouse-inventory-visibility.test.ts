@@ -1,0 +1,457 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
+import vm from 'node:vm';
+
+const WAREHOUSE_INVENTORY_PATH = path.resolve(
+  process.cwd(),
+  'apps/fe/js/inventory/warehouse-inventory.js'
+);
+
+interface MockElement {
+  id: string;
+  tagName: string;
+  innerHTML: string;
+  value: string;
+  style: Record<string, string>;
+  children: MockElement[];
+  appendChild: (child: MockElement) => MockElement;
+}
+
+function createHarness(
+  handler: (method: string, url: string, options?: any) => Promise<{ status: number; ok: boolean; json: any }>
+) {
+  const calls: Array<{ method: string; url: string; options?: any }> = [];
+  const elements = new Map<string, MockElement>();
+
+  function makeEl(id: string, tagName = 'DIV'): MockElement {
+    const el: MockElement = {
+      id,
+      tagName,
+      innerHTML: '',
+      value: '',
+      style: { display: 'block' },
+      children: [],
+      appendChild(child: MockElement) {
+        this.children.push(child);
+        return child;
+      },
+    };
+    elements.set(id, el);
+    return el;
+  }
+
+  const panel = makeEl('view-product-list', 'DIV');
+  const root = makeEl('inventory-dynamic-root', 'DIV');
+  panel.children.push(root);
+
+  const documentMock: any = {
+    readyState: 'loading',
+    activeElement: null,
+    body: {
+      children: [] as MockElement[],
+      appendChild(child: MockElement) {
+        this.children.push(child);
+        return child;
+      },
+    },
+    addEventListener() {},
+    createElement(tag: string) {
+      return makeEl(`created-${Math.random().toString(36).slice(2, 8)}`, tag.toUpperCase());
+    },
+    getElementById(id: string) {
+      return elements.get(id) || null;
+    },
+    querySelectorAll() {
+      return [];
+    },
+  };
+
+  const windowMock: any = {
+    document: documentMock,
+    localStorage: {
+      getItem() {
+        return 'test-jwt-token';
+      },
+    },
+    location: { href: '/dashboard#products' },
+    omihubLiveApi: {
+      async request(method: string, url: string, options?: any) {
+        calls.push({ method, url, options });
+        return handler(method, url, options);
+      },
+    },
+    alert() {},
+  };
+
+  const code = fs.readFileSync(WAREHOUSE_INVENTORY_PATH, 'utf8');
+  const context = vm.createContext({
+    window: windowMock,
+    document: documentMock,
+    console,
+    setTimeout,
+    clearTimeout,
+    URLSearchParams,
+    encodeURIComponent,
+    Number,
+    String,
+    Boolean,
+    Array,
+    Object,
+    Set,
+    Math,
+    Date,
+  });
+  vm.runInContext(code, context, { filename: 'warehouse-inventory.js' });
+
+  return {
+    controller: windowMock.OmiHubWarehouseInventory,
+    calls,
+    getRootHtml: () => root.innerHTML,
+    elements,
+    windowMock,
+  };
+}
+
+test('TC-R39-M2-01: normalizes snake_case D1 inventory items (active, low_stock with 0 price, negative out_of_stock, hidden)', async () => {
+  const sampleItems = [
+    {
+      id: 'inv-1_BO_CS_300W_K268',
+      sku: '1_BO_CS_300W_K268',
+      barcode: '1_BO_CS_300W_K268',
+      product_name: '1 BỘ CS 300W K268',
+      shelf_location: 'A-01',
+      stock_quantity: 126,
+      reserved_quantity: 6,
+      available_stock: 120,
+      min_stock_alert: 5,
+      cost_price: 67000,
+      selling_price: 189000,
+      unit_price: 189000,
+      status: 'ACTIVE',
+      category_tag: null,
+      variant_name: '300W',
+    },
+    {
+      id: 'inv-K238_1VAO4RAPCT',
+      sku: 'K238_1VAO4RAPCT',
+      barcode: 'K238_1VAO4RAPCT',
+      product_name: 'ĐẦU NỐI DÂY ĐIỆN THÔNG MINH K238',
+      shelf_location: 'B-02',
+      stock_quantity: 2,
+      reserved_quantity: 0,
+      available_stock: 2,
+      min_stock_alert: 5,
+      cost_price: 3000,
+      selling_price: 0,
+      unit_price: 0,
+      status: 'ACTIVE',
+      category_tag: 'Điện gia dụng',
+      variant_name: null,
+    },
+    {
+      id: 'inv-1_BO_NHONG_DIEN_K269',
+      sku: '1_BO_NHONG_DIEN_K269',
+      barcode: null,
+      product_name: '1 Bộ nhông điện K269',
+      shelf_location: 'A-01',
+      stock_quantity: -10,
+      reserved_quantity: 0,
+      available_stock: -10,
+      min_stock_alert: 5,
+      cost_price: 25000,
+      selling_price: 85000,
+      unit_price: 85000,
+      status: 'ACTIVE',
+      category_tag: null,
+      variant_name: null,
+    },
+    {
+      id: 'inv-SKU_HIDDEN_01',
+      sku: 'SKU_HIDDEN_01',
+      barcode: null,
+      product_name: 'Sản phẩm ngừng kinh doanh',
+      shelf_location: 'C-09',
+      stock_quantity: 15,
+      reserved_quantity: 0,
+      available_stock: 15,
+      min_stock_alert: 5,
+      cost_price: 10000,
+      selling_price: 20000,
+      status: 'HIDDEN',
+      category_tag: null,
+      variant_name: null,
+    },
+  ];
+
+  const harness = createHarness(async () => ({
+    status: 200,
+    ok: true,
+    json: {
+      success: true,
+      data: {
+        items: sampleItems,
+        total: 262,
+        tabCounts: {
+          all: 262,
+          active: 154,
+          lowStock: 5,
+          warning: 5,
+          outOfStock: 108,
+          out: 108,
+          hidden: 0,
+        },
+      },
+    },
+  }));
+
+  await harness.controller.init();
+  const html = harness.getRootHtml();
+  const st = harness.controller.getState();
+
+  assert.equal(st.total, 262);
+  assert.equal(st.products.length, 4);
+  assert.equal(st.tabCounts.all, 262);
+  assert.equal(st.tabCounts.active, 154);
+  assert.equal(st.tabCounts.warning, 5);
+  assert.equal(st.tabCounts.out, 108);
+  assert.equal(st.tabCounts.hidden, 0);
+
+  // Verify real names and values are rendered (not blank or undefined)
+  assert.ok(html.includes('1 BỘ CS 300W K268'), 'Must render snake_case product_name');
+  assert.ok(html.includes('ĐẦU NỐI DÂY ĐIỆN THÔNG MINH K238'), 'Must render second SKU product_name');
+  assert.ok(html.includes('1 Bộ nhông điện K269'), 'Must render third SKU product_name');
+  assert.ok(!html.includes('undefined'), 'Rendered HTML must never contain literal undefined');
+
+  // Verify status badges for all 4 states
+  assert.ok(html.includes('Hoạt động'), 'Must render Hoạt động badge');
+  assert.ok(html.includes('Sắp hết'), 'Must render Sắp hết badge for available_stock=2 <= min_stock_alert=5');
+  assert.ok(html.includes('Hết hàng'), 'Must render Hết hàng badge for available_stock=-10 <= 0');
+  assert.ok(html.includes('Đã ẩn'), 'Must render Đã ẩn badge for status=HIDDEN');
+
+  // Verify preserved 0 selling price and negative stock
+  assert.equal(st.products[1].sellingPrice, 0);
+  assert.equal(st.products[2].availableStock, -10);
+  assert.ok(html.includes('-10'), 'Must render negative stock -10 accurately');
+
+  // Verify no fake hardcoded categories; only API category "Điện gia dụng" + "Tất cả danh mục"
+  assert.ok(html.includes('Điện gia dụng'), 'Must render category_tag from API');
+  assert.ok(!html.includes('Phụ kiện nhà tắm'), 'Must not include hardcoded fake categories');
+  assert.ok(!html.includes('Tiện ích phòng khách'), 'Must not include hardcoded fake categories');
+});
+
+test('TC-R39-M2-02: sends canonical limit, offset, tab, search, and categoryTag query parameters to GET /api/v1/inventory/products', async () => {
+  const harness = createHarness(async () => ({
+    status: 200,
+    ok: true,
+    json: {
+      success: true,
+      data: {
+        items: [],
+        total: 262,
+        tabCounts: { all: 262, active: 154, lowStock: 5, outOfStock: 108, hidden: 0 },
+      },
+    },
+  }));
+
+  await harness.controller.init();
+  assert.equal(harness.calls.length, 1);
+  assert.equal(
+    harness.calls[0].url,
+    '/api/v1/inventory/products?tab=ALL&limit=20&offset=0'
+  );
+
+  await harness.controller.setTab('warning');
+  assert.equal(
+    harness.calls.at(-1)?.url,
+    '/api/v1/inventory/products?tab=LOW_STOCK&limit=20&offset=0'
+  );
+
+  await harness.controller.setTab('out');
+  assert.equal(
+    harness.calls.at(-1)?.url,
+    '/api/v1/inventory/products?tab=OUT_OF_STOCK&limit=20&offset=0'
+  );
+
+  await harness.controller.setTab('all');
+  await harness.controller.setPage(2);
+  assert.equal(
+    harness.calls.at(-1)?.url,
+    '/api/v1/inventory/products?tab=ALL&limit=20&offset=20'
+  );
+
+  await harness.controller.setPageSize(50);
+  assert.equal(
+    harness.calls.at(-1)?.url,
+    '/api/v1/inventory/products?tab=ALL&limit=50&offset=0'
+  );
+
+  await harness.controller.onSearch('K268');
+  assert.equal(
+    harness.calls.at(-1)?.url,
+    '/api/v1/inventory/products?tab=ALL&limit=50&offset=0&search=K268'
+  );
+
+  await harness.controller.setCategory('Thiết bị điện');
+  assert.equal(
+    harness.calls.at(-1)?.url,
+    '/api/v1/inventory/products?tab=ALL&limit=50&offset=0&search=K268&categoryTag=Thi%E1%BA%BFt%20b%E1%BB%8B%20%C4%91i%E1%BB%87n'
+  );
+});
+
+test('TC-R39-M2-03: renders pagination bar accurately and guards against out-of-order stale responses via requestSeq', async () => {
+  let resolvers: Array<(v: any) => void> = [];
+  const harness = createHarness(
+    () =>
+      new Promise((resolve) => {
+        resolvers.push(resolve);
+      })
+  );
+
+  const p1 = harness.controller.init();
+  const p2 = harness.controller.setTab('warning');
+
+  assert.equal(resolvers.length, 2);
+
+  // Resolve newer request (p2: warning tab with 5 items) FIRST
+  resolvers[1]({
+    status: 200,
+    ok: true,
+    json: {
+      success: true,
+      data: {
+        items: [
+          {
+            sku: 'LOW_SKU_1',
+            product_name: 'Sản phẩm sắp hết 1',
+            stock_quantity: 3,
+            reserved_quantity: 0,
+            available_stock: 3,
+            min_stock_alert: 5,
+            selling_price: 55000,
+            cost_price: 20000,
+            status: 'ACTIVE',
+          },
+        ],
+        total: 5,
+        tabCounts: { all: 262, active: 154, lowStock: 5, outOfStock: 108, hidden: 0 },
+      },
+    },
+  });
+  await p2;
+
+  // Resolve older request (p1: all tab) SECOND — must be ignored!
+  resolvers[0]({
+    status: 200,
+    ok: true,
+    json: {
+      success: true,
+      data: {
+        items: [
+          {
+            sku: 'STALE_SKU_999',
+            product_name: 'Sản phẩm cũ không được ghi đè',
+            stock_quantity: 99,
+            reserved_quantity: 0,
+            available_stock: 99,
+            min_stock_alert: 5,
+            selling_price: 99000,
+            cost_price: 40000,
+            status: 'ACTIVE',
+          },
+        ],
+        total: 262,
+        tabCounts: { all: 262, active: 154, lowStock: 5, outOfStock: 108, hidden: 0 },
+      },
+    },
+  });
+  await p1;
+
+  const st = harness.controller.getState();
+  const html = harness.getRootHtml();
+  assert.equal(st.tab, 'warning');
+  assert.equal(st.products.length, 1);
+  assert.equal(st.products[0].sku, 'LOW_SKU_1');
+  assert.ok(html.includes('Sản phẩm sắp hết 1'));
+  assert.ok(!html.includes('STALE_SKU_999'), 'Stale response must not overwrite newer state');
+  assert.ok(
+    html.includes('Hiển thị <strong>1–1</strong> / <strong>5</strong> SKU'),
+    'Must render accurate pagination summary'
+  );
+  assert.ok(html.includes('Trang 1 / 1'), 'Must render Trang 1 / 1');
+});
+
+test('TC-R39-M2-04: renders explicit error banner on HTTP 401/403/500 and network failure instead of false-empty', async () => {
+  let mode: '401' | '500' | 'throw' | 'empty200' = '401';
+  const harness = createHarness(async () => {
+    if (mode === '401') {
+      return {
+        status: 401,
+        ok: false,
+        json: {
+          success: false,
+          error: { code: 'UNAUTHORIZED', message: 'Missing or expired staff token' },
+        },
+      };
+    }
+    if (mode === '500') {
+      return {
+        status: 500,
+        ok: false,
+        json: {
+          success: false,
+          error: { code: 'INTERNAL_ERROR', message: 'D1 query timeout' },
+        },
+      };
+    }
+    if (mode === 'throw') {
+      throw new Error('Failed to fetch');
+    }
+    return {
+      status: 200,
+      ok: true,
+      json: {
+        success: true,
+        data: {
+          items: [],
+          total: 0,
+          tabCounts: { all: 262, active: 154, lowStock: 5, outOfStock: 108, hidden: 0 },
+        },
+      },
+    };
+  });
+
+  // 1) HTTP 401 -> explicit error state + login button + retry button (NOT false empty)
+  await harness.controller.init();
+  let html = harness.getRootHtml();
+  assert.ok(html.includes('data-state="error"'), '401 must render data-state="error"');
+  assert.ok(html.includes('HTTP 401'), '401 must show HTTP 401 badge');
+  assert.ok(html.includes('Đăng nhập lại'), '401 must show re-login action');
+  assert.ok(html.includes('Thử lại'), '401 must show retry button');
+  assert.ok(!html.includes('Không có sản phẩm nào phù hợp'), '401 must NOT render false-empty message');
+
+  // 2) HTTP 500 -> explicit error state with D1 query timeout
+  mode = '500';
+  await harness.controller.reload();
+  html = harness.getRootHtml();
+  assert.ok(html.includes('data-state="error"'), '500 must render data-state="error"');
+  assert.ok(html.includes('HTTP 500'), '500 must show HTTP 500');
+  assert.ok(html.includes('D1 query timeout'), '500 must display server error message');
+  assert.ok(!html.includes('Không có sản phẩm nào phù hợp'), '500 must NOT render false-empty message');
+
+  // 3) Network throw -> NETWORK_ERROR
+  mode = 'throw';
+  await harness.controller.reload();
+  html = harness.getRootHtml();
+  assert.ok(html.includes('data-state="error"'), 'Network throw must render data-state="error"');
+  assert.ok(html.includes('NETWORK_ERROR'), 'Network throw must show NETWORK_ERROR');
+  assert.ok(!html.includes('Không có sản phẩm nào phù hợp'), 'Network throw must NOT render false-empty message');
+
+  // 4) Genuine HTTP 200 with 0 matching items -> renders empty state
+  mode = 'empty200';
+  await harness.controller.reload();
+  html = harness.getRootHtml();
+  assert.ok(!html.includes('data-state="error"'), '200 empty must not render error');
+  assert.ok(html.includes('Không có sản phẩm nào phù hợp'), '200 empty must render genuine empty message');
+});
