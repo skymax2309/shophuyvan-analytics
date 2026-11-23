@@ -12,6 +12,7 @@
     loading: false,
     summary: null,
     expandingKey: '',
+    requestSeq: 0,
   };
 
   function esc(str) {
@@ -243,6 +244,8 @@
 
   async function selectPeriod(scope, monthValue) {
     ensureToolbarMounted();
+    var reqSeq = ++activeState.requestSeq;
+    activeState.expandingKey = '';
     activeState.scope = scope || 'current_month';
     activeState.month = scope === 'month' ? String(monthValue || '').trim() : '';
     syncToolbarActiveButtons();
@@ -254,6 +257,7 @@
     activeState.loading = true;
     try {
       var res = await reqFn('GET', '/api/v1/orders', { query: baseQuery });
+      if (activeState.requestSeq !== reqSeq) return;
       if (res.status === 401) {
         if (typeof window.renderOrdersAuthNotice === 'function') {
           window.renderOrdersAuthNotice();
@@ -273,7 +277,7 @@
         res.json.data,
         res.json.meta && res.json.meta.pagination
       );
-      if (activeState.scope !== (scope || 'current_month') || activeState.month !== (scope === 'month' ? String(monthValue || '').trim() : '')) {
+      if (activeState.requestSeq !== reqSeq) {
         return;
       }
 
@@ -290,7 +294,9 @@
       updateActivePeriodLabel(res.json.meta && res.json.meta.period, mergedOrders.length, total);
       await refreshSummary();
     } finally {
-      activeState.loading = false;
+      if (activeState.requestSeq === reqSeq) {
+        activeState.loading = false;
+      }
     }
   }
 
@@ -310,9 +316,11 @@
       var capTotal = Math.min(Number(total || 0), MAX_AUTO_PAGES * 200);
       var expandScope = ordersResponseMeta.period.scope || activeState.scope;
       var expandMonth = ordersResponseMeta.period.month || activeState.month || '';
-      var expandKey = expandScope + '|' + expandMonth + '|' + total + '|' + liveOrders;
+      var expectedActiveMonth = expandScope === 'month' ? expandMonth : '';
+      var expandKey = expandScope + '|' + expectedActiveMonth + '|' + total + '|' + liveOrders;
 
       if (totalPages > 1 && liveOrders > 0 && liveOrders < capTotal && activeState.expandingKey !== expandKey) {
+        var startReqSeq = activeState.requestSeq;
         activeState.expandingKey = expandKey;
         var baseQuery = Object.assign(
           { scope: expandScope, page: 1, limit: Number(ordersResponseMeta.pagination.limit || 200) },
@@ -320,9 +328,9 @@
         );
         fetchRemainingPeriodPages(reqFn, baseQuery, window.__OMIHUB_LIVE_STATE__.orders, ordersResponseMeta.pagination)
           .then(function (merged) {
-            if (activeState.expandingKey !== expandKey) return;
+            if (activeState.expandingKey !== expandKey || activeState.requestSeq !== startReqSeq) return;
             activeState.expandingKey = '';
-            if (activeState.scope !== expandScope || activeState.month !== expandMonth) return;
+            if (activeState.scope !== expandScope || activeState.month !== expectedActiveMonth) return;
             if (merged.length > (window.__OMIHUB_LIVE_STATE__?.orders?.length || 0)) {
               window.__OMIHUB_LIVE_STATE__.orders = merged;
               if (typeof window.renderOrdersTable === 'function') {

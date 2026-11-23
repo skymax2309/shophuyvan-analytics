@@ -889,12 +889,20 @@
     let canPrepare = false;
     let isReturn = whStatus === 'KHIEU_NAI';
 
+    const readyToShipStatuses = new Set(['READY_TO_SHIP', 'PENDING', 'AWAITING_SHIPMENT', 'PARTIALLY_SHIPPING', 'ON_HOLD']);
+    const packedOrderStatuses = new Set(['PACKED', 'REPACKED', 'AWAITING_COLLECTION']);
+
     if (status === 'UNPAID') {
       mainStatus = 'cho-lay-hang';
       subStatus = 'cho-thanh-toan';
       statusLabel = 'Chờ thanh toán';
       statusBadge = makeOrderStatusBadge('#fef3c7', '#92400e', '⏳ Chờ thanh toán');
-    } else if (status === 'READY_TO_SHIP') {
+    } else if (packedOrderStatuses.has(status)) {
+      mainStatus = 'cho-lay-hang';
+      subStatus = 'da-dong-goi';
+      statusLabel = 'Đã đóng gói';
+      statusBadge = makeOrderStatusBadge('#f3e8ff', '#7e22ce', '📦 Đã đóng gói');
+    } else if (readyToShipStatuses.has(status)) {
       mainStatus = 'cho-lay-hang';
       if (packedWhStatuses.has(whStatus)) {
         subStatus = 'da-dong-goi';
@@ -921,7 +929,7 @@
         statusLabel = hasRealTracking ? 'Đã xử lý (Có MVĐ)' : 'Đã xử lý';
         statusBadge = makeOrderStatusBadge('#dbeafe', '#1e40af', `✅ ${statusLabel}`);
       }
-    } else if (status === 'SHIPPED' || status === 'TO_CONFIRM_RECEIVE') {
+    } else if (status === 'SHIPPED' || status === 'TO_CONFIRM_RECEIVE' || status === 'IN_TRANSIT') {
       mainStatus = 'dang-giao';
       subStatus = 'dang-giao';
       statusLabel = 'Đang giao hàng';
@@ -931,17 +939,25 @@
       subStatus = 'da-giao';
       statusLabel = 'Đã giao hàng';
       statusBadge = makeOrderStatusBadge('#ecfdf5', '#065f46', '📬 Đã giao hàng');
-    } else if (status === 'COMPLETED') {
+    } else if (status === 'COMPLETED' || status === 'CONFIRMED' || status === 'FINISHED') {
       mainStatus = 'hoan-thanh';
       subStatus = 'hoan-thanh';
       statusLabel = 'Hoàn thành';
       statusBadge = makeOrderStatusBadge('#dcfce7', '#15803d', '✔️ Hoàn thành');
-    } else if (status === 'CANCELLED' || status === 'IN_CANCEL') {
+    } else if (status === 'CANCELLED' || status === 'CANCELED' || status === 'IN_CANCEL') {
       mainStatus = 'da-huy';
       subStatus = 'da-huy';
       statusLabel = 'Đã huỷ';
       statusBadge = makeOrderStatusBadge('#fee2e2', '#b91c1c', '✖️ Đã huỷ');
-    } else if (status === 'RETURN' || status === 'RETURNED' || status === 'TO_RETURN' || status === 'REFUNDED' || status === 'FAILED_DELIVERY') {
+    } else if (
+      status === 'RETURN' ||
+      status === 'RETURNED' ||
+      status === 'TO_RETURN' ||
+      status === 'REVERSE_ORDER' ||
+      status === 'REFUNDED' ||
+      status === 'FAILED_DELIVERY' ||
+      status === 'DELIVERY_FAILED'
+    ) {
       mainStatus = 'tra-hang';
       subStatus = 'tra-hang';
       isReturn = true;
@@ -989,8 +1005,8 @@
     } else if (whStatus === 'DA_XU_LY') {
       warehouseLabel = 'Đã xử lý';
     } else if (whStatus === 'CHO_DONG_GOI') {
-      warehouseLabel = (!hasRealTracking && status === 'READY_TO_SHIP') ? 'Chờ chuẩn bị MVĐ' : 'Chờ đóng gói';
-    } else if (whStatus === 'DA_DONG_GOI' || whStatus === 'LOGISTICS_PACKAGED') {
+      warehouseLabel = (!hasRealTracking && readyToShipStatuses.has(status)) ? 'Chờ chuẩn bị MVĐ' : 'Chờ đóng gói';
+    } else if (whStatus === 'DA_DONG_GOI' || whStatus === 'LOGISTICS_PACKAGED' || packedOrderStatuses.has(status)) {
       warehouseLabel = 'Đã đóng gói';
     } else if (whStatus === 'CHO_GIAO_HANG') {
       warehouseLabel = 'Chờ bàn giao vận chuyển';
@@ -1132,16 +1148,25 @@
     existingRows.forEach(r => r.remove());
 
     const emptyRow = document.getElementById('empty-orders-row');
+    const filterEmptyRow = document.getElementById('filter-empty-orders-row');
     const authRow = document.getElementById('orders-auth-error-row');
     if (authRow) authRow.remove();
 
-    if (!Array.isArray(orders) || orders.length === 0) {
+    const validOrders = Array.isArray(orders)
+      ? orders.filter(o => !/^(SHP_|LZD_|TTS_)\d+$/.test(o.order_sn || ''))
+      : [];
+
+    const selCountEl = document.getElementById('selected-orders-count');
+    if (selCountEl && selCountEl.parentElement) {
+      selCountEl.parentElement.innerHTML = `Đã chọn: <strong id="selected-orders-count" style="color:var(--primary);">0</strong> / ${validOrders.length} đơn`;
+    }
+
+    if (validOrders.length === 0) {
       if (emptyRow) emptyRow.style.display = 'table-row';
+      if (filterEmptyRow) filterEmptyRow.style.display = 'none';
       return;
     }
     if (emptyRow) emptyRow.style.display = 'none';
-
-    const validOrders = orders.filter(o => !/^(SHP_|LZD_|TTS_)\d+$/.test(o.order_sn || ''));
 
     const shopMap = new Map();
     const shops = window.__OMIHUB_LIVE_STATE__?.shops;
@@ -1152,11 +1177,6 @@
           shopMap.set(String(sid).trim(), s.shop_name || s.name || String(sid));
         }
       });
-    }
-
-    const selCountEl = document.getElementById('selected-orders-count');
-    if (selCountEl && selCountEl.parentElement) {
-      selCountEl.parentElement.innerHTML = `Đã chọn: <strong id="selected-orders-count" style="color:var(--primary);">0</strong> / ${validOrders.length} đơn`;
     }
 
     validOrders.forEach((order, idx) => {

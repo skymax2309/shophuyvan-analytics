@@ -141,6 +141,55 @@ describe('R39-M1 Order Status Classification, 8-Column Alignment & Period Pagina
     assert.equal(unknown.mainStatus, 'chua-phan-loai');
     assert.ok(unknown.statusBadge.includes('Chưa xác minh'));
     assert.ok(unknown.statusBadge.includes('CUSTOM_HOLD'));
+
+    // 10. Lazada + TikTok raw marketplace statuses + PROCESSED/IN_CANCEL/RETURNED/FAILED_DELIVERY
+    const lzdPending = classify({ channel: 'lazada', status: 'PENDING', warehouse_status: 'CHO_XAC_NHAN' });
+    assert.equal(lzdPending.mainStatus, 'cho-lay-hang');
+    assert.equal(lzdPending.subStatus, 'chua-xu-ly');
+    assert.equal(lzdPending.canPrepare, true);
+
+    const ttkAwaiting = classify({ channel: 'tiktok', status: 'AWAITING_SHIPMENT', warehouse_status: 'CHO_DONG_GOI' });
+    assert.equal(ttkAwaiting.mainStatus, 'cho-lay-hang');
+    assert.equal(ttkAwaiting.subStatus, 'chua-xu-ly');
+    assert.equal(ttkAwaiting.canPrepare, true);
+
+    const lzdPacked = classify({ channel: 'lazada', status: 'PACKED' });
+    assert.equal(lzdPacked.mainStatus, 'cho-lay-hang');
+    assert.equal(lzdPacked.subStatus, 'da-dong-goi');
+    assert.equal(lzdPacked.canPrepare, false);
+
+    const ttkCollection = classify({ channel: 'tiktok', status: 'AWAITING_COLLECTION' });
+    assert.equal(ttkCollection.mainStatus, 'cho-lay-hang');
+    assert.equal(ttkCollection.subStatus, 'da-dong-goi');
+    assert.equal(ttkCollection.canPrepare, false);
+
+    const processed = classify({ status: 'PROCESSED', tracking_number: 'SPXVN0999' });
+    assert.equal(processed.mainStatus, 'cho-lay-hang');
+    assert.equal(processed.subStatus, 'da-xu-ly');
+    assert.equal(processed.canPrepare, false);
+
+    const ttkTransit = classify({ channel: 'tiktok', status: 'IN_TRANSIT' });
+    assert.equal(ttkTransit.mainStatus, 'dang-giao');
+    assert.equal(ttkTransit.canPrepare, false);
+
+    const lzdConfirmed = classify({ channel: 'lazada', status: 'CONFIRMED' });
+    assert.equal(lzdConfirmed.mainStatus, 'hoan-thanh');
+    assert.equal(lzdConfirmed.canPrepare, false);
+
+    const lzdCanceled = classify({ channel: 'lazada', status: 'CANCELED' });
+    assert.equal(lzdCanceled.mainStatus, 'da-huy');
+    assert.equal(lzdCanceled.canPrepare, false);
+
+    const inCancel = classify({ status: 'IN_CANCEL' });
+    assert.equal(inCancel.mainStatus, 'da-huy');
+    assert.equal(inCancel.canPrepare, false);
+
+    for (const retSt of ['RETURNED', 'REVERSE_ORDER', 'FAILED_DELIVERY', 'DELIVERY_FAILED']) {
+      const ret = classify({ status: retSt });
+      assert.equal(ret.mainStatus, 'tra-hang', `${retSt} must map to tra-hang`);
+      assert.equal(ret.isReturn, true);
+      assert.equal(ret.canPrepare, false);
+    }
   });
 
   it('TC-R39-M1-02: renderOrdersTable produces 8 aligned columns, resolves shopName, and suppresses Prepare on COMPLETED/CANCELLED', () => {
@@ -235,6 +284,14 @@ describe('R39-M1 Order Status Classification, 8-Column Alignment & Period Pagina
     const cancelRow = rows[2].innerHTML;
     assert.ok(cancelRow.includes('Đã huỷ'));
     assert.ok(!cancelRow.includes('singlePrepareOrder('), 'Cancelled order must NOT have Prepare button');
+
+    // Empty orders reset filter-empty row and denominator to / 0 đơn
+    counters['filter-empty-orders-row'].style.display = 'table-row';
+    rows.length = 0;
+    api.renderOrdersTable([]);
+    assert.equal(counters['empty-orders-row'].style.display, 'table-row');
+    assert.equal(counters['filter-empty-orders-row'].style.display, 'none');
+    assert.ok((counters['selected-orders-count'] as any).parentElement.innerHTML.includes('/ 0 đơn'));
   });
 
   it('TC-R39-M1-03: OmiHubOrderPeriodHistory defaults to limit=200 and merges multi-page period orders', async () => {
@@ -290,5 +347,86 @@ describe('R39-M1 Order Status Classification, 8-Column Alignment & Period Pagina
     assert.equal(win.__OMIHUB_LIVE_STATE__.orders.length, 333);
     assert.equal(renderedOrders.length, 333);
     assert.equal(counterOrders.length, 333);
+  });
+
+  it('TC-R39-M1-04: refreshSummary expands initial page-1 load up to MAX_AUTO_PAGES=5 and monotonic seq blocks A->B->A race', async () => {
+    const requestedPages: number[] = [];
+    let renderedCount = 0;
+    const { doc } = createOrderDomMock();
+
+    const makeOrder = (prefix: string, i: number) => ({
+      order_sn: `${prefix}_${i}`,
+      shop_id: '170044686',
+      channel: 'shopee',
+      status: 'COMPLETED',
+      created_at: 1763856000000 - i * 1000,
+    });
+    const page1 = Array.from({ length: 200 }, (_, i) => makeOrder('INIT', i));
+
+    let resolveSlowFirst: ((v: any) => void) | null = null;
+    const win: any = {
+      __OMIHUB_LIVE_STATE__: { orders: page1.slice() },
+      localStorage: { getItem: () => '' },
+      renderOrdersTable: (o: any[]) => { renderedCount = o.length; },
+      updateOrderTabCounters: () => {},
+      showToast: () => {},
+      apiRequest: async (_method: string, pathname: string, opts: any) => {
+        if (pathname === '/api/v1/orders') {
+          const scope = opts?.query?.scope;
+          const p = Number(opts?.query?.page || 1);
+          requestedPages.push(p);
+          if (scope === 'month' && opts?.query?.month === '2026-10' && !resolveSlowFirst) {
+            return await new Promise((resolve) => { resolveSlowFirst = resolve; });
+          }
+          return {
+            ok: true,
+            status: 200,
+            json: {
+              success: true,
+              data: Array.from({ length: 200 }, (_, i) => makeOrder(`${scope}_P${p}`, i)),
+              meta: {
+                pagination: { page: p, limit: 200, total: 2400, totalPages: 12, hasNext: p < 12 },
+                period: { scope, month: opts?.query?.month || '2026-11', currentMonth: '2026-11', timezone: 'Asia/Ho_Chi_Minh' },
+              },
+            },
+          };
+        }
+        return { ok: true, status: 200, json: { success: true, data: {} } };
+      },
+    };
+
+    const fn = new Function('window', 'document', `${periodJs}\nreturn window.OmiHubOrderPeriodHistory;`);
+    const periodApi = fn(win, doc);
+
+    // Trigger refreshSummary with 12 totalPages -> must cap auto-expansion at pages 2..5 (1000 rows max)
+    await periodApi.refreshSummary({
+      pagination: { page: 1, limit: 200, total: 2400, totalPages: 12, hasNext: true },
+      period: { scope: 'current_month', month: '2026-11', currentMonth: '2026-11', timezone: 'Asia/Ho_Chi_Minh' },
+    });
+    // Allow microtask chain in refreshSummary().then(...) to settle
+    await new Promise(r => setTimeout(r, 20));
+    assert.deepEqual(requestedPages, [2, 3, 4, 5], 'Must cap expansion at MAX_AUTO_PAGES=5');
+    assert.equal(win.__OMIHUB_LIVE_STATE__.orders.length, 1000);
+    assert.equal(renderedCount, 1000);
+
+    // Verify rapid A -> B -> A race: slow first request for 2026-10 must NOT overwrite later 2026-10 selection
+    const pSlow = periodApi.selectPeriod('month', '2026-10');
+    await periodApi.selectPeriod('history', '');
+    await periodApi.selectPeriod('month', '2026-10');
+    const latestFirstSn = win.__OMIHUB_LIVE_STATE__.orders[0].order_sn;
+    assert.ok(latestFirstSn.startsWith('month_P1_'));
+    if (resolveSlowFirst) {
+      resolveSlowFirst({
+        ok: true,
+        status: 200,
+        json: {
+          success: true,
+          data: [{ order_sn: 'STALE_SLOW_ORDER', shop_id: '170044686', status: 'UNPAID' }],
+          meta: { pagination: { page: 1, limit: 200, total: 1, totalPages: 1 }, period: { scope: 'month', month: '2026-10', currentMonth: '2026-11', timezone: 'Asia/Ho_Chi_Minh' } },
+        },
+      });
+    }
+    await pSlow;
+    assert.notEqual(win.__OMIHUB_LIVE_STATE__.orders[0].order_sn, 'STALE_SLOW_ORDER', 'Stale request must be dropped by requestSeq');
   });
 });
