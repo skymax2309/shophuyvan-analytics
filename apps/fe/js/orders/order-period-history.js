@@ -4,11 +4,14 @@
 (function (window, document) {
   'use strict';
 
+  var MAX_AUTO_PAGES = 5;
+
   var activeState = {
     scope: 'current_month',
     month: '',
     loading: false,
     summary: null,
+    expandingKey: '',
   };
 
   function esc(str) {
@@ -37,11 +40,51 @@
   }
 
   function getActiveQuery() {
-    var query = { scope: activeState.scope, page: 1, limit: 100 };
+    var query = { scope: activeState.scope, page: 1, limit: 200 };
     if (activeState.scope === 'month' && activeState.month) {
       query.month = activeState.month;
     }
     return query;
+  }
+
+  function mergeOrdersByKey(baseList, extraLists) {
+    var seen = new Set();
+    var merged = [];
+    var pushOrder = function (o) {
+      if (!o) return;
+      var k = String(o.id || '') + '::' + String(o.shop_id || o.shopId || '') + '::' + String(o.order_sn || '');
+      if (seen.has(k)) return;
+      seen.add(k);
+      merged.push(o);
+    };
+    (Array.isArray(baseList) ? baseList : []).forEach(pushOrder);
+    (Array.isArray(extraLists) ? extraLists : []).forEach(function (lst) {
+      (Array.isArray(lst) ? lst : []).forEach(pushOrder);
+    });
+    return merged;
+  }
+
+  async function fetchRemainingPeriodPages(reqFn, baseQuery, firstData, pagination) {
+    var items = Array.isArray(firstData) ? firstData.slice() : [];
+    var totalPages = Number(pagination && pagination.totalPages ? pagination.totalPages : 1);
+    var total = Number(pagination && pagination.total != null ? pagination.total : items.length);
+    if (!reqFn || totalPages <= 1 || items.length >= Math.min(total, MAX_AUTO_PAGES * Number(baseQuery.limit || 200))) {
+      return items;
+    }
+    var targetPages = Math.min(totalPages, MAX_AUTO_PAGES);
+    var pagePromises = [];
+    for (var p = 2; p <= targetPages; p++) {
+      var q = Object.assign({}, baseQuery, { page: p });
+      pagePromises.push(reqFn('GET', '/api/v1/orders', { query: q }).catch(function () { return null; }));
+    }
+    var pageResults = await Promise.all(pagePromises);
+    var extras = [];
+    pageResults.forEach(function (res) {
+      if (res && res.ok && res.json && Array.isArray(res.json.data)) {
+        extras.push(res.json.data);
+      }
+    });
+    return mergeOrdersByKey(items, extras);
   }
 
   function ensureToolbarMounted() {
@@ -189,8 +232,13 @@
       all: 'Tất cả thời gian',
     };
     var title = scopeNames[periodMeta.scope] || periodMeta.scope;
+    var loadedNum = Number(orderCount || 0);
+    var totalNum = Number(countText || 0);
+    var countSummary = (loadedNum > 0 && loadedNum < totalNum)
+      ? 'Đang hiển thị <strong>' + loadedNum + '</strong> / Tổng server: <strong>' + totalNum + '</strong> đơn'
+      : 'Tổng server: <strong>' + totalNum + '</strong> đơn';
     label.innerHTML =
-      'Đang xem: <strong>' + esc(title) + '</strong> — Tổng server: <strong>' + Number(countText || 0) + '</strong> đơn (' + esc(periodMeta.timezone || 'Asia/Ho_Chi_Minh') + ')';
+      'Đang xem: <strong>' + esc(title) + '</strong> — ' + countSummary + ' (' + esc(periodMeta.timezone || 'Asia/Ho_Chi_Minh') + ')';
   }
 
   async function selectPeriod(scope, monthValue) {
@@ -202,9 +250,10 @@
     var reqFn = requester();
     if (!reqFn) return;
 
+    var baseQuery = getActiveQuery();
     activeState.loading = true;
     try {
-      var res = await reqFn('GET', '/api/v1/orders', { query: getActiveQuery() });
+      var res = await reqFn('GET', '/api/v1/orders', { query: baseQuery });
       if (res.status === 401) {
         if (typeof window.renderOrdersAuthNotice === 'function') {
           window.renderOrdersAuthNotice();
@@ -218,17 +267,27 @@
         return;
       }
 
+      var mergedOrders = await fetchRemainingPeriodPages(
+        reqFn,
+        baseQuery,
+        res.json.data,
+        res.json.meta && res.json.meta.pagination
+      );
+      if (activeState.scope !== (scope || 'current_month') || activeState.month !== (scope === 'month' ? String(monthValue || '').trim() : '')) {
+        return;
+      }
+
       if (!window.__OMIHUB_LIVE_STATE__) window.__OMIHUB_LIVE_STATE__ = {};
-      window.__OMIHUB_LIVE_STATE__.orders = res.json.data;
+      window.__OMIHUB_LIVE_STATE__.orders = mergedOrders;
       switchOrderStatusTabToAllForPeriodView();
       if (typeof window.renderOrdersTable === 'function') {
-        window.renderOrdersTable(res.json.data);
+        window.renderOrdersTable(mergedOrders);
       }
       if (typeof window.updateOrderTabCounters === 'function') {
-        window.updateOrderTabCounters(res.json.data);
+        window.updateOrderTabCounters(mergedOrders);
       }
-      var total = res.json.meta && res.json.meta.pagination ? res.json.meta.pagination.total : res.json.data.length;
-      updateActivePeriodLabel(res.json.meta && res.json.meta.period, res.json.data.length, total);
+      var total = res.json.meta && res.json.meta.pagination ? res.json.meta.pagination.total : mergedOrders.length;
+      updateActivePeriodLabel(res.json.meta && res.json.meta.period, mergedOrders.length, total);
       await refreshSummary();
     } finally {
       activeState.loading = false;
@@ -246,6 +305,39 @@
         : 0;
       var total = ordersResponseMeta.pagination ? ordersResponseMeta.pagination.total : liveOrders;
       updateActivePeriodLabel(ordersResponseMeta.period, liveOrders, total);
+
+      var totalPages = Number(ordersResponseMeta.pagination && ordersResponseMeta.pagination.totalPages ? ordersResponseMeta.pagination.totalPages : 1);
+      var capTotal = Math.min(Number(total || 0), MAX_AUTO_PAGES * 200);
+      var expandScope = ordersResponseMeta.period.scope || activeState.scope;
+      var expandMonth = ordersResponseMeta.period.month || activeState.month || '';
+      var expandKey = expandScope + '|' + expandMonth + '|' + total + '|' + liveOrders;
+
+      if (totalPages > 1 && liveOrders > 0 && liveOrders < capTotal && activeState.expandingKey !== expandKey) {
+        activeState.expandingKey = expandKey;
+        var baseQuery = Object.assign(
+          { scope: expandScope, page: 1, limit: Number(ordersResponseMeta.pagination.limit || 200) },
+          expandScope === 'month' && expandMonth ? { month: expandMonth } : {}
+        );
+        fetchRemainingPeriodPages(reqFn, baseQuery, window.__OMIHUB_LIVE_STATE__.orders, ordersResponseMeta.pagination)
+          .then(function (merged) {
+            if (activeState.expandingKey !== expandKey) return;
+            activeState.expandingKey = '';
+            if (activeState.scope !== expandScope || activeState.month !== expandMonth) return;
+            if (merged.length > (window.__OMIHUB_LIVE_STATE__?.orders?.length || 0)) {
+              window.__OMIHUB_LIVE_STATE__.orders = merged;
+              if (typeof window.renderOrdersTable === 'function') {
+                window.renderOrdersTable(merged);
+              }
+              if (typeof window.updateOrderTabCounters === 'function') {
+                window.updateOrderTabCounters(merged);
+              }
+              updateActivePeriodLabel(ordersResponseMeta.period, merged.length, total);
+            }
+          })
+          .catch(function () {
+            if (activeState.expandingKey === expandKey) activeState.expandingKey = '';
+          });
+      }
     }
 
     var token = (window.localStorage.getItem('omihub_staff_token') || '').trim();
