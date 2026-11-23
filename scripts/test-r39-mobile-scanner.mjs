@@ -685,6 +685,7 @@ test('R39-SUITE-7: Real Backend Contract & Mutation Semantics (P0-1, P0-2, P0-3,
       Date: globalThis.Date,
       Math: globalThis.Math,
       console: globalThis.console,
+      AbortController: globalThis.AbortController,
       localStorage: { getItem: () => 'Kho' },
       apiRequest: async () => ({
         ok: false,
@@ -728,6 +729,7 @@ test('R39-SUITE-7: Real Backend Contract & Mutation Semantics (P0-1, P0-2, P0-3,
       Date: globalThis.Date,
       Math: globalThis.Math,
       console: globalThis.console,
+      AbortController: globalThis.AbortController,
       localStorage: { getItem: () => 'Kho' },
       apiRequest: async () => {
         await slowFetchPromise;
@@ -758,5 +760,281 @@ test('R39-SUITE-7: Real Backend Contract & Mutation Semantics (P0-1, P0-2, P0-3,
     const st = scanner.getState();
     assert.equal(st.currentResolvedOrder.warehouse_status, 'CHO_XAC_NHAN', 'Stale response after teardown must NOT mutate state');
     assert.equal(st.shiftScans.length, 0, 'Stale response must NOT add shift scan');
+  }
+});
+
+test('R39-SUITE-8: Per-Order Server ACK & Cross-Shop Return Guard (GPT-6 Watchdog Remediation)', async () => {
+  const scannerPath = path.join(ROOT, 'apps/fe/js/scanner/omihub-camera-scanner.js');
+  const code = fs.readFileSync(scannerPath, 'utf8');
+  const vm = await import('node:vm');
+
+  // 8.1: Bulk packing HTTP 200 with status: 'ok', updated: 0, error_count: 1, errors: [{ order_id: 'ord_fail', error: 'order_not_found' }]
+  // MUST fail closed! Previous vulnerability accepted status: 'ok' and falsely marked order packed.
+  {
+    const toasts = [];
+    const mockDOM = createMockDOM();
+    const mockWindow = {
+      document: mockDOM,
+      showToast: (msg, type) => toasts.push({ msg, type }),
+      setTimeout: (fn, ms) => setTimeout(fn, ms),
+      clearTimeout: (id) => clearTimeout(id),
+      URL: globalThis.URL,
+      Date: globalThis.Date,
+      Math: globalThis.Math,
+      console: globalThis.console,
+      localStorage: { getItem: () => 'Kho Huy Vân' },
+      apiRequest: async (method, path) => {
+        if (path.includes('/oms-status') && method === 'PATCH') {
+          // Simulate route fallback to bulk
+          return { ok: false, status: 404, json: { error: 'Not found' } };
+        }
+        return {
+          ok: true,
+          status: 200,
+          json: {
+            status: 'ok',
+            updated: 0,
+            skipped_no_change: 0,
+            error_count: 1,
+            errors: [{ order_id: 'ord_fail', error: 'order_not_found' }]
+          }
+        };
+      },
+      __OMIHUB_LIVE_STATE__: {
+        orders: [{ id: 'ord_fail', order_sn: 'SN_FAIL', channel: 'shopee', tracking_number: 'TRK_FAIL', warehouse_status: 'CHO_XAC_NHAN' }]
+      }
+    };
+    const ctx = vm.createContext(mockWindow);
+    vm.runInContext(code, ctx);
+    const scanner = mockWindow.OmiHubScanner;
+
+    mockDOM.getElementById('scan-page-input').value = 'SN_FAIL';
+    scanner.manualSubmit();
+    await new Promise(r => setTimeout(r, 50));
+    await scanner.confirmPackCurrentOrder();
+
+    const st = scanner.getState();
+    assert.equal(st.currentResolvedOrder.warehouse_status, 'CHO_XAC_NHAN', 'Order status must NOT mutate when bulk response reports error for target');
+    assert.equal(st.shiftScans.length, 0, 'No shift scan recorded for failed bulk update');
+    assert.ok(st.lastError.includes('order_not_found'), 'Must capture order_not_found error message');
+    assert.ok(toasts.some(t => t.msg.includes('order_not_found') || t.msg.includes('Từ chối')), 'Must toast error to user');
+  }
+
+  // 8.2: Bulk packing with updated_ids containing target order -> Must succeed!
+  {
+    const toasts = [];
+    const mockDOM = createMockDOM();
+    const mockWindow = {
+      document: mockDOM,
+      showToast: (msg, type) => toasts.push({ msg, type }),
+      setTimeout: (fn, ms) => setTimeout(fn, ms),
+      clearTimeout: (id) => clearTimeout(id),
+      URL: globalThis.URL,
+      Date: globalThis.Date,
+      Math: globalThis.Math,
+      console: globalThis.console,
+      localStorage: { getItem: () => 'Kho Huy Vân' },
+      apiRequest: async (method, path) => {
+        if (path.includes('/oms-status') && method === 'PATCH') {
+          return { ok: false, status: 404, json: { error: 'Not found' } };
+        }
+        return {
+          ok: true,
+          status: 200,
+          json: {
+            status: 'partial',
+            updated: 1,
+            skipped_no_change: 0,
+            error_count: 1,
+            updated_ids: ['ord_ok'],
+            skipped_ids: [],
+            errors: [{ order_id: 'other_order', error: 'locked' }]
+          }
+        };
+      },
+      __OMIHUB_LIVE_STATE__: {
+        orders: [{ id: 'ord_ok', order_sn: 'SN_OK', channel: 'shopee', tracking_number: 'TRK_OK', warehouse_status: 'CHO_XAC_NHAN' }]
+      }
+    };
+    const ctx = vm.createContext(mockWindow);
+    vm.runInContext(code, ctx);
+    const scanner = mockWindow.OmiHubScanner;
+
+    mockDOM.getElementById('scan-page-input').value = 'SN_OK';
+    scanner.manualSubmit();
+    await new Promise(r => setTimeout(r, 50));
+    await scanner.confirmPackCurrentOrder();
+
+    const st = scanner.getState();
+    assert.equal(st.currentResolvedOrder.warehouse_status, 'DA_DONG_GOI', 'Must succeed when target order is explicitly in updated_ids');
+    assert.equal(st.shiftScans.length, 1, 'Shift scan recorded');
+  }
+
+  // 8.3: Return receipt with mismatched order_id in server response -> Must fail closed!
+  {
+    const toasts = [];
+    const mockDOM = createMockDOM();
+    const mockWindow = {
+      document: mockDOM,
+      showToast: (msg, type) => toasts.push({ msg, type }),
+      setTimeout: (fn, ms) => setTimeout(fn, ms),
+      clearTimeout: (id) => clearTimeout(id),
+      URL: globalThis.URL,
+      Date: globalThis.Date,
+      Math: globalThis.Math,
+      console: globalThis.console,
+      localStorage: { getItem: () => 'Kho Huy Vân' },
+      apiRequest: async () => ({
+        ok: true,
+        status: 200,
+        json: {
+          status: 'ok',
+          order: {
+            order_id: 'ord_wrong_server_returned',
+            shop: 'shop_target'
+          }
+        }
+      }),
+      __OMIHUB_LIVE_STATE__: {
+        orders: [{ id: 'ord_expected', order_sn: 'SN_EXP', shop: 'shop_target', tracking_number: 'TRK_EXP', warehouse_status: 'RETURN', status: 'RETURN' }]
+      }
+    };
+    const ctx = vm.createContext(mockWindow);
+    vm.runInContext(code, ctx);
+    const scanner = mockWindow.OmiHubScanner;
+
+    scanner.setScannerMode('return');
+    mockDOM.getElementById('scan-page-input').value = 'TRK_EXP';
+    scanner.manualSubmit();
+    await new Promise(r => setTimeout(r, 50));
+    await scanner.confirmReturnCurrentOrder();
+
+    const st = scanner.getState();
+    assert.equal(st.currentResolvedOrder.warehouse_status, 'RETURN', 'Order status must NOT mutate when server returns a different order_id');
+    assert.equal(st.shiftScans.length, 0, 'No shift scan on mismatched return order_id');
+    assert.ok(st.lastError.includes('không khớp'), 'Must report mismatch in lastError');
+  }
+
+  // 8.4: Return receipt with mismatched shop in server response -> Must fail closed!
+  {
+    const toasts = [];
+    const mockDOM = createMockDOM();
+    const mockWindow = {
+      document: mockDOM,
+      showToast: (msg, type) => toasts.push({ msg, type }),
+      setTimeout: (fn, ms) => setTimeout(fn, ms),
+      clearTimeout: (id) => clearTimeout(id),
+      URL: globalThis.URL,
+      Date: globalThis.Date,
+      Math: globalThis.Math,
+      console: globalThis.console,
+      localStorage: { getItem: () => 'Kho Huy Vân' },
+      apiRequest: async () => ({
+        ok: true,
+        status: 200,
+        json: {
+          status: 'ok',
+          order: {
+            order_id: 'ord_shop_mismatch',
+            shop: 'shop_wrong_store'
+          }
+        }
+      }),
+      __OMIHUB_LIVE_STATE__: {
+        orders: [{ id: 'ord_shop_mismatch', order_sn: 'SN_SHOP', shop: 'shop_correct', tracking_number: 'TRK_SHOP', warehouse_status: 'RETURN', status: 'RETURN' }]
+      }
+    };
+    const ctx = vm.createContext(mockWindow);
+    vm.runInContext(code, ctx);
+    const scanner = mockWindow.OmiHubScanner;
+
+    scanner.setScannerMode('return');
+    mockDOM.getElementById('scan-page-input').value = 'TRK_SHOP';
+    scanner.manualSubmit();
+    await new Promise(r => setTimeout(r, 50));
+    await scanner.confirmReturnCurrentOrder();
+
+    const st = scanner.getState();
+    assert.equal(st.currentResolvedOrder.warehouse_status, 'RETURN', 'Order status must NOT mutate when server returns a different shop');
+    assert.equal(st.shiftScans.length, 0);
+  }
+
+  // 8.5: Cross-shop return tracking collision (server returns 409 ambiguous) -> Must fail closed!
+  {
+    const toasts = [];
+    const mockDOM = createMockDOM();
+    const mockWindow = {
+      document: mockDOM,
+      showToast: (msg, type) => toasts.push({ msg, type }),
+      setTimeout: (fn, ms) => setTimeout(fn, ms),
+      clearTimeout: (id) => clearTimeout(id),
+      URL: globalThis.URL,
+      Date: globalThis.Date,
+      Math: globalThis.Math,
+      console: globalThis.console,
+      localStorage: { getItem: () => 'Kho Huy Vân' },
+      apiRequest: async () => ({
+        ok: false,
+        status: 409,
+        json: {
+          status: 'blocked',
+          ambiguous: true,
+          error: 'Mã vận đơn trùng lặp giữa nhiều đơn hoặc shop khác nhau (Shop A, Shop B). Vui lòng quét chính xác mã đơn hàng cụ thể.'
+        }
+      }),
+      __OMIHUB_LIVE_STATE__: {
+        orders: [{ id: 'ord_ambig', order_sn: 'SN_AMBIG', shop: 'Shop A', tracking_number: 'TRK_DUP', warehouse_status: 'RETURN', status: 'RETURN' }]
+      }
+    };
+    const ctx = vm.createContext(mockWindow);
+    vm.runInContext(code, ctx);
+    const scanner = mockWindow.OmiHubScanner;
+
+    scanner.setScannerMode('return');
+    mockDOM.getElementById('scan-page-input').value = 'TRK_DUP';
+    scanner.manualSubmit();
+    await new Promise(r => setTimeout(r, 50));
+    await scanner.confirmReturnCurrentOrder();
+
+    const st = scanner.getState();
+    assert.equal(st.currentResolvedOrder.warehouse_status, 'RETURN');
+    assert.equal(st.shiftScans.length, 0);
+    assert.ok(st.lastError.includes('trùng lặp'), 'Must record ambiguous collision error');
+  }
+
+  // 8.6: AbortController instantiation & signal propagation
+  {
+    let receivedSignal = null;
+    const mockDOM = createMockDOM();
+    const mockWindow = {
+      document: mockDOM,
+      showToast: () => {},
+      setTimeout: (fn, ms) => setTimeout(fn, ms),
+      clearTimeout: (id) => clearTimeout(id),
+      URL: globalThis.URL,
+      Date: globalThis.Date,
+      Math: globalThis.Math,
+      console: globalThis.console,
+      AbortController: globalThis.AbortController,
+      localStorage: { getItem: () => 'Kho' },
+      apiRequest: async (method, path, options) => {
+        receivedSignal = options?.signal;
+        return { ok: true, status: 200, json: { status: 'ok', changed: true } };
+      },
+      __OMIHUB_LIVE_STATE__: {
+        orders: [{ id: 'ord_signal', order_sn: 'SN_SIG', channel: 'shopee', tracking_number: 'TRK_SIG', warehouse_status: 'CHO_XAC_NHAN' }]
+      }
+    };
+    const ctx = vm.createContext(mockWindow);
+    vm.runInContext(code, ctx);
+    const scanner = mockWindow.OmiHubScanner;
+
+    mockDOM.getElementById('scan-page-input').value = 'SN_SIG';
+    scanner.manualSubmit();
+    await new Promise(r => setTimeout(r, 50));
+    await scanner.confirmPackCurrentOrder();
+
+    assert.ok(receivedSignal !== null && typeof receivedSignal === 'object', 'AbortSignal must be created and passed to apiRequest');
+    assert.equal(receivedSignal.aborted, false, 'Signal must not be aborted during normal completion');
   }
 });

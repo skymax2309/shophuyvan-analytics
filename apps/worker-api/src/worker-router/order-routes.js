@@ -322,14 +322,22 @@ export async function handleOrderWorkerRoutes(request, env, ctx, cors, url, deps
       clearOmsBadgeCache()
       clearOrderCountCache()
     }
+    const allFailed = orderIds.length > 0 && errors.length === orderIds.length
+    const overallStatus = allFailed ? 'error' : (errors.length > 0 ? 'partial' : 'ok')
     return Response.json({
-      status: "ok",
+      status: overallStatus,
       updated: updatedIds.length,
       skipped_no_change: skippedIds.length,
       error_count: errors.length,
+      updated_ids: updatedIds,
+      skipped_ids: skippedIds,
       errors,
-      label_autofill
-    }, { headers: cors })
+      label_autofill,
+      ...(allFailed ? { error: errors[0]?.error || 'Cập nhật trạng thái đơn hàng thất bại' } : {})
+    }, {
+      status: allFailed ? 400 : 200,
+      headers: cors
+    })
   }
 
   // [API MỚI] Xóa hàng loạt đơn hàng lỗi (Dùng cho Tool Python oms_clean_unmapped_orders)

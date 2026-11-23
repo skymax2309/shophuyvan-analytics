@@ -568,8 +568,9 @@
     }
   }
 
-  // Server Response Inspector & Typed Contract Adapter (P0-1, P0-2, P0-3 Fix)
-  function inspectServerResponse(res) {
+  // Server Response Inspector & Typed Contract Adapter (P0-1, P0-2, P0-3, R39 Fix)
+  function inspectServerResponse(res, context) {
+    context = context || {};
     if (!res) {
       return {
         isSuccess: false,
@@ -587,35 +588,96 @@
 
     var statusField = String(json.status || '').toLowerCase();
     var hasOkStatus = (statusField === 'ok');
+    var isErrorStatus = (statusField === 'error');
 
-    var isBlocked = (httpStatus === 409 || statusField === 'blocked');
+    var isBlocked = (httpStatus === 409 || statusField === 'blocked' || Boolean(json.ambiguous));
 
-    // Idempotent no-op check:
-    // When updating packing status on an order already packed: backend returns { status: 'ok', changed: false }
-    // When scanning a return order already received: backend returns { status: 'ok', already_received: true }
-    // In bulk update: { status: 'ok', updated: 0, skipped_no_change: 1 }
+    // Per-order inspection variables
+    var targetOrderId = context.targetOrderId ? String(context.targetOrderId).trim() : '';
+    var targetShop = context.targetShop ? String(context.targetShop).trim().toLowerCase() : '';
+    var orderSpecificError = '';
+
+    // 1. Inspect error lists for target order (e.g. bulk-oms-status)
+    if (Array.isArray(json.errors) && targetOrderId) {
+      var matchedErr = json.errors.find(function(e) {
+        return String(e.order_id || e.id || '').trim() === targetOrderId;
+      });
+      if (matchedErr) {
+        orderSpecificError = matchedErr.error || matchedErr.message || 'Lỗi cập nhật đơn hàng trên máy chủ.';
+      }
+    }
+
+    // 2. Check return operation identity matching
+    if (context.operation === 'return' && json.order) {
+      var serverOrderId = String(json.order.order_id || json.order.id || '').trim();
+      var serverShop = String(json.order.shop || '').trim().toLowerCase();
+      if (targetOrderId && serverOrderId && serverOrderId !== targetOrderId) {
+        isBlocked = true;
+        orderSpecificError = 'Máy chủ trả về đơn khác (' + serverOrderId + ') không khớp với đơn yêu cầu (' + targetOrderId + ').';
+      } else if (targetShop && serverShop && serverShop !== targetShop) {
+        isBlocked = true;
+        orderSpecificError = 'Máy chủ trả về shop khác (' + json.order.shop + ') không khớp với shop yêu cầu (' + context.targetShop + ').';
+      }
+    }
+
+    // 3. Check bulk operation membership
+    var targetInUpdated = false;
+    var targetInSkipped = false;
+    if (Array.isArray(json.updated_ids) && targetOrderId) {
+      targetInUpdated = json.updated_ids.some(function(id) { return String(id).trim() === targetOrderId; });
+    }
+    if (Array.isArray(json.skipped_ids) && targetOrderId) {
+      targetInSkipped = json.skipped_ids.some(function(id) { return String(id).trim() === targetOrderId; });
+    }
+
+    // 4. Idempotent no-op check:
     var isIdempotentNoOp = Boolean(
       hasOkStatus && (
         json.changed === false ||
         json.already_received === true ||
-        (typeof json.skipped_no_change === 'number' && json.skipped_no_change > 0 && json.updated === 0)
+        targetInSkipped ||
+        (typeof json.skipped_no_change === 'number' && json.skipped_no_change > 0 && json.updated === 0 && !orderSpecificError)
       )
     );
 
-    var isSemanticSuccess = Boolean(
-      json.success === true ||
-      hasOkStatus ||
-      (json.data && (json.data.status === 'ok' || json.data.success === true)) ||
-      json.changed === true ||
-      (typeof json.updated === 'number' && json.updated > 0) ||
-      isIdempotentNoOp
-    );
+    // 5. Semantic success evaluation (FAIL-CLOSED):
+    var isSemanticSuccess = false;
+    if (!isErrorStatus && !isBlocked && !orderSpecificError) {
+      if (context.operation === 'pack') {
+        if (Array.isArray(json.updated_ids) || Array.isArray(json.skipped_ids)) {
+          // Strict bulk ACK: target order MUST be in updated_ids or skipped_ids!
+          isSemanticSuccess = Boolean(targetInUpdated || targetInSkipped);
+        } else if (typeof json.error_count === 'number' && json.error_count > 0 && json.updated === 0 && !isIdempotentNoOp) {
+          // Bulk response with errors and zero success
+          isSemanticSuccess = false;
+        } else if (json.changed === true || (typeof json.updated === 'number' && json.updated > 0)) {
+          isSemanticSuccess = true;
+        } else if (isIdempotentNoOp) {
+          isSemanticSuccess = true;
+        } else if (hasOkStatus && (!json.errors || !json.errors.length)) {
+          isSemanticSuccess = true;
+        }
+      } else if (context.operation === 'return') {
+        if (hasOkStatus || json.success === true || json.already_received === true) {
+          isSemanticSuccess = true;
+        }
+      } else {
+        isSemanticSuccess = Boolean(
+          json.success === true ||
+          hasOkStatus ||
+          json.changed === true ||
+          (typeof json.updated === 'number' && json.updated > 0) ||
+          isIdempotentNoOp
+        );
+      }
+    }
 
-    var isSuccess = httpOk && isSemanticSuccess;
+    var isSuccess = httpOk && isSemanticSuccess && !orderSpecificError && !isBlocked;
 
     var errorMessage = '';
     if (!isSuccess) {
-      if (typeof json.error === 'string') errorMessage = json.error;
+      if (orderSpecificError) errorMessage = orderSpecificError;
+      else if (typeof json.error === 'string') errorMessage = json.error;
       else if (json.error && typeof json.error.message === 'string') errorMessage = json.error.message;
       else if (typeof json.message === 'string') errorMessage = json.message;
       else if (isBlocked) errorMessage = 'Thao tác bị máy chủ từ chối / khóa (HTTP 409 - Mutation Blocked).';
@@ -661,6 +723,17 @@
     state.activeRequestToken = (state.activeRequestToken || 0) + 1;
     var currentToken = state.activeRequestToken;
 
+    if (state.currentAbortController && typeof state.currentAbortController.abort === 'function') {
+      try { state.currentAbortController.abort(); } catch (e) {}
+    }
+    var AC = (typeof AbortController !== 'undefined' ? AbortController : (typeof window !== 'undefined' && window.AbortController ? window.AbortController : (typeof globalThis !== 'undefined' && globalThis.AbortController ? globalThis.AbortController : null)));
+    if (AC) {
+      state.currentAbortController = new AC();
+    } else {
+      state.currentAbortController = null;
+    }
+    var requestSignal = state.currentAbortController ? state.currentAbortController.signal : undefined;
+
     try {
       // Canonical Warehouse Packing Mutation:
       // Sets OMS workflow status to PENDING / LOGISTICS_PACKAGED.
@@ -669,7 +742,8 @@
         body: {
           oms_status: 'PENDING',
           shipping_status: 'LOGISTICS_PACKAGED'
-        }
+        },
+        signal: requestSignal
       });
 
       // If single PATCH route returns 404/405, fallback to bulk OMS status endpoint
@@ -679,7 +753,8 @@
             order_ids: [orderId],
             oms_status: 'PENDING',
             shipping_status: 'LOGISTICS_PACKAGED'
-          }
+          },
+          signal: requestSignal
         });
       }
 
@@ -688,7 +763,12 @@
         return;
       }
 
-      var resInfo = inspectServerResponse(res);
+      var resInfo = inspectServerResponse(res, {
+        operation: 'pack',
+        targetOrderId: orderId,
+        targetOrderSn: orderSn,
+        targetShop: order.shop || ''
+      });
 
       if (resInfo.isSuccess) {
         // ONLY mutate local state AFTER verified server confirmation!
@@ -786,6 +866,17 @@
     state.activeRequestToken = (state.activeRequestToken || 0) + 1;
     var currentToken = state.activeRequestToken;
 
+    if (state.currentAbortController && typeof state.currentAbortController.abort === 'function') {
+      try { state.currentAbortController.abort(); } catch (e) {}
+    }
+    var AC = (typeof AbortController !== 'undefined' ? AbortController : (typeof window !== 'undefined' && window.AbortController ? window.AbortController : (typeof globalThis !== 'undefined' && globalThis.AbortController ? globalThis.AbortController : null)));
+    if (AC) {
+      state.currentAbortController = new AC();
+    } else {
+      state.currentAbortController = null;
+    }
+    var returnSignal = state.currentAbortController ? state.currentAbortController.signal : undefined;
+
     try {
       var staffName = (window.localStorage && typeof window.localStorage.getItem === 'function' ? (window.localStorage.getItem('omihub_staff_name') || '') : '').trim() || 'Kho Huy Vân';
       var scanCode = state.pendingAction.code || trackingNumber || orderSn;
@@ -795,9 +886,12 @@
         body: {
           code: scanCode,
           order_id: orderId,
+          shop: order.shop || '',
+          platform: order.platform || '',
           operator: staffName,
           note: 'Quét nhận hoàn kho OmiHub Scanner'
-        }
+        },
+        signal: returnSignal
       });
 
       // Fallback endpoint if /api/returns/receive-scan is 404
@@ -806,9 +900,12 @@
           body: {
             code: scanCode,
             order_id: orderId,
+            shop: order.shop || '',
+            platform: order.platform || '',
             operator: staffName,
             note: 'Quét nhận hoàn kho OmiHub Scanner'
-          }
+          },
+          signal: returnSignal
         });
       }
 
@@ -817,7 +914,12 @@
         return;
       }
 
-      var resInfo = inspectServerResponse(res);
+      var resInfo = inspectServerResponse(res, {
+        operation: 'return',
+        targetOrderId: orderId,
+        targetOrderSn: orderSn,
+        targetShop: order.shop || ''
+      });
 
       if (resInfo.isSuccess) {
         // ONLY mutate local state AFTER verified server confirmation!

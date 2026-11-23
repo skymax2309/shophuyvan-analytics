@@ -18,6 +18,7 @@ import {
   uploadShopeeReturnShippingProof
 } from '../api/index.js'
 import { loadReturnReverseLedgerSummary } from '../../core/returns/reverse-core.js'
+import { getAdminUserFromRequest, requireAdminPermission } from '../admin/index.js'
 import { collectOrderScanCodes } from '../../core/orders/scan-code-core.js'
 import { mutateOrderWorkflowState } from '../../core/orders/status-mutation-core.js'
 import { createReturnComplaintHandlers } from './complaints.js'
@@ -95,6 +96,7 @@ function pickOptions(url, body) {
     image_id_list: body.image_id_list ?? body.imageIdList,
     remarks: body.remarks ?? url.searchParams.get('remarks'),
     code: body.code || body.scan_code || body.scanCode || url.searchParams.get('code') || url.searchParams.get('scan_code'),
+    order_id: body.order_id || body.orderId || url.searchParams.get('order_id') || url.searchParams.get('orderId'),
     operator: body.operator || body.operator_name || body.operatorName || url.searchParams.get('operator'),
     note: body.note || body.remarks || url.searchParams.get('note') || url.searchParams.get('remarks')
   }
@@ -198,25 +200,59 @@ function returnOrderPayload(row = {}) {
   }
 }
 
-async function findReturnOrderByScan(env, code) {
+async function findReturnOrderByScan(env, code, options = {}) {
   const scanCodes = collectOrderScanCodes(code)
   if (!scanCodes.length) return null
   const upperCodes = scanCodes.map(value => value.toUpperCase())
   const placeholders = upperCodes.map(() => '?').join(', ')
-  return env.DB.prepare(`
+
+  const targetOrderId = cleanText(options.order_id || options.orderId)
+
+  let query = `
     SELECT order_id, platform, shop, oms_status, shipping_status, order_type,
            tracking_number, shipping_carrier, return_received_at, return_received_by, return_received_note
     FROM orders_v2
-    WHERE UPPER(TRIM(COALESCE(order_id, ''))) IN (${placeholders})
-       OR UPPER(TRIM(COALESCE(tracking_number, ''))) IN (${placeholders})
+    WHERE (UPPER(TRIM(COALESCE(order_id, ''))) IN (${placeholders})
+       OR UPPER(TRIM(COALESCE(tracking_number, ''))) IN (${placeholders}))
+  `
+  const binds = [...upperCodes, ...upperCodes]
+
+  if (targetOrderId) {
+    query += ` AND UPPER(TRIM(COALESCE(order_id, ''))) = ?`
+    binds.push(targetOrderId.toUpperCase())
+  }
+
+  query += `
     ORDER BY CASE
              WHEN UPPER(TRIM(COALESCE(order_id, ''))) = ? THEN 0
              WHEN UPPER(TRIM(COALESCE(tracking_number, ''))) = ? THEN 1
              ELSE 2
              END,
              datetime(COALESCE(NULLIF(oms_updated_at, ''), NULLIF(order_date, ''), '1970-01-01')) DESC
-    LIMIT 1
-  `).bind(...upperCodes, ...upperCodes, upperCodes[0], upperCodes[0]).first()
+    LIMIT 5
+  `
+  binds.push(upperCodes[0], upperCodes[0])
+
+  const res = await env.DB.prepare(query).bind(...binds).all()
+  const rows = res?.results || []
+  if (!rows.length) return null
+
+  // If caller did not provide an explicit order_id, detect ambiguity across distinct orders or shops
+  if (!targetOrderId && rows.length > 1) {
+    const distinctOrders = [...new Set(rows.map(r => String(r.order_id || '').trim()))]
+    const distinctShops = [...new Set(rows.map(r => String(r.shop || '').trim()).filter(Boolean))]
+    if (distinctOrders.length > 1 || distinctShops.length > 1) {
+      return {
+        ambiguous: true,
+        count: rows.length,
+        distinct_orders: distinctOrders,
+        distinct_shops: distinctShops,
+        rows
+      }
+    }
+  }
+
+  return rows[0]
 }
 
 async function listReturnReceiveOrders(env, options = {}) {
@@ -324,8 +360,46 @@ async function receiveReturnByScan(env, options = {}) {
   await ensureReturnReceiveSchema(env)
   const scanCode = cleanText(options.code)
   if (!scanCode) return { status: 'error', error: 'Thiếu mã đơn hoặc mã vận đơn để quét nhận hoàn.' }
-  const row = await findReturnOrderByScan(env, scanCode)
-  if (!row) return { status: 'error', error: 'Không tìm thấy đơn theo mã vừa quét.', not_found: true }
+
+  const targetOrderId = cleanText(options.order_id || options.orderId)
+  const targetShop = cleanText(options.shop)
+
+  const lookupResult = await findReturnOrderByScan(env, scanCode, {
+    order_id: targetOrderId,
+    shop: targetShop
+  })
+
+  if (!lookupResult) return { status: 'error', error: 'Không tìm thấy đơn theo mã vừa quét.', not_found: true }
+
+  if (lookupResult.ambiguous) {
+    return {
+      status: 'blocked',
+      error: `Mã quét trùng lặp giữa nhiều đơn hoặc shop khác nhau (${(lookupResult.distinct_shops || []).join(', ')}). Vui lòng quét chính xác mã đơn hàng cụ thể.`,
+      ambiguous: true,
+      distinct_shops: lookupResult.distinct_shops,
+      distinct_orders: lookupResult.distinct_orders
+    }
+  }
+
+  const row = lookupResult
+
+  // Identity guard: verify order_id and shop if provided by client
+  if (targetOrderId && String(row.order_id || '').trim() !== targetOrderId) {
+    return {
+      status: 'blocked',
+      error: `Mã đơn tìm thấy (${row.order_id}) không khớp với mã đơn yêu cầu (${targetOrderId}).`,
+      order: returnOrderPayload(row)
+    }
+  }
+
+  if (targetShop && row.shop && String(row.shop).trim().toLowerCase() !== targetShop.toLowerCase()) {
+    return {
+      status: 'blocked',
+      error: `Đơn thuộc shop "${row.shop}", không khớp với shop yêu cầu "${targetShop}".`,
+      order: returnOrderPayload(row)
+    }
+  }
+
   if (!returnLike(row)) {
     return {
       status: 'blocked',
@@ -383,7 +457,7 @@ async function receiveReturnByScan(env, options = {}) {
     alreadyReceived ? 'already_received' : 'received'
   ).run()
 
-  const updated = await findReturnOrderByScan(env, row.order_id)
+  const updated = await findReturnOrderByScan(env, row.order_id, { order_id: row.order_id, shop: row.shop })
   const evidence = await loadReturnComplaintEvidence(env, { code: row.order_id }).catch(() => null)
   return {
     status: 'ok',
@@ -435,7 +509,9 @@ export async function handleReturns(request, env, cors) {
   if (request.method === 'POST' && (
       url.pathname === '/api/returns/receive-scan' ||
       url.pathname === '/api/returns/receive/scan')) {
-    const result = await receiveReturnByScan(env, options)
+    const adminUser = await getAdminUserFromRequest(request, env).catch(() => null)
+    const canonicalOperator = adminUser?.username || adminUser?.name || cleanText(options.operator) || 'Kho'
+    const result = await receiveReturnByScan(env, { ...options, operator: canonicalOperator })
     return json(result, cors, result.status === 'error' ? 404 : result.status === 'blocked' ? 409 : 200)
   }
 
@@ -454,6 +530,17 @@ export async function handleReturns(request, env, cors) {
   }
 
   if (url.pathname === '/api/returns/shopee/sync') {
+    if (request.method !== 'POST') {
+      return Response.json({ error: 'Method not allowed', message: 'Đồng bộ phải dùng POST.' }, { status: 405, headers: { ...cors, Allow: 'POST' } })
+    }
+    const operator = await getAdminUserFromRequest(request, env)
+    if (!operator) {
+      return json({ ok: false, error: 'Chưa đăng nhập hoặc phiên đã hết hạn.' }, cors, 401)
+    }
+    const auth = await requireAdminPermission(request, env, 'orders.sync')
+    if (!auth.allowed) {
+      return json({ ok: false, error: 'Tài khoản không có quyền thao tác mục này.' }, cors, 403)
+    }
     const result = await syncShopeeReturns(env, {
       ...options,
       hours: body.hours || body.last_hours || url.searchParams.get('hours') || url.searchParams.get('last_hours'),
