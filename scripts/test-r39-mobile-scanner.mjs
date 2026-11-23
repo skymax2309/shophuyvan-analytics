@@ -1,6 +1,14 @@
 /**
  * ShopHuyVan OmiHub — R39 Mobile Scanner & Viewport Verification
  * File: analytics/scripts/test-r39-mobile-scanner.mjs
+ *
+ * Suites:
+ * 1. CSS Viewport & Mobile Preview Bar Elimination (Part A)
+ * 2. Date Presets & Dynamic Asia/Ho_Chi_Minh Timezone (Part A)
+ * 3. Real Camera Scanner JS Module Structure & Workflows (Part B)
+ * 4. HTML Viewport & View-Scan-Packing Template Parity (Part D)
+ * 5. Scanner Logic Execution, Normalization & Two-Step Confirmation (Part B/D)
+ * 6. P0 & P1 Negative Regression Tests (Fail-Closed Backend Boundaries, P0-1, P0-2, P1-1..P1-5)
  */
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
@@ -11,6 +19,56 @@ import { fileURLToPath } from 'node:url';
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 const ROOT = path.resolve(__dirname, '..');
+
+function createMockDOM() {
+  const elements = {};
+  return {
+    elements,
+    getElementById(id) {
+      if (!this.elements[id]) {
+        this.elements[id] = {
+          id,
+          innerText: '',
+          innerHTML: '',
+          value: '',
+          style: {},
+          classList: {
+            classes: new Set(),
+            add(c) { this.classes.add(c); },
+            remove(c) { this.classes.delete(c); },
+            contains(c) { return this.classes.has(c); }
+          },
+          addEventListener() {},
+          removeEventListener() {},
+          play() { return Promise.resolve(); },
+          pause() {},
+          setAttribute() {},
+          appendChild(child) { if (child && child.id) elements[child.id] = child; return child; }
+        };
+      }
+      return this.elements[id];
+    },
+    querySelectorAll() { return []; },
+    createElement(tag) {
+      return {
+        tagName: tag.toUpperCase(),
+        id: '',
+        innerText: '',
+        innerHTML: '',
+        style: {},
+        classList: {
+          classes: new Set(),
+          add(c) { this.classes.add(c); },
+          remove(c) { this.classes.delete(c); },
+          contains(c) { return this.classes.has(c); }
+        },
+        getContext() { return { drawImage() {}, toDataURL: () => 'data:image/jpeg;base64,mock' }; },
+        addEventListener() {},
+        setAttribute() {}
+      };
+    }
+  };
+}
 
 test('R39-PART-A: CSS Viewport & Mobile Preview Bar Elimination', () => {
   const cssPath = path.join(ROOT, 'apps/fe/css/omihub-dashboard-shell.css');
@@ -66,17 +124,19 @@ test('R39-PART-B: Real Camera Scanner JS Module Structure & Workflows', () => {
   assert.ok(code.includes('BarcodeDetector'), 'Must support BarcodeDetector');
   assert.ok(code.includes('getReticleCropCanvas'), 'Must support reticle crop canvas for fast 1D/2D scanning');
   assert.ok(code.includes('stopCamera'), 'Must cleanly stop media tracks on exit/switch');
+  assert.ok(code.includes('CAMERA_DECODE_UNSUPPORTED'), 'Must report hardware decode support warning');
 
   // Verify Workflows
   assert.ok(code.includes("mode: 'packing'"), 'Must have packing mode');
   assert.ok(code.includes('executePackingWorkflow'), 'Must implement packing workflow');
   assert.ok(code.includes('executeViewWorkflow'), 'Must implement view workflow');
   assert.ok(code.includes('executeReturnWorkflow'), 'Must implement return workflow');
-  assert.ok(code.includes('confirmPackOrder'), 'Must support marking packed');
-  assert.ok(code.includes('confirmReturnOrder'), 'Must support marking return receipt');
+  assert.ok(code.includes('confirmPackCurrentOrder'), 'Must support marking packed with server confirmation');
+  assert.ok(code.includes('confirmReturnCurrentOrder'), 'Must support marking return receipt with server confirmation');
   assert.ok(code.includes('capturePhotoThumbnail'), 'Must support auto photo proof');
   assert.ok(code.includes('playScanBeep'), 'Must support Web Audio API beep');
   assert.ok(code.includes('setupPhysicalScannerListener'), 'Must support physical barcode gun Enter key');
+  assert.ok(code.includes('teardownOnViewSwitch'), 'Must support teardown on view switch');
 
   // Verify Public API
   assert.ok(code.includes('window.OmiHubScanner ='), 'Must expose window.OmiHubScanner');
@@ -89,11 +149,13 @@ test('R39-PART-D: HTML Viewport & View-Scan-Packing Template Parity', () => {
   // Both files must have exact same byte length
   assert.equal(htmlFe.length, htmlRoot.length, 'apps/fe/dashboard.html and root dashboard.html must be identical in length');
 
-  // Check script tags
+  // Check script tags & viewport
   assert.ok(htmlFe.includes('omihub-camera-scanner.js'), 'Must include omihub-camera-scanner.js');
+  assert.ok(htmlFe.includes('viewport-fit=cover'), 'Must include viewport-fit=cover in viewport meta');
 
   // Check scanner elements
   assert.ok(htmlFe.includes('id="view-scan-packing"'), 'Must have #view-scan-packing');
+  assert.ok(htmlFe.includes('id="scanner-detector-warning-box"'), 'Must have #scanner-detector-warning-box');
   assert.ok(htmlFe.includes('class="scanner-viewfinder-container"'), 'Must have .scanner-viewfinder-container');
   assert.ok(htmlFe.includes('id="scanner-camera-video"'), 'Must have #scanner-camera-video');
   assert.ok(htmlFe.includes('id="btn-scanner-start-camera"'), 'Must have #btn-scanner-start-camera');
@@ -107,38 +169,16 @@ test('R39-PART-D: HTML Viewport & View-Scan-Packing Template Parity', () => {
   assert.ok(htmlFe.includes('data-mode="packing"'), 'Must have packing mode tab');
   assert.ok(htmlFe.includes('data-mode="view"'), 'Must have view mode tab');
   assert.ok(htmlFe.includes('data-mode="return"'), 'Must have return mode tab');
+
+  // Check router teardown call
+  assert.ok(htmlFe.includes('window.OmiHubScanner.teardown()'), 'Must invoke OmiHubScanner.teardown in switchMainView');
 });
 
-test('R39-PART-B/D: Scanner Logic Execution, Normalization & Workflow Transitions', async () => {
+test('R39-PART-B/D: Scanner Logic Execution, Normalization & Two-Step Confirmation', async () => {
   const scannerPath = path.join(ROOT, 'apps/fe/js/scanner/omihub-camera-scanner.js');
   const code = fs.readFileSync(scannerPath, 'utf8');
 
-  // Create isolated DOM-like mock environment
-  const mockDOM = {
-    elements: {},
-    getElementById(id) {
-      if (!this.elements[id]) {
-        this.elements[id] = {
-          id,
-          innerText: '',
-          innerHTML: '',
-          value: '',
-          style: {},
-          classList: {
-            classes: new Set(),
-            add(c) { this.classes.add(c); },
-            remove(c) { this.classes.delete(c); },
-            contains(c) { return this.classes.has(c); }
-          },
-          addEventListener() {},
-          setAttribute() {}
-        };
-      }
-      return this.elements[id];
-    },
-    querySelectorAll() { return []; }
-  };
-
+  const mockDOM = createMockDOM();
   const toasts = [];
   const mockWindow = {
     document: mockDOM,
@@ -151,11 +191,20 @@ test('R39-PART-B/D: Scanner Logic Execution, Normalization & Workflow Transition
     Date: globalThis.Date,
     Math: globalThis.Math,
     console: globalThis.console,
+    apiRequest: async (method, path, options) => {
+      // Mock successful server mutation
+      return {
+        ok: true,
+        status: 200,
+        json: { success: true, status: 'ok', data: { orderSn: options?.body?.orderSns?.[0] } }
+      };
+    },
     __OMIHUB_LIVE_STATE__: {
       orders: [
         {
           id: 'ord_shopee_2611231XU9TD80',
           order_sn: '2611231XU9TD80',
+          shop_id: 'shop_shopee_01',
           channel: 'shopee',
           tracking_number: 'OFG249067487217585',
           shipping_carrier: 'SPX Express',
@@ -166,6 +215,7 @@ test('R39-PART-B/D: Scanner Logic Execution, Normalization & Workflow Transition
         {
           id: 'ord_lazada_534427514747949',
           order_sn: '534427514747949',
+          shop_id: 'shop_lazada_01',
           channel: 'lazada',
           tracking_number: 'JNTMP0043882106VNA',
           shipping_carrier: 'J&T Express',
@@ -176,6 +226,7 @@ test('R39-PART-B/D: Scanner Logic Execution, Normalization & Workflow Transition
         {
           id: 'ord_shopee_return_9999',
           order_sn: '2611231RET9999',
+          shop_id: 'shop_shopee_01',
           channel: 'shopee',
           tracking_number: 'RET88889999',
           shipping_carrier: 'SPX Return',
@@ -196,56 +247,250 @@ test('R39-PART-B/D: Scanner Logic Execution, Normalization & Workflow Transition
   assert.ok(mockWindow.OmiHubScanner, 'OmiHubScanner must be attached to window');
   const scanner = mockWindow.OmiHubScanner;
 
-  // Test 1: Code normalization & QR URL extraction
+  // Step 1: Scan QR Code -> Stages pendingAction, does NOT auto-mutate status yet (P0-1 fix)
   const inputEl = mockDOM.getElementById('scan-page-input');
-
-  // Input QR URL for Shopee order
   inputEl.value = 'https://spx.vn/track?tracking_number=OFG249067487217585';
   scanner.manualSubmit();
+  await new Promise(r => setTimeout(r, 100));
 
   const state1 = scanner.getState();
   assert.equal(state1.lastScannedCode, 'OFG249067487217585', 'Must normalize QR tracking number');
   assert.equal(state1.currentResolvedOrder.order_sn, '2611231XU9TD80', 'Must resolve to Shopee order');
-  assert.equal(state1.currentResolvedOrder.warehouse_status, 'DA_DONG_GOI', 'Must mark packed in packing mode');
-  assert.equal(state1.shiftScans.length, 1, 'Must record 1 scan in shift log');
+  assert.equal(state1.pendingAction.type, 'pack', 'Must stage pending pack action');
+  assert.equal(state1.currentResolvedOrder.warehouse_status, 'CHO_XAC_NHAN', 'Must NOT mutate status before user confirmation');
 
-  // Test 2: Idempotent re-scan of same packed order after debounce cooldown
+  // Step 2: User explicitly confirms packing -> Verified server mutation
+  await scanner.confirmPackCurrentOrder();
+  const stateConfirmed = scanner.getState();
+  assert.equal(stateConfirmed.currentResolvedOrder.warehouse_status, 'DA_DONG_GOI', 'Must mark packed after server confirmation');
+  assert.equal(stateConfirmed.shiftScans.length, 1, 'Must record 1 scan in shift log');
+  assert.equal(stateConfirmed.pendingAction, null, 'Pending action must be cleared after success');
+
+  // Step 3: Idempotent re-scan of same packed order after debounce cooldown
   await new Promise(r => setTimeout(r, 2600));
   inputEl.value = 'OFG249067487217585';
   toasts.length = 0;
   scanner.manualSubmit();
+  await new Promise(r => setTimeout(r, 100));
   assert.ok(toasts.some(t => t.msg.includes('ĐÃ ĐÓNG GÓI')), 'Must warn idempotent on re-scan');
   assert.equal(scanner.getState().shiftScans.length, 1, 'Must not duplicate shift scan records');
 
-  // Test 3: View mode (Read-only inspection)
+  // Step 4: View mode (Read-only inspection)
   await new Promise(r => setTimeout(r, 2600));
   scanner.setScannerMode('view');
   inputEl.value = 'JNTMP0043882106VNA';
   scanner.manualSubmit();
+  await new Promise(r => setTimeout(r, 100));
   const stateView = scanner.getState();
   assert.equal(stateView.currentResolvedOrder.order_sn, '534427514747949', 'Must resolve Lazada order');
   assert.equal(stateView.currentResolvedOrder.warehouse_status, 'CHO_XAC_NHAN', 'View mode must not alter warehouse status');
 
-  // Test 4: Return mode on outbound parcel rejection
+  // Step 5: Return mode on outbound parcel rejection
   await new Promise(r => setTimeout(r, 2600));
   scanner.setScannerMode('return');
   inputEl.value = 'JNTMP0043882106VNA';
   toasts.length = 0;
   scanner.manualSubmit();
+  await new Promise(r => setTimeout(r, 100));
   assert.ok(toasts.some(t => t.msg.includes('bưu kiện giao đi (Outbound), không phải bưu kiện hoàn trả')), 'Must reject outbound order in return mode');
 
-  // Test 5: Return mode on genuine return parcel confirmation
+  // Step 6: Return mode on genuine return parcel -> Two-step confirmation
   await new Promise(r => setTimeout(r, 2600));
   inputEl.value = 'RET88889999';
   scanner.manualSubmit();
+  await new Promise(r => setTimeout(r, 100));
+  assert.equal(scanner.getState().pendingAction.type, 'return', 'Must stage return action');
+  await scanner.confirmReturnCurrentOrder();
   const stateRet = scanner.getState();
-  assert.equal(stateRet.currentResolvedOrder.warehouse_status, 'DA_NHAN_HOAN', 'Must accept and mark return receipt');
+  assert.equal(stateRet.currentResolvedOrder.warehouse_status, 'DA_NHAN_HOAN', 'Must mark return receipt after server confirmation');
   assert.equal(stateRet.shiftScans.length, 2, 'Must record return receipt in shift log');
 
-  // Test 6: Unknown barcode resolution
+  // Step 7: Unknown barcode resolution
   await new Promise(r => setTimeout(r, 2600));
   inputEl.value = 'UNKNOWN_BARCODE_XYZ_123';
   scanner.manualSubmit();
+  await new Promise(r => setTimeout(r, 100));
   const resolvedCard = mockDOM.getElementById('scanner-resolved-order-card');
   assert.ok(resolvedCard.innerHTML.includes('Không tìm thấy đơn hàng trong hệ thống'), 'Must render not found card for unknown barcode');
+});
+
+test('R39-SUITE-6: P0 & P1 Negative Regression Tests (Fail-Closed Backend Boundaries)', async () => {
+  const scannerPath = path.join(ROOT, 'apps/fe/js/scanner/omihub-camera-scanner.js');
+  const code = fs.readFileSync(scannerPath, 'utf8');
+  const vm = await import('node:vm');
+
+  // 6.1: Missing apiRequest client (Offline / unauthenticated) -> Fail-Closed
+  {
+    const toasts = [];
+    const mockDOM = createMockDOM();
+    const mockWindow = {
+      document: mockDOM,
+      showToast: (msg, type) => toasts.push({ msg, type }),
+      setTimeout: (fn, ms) => setTimeout(fn, ms),
+      clearTimeout: (id) => clearTimeout(id),
+      URL: globalThis.URL,
+      Date: globalThis.Date,
+      Math: globalThis.Math,
+      console: globalThis.console,
+      apiRequest: null, // MISSING API CLIENT
+      __OMIHUB_LIVE_STATE__: {
+        orders: [{ id: 'ord_1', order_sn: 'SN100', channel: 'shopee', tracking_number: 'TRK100', warehouse_status: 'CHO_XAC_NHAN' }]
+      }
+    };
+    const ctx = vm.createContext(mockWindow);
+    vm.runInContext(code, ctx);
+    const scanner = mockWindow.OmiHubScanner;
+
+    mockDOM.getElementById('scan-page-input').value = 'TRK100';
+    scanner.manualSubmit();
+    await new Promise(r => setTimeout(r, 50));
+    assert.equal(scanner.getState().pendingAction.type, 'pack');
+
+    // Confirm pack when apiRequest is null
+    await scanner.confirmPackCurrentOrder();
+    const st = scanner.getState();
+    assert.notEqual(st.currentResolvedOrder.warehouse_status, 'DA_DONG_GOI', 'Must NOT mutate warehouse_status when apiRequest missing');
+    assert.equal(st.shiftScans.length, 0, 'Must NOT record shift scan on missing API client');
+    assert.ok(toasts.some(t => t.msg.includes('Không tìm thấy API Client')), 'Must show error toast for missing API client');
+  }
+
+  // 6.2: Backend returns HTTP 403 / 500 error -> Fail-Closed, No Local Mutation
+  {
+    const toasts = [];
+    const mockDOM = createMockDOM();
+    const mockWindow = {
+      document: mockDOM,
+      showToast: (msg, type) => toasts.push({ msg, type }),
+      setTimeout: (fn, ms) => setTimeout(fn, ms),
+      clearTimeout: (id) => clearTimeout(id),
+      URL: globalThis.URL,
+      Date: globalThis.Date,
+      Math: globalThis.Math,
+      console: globalThis.console,
+      apiRequest: async () => ({
+        ok: false,
+        status: 403,
+        json: { success: false, error: 'SHOP_ACCESS_DENIED: Bạn không có quyền thao tác trên shop này.' }
+      }),
+      __OMIHUB_LIVE_STATE__: {
+        orders: [{ id: 'ord_2', order_sn: 'SN200', channel: 'shopee', tracking_number: 'TRK200', warehouse_status: 'CHO_XAC_NHAN' }]
+      }
+    };
+    const ctx = vm.createContext(mockWindow);
+    vm.runInContext(code, ctx);
+    const scanner = mockWindow.OmiHubScanner;
+
+    mockDOM.getElementById('scan-page-input').value = 'TRK200';
+    scanner.manualSubmit();
+    await new Promise(r => setTimeout(r, 50));
+    await scanner.confirmPackCurrentOrder();
+
+    const st = scanner.getState();
+    assert.equal(st.currentResolvedOrder.warehouse_status, 'CHO_XAC_NHAN', 'Status must remain CHO_XAC_NHAN on HTTP 403');
+    assert.equal(st.shiftScans.length, 0, 'Shift scans must remain empty on HTTP 403');
+    assert.ok(toasts.some(t => t.msg.includes('Máy chủ từ chối đóng gói [HTTP 403]')), 'Must show HTTP 403 error toast');
+    assert.ok(st.lastError.includes('SHOP_ACCESS_DENIED'), 'Last error must record server error reason');
+  }
+
+  // 6.3: Ambiguous tracking/order code across multiple shops -> Fail Closed
+  {
+    const toasts = [];
+    const mockDOM = createMockDOM();
+    const mockWindow = {
+      document: mockDOM,
+      showToast: (msg, type) => toasts.push({ msg, type }),
+      setTimeout: (fn, ms) => setTimeout(fn, ms),
+      clearTimeout: (id) => clearTimeout(id),
+      URL: globalThis.URL,
+      Date: globalThis.Date,
+      Math: globalThis.Math,
+      console: globalThis.console,
+      apiRequest: async () => ({ ok: true, status: 200, json: { success: true } }),
+      __OMIHUB_LIVE_STATE__: {
+        orders: [
+          { id: 'ord_dup_1', order_sn: 'SN_DUP_1', shop_id: 'shop_A', channel: 'shopee', tracking_number: 'TRK_COLLISION' },
+          { id: 'ord_dup_2', order_sn: 'SN_DUP_2', shop_id: 'shop_B', channel: 'lazada', tracking_number: 'TRK_COLLISION' }
+        ]
+      }
+    };
+    const ctx = vm.createContext(mockWindow);
+    vm.runInContext(code, ctx);
+    const scanner = mockWindow.OmiHubScanner;
+
+    mockDOM.getElementById('scan-page-input').value = 'TRK_COLLISION';
+    scanner.manualSubmit();
+    await new Promise(r => setTimeout(r, 50));
+
+    const st = scanner.getState();
+    assert.equal(st.currentResolvedOrder._ambiguous, true, 'Must flag ambiguous order resolution');
+    assert.equal(st.pendingAction, null, 'Must NOT stage pending action when duplicate tracking detected');
+    assert.ok(toasts.some(t => t.msg.includes('trùng mã trên nhiều shop')), 'Must warn user about multi-shop ambiguity');
+  }
+
+  // 6.4: SKU code scanning must NOT resolve to order (P1-1 strict exact matching)
+  {
+    const mockDOM = createMockDOM();
+    const mockWindow = {
+      document: mockDOM,
+      showToast: () => {},
+      setTimeout: (fn, ms) => setTimeout(fn, ms),
+      clearTimeout: (id) => clearTimeout(id),
+      requestAnimationFrame: (fn) => setTimeout(fn, 16),
+      URL: globalThis.URL,
+      Date: globalThis.Date,
+      Math: globalThis.Math,
+      console: globalThis.console,
+      apiRequest: async () => ({ ok: false, status: 404, json: { data: [] } }),
+      __OMIHUB_LIVE_STATE__: {
+        orders: [
+          { id: 'ord_3', order_sn: 'SN300', channel: 'shopee', tracking_number: 'TRK300', items: [{ sku: 'SKU-SHIRT-01' }] }
+        ]
+      }
+    };
+    const ctx = vm.createContext(mockWindow);
+    vm.runInContext(code, ctx);
+    const scanner = mockWindow.OmiHubScanner;
+
+    mockDOM.getElementById('scan-page-input').value = 'SKU-SHIRT-01';
+    scanner.manualSubmit();
+    await new Promise(r => setTimeout(r, 50));
+
+    const st = scanner.getState();
+    assert.equal(st.currentResolvedOrder, null, 'Scanning product SKU must NOT hijack order matching');
+  }
+
+  // 6.5: Native BarcodeDetector absence detection (P1-3)
+  {
+    const mockDOMWarn = createMockDOM();
+    const mockStream = {
+      getTracks: () => [{ stop() {} }],
+      getVideoTracks: () => [{ stop() {}, getCapabilities: () => ({ torch: false }), applyConstraints: async () => {} }]
+    };
+    const mockWindow = {
+      document: mockDOMWarn,
+      navigator: { mediaDevices: { getUserMedia: async () => mockStream } },
+      showToast: () => {},
+      setTimeout: (fn, ms) => setTimeout(fn, ms),
+      clearTimeout: (id) => clearTimeout(id),
+      requestAnimationFrame: (fn) => setTimeout(fn, 16),
+      URL: globalThis.URL,
+      Date: globalThis.Date,
+      Math: globalThis.Math,
+      console: globalThis.console
+      // BarcodeDetector is omitted to simulate legacy/Safari
+    };
+    const ctx = vm.createContext(mockWindow);
+    vm.runInContext(code, ctx);
+    const scanner = mockWindow.OmiHubScanner;
+
+    await scanner.startCamera();
+    const st = scanner.getState();
+    assert.equal(st.barcodeDetectorSupported, false, 'Must detect unsupported BarcodeDetector');
+    const warningBox = mockDOMWarn.getElementById('scanner-detector-warning-box');
+    assert.ok(warningBox.innerHTML.includes('CAMERA_DECODE_UNSUPPORTED'), 'Must render CAMERA_DECODE_UNSUPPORTED warning badge');
+
+    // Teardown stops camera tracks
+    scanner.teardown();
+    assert.equal(scanner.getState().stream, null, 'Teardown must release camera stream');
+  }
 });

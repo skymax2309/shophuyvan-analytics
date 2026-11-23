@@ -2,7 +2,7 @@
 <html lang="vi">
 <head>
   <meta charset="UTF-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
   <title>OmiHub ERP — Quản Lý Bán Hàng Đa Kênh Toàn Diện (Một Điểm Chạm, Vạn Đơn Hàng)</title>
   <link rel="icon" type="image/svg+xml" href="./assets/branding/omihub-icon.svg" />
   <link rel="preconnect" href="https://fonts.googleapis.com">
@@ -764,6 +764,9 @@
               <button class="feature-tab-btn scanner-mode-tab" data-mode="view" onclick="OmiHubScanner.setScannerMode('view')">🔍 Xem đơn / Hành trình</button>
               <button class="feature-tab-btn scanner-mode-tab" data-mode="return" onclick="OmiHubScanner.setScannerMode('return')">↩️ Quét nhận hoàn</button>
             </div>
+
+            <!-- Scanner Hardware Support Warning Box -->
+            <div id="scanner-detector-warning-box" style="display:none; margin-bottom:12px;"></div>
 
             <!-- Real Camera Viewfinder Stage -->
             <div class="scanner-viewfinder-container">
@@ -2291,6 +2294,9 @@
 
     // SWITCH MAIN VIEW (SPA ROUTER)
     function switchMainView(viewId, title, navEl) {
+      if (viewId !== 'view-scan-packing' && window.OmiHubScanner && typeof window.OmiHubScanner.teardown === 'function') {
+        window.OmiHubScanner.teardown();
+      }
       document.querySelectorAll('.view-panel').forEach(v => v.style.display = 'none');
       const target = document.getElementById(viewId);
       if (target) {

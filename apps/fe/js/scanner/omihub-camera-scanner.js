@@ -1,15 +1,17 @@
 /**
- * OmiHub ERP — Real Mobile & Camera Scanner Module (R39)
+ * OmiHub ERP — Real Mobile & Camera Scanner Module (R39 Remediation)
  * File: analytics/apps/fe/js/scanner/omihub-camera-scanner.js
  *
  * Implements:
  * 1. Live camera preview via navigator.mediaDevices.getUserMedia (rear-facing default)
- * 2. Real QR (2D) & Shipping Barcode (1D: Code128, Code39, EAN) detection with BarcodeDetector + reticle crop
- * 3. Camera lifecycle management: stops tracks on tab/view switch to prevent black screen & device lock
- * 4. 3-Tab Workflow: Đóng gói (Packing), Xem đơn (View Order), Hoàn hàng (Return Receipt)
- * 5. Order & tracking resolution from live D1 state / API
- * 6. Auto-photo snapshot toggle & physical barcode scanner keyboard input support
- * 7. Audio beep feedback via Web Audio API
+ * 2. BarcodeDetector check with runtime capability fallback & hardware support warning
+ * 3. Exact order resolution (no substring, no SKU hijacking, ambiguity fail-closed)
+ * 4. Two-step workflow with explicit confirmation & verified server mutation
+ * 5. Fail-closed error handling (no false success on 401/403/404/409/500/offline/timeout)
+ * 6. Truthful timeline labeling (internal warehouse progress vs carrier tracking)
+ * 7. Photo proof labeled as PHOTO_LOCAL_PREVIEW_NOT_UPLOADED
+ * 8. Mutex on scan resolution and server mutations to prevent race conditions
+ * 9. Lifecycle teardown on view/tab switch to release camera tracks
  */
 (function (window) {
   'use strict';
@@ -18,7 +20,10 @@
     mode: 'packing', // 'packing' | 'view' | 'return'
     stream: null,
     detector: null,
+    barcodeDetectorSupported: false,
     scanning: false,
+    resolving: false,
+    mutating: false,
     facingMode: 'environment', // rear camera by default
     torchOn: false,
     autoPhoto: true,
@@ -27,7 +32,9 @@
     lastScannedAt: 0,
     scanCooldownMs: 2500,
     currentResolvedOrder: null,
-    shiftScans: []
+    pendingAction: null, // { type: 'pack' | 'return', order: Object, code: string, photoThumb: string }
+    shiftScans: [],
+    lastError: null
   };
 
   // Audio Context for scan beep
@@ -40,8 +47,10 @@
       if (!audioCtx) audioCtx = new AudioContextClass();
       if (audioCtx.state === 'suspended') audioCtx.resume();
 
-      var osc = audioCtx.createOscillator();
-      var gain = audioCtx.createGain();
+      var osc = audioCtx.createGain ? audioCtx.createOscillator() : null;
+      var gain = audioCtx.createGain ? audioCtx.createGain() : null;
+      if (!osc || !gain) return;
+
       osc.connect(gain);
       gain.connect(audioCtx.destination);
 
@@ -195,14 +204,39 @@
 
   // Detection Engine
   function initBarcodeDetector() {
-    if (typeof window.BarcodeDetector !== 'undefined') {
-      try {
-        state.detector = new window.BarcodeDetector({
-          formats: ['qr_code', 'code_128', 'code_39', 'ean_13', 'ean_8', 'itf', 'codabar', 'upc_a', 'upc_e']
-        });
-      } catch (e) {
-        state.detector = null;
-      }
+    if (typeof window.BarcodeDetector === 'undefined') {
+      state.detector = null;
+      state.barcodeDetectorSupported = false;
+      renderBarcodeDetectorWarning(false);
+      return;
+    }
+    try {
+      state.detector = new window.BarcodeDetector({
+        formats: ['qr_code', 'code_128', 'code_39', 'ean_13', 'ean_8', 'itf', 'codabar', 'upc_a', 'upc_e']
+      });
+      state.barcodeDetectorSupported = true;
+      renderBarcodeDetectorWarning(true);
+    } catch (e) {
+      state.detector = null;
+      state.barcodeDetectorSupported = false;
+      renderBarcodeDetectorWarning(false);
+    }
+  }
+
+  function renderBarcodeDetectorWarning(isSupported) {
+    var warningContainer = document.getElementById('scanner-detector-warning-box');
+    if (!warningContainer) return;
+    if (isSupported) {
+      warningContainer.style.display = 'none';
+      warningContainer.innerHTML = '';
+    } else {
+      warningContainer.style.display = 'block';
+      warningContainer.innerHTML = [
+        '<div style="background:#fffbeb; color:#92400e; border:1px solid #fcd34d; border-radius:6px; padding:8px 12px; font-size:12px; margin-bottom:10px; display:flex; align-items:center; gap:8px;">',
+        '  <span style="font-size:16px;">⚠️</span>',
+        '  <span><strong>CAMERA_DECODE_UNSUPPORTED:</strong> Trình duyệt/thiết bị này chưa hỗ trợ <code>BarcodeDetector</code> phần cứng trực tiếp. Vui lòng sử dụng máy quét mã vạch (Barcode Gun) hoặc nhập mã thủ công vào ô bên dưới.</span>',
+        '</div>'
+      ].join('');
     }
   }
 
@@ -230,6 +264,12 @@
 
     async function checkFrame() {
       if (!state.scanning || !video || !video.videoWidth) {
+        if (state.scanning) requestAnimationFrame(checkFrame);
+        return;
+      }
+
+      // Mutex: Do not scan frame if another resolution or mutation is in flight
+      if (state.resolving || state.mutating) {
         if (state.scanning) requestAnimationFrame(checkFrame);
         return;
       }
@@ -315,90 +355,140 @@
     resolveAndExecute(code, symbology, photoThumb);
   }
 
-  // Order Resolution from Live Memory or API
+  // Order Resolution from Live Memory or API — EXACT MATCHING ONLY (P1-1 Fix)
   function resolveOrderLocally(code) {
     var orders = (window.__OMIHUB_LIVE_STATE__ && window.__OMIHUB_LIVE_STATE__.orders) || [];
-    var cleanCode = code.toUpperCase();
+    var cleanCode = String(code || '').trim().toUpperCase();
+    if (!cleanCode) return null;
 
-    return orders.find(function (o) {
-      var sn = String(o.order_sn || '').toUpperCase();
-      var id = String(o.id || '').toUpperCase();
-      var trk = String(o.tracking_number || '').toUpperCase();
-      if (sn === cleanCode || id === cleanCode || trk === cleanCode) return true;
-      if (cleanCode.length >= 8 && (trk.includes(cleanCode) || sn.includes(cleanCode))) return true;
-      if (Array.isArray(o.items)) {
-        return o.items.some(function (it) {
-          return String(it.sku || '').toUpperCase() === cleanCode;
-        });
-      }
-      return false;
+    var matches = orders.filter(function (o) {
+      var sn = String(o.order_sn || '').trim().toUpperCase();
+      var id = String(o.id || o.order_id || '').trim().toUpperCase();
+      var trk = String(o.tracking_number || '').trim().toUpperCase();
+      return (cleanCode === sn || cleanCode === id || cleanCode === trk);
     });
+
+    if (matches.length > 1) {
+      // Ambiguity detected across multiple shops! Fail closed.
+      return {
+        _ambiguous: true,
+        count: matches.length,
+        code: cleanCode
+      };
+    }
+
+    return matches.length === 1 ? matches[0] : null;
   }
 
   async function resolveAndExecute(code, symbology, photoThumb) {
-    var order = resolveOrderLocally(code);
+    if (state.resolving) return;
+    state.resolving = true;
+    state.pendingAction = null;
 
-    // If not found locally, probe API
-    if (!order && window.apiRequest) {
-      try {
-        var res = await window.apiRequest('GET', '/api/v1/orders', { query: { search: code, limit: 5 } });
-        if (res.ok && res.json && Array.isArray(res.json.data) && res.json.data.length > 0) {
-          order = res.json.data[0];
-        }
-      } catch (_) {}
+    try {
+      var order = resolveOrderLocally(code);
+
+      // If not found locally, probe API with exact match verification
+      if (!order && window.apiRequest) {
+        try {
+          var res = await window.apiRequest('GET', '/api/v1/orders', { query: { search: code, limit: 10 } });
+          if (res && res.ok && res.json && Array.isArray(res.json.data)) {
+            var cleanCode = String(code).trim().toUpperCase();
+            var remoteMatches = res.json.data.filter(function (o) {
+              var sn = String(o.order_sn || '').trim().toUpperCase();
+              var id = String(o.id || o.order_id || '').trim().toUpperCase();
+              var trk = String(o.tracking_number || '').trim().toUpperCase();
+              return (cleanCode === sn || cleanCode === id || cleanCode === trk);
+            });
+            if (remoteMatches.length > 1) {
+              order = { _ambiguous: true, count: remoteMatches.length, code: cleanCode };
+            } else if (remoteMatches.length === 1) {
+              order = remoteMatches[0];
+            }
+          }
+        } catch (_) {}
+      }
+
+      state.currentResolvedOrder = order || null;
+
+      if (state.mode === 'packing') {
+        executePackingWorkflow(code, symbology, order, photoThumb);
+      } else if (state.mode === 'view') {
+        executeViewWorkflow(code, symbology, order);
+      } else if (state.mode === 'return') {
+        executeReturnWorkflow(code, symbology, order, photoThumb);
+      }
+    } finally {
+      state.resolving = false;
+      // Resume scanning loop after short pause
+      setTimeout(function () {
+        if (state.scanning && !state.mutating) startScanLoop();
+      }, 1500);
     }
-
-    state.currentResolvedOrder = order || null;
-    renderResolvedCard(code, symbology, order, photoThumb);
-
-    if (state.mode === 'packing') {
-      executePackingWorkflow(code, symbology, order, photoThumb);
-    } else if (state.mode === 'view') {
-      executeViewWorkflow(code, symbology, order);
-    } else if (state.mode === 'return') {
-      executeReturnWorkflow(code, symbology, order, photoThumb);
-    }
-
-    // Resume scanning loop after short pause
-    setTimeout(function () {
-      if (state.scanning) startScanLoop();
-    }, 1500);
   }
 
-  // Workflows
+  // Workflows — NO CLIENT AUTO-MUTATION (P0-1 & P0-2 Fix)
   function executePackingWorkflow(code, symbology, order, photoThumb) {
     if (!order) {
       playScanBeep('error');
+      renderResolvedCard(code, symbology, null, photoThumb);
       if (typeof window.showToast === 'function') window.showToast('⚠️ Không tìm thấy đơn hàng cho mã: ' + code, 'warn');
+      return;
+    }
+
+    if (order._ambiguous) {
+      playScanBeep('error');
+      renderResolvedCard(code, symbology, order, photoThumb);
+      if (typeof window.showToast === 'function') {
+        window.showToast('⚠️ Phát hiện ' + order.count + ' đơn hàng trùng mã trên nhiều shop! Vui lòng dùng mã đơn hàng (order_sn) duy nhất.', 'error');
+      }
       return;
     }
 
     var whStatus = String(order.warehouse_status || order.status || '').toUpperCase();
     var isAlreadyPacked = (whStatus === 'DA_DONG_GOI' || whStatus === 'PACKED' || whStatus === 'DA_BAN_GIAO');
-    var isReturnOrCancel = (whStatus === 'CANCELLED' || whStatus === 'RETURN' || whStatus === 'TO_RETURN');
+    var isReturnOrCancel = (whStatus === 'CANCELLED' || whStatus === 'RETURN' || whStatus === 'TO_RETURN' || whStatus === 'REFUND');
 
     if (isReturnOrCancel) {
       playScanBeep('error');
+      renderResolvedCard(code, symbology, order, photoThumb);
       if (typeof window.showToast === 'function') window.showToast('⛔ Đơn hàng đã HỦY/HOÀN. Không thể đóng gói!', 'error');
       return;
     }
 
     if (isAlreadyPacked) {
       playScanBeep('warn');
+      renderResolvedCard(code, symbology, order, photoThumb);
       if (typeof window.showToast === 'function') {
         window.showToast('ℹ️ Đơn hàng #' + (order.order_sn || order.id) + ' ĐÃ ĐÓNG GÓI trước đó. (Idempotent)', 'info');
       }
       return;
     }
 
-    // Auto mark packed or prompt
-    confirmPackOrder(order, photoThumb);
+    // Stage pending confirmation — DO NOT AUTO MUTATE CLIENT STATE!
+    state.pendingAction = {
+      type: 'pack',
+      order: order,
+      code: code,
+      photoThumb: photoThumb
+    };
+
+    renderResolvedCard(code, symbology, order, photoThumb);
+    if (typeof window.showToast === 'function') {
+      window.showToast('🔍 Đã nhận diện đơn #' + (order.order_sn || order.id) + '. Bấm "Xác Nhận Đóng Gói" để cập nhật lên máy chủ.');
+    }
   }
 
   function executeViewWorkflow(code, symbology, order) {
+    renderResolvedCard(code, symbology, order, null);
     if (!order) {
       playScanBeep('error');
       if (typeof window.showToast === 'function') window.showToast('⚠️ Không tìm thấy đơn hàng cho mã: ' + code, 'warn');
+      return;
+    }
+    if (order._ambiguous) {
+      playScanBeep('error');
+      if (typeof window.showToast === 'function') window.showToast('⚠️ Trùng mã trên ' + order.count + ' shop khác nhau!', 'error');
       return;
     }
     if (typeof window.showToast === 'function') {
@@ -409,7 +499,17 @@
   function executeReturnWorkflow(code, symbology, order, photoThumb) {
     if (!order) {
       playScanBeep('error');
+      renderResolvedCard(code, symbology, null, photoThumb);
       if (typeof window.showToast === 'function') window.showToast('⚠️ Không tìm thấy thông tin đơn hoàn cho mã: ' + code, 'warn');
+      return;
+    }
+
+    if (order._ambiguous) {
+      playScanBeep('error');
+      renderResolvedCard(code, symbology, order, photoThumb);
+      if (typeof window.showToast === 'function') {
+        window.showToast('⚠️ Phát hiện ' + order.count + ' đơn hoàn trùng mã! Vui lòng dùng mã đơn hàng duy nhất.', 'error');
+      }
       return;
     }
 
@@ -418,78 +518,267 @@
 
     if (!isReturnEligible) {
       playScanBeep('error');
+      renderResolvedCard(code, symbology, order, photoThumb);
       if (typeof window.showToast === 'function') {
         window.showToast('⚠️ Đây là bưu kiện giao đi (Outbound), không phải bưu kiện hoàn trả! Chuyển sang Xem đơn.', 'warn');
       }
       return;
     }
 
-    confirmReturnOrder(order, photoThumb);
-  }
-
-  // State mutations
-  async function confirmPackOrder(order, photoThumb) {
-    var orderSn = order.order_sn || order.id;
-    order.warehouse_status = 'DA_DONG_GOI';
-    order.packed_at = new Date().toISOString();
-    if (photoThumb) order.pack_proof_thumbnail = photoThumb;
-
-    // Call backend status update if available
-    if (window.apiRequest) {
-      try {
-        await window.apiRequest('POST', '/api/v1/orders/' + encodeURIComponent(orderSn) + '/status', {
-          body: { warehouse_status: 'DA_DONG_GOI', status: 'PACKED' }
-        });
-      } catch (_) {}
+    var whStatus = String(order.warehouse_status || '').toUpperCase();
+    if (whStatus === 'DA_NHAN_HOAN' || whStatus === 'RETURNED') {
+      playScanBeep('warn');
+      renderResolvedCard(code, symbology, order, photoThumb);
+      if (typeof window.showToast === 'function') {
+        window.showToast('ℹ️ Đơn hàng #' + (order.order_sn || order.id) + ' ĐÃ GHI NHẬN HOÀN trước đó. (Idempotent)', 'info');
+      }
+      return;
     }
 
-    addShiftScanRecord({
-      orderSn: orderSn,
-      tracking: order.tracking_number || '--',
-      carrier: order.shipping_carrier || 'SPX / J&T',
-      itemsCount: Array.isArray(order.items) ? order.items.length : 1,
-      itemsName: Array.isArray(order.items) && order.items[0] ? order.items[0].item_name : 'Sản phẩm kho',
-      time: new Date().toLocaleTimeString('vi-VN'),
-      status: 'DA_DONG_GOI',
-      statusLabel: '✅ Đã đóng gói',
+    // Stage pending return confirmation — DO NOT AUTO MUTATE CLIENT STATE!
+    state.pendingAction = {
+      type: 'return',
+      order: order,
+      code: code,
       photoThumb: photoThumb
-    });
+    };
 
-    renderResolvedCard(orderSn, 'barcode', order, photoThumb);
+    renderResolvedCard(code, symbology, order, photoThumb);
     if (typeof window.showToast === 'function') {
-      window.showToast('📦 Đã xác nhận đóng gói thành công đơn #' + orderSn);
+      window.showToast('🔍 Đã nhận diện bưu kiện hoàn #' + (order.order_sn || order.id) + '. Bấm "Xác Nhận Nhận Hoàn" để cập nhật lên máy chủ.');
     }
   }
 
-  async function confirmReturnOrder(order, photoThumb) {
-    var orderSn = order.order_sn || order.id;
-    order.warehouse_status = 'DA_NHAN_HOAN';
-    order.returned_at = new Date().toISOString();
+  // Canonical API Mutation Engine (P0-1 & P0-2 Fix: Server-Verified Transitions Only)
+  async function confirmPackCurrentOrder() {
+    if (state.mutating) return;
+    if (!state.pendingAction || state.pendingAction.type !== 'pack' || !state.pendingAction.order) {
+      if (typeof window.showToast === 'function') window.showToast('⚠️ Không có đơn hàng hợp lệ nào đang chờ xác nhận đóng gói.', 'warn');
+      return;
+    }
 
-    if (window.apiRequest) {
-      try {
-        await window.apiRequest('POST', '/api/v1/orders/' + encodeURIComponent(orderSn) + '/status', {
-          body: { warehouse_status: 'DA_NHAN_HOAN', status: 'RETURNED' }
+    var order = state.pendingAction.order;
+    var orderSn = String(order.order_sn || order.id || '').trim();
+    var photoThumb = state.pendingAction.photoThumb;
+    var fetchFn = window.apiRequest || (window.omihubLiveApi && window.omihubLiveApi.request) || null;
+
+    if (!fetchFn) {
+      playScanBeep('error');
+      if (typeof window.showToast === 'function') {
+        window.showToast('❌ Lỗi kết nối: Không tìm thấy API Client OmiHub hoặc mất kết nối mạng. Không thể ghi nhận!', 'error');
+      }
+      renderMutationError(order, 'MISSING_API_CLIENT: Không tìm thấy API Client OmiHub trên giao diện.');
+      return;
+    }
+
+    state.mutating = true;
+    updateActionButtonState('loading', '⏳ Đang xác nhận lên máy chủ...');
+
+    try {
+      var shopId = String(order.shop_id || order.shopId || '').trim();
+      var channelId = String(order.channel || order.channelId || order.platform || 'shopee').trim().toLowerCase();
+
+      // Canonical OMS Mutation Contract: arrange-shipment or oms-status update
+      var res = await fetchFn('POST', '/api/v1/orders/arrange-shipment', {
+        body: {
+          shopId: shopId,
+          channelId: channelId,
+          orderSns: [orderSn]
+        }
+      });
+
+      // If arrange-shipment route not mapped or returns 404, fallback to canonical OMS status PATCH
+      if (!res.ok && (res.status === 404 || res.status === 405)) {
+        res = await fetchFn('PATCH', '/api/orders/' + encodeURIComponent(orderSn) + '/oms-status', {
+          body: {
+            oms_status: 'PACKED',
+            shipping_status: 'LOGISTICS_PACKAGED'
+          }
         });
-      } catch (_) {}
+      }
+
+      // Check strictly for server authorization & success response
+      var isServerSuccess = Boolean(res && res.ok && res.json && (res.json.success === true || res.json.status === 'ok'));
+
+      if (isServerSuccess) {
+        // ONLY mutate local state AFTER verified server confirmation!
+        order.warehouse_status = 'DA_DONG_GOI';
+        order.packed_at = new Date().toISOString();
+        if (photoThumb) order.pack_proof_thumbnail = photoThumb;
+
+        state.pendingAction = null;
+        state.lastError = null;
+
+        addShiftScanRecord({
+          orderSn: orderSn,
+          tracking: order.tracking_number || '--',
+          carrier: order.shipping_carrier || 'SPX / J&T / GHN',
+          itemsCount: Array.isArray(order.items) ? order.items.length : 1,
+          itemsName: Array.isArray(order.items) && order.items[0] ? order.items[0].item_name : 'Sản phẩm kho',
+          time: new Date().toLocaleTimeString('vi-VN'),
+          status: 'DA_DONG_GOI',
+          statusLabel: '✅ Đã đóng gói (Server Confirmed)',
+          photoThumb: photoThumb
+        });
+
+        renderResolvedCard(orderSn, 'barcode', order, photoThumb);
+        playScanBeep('ok');
+        if (typeof window.showToast === 'function') {
+          window.showToast('📦 Đã xác nhận đóng gói thành công đơn #' + orderSn + ' trên máy chủ!');
+        }
+      } else {
+        // SERVER CALL FAILED: DO NOT MUTATE LOCAL STATE!
+        var errMsg = extractErrorMessage(res);
+        playScanBeep('error');
+        state.lastError = errMsg;
+        if (typeof window.showToast === 'function') {
+          window.showToast('❌ Máy chủ từ chối đóng gói [HTTP ' + (res ? res.status : 'ERR') + ']: ' + errMsg, 'error');
+        }
+        renderMutationError(order, errMsg);
+      }
+    } catch (err) {
+      playScanBeep('error');
+      var catchErr = err.message || 'Lỗi ngoại lệ mạng khi gọi máy chủ.';
+      state.lastError = catchErr;
+      if (typeof window.showToast === 'function') {
+        window.showToast('❌ Lỗi kết nối mạng: ' + catchErr, 'error');
+      }
+      renderMutationError(order, catchErr);
+    } finally {
+      state.mutating = false;
+    }
+  }
+
+  async function confirmReturnCurrentOrder() {
+    if (state.mutating) return;
+    if (!state.pendingAction || state.pendingAction.type !== 'return' || !state.pendingAction.order) {
+      if (typeof window.showToast === 'function') window.showToast('⚠️ Không có đơn hàng hoàn nào đang chờ xác nhận.', 'warn');
+      return;
     }
 
-    addShiftScanRecord({
-      orderSn: orderSn,
-      tracking: order.tracking_number || '--',
-      carrier: order.shipping_carrier || 'ĐVVC Hoàn',
-      itemsCount: Array.isArray(order.items) ? order.items.length : 1,
-      itemsName: Array.isArray(order.items) && order.items[0] ? order.items[0].item_name : 'Hàng hoàn trả',
-      time: new Date().toLocaleTimeString('vi-VN'),
-      status: 'DA_NHAN_HOAN',
-      statusLabel: '↩️ Đã nhận hoàn',
-      photoThumb: photoThumb
-    });
+    var order = state.pendingAction.order;
+    var orderSn = String(order.order_sn || order.id || '').trim();
+    var photoThumb = state.pendingAction.photoThumb;
+    var fetchFn = window.apiRequest || (window.omihubLiveApi && window.omihubLiveApi.request) || null;
 
-    renderResolvedCard(orderSn, 'barcode', order, photoThumb);
-    if (typeof window.showToast === 'function') {
-      window.showToast('📥 Đã ghi nhận nhận hàng hoàn đơn #' + orderSn);
+    if (!fetchFn) {
+      playScanBeep('error');
+      if (typeof window.showToast === 'function') {
+        window.showToast('❌ Lỗi kết nối: Không tìm thấy API Client OmiHub hoặc mất kết nối mạng. Không thể ghi nhận!', 'error');
+      }
+      renderMutationError(order, 'MISSING_API_CLIENT: Không tìm thấy API Client OmiHub trên giao diện.');
+      return;
     }
+
+    state.mutating = true;
+    updateActionButtonState('loading', '⏳ Đang xác nhận lên máy chủ...');
+
+    try {
+      // Canonical OMS Return Mutation Contract
+      var res = await fetchFn('PATCH', '/api/orders/' + encodeURIComponent(orderSn) + '/oms-status', {
+        body: {
+          oms_status: 'RETURN',
+          shipping_status: 'LOGISTICS_RETURN_PACKAGE_RECEIVED'
+        }
+      });
+
+      var isServerSuccess = Boolean(res && res.ok && res.json && (res.json.success === true || res.json.status === 'ok'));
+
+      if (isServerSuccess) {
+        // ONLY mutate local state AFTER verified server confirmation!
+        order.warehouse_status = 'DA_NHAN_HOAN';
+        order.returned_at = new Date().toISOString();
+        if (photoThumb) order.return_proof_thumbnail = photoThumb;
+
+        state.pendingAction = null;
+        state.lastError = null;
+
+        addShiftScanRecord({
+          orderSn: orderSn,
+          tracking: order.tracking_number || '--',
+          carrier: order.shipping_carrier || 'ĐVVC Hoàn',
+          itemsCount: Array.isArray(order.items) ? order.items.length : 1,
+          itemsName: Array.isArray(order.items) && order.items[0] ? order.items[0].item_name : 'Hàng hoàn trả',
+          time: new Date().toLocaleTimeString('vi-VN'),
+          status: 'DA_NHAN_HOAN',
+          statusLabel: '↩️ Đã nhận hoàn (Server Confirmed)',
+          photoThumb: photoThumb
+        });
+
+        renderResolvedCard(orderSn, 'barcode', order, photoThumb);
+        playScanBeep('ok');
+        if (typeof window.showToast === 'function') {
+          window.showToast('📥 Đã ghi nhận nhận hàng hoàn đơn #' + orderSn + ' trên máy chủ!');
+        }
+      } else {
+        // SERVER CALL FAILED: DO NOT MUTATE LOCAL STATE!
+        var errMsg = extractErrorMessage(res);
+        playScanBeep('error');
+        state.lastError = errMsg;
+        if (typeof window.showToast === 'function') {
+          window.showToast('❌ Máy chủ từ chối nhận hoàn [HTTP ' + (res ? res.status : 'ERR') + ']: ' + errMsg, 'error');
+        }
+        renderMutationError(order, errMsg);
+      }
+    } catch (err) {
+      playScanBeep('error');
+      var catchErr = err.message || 'Lỗi ngoại lệ mạng khi gọi máy chủ.';
+      state.lastError = catchErr;
+      if (typeof window.showToast === 'function') {
+        window.showToast('❌ Lỗi kết nối mạng: ' + catchErr, 'error');
+      }
+      renderMutationError(order, catchErr);
+    } finally {
+      state.mutating = false;
+    }
+  }
+
+  function extractErrorMessage(res) {
+    if (!res) return 'Không có phản hồi từ máy chủ (Network Timeout / Offline).';
+    if (res.json) {
+      if (typeof res.json.error === 'string') return res.json.error;
+      if (res.json.error && typeof res.json.error.message === 'string') return res.json.error.message;
+      if (typeof res.json.message === 'string') return res.json.message;
+    }
+    return 'Lỗi máy chủ trả về mã HTTP ' + res.status;
+  }
+
+  function updateActionButtonState(mode, label) {
+    var btn = document.getElementById('btn-scanner-action-confirm');
+    if (!btn) return;
+    if (mode === 'loading') {
+      btn.disabled = true;
+      btn.innerHTML = escapeHtml(label);
+      btn.style.opacity = '0.7';
+    } else {
+      btn.disabled = false;
+      btn.innerHTML = escapeHtml(label);
+      btn.style.opacity = '1';
+    }
+  }
+
+  function renderMutationError(order, errMsg) {
+    var errBox = document.getElementById('scanner-mutation-error-box');
+    if (!errBox) {
+      var card = document.getElementById('scanner-resolved-order-card');
+      if (card) {
+        var div = document.createElement('div');
+        div.id = 'scanner-mutation-error-box';
+        card.appendChild(div);
+        errBox = div;
+      }
+    }
+    if (errBox) {
+      errBox.innerHTML = [
+        '<div style="background:#fee2e2; color:#991b1b; border:1px solid #f87171; border-radius:6px; padding:10px 12px; margin-top:12px; font-size:12px;">',
+        '  <div style="font-weight:700; margin-bottom:2px;">❌ Máy chủ chưa ghi nhận thay đổi!</div>',
+        '  <div>' + escapeHtml(errMsg) + '</div>',
+        '  <div style="font-size:11px; color:#7f1d1d; margin-top:4px;">Trạng thái kho nội bộ được giữ nguyên để chống sai lệch tồn kho.</div>',
+        '</div>'
+      ].join('');
+    }
+    // Re-enable action button for retry
+    updateActionButtonState('retry', state.mode === 'packing' ? '🔄 Thử lại Đóng gói' : '🔄 Thử lại Nhận hoàn');
   }
 
   function addShiftScanRecord(rec) {
@@ -506,7 +795,7 @@
         '<tr id="empty-scan-row">',
         '  <td colspan="6" style="text-align:center; padding:32px 16px; color:#64748b;">',
         '    <div style="font-size:24px; margin-bottom:6px;">📦</div>',
-        '    <div style="font-weight:600; font-size:13px; color:#0f172a;">Chưa có đơn hàng nào được quét trong ca</div>',
+        '    <div style="font-weight:600; font-size:13px; color:#0f172a;">Chưa có đơn hàng nào được xác nhận thành công trong ca</div>',
         '    <div style="font-size:11.5px; margin-top:2px;">Quét mã vận đơn SPX / J&T / GHN để kiểm tra và đóng gói đơn hàng.</div>',
         '  </td>',
         '</tr>'
@@ -516,7 +805,7 @@
 
     tbody.innerHTML = state.shiftScans.map(function (rec, idx) {
       var badgeClass = rec.status === 'DA_DONG_GOI' ? 'success' : (rec.status === 'DA_NHAN_HOAN' ? 'info' : 'warning');
-      var photoHtml = rec.photoThumb ? `<img src="${rec.photoThumb}" style="width:28px; height:28px; object-fit:cover; border-radius:4px; vertical-align:middle; margin-right:6px;" alt="Proof"/>` : '';
+      var photoHtml = rec.photoThumb ? '<img src="' + rec.photoThumb + '" style="width:28px; height:28px; object-fit:cover; border-radius:4px; vertical-align:middle; margin-right:6px;" alt="PHOTO_LOCAL_PREVIEW_NOT_UPLOADED" title="Ảnh xem trước cục bộ — chưa tải lên R2"/>' : '';
       return [
         '<tr>',
         '  <td>' + (idx + 1) + '</td>',
@@ -530,7 +819,7 @@
     }).join('');
   }
 
-  // Render Resolved Order Card
+  // Render Resolved Order Card (P1-1 & P1-2 Fix: Truthful Warehouse Steps vs Real Carrier Timeline)
   function renderResolvedCard(code, symbology, order, photoThumb) {
     var card = document.getElementById('scanner-resolved-order-card');
     if (!card) return;
@@ -549,6 +838,20 @@
       return;
     }
 
+    if (order._ambiguous) {
+      card.style.display = 'block';
+      card.innerHTML = [
+        '<div style="display:flex; align-items:center; gap:12px; color:#d97706;">',
+        '  <div style="font-size:28px;">⚠️</div>',
+        '  <div>',
+        '    <div style="font-weight:700; font-size:14px;">Phát hiện trùng mã trên ' + order.count + ' shop khác nhau!</div>',
+        '    <div style="font-size:12px; color:#64748b; margin-top:2px;">Mã quét: <strong>' + escapeHtml(order.code) + '</strong>. Vì lý do an toàn tồn kho, hệ thống từ chối cập nhật tự động. Vui lòng chọn shop cụ thể hoặc nhập mã <code>order_sn</code> duy nhất.</div>',
+        '  </div>',
+        '</div>'
+      ].join('');
+      return;
+    }
+
     var platform = (order.channel || order.platform || 'shopee').toUpperCase();
     var platformBadge = platform === 'SHOPEE' ? '#ee4d2d' : (platform === 'TIKTOK' ? '#000000' : '#0f146d');
     var tracking = order.tracking_number || '--';
@@ -558,22 +861,26 @@
     var whLabel = whStatus === 'DA_DONG_GOI' ? 'Đã đóng gói' : (whStatus === 'DA_NHAN_HOAN' ? 'Đã nhận hoàn' : (whStatus === 'CHO_XAC_NHAN' ? 'Chờ xác nhận / Chuẩn bị' : whStatus));
     var whColor = whStatus === 'DA_DONG_GOI' ? '#059669' : (whStatus === 'DA_NHAN_HOAN' ? '#0284c7' : '#d97706');
 
-    // Tracking Timeline Nodes
+    // Truthful Warehouse Timeline Nodes (P1-2 Fix)
     var timelineHtml = [
       '<div style="margin-top:14px; padding-top:12px; border-top:1px solid #f1f5f9;">',
-      '  <div style="font-size:12px; font-weight:700; color:#334155; margin-bottom:8px;">Hành trình giao vận:</div>',
+      '  <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:4px;">',
+      '    <div style="font-size:12px; font-weight:700; color:#334155;">📦 TIẾN TRÌNH XỬ LÝ NỘI BỘ TẠI KHO:</div>',
+      '    <span style="font-size:10px; background:#f1f5f9; color:#475569; padding:2px 6px; border-radius:4px; font-weight:600;">LOCAL_WAREHOUSE_STEPS</span>',
+      '  </div>',
+      '  <div style="font-size:11px; color:#64748b; margin-bottom:8px; font-style:italic;">(Tiến độ nội bộ OmiHub — Chưa có kết nối API hành trình theo thời gian thực từ hãng ĐVVC)</div>',
       '  <div style="display:flex; flex-direction:column; gap:4px;">',
       '    <div class="scanner-timeline-node">',
       '      <div class="scanner-timeline-dot active">1</div>',
-      '      <div><strong style="font-size:12px;">Tạo đơn & Chuẩn bị</strong><div style="font-size:11px; color:#64748b;">Đơn đã được xác nhận trên ' + platform + '</div></div>',
+      '      <div><strong style="font-size:12px;">Tiếp nhận đơn (' + platform + ')</strong><div style="font-size:11px; color:#64748b;">Đơn đã đồng bộ về hệ thống OMS</div></div>',
       '    </div>',
       '    <div class="scanner-timeline-node">',
       '      <div class="scanner-timeline-dot ' + (whStatus === 'DA_DONG_GOI' || whStatus === 'DA_BAN_GIAO' ? 'active' : '') + '">2</div>',
-      '      <div><strong style="font-size:12px;">Đóng gói kho</strong><div style="font-size:11px; color:#64748b;">' + (order.packed_at ? 'Đã đóng lúc ' + new Date(order.packed_at).toLocaleTimeString('vi-VN') : 'Đang chờ đóng gói tại bàn') + '</div></div>',
+      '      <div><strong style="font-size:12px;">Đóng gói tại kho</strong><div style="font-size:11px; color:#64748b;">' + (order.packed_at ? 'Đã đóng gói lúc ' + new Date(order.packed_at).toLocaleTimeString('vi-VN') : 'Đang chờ đóng gói tại bàn') + '</div></div>',
       '    </div>',
       '    <div class="scanner-timeline-node">',
       '      <div class="scanner-timeline-dot ' + (whStatus === 'DA_BAN_GIAO' ? 'active' : '') + '">3</div>',
-      '      <div><strong style="font-size:12px;">Bàn giao ĐVVC (' + escapeHtml(carrier) + ')</strong><div style="font-size:11px; color:#64748b;">Mã vận đơn: ' + escapeHtml(tracking) + '</div></div>',
+      '      <div><strong style="font-size:12px;">Sẵn sàng bàn giao ĐVVC (' + escapeHtml(carrier) + ')</strong><div style="font-size:11px; color:#64748b;">Mã vận đơn: ' + escapeHtml(tracking) + '</div></div>',
       '    </div>',
       '  </div>',
       '</div>'
@@ -583,17 +890,23 @@
       return '<div style="display:flex; justify-content:space-between; font-size:12px; padding:4px 0; border-bottom:1px dashed #f1f5f9;"><span>' + escapeHtml(it.item_name || it.sku || 'Sản phẩm') + '</span><strong>x' + (it.quantity || 1) + '</strong></div>';
     }).join('') || '<div style="font-size:12px; color:#64748b;">(Chi tiết sản phẩm theo đơn hàng)</div>';
 
-    // Action button depending on mode
+    // Action button depending on mode and state
     var actionBtnHtml = '';
     if (state.mode === 'packing') {
       if (whStatus === 'DA_DONG_GOI') {
         actionBtnHtml = '<button class="btn btn-secondary" disabled style="opacity:0.8;">✅ Đã đóng gói (Hoàn tất)</button>';
-      } else {
-        actionBtnHtml = '<button class="btn btn-primary" onclick="OmiHubScanner.confirmPackCurrentOrder()" style="background:#059669; font-weight:700; padding:10px 20px;">📦 Xác Nhận Đóng Gói Ngay</button>';
+      } else if (state.pendingAction && state.pendingAction.type === 'pack') {
+        actionBtnHtml = '<button id="btn-scanner-action-confirm" class="btn btn-primary" onclick="window.OmiHubScanner.confirmPackCurrentOrder()" style="background:#059669; font-weight:700; padding:10px 20px;">📦 Xác Nhận Đóng Gói Lên Máy Chủ</button>';
       }
     } else if (state.mode === 'return') {
-      actionBtnHtml = '<button class="btn btn-primary" onclick="OmiHubScanner.confirmReturnCurrentOrder()" style="background:#0284c7; font-weight:700; padding:10px 20px;">📥 Xác Nhận Nhận Hàng Hoàn</button>';
+      if (whStatus === 'DA_NHAN_HOAN') {
+        actionBtnHtml = '<button class="btn btn-secondary" disabled style="opacity:0.8;">↩️ Đã nhận hàng hoàn (Hoàn tất)</button>';
+      } else if (state.pendingAction && state.pendingAction.type === 'return') {
+        actionBtnHtml = '<button id="btn-scanner-action-confirm" class="btn btn-primary" onclick="window.OmiHubScanner.confirmReturnCurrentOrder()" style="background:#0284c7; font-weight:700; padding:10px 20px;">📥 Xác Nhận Nhận Hoàn Lên Máy Chủ</button>';
+      }
     }
+
+    var photoProofNotice = photoThumb ? '<div style="font-size:11px; color:#64748b; margin-top:8px;">📷 <em>PHOTO_LOCAL_PREVIEW_NOT_UPLOADED (Ảnh xem trước cục bộ — chưa tải lên R2)</em></div>' : '';
 
     card.style.display = 'block';
     card.innerHTML = [
@@ -614,6 +927,8 @@
       itemsListHtml,
       '</div>',
       timelineHtml,
+      photoProofNotice,
+      '<div id="scanner-mutation-error-box"></div>',
       '<div style="display:flex; justify-content:flex-end; gap:8px; margin-top:14px;">',
       actionBtnHtml,
       '</div>'
@@ -622,6 +937,9 @@
 
   function setScannerMode(mode) {
     state.mode = mode;
+    state.pendingAction = null;
+    state.lastError = null;
+
     document.querySelectorAll('.scanner-mode-tab').forEach(function (tab) {
       if (tab.getAttribute('data-mode') === mode) tab.classList.add('active');
       else tab.classList.remove('active');
@@ -693,6 +1011,8 @@
   // Lifecycle teardown on navigation away
   function teardownOnViewSwitch() {
     stopCamera();
+    state.resolving = false;
+    state.mutating = false;
   }
 
   // Public API
@@ -707,13 +1027,30 @@
     toggleAutoPhoto: toggleAutoPhoto,
     toggleSound: toggleSound,
     teardown: teardownOnViewSwitch,
-    confirmPackCurrentOrder: function () {
-      if (state.currentResolvedOrder) confirmPackOrder(state.currentResolvedOrder, capturePhotoThumbnail());
-    },
-    confirmReturnCurrentOrder: function () {
-      if (state.currentResolvedOrder) confirmReturnOrder(state.currentResolvedOrder, capturePhotoThumbnail());
-    },
-    getState: function () { return { ...state }; }
+    confirmPackCurrentOrder: confirmPackCurrentOrder,
+    confirmReturnCurrentOrder: confirmReturnCurrentOrder,
+    getState: function () {
+      return {
+        mode: state.mode,
+        stream: state.stream,
+        detector: state.detector,
+        barcodeDetectorSupported: state.barcodeDetectorSupported,
+        scanning: state.scanning,
+        resolving: state.resolving,
+        mutating: state.mutating,
+        facingMode: state.facingMode,
+        torchOn: state.torchOn,
+        autoPhoto: state.autoPhoto,
+        soundEnabled: state.soundEnabled,
+        lastScannedCode: state.lastScannedCode,
+        lastScannedAt: state.lastScannedAt,
+        scanCooldownMs: state.scanCooldownMs,
+        currentResolvedOrder: state.currentResolvedOrder,
+        pendingAction: state.pendingAction,
+        shiftScans: [...state.shiftScans],
+        lastError: state.lastError
+      };
+    }
   };
 
   // Auto-init on DOM Ready
