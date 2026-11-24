@@ -431,10 +431,25 @@ export function mapSellerCenterPageToVerifiedCoreOrders(
     throw new Error('TIKTOK_SELLER_SHOP_SCOPE_MISMATCH');
   }
 
+  if (!Array.isArray(page?.orders)) {
+    throw new Error('TIKTOK_SELLER_ORDER_PAGE_INVALID');
+  }
+
   const verifiedOrders: VerifiedCoreIngestOrder[] = [];
   const blockedOrders: BlockedSellerCenterOrder[] = [];
 
   for (const order of page.orders) {
+    if (
+      !order ||
+      typeof order !== 'object' ||
+      Array.isArray(order) ||
+      typeof order.orderId !== 'string' ||
+      !order.orderId.trim() ||
+      !Array.isArray(order.lineStatuses) ||
+      !Array.isArray(order.items)
+    ) {
+      throw new Error('TIKTOK_SELLER_ORDER_INVALID');
+    }
     const resolved = resolveVerifiedSellerCenterOmsStatus(order);
     if (!resolved.verified || !resolved.omsStatus || !resolved.tupleKey || !resolved.providerUiLabel) {
       blockedOrders.push({
@@ -505,6 +520,8 @@ export function mapSellerCenterPageToVerifiedCoreOrders(
     }
 
     const normalizedEventTs = rawTsNum < 1_000_000_000_000 ? rawTsNum * 1000 : rawTsNum;
+    const trackingList = Array.isArray(order.trackingNumbers) ? order.trackingNumbers : [];
+    const primaryTracking = typeof trackingList[0] === 'string' && trackingList[0] ? trackingList[0] : undefined;
 
     verifiedOrders.push({
       orderSn: order.orderId,
@@ -514,7 +531,7 @@ export function mapSellerCenterPageToVerifiedCoreOrders(
       providerUiLabel: resolved.providerUiLabel,
       totalAmount,
       currency,
-      ...(order.trackingNumbers[0] ? { trackingNumber: order.trackingNumbers[0] } : {}),
+      ...(primaryTracking ? { trackingNumber: primaryTracking } : {}),
       providerEventTimestamp: normalizedEventTs,
       lineStatuses: order.lineStatuses,
       items: mappedItems,

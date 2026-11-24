@@ -51,6 +51,7 @@ import {
   TIKTOK_SELLER_CENTER_PROVIDER_LABEL,
   SELLER_CENTER_SYNC_BATCH_CAP,
   mapSellerCenterPageToVerifiedCoreOrders,
+  resolveVerifiedSellerCenterOmsStatus,
   verifySellerCenterEndpointAttestation,
   type SellerCenterOrderPage,
 } from './tiktok-seller-private-readmodel.ts';
@@ -699,11 +700,22 @@ export function createTikTokBridgeRoutes(deps: TikTokBridgeRouteDeps) {
       }
       const att = attCheck.attestation;
 
+      const pageVerifiedCount = rawPage.orders.reduce(
+        (n: number, o: any) =>
+          n +
+          (o && typeof o === 'object' && Array.isArray(o.lineStatuses) && resolveVerifiedSellerCenterOmsStatus(o).verified
+            ? 1
+            : 0),
+        0,
+      );
+
       if (
         rawPage.sellerId !== att.verifiedShopId ||
         rawPage.pageCount !== att.pageCount ||
         rawPage.totalCount !== att.totalCount ||
-        rawPage.orders.length !== att.pageCount
+        rawPage.orders.length !== att.pageCount ||
+        Boolean(rawPage.hasMore) !== att.hasMore ||
+        pageVerifiedCount !== att.verifiedStatusCount
       ) {
         return c.json(
           createErrorResponse(
@@ -759,7 +771,10 @@ export function createTikTokBridgeRoutes(deps: TikTokBridgeRouteDeps) {
           409,
         );
       }
-      if (!curBridge || curBridge.effectiveStatus !== 'CONNECTED_VERIFIED') {
+      if (
+        !curBridge ||
+        (curBridge.effectiveStatus !== 'CONNECTED_VERIFIED' && curBridge.effectiveStatus !== 'SYNC_STALE')
+      ) {
         return c.json(
           createErrorResponse(
             'BRIDGE_ATTESTATION_REQUIRED',
@@ -802,22 +817,11 @@ export function createTikTokBridgeRoutes(deps: TikTokBridgeRouteDeps) {
         );
       }
 
-      const ingestResult = mapped.verifiedOrders.length > 0
-        ? await service.ingestSnapshot(
-            db,
-            c.env.BUCKET,
-            shopId,
-            mapped.verifiedOrders,
-            webhookService,
-            now,
-            { allowSessionVerification: true },
-          )
-        : { success: true, ingested: 0, duplicate: 0, skipped: 0, rejected: 0, errors: [] };
-
       const hostLabel = typeof body?.hostLabel === 'string' && body.hostLabel.trim()
         ? body.hostLabel.trim().slice(0, 80)
         : 'OWNER_CHROME_CDP';
 
+      // Refresh heartbeat before snapshot ingestion so ingestSnapshot's last_error/last_success_at are preserved.
       await service.recordHeartbeat(db, shopId, {
         sourceMode: 'TIKTOK_SELLER_CENTER_PRIVATE_ENDPOINT',
         maskedAccountIdentity: att.maskedAccountIdentity,
@@ -834,6 +838,18 @@ export function createTikTokBridgeRoutes(deps: TikTokBridgeRouteDeps) {
           vendorAttestedByServer: true,
         },
       });
+
+      const ingestResult = mapped.verifiedOrders.length > 0
+        ? await service.ingestSnapshot(
+            db,
+            c.env.BUCKET,
+            shopId,
+            mapped.verifiedOrders,
+            webhookService,
+            now,
+            { allowSessionVerification: true },
+          )
+        : { success: true, ingested: 0, duplicate: 0, skipped: 0, rejected: 0, errors: [] };
 
       const status = await service.getStatus(db, shopId, now);
       return c.json(createSuccessResponse({

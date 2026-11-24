@@ -299,9 +299,14 @@ export async function readSellerCenterOrdersBounded({
   const bounds=validateBoundedSyncOptions({maxPages,maxOrders,pageDelayMs});
   const base=validateLoopbackCdpUrl(cdpUrl);
   if(!Number.isInteger(timeoutMs)||timeoutMs<7000||timeoutMs>60000)throw Error('CDP_TIMEOUT_INVALID');
-  let browser,tab,targetId=null;
+  let browser,tab,targetId=null,observedSellerId=null;
   const requests=new Map(),orderResponses=[];
   let registryPayload=null;
+  const throwWithObserved=(code)=>{
+    const err=Error(code);
+    if(observedSellerId)err.observedSellerId=observedSellerId;
+    throw err;
+  };
   try{
     const version=await metadata(base,'/json/version');
     browser=await attach(version.webSocketDebuggerUrl);
@@ -346,26 +351,34 @@ export async function readSellerCenterOrdersBounded({
     await tab.send('Page.navigate',{url:ORDER_PAGE});
     const p1Deadline=Date.now()+timeoutMs;
     while(Date.now()<p1Deadline){
+      if(orderResponses.length>=1){
+        const rc=orderResponses[0].json?.code;
+        if(typeof rc==='number'&&rc!==0)throwWithObserved('SESSION_EXPIRED');
+      }
+      if(registryPayload&&typeof registryPayload.code==='number'&&registryPayload.code!==0){
+        throwWithObserved('SESSION_EXPIRED');
+      }
       if(orderResponses.length>=1&&registryPayload)break;
       const probe=await probeTabChallenge(tab);
       const blocked=detectSellerChallengeOrLoginRedirect(probe);
-      if(blocked)throw Error(blocked);
+      if(blocked)throwWithObserved(blocked);
       await pause(350);
     }
     if(!orderResponses.length||!registryPayload){
       const blocked=detectSellerChallengeOrLoginRedirect(await probeTabChallenge(tab));
-      if(blocked)throw Error(blocked);
-      throw Error(!orderResponses.length?'SELLER_ORDER_ENDPOINT_NOT_OBSERVED':'SELLER_REGISTRY_ENDPOINT_NOT_OBSERVED');
+      if(blocked)throwWithObserved(blocked);
+      throwWithObserved(!orderResponses.length?'SELLER_ORDER_ENDPOINT_NOT_OBSERVED':'SELLER_REGISTRY_ENDPOINT_NOT_OBSERVED');
     }
     const p1Blocked=detectSellerChallengeOrLoginRedirect({
       ...(await probeTabChallenge(tab)),
       responseCode:orderResponses[0].json?.code??0,
     });
-    if(p1Blocked)throw Error(p1Blocked);
+    if(p1Blocked)throwWithObserved(p1Blocked);
 
     const sellers=parseSellerCenterSellerRegistry(registryPayload);
     const identity=sellers.find(x=>x.sellerId===orderResponses[0].sellerId&&x.region==='VN');
-    if(!identity)throw Error('SELLER_IDENTITY_NOT_VERIFIED');
+    if(!identity)throwWithObserved('SELLER_IDENTITY_NOT_VERIFIED');
+    observedSellerId=identity.sellerId;
     const allowedSellerIds=sellers.map(x=>x.sellerId);
 
     const seenOrderIds=new Set();
@@ -385,12 +398,12 @@ export async function readSellerCenterOrdersBounded({
       await pause(bounds.pageDelayMs);
       const probe=await probeTabChallenge(tab);
       const blockedBeforeClick=detectSellerChallengeOrLoginRedirect(probe);
-      if(blockedBeforeClick)throw Error(blockedBeforeClick);
+      if(blockedBeforeClick)throwWithObserved(blockedBeforeClick);
 
       const expectedCount=orderResponses.length+1;
       const clickRes=await tab.send('Runtime.evaluate',{
         expression:`(()=>{
-          const next=document.querySelector('li.p-pagination-item-next:not(.p-pagination-item-disabled),li.arco-pagination-item-next:not(.arco-pagination-item-disabled),button[aria-label*="next" i]:not([disabled])');
+          const next=document.querySelector('li.p-pagination-item-next:not(.p-pagination-item-disabled),li.arco-pagination-item-next:not(.p-pagination-item-disabled),button[aria-label*="next" i]:not([disabled])');
           if(!next)return false;
           next.click();
           return true;
@@ -403,13 +416,14 @@ export async function readSellerCenterOrdersBounded({
       while(Date.now()<pageWaitUntil){
         if(orderResponses.length>=expectedCount)break;
         const pBlocked=detectSellerChallengeOrLoginRedirect(await probeTabChallenge(tab));
-        if(pBlocked)throw Error(pBlocked);
+        if(pBlocked)throwWithObserved(pBlocked);
         await pause(300);
       }
       if(orderResponses.length<expectedCount)break;
       const nextRaw=orderResponses[expectedCount-1];
       const nextBlocked=detectSellerChallengeOrLoginRedirect({responseCode:nextRaw.json?.code??0});
-      if(nextBlocked)throw Error(nextBlocked);
+      if(nextBlocked)throwWithObserved(nextBlocked);
+      if(nextRaw.sellerId!==identity.sellerId)throwWithObserved('SELLER_IDENTITY_MISMATCH');
 
       lastParsed=parseSellerCenterOrderPage(nextRaw.json,identity.sellerId,allowedSellerIds);
       pagesFetched++;
@@ -456,13 +470,14 @@ export async function syncSellerCenterOrdersViaCdp({
   }catch(err){
     const reason=err?.message;
     const isBlocked=reason==='CAPTCHA_REQUIRED'||reason==='LOGIN_REDIRECT'||reason==='SESSION_EXPIRED';
-    if(isBlocked&&typeof shopIdHint==='string'&&/^\d{6,32}$/.test(shopIdHint.trim())){
+    const targetShopId=err?.observedSellerId||shopIdHint;
+    if(isBlocked&&typeof targetShopId==='string'&&/^\d{6,32}$/.test(targetShopId.trim())){
       await invokeOmihubApiInChromeTab({
         cdpUrl,
         omihubOrigin:webOrigin,
         apiBaseUrl:apiOrigin,
         path:'/api/v1/channels/tiktok/bridge/report-session-blocked',
-        body:{shopId:shopIdHint.trim(),reason,hostLabel},
+        body:{shopId:targetShopId.trim(),reason,hostLabel},
         timeoutMs,
       }).catch(()=>null);
     }

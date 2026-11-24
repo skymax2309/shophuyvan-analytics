@@ -1,6 +1,7 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
-import { createHmac } from 'node:crypto';
+import { createHash, createHmac } from 'node:crypto';
+import http from 'node:http';
 import { readFileSync, readdirSync } from 'node:fs';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
@@ -33,6 +34,7 @@ import {
   validateHttpOrigin,
   validateBoundedSyncOptions,
   detectSellerChallengeOrLoginRedirect,
+  readSellerCenterOrdersBounded,
   summarizeSellerOrderPage,
 } from '../../services/app/src/modules/channels/tiktok/tiktok-seller-endpoint-reader.mjs';
 
@@ -865,6 +867,12 @@ describe('R39 TikTok authenticated Seller Center private response contract, read
       ENVIRONMENT: 'test' as const,
     };
 
+    // Seed another channel shop for WRONG_CHANNEL_SHOP negative tests
+    rawDb.exec(`
+      INSERT INTO shops (id, channel, shop_id, shop_name, auth_status, created_at, updated_at)
+      VALUES ('shop_shopee_178449745', 'shopee', '178449745', 'Shopee Main', 'ACTIVE', ${now}, ${now});
+    `);
+
     const staffAuth = new StaffAuthService(jwtSecret);
     const adminToken = await staffAuth.issueJwt({
       id: 'usr_admin_t3',
@@ -1063,5 +1071,299 @@ describe('R39 TikTok authenticated Seller Center private response contract, read
     });
     assert.equal(blockedAfterSyncRes.status, 409);
     assert.equal(((await blockedAfterSyncRes.json()) as any).error.code, 'SESSION_REAUTH_REQUIRED');
+
+    // 9. P1 #1 + P2 #3 regression: recover from BLOCKED, age last_success_at > 24h (SYNC_STALE), re-attest & sync cleanly, and preserve lastError if rejected
+    const recAtt = buildSellerCenterEndpointAttestation({
+      identity,
+      page: shipPage,
+      verifiedAtEpochMs: Date.now(),
+      nonce: 't3_recover_stale_000006',
+    });
+    assert.equal(
+      (await call('/api/v1/channels/tiktok/bridge/attest-seller-center', 'POST', adminToken, {
+        shopId: sellerId,
+        attestation: recAtt,
+        recoverBlockedSession: true,
+      })).status,
+      200,
+    );
+    const stale25hAgo = Date.now() - 25 * 60 * 60 * 1000;
+    rawDb.prepare('UPDATE tiktok_bridge_sessions SET last_success_at = ?, last_heartbeat_at = ? WHERE shop_id = ?').run(stale25hAgo, stale25hAgo, sellerId);
+    const day2Attest = await call('/api/v1/channels/tiktok/bridge/attest-seller-center', 'POST', adminToken, {
+      shopId: sellerId,
+      attestation: buildSellerCenterEndpointAttestation({
+        identity,
+        page: shipPage,
+        verifiedAtEpochMs: Date.now(),
+        nonce: 't3_day2_re_attest_000007',
+      }),
+    });
+    assert.equal(day2Attest.status, 200);
+    assert.equal(((await day2Attest.json()) as any).data.status.effectiveStatus, 'SYNC_STALE');
+
+    const day2Sync = await call('/api/v1/channels/tiktok/bridge/sync-seller-center-orders', 'POST', adminToken, {
+      shopId: sellerId,
+      attestation: buildSellerCenterEndpointAttestation({
+        identity,
+        page: shipPage,
+        verifiedAtEpochMs: Date.now(),
+        nonce: 't3_day2_sync_recover_000008',
+      }),
+      page: shipPage,
+    });
+    assert.equal(day2Sync.status, 200);
+    const day2SyncJson = (await day2Sync.json()) as any;
+    assert.equal(day2SyncJson.data.providerConnectionState, 'CONNECTED');
+    assert.equal(day2SyncJson.data.status.effectiveStatus, 'CONNECTED_VERIFIED');
+
+    // P2 #3: rejected order (tenant collision) keeps lastError visible in response and D1 status
+    const shopBId = '8888888888888888888';
+    const shopBIdentity = { sellerId: shopBId, region: 'VN', shopName: 'Shop B Collision', isVisible: true };
+    const shopBPage = parseSellerCenterOrderPage(
+      payload([makeOrder('TT-COLLISION-1', [102, 305, 121], 1)]),
+      shopBId,
+      [shopBId],
+    );
+    assert.equal(
+      (await call('/api/v1/channels/tiktok/bridge/attest-seller-center', 'POST', adminToken, {
+        shopId: shopBId,
+        attestation: buildSellerCenterEndpointAttestation({
+          identity: shopBIdentity,
+          page: shopBPage,
+          verifiedAtEpochMs: Date.now(),
+          nonce: 't3_shopb_attest_000009a',
+        }),
+      })).status,
+      200,
+    );
+    assert.equal(
+      (await call('/api/v1/channels/tiktok/bridge/sync-seller-center-orders', 'POST', adminToken, {
+        shopId: shopBId,
+        attestation: buildSellerCenterEndpointAttestation({
+          identity: shopBIdentity,
+          page: shopBPage,
+          verifiedAtEpochMs: Date.now(),
+          nonce: 't3_shopb_sync_000009b',
+        }),
+        page: shopBPage,
+      })).status,
+      200,
+    );
+
+    const collisionPage = parseSellerCenterOrderPage(
+      payload([makeOrder('TT-COLLISION-1', [102, 305, 121], 1)]),
+      sellerId,
+      [sellerId],
+    );
+    const colSync = await call('/api/v1/channels/tiktok/bridge/sync-seller-center-orders', 'POST', adminToken, {
+      shopId: sellerId,
+      attestation: buildSellerCenterEndpointAttestation({
+        identity,
+        page: collisionPage,
+        verifiedAtEpochMs: Date.now(),
+        nonce: 't3_collision_last_error_000009',
+      }),
+      page: collisionPage,
+    });
+    assert.equal(colSync.status, 200);
+    const colJson = (await colSync.json()) as any;
+    assert.equal(colJson.data.d1Rejected, 1);
+    assert.ok(typeof colJson.data.status.lastError === 'string' && colJson.data.status.lastError.includes('rejected'));
+
+    // 10. Negative path checks (P2 #4 / #6): missing shop, wrong channel, attestation mismatch, forbidden fields, >50 page.orders, and report-session-blocked auth
+    assert.equal((await call('/api/v1/channels/tiktok/bridge/sync-seller-center-orders', 'POST', adminToken, {
+      shopId: '178449745',
+      attestation: buildSellerCenterEndpointAttestation({
+        identity: { sellerId: '178449745', region: 'VN', shopName: 'Shopee', isVisible: true },
+        page: parseSellerCenterOrderPage(payload([makeOrder('TT-WC-1', [102, 305, 121], 1)]), '178449745', ['178449745']),
+        verifiedAtEpochMs: Date.now(),
+        nonce: 't3_wrong_channel_000010',
+      }),
+      page: parseSellerCenterOrderPage(payload([makeOrder('TT-WC-1', [102, 305, 121], 1)]), '178449745', ['178449745']),
+    })).status, 403);
+
+    const unregId = '7499999999999999999';
+    const unregPage = parseSellerCenterOrderPage(payload([makeOrder('TT-UNREG-1', [102, 305, 121], 1)]), unregId, [unregId]);
+    assert.equal((await call('/api/v1/channels/tiktok/bridge/sync-seller-center-orders', 'POST', adminToken, {
+      shopId: unregId,
+      attestation: buildSellerCenterEndpointAttestation({
+        identity: { sellerId: unregId, region: 'VN', shopName: 'Unreg', isVisible: true },
+        page: unregPage,
+        verifiedAtEpochMs: Date.now(),
+        nonce: 't3_unreg_shop_000011',
+      }),
+      page: unregPage,
+    })).status, 404);
+
+    assert.equal((await call('/api/v1/channels/tiktok/bridge/sync-seller-center-orders', 'POST', adminToken, {
+      shopId: sellerId,
+      cookies: 'secret',
+      page: shipPage,
+    })).status, 400);
+    assert.equal((await call('/api/v1/channels/tiktok/bridge/sync-seller-center-orders', 'POST', adminToken, {
+      shopId: sellerId,
+      profileDir: 'C:\\evil',
+      page: shipPage,
+    })).status, 400);
+    assert.equal((await call('/api/v1/channels/tiktok/bridge/sync-seller-center-orders', 'POST', adminToken, {
+      shopId: sellerId,
+      page: { ...shipPage, orders: Array.from({ length: SELLER_CENTER_SYNC_BATCH_CAP + 1 }, (_, i) => shipPage.orders[0]) },
+    })).status, 400);
+    assert.equal((await call('/api/v1/channels/tiktok/bridge/sync-seller-center-orders', 'POST', adminToken, {
+      shopId: sellerId,
+      attestation: buildSellerCenterEndpointAttestation({
+        identity,
+        page: shipPage,
+        verifiedAtEpochMs: Date.now(),
+        nonce: 't3_att_mismatch_000012',
+      }),
+      page: { ...shipPage, hasMore: !shipPage.hasMore },
+    })).status, 400);
+
+    // Raw page hardening (P2 #4): missing trackingNumbers does not throw TypeError, null order throws typed error
+    const noTrackPage = { ...shipPage, orders: [{ ...shipPage.orders[0], trackingNumbers: undefined }] } as any;
+    assert.equal(mapSellerCenterPageToVerifiedCoreOrders(noTrackPage, sellerId).verifiedOrders.length, 1);
+    assert.throws(() => mapSellerCenterPageToVerifiedCoreOrders({ ...shipPage, orders: [null] } as any, sellerId), /TIKTOK_SELLER_ORDER_INVALID/);
+
+    // report-session-blocked negative paths
+    assert.equal((await call('/api/v1/channels/tiktok/bridge/report-session-blocked', 'POST', undefined, { shopId: sellerId, reason: 'CAPTCHA_REQUIRED' })).status, 401);
+    assert.equal((await call('/api/v1/channels/tiktok/bridge/report-session-blocked', 'POST', packerToken, { shopId: sellerId, reason: 'CAPTCHA_REQUIRED' })).status, 403);
+    assert.equal((await call('/api/v1/channels/tiktok/bridge/report-session-blocked', 'POST', scopedOpToken, { shopId: sellerId, reason: 'CAPTCHA_REQUIRED' })).status, 403);
+    assert.equal((await call('/api/v1/channels/tiktok/bridge/report-session-blocked', 'POST', adminToken, { shopId: sellerId, reason: 'UNKNOWN_REASON' })).status, 400);
+    assert.equal((await call('/api/v1/channels/tiktok/bridge/report-session-blocked', 'POST', adminToken, { shopId: '178449745', reason: 'CAPTCHA_REQUIRED' })).status, 403);
+    assert.equal((await call('/api/v1/channels/tiktok/bridge/report-session-blocked', 'POST', adminToken, { shopId: unregId, reason: 'CAPTCHA_REQUIRED' })).status, 404);
+  });
+
+  it('T3 CDP Reader (P1 #2): readSellerCenterOrdersBounded enforces same-sellerId on page 2..N, dedupes, and closes tab', async () => {
+    const decodeNextWsFrame = (buf: Buffer): { msg: any; rest: Buffer; close?: boolean } | null => {
+      if (buf.length < 2) return null;
+      const opcode = buf[0] & 0x0f;
+      const masked = (buf[1] & 0x80) !== 0;
+      let len = buf[1] & 0x7f;
+      let offset = 2;
+      if (len === 126) {
+        if (buf.length < 4) return null;
+        len = buf.readUInt16BE(2);
+        offset = 4;
+      }
+      const total = offset + (masked ? 4 : 0) + len;
+      if (buf.length < total) return null;
+      if (opcode === 8) return { msg: null, rest: buf.subarray(total), close: true };
+      const mask = masked ? buf.subarray(offset, offset + 4) : null;
+      offset += masked ? 4 : 0;
+      const out = Buffer.alloc(len);
+      for (let i = 0; i < len; i++) out[i] = mask ? (buf[offset + i] ^ mask[i % 4]) : buf[offset + i];
+      return { msg: opcode === 1 ? JSON.parse(out.toString('utf8')) : null, rest: buf.subarray(total) };
+    };
+    const encodeWsFrame = (obj: unknown) => {
+      const payloadBuf = Buffer.from(JSON.stringify(obj), 'utf8');
+      if (payloadBuf.length < 126) return Buffer.concat([Buffer.from([0x81, payloadBuf.length]), payloadBuf]);
+      const hdr = Buffer.alloc(4);
+      hdr[0] = 0x81; hdr[1] = 126; hdr.writeUInt16BE(payloadBuf.length, 2);
+      return Buffer.concat([hdr, payloadBuf]);
+    };
+
+    const otherSellerId = '9999999999999999991';
+    const twoSellerRegistry = {
+      code: 0,
+      data: {
+        sellers_data: {
+          grp: {
+            global_seller: {
+              seller_map: [
+                { seller_id: sellerId, region: 'VN', shop_name: 'Shop A', is_visible: true },
+                { seller_id: otherSellerId, region: 'VN', shop_name: 'Shop B', is_visible: true },
+              ],
+            },
+          },
+        },
+      },
+    };
+    const p1Order = sourceOrder() as any; p1Order.main_order_id = 'TT-P1-A';
+    const p2Order = sourceOrder() as any; p2Order.main_order_id = 'TT-P2-B';
+    const p1Raw = { code: 0, data: { main_orders: [p1Order], has_more: true, total_count: 2 } };
+    const p2Raw = { code: 0, data: { main_orders: [p2Order], has_more: false, total_count: 2 } };
+
+    let closedTargetCount = 0;
+    let page2SellerId = otherSellerId;
+    let port = 0;
+    const server = http.createServer((req, res) => {
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      if (req.url === '/json/version') res.end(JSON.stringify({ webSocketDebuggerUrl: `ws://127.0.0.1:${port}/browser` }));
+      else res.end(JSON.stringify([{ id: 'TAB-1', type: 'page', webSocketDebuggerUrl: `ws://127.0.0.1:${port}/tab1` }]));
+    });
+    server.on('upgrade', (req, socket) => {
+      const key = String(req.headers['sec-websocket-key'] || '');
+      const accept = createHash('sha1').update(key + '258EAFA5-E914-47DA-95CA-C5AB0DC85B11').digest('base64');
+      socket.write(`HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: ${accept}\r\n\r\n`);
+      let rxBuf = Buffer.alloc(0);
+      socket.on('data', (chunk) => {
+        rxBuf = Buffer.concat([rxBuf, chunk]);
+        while (rxBuf.length >= 2) {
+          const decoded = decodeNextWsFrame(rxBuf);
+          if (!decoded) break;
+          rxBuf = decoded.rest;
+          if (decoded.close) { socket.end(); return; }
+          const msg = decoded.msg;
+          if (!msg?.id) continue;
+          const send = (res: unknown) => socket.write(encodeWsFrame({ id: msg.id, result: res }));
+          const ev = (method: string, params: unknown) => socket.write(encodeWsFrame({ method, params }));
+          if (msg.method === 'Target.createTarget') { send({ targetId: 'TAB-1' }); continue; }
+          if (msg.method === 'Target.closeTarget') { closedTargetCount++; send({}); continue; }
+          if (msg.method === 'Page.navigate') {
+            send({});
+            setTimeout(() => {
+              ev('Network.requestWillBeSent', { requestId: 'reg1', request: { url: `https://seller-vn.tiktok.com${TIKTOK_SELLER_REGISTRY}`, method: 'POST' } });
+              ev('Network.loadingFinished', { requestId: 'reg1' });
+              ev('Network.requestWillBeSent', { requestId: 'ord1', request: { url: `https://seller-vn.tiktok.com${TIKTOK_SELLER_ORDER_LIST}?seller_id=${sellerId}`, method: 'POST' } });
+              ev('Network.loadingFinished', { requestId: 'ord1' });
+            }, 20);
+            continue;
+          }
+          if (msg.method === 'Network.getResponseBody') {
+            const id = msg.params?.requestId;
+            const body = id === 'reg1' ? twoSellerRegistry : id === 'ord1' ? p1Raw : p2Raw;
+            send({ base64Encoded: false, body: JSON.stringify(body) });
+            continue;
+          }
+          if (msg.method === 'Runtime.evaluate') {
+            const expr = String(msg.params?.expression || '');
+            if (expr.includes('location.href')) {
+              send({ result: { value: { currentUrl: 'https://seller-vn.tiktok.com/order?tab=all', domText: '' } } });
+            } else if (expr.includes('pagination-item-next')) {
+              send({ result: { value: true } });
+              setTimeout(() => {
+                ev('Network.requestWillBeSent', { requestId: 'ord2', request: { url: `https://seller-vn.tiktok.com${TIKTOK_SELLER_ORDER_LIST}?seller_id=${page2SellerId}`, method: 'POST' } });
+                ev('Network.loadingFinished', { requestId: 'ord2' });
+              }, 20);
+            } else {
+              send({ result: { value: null } });
+            }
+            continue;
+          }
+          send({});
+        }
+      });
+    });
+
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', () => { port = (server.address() as any).port; resolve(); }));
+    try {
+      // Page 2 switches to Shop B -> must reject fail-closed with SELLER_IDENTITY_MISMATCH and still close tab
+      await assert.rejects(
+        () => readSellerCenterOrdersBounded({ cdpUrl: `http://127.0.0.1:${port}`, maxPages: 2, maxOrders: 20, pageDelayMs: 600, timeoutMs: 8000 }),
+        /SELLER_IDENTITY_MISMATCH/,
+      );
+      assert.equal(closedTargetCount, 1);
+
+      // Page 2 matches Shop A and contains duplicate + new order -> dedupes & collects cleanly
+      page2SellerId = sellerId;
+      p2Raw.data.main_orders = [p1Order, p2Order];
+      const okBatch = await readSellerCenterOrdersBounded({ cdpUrl: `http://127.0.0.1:${port}`, maxPages: 2, maxOrders: 20, pageDelayMs: 600, timeoutMs: 8000 });
+      assert.equal(okBatch.pagesFetched, 2);
+      assert.deepEqual(okBatch.orders.map((o: any) => o.orderId), ['TT-P1-A', 'TT-P2-B']);
+      assert.equal(closedTargetCount, 2);
+    } finally {
+      server.close();
+    }
   });
 });
