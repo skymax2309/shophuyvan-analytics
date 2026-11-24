@@ -1252,11 +1252,14 @@
         : `<div style="font-size:11px; color:#94a3b8; font-style:italic; margin-top:3px;">Chưa có tên khách</div>`;
 
       const createdMs = Number(order.created_at || 0);
-      const createdDateObj = createdMs > 0 ? new Date(createdMs) : null;
-      const createdDisplay = (createdDateObj && !Number.isNaN(createdDateObj.getTime()))
-        ? `${createdDateObj.toLocaleTimeString('vi-VN', { hour: '2-digit', minute: '2-digit' })} - ${createdDateObj.toLocaleDateString('vi-VN')}`
-        : '—';
-      const relAge = formatRelativeOrderAge(createdMs);
+      const isPendingSourceDate =
+        createdMs <= 0 || String(order.source_created_at_status || '') === 'PENDING_SOURCE_VERIFICATION';
+      const createdDateObj = !isPendingSourceDate ? new Date(createdMs) : null;
+      const isValidCreatedDate = Boolean(createdDateObj && !Number.isNaN(createdDateObj.getTime()));
+      const createdDisplay = isValidCreatedDate
+        ? `${createdDateObj.toLocaleTimeString('vi-VN', { hour: '2-digit', minute: '2-digit', timeZone: 'Asia/Ho_Chi_Minh' })} - ${createdDateObj.toLocaleDateString('vi-VN', { timeZone: 'Asia/Ho_Chi_Minh' })}`
+        : 'Chờ xác minh ngày nguồn';
+      const relAge = isValidCreatedDate ? formatRelativeOrderAge(createdMs) : '';
 
       const actionButtonsHtml = `
         <div style="display:flex; gap:4px; justify-content:flex-end; align-items:center; flex-wrap:wrap;">

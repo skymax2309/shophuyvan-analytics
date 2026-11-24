@@ -144,6 +144,9 @@ export interface IngestSnapshotOrder {
   readonly buyerPhone?: string;
   readonly trackingNumber?: string;
   readonly shippingCarrier?: string;
+  readonly providerCreatedAt?: unknown;
+  readonly createTime?: unknown;
+  readonly updateTime?: unknown;
   readonly providerEventTimestamp?: unknown;
   readonly items?: ReadonlyArray<{
     readonly sku: string;
@@ -1042,6 +1045,14 @@ export class TikTokBridgeService {
         }
 
         const status = statusRes.status;
+        const providerCreatedAt =
+          (order as any).providerCreatedAt !== undefined && (order as any).providerCreatedAt !== null
+            ? (order as any).providerCreatedAt
+            : (order as any).createTime;
+        const providerEventTimestamp =
+          (order as any).providerEventTimestamp ??
+          (order as any).updateTime ??
+          (order as any).createTime;
         const parsed = {
           orderSn,
           channel: 'tiktok',
@@ -1053,7 +1064,8 @@ export class TikTokBridgeService {
           buyerPhone: (order as any).buyerPhone || (order as any).recipientAddress?.phone,
           trackingNumber: (order as any).trackingNumber,
           shippingCarrier: (order as any).shippingCarrier,
-          providerEventTimestamp: (order as any).providerEventTimestamp || (order as any).createTime,
+          ...(providerCreatedAt !== undefined && providerCreatedAt !== null ? { providerCreatedAt } : {}),
+          providerEventTimestamp,
           items: (order as any).items || ((order as any).itemList || []).map((it: any) => ({
             sku: it.sku || it.skuId || it.sku_id,
             itemName: it.itemName || it.productName || it.product_name,

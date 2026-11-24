@@ -47,6 +47,10 @@ import {
   type OrderPeriodScope,
 } from './modules/orders/order-period.util.ts';
 import { OrderService } from './modules/orders/order.service.ts';
+import {
+  OrderTimestampReconcilerService,
+  OrderTimestampReconcileError,
+} from './modules/orders/order-timestamp-reconciler.service.ts';
 import { ShippingLabelService } from './modules/orders/shipping-label.service.ts';
 import { WebhookIngestionService } from './modules/channels/webhook-ingestion.service.ts';
 import { OrderEventSchemaError } from './modules/channels/order-event-cursor.service.ts';
@@ -108,6 +112,7 @@ registry.register(new LazadaOmsConnector());
 registry.register(new TikTokConnector());
 
 const orderService = new OrderService();
+const orderTimestampReconciler = new OrderTimestampReconcilerService();
 const labelService = new ShippingLabelService();
 const webhookService = new WebhookIngestionService();
 const skuMappingService = new SkuMappingService();
@@ -1698,6 +1703,8 @@ app.post('/api/v1/shops/:shopId/sync-orders', async (c) => {
         buyerName: order.buyerName,
         trackingNumber: order.trackingNumber,
         shippingCarrier: order.shippingCarrier,
+        providerCreatedAt: order.createdAtIso,
+        providerEventTimestamp: order.updatedAtIso ?? order.createdAtIso,
         items: order.items.map((it) => ({
           sku: it.externalSku,
           itemName: it.itemName,
@@ -1974,6 +1981,101 @@ app.post('/api/v1/orders/arrange-shipment', async (c) => {
   }
 });
 
+// 4B. Scoped Order Source Creation Timestamp Reconcile / Audited Repair
+app.post('/api/v1/orders/reconcile-source-timestamps', async (c) => {
+  try {
+    const validatedEnv = validateCloudflareEnv(c.env);
+    const body = await c.req.json().catch(() => ({} as Record<string, unknown>));
+    if (!body || typeof body !== 'object' || Array.isArray(body)) {
+      return c.json(createErrorResponse(StandardErrorCodes.BAD_REQUEST, 'JSON object body is required.'), 400);
+    }
+
+    const shopId = String((body as any).shopId || (body as any).shop_id || '').trim();
+    if (!shopId) {
+      return c.json(createErrorResponse(StandardErrorCodes.BAD_REQUEST, 'shopId is required.'), 400);
+    }
+    enforceStaffRbac(c, { shopId, allowedRoles: ['ADMIN', 'OPERATOR'] });
+
+    const channel = String((body as any).channel || '').trim().toLowerCase();
+    const mode = String((body as any).mode || 'provider_api').trim();
+    const dryRun = (body as any).dryRun !== false;
+    const reason = typeof (body as any).reason === 'string' ? (body as any).reason : undefined;
+    const sourceRef = typeof (body as any).sourceRef === 'string' ? (body as any).sourceRef : '';
+    const claims = c.get('staffClaims');
+    const operatorId = claims?.sub || 'staff_operator';
+
+    let result;
+    if (mode === 'verified_source_map') {
+      const items = Array.isArray((body as any).items) ? (body as any).items : [];
+      result = await orderTimestampReconciler.reconcileFromVerifiedSourceMap(validatedEnv.DB, {
+        shopId,
+        channel,
+        sourceRef,
+        reason,
+        dryRun,
+        operatorId,
+        items,
+      });
+    } else if (mode === 'provider_api') {
+      if (channel === 'tiktok') {
+        return c.json(
+          createErrorResponse(
+            'UNSUPPORTED_CHANNEL',
+            'TikTok Shop uses verified_source_map from Seller Center session, never Partner API.'
+          ),
+          400
+        );
+      }
+      const tokenManager = getTokenManagerService(c);
+      const authCtx = await tokenManager.ensureValidShopAuth(validatedEnv.DB, registry, {
+        channel,
+        shopId,
+      });
+      const connector = registry.resolve(channel);
+      result = await orderTimestampReconciler.reconcileFromProviderApi(validatedEnv.DB, {
+        shopId,
+        channel,
+        sourceRef: sourceRef || undefined,
+        reason,
+        dryRun,
+        operatorId,
+        sinceDays: typeof (body as any).sinceDays === 'number' ? (body as any).sinceDays : undefined,
+        limit: typeof (body as any).limit === 'number' ? (body as any).limit : undefined,
+        offset: typeof (body as any).offset === 'number' ? (body as any).offset : undefined,
+        orderSns: Array.isArray((body as any).orderSns) ? (body as any).orderSns : undefined,
+        authContext: authCtx,
+        connector,
+      });
+    } else {
+      return c.json(
+        createErrorResponse(StandardErrorCodes.BAD_REQUEST, `Unsupported mode '${mode}'. Use 'provider_api' or 'verified_source_map'.`),
+        400
+      );
+    }
+
+    if (!dryRun && result.repairedCount > 0) {
+      analyticsService.invalidateCache(shopId);
+      const cacheStorage = typeof caches !== 'undefined' ? (caches as any).default : undefined;
+      if (cacheStorage && typeof cacheStorage.delete === 'function') {
+        await Promise.all([
+          cacheStorage.delete(analyticsService.buildCacheKey('all')).catch(() => false),
+          cacheStorage.delete(analyticsService.buildCacheKey(shopId)).catch(() => false),
+        ]);
+      }
+    }
+
+    return c.json(createSuccessResponse(result));
+  } catch (err: any) {
+    if (isForbiddenError(err)) {
+      return c.json(createErrorResponse(StandardErrorCodes.FORBIDDEN, err.message), 403);
+    }
+    if (err instanceof OrderTimestampReconcileError) {
+      return c.json(createErrorResponse(err.code, err.message), err.httpStatus);
+    }
+    return c.json(createErrorResponse(StandardErrorCodes.BAD_REQUEST, err.message), 400);
+  }
+});
+
 // 5. Thermal Shipping Label Proxy
 app.get('/api/v1/orders/:orderSn/label', async (c) => {
   try {
@@ -2139,6 +2241,8 @@ app.post('/api/webhooks/shopee', async (c) => {
       rawShopeeAmount !== null &&
       rawShopeeAmount !== '' &&
       Number.isFinite(Number(rawShopeeAmount));
+    const providerCreatedAt =
+      parsed.data?.create_time ?? parsed.create_time;
     const providerEventTimestamp =
       parsed.data?.update_time ?? parsed.update_time ?? parsed.timestamp;
 
@@ -2154,6 +2258,7 @@ app.post('/api/webhooks/shopee', async (c) => {
         warehouseStatus: 'CHO_XAC_NHAN',
         totalAmount: hasShopeeAmount ? Number(rawShopeeAmount) : undefined,
         trackingNumber: parsed.data?.tracking_number,
+        providerCreatedAt,
         providerEventTimestamp,
         providerEventType: parsed.code !== undefined ? String(parsed.code) : parsed.event_type ?? null,
       },
@@ -2312,6 +2417,8 @@ app.post('/api/webhooks/lazada', async (c) => {
       rawPrice !== '' &&
       Number.isFinite(Number(rawPrice));
     const totalAmount = hasExplicitPrice ? Number(rawPrice) : undefined;
+    const providerCreatedAt =
+      parsed.data?.created_at ?? parsed.created_at ?? parsed.data?.create_time ?? parsed.create_time;
     const providerEventTimestamp =
       parsed.data?.status_update_time ??
       parsed.data?.update_time ??
@@ -2332,6 +2439,7 @@ app.post('/api/webhooks/lazada', async (c) => {
         totalAmount,
         trackingNumber: parsed.data?.tracking_code || parsed.data?.tracking_number || parsed.tracking_number,
         shippingCarrier: parsed.data?.shipment_provider || parsed.shipping_carrier,
+        providerCreatedAt,
         providerEventTimestamp,
         providerEventId: parsed.data?.trade_order_line_id ? String(parsed.data.trade_order_line_id) : null,
         providerEventType: messageType !== undefined ? String(messageType) : parsed.event_type ?? null,
@@ -2454,6 +2562,8 @@ app.post('/api/webhooks/tiktok', async (c) => {
       rawTtsAmount !== null &&
       rawTtsAmount !== '' &&
       Number.isFinite(Number(rawTtsAmount));
+    const providerCreatedAt =
+      parsed.data?.create_time ?? parsed.create_time;
     const providerEventTimestamp =
       parsed.data?.update_time ?? parsed.update_time ?? parsed.timestamp ?? parsed.data?.create_time;
 
@@ -2470,6 +2580,7 @@ app.post('/api/webhooks/tiktok', async (c) => {
         totalAmount: hasTtsAmount ? Number(rawTtsAmount) : undefined,
         trackingNumber: parsed.data?.tracking_number || parsed.tracking_number,
         shippingCarrier: parsed.data?.shipping_provider || parsed.shipping_provider,
+        providerCreatedAt,
         providerEventTimestamp,
         providerEventType: parsed.type !== undefined ? String(parsed.type) : parsed.event_type ?? null,
       },
@@ -2568,11 +2679,14 @@ app.post('/api/v1/channels/tiktok/import-csv', async (c) => {
             price: it.unitPrice,
           })),
         };
+        const parsedCsvInput = order.createdAtIso
+          ? { ...canonicalCsvPayload, providerCreatedAt: order.createdAtIso }
+          : canonicalCsvPayload;
         const ingestRes = await webhookService.ingestOrderWebhook(
           validatedEnv.BUCKET,
           validatedEnv.DB,
           JSON.stringify(canonicalCsvPayload),
-          canonicalCsvPayload,
+          parsedCsvInput,
           { skipIfUnchanged: true }
         );
         const actionStr = String(ingestRes?.action || '');

@@ -2,6 +2,7 @@ import type {
   ExternalOrderPayload,
   OrderItem,
 } from '../../../../../packages/contracts/channel-connector.contract';
+import { toAuthoritativeIsoString } from '../provider-timestamp.util.ts';
 
 export interface CsvOrderParseResult {
   readonly validOrders: ReadonlyArray<ExternalOrderPayload>;
@@ -139,7 +140,7 @@ export function parseTikTokOrderCsv(
     buyerPhoneMasked?: string;
     trackingNumber?: string;
     shippingCarrier?: string;
-    createdAtIso: string;
+    createdAtIso?: string;
     items: OrderItem[];
   }>();
 
@@ -179,13 +180,9 @@ export function parseTikTokOrderCsv(
     const shippingCarrier = colCarrier !== -1 ? sanitizeCsvCell(cells[colCarrier] || '') : undefined;
     const status = colStatus !== -1 ? normalizeOrderStatus(cells[colStatus] || '') : 'READY_TO_SHIP';
 
-    let createdAtIso = new Date().toISOString();
-    if (colCreatedAt !== -1 && cells[colCreatedAt]) {
-      const parsedDate = Date.parse(cells[colCreatedAt]);
-      if (!isNaN(parsedDate)) {
-        createdAtIso = new Date(parsedDate).toISOString();
-      }
-    }
+    const createdAtIso = colCreatedAt !== -1 && cells[colCreatedAt]
+      ? toAuthoritativeIsoString(cells[colCreatedAt])
+      : undefined;
 
     const item: OrderItem = {
       externalSku: sku,

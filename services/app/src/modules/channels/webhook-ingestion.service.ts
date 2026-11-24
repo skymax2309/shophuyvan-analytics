@@ -11,6 +11,12 @@ import {
   type EvaluatedOrderEvent,
   type OrderEventIngestSource,
 } from './order-event-cursor.service.ts';
+import {
+  parseAuthoritativeProviderTimestampMs,
+  resolveOrderSourceCreatedAtStatus,
+  UNVERIFIED_ORDER_CREATED_AT_MS,
+  type OrderSourceCreatedAtStatus,
+} from './provider-timestamp.util.ts';
 
 export interface IngestedWebhookResult {
   readonly success: boolean;
@@ -25,6 +31,8 @@ export interface IngestedWebhookResult {
   readonly conflictFlagged?: boolean;
   readonly cursorEventTs?: number | null;
   readonly eventVersion?: number;
+  readonly createdAtMs?: number;
+  readonly sourceCreatedAtStatus?: OrderSourceCreatedAtStatus;
 }
 
 export interface WebhookRawOrderInput {
@@ -39,6 +47,7 @@ export interface WebhookRawOrderInput {
   readonly buyerPhone?: string;
   readonly trackingNumber?: string;
   readonly shippingCarrier?: string;
+  readonly providerCreatedAt?: unknown;
   readonly providerEventTimestamp?: unknown;
   readonly providerEventId?: string | null;
   readonly providerEventType?: string | null;
@@ -66,6 +75,7 @@ interface ExistingOrderSnapshot {
   readonly tracking_number?: string | null;
   readonly shipping_carrier?: string | null;
   readonly r2_payload_key?: string | null;
+  readonly created_at?: number;
 }
 
 export class WebhookIngestionService {
@@ -116,7 +126,7 @@ export class WebhookIngestionService {
     try {
       const stmt = db
         .prepare(
-          'SELECT id, shop_id, channel, status, warehouse_status, total_amount, tracking_number, shipping_carrier, r2_payload_key FROM orders WHERE order_sn = ? LIMIT 1'
+          'SELECT id, shop_id, channel, status, warehouse_status, total_amount, tracking_number, shipping_carrier, r2_payload_key, created_at FROM orders WHERE order_sn = ? LIMIT 1'
         )
         .bind(parsed.orderSn);
       if (typeof (stmt as any)?.first === 'function') {
@@ -149,6 +159,14 @@ export class WebhookIngestionService {
       parsed.totalAmount !== undefined &&
       parsed.totalAmount !== null &&
       Number.isFinite(parsed.totalAmount);
+    const parsedProviderCreatedAtMs = parseAuthoritativeProviderTimestampMs(parsed.providerCreatedAt);
+    const insertCreatedAtMs = parsedProviderCreatedAtMs ?? UNVERIFIED_ORDER_CREATED_AT_MS;
+    const existingCreatedAtMs =
+      existingOrder && Number.isFinite(Number(existingOrder.created_at)) && Number(existingOrder.created_at) > 0
+        ? Math.trunc(Number(existingOrder.created_at))
+        : UNVERIFIED_ORDER_CREATED_AT_MS;
+    const effectiveCreatedAtMs = existingCreatedAtMs > 0 ? existingCreatedAtMs : insertCreatedAtMs;
+    const sourceCreatedAtStatus = resolveOrderSourceCreatedAtStatus(effectiveCreatedAtMs);
 
     // 1B. R35 Phase A: Tenant-scoped event sequencing & state-graph guard BEFORE R2/D1 writes.
     // Max 3 CAS attempts handles simultaneous Promise.all races deterministically.
@@ -204,6 +222,8 @@ export class WebhookIngestionService {
           insertedItemsCount: 0,
           cursorEventTs: evaluated.existingCursor?.last_event_ts ?? null,
           eventVersion: evaluated.existingCursor?.event_version,
+          createdAtMs: effectiveCreatedAtMs,
+          sourceCreatedAtStatus,
         };
       }
 
@@ -227,6 +247,8 @@ export class WebhookIngestionService {
             status: evaluated.normalizedStatus,
             insertedItemsCount: 0,
             skippedUnchanged: true,
+            createdAtMs: effectiveCreatedAtMs,
+            sourceCreatedAtStatus,
           };
         }
       }
@@ -241,6 +263,10 @@ export class WebhookIngestionService {
           shopId: parsed.shopId,
           orderSn: parsed.orderSn,
           ingestedAt: new Date(now).toISOString(),
+          sourceCreatedAtStatus,
+          ...(parsedProviderCreatedAtMs !== null
+            ? { providerCreatedAtIso: new Date(parsedProviderCreatedAtMs).toISOString() }
+            : {}),
         },
       });
 
@@ -281,6 +307,11 @@ export class WebhookIngestionService {
         tracking_number = COALESCE(excluded.tracking_number, orders.tracking_number),
         shipping_carrier = COALESCE(excluded.shipping_carrier, orders.shipping_carrier),
         r2_payload_key = excluded.r2_payload_key,
+        created_at = CASE
+          WHEN orders.created_at > 0 THEN orders.created_at
+          WHEN excluded.created_at > 0 THEN excluded.created_at
+          ELSE orders.created_at
+        END,
         updated_at = excluded.updated_at
       WHERE orders.shop_id = excluded.shop_id AND orders.channel = excluded.channel${casGuardClause};
     `;
@@ -299,7 +330,7 @@ export class WebhookIngestionService {
         parsed.trackingNumber ?? null,
         parsed.shippingCarrier ?? null,
         r2Key,
-        now,
+        insertCreatedAtMs,
         now,
         hasExplicitTotal ? 1 : 0,
       ];
@@ -422,6 +453,8 @@ export class WebhookIngestionService {
         skippedUnchanged: false,
         cursorEventTs: evaluated.effectiveEventTs,
         eventVersion: evaluated.nextVersion,
+        createdAtMs: effectiveCreatedAtMs,
+        sourceCreatedAtStatus,
       };
     }
 

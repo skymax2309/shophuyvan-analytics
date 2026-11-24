@@ -26,8 +26,21 @@ import {
   signShopeePublicApi,
   verifyShopeeWebhookSignature,
 } from './shopee.signer.ts';
+import {
+  parseAuthoritativeProviderTimestampMs,
+  toAuthoritativeIsoString,
+} from '../provider-timestamp.util.ts';
 
 const FIFTEEN_DAYS_SEC = 15 * 24 * 60 * 60;
+const SHOPEE_DETAIL_BATCH_SIZE = 50;
+
+export interface ShopeeOrderTimestampDetail {
+  readonly orderSn: string;
+  readonly createTimeMs: number | null;
+  readonly updateTimeMs: number | null;
+  readonly status: string;
+  readonly totalAmount?: number;
+}
 
 export class ShopeeConnector implements IChannelConnector {
   readonly manifest: ChannelManifest = {
@@ -363,12 +376,8 @@ export class ShopeeConnector implements IChannelConnector {
         ? String(o.package_list[0].package_number)
         : undefined,
       shippingCarrier: o.shipping_carrier ? String(o.shipping_carrier) : undefined,
-      createdAtIso: o.create_time
-        ? new Date(Number(o.create_time) * 1000).toISOString()
-        : new Date().toISOString(),
-      updatedAtIso: o.update_time
-        ? new Date(Number(o.update_time) * 1000).toISOString()
-        : undefined,
+      createdAtIso: toAuthoritativeIsoString(o.create_time),
+      updatedAtIso: toAuthoritativeIsoString(o.update_time),
       items: Array.isArray(o.item_list)
         ? o.item_list.map((it: any) => ({
             externalItemId: String(it.item_id ?? ''),
@@ -386,6 +395,73 @@ export class ShopeeConnector implements IChannelConnector {
       nextCursor,
       hasMore,
     };
+  }
+
+  /**
+   * Read-only official Shopee V2 `v2.order.get_order_detail` lookup by order_sn list
+   * for source creation timestamp reconciliation (`<= 50` per Shopee spec).
+   */
+  async fetchOrderDetailsBySn(
+    auth: ChannelAuthContext,
+    orderSns: ReadonlyArray<string>
+  ): Promise<ReadonlyArray<ShopeeOrderTimestampDetail>> {
+    const cleanSns = Array.from(
+      new Set(orderSns.map((s) => String(s || '').trim()).filter(Boolean))
+    );
+    if (cleanSns.length === 0) return [];
+
+    const { partnerId, partnerKey, shopId, accessToken, baseUrl } = this.requireShopAuth(auth);
+    const detailPath = '/api/v2/order/get_order_detail';
+    const results: ShopeeOrderTimestampDetail[] = [];
+
+    for (let i = 0; i < cleanSns.length; i += SHOPEE_DETAIL_BATCH_SIZE) {
+      const batch = cleanSns.slice(i, i + SHOPEE_DETAIL_BATCH_SIZE);
+      const detailTimestamp = Math.floor(Date.now() / 1000);
+      const detailSign = await signShopeeShopApi({
+        partnerId,
+        partnerKey,
+        path: detailPath,
+        timestamp: detailTimestamp,
+        accessToken,
+        shopId,
+      });
+
+      const detailUrl = new URL(`${baseUrl}${detailPath}`);
+      detailUrl.searchParams.set('partner_id', partnerId);
+      detailUrl.searchParams.set('timestamp', String(detailTimestamp));
+      detailUrl.searchParams.set('access_token', accessToken);
+      detailUrl.searchParams.set('shop_id', shopId);
+      detailUrl.searchParams.set('sign', detailSign);
+      detailUrl.searchParams.set('order_sn_list', batch.join(','));
+      detailUrl.searchParams.set(
+        'response_optional_fields',
+        'order_status,total_amount,currency'
+      );
+
+      const detailRes = await this.fetcher(detailUrl.toString(), { method: 'GET' });
+      const detailJson = (await detailRes.json()) as any;
+      if (!detailRes.ok || detailJson?.error) {
+        throw new Error(
+          `SHOPEE_FETCH_ORDER_DETAIL_FAILED: ${detailJson?.error || detailRes.status} - ${detailJson?.message || 'Unknown error'}`
+        );
+      }
+
+      const rawOrders: any[] = detailJson.response?.order_list ?? [];
+      for (const o of rawOrders) {
+        const sn = String(o?.order_sn ?? '').trim();
+        if (!sn) continue;
+        const rawAmt = Number(o?.total_amount);
+        results.push({
+          orderSn: sn,
+          createTimeMs: parseAuthoritativeProviderTimestampMs(o?.create_time),
+          updateTimeMs: parseAuthoritativeProviderTimestampMs(o?.update_time),
+          status: String(o?.order_status ?? '').trim().toUpperCase(),
+          ...(Number.isFinite(rawAmt) ? { totalAmount: rawAmt } : {}),
+        });
+      }
+    }
+
+    return results;
   }
 
   async arrangeShipment(auth: ChannelAuthContext, request: ArrangeShipmentRequest): Promise<ArrangeShipmentResult> {

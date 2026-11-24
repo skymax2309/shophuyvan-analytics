@@ -36,6 +36,8 @@ export const SETTLEMENT_STATUSES: ReadonlyArray<SettlementStatus> = [
   'MISSING_SOURCE',
 ];
 
+export type GmvSourceStatus = SettlementStatus | 'ORDER_GMV_UNRECONCILED';
+
 const SETTLEMENT_SOURCE_REF_RE =
   /^(?:shopee_payout|lazada_statement|tiktok_settlement|bank_tx|csv_payout|r2|payout|stmt|settle|bank)[:\/_-]([a-zA-Z0-9._:/-]{4,})$/i;
 const GENERIC_SOURCE_REF_PLACEHOLDERS = new Set([
@@ -475,15 +477,15 @@ export class AnalyticsService {
     }
 
     const computePromise = (async (): Promise<DashboardStatsSnapshot> => {
-      // 2. Cache Miss: Execute fast covering-index aggregate queries on D1
-      const startOfToday = new Date().setHours(0, 0, 0, 0);
+      // 2. Cache Miss: Execute fast covering-index aggregate queries on D1 using Asia/Ho_Chi_Minh midnight bounds
+      const todayRange = resolveVietnamRange({ preset: 'today' }, now);
 
-      let whereClause = 'WHERE created_at >= ?';
-      const bindArgs: any[] = [startOfToday];
+      let whereClause = 'WHERE created_at >= ? AND created_at < ?';
+      const bindArgs: any[] = [todayRange.fromEpochMs, todayRange.toEpochMsExclusive];
       if (normalizedShop) {
-        whereClause = 'WHERE shop_id = ? AND created_at >= ?';
+        whereClause = 'WHERE shop_id = ? AND created_at >= ? AND created_at < ?';
         bindArgs.length = 0;
-        bindArgs.push(normalizedShop, startOfToday);
+        bindArgs.push(normalizedShop, todayRange.fromEpochMs, todayRange.toEpochMsExclusive);
       }
 
       // Orders count & GMV (uses idx_orders_shop_created_amount or idx_orders_created_amount)
@@ -592,8 +594,9 @@ export class AnalyticsService {
         netProfit: null,
         cancelledOrders: 0,
         missingPriceOrderCount: 0,
+        unverifiedCreatedAtCount: 0,
         settlementStatus: 'PENDING',
-        gmvSourceStatus: 'VERIFIED_SETTLED',
+        gmvSourceStatus: 'PENDING',
         timeSeries: [],
         byChannel: [],
       };
@@ -674,6 +677,13 @@ export class AnalyticsService {
       const manuallyEnteredCount = missingOrderFinancials ? 0 : Number(agg?.manually_entered_count || 0);
       const estimatedCount = missingOrderFinancials ? 0 : Number(agg?.estimated_count || 0);
 
+      const unverifiedWhere = ['o.created_at <= 0', ...scopeSql.clauses].join(' AND ');
+      const unverifiedRow = await db
+        .prepare(`SELECT COUNT(o.id) as cnt FROM orders o WHERE ${unverifiedWhere};`)
+        .bind(...scopeSql.binds)
+        .first<{ cnt: number }>();
+      const unverifiedCreatedAtCount = Number(unverifiedRow?.cnt || 0);
+
       let settlementStatus: SettlementStatus = 'PENDING';
       if (missingOrderFinancials) {
         settlementStatus = 'MISSING_SOURCE';
@@ -688,6 +698,16 @@ export class AnalyticsService {
       } else if (estimatedCount > 0) {
         settlementStatus = 'ESTIMATED';
       }
+
+      const gmvSourceStatus: GmvSourceStatus = missingOrderFinancials
+        ? 'MISSING_SOURCE'
+        : totalOrders === 0
+          ? 'PENDING'
+          : missingPriceOrderCount > 0
+            ? 'ESTIMATED'
+            : verifiedCount === totalOrders
+              ? 'VERIFIED_SETTLED'
+              : 'ORDER_GMV_UNRECONCILED';
 
       // Time series query by Vietnam date
       const tsQuery = missingOrderFinancials
@@ -765,8 +785,9 @@ export class AnalyticsService {
         netProfit,
         cancelledOrders,
         missingPriceOrderCount,
+        unverifiedCreatedAtCount,
         settlementStatus,
-        gmvSourceStatus: missingOrderFinancials ? 'MISSING_SOURCE' : (missingPriceOrderCount > 0 ? 'ESTIMATED' : 'VERIFIED_SETTLED'),
+        gmvSourceStatus,
         settledOrdersCount: verifiedCount,
         verifiedSettledCount: verifiedCount,
         manuallyEnteredCount,
@@ -782,7 +803,9 @@ export class AnalyticsService {
           netProfit,
           cancelledOrders,
           missingPriceOrderCount,
+          unverifiedCreatedAtCount,
           settlementStatus,
+          gmvSourceStatus,
           settledOrdersCount: verifiedCount,
           verifiedSettledCount: verifiedCount,
           manuallyEnteredCount,
@@ -822,6 +845,7 @@ export class AnalyticsService {
         settledOrdersCount: 0,
         pendingSettlementCount: 0,
         missingPriceOrderCount: 0,
+        unverifiedCreatedAtCount: 0,
       };
     }
 
@@ -908,6 +932,13 @@ export class AnalyticsService {
         ? netPayout - cogsSnapshot - operatingCosts
         : null;
 
+      const unverifiedWhere = ['o.created_at <= 0', ...scopeSql.clauses].join(' AND ');
+      const unverifiedRow = await db
+        .prepare(`SELECT COUNT(o.id) as cnt FROM orders o WHERE ${unverifiedWhere};`)
+        .bind(...scopeSql.binds)
+        .first<{ cnt: number }>();
+      const unverifiedCreatedAtCount = Number(unverifiedRow?.cnt || 0);
+
       let settlementStatus: SettlementStatus = 'PENDING';
       if (missingOrderFinancials) {
         settlementStatus = 'MISSING_SOURCE';
@@ -922,6 +953,16 @@ export class AnalyticsService {
       } else if (estimatedCount > 0) {
         settlementStatus = 'ESTIMATED';
       }
+
+      const gmvSourceStatus: GmvSourceStatus = missingOrderFinancials
+        ? 'MISSING_SOURCE'
+        : totalOrders === 0
+          ? 'PENDING'
+          : missingPriceOrderCount > 0
+            ? 'ESTIMATED'
+            : verifiedCount === totalOrders
+              ? 'VERIFIED_SETTLED'
+              : 'ORDER_GMV_UNRECONCILED';
 
       return {
         range,
@@ -940,12 +981,14 @@ export class AnalyticsService {
         operatingCosts,
         netProfit,
         settlementStatus,
+        gmvSourceStatus,
         settledOrdersCount: verifiedCount,
         verifiedCount,
         manuallyEnteredCount,
         estimatedCount,
         pendingSettlementCount: Math.max(0, totalOrders - verifiedCount),
         missingPriceOrderCount,
+        unverifiedCreatedAtCount,
         ...(missingOrderFinancials ? { migrationWarning: 'MIGRATION_0009_PENDING_ORDER_FINANCIALS' } : {}),
       };
     });

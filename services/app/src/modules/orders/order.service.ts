@@ -11,6 +11,10 @@ import {
   resolveVietnamMonthRange,
   type OrderPeriodScope,
 } from './order-period.util.ts';
+import {
+  resolveOrderSourceCreatedAtStatus,
+  type OrderSourceCreatedAtStatus,
+} from '../channels/provider-timestamp.util.ts';
 
 export type { OrderPeriodScope } from './order-period.util.ts';
 
@@ -55,6 +59,7 @@ export interface OrderItemEntity {
 
 export interface OrderWithItems extends OrderEntity {
   readonly items: ReadonlyArray<OrderItemEntity>;
+  readonly source_created_at_status?: OrderSourceCreatedAtStatus;
 }
 
 export interface OrderQueryFilter {
@@ -197,6 +202,8 @@ export class OrderService {
         if (hasExplicitFrom) {
           whereClauses.push('created_at >= ?');
           bindArgs.push(filter.createdFromMs);
+        } else {
+          whereClauses.push('created_at > 0');
         }
         if (hasExplicitTo) {
           whereClauses.push('created_at < ?');
@@ -240,6 +247,7 @@ export class OrderService {
           timezone: 'Asia/Ho_Chi_Minh',
         };
       } else if (rawScope === 'history') {
+        whereClauses.push('created_at > 0');
         whereClauses.push('created_at < ?');
         bindArgs.push(currentMonthRange.startMs);
         dateFilterApplied = true;
@@ -250,6 +258,7 @@ export class OrderService {
           timezone: 'Asia/Ho_Chi_Minh',
         };
       } else if (rawScope === 'old_pending') {
+        whereClauses.push('created_at > 0');
         whereClauses.push('created_at < ?');
         bindArgs.push(currentMonthRange.startMs);
         whereClauses.push(
@@ -263,6 +272,7 @@ export class OrderService {
           timezone: 'Asia/Ho_Chi_Minh',
         };
       } else if (rawScope === 'old_complaints') {
+        whereClauses.push('created_at > 0');
         whereClauses.push('created_at < ?');
         bindArgs.push(currentMonthRange.startMs);
         whereClauses.push("warehouse_status = 'KHIEU_NAI'");
@@ -341,6 +351,7 @@ export class OrderService {
         return {
           orders: orders.map((o) => ({
             ...o,
+            source_created_at_status: resolveOrderSourceCreatedAtStatus(o.created_at),
             items: itemsByOrderId.get(o.id) || [],
           })),
           total,
@@ -353,6 +364,7 @@ export class OrderService {
     return {
       orders: orders.map((o) => ({
         ...o,
+        source_created_at_status: resolveOrderSourceCreatedAtStatus(o.created_at),
         items: (o as any).items || [],
       })),
       total,
@@ -417,18 +429,18 @@ export class OrderService {
         .bind(...baseBinds, range.startMs, range.endMs)
         .first<{ total: number }>(),
       db
-        .prepare(`SELECT COUNT(*) as total FROM orders WHERE ${baseWhere} AND created_at < ?;`)
+        .prepare(`SELECT COUNT(*) as total FROM orders WHERE ${baseWhere} AND created_at > 0 AND created_at < ?;`)
         .bind(...baseBinds, range.startMs)
         .first<{ total: number }>(),
       db
         .prepare(
-          `SELECT COUNT(*) as total FROM orders WHERE ${baseWhere} AND created_at < ? AND warehouse_status IN ('CHO_XAC_NHAN', 'CHO_IN_DON', 'CHO_DONG_GOI', 'CHO_GIAO_HANG');`
+          `SELECT COUNT(*) as total FROM orders WHERE ${baseWhere} AND created_at > 0 AND created_at < ? AND warehouse_status IN ('CHO_XAC_NHAN', 'CHO_IN_DON', 'CHO_DONG_GOI', 'CHO_GIAO_HANG');`
         )
         .bind(...baseBinds, range.startMs)
         .first<{ total: number }>(),
       db
         .prepare(
-          `SELECT COUNT(*) as total FROM orders WHERE ${baseWhere} AND created_at < ? AND warehouse_status = 'KHIEU_NAI';`
+          `SELECT COUNT(*) as total FROM orders WHERE ${baseWhere} AND created_at > 0 AND created_at < ? AND warehouse_status = 'KHIEU_NAI';`
         )
         .bind(...baseBinds, range.startMs)
         .first<{ total: number }>(),
@@ -484,6 +496,7 @@ export class OrderService {
 
     return {
       ...order,
+      source_created_at_status: resolveOrderSourceCreatedAtStatus(order.created_at),
       items: (itemsRes.results ?? []).filter((item) => item.order_id === order.id),
     };
   }

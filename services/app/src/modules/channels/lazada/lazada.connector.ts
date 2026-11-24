@@ -23,9 +23,21 @@ import type {
   SendChatMessageResult,
 } from '../../../../../packages/contracts/channel-connector.contract.ts';
 import { signLazadaApi, verifyLazadaWebhookSignature, hmacSha256UpperHex } from './lazada.signer.ts';
+import {
+  parseAuthoritativeProviderTimestampMs,
+  toAuthoritativeIsoString,
+} from '../provider-timestamp.util.ts';
 
 const LAZADA_AUTH_BASE_URL = 'https://auth.lazada.com/rest';
 const LAZADA_VN_API_BASE_URL = 'https://api.lazada.vn/rest';
+
+export interface LazadaOrderTimestampDetail {
+  readonly orderSn: string;
+  readonly createTimeMs: number | null;
+  readonly updateTimeMs: number | null;
+  readonly status: string;
+  readonly totalAmount?: number;
+}
 
 export class LazadaOmsConnector implements IChannelConnector {
   readonly manifest: ChannelManifest = {
@@ -343,8 +355,8 @@ export class LazadaOmsConnector implements IChannelConnector {
           : undefined,
         trackingNumber: firstItem?.tracking_code ? String(firstItem.tracking_code) : undefined,
         shippingCarrier: firstItem?.shipment_provider ? String(firstItem.shipment_provider) : 'Lazada Express (LEX)',
-        createdAtIso: o.created_at ? new Date(o.created_at).toISOString() : new Date().toISOString(),
-        updatedAtIso: o.updated_at ? new Date(o.updated_at).toISOString() : undefined,
+        createdAtIso: toAuthoritativeIsoString(o.created_at),
+        updatedAtIso: toAuthoritativeIsoString(o.updated_at),
         items: orderItems.map((it: any) => ({
           externalItemId: String(it.order_item_id ?? ''),
           externalSku: String(it.sku || it.shop_sku || it.order_item_id),
@@ -360,6 +372,48 @@ export class LazadaOmsConnector implements IChannelConnector {
       orders: normalizedOrders,
       nextCursor: hasMore ? String(nextOffset) : undefined,
       hasMore,
+    };
+  }
+
+  /**
+   * Read-only official Lazada VN `GET /order/get` lookup by order_id
+   * for authoritative `created_at` / `updated_at` verification.
+   */
+  async fetchOrderDetailById(
+    auth: ChannelAuthContext,
+    orderId: string
+  ): Promise<LazadaOrderTimestampDetail | null> {
+    const cleanOrderId = String(orderId || '').trim();
+    if (!cleanOrderId) return null;
+
+    const { appKey, appSecret, shopId } = this.requireOmsCredentials(auth.credentials);
+    const accessToken = (auth.tokens?.accessToken ?? '').trim();
+    if (!accessToken) {
+      throw new Error(`LAZADA_ACCESS_TOKEN_MISSING: Missing accessToken for shop ${shopId}.`);
+    }
+
+    const detailData = await this.callSignedLazadaEndpoint({
+      baseUrl: LAZADA_VN_API_BASE_URL,
+      apiPath: '/order/get',
+      method: 'GET',
+      appKey,
+      appSecret,
+      accessToken,
+      apiParams: {
+        order_id: cleanOrderId,
+      },
+    });
+
+    const o = detailData?.data;
+    if (!o || (!o.order_id && !o.trade_order_id)) return null;
+    const rawAmt = Number(o.price ?? o.total_amount);
+    const statusRaw = Array.isArray(o.statuses) ? o.statuses[0] : o.status;
+    return {
+      orderSn: String(o.order_id ?? o.trade_order_id ?? cleanOrderId),
+      createTimeMs: parseAuthoritativeProviderTimestampMs(o.created_at),
+      updateTimeMs: parseAuthoritativeProviderTimestampMs(o.updated_at),
+      status: String(statusRaw ?? '').trim().toUpperCase(),
+      ...(Number.isFinite(rawAmt) ? { totalAmount: rawAmt } : {}),
     };
   }
 

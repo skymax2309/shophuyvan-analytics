@@ -99,6 +99,9 @@
     if (st === 'VERIFIED_SETTLED') {
       return '<span class="r35-badge r35-badge-verified" data-settlement-badge="VERIFIED_SETTLED">✓ Đã đối soát</span>';
     }
+    if (st === 'ORDER_GMV_UNRECONCILED') {
+      return '<span class="r35-badge r35-badge-pending" data-settlement-badge="ORDER_GMV_UNRECONCILED">📋 GMV đơn sàn (chưa đối soát quyết toán)</span>';
+    }
     if (st === 'MANUALLY_ENTERED_UNVERIFIED') {
       return '<span class="r35-badge r35-badge-estimated" data-settlement-badge="MANUALLY_ENTERED_UNVERIFIED">✍️ Nhập thủ công (chưa đối soát sàn)</span>';
     }
@@ -291,6 +294,7 @@
     const totalOrders = ov.totalOrders ?? ov.orderCount ?? 0;
     const cancelledOrders = ov.cancelledOrders ?? ov.cancelledAndReturnedOrders ?? ov.returnCancelCount ?? 0;
     const missingPriceCount = Number(ov.missingPriceOrderCount ?? cf.missingPriceOrderCount ?? 0);
+    const unverifiedDateCount = Number(ov.unverifiedCreatedAtCount ?? cf.unverifiedCreatedAtCount ?? 0);
     const dataQualityStatus = ov.settlementStatus || cf.settlementStatus || 'MISSING_SOURCE';
     const timeSeries = ov.timeSeries || ov.series || ov.dailySeries || [];
     const byChannel = ov.byChannel || ov.channelBreakdown || cf.byChannel || [];
@@ -329,6 +333,9 @@
             ${renderStatusBadge(dataQualityStatus)}
             ${missingPriceCount > 0
               ? `<span class="r35-badge r35-badge-missing" id="r35-missing-price-badge">⚠️ ${formatNum(missingPriceCount)} đơn chỉ có trạng thái (chưa có giá)</span>`
+              : ''}
+            ${unverifiedDateCount > 0
+              ? `<span class="r35-badge r35-badge-missing" id="r35-unverified-date-badge">🕒 ${formatNum(unverifiedDateCount)} đơn chờ xác minh ngày nguồn</span>`
               : ''}
             <button type="button" id="r35-btn-open-settlement" class="r35-btn r35-btn-primary" onclick="window.OmiHubSalesReport.openSettlementModal()">
               🧾 Nhập / Đối soát đơn

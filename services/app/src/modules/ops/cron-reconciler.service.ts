@@ -161,6 +161,10 @@ export class CronReconcilerService {
                 typeof order.updatedAtIso === 'string' && order.updatedAtIso.trim().length > 0
                   ? order.updatedAtIso.trim()
                   : undefined;
+              const providerCreatedAt =
+                typeof order.createdAtIso === 'string' && order.createdAtIso.trim().length > 0
+                  ? order.createdAtIso.trim()
+                  : undefined;
 
               const ingestRes = await this.webhookService.ingestOrderWebhook(
                 params.bucket,
@@ -178,6 +182,7 @@ export class CronReconcilerService {
                   buyerPhone: order.buyerPhoneMasked,
                   trackingNumber: order.trackingNumber,
                   shippingCarrier: order.shippingCarrier,
+                  providerCreatedAt,
                   providerEventTimestamp,
                   providerEventType: 'CRON_RECONCILE_POLL',
                   items: order.items.map((it) => ({

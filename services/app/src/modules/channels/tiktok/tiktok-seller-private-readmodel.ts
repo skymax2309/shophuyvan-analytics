@@ -10,6 +10,7 @@
  */
 
 import { createHash, timingSafeEqual } from 'node:crypto';
+import { parseAuthoritativeProviderTimestampMs } from '../provider-timestamp.util.ts';
 
 export const TIKTOK_SELLER_ORDER_LIST = '/api/fulfillment/order/list' as const;
 export const TIKTOK_SELLER_REGISTRY = '/api/v1/seller/workbench/get_all_sellers' as const;
@@ -405,6 +406,7 @@ export interface VerifiedCoreIngestOrder {
   readonly totalAmount: number;
   readonly currency: string;
   readonly trackingNumber?: string;
+  readonly providerCreatedAt: number;
   readonly providerEventTimestamp: number;
   readonly lineStatuses: readonly SellerCenterLineStatus[];
   readonly items: readonly VerifiedCoreIngestOrderItem[];
@@ -460,16 +462,16 @@ export function mapSellerCenterPageToVerifiedCoreOrders(
       continue;
     }
 
-    const rawTsStr = order.updateTimeRaw ?? order.createTimeRaw;
-    const rawTsNum = rawTsStr && /^\d+$/.test(rawTsStr) ? Number(rawTsStr) : NaN;
-    if (!Number.isFinite(rawTsNum) || rawTsNum <= 0) {
+    const createdAtMs = parseAuthoritativeProviderTimestampMs(order.createTimeRaw);
+    if (createdAtMs === null) {
       blockedOrders.push({
         orderSn: order.orderId,
-        reason: 'ORDER_TIMESTAMP_MISSING',
+        reason: 'ORDER_CREATED_TIME_MISSING',
         tupleKey: resolved.tupleKey,
       });
       continue;
     }
+    const updateAtMs = parseAuthoritativeProviderTimestampMs(order.updateTimeRaw);
 
     if (!order.items.length) {
       blockedOrders.push({
@@ -519,7 +521,7 @@ export function mapSellerCenterPageToVerifiedCoreOrders(
       continue;
     }
 
-    const normalizedEventTs = rawTsNum < 1_000_000_000_000 ? rawTsNum * 1000 : rawTsNum;
+    const normalizedEventTs = updateAtMs ?? createdAtMs;
     const trackingList = Array.isArray(order.trackingNumbers) ? order.trackingNumbers : [];
     const primaryTracking = typeof trackingList[0] === 'string' && trackingList[0] ? trackingList[0] : undefined;
 
@@ -532,6 +534,7 @@ export function mapSellerCenterPageToVerifiedCoreOrders(
       totalAmount,
       currency,
       ...(primaryTracking ? { trackingNumber: primaryTracking } : {}),
+      providerCreatedAt: createdAtMs,
       providerEventTimestamp: normalizedEventTs,
       lineStatuses: order.lineStatuses,
       items: mappedItems,

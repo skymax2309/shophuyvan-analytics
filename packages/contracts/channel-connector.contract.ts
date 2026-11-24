@@ -70,7 +70,7 @@ export interface ExternalOrderPayload {
   readonly trackingNumber?: string;
   readonly shippingCarrier?: string;
   readonly isExpress?: boolean;
-  readonly createdAtIso: string;
+  readonly createdAtIso?: string;
   readonly updatedAtIso?: string;
   readonly items: ReadonlyArray<OrderItem>;
 }
