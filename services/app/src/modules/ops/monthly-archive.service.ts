@@ -381,9 +381,9 @@ export async function runMonthlyClosedOrderArchive(
     };
   }
 
-  // Fresh monthly batch scan: ONLY orders created strictly before cutoffMs
+  // Fresh monthly batch scan: ONLY orders with verified creation time strictly before cutoffMs
   const candidateOrdersRes = await db
-    .prepare('SELECT * FROM orders WHERE created_at < ? ORDER BY created_at ASC, id ASC;')
+    .prepare('SELECT * FROM orders WHERE created_at > 0 AND created_at < ? ORDER BY created_at ASC, id ASC;')
     .bind(cutoffMs)
     .all<OrderEntity>();
   const candidateOrders = candidateOrdersRes.results ?? [];

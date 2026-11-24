@@ -22,6 +22,7 @@ import vm from 'node:vm';
 import { app } from '../../services/app/src/index.ts';
 import { StaffAuthService } from '../../services/app/src/modules/auth/staff-auth.service.ts';
 import { createD1, createR2 } from '../helpers/d1-r2-fixtures.ts';
+import { runMonthlyClosedOrderArchive } from '../../services/app/src/modules/ops/monthly-archive.service.ts';
 import {
   parseAuthoritativeProviderTimestampMs,
   resolveOrderSourceCreatedAtStatus,
@@ -194,9 +195,7 @@ describe('SHV_R39_ORDER_SOURCE_TIMESTAMP — Authoritative Order Creation Date &
       }
       return new Response('{}', { status: 404 });
     };
-    const lazada = new LazadaOmsConnector({ ...lazadaFetch } as any);
     const lazadaConn = new LazadaOmsConnector(lazadaFetch);
-    void lazada;
     const lzdAuth = { ...authCtx, channelId: 'lazada' as const };
     const lzdPage = await lazadaConn.fetchOrders(lzdAuth, {});
     assert.equal(lzdPage.orders[0].createdAtIso, '2026-11-23T07:00:00.000Z');
@@ -415,11 +414,54 @@ describe('SHV_R39_ORDER_SOURCE_TIMESTAMP — Authoritative Order Creation Date &
     const pendingDateRow = allOrders.orders.find((o) => o.order_sn === '261124NODATE01');
     assert.equal(pendingDateRow?.source_created_at_status, 'PENDING_SOURCE_VERIFICATION');
 
-    // Backfill missing created_at when later valid status progression provides real providerCreatedAt
-    await webhook.ingestOrderWebhook(
+    // P1-1: Skipped stale/duplicate replay on created_at=0 MUST return PENDING_SOURCE_VERIFICATION (not VERIFIED_SOURCE)
+    const skippedOnMissingRes = await webhook.ingestOrderWebhook(
       r2.bucket,
       d1,
-      JSON.stringify({ order_sn: '261124NODATE01', status: 'SHIPPED' }),
+      JSON.stringify({ order_sn: '261124NODATE01', status: 'READY_TO_SHIP' }),
+      {
+        orderSn: '261124NODATE01',
+        channel: 'shopee',
+        shopId: '166563639',
+        status: 'READY_TO_SHIP',
+        totalAmount: 99000,
+        providerCreatedAt: vnNov23EndTs,
+        providerEventTimestamp: todayRefMs - 20_000,
+      }
+    );
+    assert.equal(skippedOnMissingRes.action, 'ACK_SKIPPED_STALE');
+    assert.equal(skippedOnMissingRes.createdAtMs, UNVERIFIED_ORDER_CREATED_AT_MS);
+    assert.equal(skippedOnMissingRes.sourceCreatedAtStatus, 'PENDING_SOURCE_VERIFICATION');
+
+    // P1-1: Cron unchanged snapshot on unverified order (created_at=0) deduplicates without mutating D1
+    // and honestly returns PENDING_SOURCE_VERIFICATION (not false VERIFIED_SOURCE when D1 was not written)
+    const cronUnchangedRes = await webhook.ingestOrderWebhook(
+      r2.bucket,
+      d1,
+      JSON.stringify({ order_sn: '261124NODATE01', status: 'READY_TO_SHIP', create_time: vnNov23EndTs }),
+      {
+        orderSn: '261124NODATE01',
+        channel: 'shopee',
+        shopId: '166563639',
+        status: 'READY_TO_SHIP',
+        totalAmount: 99000,
+        providerCreatedAt: vnNov23EndTs,
+        providerEventTimestamp: todayRefMs - 10_000,
+      },
+      { skipIfUnchanged: true, ingestSource: 'cron_reconciler' }
+    );
+    assert.equal(cronUnchangedRes.action, 'ACK_DUPLICATE');
+    assert.equal(cronUnchangedRes.skippedUnchanged, true);
+    assert.equal(cronUnchangedRes.createdAtMs, UNVERIFIED_ORDER_CREATED_AT_MS);
+    assert.equal(cronUnchangedRes.sourceCreatedAtStatus, 'PENDING_SOURCE_VERIFICATION');
+    const unchangedNoDate = rawDb.prepare('SELECT created_at FROM orders WHERE order_sn = ?').get('261124NODATE01') as any;
+    assert.equal(unchangedNoDate.created_at, UNVERIFIED_ORDER_CREATED_AT_MS);
+
+    // Forward event with valid providerCreatedAt applies update and backfills created_at in D1
+    const forwardUpdateRes = await webhook.ingestOrderWebhook(
+      r2.bucket,
+      d1,
+      JSON.stringify({ order_sn: '261124NODATE01', status: 'SHIPPED', create_time: vnNov23EndTs }),
       {
         orderSn: '261124NODATE01',
         channel: 'shopee',
@@ -427,11 +469,58 @@ describe('SHV_R39_ORDER_SOURCE_TIMESTAMP — Authoritative Order Creation Date &
         status: 'SHIPPED',
         totalAmount: 99000,
         providerCreatedAt: vnNov23EndTs,
-        providerEventTimestamp: todayRefMs,
+        providerEventTimestamp: todayRefMs - 5_000,
       }
     );
-    const repairedNoDate = rawDb.prepare('SELECT created_at FROM orders WHERE order_sn = ?').get('261124NODATE01') as any;
-    assert.equal(repairedNoDate.created_at, vnNov23EndTs);
+    assert.equal(forwardUpdateRes.action, 'APPLY_UPDATE');
+    assert.equal(forwardUpdateRes.createdAtMs, vnNov23EndTs);
+    assert.equal(forwardUpdateRes.sourceCreatedAtStatus, 'VERIFIED_SOURCE');
+    const backfilledNoDate = rawDb.prepare('SELECT created_at FROM orders WHERE order_sn = ?').get('261124NODATE01') as any;
+    assert.equal(backfilledNoDate.created_at, vnNov23EndTs);
+
+    // Subsequent identical cron poll once created_at > 0 MUST still deduplicate with zero writes
+    const cronDedupAfterBackfill = await webhook.ingestOrderWebhook(
+      r2.bucket,
+      d1,
+      JSON.stringify({ order_sn: '261124NODATE01', status: 'SHIPPED', create_time: vnNov23EndTs }),
+      {
+        orderSn: '261124NODATE01',
+        channel: 'shopee',
+        shopId: '166563639',
+        status: 'SHIPPED',
+        totalAmount: 99000,
+        providerCreatedAt: vnNov23EndTs,
+        providerEventTimestamp: todayRefMs - 5_000,
+      },
+      { skipIfUnchanged: true, ingestSource: 'cron_reconciler' }
+    );
+    assert.equal(cronDedupAfterBackfill.action, 'ACK_DUPLICATE');
+    assert.equal(cronDedupAfterBackfill.skippedUnchanged, true);
+    assert.equal(cronDedupAfterBackfill.createdAtMs, vnNov23EndTs);
+    assert.equal(cronDedupAfterBackfill.sourceCreatedAtStatus, 'VERIFIED_SOURCE');
+
+    // P2-1: MonthlyArchiveService must exclude closed orders with created_at = 0 (PENDING_SOURCE_VERIFICATION)
+    const oldArchiveCutoffMs = todayRefMs - 65 * 86_400_000;
+    rawDb.exec(`
+      INSERT INTO orders (id, shop_id, order_sn, channel, status, warehouse_status, total_amount, currency, r2_payload_key, created_at, updated_at) VALUES
+        ('ord_closed_nodate', '166563639', '261124CLOSED0', 'shopee', 'DELIVERED', 'DA_GIAO_HANG', 120000, 'VND', 'webhooks/shopee/closed0.json', 0, ${todayRefMs}),
+        ('ord_closed_old', '166563639', '260901OLD01', 'shopee', 'DELIVERED', 'DA_GIAO_HANG', 240000, 'VND', 'webhooks/shopee/old1.json', ${oldArchiveCutoffMs}, ${oldArchiveCutoffMs});
+    `);
+    const reportsR2 = createR2();
+    const archiveRes = await runMonthlyClosedOrderArchive(d1, reportsR2.bucket, {
+      periodKey: '2026-11',
+      referenceNowMs: todayRefMs,
+      passphrase: 'r39-archive-passphrase-min-32chars!',
+    });
+    assert.equal(archiveRes.orderCount, 1);
+    const archivedNoDateCount = (
+      rawDb.prepare("SELECT COUNT(*) AS c FROM order_archive_items WHERE order_id = 'ord_closed_nodate'").get() as any
+    ).c;
+    const archivedOldCount = (
+      rawDb.prepare("SELECT COUNT(*) AS c FROM order_archive_items WHERE order_id = 'ord_closed_old'").get() as any
+    ).c;
+    assert.equal(archivedNoDateCount, 0, 'Closed order with created_at=0 must NEVER enter 60-day archive');
+    assert.equal(archivedOldCount, 1);
   });
 
   it('T4: OrderTimestampReconcilerService & API repair corrupted dates with RBAC, dryRun, audit, cross-shop guard & full invariance', async () => {
@@ -582,18 +671,295 @@ describe('SHV_R39_ORDER_SOURCE_TIMESTAMP — Authoritative Order Creation Date &
     assert.equal(afterCursor.last_event_ts, now - 5000, 'Cursor event timestamp must never change');
     assert.equal(afterCursor.event_version, 2);
 
-    // Direct service check for reconcileFromProviderApi pagination (offset/hasMoreCandidates)
+    // P1-2 + P2-2 + P2-3: reconcileFromProviderApi upfront validation, keyset pagination over mutating created_at=0 backlog, Lazada subrequest bound, P1-3 fail-closed 500 + cache purge
     const reconciler = new OrderTimestampReconcilerService();
-    const emptyShopeeRes = await reconciler.reconcileFromProviderApi(d1, {
+    const oldCutoffMs = now - 40 * 86_400_000;
+    const shopeeAuth: ChannelAuthContext = {
+      tenantId: 'default',
+      shopId: '166563639',
+      channelId: 'shopee',
+      credentials: { channelId: 'shopee', shopId: '166563639', environment: 'live', partnerId: '1', partnerKey: 'k' },
+      tokens: { accessToken: 'a', refreshToken: 'r', expireAtEpochMs: now + 999999 },
+    };
+    let emptyConnectorCalls = 0;
+    await assert.rejects(
+      () =>
+        reconciler.reconcileFromProviderApi(d1, {
+          shopId: '166563639',
+          channel: 'shopee',
+          dryRun: false,
+          operatorId: 'usr_admin',
+          authContext: shopeeAuth,
+          connector: new ShopeeConnector(async () => {
+            emptyConnectorCalls++;
+            return new Response('{}', { status: 200 });
+          }),
+        }),
+      /RECONCILE_REASON_REQUIRED/
+    );
+    assert.equal(emptyConnectorCalls, 0, 'Validation must run BEFORE D1/API calls even on empty candidate set');
+
+    // Seed 3 old unverified Shopee orders & 3 old unverified Lazada orders (updated_at < 30d cutoff, created_at = 0)
+    rawDb.exec(`
+      INSERT INTO shops (id, shop_id, channel, shop_name, auth_status, created_at, updated_at) VALUES
+        ('shop_shp', '166563639', 'shopee', 'Shop Shopee Test', 'VERIFIED', ${now}, ${now}),
+        ('shop_lzd', '200166591213', 'lazada', 'Shop Lazada Test', 'VERIFIED', ${now}, ${now});
+
+      INSERT INTO orders (id, shop_id, order_sn, channel, status, warehouse_status, total_amount, currency, r2_payload_key, created_at, updated_at) VALUES
+        ('ord_shp_old_1', '166563639', '261001SHP01', 'shopee', 'COMPLETED', 'DA_GIAO_HANG', 110000, 'VND', 'webhooks/shopee/s1.json', 0, ${oldCutoffMs + 3000}),
+        ('ord_shp_old_2', '166563639', '261001SHP02', 'shopee', 'COMPLETED', 'DA_GIAO_HANG', 120000, 'VND', 'webhooks/shopee/s2.json', 0, ${oldCutoffMs + 2000}),
+        ('ord_shp_old_3', '166563639', '261001SHP03', 'shopee', 'COMPLETED', 'DA_GIAO_HANG', 130000, 'VND', 'webhooks/shopee/s3.json', 0, ${oldCutoffMs + 1000}),
+        ('ord_lzd_old_1', '200166591213', '261002LZD01', 'lazada', 'DELIVERED', 'DA_GIAO_HANG', 210000, 'VND', 'webhooks/lazada/l1.json', 0, ${oldCutoffMs + 3000}),
+        ('ord_lzd_old_2', '200166591213', '261002LZD02', 'lazada', 'DELIVERED', 'DA_GIAO_HANG', 220000, 'VND', 'webhooks/lazada/l2.json', 0, ${oldCutoffMs + 2000}),
+        ('ord_lzd_old_3', '200166591213', '261002LZD03', 'lazada', 'DELIVERED', 'DA_GIAO_HANG', 230000, 'VND', 'webhooks/lazada/l3.json', 0, ${oldCutoffMs + 1000});
+    `);
+
+    const shopeeTrueSec: Record<string, number> = {
+      '261001SHP01': Math.floor(oldCutoffMs / 1000),
+      '261001SHP02': Math.floor((oldCutoffMs + 100) / 1000),
+      '261001SHP03': Math.floor((oldCutoffMs + 200) / 1000),
+    };
+    const mockShopeeConn = new ShopeeConnector(async (input) => {
+      const u = new URL(typeof input === 'string' ? input : input.url);
+      const sns = (u.searchParams.get('order_sn_list') || '').split(',').filter(Boolean);
+      return new Response(
+        JSON.stringify({
+          error: '',
+          response: {
+            order_list: sns.map((sn) => ({
+              order_sn: sn,
+              create_time: shopeeTrueSec[sn],
+              update_time: shopeeTrueSec[sn] + 3600,
+              order_status: 'COMPLETED',
+            })),
+          },
+        }),
+        { status: 200 }
+      );
+    });
+
+    const shpPage1 = await reconciler.reconcileFromProviderApi(d1, {
       shopId: '166563639',
       channel: 'shopee',
+      sinceDays: 30,
+      limit: 2,
+      dryRun: false,
+      reason: 'Keyset pagination page 1 for Shopee unverified orders',
+      operatorId: 'usr_admin',
+      nowMs: now,
+      authContext: shopeeAuth,
+      connector: mockShopeeConn,
+    });
+    assert.equal(shpPage1.repairedCount, 2);
+    assert.equal(shpPage1.hasMoreCandidates, true);
+    assert.ok(shpPage1.nextCursor);
+
+    const shpPage2 = await reconciler.reconcileFromProviderApi(d1, {
+      shopId: '166563639',
+      channel: 'shopee',
+      sinceDays: 30,
+      limit: 2,
+      cursor: shpPage1.nextCursor,
+      dryRun: false,
+      reason: 'Keyset pagination page 2 must NOT skip 3rd unverified order',
+      operatorId: 'usr_admin',
+      nowMs: now,
+      authContext: shopeeAuth,
+      connector: mockShopeeConn,
+    });
+    assert.equal(shpPage2.repairedCount, 1);
+    assert.equal(shpPage2.hasMoreCandidates, false);
+    assert.equal(
+      (rawDb.prepare("SELECT COUNT(*) AS c FROM orders WHERE shop_id = '166563639' AND created_at > 0").get() as any).c,
+      3,
+      'All 3 Shopee backlog orders must be repaired across keyset pages without OFFSET skip'
+    );
+
+    // Lazada keyset pagination + 25-order subrequest cap
+    const lzdAuth: ChannelAuthContext = {
+      tenantId: 'default',
+      shopId: '200166591213',
+      channelId: 'lazada',
+      credentials: { channelId: 'lazada', shopId: '200166591213', environment: 'live', partnerId: 'lk', partnerKey: 'ls' },
+      tokens: { accessToken: 'lzd-tok', refreshToken: 'lzd-ref', expireAtEpochMs: now + 999999 },
+    };
+    let lazadaDetailFetches = 0;
+    const mockLazadaConn = new LazadaOmsConnector(async (input) => {
+      const u = new URL(typeof input === 'string' ? input : input.url);
+      if (u.pathname.endsWith('/order/get')) {
+        lazadaDetailFetches++;
+        const oid = u.searchParams.get('order_id') || '';
+        return new Response(
+          JSON.stringify({
+            code: '0',
+            data: {
+              order_id: oid,
+              statuses: ['delivered'],
+              price: '210000',
+              created_at: '2026-10-15 10:00:00 +0700',
+              updated_at: '2026-10-16 10:00:00 +0700',
+            },
+          }),
+          { status: 200 }
+        );
+      }
+      return new Response(JSON.stringify({ code: '0', data: [] }), { status: 200 });
+    });
+
+    const lzdPage1 = await reconciler.reconcileFromProviderApi(d1, {
+      shopId: '200166591213',
+      channel: 'lazada',
+      sinceDays: 30,
+      limit: 2,
+      dryRun: false,
+      reason: 'Keyset pagination Lazada page 1',
+      operatorId: 'usr_admin',
+      nowMs: now,
+      authContext: lzdAuth,
+      connector: mockLazadaConn,
+    });
+    assert.equal(lzdPage1.repairedCount, 2);
+    assert.equal(lzdPage1.hasMoreCandidates, true);
+
+    const lzdPage2 = await reconciler.reconcileFromProviderApi(d1, {
+      shopId: '200166591213',
+      channel: 'lazada',
+      sinceDays: 30,
+      limit: 2,
+      cursor: lzdPage1.nextCursor,
+      dryRun: false,
+      reason: 'Keyset pagination Lazada page 2',
+      operatorId: 'usr_admin',
+      nowMs: now,
+      authContext: lzdAuth,
+      connector: mockLazadaConn,
+    });
+    assert.equal(lzdPage2.repairedCount, 1);
+    assert.equal(lzdPage2.hasMoreCandidates, false);
+    assert.equal(
+      (rawDb.prepare("SELECT COUNT(*) AS c FROM orders WHERE shop_id = '200166591213' AND created_at > 0").get() as any).c,
+      3
+    );
+
+    // Explicit 30 orderSns on Lazada MUST be bounded to <= 25 upstream subrequests
+    lazadaDetailFetches = 0;
+    await reconciler.reconcileFromProviderApi(d1, {
+      shopId: '200166591213',
+      channel: 'lazada',
       dryRun: true,
       operatorId: 'usr_admin',
-      authContext: { tenantId: 'default', shopId: '166563639', channelId: 'shopee', credentials: { channelId: 'shopee', shopId: '166563639', environment: 'live', partnerId: '1', partnerKey: 'k' }, tokens: { accessToken: 'a', refreshToken: 'r', expireAtEpochMs: now + 999999 } },
-      connector: new ShopeeConnector(async () => new Response('{}', { status: 200 })),
+      orderSns: Array.from({ length: 30 }, (_, idx) => `261002LZD_CAP_${idx}`),
+      authContext: lzdAuth,
+      connector: mockLazadaConn,
     });
-    assert.equal(emptyShopeeRes.requestedCount, 0);
-    assert.equal(emptyShopeeRes.hasMoreCandidates, false);
+    assert.ok(lazadaDetailFetches <= 25, `Lazada subrequests (${lazadaDetailFetches}) must stay bounded <= 25`);
+
+    // P2-3: TikTokBridgeService snake_case create_time / update_time fallback
+    const bridgeSvc = new TikTokBridgeService();
+    const webhookForBridge = new WebhookIngestionService();
+    await bridgeSvc.ingestSnapshot(
+      d1,
+      r2.bucket,
+      '7494533412491856679',
+      [
+        {
+          order_sn: 'TT-SNAKE-CASE-01',
+          status: 'SHIPPED',
+          total_amount: 175000,
+          create_time: Math.floor(trueNov18Ms / 1000),
+          update_time: Math.floor((now - 1000) / 1000),
+        } as any,
+      ],
+      webhookForBridge,
+      now
+    );
+    const snakeOrder = rawDb.prepare('SELECT created_at FROM orders WHERE order_sn = ?').get('TT-SNAKE-CASE-01') as any;
+    const snakeCursor = rawDb.prepare('SELECT last_event_ts FROM order_event_cursors WHERE order_sn = ?').get('TT-SNAKE-CASE-01') as any;
+    assert.equal(snakeOrder.created_at, trueNov18Ms);
+    assert.equal(snakeCursor.last_event_ts, Math.floor((now - 1000) / 1000) * 1000);
+
+    // P1-3: Fail-closed HTTP 500 + cache purge + audit row when post-write readback invariant verification fails
+    const origNowT4 = Date.now;
+    Date.now = () => now;
+    try {
+      const preFailOv = await app.fetch(
+        new Request('https://omihub.test/api/v1/analytics/overview?shopId=8888888888888888888&preset=today', {
+          headers: { Authorization: `Bearer ${adminToken}` },
+        }),
+        env as any
+      );
+      assert.equal(((await preFailOv.json()) as any).data.totalOrders, 1);
+
+      const staleReadbackD1 = {
+        ...d1,
+        batch: (stmts: any[]) => d1.batch(stmts),
+        prepare(sql: string) {
+          if (sql.includes('WHERE shop_id = ? AND id IN')) {
+            return {
+              bind: () => ({
+                all: async () => ({
+                  results: [
+                    {
+                      id: 'ord_tt_other',
+                      shop_id: '8888888888888888888',
+                      channel: 'tiktok',
+                      order_sn: 'TT-OTHER-SHOP-01',
+                      status: 'SHIPPED',
+                      warehouse_status: 'CHO_GIAO_HANG',
+                      total_amount: 220000,
+                      r2_payload_key: 'webhooks/tiktok/2026-11-24/r2.json',
+                      created_at: now, // simulated stale/corrupted readback!
+                      updated_at: now,
+                    },
+                  ],
+                }),
+              }),
+            } as any;
+          }
+          return d1.prepare(sql);
+        },
+      };
+      const brokenReadbackRes = await app.fetch(
+        new Request('https://omihub.test/api/v1/orders/reconcile-source-timestamps', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${adminToken}`,
+          },
+          body: JSON.stringify({
+            shopId: '8888888888888888888',
+            channel: 'tiktok',
+            mode: 'verified_source_map',
+            sourceRef: 'tiktok_seller_center_live:readback_fail_test',
+            reason: 'Verify fail-closed 500 when post-write readback mismatches',
+            dryRun: false,
+            items: [{ orderSn: 'TT-OTHER-SHOP-01', providerCreatedAt: Math.floor(trueNov18Ms / 1000) }],
+          }),
+        }),
+        { ...env, DB: staleReadbackD1 } as any
+      );
+      assert.equal(brokenReadbackRes.status, 500);
+      const brokenJson = (await brokenReadbackRes.json()) as any;
+      assert.equal(brokenJson.error.code, 'PERSISTENCE_READBACK_FAILED');
+      const failAuditRow = rawDb
+        .prepare("SELECT description FROM audit_logs WHERE action = 'ORDER_SOURCE_TIMESTAMP_REPAIR' AND target_id = '8888888888888888888' ORDER BY created_at DESC LIMIT 1")
+        .get() as any;
+      assert.ok(failAuditRow && failAuditRow.description.includes('"invariantCheckPassed":false'));
+
+      const postFailOv = await app.fetch(
+        new Request('https://omihub.test/api/v1/analytics/overview?shopId=8888888888888888888&preset=today', {
+          headers: { Authorization: `Bearer ${adminToken}` },
+        }),
+        env as any
+      );
+      assert.equal(
+        ((await postFailOv.json()) as any).data.totalOrders,
+        0,
+        'Cache MUST be invalidated even when post-write readback fails with HTTP 500'
+      );
+    } finally {
+      Date.now = origNowT4;
+    }
   });
 
   it('T5: FE sales-report.js renders honest unreconciled GMV badge & order-fulfillment.js shows pending source date', () => {
@@ -668,9 +1034,89 @@ describe('SHV_R39_ORDER_SOURCE_TIMESTAMP — Authoritative Order Creation Date &
     });
   });
 
-  // Unused HMAC import guard check to ensure webhook signing path remains intact if extended
-  it('T6: webhook HMAC helper sanity check (Shopee/Lazada webhook compatibility)', () => {
-    const sig = createHmac('sha256', 'secret').update('payload').digest('hex');
-    assert.equal(sig.length, 64);
+  it('T6: Shopee signed webhook enforces HMAC-SHA256 & preserves separate create_time vs update_time', async () => {
+    const rawDb = buildTestDb();
+    const d1 = createD1(rawDb);
+    const r2 = createR2();
+    const now = Date.UTC(2026, 10, 24, 3, 0, 0);
+    const jwtSecret = 'r39-t6-shopee-jwt-secret-min-32chars!';
+    const masterKey = 'r39-t6-shopee-master-key-min-32chars';
+    const partnerKey = 't6-shopee-partner-secret-0123456789';
+
+    const staffAuth = new StaffAuthService(jwtSecret);
+    const adminToken = await staffAuth.issueJwt({
+      id: 'usr_admin_t6',
+      email: 'admin@shv.local',
+      fullName: 'Admin T6',
+      role: 'ADMIN',
+      allowedShopIds: ['*'],
+      status: 'ACTIVE',
+      createdAt: now,
+    });
+    const env = {
+      DB: d1,
+      BUCKET: r2.bucket,
+      OMIHUB_JWT_SECRET: jwtSecret,
+      OMIHUB_MASTER_ENCRYPTION_KEY: masterKey,
+      OMIHUB_ENFORCE_AUTH: 'true',
+      ENVIRONMENT: 'test' as const,
+    };
+
+    const shopCreate = await app.fetch(
+      new Request('https://omihub.test/api/v1/shops', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${adminToken}` },
+        body: JSON.stringify({
+          channel: 'shopee',
+          shop_id: '166563639',
+          shop_name: 'Shop Shopee T6',
+          partner_id: '2034478',
+          partner_key: partnerKey,
+        }),
+      }),
+      env as any
+    );
+    assert.equal(shopCreate.status, 200);
+
+    const createSec = Math.floor(Date.UTC(2026, 10, 19, 10, 0, 0) / 1000);
+    const updateSec = Math.floor(Date.UTC(2026, 10, 24, 2, 0, 0) / 1000);
+    const webhookUrl = 'https://omihub.test/api/webhooks/shopee';
+    const rawBody = JSON.stringify({
+      shop_id: 166563639,
+      code: 3,
+      timestamp: updateSec,
+      data: {
+        ordersn: '261119SHOPEEHMAC1',
+        status: 'SHIPPED',
+        total_amount: 312000,
+        create_time: createSec,
+        update_time: updateSec,
+      },
+    });
+
+    const forged = await app.fetch(
+      new Request(webhookUrl, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Authorization: '0'.repeat(64) },
+        body: rawBody,
+      }),
+      env as any
+    );
+    assert.equal(forged.status, 401);
+
+    const validSig = createHmac('sha256', partnerKey).update(`${webhookUrl}|${rawBody}`).digest('hex');
+    const signed = await app.fetch(
+      new Request(webhookUrl, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Authorization: validSig },
+        body: rawBody,
+      }),
+      env as any
+    );
+    assert.equal(signed.status, 200);
+    const row = rawDb.prepare('SELECT created_at FROM orders WHERE order_sn = ?').get('261119SHOPEEHMAC1') as any;
+    const cursor = rawDb.prepare('SELECT last_event_ts FROM order_event_cursors WHERE order_sn = ?').get('261119SHOPEEHMAC1') as any;
+    assert.equal(row.created_at, createSec * 1000);
+    assert.equal(cursor.last_event_ts, updateSec * 1000);
   });
 });

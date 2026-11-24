@@ -23,11 +23,19 @@ import { LazadaOmsConnector } from '../channels/lazada/lazada.connector.ts';
 const VIETNAM_UTC_OFFSET_MS = 7 * 60 * 60 * 1000;
 const DAY_MS = 24 * 60 * 60 * 1000;
 const MAX_ITEMS_PER_CALL = 200;
-const MAX_PROVIDER_API_ORDER_FETCH = 100;
+const MAX_SHOPEE_PROVIDER_API_FETCH = 100;
+const DEFAULT_SHOPEE_PROVIDER_API_FETCH = 50;
+const MAX_LAZADA_PROVIDER_API_FETCH = 25;
+const DEFAULT_LAZADA_PROVIDER_API_FETCH = 20;
 const DB_BATCH_CHUNK = 40;
 const FUTURE_SKEW_LIMIT_MS = 24 * 60 * 60 * 1000;
 
 export type TimestampReconcileChannel = 'tiktok' | 'shopee' | 'lazada';
+
+export interface OrderTimestampReconcileCursor {
+  readonly updatedAt: number;
+  readonly id: string;
+}
 
 export interface VerifiedSourceTimestampItem {
   readonly orderSn: string;
@@ -55,7 +63,7 @@ export interface ReconcileFromProviderApiParams {
   readonly nowMs?: number;
   readonly sinceDays?: number;
   readonly limit?: number;
-  readonly offset?: number;
+  readonly cursor?: OrderTimestampReconcileCursor | null;
   readonly orderSns?: ReadonlyArray<string>;
   readonly authContext: ChannelAuthContext;
   readonly connector: IChannelConnector;
@@ -95,8 +103,7 @@ export interface OrderTimestampReconcileResult {
   readonly dayChangedCount: number;
   readonly invariantCheckPassed: boolean;
   readonly auditLogId: string | null;
-  readonly offset?: number;
-  readonly nextOffset?: number;
+  readonly nextCursor?: OrderTimestampReconcileCursor;
   readonly hasMoreCandidates?: boolean;
   readonly beforeByVnDay: Readonly<Record<string, DayBucketSummary>>;
   readonly afterByVnDay: Readonly<Record<string, DayBucketSummary>>;
@@ -120,12 +127,19 @@ interface D1OrderTimestampRow {
 export class OrderTimestampReconcileError extends Error {
   readonly code: string;
   readonly httpStatus: 400 | 403 | 404 | 409 | 500;
+  readonly details?: Readonly<Record<string, unknown>>;
 
-  constructor(code: string, httpStatus: 400 | 403 | 404 | 409 | 500, message: string) {
+  constructor(
+    code: string,
+    httpStatus: 400 | 403 | 404 | 409 | 500,
+    message: string,
+    details?: Readonly<Record<string, unknown>>
+  ) {
     super(`${code}: ${message}`);
     this.name = 'OrderTimestampReconcileError';
     this.code = code;
     this.httpStatus = httpStatus;
+    this.details = details;
   }
 }
 
@@ -253,19 +267,33 @@ export class OrderTimestampReconcilerService {
     let shopMismatchCount = 0;
     let unverifiedSourceCount = 0;
 
-    for (const [orderSn, entry] of deduped) {
-      const maskedSn = maskOrderSn(orderSn);
+    const rowsBySn = new Map<string, D1OrderTimestampRow[]>();
+    const uniqueOrderSns = Array.from(deduped.keys());
+    for (let i = 0; i < uniqueOrderSns.length; i += DB_BATCH_CHUNK) {
+      const chunkSns = uniqueOrderSns.slice(i, i + DB_BATCH_CHUNK);
+      const placeholders = chunkSns.map(() => '?').join(', ');
       const queryRes = await db
         .prepare(
           `SELECT id, shop_id, channel, order_sn, status, warehouse_status, total_amount, r2_payload_key, created_at, updated_at
            FROM orders
-           WHERE order_sn = ?
-           LIMIT 5;`
+           WHERE order_sn IN (${placeholders});`
         )
-        .bind(orderSn)
+        .bind(...chunkSns)
         .all<D1OrderTimestampRow>();
 
-      const candidateRows = queryRes.results ?? [];
+      for (const candidate of queryRes.results ?? []) {
+        const list = rowsBySn.get(candidate.order_sn);
+        if (list) {
+          list.push(candidate);
+        } else {
+          rowsBySn.set(candidate.order_sn, [candidate]);
+        }
+      }
+    }
+
+    for (const [orderSn, entry] of deduped) {
+      const maskedSn = maskOrderSn(orderSn);
+      const candidateRows = rowsBySn.get(orderSn) ?? [];
       if (candidateRows.length === 0) {
         missingInD1Count++;
         blockers.push({ maskedOrderSn: maskedSn, reason: 'ORDER_NOT_FOUND_IN_D1' });
@@ -333,20 +361,30 @@ export class OrderTimestampReconcilerService {
         await db.batch(stmts);
       }
 
-      // Independent post-write readback verifying created_at changed AND status/warehouse/amount/updated_at/R2 did not mutate.
-      for (const u of updates) {
-        const afterRow = await db
+      // Independent chunked post-write readback verifying created_at changed AND status/warehouse/amount/updated_at/R2 did not mutate.
+      const afterById = new Map<string, D1OrderTimestampRow>();
+      for (let i = 0; i < updates.length; i += DB_BATCH_CHUNK) {
+        const chunkIds = updates.slice(i, i + DB_BATCH_CHUNK).map((u) => u.row.id);
+        const placeholders = chunkIds.map(() => '?').join(', ');
+        const readbackRes = await db
           .prepare(
             `SELECT id, shop_id, channel, order_sn, status, warehouse_status, total_amount, r2_payload_key, created_at, updated_at
              FROM orders
-             WHERE id = ? AND shop_id = ? AND order_sn = ?
-             LIMIT 1;`
+             WHERE shop_id = ? AND id IN (${placeholders});`
           )
-          .bind(u.row.id, shopId, u.row.order_sn)
-          .first<D1OrderTimestampRow>();
+          .bind(shopId, ...chunkIds)
+          .all<D1OrderTimestampRow>();
 
+        for (const afterRow of readbackRes.results ?? []) {
+          afterById.set(afterRow.id, afterRow);
+        }
+      }
+
+      for (const u of updates) {
+        const afterRow = afterById.get(u.row.id);
         const ok =
           Boolean(afterRow) &&
+          String(afterRow!.order_sn) === u.row.order_sn &&
           Number(afterRow!.created_at) === u.verifiedMs &&
           afterRow!.status === u.row.status &&
           afterRow!.warehouse_status === u.row.warehouse_status &&
@@ -380,6 +418,20 @@ export class OrderTimestampReconcilerService {
         )
         .bind(auditLogId, params.operatorId || 'system', shopId, auditMeta, nowMs)
         .run();
+
+      if (!invariantCheckPassed) {
+        throw new OrderTimestampReconcileError(
+          'PERSISTENCE_READBACK_FAILED',
+          500,
+          `Post-write readback invariant verification failed (${repairedCount}/${updates.length} verified).`,
+          {
+            auditLogId,
+            mutated: true,
+            affectedCount: updates.length,
+            repairedCount,
+          }
+        );
+      }
     }
 
     return {
@@ -418,7 +470,8 @@ export class OrderTimestampReconcilerService {
 
   /**
    * Verifies/repairs `orders.created_at` from official Shopee or Lazada APIs
-   * for orders in `(shopId, channel)` within a bounded window (`<= 100` orders).
+   * for orders in `(shopId, channel)` within a bounded window (`<= 100` Shopee, `<= 25` Lazada).
+   * Uses stable keyset pagination over `(updated_at DESC, id DESC)` so repaired rows never skip backlog pages.
    * Explicitly rejects `tiktok` (Seller Center automation does not use Partner API).
    */
   async reconcileFromProviderApi(
@@ -438,42 +491,99 @@ export class OrderTimestampReconcilerService {
       );
     }
 
+    const dryRun = params.dryRun !== false;
+    const reason = String(params.reason || '').trim();
+    if (!dryRun && reason.length < 5) {
+      throw new OrderTimestampReconcileError(
+        'RECONCILE_REASON_REQUIRED',
+        400,
+        'Non-empty reason (>= 5 chars) is required when dryRun=false.'
+      );
+    }
+
     const nowMs = params.nowMs ?? Date.now();
+    const defaultSourceRef =
+      channel === 'shopee'
+        ? `shopee_v2_order_detail:${shopId}:${new Date(nowMs).toISOString().slice(0, 10)}`
+        : `lazop_order_get:${shopId}:${new Date(nowMs).toISOString().slice(0, 10)}`;
+    const sourceRef =
+      params.sourceRef !== undefined ? String(params.sourceRef || '').trim() : defaultSourceRef;
+    if (sourceRef.length < 6 || sourceRef.length > 200) {
+      throw new OrderTimestampReconcileError(
+        'INVALID_SOURCE_REF',
+        400,
+        'sourceRef (6..200 chars) identifying verified evidence is required.'
+      );
+    }
+
+    let keysetCursor: OrderTimestampReconcileCursor | null = null;
+    if (params.cursor !== undefined && params.cursor !== null) {
+      const rawUpdatedAt = Number((params.cursor as any).updatedAt);
+      const rawId = typeof (params.cursor as any).id === 'string' ? (params.cursor as any).id.trim() : '';
+      if (!Number.isInteger(rawUpdatedAt) || rawUpdatedAt < 0 || !rawId) {
+        throw new OrderTimestampReconcileError(
+          'INVALID_CURSOR',
+          400,
+          'cursor requires non-negative integer updatedAt and non-empty string id.'
+        );
+      }
+      keysetCursor = { updatedAt: rawUpdatedAt, id: rawId };
+    }
+
+    const maxFetch = channel === 'lazada' ? MAX_LAZADA_PROVIDER_API_FETCH : MAX_SHOPEE_PROVIDER_API_FETCH;
+    const defaultFetch = channel === 'lazada' ? DEFAULT_LAZADA_PROVIDER_API_FETCH : DEFAULT_SHOPEE_PROVIDER_API_FETCH;
     const limit = Math.min(
-      MAX_PROVIDER_API_ORDER_FETCH,
-      Math.max(1, Number.isFinite(Number(params.limit)) ? Math.trunc(Number(params.limit)) : 50)
+      maxFetch,
+      Math.max(1, Number.isFinite(Number(params.limit)) ? Math.trunc(Number(params.limit)) : defaultFetch)
     );
-    const offset = Math.max(0, Number.isFinite(Number(params.offset)) ? Math.trunc(Number(params.offset)) : 0);
     const sinceDays = Math.min(
       90,
       Math.max(1, Number.isFinite(Number(params.sinceDays)) ? Math.trunc(Number(params.sinceDays)) : 30)
     );
 
     let targetOrderSns: string[];
+    let hasMoreCandidates = false;
+    let nextCursor: OrderTimestampReconcileCursor | undefined;
     const usesExplicitSns = Array.isArray(params.orderSns) && params.orderSns.length > 0;
     if (usesExplicitSns) {
       targetOrderSns = Array.from(
         new Set(params.orderSns!.map((s) => String(s || '').trim()).filter(Boolean))
-      ).slice(0, MAX_PROVIDER_API_ORDER_FETCH);
+      ).slice(0, maxFetch);
     } else {
       const cutoffMs = nowMs - sinceDays * DAY_MS;
+      const cursorSql = keysetCursor ? ' AND (updated_at < ? OR (updated_at = ? AND id < ?))' : '';
+      const bindings: unknown[] = [shopId, channel, cutoffMs, cutoffMs];
+      if (keysetCursor) {
+        bindings.push(keysetCursor.updatedAt, keysetCursor.updatedAt, keysetCursor.id);
+      }
+      bindings.push(limit + 1);
+
       const rowsRes = await db
         .prepare(
-          `SELECT order_sn
+          `SELECT id, order_sn, updated_at
            FROM orders
            WHERE shop_id = ?
              AND channel = ?
              AND (order_sn NOT LIKE 'SHP_%' AND order_sn NOT LIKE 'LZD_%')
-             AND (created_at <= 0 OR created_at >= ? OR updated_at >= ?)
+             AND (created_at <= 0 OR created_at >= ? OR updated_at >= ?)${cursorSql}
            ORDER BY updated_at DESC, id DESC
-           LIMIT ? OFFSET ?;`
+           LIMIT ?;`
         )
-        .bind(shopId, channel, cutoffMs, cutoffMs, limit, offset)
-        .all<{ readonly order_sn: string }>();
-      targetOrderSns = (rowsRes.results ?? []).map((r) => r.order_sn).filter(Boolean);
+        .bind(...bindings)
+        .all<{ readonly id: string; readonly order_sn: string; readonly updated_at: number }>();
+
+      const allFetched = (rowsRes.results ?? []).filter((r) => Boolean(r.order_sn));
+      hasMoreCandidates = allFetched.length > limit;
+      const pageRows = allFetched.slice(0, limit);
+      targetOrderSns = pageRows.map((r) => r.order_sn);
+      if (hasMoreCandidates && pageRows.length > 0) {
+        const lastRow = pageRows[pageRows.length - 1];
+        nextCursor = {
+          updatedAt: Number(lastRow.updated_at || 0),
+          id: String(lastRow.id),
+        };
+      }
     }
-    const hasMoreCandidates = !usesExplicitSns && targetOrderSns.length === limit;
-    const nextOffset = hasMoreCandidates ? offset + targetOrderSns.length : undefined;
 
     const sourceItems: VerifiedSourceTimestampItem[] = [];
     if (targetOrderSns.length > 0) {
@@ -514,17 +624,12 @@ export class OrderTimestampReconcilerService {
       }
     }
 
-    const defaultSourceRef =
-      channel === 'shopee'
-        ? `shopee_v2_order_detail:${shopId}:${new Date(nowMs).toISOString().slice(0, 10)}`
-        : `lazop_order_get:${shopId}:${new Date(nowMs).toISOString().slice(0, 10)}`;
-
     if (sourceItems.length === 0) {
       return {
         shopId,
         channel,
-        sourceRef: params.sourceRef?.trim() || defaultSourceRef,
-        dryRun: params.dryRun !== false,
+        sourceRef,
+        dryRun,
         requestedCount: 0,
         matchedCount: 0,
         unchangedCount: 0,
@@ -536,7 +641,7 @@ export class OrderTimestampReconcilerService {
         dayChangedCount: 0,
         invariantCheckPassed: true,
         auditLogId: null,
-        ...(!usesExplicitSns ? { offset, hasMoreCandidates: false } : {}),
+        ...(!usesExplicitSns ? { hasMoreCandidates: false } : {}),
         beforeByVnDay: {},
         afterByVnDay: {},
         affectedSamples: [],
@@ -547,9 +652,9 @@ export class OrderTimestampReconcilerService {
     const res = await this.reconcileFromVerifiedSourceMap(db, {
       shopId,
       channel,
-      sourceRef: params.sourceRef?.trim() || defaultSourceRef,
-      reason: params.reason,
-      dryRun: params.dryRun,
+      sourceRef,
+      reason,
+      dryRun,
       operatorId: params.operatorId,
       nowMs,
       items: sourceItems,
@@ -557,9 +662,8 @@ export class OrderTimestampReconcilerService {
     if (usesExplicitSns) return res;
     return {
       ...res,
-      offset,
       hasMoreCandidates,
-      ...(nextOffset !== undefined ? { nextOffset } : {}),
+      ...(nextCursor ? { nextCursor } : {}),
     };
   }
 }

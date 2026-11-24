@@ -165,6 +165,8 @@ export class WebhookIngestionService {
       existingOrder && Number.isFinite(Number(existingOrder.created_at)) && Number(existingOrder.created_at) > 0
         ? Math.trunc(Number(existingOrder.created_at))
         : UNVERIFIED_ORDER_CREATED_AT_MS;
+    const allowBackfillUnverifiedCreatedAt =
+      Boolean(existingOrder) && existingCreatedAtMs <= 0 && parsedProviderCreatedAtMs !== null;
     const effectiveCreatedAtMs = existingCreatedAtMs > 0 ? existingCreatedAtMs : insertCreatedAtMs;
     const sourceCreatedAtStatus = resolveOrderSourceCreatedAtStatus(effectiveCreatedAtMs);
 
@@ -222,8 +224,8 @@ export class WebhookIngestionService {
           insertedItemsCount: 0,
           cursorEventTs: evaluated.existingCursor?.last_event_ts ?? null,
           eventVersion: evaluated.existingCursor?.event_version,
-          createdAtMs: effectiveCreatedAtMs,
-          sourceCreatedAtStatus,
+          createdAtMs: existingCreatedAtMs,
+          sourceCreatedAtStatus: resolveOrderSourceCreatedAtStatus(existingCreatedAtMs),
         };
       }
 
@@ -247,8 +249,15 @@ export class WebhookIngestionService {
             status: evaluated.normalizedStatus,
             insertedItemsCount: 0,
             skippedUnchanged: true,
-            createdAtMs: effectiveCreatedAtMs,
-            sourceCreatedAtStatus,
+            createdAtMs:
+              allowBackfillUnverifiedCreatedAt && parsedProviderCreatedAtMs !== null
+                ? parsedProviderCreatedAtMs
+                : existingCreatedAtMs,
+            sourceCreatedAtStatus: resolveOrderSourceCreatedAtStatus(
+              allowBackfillUnverifiedCreatedAt && parsedProviderCreatedAtMs !== null
+                ? parsedProviderCreatedAtMs
+                : existingCreatedAtMs
+            ),
           };
         }
       }

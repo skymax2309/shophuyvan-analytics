@@ -1046,13 +1046,15 @@ export class TikTokBridgeService {
 
         const status = statusRes.status;
         const providerCreatedAt =
-          (order as any).providerCreatedAt !== undefined && (order as any).providerCreatedAt !== null
-            ? (order as any).providerCreatedAt
-            : (order as any).createTime;
+          (order as any).providerCreatedAt ??
+          (order as any).createTime ??
+          (order as any).create_time;
         const providerEventTimestamp =
           (order as any).providerEventTimestamp ??
           (order as any).updateTime ??
-          (order as any).createTime;
+          (order as any).update_time ??
+          (order as any).createTime ??
+          (order as any).create_time;
         const parsed = {
           orderSn,
           channel: 'tiktok',

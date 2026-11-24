@@ -1983,6 +1983,19 @@ app.post('/api/v1/orders/arrange-shipment', async (c) => {
 
 // 4B. Scoped Order Source Creation Timestamp Reconcile / Audited Repair
 app.post('/api/v1/orders/reconcile-source-timestamps', async (c) => {
+  let shopId = '';
+  const purgeAnalyticsCaches = async (targetShopId: string): Promise<void> => {
+    if (!targetShopId) return;
+    analyticsService.invalidateCache(targetShopId);
+    const cacheStorage = typeof caches !== 'undefined' ? (caches as any).default : undefined;
+    if (cacheStorage && typeof cacheStorage.delete === 'function') {
+      await Promise.all([
+        cacheStorage.delete(analyticsService.buildCacheKey('all')).catch(() => false),
+        cacheStorage.delete(analyticsService.buildCacheKey(targetShopId)).catch(() => false),
+      ]);
+    }
+  };
+
   try {
     const validatedEnv = validateCloudflareEnv(c.env);
     const body = await c.req.json().catch(() => ({} as Record<string, unknown>));
@@ -1990,7 +2003,7 @@ app.post('/api/v1/orders/reconcile-source-timestamps', async (c) => {
       return c.json(createErrorResponse(StandardErrorCodes.BAD_REQUEST, 'JSON object body is required.'), 400);
     }
 
-    const shopId = String((body as any).shopId || (body as any).shop_id || '').trim();
+    shopId = String((body as any).shopId || (body as any).shop_id || '').trim();
     if (!shopId) {
       return c.json(createErrorResponse(StandardErrorCodes.BAD_REQUEST, 'shopId is required.'), 400);
     }
@@ -2000,7 +2013,7 @@ app.post('/api/v1/orders/reconcile-source-timestamps', async (c) => {
     const mode = String((body as any).mode || 'provider_api').trim();
     const dryRun = (body as any).dryRun !== false;
     const reason = typeof (body as any).reason === 'string' ? (body as any).reason : undefined;
-    const sourceRef = typeof (body as any).sourceRef === 'string' ? (body as any).sourceRef : '';
+    const sourceRef = typeof (body as any).sourceRef === 'string' ? (body as any).sourceRef : undefined;
     const claims = c.get('staffClaims');
     const operatorId = claims?.sub || 'staff_operator';
 
@@ -2010,7 +2023,7 @@ app.post('/api/v1/orders/reconcile-source-timestamps', async (c) => {
       result = await orderTimestampReconciler.reconcileFromVerifiedSourceMap(validatedEnv.DB, {
         shopId,
         channel,
-        sourceRef,
+        sourceRef: sourceRef ?? '',
         reason,
         dryRun,
         operatorId,
@@ -2035,13 +2048,13 @@ app.post('/api/v1/orders/reconcile-source-timestamps', async (c) => {
       result = await orderTimestampReconciler.reconcileFromProviderApi(validatedEnv.DB, {
         shopId,
         channel,
-        sourceRef: sourceRef || undefined,
+        sourceRef,
         reason,
         dryRun,
         operatorId,
         sinceDays: typeof (body as any).sinceDays === 'number' ? (body as any).sinceDays : undefined,
         limit: typeof (body as any).limit === 'number' ? (body as any).limit : undefined,
-        offset: typeof (body as any).offset === 'number' ? (body as any).offset : undefined,
+        cursor: (body as any).cursor ?? undefined,
         orderSns: Array.isArray((body as any).orderSns) ? (body as any).orderSns : undefined,
         authContext: authCtx,
         connector,
@@ -2053,15 +2066,8 @@ app.post('/api/v1/orders/reconcile-source-timestamps', async (c) => {
       );
     }
 
-    if (!dryRun && result.repairedCount > 0) {
-      analyticsService.invalidateCache(shopId);
-      const cacheStorage = typeof caches !== 'undefined' ? (caches as any).default : undefined;
-      if (cacheStorage && typeof cacheStorage.delete === 'function') {
-        await Promise.all([
-          cacheStorage.delete(analyticsService.buildCacheKey('all')).catch(() => false),
-          cacheStorage.delete(analyticsService.buildCacheKey(shopId)).catch(() => false),
-        ]);
-      }
+    if (!dryRun && (result.repairedCount > 0 || result.affectedCount > 0)) {
+      await purgeAnalyticsCaches(shopId);
     }
 
     return c.json(createSuccessResponse(result));
@@ -2070,6 +2076,9 @@ app.post('/api/v1/orders/reconcile-source-timestamps', async (c) => {
       return c.json(createErrorResponse(StandardErrorCodes.FORBIDDEN, err.message), 403);
     }
     if (err instanceof OrderTimestampReconcileError) {
+      if (err.details?.mutated === true && shopId) {
+        await purgeAnalyticsCaches(shopId);
+      }
       return c.json(createErrorResponse(err.code, err.message), err.httpStatus);
     }
     return c.json(createErrorResponse(StandardErrorCodes.BAD_REQUEST, err.message), 400);
