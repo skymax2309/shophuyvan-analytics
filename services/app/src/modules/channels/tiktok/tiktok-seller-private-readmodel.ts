@@ -406,8 +406,11 @@ export interface VerifiedCoreIngestOrder {
   readonly currency: string;
   readonly trackingNumber?: string;
   readonly providerEventTimestamp: number;
+  readonly lineStatuses: readonly SellerCenterLineStatus[];
   readonly items: readonly VerifiedCoreIngestOrderItem[];
 }
+
+export const SELLER_CENTER_SYNC_BATCH_CAP = 50;
 
 export interface BlockedSellerCenterOrder {
   readonly orderSn: string;
@@ -501,6 +504,8 @@ export function mapSellerCenterPageToVerifiedCoreOrders(
       continue;
     }
 
+    const normalizedEventTs = rawTsNum < 1_000_000_000_000 ? rawTsNum * 1000 : rawTsNum;
+
     verifiedOrders.push({
       orderSn: order.orderId,
       shopId: page.sellerId,
@@ -510,7 +515,8 @@ export function mapSellerCenterPageToVerifiedCoreOrders(
       totalAmount,
       currency,
       ...(order.trackingNumbers[0] ? { trackingNumber: order.trackingNumbers[0] } : {}),
-      providerEventTimestamp: rawTsNum,
+      providerEventTimestamp: normalizedEventTs,
+      lineStatuses: order.lineStatuses,
       items: mappedItems,
     });
   }
@@ -548,8 +554,11 @@ const ATTESTATION_NONCE_REGEX = /^[a-zA-Z0-9_-]{16,128}$/;
 function isAttestationIdentityMaskedSafe(value: string): boolean {
   if (!value || /[\u0000-\u001f\u007f]/.test(value) || value.length > 120) return false;
   if (!value.includes('*')) return false;
-  if (/[^*\s]+@/.test(value) && !/\*[^@]*@/.test(value)) return false;
-  if (/\d{7,}/.test(value)) return false;
+  for (const token of value.split(/\s+/)) {
+    const atIdx = token.indexOf('@');
+    if (atIdx >= 0 && !token.slice(0, atIdx).includes('*')) return false;
+  }
+  if (/\d{7,}/.test(value.replace(/[\s.-]+/g, ''))) return false;
   return true;
 }
 

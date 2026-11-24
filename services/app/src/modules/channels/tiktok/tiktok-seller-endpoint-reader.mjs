@@ -8,6 +8,7 @@ import {randomBytes} from 'node:crypto';
 import {pathToFileURL} from 'node:url';
 import {
   TIKTOK_SELLER_ORDER_LIST, TIKTOK_SELLER_REGISTRY, TIKTOK_SELLER_CENTER_PROVIDER_LABEL,
+  SELLER_CENTER_SYNC_BATCH_CAP,
   parseSellerCenterSellerRegistry, parseSellerCenterOrderPage,
   resolveVerifiedSellerCenterOmsStatus, buildSellerCenterEndpointAttestation, maskSellerCenterIdentity,
 } from './tiktok-seller-private-readmodel.ts';
@@ -257,6 +258,284 @@ export async function attestSellerCenterProviderViaCdp({
     d1OrderWrites:d.d1OrderWrites??0,
   };
 }
+export function validateBoundedSyncOptions({maxPages=2, maxOrders=20, pageDelayMs=800}={}){
+  if(!Number.isInteger(maxPages)||maxPages<1||maxPages>5)throw Error('SYNC_BOUNDS_INVALID_PAGES');
+  if(!Number.isInteger(maxOrders)||maxOrders<1||maxOrders>100)throw Error('SYNC_BOUNDS_INVALID_ORDERS');
+  if(!Number.isInteger(pageDelayMs)||pageDelayMs<600||pageDelayMs>15000)throw Error('SYNC_BOUNDS_INVALID_DELAY');
+  return {maxPages,maxOrders,pageDelayMs};
+}
+export function detectSellerChallengeOrLoginRedirect({currentUrl='', domText='', responseCode=0}={}){
+  const u=String(currentUrl||'').toLowerCase();
+  if(u.includes('/passport')||u.includes('/account/login')||/\/\/[^/]+\/login(?:[/?#]|$)/.test(u))return 'LOGIN_REDIRECT';
+  if(u.includes('captcha')||u.includes('verifycenter')||u.includes('turing'))return 'CAPTCHA_REQUIRED';
+  const d=String(domText||'').toLowerCase();
+  if(
+    d.includes('security verification')||
+    d.includes('verify to continue')||
+    d.includes('drag the slider')||
+    d.includes('xác minh bảo mật')||
+    d.includes('kéo thanh trượt')||
+    d.includes('xác nhận bạn không phải robot')
+  )return 'CAPTCHA_REQUIRED';
+  if(d.includes('sign in to tiktok shop')||d.includes('log in to tiktok shop'))return 'LOGIN_REDIRECT';
+  if(typeof responseCode==='number'&&responseCode!==0)return 'SESSION_EXPIRED';
+  return null;
+}
+async function probeTabChallenge(tab){
+  const r=await tab.send('Runtime.evaluate',{
+    expression:`({currentUrl:location.href,domText:(document.body?.innerText||'').slice(0,1500)})`,
+    returnByValue:true,
+  }).catch(()=>null);
+  return r?.result?.value??{currentUrl:'',domText:''};
+}
+/** Bounded multi-page UI-driven read from Seller Center inside Chrome; closes tab on exit. */
+export async function readSellerCenterOrdersBounded({
+  cdpUrl,
+  maxPages=2,
+  maxOrders=20,
+  pageDelayMs=800,
+  timeoutMs=30000,
+}={}){
+  const bounds=validateBoundedSyncOptions({maxPages,maxOrders,pageDelayMs});
+  const base=validateLoopbackCdpUrl(cdpUrl);
+  if(!Number.isInteger(timeoutMs)||timeoutMs<7000||timeoutMs>60000)throw Error('CDP_TIMEOUT_INVALID');
+  let browser,tab,targetId=null;
+  const requests=new Map(),orderResponses=[];
+  let registryPayload=null;
+  try{
+    const version=await metadata(base,'/json/version');
+    browser=await attach(version.webSocketDebuggerUrl);
+    ({targetId}=await browser.send('Target.createTarget',{url:'about:blank',background:true}));
+    if(!targetId)throw Error('CDP_TARGET_MISSING');
+    let page=null;
+    for(let i=0;i<18;i++){
+      page=(await metadata(base,'/json/list')).find(p=>p.id===targetId);
+      if(page?.webSocketDebuggerUrl)break;
+      await pause(160);
+    }
+    if(!page?.webSocketDebuggerUrl)throw Error('CDP_PAGE_MISSING');
+    tab=await attach(page.webSocketDebuggerUrl);
+    await tab.send('Network.enable',{maxTotalBufferSize:6500000,maxResourceBufferSize:2100000});
+    await tab.send('Page.enable');
+    await tab.send('Runtime.enable');
+    tab.on((method,p)=>{
+      if(method==='Network.requestWillBeSent'){
+        let u;try{u=new URL(p.request?.url??'')}catch{return}
+        if(u.hostname!==ORIGIN||p.request?.method!=='POST'||
+          ![TIKTOK_SELLER_ORDER_LIST,TIKTOK_SELLER_REGISTRY].includes(u.pathname))return;
+        requests.set(p.requestId,{
+          path:u.pathname,
+          sellerId:u.searchParams.get('seller_id')??u.searchParams.get('oec_seller_id'),
+        });
+      }
+      if(method==='Network.loadingFinished'&&requests.has(p.requestId)){
+        const info=requests.get(p.requestId);
+        tab.send('Network.getResponseBody',{requestId:p.requestId}).then(reply=>{
+          try{
+            if(reply.base64Encoded)return;
+            const json=JSON.parse(reply.body);
+            if(info.path===TIKTOK_SELLER_REGISTRY&&!registryPayload){
+              registryPayload=json;
+            }else if(info.path===TIKTOK_SELLER_ORDER_LIST){
+              orderResponses.push({sellerId:info.sellerId,json});
+            }
+          }catch{}
+        }).catch(()=>{});
+      }
+    });
+    await tab.send('Page.navigate',{url:ORDER_PAGE});
+    const p1Deadline=Date.now()+timeoutMs;
+    while(Date.now()<p1Deadline){
+      if(orderResponses.length>=1&&registryPayload)break;
+      const probe=await probeTabChallenge(tab);
+      const blocked=detectSellerChallengeOrLoginRedirect(probe);
+      if(blocked)throw Error(blocked);
+      await pause(350);
+    }
+    if(!orderResponses.length||!registryPayload){
+      const blocked=detectSellerChallengeOrLoginRedirect(await probeTabChallenge(tab));
+      if(blocked)throw Error(blocked);
+      throw Error(!orderResponses.length?'SELLER_ORDER_ENDPOINT_NOT_OBSERVED':'SELLER_REGISTRY_ENDPOINT_NOT_OBSERVED');
+    }
+    const p1Blocked=detectSellerChallengeOrLoginRedirect({
+      ...(await probeTabChallenge(tab)),
+      responseCode:orderResponses[0].json?.code??0,
+    });
+    if(p1Blocked)throw Error(p1Blocked);
+
+    const sellers=parseSellerCenterSellerRegistry(registryPayload);
+    const identity=sellers.find(x=>x.sellerId===orderResponses[0].sellerId&&x.region==='VN');
+    if(!identity)throw Error('SELLER_IDENTITY_NOT_VERIFIED');
+    const allowedSellerIds=sellers.map(x=>x.sellerId);
+
+    const seenOrderIds=new Set();
+    const collectedOrders=[];
+    let lastParsed=parseSellerCenterOrderPage(orderResponses[0].json,identity.sellerId,allowedSellerIds);
+    const firstTotalCount=lastParsed.totalCount;
+    for(const o of lastParsed.orders){
+      if(collectedOrders.length>=bounds.maxOrders)break;
+      if(!seenOrderIds.has(o.orderId)){
+        seenOrderIds.add(o.orderId);
+        collectedOrders.push(o);
+      }
+    }
+    let pagesFetched=1;
+
+    while(pagesFetched<bounds.maxPages&&collectedOrders.length<bounds.maxOrders&&lastParsed.hasMore){
+      await pause(bounds.pageDelayMs);
+      const probe=await probeTabChallenge(tab);
+      const blockedBeforeClick=detectSellerChallengeOrLoginRedirect(probe);
+      if(blockedBeforeClick)throw Error(blockedBeforeClick);
+
+      const expectedCount=orderResponses.length+1;
+      const clickRes=await tab.send('Runtime.evaluate',{
+        expression:`(()=>{
+          const next=document.querySelector('li.p-pagination-item-next:not(.p-pagination-item-disabled),li.arco-pagination-item-next:not(.arco-pagination-item-disabled),button[aria-label*="next" i]:not([disabled])');
+          if(!next)return false;
+          next.click();
+          return true;
+        })()`,
+        returnByValue:true,
+      }).catch(()=>null);
+      if(clickRes?.result?.value!==true)break;
+
+      const pageWaitUntil=Date.now()+Math.min(timeoutMs,15000);
+      while(Date.now()<pageWaitUntil){
+        if(orderResponses.length>=expectedCount)break;
+        const pBlocked=detectSellerChallengeOrLoginRedirect(await probeTabChallenge(tab));
+        if(pBlocked)throw Error(pBlocked);
+        await pause(300);
+      }
+      if(orderResponses.length<expectedCount)break;
+      const nextRaw=orderResponses[expectedCount-1];
+      const nextBlocked=detectSellerChallengeOrLoginRedirect({responseCode:nextRaw.json?.code??0});
+      if(nextBlocked)throw Error(nextBlocked);
+
+      lastParsed=parseSellerCenterOrderPage(nextRaw.json,identity.sellerId,allowedSellerIds);
+      pagesFetched++;
+      for(const o of lastParsed.orders){
+        if(collectedOrders.length>=bounds.maxOrders)break;
+        if(!seenOrderIds.has(o.orderId)){
+          seenOrderIds.add(o.orderId);
+          collectedOrders.push(o);
+        }
+      }
+    }
+
+    return {
+      identity,
+      orders:collectedOrders,
+      pagesFetched,
+      sellerReportedTotalCount:firstTotalCount,
+      hasMore:lastParsed.hasMore,
+    };
+  } finally {
+    if(targetId&&browser){try{await browser.send('Target.closeTarget',{targetId})}catch{}}
+    tab?.close();
+    browser?.close();
+  }
+}
+export async function syncSellerCenterOrdersViaCdp({
+  cdpUrl,
+  omihubOrigin,
+  apiBaseUrl,
+  maxPages=2,
+  maxOrders=20,
+  pageDelayMs=800,
+  hostLabel='OWNER_CHROME_CDP',
+  shopIdHint=null,
+  timeoutMs=30000,
+}={}){
+  const webOrigin=validateHttpOrigin(omihubOrigin,'OMIHUB_ORIGIN');
+  const apiOrigin=validateHttpOrigin(apiBaseUrl||omihubOrigin,'API_BASE');
+  validateBoundedSyncOptions({maxPages,maxOrders,pageDelayMs});
+
+  let batch;
+  try{
+    batch=await readSellerCenterOrdersBounded({cdpUrl,maxPages,maxOrders,pageDelayMs,timeoutMs});
+  }catch(err){
+    const reason=err?.message;
+    const isBlocked=reason==='CAPTCHA_REQUIRED'||reason==='LOGIN_REDIRECT'||reason==='SESSION_EXPIRED';
+    if(isBlocked&&typeof shopIdHint==='string'&&/^\d{6,32}$/.test(shopIdHint.trim())){
+      await invokeOmihubApiInChromeTab({
+        cdpUrl,
+        omihubOrigin:webOrigin,
+        apiBaseUrl:apiOrigin,
+        path:'/api/v1/channels/tiktok/bridge/report-session-blocked',
+        body:{shopId:shopIdHint.trim(),reason,hostLabel},
+        timeoutMs,
+      }).catch(()=>null);
+    }
+    throw err;
+  }
+
+  const {identity,orders,pagesFetched,sellerReportedTotalCount,hasMore}=batch;
+  const chunks=[];
+  for(let i=0;i<orders.length;i+=SELLER_CENTER_SYNC_BATCH_CAP){
+    chunks.push(orders.slice(i,i+SELLER_CENTER_SYNC_BATCH_CAP));
+  }
+  if(!chunks.length)chunks.push([]);
+
+  let d1Ingested=0,d1Duplicate=0,d1Skipped=0,d1Rejected=0,verifiedOrdersCount=0,blockedOrdersCount=0;
+  let finalConnectionState='VERIFIED',providerLabel=TIKTOK_SELLER_CENTER_PROVIDER_LABEL;
+  for(let idx=0;idx<chunks.length;idx++){
+    const chunkOrders=chunks[idx];
+    const chunkPage={
+      source:'TIKTOK_SELLER_CENTER_PRIVATE_ENDPOINT',
+      sellerId:identity.sellerId,
+      region:'VN',
+      totalCount:sellerReportedTotalCount,
+      pageCount:chunkOrders.length,
+      hasMore:idx<chunks.length-1?true:hasMore,
+      nextCursorToken:null,
+      orders:chunkOrders,
+    };
+    const attestation=buildSellerCenterEndpointAttestation({
+      identity,
+      page:chunkPage,
+      verifiedAtEpochMs:Date.now(),
+      nonce:randomBytes(16).toString('hex'),
+    });
+    const reply=await invokeOmihubApiInChromeTab({
+      cdpUrl,
+      omihubOrigin:webOrigin,
+      apiBaseUrl:apiOrigin,
+      path:'/api/v1/channels/tiktok/bridge/sync-seller-center-orders',
+      body:{shopId:identity.sellerId,hostLabel,attestation,page:chunkPage},
+      timeoutMs,
+    });
+    if(!reply?.ok){
+      const code=/^[A-Z][A-Z0-9_]+$/.test(reply?.code??'')?reply.code:'SELLER_ORDER_SYNC_FAILED';
+      throw Error(code);
+    }
+    const d=reply.data||{};
+    providerLabel=d.providerLabel||providerLabel;
+    finalConnectionState=d.providerConnectionState||finalConnectionState;
+    verifiedOrdersCount+=Number(d.verifiedOrdersCount||0);
+    blockedOrdersCount+=Number(d.blockedOrdersCount||0);
+    d1Ingested+=Number(d.d1Ingested||0);
+    d1Duplicate+=Number(d.d1Duplicate||0);
+    d1Skipped+=Number(d.d1Skipped||0);
+    d1Rejected+=Number(d.d1Rejected||0);
+  }
+
+  return {
+    status:'SELLER_CENTER_ORDERS_SYNCED',
+    providerLabel,
+    shopIdMasked:maskSellerCenterIdentity(identity),
+    pagesFetched,
+    uniqueOrdersFetched:orders.length,
+    batchesSent:chunks.length,
+    verifiedOrdersCount,
+    blockedOrdersCount,
+    d1Ingested,
+    d1Duplicate,
+    d1Skipped,
+    d1Rejected,
+    providerConnectionState:finalConnectionState,
+    sellerReportedTotalCount,
+  };
+}
 export function summarizeSellerOrderPage(page){
   const verifiedOmsStatusCounts={};
   let verifiedStatusRows=0,unverifiedStatusRows=0;
@@ -287,12 +566,30 @@ if (process.argv[1]&&import.meta.url===pathToFileURL(process.argv[1]).href) {
   };
   const cdpUrl=flag('--cdp-url')??process.env.OMIHUB_CHROME_CDP_URL;
   const attestProvider=process.argv.includes('--attest-provider');
+  const syncOrders=process.argv.includes('--sync-orders');
   const recoverBlocked=process.argv.includes('--recover-blocked');
+  const maxPagesRaw=flag('--max-pages');
+  const maxOrdersRaw=flag('--max-orders');
+  const pageDelayRaw=flag('--page-delay-ms');
+  const shopIdHint=flag('--shop-id')??null;
   const omihubOrigin=flag('--omihub-origin')||'https://shophuyvan-analytics.nghiemchihuy.workers.dev';
   const apiBaseUrl=flag('--api-base')||'https://huyvan-worker-api.nghiemchihuy.workers.dev';
   if(!cdpUrl){
     process.stderr.write('TIKTOK_READ_BLOCKED: CDP_URL_REQUIRED\n');
     process.exitCode=2;
+  } else if (syncOrders) {
+    syncSellerCenterOrdersViaCdp({
+      cdpUrl,omihubOrigin,apiBaseUrl,shopIdHint,
+      maxPages:maxPagesRaw!==undefined?Number(maxPagesRaw):2,
+      maxOrders:maxOrdersRaw!==undefined?Number(maxOrdersRaw):20,
+      pageDelayMs:pageDelayRaw!==undefined?Number(pageDelayRaw):800,
+    })
+      .then(res=>{process.stdout.write(JSON.stringify(res)+'\n');})
+      .catch(err=>{
+        const code=/^[A-Z][A-Z0-9_]+$/.test(err?.message??'')?err.message:'TIKTOK_SYNC_BLOCKED';
+        process.stderr.write('TIKTOK_SYNC_BLOCKED: '+code+'\n');
+        process.exitCode=1;
+      });
   } else if (attestProvider) {
     attestSellerCenterProviderViaCdp({cdpUrl,omihubOrigin,apiBaseUrl,recoverBlockedSession:recoverBlocked})
       .then(res=>{process.stdout.write(JSON.stringify(res)+'\n');})

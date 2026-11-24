@@ -767,6 +767,67 @@ export class TikTokBridgeService {
     return rowToStatusResult(updated!, now);
   }
 
+  // ---- markSessionBlocked (T3 fail-closed CAPTCHA/login-redirect guard) ----
+  async markSessionBlocked(
+    db: D1Database,
+    shopId: string,
+    opts: {
+      readonly reason: 'SESSION_EXPIRED' | 'CAPTCHA_REQUIRED' | 'LOGIN_REDIRECT' | 'SELLER_VERIFICATION_FAILED';
+      readonly hostLabel?: string;
+      readonly now?: number;
+    }
+  ): Promise<BridgeStatusResult> {
+    const cleanShopId = validateAndNormalizeShopId(shopId);
+    await assertTikTokShop(db, cleanShopId);
+    const allowedReasons = new Set([
+      'SESSION_EXPIRED',
+      'CAPTCHA_REQUIRED',
+      'LOGIN_REDIRECT',
+      'SELLER_VERIFICATION_FAILED',
+    ]);
+    if (!allowedReasons.has(opts.reason)) {
+      throw bridgeError('INVALID_BLOCKED_REASON', 400, `Unsupported blocked reason '${String(opts.reason)}'`);
+    }
+    const now = opts.now ?? Date.now();
+    const existing = await getRow(db, cleanShopId);
+    const bridgeStatus: BridgeStatus =
+      opts.reason === 'SESSION_EXPIRED' || opts.reason === 'LOGIN_REDIRECT'
+        ? 'SESSION_EXPIRED'
+        : 'REAUTH_REQUIRED';
+    const safeLastError = `${opts.reason}: Seller Center Chrome session requires owner re-verification`;
+    const hostLabel =
+      typeof opts.hostLabel === 'string' && opts.hostLabel.trim()
+        ? opts.hostLabel.trim().slice(0, 80)
+        : (existing?.host_label ?? 'OWNER_CHROME_CDP');
+
+    if (existing) {
+      await updateRow(db, cleanShopId, {
+        status: bridgeStatus,
+        host_label: hostLabel,
+        reauth_requested_at: now,
+        last_error: safeLastError,
+      });
+    } else {
+      await upsertRow(db, {
+        shop_id: cleanShopId,
+        status: bridgeStatus,
+        source_mode: 'TIKTOK_SELLER_CENTER_PRIVATE_ENDPOINT',
+        masked_account_identity: null,
+        profile_key: deriveProfileKey(cleanShopId),
+        host_label: hostLabel,
+        last_heartbeat_at: now,
+        last_success_at: null,
+        last_sync_orders_count: 0,
+        last_error: safeLastError,
+        reauth_requested_at: now,
+        updated_at: now,
+      });
+    }
+
+    const updated = await getRow(db, cleanShopId);
+    return rowToStatusResult(updated!, now);
+  }
+
   // ---- recordHeartbeat ----
   async recordHeartbeat(
     db: D1Database,

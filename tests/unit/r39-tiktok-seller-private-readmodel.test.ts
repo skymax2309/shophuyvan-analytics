@@ -12,6 +12,7 @@ import {
   TIKTOK_SELLER_ORDER_LIST,
   TIKTOK_SELLER_REGISTRY,
   TIKTOK_SELLER_CENTER_PROVIDER_LABEL,
+  SELLER_CENTER_SYNC_BATCH_CAP,
   PROVIDER_STATUS_MAPPING_EVIDENCE,
   parseSellerCenterSellerRegistry,
   parseSellerCenterOrderPage,
@@ -30,6 +31,8 @@ import {
 import {
   validateLoopbackCdpUrl,
   validateHttpOrigin,
+  validateBoundedSyncOptions,
+  detectSellerChallengeOrLoginRedirect,
   summarizeSellerOrderPage,
 } from '../../services/app/src/modules/channels/tiktok/tiktok-seller-endpoint-reader.mjs';
 
@@ -778,5 +781,287 @@ describe('R39 TikTok authenticated Seller Center private response contract, read
         expectedState,
       );
     }
+  });
+
+  it('T3: tightened attestation PII mask, bounded sync options, challenge detection, and 10s->ms normalization', () => {
+    const now = Date.now();
+    const order = sourceOrder() as any;
+    order.order_status_module = [
+      { order_line_id: 'L1', main_order_status: 102, main_sub_order_status: 305, sku_display_status: 121 },
+    ];
+    order.trade_order_module = { create_time: '1710000000', update_time: null };
+    order.sku_module[0].quantity = 1;
+    order.sku_module[0].sku_total_price = { price_val: '12345', currency: 'VND' };
+    const page = parseSellerCenterOrderPage(payload([order]), sellerId, [sellerId]);
+    const mapped = mapSellerCenterPageToVerifiedCoreOrders(page, sellerId);
+    assert.equal(mapped.verifiedOrders.length, 1);
+    assert.equal(mapped.verifiedOrders[0].providerEventTimestamp, 1710000000 * 1000);
+    assert.equal(mapped.verifiedOrders[0].lineStatuses.length, 1);
+
+    const validAtt = buildSellerCenterEndpointAttestation({
+      identity: { sellerId, region: 'VN', shopName: 'Shop T3', isVisible: true },
+      page,
+      verifiedAtEpochMs: now,
+      nonce: 't3_mask_edge_nonce_000001_abcdef',
+    });
+    const craftUnmaskedEmail = { ...validAtt, maskedAccountIdentity: 'Shop (123***6789) owner@shop.vn' };
+    assert.equal(
+      verifySellerCenterEndpointAttestation(craftUnmaskedEmail, sellerId, now, OFFICIAL_SELLER_CENTER_ORIGINS).ok,
+      false,
+    );
+    const craftSpacedPhone = { ...validAtt, maskedAccountIdentity: 'Shop (123***6789) 0909 123 456' };
+    assert.equal(
+      verifySellerCenterEndpointAttestation(craftSpacedPhone, sellerId, now, OFFICIAL_SELLER_CENTER_ORIGINS).ok,
+      false,
+    );
+
+    assert.deepEqual(validateBoundedSyncOptions({ maxPages: 3, maxOrders: 50, pageDelayMs: 650 }), {
+      maxPages: 3,
+      maxOrders: 50,
+      pageDelayMs: 650,
+    });
+    assert.throws(() => validateBoundedSyncOptions({ maxPages: 6 }), /SYNC_BOUNDS_INVALID/);
+    assert.throws(() => validateBoundedSyncOptions({ maxOrders: 101 }), /SYNC_BOUNDS_INVALID/);
+    assert.throws(() => validateBoundedSyncOptions({ pageDelayMs: 300 }), /SYNC_BOUNDS_INVALID/);
+
+    assert.equal(
+      detectSellerChallengeOrLoginRedirect({ currentUrl: 'https://seller-vn.tiktok.com/passport/login' }),
+      'LOGIN_REDIRECT',
+    );
+    assert.equal(
+      detectSellerChallengeOrLoginRedirect({ currentUrl: 'https://seller-vn.tiktok.com/order', domText: 'Security Verification: Drag the slider' }),
+      'CAPTCHA_REQUIRED',
+    );
+    assert.equal(
+      detectSellerChallengeOrLoginRedirect({ currentUrl: 'https://seller-vn.tiktok.com/order', responseCode: 98001001 }),
+      'SESSION_EXPIRED',
+    );
+    assert.equal(
+      detectSellerChallengeOrLoginRedirect({ currentUrl: 'https://seller-vn.tiktok.com/order?tab=all', responseCode: 0 }),
+      null,
+    );
+  });
+
+  it('T3 E2E Core API: sync-seller-center-orders enforces attestation, >50 batch cap, replay, idempotency, VERIFIED->CONNECTED, and report-session-blocked', async () => {
+    const analyticsRoot = path.resolve(import.meta.dirname, '../..');
+    const migrationsDir = path.join(analyticsRoot, 'services/app/migrations');
+    const rawDb = new DatabaseSync(':memory:');
+    for (const file of readdirSync(migrationsDir).filter((f) => f.endsWith('.sql')).sort()) {
+      rawDb.exec(readFileSync(path.join(migrationsDir, file), 'utf8'));
+    }
+
+    const db = createD1(rawDb);
+    const r2 = createR2();
+    const now = Date.now();
+    const jwtSecret = 't3-test-jwt-secret-minimum-32-chars-!!';
+    const masterKey = 't3-test-master-key-minimum-32-chars!!';
+    const env = {
+      DB: db,
+      BUCKET: r2.bucket,
+      EVIDENCE_BUCKET: r2.bucket,
+      OMIHUB_JWT_SECRET: jwtSecret,
+      OMIHUB_MASTER_ENCRYPTION_KEY: masterKey,
+      OMIHUB_ENFORCE_AUTH: 'true',
+      ENVIRONMENT: 'test' as const,
+    };
+
+    const staffAuth = new StaffAuthService(jwtSecret);
+    const adminToken = await staffAuth.issueJwt({
+      id: 'usr_admin_t3',
+      email: 'admin-t3@omihub.local',
+      fullName: 'Admin T3',
+      role: 'ADMIN',
+      allowedShopIds: ['*'],
+      status: 'ACTIVE',
+      createdAt: now,
+    });
+    const packerToken = await staffAuth.issueJwt({
+      id: 'usr_packer_t3',
+      email: 'packer-t3@omihub.local',
+      fullName: 'Packer T3',
+      role: 'PACKER',
+      allowedShopIds: ['*'],
+      status: 'ACTIVE',
+      createdAt: now,
+    });
+    const scopedOpToken = await staffAuth.issueJwt({
+      id: 'usr_op_t3',
+      email: 'op-t3@omihub.local',
+      fullName: 'Scoped Op T3',
+      role: 'OPERATOR',
+      allowedShopIds: ['9999999999999999998'],
+      status: 'ACTIVE',
+      createdAt: now,
+    });
+
+    const call = (p: string, method = 'GET', token?: string, body?: unknown) =>
+      app.fetch(
+        new Request(`https://omihub.test${p}`, {
+          method,
+          headers: {
+            'Content-Type': 'application/json',
+            ...(token ? { Authorization: `Bearer ${token}` } : {}),
+          },
+          ...(body !== undefined ? { body: JSON.stringify(body) } : {}),
+        }),
+        env as any,
+      );
+
+    const makeOrder = (id: string, statusTuple: [number, number, number], qty = 2) => {
+      const o = sourceOrder() as any;
+      o.main_order_id = id;
+      o.trade_order_module = { create_time: String(Math.floor(now / 1000)), update_time: String(now) };
+      o.order_status_module = [
+        { order_line_id: `L_${id}`, main_order_status: statusTuple[0], main_sub_order_status: statusTuple[1], sku_display_status: statusTuple[2] },
+      ];
+      o.sku_module[0].quantity = qty;
+      o.sku_module[0].sku_total_price = { price_val: String(qty * 12345), currency: 'VND' };
+      return o;
+    };
+
+    const shipPage = parseSellerCenterOrderPage(
+      payload([
+        makeOrder('TT-T3-SHIPPED-1', [102, 305, 121], 2),
+        makeOrder('TT-T3-DELIVERED-2', [102, 310, 122], 1),
+        makeOrder('TT-T3-BLOCKED-101', [101, 200, 100], 1),
+      ]),
+      sellerId,
+      [sellerId],
+    );
+    const blockedOnlyPage = parseSellerCenterOrderPage(
+      payload([makeOrder('TT-T3-ONLY-101', [101, 200, 100], 1)]),
+      sellerId,
+      [sellerId],
+    );
+    const identity = { sellerId, region: 'VN', shopName: 'Huy Van TikTok T3', isVisible: true };
+
+    const attT2 = buildSellerCenterEndpointAttestation({
+      identity,
+      page: shipPage,
+      verifiedAtEpochMs: now,
+      nonce: 't3_attest_first_000001_abcdef',
+    });
+
+    // 1. Fail-closed auth & missing attestation before T2 attest
+    assert.equal((await call('/api/v1/channels/tiktok/bridge/sync-seller-center-orders', 'POST', undefined, { shopId: sellerId })).status, 401);
+    assert.equal((await call('/api/v1/channels/tiktok/bridge/sync-seller-center-orders', 'POST', packerToken, { shopId: sellerId })).status, 403);
+    assert.equal((await call('/api/v1/channels/tiktok/bridge/sync-seller-center-orders', 'POST', scopedOpToken, { shopId: sellerId })).status, 403);
+
+    // 2. Attest T2 -> state VERIFIED
+    const attestRes = await call('/api/v1/channels/tiktok/bridge/attest-seller-center', 'POST', adminToken, {
+      shopId: sellerId,
+      attestation: attT2,
+    });
+    assert.equal(attestRes.status, 200);
+    assert.equal(((await attestRes.json()) as any).data.providerConnectionState, 'VERIFIED');
+
+    // 3. Reject >50 batch cap
+    const oversizedOrders = Array.from({ length: SELLER_CENTER_SYNC_BATCH_CAP + 1 }, (_, i) => ({
+      orderId: `TT-OVER-${i}`,
+    }));
+    const overRes = await call('/api/v1/channels/tiktok/bridge/sync-seller-center-orders', 'POST', adminToken, {
+      shopId: sellerId,
+      orders: oversizedOrders,
+    });
+    assert.equal(overRes.status, 400);
+    assert.equal(((await overRes.json()) as any).error.code, 'BRIDGE_BATCH_CAP_EXCEEDED');
+
+    // 4. Sync blocked-only page keeps state VERIFIED and writes 0 orders (never READY_TO_SHIP)
+    const blockedSyncAtt = buildSellerCenterEndpointAttestation({
+      identity,
+      page: blockedOnlyPage,
+      verifiedAtEpochMs: Date.now(),
+      nonce: 't3_sync_blocked_only_000002',
+    });
+    const blockedOnlyRes = await call('/api/v1/channels/tiktok/bridge/sync-seller-center-orders', 'POST', adminToken, {
+      shopId: sellerId,
+      attestation: blockedSyncAtt,
+      page: blockedOnlyPage,
+    });
+    assert.equal(blockedOnlyRes.status, 200);
+    const blockedOnlyJson = (await blockedOnlyRes.json()) as any;
+    assert.equal(blockedOnlyJson.data.d1Ingested, 0);
+    assert.equal(blockedOnlyJson.data.blockedOrdersCount, 1);
+    assert.equal(blockedOnlyJson.data.providerConnectionState, 'VERIFIED');
+
+    // 5. Real sync -> ingests 2 verified orders into D1 and transitions VERIFIED -> CONNECTED
+    const syncAtt1 = buildSellerCenterEndpointAttestation({
+      identity,
+      page: shipPage,
+      verifiedAtEpochMs: Date.now(),
+      nonce: 't3_sync_real_orders_000003',
+    });
+    const syncRes1 = await call('/api/v1/channels/tiktok/bridge/sync-seller-center-orders', 'POST', adminToken, {
+      shopId: sellerId,
+      attestation: syncAtt1,
+      page: shipPage,
+    });
+    assert.equal(syncRes1.status, 200);
+    const syncJson1 = (await syncRes1.json()) as any;
+    assert.equal(syncJson1.data.d1Ingested, 2);
+    assert.equal(syncJson1.data.d1Duplicate, 0);
+    assert.equal(syncJson1.data.blockedOrdersCount, 1);
+    assert.equal(syncJson1.data.providerConnectionState, 'CONNECTED');
+
+    const storedOrders = rawDb
+      .prepare('SELECT order_sn, shop_id, status, total_amount FROM orders WHERE shop_id = ? ORDER BY order_sn ASC')
+      .all(sellerId) as Array<{ order_sn: string; shop_id: string; status: string; total_amount: number }>;
+    assert.deepEqual(
+      storedOrders.map((r) => [r.order_sn, r.status, r.total_amount]),
+      [
+        ['TT-T3-DELIVERED-2', 'DELIVERED', 12345],
+        ['TT-T3-SHIPPED-1', 'SHIPPED', 24690],
+      ],
+    );
+
+    // 6. Replay guard rejects reused nonce (401 BRIDGE_REPLAY)
+    const replayRes = await call('/api/v1/channels/tiktok/bridge/sync-seller-center-orders', 'POST', adminToken, {
+      shopId: sellerId,
+      attestation: syncAtt1,
+      page: shipPage,
+    });
+    assert.equal(replayRes.status, 401);
+    assert.equal(((await replayRes.json()) as any).error.code, 'BRIDGE_REPLAY');
+
+    // 7. Idempotent re-sync with fresh nonce writes 0 new orders, reports 2 duplicates
+    const syncAtt2 = buildSellerCenterEndpointAttestation({
+      identity,
+      page: shipPage,
+      verifiedAtEpochMs: Date.now(),
+      nonce: 't3_sync_idempotent_000004',
+    });
+    const syncRes2 = await call('/api/v1/channels/tiktok/bridge/sync-seller-center-orders', 'POST', adminToken, {
+      shopId: sellerId,
+      attestation: syncAtt2,
+      page: shipPage,
+    });
+    assert.equal(syncRes2.status, 200);
+    const syncJson2 = (await syncRes2.json()) as any;
+    assert.equal(syncJson2.data.d1Ingested, 0);
+    assert.equal(syncJson2.data.d1Duplicate, 2);
+    assert.equal(syncJson2.data.providerConnectionState, 'CONNECTED');
+
+    // 8. Fail-closed CAPTCHA/login-redirect blocker transitions state to BLOCKED & rejects sync
+    const blockRes = await call('/api/v1/channels/tiktok/bridge/report-session-blocked', 'POST', adminToken, {
+      shopId: sellerId,
+      reason: 'CAPTCHA_REQUIRED',
+    });
+    assert.equal(blockRes.status, 200);
+    const blockJson = (await blockRes.json()) as any;
+    assert.equal(blockJson.data.providerConnectionState, 'BLOCKED');
+    assert.equal(blockJson.data.blockedReason, 'CAPTCHA_REQUIRED');
+
+    const blockedAfterSyncRes = await call('/api/v1/channels/tiktok/bridge/sync-seller-center-orders', 'POST', adminToken, {
+      shopId: sellerId,
+      attestation: buildSellerCenterEndpointAttestation({
+        identity,
+        page: shipPage,
+        verifiedAtEpochMs: Date.now(),
+        nonce: 't3_sync_after_block_000005',
+      }),
+      page: shipPage,
+    });
+    assert.equal(blockedAfterSyncRes.status, 409);
+    assert.equal(((await blockedAfterSyncRes.json()) as any).error.code, 'SESSION_REAUTH_REQUIRED');
   });
 });

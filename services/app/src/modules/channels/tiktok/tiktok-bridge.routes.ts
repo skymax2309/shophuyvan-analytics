@@ -13,6 +13,9 @@
  *     POST /disconnect
  *     POST /heartbeat
  *     POST /ingest-snapshot
+ *     POST /attest-seller-center
+ *     POST /sync-seller-center-orders
+ *     POST /report-session-blocked
  *
  * Internal collector routes: export createTikTokInternalBridgeRoutes(deps)
  *   Mounted at /api/internal/tiktok-bridge
@@ -46,7 +49,10 @@ import {
 } from './tiktok-bridge.service.ts';
 import {
   TIKTOK_SELLER_CENTER_PROVIDER_LABEL,
+  SELLER_CENTER_SYNC_BATCH_CAP,
+  mapSellerCenterPageToVerifiedCoreOrders,
   verifySellerCenterEndpointAttestation,
+  type SellerCenterOrderPage,
 } from './tiktok-seller-private-readmodel.ts';
 import type { WebhookIngestionService } from '../webhook-ingestion.service.ts';
 
@@ -622,6 +628,283 @@ export function createTikTokBridgeRoutes(deps: TikTokBridgeRouteDeps) {
           hasMore: att.hasMore,
         },
         d1OrderWrites: 0,
+      }));
+    } catch (err) {
+      return fail(c, deps, err);
+    }
+  });
+
+  // 10. POST /sync-seller-center-orders - T3 verified bounded Seller Center order sync into Core D1
+  routes.post('/sync-seller-center-orders', async (c) => {
+    try {
+      const claims = requireClaims(c);
+      if (!claims) return unauthorized(c);
+
+      const rawBody = await parseBodyOrEmpty(c);
+      const body = stripUntrustedCollectorAuth(rawBody) as Record<string, any>;
+      const forbidden = rejectForbiddenFields(c, body);
+      if (forbidden) return forbidden;
+      const override = rejectForbiddenProfileOverride(c, body);
+      if (override) return override;
+
+      const extracted = extractValidatedShopId(c, body);
+      if (extracted.errorResponse) return extracted.errorResponse;
+      const shopId = extracted.shopId!;
+
+      deps.enforceRbac(c, { shopId, allowedRoles: MUTATION_ROLES });
+
+      const rawOrdersArray = Array.isArray(body?.orders) ? body.orders : null;
+      const rawPage = body?.page as Record<string, any> | undefined;
+      if (
+        (rawOrdersArray && rawOrdersArray.length > SELLER_CENTER_SYNC_BATCH_CAP) ||
+        (Array.isArray(rawPage?.orders) && rawPage.orders.length > SELLER_CENTER_SYNC_BATCH_CAP)
+      ) {
+        return c.json(
+          createErrorResponse(
+            'BRIDGE_BATCH_CAP_EXCEEDED',
+            `Seller Center sync batch cannot exceed ${SELLER_CENTER_SYNC_BATCH_CAP} orders per request.`,
+          ),
+          400,
+        );
+      }
+
+      if (
+        !rawPage ||
+        typeof rawPage !== 'object' ||
+        Array.isArray(rawPage) ||
+        rawPage.source !== 'TIKTOK_SELLER_CENTER_PRIVATE_ENDPOINT' ||
+        !Array.isArray(rawPage.orders)
+      ) {
+        return c.json(
+          createErrorResponse(
+            'INVALID_SELLER_ORDER_PAGE',
+            'Valid parsed SellerCenterOrderPage payload from Chrome endpoint reader is required.',
+          ),
+          400,
+        );
+      }
+
+      const now = Date.now();
+      const attCheck = verifySellerCenterEndpointAttestation(
+        body?.attestation,
+        shopId,
+        now,
+        OFFICIAL_SELLER_CENTER_ORIGINS,
+      );
+      if (!attCheck.ok) {
+        return c.json(
+          createErrorResponse(attCheck.code, attCheck.message),
+          attCheck.code === 'SHOP_IDENTITY_MISMATCH' ? 403 : 400,
+        );
+      }
+      const att = attCheck.attestation;
+
+      if (
+        rawPage.sellerId !== att.verifiedShopId ||
+        rawPage.pageCount !== att.pageCount ||
+        rawPage.totalCount !== att.totalCount ||
+        rawPage.orders.length !== att.pageCount
+      ) {
+        return c.json(
+          createErrorResponse(
+            'ATTESTATION_PAGE_MISMATCH',
+            'SellerCenterOrderPage metadata does not match verified endpoint attestation.',
+          ),
+          400,
+        );
+      }
+
+      const db = c.env.DB;
+      const existingShop = await (
+        db.prepare(
+          `SELECT id, channel, shop_name, auth_status
+           FROM shops
+           WHERE shop_id = ?
+           ORDER BY CASE WHEN channel = 'tiktok' THEN 0 ELSE 1 END
+           LIMIT 1`,
+        ).bind(shopId) as any
+      ).first<{ id: string; channel: string; shop_name: string; auth_status: string }>();
+
+      if (existingShop && existingShop.channel !== 'tiktok') {
+        return c.json(
+          createErrorResponse(
+            StandardErrorCodes.FORBIDDEN,
+            `WRONG_CHANNEL_SHOP: shop '${shopId}' is channel '${existingShop.channel}', not 'tiktok'`,
+          ),
+          403,
+        );
+      }
+      if (!existingShop) {
+        return c.json(
+          createErrorResponse(
+            StandardErrorCodes.NOT_FOUND,
+            `SHOP_NOT_FOUND: TikTok shop '${shopId}' must be attested first before syncing orders.`,
+          ),
+          404,
+        );
+      }
+
+      const curBridge = await service.getStatus(db, shopId, now);
+      if (
+        curBridge &&
+        (curBridge.effectiveStatus === 'REAUTH_REQUIRED' ||
+          curBridge.effectiveStatus === 'SESSION_EXPIRED' ||
+          curBridge.effectiveStatus === 'DISCONNECTED')
+      ) {
+        return c.json(
+          createErrorResponse(
+            'SESSION_REAUTH_REQUIRED',
+            `Bridge session for shop '${shopId}' is '${curBridge.effectiveStatus}' and requires owner recovery before syncing.`,
+          ),
+          409,
+        );
+      }
+      if (!curBridge || curBridge.effectiveStatus !== 'CONNECTED_VERIFIED') {
+        return c.json(
+          createErrorResponse(
+            'BRIDGE_ATTESTATION_REQUIRED',
+            `TikTok shop '${shopId}' must pass Seller Center attestation (/attest-seller-center) first.`,
+          ),
+          409,
+        );
+      }
+
+      let mapped: ReturnType<typeof mapSellerCenterPageToVerifiedCoreOrders>;
+      try {
+        mapped = mapSellerCenterPageToVerifiedCoreOrders(rawPage as SellerCenterOrderPage, shopId);
+      } catch (err) {
+        const msg = (err as Error)?.message ?? 'INVALID_SELLER_ORDER_PAGE';
+        if (msg === 'TIKTOK_SELLER_SHOP_SCOPE_MISMATCH') {
+          return c.json(createErrorResponse('SHOP_IDENTITY_MISMATCH', msg), 403);
+        }
+        return c.json(createErrorResponse('INVALID_SELLER_ORDER_PAGE', msg), 400);
+      }
+
+      // Consume one-time sync attestation nonce atomically in audit_logs to block replays
+      const nonceInsert = await db.prepare(
+        `INSERT OR IGNORE INTO audit_logs (id, operator_id, action, target_type, target_id, description, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?)`
+      ).bind(
+        `tts_sync_nonce_${att.nonce}`,
+        claims.sub || 'staff_bridge',
+        'TIKTOK_SELLER_CENTER_SYNC_NONCE',
+        'BRIDGE',
+        shopId,
+        `Synced ${mapped.verifiedOrders.length} verified Seller Center orders at ${att.verifiedAtEpochMs}`,
+        Math.floor(now / 1000),
+      ).run();
+
+      const nonceChanges = (nonceInsert as any)?.meta?.changes;
+      if (typeof nonceChanges === 'number' && nonceChanges === 0) {
+        return c.json(
+          createErrorResponse('BRIDGE_REPLAY', 'Sync attestation nonce has already been consumed (replay rejected)'),
+          401,
+        );
+      }
+
+      const ingestResult = mapped.verifiedOrders.length > 0
+        ? await service.ingestSnapshot(
+            db,
+            c.env.BUCKET,
+            shopId,
+            mapped.verifiedOrders,
+            webhookService,
+            now,
+            { allowSessionVerification: true },
+          )
+        : { success: true, ingested: 0, duplicate: 0, skipped: 0, rejected: 0, errors: [] };
+
+      const hostLabel = typeof body?.hostLabel === 'string' && body.hostLabel.trim()
+        ? body.hostLabel.trim().slice(0, 80)
+        : 'OWNER_CHROME_CDP';
+
+      await service.recordHeartbeat(db, shopId, {
+        sourceMode: 'TIKTOK_SELLER_CENTER_PRIVATE_ENDPOINT',
+        maskedAccountIdentity: att.maskedAccountIdentity,
+        hostLabel,
+        now,
+        sellerVerificationProof: {
+          proofType: 'SELLER_CENTER_SESSION_VERIFIED',
+          verifiedShopId: shopId,
+          verifiedSellerOrigin: att.verifiedSellerOrigin,
+          maskedAccountIdentity: att.maskedAccountIdentity,
+          verifiedAtEpochMs: att.verifiedAtEpochMs,
+          proofDigest: att.proofDigest,
+          collectorAuthenticated: true,
+          vendorAttestedByServer: true,
+        },
+      });
+
+      const status = await service.getStatus(db, shopId, now);
+      return c.json(createSuccessResponse({
+        providerLabel: TIKTOK_SELLER_CENTER_PROVIDER_LABEL,
+        shopId,
+        providerConnectionState: status?.providerConnectionState ?? 'VERIFIED',
+        status,
+        verifiedOrdersCount: mapped.verifiedOrders.length,
+        blockedOrdersCount: mapped.blockedOrders.length,
+        blockedOrders: mapped.blockedOrders,
+        d1Ingested: ingestResult.ingested,
+        d1Duplicate: ingestResult.duplicate,
+        d1Skipped: ingestResult.skipped,
+        d1Rejected: ingestResult.rejected,
+        errors: ingestResult.errors,
+      }));
+    } catch (err) {
+      return fail(c, deps, err);
+    }
+  });
+
+  // 11. POST /report-session-blocked - Fail-closed CAPTCHA/login-redirect blocker
+  routes.post('/report-session-blocked', async (c) => {
+    try {
+      const claims = requireClaims(c);
+      if (!claims) return unauthorized(c);
+
+      const rawBody = await parseBodyOrEmpty(c);
+      const body = stripUntrustedCollectorAuth(rawBody) as Record<string, any>;
+      const forbidden = rejectForbiddenFields(c, body);
+      if (forbidden) return forbidden;
+      const override = rejectForbiddenProfileOverride(c, body);
+      if (override) return override;
+
+      const extracted = extractValidatedShopId(c, body);
+      if (extracted.errorResponse) return extracted.errorResponse;
+      const shopId = extracted.shopId!;
+
+      deps.enforceRbac(c, { shopId, allowedRoles: MUTATION_ROLES });
+
+      const reason = typeof body?.reason === 'string' ? body.reason.trim().toUpperCase() : '';
+      if (
+        reason !== 'SESSION_EXPIRED' &&
+        reason !== 'CAPTCHA_REQUIRED' &&
+        reason !== 'LOGIN_REDIRECT' &&
+        reason !== 'SELLER_VERIFICATION_FAILED'
+      ) {
+        return c.json(
+          createErrorResponse(
+            'INVALID_BLOCKED_REASON',
+            `Unsupported blocked reason '${String(body?.reason ?? '')}'. Allowed: SESSION_EXPIRED, CAPTCHA_REQUIRED, LOGIN_REDIRECT, SELLER_VERIFICATION_FAILED.`,
+          ),
+          400,
+        );
+      }
+
+      const hostLabel = typeof body?.hostLabel === 'string' && body.hostLabel.trim()
+        ? body.hostLabel.trim().slice(0, 80)
+        : 'OWNER_CHROME_CDP';
+
+      const status = await service.markSessionBlocked(c.env.DB, shopId, {
+        reason,
+        hostLabel,
+      });
+
+      return c.json(createSuccessResponse({
+        providerLabel: TIKTOK_SELLER_CENTER_PROVIDER_LABEL,
+        shopId,
+        blockedReason: reason,
+        providerConnectionState: status.providerConnectionState,
+        status,
       }));
     } catch (err) {
       return fail(c, deps, err);
