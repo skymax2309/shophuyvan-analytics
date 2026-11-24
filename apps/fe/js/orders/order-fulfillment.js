@@ -719,7 +719,7 @@
           <div><strong>Đơn:</strong> <span style="font-family:monospace;">#${escapeHtml(singleOrder.order_sn || singleOrder.id || '')}</span></div>
           <div><strong>MVĐ:</strong> <span style="font-family:monospace; font-weight:700; color:${cls.hasRealTracking ? '#0f172a' : '#94a3b8'};">${cls.hasRealTracking ? escapeHtml(cls.tracking) : 'Chưa có MVĐ'}</span></div>
           ${cls.packageNumber ? `<div><strong>Mã kiện sàn:</strong> <span style="font-family:monospace;">${escapeHtml(cls.packageNumber)}</span></div>` : ''}
-          <div><strong>ĐVVC:</strong> ${singleOrder.shipping_carrier ? escapeHtml(singleOrder.shipping_carrier) : 'Chưa gán'}</div>
+          <div><strong>ĐVVC:</strong> ${singleOrder.shipping_carrier && String(singleOrder.shipping_carrier).trim() ? escapeHtml(String(singleOrder.shipping_carrier).trim()) : 'Chưa gán đơn vị VC'}</div>
           <div><strong>Thanh toán:</strong> ${escapeHtml(pay.label)}${rawMethodSuffix}</div>
         </div>
       `;
@@ -748,7 +748,7 @@
       <div class="quick-item-card" style="display:flex; align-items:center; justify-content:space-between; padding:12px 16px; border-bottom:1px solid #f1f5f9; gap:12px;">
         <div style="display:flex; align-items:center; gap:12px; flex:1;">
           <div style="width:48px; height:48px; border-radius:6px; background:#f1f5f9; border:1px solid #e2e8f0; display:flex; align-items:center; justify-content:center; overflow:hidden; flex-shrink:0;">
-            ${item.image_url ? `<img src="${escapeHtml(item.image_url)}" style="width:100%; height:100%; object-fit:cover;" />` : '<span style="font-size:20px;">📦</span>'}
+            ${renderSafeOrderThumbHtml(item.image_url, 20)}
           </div>
           <div>
             <div style="font-weight:600; font-size:12.5px; color:#0f172a; line-height:1.3;">${escapeHtml(item.item_name || 'Sản phẩm')}</div>
@@ -1487,7 +1487,7 @@
         <td>
           <div style="display:flex; align-items:flex-start; gap:10px;">
             <div style="width:40px; height:40px; border-radius:6px; background:#f1f5f9; border:1px solid #e2e8f0; display:flex; align-items:center; justify-content:center; overflow:hidden; flex-shrink:0;">
-              ${firstItem?.image_url ? `<img src="${escapeHtml(firstItem.image_url)}" style="width:100%; height:100%; object-fit:cover;" />` : '<span style="font-size:18px;">📦</span>'}
+              ${renderSafeOrderThumbHtml(firstItem && firstItem.image_url, 18)}
             </div>
             <div>
               <div style="font-weight:600; font-size:12.5px; color:#0f172a; line-height:1.3;">${escapeHtml(itemName)}${extraItemsCount}</div>
@@ -2036,9 +2036,59 @@
   window.switchPrepMode = switchPrepMode;
   window.toggleFilterInstant = toggleFilterInstant;
   window.applyOrderFilters = applyOrderFilters;
+  function sanitizeOrderImageUrl(rawUrl) {
+    if (typeof rawUrl !== 'string') return '';
+    const trimmed = rawUrl.trim();
+    if (!trimmed || trimmed.length > 2048 || /[\s\u0000-\u001F\u007F"'<>`\\]/.test(trimmed)) {
+      return '';
+    }
+    if (trimmed.startsWith('/') && !trimmed.startsWith('//')) {
+      return trimmed;
+    }
+    try {
+      const parsed = new URL(trimmed);
+      if (parsed.protocol !== 'https:' || parsed.username || parsed.password) {
+        return '';
+      }
+      return parsed.href;
+    } catch (_) {
+      return '';
+    }
+  }
+
+  function renderSafeOrderThumbHtml(rawUrl, fallbackFontPx) {
+    const safeUrl = sanitizeOrderImageUrl(rawUrl);
+    const fontPx = Number.isFinite(Number(fallbackFontPx)) ? Number(fallbackFontPx) : 18;
+    const fallbackSpan = '<span style="font-size:' + fontPx + 'px;">📦</span>';
+    if (!safeUrl) {
+      return fallbackSpan;
+    }
+    return (
+      '<img src="' + escapeHtml(safeUrl) + '" loading="lazy" referrerpolicy="no-referrer" data-order-thumb-fallback="1" ' +
+      'style="width:100%; height:100%; object-fit:cover;" />' +
+      '<span data-order-thumb-emoji="1" style="display:none; font-size:' + fontPx + 'px;">📦</span>'
+    );
+  }
+
+  if (typeof document !== 'undefined' && typeof document.addEventListener === 'function' && !globalThis.__shvOrderThumbFallbackBound) {
+    globalThis.__shvOrderThumbFallbackBound = true;
+    document.addEventListener('error', function (event) {
+      const target = event && event.target;
+      if (target && target.tagName === 'IMG' && target.getAttribute && target.getAttribute('data-order-thumb-fallback') === '1') {
+        target.style.display = 'none';
+        const fallback = target.nextElementSibling;
+        if (fallback && fallback.getAttribute && fallback.getAttribute('data-order-thumb-emoji') === '1') {
+          fallback.style.display = 'inline';
+        }
+      }
+    }, true);
+  }
+
   window.isOrderIncomplete = isOrderIncomplete;
   window.formatOrderPaymentDisplay = formatOrderPaymentDisplay;
   window.classifyOrderDisplayState = classifyOrderDisplayState;
+  window.sanitizeOrderImageUrl = sanitizeOrderImageUrl;
+  window.renderSafeOrderThumbHtml = renderSafeOrderThumbHtml;
   window.renderOrdersTable = renderOrdersTable;
   window.updateOrderTabCounters = updateOrderTabCounters;
   window.renderOrdersAuthNotice = renderOrdersAuthNotice;

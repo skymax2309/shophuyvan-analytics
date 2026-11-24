@@ -23,6 +23,10 @@ import {
   sanitizePackageNumber,
   sanitizeTrackingNumber,
 } from '../orders/order-metadata.util.ts';
+import {
+  sanitizeSellerCarrierName,
+  sanitizeSellerHttpsImageUrl,
+} from './tiktok/tiktok-seller-private-readmodel.ts';
 
 export interface IngestedWebhookResult {
   readonly success: boolean;
@@ -136,6 +140,7 @@ export class WebhookIngestionService {
     const r2Key = this.buildR2Key(parsed.channel, parsed.orderSn, now);
     const schemaCols = await inspectOrdersMetadataColumns(db);
     const incomingTrackingNumber = sanitizeTrackingNumber(parsed.trackingNumber, parsed.orderSn) ?? null;
+    const incomingCarrier = sanitizeSellerCarrierName(parsed.shippingCarrier) ?? null;
     const inferredPackageFromTracking = isShopeePackageNumber(parsed.trackingNumber)
       ? parsed.trackingNumber
       : undefined;
@@ -203,19 +208,77 @@ export class WebhookIngestionService {
 
     const existingOrder = existingOrderBySn;
     let existingItemsCount: number | null = null;
+    let existingMissingItemImagesCount: number | null = null;
     if (existingOrder?.id && parsed.items && parsed.items.length > 0) {
       try {
-        const cntStmt = db.prepare('SELECT COUNT(*) as cnt FROM order_items WHERE order_id = ?').bind(existingOrder.id);
+        const cntStmt = db
+          .prepare(
+            "SELECT COUNT(*) as cnt, SUM(CASE WHEN image_url IS NULL OR TRIM(image_url) = '' THEN 1 ELSE 0 END) as missing_img_cnt FROM order_items WHERE order_id = ?"
+          )
+          .bind(existingOrder.id);
         if (typeof (cntStmt as any)?.first === 'function') {
           const cntRow = await (cntStmt as any).first();
           if (cntRow && Number.isFinite(Number(cntRow.cnt))) {
             existingItemsCount = Number(cntRow.cnt);
+            if (
+              cntRow.missing_img_cnt !== undefined &&
+              cntRow.missing_img_cnt !== null &&
+              Number.isFinite(Number(cntRow.missing_img_cnt))
+            ) {
+              existingMissingItemImagesCount = Number(cntRow.missing_img_cnt);
+            }
           }
         }
       } catch (_) {
         // Safe fallback for mock statements in unit tests
       }
     }
+    const resolvedItems = Array.isArray(parsed.items)
+      ? parsed.items.map((item) => ({
+          ...item,
+          imageUrl: sanitizeSellerHttpsImageUrl(item.imageUrl) ?? undefined,
+        }))
+      : [];
+    const skusNeedingImages = Array.from(
+      new Set(
+        resolvedItems
+          .filter((item) => !item.imageUrl && typeof item.sku === 'string' && item.sku.trim().length > 0)
+          .map((item) => item.sku.trim())
+      )
+    ).slice(0, 25);
+    if (skusNeedingImages.length > 0 && parsed.shopId && parsed.channel) {
+      try {
+        const skuPlaceholders = skusNeedingImages.map(() => '?').join(', ');
+        const skuImgStmt = db
+          .prepare(
+            `SELECT oi.sku, oi.image_url FROM order_items oi INNER JOIN orders o ON o.id = oi.order_id WHERE o.shop_id = ? AND o.channel = ? AND oi.sku IN (${skuPlaceholders}) AND oi.image_url IS NOT NULL AND TRIM(oi.image_url) != '' ORDER BY oi.created_at DESC LIMIT 50`
+          )
+          .bind(parsed.shopId, parsed.channel, ...skusNeedingImages);
+        if (typeof (skuImgStmt as any)?.all === 'function') {
+          const skuImgRes = await (skuImgStmt as any).all();
+          const rows = Array.isArray(skuImgRes?.results) ? skuImgRes.results : [];
+          const skuImageMap = new Map<string, string>();
+          for (const row of rows) {
+            const skuKey = typeof row?.sku === 'string' ? row.sku.trim() : '';
+            const safeUrl = sanitizeSellerHttpsImageUrl(row?.image_url);
+            if (skuKey && safeUrl && !skuImageMap.has(skuKey)) {
+              skuImageMap.set(skuKey, safeUrl);
+            }
+          }
+          for (const item of resolvedItems) {
+            if (!item.imageUrl && typeof item.sku === 'string') {
+              const fallbackUrl = skuImageMap.get(item.sku.trim());
+              if (fallbackUrl) {
+                item.imageUrl = fallbackUrl;
+              }
+            }
+          }
+        }
+      } catch (_) {
+        // Safe fallback for mock statements in unit tests
+      }
+    }
+    const incomingItemImagesCount = resolvedItems.filter((item) => Boolean(item.imageUrl)).length;
     const ingestSource: OrderEventIngestSource = options?.ingestSource ?? 'external_webhook';
     const hasExplicitTotal =
       parsed.totalAmount !== undefined &&
@@ -247,19 +310,21 @@ export class WebhookIngestionService {
         existingTotalAmount: existingOrder?.total_amount ?? null,
         existingTracking: existingOrder?.tracking_number ?? null,
         existingPackageNumber: existingOrder?.package_number ?? null,
-        existingCarrier: existingOrder?.shipping_carrier ?? null,
+        existingCarrier: sanitizeSellerCarrierName(existingOrder?.shipping_carrier) ?? null,
         existingPaymentMethod: existingOrder?.payment_method ?? null,
         existingPaymentMethodRaw: existingOrder?.payment_method_raw ?? null,
         existingPaymentStatus: existingOrder?.payment_status ?? null,
         existingItemsCount,
+        existingMissingItemImagesCount,
         incomingTotalAmount: parsed.totalAmount,
         incomingTracking: incomingTrackingNumber,
         incomingPackageNumber,
-        incomingCarrier: parsed.shippingCarrier,
+        incomingCarrier,
         incomingPaymentMethod,
         incomingPaymentMethodRaw,
         incomingPaymentStatus,
-        incomingItemsCount: parsed.items?.length ?? 0,
+        incomingItemsCount: resolvedItems.length,
+        incomingItemImagesCount,
         metadataPersistenceEnabled: schemaCols.hasAllMetadataColumns,
         skipIfUnchanged: options?.skipIfUnchanged,
         ingestSource,
@@ -397,7 +462,7 @@ export class WebhookIngestionService {
         parsed.buyerName ?? null,
         parsed.buyerPhone ?? null,
         incomingTrackingNumber,
-        parsed.shippingCarrier ?? null,
+        incomingCarrier,
         r2Key,
         insertCreatedAtMs,
         now,
@@ -458,7 +523,7 @@ export class WebhookIngestionService {
           THEN NULL
           ELSE orders.tracking_number
         END,
-        shipping_carrier = COALESCE(excluded.shipping_carrier, orders.shipping_carrier),${extraConflictSql}
+        shipping_carrier = COALESCE(NULLIF(TRIM(excluded.shipping_carrier), ''), NULLIF(TRIM(orders.shipping_carrier), '')),${extraConflictSql}
         r2_payload_key = excluded.r2_payload_key,
         created_at = CASE
           WHEN orders.created_at > 0 THEN orders.created_at
@@ -495,21 +560,23 @@ export class WebhookIngestionService {
 
       statements.push(db.prepare(orderUpsertQuery).bind(...orderBinds));
 
-      if (parsed.items && parsed.items.length > 0) {
+      if (resolvedItems.length > 0) {
         if (evaluated.hasRealSql) {
           const itemInsertQuery = `
             INSERT OR REPLACE INTO order_items (
               id, order_id, order_sn, sku, item_name, quantity, price, image_url, created_at
             )
-            SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?
+            SELECT ?, ?, ?, ?, ?, ?, ?,
+              COALESCE(NULLIF(TRIM(?), ''), (SELECT oi.image_url FROM order_items oi WHERE oi.id = ?)),
+              COALESCE((SELECT oi.created_at FROM order_items oi WHERE oi.id = ?), ?)
             WHERE EXISTS (
               SELECT 1 FROM order_event_cursors c
               WHERE c.channel = ? AND c.shop_id = ? AND c.order_sn = ?
                 AND c.last_event_ts = ? AND c.last_event_hash = ?
             );
           `;
-          for (let i = 0; i < parsed.items.length; i++) {
-            const item = parsed.items[i];
+          for (let i = 0; i < resolvedItems.length; i++) {
+            const item = resolvedItems[i];
             const itemId = `item_${parsed.orderSn}_${i}`;
             statements.push(
               db.prepare(itemInsertQuery).bind(
@@ -521,6 +588,8 @@ export class WebhookIngestionService {
                 item.quantity,
                 item.price,
                 item.imageUrl ?? null,
+                itemId,
+                itemId,
                 now,
                 cursorChannel,
                 cursorShopId,
@@ -536,8 +605,8 @@ export class WebhookIngestionService {
               id, order_id, order_sn, sku, item_name, quantity, price, image_url, created_at
             ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?);
           `;
-          for (let i = 0; i < parsed.items.length; i++) {
-            const item = parsed.items[i];
+          for (let i = 0; i < resolvedItems.length; i++) {
+            const item = resolvedItems[i];
             const itemId = `item_${parsed.orderSn}_${i}`;
             statements.push(
               db.prepare(itemInsertQuery).bind(

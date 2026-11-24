@@ -22,6 +22,9 @@ import {
   maskSellerCenterIdentity,
   buildSellerCenterEndpointAttestation,
   verifySellerCenterEndpointAttestation,
+  sanitizeSellerCarrierName,
+  sanitizeSellerHttpsImageUrl,
+  resolveSellerOrderShippingCarrier,
 } from '../../services/app/src/modules/channels/tiktok/tiktok-seller-private-readmodel.ts';
 import {
   TikTokBridgeService,
@@ -1464,5 +1467,120 @@ describe('R39 TikTok authenticated Seller Center private response contract, read
     const retiredOpen = windowObj.OmiHubTikTokBridge.openCsvModal();
     assert.equal(retiredOpen.retired, true);
     assert.ok(toastMessages.some((m) => m.includes('ngừng nhập CSV')));
+  });
+
+  it('R39 Order Metadata: extracts sanitized SKU thumbnails & shipping carrier with multi-package pairing and zero fabrication', () => {
+    assert.equal(sanitizeSellerHttpsImageUrl(' https://p16-oec-sg.ibyteimg.com/img.webp '), 'https://p16-oec-sg.ibyteimg.com/img.webp');
+    assert.equal(sanitizeSellerHttpsImageUrl('http://p16-oec-sg.ibyteimg.com/img.webp'), null);
+    assert.equal(sanitizeSellerHttpsImageUrl('javascript:alert(1)'), null);
+    assert.equal(sanitizeSellerHttpsImageUrl('data:image/png;base64,AAAA'), null);
+    assert.equal(sanitizeSellerHttpsImageUrl('//p16-oec-sg.ibyteimg.com/img.webp'), null);
+    assert.equal(sanitizeSellerHttpsImageUrl('https://user:pass@cdn.example/img.webp'), null);
+    assert.equal(sanitizeSellerHttpsImageUrl('https://cdn.example/img.webp\nInjected'), null);
+
+    assert.equal(sanitizeSellerCarrierName('  J&T   Express  '), 'J&T Express');
+    assert.equal(sanitizeSellerCarrierName('Chưa gán'), null);
+    assert.equal(sanitizeSellerCarrierName('Chưa xác định'), null);
+    assert.equal(sanitizeSellerCarrierName('N/A'), null);
+    assert.equal(sanitizeSellerCarrierName('UNKNOWN'), null);
+    assert.equal(sanitizeSellerCarrierName('8604123456'), null);
+
+    // Multi-package pairing: selects carrier belonging to primaryTracking rather than guessing or mixing
+    assert.equal(
+      resolveSellerOrderShippingCarrier(
+        [
+          { trackingNumber: '860400000001', shippingCarrier: '  J&T  Express ' },
+          { trackingNumber: 'BEST99999999', shippingCarrier: 'BEST Express' },
+        ],
+        'BEST99999999',
+      ),
+      'BEST Express',
+    );
+    // Ambiguous conflicting carriers with unmatched primaryTracking -> never guess
+    assert.equal(
+      resolveSellerOrderShippingCarrier(
+        [
+          { trackingNumber: '860400000001', shippingCarrier: 'J&T Express' },
+          { trackingNumber: 'BEST99999999', shippingCarrier: 'BEST Express' },
+        ],
+        'OTHER8888888',
+      ),
+      null,
+    );
+    // Single distinct carrier across untagged delivery package -> uses verified carrier, never tracking prefix
+    assert.equal(
+      resolveSellerOrderShippingCarrier(
+        [{ trackingNumber: null, shippingCarrier: '  Ahamove ' }],
+        '860499999999',
+      ),
+      'Ahamove',
+    );
+
+    const oWithMeta = sourceOrder() as any;
+    oWithMeta.main_order_id = 'TT-META-UNIT-1';
+    oWithMeta.order_status_module = [
+      { order_line_id: 'L_META_1', main_order_status: 102, main_sub_order_status: 305, sku_display_status: 121 },
+    ];
+    oWithMeta.sku_module = [
+      {
+        sku_id: 'SKU_THUMB',
+        product_id: 'PROD_1',
+        seller_sku_name: 'HV-THUMB-1',
+        product_name: 'Den Pin',
+        quantity: 2,
+        sku_unit_price: { price_val: '99500', currency: 'VND' },
+        sku_total_price: { price_val: '199000', currency: 'VND' },
+        product_image: {
+          thumb_url_list: ['http://insecure.example/bad.jpg', 'https://p16-oec-sg.ibyteimg.com/thumb-84.webp'],
+          url_list: ['https://p16-oec-sg.ibyteimg.com/full-1024.webp'],
+        },
+      },
+      {
+        sku_id: 'SKU_FULL_ONLY',
+        product_id: 'PROD_2',
+        seller_sku_name: 'HV-FULL-2',
+        product_name: 'Cap Sac',
+        quantity: 1,
+        sku_unit_price: { price_val: '49000', currency: 'VND' },
+        sku_total_price: { price_val: '49000', currency: 'VND' },
+        product_image: {
+          thumb_url_list: ['javascript:alert(1)'],
+          url_list: ['https://p16-oec-sg.ibyteimg.com/full-only.webp'],
+        },
+      },
+    ];
+    oWithMeta.delivery_module = [
+      {
+        last_tracking_no: '860411223344',
+        shipment_provider_info: { name: '  J&T   Express  ' },
+      },
+    ];
+
+    const oWithoutMeta = sourceOrder() as any;
+    oWithoutMeta.main_order_id = 'TT-META-UNIT-2';
+    oWithoutMeta.order_status_module = [
+      { order_line_id: 'L_META_2', main_order_status: 102, main_sub_order_status: 305, sku_display_status: 121 },
+    ];
+    oWithoutMeta.sku_module[0].quantity = 1;
+    oWithoutMeta.sku_module[0].sku_total_price = { price_val: '12345', currency: 'VND' };
+    oWithoutMeta.delivery_module = [{ last_tracking_no: '860499887766' }];
+
+    const parsedPage = parseSellerCenterOrderPage(payload([oWithMeta, oWithoutMeta]), sellerId, [sellerId]);
+    assert.equal(parsedPage.orders[0].shippingCarrier, 'J&T Express');
+    assert.equal(parsedPage.orders[0].items[0].imageUrl, 'https://p16-oec-sg.ibyteimg.com/thumb-84.webp');
+    assert.equal(parsedPage.orders[0].items[1].imageUrl, 'https://p16-oec-sg.ibyteimg.com/full-only.webp');
+    assert.equal(parsedPage.orders[1].shippingCarrier, undefined);
+
+    const mapped = mapSellerCenterPageToVerifiedCoreOrders(parsedPage, sellerId);
+    assert.equal(mapped.verifiedOrders.length, 2);
+    assert.equal(mapped.verifiedOrders[0].shippingCarrier, 'J&T Express');
+    assert.equal(mapped.verifiedOrders[0].items[0].imageUrl, 'https://p16-oec-sg.ibyteimg.com/thumb-84.webp');
+    assert.equal(mapped.verifiedOrders[0].items[1].imageUrl, 'https://p16-oec-sg.ibyteimg.com/full-only.webp');
+    assert.equal(mapped.verifiedOrders[1].shippingCarrier, undefined);
+
+    const summary = summarizeSellerOrderPage(parsedPage);
+    assert.equal(summary.skuImageRows, 2);
+    assert.equal(summary.carrierRows, 1);
+    assert.equal(JSON.stringify(summary).includes('ibyteimg.com'), false);
   });
 });

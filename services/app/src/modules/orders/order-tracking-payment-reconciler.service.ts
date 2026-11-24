@@ -531,6 +531,9 @@ export class OrderTrackingPaymentReconcilerService {
             nextPackageNumber = verified.packageNumber;
             packageCount = 1;
           }
+          if (!nextCarrier && verified.shippingCarrier) {
+            nextCarrier = verified.shippingCarrier;
+          }
           if (verified.paymentMethod) nextPaymentMethod = verified.paymentMethod;
           if (verified.paymentMethodRaw) nextPaymentMethodRaw = verified.paymentMethodRaw;
           if (verified.paymentStatus) nextPaymentStatus = verified.paymentStatus;
@@ -550,6 +553,12 @@ export class OrderTrackingPaymentReconcilerService {
           if (pkg) {
             nextPackageNumber = pkg;
             packageCount = 1;
+          }
+          const r2Carrier = cleanStringOrNull(
+            r2Snapshot.shippingCarrier ?? r2Snapshot.shipping_carrier
+          );
+          if (!nextCarrier && r2Carrier) {
+            nextCarrier = r2Carrier;
           }
           const pay = normalizeOrderPaymentMetadata({
             paymentMethodRaw:

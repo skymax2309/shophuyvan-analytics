@@ -15,6 +15,8 @@ import { createHash, createHmac, timingSafeEqual } from 'node:crypto';
 import {
   TIKTOK_SELLER_CENTER_PROVIDER_LABEL,
   resolveVerifiedSellerCenterOmsStatus,
+  sanitizeSellerCarrierName,
+  sanitizeSellerHttpsImageUrl,
   type SellerCenterLineStatus,
 } from './tiktok-seller-private-readmodel.ts';
 import {
@@ -1099,6 +1101,29 @@ export class TikTokBridgeService {
                 payTimeRaw: rawPayTime,
                 orderStatus: status,
               });
+        const sanitizedCarrier = sanitizeSellerCarrierName(
+          (order as any).shippingCarrier ?? (order as any).shipping_carrier,
+        );
+        const rawItemsList = Array.isArray((order as any).items)
+          ? (order as any).items
+          : Array.isArray((order as any).itemList)
+          ? (order as any).itemList
+          : [];
+        const normalizedItems = rawItemsList.map((it: any) => {
+          const cleanImageUrl = sanitizeSellerHttpsImageUrl(
+            it.imageUrl ??
+              it.image_url ??
+              it.product_image?.thumb_url_list?.[0] ??
+              it.product_image?.url_list?.[0],
+          );
+          return {
+            sku: it.sku || it.sellerSku || it.seller_sku_name || it.skuId || it.sku_id,
+            itemName: it.itemName || it.productName || it.product_name || 'TikTok Shop Item',
+            quantity: it.quantity || 1,
+            price: it.price || it.salePrice || 0,
+            ...(cleanImageUrl ? { imageUrl: cleanImageUrl } : {}),
+          };
+        });
         const parsed = {
           orderSn,
           channel: 'tiktok',
@@ -1110,18 +1135,13 @@ export class TikTokBridgeService {
           buyerPhone: (order as any).buyerPhone || (order as any).recipientAddress?.phone,
           ...(cleanTracking ? { trackingNumber: cleanTracking } : {}),
           ...(cleanPackageNumber ? { packageNumber: cleanPackageNumber } : {}),
-          shippingCarrier: (order as any).shippingCarrier,
+          ...(sanitizedCarrier ? { shippingCarrier: sanitizedCarrier } : {}),
           ...(normalizedPayment.paymentMethod ? { paymentMethod: normalizedPayment.paymentMethod } : {}),
           ...(normalizedPayment.paymentMethodRaw ? { paymentMethodRaw: normalizedPayment.paymentMethodRaw } : {}),
           ...(normalizedPayment.paymentStatus ? { paymentStatus: normalizedPayment.paymentStatus } : {}),
           ...(providerCreatedAt !== undefined && providerCreatedAt !== null ? { providerCreatedAt } : {}),
           providerEventTimestamp,
-          items: (order as any).items || ((order as any).itemList || []).map((it: any) => ({
-            sku: it.sku || it.skuId || it.sku_id,
-            itemName: it.itemName || it.productName || it.product_name,
-            quantity: it.quantity || 1,
-            price: it.price || it.salePrice || 0,
-          })),
+          items: normalizedItems,
         };
         const rawStr = JSON.stringify(parsed);
         const result = await webhookService.ingestOrderWebhook(actualBucket, db, rawStr, parsed, { skipIfUnchanged: true });

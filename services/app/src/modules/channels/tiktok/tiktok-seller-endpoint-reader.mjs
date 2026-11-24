@@ -32,7 +32,7 @@ async function metadata(base, path) {
   if (!r.ok) throw Error('CDP_METADATA_UNAVAILABLE');
   return r.json();
 }
-async function attach(socketUrl) {
+async function attach(socketUrl, cmdTimeoutMs=30000) {
   const socket = new WebSocket(socketUrl);
   await new Promise((resolve, reject) => {
     const t = setTimeout(()=>reject(Error('CDP_WS_TIMEOUT')), 5000);
@@ -56,7 +56,7 @@ async function attach(socketUrl) {
         const id=++seq;
         pending.set(id,{resolve,reject});
         socket.send(JSON.stringify({id,method,params}));
-        setTimeout(()=>{if(pending.has(id)){pending.delete(id);reject(Error('CDP_COMMAND_TIMEOUT'));}},9000);
+        setTimeout(()=>{if(pending.has(id)){pending.delete(id);reject(Error('CDP_COMMAND_TIMEOUT'));}},cmdTimeoutMs);
       });
     },
     on(cb){listeners.push(cb)},
@@ -485,9 +485,10 @@ export async function syncSellerCenterOrdersViaCdp({
   }
 
   const {identity,orders,pagesFetched,sellerReportedTotalCount,hasMore}=batch;
+  const chunkCap=Math.min(10, SELLER_CENTER_SYNC_BATCH_CAP);
   const chunks=[];
-  for(let i=0;i<orders.length;i+=SELLER_CENTER_SYNC_BATCH_CAP){
-    chunks.push(orders.slice(i,i+SELLER_CENTER_SYNC_BATCH_CAP));
+  for(let i=0;i<orders.length;i+=chunkCap){
+    chunks.push(orders.slice(i,i+chunkCap));
   }
   if(!chunks.length)chunks.push([]);
 
@@ -567,6 +568,8 @@ export function summarizeSellerOrderPage(page){
     status:'LIVE_READ_ONLY',source:page.source,totalCount:page.totalCount,
     ordersOnPage:page.pageCount,hasMore:page.hasMore,hasCursor:page.nextCursorToken!==null,
     skuRows:page.orders.reduce((n,o)=>n+o.items.length,0),
+    skuImageRows:page.orders.reduce((n,o)=>n+o.items.filter(it=>Boolean(it.imageUrl)).length,0),
+    carrierRows:page.orders.filter(o=>Boolean(o.shippingCarrier)).length,
     completeStatusRows:page.orders.filter(o=>o.statusComplete).length,
     verifiedStatusRows,unverifiedStatusRows,verifiedOmsStatusCounts,
     trackingRows:page.orders.filter(o=>o.trackingNumbers.length).length,

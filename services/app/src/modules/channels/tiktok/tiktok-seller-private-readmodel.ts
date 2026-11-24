@@ -42,10 +42,18 @@ export interface SellerCenterSku {
   readonly sellerSku: string | null;
   readonly productName: string | null;
   readonly skuName: string | null;
+  readonly imageUrl?: string | null;
   readonly quantity: number | null;
   readonly itemPriceValue: string | null;
   readonly itemTotalValue: string | null;
   readonly currency: string | null;
+}
+
+export interface SellerCenterDeliveryPackage {
+  readonly fulfillUnitId: string | null;
+  readonly trackingNumber: string | null;
+  readonly shippingCarrier: string | null;
+  readonly packageSubStatus: number | null;
 }
 
 export interface SellerCenterOrder {
@@ -57,6 +65,8 @@ export interface SellerCenterOrder {
   readonly packageStatuses: readonly (number | null)[];
   readonly items: readonly SellerCenterSku[];
   readonly trackingNumbers: readonly string[];
+  readonly deliveryPackages?: readonly SellerCenterDeliveryPackage[];
+  readonly shippingCarrier?: string | null;
   readonly packageIds?: readonly string[];
   readonly paymentMethodRaw?: string | null;
   readonly paymentTimeRaw?: string | null;
@@ -114,6 +124,154 @@ function priceCurrency(value: unknown): string | null {
   const r = record(value);
   return optionalText(r?.currency);
 }
+const CARRIER_PLACEHOLDER_TOKENS = new Set([
+  'N/A',
+  'NA',
+  'NONE',
+  'NULL',
+  'UNDEFINED',
+  'UNKNOWN',
+  '-',
+  '--',
+  'CHƯA GÁN',
+  'CHUA GAN',
+  'CHƯA GÁN ĐƠN VỊ VC',
+  'CHUA GAN DON VI VC',
+  'CHƯA XÁC ĐỊNH',
+  'CHUA XAC DINH',
+  'CHƯA RÕ',
+  'CHUA RO',
+]);
+
+function isPrivateOrLocalHostname(hostname: string): boolean {
+  const host = hostname.trim().toLowerCase().replace(/^\[|\]$/g, '');
+  if (!host || host === 'localhost' || host === '::1' || host.endsWith('.local')) {
+    return true;
+  }
+  if (/^\d{1,3}(\.\d{1,3}){3}$/.test(host)) {
+    const parts = host.split('.').map(Number);
+    if (parts[0] === 127 || parts[0] === 10 || parts[0] === 0) return true;
+    if (parts[0] === 192 && parts[1] === 168) return true;
+    if (parts[0] === 169 && parts[1] === 254) return true;
+    if (parts[0] === 172 && parts[1] >= 16 && parts[1] <= 31) return true;
+  }
+  return false;
+}
+
+/**
+ * Validates and normalizes a Seller Center product image URL to strict `https://`.
+ * Rejects `javascript:`, `data:`, `http:`, credentials, whitespace, control chars, and local/private hosts.
+ */
+export function sanitizeSellerHttpsImageUrl(value: unknown): string | null {
+  if (typeof value !== 'string') return null;
+  const trimmed = value.trim();
+  if (!trimmed || trimmed.length > 2048 || /[\u0000-\u001f\u007f\s]/.test(trimmed)) {
+    return null;
+  }
+  try {
+    const u = new URL(trimmed);
+    if (u.protocol !== 'https:' || !u.hostname || u.username || u.password) {
+      return null;
+    }
+    if (isPrivateOrLocalHostname(u.hostname)) {
+      return null;
+    }
+    return u.toString();
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Normalizes a carrier display name from Seller Center while rejecting placeholder strings.
+ */
+export function sanitizeSellerCarrierName(value: unknown): string | null {
+  if (typeof value !== 'string') return null;
+  const normalized = value.replace(/[\u0000-\u001f\u007f]+/g, ' ').replace(/\s+/g, ' ').trim();
+  if (!normalized || normalized.length > 120 || /^\d+$/.test(normalized)) return null;
+  if (CARRIER_PLACEHOLDER_TOKENS.has(normalized.toUpperCase())) {
+    return null;
+  }
+  return normalized;
+}
+
+function firstValidSellerImageUrl(list: unknown): string | null {
+  if (!Array.isArray(list)) return null;
+  for (const candidate of list) {
+    const valid = sanitizeSellerHttpsImageUrl(candidate);
+    if (valid) return valid;
+  }
+  return null;
+}
+
+function extractSellerSkuImageUrl(sku: JsonRecord): string | null {
+  const productImg = record(sku.product_image);
+  if (productImg) {
+    const fromThumb = firstValidSellerImageUrl(productImg.thumb_url_list);
+    if (fromThumb) return fromThumb;
+    const fromFull = firstValidSellerImageUrl(productImg.url_list);
+    if (fromFull) return fromFull;
+  }
+  return (
+    sanitizeSellerHttpsImageUrl(sku.product_image) ??
+    sanitizeSellerHttpsImageUrl(sku.image_url) ??
+    sanitizeSellerHttpsImageUrl(sku.imageUrl)
+  );
+}
+
+/**
+ * Resolves carrier name strictly from verified delivery packages without guessing from tracking prefixes.
+ * In multi-package orders, pairs carrier to `primaryTracking` and avoids misattributing another package's carrier.
+ */
+export function resolveSellerOrderShippingCarrier(
+  deliveryPackages: readonly SellerCenterDeliveryPackage[] | undefined,
+  primaryTracking: string | undefined,
+  fallbackOrderCarrier?: string | null,
+): string | null {
+  if (Array.isArray(deliveryPackages) && deliveryPackages.length > 0) {
+    const normalizedPackages = deliveryPackages.map((p) => ({
+      trackingNumber: p.trackingNumber,
+      shippingCarrier: sanitizeSellerCarrierName(p.shippingCarrier),
+    }));
+    if (primaryTracking) {
+      const matched = Array.from(
+        new Set(
+          normalizedPackages
+            .filter((p) => p.trackingNumber === primaryTracking && p.shippingCarrier)
+            .map((p) => p.shippingCarrier as string),
+        ),
+      );
+      if (matched.length === 1) return matched[0];
+      if (matched.length > 1) return matched.join(', ');
+      const hasConflictingTrackedPackage = normalizedPackages.some(
+        (p) => Boolean(p.trackingNumber) && p.trackingNumber !== primaryTracking,
+      );
+      if (!hasConflictingTrackedPackage) {
+        const untaggedCarriers = Array.from(
+          new Set(
+            normalizedPackages
+              .filter((p) => !p.trackingNumber && p.shippingCarrier)
+              .map((p) => p.shippingCarrier as string),
+          ),
+        );
+        if (untaggedCarriers.length === 1) return untaggedCarriers[0];
+      }
+      return null;
+    }
+    const allCarriers = Array.from(
+      new Set(
+        normalizedPackages
+          .map((p) => p.shippingCarrier)
+          .filter((c): c is string => Boolean(c)),
+      ),
+    );
+    if (allCarriers.length === 1) return allCarriers[0];
+    if (allCarriers.length > 1) return allCarriers.join(', ');
+    return null;
+  }
+  return sanitizeSellerCarrierName(fallbackOrderCarrier);
+}
+
 function isSellerId(value: string): boolean {
   // Seller Center seller_map.seller_id is a string identifier, not a number.
   return /^\d{6,32}$/.test(value);
@@ -188,12 +346,14 @@ export function parseSellerCenterOrderPage(
     const deliveries = records(row.delivery_module, 'DELIVERY_MODULE');
     const items = records(row.sku_module, 'SKU_MODULE').map((sku): SellerCenterSku => {
       const quantity = sku.quantity;
+      const imageUrl = extractSellerSkuImageUrl(sku);
       return {
         skuId: optionalText(sku.sku_id),
         productId: optionalText(sku.product_id),
         sellerSku: optionalText(sku.seller_sku_name),
         productName: optionalText(sku.product_name),
         skuName: optionalText(sku.sku_name),
+        ...(imageUrl ? { imageUrl } : {}),
         quantity: typeof quantity === 'number' && Number.isSafeInteger(quantity) && quantity >= 0 ? quantity : null,
         itemPriceValue: priceValue(sku.sku_unit_price),
         itemTotalValue: priceValue(sku.sku_total_price),
@@ -211,6 +371,25 @@ export function parseSellerCenterOrderPage(
           .filter((v): v is string => Boolean(v)),
       ),
     );
+    const deliveryPackages: SellerCenterDeliveryPackage[] = deliveries.map((d) => {
+      const providerInfo = record(d.shipment_provider_info);
+      const trk =
+        sanitizeTrackingNumber(
+          optionalText(d.last_tracking_no) ?? optionalText(d.tracking_no),
+          orderId,
+        ) ?? null;
+      const carrier = sanitizeSellerCarrierName(
+        optionalText(providerInfo?.name) ??
+          optionalText(d.shipping_provider_name) ??
+          optionalText(d.shipping_provider),
+      );
+      return {
+        fulfillUnitId: optionalText(d.fulfill_unit_id),
+        trackingNumber: trk,
+        shippingCarrier: carrier,
+        packageSubStatus: rawStatus(d.package_sub_status),
+      };
+    });
     const trackingNumbers = Array.from(
       new Set(
         deliveries
@@ -218,6 +397,11 @@ export function parseSellerCenterOrderPage(
           .map((v) => sanitizeTrackingNumber(v, orderId))
           .filter((v): v is string => Boolean(v)),
       ),
+    );
+    const shippingCarrier = resolveSellerOrderShippingCarrier(
+      deliveryPackages,
+      trackingNumbers[0],
+      null,
     );
     if (!lineStatuses.length || lineStatuses.some((line) => line.mainOrderStatus === null)) {
       warnings.push('PROVIDER_STATUS_UNVERIFIED');
@@ -232,6 +416,8 @@ export function parseSellerCenterOrderPage(
       packageStatuses: deliveries.map((d) => rawStatus(d.package_sub_status)),
       items,
       trackingNumbers,
+      ...(deliveryPackages.length > 0 ? { deliveryPackages } : {}),
+      ...(shippingCarrier ? { shippingCarrier } : {}),
       packageIds,
       paymentMethodRaw: optionalText(trade?.pay_method),
       paymentTimeRaw: optionalText(trade?.payment_time),
@@ -425,6 +611,7 @@ export interface VerifiedCoreIngestOrderItem {
   readonly itemName: string;
   readonly quantity: number;
   readonly price: number;
+  readonly imageUrl?: string;
 }
 
 export interface VerifiedCoreIngestOrder {
@@ -437,6 +624,7 @@ export interface VerifiedCoreIngestOrder {
   readonly currency: string;
   readonly trackingNumber?: string;
   readonly packageNumber?: string;
+  readonly shippingCarrier?: string;
   readonly paymentMethod?: string;
   readonly paymentMethodRaw?: string;
   readonly paymentStatus?: CanonicalPaymentStatus;
@@ -538,11 +726,13 @@ export function mapSellerCenterPageToVerifiedCoreOrders(
       }
       if (item.currency) currency = item.currency;
       totalAmount += lineTotal;
+      const itemImageUrl = sanitizeSellerHttpsImageUrl(item.imageUrl);
       mappedItems.push({
         sku: item.sellerSku ?? item.skuId ?? item.productId ?? 'TIKTOK_SKU',
         itemName: item.productName ?? item.skuName ?? 'TikTok Shop Item',
         quantity: item.quantity,
         price: unitPrice,
+        ...(itemImageUrl ? { imageUrl: itemImageUrl } : {}),
       });
     }
 
@@ -561,6 +751,11 @@ export function mapSellerCenterPageToVerifiedCoreOrders(
     const primaryPackage = Array.isArray(order.packageIds)
       ? sanitizePackageNumber(order.packageIds[0])
       : undefined;
+    const shippingCarrier = resolveSellerOrderShippingCarrier(
+      order.deliveryPackages,
+      primaryTracking,
+      order.shippingCarrier,
+    );
     const payment = normalizeOrderPaymentMetadata({
       paymentMethodRaw: order.paymentMethodRaw,
       payTimeRaw: order.paymentTimeRaw,
@@ -577,6 +772,7 @@ export function mapSellerCenterPageToVerifiedCoreOrders(
       currency,
       ...(primaryTracking ? { trackingNumber: primaryTracking } : {}),
       ...(primaryPackage ? { packageNumber: primaryPackage } : {}),
+      ...(shippingCarrier ? { shippingCarrier } : {}),
       ...(payment.paymentMethod ? { paymentMethod: payment.paymentMethod } : {}),
       ...(payment.paymentMethodRaw ? { paymentMethodRaw: payment.paymentMethodRaw } : {}),
       ...(payment.paymentStatus ? { paymentStatus: payment.paymentStatus } : {}),

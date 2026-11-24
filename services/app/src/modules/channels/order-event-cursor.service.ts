@@ -45,6 +45,7 @@ export interface EvaluateOrderEventInput {
   readonly existingPaymentMethodRaw?: string | null;
   readonly existingPaymentStatus?: string | null;
   readonly existingItemsCount?: number | null;
+  readonly existingMissingItemImagesCount?: number | null;
   readonly incomingTotalAmount?: number;
   readonly incomingTracking?: string | null;
   readonly incomingPackageNumber?: string | null;
@@ -53,6 +54,7 @@ export interface EvaluateOrderEventInput {
   readonly incomingPaymentMethodRaw?: string | null;
   readonly incomingPaymentStatus?: string | null;
   readonly incomingItemsCount?: number | null;
+  readonly incomingItemImagesCount?: number | null;
   readonly metadataPersistenceEnabled?: boolean;
   readonly skipIfUnchanged?: boolean;
   readonly ingestSource?: OrderEventIngestSource;
@@ -208,6 +210,14 @@ export function isOrderSnapshotUnchanged(
 ): boolean {
   if (!params.existingOrderStatus) return false;
   if (params.existingItemsCount === 0 && (params.incomingItemsCount ?? 0) > 0) {
+    return false;
+  }
+  const existingMissingImages = params.existingMissingItemImagesCount ?? 0;
+  const existingPresentImages =
+    params.existingItemsCount !== null && params.existingItemsCount !== undefined
+      ? Math.max(0, params.existingItemsCount - existingMissingImages)
+      : 0;
+  if (existingMissingImages > 0 && (params.incomingItemImagesCount ?? 0) > existingPresentImages) {
     return false;
   }
   const incomingTotal =
@@ -485,6 +495,16 @@ export class OrderEventCursorService {
         const upgradesTracking =
           !isGenuineCarrierTracking(params.existingTracking, params.orderSn) &&
           isGenuineCarrierTracking(params.incomingTracking, params.orderSn);
+        const upgradesCarrier =
+          !(params.existingCarrier && String(params.existingCarrier).trim()) &&
+          Boolean(params.incomingCarrier && String(params.incomingCarrier).trim());
+        const existingMissingImages = params.existingMissingItemImagesCount ?? 0;
+        const existingPresentImages =
+          params.existingItemsCount !== null && params.existingItemsCount !== undefined
+            ? Math.max(0, params.existingItemsCount - existingMissingImages)
+            : 0;
+        const upgradesItemImages =
+          existingMissingImages > 0 && (params.incomingItemImagesCount ?? 0) > existingPresentImages;
         const upgradesMetadataColumns =
           params.metadataPersistenceEnabled === true &&
           ((!(params.existingPackageNumber && String(params.existingPackageNumber).trim()) &&
@@ -502,6 +522,8 @@ export class OrderEventCursorService {
               Number.isFinite(params.incomingTotalAmount) &&
               params.incomingTotalAmount > 0) ||
             upgradesTracking ||
+            upgradesCarrier ||
+            upgradesItemImages ||
             upgradesMetadataColumns ||
             cursor.last_status === 'UNVERIFIED_PENDING_ITEMS' ||
             cursor.last_status === 'UNVERIFIED_STATUS' ||
