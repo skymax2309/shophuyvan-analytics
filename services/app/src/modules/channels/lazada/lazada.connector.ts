@@ -27,6 +27,12 @@ import {
   parseAuthoritativeProviderTimestampMs,
   toAuthoritativeIsoString,
 } from '../provider-timestamp.util.ts';
+import {
+  normalizeOrderPaymentMetadata,
+  sanitizePackageNumber,
+  sanitizeTrackingNumber,
+  type CanonicalPaymentStatus,
+} from '../../orders/order-metadata.util.ts';
 
 const LAZADA_AUTH_BASE_URL = 'https://auth.lazada.com/rest';
 const LAZADA_VN_API_BASE_URL = 'https://api.lazada.vn/rest';
@@ -97,8 +103,11 @@ export interface LazadaOrderFullDetail {
   readonly buyerLastName?: string;
   readonly shippingCarrier?: string;
   readonly trackingNumber?: string;
+  readonly packageNumber?: string;
   readonly itemsCount: number;
   readonly paymentMethod?: string;
+  readonly paymentMethodRaw?: string;
+  readonly paymentStatus?: CanonicalPaymentStatus;
   readonly items: ReadonlyArray<LazadaOrderItemDetail>;
   readonly traceFetchStatus: 'VERIFIED' | 'EMPTY' | 'ERROR';
   readonly traceFetchError?: string;
@@ -791,6 +800,12 @@ export class LazadaOmsConnector implements IChannelConnector {
       const resolvedTracking = firstItem?.trackingCode
         ? firstItem.trackingCode
         : (o.tracking_code ? String(o.tracking_code).trim() : undefined);
+      const cleanTracking = sanitizeTrackingNumber(resolvedTracking, orderIdStr);
+      const packageNumber = sanitizePackageNumber(firstItem?.packageId);
+      const payment = normalizeOrderPaymentMetadata({
+        paymentMethodRaw: o.payment_method,
+        orderStatus: agg.status,
+      });
 
       const incompleteReasons: string[] = [];
       if (agg.isIncomplete) incompleteReasons.push('MISSING_OR_UNVERIFIED_ITEMS');
@@ -809,8 +824,12 @@ export class LazadaOmsConnector implements IChannelConnector {
         buyerName: o.customer_first_name
           ? `${o.customer_first_name} ${o.customer_last_name ?? ''}`.trim()
           : undefined,
-        trackingNumber: resolvedTracking,
+        trackingNumber: cleanTracking,
+        ...(packageNumber ? { packageNumber } : {}),
         shippingCarrier: resolvedCarrier,
+        ...(payment.paymentMethod ? { paymentMethod: payment.paymentMethod } : {}),
+        ...(payment.paymentMethodRaw ? { paymentMethodRaw: payment.paymentMethodRaw } : {}),
+        ...(payment.paymentStatus ? { paymentStatus: payment.paymentStatus } : {}),
         createdAtIso: toAuthoritativeIsoString(o.created_at),
         updatedAtIso: toAuthoritativeIsoString(o.updated_at),
         items: mappedItems.map((it) => ({
@@ -1173,8 +1192,16 @@ export class LazadaOmsConnector implements IChannelConnector {
     const monetary = resolveLazadaMonetaryTotal(o.price ?? o.total_amount, items);
 
     const activeFirstItem = items.find((it) => normalizeLazadaStatus(it.status) !== 'CANCELLED') ?? items[0];
-    const trackingNumber = activeFirstItem?.trackingCode || (o.tracking_code ? String(o.tracking_code).trim() : undefined);
+    const trackingNumber = sanitizeTrackingNumber(
+      activeFirstItem?.trackingCode || (o.tracking_code ? String(o.tracking_code).trim() : undefined),
+      String(o.order_id ?? o.trade_order_id ?? cleanOrderId),
+    );
+    const packageNumber = sanitizePackageNumber(activeFirstItem?.packageId);
     const shippingCarrier = activeFirstItem?.shipmentProvider || (o.shipping_carrier ? String(o.shipping_carrier).trim() : undefined);
+    const payment = normalizeOrderPaymentMetadata({
+      paymentMethodRaw: o.payment_method,
+      orderStatus: agg.status,
+    });
 
     return {
       orderSn: String(o.order_id ?? o.trade_order_id ?? cleanOrderId),
@@ -1196,8 +1223,11 @@ export class LazadaOmsConnector implements IChannelConnector {
       buyerLastName: o.customer_last_name ? String(o.customer_last_name) : undefined,
       shippingCarrier,
       trackingNumber,
+      ...(packageNumber ? { packageNumber } : {}),
       itemsCount: declaredItemsCount,
-      paymentMethod: o.payment_method ? String(o.payment_method) : undefined,
+      paymentMethod: payment.paymentMethod,
+      ...(payment.paymentMethodRaw ? { paymentMethodRaw: payment.paymentMethodRaw } : {}),
+      ...(payment.paymentStatus ? { paymentStatus: payment.paymentStatus } : {}),
       items,
       traceFetchStatus: traceRes.fetchStatus,
       ...(traceRes.error ? { traceFetchError: traceRes.error } : {}),

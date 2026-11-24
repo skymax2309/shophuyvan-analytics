@@ -15,6 +15,10 @@ import {
   resolveOrderSourceCreatedAtStatus,
   type OrderSourceCreatedAtStatus,
 } from '../channels/provider-timestamp.util.ts';
+import {
+  inspectOrdersMetadataColumns,
+  isGenuineCarrierTracking,
+} from './order-metadata.util.ts';
 
 export type { OrderPeriodScope } from './order-period.util.ts';
 
@@ -38,7 +42,11 @@ export interface OrderEntity {
   readonly buyer_name?: string | null;
   readonly buyer_phone?: string | null;
   readonly tracking_number?: string | null;
+  readonly package_number?: string | null;
   readonly shipping_carrier?: string | null;
+  readonly payment_method?: string | null;
+  readonly payment_method_raw?: string | null;
+  readonly payment_status?: string | null;
   readonly label_r2_key?: string | null;
   readonly pack_proof_video_key?: string | null;
   readonly r2_payload_key?: string | null;
@@ -225,8 +233,14 @@ export class OrderService {
 
     if (filter.search?.trim()) {
       const search = filter.search.trim();
-      whereClauses.push('(order_sn = ? OR tracking_number = ?)');
-      bindArgs.push(search, search);
+      const schemaCols = await inspectOrdersMetadataColumns(db);
+      if (schemaCols.hasPackageNumber) {
+        whereClauses.push('(order_sn = ? OR tracking_number = ? OR package_number = ?)');
+        bindArgs.push(search, search, search);
+      } else {
+        whereClauses.push('(order_sn = ? OR tracking_number = ?)');
+        bindArgs.push(search, search);
+      }
     }
 
     const hasExactLookup = Boolean(filter.orderSn?.trim() || filter.search?.trim());
@@ -864,8 +878,13 @@ export class OrderService {
         const trackingNumber = String(res.trackingNumber || '').trim();
         const carrier = String(res.carrier || '').trim();
 
-        // 5. Fail-Closed Unknown Carrier / Empty Tracking Reconciliation Guard
-        if (!trackingNumber || trackingNumber === 'MVD_OK' || !carrier || carrier.toUpperCase() === 'UNKNOWN') {
+        // 5. Fail-Closed Unknown Carrier / Empty or Unresolved Tracking Reconciliation Guard
+        if (
+          !isGenuineCarrierTracking(trackingNumber, orderSn) ||
+          trackingNumber === 'MVD_OK' ||
+          !carrier ||
+          carrier.toUpperCase() === 'UNKNOWN'
+        ) {
           const recAuditStmt = db
             .prepare(`
               INSERT INTO audit_logs (id, operator_id, action, target_type, target_id, description, created_at)

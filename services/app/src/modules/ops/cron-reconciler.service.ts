@@ -11,6 +11,7 @@ import type { ConnectorRegistry } from '../../core/connector-registry.ts';
 import type { ShopRecord } from '../auth/shop-credentials.service.ts';
 import { TokenManagerService } from '../auth/token-manager.service.ts';
 import { WebhookIngestionService } from '../channels/webhook-ingestion.service.ts';
+import { sanitizeTrackingNumber } from '../orders/order-metadata.util.ts';
 
 export interface ShopReconcileOutcome {
   readonly channel: string;
@@ -150,9 +151,37 @@ export class CronReconcilerService {
 
         if (shop.sync_orders === 1) {
           const connector = params.registry.resolve(shop.channel);
+          let existingTrackingByOrderSn: Record<string, string> | undefined;
+          if (shop.channel === 'shopee') {
+            try {
+              const trackRows = await params.db
+                .prepare(
+                  `SELECT order_sn, tracking_number FROM orders
+                   WHERE shop_id = ? AND channel = 'shopee'
+                     AND tracking_number IS NOT NULL AND TRIM(tracking_number) != ''
+                     AND UPPER(TRIM(tracking_number)) NOT LIKE 'OFG%'
+                   ORDER BY updated_at DESC LIMIT 200`
+                )
+                .bind(shop.shop_id)
+                .all();
+              const cachedMap: Record<string, string> = {};
+              for (const row of trackRows?.results ?? []) {
+                const sn = String((row as any)?.order_sn ?? '').trim();
+                const trk = sanitizeTrackingNumber((row as any)?.tracking_number, sn);
+                if (sn && trk) cachedMap[sn] = trk;
+              }
+              if (Object.keys(cachedMap).length > 0) {
+                existingTrackingByOrderSn = cachedMap;
+              }
+            } catch (_) {
+              // Ignore in mock unit test DB fixtures that do not model tracking cache queries
+            }
+          }
+
           const createdPage = await connector.fetchOrders(authCtx, {
             sinceIso,
             pageSize: 50,
+            ...(existingTrackingByOrderSn ? { existingTrackingByOrderSn } : {}),
           });
           const ordersToProcess = [...createdPage.orders];
 
@@ -218,7 +247,11 @@ export class CronReconcilerService {
                   buyerName: order.buyerName,
                   buyerPhone: order.buyerPhoneMasked,
                   trackingNumber: order.trackingNumber,
+                  packageNumber: order.packageNumber,
                   shippingCarrier: order.shippingCarrier,
+                  paymentMethod: order.paymentMethod,
+                  paymentMethodRaw: order.paymentMethodRaw,
+                  paymentStatus: order.paymentStatus,
                   providerCreatedAt,
                   providerEventTimestamp,
                   providerEventType: 'CRON_RECONCILE_POLL',

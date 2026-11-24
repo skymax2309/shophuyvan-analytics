@@ -8,6 +8,8 @@
  *  - Unintended regressions while legitimately accepting post-SHIPPED reversals/cancels/returns/refunds
  */
 
+import { isGenuineCarrierTracking } from '../orders/order-metadata.util.ts';
+
 export type EventDecisionKind =
   | 'APPLY_NEW'
   | 'APPLY_UPDATE'
@@ -37,12 +39,21 @@ export interface EvaluateOrderEventInput {
   readonly existingOrderStatus?: string | null;
   readonly existingTotalAmount?: number | null;
   readonly existingTracking?: string | null;
+  readonly existingPackageNumber?: string | null;
   readonly existingCarrier?: string | null;
+  readonly existingPaymentMethod?: string | null;
+  readonly existingPaymentMethodRaw?: string | null;
+  readonly existingPaymentStatus?: string | null;
   readonly existingItemsCount?: number | null;
   readonly incomingTotalAmount?: number;
   readonly incomingTracking?: string | null;
+  readonly incomingPackageNumber?: string | null;
   readonly incomingCarrier?: string | null;
+  readonly incomingPaymentMethod?: string | null;
+  readonly incomingPaymentMethodRaw?: string | null;
+  readonly incomingPaymentStatus?: string | null;
   readonly incomingItemsCount?: number | null;
+  readonly metadataPersistenceEnabled?: boolean;
   readonly skipIfUnchanged?: boolean;
   readonly ingestSource?: OrderEventIngestSource;
 }
@@ -206,13 +217,46 @@ export function isOrderSnapshotUnchanged(
   if ((params.existingTotalAmount ?? 0) <= 0 && incomingTotal > 0) {
     return false;
   }
-  const incomingTracking = params.incomingTracking ?? params.existingTracking ?? null;
+  const existingGenuine = isGenuineCarrierTracking(params.existingTracking, params.orderSn)
+    ? String(params.existingTracking).trim()
+    : null;
+  const incomingGenuine = isGenuineCarrierTracking(params.incomingTracking, params.orderSn)
+    ? String(params.incomingTracking).trim()
+    : null;
+  if (!existingGenuine && incomingGenuine) {
+    return false;
+  }
+  const incomingTracking = incomingGenuine ?? (existingGenuine || (params.existingTracking ?? null));
   const incomingCarrier = params.incomingCarrier ?? params.existingCarrier ?? null;
   const sameStatus = String(params.existingOrderStatus).trim().toUpperCase() === normalizedStatus;
   const sameTotal = (params.existingTotalAmount ?? 0) === incomingTotal;
   const sameTracking = (params.existingTracking ?? null) === incomingTracking;
   const sameCarrier = (params.existingCarrier ?? null) === incomingCarrier;
-  return sameStatus && sameTotal && sameTracking && sameCarrier;
+  if (!(sameStatus && sameTotal && sameTracking && sameCarrier)) {
+    return false;
+  }
+  if (params.metadataPersistenceEnabled) {
+    if (params.incomingPackageNumber && (params.existingPackageNumber ?? null) !== params.incomingPackageNumber) {
+      return false;
+    }
+    if (params.incomingPaymentMethod && (params.existingPaymentMethod ?? null) !== params.incomingPaymentMethod) {
+      return false;
+    }
+    if (
+      params.incomingPaymentMethodRaw &&
+      (params.existingPaymentMethodRaw ?? null) !== params.incomingPaymentMethodRaw
+    ) {
+      return false;
+    }
+    if (
+      params.incomingPaymentStatus &&
+      params.incomingPaymentStatus !== 'UNKNOWN' &&
+      (params.existingPaymentStatus ?? null) !== params.incomingPaymentStatus
+    ) {
+      return false;
+    }
+  }
+  return true;
 }
 
 export async function sha256Hex(text: string): Promise<string> {
@@ -438,6 +482,18 @@ export class OrderEventCursorService {
             hasRealSql: true,
           };
         }
+        const upgradesTracking =
+          !isGenuineCarrierTracking(params.existingTracking, params.orderSn) &&
+          isGenuineCarrierTracking(params.incomingTracking, params.orderSn);
+        const upgradesMetadataColumns =
+          params.metadataPersistenceEnabled === true &&
+          ((!(params.existingPackageNumber && String(params.existingPackageNumber).trim()) &&
+            Boolean(params.incomingPackageNumber)) ||
+            (!(params.existingPaymentMethod && String(params.existingPaymentMethod).trim()) &&
+              Boolean(params.incomingPaymentMethod)) ||
+            ((!params.existingPaymentStatus || params.existingPaymentStatus === 'UNKNOWN') &&
+              Boolean(params.incomingPaymentStatus) &&
+              params.incomingPaymentStatus !== 'UNKNOWN'));
         const isSameTsEnrichment =
           transition !== 'BACKWARD_REGRESSION' &&
           ((params.existingItemsCount === 0 && (params.incomingItemsCount ?? 0) > 0) ||
@@ -445,6 +501,8 @@ export class OrderEventCursorService {
               params.incomingTotalAmount !== undefined &&
               Number.isFinite(params.incomingTotalAmount) &&
               params.incomingTotalAmount > 0) ||
+            upgradesTracking ||
+            upgradesMetadataColumns ||
             cursor.last_status === 'UNVERIFIED_PENDING_ITEMS' ||
             cursor.last_status === 'UNVERIFIED_STATUS' ||
             cursor.last_status === 'INCOMPLETE_ORDER');

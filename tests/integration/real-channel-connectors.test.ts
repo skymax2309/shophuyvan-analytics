@@ -65,7 +65,9 @@ describe('Step 2 Integration: Real HTTP Channel Connectors & Single-Flight Token
                   shipping_carrier: 'Shopee Xpress',
                   create_time: 1732000000,
                   update_time: 1732000300,
-                  package_list: [{ package_number: 'SPXVN261119999' }],
+                  cod: true,
+                  payment_method: 'Cash on Delivery',
+                  package_list: [{ package_number: 'OFG261119999' }],
                   item_list: [
                     {
                       item_id: 88990011,
@@ -78,6 +80,19 @@ describe('Step 2 Integration: Real HTTP Channel Connectors & Single-Flight Token
                   ],
                 },
               ],
+            },
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } }
+        );
+      }
+
+      if (url.includes('/api/v2/logistics/get_tracking_number')) {
+        return new Response(
+          JSON.stringify({
+            error: '',
+            message: '',
+            response: {
+              tracking_number: 'SPXVN261119999',
             },
           }),
           { status: 200, headers: { 'Content-Type': 'application/json' } }
@@ -168,6 +183,8 @@ describe('Step 2 Integration: Real HTTP Channel Connectors & Single-Flight Token
     assert.equal(orderPage.orders.length, 1);
     assert.equal(orderPage.orders[0].externalOrderId, '261119SHP999');
     assert.equal(orderPage.orders[0].trackingNumber, 'SPXVN261119999');
+    assert.equal(orderPage.orders[0].packageNumber, 'OFG261119999');
+    assert.equal(orderPage.orders[0].paymentMethod, 'COD');
     assert.equal(orderPage.orders[0].items[0].externalSku, 'K259-DEN');
     assert.equal(orderPage.orders[0].items[0].quantity, 2);
 

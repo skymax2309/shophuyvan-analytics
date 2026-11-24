@@ -30,9 +30,35 @@ import {
   parseAuthoritativeProviderTimestampMs,
   toAuthoritativeIsoString,
 } from '../provider-timestamp.util.ts';
+import {
+  isGenuineCarrierTracking,
+  normalizeOrderPaymentMetadata,
+  sanitizePackageNumber,
+  sanitizeTrackingNumber,
+  type CanonicalPaymentStatus,
+} from '../../orders/order-metadata.util.ts';
 
 const FIFTEEN_DAYS_SEC = 15 * 24 * 60 * 60;
 const SHOPEE_DETAIL_BATCH_SIZE = 50;
+const MAX_SHOPEE_TRACKING_HYDRATION_PER_PAGE = 25;
+
+export interface ShopeeOrderPackageSummary {
+  readonly packageNumber: string;
+  readonly trackingNumber?: string;
+  readonly shippingCarrier?: string;
+}
+
+export interface ShopeeTrackingLookupResult {
+  readonly ok: boolean;
+  readonly orderSn: string;
+  readonly packageNumber?: string;
+  readonly trackingNumber?: string;
+  readonly firstMileTrackingNumber?: string;
+  readonly errorCode?: string;
+  readonly errorMessage?: string;
+  readonly httpStatus?: number;
+  readonly rateLimited?: boolean;
+}
 
 export interface ShopeeOrderTimestampDetail {
   readonly orderSn: string;
@@ -40,6 +66,14 @@ export interface ShopeeOrderTimestampDetail {
   readonly updateTimeMs: number | null;
   readonly status: string;
   readonly totalAmount?: number;
+  readonly packageNumber?: string;
+  readonly packages?: ReadonlyArray<ShopeeOrderPackageSummary>;
+  readonly shippingCarrier?: string;
+  readonly paymentMethod?: string;
+  readonly paymentMethodRaw?: string;
+  readonly paymentStatus?: CanonicalPaymentStatus;
+  readonly payTimeMs?: number | null;
+  readonly codFlag?: boolean;
 }
 
 export class ShopeeConnector implements IChannelConnector {
@@ -55,9 +89,11 @@ export class ShopeeConnector implements IChannelConnector {
   };
 
   private readonly fetcher: typeof fetch;
+  private readonly sleep: (ms: number) => Promise<void>;
 
-  constructor(fetcher?: typeof fetch) {
+  constructor(fetcher?: typeof fetch, sleep?: (ms: number) => Promise<void>) {
     this.fetcher = fetcher ?? ((input, init) => globalThis.fetch(input, init));
+    this.sleep = sleep ?? ((ms) => new Promise((resolve) => setTimeout(resolve, ms)));
   }
 
   private getBaseUrl(env?: 'live' | 'test'): string {
@@ -354,7 +390,7 @@ export class ShopeeConnector implements IChannelConnector {
     detailUrl.searchParams.set('order_sn_list', orderSnBatch);
     detailUrl.searchParams.set(
       'response_optional_fields',
-      'buyer_username,item_list,package_list,shipping_carrier,total_amount,currency'
+      'buyer_username,item_list,package_list,shipping_carrier,total_amount,currency,payment_method,pay_time'
     );
 
     const detailRes = await this.fetcher(detailUrl.toString(), { method: 'GET' });
@@ -364,31 +400,134 @@ export class ShopeeConnector implements IChannelConnector {
     }
 
     const rawOrders: any[] = detailJson.response?.order_list ?? [];
-    const normalizedOrders: ExternalOrderPayload[] = rawOrders.map((o) => ({
-      externalOrderId: String(o.order_sn),
-      channelId: 'shopee',
-      shopId,
-      status: String(o.order_status ?? 'READY_TO_SHIP'),
-      currency: String(o.currency ?? 'VND'),
-      totalAmount: Number(o.total_amount ?? 0),
-      buyerName: o.buyer_username ? String(o.buyer_username) : undefined,
-      trackingNumber: o.package_list?.[0]?.package_number
-        ? String(o.package_list[0].package_number)
-        : undefined,
-      shippingCarrier: o.shipping_carrier ? String(o.shipping_carrier) : undefined,
-      createdAtIso: toAuthoritativeIsoString(o.create_time),
-      updatedAtIso: toAuthoritativeIsoString(o.update_time),
-      items: Array.isArray(o.item_list)
-        ? o.item_list.map((it: any) => ({
-            externalItemId: String(it.item_id ?? ''),
-            externalSku: String(it.model_sku || it.item_sku || it.item_id),
-            itemName: String(it.item_name ?? 'Shopee Item'),
-            quantity: Number(it.model_quantity_purchased ?? 1),
-            unitPrice: Number(it.model_discounted_price ?? it.model_original_price ?? 0),
-            imageUrl: it.image_info?.image_url ? String(it.image_info.image_url) : undefined,
-          }))
-        : [],
-    }));
+    const existingTrackingMap = filter.existingTrackingByOrderSn ?? {};
+    let trackingLookupBudget = MAX_SHOPEE_TRACKING_HYDRATION_PER_PAGE;
+    const TRACKING_ELIGIBLE_STATUSES = new Set([
+      'READY_TO_SHIP',
+      'PROCESSED',
+      'SHIPPED',
+      'COMPLETED',
+      'TO_CONFIRM_RECEIVE',
+      'TO_RETURN',
+    ]);
+
+    const normalizedOrders: ExternalOrderPayload[] = [];
+    for (const o of rawOrders) {
+      const orderSn = String(o.order_sn ?? '').trim();
+      if (!orderSn) continue;
+      const statusUpper = String(o.order_status ?? 'READY_TO_SHIP').trim().toUpperCase();
+      const rawPkgList: any[] = Array.isArray(o.package_list) ? o.package_list : [];
+      const uniquePkgNums = Array.from(
+        new Set(
+          rawPkgList
+            .map((pkg) => sanitizePackageNumber(pkg?.package_number))
+            .filter((v): v is string => Boolean(v)),
+        ),
+      );
+      const primaryPackageNumber = uniquePkgNums[0];
+      const cachedTracking = sanitizeTrackingNumber(existingTrackingMap[orderSn], orderSn);
+      const packageTargets = uniquePkgNums.length > 0 ? uniquePkgNums : [''];
+
+      let trackingNumber: string | undefined;
+      const packages: Array<{
+        readonly packageNumber: string;
+        readonly trackingNumber?: string;
+        readonly shippingCarrier?: string;
+      }> = [];
+
+      if (uniquePkgNums.length <= 1 && cachedTracking && isGenuineCarrierTracking(cachedTracking, orderSn)) {
+        trackingNumber = cachedTracking;
+        if (primaryPackageNumber) {
+          const pkgCarrier = rawPkgList[0]?.shipping_carrier ? String(rawPkgList[0].shipping_carrier).trim() : undefined;
+          packages.push({
+            packageNumber: primaryPackageNumber,
+            trackingNumber: cachedTracking,
+            ...(pkgCarrier || o.shipping_carrier
+              ? { shippingCarrier: pkgCarrier || String(o.shipping_carrier).trim() }
+              : {}),
+          });
+        }
+      } else if (
+        trackingLookupBudget > 0 &&
+        (uniquePkgNums.length > 0 || TRACKING_ELIGIBLE_STATUSES.has(statusUpper))
+      ) {
+        const realTrackings: string[] = [];
+        for (let idx = 0; idx < packageTargets.length; idx++) {
+          if (trackingLookupBudget <= 0) break;
+          const pkgNum = packageTargets[idx] || undefined;
+          trackingLookupBudget--;
+          let lookup = await this.getTrackingNumber(auth, orderSn, pkgNum);
+          if (!lookup.ok && pkgNum && uniquePkgNums.length === 1 && lookup.errorCode === 'error_param' && trackingLookupBudget > 0) {
+            trackingLookupBudget--;
+            lookup = await this.getTrackingNumber(auth, orderSn);
+          }
+          if (lookup.trackingNumber && !realTrackings.includes(lookup.trackingNumber)) {
+            realTrackings.push(lookup.trackingNumber);
+          }
+          if (pkgNum) {
+            const rawPkg = rawPkgList.find((p) => sanitizePackageNumber(p?.package_number) === pkgNum);
+            const pkgCarrier = rawPkg?.shipping_carrier
+              ? String(rawPkg.shipping_carrier).trim()
+              : (o.shipping_carrier ? String(o.shipping_carrier).trim() : undefined);
+            packages.push({
+              packageNumber: pkgNum,
+              ...(lookup.trackingNumber ? { trackingNumber: lookup.trackingNumber } : {}),
+              ...(pkgCarrier ? { shippingCarrier: pkgCarrier } : {}),
+            });
+          }
+        }
+        trackingNumber = realTrackings.length > 0 ? realTrackings.join(', ') : undefined;
+      } else if (primaryPackageNumber) {
+        for (const pkgNum of uniquePkgNums) {
+          const rawPkg = rawPkgList.find((p) => sanitizePackageNumber(p?.package_number) === pkgNum);
+          const pkgCarrier = rawPkg?.shipping_carrier
+            ? String(rawPkg.shipping_carrier).trim()
+            : (o.shipping_carrier ? String(o.shipping_carrier).trim() : undefined);
+          packages.push({
+            packageNumber: pkgNum,
+            ...(pkgCarrier ? { shippingCarrier: pkgCarrier } : {}),
+          });
+        }
+      }
+
+      const payment = normalizeOrderPaymentMetadata({
+        paymentMethodRaw: o.payment_method,
+        codFlag: typeof o.cod === 'boolean' ? o.cod : null,
+        payTimeRaw: o.pay_time,
+        orderStatus: statusUpper,
+      });
+      const payTimeIso = toAuthoritativeIsoString(o.pay_time);
+
+      normalizedOrders.push({
+        externalOrderId: orderSn,
+        channelId: 'shopee',
+        shopId,
+        status: statusUpper,
+        currency: String(o.currency ?? 'VND'),
+        totalAmount: Number(o.total_amount ?? 0),
+        buyerName: o.buyer_username ? String(o.buyer_username) : undefined,
+        trackingNumber,
+        ...(primaryPackageNumber ? { packageNumber: primaryPackageNumber } : {}),
+        ...(packages.length > 0 ? { packages } : {}),
+        shippingCarrier: o.shipping_carrier ? String(o.shipping_carrier) : undefined,
+        ...(payment.paymentMethod ? { paymentMethod: payment.paymentMethod } : {}),
+        ...(payment.paymentMethodRaw ? { paymentMethodRaw: payment.paymentMethodRaw } : {}),
+        ...(payment.paymentStatus ? { paymentStatus: payment.paymentStatus } : {}),
+        ...(payTimeIso ? { payTimeIso } : {}),
+        createdAtIso: toAuthoritativeIsoString(o.create_time),
+        updatedAtIso: toAuthoritativeIsoString(o.update_time),
+        items: Array.isArray(o.item_list)
+          ? o.item_list.map((it: any) => ({
+              externalItemId: String(it.item_id ?? ''),
+              externalSku: String(it.model_sku || it.item_sku || it.item_id),
+              itemName: String(it.item_name ?? 'Shopee Item'),
+              quantity: Number(it.model_quantity_purchased ?? 1),
+              unitPrice: Number(it.model_discounted_price ?? it.model_original_price ?? 0),
+              imageUrl: it.image_info?.image_url ? String(it.image_info.image_url) : undefined,
+            }))
+          : [],
+      });
+    }
 
     return {
       orders: normalizedOrders,
@@ -398,8 +537,108 @@ export class ShopeeConnector implements IChannelConnector {
   }
 
   /**
+   * Read-only official Shopee V2 `v2.logistics.get_tracking_number` lookup.
+   * Rejects Shopee internal `OFG...` package numbers and synthetic `SPX<order_sn>` placeholders.
+   */
+  async getTrackingNumber(
+    auth: ChannelAuthContext,
+    orderSn: string,
+    packageNumber?: string
+  ): Promise<ShopeeTrackingLookupResult> {
+    const cleanOrderSn = String(orderSn || '').trim();
+    const cleanPackageNumber = sanitizePackageNumber(packageNumber);
+    if (!cleanOrderSn) {
+      return {
+        ok: false,
+        orderSn: '',
+        ...(cleanPackageNumber ? { packageNumber: cleanPackageNumber } : {}),
+        errorCode: 'INVALID_ORDER_SN',
+        errorMessage: 'order_sn is required',
+      };
+    }
+
+    const { partnerId, partnerKey, shopId, accessToken, baseUrl } = this.requireShopAuth(auth);
+    const trackPath = '/api/v2/logistics/get_tracking_number';
+    const maxRetries = 2;
+
+    for (let attempt = 0; attempt <= maxRetries; attempt++) {
+      const trackTs = Math.floor(Date.now() / 1000);
+      const trackSign = await signShopeeShopApi({
+        partnerId,
+        partnerKey,
+        path: trackPath,
+        timestamp: trackTs,
+        accessToken,
+        shopId,
+      });
+
+      const trackUrl = new URL(`${baseUrl}${trackPath}`);
+      trackUrl.searchParams.set('partner_id', partnerId);
+      trackUrl.searchParams.set('timestamp', String(trackTs));
+      trackUrl.searchParams.set('access_token', accessToken);
+      trackUrl.searchParams.set('shop_id', shopId);
+      trackUrl.searchParams.set('sign', trackSign);
+      trackUrl.searchParams.set('order_sn', cleanOrderSn);
+      if (cleanPackageNumber) {
+        trackUrl.searchParams.set('package_number', cleanPackageNumber);
+      }
+
+      const trackRes = await this.fetcher(trackUrl.toString(), { method: 'GET' });
+      const trackJson = (await trackRes.json().catch(() => ({}))) as any;
+      const errCode = String(trackJson?.error ?? '').trim();
+      const errCodeLower = errCode.toLowerCase();
+      const isRateLimited =
+        trackRes.status === 429 ||
+        errCodeLower === 'error_rate_limit' ||
+        errCodeLower.includes('too_many_requests') ||
+        errCodeLower.includes('rate_limit');
+
+      if (isRateLimited && attempt < maxRetries) {
+        await this.sleep(350 * (attempt + 1));
+        continue;
+      }
+
+      if (!trackRes.ok || errCode) {
+        return {
+          ok: false,
+          orderSn: cleanOrderSn,
+          ...(cleanPackageNumber ? { packageNumber: cleanPackageNumber } : {}),
+          errorCode: errCode || String(trackRes.status),
+          errorMessage: String(trackJson?.message || `HTTP ${trackRes.status}`),
+          httpStatus: trackRes.status,
+          rateLimited: isRateLimited,
+        };
+      }
+
+      const trackingNumber = sanitizeTrackingNumber(trackJson?.response?.tracking_number, cleanOrderSn);
+      const firstMileTrackingNumber = sanitizeTrackingNumber(
+        trackJson?.response?.first_mile_tracking_number,
+        cleanOrderSn
+      );
+      return {
+        ok: true,
+        orderSn: cleanOrderSn,
+        ...(cleanPackageNumber ? { packageNumber: cleanPackageNumber } : {}),
+        ...(trackingNumber ? { trackingNumber } : {}),
+        ...(firstMileTrackingNumber ? { firstMileTrackingNumber } : {}),
+        httpStatus: trackRes.status,
+      };
+    }
+
+    return {
+      ok: false,
+      orderSn: cleanOrderSn,
+      ...(cleanPackageNumber ? { packageNumber: cleanPackageNumber } : {}),
+      errorCode: 'RATE_LIMITED',
+      errorMessage: 'Exceeded bounded retry attempts for get_tracking_number',
+      httpStatus: 429,
+      rateLimited: true,
+    };
+  }
+
+  /**
    * Read-only official Shopee V2 `v2.order.get_order_detail` lookup by order_sn list
-   * for source creation timestamp reconciliation (`<= 50` per Shopee spec).
+   * for source creation timestamp & metadata reconciliation (`<= 50` per Shopee spec).
    */
   async fetchOrderDetailsBySn(
     auth: ChannelAuthContext,
@@ -435,7 +674,7 @@ export class ShopeeConnector implements IChannelConnector {
       detailUrl.searchParams.set('order_sn_list', batch.join(','));
       detailUrl.searchParams.set(
         'response_optional_fields',
-        'order_status,total_amount,currency'
+        'order_status,total_amount,currency,package_list,shipping_carrier,payment_method,pay_time'
       );
 
       const detailRes = await this.fetcher(detailUrl.toString(), { method: 'GET' });
@@ -451,12 +690,44 @@ export class ShopeeConnector implements IChannelConnector {
         const sn = String(o?.order_sn ?? '').trim();
         if (!sn) continue;
         const rawAmt = Number(o?.total_amount);
+        const statusUpper = String(o?.order_status ?? '').trim().toUpperCase();
+        const rawPkgList: any[] = Array.isArray(o?.package_list) ? o.package_list : [];
+        const packages: ShopeeOrderPackageSummary[] = rawPkgList
+          .map((pkg): ShopeeOrderPackageSummary | null => {
+            const pkgNum = sanitizePackageNumber(pkg?.package_number);
+            if (!pkgNum) return null;
+            const pkgCarrier = pkg?.shipping_carrier
+              ? String(pkg.shipping_carrier).trim()
+              : (o?.shipping_carrier ? String(o.shipping_carrier).trim() : undefined);
+            return {
+              packageNumber: pkgNum,
+              ...(pkgCarrier ? { shippingCarrier: pkgCarrier } : {}),
+            };
+          })
+          .filter((p): p is ShopeeOrderPackageSummary => p !== null);
+        const payment = normalizeOrderPaymentMetadata({
+          paymentMethodRaw: o?.payment_method,
+          codFlag: typeof o?.cod === 'boolean' ? o.cod : null,
+          payTimeRaw: o?.pay_time,
+          orderStatus: statusUpper,
+        });
+        const payTimeMs = parseAuthoritativeProviderTimestampMs(o?.pay_time);
+        const carrier = o?.shipping_carrier ? String(o.shipping_carrier).trim() : undefined;
+
         results.push({
           orderSn: sn,
           createTimeMs: parseAuthoritativeProviderTimestampMs(o?.create_time),
           updateTimeMs: parseAuthoritativeProviderTimestampMs(o?.update_time),
-          status: String(o?.order_status ?? '').trim().toUpperCase(),
+          status: statusUpper,
           ...(Number.isFinite(rawAmt) ? { totalAmount: rawAmt } : {}),
+          ...(packages[0]?.packageNumber ? { packageNumber: packages[0].packageNumber } : {}),
+          ...(packages.length > 0 ? { packages } : {}),
+          ...(carrier ? { shippingCarrier: carrier } : {}),
+          ...(payment.paymentMethod ? { paymentMethod: payment.paymentMethod } : {}),
+          ...(payment.paymentMethodRaw ? { paymentMethodRaw: payment.paymentMethodRaw } : {}),
+          ...(payment.paymentStatus ? { paymentStatus: payment.paymentStatus } : {}),
+          ...(payTimeMs !== null ? { payTimeMs } : {}),
+          ...(typeof o?.cod === 'boolean' ? { codFlag: o.cod } : {}),
         });
       }
     }
@@ -488,34 +759,23 @@ export class ShopeeConnector implements IChannelConnector {
     });
 
     const shipJson = (await shipRes.json()) as any;
+    const requestedTracking = sanitizeTrackingNumber(request.trackingNumber, request.orderSn) || '';
     if (!shipRes.ok || shipJson?.error) {
       return {
         success: false,
         orderSn: request.orderSn,
-        trackingNumber: request.trackingNumber || '',
+        trackingNumber: requestedTracking,
         carrier: request.shippingCarrier || 'Shopee Xpress',
         labelAvailable: false,
         message: `SHOPEE_SHIP_ORDER_FAILED: ${shipJson?.error || shipRes.status} - ${shipJson?.message || 'Arrange shipment failed'}`,
       };
     }
 
-    // Fetch tracking number assigned by Shopee
-    let trackingNumber = request.trackingNumber || '';
+    // Fetch genuine carrier tracking number assigned by Shopee (never fabricate SPX+orderSn or keep OFG)
+    let trackingNumber = requestedTracking;
     if (!trackingNumber) {
-      const trackPath = '/api/v2/logistics/get_tracking_number';
-      const trackTs = Math.floor(Date.now() / 1000);
-      const trackSign = await signShopeeShopApi({
-        partnerId,
-        partnerKey,
-        path: trackPath,
-        timestamp: trackTs,
-        accessToken,
-        shopId,
-      });
-      const trackUrl = `${baseUrl}${trackPath}?partner_id=${encodeURIComponent(partnerId)}&timestamp=${trackTs}&access_token=${encodeURIComponent(accessToken)}&shop_id=${encodeURIComponent(shopId)}&sign=${trackSign}&order_sn=${encodeURIComponent(request.orderSn)}`;
-      const trackRes = await this.fetcher(trackUrl, { method: 'GET' });
-      const trackJson = (await trackRes.json()) as any;
-      trackingNumber = String(trackJson?.response?.tracking_number || `SPX${request.orderSn}`);
+      const lookup = await this.getTrackingNumber(auth, request.orderSn);
+      trackingNumber = lookup.trackingNumber || '';
     }
 
     return {
@@ -523,8 +783,10 @@ export class ShopeeConnector implements IChannelConnector {
       orderSn: request.orderSn,
       trackingNumber,
       carrier: request.shippingCarrier || 'Shopee Xpress',
-      labelAvailable: true,
-      message: 'Shipment arranged via Shopee Logistics v2',
+      labelAvailable: Boolean(trackingNumber),
+      message: trackingNumber
+        ? 'Shipment arranged via Shopee Logistics v2'
+        : 'Shipment arranged via Shopee Logistics v2 (carrier tracking pending from Shopee)',
     };
   }
 

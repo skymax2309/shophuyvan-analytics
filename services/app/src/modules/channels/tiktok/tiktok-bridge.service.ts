@@ -17,6 +17,12 @@ import {
   resolveVerifiedSellerCenterOmsStatus,
   type SellerCenterLineStatus,
 } from './tiktok-seller-private-readmodel.ts';
+import {
+  normalizeOrderPaymentMetadata,
+  sanitizePackageNumber,
+  sanitizeTrackingNumber,
+  type CanonicalPaymentStatus,
+} from '../../orders/order-metadata.util.ts';
 
 // ---------------------------------------------------------------------------
 // Types
@@ -143,7 +149,11 @@ export interface IngestSnapshotOrder {
   readonly buyerName?: string;
   readonly buyerPhone?: string;
   readonly trackingNumber?: string;
+  readonly packageNumber?: string;
   readonly shippingCarrier?: string;
+  readonly paymentMethod?: string;
+  readonly paymentMethodRaw?: string;
+  readonly paymentStatus?: CanonicalPaymentStatus;
   readonly providerCreatedAt?: unknown;
   readonly createTime?: unknown;
   readonly updateTime?: unknown;
@@ -1055,6 +1065,40 @@ export class TikTokBridgeService {
           (order as any).update_time ??
           (order as any).createTime ??
           (order as any).create_time;
+        const cleanTracking = sanitizeTrackingNumber((order as any).trackingNumber, orderSn);
+        const cleanPackageNumber = sanitizePackageNumber(
+          (order as any).packageNumber ??
+            (order as any).packageId ??
+            (order as any).package_id ??
+            (order as any).fulfill_unit_id_mapper?.[0]?.package_id,
+        );
+        const rawPayMethod =
+          (order as any).paymentMethodRaw ??
+          (order as any).payment_method_raw ??
+          (order as any).paymentMethod ??
+          (order as any).payment_method ??
+          (order as any).pay_method ??
+          (order as any).trade_order_module?.pay_method;
+        const rawPayTime =
+          (order as any).paymentTimeRaw ??
+          (order as any).payment_time ??
+          (order as any).payTime ??
+          (order as any).pay_time ??
+          (order as any).trade_order_module?.payment_time;
+        const normalizedPayment =
+          (order as any).paymentMethod && (order as any).paymentStatus
+            ? {
+                paymentMethod: String((order as any).paymentMethod),
+                paymentMethodRaw: (order as any).paymentMethodRaw
+                  ? String((order as any).paymentMethodRaw)
+                  : undefined,
+                paymentStatus: (order as any).paymentStatus as CanonicalPaymentStatus,
+              }
+            : normalizeOrderPaymentMetadata({
+                paymentMethodRaw: rawPayMethod,
+                payTimeRaw: rawPayTime,
+                orderStatus: status,
+              });
         const parsed = {
           orderSn,
           channel: 'tiktok',
@@ -1064,8 +1108,12 @@ export class TikTokBridgeService {
           currency: (order as any).currency || 'VND',
           buyerName: (order as any).buyerName || (order as any).recipientAddress?.name,
           buyerPhone: (order as any).buyerPhone || (order as any).recipientAddress?.phone,
-          trackingNumber: (order as any).trackingNumber,
+          ...(cleanTracking ? { trackingNumber: cleanTracking } : {}),
+          ...(cleanPackageNumber ? { packageNumber: cleanPackageNumber } : {}),
           shippingCarrier: (order as any).shippingCarrier,
+          ...(normalizedPayment.paymentMethod ? { paymentMethod: normalizedPayment.paymentMethod } : {}),
+          ...(normalizedPayment.paymentMethodRaw ? { paymentMethodRaw: normalizedPayment.paymentMethodRaw } : {}),
+          ...(normalizedPayment.paymentStatus ? { paymentStatus: normalizedPayment.paymentStatus } : {}),
           ...(providerCreatedAt !== undefined && providerCreatedAt !== null ? { providerCreatedAt } : {}),
           providerEventTimestamp,
           items: (order as any).items || ((order as any).itemList || []).map((it: any) => ({

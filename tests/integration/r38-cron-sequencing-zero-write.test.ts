@@ -229,6 +229,19 @@ describe('R38 Lane A: Cron Event Sequencing, Vendor Timestamp Provenance & Zero-
           { status: 200, headers: { 'Content-Type': 'application/json' } }
         );
       }
+      if (url.includes('/api/v2/logistics/get_tracking_number')) {
+        const orderSn = new URL(url).searchParams.get('order_sn');
+        const trackingNumber =
+          orderSn === snSameTs ? 'SPXVN-R38-01' : orderSn === snStaleTs ? 'SPXVN-R38-02' : '';
+        return new Response(
+          JSON.stringify({
+            error: '',
+            message: '',
+            response: { tracking_number: trackingNumber },
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } }
+        );
+      }
       return new Response(JSON.stringify({ error: 'UNEXPECTED_URL', url }), { status: 400 });
     }) as typeof fetch;
 
@@ -502,6 +515,17 @@ describe('R38 Lane A: Cron Event Sequencing, Vendor Timestamp Provenance & Zero-
           { status: 200, headers: { 'Content-Type': 'application/json' } }
         );
       }
+      if (url.includes('/api/v2/logistics/get_tracking_number')) {
+        const orderSn = new URL(url).searchParams.get('order_sn');
+        return new Response(
+          JSON.stringify({
+            error: '',
+            message: '',
+            response: { tracking_number: orderSn === shpSn ? 'SPXVN-NEW-02' : '' },
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } }
+        );
+      }
       if (url.includes('/orders/get')) {
         return new Response(
           JSON.stringify({
@@ -741,6 +765,17 @@ describe('R38 Lane A: Cron Event Sequencing, Vendor Timestamp Provenance & Zero-
           { status: 200, headers: { 'Content-Type': 'application/json' } }
         );
       }
+      if (url.includes('/api/v2/logistics/get_tracking_number')) {
+        const orderSn = new URL(url).searchParams.get('order_sn');
+        return new Response(
+          JSON.stringify({
+            error: '',
+            message: '',
+            response: { tracking_number: orderSn === shpSn ? 'SPXVN-NEW-02' : '' },
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } }
+        );
+      }
       if (url.includes('/orders/get')) {
         return new Response(
           JSON.stringify({
@@ -863,6 +898,17 @@ describe('R38 Lane A: Cron Event Sequencing, Vendor Timestamp Provenance & Zero-
                 },
               ],
             },
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } }
+        );
+      }
+      if (url.includes('/api/v2/logistics/get_tracking_number')) {
+        const orderSn = new URL(url).searchParams.get('order_sn');
+        return new Response(
+          JSON.stringify({
+            error: '',
+            message: '',
+            response: { tracking_number: orderSn === shpSn ? 'SPXVN-NEW-02' : '' },
           }),
           { status: 200, headers: { 'Content-Type': 'application/json' } }
         );

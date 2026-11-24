@@ -386,7 +386,9 @@ describe('Step 3 Integration: Internal Staff RBAC & 10-Minute Scheduled Cron Rec
                   total_amount: 590000,
                   buyer_username: 'khach_cron_catchup',
                   shipping_carrier: 'Shopee Xpress',
-                  package_list: [{ package_number: 'SPXVNCRON001' }],
+                  cod: true,
+                  payment_method: 'Cash on Delivery',
+                  package_list: [{ package_number: 'OFGCRON001' }],
                   item_list: [
                     {
                       item_id: 1001,
@@ -399,6 +401,16 @@ describe('Step 3 Integration: Internal Staff RBAC & 10-Minute Scheduled Cron Rec
                 },
               ],
             },
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } }
+        );
+      }
+      if (url.includes('/api/v2/logistics/get_tracking_number')) {
+        return new Response(
+          JSON.stringify({
+            error: '',
+            message: '',
+            response: { tracking_number: 'SPXVNCRON001' },
           }),
           { status: 200, headers: { 'Content-Type': 'application/json' } }
         );

@@ -17,6 +17,12 @@ import {
   UNVERIFIED_ORDER_CREATED_AT_MS,
   type OrderSourceCreatedAtStatus,
 } from './provider-timestamp.util.ts';
+import {
+  inspectOrdersMetadataColumns,
+  isShopeePackageNumber,
+  sanitizePackageNumber,
+  sanitizeTrackingNumber,
+} from '../orders/order-metadata.util.ts';
 
 export interface IngestedWebhookResult {
   readonly success: boolean;
@@ -46,7 +52,11 @@ export interface WebhookRawOrderInput {
   readonly buyerName?: string;
   readonly buyerPhone?: string;
   readonly trackingNumber?: string;
+  readonly packageNumber?: string;
   readonly shippingCarrier?: string;
+  readonly paymentMethod?: string;
+  readonly paymentMethodRaw?: string;
+  readonly paymentStatus?: string;
   readonly providerCreatedAt?: unknown;
   readonly providerEventTimestamp?: unknown;
   readonly providerEventId?: string | null;
@@ -73,7 +83,11 @@ interface ExistingOrderSnapshot {
   readonly warehouse_status?: string;
   readonly total_amount?: number;
   readonly tracking_number?: string | null;
+  readonly package_number?: string | null;
   readonly shipping_carrier?: string | null;
+  readonly payment_method?: string | null;
+  readonly payment_method_raw?: string | null;
+  readonly payment_status?: string | null;
   readonly r2_payload_key?: string | null;
   readonly created_at?: number;
 }
@@ -120,14 +134,48 @@ export class WebhookIngestionService {
 
     const now = Date.now();
     const r2Key = this.buildR2Key(parsed.channel, parsed.orderSn, now);
+    const schemaCols = await inspectOrdersMetadataColumns(db);
+    const incomingTrackingNumber = sanitizeTrackingNumber(parsed.trackingNumber, parsed.orderSn) ?? null;
+    const inferredPackageFromTracking = isShopeePackageNumber(parsed.trackingNumber)
+      ? parsed.trackingNumber
+      : undefined;
+    const incomingPackageNumber =
+      sanitizePackageNumber(parsed.packageNumber ?? inferredPackageFromTracking) ?? null;
+    const incomingPaymentMethod =
+      typeof parsed.paymentMethod === 'string' && parsed.paymentMethod.trim()
+        ? parsed.paymentMethod.trim()
+        : null;
+    const incomingPaymentMethodRaw =
+      typeof parsed.paymentMethodRaw === 'string' && parsed.paymentMethodRaw.trim()
+        ? parsed.paymentMethodRaw.trim()
+        : null;
+    const incomingPaymentStatus =
+      typeof parsed.paymentStatus === 'string' && parsed.paymentStatus.trim()
+        ? parsed.paymentStatus.trim().toUpperCase()
+        : null;
+
+    const selectCols = [
+      'id',
+      'shop_id',
+      'channel',
+      'status',
+      'warehouse_status',
+      'total_amount',
+      'tracking_number',
+      'shipping_carrier',
+      'r2_payload_key',
+      'created_at',
+      ...(schemaCols.hasPackageNumber ? ['package_number'] : []),
+      ...(schemaCols.hasPaymentMethod ? ['payment_method'] : []),
+      ...(schemaCols.hasPaymentMethodRaw ? ['payment_method_raw'] : []),
+      ...(schemaCols.hasPaymentStatus ? ['payment_status'] : []),
+    ].join(', ');
 
     // 1. Resolve existing order record in D1 by order_sn to verify tenant ownership and prevent cross-shop corruption
     let existingOrderBySn: ExistingOrderSnapshot | null = null;
     try {
       const stmt = db
-        .prepare(
-          'SELECT id, shop_id, channel, status, warehouse_status, total_amount, tracking_number, shipping_carrier, r2_payload_key, created_at FROM orders WHERE order_sn = ? LIMIT 1'
-        )
+        .prepare(`SELECT ${selectCols} FROM orders WHERE order_sn = ? LIMIT 1`)
         .bind(parsed.orderSn);
       if (typeof (stmt as any)?.first === 'function') {
         existingOrderBySn = await (stmt as any).first();
@@ -198,12 +246,21 @@ export class WebhookIngestionService {
         existingOrderStatus: existingOrder?.status ?? null,
         existingTotalAmount: existingOrder?.total_amount ?? null,
         existingTracking: existingOrder?.tracking_number ?? null,
+        existingPackageNumber: existingOrder?.package_number ?? null,
         existingCarrier: existingOrder?.shipping_carrier ?? null,
+        existingPaymentMethod: existingOrder?.payment_method ?? null,
+        existingPaymentMethodRaw: existingOrder?.payment_method_raw ?? null,
+        existingPaymentStatus: existingOrder?.payment_status ?? null,
         existingItemsCount,
         incomingTotalAmount: parsed.totalAmount,
-        incomingTracking: parsed.trackingNumber,
+        incomingTracking: incomingTrackingNumber,
+        incomingPackageNumber,
         incomingCarrier: parsed.shippingCarrier,
+        incomingPaymentMethod,
+        incomingPaymentMethodRaw,
+        incomingPaymentStatus,
         incomingItemsCount: parsed.items?.length ?? 0,
+        metadataPersistenceEnabled: schemaCols.hasAllMetadataColumns,
         skipIfUnchanged: options?.skipIfUnchanged,
         ingestSource,
       });
@@ -248,7 +305,7 @@ export class WebhookIngestionService {
       // Preserve legacy R28/cron mock-DB compatibility when SQLite reads are absent
       if (!evaluated.hasRealSql && options?.skipIfUnchanged && existingOrder) {
         const incomingTotal = hasExplicitTotal ? parsed.totalAmount! : (existingOrder.total_amount ?? 0);
-        const incomingTracking = parsed.trackingNumber ?? existingOrder.tracking_number ?? null;
+        const incomingTracking = incomingTrackingNumber ?? existingOrder.tracking_number ?? null;
         const incomingCarrier = parsed.shippingCarrier ?? existingOrder.shipping_carrier ?? null;
         if (
           existingOrder.status === evaluated.normalizedStatus &&
@@ -311,36 +368,23 @@ export class WebhookIngestionService {
           )`
         : '';
 
-      const orderUpsertQuery = `
-      INSERT INTO orders (
-        id, shop_id, order_sn, channel, status, warehouse_status,
-        total_amount, currency, buyer_name, buyer_phone,
-        tracking_number, shipping_carrier, r2_payload_key,
-        created_at, updated_at
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-      ON CONFLICT(order_sn) DO UPDATE SET
-        status = excluded.status,
-        warehouse_status = CASE
-          WHEN orders.warehouse_status IN ('CHO_IN_DON', 'CHO_DONG_GOI', 'CHO_GIAO_HANG', 'DA_GIAO_HANG', 'KHIEU_NAI')
-               AND excluded.warehouse_status = 'CHO_XAC_NHAN'
-          THEN orders.warehouse_status
-          ELSE excluded.warehouse_status
-        END,
-        total_amount = CASE WHEN ? = 1 THEN excluded.total_amount ELSE orders.total_amount END,
-        buyer_name = COALESCE(excluded.buyer_name, orders.buyer_name),
-        buyer_phone = COALESCE(excluded.buyer_phone, orders.buyer_phone),
-        tracking_number = COALESCE(excluded.tracking_number, orders.tracking_number),
-        shipping_carrier = COALESCE(excluded.shipping_carrier, orders.shipping_carrier),
-        r2_payload_key = excluded.r2_payload_key,
-        created_at = CASE
-          WHEN orders.created_at > 0 THEN orders.created_at
-          WHEN excluded.created_at > 0 THEN excluded.created_at
-          ELSE orders.created_at
-        END,
-        updated_at = excluded.updated_at
-      WHERE orders.shop_id = excluded.shop_id AND orders.channel = excluded.channel${casGuardClause};
-    `;
-
+      const insertColumns = [
+        'id',
+        'shop_id',
+        'order_sn',
+        'channel',
+        'status',
+        'warehouse_status',
+        'total_amount',
+        'currency',
+        'buyer_name',
+        'buyer_phone',
+        'tracking_number',
+        'shipping_carrier',
+        'r2_payload_key',
+        'created_at',
+        'updated_at',
+      ];
       const orderBinds: unknown[] = [
         orderId,
         parsed.shopId,
@@ -352,13 +396,80 @@ export class WebhookIngestionService {
         currency,
         parsed.buyerName ?? null,
         parsed.buyerPhone ?? null,
-        parsed.trackingNumber ?? null,
+        incomingTrackingNumber,
         parsed.shippingCarrier ?? null,
         r2Key,
         insertCreatedAtMs,
         now,
-        hasExplicitTotal ? 1 : 0,
       ];
+      const extraConflictUpdates: string[] = [];
+
+      if (schemaCols.hasPackageNumber) {
+        insertColumns.push('package_number');
+        orderBinds.push(incomingPackageNumber);
+        extraConflictUpdates.push('package_number = COALESCE(excluded.package_number, orders.package_number)');
+      }
+      if (schemaCols.hasPaymentMethod) {
+        insertColumns.push('payment_method');
+        orderBinds.push(incomingPaymentMethod);
+        extraConflictUpdates.push(
+          "payment_method = CASE WHEN excluded.payment_method IS NOT NULL AND TRIM(excluded.payment_method) != '' THEN excluded.payment_method ELSE orders.payment_method END"
+        );
+      }
+      if (schemaCols.hasPaymentMethodRaw) {
+        insertColumns.push('payment_method_raw');
+        orderBinds.push(incomingPaymentMethodRaw);
+        extraConflictUpdates.push(
+          "payment_method_raw = CASE WHEN excluded.payment_method_raw IS NOT NULL AND TRIM(excluded.payment_method_raw) != '' THEN excluded.payment_method_raw ELSE orders.payment_method_raw END"
+        );
+      }
+      if (schemaCols.hasPaymentStatus) {
+        insertColumns.push('payment_status');
+        orderBinds.push(incomingPaymentStatus);
+        extraConflictUpdates.push(
+          "payment_status = CASE WHEN excluded.payment_status IS NOT NULL AND (orders.payment_status IS NULL OR orders.payment_status = 'UNKNOWN' OR excluded.payment_status != 'UNKNOWN') THEN excluded.payment_status ELSE orders.payment_status END"
+        );
+      }
+
+      const placeholders = insertColumns.map(() => '?').join(', ');
+      const extraConflictSql =
+        extraConflictUpdates.length > 0 ? `\n        ${extraConflictUpdates.join(',\n        ')},` : '';
+
+      const orderUpsertQuery = `
+      INSERT INTO orders (
+        ${insertColumns.join(', ')}
+      ) VALUES (${placeholders})
+      ON CONFLICT(order_sn) DO UPDATE SET
+        status = excluded.status,
+        warehouse_status = CASE
+          WHEN orders.warehouse_status IN ('CHO_IN_DON', 'CHO_DONG_GOI', 'CHO_GIAO_HANG', 'DA_GIAO_HANG', 'KHIEU_NAI')
+               AND excluded.warehouse_status = 'CHO_XAC_NHAN'
+          THEN orders.warehouse_status
+          ELSE excluded.warehouse_status
+        END,
+        total_amount = CASE WHEN ? = 1 THEN excluded.total_amount ELSE orders.total_amount END,
+        buyer_name = COALESCE(excluded.buyer_name, orders.buyer_name),
+        buyer_phone = COALESCE(excluded.buyer_phone, orders.buyer_phone),
+        tracking_number = CASE
+          WHEN excluded.tracking_number IS NOT NULL AND TRIM(excluded.tracking_number) != ''
+               AND UPPER(TRIM(excluded.tracking_number)) NOT LIKE 'OFG%'
+          THEN excluded.tracking_number
+          WHEN UPPER(TRIM(COALESCE(orders.tracking_number, ''))) LIKE 'OFG%'
+          THEN NULL
+          ELSE orders.tracking_number
+        END,
+        shipping_carrier = COALESCE(excluded.shipping_carrier, orders.shipping_carrier),${extraConflictSql}
+        r2_payload_key = excluded.r2_payload_key,
+        created_at = CASE
+          WHEN orders.created_at > 0 THEN orders.created_at
+          WHEN excluded.created_at > 0 THEN excluded.created_at
+          ELSE orders.created_at
+        END,
+        updated_at = excluded.updated_at
+      WHERE orders.shop_id = excluded.shop_id AND orders.channel = excluded.channel${casGuardClause};
+    `;
+
+      orderBinds.push(hasExplicitTotal ? 1 : 0);
       if (evaluated.hasRealSql) {
         orderBinds.push(
           cursorChannel,

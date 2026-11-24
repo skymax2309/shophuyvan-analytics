@@ -439,21 +439,29 @@
       'status',
       'warehouse_status',
       'tracking_number',
+      'package_number',
       'shipping_carrier',
+      'payment_method',
+      'payment_status',
       'total_amount',
       'buyer_username',
       'pack_proof_video_key'
     ];
     const lines = [headers.join(',')];
     sourceOrders.forEach(o => {
+      const cls = classifyOrderDisplayState(o);
+      const pay = formatOrderPaymentDisplay(o);
       lines.push([
         o.order_sn || o.id || '',
         o.shop_id || o.shopId || '',
         o.channel || o.channelId || '',
         o.status || '',
         o.warehouse_status || '',
-        o.tracking_number || '',
+        cls.hasRealTracking ? cls.tracking : '',
+        cls.packageNumber || '',
         o.shipping_carrier || '',
+        pay.status === 'UNKNOWN' ? '' : pay.label,
+        o.payment_status || pay.status,
         o.total_amount ?? 0,
         o.buyer_username || '',
         o.pack_proof_video_key || ''
@@ -697,8 +705,28 @@
       searchInput.placeholder = `Tìm kiếm trong ${displayItems.length} mặt hàng, ${totalQty} sản phẩm, ${orders.length} đơn hàng`;
     }
 
+    let metaHtml = '';
+    if (orders.length === 1) {
+      const singleOrder = orders[0];
+      const cls = classifyOrderDisplayState(singleOrder);
+      const pay = formatOrderPaymentDisplay(singleOrder);
+      const rawMethodSuffix =
+        pay.rawMethod && pay.rawMethod.toLowerCase() !== pay.label.toLowerCase()
+          ? ` (${escapeHtml(pay.rawMethod)})`
+          : '';
+      metaHtml = `
+        <div class="order-detail-meta-strip" style="background:#f8fafc; border:1px solid #e2e8f0; border-radius:8px; padding:10px 14px; margin-bottom:12px; display:flex; flex-wrap:wrap; gap:10px 18px; font-size:12px; color:#334155;">
+          <div><strong>Đơn:</strong> <span style="font-family:monospace;">#${escapeHtml(singleOrder.order_sn || singleOrder.id || '')}</span></div>
+          <div><strong>MVĐ:</strong> <span style="font-family:monospace; font-weight:700; color:${cls.hasRealTracking ? '#0f172a' : '#94a3b8'};">${cls.hasRealTracking ? escapeHtml(cls.tracking) : 'Chưa có MVĐ'}</span></div>
+          ${cls.packageNumber ? `<div><strong>Mã kiện sàn:</strong> <span style="font-family:monospace;">${escapeHtml(cls.packageNumber)}</span></div>` : ''}
+          <div><strong>ĐVVC:</strong> ${singleOrder.shipping_carrier ? escapeHtml(singleOrder.shipping_carrier) : 'Chưa gán'}</div>
+          <div><strong>Thanh toán:</strong> ${escapeHtml(pay.label)}${rawMethodSuffix}</div>
+        </div>
+      `;
+    }
+
     if (displayItems.length === 0 && ordersWithoutItems.length === 0) {
-      listEl.innerHTML = `
+      listEl.innerHTML = metaHtml + `
         <div style="display:flex; flex-direction:column; align-items:center; justify-content:center; padding:32px 16px; color:#64748b;">
           <div style="font-size:32px; margin-bottom:8px;">📦</div>
           <div style="font-weight:600; font-size:13px;">Không có sản phẩm nào trong các đơn hàng đã chọn</div>
@@ -735,7 +763,7 @@
       </div>
     `).join('');
 
-    listEl.innerHTML = bannerHtml + itemsHtml;
+    listEl.innerHTML = metaHtml + bannerHtml + itemsHtml;
   }
 
   // 9. BATCH PACKING DRAWER
@@ -936,12 +964,76 @@
     return { incomplete: false, reason: '', code: 'COMPLETE' };
   }
 
+  function formatOrderPaymentDisplay(order) {
+    const rawMethod = order?.payment_method ? String(order.payment_method).trim() : '';
+    const rawOriginal = order?.payment_method_raw ? String(order.payment_method_raw).trim() : '';
+    const rawStatus = order?.payment_status ? String(order.payment_status).trim().toUpperCase() : '';
+    const lowerMethod = rawMethod.toLowerCase();
+    const isUnknownToken = !rawMethod || ['unknown', 'n/a', 'na', 'none', 'null', '-', '--', 'tbd', 'other'].includes(lowerMethod);
+
+    if (
+      rawStatus === 'COD' ||
+      lowerMethod === 'cod' ||
+      lowerMethod.includes('cash on delivery') ||
+      lowerMethod.includes('thanh toán khi')
+    ) {
+      return {
+        status: 'COD',
+        label: 'COD',
+        rawMethod: rawOriginal || rawMethod,
+        html: '<div style="font-size:11px; color:#0f766e; font-weight:600; margin-top:2px;">💵 COD</div>',
+      };
+    }
+
+    if (rawStatus === 'UNPAID') {
+      return {
+        status: 'UNPAID',
+        label: 'Chưa thanh toán',
+        rawMethod: rawOriginal || rawMethod,
+        html: '<div style="font-size:11px; color:#b45309; margin-top:2px;">⏳ Chưa thanh toán</div>',
+      };
+    }
+
+    if (!isUnknownToken) {
+      return {
+        status: rawStatus && rawStatus !== 'UNKNOWN' ? rawStatus : 'PAID',
+        label: rawMethod,
+        rawMethod: rawOriginal || rawMethod,
+        html: `<div style="font-size:11px; color:#1d4ed8; font-weight:600; margin-top:2px;">💳 ${escapeHtml(rawMethod)}</div>`,
+      };
+    }
+
+    if (rawStatus === 'PAID') {
+      return {
+        status: 'PAID',
+        label: 'Đã thanh toán trước',
+        rawMethod: rawOriginal || '',
+        html: '<div style="font-size:11px; color:#1d4ed8; font-weight:600; margin-top:2px;">💳 Đã thanh toán trước</div>',
+      };
+    }
+
+    return {
+      status: 'UNKNOWN',
+      label: 'Chưa rõ phương thức',
+      rawMethod: rawOriginal || '',
+      html: '<div style="font-size:11px; color:#94a3b8; margin-top:2px; font-style:italic;">Chưa rõ phương thức</div>',
+    };
+  }
+
   function classifyOrderDisplayState(order) {
     const status = order?.status ? String(order.status).trim().toUpperCase() : '';
     const whStatus = order?.warehouse_status ? String(order.warehouse_status).trim().toUpperCase() : '';
+    const orderSnClean = order?.order_sn ? String(order.order_sn).trim() : '';
     const tracking = order?.tracking_number ? String(order.tracking_number).trim() : '';
     const isShopeePackageId = Boolean(tracking && /^OFG/i.test(tracking));
-    const hasRealTracking = Boolean(tracking && !isShopeePackageId);
+    const isFabricatedTracking = Boolean(
+      tracking &&
+      orderSnClean &&
+      tracking.toUpperCase() === `SPX${orderSnClean.toUpperCase()}`
+    );
+    const packageNumberRaw = order?.package_number ? String(order.package_number).trim() : '';
+    const packageNumber = packageNumberRaw || (isShopeePackageId ? tracking : '');
+    const hasRealTracking = Boolean(tracking && !isShopeePackageId && !isFabricatedTracking);
 
     const packedWhStatuses = new Set(['DA_DONG_GOI', 'LOGISTICS_PACKAGED', 'CHO_GIAO_HANG']);
     const processedWhStatuses = new Set(['CHO_IN_DON', 'DA_IN_DON', 'DA_XU_LY']);
@@ -971,8 +1063,10 @@
         incompleteCode: integrityCheck.code,
         isReturn,
         tracking,
+        packageNumber,
         hasRealTracking,
         isShopeePackageId,
+        isFabricatedTracking,
       };
     }
 
@@ -1118,8 +1212,10 @@
       incompleteCode: 'COMPLETE',
       isReturn,
       tracking,
+      packageNumber,
       hasRealTracking,
       isShopeePackageId,
+      isFabricatedTracking,
     };
   }
 
@@ -1299,6 +1395,7 @@
       const extraItemsCount = Array.isArray(order.items) && order.items.length > 1 ? ` (+${order.items.length - 1} món)` : '';
 
       const hasPackVideo = Boolean(order.pack_proof_video_key && String(order.pack_proof_video_key).trim());
+      const payInfo = formatOrderPaymentDisplay(order);
       tr.setAttribute('data-mainstatus', cls.mainStatus);
       tr.setAttribute('data-substatus', cls.subStatus);
       tr.setAttribute('data-ordersn', orderId);
@@ -1308,7 +1405,7 @@
       tr.setAttribute('data-isexpress', isExpress ? 'true' : 'false');
       tr.setAttribute(
         'data-search',
-        `${orderId} ${channel} ${resolvedShopName} ${carrier} ${cls.tracking} ${itemName} ${itemSku} ${buyerNameRaw} ${cls.statusLabel}`
+        `${orderId} ${channel} ${resolvedShopName} ${carrier} ${cls.tracking} ${cls.packageNumber} ${itemName} ${itemSku} ${buyerNameRaw} ${cls.statusLabel} ${payInfo.label} ${order.payment_method_raw || ''}`
       );
 
       const channelBadge = channel === 'shopee'
@@ -1327,10 +1424,14 @@
         ? `<div style="font-size:11px; color:#64748b; margin-top:2px;">🚚 ${escapeHtml(carrier)}</div>`
         : `<div style="font-size:11px; color:#94a3b8; margin-top:2px; font-style:italic;">🚚 Chưa gán đơn vị VC</div>`;
 
+      const packageSubline = cls.packageNumber && (!cls.hasRealTracking || cls.packageNumber !== cls.tracking)
+        ? `<div style="font-size:10.5px; color:#64748b; font-family:monospace; margin-top:2px;">Mã kiện sàn: ${escapeHtml(cls.packageNumber)}</div>`
+        : '';
+
       const trackingLine = cls.hasRealTracking
-        ? `<div style="font-weight:700; font-size:12px; color:#0f172a; font-family:monospace; margin-top:4px;">${escapeHtml(cls.tracking)}</div>`
-        : cls.isShopeePackageId
-        ? `<div style="font-size:11px; color:#64748b; font-family:monospace; margin-top:4px;">Mã kiện sàn: ${escapeHtml(cls.tracking)}</div>`
+        ? `<div style="font-weight:700; font-size:12px; color:#0f172a; font-family:monospace; margin-top:4px;">${escapeHtml(cls.tracking)}</div>${packageSubline}`
+        : cls.packageNumber
+        ? `<div style="color:#94a3b8; font-size:11.5px; font-style:italic; margin-top:4px;">Chưa có MVĐ</div>${packageSubline}`
         : `<div style="color:#94a3b8; font-size:11.5px; font-style:italic; margin-top:4px;">Chưa có MVĐ</div>`;
 
       const logisticsCellHtml = `
@@ -1348,9 +1449,7 @@
         ? `<div style="font-weight:700; font-size:12px; color:#b45309;">0 đ <span style="font-size:10px; font-weight:600;">(SP: ${calcItemsTotal.toLocaleString('vi-VN')} đ)</span></div>`
         : `<div style="font-weight:700; font-size:12.5px; color:#0f172a;">${(rawOrderTotal > 0 ? rawOrderTotal : calcItemsTotal).toLocaleString('vi-VN')} đ</div>`;
 
-      const paymentDisplay = order.payment_method
-        ? `<div style="font-size:11px; color:#64748b; margin-top:2px;">${escapeHtml(order.payment_method)}</div>`
-        : `<div style="font-size:11px; color:#94a3b8; margin-top:2px; font-style:italic;">Chưa rõ phương thức</div>`;
+      const paymentDisplay = payInfo.html;
 
       const buyerDisplay = buyerNameRaw
         ? `<div style="font-size:11.5px; color:#2563eb; font-weight:600; margin-top:3px;">👤 ${escapeHtml(buyerNameRaw)}</div>`
@@ -1938,6 +2037,7 @@
   window.toggleFilterInstant = toggleFilterInstant;
   window.applyOrderFilters = applyOrderFilters;
   window.isOrderIncomplete = isOrderIncomplete;
+  window.formatOrderPaymentDisplay = formatOrderPaymentDisplay;
   window.classifyOrderDisplayState = classifyOrderDisplayState;
   window.renderOrdersTable = renderOrdersTable;
   window.updateOrderTabCounters = updateOrderTabCounters;

@@ -55,6 +55,16 @@ import {
   LazadaOrderReconcilerService,
   LazadaOrderReconcileError,
 } from './modules/orders/lazada-order-reconciler.service.ts';
+import {
+  OrderTrackingPaymentReconcilerService,
+  OrderTrackingPaymentReconcileError,
+  type SupportedReconcileChannel,
+} from './modules/orders/order-tracking-payment-reconciler.service.ts';
+import {
+  isShopeePackageNumber,
+  normalizeOrderPaymentMetadata,
+  sanitizeTrackingNumber,
+} from './modules/orders/order-metadata.util.ts';
 import { ShippingLabelService } from './modules/orders/shipping-label.service.ts';
 import { WebhookIngestionService } from './modules/channels/webhook-ingestion.service.ts';
 import { OrderEventSchemaError } from './modules/channels/order-event-cursor.service.ts';
@@ -118,6 +128,7 @@ registry.register(new TikTokConnector());
 const orderService = new OrderService();
 const orderTimestampReconciler = new OrderTimestampReconcilerService();
 const lazadaOrderReconciler = new LazadaOrderReconcilerService();
+const orderTrackingPaymentReconciler = new OrderTrackingPaymentReconcilerService();
 const labelService = new ShippingLabelService();
 const webhookService = new WebhookIngestionService();
 const skuMappingService = new SkuMappingService();
@@ -1691,10 +1702,36 @@ app.post('/api/v1/shops/:shopId/sync-orders', async (c) => {
     });
 
     const connector = registry.resolve(channel);
+    let existingTrackingByOrderSn: Record<string, string> | undefined;
+    if (String(channel).toLowerCase() === 'shopee') {
+      try {
+        const trackRows = await validatedEnv.DB
+          .prepare(
+            `SELECT order_sn, tracking_number FROM orders
+             WHERE shop_id = ? AND channel = 'shopee'
+               AND tracking_number IS NOT NULL AND TRIM(tracking_number) != ''
+               AND UPPER(TRIM(tracking_number)) NOT LIKE 'OFG%'
+             ORDER BY updated_at DESC LIMIT 200`
+          )
+          .bind(shopId)
+          .all();
+        const cachedMap: Record<string, string> = {};
+        for (const row of trackRows?.results ?? []) {
+          const sn = String((row as any)?.order_sn ?? '').trim();
+          const trk = sanitizeTrackingNumber((row as any)?.tracking_number, sn);
+          if (sn && trk) cachedMap[sn] = trk;
+        }
+        if (Object.keys(cachedMap).length > 0) {
+          existingTrackingByOrderSn = cachedMap;
+        }
+      } catch (_) {}
+    }
+
     const page = await connector.fetchOrders(authCtx, {
       sinceIso: typeof body.sinceIso === 'string' ? body.sinceIso : undefined,
       updatedAfterIso: typeof body.updatedAfterIso === 'string' ? body.updatedAfterIso : undefined,
       pageSize: typeof body.pageSize === 'number' ? body.pageSize : 50,
+      ...(existingTrackingByOrderSn ? { existingTrackingByOrderSn } : {}),
     });
 
     for (const order of page.orders) {
@@ -1708,7 +1745,11 @@ app.post('/api/v1/shops/:shopId/sync-orders', async (c) => {
         currency: order.currency,
         buyerName: order.buyerName,
         trackingNumber: order.trackingNumber,
+        packageNumber: order.packageNumber,
         shippingCarrier: order.shippingCarrier,
+        paymentMethod: order.paymentMethod,
+        paymentMethodRaw: order.paymentMethodRaw,
+        paymentStatus: order.paymentStatus,
         providerCreatedAt: order.createdAtIso,
         providerEventTimestamp: order.updatedAtIso ?? order.createdAtIso,
         items: order.items.map((it) => ({
@@ -2162,6 +2203,135 @@ app.post('/api/v1/orders/reconcile-lazada', async (c) => {
   }
 });
 
+// 4D. Scoped 3-Channel Order Tracking Number & Payment Method Reconcile / Audited Repair
+app.post('/api/v1/orders/reconcile-tracking-payment', async (c) => {
+  let shopId = '';
+  const purgeAnalyticsCaches = async (targetShopId: string): Promise<void> => {
+    if (!targetShopId) return;
+    analyticsService.invalidateCache(targetShopId);
+    const cacheStorage = typeof caches !== 'undefined' ? (caches as any).default : undefined;
+    if (cacheStorage && typeof cacheStorage.delete === 'function') {
+      await Promise.all([
+        cacheStorage.delete(analyticsService.buildCacheKey('all')).catch(() => false),
+        cacheStorage.delete(analyticsService.buildCacheKey(targetShopId)).catch(() => false),
+      ]);
+    }
+  };
+
+  try {
+    const validatedEnv = validateCloudflareEnv(c.env);
+    const body = await c.req.json().catch(() => ({} as Record<string, unknown>));
+    if (!body || typeof body !== 'object' || Array.isArray(body)) {
+      return c.json(createErrorResponse(StandardErrorCodes.BAD_REQUEST, 'JSON object body is required.'), 400);
+    }
+    shopId = String((body as any).shopId || (body as any).shop_id || '').trim();
+    if (!shopId || shopId.endsWith('_default')) {
+      return c.json(createErrorResponse(StandardErrorCodes.BAD_REQUEST, 'Valid shopId is required.'), 400);
+    }
+    enforceStaffRbac(c, { shopId, allowedRoles: ['ADMIN', 'OPERATOR'] });
+
+    const channelRaw = String((body as any).channel || 'shopee').trim().toLowerCase();
+    if (channelRaw !== 'shopee' && channelRaw !== 'lazada' && channelRaw !== 'tiktok') {
+      return c.json(
+        createErrorResponse(
+          StandardErrorCodes.BAD_REQUEST,
+          `Unsupported channel '${channelRaw}'. Allowed: shopee, lazada, tiktok.`
+        ),
+        400
+      );
+    }
+    const channel = channelRaw as SupportedReconcileChannel;
+    const dryRun = (body as any).dryRun !== false;
+    const reason = typeof (body as any).reason === 'string' ? (body as any).reason : undefined;
+    const orderSns = Array.isArray((body as any).orderSns) ? (body as any).orderSns : undefined;
+    const limit =
+      typeof (body as any).limit === 'number' && Number.isFinite((body as any).limit)
+        ? (body as any).limit
+        : undefined;
+    const offset =
+      typeof (body as any).offset === 'number' && Number.isFinite((body as any).offset) && (body as any).offset >= 0
+        ? Math.trunc((body as any).offset)
+        : undefined;
+    const onlyOfg = (body as any).onlyOfg === true;
+    const onlyInvalidTracking = (body as any).onlyInvalidTracking === true;
+    const forceTrackingLookup = (body as any).forceTrackingLookup === true;
+
+    let connector: any = null;
+    let authCtx: any = null;
+    if (channel === 'shopee' || channel === 'lazada') {
+      const tokenManager = getTokenManagerService(c);
+      authCtx = await tokenManager.ensureValidShopAuth(validatedEnv.DB, registry, {
+        channel,
+        shopId,
+      });
+      connector = registry.resolve(channel);
+    } else {
+      // TikTok uses Seller Center private readmodel / D1 / R2 snapshots (NEVER Partner API / OAuth)
+      const shopRow = await validatedEnv.DB
+        .prepare('SELECT shop_id, channel FROM shops WHERE shop_id = ? LIMIT 1')
+        .bind(shopId)
+        .first<{ shop_id: string; channel: string }>();
+      if (shopRow && String(shopRow.channel || '').trim().toLowerCase() !== 'tiktok') {
+        return c.json(
+          createErrorResponse(StandardErrorCodes.FORBIDDEN, `Shop '${shopId}' is not a TikTok shop.`),
+          403
+        );
+      }
+      if (!shopRow) {
+        const orderProbe = await validatedEnv.DB
+          .prepare('SELECT id FROM orders WHERE shop_id = ? AND channel = ? LIMIT 1')
+          .bind(shopId, 'tiktok')
+          .first<{ id: string }>();
+        if (!orderProbe) {
+          return c.json(createErrorResponse(StandardErrorCodes.NOT_FOUND, `TikTok shop '${shopId}' not found.`), 404);
+        }
+      }
+    }
+
+    const claims = c.get('staffClaims');
+    const operatorId = claims?.sub || 'staff_operator';
+
+    const result = await orderTrackingPaymentReconciler.reconcile(validatedEnv.DB, {
+      shopId,
+      channel,
+      connector,
+      authContext: authCtx,
+      bucket: validatedEnv.BUCKET,
+      dryRun,
+      orderSns,
+      limit,
+      offset,
+      onlyOfg,
+      onlyInvalidTracking,
+      forceTrackingLookup,
+      rawSellerCenterPage: (body as any).rawSellerCenterPage,
+      sellerCenterOrders: Array.isArray((body as any).sellerCenterOrders)
+        ? (body as any).sellerCenterOrders
+        : undefined,
+      operatorId,
+      reason,
+      nowMs: Date.now(),
+    });
+
+    if (!dryRun && result.repairedCount > 0) {
+      await purgeAnalyticsCaches(shopId);
+    }
+
+    return c.json(createSuccessResponse(result));
+  } catch (err: any) {
+    if (isForbiddenError(err)) {
+      return c.json(createErrorResponse(StandardErrorCodes.FORBIDDEN, err.message), 403);
+    }
+    if (err instanceof OrderTrackingPaymentReconcileError) {
+      if (err.details?.mutated === true && shopId) {
+        await purgeAnalyticsCaches(shopId);
+      }
+      return c.json(createErrorResponse(err.code, err.message), err.httpStatus as any);
+    }
+    return c.json(createErrorResponse(StandardErrorCodes.BAD_REQUEST, err.message), 400);
+  }
+});
+
 // 5. Thermal Shipping Label Proxy
 app.get('/api/v1/orders/:orderSn/label', async (c) => {
   try {
@@ -2332,6 +2502,23 @@ app.post('/api/webhooks/shopee', async (c) => {
     const providerEventTimestamp =
       parsed.data?.update_time ?? parsed.update_time ?? parsed.timestamp;
 
+    const rawShopeeTracking = parsed.data?.tracking_number;
+    const rawShopeePackage =
+      parsed.data?.package_number ??
+      (isShopeePackageNumber(rawShopeeTracking) ? rawShopeeTracking : undefined);
+    const hasShopeePaymentHint =
+      parsed.data?.payment_method !== undefined ||
+      typeof parsed.data?.cod === 'boolean' ||
+      parsed.data?.pay_time !== undefined;
+    const shopeePayment = hasShopeePaymentHint
+      ? normalizeOrderPaymentMetadata({
+          paymentMethodRaw: parsed.data?.payment_method,
+          codFlag: typeof parsed.data?.cod === 'boolean' ? parsed.data.cod : null,
+          payTimeRaw: parsed.data?.pay_time,
+          orderStatus: parsed.data?.status,
+        })
+      : undefined;
+
     const res = await webhookService.ingestOrderWebhook(
       validatedEnv.BUCKET,
       validatedEnv.DB,
@@ -2343,7 +2530,11 @@ app.post('/api/webhooks/shopee', async (c) => {
         status: parsed.data?.status || 'READY_TO_SHIP',
         warehouseStatus: 'CHO_XAC_NHAN',
         totalAmount: hasShopeeAmount ? Number(rawShopeeAmount) : undefined,
-        trackingNumber: parsed.data?.tracking_number,
+        trackingNumber: rawShopeeTracking,
+        packageNumber: rawShopeePackage,
+        ...(shopeePayment?.paymentMethod ? { paymentMethod: shopeePayment.paymentMethod } : {}),
+        ...(shopeePayment?.paymentMethodRaw ? { paymentMethodRaw: shopeePayment.paymentMethodRaw } : {}),
+        ...(shopeePayment?.paymentStatus ? { paymentStatus: shopeePayment.paymentStatus } : {}),
         providerCreatedAt,
         providerEventTimestamp,
         providerEventType: parsed.code !== undefined ? String(parsed.code) : parsed.event_type ?? null,
@@ -2508,6 +2699,15 @@ app.post('/api/webhooks/lazada', async (c) => {
       parsed.timestamp ??
       parsed.data?.timestamp;
 
+    const rawLazadaPayMethod = parsed.data?.payment_method ?? parsed.payment_method;
+    const lazadaPayment =
+      rawLazadaPayMethod !== undefined && rawLazadaPayMethod !== null && String(rawLazadaPayMethod).trim() !== ''
+        ? normalizeOrderPaymentMetadata({
+            paymentMethodRaw: rawLazadaPayMethod,
+            orderStatus: normalizedStatus,
+          })
+        : undefined;
+
     const res = await webhookService.ingestOrderWebhook(
       validatedEnv.BUCKET,
       validatedEnv.DB,
@@ -2520,7 +2720,11 @@ app.post('/api/webhooks/lazada', async (c) => {
         warehouseStatus: 'CHO_XAC_NHAN',
         totalAmount,
         trackingNumber: parsed.data?.tracking_code || parsed.data?.tracking_number || parsed.tracking_number,
+        packageNumber: parsed.data?.package_id || parsed.package_id,
         shippingCarrier: parsed.data?.shipment_provider || parsed.shipping_carrier,
+        ...(lazadaPayment?.paymentMethod ? { paymentMethod: lazadaPayment.paymentMethod } : {}),
+        ...(lazadaPayment?.paymentMethodRaw ? { paymentMethodRaw: lazadaPayment.paymentMethodRaw } : {}),
+        ...(lazadaPayment?.paymentStatus ? { paymentStatus: lazadaPayment.paymentStatus } : {}),
         providerCreatedAt,
         providerEventTimestamp,
         providerEventId: parsed.data?.trade_order_line_id ? String(parsed.data.trade_order_line_id) : null,

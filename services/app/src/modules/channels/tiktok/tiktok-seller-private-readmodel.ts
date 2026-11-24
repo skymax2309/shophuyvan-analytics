@@ -11,6 +11,12 @@
 
 import { createHash, timingSafeEqual } from 'node:crypto';
 import { parseAuthoritativeProviderTimestampMs } from '../provider-timestamp.util.ts';
+import {
+  normalizeOrderPaymentMetadata,
+  sanitizePackageNumber,
+  sanitizeTrackingNumber,
+  type CanonicalPaymentStatus,
+} from '../../orders/order-metadata.util.ts';
 
 export const TIKTOK_SELLER_ORDER_LIST = '/api/fulfillment/order/list' as const;
 export const TIKTOK_SELLER_REGISTRY = '/api/v1/seller/workbench/get_all_sellers' as const;
@@ -51,6 +57,9 @@ export interface SellerCenterOrder {
   readonly packageStatuses: readonly (number | null)[];
   readonly items: readonly SellerCenterSku[];
   readonly trackingNumbers: readonly string[];
+  readonly packageIds?: readonly string[];
+  readonly paymentMethodRaw?: string | null;
+  readonly paymentTimeRaw?: string | null;
   readonly statusComplete: boolean;
   readonly warnings: readonly string[];
 }
@@ -192,6 +201,24 @@ export function parseSellerCenterOrderPage(
       };
     });
     const warnings: string[] = [];
+    const fulfillUnitMappers = Array.isArray(row.fulfill_unit_id_mapper)
+      ? row.fulfill_unit_id_mapper
+      : [];
+    const packageIds = Array.from(
+      new Set(
+        fulfillUnitMappers
+          .map((m) => sanitizePackageNumber(optionalText(record(m)?.package_id)))
+          .filter((v): v is string => Boolean(v)),
+      ),
+    );
+    const trackingNumbers = Array.from(
+      new Set(
+        deliveries
+          .flatMap((d) => [optionalText(d.last_tracking_no), optionalText(d.tracking_no)])
+          .map((v) => sanitizeTrackingNumber(v, orderId))
+          .filter((v): v is string => Boolean(v)),
+      ),
+    );
     if (!lineStatuses.length || lineStatuses.some((line) => line.mainOrderStatus === null)) {
       warnings.push('PROVIDER_STATUS_UNVERIFIED');
     }
@@ -204,7 +231,10 @@ export function parseSellerCenterOrderPage(
       fulfillmentStatuses: fulfillments.map((f) => rawStatus(f.fulfillment_status_v2)),
       packageStatuses: deliveries.map((d) => rawStatus(d.package_sub_status)),
       items,
-      trackingNumbers: deliveries.map((d) => optionalText(d.last_tracking_no)).filter((v): v is string => v !== null),
+      trackingNumbers,
+      packageIds,
+      paymentMethodRaw: optionalText(trade?.pay_method),
+      paymentTimeRaw: optionalText(trade?.payment_time),
       statusComplete: !warnings.includes('PROVIDER_STATUS_UNVERIFIED'),
       warnings,
     });
@@ -406,6 +436,10 @@ export interface VerifiedCoreIngestOrder {
   readonly totalAmount: number;
   readonly currency: string;
   readonly trackingNumber?: string;
+  readonly packageNumber?: string;
+  readonly paymentMethod?: string;
+  readonly paymentMethodRaw?: string;
+  readonly paymentStatus?: CanonicalPaymentStatus;
   readonly providerCreatedAt: number;
   readonly providerEventTimestamp: number;
   readonly lineStatuses: readonly SellerCenterLineStatus[];
@@ -523,7 +557,15 @@ export function mapSellerCenterPageToVerifiedCoreOrders(
 
     const normalizedEventTs = updateAtMs ?? createdAtMs;
     const trackingList = Array.isArray(order.trackingNumbers) ? order.trackingNumbers : [];
-    const primaryTracking = typeof trackingList[0] === 'string' && trackingList[0] ? trackingList[0] : undefined;
+    const primaryTracking = sanitizeTrackingNumber(trackingList[0], order.orderId);
+    const primaryPackage = Array.isArray(order.packageIds)
+      ? sanitizePackageNumber(order.packageIds[0])
+      : undefined;
+    const payment = normalizeOrderPaymentMetadata({
+      paymentMethodRaw: order.paymentMethodRaw,
+      payTimeRaw: order.paymentTimeRaw,
+      orderStatus: resolved.omsStatus,
+    });
 
     verifiedOrders.push({
       orderSn: order.orderId,
@@ -534,6 +576,10 @@ export function mapSellerCenterPageToVerifiedCoreOrders(
       totalAmount,
       currency,
       ...(primaryTracking ? { trackingNumber: primaryTracking } : {}),
+      ...(primaryPackage ? { packageNumber: primaryPackage } : {}),
+      ...(payment.paymentMethod ? { paymentMethod: payment.paymentMethod } : {}),
+      ...(payment.paymentMethodRaw ? { paymentMethodRaw: payment.paymentMethodRaw } : {}),
+      ...(payment.paymentStatus ? { paymentStatus: payment.paymentStatus } : {}),
       providerCreatedAt: createdAtMs,
       providerEventTimestamp: normalizedEventTs,
       lineStatuses: order.lineStatuses,

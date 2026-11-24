@@ -71,7 +71,17 @@ export interface ExternalOrderPayload {
   readonly buyerName?: string;
   readonly buyerPhoneMasked?: string;
   readonly trackingNumber?: string;
+  readonly packageNumber?: string;
+  readonly packages?: ReadonlyArray<{
+    readonly packageNumber: string;
+    readonly trackingNumber?: string;
+    readonly shippingCarrier?: string;
+  }>;
   readonly shippingCarrier?: string;
+  readonly paymentMethod?: string;
+  readonly paymentMethodRaw?: string;
+  readonly paymentStatus?: 'COD' | 'PAID' | 'UNPAID' | 'UNKNOWN';
+  readonly payTimeIso?: string;
   readonly isExpress?: boolean;
   readonly createdAtIso?: string;
   readonly updatedAtIso?: string;
@@ -84,6 +94,7 @@ export interface OrderFetchFilter {
   readonly status?: string;
   readonly pageSize?: number;
   readonly cursor?: string;
+  readonly existingTrackingByOrderSn?: Readonly<Record<string, string>>;
 }
 
 export interface NormalizedOrderPage {
