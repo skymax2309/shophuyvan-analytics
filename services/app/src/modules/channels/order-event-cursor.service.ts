@@ -38,9 +38,11 @@ export interface EvaluateOrderEventInput {
   readonly existingTotalAmount?: number | null;
   readonly existingTracking?: string | null;
   readonly existingCarrier?: string | null;
+  readonly existingItemsCount?: number | null;
   readonly incomingTotalAmount?: number;
   readonly incomingTracking?: string | null;
   readonly incomingCarrier?: string | null;
+  readonly incomingItemsCount?: number | null;
   readonly skipIfUnchanged?: boolean;
   readonly ingestSource?: OrderEventIngestSource;
 }
@@ -73,6 +75,9 @@ export interface EvaluatedOrderEvent {
 
 // Channel status progression ranks; terminal/reversal states handled explicitly below.
 const STATUS_RANK: Readonly<Record<string, number>> = {
+  UNVERIFIED_PENDING_ITEMS: 5,
+  UNVERIFIED_STATUS: 5,
+  INCOMPLETE_ORDER: 5,
   UNPAID: 10,
   PENDING: 10,
   AWAITING_PAYMENT: 10,
@@ -191,10 +196,16 @@ export function isOrderSnapshotUnchanged(
   normalizedStatus: string
 ): boolean {
   if (!params.existingOrderStatus) return false;
+  if (params.existingItemsCount === 0 && (params.incomingItemsCount ?? 0) > 0) {
+    return false;
+  }
   const incomingTotal =
     params.incomingTotalAmount !== undefined && Number.isFinite(params.incomingTotalAmount)
       ? params.incomingTotalAmount
       : (params.existingTotalAmount ?? 0);
+  if ((params.existingTotalAmount ?? 0) <= 0 && incomingTotal > 0) {
+    return false;
+  }
   const incomingTracking = params.incomingTracking ?? params.existingTracking ?? null;
   const incomingCarrier = params.incomingCarrier ?? params.existingCarrier ?? null;
   const sameStatus = String(params.existingOrderStatus).trim().toUpperCase() === normalizedStatus;
@@ -423,6 +434,32 @@ export class OrderEventCursorService {
             expectedVersion: cursor.event_version,
             nextVersion: cursor.event_version,
             reason: `Cron reconciler snapshot unchanged at identical vendor timestamp ts=${normalizedEventTs}; deduplicated without conflict.`,
+            conflictFlagged: false,
+            hasRealSql: true,
+          };
+        }
+        const isSameTsEnrichment =
+          transition !== 'BACKWARD_REGRESSION' &&
+          ((params.existingItemsCount === 0 && (params.incomingItemsCount ?? 0) > 0) ||
+            ((params.existingTotalAmount ?? 0) <= 0 &&
+              params.incomingTotalAmount !== undefined &&
+              Number.isFinite(params.incomingTotalAmount) &&
+              params.incomingTotalAmount > 0) ||
+            cursor.last_status === 'UNVERIFIED_PENDING_ITEMS' ||
+            cursor.last_status === 'UNVERIFIED_STATUS' ||
+            cursor.last_status === 'INCOMPLETE_ORDER');
+        if (isSameTsEnrichment) {
+          return {
+            decision: 'APPLY_UPDATE',
+            shouldApply: true,
+            normalizedStatus,
+            normalizedEventTs,
+            effectiveEventTs: cursor.last_event_ts,
+            payloadHash,
+            existingCursor: cursor,
+            expectedVersion: cursor.event_version,
+            nextVersion: cursor.event_version + 1,
+            reason: `Same-timestamp enrichment at ts=${normalizedEventTs} upgrading incomplete snapshot.`,
             conflictFlagged: false,
             hasRealSql: true,
           };

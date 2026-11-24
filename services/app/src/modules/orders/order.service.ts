@@ -57,9 +57,57 @@ export interface OrderItemEntity {
   readonly image_url?: string | null;
 }
 
+export type OrderDataIntegrityStatus =
+  | 'COMPLETE'
+  | 'INCOMPLETE_MISSING_ITEMS'
+  | 'INCOMPLETE_UNVERIFIED_STATUS'
+  | 'INCOMPLETE_UNVERIFIED_PRICE';
+
+const INCOMPLETE_ORDER_STATUSES: ReadonlySet<string> = new Set([
+  'UNVERIFIED_PENDING_ITEMS',
+  'UNVERIFIED_STATUS',
+  'INCOMPLETE_ORDER',
+]);
+
+const TERMINAL_NON_ACTIONABLE_STATUSES: ReadonlySet<string> = new Set([
+  'CANCELLED',
+  'CANCELED',
+  'IN_CANCEL',
+  'RETURNED',
+  'TO_RETURN',
+  'REFUNDED',
+  'REVERSE_ORDER',
+  'LOST_BY_3PL',
+  'DAMAGED_BY_3PL',
+]);
+
+export function evaluateOrderDataIntegrity(
+  order: Pick<OrderEntity, 'status' | 'total_amount' | 'channel'>,
+  items: ReadonlyArray<Pick<OrderItemEntity, 'price' | 'quantity'>>
+): OrderDataIntegrityStatus {
+  const st = String(order.status ?? '').trim().toUpperCase();
+  if (!st || INCOMPLETE_ORDER_STATUSES.has(st)) {
+    return 'INCOMPLETE_UNVERIFIED_STATUS';
+  }
+  const itemsCount = Array.isArray(items) ? items.length : 0;
+  if (itemsCount === 0) {
+    return 'INCOMPLETE_MISSING_ITEMS';
+  }
+  const totalAmt = Number(order.total_amount ?? 0);
+  const itemsSum = items.reduce(
+    (sum, it) => sum + Number(it.price ?? 0) * Number(it.quantity || 1),
+    0
+  );
+  if (!TERMINAL_NON_ACTIONABLE_STATUSES.has(st) && totalAmt <= 0 && itemsSum > 0) {
+    return 'INCOMPLETE_UNVERIFIED_PRICE';
+  }
+  return 'COMPLETE';
+}
+
 export interface OrderWithItems extends OrderEntity {
   readonly items: ReadonlyArray<OrderItemEntity>;
   readonly source_created_at_status?: OrderSourceCreatedAtStatus;
+  readonly data_integrity_status?: OrderDataIntegrityStatus;
 }
 
 export interface OrderQueryFilter {
@@ -349,11 +397,15 @@ export class OrderService {
         }
 
         return {
-          orders: orders.map((o) => ({
-            ...o,
-            source_created_at_status: resolveOrderSourceCreatedAtStatus(o.created_at),
-            items: itemsByOrderId.get(o.id) || [],
-          })),
+          orders: orders.map((o) => {
+            const items = itemsByOrderId.get(o.id) || [];
+            return {
+              ...o,
+              source_created_at_status: resolveOrderSourceCreatedAtStatus(o.created_at),
+              data_integrity_status: evaluateOrderDataIntegrity(o, items),
+              items,
+            };
+          }),
           total,
           ...(periodMeta ? { period: periodMeta } : {}),
         };
@@ -362,11 +414,15 @@ export class OrderService {
       // In case of mockDb in unit tests or older schema without order_items
     }
     return {
-      orders: orders.map((o) => ({
-        ...o,
-        source_created_at_status: resolveOrderSourceCreatedAtStatus(o.created_at),
-        items: (o as any).items || [],
-      })),
+      orders: orders.map((o) => {
+        const items = (o as any).items || [];
+        return {
+          ...o,
+          source_created_at_status: resolveOrderSourceCreatedAtStatus(o.created_at),
+          data_integrity_status: evaluateOrderDataIntegrity(o, items),
+          items,
+        };
+      }),
       total,
       ...(periodMeta ? { period: periodMeta } : {}),
     };
@@ -494,10 +550,12 @@ export class OrderService {
       .bind(order.id)
       .all<OrderItemEntity>();
 
+    const orderItems = (itemsRes.results ?? []).filter((item) => item.order_id === order.id);
     return {
       ...order,
       source_created_at_status: resolveOrderSourceCreatedAtStatus(order.created_at),
-      items: (itemsRes.results ?? []).filter((item) => item.order_id === order.id),
+      data_integrity_status: evaluateOrderDataIntegrity(order, orderItems),
+      items: orderItems,
     };
   }
 
@@ -542,9 +600,9 @@ export class OrderService {
     }
 
     const lookupRes = await db
-      .prepare(`SELECT id, shop_id, channel, warehouse_status FROM orders WHERE ${clauses.join(' AND ')} LIMIT 2`)
+      .prepare(`SELECT id, shop_id, channel, status, warehouse_status, total_amount FROM orders WHERE ${clauses.join(' AND ')} LIMIT 2`)
       .bind(...binds)
-      .all<Pick<OrderEntity, 'id' | 'shop_id' | 'channel' | 'warehouse_status'>>();
+      .all<Pick<OrderEntity, 'id' | 'shop_id' | 'channel' | 'status' | 'warehouse_status' | 'total_amount'>>();
     const rows = lookupRes.results ?? [];
 
     if (rows.length === 0) {
@@ -557,6 +615,37 @@ export class OrderService {
     const target = rows[0];
     if (params.expectedCurrentStatus && target.warehouse_status !== params.expectedCurrentStatus) {
       return false;
+    }
+
+    if (ARRANGED_WAREHOUSE_STATUSES.has(params.newStatus)) {
+      const targetStatusUpper = String(target.status ?? '').trim().toUpperCase();
+      if (!targetStatusUpper || INCOMPLETE_ORDER_STATUSES.has(targetStatusUpper)) {
+        return false;
+      }
+      let itemsCount = 0;
+      let itemsSum = 0;
+      let hasItemsQuery = false;
+      try {
+        const itemsStats = await db
+          .prepare('SELECT COUNT(*) as cnt, COALESCE(SUM(price * quantity), 0) as items_sum FROM order_items WHERE order_id = ?')
+          .bind(target.id)
+          .first<{ cnt: number; items_sum: number }>();
+        if (itemsStats && Number.isFinite(Number(itemsStats.cnt))) {
+          hasItemsQuery = true;
+          itemsCount = Number(itemsStats.cnt);
+          itemsSum = Number(itemsStats.items_sum || 0);
+        }
+      } catch (_) {}
+
+      const totalAmt = Number(target.total_amount ?? 0);
+      if (hasItemsQuery) {
+        if (String(target.channel || '').toLowerCase() === 'lazada' && itemsCount === 0) {
+          return false;
+        }
+        if (totalAmt <= 0 && (itemsCount === 0 || itemsSum > 0)) {
+          return false;
+        }
+      }
     }
 
     const updateStmt = db
@@ -708,10 +797,18 @@ export class OrderService {
           continue;
         }
 
-        // 3. Prior State Validation: only eligible orders in CHO_XAC_NHAN and not CANCELLED/UNPAID
-        const mktStatus = String(targetOrder.status || '').toUpperCase();
+        // 3. Prior State & Data Integrity Validation: only verified, eligible orders in CHO_XAC_NHAN
+        const mktStatus = String(targetOrder.status || '').trim().toUpperCase();
+        if (!mktStatus || INCOMPLETE_ORDER_STATUSES.has(mktStatus)) {
+          failed.push({
+            orderSn,
+            reason: `ORDER_INCOMPLETE_UNVERIFIED: Order "${orderSn}" has unverified status "${targetOrder.status || 'EMPTY'}" and cannot arrange shipment.`,
+          });
+          continue;
+        }
         if (
           mktStatus === 'CANCELLED' ||
+          mktStatus === 'CANCELED' ||
           mktStatus === 'IN_CANCEL' ||
           mktStatus === 'UNPAID' ||
           targetOrder.warehouse_status !== 'CHO_XAC_NHAN'
@@ -721,6 +818,36 @@ export class OrderService {
             reason: `ORDER_STATE_INVALID: Cannot arrange shipment for order "${orderSn}" in status="${targetOrder.status}", warehouse_status="${targetOrder.warehouse_status}".`,
           });
           continue;
+        }
+
+        let itemStatsRow: { cnt?: number; items_sum?: number } | null = null;
+        try {
+          const itemStatsStmt = db
+            .prepare('SELECT COUNT(*) as cnt, COALESCE(SUM(price * quantity), 0) as items_sum FROM order_items WHERE order_id = ?')
+            .bind(targetOrder.id);
+          if (typeof (itemStatsStmt as any)?.first === 'function') {
+            itemStatsRow = await (itemStatsStmt as any).first();
+          }
+        } catch (_) {}
+
+        if (itemStatsRow && Number.isFinite(Number(itemStatsRow.cnt))) {
+          const itemsCnt = Number(itemStatsRow.cnt);
+          const itemsSum = Number(itemStatsRow.items_sum || 0);
+          const totalAmt = Number(targetOrder.total_amount ?? 0);
+          if (String(targetOrder.channel || channelId).toLowerCase() === 'lazada' && itemsCnt === 0) {
+            failed.push({
+              orderSn,
+              reason: `ORDER_INCOMPLETE_UNVERIFIED: Lazada order "${orderSn}" has 0 synchronized line items; reconcile before preparing.`,
+            });
+            continue;
+          }
+          if (totalAmt <= 0 && (itemsCnt === 0 || itemsSum > 0)) {
+            failed.push({
+              orderSn,
+              reason: `ORDER_INCOMPLETE_UNVERIFIED: Order "${orderSn}" has unreconciled total_amount=${totalAmt} (items=${itemsCnt}, itemsSum=${itemsSum}).`,
+            });
+            continue;
+          }
         }
 
         if (!connector.arrangeShipment) {

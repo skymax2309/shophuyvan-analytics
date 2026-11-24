@@ -65,6 +65,9 @@ export interface ExternalOrderPayload {
   readonly status: string;
   readonly currency: string;
   readonly totalAmount: number;
+  readonly explicitTotalAmount?: number | null;
+  readonly priceVerified?: boolean;
+  readonly incompleteReason?: string;
   readonly buyerName?: string;
   readonly buyerPhoneMasked?: string;
   readonly trackingNumber?: string;
@@ -77,6 +80,7 @@ export interface ExternalOrderPayload {
 
 export interface OrderFetchFilter {
   readonly sinceIso?: string;
+  readonly updatedAfterIso?: string;
   readonly status?: string;
   readonly pageSize?: number;
   readonly cursor?: string;

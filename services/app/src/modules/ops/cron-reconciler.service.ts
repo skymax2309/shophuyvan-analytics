@@ -150,12 +150,49 @@ export class CronReconcilerService {
 
         if (shop.sync_orders === 1) {
           const connector = params.registry.resolve(shop.channel);
-          const page = await connector.fetchOrders(authCtx, {
+          const createdPage = await connector.fetchOrders(authCtx, {
             sinceIso,
             pageSize: 50,
           });
+          const ordersToProcess = [...createdPage.orders];
 
-          for (const order of page.orders) {
+          // For Lazada, also pull recently updated older orders via `update_after` and merge
+          // unseen orders or richer item snapshots without collapsing same-page created events.
+          if (shop.channel === 'lazada') {
+            try {
+              const updatedPage = await connector.fetchOrders(authCtx, {
+                updatedAfterIso: sinceIso,
+                pageSize: 50,
+              });
+              const lastIndexBySn = new Map<string, number>();
+              ordersToProcess.forEach((ord, idx) => {
+                lastIndexBySn.set(ord.externalOrderId, idx);
+              });
+              for (const ord of updatedPage.orders) {
+                const existingIdx = lastIndexBySn.get(ord.externalOrderId);
+                if (existingIdx === undefined) {
+                  lastIndexBySn.set(ord.externalOrderId, ordersToProcess.length);
+                  ordersToProcess.push(ord);
+                } else {
+                  const existingOrd = ordersToProcess[existingIdx];
+                  const newerUpdatedTs = Date.parse(ord.updatedAtIso || '');
+                  const existingUpdatedTs = Date.parse(existingOrd.updatedAtIso || '');
+                  if (
+                    ord.items.length > existingOrd.items.length ||
+                    (ord.items.length === existingOrd.items.length &&
+                      Number.isFinite(newerUpdatedTs) &&
+                      (!Number.isFinite(existingUpdatedTs) || newerUpdatedTs > existingUpdatedTs))
+                  ) {
+                    ordersToProcess[existingIdx] = ord;
+                  }
+                }
+              }
+            } catch (_) {
+              // Best-effort secondary update_after pass; never fail primary created_after cycle
+            }
+          }
+
+          for (const order of ordersToProcess) {
             try {
               const providerEventTimestamp =
                 typeof order.updatedAtIso === 'string' && order.updatedAtIso.trim().length > 0
@@ -176,7 +213,7 @@ export class CronReconcilerService {
                   shopId: shop.shop_id,
                   status: order.status,
                   warehouseStatus: 'CHO_XAC_NHAN',
-                  totalAmount: order.totalAmount,
+                  totalAmount: order.priceVerified === false ? undefined : order.totalAmount,
                   currency: order.currency,
                   buyerName: order.buyerName,
                   buyerPhone: order.buyerPhoneMasked,

@@ -154,6 +154,20 @@ export class WebhookIngestionService {
     }
 
     const existingOrder = existingOrderBySn;
+    let existingItemsCount: number | null = null;
+    if (existingOrder?.id && parsed.items && parsed.items.length > 0) {
+      try {
+        const cntStmt = db.prepare('SELECT COUNT(*) as cnt FROM order_items WHERE order_id = ?').bind(existingOrder.id);
+        if (typeof (cntStmt as any)?.first === 'function') {
+          const cntRow = await (cntStmt as any).first();
+          if (cntRow && Number.isFinite(Number(cntRow.cnt))) {
+            existingItemsCount = Number(cntRow.cnt);
+          }
+        }
+      } catch (_) {
+        // Safe fallback for mock statements in unit tests
+      }
+    }
     const ingestSource: OrderEventIngestSource = options?.ingestSource ?? 'external_webhook';
     const hasExplicitTotal =
       parsed.totalAmount !== undefined &&
@@ -185,9 +199,11 @@ export class WebhookIngestionService {
         existingTotalAmount: existingOrder?.total_amount ?? null,
         existingTracking: existingOrder?.tracking_number ?? null,
         existingCarrier: existingOrder?.shipping_carrier ?? null,
+        existingItemsCount,
         incomingTotalAmount: parsed.totalAmount,
         incomingTracking: parsed.trackingNumber,
         incomingCarrier: parsed.shippingCarrier,
+        incomingItemsCount: parsed.items?.length ?? 0,
         skipIfUnchanged: options?.skipIfUnchanged,
         ingestSource,
       });

@@ -39,6 +39,381 @@ export interface LazadaOrderTimestampDetail {
   readonly totalAmount?: number;
 }
 
+export interface LazadaOrderItemDetail {
+  readonly orderItemId: string;
+  readonly orderId: string;
+  readonly name: string;
+  readonly sku: string;
+  readonly shopSku?: string;
+  readonly itemPrice: number;
+  readonly paidPrice: number;
+  readonly hasExplicitPaidPrice?: boolean;
+  readonly hasExplicitItemPrice?: boolean;
+  readonly status: string;
+  readonly trackingCode?: string;
+  readonly shipmentProvider?: string;
+  readonly productMainImage?: string;
+  readonly packageId?: string;
+}
+
+export type LazadaTraceHandoverEvidence = 'DELIVERED_PROOF' | 'HANDOVER_PROOF' | 'NO_HANDOVER';
+
+export interface LazadaTraceMilestone {
+  readonly event: string;
+  readonly time?: string;
+  readonly code?: string;
+}
+
+export interface LazadaMonetaryResolution {
+  readonly amount: number | null;
+  readonly verified: boolean;
+  readonly source: 'ORDER_PRICE' | 'ITEMS_PAID_SUM' | 'ITEMS_PRICE_SUM' | 'GENUINE_ZERO_VOUCHER' | 'MISSING_PRICE';
+}
+
+export interface LazadaOrderItemsFetchResult {
+  readonly items: ReadonlyArray<LazadaOrderItemDetail>;
+  readonly fetchStatus: 'VERIFIED' | 'EMPTY_PROVIDER' | 'ERROR';
+  readonly endpointUsed: '/order/items/get' | '/orders/items/get' | 'NONE';
+  readonly error?: string;
+}
+
+export interface LazadaOrderFullDetail {
+  readonly orderSn: string;
+  readonly createTimeMs: number | null;
+  readonly updateTimeMs: number | null;
+  readonly status: string;
+  readonly rawStatuses: ReadonlyArray<string>;
+  readonly itemStatuses: ReadonlyArray<string>;
+  readonly mixedItemStatuses: boolean;
+  readonly isIncomplete: boolean;
+  readonly itemsFetchStatus: 'VERIFIED' | 'EMPTY_PROVIDER' | 'ERROR';
+  readonly itemsFetchError?: string;
+  readonly itemsEndpointUsed: '/order/items/get' | '/orders/items/get' | 'NONE';
+  readonly price: number;
+  readonly priceVerified: boolean;
+  readonly priceSource: LazadaMonetaryResolution['source'];
+  readonly totalAmount: number;
+  readonly buyerFirstName?: string;
+  readonly buyerLastName?: string;
+  readonly shippingCarrier?: string;
+  readonly trackingNumber?: string;
+  readonly itemsCount: number;
+  readonly paymentMethod?: string;
+  readonly items: ReadonlyArray<LazadaOrderItemDetail>;
+  readonly traceFetchStatus: 'VERIFIED' | 'EMPTY' | 'ERROR';
+  readonly traceFetchError?: string;
+  readonly traceHandoverEvidence: LazadaTraceHandoverEvidence;
+  readonly traceMilestones?: ReadonlyArray<LazadaTraceMilestone>;
+}
+
+const LAZADA_TERMINAL_HEADER_STATUSES = new Set([
+  'CANCELLED',
+  'RETURNED',
+  'FAILED_DELIVERY',
+  'LOST_BY_3PL',
+  'DAMAGED_BY_3PL',
+  'DELIVERED',
+  'CONFIRMED',
+  'COMPLETED',
+]);
+
+export function parseLazadaAmount(raw: unknown): { present: boolean; value: number | null } {
+  if (raw === undefined || raw === null) return { present: false, value: null };
+  if (typeof raw === 'number') {
+    if (!Number.isFinite(raw) || raw < 0) return { present: false, value: null };
+    return { present: true, value: Math.round(raw) };
+  }
+  const trimmed = String(raw).trim();
+  if (!trimmed) return { present: false, value: null };
+  const cleaned = trimmed.replace(/,/g, '');
+  const parsed = Number(cleaned);
+  if (!Number.isFinite(parsed) || parsed < 0) return { present: false, value: null };
+  return { present: true, value: Math.round(parsed) };
+}
+
+export function normalizeLazadaStatus(raw: unknown): string {
+  const s = String(raw ?? '').trim().toUpperCase();
+  if (!s) return '';
+  if (s === 'CANCELED') return 'CANCELLED';
+  if (s === 'READY_TO_SHIP_PENDING') return 'READY_TO_SHIP';
+  if (s === 'TOPACK') return 'PENDING';
+  if (s === 'TOSHIP') return 'PACKED';
+  if (s === 'SHIPPED_BACK' || s === 'SHIPPED_BACK_SUCCESS' || s === 'SHIPPED_BACK_FAILED' || s === 'PACKAGE_SCRAPPED') {
+    return 'RETURNED';
+  }
+  if (s === 'FAILED') return 'FAILED_DELIVERY';
+  return s;
+}
+
+/**
+ * Resolves authoritative per-line unit price while preserving genuine 0 VND (100% voucher)
+ * paid_price values instead of falling back to pre-discount item_price.
+ */
+export function resolveLazadaItemUnitPrice(it: Pick<LazadaOrderItemDetail, 'paidPrice' | 'itemPrice' | 'hasExplicitPaidPrice'>): number {
+  if (it.hasExplicitPaidPrice === true) {
+    return Number.isFinite(it.paidPrice) && it.paidPrice >= 0 ? it.paidPrice : 0;
+  }
+  if (Number.isFinite(it.paidPrice) && it.paidPrice > 0) {
+    return it.paidPrice;
+  }
+  return Number.isFinite(it.itemPrice) && it.itemPrice > 0 ? it.itemPrice : 0;
+}
+
+export function resolveLazadaMonetaryTotal(
+  rawOrderPrice: unknown,
+  items: ReadonlyArray<LazadaOrderItemDetail>
+): LazadaMonetaryResolution {
+  const orderAmt = parseLazadaAmount(rawOrderPrice);
+  const nonCancelled = items.filter((it) => normalizeLazadaStatus(it.status) !== 'CANCELLED');
+  const basisItems = nonCancelled.length > 0 ? nonCancelled : items;
+
+  let paidSum = 0;
+  let itemPriceSum = 0;
+  let hasPaidItems = false;
+  let hasItemPriceItems = false;
+  let allBasisExplicitZero = basisItems.length > 0;
+
+  for (const it of basisItems) {
+    const paidParsed = it.hasExplicitPaidPrice === false ? { present: false, value: null } : parseLazadaAmount(it.paidPrice);
+    const itemParsed = it.hasExplicitItemPrice === false ? { present: false, value: null } : parseLazadaAmount(it.itemPrice);
+    if (paidParsed.present && paidParsed.value !== null) {
+      hasPaidItems = true;
+      paidSum += paidParsed.value;
+    }
+    if (itemParsed.present && itemParsed.value !== null) {
+      hasItemPriceItems = true;
+      itemPriceSum += itemParsed.value;
+    }
+    const resolvedLineExplicitZero =
+      (paidParsed.present && paidParsed.value === 0) ||
+      (!paidParsed.present && itemParsed.present && itemParsed.value === 0);
+    if (!resolvedLineExplicitZero) {
+      allBasisExplicitZero = false;
+    }
+  }
+
+  if (orderAmt.present && orderAmt.value !== null && orderAmt.value > 0) {
+    return { amount: orderAmt.value, verified: true, source: 'ORDER_PRICE' };
+  }
+  if (basisItems.length > 0 && hasPaidItems && paidSum > 0) {
+    return { amount: paidSum, verified: true, source: 'ITEMS_PAID_SUM' };
+  }
+  if (orderAmt.present && orderAmt.value === 0 && basisItems.length > 0 && allBasisExplicitZero) {
+    return { amount: 0, verified: true, source: 'GENUINE_ZERO_VOUCHER' };
+  }
+  if (basisItems.length > 0 && hasItemPriceItems && itemPriceSum > 0) {
+    return { amount: itemPriceSum, verified: true, source: 'ITEMS_PRICE_SUM' };
+  }
+  return { amount: null, verified: false, source: 'MISSING_PRICE' };
+}
+
+export function classifyLazadaTraceHandover(
+  milestones: ReadonlyArray<LazadaTraceMilestone> | undefined
+): LazadaTraceHandoverEvidence {
+  if (!Array.isArray(milestones) || milestones.length === 0) {
+    return 'NO_HANDOVER';
+  }
+  let hasHandover = false;
+  for (const m of milestones) {
+    const text = `${m.code ?? ''} ${m.event ?? ''}`.toLowerCase();
+    const hasEventContent = text.trim().length > 0;
+    if (!hasEventContent) continue;
+
+    const isNegativeOrPreHandover =
+      /\b(ready_to_ship|ready to ship|ready for delivery|packed|manifest|order created|undelivered|failed|unsuccessful|cancel)\b/.test(
+        text
+      ) || text.includes('giao thất bại');
+    if (isNegativeOrPreHandover) {
+      if (
+        text.includes('failed') ||
+        text.includes('thất bại') ||
+        text.includes('undelivered') ||
+        text.includes('unsuccessful') ||
+        text.includes('cancel')
+      ) {
+        continue;
+      }
+      if (!/\bdelivered\b/.test(text) && !text.includes('signed') && !text.includes('giao hàng thành công')) {
+        continue;
+      }
+    }
+
+    if (
+      /\b(delivered|delivery_success|signed|pod)\b/.test(text) ||
+      text.includes('giao hàng thành công') ||
+      text.includes('đã giao hàng') ||
+      text.includes('giao thành công')
+    ) {
+      return 'DELIVERED_PROOF';
+    }
+
+    if (
+      /\b(picked_up|picked up|in_transit|in transit|shipped|outbound|departed|arrived_at_sort|handover)\b/.test(text) ||
+      text.includes('đã lấy hàng') ||
+      text.includes('đang vận chuyển') ||
+      text.includes('đã bàn giao')
+    ) {
+      hasHandover = true;
+    }
+  }
+  return hasHandover ? 'HANDOVER_PROOF' : 'NO_HANDOVER';
+}
+
+export function resolveLazadaAggregateStatus(params: {
+  readonly orderStatuses: ReadonlyArray<unknown>;
+  readonly itemStatuses: ReadonlyArray<unknown>;
+  readonly traceMilestones?: ReadonlyArray<LazadaTraceMilestone>;
+  readonly itemsCount?: number;
+  readonly itemsFetchStatus?: 'VERIFIED' | 'EMPTY_PROVIDER' | 'ERROR';
+}): {
+  readonly status: string;
+  readonly isIncomplete: boolean;
+  readonly mixedItemStatuses: boolean;
+  readonly traceHandoverEvidence: LazadaTraceHandoverEvidence;
+} {
+  const normalizedHeaderStatuses = params.orderStatuses.map(normalizeLazadaStatus).filter(Boolean);
+  const normalizedItemStatuses = params.itemStatuses.map(normalizeLazadaStatus).filter(Boolean);
+  const traceHandoverEvidence = classifyLazadaTraceHandover(params.traceMilestones);
+  const declaredItemsCount = Number(params.itemsCount ?? 0);
+
+  if (normalizedItemStatuses.length === 0) {
+    const firstHeader = normalizedHeaderStatuses[0] || '';
+    const fetchFailed = params.itemsFetchStatus === 'ERROR';
+    const expectedItemsMissing = declaredItemsCount > 0;
+    const isTerminal = firstHeader !== '' && LAZADA_TERMINAL_HEADER_STATUSES.has(firstHeader);
+
+    if (fetchFailed || expectedItemsMissing) {
+      if (isTerminal) {
+        return {
+          status: firstHeader,
+          isIncomplete: true,
+          mixedItemStatuses: false,
+          traceHandoverEvidence,
+        };
+      }
+      return {
+        status: 'UNVERIFIED_PENDING_ITEMS',
+        isIncomplete: true,
+        mixedItemStatuses: false,
+        traceHandoverEvidence,
+      };
+    }
+
+    if (!firstHeader) {
+      return {
+        status: 'UNVERIFIED_PENDING_ITEMS',
+        isIncomplete: true,
+        mixedItemStatuses: false,
+        traceHandoverEvidence,
+      };
+    }
+
+    return {
+      status: firstHeader,
+      isIncomplete:
+        params.itemsFetchStatus === 'EMPTY_PROVIDER' &&
+        !isTerminal &&
+        (declaredItemsCount > 0 || params.itemsCount === undefined),
+      mixedItemStatuses: false,
+      traceHandoverEvidence,
+    };
+  }
+
+  const uniqueStatuses = new Set(normalizedItemStatuses);
+  const mixedItemStatuses = uniqueStatuses.size > 1;
+  const active = normalizedItemStatuses.filter((s) => s !== 'CANCELLED');
+
+  if (active.length === 0) {
+    return {
+      status: 'CANCELLED',
+      isIncomplete: false,
+      mixedItemStatuses,
+      traceHandoverEvidence,
+    };
+  }
+
+  if (active.some((s) => ['RETURNED', 'FAILED_DELIVERY', 'LOST_BY_3PL', 'DAMAGED_BY_3PL'].includes(s))) {
+    const resolved = active.includes('RETURNED')
+      ? 'RETURNED'
+      : active.find((s) => ['FAILED_DELIVERY', 'LOST_BY_3PL', 'DAMAGED_BY_3PL'].includes(s))!;
+    return { status: resolved, isIncomplete: false, mixedItemStatuses, traceHandoverEvidence };
+  }
+
+  if (active.every((s) => s === 'CONFIRMED' || s === 'COMPLETED')) {
+    return { status: 'COMPLETED', isIncomplete: false, mixedItemStatuses, traceHandoverEvidence };
+  }
+  if (active.every((s) => s === 'DELIVERED' || s === 'CONFIRMED' || s === 'COMPLETED')) {
+    return { status: 'DELIVERED', isIncomplete: false, mixedItemStatuses, traceHandoverEvidence };
+  }
+  if (active.some((s) => s === 'SHIPPED' || s === 'DELIVERED' || s === 'CONFIRMED' || s === 'COMPLETED')) {
+    return { status: 'SHIPPED', isIncomplete: false, mixedItemStatuses, traceHandoverEvidence };
+  }
+  if (active.every((s) => s === 'PACKED' || s === 'REPACKED')) {
+    const resolved =
+      traceHandoverEvidence === 'DELIVERED_PROOF'
+        ? 'DELIVERED'
+        : traceHandoverEvidence === 'HANDOVER_PROOF'
+        ? 'SHIPPED'
+        : 'PACKED';
+    return { status: resolved, isIncomplete: false, mixedItemStatuses, traceHandoverEvidence };
+  }
+  if (active.some((s) => s === 'READY_TO_SHIP')) {
+    const resolved =
+      traceHandoverEvidence === 'DELIVERED_PROOF'
+        ? 'DELIVERED'
+        : traceHandoverEvidence === 'HANDOVER_PROOF'
+        ? 'SHIPPED'
+        : 'READY_TO_SHIP';
+    return { status: resolved, isIncomplete: false, mixedItemStatuses, traceHandoverEvidence };
+  }
+  if (active.every((s) => s === 'PENDING')) {
+    return { status: 'PENDING', isIncomplete: false, mixedItemStatuses, traceHandoverEvidence };
+  }
+  if (active.every((s) => s === 'UNPAID')) {
+    return { status: 'UNPAID', isIncomplete: false, mixedItemStatuses, traceHandoverEvidence };
+  }
+
+  return {
+    status: active[0] || normalizedHeaderStatuses[0] || 'UNVERIFIED_STATUS',
+    isIncomplete: false,
+    mixedItemStatuses,
+    traceHandoverEvidence,
+  };
+}
+
+function mapRawLazadaItem(it: any, fallbackOrderId: string, fallbackStatus = ''): LazadaOrderItemDetail {
+  const paidParsed = parseLazadaAmount(it?.paid_price);
+  const itemParsed = parseLazadaAmount(it?.item_price);
+  const effectivePrice = paidParsed.present
+    ? paidParsed.value!
+    : itemParsed.present
+    ? itemParsed.value!
+    : 0;
+  return {
+    orderItemId: String(it?.order_item_id ?? ''),
+    orderId: String(it?.order_id ?? fallbackOrderId),
+    name: String(it?.name ?? 'Lazada Item'),
+    sku: String(it?.sku || it?.shop_sku || it?.order_item_id || 'UNKNOWN_SKU'),
+    shopSku: it?.shop_sku ? String(it.shop_sku) : undefined,
+    itemPrice: itemParsed.present ? itemParsed.value! : effectivePrice,
+    paidPrice: paidParsed.present ? paidParsed.value! : effectivePrice,
+    hasExplicitPaidPrice: paidParsed.present,
+    hasExplicitItemPrice: itemParsed.present,
+    status: normalizeLazadaStatus(it?.status || fallbackStatus),
+    trackingCode: it?.tracking_code ? String(it.tracking_code).trim() : undefined,
+    shipmentProvider: it?.shipment_provider ? String(it.shipment_provider).trim() : undefined,
+    productMainImage: it?.product_main_image ? String(it.product_main_image) : undefined,
+    packageId: it?.package_id ? String(it.package_id).trim() : undefined,
+  };
+}
+
+function formatLazadaOrderIdsParam(orderIds: ReadonlyArray<string>): string {
+  const numericStrings = orderIds
+    .map((id) => String(id ?? '').trim())
+    .filter((id) => /^\d+$/.test(id));
+  return `[${numericStrings.join(',')}]`;
+}
+
 export class LazadaOmsConnector implements IChannelConnector {
   readonly manifest: ChannelManifest = {
     channelId: 'lazada',
@@ -291,9 +666,19 @@ export class LazadaOmsConnector implements IChannelConnector {
       throw new Error(`LAZADA_ACCESS_TOKEN_MISSING: Missing accessToken for shop ${shopId}.`);
     }
 
-    const createdAfter = filter.sinceIso || new Date(Date.now() - 3 * 24 * 60 * 60 * 1000).toISOString();
     const limit = Math.min(100, Math.max(1, filter.pageSize ?? 50));
     const offset = filter.cursor ? Number.parseInt(filter.cursor, 10) || 0 : 0;
+
+    const orderListParams: Record<string, string | number | boolean | undefined> = {
+      limit,
+      offset,
+      ...(filter.status ? { status: filter.status.toLowerCase() } : {}),
+    };
+    if (filter.updatedAfterIso) {
+      orderListParams.update_after = filter.updatedAfterIso;
+    } else {
+      orderListParams.created_after = filter.sinceIso || new Date(Date.now() - 3 * 24 * 60 * 60 * 1000).toISOString();
+    }
 
     const listData = await this.callSignedLazadaEndpoint({
       baseUrl: LAZADA_VN_API_BASE_URL,
@@ -302,12 +687,7 @@ export class LazadaOmsConnector implements IChannelConnector {
       appKey,
       appSecret,
       accessToken,
-      apiParams: {
-        created_after: createdAfter,
-        limit,
-        offset,
-        ...(filter.status ? { status: filter.status.toLowerCase() } : {}),
-      },
+      apiParams: orderListParams,
     });
 
     const rawOrders: any[] = listData.data?.orders ?? [];
@@ -319,51 +699,127 @@ export class LazadaOmsConnector implements IChannelConnector {
       return { orders: [], nextCursor: undefined, hasMore: false };
     }
 
-    // Batch fetch order items via /orders/items/get
-    const orderIds = rawOrders.map((o) => Number(o.order_id));
-    const itemsData = await this.callSignedLazadaEndpoint({
-      baseUrl: LAZADA_VN_API_BASE_URL,
-      apiPath: '/orders/items/get',
-      method: 'GET',
-      appKey,
-      appSecret,
-      accessToken,
-      apiParams: {
-        order_ids: JSON.stringify(orderIds),
-      },
-    });
-
+    // Batch fetch order items via /orders/items/get preserving stringified integer IDs
+    const orderIdStrings = rawOrders.map((o) => String(o.order_id));
     const itemsByOrderId = new Map<string, any[]>();
-    for (const entry of itemsData.data ?? []) {
-      itemsByOrderId.set(String(entry.order_id), Array.isArray(entry.order_items) ? entry.order_items : []);
+    let batchItemsFailed = false;
+    try {
+      const itemsData = await this.callSignedLazadaEndpoint({
+        baseUrl: LAZADA_VN_API_BASE_URL,
+        apiPath: '/orders/items/get',
+        method: 'GET',
+        appKey,
+        appSecret,
+        accessToken,
+        apiParams: {
+          order_ids: formatLazadaOrderIdsParam(orderIdStrings),
+        },
+      });
+
+      for (const entry of itemsData.data ?? []) {
+        if (entry && Array.isArray(entry.order_items)) {
+          itemsByOrderId.set(String(entry.order_id), entry.order_items);
+        } else if (entry && entry.order_item_id && entry.order_id) {
+          const oid = String(entry.order_id);
+          const list = itemsByOrderId.get(oid) ?? [];
+          list.push(entry);
+          itemsByOrderId.set(oid, list);
+        }
+      }
+    } catch (_) {
+      batchItemsFailed = true;
+    }
+
+    const rawOrderById = new Map<string, any>();
+    for (const o of rawOrders) {
+      rawOrderById.set(String(o.order_id), o);
+    }
+
+    const mappedItemsByOrderId = new Map<string, LazadaOrderItemDetail[]>();
+    for (const [oid, rawList] of itemsByOrderId.entries()) {
+      const o = rawOrderById.get(oid);
+      const fallbackStatus = Array.isArray(o?.statuses) ? String(o.statuses[0] ?? '') : '';
+      mappedItemsByOrderId.set(
+        oid,
+        rawList.map((it: any) => mapRawLazadaItem(it, oid, fallbackStatus))
+      );
+    }
+
+    // Bounded missing-item retry via /order/items/get only when batch failed or declared items_count > 0 has 0 items
+    let singleItemRetries = 0;
+    const MAX_SINGLE_ITEM_RETRIES = 10;
+    const singleRetryFailedIds = new Set<string>();
+    for (const o of rawOrders) {
+      if (singleItemRetries >= MAX_SINGLE_ITEM_RETRIES) break;
+      const oid = String(o.order_id);
+      const currentItems = mappedItemsByOrderId.get(oid) ?? [];
+      const declaredCount = Number(o.items_count ?? 0);
+      if (currentItems.length === 0 && (batchItemsFailed || declaredCount > 0)) {
+        singleItemRetries++;
+        const singleRes = await this.fetchOrderItemsWithStatus(auth, oid);
+        if (singleRes.fetchStatus === 'ERROR') {
+          singleRetryFailedIds.add(oid);
+        } else if (singleRes.items.length > 0) {
+          mappedItemsByOrderId.set(oid, [...singleRes.items]);
+        }
+      }
     }
 
     const normalizedOrders: ExternalOrderPayload[] = rawOrders.map((o) => {
       const orderIdStr = String(o.order_id);
-      const orderItems = itemsByOrderId.get(orderIdStr) ?? [];
-      const firstItem = orderItems[0];
+      const mappedItems = mappedItemsByOrderId.get(orderIdStr) ?? [];
+      const monetary = resolveLazadaMonetaryTotal(o.price ?? o.total_amount, mappedItems);
+      const rawStatuses: string[] = Array.isArray(o.statuses)
+        ? o.statuses.map((s: any) => String(s))
+        : o.status
+        ? [String(o.status)]
+        : [];
+      const itemsFailed = batchItemsFailed || singleRetryFailedIds.has(orderIdStr);
+
+      const agg = resolveLazadaAggregateStatus({
+        orderStatuses: rawStatuses,
+        itemStatuses: mappedItems.map((it) => it.status),
+        itemsCount: o.items_count,
+        itemsFetchStatus: mappedItems.length > 0 ? 'VERIFIED' : itemsFailed ? 'ERROR' : 'EMPTY_PROVIDER',
+      });
+
+      const firstItem = mappedItems[0];
+      const resolvedCarrier = firstItem?.shipmentProvider
+        ? firstItem.shipmentProvider
+        : (o.shipping_carrier ? String(o.shipping_carrier).trim() : undefined);
+
+      const resolvedTracking = firstItem?.trackingCode
+        ? firstItem.trackingCode
+        : (o.tracking_code ? String(o.tracking_code).trim() : undefined);
+
+      const incompleteReasons: string[] = [];
+      if (agg.isIncomplete) incompleteReasons.push('MISSING_OR_UNVERIFIED_ITEMS');
+      if (!monetary.verified) incompleteReasons.push('MISSING_PRICE');
 
       return {
         externalOrderId: orderIdStr,
         channelId: 'lazada',
         shopId,
-        status: String(o.statuses?.[0] ?? 'READY_TO_SHIP').toUpperCase(),
+        status: agg.status,
         currency: 'VND',
-        totalAmount: Number(o.price ?? 0),
+        totalAmount: monetary.verified && monetary.amount !== null ? monetary.amount : 0,
+        explicitTotalAmount: monetary.verified ? monetary.amount : null,
+        priceVerified: monetary.verified,
+        ...(incompleteReasons.length > 0 ? { incompleteReason: incompleteReasons.join(',') } : {}),
         buyerName: o.customer_first_name
           ? `${o.customer_first_name} ${o.customer_last_name ?? ''}`.trim()
           : undefined,
-        trackingNumber: firstItem?.tracking_code ? String(firstItem.tracking_code) : undefined,
-        shippingCarrier: firstItem?.shipment_provider ? String(firstItem.shipment_provider) : 'Lazada Express (LEX)',
+        trackingNumber: resolvedTracking,
+        shippingCarrier: resolvedCarrier,
         createdAtIso: toAuthoritativeIsoString(o.created_at),
         updatedAtIso: toAuthoritativeIsoString(o.updated_at),
-        items: orderItems.map((it: any) => ({
-          externalItemId: String(it.order_item_id ?? ''),
-          externalSku: String(it.sku || it.shop_sku || it.order_item_id),
-          itemName: String(it.name ?? 'Lazada Item'),
+        items: mappedItems.map((it) => ({
+          externalItemId: it.orderItemId,
+          externalSku: it.sku,
+          itemName: it.name,
           quantity: 1,
-          unitPrice: Number(it.paid_price ?? it.item_price ?? 0),
-          imageUrl: it.product_main_image ? String(it.product_main_image) : undefined,
+          unitPrice: resolveLazadaItemUnitPrice(it),
+          imageUrl: it.productMainImage,
         })),
       };
     });
@@ -406,14 +862,347 @@ export class LazadaOmsConnector implements IChannelConnector {
 
     const o = detailData?.data;
     if (!o || (!o.order_id && !o.trade_order_id)) return null;
-    const rawAmt = Number(o.price ?? o.total_amount);
+    const rawAmtParsed = parseLazadaAmount(o.price ?? o.total_amount);
     const statusRaw = Array.isArray(o.statuses) ? o.statuses[0] : o.status;
     return {
       orderSn: String(o.order_id ?? o.trade_order_id ?? cleanOrderId),
       createTimeMs: parseAuthoritativeProviderTimestampMs(o.created_at),
       updateTimeMs: parseAuthoritativeProviderTimestampMs(o.updated_at),
-      status: String(statusRaw ?? '').trim().toUpperCase(),
-      ...(Number.isFinite(rawAmt) ? { totalAmount: rawAmt } : {}),
+      status: normalizeLazadaStatus(statusRaw),
+      ...(rawAmtParsed.present && rawAmtParsed.value !== null ? { totalAmount: rawAmtParsed.value } : {}),
+    };
+  }
+
+  /**
+   * Fetches order items by order ID via official Lazada VN `GET /order/items/get`
+   * with 1 bounded transient retry and explicit fetch status.
+   */
+  async fetchOrderItemsWithStatus(
+    auth: ChannelAuthContext,
+    orderId: string
+  ): Promise<LazadaOrderItemsFetchResult> {
+    const cleanOrderId = String(orderId || '').trim();
+    if (!cleanOrderId) {
+      return { items: [], fetchStatus: 'ERROR', endpointUsed: 'NONE', error: 'EMPTY_ORDER_ID' };
+    }
+
+    const { appKey, appSecret, shopId } = this.requireOmsCredentials(auth.credentials);
+    const accessToken = (auth.tokens?.accessToken ?? '').trim();
+    if (!accessToken) {
+      throw new Error(`LAZADA_ACCESS_TOKEN_MISSING: Missing accessToken for shop ${shopId}.`);
+    }
+
+    let lastError: string | undefined;
+    for (let attempt = 0; attempt < 2; attempt++) {
+      try {
+        const itemsRes = await this.callSignedLazadaEndpoint({
+          baseUrl: LAZADA_VN_API_BASE_URL,
+          apiPath: '/order/items/get',
+          method: 'GET',
+          appKey,
+          appSecret,
+          accessToken,
+          apiParams: {
+            order_id: cleanOrderId,
+          },
+        });
+
+        const rawItems = Array.isArray(itemsRes?.data)
+          ? itemsRes.data
+          : Array.isArray(itemsRes?.data?.order_items)
+          ? itemsRes.data.order_items
+          : [];
+        const items = rawItems.map((it: any) => mapRawLazadaItem(it, cleanOrderId));
+        return {
+          items,
+          fetchStatus: items.length > 0 ? 'VERIFIED' : 'EMPTY_PROVIDER',
+          endpointUsed: '/order/items/get',
+        };
+      } catch (err: any) {
+        lastError = String(err?.message || 'LAZADA_ORDER_ITEMS_FETCH_FAILED');
+      }
+    }
+
+    return {
+      items: [],
+      fetchStatus: 'ERROR',
+      endpointUsed: '/order/items/get',
+      error: lastError,
+    };
+  }
+
+  /**
+   * Backward-compatible wrapper returning item array.
+   */
+  async fetchOrderItemsByOrderId(
+    auth: ChannelAuthContext,
+    orderId: string
+  ): Promise<ReadonlyArray<LazadaOrderItemDetail>> {
+    const res = await this.fetchOrderItemsWithStatus(auth, orderId);
+    return res.items;
+  }
+
+  /**
+   * Parses nested or flat LazOP `/logistic/order/trace` payload and preserves explicit fetch status.
+   */
+  async fetchOrderTraceWithStatus(
+    auth: ChannelAuthContext,
+    orderId: string,
+    packageIds?: ReadonlyArray<string>
+  ): Promise<{
+    readonly fetchStatus: 'VERIFIED' | 'EMPTY' | 'ERROR';
+    readonly error?: string;
+    readonly milestones: ReadonlyArray<LazadaTraceMilestone>;
+  }> {
+    const cleanOrderId = String(orderId || '').trim();
+    if (!cleanOrderId) {
+      return { fetchStatus: 'EMPTY', milestones: [] };
+    }
+
+    const { appKey, appSecret } = this.requireOmsCredentials(auth.credentials);
+    const accessToken = (auth.tokens?.accessToken ?? '').trim();
+    if (!accessToken) {
+      return { fetchStatus: 'ERROR', error: 'LAZADA_ACCESS_TOKEN_MISSING', milestones: [] };
+    }
+
+    const parseTracePayload = (traceRes: any): LazadaTraceMilestone[] => {
+      const milestones: LazadaTraceMilestone[] = [];
+      const modules = Array.isArray(traceRes?.result?.module)
+        ? traceRes.result.module
+        : Array.isArray(traceRes?.data?.module)
+        ? traceRes.data.module
+        : Array.isArray(traceRes?.result?.trace_list)
+        ? traceRes.result.trace_list
+        : Array.isArray(traceRes?.data?.trace_list)
+        ? traceRes.data.trace_list
+        : Array.isArray(traceRes?.result)
+        ? traceRes.result
+        : Array.isArray(traceRes?.data)
+        ? traceRes.data
+        : [];
+      for (const m of modules) {
+        const pkgDetails = Array.isArray(m?.package_detail_info_list) ? m.package_detail_info_list : [];
+        if (pkgDetails.length > 0) {
+          for (const pkg of pkgDetails) {
+            const logs = Array.isArray(pkg?.logistic_detail_info_list) ? pkg.logistic_detail_info_list : [];
+            for (const entry of logs) {
+              milestones.push({
+                event: String(entry?.title || entry?.description || entry?.detail_type || entry?.status_code || 'TRACE_EVENT'),
+                time: entry?.event_time ? String(entry.event_time) : (entry?.time ? String(entry.time) : undefined),
+                code: entry?.status_code || entry?.detail_type ? String(entry.status_code || entry.detail_type) : undefined,
+              });
+            }
+          }
+        } else {
+          milestones.push({
+            event: String(m?.title || m?.event || m?.description || 'TRACE_EVENT'),
+            time: m?.event_time ? String(m.event_time) : (m?.time ? String(m.time) : undefined),
+            code: m?.status_code || m?.detail_type ? String(m.status_code || m.detail_type) : undefined,
+          });
+        }
+      }
+      return milestones;
+    };
+
+    const uniquePkgIds = packageIds ? Array.from(new Set(packageIds.map((p) => String(p).trim()).filter(Boolean))) : [];
+    const callTrace = async (includePackageIds: boolean) => {
+      const apiParams: Record<string, string | number> = {
+        order_id: cleanOrderId,
+      };
+      if (includePackageIds && uniquePkgIds.length > 0) {
+        // LazOP GetOrderTrace requires camelCase `ofcPackageIdList` JSON array
+        apiParams.ofcPackageIdList = JSON.stringify(uniquePkgIds);
+      }
+      return this.callSignedLazadaEndpoint({
+        baseUrl: LAZADA_VN_API_BASE_URL,
+        apiPath: '/logistic/order/trace',
+        method: 'GET',
+        appKey,
+        appSecret,
+        accessToken,
+        apiParams,
+      });
+    };
+
+    try {
+      const primaryRes = await callTrace(uniquePkgIds.length > 0);
+      const primaryMilestones = parseTracePayload(primaryRes);
+      if (primaryMilestones.length > 0) {
+        return { fetchStatus: 'VERIFIED', milestones: primaryMilestones };
+      }
+      if (uniquePkgIds.length > 0) {
+        try {
+          const fallbackRes = await callTrace(false);
+          const fallbackMilestones = parseTracePayload(fallbackRes);
+          return {
+            fetchStatus: fallbackMilestones.length > 0 ? 'VERIFIED' : 'EMPTY',
+            milestones: fallbackMilestones,
+          };
+        } catch (_) {}
+      }
+      return {
+        fetchStatus: 'EMPTY',
+        milestones: primaryMilestones,
+      };
+    } catch (err: any) {
+      if (uniquePkgIds.length > 0) {
+        try {
+          const fallbackRes = await callTrace(false);
+          const fallbackMilestones = parseTracePayload(fallbackRes);
+          return {
+            fetchStatus: fallbackMilestones.length > 0 ? 'VERIFIED' : 'EMPTY',
+            milestones: fallbackMilestones,
+          };
+        } catch (_) {}
+      }
+      return {
+        fetchStatus: 'ERROR',
+        error: String(err?.message || 'LAZADA_TRACE_FETCH_FAILED'),
+        milestones: [],
+      };
+    }
+  }
+
+  /**
+   * Fetches logistics tracking trace via official Lazada VN `GET /logistic/order/trace`
+   */
+  async fetchOrderTrace(
+    auth: ChannelAuthContext,
+    orderId: string
+  ): Promise<ReadonlyArray<LazadaTraceMilestone>> {
+    const res = await this.fetchOrderTraceWithStatus(auth, orderId);
+    return res.milestones;
+  }
+
+  /**
+   * Comprehensive official Lazada VN order lookup combining `/order/get` + `/order/items/get` (fallback `/orders/items/get`) + `/logistic/order/trace`
+   */
+  async fetchOrderFullDetail(
+    auth: ChannelAuthContext,
+    orderId: string
+  ): Promise<LazadaOrderFullDetail | null> {
+    const cleanOrderId = String(orderId || '').trim();
+    if (!cleanOrderId) return null;
+
+    const { appKey, appSecret, shopId } = this.requireOmsCredentials(auth.credentials);
+    const accessToken = (auth.tokens?.accessToken ?? '').trim();
+    if (!accessToken) {
+      throw new Error(`LAZADA_ACCESS_TOKEN_MISSING: Missing accessToken for shop ${shopId}.`);
+    }
+
+    const detailData = await this.callSignedLazadaEndpoint({
+      baseUrl: LAZADA_VN_API_BASE_URL,
+      apiPath: '/order/get',
+      method: 'GET',
+      appKey,
+      appSecret,
+      accessToken,
+      apiParams: {
+        order_id: cleanOrderId,
+      },
+    });
+
+    const o = detailData?.data;
+    if (!o || (!o.order_id && !o.trade_order_id)) return null;
+
+    const singleItemsRes = await this.fetchOrderItemsWithStatus(auth, cleanOrderId);
+    let items: ReadonlyArray<LazadaOrderItemDetail> = singleItemsRes.items;
+    let itemsFetchStatus: 'VERIFIED' | 'EMPTY_PROVIDER' | 'ERROR' = singleItemsRes.fetchStatus;
+    let itemsEndpointUsed: '/order/items/get' | '/orders/items/get' | 'NONE' = singleItemsRes.endpointUsed;
+    let itemsFetchError = singleItemsRes.error;
+
+    if (items.length === 0) {
+      try {
+        const batchData = await this.callSignedLazadaEndpoint({
+          baseUrl: LAZADA_VN_API_BASE_URL,
+          apiPath: '/orders/items/get',
+          method: 'GET',
+          appKey,
+          appSecret,
+          accessToken,
+          apiParams: {
+            order_ids: formatLazadaOrderIdsParam([cleanOrderId]),
+          },
+        });
+        const entries = Array.isArray(batchData?.data) ? batchData.data : [];
+        const matchedEntry = entries.find((e: any) => String(e?.order_id ?? '') === cleanOrderId) ?? entries[0];
+        const batchOrderItems = Array.isArray(matchedEntry?.order_items)
+          ? matchedEntry.order_items
+          : entries.filter((e: any) => e?.order_item_id);
+        if (Array.isArray(batchOrderItems) && batchOrderItems.length > 0) {
+          items = batchOrderItems.map((it: any) => mapRawLazadaItem(it, cleanOrderId));
+          itemsFetchStatus = 'VERIFIED';
+          itemsEndpointUsed = '/orders/items/get';
+          itemsFetchError = undefined;
+        } else if (itemsFetchStatus === 'ERROR') {
+          itemsFetchStatus = 'EMPTY_PROVIDER';
+          itemsEndpointUsed = '/orders/items/get';
+          itemsFetchError = undefined;
+        }
+      } catch (batchErr: any) {
+        if (itemsFetchStatus === 'ERROR') {
+          itemsFetchError = `${itemsFetchError ?? ''} | batch: ${String(batchErr?.message || 'ERROR')}`.trim();
+        }
+      }
+    }
+
+    const hasDeclaredCount = o.items_count !== undefined && o.items_count !== null;
+    const declaredItemsCount = hasDeclaredCount ? Number(o.items_count) : items.length;
+    if (items.length === 0 && hasDeclaredCount && declaredItemsCount === 0 && itemsFetchStatus === 'EMPTY_PROVIDER') {
+      itemsFetchStatus = 'VERIFIED';
+    }
+
+    const packageIds = items.map((it) => it.packageId).filter((pid): pid is string => Boolean(pid));
+    const traceRes = await this.fetchOrderTraceWithStatus(auth, cleanOrderId, packageIds);
+
+    const rawStatuses: string[] = Array.isArray(o.statuses)
+      ? o.statuses.map((s: any) => String(s))
+      : o.status
+      ? [String(o.status)]
+      : [];
+    const itemStatuses = items.map((it) => it.status);
+    const agg = resolveLazadaAggregateStatus({
+      orderStatuses: rawStatuses,
+      itemStatuses,
+      traceMilestones: traceRes.milestones,
+      itemsCount: o.items_count,
+      itemsFetchStatus,
+    });
+
+    const rawPriceParsed = parseLazadaAmount(o.price ?? o.total_amount);
+    const monetary = resolveLazadaMonetaryTotal(o.price ?? o.total_amount, items);
+
+    const activeFirstItem = items.find((it) => normalizeLazadaStatus(it.status) !== 'CANCELLED') ?? items[0];
+    const trackingNumber = activeFirstItem?.trackingCode || (o.tracking_code ? String(o.tracking_code).trim() : undefined);
+    const shippingCarrier = activeFirstItem?.shipmentProvider || (o.shipping_carrier ? String(o.shipping_carrier).trim() : undefined);
+
+    return {
+      orderSn: String(o.order_id ?? o.trade_order_id ?? cleanOrderId),
+      createTimeMs: parseAuthoritativeProviderTimestampMs(o.created_at),
+      updateTimeMs: parseAuthoritativeProviderTimestampMs(o.updated_at),
+      status: agg.status,
+      rawStatuses,
+      itemStatuses,
+      mixedItemStatuses: agg.mixedItemStatuses,
+      isIncomplete: agg.isIncomplete,
+      itemsFetchStatus,
+      ...(itemsFetchError ? { itemsFetchError } : {}),
+      itemsEndpointUsed,
+      price: rawPriceParsed.present && rawPriceParsed.value !== null ? rawPriceParsed.value : 0,
+      priceVerified: monetary.verified,
+      priceSource: monetary.source,
+      totalAmount: monetary.verified && monetary.amount !== null ? monetary.amount : 0,
+      buyerFirstName: o.customer_first_name ? String(o.customer_first_name) : undefined,
+      buyerLastName: o.customer_last_name ? String(o.customer_last_name) : undefined,
+      shippingCarrier,
+      trackingNumber,
+      itemsCount: declaredItemsCount,
+      paymentMethod: o.payment_method ? String(o.payment_method) : undefined,
+      items,
+      traceFetchStatus: traceRes.fetchStatus,
+      ...(traceRes.error ? { traceFetchError: traceRes.error } : {}),
+      traceHandoverEvidence: agg.traceHandoverEvidence,
+      traceMilestones: traceRes.milestones,
     };
   }
 

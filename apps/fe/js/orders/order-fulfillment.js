@@ -150,6 +150,14 @@
         return;
       }
 
+      // Incomplete Order Guard: Block prepare when order lacks verified items, status, or Core price reconciliation
+      const integrityCheck = isOrderIncomplete(matchedOrder);
+      if (integrityCheck.incomplete) {
+        window.showToast(`⚠️ Đơn #${escapeHtml(orderId)} chưa đủ dữ liệu (${escapeHtml(integrityCheck.reason)}). Vui lòng đối soát trước khi chuẩn bị.`);
+        if (btn) { btn.innerHTML = '⚠️ Cần đối soát'; btn.disabled = true; }
+        return;
+      }
+
       // Anti-Duplicate Booking Pre-check: Check if order already has genuine carrier tracking or transitioned beyond initial confirmation/package ID
       const matchedTracking = matchedOrder.tracking_number ? String(matchedOrder.tracking_number).trim() : '';
       const hasGenuineTracking = Boolean(matchedTracking && !/^OFG/i.test(matchedTracking));
@@ -393,16 +401,20 @@
     }
     const selected = getSelectedOrders();
     const count = selected.length;
+    const incompleteSelected = selected.filter(o => isOrderIncomplete(o).incomplete);
+    const printableCount = count - incompleteSelected.length;
     const countEl = document.getElementById('print-selected-count');
     const willPrintEl = document.getElementById('print-will-print-count');
     const summaryEl = document.getElementById('print-modal-summary-box');
     const bannerEl = document.getElementById('print-out-of-scope-banner');
     if (bannerEl) bannerEl.style.display = 'block';
     if (countEl) countEl.innerText = count;
-    if (willPrintEl) willPrintEl.innerText = count;
+    if (willPrintEl) willPrintEl.innerText = printableCount;
     if (summaryEl) {
       if (count === 0) {
         summaryEl.innerHTML = '⚠️ Chưa có đơn hàng nào được chọn. Hãy chọn ít nhất 1 đơn hàng để in phiếu.';
+      } else if (incompleteSelected.length > 0) {
+        summaryEl.innerHTML = `⚠️ Có <strong>${incompleteSelected.length}</strong>/${count} đơn chưa đủ dữ liệu (sản phẩm/trạng thái/tiền Core) sẽ bị bỏ qua. Sẵn sàng in <strong>${printableCount}</strong> đơn hợp lệ.`;
       } else {
         summaryEl.innerHTML = `Bạn đang chọn <strong>${count}</strong> đơn hàng. Hệ thống sẽ in tem A6 kèm Watermark & Hotline đã lưu.`;
       }
@@ -872,6 +884,58 @@
     return `<span class="status-badge" style="font-size:10px; padding:2px 8px; border-radius:4px; background:${bg}; color:${color}; font-weight:600; display:inline-block;">${text}</span>`;
   }
 
+  function isOrderIncomplete(order) {
+    if (!order || typeof order !== 'object') {
+      return { incomplete: true, reason: 'Thiếu dữ liệu đơn hàng', code: 'INCOMPLETE_MISSING_ORDER' };
+    }
+    const st = order.status ? String(order.status).trim().toUpperCase() : '';
+    const integrity = order.data_integrity_status ? String(order.data_integrity_status).trim().toUpperCase() : '';
+    const terminalSet = new Set([
+      'CANCELLED', 'CANCELED', 'IN_CANCEL',
+      'RETURN', 'RETURNED', 'TO_RETURN', 'REVERSE_ORDER', 'REFUNDED',
+      'FAILED_DELIVERY', 'DELIVERY_FAILED', 'LOST_BY_3PL', 'DAMAGED_BY_3PL'
+    ]);
+
+    if (
+      st === 'UNVERIFIED_PENDING_ITEMS' ||
+      st === 'UNVERIFIED_STATUS' ||
+      st === 'INCOMPLETE_ORDER' ||
+      integrity === 'INCOMPLETE_UNVERIFIED_STATUS'
+    ) {
+      return { incomplete: true, reason: 'Chưa xác minh trạng thái từ sàn', code: 'INCOMPLETE_UNVERIFIED_STATUS' };
+    }
+
+    if (integrity === 'INCOMPLETE_MISSING_ITEMS' && !terminalSet.has(st)) {
+      return { incomplete: true, reason: 'Chưa đồng bộ sản phẩm chi tiết', code: 'INCOMPLETE_MISSING_ITEMS' };
+    }
+
+    if (Array.isArray(order.items)) {
+      if (order.items.length === 0 && !terminalSet.has(st)) {
+        return { incomplete: true, reason: 'Chưa đồng bộ sản phẩm chi tiết', code: 'INCOMPLETE_MISSING_ITEMS' };
+      }
+      const calcItemsTotal = order.items.reduce(
+        (sum, it) => sum + (Number(it?.price ?? it?.item_price ?? 0) * Number(it?.quantity || 1)),
+        0
+      );
+      if (
+        !terminalSet.has(st) &&
+        order.total_amount !== undefined &&
+        order.total_amount !== null &&
+        Number(order.total_amount) <= 0 &&
+        order.items.length > 0 &&
+        calcItemsTotal > 0
+      ) {
+        return { incomplete: true, reason: 'Lệch tổng tiền Core (0 đ) so với sản phẩm', code: 'INCOMPLETE_UNVERIFIED_PRICE' };
+      }
+    }
+
+    if (integrity === 'INCOMPLETE_UNVERIFIED_PRICE' && !terminalSet.has(st)) {
+      return { incomplete: true, reason: 'Lệch tổng tiền Core (0 đ) so với sản phẩm', code: 'INCOMPLETE_UNVERIFIED_PRICE' };
+    }
+
+    return { incomplete: false, reason: '', code: 'COMPLETE' };
+  }
+
   function classifyOrderDisplayState(order) {
     const status = order?.status ? String(order.status).trim().toUpperCase() : '';
     const whStatus = order?.warehouse_status ? String(order.warehouse_status).trim().toUpperCase() : '';
@@ -882,12 +946,35 @@
     const packedWhStatuses = new Set(['DA_DONG_GOI', 'LOGISTICS_PACKAGED', 'CHO_GIAO_HANG']);
     const processedWhStatuses = new Set(['CHO_IN_DON', 'DA_IN_DON', 'DA_XU_LY']);
 
+    const integrityCheck = isOrderIncomplete(order);
     let mainStatus = 'chua-phan-loai';
     let subStatus = 'chua-phan-loai';
     let statusLabel = 'Chưa xác minh';
     let statusBadge = makeOrderStatusBadge('#f1f5f9', '#475569', `❓ Chưa xác minh (${escapeHtml(status || 'N/A')})`);
     let canPrepare = false;
     let isReturn = whStatus === 'KHIEU_NAI';
+
+    if (integrityCheck.incomplete) {
+      const shortBadgeText = integrityCheck.code === 'INCOMPLETE_UNVERIFIED_PRICE'
+        ? '⚠️ Lệch tổng tiền Core — cần đối soát'
+        : '⚠️ Chưa đủ dữ liệu — cần đối soát';
+      return {
+        mainStatus: 'chua-phan-loai',
+        subStatus: 'chua-phan-loai',
+        statusLabel: integrityCheck.reason,
+        statusBadge: makeOrderStatusBadge('#fef3c7', '#b45309', shortBadgeText),
+        warehouseLabel: 'Kho: Chặn xử lý (thiếu dữ liệu)',
+        canPrepare: false,
+        canPrint: false,
+        isIncomplete: true,
+        incompleteReason: integrityCheck.reason,
+        incompleteCode: integrityCheck.code,
+        isReturn,
+        tracking,
+        hasRealTracking,
+        isShopeePackageId,
+      };
+    }
 
     const readyToShipStatuses = new Set(['READY_TO_SHIP', 'PENDING', 'AWAITING_SHIPMENT', 'PARTIALLY_SHIPPING', 'ON_HOLD']);
     const packedOrderStatuses = new Set(['PACKED', 'REPACKED', 'AWAITING_COLLECTION']);
@@ -908,7 +995,7 @@
         subStatus = 'da-dong-goi';
         statusLabel = 'Đã đóng gói';
         statusBadge = makeOrderStatusBadge('#f3e8ff', '#7e22ce', '📦 Đã đóng gói');
-      } else if (processedWhStatuses.has(whStatus) || (whStatus === 'CHO_DONG_GOI' && hasRealTracking)) {
+      } else if (processedWhStatuses.has(whStatus) || hasRealTracking) {
         subStatus = 'da-xu-ly';
         statusLabel = 'Đã xử lý (Có MVĐ)';
         statusBadge = makeOrderStatusBadge('#dbeafe', '#1e40af', '✅ Đã xử lý (Có MVĐ)');
@@ -1025,6 +1112,10 @@
       statusBadge,
       warehouseLabel,
       canPrepare,
+      canPrint: Boolean(hasRealTracking && mainStatus !== 'da-huy'),
+      isIncomplete: false,
+      incompleteReason: '',
+      incompleteCode: 'COMPLETE',
       isReturn,
       tracking,
       hasRealTracking,
@@ -1108,6 +1199,15 @@
   }
 
   function openSingleOrderPrint(orderId) {
+    const orders = window.__OMIHUB_LIVE_STATE__?.orders || [];
+    const matched = orders.find(o => o.order_sn === orderId || o.id === orderId);
+    if (matched) {
+      const check = isOrderIncomplete(matched);
+      if (check.incomplete) {
+        window.showToast(`⚠️ Đơn #${escapeHtml(orderId)} chưa đủ dữ liệu (${escapeHtml(check.reason)}). Không thể in phiếu.`);
+        return;
+      }
+    }
     const row = document.querySelector(`tr[data-ordersn="${orderId}"]`);
     const cb = row?.querySelector('.order-cb');
     if (cb) {
@@ -1241,7 +1341,12 @@
 
       const itemsArray = Array.isArray(order.items) ? order.items : [];
       const calcItemsTotal = itemsArray.reduce((sum, it) => sum + (Number(it?.price ?? it?.item_price ?? 0) * Number(it?.quantity || 1)), 0);
-      const totalAmountNum = (Number(order.total_amount) > 0) ? Number(order.total_amount) : calcItemsTotal;
+      const rawOrderTotal = Number(order.total_amount ?? 0);
+      const totalAmountHtml = (cls.isIncomplete && rawOrderTotal <= 0 && itemsArray.length === 0)
+        ? `<div style="font-weight:700; font-size:12px; color:#b45309;">Chưa xác minh giá</div>`
+        : (cls.isIncomplete && rawOrderTotal <= 0 && calcItemsTotal > 0)
+        ? `<div style="font-weight:700; font-size:12px; color:#b45309;">0 đ <span style="font-size:10px; font-weight:600;">(SP: ${calcItemsTotal.toLocaleString('vi-VN')} đ)</span></div>`
+        : `<div style="font-weight:700; font-size:12.5px; color:#0f172a;">${(rawOrderTotal > 0 ? rawOrderTotal : calcItemsTotal).toLocaleString('vi-VN')} đ</div>`;
 
       const paymentDisplay = order.payment_method
         ? `<div style="font-size:11px; color:#64748b; margin-top:2px;">${escapeHtml(order.payment_method)}</div>`
@@ -1266,7 +1371,7 @@
           ${cls.canPrepare
             ? `<button class="btn btn-primary" style="padding:4px 10px; font-size:11.5px; font-weight:700; border-radius:6px;" onclick="singlePrepareOrder('${escapeHtml(orderId)}', this)">📦 Chuẩn bị</button>`
             : ''}
-          ${(cls.hasRealTracking && cls.mainStatus !== 'da-huy')
+          ${(!cls.isIncomplete && cls.hasRealTracking && cls.mainStatus !== 'da-huy')
             ? `<button class="btn btn-outline" style="padding:4px 8px; font-size:11.5px; font-weight:600;" onclick="openSingleOrderPrint('${escapeHtml(orderId)}')">🖨️ In</button>`
             : ''}
           <button class="btn btn-secondary" style="padding:4px 8px; font-size:11.5px;" onclick="viewOrderDetail('${escapeHtml(orderId)}')">Chi tiết</button>
@@ -1300,7 +1405,7 @@
           </div>
         </td>
         <td>
-          <div style="font-weight:700; font-size:12.5px; color:#0f172a;">${totalAmountNum.toLocaleString('vi-VN')} đ</div>
+          ${totalAmountHtml}
           ${paymentDisplay}
         </td>
         <td>
@@ -1832,6 +1937,7 @@
   window.switchPrepMode = switchPrepMode;
   window.toggleFilterInstant = toggleFilterInstant;
   window.applyOrderFilters = applyOrderFilters;
+  window.isOrderIncomplete = isOrderIncomplete;
   window.classifyOrderDisplayState = classifyOrderDisplayState;
   window.renderOrdersTable = renderOrdersTable;
   window.updateOrderTabCounters = updateOrderTabCounters;

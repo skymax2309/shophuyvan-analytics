@@ -15,7 +15,7 @@ import { validateCloudflareEnv } from './config/env.schema.ts';
 import { encryptSecret } from './core/crypto-vault.ts';
 import { ConnectorRegistry } from './core/connector-registry.ts';
 import { ShopeeConnector } from './modules/channels/shopee/shopee.connector.ts';
-import { LazadaOmsConnector } from './modules/channels/lazada/lazada.connector.ts';
+import { LazadaOmsConnector, parseLazadaAmount } from './modules/channels/lazada/lazada.connector.ts';
 import { TikTokConnector } from './modules/channels/tiktok/tiktok.connector.ts';
 import {
   ShopCredentialsService,
@@ -51,6 +51,10 @@ import {
   OrderTimestampReconcilerService,
   OrderTimestampReconcileError,
 } from './modules/orders/order-timestamp-reconciler.service.ts';
+import {
+  LazadaOrderReconcilerService,
+  LazadaOrderReconcileError,
+} from './modules/orders/lazada-order-reconciler.service.ts';
 import { ShippingLabelService } from './modules/orders/shipping-label.service.ts';
 import { WebhookIngestionService } from './modules/channels/webhook-ingestion.service.ts';
 import { OrderEventSchemaError } from './modules/channels/order-event-cursor.service.ts';
@@ -113,6 +117,7 @@ registry.register(new TikTokConnector());
 
 const orderService = new OrderService();
 const orderTimestampReconciler = new OrderTimestampReconcilerService();
+const lazadaOrderReconciler = new LazadaOrderReconcilerService();
 const labelService = new ShippingLabelService();
 const webhookService = new WebhookIngestionService();
 const skuMappingService = new SkuMappingService();
@@ -1688,6 +1693,7 @@ app.post('/api/v1/shops/:shopId/sync-orders', async (c) => {
     const connector = registry.resolve(channel);
     const page = await connector.fetchOrders(authCtx, {
       sinceIso: typeof body.sinceIso === 'string' ? body.sinceIso : undefined,
+      updatedAfterIso: typeof body.updatedAfterIso === 'string' ? body.updatedAfterIso : undefined,
       pageSize: typeof body.pageSize === 'number' ? body.pageSize : 50,
     });
 
@@ -1698,7 +1704,7 @@ app.post('/api/v1/shops/:shopId/sync-orders', async (c) => {
         shopId,
         status: order.status,
         warehouseStatus: 'CHO_XAC_NHAN',
-        totalAmount: order.totalAmount,
+        totalAmount: order.priceVerified === false ? undefined : order.totalAmount,
         currency: order.currency,
         buyerName: order.buyerName,
         trackingNumber: order.trackingNumber,
@@ -2085,6 +2091,77 @@ app.post('/api/v1/orders/reconcile-source-timestamps', async (c) => {
   }
 });
 
+// 4C. Scoped Lazada Order Detail & Items Reconcile / Audited Repair
+app.post('/api/v1/orders/reconcile-lazada', async (c) => {
+  let shopId = '';
+  const purgeAnalyticsCaches = async (targetShopId: string): Promise<void> => {
+    if (!targetShopId) return;
+    analyticsService.invalidateCache(targetShopId);
+    const cacheStorage = typeof caches !== 'undefined' ? (caches as any).default : undefined;
+    if (cacheStorage && typeof cacheStorage.delete === 'function') {
+      await Promise.all([
+        cacheStorage.delete(analyticsService.buildCacheKey('all')).catch(() => false),
+        cacheStorage.delete(analyticsService.buildCacheKey(targetShopId)).catch(() => false),
+      ]);
+    }
+  };
+
+  try {
+    const validatedEnv = validateCloudflareEnv(c.env);
+    const body = await c.req.json().catch(() => ({} as Record<string, unknown>));
+    if (!body || typeof body !== 'object' || Array.isArray(body)) {
+      return c.json(createErrorResponse(StandardErrorCodes.BAD_REQUEST, 'JSON object body is required.'), 400);
+    }
+    shopId = String((body as any).shopId || (body as any).shop_id || '').trim();
+    if (!shopId || shopId.endsWith('_default')) {
+      return c.json(createErrorResponse(StandardErrorCodes.BAD_REQUEST, 'Valid shopId is required.'), 400);
+    }
+    enforceStaffRbac(c, { shopId, allowedRoles: ['ADMIN', 'OPERATOR'] });
+
+    const dryRun = (body as any).dryRun !== false;
+    const reason = typeof (body as any).reason === 'string' ? (body as any).reason : undefined;
+    const orderSns = Array.isArray((body as any).orderSns) ? (body as any).orderSns : undefined;
+
+    const tokenManager = getTokenManagerService(c);
+    const authCtx = await tokenManager.ensureValidShopAuth(validatedEnv.DB, registry, {
+      channel: 'lazada',
+      shopId,
+    });
+
+    const connector = registry.resolve('lazada') as LazadaOmsConnector;
+    const claims = c.get('staffClaims');
+    const operatorId = claims?.sub || 'staff_operator';
+
+    const result = await lazadaOrderReconciler.reconcileOrders(validatedEnv.DB, {
+      shopId,
+      authContext: authCtx,
+      connector,
+      dryRun,
+      orderSns,
+      operatorId,
+      reason,
+      nowMs: Date.now(),
+    });
+
+    if (!dryRun && result.repairedCount > 0) {
+      await purgeAnalyticsCaches(shopId);
+    }
+
+    return c.json(createSuccessResponse(result));
+  } catch (err: any) {
+    if (isForbiddenError(err)) {
+      return c.json(createErrorResponse(StandardErrorCodes.FORBIDDEN, err.message), 403);
+    }
+    if (err instanceof LazadaOrderReconcileError) {
+      if (err.details?.mutated === true && shopId) {
+        await purgeAnalyticsCaches(shopId);
+      }
+      return c.json(createErrorResponse(err.code, err.message), err.httpStatus);
+    }
+    return c.json(createErrorResponse(StandardErrorCodes.BAD_REQUEST, err.message), 400);
+  }
+});
+
 // 5. Thermal Shipping Label Proxy
 app.get('/api/v1/orders/:orderSn/label', async (c) => {
   try {
@@ -2416,16 +2493,12 @@ app.post('/api/webhooks/lazada', async (c) => {
       ? String(rawStatus).trim().toUpperCase()
       : messageType === 2
       ? 'REVERSE_ORDER'
-      : 'READY_TO_SHIP';
+      : 'UNVERIFIED_STATUS';
 
-    // Status-only Lazada pushes omit price; never coerce missing price to 0 so prior order total_amount is preserved.
+    // Status-only Lazada pushes omit price; parse commas safely and never coerce missing price to 0.
     const rawPrice = parsed.data?.price ?? parsed.price ?? parsed.data?.total_amount;
-    const hasExplicitPrice =
-      rawPrice !== undefined &&
-      rawPrice !== null &&
-      rawPrice !== '' &&
-      Number.isFinite(Number(rawPrice));
-    const totalAmount = hasExplicitPrice ? Number(rawPrice) : undefined;
+    const parsedPrice = parseLazadaAmount(rawPrice);
+    const totalAmount = parsedPrice.present && parsedPrice.value !== null ? parsedPrice.value : undefined;
     const providerCreatedAt =
       parsed.data?.created_at ?? parsed.created_at ?? parsed.data?.create_time ?? parsed.create_time;
     const providerEventTimestamp =
