@@ -23,6 +23,7 @@ import {
   sanitizePackageNumber,
   sanitizeTrackingNumber,
 } from '../orders/order-metadata.util.ts';
+import { invalidateOrderReadCache } from '../orders/order-read-cache.util.ts';
 import {
   sanitizeSellerCarrierName,
   sanitizeSellerHttpsImageUrl,
@@ -728,6 +729,8 @@ export class WebhookIngestionService {
           continue;
         }
       }
+
+      invalidateOrderReadCache(db as unknown as object, parsed.shopId);
 
       return {
         success: true,

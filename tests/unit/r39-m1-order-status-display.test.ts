@@ -295,13 +295,14 @@ describe('R39-M1 Order Status Classification, 8-Column Alignment & Period Pagina
     assert.ok((counters['selected-orders-count'] as any).parentElement.innerHTML.includes('/ 0 đơn'));
   });
 
-  it('TC-R39-M1-03: OmiHubOrderPeriodHistory defaults to limit=200 and merges multi-page period orders', async () => {
-    const requestedPages: number[] = [];
+  it('TC-R39-M1-03: OmiHubOrderPeriodHistory defaults to lazy single-page cache_total=1 and loads Page 2 on demand', async () => {
+    const requestedCalls: Array<{ page?: number; cache_total?: string; include_total?: string; cursor?: string }> = [];
     let renderedOrders: any[] = [];
     let counterOrders: any[] = [];
     const { doc } = createOrderDomMock();
 
     const makeOrder = (i: number) => ({
+      id: `ord_m1_${i}`,
       order_sn: `SN_M1_${i}`,
       shop_id: '170044686',
       channel: 'shopee',
@@ -320,16 +321,29 @@ describe('R39-M1 Order Status Classification, 8-Column Alignment & Period Pagina
       showToast: () => {},
       apiRequest: async (_method: string, pathname: string, opts: any) => {
         if (pathname === '/api/v1/orders') {
-          const p = Number(opts?.query?.page || 1);
-          requestedPages.push(p);
+          const q = opts?.query || {};
+          requestedCalls.push({
+            page: q.page !== undefined ? Number(q.page) : undefined,
+            cache_total: q.cache_total,
+            include_total: q.include_total,
+            cursor: q.cursor,
+          });
+          const isPage1 = !q.cursor && Number(q.page || 1) === 1;
           return {
             ok: true,
             status: 200,
             json: {
               success: true,
-              data: p === 1 ? page1 : page2,
+              data: isPage1 ? page1 : page2,
               meta: {
-                pagination: { page: p, limit: 200, total: 333, totalPages: 2, hasNext: p === 1 },
+                pagination: {
+                  page: isPage1 ? 1 : 2,
+                  limit: 200,
+                  total: isPage1 ? 333 : null,
+                  totalPages: isPage1 ? 2 : null,
+                  hasNext: isPage1,
+                },
+                nextCursor: isPage1 ? 'cur_page2_m1' : null,
                 period: { scope: 'current_month', month: '2026-11', currentMonth: '2026-11', timezone: 'Asia/Ho_Chi_Minh' },
               },
             },
@@ -341,21 +355,42 @@ describe('R39-M1 Order Status Classification, 8-Column Alignment & Period Pagina
 
     const fn = new Function('window', 'document', `${periodJs}\nreturn window.OmiHubOrderPeriodHistory;`);
     const periodApi = fn(win, doc);
-    assert.deepEqual(periodApi.getActiveQuery(), { scope: 'current_month', page: 1, limit: 200 });
+    assert.deepEqual(periodApi.getActiveQuery(), {
+      scope: 'current_month',
+      page: 1,
+      limit: 200,
+      cache_total: '1',
+    });
 
+    // Initial selectPeriod loads Page 1 ONLY (0 eager multi-page fanout)
     await periodApi.selectPeriod('current_month', '');
-    assert.deepEqual(requestedPages, [1, 2]);
+    assert.equal(requestedCalls.length, 1);
+    assert.equal(requestedCalls[0].page, 1);
+    assert.equal(requestedCalls[0].cache_total, '1');
+    assert.equal(win.__OMIHUB_LIVE_STATE__.orders.length, 200);
+    assert.equal(renderedOrders.length, 200);
+    assert.equal(counterOrders.length, 200);
+    assert.equal(periodApi.hasMorePages(), true);
+
+    // Explicit lazy loadNextPage uses cursor + include_total='false' and merges Page 2 cleanly
+    await periodApi.loadNextPage();
+    assert.equal(requestedCalls.length, 2);
+    assert.equal(requestedCalls[1].cursor, 'cur_page2_m1');
+    assert.equal(requestedCalls[1].include_total, 'false');
     assert.equal(win.__OMIHUB_LIVE_STATE__.orders.length, 333);
     assert.equal(renderedOrders.length, 333);
     assert.equal(counterOrders.length, 333);
+    assert.equal(periodApi.hasMorePages(), false);
+    assert.equal(periodApi.getPaginationState().totalServer, 333);
   });
 
-  it('TC-R39-M1-04: refreshSummary expands initial page-1 load up to MAX_AUTO_PAGES=5 and monotonic seq blocks A->B->A race', async () => {
-    const requestedPages: number[] = [];
+  it('TC-R39-M1-04: refreshSummary does NOT eagerly auto-expand pages and monotonic seq blocks A->B->A race', async () => {
+    const requestedScopes: string[] = [];
     let renderedCount = 0;
     const { doc } = createOrderDomMock();
 
     const makeOrder = (prefix: string, i: number) => ({
+      id: `ord_${prefix}_${i}`,
       order_sn: `${prefix}_${i}`,
       shop_id: '170044686',
       channel: 'shopee',
@@ -375,7 +410,7 @@ describe('R39-M1 Order Status Classification, 8-Column Alignment & Period Pagina
         if (pathname === '/api/v1/orders') {
           const scope = opts?.query?.scope;
           const p = Number(opts?.query?.page || 1);
-          requestedPages.push(p);
+          requestedScopes.push(`${scope}:${p}`);
           if (scope === 'month' && opts?.query?.month === '2026-10' && !resolveSlowFirst) {
             return await new Promise((resolve) => { resolveSlowFirst = resolve; });
           }
@@ -399,21 +434,23 @@ describe('R39-M1 Order Status Classification, 8-Column Alignment & Period Pagina
     const fn = new Function('window', 'document', `${periodJs}\nreturn window.OmiHubOrderPeriodHistory;`);
     const periodApi = fn(win, doc);
 
-    // Trigger refreshSummary with 12 totalPages -> must cap auto-expansion at pages 2..5 (1000 rows max)
+    // Trigger refreshSummary with 12 totalPages -> must NOT eagerly fire pages 2..5
     await periodApi.refreshSummary({
       pagination: { page: 1, limit: 200, total: 2400, totalPages: 12, hasNext: true },
+      nextCursor: 'cur_init_2',
       period: { scope: 'current_month', month: '2026-11', currentMonth: '2026-11', timezone: 'Asia/Ho_Chi_Minh' },
     });
-    // Allow microtask chain in refreshSummary().then(...) to settle
     await new Promise(r => setTimeout(r, 20));
-    assert.deepEqual(requestedPages, [2, 3, 4, 5], 'Must cap expansion at MAX_AUTO_PAGES=5');
-    assert.equal(win.__OMIHUB_LIVE_STATE__.orders.length, 1000);
-    assert.equal(renderedCount, 1000);
+    assert.deepEqual(requestedScopes, [], 'refreshSummary must not trigger eager background order fetches');
+    assert.equal(win.__OMIHUB_LIVE_STATE__.orders.length, 200);
+    assert.equal(periodApi.hasMorePages(), true);
+    assert.equal(periodApi.getPaginationState().totalServer, 2400);
 
     // Verify rapid A -> B -> A race: slow first request for 2026-10 must NOT overwrite later 2026-10 selection
     const pSlow = periodApi.selectPeriod('month', '2026-10');
     await periodApi.selectPeriod('history', '');
     await periodApi.selectPeriod('month', '2026-10');
+    assert.equal(renderedCount, 200);
     const latestFirstSn = win.__OMIHUB_LIVE_STATE__.orders[0].order_sn;
     assert.ok(latestFirstSn.startsWith('month_P1_'));
     if (resolveSlowFirst) {
@@ -423,7 +460,7 @@ describe('R39-M1 Order Status Classification, 8-Column Alignment & Period Pagina
         json: {
           success: true,
           data: [{ order_sn: 'STALE_SLOW_ORDER', shop_id: '170044686', status: 'UNPAID' }],
-          meta: { pagination: { page: 1, limit: 200, total: 1, totalPages: 1 }, period: { scope: 'month', month: '2026-10', currentMonth: '2026-11', timezone: 'Asia/Ho_Chi_Minh' } },
+          meta: { pagination: { page: 1, limit: 200, total: 1, totalPages: 1, hasNext: false }, period: { scope: 'month', month: '2026-10', currentMonth: '2026-11', timezone: 'Asia/Ho_Chi_Minh' } },
         },
       });
     }

@@ -6,6 +6,13 @@ import { showToast } from './toast.js'
 
 let conversationSnapshotReady = false
 const conversationSnapshot = new Map()
+let inFlightConversationsPromise = null
+let inFlightConversationsSearch = null
+let lastConversationsLoadedAt = 0
+
+export function getLastConversationsLoadedAt() {
+  return lastConversationsLoadedAt
+}
 
 function text(value, fallback = '') {
   const plain = String(value ?? fallback).replace(/\u00a0/g, ' ').trim()
@@ -55,39 +62,60 @@ function detectNewCustomerMessages(rows = []) {
 }
 
 export async function loadConversations({ keepActive = true, notify = true } = {}) {
-  setState({ loading: true })
+  const searchKey = String(state.search || '').trim()
+  if (inFlightConversationsPromise && inFlightConversationsSearch === searchKey) {
+    return inFlightConversationsPromise
+  }
+  const currentPromise = (async () => {
+    setState({ loading: true })
+    try {
+      const params = new URLSearchParams({ limit: '200' })
+      if (searchKey) params.set('q', searchKey)
+      const data = await chatApi(`/api/chat/conversations?${params}`)
+      lastConversationsLoadedAt = Date.now()
+      if (String(state.search || '').trim() !== searchKey) {
+        setState({ loading: false })
+        return
+      }
+      const remoteConversations = Array.isArray(data.conversations) ? data.conversations : []
+      // Giữ ngữ cảnh đơn vừa mở từ OMS nếu khách chưa có hội thoại lưu trong Chat Core.
+      const orderContext = keepActive && state.activeConversation?.source === 'oms_deep_link_context'
+        ? state.activeConversation
+        : null
+      const conversations = orderContext
+        ? [orderContext, ...remoteConversations.filter(item => item.id !== orderContext.id)]
+        : remoteConversations
+      const notices = notify ? detectNewCustomerMessages(remoteConversations) : []
+      const activeStillExists = keepActive && conversations.some(item => item.id === state.activeId)
+      setState({
+        conversations,
+        activeId: activeStillExists ? state.activeId : '',
+        activeConversation: activeStillExists ? conversations.find(item => item.id === state.activeId) : null,
+        loading: false,
+        threadOpen: activeStillExists ? state.threadOpen : false
+      })
+      for (const notice of notices.slice(0, 3)) notifyIncomingMessage({
+        conversation_id: notice.id,
+        text: notice.message,
+        sender_type: 'customer',
+        created_at: notice.last
+      }, notice.row)
+      if (!state.activeConversation && conversations[0]) await openConversation(conversations[0].id, { silent: true })
+      renderAll()
+    } catch (error) {
+      setState({ loading: false })
+      showToast(`Không tải được hội thoại: ${error.message}`, 'error')
+    }
+  })()
+  inFlightConversationsPromise = currentPromise
+  inFlightConversationsSearch = searchKey
   try {
-    const params = new URLSearchParams({ limit: '200' })
-    if (state.search) params.set('q', state.search)
-    const data = await chatApi(`/api/chat/conversations?${params}`)
-    const remoteConversations = Array.isArray(data.conversations) ? data.conversations : []
-    // Giữ ngữ cảnh đơn vừa mở từ OMS nếu khách chưa có hội thoại lưu trong Chat Core.
-    const orderContext = keepActive && state.activeConversation?.source === 'oms_deep_link_context'
-      ? state.activeConversation
-      : null
-    const conversations = orderContext
-      ? [orderContext, ...remoteConversations.filter(item => item.id !== orderContext.id)]
-      : remoteConversations
-    const notices = notify ? detectNewCustomerMessages(remoteConversations) : []
-    const activeStillExists = keepActive && conversations.some(item => item.id === state.activeId)
-    setState({
-      conversations,
-      activeId: activeStillExists ? state.activeId : '',
-      activeConversation: activeStillExists ? conversations.find(item => item.id === state.activeId) : null,
-      loading: false,
-      threadOpen: activeStillExists ? state.threadOpen : false
-    })
-    for (const notice of notices.slice(0, 3)) notifyIncomingMessage({
-      conversation_id: notice.id,
-      text: notice.message,
-      sender_type: 'customer',
-      created_at: notice.last
-    }, notice.row)
-    if (!state.activeConversation && conversations[0]) await openConversation(conversations[0].id, { silent: true })
-    renderAll()
-  } catch (error) {
-    setState({ loading: false })
-    showToast(`Không tải được hội thoại: ${error.message}`, 'error')
+    return await currentPromise
+  } finally {
+    if (inFlightConversationsPromise === currentPromise) {
+      inFlightConversationsPromise = null
+      inFlightConversationsSearch = null
+    }
   }
 }
 

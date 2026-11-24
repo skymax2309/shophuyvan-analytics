@@ -486,6 +486,7 @@ export class OrderLogisticsTimelineService {
            LEFT JOIN order_logistics_timelines olt
              ON olt.channel = o.channel AND olt.shop_id = o.shop_id AND olt.order_sn = o.order_sn
            WHERE o.shop_id = ? AND o.channel = ?
+             AND o.updated_at >= 0
              AND SUBSTR(o.order_sn, 1, 4) NOT IN ('SHP_', 'LZD_')
              AND UPPER(o.status) NOT IN ('COMPLETED', 'DELIVERED', 'CANCELLED', 'CANCELED', 'RETURNED', 'REFUNDED')
              AND (olt.id IS NULL OR (olt.is_terminal = 0 AND olt.next_retry_after <= ?))

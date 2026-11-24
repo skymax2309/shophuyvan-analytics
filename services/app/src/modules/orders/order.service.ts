@@ -24,6 +24,19 @@ import {
   MAX_STORED_TIMELINE_EVENTS,
   type OrderLogisticsTimelineSummary,
 } from './order-logistics-timeline.util.ts';
+import {
+  buildOrderReadCacheScopePrefix,
+  decodeOrderCursor,
+  encodeOrderCursor,
+  getCachedOrderCount,
+  getCachedOrderPeriodSummary,
+  getOrderReadCacheMutationEpoch,
+  invalidateOrderReadCache,
+  setCachedOrderCount,
+  setCachedOrderPeriodSummary,
+  type OrderCursorMode,
+  type OrderCursorPayload,
+} from './order-read-cache.util.ts';
 
 export type { OrderPeriodScope } from './order-period.util.ts';
 
@@ -125,6 +138,8 @@ export interface OrderWithItems extends OrderEntity {
 }
 
 export interface OrderQueryFilter {
+  readonly tenantId?: string;
+  readonly role?: string;
   readonly shopId?: string;
   readonly allowedShopIds?: ReadonlyArray<string>;
   readonly warehouseStatus?: WarehouseStatus;
@@ -139,6 +154,10 @@ export interface OrderQueryFilter {
   readonly referenceNowMs?: number;
   readonly page?: number;
   readonly limit?: number;
+  readonly includeTotal?: boolean;
+  readonly cursor?: string;
+  readonly countCacheTtlMs?: number;
+  readonly enforcePeriodOnSearch?: boolean;
 }
 
 export interface OrderListPeriodMeta {
@@ -151,9 +170,12 @@ export interface OrderListPeriodMeta {
 }
 
 export interface OrderPeriodSummaryFilter {
+  readonly tenantId?: string;
+  readonly role?: string;
   readonly shopId?: string;
   readonly allowedShopIds?: ReadonlyArray<string>;
   readonly referenceNowMs?: number;
+  readonly summaryCacheTtlMs?: number;
 }
 
 export interface OrderPeriodSummary {
@@ -198,55 +220,78 @@ export class OrderService {
   async listOrders(
     db: D1Database,
     filter: OrderQueryFilter
-  ): Promise<{ orders: ReadonlyArray<OrderWithItems>; total: number; period?: OrderListPeriodMeta }> {
+  ): Promise<{
+    orders: ReadonlyArray<OrderWithItems>;
+    total: number | null;
+    hasNext?: boolean;
+    nextCursor?: string | null;
+    period?: OrderListPeriodMeta;
+  }> {
     const rawPage = Number(filter.page);
     const page = Number.isFinite(rawPage) ? Math.max(1, Math.trunc(rawPage)) : 1;
     const rawLimit = Number(filter.limit);
     const limit = Number.isFinite(rawLimit) ? Math.min(200, Math.max(1, Math.trunc(rawLimit))) : 20;
     const offset = (page - 1) * limit;
+    const includeTotal = filter.includeTotal !== false;
+    const requestedShopId = filter.shopId?.trim() || '';
 
-    const whereClauses: string[] = [];
-    const bindArgs: any[] = [];
+    // Defense-in-depth fail-closed RBAC parity with getOrderPeriodSummary
+    if (filter.allowedShopIds && !filter.allowedShopIds.includes('*')) {
+      if (
+        filter.allowedShopIds.length === 0 ||
+        (requestedShopId && !filter.allowedShopIds.includes(requestedShopId))
+      ) {
+        return {
+          orders: [],
+          total: includeTotal ? 0 : null,
+          hasNext: false,
+          nextCursor: null,
+        };
+      }
+    }
+
+    const baseWhereClauses: string[] = [];
+    const baseBindArgs: any[] = [];
 
     // Filter out synthetic test pings (SHP_... / LZD_...)
-    whereClauses.push("(order_sn NOT LIKE 'SHP_%' AND order_sn NOT LIKE 'LZD_%')");
+    baseWhereClauses.push("(order_sn NOT LIKE 'SHP_%' AND order_sn NOT LIKE 'LZD_%')");
 
-    if (filter.shopId) {
-      whereClauses.push('shop_id = ?');
-      bindArgs.push(filter.shopId);
+    if (requestedShopId) {
+      baseWhereClauses.push('shop_id = ?');
+      baseBindArgs.push(requestedShopId);
     } else if (filter.allowedShopIds && filter.allowedShopIds.length > 0 && !filter.allowedShopIds.includes('*')) {
       const ph = filter.allowedShopIds.map(() => '?').join(',');
-      whereClauses.push(`shop_id IN (${ph})`);
-      bindArgs.push(...filter.allowedShopIds);
+      baseWhereClauses.push(`shop_id IN (${ph})`);
+      baseBindArgs.push(...filter.allowedShopIds);
     }
 
     if (filter.warehouseStatus) {
-      whereClauses.push('warehouse_status = ?');
-      bindArgs.push(filter.warehouseStatus);
+      baseWhereClauses.push('warehouse_status = ?');
+      baseBindArgs.push(filter.warehouseStatus);
     } else if (filter.status) {
-      whereClauses.push('status = ?');
-      bindArgs.push(filter.status);
+      baseWhereClauses.push('status = ?');
+      baseBindArgs.push(filter.status);
     }
 
     if (filter.orderSn?.trim()) {
-      whereClauses.push('order_sn = ?');
-      bindArgs.push(filter.orderSn.trim());
+      baseWhereClauses.push('order_sn = ?');
+      baseBindArgs.push(filter.orderSn.trim());
     }
 
     if (filter.channel?.trim()) {
-      whereClauses.push('channel = ?');
-      bindArgs.push(filter.channel.trim());
+      baseWhereClauses.push('channel = ?');
+      baseBindArgs.push(filter.channel.trim());
     }
 
     if (filter.search?.trim()) {
       const search = filter.search.trim();
       const schemaCols = await inspectOrdersMetadataColumns(db);
       if (schemaCols.hasPackageNumber) {
-        whereClauses.push('(order_sn = ? OR tracking_number = ? OR package_number = ?)');
-        bindArgs.push(search, search, search);
+        baseWhereClauses.push('(order_sn = ? OR tracking_number = ? OR package_number = ?)');
+        baseBindArgs.push(search, search, search);
       } else {
-        whereClauses.push('(order_sn = ? OR tracking_number = ?)');
-        bindArgs.push(search, search);
+        baseWhereClauses.push('(order_sn = ? OR tracking_number = ?)');
+        baseBindArgs.push(search, search);
       }
     }
 
@@ -262,21 +307,22 @@ export class OrderService {
 
     let dateFilterApplied = false;
     let periodMeta: OrderListPeriodMeta | undefined;
+    let upperCreatedBoundMs: number | undefined;
+    let trailingPeriodClause: string | undefined;
 
-    if (!hasExactLookup && hasPeriodParam) {
+    if ((!hasExactLookup || filter.enforcePeriodOnSearch === true) && hasPeriodParam) {
       const currentMonth = getVietnamCurrentMonthKey(filter.referenceNowMs);
       const currentMonthRange = resolveVietnamMonthRange(currentMonth);
 
       if (hasExplicitFrom || hasExplicitTo) {
         if (hasExplicitFrom) {
-          whereClauses.push('created_at >= ?');
-          bindArgs.push(filter.createdFromMs);
+          baseWhereClauses.push('created_at >= ?');
+          baseBindArgs.push(filter.createdFromMs);
         } else {
-          whereClauses.push('created_at > 0');
+          baseWhereClauses.push('created_at > 0');
         }
         if (hasExplicitTo) {
-          whereClauses.push('created_at < ?');
-          bindArgs.push(filter.createdToMs);
+          upperCreatedBoundMs = filter.createdToMs;
         }
         dateFilterApplied = true;
         periodMeta = {
@@ -288,10 +334,9 @@ export class OrderService {
         };
       } else if (rawScope === 'month' || (rawMonth !== '' && rawScope !== 'all')) {
         const range = resolveVietnamMonthRange(rawMonth);
-        whereClauses.push('created_at >= ?');
-        bindArgs.push(range.startMs);
-        whereClauses.push('created_at < ?');
-        bindArgs.push(range.endMs);
+        baseWhereClauses.push('created_at >= ?');
+        baseBindArgs.push(range.startMs);
+        upperCreatedBoundMs = range.endMs;
         dateFilterApplied = true;
         periodMeta = {
           scope: 'month',
@@ -302,10 +347,9 @@ export class OrderService {
           timezone: 'Asia/Ho_Chi_Minh',
         };
       } else if (rawScope === 'current_month') {
-        whereClauses.push('created_at >= ?');
-        bindArgs.push(currentMonthRange.startMs);
-        whereClauses.push('created_at < ?');
-        bindArgs.push(currentMonthRange.endMs);
+        baseWhereClauses.push('created_at >= ?');
+        baseBindArgs.push(currentMonthRange.startMs);
+        upperCreatedBoundMs = currentMonthRange.endMs;
         dateFilterApplied = true;
         periodMeta = {
           scope: 'current_month',
@@ -316,9 +360,8 @@ export class OrderService {
           timezone: 'Asia/Ho_Chi_Minh',
         };
       } else if (rawScope === 'history') {
-        whereClauses.push('created_at > 0');
-        whereClauses.push('created_at < ?');
-        bindArgs.push(currentMonthRange.startMs);
+        baseWhereClauses.push('created_at > 0');
+        upperCreatedBoundMs = currentMonthRange.startMs;
         dateFilterApplied = true;
         periodMeta = {
           scope: 'history',
@@ -327,12 +370,10 @@ export class OrderService {
           timezone: 'Asia/Ho_Chi_Minh',
         };
       } else if (rawScope === 'old_pending') {
-        whereClauses.push('created_at > 0');
-        whereClauses.push('created_at < ?');
-        bindArgs.push(currentMonthRange.startMs);
-        whereClauses.push(
-          "warehouse_status IN ('CHO_XAC_NHAN', 'CHO_IN_DON', 'CHO_DONG_GOI', 'CHO_GIAO_HANG')"
-        );
+        baseWhereClauses.push('created_at > 0');
+        upperCreatedBoundMs = currentMonthRange.startMs;
+        trailingPeriodClause =
+          "warehouse_status IN ('CHO_XAC_NHAN', 'CHO_IN_DON', 'CHO_DONG_GOI', 'CHO_GIAO_HANG')";
         dateFilterApplied = true;
         periodMeta = {
           scope: 'old_pending',
@@ -341,10 +382,9 @@ export class OrderService {
           timezone: 'Asia/Ho_Chi_Minh',
         };
       } else if (rawScope === 'old_complaints') {
-        whereClauses.push('created_at > 0');
-        whereClauses.push('created_at < ?');
-        bindArgs.push(currentMonthRange.startMs);
-        whereClauses.push("warehouse_status = 'KHIEU_NAI'");
+        baseWhereClauses.push('created_at > 0');
+        upperCreatedBoundMs = currentMonthRange.startMs;
+        trailingPeriodClause = "warehouse_status = 'KHIEU_NAI'";
         dateFilterApplied = true;
         periodMeta = {
           scope: 'old_complaints',
@@ -361,28 +401,134 @@ export class OrderService {
       }
     }
 
-    const whereSql = whereClauses.length > 0 ? `WHERE ${whereClauses.join(' AND ')}` : '';
-    const orderBySql = dateFilterApplied ? 'ORDER BY created_at DESC' : 'ORDER BY updated_at DESC';
+    let decodedCursor: OrderCursorPayload | null = null;
+    if (filter.cursor !== undefined) {
+      decodedCursor = decodeOrderCursor(filter.cursor);
+      const expectedMode: OrderCursorMode = dateFilterApplied ? 'created_at' : 'updated_at';
+      if (decodedCursor.m !== expectedMode) {
+        throw new Error('INVALID_ORDER_CURSOR: Cursor mode mismatch for current sort order.');
+      }
+    }
 
-    // Data query FIRST using composite index (updated_at DESC or created_at DESC when date-scoped)
-    const dataQuery = `
+    const dataWhereClauses: string[] = [...baseWhereClauses];
+    const dataBindArgs: any[] = [...baseBindArgs];
+
+    if (upperCreatedBoundMs !== undefined) {
+      baseWhereClauses.push('created_at < ?');
+      baseBindArgs.push(upperCreatedBoundMs);
+      // Omit redundant created_at < upperCreatedBoundMs on cursor data reads when cursor.ts < upperCreatedBoundMs
+      // so SQLite performs a tighter upper-bounded range seek on existing `(created_at, ...)` / `(shop_id, created_at, ...)` indexes before partial tie sorting on `id`.
+      if (!decodedCursor || decodedCursor.ts >= upperCreatedBoundMs) {
+        dataWhereClauses.push('created_at < ?');
+        dataBindArgs.push(upperCreatedBoundMs);
+      }
+    }
+
+    if (trailingPeriodClause) {
+      baseWhereClauses.push(trailingPeriodClause);
+      dataWhereClauses.push(trailingPeriodClause);
+    }
+
+    if (decodedCursor) {
+      dataWhereClauses.push(dateFilterApplied ? '(created_at, id) < (?, ?)' : '(updated_at, id) < (?, ?)');
+      dataBindArgs.push(decodedCursor.ts, decodedCursor.id);
+    }
+
+    const baseWhereSql = baseWhereClauses.length > 0 ? `WHERE ${baseWhereClauses.join(' AND ')}` : '';
+    const dataWhereSql = dataWhereClauses.length > 0 ? `WHERE ${dataWhereClauses.join(' AND ')}` : '';
+    const orderBySql = dateFilterApplied ? 'ORDER BY created_at DESC, id DESC' : 'ORDER BY updated_at DESC, id DESC';
+
+    // Data query FIRST using composite index (updated_at DESC, id DESC or created_at DESC, id DESC)
+    const dataQuery = decodedCursor
+      ? `
       SELECT * FROM orders
-      ${whereSql}
+      ${dataWhereSql}
+      ${orderBySql}
+      LIMIT ?;
+    `
+      : `
+      SELECT * FROM orders
+      ${dataWhereSql}
       ${orderBySql}
       LIMIT ? OFFSET ?;
     `;
-    const dataRes = await db.prepare(dataQuery).bind(...bindArgs, limit, offset).all<OrderEntity>();
-    const orders = dataRes.results ?? [];
+    const dataRes = decodedCursor
+      ? await db.prepare(dataQuery).bind(...dataBindArgs, limit + 1).all<OrderEntity>()
+      : await db.prepare(dataQuery).bind(...dataBindArgs, limit + 1, offset).all<OrderEntity>();
 
-    let total: number;
-    if (page === 1 && orders.length < limit) {
-      total = orders.length;
-    } else if (page > 1 && orders.length > 0 && orders.length < limit) {
+    const rawOrders = dataRes.results ?? [];
+    const hasNext = rawOrders.length > limit;
+    const orders = hasNext ? rawOrders.slice(0, limit) : rawOrders;
+
+    let nextCursor: string | null = null;
+    if (hasNext && orders.length > 0) {
+      const lastOrder = orders[orders.length - 1];
+      const cursorTs = dateFilterApplied
+        ? Number(lastOrder.created_at)
+        : Number(lastOrder.updated_at);
+      const cursorId = String(lastOrder.id ?? '').trim();
+      if (Number.isFinite(cursorTs) && Number.isInteger(cursorTs) && cursorId.length > 0) {
+        nextCursor = encodeOrderCursor({
+          m: dateFilterApplied ? 'created_at' : 'updated_at',
+          ts: cursorTs,
+          id: cursorId,
+        });
+      }
+    }
+
+    const countCacheTtlMs =
+      typeof filter.countCacheTtlMs === 'number' &&
+      Number.isFinite(filter.countCacheTtlMs) &&
+      filter.countCacheTtlMs > 0
+        ? filter.countCacheTtlMs
+        : 0;
+    const isPartialPageShortCircuit =
+      !decodedCursor && orders.length < limit && (page === 1 || orders.length > 0);
+
+    let total: number | null;
+    if (isPartialPageShortCircuit) {
       total = offset + orders.length;
+    } else if (!includeTotal) {
+      total = null;
+    } else if (countCacheTtlMs > 0 && !hasExactLookup) {
+      const cacheScope = {
+        tenantId: filter.tenantId,
+        role: filter.role,
+        shopId: requestedShopId || undefined,
+        allowedShopIds: filter.allowedShopIds,
+      };
+      const scopePrefix = buildOrderReadCacheScopePrefix(cacheScope);
+      const countCacheKey = `${scopePrefix}|${JSON.stringify({
+        warehouseStatus: filter.warehouseStatus || '',
+        status: !filter.warehouseStatus && filter.status ? filter.status : '',
+        channel: filter.channel?.trim() || '',
+        dateFilterApplied,
+        scope: periodMeta?.scope || '',
+        month: periodMeta?.month || '',
+        startMs: periodMeta?.startMs ?? null,
+        endMs: periodMeta?.endMs ?? null,
+      })}`;
+      const epochBefore = getOrderReadCacheMutationEpoch(db as unknown as object);
+      const cachedTotal = getCachedOrderCount(db as unknown as object, countCacheKey);
+      if (cachedTotal !== undefined) {
+        total = cachedTotal;
+      } else {
+        const countQuery = `SELECT COUNT(*) as total FROM orders ${baseWhereSql};`;
+        const countRes = await db.prepare(countQuery).bind(...baseBindArgs).first<{ total: number }>();
+        total = Number(countRes?.total ?? 0);
+        setCachedOrderCount(
+          db as unknown as object,
+          cacheScope,
+          countCacheKey,
+          total,
+          countCacheTtlMs,
+          epochBefore
+        );
+      }
     } else {
       // Direct uncached COUNT(*) guarantees exact pagination across all isolates and out-of-band writers.
-      const countQuery = `SELECT COUNT(*) as total FROM orders ${whereSql};`;
-      const countRes = await db.prepare(countQuery).bind(...bindArgs).first<{ total: number }>();
+      const countQuery = `SELECT COUNT(*) as total FROM orders ${baseWhereSql};`;
+      const countRes = await db.prepare(countQuery).bind(...baseBindArgs).first<{ total: number }>();
       total = Number(countRes?.total ?? 0);
     }
 
@@ -390,6 +536,8 @@ export class OrderService {
       return {
         orders: [],
         total,
+        hasNext,
+        nextCursor,
         ...(periodMeta ? { period: periodMeta } : {}),
       };
     }
@@ -440,6 +588,8 @@ export class OrderService {
             };
           }),
           total,
+          hasNext,
+          nextCursor,
           ...(periodMeta ? { period: periodMeta } : {}),
         };
       }
@@ -457,6 +607,8 @@ export class OrderService {
         };
       }),
       total,
+      hasNext,
+      nextCursor,
       ...(periodMeta ? { period: periodMeta } : {}),
     };
   }
@@ -487,6 +639,35 @@ export class OrderService {
           oldPendingCount: 0,
           oldComplaintsCount: 0,
         };
+      }
+    }
+
+    const summaryCacheTtlMs =
+      typeof filter.summaryCacheTtlMs === 'number' &&
+      Number.isFinite(filter.summaryCacheTtlMs) &&
+      filter.summaryCacheTtlMs > 0
+        ? filter.summaryCacheTtlMs
+        : 0;
+    const cacheScope = {
+      tenantId: filter.tenantId,
+      role: filter.role,
+      shopId: requestedShopId || undefined,
+      allowedShopIds: filter.allowedShopIds,
+    };
+    const summaryCacheKey =
+      summaryCacheTtlMs > 0
+        ? `${buildOrderReadCacheScopePrefix(cacheScope)}|${currentMonth}|${range.startMs}|${range.endMs}`
+        : '';
+    const epochBefore =
+      summaryCacheTtlMs > 0 ? getOrderReadCacheMutationEpoch(db as unknown as object) : 0;
+
+    if (summaryCacheTtlMs > 0) {
+      const cachedSummary = getCachedOrderPeriodSummary(
+        db as unknown as object,
+        summaryCacheKey
+      );
+      if (cachedSummary) {
+        return cachedSummary;
       }
     }
 
@@ -535,7 +716,7 @@ export class OrderService {
         .first<{ total: number }>(),
     ]);
 
-    return {
+    const summary: OrderPeriodSummary = {
       currentMonth,
       startMs: range.startMs,
       endMs: range.endMs,
@@ -544,6 +725,19 @@ export class OrderService {
       oldPendingCount: Number(pendingRes?.total ?? 0),
       oldComplaintsCount: Number(complaintsRes?.total ?? 0),
     };
+
+    if (summaryCacheTtlMs > 0) {
+      setCachedOrderPeriodSummary(
+        db as unknown as object,
+        cacheScope,
+        summaryCacheKey,
+        summary,
+        summaryCacheTtlMs,
+        epochBefore
+      );
+    }
+
+    return summary;
   }
 
   /**
@@ -736,6 +930,7 @@ export class OrderService {
     } catch (_) {
       // Safe fallback if audit table is absent in custom mock
     }
+    invalidateOrderReadCache(db as unknown as object, target.shop_id);
     return true;
   }
 
@@ -1018,6 +1213,10 @@ export class OrderService {
       } finally {
         this.inFlightArrangements.delete(lockKey);
       }
+    }
+
+    if (succeeded.length > 0) {
+      invalidateOrderReadCache(db as unknown as object, shopId);
     }
 
     return { succeeded, failed };

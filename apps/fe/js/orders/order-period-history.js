@@ -1,18 +1,34 @@
 /**
  * OmiHub ERP — Server-Side VN Calendar Month, History, Exception Queues & Monthly 60-Day Archive UI (R39 P1 + P2)
+ * Lazy Pagination & Period Summary Deduplication (R39 D1 Performance Remediation)
  */
 (function (window, document) {
   'use strict';
 
-  var MAX_AUTO_PAGES = 5;
+  var INITIAL_AUTO_PAGES = 1;
+  var DEFAULT_LIMIT = 200;
+  var MAX_LAZY_LOAD_ALL_PAGES = 25;
+  var SUMMARY_COALESCE_MS = 10000;
 
   var activeState = {
     scope: 'current_month',
     month: '',
     loading: false,
     summary: null,
-    expandingKey: '',
     requestSeq: 0,
+    totalServer: null,
+    loadedPage: INITIAL_AUTO_PAGES,
+    limit: DEFAULT_LIMIT,
+    hasNext: false,
+    nextCursor: null,
+    loadingMore: false,
+    loadMorePromise: null,
+    ensureAllPromise: null,
+    summaryInFlight: null,
+    lastSummaryAt: 0,
+    lastSummaryScopeKey: '',
+    lastSummaryToken: '',
+    lastPeriodMeta: null,
   };
 
   function esc(str) {
@@ -40,12 +56,47 @@
     return (json && json.message) || fallback;
   }
 
+  function getLoadedOrders() {
+    return window.__OMIHUB_LIVE_STATE__ && Array.isArray(window.__OMIHUB_LIVE_STATE__.orders)
+      ? window.__OMIHUB_LIVE_STATE__.orders
+      : [];
+  }
+
   function getActiveQuery() {
-    var query = { scope: activeState.scope, page: 1, limit: 200 };
+    var query = {
+      scope: activeState.scope,
+      page: INITIAL_AUTO_PAGES,
+      limit: activeState.limit || DEFAULT_LIMIT,
+      cache_total: '1',
+    };
     if (activeState.scope === 'month' && activeState.month) {
       query.month = activeState.month;
     }
     return query;
+  }
+
+  function hasMorePages() {
+    return Boolean(activeState.hasNext || activeState.nextCursor);
+  }
+
+  function getPaginationState() {
+    return {
+      scope: activeState.scope,
+      month: activeState.month,
+      totalServer: activeState.totalServer,
+      loadedPage: activeState.loadedPage,
+      limit: activeState.limit,
+      hasNext: activeState.hasNext,
+      nextCursor: activeState.nextCursor,
+      loading: activeState.loading,
+      loadingMore: activeState.loadingMore,
+      hasMore: hasMorePages(),
+    };
+  }
+
+  function invalidateSummaryCache() {
+    activeState.lastSummaryAt = 0;
+    activeState.lastSummaryScopeKey = '';
   }
 
   function mergeOrdersByKey(baseList, extraLists) {
@@ -59,33 +110,153 @@
       merged.push(o);
     };
     (Array.isArray(baseList) ? baseList : []).forEach(pushOrder);
-    (Array.isArray(extraLists) ? extraLists : []).forEach(function (lst) {
-      (Array.isArray(lst) ? lst : []).forEach(pushOrder);
+    (Array.isArray(extraLists) ? extraLists : []).forEach(function (item) {
+      if (Array.isArray(item)) {
+        item.forEach(pushOrder);
+      } else {
+        pushOrder(item);
+      }
     });
     return merged;
   }
 
-  async function fetchRemainingPeriodPages(reqFn, baseQuery, firstData, pagination) {
-    var items = Array.isArray(firstData) ? firstData.slice() : [];
-    var totalPages = Number(pagination && pagination.totalPages ? pagination.totalPages : 1);
-    var total = Number(pagination && pagination.total != null ? pagination.total : items.length);
-    if (!reqFn || totalPages <= 1 || items.length >= Math.min(total, MAX_AUTO_PAGES * Number(baseQuery.limit || 200))) {
-      return items;
+  function syncPaginationFromMeta(meta, isInitialPage, incomingLength) {
+    var pagination = meta && meta.pagination ? meta.pagination : null;
+    if (meta && meta.period) {
+      activeState.lastPeriodMeta = meta.period;
     }
-    var targetPages = Math.min(totalPages, MAX_AUTO_PAGES);
-    var pagePromises = [];
-    for (var p = 2; p <= targetPages; p++) {
-      var q = Object.assign({}, baseQuery, { page: p });
-      pagePromises.push(reqFn('GET', '/api/v1/orders', { query: q }).catch(function () { return null; }));
+    if (pagination && Number(pagination.limit) > 0) {
+      activeState.limit = Number(pagination.limit);
     }
-    var pageResults = await Promise.all(pagePromises);
-    var extras = [];
-    pageResults.forEach(function (res) {
-      if (res && res.ok && res.json && Array.isArray(res.json.data)) {
-        extras.push(res.json.data);
+    if (isInitialPage) {
+      activeState.loadedPage = Number(pagination && pagination.page ? pagination.page : INITIAL_AUTO_PAGES);
+    }
+
+    var rawTotal = pagination ? pagination.total : undefined;
+    if (typeof rawTotal === 'number' && Number.isFinite(rawTotal)) {
+      if (isInitialPage || activeState.totalServer === null || rawTotal > 0) {
+        activeState.totalServer = rawTotal;
       }
-    });
-    return mergeOrdersByKey(items, extras);
+    } else if (isInitialPage && rawTotal == null) {
+      activeState.totalServer = null;
+    }
+
+    var rawCursor = meta && typeof meta.nextCursor === 'string' && meta.nextCursor.trim()
+      ? meta.nextCursor.trim()
+      : null;
+    var previousCursor = activeState.nextCursor;
+    activeState.nextCursor = rawCursor;
+
+    var hasNextFlag = false;
+    if (pagination && typeof pagination.hasNext === 'boolean') {
+      hasNextFlag = pagination.hasNext;
+    } else if (rawCursor) {
+      hasNextFlag = true;
+    } else if (pagination && pagination.totalPages != null) {
+      hasNextFlag = Number(pagination.page || activeState.loadedPage) < Number(pagination.totalPages);
+    }
+
+    if (!isInitialPage && (incomingLength === 0 || (previousCursor && rawCursor && previousCursor === rawCursor))) {
+      hasNextFlag = false;
+      activeState.nextCursor = null;
+    }
+    activeState.hasNext = Boolean(hasNextFlag);
+  }
+
+  function ensureLoadMoreBarMounted(orderView) {
+    if (!orderView || typeof document.getElementById !== 'function') return null;
+    var existingBar = document.getElementById('order-period-load-more-bar');
+    if (existingBar) return existingBar;
+    if (typeof document.createElement !== 'function') return null;
+
+    var bar = document.createElement('div');
+    bar.id = 'order-period-load-more-bar';
+    bar.className = 'period-toolbar-card order-period-load-more-bar';
+    bar.style.display = 'none';
+    bar.style.flexDirection = 'row';
+    bar.style.alignItems = 'center';
+    bar.style.justifyContent = 'space-between';
+    bar.style.gap = '10px';
+    bar.style.flexWrap = 'wrap';
+    bar.style.marginTop = '12px';
+    bar.style.marginBottom = '0';
+    bar.innerHTML =
+      '<div id="order-period-load-more-status" style="font-size:12px; color:#475569;"></div>' +
+      '<div style="display:flex; align-items:center; gap:8px; flex-wrap:wrap;">' +
+        '<button type="button" class="period-btn" id="btn-period-load-more">⬇️ Tải thêm 200 đơn</button>' +
+        '<button type="button" class="period-btn" id="btn-period-load-all">📚 Tải toàn bộ</button>' +
+      '</div>';
+
+    var dataCard = typeof orderView.querySelector === 'function' ? orderView.querySelector('.data-card') : null;
+    if (dataCard && dataCard.parentNode === orderView && typeof orderView.insertBefore === 'function') {
+      orderView.insertBefore(bar, dataCard.nextSibling || null);
+    } else if (typeof orderView.appendChild === 'function') {
+      orderView.appendChild(bar);
+    }
+
+    var btnMore = document.getElementById('btn-period-load-more');
+    if (btnMore && typeof btnMore.addEventListener === 'function') {
+      btnMore.addEventListener('click', function () {
+        loadNextPage();
+      });
+    }
+    var btnAll = document.getElementById('btn-period-load-all');
+    if (btnAll && typeof btnAll.addEventListener === 'function') {
+      btnAll.addEventListener('click', function () {
+        ensureAllLoaded({ maxPages: MAX_LAZY_LOAD_ALL_PAGES, reason: 'load_all_button' }).then(function () {
+          if (hasMorePages() && typeof window.showToast === 'function') {
+            window.showToast('ℹ️ Đã tải tối đa ' + MAX_LAZY_LOAD_ALL_PAGES + ' trang (' + getLoadedOrders().length + ' đơn). Bấm "Tải thêm" để tải tiếp.');
+          }
+        });
+      });
+    }
+    return bar;
+  }
+
+  function renderLoadMoreBar() {
+    var orderView = typeof document.getElementById === 'function' ? document.getElementById('view-order-list') : null;
+    if (!orderView) return;
+    var bar = ensureLoadMoreBarMounted(orderView);
+    if (!bar) return;
+
+    if (!hasMorePages()) {
+      bar.style.display = 'none';
+      return;
+    }
+
+    bar.style.display = 'flex';
+    var loadedCount = getLoadedOrders().length;
+    var totalServer = activeState.totalServer;
+    var hasKnownTotal = typeof totalServer === 'number' && Number.isFinite(totalServer);
+    var limit = activeState.limit || DEFAULT_LIMIT;
+    var nextBatch = hasKnownTotal && totalServer > loadedCount
+      ? Math.min(limit, totalServer - loadedCount)
+      : limit;
+
+    var statusEl = document.getElementById('order-period-load-more-status');
+    if (statusEl) {
+      statusEl.innerHTML = hasKnownTotal
+        ? 'Đang hiển thị <strong>' + loadedCount + '</strong> / Tổng server: <strong>' + totalServer + '</strong> đơn'
+        : 'Đang hiển thị <strong>' + loadedCount + '</strong> đơn (còn trang tiếp theo)';
+    }
+
+    var isBusy = Boolean(activeState.loadingMore || activeState.ensureAllPromise);
+    var btnMore = document.getElementById('btn-period-load-more');
+    if (btnMore) {
+      btnMore.disabled = isBusy;
+      btnMore.textContent = activeState.loadingMore && !activeState.ensureAllPromise
+        ? '⏳ Đang tải thêm...'
+        : '⬇️ Tải thêm ' + nextBatch + ' đơn';
+    }
+
+    var btnAll = document.getElementById('btn-period-load-all');
+    if (btnAll) {
+      btnAll.disabled = isBusy;
+      var ratio = hasKnownTotal ? (loadedCount + '/' + totalServer) : (loadedCount + '+');
+      btnAll.textContent = activeState.ensureAllPromise
+        ? '⏳ Đang tải toàn bộ (' + ratio + ')...'
+        : '📚 Tải toàn bộ (' + ratio + ')';
+    }
   }
 
   function ensureToolbarMounted() {
@@ -94,7 +265,7 @@
 
     var existingToolbar = document.getElementById('order-period-toolbar');
     if (!existingToolbar) {
-      var anchor = orderView.querySelector('.feature-tabs-bar');
+      var anchor = typeof orderView.querySelector === 'function' ? orderView.querySelector('.feature-tabs-bar') : null;
       var toolbar = document.createElement('div');
       toolbar.id = 'order-period-toolbar';
       toolbar.className = 'period-toolbar-card';
@@ -153,12 +324,13 @@
     }
 
     ensureArchivePanelMounted(orderView);
+    ensureLoadMoreBarMounted(orderView);
     return document.getElementById('order-period-toolbar');
   }
 
   function ensureArchivePanelMounted(orderView) {
     if (document.getElementById('monthly-archive-panel')) return;
-    var anchor = orderView.querySelector('.data-card');
+    var anchor = typeof orderView.querySelector === 'function' ? orderView.querySelector('.data-card') : null;
     var panel = document.createElement('div');
     panel.id = 'monthly-archive-panel';
     panel.className = 'archive-panel-card';
@@ -207,7 +379,9 @@
   function switchOrderStatusTabToAllForPeriodView() {
     var orderView = document.getElementById('view-order-list');
     if (!orderView) return;
-    var allBtn = orderView.querySelector('.feature-tabs-bar button[onclick*="\'all\'"]');
+    var allBtn = typeof orderView.querySelector === 'function'
+      ? orderView.querySelector('.feature-tabs-bar button[onclick*="\'all\'"]')
+      : null;
     if (allBtn && typeof window.filterOrderMainTab === 'function') {
       window.currentOrderMainStatus = 'all';
       window.filterOrderMainTab(allBtn, 'all');
@@ -219,9 +393,12 @@
   function updateActivePeriodLabel(periodMeta, orderCount, totalCount) {
     var label = document.getElementById('order-period-active-label');
     if (!label) return;
-    var countText = typeof totalCount === 'number' ? totalCount : orderCount;
+    var loadedNum = Number(orderCount || 0);
+    var resolvedTotal = typeof totalCount === 'number' && Number.isFinite(totalCount)
+      ? totalCount
+      : (typeof activeState.totalServer === 'number' && Number.isFinite(activeState.totalServer) ? activeState.totalServer : null);
     if (!periodMeta) {
-      label.textContent = 'Đang hiển thị ' + countText + ' đơn hàng.';
+      label.textContent = 'Đang hiển thị ' + (resolvedTotal !== null ? resolvedTotal : loadedNum) + ' đơn hàng.';
       return;
     }
     var scopeNames = {
@@ -233,11 +410,14 @@
       all: 'Tất cả thời gian',
     };
     var title = scopeNames[periodMeta.scope] || periodMeta.scope;
-    var loadedNum = Number(orderCount || 0);
-    var totalNum = Number(countText || 0);
-    var countSummary = (loadedNum > 0 && loadedNum < totalNum)
-      ? 'Đang hiển thị <strong>' + loadedNum + '</strong> / Tổng server: <strong>' + totalNum + '</strong> đơn'
-      : 'Tổng server: <strong>' + totalNum + '</strong> đơn';
+    var countSummary;
+    if (resolvedTotal !== null) {
+      countSummary = (loadedNum > 0 && loadedNum < resolvedTotal)
+        ? 'Đang hiển thị <strong>' + loadedNum + '</strong> / Tổng server: <strong>' + resolvedTotal + '</strong> đơn'
+        : 'Tổng server: <strong>' + resolvedTotal + '</strong> đơn';
+    } else {
+      countSummary = 'Đang hiển thị <strong>' + loadedNum + '</strong> đơn';
+    }
     label.innerHTML =
       'Đang xem: <strong>' + esc(title) + '</strong> — ' + countSummary + ' (' + esc(periodMeta.timezone || 'Asia/Ho_Chi_Minh') + ')';
   }
@@ -245,10 +425,19 @@
   async function selectPeriod(scope, monthValue) {
     ensureToolbarMounted();
     var reqSeq = ++activeState.requestSeq;
-    activeState.expandingKey = '';
     activeState.scope = scope || 'current_month';
-    activeState.month = scope === 'month' ? String(monthValue || '').trim() : '';
+    activeState.month = activeState.scope === 'month' ? String(monthValue || '').trim() : '';
+    activeState.totalServer = null;
+    activeState.loadedPage = INITIAL_AUTO_PAGES;
+    activeState.limit = DEFAULT_LIMIT;
+    activeState.hasNext = false;
+    activeState.nextCursor = null;
+    activeState.loadingMore = false;
+    activeState.loadMorePromise = null;
+    activeState.ensureAllPromise = null;
+    activeState.lastPeriodMeta = null;
     syncToolbarActiveButtons();
+    renderLoadMoreBar();
 
     var reqFn = requester();
     if (!reqFn) return;
@@ -271,27 +460,22 @@
         return;
       }
 
-      var mergedOrders = await fetchRemainingPeriodPages(
-        reqFn,
-        baseQuery,
-        res.json.data,
-        res.json.meta && res.json.meta.pagination
-      );
-      if (activeState.requestSeq !== reqSeq) {
-        return;
-      }
-
+      var orders = mergeOrdersByKey([], [res.json.data]);
       if (!window.__OMIHUB_LIVE_STATE__) window.__OMIHUB_LIVE_STATE__ = {};
-      window.__OMIHUB_LIVE_STATE__.orders = mergedOrders;
+      window.__OMIHUB_LIVE_STATE__.orders = orders;
+
+      var meta = res.json.meta || {};
+      syncPaginationFromMeta(meta, true, orders.length);
+
       switchOrderStatusTabToAllForPeriodView();
       if (typeof window.renderOrdersTable === 'function') {
-        window.renderOrdersTable(mergedOrders);
+        window.renderOrdersTable(orders);
       }
       if (typeof window.updateOrderTabCounters === 'function') {
-        window.updateOrderTabCounters(mergedOrders);
+        window.updateOrderTabCounters(orders);
       }
-      var total = res.json.meta && res.json.meta.pagination ? res.json.meta.pagination.total : mergedOrders.length;
-      updateActivePeriodLabel(res.json.meta && res.json.meta.period, mergedOrders.length, total);
+      updateActivePeriodLabel(meta.period || activeState.lastPeriodMeta, orders.length, activeState.totalServer);
+      renderLoadMoreBar();
       await refreshSummary();
     } finally {
       if (activeState.requestSeq === reqSeq) {
@@ -300,82 +484,266 @@
     }
   }
 
-  async function refreshSummary(ordersResponseMeta) {
+  async function loadNextPage(options) {
+    if (activeState.loadMorePromise) {
+      return activeState.loadMorePromise;
+    }
+    if (!hasMorePages()) {
+      return getLoadedOrders();
+    }
+    var opts = options && typeof options === 'object' ? options : {};
+    var silentRender = opts.silentRender === true;
+    var reqFn = requester();
+    if (!reqFn) {
+      return getLoadedOrders();
+    }
+
+    var reqSeq = activeState.requestSeq;
+    var targetScope = activeState.scope;
+    var targetMonth = activeState.month;
+    var query = {
+      scope: targetScope,
+      limit: activeState.limit || DEFAULT_LIMIT,
+      include_total: 'false',
+    };
+    if (targetScope === 'month' && targetMonth) {
+      query.month = targetMonth;
+    }
+    var usedCursor = Boolean(activeState.nextCursor);
+    if (usedCursor) {
+      query.cursor = activeState.nextCursor;
+    } else {
+      query.page = activeState.loadedPage + 1;
+    }
+
+    activeState.loadingMore = true;
+    renderLoadMoreBar();
+
+    var runPromise = (async function () {
+      try {
+        var res = await reqFn('GET', '/api/v1/orders', { query: query });
+        if (activeState.requestSeq !== reqSeq || activeState.scope !== targetScope || activeState.month !== targetMonth) {
+          return getLoadedOrders();
+        }
+        if (res.status === 401) {
+          if (typeof window.renderOrdersAuthNotice === 'function') {
+            window.renderOrdersAuthNotice();
+          }
+          return getLoadedOrders();
+        }
+        if (!res.ok || !res.json || !Array.isArray(res.json.data)) {
+          if (typeof window.showToast === 'function') {
+            window.showToast('❌ Không tải thêm được đơn hàng: ' + extractErr(res, 'HTTP ' + res.status));
+          }
+          return getLoadedOrders();
+        }
+
+        var incoming = res.json.data;
+        var merged = mergeOrdersByKey(getLoadedOrders(), [incoming]);
+        if (!window.__OMIHUB_LIVE_STATE__) window.__OMIHUB_LIVE_STATE__ = {};
+        window.__OMIHUB_LIVE_STATE__.orders = merged;
+
+        var meta = res.json.meta || {};
+        if (!usedCursor && meta.pagination && Number(meta.pagination.page) > activeState.loadedPage) {
+          activeState.loadedPage = Number(meta.pagination.page);
+        } else if (incoming.length > 0 || usedCursor) {
+          activeState.loadedPage += 1;
+        }
+        syncPaginationFromMeta(meta, false, incoming.length);
+
+        if (!silentRender) {
+          if (typeof window.renderOrdersTable === 'function') {
+            window.renderOrdersTable(merged);
+          }
+          if (typeof window.updateOrderTabCounters === 'function') {
+            window.updateOrderTabCounters(merged);
+          }
+          if (typeof window.updateSelectedOrdersCount === 'function') {
+            window.updateSelectedOrdersCount();
+          }
+          updateActivePeriodLabel(meta.period || activeState.lastPeriodMeta, merged.length, activeState.totalServer);
+          renderLoadMoreBar();
+        }
+        return merged;
+      } catch (err) {
+        if (typeof window.showToast === 'function') {
+          window.showToast('❌ Lỗi tải thêm đơn hàng: ' + (err && err.message ? err.message : 'Unknown error'));
+        }
+        return getLoadedOrders();
+      } finally {
+        if (activeState.requestSeq === reqSeq) {
+          activeState.loadingMore = false;
+        }
+        if (activeState.loadMorePromise === runPromise) {
+          activeState.loadMorePromise = null;
+        }
+        renderLoadMoreBar();
+      }
+    })();
+
+    activeState.loadMorePromise = runPromise;
+    return runPromise;
+  }
+
+  async function ensureAllLoaded(options) {
+    if (activeState.ensureAllPromise) {
+      return activeState.ensureAllPromise;
+    }
+    var opts = options && typeof options === 'object' ? options : {};
+    var reason = typeof opts.reason === 'string' ? opts.reason : '';
+    var maxCap = reason === 'export_csv' ? 500 : 100;
+    var rawMax = Number(opts.maxPages);
+    var maxPages = Number.isFinite(rawMax) && rawMax > 0
+      ? Math.min(Math.trunc(rawMax), maxCap)
+      : MAX_LAZY_LOAD_ALL_PAGES;
+    var onProgress = typeof opts.onProgress === 'function' ? opts.onProgress : null;
+    var startReqSeq = activeState.requestSeq;
+
+    var runAll = (async function () {
+      var pagesFetched = 0;
+      try {
+        while (hasMorePages() && pagesFetched < maxPages && activeState.requestSeq === startReqSeq) {
+          var prevLen = getLoadedOrders().length;
+          var prevCursor = activeState.nextCursor;
+          var prevPage = activeState.loadedPage;
+          await loadNextPage({ silentRender: true });
+          pagesFetched++;
+          var currentOrders = getLoadedOrders();
+          if (onProgress) {
+            try {
+              onProgress({
+                pagesFetched: pagesFetched,
+                loadedCount: currentOrders.length,
+                totalServer: activeState.totalServer,
+                hasMore: hasMorePages(),
+                reason: reason,
+              });
+            } catch (_) {}
+          }
+          if (
+            activeState.nextCursor === prevCursor &&
+            activeState.loadedPage === prevPage &&
+            currentOrders.length === prevLen
+          ) {
+            break;
+          }
+        }
+        if (pagesFetched > 0) {
+          var finalOrders = getLoadedOrders();
+          if (typeof window.renderOrdersTable === 'function') {
+            window.renderOrdersTable(finalOrders);
+          }
+          if (typeof window.updateOrderTabCounters === 'function') {
+            window.updateOrderTabCounters(finalOrders);
+          }
+          if (typeof window.updateSelectedOrdersCount === 'function') {
+            window.updateSelectedOrdersCount();
+          }
+          updateActivePeriodLabel(activeState.lastPeriodMeta, finalOrders.length, activeState.totalServer);
+        }
+        return getLoadedOrders();
+      } finally {
+        if (activeState.ensureAllPromise === runAll) {
+          activeState.ensureAllPromise = null;
+        }
+        renderLoadMoreBar();
+      }
+    })();
+
+    activeState.ensureAllPromise = runAll;
+    renderLoadMoreBar();
+    return runAll;
+  }
+
+  function applySummaryToDom(s) {
+    if (!s) return;
+    var lblCurr = document.getElementById('label-period-current-month');
+    if (lblCurr && s.currentMonth) lblCurr.textContent = 'Tháng hiện tại (' + s.currentMonth + ')';
+    var bCurr = document.getElementById('badge-current-month-count');
+    if (bCurr) bCurr.textContent = String(s.currentMonthOrders ?? 0);
+    var bHist = document.getElementById('badge-history-count');
+    if (bHist) bHist.textContent = String(s.historyOrders ?? 0);
+    var bPend = document.getElementById('badge-old-pending-count');
+    if (bPend) bPend.textContent = String(s.oldPendingCount ?? 0);
+    var bComp = document.getElementById('badge-old-complaints-count');
+    if (bComp) bComp.textContent = String(s.oldComplaintsCount ?? 0);
+
+    var archiveMonthInput = document.getElementById('archive-period-key-input');
+    if (archiveMonthInput && !archiveMonthInput.value && s.currentMonth) {
+      archiveMonthInput.value = s.currentMonth;
+    }
+  }
+
+  async function refreshSummary(ordersResponseMeta, options) {
     ensureToolbarMounted();
+    var metaArg = ordersResponseMeta;
+    var optsArg = options;
+    if (
+      metaArg &&
+      typeof metaArg === 'object' &&
+      !metaArg.period &&
+      !metaArg.pagination &&
+      !('nextCursor' in metaArg) &&
+      ('force' in metaArg)
+    ) {
+      optsArg = metaArg;
+      metaArg = null;
+    }
+
+    if (metaArg && (metaArg.period || metaArg.pagination || 'nextCursor' in metaArg)) {
+      var liveOrdersCount = getLoadedOrders().length;
+      syncPaginationFromMeta(metaArg, true, liveOrdersCount);
+      updateActivePeriodLabel(metaArg.period || activeState.lastPeriodMeta, liveOrdersCount, activeState.totalServer);
+      renderLoadMoreBar();
+    }
+
     var reqFn = requester();
     if (!reqFn) return null;
 
-    if (ordersResponseMeta && ordersResponseMeta.period) {
-      var liveOrders = window.__OMIHUB_LIVE_STATE__ && Array.isArray(window.__OMIHUB_LIVE_STATE__.orders)
-        ? window.__OMIHUB_LIVE_STATE__.orders.length
-        : 0;
-      var total = ordersResponseMeta.pagination ? ordersResponseMeta.pagination.total : liveOrders;
-      updateActivePeriodLabel(ordersResponseMeta.period, liveOrders, total);
-
-      var totalPages = Number(ordersResponseMeta.pagination && ordersResponseMeta.pagination.totalPages ? ordersResponseMeta.pagination.totalPages : 1);
-      var capTotal = Math.min(Number(total || 0), MAX_AUTO_PAGES * 200);
-      var expandScope = ordersResponseMeta.period.scope || activeState.scope;
-      var expandMonth = ordersResponseMeta.period.month || activeState.month || '';
-      var expectedActiveMonth = expandScope === 'month' ? expandMonth : '';
-      var expandKey = expandScope + '|' + expectedActiveMonth + '|' + total + '|' + liveOrders;
-
-      if (totalPages > 1 && liveOrders > 0 && liveOrders < capTotal && activeState.expandingKey !== expandKey) {
-        var startReqSeq = activeState.requestSeq;
-        activeState.expandingKey = expandKey;
-        var baseQuery = Object.assign(
-          { scope: expandScope, page: 1, limit: Number(ordersResponseMeta.pagination.limit || 200) },
-          expandScope === 'month' && expandMonth ? { month: expandMonth } : {}
-        );
-        fetchRemainingPeriodPages(reqFn, baseQuery, window.__OMIHUB_LIVE_STATE__.orders, ordersResponseMeta.pagination)
-          .then(function (merged) {
-            if (activeState.expandingKey !== expandKey || activeState.requestSeq !== startReqSeq) return;
-            activeState.expandingKey = '';
-            if (activeState.scope !== expandScope || activeState.month !== expectedActiveMonth) return;
-            if (merged.length > (window.__OMIHUB_LIVE_STATE__?.orders?.length || 0)) {
-              window.__OMIHUB_LIVE_STATE__.orders = merged;
-              if (typeof window.renderOrdersTable === 'function') {
-                window.renderOrdersTable(merged);
-              }
-              if (typeof window.updateOrderTabCounters === 'function') {
-                window.updateOrderTabCounters(merged);
-              }
-              updateActivePeriodLabel(ordersResponseMeta.period, merged.length, total);
-            }
-          })
-          .catch(function () {
-            if (activeState.expandingKey === expandKey) activeState.expandingKey = '';
-          });
-      }
-    }
-
-    var token = (window.localStorage.getItem('omihub_staff_token') || '').trim();
+    var token = (window.localStorage && typeof window.localStorage.getItem === 'function'
+      ? (window.localStorage.getItem('omihub_staff_token') || '')
+      : '').trim();
     if (!token) return null;
 
-    try {
-      var res = await reqFn('GET', '/api/v1/orders/period-summary');
-      if (!res.ok || !res.json || !res.json.data) return null;
-      var s = res.json.data;
-      activeState.summary = s;
-
-      var lblCurr = document.getElementById('label-period-current-month');
-      if (lblCurr && s.currentMonth) lblCurr.textContent = 'Tháng hiện tại (' + s.currentMonth + ')';
-      var bCurr = document.getElementById('badge-current-month-count');
-      if (bCurr) bCurr.textContent = String(s.currentMonthOrders ?? 0);
-      var bHist = document.getElementById('badge-history-count');
-      if (bHist) bHist.textContent = String(s.historyOrders ?? 0);
-      var bPend = document.getElementById('badge-old-pending-count');
-      if (bPend) bPend.textContent = String(s.oldPendingCount ?? 0);
-      var bComp = document.getElementById('badge-old-complaints-count');
-      if (bComp) bComp.textContent = String(s.oldComplaintsCount ?? 0);
-
-      var archiveMonthInput = document.getElementById('archive-period-key-input');
-      if (archiveMonthInput && !archiveMonthInput.value && s.currentMonth) {
-        archiveMonthInput.value = s.currentMonth;
-      }
-      return s;
-    } catch (_) {
-      return null;
+    var force = Boolean(optsArg && optsArg.force === true);
+    var scopeKey = activeState.scope + '|' + (activeState.scope === 'month' ? activeState.month : '');
+    if (
+      !force &&
+      activeState.summary &&
+      activeState.lastSummaryToken === token &&
+      activeState.lastSummaryScopeKey === scopeKey &&
+      (Date.now() - activeState.lastSummaryAt) < SUMMARY_COALESCE_MS
+    ) {
+      applySummaryToDom(activeState.summary);
+      return activeState.summary;
     }
+
+    if (activeState.summaryInFlight) {
+      return activeState.summaryInFlight;
+    }
+
+    var fetchPromise = (async function () {
+      try {
+        var res = await reqFn('GET', '/api/v1/orders/period-summary');
+        if (!res || !res.ok || !res.json || !res.json.data) return null;
+        var s = res.json.data;
+        activeState.summary = s;
+        activeState.lastSummaryAt = Date.now();
+        activeState.lastSummaryScopeKey = scopeKey;
+        activeState.lastSummaryToken = token;
+        applySummaryToDom(s);
+        return s;
+      } catch (_) {
+        return null;
+      } finally {
+        if (activeState.summaryInFlight === fetchPromise) {
+          activeState.summaryInFlight = null;
+        }
+      }
+    })();
+
+    activeState.summaryInFlight = fetchPromise;
+    return fetchPromise;
   }
 
   async function toggleArchivePanel() {
@@ -483,11 +851,23 @@
     }
   }
 
+  if (typeof window.addEventListener === 'function' && !window.__shvPeriodOrdersMutatedBound) {
+    window.__shvPeriodOrdersMutatedBound = true;
+    window.addEventListener('omihub:orders-mutated', function () {
+      invalidateSummaryCache();
+    });
+  }
+
   window.OmiHubOrderPeriodHistory = {
     init: ensureToolbarMounted,
     getActiveQuery: getActiveQuery,
     selectPeriod: selectPeriod,
     refreshSummary: refreshSummary,
     loadArchiveBatches: loadArchiveBatches,
+    hasMorePages: hasMorePages,
+    loadNextPage: loadNextPage,
+    ensureAllLoaded: ensureAllLoaded,
+    getPaginationState: getPaginationState,
+    invalidateSummaryCache: invalidateSummaryCache,
   };
 })(window, document);

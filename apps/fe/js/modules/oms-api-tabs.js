@@ -3,6 +3,8 @@ import { fmt, showToast as defaultToast } from '../utils/helpers.js'
 
 const ORDER_POLL_MS = 30000
 const MODULE_POLL_MS = 60000
+const IDLE_TIMEOUT_MS = 5 * 60 * 1000
+const REALTIME_BACKOFF_MS = 90000
 const ROW_LIMIT = 120
 
 const tabs = [
@@ -28,8 +30,15 @@ const state = {
   orderTimer: null,
   moduleTimer: null,
   visibilityHandler: null,
+  activityHandler: null,
   isPollingOrders: false,
   isPollingModules: false,
+  inFlightDashboardNow: null,
+  lastOrderPollAt: 0,
+  lastModulePollAt: 0,
+  lastActivityAt: Date.now(),
+  activityThrottleAt: 0,
+  isIdle: false,
   loadOrders: null,
   toast: defaultToast
 }
@@ -103,6 +112,60 @@ function describeOrderChange(previous, current) {
 
 function isSafeToRefreshTable() {
   return document.visibilityState === 'visible' && !document.querySelector('.oms-chk:checked')
+}
+
+function isUserIdle(now = Date.now()) {
+  return (now - state.lastActivityAt) >= IDLE_TIMEOUT_MS
+}
+
+function shouldSkipOrderPollForRealtime(now = Date.now()) {
+  const wsUpdatedAt = Number(window.__omsRealtimeUpdatedAt || 0)
+  if (!wsUpdatedAt) return false
+  return (now - wsUpdatedAt) < REALTIME_BACKOFF_MS && (now - state.lastOrderPollAt) < REALTIME_BACKOFF_MS
+}
+
+function stopPollingTimers() {
+  if (state.orderTimer) {
+    clearInterval(state.orderTimer)
+    state.orderTimer = null
+  }
+  if (state.moduleTimer) {
+    clearInterval(state.moduleTimer)
+    state.moduleTimer = null
+  }
+}
+
+function startPollingTimers() {
+  if (document.visibilityState !== 'visible' || isUserIdle()) return
+  if (!state.orderTimer) {
+    state.orderTimer = setInterval(() => {
+      if (document.visibilityState !== 'visible') {
+        stopPollingTimers()
+        return
+      }
+      if (isUserIdle()) {
+        state.isIdle = true
+        stopPollingTimers()
+        return
+      }
+      if (shouldSkipOrderPollForRealtime()) return
+      pollApiDashboardOrders({ silent: true })
+    }, ORDER_POLL_MS)
+  }
+  if (!state.moduleTimer) {
+    state.moduleTimer = setInterval(() => {
+      if (document.visibilityState !== 'visible') {
+        stopPollingTimers()
+        return
+      }
+      if (isUserIdle()) {
+        state.isIdle = true
+        stopPollingTimers()
+        return
+      }
+      loadApiDashboardTabs({ silent: true })
+    }, MODULE_POLL_MS)
+  }
 }
 
 function renderTabs() {
@@ -287,8 +350,9 @@ function snapshotMap(rows) {
   return Object.fromEntries(rows.map(order => [String(order.order_id), { order, signature: orderSignature(order) }]))
 }
 
-export async function pollApiDashboardOrders({ silent = false } = {}) {
+export async function pollApiDashboardOrders({ silent = false, force = false } = {}) {
   if (document.visibilityState !== 'visible' || state.isPollingOrders) return
+  if (!force && (isUserIdle() || shouldSkipOrderPollForRealtime())) return
   state.isPollingOrders = true
   try {
     const payload = await fetchRecentOrders()
@@ -309,6 +373,7 @@ export async function pollApiDashboardOrders({ silent = false } = {}) {
 
     state.recentOrders = rows
     state.signatures = next
+    state.lastOrderPollAt = Date.now()
     state.lastOrderCheckAt = new Date().toLocaleTimeString('vi-VN', { hour: '2-digit', minute: '2-digit', second: '2-digit' })
 
     if (changes.length) {
@@ -326,13 +391,15 @@ export async function pollApiDashboardOrders({ silent = false } = {}) {
   }
 }
 
-export async function loadApiDashboardTabs({ silent = false } = {}) {
+export async function loadApiDashboardTabs({ silent = false, force = false } = {}) {
   if (document.visibilityState !== 'visible' || state.isPollingModules) return
+  if (!force && isUserIdle()) return
   state.isPollingModules = true
   try {
     const response = await fetch(`${API}/api/advanced/modules?limit=8`, { cache: 'no-store' })
     if (!response.ok) throw new Error('Không tải được module API')
     state.modules = await response.json()
+    state.lastModulePollAt = Date.now()
     state.lastModuleCheckAt = new Date().toLocaleTimeString('vi-VN', { hour: '2-digit', minute: '2-digit', second: '2-digit' })
     renderPanel()
   } catch (error) {
@@ -342,12 +409,23 @@ export async function loadApiDashboardTabs({ silent = false } = {}) {
   }
 }
 
-export async function loadApiDashboardNow() {
+export async function loadApiDashboardNow(options = {}) {
   if (document.visibilityState !== 'visible') return
-  await Promise.all([
-    pollApiDashboardOrders({ silent: true }),
-    loadApiDashboardTabs({ silent: true })
-  ])
+  if (state.inFlightDashboardNow) return state.inFlightDashboardNow
+
+  const skipOrdersForRealtime = Boolean(options && options.skipRealtimeOrders)
+  const run = Promise.all([
+    skipOrdersForRealtime
+      ? Promise.resolve()
+      : pollApiDashboardOrders({ silent: true, force: true }),
+    loadApiDashboardTabs({ silent: true, force: true })
+  ]).finally(() => {
+    if (state.inFlightDashboardNow === run) {
+      state.inFlightDashboardNow = null
+    }
+  })
+  state.inFlightDashboardNow = run
+  return run
 }
 
 export async function runApiDashboardAction(action) {
@@ -380,6 +458,17 @@ export function updateApiDashboardVisibleOrders(rows = [], total = 0) {
   state.totalVisibleOrders = total || 0
 }
 
+function resumeDashboardIfStale() {
+  const now = Date.now()
+  if (document.visibilityState !== 'visible') return
+  startPollingTimers()
+  const orderStale = (!state.lastOrderPollAt || (now - state.lastOrderPollAt) >= ORDER_POLL_MS) && !shouldSkipOrderPollForRealtime(now)
+  const moduleStale = !state.lastModulePollAt || (now - state.lastModulePollAt) >= MODULE_POLL_MS
+  if (orderStale || moduleStale) {
+    loadApiDashboardNow({ skipRealtimeOrders: !orderStale })
+  }
+}
+
 export function initApiDashboardTabs(options = {}) {
   state.loadOrders = options.loadOrders || null
   state.toast = options.showToast || defaultToast
@@ -387,22 +476,35 @@ export function initApiDashboardTabs(options = {}) {
   window.runApiDashboardAction = runApiDashboardAction
   window.loadApiDashboardNow = loadApiDashboardNow
   window.updateApiDashboardVisibleOrders = updateApiDashboardVisibleOrders
+  if (!state.activityHandler) {
+    state.activityHandler = () => {
+      const now = Date.now()
+      if ((now - state.activityThrottleAt) < 1000) return
+      state.activityThrottleAt = now
+      const wasIdle = state.isIdle || isUserIdle(now)
+      state.lastActivityAt = now
+      state.isIdle = false
+      if (wasIdle && document.visibilityState === 'visible') {
+        resumeDashboardIfStale()
+      }
+    }
+    document.addEventListener('pointerdown', state.activityHandler, { passive: true })
+    document.addEventListener('keydown', state.activityHandler, { passive: true })
+    document.addEventListener('scroll', state.activityHandler, { passive: true, capture: true })
+  }
   if (!state.visibilityHandler) {
     state.visibilityHandler = () => {
-      if (document.visibilityState === 'visible') loadApiDashboardNow()
+      if (document.visibilityState === 'visible') {
+        state.lastActivityAt = Date.now()
+        state.isIdle = false
+        resumeDashboardIfStale()
+      } else {
+        stopPollingTimers()
+      }
     }
     document.addEventListener('visibilitychange', state.visibilityHandler)
   }
   renderPanel()
   loadApiDashboardNow()
-  if (!state.orderTimer) {
-    state.orderTimer = setInterval(() => {
-      if (document.visibilityState === 'visible') pollApiDashboardOrders({ silent: true })
-    }, ORDER_POLL_MS)
-  }
-  if (!state.moduleTimer) {
-    state.moduleTimer = setInterval(() => {
-      if (document.visibilityState === 'visible') loadApiDashboardTabs({ silent: true })
-    }, MODULE_POLL_MS)
-  }
+  startPollingTimers()
 }

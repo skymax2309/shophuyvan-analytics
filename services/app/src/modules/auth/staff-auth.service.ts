@@ -655,15 +655,24 @@ export async function ensureUserTokenVersion(db: D1Database, userId: string): Pr
   }
 }
 
-/**
- * Server-side session verification against `system_auth_settings`, `staff_session_controls`, and `users`.
- * Preserves backwards-compatibility with stateless test JWTs (`sv` unset) until `strict_user_existence` is enabled.
- */
-export async function verifyActiveSession(db: D1Database, claims: StaffJwtClaims): Promise<void> {
-  if (!claims || typeof claims.sub !== 'string' || !claims.sub.trim()) {
-    throw new Error('SESSION_REVOKED: Missing subject claim in session token.');
-  }
+interface CoalescedActiveSessionRow {
+  readonly strict_user_existence: string | null;
+  readonly ctrl_user_id: string | null;
+  readonly ctrl_token_version: number | null;
+  readonly ctrl_min_iat_sec: number | null;
+  readonly ctrl_revoked_permanently: number | null;
+  readonly user_id: string | null;
+  readonly user_status: string | null;
+}
 
+/**
+ * Legacy 3-query sequential session verification fallback for partial pre-0010 schemas
+ * or minimal unit-test mock DBs that match only single-table SQL statements.
+ */
+async function verifyActiveSessionSequentialFallback(
+  db: D1Database,
+  claims: StaffJwtClaims
+): Promise<void> {
   let strictUserExistence = false;
   try {
     const setting = await db
@@ -736,6 +745,82 @@ export async function verifyActiveSession(db: D1Database, claims: StaffJwtClaims
     if (!isMissingTableError(err, 'users')) {
       throw err;
     }
+  }
+}
+
+/**
+ * Server-side session verification against `system_auth_settings`, `staff_session_controls`, and `users`.
+ * Coalesces all 3 live D1 reads into 1 query (never cached so revocations/locks apply instantaneously),
+ * falling back to sequential reads only for pre-0010 partial schemas or single-table mock DBs.
+ */
+export async function verifyActiveSession(db: D1Database, claims: StaffJwtClaims): Promise<void> {
+  if (!claims || typeof claims.sub !== 'string' || !claims.sub.trim()) {
+    throw new Error('SESSION_REVOKED: Missing subject claim in session token.');
+  }
+
+  let row: CoalescedActiveSessionRow | null | undefined;
+  try {
+    row = await db
+      .prepare(
+        `SELECT
+           s.value AS strict_user_existence,
+           c.user_id AS ctrl_user_id,
+           c.token_version AS ctrl_token_version,
+           c.min_iat_sec AS ctrl_min_iat_sec,
+           c.revoked_permanently AS ctrl_revoked_permanently,
+           u.id AS user_id,
+           u.status AS user_status
+         FROM (SELECT 1) AS _anchor
+         LEFT JOIN system_auth_settings s ON s.key = 'strict_user_existence'
+         LEFT JOIN staff_session_controls c ON c.user_id = ?
+         LEFT JOIN users u ON u.id = ?
+         LIMIT 1;`
+      )
+      .bind(claims.sub, claims.sub)
+      .first<CoalescedActiveSessionRow>();
+  } catch (err) {
+    if (
+      isMissingTableError(err, 'system_auth_settings') ||
+      isMissingTableError(err, 'staff_session_controls') ||
+      isMissingTableError(err, 'users')
+    ) {
+      return verifyActiveSessionSequentialFallback(db, claims);
+    }
+    throw err;
+  }
+
+  if (!row) {
+    return verifyActiveSessionSequentialFallback(db, claims);
+  }
+
+  if (row.ctrl_user_id) {
+    if (Number(row.ctrl_revoked_permanently) === 1) {
+      throw new Error('SESSION_REVOKED: This staff session has been permanently revoked.');
+    }
+    const currentVersion = Number(row.ctrl_token_version) || 1;
+    if (claims.tv !== undefined && claims.tv < currentVersion) {
+      throw new Error('SESSION_REVOKED: Session token version has been superseded or logged out.');
+    }
+    const minIatSec = Number(row.ctrl_min_iat_sec) || 0;
+    if (claims.tv === undefined && minIatSec > 0 && claims.iat < minIatSec) {
+      throw new Error('SESSION_REVOKED: Stateless session token predates revocation boundary.');
+    }
+  }
+
+  const strictUserExistence = row.strict_user_existence === 'true';
+
+  if (claims.sv === 1 || strictUserExistence) {
+    if (!row.user_id) {
+      throw new Error('SESSION_USER_REVOKED: Staff account does not exist or has been purged.');
+    }
+    if (row.user_status !== 'ACTIVE') {
+      throw new Error('ACCOUNT_LOCKED: This internal staff account is locked.');
+    }
+    return;
+  }
+
+  if (row.user_id && row.user_status !== 'ACTIVE') {
+    throw new Error('ACCOUNT_LOCKED: This internal staff account is locked.');
   }
 }
 

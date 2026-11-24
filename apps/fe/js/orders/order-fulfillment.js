@@ -88,7 +88,7 @@
     } else {
       // chua-xu-ly or cho-thanh-toan
       container.innerHTML = `
-        <button class="btn btn-primary" style="height:34px; padding:0 12px; font-size:12px;" onclick="window.openModal('modal-prepare-orders')">
+        <button class="btn btn-primary" style="height:34px; padding:0 12px; font-size:12px;" onclick="openModalPrepareOrders()">
           📦 Chuẩn bị hàng
         </button>
         <button class="btn btn-outline" style="height:34px; padding:0 12px; font-size:12px;" onclick="printInstantOrders()">
@@ -111,8 +111,20 @@
   }
 
   // 2. GET SELECTED ORDERS HELPER
+  function getActiveOrdersPool() {
+    const baseOrders = window.__OMIHUB_LIVE_STATE__?.orders || [];
+    if (
+      transientServerSearchState &&
+      Array.isArray(transientServerSearchState.orders) &&
+      transientServerSearchState.orders.length > 0
+    ) {
+      return mergeOrderRowsByKey(baseOrders, transientServerSearchState.orders);
+    }
+    return baseOrders;
+  }
+
   function getSelectedOrders() {
-    const orders = window.__OMIHUB_LIVE_STATE__?.orders || [];
+    const orders = getActiveOrdersPool();
     const cbs = Array.from(document.querySelectorAll('.order-cb:checked'));
     const selectedSns = cbs.map(cb => cb.closest('tr')?.getAttribute('data-ordersn')).filter(Boolean);
     return orders.filter(o => selectedSns.includes(o.order_sn));
@@ -410,25 +422,31 @@
     if (bannerEl) bannerEl.style.display = 'block';
     if (countEl) countEl.innerText = count;
     if (willPrintEl) willPrintEl.innerText = printableCount;
+    const scopeSummary = getPartialPageSelectionSummary();
+    const partialScopeNote = (scopeSummary && count > 0)
+      ? `<div style="margin-top:6px; font-size:11.5px; color:#92400e;">⚠️ Phạm vi chọn: chỉ trong <strong>${scopeSummary.loadedCount}${scopeSummary.totalServer !== null ? '/' + scopeSummary.totalServer : '+'}</strong> đơn đã tải của kỳ hiện tại.</div>`
+      : '';
     if (summaryEl) {
       if (count === 0) {
         summaryEl.innerHTML = '⚠️ Chưa có đơn hàng nào được chọn. Hãy chọn ít nhất 1 đơn hàng để in phiếu.';
       } else if (incompleteSelected.length > 0) {
-        summaryEl.innerHTML = `⚠️ Có <strong>${incompleteSelected.length}</strong>/${count} đơn chưa đủ dữ liệu (sản phẩm/trạng thái/tiền Core) sẽ bị bỏ qua. Sẵn sàng in <strong>${printableCount}</strong> đơn hợp lệ.`;
+        summaryEl.innerHTML = `⚠️ Có <strong>${incompleteSelected.length}</strong>/${count} đơn chưa đủ dữ liệu (sản phẩm/trạng thái/tiền Core) sẽ bị bỏ qua. Sẵn sàng in <strong>${printableCount}</strong> đơn hợp lệ.${partialScopeNote}`;
       } else {
-        summaryEl.innerHTML = `Bạn đang chọn <strong>${count}</strong> đơn hàng. Hệ thống sẽ in tem A6 kèm Watermark & Hotline đã lưu.`;
+        summaryEl.innerHTML = `Bạn đang chọn <strong>${count}</strong> đơn hàng. Hệ thống sẽ in tem A6 kèm Watermark & Hotline đã lưu.${partialScopeNote}`;
       }
     }
     window.openModal('modal-print-shipping-label');
   }
 
   // 5B. EXPORT ORDERS CSV & ADVANCED FILTER MODAL
+  let exportOrdersCsvInFlight = null;
+
   function csvCell(val) {
     const str = val == null ? '' : String(val);
     return `"${str.replace(/"/g, '""')}"`;
   }
 
-  function exportOrdersCsv() {
+  function finalizeOrdersCsvExport() {
     const selected = getSelectedOrders();
     const allOrders = (window.__OMIHUB_LIVE_STATE__?.orders || []).filter(o => !/^(SHP_|LZD_|TTS_)\d+$/.test(o.order_sn || ''));
     const sourceOrders = selected.length > 0 ? selected : allOrders;
@@ -497,6 +515,46 @@
     }
     window.showToast(`📊 Đã xuất ${sourceOrders.length} đơn hàng ra file CSV (${filename})`);
     return window.__OMIHUB_LAST_CSV_EXPORT__;
+  }
+
+  function openModalPrepareOrders() {
+    syncSelectionScopeTransparency();
+    if (typeof window.openModal === 'function') {
+      window.openModal('modal-prepare-orders');
+    }
+  }
+
+  function exportOrdersCsv() {
+    const selected = getSelectedOrders();
+    const periodApi = window.OmiHubOrderPeriodHistory;
+    if (
+      selected.length === 0 &&
+      periodApi &&
+      typeof periodApi.hasMorePages === 'function' &&
+      periodApi.hasMorePages() &&
+      typeof periodApi.ensureAllLoaded === 'function'
+    ) {
+      if (exportOrdersCsvInFlight) return exportOrdersCsvInFlight;
+      if (typeof window.showToast === 'function') {
+        window.showToast('⏳ Đang tải đủ dữ liệu các trang còn lại trước khi xuất CSV...');
+      }
+      exportOrdersCsvInFlight = Promise.resolve(periodApi.ensureAllLoaded({ maxPages: 500, reason: 'export_csv' }))
+        .then(() => {
+          if (typeof periodApi.hasMorePages === 'function' && periodApi.hasMorePages()) {
+            const loaded = (window.__OMIHUB_LIVE_STATE__?.orders || []).length;
+            if (typeof window.showToast === 'function') {
+              window.showToast(`⚠️ Chưa thể tải đủ toàn bộ đơn để xuất CSV (mới tải ${loaded} đơn). Vui lòng thu hẹp bộ lọc tháng rồi thử lại.`);
+            }
+            return null;
+          }
+          return finalizeOrdersCsvExport();
+        })
+        .finally(() => {
+          exportOrdersCsvInFlight = null;
+        });
+      return exportOrdersCsvInFlight;
+    }
+    return finalizeOrdersCsvExport();
   }
 
   function openModalOrderFilter() {
@@ -634,6 +692,7 @@
     const selected = getSelectedOrders();
     const countEl = document.getElementById('pick-selected-count');
     if (countEl) countEl.innerText = selected.length;
+    syncSelectionScopeTransparency();
     window.openModal('modal-assign-picking');
   }
 
@@ -1221,7 +1280,236 @@
   }
 
   // 13. ORDER TABLE RENDERING & FILTERING CONTROLLERS
+  const SERVER_SEARCH_DEBOUNCE_MS = 350;
+  const SERVER_SEARCH_CACHE_TTL_MS = 30000;
+  let serverSearchTimer = null;
+  let serverSearchSeq = 0;
+  let serverSearchInFlightQuery = '';
+  let isRenderingServerSearchResults = false;
+  let transientServerSearchState = null;
+  const completedServerSearches = new Map();
+
+  function mergeOrderRowsByKey(baseList, extraList) {
+    const seen = new Set();
+    const merged = [];
+    const pushOrder = (o) => {
+      if (!o) return;
+      const k = String(o.id || '') + '::' + String(o.shop_id || o.shopId || '') + '::' + String(o.order_sn || '');
+      if (seen.has(k)) return;
+      seen.add(k);
+      merged.push(o);
+    };
+    (Array.isArray(baseList) ? baseList : []).forEach(pushOrder);
+    (Array.isArray(extraList) ? extraList : []).forEach(pushOrder);
+    return merged;
+  }
+
+  function getScopedServerSearchCacheKey(rawQuery) {
+    const periodApi = window.OmiHubOrderPeriodHistory;
+    const pState = periodApi && typeof periodApi.getPaginationState === 'function'
+      ? periodApi.getPaginationState()
+      : null;
+    const scopePart = pState ? `${pState.scope || ''}:${pState.month || ''}` : 'default';
+    const shopSel = typeof document.getElementById === 'function' ? document.getElementById('filter-shop-select') : null;
+    const selectedShop = shopSel && typeof shopSel.value === 'string' ? shopSel.value.trim() : '';
+    const shopPart = selectedShop && selectedShop !== 'all' ? selectedShop : '*';
+    return `${scopePart}|${shopPart}|${String(rawQuery || '').trim().toLowerCase()}`;
+  }
+
+  function cancelPendingServerSearch() {
+    if (serverSearchTimer) {
+      clearTimeout(serverSearchTimer);
+      serverSearchTimer = null;
+    }
+  }
+
+  function renderTransientServerSearchOverlay(cacheKey, matchedOrders) {
+    const baseLoaded = Array.isArray(window.__OMIHUB_LIVE_STATE__?.orders)
+      ? window.__OMIHUB_LIVE_STATE__.orders
+      : [];
+    const displayOrders = mergeOrderRowsByKey(baseLoaded, matchedOrders);
+    transientServerSearchState = { cacheKey, orders: matchedOrders };
+    isRenderingServerSearchResults = true;
+    try {
+      const renderFn = typeof window.renderOrdersTable === 'function' ? window.renderOrdersTable : renderOrdersTable;
+      if (typeof renderFn === 'function') {
+        renderFn(displayOrders);
+      }
+    } finally {
+      isRenderingServerSearchResults = false;
+    }
+  }
+
+  async function executeScopedOrderServerSearch(rawQuery, seq) {
+    const reqFn = getApiRequester();
+    const periodApi = window.OmiHubOrderPeriodHistory;
+    if (!reqFn || !periodApi || typeof periodApi.hasMorePages !== 'function' || !periodApi.hasMorePages()) {
+      return;
+    }
+    const trimmed = String(rawQuery || '').trim();
+    if (trimmed.length < 4) return;
+    const cacheKey = getScopedServerSearchCacheKey(trimmed);
+    if (serverSearchInFlightQuery === cacheKey) return;
+
+    const pState = typeof periodApi.getPaginationState === 'function' ? periodApi.getPaginationState() : null;
+    const queryPairs = [
+      'search=' + encodeURIComponent(trimmed),
+      'limit=20',
+      'include_total=false',
+    ];
+    if (pState && pState.scope) {
+      queryPairs.push('scope=' + encodeURIComponent(pState.scope));
+      if (pState.scope !== 'all') {
+        queryPairs.push('enforce_period=1');
+      }
+    }
+    if (pState && pState.scope === 'month' && pState.month) {
+      queryPairs.push('month=' + encodeURIComponent(pState.month));
+    }
+    const shopSel = typeof document.getElementById === 'function' ? document.getElementById('filter-shop-select') : null;
+    const selectedShop = shopSel && typeof shopSel.value === 'string' ? shopSel.value.trim() : '';
+    if (selectedShop && selectedShop !== 'all') {
+      queryPairs.push('shop_id=' + encodeURIComponent(selectedShop));
+    }
+
+    serverSearchInFlightQuery = cacheKey;
+    try {
+      const url = `/api/v1/orders?${queryPairs.join('&')}`;
+      const res = await reqFn('GET', url);
+      const fetchedOrders = res && res.ok && res.json && Array.isArray(res.json.data) ? res.json.data : [];
+      completedServerSearches.set(cacheKey, { fetchedAt: Date.now(), orders: fetchedOrders });
+      if (completedServerSearches.size > 50) {
+        const firstKey = completedServerSearches.keys().next().value;
+        if (firstKey !== undefined) completedServerSearches.delete(firstKey);
+      }
+      if (seq !== serverSearchSeq) return;
+      const currentInput = typeof document.getElementById === 'function' ? document.getElementById('order-search-input') : null;
+      const currentVal = (currentInput?.value || '').trim();
+      if (currentVal.toLowerCase() !== trimmed.toLowerCase()) return;
+
+      if (fetchedOrders.length > 0) {
+        renderTransientServerSearchOverlay(cacheKey, fetchedOrders);
+      }
+    } catch (_searchErr) {
+      // Non-blocking fallback failure
+    } finally {
+      if (serverSearchInFlightQuery === cacheKey) {
+        serverSearchInFlightQuery = '';
+      }
+    }
+  }
+
+  function maybeScheduleOrderServerSearch(rawQuery, visibleCount) {
+    if (isRenderingServerSearchResults) return;
+    const trimmed = String(rawQuery || '').trim();
+    const periodApi = window.OmiHubOrderPeriodHistory;
+    const hasMore = Boolean(periodApi && typeof periodApi.hasMorePages === 'function' && periodApi.hasMorePages());
+    if (!hasMore || trimmed.length < 4 || visibleCount > 0) {
+      cancelPendingServerSearch();
+      return;
+    }
+    const cacheKey = getScopedServerSearchCacheKey(trimmed);
+    if (serverSearchInFlightQuery === cacheKey) return;
+    const cached = completedServerSearches.get(cacheKey);
+    if (cached && (Date.now() - cached.fetchedAt) < SERVER_SEARCH_CACHE_TTL_MS) {
+      if (cached.orders.length > 0) {
+        renderTransientServerSearchOverlay(cacheKey, cached.orders);
+      }
+      return;
+    }
+    cancelPendingServerSearch();
+    const seq = ++serverSearchSeq;
+    serverSearchTimer = setTimeout(() => {
+      serverSearchTimer = null;
+      executeScopedOrderServerSearch(trimmed, seq);
+    }, SERVER_SEARCH_DEBOUNCE_MS);
+  }
+
+  function getPartialPageSelectionSummary() {
+    const periodApi = window.OmiHubOrderPeriodHistory;
+    const hasMore = Boolean(periodApi && typeof periodApi.hasMorePages === 'function' && periodApi.hasMorePages());
+    if (!hasMore) return null;
+    const pState = typeof periodApi.getPaginationState === 'function' ? periodApi.getPaginationState() : null;
+    const validLoaded = (window.__OMIHUB_LIVE_STATE__?.orders || []).filter(o => !/^(SHP_|LZD_|TTS_)\d+$/.test(o.order_sn || '')).length;
+    const totalServer = pState && typeof pState.totalServer === 'number' && Number.isFinite(pState.totalServer)
+      ? pState.totalServer
+      : null;
+    const selectedCount = typeof document.querySelectorAll === 'function'
+      ? document.querySelectorAll('.order-cb:checked').length
+      : 0;
+    return {
+      hasMore: true,
+      loadedCount: validLoaded,
+      totalServer,
+      selectedCount,
+    };
+  }
+
+  function syncSelectionScopeTransparency() {
+    const summary = getPartialPageSelectionSummary();
+    const selCountEl = typeof document.getElementById === 'function'
+      ? document.getElementById('selected-orders-count')
+      : null;
+    const parent = selCountEl && selCountEl.parentElement;
+    if (parent && typeof document.getElementById === 'function') {
+      let hintEl = document.getElementById('selected-orders-scope-hint');
+      if (summary && summary.selectedCount > 0) {
+        const ratioText = summary.totalServer !== null
+          ? `${summary.loadedCount}/${summary.totalServer}`
+          : `${summary.loadedCount}+`;
+        if (!hintEl && typeof document.createElement === 'function' && typeof parent.appendChild === 'function') {
+          hintEl = document.createElement('span');
+          hintEl.id = 'selected-orders-scope-hint';
+          hintEl.style.color = '#d97706';
+          hintEl.style.fontWeight = '600';
+          hintEl.style.marginLeft = '4px';
+          parent.appendChild(hintEl);
+        }
+        if (hintEl) {
+          hintEl.textContent = `(chỉ trong ${ratioText} đơn đã tải)`;
+          hintEl.style.display = 'inline';
+        }
+      } else if (hintEl) {
+        hintEl.style.display = 'none';
+        hintEl.textContent = '';
+      }
+    }
+
+    const ratioText = summary
+      ? (summary.totalServer !== null ? `${summary.loadedCount}/${summary.totalServer}` : `${summary.loadedCount}+`)
+      : '';
+    ['prepare-partial-scope-warning', 'pick-partial-scope-warning'].forEach((warnId) => {
+      const warnEl = typeof document.getElementById === 'function' ? document.getElementById(warnId) : null;
+      if (!warnEl) return;
+      if (summary && summary.selectedCount > 0) {
+        warnEl.style.display = 'block';
+        warnEl.textContent = `⚠️ Đang chọn ${summary.selectedCount} đơn trong ${ratioText} đơn đã tải của kỳ hiện tại (chỉ tác động các đơn đã tải & chọn).`;
+      } else {
+        warnEl.style.display = 'none';
+      }
+    });
+  }
+
   function applyOrderFilters() {
+    const searchInput = document.getElementById('order-search-input');
+    const rawSearchQuery = (searchInput?.value || '').trim();
+    const currentSearchKey = getScopedServerSearchCacheKey(rawSearchQuery);
+    if (!isRenderingServerSearchResults && transientServerSearchState && transientServerSearchState.cacheKey !== currentSearchKey) {
+      transientServerSearchState = null;
+      const baseOrders = Array.isArray(window.__OMIHUB_LIVE_STATE__?.orders)
+        ? window.__OMIHUB_LIVE_STATE__.orders
+        : [];
+      const renderFn = typeof window.renderOrdersTable === 'function' ? window.renderOrdersTable : renderOrdersTable;
+      if (typeof renderFn === 'function') {
+        renderFn(baseOrders);
+      }
+      const counterFn = typeof window.updateOrderTabCounters === 'function' ? window.updateOrderTabCounters : updateOrderTabCounters;
+      if (typeof counterFn === 'function') {
+        counterFn(baseOrders);
+      }
+      return;
+    }
+
     const rows = document.querySelectorAll('#orders-table-tbody tr');
     const emptyRow = document.getElementById('empty-orders-row');
     const filterEmptyRow = document.getElementById('filter-empty-orders-row');
@@ -1232,12 +1520,12 @@
     if (!hasOrders) {
       if (emptyRow) emptyRow.style.display = 'table-row';
       if (filterEmptyRow) filterEmptyRow.style.display = 'none';
+      cancelPendingServerSearch();
       return;
     }
     if (emptyRow) emptyRow.style.display = 'none';
 
-    const searchInput = document.getElementById('order-search-input');
-    const q = (searchInput?.value || '').toLowerCase().trim();
+    const q = rawSearchQuery.toLowerCase();
     const instantOnly = Boolean(document.getElementById('cb-filter-instant')?.checked);
 
     const currentOrderMainStatus = window.currentOrderMainStatus || 'cho-lay-hang';
@@ -1293,10 +1581,11 @@
     if (filterEmptyRow) {
       filterEmptyRow.style.display = visibleCount === 0 ? 'table-row' : 'none';
     }
+    maybeScheduleOrderServerSearch(rawSearchQuery, visibleCount);
   }
 
   function openSingleOrderPrint(orderId) {
-    const orders = window.__OMIHUB_LIVE_STATE__?.orders || [];
+    const orders = getActiveOrdersPool();
     const matched = orders.find(o => o.order_sn === orderId || o.id === orderId);
     if (matched) {
       const check = isOrderIncomplete(matched);
@@ -1313,6 +1602,7 @@
       if (typeof window.updateSelectedOrdersCount === 'function') {
         window.updateSelectedOrdersCount();
       }
+      syncSelectionScopeTransparency();
     }
     openModalPrintLabel();
   }
@@ -1482,7 +1772,7 @@
   let orderDetailTimelineRequestSeq = 0;
 
   function viewOrderDetail(orderId) {
-    const orders = window.__OMIHUB_LIVE_STATE__?.orders || [];
+    const orders = getActiveOrdersPool();
     const matched = orders.find(o => o.order_sn === orderId || o.id === orderId);
     if (matched) {
       renderItemsInQuickView([matched], false);
@@ -1733,6 +2023,7 @@
     });
 
     applyOrderFilters();
+    syncSelectionScopeTransparency();
   }
 
   function updateOrderTabCounters(orders) {
@@ -1850,6 +2141,7 @@
               <button class="feature-tab-btn active" style="font-size:12.5px; padding:6px 14px; flex:1;" onclick="switchPrepMode(this, 'manual')">Chuẩn Bị Hàng Thủ Công</button>
               <button class="feature-tab-btn" style="font-size:12.5px; padding:6px 14px; flex:1;" onclick="switchPrepMode(this, 'auto')">Chuẩn Bị Hàng Tự Động</button>
             </div>
+            <div id="prepare-partial-scope-warning" style="display:none; background:#fffbeb; border:1px solid #fde68a; border-radius:8px; padding:10px 12px; margin-bottom:12px; font-size:12px; color:#92400e;"></div>
             <div style="background:#eff6ff; border:1px solid #bfdbfe; border-radius:8px; padding:12px; margin-bottom:16px; font-size:12.5px; color:#1e40af;">
               📦 Chuẩn bị hàng cho đơn đã chọn. Hệ thống sẽ gọi API sàn để nhận mã Tracking ngay lập tức và lưu D1.
             </div>
@@ -2030,6 +2322,7 @@
             <div style="background:#f8fafc; border:1px solid #e2e8f0; border-radius:8px; padding:12px; margin-bottom:16px; font-size:12.5px; color:#334155;">
               Bạn đang chọn <strong id="pick-selected-count" style="color:var(--primary);">0</strong> đơn hàng để gom nhặt.
             </div>
+            <div id="pick-partial-scope-warning" style="display:none; background:#fffbeb; border:1px solid #fde68a; border-radius:8px; padding:10px 12px; margin-bottom:12px; font-size:12px; color:#92400e;"></div>
             <div style="margin-bottom:14px;">
               <label style="font-weight:600; font-size:12px; color:#475569; display:block; margin-bottom:6px;">Nhân viên kho phụ trách nhặt hàng:</label>
               <select class="select-input" style="width:100%; height:36px; font-size:12.5px;">
@@ -2274,6 +2567,20 @@
     );
   }
 
+  if (typeof document !== 'undefined' && typeof document.addEventListener === 'function' && !globalThis.__shvOrderSelectionScopeBound) {
+    globalThis.__shvOrderSelectionScopeBound = true;
+    document.addEventListener('change', function (event) {
+      const target = event && event.target;
+      if (!target) return;
+      const isRowCb = Boolean(target.classList && target.classList.contains('order-cb'));
+      const onChangeAttr = typeof target.getAttribute === 'function' ? String(target.getAttribute('onchange') || '') : '';
+      const isMasterCb = onChangeAttr.includes('toggleSelectAllOrders');
+      if (isRowCb || isMasterCb) {
+        syncSelectionScopeTransparency();
+      }
+    });
+  }
+
   if (typeof document !== 'undefined' && typeof document.addEventListener === 'function' && !globalThis.__shvOrderThumbFallbackBound) {
     globalThis.__shvOrderThumbFallbackBound = true;
     document.addEventListener('error', function (event) {
@@ -2301,6 +2608,7 @@
   window.updateOrderTabCounters = updateOrderTabCounters;
   window.renderOrdersAuthNotice = renderOrdersAuthNotice;
   window.mountOrderFulfillmentModals = mountOrderFulfillmentModals;
+  window.openModalPrepareOrders = openModalPrepareOrders;
   window.openSingleOrderPrint = openSingleOrderPrint;
   window.viewOrderDetail = viewOrderDetail;
 

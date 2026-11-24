@@ -47,6 +47,7 @@ import {
   type OrderPeriodScope,
 } from './modules/orders/order-period.util.ts';
 import { OrderService } from './modules/orders/order.service.ts';
+import { invalidateOrderReadCache } from './modules/orders/order-read-cache.util.ts';
 import {
   OrderTimestampReconcilerService,
   OrderTimestampReconcileError,
@@ -1768,6 +1769,10 @@ app.post('/api/v1/shops/:shopId/sync-orders', async (c) => {
       });
     }
 
+    if (page.orders.length > 0) {
+      invalidateOrderReadCache(validatedEnv.DB, shopId);
+    }
+
     return c.json(createSuccessResponse({
       syncedCount: page.orders.length,
       hasMore: page.hasMore,
@@ -1828,6 +1833,22 @@ app.get('/api/v1/orders', async (c) => {
     const createdToMs = parseOptionalEpoch(createdToRaw, 'created_to');
     const referenceNowMs = parseOptionalEpoch(refNowRaw, 'reference_now_ms');
 
+    const rawIncludeTotal = c.req.query('include_total') ?? c.req.query('includeTotal');
+    const includeTotal = rawIncludeTotal === 'false' || rawIncludeTotal === '0' ? false : true;
+    const rawCursor = c.req.query('cursor');
+    const rawEnforcePeriod = (c.req.query('enforce_period') ?? c.req.query('enforcePeriod') ?? '').trim().toLowerCase();
+    const enforcePeriodOnSearch = rawEnforcePeriod === '1' || rawEnforcePeriod === 'true';
+    const rawNoCache = (c.req.query('no_cache') ?? c.req.query('noCache') ?? '').trim().toLowerCase();
+    const noCache = rawNoCache === '1' || rawNoCache === 'true';
+    const rawCacheTotalParam =
+      c.req.query('cache_total') ??
+      c.req.query('cacheTotal') ??
+      c.req.query('use_cache') ??
+      c.req.query('useCache');
+    const rawCacheTotal = (rawCacheTotalParam ?? '').trim().toLowerCase();
+    const cacheTotalOptIn = rawCacheTotal === '1' || rawCacheTotal === 'true';
+    const countCacheTtlMs = !noCache && cacheTotalOptIn ? 15_000 : 0;
+
     const claims = c.get('staffClaims');
     const isRestrictedStaff =
       Boolean(claims) && claims!.role !== 'ADMIN' && !claims!.allowedShopIds.includes('*');
@@ -1858,6 +1879,8 @@ app.get('/api/v1/orders', async (c) => {
         : undefined;
 
     const result = await orderService.listOrders(validatedEnv.DB, {
+      tenantId: typeof (claims as any)?.tenantId === 'string' ? (claims as any).tenantId : undefined,
+      role: claims?.role,
       shopId,
       allowedShopIds: isRestrictedStaff && !shopId ? claims!.allowedShopIds : undefined,
       warehouseStatus,
@@ -1872,21 +1895,36 @@ app.get('/api/v1/orders', async (c) => {
       referenceNowMs,
       page,
       limit,
+      includeTotal,
+      cursor: rawCursor,
+      countCacheTtlMs,
+      enforcePeriodOnSearch,
     });
+
+    const hasNext =
+      typeof result.hasNext === 'boolean'
+        ? result.hasNext
+        : result.total !== null
+          ? page * limit < result.total
+          : false;
+    const totalPages = result.total === null ? null : Math.ceil(result.total / limit);
 
     const envelope = createSuccessResponse(result.orders, {
       page,
       limit,
-      total: result.total,
-      totalPages: Math.ceil(result.total / limit),
-      hasNext: page * limit < result.total,
+      total: result.total as number,
+      totalPages: totalPages as number,
+      hasNext,
     });
-    if (result.period) {
+    const emitNextCursor =
+      rawCursor !== undefined || rawIncludeTotal !== undefined || rawCacheTotalParam !== undefined;
+    if (result.period || emitNextCursor) {
       return c.json({
         ...envelope,
         meta: {
           ...envelope.meta,
-          period: result.period,
+          ...(result.period ? { period: result.period } : {}),
+          ...(emitNextCursor ? { nextCursor: result.nextCursor ?? null } : {}),
         },
       });
     }
@@ -1899,7 +1937,8 @@ app.get('/api/v1/orders', async (c) => {
     if (
       msg.startsWith('INVALID_ORDER_MONTH') ||
       msg.startsWith('INVALID_ORDER_PERIOD_SCOPE') ||
-      msg.startsWith('INVALID_REFERENCE_TIME')
+      msg.startsWith('INVALID_REFERENCE_TIME') ||
+      msg.startsWith('INVALID_ORDER_CURSOR')
     ) {
       return c.json(createErrorResponse(StandardErrorCodes.BAD_REQUEST, msg), 400);
     }
@@ -1942,10 +1981,16 @@ app.get('/api/v1/orders/period-summary', async (c) => {
       referenceNowMs = parsed;
     }
 
+    const rawNoCache = (c.req.query('no_cache') ?? c.req.query('noCache') ?? '').trim().toLowerCase();
+    const noCache = rawNoCache === '1' || rawNoCache === 'true';
+
     const summary = await orderService.getOrderPeriodSummary(validatedEnv.DB, {
+      tenantId: typeof (claims as any)?.tenantId === 'string' ? (claims as any).tenantId : undefined,
+      role: claims?.role,
       shopId,
       allowedShopIds: isRestrictedStaff && !shopId ? claims!.allowedShopIds : undefined,
       referenceNowMs,
+      summaryCacheTtlMs: noCache ? 0 : 15_000,
     });
     return c.json(createSuccessResponse(summary));
   } catch (err: any) {
@@ -2025,6 +2070,9 @@ app.post('/api/v1/orders/arrange-shipment', async (c) => {
       authContext,
       operatorId,
     });
+    if (result.succeeded.length > 0) {
+      invalidateOrderReadCache(validatedEnv.DB, shopId);
+    }
     return c.json(createSuccessResponse(result));
   } catch (err: any) {
     if (isForbiddenError(err)) {
@@ -2039,6 +2087,7 @@ app.post('/api/v1/orders/reconcile-source-timestamps', async (c) => {
   let shopId = '';
   const purgeAnalyticsCaches = async (targetShopId: string): Promise<void> => {
     if (!targetShopId) return;
+    invalidateOrderReadCache(c.env?.DB, targetShopId);
     analyticsService.invalidateCache(targetShopId);
     const cacheStorage = typeof caches !== 'undefined' ? (caches as any).default : undefined;
     if (cacheStorage && typeof cacheStorage.delete === 'function') {
@@ -2143,6 +2192,7 @@ app.post('/api/v1/orders/reconcile-lazada', async (c) => {
   let shopId = '';
   const purgeAnalyticsCaches = async (targetShopId: string): Promise<void> => {
     if (!targetShopId) return;
+    invalidateOrderReadCache(c.env?.DB, targetShopId);
     analyticsService.invalidateCache(targetShopId);
     const cacheStorage = typeof caches !== 'undefined' ? (caches as any).default : undefined;
     if (cacheStorage && typeof cacheStorage.delete === 'function') {
@@ -2214,6 +2264,7 @@ app.post('/api/v1/orders/reconcile-tracking-payment', async (c) => {
   let shopId = '';
   const purgeAnalyticsCaches = async (targetShopId: string): Promise<void> => {
     if (!targetShopId) return;
+    invalidateOrderReadCache(c.env?.DB, targetShopId);
     analyticsService.invalidateCache(targetShopId);
     const cacheStorage = typeof caches !== 'undefined' ? (caches as any).default : undefined;
     if (cacheStorage && typeof cacheStorage.delete === 'function') {
@@ -2514,6 +2565,13 @@ app.get('/api/v1/orders/:orderSn/label', async (c) => {
 
 // 5B. Packing Proof Video (MediaRecorder upload -> R2 + D1 pack_proof_video_key, authenticated lookup/playback)
 // Mounted after the /api/v1/* JWT middleware so every packing route runs behind staff authentication.
+app.use('/api/v1/packing/videos', async (c, next) => {
+  await next();
+  if (c.req.method === 'POST' && c.res.ok && c.env?.DB) {
+    const shopId = c.req.query('shop_id')?.trim();
+    invalidateOrderReadCache(c.env.DB, shopId || undefined);
+  }
+});
 app.route(
   '/api/v1/packing',
   createPackingRoutes({
@@ -2694,6 +2752,9 @@ app.post('/api/webhooks/shopee', async (c) => {
       { skipIfUnchanged: true }
     );
 
+    if (!res.skippedUnchanged && !res.skippedStale) {
+      invalidateOrderReadCache(validatedEnv.DB, shopId);
+    }
     return c.json(createSuccessResponse(res));
   } catch (err: any) {
     if (err instanceof OrderEventSchemaError) {
@@ -2885,6 +2946,9 @@ app.post('/api/webhooks/lazada', async (c) => {
       { skipIfUnchanged: true }
     );
 
+    if (!res.skippedUnchanged && !res.skippedStale) {
+      invalidateOrderReadCache(validatedEnv.DB, shopId);
+    }
     return c.json(createSuccessResponse(res));
   } catch (err: any) {
     if (err instanceof OrderEventSchemaError) {
@@ -3025,6 +3089,9 @@ app.post('/api/webhooks/tiktok', async (c) => {
       { skipIfUnchanged: true }
     );
 
+    if (!res.skippedUnchanged && !res.skippedStale) {
+      invalidateOrderReadCache(validatedEnv.DB, shopId);
+    }
     return c.json(createSuccessResponse(res));
   } catch (err: any) {
     if (err instanceof OrderEventSchemaError) {
@@ -3146,6 +3213,10 @@ app.post('/api/v1/channels/tiktok/import-csv', async (c) => {
       }
     }
 
+    if (committedCount > 0) {
+      invalidateOrderReadCache(validatedEnv.DB, shopId);
+    }
+
     return c.json(createSuccessResponse({
       shopId,
       sourceMode: 'SELLER_CENTER_CSV_IMPORT',
@@ -3263,6 +3334,9 @@ app.post('/api/v1/ops/reconcile-now', async (c) => {
       masterEncryptionKey: resolveMasterKey(validatedEnv),
       cronExpression: 'manual-trigger',
     });
+    if (report.totalOrdersSynced > 0) {
+      invalidateOrderReadCache(validatedEnv.DB);
+    }
     return c.json(createSuccessResponse(report));
   } catch (err: any) {
     if (isForbiddenError(err)) {
@@ -3343,6 +3417,11 @@ export default {
       registry,
       masterEncryptionKey: resolveMasterKey(validatedEnv),
       cronExpression: cronExpr,
+    }).then((report) => {
+      if (report.totalOrdersSynced > 0) {
+        invalidateOrderReadCache(validatedEnv.DB);
+      }
+      return report;
     });
     ctx.waitUntil(task);
   },

@@ -1019,23 +1019,38 @@ export class AnalyticsService {
         `o.status IN (${statusPlaceholders})`,
         ...scopeSql.clauses,
       ];
-      const binds: any[] = [range.fromEpochMs, range.toEpochMsExclusive, ...allowedStatuses, ...scopeSql.binds];
+      const filterBinds: any[] = [range.fromEpochMs, range.toEpochMsExclusive, ...allowedStatuses, ...scopeSql.binds];
       const whereSql = `WHERE ${whereClauses.join(' AND ')}`;
 
+      // Disjoint indexed branches eliminate SQLite MULTI-INDEX OR while preserving legacy
+      // items lacking a valid order_id and preventing cross-shop colliding order_sn leaks.
       const query = `
         SELECT
-          oi.sku,
-          oi.item_name,
-          SUM(oi.quantity) as total_qty,
-          SUM(oi.price * oi.quantity) as total_gmv
-        FROM order_items oi
-        INNER JOIN orders o ON (oi.order_id = o.id OR oi.order_sn = o.order_sn)
-        ${whereSql}
-        GROUP BY oi.sku, oi.item_name
+          sku,
+          item_name,
+          SUM(quantity) as total_qty,
+          SUM(price * quantity) as total_gmv
+        FROM (
+          SELECT oi.sku AS sku, oi.item_name AS item_name, oi.quantity AS quantity, oi.price AS price
+          FROM orders o
+          INNER JOIN order_items oi ON oi.order_id = o.id
+          ${whereSql}
+          UNION ALL
+          SELECT oi.sku AS sku, oi.item_name AS item_name, oi.quantity AS quantity, oi.price AS price
+          FROM orders o
+          INNER JOIN order_items oi ON oi.order_sn = o.order_sn
+          ${whereSql}
+            AND (
+              oi.order_id IS NULL
+              OR oi.order_id = ''
+              OR (oi.order_id != o.id AND NOT EXISTS (SELECT 1 FROM orders o_owner WHERE o_owner.id = oi.order_id))
+            )
+        ) matched_items
+        GROUP BY sku, item_name
         ORDER BY total_qty DESC
         LIMIT ?;
       `;
-      binds.push(limit);
+      const binds: any[] = [...filterBinds, ...filterBinds, limit];
 
       const rows = (await db.prepare(query).bind(...binds).all())?.results || [];
       return rows.map((r: any) => ({
@@ -1058,14 +1073,13 @@ export class AnalyticsService {
     const cacheKey = this.buildReportCacheKey('staff_packing', range, params);
 
     return this.cachedReport(cacheKey, async () => {
-      const whereClauses = [
-        `al.action IN ('PACKING_VIDEO_UPLOADED', 'PACK_CONFIRM')`,
-        `al.created_at >= ?`,
-        `al.created_at < ?`,
-        ...scopeSql.clauses,
+      const scopeFilterSql = scopeSql.clauses.length > 0 ? ` AND ${scopeSql.clauses.join(' AND ')}` : '';
+      const binds: any[] = [
+        range.fromEpochMs,
+        range.toEpochMsExclusive,
+        ...scopeSql.binds,
+        ...scopeSql.binds,
       ];
-      const binds: any[] = [range.fromEpochMs, range.toEpochMsExclusive, ...scopeSql.binds];
-      const whereSql = `WHERE ${whereClauses.join(' AND ')}`;
 
       const query = `
         SELECT
@@ -1074,8 +1088,13 @@ export class AnalyticsService {
           MIN(al.created_at) as first_packed_at,
           MAX(al.created_at) as last_packed_at
         FROM audit_logs al
-        INNER JOIN orders o ON (al.target_id = o.order_sn OR al.target_id = o.id)
-        ${whereSql}
+        WHERE al.action IN ('PACKING_VIDEO_UPLOADED', 'PACK_CONFIRM')
+          AND al.created_at >= ?
+          AND al.created_at < ?
+          AND (
+            EXISTS (SELECT 1 FROM orders o WHERE o.order_sn = al.target_id${scopeFilterSql})
+            OR EXISTS (SELECT 1 FROM orders o WHERE o.id = al.target_id${scopeFilterSql})
+          )
         GROUP BY al.operator_id
         ORDER BY packed_count DESC;
       `;

@@ -346,6 +346,7 @@ export async function loadOrders(page = 1, options = {}) {
       loadedAt: new Date().toISOString()
     }
     lastGoodOrdersState = nextState
+    lastLiveRefreshAt = Date.now()
     rememberLastGoodOrdersState(nextState)
     hideOmsLoadBanner()
 
@@ -792,15 +793,103 @@ window.refreshReturnComplaintFromRow = async function(orderId) {
   }
 }
 
+const OMS_IDLE_TIMEOUT_MS = 5 * 60 * 1000;
+const OMS_LIVE_REFRESH_INTERVAL_MS = 30000;
+const OMS_REALTIME_BACKOFF_MS = 90000;
+
 let liveRefreshHandle = null;
+let isLiveRefreshInFlight = false;
+let liveRefreshInFlightPromise = null;
+let lastLiveRefreshAt = 0;
+let lastUserActivityAt = Date.now();
+let activityThrottleAt = 0;
+let userMarkedIdle = false;
+let activityVisibilityListenersBound = false;
+
+function isUserIdle(now = Date.now()) {
+    return (now - lastUserActivityAt) >= OMS_IDLE_TIMEOUT_MS;
+}
+
+function runDeduplicatedLiveRefresh() {
+    if (liveRefreshInFlightPromise) return liveRefreshInFlightPromise;
+    if (document.visibilityState !== 'visible') return null;
+    if (document.querySelector('.oms-chk:checked')) return null;
+
+    isLiveRefreshInFlight = true;
+    lastLiveRefreshAt = Date.now();
+    const currentRun = Promise.resolve(loadOrders(currentPage, { isLiveRefresh: true }))
+        .catch(() => {})
+        .finally(() => {
+            isLiveRefreshInFlight = false;
+            if (liveRefreshInFlightPromise === currentRun) {
+                liveRefreshInFlightPromise = null;
+            }
+        });
+    liveRefreshInFlightPromise = currentRun;
+    return currentRun;
+}
+
+function resumeLiveRefreshIfStale() {
+    const now = Date.now();
+    if (document.visibilityState !== 'visible') return;
+    if (document.querySelector('.oms-chk:checked')) return;
+    if (isLiveRefreshInFlight || liveRefreshInFlightPromise) return;
+    const wsUpdatedAt = Number(window.__omsRealtimeUpdatedAt || 0);
+    const hasFreshWs = wsUpdatedAt > 0 && (now - wsUpdatedAt) < OMS_REALTIME_BACKOFF_MS;
+    const staleThreshold = hasFreshWs ? OMS_REALTIME_BACKOFF_MS : OMS_LIVE_REFRESH_INTERVAL_MS;
+    if ((now - lastLiveRefreshAt) < staleThreshold) return;
+    runDeduplicatedLiveRefresh();
+}
+
+function handleUserActivity() {
+    const now = Date.now();
+    if ((now - activityThrottleAt) < 1000) return;
+    activityThrottleAt = now;
+    const wasIdle = userMarkedIdle || isUserIdle(now);
+    lastUserActivityAt = now;
+    userMarkedIdle = false;
+    if (wasIdle) {
+        resumeLiveRefreshIfStale();
+    }
+}
+
+function bindOmsActivityAndVisibilityListeners() {
+    if (activityVisibilityListenersBound || typeof document === 'undefined') return;
+    activityVisibilityListenersBound = true;
+    document.addEventListener('pointerdown', handleUserActivity, { passive: true });
+    document.addEventListener('keydown', handleUserActivity, { passive: true });
+    document.addEventListener('scroll', handleUserActivity, { passive: true, capture: true });
+    document.addEventListener('visibilitychange', () => {
+        if (document.visibilityState === 'visible') {
+            lastUserActivityAt = Date.now();
+            userMarkedIdle = false;
+            resumeLiveRefreshIfStale();
+        }
+    });
+}
+
 export function startLiveDashboardRefresh() {
+    bindOmsActivityAndVisibilityListeners();
     if (liveRefreshHandle) return;
     liveRefreshHandle = setInterval(() => {
-        const hasChecked = document.querySelector('.oms-chk:checked');
-        if (document.visibilityState === 'visible' && !hasChecked) {
-            loadOrders(currentPage, { isLiveRefresh: true });
+        const now = Date.now();
+        if (document.visibilityState !== 'visible') return;
+        if (isUserIdle(now)) {
+            userMarkedIdle = true;
+            return;
         }
-    }, 30000);
+        if (document.querySelector('.oms-chk:checked')) return;
+        if (isLiveRefreshInFlight) return;
+        const wsUpdatedAt = Number(window.__omsRealtimeUpdatedAt || 0);
+        if (
+            wsUpdatedAt > 0 &&
+            (now - wsUpdatedAt) < OMS_REALTIME_BACKOFF_MS &&
+            (now - lastLiveRefreshAt) < OMS_REALTIME_BACKOFF_MS
+        ) {
+            return;
+        }
+        runDeduplicatedLiveRefresh();
+    }, OMS_LIVE_REFRESH_INTERVAL_MS);
 }
 
 function handleOrderPushMessage(message = {}) {
@@ -815,7 +904,7 @@ function handleOrderPushMessage(message = {}) {
         loadOrders(1);
         return;
     }
-    if (document.visibilityState === 'visible' && !hasChecked) loadOrders(currentPage, { isLiveRefresh: true });
+    if (document.visibilityState === 'visible' && !hasChecked) runDeduplicatedLiveRefresh();
 }
 
 if ('serviceWorker' in navigator && !window.__omsOrderPushListenerReady) {
@@ -829,7 +918,7 @@ initLabelSettings()
 initOmsNotifications({
   refreshCurrentView: () => {
     const hasChecked = document.querySelector('.oms-chk:checked');
-    if (document.visibilityState === 'visible' && !hasChecked) loadOrders(currentPage, { isLiveRefresh: true });
+    if (document.visibilityState === 'visible' && !hasChecked) runDeduplicatedLiveRefresh();
   }
 })
 startLiveDashboardRefresh()
