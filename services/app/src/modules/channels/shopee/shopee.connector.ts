@@ -60,6 +60,25 @@ export interface ShopeeTrackingLookupResult {
   readonly rateLimited?: boolean;
 }
 
+export interface ShopeeTrackingInfoEntry {
+  readonly update_time: number;
+  readonly description: string;
+  readonly logistics_status?: string;
+  readonly current_location?: string;
+}
+
+export interface ShopeeTrackingInfoResult {
+  readonly ok: boolean;
+  readonly orderSn: string;
+  readonly packageNumber?: string;
+  readonly logisticsStatus?: string;
+  readonly trackingInfo: ReadonlyArray<ShopeeTrackingInfoEntry>;
+  readonly errorCode?: string;
+  readonly errorMessage?: string;
+  readonly httpStatus?: number;
+  readonly rateLimited?: boolean;
+}
+
 export interface ShopeeOrderTimestampDetail {
   readonly orderSn: string;
   readonly createTimeMs: number | null;
@@ -634,6 +653,128 @@ export class ShopeeConnector implements IChannelConnector {
       httpStatus: 429,
       rateLimited: true,
     };
+  }
+
+  /**
+   * Read-only official Shopee V2 `v2.logistics.get_tracking_info` endpoint.
+   * Returns real carrier logistics milestones (NEVER calls `v2.logistics.ship_order`).
+   */
+  async getTrackingInfo(
+    auth: ChannelAuthContext,
+    orderSn: string,
+    packageNumber?: string
+  ): Promise<ShopeeTrackingInfoResult> {
+    const cleanOrderSn = String(orderSn ?? '').trim();
+    const cleanPackageNumber = sanitizePackageNumber(packageNumber);
+    if (!cleanOrderSn) {
+      return {
+        ok: false,
+        orderSn: '',
+        trackingInfo: [],
+        errorCode: 'INVALID_ORDER_SN',
+        errorMessage: 'order_sn is required',
+      };
+    }
+
+    try {
+      const { partnerId, partnerKey, shopId, accessToken, baseUrl } = this.requireShopAuth(auth);
+      const trackPath = '/api/v2/logistics/get_tracking_info';
+      const maxRetries = 2;
+
+      for (let attempt = 0; attempt <= maxRetries; attempt++) {
+        const trackTs = Math.floor(Date.now() / 1000);
+        const trackSign = await signShopeeShopApi({
+          partnerId,
+          partnerKey,
+          path: trackPath,
+          timestamp: trackTs,
+          accessToken,
+          shopId,
+        });
+
+        const trackUrl = new URL(`${baseUrl}${trackPath}`);
+        trackUrl.searchParams.set('partner_id', partnerId);
+        trackUrl.searchParams.set('timestamp', String(trackTs));
+        trackUrl.searchParams.set('access_token', accessToken);
+        trackUrl.searchParams.set('shop_id', shopId);
+        trackUrl.searchParams.set('sign', trackSign);
+        trackUrl.searchParams.set('order_sn', cleanOrderSn);
+        if (cleanPackageNumber) {
+          trackUrl.searchParams.set('package_number', cleanPackageNumber);
+        }
+
+        const trackRes = await this.fetcher(trackUrl.toString(), { method: 'GET' });
+        const trackJson = (await trackRes.json().catch(() => ({}))) as any;
+        const errCode = String(trackJson?.error ?? '').trim();
+        const errCodeLower = errCode.toLowerCase();
+        const isRateLimited =
+          trackRes.status === 429 ||
+          errCodeLower === 'error_rate_limit' ||
+          errCodeLower.includes('too_many_requests') ||
+          errCodeLower.includes('rate_limit');
+
+        if (isRateLimited && attempt < maxRetries) {
+          await this.sleep(350 * (attempt + 1));
+          continue;
+        }
+
+        if (!trackRes.ok || errCode) {
+          return {
+            ok: false,
+            orderSn: cleanOrderSn,
+            ...(cleanPackageNumber ? { packageNumber: cleanPackageNumber } : {}),
+            trackingInfo: [],
+            errorCode: errCode || String(trackRes.status),
+            errorMessage: String(trackJson?.message || `HTTP ${trackRes.status}`),
+            httpStatus: trackRes.status,
+            rateLimited: isRateLimited,
+          };
+        }
+
+        const rawList = Array.isArray(trackJson?.response?.tracking_info)
+          ? trackJson.response.tracking_info
+          : Array.isArray(trackJson?.response?.tracking_info_list)
+            ? trackJson.response.tracking_info_list
+            : [];
+        const trackingInfo: ShopeeTrackingInfoEntry[] = rawList.map((entry: any) => ({
+          update_time: Number(entry?.update_time ?? entry?.timestamp ?? 0),
+          description: String(entry?.description ?? entry?.message ?? '').trim(),
+          ...(entry?.logistics_status !== undefined ? { logistics_status: String(entry.logistics_status).trim() } : {}),
+          ...(entry?.current_location !== undefined ? { current_location: String(entry.current_location).trim() } : {}),
+        }));
+
+        return {
+          ok: true,
+          orderSn: cleanOrderSn,
+          ...(cleanPackageNumber ? { packageNumber: cleanPackageNumber } : {}),
+          ...(trackJson?.response?.logistics_status
+            ? { logisticsStatus: String(trackJson.response.logistics_status).trim() }
+            : {}),
+          trackingInfo,
+          httpStatus: trackRes.status,
+        };
+      }
+
+      return {
+        ok: false,
+        orderSn: cleanOrderSn,
+        ...(cleanPackageNumber ? { packageNumber: cleanPackageNumber } : {}),
+        trackingInfo: [],
+        errorCode: 'RATE_LIMITED',
+        errorMessage: 'Exceeded bounded retry attempts for get_tracking_info',
+        httpStatus: 429,
+        rateLimited: true,
+      };
+    } catch (err: any) {
+      return {
+        ok: false,
+        orderSn: cleanOrderSn,
+        ...(cleanPackageNumber ? { packageNumber: cleanPackageNumber } : {}),
+        trackingInfo: [],
+        errorCode: 'SHOPEE_TRACKING_INFO_ERROR',
+        errorMessage: String(err?.message || 'Shopee tracking lookup failed'),
+      };
+    }
   }
 
   /**

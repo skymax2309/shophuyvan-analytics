@@ -722,6 +722,7 @@
           <div><strong>ĐVVC:</strong> ${singleOrder.shipping_carrier && String(singleOrder.shipping_carrier).trim() ? escapeHtml(String(singleOrder.shipping_carrier).trim()) : 'Chưa gán đơn vị VC'}</div>
           <div><strong>Thanh toán:</strong> ${escapeHtml(pay.label)}${rawMethodSuffix}</div>
         </div>
+        ${renderOrderDetailTimelineCard(singleOrder)}
       `;
     }
 
@@ -1316,12 +1317,210 @@
     openModalPrintLabel();
   }
 
+  function formatVietnamTimelineTime(epochMs) {
+    const n = Number(epochMs);
+    if (!Number.isFinite(n) || n <= 0) return '—';
+    const vnDate = new Date(Math.trunc(n) + 7 * 3600 * 1000);
+    const dd = String(vnDate.getUTCDate()).padStart(2, '0');
+    const mm = String(vnDate.getUTCMonth() + 1).padStart(2, '0');
+    const hh = String(vnDate.getUTCHours()).padStart(2, '0');
+    const mi = String(vnDate.getUTCMinutes()).padStart(2, '0');
+    return `${dd}/${mm} ${hh}:${mi}`;
+  }
+
+  function ensureOrdersTimelineColumnHeader(tbody) {
+    try {
+      const table =
+        tbody && typeof tbody.closest === 'function'
+          ? tbody.closest('table')
+          : tbody?.parentElement;
+      const headerRow =
+        table && typeof table.querySelector === 'function'
+          ? table.querySelector('thead tr')
+          : null;
+      if (headerRow && typeof headerRow.querySelector === 'function' && !headerRow.querySelector('[data-col="logistics-timeline"]')) {
+        const ths = typeof headerRow.querySelectorAll === 'function' ? Array.from(headerRow.querySelectorAll('th')) : [];
+        const anchorTh = ths.find((el) => /mã vận đơn/i.test(el?.textContent || el?.innerText || ''));
+        if (anchorTh && typeof document.createElement === 'function') {
+          const timelineTh = document.createElement('th');
+          if (typeof timelineTh.setAttribute === 'function') {
+            timelineTh.setAttribute('data-col', 'logistics-timeline');
+            timelineTh.setAttribute('class', 'order-timeline-col-head');
+          }
+          timelineTh.innerText = 'Hành Trình';
+          timelineTh.textContent = 'Hành Trình';
+          if (typeof anchorTh.insertAdjacentElement === 'function') {
+            anchorTh.insertAdjacentElement('afterend', timelineTh);
+          } else if (typeof headerRow.insertBefore === 'function') {
+            headerRow.insertBefore(timelineTh, anchorTh.nextSibling || null);
+          }
+        }
+      }
+      if (typeof document.querySelectorAll === 'function') {
+        ['empty-orders-row', 'filter-empty-orders-row', 'orders-auth-error-row'].forEach((rowId) => {
+          const row = typeof document.getElementById === 'function' ? document.getElementById(rowId) : null;
+          const td = row && typeof row.querySelector === 'function' ? row.querySelector('td[colspan]') : null;
+          if (td && typeof td.setAttribute === 'function') {
+            td.setAttribute('colspan', '9');
+          }
+        });
+      }
+    } catch (_) {
+      // Safe fallback in minimal DOM mocks
+    }
+  }
+
+  function renderOrderTimelinePreviewCell(order) {
+    const tl = order && order.logistics_timeline;
+    const rawEvents = Array.isArray(tl?.events) ? tl.events : [];
+    const events = rawEvents.filter((ev) => ev && !ev.isWarehouseEvent).slice(0, 2);
+    const syncStatus = String(tl?.syncStatus || (events.length > 0 ? 'OK' : 'MISSING')).toUpperCase();
+    const isStale = syncStatus === 'STALE' || Boolean(tl?.isStale);
+
+    if (events.length > 0) {
+      const staleBadge = isStale
+        ? '<div class="order-timeline-status-row"><span class="order-timeline-badge-stale">Chậm cập nhật</span></div>'
+        : '';
+      const rowsHtml = events
+        .map((ev, i) => {
+          const isLatest = i === 0;
+          const titleText = ev.title || ev.description || 'Cập nhật vận chuyển';
+          const descSuffix =
+            ev.description && ev.description !== ev.title
+              ? ` — ${ev.description}`
+              : '';
+          const timeText = formatVietnamTimelineTime(ev.timestampMs);
+          const locText = ev.location ? ` · ${ev.location}` : '';
+          return `
+            <div class="order-timeline-item ${isLatest ? 'order-timeline-item-latest' : 'order-timeline-item-prev'}">
+              <span class="order-timeline-dot ${isLatest ? 'order-timeline-dot-active' : 'order-timeline-dot-muted'}"></span>
+              <div class="order-timeline-body">
+                <div class="order-timeline-title">${escapeHtml(titleText)}${descSuffix ? `<span class="order-timeline-desc-inline">${escapeHtml(descSuffix)}</span>` : ''}</div>
+                <div class="order-timeline-meta">${escapeHtml(timeText)}${locText ? escapeHtml(locText) : ''}</div>
+              </div>
+            </div>
+          `;
+        })
+        .join('');
+      const totalEvents = Number(tl?.eventsCount || events.length);
+      const moreHtml = totalEvents > 2
+        ? `<div class="order-timeline-more">+${totalEvents - 2} mốc trước · Xem chi tiết</div>`
+        : '';
+      return `<div class="order-timeline-preview">${staleBadge}${rowsHtml}${moreHtml}</div>`;
+    }
+
+    if (syncStatus === 'ERROR') {
+      return '<div class="order-timeline-empty order-timeline-error">Lỗi đồng bộ hành trình</div>';
+    }
+    if (syncStatus === 'SCHEMA_PENDING') {
+      return '<div class="order-timeline-empty">Chờ kích hoạt hành trình</div>';
+    }
+    return '<div class="order-timeline-empty">Chưa có hành trình vận chuyển</div>';
+  }
+
+  function renderOrderDetailTimelineCard(order) {
+    const tl = order && order.logistics_timeline;
+    const rawEvents = Array.isArray(tl?.events) ? tl.events : [];
+    const events = rawEvents.filter((ev) => ev && !ev.isWarehouseEvent);
+    const syncStatus = String(tl?.syncStatus || (events.length > 0 ? 'OK' : 'MISSING')).toUpperCase();
+    let statusBadgeHtml = '<span class="order-timeline-detail-badge">Chưa đồng bộ</span>';
+    if (syncStatus === 'OK') {
+      statusBadgeHtml = '<span class="order-timeline-detail-badge order-timeline-detail-badge-ok">Đã đồng bộ</span>';
+    } else if (syncStatus === 'STALE' || tl?.isStale) {
+      statusBadgeHtml = '<span class="order-timeline-detail-badge order-timeline-detail-badge-stale">Chậm cập nhật</span>';
+    } else if (syncStatus === 'ERROR') {
+      statusBadgeHtml = '<span class="order-timeline-detail-badge order-timeline-detail-badge-error">Lỗi đồng bộ</span>';
+    } else if (syncStatus === 'SCHEMA_PENDING') {
+      statusBadgeHtml = '<span class="order-timeline-detail-badge">Chờ Migration 0012</span>';
+    }
+
+    const bodyHtml =
+      events.length > 0
+        ? `<div class="order-timeline-detail-list">${events
+            .map((ev, i) => {
+              const isLatest = i === 0;
+              const titleText = ev.title || ev.description || 'Cập nhật vận chuyển';
+              const descHtml =
+                ev.description && ev.description !== ev.title
+                  ? `<div class="order-timeline-detail-desc">${escapeHtml(ev.description)}</div>`
+                  : '';
+              const locHtml = ev.location ? ` · ${escapeHtml(ev.location)}` : '';
+              return `
+                <div class="order-timeline-item ${isLatest ? 'order-timeline-item-latest' : 'order-timeline-item-prev'}">
+                  <span class="order-timeline-dot ${isLatest ? 'order-timeline-dot-active' : 'order-timeline-dot-muted'}"></span>
+                  <div class="order-timeline-body">
+                    <div class="order-timeline-title">${escapeHtml(titleText)}</div>
+                    ${descHtml}
+                    <div class="order-timeline-meta">${escapeHtml(formatVietnamTimelineTime(ev.timestampMs))}${locHtml}</div>
+                  </div>
+                </div>
+              `;
+            })
+            .join('')}</div>`
+        : `<div class="order-timeline-empty">${
+            syncStatus === 'ERROR'
+              ? 'Lỗi đồng bộ hành trình từ ĐVVC'
+              : 'Chưa có hành trình vận chuyển thực tế từ ĐVVC'
+          }</div>`;
+
+    const lastSyncText = tl?.lastSyncedAt
+      ? `Cập nhật lúc ${escapeHtml(formatVietnamTimelineTime(tl.lastSyncedAt))}`
+      : 'Tách biệt với trạng thái kho nội bộ';
+
+    return `
+      <div class="order-detail-timeline-card" data-order-sn="${escapeHtml(order?.order_sn || order?.id || '')}">
+        <div class="order-timeline-detail-header">
+          <div class="order-timeline-detail-title">🚚 Hành Trình Vận Chuyển Thực Tế</div>
+          ${statusBadgeHtml}
+        </div>
+        ${bodyHtml}
+        <div class="order-timeline-detail-foot">${lastSyncText}</div>
+      </div>
+    `;
+  }
+
+  let orderDetailTimelineRequestSeq = 0;
+
   function viewOrderDetail(orderId) {
     const orders = window.__OMIHUB_LIVE_STATE__?.orders || [];
     const matched = orders.find(o => o.order_sn === orderId || o.id === orderId);
     if (matched) {
       renderItemsInQuickView([matched], false);
       window.openModal('modal-view-items');
+
+      const requester = getApiRequester();
+      const tl = matched.logistics_timeline;
+      const needsHydrate =
+        !tl || (Number(tl.eventsCount || 0) > (Array.isArray(tl.events) ? tl.events.length : 0));
+      if (requester && needsHydrate && matched.order_sn) {
+        const reqSeq = ++orderDetailTimelineRequestSeq;
+        const expectedOrderSn = String(matched.order_sn || matched.id || '');
+        const params = [];
+        if (matched.shop_id) params.push(`shop_id=${encodeURIComponent(matched.shop_id)}`);
+        if (matched.channel) params.push(`channel=${encodeURIComponent(matched.channel)}`);
+        const qs = params.length > 0 ? `?${params.join('&')}` : '';
+        Promise.resolve(
+          requester('GET', `/api/v1/orders/${encodeURIComponent(matched.order_sn)}/logistics-timeline${qs}`)
+        )
+          .then((res) => {
+            if (reqSeq !== orderDetailTimelineRequestSeq) return;
+            if (res && res.ok && res.json && res.json.data && res.json.data.timeline) {
+              matched.logistics_timeline = res.json.data.timeline;
+              const listEl = document.getElementById('modal-view-items-list');
+              const existingCard =
+                listEl && typeof listEl.querySelector === 'function'
+                  ? listEl.querySelector('.order-detail-timeline-card')
+                  : null;
+              if (
+                existingCard &&
+                existingCard.getAttribute('data-order-sn') === expectedOrderSn
+              ) {
+                existingCard.outerHTML = renderOrderDetailTimelineCard(matched);
+              }
+            }
+          })
+          .catch(() => {});
+      }
     } else {
       window.showToast(`ℹ️ Chi tiết đơn hàng #${escapeHtml(orderId)}`);
     }
@@ -1339,6 +1538,7 @@
   function renderOrdersTable(orders) {
     const tbody = document.getElementById('orders-table-tbody');
     if (!tbody) return;
+    ensureOrdersTimelineColumnHeader(tbody);
 
     const existingRows = tbody.querySelectorAll('tr:not(#empty-orders-row):not(#filter-empty-orders-row):not(#orders-auth-error-row)');
     existingRows.forEach(r => r.remove());
@@ -1510,6 +1710,9 @@
         <td>
           ${logisticsCellHtml}
         </td>
+        <td class="order-timeline-cell" data-label="Hành Trình">
+          ${renderOrderTimelinePreviewCell(order)}
+        </td>
         <td>
           <div style="font-size:11.5px; font-weight:600; color:#334155;">${createdDisplay}</div>
           <div style="font-size:11px; color:#94a3b8; margin-top:2px;">${relAge}</div>
@@ -1615,9 +1818,10 @@
   function renderOrdersAuthNotice() {
     const tbody = document.getElementById('orders-table-tbody');
     if (!tbody) return;
+    ensureOrdersTimelineColumnHeader(tbody);
     tbody.innerHTML = `
       <tr id="orders-auth-error-row">
-        <td colspan="8" style="text-align:center; padding:36px 20px; background:rgba(239, 68, 68, 0.05); border:1px dashed #ef4444; border-radius:8px;">
+        <td colspan="9" style="text-align:center; padding:36px 20px; background:rgba(239, 68, 68, 0.05); border:1px dashed #ef4444; border-radius:8px;">
           <div style="font-size:32px; margin-bottom:8px;">🔒</div>
           <div style="font-weight:700; font-size:15px; color:#ef4444; margin-bottom:6px;">Chưa xác thực phiên nhân viên OmiHub</div>
           <div style="font-size:13px; color:#64748b; max-width:540px; margin:0 auto 16px; line-height:1.5;">Vui lòng đăng nhập tài khoản Quản trị / Nhân viên để quản lý đơn bán sàn TMĐT.</div>
@@ -2089,6 +2293,10 @@
   window.classifyOrderDisplayState = classifyOrderDisplayState;
   window.sanitizeOrderImageUrl = sanitizeOrderImageUrl;
   window.renderSafeOrderThumbHtml = renderSafeOrderThumbHtml;
+  window.formatVietnamTimelineTime = formatVietnamTimelineTime;
+  window.ensureOrdersTimelineColumnHeader = ensureOrdersTimelineColumnHeader;
+  window.renderOrderTimelinePreviewCell = renderOrderTimelinePreviewCell;
+  window.renderOrderDetailTimelineCard = renderOrderDetailTimelineCard;
   window.renderOrdersTable = renderOrdersTable;
   window.updateOrderTabCounters = updateOrderTabCounters;
   window.renderOrdersAuthNotice = renderOrdersAuthNotice;

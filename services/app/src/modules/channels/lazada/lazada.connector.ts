@@ -68,6 +68,11 @@ export interface LazadaTraceMilestone {
   readonly event: string;
   readonly time?: string;
   readonly code?: string;
+  readonly title?: string;
+  readonly description?: string;
+  readonly location?: string;
+  readonly packageId?: string;
+  readonly trackingNumber?: string;
 }
 
 export interface LazadaMonetaryResolution {
@@ -978,10 +983,23 @@ export class LazadaOmsConnector implements IChannelConnector {
       return { fetchStatus: 'EMPTY', milestones: [] };
     }
 
-    const { appKey, appSecret } = this.requireOmsCredentials(auth.credentials);
-    const accessToken = (auth.tokens?.accessToken ?? '').trim();
-    if (!accessToken) {
-      return { fetchStatus: 'ERROR', error: 'LAZADA_ACCESS_TOKEN_MISSING', milestones: [] };
+    let appKey = '';
+    let appSecret = '';
+    let accessToken = '';
+    try {
+      const creds = this.requireOmsCredentials(auth.credentials);
+      appKey = creds.appKey;
+      appSecret = creds.appSecret;
+      accessToken = (auth.tokens?.accessToken ?? '').trim();
+      if (!accessToken) {
+        return { fetchStatus: 'ERROR', error: 'LAZADA_ACCESS_TOKEN_MISSING', milestones: [] };
+      }
+    } catch (credErr: any) {
+      return {
+        fetchStatus: 'ERROR',
+        error: String(credErr?.message || 'LAZADA_CREDENTIALS_MISSING'),
+        milestones: [],
+      };
     }
 
     const parseTracePayload = (traceRes: any): LazadaTraceMilestone[] => {
@@ -1004,19 +1022,41 @@ export class LazadaOmsConnector implements IChannelConnector {
         if (pkgDetails.length > 0) {
           for (const pkg of pkgDetails) {
             const logs = Array.isArray(pkg?.logistic_detail_info_list) ? pkg.logistic_detail_info_list : [];
+            const pkgId = pkg?.ofc_package_id ?? pkg?.package_id ?? pkg?.packageId ?? m?.package_id;
+            const pkgTracking = pkg?.tracking_number ?? pkg?.tracking_code ?? pkg?.trackingNumber ?? m?.tracking_number;
             for (const entry of logs) {
+              const titleText = entry?.title ? String(entry.title).trim() : undefined;
+              const descText = entry?.description ? String(entry.description).trim() : undefined;
+              const locText = entry?.location || entry?.facility || entry?.city
+                ? String(entry?.location || entry?.facility || entry?.city).trim()
+                : undefined;
               milestones.push({
                 event: String(entry?.title || entry?.description || entry?.detail_type || entry?.status_code || 'TRACE_EVENT'),
                 time: entry?.event_time ? String(entry.event_time) : (entry?.time ? String(entry.time) : undefined),
                 code: entry?.status_code || entry?.detail_type ? String(entry.status_code || entry.detail_type) : undefined,
+                ...(titleText ? { title: titleText } : {}),
+                ...(descText ? { description: descText } : {}),
+                ...(locText ? { location: locText } : {}),
+                ...(pkgId ? { packageId: String(pkgId).trim() } : {}),
+                ...(pkgTracking ? { trackingNumber: String(pkgTracking).trim() } : {}),
               });
             }
           }
         } else {
+          const titleText = m?.title || m?.event ? String(m?.title || m?.event).trim() : undefined;
+          const descText = m?.description ? String(m.description).trim() : undefined;
+          const locText = m?.location || m?.facility || m?.city
+            ? String(m?.location || m?.facility || m?.city).trim()
+            : undefined;
           milestones.push({
             event: String(m?.title || m?.event || m?.description || 'TRACE_EVENT'),
             time: m?.event_time ? String(m.event_time) : (m?.time ? String(m.time) : undefined),
             code: m?.status_code || m?.detail_type ? String(m.status_code || m.detail_type) : undefined,
+            ...(titleText ? { title: titleText } : {}),
+            ...(descText ? { description: descText } : {}),
+            ...(locText ? { location: locText } : {}),
+            ...(m?.package_id ? { packageId: String(m.package_id).trim() } : {}),
+            ...(m?.tracking_number ? { trackingNumber: String(m.tracking_number).trim() } : {}),
           });
         }
       }

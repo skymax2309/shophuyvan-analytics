@@ -19,6 +19,11 @@ import {
   inspectOrdersMetadataColumns,
   isGenuineCarrierTracking,
 } from './order-metadata.util.ts';
+import { OrderLogisticsTimelineService } from './order-logistics-timeline.service.ts';
+import {
+  MAX_STORED_TIMELINE_EVENTS,
+  type OrderLogisticsTimelineSummary,
+} from './order-logistics-timeline.util.ts';
 
 export type { OrderPeriodScope } from './order-period.util.ts';
 
@@ -116,6 +121,7 @@ export interface OrderWithItems extends OrderEntity {
   readonly items: ReadonlyArray<OrderItemEntity>;
   readonly source_created_at_status?: OrderSourceCreatedAtStatus;
   readonly data_integrity_status?: OrderDataIntegrityStatus;
+  readonly logistics_timeline?: OrderLogisticsTimelineSummary;
 }
 
 export interface OrderQueryFilter {
@@ -184,6 +190,7 @@ const ARRANGED_WAREHOUSE_STATUSES: ReadonlySet<string> = new Set([
 
 export class OrderService {
   private readonly inFlightArrangements = new Set<string>();
+  private readonly logisticsTimelineService = new OrderLogisticsTimelineService();
 
   /**
    * Queries orders using strict Composite Index patterns (Rule 28)
@@ -410,14 +417,26 @@ export class OrderService {
           }
         }
 
+        const timelinesByOrderId = await this.logisticsTimelineService.getTimelinesByOrderIds(
+          db,
+          orderIds,
+          {
+            previewLimit: 2,
+            shopId: filter.shopId,
+            allowedShopIds: filter.allowedShopIds,
+          }
+        );
+
         return {
           orders: orders.map((o) => {
             const items = itemsByOrderId.get(o.id) || [];
+            const timeline = timelinesByOrderId.get(o.id);
             return {
               ...o,
               source_created_at_status: resolveOrderSourceCreatedAtStatus(o.created_at),
               data_integrity_status: evaluateOrderDataIntegrity(o, items),
               items,
+              ...(timeline ? { logistics_timeline: timeline } : {}),
             };
           }),
           total,
@@ -565,11 +584,21 @@ export class OrderService {
       .all<OrderItemEntity>();
 
     const orderItems = (itemsRes.results ?? []).filter((item) => item.order_id === order.id);
+    const timelinesByOrderId = await this.logisticsTimelineService.getTimelinesByOrderIds(
+      db,
+      [order.id],
+      {
+        previewLimit: MAX_STORED_TIMELINE_EVENTS,
+        shopId: scope.shopId,
+      }
+    );
+    const timeline = timelinesByOrderId.get(order.id);
     return {
       ...order,
       source_created_at_status: resolveOrderSourceCreatedAtStatus(order.created_at),
       data_integrity_status: evaluateOrderDataIntegrity(order, orderItems),
       items: orderItems,
+      ...(timeline ? { logistics_timeline: timeline } : {}),
     };
   }
 

@@ -192,7 +192,7 @@ describe('R39-M1 Order Status Classification, 8-Column Alignment & Period Pagina
     }
   });
 
-  it('TC-R39-M1-02: renderOrdersTable produces 8 aligned columns, resolves shopName, and suppresses Prepare on COMPLETED/CANCELLED', () => {
+  it('TC-R39-M1-02: renderOrdersTable produces 9 aligned columns, resolves shopName, and suppresses Prepare on COMPLETED/CANCELLED', () => {
     const rows: any[] = [];
     const { doc, counters } = createOrderDomMock(rows);
     const sampleOrders = [
@@ -267,7 +267,8 @@ describe('R39-M1 Order Status Classification, 8-Column Alignment & Period Pagina
 
     for (const row of rows) {
       const tdMatches = row.innerHTML.match(/<td[\s>]/g) || [];
-      assert.equal(tdMatches.length, 8, 'Every row must have exact 8 <td> columns aligned with <thead>');
+      assert.equal(tdMatches.length, 9, 'Every row must have exact 9 <td> columns aligned with <thead> including Hành Trình');
+      assert.ok(row.innerHTML.includes('order-timeline-cell'), 'Every row must render separate order-timeline-cell column');
     }
 
     const completedRow = rows[0].innerHTML;

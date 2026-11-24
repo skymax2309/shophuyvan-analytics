@@ -20,6 +20,7 @@ import {
 
 export const TIKTOK_SELLER_ORDER_LIST = '/api/fulfillment/order/list' as const;
 export const TIKTOK_SELLER_REGISTRY = '/api/v1/seller/workbench/get_all_sellers' as const;
+export const TIKTOK_SELLER_LOGISTIC_DETAIL = '/api/v1/fulfillment/logistic_detail/list' as const;
 export const TIKTOK_SELLER_CENTER_PROVIDER_LABEL = 'TikTok Shop — Seller Center (NO API)' as const;
 
 export interface SellerCenterIdentity {
@@ -1042,5 +1043,126 @@ export function verifySellerCenterEndpointAttestation(
       nonce,
       proofDigest,
     },
+  };
+}
+
+export interface SellerCenterLogisticTrackItem {
+  readonly time: number | string | null;
+  readonly title: string | null;
+  readonly content: string | null;
+  readonly trackStatus: number | string | null;
+  readonly location: string | null;
+}
+
+export interface SellerCenterLogisticDetailPackage {
+  readonly mainOrderId: string | null;
+  readonly packageId: string | null;
+  readonly trackingNumber: string | null;
+  readonly shippingCarrier: string | null;
+  readonly tracks: ReadonlyArray<SellerCenterLogisticTrackItem>;
+}
+
+export interface SellerCenterLogisticDetailResult {
+  readonly ok: boolean;
+  readonly sourceEndpoint: typeof TIKTOK_SELLER_LOGISTIC_DETAIL;
+  readonly code: number | null;
+  readonly packages: ReadonlyArray<SellerCenterLogisticDetailPackage>;
+  readonly error?: string;
+}
+
+export function parseSellerCenterLogisticDetailResponse(
+  payload: unknown,
+  expectedOrderId?: string | null
+): SellerCenterLogisticDetailResult {
+  const obj = payload && typeof payload === 'object' ? (payload as Record<string, any>) : null;
+  const code = typeof obj?.code === 'number' && Number.isFinite(obj.code) ? obj.code : null;
+  if (!obj || code !== 0) {
+    return {
+      ok: false,
+      sourceEndpoint: TIKTOK_SELLER_LOGISTIC_DETAIL,
+      code,
+      packages: [],
+      error: optionalText(obj?.message || obj?.msg) || `TIKTOK_SELLER_CODE_${code ?? 'MISSING'}`,
+    };
+  }
+
+  const hasPackageListField = Array.isArray(obj.data?.package_list) || Array.isArray(obj.package_list);
+  if (!hasPackageListField) {
+    return {
+      ok: false,
+      sourceEndpoint: TIKTOK_SELLER_LOGISTIC_DETAIL,
+      code,
+      packages: [],
+      error: 'TIKTOK_SELLER_LOGISTIC_CONTRACT_INVALID',
+    };
+  }
+  const rawPkgList = Array.isArray(obj.data?.package_list) ? obj.data.package_list : obj.package_list;
+  const wantedOrderId = typeof expectedOrderId === 'string' && expectedOrderId.trim()
+    ? expectedOrderId.trim()
+    : null;
+
+  const packages: SellerCenterLogisticDetailPackage[] = [];
+  for (const rawPkg of rawPkgList) {
+    if (!rawPkg || typeof rawPkg !== 'object') continue;
+    const mainOrderId =
+      optionalText(rawPkg.main_order_id ?? rawPkg.mainOrderId ?? wantedOrderId) ?? null;
+    if (wantedOrderId && mainOrderId && mainOrderId !== wantedOrderId) {
+      continue;
+    }
+    const packageId = sanitizePackageNumber(rawPkg.package_id ?? rawPkg.packageId) ?? null;
+    const trackingNumber =
+      sanitizeTrackingNumber(
+        rawPkg.tracking_no ?? rawPkg.trackingNumber ?? rawPkg.last_tracking_no,
+        mainOrderId ?? wantedOrderId ?? undefined
+      ) ?? null;
+    const shippingCarrier =
+      sanitizeSellerCarrierName(rawPkg.logistic_supplier?.supplier_name) ??
+      sanitizeSellerCarrierName(rawPkg.shipping_carrier) ??
+      sanitizeSellerCarrierName(rawPkg.shippingCarrier) ??
+      null;
+
+    const rawTracks = Array.isArray(rawPkg.logistic_detail?.track_list)
+      ? rawPkg.logistic_detail.track_list
+      : Array.isArray(rawPkg.track_list)
+        ? rawPkg.track_list
+        : [];
+    const tracks: SellerCenterLogisticTrackItem[] = [];
+    for (const tr of rawTracks) {
+      if (!tr || typeof tr !== 'object') continue;
+      const rawTime =
+        typeof tr.time === 'number' || typeof tr.time === 'string'
+          ? tr.time
+          : null;
+      const title = optionalText(tr.title) ?? null;
+      const content = optionalText(tr.content) ?? null;
+      if (!rawTime && !title && !content) continue;
+      const trackStatus =
+        typeof tr.track_status === 'number' || typeof tr.track_status === 'string'
+          ? tr.track_status
+          : null;
+      const location = optionalText(tr.location ?? tr.city) ?? null;
+      tracks.push({
+        time: rawTime,
+        title,
+        content,
+        trackStatus,
+        location,
+      });
+    }
+
+    packages.push({
+      mainOrderId,
+      packageId,
+      trackingNumber,
+      shippingCarrier,
+      tracks,
+    });
+  }
+
+  return {
+    ok: true,
+    sourceEndpoint: TIKTOK_SELLER_LOGISTIC_DETAIL,
+    code: code ?? 0,
+    packages,
   };
 }

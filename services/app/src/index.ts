@@ -61,6 +61,11 @@ import {
   type SupportedReconcileChannel,
 } from './modules/orders/order-tracking-payment-reconciler.service.ts';
 import {
+  OrderLogisticsTimelineService,
+  OrderLogisticsTimelineError,
+} from './modules/orders/order-logistics-timeline.service.ts';
+import type { SupportedTimelineChannel } from './modules/orders/order-logistics-timeline.util.ts';
+import {
   isShopeePackageNumber,
   normalizeOrderPaymentMetadata,
   sanitizeTrackingNumber,
@@ -129,6 +134,7 @@ const orderService = new OrderService();
 const orderTimestampReconciler = new OrderTimestampReconcilerService();
 const lazadaOrderReconciler = new LazadaOrderReconcilerService();
 const orderTrackingPaymentReconciler = new OrderTrackingPaymentReconcilerService();
+const orderLogisticsTimelineService = new OrderLogisticsTimelineService();
 const labelService = new ShippingLabelService();
 const webhookService = new WebhookIngestionService();
 const skuMappingService = new SkuMappingService();
@@ -2329,6 +2335,152 @@ app.post('/api/v1/orders/reconcile-tracking-payment', async (c) => {
       return c.json(createErrorResponse(err.code, err.message), err.httpStatus as any);
     }
     return c.json(createErrorResponse(StandardErrorCodes.BAD_REQUEST, err.message), 400);
+  }
+});
+
+// 4E. Bounded 3-Channel Order Logistics Timeline Reconcile (Shopee get_tracking_info / Lazada trace / TikTok Seller Center)
+app.post('/api/v1/orders/reconcile-logistics-timeline', async (c) => {
+  try {
+    const validatedEnv = validateCloudflareEnv(c.env);
+    const body = await c.req.json().catch(() => ({} as Record<string, unknown>));
+    if (!body || typeof body !== 'object' || Array.isArray(body)) {
+      return c.json(createErrorResponse(StandardErrorCodes.BAD_REQUEST, 'JSON object body is required.'), 400);
+    }
+    const forbiddenSecretKey = containsForbiddenField(body);
+    if (forbiddenSecretKey !== null) {
+      return c.json(
+        createErrorResponse(
+          'BRIDGE_FORBIDDEN_SECRET_FIELD',
+          `Request payload contains forbidden credential/secret field: '${forbiddenSecretKey}'. Nothing was persisted.`
+        ),
+        400
+      );
+    }
+    const shopId = String((body as any).shopId || (body as any).shop_id || '').trim();
+    if (!shopId || shopId.endsWith('_default')) {
+      return c.json(createErrorResponse(StandardErrorCodes.BAD_REQUEST, 'Valid shopId is required.'), 400);
+    }
+    enforceStaffRbac(c, { shopId, allowedRoles: ['ADMIN', 'OPERATOR'] });
+
+    const channelRaw = String((body as any).channel || 'shopee').trim().toLowerCase();
+    if (channelRaw !== 'shopee' && channelRaw !== 'lazada' && channelRaw !== 'tiktok') {
+      return c.json(
+        createErrorResponse(
+          StandardErrorCodes.BAD_REQUEST,
+          `Unsupported channel '${channelRaw}'. Allowed: shopee, lazada, tiktok.`
+        ),
+        400
+      );
+    }
+    const channel = channelRaw as SupportedTimelineChannel;
+    const dryRun = (body as any).dryRun !== false;
+    const forceRefresh = (body as any).forceRefresh === true;
+    const orderSns = Array.isArray((body as any).orderSns) ? (body as any).orderSns : undefined;
+    const limit =
+      typeof (body as any).limit === 'number' && Number.isFinite((body as any).limit)
+        ? (body as any).limit
+        : undefined;
+
+    let connector: any = null;
+    let authCtx: any = null;
+    if (channel === 'shopee' || channel === 'lazada') {
+      const tokenManager = getTokenManagerService(c);
+      authCtx = await tokenManager.ensureValidShopAuth(validatedEnv.DB, registry, {
+        channel,
+        shopId,
+      });
+      connector = registry.resolve(channel);
+    } else {
+      const shopRow = await validatedEnv.DB
+        .prepare('SELECT shop_id, channel FROM shops WHERE shop_id = ? LIMIT 1')
+        .bind(shopId)
+        .first<{ shop_id: string; channel: string }>();
+      if (shopRow && String(shopRow.channel || '').trim().toLowerCase() !== 'tiktok') {
+        return c.json(
+          createErrorResponse(StandardErrorCodes.FORBIDDEN, `Shop '${shopId}' is not a TikTok shop.`),
+          403
+        );
+      }
+      if (!shopRow) {
+        const orderProbe = await validatedEnv.DB
+          .prepare('SELECT id FROM orders WHERE shop_id = ? AND channel = ? LIMIT 1')
+          .bind(shopId, 'tiktok')
+          .first<{ id: string }>();
+        if (!orderProbe) {
+          return c.json(createErrorResponse(StandardErrorCodes.NOT_FOUND, `TikTok shop '${shopId}' not found.`), 404);
+        }
+      }
+    }
+
+    const result = await orderLogisticsTimelineService.reconcileTimelines(validatedEnv.DB, {
+      shopId,
+      channel,
+      connector,
+      authContext: authCtx,
+      orderSns,
+      limit,
+      dryRun,
+      forceRefresh,
+      sellerCenterAttestation: (body as any).attestation,
+      rawSellerCenterLogisticDetails: Array.isArray((body as any).rawSellerCenterLogisticDetails)
+        ? (body as any).rawSellerCenterLogisticDetails
+        : undefined,
+      sellerCenterProviderLabel:
+        typeof (body as any).providerLabel === 'string' ? (body as any).providerLabel : undefined,
+      nowMs: Date.now(),
+    });
+
+    return c.json(createSuccessResponse(result));
+  } catch (err: any) {
+    if (isForbiddenError(err)) {
+      return c.json(createErrorResponse(StandardErrorCodes.FORBIDDEN, err.message), 403);
+    }
+    if (err instanceof OrderLogisticsTimelineError) {
+      return c.json(createErrorResponse(err.code, err.message), err.httpStatus as any);
+    }
+    return c.json(createErrorResponse(StandardErrorCodes.BAD_REQUEST, err.message), 400);
+  }
+});
+
+// 4F. Full Logistics Timeline Lookup for Scoped Single Order Detail
+app.get('/api/v1/orders/:orderSn/logistics-timeline', async (c) => {
+  try {
+    const validatedEnv = validateCloudflareEnv(c.env);
+    const orderSn = c.req.param('orderSn');
+    const shopId = c.req.query('shop_id') || c.req.query('shopId') || undefined;
+    const channel = c.req.query('channel') || undefined;
+    enforceStaffRbac(c, { shopId });
+
+    const claims = c.get('staffClaims');
+    const allowedShopIds =
+      claims && claims.role !== 'ADMIN' && !claims.allowedShopIds.includes('*')
+        ? claims.allowedShopIds
+        : undefined;
+
+    if (allowedShopIds && allowedShopIds.length === 0) {
+      return c.json(createErrorResponse(StandardErrorCodes.FORBIDDEN, 'FORBIDDEN: Staff has no assigned shops.'), 403);
+    }
+
+    const detail = await orderLogisticsTimelineService.getOrderTimeline(validatedEnv.DB, {
+      orderSn,
+      shopId,
+      channel,
+      allowedShopIds,
+      nowMs: Date.now(),
+    });
+
+    if (!detail) {
+      return c.json(createErrorResponse(StandardErrorCodes.NOT_FOUND, `Order '${orderSn}' not found.`), 404);
+    }
+    return c.json(createSuccessResponse(detail));
+  } catch (err: any) {
+    if (isForbiddenError(err)) {
+      return c.json(createErrorResponse(StandardErrorCodes.FORBIDDEN, err.message), 403);
+    }
+    if (err instanceof OrderLogisticsTimelineError) {
+      return c.json(createErrorResponse(err.code, err.message), err.httpStatus as any);
+    }
+    return c.json(createErrorResponse(StandardErrorCodes.INTERNAL_ERROR, err.message), 500);
   }
 });
 

@@ -7,9 +7,9 @@
 import {randomBytes} from 'node:crypto';
 import {pathToFileURL} from 'node:url';
 import {
-  TIKTOK_SELLER_ORDER_LIST, TIKTOK_SELLER_REGISTRY, TIKTOK_SELLER_CENTER_PROVIDER_LABEL,
+  TIKTOK_SELLER_ORDER_LIST, TIKTOK_SELLER_REGISTRY, TIKTOK_SELLER_LOGISTIC_DETAIL, TIKTOK_SELLER_CENTER_PROVIDER_LABEL,
   SELLER_CENTER_SYNC_BATCH_CAP,
-  parseSellerCenterSellerRegistry, parseSellerCenterOrderPage,
+  parseSellerCenterSellerRegistry, parseSellerCenterOrderPage, parseSellerCenterLogisticDetailResponse,
   resolveVerifiedSellerCenterOmsStatus, buildSellerCenterEndpointAttestation, maskSellerCenterIdentity,
 } from './tiktok-seller-private-readmodel.ts';
 
@@ -551,6 +551,151 @@ export async function syncSellerCenterOrdersViaCdp({
     providerConnectionState:finalConnectionState,
     sellerReportedTotalCount,
   };
+}
+/**
+ * Bounded read-only Seller Center `/api/v1/fulfillment/logistic_detail/list` observer.
+ * Navigates a temporary background tab to each requested order detail and captures
+ * TikTok Seller Center's own network response; always closes the tab in `finally`.
+ */
+export async function readSellerCenterLogisticDetailsBounded({
+  cdpUrl,
+  orderIds,
+  shopIdHint=null,
+  maxOrders=10,
+  delayMs=700,
+  timeoutMs=30000,
+}={}){
+  const base=validateLoopbackCdpUrl(cdpUrl);
+  if(!Array.isArray(orderIds)||orderIds.length===0)throw Error('ORDER_IDS_REQUIRED');
+  if(!Number.isInteger(maxOrders)||maxOrders<1||maxOrders>10)throw Error('LOGISTIC_DETAIL_BOUNDS_INVALID');
+  if(!Number.isInteger(delayMs)||delayMs<500||delayMs>15000)throw Error('LOGISTIC_DETAIL_DELAY_INVALID');
+  if(!Number.isInteger(timeoutMs)||timeoutMs<7000||timeoutMs>60000)throw Error('CDP_TIMEOUT_INVALID');
+
+  const cleanIds=Array.from(new Set(orderIds.map(x=>String(x||'').trim()).filter(Boolean))).slice(0,maxOrders);
+  if(!cleanIds.length)throw Error('ORDER_IDS_REQUIRED');
+
+  let browser,tab,targetId=null;
+  const requests=new Map(),responsesByOrder=new Map();
+  let registryPayload=null;
+  let observedSellerId=null;
+  try{
+    const version=await metadata(base,'/json/version');
+    browser=await attach(version.webSocketDebuggerUrl);
+    ({targetId}=await browser.send('Target.createTarget',{url:'about:blank',background:true}));
+    if(!targetId)throw Error('CDP_TARGET_MISSING');
+    let page=null;
+    for(let i=0;i<18;i++){
+      page=(await metadata(base,'/json/list')).find(p=>p.id===targetId);
+      if(page?.webSocketDebuggerUrl)break;
+      await pause(160);
+    }
+    if(!page?.webSocketDebuggerUrl)throw Error('CDP_PAGE_MISSING');
+    tab=await attach(page.webSocketDebuggerUrl);
+    await tab.send('Network.enable',{maxTotalBufferSize:6500000,maxResourceBufferSize:2100000});
+    await tab.send('Page.enable');
+    await tab.send('Runtime.enable');
+
+    tab.on((method,p)=>{
+      if(method==='Network.requestWillBeSent'){
+        let u;try{u=new URL(p.request?.url??'')}catch{return}
+        if(u.hostname!==ORIGIN)return;
+        const reqSellerId=u.searchParams.get('oec_seller_id')||u.searchParams.get('seller_id')||null;
+        if(reqSellerId&&!observedSellerId)observedSellerId=reqSellerId;
+        if(u.pathname===TIKTOK_SELLER_REGISTRY&&p.request?.method==='POST'){
+          requests.set(p.requestId,{path:u.pathname,mainOrderId:null});
+        }else if(u.pathname===TIKTOK_SELLER_LOGISTIC_DETAIL&&p.request?.method==='GET'){
+          const mainOrderId=u.searchParams.get('main_order_id')||null;
+          requests.set(p.requestId,{path:u.pathname,mainOrderId});
+        }
+      }
+      if(method==='Network.loadingFinished'&&requests.has(p.requestId)){
+        const info=requests.get(p.requestId);
+        tab.send('Network.getResponseBody',{requestId:p.requestId}).then(reply=>{
+          try{
+            if(reply.base64Encoded)return;
+            const json=JSON.parse(reply.body);
+            if(info.path===TIKTOK_SELLER_REGISTRY&&!registryPayload){
+              registryPayload=json;
+            }else if(info.path===TIKTOK_SELLER_LOGISTIC_DETAIL){
+              const pkgOrderId=json?.data?.package_list?.[0]?.main_order_id||info.mainOrderId;
+              if(pkgOrderId){
+                responsesByOrder.set(String(pkgOrderId),json);
+              }
+            }
+          }catch{}
+        }).catch(()=>{});
+      }
+    });
+
+    // Observe Seller Center registry first via natural order-list page load
+    await tab.send('Page.navigate',{url:ORDER_PAGE});
+    const regDeadline=Date.now()+Math.min(timeoutMs,8000);
+    while(Date.now()<regDeadline&&!registryPayload){
+      const probe=await tab.send('Runtime.evaluate',{expression:'({href:location.href,body:(document.body?.innerText||"").slice(0,500)})',returnByValue:true}).catch(()=>null);
+      const blocked=detectSellerChallengeOrLoginRedirect(probe?.result?.value??null);
+      if(blocked)throw Error(blocked);
+      await pause(300);
+    }
+
+    const details=[];
+    for(let idx=0;idx<cleanIds.length;idx++){
+      const orderId=cleanIds[idx];
+      const detailUrl='https://'+ORIGIN+'/order/detail?order_no='+encodeURIComponent(orderId)+'&shop_region=VN';
+      await tab.send('Page.navigate',{url:detailUrl});
+      const perDeadline=Date.now()+Math.min(timeoutMs,15000);
+      let clickedLogisticsTab=false;
+      while(Date.now()<perDeadline){
+        if(responsesByOrder.has(orderId))break;
+        const probe=await probeTabChallenge(tab);
+        const blocked=detectSellerChallengeOrLoginRedirect(probe);
+        if(blocked)throw Error(blocked);
+        if(!clickedLogisticsTab){
+          const clickRes=await tab.send('Runtime.evaluate',{
+            expression:`(()=>{const els=Array.from(document.querySelectorAll('span,button,div[role="tab"]'));const t=els.find(e=>(e.innerText||'').trim()==='Thông tin kho vận'&&e.children.length===0);if(t){t.click();return true;}return false;})()`,
+            returnByValue:true,
+          }).catch(()=>null);
+          if(clickRes?.result?.value===true)clickedLogisticsTab=true;
+        }
+        await pause(400);
+      }
+      const rawJson=responsesByOrder.get(orderId)??null;
+      const parsed=rawJson?parseSellerCenterLogisticDetailResponse(rawJson,orderId):null;
+      details.push({
+        mainOrderId:orderId,
+        observed:Boolean(rawJson),
+        payload:rawJson,
+        parsed,
+      });
+      if(idx<cleanIds.length-1)await pause(delayMs);
+    }
+
+    const sellers=registryPayload?parseSellerCenterSellerRegistry(registryPayload):[];
+    const cleanHint=typeof shopIdHint==='string'&&shopIdHint.trim()?shopIdHint.trim():null;
+    if(cleanHint&&observedSellerId&&observedSellerId!==cleanHint){
+      throw Error('SELLER_IDENTITY_MISMATCH');
+    }
+    const vnIdentity=cleanHint
+      ?(sellers.find(x=>x.sellerId===cleanHint&&x.region==='VN')??null)
+      :(observedSellerId
+        ?(sellers.find(x=>x.sellerId===observedSellerId&&x.region==='VN')??null)
+        :(sellers.find(x=>x.region==='VN')??null));
+    if(cleanHint&&sellers.length>0&&!vnIdentity){
+      throw Error('SELLER_IDENTITY_MISMATCH');
+    }
+    return {
+      status:'LIVE_READ_ONLY',
+      sourceEndpoint:TIKTOK_SELLER_LOGISTIC_DETAIL,
+      sellerId:vnIdentity?.sellerId??null,
+      sellerIdMasked:vnIdentity?maskSellerCenterIdentity(vnIdentity):null,
+      details,
+      d1Writes:0,
+      sellerSideWrites:0,
+    };
+  }finally{
+    try{tab?.close?.()}catch{}
+    try{if(browser&&targetId)await browser.send('Target.closeTarget',{targetId})}catch{}
+    try{browser?.close?.()}catch{}
+  }
 }
 export function summarizeSellerOrderPage(page){
   const verifiedOmsStatusCounts={};
