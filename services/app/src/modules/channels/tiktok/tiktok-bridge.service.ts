@@ -260,6 +260,16 @@ export function sanitizeShopId(shopId: string): string {
   return `${prefix}__${hashHex}`;
 }
 
+/** Return the first non-nullish, non-blank value so empty string primary fields fall through cleanly. */
+function firstNonBlankValue(...values: unknown[]): unknown {
+  for (const val of values) {
+    if (val === undefined || val === null) continue;
+    if (typeof val === 'string' && val.trim().length === 0) continue;
+    return val;
+  }
+  return undefined;
+}
+
 /** Derive the isolated Chrome profile key for a shopId. */
 export function deriveProfileKey(shopId: string): string {
   return `tiktok-shop-${sanitizeShopId(shopId)}`;
@@ -1067,26 +1077,30 @@ export class TikTokBridgeService {
           (order as any).update_time ??
           (order as any).createTime ??
           (order as any).create_time;
-        const cleanTracking = sanitizeTrackingNumber((order as any).trackingNumber, orderSn);
-        const cleanPackageNumber = sanitizePackageNumber(
-          (order as any).packageNumber ??
-            (order as any).packageId ??
-            (order as any).package_id ??
-            (order as any).fulfill_unit_id_mapper?.[0]?.package_id,
+        const cleanTracking =
+          sanitizeTrackingNumber((order as any).trackingNumber, orderSn) ??
+          sanitizeTrackingNumber((order as any).tracking_number, orderSn);
+        const cleanPackageNumber =
+          sanitizePackageNumber((order as any).packageNumber) ??
+          sanitizePackageNumber((order as any).package_number) ??
+          sanitizePackageNumber((order as any).packageId) ??
+          sanitizePackageNumber((order as any).package_id) ??
+          sanitizePackageNumber((order as any).fulfill_unit_id_mapper?.[0]?.package_id);
+        const rawPayMethod = firstNonBlankValue(
+          (order as any).paymentMethodRaw,
+          (order as any).payment_method_raw,
+          (order as any).paymentMethod,
+          (order as any).payment_method,
+          (order as any).pay_method,
+          (order as any).trade_order_module?.pay_method,
         );
-        const rawPayMethod =
-          (order as any).paymentMethodRaw ??
-          (order as any).payment_method_raw ??
-          (order as any).paymentMethod ??
-          (order as any).payment_method ??
-          (order as any).pay_method ??
-          (order as any).trade_order_module?.pay_method;
-        const rawPayTime =
-          (order as any).paymentTimeRaw ??
-          (order as any).payment_time ??
-          (order as any).payTime ??
-          (order as any).pay_time ??
-          (order as any).trade_order_module?.payment_time;
+        const rawPayTime = firstNonBlankValue(
+          (order as any).paymentTimeRaw,
+          (order as any).payment_time,
+          (order as any).payTime,
+          (order as any).pay_time,
+          (order as any).trade_order_module?.payment_time,
+        );
         const normalizedPayment =
           (order as any).paymentMethod && (order as any).paymentStatus
             ? {
@@ -1101,23 +1115,27 @@ export class TikTokBridgeService {
                 payTimeRaw: rawPayTime,
                 orderStatus: status,
               });
-        const sanitizedCarrier = sanitizeSellerCarrierName(
-          (order as any).shippingCarrier ?? (order as any).shipping_carrier,
-        );
+        const sanitizedCarrier =
+          sanitizeSellerCarrierName((order as any).shippingCarrier) ??
+          sanitizeSellerCarrierName((order as any).shipping_carrier);
         const rawItemsList = Array.isArray((order as any).items)
           ? (order as any).items
           : Array.isArray((order as any).itemList)
           ? (order as any).itemList
           : [];
         const normalizedItems = rawItemsList.map((it: any) => {
-          const cleanImageUrl = sanitizeSellerHttpsImageUrl(
-            it.imageUrl ??
-              it.image_url ??
-              it.product_image?.thumb_url_list?.[0] ??
-              it.product_image?.url_list?.[0],
-          );
+          const thumbList = Array.isArray(it?.product_image?.thumb_url_list) ? it.product_image.thumb_url_list : [];
+          const fullList = Array.isArray(it?.product_image?.url_list) ? it.product_image.url_list : [];
+          const cleanImageUrl =
+            sanitizeSellerHttpsImageUrl(it?.imageUrl) ??
+            sanitizeSellerHttpsImageUrl(it?.image_url) ??
+            thumbList.map((u: unknown) => sanitizeSellerHttpsImageUrl(u)).find(Boolean) ??
+            fullList.map((u: unknown) => sanitizeSellerHttpsImageUrl(u)).find(Boolean) ??
+            null;
           return {
-            sku: it.sku || it.sellerSku || it.seller_sku_name || it.skuId || it.sku_id,
+            sku:
+              String(it.sku || it.sellerSku || it.seller_sku_name || it.skuId || it.sku_id || '').trim() ||
+              'TIKTOK_SKU',
             itemName: it.itemName || it.productName || it.product_name || 'TikTok Shop Item',
             quantity: it.quantity || 1,
             price: it.price || it.salePrice || 0,

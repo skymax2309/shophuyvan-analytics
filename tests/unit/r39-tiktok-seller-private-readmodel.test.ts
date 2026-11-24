@@ -1582,5 +1582,85 @@ describe('R39 TikTok authenticated Seller Center private response contract, read
     assert.equal(summary.skuImageRows, 2);
     assert.equal(summary.carrierRows, 1);
     assert.equal(JSON.stringify(summary).includes('ibyteimg.com'), false);
+
+    // P2-3 fallback precedence: invalid primary tracking/carrier/image does not mask valid secondary fields
+    const oPrecedence = sourceOrder() as any;
+    oPrecedence.main_order_id = 'TT-META-PRECEDENCE-1';
+    oPrecedence.order_status_module = [
+      { order_line_id: 'L_PREC_1', main_order_status: 102, main_sub_order_status: 305, sku_display_status: 121 },
+    ];
+    oPrecedence.sku_module = [
+      {
+        sku_id: 'SKU_PREC_1',
+        product_id: 'PROD_PREC_1',
+        seller_sku_name: 'HV-PREC-1',
+        product_name: 'Precedence Item',
+        quantity: 1,
+        sku_unit_price: { price_val: '50000', currency: 'VND' },
+        sku_total_price: { price_val: '50000', currency: 'VND' },
+        image_url: 'http://insecure.example/primary.jpg',
+        imageUrl: 'https://p16-oec-sg.ibyteimg.com/secondary-valid.webp',
+      },
+    ];
+    oPrecedence.delivery_module = [
+      {
+        last_tracking_no: 'N/A',
+        tracking_no: '860477778888',
+        shipment_provider_info: { name: 'UNKNOWN' },
+        shipping_provider_name: 'SPX Express',
+      },
+    ];
+    const parsedPrecedence = parseSellerCenterOrderPage(payload([oPrecedence]), sellerId, [sellerId]);
+    assert.deepEqual(parsedPrecedence.orders[0].trackingNumbers, ['860477778888']);
+    assert.equal(parsedPrecedence.orders[0].shippingCarrier, 'SPX Express');
+    assert.equal(parsedPrecedence.orders[0].items[0].imageUrl, 'https://p16-oec-sg.ibyteimg.com/secondary-valid.webp');
+  });
+
+  it('T3: ingestSnapshot trims empty primary payment strings before fallback and defaults missing SKU to TIKTOK_SKU', async () => {
+    const migrationsDir = path.resolve(import.meta.dirname, '../../services/app/migrations');
+    const sqlite = new DatabaseSync(':memory:');
+    for (const file of readdirSync(migrationsDir).filter((f) => f.endsWith('.sql')).sort()) {
+      sqlite.exec(readFileSync(path.join(migrationsDir, file), 'utf8'));
+    }
+    const now = Date.now();
+    sqlite.exec(`
+      INSERT INTO shops (id, channel, shop_id, shop_name, auth_status, created_at, updated_at)
+      VALUES ('shop_tt_blank', 'tiktok', '${sellerId}', 'Shop Blank Fallback', 'ACTIVE', ${now}, ${now});
+    `);
+    const db = createD1(sqlite);
+    const r2 = createR2();
+    const bridge = new TikTokBridgeService();
+    let capturedParsed: any = null;
+    const ingestRes = await bridge.ingestSnapshot(
+      db,
+      r2.bucket,
+      sellerId,
+      [
+        {
+          orderSn: 'TT-BLANK-FALLBACK-01',
+          shopId: sellerId,
+          status: 'SHIPPED',
+          totalAmount: 95000,
+          updateTime: 1795454000,
+          createTime: 1795453000,
+          paymentMethodRaw: '   ',
+          payment_method_raw: 'Cash on Delivery',
+          shippingCarrier: 'J&T Express',
+          items: [{ itemName: 'Item Without SKU', quantity: 1, price: 95000 }],
+        } as any,
+      ],
+      {
+        async ingestOrderWebhook(_b, _d, _raw, parsed) {
+          capturedParsed = parsed;
+          return { success: true, action: 'APPLY_NEW' };
+        },
+      },
+      now,
+    );
+    assert.equal(ingestRes.ingested, 1);
+    assert.equal(capturedParsed?.paymentMethod, 'COD');
+    assert.equal(capturedParsed?.paymentStatus, 'COD');
+    assert.equal(capturedParsed?.items?.[0]?.sku, 'TIKTOK_SKU');
+    sqlite.close();
   });
 });

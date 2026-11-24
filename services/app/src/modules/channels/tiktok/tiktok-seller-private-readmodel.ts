@@ -374,15 +374,13 @@ export function parseSellerCenterOrderPage(
     const deliveryPackages: SellerCenterDeliveryPackage[] = deliveries.map((d) => {
       const providerInfo = record(d.shipment_provider_info);
       const trk =
-        sanitizeTrackingNumber(
-          optionalText(d.last_tracking_no) ?? optionalText(d.tracking_no),
-          orderId,
-        ) ?? null;
-      const carrier = sanitizeSellerCarrierName(
-        optionalText(providerInfo?.name) ??
-          optionalText(d.shipping_provider_name) ??
-          optionalText(d.shipping_provider),
-      );
+        sanitizeTrackingNumber(optionalText(d.last_tracking_no), orderId) ??
+        sanitizeTrackingNumber(optionalText(d.tracking_no), orderId) ??
+        null;
+      const carrier =
+        sanitizeSellerCarrierName(optionalText(providerInfo?.name)) ??
+        sanitizeSellerCarrierName(optionalText(d.shipping_provider_name)) ??
+        sanitizeSellerCarrierName(optionalText(d.shipping_provider));
       return {
         fulfillUnitId: optionalText(d.fulfill_unit_id),
         trackingNumber: trk,

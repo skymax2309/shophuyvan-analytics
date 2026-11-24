@@ -107,10 +107,19 @@ export class WebhookIngestionService {
    * Generates deterministic R2 storage key without listing
    * Pattern: webhooks/{channel}/{YYYY-MM-DD}/{order_sn}_{timestamp}.json
    */
-  buildR2Key(channel: string, orderSn: string, timestampEpochMs: number = Date.now()): string {
+  buildR2Key(
+    channel: string,
+    orderSn: string,
+    timestampEpochMs: number = Date.now(),
+    uniqueSuffix?: string
+  ): string {
     const dateIso = new Date(timestampEpochMs).toISOString().split('T')[0];
     const safeOrderSn = orderSn.replace(/[^a-zA-Z0-9_-]/g, '_');
-    return `webhooks/${channel}/${dateIso}/${safeOrderSn}_${timestampEpochMs}.json`;
+    const safeSuffix =
+      typeof uniqueSuffix === 'string' ? uniqueSuffix.replace(/[^a-zA-Z0-9_-]/g, '') : '';
+    return safeSuffix
+      ? `webhooks/${channel}/${dateIso}/${safeOrderSn}_${timestampEpochMs}_${safeSuffix}.json`
+      : `webhooks/${channel}/${dateIso}/${safeOrderSn}_${timestampEpochMs}.json`;
   }
 
   /**
@@ -136,8 +145,6 @@ export class WebhookIngestionService {
       throw new Error('INVALID_CHANNEL: channel is required');
     }
 
-    const now = Date.now();
-    const r2Key = this.buildR2Key(parsed.channel, parsed.orderSn, now);
     const schemaCols = await inspectOrdersMetadataColumns(db);
     const incomingTrackingNumber = sanitizeTrackingNumber(parsed.trackingNumber, parsed.orderSn) ?? null;
     const incomingCarrier = sanitizeSellerCarrierName(parsed.shippingCarrier) ?? null;
@@ -176,109 +183,6 @@ export class WebhookIngestionService {
       ...(schemaCols.hasPaymentStatus ? ['payment_status'] : []),
     ].join(', ');
 
-    // 1. Resolve existing order record in D1 by order_sn to verify tenant ownership and prevent cross-shop corruption
-    let existingOrderBySn: ExistingOrderSnapshot | null = null;
-    try {
-      const stmt = db
-        .prepare(`SELECT ${selectCols} FROM orders WHERE order_sn = ? LIMIT 1`)
-        .bind(parsed.orderSn);
-      if (typeof (stmt as any)?.first === 'function') {
-        existingOrderBySn = await (stmt as any).first();
-      }
-    } catch (_) {
-      // Safe fallback for mock statements in test fixtures
-    }
-
-    // Tenant Isolation Guard: If an order already exists with this order_sn, it MUST belong to the exact same shop_id and channel
-    if (existingOrderBySn) {
-      const existingShopId = existingOrderBySn.shop_id ? String(existingOrderBySn.shop_id).trim() : '';
-      const incomingShopId = parsed.shopId ? String(parsed.shopId).trim() : '';
-      const existingChannel = existingOrderBySn.channel ? String(existingOrderBySn.channel).trim().toLowerCase() : '';
-      const incomingChannel = parsed.channel ? String(parsed.channel).trim().toLowerCase() : '';
-
-      if (
-        (existingShopId && incomingShopId && existingShopId !== incomingShopId) ||
-        (existingChannel && incomingChannel && existingChannel !== incomingChannel)
-      ) {
-        throw new Error(
-          `ORDER_TENANT_COLLISION: order_sn '${parsed.orderSn}' is already registered under shop '${existingShopId}' on channel '${existingChannel}'; incoming webhook from shop '${incomingShopId}' on channel '${incomingChannel}' rejected.`
-        );
-      }
-    }
-
-    const existingOrder = existingOrderBySn;
-    let existingItemsCount: number | null = null;
-    let existingMissingItemImagesCount: number | null = null;
-    if (existingOrder?.id && parsed.items && parsed.items.length > 0) {
-      try {
-        const cntStmt = db
-          .prepare(
-            "SELECT COUNT(*) as cnt, SUM(CASE WHEN image_url IS NULL OR TRIM(image_url) = '' THEN 1 ELSE 0 END) as missing_img_cnt FROM order_items WHERE order_id = ?"
-          )
-          .bind(existingOrder.id);
-        if (typeof (cntStmt as any)?.first === 'function') {
-          const cntRow = await (cntStmt as any).first();
-          if (cntRow && Number.isFinite(Number(cntRow.cnt))) {
-            existingItemsCount = Number(cntRow.cnt);
-            if (
-              cntRow.missing_img_cnt !== undefined &&
-              cntRow.missing_img_cnt !== null &&
-              Number.isFinite(Number(cntRow.missing_img_cnt))
-            ) {
-              existingMissingItemImagesCount = Number(cntRow.missing_img_cnt);
-            }
-          }
-        }
-      } catch (_) {
-        // Safe fallback for mock statements in unit tests
-      }
-    }
-    const resolvedItems = Array.isArray(parsed.items)
-      ? parsed.items.map((item) => ({
-          ...item,
-          imageUrl: sanitizeSellerHttpsImageUrl(item.imageUrl) ?? undefined,
-        }))
-      : [];
-    const skusNeedingImages = Array.from(
-      new Set(
-        resolvedItems
-          .filter((item) => !item.imageUrl && typeof item.sku === 'string' && item.sku.trim().length > 0)
-          .map((item) => item.sku.trim())
-      )
-    ).slice(0, 25);
-    if (skusNeedingImages.length > 0 && parsed.shopId && parsed.channel) {
-      try {
-        const skuPlaceholders = skusNeedingImages.map(() => '?').join(', ');
-        const skuImgStmt = db
-          .prepare(
-            `SELECT oi.sku, oi.image_url FROM order_items oi INNER JOIN orders o ON o.id = oi.order_id WHERE o.shop_id = ? AND o.channel = ? AND oi.sku IN (${skuPlaceholders}) AND oi.image_url IS NOT NULL AND TRIM(oi.image_url) != '' ORDER BY oi.created_at DESC LIMIT 50`
-          )
-          .bind(parsed.shopId, parsed.channel, ...skusNeedingImages);
-        if (typeof (skuImgStmt as any)?.all === 'function') {
-          const skuImgRes = await (skuImgStmt as any).all();
-          const rows = Array.isArray(skuImgRes?.results) ? skuImgRes.results : [];
-          const skuImageMap = new Map<string, string>();
-          for (const row of rows) {
-            const skuKey = typeof row?.sku === 'string' ? row.sku.trim() : '';
-            const safeUrl = sanitizeSellerHttpsImageUrl(row?.image_url);
-            if (skuKey && safeUrl && !skuImageMap.has(skuKey)) {
-              skuImageMap.set(skuKey, safeUrl);
-            }
-          }
-          for (const item of resolvedItems) {
-            if (!item.imageUrl && typeof item.sku === 'string') {
-              const fallbackUrl = skuImageMap.get(item.sku.trim());
-              if (fallbackUrl) {
-                item.imageUrl = fallbackUrl;
-              }
-            }
-          }
-        }
-      } catch (_) {
-        // Safe fallback for mock statements in unit tests
-      }
-    }
-    const incomingItemImagesCount = resolvedItems.filter((item) => Boolean(item.imageUrl)).length;
     const ingestSource: OrderEventIngestSource = options?.ingestSource ?? 'external_webhook';
     const hasExplicitTotal =
       parsed.totalAmount !== undefined &&
@@ -286,19 +190,185 @@ export class WebhookIngestionService {
       Number.isFinite(parsed.totalAmount);
     const parsedProviderCreatedAtMs = parseAuthoritativeProviderTimestampMs(parsed.providerCreatedAt);
     const insertCreatedAtMs = parsedProviderCreatedAtMs ?? UNVERIFIED_ORDER_CREATED_AT_MS;
-    const existingCreatedAtMs =
-      existingOrder && Number.isFinite(Number(existingOrder.created_at)) && Number(existingOrder.created_at) > 0
-        ? Math.trunc(Number(existingOrder.created_at))
-        : UNVERIFIED_ORDER_CREATED_AT_MS;
-    const allowBackfillUnverifiedCreatedAt =
-      Boolean(existingOrder) && existingCreatedAtMs <= 0 && parsedProviderCreatedAtMs !== null;
-    const effectiveCreatedAtMs = existingCreatedAtMs > 0 ? existingCreatedAtMs : insertCreatedAtMs;
-    const sourceCreatedAtStatus = resolveOrderSourceCreatedAtStatus(effectiveCreatedAtMs);
+    let latestExistingOrder: ExistingOrderSnapshot | null = null;
 
     // 1B. R35 Phase A: Tenant-scoped event sequencing & state-graph guard BEFORE R2/D1 writes.
-    // Max 3 CAS attempts handles simultaneous Promise.all races deterministically.
+    // Re-read D1 order/item snapshot inside the retry loop so concurrent CAS retries see committed state.
     const maxAttempts = 3;
     for (let attempt = 0; attempt < maxAttempts; attempt++) {
+      // 1. Resolve existing order record in D1 by order_sn to verify tenant ownership and prevent cross-shop corruption
+      let existingOrderBySn: ExistingOrderSnapshot | null = null;
+      try {
+        const stmt = db
+          .prepare(`SELECT ${selectCols} FROM orders WHERE order_sn = ? LIMIT 1`)
+          .bind(parsed.orderSn);
+        if (typeof (stmt as any)?.first === 'function') {
+          existingOrderBySn = await (stmt as any).first();
+        }
+      } catch (_) {
+        // Safe fallback for mock statements in test fixtures
+      }
+
+      // Tenant Isolation Guard: If an order already exists with this order_sn, it MUST belong to the exact same shop_id and channel
+      if (existingOrderBySn) {
+        const existingShopId = existingOrderBySn.shop_id ? String(existingOrderBySn.shop_id).trim() : '';
+        const incomingShopId = parsed.shopId ? String(parsed.shopId).trim() : '';
+        const existingChannel = existingOrderBySn.channel ? String(existingOrderBySn.channel).trim().toLowerCase() : '';
+        const incomingChannel = parsed.channel ? String(parsed.channel).trim().toLowerCase() : '';
+
+        if (
+          (existingShopId && incomingShopId && existingShopId !== incomingShopId) ||
+          (existingChannel && incomingChannel && existingChannel !== incomingChannel)
+        ) {
+          throw new Error(
+            `ORDER_TENANT_COLLISION: order_sn '${parsed.orderSn}' is already registered under shop '${existingShopId}' on channel '${existingChannel}'; incoming webhook from shop '${incomingShopId}' on channel '${incomingChannel}' rejected.`
+          );
+        }
+      }
+
+      const existingOrder = existingOrderBySn;
+      latestExistingOrder = existingOrder;
+      let existingItemsCount: number | null = null;
+      let existingMissingItemImagesCount: number | null = null;
+      const existingItemImageById = new Map<string, boolean>();
+      const existingItemMissingSkus = new Set<string>();
+      let loadedPerItem = false;
+      if (existingOrder?.id && parsed.items && parsed.items.length > 0) {
+        try {
+          const itemsStmt = db
+            .prepare('SELECT id, sku, image_url FROM order_items WHERE order_id = ? LIMIT 100')
+            .bind(existingOrder.id);
+          if (typeof (itemsStmt as any)?.all === 'function') {
+            const itemsRes = await (itemsStmt as any).all();
+            const rows = Array.isArray(itemsRes?.results) ? itemsRes.results : [];
+            existingItemsCount = rows.length;
+            let missingCnt = 0;
+            for (const row of rows) {
+              const hasImg = Boolean(sanitizeSellerHttpsImageUrl(row?.image_url));
+              const itemId = typeof row?.id === 'string' ? row.id.trim() : '';
+              const skuKey = typeof row?.sku === 'string' ? row.sku.trim() : '';
+              if (itemId) {
+                existingItemImageById.set(itemId, hasImg);
+              }
+              if (!hasImg) {
+                missingCnt++;
+                if (skuKey) {
+                  existingItemMissingSkus.add(skuKey);
+                }
+              }
+            }
+            existingMissingItemImagesCount = missingCnt;
+            loadedPerItem = true;
+          }
+        } catch (_) {
+          // Fallback below for mock statements without .all()
+        }
+        if (!loadedPerItem) {
+          try {
+            const cntStmt = db
+              .prepare(
+                "SELECT COUNT(*) as cnt, SUM(CASE WHEN image_url IS NULL OR TRIM(image_url) = '' THEN 1 ELSE 0 END) as missing_img_cnt FROM order_items WHERE order_id = ?"
+              )
+              .bind(existingOrder.id);
+            if (typeof (cntStmt as any)?.first === 'function') {
+              const cntRow = await (cntStmt as any).first();
+              if (cntRow && Number.isFinite(Number(cntRow.cnt))) {
+                existingItemsCount = Number(cntRow.cnt);
+                if (
+                  cntRow.missing_img_cnt !== undefined &&
+                  cntRow.missing_img_cnt !== null &&
+                  Number.isFinite(Number(cntRow.missing_img_cnt))
+                ) {
+                  existingMissingItemImagesCount = Number(cntRow.missing_img_cnt);
+                }
+              }
+            }
+          } catch (_) {
+            // Safe fallback for mock statements in unit tests
+          }
+        }
+      }
+      const resolvedItems = Array.isArray(parsed.items)
+        ? parsed.items.map((item) => ({
+            ...item,
+            imageUrl: sanitizeSellerHttpsImageUrl(item.imageUrl) ?? undefined,
+          }))
+        : [];
+      const skusNeedingImages = Array.from(
+        new Set(
+          resolvedItems
+            .filter((item) => {
+              if (item.imageUrl || typeof item.sku !== 'string') return false;
+              const trimmedSku = item.sku.trim();
+              return trimmedSku.length > 0 && trimmedSku.toUpperCase() !== 'TIKTOK_SKU';
+            })
+            .map((item) => item.sku.trim())
+        )
+      ).slice(0, 25);
+      if (skusNeedingImages.length > 0 && parsed.shopId && parsed.channel) {
+        try {
+          const skuPlaceholders = skusNeedingImages.map(() => '?').join(', ');
+          const skuImgStmt = db
+            .prepare(
+              `SELECT oi.sku, oi.image_url FROM order_items oi INNER JOIN orders o ON o.id = oi.order_id WHERE o.shop_id = ? AND o.channel = ? AND oi.sku IN (${skuPlaceholders}) AND oi.image_url IS NOT NULL AND TRIM(oi.image_url) != '' ORDER BY oi.created_at DESC LIMIT 50`
+            )
+            .bind(parsed.shopId, parsed.channel, ...skusNeedingImages);
+          if (typeof (skuImgStmt as any)?.all === 'function') {
+            const skuImgRes = await (skuImgStmt as any).all();
+            const rows = Array.isArray(skuImgRes?.results) ? skuImgRes.results : [];
+            const skuImageMap = new Map<string, string>();
+            for (const row of rows) {
+              const skuKey = typeof row?.sku === 'string' ? row.sku.trim() : '';
+              const safeUrl = sanitizeSellerHttpsImageUrl(row?.image_url);
+              if (skuKey && safeUrl && !skuImageMap.has(skuKey)) {
+                skuImageMap.set(skuKey, safeUrl);
+              }
+            }
+            for (const item of resolvedItems) {
+              if (!item.imageUrl && typeof item.sku === 'string') {
+                const fallbackUrl = skuImageMap.get(item.sku.trim());
+                if (fallbackUrl) {
+                  item.imageUrl = fallbackUrl;
+                }
+              }
+            }
+          }
+        } catch (_) {
+          // Safe fallback for mock statements in unit tests
+        }
+      }
+      const incomingItemImagesCount = resolvedItems.filter((item) => Boolean(item.imageUrl)).length;
+      let upgradesItemImagesExplicit: boolean | undefined;
+      if (existingOrder?.id && loadedPerItem && resolvedItems.length > 0) {
+        let foundUpgrade = false;
+        for (let i = 0; i < resolvedItems.length; i++) {
+          const item = resolvedItems[i];
+          if (!item.imageUrl) continue;
+          const itemId = `item_${parsed.orderSn}_${i}`;
+          if (existingItemImageById.has(itemId)) {
+            if (!existingItemImageById.get(itemId)) {
+              foundUpgrade = true;
+              break;
+            }
+          } else {
+            const skuKey = typeof item.sku === 'string' ? item.sku.trim() : '';
+            if (i >= existingItemImageById.size || (skuKey && existingItemMissingSkus.has(skuKey))) {
+              foundUpgrade = true;
+              break;
+            }
+          }
+        }
+        upgradesItemImagesExplicit = foundUpgrade;
+      }
+      const existingCreatedAtMs =
+        existingOrder && Number.isFinite(Number(existingOrder.created_at)) && Number(existingOrder.created_at) > 0
+          ? Math.trunc(Number(existingOrder.created_at))
+          : UNVERIFIED_ORDER_CREATED_AT_MS;
+      const allowBackfillUnverifiedCreatedAt =
+        Boolean(existingOrder) && existingCreatedAtMs <= 0 && parsedProviderCreatedAtMs !== null;
+      const effectiveCreatedAtMs = existingCreatedAtMs > 0 ? existingCreatedAtMs : insertCreatedAtMs;
+      const sourceCreatedAtStatus = resolveOrderSourceCreatedAtStatus(effectiveCreatedAtMs);
+
       const evaluated: EvaluatedOrderEvent = await this.eventCursorService.evaluateEvent(db, {
         channel: parsed.channel,
         shopId: parsed.shopId,
@@ -325,6 +395,7 @@ export class WebhookIngestionService {
         incomingPaymentStatus,
         incomingItemsCount: resolvedItems.length,
         incomingItemImagesCount,
+        upgradesItemImagesExplicit,
         metadataPersistenceEnabled: schemaCols.hasAllMetadataColumns,
         skipIfUnchanged: options?.skipIfUnchanged,
         ingestSource,
@@ -366,6 +437,14 @@ export class WebhookIngestionService {
           sourceCreatedAtStatus: resolveOrderSourceCreatedAtStatus(existingCreatedAtMs),
         };
       }
+
+      const attemptNow = Date.now();
+      const r2Key = this.buildR2Key(
+        parsed.channel,
+        parsed.orderSn,
+        attemptNow,
+        crypto.randomUUID().slice(0, 8)
+      );
 
       // Preserve legacy R28/cron mock-DB compatibility when SQLite reads are absent
       if (!evaluated.hasRealSql && options?.skipIfUnchanged && existingOrder) {
@@ -409,7 +488,7 @@ export class WebhookIngestionService {
           channel: parsed.channel,
           shopId: parsed.shopId,
           orderSn: parsed.orderSn,
-          ingestedAt: new Date(now).toISOString(),
+          ingestedAt: new Date(attemptNow).toISOString(),
           sourceCreatedAtStatus,
           ...(parsedProviderCreatedAtMs !== null
             ? { providerCreatedAtIso: new Date(parsedProviderCreatedAtMs).toISOString() }
@@ -424,14 +503,6 @@ export class WebhookIngestionService {
       const currency = parsed.currency || 'VND';
       const cursorChannel = String(parsed.channel).trim().toLowerCase();
       const cursorShopId = String(parsed.shopId).trim();
-
-      const casGuardClause = evaluated.hasRealSql
-        ? ` AND EXISTS (
-            SELECT 1 FROM order_event_cursors c
-            WHERE c.channel = ? AND c.shop_id = ? AND c.order_sn = ?
-              AND c.last_event_ts = ? AND c.last_event_hash = ?
-          )`
-        : '';
 
       const insertColumns = [
         'id',
@@ -465,7 +536,7 @@ export class WebhookIngestionService {
         incomingCarrier,
         r2Key,
         insertCreatedAtMs,
-        now,
+        attemptNow,
       ];
       const extraConflictUpdates: string[] = [];
 
@@ -500,10 +571,32 @@ export class WebhookIngestionService {
       const extraConflictSql =
         extraConflictUpdates.length > 0 ? `\n        ${extraConflictUpdates.join(',\n        ')},` : '';
 
+      const valuesOrSelectSql = evaluated.hasRealSql
+        ? `SELECT ${placeholders}
+      WHERE changes() > 0
+        AND EXISTS (
+          SELECT 1 FROM order_event_cursors c
+          WHERE c.channel = ? AND c.shop_id = ? AND c.order_sn = ?
+            AND c.last_event_ts = ? AND c.last_event_hash = ?
+        )`
+        : `VALUES (${placeholders})`;
+
+      if (evaluated.hasRealSql) {
+        orderBinds.push(
+          cursorChannel,
+          cursorShopId,
+          parsed.orderSn,
+          evaluated.effectiveEventTs,
+          evaluated.payloadHash
+        );
+      }
+      orderBinds.push(hasExplicitTotal ? 1 : 0);
+
       const orderUpsertQuery = `
       INSERT INTO orders (
         ${insertColumns.join(', ')}
-      ) VALUES (${placeholders})
+      )
+      ${valuesOrSelectSql}
       ON CONFLICT(order_sn) DO UPDATE SET
         status = excluded.status,
         warehouse_status = CASE
@@ -531,19 +624,8 @@ export class WebhookIngestionService {
           ELSE orders.created_at
         END,
         updated_at = excluded.updated_at
-      WHERE orders.shop_id = excluded.shop_id AND orders.channel = excluded.channel${casGuardClause};
+      WHERE orders.shop_id = excluded.shop_id AND orders.channel = excluded.channel;
     `;
-
-      orderBinds.push(hasExplicitTotal ? 1 : 0);
-      if (evaluated.hasRealSql) {
-        orderBinds.push(
-          cursorChannel,
-          cursorShopId,
-          parsed.orderSn,
-          evaluated.effectiveEventTs,
-          evaluated.payloadHash
-        );
-      }
 
       const statements: Array<D1PreparedStatement> = [];
       let applyTuple: { readonly cursorCasStmt: D1PreparedStatement; readonly ledgerStmt: D1PreparedStatement } | null = null;
@@ -553,7 +635,7 @@ export class WebhookIngestionService {
           shopId: parsed.shopId,
           orderSn: parsed.orderSn,
           evaluated,
-          nowMs: now,
+          nowMs: attemptNow,
         });
         statements.push(applyTuple.cursorCasStmt);
       }
@@ -569,11 +651,12 @@ export class WebhookIngestionService {
             SELECT ?, ?, ?, ?, ?, ?, ?,
               COALESCE(NULLIF(TRIM(?), ''), (SELECT oi.image_url FROM order_items oi WHERE oi.id = ?)),
               COALESCE((SELECT oi.created_at FROM order_items oi WHERE oi.id = ?), ?)
-            WHERE EXISTS (
-              SELECT 1 FROM order_event_cursors c
-              WHERE c.channel = ? AND c.shop_id = ? AND c.order_sn = ?
-                AND c.last_event_ts = ? AND c.last_event_hash = ?
-            );
+            WHERE changes() > 0
+              AND EXISTS (
+                SELECT 1 FROM order_event_cursors c
+                WHERE c.channel = ? AND c.shop_id = ? AND c.order_sn = ?
+                  AND c.last_event_ts = ? AND c.last_event_hash = ?
+              );
           `;
           for (let i = 0; i < resolvedItems.length; i++) {
             const item = resolvedItems[i];
@@ -590,7 +673,7 @@ export class WebhookIngestionService {
                 item.imageUrl ?? null,
                 itemId,
                 itemId,
-                now,
+                attemptNow,
                 cursorChannel,
                 cursorShopId,
                 parsed.orderSn,
@@ -618,7 +701,7 @@ export class WebhookIngestionService {
                 item.quantity,
                 item.price,
                 item.imageUrl ?? null,
-                now
+                attemptNow
               )
             );
           }
@@ -686,9 +769,9 @@ export class WebhookIngestionService {
       action: 'ACK_SKIPPED_CONCURRENT_RACE',
       skippedStale: true,
       skippedUnchanged: false,
-      r2PayloadKey: existingOrder?.r2_payload_key || '',
+      r2PayloadKey: latestExistingOrder?.r2_payload_key || '',
       orderSn: parsed.orderSn,
-      status: existingOrder?.status || parsed.status,
+      status: latestExistingOrder?.status || parsed.status,
       insertedItemsCount: 0,
     };
   }

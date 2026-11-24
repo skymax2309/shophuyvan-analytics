@@ -927,4 +927,540 @@ describe('R39 TikTok Order Metadata (Carrier & Thumbnail) Integration Suite', ()
     assert.ok(qv2.includes('Chưa gán đơn vị VC'));
     assert.equal(qv2.includes('<img'), false);
   });
+
+  it('TC-R39-META-06: P2 same-timestamp identical-payload SKU image fallback, multi-SKU per-item upgrade, TIKTOK_SKU exclusion & Reconciler carrier sanitization', async () => {
+    invalidateOrdersSchemaCache();
+    const sqlite = buildSqlite();
+    const r2 = createR2();
+    const db = createD1(sqlite);
+    const ingestion = new WebhookIngestionService();
+    const now = Date.now();
+
+    sqlite.exec(`
+      INSERT INTO shops (id, channel, shop_id, shop_name, auth_status, created_at, updated_at)
+      VALUES ('shop_tt_p2', 'tiktok', '${TIKTOK_SHOP_A}', 'TikTok P2 Shop', 'ACTIVE', ${now}, ${now});
+    `);
+
+    // 1. Order A ingested BEFORE Order B supplies image for SKU-P2-SHARED
+    const orderARaw = JSON.stringify({
+      main_order_id: 'TT-P2-ORDER-A',
+      update_time: 1795440000,
+      sku: 'SKU-P2-SHARED',
+      image_present: false,
+    });
+    const orderAParsed = {
+      channel: 'tiktok',
+      shopId: TIKTOK_SHOP_A,
+      orderSn: 'TT-P2-ORDER-A',
+      status: 'SHIPPED',
+      totalAmount: 120000,
+      currency: 'VND',
+      shippingCarrier: 'J&T Express',
+      trackingNumber: '860499110001',
+      providerCreatedAt: 1795439000000,
+      providerEventTimestamp: 1795440000000,
+      items: [
+        {
+          sku: 'SKU-P2-SHARED',
+          itemName: 'San Pham P2',
+          quantity: 1,
+          price: 120000,
+        },
+      ],
+    };
+    const resA1 = await ingestion.ingestOrderWebhook(r2.bucket, db, orderARaw, orderAParsed, { skipIfUnchanged: true });
+    assert.equal(resA1.action, 'APPLY_NEW');
+
+    // 2. Order B arrives with verified SKU-P2-SHARED thumbnail AND a second generic 'TIKTOK_SKU' thumbnail (which MUST NOT leak into other orders)
+    const resB = await ingestion.ingestOrderWebhook(
+      r2.bucket,
+      db,
+      JSON.stringify({ main_order_id: 'TT-P2-ORDER-B', update_time: 1795440100 }),
+      {
+        channel: 'tiktok',
+        shopId: TIKTOK_SHOP_A,
+        orderSn: 'TT-P2-ORDER-B',
+        status: 'SHIPPED',
+        totalAmount: 200000,
+        currency: 'VND',
+        shippingCarrier: 'J&T Express',
+        trackingNumber: '860499110002',
+        providerCreatedAt: 1795439500000,
+        providerEventTimestamp: 1795440100000,
+        items: [
+          {
+            sku: 'SKU-P2-SHARED',
+            itemName: 'San Pham P2',
+            quantity: 1,
+            price: 120000,
+            imageUrl: 'https://p16-oec-sg.ibyteimg.com/p2-shared-sku.webp',
+          },
+          {
+            sku: 'TIKTOK_SKU',
+            itemName: 'Generic Fallback SKU',
+            quantity: 1,
+            price: 80000,
+            imageUrl: 'https://p16-oec-sg.ibyteimg.com/generic-do-not-share.webp',
+          },
+        ],
+      },
+      { skipIfUnchanged: true },
+    );
+    assert.equal(resB.action, 'APPLY_NEW');
+
+    // 3. Re-sync Order A with IDENTICAL update_time AND IDENTICAL raw payload -> must backfill via same-shop SKU fallback
+    const resA2 = await ingestion.ingestOrderWebhook(r2.bucket, db, orderARaw, orderAParsed, { skipIfUnchanged: true });
+    assert.equal(resA2.action, 'APPLY_UPDATE');
+    const itemAAfter = sqlite
+      .prepare('SELECT image_url FROM order_items WHERE order_sn = ?')
+      .get('TT-P2-ORDER-A') as { image_url: string | null };
+    assert.equal(itemAAfter.image_url, 'https://p16-oec-sg.ibyteimg.com/p2-shared-sku.webp');
+
+    // 4. 3rd repeat of Order A -> no remaining upgrade -> ACK_DUPLICATE with zero writes
+    const cursorBeforeDup = sqlite
+      .prepare('SELECT event_version FROM order_event_cursors WHERE order_sn = ?')
+      .get('TT-P2-ORDER-A') as { event_version: number };
+    const resA3 = await ingestion.ingestOrderWebhook(r2.bucket, db, orderARaw, orderAParsed, { skipIfUnchanged: true });
+    assert.equal(resA3.action, 'ACK_DUPLICATE');
+    const cursorAfterDup = sqlite
+      .prepare('SELECT event_version FROM order_event_cursors WHERE order_sn = ?')
+      .get('TT-P2-ORDER-A') as { event_version: number };
+    assert.equal(cursorAfterDup.event_version, cursorBeforeDup.event_version);
+
+    // 5. Generic 'TIKTOK_SKU' excluded from cross-order fallback
+    await ingestion.ingestOrderWebhook(
+      r2.bucket,
+      db,
+      JSON.stringify({ main_order_id: 'TT-P2-GENERIC-SKU' }),
+      {
+        channel: 'tiktok',
+        shopId: TIKTOK_SHOP_A,
+        orderSn: 'TT-P2-GENERIC-SKU',
+        status: 'SHIPPED',
+        totalAmount: 80000,
+        currency: 'VND',
+        shippingCarrier: 'J&T Express',
+        trackingNumber: '860499110003',
+        providerCreatedAt: 1795439600000,
+        providerEventTimestamp: 1795440200000,
+        items: [{ sku: 'TIKTOK_SKU', itemName: 'Another Generic', quantity: 1, price: 80000 }],
+      },
+      { skipIfUnchanged: true },
+    );
+    const genericItem = sqlite
+      .prepare('SELECT image_url FROM order_items WHERE order_sn = ?')
+      .get('TT-P2-GENERIC-SKU') as { image_url: string | null };
+    assert.equal(genericItem.image_url, null);
+
+    // 6. Multi-SKU per-item upgrade: item 0 already has image, item 1 lacks image ->
+    // same-timestamp update supplies ONLY item 1's image (omitting item 0's imageUrl) -> BOTH items end up with valid images!
+    await ingestion.ingestOrderWebhook(
+      r2.bucket,
+      db,
+      JSON.stringify({ main_order_id: 'TT-P2-MULTISKU', step: 1 }),
+      {
+        channel: 'tiktok',
+        shopId: TIKTOK_SHOP_A,
+        orderSn: 'TT-P2-MULTISKU',
+        status: 'SHIPPED',
+        totalAmount: 300000,
+        currency: 'VND',
+        shippingCarrier: 'J&T Express',
+        trackingNumber: '860499110004',
+        providerCreatedAt: 1795439700000,
+        providerEventTimestamp: 1795440300000,
+        items: [
+          { sku: 'MSKU-0', itemName: 'Item 0', quantity: 1, price: 150000, imageUrl: 'https://p16-oec-sg.ibyteimg.com/msku-0.webp' },
+          { sku: 'MSKU-1', itemName: 'Item 1', quantity: 1, price: 150000 },
+        ],
+      },
+      { skipIfUnchanged: true },
+    );
+    const multiUpgradeRes = await ingestion.ingestOrderWebhook(
+      r2.bucket,
+      db,
+      JSON.stringify({ main_order_id: 'TT-P2-MULTISKU', step: 2 }),
+      {
+        channel: 'tiktok',
+        shopId: TIKTOK_SHOP_A,
+        orderSn: 'TT-P2-MULTISKU',
+        status: 'SHIPPED',
+        totalAmount: 300000,
+        currency: 'VND',
+        shippingCarrier: 'J&T Express',
+        trackingNumber: '860499110004',
+        providerCreatedAt: 1795439700000,
+        providerEventTimestamp: 1795440300000,
+        items: [
+          { sku: 'MSKU-0', itemName: 'Item 0', quantity: 1, price: 150000 },
+          { sku: 'MSKU-1', itemName: 'Item 1', quantity: 1, price: 150000, imageUrl: 'https://p16-oec-sg.ibyteimg.com/msku-1.webp' },
+        ],
+      },
+      { skipIfUnchanged: true },
+    );
+    assert.equal(multiUpgradeRes.action, 'APPLY_UPDATE');
+    const multiRows = (sqlite
+      .prepare('SELECT id, image_url FROM order_items WHERE order_sn = ? ORDER BY id ASC')
+      .all('TT-P2-MULTISKU') as Array<{ id: string; image_url: string | null }>).map((r) => ({ id: r.id, image_url: r.image_url }));
+    assert.deepEqual(multiRows, [
+      { id: 'item_TT-P2-MULTISKU_0', image_url: 'https://p16-oec-sg.ibyteimg.com/msku-0.webp' },
+      { id: 'item_TT-P2-MULTISKU_1', image_url: 'https://p16-oec-sg.ibyteimg.com/msku-1.webp' },
+    ]);
+
+    // 7. OrderTrackingPaymentReconcilerService sanitizes stored 'UNKNOWN' placeholder carrier & reads delivery_module fallback
+    const r2KeyMod = 'webhooks/tiktok/TT-RECON-MOD/snapshot.json';
+    sqlite.exec(`
+      INSERT INTO orders (
+        id, shop_id, order_sn, channel, status, warehouse_status, total_amount, currency,
+        tracking_number, shipping_carrier, r2_payload_key, created_at, updated_at
+      ) VALUES (
+        'ord_tt_recon_mod', '${TIKTOK_SHOP_A}', 'TT-RECON-MOD', 'tiktok', 'SHIPPED', 'CHO_DONG_GOI',
+        180000, 'VND', '860455667788', 'UNKNOWN', '${r2KeyMod}', 1795431000000, ${now}
+      );
+    `);
+    await r2.bucket.put(
+      r2KeyMod,
+      JSON.stringify({
+        orderSn: 'TT-RECON-MOD',
+        status: 'SHIPPED',
+        shippingCarrier: 'N/A',
+        delivery_module: [
+          {
+            last_tracking_no: '860455667788',
+            shipment_provider_info: { name: 'J&T Express' },
+          },
+        ],
+      }),
+    );
+    const r2Helper = {
+      ...r2.bucket,
+      async get(key: string, options?: any) {
+        const obj = await r2.bucket.get(key, options);
+        if (!obj) return null;
+        return {
+          ...obj,
+          async text() { return new Response(obj.body).text(); },
+          async json() { return new Response(obj.body).json(); },
+        };
+      },
+    };
+    const reconciler = new OrderTrackingPaymentReconcilerService();
+    const recRes = await reconciler.reconcile(db, {
+      shopId: TIKTOK_SHOP_A,
+      channel: 'tiktok',
+      dryRun: false,
+      bucket: r2Helper as any,
+      orderSns: ['TT-RECON-MOD'],
+      nowMs: now,
+    });
+    assert.equal(recRes.items[0].before.shippingCarrier, null);
+    assert.equal(recRes.items[0].after.shippingCarrier, 'J&T Express');
+    const storedMod = sqlite
+      .prepare('SELECT shipping_carrier FROM orders WHERE order_sn = ?')
+      .get('TT-RECON-MOD') as { shipping_carrier: string | null };
+    assert.equal(storedMod.shipping_carrier, 'J&T Express');
+  });
+
+  it('TC-R39-META-07: CAS concurrency safety on same-ts SKU backfill, corrupt image repair, appended items, and Shopee/Lazada/R2 carrier & package sanitization', async () => {
+    invalidateOrdersSchemaCache();
+    const sqlite = buildSqlite();
+    const r2 = createR2();
+    const db = createD1(sqlite);
+    const ingestion = new WebhookIngestionService();
+    const now = Date.now();
+
+    sqlite.exec(`
+      INSERT INTO shops (id, channel, shop_id, shop_name, auth_status, created_at, updated_at)
+      VALUES
+        ('shop_tt_meta07', 'tiktok', '${TIKTOK_SHOP_A}', 'TikTok Meta07', 'ACTIVE', ${now}, ${now}),
+        ('shop_sp_meta07', 'shopee', '${SHOPEE_SHOP_1}', 'Shopee Meta07', 'ACTIVE', ${now}, ${now}),
+        ('shop_lz_meta07', 'lazada', 'LZD_SHOP_07', 'Lazada Meta07', 'ACTIVE', ${now}, ${now});
+    `);
+
+    // 1. Concurrent Promise.all same-ts/same-hash SKU-image backfill with realistic async R2 latency
+    const asyncBucket = {
+      ...r2.bucket,
+      async put(key: string, value: any, options?: any) {
+        await new Promise((resolve) => setTimeout(resolve, 5));
+        return r2.bucket.put(key, value, options);
+      },
+      async delete(key: string) {
+        await new Promise((resolve) => setTimeout(resolve, 2));
+        return r2.bucket.delete(key);
+      },
+    };
+
+    const raceRaw = JSON.stringify({ main_order_id: 'TT-RACE-META-07', update_time: 1795450000 });
+    const raceParsed = {
+      channel: 'tiktok',
+      shopId: TIKTOK_SHOP_A,
+      orderSn: 'TT-RACE-META-07',
+      status: 'SHIPPED',
+      totalAmount: 135000,
+      currency: 'VND',
+      shippingCarrier: 'J&T Express',
+      trackingNumber: '860499770001',
+      providerCreatedAt: 1795449000000,
+      providerEventTimestamp: 1795450000000,
+      items: [{ sku: 'SKU-RACE-07', itemName: 'Race Item', quantity: 1, price: 135000 }],
+    };
+    const initRaceRes = await ingestion.ingestOrderWebhook(asyncBucket as any, db, raceRaw, raceParsed, {
+      skipIfUnchanged: true,
+    });
+    assert.equal(initRaceRes.action, 'APPLY_NEW');
+
+    // Donor order supplies image for SKU-RACE-07
+    await ingestion.ingestOrderWebhook(
+      asyncBucket as any,
+      db,
+      JSON.stringify({ main_order_id: 'TT-DONOR-07', update_time: 1795450100 }),
+      {
+        channel: 'tiktok',
+        shopId: TIKTOK_SHOP_A,
+        orderSn: 'TT-DONOR-07',
+        status: 'SHIPPED',
+        totalAmount: 135000,
+        currency: 'VND',
+        shippingCarrier: 'J&T Express',
+        trackingNumber: '860499770002',
+        providerCreatedAt: 1795449100000,
+        providerEventTimestamp: 1795450100000,
+        items: [
+          {
+            sku: 'SKU-RACE-07',
+            itemName: 'Race Item',
+            quantity: 1,
+            price: 135000,
+            imageUrl: 'https://p16-oec-sg.ibyteimg.com/donor-07.webp',
+          },
+        ],
+      },
+      { skipIfUnchanged: true },
+    );
+
+    const [concurrentA, concurrentB] = await Promise.all([
+      ingestion.ingestOrderWebhook(asyncBucket as any, db, raceRaw, raceParsed, { skipIfUnchanged: true }),
+      ingestion.ingestOrderWebhook(asyncBucket as any, db, raceRaw, raceParsed, { skipIfUnchanged: true }),
+    ]);
+    assert.deepEqual(
+      [concurrentA.action, concurrentB.action].sort(),
+      ['ACK_DUPLICATE', 'APPLY_UPDATE'],
+      'Exactly one concurrent writer may APPLY_UPDATE while the loser retries cleanly as ACK_DUPLICATE',
+    );
+
+    const cursorAfterRace = sqlite
+      .prepare('SELECT event_version FROM order_event_cursors WHERE order_sn = ?')
+      .get('TT-RACE-META-07') as { event_version: number };
+    assert.equal(cursorAfterRace.event_version, 2);
+
+    const applyUpdateLedger = sqlite
+      .prepare("SELECT outcome FROM order_event_ledger WHERE order_sn = ? AND outcome = 'APPLY_UPDATE'")
+      .all('TT-RACE-META-07');
+    assert.equal(applyUpdateLedger.length, 1, 'Zero phantom APPLY_UPDATE ledger rows may be recorded');
+
+    const storedOrderAfterRace = sqlite
+      .prepare('SELECT r2_payload_key FROM orders WHERE order_sn = ?')
+      .get('TT-RACE-META-07') as { r2_payload_key: string };
+    assert.ok(storedOrderAfterRace.r2_payload_key);
+    assert.equal(r2.store.has(storedOrderAfterRace.r2_payload_key), true, 'Winner R2 payload must remain intact');
+
+    const raceKeysInR2 = Array.from(r2.store.keys()).filter((k) => k.includes('TT-RACE-META-07'));
+    assert.equal(raceKeysInR2.length, 2, 'Loser speculative R2 key must be deleted after CAS retry');
+
+    const raceItemAfter = sqlite
+      .prepare('SELECT image_url FROM order_items WHERE order_sn = ?')
+      .get('TT-RACE-META-07') as { image_url: string | null };
+    assert.equal(raceItemAfter.image_url, 'https://p16-oec-sg.ibyteimg.com/donor-07.webp');
+
+    // 2. Historical corrupt non-HTTPS image_url is repaired on same-timestamp sync
+    sqlite.exec(`
+      INSERT INTO orders (
+        id, shop_id, order_sn, channel, status, warehouse_status, total_amount, currency,
+        shipping_carrier, created_at, updated_at
+      ) VALUES (
+        'ord_tt_corrupt_07', '${TIKTOK_SHOP_A}', 'TT-CORRUPT-07', 'tiktok', 'SHIPPED', 'CHO_DONG_GOI',
+        120000, 'VND', 'J&T Express', 1795451000000, ${now}
+      );
+      INSERT INTO order_items (
+        id, order_id, order_sn, sku, item_name, quantity, price, image_url, created_at
+      ) VALUES (
+        'item_TT-CORRUPT-07_0', 'ord_tt_corrupt_07', 'TT-CORRUPT-07', 'SKU-RACE-07', 'Legacy Corrupt', 1, 120000,
+        'http://insecure.example/legacy.jpg', ${now}
+      );
+      INSERT INTO order_event_cursors (
+        channel, shop_id, order_sn, last_event_ts, last_status, last_event_hash, event_version, updated_at
+      ) VALUES (
+        'tiktok', '${TIKTOK_SHOP_A}', 'TT-CORRUPT-07', 1795451100000, 'SHIPPED', 'legacy_hash', 1, ${now}
+      );
+    `);
+    const corruptRepairRes = await ingestion.ingestOrderWebhook(
+      r2.bucket,
+      db,
+      JSON.stringify({ main_order_id: 'TT-CORRUPT-07', update_time: 1795451100 }),
+      {
+        channel: 'tiktok',
+        shopId: TIKTOK_SHOP_A,
+        orderSn: 'TT-CORRUPT-07',
+        status: 'SHIPPED',
+        totalAmount: 120000,
+        currency: 'VND',
+        shippingCarrier: 'J&T Express',
+        providerCreatedAt: 1795451000000,
+        providerEventTimestamp: 1795451100000,
+        items: [{ sku: 'SKU-RACE-07', itemName: 'Legacy Corrupt', quantity: 1, price: 120000 }],
+      },
+      { skipIfUnchanged: true },
+    );
+    assert.equal(corruptRepairRes.action, 'APPLY_UPDATE');
+    const repairedCorruptItem = sqlite
+      .prepare('SELECT image_url FROM order_items WHERE id = ?')
+      .get('item_TT-CORRUPT-07_0') as { image_url: string | null };
+    assert.equal(repairedCorruptItem.image_url, 'https://p16-oec-sg.ibyteimg.com/donor-07.webp');
+
+    // 3. Appended item at index >= existingCount with valid HTTPS image triggers same-ts upgrade
+    const appendRaw = JSON.stringify({ main_order_id: 'TT-APPEND-07', update_time: 1795452000 });
+    const appendInitRes = await ingestion.ingestOrderWebhook(
+      r2.bucket,
+      db,
+      appendRaw,
+      {
+        channel: 'tiktok',
+        shopId: TIKTOK_SHOP_A,
+        orderSn: 'TT-APPEND-07',
+        status: 'SHIPPED',
+        totalAmount: 200000,
+        currency: 'VND',
+        shippingCarrier: 'J&T Express',
+        providerCreatedAt: 1795451500000,
+        providerEventTimestamp: 1795452000000,
+        items: [
+          { sku: 'SKU-APP-0', itemName: 'Item 0', quantity: 1, price: 100000, imageUrl: 'https://p16-oec-sg.ibyteimg.com/app-0.webp' },
+        ],
+      },
+      { skipIfUnchanged: true },
+    );
+    assert.equal(appendInitRes.action, 'APPLY_NEW');
+    const appendUpgradeRes = await ingestion.ingestOrderWebhook(
+      r2.bucket,
+      db,
+      appendRaw,
+      {
+        channel: 'tiktok',
+        shopId: TIKTOK_SHOP_A,
+        orderSn: 'TT-APPEND-07',
+        status: 'SHIPPED',
+        totalAmount: 200000,
+        currency: 'VND',
+        shippingCarrier: 'J&T Express',
+        providerCreatedAt: 1795451500000,
+        providerEventTimestamp: 1795452000000,
+        items: [
+          { sku: 'SKU-APP-0', itemName: 'Item 0', quantity: 1, price: 100000, imageUrl: 'https://p16-oec-sg.ibyteimg.com/app-0.webp' },
+          { sku: 'SKU-APP-1', itemName: 'Item 1', quantity: 1, price: 100000, imageUrl: 'https://p16-oec-sg.ibyteimg.com/app-1.webp' },
+        ],
+      },
+      { skipIfUnchanged: true },
+    );
+    assert.equal(appendUpgradeRes.action, 'APPLY_UPDATE');
+
+    // 4. Shopee/Lazada reconciler never persists UNKNOWN/N/A carrier + R2 packageNumber precedence
+    const r2KeyPkg = 'webhooks/tiktok/2026-11-24/tt_pkg_07.json';
+    sqlite.exec(`
+      INSERT INTO orders (
+        id, shop_id, order_sn, channel, status, warehouse_status, total_amount, currency,
+        tracking_number, package_number, shipping_carrier, r2_payload_key, created_at, updated_at
+      ) VALUES
+        ('ord_sp_07', '${SHOPEE_SHOP_1}', 'SP-RECON-07', 'shopee', 'READY_TO_SHIP', 'CHO_IN_DON', 100000, 'VND', 'SPXVN00778899', 'OFG00778899', 'UNKNOWN', NULL, 1795453000000, ${now}),
+        ('ord_lz_07', 'LZD_SHOP_07', 'LZD-RECON-07', 'lazada', 'READY_TO_SHIP', 'CHO_IN_DON', 100000, 'VND', 'LEXVN00778899', 'PKG_LZD_07', 'N/A', NULL, 1795453000000, ${now}),
+        ('ord_tt_pkg07', '${TIKTOK_SHOP_A}', 'TT-PKG-07', 'tiktok', 'SHIPPED', 'CHO_DONG_GOI', 100000, 'VND', '860411223344', NULL, 'J&T Express', '${r2KeyPkg}', 1795453000000, ${now});
+    `);
+    await r2.bucket.put(
+      r2KeyPkg,
+      JSON.stringify({
+        orderSn: 'TT-PKG-07',
+        status: 'SHIPPED',
+        packageNumber: 'N/A',
+        package_number: 'PKG_R2_VALID_07',
+        shippingCarrier: 'J&T Express',
+      }),
+    );
+
+    const reconciler = new OrderTrackingPaymentReconcilerService();
+    const spRes = await reconciler.reconcile(db, {
+      shopId: SHOPEE_SHOP_1,
+      channel: 'shopee',
+      dryRun: false,
+      orderSns: ['SP-RECON-07'],
+      authContext: { channel: 'shopee', shopId: SHOPEE_SHOP_1, accessToken: 'tok', environment: 'live' },
+      connector: {
+        async fetchOrderDetailsBySn() {
+          return [
+            {
+              orderSn: 'SP-RECON-07',
+              createTimeMs: 1795453000000,
+              updateTimeMs: 1795453050000,
+              status: 'READY_TO_SHIP',
+              packageNumber: 'OFG00778899',
+              packages: [{ packageNumber: 'OFG00778899', shippingCarrier: 'UNKNOWN' }],
+              shippingCarrier: 'UNKNOWN',
+            },
+          ];
+        },
+        async getTrackingNumber() {
+          return {
+            ok: true,
+            orderSn: 'SP-RECON-07',
+            trackingNumber: 'SPXVN00778899',
+          };
+        },
+      } as any,
+      nowMs: now,
+    });
+    assert.equal(spRes.items[0].after.shippingCarrier, null);
+    assert.equal(spRes.repairedCount, 0);
+
+    const lzRes = await reconciler.reconcile(db, {
+      shopId: 'LZD_SHOP_07',
+      channel: 'lazada',
+      dryRun: false,
+      orderSns: ['LZD-RECON-07'],
+      authContext: { channel: 'lazada', shopId: 'LZD_SHOP_07', accessToken: 'tok', environment: 'live' },
+      connector: {
+        async fetchOrderFullDetail() {
+          return {
+            orderSn: 'LZD-RECON-07',
+            status: 'READY_TO_SHIP',
+            trackingNumber: 'LEXVN00778899',
+            packageNumber: 'PKG_LZD_07',
+            shippingCarrier: 'N/A',
+          };
+        },
+      } as any,
+      nowMs: now,
+    });
+    assert.equal(lzRes.items[0].after.shippingCarrier, null);
+    assert.equal(lzRes.repairedCount, 0);
+
+    const r2Helper = {
+      ...r2.bucket,
+      async get(key: string, options?: any) {
+        const obj = await r2.bucket.get(key, options);
+        if (!obj) return null;
+        return {
+          ...obj,
+          async text() { return new Response(obj.body).text(); },
+          async json() { return new Response(obj.body).json(); },
+        };
+      },
+    };
+    const ttPkgRes = await reconciler.reconcile(db, {
+      shopId: TIKTOK_SHOP_A,
+      channel: 'tiktok',
+      dryRun: false,
+      bucket: r2Helper as any,
+      orderSns: ['TT-PKG-07'],
+      nowMs: now,
+    });
+    assert.equal(ttPkgRes.items[0].after.packageNumber, 'PKG_R2_VALID_07');
+  });
 });

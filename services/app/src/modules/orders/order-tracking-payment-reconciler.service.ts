@@ -20,6 +20,9 @@ import type { LazadaOmsConnector } from '../channels/lazada/lazada.connector.ts'
 import {
   mapSellerCenterPageToVerifiedCoreOrders,
   parseSellerCenterOrderPage,
+  resolveSellerOrderShippingCarrier,
+  sanitizeSellerCarrierName,
+  type SellerCenterDeliveryPackage,
   type SellerCenterOrderPage,
   type VerifiedCoreIngestOrder,
 } from '../channels/tiktok/tiktok-seller-private-readmodel.ts';
@@ -378,7 +381,7 @@ export class OrderTrackingPaymentReconcilerService {
       const before = {
         trackingNumber: cleanStringOrNull(row.tracking_number),
         packageNumber: schemaCols.hasPackageNumber ? cleanStringOrNull(row.package_number) : null,
-        shippingCarrier: cleanStringOrNull(row.shipping_carrier),
+        shippingCarrier: sanitizeSellerCarrierName(row.shipping_carrier),
         paymentMethod: schemaCols.hasPaymentMethod ? cleanStringOrNull(row.payment_method) : null,
         paymentMethodRaw: schemaCols.hasPaymentMethodRaw ? cleanStringOrNull(row.payment_method_raw) : null,
         paymentStatus: schemaCols.hasPaymentStatus ? cleanStringOrNull(row.payment_status) : null,
@@ -406,8 +409,9 @@ export class OrderTrackingPaymentReconcilerService {
           } else if (before.trackingNumber && isShopeePackageNumber(before.trackingNumber)) {
             nextPackageNumber = before.trackingNumber;
           }
-          if (!nextCarrier && detail.shippingCarrier) {
-            nextCarrier = detail.shippingCarrier;
+          const shopeeCarrier = sanitizeSellerCarrierName(detail.shippingCarrier);
+          if (!nextCarrier && shopeeCarrier) {
+            nextCarrier = shopeeCarrier;
           }
           if (detail.paymentMethod) nextPaymentMethod = detail.paymentMethod;
           if (detail.paymentMethodRaw) nextPaymentMethodRaw = detail.paymentMethodRaw;
@@ -490,8 +494,9 @@ export class OrderTrackingPaymentReconcilerService {
               nextPackageNumber = pkg;
               packageCount = 1;
             }
-            if (!nextCarrier && detail.shippingCarrier) {
-              nextCarrier = detail.shippingCarrier;
+            const lazadaCarrier = sanitizeSellerCarrierName(detail.shippingCarrier);
+            if (!nextCarrier && lazadaCarrier) {
+              nextCarrier = lazadaCarrier;
             }
             if (detail.paymentMethod) nextPaymentMethod = detail.paymentMethod;
             if (detail.paymentMethodRaw) nextPaymentMethodRaw = detail.paymentMethodRaw;
@@ -531,8 +536,9 @@ export class OrderTrackingPaymentReconcilerService {
             nextPackageNumber = verified.packageNumber;
             packageCount = 1;
           }
-          if (!nextCarrier && verified.shippingCarrier) {
-            nextCarrier = verified.shippingCarrier;
+          const verifiedCarrier = sanitizeSellerCarrierName(verified.shippingCarrier);
+          if (!nextCarrier && verifiedCarrier) {
+            nextCarrier = verifiedCarrier;
           }
           if (verified.paymentMethod) nextPaymentMethod = verified.paymentMethod;
           if (verified.paymentMethodRaw) nextPaymentMethodRaw = verified.paymentMethodRaw;
@@ -545,18 +551,39 @@ export class OrderTrackingPaymentReconcilerService {
           });
           lookupStatus = 'OK';
         } else if (r2Snapshot) {
-          const pkg = sanitizePackageNumber(
-            r2Snapshot.packageNumber ??
-              r2Snapshot.package_number ??
-              r2Snapshot.fulfill_unit_id_mapper?.[0]?.package_id
-          );
+          const pkg =
+            sanitizePackageNumber(r2Snapshot.packageNumber) ??
+            sanitizePackageNumber(r2Snapshot.package_number) ??
+            sanitizePackageNumber(r2Snapshot.fulfill_unit_id_mapper?.[0]?.package_id);
           if (pkg) {
             nextPackageNumber = pkg;
             packageCount = 1;
           }
-          const r2Carrier = cleanStringOrNull(
-            r2Snapshot.shippingCarrier ?? r2Snapshot.shipping_carrier
-          );
+          const rawDeliveryModules = Array.isArray(r2Snapshot.delivery_module) ? r2Snapshot.delivery_module : [];
+          const mappedR2Packages: SellerCenterDeliveryPackage[] = rawDeliveryModules.map((d: any) => ({
+            fulfillUnitId: typeof d?.fulfill_unit_id === 'string' ? d.fulfill_unit_id : null,
+            trackingNumber:
+              sanitizeTrackingNumber(d?.last_tracking_no, row.order_sn) ??
+              sanitizeTrackingNumber(d?.tracking_no, row.order_sn) ??
+              null,
+            shippingCarrier:
+              sanitizeSellerCarrierName(d?.shipment_provider_info?.name) ??
+              sanitizeSellerCarrierName(d?.shipping_provider_name) ??
+              sanitizeSellerCarrierName(d?.shipping_provider),
+            packageSubStatus: typeof d?.package_sub_status === 'number' ? d.package_sub_status : null,
+          }));
+          const trk =
+            sanitizeTrackingNumber(r2Snapshot.trackingNumber, row.order_sn) ??
+            sanitizeTrackingNumber(r2Snapshot.tracking_number, row.order_sn) ??
+            mappedR2Packages.map((p) => p.trackingNumber).find((t): t is string => Boolean(t));
+          const r2Carrier =
+            sanitizeSellerCarrierName(r2Snapshot.shippingCarrier) ??
+            sanitizeSellerCarrierName(r2Snapshot.shipping_carrier) ??
+            resolveSellerOrderShippingCarrier(
+              mappedR2Packages,
+              trk ?? before.trackingNumber ?? undefined,
+              null,
+            );
           if (!nextCarrier && r2Carrier) {
             nextCarrier = r2Carrier;
           }
@@ -576,17 +603,13 @@ export class OrderTrackingPaymentReconcilerService {
           if (pay.paymentMethod) nextPaymentMethod = pay.paymentMethod;
           if (pay.paymentMethodRaw) nextPaymentMethodRaw = pay.paymentMethodRaw;
           if (pay.paymentStatus) nextPaymentStatus = pay.paymentStatus;
-          const trk = sanitizeTrackingNumber(
-            r2Snapshot.trackingNumber ?? r2Snapshot.tracking_number,
-            row.order_sn
-          );
           nextTracking = resolveNextTrackingValue({
             currentTracking: before.trackingNumber,
             orderSn: row.order_sn,
             lookupOk: Boolean(trk),
             providerGenuineTracking: trk,
           });
-          lookupStatus = trk || pay.paymentMethodRaw ? 'OK' : 'EMPTY';
+          lookupStatus = trk || pay.paymentMethodRaw || r2Carrier ? 'OK' : 'EMPTY';
         } else {
           lookupStatus = 'EMPTY';
         }

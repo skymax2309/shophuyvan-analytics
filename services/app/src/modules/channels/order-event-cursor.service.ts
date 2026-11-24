@@ -55,6 +55,7 @@ export interface EvaluateOrderEventInput {
   readonly incomingPaymentStatus?: string | null;
   readonly incomingItemsCount?: number | null;
   readonly incomingItemImagesCount?: number | null;
+  readonly upgradesItemImagesExplicit?: boolean;
   readonly metadataPersistenceEnabled?: boolean;
   readonly skipIfUnchanged?: boolean;
   readonly ingestSource?: OrderEventIngestSource;
@@ -217,7 +218,11 @@ export function isOrderSnapshotUnchanged(
     params.existingItemsCount !== null && params.existingItemsCount !== undefined
       ? Math.max(0, params.existingItemsCount - existingMissingImages)
       : 0;
-  if (existingMissingImages > 0 && (params.incomingItemImagesCount ?? 0) > existingPresentImages) {
+  const upgradesItemImages =
+    typeof params.upgradesItemImagesExplicit === 'boolean'
+      ? params.upgradesItemImagesExplicit
+      : existingMissingImages > 0 && (params.incomingItemImagesCount ?? 0) > existingPresentImages;
+  if (upgradesItemImages) {
     return false;
   }
   const incomingTotal =
@@ -455,7 +460,62 @@ export class OrderEventCursorService {
       }
 
       if (normalizedEventTs === cursor.last_event_ts) {
+        const upgradesTracking =
+          !isGenuineCarrierTracking(params.existingTracking, params.orderSn) &&
+          isGenuineCarrierTracking(params.incomingTracking, params.orderSn);
+        const upgradesCarrier =
+          !(params.existingCarrier && String(params.existingCarrier).trim()) &&
+          Boolean(params.incomingCarrier && String(params.incomingCarrier).trim());
+        const existingMissingImages = params.existingMissingItemImagesCount ?? 0;
+        const existingPresentImages =
+          params.existingItemsCount !== null && params.existingItemsCount !== undefined
+            ? Math.max(0, params.existingItemsCount - existingMissingImages)
+            : 0;
+        const upgradesItemImages =
+          typeof params.upgradesItemImagesExplicit === 'boolean'
+            ? params.upgradesItemImagesExplicit
+            : existingMissingImages > 0 && (params.incomingItemImagesCount ?? 0) > existingPresentImages;
+        const upgradesMetadataColumns =
+          params.metadataPersistenceEnabled === true &&
+          ((!(params.existingPackageNumber && String(params.existingPackageNumber).trim()) &&
+            Boolean(params.incomingPackageNumber)) ||
+            (!(params.existingPaymentMethod && String(params.existingPaymentMethod).trim()) &&
+              Boolean(params.incomingPaymentMethod)) ||
+            ((!params.existingPaymentStatus || params.existingPaymentStatus === 'UNKNOWN') &&
+              Boolean(params.incomingPaymentStatus) &&
+              params.incomingPaymentStatus !== 'UNKNOWN'));
+        const isSameTsEnrichment =
+          transition !== 'BACKWARD_REGRESSION' &&
+          ((params.existingItemsCount === 0 && (params.incomingItemsCount ?? 0) > 0) ||
+            ((params.existingTotalAmount ?? 0) <= 0 &&
+              params.incomingTotalAmount !== undefined &&
+              Number.isFinite(params.incomingTotalAmount) &&
+              params.incomingTotalAmount > 0) ||
+            upgradesTracking ||
+            upgradesCarrier ||
+            upgradesItemImages ||
+            upgradesMetadataColumns ||
+            cursor.last_status === 'UNVERIFIED_PENDING_ITEMS' ||
+            cursor.last_status === 'UNVERIFIED_STATUS' ||
+            cursor.last_status === 'INCOMPLETE_ORDER');
+
         if (payloadHash === cursor.last_event_hash) {
+          if (isSameTsEnrichment) {
+            return {
+              decision: 'APPLY_UPDATE',
+              shouldApply: true,
+              normalizedStatus,
+              normalizedEventTs,
+              effectiveEventTs: cursor.last_event_ts,
+              payloadHash,
+              existingCursor: cursor,
+              expectedVersion: cursor.event_version,
+              nextVersion: cursor.event_version + 1,
+              reason: `Same-timestamp metadata/fallback enrichment at ts=${normalizedEventTs} with matching payload hash.`,
+              conflictFlagged: false,
+              hasRealSql: true,
+            };
+          }
           return {
             decision: 'ACK_DUPLICATE',
             shouldApply: false,
@@ -492,42 +552,6 @@ export class OrderEventCursorService {
             hasRealSql: true,
           };
         }
-        const upgradesTracking =
-          !isGenuineCarrierTracking(params.existingTracking, params.orderSn) &&
-          isGenuineCarrierTracking(params.incomingTracking, params.orderSn);
-        const upgradesCarrier =
-          !(params.existingCarrier && String(params.existingCarrier).trim()) &&
-          Boolean(params.incomingCarrier && String(params.incomingCarrier).trim());
-        const existingMissingImages = params.existingMissingItemImagesCount ?? 0;
-        const existingPresentImages =
-          params.existingItemsCount !== null && params.existingItemsCount !== undefined
-            ? Math.max(0, params.existingItemsCount - existingMissingImages)
-            : 0;
-        const upgradesItemImages =
-          existingMissingImages > 0 && (params.incomingItemImagesCount ?? 0) > existingPresentImages;
-        const upgradesMetadataColumns =
-          params.metadataPersistenceEnabled === true &&
-          ((!(params.existingPackageNumber && String(params.existingPackageNumber).trim()) &&
-            Boolean(params.incomingPackageNumber)) ||
-            (!(params.existingPaymentMethod && String(params.existingPaymentMethod).trim()) &&
-              Boolean(params.incomingPaymentMethod)) ||
-            ((!params.existingPaymentStatus || params.existingPaymentStatus === 'UNKNOWN') &&
-              Boolean(params.incomingPaymentStatus) &&
-              params.incomingPaymentStatus !== 'UNKNOWN'));
-        const isSameTsEnrichment =
-          transition !== 'BACKWARD_REGRESSION' &&
-          ((params.existingItemsCount === 0 && (params.incomingItemsCount ?? 0) > 0) ||
-            ((params.existingTotalAmount ?? 0) <= 0 &&
-              params.incomingTotalAmount !== undefined &&
-              Number.isFinite(params.incomingTotalAmount) &&
-              params.incomingTotalAmount > 0) ||
-            upgradesTracking ||
-            upgradesCarrier ||
-            upgradesItemImages ||
-            upgradesMetadataColumns ||
-            cursor.last_status === 'UNVERIFIED_PENDING_ITEMS' ||
-            cursor.last_status === 'UNVERIFIED_STATUS' ||
-            cursor.last_status === 'INCOMPLETE_ORDER');
         if (isSameTsEnrichment) {
           return {
             decision: 'APPLY_UPDATE',
@@ -695,7 +719,14 @@ export class OrderEventCursorService {
       .prepare(
         `INSERT INTO order_event_ledger (
            event_id, channel, shop_id, order_sn, event_ts, status, outcome, payload_hash, created_at
-         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?);`
+         )
+         SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?
+         WHERE changes() > 0
+           AND EXISTS (
+             SELECT 1 FROM order_event_cursors c
+             WHERE c.channel = ? AND c.shop_id = ? AND c.order_sn = ?
+               AND c.last_event_ts = ? AND c.last_event_hash = ?
+           );`
       )
       .bind(
         ledgerId,
@@ -706,7 +737,12 @@ export class OrderEventCursorService {
         ev.normalizedStatus,
         ev.decision,
         ev.payloadHash,
-        params.nowMs
+        params.nowMs,
+        channel,
+        shopId,
+        orderSn,
+        ev.effectiveEventTs,
+        ev.payloadHash
       );
 
     return { cursorCasStmt, ledgerStmt };
