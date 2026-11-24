@@ -197,12 +197,12 @@
           return `<span class="r35-badge r35-badge-verified">🟢 Phiên Seller Center đã xác minh (Đã nhận ${syncedCount} đơn)</span>`;
         }
         if (hasSyncedOrders) {
-          return '<span class="r35-badge r35-badge-verified">🟢 Phiên Seller Center đã xác minh (Đã nhận đơn qua Collector/CSV)</span>';
+          return '<span class="r35-badge r35-badge-verified">🟢 Phiên Seller Center đã xác minh (Đã nhận đơn từ Seller Center)</span>';
         }
-        return '<span class="r35-badge r35-badge-verified">🟢 Phiên Seller Center đã xác minh (Tách biệt Official Partner API)</span>';
+        return '<span class="r35-badge r35-badge-verified">🟢 Phiên Seller Center đã xác minh</span>';
       case 'MANUAL_LOGIN_REPORTED_UNVERIFIED':
         if (hasSyncedOrders) {
-          return '<span class="r35-badge r35-badge-warn">🟡 Đang chờ xác minh phiên TikTok (Đã nhận đơn qua Collector/CSV)</span>';
+          return '<span class="r35-badge r35-badge-warn">🟡 Đang chờ xác minh phiên TikTok (Đã nhận dữ liệu tạm thời)</span>';
         }
         return '<span class="r35-badge r35-badge-warn">🟡 Đang chờ xác minh phiên TikTok — chưa thể đồng bộ tự động</span>';
       case 'COLLECTOR_HEARTBEAT_ONLY':
@@ -212,7 +212,7 @@
       case 'SYNCING_READ_ONLY':
         return '<span class="r35-badge r35-badge-verified">🔄 Đang đọc dữ liệu chỉ đọc</span>';
       case 'PAUSED_PC_OFFLINE':
-        return '<span class="r35-badge r35-badge-warn">⏸️ Máy tính offline (Chờ bật Chrome & collector)</span>';
+        return '<span class="r35-badge r35-badge-warn">⏸️ Máy tính offline (Chờ kết nối Chrome Seller Center)</span>';
       case 'REAUTH_REQUIRED':
         return '<span class="r35-badge r35-badge-missing">⚠️ Cần đăng nhập lại trên Seller Center</span>';
       case 'SESSION_EXPIRED':
@@ -261,11 +261,8 @@
     }
   }
 
-  function getOfficialApiBadge(shopRecord) {
-    if (shopRecord && shopRecord.officialPartnerApiAuthorized) {
-      return '<span class="r35-badge r35-badge-verified">🟢 Official Partner API (OAuth): Đã ủy quyền</span>';
-    }
-    return '<span class="r35-badge">⚪ Official Partner API (OAuth): Chưa ủy quyền (Tách biệt phiên trình duyệt)</span>';
+  function getOfficialApiBadge() {
+    return '';
   }
 
   function updateShopTableTikTokBadges() {
@@ -273,6 +270,13 @@
     if (!tbody) return;
     const rows = tbody.querySelectorAll('tr[data-shoptype="tiktok"]');
     rows.forEach((tr) => {
+      if (typeof tr.querySelectorAll === 'function') {
+        tr.querySelectorAll('.btn-api-tiktok-csv, .btn-api-add-app').forEach((btn) => {
+          btn.style.display = 'none';
+          btn.setAttribute('aria-hidden', 'true');
+          btn.tabIndex = -1;
+        });
+      }
       const canonicalId = (tr.getAttribute('data-canonical-shopid') || '').trim();
       const isSelected = Boolean(state.shopId && canonicalId && canonicalId === state.shopId);
       tr.style.outline = isSelected ? '2px solid #0f172a' : '';
@@ -302,10 +306,11 @@
       1. Trình duyệt web & Cloudflare Worker <strong>không tự khởi chạy Chrome cá nhân</strong> và OmiHub <strong>không thu thập mật khẩu / cookie / OTP</strong>.<br/>
       2. Tự nhập tài khoản/mật khẩu + CAPTCHA/2FA trực tiếp trên <a href="${OFFICIAL_SELLER_CENTER_URL}" target="_blank" rel="noopener noreferrer"><strong>${OFFICIAL_SELLER_CENTER_URL}</strong></a> bằng profile Chrome cô lập${profileKeyText ? ` (<code>${profileKeyText}</code>)` : ''}:<br/>
       <pre style="background:#0f172a;color:#f8fafc;padding:8px;border-radius:4px;overflow-x:auto;margin:6px 0;">google-chrome / chrome.exe ${argsText}</pre>
-      3. Hoặc chạy collector hợp lệ trên PC đã cấp <code>TIKTOK_BRIDGE_SECRET</code>:<br/>
-      <pre style="background:#1e293b;color:#e2e8f0;padding:8px;border-radius:4px;overflow-x:auto;margin:6px 0;">node ops/dev/tiktok-chrome-bridge-collector.mjs --mode launch --shop-id ${safeShopArg}
-node ops/dev/tiktok-chrome-bridge-collector.mjs --mode report-manual-login --shop-id ${safeShopArg} --masked-identity &lt;email_hoac_sdt&gt; --confirm-manual-login true</pre>
-      <em>Lưu ý: Chờ chủ shop đăng nhập / đang chờ xác minh phiên TikTok không phải xác minh phiên thành công và không phải ủy quyền Official Partner API (OAuth). Đồng bộ đơn chỉ thực hiện khi có chứng thực hợp lệ hoặc khi nhập CSV từ Seller Center.</em>
+      3. Sau khi đăng nhập xong trên Chrome, xác minh phiên & đồng bộ đơn tự động qua <strong>${PROVIDER_LABEL}</strong> (OmiHub Core / D1):<br/>
+      <div style="margin:6px 0;padding:8px;background:#f8fafc;border:1px solid #cbd5e1;border-radius:4px;color:#0f172a;">
+        Shop ID đang kết nối: <code>${safeShopArg}</code> · Trạng thái mục tiêu: <code>VERIFIED</code> → <code>CONNECTED</code>.
+      </div>
+      <em>Lưu ý: Trạng thái chờ chủ shop đăng nhập / đang chờ xác minh phiên TikTok chưa phải xác minh phiên thành công. Hệ thống chỉ đồng bộ trực tiếp qua Seller Center (NO API), không dùng Partner API OAuth và không nhập CSV thủ công.</em>
     `;
   }
 
@@ -355,7 +360,7 @@ node ops/dev/tiktok-chrome-bridge-collector.mjs --mode report-manual-login --sho
       shopId: state.shopId,
       storedStatus: 'NOT_CONNECTED',
       effectiveStatus: 'NOT_CONNECTED',
-      sourceMode: 'SELLER_CENTER_CHROME_OR_CSV_BRIDGE',
+      sourceMode: 'TIKTOK_SELLER_CENTER_PRIVATE_ENDPOINT',
       profileKey: 'Chưa khởi tạo',
       maskedAccountIdentity: null,
       lastHeartbeatAt: null,
@@ -403,16 +408,12 @@ node ops/dev/tiktok-chrome-bridge-collector.mjs --mode report-manual-login --sho
               ${getStatusBadge(status, data)}
             </div>
             <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-top:6px;">
-              ${getOfficialApiBadge(activeShop)}
               <span style="font-size:12px;color:#475569;">Shop ID chuẩn: <code id="r35-bridge-active-shop-id">${escapeHtml(state.shopId)}</code></span>
             </div>
             <div style="font-size:12px;color:#64748b;margin-top:4px;">
-              Profile cô lập: <code>${escapeHtml(data.profileKey || 'Chưa khởi tạo')}</code> · Nguồn: <code id="r35-bridge-source-mode">${escapeHtml(data.sourceMode || 'SELLER_CENTER_CHROME_OR_CSV_BRIDGE')}</code> · Đăng nhập trực tiếp trên ${OFFICIAL_SELLER_CENTER_URL} (không lưu mật khẩu/cookie vào OmiHub)
+              Profile cô lập: <code>${escapeHtml(data.profileKey || 'Chưa khởi tạo')}</code> · Nguồn: <code id="r35-bridge-source-mode">${escapeHtml(data.sourceMode || 'TIKTOK_SELLER_CENTER_PRIVATE_ENDPOINT')}</code> · Đăng nhập trực tiếp trên ${OFFICIAL_SELLER_CENTER_URL} (không lưu mật khẩu/cookie vào OmiHub)
             </div>
             ${shopOptionsHtml}
-          </div>
-          <div style="display:flex;gap:8px;flex-wrap:wrap;">
-            <button type="button" id="r35-btn-open-csv-modal" class="r35-btn" onclick="window.OmiHubTikTokBridge.openCsvModal()">📁 Nhập đơn bằng CSV</button>
           </div>
         </div>
 
@@ -474,29 +475,6 @@ node ops/dev/tiktok-chrome-bridge-collector.mjs --mode report-manual-login --sho
         </div>
 
         <div id="r35-bridge-launch-notice" style="${!isIos && noticeHtml ? 'display:block;' : 'display:none;'}margin-top:12px;padding:12px;background:#fffbeb;border:1px solid #fef3c7;border-radius:6px;font-size:12.5px;line-height:1.5;">${!isIos ? noticeHtml : ''}</div>
-      </div>
-
-      <div id="r35-modal-tiktok-csv" class="r35-modal-backdrop" style="display:none;">
-        <div class="r35-modal-box" style="max-width:550px;">
-          <div class="r35-modal-header">
-            <h3 style="margin:0;font-size:16px;">Nhập đơn TikTok CSV — ${escapeHtml(activeShop ? activeShop.name : state.shopId)} (<code>${escapeHtml(state.shopId)}</code>)</h3>
-            <button type="button" class="r35-btn r35-btn-sm" onclick="window.OmiHubTikTokBridge.closeCsvModal()">✕</button>
-          </div>
-          <div class="r35-modal-body">
-            <div style="font-size:12.5px;color:#64748b;margin-bottom:12px;">
-              Chọn file CSV xuất từ TikTok Shop Seller Center chính thức. Đơn sẽ nạp đúng vào Shop ID <code>${escapeHtml(state.shopId)}</code> và bỏ qua trùng lặp.
-            </div>
-            <input type="file" id="r35-tiktok-csv-file" accept=".csv" class="r35-input" onchange="window.OmiHubTikTokBridge.onCsvFileSelected(event)" />
-            <div style="margin:10px 0 4px 0;font-size:12px;color:#64748b;">Hoặc dán trực tiếp nội dung CSV vào ô dưới:</div>
-            <textarea id="tt-csv-textarea" class="r35-input" style="height:80px;font-family:monospace;font-size:12px;" placeholder="Order ID,Order Status,Seller SKU,Quantity..."></textarea>
-            <button type="button" id="btn-tt-csv-preview" class="r35-btn r35-btn-sm" style="margin-top:6px;" onclick="window.OmiHubTikTokBridge.previewCsvText()">Xem trước CSV</button>
-            <div id="r35-csv-preview-info" style="margin-top:12px;font-size:12.5px;"></div>
-          </div>
-          <div class="r35-modal-footer">
-            <button type="button" class="r35-btn" onclick="window.OmiHubTikTokBridge.closeCsvModal()">Đóng</button>
-            <button type="button" id="r35-btn-csv-commit" class="r35-btn r35-btn-primary" style="display:none;" onclick="window.OmiHubTikTokBridge.commitCsv()">Xác nhận nhập đơn</button>
-          </div>
-        </div>
       </div>
     `;
 
@@ -571,47 +549,6 @@ node ops/dev/tiktok-chrome-bridge-collector.mjs --mode report-manual-login --sho
       state.loading = false;
       syncActiveBridgeDataFromMap();
       renderCard();
-    }
-  }
-
-  async function previewCsvContent(text) {
-    const sid = String(state.shopId || '').trim();
-    const info = document.getElementById('r35-csv-preview-info');
-    const commitBtn = document.getElementById('r35-btn-csv-commit');
-    if (!sid) {
-      if (info) info.innerHTML = '<span style="color:#dc2626;">✕ Vui lòng chọn một gian hàng TikTok Shop hợp lệ trước khi nhập CSV.</span>';
-      if (commitBtn) commitBtn.style.display = 'none';
-      return;
-    }
-    const res = await apiRequest('POST', '/api/v1/channels/tiktok/import-csv', {
-      body: { shopId: sid, csvText: text, commit: false },
-    });
-    if (res.ok && res.json && res.json.data) {
-      const d = res.json.data;
-      const validCount =
-        typeof d.validCount === 'number'
-          ? d.validCount
-          : (typeof d.totalOrders === 'number'
-            ? d.totalOrders
-            : ((d.parseResult && Array.isArray(d.parseResult.validOrders)) ? d.parseResult.validOrders.length : 0));
-      const rejectedCount =
-        typeof d.rejectedCount === 'number'
-          ? d.rejectedCount
-          : ((d.parseResult && Array.isArray(d.parseResult.rejectedRows)) ? d.parseResult.rejectedRows.length : 0);
-      if (validCount > 0) {
-        if (info) {
-          info.innerHTML = `<span style="color:#16a34a;font-weight:600;">✓ Đã đọc ${validCount} đơn hàng hợp lệ cho shop <code>${escapeHtml(sid)}</code>${rejectedCount > 0 ? ` (${rejectedCount} dòng bỏ qua)` : ''}. Sẵn sàng nhập.</span>`;
-        }
-        state._pendingCsvText = text;
-        if (commitBtn) commitBtn.style.display = 'inline-block';
-      } else {
-        if (info) info.innerHTML = '<span style="color:#dc2626;">✕ Không tìm thấy đơn hàng hợp lệ trong CSV TikTok Seller Center.</span>';
-        if (commitBtn) commitBtn.style.display = 'none';
-      }
-    } else {
-      const errMsg = (res.json && res.json.error && res.json.error.message) || 'File CSV không hợp lệ hoặc không đúng mẫu TikTok Seller Center.';
-      if (info) info.innerHTML = `<span style="color:#dc2626;">✕ ${escapeHtml(errMsg)}</span>`;
-      if (commitBtn) commitBtn.style.display = 'none';
     }
   }
 
@@ -706,11 +643,9 @@ node ops/dev/tiktok-chrome-bridge-collector.mjs --mode report-manual-login --sho
       return this.verifySession(cleanId);
     },
 
-    openShopCsv: async function (shopId) {
-      const cleanId = typeof shopId === 'string' ? shopId.trim() : '';
-      if (!cleanId) return;
-      await this.selectShop(cleanId, { scroll: true });
-      this.openCsvModal();
+    openShopCsv: async function () {
+      notifyToast('ℹ️ TikTok Shop dùng đồng bộ trực tiếp từ Seller Center (NO API) — đã ngừng nhập CSV thủ công.');
+      return { ok: false, retired: true };
     },
 
     ensureLoaded: function () {
@@ -782,11 +717,11 @@ node ops/dev/tiktok-chrome-bridge-collector.mjs --mode report-manual-login --sho
           const d = res.json.data;
           await loadStatus(sid);
           const msg = d.verified
-            ? '🟢 Phiên Seller Center đã được xác minh hợp lệ (Tách biệt Official Partner API)'
+            ? '🟢 Phiên Seller Center đã được xác minh hợp lệ qua chứng thực máy chủ.'
             : d.status === 'MANUAL_LOGIN_REPORTED_UNVERIFIED'
-              ? '🟡 Đang chờ xác minh phiên TikTok — chưa có chứng thực máy chủ (Tách biệt Official Partner API)'
+              ? '🟡 Đang chờ xác minh phiên TikTok — chưa có chứng thực máy chủ.'
               : d.status === 'WAITING_USER_LOGIN'
-                ? '🟡 Đã mở Seller Center — chờ chủ shop tự đăng nhập (Tách biệt Official Partner API)'
+                ? '🟡 Đã mở Seller Center — chờ chủ shop tự đăng nhập trực tiếp.'
                 : d.status === 'COLLECTOR_HEARTBEAT_ONLY'
                   ? '🟡 Máy tính có tín hiệu nhưng chưa xác minh đăng nhập Seller Center'
                   : `🟡 Chưa xác minh được phiên Seller Center (${d.reason || d.status || 'chưa có tín hiệu'})`;
@@ -817,7 +752,7 @@ node ops/dev/tiktok-chrome-bridge-collector.mjs --mode report-manual-login --sho
         await loadStatus(sid);
         notifyToast(
           res.json.data.note ||
-            'Worker không tự kéo đơn trực tiếp — đồng bộ khi collector đẩy snapshot HMAC hoặc nhập CSV'
+            'Đồng bộ đơn TikTok Shop thực hiện qua TikTok Shop — Seller Center (NO API) từ phiên Chrome đã xác minh.'
         );
       } else {
         notifyToast((res.json && res.json.error && res.json.error.message) || 'Lỗi kiểm tra đồng bộ');
@@ -879,62 +814,11 @@ node ops/dev/tiktok-chrome-bridge-collector.mjs --mode report-manual-login --sho
     },
 
     openCsvModal: function () {
-      const modal = document.getElementById('r35-modal-tiktok-csv');
-      const info = document.getElementById('r35-csv-preview-info');
-      const commitBtn = document.getElementById('r35-btn-csv-commit');
-      if (modal) {
-        modal.classList.add('open');
-        modal.style.display = 'flex';
-      }
-      if (info) info.innerHTML = '';
-      if (commitBtn) commitBtn.style.display = 'none';
+      notifyToast('ℹ️ TikTok Shop dùng đồng bộ trực tiếp từ Seller Center (NO API) — đã ngừng nhập CSV thủ công.');
+      return { ok: false, retired: true };
     },
 
-    closeCsvModal: function () {
-      const modal = document.getElementById('r35-modal-tiktok-csv');
-      if (modal) {
-        modal.classList.remove('open');
-        modal.style.display = 'none';
-      }
-    },
-
-    onCsvFileSelected: function (event) {
-      const file = event && event.target && event.target.files && event.target.files[0];
-      if (!file) return;
-      const reader = new FileReader();
-      reader.onload = function (e) {
-        const text = e && e.target ? String(e.target.result || '') : '';
-        return previewCsvContent(text);
-      };
-      reader.readAsText(file);
-    },
-
-    previewCsvText: async function () {
-      const text = (document.getElementById('tt-csv-textarea')?.value || '').trim();
-      if (!text) return;
-      return previewCsvContent(text);
-    },
-
-    commitCsv: async function () {
-      const sid = String(state.shopId || '').trim();
-      const text = state._pendingCsvText || (document.getElementById('tt-csv-textarea')?.value || '').trim();
-      if (!sid || !text) return;
-      const res = await apiRequest('POST', '/api/v1/channels/tiktok/import-csv', {
-        body: { shopId: sid, csvText: text, commit: true },
-      });
-      if (res.ok && res.json && res.json.data) {
-        const d = res.json.data;
-        state._pendingCsvText = null;
-        window.OmiHubTikTokBridge.closeCsvModal();
-        notifyToast(`✓ Đã nhập ${d.committedCount ?? 0} đơn mới (bỏ qua ${d.duplicateCount ?? 0} đơn trùng) cho shop ${sid}.`);
-        loadStatus(sid);
-      } else {
-        const info = document.getElementById('r35-csv-preview-info');
-        const errMsg = (res.json && res.json.error && res.json.error.message) || 'Lỗi nhập đơn CSV';
-        if (info) info.innerHTML = `<span style="color:#dc2626;">✕ ${escapeHtml(errMsg)}</span>`;
-        notifyToast(`✕ ${errMsg}`);
-      }
-    },
+    closeCsvModal: function () {},
 
     getOfficialSellerCenterUrl: function () {
       return OFFICIAL_SELLER_CENTER_URL;

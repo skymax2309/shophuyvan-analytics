@@ -1,7 +1,6 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync } from 'node:fs';
-import os from 'node:os';
+import { existsSync, readFileSync, readdirSync } from 'node:fs';
 import path from 'node:path';
 import { createHash } from 'node:crypto';
 import { DatabaseSync } from 'node:sqlite';
@@ -13,12 +12,14 @@ import {
   maskSellerIdentity,
   assertNoForbiddenFields,
   buildManualLoginReport,
-  inspectIsolatedProfileState,
   postSignedBridgeRequest,
-  launchIsolatedSellerCenterChrome,
-  parseCsvOrdersForSnapshot,
-  runCli,
-} from '../../ops/dev/tiktok-chrome-bridge-collector.mjs';
+} from '../helpers/tiktok-bridge-test-helpers.mjs';
+import {
+  validateLoopbackCdpUrl,
+  validateHttpOrigin,
+  validateBoundedSyncOptions,
+  detectSellerChallengeOrLoginRedirect,
+} from '../../services/app/src/modules/channels/tiktok/tiktok-seller-endpoint-reader.mjs';
 
 const MIGRATIONS_DIR = path.resolve(import.meta.dirname, '../../services/app/migrations');
 const ANALYTICS_ROOT = path.resolve(import.meta.dirname, '../..');
@@ -152,17 +153,22 @@ describe('R39 TikTok Seller Center Login Slice — Security, UI Contract, Collec
       false,
       'UI must never display false "Đã đăng nhập Seller Center" wording without verified server attestation'
     );
-    assert.ok(connectJs.includes('Official Partner API (OAuth)'), 'Must visually separate Official Partner API OAuth');
+    assert.equal(connectJs.includes('Official Partner API (OAuth)'), false, 'TikTok card must not render Official Partner API (OAuth) badge');
+    assert.ok(connectJs.includes('TikTok Shop — Seller Center (NO API)'), 'Must display canonical Seller Center (NO API) provider label');
+    assert.equal(connectJs.includes('tiktok-chrome-bridge-collector'), false, 'tiktok-chrome-connect.js must not reference deleted legacy collector');
+    assert.equal(connectJs.includes('tiktok-chrome-bridge-helper'), false, 'tiktok-chrome-connect.js must not reference deleted legacy helper');
+    assert.equal(connectJs.includes('r35-btn-open-csv-modal'), false, 'TikTok lane must remove manual CSV modal button');
+    assert.equal(connectJs.includes('r35-modal-tiktok-csv'), false, 'TikTok lane must remove manual CSV modal DOM');
 
-    const collectorJs = readFileSync(path.join(ANALYTICS_ROOT, 'ops/dev/tiktok-chrome-bridge-collector.mjs'), 'utf8');
     assert.equal(
-      collectorJs.includes('SELLER_CENTER_SESSION_VERIFIED'),
+      existsSync(path.join(ANALYTICS_ROOT, 'ops/dev/tiktok-chrome-bridge-collector.mjs')),
       false,
-      'Collector CLI must never emit self-attested SELLER_CENTER_SESSION_VERIFIED proofType'
+      'Legacy ops/dev/tiktok-chrome-bridge-collector.mjs must be physically deleted'
     );
-    assert.ok(
-      collectorJs.includes('MANUAL_LOGIN_REPORTED_UNVERIFIED'),
-      'Collector CLI must emit honest MANUAL_LOGIN_REPORTED_UNVERIFIED status'
+    assert.equal(
+      existsSync(path.join(ANALYTICS_ROOT, 'ops/dev/tiktok-chrome-bridge-helper.mjs')),
+      false,
+      'Legacy ops/dev/tiktok-chrome-bridge-helper.mjs must be physically deleted'
     );
     assert.equal(/\bconsole\.log\s*\(/.test(connectJs), false, 'tiktok-chrome-connect.js must have zero console.log');
 
@@ -170,13 +176,15 @@ describe('R39 TikTok Seller Center Login Slice — Security, UI Contract, Collec
     assert.ok(feDashboard.includes('OmiHubTikTokBridge.openShopLogin'), 'TikTok row button must invoke openShopLogin with canonical shopId');
     assert.ok(feDashboard.includes('window.OmiHubTikTokBridge?.syncShops'), 'hydrateFromLiveApi must sync authorized shops to OmiHubTikTokBridge');
 
-    // R39 UI Separation Contract: Seller Center browser login (default) vs Partner API OAuth (optional)
+    // R39 T4 UI Contract: Seller Center (NO API) enforced in TikTok lane (Shopee/Lazada Open API preserved)
     const hydrateJs = readFileSync(path.join(ANALYTICS_ROOT, 'apps/fe/js/dashboard/omihub-live-hydrate.js'), 'utf8');
-    assert.ok(feDashboard.includes('id="cfg-tiktok-mode-switcher"'), 'modal must expose separated TikTok mode switcher');
+    assert.ok(feDashboard.includes('id="cfg-tiktok-mode-switcher"'), 'modal markup still checked for safe runtime hiding');
     assert.ok(feDashboard.includes('id="cfg-tiktok-seller-panel"'), 'modal must expose dedicated TikTok Seller Center panel');
     assert.ok(feDashboard.includes('id="cfg-open-api-sections"'), 'modal must wrap Open API / Partner credentials inside #cfg-open-api-sections');
     assert.ok(feDashboard.includes('id="btn-tt-open-official-seller"'), 'Seller Center panel must provide direct official login button');
-    assert.ok(hydrateJs.includes("currentTikTokConnectMode = 'seller_center'"), 'TikTok modal must default to seller_center mode');
+    assert.ok(hydrateJs.includes("currentTikTokConnectMode = 'seller_center'"), 'TikTok modal must enforce seller_center mode');
+    assert.ok(hydrateJs.includes("if (switcher) switcher.style.display = 'none'"), 'TikTok modal must hide Partner API mode switcher');
+    assert.ok(hydrateJs.includes("if (btnCsvModal) btnCsvModal.style.display = 'none'"), 'TikTok modal must hide retired CSV import button');
     assert.ok(hydrateJs.includes('window.selectTikTokConnectMode = selectTikTokConnectMode'), 'Must export selectTikTokConnectMode');
     assert.ok(hydrateJs.includes('window.openTikTokSellerCenterDirect = openTikTokSellerCenterDirect'), 'Must export openTikTokSellerCenterDirect');
     assert.ok(hydrateJs.includes('window.verifyTikTokSellerModalSession = verifyTikTokSellerModalSession'), 'Must export verifyTikTokSellerModalSession');
@@ -196,7 +204,7 @@ describe('R39 TikTok Seller Center Login Slice — Security, UI Contract, Collec
       'Must not prefill hardcoded TikTok Partner App Key 739201982 into modal config'
     );
     assert.equal(hydrateJs.includes("'shopB'") || hydrateJs.includes('"shopB"'), false, 'omihub-live-hydrate.js must never hardcode shopB');
-    assert.ok(connectJs.includes('--masked-identity &lt;email_hoac_sdt&gt;'), 'CLI hint in bridge notice must include --masked-identity');
+    assert.equal(connectJs.includes('--masked-identity'), false, 'Retired collector CLI flags must not appear in UI launch notice');
   });
 
   it('T02: enforces 401/403 RBAC, channel isolation, secret/profile rejections, unmasked identity blocks, and no tiktok_default fallback', async () => {
@@ -670,116 +678,33 @@ describe('R39 TikTok Seller Center Login Slice — Security, UI Contract, Collec
     assert.equal((validReport as any).vendorAttestedByServer, undefined);
     assert.equal((validReport as any).collectorAuthenticated, undefined);
 
-    const parsedCsv = parseCsvOrdersForSnapshot([
-      'Order ID,Order Status,Seller SKU,Quantity,SKU Unit Original Price,Recipient,Phone Number,Tracking ID,Shipping Provider Name,Created Time',
-      'ORD-1,Chờ vận chuyển,SKU-1,2,150000,Nguyen A,0912345678,TRK1,GHN,2026-11-22 08:00:00',
-      'ORD-2,Đang vận chuyển,SKU-2,1,200000,Tran B,0987654321,TRK2,GHTK,2026-11-22 09:00:00',
-      'ORD-3,Hoàn thành,SKU-3,1,300000,Le C,0933445566,TRK3,SPX,2026-11-22 10:00:00',
-      'ORD-4,Đã hủy,SKU-4,1,100000,Pham D,0944556677,TRK4,VTP,2026-11-22 11:00:00',
-    ].join('\n'));
-    assert.equal(parsedCsv.length, 4);
-    assert.equal(parsedCsv[0].status, 'READY_TO_SHIP');
-    assert.equal(parsedCsv[0].totalAmount, 300000);
-    assert.equal(parsedCsv[0].trackingNumber, 'TRK1');
-    assert.equal(parsedCsv[0].shippingCarrier, 'GHN');
-    assert.equal(parsedCsv[0].buyerPhone, '091****678');
-    assert.equal(parsedCsv[0].providerEventTimestamp, undefined);
-    assert.equal(parsedCsv[1].status, 'SHIPPED');
-    assert.equal(parsedCsv[2].status, 'COMPLETED');
-    assert.equal(parsedCsv[3].status, 'CANCELLED');
-
-    // CLI --mode verify MUST refuse without --confirm-manual-login true and isolated profile directory on disk
-    const tmpBase = mkdtempSync(path.join(os.tmpdir(), 'shv-tt-cli-'));
-    const prevSecret = process.env.TIKTOK_BRIDGE_SECRET;
-    process.env.TIKTOK_BRIDGE_SECRET = BRIDGE_SECRET;
-    try {
-      await assert.rejects(
-        () => runCli(['--mode', 'verify', '--shop-id', 'tt_cli_01', '--base-dir', tmpBase, '--masked-identity', '0909128999']),
-        /VERIFY_CONFIRMATION_REQUIRED/
-      );
-      await assert.rejects(
-        () => runCli(['--mode', 'verify', '--shop-id', 'tt_cli_01', '--base-dir', tmpBase, '--masked-identity', '0909128999', '--confirm-manual-login', 'true']),
-        /ISOLATED_PROFILE_NOT_FOUND/
-      );
-      const profileDir = inspectIsolatedProfileState({ shopId: 'tt_cli_01', baseDir: tmpBase }).profileDir;
-      mkdirSync(profileDir, { recursive: true });
-      assert.equal(existsSync(profileDir), true);
-
-      const capturedPayloads: string[] = [];
-      const stdoutLines: string[] = [];
-      const prevFetch = globalThis.fetch;
-      const prevWrite = process.stdout.write.bind(process.stdout);
-      globalThis.fetch = (async (_url: any, init: any) => {
-        capturedPayloads.push(String(init?.body || ''));
-        return new Response(JSON.stringify({ success: true, data: { status: 'MANUAL_LOGIN_REPORTED_UNVERIFIED' } }), {
-          status: 200,
-          headers: { 'Content-Type': 'application/json' },
-        });
-      }) as typeof fetch;
-      (process.stdout as any).write = (chunk: any) => {
-        stdoutLines.push(String(chunk));
-        return true;
-      };
-      try {
-        const exit = await runCli([
-          '--mode', 'report-manual-login',
-          '--shop-id', 'tt_cli_01',
-          '--api-base', 'https://omihub.test',
-          '--base-dir', tmpBase,
-          '--masked-identity', '0909128999',
-          '--confirm-manual-login', 'true',
-        ]);
-        assert.equal(exit, 0);
-        assert.equal(capturedPayloads.length, 1);
-        assert.equal(capturedPayloads[0].includes('SELLER_CENTER_SESSION_VERIFIED'), false);
-        const sent = JSON.parse(capturedPayloads[0]);
-        assert.equal(sent.sellerVerificationProof.proofType, 'MANUAL_LOGIN_REPORTED_UNVERIFIED');
-        assert.equal(sent.sellerVerificationProof.vendorAttestedByServer, undefined);
-        const cliOut = JSON.parse(stdoutLines.join('').trim());
-        assert.equal(cliOut.vendorAttestationAvailable, false);
-        assert.equal(cliOut.sellerSessionVerified, false);
-        assert.equal(cliOut.statusReported, 'MANUAL_LOGIN_REPORTED_UNVERIFIED');
-      } finally {
-        globalThis.fetch = prevFetch;
-        (process.stdout as any).write = prevWrite;
-      }
-    } finally {
-      if (prevSecret === undefined) delete process.env.TIKTOK_BRIDGE_SECRET;
-      else process.env.TIKTOK_BRIDGE_SECRET = prevSecret;
-      rmSync(tmpBase, { recursive: true, force: true });
-    }
-
-    // Refuse launching everyday Chrome User Data dir or phishing URL
-    assert.throws(() =>
-      launchIsolatedSellerCenterChrome({
-        shopId: 'shop1',
-        chromeExecutable: process.execPath,
-        baseDir: 'C:\\Users\\Admin\\AppData\\Local\\Google\\Chrome\\User Data',
-        spawner: () => ({ pid: 1, unref() {} }) as any,
-      })
+    // New Core endpoint reader contract replaces deleted legacy collector CLI
+    assert.throws(() => validateLoopbackCdpUrl('https://phishing.example.com'), /CDP_LOOPBACK_ONLY/);
+    assert.throws(() => validateHttpOrigin('http://phishing.example.com'), /ORIGIN_HTTPS_OR_LOOPBACK_ONLY/);
+    assert.equal(validateHttpOrigin('https://seller-vn.tiktok.com'), 'https://seller-vn.tiktok.com');
+    assert.throws(() => validateBoundedSyncOptions({ maxPages: 99, maxOrders: 20 }), /SYNC_BOUNDS_INVALID_PAGES/);
+    assert.throws(() => validateBoundedSyncOptions({ maxPages: 1, maxOrders: 999 }), /SYNC_BOUNDS_INVALID_ORDERS/);
+    const bounded = validateBoundedSyncOptions({ maxPages: 2, maxOrders: 35 });
+    assert.equal(bounded.maxPages, 2);
+    assert.equal(bounded.maxOrders, 35);
+    assert.equal(
+      detectSellerChallengeOrLoginRedirect({ currentUrl: 'https://seller-vn.tiktok.com/account/login', domText: '' }),
+      'LOGIN_REDIRECT'
     );
-    assert.throws(() =>
-      launchIsolatedSellerCenterChrome({
-        shopId: 'shop1',
-        chromeExecutable: process.execPath,
-        targetUrl: 'https://phishing.example.com',
-        spawner: () => ({ pid: 1, unref() {} }) as any,
-      })
+    assert.equal(
+      detectSellerChallengeOrLoginRedirect({ currentUrl: 'https://seller-vn.tiktok.com/order?tab=all', domText: 'Xác minh bảo mật' }),
+      'CAPTCHA_REQUIRED'
+    );
+    assert.equal(
+      detectSellerChallengeOrLoginRedirect({ currentUrl: 'https://seller-vn.tiktok.com/order?tab=all', domText: 'Đơn hàng' }),
+      null
     );
 
-    let capturedArgs: string[] = [];
-    const launchRes = launchIsolatedSellerCenterChrome({
-      shopId: '74990123456',
-      chromeExecutable: process.execPath,
-      spawner: (_exe, args) => {
-        capturedArgs = args;
-        return { pid: 4242, unref() {} } as any;
-      },
-    });
-    assert.equal(launchRes.launched, true);
-    assert.equal(launchRes.pid, 4242);
-    assert.equal(launchRes.manualLoginUrl, 'https://seller-vn.tiktok.com');
-    assert.ok(capturedArgs.includes('https://seller-vn.tiktok.com'));
-    assert.ok(capturedArgs.some((a) => a.startsWith('--user-data-dir=') && a.includes('74990123456')));
+    const readerSource = readFileSync(
+      path.join(ANALYTICS_ROOT, 'services/app/src/modules/channels/tiktok/tiktok-seller-endpoint-reader.mjs'),
+      'utf8'
+    );
+    assert.equal(readerSource.includes('tiktok-chrome-bridge-collector'), false);
+    assert.equal(readerSource.includes('tiktok-chrome-bridge-helper'), false);
   });
 });

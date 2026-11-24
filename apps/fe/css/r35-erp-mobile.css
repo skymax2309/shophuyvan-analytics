@@ -421,6 +421,13 @@
     padding: 12px;
   }
 
+  .r35-badge {
+    white-space: normal;
+    word-break: break-word;
+    max-width: 100%;
+    text-align: left;
+  }
+
   .r35-modal-backdrop {
     padding: 12px;
   }

@@ -38,7 +38,7 @@ import {
   resolveIsolatedProfileDir,
   buildManualLoginLaunchSpec,
   signBridgeRequest,
-} from '../../ops/dev/tiktok-chrome-bridge-helper.mjs';
+} from '../helpers/tiktok-bridge-test-helpers.mjs';
 import { WebhookIngestionService } from '../../services/app/src/modules/channels/webhook-ingestion.service.ts';
 import {
   AnalyticsService,

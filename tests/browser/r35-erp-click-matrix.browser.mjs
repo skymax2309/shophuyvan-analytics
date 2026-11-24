@@ -317,7 +317,7 @@ const CONTROLS = [
       return p.waitForFunction(() => {
         const cur = window.OmiHubTikTokBridge?.getState()?.bridgeData;
         const toastText = document.getElementById('toast-container')?.innerText || '';
-        return cur?.effectiveStatus !== 'SYNCING_READ_ONLY' && (toastText.includes('Worker cannot launch Chrome') || toastText.includes('collector'));
+        return cur?.effectiveStatus !== 'SYNCING_READ_ONLY' && (toastText.includes('Worker cannot launch Chrome') || toastText.includes('collector') || toastText.includes('Seller Center (NO API)'));
       }, null, { timeout: 6000 }).then(() => true).catch(() => false);
     }
   },
@@ -347,19 +347,17 @@ const CONTROLS = [
   },
   {
     id: 'T06',
-    name: 'TikTok: Mở modal nhập CSV đơn hàng',
+    name: 'TikTok: Đã gỡ nút/modal nhập CSV thủ công (Negative contract)',
     view: 'view-shop-list',
-    find: (p) => p.locator('button:has-text("Nhập đơn bằng CSV")'),
-    effect: modalOpen('r35-modal-tiktok-csv')
-  },
-  {
-    id: 'T07',
-    name: 'TikTok: Xem trước CSV & nạp đơn vào D1',
-    view: 'view-shop-list',
-    prep: 'fill-csv-data',
-    find: (p) => p.locator('#r35-btn-csv-commit'),
+    action: 'verify-retired-csv-absent',
+    find: (p) => p.locator('#r35-tiktok-bridge-card'),
     effect: async (p) =>
-      p.waitForFunction(() => document.getElementById('r35-modal-tiktok-csv')?.style.display === 'none', null, { timeout: 6000 }).then(() => true).catch(() => false)
+      p.evaluate(() => {
+        const hasOpenBtn = document.querySelectorAll('#r35-btn-open-csv-modal').length > 0;
+        const hasCsvModal = document.querySelectorAll('#r35-modal-tiktok-csv').length > 0;
+        const res = window.OmiHubTikTokBridge?.openCsvModal?.();
+        return !hasOpenBtn && !hasCsvModal && res?.retired === true;
+      })
   }
 ];
 
@@ -1216,6 +1214,8 @@ try {
       } else if (c.action === 'type-search-inv') {
         await loc.fill('H148');
         await loc.dispatchEvent('input');
+      } else if (c.action === 'verify-retired-csv-absent') {
+        // Negative assertion evaluated cleanly in c.effect without clicking a retired modal trigger
       } else {
         await loc.click({ timeout: 4000 });
       }

@@ -22,7 +22,7 @@ import {
   buildManualLoginLaunchSpec,
   signBridgeRequest,
   sanitizeShopId as helperSanitizeShopId,
-} from '../../ops/dev/tiktok-chrome-bridge-helper.mjs';
+} from '../helpers/tiktok-bridge-test-helpers.mjs';
 import { WebhookIngestionService } from '../../services/app/src/modules/channels/webhook-ingestion.service.ts';
 import { createD1, createR2 } from '../helpers/d1-r2-fixtures.ts';
 

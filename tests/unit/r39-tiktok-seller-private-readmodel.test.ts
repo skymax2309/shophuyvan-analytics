@@ -1366,4 +1366,103 @@ describe('R39 TikTok authenticated Seller Center private response contract, read
       server.close();
     }
   });
+
+  it('T4: physically deleted legacy collector/helper and retired CSV/OAuth controls in TikTok lane', async () => {
+    const analyticsRoot = path.resolve(import.meta.dirname, '../..');
+    const fs = await import('node:fs');
+    assert.equal(fs.existsSync(path.join(analyticsRoot, 'ops/dev/tiktok-chrome-bridge-collector.mjs')), false);
+    assert.equal(fs.existsSync(path.join(analyticsRoot, 'ops/dev/tiktok-chrome-bridge-helper.mjs')), false);
+
+    const jsCode = readFileSync(path.join(analyticsRoot, 'apps/fe/js/channels/tiktok-chrome-connect.js'), 'utf8');
+    assert.equal(jsCode.includes('tiktok-chrome-bridge-collector'), false);
+    assert.equal(jsCode.includes('tiktok-chrome-bridge-helper'), false);
+    assert.equal(jsCode.includes('r35-btn-open-csv-modal'), false);
+    assert.equal(jsCode.includes('r35-modal-tiktok-csv'), false);
+    assert.equal(jsCode.includes('Official Partner API (OAuth)'), false);
+
+    const hiddenButtons: Record<string, string> = {};
+    const makeBtn = (key: string) => ({
+      style: { display: '' },
+      attrs: {} as Record<string, string>,
+      tabIndex: 0,
+      setAttribute(name: string, val: string) {
+        this.attrs[name] = val;
+        if (name === 'aria-hidden') hiddenButtons[key] = val;
+      },
+    });
+    const csvBtn = makeBtn('csv');
+    const addAppBtn = makeBtn('addApp');
+    const rowBadge = { textContent: '' };
+    const tiktokRow = {
+      style: {} as Record<string, string>,
+      getAttribute: (name: string) => (name === 'data-canonical-shopid' ? sellerId : null),
+      querySelector: (sel: string) => (sel.includes('tt-row-bridge-status') ? rowBadge : null),
+      querySelectorAll: () => [csvBtn, addAppBtn],
+    };
+    const mountEl = { id: 'tiktok-chrome-connect-mount', className: '', innerHTML: '' };
+    const viewShop = { style: { display: 'block' }, firstChild: null, insertBefore: () => {} };
+    const tbody = { querySelectorAll: () => [tiktokRow] };
+    const toastMessages: string[] = [];
+    const windowObj: any = {
+      innerWidth: 390,
+      localStorage: { getItem: (k: string) => (k === 'omihub_staff_token' ? 'fake-jwt-for-t4-test' : null) },
+      dispatchEvent: () => {},
+      showToast: (msg: string) => toastMessages.push(msg),
+      omihubLiveApi: {
+        async request() {
+          return {
+            ok: true,
+            status: 200,
+            json: {
+              success: true,
+              data: [{
+                shopId: sellerId,
+                storedStatus: 'CONNECTED_VERIFIED',
+                effectiveStatus: 'CONNECTED_VERIFIED',
+                providerConnectionState: 'CONNECTED',
+                lastHeartbeatAt: Date.now(),
+                lastSuccessAt: Date.now(),
+                lastSyncOrdersCount: 35,
+              }],
+            },
+          };
+        },
+      },
+    };
+    windowObj.window = windowObj;
+    vm.runInNewContext(jsCode, {
+      window: windowObj,
+      globalThis: windowObj,
+      navigator: { userAgent: 'Mozilla/5.0 iPhone' },
+      document: {
+        readyState: 'complete',
+        getElementById: (id: string) =>
+          id === 'tiktok-chrome-connect-mount' ? mountEl : id === 'view-shop-list' ? viewShop : id === 'shop-table-tbody' ? tbody : null,
+        createElement: () => ({ id: '', className: '', innerHTML: '' }),
+        addEventListener: () => {},
+      },
+      CustomEvent: class {
+        type: string;
+        constructor(type: string) { this.type = type; }
+      },
+      confirm: () => true,
+    });
+
+    await windowObj.OmiHubTikTokBridge.syncShops(
+      [{ id: `shop_tiktok_${sellerId}`, shopId: sellerId, channel: 'tiktok', name: 'Huy Van Official', auth_status: 'VERIFIED' }],
+      { authenticated: true },
+    );
+
+    assert.equal(csvBtn.style.display, 'none');
+    assert.equal(addAppBtn.style.display, 'none');
+    assert.equal(hiddenButtons.csv, 'true');
+    assert.equal(hiddenButtons.addApp, 'true');
+    assert.ok(mountEl.innerHTML.includes('CONNECTED'));
+    assert.equal(mountEl.innerHTML.includes('r35-btn-open-csv-modal'), false);
+    assert.equal(mountEl.innerHTML.includes('r35-modal-tiktok-csv'), false);
+
+    const retiredOpen = windowObj.OmiHubTikTokBridge.openCsvModal();
+    assert.equal(retiredOpen.retired, true);
+    assert.ok(toastMessages.some((m) => m.includes('ngừng nhập CSV')));
+  });
 });

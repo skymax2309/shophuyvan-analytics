@@ -31,7 +31,7 @@ import { createD1, createR2 } from '../helpers/d1-r2-fixtures.ts';
 import {
   buildManualLoginReport,
   postSignedBridgeRequest,
-} from '../../ops/dev/tiktok-chrome-bridge-collector.mjs';
+} from '../helpers/tiktok-bridge-test-helpers.mjs';
 
 const ANALYTICS = path.resolve(import.meta.dirname, '..', '..');
 const FE_ROOT = path.join(ANALYTICS, 'apps', 'fe');
@@ -293,12 +293,15 @@ try {
   );
 
   // Phase 2b: Modal separation check — opening "+ Liên kết shop mới" -> TikTok AND row "⚙️ Cấu hình" on TikTok
-  // defaults to Mode A (Seller Center, NO App Key/Secret, NO Save API button), toggles cleanly to Mode B (Partner API),
-  // preserves Shopee/Lazada Open API form, handles double-click & close/reopen context without losing shopId.
+  // enforces Seller Center (NO API), hides Mode Switcher / Partner API / CSV import button,
+  // preserves Shopee/Lazada Open API form, and preserves shopId isolation.
   await page.evaluate(() => window.openShopApiConfigModal('new_tiktok'));
   await page.waitForSelector('#modal-shop-api-config.open', { state: 'visible', timeout: 6000 });
   const modalNewTikTokState = await page.evaluate(() => ({
     channel: document.getElementById('cfg-shop-channel')?.value,
+    switcherHidden: getComputedStyle(document.getElementById('cfg-tiktok-mode-switcher')).display === 'none',
+    partnerBtnHidden: getComputedStyle(document.getElementById('btn-tiktok-mode-partner-api')).display === 'none',
+    csvModalBtnHidden: getComputedStyle(document.getElementById('btn-tt-import-csv-modal')).display === 'none',
     sellerPanelVisible: getComputedStyle(document.getElementById('cfg-tiktok-seller-panel')).display !== 'none',
     openApiHidden: getComputedStyle(document.getElementById('cfg-open-api-sections')).display === 'none',
     partnerKeyHidden: document.getElementById('cfg-partner-key')?.offsetParent === null,
@@ -306,19 +309,15 @@ try {
     shopIdVal: document.getElementById('cfg-shop-id')?.value || '',
   }));
 
-  // Toggle Mode B Partner API -> App Credentials + Save button become visible, Seller Center hidden, zero prefilled App Secret
-  await page.locator('#btn-tiktok-mode-partner-api').click();
+  // Attempting to switch TikTok to partner_api stays locked to Seller Center (NO API)
+  await page.evaluate(() => window.selectTikTokConnectMode && window.selectTikTokConnectMode('partner_api'));
   const modalPartnerApiState = await page.evaluate(() => ({
-    sellerPanelHidden: getComputedStyle(document.getElementById('cfg-tiktok-seller-panel')).display === 'none',
-    openApiVisible: getComputedStyle(document.getElementById('cfg-open-api-sections')).display !== 'none',
-    partnerKeyVisible: document.getElementById('cfg-partner-key')?.offsetParent !== null,
-    partnerKeyValue: document.getElementById('cfg-partner-key')?.value || '',
-    partnerIdValue: document.getElementById('cfg-partner-id')?.value || '',
-    saveBtnVisible: getComputedStyle(document.getElementById('btn-save-shop-config')).display !== 'none',
+    sellerPanelVisible: getComputedStyle(document.getElementById('cfg-tiktok-seller-panel')).display !== 'none',
+    openApiHidden: getComputedStyle(document.getElementById('cfg-open-api-sections')).display === 'none',
+    saveBtnHidden: getComputedStyle(document.getElementById('btn-save-shop-config')).display === 'none',
   }));
 
-  // Toggle back to Mode A Seller Center and click Shopee/Lazada to confirm Open API compatibility
-  await page.locator('#btn-tiktok-mode-seller').click();
+  // Click Shopee/Lazada to confirm Open API compatibility remains intact
   await page.locator('#btn-chan-shopee').click();
   const shopeeModalState = await page.evaluate(() => ({
     channel: document.getElementById('cfg-shop-channel')?.value,
@@ -401,19 +400,19 @@ try {
   await page.evaluate(() => window.closeModal('modal-shop-api-config'));
 
   recordCheck(
-    '3b_modal_separates_tiktok_seller_center_vs_partner_api_and_keeps_shopee_lazada',
+    '3b_modal_enforces_tiktok_seller_center_no_api_and_keeps_shopee_lazada',
     modalNewTikTokState.channel === 'tiktok' &&
+      modalNewTikTokState.switcherHidden &&
+      modalNewTikTokState.partnerBtnHidden &&
+      modalNewTikTokState.csvModalBtnHidden &&
       modalNewTikTokState.sellerPanelVisible &&
       modalNewTikTokState.openApiHidden &&
       modalNewTikTokState.partnerKeyHidden &&
       modalNewTikTokState.saveBtnHidden &&
       modalNewTikTokState.shopIdVal === '' &&
-      modalPartnerApiState.sellerPanelHidden &&
-      modalPartnerApiState.openApiVisible &&
-      modalPartnerApiState.partnerKeyVisible &&
-      modalPartnerApiState.partnerKeyValue === '' &&
-      modalPartnerApiState.partnerIdValue === '' &&
-      modalPartnerApiState.saveBtnVisible &&
+      modalPartnerApiState.sellerPanelVisible &&
+      modalPartnerApiState.openApiHidden &&
+      modalPartnerApiState.saveBtnHidden &&
       shopeeModalState.channel === 'shopee' &&
       shopeeModalState.tiktokSwitcherHidden &&
       shopeeModalState.openApiVisible &&
@@ -452,21 +451,23 @@ try {
   );
 
   // Flow 3c: Cross-channel & button-driven regressions
-  // (1) Real "+ Liên kết shop mới" -> TikTok -> Mode B Partner API (no TikTok ID/name leak) -> Shopee -> Lazada
+  // (1) Real "+ Liên kết shop mới" -> TikTok enforces Seller Center (NO API) -> Shopee -> Lazada
   await page.locator('#view-shop-list .page-header-row button.btn-primary').click();
   await page.waitForSelector('#modal-shop-api-config.open', { state: 'visible', timeout: 6000 });
   await page.locator('#btn-chan-tiktok').click();
   const addNewTikTokModeA = await page.evaluate(() => ({
     shopId: document.getElementById('cfg-shop-id')?.value || '',
     header: document.getElementById('cfg-shop-name-header')?.innerText || '',
+    switcherHidden: getComputedStyle(document.getElementById('cfg-tiktok-mode-switcher')).display === 'none',
+    openApiHidden: getComputedStyle(document.getElementById('cfg-open-api-sections')).display === 'none',
   }));
-  await page.locator('#btn-tiktok-mode-partner-api').click();
+  await page.evaluate(() => window.selectTikTokConnectMode && window.selectTikTokConnectMode('partner_api'));
   const addNewTikTokModeB = await page.evaluate(() => ({
     shopId: document.getElementById('cfg-shop-id')?.value || '',
     shopName: document.getElementById('cfg-shop-name')?.value || '',
     header: document.getElementById('cfg-shop-name-header')?.innerText || '',
-    partnerId: document.getElementById('cfg-partner-id')?.value || '',
-    pill: document.getElementById('cfg-app-badge-pill')?.innerText || '',
+    switcherHidden: getComputedStyle(document.getElementById('cfg-tiktok-mode-switcher')).display === 'none',
+    openApiHidden: getComputedStyle(document.getElementById('cfg-open-api-sections')).display === 'none',
   }));
   await page.locator('#btn-chan-shopee').click();
   await page.locator('#btn-chan-lazada').click();
@@ -504,7 +505,7 @@ try {
   }));
   await page.evaluate(() => window.closeModal('modal-shop-api-config'));
 
-  // (3) Shopee "+ Thêm App" (preserves Shopee Ads 2034206 & pill), then TikTok "+ Thêm App" (Mode B, TikTok Partner API pill, empty partnerId)
+  // (3) Shopee "+ Thêm App" (preserves Shopee Ads 2034206 & pill), while TikTok row hides legacy "+ Thêm App" & "📁 CSV"
   await page.locator('#shop-table-tbody tr[data-shoptype="shopee"] button.btn-api-add-app').first().click();
   await page.waitForSelector('#modal-shop-api-config.open', { state: 'visible', timeout: 6000 });
   const shopeeAddAppState = await page.evaluate(() => ({
@@ -513,15 +514,10 @@ try {
   }));
   await page.evaluate(() => window.closeModal('modal-shop-api-config'));
 
-  await page.locator('#shop-table-tbody tr[data-canonical-shopid="74990123456"] button.btn-api-add-app').click();
-  await page.waitForSelector('#modal-shop-api-config.open', { state: 'visible', timeout: 6000 });
-  const tiktokAddAppState = await page.evaluate(() => ({
-    channel: document.getElementById('cfg-shop-channel')?.value || '',
-    openApiVisible: getComputedStyle(document.getElementById('cfg-open-api-sections')).display !== 'none',
-    partnerId: document.getElementById('cfg-partner-id')?.value || '',
-    pill: document.getElementById('cfg-app-badge-pill')?.innerText || '',
-  }));
-  await page.evaluate(() => window.closeModal('modal-shop-api-config'));
+  const tiktokRowLegacyHidden = {
+    addAppVisible: await page.locator('#shop-table-tbody tr[data-canonical-shopid="74990123456"] button.btn-api-add-app').isVisible(),
+    csvVisible: await page.locator('#shop-table-tbody tr[data-canonical-shopid="74990123456"] button.btn-api-tiktok-csv').isVisible(),
+  };
 
   // (4) Modal 401 feedback when token is cleared
   await page.evaluate(() => window.localStorage.removeItem('omihub_staff_token'));
@@ -543,11 +539,13 @@ try {
     '3c_modal_no_cross_channel_contamination_add_app_pill_and_401_feedback',
     addNewTikTokModeA.shopId === '' &&
       addNewTikTokModeA.header === 'Thêm Gian Hàng Mới' &&
+      addNewTikTokModeA.switcherHidden &&
+      addNewTikTokModeA.openApiHidden &&
       addNewTikTokModeB.shopId === '' &&
       addNewTikTokModeB.shopName === '' &&
       addNewTikTokModeB.header === 'Thêm Gian Hàng Mới' &&
-      addNewTikTokModeB.partnerId === '' &&
-      addNewTikTokModeB.pill === 'TikTok Partner API' &&
+      addNewTikTokModeB.switcherHidden &&
+      addNewTikTokModeB.openApiHidden &&
       addNewThenLazada.channel === 'lazada' &&
       addNewThenLazada.shopId === '' &&
       addNewThenLazada.shopName === '' &&
@@ -560,10 +558,8 @@ try {
       afterReturnShopee.shopName === beforeSwitchShopee.shopName &&
       shopeeAddAppState.partnerId === '2034206' &&
       shopeeAddAppState.pill === 'Shopee Ads API' &&
-      tiktokAddAppState.channel === 'tiktok' &&
-      tiktokAddAppState.openApiVisible &&
-      tiktokAddAppState.partnerId === '' &&
-      tiktokAddAppState.pill === 'TikTok Partner API' &&
+      tiktokRowLegacyHidden.addAppVisible === false &&
+      tiktokRowLegacyHidden.csvVisible === false &&
       modal401Res.status() === 401 &&
       modal401Feedback.includes('401'),
     JSON.stringify({
@@ -574,7 +570,7 @@ try {
       beforeSwitchShopee,
       afterReturnShopee,
       shopeeAddAppState,
-      tiktokAddAppState,
+      tiktokRowLegacyHidden,
       modal401Status: modal401Res.status(),
       modal401Feedback,
     })
@@ -653,15 +649,19 @@ try {
   }
   await page.waitForFunction(
     () => {
-      const txt = document.getElementById('r35-tiktok-bridge-card')?.innerText || '';
+      const card = document.getElementById('r35-tiktok-bridge-card');
+      const txt = card?.innerText || '';
       return txt.includes('Đang chờ xác minh phiên TikTok') &&
         !txt.includes('Đã đăng nhập Seller Center') &&
-        txt.includes('Official Partner API (OAuth): Chưa ủy quyền');
+        !txt.includes('Official Partner API (OAuth)') &&
+        !txt.includes('tiktok-chrome-bridge-collector') &&
+        document.getElementById('r35-btn-open-csv-modal') === null &&
+        document.getElementById('r35-modal-tiktok-csv') === null;
     },
     null,
     { timeout: 8000 }
   );
-  recordCheck('5_manual_login_report_honest_unverified_and_rejects_self_attested_proof', true, 'Rejected self-attested 403; rendered MANUAL_LOGIN_REPORTED_UNVERIFIED & separate OAuth badge');
+  recordCheck('5_manual_login_report_honest_unverified_and_rejects_self_attested_proof', true, 'Rejected self-attested 403; rendered MANUAL_LOGIN_REPORTED_UNVERIFIED without legacy OAuth/CSV controls');
 
   // Signed snapshot -> order visible in #view-order-list
   await postSignedBridgeRequest({
@@ -683,12 +683,12 @@ try {
     fetcher: appFetcher,
   });
 
-  // Row '✓ Phiên' action + honest syncReadOnly + Row '📁 CSV' modal preview & commit E2E
+  // Row '✓ Phiên' action + honest syncReadOnly + retired CSV controls remain absent/no-op
   await page.locator('button.btn-api-tiktok-verify[data-tiktok-verify-shop="74990123456"]').click();
   await page.waitForFunction(
     () => {
       const txt = document.getElementById('r35-tiktok-bridge-card')?.innerText || '';
-      return txt.includes('Đang chờ xác minh phiên TikTok') && txt.includes('Đã nhận đơn qua Collector/CSV');
+      return txt.includes('Đang chờ xác minh phiên TikTok') && txt.includes('Đã nhận dữ liệu tạm thời');
     },
     null,
     { timeout: 8000 }
@@ -704,30 +704,19 @@ try {
     throw new Error(`Expected sync-readonly requested=false,dispatched=false got ${JSON.stringify(syncJson)}`);
   }
 
-  // Open CSV modal from row button, check .r35-modal-box solid white surface, preview + commit CSV order
-  await page.locator('button.btn-api-tiktok-csv[data-tiktok-csv-shop="74990123456"]').click();
-  await page.waitForSelector('#r35-modal-tiktok-csv.open', { state: 'visible', timeout: 8000 });
-  const modalBg = await page.evaluate(() => {
-    const box = document.querySelector('#r35-modal-tiktok-csv .r35-modal-box');
-    return box ? getComputedStyle(box).backgroundColor : '';
-  });
-  await page.locator('#tt-csv-textarea').fill([
-    'Order ID,Order Status,Seller SKU,Product Name,Quantity,SKU Unit Original Price',
-    'TT-E2E-CSV-7499,Awaiting_Shipment,SKU-CSV-1,Bình nước SHV,1,185000',
-  ].join('\n'));
-  await page.locator('#btn-tt-csv-preview').click();
-  await page.waitForSelector('#r35-btn-csv-commit', { state: 'visible', timeout: 8000 });
-  const csvCommitPromise = page.waitForResponse(
-    (res) => res.url().includes('/api/v1/channels/tiktok/import-csv') && res.request().method() === 'POST',
-    { timeout: 10000 }
-  );
-  await page.locator('#r35-btn-csv-commit').click();
-  await csvCommitPromise;
-  await page.waitForSelector('#r35-modal-tiktok-csv', { state: 'hidden', timeout: 8000 });
+  const retiredCsvState = await page.evaluate(() => ({
+    cardCsvBtnCount: document.querySelectorAll('#r35-btn-open-csv-modal').length,
+    csvModalCount: document.querySelectorAll('#r35-modal-tiktok-csv').length,
+    rowCsvBtnCount: Array.from(document.querySelectorAll('button.btn-api-tiktok-csv')).filter((el) => getComputedStyle(el).display !== 'none').length,
+    openResult: window.OmiHubTikTokBridge?.openCsvModal?.() || null,
+  }));
   recordCheck(
-    '5b_row_verify_sync_and_csv_modal_workflow',
-    modalBg === 'rgb(255, 255, 255)',
-    `modalBg=${modalBg}`
+    '5b_row_verify_sync_and_retired_csv_negative_contract',
+    retiredCsvState.cardCsvBtnCount === 0 &&
+      retiredCsvState.csvModalCount === 0 &&
+      retiredCsvState.rowCsvBtnCount === 0 &&
+      retiredCsvState.openResult?.retired === true,
+    JSON.stringify(retiredCsvState)
   );
 
   // Refresh TikTok card to pick up lastSuccessAt & capture desktop screenshot without sticky header clipping
@@ -741,7 +730,7 @@ try {
   await page.waitForFunction(
     () => {
       const txt = document.getElementById('r35-tiktok-bridge-card')?.innerText || '';
-      return txt.includes('Đang chờ xác minh phiên TikTok') && txt.includes('Đã nhận đơn qua Collector/CSV');
+      return txt.includes('Đang chờ xác minh phiên TikTok') && txt.includes('Đã nhận dữ liệu tạm thời');
     },
     null,
     { timeout: 8000 }
