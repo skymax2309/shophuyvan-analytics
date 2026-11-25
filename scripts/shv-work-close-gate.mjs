@@ -12,12 +12,117 @@ const SHA64 = /^[a-f0-9]{64}$/i;
 const REPOS = new Set(['analytics', 'website', 'python-automation']);
 const CODE = /\.(?:[cm]?js|tsx?|jsx|py)$/i;
 
+const FORBIDDEN_CLI_FLAGS = [
+  '--repo',
+  '--worktree',
+  '--root',
+  '--git-dir',
+  '--work-tree',
+];
+
+const SANITIZED_GIT_ENV_VARS = [
+  'GIT_DIR',
+  'GIT_WORK_TREE',
+  'GIT_INDEX_FILE',
+  'GIT_COMMON_DIR',
+  'GIT_OBJECT_DIRECTORY',
+  'GIT_ALTERNATE_OBJECT_DIRECTORIES',
+  'GIT_CONFIG_PARAMETERS',
+  'GIT_CONFIG_COUNT',
+  'GIT_CONFIG_GLOBAL',
+  'GIT_CONFIG_SYSTEM',
+];
+
+const SANITIZED_GIT_ENV_SET = new Set(SANITIZED_GIT_ENV_VARS);
+
 function requireGate(ok, why) { if (!ok) throw Error('WORK_CLOSE_BLOCKED:' + why); }
+function normPath(p) {
+  const s = path.resolve(String(p || '')).replace(/\\/g, '/').replace(/\/+$/, '');
+  return process.platform === 'win32' ? s.toLowerCase() : s;
+}
+function realPathSafe(p) {
+  const abs = path.resolve(String(p || ''));
+  if (fs.existsSync(abs)) {
+    return typeof fs.realpathSync.native === 'function' ? fs.realpathSync.native(abs) : fs.realpathSync(abs);
+  }
+  const parent = path.dirname(abs);
+  if (parent && parent !== abs && fs.existsSync(parent)) {
+    const realParent = typeof fs.realpathSync.native === 'function' ? fs.realpathSync.native(parent) : fs.realpathSync(parent);
+    return path.join(realParent, path.basename(abs));
+  }
+  return abs;
+}
+export function buildSanitizedEnv(sourceEnv = process.env) {
+  const env = { ...sourceEnv };
+  for (const key of Object.keys(env)) {
+    if (SANITIZED_GIT_ENV_SET.has(String(key).toUpperCase())) {
+      delete env[key];
+    }
+  }
+  return env;
+}
 function run(exe, args, cwd) {
-  const out = spawnSync(exe, args, { cwd, encoding:'utf8', windowsHide:true, timeout:60000, shell:false });
+  const out = spawnSync(exe, args, { cwd, encoding:'utf8', windowsHide:true, timeout:60000, shell:false, env: buildSanitizedEnv() });
   if (out.error || out.status !== 0)
     throw Error('COMMAND_FAILED:' + exe + ':' + out.status + ':' + String(out.stderr || out.error?.message || '').slice(0, 200));
   return String(out.stdout || '').trim();
+}
+function parseWorktreeList(porcelain) {
+  const entries = [];
+  let cur = null;
+  for (const rawLine of String(porcelain || '').split(/\r?\n/)) {
+    const line = rawLine.trimEnd();
+    if (!line) {
+      if (cur) entries.push(cur);
+      cur = null;
+      continue;
+    }
+    if (line.startsWith('worktree ')) {
+      if (cur) entries.push(cur);
+      cur = { worktree: line.slice('worktree '.length).trim(), bare: false, detached: false, prunable: false, branch: null, head: null };
+    } else if (cur) {
+      if (line.startsWith('HEAD ')) cur.head = line.slice('HEAD '.length).trim();
+      else if (line.startsWith('branch ')) cur.branch = line.slice('branch '.length).trim();
+      else if (line === 'bare') cur.bare = true;
+      else if (line === 'detached') cur.detached = true;
+      else if (line === 'prunable' || line.startsWith('prunable ')) cur.prunable = true;
+    }
+  }
+  if (cur) entries.push(cur);
+  return entries;
+}
+function resolveVerifiedRepo(it, root, worktree, exec) {
+  const canonicalRepo = path.join(root, it.repo);
+  requireGate(fs.existsSync(canonicalRepo), 'REPO_MISSING');
+  const realCanon = realPathSafe(canonicalRepo);
+  if (!worktree) {
+    return { repo: realCanon, isLinkedWorktree: false, branch: null };
+  }
+  requireGate(
+    fs.existsSync(worktree) && fs.lstatSync(worktree).isDirectory() && !fs.lstatSync(worktree).isSymbolicLink(),
+    'WORKTREE_MISSING'
+  );
+  const realWt = realPathSafe(worktree);
+  if (normPath(realWt) === normPath(realCanon)) {
+    requireGate(normPath(path.resolve(worktree)) === normPath(realWt), 'WORKTREE_MISSING');
+    return { repo: realCanon, isLinkedWorktree: false, branch: null };
+  }
+  requireGate(normPath(path.resolve(worktree)) === normPath(realWt), 'WORKTREE_MISSING');
+  const topLevel = exec('git', ['rev-parse', '--show-toplevel'], realWt);
+  requireGate(normPath(realPathSafe(topLevel)) === normPath(realWt), 'WORKTREE_TOPLEVEL_MISMATCH');
+  const rawCommon = exec('git', ['rev-parse', '--git-common-dir'], realWt);
+  const resolvedCommon = path.isAbsolute(rawCommon) ? rawCommon : path.resolve(realWt, rawCommon);
+  requireGate(normPath(realPathSafe(resolvedCommon)) === normPath(realPathSafe(path.join(realCanon, '.git'))), 'WORKTREE_COMMON_DIR_MISMATCH');
+  const porcelain = exec('git', ['worktree', 'list', '--porcelain'], realCanon);
+  const entry = parseWorktreeList(porcelain).find((e) => normPath(realPathSafe(e.worktree)) === normPath(realWt));
+  requireGate(Boolean(entry) && !entry.bare && !entry.prunable, 'WORKTREE_NOT_REGISTERED');
+  requireGate(!entry.detached && typeof entry.branch === 'string' && entry.branch.startsWith('refs/heads/'), 'WORKTREE_DETACHED_OR_INVALID_BRANCH');
+  const activeBranch = exec('git', ['symbolic-ref', '--quiet', '--short', 'HEAD'], realWt);
+  requireGate('refs/heads/' + activeBranch === entry.branch, 'WORKTREE_BRANCH_MISMATCH');
+  const head = exec('git', ['rev-parse', 'HEAD'], realWt);
+  requireGate(SHA40.test(head), 'INVALID_GIT_HEAD');
+  exec('git', ['merge-base', '--is-ancestor', it.baseCommit, head], realWt);
+  return { repo: realWt, isLinkedWorktree: true, branch: activeBranch };
 }
 function safeRel(v) {
   requireGate(typeof v === 'string' && v.length > 0 && v.length <= 300, 'INVALID_PATH');
@@ -131,12 +236,27 @@ function clean(root,exec){
   const out=exec('powershell.exe',['-NoProfile','-File',tool,'-Action','VerifyAll'],root);
   requireGate(out.includes('TEST_ARTIFACT_GATE=PASS') && out.includes('RESIDUE_COUNT=0'),'TEST_ARTIFACTS_REMAIN');
 }
-export function verifyWork({id,phase,root=ROOT,exec=run}){
+export function parseCliArgs(argv) {
+  for (const arg of argv) {
+    for (const flag of FORBIDDEN_CLI_FLAGS) {
+      requireGate(arg !== flag && !arg.startsWith(flag + '='), 'CLI_OVERRIDE_FORBIDDEN');
+    }
+  }
+  const get = (k) => {
+    const i = argv.indexOf(k);
+    return i < 0 ? null : argv[i + 1];
+  };
+  return { workId: get('--work-id'), phase: get('--phase') };
+}
+export function verifyWork({id,phase,root=ROOT,worktree=null,exec=run}){
   requireGate(['BeforeEdit','PreCommit','BeforeFinal'].includes(phase),'INVALID_PHASE');
   const it=load(root,id);
-  const repo=path.join(root,it.repo);
-  requireGate(fs.existsSync(repo),'REPO_MISSING');
-  const result={workId:it.id,phase,scope:it.scope,status:it.status,repo:it.repo};
+  const resolved=resolveVerifiedRepo(it,root,worktree,exec);
+  const repo=resolved.repo;
+  const result={
+    workId:it.id,phase,scope:it.scope,status:it.status,repo:it.repo,
+    ...(resolved.isLinkedWorktree ? { worktree: resolved.repo, branch: resolved.branch } : {}),
+  };
   if(phase==='BeforeEdit'){
     requireGate(it.status==='ACTIVE','WORK_NOT_ACTIVE');
     noConflicts(root,it);
@@ -159,10 +279,11 @@ export function verifyWork({id,phase,root=ROOT,exec=run}){
   }
   return result;
 }
-if(process.argv[1] && path.resolve(process.argv[1])===fileURLToPath(import.meta.url)){
-  const a=process.argv.slice(2),get=k=>{const i=a.indexOf(k);return i<0?null:a[i+1]};
+if(process.argv[1] && normPath(realPathSafe(process.argv[1]))===normPath(realPathSafe(fileURLToPath(import.meta.url)))){
   try{
-    const result=verifyWork({id:get('--work-id'),phase:get('--phase')});
+    const { workId, phase } = parseCliArgs(process.argv.slice(2));
+    const scriptWorktree = path.resolve(path.dirname(path.resolve(process.argv[1])), '..');
+    const result=verifyWork({id:workId,phase,worktree:scriptWorktree});
     process.stdout.write('WORK_CLOSE_GATE=PASS\n'+JSON.stringify(result)+'\n');
   }catch(e){process.stderr.write('WORK_CLOSE_GATE=BLOCKED '+String(e.message||e)+'\n');process.exitCode=1}
 }
