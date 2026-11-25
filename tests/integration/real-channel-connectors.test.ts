@@ -566,3 +566,93 @@ describe('Step 2 Integration: Real HTTP Channel Connectors & Single-Flight Token
     assert.equal(cachedCtx.tokens?.accessToken, 'rotated_access_token_v2');
   });
 });
+
+describe('R39 read-only marketplace catalog adapters',()=>{
+  const auth=(channelId:string):ChannelAuthContext=>({
+    tenantId:'fixture-tenant',shopId:'12345',channelId,
+    credentials:{channelId,shopId:'12345',environment:'test',partnerId:'42',partnerKey:'fixture-key'},
+    tokens:{accessToken:'fixture-access',refreshToken:'fixture-refresh',expireAtEpochMs:Date.now()+60000}
+  });
+  const json=(value:unknown,status=200)=>new Response(JSON.stringify(value),{status,headers:{'Content-Type':'application/json'}});
+  it('Shopee reads signed bounded item/base/model pages, preserves exact variant IDs, zero and missing SKU',async()=>{
+    const calls:URL[]=[];
+    const connector=new ShopeeConnector(async(input,init)=>{
+      const url=new URL(String(input));calls.push(url);
+      assert.equal(init?.method,'GET');
+      assert.equal(url.searchParams.get('shop_id'),'12345');
+      assert.match(url.searchParams.get('sign')??'',/^[a-f0-9]{64}$/);
+      if(url.pathname.endsWith('/get_item_list')){
+        if(url.searchParams.get('offset')==='2')return json({error:'',response:{item:[],has_next_page:false}});
+        assert.equal(url.searchParams.get('page_size'),'10');
+        return json({error:'',response:{item:[{item_id:1},{item_id:2}],has_next_page:true,next_offset:2}});
+      }
+      if(url.pathname.endsWith('/get_item_base_info')){
+        assert.equal(url.searchParams.get('item_id_list'),'1,2');
+        return json({error:'',response:{item_list:[
+          {item_id:2,item_name:'Combo',has_model:true,item_status:'NORMAL',image:{image_url_list:['https://example.test/item.png']}},
+          {item_id:1,item_name:'Single',has_model:false,item_sku:'K74',price_info:[{current_price:0}],stock_info_v2:{summary_info:{total_available_stock:0}},image:{image_url_list:['http://example.test/invalid.png']}}
+        ]}});
+      }
+      if(url.pathname.endsWith('/get_model_list')){
+        assert.equal(url.searchParams.get('item_id'),'2');
+        return json({error:'',response:{model:[
+          {model_id:'9007199254740993123',model_sku:'K74',model_name:'10 pack',price_info:[{current_price:12000}],stock_info_v2:{summary_info:{total_available_stock:7}}},
+          {model_id:22,model_sku:'',model_name:'20 pack'}
+        ]}});
+      }
+      throw Error('unexpected endpoint');
+    });
+    const page=await connector.fetchProducts(auth('shopee'));
+    assert.equal(page.shopId,'12345');assert.equal(page.channelId,'shopee');assert.equal(page.hasMore,true);assert.equal(page.nextCursor,'2');
+    assert.deepEqual(page.products.map(x=>[x.externalItemId,x.externalVariantId,x.externalSku,x.stockQuantity,x.price]),[
+      ['1','0','K74',0,0],['2','9007199254740993123','K74',7,12000],['2','22',null,null,null]
+    ]);
+    assert.equal(page.products[0].imageUrl,undefined);assert.equal(page.products[1].imageUrl,'https://example.test/item.png');
+    assert.equal(calls.length,3);
+    const final=await connector.fetchProducts(auth('shopee'),page.nextCursor);
+    assert.equal(final.hasMore,false);assert.equal(final.products.length,0);assert.equal(calls.length,4);
+    await assert.rejects(connector.fetchProducts({...auth('shopee'),shopId:'other'}),/CATALOG_SHOP_MISMATCH/);
+    await assert.rejects(connector.fetchProducts(auth('shopee'),'-1'),/CATALOG_CURSOR_INVALID/);
+    assert.equal(calls.length,4);
+  });
+  it('Shopee rejects stalled pagination, rounded IDs and incomplete details rather than synthesizing variants',async()=>{
+    const connector=(list:unknown,base:unknown,model?:unknown)=>new ShopeeConnector(async(input)=>{
+      const path=new URL(String(input)).pathname;
+      return json({error:'',response:path.endsWith('/get_item_list')?list:path.endsWith('/get_item_base_info')?base:model});
+    });
+    await assert.rejects(connector({item:[{item_id:1}],has_next_page:true,next_offset:0},{}).fetchProducts(auth('shopee')),/CURSOR_STALLED/);
+    await assert.rejects(connector({item:[{item_id:9007199254740992}],has_next_page:false},{}).fetchProducts(auth('shopee')),/CATALOG_ID_INVALID/);
+    await assert.rejects(connector({item:[{item_id:1}],has_next_page:false},{item_list:[]}).fetchProducts(auth('shopee')),/DETAIL_INCOMPLETE/);
+    await assert.rejects(connector({item:[{item_id:1}],has_next_page:false},{item_list:[{item_id:1,item_name:'X',has_model:true}]},{model:[]}).fetchProducts(auth('shopee')),/MODELS_INCOMPLETE/);
+  });
+  it('Lazada reads exact item and variant IDs with one signed request per page and keeps reported stock separate',async()=>{
+    const calls:URL[]=[];
+    const connector=new LazadaOmsConnector(async(input,init)=>{
+      const url=new URL(String(input));calls.push(url);
+      assert.equal(url.origin,'https://api.lazada.vn');assert.equal(url.pathname,'/rest/products/get');assert.equal(init?.method,'GET');
+      assert.equal(url.searchParams.get('filter'),'all');assert.equal(url.searchParams.get('limit'),'50');assert.match(url.searchParams.get('sign')??'',/^[A-F0-9]{64}$/);
+      const second=url.searchParams.get('offset')==='1';
+      return json({code:'0',data:{total_products:2,products:[{item_id:second?'102':'101',attributes:{name:'Fixture'},images:['https://example.test/item.png'],skus:[
+        {SkuId:second?'203':'9007199254740993123',SellerSku:'same',price:'12000',quantity:0},
+        ...(!second?[{SkuId:202,SellerSku:'',price:'',Images:['https://example.test/variant.png']}]:[])
+      ]}]}});
+    });
+    const page=await connector.fetchProducts(auth('lazada'));
+    assert.equal(page.hasMore,true);assert.equal(page.nextCursor,'1');
+    assert.deepEqual(page.products.map(x=>[x.externalItemId,x.externalVariantId,x.externalSku,x.stockQuantity,x.stockSource]),[
+      ['101','9007199254740993123','same',0,'LAZADA_REPORTED'],['101','202',null,null,'LAZADA_REPORTED']
+    ]);
+    assert.equal(page.products[1].price,null);assert.equal(page.products[1].imageUrl,'https://example.test/variant.png');
+    const final=await connector.fetchProducts(auth('lazada'),page.nextCursor);
+    assert.equal(final.hasMore,false);assert.equal(final.products[0].externalItemId,'102');assert.equal(calls.length,2);
+    await assert.rejects(connector.fetchProducts({...auth('lazada'),channelId:'shopee'}),/CATALOG_SHOP_AUTH_INVALID/);
+    assert.equal(calls.length,2);
+  });
+  it('Lazada fails closed on provider errors, missing SKU identity and inconsistent page totals',async()=>{
+    const make=(data:unknown)=>new LazadaOmsConnector(async()=>json(data));
+    await assert.rejects(make({code:'Unauthorized'}).fetchProducts(auth('lazada')),/CATALOG_READ_FAILED/);
+    await assert.rejects(make({code:'0',data:{total_products:1,products:[]}}).fetchProducts(auth('lazada')),/PAGE_INVALID/);
+    await assert.rejects(make({code:'0',data:{products:[{item_id:1,attributes:{name:'X'},skus:[{SellerSku:'K74'}]}]}}).fetchProducts(auth('lazada')),/CATALOG_ID_INVALID/);
+    await assert.rejects(make({code:'0',data:{products:[{item_id:1,attributes:{name:'X'},skus:[{SkuId:2},{SkuId:2}]}]}}).fetchProducts(auth('lazada')),/DUPLICATE_VARIANT/);
+  });
+});
