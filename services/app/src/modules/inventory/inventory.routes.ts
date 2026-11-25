@@ -18,6 +18,7 @@ import type { CloudflareEnv } from '../../config/env.schema.ts';
 import { validateCloudflareEnv } from '../../config/env.schema.ts';
 import type { StaffJwtClaims, StaffRole } from '../auth/staff-auth.service.ts';
 import type { ConnectorRegistry } from '../../core/connector-registry.ts';
+import type { ChannelAuthContext, NormalizedProductPage } from '../../../../../packages/contracts/channel-connector.contract.ts';
 import {
   createErrorResponse,
   createSuccessResponse,
@@ -37,6 +38,7 @@ export interface InventoryRouteDeps {
   readonly inventoryService?: InventoryService;
   readonly skuMappingService?: SkuMappingService;
   readonly connectorRegistry?: ConnectorRegistry;
+  readonly resolveCatalogAuth?: (c:InventoryContext, key:{channel:string;shopId:string})=>Promise<ChannelAuthContext>;
   readonly enforceRbac: (
     c: InventoryContext,
     options: { readonly shopId?: string | null; readonly allowedRoles?: ReadonlyArray<StaffRole> }
@@ -498,6 +500,55 @@ export function createInventoryRoutes(deps: InventoryRouteDeps) {
       return c.json(createSuccessResponse(await run(getDb(c),claims.sub)));
     } catch(err) { return fail(c,deps,err); }
   };
+  // Catalog is reference data. Only the server-resolved connector may supply a sync page.
+  routes.get('/catalog', c=>poolRequest(c,db=>{
+    const q=c.req.query();
+    return skuMappingService.listCatalogVariants(db,{
+      channel:q.channel,shopId:q.shopId,afterItemId:q.afterItemId,afterVariantId:q.afterVariantId,
+      limit:q.limit===undefined?undefined:Number(q.limit),
+    });
+  }));
+  routes.get('/catalog/checkpoint', c=>poolRequest(c,db=>{
+    const q=c.req.query();
+    return skuMappingService.getCatalogCheckpoint(db,{channel:q.channel,shopId:q.shopId});
+  }));
+  routes.post('/catalog/sync-page', c=>poolRequest(c,async db=>{
+    const raw=await c.req.json().catch(()=>null);
+    const invalid=()=>{throw new RecipeValidationError('CATALOG_SYNC_INVALID','Provide channel, shopId, expectedRevision and optional restart.');};
+    if(!raw||typeof raw!=='object'||Array.isArray(raw)||
+      Object.keys(raw).some(k=>!['channel','shopId','expectedRevision','restart'].includes(k)))invalid();
+    const {channel,shopId,expectedRevision,restart}=raw;
+    if(!['shopee','lazada','tiktok'].includes(channel)||typeof shopId!=='string'||!shopId||
+      shopId!==shopId.trim()||shopId.length>256||!Number.isSafeInteger(expectedRevision)||
+      expectedRevision<0||expectedRevision>=Number.MAX_SAFE_INTEGER||
+      (restart!==undefined&&typeof restart!=='boolean'))invalid();
+    // Never fall back to TikTok partner OAuth; the authorized browser route is a separate path.
+    if(channel==='tiktok')throw new RecipeValidationError('TIKTOK_CATALOG_BRIDGE_REQUIRED','Use the authorized Seller Center catalog transport.',503);
+    const checkpoint=await skuMappingService.getCatalogCheckpoint(db,{channel,shopId});
+    if(checkpoint.revision!==expectedRevision)
+      throw new RecipeValidationError('CATALOG_CHECKPOINT_CONFLICT','Reload the catalog checkpoint before retrying.',409);
+    if(checkpoint.completed!==Boolean(restart))
+      throw new RecipeValidationError('CATALOG_RESTART_REQUIRED','Restart only after a completed catalog scan.',409);
+    if(!deps.connectorRegistry||!deps.resolveCatalogAuth||!deps.connectorRegistry.has(channel))
+      throw new RecipeValidationError('CATALOG_CONNECTOR_UNAVAILABLE','Catalog connector is not configured.',503);
+    const connector=deps.connectorRegistry.resolve(channel);
+    if(!connector.fetchProducts)throw new RecipeValidationError('CATALOG_CONNECTOR_UNAVAILABLE','Catalog read is unsupported.',503);
+    let page: NormalizedProductPage;
+    try{
+      const auth=await deps.resolveCatalogAuth(c,{channel,shopId});
+      if(auth.channelId!==channel||auth.shopId!==shopId||auth.credentials.channelId!==channel||auth.credentials.shopId!==shopId)
+        throw new Error('CATALOG_AUTH_IDENTITY_MISMATCH');
+      page=await connector.fetchProducts(auth,checkpoint.nextCursor??undefined);
+    }catch{
+      // Provider errors can contain signed URLs; never return their raw messages.
+      throw new RecipeValidationError('CATALOG_PROVIDER_READ_FAILED','Could not read this shop catalog. Check the connection and retry the same checkpoint.',503);
+    }
+    if(page?.channelId!==channel||page?.shopId!==shopId)
+      throw new RecipeValidationError('CATALOG_PROVIDER_IDENTITY_MISMATCH','Catalog response does not match the selected shop.',409);
+    return skuMappingService.saveCatalogPage(db,page,{
+      operationId:'catalog-page:'+String(expectedRevision+1),expectedRevision,cursor:checkpoint.nextCursor,
+    });
+  }));
   routes.post('/pool-recipes/preview', c=>poolRequest(c,async db=>poolService.previewRecipeForPool(db,await c.req.json().catch(()=>null))));
   routes.get('/stock-alerts', c=>poolRequest(c,db=>{
     const q=c.req.query();

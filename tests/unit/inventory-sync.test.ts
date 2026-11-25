@@ -955,4 +955,61 @@ describe('R39 canonical catalog storage and checkpoint',()=>{
       assert.equal(f.raw.prepare('SELECT COUNT(*) n FROM inventory_catalog_checkpoints').get()?.n,2);
     }finally{f.raw.close();}
   });
+
+  it('serves authenticated catalog and one-page sync with server-owned auth and checkpoint',async()=>{
+    const f=fixture();try{
+      const forbidden=new Error('forbidden');
+      let authCalls=0,fetchCalls=0,mode='ok';
+      const cursors:Array<string|undefined>=[];
+      const app=new Hono();
+      app.use('*',async(c,next)=>{
+        const role=c.req.header('X-Test-Role');
+        if(role)c.set('staffClaims',{role,sub:'fixture-admin',allowedShopIds:[]});
+        await next();
+      });
+      app.route('/api/v1/inventory',createInventoryRoutes({
+        ledgerService:{} as any,skuMappingService:f.service,
+        connectorRegistry:{has:()=>true,resolve:()=>({async fetchProducts(_auth:unknown,cursor?:string){
+          fetchCalls++;cursors.push(cursor);
+          if(mode==='provider-fail')throw Error('signed-url fixture secret');
+          if(mode==='wrong-page')return {...page(),shopId:'wrong'};
+          return cursor===undefined?page([variant()],true):page([variant('2')]);
+        }})} as any,
+        async resolveCatalogAuth(_c,key){
+          authCalls++;return {channelId:key.channel,shopId:mode==='wrong-auth'?'wrong':key.shopId,
+            credentials:{channelId:key.channel,shopId:key.shopId}} as any;
+        },
+        enforceRbac(c,options){if(!options.allowedRoles?.includes(c.get('staffClaims')!.role))throw forbidden;},
+        isForbiddenError:err=>err===forbidden
+      }));
+      const base='/api/v1/inventory/catalog';
+      const get=(suffix:string,role='ADMIN',db=f.db)=>app.request(base+suffix,{headers:{'X-Test-Role':role}},{DB:db});
+      const payload={channel:'shopee',shopId:'shop-1',expectedRevision:0};
+      const sync=(body:unknown=payload,role='ADMIN')=>app.request(base+'/sync-page',{method:'POST',headers:{'X-Test-Role':role,'Content-Type':'application/json'},body:JSON.stringify(body)},{DB:f.db});
+      assert.equal((await get('?channel=shopee&shopId=shop-1','')).status,401);
+      assert.equal((await get('/checkpoint?channel=shopee&shopId=shop-1','PACKER')).status,403);
+      assert.equal((await sync(payload,'PACKER')).status,403);
+      assert.equal((await sync({...payload,products:[variant()]})).status,400);
+      assert.equal((await sync({...payload,authContext:{}})).status,400);
+      assert.equal((await sync({...payload,channel:'tiktok'})).status,503);
+      assert.equal((await sync({...payload,shopId:'missing'})).status,404);
+      assert.equal(authCalls,0);assert.equal(fetchCalls,0);
+      mode='wrong-auth';assert.equal((await sync()).status,503);assert.equal(fetchCalls,0);
+      mode='provider-fail';const bad=await sync();assert.equal(bad.status,503);assert.doesNotMatch(await bad.text(),/fixture secret/);
+      mode='wrong-page';assert.equal((await sync()).status,409);
+      mode='ok';const first=await sync();assert.equal(first.status,200);assert.equal(first.headers.get('cache-control'),'no-store');
+      assert.equal((await first.json() as any).data.nextCursor,'10');
+      const before=authCalls;assert.equal((await sync()).status,409);assert.equal(authCalls,before);
+      const resumed=await sync({...payload,expectedRevision:1});assert.equal(resumed.status,200);
+      assert.equal((await resumed.json() as any).data.completed,true);assert.equal(cursors.at(-1),'10');
+      const cp=await get('/checkpoint?channel=shopee&shopId=shop-1');assert.equal((await cp.json() as any).data.revision,2);
+      const list=await get('?channel=shopee&shopId=shop-1&limit=1');
+      assert.equal(list.status,200);assert.equal((await list.json() as any).data.items.length,1);
+      assert.equal((await sync({...payload,expectedRevision:2})).status,409);
+      assert.equal((await sync({...payload,expectedRevision:2,restart:true})).status,200);
+      assert.equal(cursors.at(-1),undefined);
+      assert.equal(f.raw.prepare("SELECT stock_quantity FROM inventory WHERE sku='A'").get()?.stock_quantity,600);
+    }finally{f.raw.close();}
+  });
+
 });

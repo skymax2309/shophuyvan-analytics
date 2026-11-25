@@ -2620,6 +2620,8 @@ const inventoryRouter = createInventoryRoutes({
   ledgerService: inventoryLedgerService,
   inventoryService,
   skuMappingService,
+  connectorRegistry: registry,
+  resolveCatalogAuth: (c, key) => getTokenManagerService(c).ensureValidShopAuth(validateCloudflareEnv(c.env).DB, registry, key),
   enforceRbac: (c, options) => enforceStaffRbac(c, options),
   isForbiddenError,
 });
