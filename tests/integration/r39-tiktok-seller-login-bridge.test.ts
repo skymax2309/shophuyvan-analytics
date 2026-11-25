@@ -172,16 +172,18 @@ describe('R39 TikTok Seller Center Login Slice — Security, UI Contract, Collec
     );
     assert.equal(/\bconsole\.log\s*\(/.test(connectJs), false, 'tiktok-chrome-connect.js must have zero console.log');
 
-    assert.ok(feDashboard.includes('btn-api-tiktok-login'), 'dashboard.html must render TikTok row login button');
-    assert.ok(feDashboard.includes('OmiHubTikTokBridge.openShopLogin'), 'TikTok row button must invoke openShopLogin with canonical shopId');
-    assert.ok(feDashboard.includes('window.OmiHubTikTokBridge?.syncShops'), 'hydrateFromLiveApi must sync authorized shops to OmiHubTikTokBridge');
+    const bootstrapJs = readFileSync(path.join(ANALYTICS_ROOT, 'apps/fe/js/dashboard/omihub-live-bootstrap.js'), 'utf8');
+    const shellPart2 = readFileSync(path.join(ANALYTICS_ROOT, 'services/app/src/modules/auth/shell/dashboard-shell-part2.ts'), 'utf8');
+    assert.ok(bootstrapJs.includes('btn-api-tiktok-login'), 'omihub-live-bootstrap.js must render TikTok row login button');
+    assert.ok(bootstrapJs.includes('OmiHubTikTokBridge.openShopLogin'), 'TikTok row button must invoke openShopLogin with canonical shopId');
+    assert.ok(bootstrapJs.includes('window.OmiHubTikTokBridge.syncShops'), 'hydrateFromLiveApi must sync authorized shops to OmiHubTikTokBridge');
 
     // R39 T4 UI Contract: Seller Center (NO API) enforced in TikTok lane (Shopee/Lazada Open API preserved)
     const hydrateJs = readFileSync(path.join(ANALYTICS_ROOT, 'apps/fe/js/dashboard/omihub-live-hydrate.js'), 'utf8');
-    assert.ok(feDashboard.includes('id="cfg-tiktok-mode-switcher"'), 'modal markup still checked for safe runtime hiding');
-    assert.ok(feDashboard.includes('id="cfg-tiktok-seller-panel"'), 'modal must expose dedicated TikTok Seller Center panel');
-    assert.ok(feDashboard.includes('id="cfg-open-api-sections"'), 'modal must wrap Open API / Partner credentials inside #cfg-open-api-sections');
-    assert.ok(feDashboard.includes('id="btn-tt-open-official-seller"'), 'Seller Center panel must provide direct official login button');
+    assert.ok(shellPart2.includes('cfg-tiktok-mode-switcher'), 'server shell modal markup still checked for safe runtime hiding');
+    assert.ok(shellPart2.includes('cfg-tiktok-seller-panel'), 'server shell modal must expose dedicated TikTok Seller Center panel');
+    assert.ok(shellPart2.includes('cfg-open-api-sections'), 'server shell modal must wrap Open API / Partner credentials inside #cfg-open-api-sections');
+    assert.ok(shellPart2.includes('btn-tt-open-official-seller'), 'server shell Seller Center panel must provide direct official login button');
     assert.ok(hydrateJs.includes("currentTikTokConnectMode = 'seller_center'"), 'TikTok modal must enforce seller_center mode');
     assert.ok(hydrateJs.includes("if (switcher) switcher.style.display = 'none'"), 'TikTok modal must hide Partner API mode switcher');
     assert.ok(hydrateJs.includes("if (btnCsvModal) btnCsvModal.style.display = 'none'"), 'TikTok modal must hide retired CSV import button');

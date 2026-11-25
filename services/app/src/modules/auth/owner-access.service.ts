@@ -509,7 +509,7 @@ export async function issueOwnerSetupLink(
 
   return {
     tokenId,
-    setupUrl: `${baseUrl}/dashboard.html#owner_setup_token=${rawToken}`,
+    setupUrl: `${baseUrl}/login#owner_setup_token=${rawToken}`,
     expiresAt,
     verificationChannel: channel as OwnerVerificationChannel,
     maskedEmail: masked,

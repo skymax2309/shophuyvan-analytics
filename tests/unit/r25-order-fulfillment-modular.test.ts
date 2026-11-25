@@ -18,14 +18,15 @@ describe('R25 Modular Order Fulfillment & Clean Architecture (Diátaxis)', () =>
     assert.strictEqual(feHtml, rootHtml, 'Root dashboard.html must be byte-identical to apps/fe/dashboard.html');
   });
 
-  it('TC-R25-02: dashboard.html links modular CSS and JS for order fulfillment', () => {
+  it('TC-R25-02: dashboard.html links modular CSS and omihub-gate-boot.js loads order-fulfillment.js post-auth', () => {
+    const gateBootJs = fs.readFileSync(path.resolve(process.cwd(), 'apps/fe/js/dashboard/omihub-gate-boot.js'), 'utf8');
     assert.ok(
-      feHtml.includes('<link rel="stylesheet" href="./css/orders/order-fulfillment.css">'),
+      feHtml.includes('<link rel="stylesheet" href="./css/orders/order-fulfillment.css"'),
       'Must link order-fulfillment.css'
     );
     assert.ok(
-      feHtml.includes('<script src="./js/orders/order-fulfillment.js"></script>'),
-      'Must load order-fulfillment.js'
+      gateBootJs.includes('./js/orders/order-fulfillment.js'),
+      'omihub-gate-boot.js must load order-fulfillment.js after server auth'
     );
   });
 

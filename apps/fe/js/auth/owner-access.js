@@ -263,7 +263,44 @@
     }
   }
 
+  function ensureMobileLogoutButtons() {
+    var drawerFooter = document.querySelector('#mobile-drawer .sidebar-footer');
+    if (drawerFooter && !document.getElementById('btn-mobile-drawer-logout')) {
+      var drawerBtn = document.createElement('button');
+      drawerBtn.type = 'button';
+      drawerBtn.id = 'btn-mobile-drawer-logout';
+      drawerBtn.className = 'btn btn-outline';
+      drawerBtn.style.cssText = 'display:none; width:100%; margin-top:10px; justify-content:center; border-color:rgba(239,68,68,0.45); color:#dc2626; font-weight:700;';
+      drawerBtn.textContent = '🚪 Đăng xuất tài khoản';
+      drawerBtn.addEventListener('click', logoutCurrentStaff);
+      drawerFooter.appendChild(drawerBtn);
+    }
+
+    var mobileHeaderRight = document.querySelector('.mobile-header > div:last-child');
+    if (mobileHeaderRight && !document.getElementById('btn-mobile-header-logout')) {
+      var headerBtn = document.createElement('button');
+      headerBtn.type = 'button';
+      headerBtn.id = 'btn-mobile-header-logout';
+      headerBtn.className = 'sidebar-collapse-btn';
+      headerBtn.setAttribute('aria-label', 'Đăng xuất');
+      headerBtn.style.cssText = 'display:none; padding:3px 8px; border-radius:6px; border:1px solid #fecaca; background:#fef2f2; color:#dc2626; font-size:11px; font-weight:700; width:auto;';
+      headerBtn.textContent = '🚪 Thoát';
+      headerBtn.addEventListener('click', logoutCurrentStaff);
+      mobileHeaderRight.appendChild(headerBtn);
+    }
+  }
+
+  function syncLogoutButtonVisibility(visible) {
+    var deskBtn = document.getElementById('btn-staff-logout');
+    if (deskBtn) deskBtn.style.display = visible ? 'inline-flex' : 'none';
+    var mobDrawerBtn = document.getElementById('btn-mobile-drawer-logout');
+    if (mobDrawerBtn) mobDrawerBtn.style.display = visible ? 'flex' : 'none';
+    var mobHeaderBtn = document.getElementById('btn-mobile-header-logout');
+    if (mobHeaderBtn) mobHeaderBtn.style.display = visible ? 'inline-flex' : 'none';
+  }
+
   function ensureLogoutButton() {
+    ensureMobileLogoutButtons();
     var loginBtn = document.getElementById('btn-staff-login-header');
     if (!loginBtn || !loginBtn.parentElement) return null;
     var existing = document.getElementById('btn-staff-logout');
@@ -323,8 +360,8 @@
     var staffBadge = document.getElementById('staff-auth-badge');
     if (staffBadge) staffBadge.textContent = '🔑 Đăng nhập';
 
-    var logoutBtn = ensureLogoutButton();
-    if (logoutBtn) logoutBtn.style.display = 'none';
+    ensureLogoutButton();
+    syncLogoutButtonVisibility(false);
 
     renderUnauthenticatedStaffView();
   }
@@ -483,16 +520,22 @@
       }
 
       var data = res.json.data;
+      var successHtml =
+        '✅ Đã xóa <strong>' + Number(data.purgedCount || 0) + '</strong> tài khoản nhân sự cũ và thu hồi vĩnh viễn JWT cũ. ' +
+        'Shop, đơn hàng, tồn kho và chứng từ vẫn được giữ nguyên.';
       if (resultEl) {
         resultEl.style.color = '#047857';
-        resultEl.innerHTML =
-          '✅ Đã xóa <strong>' + Number(data.purgedCount || 0) + '</strong> tài khoản nhân sự cũ và thu hồi vĩnh viễn JWT cũ. ' +
-          'Shop, đơn hàng, tồn kho và chứng từ vẫn được giữ nguyên.';
+        resultEl.innerHTML = successHtml;
       }
       if (typeof window.showToast === 'function') {
         window.showToast('🧹 Đã thu hồi ' + Number(data.purgedCount || 0) + ' tài khoản nhân sự cũ!');
       }
       await refreshProfile();
+      var freshResultEl = document.getElementById('owner-purge-result');
+      if (freshResultEl) {
+        freshResultEl.style.color = '#047857';
+        freshResultEl.innerHTML = successHtml;
+      }
     } catch (err) {
       if (resultEl) {
         resultEl.style.color = '#b91c1c';
@@ -530,12 +573,15 @@
       var staffBadge = document.getElementById('staff-auth-badge');
       if (staffBadge) staffBadge.textContent = '👤 ' + (claims.role || 'STAFF');
 
-      var logoutBtn = ensureLogoutButton();
-      if (logoutBtn) logoutBtn.style.display = 'inline-flex';
+      ensureLogoutButton();
+      syncLogoutButtonVisibility(true);
 
       var statusData = null;
       var staffUsers = [];
-      if (claims.role === 'ADMIN') {
+      var inStaffView =
+        (window.state && window.state.activeView === 'view-organization-members') ||
+        (window.location.hash || '').toLowerCase() === '#staff';
+      if (claims.role === 'ADMIN' && inStaffView) {
         var extra = await Promise.all([
           reqFn('GET', '/api/v1/auth/owner-setup/status').catch(function () { return { ok: false }; }),
           reqFn('GET', '/api/v1/staff').catch(function () { return { ok: false }; }),
@@ -546,6 +592,11 @@
         }
         if (extra[1] && extra[1].ok && extra[1].json && Array.isArray(extra[1].json.data)) {
           staffUsers = extra[1].json.data;
+        }
+      } else if (claims.role === 'ADMIN') {
+        var staffRes = await reqFn('GET', '/api/v1/staff').catch(function () { return { ok: false }; });
+        if (staffRes && staffRes.ok && staffRes.json && Array.isArray(staffRes.json.data)) {
+          staffUsers = staffRes.json.data;
         }
       }
 
@@ -566,14 +617,14 @@
         await reqFn('POST', '/api/v1/auth/logout');
       } catch (_) {}
     }
-    window.localStorage.removeItem('omihub_staff_token');
     syncUnauthenticatedState();
-    if (typeof window.showToast === 'function') {
-      window.showToast('🚪 Đã đăng xuất và thu hồi phiên JWT trên server!');
+    if (window.OmiHubAdminGate && typeof window.OmiHubAdminGate.clearSessionAndRedirectToLogin === 'function') {
+      window.OmiHubAdminGate.clearSessionAndRedirectToLogin({ reason: 'logged_out' });
+      return;
     }
-    if (window.omihubLiveApi && typeof window.omihubLiveApi.hydrate === 'function') {
-      await window.omihubLiveApi.hydrate();
-    }
+    window.localStorage.removeItem('omihub_staff_token');
+    try { window.sessionStorage.clear(); } catch (_) {}
+    window.location.replace('/login?reason=logged_out');
   }
 
   if (typeof window !== 'undefined') {

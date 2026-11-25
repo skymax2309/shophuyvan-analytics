@@ -30,15 +30,17 @@ describe('R17 Order Fulfillment UX & Live Order Rendering', () => {
     assert.ok(combined.includes('filter-empty-orders-row'), 'Must handle empty state when filter has 0 matches');
   });
 
-  it('TC-R17-UNIT-04: hydrateFromLiveApi invokes renderOrdersTable and updateOrderTabCounters', () => {
-    assert.ok(html.includes('renderOrdersTable(ordersRes.json.data)'), 'Must render orders table on hydration');
-    assert.ok(html.includes('updateOrderTabCounters(ordersRes.json.data)'), 'Must update tab counters on hydration');
-    assert.ok(html.includes("renderOrdersAuthNotice()"), 'Must display auth notice when unauthorized (401)');
+  it('TC-R17-UNIT-04: omihub-live-bootstrap.js invokes renderOrdersTable/updateOrderTabCounters and fails closed on 401', () => {
+    const bootstrapJs = fs.readFileSync(path.resolve(process.cwd(), 'apps/fe/js/dashboard/omihub-live-bootstrap.js'), 'utf8');
+    assert.ok(bootstrapJs.includes('window.renderOrdersTable(ordersRes.json.data)'), 'Must render orders table on hydration');
+    assert.ok(bootstrapJs.includes('window.updateOrderTabCounters(ordersRes.json.data)'), 'Must update tab counters on hydration');
+    assert.ok(bootstrapJs.includes('handleUnauthorizedSession()'), 'Must clear session and redirect to /login on 401');
   });
 
   it('TC-R17-UNIT-05: quickSyncShop triggers hydrateFromLiveApi upon successful sync', () => {
+    const bootstrapJs = fs.readFileSync(path.resolve(process.cwd(), 'apps/fe/js/dashboard/omihub-live-bootstrap.js'), 'utf8');
     assert.ok(
-      html.includes('hydrateFromLiveApi();'),
+      bootstrapJs.includes('hydrateFromLiveApi();'),
       'Must re-hydrate data from live API after sync'
     );
   });

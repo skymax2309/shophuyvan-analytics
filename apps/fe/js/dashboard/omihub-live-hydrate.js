@@ -1566,9 +1566,22 @@ window.currentOrderSubStatus = window.currentOrderSubStatus || 'chua-xu-ly';
     function openModal(id) { document.getElementById(id)?.classList.add('open'); }
     function closeModal(id) { document.getElementById(id)?.classList.remove('open'); }
     function switchShopFilter(name) {
-      document.getElementById('active-shop-label').innerText = name;
+      var label = String(name || 'Tất cả shop').trim() || 'Tất cả shop';
+      var activeShopLabel = document.getElementById('active-shop-label');
+      if (activeShopLabel) activeShopLabel.innerText = label;
       closeModal('modal-shop-selector');
-      showToast('Lọc theo: ' + name);
+
+      var targetShopId = 'all';
+      if (label !== 'Tất cả shop' && Array.isArray(window.shopList)) {
+        var matchedShop = window.shopList.find(function (s) {
+          return s && (s.shopId === label || s.name === label || s.id === label);
+        });
+        targetShopId = matchedShop && matchedShop.shopId ? matchedShop.shopId : label;
+      }
+      if (window.OmiHubSalesReport && typeof window.OmiHubSalesReport.setShopFilter === 'function') {
+        window.OmiHubSalesReport.setShopFilter(targetShopId);
+      }
+      showToast('Lọc theo: ' + label);
     }
     function connectShopAccount(s) {
       closeModal('modal-connect-shop');
@@ -1576,10 +1589,16 @@ window.currentOrderSubStatus = window.currentOrderSubStatus || 'chua-xu-ly';
       setTimeout(() => showToast('Kết nối ' + s + ' thành công!'), 1500);
     }
     function applyCustomDate() {
-      const f = document.getElementById('input-date-from').value;
-      const t = document.getElementById('input-date-to').value;
-      document.getElementById('active-date-display').innerText = f + ' — ' + t;
+      const fInput = document.getElementById('input-date-from');
+      const tInput = document.getElementById('input-date-to');
+      const f = fInput ? fInput.value : '';
+      const t = tInput ? tInput.value : '';
+      const activeDateEl = document.getElementById('active-date-display');
+      if (activeDateEl) activeDateEl.innerText = f + ' — ' + t;
       closeModal('modal-date-picker');
+      if (window.OmiHubSalesReport && typeof window.OmiHubSalesReport.applyCustomDates === 'function') {
+        window.OmiHubSalesReport.applyCustomDates(f, t);
+      }
       showToast('Áp dụng khoảng ngày: ' + f + ' đến ' + t);
     }
 

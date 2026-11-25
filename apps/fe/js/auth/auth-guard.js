@@ -1,6 +1,14 @@
 (function () {
-  const API = window.SHV_API || 'https://huyvan-worker-api.nghiemchihuy.workers.dev'
-  const TOKEN_KEY = 'shv_admin_token'
+  const DEFAULT_API = 'https://huyvan-worker-api.nghiemchihuy.workers.dev'
+  const params = new URLSearchParams(window.location.search)
+  const reqApi = (params.get('api_base') || window.__OMIHUB_API_BASE__ || window.SHV_API || '').trim().replace(/\/+$/, '')
+  const host = window.location.hostname || ''
+  const isLoopback = host === '127.0.0.1' || host === 'localhost'
+  const API = (reqApi === DEFAULT_API || (isLoopback && /^http:\/\/(127\.0\.0\.1|localhost):\d{2,5}$/.test(reqApi)))
+    ? reqApi
+    : DEFAULT_API
+  const TOKEN_KEY = 'omihub_staff_token'
+  const LEGACY_TOKEN_KEY = 'shv_admin_token'
   const USER_KEY = 'shv_admin_user'
   const ACCOUNT_WIDGET_ID = 'shvAccountWidget'
   const REVIEWER_READONLY_MESSAGE = 'Tài khoản reviewer chỉ được xem dữ liệu, không được tạo/sửa/xóa/đồng bộ/gửi lên sàn.'
@@ -95,13 +103,16 @@
     'scan-qr.html': ['admin', 'manager', 'warehouse'],
     'cctv_packing.html': ['admin', 'manager', 'warehouse'],
     'dashboard_video.html': ['admin', 'manager', 'warehouse', 'reviewer'],
+    'video_dong_goi.html': ['admin', 'manager', 'warehouse', 'reviewer'],
+    'inventory-control.html': ['admin', 'manager', 'warehouse'],
+    'finance-legacy-backfill.html': ['admin'],
     'admin-users.html': ['admin'],
     'admin-storage.html': ['admin'],
     'settings.html': ['admin', 'manager', 'cskh']
   }
 
   function getToken() {
-    return localStorage.getItem(TOKEN_KEY) || ''
+    return (localStorage.getItem(TOKEN_KEY) || '').trim()
   }
 
   function setSession(token, user) {
@@ -111,7 +122,9 @@
 
   function clearSession() {
     localStorage.removeItem(TOKEN_KEY)
+    localStorage.removeItem(LEGACY_TOKEN_KEY)
     localStorage.removeItem(USER_KEY)
+    try { sessionStorage.clear() } catch {}
   }
 
   function getStoredUser() {
@@ -126,9 +139,59 @@
     return (window.location.pathname || '').includes('/pages/')
   }
 
-  function loginUrl() {
-    const loginPath = isPagesPath() ? 'login.html' : 'pages/login.html'
-    return `${loginPath}?next=${encodeURIComponent(window.location.href)}`
+  function sanitizeSameOriginPath(raw) {
+    if (window.OmiHubAdminGate && typeof window.OmiHubAdminGate.sanitizeReturnPath === 'function') {
+      return window.OmiHubAdminGate.sanitizeReturnPath(raw)
+    }
+    const rawStr = String(raw || '')
+    for (let i = 0; i < rawStr.length; i++) {
+      const code = rawStr.charCodeAt(i)
+      if ((code >= 0 && code <= 31) || code === 127) return '/dashboard'
+    }
+    const str = rawStr.trim()
+    if (!str || !str.startsWith('/') || str.startsWith('//') || str.startsWith('/\\') || str.includes('\\')) {
+      return '/dashboard'
+    }
+    try {
+      const parsed = new URL(str, window.location.origin)
+      if (parsed.origin !== window.location.origin) return '/dashboard'
+      const p = parsed.pathname || '/dashboard'
+      if (!p.startsWith('/') || p.startsWith('//') || p.includes('\\') || /^\/{2,}/.test(p)) return '/dashboard'
+      const canon = p.replace(/\/+$/, '').toLowerCase() || '/'
+      if (canon === '/login' || canon === '/login.html' || canon === '/pages/login' || canon === '/pages/login.html') {
+        return '/dashboard'
+      }
+      return p + (parsed.search || '') + (parsed.hash || '')
+    } catch {
+      return '/dashboard'
+    }
+  }
+
+  function loginUrl(reason) {
+    if (window.OmiHubAdminGate && typeof window.OmiHubAdminGate.buildLoginUrl === 'function') {
+      return window.OmiHubAdminGate.buildLoginUrl({ reason: reason || 'session_required' })
+    }
+    const intended = sanitizeSameOriginPath(window.location.pathname + window.location.search + window.location.hash)
+    const u = new URL('/login', window.location.origin)
+    if (intended && intended !== '/dashboard') u.searchParams.set('next', intended)
+    if (reason) u.searchParams.set('reason', reason)
+    return u.pathname + u.search
+  }
+
+  function normalizeGuardRole(rawRole) {
+    const r = String(rawRole || '').trim().toUpperCase()
+    if (r === 'ADMIN') return 'admin'
+    if (r === 'WAREHOUSE_LEAD' || r === 'PACKER' || r === 'SHIPPER') return 'warehouse'
+    if (r === 'CSKH') return 'cskh'
+    if (r === 'OPERATOR' || r === 'CASHIER') return 'manager'
+    return String(rawRole || '').trim().toLowerCase()
+  }
+
+  function permissionsForRole(normRole, rawPerms) {
+    if (Array.isArray(rawPerms) && rawPerms.length > 0) return rawPerms
+    if (normRole === 'admin') return ['*']
+    if (normRole === 'manager') return ['orders.sync']
+    return []
   }
 
   function getPageName() {
@@ -164,15 +227,11 @@
   }
 
   function isAuthMutationPath(path) {
-    return path === '/api/admin/auth/logout' || path === '/api/admin/auth/login'
-  }
-
-  function isPublicReadApiPath(path, method) {
-    if (!SAFE_METHODS.has(method)) return false
-    // Các màn hình vận hành ADS/khuyến mãi đọc dữ liệu cross-origin; bỏ Authorization để tránh preflight cache làm kẹt UI.
-    return path.startsWith('/api/ads/') ||
-      path.startsWith('/api/discounts/') ||
-      path.startsWith('/api/products/marketplace-preview')
+    return (
+      path === '/api/v1/auth/logout' ||
+      path === '/api/v1/auth/login' ||
+      path.startsWith('/api/v1/auth/owner-setup/')
+    )
   }
 
   function readonlyResponse() {
@@ -185,13 +244,19 @@
   const nativeFetch = window.fetch.bind(window)
   window.fetch = function (input, init = {}) {
     const token = getToken()
-    if (!token || !isApiUrl(input)) return nativeFetch(input, init)
+    const path = getApiPath(input)
+    const rawUrl = typeof input === 'string' ? input : input?.url || ''
+    const chatBase = String(window.SHOPHUYVAN_CHAT_API_BASE || '').trim().replace(/\/+$/, '')
+    const apiTarget = isApiUrl(input) || path.startsWith('/api/v1/') || Boolean(chatBase && String(rawUrl).startsWith(chatBase))
+    if (!apiTarget) return nativeFetch(input, init)
+    if (!token) {
+      if (getPageName() !== 'login.html' && !isAuthMutationPath(path)) {
+        return Promise.reject(new Error('AUTH_REQUIRED'))
+      }
+      return nativeFetch(input, init)
+    }
 
     const method = getRequestMethod(input, init)
-    const path = getApiPath(input)
-    if (isPublicReadApiPath(path, method)) {
-      return nativeFetch(input, { ...init, cache: init.cache || 'no-store' })
-    }
     const user = getStoredUser()
     if (user?.role === 'reviewer' && !SAFE_METHODS.has(method) && !isAuthMutationPath(path)) {
       return Promise.resolve(readonlyResponse())
@@ -206,7 +271,7 @@
     const token = getToken()
     if (!token) return null
     try {
-      const res = await nativeFetch(`${API}/api/admin/auth/me`, {
+      const res = await nativeFetch(`${API}/api/v1/auth/me`, {
         headers: { Authorization: `Bearer ${token}` },
         cache: 'no-store'
       })
@@ -214,19 +279,32 @@
         clearSession()
         return null
       }
-      const data = await res.json()
-      if (data?.user) setSession(token, data.user)
-      return data?.user || null
+      const envelope = await res.json().catch(() => null)
+      const claims = envelope && envelope.data ? envelope.data : null
+      if (!claims || !claims.sub) {
+        clearSession()
+        return null
+      }
+      const normRole = normalizeGuardRole(claims.role)
+      const normalizedUser = {
+        id: claims.sub,
+        username: claims.email || claims.fullName || claims.sub,
+        email: claims.email || '',
+        fullName: claims.fullName || '',
+        rawRole: claims.role || '',
+        role: normRole,
+        role_label: claims.role || '',
+        permissions: permissionsForRole(normRole, claims.permissions),
+      }
+      setSession(token, normalizedUser)
+      return normalizedUser
     } catch {
-      // A transport or browser CORS failure must not leave an unhandled promise
-      // in the operator console. Keep the local session untouched; a later
-      // successful validation remains authoritative.
       return null
     }
   }
 
   function renderDenied(user, allowedRoles) {
-    document.body.innerHTML = `
+    const html = `
       <main class="auth-denied">
         <section>
           <h1>Không có quyền truy cập</h1>
@@ -239,6 +317,16 @@
         </section>
       </main>
     `
+    const paintDenied = () => {
+      if (!document.body) return false
+      document.body.innerHTML = html
+      document.documentElement.style.display = ''
+      document.documentElement.style.visibility = ''
+      return true
+    }
+    if (!paintDenied()) {
+      document.addEventListener('DOMContentLoaded', paintDenied, { once: true })
+    }
   }
 
   function injectAccountWidgetStyles() {
@@ -597,18 +685,19 @@
 
   async function requireAuth() {
     const page = getPageName()
-    const allowedRoles = PAGE_ROLES[page]
-    if (!allowedRoles) return null
-
     const user = await getCurrentUser()
     if (!user) {
-      window.location.replace(loginUrl())
+      clearSession()
+      window.location.replace(loginUrl('session_required'))
       return null
     }
+    const allowedRoles = PAGE_ROLES[page] || ['admin']
     if (!allowedRoles.includes(user.role)) {
       renderDenied(user, allowedRoles)
       return null
     }
+    document.documentElement.style.display = ''
+    document.documentElement.style.visibility = ''
     document.documentElement.dataset.userRole = user.role
     document.documentElement.dataset.username = user.username
     scheduleAccountWidget(user)
@@ -616,16 +705,61 @@
     return user
   }
 
+  function hideAndRedirectToLogin(reason) {
+    try {
+      document.documentElement.style.display = 'none'
+      document.documentElement.style.visibility = 'hidden'
+      if (document.body) document.body.innerHTML = ''
+    } catch {}
+    clearSession()
+    window.location.replace(loginUrl(reason || 'session_required'))
+  }
+
+  function installLifecycleGuards(mountedToken) {
+    window.addEventListener('pageshow', (event) => {
+      if (!getToken() || event?.persisted) {
+        if (!getToken()) {
+          hideAndRedirectToLogin('session_required')
+        } else {
+          getCurrentUser().then((u) => {
+            if (!u) hideAndRedirectToLogin('session_expired')
+          })
+        }
+      }
+    })
+    window.addEventListener('storage', (event) => {
+      if (!event) return
+      if (event.key === 'omihub_auth_logout_event' || event.key === null) {
+        hideAndRedirectToLogin('logged_out')
+        return
+      }
+      if (event.key === TOKEN_KEY) {
+        if (!event.newValue) {
+          hideAndRedirectToLogin('logged_out')
+        } else if (event.newValue !== mountedToken) {
+          try {
+            window.location.reload()
+          } catch {
+            hideAndRedirectToLogin('session_changed')
+          }
+        }
+      }
+    })
+  }
+
   async function logout() {
     const token = getToken()
     if (token) {
-      await nativeFetch(`${API}/api/admin/auth/logout`, {
+      await nativeFetch(`${API}/api/v1/auth/logout`, {
         method: 'POST',
         headers: { Authorization: `Bearer ${token}` }
       }).catch(() => null)
     }
     clearSession()
-    window.location.href = loginUrl()
+    try {
+      localStorage.setItem('omihub_auth_logout_event', String(Date.now()))
+    } catch {}
+    window.location.replace(loginUrl('logged_out'))
   }
 
   window.SHV_AUTH = {
@@ -643,6 +777,14 @@
   }
 
   if (getPageName() !== 'login.html') {
-    requireAuth()
+    document.documentElement.style.display = 'none'
+    document.documentElement.style.visibility = 'hidden'
+    const initialToken = getToken()
+    if (!initialToken) {
+      window.location.replace(loginUrl('session_required'))
+    } else {
+      installLifecycleGuards(initialToken)
+      requireAuth()
+    }
   }
 })()

@@ -34,6 +34,7 @@ import {
   type StaffRole,
 } from './modules/auth/staff-auth.service.ts';
 import { registerOwnerAccessRoutes } from './modules/auth/owner-access.routes.ts';
+import { buildAuthenticatedAppShell, isKnownStaffRole } from './modules/auth/app-shell.service.ts';
 import { CronReconcilerService } from './modules/ops/cron-reconciler.service.ts';
 import { registerMonthlyArchiveRoutes } from './modules/ops/monthly-archive.routes.ts';
 import {
@@ -255,7 +256,6 @@ app.use('/api/v1/*', async (c, next) => {
 
   // Public authentication endpoints (login, one-time owner setup, OAuth redirect callbacks)
   if (
-    (c.req.method === 'GET' && path === '/api/v1/public/shop-preview') ||
     path === '/api/v1/auth/login' ||
     path === '/api/v1/auth/bootstrap-admin' ||
     path === '/api/v1/auth/owner-setup/verify' ||
@@ -276,6 +276,7 @@ app.use('/api/v1/*', async (c, next) => {
 
   if (!hasBearer) {
     if (c.env?.ENVIRONMENT === 'production' || c.env?.OMIHUB_ENFORCE_AUTH !== 'false') {
+      c.header('Cache-Control', 'no-store');
       return c.json(
         createErrorResponse(StandardErrorCodes.UNAUTHORIZED, 'MISSING_AUTH_TOKEN: Bearer JWT token is required.'),
         401
@@ -286,6 +287,7 @@ app.use('/api/v1/*', async (c, next) => {
 
   const token = authHeader.slice(7).trim();
   if (!token) {
+    c.header('Cache-Control', 'no-store');
     return c.json(
       createErrorResponse(StandardErrorCodes.UNAUTHORIZED, 'EMPTY_AUTH_TOKEN: Bearer JWT token is empty.'),
       401
@@ -301,6 +303,7 @@ app.use('/api/v1/*', async (c, next) => {
     c.set('staffClaims', claims);
     return next();
   } catch (err: any) {
+    c.header('Cache-Control', 'no-store');
     return c.json(
       createErrorResponse(StandardErrorCodes.UNAUTHORIZED, err.message || 'Invalid or expired session token.'),
       401
@@ -358,13 +361,16 @@ app.post('/api/v1/auth/login', async (c) => {
       String(body.email || ''),
       String(body.password || '')
     );
+    c.header('Cache-Control', 'no-store');
     return c.json(createSuccessResponse(result));
   } catch (err: any) {
+    c.header('Cache-Control', 'no-store');
     return c.json(createErrorResponse(StandardErrorCodes.UNAUTHORIZED, err.message), 401);
   }
 });
 
 app.get('/api/v1/auth/me', (c) => {
+  c.header('Cache-Control', 'no-store');
   const claims = c.get('staffClaims');
   if (!claims) {
     return c.json(
@@ -373,6 +379,24 @@ app.get('/api/v1/auth/me', (c) => {
     );
   }
   return c.json(createSuccessResponse(claims));
+});
+
+app.get('/api/v1/auth/app-shell', (c) => {
+  c.header('Cache-Control', 'no-store, private');
+  const claims = c.get('staffClaims');
+  if (!claims) {
+    return c.json(
+      createErrorResponse(StandardErrorCodes.UNAUTHORIZED, 'No authenticated staff session in context.'),
+      401
+    );
+  }
+  if (!isKnownStaffRole(claims.role)) {
+    return c.json(
+      createErrorResponse(StandardErrorCodes.FORBIDDEN, 'ROLE_ACCESS_DENIED: Unrecognized staff role.'),
+      403
+    );
+  }
+  return c.json(createSuccessResponse(buildAuthenticatedAppShell(claims)));
 });
 
 app.get('/api/v1/staff', async (c) => {
@@ -495,8 +519,8 @@ app.get('/api/v1/public/shop-preview', async (c) => {
         ? shop.channel : 'other';
       return { displayName, channel };
     });
-    c.header('Cache-Control', 'public, max-age=60, s-maxage=60');
-    return c.json(createSuccessResponse({ count: shops.length, shops, mode: 'READ_ONLY' }));
+    c.header('Cache-Control', 'no-store');
+    return c.json(createSuccessResponse({ count: shops.length, shops, mode: 'AUTHENTICATED' }));
   } catch {
     return c.json(createErrorResponse(
       StandardErrorCodes.INTERNAL_ERROR,

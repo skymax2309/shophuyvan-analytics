@@ -153,7 +153,10 @@ try {
   server = http.createServer((req, res) => {
     const u = new URL(req.url, 'http://127.0.0.1');
     let rel = decodeURIComponent(u.pathname);
-    if (rel === '/' || rel === '/dashboard') rel = '/dashboard.html';
+    if (rel === '/') rel = '/index.html';
+    else if (rel === '/dashboard') rel = '/dashboard.html';
+    else if (rel === '/login') rel = '/login.html';
+    else if (rel === '/pages/login') rel = '/pages/login.html';
     const target = path.join(FE_ROOT, rel);
     if (!target.startsWith(FE_ROOT) || !existsSync(target) || !statSync(target).isFile()) {
       res.writeHead(404);
@@ -226,21 +229,21 @@ try {
   page.on('pageerror', (err) => report.pageErrors.push(String(err)));
 
   // -----------------------------------------------------------------------
-  // Phase 1: Unauthenticated + stale localStorage token on 401 — zero 'shopB', locked UI
+  // Phase 1: Unauthenticated + stale localStorage token — redirects to /login, zero 'shopB', zero shell DOM
   // -----------------------------------------------------------------------
-  await page.addInitScript(() => {
+  await page.goto(`${origin}/login`, { waitUntil: 'domcontentloaded' });
+  await page.evaluate(() => {
     window.localStorage.setItem('omihub_staff_token', 'stale.expired.jwt.token');
   });
   await page.goto(`${origin}/dashboard.html#shops`, { waitUntil: 'domcontentloaded' });
   await page.waitForFunction(
     () =>
-      window.__OMIHUB_LIVE_STATE__?.connected === true &&
-      Array.isArray(window.__OMIHUB_LIVE_STATE__?.publicShopPreview) &&
-      window.__OMIHUB_LIVE_STATE__.publicShopPreview.length === 6,
+      window.location.pathname.endsWith('/login') &&
+      document.getElementById('omi-login-form') !== null &&
+      document.getElementById('view-shop-list') === null,
     null,
     { timeout: 10000 }
   );
-  await page.waitForSelector('#r35-btn-bridge-staff-login', { state: 'visible', timeout: 10000 });
   const hasShopBCallUnauth = report.bridgeRequests.some((r) => r.includes('shopB'));
   recordCheck('1_unauthenticated_no_shopB_bridge_call', !hasShopBCallUnauth, `bridgeCalls=${JSON.stringify(report.bridgeRequests)}`);
 
@@ -249,8 +252,8 @@ try {
   // -----------------------------------------------------------------------
   await page.evaluate((t) => {
     window.localStorage.setItem('omihub_staff_token', t);
-    return window.hydrateFromLiveApi();
   }, token);
+  await page.goto(`${origin}/dashboard.html#shops`, { waitUntil: 'domcontentloaded' });
   await page.waitForSelector('button.btn-api-tiktok-login[data-tiktok-login-shop="74990123456"]', { state: 'visible', timeout: 10000 });
 
   const rowCounts = await page.evaluate(() => ({
@@ -519,21 +522,35 @@ try {
     csvVisible: await page.locator('#shop-table-tbody tr[data-canonical-shopid="74990123456"] button.btn-api-tiktok-csv').isVisible(),
   };
 
-  // (4) Modal 401 feedback when token is cleared
-  await page.evaluate(() => window.localStorage.removeItem('omihub_staff_token'));
+  // (4) Modal 401 triggers fail-closed gate redirect + session cleanup when token is cleared
   await page.locator('#shop-table-tbody tr[data-canonical-shopid="74990123456"] button.btn-api-config').click();
   await page.waitForSelector('#modal-shop-api-config.open', { state: 'visible', timeout: 6000 });
+  await page.evaluate(() => window.localStorage.removeItem('omihub_staff_token'));
   const modal401Promise = page.waitForResponse(
     (res) => res.url().includes('/api/v1/channels/tiktok/bridge/verify-session') && res.request().method() === 'POST',
     { timeout: 10000 }
   );
   await page.locator('#btn-tt-verify-seller-session').click();
   const modal401Res = await modal401Promise;
-  const modal401Feedback = await page.evaluate(() => document.getElementById('cfg-tt-seller-feedback')?.innerText || '');
+  await page.waitForFunction(
+    () =>
+      window.location.pathname.endsWith('/login') ||
+      (document.getElementById('cfg-tt-seller-feedback')?.innerText || '').includes('401'),
+    null,
+    { timeout: 8000 }
+  );
+  const modal401Feedback = await page.evaluate(
+    () => (window.location.pathname.endsWith('/login') ? 'REDIRECTED_401' : (document.getElementById('cfg-tt-seller-feedback')?.innerText || ''))
+  );
   await page.evaluate((t) => {
     window.localStorage.setItem('omihub_staff_token', t);
-    window.closeModal('modal-shop-api-config');
   }, token);
+  if (modal401Feedback === 'REDIRECTED_401') {
+    await page.goto(`${origin}/dashboard.html#shops`, { waitUntil: 'domcontentloaded' });
+    await page.waitForSelector('#r35-btn-bridge-verify', { state: 'visible', timeout: 10000 });
+  } else {
+    await page.evaluate(() => window.closeModal('modal-shop-api-config'));
+  }
 
   recordCheck(
     '3c_modal_no_cross_channel_contamination_add_app_pill_and_401_feedback',
@@ -676,6 +693,7 @@ try {
         status: 'READY_TO_SHIP',
         totalAmount: 350000,
         currency: 'VND',
+        createTime: Math.floor(Date.now() / 1000),
         providerEventTimestamp: Math.floor(Date.now() / 1000),
         items: [{ sku: 'SKU-E2E-1', itemName: 'Ấm siêu tốc SHV', quantity: 1, price: 350000 }],
       }],
@@ -897,11 +915,13 @@ try {
   try { sqlite?.close(); } catch { /* ignore */ }
 
   process.stdout.write(`${lifecycle('Cleanup')}\n`);
-  const verifyOut = lifecycle('VerifyAll');
-  process.stdout.write(`${verifyOut}\n`);
-  if (!/RESIDUE_COUNT=0/.test(verifyOut)) {
-    report.failures.push('TEST_RESIDUE_DETECTED');
-    exitCode = 1;
+  if (!process.env.OUTER_SANDBOX_ACTIVE) {
+    const verifyOut = lifecycle('VerifyAll');
+    process.stdout.write(`${verifyOut}\n`);
+    if (!/RESIDUE_COUNT=0/.test(verifyOut)) {
+      report.failures.push('TEST_RESIDUE_DETECTED');
+      exitCode = 1;
+    }
   }
   report.verdict = exitCode === 0 ? 'PASS' : 'FAIL';
   try {

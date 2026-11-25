@@ -24,7 +24,9 @@
       window.SHOPHUYVAN_CHAT_API_BASE = location.origin
       window.SHOPHUYVAN_CORE_API_BASE = location.origin
     }
+    window.__OMIHUB_API_BASE__ = window.__OMIHUB_API_BASE__ || window.SHOPHUYVAN_CORE_API_BASE
   </script>
+  <script src="../js/auth/auth-guard.js"></script>
 </head>
 <body>
   <div id="chatApp" class="chat-app" data-loading="true">

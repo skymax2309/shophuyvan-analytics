@@ -1,0 +1,364 @@
+:root {
+  --omi-bg: #0b1a33;
+  --omi-bg-soft: #102447;
+  --omi-surface: #ffffff;
+  --omi-surface-muted: #f8fafc;
+  --omi-border: #e2e8f0;
+  --omi-text: #0f172a;
+  --omi-muted: #64748b;
+  --omi-primary: #ff6b00;
+  --omi-primary-hover: #e65c00;
+  --omi-danger: #dc2626;
+  --omi-danger-bg: #fef2f2;
+  --omi-danger-border: #fecaca;
+  --omi-ok: #047857;
+  --omi-ok-bg: #ecfdf5;
+  --omi-ok-border: #a7f3d0;
+  --omi-warn: #92400e;
+  --omi-warn-bg: #fffbeb;
+  --omi-warn-border: #fde68a;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+html,
+body {
+  margin: 0;
+  padding: 0;
+  min-height: 100%;
+  font-family: 'Plus Jakarta Sans', system-ui, -apple-system, sans-serif;
+  background: radial-gradient(circle at top right, rgba(255, 107, 0, 0.16), transparent 46%),
+    linear-gradient(160deg, #071224 0%, #0b1a33 52%, #102447 100%);
+  color: var(--omi-text);
+  overflow-x: hidden;
+}
+
+.omi-login-shell {
+  min-height: 100vh;
+  display: grid;
+  grid-template-columns: minmax(0, 480px) minmax(0, 1fr);
+  align-items: stretch;
+}
+
+.omi-login-main {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 28px 20px;
+}
+
+.omi-login-card {
+  width: 100%;
+  max-width: 420px;
+  background: var(--omi-surface);
+  border: 1px solid var(--omi-border);
+  border-radius: 16px;
+  padding: 30px 28px;
+  box-shadow: 0 24px 56px rgba(2, 6, 23, 0.42);
+  position: relative;
+  overflow: hidden;
+}
+
+.omi-login-card::before {
+  content: '';
+  position: absolute;
+  inset: 0 0 auto 0;
+  height: 4px;
+  background: linear-gradient(90deg, #ff6b00 0%, #fb923c 55%, #0ea5e9 100%);
+}
+
+.omi-brand-row {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  margin-bottom: 22px;
+}
+
+.omi-brand-icon {
+  width: 42px;
+  height: 42px;
+  border-radius: 11px;
+  background: linear-gradient(135deg, #0b1a33, #ff6b00);
+  display: grid;
+  place-items: center;
+  flex-shrink: 0;
+  box-shadow: 0 8px 18px rgba(255, 107, 0, 0.25);
+}
+
+.omi-brand-name {
+  font-size: 19px;
+  font-weight: 800;
+  color: #0b1a33;
+  line-height: 1.15;
+}
+
+.omi-brand-name span {
+  color: var(--omi-primary);
+}
+
+.omi-brand-sub {
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.06em;
+  color: var(--omi-muted);
+  text-transform: uppercase;
+  margin-top: 2px;
+}
+
+.omi-login-kicker {
+  display: inline-block;
+  padding: 4px 10px;
+  border-radius: 999px;
+  background: #fff7ed;
+  border: 1px solid #fed7aa;
+  color: #c2410c;
+  font-size: 11px;
+  font-weight: 700;
+  margin-bottom: 10px;
+}
+
+.omi-login-title {
+  margin: 0 0 6px;
+  font-size: 22px;
+  font-weight: 800;
+  color: var(--omi-text);
+  line-height: 1.25;
+}
+
+.omi-login-subtitle {
+  margin: 0 0 20px;
+  font-size: 13px;
+  color: var(--omi-muted);
+  line-height: 1.5;
+}
+
+.omi-form {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.omi-field {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.omi-field label {
+  font-size: 12.5px;
+  font-weight: 700;
+  color: #1e293b;
+}
+
+.omi-input-wrap {
+  position: relative;
+  display: flex;
+  align-items: center;
+}
+
+.omi-input {
+  width: 100%;
+  height: 44px;
+  padding: 10px 14px;
+  border: 1px solid #cbd5e1;
+  border-radius: 10px;
+  font-size: 14px;
+  font-family: inherit;
+  color: var(--omi-text);
+  background: #ffffff;
+  transition: border-color 0.15s ease, box-shadow 0.15s ease;
+}
+
+.omi-input-password {
+  padding-right: 46px;
+}
+
+.omi-input:focus {
+  outline: none;
+  border-color: var(--omi-primary);
+  box-shadow: 0 0 0 3px rgba(255, 107, 0, 0.16);
+}
+
+.omi-pwd-toggle {
+  position: absolute;
+  right: 8px;
+  top: 50%;
+  transform: translateY(-50%);
+  border: 0;
+  background: transparent;
+  color: var(--omi-muted);
+  cursor: pointer;
+  padding: 6px 8px;
+  font-size: 12px;
+  font-weight: 700;
+  border-radius: 6px;
+  font-family: inherit;
+}
+
+.omi-pwd-toggle:hover {
+  background: #f1f5f9;
+  color: #0f172a;
+}
+
+.omi-alert {
+  padding: 10px 12px;
+  border-radius: 10px;
+  font-size: 12.5px;
+  line-height: 1.45;
+  font-weight: 600;
+  display: none;
+}
+
+.omi-alert.show {
+  display: block;
+}
+
+.omi-alert.error {
+  background: var(--omi-danger-bg);
+  color: var(--omi-danger);
+  border: 1px solid var(--omi-danger-border);
+}
+
+.omi-alert.info {
+  background: var(--omi-warn-bg);
+  color: var(--omi-warn);
+  border: 1px solid var(--omi-warn-border);
+}
+
+.omi-alert.ok {
+  background: var(--omi-ok-bg);
+  color: var(--omi-ok);
+  border: 1px solid var(--omi-ok-border);
+}
+
+.omi-submit-btn {
+  margin-top: 4px;
+  height: 46px;
+  width: 100%;
+  border: 0;
+  border-radius: 10px;
+  background: linear-gradient(135deg, var(--omi-primary), var(--omi-primary-hover));
+  color: #ffffff;
+  font-size: 14px;
+  font-weight: 800;
+  font-family: inherit;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  box-shadow: 0 10px 24px rgba(255, 107, 0, 0.28);
+  transition: opacity 0.15s ease, transform 0.15s ease;
+}
+
+.omi-submit-btn:hover:not(:disabled) {
+  opacity: 0.95;
+}
+
+.omi-submit-btn:disabled {
+  opacity: 0.68;
+  cursor: not-allowed;
+}
+
+.omi-secondary-btn {
+  height: 40px;
+  border: 1px solid #cbd5e1;
+  border-radius: 10px;
+  background: #ffffff;
+  color: #334155;
+  font-size: 13px;
+  font-weight: 700;
+  font-family: inherit;
+  cursor: pointer;
+}
+
+.omi-login-footnote {
+  margin-top: 18px;
+  padding-top: 14px;
+  border-top: 1px solid var(--omi-border);
+  font-size: 11.5px;
+  color: var(--omi-muted);
+  line-height: 1.5;
+}
+
+.omi-login-aside {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 40px 44px;
+  color: #f8fafc;
+}
+
+.omi-aside-box {
+  max-width: 560px;
+  width: 100%;
+}
+
+.omi-aside-tag {
+  display: inline-block;
+  padding: 6px 12px;
+  border-radius: 999px;
+  background: rgba(56, 189, 248, 0.14);
+  border: 1px solid rgba(56, 189, 248, 0.35);
+  color: #7dd3fc;
+  font-size: 11.5px;
+  font-weight: 700;
+  margin-bottom: 16px;
+}
+
+.omi-aside-box h2 {
+  margin: 0 0 12px;
+  font-size: clamp(28px, 3.4vw, 42px);
+  font-weight: 800;
+  line-height: 1.15;
+}
+
+.omi-aside-box p {
+  margin: 0 0 24px;
+  font-size: 15px;
+  color: #cbd5e1;
+  line-height: 1.65;
+}
+
+.omi-security-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+}
+
+.omi-security-tile {
+  padding: 14px 16px;
+  border-radius: 12px;
+  background: rgba(255, 255, 255, 0.06);
+  border: 1px solid rgba(255, 255, 255, 0.12);
+}
+
+.omi-security-tile strong {
+  display: block;
+  font-size: 13px;
+  color: #ffffff;
+  margin-bottom: 4px;
+}
+
+.omi-security-tile span {
+  font-size: 12px;
+  color: #94a3b8;
+  line-height: 1.45;
+}
+
+@media (max-width: 900px) {
+  .omi-login-shell {
+    grid-template-columns: 1fr;
+  }
+  .omi-login-aside {
+    display: none;
+  }
+  .omi-login-main {
+    padding: 18px 14px;
+  }
+  .omi-login-card {
+    padding: 24px 18px;
+  }
+}

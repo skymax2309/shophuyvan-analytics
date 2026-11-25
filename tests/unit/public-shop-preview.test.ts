@@ -31,26 +31,19 @@ function previewEnv() {
   } as any;
 }
 
-describe('Owner public shop preview with zero public mutations', () => {
-  it('shows safe D1 shop names and total without JWT, masking email and phone', async () => {
+describe('Admin Login Gate supersedes unauthenticated public shop preview (R39 Slice B)', () => {
+  it('returns 401 UNAUTHORIZED with Cache-Control: no-store without JWT (never leaks shop names unauthenticated)', async () => {
     const res = await app.fetch(
       new Request('https://example.com/api/v1/public/shop-preview'),
       previewEnv()
     );
-    assert.equal(res.status, 200);
+    assert.equal(res.status, 401);
+    assert.equal(res.headers.get('cache-control'), 'no-store');
     const body = await res.json() as any;
-    assert.equal(body.success, true);
-    assert.equal(body.data.mode, 'READ_ONLY');
-    assert.equal(body.data.count, 3);
-    assert.equal(body.data.shops[0].displayName, 'phambich2312');
-    assert.equal(body.data.shops[1].displayName, '[email ẩn]');
-    assert.equal(body.data.shops[2].displayName, '****8999');
+    assert.equal(body.success, false);
     const payload = JSON.stringify(body);
+    assert.ok(!payload.includes('phambich2312'));
     assert.ok(!payload.includes('kinhdoanhonlinegiasoc@gmail.com'));
-    assert.ok(!payload.includes('0909128999'));
-    for (const confidential of ['shop_id','partner_id','partner_key','access_token','refresh_token','orders','customer']) {
-      assert.ok(!payload.includes(confidential), 'Confidential field leaked: ' + confidential);
-    }
   });
 
   it('does not bypass authenticated GET /api/v1/shops', async () => {

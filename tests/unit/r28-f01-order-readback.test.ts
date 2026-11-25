@@ -583,16 +583,16 @@ describe('R28-F01 Order Readback, Query Filtering & Anti-Duplicate Booking', () 
   });
 
   it('TC-R30-01: exportOrdersCsv, openModalOrderFilter, and printInstantOrders real DOM/state effects', () => {
-    const feHtmlPath = path.resolve(process.cwd(), 'apps/fe/dashboard.html');
-    const feHtml = fs.readFileSync(feHtmlPath, 'utf8');
+    const shellPart1Path = path.resolve(process.cwd(), 'services/app/src/modules/auth/shell/dashboard-shell-part1.ts');
+    const shellPart1 = fs.readFileSync(shellPart1Path, 'utf8');
 
     assert.ok(
-      feHtml.includes('onclick="exportOrdersCsv()"'),
-      'dashboard.html O01 must wire onclick="exportOrdersCsv()"'
+      shellPart1.includes('onclick=\\"exportOrdersCsv()\\"') || shellPart1.includes('onclick="exportOrdersCsv()"'),
+      'Server-gated shell part1 O01 must wire onclick="exportOrdersCsv()"'
     );
     assert.ok(
-      feHtml.includes('onclick="openModalOrderFilter()"'),
-      'dashboard.html O19 must wire onclick="openModalOrderFilter()"'
+      shellPart1.includes('onclick=\\"openModalOrderFilter()\\"') || shellPart1.includes('onclick="openModalOrderFilter()"'),
+      'Server-gated shell part1 O19 must wire onclick="openModalOrderFilter()"'
     );
     assert.ok(
       feJs.includes('id="print-out-of-scope-banner"') && feJs.includes('data-scope-status="OUT_OF_SCOPE_A6_PRINT"'),

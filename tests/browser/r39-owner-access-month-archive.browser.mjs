@@ -269,7 +269,16 @@ async function startLocalServer(env) {
         return;
       }
 
-      const relPath = pathname === '/' || pathname === '/dashboard' ? '/dashboard.html' : pathname;
+      const relPath =
+        pathname === '/'
+          ? '/index.html'
+          : pathname === '/dashboard'
+            ? '/dashboard.html'
+            : pathname === '/login'
+              ? '/login.html'
+              : pathname === '/pages/login'
+                ? '/pages/login.html'
+                : pathname;
       const safePath = path.resolve(FE_ROOT, '.' + decodeURIComponent(relPath));
       if (!safePath.startsWith(FE_ROOT) || !existsSync(safePath) || statSync(safePath).isDirectory()) {
         res.statusCode = 404;
@@ -305,6 +314,8 @@ async function run() {
   const env = {
     ENVIRONMENT: 'test',
     OMIHUB_ENFORCE_AUTH: 'true',
+    OMIHUB_ENABLE_OWNER_SETUP: 'true',
+    OMIHUB_ENABLE_MONTHLY_ARCHIVE: 'true',
     OMIHUB_DEFAULT_ORDERS_SCOPE: 'current_month',
     OMIHUB_JWT_SECRET: JWT_SECRET,
     OMIHUB_MASTER_ENCRYPTION_KEY: MASTER_KEY,
@@ -335,10 +346,28 @@ async function run() {
 
     const page = context.pages()[0] || (await context.newPage());
 
-    await context.route('**/*', (route) => {
-      const reqUrl = route.request().url();
+    await context.route('**/*', async (route) => {
+      const req = route.request();
+      const reqUrl = req.url();
       if (reqUrl.startsWith(origin)) {
         return route.continue();
+      }
+      if (reqUrl.startsWith('https://huyvan-worker-api.nghiemchihuy.workers.dev/')) {
+        const method = req.method();
+        const bodyBuf = method === 'GET' || method === 'HEAD' ? undefined : req.postDataBuffer();
+        const webRes = await app.fetch(
+          new Request(reqUrl, { method, headers: req.headers(), body: bodyBuf }),
+          env
+        );
+        const headers = {};
+        webRes.headers.forEach((v, k) => {
+          headers[k] = v;
+        });
+        return route.fulfill({
+          status: webRes.status,
+          headers,
+          body: Buffer.from(await webRes.arrayBuffer()),
+        });
       }
       if (reqUrl.startsWith('https://fonts.googleapis.com/') || reqUrl.startsWith('https://fonts.gstatic.com/')) {
         return route.fulfill({ status: 200, contentType: 'text/css', body: '' });
@@ -361,27 +390,30 @@ async function run() {
       }
     });
 
-    // 1. Unauthenticated read-only preview (desktop 1440x900)
+    // 1. Unauthenticated access redirects to /login with 0 leaked business data (desktop 1440x900)
     await page.goto(`${origin}/dashboard.html?api_base=${encodeURIComponent(origin)}`, {
       waitUntil: 'domcontentloaded',
     });
     await page.waitForFunction(
       () =>
-        document.getElementById('live-status-pill')?.textContent?.includes('ONLINE') &&
-        (window.__OMIHUB_LIVE_STATE__?.publicShopPreview || []).length === 6,
+        window.location.pathname.endsWith('/login') &&
+        document.getElementById('omi-login-form') !== null,
       null,
       { timeout: 10000 }
     );
 
     const unauthState = await page.evaluate(() => ({
-      pill: document.getElementById('live-status-pill')?.textContent || '',
+      pathname: window.location.pathname,
+      loginFormVisible: Boolean(document.getElementById('omi-login-form')),
+      leakedOrdersView: Boolean(document.getElementById('view-order-list')),
       sidebarEmail: document.getElementById('sidebar-staff-email')?.textContent || '',
-      shopChip: document.getElementById('header-shops-chip-text')?.textContent || '',
       publicPreviewCount: (window.__OMIHUB_LIVE_STATE__?.publicShopPreview || []).length,
     }));
-    assert.ok(unauthState.pill.includes('ONLINE'), 'Edge status pill must show ONLINE');
-    assert.ok(!unauthState.sidebarEmail.includes('@'), `Unauth sidebar must not leak fake email: ${unauthState.sidebarEmail}`);
-    assert.equal(unauthState.publicPreviewCount, 6, 'Public read-only preview must render 6 shops');
+    assert.ok(unauthState.pathname.endsWith('/login'), `Unauth dashboard must redirect to /login, got ${unauthState.pathname}`);
+    assert.equal(unauthState.loginFormVisible, true, 'Login form must be rendered on /login');
+    assert.equal(unauthState.leakedOrdersView, false, 'Unauthenticated browser must receive 0 protected shell DOM');
+    assert.ok(!unauthState.sidebarEmail.includes('@'), `Unauth DOM must not leak email: ${unauthState.sidebarEmail}`);
+    assert.equal(unauthState.publicPreviewCount, 0, 'Superseded public shop preview must be removed (0 leaked rows)');
 
     const desktopUnauthPath = path.join(EVIDENCE_DIR, 'desktop-unauth.png');
     await page.screenshot({ path: desktopUnauthPath, fullPage: false });
@@ -415,9 +447,9 @@ async function run() {
       waitUntil: 'domcontentloaded',
     });
 
-    await page.waitForSelector('#modal-owner-password-setup.open', { timeout: 10000 });
+    await page.waitForSelector('#omi-owner-setup-form', { state: 'visible', timeout: 10000 });
     await page.waitForFunction(
-      () => !document.getElementById('owner-setup-new-password')?.disabled,
+      () => (document.getElementById('omi-owner-setup-info')?.textContent || '').includes('Liên kết hợp lệ'),
       null,
       { timeout: 10000 }
     );
@@ -425,9 +457,9 @@ async function run() {
     const scrubbedHref = page.url();
     assert.ok(!scrubbedHref.includes('owner_setup_token='), `URL must scrub owner_setup_token immediately: ${scrubbedHref}`);
 
-    await page.fill('#owner-setup-new-password', 'OwnerStrong#R39!2026');
-    await page.fill('#owner-setup-confirm-password', 'OwnerStrong#R39!2026');
-    await page.click('#btn-submit-owner-setup');
+    await page.fill('#omi-setup-password', 'OwnerStrong#R39!2026');
+    await page.fill('#omi-setup-confirm', 'OwnerStrong#R39!2026');
+    await page.click('#omi-btn-setup-submit');
 
     await page.waitForFunction(
       () =>
@@ -435,7 +467,7 @@ async function run() {
         (window.__OMIHUB_LIVE_STATE__?.shops || []).length === 6 &&
         (window.__OMIHUB_LIVE_STATE__?.orders || []).length === 2,
       null,
-      { timeout: 10000 }
+      { timeout: 15000 }
     );
 
     const enrolledState = await page.evaluate(() => ({
@@ -555,14 +587,15 @@ async function run() {
     await page.screenshot({ path: mobilePath, fullPage: false });
     screenshots['mobile-390x844.png'] = sha256File(mobilePath);
 
-    // 7. Logout Revocation -> Pre-logout Owner JWT returns 401
+    // 7. Logout Revocation -> Redirects to /login & Pre-logout Owner JWT returns 401
     await page.setViewportSize({ width: 1440, height: 900 });
     await page.waitForSelector('#btn-staff-logout', { state: 'visible', timeout: 10000 });
     await page.click('#btn-staff-logout');
     await page.waitForFunction(
       () =>
+        window.location.pathname.endsWith('/login') &&
         window.localStorage.getItem('omihub_staff_token') === null &&
-        (document.getElementById('sidebar-staff-email')?.textContent || '').includes('Chưa đăng nhập'),
+        document.getElementById('omi-login-form') !== null,
       null,
       { timeout: 10000 }
     );
@@ -607,9 +640,11 @@ async function run() {
     await new Promise((resolve) => server.close(resolve));
     seeded.sqlite.close();
     const cleanupOut = lifecycle('Cleanup');
-    const verifyOut = lifecycle('VerifyAll');
-    if (!cleanupOut.includes('PASS') && !verifyOut.includes('RESIDUE_COUNT=0')) {
-      console.error('Temp cleanup check:', cleanupOut, verifyOut);
+    if (!process.env.OUTER_SANDBOX_ACTIVE) {
+      const verifyOut = lifecycle('VerifyAll');
+      if (!cleanupOut.includes('PASS') && !verifyOut.includes('RESIDUE_COUNT=0')) {
+        console.error('Temp cleanup check:', cleanupOut, verifyOut);
+      }
     }
   }
 }

@@ -462,12 +462,12 @@ describe('R12: Strict D1 Persistence Readback & Sync Contract Tests', () => {
     }
   });
 
-  it('TC-R12-06: Verify dashboard.html contains escapeHtml function and sanitized table row rendering', () => {
-    const dashboardHtmlPath = resolve(__dirname, '../../apps/fe/dashboard.html');
-    const content = readFileSync(dashboardHtmlPath, 'utf8');
+  it('TC-R12-06: Verify omihub-live-bootstrap.js contains escapeHtml function and sanitized table row rendering', () => {
+    const bootstrapJsPath = resolve(__dirname, '../../apps/fe/js/dashboard/omihub-live-bootstrap.js');
+    const content = readFileSync(bootstrapJsPath, 'utf8');
 
-    assert.ok(content.includes('function escapeHtml(str)'), 'dashboard.html must define escapeHtml');
-    assert.ok(content.includes('${escapedName}'), 'dashboard.html must use escapedName in shop table');
+    assert.ok(content.includes('function escapeHtml(str)'), 'omihub-live-bootstrap.js must define escapeHtml');
+    assert.ok(content.includes('${escapedName}'), 'omihub-live-bootstrap.js must use escapedName in shop table');
     assert.ok(content.includes('data.syncedCount'), 'quickSyncShop must check data.syncedCount');
   });
 });

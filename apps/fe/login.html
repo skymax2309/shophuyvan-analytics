@@ -1,0 +1,158 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Đăng Nhập Quản Trị — OmiHub ERP</title>
+  <link rel="icon" type="image/svg+xml" href="./assets/branding/omihub-icon.svg" />
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="./css/auth/admin-login.css" />
+</head>
+<body>
+  <main class="omi-login-shell">
+    <section class="omi-login-main" aria-label="Đăng nhập hệ thống quản trị OmiHub">
+      <div class="omi-login-card">
+        <div class="omi-brand-row">
+          <div class="omi-brand-icon" aria-hidden="true">
+            <svg width="22" height="22" viewBox="0 0 240 240" fill="none">
+              <circle cx="120" cy="120" r="46" stroke="#fff" stroke-width="24" />
+              <rect x="97" y="90" width="12" height="60" rx="6" fill="#fff" />
+              <rect x="131" y="90" width="12" height="60" rx="6" fill="#fff" />
+              <rect x="97" y="114" width="46" height="12" rx="6" fill="#fff" />
+            </svg>
+          </div>
+          <div>
+            <div class="omi-brand-name"><span>Omi</span>Hub ERP</div>
+            <div class="omi-brand-sub">Admin &amp; Operations Gate</div>
+          </div>
+        </div>
+
+        <div class="omi-login-kicker">Xác thực quản trị nội bộ</div>
+        <h1 class="omi-login-title">Đăng nhập OmiHub</h1>
+        <p class="omi-login-subtitle" id="omi-login-subtitle">
+          Đăng nhập bằng tài khoản được cấp để truy cập hệ thống quản lý vận hành đa kênh.
+        </p>
+
+        <div id="omi-login-alert" class="omi-alert" role="alert" aria-live="polite"></div>
+
+        <form id="omi-login-form" class="omi-form" novalidate>
+          <div class="omi-field">
+            <label for="omi-login-email">Email đăng nhập</label>
+            <input
+              type="email"
+              id="omi-login-email"
+              name="email"
+              class="omi-input"
+              autocomplete="username"
+              placeholder="name@company.vn"
+              required
+            />
+          </div>
+
+          <div class="omi-field">
+            <label for="omi-login-password">Mật khẩu</label>
+            <div class="omi-input-wrap">
+              <input
+                type="password"
+                id="omi-login-password"
+                name="password"
+                class="omi-input omi-input-password"
+                autocomplete="current-password"
+                placeholder="Nhập mật khẩu"
+                required
+              />
+              <button
+                type="button"
+                id="omi-btn-toggle-password"
+                class="omi-pwd-toggle"
+                aria-label="Hiện mật khẩu"
+                aria-pressed="false"
+              >
+                Hiện
+              </button>
+            </div>
+          </div>
+
+          <button type="submit" id="omi-btn-login-submit" class="omi-submit-btn">
+            🔑 Đăng Nhập Hệ Thống
+          </button>
+        </form>
+
+        <form id="omi-owner-setup-form" class="omi-form" style="display:none;" novalidate>
+          <div id="omi-owner-setup-info" class="omi-alert info show">
+            ⏳ Đang kiểm tra liên kết thiết lập mật khẩu Chủ sở hữu...
+          </div>
+          <div class="omi-field">
+            <label for="omi-setup-fullname">Họ tên Chủ sở hữu</label>
+            <input type="text" id="omi-setup-fullname" class="omi-input" autocomplete="name" />
+          </div>
+          <div class="omi-field">
+            <label for="omi-setup-password">Mật khẩu mới (tối thiểu 10 ký tự)</label>
+            <div class="omi-input-wrap">
+              <input
+                type="password"
+                id="omi-setup-password"
+                class="omi-input omi-input-password"
+                autocomplete="new-password"
+              />
+              <button
+                type="button"
+                id="omi-btn-toggle-setup-pwd"
+                class="omi-pwd-toggle"
+                aria-label="Hiện mật khẩu mới"
+                aria-pressed="false"
+              >
+                Hiện
+              </button>
+            </div>
+          </div>
+          <div class="omi-field">
+            <label for="omi-setup-confirm">Nhập lại mật khẩu mới</label>
+            <input
+              type="password"
+              id="omi-setup-confirm"
+              class="omi-input"
+              autocomplete="new-password"
+            />
+          </div>
+          <button type="submit" id="omi-btn-setup-submit" class="omi-submit-btn">
+            ✅ Lưu Mật Khẩu &amp; Đăng Nhập
+          </button>
+          <button type="button" id="omi-btn-back-to-login" class="omi-secondary-btn">
+            ← Quay lại đăng nhập thường
+          </button>
+        </form>
+
+        <div class="omi-login-footnote">
+          🔒 Toàn bộ phiên quản trị, phân quyền RBAC và dữ liệu vận hành đều được kiểm tra trực tiếp trên máy chủ trước khi mở giao diện điều hành.
+        </div>
+      </div>
+    </section>
+
+    <aside class="omi-login-aside" aria-label="Bảo mật hệ thống OmiHub">
+      <div class="omi-aside-box">
+        <div class="omi-aside-tag">Server-Gated Access Control</div>
+        <h2>Vận hành tập trung sau lớp xác thực.</h2>
+        <p>
+          Không hiển thị bảng điều khiển, menu nghiệp vụ hoặc số liệu gian hàng trước khi phiên đăng nhập được máy chủ xác minh thành công.
+        </p>
+        <div class="omi-security-grid">
+          <div class="omi-security-tile">
+            <strong>Phân quyền theo vai trò</strong>
+            <span>Chỉ nạp đúng màn hình và chức năng được cấp phép cho tài khoản.</span>
+          </div>
+          <div class="omi-security-tile">
+            <strong>Thu hồi phiên tức thì</strong>
+            <span>Đăng xuất hoặc hết hạn phiên sẽ khóa toàn bộ truy vấn ngay lập tức.</span>
+          </div>
+        </div>
+      </div>
+    </aside>
+  </main>
+
+  <script src="./js/auth/admin-gate.js"></script>
+  <script src="./js/auth/login-page.js"></script>
+</body>
+</html>

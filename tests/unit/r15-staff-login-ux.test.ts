@@ -3,44 +3,43 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 
-describe('R15 Staff Login UX & Contract Validation', () => {
-  const htmlPath = path.resolve(process.cwd(), 'apps/fe/dashboard.html');
-  const html = fs.readFileSync(htmlPath, 'utf8');
+describe('R15 / R39 Standalone Staff Login UX & Contract Validation', () => {
+  const loginJs = fs.readFileSync(path.resolve(process.cwd(), 'apps/fe/js/auth/login-page.js'), 'utf8');
+  const adminGateJs = fs.readFileSync(path.resolve(process.cwd(), 'apps/fe/js/auth/admin-gate.js'), 'utf8');
+  const gateBootJs = fs.readFileSync(path.resolve(process.cwd(), 'apps/fe/js/dashboard/omihub-gate-boot.js'), 'utf8');
+  const ownerAccessJs = fs.readFileSync(path.resolve(process.cwd(), 'apps/fe/js/auth/owner-access.js'), 'utf8');
 
-  it('TC-R15-UNIT-01: submitOmihubStaffLogin validates required email and password fields locally', () => {
-    assert.ok(html.includes("if (!email || !password)"), 'Must check email and password');
-    assert.ok(html.includes('Vui lòng nhập đầy đủ Email và Mật khẩu!'), 'Must display required validation error');
+  it('TC-R15-UNIT-01: standalone login-page.js validates required email and password fields locally', () => {
+    assert.ok(loginJs.includes('if (!email || !password)'), 'Must check email and password');
+    assert.ok(loginJs.includes('Vui lòng nhập đầy đủ Email và Mật khẩu!'), 'Must display required validation error');
   });
 
-  it('TC-R15-UNIT-02: submitOmihubStaffLogin parses error envelope object message without [object Object]', () => {
+  it('TC-R15-UNIT-02: login-page.js parses error envelope object message without [object Object]', () => {
     assert.ok(
-      html.includes("typeof res.json?.error === 'object' ? (res.json?.error?.message || res.json?.error?.code) : res.json?.error"),
+      loginJs.includes("err && typeof err === 'object'") && loginJs.includes('err.message || err.code || fallback'),
       'Must extract object message or code instead of coercing error object to [object Object]'
     );
   });
 
-  it('TC-R15-UNIT-03: stores omihub_staff_token in localStorage and triggers hydrateFromLiveApi on success', () => {
+  it('TC-R15-UNIT-03: stores omihub_staff_token via OmiHubAdminGate and navigates safely on success', () => {
     assert.ok(
-      html.includes("window.localStorage.setItem('omihub_staff_token', res.json.data.token)"),
-      'Must store staff JWT token in localStorage'
+      adminGateJs.includes("STAFF_TOKEN_KEY = 'omihub_staff_token'") && adminGateJs.includes('window.localStorage.setItem(STAFF_TOKEN_KEY'),
+      'Must store staff JWT token in localStorage via OmiHubAdminGate'
     );
     assert.ok(
-      html.includes("await hydrateFromLiveApi();"),
-      'Must re-hydrate data from live API after login'
+      loginJs.includes('gate.setStaffToken(res.json.data.token)') && loginJs.includes('window.location.replace(buildTargetAfterLogin())'),
+      'Must persist token and redirect to sanitized intended path after login'
     );
   });
 
-  it('TC-R15-UNIT-04: dashboard.html does not auto-fallback to bootstrap-admin and loads verified owner-access flow', () => {
-    const ownerAccessPath = path.resolve(process.cwd(), 'apps/fe/js/auth/owner-access.js');
-    const ownerAccessJs = fs.readFileSync(ownerAccessPath, 'utf8');
-
+  it('TC-R15-UNIT-04: login flow does not auto-fallback to bootstrap-admin and loads verified owner-access flow post-auth', () => {
     assert.ok(
-      !html.includes("apiRequest('POST', '/api/v1/auth/bootstrap-admin'"),
+      !loginJs.includes('/api/v1/auth/bootstrap-admin'),
       'Must NOT silently fallback to public bootstrap-admin on login failure'
     );
     assert.ok(
-      html.includes('./js/auth/owner-access.js'),
-      'dashboard.html must load modular owner-access.js controller'
+      gateBootJs.includes('./js/auth/owner-access.js'),
+      'omihub-gate-boot.js must load modular owner-access.js controller post-auth'
     );
     assert.ok(
       ownerAccessJs.includes('owner_setup_token') &&
