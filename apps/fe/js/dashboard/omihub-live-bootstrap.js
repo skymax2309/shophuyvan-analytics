@@ -88,8 +88,13 @@
       window.OmiHubSalesReport.ensureLoaded();
     } else if (resolvedViewId === 'view-product-list' && window.OmiHubWarehouseInventory && window.OmiHubWarehouseInventory.ensureLoaded) {
       window.OmiHubWarehouseInventory.ensureLoaded();
-    } else if (resolvedViewId === 'view-shop-list' && window.OmiHubTikTokBridge && window.OmiHubTikTokBridge.ensureLoaded) {
-      window.OmiHubTikTokBridge.ensureLoaded();
+    } else if (resolvedViewId === 'view-shop-list') {
+      if (window.OmiHubTikTokBridge && window.OmiHubTikTokBridge.ensureLoaded) {
+        window.OmiHubTikTokBridge.ensureLoaded();
+      }
+      if (window.OmiHubWarehouseInventory && window.OmiHubWarehouseInventory.ensureShopPoolSection) {
+        window.OmiHubWarehouseInventory.ensureShopPoolSection();
+      }
     }
 
     if (resolvedViewId === 'view-order-list' && window.OmiHubOrderPeriodHistory && window.OmiHubOrderPeriodHistory.init) {
@@ -279,6 +284,7 @@
           <div class="toggle-switch-track ${s.syncInventory !== false ? 'active' : ''}"><div class="toggle-switch-thumb"></div></div>
           <span class="toggle-label ${s.syncInventory !== false ? 'active' : 'inactive'}">${s.syncInventory !== false ? 'Tự động' : 'Tắt tồn'}</span>
         </div>
+        <div class="shv-shop-pool-badge-slot" data-pool-channel="${escapeHtml(s.channel)}" data-pool-shopid="${escapeHtml(canonicalShopId)}" style="margin-top:4px; font-size:10.5px; color:#475569;"></div>
       </td>
       <td>${expireBadge}</td>
       <td style="text-align:right;">
@@ -510,6 +516,13 @@
           if (typeof window.updateShopTabCounters === 'function') window.updateShopTabCounters();
           if (window.OmiHubTikTokBridge && window.OmiHubTikTokBridge.syncShops) {
             await window.OmiHubTikTokBridge.syncShops(window.shopList, { authenticated: true });
+          }
+          if (window.OmiHubWarehouseInventory) {
+            if (state.activeView === 'view-shop-list' && window.OmiHubWarehouseInventory.ensureShopPoolSection) {
+              window.OmiHubWarehouseInventory.ensureShopPoolSection();
+            } else if (window.OmiHubWarehouseInventory.refreshShopPoolBadges) {
+              window.OmiHubWarehouseInventory.refreshShopPoolBadges();
+            }
           }
         }
       }
