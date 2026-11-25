@@ -498,6 +498,12 @@ export function createInventoryRoutes(deps: InventoryRouteDeps) {
       return c.json(createSuccessResponse(await run(getDb(c),claims.sub)));
     } catch(err) { return fail(c,deps,err); }
   };
+  routes.post('/pool-recipes/preview', c=>poolRequest(c,async db=>poolService.previewRecipeForPool(db,await c.req.json().catch(()=>null))));
+  routes.get('/stock-alerts', c=>poolRequest(c,db=>{
+    const q=c.req.query();
+    return deps.ledgerService.listStockAlerts(db,{after:q.after,limit:q.limit===undefined?undefined:Number(q.limit)});
+  }));
+  routes.put('/stock-alerts', c=>poolRequest(c,async db=>deps.ledgerService.updateStockAlertThreshold(db,await c.req.json().catch(()=>null))));
   routes.get('/pools', c=>poolRequest(c,db=>{
     const q=c.req.query();
     return poolService.listPools(db,{after:q.after,limit:q.limit===undefined?undefined:Number(q.limit)});

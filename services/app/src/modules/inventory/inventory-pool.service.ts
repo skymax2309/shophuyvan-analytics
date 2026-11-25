@@ -3,6 +3,7 @@
  * These allocations are not active order stock until the ledger cutover is implemented.
  */
 import { InventoryLedgerError } from './inventory-ledger.service.ts';
+import { SkuMappingService } from './sku-mapping.service.ts';
 
 const MAX_ALLOCATIONS_PER_SKU = 100;
 const MAX_PAGE_SIZE = 100;
@@ -92,6 +93,67 @@ export class InventoryPoolService {
       return {pool:poolView(row),replayed:false};
     } catch(err){ return storageError(err); }
   }
+
+  async previewRecipeForPool(db:D1Database,input:unknown) {
+    const raw=object(input);
+    const sets=raw.requestedSets===undefined?1:integer(raw.requestedSets,'requestedSets');
+    const components=new SkuMappingService().normalizeRecipe(raw.components);
+    const byShop=raw.channel!==undefined||raw.shopId!==undefined;
+    if(byShop&&raw.poolId!==undefined) error('INVALID_POOL_INPUT',400,'Select a shop or a pool, not both.');
+    const channel=byShop?identifier(raw.channel,'channel'):null;
+    const shopId=byShop?identifier(raw.shopId,'shopId'):null;
+    const selected=byShop?null:poolId(raw.poolId,'poolId');
+    const expanded=components.map(c=>({...c,requiredQuantity:integer(c.quantity*sets,'requiredQuantity')}));
+    try {
+      // One statement gives a consistent view of assignment, physical inventory and allocations.
+      const rows=(await db.prepare(`
+        WITH selection AS (
+          SELECT CASE WHEN ?=1 THEN a.pool_id ELSE ? END AS pool_id,
+                 CASE WHEN ?=1 AND s.id IS NULL THEN 0 ELSE 1 END AS shop_exists,
+                 COALESCE(a.version,0) AS assignment_version
+          FROM (SELECT 1) x LEFT JOIN shops s ON s.channel=? AND s.shop_id=?
+          LEFT JOIN inventory_shop_pool_drafts a ON a.channel=s.channel AND a.shop_id=s.shop_id
+        ), requested AS (
+          SELECT json_extract(value,'$.masterSku') AS sku FROM json_each(?)
+        )
+        SELECT r.sku,i.sku AS actual_sku,i.product_name,i.stock_quantity,i.reserved_quantity,i.min_stock_alert,
+          sel.pool_id,sel.shop_exists,sel.assignment_version,
+          CASE WHEN sel.pool_id IS NULL OR p.id IS NOT NULL THEN 1 ELSE 0 END AS pool_exists,
+          COALESCE((SELECT SUM(quantity) FROM inventory_pool_draft_balances WHERE master_sku=r.sku),0) AS allocated,
+          COALESCE((SELECT quantity FROM inventory_pool_draft_balances WHERE master_sku=r.sku AND pool_id=sel.pool_id),0) AS selected_quantity
+        FROM requested r CROSS JOIN selection sel
+        LEFT JOIN inventory i ON i.sku=r.sku LEFT JOIN inventory_pools p ON p.id=sel.pool_id
+      `).bind(byShop?1:0,selected,byShop?1:0,channel,shopId,JSON.stringify(expanded)).all<{
+        sku:string;actual_sku:string|null;product_name:string|null;stock_quantity:number|null;reserved_quantity:number|null;
+        min_stock_alert:number|null;pool_id:string|null;shop_exists:number;pool_exists:number;assignment_version:number;
+        allocated:number;selected_quantity:number;
+      }>()).results??[];
+      if(!rows.length) error('POOL_READBACK_FAILED',503,'Pool preview could not be verified.');
+      if(!rows[0].shop_exists) error('SHOP_NOT_FOUND',404,'Canonical shop does not exist.');
+      if(!rows[0].pool_exists) error('POOL_NOT_FOUND',404,'Pool does not exist.');
+      const resolved=rows[0].pool_id;
+      const bySku=new Map(rows.map(r=>[r.sku,r]));
+      const details=expanded.map(c=>{
+        const r=bySku.get(c.masterSku);
+        const missing=!r||r.actual_sku===null;
+        const physical=r?.stock_quantity??null,reserved=r?.reserved_quantity??null,allocated=r?.allocated??null;
+        const valid=!missing&&typeof physical==='number'&&typeof reserved==='number'&&typeof allocated==='number'&&
+          Number.isSafeInteger(physical)&&Number.isSafeInteger(reserved)&&Number.isSafeInteger(allocated)&&
+          physical>=0&&reserved>=0&&allocated>=0&&reserved<=physical&&allocated<=physical-reserved&&
+          Number.isSafeInteger(r.selected_quantity)&&r.selected_quantity>=0&&r.selected_quantity<=allocated;
+        const available=valid?(resolved===null?physical-reserved-allocated:r.selected_quantity):null;
+        return {...c,productName:r?.product_name??null,available,
+          sellableSets:available===null?null:Math.floor(available/c.quantity),
+          state:missing?'PENDING_MAPPING':valid?'READY':'RECONCILIATION_REQUIRED'};
+      });
+      const state=details.some(c=>c.state==='RECONCILIATION_REQUIRED')?'RECONCILIATION_REQUIRED':
+        details.some(c=>c.state==='PENDING_MAPPING')?'PENDING_MAPPING':'READY';
+      const sellableSets=state==='READY'?Math.min(...details.map(c=>c.sellableSets!)):null;
+      return {scope:'POOL',activationState:DRAFT,poolId:resolved,channel,shopId,assignmentVersion:byShop?rows[0].assignment_version:null,
+        requestedSets:sets,state,components:details,sellableSets,canFulfillInDraft:sellableSets!==null&&sellableSets>=sets};
+    } catch(err){ return storageError(err); }
+  }
+
 
   async getAllocation(db:D1Database,skuInput:unknown) {
     const sku=identifier(skuInput,'masterSku');

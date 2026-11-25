@@ -8,6 +8,7 @@ import { createInventoryRoutes } from '../../services/app/src/modules/inventory/
 import { SkuMappingService } from '../../services/app/src/modules/inventory/sku-mapping.service.ts';
 import { InventoryService } from '../../services/app/src/modules/inventory/inventory.service.ts';
 import { InventoryPoolService } from '../../services/app/src/modules/inventory/inventory-pool.service.ts';
+import { InventoryLedgerService } from '../../services/app/src/modules/inventory/inventory-ledger.service.ts';
 
 describe('Phase 4 Unit: Master SKU Mapping & Inventory Hash Diffing', () => {
   it('should calculate channel stock accurately using combo conversion ratios', () => {
@@ -510,5 +511,111 @@ describe('R39 draft pool allocation against canonical inventory', () => {
       assert.equal((await assigned.json() as any).data.assignment.poolId,id);
       assert.equal((await request('/pool-transfers','ADMIN','POST',move('over',null,id,401))).status,409);
     }finally{f.raw.close();old.raw.close();}
+  });
+});
+
+
+describe('R39 pool-aware recipe preview and owner stock thresholds', () => {
+  function fixture() {
+    const raw=new DatabaseSync(':memory:');
+    raw.exec('PRAGMA foreign_keys=ON');
+    const dir=new URL('../../services/app/migrations/',import.meta.url);
+    for(const file of readdirSync(dir).filter(f=>f.endsWith('.sql')).sort()) raw.exec(readFileSync(new URL(file,dir),'utf8'));
+    raw.exec(`
+      INSERT INTO inventory(id,sku,product_name,stock_quantity,reserved_quantity,min_stock_alert,updated_at)
+      VALUES ('a','A','A',1000,0,30,1),('b','B','B',300,0,20,1),('c','C','C',600,0,10,1),
+       ('d','D','D',25,5,20,1),('e','E','E',5,0,0,1),('f','F','F',4,4,0,1),('g','G','G',1,2,10,1);
+      INSERT INTO shops(id,channel,shop_id,shop_name,created_at,updated_at)
+      VALUES ('i1','shopee','s1','Shop 1',1,1),('i2','lazada','s1','Shop 2',1,1);
+    `);
+    const db=createD1(raw);
+    const ledger=new InventoryLedgerService(),pool=new InventoryPoolService();
+    return {raw,db,ledger,pool};
+  }
+  const components=[{masterSku:'A',quantity:3},{masterSku:'B',quantity:1},{masterSku:'C',quantity:2}];
+
+  it('calculates combo per selected pool or assigned shop without borrowing or multiplying shared stock',async()=>{
+    const f=fixture();
+    try{
+      const a=(await f.pool.createPool(f.db,{name:'Kho A',operationId:'ca'},'admin')).pool.id;
+      const b=(await f.pool.createPool(f.db,{name:'Kho B',operationId:'cb'},'admin')).pool.id;
+      for(const [sku,x,y] of [['A',600,400],['B',100,200],['C',400,200]] as const){
+        await f.pool.transfer(f.db,{masterSku:sku,fromPoolId:null,toPoolId:a,quantity:x,operationId:'a'+sku},'admin');
+        await f.pool.transfer(f.db,{masterSku:sku,fromPoolId:null,toPoolId:b,quantity:y,operationId:'b'+sku},'admin');
+      }
+      await f.pool.assignShop(f.db,{channel:'shopee',shopId:'s1',poolId:a,expectedVersion:0,operationId:'assign'},'admin');
+      const before=f.raw.prepare('SELECT sku,stock_quantity,reserved_quantity FROM inventory ORDER BY sku').all();
+      let reads=0;
+      const counted={...f.db,prepare(sql:string){reads++;return f.db.prepare(sql);}};
+      const p=await f.pool.previewRecipeForPool(counted,{channel:'shopee',shopId:'s1',components,requestedSets:2});
+      assert.equal(reads,1);assert.equal(p.poolId,a);assert.equal(p.assignmentVersion,1);assert.equal(p.sellableSets,100);
+      assert.equal(p.activationState,'DRAFT');assert.equal(p.canFulfillInDraft,true);
+      assert.deepEqual(p.components.map(c=>c.requiredQuantity),[6,2,4]);
+      assert.equal((await f.pool.previewRecipeForPool(f.db,{poolId:b,components})).sellableSets,100);
+      const shared=await f.pool.previewRecipeForPool(f.db,{channel:'lazada',shopId:'s1',components});
+      assert.equal(shared.poolId,null);assert.equal(shared.assignmentVersion,0);assert.equal(shared.sellableSets,0);
+      const notAllocated=await f.pool.previewRecipeForPool(f.db,{poolId:a,components:[{masterSku:'D',quantity:1}]});
+      assert.equal(notAllocated.sellableSets,0);
+      const missing=await f.pool.previewRecipeForPool(f.db,{poolId:a,components:[{masterSku:'missing',quantity:1}]});
+      assert.equal(missing.state,'PENDING_MAPPING');assert.equal(missing.sellableSets,null);
+      await assert.rejects(f.pool.previewRecipeForPool(f.db,{poolId:'unknown',components}),/POOL_NOT_FOUND/);
+      await assert.rejects(f.pool.previewRecipeForPool(f.db,{channel:'shopee',shopId:'unknown',components}),/SHOP_NOT_FOUND/);
+      await assert.rejects(f.pool.previewRecipeForPool(f.db,{channel:'shopee',shopId:'s1',poolId:a,components}),/INVALID_POOL_INPUT/);
+      assert.deepEqual(f.raw.prepare('SELECT sku,stock_quantity,reserved_quantity FROM inventory ORDER BY sku').all(),before);
+      f.raw.exec("UPDATE inventory SET stock_quantity=999 WHERE sku='A'");
+      const stale=await f.pool.previewRecipeForPool(f.db,{poolId:a,components});
+      assert.equal(stale.state,'RECONCILIATION_REQUIRED');assert.equal(stale.sellableSets,null);
+      assert.equal(stale.canFulfillInDraft,false);
+    }finally{f.raw.close();}
+  });
+  it('uses owner thresholds inclusive of equality and available stock, preserves zero and separates invalid balances',async()=>{
+    const f=fixture();
+    try{
+      const alerts=await f.ledger.listStockAlerts(f.db,{limit:100});
+      assert.deepEqual(alerts.items.map(x=>[x.masterSku,x.state,x.available,x.threshold]),
+        [['D','LOW_STOCK',20,20],['F','OUT_OF_STOCK',0,0],['G','RECONCILIATION_REQUIRED',null,10]]);
+      const before=f.raw.prepare('SELECT sku,stock_quantity,reserved_quantity FROM inventory ORDER BY sku').all();
+      const saved=await f.ledger.updateStockAlertThreshold(f.db,{masterSku:'D',threshold:19,expectedThreshold:20});
+      assert.equal(saved.threshold,19);
+      assert.equal((await f.ledger.updateStockAlertThreshold(f.db,{masterSku:'D',threshold:19,expectedThreshold:20})).replayed,true);
+      await assert.rejects(f.ledger.updateStockAlertThreshold(f.db,{masterSku:'D',threshold:18,expectedThreshold:20}),/STOCK_ALERT_THRESHOLD_CONFLICT/);
+      for(const threshold of [-1,1.5,'20',null]) await assert.rejects(f.ledger.updateStockAlertThreshold(f.db,{masterSku:'D',threshold,expectedThreshold:19}),/INVALID_STOCK_ALERT_THRESHOLD/);
+      await assert.rejects(f.ledger.updateStockAlertThreshold(f.db,{masterSku:'missing',threshold:10,expectedThreshold:10}),/SKU_NOT_FOUND/);
+      await f.ledger.updateStockAlertThreshold(f.db,{masterSku:'E',threshold:5,expectedThreshold:0});
+      assert.deepEqual((await f.ledger.listStockAlerts(f.db)).items.map(x=>x.masterSku),['E','F','G']);
+      assert.deepEqual(f.raw.prepare('SELECT sku,stock_quantity,reserved_quantity FROM inventory ORDER BY sku').all(),before);
+      // Pagination advances even if a scanned page contains no alerts.
+      const first=await f.ledger.listStockAlerts(f.db,{limit:2});
+      assert.deepEqual(first.items,[]);assert.equal(first.nextCursor,'B');assert.equal(first.scanned,2);
+      const second=await f.ledger.listStockAlerts(f.db,{limit:2,after:first.nextCursor!});
+      assert.equal(second.nextCursor,'D');
+      await f.ledger.upsertProduct(f.db,{sku:'D',productName:'Renamed',stockQuantity:25,operatorId:'admin'});
+      assert.equal(f.raw.prepare("SELECT min_stock_alert FROM inventory WHERE sku='D'").get()?.min_stock_alert,19);
+      await f.ledger.upsertProduct(f.db,{sku:'D',productName:'Renamed',stockQuantity:25,minStockAlert:0,operatorId:'admin'});
+      assert.equal(f.raw.prepare("SELECT min_stock_alert FROM inventory WHERE sku='D'").get()?.min_stock_alert,0);
+      const list=await f.ledger.listProducts(f.db,{search:'D'});
+      assert.equal(list.items.find(x=>x.sku==='D')?.min_stock_alert,0);
+    }finally{f.raw.close();}
+  });
+  it('requires admin for alert settings and pool preview, saves actual threshold and returns no-store',async()=>{
+    const f=fixture();
+    try{
+      const forbidden=new Error('forbidden'),app=new Hono();
+      app.use('*',async(c,next)=>{const role=c.req.header('X-Test-Role');if(role)c.set('staffClaims',{role,sub:'fixture-admin',allowedShopIds:[]});await next();});
+      app.route('/api/v1/inventory',createInventoryRoutes({ledgerService:f.ledger,
+        enforceRbac(c,opts){if(!opts.allowedRoles?.includes(c.get('staffClaims')!.role))throw forbidden;},isForbiddenError:e=>e===forbidden}));
+      const req=(path:string,role='ADMIN',method='GET',body?:unknown)=>app.request('/api/v1/inventory'+path,
+        {method,headers:{'X-Test-Role':role,'Content-Type':'application/json'},...(body===undefined?{}:{body:JSON.stringify(body)})},{DB:f.db});
+      assert.equal((await req('/stock-alerts','')).status,401);
+      assert.equal((await req('/stock-alerts','PACKER','PUT',{masterSku:'D',threshold:1,expectedThreshold:20})).status,403);
+      const result=await req('/stock-alerts','ADMIN','PUT',{masterSku:'D',threshold:21,expectedThreshold:20});
+      assert.equal(result.status,200);assert.equal(result.headers.get('Cache-Control'),'no-store');
+      assert.equal((await result.json() as any).data.threshold,21);
+      assert.equal((await req('/stock-alerts','ADMIN','PUT',{masterSku:'D',threshold:22,expectedThreshold:20})).status,409);
+      assert.equal((await req('/stock-alerts?limit=101')).status,400);
+      assert.equal((await req('/pool-recipes/preview','PACKER','POST',{poolId:null,components})).status,403);
+      const preview=await req('/pool-recipes/preview','ADMIN','POST',{poolId:null,components});
+      assert.equal(preview.status,200);assert.equal((await preview.json() as any).data.sellableSets,300);
+    }finally{f.raw.close();}
   });
 });

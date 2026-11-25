@@ -791,7 +791,7 @@ export class InventoryLedgerService {
       stock_quantity: Number(r.stock_quantity || 0),
       reserved_quantity: Number(r.reserved_quantity || 0),
       available_stock: Number(r.available_stock || 0),
-      min_stock_alert: Number(r.min_stock_alert || 10),
+      min_stock_alert: Number(r.min_stock_alert ?? 10),
       cost_price: Number(r.cost_price || 0),
       selling_price: Number(r.selling_price || 0),
       daily_sales_velocity: Number(r.daily_sales_velocity || 0),
@@ -836,6 +836,9 @@ export class InventoryLedgerService {
     if (!cleanSku) {
       throw new InventoryLedgerError('INVALID_INPUT', 400, 'SKU is required.');
     }
+    if (input.minStockAlert !== undefined && (!Number.isSafeInteger(input.minStockAlert) || input.minStockAlert < 0)) {
+      throw new InventoryLedgerError('INVALID_STOCK_ALERT_THRESHOLD',400,'Threshold must be a nonnegative integer.');
+    }
     const cleanName = String(input?.productName ?? (input as any)?.variantName ?? '').trim();
     if (!cleanName) {
       throw new InventoryLedgerError('INVALID_INPUT', 400, 'productName is required.');
@@ -858,7 +861,7 @@ export class InventoryLedgerService {
         product_name = excluded.product_name,
         shelf_location = COALESCE(excluded.shelf_location, inventory.shelf_location),
         stock_quantity = COALESCE(excluded.stock_quantity, inventory.stock_quantity),
-        min_stock_alert = COALESCE(excluded.min_stock_alert, inventory.min_stock_alert),
+        min_stock_alert = COALESCE(?, inventory.min_stock_alert),
         cost_price = COALESCE(excluded.cost_price, inventory.cost_price),
         selling_price = COALESCE(excluded.selling_price, inventory.selling_price),
         updated_at = excluded.updated_at;
@@ -893,7 +896,8 @@ export class InventoryLedgerService {
       input.minStockAlert ?? 10,
       input.costPrice ?? 0,
       input.sellingPrice ?? 0,
-      now
+      now,
+      input.minStockAlert ?? null
     );
 
     const prodStmt = db.prepare(prodQuery).bind(
@@ -1977,6 +1981,56 @@ export class InventoryLedgerService {
   /**
    * Reorder Point (ROP) Alerts: (daily_sales_velocity * lead_time_days) + safety_buffer.
    */
+  /** Owner threshold uses the canonical physical SKU field, not a second settings table. */
+  async updateStockAlertThreshold(db:D1Database,input:unknown) {
+    const raw=input as Record<string,unknown>|null;
+    if(!raw||typeof raw!=='object'||Array.isArray(raw)||typeof raw.masterSku!=='string'||
+       !raw.masterSku||raw.masterSku!==raw.masterSku.trim()||raw.masterSku.length>256||
+       typeof raw.threshold!=='number'||!Number.isSafeInteger(raw.threshold)||raw.threshold<0||
+       typeof raw.expectedThreshold!=='number'||!Number.isSafeInteger(raw.expectedThreshold)||raw.expectedThreshold<0) {
+      throw new InventoryLedgerError('INVALID_STOCK_ALERT_THRESHOLD',400,'Provide an exact SKU and nonnegative integer threshold and expectedThreshold.');
+    }
+    const row=await db.prepare(`
+      UPDATE inventory SET min_stock_alert=?,updated_at=MAX(updated_at+1,?)
+      WHERE sku=? AND min_stock_alert=? RETURNING sku,min_stock_alert,stock_quantity,reserved_quantity
+    `).bind(raw.threshold,Date.now(),raw.masterSku,raw.expectedThreshold).first<{
+      sku:string;min_stock_alert:number;stock_quantity:number;reserved_quantity:number;
+    }>();
+    const current=row??await db.prepare('SELECT sku,min_stock_alert,stock_quantity,reserved_quantity FROM inventory WHERE sku=?')
+      .bind(raw.masterSku).first<{sku:string;min_stock_alert:number;stock_quantity:number;reserved_quantity:number}>();
+    if(!current) throw new InventoryLedgerError('SKU_NOT_FOUND',404,'Physical SKU not found.');
+    if(current.min_stock_alert!==raw.threshold)
+      throw new InventoryLedgerError('STOCK_ALERT_THRESHOLD_CONFLICT',409,'Threshold changed; reload before saving.');
+    return {masterSku:current.sku,threshold:current.min_stock_alert,replayed:!row,
+      available:current.stock_quantity-current.reserved_quantity};
+  }
+
+  /** Bounded keyset scan: at most 101 canonical SKU rows per request, no polling or COUNT. */
+  async listStockAlerts(db:D1Database,input:{after?:string;limit?:number}={}) {
+    const after=input.after??'',limit=input.limit??50;
+    if(typeof after!=='string'||after.length>256||!Number.isSafeInteger(limit)||limit<1||limit>100)
+      throw new InventoryLedgerError('INVALID_STOCK_ALERT_PAGE',400,'Invalid cursor or page size.');
+    const rows=(await db.prepare(`
+      SELECT i.sku,i.product_name,i.stock_quantity,i.reserved_quantity,i.min_stock_alert,p.status
+      FROM inventory i LEFT JOIN inventory_products p ON p.sku=i.sku
+      WHERE i.sku>? ORDER BY i.sku LIMIT ?
+    `).bind(after,limit+1).all<{
+      sku:string;product_name:string;stock_quantity:number;reserved_quantity:number;min_stock_alert:number;status:string|null;
+    }>()).results??[];
+    const page=rows.slice(0,limit);
+    const items=page.filter(r=>r.status!=='HIDDEN').flatMap(r=>{
+      const physical=r.stock_quantity,reserved=r.reserved_quantity,threshold=r.min_stock_alert;
+      const valid=Number.isSafeInteger(physical)&&Number.isSafeInteger(reserved)&&Number.isSafeInteger(threshold)&&
+        physical>=0&&reserved>=0&&reserved<=physical&&threshold>=0;
+      const available=valid?physical-reserved:null;
+      const state=!valid?'RECONCILIATION_REQUIRED':available===0?'OUT_OF_STOCK':
+        threshold>0&&available!<=threshold?'LOW_STOCK':null;
+      return state?[{masterSku:r.sku,productName:r.product_name,physical,reserved,available,threshold,state}]:[];
+    });
+    return {scope:'TOTAL',items,scanned:page.length,nextCursor:rows.length>limit?page[page.length-1].sku:null};
+  }
+
+
   async getRopWarnings(db: D1Database): Promise<ReadonlyArray<RopWarningItem>> {
     const query = `
       SELECT
@@ -2002,14 +2056,14 @@ export class InventoryLedgerService {
       const leadTime = Number(r.lead_time_days || 7);
       const safety = Number(r.safety_buffer || 5);
       const ropThreshold = Math.round(velocity * leadTime + safety);
-      const targetBuffer = Math.max(30 * velocity, Number(r.min_stock_alert || 10) * 2);
+      const targetBuffer = Math.max(30 * velocity, Number(r.min_stock_alert ?? 10) * 2);
       const suggestedPoQuantity = Math.max(0, Math.round(targetBuffer - available));
 
       return {
         sku: r.sku,
         productName: r.product_name,
         availableStock: available,
-        minStockAlert: Number(r.min_stock_alert || 10),
+        minStockAlert: Number(r.min_stock_alert ?? 10),
         ropThreshold,
         dailySalesVelocity: velocity,
         leadTimeDays: leadTime,
