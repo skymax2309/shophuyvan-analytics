@@ -7,6 +7,7 @@ import { Hono } from 'hono';
 import { createInventoryRoutes } from '../../services/app/src/modules/inventory/inventory.routes.ts';
 import { SkuMappingService } from '../../services/app/src/modules/inventory/sku-mapping.service.ts';
 import { InventoryService } from '../../services/app/src/modules/inventory/inventory.service.ts';
+import { InventoryPoolService } from '../../services/app/src/modules/inventory/inventory-pool.service.ts';
 
 describe('Phase 4 Unit: Master SKU Mapping & Inventory Hash Diffing', () => {
   it('should calculate channel stock accurately using combo conversion ratios', () => {
@@ -362,5 +363,152 @@ describe('R39 immutable variant recipe drafts with real migrations', () => {
       assert.equal((await get('ADMIN',f.db,query+'&version=0')).status,400);
       assert.equal((await get('ADMIN',f.db,query+'&version=1')).status,200);
     } finally {f.raw.close();old.raw.close();}
+  });
+});
+
+
+describe('R39 draft pool allocation against canonical inventory', () => {
+  function fixture(migrate=true) {
+    const raw=new DatabaseSync(':memory:');
+    raw.exec('PRAGMA foreign_keys=ON');
+    const dir=new URL('../../services/app/migrations/',import.meta.url);
+    for(const file of readdirSync(dir).filter(f=>f.endsWith('.sql')).sort()) {
+      if(migrate||!file.startsWith('0015_')) raw.exec(readFileSync(new URL(file,dir),'utf8'));
+    }
+    raw.exec(`
+      INSERT INTO inventory(id,sku,product_name,stock_quantity,reserved_quantity,updated_at)
+      VALUES ('a','A','A',1000,0,1),('b','B','B',100,20,1);
+      INSERT INTO shops(id,channel,shop_id,shop_name,created_at,updated_at)
+      VALUES ('i1','shopee','s1','Shop 1',1,1),('i2','lazada','s1','Shop 2',1,1),('i3','shopee','s2','Shop 3',1,1);
+    `);
+    return {raw,db:createD1(raw),service:new InventoryPoolService()};
+  }
+  async function pools(f:ReturnType<typeof fixture>) {
+    const a=await f.service.createPool(f.db,{name:'Kho 1',operationId:'create-1'},'admin');
+    const b=await f.service.createPool(f.db,{name:'Kho 2',operationId:'create-2'},'admin');
+    return [a.pool.id,b.pool.id];
+  }
+  const move=(operationId:string,fromPoolId:string|null,toPoolId:string|null,quantity:number,masterSku='A')=>
+    ({operationId,masterSku,fromPoolId,toPoolId,quantity});
+
+  it('preserves 1000 = 600 + 300 + 100 and transfers in both directions without touching stock or reservations',async()=>{
+    const f=fixture();
+    try {
+      const [a,b]=await pools(f);
+      const before=f.raw.prepare('SELECT sku,stock_quantity,reserved_quantity FROM inventory ORDER BY sku').all();
+      await f.service.transfer(f.db,move('t1',null,a,600),'admin');
+      await f.service.transfer(f.db,move('t2',null,b,300),'admin');
+      let x=await f.service.getAllocation(f.db,'A');
+      assert.equal(x.physical,1000);assert.equal(x.allocated,900);assert.equal(x.unallocatedPhysical,100);assert.equal(x.unallocatedAvailable,100);
+      assert.equal(x.activationState,'DRAFT');assert.equal(x.state,'READY');
+      assert.equal(x.allocations.find(p=>p.poolId===a)?.quantity,600);
+      await f.service.transfer(f.db,move('t3',a,b,50),'admin');
+      await f.service.transfer(f.db,move('t4',b,null,350),'admin');
+      x=await f.service.getAllocation(f.db,'A');
+      assert.equal(x.allocated,550);assert.equal(x.unallocatedPhysical,450);
+      assert.deepEqual(x.allocations,[{poolId:a,quantity:550}]);
+      await f.service.transfer(f.db,move('t5',null,b,80,'B'),'admin');
+      const y=await f.service.getAllocation(f.db,'B');
+      assert.equal(y.unallocatedPhysical,20);assert.equal(y.unallocatedReserved,20);assert.equal(y.unallocatedAvailable,0);
+      assert.deepEqual(f.raw.prepare('SELECT sku,stock_quantity,reserved_quantity FROM inventory ORDER BY sku').all(),before);
+      assert.equal(f.raw.prepare('SELECT COUNT(*) AS n FROM stock_movements_ledger').get()?.n,0);
+    }finally{f.raw.close();}
+  });
+  it('rejects over-allocation, reserved stock, wrong pool and stale canonical balances without partial writes',async()=>{
+    const f=fixture();
+    try {
+      const [a,b]=await pools(f);
+      await f.service.transfer(f.db,move('t1',null,a,600),'admin');
+      await assert.rejects(f.service.transfer(f.db,move('t2',null,b,401),'admin'),/POOL_INSUFFICIENT_SOURCE/);
+      await assert.rejects(f.service.transfer(f.db,move('t3',a,b,601),'admin'),/POOL_INSUFFICIENT_SOURCE/);
+      await assert.rejects(f.service.transfer(f.db,move('t4',null,b,81,'B'),'admin'),/POOL_INSUFFICIENT_SOURCE/);
+      await assert.rejects(f.service.transfer(f.db,move('t5',null,'unknown',1),'admin'),/POOL_NOT_FOUND/);
+      await assert.rejects(f.service.transfer(f.db,move('t6',a,a,1),'admin'),/INVALID_POOL_INPUT/);
+      await assert.rejects(f.service.transfer(f.db,move('t7',a,b,1.5),'admin'),/INVALID_POOL_INPUT/);
+      f.raw.exec("UPDATE inventory SET stock_quantity=500 WHERE sku='A'");
+      const stale=await f.service.getAllocation(f.db,'A');
+      assert.equal(stale.state,'RECONCILIATION_REQUIRED');assert.equal(stale.unallocatedAvailable,null);
+      await assert.rejects(f.service.transfer(f.db,move('t8',a,b,1),'admin'),/POOL_ALLOCATION_STALE/);
+      assert.equal(f.raw.prepare('SELECT COUNT(*) AS n FROM inventory_pool_draft_transfers').get()?.n,1);
+      assert.equal(f.raw.prepare('SELECT quantity FROM inventory_pool_draft_balances').get()?.quantity,600);
+    }finally{f.raw.close();}
+  });
+  it('enforces transfer idempotency, recovers a committed timeout and rolls back trigger side effects on failure',async()=>{
+    const f=fixture();
+    try {
+      const [a,b]=await pools(f),input=move('t1',null,a,600);
+      await f.service.transfer(f.db,input,'admin');
+      assert.equal((await f.service.transfer(f.db,input,'admin')).replayed,true);
+      await assert.rejects(f.service.transfer(f.db,{...input,quantity:601},'admin'),/POOL_OPERATION_CONFLICT/);
+      f.raw.exec("CREATE TRIGGER fixture_fail BEFORE INSERT ON inventory_pool_draft_balances WHEN NEW.pool_id='"+b+"' BEGIN SELECT RAISE(ABORT,'fixture allocation failure'); END;");
+      await assert.rejects(f.service.transfer(f.db,move('t2',a,b,50),'admin'),/fixture allocation failure/);
+      assert.equal(f.raw.prepare('SELECT quantity FROM inventory_pool_draft_balances WHERE pool_id=?').get(a)?.quantity,600);
+      assert.equal(f.raw.prepare('SELECT COUNT(*) AS n FROM inventory_pool_draft_transfers').get()?.n,1);
+      f.raw.exec('DROP TRIGGER fixture_fail');
+      const wrapped={...f.db,prepare(sql:string){
+        const stmt=f.db.prepare(sql);
+        if(!sql.startsWith('INSERT INTO inventory_pool_draft_transfers'))return stmt;
+        return {...stmt,bind(...args:unknown[]){
+          const bound=stmt.bind(...args);
+          return {...bound,async run(){await bound.run();throw new Error('fixture committed timeout');}};
+        }};
+      }};
+      const replay=await f.service.transfer(wrapped,move('t3',a,b,50),'admin');
+      assert.equal(replay.replayed,true);
+      const x=await f.service.getAllocation(f.db,'A');
+      assert.equal(x.allocations.find(p=>p.poolId===a)?.quantity,550);
+      assert.equal(x.allocations.find(p=>p.poolId===b)?.quantity,50);
+    }finally{f.raw.close();}
+  });
+  it('serializes competing allocations at the SQL statement and assigns exact channel/shop with version checks',async()=>{
+    const f=fixture();
+    try {
+      const [a,b]=await pools(f);
+      const results=await Promise.allSettled([
+        f.service.transfer(f.db,move('t1',null,a,600),'admin'),
+        f.service.transfer(f.db,move('t2',null,b,600),'admin')
+      ]);
+      assert.equal(results.filter(r=>r.status==='fulfilled').length,1);
+      assert.equal((await f.service.getAllocation(f.db,'A')).allocated,600);
+      assert.equal((await f.service.listPools(f.db,{limit:1})).items.length,1);
+      assert.equal((await f.service.createPool(f.db,{name:'Kho 1',operationId:'create-1'},'admin')).replayed,true);
+      await assert.rejects(f.service.createPool(f.db,{name:'Kho 1',operationId:'another'},'admin'),/POOL_NAME_CONFLICT/);
+      const x={channel:'shopee',shopId:'s1',poolId:a,expectedVersion:0,operationId:'assign1'};
+      assert.equal((await f.service.getAssignment(f.db,x)).assignment,null);
+      assert.equal((await f.service.assignShop(f.db,x,'admin')).assignment.version,1);
+      assert.equal((await f.service.assignShop(f.db,x,'admin')).replayed,true);
+      assert.equal((await f.service.getAssignment(f.db,{channel:'lazada',shopId:'s1'})).assignment,null);
+      await f.service.assignShop(f.db,{...x,shopId:'s2',operationId:'assign2'},'admin');
+      assert.equal((await f.service.getAssignment(f.db,{channel:'shopee',shopId:'s2'})).assignment?.poolId,a);
+      await assert.rejects(f.service.assignShop(f.db,{...x,poolId:b,operationId:'stale'},'admin'),/POOL_ASSIGNMENT_CONFLICT/);
+      const updated=await f.service.assignShop(f.db,{...x,poolId:null,expectedVersion:1,operationId:'assign3'},'admin');
+      assert.equal(updated.assignment.version,2);assert.equal(updated.assignment.poolId,null);
+      await assert.rejects(f.service.assignShop(f.db,{...x,shopId:'i1'},'admin'),/SHOP_NOT_FOUND/);
+      assert.equal((await f.service.getAllocation(f.db,'A')).allocated,600);
+    }finally{f.raw.close();}
+  });
+  it('exposes authenticated draft pool routes and fails closed without migration',async()=>{
+    const f=fixture(),old=fixture(false);
+    try{
+      const forbidden=new Error('forbidden'),app=new Hono();
+      app.use('*',async(c,next)=>{const role=c.req.header('X-Test-Role');if(role)c.set('staffClaims',{role,sub:'fixture-admin',allowedShopIds:[]});await next();});
+      app.route('/api/v1/inventory',createInventoryRoutes({ledgerService:{} as any,
+        enforceRbac(c,opts){if(!opts.allowedRoles?.includes(c.get('staffClaims')!.role))throw forbidden;},isForbiddenError:e=>e===forbidden}));
+      const request=(path:string,role='ADMIN',method='GET',body?:unknown,db=f.db)=>app.request('/api/v1/inventory'+path,
+        {method,headers:{'X-Test-Role':role,'Content-Type':'application/json'},...(body===undefined?{}:{body:JSON.stringify(body)})},{DB:db});
+      assert.equal((await request('/pools','')).status,401);
+      assert.equal((await request('/pools','PACKER','POST',{name:'Kho',operationId:'create'})).status,403);
+      assert.equal((await request('/pools','ADMIN','GET',undefined,old.db)).status,503);
+      const response=await request('/pools','ADMIN','POST',{name:'Kho 1',operationId:'create'});
+      assert.equal(response.status,200);assert.equal(response.headers.get('Cache-Control'),'no-store');
+      const id=(await response.json() as any).data.pool.id;
+      assert.equal((await request('/pool-transfers','ADMIN','POST',move('transfer',null,id,600))).status,200);
+      const read=await request('/pool-allocations?masterSku=A');
+      assert.equal((await read.json() as any).data.unallocatedAvailable,400);
+      assert.equal((await request('/shop-pool-assignments','ADMIN','PUT',{channel:'shopee',shopId:'s1',poolId:id,expectedVersion:0,operationId:'assign'})).status,200);
+      const assigned=await request('/shop-pool-assignments?channel=shopee&shopId=s1');
+      assert.equal((await assigned.json() as any).data.assignment.poolId,id);
+      assert.equal((await request('/pool-transfers','ADMIN','POST',move('over',null,id,401))).status,409);
+    }finally{f.raw.close();old.raw.close();}
   });
 });

@@ -26,6 +26,7 @@ import {
 import { InventoryLedgerError } from './inventory-ledger.service.ts';
 import type { InventoryLedgerService, ProductStatusTab } from './inventory-ledger.service.ts';
 import { InventoryService } from './inventory.service.ts';
+import { InventoryPoolService } from './inventory-pool.service.ts';
 import { RecipeValidationError, SkuMappingService } from './sku-mapping.service.ts';
 
 export type InventoryRouteVariables = { staffClaims?: StaffJwtClaims };
@@ -485,6 +486,28 @@ export function createInventoryRoutes(deps: InventoryRouteDeps) {
   // ==============================================================================
   // Channel SKU Mappings & Sync Endpoints
   // ==============================================================================
+
+  // Draft pool configuration. Never consumed by the current order lifecycle.
+  const poolService = new InventoryPoolService();
+  const poolRequest = async (c: InventoryContext, run: (db:D1Database, actor:string)=>Promise<unknown>) => {
+    c.header('Cache-Control','no-store');
+    try {
+      const claims=requireClaims(c);
+      if(!claims) return unauthorized(c);
+      deps.enforceRbac(c,{allowedRoles:['ADMIN']});
+      return c.json(createSuccessResponse(await run(getDb(c),claims.sub)));
+    } catch(err) { return fail(c,deps,err); }
+  };
+  routes.get('/pools', c=>poolRequest(c,db=>{
+    const q=c.req.query();
+    return poolService.listPools(db,{after:q.after,limit:q.limit===undefined?undefined:Number(q.limit)});
+  }));
+  routes.post('/pools', c=>poolRequest(c,async(db,actor)=>poolService.createPool(db,await c.req.json().catch(()=>null),actor)));
+  routes.get('/pool-allocations', c=>poolRequest(c,db=>poolService.getAllocation(db,c.req.query('masterSku'))));
+  routes.post('/pool-transfers', c=>poolRequest(c,async(db,actor)=>poolService.transfer(db,await c.req.json().catch(()=>null),actor)));
+  routes.get('/shop-pool-assignments', c=>poolRequest(c,db=>poolService.getAssignment(db,c.req.query())));
+  routes.put('/shop-pool-assignments', c=>poolRequest(c,async(db,actor)=>poolService.assignShop(db,await c.req.json().catch(()=>null),actor)));
+
 
   // Draft configuration only. The live inventory lifecycle does not consume these versions yet.
   routes.get('/recipes', async (c) => {
