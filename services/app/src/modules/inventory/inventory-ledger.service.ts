@@ -575,6 +575,103 @@ export class InventoryLedgerService {
   // Order Lifecycle Hooks
   // ==============================================================================
 
+  // Candidate only: no runtime caller or activation endpoint until catalog and all writers are cut over.
+  private poolLifecycleError(err: unknown): never {
+    if (err instanceof InventoryLedgerError) throw err;
+    const message=getErrorMessage(err);
+    if (/no such table:.*inventory_(?:pool_runtime|order_reservation|active_recipe)/i.test(message) ||
+        /no such column:.*marketplace_(?:item|variant)_id/i.test(message))
+      throw new InventoryLedgerError('MIGRATION_0016_REQUIRED',503,'Order reservation storage is not ready.');
+    for(const code of ['POOL_RUNTIME_DISABLED','ORDER_NOT_RESERVABLE','ORDER_POOL_ASSIGNMENT_CHANGED',
+      'ORDER_LEGACY_MOVEMENT_EXISTS','ORDER_LINE_LIMIT','ORDER_RECIPE_MAPPING_REQUIRED','ORDER_COMPONENT_LIMIT',
+      'ORDER_POOL_INSUFFICIENT_OR_STALE','ORDER_RESERVATION_TRANSITION_INVALID'] as const) {
+      if(message.includes(code)) throw new InventoryLedgerError(code,code==='POOL_RUNTIME_DISABLED'?503:409,code);
+    }
+    throw err;
+  }
+
+  async readPoolOrderReservation(db:D1Database,orderId:string) {
+    try {
+      const row=await db.prepare('SELECT * FROM inventory_order_reservations WHERE order_id=?').bind(orderId).first<{
+        id:string;order_id:string;channel:string;shop_id:string;order_sn:string;pool_id:string|null;
+        assignment_version:number;state:'RESERVED'|'FULFILLED'|'CANCELLED';created_at:number;
+      }>();
+      if(!row)return null;
+      const lines=(await db.prepare('SELECT * FROM inventory_order_reservation_lines WHERE reservation_id=? ORDER BY order_item_id')
+        .bind(row.id).all<{order_item_id:string;item_id:string;variant_id:string;sold_sku:string;sold_quantity:number;recipe_version_id:string;recipe_version:number;components_json:string}>()).results??[];
+      const components=(await db.prepare('SELECT master_sku,quantity FROM inventory_order_reservation_components WHERE reservation_id=? ORDER BY master_sku')
+        .bind(row.id).all<{master_sku:string;quantity:number}>()).results??[];
+      if(!lines.length||!components.length)throw new InventoryLedgerError('RESERVATION_READBACK_INCOMPLETE',503,'Reservation snapshot is incomplete.');
+      return {id:row.id,orderId:row.order_id,channel:row.channel,shopId:row.shop_id,orderSn:row.order_sn,
+        poolId:row.pool_id,assignmentVersion:row.assignment_version,state:row.state,createdAt:row.created_at,
+        lines:lines.map(l=>({orderItemId:l.order_item_id,itemId:l.item_id,variantId:l.variant_id,soldSku:l.sold_sku,
+          soldQuantity:l.sold_quantity,recipeVersionId:l.recipe_version_id,recipeVersion:l.recipe_version,components:JSON.parse(l.components_json)})),
+        components:components.map(c=>({masterSku:c.master_sku,quantity:c.quantity}))};
+    }catch(err){return this.poolLifecycleError(err);}
+  }
+
+  private validatePoolOrderCandidateInput(orderId:string,operatorId:string) {
+    for(const value of [orderId,operatorId]) {
+      if(typeof value!=='string'||!value||value!==value.trim()||value.length>256)
+        throw new InventoryLedgerError('INVALID_ORDER_RESERVATION_INPUT',400,'Exact order and operator IDs are required.');
+    }
+  }
+
+  /** SQL triggers snapshot the actual order, validate all components and write all or none. */
+  async reservePoolOrderCandidate(db:D1Database,orderId:string,operatorId:string) {
+    this.validatePoolOrderCandidateInput(orderId,operatorId);
+    try {
+      const prior=await this.readPoolOrderReservation(db,orderId);
+      if(prior)return {reservation:prior,replayed:true};
+      try {
+        const result=await db.prepare(`
+          INSERT INTO inventory_order_reservations(id,order_id,channel,shop_id,order_sn,pool_id,assignment_version,state,created_by,created_at)
+          SELECT ?,o.id,o.channel,o.shop_id,o.order_sn,a.pool_id,COALESCE(a.version,0),'RESERVED',?,?
+          FROM orders o LEFT JOIN inventory_shop_pool_drafts a ON a.channel=o.channel AND a.shop_id=o.shop_id
+          WHERE o.id=?
+        `).bind(crypto.randomUUID(),operatorId,Date.now(),orderId).run();
+        if(result.meta?.changes!==1)throw new InventoryLedgerError('ORDER_NOT_FOUND',404,'Canonical order not found.');
+      }catch(err){
+        const recovered=await this.readPoolOrderReservation(db,orderId);
+        if(recovered)return {reservation:recovered,replayed:true};
+        throw err;
+      }
+      const saved=await this.readPoolOrderReservation(db,orderId);
+      if(!saved)throw new InventoryLedgerError('RESERVATION_READBACK_INCOMPLETE',503,'Reservation could not be verified.');
+      return {reservation:saved,replayed:false};
+    }catch(err){return this.poolLifecycleError(err);}
+  }
+
+  /** Uses the immutable snapshot, never resolves current recipe or current shop pool. */
+  async transitionPoolOrderCandidate(db:D1Database,orderId:string,eventType:'FULFILL'|'CANCEL',operatorId:string) {
+    this.validatePoolOrderCandidateInput(orderId,operatorId);
+    if(eventType!=='FULFILL'&&eventType!=='CANCEL')throw new InventoryLedgerError('INVALID_ORDER_RESERVATION_INPUT',400,'Invalid transition.');
+    try {
+      const snapshot=await this.readPoolOrderReservation(db,orderId);
+      if(!snapshot)throw new InventoryLedgerError('ORDER_RESERVATION_NOT_FOUND',404,'Reservation not found.');
+      const readEvent=()=>db.prepare('SELECT id FROM inventory_order_reservation_events WHERE reservation_id=? AND event_type=?')
+        .bind(snapshot.id,eventType).first<{id:string}>();
+      const replay=async()=>{
+        const reservation=await this.readPoolOrderReservation(db,orderId);
+        if(!reservation)throw new InventoryLedgerError('RESERVATION_READBACK_INCOMPLETE',503,'Reservation could not be verified.');
+        return {reservation,replayed:true};
+      };
+      if(await readEvent())return replay();
+      try {
+        await db.prepare('INSERT INTO inventory_order_reservation_events(id,reservation_id,event_type,created_by,created_at) VALUES(?,?,?,?,?)')
+          .bind(crypto.randomUUID(),snapshot.id,eventType,operatorId,Date.now()).run();
+      }catch(err){
+        if(await readEvent())return replay();
+        throw err;
+      }
+      const reservation=await this.readPoolOrderReservation(db,orderId);
+      if(!reservation||reservation.state!==(eventType==='FULFILL'?'FULFILLED':'CANCELLED'))
+        throw new InventoryLedgerError('RESERVATION_READBACK_INCOMPLETE',503,'Transition could not be verified.');
+      return {reservation,replayed:false};
+    }catch(err){return this.poolLifecycleError(err);}
+  }
+
+
   private async resolveMasterSkuAndQty(
     db: D1Database,
     shopId: string,
