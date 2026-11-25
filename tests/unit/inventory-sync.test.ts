@@ -895,3 +895,64 @@ describe('R39 disabled-by-default pool order reservation candidate', () => {
     }finally{f.raw.close();}
   });
 });
+
+describe('R39 canonical catalog storage and checkpoint',()=>{
+  function fixture(){
+    const raw=new DatabaseSync(':memory:');
+    raw.exec('PRAGMA foreign_keys=ON');
+    const dir=new URL('../../services/app/migrations/',import.meta.url);
+    for(const file of readdirSync(dir).filter(f=>f.endsWith('.sql')).sort())raw.exec(readFileSync(new URL(file,dir),'utf8'));
+    raw.exec("INSERT INTO shops(id,channel,shop_id,shop_name,created_at,updated_at) VALUES ('s1','shopee','shop-1','Fixture',1,1),('s2','lazada','shop-1','Fixture',1,1),('s3','tiktok','shop-1','Fixture',1,1); INSERT INTO inventory(id,sku,product_name,stock_quantity,reserved_quantity,updated_at) VALUES('a','A','A',600,30,1)");
+    return {raw,db:createD1(raw),service:new SkuMappingService()};
+  }
+  const variant=(id='1',sku:string|null='A',stock=10)=>({externalItemId:'101',externalVariantId:id,externalSku:sku,title:'Fixture',variantName:null,price:0,stockQuantity:stock,stockSource:'SHOPEE_AVAILABLE' as const,status:'NORMAL',imageUrl:'https://example.test/item.png'});
+  const page=(products=[variant()],hasMore=false)=>({channelId:'shopee' as const,shopId:'shop-1',products,hasMore,...(hasMore?{nextCursor:'10'}:{})});
+  it('persists exact variants, keeps physical stock unchanged, skips unchanged rows and exposes mapping state',async()=>{
+    const f=fixture();try{
+      const first=await f.service.saveCatalogPage(f.db,page([variant(),variant('2',null,0)]),{operationId:'one',expectedRevision:0,cursor:null});
+      assert.equal(first.revision,1);assert.equal(first.completed,true);
+      f.raw.exec('UPDATE inventory_catalog_variants SET changed_at=1');
+      const again=await f.service.saveCatalogPage(f.db,page([variant('2',null,0),variant()]),{operationId:'two',expectedRevision:1,cursor:null});
+      assert.equal(again.revision,2);
+      assert.deepEqual(f.raw.prepare('SELECT changed_at FROM inventory_catalog_variants ORDER BY variant_id').all().map(r=>r.changed_at),[1,1]);
+      const replay=await f.service.saveCatalogPage(f.db,page([variant(),variant('2',null,0)]),{operationId:'two',expectedRevision:1,cursor:null});
+      assert.equal(replay.replayed,true);
+      await assert.rejects(f.service.saveCatalogPage(f.db,page([variant('1','A',99)]),{operationId:'two',expectedRevision:1,cursor:null}),/Operation already used/);
+      await f.service.saveCatalogPage(f.db,page([variant('1','A',99),variant('2',null,0)]),{operationId:'three',expectedRevision:2,cursor:null});
+      const times=f.raw.prepare('SELECT changed_at FROM inventory_catalog_variants ORDER BY variant_id').all();
+      assert.ok(Number(times[0].changed_at)>1);assert.equal(times[1].changed_at,1);
+      await f.service.saveVariantRecipe(f.db,{channel:'shopee',shopId:'shop-1',itemId:'101',variantId:'1',expectedVersion:0,operationId:'draft',components:[{masterSku:'A',quantity:1}]},'admin');
+      const list=await f.service.listCatalogVariants(f.db,{channel:'shopee',shopId:'shop-1',limit:1});
+      assert.equal(list.items[0].mappingState,'DRAFT');assert.equal(list.items[0].stockQuantity,99);assert.equal(list.items[0].imageUrl,'https://example.test/item.png');
+      const last=await f.service.listCatalogVariants(f.db,{channel:'shopee',shopId:'shop-1',...list.nextCursor!,limit:1});
+      assert.equal(last.items[0].externalSku,null);assert.equal(last.items[0].stockQuantity,0);assert.equal(last.items[0].mappingState,'PENDING_MAPPING');assert.equal(last.nextCursor,null);
+      assert.equal(f.raw.prepare("SELECT stock_quantity FROM inventory WHERE sku='A'").get()?.stock_quantity,600);
+      assert.equal(f.raw.prepare('SELECT COUNT(*) n FROM inventory_active_recipe_versions').get()?.n,0);
+    }finally{f.raw.close();}
+  });
+  it('scopes checkpoints by channel and shop, rejects invalid cursor or duplicate keys, rolls back page failures',async()=>{
+    const f=fixture();try{
+      const first=await f.service.saveCatalogPage(f.db,page([variant()],true),{operationId:'p1',expectedRevision:0,cursor:null});
+      assert.equal(first.nextCursor,'10');assert.equal(first.completed,false);
+      const resume=await f.service.getCatalogCheckpoint(f.db,{channel:'shopee',shopId:'shop-1'});
+      assert.equal(resume.revision,1);assert.equal(resume.nextCursor,'10');assert.equal(resume.completed,false);
+      await assert.rejects(f.service.saveCatalogPage(f.db,page(),{operationId:'stale',expectedRevision:1,cursor:null}),/checkpoint/i);
+      await assert.rejects(f.service.saveCatalogPage(f.db,page([variant(),variant()]),{operationId:'dup',expectedRevision:1,cursor:'10'}),/Invalid catalog/);
+      await assert.rejects(f.service.saveCatalogPage(f.db,{...page(),shopId:'unknown'},{operationId:'wrong',expectedRevision:0,cursor:null}),/Canonical shop/);
+      f.raw.exec("CREATE TRIGGER fixture_catalog_fail BEFORE INSERT ON inventory_catalog_variants WHEN NEW.variant_id='3' BEGIN SELECT RAISE(ABORT,'fixture failure'); END");
+      await assert.rejects(f.service.saveCatalogPage(f.db,page([variant('3')]),{operationId:'p2',expectedRevision:1,cursor:'10'}),/fixture failure/);
+      assert.equal(f.raw.prepare('SELECT revision FROM inventory_catalog_checkpoints').get()?.revision,1);
+      assert.equal(f.raw.prepare('SELECT COUNT(*) n FROM inventory_catalog_page_receipts').get()?.n,1);
+      f.raw.exec('DROP TRIGGER fixture_catalog_fail');
+      const timeoutDb=createD1(f.raw,{failBatch:false,throwAfterCommitWhen:sqls=>sqls.some(x=>x.includes('INSERT INTO inventory_catalog_page_receipts'))});
+      const recovered=await f.service.saveCatalogPage(timeoutDb,page([variant('3')]),{operationId:'p2',expectedRevision:1,cursor:'10'});
+      assert.equal(recovered.replayed,true);assert.equal(recovered.revision,2);
+      assert.equal((await f.service.getCatalogCheckpoint(f.db,{channel:'shopee',shopId:'shop-1'})).completed,true);
+      const lazada={...page(),channelId:'lazada' as const,products:[{...variant(),stockSource:'LAZADA_REPORTED' as const}]};
+      await f.service.saveCatalogPage(f.db,lazada,{operationId:'p1',expectedRevision:0,cursor:null});
+      assert.equal((await f.service.listCatalogVariants(f.db,{channel:'lazada',shopId:'shop-1'})).items.length,1);
+      assert.equal((await f.service.listCatalogVariants(f.db,{channel:'shopee',shopId:'shop-1'})).items.length,2);
+      assert.equal(f.raw.prepare('SELECT COUNT(*) n FROM inventory_catalog_checkpoints').get()?.n,2);
+    }finally{f.raw.close();}
+  });
+});

@@ -247,3 +247,38 @@ WHEN OLD.enabled=1 AND NEW.enabled=0 AND EXISTS(SELECT 1 FROM inventory_order_re
 BEGIN SELECT RAISE(ABORT,'POOL_RUNTIME_RECONCILIATION_REQUIRED'); END;
 CREATE TRIGGER trg_pool_guard_runtime_delete BEFORE DELETE ON inventory_pool_runtime
 BEGIN SELECT RAISE(ABORT,'POOL_RUNTIME_RECONCILIATION_REQUIRED'); END;
+
+-- Canonical marketplace catalog; reference data only, not warehouse balances.
+-- Candidate 0016 is not deployed; no existing physical stock or mappings are changed.
+CREATE TABLE inventory_catalog_variants (
+ channel TEXT NOT NULL CHECK(channel IN('shopee','lazada','tiktok')),
+ shop_id TEXT NOT NULL,
+ item_id TEXT NOT NULL,
+ variant_id TEXT NOT NULL,
+ content_json TEXT NOT NULL CHECK(json_valid(content_json)),
+ changed_at INTEGER NOT NULL,
+ PRIMARY KEY(channel,shop_id,item_id,variant_id)
+);
+CREATE TABLE inventory_catalog_checkpoints (
+ channel TEXT NOT NULL CHECK(channel IN('shopee','lazada','tiktok')),
+ shop_id TEXT NOT NULL,
+ revision INTEGER NOT NULL CHECK(revision BETWEEN 1 AND 9007199254740991),
+ next_cursor TEXT,
+ completed INTEGER NOT NULL CHECK(completed IN(0,1)),
+ updated_at INTEGER NOT NULL,
+ CHECK((completed=1 AND next_cursor IS NULL) OR (completed=0 AND next_cursor IS NOT NULL)),
+ PRIMARY KEY(channel,shop_id)
+);
+CREATE TABLE inventory_catalog_page_receipts (
+ channel TEXT NOT NULL CHECK(channel IN('shopee','lazada','tiktok')),
+ shop_id TEXT NOT NULL,
+ operation_id TEXT NOT NULL,
+ revision INTEGER NOT NULL CHECK(revision BETWEEN 1 AND 9007199254740991),
+ payload_sha256 TEXT NOT NULL CHECK(length(payload_sha256)=64),
+ next_cursor TEXT,
+ completed INTEGER NOT NULL CHECK(completed IN(0,1)),
+ variant_count INTEGER NOT NULL CHECK(variant_count BETWEEN 0 AND 500),
+ created_at INTEGER NOT NULL,
+ PRIMARY KEY(channel,shop_id,operation_id),
+ UNIQUE(channel,shop_id,revision)
+);

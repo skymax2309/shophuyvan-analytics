@@ -3,6 +3,8 @@
  * Links internal Master SKUs to external shop listings with combo ratio support.
  */
 
+import { catalogImageUrl, type NormalizedProductPage } from '../../../../../packages/contracts/channel-connector.contract.ts';
+
 export interface SkuChannelMappingEntity {
   readonly id: string;
   readonly tenant_id: string;
@@ -153,6 +155,147 @@ function recipeStorageError(err: unknown): never {
 
 
 export class SkuMappingService {
+  /** Internal trusted-adapter persistence. No public import endpoint; caller must authenticate source and shop. */
+  async saveCatalogPage(db: D1Database, page: NormalizedProductPage,
+    input: {operationId:string;expectedRevision:number;cursor:string|null}) {
+    const channel=page?.channelId, shopId=exactIdentifier(page?.shopId,'shopId');
+    const source=channel==='shopee'?'SHOPEE_AVAILABLE':channel==='lazada'?'LAZADA_REPORTED':
+      channel==='tiktok'?'TIKTOK_SELLER_CENTER_REPORTED':null;
+    const invalid=()=>{throw new RecipeValidationError('CATALOG_PAGE_INVALID','Invalid catalog page or checkpoint.');};
+    if(!source||!input||!Array.isArray(page.products)||page.products.length>500||typeof page.hasMore!=='boolean')invalid();
+    const operationId=exactIdentifier(input.operationId,'operationId'), revision=input.expectedRevision;
+    if(!Number.isSafeInteger(revision)||revision<0||revision>=Number.MAX_SAFE_INTEGER)invalid();
+    const cursor=input.cursor;
+    const validCursor=(v:unknown):v is string=>typeof v==='string'&&/^(0|[1-9][0-9]*)$/.test(v)&&Number.isSafeInteger(Number(v));
+    if(cursor!==null&&(!validCursor(cursor)||Number(cursor)<1))invalid();
+    const next=page.hasMore?page.nextCursor:null;
+    if(page.hasMore&&(!validCursor(next)||Number(next)<=Number(cursor??(channel==='tiktok'?'1':'0'))||!page.products.length))invalid();
+    if(!page.hasMore&&page.nextCursor!==undefined)invalid();
+    const boundedText=(v:unknown,max:number,nullable:boolean):string|null=>{
+      if(v===null&&nullable)return null;
+      if(typeof v!=='string'||!v.trim()||v.length>max||/[\u0000-\u001f\u007f]/u.test(v))invalid();
+      return v as string;
+    };
+    const number=(v:unknown,integer:boolean):number|null=>{
+      if(v===null)return null;
+      if(typeof v!=='number'||!Number.isFinite(v)||v<0||(integer&&!Number.isSafeInteger(v)))invalid();
+      return v as number;
+    };
+    const seen=new Set<string>();
+    const products=page.products.map(v=>{
+      if(!v||v.stockSource!==source||typeof v.externalItemId!=='string'||typeof v.externalVariantId!=='string'||
+        !/^\d{1,64}$/.test(v.externalItemId)||!/^\d{1,64}$/.test(v.externalVariantId))invalid();
+      const key=v.externalItemId+':'+v.externalVariantId;
+      if(seen.has(key))invalid();seen.add(key);
+      let imageUrl:string|null=null;
+      if(v.imageUrl!==undefined){
+        imageUrl=catalogImageUrl(v.imageUrl)??null;
+        if(!imageUrl)invalid();
+      }
+      return {externalItemId:v.externalItemId,externalVariantId:v.externalVariantId,
+        externalSku:boundedText(v.externalSku,256,true),title:boundedText(v.title,1024,false),
+        variantName:boundedText(v.variantName,1024,true),price:number(v.price,false),
+        stockQuantity:number(v.stockQuantity,true),stockSource:source,status:boundedText(v.status,256,true),imageUrl};
+    }).sort((a,b)=>a.externalItemId<b.externalItemId?-1:a.externalItemId>b.externalItemId?1:a.externalVariantId<b.externalVariantId?-1:a.externalVariantId>b.externalVariantId?1:0);
+    const json=JSON.stringify(products);
+    const bytes=new TextEncoder().encode(json);
+    if(bytes.length>512000)invalid();
+    const digest=Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',
+      new TextEncoder().encode(JSON.stringify({cursor,next,revision,products}))))).map(b=>b.toString(16).padStart(2,'0')).join('');
+    const receipt=()=>db.prepare('SELECT revision,payload_sha256,next_cursor,completed,variant_count FROM inventory_catalog_page_receipts WHERE channel=? AND shop_id=? AND operation_id=?')
+      .bind(channel,shopId,operationId).first<{revision:number;payload_sha256:string;next_cursor:string|null;completed:number;variant_count:number}>();
+    const verify=(r:NonNullable<Awaited<ReturnType<typeof receipt>>>,replayed:boolean)=>{
+      if(r.payload_sha256!==digest)throw new RecipeValidationError('CATALOG_OPERATION_CONFLICT','Operation already used for a different page.',409);
+      return {channel,shopId,revision:r.revision,nextCursor:r.next_cursor,completed:r.completed===1,variantCount:r.variant_count,replayed};
+    };
+    const checkpoint=()=>db.prepare('SELECT revision,next_cursor,completed FROM inventory_catalog_checkpoints WHERE channel=? AND shop_id=?')
+      .bind(channel,shopId).first<{revision:number;next_cursor:string|null;completed:number}>();
+    try{
+      const prior=await receipt();if(prior)return verify(prior,true);
+      if(!await db.prepare('SELECT id FROM shops WHERE channel=? AND shop_id=?').bind(channel,shopId).first())
+        throw new RecipeValidationError('CATALOG_SHOP_NOT_FOUND','Canonical shop not found.',404);
+      const current=await checkpoint();
+      if((current?.revision??0)!==revision||(current?.next_cursor??null)!==cursor)
+        throw new RecipeValidationError('CATALOG_CHECKPOINT_CONFLICT','Reload the shop catalog checkpoint.',409);
+      const now=Date.now(), done=page.hasMore?0:1;
+      try{
+        // CAS guard and upsert are in one D1 batch. NOT NULL forces rollback on a stale cursor.
+        await db.batch([
+          db.prepare(`INSERT INTO inventory_catalog_page_receipts(channel,shop_id,operation_id,revision,payload_sha256,next_cursor,completed,variant_count,created_at)
+            VALUES(?,?,?,CASE WHEN EXISTS(SELECT 1 FROM shops WHERE channel=? AND shop_id=?)
+              AND COALESCE((SELECT revision FROM inventory_catalog_checkpoints WHERE channel=? AND shop_id=?),0)=?
+              AND (SELECT next_cursor FROM inventory_catalog_checkpoints WHERE channel=? AND shop_id=?) IS ?
+              THEN ? ELSE NULL END,?,?,?,?,?)`)
+            .bind(channel,shopId,operationId,channel,shopId,channel,shopId,revision,channel,shopId,cursor,revision+1,digest,next,done,products.length,now),
+          db.prepare(`INSERT INTO inventory_catalog_variants(channel,shop_id,item_id,variant_id,content_json,changed_at)
+            SELECT ?,?,json_extract(j.value,'$.externalItemId'),json_extract(j.value,'$.externalVariantId'),j.value,?
+            FROM json_each(?) j WHERE 1
+            ON CONFLICT(channel,shop_id,item_id,variant_id) DO UPDATE SET
+              content_json=excluded.content_json,changed_at=excluded.changed_at
+              WHERE inventory_catalog_variants.content_json<>excluded.content_json`).bind(channel,shopId,now,json),
+          db.prepare(`INSERT INTO inventory_catalog_checkpoints(channel,shop_id,revision,next_cursor,completed,updated_at)
+            VALUES(?,?,?,?,?,?) ON CONFLICT(channel,shop_id) DO UPDATE SET revision=excluded.revision,
+            next_cursor=excluded.next_cursor,completed=excluded.completed,updated_at=excluded.updated_at`)
+            .bind(channel,shopId,revision+1,next,done,now),
+        ]);
+      }catch(err){
+        const recovered=await receipt();if(recovered)return verify(recovered,true);
+        const latest=await checkpoint();
+        if((latest?.revision??0)!==revision||(latest?.next_cursor??null)!==cursor)
+          throw new RecipeValidationError('CATALOG_CHECKPOINT_CONFLICT','Reload the shop catalog checkpoint.',409);
+        throw err;
+      }
+      const saved=await receipt();
+      if(!saved)throw new RecipeValidationError('CATALOG_READBACK_FAILED','Catalog page commit could not be verified.',503);
+      return verify(saved,false);
+    }catch(err){
+      if(/no such table:.*inventory_catalog_/i.test(String(err)))throw new RecipeValidationError('MIGRATION_0016_REQUIRED','Catalog storage not ready.',503);
+      throw err;
+    }
+  }
+
+  /** Read the exact resume cursor without fetching any provider page. */
+  async getCatalogCheckpoint(db:D1Database,input:{channel:string;shopId:string}){
+    const channel=exactIdentifier(input.channel,'channel'),shopId=exactIdentifier(input.shopId,'shopId');
+    if(!['shopee','lazada','tiktok'].includes(channel))
+      throw new RecipeValidationError('CATALOG_PAGE_INVALID','Unsupported catalog channel.');
+    try{
+      const row=await db.prepare(`SELECT s.id,c.revision,c.next_cursor,c.completed,c.updated_at
+        FROM shops s LEFT JOIN inventory_catalog_checkpoints c ON c.channel=s.channel AND c.shop_id=s.shop_id
+        WHERE s.channel=? AND s.shop_id=?`).bind(channel,shopId).first<{id:string;revision:number|null;next_cursor:string|null;completed:number|null;updated_at:number|null}>();
+      if(!row)throw new RecipeValidationError('CATALOG_SHOP_NOT_FOUND','Canonical shop not found.',404);
+      return {channel,shopId,revision:row.revision??0,nextCursor:row.next_cursor,completed:row.completed===1,updatedAt:row.updated_at};
+    }catch(err){
+      if(/no such table:.*inventory_catalog_/i.test(String(err)))throw new RecipeValidationError('MIGRATION_0016_REQUIRED','Catalog storage not ready.',503);
+      throw err;
+    }
+  }
+
+  /** Bounded keyset read for the mapping UI. A draft never becomes an active recipe automatically. */
+  async listCatalogVariants(db:D1Database,input:{channel:string;shopId:string;afterItemId?:string;afterVariantId?:string;limit?:number}){
+    const channel=exactIdentifier(input.channel,'channel'),shopId=exactIdentifier(input.shopId,'shopId');
+    const item=input.afterItemId??'',variant=input.afterVariantId??'',limit=input.limit??50;
+    if(!['shopee','lazada','tiktok'].includes(channel)||!Number.isSafeInteger(limit)||limit<1||limit>100||
+      ((item===''||variant==='')?(item!==''||variant!==''):(!/^\d{1,64}$/.test(item)||!/^\d{1,64}$/.test(variant))))
+      throw new RecipeValidationError('CATALOG_PAGE_INVALID','Invalid catalog list cursor.');
+    try{
+      const rows=(await db.prepare(`
+        SELECT c.item_id,c.variant_id,c.content_json,c.changed_at,
+         (SELECT MAX(r.version) FROM inventory_variant_recipe_versions r WHERE r.channel=c.channel AND r.shop_id=c.shop_id AND r.item_id=c.item_id AND r.variant_id=c.variant_id) AS draft_version
+        FROM inventory_catalog_variants c WHERE c.channel=? AND c.shop_id=? AND (c.item_id,c.variant_id)>(?,?)
+        ORDER BY c.item_id,c.variant_id LIMIT ?
+      `).bind(channel,shopId,item,variant,limit+1).all<{item_id:string;variant_id:string;content_json:string;changed_at:number;draft_version:number|null}>()).results??[];
+      const selected=rows.slice(0,limit),last=selected[selected.length-1];
+      return {channel,shopId,items:selected.map(r=>({...JSON.parse(r.content_json),changedAt:r.changed_at,
+        draftVersion:r.draft_version,mappingState:r.draft_version===null?'PENDING_MAPPING':'DRAFT'})),
+        nextCursor:rows.length>limit?{afterItemId:last.item_id,afterVariantId:last.variant_id}:null};
+    }catch(err){
+      if(/no such table:.*inventory_catalog_/i.test(String(err)))throw new RecipeValidationError('MIGRATION_0016_REQUIRED','Catalog storage not ready.',503);
+      throw err;
+    }
+  }
+
+
   /** Read immutable versions of a variant draft; never falls back to seller SKU or another shop. */
   private async readDraft(db: D1Database, key: VariantRecipeKey,
     selector: { version?: number; operationId?: string } = {}): Promise<VariantRecipeDraft | null> {
