@@ -750,8 +750,9 @@ describe('R39 disabled-by-default pool order reservation candidate', () => {
   it('blocks old ledger overlap and recovers ambiguous committed reserve timeout',async()=>{
     const f=await fixture();
     try{
-      f.activate();f.order('old');
+      f.order('old');
       f.raw.exec("INSERT INTO stock_movements_ledger(id,idempotency_key,sku,shop_id,order_sn,movement_type,delta_physical,delta_reserved,physical_after,reserved_after,operator_id,created_at) VALUES('old','old','A','shop-1','sn-old','RESERVE',0,1,1000,1,'old',1)");
+      f.activate();
       await assert.rejects(f.ledger.reservePoolOrderCandidate(f.db,'old','admin'),/ORDER_LEGACY_MOVEMENT_EXISTS/);
       f.order('new');
       const wrapped={...f.db,prepare(sql:string){
@@ -844,4 +845,53 @@ describe('R39 disabled-by-default pool order reservation candidate', () => {
     }finally{f.raw.close();}
   });
 
+
+  it('blocks legacy canonical stock and ledger writes only after activation',async()=>{
+    const f=await fixture();
+    try{
+      f.raw.exec("UPDATE inventory SET stock_quantity=1001 WHERE sku='A'");
+      f.raw.exec("UPDATE inventory SET stock_quantity=1000 WHERE sku='A'");
+      f.activate();
+      const before=f.stock();
+      for(const sql of [
+        "UPDATE inventory SET stock_quantity=999 WHERE sku='A'",
+        "UPDATE inventory SET reserved_quantity=1 WHERE sku='A'",
+        "DELETE FROM inventory WHERE sku='A'",
+        "INSERT INTO inventory SELECT * FROM inventory WHERE sku='A'",
+        "INSERT INTO stock_movements_ledger(id,idempotency_key,sku,shop_id,order_sn,movement_type,delta_physical,delta_reserved,physical_after,reserved_after,operator_id,created_at) VALUES('legacy','legacy','A','shop-1','sn-old','RESERVE',0,1,1000,1,'old',1)"
+      ]) assert.throws(()=>f.raw.exec(sql),/POOL_LEGACY_WRITE_BLOCKED/);
+      f.raw.exec("UPDATE inventory SET min_stock_alert=19 WHERE sku='A'");
+      assert.equal(f.raw.prepare("SELECT min_stock_alert AS n FROM inventory WHERE sku='A'").get()?.n,19);
+      assert.deepEqual(f.stock(),before);assert.equal(f.ledgerCount(),0);
+      f.order('guard');
+      await f.ledger.reservePoolOrderCandidate(f.db,'guard','admin');
+      assert.throws(()=>f.raw.exec("UPDATE stock_movements_ledger SET delta_reserved=0"),/POOL_LEGACY_WRITE_BLOCKED/);
+      assert.throws(()=>f.raw.exec("DELETE FROM stock_movements_ledger"),/POOL_LEGACY_WRITE_BLOCKED/);
+      assert.throws(()=>f.raw.exec("UPDATE inventory_pool_runtime SET enabled=0 WHERE singleton=1"),/POOL_RUNTIME_RECONCILIATION_REQUIRED/);
+      assert.throws(()=>f.raw.exec("DELETE FROM inventory_pool_runtime"),/POOL_RUNTIME_RECONCILIATION_REQUIRED/);
+      assert.equal(f.raw.prepare('SELECT COUNT(*) AS n FROM inventory_pool_write_scope').get()?.n,0);
+      assert.equal(f.ledgerCount(),3);
+    }finally{f.raw.close();}
+  });
+  it('rolls back the writer scope on failure and closes it after reserve, fulfill and return',async()=>{
+    const f=await fixture();
+    try{
+      f.activate();f.order('guard');
+      const scope=()=>f.raw.prepare('SELECT COUNT(*) AS n FROM inventory_pool_write_scope').get()?.n;
+      f.raw.exec("CREATE TRIGGER scope_fixture_reject BEFORE INSERT ON stock_movements_ledger WHEN NEW.sku='C' BEGIN SELECT RAISE(ABORT,'scope fixture failure'); END");
+      await assert.rejects(f.ledger.reservePoolOrderCandidate(f.db,'guard','admin'),/scope fixture failure/);
+      assert.equal(scope(),0);
+      assert.throws(()=>f.raw.exec("UPDATE inventory SET stock_quantity=1 WHERE sku='A'"),/POOL_LEGACY_WRITE_BLOCKED/);
+      f.raw.exec('DROP TRIGGER scope_fixture_reject');
+      await f.ledger.reservePoolOrderCandidate(f.db,'guard','admin');
+      assert.equal(scope(),0);
+      f.raw.exec("UPDATE orders SET warehouse_status='CHO_GIAO_HANG' WHERE id='guard'");
+      await f.ledger.transitionPoolOrderCandidate(f.db,'guard','FULFILL','admin');
+      assert.equal(scope(),0);
+      f.raw.exec("UPDATE orders SET status='RETURNED' WHERE id='guard'");
+      await f.ledger.receivePoolReturnCandidate(f.db,'guard',{receiptRef:'parcel-guard',inspected:true,components:[{masterSku:'A',sellable:1,damaged:0}]},'admin');
+      assert.equal(scope(),0);assert.deepEqual(f.stock(),[['A',995,0],['B',298,0],['C',596,0]]);
+      assert.throws(()=>f.raw.exec("UPDATE inventory SET reserved_quantity=1 WHERE sku='A'"),/POOL_LEGACY_WRITE_BLOCKED/);
+    }finally{f.raw.close();}
+  });
 });

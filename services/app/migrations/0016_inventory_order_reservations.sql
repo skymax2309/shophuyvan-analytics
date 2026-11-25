@@ -5,6 +5,11 @@ CREATE TABLE inventory_pool_runtime (
  singleton INTEGER PRIMARY KEY CHECK(singleton=1), enabled INTEGER NOT NULL CHECK(enabled IN(0,1))
 );
 INSERT INTO inventory_pool_runtime VALUES(1,0);
+-- Transaction-local interlock against accidental legacy writers, not a DB-admin security boundary.
+CREATE TABLE inventory_pool_write_scope (
+ singleton INTEGER PRIMARY KEY CHECK(singleton=1),
+ operation TEXT NOT NULL CHECK(operation IN('RESERVE','TRANSITION','RETURN'))
+);
 CREATE TABLE inventory_active_recipe_versions (
  channel TEXT NOT NULL, shop_id TEXT NOT NULL, item_id TEXT NOT NULL, variant_id TEXT NOT NULL,
  recipe_version_id TEXT NOT NULL REFERENCES inventory_variant_recipe_versions(id) ON DELETE RESTRICT,
@@ -71,6 +76,7 @@ END;
 -- Candidate active model: draft balance quantity denotes unreserved allocated stock.
 -- Pool physical = free allocation + outstanding pool reservation; no second total.
 CREATE TRIGGER trg_reservation_apply AFTER INSERT ON inventory_order_reservations BEGIN
+ INSERT INTO inventory_pool_write_scope VALUES(1,'RESERVE');
  INSERT INTO inventory_order_reservation_lines
  (reservation_id,order_item_id,item_id,variant_id,sold_sku,sold_quantity,recipe_version_id,recipe_version,components_json)
  SELECT NEW.id,oi.id,oi.marketplace_item_id,oi.marketplace_variant_id,oi.sku,oi.quantity,r.id,r.version,
@@ -99,6 +105,7 @@ CREATE TRIGGER trg_reservation_apply AFTER INSERT ON inventory_order_reservation
  INSERT INTO stock_movements_ledger(id,idempotency_key,sku,shop_id,order_sn,batch_id,movement_type,delta_physical,delta_reserved,physical_after,reserved_after,operator_id,note,created_at)
  SELECT 'pool-reserve:'||NEW.id||':'||hex(c.master_sku),'pool-reserve:'||NEW.id||':'||hex(c.master_sku),c.master_sku,NEW.shop_id,NEW.order_sn,NEW.id,'RESERVE',0,c.quantity,i.stock_quantity,i.reserved_quantity,NEW.created_by,'Pool reservation',NEW.created_at
  FROM inventory_order_reservation_components c JOIN inventory i ON i.sku=c.master_sku WHERE c.reservation_id=NEW.id;
+ DELETE FROM inventory_pool_write_scope WHERE singleton=1;
 END;
 
 CREATE TRIGGER trg_reservation_event_validate BEFORE INSERT ON inventory_order_reservation_events BEGIN
@@ -116,6 +123,7 @@ CREATE TRIGGER trg_reservation_event_validate BEFORE INSERT ON inventory_order_r
 END;
 
 CREATE TRIGGER trg_reservation_event_apply AFTER INSERT ON inventory_order_reservation_events BEGIN
+ INSERT INTO inventory_pool_write_scope VALUES(1,'TRANSITION');
  UPDATE inventory SET stock_quantity=stock_quantity-CASE WHEN NEW.event_type='FULFILL' THEN
  (SELECT quantity FROM inventory_order_reservation_components WHERE reservation_id=NEW.reservation_id AND master_sku=inventory.sku) ELSE 0 END,
  reserved_quantity=reserved_quantity-(SELECT quantity FROM inventory_order_reservation_components WHERE reservation_id=NEW.reservation_id AND master_sku=inventory.sku),updated_at=MAX(updated_at+1,NEW.created_at)
@@ -130,6 +138,7 @@ CREATE TRIGGER trg_reservation_event_apply AFTER INSERT ON inventory_order_reser
  CASE WHEN NEW.event_type='FULFILL' THEN -c.quantity ELSE 0 END,-c.quantity,i.stock_quantity,i.reserved_quantity,NEW.created_by,'Pool reservation transition',NEW.created_at
  FROM inventory_order_reservations r JOIN inventory_order_reservation_components c ON c.reservation_id=r.id JOIN inventory i ON i.sku=c.master_sku WHERE r.id=NEW.reservation_id;
  UPDATE inventory_order_reservations SET state=CASE WHEN NEW.event_type='FULFILL' THEN 'FULFILLED' ELSE 'CANCELLED' END WHERE id=NEW.reservation_id;
+ DELETE FROM inventory_pool_write_scope WHERE singleton=1;
 END;
 
 -- Inspected return receipts (candidate only): never restock on a marketplace status alone.
@@ -190,6 +199,7 @@ CREATE TRIGGER trg_return_receipt_validate BEFORE INSERT ON inventory_order_retu
  THEN RAISE(ABORT,'ORDER_POOL_INSUFFICIENT_OR_STALE') END;
 END;
 CREATE TRIGGER trg_return_receipt_apply AFTER INSERT ON inventory_order_return_receipts BEGIN
+ INSERT INTO inventory_pool_write_scope VALUES(1,'RETURN');
  INSERT INTO inventory_order_return_components(receipt_id,reservation_id,master_sku,sellable,damaged)
  SELECT NEW.id,NEW.reservation_id,json_extract(value,'$.masterSku'),json_extract(value,'$.sellable'),json_extract(value,'$.damaged')
  FROM json_each(NEW.components_json);
@@ -205,4 +215,35 @@ CREATE TRIGGER trg_return_receipt_apply AFTER INSERT ON inventory_order_return_r
  'RETURN_RESTOCK',c.sellable,0,i.stock_quantity,i.reserved_quantity,NEW.created_by,'Inspected sellable return',NEW.created_at
  FROM inventory_order_reservations r JOIN inventory_order_return_components c ON c.reservation_id=r.id
  JOIN inventory i ON i.sku=c.master_sku WHERE c.receipt_id=NEW.id AND c.sellable>0;
+ DELETE FROM inventory_pool_write_scope WHERE singleton=1;
 END;
+
+
+-- Activation is a controlled cutover. Old SQL must fail closed rather than silently
+-- change canonical stock without the pool snapshot and canonical movement ledger.
+CREATE TRIGGER trg_pool_guard_inventory_update BEFORE UPDATE OF stock_quantity,reserved_quantity ON inventory
+WHEN (SELECT enabled FROM inventory_pool_runtime WHERE singleton=1)=1
+ AND (NEW.stock_quantity IS NOT OLD.stock_quantity OR NEW.reserved_quantity IS NOT OLD.reserved_quantity)
+ AND NOT EXISTS(SELECT 1 FROM inventory_pool_write_scope WHERE singleton=1)
+BEGIN SELECT RAISE(ABORT,'POOL_LEGACY_WRITE_BLOCKED'); END;
+CREATE TRIGGER trg_pool_guard_inventory_insert BEFORE INSERT ON inventory
+WHEN (SELECT enabled FROM inventory_pool_runtime WHERE singleton=1)=1
+BEGIN SELECT RAISE(ABORT,'POOL_LEGACY_WRITE_BLOCKED'); END;
+CREATE TRIGGER trg_pool_guard_inventory_delete BEFORE DELETE ON inventory
+WHEN (SELECT enabled FROM inventory_pool_runtime WHERE singleton=1)=1
+BEGIN SELECT RAISE(ABORT,'POOL_LEGACY_WRITE_BLOCKED'); END;
+CREATE TRIGGER trg_pool_guard_ledger_insert BEFORE INSERT ON stock_movements_ledger
+WHEN (SELECT enabled FROM inventory_pool_runtime WHERE singleton=1)=1
+ AND NOT EXISTS(SELECT 1 FROM inventory_pool_write_scope WHERE singleton=1)
+BEGIN SELECT RAISE(ABORT,'POOL_LEGACY_WRITE_BLOCKED'); END;
+CREATE TRIGGER trg_pool_guard_ledger_update BEFORE UPDATE ON stock_movements_ledger
+WHEN (SELECT enabled FROM inventory_pool_runtime WHERE singleton=1)=1
+BEGIN SELECT RAISE(ABORT,'POOL_LEGACY_WRITE_BLOCKED'); END;
+CREATE TRIGGER trg_pool_guard_ledger_delete BEFORE DELETE ON stock_movements_ledger
+WHEN (SELECT enabled FROM inventory_pool_runtime WHERE singleton=1)=1
+BEGIN SELECT RAISE(ABORT,'POOL_LEGACY_WRITE_BLOCKED'); END;
+CREATE TRIGGER trg_pool_guard_runtime_disable BEFORE UPDATE OF enabled ON inventory_pool_runtime
+WHEN OLD.enabled=1 AND NEW.enabled=0 AND EXISTS(SELECT 1 FROM inventory_order_reservations)
+BEGIN SELECT RAISE(ABORT,'POOL_RUNTIME_RECONCILIATION_REQUIRED'); END;
+CREATE TRIGGER trg_pool_guard_runtime_delete BEFORE DELETE ON inventory_pool_runtime
+BEGIN SELECT RAISE(ABORT,'POOL_RUNTIME_RECONCILIATION_REQUIRED'); END;
