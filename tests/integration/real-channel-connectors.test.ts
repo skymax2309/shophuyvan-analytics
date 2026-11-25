@@ -1,5 +1,6 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
+import { parseSellerCenterCatalogPage } from '../../services/app/src/modules/channels/tiktok/tiktok-seller-private-readmodel.ts';
 import { ShopeeConnector } from '../../services/app/src/modules/channels/shopee/shopee.connector.ts';
 import { LazadaOmsConnector } from '../../services/app/src/modules/channels/lazada/lazada.connector.ts';
 import { signLazadaApi, hmacSha256UpperHex } from '../../services/app/src/modules/channels/lazada/lazada.signer.ts';
@@ -654,5 +655,51 @@ describe('R39 read-only marketplace catalog adapters',()=>{
     await assert.rejects(make({code:'0',data:{total_products:1,products:[]}}).fetchProducts(auth('lazada')),/PAGE_INVALID/);
     await assert.rejects(make({code:'0',data:{products:[{item_id:1,attributes:{name:'X'},skus:[{SellerSku:'K74'}]}]}}).fetchProducts(auth('lazada')),/CATALOG_ID_INVALID/);
     await assert.rejects(make({code:'0',data:{products:[{item_id:1,attributes:{name:'X'},skus:[{SkuId:2},{SkuId:2}]}]}}).fetchProducts(auth('lazada')),/DUPLICATE_VARIANT/);
+  });
+});
+
+describe('R39 TikTok Seller Center catalog readmodel',()=>{
+  const sellerId='1234567890123456789';
+  const sellers=[{sellerId,region:'VN',shopName:'Fixture',isVisible:true}];
+  const product=(id='9007199254740993123')=>({
+    product_id:id,seller_id:sellerId,region:{code:'VN'},product_name:'Combo fixture',product_status:2,
+    total_sku_count:2,is_multi_warehouse:false,image:{thumb_url_list:['http://invalid.test/a','https://example.test/thumb.png']},
+    skus:[
+      {id:'9007199254740993124',seller_sku:'K74',properties:[{value_name:'10 pack'}],base_price:{currency:'VND',sale_price:'12000'},quantities:[{available_quantity:0}]},
+      {id:'9007199254740993125',seller_sku:'',properties:[{value_name:'20 pack'}],base_price:{currency:'USD',sale_price:10},quantities:[{available_quantity:3},{available_quantity:4}]}
+    ]
+  });
+  const page=(products:unknown[],number=1,total=2)=>({code:0,data:{page_number:number,page_size:1,total_product_count:total,products}});
+  it('keeps exact seller/item/variant identity, zero and missing values and bounded pagination',()=>{
+    const first=parseSellerCenterCatalogPage(page([product()]),sellerId,sellers,1);
+    assert.equal(first.channelId,'tiktok');assert.equal(first.shopId,sellerId);assert.equal(first.nextCursor,'2');
+    assert.deepEqual(first.products.map(v=>[v.externalItemId,v.externalVariantId,v.externalSku,v.variantName,v.price,v.stockQuantity,v.stockSource]),[
+      ['9007199254740993123','9007199254740993124','K74','10 pack',12000,0,'TIKTOK_SELLER_CENTER_REPORTED'],
+      ['9007199254740993123','9007199254740993125',null,'20 pack',null,null,'TIKTOK_SELLER_CENTER_REPORTED']
+    ]);
+    assert.equal(first.products[0].imageUrl,'https://example.test/thumb.png');
+    assert.equal(first.products[0].status,'2');
+    const last=parseSellerCenterCatalogPage(page([product('123')],2),sellerId,sellers,2);
+    assert.equal(last.hasMore,false);assert.equal(last.nextCursor,undefined);
+    const empty=parseSellerCenterCatalogPage(page([],1,0),sellerId,sellers,1);
+    assert.equal(empty.products.length,0);assert.equal(empty.hasMore,false);
+  });
+  it('rejects mismatched shops, unverified registry, unsafe identity and incomplete pages',()=>{
+    assert.throws(()=>parseSellerCenterCatalogPage(page([product()]),sellerId,[],1),/IDENTITY_UNVERIFIED/);
+    assert.throws(()=>parseSellerCenterCatalogPage(page([product()]),sellerId,[{...sellers[0],region:'US'}],1),/IDENTITY_UNVERIFIED/);
+    assert.throws(()=>parseSellerCenterCatalogPage(page([{...product(),seller_id:'123456789'}]),sellerId,sellers,1),/SELLER_MISMATCH/);
+    assert.throws(()=>parseSellerCenterCatalogPage(page([{...product(),product_id:9007199254740992}]),sellerId,sellers,1),/ID_INVALID/);
+    assert.throws(()=>parseSellerCenterCatalogPage(page([],1),sellerId,sellers,1),/PAGE_INCOMPLETE/);
+    assert.throws(()=>parseSellerCenterCatalogPage(page([product()],2),sellerId,sellers,1),/PAGE_INVALID/);
+    assert.throws(()=>parseSellerCenterCatalogPage(page([{...product(),total_sku_count:3}]),sellerId,sellers,1),/SKUS_INCOMPLETE/);
+    const p=product();p.skus[1].id=p.skus[0].id;
+    assert.throws(()=>parseSellerCenterCatalogPage(page([p]),sellerId,sellers,1),/DUPLICATE_VARIANT/);
+    assert.throws(()=>parseSellerCenterCatalogPage({code:1},sellerId,sellers,1),/CATALOG_REJECTED/);
+  });
+  it('does not guess unsupported money, multiple warehouses or private image hosts',()=>{
+    const p=product();p.is_multi_warehouse=true;p.image.thumb_url_list=['https://127.0.0.1/a','https://localhost/a'];
+    const result=parseSellerCenterCatalogPage(page([p]),sellerId,sellers,1);
+    assert.equal(result.products[0].stockQuantity,null);assert.equal(result.products[0].imageUrl,undefined);
+    assert.equal(result.products[1].price,null);
   });
 });

@@ -151,7 +151,7 @@ export interface CatalogVariant {
   readonly price: number | null;
   /** Marketplace-reported quantity only; never physical warehouse stock. */
   readonly stockQuantity: number | null;
-  readonly stockSource: 'SHOPEE_AVAILABLE' | 'LAZADA_REPORTED';
+  readonly stockSource: 'SHOPEE_AVAILABLE' | 'LAZADA_REPORTED' | 'TIKTOK_SELLER_CENTER_REPORTED';
   readonly status: string | null;
   readonly imageUrl?: string;
 }
