@@ -4,10 +4,11 @@
  * private request replay, Partner API, legacy runner, D1 write or new Worker.
  * TikTok's own page issues the private POST; this tool reads the JSON response.
  */
-import {randomBytes} from 'node:crypto';
+import {randomBytes,createHmac} from 'node:crypto';
 import {pathToFileURL} from 'node:url';
 import {
   TIKTOK_SELLER_ORDER_LIST, TIKTOK_SELLER_REGISTRY, TIKTOK_SELLER_LOGISTIC_DETAIL, TIKTOK_SELLER_CENTER_PROVIDER_LABEL,
+  TIKTOK_SELLER_CATALOG_LIST, parseSellerCenterCatalogPage,
   SELLER_CENTER_SYNC_BATCH_CAP,
   parseSellerCenterSellerRegistry, parseSellerCenterOrderPage, parseSellerCenterLogisticDetailResponse,
   resolveVerifiedSellerCenterOmsStatus, buildSellerCenterEndpointAttestation, maskSellerCenterIdentity,
@@ -71,6 +72,153 @@ export function validateHttpOrigin(value, label='ORIGIN'){
   if(u.protocol==='https:'||(u.protocol==='http:'&&isLoopback))return u.origin;
   throw Error(label+'_HTTPS_OR_LOOPBACK_ONLY');
 }
+const CATALOG_UI='https://seller-vn.tiktok.com/product/manage';
+const CATALOG_INGRESS='/api/internal/tiktok-bridge/catalog-page';
+const scalar=v=>typeof v==='string'||typeof v==='number'||typeof v==='boolean'?v:undefined;
+
+/** Keep only fields consumed by the catalog parser. Never forward request headers, registry contents or raw response extras. */
+export function buildObservedCatalogEnvelope(raw,registry,{shopId,expectedPage,expectedRevision,restart=false,observedAt=Date.now()}){
+  if(typeof shopId!=='string'||!/^\d{1,64}$/.test(shopId)||!Number.isSafeInteger(expectedPage)||expectedPage<1||
+    !Number.isSafeInteger(expectedRevision)||expectedRevision<0||expectedRevision>=Number.MAX_SAFE_INTEGER||
+    typeof restart!=='boolean'||!Number.isSafeInteger(observedAt))throw Error('CATALOG_COLLECTOR_OPTIONS_INVALID');
+  const sellers=parseSellerCenterSellerRegistry(registry);
+  const seller=sellers.find(s=>s.sellerId===shopId&&s.region==='VN'&&s.isVisible===true);
+  if(!seller)throw Error('CATALOG_COLLECTOR_SELLER_UNVERIFIED');
+  const parsed=parseSellerCenterCatalogPage(raw,shopId,sellers,expectedPage);
+  const data=raw.data;
+  const items=data.products.map(item=>({
+    product_id:item.product_id,seller_id:item.seller_id,region:{code:item.region.code},
+    product_name:item.product_name,product_status:scalar(item.product_status),
+    total_sku_count:item.total_sku_count,is_multi_warehouse:scalar(item.is_multi_warehouse),
+    image:{thumb_url_list:parsed.products.filter(v=>v.externalItemId===item.product_id&&v.imageUrl).slice(0,1).map(v=>v.imageUrl)},
+    skus:item.skus.map(s=>({id:s.id,seller_sku:scalar(s.seller_sku),
+      properties:(s.properties??[]).map(p=>({value_name:scalar(p.value_name)})),
+      base_price:s.base_price?{currency:scalar(s.base_price.currency),sale_price:scalar(s.base_price.sale_price)}:undefined,
+      quantities:(s.quantities??[]).map(q=>({available_quantity:scalar(q.available_quantity)}))}))
+  }));
+  const catalog={code:0,data:{page_number:data.page_number,page_size:data.page_size,total_product_count:data.total_product_count,products:items}};
+  const reduced=parseSellerCenterCatalogPage(catalog,shopId,sellers,expectedPage);
+  if(JSON.stringify(parsed)!==JSON.stringify(reduced))throw Error('CATALOG_COLLECTOR_PROJECTION_MISMATCH');
+  return {purpose:'TIKTOK_CATALOG_PAGE_V1',shopId,expectedRevision,restart,origin:'https://seller-vn.tiktok.com',
+    endpoint:TIKTOK_SELLER_CATALOG_LIST,httpStatus:200,observedAt,seller:{sellerId:shopId,region:'VN',isVisible:true},catalog};
+}
+
+/** Observe normal browser requests in one owned tab. No request replay or session credential access. */
+export function observeCatalogResponses(tab,expectedPage){
+  const requests=new Map(), pending=new Set();
+  let registry=null, catalog=null, failed=false;
+  tab.on((method,p)=>{
+    if(method==='Network.requestWillBeSent'){
+      const id=p.requestId;
+      if(p.redirectResponse){requests.delete(id);return;}
+      let u;try{u=new URL(p.request?.url??'')}catch{return;}
+      if(u.origin!=='https://seller-vn.tiktok.com')return;
+      const path=u.pathname,m=p.request?.method;
+      if(!((path===TIKTOK_SELLER_REGISTRY&&m==='POST')||(path===TIKTOK_SELLER_CATALOG_LIST&&m==='GET'&&u.searchParams.get('page_number')===String(expectedPage))))return;
+      if(requests.size>=32){failed=true;return;}
+      requests.set(id,{path,ok:false});
+    }else if(method==='Network.responseReceived'){
+      const entry=requests.get(p.requestId);if(!entry)return;
+      let u;try{u=new URL(p.response?.url??'')}catch{return;}
+      entry.ok=u.origin==='https://seller-vn.tiktok.com'&&u.pathname===entry.path&&p.response?.status===200&&
+        (entry.path!==TIKTOK_SELLER_CATALOG_LIST||u.searchParams.get('page_number')===String(expectedPage));
+    }else if(method==='Network.loadingFailed'){
+      requests.delete(p.requestId);
+    }else if(method==='Network.loadingFinished'){
+      const entry=requests.get(p.requestId);requests.delete(p.requestId);
+      if(!entry?.ok||pending.has(p.requestId))return;
+      if(p.encodedDataLength>1024*1024){failed=true;return;}
+      if(pending.size>=8){failed=true;return;}
+      pending.add(p.requestId);
+      tab.send('Network.getResponseBody',{requestId:p.requestId}).then(reply=>{
+        if(reply.base64Encoded||typeof reply.body!=='string'||Buffer.byteLength(reply.body)>1024*1024){failed=true;return;}
+        const data=JSON.parse(reply.body);
+        if(entry.path===TIKTOK_SELLER_REGISTRY){
+          if(registry!==null&&JSON.stringify(registry)!==JSON.stringify(data)){failed=true;return;}
+          registry=data;
+        }else{
+          if(catalog!==null&&JSON.stringify(catalog)!==JSON.stringify(data)){failed=true;return;}
+          catalog=data;
+        }
+      }).catch(()=>{failed=true;}).finally(()=>pending.delete(p.requestId));
+    }
+  });
+  return {result(){if(failed)throw Error('CATALOG_COLLECTOR_OBSERVATION_FAILED');return registry&&catalog&&pending.size===0?{registry,catalog}:null;}};
+}
+
+function checkedCdpSocket(base,value){
+  const endpoint=new URL(base),u=new URL(value);
+  if(u.protocol!=='ws:'||u.hostname!==endpoint.hostname||u.port!==endpoint.port||u.username||u.password||u.search||u.hash)
+    throw Error('CDP_SOCKET_LOOPBACK_MISMATCH');
+  return u.href;
+}
+
+/** Own a temporary visible tab. Page >1 requires the operator to select that page using Seller Center UI. */
+export async function readSellerCenterCatalogEnvelope({cdpUrl,shopId,expectedPage=1,expectedRevision,restart=false,timeoutMs=45000}){
+  const base=validateLoopbackCdpUrl(cdpUrl);
+  if(!/^\d{1,64}$/.test(shopId??'')||!Number.isSafeInteger(expectedPage)||expectedPage<1||
+    !Number.isSafeInteger(expectedRevision)||expectedRevision<0||expectedRevision>=Number.MAX_SAFE_INTEGER||
+    !Number.isInteger(timeoutMs)||timeoutMs<7000||timeoutMs>60000)throw Error('CATALOG_COLLECTOR_OPTIONS_INVALID');
+  let browser,tab,targetId;
+  try{
+    const version=await metadata(base,'/json/version');
+    browser=await attach(checkedCdpSocket(base,version.webSocketDebuggerUrl));
+    ({targetId}=await browser.send('Target.createTarget',{url:'about:blank',background:false}));
+    if(!targetId)throw Error('CDP_TARGET_MISSING');
+    let page;
+    for(let i=0;i<18;i++){page=(await metadata(base,'/json/list')).find(p=>p.id===targetId);if(page?.webSocketDebuggerUrl)break;await pause(160);}
+    if(!page?.webSocketDebuggerUrl)throw Error('CDP_PAGE_MISSING');
+    tab=await attach(checkedCdpSocket(base,page.webSocketDebuggerUrl));
+    await tab.send('Network.enable',{maxTotalBufferSize:3500000,maxResourceBufferSize:1048576});
+    await tab.send('Page.enable');
+    const observation=observeCatalogResponses(tab,expectedPage);
+    await tab.send('Page.navigate',{url:CATALOG_UI});
+    const until=Date.now()+timeoutMs;
+    while(Date.now()<until){
+      const result=observation.result();
+      if(result){
+        const tree=await tab.send('Page.getFrameTree');
+        const url=new URL(tree.frameTree?.frame?.url??'');
+        if(url.origin!=='https://seller-vn.tiktok.com'||url.pathname!=='/product/manage')throw Error('CATALOG_COLLECTOR_PAGE_MISMATCH');
+        return buildObservedCatalogEnvelope(result.catalog,result.registry,{shopId,expectedPage,expectedRevision,restart});
+      }
+      await pause(250);
+    }
+    throw Error('CATALOG_COLLECTOR_PAGE_NOT_OBSERVED');
+  }finally{
+    if(targetId&&browser){try{await browser.send('Target.closeTarget',{targetId})}catch{}}
+    tab?.close();browser?.close();
+  }
+}
+
+/** Dedicated key stays in the local process. Only the configured Core destination may receive a signed page. */
+export async function postObservedCatalogEnvelope(envelope,{apiBaseUrl,collectorKey,fetcher=fetch}){
+  const origin=validateHttpOrigin(apiBaseUrl,'CATALOG_CORE_ORIGIN');
+  if(!['https://huyvan-worker-api.nghiemchihuy.workers.dev'].includes(origin)&&
+    !['localhost','127.0.0.1'].includes(new URL(origin).hostname))throw Error('CATALOG_CORE_ORIGIN_DENIED');
+  if(typeof collectorKey!=='string'||collectorKey.length<32)throw Error('CATALOG_COLLECTOR_NOT_CONFIGURED');
+  const rawBody=JSON.stringify(envelope);
+  if(Buffer.byteLength(rawBody)>1024*1024)throw Error('CATALOG_BODY_TOO_LARGE');
+  const timestamp=String(Math.floor(Date.now()/1000)),nonce=randomBytes(16).toString('hex');
+  const signature=createHmac('sha256',collectorKey).update(timestamp+'.'+nonce+'.'+rawBody,'utf8').digest('hex');
+  let response;
+  try{response=await fetcher(origin+CATALOG_INGRESS,{method:'POST',redirect:'error',signal:AbortSignal.timeout(20000),
+    headers:{'Content-Type':'application/json','X-OmiHub-Bridge-Timestamp':timestamp,'X-OmiHub-Bridge-Nonce':nonce,'X-OmiHub-Bridge-Signature':signature},body:rawBody});}
+  catch{throw Error('CATALOG_CORE_UNAVAILABLE');}
+  if(!response.ok)throw Error(response.status===409?'CATALOG_CHECKPOINT_CONFLICT':'CATALOG_CORE_REJECTED');
+  const body=await response.json();
+  const saved=body?.data;
+  if(saved?.shopId!==envelope.shopId||saved?.channel!=='tiktok'||saved?.revision!==envelope.expectedRevision+1||typeof saved?.completed!=='boolean')
+    throw Error('CATALOG_CORE_READBACK_MISMATCH');
+  return {revision:saved.revision,completed:saved.completed,nextCursor:saved.nextCursor,variantCount:saved.variantCount};
+}
+
+export async function syncSellerCenterCatalogViaCdp(options){
+  if(typeof options?.collectorKey!=='string'||options.collectorKey.length<32)throw Error('CATALOG_COLLECTOR_NOT_CONFIGURED');
+  const envelope=await readSellerCenterCatalogEnvelope(options);
+  return postObservedCatalogEnvelope(envelope,options);
+}
+
 /** Reads one verified Seller Center page + identity IN MEMORY. Does NOT write D1. */
 export async function readSellerCenterWithIdentity({cdpUrl, timeoutMs=24000}={}) {
   const base=validateLoopbackCdpUrl(cdpUrl);

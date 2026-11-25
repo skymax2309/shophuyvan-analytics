@@ -1,5 +1,7 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
+import { buildObservedCatalogEnvelope, observeCatalogResponses, postObservedCatalogEnvelope } from '../../services/app/src/modules/channels/tiktok/tiktok-seller-endpoint-reader.mjs';
+import { verifyBridgeSignature } from '../../services/app/src/modules/channels/tiktok/tiktok-bridge.service.ts';
 import { parseSellerCenterCatalogPage } from '../../services/app/src/modules/channels/tiktok/tiktok-seller-private-readmodel.ts';
 import { ShopeeConnector } from '../../services/app/src/modules/channels/shopee/shopee.connector.ts';
 import { LazadaOmsConnector } from '../../services/app/src/modules/channels/lazada/lazada.connector.ts';
@@ -701,5 +703,65 @@ describe('R39 TikTok Seller Center catalog readmodel',()=>{
     const result=parseSellerCenterCatalogPage(page([p]),sellerId,sellers,1);
     assert.equal(result.products[0].stockQuantity,null);assert.equal(result.products[0].imageUrl,undefined);
     assert.equal(result.products[1].price,null);
+  });
+});
+
+describe('R39 bounded Seller Center catalog collector',()=>{
+  const shopId='1234567890123456789';
+  const registry={code:0,data:{sellers_data:{group:{global_seller:{seller_map:[{seller_id:shopId,region:'VN',is_visible:true,shop_name:'Fixture'}]}}}}};
+  const raw={code:0,data:{page_number:1,page_size:1,total_product_count:1,products:[{
+    product_id:'101',seller_id:shopId,region:{code:'VN'},product_name:'Fixture',product_status:2,total_sku_count:1,is_multi_warehouse:false,
+    image:{thumb_url_list:['https://example.test/image.png']},
+    skus:[{id:'201',seller_sku:'K74',properties:[],base_price:{currency:'VND',sale_price:'12000'},quantities:[{available_quantity:0}]}],
+    ignored_provider_field:'not forwarded'
+  }]}};
+  const opts={shopId,expectedPage:1,expectedRevision:0};
+  it('projects exact catalog fields and verifies selected visible shop',()=>{
+    const e=buildObservedCatalogEnvelope(raw,registry,opts);
+    assert.equal(e.catalog.data.products[0].product_id,'101');
+    assert.equal(e.catalog.data.products[0].skus[0].quantities[0].available_quantity,0);
+    assert.doesNotMatch(JSON.stringify(e),/ignored_provider_field|Fixture Shop|sellers_data/);
+    assert.throws(()=>buildObservedCatalogEnvelope(raw,registry,{...opts,shopId:'999'}),/SELLER_UNVERIFIED/);
+    assert.throws(()=>buildObservedCatalogEnvelope(raw,registry,{...opts,expectedPage:2}),/PAGE_INVALID/);
+  });
+  it('observes only matching HTTPS responses with correct request IDs and page, not redirects or errors',async()=>{
+    let listener:any;
+    const read:string[]=[];
+    const tab={on(cb:any){listener=cb;},async send(method:string,params:any){
+      assert.equal(method,'Network.getResponseBody');read.push(params.requestId);
+      return {body:JSON.stringify(params.requestId==='registry'?registry:raw),base64Encoded:false};
+    }};
+    const observer=observeCatalogResponses(tab,1);
+    const event=(id:string,url:string,method='GET',status=200,redirect=false)=>{
+      listener('Network.requestWillBeSent',{requestId:id,request:{url,method},...(redirect?{redirectResponse:{}}:{})});
+      listener('Network.responseReceived',{requestId:id,response:{url,status}});
+      listener('Network.loadingFinished',{requestId:id,encodedDataLength:100});
+    };
+    const catalog='https://seller-vn.tiktok.com/api/v1/product/local/products/list?page_number=';
+    event('wrongpage',catalog+'2');event('error',catalog+'1','GET',403);
+    event('redirect',catalog+'1','GET',200,true);event('other','https://example.test/api/v1/product/local/products/list?page_number=1');
+    event('registry','https://seller-vn.tiktok.com/api/v1/seller/workbench/get_all_sellers','POST');
+    await Promise.resolve();await Promise.resolve();await Promise.resolve();
+    assert.equal(observer.result(),null);
+    event('catalog',catalog+'1');await Promise.resolve();await Promise.resolve();await Promise.resolve();
+    assert.deepEqual(read,['registry','catalog']);assert.deepEqual(observer.result(),{registry,catalog:raw});
+  });
+  it('signs exact projected body to Core only and verifies response revision',async()=>{
+    const envelope=buildObservedCatalogEnvelope(raw,registry,opts);
+    const fixtureKey='catalog-fixture-'+ 'x'.repeat(40);
+    let calls=0;
+    const fetcher=async(url:string,init:any)=>{
+      calls++;assert.equal(url,'http://127.0.0.1:8787/api/internal/tiktok-bridge/catalog-page');
+      assert.equal(init.redirect,'error');
+      const verified=verifyBridgeSignature({secret:fixtureKey,timestamp:init.headers['X-OmiHub-Bridge-Timestamp'],nonce:init.headers['X-OmiHub-Bridge-Nonce'],
+        signature:init.headers['X-OmiHub-Bridge-Signature'],rawBody:init.body,now:Date.now()});
+      assert.equal(verified.valid,true);assert.deepEqual(JSON.parse(init.body),JSON.parse(JSON.stringify(envelope)));
+      return new Response(JSON.stringify({data:{channel:'tiktok',shopId,revision:1,completed:true,nextCursor:null,variantCount:1}}));
+    };
+    const result=await postObservedCatalogEnvelope(envelope,{apiBaseUrl:'http://127.0.0.1:8787',collectorKey:fixtureKey,fetcher});
+    assert.equal(result.revision,1);assert.equal(result.completed,true);
+    await assert.rejects(postObservedCatalogEnvelope(envelope,{apiBaseUrl:'https://example.test',collectorKey:fixtureKey,fetcher}),/ORIGIN_DENIED/);
+    await assert.rejects(postObservedCatalogEnvelope(envelope,{apiBaseUrl:'http://127.0.0.1:8787',collectorKey:'short',fetcher}),/NOT_CONFIGURED/);
+    assert.equal(calls,1);
   });
 });
