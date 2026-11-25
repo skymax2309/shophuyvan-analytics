@@ -712,3 +712,61 @@ describe('R35 Phase C — TikTok Chrome Seller Center Bridge', () => {
     assert.equal(jsonSnapReauth.error?.code, 'SESSION_REAUTH_REQUIRED');
   });
 });
+
+describe('R39 dedicated TikTok catalog collector ingress',()=>{
+  const shopId='1234567890123456789';
+  const fixtureKey='catalog-test-fixture-'+ 'x'.repeat(40);
+  const endpoint='/api/internal/tiktok-bridge/catalog-page';
+  it('requires dedicated authentication and exact seller, rejects replay and saves only reference catalog',async()=>{
+    const raw=buildTestDb();
+    try{
+      raw.prepare("INSERT INTO shops(id,shop_id,channel,shop_name,auth_status,created_at,updated_at) VALUES(?,?,'tiktok','Fixture','ACTIVE',1,1)").run('catalog-shop',shopId);
+      raw.exec("INSERT INTO inventory(id,sku,product_name,stock_quantity,reserved_quantity,updated_at) VALUES('a','A','A',600,30,1)");
+      const db=createD1(raw), app=new Hono();
+      app.route('/api/internal/tiktok-bridge',createTikTokInternalBridgeRoutes({bridgeService:new TikTokBridgeService(),ingestionService:new WebhookIngestionService()}));
+      const page=(number=1,revision=0)=>({
+        purpose:'TIKTOK_CATALOG_PAGE_V1',shopId,expectedRevision:revision,origin:'https://seller-vn.tiktok.com',
+        endpoint:'/api/v1/product/local/products/list',httpStatus:200,observedAt:Date.now(),
+        seller:{sellerId:shopId,region:'VN',isVisible:true},
+        catalog:{code:0,data:{page_number:number,page_size:1,total_product_count:2,products:[
+          {product_id:String(100+number),seller_id:shopId,region:{code:'VN'},product_name:'Fixture',product_status:2,
+          total_sku_count:1,is_multi_warehouse:false,image:{thumb_url_list:['https://example.test/item.png']},
+          skus:[{id:String(200+number),seller_sku:'A',properties:[],base_price:{currency:'VND',sale_price:'12000'},quantities:[{available_quantity:0}]}]}
+        ]}}
+      });
+      const send=(body:unknown,nonce:string,opts:{key?:string;configured?:string|null;timestamp?:string;tamper?:boolean}={})=>{
+        const rawBody=JSON.stringify(body),timestamp=opts.timestamp??String(Math.floor(Date.now()/1000));
+        const signature=signBridgeRequest({secret:opts.key??fixtureKey,timestamp,nonce,rawBody});
+        return app.request(endpoint,{method:'POST',headers:{'Content-Type':'application/json',
+          'X-OmiHub-Bridge-Timestamp':timestamp,'X-OmiHub-Bridge-Nonce':nonce,'X-OmiHub-Bridge-Signature':signature},
+          body:rawBody+(opts.tamper?' ':'')},{DB:db,TIKTOK_BRIDGE_SECRET:BRIDGE_SECRET,TIKTOK_CATALOG_BRIDGE_SECRET:opts.configured===null?undefined:opts.configured??fixtureKey});
+      };
+      const nonce=(i:number)=>i.toString(16).padStart(32,'0');
+      assert.equal((await send(page(),nonce(1),{configured:null})).status,503);
+      assert.equal((await send(page(),nonce(2),{configured:BRIDGE_SECRET})).status,503);
+      assert.equal((await send(page(),nonce(3),{key:BRIDGE_SECRET})).status,401);
+      assert.equal((await send(page(),nonce(4),{tamper:true})).status,401);
+      assert.equal((await send(page(),nonce(5),{timestamp:'1000'})).status,401);
+      assert.equal((await send({...page(),origin:'https://example.test'},nonce(6))).status,400);
+      assert.equal((await send({...page(),observedAt:1},nonce(7))).status,400);
+      assert.equal((await send({...page(),seller:{sellerId:'999',region:'VN',isVisible:true}},nonce(8))).status,403);
+      assert.equal((await send(page(2),nonce(9))).status,400);
+      assert.equal((await send({...page(),catalog:{...page().catalog,cookie:'fixture-rejected'}},nonce(10))).status,400);
+      assert.equal(raw.prepare('SELECT COUNT(*) n FROM inventory_catalog_variants').get()?.n,0);
+      const first=await send(page(),nonce(11));
+      assert.equal(first.status,200,await first.clone().text());
+      assert.equal(first.headers.get('cache-control'),'no-store');
+      assert.equal((await first.json() as any).data.nextCursor,'2');
+      assert.equal((await send(page(),nonce(11))).status,409);
+      assert.equal((await send(page(2,1),nonce(11))).status,401);
+      const second=await send(page(2,1),nonce(12));
+      assert.equal(second.status,200,await second.clone().text());
+      assert.equal((await second.json() as any).data.completed,true);
+      assert.equal((await send(page(1,2),nonce(13))).status,409);
+      assert.equal(raw.prepare('SELECT COUNT(*) n FROM inventory_catalog_variants').get()?.n,2);
+      assert.equal(raw.prepare("SELECT COUNT(*) n FROM audit_logs WHERE action='TIKTOK_CATALOG_NONCE'").get()?.n,2);
+      assert.equal(raw.prepare("SELECT stock_quantity FROM inventory WHERE sku='A'").get()?.stock_quantity,600);
+      assert.equal(raw.prepare('SELECT COUNT(*) n FROM inventory_active_recipe_versions').get()?.n,0);
+    }finally{raw.close();}
+  });
+});
