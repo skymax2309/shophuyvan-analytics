@@ -12,6 +12,7 @@
 
 import { createHash } from 'node:crypto';
 import { SkuMappingService } from './sku-mapping.service.ts';
+import { catalogImageUrl } from '../../../../../packages/contracts/channel-connector.contract.ts';
 import type { InventoryEntity } from './inventory.service.ts';
 
 export type StockMovementType =
@@ -171,6 +172,8 @@ export interface OrderLifecycleParams {
 }
 
 export interface ProductViewItem extends InventoryEntity {
+  readonly image_url?: string | null;
+  readonly image_source?: {channel:string;shopId:string;itemId:string;variantId:string;recipeState:'ACTIVE'|'DRAFT'} | null;
   readonly available_stock: number;
   readonly parent_sku?: string | null;
   readonly variant_name?: string | null;
@@ -949,9 +952,47 @@ export class InventoryLedgerService {
       db.prepare(tabCountsQuery).first<any>(),
     ]);
 
+    // Page-scoped projection only. A combo or an obsolete recipe is not a physical product photo.
+    const images = new Map<string,{url:string;channel:string;shopId:string;itemId:string;variantId:string;recipeState:'ACTIVE'|'DRAFT'}>();
+    if(itemsRes.results?.length){
+      try{
+        const keys=JSON.stringify(itemsRes.results.map(r=>r.sku));
+        const candidates=(await db.prepare(`
+          WITH candidates AS (
+            SELECT rc.master_sku,r.channel,r.shop_id,r.item_id,r.variant_id,
+              CASE WHEN a.recipe_version_id=r.id THEN 'ACTIVE' ELSE 'DRAFT' END AS recipe_state,
+              json_extract(c.content_json,'$.imageUrl') AS image_url,
+              ROW_NUMBER() OVER(PARTITION BY rc.master_sku ORDER BY
+                CASE WHEN a.recipe_version_id=r.id THEN 0 ELSE 1 END,
+                c.changed_at DESC,r.channel,r.shop_id,r.item_id,r.variant_id) AS rank
+            FROM json_each(?) k
+            JOIN inventory_variant_recipe_components rc ON rc.master_sku=k.value
+            JOIN inventory_variant_recipe_versions r ON r.id=rc.recipe_version_id
+            JOIN inventory_catalog_variants c ON c.channel=r.channel AND c.shop_id=r.shop_id AND c.item_id=r.item_id AND c.variant_id=r.variant_id
+            JOIN shops s ON s.channel=r.channel AND s.shop_id=r.shop_id
+            LEFT JOIN inventory_active_recipe_versions a ON a.channel=r.channel AND a.shop_id=r.shop_id AND a.item_id=r.item_id AND a.variant_id=r.variant_id
+            WHERE rc.quantity=1
+              AND NOT EXISTS(SELECT 1 FROM inventory_variant_recipe_components other WHERE other.recipe_version_id=r.id AND other.master_sku<>rc.master_sku)
+              AND (a.recipe_version_id=r.id OR (a.recipe_version_id IS NULL AND r.version=(
+                SELECT MAX(v.version) FROM inventory_variant_recipe_versions v WHERE v.channel=r.channel AND v.shop_id=r.shop_id AND v.item_id=r.item_id AND v.variant_id=r.variant_id)))
+              AND json_type(c.content_json,'$.imageUrl')='text'
+          ) SELECT master_sku,channel,shop_id,item_id,variant_id,recipe_state,image_url FROM candidates WHERE rank=1
+        `).bind(keys).all<{master_sku:string;channel:string;shop_id:string;item_id:string;variant_id:string;recipe_state:'ACTIVE'|'DRAFT';image_url:string}>()).results??[];
+        for(const row of candidates){
+          const url=catalogImageUrl(row.image_url);
+          if(url)images.set(row.master_sku,{url,channel:row.channel,shopId:row.shop_id,itemId:row.item_id,variantId:row.variant_id,recipeState:row.recipe_state});
+        }
+      }catch(err){
+        // Older schema has no catalog projection. Keep existing inventory list readable.
+        if(!/no such table:.*inventory_(?:catalog_variants|variant_recipe_components|variant_recipe_versions|active_recipe_versions)/i.test(getErrorMessage(err)))throw err;
+      }
+    }
+
     const items: ProductViewItem[] = (itemsRes.results || []).map((r) => ({
       id: r.id,
       sku: r.sku,
+      image_url: images.get(r.sku)?.url ?? null,
+      image_source: images.has(r.sku) ? (()=>{const {url,...source}=images.get(r.sku)!;return source;})() : null,
       barcode: r.barcode ?? null,
       product_name: r.product_name,
       shelf_location: r.shelf_location || 'A-01',

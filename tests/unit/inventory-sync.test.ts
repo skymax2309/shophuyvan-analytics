@@ -1012,4 +1012,44 @@ describe('R39 canonical catalog storage and checkpoint',()=>{
     }finally{f.raw.close();}
   });
 
+
+  it('projects exact single-SKU catalog thumbnails for only the requested inventory page, never a combo or obsolete draft',async()=>{
+    const f=fixture();try{
+      f.raw.exec("INSERT INTO inventory(id,sku,product_name,stock_quantity,reserved_quantity,updated_at) VALUES('b','B','B',200,0,2),('c','C','C',300,0,3)");
+      await f.service.saveCatalogPage(f.db,page([
+        {...variant('1'),imageUrl:'https://example.test/a.png'},
+        {...variant('2'),imageUrl:'https://example.test/combo.png'},
+        {...variant('3'),imageUrl:'https://example.test/multipack.png'},
+        {...variant('4'),imageUrl:'https://example.test/old.png'},
+        {...variant('5'),externalSku:'C',imageUrl:'https://example.test/unmapped.png'}
+      ]),{operationId:'photos',expectedRevision:0,cursor:null});
+      const recipe=(variantId:string,components:Array<{masterSku:string;quantity:number}>,version=0)=>f.service.saveVariantRecipe(f.db,{channel:'shopee',shopId:'shop-1',itemId:'101',variantId,expectedVersion:version,operationId:'map-'+variantId+'-'+version,components},'admin');
+      const single=await recipe('1',[{masterSku:'A',quantity:1}]);
+      await recipe('2',[{masterSku:'A',quantity:1},{masterSku:'B',quantity:1}]);
+      await recipe('3',[{masterSku:'B',quantity:2}]);
+      await recipe('4',[{masterSku:'B',quantity:1}]);
+      await recipe('4',[{masterSku:'B',quantity:2}],1);
+      const ledger=new InventoryLedgerService();
+      const first=await ledger.listProducts(f.db,{limit:1});
+      assert.equal(first.items.length,1);assert.equal(first.items[0].sku,'C');assert.equal(first.items[0].image_url,null);
+      const all=await ledger.listProducts(f.db,{limit:10});
+      const bySku=new Map(all.items.map(v=>[v.sku,v]));
+      assert.equal(bySku.get('A')?.image_url,'https://example.test/a.png');
+      assert.equal(bySku.get('A')?.image_source?.recipeState,'DRAFT');
+      assert.equal(bySku.get('B')?.image_url,null);
+      assert.equal(bySku.get('C')?.image_url,null);
+      assert.equal(bySku.get('A')?.stock_quantity,600);
+      f.raw.prepare('INSERT INTO inventory_active_recipe_versions VALUES(?,?,?,?,?)').run('shopee','shop-1','101','1',single.recipe.id);
+      await recipe('1',[{masterSku:'C',quantity:1}],1);
+      const active=await ledger.listProducts(f.db,{search:'A'});
+      assert.equal(active.items[0].image_url,'https://example.test/a.png');
+      assert.equal(active.items[0].image_source?.recipeState,'ACTIVE');
+      const other=await ledger.listProducts(f.db,{search:'C'});
+      assert.equal(other.items[0].image_url,null);
+      f.raw.exec('DROP TABLE inventory_catalog_variants');
+      const legacy=await ledger.listProducts(f.db,{search:'A'});
+      assert.equal(legacy.items[0].image_url,null);assert.equal(legacy.items[0].stock_quantity,600);
+    }finally{f.raw.close();}
+  });
+
 });
