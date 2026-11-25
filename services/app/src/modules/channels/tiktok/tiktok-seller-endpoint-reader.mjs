@@ -1,8 +1,9 @@
 /**
  * R39: one read-only browser-origin Seller Center endpoint reader for new OmiHub.
  * Uses an existing authorized Chrome session; no cookies, secrets, tokens,
- * private request replay, Partner API, legacy runner, D1 write or new Worker.
- * TikTok's own page issues the private POST; this tool reads the JSON response.
+ * signed request replay, Partner API, legacy runner or new Worker.
+ * Catalog sync uses ordinary same-origin read requests in an already-open authorized tab.
+ * Order diagnostics remain passive; no authentication material is extracted.
  */
 import {randomBytes,createHmac} from 'node:crypto';
 import {pathToFileURL} from 'node:url';
@@ -72,7 +73,6 @@ export function validateHttpOrigin(value, label='ORIGIN'){
   if(u.protocol==='https:'||(u.protocol==='http:'&&isLoopback))return u.origin;
   throw Error(label+'_HTTPS_OR_LOOPBACK_ONLY');
 }
-const CATALOG_UI='https://seller-vn.tiktok.com/product/manage';
 const CATALOG_INGRESS='/api/internal/tiktok-bridge/catalog-page';
 const scalar=v=>typeof v==='string'||typeof v==='number'||typeof v==='boolean'?v:undefined;
 
@@ -153,42 +153,79 @@ function checkedCdpSocket(base,value){
   return u.href;
 }
 
-/** Own a temporary visible tab. Page >1 requires the operator to select that page using Seller Center UI. */
-export async function readSellerCenterCatalogEnvelope({cdpUrl,shopId,expectedPage=1,expectedRevision,restart=false,timeoutMs=45000}){
-  const base=validateLoopbackCdpUrl(cdpUrl);
-  if(!/^\d{1,64}$/.test(shopId??'')||!Number.isSafeInteger(expectedPage)||expectedPage<1||
+/** Endpoint-first reader. The trusted local session transport owns authentication.
+ * Only observed read-only paths/methods are allowed; no signed URL replay, header extraction,
+ * auth material export, UI navigation or fallback on rejection. */
+export async function readCatalogViaAuthorizedSession(request,{shopId,expectedPage=1,expectedRevision,restart=false,pageSize=50}){
+  if(typeof request!=='function'||!/^\d{1,64}$/.test(shopId??'')||
+    !Number.isSafeInteger(expectedPage)||expectedPage<1||!Number.isInteger(pageSize)||pageSize<1||pageSize>50||
     !Number.isSafeInteger(expectedRevision)||expectedRevision<0||expectedRevision>=Number.MAX_SAFE_INTEGER||
-    !Number.isInteger(timeoutMs)||timeoutMs<7000||timeoutMs>60000)throw Error('CATALOG_COLLECTOR_OPTIONS_INVALID');
-  let browser,tab,targetId;
+    typeof restart!=='boolean')throw Error('CATALOG_COLLECTOR_OPTIONS_INVALID');
+  const read=async(path,method)=>{
+    let r;try{r=await request({path,method});}catch{throw Error('CATALOG_ENDPOINT_UNAVAILABLE');}
+    if(r?.status===401||r?.status===403)throw Error('CATALOG_SESSION_REAUTH_REQUIRED');
+    if(r?.status!==200||r?.origin!=='https://seller-vn.tiktok.com'||r?.path!==path)
+      throw Error('CATALOG_ENDPOINT_REJECTED');
+    return r.data;
+  };
+  // The registry POST is a known read operation. No undocumented body or headers are guessed.
+  const registry=await read(TIKTOK_SELLER_REGISTRY,'POST');
+  const sellers=parseSellerCenterSellerRegistry(registry);
+  if(!sellers.some(s=>s.sellerId===shopId&&s.region==='VN'&&s.isVisible===true))
+    throw Error('CATALOG_COLLECTOR_SELLER_UNVERIFIED');
+  const params=new URLSearchParams({page_number:String(expectedPage),page_size:String(pageSize)});
+  const raw=await read(TIKTOK_SELLER_CATALOG_LIST+'?'+params.toString(),'GET');
+  if(raw?.data?.page_size!==pageSize)throw Error('CATALOG_ENDPOINT_PAGE_SIZE_MISMATCH');
+  return buildObservedCatalogEnvelope(raw,registry,{shopId,expectedPage,expectedRevision,restart});
+}
+
+/** Use an already-open, explicitly authorized Seller Center tab; no creation, navigation,
+ * focus, reload, clicks or auth extraction. Ordinary same-origin browser fetch is the only
+ * transport. If the provider requires undocumented signing, fail closed. */
+export async function readSellerCenterCatalogEnvelope({cdpUrl,shopId,expectedPage=1,expectedRevision,restart=false,pageSize=50,tabId,timeoutMs=20000}){
+  const base=validateLoopbackCdpUrl(cdpUrl);
+  if(!Number.isInteger(timeoutMs)||timeoutMs<7000||timeoutMs>60000||
+    (tabId!==undefined&&(typeof tabId!=='string'||!tabId)))throw Error('CATALOG_COLLECTOR_OPTIONS_INVALID');
+  const pages=(await metadata(base,'/json/list')).filter(p=>{
+    if(p.type!=='page'||!p.webSocketDebuggerUrl||(tabId!==undefined&&p.id!==tabId))return false;
+    try{return new URL(p.url).origin==='https://seller-vn.tiktok.com';}catch{return false;}
+  });
+  if(pages.length!==1)throw Error(pages.length?'CATALOG_SESSION_TAB_AMBIGUOUS':'CATALOG_SESSION_TAB_REQUIRED');
+  const tab=await attach(checkedCdpSocket(base,pages[0].webSocketDebuggerUrl),timeoutMs+3000);
   try{
-    const version=await metadata(base,'/json/version');
-    browser=await attach(checkedCdpSocket(base,version.webSocketDebuggerUrl));
-    ({targetId}=await browser.send('Target.createTarget',{url:'about:blank',background:false}));
-    if(!targetId)throw Error('CDP_TARGET_MISSING');
-    let page;
-    for(let i=0;i<18;i++){page=(await metadata(base,'/json/list')).find(p=>p.id===targetId);if(page?.webSocketDebuggerUrl)break;await pause(160);}
-    if(!page?.webSocketDebuggerUrl)throw Error('CDP_PAGE_MISSING');
-    tab=await attach(checkedCdpSocket(base,page.webSocketDebuggerUrl));
-    await tab.send('Network.enable',{maxTotalBufferSize:3500000,maxResourceBufferSize:1048576});
-    await tab.send('Page.enable');
-    const observation=observeCatalogResponses(tab,expectedPage);
-    await tab.send('Page.navigate',{url:CATALOG_UI});
-    const until=Date.now()+timeoutMs;
-    while(Date.now()<until){
-      const result=observation.result();
-      if(result){
-        const tree=await tab.send('Page.getFrameTree');
-        const url=new URL(tree.frameTree?.frame?.url??'');
-        if(url.origin!=='https://seller-vn.tiktok.com'||url.pathname!=='/product/manage')throw Error('CATALOG_COLLECTOR_PAGE_MISMATCH');
-        return buildObservedCatalogEnvelope(result.catalog,result.registry,{shopId,expectedPage,expectedRevision,restart});
-      }
-      await pause(250);
-    }
-    throw Error('CATALOG_COLLECTOR_PAGE_NOT_OBSERVED');
-  }finally{
-    if(targetId&&browser){try{await browser.send('Target.closeTarget',{targetId})}catch{}}
-    tab?.close();browser?.close();
-  }
+    const tree=await tab.send('Page.getFrameTree');
+    const frame=tree.frameTree?.frame;
+    if(!frame?.id||new URL(frame.url).origin!=='https://seller-vn.tiktok.com')throw Error('CATALOG_SESSION_ORIGIN_MISMATCH');
+    const world=await tab.send('Page.createIsolatedWorld',{frameId:frame.id,worldName:'omihub-catalog-read'});
+    if(!Number.isInteger(world.executionContextId))throw Error('CATALOG_SESSION_CONTEXT_REQUIRED');
+    const request=async({path,method})=>{
+      // The code executed in this isolated context never accesses storage or cookies.
+      // Browser attaches normal same-origin authorization according to its own rules.
+      const expression='('+async function(args){
+        if(location.origin!=='https://seller-vn.tiktok.com')return {status:0};
+        const url=new URL(args.path,location.origin);
+        if(url.origin!==location.origin)return {status:0};
+        const response=await fetch(url.href,{method:args.method,credentials:'same-origin',redirect:'error',
+          cache:'no-store',signal:AbortSignal.timeout(args.timeoutMs)});
+        if(response.status!==200)return {status:response.status};
+        if(response.url!==url.href||!response.body)return {status:0};
+        const reader=response.body.getReader(),decoder=new TextDecoder('utf-8',{fatal:true});
+        let size=0,body='';
+        while(true){
+          const part=await reader.read();if(part.done)break;
+          size+=part.value.byteLength;
+          if(size>1048576){await reader.cancel();return {status:0};}
+          body+=decoder.decode(part.value,{stream:true});
+        }
+        body+=decoder.decode();
+        return {status:response.status,origin:url.origin,path:url.pathname+url.search,data:JSON.parse(body)};
+      }.toString()+')('+JSON.stringify({path,method,timeoutMs})+')';
+      const result=await tab.send('Runtime.evaluate',{expression,contextId:world.executionContextId,awaitPromise:true,returnByValue:true});
+      if(result.exceptionDetails)throw Error('CATALOG_ENDPOINT_UNAVAILABLE');
+      return result.result?.value;
+    };
+    return await readCatalogViaAuthorizedSession(request,{shopId,expectedPage,expectedRevision,restart,pageSize});
+  }finally{tab.close();}
 }
 
 /** Dedicated key stays in the local process. Only the configured Core destination may receive a signed page. */

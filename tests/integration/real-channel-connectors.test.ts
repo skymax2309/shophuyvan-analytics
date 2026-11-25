@@ -1,6 +1,6 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
-import { buildObservedCatalogEnvelope, observeCatalogResponses, postObservedCatalogEnvelope } from '../../services/app/src/modules/channels/tiktok/tiktok-seller-endpoint-reader.mjs';
+import { buildObservedCatalogEnvelope, observeCatalogResponses, postObservedCatalogEnvelope, readCatalogViaAuthorizedSession } from '../../services/app/src/modules/channels/tiktok/tiktok-seller-endpoint-reader.mjs';
 import { verifyBridgeSignature } from '../../services/app/src/modules/channels/tiktok/tiktok-bridge.service.ts';
 import { parseSellerCenterCatalogPage } from '../../services/app/src/modules/channels/tiktok/tiktok-seller-private-readmodel.ts';
 import { ShopeeConnector } from '../../services/app/src/modules/channels/shopee/shopee.connector.ts';
@@ -745,6 +745,48 @@ describe('R39 bounded Seller Center catalog collector',()=>{
     assert.equal(observer.result(),null);
     event('catalog',catalog+'1');await Promise.resolve();await Promise.resolve();await Promise.resolve();
     assert.deepEqual(read,['registry','catalog']);assert.deepEqual(observer.result(),{registry,catalog:raw});
+  });
+  it('reads exact endpoint pages 1 and 2 through the authorized session without browser navigation',async()=>{
+    const calls:Array<{path:string;method:string}>=[];
+    const request=async(q:{path:string;method:string})=>{
+      calls.push(q);
+      if(q.path==='/api/v1/seller/workbench/get_all_sellers'){
+        assert.equal(q.method,'POST');
+        return {status:200,origin:'https://seller-vn.tiktok.com',path:q.path,data:registry};
+      }
+      assert.equal(q.method,'GET');
+      const url=new URL(q.path,'https://seller-vn.tiktok.com');
+      assert.equal(url.pathname,'/api/v1/product/local/products/list');
+      const n=Number(url.searchParams.get('page_number'));
+      assert.equal(url.searchParams.get('page_size'),'1');
+      return {status:200,origin:url.origin,path:q.path,data:{...raw,data:{...raw.data,
+        page_number:n,total_product_count:2,products:[{...raw.data.products[0],product_id:String(100+n)}]}}};
+    };
+    const a=await readCatalogViaAuthorizedSession(request,{...opts,pageSize:1});
+    const b=await readCatalogViaAuthorizedSession(request,{...opts,expectedPage:2,expectedRevision:1,pageSize:1});
+    assert.equal(a.catalog.data.products[0].product_id,'101');
+    assert.equal(b.catalog.data.products[0].product_id,'102');
+    assert.equal(b.expectedRevision,1);
+    assert.deepEqual(calls.map(x=>x.path),[
+      '/api/v1/seller/workbench/get_all_sellers','/api/v1/product/local/products/list?page_number=1&page_size=1',
+      '/api/v1/seller/workbench/get_all_sellers','/api/v1/product/local/products/list?page_number=2&page_size=1'
+    ]);
+  });
+  it('fails closed on endpoint denial, wrong origin, wrong seller or page and never falls back to UI',async()=>{
+    let calls=0;
+    const request=async(q:{path:string;method:string})=>{
+      calls++;return {status:403,origin:'https://seller-vn.tiktok.com',path:q.path};
+    };
+    await assert.rejects(readCatalogViaAuthorizedSession(request,opts),/SESSION_REAUTH_REQUIRED/);
+    assert.equal(calls,1);
+    await assert.rejects(readCatalogViaAuthorizedSession(async q=>({status:200,origin:'https://example.test',path:q.path,data:registry}),opts),/ENDPOINT_REJECTED/);
+    await assert.rejects(readCatalogViaAuthorizedSession(async q=>({status:200,origin:'https://seller-vn.tiktok.com',path:q.path,data:registry}),{...opts,shopId:'999'}),/SELLER_UNVERIFIED/);
+    await assert.rejects(readCatalogViaAuthorizedSession(async q=>({status:200,origin:'https://seller-vn.tiktok.com',path:q.path,
+      data:q.method==='POST'?registry:raw}),{...opts,expectedPage:2,pageSize:1}),/PAGE_INVALID/);
+    await assert.rejects(readCatalogViaAuthorizedSession(async q=>({status:200,origin:'https://seller-vn.tiktok.com',path:q.path,
+      data:q.method==='POST'?registry:raw}),opts),/PAGE_SIZE_MISMATCH/);
+    await assert.rejects(readCatalogViaAuthorizedSession(request,{...opts,pageSize:51}),/OPTIONS_INVALID/);
+    assert.equal(calls,1);
   });
   it('signs exact projected body to Core only and verifies response revision',async()=>{
     const envelope=buildObservedCatalogEnvelope(raw,registry,opts);
