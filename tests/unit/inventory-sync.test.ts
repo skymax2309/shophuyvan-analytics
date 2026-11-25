@@ -764,4 +764,84 @@ describe('R39 disabled-by-default pool order reservation candidate', () => {
       assert.equal(f.ledgerCount(),4);assert.equal(f.free(f.a,'A'),594);
     }finally{f.raw.close();}
   });
+
+  it('receives partial inspected returns into original pool, tracks damage, then completes without over-restock',async()=>{
+    const f=await fixture();
+    try{
+      f.activate();f.order('ret');
+      await f.ledger.reservePoolOrderCandidate(f.db,'ret','admin');
+      f.raw.exec("UPDATE orders SET warehouse_status='CHO_GIAO_HANG' WHERE id='ret'");
+      await f.ledger.transitionPoolOrderCandidate(f.db,'ret','FULFILL','admin');
+      const input={receiptRef:'parcel-1',inspected:true,components:[{masterSku:'A',sellable:2,damaged:1},{masterSku:'C',sellable:0,damaged:1}]};
+      await assert.rejects(f.ledger.receivePoolReturnCandidate(f.db,'ret',input,'admin'),/ORDER_RETURN_NOT_ELIGIBLE/);
+      f.raw.exec("UPDATE orders SET status='REFUNDED' WHERE id='ret'");
+      await assert.rejects(f.ledger.receivePoolReturnCandidate(f.db,'ret',input,'admin'),/ORDER_RETURN_NOT_ELIGIBLE/);
+      f.raw.exec("UPDATE orders SET status='RETURNED' WHERE id='ret'");
+      await f.pool.assignShop(f.db,{channel:'shopee',shopId:'shop-1',poolId:f.b,expectedVersion:1,operationId:'move'},'admin');
+      assert.equal((await f.ledger.readPoolReturnProgress(f.db,'ret'))?.state,'NOT_RECEIVED');
+      const rec=await f.ledger.receivePoolReturnCandidate(f.db,'ret',input,'admin');
+      assert.equal(rec.poolId,f.a);assert.equal(rec.replayed,false);
+      assert.deepEqual(f.stock(),[['A',996,0],['B',298,0],['C',596,0]]);
+      assert.equal(f.free(f.a,'A'),596);assert.equal(f.free(f.b,'A'),300);
+      const progress=await f.ledger.readPoolReturnProgress(f.db,'ret');
+      assert.equal(progress?.state,'PARTIAL_RECEIVED');
+      assert.deepEqual(progress?.components,[{masterSku:'A',shipped:6,sellable:2,damaged:1,remaining:3},{masterSku:'B',shipped:2,sellable:0,damaged:0,remaining:2},{masterSku:'C',shipped:4,sellable:0,damaged:1,remaining:3}]);
+      assert.equal((await f.ledger.receivePoolReturnCandidate(f.db,'ret',{...input,components:[...input.components].reverse()},'admin')).replayed,true);
+      await assert.rejects(f.ledger.receivePoolReturnCandidate(f.db,'ret',{...input,components:[{masterSku:'A',sellable:3,damaged:0}]},'admin'),/RETURN_RECEIPT_CONFLICT/);
+      await assert.rejects(f.ledger.receivePoolReturnCandidate(f.db,'ret',{...input,receiptRef:'over',components:[{masterSku:'A',sellable:4,damaged:0}]},'admin'),/RETURN_EXCEEDS_SHIPPED/);
+      await f.ledger.receivePoolReturnCandidate(f.db,'ret',{receiptRef:'parcel-2',inspected:true,components:[{masterSku:'A',sellable:3,damaged:0},{masterSku:'B',sellable:2,damaged:0},{masterSku:'C',sellable:3,damaged:0}]},'admin');
+      assert.equal((await f.ledger.readPoolReturnProgress(f.db,'ret'))?.state,'FULL_RECEIVED');
+      assert.deepEqual(f.stock(),[['A',999,0],['B',300,0],['C',599,0]]);
+      assert.equal(f.free(f.a,'A'),599);assert.equal(f.free(f.a,'C'),399);
+      assert.equal(f.ledgerCount(),10);
+      await assert.rejects(f.ledger.receivePoolReturnCandidate(f.db,'ret',{...input,receiptRef:'third'},'admin'),/RETURN_EXCEEDS_SHIPPED/);
+    }finally{f.raw.close();}
+  });
+  it('requires inspection and shipment; rejects wrong SKU, rolls back a mixed receipt on ledger failure, and recovers timeout',async()=>{
+    const f=await fixture();
+    try{
+      f.activate();f.order('ret');
+      await f.ledger.reservePoolOrderCandidate(f.db,'ret','admin');
+      const input={receiptRef:'parcel',inspected:true,components:[{masterSku:'A',sellable:1,damaged:0},{masterSku:'B',sellable:1,damaged:0}]};
+      await assert.rejects(f.ledger.receivePoolReturnCandidate(f.db,'ret',{...input,inspected:false},'admin'),/INVALID_RETURN_RECEIPT/);
+      f.raw.exec("UPDATE orders SET status='RETURNED' WHERE id='ret'");
+      await assert.rejects(f.ledger.receivePoolReturnCandidate(f.db,'ret',input,'admin'),/ORDER_RETURN_NOT_ELIGIBLE/);
+      f.raw.exec("UPDATE orders SET status='SHIPPED',warehouse_status='CHO_GIAO_HANG' WHERE id='ret'");
+      await f.ledger.transitionPoolOrderCandidate(f.db,'ret','FULFILL','admin');
+      f.raw.exec("UPDATE orders SET status='RETURNED' WHERE id='ret'");
+      await assert.rejects(f.ledger.receivePoolReturnCandidate(f.db,'ret',{...input,components:[{masterSku:'unknown',sellable:1,damaged:0}]},'admin'),/RETURN_EXCEEDS_SHIPPED/);
+      await assert.rejects(f.ledger.receivePoolReturnCandidate(f.db,'ret',{...input,components:[input.components[0],input.components[0]]},'admin'),/RETURN_COMPONENT_INVALID/);
+      const before=f.stock();
+      f.raw.exec("CREATE TRIGGER reject_return BEFORE INSERT ON stock_movements_ledger WHEN NEW.movement_type='RETURN_RESTOCK' AND NEW.sku='B' BEGIN SELECT RAISE(ABORT,'fixture return failure'); END");
+      await assert.rejects(f.ledger.receivePoolReturnCandidate(f.db,'ret',input,'admin'),/fixture return failure/);
+      assert.deepEqual(f.stock(),before);assert.equal(f.free(f.a,'A'),594);
+      assert.equal(f.raw.prepare('SELECT COUNT(*) AS n FROM inventory_order_return_receipts').get()?.n,0);
+      f.raw.exec('DROP TRIGGER reject_return');
+      const wrapped={...f.db,prepare(sql:string){
+        const stmt=f.db.prepare(sql);if(!sql.includes('INSERT INTO inventory_order_return_receipts('))return stmt;
+        return {...stmt,bind(...args:unknown[]){const bound=stmt.bind(...args);return {...bound,async run(){await bound.run();throw Error('committed timeout');}};}};
+      }};
+      const rec=await f.ledger.receivePoolReturnCandidate(wrapped,'ret',input,'admin');
+      assert.equal(rec.replayed,true);
+      assert.deepEqual(f.stock(),[['A',995,0],['B',299,0],['C',596,0]]);
+      assert.equal(f.ledgerCount(),8);
+    }finally{f.raw.close();}
+  });
+  it('serializes competing partial receipts and counts damaged units toward the original shipped cap',async()=>{
+    const f=await fixture();
+    try{
+      f.activate();f.order('ret');
+      await f.ledger.reservePoolOrderCandidate(f.db,'ret','admin');
+      f.raw.exec("UPDATE orders SET warehouse_status='CHO_GIAO_HANG' WHERE id='ret'");
+      await f.ledger.transitionPoolOrderCandidate(f.db,'ret','FULFILL','admin');
+      f.raw.exec("UPDATE orders SET status='RETURNED' WHERE id='ret'");
+      const make=(receiptRef:string)=>({receiptRef,inspected:true,components:[{masterSku:'A',sellable:2,damaged:2}]});
+      const results=await Promise.allSettled([f.ledger.receivePoolReturnCandidate(f.db,'ret',make('p1'),'admin'),f.ledger.receivePoolReturnCandidate(f.db,'ret',make('p2'),'admin')]);
+      assert.equal(results.filter(r=>r.status==='fulfilled').length,1);
+      assert.equal((await f.ledger.readPoolReturnProgress(f.db,'ret'))?.components[0].remaining,2);
+      assert.deepEqual(f.stock(),[['A',996,0],['B',298,0],['C',596,0]]);
+      assert.equal(f.ledgerCount(),7);
+    }finally{f.raw.close();}
+  });
+
 });

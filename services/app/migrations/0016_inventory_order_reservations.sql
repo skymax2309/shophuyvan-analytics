@@ -131,3 +131,78 @@ CREATE TRIGGER trg_reservation_event_apply AFTER INSERT ON inventory_order_reser
  FROM inventory_order_reservations r JOIN inventory_order_reservation_components c ON c.reservation_id=r.id JOIN inventory i ON i.sku=c.master_sku WHERE r.id=NEW.reservation_id;
  UPDATE inventory_order_reservations SET state=CASE WHEN NEW.event_type='FULFILL' THEN 'FULFILLED' ELSE 'CANCELLED' END WHERE id=NEW.reservation_id;
 END;
+
+-- Inspected return receipts (candidate only): never restock on a marketplace status alone.
+-- Each receipt is one confirmed warehouse inspection; damaged units consume the return
+-- allowance but are not added to sellable inventory. No second stock authority.
+CREATE TABLE inventory_order_return_receipts (
+ id TEXT PRIMARY KEY NOT NULL,
+ reservation_id TEXT NOT NULL REFERENCES inventory_order_reservations(id) ON DELETE RESTRICT,
+ receipt_ref TEXT NOT NULL CHECK(length(receipt_ref) BETWEEN 1 AND 256),
+ components_json TEXT NOT NULL CHECK(json_valid(components_json)),
+ created_by TEXT NOT NULL, created_at INTEGER NOT NULL,
+ UNIQUE(reservation_id,receipt_ref)
+);
+CREATE TABLE inventory_order_return_components (
+ receipt_id TEXT NOT NULL REFERENCES inventory_order_return_receipts(id) ON DELETE RESTRICT,
+ reservation_id TEXT NOT NULL REFERENCES inventory_order_reservations(id) ON DELETE RESTRICT,
+ master_sku TEXT NOT NULL,
+ sellable INTEGER NOT NULL CHECK(typeof(sellable)='integer' AND sellable BETWEEN 0 AND 9007199254740991),
+ damaged INTEGER NOT NULL CHECK(typeof(damaged)='integer' AND damaged BETWEEN 0 AND 9007199254740991),
+ CHECK(sellable+damaged BETWEEN 1 AND 9007199254740991),
+ PRIMARY KEY(receipt_id,master_sku)
+);
+CREATE INDEX idx_order_return_component_reservation_sku ON inventory_order_return_components(reservation_id,master_sku);
+CREATE TRIGGER trg_return_receipt_no_update BEFORE UPDATE ON inventory_order_return_receipts BEGIN SELECT RAISE(ABORT,'RETURN_RECEIPT_IMMUTABLE'); END;
+CREATE TRIGGER trg_return_receipt_no_delete BEFORE DELETE ON inventory_order_return_receipts BEGIN SELECT RAISE(ABORT,'RETURN_RECEIPT_IMMUTABLE'); END;
+CREATE TRIGGER trg_return_component_no_update BEFORE UPDATE ON inventory_order_return_components BEGIN SELECT RAISE(ABORT,'RETURN_RECEIPT_IMMUTABLE'); END;
+CREATE TRIGGER trg_return_component_no_delete BEFORE DELETE ON inventory_order_return_components BEGIN SELECT RAISE(ABORT,'RETURN_RECEIPT_IMMUTABLE'); END;
+
+CREATE TRIGGER trg_return_receipt_validate BEFORE INSERT ON inventory_order_return_receipts BEGIN
+ SELECT CASE WHEN COALESCE((SELECT enabled FROM inventory_pool_runtime WHERE singleton=1),0)<>1 THEN RAISE(ABORT,'POOL_RUNTIME_DISABLED') END;
+ SELECT CASE WHEN NOT EXISTS(
+ SELECT 1 FROM inventory_order_reservations r JOIN orders o ON o.id=r.order_id AND o.channel=r.channel AND o.shop_id=r.shop_id AND o.order_sn=r.order_sn
+ WHERE r.id=NEW.reservation_id AND r.state='FULFILLED' AND o.status IN('RETURNED','TO_RETURN','REVERSE_ORDER','FAILED_DELIVERY'))
+ THEN RAISE(ABORT,'ORDER_RETURN_NOT_ELIGIBLE') END;
+ SELECT CASE WHEN json_type(NEW.components_json)<>'array' OR json_array_length(NEW.components_json) NOT BETWEEN 1 AND 50
+ THEN RAISE(ABORT,'RETURN_COMPONENT_INVALID') END;
+ SELECT CASE WHEN EXISTS(SELECT 1 FROM json_each(NEW.components_json) j WHERE
+ json_type(j.value,'$.masterSku') IS NOT 'text' OR length(json_extract(j.value,'$.masterSku')) NOT BETWEEN 1 AND 256
+ OR json_type(j.value,'$.sellable') IS NOT 'integer' OR json_type(j.value,'$.damaged') IS NOT 'integer'
+ OR json_extract(j.value,'$.sellable') NOT BETWEEN 0 AND 9007199254740991
+ OR json_extract(j.value,'$.damaged') NOT BETWEEN 0 AND 9007199254740991
+ OR json_extract(j.value,'$.sellable')+json_extract(j.value,'$.damaged') NOT BETWEEN 1 AND 9007199254740991)
+ THEN RAISE(ABORT,'RETURN_COMPONENT_INVALID') END;
+ SELECT CASE WHEN (SELECT COUNT(DISTINCT json_extract(value,'$.masterSku')) FROM json_each(NEW.components_json))<>json_array_length(NEW.components_json)
+ THEN RAISE(ABORT,'RETURN_COMPONENT_INVALID') END;
+ SELECT CASE WHEN EXISTS(
+ SELECT 1 FROM json_each(NEW.components_json) j
+ LEFT JOIN inventory_order_reservation_components c ON c.reservation_id=NEW.reservation_id AND c.master_sku=json_extract(j.value,'$.masterSku')
+ WHERE c.master_sku IS NULL OR json_extract(j.value,'$.sellable')+json_extract(j.value,'$.damaged')+
+ COALESCE((SELECT SUM(x.sellable+x.damaged) FROM inventory_order_return_components x WHERE x.reservation_id=NEW.reservation_id AND x.master_sku=c.master_sku),0)>c.quantity)
+ THEN RAISE(ABORT,'RETURN_EXCEEDS_SHIPPED') END;
+ SELECT CASE WHEN EXISTS(
+ SELECT 1 FROM json_each(NEW.components_json) j LEFT JOIN inventory i ON i.sku=json_extract(j.value,'$.masterSku')
+ WHERE i.sku IS NULL OR typeof(i.stock_quantity)<>'integer' OR typeof(i.reserved_quantity)<>'integer'
+ OR i.stock_quantity NOT BETWEEN 0 AND 9007199254740991 OR i.reserved_quantity NOT BETWEEN 0 AND i.stock_quantity
+ OR i.stock_quantity>9007199254740991-json_extract(j.value,'$.sellable')
+ OR COALESCE((SELECT SUM(quantity) FROM inventory_pool_draft_balances WHERE master_sku=i.sku),0)>i.stock_quantity-i.reserved_quantity)
+ THEN RAISE(ABORT,'ORDER_POOL_INSUFFICIENT_OR_STALE') END;
+END;
+CREATE TRIGGER trg_return_receipt_apply AFTER INSERT ON inventory_order_return_receipts BEGIN
+ INSERT INTO inventory_order_return_components(receipt_id,reservation_id,master_sku,sellable,damaged)
+ SELECT NEW.id,NEW.reservation_id,json_extract(value,'$.masterSku'),json_extract(value,'$.sellable'),json_extract(value,'$.damaged')
+ FROM json_each(NEW.components_json);
+ UPDATE inventory SET stock_quantity=stock_quantity+(SELECT sellable FROM inventory_order_return_components WHERE receipt_id=NEW.id AND master_sku=inventory.sku),
+ updated_at=MAX(updated_at+1,NEW.created_at)
+ WHERE sku IN(SELECT master_sku FROM inventory_order_return_components WHERE receipt_id=NEW.id AND sellable>0);
+ INSERT INTO inventory_pool_draft_balances(pool_id,master_sku,quantity)
+ SELECT r.pool_id,c.master_sku,c.sellable FROM inventory_order_reservations r JOIN inventory_order_return_components c ON c.reservation_id=r.id
+ WHERE c.receipt_id=NEW.id AND r.pool_id IS NOT NULL AND c.sellable>0
+ ON CONFLICT(pool_id,master_sku) DO UPDATE SET quantity=quantity+excluded.quantity;
+ INSERT INTO stock_movements_ledger(id,idempotency_key,sku,shop_id,order_sn,batch_id,movement_type,delta_physical,delta_reserved,physical_after,reserved_after,operator_id,note,created_at)
+ SELECT 'pool-return:'||NEW.id||':'||hex(c.master_sku),'pool-return:'||NEW.id||':'||hex(c.master_sku),c.master_sku,r.shop_id,r.order_sn,r.id,
+ 'RETURN_RESTOCK',c.sellable,0,i.stock_quantity,i.reserved_quantity,NEW.created_by,'Inspected sellable return',NEW.created_at
+ FROM inventory_order_reservations r JOIN inventory_order_return_components c ON c.reservation_id=r.id
+ JOIN inventory i ON i.sku=c.master_sku WHERE c.receipt_id=NEW.id AND c.sellable>0;
+END;

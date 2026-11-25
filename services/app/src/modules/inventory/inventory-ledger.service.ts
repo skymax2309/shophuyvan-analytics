@@ -579,12 +579,12 @@ export class InventoryLedgerService {
   private poolLifecycleError(err: unknown): never {
     if (err instanceof InventoryLedgerError) throw err;
     const message=getErrorMessage(err);
-    if (/no such table:.*inventory_(?:pool_runtime|order_reservation|active_recipe)/i.test(message) ||
+    if (/no such table:.*inventory_(?:pool_runtime|order_reservation|active_recipe|order_return)/i.test(message) ||
         /no such column:.*marketplace_(?:item|variant)_id/i.test(message))
       throw new InventoryLedgerError('MIGRATION_0016_REQUIRED',503,'Order reservation storage is not ready.');
     for(const code of ['POOL_RUNTIME_DISABLED','ORDER_NOT_RESERVABLE','ORDER_POOL_ASSIGNMENT_CHANGED',
       'ORDER_LEGACY_MOVEMENT_EXISTS','ORDER_LINE_LIMIT','ORDER_RECIPE_MAPPING_REQUIRED','ORDER_COMPONENT_LIMIT',
-      'ORDER_POOL_INSUFFICIENT_OR_STALE','ORDER_RESERVATION_TRANSITION_INVALID'] as const) {
+      'ORDER_POOL_INSUFFICIENT_OR_STALE','ORDER_RESERVATION_TRANSITION_INVALID','ORDER_RETURN_NOT_ELIGIBLE','RETURN_COMPONENT_INVALID','RETURN_EXCEEDS_SHIPPED'] as const) {
       if(message.includes(code)) throw new InventoryLedgerError(code,code==='POOL_RUNTIME_DISABLED'?503:409,code);
     }
     throw err;
@@ -668,6 +668,76 @@ export class InventoryLedgerService {
       if(!reservation||reservation.state!==(eventType==='FULFILL'?'FULFILLED':'CANCELLED'))
         throw new InventoryLedgerError('RESERVATION_READBACK_INCOMPLETE',503,'Transition could not be verified.');
       return {reservation,replayed:false};
+    }catch(err){return this.poolLifecycleError(err);}
+  }
+
+
+  /** Internal warehouse inspection only. Never invoke on a marketplace status update alone.
+   * Caller must verify physical receipt reference and operator authorization before invocation.
+   */
+  async receivePoolReturnCandidate(db:D1Database,orderId:string,input:unknown,operatorId:string) {
+    this.validatePoolOrderCandidateInput(orderId,operatorId);
+    const raw=input as Record<string,unknown>|null;
+    if(!raw||typeof raw!=='object'||Array.isArray(raw)||typeof raw.receiptRef!=='string'||
+      !raw.receiptRef||raw.receiptRef!==raw.receiptRef.trim()||raw.receiptRef.length>256||
+      raw.inspected!==true||!Array.isArray(raw.components)||raw.components.length<1||raw.components.length>50)
+      throw new InventoryLedgerError('INVALID_RETURN_RECEIPT',400,'Confirmed physical inspection and receipt reference are required.');
+    const seen=new Set<string>();
+    const components=raw.components.map((c:unknown)=>{
+      const v=c as Record<string,unknown>|null;
+      if(!v||typeof v!=='object'||Array.isArray(v)||typeof v.masterSku!=='string'||!v.masterSku||
+        v.masterSku!==v.masterSku.trim()||v.masterSku.length>256||seen.has(v.masterSku)||
+        typeof v.sellable!=='number'||typeof v.damaged!=='number'||!Number.isSafeInteger(v.sellable)||
+        !Number.isSafeInteger(v.damaged)||v.sellable<0||v.damaged<0||
+        !Number.isSafeInteger(v.sellable+v.damaged)||v.sellable+v.damaged<1)
+        throw new InventoryLedgerError('RETURN_COMPONENT_INVALID',400,'Exact unique SKU and inspected quantities are required.');
+      seen.add(v.masterSku);
+      return {masterSku:v.masterSku,sellable:v.sellable,damaged:v.damaged};
+    }).sort((a,b)=>a.masterSku<b.masterSku?-1:a.masterSku>b.masterSku?1:0);
+    const json=JSON.stringify(components);
+    try {
+      const snapshot=await this.readPoolOrderReservation(db,orderId);
+      if(!snapshot)throw new InventoryLedgerError('ORDER_RESERVATION_NOT_FOUND',404,'Reservation not found.');
+      const read=()=>db.prepare('SELECT id,components_json,created_at FROM inventory_order_return_receipts WHERE reservation_id=? AND receipt_ref=?')
+        .bind(snapshot.id,raw.receiptRef).first<{id:string;components_json:string;created_at:number}>();
+      const verify=(row:{id:string;components_json:string;created_at:number},replayed:boolean)=>{
+        if(row.components_json!==json)
+          throw new InventoryLedgerError('RETURN_RECEIPT_CONFLICT',409,'Receipt reference already used with different quantities.');
+        return {receiptId:row.id,receiptRef:raw.receiptRef,orderId,poolId:snapshot.poolId,components,receivedAt:row.created_at,replayed};
+      };
+      const prior=await read();
+      if(prior)return verify(prior,true);
+      try{
+        await db.prepare('INSERT INTO inventory_order_return_receipts(id,reservation_id,receipt_ref,components_json,created_by,created_at) VALUES(?,?,?,?,?,?)')
+          .bind(crypto.randomUUID(),snapshot.id,raw.receiptRef,json,operatorId,Date.now()).run();
+      }catch(err){
+        const recovered=await read();
+        if(recovered)return verify(recovered,true);
+        throw err;
+      }
+      const saved=await read();
+      if(!saved)throw new InventoryLedgerError('RETURN_RECEIPT_READBACK_FAILED',503,'Receipt could not be verified.');
+      return verify(saved,false);
+    }catch(err){return this.poolLifecycleError(err);}
+  }
+
+  /** One bounded read for actual received quantities vs the immutable shipment. */
+  async readPoolReturnProgress(db:D1Database,orderId:string) {
+    try{
+      const rows=(await db.prepare(`
+        SELECT r.id,r.pool_id,r.state,c.master_sku,c.quantity,
+          COALESCE(SUM(x.sellable),0) AS sellable,COALESCE(SUM(x.damaged),0) AS damaged
+        FROM inventory_order_reservations r
+        JOIN inventory_order_reservation_components c ON c.reservation_id=r.id
+        LEFT JOIN inventory_order_return_components x ON x.reservation_id=r.id AND x.master_sku=c.master_sku
+        WHERE r.order_id=? GROUP BY r.id,r.pool_id,r.state,c.master_sku,c.quantity ORDER BY c.master_sku
+      `).bind(orderId).all<{id:string;pool_id:string|null;state:string;master_sku:string;quantity:number;sellable:number;damaged:number}>()).results??[];
+      if(!rows.length)return null;
+      const components=rows.map(r=>({masterSku:r.master_sku,shipped:r.quantity,sellable:r.sellable,damaged:r.damaged,remaining:r.quantity-r.sellable-r.damaged}));
+      const state=rows[0].state!=='FULFILLED'?'NOT_SHIPPED':
+        components.every(c=>c.remaining===0)?'FULL_RECEIVED':
+        components.some(c=>c.sellable+c.damaged>0)?'PARTIAL_RECEIVED':'NOT_RECEIVED';
+      return {orderId,poolId:rows[0].pool_id,state,components};
     }catch(err){return this.poolLifecycleError(err);}
   }
 
