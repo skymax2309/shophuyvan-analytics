@@ -425,6 +425,20 @@ export function createDefaultChromeController({
     if (!targetId) return false;
     try {
       await sendBrowserCdpCommand(cdpUrl, 'Target.activateTarget', { targetId }, 3500);
+      try {
+        const winInfo = await sendBrowserCdpCommand(cdpUrl, 'Browser.getWindowForTarget', { targetId }, 2500);
+        if (winInfo && Number.isInteger(winInfo.windowId) && winInfo.bounds?.windowState === 'minimized') {
+          await sendBrowserCdpCommand(
+            cdpUrl,
+            'Browser.setWindowBounds',
+            { windowId: winInfo.windowId, bounds: { windowState: 'normal' } },
+            2500
+          );
+          await sendBrowserCdpCommand(cdpUrl, 'Target.activateTarget', { targetId }, 2500);
+        }
+      } catch {
+        // Older Chrome/CDP targets may not support Browser.getWindowForTarget; Target.activateTarget above still ran.
+      }
       return true;
     } catch {
       return false;
@@ -491,12 +505,85 @@ export function createDefaultChromeController({
         '--new-window',
         ORDER_PAGE_URL,
       ];
-      const child = spawn(chromeBin, args, {
-        detached: true,
-        windowsHide: false,
-        stdio: 'ignore',
-      });
-      child.unref();
+      if (process.platform === 'win32') {
+        // When the local bridge daemon itself runs with a hidden window (SW_HIDE), direct spawn(chromeBin)
+        // inherits SW_HIDE so the first-time Seller Center window starts invisible (MainWindowHandle=0).
+        // Start-Process -WindowStyle Normal via a short-lived non-detached PowerShell shim launches Chrome
+        // directly in the active desktop session with a real foreground window (MainWindowHandle != 0).
+        const psArgs = args.map((a) => (/[\s"]/.test(a) ? `"${String(a).replace(/"/g, '\\"')}"` : String(a)));
+        const psSystem = process.env.SystemRoot
+          ? path.join(process.env.SystemRoot, 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe')
+          : 'powershell.exe';
+        await new Promise((resolve, reject) => {
+          const child = spawn(
+            psSystem,
+            [
+              '-NoLogo',
+              '-NoProfile',
+              '-NonInteractive',
+              '-WindowStyle',
+              'Hidden',
+              '-Command',
+              '[string[]]$a = ($env:OMIHUB_LAUNCH_CHROME_ARGS_JSON | ConvertFrom-Json); Start-Process -FilePath $env:OMIHUB_LAUNCH_CHROME_BIN -ArgumentList $a -WindowStyle Normal',
+            ],
+            {
+              windowsHide: true,
+              stdio: ['ignore', 'ignore', 'pipe'],
+              env: {
+                ...process.env,
+                OMIHUB_LAUNCH_CHROME_BIN: chromeBin,
+                OMIHUB_LAUNCH_CHROME_ARGS_JSON: JSON.stringify(psArgs),
+              },
+            }
+          );
+          let stderr = '';
+          let settled = false;
+          const finish = (err) => {
+            if (settled) return;
+            settled = true;
+            clearTimeout(timer);
+            if (err) reject(err);
+            else resolve();
+          };
+          const timer = setTimeout(() => {
+            try {
+              child.kill();
+            } catch {
+              // Ignore kill failure on timeout cleanup.
+            }
+            const err = new Error('CHROME_LAUNCH_SHIM_FAILED: Start-Process shim timed out after 8000ms');
+            err.code = 'CHROME_LAUNCH_SHIM_FAILED';
+            finish(err);
+          }, 8000);
+          child.stderr?.on('data', (chunk) => {
+            if (stderr.length < 1024) {
+              stderr += String(chunk);
+            }
+          });
+          child.on('error', (spawnErr) => {
+            const err = new Error(`CHROME_LAUNCH_SHIM_FAILED: ${sanitizeSafeErrorMessage(spawnErr)}`);
+            err.code = 'CHROME_LAUNCH_SHIM_FAILED';
+            finish(err);
+          });
+          child.on('close', (code) => {
+            if (code === 0) {
+              finish(null);
+              return;
+            }
+            const detail = sanitizeSafeErrorMessage(stderr.trim() || `exit_code=${code ?? 'unknown'}`);
+            const err = new Error(`CHROME_LAUNCH_SHIM_FAILED: ${detail}`);
+            err.code = 'CHROME_LAUNCH_SHIM_FAILED';
+            finish(err);
+          });
+        });
+      } else {
+        const child = spawn(chromeBin, args, {
+          detached: true,
+          windowsHide: false,
+          stdio: 'ignore',
+        });
+        child.unref();
+      }
 
       const deadline = Date.now() + chromeStartTimeoutMs;
       while (Date.now() < deadline) {

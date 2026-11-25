@@ -1,6 +1,7 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
-import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync } from 'node:fs';
+import { createHash } from 'node:crypto';
+import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
@@ -814,6 +815,200 @@ describe('R39 Slice A — TikTok One-Click Dedicated Chrome Profile & Local Laun
     } finally {
       if (cdpMockServer) {
         await new Promise<void>((r) => cdpMockServer!.close(() => r()));
+      }
+      if (existsSync(profilesRoot)) {
+        rmSync(profilesRoot, { recursive: true, force: true });
+      }
+    }
+  });
+
+  it('T9: focusTab un-minimizes via CDP Browser.getWindowForTarget/setWindowBounds with graceful fallback, and win32 launch shim failure surfaces CHROME_LAUNCH_SHIM_FAILED', async () => {
+    const profilesRoot = makeTempProfilesRoot('focus-shim');
+    const cdpCalls: Array<{ method: string; params: any }> = [];
+    const wsSockets = new Set<any>();
+    let failGetWindow = false;
+    let cdpWsServer: http.Server | null = null;
+
+    function parseWsFrames(buf: Buffer) {
+      const messages: string[] = [];
+      let offset = 0;
+      while (buf.length - offset >= 2) {
+        const b0 = buf[offset];
+        const b1 = buf[offset + 1];
+        const opcode = b0 & 0x0f;
+        const masked = (b1 & 0x80) !== 0;
+        let len = b1 & 0x7f;
+        let pos = offset + 2;
+        if (len === 126) {
+          if (buf.length - pos < 2) break;
+          len = buf.readUInt16BE(pos);
+          pos += 2;
+        } else if (len === 127) {
+          if (buf.length - pos < 8) break;
+          len = Number(buf.readBigUInt64BE(pos));
+          pos += 8;
+        }
+        const maskLen = masked ? 4 : 0;
+        if (buf.length - pos < maskLen + len) break;
+        const payload = Buffer.from(buf.subarray(pos + maskLen, pos + maskLen + len));
+        if (masked) {
+          const mask = buf.subarray(pos, pos + 4);
+          for (let i = 0; i < payload.length; i++) payload[i] ^= mask[i % 4];
+        }
+        offset = pos + maskLen + len;
+        if (opcode === 0x8) break;
+        if (opcode === 0x1) messages.push(payload.toString('utf8'));
+      }
+      return { messages, rest: buf.subarray(offset) };
+    }
+
+    function encodeWsTextFrame(text: string): Buffer {
+      const payload = Buffer.from(text, 'utf8');
+      if (payload.length < 126) {
+        return Buffer.concat([Buffer.from([0x81, payload.length]), payload]);
+      }
+      const header = Buffer.alloc(4);
+      header[0] = 0x81;
+      header[1] = 126;
+      header.writeUInt16BE(payload.length, 2);
+      return Buffer.concat([header, payload]);
+    }
+
+    try {
+      cdpWsServer = http.createServer((req, res) => {
+        if (req.url === '/json/version') {
+          const addr = cdpWsServer!.address() as any;
+          res.writeHead(200, { 'Content-Type': 'application/json' });
+          return res.end(JSON.stringify({ webSocketDebuggerUrl: `ws://127.0.0.1:${addr.port}/devtools/browser/mock` }));
+        }
+        res.writeHead(404);
+        res.end();
+      });
+
+      cdpWsServer.on('upgrade', (req, socket) => {
+        wsSockets.add(socket);
+        socket.on('close', () => wsSockets.delete(socket));
+        const key = String(req.headers['sec-websocket-key'] || '');
+        const accept = createHash('sha1').update(`${key}258EAFA5-E914-47DA-95CA-C5AB0DC85B11`).digest('base64');
+        socket.write(
+          [
+            'HTTP/1.1 101 Switching Protocols',
+            'Upgrade: websocket',
+            'Connection: Upgrade',
+            `Sec-WebSocket-Accept: ${accept}`,
+            '',
+            '',
+          ].join('\r\n')
+        );
+        let pending = Buffer.alloc(0);
+        socket.on('data', (chunk: Buffer) => {
+          pending = Buffer.concat([pending, chunk]);
+          const parsed = parseWsFrames(pending);
+          pending = parsed.rest;
+          for (const raw of parsed.messages) {
+            const reqMsg = JSON.parse(raw);
+            cdpCalls.push({ method: reqMsg.method, params: reqMsg.params });
+            if (reqMsg.method === 'Browser.getWindowForTarget') {
+              const reply = failGetWindow
+                ? { id: reqMsg.id, error: { code: -32601, message: 'Method not found' } }
+                : { id: reqMsg.id, result: { windowId: 77, bounds: { windowState: 'minimized' } } };
+              socket.write(encodeWsTextFrame(JSON.stringify(reply)));
+            } else {
+              socket.write(encodeWsTextFrame(JSON.stringify({ id: reqMsg.id, result: {} })));
+            }
+          }
+        });
+      });
+
+      await new Promise<void>((r) => cdpWsServer!.listen(0, '127.0.0.1', () => r()));
+      const wsPort = (cdpWsServer.address() as any).port;
+      const ctrl = createDefaultChromeController({
+        chromeExecutable: 'Z:\\nonexistent-must-not-spawn\\chrome.exe',
+      });
+
+      // Case A: minimized window -> activateTarget -> getWindowForTarget -> setWindowBounds(normal) -> activateTarget
+      const okMin = await ctrl.focusShopTab({ cdpPort: wsPort }, 'tab_min');
+      assert.equal(okMin, true);
+      assert.deepEqual(
+        cdpCalls.map((c) => c.method),
+        ['Target.activateTarget', 'Browser.getWindowForTarget', 'Browser.setWindowBounds', 'Target.activateTarget']
+      );
+      assert.deepEqual(cdpCalls[2].params, { windowId: 77, bounds: { windowState: 'normal' } });
+
+      // Case B: Browser.getWindowForTarget unsupported error -> graceful fallback still returns true without setWindowBounds
+      cdpCalls.length = 0;
+      failGetWindow = true;
+      const okFallback = await ctrl.focusShopTab({ cdpPort: wsPort }, 'tab_old');
+      assert.equal(okFallback, true);
+      assert.deepEqual(
+        cdpCalls.map((c) => c.method),
+        ['Target.activateTarget', 'Browser.getWindowForTarget']
+      );
+
+      // Case C (win32): invalid PE file triggers Start-Process shim failure -> CHROME_LAUNCH_SHIM_FAILED -> job ERROR
+      if (process.platform === 'win32') {
+        mkdirSync(profilesRoot, { recursive: true });
+        const fakeExe = path.join(profilesRoot, 'fake-chrome-invalid.exe');
+        writeFileSync(fakeExe, 'NOT_A_VALID_PE', 'utf8');
+
+        const portProbe = http.createServer();
+        await new Promise<void>((r) => portProbe.listen(0, '127.0.0.1', () => r()));
+        const offlinePort = (portProbe.address() as any).port;
+        await new Promise<void>((r) => portProbe.close(() => r()));
+
+        const failCtrl = createDefaultChromeController({
+          chromeExecutable: fakeExe,
+          chromeStartTimeoutMs: 500,
+        });
+
+        await assert.rejects(
+          () => failCtrl.ensureShopChromeTab({
+            shopId: SHOP_MAIN,
+            profileKey: `tiktok-shop-${SHOP_MAIN}`,
+            profileDir: profilesRoot,
+            cdpPort: offlinePort,
+          }),
+          (err: any) =>
+            err?.code === 'CHROME_LAUNCH_SHIM_FAILED' &&
+            /^CHROME_LAUNCH_SHIM_FAILED:\s+\S/.test(String(err?.message || ''))
+        );
+
+        const failLauncher = createTikTokLocalLauncher({
+          port: 0,
+          profilesRoot,
+          backoffScheduleMs: [15],
+          chromeController: {
+            ensureShopChromeTab(entry: any) {
+              return failCtrl.ensureShopChromeTab({ ...entry, cdpPort: offlinePort });
+            },
+            focusShopTab(entry: any, targetId: string) {
+              return failCtrl.focusShopTab(entry, targetId);
+            },
+          },
+        });
+        const { port: failPort } = await failLauncher.listen();
+        const failBase = `http://127.0.0.1:${failPort}`;
+        try {
+          const postRes = await fetch(`${failBase}/api/local/tiktok/one-click`, {
+            method: 'POST',
+            headers: { Origin: ALLOWED_ORIGIN, 'Content-Type': 'application/json' },
+            body: JSON.stringify({ shopId: SHOP_MAIN }),
+          });
+          assert.equal(postRes.status, 200);
+          const termJob = await waitForJobTerminal(failBase, SHOP_MAIN, 12000);
+          assert.equal(termJob.phase, 'ERROR');
+          assert.equal(termJob.errorCode, 'CHROME_LAUNCH_SHIM_FAILED');
+          assert.ok(String(termJob.errorMessage || '').includes('CHROME_LAUNCH_SHIM_FAILED'));
+        } finally {
+          await failLauncher.close();
+        }
+      }
+    } finally {
+      for (const s of wsSockets) {
+        try { s.destroy(); } catch {}
+      }
+      if (cdpWsServer) {
+        await new Promise<void>((r) => cdpWsServer!.close(() => r()));
       }
       if (existsSync(profilesRoot)) {
         rmSync(profilesRoot, { recursive: true, force: true });
