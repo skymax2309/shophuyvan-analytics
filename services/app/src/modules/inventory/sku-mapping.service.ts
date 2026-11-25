@@ -37,7 +37,127 @@ export interface ListMappingsParams {
   readonly offset?: number;
 }
 
+/** One sellable variant is a recipe of physical master SKUs; no virtual stock row. */
+export interface RecipeComponent {
+  readonly masterSku: string;
+  readonly quantity: number;
+}
+
+export type RecipePreviewState = 'READY' | 'PENDING_MAPPING' | 'INVALID_BALANCE';
+
+export interface RecipePreviewComponent extends RecipeComponent {
+  readonly requiredQuantity: number;
+  readonly productName: string | null;
+  readonly physical: number | null;
+  readonly reserved: number | null;
+  readonly available: number | null;
+  readonly sellableSets: number | null;
+  readonly state: RecipePreviewState;
+}
+
+export interface RecipePreview {
+  readonly scope: 'TOTAL';
+  readonly poolAware: false;
+  readonly requestedSets: number;
+  readonly state: RecipePreviewState;
+  readonly components: ReadonlyArray<RecipePreviewComponent>;
+  readonly sellableSets: number | null;
+  readonly canFulfillFromTotal: boolean;
+}
+
+export class RecipeValidationError extends Error {
+  readonly code: string;
+  constructor(code: string, message: string) {
+    super(message);
+    this.code = code;
+    this.name = 'RecipeValidationError';
+  }
+}
+
+// Bound one D1 IN query below the platform's parameter ceiling.
+const MAX_RECIPE_COMPONENTS = 50;
+
+function positiveInteger(value: unknown, field: string): number {
+  if (typeof value !== 'number' || !Number.isSafeInteger(value) || value <= 0) {
+    throw new RecipeValidationError('INVALID_RECIPE_QUANTITY', field + ' must be a positive safe integer.');
+  }
+  return value;
+}
+
+function validBalance(physical: unknown, reserved: unknown): boolean {
+  return typeof physical === 'number' && typeof reserved === 'number' &&
+    Number.isSafeInteger(physical) && Number.isSafeInteger(reserved) &&
+    physical >= 0 && reserved >= 0 && reserved <= physical;
+}
+
 export class SkuMappingService {
+  /** Validate, combine identical physical SKUs, and keep exact case. */
+  normalizeRecipe(input: unknown): ReadonlyArray<RecipeComponent> {
+    if (!Array.isArray(input) || input.length === 0 || input.length > MAX_RECIPE_COMPONENTS) {
+      throw new RecipeValidationError('INVALID_RECIPE_COMPONENTS', 'Provide between 1 and ' + MAX_RECIPE_COMPONENTS + ' recipe components.');
+    }
+    const grouped = new Map<string, number>();
+    for (const raw of input) {
+      if (!raw || typeof raw !== 'object' || Array.isArray(raw) ||
+          typeof raw.masterSku !== 'string' || !raw.masterSku.trim() ||
+          raw.masterSku !== raw.masterSku.trim() || raw.masterSku.length > 256) {
+        throw new RecipeValidationError('INVALID_MASTER_SKU', 'Each component requires an exact physical master SKU.');
+      }
+      const quantity = positiveInteger(raw.quantity, 'quantity');
+      grouped.set(raw.masterSku, positiveInteger((grouped.get(raw.masterSku) ?? 0) + quantity, 'combined quantity'));
+    }
+    return Array.from(grouped, ([masterSku, quantity]) => ({ masterSku, quantity }));
+  }
+
+  /**
+   * Read-only preview from the canonical physical inventory.
+   * TOTAL is not a pool allocation or reservation guarantee. Missing rows remain unknown.
+   */
+  async previewRecipe(db: D1Database, input: unknown, requestedSets: unknown = 1): Promise<RecipePreview> {
+    const sets = positiveInteger(requestedSets, 'requestedSets');
+    const normalized = this.normalizeRecipe(input);
+    const expanded = normalized.map(component => ({
+      ...component,
+      requiredQuantity: positiveInteger(component.quantity * sets, 'required quantity'),
+    }));
+    const placeholders = expanded.map(() => '?').join(',');
+    const result = await db.prepare(
+      'SELECT sku, product_name, stock_quantity, reserved_quantity FROM inventory WHERE sku IN (' + placeholders + ')'
+    ).bind(...expanded.map(component => component.masterSku)).all<{
+      sku: string; product_name: string; stock_quantity: number; reserved_quantity: number;
+    }>();
+    const bySku = new Map((result.results ?? []).map(row => [row.sku, row]));
+    const components: RecipePreviewComponent[] = expanded.map(component => {
+      const row = bySku.get(component.masterSku);
+      if (!row || !validBalance(row.stock_quantity, row.reserved_quantity)) {
+        return {
+          ...component,
+          productName: row?.product_name ?? null,
+          physical: row?.stock_quantity ?? null,
+          reserved: row?.reserved_quantity ?? null,
+          available: null,
+          sellableSets: null,
+          state: row ? 'INVALID_BALANCE' : 'PENDING_MAPPING',
+        };
+      }
+      const available = row.stock_quantity - row.reserved_quantity;
+      return {
+        ...component,
+        productName: row.product_name,
+        physical: row.stock_quantity,
+        reserved: row.reserved_quantity,
+        available,
+        sellableSets: Math.floor(available / component.quantity),
+        state: 'READY',
+      };
+    });
+    const state: RecipePreviewState = components.some(c => c.state === 'INVALID_BALANCE')
+      ? 'INVALID_BALANCE' : components.some(c => c.state === 'PENDING_MAPPING') ? 'PENDING_MAPPING' : 'READY';
+    const sellableSets = state === 'READY' ? Math.min(...components.map(c => c.sellableSets!)) : null;
+    return { scope: 'TOTAL', poolAware: false, requestedSets: sets, state, components, sellableSets,
+      canFulfillFromTotal: sellableSets !== null && sellableSets >= sets };
+  }
+
   /**
    * Calculates channel available stock based on Master SKU stock and combo conversion ratio
    * e.g. 50 units in warehouse with ratio 24 = 2 cartons available on marketplace

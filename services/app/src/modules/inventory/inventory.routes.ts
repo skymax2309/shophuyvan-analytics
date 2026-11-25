@@ -26,7 +26,7 @@ import {
 import { InventoryLedgerError } from './inventory-ledger.service.ts';
 import type { InventoryLedgerService, ProductStatusTab } from './inventory-ledger.service.ts';
 import { InventoryService } from './inventory.service.ts';
-import { SkuMappingService } from './sku-mapping.service.ts';
+import { RecipeValidationError, SkuMappingService } from './sku-mapping.service.ts';
 
 export type InventoryRouteVariables = { staffClaims?: StaffJwtClaims };
 type InventoryContext = Context<{ Bindings: CloudflareEnv; Variables: InventoryRouteVariables }>;
@@ -480,6 +480,31 @@ export function createInventoryRoutes(deps: InventoryRouteDeps) {
   // ==============================================================================
   // Channel SKU Mappings & Sync Endpoints
   // ==============================================================================
+
+  // POST /recipes/preview — admin-only read of canonical total stock, never a reservation.
+  routes.post('/recipes/preview', async (c) => {
+    try {
+      const claims = requireClaims(c);
+      if (!claims) return unauthorized(c);
+      deps.enforceRbac(c, { allowedRoles: ['ADMIN'] });
+      const body = await c.req.json().catch(() => null);
+      if (!body || typeof body !== 'object' || Array.isArray(body)) {
+        throw new RecipeValidationError('INVALID_RECIPE_BODY', 'A recipe object is required.');
+      }
+      if (body.poolId !== undefined || body.shopId !== undefined ||
+          (body.scope !== undefined && body.scope !== 'TOTAL')) {
+        throw new RecipeValidationError('POOL_PREVIEW_NOT_READY', 'Only total physical stock preview is available.');
+      }
+      const result = await skuMappingService.previewRecipe(getDb(c), body.components, body.requestedSets);
+      c.header('Cache-Control', 'no-store');
+      return c.json(createSuccessResponse(result));
+    } catch (err) {
+      if (err instanceof RecipeValidationError) {
+        return c.json(createErrorResponse(StandardErrorCodes.BAD_REQUEST, err.message, { inventoryCode: err.code }), 400);
+      }
+      return fail(c, deps, err);
+    }
+  });
 
   // GET /mappings — list SKU mappings
   routes.get('/mappings', async (c) => {
