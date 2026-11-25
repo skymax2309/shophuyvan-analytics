@@ -1,5 +1,5 @@
 /**
- * Canonical Channel Connector Contract (Rule 21.9 / Core Anti-Hardcode / Pure Types Only)
+ * Canonical Channel Connector Contract (Rule 21.9 / Core Anti-Hardcode / Types & Pure Wire Validators)
  * All marketplace and website adapters (Shopee, TikTok Shop, Lazada, Website, etc.)
  * MUST implement this interface and register via ConnectorRegistry.
  */
@@ -142,17 +142,57 @@ export interface BatchSyncResult {
   readonly errors?: ReadonlyArray<{ readonly sku: string; readonly error: string }>;
 }
 
+export interface CatalogVariant {
+  readonly externalItemId: string;
+  readonly externalVariantId: string;
+  readonly externalSku: string | null;
+  readonly title: string;
+  readonly variantName: string | null;
+  readonly price: number | null;
+  /** Marketplace-reported quantity only; never physical warehouse stock. */
+  readonly stockQuantity: number | null;
+  readonly stockSource: 'SHOPEE_AVAILABLE' | 'LAZADA_REPORTED' | 'TIKTOK_SELLER_CENTER_REPORTED';
+  readonly status: string | null;
+  readonly imageUrl?: string;
+}
+
 export interface NormalizedProductPage {
-  readonly products: ReadonlyArray<{
-    readonly externalItemId: string;
-    readonly externalSku: string;
-    readonly title: string;
-    readonly price: number;
-    readonly stockQuantity: number;
-    readonly imageUrl?: string;
-  }>;
+  readonly channelId: ChannelId;
+  readonly shopId: string;
+  readonly products: ReadonlyArray<CatalogVariant>;
   readonly nextCursor?: string;
   readonly hasMore: boolean;
+}
+
+/** Exact numeric provider identity. Reject unsafe JSON numbers instead of rounding IDs. */
+export function catalogProviderId(value: unknown): string {
+  if (typeof value === 'number' && Number.isSafeInteger(value) && value >= 0) return String(value);
+  if (typeof value === 'string' && /^[0-9]{1,64}$/.test(value)) return value;
+  throw new Error('CATALOG_ID_INVALID');
+}
+
+export function catalogOptionalText(value: unknown): string | null {
+  return typeof value === 'string' && value.trim().length > 0 ? value : null;
+}
+
+export function catalogNonnegativeNumber(value: unknown, integer = false): number | null {
+  if (typeof value !== 'number' && (typeof value !== 'string' || !/^[0-9]+(?:\.[0-9]+)?$/.test(value))) return null;
+  const n = Number(value);
+  return Number.isFinite(n) && n >= 0 && (!integer || Number.isSafeInteger(n)) ? n : null;
+}
+
+export function catalogImageUrl(value: unknown): string | undefined {
+  if (typeof value !== 'string' || value.length > 4096) return undefined;
+  try {
+    const url = new URL(value);
+    return url.protocol === 'https:' && !url.username && !url.password ? value : undefined;
+  } catch { return undefined; }
+}
+
+export function catalogPageOffset(cursor?: string): number {
+  if (cursor === undefined) return 0;
+  if (!/^(0|[1-9][0-9]*)$/.test(cursor) || !Number.isSafeInteger(Number(cursor))) throw new Error('CATALOG_CURSOR_INVALID');
+  return Number(cursor);
 }
 
 export interface NormalizedChatSession {

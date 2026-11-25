@@ -3,8 +3,11 @@
  * Executes real signed HTTPS calls to Lazada Open Platform (VN Gateway & Auth Gateway).
  */
 
+import { catalogProviderId, catalogOptionalText, catalogNonnegativeNumber, catalogImageUrl, catalogPageOffset } from '../../../../../../packages/contracts/channel-connector.contract.ts';
 import type {
   IChannelConnector,
+  CatalogVariant,
+  NormalizedProductPage,
   ChannelManifest,
   ChannelAuthContext,
   ShopAppCredentials,
@@ -21,7 +24,7 @@ import type {
   NormalizedChatMessage,
   SendChatMessageInput,
   SendChatMessageResult,
-} from '../../../../../packages/contracts/channel-connector.contract.ts';
+} from '../../../../../../packages/contracts/channel-connector.contract.ts';
 import { signLazadaApi, verifyLazadaWebhookSignature, hmacSha256UpperHex } from './lazada.signer.ts';
 import {
   parseAuthoritativeProviderTimestampMs,
@@ -671,6 +674,51 @@ export class LazadaOmsConnector implements IChannelConnector {
       receivedSign,
       rawBody,
     });
+  }
+
+  /** One bounded signed LazOP catalog page; reported quantity is not warehouse stock. */
+  async fetchProducts(auth: ChannelAuthContext, cursor?: string): Promise<NormalizedProductPage> {
+    const { appKey, appSecret, shopId } = this.requireOmsCredentials(auth.credentials);
+    const accessToken = (auth.tokens?.accessToken ?? '').trim();
+    if (auth.channelId !== 'lazada' || auth.credentials.channelId !== 'lazada' || !shopId || auth.shopId !== shopId || !accessToken) throw new Error('CATALOG_SHOP_AUTH_INVALID');
+    const offset = catalogPageOffset(cursor);
+    const limit = 50;
+    let payload: any;
+    try {
+      payload = await this.callSignedLazadaEndpoint({baseUrl:LAZADA_VN_API_BASE_URL,apiPath:'/products/get',method:'GET',
+        appKey,appSecret,accessToken,apiParams:{filter:'all',limit,offset}});
+    } catch { throw new Error('LAZADA_CATALOG_READ_FAILED'); }
+    if (!payload || String(payload.code) !== '0' || !Array.isArray(payload.data?.products) || payload.data.products.length > limit) {
+      throw new Error('LAZADA_CATALOG_PAGE_INVALID');
+    }
+    const rows = payload.data.products;
+    const total = catalogNonnegativeNumber(payload.data.total_products,true);
+    if (payload.data.total_products != null && total === null) throw new Error('LAZADA_CATALOG_TOTAL_INVALID');
+    const nextOffset = offset + rows.length;
+    if (!Number.isSafeInteger(nextOffset) || (total !== null && (nextOffset > total || (!rows.length && offset < total)))) throw new Error('LAZADA_CATALOG_PAGE_INVALID');
+    const hasMore = total !== null ? nextOffset < total : rows.length === limit;
+    const products: CatalogVariant[] = [];
+    const seenItems = new Set<string>();
+    for (const item of rows) {
+      const id = catalogProviderId(item.item_id);
+      if (seenItems.has(id)) throw new Error('LAZADA_CATALOG_DUPLICATE_ITEM');
+      seenItems.add(id);
+      const title = catalogOptionalText(item.attributes?.name ?? item.name);
+      if (!title || !Array.isArray(item.skus) || !item.skus.length) throw new Error('LAZADA_CATALOG_DETAIL_INCOMPLETE');
+      const seen = new Set<string>();
+      for (const sku of item.skus) {
+        const variantId = catalogProviderId(sku.SkuId ?? sku.sku_id);
+        if (seen.has(variantId)) throw new Error('LAZADA_CATALOG_DUPLICATE_VARIANT');
+        seen.add(variantId);
+        products.push({externalItemId:id,externalVariantId:variantId,
+          externalSku:catalogOptionalText(sku.SellerSku ?? sku.seller_sku),title,variantName:null,
+          price:catalogNonnegativeNumber(sku.price),stockQuantity:catalogNonnegativeNumber(sku.quantity,true),
+          stockSource:'LAZADA_REPORTED',status:catalogOptionalText(sku.Status ?? sku.status ?? item.status),
+          imageUrl:catalogImageUrl(sku.Images?.[0] ?? sku.images?.[0]) ?? catalogImageUrl(item.images?.[0])});
+        if (products.length > 500) throw new Error('LAZADA_CATALOG_VARIANT_LIMIT');
+      }
+    }
+    return {channelId:'lazada',shopId,products,hasMore,...(hasMore?{nextCursor:String(nextOffset)}:{})};
   }
 
   async fetchOrders(auth: ChannelAuthContext, filter: OrderFetchFilter): Promise<NormalizedOrderPage> {

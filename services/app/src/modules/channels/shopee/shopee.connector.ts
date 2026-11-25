@@ -4,8 +4,11 @@
  * Executes real signed HTTPS calls to Shopee Open Platform V2.
  */
 
+import { catalogProviderId, catalogOptionalText, catalogNonnegativeNumber, catalogImageUrl, catalogPageOffset } from '../../../../../../packages/contracts/channel-connector.contract.ts';
 import type {
   IChannelConnector,
+  CatalogVariant,
+  NormalizedProductPage,
   ChannelManifest,
   ChannelAuthContext,
   ShopAppCredentials,
@@ -20,7 +23,7 @@ import type {
   ChannelHealthStatus,
   AdsBalanceSnapshot,
   AdsDailyMetric,
-} from '../../../../../packages/contracts/channel-connector.contract.ts';
+} from '../../../../../../packages/contracts/channel-connector.contract.ts';
 import {
   signShopeeShopApi,
   signShopeePublicApi,
@@ -334,6 +337,73 @@ export class ShopeeConnector implements IChannelConnector {
     }
 
     return false;
+  }
+
+  /** One bounded, signed, read-only page of active listings; no D1 or stock mutation. */
+  async fetchProducts(auth: ChannelAuthContext, cursor?: string): Promise<NormalizedProductPage> {
+    const { partnerId, partnerKey, shopId, accessToken, baseUrl } = this.requireShopAuth(auth);
+    if (auth.channelId !== 'shopee' || auth.credentials.channelId !== 'shopee' || !shopId || auth.shopId !== shopId) throw new Error('CATALOG_SHOP_MISMATCH');
+    const offset = catalogPageOffset(cursor);
+    const pageSize = 10; // cap detail hydration at 10 model requests per page
+    const read = async (path: string, params: Record<string, string>) => {
+      const timestamp = Math.floor(Date.now() / 1000);
+      const sign = await signShopeeShopApi({partnerId, partnerKey, path, timestamp, accessToken, shopId});
+      const url = new URL(baseUrl + path);
+      for (const [key, value] of Object.entries({partner_id:partnerId,timestamp:String(timestamp),access_token:accessToken,shop_id:shopId,sign,...params})) {
+        url.searchParams.set(key,value);
+      }
+      const response = await this.fetcher(url.toString(), {method:'GET'});
+      if (!response.ok) throw new Error('SHOPEE_CATALOG_HTTP_' + response.status);
+      const payload = await response.json() as any;
+      if (!payload || payload.error || !payload.response || typeof payload.response !== 'object') throw new Error('SHOPEE_CATALOG_PROVIDER_ERROR');
+      return payload.response;
+    };
+    const list = await read('/api/v2/product/get_item_list',{offset:String(offset),page_size:String(pageSize),item_status:'NORMAL'});
+    if (!Array.isArray(list.item) || list.item.length > pageSize || typeof list.has_next_page !== 'boolean') throw new Error('SHOPEE_CATALOG_PAGE_INVALID');
+    const ids = list.item.map((item:any)=>catalogProviderId(item.item_id)) as string[];
+    if (new Set(ids).size !== ids.length || (list.has_next_page && !ids.length)) throw new Error('SHOPEE_CATALOG_PAGE_INVALID');
+    const nextOffset = list.has_next_page ? catalogNonnegativeNumber(list.next_offset,true) : null;
+    if (list.has_next_page && (nextOffset === null || nextOffset <= offset)) throw new Error('SHOPEE_CATALOG_CURSOR_STALLED');
+    const products: CatalogVariant[] = [];
+    if (ids.length) {
+      const base = await read('/api/v2/product/get_item_base_info',{item_id_list:ids.join(',')});
+      if (!Array.isArray(base.item_list) || base.item_list.length !== ids.length) throw new Error('SHOPEE_CATALOG_DETAIL_INCOMPLETE');
+      const byId = new Map<string,any>();
+      for (const item of base.item_list) {
+        const id = catalogProviderId(item.item_id);
+        if (!ids.includes(id) || byId.has(id)) throw new Error('SHOPEE_CATALOG_DETAIL_MISMATCH');
+        byId.set(id,item);
+      }
+      for (const id of ids) {
+        const item = byId.get(id);
+        const title = catalogOptionalText(item.item_name);
+        if (!title) throw new Error('SHOPEE_CATALOG_TITLE_MISSING');
+        const imageUrl = catalogImageUrl(item.image?.image_url_list?.[0]);
+        const add = (variant: any, variantId: string, sku: unknown, variantName: unknown) => {
+          products.push({externalItemId:id,externalVariantId:variantId,externalSku:catalogOptionalText(sku),
+            title,variantName:catalogOptionalText(variantName),price:catalogNonnegativeNumber(variant.price_info?.[0]?.current_price),
+            stockQuantity:catalogNonnegativeNumber(variant.stock_info_v2?.summary_info?.total_available_stock,true),
+            stockSource:'SHOPEE_AVAILABLE',status:catalogOptionalText(item.item_status),
+            imageUrl:catalogImageUrl(variant.image?.image_url_list?.[0]) ?? imageUrl});
+          if (products.length > 500) throw new Error('SHOPEE_CATALOG_VARIANT_LIMIT');
+        };
+        if (item.has_model === false) {
+          add(item,'0',item.item_sku,null);
+        } else {
+          const detail = await read('/api/v2/product/get_model_list',{item_id:id});
+          if (!Array.isArray(detail.model) || !detail.model.length) throw new Error('SHOPEE_CATALOG_MODELS_INCOMPLETE');
+          const seen = new Set<string>();
+          for (const model of detail.model) {
+            const variantId = catalogProviderId(model.model_id);
+            if (seen.has(variantId)) throw new Error('SHOPEE_CATALOG_DUPLICATE_VARIANT');
+            seen.add(variantId);
+            add(model,variantId,model.model_sku,model.model_name);
+          }
+        }
+      }
+    }
+    return {channelId:'shopee',shopId,products,hasMore:list.has_next_page,
+      ...(nextOffset === null ? {} : {nextCursor:String(nextOffset)})};
   }
 
   async fetchOrders(auth: ChannelAuthContext, filter: OrderFetchFilter): Promise<NormalizedOrderPage> {

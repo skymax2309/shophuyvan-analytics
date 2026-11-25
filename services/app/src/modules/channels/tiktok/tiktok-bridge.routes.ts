@@ -50,6 +50,8 @@ import {
 } from './tiktok-bridge.service.ts';
 import {
   TIKTOK_SELLER_CENTER_PROVIDER_LABEL,
+  TIKTOK_SELLER_CATALOG_LIST,
+  parseSellerCenterCatalogPage,
   SELLER_CENTER_SYNC_BATCH_CAP,
   mapSellerCenterPageToVerifiedCoreOrders,
   resolveVerifiedSellerCenterOmsStatus,
@@ -57,6 +59,7 @@ import {
   type SellerCenterOrderPage,
 } from './tiktok-seller-private-readmodel.ts';
 import type { WebhookIngestionService } from '../webhook-ingestion.service.ts';
+import { SkuMappingService, RecipeValidationError } from '../../inventory/sku-mapping.service.ts';
 
 // ---------------------------------------------------------------------------
 // Types & Context
@@ -1025,6 +1028,87 @@ export function createTikTokInternalBridgeRoutes(deps: TikTokInternalBridgeRoute
   const routes = new Hono<{ Bindings: CloudflareEnv }>();
   const service = resolveService(deps);
   const webhookService = resolveWebhookService(deps);
+
+  // Dedicated collector-only catalog ingress. HMAC authenticates the provisioned collector,
+  // not TikTok itself; the collector must observe the registry and page in the same authorized tab.
+  const catalogService = new SkuMappingService();
+  routes.post('/catalog-page', async c=>{
+    c.header('Cache-Control','no-store');
+    const reject=(code:string,message:string,status:400|401|403|404|409|413|503)=>
+      c.json(createErrorResponse(code,message),status);
+    const key=c.env.TIKTOK_CATALOG_BRIDGE_SECRET;
+    if(!key||key.length<32||key===c.env.TIKTOK_BRIDGE_SECRET||key===deps.bridgeSecret)
+      return reject('CATALOG_COLLECTOR_NOT_CONFIGURED','Dedicated catalog collector is not configured.',503);
+    const timestamp=c.req.header('x-omihub-bridge-timestamp')??'';
+    const nonce=c.req.header('x-omihub-bridge-nonce')??'';
+    const signature=c.req.header('x-omihub-bridge-signature')??'';
+    if(!/^[1-9][0-9]{0,11}$/.test(timestamp)||!Number.isSafeInteger(Number(timestamp))||
+      !/^[a-f0-9]{32,64}$/.test(nonce)||! /^[a-f0-9]{64}$/.test(signature))
+      return reject('CATALOG_COLLECTOR_AUTH_INVALID','Invalid collector authentication.',401);
+    const maximum=1024*1024;
+    if(Number(c.req.header('content-length')??0)>maximum)
+      return reject('CATALOG_BODY_TOO_LARGE','Catalog page exceeds size limit.',413);
+    // Bound the actual bytes, even when the caller omits Content-Length.
+    let rawBody:string;
+    try{
+      const reader=c.req.raw.body?.getReader();
+      if(!reader)return reject('CATALOG_BODY_INVALID','Catalog page body required.',400);
+      const decoder=new TextDecoder('utf-8',{fatal:true});
+      let size=0, text='';
+      while(true){
+        const chunk=await reader.read();
+        if(chunk.done)break;
+        size+=chunk.value.byteLength;
+        if(size>maximum){await reader.cancel();return reject('CATALOG_BODY_TOO_LARGE','Catalog page exceeds size limit.',413);}
+        text+=decoder.decode(chunk.value,{stream:true});
+      }
+      rawBody=text+decoder.decode();
+    }catch{return reject('CATALOG_BODY_INVALID','Invalid catalog page body.',400);}
+    const now=Date.now();
+    if(!verifyBridgeSignature({secret:key,timestamp,nonce,signature,rawBody,now}).valid)
+      return reject('CATALOG_COLLECTOR_AUTH_INVALID','Invalid or expired collector authentication.',401);
+    let body:any;
+    try{body=JSON.parse(rawBody);}catch{return reject('CATALOG_BODY_INVALID','Invalid catalog page body.',400);}
+    const fields=['purpose','shopId','expectedRevision','restart','origin','endpoint','httpStatus','observedAt','seller','catalog'];
+    if(!body||typeof body!=='object'||Array.isArray(body)||Object.keys(body).some(k=>!fields.includes(k))||
+      body.purpose!=='TIKTOK_CATALOG_PAGE_V1'||body.origin!=='https://seller-vn.tiktok.com'||
+      body.endpoint!==TIKTOK_SELLER_CATALOG_LIST||body.httpStatus!==200||
+      typeof body.shopId!=='string'||!/^\d{1,64}$/.test(body.shopId)||
+      !Number.isSafeInteger(body.expectedRevision)||body.expectedRevision<0||body.expectedRevision>=Number.MAX_SAFE_INTEGER||
+      (body.restart!==undefined&&typeof body.restart!=='boolean')||
+      !Number.isSafeInteger(body.observedAt)||Math.abs(now-body.observedAt)>120000||
+      containsForbiddenField(body)!==null||containsForbiddenProfileOverride(body)!==null)
+      return reject('CATALOG_BODY_INVALID','Invalid catalog collector envelope.',400);
+    const seller=body.seller;
+    if(!seller||typeof seller!=='object'||Array.isArray(seller)||
+      Object.keys(seller).some(k=>!['sellerId','region','isVisible'].includes(k))||
+      seller.sellerId!==body.shopId||seller.region!=='VN'||seller.isVisible!==true)
+      return reject('CATALOG_SELLER_MISMATCH','Collector seller identity does not match selected shop.',403);
+    try{
+      const db=c.env.DB;
+      const checkpoint=await catalogService.getCatalogCheckpoint(db,{channel:'tiktok',shopId:body.shopId});
+      if(checkpoint.revision!==body.expectedRevision||checkpoint.completed!==Boolean(body.restart))
+        return reject('CATALOG_CHECKPOINT_CONFLICT','Reload catalog checkpoint before requesting the next page.',409);
+      let page;
+      try{
+        page=parseSellerCenterCatalogPage(body.catalog,body.shopId,[{sellerId:seller.sellerId,region:'VN',shopName:null,isVisible:true}],Number(checkpoint.nextCursor??'1'));
+      }catch{return reject('CATALOG_PAGE_INVALID','Seller Center page is incomplete or does not match shop and checkpoint.',400);}
+      // Authenticate the exact envelope first, then consume a scoped nonce with strict write readback.
+      // A fresh signed retry may use a new nonce; the catalog revision CAS remains the final guard.
+      const consumed=await db.prepare(`INSERT OR IGNORE INTO audit_logs(id,operator_id,action,target_type,target_id,description,created_at)
+        VALUES(?,?,?,?,?,?,?)`).bind('tts_catalog_nonce_'+nonce,'tiktok_catalog_collector','TIKTOK_CATALOG_NONCE','BRIDGE',
+        body.shopId,'Authenticated catalog page request',Math.floor(now/1000)).run();
+      if(consumed.meta?.changes!==1)
+        return reject('CATALOG_COLLECTOR_REPLAY','Catalog collector nonce was already used or could not be confirmed.',401);
+      const saved=await catalogService.saveCatalogPage(db,page,{
+        operationId:'catalog-page:'+String(checkpoint.revision+1),expectedRevision:checkpoint.revision,cursor:checkpoint.nextCursor,
+      });
+      return c.json(createSuccessResponse(saved));
+    }catch(err){
+      if(err instanceof RecipeValidationError)return reject(err.code,err.message,err.httpStatus);
+      return reject('CATALOG_COLLECTOR_UNAVAILABLE','Catalog ingestion unavailable. Reload checkpoint before retrying.',503);
+    }
+  });
 
   // POST /heartbeat - collector heartbeat (HMAC verified, no JWT)
   routes.post('/heartbeat', async (c) => {

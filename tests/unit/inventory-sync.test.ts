@@ -1,7 +1,14 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
+import { DatabaseSync } from 'node:sqlite';
+import { readdirSync, readFileSync } from 'node:fs';
+import { createD1, type D1Hooks } from '../helpers/d1-r2-fixtures.ts';
+import { Hono } from 'hono';
+import { createInventoryRoutes } from '../../services/app/src/modules/inventory/inventory.routes.ts';
 import { SkuMappingService } from '../../services/app/src/modules/inventory/sku-mapping.service.ts';
 import { InventoryService } from '../../services/app/src/modules/inventory/inventory.service.ts';
+import { InventoryPoolService } from '../../services/app/src/modules/inventory/inventory-pool.service.ts';
+import { InventoryLedgerService } from '../../services/app/src/modules/inventory/inventory-ledger.service.ts';
 
 describe('Phase 4 Unit: Master SKU Mapping & Inventory Hash Diffing', () => {
   it('should calculate channel stock accurately using combo conversion ratios', () => {
@@ -100,4 +107,949 @@ describe('Phase 4 Unit: Master SKU Mapping & Inventory Hash Diffing', () => {
     assert.equal(resWithDiff.newStock, 45);
     assert.equal(d1WriteCount, 1); // Exactly 1 D1 write performed!
   });
+});
+
+
+describe('R39 variant recipe preview against canonical SQLite inventory', () => {
+  function fixture() {
+    const sqlite = new DatabaseSync(':memory:');
+    sqlite.exec("CREATE TABLE inventory (sku TEXT PRIMARY KEY, product_name TEXT NOT NULL, stock_quantity INTEGER, reserved_quantity INTEGER);");
+    const insert = sqlite.prepare('INSERT INTO inventory VALUES (?, ?, ?, ?)');
+    for (const [sku, physical, reserved] of [['A', 600, 30], ['B', 100, 0], ['C', 400, 20], ['ZERO', 0, 0], ['BAD', 1, 2]] as const) {
+      insert.run(sku, sku, physical, reserved);
+    }
+    let reads = 0;
+    const db = { prepare(sql: string) {
+      assert.match(sql, /^SELECT /);
+      reads++;
+      return { bind(...args: any[]) { return { async all() {
+        return { results: sqlite.prepare(sql).all(...args) };
+      } }; } };
+    } } as any;
+    return { sqlite, db, reads: () => reads, service: new SkuMappingService() };
+  }
+
+  it('calculates one, multipack and mixed recipes with reservation-aware capacity and one read per preview', async () => {
+    const f = fixture();
+    try {
+      const one = await f.service.previewRecipe(f.db, [{masterSku:'A',quantity:1}]);
+      assert.equal(one.sellableSets, 570);
+      const pack = await f.service.previewRecipe(f.db, [{masterSku:'A',quantity:10}]);
+      assert.equal(pack.sellableSets, 57);
+      const combo = await f.service.previewRecipe(f.db, [{masterSku:'A',quantity:3},{masterSku:'B',quantity:1},{masterSku:'C',quantity:2}], 2);
+      assert.equal(combo.sellableSets, 100);
+      assert.deepEqual(combo.components.map(c=>c.requiredQuantity), [6,2,4]);
+      assert.equal(combo.canFulfillFromTotal, true);
+      assert.equal(combo.scope, 'TOTAL');
+      assert.equal(combo.poolAware, false);
+      assert.equal(f.reads(),3);
+      assert.equal(f.sqlite.prepare('SELECT SUM(stock_quantity) AS n FROM inventory').get()?.n,1101);
+    } finally { f.sqlite.close(); }
+  });
+
+  it('aggregates repeated components and rejects unsafe or ambiguous quantities before reading', async () => {
+    const f = fixture();
+    try {
+      const merged = await f.service.previewRecipe(f.db, [{masterSku:'A',quantity:2},{masterSku:'A',quantity:3}]);
+      assert.equal(merged.components.length,1);
+      assert.equal(merged.components[0].quantity,5);
+      assert.equal(merged.sellableSets,114);
+      for (const quantity of [0,-1,1.5,'2',null,Number.MAX_SAFE_INTEGER+1]) {
+        await assert.rejects(f.service.previewRecipe(f.db,[{masterSku:'A',quantity}]), /positive safe integer/);
+      }
+      await assert.rejects(f.service.previewRecipe(f.db,[{masterSku:'A',quantity:Number.MAX_SAFE_INTEGER}],2), /positive safe integer/);
+      await assert.rejects(f.service.previewRecipe(f.db,[{masterSku:'A',quantity:Number.MAX_SAFE_INTEGER},{masterSku:'A',quantity:1}]), /positive safe integer/);
+      await assert.rejects(f.service.previewRecipe(f.db,[{masterSku:' A',quantity:1}]), /exact physical master SKU/);
+      await assert.rejects(f.service.previewRecipe(f.db,[]), /recipe components/);
+      await assert.rejects(f.service.previewRecipe(f.db,Array.from({length:51},()=>({masterSku:'A',quantity:1}))), /recipe components/);
+      assert.equal(f.reads(),1);
+    } finally { f.sqlite.close(); }
+  });
+
+  it('serves the authenticated read-only route and rejects unauthorized and pool requests before any DB access', async () => {
+    const f = fixture();
+    try {
+      const forbidden = new Error('forbidden');
+      const app = new Hono();
+      app.use('*', async (c, next) => {
+        const role = c.req.header('X-Test-Role');
+        if (role) c.set('staffClaims', { role, sub: 'fixture-user', allowedShopIds: [] });
+        await next();
+      });
+      app.route('/api/v1/inventory', createInventoryRoutes({
+        ledgerService: {} as any,
+        skuMappingService: f.service,
+        enforceRbac(c, options) {
+          if (!options.allowedRoles?.includes(c.get('staffClaims')!.role)) throw forbidden;
+        },
+        isForbiddenError: err => err === forbidden,
+      }));
+      const body = { components: [{masterSku:'A',quantity:3},{masterSku:'B',quantity:1}], requestedSets:2 };
+      const request = (role?: string, payload: unknown = body) => app.request('/api/v1/inventory/recipes/preview', {
+        method:'POST',
+        headers: {'Content-Type':'application/json', ...(role ? {'X-Test-Role':role} : {})},
+        body: JSON.stringify(payload),
+      }, {DB:f.db});
+      assert.equal((await request()).status,401);
+      assert.equal((await request('PACKER')).status,403);
+      assert.equal((await request('ADMIN',{...body,poolId:'pool-1'})).status,400);
+      assert.equal((await request('ADMIN',{components:[{masterSku:'A',quantity:0}]})).status,400);
+      assert.equal(f.reads(),0);
+      const response = await request('ADMIN');
+      assert.equal(response.status,200);
+      assert.equal(response.headers.get('Cache-Control'),'no-store');
+      const json = await response.json() as any;
+      assert.equal(json.success,true);
+      assert.equal(json.data.sellableSets,100);
+      assert.deepEqual(json.data.components.map((c:any)=>c.requiredQuantity),[6,2]);
+      assert.equal(f.reads(),1);
+    } finally { f.sqlite.close(); }
+  });
+
+  it('distinguishes missing mapping, corrupt balance, true zero and insufficient stock', async () => {
+    const f = fixture();
+    try {
+      const missing = await f.service.previewRecipe(f.db,[{masterSku:'a',quantity:1}]);
+      assert.equal(missing.state,'PENDING_MAPPING');
+      assert.equal(missing.sellableSets,null);
+      assert.equal(missing.canFulfillFromTotal,false);
+      const invalid = await f.service.previewRecipe(f.db,[{masterSku:'BAD',quantity:1}]);
+      assert.equal(invalid.state,'INVALID_BALANCE');
+      assert.equal(invalid.sellableSets,null);
+      const zero = await f.service.previewRecipe(f.db,[{masterSku:'ZERO',quantity:1}]);
+      assert.equal(zero.state,'READY');
+      assert.equal(zero.sellableSets,0);
+      const insufficient = await f.service.previewRecipe(f.db,[{masterSku:'B',quantity:1}],101);
+      assert.equal(insufficient.canFulfillFromTotal,false);
+      assert.equal(insufficient.sellableSets,100);
+    } finally { f.sqlite.close(); }
+  });
+});
+
+describe('R39 immutable variant recipe drafts with real migrations', () => {
+  const key = {channel:'shopee',shopId:'shop-1',itemId:'item-1',variantId:'variant-1'};
+  const payload = { ...key, expectedVersion:0, operationId:'operation-1',
+    components:[{masterSku:'B',quantity:1},{masterSku:'A',quantity:2},{masterSku:'A',quantity:1}] };
+
+  function draftFixture(migrate = true) {
+    const raw = new DatabaseSync(':memory:');
+    raw.exec('PRAGMA foreign_keys=ON');
+    const dir = new URL('../../services/app/migrations/', import.meta.url);
+    for (const file of readdirSync(dir).filter(f=>f.endsWith('.sql')).sort()) {
+      if (migrate || !file.startsWith('0014_')) raw.exec(readFileSync(new URL(file, dir),'utf8'));
+    }
+    raw.exec(`
+      INSERT INTO shops (id,channel,shop_id,shop_name,created_at,updated_at) VALUES
+       ('internal-1','shopee','shop-1','Fixture 1',1,1),
+       ('internal-2','shopee','shop-2','Fixture 2',1,1),
+       ('internal-3','lazada','shop-1','Fixture 3',1,1);
+      INSERT INTO inventory (id,sku,product_name,stock_quantity,reserved_quantity,updated_at)
+       VALUES ('a','A','A',600,30,1),('b','B','B',100,0,1);
+    `);
+    const hooks: D1Hooks = {failBatch:false};
+    const db = createD1(raw,hooks);
+    return {raw,db,hooks,service:new SkuMappingService()};
+  }
+
+  it('saves immutable revisions, isolates exact variant/shop/channel and keeps stock and legacy mapping unchanged', async () => {
+    const f=draftFixture();
+    try {
+      const before=f.raw.prepare('SELECT sku,stock_quantity,reserved_quantity FROM inventory ORDER BY sku').all();
+      assert.equal(await f.service.getVariantRecipe(f.db,key),null);
+      const first=await f.service.saveVariantRecipe(f.db,payload,'staff');
+      assert.equal(first.replayed,false);
+      assert.equal(first.recipe.version,1);
+      assert.equal(first.recipe.activationState,'DRAFT');
+      assert.deepEqual(first.recipe.components,[{masterSku:'A',quantity:3},{masterSku:'B',quantity:1}]);
+      const second=await f.service.saveVariantRecipe(f.db,{...payload,expectedVersion:1,operationId:'op-2',
+        components:[{masterSku:'A',quantity:5}]},'staff');
+      assert.equal(second.recipe.version,2);
+      assert.deepEqual(await f.service.getVariantRecipe(f.db,key,1),first.recipe);
+      assert.deepEqual(await f.service.getVariantRecipe(f.db,key),second.recipe);
+      for (const other of [{...key,shopId:'shop-2'},{...key,channel:'lazada'},{...key,itemId:'item-2'},{...key,variantId:'variant-2'}]) {
+        assert.equal(await f.service.getVariantRecipe(f.db,other),null);
+      }
+      const copied=await f.service.saveVariantRecipe(f.db,{...payload,shopId:'shop-2'},'staff');
+      assert.equal(copied.recipe.version,1);
+      assert.notEqual(copied.recipe.id,first.recipe.id);
+      assert.deepEqual(f.raw.prepare('SELECT sku,stock_quantity,reserved_quantity FROM inventory ORDER BY sku').all(),before);
+      assert.equal(f.raw.prepare('SELECT COUNT(*) AS n FROM sku_channel_mappings').get()?.n,0);
+      assert.equal(f.raw.prepare('SELECT COUNT(*) AS n FROM stock_movements_ledger').get()?.n,0);
+      assert.equal(f.raw.prepare('SELECT COUNT(*) AS n FROM inventory').get()?.n,2);
+      const plan=f.raw.prepare("EXPLAIN QUERY PLAN SELECT recipe_version_id FROM inventory_variant_recipe_components WHERE master_sku = ?").all('A');
+      assert.ok(plan.some(r=>String(r.detail).includes('idx_inventory_recipe_component_sku')));
+    } finally {f.raw.close();}
+  });
+
+  it('rejects stale edits, unknown canonical shop, invalid/missing SKU and conflicting replay', async () => {
+    const f=draftFixture();
+    try {
+      await f.service.saveVariantRecipe(f.db,payload,'staff');
+      const replay=await f.service.saveVariantRecipe(f.db,{...payload,components:[{masterSku:'A',quantity:3},{masterSku:'B',quantity:1}]},'staff');
+      assert.equal(replay.replayed,true);
+      await assert.rejects(f.service.saveVariantRecipe(f.db,{...payload,components:[{masterSku:'A',quantity:4}]},'staff'), /different recipe/);
+      await assert.rejects(f.service.saveVariantRecipe(f.db,{...payload,operationId:'stale'},'staff'), /reload before saving/);
+      await assert.rejects(f.service.saveVariantRecipe(f.db,{...payload,shopId:'internal-1'},'staff'), /Canonical shop/);
+      await assert.rejects(f.service.saveVariantRecipe(f.db,{...payload,variantId:'v2',components:[{masterSku:'missing',quantity:1}]},'staff'), /missing/);
+      await assert.rejects(f.service.saveVariantRecipe(f.db,{...payload,variantId:'v2',expectedVersion:'0'},'staff'), /nonnegative safe integer/);
+      await assert.rejects(f.service.saveVariantRecipe(f.db,{...payload,variantId:''},'staff'), /exact identifier/);
+      assert.equal(f.raw.prepare('SELECT COUNT(*) AS n FROM inventory_variant_recipe_versions').get()?.n,1);
+    } finally {f.raw.close();}
+  });
+
+  it('rolls back both header and components on a real SQL constraint failure and recovers ambiguous committed timeout', async () => {
+    const f=draftFixture();
+    try {
+      f.raw.exec("CREATE TRIGGER reject_component BEFORE INSERT ON inventory_variant_recipe_components WHEN NEW.master_sku='B' BEGIN SELECT RAISE(ABORT,'fixture failure'); END;");
+      await assert.rejects(f.service.saveVariantRecipe(f.db,payload,'staff'), /fixture failure/);
+      assert.equal(f.raw.prepare('SELECT COUNT(*) AS n FROM inventory_variant_recipe_versions').get()?.n,0);
+      assert.equal(f.raw.prepare('SELECT COUNT(*) AS n FROM inventory_variant_recipe_components').get()?.n,0);
+      f.raw.exec('DROP TRIGGER reject_component');
+      f.hooks.throwAfterCommitWhen=()=>true;
+      const recovered=await f.service.saveVariantRecipe(f.db,payload,'staff');
+      assert.equal(recovered.replayed,true);
+      assert.equal(recovered.recipe.version,1);
+      assert.equal(f.raw.prepare('SELECT COUNT(*) AS n FROM inventory_variant_recipe_versions').get()?.n,1);
+      assert.equal(f.raw.prepare('SELECT COUNT(*) AS n FROM inventory_variant_recipe_components').get()?.n,2);
+    } finally {f.raw.close();}
+  });
+
+  it('checks compare-and-swap inside the batch even when a competing save happens after preflight', async () => {
+    const f=draftFixture();
+    try {
+      const wrapped={...f.db,async batch(stmts:any[]) {
+        await f.service.saveVariantRecipe(f.db,{...payload,operationId:'winning-op'},'other-staff');
+        return f.db.batch(stmts);
+      }};
+      await assert.rejects(f.service.saveVariantRecipe(wrapped,payload,'staff'),/reload before saving/);
+      assert.equal(f.raw.prepare('SELECT COUNT(*) AS n FROM inventory_variant_recipe_versions').get()?.n,1);
+      assert.equal(f.raw.prepare('SELECT operation_id FROM inventory_variant_recipe_versions').get()?.operation_id,'winning-op');
+    } finally {f.raw.close();}
+  });
+
+  it('requires admin, returns actual saved draft and historical version, fails closed before migration', async () => {
+    const f=draftFixture(), old=draftFixture(false);
+    try {
+      const forbidden=new Error('forbidden');
+      const app=new Hono();
+      app.use('*',async(c,next)=>{
+        const role=c.req.header('X-Test-Role');
+        if(role)c.set('staffClaims',{role,sub:'fixture-admin',allowedShopIds:[]});
+        await next();
+      });
+      app.route('/api/v1/inventory',createInventoryRoutes({ledgerService:{} as any,skuMappingService:f.service,
+        enforceRbac(c,options){if(!options.allowedRoles?.includes(c.get('staffClaims')!.role))throw forbidden;},
+        isForbiddenError:err=>err===forbidden}));
+      const query=new URLSearchParams(key).toString();
+      const get=(role:string, db=f.db, q=query)=>app.request('/api/v1/inventory/recipes?'+q,
+        {headers:{'X-Test-Role':role}},{DB:db});
+      const save=(role:string,body:unknown=payload,db=f.db)=>app.request('/api/v1/inventory/recipes',
+        {method:'POST',headers:{'X-Test-Role':role,'Content-Type':'application/json'},body:JSON.stringify(body)},{DB:db});
+      assert.equal((await get('')).status,401);
+      assert.equal((await save('PACKER')).status,403);
+      const absent=await get('ADMIN');
+      assert.equal((await absent.json() as any).data.state,'PENDING_MAPPING');
+      const missing=await save('ADMIN',payload,old.db);
+      assert.equal(missing.status,503);
+      assert.equal((await missing.json() as any).error.code,'MIGRATION_0014_REQUIRED');
+      assert.equal((await get('ADMIN',old.db)).status,503);
+      const response=await save('ADMIN',{...payload,operatorId:'spoofed'});
+      assert.equal(response.status,201);
+      assert.equal(response.headers.get('Cache-Control'),'no-store');
+      assert.equal((await response.json() as any).data.recipe.activationState,'DRAFT');
+      assert.equal(f.raw.prepare('SELECT created_by FROM inventory_variant_recipe_versions').get()?.created_by,'fixture-admin');
+      assert.equal((await save('ADMIN')).status,200);
+      assert.equal((await save('ADMIN',{...payload,operationId:'stale'})).status,409);
+      assert.equal((await save('ADMIN',{...payload,shopId:'unknown'})).status,404);
+      assert.equal((await get('ADMIN',f.db,query+'&version=0')).status,400);
+      assert.equal((await get('ADMIN',f.db,query+'&version=1')).status,200);
+    } finally {f.raw.close();old.raw.close();}
+  });
+});
+
+
+describe('R39 draft pool allocation against canonical inventory', () => {
+  function fixture(migrate=true) {
+    const raw=new DatabaseSync(':memory:');
+    raw.exec('PRAGMA foreign_keys=ON');
+    const dir=new URL('../../services/app/migrations/',import.meta.url);
+    for(const file of readdirSync(dir).filter(f=>f.endsWith('.sql')).sort()) {
+      if(migrate||!file.startsWith('0015_')) raw.exec(readFileSync(new URL(file,dir),'utf8'));
+    }
+    raw.exec(`
+      INSERT INTO inventory(id,sku,product_name,stock_quantity,reserved_quantity,updated_at)
+      VALUES ('a','A','A',1000,0,1),('b','B','B',100,20,1);
+      INSERT INTO shops(id,channel,shop_id,shop_name,created_at,updated_at)
+      VALUES ('i1','shopee','s1','Shop 1',1,1),('i2','lazada','s1','Shop 2',1,1),('i3','shopee','s2','Shop 3',1,1);
+    `);
+    return {raw,db:createD1(raw),service:new InventoryPoolService()};
+  }
+  async function pools(f:ReturnType<typeof fixture>) {
+    const a=await f.service.createPool(f.db,{name:'Kho 1',operationId:'create-1'},'admin');
+    const b=await f.service.createPool(f.db,{name:'Kho 2',operationId:'create-2'},'admin');
+    return [a.pool.id,b.pool.id];
+  }
+  const move=(operationId:string,fromPoolId:string|null,toPoolId:string|null,quantity:number,masterSku='A')=>
+    ({operationId,masterSku,fromPoolId,toPoolId,quantity});
+
+  it('preserves 1000 = 600 + 300 + 100 and transfers in both directions without touching stock or reservations',async()=>{
+    const f=fixture();
+    try {
+      const [a,b]=await pools(f);
+      const before=f.raw.prepare('SELECT sku,stock_quantity,reserved_quantity FROM inventory ORDER BY sku').all();
+      await f.service.transfer(f.db,move('t1',null,a,600),'admin');
+      await f.service.transfer(f.db,move('t2',null,b,300),'admin');
+      let x=await f.service.getAllocation(f.db,'A');
+      assert.equal(x.physical,1000);assert.equal(x.allocated,900);assert.equal(x.unallocatedPhysical,100);assert.equal(x.unallocatedAvailable,100);
+      assert.equal(x.activationState,'DRAFT');assert.equal(x.state,'READY');
+      assert.equal(x.allocations.find(p=>p.poolId===a)?.quantity,600);
+      await f.service.transfer(f.db,move('t3',a,b,50),'admin');
+      await f.service.transfer(f.db,move('t4',b,null,350),'admin');
+      x=await f.service.getAllocation(f.db,'A');
+      assert.equal(x.allocated,550);assert.equal(x.unallocatedPhysical,450);
+      assert.deepEqual(x.allocations,[{poolId:a,quantity:550}]);
+      await f.service.transfer(f.db,move('t5',null,b,80,'B'),'admin');
+      const y=await f.service.getAllocation(f.db,'B');
+      assert.equal(y.unallocatedPhysical,20);assert.equal(y.unallocatedReserved,20);assert.equal(y.unallocatedAvailable,0);
+      assert.deepEqual(f.raw.prepare('SELECT sku,stock_quantity,reserved_quantity FROM inventory ORDER BY sku').all(),before);
+      assert.equal(f.raw.prepare('SELECT COUNT(*) AS n FROM stock_movements_ledger').get()?.n,0);
+    }finally{f.raw.close();}
+  });
+  it('rejects over-allocation, reserved stock, wrong pool and stale canonical balances without partial writes',async()=>{
+    const f=fixture();
+    try {
+      const [a,b]=await pools(f);
+      await f.service.transfer(f.db,move('t1',null,a,600),'admin');
+      await assert.rejects(f.service.transfer(f.db,move('t2',null,b,401),'admin'),/POOL_INSUFFICIENT_SOURCE/);
+      await assert.rejects(f.service.transfer(f.db,move('t3',a,b,601),'admin'),/POOL_INSUFFICIENT_SOURCE/);
+      await assert.rejects(f.service.transfer(f.db,move('t4',null,b,81,'B'),'admin'),/POOL_INSUFFICIENT_SOURCE/);
+      await assert.rejects(f.service.transfer(f.db,move('t5',null,'unknown',1),'admin'),/POOL_NOT_FOUND/);
+      await assert.rejects(f.service.transfer(f.db,move('t6',a,a,1),'admin'),/INVALID_POOL_INPUT/);
+      await assert.rejects(f.service.transfer(f.db,move('t7',a,b,1.5),'admin'),/INVALID_POOL_INPUT/);
+      f.raw.exec("UPDATE inventory SET stock_quantity=500 WHERE sku='A'");
+      const stale=await f.service.getAllocation(f.db,'A');
+      assert.equal(stale.state,'RECONCILIATION_REQUIRED');assert.equal(stale.unallocatedAvailable,null);
+      await assert.rejects(f.service.transfer(f.db,move('t8',a,b,1),'admin'),/POOL_ALLOCATION_STALE/);
+      assert.equal(f.raw.prepare('SELECT COUNT(*) AS n FROM inventory_pool_draft_transfers').get()?.n,1);
+      assert.equal(f.raw.prepare('SELECT quantity FROM inventory_pool_draft_balances').get()?.quantity,600);
+    }finally{f.raw.close();}
+  });
+  it('enforces transfer idempotency, recovers a committed timeout and rolls back trigger side effects on failure',async()=>{
+    const f=fixture();
+    try {
+      const [a,b]=await pools(f),input=move('t1',null,a,600);
+      await f.service.transfer(f.db,input,'admin');
+      assert.equal((await f.service.transfer(f.db,input,'admin')).replayed,true);
+      await assert.rejects(f.service.transfer(f.db,{...input,quantity:601},'admin'),/POOL_OPERATION_CONFLICT/);
+      f.raw.exec("CREATE TRIGGER fixture_fail BEFORE INSERT ON inventory_pool_draft_balances WHEN NEW.pool_id='"+b+"' BEGIN SELECT RAISE(ABORT,'fixture allocation failure'); END;");
+      await assert.rejects(f.service.transfer(f.db,move('t2',a,b,50),'admin'),/fixture allocation failure/);
+      assert.equal(f.raw.prepare('SELECT quantity FROM inventory_pool_draft_balances WHERE pool_id=?').get(a)?.quantity,600);
+      assert.equal(f.raw.prepare('SELECT COUNT(*) AS n FROM inventory_pool_draft_transfers').get()?.n,1);
+      f.raw.exec('DROP TRIGGER fixture_fail');
+      const wrapped={...f.db,prepare(sql:string){
+        const stmt=f.db.prepare(sql);
+        if(!sql.startsWith('INSERT INTO inventory_pool_draft_transfers'))return stmt;
+        return {...stmt,bind(...args:unknown[]){
+          const bound=stmt.bind(...args);
+          return {...bound,async run(){await bound.run();throw new Error('fixture committed timeout');}};
+        }};
+      }};
+      const replay=await f.service.transfer(wrapped,move('t3',a,b,50),'admin');
+      assert.equal(replay.replayed,true);
+      const x=await f.service.getAllocation(f.db,'A');
+      assert.equal(x.allocations.find(p=>p.poolId===a)?.quantity,550);
+      assert.equal(x.allocations.find(p=>p.poolId===b)?.quantity,50);
+    }finally{f.raw.close();}
+  });
+  it('serializes competing allocations at the SQL statement and assigns exact channel/shop with version checks',async()=>{
+    const f=fixture();
+    try {
+      const [a,b]=await pools(f);
+      const results=await Promise.allSettled([
+        f.service.transfer(f.db,move('t1',null,a,600),'admin'),
+        f.service.transfer(f.db,move('t2',null,b,600),'admin')
+      ]);
+      assert.equal(results.filter(r=>r.status==='fulfilled').length,1);
+      assert.equal((await f.service.getAllocation(f.db,'A')).allocated,600);
+      assert.equal((await f.service.listPools(f.db,{limit:1})).items.length,1);
+      assert.equal((await f.service.createPool(f.db,{name:'Kho 1',operationId:'create-1'},'admin')).replayed,true);
+      await assert.rejects(f.service.createPool(f.db,{name:'Kho 1',operationId:'another'},'admin'),/POOL_NAME_CONFLICT/);
+      const x={channel:'shopee',shopId:'s1',poolId:a,expectedVersion:0,operationId:'assign1'};
+      assert.equal((await f.service.getAssignment(f.db,x)).assignment,null);
+      assert.equal((await f.service.assignShop(f.db,x,'admin')).assignment.version,1);
+      assert.equal((await f.service.assignShop(f.db,x,'admin')).replayed,true);
+      assert.equal((await f.service.getAssignment(f.db,{channel:'lazada',shopId:'s1'})).assignment,null);
+      await f.service.assignShop(f.db,{...x,shopId:'s2',operationId:'assign2'},'admin');
+      assert.equal((await f.service.getAssignment(f.db,{channel:'shopee',shopId:'s2'})).assignment?.poolId,a);
+      await assert.rejects(f.service.assignShop(f.db,{...x,poolId:b,operationId:'stale'},'admin'),/POOL_ASSIGNMENT_CONFLICT/);
+      const updated=await f.service.assignShop(f.db,{...x,poolId:null,expectedVersion:1,operationId:'assign3'},'admin');
+      assert.equal(updated.assignment.version,2);assert.equal(updated.assignment.poolId,null);
+      await assert.rejects(f.service.assignShop(f.db,{...x,shopId:'i1'},'admin'),/SHOP_NOT_FOUND/);
+      assert.equal((await f.service.getAllocation(f.db,'A')).allocated,600);
+    }finally{f.raw.close();}
+  });
+  it('exposes authenticated draft pool routes and fails closed without migration',async()=>{
+    const f=fixture(),old=fixture(false);
+    try{
+      const forbidden=new Error('forbidden'),app=new Hono();
+      app.use('*',async(c,next)=>{const role=c.req.header('X-Test-Role');if(role)c.set('staffClaims',{role,sub:'fixture-admin',allowedShopIds:[]});await next();});
+      app.route('/api/v1/inventory',createInventoryRoutes({ledgerService:{} as any,
+        enforceRbac(c,opts){if(!opts.allowedRoles?.includes(c.get('staffClaims')!.role))throw forbidden;},isForbiddenError:e=>e===forbidden}));
+      const request=(path:string,role='ADMIN',method='GET',body?:unknown,db=f.db)=>app.request('/api/v1/inventory'+path,
+        {method,headers:{'X-Test-Role':role,'Content-Type':'application/json'},...(body===undefined?{}:{body:JSON.stringify(body)})},{DB:db});
+      assert.equal((await request('/pools','')).status,401);
+      assert.equal((await request('/pools','PACKER','POST',{name:'Kho',operationId:'create'})).status,403);
+      assert.equal((await request('/pools','ADMIN','GET',undefined,old.db)).status,503);
+      const response=await request('/pools','ADMIN','POST',{name:'Kho 1',operationId:'create'});
+      assert.equal(response.status,200);assert.equal(response.headers.get('Cache-Control'),'no-store');
+      const id=(await response.json() as any).data.pool.id;
+      assert.equal((await request('/pool-transfers','ADMIN','POST',move('transfer',null,id,600))).status,200);
+      const read=await request('/pool-allocations?masterSku=A');
+      assert.equal((await read.json() as any).data.unallocatedAvailable,400);
+      assert.equal((await request('/shop-pool-assignments','ADMIN','PUT',{channel:'shopee',shopId:'s1',poolId:id,expectedVersion:0,operationId:'assign'})).status,200);
+      const assigned=await request('/shop-pool-assignments?channel=shopee&shopId=s1');
+      assert.equal((await assigned.json() as any).data.assignment.poolId,id);
+      assert.equal((await request('/pool-transfers','ADMIN','POST',move('over',null,id,401))).status,409);
+    }finally{f.raw.close();old.raw.close();}
+  });
+});
+
+
+describe('R39 pool-aware recipe preview and owner stock thresholds', () => {
+  function fixture() {
+    const raw=new DatabaseSync(':memory:');
+    raw.exec('PRAGMA foreign_keys=ON');
+    const dir=new URL('../../services/app/migrations/',import.meta.url);
+    for(const file of readdirSync(dir).filter(f=>f.endsWith('.sql')).sort()) raw.exec(readFileSync(new URL(file,dir),'utf8'));
+    raw.exec(`
+      INSERT INTO inventory(id,sku,product_name,stock_quantity,reserved_quantity,min_stock_alert,updated_at)
+      VALUES ('a','A','A',1000,0,30,1),('b','B','B',300,0,20,1),('c','C','C',600,0,10,1),
+       ('d','D','D',25,5,20,1),('e','E','E',5,0,0,1),('f','F','F',4,4,0,1),('g','G','G',1,2,10,1);
+      INSERT INTO shops(id,channel,shop_id,shop_name,created_at,updated_at)
+      VALUES ('i1','shopee','s1','Shop 1',1,1),('i2','lazada','s1','Shop 2',1,1);
+    `);
+    const db=createD1(raw);
+    const ledger=new InventoryLedgerService(),pool=new InventoryPoolService();
+    return {raw,db,ledger,pool};
+  }
+  const components=[{masterSku:'A',quantity:3},{masterSku:'B',quantity:1},{masterSku:'C',quantity:2}];
+
+  it('calculates combo per selected pool or assigned shop without borrowing or multiplying shared stock',async()=>{
+    const f=fixture();
+    try{
+      const a=(await f.pool.createPool(f.db,{name:'Kho A',operationId:'ca'},'admin')).pool.id;
+      const b=(await f.pool.createPool(f.db,{name:'Kho B',operationId:'cb'},'admin')).pool.id;
+      for(const [sku,x,y] of [['A',600,400],['B',100,200],['C',400,200]] as const){
+        await f.pool.transfer(f.db,{masterSku:sku,fromPoolId:null,toPoolId:a,quantity:x,operationId:'a'+sku},'admin');
+        await f.pool.transfer(f.db,{masterSku:sku,fromPoolId:null,toPoolId:b,quantity:y,operationId:'b'+sku},'admin');
+      }
+      await f.pool.assignShop(f.db,{channel:'shopee',shopId:'s1',poolId:a,expectedVersion:0,operationId:'assign'},'admin');
+      const before=f.raw.prepare('SELECT sku,stock_quantity,reserved_quantity FROM inventory ORDER BY sku').all();
+      let reads=0;
+      const counted={...f.db,prepare(sql:string){reads++;return f.db.prepare(sql);}};
+      const p=await f.pool.previewRecipeForPool(counted,{channel:'shopee',shopId:'s1',components,requestedSets:2});
+      assert.equal(reads,1);assert.equal(p.poolId,a);assert.equal(p.assignmentVersion,1);assert.equal(p.sellableSets,100);
+      assert.equal(p.activationState,'DRAFT');assert.equal(p.canFulfillInDraft,true);
+      assert.deepEqual(p.components.map(c=>c.requiredQuantity),[6,2,4]);
+      assert.equal((await f.pool.previewRecipeForPool(f.db,{poolId:b,components})).sellableSets,100);
+      const shared=await f.pool.previewRecipeForPool(f.db,{channel:'lazada',shopId:'s1',components});
+      assert.equal(shared.poolId,null);assert.equal(shared.assignmentVersion,0);assert.equal(shared.sellableSets,0);
+      const notAllocated=await f.pool.previewRecipeForPool(f.db,{poolId:a,components:[{masterSku:'D',quantity:1}]});
+      assert.equal(notAllocated.sellableSets,0);
+      const missing=await f.pool.previewRecipeForPool(f.db,{poolId:a,components:[{masterSku:'missing',quantity:1}]});
+      assert.equal(missing.state,'PENDING_MAPPING');assert.equal(missing.sellableSets,null);
+      await assert.rejects(f.pool.previewRecipeForPool(f.db,{poolId:'unknown',components}),/POOL_NOT_FOUND/);
+      await assert.rejects(f.pool.previewRecipeForPool(f.db,{channel:'shopee',shopId:'unknown',components}),/SHOP_NOT_FOUND/);
+      await assert.rejects(f.pool.previewRecipeForPool(f.db,{channel:'shopee',shopId:'s1',poolId:a,components}),/INVALID_POOL_INPUT/);
+      assert.deepEqual(f.raw.prepare('SELECT sku,stock_quantity,reserved_quantity FROM inventory ORDER BY sku').all(),before);
+      f.raw.exec("UPDATE inventory SET stock_quantity=999 WHERE sku='A'");
+      const stale=await f.pool.previewRecipeForPool(f.db,{poolId:a,components});
+      assert.equal(stale.state,'RECONCILIATION_REQUIRED');assert.equal(stale.sellableSets,null);
+      assert.equal(stale.canFulfillInDraft,false);
+    }finally{f.raw.close();}
+  });
+  it('uses owner thresholds inclusive of equality and available stock, preserves zero and separates invalid balances',async()=>{
+    const f=fixture();
+    try{
+      const alerts=await f.ledger.listStockAlerts(f.db,{limit:100});
+      assert.deepEqual(alerts.items.map(x=>[x.masterSku,x.state,x.available,x.threshold]),
+        [['D','LOW_STOCK',20,20],['F','OUT_OF_STOCK',0,0],['G','RECONCILIATION_REQUIRED',null,10]]);
+      const before=f.raw.prepare('SELECT sku,stock_quantity,reserved_quantity FROM inventory ORDER BY sku').all();
+      const saved=await f.ledger.updateStockAlertThreshold(f.db,{masterSku:'D',threshold:19,expectedThreshold:20});
+      assert.equal(saved.threshold,19);
+      assert.equal((await f.ledger.updateStockAlertThreshold(f.db,{masterSku:'D',threshold:19,expectedThreshold:20})).replayed,true);
+      await assert.rejects(f.ledger.updateStockAlertThreshold(f.db,{masterSku:'D',threshold:18,expectedThreshold:20}),/STOCK_ALERT_THRESHOLD_CONFLICT/);
+      for(const threshold of [-1,1.5,'20',null]) await assert.rejects(f.ledger.updateStockAlertThreshold(f.db,{masterSku:'D',threshold,expectedThreshold:19}),/INVALID_STOCK_ALERT_THRESHOLD/);
+      await assert.rejects(f.ledger.updateStockAlertThreshold(f.db,{masterSku:'missing',threshold:10,expectedThreshold:10}),/SKU_NOT_FOUND/);
+      await f.ledger.updateStockAlertThreshold(f.db,{masterSku:'E',threshold:5,expectedThreshold:0});
+      assert.deepEqual((await f.ledger.listStockAlerts(f.db)).items.map(x=>x.masterSku),['E','F','G']);
+      assert.deepEqual(f.raw.prepare('SELECT sku,stock_quantity,reserved_quantity FROM inventory ORDER BY sku').all(),before);
+      // Pagination advances even if a scanned page contains no alerts.
+      const first=await f.ledger.listStockAlerts(f.db,{limit:2});
+      assert.deepEqual(first.items,[]);assert.equal(first.nextCursor,'B');assert.equal(first.scanned,2);
+      const second=await f.ledger.listStockAlerts(f.db,{limit:2,after:first.nextCursor!});
+      assert.equal(second.nextCursor,'D');
+      await f.ledger.upsertProduct(f.db,{sku:'D',productName:'Renamed',stockQuantity:25,operatorId:'admin'});
+      assert.equal(f.raw.prepare("SELECT min_stock_alert FROM inventory WHERE sku='D'").get()?.min_stock_alert,19);
+      await f.ledger.upsertProduct(f.db,{sku:'D',productName:'Renamed',stockQuantity:25,minStockAlert:0,operatorId:'admin'});
+      assert.equal(f.raw.prepare("SELECT min_stock_alert FROM inventory WHERE sku='D'").get()?.min_stock_alert,0);
+      const list=await f.ledger.listProducts(f.db,{search:'D'});
+      assert.equal(list.items.find(x=>x.sku==='D')?.min_stock_alert,0);
+    }finally{f.raw.close();}
+  });
+  it('requires admin for alert settings and pool preview, saves actual threshold and returns no-store',async()=>{
+    const f=fixture();
+    try{
+      const forbidden=new Error('forbidden'),app=new Hono();
+      app.use('*',async(c,next)=>{const role=c.req.header('X-Test-Role');if(role)c.set('staffClaims',{role,sub:'fixture-admin',allowedShopIds:[]});await next();});
+      app.route('/api/v1/inventory',createInventoryRoutes({ledgerService:f.ledger,
+        enforceRbac(c,opts){if(!opts.allowedRoles?.includes(c.get('staffClaims')!.role))throw forbidden;},isForbiddenError:e=>e===forbidden}));
+      const req=(path:string,role='ADMIN',method='GET',body?:unknown)=>app.request('/api/v1/inventory'+path,
+        {method,headers:{'X-Test-Role':role,'Content-Type':'application/json'},...(body===undefined?{}:{body:JSON.stringify(body)})},{DB:f.db});
+      assert.equal((await req('/stock-alerts','')).status,401);
+      assert.equal((await req('/stock-alerts','PACKER','PUT',{masterSku:'D',threshold:1,expectedThreshold:20})).status,403);
+      const result=await req('/stock-alerts','ADMIN','PUT',{masterSku:'D',threshold:21,expectedThreshold:20});
+      assert.equal(result.status,200);assert.equal(result.headers.get('Cache-Control'),'no-store');
+      assert.equal((await result.json() as any).data.threshold,21);
+      assert.equal((await req('/stock-alerts','ADMIN','PUT',{masterSku:'D',threshold:22,expectedThreshold:20})).status,409);
+      assert.equal((await req('/stock-alerts?limit=101')).status,400);
+      assert.equal((await req('/pool-recipes/preview','PACKER','POST',{poolId:null,components})).status,403);
+      const preview=await req('/pool-recipes/preview','ADMIN','POST',{poolId:null,components});
+      assert.equal(preview.status,200);assert.equal((await preview.json() as any).data.sellableSets,300);
+    }finally{f.raw.close();}
+  });
+});
+
+
+describe('R39 disabled-by-default pool order reservation candidate', () => {
+  async function fixture() {
+    const raw=new DatabaseSync(':memory:');
+    raw.exec('PRAGMA foreign_keys=ON');
+    const dir=new URL('../../services/app/migrations/',import.meta.url);
+    for(const file of readdirSync(dir).filter(f=>f.endsWith('.sql')).sort()) raw.exec(readFileSync(new URL(file,dir),'utf8'));
+    raw.exec(`
+      INSERT INTO inventory(id,sku,product_name,stock_quantity,reserved_quantity,updated_at)
+      VALUES ('a','A','A',1000,0,1),('b','B','B',300,0,1),('c','C','C',600,0,1);
+      INSERT INTO shops(id,channel,shop_id,shop_name,created_at,updated_at)
+      VALUES ('s','shopee','shop-1','Shop 1',1,1);
+    `);
+    const db=createD1(raw), ledger=new InventoryLedgerService(),pool=new InventoryPoolService(),mapping=new SkuMappingService();
+    const a=(await pool.createPool(db,{name:'Kho 1',operationId:'create-1'},'admin')).pool.id;
+    const b=(await pool.createPool(db,{name:'Kho 2',operationId:'create-2'},'admin')).pool.id;
+    for(const [sku,x,y] of [['A',600,300],['B',100,100],['C',400,100]] as const){
+      await pool.transfer(db,{masterSku:sku,fromPoolId:null,toPoolId:a,quantity:x,operationId:'a'+sku},'admin');
+      await pool.transfer(db,{masterSku:sku,fromPoolId:null,toPoolId:b,quantity:y,operationId:'b'+sku},'admin');
+    }
+    await pool.assignShop(db,{channel:'shopee',shopId:'shop-1',poolId:a,expectedVersion:0,operationId:'assign'},'admin');
+    const identity={channel:'shopee',shopId:'shop-1',itemId:'item-1',variantId:'v1'};
+    const first=(await mapping.saveVariantRecipe(db,{...identity,expectedVersion:0,operationId:'recipe1',
+      components:[{masterSku:'A',quantity:3},{masterSku:'B',quantity:1},{masterSku:'C',quantity:2}]},'admin')).recipe;
+    const secondIdentity={...identity,variantId:'v2'};
+    const second=(await mapping.saveVariantRecipe(db,{...secondIdentity,expectedVersion:0,operationId:'recipe2',
+      components:[{masterSku:'A',quantity:1}]},'admin')).recipe;
+    // Fixture only: emulate future verified catalog promotion; no production activation path exists.
+    const activate=()=>{
+      const stmt=raw.prepare('INSERT INTO inventory_active_recipe_versions VALUES(?,?,?,?,?)');
+      stmt.run('shopee','shop-1','item-1','v1',first.id);
+      stmt.run('shopee','shop-1','item-1','v2',second.id);
+      raw.exec('UPDATE inventory_pool_runtime SET enabled=1 WHERE singleton=1');
+    };
+    const order=(id:string,qty=2,extra=0,variant:string|null='v1')=>{
+      raw.prepare("INSERT INTO orders(id,shop_id,order_sn,channel,status,warehouse_status,created_at,updated_at) VALUES(?,'shop-1',?,'shopee','READY_TO_SHIP','CHO_DONG_GOI',1,1)").run(id,'sn-'+id);
+      const insert=raw.prepare("INSERT INTO order_items(id,order_id,order_sn,sku,item_name,quantity,created_at,marketplace_item_id,marketplace_variant_id) VALUES(?,?,?,'seller-sku','Fixture',?,1,'item-1',?)");
+      insert.run(id+'-1',id,'sn-'+id,qty,variant);
+      if(extra)insert.run(id+'-2',id,'sn-'+id,extra,'v2');
+    };
+    const stock=()=>raw.prepare('SELECT sku,stock_quantity AS physical,reserved_quantity AS reserved FROM inventory ORDER BY sku').all().map(r=>[r.sku,r.physical,r.reserved]);
+    const free=(id:string,sku:string)=>Number(raw.prepare('SELECT quantity FROM inventory_pool_draft_balances WHERE pool_id=? AND master_sku=?').get(id,sku)?.quantity??0);
+    const ledgerCount=()=>raw.prepare('SELECT COUNT(*) AS n FROM stock_movements_ledger').get()?.n;
+    return {raw,db,ledger,pool,mapping,a,b,first,identity,activate,order,stock,free,ledgerCount};
+  }
+  it('fails closed when disabled or exact variant activation is missing, never guesses from seller SKU',async()=>{
+    const f=await fixture();
+    try{
+      f.order('o1');
+      await assert.rejects(f.ledger.reservePoolOrderCandidate(f.db,'o1','admin'),/POOL_RUNTIME_DISABLED/);
+      f.raw.exec('UPDATE inventory_pool_runtime SET enabled=1');
+      await assert.rejects(f.ledger.reservePoolOrderCandidate(f.db,'o1','admin'),/ORDER_RECIPE_MAPPING_REQUIRED/);
+      f.activate();
+      f.order('o2',2,0,null);
+      await assert.rejects(f.ledger.reservePoolOrderCandidate(f.db,'o2','admin'),/ORDER_RECIPE_MAPPING_REQUIRED/);
+      assert.equal(f.ledgerCount(),0);
+      assert.equal(f.raw.prepare('SELECT COUNT(*) AS n FROM inventory_order_reservations').get()?.n,0);
+      assert.deepEqual(f.stock(),[['A',1000,0],['B',300,0],['C',600,0]]);
+    }finally{f.raw.close();}
+  });
+  it('atomically reserves all components, aggregates overlapping lines, snapshots pool/recipe and fulfills only once after edits',async()=>{
+    const f=await fixture();
+    try{
+      f.activate();f.order('o1',2,2);
+      const initial=await f.ledger.reservePoolOrderCandidate(f.db,'o1','admin');
+      const snapshot=initial.reservation;
+      assert.equal(initial.replayed,false);assert.equal(snapshot.poolId,f.a);assert.equal(snapshot.assignmentVersion,1);
+      assert.deepEqual(snapshot.components,[{masterSku:'A',quantity:8},{masterSku:'B',quantity:2},{masterSku:'C',quantity:4}]);
+      assert.equal(snapshot.lines[0].recipeVersionId,f.first.id);
+      assert.deepEqual(f.stock(),[['A',1000,8],['B',300,2],['C',600,4]]);
+      assert.equal(f.free(f.a,'A'),592);assert.equal(f.free(f.b,'A'),300);assert.equal(f.ledgerCount(),3);
+      assert.equal((await f.ledger.reservePoolOrderCandidate(f.db,'o1','admin')).replayed,true);
+      await assert.rejects(f.ledger.transitionPoolOrderCandidate(f.db,'o1','FULFILL','admin'),/ORDER_RESERVATION_TRANSITION_INVALID/);
+      const changed=(await f.mapping.saveVariantRecipe(f.db,{...f.identity,expectedVersion:1,operationId:'recipe-new',
+        components:[{masterSku:'A',quantity:10}]},'admin')).recipe;
+      f.raw.prepare("UPDATE inventory_active_recipe_versions SET recipe_version_id=? WHERE variant_id='v1'").run(changed.id);
+      await f.pool.assignShop(f.db,{channel:'shopee',shopId:'shop-1',poolId:f.b,expectedVersion:1,operationId:'move-shop'},'admin');
+      // Even rewritten source line metadata does not alter the original reservation.
+      f.raw.exec("UPDATE order_items SET quantity=20 WHERE order_id='o1'; UPDATE orders SET warehouse_status='CHO_GIAO_HANG' WHERE id='o1'");
+      const done=await f.ledger.transitionPoolOrderCandidate(f.db,'o1','FULFILL','admin');
+      assert.equal(done.reservation.state,'FULFILLED');assert.equal(done.reservation.poolId,f.a);
+      assert.deepEqual(done.reservation.lines,snapshot.lines);assert.deepEqual(done.reservation.components,snapshot.components);
+      assert.deepEqual(f.stock(),[['A',992,0],['B',298,0],['C',596,0]]);
+      assert.equal(f.free(f.a,'A'),592);assert.equal(f.free(f.b,'A'),300);assert.equal(f.ledgerCount(),6);
+      assert.equal((await f.ledger.transitionPoolOrderCandidate(f.db,'o1','FULFILL','admin')).replayed,true);
+      await assert.rejects(f.ledger.transitionPoolOrderCandidate(f.db,'o1','CANCEL','admin'),/ORDER_RESERVATION_TRANSITION_INVALID/);
+      assert.equal(f.ledgerCount(),6);
+      assert.throws(()=>f.raw.prepare('UPDATE inventory_order_reservation_components SET quantity=1 WHERE reservation_id=?').run(snapshot.id),/RESERVATION_SNAPSHOT_IMMUTABLE/);
+      f.raw.exec("DELETE FROM orders WHERE id='o1'");
+      assert.deepEqual((await f.ledger.readPoolOrderReservation(f.db,'o1'))?.components,snapshot.components);
+    }finally{f.raw.close();}
+  });
+  it('cancels into the original pool, never changes physical total and does not restore twice',async()=>{
+    const f=await fixture();
+    try{
+      f.activate();f.order('o1');
+      await f.ledger.reservePoolOrderCandidate(f.db,'o1','admin');
+      await f.pool.assignShop(f.db,{channel:'shopee',shopId:'shop-1',poolId:f.b,expectedVersion:1,operationId:'move-shop'},'admin');
+      f.raw.exec("UPDATE orders SET status='CANCELLED' WHERE id='o1'");
+      const cancelled=await f.ledger.transitionPoolOrderCandidate(f.db,'o1','CANCEL','admin');
+      assert.equal(cancelled.reservation.state,'CANCELLED');assert.equal(cancelled.reservation.poolId,f.a);
+      assert.deepEqual(f.stock(),[['A',1000,0],['B',300,0],['C',600,0]]);
+      assert.equal(f.free(f.a,'A'),600);assert.equal(f.free(f.a,'B'),100);assert.equal(f.free(f.b,'A'),300);
+      assert.equal((await f.ledger.transitionPoolOrderCandidate(f.db,'o1','CANCEL','admin')).replayed,true);
+      assert.equal(f.ledgerCount(),6);
+    }finally{f.raw.close();}
+  });
+  it('rolls back insufficient multi-component stock and SQL failure; competing orders cannot over-reserve',async()=>{
+    const f=await fixture();
+    try{
+      f.activate();f.order('too-big',101);
+      await assert.rejects(f.ledger.reservePoolOrderCandidate(f.db,'too-big','admin'),/ORDER_POOL_INSUFFICIENT_OR_STALE/);
+      assert.deepEqual(f.stock(),[['A',1000,0],['B',300,0],['C',600,0]]);assert.equal(f.ledgerCount(),0);
+      assert.equal(await f.ledger.readPoolOrderReservation(f.db,'too-big'),null);
+      f.order('sql-fail');
+      f.raw.exec("CREATE TRIGGER fixture_reject BEFORE INSERT ON stock_movements_ledger WHEN NEW.sku='C' BEGIN SELECT RAISE(ABORT,'fixture failure'); END");
+      await assert.rejects(f.ledger.reservePoolOrderCandidate(f.db,'sql-fail','admin'),/fixture failure/);
+      assert.deepEqual(f.stock(),[['A',1000,0],['B',300,0],['C',600,0]]);assert.equal(f.free(f.a,'A'),600);
+      assert.equal(f.ledgerCount(),0);assert.equal(await f.ledger.readPoolOrderReservation(f.db,'sql-fail'),null);
+      f.raw.exec('DROP TRIGGER fixture_reject');
+      f.order('r1',60);f.order('r2',60);
+      const results=await Promise.allSettled([f.ledger.reservePoolOrderCandidate(f.db,'r1','admin'),f.ledger.reservePoolOrderCandidate(f.db,'r2','admin')]);
+      assert.equal(results.filter(r=>r.status==='fulfilled').length,1);
+      assert.deepEqual(f.stock(),[['A',1000,180],['B',300,60],['C',600,120]]);
+      assert.equal(f.free(f.a,'B'),40);assert.equal(f.ledgerCount(),3);
+    }finally{f.raw.close();}
+  });
+  it('blocks old ledger overlap and recovers ambiguous committed reserve timeout',async()=>{
+    const f=await fixture();
+    try{
+      f.order('old');
+      f.raw.exec("INSERT INTO stock_movements_ledger(id,idempotency_key,sku,shop_id,order_sn,movement_type,delta_physical,delta_reserved,physical_after,reserved_after,operator_id,created_at) VALUES('old','old','A','shop-1','sn-old','RESERVE',0,1,1000,1,'old',1)");
+      f.activate();
+      await assert.rejects(f.ledger.reservePoolOrderCandidate(f.db,'old','admin'),/ORDER_LEGACY_MOVEMENT_EXISTS/);
+      f.order('new');
+      const wrapped={...f.db,prepare(sql:string){
+        const stmt=f.db.prepare(sql);
+        if(!sql.includes('INSERT INTO inventory_order_reservations('))return stmt;
+        return {...stmt,bind(...args:unknown[]){const bound=stmt.bind(...args);return {...bound,async run(){await bound.run();throw new Error('fixture committed timeout');}};}};
+      }};
+      const recovered=await f.ledger.reservePoolOrderCandidate(wrapped,'new','admin');
+      assert.equal(recovered.replayed,true);assert.equal(recovered.reservation.state,'RESERVED');
+      assert.equal(f.ledgerCount(),4);assert.equal(f.free(f.a,'A'),594);
+    }finally{f.raw.close();}
+  });
+
+  it('receives partial inspected returns into original pool, tracks damage, then completes without over-restock',async()=>{
+    const f=await fixture();
+    try{
+      f.activate();f.order('ret');
+      await f.ledger.reservePoolOrderCandidate(f.db,'ret','admin');
+      f.raw.exec("UPDATE orders SET warehouse_status='CHO_GIAO_HANG' WHERE id='ret'");
+      await f.ledger.transitionPoolOrderCandidate(f.db,'ret','FULFILL','admin');
+      const input={receiptRef:'parcel-1',inspected:true,components:[{masterSku:'A',sellable:2,damaged:1},{masterSku:'C',sellable:0,damaged:1}]};
+      await assert.rejects(f.ledger.receivePoolReturnCandidate(f.db,'ret',input,'admin'),/ORDER_RETURN_NOT_ELIGIBLE/);
+      f.raw.exec("UPDATE orders SET status='REFUNDED' WHERE id='ret'");
+      await assert.rejects(f.ledger.receivePoolReturnCandidate(f.db,'ret',input,'admin'),/ORDER_RETURN_NOT_ELIGIBLE/);
+      f.raw.exec("UPDATE orders SET status='RETURNED' WHERE id='ret'");
+      await f.pool.assignShop(f.db,{channel:'shopee',shopId:'shop-1',poolId:f.b,expectedVersion:1,operationId:'move'},'admin');
+      assert.equal((await f.ledger.readPoolReturnProgress(f.db,'ret'))?.state,'NOT_RECEIVED');
+      const rec=await f.ledger.receivePoolReturnCandidate(f.db,'ret',input,'admin');
+      assert.equal(rec.poolId,f.a);assert.equal(rec.replayed,false);
+      assert.deepEqual(f.stock(),[['A',996,0],['B',298,0],['C',596,0]]);
+      assert.equal(f.free(f.a,'A'),596);assert.equal(f.free(f.b,'A'),300);
+      const progress=await f.ledger.readPoolReturnProgress(f.db,'ret');
+      assert.equal(progress?.state,'PARTIAL_RECEIVED');
+      assert.deepEqual(progress?.components,[{masterSku:'A',shipped:6,sellable:2,damaged:1,remaining:3},{masterSku:'B',shipped:2,sellable:0,damaged:0,remaining:2},{masterSku:'C',shipped:4,sellable:0,damaged:1,remaining:3}]);
+      assert.equal((await f.ledger.receivePoolReturnCandidate(f.db,'ret',{...input,components:[...input.components].reverse()},'admin')).replayed,true);
+      await assert.rejects(f.ledger.receivePoolReturnCandidate(f.db,'ret',{...input,components:[{masterSku:'A',sellable:3,damaged:0}]},'admin'),/RETURN_RECEIPT_CONFLICT/);
+      await assert.rejects(f.ledger.receivePoolReturnCandidate(f.db,'ret',{...input,receiptRef:'over',components:[{masterSku:'A',sellable:4,damaged:0}]},'admin'),/RETURN_EXCEEDS_SHIPPED/);
+      await f.ledger.receivePoolReturnCandidate(f.db,'ret',{receiptRef:'parcel-2',inspected:true,components:[{masterSku:'A',sellable:3,damaged:0},{masterSku:'B',sellable:2,damaged:0},{masterSku:'C',sellable:3,damaged:0}]},'admin');
+      assert.equal((await f.ledger.readPoolReturnProgress(f.db,'ret'))?.state,'FULL_RECEIVED');
+      assert.deepEqual(f.stock(),[['A',999,0],['B',300,0],['C',599,0]]);
+      assert.equal(f.free(f.a,'A'),599);assert.equal(f.free(f.a,'C'),399);
+      assert.equal(f.ledgerCount(),10);
+      await assert.rejects(f.ledger.receivePoolReturnCandidate(f.db,'ret',{...input,receiptRef:'third'},'admin'),/RETURN_EXCEEDS_SHIPPED/);
+    }finally{f.raw.close();}
+  });
+  it('requires inspection and shipment; rejects wrong SKU, rolls back a mixed receipt on ledger failure, and recovers timeout',async()=>{
+    const f=await fixture();
+    try{
+      f.activate();f.order('ret');
+      await f.ledger.reservePoolOrderCandidate(f.db,'ret','admin');
+      const input={receiptRef:'parcel',inspected:true,components:[{masterSku:'A',sellable:1,damaged:0},{masterSku:'B',sellable:1,damaged:0}]};
+      await assert.rejects(f.ledger.receivePoolReturnCandidate(f.db,'ret',{...input,inspected:false},'admin'),/INVALID_RETURN_RECEIPT/);
+      f.raw.exec("UPDATE orders SET status='RETURNED' WHERE id='ret'");
+      await assert.rejects(f.ledger.receivePoolReturnCandidate(f.db,'ret',input,'admin'),/ORDER_RETURN_NOT_ELIGIBLE/);
+      f.raw.exec("UPDATE orders SET status='SHIPPED',warehouse_status='CHO_GIAO_HANG' WHERE id='ret'");
+      await f.ledger.transitionPoolOrderCandidate(f.db,'ret','FULFILL','admin');
+      f.raw.exec("UPDATE orders SET status='RETURNED' WHERE id='ret'");
+      await assert.rejects(f.ledger.receivePoolReturnCandidate(f.db,'ret',{...input,components:[{masterSku:'unknown',sellable:1,damaged:0}]},'admin'),/RETURN_EXCEEDS_SHIPPED/);
+      await assert.rejects(f.ledger.receivePoolReturnCandidate(f.db,'ret',{...input,components:[input.components[0],input.components[0]]},'admin'),/RETURN_COMPONENT_INVALID/);
+      const before=f.stock();
+      f.raw.exec("CREATE TRIGGER reject_return BEFORE INSERT ON stock_movements_ledger WHEN NEW.movement_type='RETURN_RESTOCK' AND NEW.sku='B' BEGIN SELECT RAISE(ABORT,'fixture return failure'); END");
+      await assert.rejects(f.ledger.receivePoolReturnCandidate(f.db,'ret',input,'admin'),/fixture return failure/);
+      assert.deepEqual(f.stock(),before);assert.equal(f.free(f.a,'A'),594);
+      assert.equal(f.raw.prepare('SELECT COUNT(*) AS n FROM inventory_order_return_receipts').get()?.n,0);
+      f.raw.exec('DROP TRIGGER reject_return');
+      const wrapped={...f.db,prepare(sql:string){
+        const stmt=f.db.prepare(sql);if(!sql.includes('INSERT INTO inventory_order_return_receipts('))return stmt;
+        return {...stmt,bind(...args:unknown[]){const bound=stmt.bind(...args);return {...bound,async run(){await bound.run();throw Error('committed timeout');}};}};
+      }};
+      const rec=await f.ledger.receivePoolReturnCandidate(wrapped,'ret',input,'admin');
+      assert.equal(rec.replayed,true);
+      assert.deepEqual(f.stock(),[['A',995,0],['B',299,0],['C',596,0]]);
+      assert.equal(f.ledgerCount(),8);
+    }finally{f.raw.close();}
+  });
+  it('serializes competing partial receipts and counts damaged units toward the original shipped cap',async()=>{
+    const f=await fixture();
+    try{
+      f.activate();f.order('ret');
+      await f.ledger.reservePoolOrderCandidate(f.db,'ret','admin');
+      f.raw.exec("UPDATE orders SET warehouse_status='CHO_GIAO_HANG' WHERE id='ret'");
+      await f.ledger.transitionPoolOrderCandidate(f.db,'ret','FULFILL','admin');
+      f.raw.exec("UPDATE orders SET status='RETURNED' WHERE id='ret'");
+      const make=(receiptRef:string)=>({receiptRef,inspected:true,components:[{masterSku:'A',sellable:2,damaged:2}]});
+      const results=await Promise.allSettled([f.ledger.receivePoolReturnCandidate(f.db,'ret',make('p1'),'admin'),f.ledger.receivePoolReturnCandidate(f.db,'ret',make('p2'),'admin')]);
+      assert.equal(results.filter(r=>r.status==='fulfilled').length,1);
+      assert.equal((await f.ledger.readPoolReturnProgress(f.db,'ret'))?.components[0].remaining,2);
+      assert.deepEqual(f.stock(),[['A',996,0],['B',298,0],['C',596,0]]);
+      assert.equal(f.ledgerCount(),7);
+    }finally{f.raw.close();}
+  });
+
+
+  it('blocks legacy canonical stock and ledger writes only after activation',async()=>{
+    const f=await fixture();
+    try{
+      f.raw.exec("UPDATE inventory SET stock_quantity=1001 WHERE sku='A'");
+      f.raw.exec("UPDATE inventory SET stock_quantity=1000 WHERE sku='A'");
+      f.activate();
+      const before=f.stock();
+      for(const sql of [
+        "UPDATE inventory SET stock_quantity=999 WHERE sku='A'",
+        "UPDATE inventory SET reserved_quantity=1 WHERE sku='A'",
+        "DELETE FROM inventory WHERE sku='A'",
+        "INSERT INTO inventory SELECT * FROM inventory WHERE sku='A'",
+        "INSERT INTO stock_movements_ledger(id,idempotency_key,sku,shop_id,order_sn,movement_type,delta_physical,delta_reserved,physical_after,reserved_after,operator_id,created_at) VALUES('legacy','legacy','A','shop-1','sn-old','RESERVE',0,1,1000,1,'old',1)"
+      ]) assert.throws(()=>f.raw.exec(sql),/POOL_LEGACY_WRITE_BLOCKED/);
+      f.raw.exec("UPDATE inventory SET min_stock_alert=19 WHERE sku='A'");
+      assert.equal(f.raw.prepare("SELECT min_stock_alert AS n FROM inventory WHERE sku='A'").get()?.n,19);
+      assert.deepEqual(f.stock(),before);assert.equal(f.ledgerCount(),0);
+      f.order('guard');
+      await f.ledger.reservePoolOrderCandidate(f.db,'guard','admin');
+      assert.throws(()=>f.raw.exec("UPDATE stock_movements_ledger SET delta_reserved=0"),/POOL_LEGACY_WRITE_BLOCKED/);
+      assert.throws(()=>f.raw.exec("DELETE FROM stock_movements_ledger"),/POOL_LEGACY_WRITE_BLOCKED/);
+      assert.throws(()=>f.raw.exec("UPDATE inventory_pool_runtime SET enabled=0 WHERE singleton=1"),/POOL_RUNTIME_RECONCILIATION_REQUIRED/);
+      assert.throws(()=>f.raw.exec("DELETE FROM inventory_pool_runtime"),/POOL_RUNTIME_RECONCILIATION_REQUIRED/);
+      assert.equal(f.raw.prepare('SELECT COUNT(*) AS n FROM inventory_pool_write_scope').get()?.n,0);
+      assert.equal(f.ledgerCount(),3);
+    }finally{f.raw.close();}
+  });
+  it('rolls back the writer scope on failure and closes it after reserve, fulfill and return',async()=>{
+    const f=await fixture();
+    try{
+      f.activate();f.order('guard');
+      const scope=()=>f.raw.prepare('SELECT COUNT(*) AS n FROM inventory_pool_write_scope').get()?.n;
+      f.raw.exec("CREATE TRIGGER scope_fixture_reject BEFORE INSERT ON stock_movements_ledger WHEN NEW.sku='C' BEGIN SELECT RAISE(ABORT,'scope fixture failure'); END");
+      await assert.rejects(f.ledger.reservePoolOrderCandidate(f.db,'guard','admin'),/scope fixture failure/);
+      assert.equal(scope(),0);
+      assert.throws(()=>f.raw.exec("UPDATE inventory SET stock_quantity=1 WHERE sku='A'"),/POOL_LEGACY_WRITE_BLOCKED/);
+      f.raw.exec('DROP TRIGGER scope_fixture_reject');
+      await f.ledger.reservePoolOrderCandidate(f.db,'guard','admin');
+      assert.equal(scope(),0);
+      f.raw.exec("UPDATE orders SET warehouse_status='CHO_GIAO_HANG' WHERE id='guard'");
+      await f.ledger.transitionPoolOrderCandidate(f.db,'guard','FULFILL','admin');
+      assert.equal(scope(),0);
+      f.raw.exec("UPDATE orders SET status='RETURNED' WHERE id='guard'");
+      await f.ledger.receivePoolReturnCandidate(f.db,'guard',{receiptRef:'parcel-guard',inspected:true,components:[{masterSku:'A',sellable:1,damaged:0}]},'admin');
+      assert.equal(scope(),0);assert.deepEqual(f.stock(),[['A',995,0],['B',298,0],['C',596,0]]);
+      assert.throws(()=>f.raw.exec("UPDATE inventory SET reserved_quantity=1 WHERE sku='A'"),/POOL_LEGACY_WRITE_BLOCKED/);
+    }finally{f.raw.close();}
+  });
+});
+
+describe('R39 canonical catalog storage and checkpoint',()=>{
+  function fixture(){
+    const raw=new DatabaseSync(':memory:');
+    raw.exec('PRAGMA foreign_keys=ON');
+    const dir=new URL('../../services/app/migrations/',import.meta.url);
+    for(const file of readdirSync(dir).filter(f=>f.endsWith('.sql')).sort())raw.exec(readFileSync(new URL(file,dir),'utf8'));
+    raw.exec("INSERT INTO shops(id,channel,shop_id,shop_name,created_at,updated_at) VALUES ('s1','shopee','shop-1','Fixture',1,1),('s2','lazada','shop-1','Fixture',1,1),('s3','tiktok','shop-1','Fixture',1,1); INSERT INTO inventory(id,sku,product_name,stock_quantity,reserved_quantity,updated_at) VALUES('a','A','A',600,30,1)");
+    return {raw,db:createD1(raw),service:new SkuMappingService()};
+  }
+  const variant=(id='1',sku:string|null='A',stock=10)=>({externalItemId:'101',externalVariantId:id,externalSku:sku,title:'Fixture',variantName:null,price:0,stockQuantity:stock,stockSource:'SHOPEE_AVAILABLE' as const,status:'NORMAL',imageUrl:'https://example.test/item.png'});
+  const page=(products=[variant()],hasMore=false)=>({channelId:'shopee' as const,shopId:'shop-1',products,hasMore,...(hasMore?{nextCursor:'10'}:{})});
+  it('persists exact variants, keeps physical stock unchanged, skips unchanged rows and exposes mapping state',async()=>{
+    const f=fixture();try{
+      const first=await f.service.saveCatalogPage(f.db,page([variant(),variant('2',null,0)]),{operationId:'one',expectedRevision:0,cursor:null});
+      assert.equal(first.revision,1);assert.equal(first.completed,true);
+      f.raw.exec('UPDATE inventory_catalog_variants SET changed_at=1');
+      const again=await f.service.saveCatalogPage(f.db,page([variant('2',null,0),variant()]),{operationId:'two',expectedRevision:1,cursor:null});
+      assert.equal(again.revision,2);
+      assert.deepEqual(f.raw.prepare('SELECT changed_at FROM inventory_catalog_variants ORDER BY variant_id').all().map(r=>r.changed_at),[1,1]);
+      const replay=await f.service.saveCatalogPage(f.db,page([variant(),variant('2',null,0)]),{operationId:'two',expectedRevision:1,cursor:null});
+      assert.equal(replay.replayed,true);
+      await assert.rejects(f.service.saveCatalogPage(f.db,page([variant('1','A',99)]),{operationId:'two',expectedRevision:1,cursor:null}),/Operation already used/);
+      await f.service.saveCatalogPage(f.db,page([variant('1','A',99),variant('2',null,0)]),{operationId:'three',expectedRevision:2,cursor:null});
+      const times=f.raw.prepare('SELECT changed_at FROM inventory_catalog_variants ORDER BY variant_id').all();
+      assert.ok(Number(times[0].changed_at)>1);assert.equal(times[1].changed_at,1);
+      await f.service.saveVariantRecipe(f.db,{channel:'shopee',shopId:'shop-1',itemId:'101',variantId:'1',expectedVersion:0,operationId:'draft',components:[{masterSku:'A',quantity:1}]},'admin');
+      const list=await f.service.listCatalogVariants(f.db,{channel:'shopee',shopId:'shop-1',limit:1});
+      assert.equal(list.items[0].mappingState,'DRAFT');assert.equal(list.items[0].stockQuantity,99);assert.equal(list.items[0].imageUrl,'https://example.test/item.png');
+      const last=await f.service.listCatalogVariants(f.db,{channel:'shopee',shopId:'shop-1',...list.nextCursor!,limit:1});
+      assert.equal(last.items[0].externalSku,null);assert.equal(last.items[0].stockQuantity,0);assert.equal(last.items[0].mappingState,'PENDING_MAPPING');assert.equal(last.nextCursor,null);
+      assert.equal(f.raw.prepare("SELECT stock_quantity FROM inventory WHERE sku='A'").get()?.stock_quantity,600);
+      assert.equal(f.raw.prepare('SELECT COUNT(*) n FROM inventory_active_recipe_versions').get()?.n,0);
+    }finally{f.raw.close();}
+  });
+  it('scopes checkpoints by channel and shop, rejects invalid cursor or duplicate keys, rolls back page failures',async()=>{
+    const f=fixture();try{
+      const first=await f.service.saveCatalogPage(f.db,page([variant()],true),{operationId:'p1',expectedRevision:0,cursor:null});
+      assert.equal(first.nextCursor,'10');assert.equal(first.completed,false);
+      const resume=await f.service.getCatalogCheckpoint(f.db,{channel:'shopee',shopId:'shop-1'});
+      assert.equal(resume.revision,1);assert.equal(resume.nextCursor,'10');assert.equal(resume.completed,false);
+      await assert.rejects(f.service.saveCatalogPage(f.db,page(),{operationId:'stale',expectedRevision:1,cursor:null}),/checkpoint/i);
+      await assert.rejects(f.service.saveCatalogPage(f.db,page([variant(),variant()]),{operationId:'dup',expectedRevision:1,cursor:'10'}),/Invalid catalog/);
+      await assert.rejects(f.service.saveCatalogPage(f.db,{...page(),shopId:'unknown'},{operationId:'wrong',expectedRevision:0,cursor:null}),/Canonical shop/);
+      f.raw.exec("CREATE TRIGGER fixture_catalog_fail BEFORE INSERT ON inventory_catalog_variants WHEN NEW.variant_id='3' BEGIN SELECT RAISE(ABORT,'fixture failure'); END");
+      await assert.rejects(f.service.saveCatalogPage(f.db,page([variant('3')]),{operationId:'p2',expectedRevision:1,cursor:'10'}),/fixture failure/);
+      assert.equal(f.raw.prepare('SELECT revision FROM inventory_catalog_checkpoints').get()?.revision,1);
+      assert.equal(f.raw.prepare('SELECT COUNT(*) n FROM inventory_catalog_page_receipts').get()?.n,1);
+      f.raw.exec('DROP TRIGGER fixture_catalog_fail');
+      const timeoutDb=createD1(f.raw,{failBatch:false,throwAfterCommitWhen:sqls=>sqls.some(x=>x.includes('INSERT INTO inventory_catalog_page_receipts'))});
+      const recovered=await f.service.saveCatalogPage(timeoutDb,page([variant('3')]),{operationId:'p2',expectedRevision:1,cursor:'10'});
+      assert.equal(recovered.replayed,true);assert.equal(recovered.revision,2);
+      assert.equal((await f.service.getCatalogCheckpoint(f.db,{channel:'shopee',shopId:'shop-1'})).completed,true);
+      const lazada={...page(),channelId:'lazada' as const,products:[{...variant(),stockSource:'LAZADA_REPORTED' as const}]};
+      await f.service.saveCatalogPage(f.db,lazada,{operationId:'p1',expectedRevision:0,cursor:null});
+      assert.equal((await f.service.listCatalogVariants(f.db,{channel:'lazada',shopId:'shop-1'})).items.length,1);
+      assert.equal((await f.service.listCatalogVariants(f.db,{channel:'shopee',shopId:'shop-1'})).items.length,2);
+      assert.equal(f.raw.prepare('SELECT COUNT(*) n FROM inventory_catalog_checkpoints').get()?.n,2);
+    }finally{f.raw.close();}
+  });
+
+  it('serves authenticated catalog and one-page sync with server-owned auth and checkpoint',async()=>{
+    const f=fixture();try{
+      const forbidden=new Error('forbidden');
+      let authCalls=0,fetchCalls=0,mode='ok';
+      const cursors:Array<string|undefined>=[];
+      const app=new Hono();
+      app.use('*',async(c,next)=>{
+        const role=c.req.header('X-Test-Role');
+        if(role)c.set('staffClaims',{role,sub:'fixture-admin',allowedShopIds:[]});
+        await next();
+      });
+      app.route('/api/v1/inventory',createInventoryRoutes({
+        ledgerService:{} as any,skuMappingService:f.service,
+        connectorRegistry:{has:()=>true,resolve:()=>({async fetchProducts(_auth:unknown,cursor?:string){
+          fetchCalls++;cursors.push(cursor);
+          if(mode==='provider-fail')throw Error('signed-url fixture secret');
+          if(mode==='wrong-page')return {...page(),shopId:'wrong'};
+          return cursor===undefined?page([variant()],true):page([variant('2')]);
+        }})} as any,
+        async resolveCatalogAuth(_c,key){
+          authCalls++;return {channelId:key.channel,shopId:mode==='wrong-auth'?'wrong':key.shopId,
+            credentials:{channelId:key.channel,shopId:key.shopId}} as any;
+        },
+        enforceRbac(c,options){if(!options.allowedRoles?.includes(c.get('staffClaims')!.role))throw forbidden;},
+        isForbiddenError:err=>err===forbidden
+      }));
+      const base='/api/v1/inventory/catalog';
+      const get=(suffix:string,role='ADMIN',db=f.db)=>app.request(base+suffix,{headers:{'X-Test-Role':role}},{DB:db});
+      const payload={channel:'shopee',shopId:'shop-1',expectedRevision:0};
+      const sync=(body:unknown=payload,role='ADMIN')=>app.request(base+'/sync-page',{method:'POST',headers:{'X-Test-Role':role,'Content-Type':'application/json'},body:JSON.stringify(body)},{DB:f.db});
+      assert.equal((await get('?channel=shopee&shopId=shop-1','')).status,401);
+      assert.equal((await get('/checkpoint?channel=shopee&shopId=shop-1','PACKER')).status,403);
+      assert.equal((await sync(payload,'PACKER')).status,403);
+      assert.equal((await sync({...payload,products:[variant()]})).status,400);
+      assert.equal((await sync({...payload,authContext:{}})).status,400);
+      assert.equal((await sync({...payload,channel:'tiktok'})).status,503);
+      assert.equal((await sync({...payload,shopId:'missing'})).status,404);
+      assert.equal(authCalls,0);assert.equal(fetchCalls,0);
+      mode='wrong-auth';assert.equal((await sync()).status,503);assert.equal(fetchCalls,0);
+      mode='provider-fail';const bad=await sync();assert.equal(bad.status,503);assert.doesNotMatch(await bad.text(),/fixture secret/);
+      mode='wrong-page';assert.equal((await sync()).status,409);
+      mode='ok';const first=await sync();assert.equal(first.status,200);assert.equal(first.headers.get('cache-control'),'no-store');
+      assert.equal((await first.json() as any).data.nextCursor,'10');
+      const before=authCalls;assert.equal((await sync()).status,409);assert.equal(authCalls,before);
+      const resumed=await sync({...payload,expectedRevision:1});assert.equal(resumed.status,200);
+      assert.equal((await resumed.json() as any).data.completed,true);assert.equal(cursors.at(-1),'10');
+      const cp=await get('/checkpoint?channel=shopee&shopId=shop-1');assert.equal((await cp.json() as any).data.revision,2);
+      const list=await get('?channel=shopee&shopId=shop-1&limit=1');
+      assert.equal(list.status,200);assert.equal((await list.json() as any).data.items.length,1);
+      assert.equal((await sync({...payload,expectedRevision:2})).status,409);
+      assert.equal((await sync({...payload,expectedRevision:2,restart:true})).status,200);
+      assert.equal(cursors.at(-1),undefined);
+      assert.equal(f.raw.prepare("SELECT stock_quantity FROM inventory WHERE sku='A'").get()?.stock_quantity,600);
+    }finally{f.raw.close();}
+  });
+
+
+  it('projects exact single-SKU catalog thumbnails for only the requested inventory page, never a combo or obsolete draft',async()=>{
+    const f=fixture();try{
+      f.raw.exec("INSERT INTO inventory(id,sku,product_name,stock_quantity,reserved_quantity,updated_at) VALUES('b','B','B',200,0,2),('c','C','C',300,0,3)");
+      await f.service.saveCatalogPage(f.db,page([
+        {...variant('1'),imageUrl:'https://example.test/a.png'},
+        {...variant('2'),imageUrl:'https://example.test/combo.png'},
+        {...variant('3'),imageUrl:'https://example.test/multipack.png'},
+        {...variant('4'),imageUrl:'https://example.test/old.png'},
+        {...variant('5'),externalSku:'C',imageUrl:'https://example.test/unmapped.png'}
+      ]),{operationId:'photos',expectedRevision:0,cursor:null});
+      const recipe=(variantId:string,components:Array<{masterSku:string;quantity:number}>,version=0)=>f.service.saveVariantRecipe(f.db,{channel:'shopee',shopId:'shop-1',itemId:'101',variantId,expectedVersion:version,operationId:'map-'+variantId+'-'+version,components},'admin');
+      const single=await recipe('1',[{masterSku:'A',quantity:1}]);
+      await recipe('2',[{masterSku:'A',quantity:1},{masterSku:'B',quantity:1}]);
+      await recipe('3',[{masterSku:'B',quantity:2}]);
+      await recipe('4',[{masterSku:'B',quantity:1}]);
+      await recipe('4',[{masterSku:'B',quantity:2}],1);
+      const ledger=new InventoryLedgerService();
+      const first=await ledger.listProducts(f.db,{limit:1});
+      assert.equal(first.items.length,1);assert.equal(first.items[0].sku,'C');assert.equal(first.items[0].image_url,null);
+      const all=await ledger.listProducts(f.db,{limit:10});
+      const bySku=new Map(all.items.map(v=>[v.sku,v]));
+      assert.equal(bySku.get('A')?.image_url,'https://example.test/a.png');
+      assert.equal(bySku.get('A')?.image_source?.recipeState,'DRAFT');
+      assert.equal(bySku.get('B')?.image_url,null);
+      assert.equal(bySku.get('C')?.image_url,null);
+      assert.equal(bySku.get('A')?.stock_quantity,600);
+      f.raw.prepare('INSERT INTO inventory_active_recipe_versions VALUES(?,?,?,?,?)').run('shopee','shop-1','101','1',single.recipe.id);
+      await recipe('1',[{masterSku:'C',quantity:1}],1);
+      const active=await ledger.listProducts(f.db,{search:'A'});
+      assert.equal(active.items[0].image_url,'https://example.test/a.png');
+      assert.equal(active.items[0].image_source?.recipeState,'ACTIVE');
+      const other=await ledger.listProducts(f.db,{search:'C'});
+      assert.equal(other.items[0].image_url,null);
+      f.raw.exec('DROP TABLE inventory_catalog_variants');
+      const legacy=await ledger.listProducts(f.db,{search:'A'});
+      assert.equal(legacy.items[0].image_url,null);assert.equal(legacy.items[0].stock_quantity,600);
+    }finally{f.raw.close();}
+  });
+
 });

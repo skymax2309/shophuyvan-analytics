@@ -12,6 +12,7 @@
 
 import { createHash } from 'node:crypto';
 import { SkuMappingService } from './sku-mapping.service.ts';
+import { catalogImageUrl } from '../../../../../packages/contracts/channel-connector.contract.ts';
 import type { InventoryEntity } from './inventory.service.ts';
 
 export type StockMovementType =
@@ -171,6 +172,8 @@ export interface OrderLifecycleParams {
 }
 
 export interface ProductViewItem extends InventoryEntity {
+  readonly image_url?: string | null;
+  readonly image_source?: {channel:string;shopId:string;itemId:string;variantId:string;recipeState:'ACTIVE'|'DRAFT'} | null;
   readonly available_stock: number;
   readonly parent_sku?: string | null;
   readonly variant_name?: string | null;
@@ -575,6 +578,173 @@ export class InventoryLedgerService {
   // Order Lifecycle Hooks
   // ==============================================================================
 
+  // Candidate only: no runtime caller or activation endpoint until catalog and all writers are cut over.
+  private poolLifecycleError(err: unknown): never {
+    if (err instanceof InventoryLedgerError) throw err;
+    const message=getErrorMessage(err);
+    if (/no such table:.*inventory_(?:pool_runtime|order_reservation|active_recipe|order_return)/i.test(message) ||
+        /no such column:.*marketplace_(?:item|variant)_id/i.test(message))
+      throw new InventoryLedgerError('MIGRATION_0016_REQUIRED',503,'Order reservation storage is not ready.');
+    for(const code of ['POOL_RUNTIME_DISABLED','ORDER_NOT_RESERVABLE','ORDER_POOL_ASSIGNMENT_CHANGED',
+      'ORDER_LEGACY_MOVEMENT_EXISTS','ORDER_LINE_LIMIT','ORDER_RECIPE_MAPPING_REQUIRED','ORDER_COMPONENT_LIMIT',
+      'ORDER_POOL_INSUFFICIENT_OR_STALE','ORDER_RESERVATION_TRANSITION_INVALID','ORDER_RETURN_NOT_ELIGIBLE','RETURN_COMPONENT_INVALID','RETURN_EXCEEDS_SHIPPED'] as const) {
+      if(message.includes(code)) throw new InventoryLedgerError(code,code==='POOL_RUNTIME_DISABLED'?503:409,code);
+    }
+    throw err;
+  }
+
+  async readPoolOrderReservation(db:D1Database,orderId:string) {
+    try {
+      const row=await db.prepare('SELECT * FROM inventory_order_reservations WHERE order_id=?').bind(orderId).first<{
+        id:string;order_id:string;channel:string;shop_id:string;order_sn:string;pool_id:string|null;
+        assignment_version:number;state:'RESERVED'|'FULFILLED'|'CANCELLED';created_at:number;
+      }>();
+      if(!row)return null;
+      const lines=(await db.prepare('SELECT * FROM inventory_order_reservation_lines WHERE reservation_id=? ORDER BY order_item_id')
+        .bind(row.id).all<{order_item_id:string;item_id:string;variant_id:string;sold_sku:string;sold_quantity:number;recipe_version_id:string;recipe_version:number;components_json:string}>()).results??[];
+      const components=(await db.prepare('SELECT master_sku,quantity FROM inventory_order_reservation_components WHERE reservation_id=? ORDER BY master_sku')
+        .bind(row.id).all<{master_sku:string;quantity:number}>()).results??[];
+      if(!lines.length||!components.length)throw new InventoryLedgerError('RESERVATION_READBACK_INCOMPLETE',503,'Reservation snapshot is incomplete.');
+      return {id:row.id,orderId:row.order_id,channel:row.channel,shopId:row.shop_id,orderSn:row.order_sn,
+        poolId:row.pool_id,assignmentVersion:row.assignment_version,state:row.state,createdAt:row.created_at,
+        lines:lines.map(l=>({orderItemId:l.order_item_id,itemId:l.item_id,variantId:l.variant_id,soldSku:l.sold_sku,
+          soldQuantity:l.sold_quantity,recipeVersionId:l.recipe_version_id,recipeVersion:l.recipe_version,components:JSON.parse(l.components_json)})),
+        components:components.map(c=>({masterSku:c.master_sku,quantity:c.quantity}))};
+    }catch(err){return this.poolLifecycleError(err);}
+  }
+
+  private validatePoolOrderCandidateInput(orderId:string,operatorId:string) {
+    for(const value of [orderId,operatorId]) {
+      if(typeof value!=='string'||!value||value!==value.trim()||value.length>256)
+        throw new InventoryLedgerError('INVALID_ORDER_RESERVATION_INPUT',400,'Exact order and operator IDs are required.');
+    }
+  }
+
+  /** SQL triggers snapshot the actual order, validate all components and write all or none. */
+  async reservePoolOrderCandidate(db:D1Database,orderId:string,operatorId:string) {
+    this.validatePoolOrderCandidateInput(orderId,operatorId);
+    try {
+      const prior=await this.readPoolOrderReservation(db,orderId);
+      if(prior)return {reservation:prior,replayed:true};
+      try {
+        const result=await db.prepare(`
+          INSERT INTO inventory_order_reservations(id,order_id,channel,shop_id,order_sn,pool_id,assignment_version,state,created_by,created_at)
+          SELECT ?,o.id,o.channel,o.shop_id,o.order_sn,a.pool_id,COALESCE(a.version,0),'RESERVED',?,?
+          FROM orders o LEFT JOIN inventory_shop_pool_drafts a ON a.channel=o.channel AND a.shop_id=o.shop_id
+          WHERE o.id=?
+        `).bind(crypto.randomUUID(),operatorId,Date.now(),orderId).run();
+        if(result.meta?.changes!==1)throw new InventoryLedgerError('ORDER_NOT_FOUND',404,'Canonical order not found.');
+      }catch(err){
+        const recovered=await this.readPoolOrderReservation(db,orderId);
+        if(recovered)return {reservation:recovered,replayed:true};
+        throw err;
+      }
+      const saved=await this.readPoolOrderReservation(db,orderId);
+      if(!saved)throw new InventoryLedgerError('RESERVATION_READBACK_INCOMPLETE',503,'Reservation could not be verified.');
+      return {reservation:saved,replayed:false};
+    }catch(err){return this.poolLifecycleError(err);}
+  }
+
+  /** Uses the immutable snapshot, never resolves current recipe or current shop pool. */
+  async transitionPoolOrderCandidate(db:D1Database,orderId:string,eventType:'FULFILL'|'CANCEL',operatorId:string) {
+    this.validatePoolOrderCandidateInput(orderId,operatorId);
+    if(eventType!=='FULFILL'&&eventType!=='CANCEL')throw new InventoryLedgerError('INVALID_ORDER_RESERVATION_INPUT',400,'Invalid transition.');
+    try {
+      const snapshot=await this.readPoolOrderReservation(db,orderId);
+      if(!snapshot)throw new InventoryLedgerError('ORDER_RESERVATION_NOT_FOUND',404,'Reservation not found.');
+      const readEvent=()=>db.prepare('SELECT id FROM inventory_order_reservation_events WHERE reservation_id=? AND event_type=?')
+        .bind(snapshot.id,eventType).first<{id:string}>();
+      const replay=async()=>{
+        const reservation=await this.readPoolOrderReservation(db,orderId);
+        if(!reservation)throw new InventoryLedgerError('RESERVATION_READBACK_INCOMPLETE',503,'Reservation could not be verified.');
+        return {reservation,replayed:true};
+      };
+      if(await readEvent())return replay();
+      try {
+        await db.prepare('INSERT INTO inventory_order_reservation_events(id,reservation_id,event_type,created_by,created_at) VALUES(?,?,?,?,?)')
+          .bind(crypto.randomUUID(),snapshot.id,eventType,operatorId,Date.now()).run();
+      }catch(err){
+        if(await readEvent())return replay();
+        throw err;
+      }
+      const reservation=await this.readPoolOrderReservation(db,orderId);
+      if(!reservation||reservation.state!==(eventType==='FULFILL'?'FULFILLED':'CANCELLED'))
+        throw new InventoryLedgerError('RESERVATION_READBACK_INCOMPLETE',503,'Transition could not be verified.');
+      return {reservation,replayed:false};
+    }catch(err){return this.poolLifecycleError(err);}
+  }
+
+
+  /** Internal warehouse inspection only. Never invoke on a marketplace status update alone.
+   * Caller must verify physical receipt reference and operator authorization before invocation.
+   */
+  async receivePoolReturnCandidate(db:D1Database,orderId:string,input:unknown,operatorId:string) {
+    this.validatePoolOrderCandidateInput(orderId,operatorId);
+    const raw=input as Record<string,unknown>|null;
+    if(!raw||typeof raw!=='object'||Array.isArray(raw)||typeof raw.receiptRef!=='string'||
+      !raw.receiptRef||raw.receiptRef!==raw.receiptRef.trim()||raw.receiptRef.length>256||
+      raw.inspected!==true||!Array.isArray(raw.components)||raw.components.length<1||raw.components.length>50)
+      throw new InventoryLedgerError('INVALID_RETURN_RECEIPT',400,'Confirmed physical inspection and receipt reference are required.');
+    const seen=new Set<string>();
+    const components=raw.components.map((c:unknown)=>{
+      const v=c as Record<string,unknown>|null;
+      if(!v||typeof v!=='object'||Array.isArray(v)||typeof v.masterSku!=='string'||!v.masterSku||
+        v.masterSku!==v.masterSku.trim()||v.masterSku.length>256||seen.has(v.masterSku)||
+        typeof v.sellable!=='number'||typeof v.damaged!=='number'||!Number.isSafeInteger(v.sellable)||
+        !Number.isSafeInteger(v.damaged)||v.sellable<0||v.damaged<0||
+        !Number.isSafeInteger(v.sellable+v.damaged)||v.sellable+v.damaged<1)
+        throw new InventoryLedgerError('RETURN_COMPONENT_INVALID',400,'Exact unique SKU and inspected quantities are required.');
+      seen.add(v.masterSku);
+      return {masterSku:v.masterSku,sellable:v.sellable,damaged:v.damaged};
+    }).sort((a,b)=>a.masterSku<b.masterSku?-1:a.masterSku>b.masterSku?1:0);
+    const json=JSON.stringify(components);
+    try {
+      const snapshot=await this.readPoolOrderReservation(db,orderId);
+      if(!snapshot)throw new InventoryLedgerError('ORDER_RESERVATION_NOT_FOUND',404,'Reservation not found.');
+      const read=()=>db.prepare('SELECT id,components_json,created_at FROM inventory_order_return_receipts WHERE reservation_id=? AND receipt_ref=?')
+        .bind(snapshot.id,raw.receiptRef).first<{id:string;components_json:string;created_at:number}>();
+      const verify=(row:{id:string;components_json:string;created_at:number},replayed:boolean)=>{
+        if(row.components_json!==json)
+          throw new InventoryLedgerError('RETURN_RECEIPT_CONFLICT',409,'Receipt reference already used with different quantities.');
+        return {receiptId:row.id,receiptRef:raw.receiptRef,orderId,poolId:snapshot.poolId,components,receivedAt:row.created_at,replayed};
+      };
+      const prior=await read();
+      if(prior)return verify(prior,true);
+      try{
+        await db.prepare('INSERT INTO inventory_order_return_receipts(id,reservation_id,receipt_ref,components_json,created_by,created_at) VALUES(?,?,?,?,?,?)')
+          .bind(crypto.randomUUID(),snapshot.id,raw.receiptRef,json,operatorId,Date.now()).run();
+      }catch(err){
+        const recovered=await read();
+        if(recovered)return verify(recovered,true);
+        throw err;
+      }
+      const saved=await read();
+      if(!saved)throw new InventoryLedgerError('RETURN_RECEIPT_READBACK_FAILED',503,'Receipt could not be verified.');
+      return verify(saved,false);
+    }catch(err){return this.poolLifecycleError(err);}
+  }
+
+  /** One bounded read for actual received quantities vs the immutable shipment. */
+  async readPoolReturnProgress(db:D1Database,orderId:string) {
+    try{
+      const rows=(await db.prepare(`
+        SELECT r.id,r.pool_id,r.state,c.master_sku,c.quantity,
+          COALESCE(SUM(x.sellable),0) AS sellable,COALESCE(SUM(x.damaged),0) AS damaged
+        FROM inventory_order_reservations r
+        JOIN inventory_order_reservation_components c ON c.reservation_id=r.id
+        LEFT JOIN inventory_order_return_components x ON x.reservation_id=r.id AND x.master_sku=c.master_sku
+        WHERE r.order_id=? GROUP BY r.id,r.pool_id,r.state,c.master_sku,c.quantity ORDER BY c.master_sku
+      `).bind(orderId).all<{id:string;pool_id:string|null;state:string;master_sku:string;quantity:number;sellable:number;damaged:number}>()).results??[];
+      if(!rows.length)return null;
+      const components=rows.map(r=>({masterSku:r.master_sku,shipped:r.quantity,sellable:r.sellable,damaged:r.damaged,remaining:r.quantity-r.sellable-r.damaged}));
+      const state=rows[0].state!=='FULFILLED'?'NOT_SHIPPED':
+        components.every(c=>c.remaining===0)?'FULL_RECEIVED':
+        components.some(c=>c.sellable+c.damaged>0)?'PARTIAL_RECEIVED':'NOT_RECEIVED';
+      return {orderId,poolId:rows[0].pool_id,state,components};
+    }catch(err){return this.poolLifecycleError(err);}
+  }
+
+
   private async resolveMasterSkuAndQty(
     db: D1Database,
     shopId: string,
@@ -782,16 +952,54 @@ export class InventoryLedgerService {
       db.prepare(tabCountsQuery).first<any>(),
     ]);
 
+    // Page-scoped projection only. A combo or an obsolete recipe is not a physical product photo.
+    const images = new Map<string,{url:string;channel:string;shopId:string;itemId:string;variantId:string;recipeState:'ACTIVE'|'DRAFT'}>();
+    if(itemsRes.results?.length){
+      try{
+        const keys=JSON.stringify(itemsRes.results.map(r=>r.sku));
+        const candidates=(await db.prepare(`
+          WITH candidates AS (
+            SELECT rc.master_sku,r.channel,r.shop_id,r.item_id,r.variant_id,
+              CASE WHEN a.recipe_version_id=r.id THEN 'ACTIVE' ELSE 'DRAFT' END AS recipe_state,
+              json_extract(c.content_json,'$.imageUrl') AS image_url,
+              ROW_NUMBER() OVER(PARTITION BY rc.master_sku ORDER BY
+                CASE WHEN a.recipe_version_id=r.id THEN 0 ELSE 1 END,
+                c.changed_at DESC,r.channel,r.shop_id,r.item_id,r.variant_id) AS rank
+            FROM json_each(?) k
+            JOIN inventory_variant_recipe_components rc ON rc.master_sku=k.value
+            JOIN inventory_variant_recipe_versions r ON r.id=rc.recipe_version_id
+            JOIN inventory_catalog_variants c ON c.channel=r.channel AND c.shop_id=r.shop_id AND c.item_id=r.item_id AND c.variant_id=r.variant_id
+            JOIN shops s ON s.channel=r.channel AND s.shop_id=r.shop_id
+            LEFT JOIN inventory_active_recipe_versions a ON a.channel=r.channel AND a.shop_id=r.shop_id AND a.item_id=r.item_id AND a.variant_id=r.variant_id
+            WHERE rc.quantity=1
+              AND NOT EXISTS(SELECT 1 FROM inventory_variant_recipe_components other WHERE other.recipe_version_id=r.id AND other.master_sku<>rc.master_sku)
+              AND (a.recipe_version_id=r.id OR (a.recipe_version_id IS NULL AND r.version=(
+                SELECT MAX(v.version) FROM inventory_variant_recipe_versions v WHERE v.channel=r.channel AND v.shop_id=r.shop_id AND v.item_id=r.item_id AND v.variant_id=r.variant_id)))
+              AND json_type(c.content_json,'$.imageUrl')='text'
+          ) SELECT master_sku,channel,shop_id,item_id,variant_id,recipe_state,image_url FROM candidates WHERE rank=1
+        `).bind(keys).all<{master_sku:string;channel:string;shop_id:string;item_id:string;variant_id:string;recipe_state:'ACTIVE'|'DRAFT';image_url:string}>()).results??[];
+        for(const row of candidates){
+          const url=catalogImageUrl(row.image_url);
+          if(url)images.set(row.master_sku,{url,channel:row.channel,shopId:row.shop_id,itemId:row.item_id,variantId:row.variant_id,recipeState:row.recipe_state});
+        }
+      }catch(err){
+        // Older schema has no catalog projection. Keep existing inventory list readable.
+        if(!/no such table:.*inventory_(?:catalog_variants|variant_recipe_components|variant_recipe_versions|active_recipe_versions)/i.test(getErrorMessage(err)))throw err;
+      }
+    }
+
     const items: ProductViewItem[] = (itemsRes.results || []).map((r) => ({
       id: r.id,
       sku: r.sku,
+      image_url: images.get(r.sku)?.url ?? null,
+      image_source: images.has(r.sku) ? (()=>{const {url,...source}=images.get(r.sku)!;return source;})() : null,
       barcode: r.barcode ?? null,
       product_name: r.product_name,
       shelf_location: r.shelf_location || 'A-01',
       stock_quantity: Number(r.stock_quantity || 0),
       reserved_quantity: Number(r.reserved_quantity || 0),
       available_stock: Number(r.available_stock || 0),
-      min_stock_alert: Number(r.min_stock_alert || 10),
+      min_stock_alert: Number(r.min_stock_alert ?? 10),
       cost_price: Number(r.cost_price || 0),
       selling_price: Number(r.selling_price || 0),
       daily_sales_velocity: Number(r.daily_sales_velocity || 0),
@@ -836,6 +1044,9 @@ export class InventoryLedgerService {
     if (!cleanSku) {
       throw new InventoryLedgerError('INVALID_INPUT', 400, 'SKU is required.');
     }
+    if (input.minStockAlert !== undefined && (!Number.isSafeInteger(input.minStockAlert) || input.minStockAlert < 0)) {
+      throw new InventoryLedgerError('INVALID_STOCK_ALERT_THRESHOLD',400,'Threshold must be a nonnegative integer.');
+    }
     const cleanName = String(input?.productName ?? (input as any)?.variantName ?? '').trim();
     if (!cleanName) {
       throw new InventoryLedgerError('INVALID_INPUT', 400, 'productName is required.');
@@ -858,7 +1069,7 @@ export class InventoryLedgerService {
         product_name = excluded.product_name,
         shelf_location = COALESCE(excluded.shelf_location, inventory.shelf_location),
         stock_quantity = COALESCE(excluded.stock_quantity, inventory.stock_quantity),
-        min_stock_alert = COALESCE(excluded.min_stock_alert, inventory.min_stock_alert),
+        min_stock_alert = COALESCE(?, inventory.min_stock_alert),
         cost_price = COALESCE(excluded.cost_price, inventory.cost_price),
         selling_price = COALESCE(excluded.selling_price, inventory.selling_price),
         updated_at = excluded.updated_at;
@@ -893,7 +1104,8 @@ export class InventoryLedgerService {
       input.minStockAlert ?? 10,
       input.costPrice ?? 0,
       input.sellingPrice ?? 0,
-      now
+      now,
+      input.minStockAlert ?? null
     );
 
     const prodStmt = db.prepare(prodQuery).bind(
@@ -1977,6 +2189,56 @@ export class InventoryLedgerService {
   /**
    * Reorder Point (ROP) Alerts: (daily_sales_velocity * lead_time_days) + safety_buffer.
    */
+  /** Owner threshold uses the canonical physical SKU field, not a second settings table. */
+  async updateStockAlertThreshold(db:D1Database,input:unknown) {
+    const raw=input as Record<string,unknown>|null;
+    if(!raw||typeof raw!=='object'||Array.isArray(raw)||typeof raw.masterSku!=='string'||
+       !raw.masterSku||raw.masterSku!==raw.masterSku.trim()||raw.masterSku.length>256||
+       typeof raw.threshold!=='number'||!Number.isSafeInteger(raw.threshold)||raw.threshold<0||
+       typeof raw.expectedThreshold!=='number'||!Number.isSafeInteger(raw.expectedThreshold)||raw.expectedThreshold<0) {
+      throw new InventoryLedgerError('INVALID_STOCK_ALERT_THRESHOLD',400,'Provide an exact SKU and nonnegative integer threshold and expectedThreshold.');
+    }
+    const row=await db.prepare(`
+      UPDATE inventory SET min_stock_alert=?,updated_at=MAX(updated_at+1,?)
+      WHERE sku=? AND min_stock_alert=? RETURNING sku,min_stock_alert,stock_quantity,reserved_quantity
+    `).bind(raw.threshold,Date.now(),raw.masterSku,raw.expectedThreshold).first<{
+      sku:string;min_stock_alert:number;stock_quantity:number;reserved_quantity:number;
+    }>();
+    const current=row??await db.prepare('SELECT sku,min_stock_alert,stock_quantity,reserved_quantity FROM inventory WHERE sku=?')
+      .bind(raw.masterSku).first<{sku:string;min_stock_alert:number;stock_quantity:number;reserved_quantity:number}>();
+    if(!current) throw new InventoryLedgerError('SKU_NOT_FOUND',404,'Physical SKU not found.');
+    if(current.min_stock_alert!==raw.threshold)
+      throw new InventoryLedgerError('STOCK_ALERT_THRESHOLD_CONFLICT',409,'Threshold changed; reload before saving.');
+    return {masterSku:current.sku,threshold:current.min_stock_alert,replayed:!row,
+      available:current.stock_quantity-current.reserved_quantity};
+  }
+
+  /** Bounded keyset scan: at most 101 canonical SKU rows per request, no polling or COUNT. */
+  async listStockAlerts(db:D1Database,input:{after?:string;limit?:number}={}) {
+    const after=input.after??'',limit=input.limit??50;
+    if(typeof after!=='string'||after.length>256||!Number.isSafeInteger(limit)||limit<1||limit>100)
+      throw new InventoryLedgerError('INVALID_STOCK_ALERT_PAGE',400,'Invalid cursor or page size.');
+    const rows=(await db.prepare(`
+      SELECT i.sku,i.product_name,i.stock_quantity,i.reserved_quantity,i.min_stock_alert,p.status
+      FROM inventory i LEFT JOIN inventory_products p ON p.sku=i.sku
+      WHERE i.sku>? ORDER BY i.sku LIMIT ?
+    `).bind(after,limit+1).all<{
+      sku:string;product_name:string;stock_quantity:number;reserved_quantity:number;min_stock_alert:number;status:string|null;
+    }>()).results??[];
+    const page=rows.slice(0,limit);
+    const items=page.filter(r=>r.status!=='HIDDEN').flatMap(r=>{
+      const physical=r.stock_quantity,reserved=r.reserved_quantity,threshold=r.min_stock_alert;
+      const valid=Number.isSafeInteger(physical)&&Number.isSafeInteger(reserved)&&Number.isSafeInteger(threshold)&&
+        physical>=0&&reserved>=0&&reserved<=physical&&threshold>=0;
+      const available=valid?physical-reserved:null;
+      const state=!valid?'RECONCILIATION_REQUIRED':available===0?'OUT_OF_STOCK':
+        threshold>0&&available!<=threshold?'LOW_STOCK':null;
+      return state?[{masterSku:r.sku,productName:r.product_name,physical,reserved,available,threshold,state}]:[];
+    });
+    return {scope:'TOTAL',items,scanned:page.length,nextCursor:rows.length>limit?page[page.length-1].sku:null};
+  }
+
+
   async getRopWarnings(db: D1Database): Promise<ReadonlyArray<RopWarningItem>> {
     const query = `
       SELECT
@@ -2002,14 +2264,14 @@ export class InventoryLedgerService {
       const leadTime = Number(r.lead_time_days || 7);
       const safety = Number(r.safety_buffer || 5);
       const ropThreshold = Math.round(velocity * leadTime + safety);
-      const targetBuffer = Math.max(30 * velocity, Number(r.min_stock_alert || 10) * 2);
+      const targetBuffer = Math.max(30 * velocity, Number(r.min_stock_alert ?? 10) * 2);
       const suggestedPoQuantity = Math.max(0, Math.round(targetBuffer - available));
 
       return {
         sku: r.sku,
         productName: r.product_name,
         availableStock: available,
-        minStockAlert: Number(r.min_stock_alert || 10),
+        minStockAlert: Number(r.min_stock_alert ?? 10),
         ropThreshold,
         dailySalesVelocity: velocity,
         leadTimeDays: leadTime,

@@ -13,6 +13,8 @@ export interface CloudflareEnv {
   readonly HISTORICAL_ENCRYPTION_KEYS?: string;
   readonly OMIHUB_JWT_SECRET?: string;
   readonly TIKTOK_BRIDGE_SECRET?: string;
+  /** Dedicated catalog collector credential, never exposed to browser/frontend. Unset disables ingress. */
+  readonly TIKTOK_CATALOG_BRIDGE_SECRET?: string;
   readonly OMIHUB_ENFORCE_AUTH?: string;
   readonly ENVIRONMENT?: 'development' | 'test' | 'production';
   readonly OMIHUB_API_BASE_URL?: string;

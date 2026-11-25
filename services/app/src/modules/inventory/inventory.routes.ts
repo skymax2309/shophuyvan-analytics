@@ -18,6 +18,7 @@ import type { CloudflareEnv } from '../../config/env.schema.ts';
 import { validateCloudflareEnv } from '../../config/env.schema.ts';
 import type { StaffJwtClaims, StaffRole } from '../auth/staff-auth.service.ts';
 import type { ConnectorRegistry } from '../../core/connector-registry.ts';
+import type { ChannelAuthContext, NormalizedProductPage } from '../../../../../packages/contracts/channel-connector.contract.ts';
 import {
   createErrorResponse,
   createSuccessResponse,
@@ -26,7 +27,8 @@ import {
 import { InventoryLedgerError } from './inventory-ledger.service.ts';
 import type { InventoryLedgerService, ProductStatusTab } from './inventory-ledger.service.ts';
 import { InventoryService } from './inventory.service.ts';
-import { SkuMappingService } from './sku-mapping.service.ts';
+import { InventoryPoolService } from './inventory-pool.service.ts';
+import { RecipeValidationError, SkuMappingService } from './sku-mapping.service.ts';
 
 export type InventoryRouteVariables = { staffClaims?: StaffJwtClaims };
 type InventoryContext = Context<{ Bindings: CloudflareEnv; Variables: InventoryRouteVariables }>;
@@ -36,6 +38,7 @@ export interface InventoryRouteDeps {
   readonly inventoryService?: InventoryService;
   readonly skuMappingService?: SkuMappingService;
   readonly connectorRegistry?: ConnectorRegistry;
+  readonly resolveCatalogAuth?: (c:InventoryContext, key:{channel:string;shopId:string})=>Promise<ChannelAuthContext>;
   readonly enforceRbac: (
     c: InventoryContext,
     options: { readonly shopId?: string | null; readonly allowedRoles?: ReadonlyArray<StaffRole> }
@@ -72,6 +75,11 @@ function unauthorized(c: InventoryContext): Response {
 }
 
 function fail(c: InventoryContext, deps: InventoryRouteDeps, err: unknown): Response {
+  if (err instanceof RecipeValidationError) {
+    const code = err.httpStatus === 503 ? err.code : err.httpStatus === 409 ? StandardErrorCodes.CONFLICT
+      : err.httpStatus === 404 ? StandardErrorCodes.NOT_FOUND : StandardErrorCodes.BAD_REQUEST;
+    return c.json(createErrorResponse(code, err.message, { inventoryCode: err.code }), err.httpStatus);
+  }
   if (err instanceof InventoryLedgerError) {
     if (err.httpStatus === 503) {
       return c.json(createErrorResponse(err.code, err.message, { inventoryCode: err.code }), 503);
@@ -480,6 +488,138 @@ export function createInventoryRoutes(deps: InventoryRouteDeps) {
   // ==============================================================================
   // Channel SKU Mappings & Sync Endpoints
   // ==============================================================================
+
+  // Draft pool configuration. Never consumed by the current order lifecycle.
+  const poolService = new InventoryPoolService();
+  const poolRequest = async (c: InventoryContext, run: (db:D1Database, actor:string)=>Promise<unknown>) => {
+    c.header('Cache-Control','no-store');
+    try {
+      const claims=requireClaims(c);
+      if(!claims) return unauthorized(c);
+      deps.enforceRbac(c,{allowedRoles:['ADMIN']});
+      return c.json(createSuccessResponse(await run(getDb(c),claims.sub)));
+    } catch(err) { return fail(c,deps,err); }
+  };
+  // Catalog is reference data. Only the server-resolved connector may supply a sync page.
+  routes.get('/catalog', c=>poolRequest(c,db=>{
+    const q=c.req.query();
+    return skuMappingService.listCatalogVariants(db,{
+      channel:q.channel,shopId:q.shopId,afterItemId:q.afterItemId,afterVariantId:q.afterVariantId,
+      limit:q.limit===undefined?undefined:Number(q.limit),
+    });
+  }));
+  routes.get('/catalog/checkpoint', c=>poolRequest(c,db=>{
+    const q=c.req.query();
+    return skuMappingService.getCatalogCheckpoint(db,{channel:q.channel,shopId:q.shopId});
+  }));
+  routes.post('/catalog/sync-page', c=>poolRequest(c,async db=>{
+    const raw=await c.req.json().catch(()=>null);
+    const invalid=()=>{throw new RecipeValidationError('CATALOG_SYNC_INVALID','Provide channel, shopId, expectedRevision and optional restart.');};
+    if(!raw||typeof raw!=='object'||Array.isArray(raw)||
+      Object.keys(raw).some(k=>!['channel','shopId','expectedRevision','restart'].includes(k)))invalid();
+    const {channel,shopId,expectedRevision,restart}=raw;
+    if(!['shopee','lazada','tiktok'].includes(channel)||typeof shopId!=='string'||!shopId||
+      shopId!==shopId.trim()||shopId.length>256||!Number.isSafeInteger(expectedRevision)||
+      expectedRevision<0||expectedRevision>=Number.MAX_SAFE_INTEGER||
+      (restart!==undefined&&typeof restart!=='boolean'))invalid();
+    // Never fall back to TikTok partner OAuth; the authorized browser route is a separate path.
+    if(channel==='tiktok')throw new RecipeValidationError('TIKTOK_CATALOG_BRIDGE_REQUIRED','Use the authorized Seller Center catalog transport.',503);
+    const checkpoint=await skuMappingService.getCatalogCheckpoint(db,{channel,shopId});
+    if(checkpoint.revision!==expectedRevision)
+      throw new RecipeValidationError('CATALOG_CHECKPOINT_CONFLICT','Reload the catalog checkpoint before retrying.',409);
+    if(checkpoint.completed!==Boolean(restart))
+      throw new RecipeValidationError('CATALOG_RESTART_REQUIRED','Restart only after a completed catalog scan.',409);
+    if(!deps.connectorRegistry||!deps.resolveCatalogAuth||!deps.connectorRegistry.has(channel))
+      throw new RecipeValidationError('CATALOG_CONNECTOR_UNAVAILABLE','Catalog connector is not configured.',503);
+    const connector=deps.connectorRegistry.resolve(channel);
+    if(!connector.fetchProducts)throw new RecipeValidationError('CATALOG_CONNECTOR_UNAVAILABLE','Catalog read is unsupported.',503);
+    let page: NormalizedProductPage;
+    try{
+      const auth=await deps.resolveCatalogAuth(c,{channel,shopId});
+      if(auth.channelId!==channel||auth.shopId!==shopId||auth.credentials.channelId!==channel||auth.credentials.shopId!==shopId)
+        throw new Error('CATALOG_AUTH_IDENTITY_MISMATCH');
+      page=await connector.fetchProducts(auth,checkpoint.nextCursor??undefined);
+    }catch{
+      // Provider errors can contain signed URLs; never return their raw messages.
+      throw new RecipeValidationError('CATALOG_PROVIDER_READ_FAILED','Could not read this shop catalog. Check the connection and retry the same checkpoint.',503);
+    }
+    if(page?.channelId!==channel||page?.shopId!==shopId)
+      throw new RecipeValidationError('CATALOG_PROVIDER_IDENTITY_MISMATCH','Catalog response does not match the selected shop.',409);
+    return skuMappingService.saveCatalogPage(db,page,{
+      operationId:'catalog-page:'+String(expectedRevision+1),expectedRevision,cursor:checkpoint.nextCursor,
+    });
+  }));
+  routes.post('/pool-recipes/preview', c=>poolRequest(c,async db=>poolService.previewRecipeForPool(db,await c.req.json().catch(()=>null))));
+  routes.get('/stock-alerts', c=>poolRequest(c,db=>{
+    const q=c.req.query();
+    return deps.ledgerService.listStockAlerts(db,{after:q.after,limit:q.limit===undefined?undefined:Number(q.limit)});
+  }));
+  routes.put('/stock-alerts', c=>poolRequest(c,async db=>deps.ledgerService.updateStockAlertThreshold(db,await c.req.json().catch(()=>null))));
+  routes.get('/pools', c=>poolRequest(c,db=>{
+    const q=c.req.query();
+    return poolService.listPools(db,{after:q.after,limit:q.limit===undefined?undefined:Number(q.limit)});
+  }));
+  routes.post('/pools', c=>poolRequest(c,async(db,actor)=>poolService.createPool(db,await c.req.json().catch(()=>null),actor)));
+  routes.get('/pool-allocations', c=>poolRequest(c,db=>poolService.getAllocation(db,c.req.query('masterSku'))));
+  routes.post('/pool-transfers', c=>poolRequest(c,async(db,actor)=>poolService.transfer(db,await c.req.json().catch(()=>null),actor)));
+  routes.get('/shop-pool-assignments', c=>poolRequest(c,db=>poolService.getAssignment(db,c.req.query())));
+  routes.put('/shop-pool-assignments', c=>poolRequest(c,async(db,actor)=>poolService.assignShop(db,await c.req.json().catch(()=>null),actor)));
+
+
+  // Draft configuration only. The live inventory lifecycle does not consume these versions yet.
+  routes.get('/recipes', async (c) => {
+    c.header('Cache-Control', 'no-store');
+    try {
+      const claims = requireClaims(c);
+      if (!claims) return unauthorized(c);
+      deps.enforceRbac(c, { allowedRoles: ['ADMIN'] });
+      const q = c.req.query();
+      if (q.version !== undefined && !/^[1-9][0-9]*$/.test(q.version)) {
+        throw new RecipeValidationError('INVALID_RECIPE_VERSION', 'version must be a positive integer.');
+      }
+      const recipe = await skuMappingService.getVariantRecipe(getDb(c), q,
+        q.version === undefined ? undefined : Number(q.version));
+      return c.json(createSuccessResponse({ recipe, state: recipe ? 'DRAFT' : 'PENDING_MAPPING' }));
+    } catch (err) { return fail(c, deps, err); }
+  });
+
+  routes.post('/recipes', async (c) => {
+    c.header('Cache-Control', 'no-store');
+    try {
+      const claims = requireClaims(c);
+      if (!claims) return unauthorized(c);
+      deps.enforceRbac(c, { allowedRoles: ['ADMIN'] });
+      const body = await c.req.json().catch(() => null);
+      const result = await skuMappingService.saveVariantRecipe(getDb(c), body, claims.sub);
+      return c.json(createSuccessResponse(result), result.replayed ? 200 : 201);
+    } catch (err) { return fail(c, deps, err); }
+  });
+
+
+  // POST /recipes/preview — admin-only read of canonical total stock, never a reservation.
+  routes.post('/recipes/preview', async (c) => {
+    try {
+      const claims = requireClaims(c);
+      if (!claims) return unauthorized(c);
+      deps.enforceRbac(c, { allowedRoles: ['ADMIN'] });
+      const body = await c.req.json().catch(() => null);
+      if (!body || typeof body !== 'object' || Array.isArray(body)) {
+        throw new RecipeValidationError('INVALID_RECIPE_BODY', 'A recipe object is required.');
+      }
+      if (body.poolId !== undefined || body.shopId !== undefined ||
+          (body.scope !== undefined && body.scope !== 'TOTAL')) {
+        throw new RecipeValidationError('POOL_PREVIEW_NOT_READY', 'Only total physical stock preview is available.');
+      }
+      const result = await skuMappingService.previewRecipe(getDb(c), body.components, body.requestedSets);
+      c.header('Cache-Control', 'no-store');
+      return c.json(createSuccessResponse(result));
+    } catch (err) {
+      if (err instanceof RecipeValidationError) {
+        return c.json(createErrorResponse(StandardErrorCodes.BAD_REQUEST, err.message, { inventoryCode: err.code }), 400);
+      }
+      return fail(c, deps, err);
+    }
+  });
 
   // GET /mappings — list SKU mappings
   routes.get('/mappings', async (c) => {
