@@ -1,0 +1,1134 @@
+/**
+ * ============================================================================
+ * OMIHUB LOCAL CHROME PROFILE LAUNCHER FOR TIKTOK SELLER CENTER (R39 SLICE A)
+ * ============================================================================
+ * Runs strictly on local loopback (127.0.0.1:19510) as an authorized host
+ * bridge between OmiHub FE and a dedicated persistent local Chrome profile per
+ * canonical TikTok shop (NO Partner API, NO CSV, NO legacy python/collector).
+ *
+ * Security invariants:
+ * - Binds strictly to 127.0.0.1 / localhost (never 0.0.0.0 or LAN).
+ * - Strict CORS + Private Network Access (PNA) allowlist on Origin.
+ * - Zero secrets, passwords, cookies, JWTs, or OAuth tokens stored on disk or
+ *   accepted in payloads/headers.
+ * - Dedicated profile registry under E:\ShopHuyVan\runtime\browser-profiles\tiktok;
+ *   never uses everyday Google Chrome User Data or port 19422.
+ * - Single-flight per shop + zero-duplicate-tab focus/reuse.
+ * ============================================================================
+ */
+import http from 'node:http';
+import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
+import { spawn } from 'node:child_process';
+import { randomBytes } from 'node:crypto';
+import { registerHooks } from 'node:module';
+import path from 'node:path';
+import { pathToFileURL } from 'node:url';
+
+const TIKTOK_MODULE_DIR_URL = pathToFileURL(import.meta.dirname).href;
+
+/**
+ * Node 24 treats `.ts` under a root `"type": "commonjs"` package.json as CJS
+ * unless mapped to `module-typescript`. Register a scoped hook for local
+ * `services/app/src/*.ts` modules so the launcher starts reliably directly from
+ * any checkout or worktree.
+ */
+function ensureLocalTsEsmHook() {
+  const globalKey = '__OMIHUB_LOCAL_TS_ESM_HOOK_INSTALLED__';
+  if (globalThis[globalKey] || typeof registerHooks !== 'function') return;
+  try {
+    registerHooks({
+      load(url, context, nextLoad) {
+        if (
+          typeof url === 'string' &&
+          url.endsWith('.ts') &&
+          (url.startsWith(TIKTOK_MODULE_DIR_URL) || url.includes('/services/app/src/'))
+        ) {
+          return nextLoad(url, { ...context, format: 'module-typescript' });
+        }
+        return nextLoad(url, context);
+      },
+    });
+    globalThis[globalKey] = true;
+  } catch {
+    // Environments already running natively in ESM mode can ignore hook failure.
+  }
+}
+
+ensureLocalTsEsmHook();
+
+const [bridgeServiceMod, endpointReaderMod] = await Promise.all([
+  import('./tiktok-bridge.service.ts'),
+  import('./tiktok-seller-endpoint-reader.mjs'),
+]);
+
+const {
+  validateAndNormalizeShopId,
+  sanitizeShopId,
+  deriveProfileKey,
+  containsForbiddenField,
+  containsForbiddenProfileOverride,
+} = bridgeServiceMod;
+
+const {
+  probeSellerCenterTabState,
+  observeExistingSellerCenterTabOrders,
+  validateLoopbackCdpUrl,
+} = endpointReaderMod;
+
+export const DEFAULT_LAUNCHER_HOST = '127.0.0.1';
+export const DEFAULT_LAUNCHER_PORT = 19510;
+export const RESERVED_OWNER_CHROME_PORT = 19422;
+export const DEFAULT_BASE_CDP_PORT = 19521;
+export const DEFAULT_PROFILES_ROOT = 'E:\\ShopHuyVan\\runtime\\browser-profiles\\tiktok';
+export const DEFAULT_ALLOWED_ORIGINS = Object.freeze([
+  'https://shophuyvan-analytics.nghiemchihuy.workers.dev',
+]);
+
+const ORDER_PAGE_URL = 'https://seller-vn.tiktok.com/order?tab=all&shop_region=VN';
+const EXTRA_FORBIDDEN_AUTH_KEY_RE = /^(authorization|bearer|jwt|cookie|cookies|session_cookie|token|auth_token|password|passwd|secret)$/i;
+const DEFAULT_WAIT_BACKOFF_MS = [1500, 2000, 2500, 3000, 4000, 5000];
+const DEFAULT_COMMIT_PAYLOAD_TTL_MS = 300_000;
+const SELLER_WORKSPACE_HOST_RE = /^seller(-[a-z]+)?\.tiktok(globalshop)?\.com$/i;
+const ACTIVE_JOB_PHASES = new Set([
+  'OPENING_PROFILE',
+  'CHECKING_SESSION',
+  'WAITING_USER_LOGIN',
+  'VERIFYING_IDENTITY',
+  'SYNCING_ORDERS',
+  'SYNC_READY',
+]);
+
+export function isAllowedLoopbackHostHeader(hostHeader) {
+  if (typeof hostHeader !== 'string' || !hostHeader.trim()) return false;
+  const trimmed = hostHeader.trim().toLowerCase();
+  const match = /^(127\.0\.0\.1|localhost)(?::(\d{1,5}))?$/.exec(trimmed);
+  if (!match) return false;
+  if (match[2] !== undefined) {
+    const portNum = Number(match[2]);
+    if (!Number.isInteger(portNum) || portNum < 1 || portNum > 65535) return false;
+  }
+  return true;
+}
+
+function expireStaleSyncReadyJob(job, ttlMs) {
+  if (!job || job.phase !== 'SYNC_READY') return false;
+  const effectiveTtl = Number.isInteger(ttlMs) && ttlMs > 0 ? ttlMs : DEFAULT_COMMIT_PAYLOAD_TTL_MS;
+  if (Date.now() - Number(job.updatedAt || job.startedAt || 0) < effectiveTtl) {
+    return false;
+  }
+  job.commitPayload = null;
+  job.phase = 'ERROR';
+  job.errorCode = 'COMMIT_ACK_EXPIRED';
+  job.errorMessage = 'Phiên đồng bộ cục bộ đã quá hạn xác nhận, vui lòng bấm thử lại.';
+  job.updatedAt = Date.now();
+  return true;
+}
+
+function pause(ms) {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+export function validateLauncherBindHost(host) {
+  const raw = typeof host === 'string' ? host.trim().toLowerCase() : '';
+  if (raw === '127.0.0.1' || raw === 'localhost') {
+    return raw;
+  }
+  const err = new Error(`LAUNCHER_LOOPBACK_ONLY: Host '${String(host ?? '')}' is not loopback`);
+  err.code = 'LAUNCHER_LOOPBACK_ONLY';
+  throw err;
+}
+
+export function validateProfilesRootPath(profilesRoot) {
+  const resolved = path.resolve(String(profilesRoot || DEFAULT_PROFILES_ROOT));
+  const lower = resolved.toLowerCase();
+  if (
+    lower.includes('\\google\\chrome\\user data') ||
+    lower.includes('/google/chrome/user data')
+  ) {
+    const err = new Error('CHROME_USER_DATA_FORBIDDEN: Profiles root cannot use everyday Chrome User Data');
+    err.code = 'CHROME_USER_DATA_FORBIDDEN';
+    throw err;
+  }
+  return resolved;
+}
+
+function normalizeAllowedOriginsList(extraAllowed = []) {
+  const envOrigins = String(process.env.OMIHUB_TIKTOK_ALLOWED_ORIGINS || '')
+    .split(',')
+    .map((s) => s.trim())
+    .filter(Boolean);
+  const out = new Set(DEFAULT_ALLOWED_ORIGINS);
+  for (const candidate of [...(Array.isArray(extraAllowed) ? extraAllowed : []), ...envOrigins]) {
+    try {
+      const u = new URL(candidate);
+      const isLoopback = u.hostname === '127.0.0.1' || u.hostname === 'localhost';
+      if (u.protocol === 'https:' || (u.protocol === 'http:' && isLoopback)) {
+        out.add(u.origin);
+      }
+    } catch {
+      // Ignore malformed env origin entries rather than widening CORS.
+    }
+  }
+  return out;
+}
+
+export function isAllowedLauncherOrigin(origin, extraAllowed = []) {
+  if (typeof origin !== 'string' || !origin.trim()) return false;
+  let u;
+  try {
+    u = new URL(origin.trim());
+  } catch {
+    return false;
+  }
+  if (u.origin !== origin.trim()) return false;
+  if (u.protocol === 'http:' && (u.hostname === '127.0.0.1' || u.hostname === 'localhost')) {
+    return true;
+  }
+  const allowed = normalizeAllowedOriginsList(extraAllowed);
+  return allowed.has(u.origin);
+}
+
+function findLauncherForbiddenField(value, depth = 0) {
+  const coreHit = containsForbiddenField(value, depth);
+  if (coreHit !== null) return coreHit;
+  if (depth > 20 || value === null || value === undefined || typeof value !== 'object') return null;
+  if (Array.isArray(value)) {
+    for (const item of value) {
+      const r = findLauncherForbiddenField(item, depth + 1);
+      if (r !== null) return r;
+    }
+    return null;
+  }
+  for (const key of Object.keys(value)) {
+    if (EXTRA_FORBIDDEN_AUTH_KEY_RE.test(key)) return key;
+    const r = findLauncherForbiddenField(value[key], depth + 1);
+    if (r !== null) return r;
+  }
+  return null;
+}
+
+function parseOriginFromUrl(rawUrl) {
+  try {
+    return new URL(String(rawUrl || '')).hostname.toLowerCase();
+  } catch {
+    return '';
+  }
+}
+
+export class PersistentProfileRegistry {
+  constructor(profilesRoot = DEFAULT_PROFILES_ROOT, reservedPorts = [RESERVED_OWNER_CHROME_PORT, DEFAULT_LAUNCHER_PORT]) {
+    this.profilesRoot = validateProfilesRootPath(profilesRoot);
+    this.registryPath = path.join(this.profilesRoot, 'profile-registry.json');
+    this.reservedPorts = new Set(reservedPorts.filter((p) => Number.isInteger(p) && p > 0));
+  }
+
+  _readDisk() {
+    mkdirSync(this.profilesRoot, { recursive: true });
+    if (!existsSync(this.registryPath)) {
+      return { version: 1, shops: {} };
+    }
+    try {
+      const raw = JSON.parse(readFileSync(this.registryPath, 'utf8'));
+      const shops = raw && typeof raw.shops === 'object' && raw.shops !== null && !Array.isArray(raw.shops)
+        ? raw.shops
+        : {};
+      return { version: 1, shops };
+    } catch {
+      return { version: 1, shops: {} };
+    }
+  }
+
+  _writeDisk(data) {
+    mkdirSync(this.profilesRoot, { recursive: true });
+    const tmpPath = `${this.registryPath}.${process.pid}.${randomBytes(6).toString('hex')}.tmp`;
+    writeFileSync(tmpPath, JSON.stringify(data, null, 2), 'utf8');
+    renameSync(tmpPath, this.registryPath);
+  }
+
+  getEntry(shopId) {
+    const cleanShopId = validateAndNormalizeShopId(shopId);
+    const data = this._readDisk();
+    return data.shops[cleanShopId] ?? null;
+  }
+
+  listEntries() {
+    const data = this._readDisk();
+    return Object.values(data.shops);
+  }
+
+  ensureEntry(shopId) {
+    const cleanShopId = validateAndNormalizeShopId(shopId);
+    const data = this._readDisk();
+    const expectedKey = deriveProfileKey(cleanShopId);
+    const expectedDir = path.join(this.profilesRoot, sanitizeShopId(cleanShopId));
+    const existing = data.shops[cleanShopId];
+    const now = Date.now();
+
+    if (
+      existing &&
+      existing.profileKey === expectedKey &&
+      path.resolve(String(existing.profileDir || '')) === path.resolve(expectedDir) &&
+      Number.isInteger(existing.cdpPort) &&
+      existing.cdpPort >= DEFAULT_BASE_CDP_PORT &&
+      !this.reservedPorts.has(existing.cdpPort)
+    ) {
+      mkdirSync(expectedDir, { recursive: true });
+      const updated = {
+        ...existing,
+        lastUsedAt: now,
+      };
+      data.shops[cleanShopId] = updated;
+      this._writeDisk(data);
+      return updated;
+    }
+
+    const usedPorts = new Set(this.reservedPorts);
+    for (const [sid, entry] of Object.entries(data.shops)) {
+      if (sid !== cleanShopId && entry && Number.isInteger(entry.cdpPort)) {
+        usedPorts.add(entry.cdpPort);
+      }
+    }
+    let nextPort = DEFAULT_BASE_CDP_PORT;
+    while (usedPorts.has(nextPort) && nextPort < 65500) {
+      nextPort++;
+    }
+    if (nextPort >= 65500) {
+      const err = new Error('PROFILE_CDP_PORT_EXHAUSTED');
+      err.code = 'PROFILE_CDP_PORT_EXHAUSTED';
+      throw err;
+    }
+
+    mkdirSync(expectedDir, { recursive: true });
+    const entry = {
+      shopId: cleanShopId,
+      profileKey: expectedKey,
+      profileDir: expectedDir,
+      cdpPort: nextPort,
+      createdAt: existing?.createdAt ?? now,
+      lastUsedAt: now,
+      lastVerifiedAt: existing?.lastVerifiedAt ?? null,
+      lastShopIdMasked: existing?.lastShopIdMasked ?? null,
+    };
+    data.shops[cleanShopId] = entry;
+    this._writeDisk(data);
+    return entry;
+  }
+
+  recordVerified(shopId, shopIdMasked) {
+    const cleanShopId = validateAndNormalizeShopId(shopId);
+    const data = this._readDisk();
+    const existing = data.shops[cleanShopId];
+    if (!existing) return null;
+    const now = Date.now();
+    const updated = {
+      ...existing,
+      lastUsedAt: now,
+      lastVerifiedAt: now,
+      lastShopIdMasked: typeof shopIdMasked === 'string' && shopIdMasked.includes('*')
+        ? shopIdMasked.slice(0, 120)
+        : existing.lastShopIdMasked ?? null,
+    };
+    data.shops[cleanShopId] = updated;
+    this._writeDisk(data);
+    return updated;
+  }
+}
+
+export function resolveChromeBinary(explicitPath) {
+  const candidates = [
+    explicitPath,
+    process.env.OMIHUB_CHROME_BIN,
+    'C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe',
+    'C:\\Program Files (x86)\\Google\\Chrome\\Application\\chrome.exe',
+    process.env.LOCALAPPDATA ? path.join(process.env.LOCALAPPDATA, 'Google\\Chrome\\Application\\chrome.exe') : null,
+  ].filter(Boolean);
+  for (const bin of candidates) {
+    if (existsSync(bin)) return bin;
+  }
+  return null;
+}
+
+async function fetchCdpJson(cdpUrl, endpointPath, timeoutMs = 1800) {
+  const base = validateLoopbackCdpUrl(cdpUrl);
+  const res = await fetch(`${base}${endpointPath}`, {
+    signal: AbortSignal.timeout(timeoutMs),
+  });
+  if (!res.ok) {
+    throw new Error(`CDP_HTTP_${res.status}`);
+  }
+  return res.json();
+}
+
+async function sendBrowserCdpCommand(cdpUrl, method, params = {}, timeoutMs = 5000) {
+  const version = await fetchCdpJson(cdpUrl, '/json/version', timeoutMs);
+  if (!version?.webSocketDebuggerUrl) {
+    throw new Error('CDP_BROWSER_WS_MISSING');
+  }
+  const socket = new WebSocket(version.webSocketDebuggerUrl);
+  try {
+    await new Promise((resolve, reject) => {
+      const t = setTimeout(() => reject(new Error('CDP_WS_TIMEOUT')), timeoutMs);
+      socket.addEventListener('open', () => { clearTimeout(t); resolve(); }, { once: true });
+      socket.addEventListener('error', () => { clearTimeout(t); reject(new Error('CDP_WS_REFUSED')); }, { once: true });
+    });
+    return await new Promise((resolve, reject) => {
+      const t = setTimeout(() => reject(new Error('CDP_COMMAND_TIMEOUT')), timeoutMs);
+      const id = 1;
+      socket.addEventListener('message', (ev) => {
+        try {
+          const msg = JSON.parse(ev.data);
+          if (msg.id !== id) return;
+          clearTimeout(t);
+          if (msg.error) reject(new Error('CDP_COMMAND_REJECTED'));
+          else resolve(msg.result ?? {});
+        } catch {
+          // Ignore non-matching CDP events
+        }
+      });
+      socket.send(JSON.stringify({ id, method, params }));
+    });
+  } finally {
+    try { socket.close(); } catch {}
+  }
+}
+
+export function selectReusableSellerTab(pageTargets = []) {
+  const pages = Array.isArray(pageTargets) ? pageTargets.filter((p) => p && p.type === 'page' && p.id) : [];
+  if (pages.length === 0) return null;
+
+  const orderSellerTab = pages.find((p) => {
+    const host = parseOriginFromUrl(p.url);
+    return SELLER_WORKSPACE_HOST_RE.test(host) && String(p.url || '').includes('/order');
+  });
+  if (orderSellerTab) return orderSellerTab;
+
+  const sellerTab = pages.find((p) => {
+    const host = parseOriginFromUrl(p.url);
+    return SELLER_WORKSPACE_HOST_RE.test(host) || host.endsWith('.tiktok.com');
+  });
+  if (sellerTab) return sellerTab;
+
+  const blankTab = pages.find((p) => {
+    const u = String(p.url || '').toLowerCase();
+    return u === 'about:blank' || u.startsWith('chrome://newtab');
+  });
+  if (blankTab) return blankTab;
+
+  return pages[0];
+}
+
+export function createDefaultChromeController({
+  chromeExecutable,
+  chromeStartTimeoutMs = 15000,
+} = {}) {
+  async function focusTab(cdpUrl, targetId) {
+    if (!targetId) return false;
+    try {
+      await sendBrowserCdpCommand(cdpUrl, 'Target.activateTarget', { targetId }, 3500);
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  async function tryListPages(cdpPort) {
+    const cdpUrl = `http://127.0.0.1:${cdpPort}`;
+    try {
+      const list = await fetchCdpJson(cdpUrl, '/json/list', 1200);
+      return Array.isArray(list) ? list.filter((p) => p && p.type === 'page') : [];
+    } catch {
+      return null;
+    }
+  }
+
+  return {
+    async ensureShopChromeTab(entry) {
+      const cdpUrl = `http://127.0.0.1:${entry.cdpPort}`;
+      const existingPages = await tryListPages(entry.cdpPort);
+      if (existingPages !== null) {
+        let chosen = selectReusableSellerTab(existingPages);
+        let tabCount = existingPages.length;
+        let reusedExistingTab = Boolean(chosen);
+        if (!chosen) {
+          const created = await sendBrowserCdpCommand(cdpUrl, 'Target.createTarget', { url: ORDER_PAGE_URL }, 5000);
+          const refreshed = (await tryListPages(entry.cdpPort)) || [];
+          tabCount = refreshed.length;
+          chosen = refreshed.find((p) => p.id === created?.targetId) ?? refreshed[0] ?? null;
+          reusedExistingTab = false;
+        }
+        if (!chosen?.id) {
+          const err = new Error('CDP_TARGET_MISSING');
+          err.code = 'CDP_TARGET_MISSING';
+          throw err;
+        }
+        await focusTab(cdpUrl, chosen.id);
+        return {
+          cdpUrl,
+          targetId: chosen.id,
+          currentUrl: chosen.url || ORDER_PAGE_URL,
+          launched: false,
+          reusedExistingTab,
+          tabCount,
+        };
+      }
+
+      const chromeBin = resolveChromeBinary(chromeExecutable);
+      if (!chromeBin) {
+        const err = new Error('CHROME_EXECUTABLE_NOT_FOUND: Google Chrome was not found on this Windows host');
+        err.code = 'CHROME_EXECUTABLE_NOT_FOUND';
+        throw err;
+      }
+
+      mkdirSync(entry.profileDir, { recursive: true });
+      const args = [
+        `--user-data-dir=${entry.profileDir}`,
+        `--remote-debugging-port=${entry.cdpPort}`,
+        '--remote-debugging-address=127.0.0.1',
+        `--remote-allow-origins=http://127.0.0.1:${entry.cdpPort}`,
+        '--no-first-run',
+        '--no-default-browser-check',
+        '--disable-sync',
+        '--new-window',
+        ORDER_PAGE_URL,
+      ];
+      const child = spawn(chromeBin, args, {
+        detached: true,
+        windowsHide: false,
+        stdio: 'ignore',
+      });
+      child.unref();
+
+      const deadline = Date.now() + chromeStartTimeoutMs;
+      while (Date.now() < deadline) {
+        const pages = await tryListPages(entry.cdpPort);
+        if (pages && pages.length > 0) {
+          const chosen = selectReusableSellerTab(pages);
+          if (chosen?.id) {
+            await focusTab(cdpUrl, chosen.id);
+            return {
+              cdpUrl,
+              targetId: chosen.id,
+              currentUrl: chosen.url || ORDER_PAGE_URL,
+              launched: true,
+              reusedExistingTab: false,
+              tabCount: pages.length,
+            };
+          }
+        }
+        await pause(250);
+      }
+
+      const err = new Error('CHROME_CDP_START_TIMEOUT: Dedicated Chrome profile did not expose CDP in time');
+      err.code = 'CHROME_CDP_START_TIMEOUT';
+      throw err;
+    },
+
+    async focusShopTab(entry, targetId) {
+      const cdpUrl = `http://127.0.0.1:${entry.cdpPort}`;
+      return focusTab(cdpUrl, targetId);
+    },
+  };
+}
+
+function sanitizeSafeErrorMessage(err) {
+  const raw = err instanceof Error ? err.message : String(err || 'LOCAL_LAUNCHER_ERROR');
+  return raw
+    .replace(/[\u0000-\u001f\u007f]+/g, ' ')
+    .replace(/[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}/gi, '[email]')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .slice(0, 200);
+}
+
+function toPublicJobView(job) {
+  if (!job) return null;
+  const out = {
+    jobId: job.jobId,
+    shopId: job.shopId,
+    action: job.action,
+    phase: job.phase,
+    profileKey: job.profileKey,
+    profileDir: job.profileDir,
+    cdpPort: job.cdpPort,
+    reusedExistingProfile: job.reusedExistingProfile,
+    launchedNewProcess: job.launchedNewProcess,
+    tabCount: job.tabCount,
+    pollAttempt: job.pollAttempt,
+    startedAt: job.startedAt,
+    updatedAt: job.updatedAt,
+    hostLabel: job.hostLabel,
+    blockedReason: job.blockedReason ?? null,
+    errorCode: job.errorCode ?? null,
+    errorMessage: job.errorMessage ?? null,
+    observedShopIdMasked: job.observedShopIdMasked ?? null,
+    shopIdMasked: job.shopIdMasked ?? null,
+    ordersCount: job.ordersCount ?? 0,
+    pagesFetched: job.pagesFetched ?? 0,
+    sellerReportedTotalCount: job.sellerReportedTotalCount ?? 0,
+  };
+  if (job.phase === 'SYNC_READY' && job.commitPayload) {
+    out.commitPayload = job.commitPayload;
+  }
+  return out;
+}
+
+export function createTikTokLocalLauncher({
+  host = DEFAULT_LAUNCHER_HOST,
+  port = DEFAULT_LAUNCHER_PORT,
+  profilesRoot = DEFAULT_PROFILES_ROOT,
+  hostLabel = 'OWNER_LOCAL_CHROME_BRIDGE',
+  allowedOrigins = DEFAULT_ALLOWED_ORIGINS,
+  chromeController = null,
+  probeTabState = probeSellerCenterTabState,
+  observeTabOrders = observeExistingSellerCenterTabOrders,
+  backoffScheduleMs = DEFAULT_WAIT_BACKOFF_MS,
+  maxWaitMs = 300_000,
+  maxAttempts = 80,
+  commitPayloadTtlMs = DEFAULT_COMMIT_PAYLOAD_TTL_MS,
+  sleepFn = pause,
+} = {}) {
+  const bindHost = validateLauncherBindHost(host);
+  const numericPort = Number(port);
+  if (!Number.isInteger(numericPort) || numericPort < 0 || numericPort > 65535 || numericPort === RESERVED_OWNER_CHROME_PORT) {
+    const err = new Error(`LAUNCHER_PORT_INVALID: Port '${port}' is not allowed`);
+    err.code = 'LAUNCHER_PORT_INVALID';
+    throw err;
+  }
+
+  const registry = new PersistentProfileRegistry(profilesRoot, [
+    RESERVED_OWNER_CHROME_PORT,
+    numericPort > 0 ? numericPort : DEFAULT_LAUNCHER_PORT,
+  ]);
+  const controller = chromeController || createDefaultChromeController();
+  const jobsByShopId = new Map();
+
+  async function runOneClickJob(job, entry, bounds) {
+    try {
+      const tabSession = await controller.ensureShopChromeTab(entry);
+      if (job.cancelled) return;
+      job.targetId = tabSession.targetId;
+      job.cdpUrl = tabSession.cdpUrl;
+      job.launchedNewProcess = Boolean(tabSession.launched);
+      job.tabCount = Number.isInteger(tabSession.tabCount) ? tabSession.tabCount : 1;
+      job.phase = 'CHECKING_SESSION';
+      job.updatedAt = Date.now();
+
+      const applyObserveResult = (obs) => {
+        if (!obs || typeof obs !== 'object') {
+          job.phase = 'ERROR';
+          job.errorCode = 'OBSERVE_EMPTY';
+          job.errorMessage = 'Seller Center observation returned empty result';
+          job.updatedAt = Date.now();
+          return 'DONE';
+        }
+        if (obs.outcome === 'SYNC_READY') {
+          registry.recordVerified(job.shopId, obs.shopIdMasked);
+          job.phase = 'SYNC_READY';
+          job.shopIdMasked = obs.shopIdMasked;
+          job.ordersCount = obs.ordersCount;
+          job.pagesFetched = obs.pagesFetched;
+          job.sellerReportedTotalCount = obs.sellerReportedTotalCount;
+          job.commitPayload = {
+            hostLabel: job.hostLabel,
+            attestation: obs.attestation,
+            syncBatches: obs.syncBatches,
+            ordersCount: obs.ordersCount,
+            pagesFetched: obs.pagesFetched,
+            sellerReportedTotalCount: obs.sellerReportedTotalCount,
+            shopIdMasked: obs.shopIdMasked,
+          };
+          job.updatedAt = Date.now();
+          return 'DONE';
+        }
+        if (obs.outcome === 'SHOP_IDENTITY_MISMATCH') {
+          job.phase = 'WRONG_SHOP';
+          job.blockedReason = 'SHOP_IDENTITY_MISMATCH';
+          job.errorCode = 'SHOP_IDENTITY_MISMATCH';
+          job.observedShopIdMasked = obs.observedShopIdMasked || 'seller_***';
+          job.errorMessage = `Tài khoản Seller Center đang đăng nhập (${job.observedShopIdMasked}) không khớp Shop ID ${job.shopId}.`;
+          job.commitPayload = null;
+          job.updatedAt = Date.now();
+          return 'DONE';
+        }
+        if (obs.outcome === 'CAPTCHA_REQUIRED') {
+          job.phase = 'CAPTCHA_REQUIRED';
+          job.blockedReason = 'CAPTCHA_REQUIRED';
+          job.errorCode = 'CAPTCHA_REQUIRED';
+          job.errorMessage = 'TikTok Seller Center yêu cầu xác minh bảo mật / CAPTCHA. Vui lòng xử lý trực tiếp trên Chrome vừa mở.';
+          job.commitPayload = null;
+          job.updatedAt = Date.now();
+          return 'DONE';
+        }
+        if (obs.outcome === 'LOGIN_REDIRECT' || obs.outcome === 'SESSION_EXPIRED') {
+          return 'NEED_LOGIN';
+        }
+        job.phase = 'ERROR';
+        job.errorCode = String(obs.outcome || 'SELLER_VERIFICATION_FAILED');
+        job.errorMessage = `Không thể xác minh phiên Seller Center (${job.errorCode}).`;
+        job.updatedAt = Date.now();
+        return 'DONE';
+      };
+
+      let initialOutcome;
+      try {
+        initialOutcome = await observeTabOrders({
+          cdpUrl: tabSession.cdpUrl,
+          targetId: tabSession.targetId,
+          expectedShopId: job.shopId,
+          maxPages: bounds.maxPages,
+          maxOrders: bounds.maxOrders,
+          pageDelayMs: bounds.pageDelayMs,
+        });
+      } catch (initErr) {
+        const initCode = initErr?.message || '';
+        if (initCode === 'SELLER_ORDER_ENDPOINT_NOT_OBSERVED' || initCode === 'SELLER_REGISTRY_ENDPOINT_NOT_OBSERVED') {
+          const fallbackProbe = await probeTabState({
+            cdpUrl: tabSession.cdpUrl,
+            targetId: tabSession.targetId,
+          }).catch(() => null);
+          initialOutcome = fallbackProbe?.state === 'CAPTCHA_REQUIRED'
+            ? { outcome: 'CAPTCHA_REQUIRED', currentUrl: fallbackProbe.currentUrl || '' }
+            : { outcome: 'LOGIN_REDIRECT', currentUrl: fallbackProbe?.currentUrl || '' };
+        } else {
+          throw initErr;
+        }
+      }
+      if (job.cancelled) return;
+      if (applyObserveResult(initialOutcome) === 'DONE') return;
+
+      job.phase = 'WAITING_USER_LOGIN';
+      job.updatedAt = Date.now();
+      if (typeof controller.focusShopTab === 'function') {
+        await controller.focusShopTab(entry, tabSession.targetId).catch(() => {});
+      }
+
+      const waitDeadline = Date.now() + maxWaitMs;
+      let attempt = 0;
+      let consecutiveSellerProbes = 0;
+      while (!job.cancelled && attempt < maxAttempts && Date.now() < waitDeadline) {
+        const delayIdx = Math.min(attempt, Math.max(0, backoffScheduleMs.length - 1));
+        const waitMs = backoffScheduleMs[delayIdx] ?? 2000;
+        await sleepFn(waitMs);
+        if (job.cancelled) return;
+        attempt++;
+        job.pollAttempt = attempt;
+        job.updatedAt = Date.now();
+
+        let probe;
+        try {
+          probe = await probeTabState({
+            cdpUrl: tabSession.cdpUrl,
+            targetId: tabSession.targetId,
+          });
+        } catch (probeErr) {
+          const code = probeErr?.message || '';
+          if (code === 'CDP_TARGET_MISSING' || code === 'CDP_METADATA_UNAVAILABLE' || code === 'CDP_WS_REFUSED') {
+            job.phase = 'ERROR';
+            job.errorCode = 'CHROME_CLOSED_BY_USER';
+            job.errorMessage = 'Cửa sổ Chrome TikTok Shop đã đóng trước khi hoàn tất đăng nhập.';
+            job.updatedAt = Date.now();
+            return;
+          }
+          continue;
+        }
+
+        if (probe?.state === 'CAPTCHA_REQUIRED') {
+          job.phase = 'CAPTCHA_REQUIRED';
+          job.blockedReason = 'CAPTCHA_REQUIRED';
+          job.errorCode = 'CAPTCHA_REQUIRED';
+          job.errorMessage = 'TikTok Seller Center yêu cầu xác minh bảo mật / CAPTCHA. Vui lòng hoàn tất trên cửa sổ Chrome.';
+          job.updatedAt = Date.now();
+          return;
+        }
+
+        if (probe?.state === 'SELLER_WORKSPACE') {
+          consecutiveSellerProbes++;
+          job.phase = 'VERIFYING_IDENTITY';
+          job.updatedAt = Date.now();
+          const obsAfterLogin = await observeTabOrders({
+            cdpUrl: tabSession.cdpUrl,
+            targetId: tabSession.targetId,
+            expectedShopId: job.shopId,
+            maxPages: bounds.maxPages,
+            maxOrders: bounds.maxOrders,
+            pageDelayMs: bounds.pageDelayMs,
+          });
+          if (job.cancelled) return;
+          if (obsAfterLogin?.outcome === 'SYNC_READY') {
+            job.phase = 'SYNCING_ORDERS';
+            job.updatedAt = Date.now();
+          }
+          const resultState = applyObserveResult(obsAfterLogin);
+          if (resultState === 'DONE') return;
+          job.phase = 'WAITING_USER_LOGIN';
+          job.updatedAt = Date.now();
+          if (consecutiveSellerProbes > 30) {
+            break;
+          }
+        }
+      }
+
+      if (!job.cancelled) {
+        job.phase = 'ERROR';
+        job.errorCode = 'LOGIN_TIMEOUT';
+        job.errorMessage = 'Hết thời gian chờ chủ shop đăng nhập TikTok Seller Center. Hãy bấm lại để tiếp tục.';
+        job.updatedAt = Date.now();
+      }
+    } catch (err) {
+      if (job.cancelled) return;
+      job.phase = 'ERROR';
+      job.errorCode = /^[A-Z][A-Z0-9_]{1,63}$/.test(err?.code || '') ? err.code : 'LOCAL_BRIDGE_ERROR';
+      job.errorMessage = sanitizeSafeErrorMessage(err);
+      job.updatedAt = Date.now();
+    }
+  }
+
+  function buildHeaders(reqOrigin) {
+    const headers = {
+      'Content-Type': 'application/json; charset=utf-8',
+      'Cache-Control': 'no-store',
+      'X-Content-Type-Options': 'nosniff',
+      Vary: 'Origin',
+    };
+    if (reqOrigin && isAllowedLauncherOrigin(reqOrigin, allowedOrigins)) {
+      headers['Access-Control-Allow-Origin'] = reqOrigin;
+      headers['Access-Control-Allow-Methods'] = 'GET, POST, OPTIONS';
+      headers['Access-Control-Allow-Headers'] = 'Content-Type';
+      headers['Access-Control-Allow-Private-Network'] = 'true';
+    }
+    return headers;
+  }
+
+  function sendJson(res, status, payload, reqOrigin) {
+    res.writeHead(status, buildHeaders(reqOrigin));
+    res.end(JSON.stringify(payload));
+  }
+
+  function sendError(res, status, code, message, reqOrigin) {
+    sendJson(res, status, { ok: false, success: false, error: { code, message } }, reqOrigin);
+  }
+
+  async function readJsonBody(req) {
+    const chunks = [];
+    let total = 0;
+    for await (const chunk of req) {
+      total += chunk.length;
+      if (total > 32 * 1024) {
+        const err = new Error('PAYLOAD_TOO_LARGE');
+        err.status = 413;
+        throw err;
+      }
+      chunks.push(chunk);
+    }
+    const raw = Buffer.concat(chunks).toString('utf8').trim();
+    if (!raw) return {};
+    return JSON.parse(raw);
+  }
+
+  const server = http.createServer(async (req, res) => {
+    const reqOrigin = typeof req.headers.origin === 'string' ? req.headers.origin.trim() : '';
+    const method = String(req.method || 'GET').toUpperCase();
+
+    if (!isAllowedLoopbackHostHeader(req.headers.host)) {
+      return sendError(res, 403, 'HOST_NOT_ALLOWED', 'Non-loopback Host header is rejected by local TikTok bridge.', reqOrigin);
+    }
+
+    if (method === 'OPTIONS') {
+      if (isAllowedLauncherOrigin(reqOrigin, allowedOrigins)) {
+        res.writeHead(204, buildHeaders(reqOrigin));
+        return res.end();
+      }
+      return sendError(res, 403, 'ORIGIN_NOT_ALLOWED', 'Origin is not allowed by local TikTok bridge.', reqOrigin);
+    }
+
+    if (req.headers.authorization || req.headers.cookie) {
+      return sendError(
+        res,
+        400,
+        'BRIDGE_FORBIDDEN_SECRET_FIELD',
+        'Local bridge never accepts Authorization or Cookie headers.',
+        reqOrigin
+      );
+    }
+
+    if (reqOrigin && !isAllowedLauncherOrigin(reqOrigin, allowedOrigins)) {
+      return sendError(res, 403, 'ORIGIN_NOT_ALLOWED', 'Origin is not allowed by local TikTok bridge.', reqOrigin);
+    }
+
+    let url;
+    try {
+      url = new URL(req.url || '/', `http://${bindHost}`);
+    } catch {
+      return sendError(res, 400, 'BAD_REQUEST', 'Malformed request URL.', reqOrigin);
+    }
+
+    const queryOverride = containsForbiddenProfileOverride(Object.fromEntries(url.searchParams.entries()));
+    if (queryOverride !== null) {
+      return sendError(
+        res,
+        400,
+        'BRIDGE_FORBIDDEN_PROFILE_OVERRIDE',
+        `Query parameter '${queryOverride}' cannot override isolated Chrome profile.`,
+        reqOrigin
+      );
+    }
+
+    if (method === 'GET' && url.pathname === '/health') {
+      const boundPort = server.address()?.port ?? numericPort;
+      return sendJson(res, 200, {
+        ok: true,
+        success: true,
+        data: {
+          ok: true,
+          service: 'omihub-tiktok-local-launcher',
+          version: 'r39-slice-a',
+          hostLabel,
+          loopbackOnly: true,
+          bindHost,
+          port: boundPort,
+          profilesRoot: registry.profilesRoot,
+          registeredShopCount: registry.listEntries().length,
+        },
+      }, reqOrigin);
+    }
+
+    if (method === 'GET' && url.pathname === '/api/local/tiktok/state') {
+      const rawShopId = url.searchParams.get('shopId') ?? url.searchParams.get('shop_id') ?? '';
+      let cleanShopId;
+      try {
+        cleanShopId = validateAndNormalizeShopId(rawShopId);
+      } catch (err) {
+        return sendError(res, 400, 'INVALID_SHOP_ID', err.message, reqOrigin);
+      }
+      const existingJob = jobsByShopId.get(cleanShopId) || null;
+      expireStaleSyncReadyJob(existingJob, commitPayloadTtlMs);
+      const entry = registry.getEntry(cleanShopId);
+      return sendJson(res, 200, {
+        ok: true,
+        success: true,
+        data: {
+          shopId: cleanShopId,
+          profileRegistered: Boolean(entry),
+          profileKey: entry?.profileKey ?? deriveProfileKey(cleanShopId),
+          profileDir: entry?.profileDir ?? null,
+          cdpPort: entry?.cdpPort ?? null,
+          lastVerifiedAt: entry?.lastVerifiedAt ?? null,
+          lastShopIdMasked: entry?.lastShopIdMasked ?? null,
+          job: toPublicJobView(existingJob),
+        },
+      }, reqOrigin);
+    }
+
+    if (method === 'POST') {
+      if (!isAllowedLauncherOrigin(reqOrigin, allowedOrigins)) {
+        return sendError(
+          res,
+          403,
+          'ORIGIN_NOT_ALLOWED',
+          'POST requests require an allowlisted Origin header.',
+          reqOrigin
+        );
+      }
+
+      let body;
+      try {
+        body = await readJsonBody(req);
+      } catch (err) {
+        return sendError(res, err?.status || 400, 'BAD_REQUEST', 'Invalid JSON payload.', reqOrigin);
+      }
+
+      const forbiddenKey = findLauncherForbiddenField(body);
+      if (forbiddenKey !== null) {
+        return sendError(
+          res,
+          400,
+          'BRIDGE_FORBIDDEN_SECRET_FIELD',
+          `Request payload contains forbidden secret/credential field '${forbiddenKey}'.`,
+          reqOrigin
+        );
+      }
+      const overrideKey = containsForbiddenProfileOverride(body);
+      if (overrideKey !== null) {
+        return sendError(
+          res,
+          400,
+          'BRIDGE_FORBIDDEN_PROFILE_OVERRIDE',
+          `Request payload field '${overrideKey}' cannot override isolated Chrome profile.`,
+          reqOrigin
+        );
+      }
+
+      let cleanShopId;
+      try {
+        cleanShopId = validateAndNormalizeShopId(body?.shopId ?? body?.shop_id);
+      } catch (err) {
+        return sendError(res, 400, 'INVALID_SHOP_ID', err.message, reqOrigin);
+      }
+
+      if (url.pathname === '/api/local/tiktok/one-click' || url.pathname === '/api/local/tiktok/reauth') {
+        const action = url.pathname.endsWith('/reauth') || body?.action === 'reauth' ? 'reauth' : 'connect';
+        const priorEntry = registry.getEntry(cleanShopId);
+        const entry = registry.ensureEntry(cleanShopId);
+
+        const active = jobsByShopId.get(cleanShopId);
+        expireStaleSyncReadyJob(active, commitPayloadTtlMs);
+        if (active && ACTIVE_JOB_PHASES.has(active.phase) && !active.cancelled) {
+          await controller.focusShopTab?.(entry, active.targetId).catch(() => {});
+          return sendJson(res, 200, {
+            ok: true,
+            success: true,
+            data: {
+              ...toPublicJobView(active),
+              deduplicated: true,
+            },
+          }, reqOrigin);
+        }
+
+        const maxPages = Number.isInteger(body?.maxPages) && body.maxPages >= 1 && body.maxPages <= 5 ? body.maxPages : 2;
+        const maxOrders = Number.isInteger(body?.maxOrders) && body.maxOrders >= 1 && body.maxOrders <= 100 ? body.maxOrders : 20;
+        const pageDelayMs = Number.isInteger(body?.pageDelayMs) && body.pageDelayMs >= 600 && body.pageDelayMs <= 15000 ? body.pageDelayMs : 800;
+
+        const now = Date.now();
+        const job = {
+          jobId: `tt_job_${randomBytes(8).toString('hex')}`,
+          shopId: cleanShopId,
+          action,
+          phase: 'OPENING_PROFILE',
+          profileKey: entry.profileKey,
+          profileDir: entry.profileDir,
+          cdpPort: entry.cdpPort,
+          reusedExistingProfile: Boolean(priorEntry),
+          launchedNewProcess: false,
+          tabCount: 0,
+          pollAttempt: 0,
+          startedAt: now,
+          updatedAt: now,
+          hostLabel,
+          cancelled: false,
+          targetId: null,
+          cdpUrl: null,
+          blockedReason: null,
+          errorCode: null,
+          errorMessage: null,
+          observedShopIdMasked: null,
+          shopIdMasked: null,
+          ordersCount: 0,
+          pagesFetched: 0,
+          sellerReportedTotalCount: 0,
+          commitPayload: null,
+        };
+        jobsByShopId.set(cleanShopId, job);
+        job.promise = runOneClickJob(job, entry, { maxPages, maxOrders, pageDelayMs });
+
+        return sendJson(res, 200, {
+          ok: true,
+          success: true,
+          data: {
+            ...toPublicJobView(job),
+            deduplicated: false,
+          },
+        }, reqOrigin);
+      }
+
+      if (url.pathname === '/api/local/tiktok/ack') {
+        const job = jobsByShopId.get(cleanShopId);
+        if (!job) {
+          return sendError(res, 404, 'JOB_NOT_FOUND', `No local job found for shop '${cleanShopId}'.`, reqOrigin);
+        }
+        if (typeof body?.jobId === 'string' && body.jobId.trim() && body.jobId.trim() !== job.jobId) {
+          return sendError(res, 409, 'JOB_ID_MISMATCH', 'Ack jobId does not match current job.', reqOrigin);
+        }
+        job.commitPayload = null;
+        if (body?.committed === true) {
+          job.phase = 'CONNECTED';
+          job.errorCode = null;
+          job.errorMessage = null;
+        } else {
+          job.phase = 'ERROR';
+          job.errorCode = typeof body?.errorCode === 'string' && body.errorCode.trim()
+            ? body.errorCode.trim().slice(0, 64)
+            : 'COMMIT_FAILED';
+          job.errorMessage = typeof body?.errorMessage === 'string'
+            ? body.errorMessage.replace(/[\u0000-\u001f\u007f]+/g, ' ').slice(0, 200)
+            : 'Failed to commit sync result to OmiHub Core.';
+        }
+        job.updatedAt = Date.now();
+        return sendJson(res, 200, {
+          ok: true,
+          success: true,
+          data: toPublicJobView(job),
+        }, reqOrigin);
+      }
+
+      if (url.pathname === '/api/local/tiktok/cancel') {
+        const job = jobsByShopId.get(cleanShopId);
+        if (job) {
+          job.cancelled = true;
+          job.commitPayload = null;
+          if (ACTIVE_JOB_PHASES.has(job.phase) || job.phase === 'SYNC_READY') {
+            job.phase = 'CANCELLED';
+          }
+          job.updatedAt = Date.now();
+        }
+        return sendJson(res, 200, {
+          ok: true,
+          success: true,
+          data: { shopId: cleanShopId, cancelled: true },
+        }, reqOrigin);
+      }
+    }
+
+    return sendError(res, 404, 'NOT_FOUND', 'Route not found on local TikTok bridge.', reqOrigin);
+  });
+
+  return {
+    server,
+    registry,
+    bindHost,
+    port: numericPort,
+    async listen() {
+      await new Promise((resolve, reject) => {
+        server.once('error', reject);
+        server.listen(numericPort, bindHost, () => {
+          server.removeListener('error', reject);
+          resolve();
+        });
+      });
+      return { host: bindHost, port: server.address().port };
+    },
+    async close() {
+      for (const job of jobsByShopId.values()) {
+        job.cancelled = true;
+        job.commitPayload = null;
+      }
+      await new Promise((resolve) => server.close(() => resolve()));
+    },
+  };
+}
+
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+  const flag = (name) => {
+    const idx = process.argv.indexOf(name);
+    return idx >= 0 ? process.argv[idx + 1] : undefined;
+  };
+  const portRaw = flag('--port') ?? process.env.OMIHUB_TIKTOK_LAUNCHER_PORT ?? String(DEFAULT_LAUNCHER_PORT);
+  const profilesRoot = flag('--profiles-root') ?? process.env.OMIHUB_TIKTOK_PROFILES_ROOT ?? DEFAULT_PROFILES_ROOT;
+  const host = flag('--host') ?? DEFAULT_LAUNCHER_HOST;
+
+  const launcher = createTikTokLocalLauncher({
+    host,
+    port: Number(portRaw),
+    profilesRoot,
+  });
+  launcher
+    .listen()
+    .then(({ host: h, port: p }) => {
+      process.stdout.write(
+        `OMIHUB_TIKTOK_LOCAL_LAUNCHER_READY url=http://${h}:${p} profilesRoot=${launcher.registry.profilesRoot}\n`
+      );
+    })
+    .catch((err) => {
+      process.stderr.write(`OMIHUB_TIKTOK_LOCAL_LAUNCHER_FAILED: ${err?.message || err}\n`);
+      process.exitCode = 1;
+    });
+}

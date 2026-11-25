@@ -11,6 +11,9 @@
 
   const OFFICIAL_SELLER_CENTER_URL = 'https://seller-vn.tiktok.com';
   const PROVIDER_LABEL = 'TikTok Shop — Seller Center (NO API)';
+  const DEFAULT_LOCAL_BRIDGE_BASE = 'http://127.0.0.1:19510';
+  const DEFAULT_POLL_SCHEDULE_MS = [400, 700, 1000, 1500, 2000, 3000];
+  const MAX_ONE_CLICK_WAIT_MS = 330000;
 
   const state = {
     shopId: null,
@@ -23,10 +26,84 @@
     _loaded: false,
     _listedAllLoaded: false,
     _launchNoticeByShopId: {},
+    _progressByShopId: {},
+    _inFlightByShopId: {},
+    _localBridgeOnline: null,
+    _localBridgeMeta: null,
     _pendingCsvText: null,
     _lastErrorMessage: null,
     csvOrders: [],
   };
+
+  function getLocalBridgeBase() {
+    const raw = (typeof window !== 'undefined' && window.__OMIHUB_TIKTOK_LOCAL_BRIDGE_BASE__) || DEFAULT_LOCAL_BRIDGE_BASE;
+    return String(raw).replace(/\/+$/, '');
+  }
+
+  function getPollScheduleMs() {
+    if (typeof window !== 'undefined' && window.__OMIHUB_TIKTOK_POLL_MS__ !== undefined) {
+      const custom = window.__OMIHUB_TIKTOK_POLL_MS__;
+      if (Array.isArray(custom) && custom.length > 0) return custom;
+      const n = Number(custom);
+      if (Number.isFinite(n) && n >= 20) return [n];
+    }
+    return DEFAULT_POLL_SCHEDULE_MS;
+  }
+
+  function delayMs(ms) {
+    return new Promise((resolve) => setTimeout(resolve, ms));
+  }
+
+  async function localLauncherRequest(method, path, body, timeoutMs) {
+    const url = `${getLocalBridgeBase()}${path}`;
+    const opts = {
+      method: method,
+      mode: 'cors',
+      credentials: 'omit',
+      headers: method === 'POST' ? { 'Content-Type': 'application/json' } : {},
+    };
+    if (body !== undefined && method !== 'GET') {
+      opts.body = typeof body === 'string' ? body : JSON.stringify(body);
+    }
+    let timer = null;
+    try {
+      if (typeof AbortController === 'function') {
+        const ctrl = new AbortController();
+        opts.signal = ctrl.signal;
+        timer = setTimeout(() => ctrl.abort(), timeoutMs || 4000);
+      }
+      const res = await fetch(url, opts);
+      const json = await res.json().catch(() => ({}));
+      return {
+        reachable: true,
+        status: res.status,
+        ok: Boolean(res.ok && json && json.ok !== false && json.success !== false),
+        json: json,
+      };
+    } catch (_) {
+      return { reachable: false, status: 0, ok: false, json: {} };
+    } finally {
+      if (timer) clearTimeout(timer);
+    }
+  }
+
+  async function probeLocalBridge(timeoutMs) {
+    const res = await localLauncherRequest('GET', '/health', undefined, timeoutMs || 650);
+    if (res.reachable && res.ok && res.json && res.json.data) {
+      state._localBridgeOnline = true;
+      state._localBridgeMeta = res.json.data;
+      return true;
+    }
+    state._localBridgeOnline = false;
+    state._localBridgeMeta = null;
+    return false;
+  }
+
+  function setProgressState(shopId, tone, phase, message) {
+    if (!shopId) return;
+    state._progressByShopId[shopId] = { tone: tone || 'info', phase: phase || '', message: message || '' };
+    renderCard();
+  }
 
   function escapeHtml(val) {
     if (val === null || val === undefined) return '';
@@ -314,6 +391,22 @@
     `;
   }
 
+  function getProgressBannerHtml(shopId) {
+    const progress = shopId && state._progressByShopId[shopId];
+    if (!progress || !progress.message) return '';
+    const palette = {
+      ok: { bg: '#ecfdf5', fg: '#065f46', bd: '#a7f3d0' },
+      warn: { bg: '#fffbeb', fg: '#92400e', bd: '#fde68a' },
+      error: { bg: '#fef2f2', fg: '#991b1b', bd: '#fecaca' },
+      info: { bg: '#eff6ff', fg: '#1e40af', bd: '#bfdbfe' },
+    }[progress.tone] || { bg: '#eff6ff', fg: '#1e40af', bd: '#bfdbfe' };
+    return `
+      <div id="r35-one-click-progress" data-one-click-phase="${escapeHtml(progress.phase || '')}" style="margin-top:10px;padding:10px 12px;border-radius:8px;font-size:12.5px;line-height:1.45;background:${palette.bg};color:${palette.fg};border:1px solid ${palette.bd};font-weight:600;">
+        ${escapeHtml(progress.message)}
+      </div>
+    `;
+  }
+
   function renderCard() {
     const root = ensureMount();
     if (!root) return;
@@ -360,6 +453,9 @@
       shopId: state.shopId,
       storedStatus: 'NOT_CONNECTED',
       effectiveStatus: 'NOT_CONNECTED',
+      sessionVerified: false,
+      dataSynced: false,
+      hasSyncedData: false,
       sourceMode: 'TIKTOK_SELLER_CENTER_PRIVATE_ENDPOINT',
       profileKey: 'Chưa khởi tạo',
       maskedAccountIdentity: null,
@@ -372,7 +468,42 @@
     const isIos = isMobileIos();
     const status = data.effectiveStatus || data.storedStatus || data.status || 'NOT_CONNECTED';
     const providerState = resolveProviderConnectionState(status, data);
+    const sessionVerified = typeof data.sessionVerified === 'boolean'
+      ? data.sessionVerified
+      : (status === 'CONNECTED_VERIFIED' || status === 'SYNCING_READ_ONLY');
+    const syncedCount = Number(data.lastSyncOrdersCount || 0);
+    const hasPriorSynced = Boolean(data.lastSuccessAt && syncedCount > 0);
+    const dataSynced = typeof data.dataSynced === 'boolean'
+      ? data.dataSynced
+      : Boolean(sessionVerified && hasPriorSynced);
+    const isBusy = Boolean(state.shopId && state._inFlightByShopId[state.shopId]);
     const noticeHtml = state._launchNoticeByShopId[state.shopId] || '';
+    const progressBannerHtml = getProgressBannerHtml(state.shopId);
+
+    const sessionLaneBadgeHtml = sessionVerified
+      ? '<span id="r35-session-verified-badge" class="r35-badge r35-badge-verified" data-session-verified="true">🟢 Phiên đã xác minh</span>'
+      : status === 'WAITING_USER_LOGIN' || status === 'MANUAL_LOGIN_REPORTED_UNVERIFIED' || status === 'COLLECTOR_HEARTBEAT_ONLY'
+        ? '<span id="r35-session-verified-badge" class="r35-badge r35-badge-warn" data-session-verified="false">🟡 Chưa xác minh phiên</span>'
+        : status === 'REAUTH_REQUIRED' || status === 'SESSION_EXPIRED' || status === 'SYNC_ERROR'
+          ? '<span id="r35-session-verified-badge" class="r35-badge r35-badge-missing" data-session-verified="false">🔴 Cần đăng nhập lại</span>'
+          : '<span id="r35-session-verified-badge" class="r35-badge" data-session-verified="false">⚪ Chưa đăng nhập</span>';
+
+    const dataLaneBadgeHtml = dataSynced
+      ? `<span id="r35-data-synced-badge" class="r35-badge r35-badge-verified" data-data-synced="true">🟢 Đã đồng bộ (${syncedCount} đơn)</span>`
+      : sessionVerified
+        ? '<span id="r35-data-synced-badge" class="r35-badge r35-badge-warn" data-data-synced="false">🟡 Đã xác minh — chưa đồng bộ</span>'
+        : hasPriorSynced
+          ? `<span id="r35-data-synced-badge" class="r35-badge r35-badge-warn" data-data-synced="false" data-has-synced-data="true">⚠️ Giữ nguyên ${syncedCount} đơn gần nhất</span>`
+          : '<span id="r35-data-synced-badge" class="r35-badge" data-data-synced="false">⚪ Chưa đồng bộ</span>';
+
+    const primaryBtnText = isBusy
+      ? '⏳ Đang mở Chrome & đồng bộ...'
+      : status === 'CONNECTED_VERIFIED'
+        ? '🔄 Mở lại Chrome & đồng bộ ngay'
+        : status === 'REAUTH_REQUIRED' || status === 'SESSION_EXPIRED' || status === 'SYNC_ERROR'
+          ? '🔑 Đăng nhập lại TikTok Shop'
+          : '🎵 Đăng nhập TikTok Shop';
+
     const shopOptionsHtml = state.tiktokShops.length > 1
       ? `
         <div style="margin-top:8px;display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
@@ -399,7 +530,7 @@
       status === 'DISCONNECTED';
 
     root.innerHTML = `
-      <div class="r35-card" id="r35-tiktok-bridge-card" data-selected-shopid="${escapeHtml(state.shopId)}" data-provider-state="${escapeHtml(providerState)}" style="border-left:4px solid #0f172a;scroll-margin-top:88px;">
+      <div class="r35-card" id="r35-tiktok-bridge-card" data-selected-shopid="${escapeHtml(state.shopId)}" data-provider-state="${escapeHtml(providerState)}" data-session-verified="${sessionVerified ? 'true' : 'false'}" data-data-synced="${dataSynced ? 'true' : 'false'}" style="border-left:4px solid #0f172a;scroll-margin-top:88px;">
         <div class="r35-header-bar">
           <div>
             <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
@@ -409,15 +540,21 @@
             </div>
             <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-top:6px;">
               <span style="font-size:12px;color:#475569;">Shop ID chuẩn: <code id="r35-bridge-active-shop-id">${escapeHtml(state.shopId)}</code></span>
-            </div>
-            <div style="font-size:12px;color:#64748b;margin-top:4px;">
-              Profile cô lập: <code>${escapeHtml(data.profileKey || 'Chưa khởi tạo')}</code> · Nguồn: <code id="r35-bridge-source-mode">${escapeHtml(data.sourceMode || 'TIKTOK_SELLER_CENTER_PRIVATE_ENDPOINT')}</code> · Đăng nhập trực tiếp trên ${OFFICIAL_SELLER_CENTER_URL} (không lưu mật khẩu/cookie vào OmiHub)
+              <span style="font-size:12px;color:#64748b;">· Một chạm tự mở hồ sơ Chrome riêng, tự xác minh shop &amp; đồng bộ chỉ đọc từ ${OFFICIAL_SELLER_CENTER_URL}</span>
             </div>
             ${shopOptionsHtml}
           </div>
         </div>
 
-        <div style="display:grid;grid-template-columns:repeat(auto-fit, minmax(200px, 1fr));gap:12px;margin:14px 0;background:#f8fafc;padding:12px;border-radius:8px;">
+        <div style="display:grid;grid-template-columns:repeat(auto-fit, minmax(190px, 1fr));gap:12px;margin:14px 0;background:#f8fafc;padding:12px;border-radius:8px;">
+          <div>
+            <div style="font-size:11.5px;color:#64748b;margin-bottom:4px;">Phiên Seller Center</div>
+            <div>${sessionLaneBadgeHtml}</div>
+          </div>
+          <div>
+            <div style="font-size:11.5px;color:#64748b;margin-bottom:4px;">Đồng bộ dữ liệu</div>
+            <div>${dataLaneBadgeHtml}</div>
+          </div>
           <div>
             <div style="font-size:11.5px;color:#64748b;">Tài khoản Seller Center (đã ẩn danh)</div>
             <div style="font-weight:600;font-size:13px;color:#0f172a;">${escapeHtml(data.maskedAccountIdentity || 'Chưa nhận diện')}</div>
@@ -428,7 +565,7 @@
           </div>
           <div>
             <div style="font-size:11.5px;color:#64748b;">Lần nhận đơn thành công gần nhất</div>
-            <div style="font-weight:600;font-size:13px;color:#0f172a;">${data.lastSuccessAt ? new Date(data.lastSuccessAt).toLocaleString('vi-VN') : 'Chưa đồng bộ đơn'} (${Number(data.lastSyncOrdersCount || 0)} đơn)</div>
+            <div style="font-weight:600;font-size:13px;color:#0f172a;">${data.lastSuccessAt ? new Date(data.lastSuccessAt).toLocaleString('vi-VN') : 'Chưa đồng bộ đơn'} (${syncedCount} đơn)</div>
           </div>
           ${(data.lastError || state._lastErrorMessage) ? `
             <div style="grid-column:1/-1;color:#dc2626;font-size:12px;">
@@ -436,6 +573,8 @@
             </div>
           ` : ''}
         </div>
+
+        ${progressBannerHtml}
 
         <div class="r35-toolbar" style="margin-top:10px;">
           ${isIos ? `
@@ -453,17 +592,8 @@
               Ngắt kết nối
             </button>
           ` : `
-            <button type="button" id="r35-btn-bridge-connect" class="r35-btn r35-btn-primary" onclick="window.OmiHubTikTokBridge.connect()">
-              1. Đăng nhập TikTok Shop (Chrome cô lập)
-            </button>
-            <a href="${OFFICIAL_SELLER_CENTER_URL}" id="r35-link-official-seller-center" target="_blank" rel="noopener noreferrer" class="r35-btn" style="text-decoration:none;display:inline-flex;align-items:center;">
-              2. Mở Seller Center ↗
-            </a>
-            <button type="button" id="r35-btn-bridge-verify" class="r35-btn" onclick="window.OmiHubTikTokBridge.verifySession()">
-              3. Kiểm tra phiên
-            </button>
-            <button type="button" id="r35-btn-bridge-sync" class="r35-btn" onclick="window.OmiHubTikTokBridge.syncReadOnly()">
-              4. Đồng bộ thử chỉ đọc
+            <button type="button" id="r35-btn-bridge-connect" class="r35-btn r35-btn-primary" data-busy="${isBusy ? 'true' : 'false'}" onclick="window.OmiHubTikTokBridge.connect()">
+              ${primaryBtnText}
             </button>
             <button type="button" id="r35-btn-bridge-reauth" class="r35-btn" onclick="window.OmiHubTikTokBridge.reauth()">
               Đăng nhập lại
@@ -474,7 +604,28 @@
           `}
         </div>
 
-        <div id="r35-bridge-launch-notice" style="${!isIos && noticeHtml ? 'display:block;' : 'display:none;'}margin-top:12px;padding:12px;background:#fffbeb;border:1px solid #fef3c7;border-radius:6px;font-size:12.5px;line-height:1.5;">${!isIos ? noticeHtml : ''}</div>
+        ${!isIos ? `
+          <details id="r35-tiktok-diagnostics-details" style="margin-top:10px;padding:8px 12px;background:#f8fafc;border:1px solid #e2e8f0;border-radius:8px;font-size:12px;">
+            <summary style="cursor:pointer;font-weight:600;color:#475569;user-select:none;">🛠️ Chẩn đoán kỹ thuật &amp; thao tác thủ công (Tùy chọn)</summary>
+            <div style="margin-top:10px;display:flex;flex-direction:column;gap:8px;">
+              <div style="color:#64748b;">
+                Profile cô lập: <code>${escapeHtml(data.profileKey || 'Chưa khởi tạo')}</code> · Nguồn: <code id="r35-bridge-source-mode">${escapeHtml(data.sourceMode || 'TIKTOK_SELLER_CENTER_PRIVATE_ENDPOINT')}</code> · Local Launcher: <code>${escapeHtml(getLocalBridgeBase())}</code> (${state._localBridgeOnline === true ? '🟢 Online' : state._localBridgeOnline === false ? '⏸️ Offline' : 'Chưa kiểm tra'})
+              </div>
+              <div class="r35-toolbar">
+                <a href="${OFFICIAL_SELLER_CENTER_URL}" id="r35-link-official-seller-center" target="_blank" rel="noopener noreferrer" class="r35-btn" style="text-decoration:none;display:inline-flex;align-items:center;">
+                  Mở Seller Center ↗
+                </a>
+                <button type="button" id="r35-btn-bridge-verify" class="r35-btn" onclick="window.OmiHubTikTokBridge.verifySession()">
+                  Kiểm tra phiên
+                </button>
+                <button type="button" id="r35-btn-bridge-sync" class="r35-btn" onclick="window.OmiHubTikTokBridge.syncReadOnly()">
+                  Kiểm tra trạng thái đồng bộ
+                </button>
+              </div>
+              <div id="r35-bridge-launch-notice" style="${noticeHtml ? 'display:block;' : 'display:none;'}padding:10px;background:#fffbeb;border:1px solid #fef3c7;border-radius:6px;font-size:12px;line-height:1.5;">${noticeHtml}</div>
+            </div>
+          </details>
+        ` : `<div id="r35-bridge-launch-notice" style="display:none;"></div>`}
       </div>
     `;
 
@@ -631,7 +782,7 @@
       if (!cleanId) return;
       await this.selectShop(cleanId, { scroll: true, skipStatusIfUncreated: true });
       if (!isMobileIos()) {
-        return this.connect(cleanId);
+        return this.oneClickLogin(cleanId);
       }
       return Promise.resolve();
     },
@@ -671,36 +822,331 @@
       return loadStatus(state.shopId);
     },
 
-    connect: async function (explicitShopId) {
+    oneClickLogin: async function (explicitShopId, opts) {
       const sid = String(explicitShopId || state.shopId || '').trim();
+      const options = opts || {};
+      const isReauth = Boolean(options.isReauth);
       if (!sid) {
         notifyToast('⚠️ Chưa chọn gian hàng TikTok Shop hợp lệ.');
         return { ok: false, status: 400, data: null, error: 'Chưa chọn gian hàng TikTok Shop hợp lệ.' };
       }
       state.shopId = sid;
-      try {
-        const res = await apiRequest('POST', '/api/v1/channels/tiktok/bridge/connect', {
-          body: { shopId: sid },
-        });
-        if (res.ok && res.json && res.json.data) {
-          state._launchNoticeByShopId[sid] = buildLaunchNoticeHtml(sid, res.json.data);
-          state.statusesByShopId[sid] = res.json.data;
-          state.bridgeData = res.json.data;
-          await loadStatus(sid);
-          return { ok: true, status: res.status, data: res.json.data, error: null };
-        }
-        const errMsg = (res.json && res.json.error && res.json.error.message) || `Lỗi khởi tạo kết nối TikTok Shop (HTTP ${res.status || 0})`;
-        state._lastErrorMessage = errMsg;
-        notifyToast(errMsg);
-        renderCard();
-        return { ok: false, status: res.status || 0, data: null, error: errMsg };
-      } catch (err) {
-        const errMsg = (err && err.message) || 'Không thể kết nối máy chủ OmiHub';
-        state._lastErrorMessage = errMsg;
-        notifyToast(errMsg);
-        renderCard();
-        return { ok: false, status: 0, data: null, error: errMsg };
+
+      if (state._inFlightByShopId[sid]) {
+        localLauncherRequest('POST', '/api/local/tiktok/one-click', {
+          shopId: sid,
+          action: isReauth ? 'reauth' : 'connect',
+        }).catch(() => {});
+        notifyToast('ℹ️ Đang mở hoặc đồng bộ TikTok Shop — đang chuyển tới cửa sổ Chrome của shop.');
+        return state._inFlightByShopId[sid];
       }
+
+      const runPromise = (async () => {
+        try {
+          setProgressState(
+            sid,
+            'info',
+            'OPENING_PROFILE',
+            isReauth
+              ? '⏳ Đang chuyển sang chế độ đăng nhập lại & mở hồ sơ Chrome riêng của shop...'
+              : '⏳ Đang khởi tạo & mở hồ sơ Chrome riêng cho TikTok Shop...'
+          );
+
+          const endpoint = isReauth
+            ? '/api/v1/channels/tiktok/bridge/reauth'
+            : '/api/v1/channels/tiktok/bridge/connect';
+          const reqBody = isReauth
+            ? { shopId: sid, requestedFrom: 'web_one_click' }
+            : { shopId: sid };
+          const serverRes = await apiRequest('POST', endpoint, { body: reqBody });
+
+          if (!serverRes.ok || !serverRes.json || !serverRes.json.data) {
+            const errMsg =
+              (serverRes.json && serverRes.json.error && serverRes.json.error.message) ||
+              `Lỗi khởi tạo kết nối TikTok Shop (HTTP ${serverRes.status || 0})`;
+            state._lastErrorMessage = errMsg;
+            setProgressState(sid, 'error', 'ERROR', `⚠️ ${errMsg}`);
+            notifyToast(errMsg);
+            return { ok: false, status: serverRes.status || 0, data: null, error: errMsg };
+          }
+
+          const serverData = serverRes.json.data;
+          state._launchNoticeByShopId[sid] = buildLaunchNoticeHtml(sid, serverData);
+          if (serverData.alreadyConnected) {
+            state.statusesByShopId[sid] = Object.assign({}, state.statusesByShopId[sid] || {}, serverData, {
+              effectiveStatus: serverData.status || 'CONNECTED_VERIFIED',
+              storedStatus: serverData.status || 'CONNECTED_VERIFIED',
+            });
+            state.bridgeData = state.statusesByShopId[sid];
+          }
+
+          if (options.skipLocalLauncher === true) {
+            await loadStatus(sid);
+            return {
+              ok: true,
+              localBridgeOffline: state._localBridgeOnline !== true,
+              skippedLocalLauncher: true,
+              status: serverRes.status,
+              data: serverData,
+              error: null,
+            };
+          }
+
+          const localRes = await localLauncherRequest(
+            'POST',
+            isReauth ? '/api/local/tiktok/reauth' : '/api/local/tiktok/one-click',
+            { shopId: sid, action: isReauth ? 'reauth' : 'connect', maxPages: 2, maxOrders: 20, pageDelayMs: 800 },
+            5000
+          );
+
+          if (!localRes.reachable || !localRes.ok || !localRes.json || !localRes.json.data) {
+            state._localBridgeOnline = false;
+            setProgressState(
+              sid,
+              'warn',
+              'LOCAL_BRIDGE_OFFLINE',
+              '⏸️ Trình kết nối Chrome cục bộ chưa chạy (127.0.0.1:19510). Hãy chạy ops/dev/start-tiktok-local-bridge.ps1 để bật mở hồ sơ Chrome riêng một chạm.'
+            );
+            await loadStatus(sid);
+            return {
+              ok: true,
+              localBridgeOffline: true,
+              status: serverRes.status,
+              data: serverData,
+              error: null,
+            };
+          }
+
+          state._localBridgeOnline = true;
+          let job = localRes.json.data;
+          let lastRenderedSig = '';
+          const describePhase = (j) => {
+            if (!j) return '⏳ Đang xử lý...';
+            switch (j.phase) {
+              case 'OPENING_PROFILE':
+                return '🌐 Đang mở hồ sơ Chrome riêng của shop...';
+              case 'CHECKING_SESSION':
+                return '🔍 Đang kiểm tra phiên TikTok Seller Center...';
+              case 'WAITING_USER_LOGIN':
+                return '🟡 Đã mở Seller Center trên Chrome riêng — chờ chủ shop tự đăng nhập (hệ thống tự xác minh ngay sau khi xong)...';
+              case 'VERIFYING_IDENTITY':
+                return '✅ Đã nhận diện phiên đăng nhập — đang xác minh đúng Shop ID...';
+              case 'SYNCING_ORDERS':
+                return '🔄 Đã xác minh shop — đang đồng bộ đơn hàng chỉ đọc từ Seller Center...';
+              default:
+                return `⏳ Trạng thái: ${j.phase || 'đang xử lý'}`;
+            }
+          };
+
+          const deadline = Date.now() + MAX_ONE_CLICK_WAIT_MS;
+          const schedule = getPollScheduleMs();
+          let pollIdx = 0;
+
+          while (
+            job &&
+            (job.phase === 'OPENING_PROFILE' ||
+              job.phase === 'CHECKING_SESSION' ||
+              job.phase === 'WAITING_USER_LOGIN' ||
+              job.phase === 'VERIFYING_IDENTITY' ||
+              job.phase === 'SYNCING_ORDERS') &&
+            Date.now() < deadline
+          ) {
+            const sig = `${job.phase}:${job.pollAttempt || 0}`;
+            if (sig !== lastRenderedSig) {
+              lastRenderedSig = sig;
+              setProgressState(
+                sid,
+                job.phase === 'WAITING_USER_LOGIN' ? 'warn' : 'info',
+                job.phase,
+                describePhase(job)
+              );
+            }
+            const stepMs = schedule[Math.min(pollIdx, schedule.length - 1)] || 1000;
+            pollIdx++;
+            await delayMs(stepMs);
+            const stRes = await localLauncherRequest(
+              'GET',
+              `/api/local/tiktok/state?shopId=${encodeURIComponent(sid)}`,
+              undefined,
+              4000
+            );
+            if (!stRes.reachable) {
+              job = { phase: 'ERROR', errorCode: 'LOCAL_BRIDGE_OFFLINE', errorMessage: 'Trình kết nối Chrome cục bộ đã dừng giữa chừng.' };
+              break;
+            }
+            if (stRes.ok && stRes.json && stRes.json.data && stRes.json.data.job) {
+              job = stRes.json.data.job;
+            }
+          }
+
+          if (!job || (job.phase !== 'SYNC_READY' && job.phase !== 'CAPTCHA_REQUIRED' && job.phase !== 'WRONG_SHOP' && job.phase !== 'ERROR')) {
+            job = {
+              jobId: job && job.jobId,
+              phase: 'ERROR',
+              errorCode: 'LOGIN_TIMEOUT',
+              errorMessage: 'Hết thời gian chờ xác minh phiên TikTok Seller Center. Dữ liệu đã đồng bộ trước đó vẫn được giữ nguyên.',
+            };
+          }
+
+          if (job.phase === 'SYNC_READY' && job.commitPayload) {
+            const cp = job.commitPayload;
+            setProgressState(sid, 'info', 'SYNCING_ORDERS', '🔄 Đang xác thực chứng thực & lưu đơn hàng vào OmiHub D1...');
+
+            const attestRes = await apiRequest('POST', '/api/v1/channels/tiktok/bridge/attest-seller-center', {
+              body: {
+                shopId: sid,
+                attestation: cp.attestation,
+                hostLabel: cp.hostLabel || 'OWNER_LOCAL_CHROME_BRIDGE',
+                recoverBlockedSession: true,
+              },
+            });
+
+            if (!attestRes.ok) {
+              const errCode = (attestRes.json && attestRes.json.error && attestRes.json.error.code) || 'ATTESTATION_FAILED';
+              const errMsg = (attestRes.json && attestRes.json.error && attestRes.json.error.message) || errCode;
+              await localLauncherRequest('POST', '/api/local/tiktok/ack', {
+                shopId: sid,
+                jobId: job.jobId,
+                committed: false,
+                errorCode: errCode,
+                errorMessage: errMsg,
+              });
+              await apiRequest('POST', '/api/v1/channels/tiktok/bridge/record-sync-error', {
+                body: { shopId: sid, errorCode: errCode, errorMessage: errMsg, hostLabel: cp.hostLabel },
+              }).catch(() => {});
+              await loadStatus(sid);
+              setProgressState(sid, 'error', 'ERROR', `⚠️ Xác minh shop thất bại: ${errMsg}`);
+              return { ok: false, status: attestRes.status || 400, data: state.statusesByShopId[sid], error: errMsg };
+            }
+
+            let totalIngested = 0;
+            let totalDuplicate = 0;
+            const batches = Array.isArray(cp.syncBatches) ? cp.syncBatches : [];
+            for (let idx = 0; idx < batches.length; idx++) {
+              const b = batches[idx];
+              const syncRes = await apiRequest('POST', '/api/v1/channels/tiktok/bridge/sync-seller-center-orders', {
+                body: {
+                  shopId: sid,
+                  hostLabel: cp.hostLabel || 'OWNER_LOCAL_CHROME_BRIDGE',
+                  attestation: b.attestation,
+                  page: b.page,
+                },
+              });
+              if (!syncRes.ok) {
+                const errCode = (syncRes.json && syncRes.json.error && syncRes.json.error.code) || 'SELLER_ORDER_SYNC_FAILED';
+                const errMsg = (syncRes.json && syncRes.json.error && syncRes.json.error.message) || errCode;
+                await localLauncherRequest('POST', '/api/local/tiktok/ack', {
+                  shopId: sid,
+                  jobId: job.jobId,
+                  committed: false,
+                  errorCode: errCode,
+                  errorMessage: errMsg,
+                });
+                await apiRequest('POST', '/api/v1/channels/tiktok/bridge/record-sync-error', {
+                  body: { shopId: sid, errorCode: errCode, errorMessage: errMsg, hostLabel: cp.hostLabel },
+                }).catch(() => {});
+                await loadStatus(sid);
+                setProgressState(sid, 'error', 'ERROR', `⚠️ Lỗi đồng bộ đơn: ${errMsg}`);
+                return { ok: false, status: syncRes.status || 500, data: state.statusesByShopId[sid], error: errMsg };
+              }
+              const sd = (syncRes.json && syncRes.json.data) || {};
+              totalIngested += Number(sd.d1Ingested || 0);
+              totalDuplicate += Number(sd.d1Duplicate || 0);
+            }
+
+            await localLauncherRequest('POST', '/api/local/tiktok/ack', {
+              shopId: sid,
+              jobId: job.jobId,
+              committed: true,
+            });
+            delete state._launchNoticeByShopId[sid];
+            await loadStatus(sid);
+            if (typeof window.hydrateFromLiveApi === 'function') {
+              await window.hydrateFromLiveApi().catch(() => {});
+            }
+            const readyData = state.statusesByShopId[sid] || null;
+            const summaryMsg = totalIngested > 0 || totalDuplicate > 0
+              ? `🟢 Đã kết nối & đồng bộ xong (${totalIngested} đơn mới, ${totalDuplicate} đơn không đổi).`
+              : '🟢 Phiên Seller Center đã xác minh thành công (chưa có đơn mới trong kỳ đọc).';
+            setProgressState(sid, 'ok', 'CONNECTED', summaryMsg);
+            notifyToast(summaryMsg);
+            return {
+              ok: true,
+              connected: Boolean(readyData && readyData.dataSynced),
+              sessionVerified: Boolean(readyData && readyData.sessionVerified),
+              dataSynced: Boolean(readyData && readyData.dataSynced),
+              status: 200,
+              data: readyData,
+              ingested: totalIngested,
+              duplicate: totalDuplicate,
+              error: null,
+            };
+          }
+
+          if (job.phase === 'CAPTCHA_REQUIRED') {
+            await apiRequest('POST', '/api/v1/channels/tiktok/bridge/report-session-blocked', {
+              body: {
+                shopId: sid,
+                reason: 'CAPTCHA_REQUIRED',
+                hostLabel: job.hostLabel || 'OWNER_LOCAL_CHROME_BRIDGE',
+              },
+            }).catch(() => {});
+            await loadStatus(sid);
+            const msg = job.errorMessage || '⚠️ Phát hiện CAPTCHA/xác minh bảo mật trên Seller Center — vui lòng xử lý trực tiếp trên Chrome.';
+            setProgressState(sid, 'error', 'CAPTCHA_REQUIRED', msg);
+            notifyToast(msg);
+            return { ok: false, blocked: true, reason: 'CAPTCHA_REQUIRED', status: 200, data: state.statusesByShopId[sid], error: msg };
+          }
+
+          if (job.phase === 'WRONG_SHOP') {
+            await apiRequest('POST', '/api/v1/channels/tiktok/bridge/record-sync-error', {
+              body: {
+                shopId: sid,
+                errorCode: 'SHOP_IDENTITY_MISMATCH',
+                errorMessage: job.errorMessage || 'Sai tài khoản Seller Center so với Shop ID đã chọn',
+                hostLabel: job.hostLabel || 'OWNER_LOCAL_CHROME_BRIDGE',
+              },
+            }).catch(() => {});
+            await loadStatus(sid);
+            const msg = job.errorMessage || '⛔ Sai tài khoản TikTok Seller Center cho Shop ID này.';
+            setProgressState(sid, 'error', 'WRONG_SHOP', msg);
+            notifyToast(msg);
+            return { ok: false, blocked: true, reason: 'SHOP_IDENTITY_MISMATCH', status: 200, data: state.statusesByShopId[sid], error: msg };
+          }
+
+          const errCode = job.errorCode || 'SYNC_ERROR';
+          const errMsg = job.errorMessage || 'Đồng bộ thất bại — dữ liệu đã đồng bộ trước đó vẫn được giữ nguyên.';
+          await apiRequest('POST', '/api/v1/channels/tiktok/bridge/record-sync-error', {
+            body: {
+              shopId: sid,
+              errorCode: errCode,
+              errorMessage: errMsg,
+              hostLabel: job.hostLabel || 'OWNER_LOCAL_CHROME_BRIDGE',
+            },
+          }).catch(() => {});
+          await loadStatus(sid);
+          setProgressState(sid, 'error', 'ERROR', `⚠️ ${errMsg}`);
+          notifyToast(`⚠️ ${errMsg}`);
+          return { ok: false, status: 500, data: state.statusesByShopId[sid], error: errMsg };
+        } catch (err) {
+          const errMsg = (err && err.message) || 'Không thể kết nối máy chủ OmiHub';
+          state._lastErrorMessage = errMsg;
+          setProgressState(sid, 'error', 'ERROR', `⚠️ ${errMsg}`);
+          notifyToast(errMsg);
+          return { ok: false, status: 0, data: null, error: errMsg };
+        } finally {
+          delete state._inFlightByShopId[sid];
+          renderCard();
+        }
+      })();
+
+      state._inFlightByShopId[sid] = runPromise;
+      renderCard();
+      return runPromise;
+    },
+
+    connect: async function (explicitShopId, opts) {
+      return this.oneClickLogin(explicitShopId, Object.assign({}, opts || {}, { isReauth: false }));
     },
 
     verifySession: async function (explicitShopId) {
@@ -762,6 +1208,9 @@
     reauth: async function (explicitShopId) {
       const sid = String(explicitShopId || state.shopId || '').trim();
       if (!sid) return;
+      if (!isMobileIos()) {
+        return this.oneClickLogin(sid, { isReauth: true });
+      }
       const res = await apiRequest('POST', '/api/v1/channels/tiktok/bridge/reauth', {
         body: { shopId: sid, requestedFrom: 'web' },
       });
@@ -843,6 +1292,14 @@
     getLaunchNoticeHtml: function (shopId) {
       const sid = String(shopId || state.shopId || '').trim();
       return (sid && state._launchNoticeByShopId[sid]) || '';
+    },
+
+    probeLocalBridge: function (timeoutMs) {
+      return probeLocalBridge(timeoutMs);
+    },
+
+    isLocalBridgeOnline: function () {
+      return state._localBridgeOnline === true;
     },
 
     getState: function () {

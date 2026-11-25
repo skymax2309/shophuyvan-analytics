@@ -62,6 +62,13 @@ function fileSha256(p) {
   return createHash('sha256').update(readFileSync(p)).digest('hex').toUpperCase();
 }
 
+async function openDiagnostics(p) {
+  await p.evaluate(() => {
+    const d = document.getElementById('r35-tiktok-diagnostics-details');
+    if (d) d.open = true;
+  });
+}
+
 const MIME = {
   '.html': 'text/html; charset=utf-8',
   '.js': 'text/javascript; charset=utf-8',
@@ -201,6 +208,9 @@ try {
         body: Buffer.from(await response.arrayBuffer()),
       });
     }
+    if (u.origin === 'http://127.0.0.1:19510' || u.origin === 'http://localhost:19510') {
+      return route.fulfill({ status: 404, contentType: 'application/json', body: '{"ok":false}' });
+    }
     if (u.origin === 'https://seller-vn.tiktok.com') {
       return route.fulfill({
         status: 200,
@@ -277,6 +287,16 @@ try {
   const connectRes = await connectPromise;
   const connectReqBody = JSON.parse(connectRes.request().postData() || '{}');
   await page.waitForFunction(
+    () => (document.getElementById('r35-tiktok-bridge-card')?.innerText || '').includes('Đã mở Seller Center — chờ chủ shop tự đăng nhập'),
+    null,
+    { timeout: 8000 }
+  );
+  const diagCollapsedInitially = await page.evaluate(() => {
+    const d = document.getElementById('r35-tiktok-diagnostics-details');
+    return Boolean(d) && !d.open;
+  });
+  await openDiagnostics(page);
+  await page.waitForFunction(
     () => {
       const notice = document.getElementById('r35-bridge-launch-notice')?.innerText || '';
       const card = document.getElementById('r35-tiktok-bridge-card')?.innerText || '';
@@ -291,8 +311,8 @@ try {
   const officialLinkHref = await page.locator('#r35-link-official-seller-center').getAttribute('href');
   recordCheck(
     '3_row_click_binds_canonical_shop_id_and_official_url',
-    connectReqBody.shopId === '74990123456' && officialLinkHref === 'https://seller-vn.tiktok.com',
-    `reqShopId=${connectReqBody.shopId}, officialHref=${officialLinkHref}`
+    diagCollapsedInitially && connectReqBody.shopId === '74990123456' && officialLinkHref === 'https://seller-vn.tiktok.com',
+    `diagCollapsed=${diagCollapsedInitially}, reqShopId=${connectReqBody.shopId}, officialHref=${officialLinkHref}`
   );
 
   // Phase 2b: Modal separation check — opening "+ Liên kết shop mới" -> TikTok AND row "⚙️ Cấu hình" on TikTok
@@ -547,6 +567,8 @@ try {
   }, token);
   if (modal401Feedback === 'REDIRECTED_401') {
     await page.goto(`${origin}/dashboard.html#shops`, { waitUntil: 'domcontentloaded' });
+    await page.waitForSelector('#r35-tiktok-diagnostics-details', { state: 'visible', timeout: 10000 });
+    await openDiagnostics(page);
     await page.waitForSelector('#r35-btn-bridge-verify', { state: 'visible', timeout: 10000 });
   } else {
     await page.evaluate(() => window.closeModal('modal-shop-api-config'));
@@ -602,6 +624,7 @@ try {
     payload: { shopId: '74990123456', hostLabel: 'WAREHOUSE-PC', maskedAccountIdentity: '09******99' },
     fetcher: appFetcher,
   });
+  await openDiagnostics(page);
   await page.locator('#r35-btn-bridge-verify').click();
   await page.waitForFunction(
     () => (document.getElementById('r35-tiktok-bridge-card')?.innerText || '').includes('Máy tính có tín hiệu nhưng chưa xác minh Seller Center'),
@@ -655,6 +678,7 @@ try {
     (res) => res.url().includes('/api/v1/channels/tiktok/bridge/verify-session') && res.request().method() === 'POST',
     { timeout: 10000 }
   );
+  await openDiagnostics(page);
   await page.locator('#r35-btn-bridge-verify').click();
   const verifyAfterReportJson = await (await verifyAfterReportPromise).json();
   if (
@@ -701,8 +725,13 @@ try {
     fetcher: appFetcher,
   });
 
-  // Row '✓ Phiên' action + honest syncReadOnly + retired CSV controls remain absent/no-op
-  await page.locator('button.btn-api-tiktok-verify[data-tiktok-verify-shop="74990123456"]').click();
+  // Verify primary row removes manual verify button + open collapsed diagnostics for verify & honest syncReadOnly
+  const rowManualVerifyCount = await page.locator('#shop-table-tbody button.btn-api-tiktok-verify').count();
+  if (rowManualVerifyCount !== 0) {
+    throw new Error(`Expected 0 primary row btn-api-tiktok-verify buttons, found ${rowManualVerifyCount}`);
+  }
+  await openDiagnostics(page);
+  await page.locator('#r35-btn-bridge-verify').click();
   await page.waitForFunction(
     () => {
       const txt = document.getElementById('r35-tiktok-bridge-card')?.innerText || '';
@@ -715,6 +744,7 @@ try {
     (res) => res.url().includes('/api/v1/channels/tiktok/bridge/sync-readonly') && res.request().method() === 'POST',
     { timeout: 10000 }
   );
+  await openDiagnostics(page);
   await page.locator('#r35-btn-bridge-sync').click();
   const syncHttpRes = await syncPromise;
   const syncJson = await syncHttpRes.json();

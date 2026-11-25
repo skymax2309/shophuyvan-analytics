@@ -16,6 +16,7 @@
  *     POST /attest-seller-center
  *     POST /sync-seller-center-orders
  *     POST /report-session-blocked
+ *     POST /record-sync-error
  *
  * Internal collector routes: export createTikTokInternalBridgeRoutes(deps)
  *   Mounted at /api/internal/tiktok-bridge
@@ -895,12 +896,13 @@ export function createTikTokBridgeRoutes(deps: TikTokBridgeRouteDeps) {
         reason !== 'SESSION_EXPIRED' &&
         reason !== 'CAPTCHA_REQUIRED' &&
         reason !== 'LOGIN_REDIRECT' &&
-        reason !== 'SELLER_VERIFICATION_FAILED'
+        reason !== 'SELLER_VERIFICATION_FAILED' &&
+        reason !== 'SHOP_IDENTITY_MISMATCH'
       ) {
         return c.json(
           createErrorResponse(
             'INVALID_BLOCKED_REASON',
-            `Unsupported blocked reason '${String(body?.reason ?? '')}'. Allowed: SESSION_EXPIRED, CAPTCHA_REQUIRED, LOGIN_REDIRECT, SELLER_VERIFICATION_FAILED.`,
+            `Unsupported blocked reason '${String(body?.reason ?? '')}'. Allowed: SESSION_EXPIRED, CAPTCHA_REQUIRED, LOGIN_REDIRECT, SELLER_VERIFICATION_FAILED, SHOP_IDENTITY_MISMATCH.`,
           ),
           400,
         );
@@ -919,6 +921,50 @@ export function createTikTokBridgeRoutes(deps: TikTokBridgeRouteDeps) {
         providerLabel: TIKTOK_SELLER_CENTER_PROVIDER_LABEL,
         shopId,
         blockedReason: reason,
+        providerConnectionState: status.providerConnectionState,
+        status,
+      }));
+    } catch (err) {
+      return fail(c, deps, err);
+    }
+  });
+
+  // 12. POST /record-sync-error - Persist honest sync error while preserving last synced data
+  routes.post('/record-sync-error', async (c) => {
+    try {
+      const claims = requireClaims(c);
+      if (!claims) return unauthorized(c);
+
+      const rawBody = await parseBodyOrEmpty(c);
+      const body = stripUntrustedCollectorAuth(rawBody) as Record<string, any>;
+      const forbidden = rejectForbiddenFields(c, body);
+      if (forbidden) return forbidden;
+      const override = rejectForbiddenProfileOverride(c, body);
+      if (override) return override;
+
+      const extracted = extractValidatedShopId(c, body);
+      if (extracted.errorResponse) return extracted.errorResponse;
+      const shopId = extracted.shopId!;
+
+      deps.enforceRbac(c, { shopId, allowedRoles: MUTATION_ROLES });
+
+      const rawCode = typeof body?.errorCode === 'string' ? body.errorCode.trim().toUpperCase() : '';
+      const errorCode = /^[A-Z][A-Z0-9_]{1,63}$/.test(rawCode) ? rawCode : 'SYNC_ERROR';
+      const errorMessage = typeof body?.errorMessage === 'string' ? body.errorMessage : undefined;
+      const hostLabel = typeof body?.hostLabel === 'string' && body.hostLabel.trim()
+        ? body.hostLabel.trim().slice(0, 80)
+        : 'OWNER_CHROME_CDP';
+
+      const status = await service.recordSyncError(c.env.DB, shopId, {
+        errorCode,
+        errorMessage,
+        hostLabel,
+      });
+
+      return c.json(createSuccessResponse({
+        providerLabel: TIKTOK_SELLER_CENTER_PROVIDER_LABEL,
+        shopId,
+        errorCode,
         providerConnectionState: status.providerConnectionState,
         status,
       }));

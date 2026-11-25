@@ -232,14 +232,8 @@
     var tiktokActionButtons = s.channel === 'tiktok'
       ? (canonicalShopId
         ? `
-          <button type="button" class="btn-api-tiktok-login" data-tiktok-login-shop="${escapeHtml(canonicalShopId)}" onclick="window.OmiHubTikTokBridge && window.OmiHubTikTokBridge.openShopLogin(this.getAttribute('data-tiktok-login-shop') || '')" style="padding:4px 9px; font-size:11px; border-radius:6px; border:1px solid #0f172a; background:#0f172a; color:#ffffff; font-weight:700; cursor:pointer;" title="Đăng nhập TikTok Shop qua Seller Center chính thức">
+          <button type="button" class="btn-api-tiktok-login" data-tiktok-login-shop="${escapeHtml(canonicalShopId)}" onclick="window.OmiHubTikTokBridge && window.OmiHubTikTokBridge.openShopLogin(this.getAttribute('data-tiktok-login-shop') || '')" style="padding:4px 9px; font-size:11px; border-radius:6px; border:1px solid #0f172a; background:#0f172a; color:#ffffff; font-weight:700; cursor:pointer;" title="Một chạm mở hồ sơ Chrome riêng, tự xác minh shop & đồng bộ Seller Center">
             🎵 Đăng nhập TikTok Shop
-          </button>
-          <button type="button" class="btn-api-tiktok-verify" data-tiktok-verify-shop="${escapeHtml(canonicalShopId)}" onclick="window.OmiHubTikTokBridge && window.OmiHubTikTokBridge.openShopVerify(this.getAttribute('data-tiktok-verify-shop') || '')" style="padding:4px 7px; font-size:11px; border-radius:6px; border:1px solid #cbd5e1; background:#ffffff; color:#0f172a; font-weight:600; cursor:pointer;" title="Kiểm tra phiên Seller Center">
-            ✓ Phiên
-          </button>
-          <button type="button" class="btn-api-tiktok-csv" data-tiktok-csv-shop="${escapeHtml(canonicalShopId)}" onclick="window.OmiHubTikTokBridge && window.OmiHubTikTokBridge.openShopCsv(this.getAttribute('data-tiktok-csv-shop') || '')" style="padding:4px 7px; font-size:11px; border-radius:6px; border:1px solid #cbd5e1; background:#ffffff; color:#0f172a; font-weight:600; cursor:pointer;" title="Nhập đơn CSV từ Seller Center">
-            📁 CSV
           </button>
         `
         : `

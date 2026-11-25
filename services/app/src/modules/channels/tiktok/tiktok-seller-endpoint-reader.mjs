@@ -266,7 +266,15 @@ export function validateBoundedSyncOptions({maxPages=2, maxOrders=20, pageDelayM
 }
 export function detectSellerChallengeOrLoginRedirect({currentUrl='', domText='', responseCode=0}={}){
   const u=String(currentUrl||'').toLowerCase();
-  if(u.includes('/passport')||u.includes('/account/login')||/\/\/[^/]+\/login(?:[/?#]|$)/.test(u))return 'LOGIN_REDIRECT';
+  if(
+    u.includes('/passport')||
+    u.includes('/account/login')||
+    u.includes('/signin')||
+    u.includes('/sign-in')||
+    u.includes('login-va.tiktok.com')||
+    u.includes('passport.tiktok.com')||
+    /\/\/[^/]+\/login(?:[/?#]|$)/.test(u)
+  )return 'LOGIN_REDIRECT';
   if(u.includes('captcha')||u.includes('verifycenter')||u.includes('turing'))return 'CAPTCHA_REQUIRED';
   const d=String(domText||'').toLowerCase();
   if(
@@ -277,7 +285,14 @@ export function detectSellerChallengeOrLoginRedirect({currentUrl='', domText='',
     d.includes('kéo thanh trượt')||
     d.includes('xác nhận bạn không phải robot')
   )return 'CAPTCHA_REQUIRED';
-  if(d.includes('sign in to tiktok shop')||d.includes('log in to tiktok shop'))return 'LOGIN_REDIRECT';
+  if(
+    d.includes('sign in to tiktok shop')||
+    d.includes('log in to tiktok shop')||
+    d.includes('đăng nhập tiktok shop')||
+    d.includes('đăng nhập bằng')||
+    d.includes('quét mã qr')||
+    d.includes('log in with qr')
+  )return 'LOGIN_REDIRECT';
   if(typeof responseCode==='number'&&responseCode!==0)return 'SESSION_EXPIRED';
   return null;
 }
@@ -721,6 +736,258 @@ export function summarizeSellerOrderPage(page){
     rawStatusCodes:[...new Set(page.orders.flatMap(o=>o.lineStatuses.map(s=>s.mainOrderStatus)).filter(x=>x!==null))].sort((a,b)=>a-b),
     d1Writes:0,sellerSideWrites:0,
   };
+}
+const SELLER_WORKSPACE_HOSTS = new Set([
+  'seller-vn.tiktok.com',
+  'seller.tiktokglobalshop.com',
+  'seller-us.tiktok.com',
+]);
+
+/** Non-destructive state probe on an existing Chrome tab (never creates, closes, or reloads tabs). */
+export async function probeSellerCenterTabState({cdpUrl, targetId, timeoutMs=8000}={}){
+  const base=validateLoopbackCdpUrl(cdpUrl);
+  if(!targetId||typeof targetId!=='string')throw Error('CDP_TARGET_MISSING');
+  const list=await metadata(base,'/json/list');
+  const page=Array.isArray(list)?list.find(p=>p.id===targetId&&p.webSocketDebuggerUrl):null;
+  if(!page)throw Error('CDP_TARGET_MISSING');
+  let tab;
+  try{
+    tab=await attach(page.webSocketDebuggerUrl,timeoutMs);
+    await tab.send('Runtime.enable');
+    const probe=await probeTabChallenge(tab);
+    const blocked=detectSellerChallengeOrLoginRedirect(probe);
+    if(blocked==='CAPTCHA_REQUIRED')return {state:'CAPTCHA_REQUIRED',currentUrl:probe.currentUrl};
+    if(blocked==='LOGIN_REDIRECT')return {state:'LOGIN_REDIRECT',currentUrl:probe.currentUrl};
+    let host='';
+    try{host=new URL(probe.currentUrl).hostname.toLowerCase()}catch{}
+    if(SELLER_WORKSPACE_HOSTS.has(host)){
+      return {state:'SELLER_WORKSPACE',currentUrl:probe.currentUrl};
+    }
+    return {state:'OTHER',currentUrl:probe.currentUrl};
+  }finally{
+    tab?.close();
+  }
+}
+
+/**
+ * Observes Seller Center identity & bounded orders IN MEMORY inside an existing Chrome tab
+ * without creating or closing tabs (zero-duplicate-tab guarantee for one-click launch).
+ */
+export async function observeExistingSellerCenterTabOrders({
+  cdpUrl,
+  targetId,
+  expectedShopId=null,
+  maxPages=2,
+  maxOrders=20,
+  pageDelayMs=800,
+  timeoutMs=28000,
+}={}){
+  const bounds=validateBoundedSyncOptions({maxPages,maxOrders,pageDelayMs});
+  const base=validateLoopbackCdpUrl(cdpUrl);
+  if(!targetId||typeof targetId!=='string')throw Error('CDP_TARGET_MISSING');
+  if(!Number.isInteger(timeoutMs)||timeoutMs<7000||timeoutMs>60000)throw Error('CDP_TIMEOUT_INVALID');
+
+  const list=await metadata(base,'/json/list');
+  const pageTarget=Array.isArray(list)?list.find(p=>p.id===targetId&&p.webSocketDebuggerUrl):null;
+  if(!pageTarget)throw Error('CDP_TARGET_MISSING');
+
+  let tab;
+  const requests=new Map(),orderResponses=[];
+  let registryPayload=null;
+  try{
+    tab=await attach(pageTarget.webSocketDebuggerUrl,timeoutMs);
+    await tab.send('Runtime.enable');
+    const preProbe=await probeTabChallenge(tab);
+    const preBlocked=detectSellerChallengeOrLoginRedirect(preProbe);
+    if(preBlocked==='CAPTCHA_REQUIRED'||preBlocked==='LOGIN_REDIRECT'){
+      return {outcome:preBlocked,currentUrl:preProbe.currentUrl};
+    }
+
+    await tab.send('Network.enable',{maxTotalBufferSize:6500000,maxResourceBufferSize:2100000});
+    await tab.send('Page.enable');
+    tab.on((method,p)=>{
+      if(method==='Network.requestWillBeSent'){
+        let u;try{u=new URL(p.request?.url??'')}catch{return}
+        if(u.hostname!==ORIGIN||p.request?.method!=='POST'||
+          ![TIKTOK_SELLER_ORDER_LIST,TIKTOK_SELLER_REGISTRY].includes(u.pathname))return;
+        requests.set(p.requestId,{
+          path:u.pathname,
+          sellerId:u.searchParams.get('seller_id')??u.searchParams.get('oec_seller_id'),
+        });
+      }
+      if(method==='Network.loadingFinished'&&requests.has(p.requestId)){
+        const info=requests.get(p.requestId);
+        tab.send('Network.getResponseBody',{requestId:p.requestId}).then(reply=>{
+          try{
+            if(reply.base64Encoded)return;
+            const json=JSON.parse(reply.body);
+            if(info.path===TIKTOK_SELLER_REGISTRY&&!registryPayload){
+              registryPayload=json;
+            }else if(info.path===TIKTOK_SELLER_ORDER_LIST){
+              orderResponses.push({sellerId:info.sellerId,json});
+            }
+          }catch{}
+        }).catch(()=>{});
+      }
+    });
+
+    await tab.send('Page.navigate',{url:ORDER_PAGE});
+    const p1Deadline=Date.now()+timeoutMs;
+    while(Date.now()<p1Deadline){
+      if(orderResponses.length>=1){
+        const rc=orderResponses[0].json?.code;
+        if(typeof rc==='number'&&rc!==0)return {outcome:'SESSION_EXPIRED'};
+      }
+      if(registryPayload&&typeof registryPayload.code==='number'&&registryPayload.code!==0){
+        return {outcome:'SESSION_EXPIRED'};
+      }
+      if(orderResponses.length>=1&&registryPayload)break;
+      const probe=await probeTabChallenge(tab);
+      const blocked=detectSellerChallengeOrLoginRedirect(probe);
+      if(blocked)return {outcome:blocked,currentUrl:probe.currentUrl};
+      await pause(350);
+    }
+
+    if(!orderResponses.length||!registryPayload){
+      const afterProbe=await probeTabChallenge(tab);
+      const blocked=detectSellerChallengeOrLoginRedirect(afterProbe);
+      if(blocked)return {outcome:blocked,currentUrl:afterProbe.currentUrl};
+      throw Error(!orderResponses.length?'SELLER_ORDER_ENDPOINT_NOT_OBSERVED':'SELLER_REGISTRY_ENDPOINT_NOT_OBSERVED');
+    }
+
+    const p1Probe=await probeTabChallenge(tab);
+    const p1Blocked=detectSellerChallengeOrLoginRedirect({
+      ...p1Probe,
+      responseCode:orderResponses[0].json?.code??0,
+    });
+    if(p1Blocked)return {outcome:p1Blocked,currentUrl:p1Probe.currentUrl};
+
+    const sellers=parseSellerCenterSellerRegistry(registryPayload);
+    const identity=sellers.find(x=>x.sellerId===orderResponses[0].sellerId&&x.region==='VN');
+    if(!identity)return {outcome:'SELLER_IDENTITY_NOT_VERIFIED'};
+
+    const cleanExpected=expectedShopId!==null&&expectedShopId!==undefined?String(expectedShopId).trim():'';
+    if(cleanExpected&&identity.sellerId!==cleanExpected){
+      return {
+        outcome:'SHOP_IDENTITY_MISMATCH',
+        expectedShopId:cleanExpected,
+        observedShopIdMasked:maskSellerCenterIdentity(identity),
+      };
+    }
+
+    const allowedSellerIds=sellers.map(x=>x.sellerId);
+    const seenOrderIds=new Set();
+    const collectedOrders=[];
+    const firstParsed=parseSellerCenterOrderPage(orderResponses[0].json,identity.sellerId,allowedSellerIds);
+    let lastParsed=firstParsed;
+    const firstTotalCount=firstParsed.totalCount;
+    for(const o of firstParsed.orders){
+      if(collectedOrders.length>=bounds.maxOrders)break;
+      if(!seenOrderIds.has(o.orderId)){
+        seenOrderIds.add(o.orderId);
+        collectedOrders.push(o);
+      }
+    }
+    let pagesFetched=1;
+
+    while(pagesFetched<bounds.maxPages&&collectedOrders.length<bounds.maxOrders&&lastParsed.hasMore){
+      await pause(bounds.pageDelayMs);
+      const probe=await probeTabChallenge(tab);
+      const blockedBeforeClick=detectSellerChallengeOrLoginRedirect(probe);
+      if(blockedBeforeClick)return {outcome:blockedBeforeClick,currentUrl:probe.currentUrl};
+
+      const expectedCount=orderResponses.length+1;
+      const clickRes=await tab.send('Runtime.evaluate',{
+        expression:`(()=>{
+          const next=document.querySelector('li.p-pagination-item-next:not(.p-pagination-item-disabled),li.arco-pagination-item-next:not(.p-pagination-item-disabled),button[aria-label*="next" i]:not([disabled])');
+          if(!next)return false;
+          next.click();
+          return true;
+        })()`,
+        returnByValue:true,
+      }).catch(()=>null);
+      if(clickRes?.result?.value!==true)break;
+
+      const pageWaitUntil=Date.now()+Math.min(timeoutMs,15000);
+      while(Date.now()<pageWaitUntil){
+        if(orderResponses.length>=expectedCount)break;
+        const pProbe=await probeTabChallenge(tab);
+        const pBlocked=detectSellerChallengeOrLoginRedirect(pProbe);
+        if(pBlocked)return {outcome:pBlocked,currentUrl:pProbe.currentUrl};
+        await pause(300);
+      }
+      if(orderResponses.length<expectedCount)break;
+      const nextRaw=orderResponses[expectedCount-1];
+      const nextBlocked=detectSellerChallengeOrLoginRedirect({responseCode:nextRaw.json?.code??0});
+      if(nextBlocked)return {outcome:nextBlocked};
+      if(nextRaw.sellerId!==identity.sellerId){
+        return {
+          outcome:'SHOP_IDENTITY_MISMATCH',
+          expectedShopId:identity.sellerId,
+          observedShopIdMasked:'seller_***',
+        };
+      }
+
+      lastParsed=parseSellerCenterOrderPage(nextRaw.json,identity.sellerId,allowedSellerIds);
+      pagesFetched++;
+      for(const o of lastParsed.orders){
+        if(collectedOrders.length>=bounds.maxOrders)break;
+        if(!seenOrderIds.has(o.orderId)){
+          seenOrderIds.add(o.orderId);
+          collectedOrders.push(o);
+        }
+      }
+    }
+
+    const attestAt=Date.now();
+    const attestation=buildSellerCenterEndpointAttestation({
+      identity,
+      page:firstParsed,
+      verifiedAtEpochMs:attestAt,
+      nonce:randomBytes(16).toString('hex'),
+    });
+
+    const chunkCap=Math.min(10,SELLER_CENTER_SYNC_BATCH_CAP);
+    const chunks=[];
+    for(let i=0;i<collectedOrders.length;i+=chunkCap){
+      chunks.push(collectedOrders.slice(i,i+chunkCap));
+    }
+    if(!chunks.length)chunks.push([]);
+
+    const syncBatches=chunks.map((chunkOrders,idx)=>{
+      const chunkPage={
+        source:'TIKTOK_SELLER_CENTER_PRIVATE_ENDPOINT',
+        sellerId:identity.sellerId,
+        region:'VN',
+        totalCount:firstTotalCount,
+        pageCount:chunkOrders.length,
+        hasMore:idx<chunks.length-1?true:lastParsed.hasMore,
+        nextCursorToken:null,
+        orders:chunkOrders,
+      };
+      const batchAttestation=buildSellerCenterEndpointAttestation({
+        identity,
+        page:chunkPage,
+        verifiedAtEpochMs:Date.now(),
+        nonce:randomBytes(16).toString('hex'),
+      });
+      return {attestation:batchAttestation,page:chunkPage};
+    });
+
+    return {
+      outcome:'SYNC_READY',
+      identity:{sellerId:identity.sellerId,shopName:identity.shopName,region:identity.region},
+      shopIdMasked:maskSellerCenterIdentity(identity),
+      pagesFetched,
+      sellerReportedTotalCount:firstTotalCount,
+      hasMore:lastParsed.hasMore,
+      ordersCount:collectedOrders.length,
+      attestation,
+      syncBatches,
+    };
+  }finally{
+    tab?.close();
+  }
 }
 if (process.argv[1]&&import.meta.url===pathToFileURL(process.argv[1]).href) {
   const flag=(name)=>{

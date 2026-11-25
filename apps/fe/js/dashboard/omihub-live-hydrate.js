@@ -409,11 +409,31 @@ window.currentOrderSubStatus = window.currentOrderSubStatus || 'chua-xu-ly';
       const sellerBadgeHtml = typeof window.OmiHubTikTokBridge?.getStatusBadgeHtml === 'function'
         ? window.OmiHubTikTokBridge.getStatusBadgeHtml(effStatus, bridgeRow)
         : `<span class="r35-badge">${escapeModalHtml(effStatus)}</span>`;
+      const modalSessionVerified = typeof bridgeRow?.sessionVerified === 'boolean'
+        ? bridgeRow.sessionVerified
+        : (effStatus === 'CONNECTED_VERIFIED' || effStatus === 'SYNCING_READ_ONLY');
+      const modalSyncedCount = Number(bridgeRow?.lastSyncOrdersCount || 0);
+      const modalDataSynced = typeof bridgeRow?.dataSynced === 'boolean'
+        ? bridgeRow.dataSynced
+        : Boolean(modalSessionVerified && bridgeRow?.lastSuccessAt && modalSyncedCount > 0);
+      const modalSyncText = modalDataSynced
+        ? `🟢 Đã đồng bộ (${modalSyncedCount} đơn)`
+        : modalSessionVerified
+          ? '🟡 Đã xác minh — chưa đồng bộ'
+          : (bridgeRow?.lastSuccessAt && modalSyncedCount > 0)
+            ? `⚠️ Giữ nguyên ${modalSyncedCount} đơn gần nhất`
+            : '⚪ Chưa đồng bộ';
 
       statusEl.innerHTML = `
-        <div style="display:flex; align-items:center; gap:8px; flex-wrap:wrap;">
-          <span style="font-size:11.5px; color:#475569; min-width:130px;">Phiên Seller Center:</span>
-          ${sellerBadgeHtml}
+        <div style="display:flex; flex-direction:column; gap:6px;">
+          <div style="display:flex; align-items:center; gap:8px; flex-wrap:wrap;">
+            <span style="font-size:11.5px; color:#475569; min-width:130px;">Phiên Seller Center:</span>
+            ${sellerBadgeHtml}
+          </div>
+          <div style="display:flex; align-items:center; gap:8px; flex-wrap:wrap;">
+            <span style="font-size:11.5px; color:#475569; min-width:130px;">Đồng bộ dữ liệu:</span>
+            <span class="r35-badge ${modalDataSynced ? 'r35-badge-verified' : 'r35-badge-warn'}" data-session-verified="${modalSessionVerified ? 'true' : 'false'}" data-data-synced="${modalDataSynced ? 'true' : 'false'}">${escapeModalHtml(modalSyncText)}</span>
+          </div>
         </div>
       `;
 
@@ -440,6 +460,9 @@ window.currentOrderSubStatus = window.currentOrderSubStatus || 'chua-xu-ly';
 
       if (channel === 'tiktok') {
         currentTikTokConnectMode = 'seller_center';
+        if (window.OmiHubTikTokBridge?.probeLocalBridge) {
+          window.OmiHubTikTokBridge.probeLocalBridge().catch(() => {});
+        }
         if (smartBanner) smartBanner.style.display = 'none';
         if (switcher) switcher.style.display = 'none';
         if (btnPartnerMode) btnPartnerMode.style.display = 'none';
@@ -524,6 +547,41 @@ window.currentOrderSubStatus = window.currentOrderSubStatus || 'chua-xu-ly';
         return;
       }
 
+      const shopId = resolveActiveTikTokModalShopId();
+      const localBridgeOnline = Boolean(window.OmiHubTikTokBridge?.isLocalBridgeOnline?.());
+
+      if (localBridgeOnline && shopId && window.OmiHubTikTokBridge?.oneClickLogin) {
+        const btn = document.getElementById('btn-tt-open-official-seller');
+        tiktokModalActionBusy = true;
+        if (btn) {
+          btn.disabled = true;
+          btn.innerText = '⏳ Đang mở Chrome riêng & đồng bộ...';
+        }
+        setTikTokModalFeedback('info', '🌐 Đang mở hồ sơ Chrome riêng của shop và tự xác minh phiên Seller Center...');
+        try {
+          await window.OmiHubTikTokBridge.selectShop(shopId, { skipStatusIfUncreated: true });
+          const res = await window.OmiHubTikTokBridge.oneClickLogin(shopId);
+          renderTikTokModalSellerPanel();
+          if (res && res.ok && !res.localBridgeOffline) {
+            setTikTokModalFeedback(
+              'ok',
+              res.dataSynced
+                ? `🟢 Đã xác minh & đồng bộ Seller Center cho Shop ID <code>${escapeModalHtml(shopId)}</code> (${Number(res.ingested || 0)} đơn mới, ${Number(res.duplicate || 0)} đơn không đổi).`
+                : `🟢 Phiên Seller Center cho Shop ID <code>${escapeModalHtml(shopId)}</code> đã xác minh thành công.`
+            );
+          } else {
+            setTikTokModalFeedback('error', `⚠️ ${escapeModalHtml((res && res.error) || 'Không thể hoàn tất đăng nhập một chạm lúc này.')}`);
+          }
+        } finally {
+          tiktokModalActionBusy = false;
+          if (btn) {
+            btn.disabled = false;
+            btn.innerText = '🌐 Mở TikTok Seller Center';
+          }
+        }
+        return;
+      }
+
       const popup = typeof window.open === 'function'
         ? window.open(officialUrl, '_blank')
         : null;
@@ -532,7 +590,6 @@ window.currentOrderSubStatus = window.currentOrderSubStatus || 'chua-xu-ly';
       }
       const popupBlocked = !popup || popup.closed === true;
 
-      const shopId = resolveActiveTikTokModalShopId();
       if (!shopId) {
         if (popupBlocked) {
           setTikTokModalFeedback(
@@ -559,7 +616,7 @@ window.currentOrderSubStatus = window.currentOrderSubStatus || 'chua-xu-ly';
           await window.OmiHubTikTokBridge.selectShop(shopId, { skipStatusIfUncreated: true });
         }
         const res = window.OmiHubTikTokBridge?.connect
-          ? await window.OmiHubTikTokBridge.connect(shopId)
+          ? await window.OmiHubTikTokBridge.connect(shopId, { skipLocalLauncher: true })
           : { ok: false, status: 0, error: 'Chưa tải module OmiHubTikTokBridge.' };
         renderTikTokModalSellerPanel();
 

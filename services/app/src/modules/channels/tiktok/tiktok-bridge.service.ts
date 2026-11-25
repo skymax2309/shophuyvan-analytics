@@ -92,6 +92,9 @@ export interface BridgeStatusResult {
   readonly storedStatus: BridgeStatus;
   readonly effectiveStatus: BridgeStatus;
   readonly providerConnectionState: ProviderConnectionState;
+  readonly sessionVerified: boolean;
+  readonly dataSynced: boolean;
+  readonly hasSyncedData: boolean;
   readonly providerLabel: typeof TIKTOK_SELLER_CENTER_PROVIDER_LABEL;
   readonly sourceMode: string;
   readonly officialPartnerApiAuthorized: false;
@@ -121,6 +124,10 @@ export interface ConnectResult {
   readonly status: BridgeStatus;
   readonly sourceMode: string;
   readonly officialPartnerApiAuthorized: false;
+  readonly alreadyConnected?: boolean;
+  readonly sessionVerified?: boolean;
+  readonly dataSynced?: boolean;
+  readonly providerConnectionState?: ProviderConnectionState;
   readonly profileKey: string;
   readonly profileDir: string;
   readonly manualLoginUrl: string;
@@ -292,7 +299,7 @@ export function buildBridgeSignatureMessage(timestamp: string, nonce: string, ra
 // Secret field rejection (recursive, case-insensitive)
 // ---------------------------------------------------------------------------
 
-const FORBIDDEN_KEY_PATTERN = /cookie|password|passwd|session_token|refresh_token|access_token|secret|localStorage|cdp_url/i;
+const FORBIDDEN_KEY_PATTERN = /cookie|password|passwd|session_token|refresh_token|access_token|secret|localStorage|cdp_url|cdpurl/i;
 
 export function containsForbiddenField(value: unknown, depth = 0): string | null {
   if (depth > 20) return null;
@@ -408,11 +415,17 @@ function rowToStatusResult(row: BridgeSessionRow, now: number): BridgeStatusResu
     row.last_success_at,
     row.last_sync_orders_count,
   );
+  const sessionVerified = effectiveStatus === 'CONNECTED_VERIFIED' || effectiveStatus === 'SYNCING_READ_ONLY';
+  const hasSyncedData = row.last_success_at !== null && row.last_sync_orders_count > 0;
+  const dataSynced = effectiveStatus === 'CONNECTED_VERIFIED' && hasSyncedData;
   return {
     shopId: row.shop_id,
     storedStatus: row.status,
     effectiveStatus,
     providerConnectionState,
+    sessionVerified,
+    dataSynced,
+    hasSyncedData,
     providerLabel: TIKTOK_SELLER_CENTER_PROVIDER_LABEL,
     sourceMode: row.source_mode || 'SELLER_CENTER_CHROME_OR_CSV_BRIDGE',
     officialPartnerApiAuthorized: false,
@@ -646,7 +659,7 @@ export class TikTokBridgeService {
   }
 
   // ---- connect ----
-  async connect(db: D1Database, shopId: string, _operatorId: string): Promise<ConnectResult> {
+  async connect(db: D1Database, shopId: string, _operatorId: string, nowOverride?: number): Promise<ConnectResult> {
     const cleanShopId = validateAndNormalizeShopId(shopId);
     await assertTikTokShop(db, cleanShopId);
     const profileKey = deriveProfileKey(cleanShopId);
@@ -658,8 +671,42 @@ export class TikTokBridgeService {
       '--disable-sync',
       'https://seller-vn.tiktok.com',
     ];
+    const launchSpec: ConnectLaunchSpec = {
+      shopId: cleanShopId,
+      profileKey,
+      profileDir,
+      manualLoginUrl: 'https://seller-vn.tiktok.com',
+      chromeArgs,
+    };
 
+    const now = nowOverride ?? Date.now();
     const existing = await getRow(db, cleanShopId);
+    const existingEff = existing ? computeEffectiveStatus(existing, now) : null;
+    if (existing && existingEff?.effectiveStatus === 'CONNECTED_VERIFIED' && existing.last_heartbeat_at !== null) {
+      const dataSynced = existing.last_success_at !== null && existing.last_sync_orders_count > 0;
+      const providerConnectionState = computeProviderConnectionState(
+        'CONNECTED_VERIFIED',
+        existing.last_success_at,
+        existing.last_sync_orders_count,
+      );
+      return {
+        shopId: cleanShopId,
+        status: 'CONNECTED_VERIFIED',
+        sourceMode: existing.source_mode || 'SELLER_CENTER_CHROME_OR_CSV_BRIDGE',
+        officialPartnerApiAuthorized: false,
+        alreadyConnected: true,
+        sessionVerified: true,
+        dataSynced,
+        providerConnectionState,
+        profileKey,
+        profileDir,
+        manualLoginUrl: 'https://seller-vn.tiktok.com',
+        chromeArgs,
+        launchSpec,
+        notes: 'Existing verified Seller Center session preserved. Reusing isolated Chrome profile.',
+      };
+    }
+
     await upsertRow(db, {
       shop_id: cleanShopId,
       status: 'WAITING_USER_LOGIN',
@@ -672,7 +719,7 @@ export class TikTokBridgeService {
       last_sync_orders_count: existing?.last_sync_orders_count ?? 0,
       last_error: null,
       reauth_requested_at: existing?.reauth_requested_at ?? null,
-      updated_at: Date.now(),
+      updated_at: now,
     });
 
     return {
@@ -680,17 +727,15 @@ export class TikTokBridgeService {
       status: 'WAITING_USER_LOGIN',
       sourceMode: 'SELLER_CENTER_CHROME_OR_CSV_BRIDGE',
       officialPartnerApiAuthorized: false,
+      alreadyConnected: false,
+      sessionVerified: false,
+      dataSynced: false,
+      providerConnectionState: 'PENDING_SESSION',
       profileKey,
       profileDir,
       manualLoginUrl: 'https://seller-vn.tiktok.com',
       chromeArgs,
-      launchSpec: {
-        shopId: cleanShopId,
-        profileKey,
-        profileDir,
-        manualLoginUrl: 'https://seller-vn.tiktok.com',
-        chromeArgs,
-      },
+      launchSpec,
       notes: 'User must log in MANUALLY in the isolated Chrome profile. The system never collects credentials.',
     };
   }
@@ -792,12 +837,17 @@ export class TikTokBridgeService {
     return rowToStatusResult(updated!, now);
   }
 
-  // ---- markSessionBlocked (T3 fail-closed CAPTCHA/login-redirect guard) ----
+  // ---- markSessionBlocked (T3 fail-closed CAPTCHA/login-redirect/mismatch guard) ----
   async markSessionBlocked(
     db: D1Database,
     shopId: string,
     opts: {
-      readonly reason: 'SESSION_EXPIRED' | 'CAPTCHA_REQUIRED' | 'LOGIN_REDIRECT' | 'SELLER_VERIFICATION_FAILED';
+      readonly reason:
+        | 'SESSION_EXPIRED'
+        | 'CAPTCHA_REQUIRED'
+        | 'LOGIN_REDIRECT'
+        | 'SELLER_VERIFICATION_FAILED'
+        | 'SHOP_IDENTITY_MISMATCH';
       readonly hostLabel?: string;
       readonly now?: number;
     }
@@ -809,6 +859,7 @@ export class TikTokBridgeService {
       'CAPTCHA_REQUIRED',
       'LOGIN_REDIRECT',
       'SELLER_VERIFICATION_FAILED',
+      'SHOP_IDENTITY_MISMATCH',
     ]);
     if (!allowedReasons.has(opts.reason)) {
       throw bridgeError('INVALID_BLOCKED_REASON', 400, `Unsupported blocked reason '${String(opts.reason)}'`);
@@ -845,6 +896,78 @@ export class TikTokBridgeService {
         last_sync_orders_count: 0,
         last_error: safeLastError,
         reauth_requested_at: now,
+        updated_at: now,
+      });
+    }
+
+    const updated = await getRow(db, cleanShopId);
+    return rowToStatusResult(updated!, now);
+  }
+
+  // ---- recordSyncError (preserves last_success_at & last_sync_orders_count) ----
+  async recordSyncError(
+    db: D1Database,
+    shopId: string,
+    opts: {
+      readonly errorCode: string;
+      readonly errorMessage?: string;
+      readonly hostLabel?: string;
+      readonly now?: number;
+    }
+  ): Promise<BridgeStatusResult> {
+    const cleanShopId = validateAndNormalizeShopId(shopId);
+    await assertTikTokShop(db, cleanShopId);
+    const rawCode = typeof opts?.errorCode === 'string' ? opts.errorCode.trim().toUpperCase() : '';
+    const cleanCode = /^[A-Z][A-Z0-9_]{1,63}$/.test(rawCode) ? rawCode : 'SYNC_ERROR';
+    const cleanMsg =
+      typeof opts?.errorMessage === 'string'
+        ? opts.errorMessage
+            .replace(/[\u0000-\u001f\u007f]+/g, ' ')
+            .replace(/[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}/gi, '[email]')
+            .replace(/\s+/g, ' ')
+            .trim()
+            .slice(0, 200)
+        : '';
+    const safeLastError = cleanMsg ? `${cleanCode}: ${cleanMsg}` : cleanCode;
+    const nextStatus: BridgeStatus =
+      cleanCode === 'SHOP_IDENTITY_MISMATCH' || cleanCode === 'CAPTCHA_REQUIRED'
+        ? 'REAUTH_REQUIRED'
+        : cleanCode === 'SESSION_EXPIRED' || cleanCode === 'LOGIN_REDIRECT'
+          ? 'SESSION_EXPIRED'
+          : cleanCode === 'BRIDGE_OFFLINE' || cleanCode === 'LOCAL_BRIDGE_OFFLINE'
+            ? 'PAUSED_PC_OFFLINE'
+            : 'SYNC_ERROR';
+
+    const now = opts.now ?? Date.now();
+    const existing = await getRow(db, cleanShopId);
+    const hostLabel =
+      typeof opts.hostLabel === 'string' && opts.hostLabel.trim()
+        ? opts.hostLabel.trim().slice(0, 80)
+        : (existing?.host_label ?? 'OWNER_CHROME_CDP');
+
+    if (existing) {
+      await updateRow(db, cleanShopId, {
+        status: nextStatus,
+        host_label: hostLabel,
+        last_error: safeLastError,
+        ...(nextStatus === 'REAUTH_REQUIRED' || nextStatus === 'SESSION_EXPIRED'
+          ? { reauth_requested_at: now }
+          : {}),
+      });
+    } else {
+      await upsertRow(db, {
+        shop_id: cleanShopId,
+        status: nextStatus,
+        source_mode: 'TIKTOK_SELLER_CENTER_PRIVATE_ENDPOINT',
+        masked_account_identity: null,
+        profile_key: deriveProfileKey(cleanShopId),
+        host_label: hostLabel,
+        last_heartbeat_at: nextStatus === 'PAUSED_PC_OFFLINE' ? null : now,
+        last_success_at: null,
+        last_sync_orders_count: 0,
+        last_error: safeLastError,
+        reauth_requested_at:
+          nextStatus === 'REAUTH_REQUIRED' || nextStatus === 'SESSION_EXPIRED' ? now : null,
         updated_at: now,
       });
     }
