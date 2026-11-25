@@ -67,9 +67,11 @@ export interface RecipePreview {
 
 export class RecipeValidationError extends Error {
   readonly code: string;
-  constructor(code: string, message: string) {
+  readonly httpStatus: 400 | 404 | 409 | 503;
+  constructor(code: string, message: string, httpStatus: 400 | 404 | 409 | 503 = 400) {
     super(message);
     this.code = code;
+    this.httpStatus = httpStatus;
     this.name = 'RecipeValidationError';
   }
 }
@@ -90,7 +92,187 @@ function validBalance(physical: unknown, reserved: unknown): boolean {
     physical >= 0 && reserved >= 0 && reserved <= physical;
 }
 
+export interface VariantRecipeKey {
+  readonly channel: string;
+  readonly shopId: string;
+  readonly itemId: string;
+  readonly variantId: string;
+}
+
+export interface VariantRecipeDraft extends VariantRecipeKey {
+  readonly id: string;
+  readonly version: number;
+  readonly activationState: 'DRAFT';
+  readonly components: ReadonlyArray<RecipeComponent>;
+  readonly createdAt: number;
+}
+
+interface RecipeDraftRow {
+  id: string;
+  channel: string;
+  shop_id: string;
+  item_id: string;
+  variant_id: string;
+  version: number;
+  created_at: number;
+  master_sku: string | null;
+  quantity: number | null;
+}
+
+function exactIdentifier(value: unknown, field: string): string {
+  if (typeof value !== 'string' || !value.length || value !== value.trim() || value.length > 256 ||
+      /[\u0000-\u001f\u007f]/u.test(value)) {
+    throw new RecipeValidationError('INVALID_RECIPE_IDENTITY', field + ' must be a nonempty exact identifier.');
+  }
+  return value;
+}
+
+function recipeKey(input: unknown): VariantRecipeKey {
+  if (!input || typeof input !== 'object' || Array.isArray(input)) {
+    throw new RecipeValidationError('INVALID_RECIPE_IDENTITY', 'A variant identity is required.');
+  }
+  const raw = input as Record<string, unknown>;
+  return {
+    channel: exactIdentifier(raw.channel, 'channel'),
+    shopId: exactIdentifier(raw.shopId, 'shopId'),
+    itemId: exactIdentifier(raw.itemId, 'itemId'),
+    variantId: exactIdentifier(raw.variantId, 'variantId'),
+  };
+}
+
+function recipeKeyValues(key: VariantRecipeKey): string[] {
+  return [key.channel, key.shopId, key.itemId, key.variantId];
+}
+
+function recipeStorageError(err: unknown): never {
+  if (/no such table:\s*(?:main\.)?inventory_variant_recipe_(?:versions|components)\b/i.test(String(err))) {
+    throw new RecipeValidationError('MIGRATION_0014_REQUIRED', 'Recipe storage is not ready.', 503);
+  }
+  throw err;
+}
+
+
 export class SkuMappingService {
+  /** Read immutable versions of a variant draft; never falls back to seller SKU or another shop. */
+  private async readDraft(db: D1Database, key: VariantRecipeKey,
+    selector: { version?: number; operationId?: string } = {}): Promise<VariantRecipeDraft | null> {
+    const clause = selector.operationId !== undefined ? ' AND operation_id = ?'
+      : selector.version !== undefined ? ' AND version = ?' : '';
+    const values: (string | number)[] = recipeKeyValues(key);
+    if (selector.operationId !== undefined) values.push(selector.operationId);
+    else if (selector.version !== undefined) values.push(selector.version);
+    let rows: RecipeDraftRow[];
+    try {
+      const result = await db.prepare(`
+        SELECT r.id, r.channel, r.shop_id, r.item_id, r.variant_id, r.version, r.created_at,
+               c.master_sku, c.quantity
+        FROM (
+          SELECT id, channel, shop_id, item_id, variant_id, version, created_at
+          FROM inventory_variant_recipe_versions
+          WHERE channel = ? AND shop_id = ? AND item_id = ? AND variant_id = ?${clause}
+          ORDER BY version DESC LIMIT 1
+        ) r
+        LEFT JOIN inventory_variant_recipe_components c ON c.recipe_version_id = r.id
+        ORDER BY c.master_sku
+      `).bind(...values).all<RecipeDraftRow>();
+      rows = result.results ?? [];
+    } catch (err) { return recipeStorageError(err); }
+    if (!rows.length) return null;
+    if (rows.some(row => row.master_sku === null || row.quantity === null)) {
+      throw new RecipeValidationError('RECIPE_STORAGE_INCOMPLETE', 'Stored recipe is incomplete.', 503);
+    }
+    const components = [...this.normalizeRecipe(rows.map(row => ({masterSku: row.master_sku, quantity: row.quantity})))].sort((a,b) =>
+      a.masterSku < b.masterSku ? -1 : a.masterSku > b.masterSku ? 1 : 0);
+    return { ...key, id: rows[0].id, version: rows[0].version, createdAt: rows[0].created_at,
+      activationState: 'DRAFT', components };
+  }
+
+  async getVariantRecipe(db: D1Database, identity: unknown, version?: number): Promise<VariantRecipeDraft | null> {
+    const key = recipeKey(identity);
+    if (version !== undefined) positiveInteger(version, 'version');
+    return this.readDraft(db, key, {version});
+  }
+
+  /**
+   * Save an immutable draft only. Order lifecycle must not consume it until catalog
+   * attestation, pool migration and atomic reservation cutover are implemented.
+   */
+  async saveVariantRecipe(db: D1Database, input: unknown, operatorId: string):
+      Promise<{ recipe: VariantRecipeDraft; replayed: boolean }> {
+    const key = recipeKey(input);
+    const raw = input as Record<string, unknown>;
+    const expected = raw.expectedVersion;
+    if (typeof expected !== 'number' || !Number.isSafeInteger(expected) ||
+        expected < 0 || expected >= Number.MAX_SAFE_INTEGER) {
+      throw new RecipeValidationError('INVALID_RECIPE_VERSION', 'expectedVersion must be a nonnegative safe integer below the maximum.');
+    }
+    const operationId = exactIdentifier(raw.operationId, 'operationId');
+    const actor = exactIdentifier(operatorId, 'operatorId');
+    const components = [...this.normalizeRecipe(raw.components)].sort((a,b) =>
+      a.masterSku < b.masterSku ? -1 : a.masterSku > b.masterSku ? 1 : 0);
+    const componentJson = JSON.stringify(components);
+    const verifyReplay = (draft: VariantRecipeDraft) => {
+      if (draft.version !== expected + 1 || JSON.stringify(draft.components) !== componentJson) {
+        throw new RecipeValidationError('RECIPE_OPERATION_CONFLICT', 'Operation ID already used with a different recipe.', 409);
+      }
+      return { recipe: draft, replayed: true };
+    };
+    const replay = await this.readDraft(db, key, {operationId});
+    if (replay) return verifyReplay(replay);
+    const current = await this.readDraft(db, key);
+    if ((current?.version ?? 0) !== expected) {
+      throw new RecipeValidationError('RECIPE_VERSION_CONFLICT', 'Recipe changed; reload before saving.', 409);
+    }
+    const shop = await db.prepare('SELECT id FROM shops WHERE channel = ? AND shop_id = ?')
+      .bind(key.channel, key.shopId).first<{id: string}>();
+    if (!shop) throw new RecipeValidationError('RECIPE_SHOP_NOT_FOUND', 'Canonical shop identity not found.', 404);
+    const preview = await this.previewRecipe(db, components);
+    if (preview.components.some(component => component.state === 'PENDING_MAPPING')) {
+      throw new RecipeValidationError('RECIPE_COMPONENT_NOT_FOUND', 'A physical master SKU is missing.');
+    }
+    const id = crypto.randomUUID();
+    const now = Date.now();
+    try {
+      // Both statements are one D1 transaction. NOT NULL constraints reject a stale
+      // version/shop or a deleted component rather than leaving a partial recipe.
+      await db.batch([
+        db.prepare(`
+          INSERT INTO inventory_variant_recipe_versions
+            (id, channel, shop_id, item_id, variant_id, version, operation_id, created_by, created_at)
+          VALUES (?, ?, ?, ?, ?, (
+            SELECT CASE WHEN EXISTS (SELECT 1 FROM shops WHERE channel = ? AND shop_id = ?)
+              AND COALESCE((SELECT MAX(version) FROM inventory_variant_recipe_versions
+                WHERE channel = ? AND shop_id = ? AND item_id = ? AND variant_id = ?), 0) = ?
+              THEN ? ELSE NULL END
+          ), ?, ?, ?)
+        `).bind(id, ...recipeKeyValues(key), key.channel, key.shopId, ...recipeKeyValues(key),
+          expected, expected + 1, operationId, actor, now),
+        db.prepare(`
+          INSERT INTO inventory_variant_recipe_components (recipe_version_id, master_sku, quantity)
+          SELECT ?, CASE WHEN EXISTS (
+            SELECT 1 FROM inventory i WHERE i.sku = json_extract(c.value, '$.masterSku')
+          ) THEN json_extract(c.value, '$.masterSku') ELSE NULL END,
+            json_extract(c.value, '$.quantity') FROM json_each(?) c
+        `).bind(id, componentJson),
+      ]);
+    } catch (err) {
+      // An ambiguous transport timeout can occur after commit: verify the exact
+      // operation and payload before allowing a replay or reporting failure.
+      const recovered = await this.readDraft(db, key, {operationId});
+      if (recovered) return verifyReplay(recovered);
+      const latest = await this.readDraft(db, key);
+      if ((latest?.version ?? 0) !== expected) {
+        throw new RecipeValidationError('RECIPE_VERSION_CONFLICT', 'Recipe changed; reload before saving.', 409);
+      }
+      return recipeStorageError(err);
+    }
+    const saved = await this.readDraft(db, key, {operationId});
+    if (!saved) throw new RecipeValidationError('RECIPE_READBACK_FAILED', 'Recipe save could not be verified.', 503);
+    const verified = verifyReplay(saved);
+    return { recipe: verified.recipe, replayed: false };
+  }
+
+
   /** Validate, combine identical physical SKUs, and keep exact case. */
   normalizeRecipe(input: unknown): ReadonlyArray<RecipeComponent> {
     if (!Array.isArray(input) || input.length === 0 || input.length > MAX_RECIPE_COMPONENTS) {

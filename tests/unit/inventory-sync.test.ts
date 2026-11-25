@@ -1,6 +1,8 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import { DatabaseSync } from 'node:sqlite';
+import { readdirSync, readFileSync } from 'node:fs';
+import { createD1, type D1Hooks } from '../helpers/d1-r2-fixtures.ts';
 import { Hono } from 'hono';
 import { createInventoryRoutes } from '../../services/app/src/modules/inventory/inventory.routes.ts';
 import { SkuMappingService } from '../../services/app/src/modules/inventory/sku-mapping.service.ts';
@@ -219,5 +221,146 @@ describe('R39 variant recipe preview against canonical SQLite inventory', () => 
       assert.equal(insufficient.canFulfillFromTotal,false);
       assert.equal(insufficient.sellableSets,100);
     } finally { f.sqlite.close(); }
+  });
+});
+
+describe('R39 immutable variant recipe drafts with real migrations', () => {
+  const key = {channel:'shopee',shopId:'shop-1',itemId:'item-1',variantId:'variant-1'};
+  const payload = { ...key, expectedVersion:0, operationId:'operation-1',
+    components:[{masterSku:'B',quantity:1},{masterSku:'A',quantity:2},{masterSku:'A',quantity:1}] };
+
+  function draftFixture(migrate = true) {
+    const raw = new DatabaseSync(':memory:');
+    raw.exec('PRAGMA foreign_keys=ON');
+    const dir = new URL('../../services/app/migrations/', import.meta.url);
+    for (const file of readdirSync(dir).filter(f=>f.endsWith('.sql')).sort()) {
+      if (migrate || !file.startsWith('0014_')) raw.exec(readFileSync(new URL(file, dir),'utf8'));
+    }
+    raw.exec(`
+      INSERT INTO shops (id,channel,shop_id,shop_name,created_at,updated_at) VALUES
+       ('internal-1','shopee','shop-1','Fixture 1',1,1),
+       ('internal-2','shopee','shop-2','Fixture 2',1,1),
+       ('internal-3','lazada','shop-1','Fixture 3',1,1);
+      INSERT INTO inventory (id,sku,product_name,stock_quantity,reserved_quantity,updated_at)
+       VALUES ('a','A','A',600,30,1),('b','B','B',100,0,1);
+    `);
+    const hooks: D1Hooks = {failBatch:false};
+    const db = createD1(raw,hooks);
+    return {raw,db,hooks,service:new SkuMappingService()};
+  }
+
+  it('saves immutable revisions, isolates exact variant/shop/channel and keeps stock and legacy mapping unchanged', async () => {
+    const f=draftFixture();
+    try {
+      const before=f.raw.prepare('SELECT sku,stock_quantity,reserved_quantity FROM inventory ORDER BY sku').all();
+      assert.equal(await f.service.getVariantRecipe(f.db,key),null);
+      const first=await f.service.saveVariantRecipe(f.db,payload,'staff');
+      assert.equal(first.replayed,false);
+      assert.equal(first.recipe.version,1);
+      assert.equal(first.recipe.activationState,'DRAFT');
+      assert.deepEqual(first.recipe.components,[{masterSku:'A',quantity:3},{masterSku:'B',quantity:1}]);
+      const second=await f.service.saveVariantRecipe(f.db,{...payload,expectedVersion:1,operationId:'op-2',
+        components:[{masterSku:'A',quantity:5}]},'staff');
+      assert.equal(second.recipe.version,2);
+      assert.deepEqual(await f.service.getVariantRecipe(f.db,key,1),first.recipe);
+      assert.deepEqual(await f.service.getVariantRecipe(f.db,key),second.recipe);
+      for (const other of [{...key,shopId:'shop-2'},{...key,channel:'lazada'},{...key,itemId:'item-2'},{...key,variantId:'variant-2'}]) {
+        assert.equal(await f.service.getVariantRecipe(f.db,other),null);
+      }
+      const copied=await f.service.saveVariantRecipe(f.db,{...payload,shopId:'shop-2'},'staff');
+      assert.equal(copied.recipe.version,1);
+      assert.notEqual(copied.recipe.id,first.recipe.id);
+      assert.deepEqual(f.raw.prepare('SELECT sku,stock_quantity,reserved_quantity FROM inventory ORDER BY sku').all(),before);
+      assert.equal(f.raw.prepare('SELECT COUNT(*) AS n FROM sku_channel_mappings').get()?.n,0);
+      assert.equal(f.raw.prepare('SELECT COUNT(*) AS n FROM stock_movements_ledger').get()?.n,0);
+      assert.equal(f.raw.prepare('SELECT COUNT(*) AS n FROM inventory').get()?.n,2);
+      const plan=f.raw.prepare("EXPLAIN QUERY PLAN SELECT recipe_version_id FROM inventory_variant_recipe_components WHERE master_sku = ?").all('A');
+      assert.ok(plan.some(r=>String(r.detail).includes('idx_inventory_recipe_component_sku')));
+    } finally {f.raw.close();}
+  });
+
+  it('rejects stale edits, unknown canonical shop, invalid/missing SKU and conflicting replay', async () => {
+    const f=draftFixture();
+    try {
+      await f.service.saveVariantRecipe(f.db,payload,'staff');
+      const replay=await f.service.saveVariantRecipe(f.db,{...payload,components:[{masterSku:'A',quantity:3},{masterSku:'B',quantity:1}]},'staff');
+      assert.equal(replay.replayed,true);
+      await assert.rejects(f.service.saveVariantRecipe(f.db,{...payload,components:[{masterSku:'A',quantity:4}]},'staff'), /different recipe/);
+      await assert.rejects(f.service.saveVariantRecipe(f.db,{...payload,operationId:'stale'},'staff'), /reload before saving/);
+      await assert.rejects(f.service.saveVariantRecipe(f.db,{...payload,shopId:'internal-1'},'staff'), /Canonical shop/);
+      await assert.rejects(f.service.saveVariantRecipe(f.db,{...payload,variantId:'v2',components:[{masterSku:'missing',quantity:1}]},'staff'), /missing/);
+      await assert.rejects(f.service.saveVariantRecipe(f.db,{...payload,variantId:'v2',expectedVersion:'0'},'staff'), /nonnegative safe integer/);
+      await assert.rejects(f.service.saveVariantRecipe(f.db,{...payload,variantId:''},'staff'), /exact identifier/);
+      assert.equal(f.raw.prepare('SELECT COUNT(*) AS n FROM inventory_variant_recipe_versions').get()?.n,1);
+    } finally {f.raw.close();}
+  });
+
+  it('rolls back both header and components on a real SQL constraint failure and recovers ambiguous committed timeout', async () => {
+    const f=draftFixture();
+    try {
+      f.raw.exec("CREATE TRIGGER reject_component BEFORE INSERT ON inventory_variant_recipe_components WHEN NEW.master_sku='B' BEGIN SELECT RAISE(ABORT,'fixture failure'); END;");
+      await assert.rejects(f.service.saveVariantRecipe(f.db,payload,'staff'), /fixture failure/);
+      assert.equal(f.raw.prepare('SELECT COUNT(*) AS n FROM inventory_variant_recipe_versions').get()?.n,0);
+      assert.equal(f.raw.prepare('SELECT COUNT(*) AS n FROM inventory_variant_recipe_components').get()?.n,0);
+      f.raw.exec('DROP TRIGGER reject_component');
+      f.hooks.throwAfterCommitWhen=()=>true;
+      const recovered=await f.service.saveVariantRecipe(f.db,payload,'staff');
+      assert.equal(recovered.replayed,true);
+      assert.equal(recovered.recipe.version,1);
+      assert.equal(f.raw.prepare('SELECT COUNT(*) AS n FROM inventory_variant_recipe_versions').get()?.n,1);
+      assert.equal(f.raw.prepare('SELECT COUNT(*) AS n FROM inventory_variant_recipe_components').get()?.n,2);
+    } finally {f.raw.close();}
+  });
+
+  it('checks compare-and-swap inside the batch even when a competing save happens after preflight', async () => {
+    const f=draftFixture();
+    try {
+      const wrapped={...f.db,async batch(stmts:any[]) {
+        await f.service.saveVariantRecipe(f.db,{...payload,operationId:'winning-op'},'other-staff');
+        return f.db.batch(stmts);
+      }};
+      await assert.rejects(f.service.saveVariantRecipe(wrapped,payload,'staff'),/reload before saving/);
+      assert.equal(f.raw.prepare('SELECT COUNT(*) AS n FROM inventory_variant_recipe_versions').get()?.n,1);
+      assert.equal(f.raw.prepare('SELECT operation_id FROM inventory_variant_recipe_versions').get()?.operation_id,'winning-op');
+    } finally {f.raw.close();}
+  });
+
+  it('requires admin, returns actual saved draft and historical version, fails closed before migration', async () => {
+    const f=draftFixture(), old=draftFixture(false);
+    try {
+      const forbidden=new Error('forbidden');
+      const app=new Hono();
+      app.use('*',async(c,next)=>{
+        const role=c.req.header('X-Test-Role');
+        if(role)c.set('staffClaims',{role,sub:'fixture-admin',allowedShopIds:[]});
+        await next();
+      });
+      app.route('/api/v1/inventory',createInventoryRoutes({ledgerService:{} as any,skuMappingService:f.service,
+        enforceRbac(c,options){if(!options.allowedRoles?.includes(c.get('staffClaims')!.role))throw forbidden;},
+        isForbiddenError:err=>err===forbidden}));
+      const query=new URLSearchParams(key).toString();
+      const get=(role:string, db=f.db, q=query)=>app.request('/api/v1/inventory/recipes?'+q,
+        {headers:{'X-Test-Role':role}},{DB:db});
+      const save=(role:string,body:unknown=payload,db=f.db)=>app.request('/api/v1/inventory/recipes',
+        {method:'POST',headers:{'X-Test-Role':role,'Content-Type':'application/json'},body:JSON.stringify(body)},{DB:db});
+      assert.equal((await get('')).status,401);
+      assert.equal((await save('PACKER')).status,403);
+      const absent=await get('ADMIN');
+      assert.equal((await absent.json() as any).data.state,'PENDING_MAPPING');
+      const missing=await save('ADMIN',payload,old.db);
+      assert.equal(missing.status,503);
+      assert.equal((await missing.json() as any).error.code,'MIGRATION_0014_REQUIRED');
+      assert.equal((await get('ADMIN',old.db)).status,503);
+      const response=await save('ADMIN',{...payload,operatorId:'spoofed'});
+      assert.equal(response.status,201);
+      assert.equal(response.headers.get('Cache-Control'),'no-store');
+      assert.equal((await response.json() as any).data.recipe.activationState,'DRAFT');
+      assert.equal(f.raw.prepare('SELECT created_by FROM inventory_variant_recipe_versions').get()?.created_by,'fixture-admin');
+      assert.equal((await save('ADMIN')).status,200);
+      assert.equal((await save('ADMIN',{...payload,operationId:'stale'})).status,409);
+      assert.equal((await save('ADMIN',{...payload,shopId:'unknown'})).status,404);
+      assert.equal((await get('ADMIN',f.db,query+'&version=0')).status,400);
+      assert.equal((await get('ADMIN',f.db,query+'&version=1')).status,200);
+    } finally {f.raw.close();old.raw.close();}
   });
 });

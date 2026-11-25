@@ -72,6 +72,11 @@ function unauthorized(c: InventoryContext): Response {
 }
 
 function fail(c: InventoryContext, deps: InventoryRouteDeps, err: unknown): Response {
+  if (err instanceof RecipeValidationError) {
+    const code = err.httpStatus === 503 ? err.code : err.httpStatus === 409 ? StandardErrorCodes.CONFLICT
+      : err.httpStatus === 404 ? StandardErrorCodes.NOT_FOUND : StandardErrorCodes.BAD_REQUEST;
+    return c.json(createErrorResponse(code, err.message, { inventoryCode: err.code }), err.httpStatus);
+  }
   if (err instanceof InventoryLedgerError) {
     if (err.httpStatus === 503) {
       return c.json(createErrorResponse(err.code, err.message, { inventoryCode: err.code }), 503);
@@ -480,6 +485,36 @@ export function createInventoryRoutes(deps: InventoryRouteDeps) {
   // ==============================================================================
   // Channel SKU Mappings & Sync Endpoints
   // ==============================================================================
+
+  // Draft configuration only. The live inventory lifecycle does not consume these versions yet.
+  routes.get('/recipes', async (c) => {
+    c.header('Cache-Control', 'no-store');
+    try {
+      const claims = requireClaims(c);
+      if (!claims) return unauthorized(c);
+      deps.enforceRbac(c, { allowedRoles: ['ADMIN'] });
+      const q = c.req.query();
+      if (q.version !== undefined && !/^[1-9][0-9]*$/.test(q.version)) {
+        throw new RecipeValidationError('INVALID_RECIPE_VERSION', 'version must be a positive integer.');
+      }
+      const recipe = await skuMappingService.getVariantRecipe(getDb(c), q,
+        q.version === undefined ? undefined : Number(q.version));
+      return c.json(createSuccessResponse({ recipe, state: recipe ? 'DRAFT' : 'PENDING_MAPPING' }));
+    } catch (err) { return fail(c, deps, err); }
+  });
+
+  routes.post('/recipes', async (c) => {
+    c.header('Cache-Control', 'no-store');
+    try {
+      const claims = requireClaims(c);
+      if (!claims) return unauthorized(c);
+      deps.enforceRbac(c, { allowedRoles: ['ADMIN'] });
+      const body = await c.req.json().catch(() => null);
+      const result = await skuMappingService.saveVariantRecipe(getDb(c), body, claims.sub);
+      return c.json(createSuccessResponse(result), result.replayed ? 200 : 201);
+    } catch (err) { return fail(c, deps, err); }
+  });
+
 
   // POST /recipes/preview — admin-only read of canonical total stock, never a reservation.
   routes.post('/recipes/preview', async (c) => {
