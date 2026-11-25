@@ -1,6 +1,8 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
-import { buildObservedCatalogEnvelope, observeCatalogResponses, postObservedCatalogEnvelope, readCatalogViaAuthorizedSession } from '../../services/app/src/modules/channels/tiktok/tiktok-seller-endpoint-reader.mjs';
+import http from 'node:http';
+import { createHash } from 'node:crypto';
+import { buildObservedCatalogEnvelope, observeCatalogResponses, postObservedCatalogEnvelope, readCatalogViaAuthorizedSession, readSellerCenterCatalogEnvelope } from '../../services/app/src/modules/channels/tiktok/tiktok-seller-endpoint-reader.mjs';
 import { verifyBridgeSignature } from '../../services/app/src/modules/channels/tiktok/tiktok-bridge.service.ts';
 import { parseSellerCenterCatalogPage } from '../../services/app/src/modules/channels/tiktok/tiktok-seller-private-readmodel.ts';
 import { ShopeeConnector } from '../../services/app/src/modules/channels/shopee/shopee.connector.ts';
@@ -787,6 +789,68 @@ describe('R39 bounded Seller Center catalog collector',()=>{
       data:q.method==='POST'?registry:raw}),opts),/PAGE_SIZE_MISMATCH/);
     await assert.rejects(readCatalogViaAuthorizedSession(request,{...opts,pageSize:51}),/OPTIONS_INVALID/);
     assert.equal(calls,1);
+  });
+  it('uses only existing-tab CDP commands on a local protocol fixture and stops on denial',async()=>{
+    const commands:string[]=[];let port=0,deny=false,ambiguous=false;
+    const sockets=new Set<any>();
+    const server=http.createServer((req,res)=>{
+      assert.equal(req.url,'/json/list');
+      const tab={id:'fixture-tab',type:'page',url:'https://seller-vn.tiktok.com/product/manage',webSocketDebuggerUrl:'ws://127.0.0.1:'+port+'/devtools/page/fixture-tab'};
+      res.setHeader('Content-Type','application/json');res.end(JSON.stringify(ambiguous?[tab,{...tab,id:'second'}]:[tab]));
+    });
+    server.on('upgrade',(req,socket)=>{
+      sockets.add(socket);socket.on('close',()=>sockets.delete(socket));
+      const accept=createHash('sha1').update(String(req.headers['sec-websocket-key'])+'258EAFA5-E914-47DA-95CA-C5AB0DC85B11').digest('base64');
+      socket.write('HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: '+accept+'\r\n\r\n');
+      let buf=Buffer.alloc(0);
+      socket.on('data',chunk=>{
+        buf=Buffer.concat([buf,chunk]);
+        while(buf.length>=2){
+          const opcode=buf[0]&15,masked=(buf[1]&128)!==0;let len=buf[1]&127,offset=2;
+          if(len===126){if(buf.length<4)return;len=buf.readUInt16BE(2);offset=4;}
+          if(len===127){socket.destroy();return;}
+          const end=offset+(masked?4:0)+len;if(buf.length<end)return;
+          if(opcode===8){socket.end();return;}
+          const mask=masked?buf.subarray(offset,offset+4):null;offset+=masked?4:0;
+          const bytes=Buffer.from(buf.subarray(offset,end));buf=buf.subarray(end);
+          if(mask)for(let i=0;i<bytes.length;i++)bytes[i]^=mask[i%4];
+          if(opcode!==1)continue;
+          const m=JSON.parse(bytes.toString());commands.push(m.method);
+          let result:any;
+          if(m.method==='Page.getFrameTree')result={frameTree:{frame:{id:'frame',url:'https://seller-vn.tiktok.com/product/manage'}}};
+          else if(m.method==='Page.createIsolatedWorld')result={executionContextId:42};
+          else if(m.method==='Runtime.evaluate'){
+            assert.equal(m.params.contextId,42);assert.equal(m.params.awaitPromise,true);
+            const expression=String(m.params.expression);
+            assert.match(expression,/credentials:\s*'same-origin'/);
+            assert.match(expression,/redirect:\s*'error'/);
+            const args=JSON.parse(expression.slice(expression.lastIndexOf(')(')+2,-1));
+            const isRegistry=args.path==='/api/v1/seller/workbench/get_all_sellers';
+            assert.equal(args.method,isRegistry?'POST':'GET');
+            if(!isRegistry)assert.equal(args.path,'/api/v1/product/local/products/list?page_number=1&page_size=1');
+            result={result:{value:deny?{status:403}:{status:200,origin:'https://seller-vn.tiktok.com',path:args.path,data:isRegistry?registry:raw}}};
+          }else{socket.destroy();return;}
+          const bytesOut=Buffer.from(JSON.stringify({id:m.id,result}));const header=Buffer.alloc(4);header[0]=129;header[1]=126;header.writeUInt16BE(bytesOut.length,2);
+          socket.write(bytesOut.length<126?Buffer.concat([Buffer.from([129,bytesOut.length]),bytesOut]):Buffer.concat([header,bytesOut]));
+        }
+      });
+    });
+    await new Promise<void>(resolve=>server.listen(0,'127.0.0.1',()=>{port=(server.address() as any).port;resolve();}));
+    try{
+      const options={...opts,pageSize:1,cdpUrl:'http://127.0.0.1:'+port,timeoutMs:7000};
+      const envelope=await readSellerCenterCatalogEnvelope(options);
+      assert.equal(envelope.catalog.data.products[0].product_id,'101');
+      assert.deepEqual(commands,['Page.getFrameTree','Page.createIsolatedWorld','Runtime.evaluate','Runtime.evaluate']);
+      commands.length=0;deny=true;
+      await assert.rejects(readSellerCenterCatalogEnvelope(options),/SESSION_REAUTH_REQUIRED/);
+      assert.deepEqual(commands,['Page.getFrameTree','Page.createIsolatedWorld','Runtime.evaluate']);
+      commands.length=0;ambiguous=true;
+      await assert.rejects(readSellerCenterCatalogEnvelope(options),/SESSION_TAB_AMBIGUOUS/);
+      assert.deepEqual(commands,[]);
+    }finally{
+      for(const s of sockets)s.destroy();
+      await new Promise<void>(resolve=>server.close(()=>resolve()));
+    }
   });
   it('signs exact projected body to Core only and verifies response revision',async()=>{
     const envelope=buildObservedCatalogEnvelope(raw,registry,opts);

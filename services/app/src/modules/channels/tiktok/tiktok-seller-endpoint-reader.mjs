@@ -30,23 +30,36 @@ export function validateLoopbackCdpUrl(value) {
   return u.origin;
 }
 async function metadata(base, path) {
-  const r = await fetch(base + path, {signal:AbortSignal.timeout(6500)});
+  const r = await fetch(base + path, {redirect:'error',signal:AbortSignal.timeout(6500)});
   if (!r.ok) throw Error('CDP_METADATA_UNAVAILABLE');
   return r.json();
 }
 async function attach(socketUrl, cmdTimeoutMs=30000) {
   const socket = new WebSocket(socketUrl);
-  await new Promise((resolve, reject) => {
-    const t = setTimeout(()=>reject(Error('CDP_WS_TIMEOUT')), 5000);
-    socket.addEventListener('open', ()=>{clearTimeout(t);resolve();},{once:true});
-    socket.addEventListener('error', ()=>{clearTimeout(t);reject(Error('CDP_WS_REFUSED'));},{once:true});
-  });
-  let seq=0;
+  try {
+    await new Promise((resolve, reject) => {
+      const t = setTimeout(()=>reject(Error('CDP_WS_TIMEOUT')), 5000);
+      socket.addEventListener('open', ()=>{clearTimeout(t);resolve();},{once:true});
+      socket.addEventListener('error', ()=>{clearTimeout(t);reject(Error('CDP_WS_REFUSED'));},{once:true});
+      socket.addEventListener('close', ()=>{clearTimeout(t);reject(Error('CDP_WS_CLOSED'));},{once:true});
+    });
+  } catch(err) {
+    try{socket.close()}catch{}
+    throw err;
+  }
+  let seq=0,closed=false;
   const pending=new Map(),listeners=[];
+  const closePending=()=>{
+    closed=true;
+    for(const p of pending.values()){clearTimeout(p.timer);p.reject(Error('CDP_WS_CLOSED'));}
+    pending.clear();listeners.length=0;
+  };
+  socket.addEventListener('close',closePending);
+  socket.addEventListener('error',closePending);
   socket.addEventListener('message', ev=>{
     let message; try {message=JSON.parse(ev.data)} catch {return}
     if (message.id) {
-      const p=pending.get(message.id);if(!p)return;pending.delete(message.id);
+      const p=pending.get(message.id);if(!p)return;pending.delete(message.id);clearTimeout(p.timer);
       message.error?p.reject(Error('CDP_COMMAND_REJECTED')):p.resolve(message.result??{});
     } else if (message.method) {
       for (const cb of listeners) { try {cb(message.method,message.params??{})} catch {} }
@@ -55,14 +68,16 @@ async function attach(socketUrl, cmdTimeoutMs=30000) {
   return {
     send(method,params={}){
       return new Promise((resolve,reject)=>{
+        if(closed||socket.readyState!==WebSocket.OPEN){reject(Error('CDP_WS_CLOSED'));return;}
         const id=++seq;
-        pending.set(id,{resolve,reject});
-        socket.send(JSON.stringify({id,method,params}));
-        setTimeout(()=>{if(pending.has(id)){pending.delete(id);reject(Error('CDP_COMMAND_TIMEOUT'));}},cmdTimeoutMs);
+        const timer=setTimeout(()=>{pending.delete(id);reject(Error('CDP_COMMAND_TIMEOUT'));},cmdTimeoutMs);
+        pending.set(id,{resolve,reject,timer});
+        try{socket.send(JSON.stringify({id,method,params}));}
+        catch{clearTimeout(timer);pending.delete(id);reject(Error('CDP_COMMAND_SEND_FAILED'));}
       });
     },
-    on(cb){listeners.push(cb)},
-    close(){try{socket.close()}catch{}},
+    on(cb){if(!closed)listeners.push(cb)},
+    close(){closePending();try{socket.close()}catch{}},
   };
 }
 export function validateHttpOrigin(value, label='ORIGIN'){
