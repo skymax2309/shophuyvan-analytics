@@ -110,7 +110,7 @@ for ($i = 0; $i -lt 32; $i++) {
 }
 
 if (-not $ready) {
-  $errText = if (Test-Path -LiteralPath $errLogFile) { Get-Content -LiteralPath $errLogFile -Tail 20 -Raw } else { "" }
+  $errText = if (Test-Path -LiteralPath $errLogFile) { (Get-Content -LiteralPath $errLogFile -Tail 20) -join [Environment]::NewLine } else { "" }
   Write-Error "Local bridge failed to answer $healthUrl within 8s. $errText"
   exit 1
 }

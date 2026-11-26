@@ -25,11 +25,12 @@ import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 
 const TIKTOK_MODULE_DIR_URL = pathToFileURL(import.meta.dirname).href;
+const SHARED_CONTRACTS_DIR_URL = new URL('../../../../../../packages/contracts/', import.meta.url).href;
 
 /**
  * Node 24 treats `.ts` under a root `"type": "commonjs"` package.json as CJS
  * unless mapped to `module-typescript`. Register a scoped hook for local
- * `services/app/src/*.ts` modules so the launcher starts reliably directly from
+ * `services/app/src/*.ts` and shared contract modules so the launcher starts reliably directly from
  * any checkout or worktree.
  */
 function ensureLocalTsEsmHook() {
@@ -41,7 +42,7 @@ function ensureLocalTsEsmHook() {
         if (
           typeof url === 'string' &&
           url.endsWith('.ts') &&
-          (url.startsWith(TIKTOK_MODULE_DIR_URL) || url.includes('/services/app/src/'))
+          (url.startsWith(TIKTOK_MODULE_DIR_URL) || url.includes('/services/app/src/') || url.startsWith(SHARED_CONTRACTS_DIR_URL))
         ) {
           return nextLoad(url, { ...context, format: 'module-typescript' });
         }
