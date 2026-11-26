@@ -123,7 +123,7 @@ app.use('*', cors({
     return 'https://shophuyvan-analytics.nghiemchihuy.workers.dev';
   },
   allowHeaders: ['Content-Type', 'Authorization', 'X-Requested-With', 'X-Owner-Setup-Provision-Key'],
-  allowMethods: ['GET', 'POST', 'PUT', 'DELETE', 'OPTIONS'],
+  allowMethods: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'],
 }));
 
 // Initialize Singletons

@@ -1191,3 +1191,909 @@ test('TC-R39-INV-UI-06: exposes mobile responsive rules for workspace tabs, thum
   assert.ok(css.includes('.r35-draft-banner'));
   assert.ok(css.includes('.r35-shop-pool-row'));
 });
+
+const OMIHUB_LIVE_BOOTSTRAP_PATH = path.resolve(
+  process.cwd(),
+  'apps/fe/js/dashboard/omihub-live-bootstrap.js'
+);
+const TIKTOK_CHROME_CONNECT_PATH = path.resolve(
+  process.cwd(),
+  'apps/fe/js/channels/tiktok-chrome-connect.js'
+);
+
+function createShopListCatalogHarness(options: {
+  apiHandler: (method: string, pathname: string, opts?: any) => Promise<{ ok: boolean; status: number; json: any }>;
+  fetchHandler?: (url: string, init?: any) => Promise<{ ok: boolean; status: number; json: () => Promise<any> }>;
+  tiktokBridgeMock?: any;
+}) {
+  const apiCalls: Array<{ method: string; pathname: string; opts?: any }> = [];
+  const fetchCalls: Array<{ url: string; init?: any }> = [];
+  const elements = new Map<string, any>();
+
+  function makeDomNode(id: string, tagName = 'DIV') {
+    const attrs: Record<string, string> = {};
+    const node: any = {
+      id,
+      tagName,
+      className: '',
+      innerHTML: '',
+      textContent: '',
+      innerText: '',
+      style: { display: 'block' },
+      children: [] as any[],
+      parentNode: null,
+      setAttribute(k: string, v: string) {
+        attrs[k] = String(v);
+      },
+      getAttribute(k: string) {
+        return Object.prototype.hasOwnProperty.call(attrs, k) ? attrs[k] : null;
+      },
+      appendChild(child: any) {
+        child.parentNode = this;
+        this.children.push(child);
+        if (child && child.id) elements.set(child.id, child);
+        return child;
+      },
+      insertBefore(child: any, ref: any) {
+        child.parentNode = this;
+        const idx = this.children.indexOf(ref);
+        if (idx >= 0) this.children.splice(idx, 0, child);
+        else this.children.push(child);
+        if (child && child.id) elements.set(child.id, child);
+        return child;
+      },
+      querySelector(sel: string) {
+        if (sel.includes('data-shopid=')) {
+          const m = sel.match(/data-shopid="([^"]+)"/);
+          if (m) return this.children.find((c: any) => c.getAttribute('data-shopid') === m[1]) || null;
+        }
+        return null;
+      },
+      querySelectorAll(sel: string) {
+        if (sel === 'tr[data-shopid]') return this.children.filter((c: any) => Boolean(c.getAttribute('data-shopid')));
+        return [];
+      },
+      remove() {},
+      classList: { add() {}, remove() {} },
+      closest() { return null; },
+    };
+    if (id) elements.set(id, node);
+    return node;
+  }
+
+  const shopView = makeDomNode('view-shop-list', 'DIV');
+  const tbody = makeDomNode('shop-table-tbody', 'TBODY');
+  shopView.appendChild(tbody);
+
+  const documentMock: any = {
+    readyState: 'complete',
+    title: 'OmiHub',
+    getElementById(id: string) {
+      return elements.get(id) || null;
+    },
+    createElement(tag: string) {
+      return makeDomNode('', tag.toUpperCase());
+    },
+    querySelector() {
+      return null;
+    },
+    querySelectorAll(sel: string) {
+      if (sel.includes('shv-shop-catalog-status-slot')) return [];
+      return [];
+    },
+    addEventListener() {},
+  };
+
+  const windowMock: any = {
+    document: documentMock,
+    location: { hash: '#shops', search: '', pathname: '/dashboard' },
+    history: { replaceState() {} },
+    localStorage: { getItem: () => 'staff-jwt-token', setItem() {}, removeItem() {} },
+    addEventListener() {},
+    scrollTo() {},
+    showToast() {},
+    OmiHubAdminGate: {
+      resolveApiBaseUrl: () => 'https://api.omihub.test',
+      getStaffToken: () => 'staff-jwt-token',
+      clearSessionAndRedirectToLogin() {},
+      async apiFetch(_base: string, method: string, pathname: string, opts?: any) {
+        apiCalls.push({ method, pathname, opts });
+        return options.apiHandler(method, pathname, opts);
+      },
+    },
+    OmiHubTikTokBridge: options.tiktokBridgeMock || null,
+  };
+
+  const fetchMock = async (url: string, init?: any) => {
+    fetchCalls.push({ url: String(url), init });
+    if (options.fetchHandler) return options.fetchHandler(String(url), init);
+    return { ok: false, status: 503, json: async () => ({ ok: false, error: { code: 'OFFLINE' } }) };
+  };
+
+  const code = fs.readFileSync(OMIHUB_LIVE_BOOTSTRAP_PATH, 'utf8');
+  const context = vm.createContext({
+    window: windowMock,
+    document: documentMock,
+    fetch: fetchMock,
+    URL,
+    URLSearchParams,
+    encodeURIComponent,
+    console,
+    setTimeout,
+    clearTimeout,
+    Number,
+    String,
+    Boolean,
+    Array,
+    Object,
+    Set,
+    Math,
+    Date,
+    RegExp,
+  });
+  vm.runInContext(code, context, { filename: 'omihub-live-bootstrap.js' });
+
+  return {
+    windowMock,
+    tbody,
+    shopView,
+    elements,
+    apiCalls,
+    fetchCalls,
+    catalogSync: windowMock.OmiHubShopCatalogSync,
+    getCardHtml: () => String(elements.get('shv-shop-catalog-sync-card')?.innerHTML || ''),
+  };
+}
+
+test('TC-R39-INV-UI-07: #view-shop-list preserves 9 <td> columns, runs sequential checkpoint/restart sync-page, batch sync, and sanitized 401/403 reauth alert', async () => {
+  const syncPayloads: any[] = [];
+  let shopeeStep = 0;
+
+  const h = createShopListCatalogHarness({
+    apiHandler: async (method, pathname, opts) => {
+      if (method === 'GET' && pathname.startsWith('/api/v1/inventory/catalog/checkpoint')) {
+        if (pathname.includes('shopId=100001')) {
+          return {
+            ok: true,
+            status: 200,
+            json: { success: true, data: { channel: 'shopee', shopId: '100001', revision: 2, nextCursor: 'p2', completed: false, updatedAt: 1732550000000 } },
+          };
+        }
+        if (pathname.includes('shopId=200002')) {
+          return {
+            ok: true,
+            status: 200,
+            json: { success: true, data: { channel: 'lazada', shopId: '200002', revision: 5, nextCursor: null, completed: true, updatedAt: 1732550000000 } },
+          };
+        }
+      }
+      if (method === 'POST' && pathname === '/api/v1/inventory/catalog/sync-page') {
+        syncPayloads.push(opts.body);
+        if (opts.body.channel === 'shopee') {
+          shopeeStep += 1;
+          if (shopeeStep === 1) {
+            return {
+              ok: true,
+              status: 200,
+              json: { success: true, data: { revision: 3, nextCursor: 'p3', completed: false, variantCount: 25, changedCount: 20, skippedCount: 5 } },
+            };
+          }
+          return {
+            ok: true,
+            status: 200,
+            json: { success: true, data: { revision: 4, nextCursor: null, completed: true, variantCount: 15, changedCount: 12, skippedCount: 3 } },
+          };
+        }
+        if (opts.body.channel === 'lazada') {
+          return {
+            ok: false,
+            status: 401,
+            json: {
+              success: false,
+              error: {
+                code: 'UNAUTHORIZED',
+                message: 'Bearer secret-token expired at https://api.lazada.vn/rest?request_id=req-999',
+              },
+            },
+          };
+        }
+      }
+      return { ok: true, status: 200, json: { success: true, data: [] } };
+    },
+  });
+
+  // 1) Verify appendShopRowToTable preserves exact 9 <td> columns and adds catalog sync button + status slot
+  h.windowMock.appendShopRowToTable({
+    id: 'row-shp-1',
+    shopId: '100001',
+    name: 'Shopee Chính',
+    channel: 'shopee',
+    region: 'VN',
+    status: 'connected',
+    auth_status: 'ACTIVE',
+  });
+  assert.equal(h.tbody.children.length, 1);
+  const tdMatches = String(h.tbody.children[0].innerHTML).match(/<td\b/g) || [];
+  assert.equal(tdMatches.length, 9, '#shop-table-tbody row must keep exact 9 <td> columns');
+  assert.ok(h.tbody.children[0].innerHTML.includes('btn-api-catalog-sync'));
+  assert.ok(h.tbody.children[0].innerHTML.includes('shv-shop-catalog-status-slot'));
+
+  // 2) Populate shops & run batch sync across Shopee (incomplete -> 2 pages without restart) + Lazada (completed -> restart:true -> 401 reauth)
+  h.catalogSync.setShops([
+    { channel: 'shopee', shop_id: '100001', shop_name: 'Shopee Chính' },
+    { channel: 'lazada', shop_id: '200002', shop_name: 'Lazada Mall' },
+  ]);
+  await h.catalogSync.syncAllEligibleShopsCatalog();
+
+  // Shopee page 1: expectedRevision=2, NO restart; page 2: expectedRevision=3, NO restart
+  assert.equal(syncPayloads.length, 3);
+  assert.deepEqual(JSON.parse(JSON.stringify(syncPayloads[0])), { channel: 'shopee', shopId: '100001', expectedRevision: 2 });
+  assert.deepEqual(JSON.parse(JSON.stringify(syncPayloads[1])), { channel: 'shopee', shopId: '100001', expectedRevision: 3 });
+  // Lazada was completed=true -> MUST send restart:true with expectedRevision=5
+  assert.deepEqual(JSON.parse(JSON.stringify(syncPayloads[2])), { channel: 'lazada', shopId: '200002', expectedRevision: 5, restart: true });
+
+  const cardHtml = h.getCardHtml();
+  assert.ok(cardHtml.includes('shv-catalog-batch-summary'), 'Batch summary bar must render');
+  assert.ok(cardHtml.includes('40'), 'Aggregated variants count (25+15=40) must render');
+  assert.ok(cardHtml.includes('r35-reauth-alert'), '401 must render operator reauth alert');
+  assert.ok(cardHtml.includes('OAuth'), 'Reauth alert must prompt operator in clear Vietnamese');
+  // Zero raw URLs, tokens, endpoints, or request IDs leaked to operator copy
+  assert.ok(!cardHtml.includes('https://api.lazada.vn'), 'Must NEVER leak raw provider URL to operator');
+  assert.ok(!cardHtml.includes('secret-token'), 'Must NEVER leak raw token to operator');
+  assert.ok(!cardHtml.includes('request_id'), 'Must NEVER leak request_id to operator');
+  assert.ok(!cardHtml.includes('/api/v1/'), 'Must NEVER display raw API endpoint path to operator');
+});
+
+test('TC-R39-INV-UI-08: TikTok catalog sync calls ONLY local launcher 127.0.0.1:19510/api/local/tiktok/sync-catalog and honestly surfaces CONFIG_REQUIRED / REAUTH_REQUIRED / DEGRADED', async () => {
+  let launcherMode: 'config_required' | 'reauth' | 'offline' | 'ok' = 'config_required';
+  const fetchLogs: Array<{ url: string; init: any }> = [];
+
+  const h = createShopListCatalogHarness({
+    apiHandler: async (method, pathname) => {
+      if (method === 'GET' && pathname.startsWith('/api/v1/inventory/catalog/checkpoint')) {
+        return {
+          ok: true,
+          status: 200,
+          json: { success: true, data: { channel: 'tiktok', shopId: '7495001', revision: 1, nextCursor: null, completed: true, updatedAt: 1732550000000 } },
+        };
+      }
+      if (pathname.includes('/catalog/sync-page')) {
+        throw new Error('TikTok must NEVER call /api/v1/inventory/catalog/sync-page');
+      }
+      return { ok: true, status: 200, json: { success: true, data: {} } };
+    },
+    fetchHandler: async (url, init) => {
+      fetchLogs.push({ url, init });
+      if (launcherMode === 'offline') throw new Error('ECONNREFUSED');
+      if (launcherMode === 'config_required') {
+        return {
+          ok: false,
+          status: 503,
+          json: async () => ({
+            ok: false,
+            error: { code: 'CATALOG_COLLECTOR_NOT_CONFIGURED', message: 'Not configured' },
+            data: { configRequired: true, collectorConfigured: false },
+          }),
+        };
+      }
+      if (launcherMode === 'reauth') {
+        return {
+          ok: false,
+          status: 401,
+          json: async () => ({
+            ok: false,
+            error: { code: 'REAUTH_REQUIRED', message: 'Session expired' },
+            data: { reauthRequired: true, providerErrorCode: 'CATALOG_SESSION_REAUTH_REQUIRED' },
+          }),
+        };
+      }
+      return {
+        ok: true,
+        status: 200,
+        json: async () => ({
+          ok: true,
+          success: true,
+          data: { status: 'COMPLETED', completed: true, pagesSynced: 2, variantsSynced: 48, changedCount: 40, skippedCount: 8, revision: 3 },
+        }),
+      };
+    },
+  });
+
+  h.catalogSync.setShops([{ channel: 'tiktok', shop_id: '7495001', shop_name: 'TikTok Huy Vân' }]);
+
+  // 1) CONFIG_REQUIRED — must NEVER fake success
+  launcherMode = 'config_required';
+  const rCfg = await h.catalogSync.syncShopCatalog('tiktok', '7495001');
+  assert.equal(rCfg.ok, false);
+  assert.equal(rCfg.status, 'CONFIG_REQUIRED');
+  assert.equal(rCfg.configRequired, true);
+  assert.equal(fetchLogs[0].url, 'http://127.0.0.1:19510/api/local/tiktok/sync-catalog');
+  assert.equal(fetchLogs[0].init.credentials, 'omit');
+  assert.deepEqual(JSON.parse(fetchLogs[0].init.body), { shopId: '7495001', restart: true, expectedRevision: 1 });
+  assert.ok(h.getCardHtml().includes('Thiếu cấu hình'));
+
+  // 2) REAUTH_REQUIRED — must show Seller Center reauth alert
+  launcherMode = 'reauth';
+  const rReauth = await h.catalogSync.syncShopCatalog('tiktok', '7495001');
+  assert.equal(rReauth.ok, false);
+  assert.equal(rReauth.status, 'REAUTH_REQUIRED');
+  assert.equal(rReauth.reauthRequired, true);
+  assert.ok(h.getCardHtml().includes('r35-reauth-alert'));
+  assert.ok(h.getCardHtml().includes('TikTok Seller Center'));
+
+  // 3) Offline launcher — honest DEGRADED
+  launcherMode = 'offline';
+  const rOff = await h.catalogSync.syncShopCatalog('tiktok', '7495001');
+  assert.equal(rOff.ok, false);
+  assert.equal(rOff.status, 'DEGRADED');
+
+  // 4) Honest success
+  launcherMode = 'ok';
+  const rOk = await h.catalogSync.syncShopCatalog('tiktok', '7495001');
+  assert.equal(rOk.ok, true);
+  assert.equal(rOk.status, 'COMPLETED');
+  assert.equal(rOk.pages, 2);
+  assert.equal(rOk.variants, 48);
+
+  // Verify tiktok-chrome-connect.js exposes syncShopCatalog without console.log or synthetic tab clicking
+  const ttCode = fs.readFileSync(TIKTOK_CHROME_CONNECT_PATH, 'utf8');
+  assert.ok(ttCode.includes('/api/local/tiktok/sync-catalog'));
+  assert.ok(ttCode.includes('CATALOG_COLLECTOR_NOT_CONFIGURED'));
+  assert.ok(ttCode.includes('CATALOG_SESSION_REAUTH_REQUIRED'));
+  assert.ok(!ttCode.includes('console.log('), 'tiktok-chrome-connect.js must never contain console.log(');
+});
+
+test('TC-R39-INV-UI-09: Danh mục Sàn & Mapping SKU tab loads cursor-paginated catalog, separates marketplace stock, activates ACTIVE recipe, and retires stale listings', async () => {
+  const activatePayloads: any[] = [];
+  const retirePayloads: any[] = [];
+  let pageCall = 0;
+
+  const harness = createHarness(async (method, url, options) => {
+    if (method === 'GET' && url.startsWith('/api/v1/inventory/products')) {
+      return { status: 200, ok: true, json: { success: true, data: { items: [], total: 0, tabCounts: { all: 0, active: 0, lowStock: 0, outOfStock: 0, hidden: 0 } } } };
+    }
+    if (method === 'GET' && url === '/api/v1/shops') {
+      return {
+        status: 200,
+        ok: true,
+        json: {
+          success: true,
+          data: [
+            { channel: 'shopee', shop_id: '100001', shop_name: 'Shopee Chính' },
+            { channel: 'tiktok', shop_id: '7495001', shop_name: 'TikTok Chính' },
+          ],
+        },
+      };
+    }
+    if (method === 'GET' && url.startsWith('/api/v1/inventory/catalog?')) {
+      pageCall += 1;
+      if (pageCall === 1) {
+        return {
+          status: 200,
+          ok: true,
+          json: {
+            success: true,
+            data: {
+              channel: 'shopee',
+              shopId: '100001',
+              items: [
+                {
+                  externalItemId: '9001',
+                  externalVariantId: '90011',
+                  externalSku: 'SHP-K268-300W',
+                  title: 'Đèn NLMT 300W',
+                  variantName: 'Loại 300W',
+                  price: 189000,
+                  stockQuantity: 88,
+                  stockSource: 'MARKETPLACE_SNAPSHOT',
+                  status: 'NORMAL',
+                  mappingState: 'DRAFT',
+                  draftVersion: 2,
+                  activeVersion: null,
+                },
+                {
+                  externalItemId: '9002',
+                  externalVariantId: '90021',
+                  externalSku: 'SHP-OLD-01',
+                  title: 'Mẫu cũ ngừng bán',
+                  variantName: 'Mặc định',
+                  price: 55000,
+                  stockQuantity: 0,
+                  stockSource: 'MARKETPLACE_SNAPSHOT',
+                  status: 'DELETED',
+                  mappingState: 'PENDING_MAPPING',
+                  draftVersion: null,
+                },
+              ],
+              nextCursor: { afterItemId: '9002', afterVariantId: '90021' },
+            },
+          },
+        };
+      }
+      return {
+        status: 200,
+        ok: true,
+        json: {
+          success: true,
+          data: {
+            channel: 'shopee',
+            shopId: '100001',
+            items: [
+              {
+                externalItemId: '9003',
+                externalVariantId: '90031',
+                externalSku: 'SHP-ACT-01',
+                title: 'Sản phẩm trang 2',
+                variantName: 'Combo 2',
+                price: 120000,
+                stockQuantity: 42,
+                stockSource: 'MARKETPLACE_SNAPSHOT',
+                mappingState: 'ACTIVE',
+                activeVersion: 3,
+              },
+            ],
+            nextCursor: null,
+          },
+        },
+      };
+    }
+    if (method === 'POST' && url === '/api/v1/inventory/recipes/activate') {
+      activatePayloads.push(options.body);
+      return { status: 200, ok: true, json: { success: true, data: { activeVersion: 2, version: 2 } } };
+    }
+    if (method === 'POST' && url === '/api/v1/inventory/catalog/retire-stale') {
+      retirePayloads.push(options.body);
+      return { status: 200, ok: true, json: { success: true, data: { retiredCount: 1 } } };
+    }
+    if (method === 'GET' && url.startsWith('/api/v1/inventory/pools')) {
+      return { status: 200, ok: true, json: { success: true, data: { items: [], nextCursor: null } } };
+    }
+    if (method === 'GET' && url.startsWith('/api/v1/inventory/mappings')) {
+      return { status: 200, ok: true, json: { success: true, data: { mappings: [], total: 0 } } };
+    }
+    if (method === 'GET' && url.startsWith('/api/v1/inventory/recipes')) {
+      return { status: 200, ok: true, json: { success: true, data: { recipe: null, state: 'PENDING_MAPPING' } } };
+    }
+    return { status: 404, ok: false, json: { success: false, error: { code: 'NOT_FOUND', message: 'nope' } } };
+  });
+
+  // Init emits strictly 1 call
+  await harness.controller.init();
+  assert.equal(harness.calls.length, 1);
+
+  await harness.controller.setWorkspace('catalog');
+  let html = harness.getRootHtml();
+  assert.ok(html.includes('r35-catalog-workspace-panel'));
+  assert.ok(html.includes('Đèn NLMT 300W'));
+  assert.ok(html.includes('r35-stock-split-badge'), 'Marketplace snapshot stock must be visually separated from physical warehouse stock');
+  assert.ok(html.includes('Tồn sàn'));
+  assert.ok(html.includes('r35-btn-catalog-next'), 'Cursor pagination next button must render');
+
+  // Promote DRAFT -> ACTIVE
+  await harness.controller.activateCatalogRecipe('shopee', '100001', '9001', '90011', 2);
+  assert.equal(activatePayloads.length, 1);
+  assert.equal(activatePayloads[0].channel, 'shopee');
+  assert.equal(activatePayloads[0].shopId, '100001');
+  assert.equal(activatePayloads[0].itemId, '9001');
+  assert.equal(activatePayloads[0].variantId, '90011');
+  assert.equal(activatePayloads[0].version, 2);
+
+  // Mark single stale listing -> sends canonical variants array
+  harness.controller.requestRetireStaleCatalog('single', '9002', '90021');
+  assert.ok(harness.getRootHtml().includes('r35-catalog-retire-confirm'));
+  await harness.controller.confirmRetireStaleCatalog();
+  assert.equal(retirePayloads.length, 1);
+  assert.deepEqual(JSON.parse(JSON.stringify(retirePayloads[0])), {
+    channel: 'shopee',
+    shopId: '100001',
+    variants: [{ itemId: '9002', variantId: '90021' }],
+  });
+
+  // Load cursor page 2
+  await harness.controller.loadNextCatalogPage();
+  const catCalls = harness.calls.filter(c => c.method === 'GET' && c.url.startsWith('/api/v1/inventory/catalog?'));
+  assert.equal(catCalls.length, 2);
+  assert.ok(catCalls[1].url.includes('afterItemId=9002&afterVariantId=90021'));
+  assert.ok(harness.getRootHtml().includes('Sản phẩm trang 2'));
+
+  // Quick bind-to-recipe switches workspace & pre-fills target identity
+  await harness.controller.bindCatalogVariantToRecipe('shopee', '100001', '9003', '90031');
+  const st = harness.controller.getState();
+  assert.equal(st.workspace, 'recipes');
+  assert.equal(st.recipes.target.itemId, '9003');
+  assert.equal(st.recipes.target.variantId, '90031');
+});
+
+test('TC-R39-INV-UI-10: Pools workspace supports dynamic Tổng kho/pool/Chưa phân bổ filter, expandable breakdown, Rename (409 conflict), and Archive (409 POOL_IN_USE)', async () => {
+  let failRenameConflict = true;
+  let failArchiveInUse = true;
+  const renamePayloads: any[] = [];
+  const archiveCalls: string[] = [];
+
+  const harness = createHarness(async (method, url, options) => {
+    if (method === 'GET' && url.startsWith('/api/v1/inventory/products')) {
+      return {
+        status: 200,
+        ok: true,
+        json: {
+          success: true,
+          data: {
+            items: [{ sku: 'K268', product_name: 'Đèn 300W', stock_quantity: 100, reserved_quantity: 10, available_stock: 90, status: 'ACTIVE' }],
+            total: 1,
+            tabCounts: { all: 1, active: 1, lowStock: 0, outOfStock: 0, hidden: 0 },
+          },
+        },
+      };
+    }
+    if (method === 'GET' && url.startsWith('/api/v1/inventory/pools')) {
+      return {
+        status: 200,
+        ok: true,
+        json: {
+          success: true,
+          data: {
+            items: [
+              { id: 'pool-hcm', name: 'Kho HCM', activationState: 'DRAFT' },
+              { id: 'pool-hn', name: 'Kho Hà Nội', activationState: 'DRAFT' },
+            ],
+            nextCursor: null,
+          },
+        },
+      };
+    }
+    if (method === 'GET' && url.startsWith('/api/v1/inventory/pool-allocations')) {
+      return {
+        status: 200,
+        ok: true,
+        json: {
+          success: true,
+          data: {
+            masterSku: 'K268',
+            physical: 100,
+            reserved: 10,
+            allocated: 60,
+            unallocatedPhysical: 40,
+            unallocatedReserved: 0,
+            unallocatedAvailable: 40,
+            state: 'OK',
+            allocations: [
+              { poolId: 'pool-hcm', quantity: 40, reserved: 5 },
+              { poolId: 'pool-hn', quantity: 20, reserved: 0 },
+            ],
+          },
+        },
+      };
+    }
+    if (method === 'PATCH' && url === '/api/v1/inventory/pools/pool-hcm') {
+      renamePayloads.push(options.body);
+      if (failRenameConflict) {
+        failRenameConflict = false;
+        return {
+          status: 409,
+          ok: false,
+          json: { success: false, error: { code: 'CONFLICT', message: 'Duplicate name', details: { inventoryCode: 'POOL_NAME_CONFLICT' } } },
+        };
+      }
+      return { status: 200, ok: true, json: { success: true, data: { pool: { id: 'pool-hcm', name: options.body.name } } } };
+    }
+    if (method === 'POST' && url === '/api/v1/inventory/pools/pool-hn/archive') {
+      archiveCalls.push(url);
+      if (failArchiveInUse) {
+        failArchiveInUse = false;
+        return {
+          status: 409,
+          ok: false,
+          json: { success: false, error: { code: 'CONFLICT', message: 'In use', details: { inventoryCode: 'POOL_IN_USE' } } },
+        };
+      }
+      return { status: 200, ok: true, json: { success: true, data: { archived: true } } };
+    }
+    return { status: 404, ok: false, json: { success: false, error: { code: 'NOT_FOUND', message: 'nope' } } };
+  });
+
+  await harness.controller.init();
+  await harness.controller.setWorkspace('pools');
+  await harness.controller.loadPoolAllocations('K268');
+
+  // Scope filter: ALL -> individual pool -> UNALLOCATED
+  assert.ok(harness.getRootHtml().includes('Tổng kho vật lý'));
+  harness.controller.setPoolScopeFilter('pool-hcm');
+  let html = harness.getRootHtml();
+  assert.ok(html.includes('Kho HCM'));
+  assert.ok(!html.includes('Tổng kho vật lý'));
+
+  harness.controller.setPoolScopeFilter('UNALLOCATED');
+  assert.ok(harness.getRootHtml().includes('Chưa phân bổ (Kho chung)'));
+  harness.controller.setPoolScopeFilter('ALL');
+
+  // Expand pool details
+  harness.controller.togglePoolExpand('pool-hcm');
+  assert.ok(harness.getRootHtml().includes('Gian hàng đang dùng kho này'));
+
+  // Rename: 409 conflict then success
+  harness.controller.startRenamePool('pool-hcm');
+  harness.controller.setPoolRenameValue('Kho Hà Nội');
+  await harness.controller.submitRenamePool();
+  assert.ok(harness.getRootHtml().includes('POOL_NAME_CONFLICT'));
+
+  harness.controller.setPoolRenameValue('Kho HCM Chính');
+  await harness.controller.submitRenamePool();
+  assert.equal(renamePayloads.length, 2);
+  assert.equal(renamePayloads[1].name, 'Kho HCM Chính');
+  assert.ok(harness.getRootHtml().includes('Kho HCM Chính'));
+
+  // Archive: 409 POOL_IN_USE then success
+  harness.controller.requestArchivePool('pool-hn');
+  await harness.controller.confirmArchivePool();
+  assert.ok(harness.getRootHtml().includes('POOL_IN_USE'));
+
+  await harness.controller.confirmArchivePool();
+  assert.equal(archiveCalls.length, 2);
+  assert.ok(!harness.controller.getState().pools.items.some((p: any) => p.id === 'pool-hn'));
+});
+
+test('TC-R39-INV-UI-11: PO receipt, Quick Edit, Bulk Adjust send selected poolId and Ledger tab filters via GET /api/v1/inventory/ledger?poolId=...', async () => {
+  const captured: Record<string, any> = {};
+
+  const harness = createHarness(async (method, url, options) => {
+    if (method === 'GET' && url.startsWith('/api/v1/inventory/products')) {
+      return {
+        status: 200,
+        ok: true,
+        json: {
+          success: true,
+          data: {
+            items: [{ sku: 'K268', product_name: 'Đèn 300W', stock_quantity: 50, reserved_quantity: 0, available_stock: 50, selling_price: 100000, cost_price: 50000, min_stock_alert: 5, status: 'ACTIVE' }],
+            total: 1,
+            tabCounts: { all: 1, active: 1, lowStock: 0, outOfStock: 0, hidden: 0 },
+          },
+        },
+      };
+    }
+    if (method === 'GET' && url.startsWith('/api/v1/inventory/pools')) {
+      return { status: 200, ok: true, json: { success: true, data: { items: [{ id: 'pool-hcm', name: 'Kho HCM' }], nextCursor: null } } };
+    }
+    if (method === 'PATCH' && url === '/api/v1/inventory/products/K268') {
+      captured.quickEdit = options.body;
+      return { status: 200, ok: true, json: { success: true, data: { success: true } } };
+    }
+    if (method === 'POST' && url === '/api/v1/inventory/bulk-adjust/preview') {
+      captured.bulkPreview = options.body;
+      return { status: 200, ok: true, json: { success: true, data: { valid: true, itemCount: 1, previewToken: 'tok-pool-1' } } };
+    }
+    if (method === 'POST' && url === '/api/v1/inventory/bulk-adjust/apply') {
+      captured.bulkApply = options.body;
+      return { status: 200, ok: true, json: { success: true, data: { applied: 1 } } };
+    }
+    if (method === 'POST' && url === '/api/v1/inventory/po/receipt') {
+      captured.poReceipt = options.body;
+      return { status: 200, ok: true, json: { success: true, data: { receivedItemsCount: 1 } } };
+    }
+    if (method === 'GET' && url.startsWith('/api/v1/inventory/ledger')) {
+      captured.ledgerUrl = url;
+      return {
+        status: 200,
+        ok: true,
+        json: {
+          success: true,
+          data: [
+            { created_at: 1732550000000, sku: 'K268', pool_id: 'pool-hcm', movement_type: 'IMPORT_RECEIPT', delta_physical: 20, delta_reserved: 0, note: 'PO-01' },
+          ],
+        },
+      };
+    }
+    return { status: 200, ok: true, json: { success: true, data: {} } };
+  });
+
+  await harness.controller.init();
+  await harness.controller.setWorkspace('pools');
+  await harness.controller.setWorkspace('products');
+
+  // Verify modal host STILL has strictly 5 modals
+  const modalHost = harness.elements.get('r35-inventory-modals-host');
+  const modalMatches = String(modalHost?.innerHTML || '').match(/class="r35-modal r35-modal-box" role="dialog" aria-modal="true"/g) || [];
+  assert.equal(modalMatches.length, 5, 'Must keep exact 5 modals in #r35-inventory-modals-host');
+
+  // Quick Edit with poolId
+  harness.controller.openQuickEdit('K268');
+  harness.elements.get('r35-edit-pool-id')!.value = 'pool-hcm';
+  await harness.controller.saveQuickEdit();
+  assert.equal(captured.quickEdit.poolId, 'pool-hcm');
+
+  // Bulk Preview & Apply with poolId
+  harness.controller.openBulkModal();
+  harness.elements.get('r35-bulk-input')!.value = 'K268,5';
+  harness.elements.get('r35-bulk-pool-id')!.value = 'pool-hcm';
+  await harness.controller.previewBulk();
+  await harness.controller.applyBulk();
+  assert.equal(captured.bulkPreview.poolId, 'pool-hcm');
+  assert.equal(captured.bulkApply.poolId, 'pool-hcm');
+
+  // PO Receipt with poolId
+  harness.controller.openPoModal();
+  harness.elements.get('r35-po-id')!.value = 'PO-20261125-01';
+  harness.elements.get('r35-po-sku')!.value = 'K268';
+  harness.elements.get('r35-po-qty')!.value = '20';
+  harness.elements.get('r35-po-cost')!.value = '50000';
+  harness.elements.get('r35-po-pool-id')!.value = 'pool-hcm';
+  await harness.controller.submitPoReceipt();
+  assert.equal(captured.poReceipt.poolId, 'pool-hcm');
+
+  // Ledger workspace filtered by poolId
+  await harness.controller.openLedgerForPool('pool-hcm');
+  assert.ok(String(captured.ledgerUrl).includes('/api/v1/inventory/ledger?'));
+  assert.ok(String(captured.ledgerUrl).includes('poolId=pool-hcm'));
+  assert.ok(harness.getRootHtml().includes('IMPORT_RECEIPT'));
+  assert.ok(harness.getRootHtml().includes('Kho HCM'));
+});
+
+test('TC-R39-INV-UI-12: Owner product image override validates HTTPS/assets URL, updates PUT /products/:sku/image, displays source priority, and clears to fallback', async () => {
+  const imagePutPayloads: any[] = [];
+
+  const harness = createHarness(async (method, url, options) => {
+    if (method === 'GET' && url.startsWith('/api/v1/inventory/products')) {
+      return {
+        status: 200,
+        ok: true,
+        json: {
+          success: true,
+          data: {
+            items: [
+              {
+                sku: 'K268',
+                product_name: 'Đèn NLMT 300W',
+                stock_quantity: 50,
+                reserved_quantity: 0,
+                available_stock: 50,
+                status: 'ACTIVE',
+                image_url: 'https://cdn.shopee.vn/variant-1.jpg',
+                image_source: { kind: 'CATALOG_VARIANT', channel: 'shopee', variantId: '90011' },
+              },
+            ],
+            total: 1,
+            tabCounts: { all: 1, active: 1, lowStock: 0, outOfStock: 0, hidden: 0 },
+          },
+        },
+      };
+    }
+    if (method === 'PUT' && url === '/api/v1/inventory/products/K268/image') {
+      imagePutPayloads.push(options.body);
+      if (options.body.imageUrl === null) {
+        return {
+          status: 200,
+          ok: true,
+          json: {
+            success: true,
+            data: {
+              sku: 'K268',
+              owner_image_url: null,
+              image_url: 'https://cdn.shopee.vn/variant-1.jpg',
+              image_source: { kind: 'CATALOG_VARIANT', channel: 'shopee', variantId: '90011' },
+            },
+          },
+        };
+      }
+      return {
+        status: 200,
+        ok: true,
+        json: {
+          success: true,
+          data: {
+            sku: 'K268',
+            owner_image_url: options.body.imageUrl,
+            image_url: options.body.imageUrl,
+            image_source: { kind: 'OWNER_OVERRIDE' },
+          },
+        },
+      };
+    }
+    return { status: 404, ok: false, json: { success: false, error: { code: 'NOT_FOUND' } } };
+  });
+
+  await harness.controller.init();
+  assert.ok(harness.getRootHtml().includes('2. Ảnh biến thể sàn (SHOPEE)'));
+
+  // Open inline editor & reject unsafe javascript: URL client-side (0 PUT calls)
+  harness.controller.openInlineImageEditor('K268');
+  assert.ok(harness.getRootHtml().includes('r35-inline-image-editor'));
+  harness.controller.updateInlineImageUrl('javascript:alert(1)');
+  await harness.controller.saveOwnerProductImage();
+  assert.equal(imagePutPayloads.length, 0, 'Unsafe image URL must be rejected before API call');
+  assert.ok(harness.getRootHtml().includes('r35-inline-image-error'));
+
+  // Save valid HTTPS owner override
+  harness.controller.updateInlineImageUrl('https://cdn.shophuyvan.vn/owner/k268.webp');
+  await harness.controller.saveOwnerProductImage();
+  assert.equal(imagePutPayloads.length, 1);
+  assert.deepEqual(JSON.parse(JSON.stringify(imagePutPayloads[0])), { imageUrl: 'https://cdn.shophuyvan.vn/owner/k268.webp' });
+  assert.ok(harness.getRootHtml().includes('1. Ảnh Chủ shop'));
+
+  // Clear owner override -> sends { imageUrl: null } and restores fallback priority
+  await harness.controller.clearOwnerProductImage();
+  assert.equal(imagePutPayloads.length, 2);
+  assert.deepEqual(JSON.parse(JSON.stringify(imagePutPayloads[1])), { imageUrl: null });
+  assert.ok(harness.getRootHtml().includes('2. Ảnh biến thể sàn (SHOPEE)'));
+});
+
+test('TC-R39-INV-UI-13: mobile 390px/768px CSS guardrails and <190KB source size ceiling hold across all owned frontend files', () => {
+  const css = fs.readFileSync(R35_ERP_MOBILE_CSS_PATH, 'utf8');
+  assert.ok(css.includes('@media (max-width: 768px)'));
+  assert.ok(css.includes('@media (max-width: 420px)'));
+  assert.ok(css.includes('overflow-x: hidden'));
+  assert.ok(css.includes('.r35-catalog-sync-card'));
+  assert.ok(css.includes('.r35-catalog-sync-row'));
+  assert.ok(css.includes('.r35-reauth-alert'));
+  assert.ok(css.includes('.r35-stock-split-badge'));
+  assert.ok(css.includes('.r35-pool-filter-bar'));
+  assert.ok(css.includes('.r35-image-editor-grid'));
+  assert.ok(css.includes('.r35-ledger-toolbar'));
+
+  const wiBytes = fs.statSync(WAREHOUSE_INVENTORY_PATH).size;
+  const bootBytes = fs.statSync(OMIHUB_LIVE_BOOTSTRAP_PATH).size;
+  const ttBytes = fs.statSync(TIKTOK_CHROME_CONNECT_PATH).size;
+  assert.ok(wiBytes < 190_000, `warehouse-inventory.js (${wiBytes} B) must stay strictly < 190,000 B`);
+  assert.ok(bootBytes < 190_000, `omihub-live-bootstrap.js (${bootBytes} B) must stay strictly < 190,000 B`);
+  assert.ok(ttBytes < 190_000, `tiktok-chrome-connect.js (${ttBytes} B) must stay strictly < 190,000 B`);
+});
+
+test('TC-R39-INV-UI-14: loadRecipe shows ACTIVE label on active recipe & TikTok catalog sync forwards incomplete nextCursor', async () => {
+  const harness = createHarness(async (method, url) => {
+    if (method === 'GET' && url.startsWith('/api/v1/inventory/products')) {
+      return { status: 200, ok: true, json: { success: true, data: { items: [], total: 0, tabCounts: { all: 0, active: 0, lowStock: 0, outOfStock: 0, hidden: 0 } } } };
+    }
+    if (method === 'GET' && url === '/api/v1/shops') {
+      return { status: 200, ok: true, json: { success: true, data: [{ channel: 'shopee', shop_id: '100001', shop_name: 'Shopee Chính' }] } };
+    }
+    if (method === 'GET' && url.startsWith('/api/v1/inventory/recipes?')) {
+      return {
+        status: 200,
+        ok: true,
+        json: {
+          success: true,
+          data: {
+            state: 'ACTIVE',
+            activeVersion: 2,
+            recipe: { version: 2, components: [{ masterSku: 'K74', quantity: 3 }] },
+          },
+        },
+      };
+    }
+    return { status: 200, ok: true, json: { success: true, data: [] } };
+  });
+
+  await harness.controller.init();
+  await harness.controller.bindCatalogVariantToRecipe('shopee', '100001', '1001', '2001');
+  assert.equal(harness.controller.getState().recipes.stateLabel, 'ACTIVE v2');
+
+  const ttSyncPayloads: any[] = [];
+  const h = createShopListCatalogHarness({
+    apiHandler: async (method, pathname) => {
+      if (method === 'GET' && pathname.startsWith('/api/v1/inventory/catalog/checkpoint')) {
+        return {
+          ok: true,
+          status: 200,
+          json: { success: true, data: { channel: 'tiktok', shopId: '7494533412491856679', revision: 5, nextCursor: '6', completed: false } },
+        };
+      }
+      return { ok: true, status: 200, json: { success: true, data: [] } };
+    },
+    fetchHandler: async (url, opts) => {
+      if (url.endsWith('/api/local/tiktok/sync-catalog')) {
+        ttSyncPayloads.push(JSON.parse(String(opts?.body || '{}')));
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({ ok: true, data: { completed: true, pagesSynced: 1, variantsSynced: 20, changedCount: 20, skippedCount: 0 } }),
+        };
+      }
+      return { ok: true, status: 200, json: async () => ({ ok: true, data: {} }) };
+    },
+  });
+
+  h.windowMock.appendShopRowToTable({ id: 'row-tt', shopId: '7494533412491856679', name: 'Shop Huy Vân', channel: 'tiktok' });
+  await h.catalogSync.syncShopCatalog('tiktok', '7494533412491856679');
+  assert.equal(ttSyncPayloads.length, 1);
+  assert.equal(ttSyncPayloads[0].expectedRevision, 5);
+  assert.equal(ttSyncPayloads[0].restart, false);
+  assert.equal(ttSyncPayloads[0].nextCursor, '6');
+});

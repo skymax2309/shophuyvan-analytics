@@ -72,7 +72,51 @@ export interface WebhookRawOrderInput {
     readonly quantity: number;
     readonly price: number;
     readonly imageUrl?: string;
+    readonly marketplaceItemId?: string | null;
+    readonly marketplaceVariantId?: string | null;
+    readonly externalItemId?: string | null;
+    readonly externalVariantId?: string | null;
   }>;
+}
+
+const orderItemsIdentityColumnsCache = new WeakSet<object>();
+
+function sanitizeExactMarketplaceId(value: unknown): string | null {
+  if (typeof value === 'number' && Number.isSafeInteger(value) && value >= 0) {
+    return String(value);
+  }
+  if (typeof value === 'string') {
+    const trimmed = value.trim();
+    if (trimmed.length > 0 && trimmed.length <= 256 && !/[\u0000-\u001f\u007f]/.test(trimmed)) {
+      return trimmed;
+    }
+  }
+  return null;
+}
+
+async function hasOrderItemsMarketplaceColumns(db: D1Database): Promise<boolean> {
+  if (!db || typeof db !== 'object' || typeof db.prepare !== 'function') {
+    return false;
+  }
+  if (orderItemsIdentityColumnsCache.has(db as unknown as object)) {
+    return true;
+  }
+  try {
+    const stmt = db.prepare('PRAGMA table_info(order_items)') as any;
+    if (!stmt || typeof stmt.all !== 'function') {
+      return false;
+    }
+    const res = await stmt.all();
+    const rows = Array.isArray(res?.results) ? res.results : [];
+    const cols = new Set(rows.map((r: any) => String(r?.name ?? '').trim()));
+    const ok = cols.has('marketplace_item_id') && cols.has('marketplace_variant_id');
+    if (ok) {
+      orderItemsIdentityColumnsCache.add(db as unknown as object);
+    }
+    return ok;
+  } catch {
+    return false;
+  }
 }
 
 export interface WebhookIngestOptions {
@@ -293,6 +337,12 @@ export class WebhookIngestionService {
         ? parsed.items.map((item) => ({
             ...item,
             imageUrl: sanitizeSellerHttpsImageUrl(item.imageUrl) ?? undefined,
+            marketplaceItemId: sanitizeExactMarketplaceId(
+              item.marketplaceItemId ?? item.externalItemId
+            ),
+            marketplaceVariantId: sanitizeExactMarketplaceId(
+              item.marketplaceVariantId ?? item.externalVariantId
+            ),
           }))
         : [];
       const skusNeedingImages = Array.from(
@@ -644,8 +694,26 @@ export class WebhookIngestionService {
       statements.push(db.prepare(orderUpsertQuery).bind(...orderBinds));
 
       if (resolvedItems.length > 0) {
+        const hasItemIdentityCols = await hasOrderItemsMarketplaceColumns(db);
         if (evaluated.hasRealSql) {
-          const itemInsertQuery = `
+          const itemInsertQuery = hasItemIdentityCols
+            ? `
+            INSERT OR REPLACE INTO order_items (
+              id, order_id, order_sn, sku, item_name, quantity, price, image_url, created_at, marketplace_item_id, marketplace_variant_id
+            )
+            SELECT ?, ?, ?, ?, ?, ?, ?,
+              COALESCE(NULLIF(TRIM(?), ''), (SELECT oi.image_url FROM order_items oi WHERE oi.id = ?)),
+              COALESCE((SELECT oi.created_at FROM order_items oi WHERE oi.id = ?), ?),
+              COALESCE(NULLIF(TRIM(?), ''), (SELECT oi.marketplace_item_id FROM order_items oi WHERE oi.id = ?)),
+              COALESCE(NULLIF(TRIM(?), ''), (SELECT oi.marketplace_variant_id FROM order_items oi WHERE oi.id = ?))
+            WHERE changes() > 0
+              AND EXISTS (
+                SELECT 1 FROM order_event_cursors c
+                WHERE c.channel = ? AND c.shop_id = ? AND c.order_sn = ?
+                  AND c.last_event_ts = ? AND c.last_event_hash = ?
+              );
+          `
+            : `
             INSERT OR REPLACE INTO order_items (
               id, order_id, order_sn, sku, item_name, quantity, price, image_url, created_at
             )
@@ -662,29 +730,44 @@ export class WebhookIngestionService {
           for (let i = 0; i < resolvedItems.length; i++) {
             const item = resolvedItems[i];
             const itemId = `item_${parsed.orderSn}_${i}`;
-            statements.push(
-              db.prepare(itemInsertQuery).bind(
+            const itemBinds: unknown[] = [
+              itemId,
+              orderId,
+              parsed.orderSn,
+              item.sku,
+              item.itemName,
+              item.quantity,
+              item.price,
+              item.imageUrl ?? null,
+              itemId,
+              itemId,
+              attemptNow,
+            ];
+            if (hasItemIdentityCols) {
+              itemBinds.push(
+                item.marketplaceItemId ?? null,
                 itemId,
-                orderId,
-                parsed.orderSn,
-                item.sku,
-                item.itemName,
-                item.quantity,
-                item.price,
-                item.imageUrl ?? null,
-                itemId,
-                itemId,
-                attemptNow,
-                cursorChannel,
-                cursorShopId,
-                parsed.orderSn,
-                evaluated.effectiveEventTs,
-                evaluated.payloadHash
-              )
+                item.marketplaceVariantId ?? null,
+                itemId
+              );
+            }
+            itemBinds.push(
+              cursorChannel,
+              cursorShopId,
+              parsed.orderSn,
+              evaluated.effectiveEventTs,
+              evaluated.payloadHash
             );
+            statements.push(db.prepare(itemInsertQuery).bind(...itemBinds));
           }
         } else {
-          const itemInsertQuery = `
+          const itemInsertQuery = hasItemIdentityCols
+            ? `
+            INSERT OR REPLACE INTO order_items (
+              id, order_id, order_sn, sku, item_name, quantity, price, image_url, created_at, marketplace_item_id, marketplace_variant_id
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
+          `
+            : `
             INSERT OR REPLACE INTO order_items (
               id, order_id, order_sn, sku, item_name, quantity, price, image_url, created_at
             ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?);
@@ -692,19 +775,21 @@ export class WebhookIngestionService {
           for (let i = 0; i < resolvedItems.length; i++) {
             const item = resolvedItems[i];
             const itemId = `item_${parsed.orderSn}_${i}`;
-            statements.push(
-              db.prepare(itemInsertQuery).bind(
-                itemId,
-                orderId,
-                parsed.orderSn,
-                item.sku,
-                item.itemName,
-                item.quantity,
-                item.price,
-                item.imageUrl ?? null,
-                attemptNow
-              )
-            );
+            const itemBinds: unknown[] = [
+              itemId,
+              orderId,
+              parsed.orderSn,
+              item.sku,
+              item.itemName,
+              item.quantity,
+              item.price,
+              item.imageUrl ?? null,
+              attemptNow,
+            ];
+            if (hasItemIdentityCols) {
+              itemBinds.push(item.marketplaceItemId ?? null, item.marketplaceVariantId ?? null);
+            }
+            statements.push(db.prepare(itemInsertQuery).bind(...itemBinds));
           }
         }
       }

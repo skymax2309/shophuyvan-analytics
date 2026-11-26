@@ -10,7 +10,7 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import crypto from 'node:crypto';
-import { readFileSync } from 'node:fs';
+import { readdirSync, readFileSync } from 'node:fs';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { Hono } from 'hono';
@@ -23,6 +23,10 @@ import {
 import { createInventoryRoutes } from '../../services/app/src/modules/inventory/inventory.routes.ts';
 import { SkuMappingService } from '../../services/app/src/modules/inventory/sku-mapping.service.ts';
 import { InventoryService } from '../../services/app/src/modules/inventory/inventory.service.ts';
+import { InventoryPoolService } from '../../services/app/src/modules/inventory/inventory-pool.service.ts';
+import { LazadaOrderReconcilerService } from '../../services/app/src/modules/orders/lazada-order-reconciler.service.ts';
+import { OrderService } from '../../services/app/src/modules/orders/order.service.ts';
+import { PosService } from '../../services/app/src/modules/pos/pos.service.ts';
 import { OrderEventSchemaError } from '../../services/app/src/modules/channels/order-event-cursor.service.ts';
 import {
   TikTokBridgeService,
@@ -1209,5 +1213,433 @@ describe('R36 Data Integrity, Fail-Closed Migrations & Provenance', () => {
     assert.equal(legacyOv.settlementStatus, 'MISSING_SOURCE');
     assert.equal(legacyOv.migrationWarning, 'MIGRATION_0009_PENDING_ORDER_FINANCIALS');
     pre0009.close();
+  });
+
+  it('R39-IDENTITY-01: persists exact marketplace_item_id & marketplace_variant_id across Shopee, Lazada (webhook+reconciler) & TikTok without inferring from seller SKU', async () => {
+    const sqlite = new DatabaseSync(':memory:');
+    sqlite.exec('PRAGMA foreign_keys = ON');
+    for (const file of readdirSync(MIGRATIONS_DIR).filter((f) => f.endsWith('.sql')).sort()) {
+      sqlite.exec(readFileSync(path.join(MIGRATIONS_DIR, file), 'utf8'));
+    }
+    try {
+      const d1 = createD1(sqlite);
+      const r2 = createR2().bucket;
+      const now = Date.now();
+      sqlite.exec(`
+        INSERT INTO shops (id, channel, shop_id, shop_name, created_at, updated_at) VALUES
+          ('sh-sp', 'shopee', 'sp-shop-1', 'Shopee 1', 1, 1),
+          ('sh-lz', 'lazada', 'lz-shop-1', 'Lazada 1', 1, 1),
+          ('sh-tt', 'tiktok', 'tt-shop-1', 'TikTok 1', 1, 1);
+      `);
+
+      const webhook = new WebhookIngestionService();
+
+      // 1. Shopee webhook: persists exact externalItemId & externalVariantId (including '0' single-model), NEVER infers from seller SKU
+      await webhook.ingestOrderWebhook(
+        r2,
+        d1,
+        JSON.stringify({ order_sn: 'SP-ID-01' }),
+        {
+          channel: 'shopee',
+          shopId: 'sp-shop-1',
+          orderSn: 'SP-ID-01',
+          status: 'READY_TO_SHIP',
+          customerName: 'Nguyen Van A',
+          totalAmount: 150000,
+          providerEventTimestamp: now,
+          providerCreatedAt: now,
+          providerEventType: 'ORDER_STATUS_UPDATE',
+          items: [
+            {
+              sku: 'SELLER-SKU-1',
+              itemName: 'Variant Item',
+              quantity: 2,
+              price: 50000,
+              imageUrl: 'https://cdn.example.test/sp-1.webp',
+              externalItemId: '900111',
+              externalVariantId: '900111_v2',
+            },
+            {
+              sku: 'SELLER-SKU-SINGLE',
+              itemName: 'Single Model Item',
+              quantity: 1,
+              price: 50000,
+              externalItemId: '900222',
+              externalVariantId: '0',
+            },
+            {
+              sku: 'SELLER-SKU-ONLY',
+              itemName: 'Missing IDs Item',
+              quantity: 1,
+              price: 10000,
+            },
+          ],
+        }
+      );
+
+      const spItems = sqlite
+        .prepare(
+          'SELECT sku, image_url, created_at, marketplace_item_id, marketplace_variant_id FROM order_items WHERE order_sn = ? ORDER BY id ASC'
+        )
+        .all('SP-ID-01') as any[];
+      assert.equal(spItems.length, 3);
+      assert.equal(spItems[0].marketplace_item_id, '900111');
+      assert.equal(spItems[0].marketplace_variant_id, '900111_v2');
+      assert.equal(spItems[0].image_url, 'https://cdn.example.test/sp-1.webp');
+      assert.equal(spItems[1].marketplace_item_id, '900222');
+      assert.equal(spItems[1].marketplace_variant_id, '0');
+      assert.equal(spItems[2].marketplace_item_id, null, 'MUST NEVER infer marketplace_item_id from seller SKU');
+      assert.equal(spItems[2].marketplace_variant_id, null, 'MUST NEVER infer marketplace_variant_id from seller SKU');
+
+      // Re-ingesting newer Shopee update without imageUrl/IDs preserves existing image_url, created_at, marketplace_item_id & marketplace_variant_id
+      const origCreatedAt = spItems[0].created_at;
+      await webhook.ingestOrderWebhook(
+        r2,
+        d1,
+        JSON.stringify({ order_sn: 'SP-ID-01', v: 2 }),
+        {
+          channel: 'shopee',
+          shopId: 'sp-shop-1',
+          orderSn: 'SP-ID-01',
+          status: 'PROCESSED',
+          totalAmount: 150000,
+          providerEventTimestamp: now + 5000,
+          providerEventType: 'ORDER_STATUS_UPDATE',
+          items: [{ sku: 'SELLER-SKU-1', itemName: 'Variant Item', quantity: 2, price: 50000 }],
+        }
+      );
+      const spPreserved = sqlite
+        .prepare(
+          'SELECT image_url, created_at, marketplace_item_id, marketplace_variant_id FROM order_items WHERE order_sn = ? ORDER BY id ASC LIMIT 1'
+        )
+        .get('SP-ID-01') as any;
+      assert.equal(spPreserved.image_url, 'https://cdn.example.test/sp-1.webp');
+      assert.equal(spPreserved.created_at, origCreatedAt);
+      assert.equal(spPreserved.marketplace_item_id, '900111');
+      assert.equal(spPreserved.marketplace_variant_id, '900111_v2');
+
+      // 2. Lazada webhook + LazadaOrderReconcilerService: exact product/variant IDs preserved, never inferred from seller SKU or order_item_id
+      await webhook.ingestOrderWebhook(
+        r2,
+        d1,
+        JSON.stringify({ order_sn: 'LZ-ID-01' }),
+        {
+          channel: 'lazada',
+          shopId: 'lz-shop-1',
+          orderSn: 'LZ-ID-01',
+          status: 'READY_TO_SHIP',
+          totalAmount: 99000,
+          providerEventTimestamp: now,
+          providerCreatedAt: now,
+          providerEventType: 'ORDER_STATUS_UPDATE',
+          items: [
+            {
+              sku: 'LZ-SELLER-SKU',
+              itemName: 'Lazada Placeholder',
+              quantity: 1,
+              price: 99000,
+              imageUrl: 'https://cdn.example.test/lz-orig.webp',
+            },
+          ],
+        }
+      );
+      const lzOrigCreatedAt = (
+        sqlite.prepare('SELECT created_at FROM order_items WHERE order_sn = ? LIMIT 1').get('LZ-ID-01') as any
+      ).created_at;
+
+      const lazadaReconciler = new LazadaOrderReconcilerService();
+      const fakeLazadaConnector = {
+        async fetchOrderFullDetail(_auth: any, orderSn: string) {
+          return {
+            orderSn,
+            status: 'READY_TO_SHIP',
+            rawStatuses: ['ready_to_ship'],
+            totalAmount: 99000,
+            priceVerified: true,
+            buyerName: 'Tran B',
+            trackingNumber: 'LZD-TRK-01',
+            shippingCarrier: 'LEX',
+            createdAtEpochMs: now,
+            updatedAtEpochMs: now + 10000,
+            itemsFetchStatus: 'OK',
+            items: [
+              {
+                sku: 'LZ-SELLER-SKU',
+                name: 'Lazada Exact Item',
+                quantity: 1,
+                itemPrice: 99000,
+                paidPrice: 99000,
+                priceVerified: true,
+                status: 'ready_to_ship',
+                imageUrl: '',
+                marketplaceItemId: '330011',
+                marketplaceVariantId: '440022',
+              },
+            ],
+            trace: null,
+          };
+        },
+      } as any;
+      const lzRes = await lazadaReconciler.reconcileOrders(d1, {
+        shopId: 'lz-shop-1',
+        authContext: {
+          channelId: 'lazada',
+          shopId: 'lz-shop-1',
+          credentials: { channelId: 'lazada', shopId: 'lz-shop-1' } as any,
+        },
+        connector: fakeLazadaConnector,
+        dryRun: false,
+        orderSns: ['LZ-ID-01'],
+        operatorId: 'owner-admin',
+        reason: 'R39 identity verification reconcile',
+        nowMs: now + 15000,
+      });
+      assert.equal(lzRes.repairedCount, 1);
+      const lzItem = sqlite
+        .prepare(
+          'SELECT sku, image_url, created_at, marketplace_item_id, marketplace_variant_id FROM order_items WHERE order_sn = ? LIMIT 1'
+        )
+        .get('LZ-ID-01') as any;
+      assert.equal(lzItem.marketplace_item_id, '330011');
+      assert.equal(lzItem.marketplace_variant_id, '440022');
+      assert.equal(lzItem.image_url, 'https://cdn.example.test/lz-orig.webp', 'Existing image_url must be preserved');
+      assert.equal(lzItem.created_at, lzOrigCreatedAt, 'Original created_at must be preserved');
+
+      // 3. TikTok bridge snapshot ingestion: exact productId/skuId persisted, readable via OrderService
+      const ttBridge = new TikTokBridgeService();
+      const ttIngest = await ttBridge.ingestSnapshot(
+        d1,
+        r2,
+        'tt-shop-1',
+        [
+          {
+            orderSn: 'TT-ID-01',
+            status: 'READY_TO_SHIP',
+            totalAmount: 120000,
+            buyerName: 'Le C',
+            createdAt: now,
+            updatedAt: now,
+            items: [
+              {
+                sku: 'TT-SELLER-SKU',
+                itemName: 'TikTok Variant',
+                quantity: 1,
+                price: 120000,
+                imageUrl: 'https://p16-oec-sg.ibyteimg.com/tt-exact.webp',
+                productId: '1729111000',
+                skuId: '1729111999',
+              },
+            ],
+          },
+        ],
+        webhook,
+        now
+      );
+      assert.equal(ttIngest.ingested, 1);
+
+      const orderService = new OrderService();
+      const ttOrder = await orderService.getOrderDetail(d1, 'TT-ID-01', { shopId: 'tt-shop-1', channel: 'tiktok' });
+      assert.ok(ttOrder);
+      assert.equal(ttOrder!.items[0].marketplace_item_id, '1729111000');
+      assert.equal(ttOrder!.items[0].marketplace_variant_id, '1729111999');
+      assert.equal(ttOrder!.items[0].image_url, 'https://p16-oec-sg.ibyteimg.com/tt-exact.webp');
+    } finally {
+      sqlite.close();
+    }
+  });
+
+  it('R39-WRITER-CUTOVER-01: all canonical stock writers (adjust/quickEdit/bulk/PO/POS/order fulfill) obey pool_id & write scope under enabled=1 while blocking raw SQL writes', async () => {
+    const sqlite = new DatabaseSync(':memory:');
+    sqlite.exec('PRAGMA foreign_keys = ON');
+    for (const file of readdirSync(MIGRATIONS_DIR).filter((f) => f.endsWith('.sql')).sort()) {
+      sqlite.exec(readFileSync(path.join(MIGRATIONS_DIR, file), 'utf8'));
+    }
+    try {
+      const d1 = createD1(sqlite);
+      // Confirm runtime disabled by default
+      assert.equal((sqlite.prepare('SELECT enabled FROM inventory_pool_runtime WHERE singleton=1').get() as any).enabled, 0);
+
+      sqlite.exec(`
+        INSERT INTO inventory(id,sku,product_name,stock_quantity,reserved_quantity,min_stock_alert,cost_price,selling_price,updated_at)
+        VALUES
+          ('inv_w1','WR_SKU_1','Writer SKU 1',1000,0,10,50000,100000,100),
+          ('inv_w2','WR_SKU_2','Writer SKU 2',200,0,10,30000,60000,100);
+        INSERT INTO inventory_products(id,sku,status,unit_price,cost_price,updated_at)
+        VALUES
+          ('prod_w1','WR_SKU_1','ACTIVE',100000,50000,100),
+          ('prod_w2','WR_SKU_2','ACTIVE',60000,30000,100);
+        INSERT INTO shops(id,channel,shop_id,shop_name,created_at,updated_at)
+        VALUES ('sh_w1','shopee','sp-w1','Shopee W1',1,1);
+      `);
+
+      const poolSvc = new InventoryPoolService();
+      const skuMap = new SkuMappingService();
+      const ledger = new InventoryLedgerService(skuMap);
+      const pos = new PosService(new InventoryService(skuMap), ledger);
+      const orderSvc = new OrderService();
+
+      const p1 = (await poolSvc.createPool(d1, { name: 'Pool Alpha', operationId: 'w-p1' }, 'admin')).pool.id;
+      const p2 = (await poolSvc.createPool(d1, { name: 'Pool Beta', operationId: 'w-p2' }, 'admin')).pool.id;
+      await poolSvc.transfer(d1, { masterSku: 'WR_SKU_1', fromPoolId: null, toPoolId: p1, quantity: 600, operationId: 'w-t1' }, 'admin');
+      await poolSvc.transfer(d1, { masterSku: 'WR_SKU_1', fromPoolId: null, toPoolId: p2, quantity: 300, operationId: 'w-t2' }, 'admin');
+      await poolSvc.transfer(d1, { masterSku: 'WR_SKU_2', fromPoolId: null, toPoolId: p1, quantity: 100, operationId: 'w-t3' }, 'admin');
+      await poolSvc.assignShop(d1, { channel: 'shopee', shopId: 'sp-w1', poolId: p1, expectedVersion: 0, operationId: 'w-asg1' }, 'admin');
+
+      await skuMap.saveVariantRecipe(
+        d1,
+        {
+          channel: 'shopee',
+          shopId: 'sp-w1',
+          itemId: 'w-item-1',
+          variantId: 'w-var-1',
+          expectedVersion: 0,
+          operationId: 'w-rec1',
+          components: [{ masterSku: 'WR_SKU_1', quantity: 1 }],
+        },
+        'admin'
+      );
+      await skuMap.activateVariantRecipe(
+        d1,
+        { channel: 'shopee', shopId: 'sp-w1', itemId: 'w-item-1', variantId: 'w-var-1', version: 1 },
+        'admin'
+      );
+
+      // Explicitly activate pool runtime for cutover test
+      sqlite.exec('UPDATE inventory_pool_runtime SET enabled = 1 WHERE singleton = 1');
+
+      const assertScopeEmpty = () => {
+        const cnt = (sqlite.prepare('SELECT COUNT(*) as cnt FROM inventory_pool_write_scope').get() as any).cnt;
+        assert.equal(cnt, 0, 'inventory_pool_write_scope MUST be empty after commit/rollback');
+      };
+
+      // Raw unguarded write MUST still fail closed with POOL_LEGACY_WRITE_BLOCKED
+      assert.throws(
+        () => sqlite.exec("UPDATE inventory SET stock_quantity = 999 WHERE sku = 'WR_SKU_1'"),
+        /POOL_LEGACY_WRITE_BLOCKED/
+      );
+      assertScopeEmpty();
+
+      // 1. quickEditSku targeting p1 (-20): 1000->980, p1 600->580, p2 stays 300, unalloc stays 100
+      await ledger.quickEditSku(d1, {
+        sku: 'WR_SKU_1',
+        deltaPhysical: -20,
+        poolId: p1,
+        operatorId: 'admin',
+        note: 'Quick edit pool 1',
+      });
+      assertScopeEmpty();
+      let state = await poolSvc.getAllocation(d1, 'WR_SKU_1');
+      assert.equal(state.physical, 980);
+      assert.equal(state.allocations.find((x) => x.poolId === p1)?.quantity, 580);
+      assert.equal(state.allocations.find((x) => x.poolId === p2)?.quantity, 300);
+      assert.equal(state.unallocatedAvailable, 100);
+
+      // 2. PO receivePurchaseOrder targeting p2 (+50): 980->1030, p2 300->350
+      const po = await ledger.createPurchaseOrder(d1, {
+        supplierName: 'Supplier Pool Test',
+        items: [{ sku: 'WR_SKU_1', quantity: 50, unitCost: 48000 }],
+        operatorId: 'admin',
+      });
+      await ledger.receivePurchaseOrder(d1, { poId: po.id, poolId: p2, operatorId: 'admin' });
+      assertScopeEmpty();
+      state = await poolSvc.getAllocation(d1, 'WR_SKU_1');
+      assert.equal(state.physical, 1030);
+      assert.equal(state.allocations.find((x) => x.poolId === p2)?.quantity, 350);
+
+      // 3. Bulk preview -> apply -> rollback targeting p1 (+40 then rollback -40)
+      const bPrev = await ledger.previewBulkAdjust(d1, {
+        poolId: p1,
+        items: [{ sku: 'WR_SKU_1', deltaStock: 40 }],
+      });
+      assert.equal(bPrev.valid, true);
+      const bApply = await ledger.applyBulkAdjust(d1, {
+        confirmed: true,
+        previewToken: bPrev.previewToken,
+        batchId: 'cutover_bulk_p1',
+        poolId: p1,
+        items: [{ sku: 'WR_SKU_1', deltaStock: 40 }],
+        operatorId: 'admin',
+      });
+      assert.equal(bApply.updatedCount, 1);
+      assertScopeEmpty();
+      state = await poolSvc.getAllocation(d1, 'WR_SKU_1');
+      assert.equal(state.physical, 1070);
+      assert.equal(state.allocations.find((x) => x.poolId === p1)?.quantity, 620);
+
+      await ledger.rollbackBulkAdjust(d1, 'cutover_bulk_p1', 'admin');
+      assertScopeEmpty();
+      state = await poolSvc.getAllocation(d1, 'WR_SKU_1');
+      assert.equal(state.physical, 1030);
+      assert.equal(state.allocations.find((x) => x.poolId === p1)?.quantity, 580);
+
+      // 4. POS checkout targeting p1 (-10 WR_SKU_1, -5 WR_SKU_2) + refuse cross-pool borrowing on unallocated!
+      const posReceipt = await pos.checkout(d1, {
+        cashierId: 'cashier-1',
+        paymentMethod: 'CASH',
+        poolId: p1,
+        posCode: 'POS_CUTOVER_01',
+        items: [
+          { sku: 'WR_SKU_1', quantity: 10, price: 100000 },
+          { sku: 'WR_SKU_2', quantity: 5, price: 60000 },
+        ],
+      });
+      assert.equal(posReceipt.success, true);
+      assert.equal(posReceipt.poolId, p1);
+      assertScopeEmpty();
+      state = await poolSvc.getAllocation(d1, 'WR_SKU_1');
+      assert.equal(state.physical, 1020);
+      assert.equal(state.allocations.find((x) => x.poolId === p1)?.quantity, 570);
+      const state2 = await poolSvc.getAllocation(d1, 'WR_SKU_2');
+      assert.equal(state2.physical, 195);
+      assert.equal(state2.allocations.find((x) => x.poolId === p1)?.quantity, 95);
+
+      // POS checkout on unallocated requesting 150 (> 100 unallocated) MUST fail all-or-nothing without touching WR_SKU_2!
+      await assert.rejects(
+        () =>
+          pos.checkout(d1, {
+            cashierId: 'cashier-1',
+            paymentMethod: 'CASH',
+            poolId: null,
+            posCode: 'POS_BORROW_FAIL',
+            items: [
+              { sku: 'WR_SKU_2', quantity: 5, price: 60000 },
+              { sku: 'WR_SKU_1', quantity: 150, price: 100000 },
+            ],
+          }),
+        /POOL_INSUFFICIENT_SOURCE/
+      );
+      assertScopeEmpty();
+      assert.equal((await poolSvc.getAllocation(d1, 'WR_SKU_2')).physical, 195, 'All-or-nothing POS rollback must preserve WR_SKU_2');
+
+      // 5. OrderService.updateWarehouseStatus -> CHO_GIAO_HANG fulfills existing RESERVED pool reservation atomically!
+      sqlite.exec(`
+        INSERT INTO orders(id,shop_id,order_sn,channel,status,warehouse_status,total_amount,created_at,updated_at)
+        VALUES('ord-cut-1','sp-w1','SN-CUT-1','shopee','READY_TO_SHIP','CHO_DONG_GOI',2000000,200,200);
+        INSERT INTO order_items(id,order_id,order_sn,sku,item_name,quantity,price,created_at,marketplace_item_id,marketplace_variant_id)
+        VALUES('oi-cut-1','ord-cut-1','SN-CUT-1','SP-W1','Writer Item',20,100000,200,'w-item-1','w-var-1');
+      `);
+      await ledger.reservePoolOrderCandidate(d1, 'ord-cut-1', 'admin');
+      assertScopeEmpty();
+      const updated = await orderSvc.updateWarehouseStatus(d1, {
+        orderSn: 'SN-CUT-1',
+        orderId: 'ord-cut-1',
+        shopId: 'sp-w1',
+        channel: 'shopee',
+        newStatus: 'CHO_GIAO_HANG',
+        operatorId: 'packer-1',
+      });
+      assert.equal(updated, true);
+      assertScopeEmpty();
+      const ordAfterShip = await orderSvc.getOrderDetail(d1, 'SN-CUT-1', { shopId: 'sp-w1', channel: 'shopee' });
+      assert.equal(ordAfterShip?.warehouse_status, 'CHO_GIAO_HANG');
+      const resAfterShip = await ledger.readPoolOrderReservation(d1, 'ord-cut-1');
+      assert.equal(resAfterShip?.state, 'FULFILLED');
+      state = await poolSvc.getAllocation(d1, 'WR_SKU_1');
+      assert.equal(state.physical, 1000);
+      assert.equal(state.reserved, 0);
+      assert.equal(state.allocations.find((x) => x.poolId === p1)?.quantity, 550);
+    } finally {
+      sqlite.close();
+    }
   });
 });

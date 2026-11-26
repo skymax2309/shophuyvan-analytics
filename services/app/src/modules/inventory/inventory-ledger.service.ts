@@ -93,13 +93,102 @@ function normalizeScopeShopIds(scopeShopIds: unknown): ReadonlyArray<string> | n
   return cleaned;
 }
 
+const ledgerPoolColumnCache = new WeakSet<object>();
+const productOwnerImageColumnCache = new WeakSet<object>();
+const orderItemsMarketplaceColCache = new WeakSet<object>();
+
+async function hasTableColumnCached(
+  db: D1Database,
+  table: string,
+  column: string,
+  cache: WeakSet<object>
+): Promise<boolean> {
+  if (!db || typeof db !== 'object' || typeof db.prepare !== 'function') return false;
+  if (cache.has(db as unknown as object)) return true;
+  try {
+    const stmt = db.prepare(`PRAGMA table_info(${table})`) as any;
+    if (!stmt || typeof stmt.all !== 'function') return false;
+    const res = await stmt.all();
+    const rows = Array.isArray(res?.results) ? res.results : [];
+    const found = rows.some((r: any) => String(r?.name ?? '').trim() === column);
+    if (found) cache.add(db as unknown as object);
+    return found;
+  } catch {
+    return false;
+  }
+}
+
+async function isPoolRuntimeEnabled(db: D1Database): Promise<boolean> {
+  if (!db || typeof db !== 'object' || typeof db.prepare !== 'function') return false;
+  try {
+    const stmt = db.prepare('SELECT enabled FROM inventory_pool_runtime WHERE singleton = 1') as any;
+    if (!stmt || typeof stmt.first !== 'function') return false;
+    const row = await stmt.first<{ enabled?: number }>();
+    return Number(row?.enabled ?? 0) === 1;
+  } catch {
+    return false;
+  }
+}
+
+function normalizeTargetPoolId(value: unknown): string | null | undefined {
+  if (value === undefined) return undefined;
+  if (value === null) return null;
+  if (typeof value !== 'string') {
+    throw new InventoryLedgerError('INVALID_POOL_INPUT', 400, 'poolId must be a string or null.');
+  }
+  const trimmed = value.trim();
+  if (!trimmed) return null;
+  if (trimmed.length > 256 || /[\u0000-\u001f\u007f]/.test(trimmed)) {
+    throw new InventoryLedgerError('INVALID_POOL_INPUT', 400, 'poolId must be a valid identifier.');
+  }
+  return trimmed;
+}
+
+export function validateOwnerProductImageUrl(value: unknown): string | null {
+  if (value === null) return null;
+  if (typeof value !== 'string') {
+    throw new InventoryLedgerError('INVALID_IMAGE_URL', 400, 'imageUrl must be a valid HTTPS URL, relative assets/* path, or null.');
+  }
+  const trimmed = value.trim();
+  if (!trimmed) return null;
+  if (trimmed.length > 2048 || /[\u0000-\u001f\u007f\s\\]/.test(trimmed) || trimmed.includes('..')) {
+    throw new InventoryLedgerError('INVALID_IMAGE_URL', 400, 'imageUrl contains invalid characters or path traversal.');
+  }
+  if (/^\/?assets\/[a-zA-Z0-9._-]+(?:\/[a-zA-Z0-9._-]+)*$/.test(trimmed)) {
+    return trimmed;
+  }
+  const safeHttps = catalogImageUrl(trimmed);
+  if (!safeHttps) {
+    throw new InventoryLedgerError('INVALID_IMAGE_URL', 400, 'imageUrl must be a valid HTTPS URL or relative assets/* path.');
+  }
+  try {
+    const parsed = new URL(safeHttps);
+    const host = parsed.hostname.toLowerCase().replace(/^\[|\]$/g, '');
+    if (
+      !host ||
+      host === 'localhost' ||
+      host === '::1' ||
+      host.endsWith('.local') ||
+      /^(?:127\.|10\.|0\.|192\.168\.|169\.254\.|172\.(?:1[6-9]|2\d|3[01])\.)/.test(host)
+    ) {
+      throw new InventoryLedgerError('INVALID_IMAGE_URL', 400, 'Local or private network image URLs are not allowed.');
+    }
+  } catch (err) {
+    if (err instanceof InventoryLedgerError) throw err;
+    throw new InventoryLedgerError('INVALID_IMAGE_URL', 400, 'Invalid HTTPS image URL.');
+  }
+  return safeHttps;
+}
+
 function computeBulkPreviewToken(payload: {
   shopId: string | null;
+  poolId?: string | null;
   attribute: 'stock' | 'selling_price' | 'cost_price';
   rows: ReadonlyArray<{ sku: string; currentValue: number; newValue: number; delta: number }>;
 }): string {
   const canonical = JSON.stringify({
     shopId: payload.shopId || null,
+    ...(payload.poolId ? { poolId: payload.poolId } : {}),
     attribute: payload.attribute,
     rows: payload.rows.map((r) => ({
       sku: r.sku,
@@ -118,6 +207,7 @@ export interface StockMovementLedgerEntity {
   readonly shop_id?: string | null;
   readonly order_sn?: string | null;
   readonly batch_id?: string | null;
+  readonly pool_id?: string | null;
   readonly movement_type: StockMovementType;
   readonly delta_physical: number;
   readonly delta_reserved: number;
@@ -141,6 +231,8 @@ export interface AdjustStockAtomicParams {
   readonly shopId?: string | null;
   readonly orderSn?: string | null;
   readonly batchId?: string | null;
+  readonly poolId?: string | null;
+  readonly writeScopeOperation?: 'ADJUST' | 'BULK' | 'IMPORT' | 'POS';
   readonly note?: string | null;
   readonly allowNegativeAvailable?: boolean;
   readonly enforceAvailableNonNegative?: boolean;
@@ -151,6 +243,7 @@ export interface AdjustStockResult {
   readonly ledgerId: string;
   readonly replayed: boolean;
   readonly sku: string;
+  readonly poolId?: string | null;
   readonly movementType: StockMovementType;
   readonly deltaPhysical: number;
   readonly deltaReserved: number;
@@ -171,9 +264,29 @@ export interface OrderLifecycleParams {
   readonly note?: string;
 }
 
+export type ProductImageSource =
+  | { readonly kind: 'OWNER_OVERRIDE' }
+  | {
+      readonly kind: 'CATALOG_VARIANT' | 'CATALOG_ITEM';
+      readonly channel: string;
+      readonly shopId: string;
+      readonly itemId: string;
+      readonly variantId: string;
+      readonly recipeState: 'ACTIVE' | 'DRAFT';
+    }
+  | {
+      readonly kind: 'ORDER_ITEM';
+      readonly channel: string;
+      readonly shopId: string;
+      readonly orderId: string;
+      readonly itemId?: string | null;
+      readonly variantId?: string | null;
+    };
+
 export interface ProductViewItem extends InventoryEntity {
+  readonly owner_image_url?: string | null;
   readonly image_url?: string | null;
-  readonly image_source?: {channel:string;shopId:string;itemId:string;variantId:string;recipeState:'ACTIVE'|'DRAFT'} | null;
+  readonly image_source?: ProductImageSource | null;
   readonly available_stock: number;
   readonly parent_sku?: string | null;
   readonly variant_name?: string | null;
@@ -310,6 +423,7 @@ export class InventoryLedgerService {
       ledgerId: existing.id,
       replayed: true,
       sku: existing.sku,
+      poolId: existing.pool_id ?? null,
       movementType: existing.movement_type,
       deltaPhysical: existing.delta_physical,
       deltaReserved: existing.delta_reserved,
@@ -320,6 +434,107 @@ export class InventoryLedgerService {
       new_stock: existing.physical_after,
       reserved_delta: existing.delta_reserved,
     };
+  }
+
+  private resolveWriteScopeOperation(
+    movementType: StockMovementType,
+    override?: 'ADJUST' | 'BULK' | 'IMPORT' | 'POS'
+  ): 'ADJUST' | 'BULK' | 'IMPORT' | 'POS' {
+    if (override) return override;
+    if (movementType === 'IMPORT_RECEIPT') return 'IMPORT';
+    if (movementType === 'BULK_ADJUST' || movementType === 'BULK_ROLLBACK') return 'BULK';
+    return 'ADJUST';
+  }
+
+  private async assertPoolWritable(db: D1Database, poolId: string): Promise<void> {
+    try {
+      const row = await db
+        .prepare('SELECT id, archived_at FROM inventory_pools WHERE id = ? LIMIT 1')
+        .bind(poolId)
+        .first<{ id: string; archived_at?: number | null }>();
+      if (!row) {
+        throw new InventoryLedgerError('POOL_NOT_FOUND', 404, `Stock pool "${poolId}" not found.`);
+      }
+      if (row.archived_at !== null && row.archived_at !== undefined) {
+        throw new InventoryLedgerError('POOL_ARCHIVED', 409, `Stock pool "${poolId}" is archived.`);
+      }
+    } catch (err: unknown) {
+      if (err instanceof InventoryLedgerError) throw err;
+      if (isMissingTableError(err) || /no such column:\s*archived_at/i.test(getErrorMessage(err))) {
+        throw new InventoryLedgerError('MIGRATION_0016_REQUIRED', 503, 'Pool storage is not ready.');
+      }
+      throw err;
+    }
+  }
+
+  private async readSkuPoolAllocationState(
+    db: D1Database,
+    sku: string,
+    poolId: string | null
+  ): Promise<{ totalAllocated: number; poolQty: number; poolCount: number }> {
+    try {
+      const row = await db
+        .prepare(
+          `SELECT
+            COALESCE(SUM(quantity), 0) AS total_allocated,
+            COALESCE(SUM(CASE WHEN pool_id = ? THEN quantity ELSE 0 END), 0) AS pool_qty,
+            COUNT(*) AS pool_count
+           FROM inventory_pool_draft_balances
+           WHERE master_sku = ?`
+        )
+        .bind(poolId ?? '', sku)
+        .first<{ total_allocated?: number; pool_qty?: number; pool_count?: number }>();
+      return {
+        totalAllocated: Number(row?.total_allocated ?? 0),
+        poolQty: poolId === null ? 0 : Number(row?.pool_qty ?? 0),
+        poolCount: Number(row?.pool_count ?? 0),
+      };
+    } catch (err: unknown) {
+      if (isMissingTableError(err)) {
+        throw new InventoryLedgerError('MIGRATION_0016_REQUIRED', 503, 'Pool balance storage is not ready.');
+      }
+      throw err;
+    }
+  }
+
+  private appendPoolBalanceStatements(
+    db: D1Database,
+    stmts: D1PreparedStatement[],
+    poolId: string | null,
+    sku: string,
+    poolFreeDelta: number
+  ): void {
+    if (poolId === null || poolFreeDelta === 0) return;
+    if (poolFreeDelta > 0) {
+      stmts.push(
+        db
+          .prepare(
+            `INSERT INTO inventory_pool_draft_balances(pool_id, master_sku, quantity)
+             VALUES (?, ?, ?)
+             ON CONFLICT(pool_id, master_sku) DO UPDATE SET quantity = quantity + excluded.quantity;`
+          )
+          .bind(poolId, sku, poolFreeDelta)
+      );
+      return;
+    }
+    const deductQty = -poolFreeDelta;
+    stmts.push(
+      db
+        .prepare(
+          `DELETE FROM inventory_pool_draft_balances
+           WHERE pool_id = ? AND master_sku = ? AND quantity = ?;`
+        )
+        .bind(poolId, sku, deductQty)
+    );
+    stmts.push(
+      db
+        .prepare(
+          `UPDATE inventory_pool_draft_balances
+           SET quantity = quantity - ?
+           WHERE pool_id = ? AND master_sku = ? AND quantity > ?;`
+        )
+        .bind(deductQty, poolId, sku, deductQty)
+    );
   }
 
   private async findLedgerByIdempotencyKey(
@@ -422,9 +637,27 @@ export class InventoryLedgerService {
 
     await this.assertMigration0009Ready(db);
 
+    const targetPoolId = normalizeTargetPoolId(params.poolId);
+    const runtimeEnabled = await isPoolRuntimeEnabled(db);
+    const hasPoolCol = await hasTableColumnCached(db, 'stock_movements_ledger', 'pool_id', ledgerPoolColumnCache);
+    if (typeof targetPoolId === 'string' && !hasPoolCol) {
+      throw new InventoryLedgerError(
+        'MIGRATION_0016_REQUIRED',
+        503,
+        'Migration 0016 (stock_movements_ledger.pool_id & pool runtime) is required to target a stock pool.'
+      );
+    }
+    const effectivePoolId: string | null = typeof targetPoolId === 'string' ? targetPoolId : null;
+    const applyPoolLogic = runtimeEnabled || effectivePoolId !== null;
+    if (effectivePoolId !== null) {
+      await this.assertPoolWritable(db, effectivePoolId);
+    }
+
     const enforceNonNegative = params.enforceAvailableNonNegative ?? !params.allowNegativeAvailable;
     const allowNegativeFlag = enforceNonNegative ? 0 : 1;
     const movementType = (params.movementType || 'MANUAL_EDIT') as StockMovementType;
+    const scopeOperation = this.resolveWriteScopeOperation(movementType, params.writeScopeOperation);
+    const poolFreeDelta = deltaPhysical - deltaReserved;
     const MAX_CAS_ATTEMPTS = 5;
 
     for (let attempt = 0; attempt < MAX_CAS_ATTEMPTS; attempt++) {
@@ -475,55 +708,208 @@ export class InventoryLedgerService {
         );
       }
 
+      if (applyPoolLogic) {
+        const alloc = await this.readSkuPoolAllocationState(db, cleanSku, effectivePoolId);
+        const currentAvailable = currentPhysical - currentReserved;
+        if (alloc.totalAllocated > currentAvailable) {
+          throw new InventoryLedgerError(
+            'POOL_ALLOCATION_STALE',
+            409,
+            `Allocated pool balances (${alloc.totalAllocated}) exceed canonical available stock (${currentAvailable}) for ${cleanSku}. Reconcile pools before writing.`
+          );
+        }
+        if (effectivePoolId !== null) {
+          if (poolFreeDelta < 0 && alloc.poolQty + poolFreeDelta < 0) {
+            throw new InventoryLedgerError(
+              'INSUFFICIENT_STOCK',
+              409,
+              `POOL_INSUFFICIENT_SOURCE: Pool "${effectivePoolId}" has ${alloc.poolQty} available for ${cleanSku}, cannot apply delta ${poolFreeDelta}.`
+            );
+          }
+          if (poolFreeDelta > 0 && alloc.poolQty === 0 && alloc.poolCount >= 100) {
+            throw new InventoryLedgerError(
+              'POOL_ALLOCATION_LIMIT',
+              409,
+              `SKU "${cleanSku}" already has the maximum number of allocated pools.`
+            );
+          }
+        } else if (runtimeEnabled && enforceNonNegative && poolFreeDelta < 0) {
+          const unallocatedAvailable = currentAvailable - alloc.totalAllocated;
+          if (unallocatedAvailable + poolFreeDelta < 0) {
+            throw new InventoryLedgerError(
+              'INSUFFICIENT_STOCK',
+              409,
+              `POOL_INSUFFICIENT_SOURCE: Unallocated stock (${unallocatedAvailable}) for ${cleanSku} is insufficient for delta ${poolFreeDelta}; cannot silently borrow from allocated pools.`
+            );
+          }
+        }
+      }
+
       const casUpdatedAt = nextCasTimestamp(currentUpdatedAt);
       const ledgerId = `mov_${casUpdatedAt}_${attempt}_${Math.random().toString(36).slice(2, 8)}`;
 
-      // 3. Truly atomic CAS + conditional ledger write inside single transaction
-      const updateStmt = db
-        .prepare(
-          `UPDATE inventory SET stock_quantity = stock_quantity + ?, reserved_quantity = reserved_quantity + ?, updated_at = ? WHERE sku = ? AND stock_quantity = ? AND reserved_quantity = ? AND updated_at = ? AND (stock_quantity + ?) >= 0 AND (reserved_quantity + ?) >= 0 AND (? = 1 OR ((stock_quantity + ?) - (reserved_quantity + ?)) >= 0) AND NOT EXISTS (SELECT 1 FROM stock_movements_ledger WHERE idempotency_key = ?);`
-        )
-        .bind(
-          deltaPhysical,
-          deltaReserved,
-          casUpdatedAt,
-          cleanSku,
-          currentPhysical,
-          currentReserved,
-          currentUpdatedAt,
-          deltaPhysical,
-          deltaReserved,
-          allowNegativeFlag,
-          deltaPhysical,
-          deltaReserved,
-          cleanIdempotencyKey
+      // 3. Truly atomic CAS + conditional ledger write (+ pool scope/balance updates) inside single transaction
+      const stmts: D1PreparedStatement[] = [];
+      if (runtimeEnabled) {
+        stmts.push(
+          db
+            .prepare('INSERT INTO inventory_pool_write_scope(singleton, operation) VALUES (1, ?);')
+            .bind(scopeOperation)
         );
+      }
 
-      const ledgerStmt = db
-        .prepare(
-          `INSERT INTO stock_movements_ledger (id, idempotency_key, sku, shop_id, order_sn, batch_id, movement_type, delta_physical, delta_reserved, physical_after, reserved_after, operator_id, note, created_at) VALUES (?, ?, CASE WHEN changes() = 1 THEN ? ELSE NULL END, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);`
-        )
-        .bind(
-          ledgerId,
-          cleanIdempotencyKey,
-          cleanSku,
-          params.shopId ?? null,
-          params.orderSn ?? null,
-          params.batchId ?? null,
-          movementType,
-          deltaPhysical,
-          deltaReserved,
-          targetPhysical,
-          targetReserved,
-          params.operatorId || 'system',
-          params.note ?? null,
-          casUpdatedAt
+      const updateIdx = stmts.length;
+      if (applyPoolLogic) {
+        if (effectivePoolId !== null) {
+          stmts.push(
+            db
+              .prepare(
+                `UPDATE inventory SET stock_quantity = stock_quantity + ?, reserved_quantity = reserved_quantity + ?, updated_at = ?
+                 WHERE sku = ? AND stock_quantity = ? AND reserved_quantity = ? AND updated_at = ?
+                   AND (stock_quantity + ?) >= 0 AND (reserved_quantity + ?) >= 0
+                   AND (? = 1 OR ((stock_quantity + ?) - (reserved_quantity + ?)) >= 0)
+                   AND NOT EXISTS (SELECT 1 FROM stock_movements_ledger WHERE idempotency_key = ?)
+                   AND EXISTS (SELECT 1 FROM inventory_pools WHERE id = ? AND archived_at IS NULL)
+                   AND COALESCE((SELECT SUM(quantity) FROM inventory_pool_draft_balances WHERE master_sku = inventory.sku), 0) <= (stock_quantity - reserved_quantity)
+                   AND (? >= 0 OR COALESCE((SELECT quantity FROM inventory_pool_draft_balances WHERE pool_id = ? AND master_sku = inventory.sku), 0) + ? >= 0);`
+              )
+              .bind(
+                deltaPhysical,
+                deltaReserved,
+                casUpdatedAt,
+                cleanSku,
+                currentPhysical,
+                currentReserved,
+                currentUpdatedAt,
+                deltaPhysical,
+                deltaReserved,
+                allowNegativeFlag,
+                deltaPhysical,
+                deltaReserved,
+                cleanIdempotencyKey,
+                effectivePoolId,
+                poolFreeDelta,
+                effectivePoolId,
+                poolFreeDelta
+              )
+          );
+        } else {
+          stmts.push(
+            db
+              .prepare(
+                `UPDATE inventory SET stock_quantity = stock_quantity + ?, reserved_quantity = reserved_quantity + ?, updated_at = ?
+                 WHERE sku = ? AND stock_quantity = ? AND reserved_quantity = ? AND updated_at = ?
+                   AND (stock_quantity + ?) >= 0 AND (reserved_quantity + ?) >= 0
+                   AND (? = 1 OR ((stock_quantity + ?) - (reserved_quantity + ?)) >= 0)
+                   AND NOT EXISTS (SELECT 1 FROM stock_movements_ledger WHERE idempotency_key = ?)
+                   AND COALESCE((SELECT SUM(quantity) FROM inventory_pool_draft_balances WHERE master_sku = inventory.sku), 0) <= (stock_quantity - reserved_quantity)
+                   AND (? = 1 OR ((stock_quantity + ?) - (reserved_quantity + ?) - COALESCE((SELECT SUM(quantity) FROM inventory_pool_draft_balances WHERE master_sku = inventory.sku), 0)) >= 0);`
+              )
+              .bind(
+                deltaPhysical,
+                deltaReserved,
+                casUpdatedAt,
+                cleanSku,
+                currentPhysical,
+                currentReserved,
+                currentUpdatedAt,
+                deltaPhysical,
+                deltaReserved,
+                allowNegativeFlag,
+                deltaPhysical,
+                deltaReserved,
+                cleanIdempotencyKey,
+                allowNegativeFlag,
+                deltaPhysical,
+                deltaReserved
+              )
+          );
+        }
+      } else {
+        stmts.push(
+          db
+            .prepare(
+              `UPDATE inventory SET stock_quantity = stock_quantity + ?, reserved_quantity = reserved_quantity + ?, updated_at = ? WHERE sku = ? AND stock_quantity = ? AND reserved_quantity = ? AND updated_at = ? AND (stock_quantity + ?) >= 0 AND (reserved_quantity + ?) >= 0 AND (? = 1 OR ((stock_quantity + ?) - (reserved_quantity + ?)) >= 0) AND NOT EXISTS (SELECT 1 FROM stock_movements_ledger WHERE idempotency_key = ?);`
+            )
+            .bind(
+              deltaPhysical,
+              deltaReserved,
+              casUpdatedAt,
+              cleanSku,
+              currentPhysical,
+              currentReserved,
+              currentUpdatedAt,
+              deltaPhysical,
+              deltaReserved,
+              allowNegativeFlag,
+              deltaPhysical,
+              deltaReserved,
+              cleanIdempotencyKey
+            )
         );
+      }
+
+      const ledgerIdx = stmts.length;
+      if (applyPoolLogic && hasPoolCol) {
+        stmts.push(
+          db
+            .prepare(
+              `INSERT INTO stock_movements_ledger (id, idempotency_key, sku, shop_id, order_sn, batch_id, movement_type, delta_physical, delta_reserved, physical_after, reserved_after, operator_id, note, created_at, pool_id) VALUES (?, ?, CASE WHEN changes() = 1 THEN ? ELSE NULL END, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);`
+            )
+            .bind(
+              ledgerId,
+              cleanIdempotencyKey,
+              cleanSku,
+              params.shopId ?? null,
+              params.orderSn ?? null,
+              params.batchId ?? null,
+              movementType,
+              deltaPhysical,
+              deltaReserved,
+              targetPhysical,
+              targetReserved,
+              params.operatorId || 'system',
+              params.note ?? null,
+              casUpdatedAt,
+              effectivePoolId
+            )
+        );
+      } else {
+        stmts.push(
+          db
+            .prepare(
+              `INSERT INTO stock_movements_ledger (id, idempotency_key, sku, shop_id, order_sn, batch_id, movement_type, delta_physical, delta_reserved, physical_after, reserved_after, operator_id, note, created_at) VALUES (?, ?, CASE WHEN changes() = 1 THEN ? ELSE NULL END, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);`
+            )
+            .bind(
+              ledgerId,
+              cleanIdempotencyKey,
+              cleanSku,
+              params.shopId ?? null,
+              params.orderSn ?? null,
+              params.batchId ?? null,
+              movementType,
+              deltaPhysical,
+              deltaReserved,
+              targetPhysical,
+              targetReserved,
+              params.operatorId || 'system',
+              params.note ?? null,
+              casUpdatedAt
+            )
+        );
+      }
+
+      if (applyPoolLogic && effectivePoolId !== null && poolFreeDelta !== 0) {
+        this.appendPoolBalanceStatements(db, stmts, effectivePoolId, cleanSku, poolFreeDelta);
+      }
+      if (runtimeEnabled) {
+        stmts.push(db.prepare('DELETE FROM inventory_pool_write_scope WHERE singleton = 1;'));
+      }
 
       try {
-        const results = await db.batch([updateStmt, ledgerStmt]);
-        const updateChanges = Number((results?.[0] as any)?.meta?.changes ?? 0);
-        const ledgerChanges = Number((results?.[1] as any)?.meta?.changes ?? 0);
+        const results = await db.batch(stmts);
+        const updateChanges = Number((results?.[updateIdx] as any)?.meta?.changes ?? 0);
+        const ledgerChanges = Number((results?.[ledgerIdx] as any)?.meta?.changes ?? 0);
         if (updateChanges !== 1 || ledgerChanges !== 1) {
           throw new InventoryLedgerError(
             'INSUFFICIENT_STOCK',
@@ -537,6 +923,7 @@ export class InventoryLedgerService {
           ledgerId,
           replayed: false,
           sku: cleanSku,
+          poolId: effectivePoolId,
           movementType,
           deltaPhysical,
           deltaReserved,
@@ -571,6 +958,298 @@ export class InventoryLedgerService {
       'INSUFFICIENT_STOCK',
       409,
       `CAS failed for SKU ${cleanSku} after ${MAX_CAS_ATTEMPTS} concurrent retry attempts.`
+    );
+  }
+
+  /**
+   * All-or-nothing POS cart stock deduction honoring target poolId and pool runtime write scope.
+   */
+  async deductPosCartAtomic(
+    db: D1Database,
+    params: {
+      readonly posCode: string;
+      readonly items: ReadonlyArray<{ readonly sku: string; readonly quantity: number }>;
+      readonly poolId?: string | null;
+      readonly operatorId: string;
+      readonly note?: string;
+    }
+  ): Promise<{ readonly posCode: string; readonly poolId: string | null; readonly replayed: boolean; readonly deductedCount: number }> {
+    const cleanPosCode = typeof params?.posCode === 'string' ? params.posCode.trim() : '';
+    if (!cleanPosCode) {
+      throw new InventoryLedgerError('INVALID_INPUT', 400, 'posCode is required for POS deduction.');
+    }
+    if (!Array.isArray(params?.items) || params.items.length === 0) {
+      throw new InventoryLedgerError('INVALID_INPUT', 400, 'At least one POS item is required.');
+    }
+
+    const aggregated = new Map<string, number>();
+    for (const rawItem of params.items) {
+      const sku = typeof rawItem?.sku === 'string' ? rawItem.sku.trim() : '';
+      const qty = parseFiniteInteger(rawItem?.quantity);
+      if (!sku || qty === null || qty <= 0) {
+        throw new InventoryLedgerError('INVALID_INPUT', 400, 'Each POS item requires a non-empty SKU and positive integer quantity.');
+      }
+      aggregated.set(sku, (aggregated.get(sku) ?? 0) + qty);
+    }
+
+    await this.assertMigration0009Ready(db);
+
+    const targetPoolId = normalizeTargetPoolId(params.poolId);
+    const runtimeEnabled = await isPoolRuntimeEnabled(db);
+    const hasPoolCol = await hasTableColumnCached(db, 'stock_movements_ledger', 'pool_id', ledgerPoolColumnCache);
+    if (typeof targetPoolId === 'string' && !hasPoolCol) {
+      throw new InventoryLedgerError(
+        'MIGRATION_0016_REQUIRED',
+        503,
+        'Migration 0016 (stock_movements_ledger.pool_id & pool runtime) is required to target a stock pool.'
+      );
+    }
+    const effectivePoolId: string | null = typeof targetPoolId === 'string' ? targetPoolId : null;
+    const applyPoolLogic = runtimeEnabled || effectivePoolId !== null;
+    if (effectivePoolId !== null) {
+      await this.assertPoolWritable(db, effectivePoolId);
+    }
+
+    const entries = Array.from(aggregated.entries()).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
+    const operatorId = typeof params.operatorId === 'string' && params.operatorId.trim() ? params.operatorId.trim() : 'pos';
+    const noteText = params.note || `POS checkout ${cleanPosCode}`;
+    const MAX_CAS_ATTEMPTS = 5;
+
+    for (let attempt = 0; attempt < MAX_CAS_ATTEMPTS; attempt++) {
+      let existingCount = 0;
+      for (const [sku] of entries) {
+        const key = `pos:${cleanPosCode}:${sku}`;
+        const existing = await this.findLedgerByIdempotencyKey(db, key);
+        if (existing) existingCount++;
+      }
+      if (existingCount === entries.length) {
+        return { posCode: cleanPosCode, poolId: effectivePoolId, replayed: true, deductedCount: entries.length };
+      }
+
+      const stmts: D1PreparedStatement[] = [];
+      const checkIndices: Array<{ sku: string; updateIdx: number; ledgerIdx: number }> = [];
+      if (runtimeEnabled) {
+        stmts.push(
+          db.prepare("INSERT INTO inventory_pool_write_scope(singleton, operation) VALUES (1, 'POS');")
+        );
+      }
+
+      for (let idx = 0; idx < entries.length; idx++) {
+        const [sku, qty] = entries[idx];
+        const current = await db
+          .prepare('SELECT * FROM inventory WHERE sku = ? LIMIT 1')
+          .bind(sku)
+          .first<InventoryEntity>();
+        if (!current) {
+          throw new InventoryLedgerError('SKU_NOT_FOUND', 404, `SKU "${sku}" not found in inventory.`);
+        }
+
+        const currentPhysical = Number(current.stock_quantity || 0);
+        const currentReserved = Number(current.reserved_quantity || 0);
+        const currentUpdatedAt = Number(current.updated_at || 0);
+        const deltaPhysical = -qty;
+        const targetPhysical = currentPhysical + deltaPhysical;
+        const targetAvailable = targetPhysical - currentReserved;
+        if (targetPhysical < 0 || targetAvailable < 0) {
+          throw new InventoryLedgerError(
+            'INSUFFICIENT_STOCK',
+            409,
+            `Insufficient available stock for ${sku}. Available: ${currentPhysical - currentReserved}, Required: ${qty}`
+          );
+        }
+
+        if (applyPoolLogic) {
+          const alloc = await this.readSkuPoolAllocationState(db, sku, effectivePoolId);
+          const currentAvailable = currentPhysical - currentReserved;
+          if (alloc.totalAllocated > currentAvailable) {
+            throw new InventoryLedgerError(
+              'POOL_ALLOCATION_STALE',
+              409,
+              `Allocated pool balances (${alloc.totalAllocated}) exceed canonical available stock (${currentAvailable}) for ${sku}.`
+            );
+          }
+          if (effectivePoolId !== null) {
+            if (alloc.poolQty < qty) {
+              throw new InventoryLedgerError(
+                'INSUFFICIENT_STOCK',
+                409,
+                `POOL_INSUFFICIENT_SOURCE: Pool "${effectivePoolId}" has ${alloc.poolQty} available for ${sku}, required ${qty}.`
+              );
+            }
+          } else if (runtimeEnabled) {
+            const unallocated = currentAvailable - alloc.totalAllocated;
+            if (unallocated < qty) {
+              throw new InventoryLedgerError(
+                'INSUFFICIENT_STOCK',
+                409,
+                `POOL_INSUFFICIENT_SOURCE: Unallocated stock (${unallocated}) for ${sku} is insufficient for POS qty ${qty}; cannot borrow from allocated pools.`
+              );
+            }
+          }
+        }
+
+        const casUpdatedAt = nextCasTimestamp(currentUpdatedAt);
+        const idempotencyKey = `pos:${cleanPosCode}:${sku}`;
+        const ledgerId = `mov_${casUpdatedAt}_pos_${attempt}_${idx}_${Math.random().toString(36).slice(2, 8)}`;
+
+        const updateIdx = stmts.length;
+        if (applyPoolLogic) {
+          if (effectivePoolId !== null) {
+            stmts.push(
+              db
+                .prepare(
+                  `UPDATE inventory SET stock_quantity = stock_quantity + ?, reserved_quantity = reserved_quantity + 0, updated_at = ?
+                   WHERE sku = ? AND stock_quantity = ? AND reserved_quantity = ? AND updated_at = ?
+                     AND (stock_quantity + ?) >= 0 AND ((stock_quantity + ?) - reserved_quantity) >= 0
+                     AND NOT EXISTS (SELECT 1 FROM stock_movements_ledger WHERE idempotency_key = ?)
+                     AND EXISTS (SELECT 1 FROM inventory_pools WHERE id = ? AND archived_at IS NULL)
+                     AND COALESCE((SELECT SUM(quantity) FROM inventory_pool_draft_balances WHERE master_sku = inventory.sku), 0) <= (stock_quantity - reserved_quantity)
+                     AND COALESCE((SELECT quantity FROM inventory_pool_draft_balances WHERE pool_id = ? AND master_sku = inventory.sku), 0) >= ?;`
+                )
+                .bind(
+                  deltaPhysical,
+                  casUpdatedAt,
+                  sku,
+                  currentPhysical,
+                  currentReserved,
+                  currentUpdatedAt,
+                  deltaPhysical,
+                  deltaPhysical,
+                  idempotencyKey,
+                  effectivePoolId,
+                  effectivePoolId,
+                  qty
+                )
+            );
+          } else {
+            stmts.push(
+              db
+                .prepare(
+                  `UPDATE inventory SET stock_quantity = stock_quantity + ?, reserved_quantity = reserved_quantity + 0, updated_at = ?
+                   WHERE sku = ? AND stock_quantity = ? AND reserved_quantity = ? AND updated_at = ?
+                     AND (stock_quantity + ?) >= 0 AND ((stock_quantity + ?) - reserved_quantity) >= 0
+                     AND NOT EXISTS (SELECT 1 FROM stock_movements_ledger WHERE idempotency_key = ?)
+                     AND COALESCE((SELECT SUM(quantity) FROM inventory_pool_draft_balances WHERE master_sku = inventory.sku), 0) <= (stock_quantity - reserved_quantity)
+                     AND ((stock_quantity + ?) - reserved_quantity - COALESCE((SELECT SUM(quantity) FROM inventory_pool_draft_balances WHERE master_sku = inventory.sku), 0)) >= 0;`
+                )
+                .bind(
+                  deltaPhysical,
+                  casUpdatedAt,
+                  sku,
+                  currentPhysical,
+                  currentReserved,
+                  currentUpdatedAt,
+                  deltaPhysical,
+                  deltaPhysical,
+                  idempotencyKey,
+                  deltaPhysical
+                )
+            );
+          }
+        } else {
+          stmts.push(
+            db
+              .prepare(
+                `UPDATE inventory SET stock_quantity = stock_quantity + ?, reserved_quantity = reserved_quantity + 0, updated_at = ?
+                 WHERE sku = ? AND stock_quantity = ? AND reserved_quantity = ? AND updated_at = ?
+                   AND (stock_quantity + ?) >= 0 AND ((stock_quantity + ?) - reserved_quantity) >= 0
+                   AND NOT EXISTS (SELECT 1 FROM stock_movements_ledger WHERE idempotency_key = ?);`
+              )
+              .bind(
+                deltaPhysical,
+                casUpdatedAt,
+                sku,
+                currentPhysical,
+                currentReserved,
+                currentUpdatedAt,
+                deltaPhysical,
+                deltaPhysical,
+                idempotencyKey
+              )
+          );
+        }
+
+        const ledgerIdx = stmts.length;
+        if (applyPoolLogic && hasPoolCol) {
+          stmts.push(
+            db
+              .prepare(
+                `INSERT INTO stock_movements_ledger (id, idempotency_key, sku, shop_id, order_sn, batch_id, movement_type, delta_physical, delta_reserved, physical_after, reserved_after, operator_id, note, created_at, pool_id)
+                 VALUES (?, ?, CASE WHEN changes() = 1 THEN ? ELSE NULL END, NULL, ?, NULL, 'FULFILL_DEDUCT', ?, 0, ?, ?, ?, ?, ?, ?);`
+              )
+              .bind(
+                ledgerId,
+                idempotencyKey,
+                sku,
+                cleanPosCode,
+                deltaPhysical,
+                targetPhysical,
+                currentReserved,
+                operatorId,
+                noteText,
+                casUpdatedAt,
+                effectivePoolId
+              )
+          );
+        } else {
+          stmts.push(
+            db
+              .prepare(
+                `INSERT INTO stock_movements_ledger (id, idempotency_key, sku, shop_id, order_sn, batch_id, movement_type, delta_physical, delta_reserved, physical_after, reserved_after, operator_id, note, created_at)
+                 VALUES (?, ?, CASE WHEN changes() = 1 THEN ? ELSE NULL END, NULL, ?, NULL, 'FULFILL_DEDUCT', ?, 0, ?, ?, ?, ?, ?);`
+              )
+              .bind(
+                ledgerId,
+                idempotencyKey,
+                sku,
+                cleanPosCode,
+                deltaPhysical,
+                targetPhysical,
+                currentReserved,
+                operatorId,
+                noteText,
+                casUpdatedAt
+              )
+          );
+        }
+        checkIndices.push({ sku, updateIdx, ledgerIdx });
+
+        if (applyPoolLogic && effectivePoolId !== null) {
+          this.appendPoolBalanceStatements(db, stmts, effectivePoolId, sku, deltaPhysical);
+        }
+      }
+
+      if (runtimeEnabled) {
+        stmts.push(db.prepare('DELETE FROM inventory_pool_write_scope WHERE singleton = 1;'));
+      }
+
+      try {
+        const results = await db.batch(stmts);
+        for (const chk of checkIndices) {
+          const u = Number((results?.[chk.updateIdx] as any)?.meta?.changes ?? 0);
+          const l = Number((results?.[chk.ledgerIdx] as any)?.meta?.changes ?? 0);
+          if (u !== 1 || l !== 1) {
+            throw new InventoryLedgerError(
+              'INSUFFICIENT_STOCK',
+              409,
+              `POS checkout CAS conflict on SKU ${chk.sku}.`
+            );
+          }
+        }
+        return { posCode: cleanPosCode, poolId: effectivePoolId, replayed: false, deductedCount: entries.length };
+      } catch (err: unknown) {
+        if (err instanceof InventoryLedgerError) throw err;
+        if (isCasSkuNotNullError(err) || isLedgerIdempotencyUniqueError(err)) {
+          continue;
+        }
+        throw err;
+      }
+    }
+
+    throw new InventoryLedgerError(
+      'INSUFFICIENT_STOCK',
+      409,
+      `POS checkout CAS failed for ${cleanPosCode} after ${MAX_CAS_ATTEMPTS} attempts.`
     );
   }
 
@@ -897,6 +1576,13 @@ export class InventoryLedgerService {
 
     const whereSql = tabWhereClauses.length > 0 ? `WHERE ${tabWhereClauses.join(' AND ')}` : '';
 
+    const hasOwnerImageCol = await hasTableColumnCached(
+      db,
+      'inventory_products',
+      'owner_image_url',
+      productOwnerImageColumnCache
+    );
+
     const listQuery = `
       SELECT
         i.id,
@@ -915,6 +1601,7 @@ export class InventoryLedgerService {
         p.parent_sku,
         p.variant_name,
         p.category_tag,
+        ${hasOwnerImageCol ? 'p.owner_image_url,' : 'NULL as owner_image_url,'}
         COALESCE(p.status, 'ACTIVE') as status,
         COALESCE(p.unit_price, i.selling_price) as unit_price,
         COALESCE(p.weight_g, 0) as weight_g,
@@ -952,47 +1639,194 @@ export class InventoryLedgerService {
       db.prepare(tabCountsQuery).first<any>(),
     ]);
 
-    // Page-scoped projection only. A combo or an obsolete recipe is not a physical product photo.
-    const images = new Map<string,{url:string;channel:string;shopId:string;itemId:string;variantId:string;recipeState:'ACTIVE'|'DRAFT'}>();
-    if(itemsRes.results?.length){
-      try{
-        const keys=JSON.stringify(itemsRes.results.map(r=>r.sku));
-        const candidates=(await db.prepare(`
-          WITH candidates AS (
-            SELECT rc.master_sku,r.channel,r.shop_id,r.item_id,r.variant_id,
-              CASE WHEN a.recipe_version_id=r.id THEN 'ACTIVE' ELSE 'DRAFT' END AS recipe_state,
-              json_extract(c.content_json,'$.imageUrl') AS image_url,
-              ROW_NUMBER() OVER(PARTITION BY rc.master_sku ORDER BY
-                CASE WHEN a.recipe_version_id=r.id THEN 0 ELSE 1 END,
-                c.changed_at DESC,r.channel,r.shop_id,r.item_id,r.variant_id) AS rank
-            FROM json_each(?) k
-            JOIN inventory_variant_recipe_components rc ON rc.master_sku=k.value
-            JOIN inventory_variant_recipe_versions r ON r.id=rc.recipe_version_id
-            JOIN inventory_catalog_variants c ON c.channel=r.channel AND c.shop_id=r.shop_id AND c.item_id=r.item_id AND c.variant_id=r.variant_id
-            JOIN shops s ON s.channel=r.channel AND s.shop_id=r.shop_id
-            LEFT JOIN inventory_active_recipe_versions a ON a.channel=r.channel AND a.shop_id=r.shop_id AND a.item_id=r.item_id AND a.variant_id=r.variant_id
-            WHERE rc.quantity=1
-              AND NOT EXISTS(SELECT 1 FROM inventory_variant_recipe_components other WHERE other.recipe_version_id=r.id AND other.master_sku<>rc.master_sku)
-              AND (a.recipe_version_id=r.id OR (a.recipe_version_id IS NULL AND r.version=(
-                SELECT MAX(v.version) FROM inventory_variant_recipe_versions v WHERE v.channel=r.channel AND v.shop_id=r.shop_id AND v.item_id=r.item_id AND v.variant_id=r.variant_id)))
-              AND json_type(c.content_json,'$.imageUrl')='text'
-          ) SELECT master_sku,channel,shop_id,item_id,variant_id,recipe_state,image_url FROM candidates WHERE rank=1
-        `).bind(keys).all<{master_sku:string;channel:string;shop_id:string;item_id:string;variant_id:string;recipe_state:'ACTIVE'|'DRAFT';image_url:string}>()).results??[];
-        for(const row of candidates){
-          const url=catalogImageUrl(row.image_url);
-          if(url)images.set(row.master_sku,{url,channel:row.channel,shopId:row.shop_id,itemId:row.item_id,variantId:row.variant_id,recipeState:row.recipe_state});
+    // Page-scoped 4-tier thumbnail resolution (Spec §5):
+    // (1) owner_image_url -> (2) catalog variant imageUrl -> (3) catalog itemImageUrl -> (4) verified order_items.image_url -> null
+    const ownerOverrides = new Map<string, string>();
+    const resolvedImages = new Map<string, { url: string; source: ProductImageSource }>();
+    const rawPageRows = itemsRes.results || [];
+    const unresolvedForCatalog: string[] = [];
+
+    for (const r of rawPageRows) {
+      let validOwnerUrl: string | null = null;
+      if (typeof r.owner_image_url === 'string' && r.owner_image_url.trim()) {
+        try {
+          validOwnerUrl = validateOwnerProductImageUrl(r.owner_image_url);
+        } catch {
+          validOwnerUrl = null;
         }
-      }catch(err){
-        // Older schema has no catalog projection. Keep existing inventory list readable.
-        if(!/no such table:.*inventory_(?:catalog_variants|variant_recipe_components|variant_recipe_versions|active_recipe_versions)/i.test(getErrorMessage(err)))throw err;
+      }
+      if (validOwnerUrl) {
+        ownerOverrides.set(r.sku, validOwnerUrl);
+        resolvedImages.set(r.sku, { url: validOwnerUrl, source: { kind: 'OWNER_OVERRIDE' } });
+      } else {
+        unresolvedForCatalog.push(r.sku);
       }
     }
 
-    const items: ProductViewItem[] = (itemsRes.results || []).map((r) => ({
+    if (unresolvedForCatalog.length > 0) {
+      try {
+        const keys = JSON.stringify(unresolvedForCatalog);
+        const candidates =
+          (
+            await db
+              .prepare(`
+                WITH candidates AS (
+                  SELECT rc.master_sku, r.channel, r.shop_id, r.item_id, r.variant_id,
+                    CASE WHEN a.recipe_version_id=r.id THEN 'ACTIVE' ELSE 'DRAFT' END AS recipe_state,
+                    CASE WHEN json_type(c.content_json,'$.imageUrl')='text' AND length(trim(json_extract(c.content_json,'$.imageUrl')))>0
+                         THEN 'CATALOG_VARIANT' ELSE 'CATALOG_ITEM' END AS image_kind,
+                    CASE WHEN json_type(c.content_json,'$.imageUrl')='text' AND length(trim(json_extract(c.content_json,'$.imageUrl')))>0
+                         THEN json_extract(c.content_json,'$.imageUrl')
+                         ELSE json_extract(c.content_json,'$.itemImageUrl') END AS image_url,
+                    ROW_NUMBER() OVER(PARTITION BY rc.master_sku ORDER BY
+                      CASE WHEN json_type(c.content_json,'$.imageUrl')='text' AND length(trim(json_extract(c.content_json,'$.imageUrl')))>0 THEN 0 ELSE 1 END,
+                      CASE WHEN a.recipe_version_id=r.id THEN 0 ELSE 1 END,
+                      c.changed_at DESC, r.channel, r.shop_id, r.item_id, r.variant_id) AS rank
+                  FROM json_each(?) k
+                  JOIN inventory_variant_recipe_components rc ON rc.master_sku=k.value
+                  JOIN inventory_variant_recipe_versions r ON r.id=rc.recipe_version_id
+                  JOIN inventory_catalog_variants c ON c.channel=r.channel AND c.shop_id=r.shop_id AND c.item_id=r.item_id AND c.variant_id=r.variant_id
+                  JOIN shops s ON s.channel=r.channel AND s.shop_id=r.shop_id
+                  LEFT JOIN inventory_active_recipe_versions a ON a.channel=r.channel AND a.shop_id=r.shop_id AND a.item_id=r.item_id AND a.variant_id=r.variant_id
+                  WHERE rc.quantity=1
+                    AND c.retired_at IS NULL
+                    AND NOT EXISTS(SELECT 1 FROM inventory_variant_recipe_components other WHERE other.recipe_version_id=r.id AND other.master_sku<>rc.master_sku)
+                    AND (a.recipe_version_id=r.id OR (a.recipe_version_id IS NULL AND r.version=(
+                      SELECT MAX(v.version) FROM inventory_variant_recipe_versions v WHERE v.channel=r.channel AND v.shop_id=r.shop_id AND v.item_id=r.item_id AND v.variant_id=r.variant_id)))
+                    AND (
+                      (json_type(c.content_json,'$.imageUrl')='text' AND length(trim(json_extract(c.content_json,'$.imageUrl')))>0)
+                      OR (json_type(c.content_json,'$.itemImageUrl')='text' AND length(trim(json_extract(c.content_json,'$.itemImageUrl')))>0)
+                    )
+                ) SELECT master_sku,channel,shop_id,item_id,variant_id,recipe_state,image_kind,image_url FROM candidates WHERE rank=1
+              `)
+              .bind(keys)
+              .all<{
+                master_sku: string;
+                channel: string;
+                shop_id: string;
+                item_id: string;
+                variant_id: string;
+                recipe_state: 'ACTIVE' | 'DRAFT';
+                image_kind: 'CATALOG_VARIANT' | 'CATALOG_ITEM';
+                image_url: string;
+              }>()
+          ).results ?? [];
+        for (const row of candidates) {
+          const url = catalogImageUrl(row.image_url);
+          if (url) {
+            resolvedImages.set(row.master_sku, {
+              url,
+              source: {
+                kind: row.image_kind,
+                channel: row.channel,
+                shopId: row.shop_id,
+                itemId: row.item_id,
+                variantId: row.variant_id,
+                recipeState: row.recipe_state,
+              },
+            });
+          }
+        }
+      } catch (err) {
+        // Older schema has no catalog projection. Keep existing inventory list readable.
+        if (
+          !/no such table:.*inventory_(?:catalog_variants|variant_recipe_components|variant_recipe_versions|active_recipe_versions)/i.test(
+            getErrorMessage(err)
+          ) &&
+          !/no such column:\s*c\.retired_at/i.test(getErrorMessage(err))
+        ) {
+          throw err;
+        }
+      }
+
+      // Tier 4: Verified order_items.image_url fallback for remaining unresolved SKUs on this page (indexed via idx_order_items_sku)
+      const unresolvedForOrders = unresolvedForCatalog.filter((sku) => !resolvedImages.has(sku));
+      if (unresolvedForOrders.length > 0) {
+        try {
+          const hasOrderItemIds = await hasTableColumnCached(
+            db,
+            'order_items',
+            'marketplace_item_id',
+            orderItemsMarketplaceColCache
+          );
+          const orderKeys = JSON.stringify(unresolvedForOrders);
+          const orderSql = hasOrderItemIds
+            ? `
+              WITH order_candidates AS (
+                SELECT oi.sku AS master_sku, o.channel, o.shop_id, o.id AS order_id,
+                  oi.marketplace_item_id, oi.marketplace_variant_id, oi.image_url,
+                  ROW_NUMBER() OVER(PARTITION BY oi.sku ORDER BY oi.created_at DESC, oi.id DESC) AS rank
+                FROM json_each(?) k
+                JOIN order_items oi ON oi.sku = k.value
+                JOIN orders o ON o.id = oi.order_id
+                JOIN shops s ON s.channel = o.channel AND s.shop_id = o.shop_id
+                WHERE oi.sku NOT IN ('TIKTOK_SKU', 'UNKNOWN_SKU')
+                  AND oi.image_url IS NOT NULL AND length(trim(oi.image_url)) > 0
+                  AND NOT EXISTS (
+                    SELECT 1 FROM inventory_active_recipe_versions a
+                    JOIN inventory_variant_recipe_components rc ON rc.recipe_version_id = a.recipe_version_id
+                    WHERE a.channel = o.channel AND a.shop_id = o.shop_id
+                      AND a.item_id = oi.marketplace_item_id AND a.variant_id = oi.marketplace_variant_id
+                      AND (rc.master_sku <> oi.sku OR rc.quantity > 1)
+                  )
+              ) SELECT master_sku, channel, shop_id, order_id, marketplace_item_id, marketplace_variant_id, image_url FROM order_candidates WHERE rank = 1
+            `
+            : `
+              WITH order_candidates AS (
+                SELECT oi.sku AS master_sku, o.channel, o.shop_id, o.id AS order_id,
+                  NULL AS marketplace_item_id, NULL AS marketplace_variant_id, oi.image_url,
+                  ROW_NUMBER() OVER(PARTITION BY oi.sku ORDER BY oi.created_at DESC, oi.id DESC) AS rank
+                FROM json_each(?) k
+                JOIN order_items oi ON oi.sku = k.value
+                JOIN orders o ON o.id = oi.order_id
+                JOIN shops s ON s.channel = o.channel AND s.shop_id = o.shop_id
+                WHERE oi.sku NOT IN ('TIKTOK_SKU', 'UNKNOWN_SKU')
+                  AND oi.image_url IS NOT NULL AND length(trim(oi.image_url)) > 0
+              ) SELECT master_sku, channel, shop_id, order_id, marketplace_item_id, marketplace_variant_id, image_url FROM order_candidates WHERE rank = 1
+            `;
+          const orderCandidates =
+            (
+              await db
+                .prepare(orderSql)
+                .bind(orderKeys)
+                .all<{
+                  master_sku: string;
+                  channel: string;
+                  shop_id: string;
+                  order_id: string;
+                  marketplace_item_id: string | null;
+                  marketplace_variant_id: string | null;
+                  image_url: string;
+                }>()
+            ).results ?? [];
+          for (const row of orderCandidates) {
+            const url = catalogImageUrl(row.image_url);
+            if (url) {
+              resolvedImages.set(row.master_sku, {
+                url,
+                source: {
+                  kind: 'ORDER_ITEM',
+                  channel: row.channel,
+                  shopId: row.shop_id,
+                  orderId: row.order_id,
+                  itemId: row.marketplace_item_id ?? null,
+                  variantId: row.marketplace_variant_id ?? null,
+                },
+              });
+            }
+          }
+        } catch (err) {
+          if (!isMissingTableError(err)) throw err;
+        }
+      }
+    }
+
+    const items: ProductViewItem[] = rawPageRows.map((r) => ({
       id: r.id,
       sku: r.sku,
-      image_url: images.get(r.sku)?.url ?? null,
-      image_source: images.has(r.sku) ? (()=>{const {url,...source}=images.get(r.sku)!;return source;})() : null,
+      owner_image_url: ownerOverrides.get(r.sku) ?? null,
+      image_url: resolvedImages.get(r.sku)?.url ?? null,
+      image_source: resolvedImages.get(r.sku)?.source ?? null,
       barcode: r.barcode ?? null,
       product_name: r.product_name,
       shelf_location: r.shelf_location || 'A-01',
@@ -1026,6 +1860,97 @@ export class InventoryLedgerService {
         out: Number(tabCountsRes?.count_oos || 0),
         hidden: Number(tabCountsRes?.count_hidden || 0),
       },
+    };
+  }
+
+  /**
+   * Owner product thumbnail override (Spec §5): validates HTTPS or relative assets/* URL (or null to clear)
+   * and returns the resolved product thumbnail according to the 4-tier priority chain.
+   */
+  async setProductOwnerImage(
+    db: D1Database,
+    params: {
+      readonly sku: string;
+      readonly imageUrl: unknown;
+      readonly operatorId: string;
+    }
+  ): Promise<{
+    readonly sku: string;
+    readonly owner_image_url: string | null;
+    readonly image_url: string | null;
+    readonly image_source: ProductImageSource | null;
+  }> {
+    const cleanSku = typeof params?.sku === 'string' ? params.sku.trim() : '';
+    if (!cleanSku) {
+      throw new InventoryLedgerError('INVALID_SKU', 400, 'SKU is required.');
+    }
+    const normalizedUrl = validateOwnerProductImageUrl(params?.imageUrl);
+    await this.assertMigration0009Ready(db);
+
+    const hasOwnerImageCol = await hasTableColumnCached(
+      db,
+      'inventory_products',
+      'owner_image_url',
+      productOwnerImageColumnCache
+    );
+    if (!hasOwnerImageCol) {
+      throw new InventoryLedgerError(
+        'MIGRATION_0016_REQUIRED',
+        503,
+        'Migration 0016 (inventory_products.owner_image_url) is required before setting product image overrides.'
+      );
+    }
+
+    const current = await db
+      .prepare('SELECT sku, selling_price, cost_price FROM inventory WHERE sku = ? LIMIT 1')
+      .bind(cleanSku)
+      .first<{ sku: string; selling_price?: number; cost_price?: number }>();
+    if (!current) {
+      throw new InventoryLedgerError('SKU_NOT_FOUND', 404, `SKU "${cleanSku}" not found in inventory.`);
+    }
+
+    const now = Date.now();
+    const operatorId = typeof params?.operatorId === 'string' && params.operatorId.trim() ? params.operatorId.trim() : 'system';
+    const upsertStmt = db
+      .prepare(
+        `INSERT INTO inventory_products (
+           id, sku, status, unit_price, cost_price, owner_image_url, updated_at
+         ) VALUES (?, ?, 'ACTIVE', ?, ?, ?, ?)
+         ON CONFLICT(sku) DO UPDATE SET
+           owner_image_url = excluded.owner_image_url,
+           updated_at = excluded.updated_at;`
+      )
+      .bind(
+        `prod_${cleanSku}`,
+        cleanSku,
+        Number(current.selling_price ?? 0),
+        Number(current.cost_price ?? 0),
+        normalizedUrl,
+        now
+      );
+
+    const auditStmt = db
+      .prepare(
+        `INSERT INTO audit_logs (id, operator_id, action, target_type, target_id, description, created_at)
+         VALUES (?, ?, 'PRODUCT_IMAGE_OVERRIDE', 'INVENTORY_PRODUCT', ?, ?, ?);`
+      )
+      .bind(
+        `audit_img_${now}_${Math.random().toString(36).slice(2, 8)}`,
+        operatorId,
+        cleanSku,
+        normalizedUrl ? `Set owner image override for ${cleanSku}` : `Cleared owner image override for ${cleanSku}`,
+        now
+      );
+
+    await db.batch([upsertStmt, auditStmt]);
+
+    const refreshed = await this.listProducts(db, { search: cleanSku, limit: 50 });
+    const match = refreshed.items.find((item) => item.sku === cleanSku);
+    return {
+      sku: cleanSku,
+      owner_image_url: normalizedUrl,
+      image_url: match?.image_url ?? normalizedUrl,
+      image_source: match?.image_source ?? (normalizedUrl ? { kind: 'OWNER_OVERRIDE' } : null),
     };
   }
 
@@ -1147,12 +2072,15 @@ export class InventoryLedgerService {
     params: {
       readonly sku: string;
       readonly stockQuantity?: number;
+      readonly deltaPhysical?: number;
+      readonly deltaStock?: number;
+      readonly poolId?: string | null;
       readonly sellingPrice?: number;
       readonly costPrice?: number;
       readonly operatorId: string;
       readonly note?: string;
     }
-  ): Promise<{ success: boolean; sku: string }> {
+  ): Promise<{ success: boolean; sku: string; poolId?: string | null }> {
     const cleanSku = typeof params?.sku === 'string' ? params.sku.trim() : '';
     if (!cleanSku) {
       throw new InventoryLedgerError('INVALID_INPUT', 400, 'SKU is required.');
@@ -1160,6 +2088,7 @@ export class InventoryLedgerService {
 
     await this.assertMigration0009Ready(db);
 
+    const targetPoolId = normalizeTargetPoolId(params.poolId);
     const current = await db
       .prepare('SELECT * FROM inventory WHERE sku = ? LIMIT 1')
       .bind(cleanSku)
@@ -1169,7 +2098,28 @@ export class InventoryLedgerService {
       throw new InventoryLedgerError('SKU_NOT_FOUND', 404, `SKU ${cleanSku} not found.`);
     }
 
-    if (params.stockQuantity !== undefined) {
+    const rawDelta = params.deltaPhysical !== undefined ? params.deltaPhysical : params.deltaStock;
+    if (rawDelta !== undefined) {
+      const parsedDelta = parseFiniteInteger(rawDelta);
+      if (parsedDelta === null) {
+        throw new InventoryLedgerError('INVALID_INPUT', 400, 'deltaPhysical must be a finite integer.');
+      }
+      if (parsedDelta !== 0) {
+        const now = Date.now();
+        const idempotencyKey = `manual:${cleanSku}:${now}_${Math.random().toString(36).slice(2, 6)}`;
+        await this.adjustStockAtomic(db, {
+          idempotencyKey,
+          sku: cleanSku,
+          deltaPhysical: parsedDelta,
+          deltaReserved: 0,
+          movementType: 'MANUAL_EDIT',
+          poolId: targetPoolId,
+          writeScopeOperation: 'ADJUST',
+          operatorId: params.operatorId,
+          note: params.note || `Quick stock delta ${parsedDelta > 0 ? `+${parsedDelta}` : parsedDelta}`,
+        });
+      }
+    } else if (params.stockQuantity !== undefined) {
       const parsedStock = parseFiniteInteger(params.stockQuantity);
       if (parsedStock === null || parsedStock < 0) {
         throw new InventoryLedgerError('INVALID_INPUT', 400, 'stockQuantity must be a non-negative integer.');
@@ -1184,6 +2134,8 @@ export class InventoryLedgerService {
           deltaPhysical,
           deltaReserved: 0,
           movementType: 'MANUAL_EDIT',
+          poolId: targetPoolId,
+          writeScopeOperation: 'ADJUST',
           operatorId: params.operatorId,
           note: params.note || `Quick stock edit to ${parsedStock}`,
         });
@@ -1218,7 +2170,7 @@ export class InventoryLedgerService {
       throw err;
     }
 
-    return { success: true, sku: cleanSku };
+    return { success: true, sku: cleanSku, ...(targetPoolId !== undefined ? { poolId: targetPoolId } : {}) };
   }
 
   /**
@@ -1304,6 +2256,59 @@ export class InventoryLedgerService {
     const isArrayInput = Array.isArray(params);
     const shopId = !isArrayInput && typeof params?.shopId === 'string' ? params.shopId.trim() || null : null;
     const scopeShopIds = !isArrayInput ? normalizeScopeShopIds(params?.scopeShopIds) : null;
+    const targetPoolId = !isArrayInput ? normalizeTargetPoolId(params?.poolId) : undefined;
+    const effectivePoolId: string | null = typeof targetPoolId === 'string' ? targetPoolId : null;
+    const runtimeEnabled = await isPoolRuntimeEnabled(db);
+    const hasPoolCol = await hasTableColumnCached(db, 'stock_movements_ledger', 'pool_id', ledgerPoolColumnCache);
+
+    if (effectivePoolId !== null) {
+      if (!hasPoolCol) {
+        throw new InventoryLedgerError(
+          'MIGRATION_0016_REQUIRED',
+          503,
+          'Migration 0016 (stock_movements_ledger.pool_id & pool runtime) is required to target a stock pool.'
+        );
+      }
+      await this.assertPoolWritable(db, effectivePoolId);
+    }
+
+    const validateStockPoolDelta = async (
+      sku: string,
+      currentPhysical: number,
+      currentReserved: number,
+      delta: number,
+      errors: Array<{ sku?: string; code: string; message: string }>
+    ): Promise<void> => {
+      if (!runtimeEnabled && effectivePoolId === null) return;
+      const alloc = await this.readSkuPoolAllocationState(db, sku, effectivePoolId);
+      const currentAvailable = currentPhysical - currentReserved;
+      if (alloc.totalAllocated > currentAvailable) {
+        errors.push({
+          sku,
+          code: 'POOL_ALLOCATION_STALE',
+          message: `Allocated pool balances (${alloc.totalAllocated}) exceed available stock (${currentAvailable}) for "${sku}".`,
+        });
+        return;
+      }
+      if (effectivePoolId !== null) {
+        if (delta < 0 && alloc.poolQty + delta < 0) {
+          errors.push({
+            sku,
+            code: 'INSUFFICIENT_STOCK',
+            message: `POOL_INSUFFICIENT_SOURCE: Pool "${effectivePoolId}" has ${alloc.poolQty} available for "${sku}", cannot apply delta ${delta}.`,
+          });
+        }
+      } else if (runtimeEnabled && delta < 0) {
+        const unallocated = currentAvailable - alloc.totalAllocated;
+        if (unallocated + delta < 0) {
+          errors.push({
+            sku,
+            code: 'INSUFFICIENT_STOCK',
+            message: `POOL_INSUFFICIENT_SOURCE: Unallocated stock (${unallocated}) for "${sku}" is insufficient for delta ${delta}; cannot borrow from allocated pools.`,
+          });
+        }
+      }
+    };
 
     if (isArrayInput || (params && typeof params === 'object' && params.items !== undefined)) {
       const rawItems = isArrayInput ? params : params.items;
@@ -1312,11 +2317,11 @@ export class InventoryLedgerService {
 
       if (!Array.isArray(rawItems) || rawItems.length === 0) {
         errors.push({ code: 'INVALID_INPUT', message: 'items must be a non-empty array.' });
-        return { valid: false, errors, itemCount: 0, items: [], rows: [], previewToken: null };
+        return { valid: false, errors, itemCount: 0, items: [], rows: [], previewToken: null, poolId: effectivePoolId };
       }
       if (rawItems.length > 100) {
         errors.push({ code: 'INVALID_INPUT', message: 'Bulk adjustment is limited to at most 100 items.' });
-        return { valid: false, errors, itemCount: 0, items: [], rows: [], previewToken: null };
+        return { valid: false, errors, itemCount: 0, items: [], rows: [], previewToken: null, poolId: effectivePoolId };
       }
 
       const seenSkus = new Set<string>();
@@ -1375,6 +2380,8 @@ export class InventoryLedgerService {
             code: 'INSUFFICIENT_STOCK',
             message: `Resulting available stock for "${sku}" would be negative (${availableAfter}).`,
           });
+        } else {
+          await validateStockPoolDelta(sku, currentPhysical, currentReserved, delta, errors);
         }
 
         rows.push({
@@ -1394,8 +2401,8 @@ export class InventoryLedgerService {
       }
 
       const valid = errors.length === 0 && rows.length === rawItems.length && rows.length > 0;
-      const previewToken = valid ? computeBulkPreviewToken({ shopId, attribute: 'stock', rows }) : null;
-      return { valid, errors, itemCount: rows.length, items: rows, rows, previewToken };
+      const previewToken = valid ? computeBulkPreviewToken({ shopId, poolId: effectivePoolId, attribute: 'stock', rows }) : null;
+      return { valid, errors, itemCount: rows.length, items: rows, rows, previewToken, poolId: effectivePoolId };
     }
 
     if (!params || typeof params !== 'object' || !Array.isArray(params.skus) || params.skus.length === 0) {
@@ -1404,6 +2411,7 @@ export class InventoryLedgerService {
         valid: false,
         itemCount: 0,
         previewToken: null,
+        poolId: effectivePoolId,
         errors: emptyErrors,
         items: [],
         rows: [],
@@ -1434,7 +2442,7 @@ export class InventoryLedgerService {
     }
 
     if (errors.length > 0) {
-      return Object.assign(rows, { valid: false, itemCount: 0, previewToken: null, errors, items: rows, rows });
+      return Object.assign(rows, { valid: false, itemCount: 0, previewToken: null, poolId: effectivePoolId, errors, items: rows, rows });
     }
 
     const seenSkus = new Set<string>();
@@ -1505,6 +2513,8 @@ export class InventoryLedgerService {
               code: 'INSUFFICIENT_STOCK',
               message: `Resulting available stock for "${sku}" would be negative (${availableAfter}).`,
             });
+          } else {
+            await validateStockPoolDelta(sku, Number(current.stock_quantity || 0), Number(current.reserved_quantity || 0), delta, errors);
           }
         }
       } else if (newVal < 0) {
@@ -1526,9 +2536,9 @@ export class InventoryLedgerService {
     }
 
     const valid = errors.length === 0 && rows.length === params.skus.length && rows.length > 0;
-    const previewToken = valid ? computeBulkPreviewToken({ shopId, attribute, rows }) : null;
+    const previewToken = valid ? computeBulkPreviewToken({ shopId, poolId: effectivePoolId, attribute, rows }) : null;
 
-    return Object.assign(rows, { valid, itemCount: rows.length, previewToken, errors, items: rows, rows });
+    return Object.assign(rows, { valid, itemCount: rows.length, previewToken, poolId: effectivePoolId, errors, items: rows, rows });
   }
 
   /**
@@ -1665,6 +2675,22 @@ export class InventoryLedgerService {
 
     const shopId = typeof params.shopId === 'string' ? params.shopId.trim() || null : null;
     const scopeShopIds = normalizeScopeShopIds(params.scopeShopIds);
+    const targetPoolId = normalizeTargetPoolId(params.poolId);
+    const effectivePoolId: string | null = typeof targetPoolId === 'string' ? targetPoolId : null;
+    const runtimeEnabled = await isPoolRuntimeEnabled(db);
+    const hasPoolCol = await hasTableColumnCached(db, 'stock_movements_ledger', 'pool_id', ledgerPoolColumnCache);
+    const applyPoolLogic = attribute === 'stock' && (runtimeEnabled || effectivePoolId !== null);
+    if (attribute === 'stock' && effectivePoolId !== null) {
+      if (!hasPoolCol) {
+        throw new InventoryLedgerError(
+          'MIGRATION_0016_REQUIRED',
+          503,
+          'Migration 0016 (stock_movements_ledger.pool_id & pool runtime) is required to target a stock pool.'
+        );
+      }
+      await this.assertPoolWritable(db, effectivePoolId);
+    }
+
     const operatorId = typeof params.operatorId === 'string' && params.operatorId.trim() ? params.operatorId.trim() : 'system';
     const targetSkuList = mode === 'items' ? normalizedItems.map((i) => i.sku) : normalizedSkus;
 
@@ -1702,6 +2728,10 @@ export class InventoryLedgerService {
             matches = false;
             break;
           }
+          if (hasPoolCol && (prev.pool_id ?? null) !== effectivePoolId) {
+            matches = false;
+            break;
+          }
           if (mode === 'items') {
             if (prev.delta_physical !== normalizedItems[i].delta) {
               matches = false;
@@ -1734,6 +2764,7 @@ export class InventoryLedgerService {
       }
       const expectedExistingToken = computeBulkPreviewToken({
         shopId,
+        poolId: effectivePoolId,
         attribute: 'stock',
         rows: orderedExisting.map((r) => ({
           sku: r.sku,
@@ -1790,6 +2821,38 @@ export class InventoryLedgerService {
             `Bulk adjustment rejected for ${sku}: physical=${newPhysical}, available=${availableAfter}.`
           );
         }
+        if (applyPoolLogic) {
+          const alloc = await this.readSkuPoolAllocationState(db, sku, effectivePoolId);
+          const currentAvailable = currentPhysical - currentReserved;
+          if (alloc.totalAllocated > currentAvailable) {
+            throw new InventoryLedgerError(
+              'POOL_ALLOCATION_STALE',
+              409,
+              `Allocated pool balances (${alloc.totalAllocated}) exceed canonical available stock (${currentAvailable}) for ${sku}.`
+            );
+          }
+          if (effectivePoolId !== null) {
+            if (delta < 0 && alloc.poolQty + delta < 0) {
+              throw new InventoryLedgerError(
+                'INSUFFICIENT_STOCK',
+                409,
+                `POOL_INSUFFICIENT_SOURCE: Pool "${effectivePoolId}" has ${alloc.poolQty} available for ${sku}, cannot apply delta ${delta}.`
+              );
+            }
+            if (delta > 0 && alloc.poolQty === 0 && alloc.poolCount >= 100) {
+              throw new InventoryLedgerError('POOL_ALLOCATION_LIMIT', 409, `SKU "${sku}" already has the maximum number of allocated pools.`);
+            }
+          } else if (runtimeEnabled && delta < 0) {
+            const unallocated = currentAvailable - alloc.totalAllocated;
+            if (unallocated + delta < 0) {
+              throw new InventoryLedgerError(
+                'INSUFFICIENT_STOCK',
+                409,
+                `POOL_INSUFFICIENT_SOURCE: Unallocated stock (${unallocated}) for ${sku} is insufficient for delta ${delta}; cannot borrow from allocated pools.`
+              );
+            }
+          }
+        }
         computedRows.push({ sku, currentValue: currentPhysical, newValue: newPhysical, delta, current });
       } else {
         const currentVal =
@@ -1815,6 +2878,7 @@ export class InventoryLedgerService {
         }
         const delta = newVal - currentVal;
         if (attribute === 'stock') {
+          const currentPhysical = Number(current.stock_quantity || 0);
           const currentReserved = Number(current.reserved_quantity || 0);
           if (!Number.isInteger(newVal) || !Number.isInteger(delta)) {
             throw new InventoryLedgerError('INVALID_INPUT', 400, `Stock delta for ${sku} must be an integer.`);
@@ -1826,6 +2890,38 @@ export class InventoryLedgerService {
               `Bulk adjustment rejected for ${sku}: physical=${newVal}, available=${newVal - currentReserved}.`
             );
           }
+          if (applyPoolLogic) {
+            const alloc = await this.readSkuPoolAllocationState(db, sku, effectivePoolId);
+            const currentAvailable = currentPhysical - currentReserved;
+            if (alloc.totalAllocated > currentAvailable) {
+              throw new InventoryLedgerError(
+                'POOL_ALLOCATION_STALE',
+                409,
+                `Allocated pool balances (${alloc.totalAllocated}) exceed canonical available stock (${currentAvailable}) for ${sku}.`
+              );
+            }
+            if (effectivePoolId !== null) {
+              if (delta < 0 && alloc.poolQty + delta < 0) {
+                throw new InventoryLedgerError(
+                  'INSUFFICIENT_STOCK',
+                  409,
+                  `POOL_INSUFFICIENT_SOURCE: Pool "${effectivePoolId}" has ${alloc.poolQty} available for ${sku}, cannot apply delta ${delta}.`
+                );
+              }
+              if (delta > 0 && alloc.poolQty === 0 && alloc.poolCount >= 100) {
+                throw new InventoryLedgerError('POOL_ALLOCATION_LIMIT', 409, `SKU "${sku}" already has the maximum number of allocated pools.`);
+              }
+            } else if (runtimeEnabled && delta < 0) {
+              const unallocated = currentAvailable - alloc.totalAllocated;
+              if (unallocated + delta < 0) {
+                throw new InventoryLedgerError(
+                  'INSUFFICIENT_STOCK',
+                  409,
+                  `POOL_INSUFFICIENT_SOURCE: Unallocated stock (${unallocated}) for ${sku} is insufficient for delta ${delta}; cannot borrow from allocated pools.`
+                );
+              }
+            }
+          }
         } else if (newVal < 0) {
           throw new InventoryLedgerError('INVALID_INPUT', 400, `Price for ${sku} cannot be negative.`);
         }
@@ -1835,6 +2931,7 @@ export class InventoryLedgerService {
 
     const expectedPreviewToken = computeBulkPreviewToken({
       shopId,
+      poolId: effectivePoolId,
       attribute,
       rows: computedRows,
     });
@@ -1848,6 +2945,7 @@ export class InventoryLedgerService {
     }
 
     const stmts: D1PreparedStatement[] = [];
+    const stockCheckIndices: Array<{ sku: string; updateIdx: number; ledgerIdx: number }> = [];
     const batchStamp = nextCasTimestamp(0);
     const noteText =
       typeof params.note === 'string' && params.note.trim()
@@ -1857,6 +2955,11 @@ export class InventoryLedgerService {
           : `Bulk adjust ${operator} ${valueNum}`;
 
     if (attribute === 'stock') {
+      if (runtimeEnabled) {
+        stmts.push(
+          db.prepare("INSERT INTO inventory_pool_write_scope(singleton, operation) VALUES (1, 'BULK');")
+        );
+      }
       for (let idx = 0; idx < computedRows.length; idx++) {
         const row = computedRows[idx];
         const currentPhysical = Number(row.current.stock_quantity || 0);
@@ -1866,43 +2969,129 @@ export class InventoryLedgerService {
         const idempotencyKey = `bulk:${batchId}:${row.sku}`;
         const ledgerId = `mov_${casUpdatedAt}_${idx}_${Math.random().toString(36).slice(2, 8)}`;
 
-        stmts.push(
-          db
-            .prepare(
-              `UPDATE inventory SET stock_quantity = stock_quantity + ?, reserved_quantity = reserved_quantity + 0, updated_at = ? WHERE sku = ? AND stock_quantity = ? AND reserved_quantity = ? AND updated_at = ? AND (stock_quantity + ?) >= 0 AND ((stock_quantity + ?) - reserved_quantity) >= 0 AND NOT EXISTS (SELECT 1 FROM stock_movements_ledger WHERE idempotency_key = ?);`
-            )
-            .bind(
-              row.delta,
-              casUpdatedAt,
-              row.sku,
-              currentPhysical,
-              currentReserved,
-              currentUpdatedAt,
-              row.delta,
-              row.delta,
-              idempotencyKey
-            )
-        );
+        const updateIdx = stmts.length;
+        if (applyPoolLogic) {
+          if (effectivePoolId !== null) {
+            stmts.push(
+              db
+                .prepare(
+                  `UPDATE inventory SET stock_quantity = stock_quantity + ?, reserved_quantity = reserved_quantity + 0, updated_at = ?
+                   WHERE sku = ? AND stock_quantity = ? AND reserved_quantity = ? AND updated_at = ?
+                     AND (stock_quantity + ?) >= 0 AND ((stock_quantity + ?) - reserved_quantity) >= 0
+                     AND NOT EXISTS (SELECT 1 FROM stock_movements_ledger WHERE idempotency_key = ?)
+                     AND EXISTS (SELECT 1 FROM inventory_pools WHERE id = ? AND archived_at IS NULL)
+                     AND COALESCE((SELECT SUM(quantity) FROM inventory_pool_draft_balances WHERE master_sku = inventory.sku), 0) <= (stock_quantity - reserved_quantity)
+                     AND (? >= 0 OR COALESCE((SELECT quantity FROM inventory_pool_draft_balances WHERE pool_id = ? AND master_sku = inventory.sku), 0) + ? >= 0);`
+                )
+                .bind(
+                  row.delta,
+                  casUpdatedAt,
+                  row.sku,
+                  currentPhysical,
+                  currentReserved,
+                  currentUpdatedAt,
+                  row.delta,
+                  row.delta,
+                  idempotencyKey,
+                  effectivePoolId,
+                  row.delta,
+                  effectivePoolId,
+                  row.delta
+                )
+            );
+          } else {
+            stmts.push(
+              db
+                .prepare(
+                  `UPDATE inventory SET stock_quantity = stock_quantity + ?, reserved_quantity = reserved_quantity + 0, updated_at = ?
+                   WHERE sku = ? AND stock_quantity = ? AND reserved_quantity = ? AND updated_at = ?
+                     AND (stock_quantity + ?) >= 0 AND ((stock_quantity + ?) - reserved_quantity) >= 0
+                     AND NOT EXISTS (SELECT 1 FROM stock_movements_ledger WHERE idempotency_key = ?)
+                     AND COALESCE((SELECT SUM(quantity) FROM inventory_pool_draft_balances WHERE master_sku = inventory.sku), 0) <= (stock_quantity - reserved_quantity)
+                     AND ((stock_quantity + ?) - reserved_quantity - COALESCE((SELECT SUM(quantity) FROM inventory_pool_draft_balances WHERE master_sku = inventory.sku), 0)) >= 0;`
+                )
+                .bind(
+                  row.delta,
+                  casUpdatedAt,
+                  row.sku,
+                  currentPhysical,
+                  currentReserved,
+                  currentUpdatedAt,
+                  row.delta,
+                  row.delta,
+                  idempotencyKey,
+                  row.delta
+                )
+            );
+          }
+        } else {
+          stmts.push(
+            db
+              .prepare(
+                `UPDATE inventory SET stock_quantity = stock_quantity + ?, reserved_quantity = reserved_quantity + 0, updated_at = ? WHERE sku = ? AND stock_quantity = ? AND reserved_quantity = ? AND updated_at = ? AND (stock_quantity + ?) >= 0 AND ((stock_quantity + ?) - reserved_quantity) >= 0 AND NOT EXISTS (SELECT 1 FROM stock_movements_ledger WHERE idempotency_key = ?);`
+              )
+              .bind(
+                row.delta,
+                casUpdatedAt,
+                row.sku,
+                currentPhysical,
+                currentReserved,
+                currentUpdatedAt,
+                row.delta,
+                row.delta,
+                idempotencyKey
+              )
+          );
+        }
 
-        stmts.push(
-          db
-            .prepare(
-              `INSERT INTO stock_movements_ledger (id, idempotency_key, sku, shop_id, order_sn, batch_id, movement_type, delta_physical, delta_reserved, physical_after, reserved_after, operator_id, note, created_at) VALUES (?, ?, CASE WHEN changes() = 1 THEN ? ELSE NULL END, ?, NULL, ?, 'BULK_ADJUST', ?, 0, ?, ?, ?, ?, ?);`
-            )
-            .bind(
-              ledgerId,
-              idempotencyKey,
-              row.sku,
-              shopId,
-              batchId,
-              row.delta,
-              row.newValue,
-              currentReserved,
-              operatorId,
-              noteText,
-              casUpdatedAt
-            )
-        );
+        const ledgerIdx = stmts.length;
+        if (applyPoolLogic && hasPoolCol) {
+          stmts.push(
+            db
+              .prepare(
+                `INSERT INTO stock_movements_ledger (id, idempotency_key, sku, shop_id, order_sn, batch_id, movement_type, delta_physical, delta_reserved, physical_after, reserved_after, operator_id, note, created_at, pool_id) VALUES (?, ?, CASE WHEN changes() = 1 THEN ? ELSE NULL END, ?, NULL, ?, 'BULK_ADJUST', ?, 0, ?, ?, ?, ?, ?, ?);`
+              )
+              .bind(
+                ledgerId,
+                idempotencyKey,
+                row.sku,
+                shopId,
+                batchId,
+                row.delta,
+                row.newValue,
+                currentReserved,
+                operatorId,
+                noteText,
+                casUpdatedAt,
+                effectivePoolId
+              )
+          );
+        } else {
+          stmts.push(
+            db
+              .prepare(
+                `INSERT INTO stock_movements_ledger (id, idempotency_key, sku, shop_id, order_sn, batch_id, movement_type, delta_physical, delta_reserved, physical_after, reserved_after, operator_id, note, created_at) VALUES (?, ?, CASE WHEN changes() = 1 THEN ? ELSE NULL END, ?, NULL, ?, 'BULK_ADJUST', ?, 0, ?, ?, ?, ?, ?);`
+              )
+              .bind(
+                ledgerId,
+                idempotencyKey,
+                row.sku,
+                shopId,
+                batchId,
+                row.delta,
+                row.newValue,
+                currentReserved,
+                operatorId,
+                noteText,
+                casUpdatedAt
+              )
+          );
+        }
+        stockCheckIndices.push({ sku: row.sku, updateIdx, ledgerIdx });
+
+        if (applyPoolLogic && effectivePoolId !== null && row.delta !== 0) {
+          this.appendPoolBalanceStatements(db, stmts, effectivePoolId, row.sku, row.delta);
+        }
       }
 
       stmts.push(
@@ -1918,6 +3107,9 @@ export class InventoryLedgerService {
             batchStamp
           )
       );
+      if (runtimeEnabled) {
+        stmts.push(db.prepare('DELETE FROM inventory_pool_write_scope WHERE singleton = 1;'));
+      }
     } else {
       const col = attribute === 'selling_price' ? 'selling_price' : 'cost_price';
       const prodCol = attribute === 'selling_price' ? 'unit_price' : 'cost_price';
@@ -1956,14 +3148,14 @@ export class InventoryLedgerService {
     try {
       const results = await db.batch(stmts);
       if (attribute === 'stock') {
-        for (let idx = 0; idx < computedRows.length; idx++) {
-          const updChanges = Number((results?.[idx * 2] as any)?.meta?.changes ?? 0);
-          const ledChanges = Number((results?.[idx * 2 + 1] as any)?.meta?.changes ?? 0);
+        for (const chk of stockCheckIndices) {
+          const updChanges = Number((results?.[chk.updateIdx] as any)?.meta?.changes ?? 0);
+          const ledChanges = Number((results?.[chk.ledgerIdx] as any)?.meta?.changes ?? 0);
           if (updChanges !== 1 || ledChanges !== 1) {
             throw new InventoryLedgerError(
               'INSUFFICIENT_STOCK',
               409,
-              `Bulk CAS conflict on SKU ${computedRows[idx].sku}; batch ${batchId} aborted.`
+              `Bulk CAS conflict on SKU ${chk.sku}; batch ${batchId} aborted.`
             );
           }
         }
@@ -2062,11 +3254,28 @@ export class InventoryLedgerService {
       );
     }
 
+    const runtimeEnabled = await isPoolRuntimeEnabled(db);
+    const hasPoolCol = await hasTableColumnCached(db, 'stock_movements_ledger', 'pool_id', ledgerPoolColumnCache);
+
     const MAX_CAS_ATTEMPTS = 5;
     for (let attempt = 0; attempt < MAX_CAS_ATTEMPTS; attempt++) {
       const stmts: D1PreparedStatement[] = [];
+      const checkIndices: Array<{ sku: string; updateIdx: number; ledgerIdx: number }> = [];
+      if (runtimeEnabled) {
+        stmts.push(
+          db.prepare("INSERT INTO inventory_pool_write_scope(singleton, operation) VALUES (1, 'BULK');")
+        );
+      }
+
       for (let idx = 0; idx < rows.length; idx++) {
         const r = rows[idx];
+        const rowPoolId: string | null =
+          hasPoolCol && typeof r.pool_id === 'string' && r.pool_id.trim() ? r.pool_id.trim() : null;
+        const applyPoolLogic = runtimeEnabled || rowPoolId !== null;
+        if (rowPoolId !== null) {
+          await this.assertPoolWritable(db, rowPoolId);
+        }
+
         const current = await db
           .prepare('SELECT * FROM inventory WHERE sku = ? LIMIT 1')
           .bind(r.sku)
@@ -2082,6 +3291,7 @@ export class InventoryLedgerService {
         const targetPhysical = currentPhysical + deltaPhysical;
         const targetReserved = currentReserved + deltaReserved;
         const targetAvailable = targetPhysical - targetReserved;
+        const poolFreeDelta = deltaPhysical - deltaReserved;
 
         if (targetPhysical < 0 || targetReserved < 0 || targetAvailable < 0) {
           throw new InventoryLedgerError(
@@ -2091,60 +3301,190 @@ export class InventoryLedgerService {
           );
         }
 
+        if (applyPoolLogic) {
+          const alloc = await this.readSkuPoolAllocationState(db, r.sku, rowPoolId);
+          const currentAvailable = currentPhysical - currentReserved;
+          if (alloc.totalAllocated > currentAvailable) {
+            throw new InventoryLedgerError(
+              'POOL_ALLOCATION_STALE',
+              409,
+              `Cannot rollback batch ${cleanBatchId}: allocated balances exceed available stock for SKU ${r.sku}.`
+            );
+          }
+          if (rowPoolId !== null) {
+            if (poolFreeDelta < 0 && alloc.poolQty + poolFreeDelta < 0) {
+              throw new InventoryLedgerError(
+                'INSUFFICIENT_STOCK',
+                409,
+                `POOL_INSUFFICIENT_SOURCE: Pool "${rowPoolId}" has ${alloc.poolQty} available for ${r.sku}, cannot rollback delta ${poolFreeDelta}.`
+              );
+            }
+          } else if (runtimeEnabled && poolFreeDelta < 0) {
+            const unallocated = currentAvailable - alloc.totalAllocated;
+            if (unallocated + poolFreeDelta < 0) {
+              throw new InventoryLedgerError(
+                'INSUFFICIENT_STOCK',
+                409,
+                `POOL_INSUFFICIENT_SOURCE: Unallocated stock (${unallocated}) for ${r.sku} is insufficient to rollback batch ${cleanBatchId}.`
+              );
+            }
+          }
+        }
+
         const casUpdatedAt = nextCasTimestamp(currentUpdatedAt);
         const rollbackKey = `rollback:${r.id}`;
         const ledgerId = `mov_${casUpdatedAt}_rb_${attempt}_${idx}_${Math.random().toString(36).slice(2, 8)}`;
 
-        stmts.push(
-          db
-            .prepare(
-              `UPDATE inventory SET stock_quantity = stock_quantity + ?, reserved_quantity = reserved_quantity + ?, updated_at = ? WHERE sku = ? AND stock_quantity = ? AND reserved_quantity = ? AND updated_at = ? AND (stock_quantity + ?) >= 0 AND (reserved_quantity + ?) >= 0 AND ((stock_quantity + ?) - (reserved_quantity + ?)) >= 0 AND NOT EXISTS (SELECT 1 FROM stock_movements_ledger WHERE idempotency_key = ?);`
-            )
-            .bind(
-              deltaPhysical,
-              deltaReserved,
-              casUpdatedAt,
-              r.sku,
-              currentPhysical,
-              currentReserved,
-              currentUpdatedAt,
-              deltaPhysical,
-              deltaReserved,
-              deltaPhysical,
-              deltaReserved,
-              rollbackKey
-            )
-        );
+        const updateIdx = stmts.length;
+        if (applyPoolLogic) {
+          if (rowPoolId !== null) {
+            stmts.push(
+              db
+                .prepare(
+                  `UPDATE inventory SET stock_quantity = stock_quantity + ?, reserved_quantity = reserved_quantity + ?, updated_at = ?
+                   WHERE sku = ? AND stock_quantity = ? AND reserved_quantity = ? AND updated_at = ?
+                     AND (stock_quantity + ?) >= 0 AND (reserved_quantity + ?) >= 0
+                     AND ((stock_quantity + ?) - (reserved_quantity + ?)) >= 0
+                     AND NOT EXISTS (SELECT 1 FROM stock_movements_ledger WHERE idempotency_key = ?)
+                     AND EXISTS (SELECT 1 FROM inventory_pools WHERE id = ? AND archived_at IS NULL)
+                     AND COALESCE((SELECT SUM(quantity) FROM inventory_pool_draft_balances WHERE master_sku = inventory.sku), 0) <= (stock_quantity - reserved_quantity)
+                     AND (? >= 0 OR COALESCE((SELECT quantity FROM inventory_pool_draft_balances WHERE pool_id = ? AND master_sku = inventory.sku), 0) + ? >= 0);`
+                )
+                .bind(
+                  deltaPhysical,
+                  deltaReserved,
+                  casUpdatedAt,
+                  r.sku,
+                  currentPhysical,
+                  currentReserved,
+                  currentUpdatedAt,
+                  deltaPhysical,
+                  deltaReserved,
+                  deltaPhysical,
+                  deltaReserved,
+                  rollbackKey,
+                  rowPoolId,
+                  poolFreeDelta,
+                  rowPoolId,
+                  poolFreeDelta
+                )
+            );
+          } else {
+            stmts.push(
+              db
+                .prepare(
+                  `UPDATE inventory SET stock_quantity = stock_quantity + ?, reserved_quantity = reserved_quantity + ?, updated_at = ?
+                   WHERE sku = ? AND stock_quantity = ? AND reserved_quantity = ? AND updated_at = ?
+                     AND (stock_quantity + ?) >= 0 AND (reserved_quantity + ?) >= 0
+                     AND ((stock_quantity + ?) - (reserved_quantity + ?)) >= 0
+                     AND NOT EXISTS (SELECT 1 FROM stock_movements_ledger WHERE idempotency_key = ?)
+                     AND COALESCE((SELECT SUM(quantity) FROM inventory_pool_draft_balances WHERE master_sku = inventory.sku), 0) <= (stock_quantity - reserved_quantity)
+                     AND ((stock_quantity + ?) - (reserved_quantity + ?) - COALESCE((SELECT SUM(quantity) FROM inventory_pool_draft_balances WHERE master_sku = inventory.sku), 0)) >= 0;`
+                )
+                .bind(
+                  deltaPhysical,
+                  deltaReserved,
+                  casUpdatedAt,
+                  r.sku,
+                  currentPhysical,
+                  currentReserved,
+                  currentUpdatedAt,
+                  deltaPhysical,
+                  deltaReserved,
+                  deltaPhysical,
+                  deltaReserved,
+                  rollbackKey,
+                  deltaPhysical,
+                  deltaReserved
+                )
+            );
+          }
+        } else {
+          stmts.push(
+            db
+              .prepare(
+                `UPDATE inventory SET stock_quantity = stock_quantity + ?, reserved_quantity = reserved_quantity + ?, updated_at = ? WHERE sku = ? AND stock_quantity = ? AND reserved_quantity = ? AND updated_at = ? AND (stock_quantity + ?) >= 0 AND (reserved_quantity + ?) >= 0 AND ((stock_quantity + ?) - (reserved_quantity + ?)) >= 0 AND NOT EXISTS (SELECT 1 FROM stock_movements_ledger WHERE idempotency_key = ?);`
+              )
+              .bind(
+                deltaPhysical,
+                deltaReserved,
+                casUpdatedAt,
+                r.sku,
+                currentPhysical,
+                currentReserved,
+                currentUpdatedAt,
+                deltaPhysical,
+                deltaReserved,
+                deltaPhysical,
+                deltaReserved,
+                rollbackKey
+              )
+          );
+        }
 
-        stmts.push(
-          db
-            .prepare(
-              `INSERT INTO stock_movements_ledger (id, idempotency_key, sku, shop_id, order_sn, batch_id, movement_type, delta_physical, delta_reserved, physical_after, reserved_after, operator_id, note, created_at) VALUES (?, ?, CASE WHEN changes() = 1 THEN ? ELSE NULL END, ?, NULL, ?, 'BULK_ROLLBACK', ?, ?, ?, ?, ?, ?, ?);`
-            )
-            .bind(
-              ledgerId,
-              rollbackKey,
-              r.sku,
-              r.shop_id ?? shopId,
-              cleanBatchId,
-              deltaPhysical,
-              deltaReserved,
-              targetPhysical,
-              targetReserved,
-              operatorId || 'system',
-              `Rollback of bulk adjustment ${cleanBatchId}`,
-              casUpdatedAt
-            )
-        );
+        const ledgerIdx = stmts.length;
+        if (applyPoolLogic && hasPoolCol) {
+          stmts.push(
+            db
+              .prepare(
+                `INSERT INTO stock_movements_ledger (id, idempotency_key, sku, shop_id, order_sn, batch_id, movement_type, delta_physical, delta_reserved, physical_after, reserved_after, operator_id, note, created_at, pool_id) VALUES (?, ?, CASE WHEN changes() = 1 THEN ? ELSE NULL END, ?, NULL, ?, 'BULK_ROLLBACK', ?, ?, ?, ?, ?, ?, ?, ?);`
+              )
+              .bind(
+                ledgerId,
+                rollbackKey,
+                r.sku,
+                r.shop_id ?? shopId,
+                cleanBatchId,
+                deltaPhysical,
+                deltaReserved,
+                targetPhysical,
+                targetReserved,
+                operatorId || 'system',
+                `Rollback of bulk adjustment ${cleanBatchId}`,
+                casUpdatedAt,
+                rowPoolId
+              )
+          );
+        } else {
+          stmts.push(
+            db
+              .prepare(
+                `INSERT INTO stock_movements_ledger (id, idempotency_key, sku, shop_id, order_sn, batch_id, movement_type, delta_physical, delta_reserved, physical_after, reserved_after, operator_id, note, created_at) VALUES (?, ?, CASE WHEN changes() = 1 THEN ? ELSE NULL END, ?, NULL, ?, 'BULK_ROLLBACK', ?, ?, ?, ?, ?, ?, ?);`
+              )
+              .bind(
+                ledgerId,
+                rollbackKey,
+                r.sku,
+                r.shop_id ?? shopId,
+                cleanBatchId,
+                deltaPhysical,
+                deltaReserved,
+                targetPhysical,
+                targetReserved,
+                operatorId || 'system',
+                `Rollback of bulk adjustment ${cleanBatchId}`,
+                casUpdatedAt
+              )
+          );
+        }
+        checkIndices.push({ sku: r.sku, updateIdx, ledgerIdx });
+
+        if (applyPoolLogic && rowPoolId !== null && poolFreeDelta !== 0) {
+          this.appendPoolBalanceStatements(db, stmts, rowPoolId, r.sku, poolFreeDelta);
+        }
+      }
+
+      if (runtimeEnabled) {
+        stmts.push(db.prepare('DELETE FROM inventory_pool_write_scope WHERE singleton = 1;'));
       }
 
       try {
         const results = await db.batch(stmts);
-        for (let idx = 0; idx < rows.length; idx++) {
-          const updChanges = Number((results?.[idx * 2] as any)?.meta?.changes ?? 0);
-          const ledChanges = Number((results?.[idx * 2 + 1] as any)?.meta?.changes ?? 0);
+        for (const chk of checkIndices) {
+          const updChanges = Number((results?.[chk.updateIdx] as any)?.meta?.changes ?? 0);
+          const ledChanges = Number((results?.[chk.ledgerIdx] as any)?.meta?.changes ?? 0);
           if (updChanges !== 1 || ledChanges !== 1) {
-            throw new InventoryLedgerError('INSUFFICIENT_STOCK', 409, `CAS rollback conflict on SKU ${rows[idx].sku}.`);
+            throw new InventoryLedgerError('INSUFFICIENT_STOCK', 409, `CAS rollback conflict on SKU ${chk.sku}.`);
           }
         }
         return { batchId: cleanBatchId, rolledBackCount: rows.length };
@@ -2368,8 +3708,13 @@ export class InventoryLedgerService {
    */
   async receivePurchaseOrder(
     db: D1Database,
-    params: { poId: string; operatorId: string; items?: ReadonlyArray<{ sku: string; receivedQuantity: number }> }
-  ): Promise<{ success: boolean; poId: string; receivedItemsCount: number }> {
+    params: {
+      poId: string;
+      operatorId: string;
+      poolId?: string | null;
+      items?: ReadonlyArray<{ sku: string; receivedQuantity: number }>;
+    }
+  ): Promise<{ success: boolean; poId: string; poolId?: string | null; receivedItemsCount: number }> {
     const cleanPoId = typeof params?.poId === 'string' ? params.poId.trim() : '';
     if (!cleanPoId) {
       throw new InventoryLedgerError('INVALID_INPUT', 400, 'poId is required.');
@@ -2377,6 +3722,7 @@ export class InventoryLedgerService {
 
     await this.assertMigration0009Ready(db);
 
+    const targetPoolId = normalizeTargetPoolId(params.poolId);
     const po = await db
       .prepare('SELECT * FROM purchase_orders WHERE id = ? LIMIT 1')
       .bind(cleanPoId)
@@ -2417,6 +3763,8 @@ export class InventoryLedgerService {
         deltaPhysical: item.receivedQuantity,
         deltaReserved: 0,
         movementType: 'IMPORT_RECEIPT',
+        poolId: targetPoolId,
+        writeScopeOperation: 'IMPORT',
         operatorId: params.operatorId,
         note: `PO ${po.po_code} receipt`,
       });
@@ -2446,8 +3794,92 @@ export class InventoryLedgerService {
     return {
       success: true,
       poId: cleanPoId,
+      ...(targetPoolId !== undefined ? { poolId: targetPoolId } : {}),
       receivedItemsCount: itemsToReceive.length,
     };
+  }
+
+  /**
+   * Direct/Quick PO receipt endpoint helper used by UI PO receipt modal (/po/receipt).
+   * Ensures target SKUs exist, creates missing PO header/lines idempotently, and delegates
+   * to receivePurchaseOrder() so poolId + IMPORT_RECEIPT write scope remain atomic.
+   */
+  async receiveQuickPoReceipt(
+    db: D1Database,
+    params: {
+      poId: string;
+      supplierName?: string;
+      operatorId: string;
+      poolId?: string | null;
+      items: ReadonlyArray<{ sku: string; receivedQuantity?: number; quantity?: number; unitCost?: number }>;
+    }
+  ): Promise<{ success: boolean; poId: string; poolId?: string | null; receivedItemsCount: number }> {
+    const cleanPoId = typeof params?.poId === 'string' ? params.poId.trim() : '';
+    if (!cleanPoId) {
+      throw new InventoryLedgerError('INVALID_INPUT', 400, 'poId is required.');
+    }
+    if (!Array.isArray(params?.items) || params.items.length === 0) {
+      throw new InventoryLedgerError('INVALID_INPUT', 400, 'At least one purchase order item is required.');
+    }
+
+    const targetPoolId = normalizeTargetPoolId(params.poolId);
+    await this.assertMigration0009Ready(db);
+
+    const normalizedItems: Array<{ sku: string; receivedQuantity: number; unitCost: number }> = [];
+    for (const item of params.items) {
+      const sku = typeof item?.sku === 'string' ? item.sku.trim() : '';
+      const qty = parseFiniteInteger(item?.receivedQuantity ?? item?.quantity);
+      const unitCost = item?.unitCost === undefined ? 0 : parseFiniteNumber(item.unitCost);
+      if (!sku || qty === null || qty <= 0 || unitCost === null || unitCost < 0) {
+        throw new InventoryLedgerError(
+          'INVALID_INPUT',
+          400,
+          'Each PO receipt item requires a valid sku, positive integer receivedQuantity, and non-negative unitCost.'
+        );
+      }
+      const exists = await db.prepare('SELECT sku FROM inventory WHERE sku = ? LIMIT 1').bind(sku).first<{ sku: string }>();
+      if (!exists) {
+        throw new InventoryLedgerError('SKU_NOT_FOUND', 404, `SKU ${sku} not found.`);
+      }
+      normalizedItems.push({ sku, receivedQuantity: qty, unitCost });
+    }
+
+    let resolvedPo = await db
+      .prepare('SELECT id FROM purchase_orders WHERE id = ? OR po_code = ? LIMIT 1')
+      .bind(cleanPoId, cleanPoId)
+      .first<{ id: string }>();
+
+    if (!resolvedPo) {
+      const now = Date.now();
+      const supplierName =
+        typeof params.supplierName === 'string' && params.supplierName.trim()
+          ? params.supplierName.trim()
+          : 'Quick PO Receipt';
+      const totalCost = normalizedItems.reduce((sum, item) => sum + item.receivedQuantity * item.unitCost, 0);
+      const poStmt = db
+        .prepare(`
+          INSERT OR IGNORE INTO purchase_orders (id, po_code, supplier_name, total_cost, status, expected_delivery_at, created_at, updated_at)
+          VALUES (?, ?, ?, ?, 'ORDERED', NULL, ?, ?);
+        `)
+        .bind(cleanPoId, cleanPoId, supplierName, totalCost, now, now);
+      const itemStmts = normalizedItems.map((item, idx) =>
+        db
+          .prepare(`
+            INSERT OR IGNORE INTO purchase_order_items (id, po_id, sku, quantity, unit_cost, received_quantity, created_at)
+            VALUES (?, ?, ?, ?, ?, 0, ?);
+          `)
+          .bind(`poi_${cleanPoId}_${idx}_${item.sku}`, cleanPoId, item.sku, item.receivedQuantity, item.unitCost, now)
+      );
+      await db.batch([poStmt, ...itemStmts]);
+      resolvedPo = { id: cleanPoId };
+    }
+
+    return this.receivePurchaseOrder(db, {
+      poId: resolvedPo.id,
+      operatorId: params.operatorId,
+      poolId: targetPoolId,
+      items: normalizedItems.map(({ sku, receivedQuantity }) => ({ sku, receivedQuantity })),
+    });
   }
 
   /**
@@ -2493,11 +3925,11 @@ export class InventoryLedgerService {
   }
 
   /**
-   * Lists stock movements ledger for audit trail.
+   * Lists stock movements ledger for audit trail (supports optional poolId filter using partial index idx_stock_ledger_pool_time).
    */
   async listStockLedger(
     db: D1Database,
-    params: { sku?: string; movementType?: string; batchId?: string; limit?: number; offset?: number } = {}
+    params: { sku?: string; movementType?: string; batchId?: string; poolId?: string; limit?: number; offset?: number } = {}
   ): Promise<any[]> {
     const whereClauses: string[] = [];
     const binds: any[] = [];
@@ -2512,6 +3944,19 @@ export class InventoryLedgerService {
     if (params.batchId) {
       whereClauses.push('batch_id = ?');
       binds.push(params.batchId);
+    }
+    if (params.poolId) {
+      const cleanPool = params.poolId.trim();
+      if (cleanPool) {
+        const hasPoolCol = await hasTableColumnCached(db, 'stock_movements_ledger', 'pool_id', ledgerPoolColumnCache);
+        if (!hasPoolCol) return [];
+        if (cleanPool === '__UNALLOCATED__' || cleanPool === 'UNALLOCATED') {
+          whereClauses.push('pool_id IS NULL');
+        } else {
+          whereClauses.push('pool_id = ? AND pool_id IS NOT NULL');
+          binds.push(cleanPool);
+        }
+      }
     }
     const whereSql = whereClauses.length > 0 ? `WHERE ${whereClauses.join(' AND ')}` : '';
     const limit = Math.max(1, Math.min(params.limit || 50, 200));

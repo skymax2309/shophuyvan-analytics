@@ -147,14 +147,58 @@ interface ExistingD1OrderRow {
 }
 
 interface ExistingD1OrderItemRow {
+  readonly id?: string;
   readonly order_id: string;
   readonly sku: string;
   readonly item_name: string;
   readonly quantity: number;
   readonly price: number;
+  readonly image_url?: string | null;
+  readonly created_at?: number | null;
+  readonly marketplace_item_id?: string | null;
+  readonly marketplace_variant_id?: string | null;
+}
+
+function sanitizeLazadaMarketplaceId(value: unknown): string | null {
+  if (typeof value === 'number' && Number.isSafeInteger(value) && value >= 0) {
+    return String(value);
+  }
+  if (typeof value === 'string') {
+    const trimmed = value.trim();
+    if (trimmed.length > 0 && trimmed.length <= 256 && !/[\u0000-\u001f\u007f]/.test(trimmed)) {
+      return trimmed;
+    }
+  }
+  return null;
+}
+
+function extractLazadaItemIdentity(it: LazadaOrderItemDetail): {
+  readonly marketplaceItemId: string | null;
+  readonly marketplaceVariantId: string | null;
+} {
+  // Exact marketplace product/variant IDs only — NEVER infer from seller SKU or orderItemId.
+  const raw = it as unknown as Record<string, unknown>;
+  return {
+    marketplaceItemId: sanitizeLazadaMarketplaceId(
+      raw.marketplaceItemId ?? raw.externalItemId ?? raw.productId ?? raw.product_id ?? raw.itemId ?? raw.item_id
+    ),
+    marketplaceVariantId: sanitizeLazadaMarketplaceId(
+      raw.marketplaceVariantId ?? raw.externalVariantId ?? raw.skuId ?? raw.sku_id ?? raw.variantId ?? raw.variant_id
+    ),
+  };
 }
 
 export class LazadaOrderReconcilerService {
+  private async hasOrderItemsMarketplaceColumns(db: D1Database): Promise<boolean> {
+    try {
+      const res = await db.prepare('PRAGMA table_info(order_items)').all<{ name: string }>();
+      const cols = new Set((res.results ?? []).map((r) => String(r?.name ?? '').trim()));
+      return cols.has('marketplace_item_id') && cols.has('marketplace_variant_id');
+    } catch {
+      return false;
+    }
+  }
+
   private async hasEventCursorsTable(db: D1Database): Promise<boolean> {
     try {
       const row = await db
@@ -275,12 +319,16 @@ export class LazadaOrderReconcilerService {
       scopedOrderIds.push(row.id);
     }
 
+    const hasItemIdentityCols = await this.hasOrderItemsMarketplaceColumns(db);
     const existingItemsByOrderId = new Map<string, ExistingD1OrderItemRow[]>();
     if (scopedOrderIds.length > 0) {
       const oidPlaceholders = scopedOrderIds.map(() => '?').join(', ');
+      const itemSelectCols = hasItemIdentityCols
+        ? 'id, order_id, sku, item_name, quantity, price, image_url, created_at, marketplace_item_id, marketplace_variant_id'
+        : 'id, order_id, sku, item_name, quantity, price, image_url, created_at';
       const existingItemsRes = await db
         .prepare(
-          `SELECT order_id, sku, item_name, quantity, price
+          `SELECT ${itemSelectCols}
            FROM order_items
            WHERE order_id IN (${oidPlaceholders});`
         )
@@ -406,7 +454,16 @@ export class LazadaOrderReconcilerService {
       const itemsMatch =
         existingItems.length === fullDetail.items.length &&
         existingItemsSum === newItemsSum &&
-        existingItems.every((it, idx) => it.sku === fullDetail.items[idx]?.sku);
+        existingItems.every((it, idx) => {
+          const incoming = fullDetail.items[idx];
+          if (!incoming || it.sku !== incoming.sku) return false;
+          if (hasItemIdentityCols) {
+            const incomingId = extractLazadaItemIdentity(incoming);
+            if (incomingId.marketplaceItemId && it.marketplace_item_id !== incomingId.marketplaceItemId) return false;
+            if (incomingId.marketplaceVariantId && it.marketplace_variant_id !== incomingId.marketplaceVariantId) return false;
+          }
+          return true;
+        });
 
       const isUnchanged =
         Number(d1Row.total_amount) === resolvedTotalAmount &&
@@ -487,26 +544,61 @@ export class LazadaOrderReconcilerService {
               for (let itemIdx = 0; itemIdx < u.items.length; itemIdx++) {
                 const it = u.items[itemIdx];
                 const itemId = `item_${u.orderSn}_${itemIdx}`;
+                const priorItem =
+                  u.existingItems.find((ex) => ex.id === itemId) ?? u.existingItems[itemIdx];
                 const linePrice = resolveLazadaItemUnitPrice(it);
-                stmts.push(
-                  db
-                    .prepare(
-                      `INSERT INTO order_items (
-                         id, order_id, order_sn, sku, item_name, quantity, price, image_url, created_at
-                       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?);`
-                    )
-                    .bind(
-                      itemId,
-                      u.d1Row.id,
-                      u.orderSn,
-                      it.sku,
-                      it.name,
-                      1,
-                      linePrice,
-                      it.productMainImage ?? null,
-                      nowMs
-                    )
-                );
+                const resolvedImageUrl =
+                  (typeof it.productMainImage === 'string' && it.productMainImage.trim()
+                    ? it.productMainImage.trim()
+                    : null) ?? (priorItem?.image_url ?? null);
+                const resolvedItemCreatedAt =
+                  priorItem && Number(priorItem.created_at) > 0 ? Number(priorItem.created_at) : nowMs;
+                if (hasItemIdentityCols) {
+                  const identity = extractLazadaItemIdentity(it);
+                  const resolvedItemId = identity.marketplaceItemId ?? (priorItem?.marketplace_item_id ?? null);
+                  const resolvedVariantId = identity.marketplaceVariantId ?? (priorItem?.marketplace_variant_id ?? null);
+                  stmts.push(
+                    db
+                      .prepare(
+                        `INSERT INTO order_items (
+                           id, order_id, order_sn, sku, item_name, quantity, price, image_url, created_at, marketplace_item_id, marketplace_variant_id
+                         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);`
+                      )
+                      .bind(
+                        itemId,
+                        u.d1Row.id,
+                        u.orderSn,
+                        it.sku,
+                        it.name,
+                        1,
+                        linePrice,
+                        resolvedImageUrl,
+                        resolvedItemCreatedAt,
+                        resolvedItemId,
+                        resolvedVariantId
+                      )
+                  );
+                } else {
+                  stmts.push(
+                    db
+                      .prepare(
+                        `INSERT INTO order_items (
+                           id, order_id, order_sn, sku, item_name, quantity, price, image_url, created_at
+                         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?);`
+                      )
+                      .bind(
+                        itemId,
+                        u.d1Row.id,
+                        u.orderSn,
+                        it.sku,
+                        it.name,
+                        1,
+                        linePrice,
+                        resolvedImageUrl,
+                        resolvedItemCreatedAt
+                      )
+                  );
+                }
               }
             }
 

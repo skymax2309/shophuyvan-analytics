@@ -6,8 +6,11 @@ CREATE TABLE IF NOT EXISTS inventory_pools (
   name TEXT NOT NULL COLLATE NOCASE UNIQUE,
   operation_id TEXT NOT NULL UNIQUE,
   created_by TEXT NOT NULL,
-  created_at INTEGER NOT NULL
+  created_at INTEGER NOT NULL,
+  archived_at INTEGER
 );
+CREATE INDEX IF NOT EXISTS idx_inventory_pools_active_id
+  ON inventory_pools(id) WHERE archived_at IS NULL;
 
 CREATE TABLE IF NOT EXISTS inventory_pool_draft_balances (
   pool_id TEXT NOT NULL REFERENCES inventory_pools(id) ON DELETE RESTRICT,
@@ -59,6 +62,11 @@ BEGIN
     OR (NEW.to_pool_id IS NOT NULL AND NOT EXISTS (
     SELECT 1 FROM inventory_pools WHERE id = NEW.to_pool_id))
     THEN RAISE(ABORT, 'POOL_NOT_FOUND') END;
+  SELECT CASE WHEN (NEW.from_pool_id IS NOT NULL AND EXISTS (
+    SELECT 1 FROM inventory_pools WHERE id = NEW.from_pool_id AND archived_at IS NOT NULL))
+    OR (NEW.to_pool_id IS NOT NULL AND EXISTS (
+    SELECT 1 FROM inventory_pools WHERE id = NEW.to_pool_id AND archived_at IS NOT NULL))
+    THEN RAISE(ABORT, 'POOL_ARCHIVED') END;
   SELECT CASE WHEN (
     SELECT COALESCE(SUM(quantity),0) FROM inventory_pool_draft_balances WHERE master_sku = NEW.master_sku
   ) > (SELECT stock_quantity - reserved_quantity FROM inventory WHERE sku = NEW.master_sku)

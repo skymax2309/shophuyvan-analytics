@@ -173,6 +173,14 @@ export interface IngestSnapshotOrder {
     readonly quantity: number;
     readonly price: number;
     readonly imageUrl?: string;
+    readonly marketplaceItemId?: string | null;
+    readonly marketplaceVariantId?: string | null;
+    readonly externalItemId?: string | null;
+    readonly externalVariantId?: string | null;
+    readonly productId?: string | null;
+    readonly product_id?: string | null;
+    readonly skuId?: string | null;
+    readonly sku_id?: string | null;
   }>;
 }
 
@@ -1246,6 +1254,18 @@ export class TikTokBridgeService {
           : Array.isArray((order as any).itemList)
           ? (order as any).itemList
           : [];
+        const sanitizeTikTokProviderId = (val: unknown): string | null => {
+          if (typeof val === 'number' && Number.isSafeInteger(val) && val >= 0) {
+            return String(val);
+          }
+          if (typeof val === 'string') {
+            const trimmed = val.trim();
+            if (trimmed.length > 0 && trimmed.length <= 256 && !/[\u0000-\u001f\u007f]/.test(trimmed)) {
+              return trimmed;
+            }
+          }
+          return null;
+        };
         const normalizedItems = rawItemsList.map((it: any) => {
           const thumbList = Array.isArray(it?.product_image?.thumb_url_list) ? it.product_image.thumb_url_list : [];
           const fullList = Array.isArray(it?.product_image?.url_list) ? it.product_image.url_list : [];
@@ -1255,6 +1275,13 @@ export class TikTokBridgeService {
             thumbList.map((u: unknown) => sanitizeSellerHttpsImageUrl(u)).find(Boolean) ??
             fullList.map((u: unknown) => sanitizeSellerHttpsImageUrl(u)).find(Boolean) ??
             null;
+          // Exact marketplace item/variant identity only — NEVER infer from seller SKU.
+          const marketplaceItemId = sanitizeTikTokProviderId(
+            it?.marketplaceItemId ?? it?.externalItemId ?? it?.productId ?? it?.product_id
+          );
+          const marketplaceVariantId = sanitizeTikTokProviderId(
+            it?.marketplaceVariantId ?? it?.externalVariantId ?? it?.skuId ?? it?.sku_id
+          );
           return {
             sku:
               String(it.sku || it.sellerSku || it.seller_sku_name || it.skuId || it.sku_id || '').trim() ||
@@ -1263,6 +1290,8 @@ export class TikTokBridgeService {
             quantity: it.quantity || 1,
             price: it.price || it.salePrice || 0,
             ...(cleanImageUrl ? { imageUrl: cleanImageUrl } : {}),
+            ...(marketplaceItemId ? { marketplaceItemId } : {}),
+            ...(marketplaceVariantId ? { marketplaceVariantId } : {}),
           };
         });
         const parsed = {

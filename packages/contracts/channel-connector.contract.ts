@@ -51,6 +51,7 @@ export interface ChannelAuthContext {
 
 export interface OrderItem {
   readonly externalItemId?: string;
+  readonly externalVariantId?: string;
   readonly externalSku: string;
   readonly itemName: string;
   readonly quantity: number;
@@ -133,6 +134,7 @@ export interface ArrangeShipmentResult {
 export interface SkuStockUpdate {
   readonly externalSku: string;
   readonly externalItemId?: string;
+  readonly externalVariantId?: string;
   readonly availableQty: number;
 }
 
@@ -154,6 +156,7 @@ export interface CatalogVariant {
   readonly stockSource: 'SHOPEE_AVAILABLE' | 'LAZADA_REPORTED' | 'TIKTOK_SELLER_CENTER_REPORTED';
   readonly status: string | null;
   readonly imageUrl?: string;
+  readonly itemImageUrl?: string;
 }
 
 export interface NormalizedProductPage {

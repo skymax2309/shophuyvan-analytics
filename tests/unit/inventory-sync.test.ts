@@ -7,7 +7,11 @@ import { Hono } from 'hono';
 import { createInventoryRoutes } from '../../services/app/src/modules/inventory/inventory.routes.ts';
 import { SkuMappingService } from '../../services/app/src/modules/inventory/sku-mapping.service.ts';
 import { InventoryService } from '../../services/app/src/modules/inventory/inventory.service.ts';
-import { InventoryPoolService } from '../../services/app/src/modules/inventory/inventory-pool.service.ts';
+import {
+  InventoryPoolService,
+  checkPoolRuntimeActivationReadiness,
+  reconcilePreExistingReservations,
+} from '../../services/app/src/modules/inventory/inventory-pool.service.ts';
 import { InventoryLedgerService } from '../../services/app/src/modules/inventory/inventory-ledger.service.ts';
 
 describe('Phase 4 Unit: Master SKU Mapping & Inventory Hash Diffing', () => {
@@ -1052,4 +1056,862 @@ describe('R39 canonical catalog storage and checkpoint',()=>{
     }finally{f.raw.close();}
   });
 
+});
+
+describe('R39 pool lifecycle, catalog stale/activation, 4-tier thumbnails, pool fanout & EXPLAIN QUERY PLAN', () => {
+  function fullFixture() {
+    const raw = new DatabaseSync(':memory:');
+    raw.exec('PRAGMA foreign_keys=ON');
+    const dir = new URL('../../services/app/migrations/', import.meta.url);
+    for (const file of readdirSync(dir).filter((f) => f.endsWith('.sql')).sort()) {
+      raw.exec(readFileSync(new URL(file, dir), 'utf8'));
+    }
+    raw.exec(`
+      INSERT INTO inventory(id,sku,product_name,stock_quantity,reserved_quantity,min_stock_alert,cost_price,selling_price,updated_at)
+      VALUES
+        ('inv_a','SKU_A','San pham A',1000,0,10,50000,100000,100),
+        ('inv_b','SKU_B','San pham B',500,0,10,40000,80000,90),
+        ('inv_c','SKU_C','San pham C',200,0,10,30000,60000,80),
+        ('inv_d','SKU_D','San pham D',150,0,10,20000,40000,70);
+      INSERT INTO inventory_products(id,sku,status,unit_price,cost_price,safety_buffer,updated_at)
+      VALUES
+        ('prod_a','SKU_A','ACTIVE',100000,50000,5,100),
+        ('prod_b','SKU_B','ACTIVE',80000,40000,10,90),
+        ('prod_c','SKU_C','ACTIVE',60000,30000,0,80),
+        ('prod_d','SKU_D','ACTIVE',40000,20000,0,70);
+      INSERT INTO shops(id,channel,shop_id,shop_name,created_at,updated_at)
+      VALUES
+        ('s_sp1','shopee','shop-sp-1','Shopee 1',1,1),
+        ('s_lz1','lazada','shop-lz-1','Lazada 1',1,1),
+        ('s_tt1','tiktok','shop-tt-1','TikTok 1',1,1);
+    `);
+    const db = createD1(raw);
+    const skuMapping = new SkuMappingService();
+    const poolService = new InventoryPoolService();
+    const ledger = new InventoryLedgerService(skuMapping);
+    const inventoryService = new InventoryService(skuMapping);
+    const app = new Hono<any>();
+    const forbidden = new Error('FORBIDDEN');
+    app.use('/api/v1/inventory/*', async (c, next) => {
+      const role = c.req.header('X-Test-Role');
+      if (role) {
+        c.set('staffClaims', {
+          sub: 'owner-admin',
+          role: role as any,
+          allowedShopIds: ['*'],
+        });
+      }
+      await next();
+    });
+    app.route(
+      '/api/v1/inventory',
+      createInventoryRoutes({
+        ledgerService: ledger,
+        skuMappingService: skuMapping,
+        inventoryService,
+        enforceRbac(c, options) {
+          if (!options.allowedRoles?.includes(c.get('staffClaims')!.role)) throw forbidden;
+        },
+        isForbiddenError: (err) => err === forbidden,
+      })
+    );
+    return { raw, db, skuMapping, poolService, ledger, inventoryService, app };
+  }
+
+  it('enforces pool rename/archive lifecycle (409 POOL_IN_USE & POOL_NAME_CONFLICT), hides archived pools by default, and filters ledger by poolId', async () => {
+    const f = fullFixture();
+    try {
+      const req = (method: string, path: string, body?: unknown, role = 'ADMIN') =>
+        f.app.request(
+          '/api/v1/inventory' + path,
+          {
+            method,
+            headers: { 'X-Test-Role': role, ...(body !== undefined ? { 'Content-Type': 'application/json' } : {}) },
+            ...(body !== undefined ? { body: JSON.stringify(body) } : {}),
+          },
+          { DB: f.db }
+        );
+
+      const c1 = (await (await req('POST', '/pools', { name: 'Kho Chinh', operationId: 'op-p1' })).json()) as any;
+      const c2 = (await (await req('POST', '/pools', { name: 'Kho Phu', operationId: 'op-p2' })).json()) as any;
+      const p1 = c1.data.pool.id;
+      const p2 = c2.data.pool.id;
+
+      // Rename pool + replay + conflict + audit log
+      const renamed = await req('PATCH', `/pools/${p1}`, { name: 'Kho Ha Noi' });
+      assert.equal(renamed.status, 200);
+      assert.equal(((await renamed.json()) as any).data.pool.name, 'Kho Ha Noi');
+      const replayRename = await req('PATCH', `/pools/${p1}`, { name: 'Kho Ha Noi' });
+      assert.equal(replayRename.status, 200);
+      assert.equal(((await replayRename.json()) as any).data.replayed, true);
+      const conflictRename = await req('PATCH', `/pools/${p1}`, { name: 'kho phu' });
+      assert.equal(conflictRename.status, 409);
+      assert.equal(((await conflictRename.json()) as any).error.details.inventoryCode, 'POOL_NAME_CONFLICT');
+      const auditRename = f.raw
+        .prepare("SELECT COUNT(*) as cnt FROM audit_logs WHERE action='INVENTORY_POOL_RENAME' AND target_id=?")
+        .get(p1) as any;
+      assert.equal(auditRename.cnt, 1);
+
+      // Allocate stock into p1 -> archive must fail closed 409 POOL_IN_USE
+      await f.poolService.transfer(
+        f.db,
+        { masterSku: 'SKU_A', fromPoolId: null, toPoolId: p1, quantity: 600, operationId: 'tr-1' },
+        'owner-admin'
+      );
+      const archWithBal = await req('POST', `/pools/${p1}/archive`);
+      assert.equal(archWithBal.status, 409);
+      assert.equal(((await archWithBal.json()) as any).error.details.inventoryCode, 'POOL_IN_USE');
+
+      // Clear balance, assign shop -> archive must still fail closed 409 POOL_IN_USE
+      await f.poolService.transfer(
+        f.db,
+        { masterSku: 'SKU_A', fromPoolId: p1, toPoolId: null, quantity: 600, operationId: 'tr-clear' },
+        'owner-admin'
+      );
+      await f.poolService.assignShop(
+        f.db,
+        { channel: 'shopee', shopId: 'shop-sp-1', poolId: p1, expectedVersion: 0, operationId: 'asg-1' },
+        'owner-admin'
+      );
+      const archWithShop = await req('POST', `/pools/${p1}/archive`);
+      assert.equal(archWithShop.status, 409);
+      assert.equal(((await archWithShop.json()) as any).error.details.inventoryCode, 'POOL_IN_USE');
+
+      // Unassign shop, but create an open RESERVED reservation on p1 -> archive must fail closed 409 POOL_IN_USE
+      await f.poolService.assignShop(
+        f.db,
+        { channel: 'shopee', shopId: 'shop-sp-1', poolId: null, expectedVersion: 1, operationId: 'asg-2' },
+        'owner-admin'
+      );
+      await f.poolService.transfer(
+        f.db,
+        { masterSku: 'SKU_A', fromPoolId: null, toPoolId: p1, quantity: 100, operationId: 'tr-res' },
+        'owner-admin'
+      );
+      await f.poolService.assignShop(
+        f.db,
+        { channel: 'shopee', shopId: 'shop-sp-1', poolId: p1, expectedVersion: 2, operationId: 'asg-3' },
+        'owner-admin'
+      );
+      const v1 = await f.skuMapping.saveVariantRecipe(
+        f.db,
+        {
+          channel: 'shopee',
+          shopId: 'shop-sp-1',
+          itemId: 'item-1',
+          variantId: 'var-1',
+          expectedVersion: 0,
+          operationId: 'rec-1',
+          components: [{ masterSku: 'SKU_A', quantity: 1 }],
+        },
+        'owner-admin'
+      );
+      await f.skuMapping.activateVariantRecipe(
+        f.db,
+        { channel: 'shopee', shopId: 'shop-sp-1', itemId: 'item-1', variantId: 'var-1', version: v1.recipe.version },
+        'owner-admin'
+      );
+      f.raw.exec(`
+        UPDATE inventory_pool_runtime SET enabled = 1 WHERE singleton = 1;
+        INSERT INTO orders(id,shop_id,order_sn,channel,status,warehouse_status,total_amount,created_at,updated_at)
+        VALUES('ord-arch-1','shop-sp-1','SN-ARCH-1','shopee','READY_TO_SHIP','CHO_XAC_NHAN',10000000,10,10);
+        INSERT INTO order_items(id,order_id,order_sn,sku,item_name,quantity,price,created_at,marketplace_item_id,marketplace_variant_id)
+        VALUES('oi-arch-1','ord-arch-1','SN-ARCH-1','EXT-A','Item A',100,100000,10,'item-1','var-1');
+      `);
+      await f.ledger.reservePoolOrderCandidate(f.db, 'ord-arch-1', 'owner-admin');
+      // Now p1 free balance = 0, unassign shop, open reservation still RESERVED -> must reject 409 POOL_IN_USE
+      await f.poolService.assignShop(
+        f.db,
+        { channel: 'shopee', shopId: 'shop-sp-1', poolId: null, expectedVersion: 3, operationId: 'asg-4' },
+        'owner-admin'
+      );
+      const archWithOpenRes = await req('POST', `/pools/${p1}/archive`);
+      assert.equal(archWithOpenRes.status, 409);
+      assert.equal(((await archWithOpenRes.json()) as any).error.details.inventoryCode, 'POOL_IN_USE');
+
+      // Fulfill the reservation -> now p1 has 0 balance, 0 assigned shops, 0 open reservations -> archive succeeds!
+      f.raw.exec("UPDATE orders SET warehouse_status='CHO_GIAO_HANG' WHERE id='ord-arch-1'");
+      await f.ledger.transitionPoolOrderCandidate(f.db, 'ord-arch-1', 'FULFILL', 'owner-admin');
+      const archOk = await req('POST', `/pools/${p1}/archive`);
+      assert.equal(archOk.status, 200);
+      const archJson = (await archOk.json()) as any;
+      assert.equal(archJson.data.pool.archived, true);
+      assert.ok(Number(archJson.data.pool.archivedAt) > 0);
+
+      // Default GET /pools excludes archived p1; includeArchived=true shows both
+      const activeList = ((await (await req('GET', '/pools')).json()) as any).data.items;
+      assert.deepEqual(
+        activeList.map((x: any) => x.id),
+        [p2]
+      );
+      const allList = ((await (await req('GET', '/pools?includeArchived=true')).json()) as any).data.items;
+      assert.equal(allList.length, 2);
+
+      // Cannot rename, assign shop, or transfer into archived pool
+      assert.equal((await req('PATCH', `/pools/${p1}`, { name: 'Blocked' })).status, 409);
+      assert.equal(
+        (
+          await req('PUT', '/shop-pool-assignments', {
+            channel: 'shopee',
+            shopId: 'shop-sp-1',
+            poolId: p1,
+            expectedVersion: 4,
+            operationId: 'asg-arch-fail',
+          })
+        ).status,
+        409
+      );
+      assert.equal(
+        (
+          await req('POST', '/pool-transfers', {
+            masterSku: 'SKU_A',
+            fromPoolId: null,
+            toPoolId: p1,
+            quantity: 5,
+            operationId: 'tr-arch-fail',
+          })
+        ).status,
+        409
+      );
+
+      // GET /ledger?poolId=... returns ONLY rows for p1
+      const p1Ledger = ((await (await req('GET', `/ledger?poolId=${encodeURIComponent(p1)}`)).json()) as any).data;
+      assert.equal(p1Ledger.length, 2);
+      assert.ok(p1Ledger.every((row: any) => row.pool_id === p1));
+      const p2Ledger = ((await (await req('GET', `/ledger?poolId=${encodeURIComponent(p2)}`)).json()) as any).data;
+      assert.equal(p2Ledger.length, 0);
+    } finally {
+      f.raw.close();
+    }
+  });
+
+  it('activates recipes atomically, retires stale catalog rows without deleting master SKUs/snapshots, and enforces 4-tier thumbnail priority', async () => {
+    const f = fullFixture();
+    try {
+      const req = (method: string, path: string, body?: unknown, role = 'ADMIN') =>
+        f.app.request(
+          '/api/v1/inventory' + path,
+          {
+            method,
+            headers: { 'X-Test-Role': role, ...(body !== undefined ? { 'Content-Type': 'application/json' } : {}) },
+            ...(body !== undefined ? { body: JSON.stringify(body) } : {}),
+          },
+          { DB: f.db }
+        );
+
+      // Save catalog page containing variant imageUrl, item-only itemImageUrl, and a stale variant
+      await f.skuMapping.saveCatalogPage(
+        f.db,
+        {
+          channelId: 'shopee',
+          shopId: 'shop-sp-1',
+          products: [
+            {
+              externalItemId: '10010',
+              externalVariantId: '20010',
+              externalSku: 'EXT-A',
+              title: 'Item A',
+              variantName: 'Red',
+              price: 100000,
+              stockQuantity: 50,
+              stockSource: 'SHOPEE_AVAILABLE',
+              status: 'NORMAL',
+              imageUrl: 'https://cdn.example.test/variant-a.png',
+              itemImageUrl: 'https://cdn.example.test/item-a.png',
+            },
+            {
+              externalItemId: '10020',
+              externalVariantId: '20020',
+              externalSku: 'EXT-B',
+              title: 'Item B',
+              variantName: null,
+              price: 80000,
+              stockQuantity: 30,
+              stockSource: 'SHOPEE_AVAILABLE',
+              status: 'NORMAL',
+              itemImageUrl: 'https://cdn.example.test/item-b-only.png',
+            },
+            {
+              externalItemId: '10030',
+              externalVariantId: '20030',
+              externalSku: 'EXT-STALE',
+              title: 'Deleted Listing',
+              variantName: null,
+              price: 50000,
+              stockQuantity: 0,
+              stockSource: 'SHOPEE_AVAILABLE',
+              status: 'DELETED',
+            },
+          ],
+          hasMore: false,
+        },
+        { operationId: 'cat-op-1', expectedRevision: 0, cursor: null }
+      );
+
+      // Save draft recipes for 20010 -> SKU_A and 20020 -> SKU_B
+      await req('POST', '/recipes', {
+        channel: 'shopee',
+        shopId: 'shop-sp-1',
+        itemId: '10010',
+        variantId: '20010',
+        expectedVersion: 0,
+        operationId: 'draft-a',
+        components: [{ masterSku: 'SKU_A', quantity: 1 }],
+      });
+      await req('POST', '/recipes', {
+        channel: 'shopee',
+        shopId: 'shop-sp-1',
+        itemId: '10020',
+        variantId: '20020',
+        expectedVersion: 0,
+        operationId: 'draft-b',
+        components: [{ masterSku: 'SKU_B', quantity: 1 }],
+      });
+
+      // Before activation, GET /recipes shows DRAFT
+      const beforeAct = ((await (await req('GET', '/recipes?channel=shopee&shopId=shop-sp-1&itemId=10010&variantId=20010')).json()) as any).data;
+      assert.equal(beforeAct.state, 'DRAFT');
+
+      // Activate 20010 via POST /recipes/activate -> ACTIVE + idempotent replay
+      const act1 = await req('POST', '/recipes/activate', {
+        channel: 'shopee',
+        shopId: 'shop-sp-1',
+        itemId: '10010',
+        variantId: '20010',
+        version: 1,
+      });
+      assert.equal(act1.status, 200);
+      const act1Json = (await act1.json()) as any;
+      assert.equal(act1Json.data.replayed, false);
+      assert.equal(act1Json.data.recipe.activationState, 'ACTIVE');
+      const actReplay = await req('POST', '/recipes/activate', {
+        channel: 'shopee',
+        shopId: 'shop-sp-1',
+        itemId: '10010',
+        variantId: '20010',
+        version: 1,
+      });
+      assert.equal(((await actReplay.json()) as any).data.replayed, true);
+      const afterAct = ((await (await req('GET', '/recipes?channel=shopee&shopId=shop-sp-1&itemId=10010&variantId=20010')).json()) as any).data;
+      assert.equal(afterAct.state, 'ACTIVE');
+      assert.equal(afterAct.activeVersion, 1);
+
+      // Reject activating unknown recipe (404)
+      const actMissing = await req('POST', '/recipes/activate', {
+        channel: 'shopee',
+        shopId: 'shop-sp-1',
+        itemId: '99999',
+        variantId: '88888',
+      });
+      assert.equal(actMissing.status, 404);
+
+      // Retire stale/deleted catalog variants via POST /catalog/retire-stale
+      const retireRes = await req('POST', '/catalog/retire-stale', {
+        channel: 'shopee',
+        shopId: 'shop-sp-1',
+        includeInactiveStatus: true,
+      });
+      assert.equal(retireRes.status, 200);
+      assert.equal(((await retireRes.json()) as any).data.retiredCount, 1);
+
+      const catAll = ((await (await req('GET', '/catalog?channel=shopee&shopId=shop-sp-1')).json()) as any).data.items;
+      const byVar = new Map<string, any>(catAll.map((x: any) => [x.externalVariantId, x]));
+      assert.equal(byVar.get('20010').mappingState, 'ACTIVE');
+      assert.equal(byVar.get('20020').mappingState, 'DRAFT');
+      assert.equal(byVar.get('20030').mappingState, 'STALE');
+      assert.equal(byVar.get('20030').listingState, 'RETIRED');
+      assert.ok(byVar.get('20030').isStale);
+
+      // includeStale=false hides retired listings; master inventory & active recipe remain intact
+      const catActiveOnly = ((await (await req('GET', '/catalog?channel=shopee&shopId=shop-sp-1&includeStale=false')).json()) as any).data.items;
+      assert.equal(catActiveOnly.length, 2);
+      assert.equal((f.raw.prepare("SELECT stock_quantity FROM inventory WHERE sku='SKU_A'").get() as any).stock_quantity, 1000);
+      assert.equal((f.raw.prepare('SELECT COUNT(*) as cnt FROM inventory_active_recipe_versions').get() as any).cnt, 1);
+
+      // Verified order_items fallback for SKU_C (Tier 4), plus unverified placeholder SKU_D excluded
+      f.raw.exec(`
+        INSERT INTO orders(id,shop_id,order_sn,channel,status,warehouse_status,total_amount,created_at,updated_at)
+        VALUES('ord-img-1','shop-sp-1','SN-IMG-1','shopee','READY_TO_SHIP','CHO_XAC_NHAN',100000,50,50);
+        INSERT INTO order_items(id,order_id,order_sn,sku,item_name,quantity,price,image_url,created_at,marketplace_item_id,marketplace_variant_id)
+        VALUES
+          ('oi-c','ord-img-1','SN-IMG-1','SKU_C','San pham C',1,60000,'https://cdn.example.test/order-c.png',50,'ord-item-c','ord-var-c'),
+          ('oi-d-bad','ord-img-1','SN-IMG-1','SKU_D','San pham D',1,40000,'http://insecure.example.test/d.png',50,'ord-item-d','ord-var-d');
+      `);
+
+      // Verify Tier 2 (CATALOG_VARIANT), Tier 3 (CATALOG_ITEM), Tier 4 (ORDER_ITEM), and null
+      const prod1 = ((await (await req('GET', '/products?limit=20')).json()) as any).data.items;
+      const pMap1 = new Map<string, any>(prod1.map((x: any) => [x.sku, x]));
+      assert.equal(pMap1.get('SKU_A').image_url, 'https://cdn.example.test/variant-a.png');
+      assert.equal(pMap1.get('SKU_A').image_source.kind, 'CATALOG_VARIANT');
+      assert.equal(pMap1.get('SKU_B').image_url, 'https://cdn.example.test/item-b-only.png');
+      assert.equal(pMap1.get('SKU_B').image_source.kind, 'CATALOG_ITEM');
+      assert.equal(pMap1.get('SKU_C').image_url, 'https://cdn.example.test/order-c.png');
+      assert.equal(pMap1.get('SKU_C').image_source.kind, 'ORDER_ITEM');
+      assert.equal(pMap1.get('SKU_D').image_url, null);
+
+      // Tier 1 Owner override via PUT /products/:sku/image (HTTPS + relative assets/* + reject unsafe URLs)
+      assert.equal((await req('PUT', '/products/SKU_A/image', { imageUrl: 'http://bad.example/a.png' })).status, 400);
+      assert.equal((await req('PUT', '/products/SKU_A/image', { imageUrl: 'javascript:alert(1)' })).status, 400);
+      assert.equal((await req('PUT', '/products/SKU_A/image', { imageUrl: 'assets/../secret.png' })).status, 400);
+      assert.equal((await req('PUT', '/products/SKU_A/image', { imageUrl: 'https://localhost/a.png' })).status, 400);
+
+      const ov1 = await req('PUT', '/products/SKU_A/image', { imageUrl: 'assets/products/sku-a-owner.webp' });
+      assert.equal(ov1.status, 200);
+      const ov1Data = ((await ov1.json()) as any).data;
+      assert.equal(ov1Data.owner_image_url, 'assets/products/sku-a-owner.webp');
+      assert.equal(ov1Data.image_url, 'assets/products/sku-a-owner.webp');
+      assert.equal(ov1Data.image_source.kind, 'OWNER_OVERRIDE');
+
+      // Clearing owner override (null) cleanly falls back to Tier 2 (CATALOG_VARIANT)
+      const cleared = await req('PUT', '/products/SKU_A/image', { imageUrl: null });
+      assert.equal(cleared.status, 200);
+      const clearedData = ((await cleared.json()) as any).data;
+      assert.equal(clearedData.owner_image_url, null);
+      assert.equal(clearedData.image_url, 'https://cdn.example.test/variant-a.png');
+      assert.equal(clearedData.image_source.kind, 'CATALOG_VARIANT');
+    } finally {
+      f.raw.close();
+    }
+  });
+
+  it('proves activation readiness, pre-existing reservation reconciliation, 1000=600+300+100 pool math, no cross-pool borrow, and gated pool outbound fanout', async () => {
+    const f = fullFixture();
+    try {
+      // 0. Runtime MUST remain disabled by default after migration 0016
+      assert.equal((f.raw.prepare('SELECT enabled FROM inventory_pool_runtime WHERE singleton=1').get() as any).enabled, 0);
+
+      const pool1 = (await f.poolService.createPool(f.db, { name: 'Pool 1', operationId: 'p-1' }, 'admin')).pool.id;
+      const pool2 = (await f.poolService.createPool(f.db, { name: 'Pool 2', operationId: 'p-2' }, 'admin')).pool.id;
+      await f.poolService.transfer(f.db, { masterSku: 'SKU_A', fromPoolId: null, toPoolId: pool1, quantity: 600, operationId: 'alloc-1' }, 'admin');
+      await f.poolService.transfer(f.db, { masterSku: 'SKU_A', fromPoolId: null, toPoolId: pool2, quantity: 300, operationId: 'alloc-2' }, 'admin');
+      await f.poolService.transfer(f.db, { masterSku: 'SKU_B', fromPoolId: null, toPoolId: pool1, quantity: 200, operationId: 'alloc-b1' }, 'admin');
+
+      // Simulate pre-existing legacy reservation reducing available from 1000 -> 850 (over-allocated by 50)
+      await f.ledger.adjustStockAtomic(f.db, {
+        idempotencyKey: 'legacy-res-1',
+        sku: 'SKU_A',
+        deltaPhysical: 0,
+        deltaReserved: 150,
+        movementType: 'RESERVE',
+        shopId: 'shop-sp-1',
+        orderSn: 'LEG-ORD-1',
+        operatorId: 'system',
+      });
+      const preCheck = await checkPoolRuntimeActivationReadiness(f.db);
+      assert.equal(preCheck.ready, false);
+      assert.equal(preCheck.summary.overAllocatedSkusCount, 1);
+      assert.equal(preCheck.summary.legacyReservedUnits, 150);
+      assert.ok(preCheck.blockers.some((b) => b.code === 'POOL_OVER_ALLOCATED'));
+
+      // Reconcile trims draft over-allocation without touching canonical stock_quantity/reserved_quantity
+      const reconciled = await reconcilePreExistingReservations(f.db, { operatorId: 'owner-admin' });
+      assert.equal(reconciled.reconciled, true);
+      assert.equal(reconciled.adjustedSkus.length, 1);
+      assert.equal(reconciled.adjustedSkus[0].excessTrimmed, 50);
+      assert.equal(reconciled.verification.totalsPreserved, true);
+      const postCheck = await checkPoolRuntimeActivationReadiness(f.db);
+      assert.equal(postCheck.ready, true);
+      const skuARow = f.raw.prepare("SELECT stock_quantity, reserved_quantity FROM inventory WHERE sku='SKU_A'").get() as any;
+      assert.equal(skuARow.stock_quantity, 1000);
+      assert.equal(skuARow.reserved_quantity, 150);
+
+      // Release the legacy reservation and restore exact 1000 = 600 + 300 + 100 split
+      await f.ledger.adjustStockAtomic(f.db, {
+        idempotencyKey: 'legacy-rel-1',
+        sku: 'SKU_A',
+        deltaPhysical: 0,
+        deltaReserved: -150,
+        movementType: 'CANCEL_RELEASE',
+        shopId: 'shop-sp-1',
+        orderSn: 'LEG-ORD-1',
+        operatorId: 'system',
+      });
+      const allocNow = await f.poolService.getAllocation(f.db, 'SKU_A');
+      const curP1 = allocNow.allocations.find((a) => a.poolId === pool1)?.quantity ?? 0;
+      const curP2 = allocNow.allocations.find((a) => a.poolId === pool2)?.quantity ?? 0;
+      if (curP1 < 600) {
+        await f.poolService.transfer(f.db, { masterSku: 'SKU_A', fromPoolId: null, toPoolId: pool1, quantity: 600 - curP1, operationId: 'fix-p1' }, 'admin');
+      }
+      if (curP2 < 300) {
+        await f.poolService.transfer(f.db, { masterSku: 'SKU_A', fromPoolId: null, toPoolId: pool2, quantity: 300 - curP2, operationId: 'fix-p2' }, 'admin');
+      }
+
+      // Assign Shopee -> Pool 1, Lazada -> Pool 2, TikTok -> Pool 1
+      await f.poolService.assignShop(f.db, { channel: 'shopee', shopId: 'shop-sp-1', poolId: pool1, expectedVersion: 0, operationId: 'asg-sp1' }, 'admin');
+      await f.poolService.assignShop(f.db, { channel: 'lazada', shopId: 'shop-lz-1', poolId: pool2, expectedVersion: 0, operationId: 'asg-lz1' }, 'admin');
+      await f.poolService.assignShop(f.db, { channel: 'tiktok', shopId: 'shop-tt-1', poolId: pool1, expectedVersion: 0, operationId: 'asg-tt1' }, 'admin');
+
+      // Seed catalog + active recipes (single & combo) across shops
+      await f.skuMapping.saveCatalogPage(
+        f.db,
+        {
+          channelId: 'shopee',
+          shopId: 'shop-sp-1',
+          products: [
+            { externalItemId: '50101', externalVariantId: '60101', externalSku: 'SP-A', title: 'Single A', variantName: null, price: 100000, stockQuantity: 600, stockSource: 'SHOPEE_AVAILABLE', status: 'NORMAL' },
+            { externalItemId: '50102', externalVariantId: '60102', externalSku: 'SP-COMBO', title: 'Combo 2A+1B', variantName: null, price: 250000, stockQuantity: 100, stockSource: 'SHOPEE_AVAILABLE', status: 'NORMAL' },
+          ],
+          hasMore: false,
+        },
+        { operationId: 'sp-cat-1', expectedRevision: 0, cursor: null }
+      );
+      await f.skuMapping.saveCatalogPage(
+        f.db,
+        {
+          channelId: 'lazada',
+          shopId: 'shop-lz-1',
+          products: [
+            { externalItemId: '50201', externalVariantId: '60201', externalSku: 'LZ-A', title: 'Lazada A', variantName: null, price: 100000, stockQuantity: 300, stockSource: 'LAZADA_REPORTED', status: 'NORMAL' },
+          ],
+          hasMore: false,
+        },
+        { operationId: 'lz-cat-1', expectedRevision: 0, cursor: null }
+      );
+      await f.skuMapping.saveCatalogPage(
+        f.db,
+        {
+          channelId: 'tiktok',
+          shopId: 'shop-tt-1',
+          products: [
+            { externalItemId: '50301', externalVariantId: '60301', externalSku: 'TT-A', title: 'TikTok A', variantName: null, price: 100000, stockQuantity: 600, stockSource: 'TIKTOK_SELLER_CENTER_REPORTED', status: 'NORMAL' },
+          ],
+          hasMore: false,
+        },
+        { operationId: 'tt-cat-1', expectedRevision: 0, cursor: null }
+      );
+
+      for (const rec of [
+        { channel: 'shopee', shopId: 'shop-sp-1', itemId: '50101', variantId: '60101', operationId: 'r-sp-1', components: [{ masterSku: 'SKU_A', quantity: 1 }] },
+        { channel: 'shopee', shopId: 'shop-sp-1', itemId: '50102', variantId: '60102', operationId: 'r-sp-2', components: [{ masterSku: 'SKU_A', quantity: 2 }, { masterSku: 'SKU_B', quantity: 1 }] },
+        { channel: 'lazada', shopId: 'shop-lz-1', itemId: '50201', variantId: '60201', operationId: 'r-lz-1', components: [{ masterSku: 'SKU_A', quantity: 1 }] },
+        { channel: 'tiktok', shopId: 'shop-tt-1', itemId: '50301', variantId: '60301', operationId: 'r-tt-1', components: [{ masterSku: 'SKU_A', quantity: 1 }] },
+      ]) {
+        await f.skuMapping.saveVariantRecipe(f.db, { ...rec, expectedVersion: 0 }, 'admin');
+        await f.skuMapping.activateVariantRecipe(f.db, { channel: rec.channel, shopId: rec.shopId, itemId: rec.itemId, variantId: rec.variantId, version: 1 }, 'admin');
+      }
+
+      // Explicitly activate pool runtime for test fixture
+      f.raw.exec('UPDATE inventory_pool_runtime SET enabled = 1 WHERE singleton = 1');
+
+      // Sale of 20 on Shopee (Pool 1): 1000=600+300+100 -> total 980, pool1 580, pool2 300, unallocated 100
+      f.raw.exec(`
+        INSERT INTO orders(id,shop_id,order_sn,channel,status,warehouse_status,total_amount,created_at,updated_at)
+        VALUES('ord-s20','shop-sp-1','SN-S20','shopee','READY_TO_SHIP','CHO_XAC_NHAN',2000000,100,100);
+        INSERT INTO order_items(id,order_id,order_sn,sku,item_name,quantity,price,created_at,marketplace_item_id,marketplace_variant_id)
+        VALUES('oi-s20','ord-s20','SN-S20','SP-A','Single A',20,100000,100,'50101','60101');
+      `);
+      await f.ledger.reservePoolOrderCandidate(f.db, 'ord-s20', 'admin');
+      f.raw.exec("UPDATE orders SET warehouse_status='CHO_GIAO_HANG' WHERE id='ord-s20'");
+      await f.ledger.transitionPoolOrderCandidate(f.db, 'ord-s20', 'FULFILL', 'admin');
+
+      const afterSale = await f.poolService.getAllocation(f.db, 'SKU_A');
+      assert.equal(afterSale.physical, 980);
+      assert.equal(afterSale.reserved, 0);
+      assert.equal(afterSale.allocations.find((x) => x.poolId === pool1)?.quantity, 580);
+      assert.equal(afterSale.allocations.find((x) => x.poolId === pool2)?.quantity, 300);
+      assert.equal(afterSale.unallocatedAvailable, 100);
+
+      // No silent cross-pool borrowing: unallocated deduct > 100 MUST fail closed
+      await assert.rejects(
+        () =>
+          f.ledger.adjustStockAtomic(f.db, {
+            idempotencyKey: 'no-borrow-unalloc',
+            sku: 'SKU_A',
+            deltaPhysical: -120,
+            movementType: 'MANUAL_EDIT',
+            operatorId: 'admin',
+          }),
+        /POOL_INSUFFICIENT_SOURCE/
+      );
+      // Pool 2 deduct > 300 MUST fail closed (cannot borrow from Pool 1 or unallocated)
+      await assert.rejects(
+        () =>
+          f.ledger.adjustStockAtomic(f.db, {
+            idempotencyKey: 'no-borrow-p2',
+            sku: 'SKU_A',
+            poolId: pool2,
+            deltaPhysical: -350,
+            movementType: 'MANUAL_EDIT',
+            operatorId: 'admin',
+          }),
+        /POOL_INSUFFICIENT_SOURCE/
+      );
+
+      // Partial inspected return (12 sellable + 3 damaged of 20 shipped) -> total 992, pool1 592, pool2 stays 300
+      f.raw.exec("UPDATE orders SET status='RETURNED' WHERE id='ord-s20'");
+      await f.ledger.receivePoolReturnCandidate(
+        f.db,
+        'ord-s20',
+        { receiptRef: 'ret-1', inspected: true, components: [{ masterSku: 'SKU_A', sellable: 12, damaged: 3 }] },
+        'admin'
+      );
+      const afterRet = await f.poolService.getAllocation(f.db, 'SKU_A');
+      assert.equal(afterRet.physical, 992);
+      assert.equal(afterRet.allocations.find((x) => x.poolId === pool1)?.quantity, 592);
+      assert.equal(afterRet.allocations.find((x) => x.poolId === pool2)?.quantity, 300);
+
+      // Outbound pool fanout plan: scoped ONLY to Pool 1 shops (Shopee + TikTok; NEVER Lazada in Pool 2!)
+      const plan1 = await f.inventoryService.buildPoolOutboundSyncPlan(f.db, {
+        poolId: pool1,
+        changedMasterSkus: ['SKU_A'],
+        safetyBufferBySku: { SKU_A: 2 }, // 592 - 2 = 590; combo = min(floor(590/2)=295, floor(200/1)=200) = 200
+      });
+      assert.deepEqual(
+        plan1.shopsScoped.map((s) => `${s.channel}:${s.shopId}`),
+        ['shopee:shop-sp-1', 'tiktok:shop-tt-1']
+      );
+      const spSingle = plan1.targets.find((t) => t.externalVariantId === '60101');
+      const spCombo = plan1.targets.find((t) => t.externalVariantId === '60102');
+      const ttTarget = plan1.targets.find((t) => t.channel === 'tiktok');
+      assert.equal(spSingle?.availableQty, 590);
+      assert.equal(spSingle?.update.externalItemId, '50101');
+      assert.equal(spSingle?.update.externalVariantId, '60101');
+      assert.equal(spCombo?.availableQty, 200);
+      assert.equal(ttTarget?.supported, false);
+      assert.equal(ttTarget?.skipReason, 'TIKTOK_UNOFFICIAL_NO_OUTBOUND_STOCK_PUSH');
+      assert.equal(plan1.pushableByShop['lazada:shop-lz-1'], undefined);
+
+      // Hash-unchanged skip + safely gated dry-run by default (0 pushInventory calls)
+      let pushCalls = 0;
+      const mockRegistry = {
+        resolve() {
+          return {
+            async pushInventory(_auth: any, updates: any[]) {
+              pushCalls++;
+              return { successCount: updates.length };
+            },
+          };
+        },
+      } as any;
+      const dryExec = await f.inventoryService.executePoolOutboundSync(f.db, mockRegistry, {
+        poolId: pool1,
+        changedMasterSkus: ['SKU_A'],
+        safetyBufferBySku: { SKU_A: 2 },
+      });
+      assert.equal(dryExec.dryRun, true);
+      assert.equal(pushCalls, 0);
+      assert.ok(dryExec.results.some((r) => r.channel === 'shopee' && r.reason === 'OUTBOUND_WRITE_GATED_DRY_RUN'));
+      assert.ok(dryExec.results.some((r) => r.channel === 'tiktok' && r.status === 'UNSUPPORTED'));
+
+      // Explicit allowMarketplaceWrite=true pushes once, then identical previousPayloadHashes skips 100%
+      const authMap = { 'shopee:shop-sp-1': { channelId: 'shopee', shopId: 'shop-sp-1' } as any };
+      const liveExec = await f.inventoryService.executePoolOutboundSync(f.db, mockRegistry, {
+        poolId: pool1,
+        changedMasterSkus: ['SKU_A'],
+        safetyBufferBySku: { SKU_A: 2 },
+        authContextMap: authMap,
+        allowMarketplaceWrite: true,
+      });
+      assert.equal(liveExec.dryRun, false);
+      assert.equal(pushCalls, 1);
+      assert.equal(liveExec.results.find((r) => r.channel === 'shopee')?.pushedCount, 2);
+
+      const hashes: Record<string, string> = {};
+      for (const t of liveExec.plan.targets) {
+        hashes[`${t.channel}:${t.shopId}:${t.externalItemId}:${t.externalVariantId}`] = t.payloadHash;
+      }
+      const repeatExec = await f.inventoryService.executePoolOutboundSync(f.db, mockRegistry, {
+        poolId: pool1,
+        changedMasterSkus: ['SKU_A'],
+        safetyBufferBySku: { SKU_A: 2 },
+        previousPayloadHashes: hashes,
+        authContextMap: authMap,
+        allowMarketplaceWrite: true,
+      });
+      assert.equal(pushCalls, 1, 'Hash-unchanged targets MUST skip outbound push');
+      assert.equal(repeatExec.plan.skippedUnchangedCount, 2);
+      assert.equal(repeatExec.results.find((r) => r.channel === 'shopee')?.reason, 'HASH_UNCHANGED');
+    } finally {
+      f.raw.close();
+    }
+  });
+
+  it('proves real SQLite EXPLAIN QUERY PLAN uses bounded indexed scans on hot catalog, pool, alert, product & ledger queries', () => {
+    const f = fullFixture();
+    try {
+      const explain = (sql: string, ...args: any[]) =>
+        (f.raw.prepare(`EXPLAIN QUERY PLAN ${sql}`).all(...args) as Array<{ detail: string }>).map((r) => r.detail);
+
+      const checks: Array<{ name: string; sql: string; args: any[]; mustInclude: RegExp; mustNotScan: RegExp }> = [
+        {
+          name: 'catalog keyset list',
+          sql: 'SELECT channel,shop_id,item_id,variant_id FROM inventory_catalog_variants WHERE channel=? AND shop_id=? AND (item_id>? OR (item_id=? AND variant_id>?)) ORDER BY item_id,variant_id LIMIT 51',
+          args: ['shopee', 'shop-sp-1', '', '', ''],
+          mustInclude: /SEARCH inventory_catalog_variants USING (?:COVERING )?INDEX sqlite_autoindex_inventory_catalog_variants_1/i,
+          mustNotScan: /\bSCAN inventory_catalog_variants\b/i,
+        },
+        {
+          name: 'catalog checkpoint lookup',
+          sql: 'SELECT revision,next_cursor,completed,updated_at FROM inventory_catalog_checkpoints WHERE channel=? AND shop_id=?',
+          args: ['shopee', 'shop-sp-1'],
+          mustInclude: /SEARCH inventory_catalog_checkpoints USING INDEX sqlite_autoindex_inventory_catalog_checkpoints_1/i,
+          mustNotScan: /\bSCAN inventory_catalog_checkpoints\b/i,
+        },
+        {
+          name: 'active pools keyset scan',
+          sql: 'SELECT id,name,operation_id,created_by,created_at,archived_at FROM inventory_pools WHERE archived_at IS NULL AND id>? ORDER BY id LIMIT 51',
+          args: [''],
+          mustInclude: /SEARCH inventory_pools USING INDEX idx_inventory_pools_active_id/i,
+          mustNotScan: /\bSCAN inventory_pools\b/i,
+        },
+        {
+          name: 'pool allocations by master_sku',
+          sql: 'SELECT pool_id,quantity FROM inventory_pool_draft_balances WHERE master_sku=? ORDER BY pool_id',
+          args: ['SKU_A'],
+          mustInclude: /SEARCH inventory_pool_draft_balances USING INDEX idx_pool_draft_balance_sku/i,
+          mustNotScan: /\bSCAN inventory_pool_draft_balances\b/i,
+        },
+        {
+          name: 'shop-pool assignments by pool_id',
+          sql: 'SELECT channel,shop_id FROM inventory_shop_pool_drafts WHERE pool_id=?',
+          args: ['pool-1'],
+          mustInclude: /SEARCH inventory_shop_pool_drafts USING (?:COVERING )?INDEX idx_shop_pool_draft_pool/i,
+          mustNotScan: /\bSCAN inventory_shop_pool_drafts\b/i,
+        },
+        {
+          name: 'open reservations by pool_id and state',
+          sql: "SELECT id FROM inventory_order_reservations WHERE pool_id=? AND state='RESERVED' LIMIT 1",
+          args: ['pool-1'],
+          mustInclude: /SEARCH inventory_order_reservations USING (?:COVERING )?INDEX idx_inventory_reservation_pool_state/i,
+          mustNotScan: /\bSCAN inventory_order_reservations\b/i,
+        },
+        {
+          name: 'stock alerts bounded keyset scan',
+          sql: 'SELECT i.sku,i.stock_quantity,i.reserved_quantity,i.min_stock_alert,p.status FROM inventory i LEFT JOIN inventory_products p ON p.sku=i.sku WHERE i.sku>? ORDER BY i.sku LIMIT 51',
+          args: [''],
+          mustInclude: /SEARCH i USING INDEX sqlite_autoindex_inventory_[12]/i,
+          mustNotScan: /\bSCAN i\b/i,
+        },
+        {
+          name: 'product thumbnail catalog component lookup',
+          sql: 'SELECT rc.master_sku,r.channel,r.shop_id,r.item_id,r.variant_id FROM json_each(?) k JOIN inventory_variant_recipe_components rc ON rc.master_sku=k.value JOIN inventory_variant_recipe_versions r ON r.id=rc.recipe_version_id JOIN inventory_catalog_variants c ON c.channel=r.channel AND c.shop_id=r.shop_id AND c.item_id=r.item_id AND c.variant_id=r.variant_id',
+          args: ['["SKU_A"]'],
+          mustInclude: /SEARCH rc USING (?:COVERING )?INDEX idx_inventory_recipe_component_sku/i,
+          mustNotScan: /\bSCAN (?:rc|r|c)\b/i,
+        },
+        {
+          name: 'product thumbnail verified order_items fallback',
+          sql: 'SELECT oi.sku,oi.image_url FROM json_each(?) k JOIN order_items oi ON oi.sku=k.value JOIN orders o ON o.id=oi.order_id',
+          args: ['["SKU_C"]'],
+          mustInclude: /SEARCH oi USING INDEX idx_order_items_sku/i,
+          mustNotScan: /\bSCAN (?:oi|o)\b/i,
+        },
+        {
+          name: 'ledger filtered by pool_id (partial index)',
+          sql: 'SELECT * FROM stock_movements_ledger WHERE pool_id=? AND pool_id IS NOT NULL ORDER BY created_at DESC LIMIT 50 OFFSET 0',
+          args: ['pool-1'],
+          mustInclude: /SEARCH stock_movements_ledger USING INDEX idx_stock_ledger_pool_time/i,
+          mustNotScan: /\bSCAN stock_movements_ledger\b/i,
+        },
+        {
+          name: 'ledger filtered by sku',
+          sql: 'SELECT * FROM stock_movements_ledger WHERE sku=? ORDER BY created_at DESC LIMIT 50 OFFSET 0',
+          args: ['SKU_A'],
+          mustInclude: /SEARCH stock_movements_ledger USING INDEX idx_stock_ledger_sku_time/i,
+          mustNotScan: /\bSCAN stock_movements_ledger\b/i,
+        },
+      ];
+
+      for (const chk of checks) {
+        const planLines = explain(chk.sql, ...chk.args);
+        const joined = planLines.join(' | ');
+        assert.match(joined, chk.mustInclude, `[EXPLAIN ${chk.name}] expected index usage, got: ${joined}`);
+        assert.doesNotMatch(joined, chk.mustNotScan, `[EXPLAIN ${chk.name}] unexpected table scan, got: ${joined}`);
+      }
+    } finally {
+      f.raw.close();
+    }
+  });
+
+  it('supports POST /po/receipt direct PO receipt with poolId and aggregates per-pool reserved when runtime enabled', async () => {
+    const f = fullFixture();
+    try {
+      const req = (method: string, path: string, body?: unknown, role = 'ADMIN') =>
+        f.app.request(
+          path,
+          {
+            method,
+            headers: { 'Content-Type': 'application/json', 'X-Test-Role': role },
+            body: body === undefined ? undefined : JSON.stringify(body),
+          },
+          { DB: f.db }
+        );
+
+      const createPool = await req('POST', '/api/v1/inventory/pools', { name: 'Kho PO', operationId: 'op-po-pool' });
+      assert.equal(createPool.status, 200);
+      const poolId = (await createPool.json()).data.pool.id;
+
+      // 1) POST /po/receipt creates missing PO idempotently and receives stock into target poolId
+      const poRes = await req('POST', '/api/v1/inventory/po/receipt', {
+        poId: 'PO-QUICK-01',
+        items: [{ sku: 'SKU_A', receivedQuantity: 25, unitCost: 50000 }],
+        poolId,
+      }, 'OPERATOR');
+      assert.equal(poRes.status, 200);
+      const poJson = await poRes.json();
+      assert.equal(poJson.data.poId, 'PO-QUICK-01');
+      assert.equal(poJson.data.poolId, poolId);
+      assert.equal(poJson.data.receivedItemsCount, 1);
+
+      // Idempotent replay does not double-count
+      const replayRes = await req('POST', '/api/v1/inventory/po/receipt', {
+        poId: 'PO-QUICK-01',
+        items: [{ sku: 'SKU_A', receivedQuantity: 25, unitCost: 50000 }],
+        poolId,
+      }, 'OPERATOR');
+      assert.equal(replayRes.status, 200);
+      const invRow = f.raw.prepare('SELECT stock_quantity FROM inventory WHERE sku = ?').get('SKU_A') as any;
+      assert.equal(invRow.stock_quantity, 1025);
+      const ledgerRow = f.raw
+        .prepare("SELECT pool_id, delta_physical, movement_type FROM stock_movements_ledger WHERE sku = ? AND movement_type = 'IMPORT_RECEIPT'")
+        .get('SKU_A') as any;
+      assert.equal(ledgerRow.pool_id, poolId);
+      assert.equal(ledgerRow.delta_physical, 25);
+
+      // Unknown SKU fails closed 404 without orphan PO
+      const badSkuRes = await req('POST', '/api/v1/inventory/po/receipt', {
+        poId: 'PO-QUICK-BAD',
+        items: [{ sku: 'MISSING_SKU', receivedQuantity: 5, unitCost: 1000 }],
+        poolId,
+      }, 'OPERATOR');
+      assert.equal(badSkuRes.status, 404);
+      const orphanPo = f.raw.prepare('SELECT id FROM purchase_orders WHERE id = ?').get('PO-QUICK-BAD');
+      assert.equal(orphanPo, undefined);
+
+      // 2) getAllocation aggregates per-pool reserved when inventory_pool_runtime.enabled = 1
+      await f.poolService.assignShop(f.db, {
+        channel: 'shopee',
+        shopId: 'shop-sp-1',
+        poolId,
+        expectedVersion: 0,
+        operationId: 'op-sp-assign',
+      }, 'owner-admin');
+      await f.poolService.transfer(f.db, {
+        operationId: 'alloc-op-1',
+        masterSku: 'SKU_B',
+        fromPoolId: null,
+        toPoolId: poolId,
+        quantity: 60,
+      }, 'owner-admin');
+      f.raw.prepare("INSERT INTO orders(id,channel,shop_id,order_sn,status,warehouse_status,total_amount,created_at,updated_at) VALUES ('ord-res-1','shopee','shop-sp-1','SN-RES-1','READY_TO_SHIP','CHO_XAC_NHAN',100000,1,1)").run();
+      f.raw.prepare("INSERT INTO order_items(id,order_id,order_sn,sku,item_name,quantity,price,created_at,marketplace_item_id,marketplace_variant_id) VALUES ('oi-res-1','ord-res-1','SN-RES-1','SHOP_SKU_B','SP B',1,100000,1,'1001','2001')").run();
+      f.raw.prepare("INSERT INTO inventory_variant_recipe_versions(id,channel,shop_id,item_id,variant_id,version,operation_id,created_by,created_at) VALUES ('rv-res-1','shopee','shop-sp-1','1001','2001',1,'op-rv-1','owner-admin',1)").run();
+      f.raw.prepare("INSERT INTO inventory_variant_recipe_components(recipe_version_id,master_sku,quantity) VALUES ('rv-res-1','SKU_B',12)").run();
+      f.raw.prepare("INSERT INTO inventory_active_recipe_versions(channel,shop_id,item_id,variant_id,recipe_version_id) VALUES ('shopee','shop-sp-1','1001','2001','rv-res-1')").run();
+      f.raw.prepare('UPDATE inventory_pool_runtime SET enabled = 1 WHERE singleton = 1').run();
+      f.raw.prepare("INSERT INTO inventory_order_reservations(id,order_id,channel,shop_id,order_sn,pool_id,assignment_version,state,created_by,created_at) VALUES ('res-1','ord-res-1','shopee','shop-sp-1','SN-RES-1',?,1,'RESERVED','owner-admin',1)").run(poolId);
+
+      const alloc = await f.poolService.getAllocation(f.db, 'SKU_B');
+      assert.equal(alloc.reserved, 12);
+      assert.equal(alloc.allocated, 60);
+      assert.equal(alloc.unallocatedPhysical, 440);
+      assert.equal(alloc.unallocatedReserved, 0);
+      assert.equal(alloc.unallocatedAvailable, 440);
+      assert.equal((alloc.allocations[0] as any).quantity, 60);
+      assert.equal((alloc.allocations[0] as any).reserved, 12);
+      assert.equal((alloc.allocations[0] as any).available, 48);
+    } finally {
+      f.raw.close();
+    }
+  });
 });

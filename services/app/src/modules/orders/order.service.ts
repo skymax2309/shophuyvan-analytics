@@ -81,6 +81,8 @@ export interface OrderItemEntity {
   readonly quantity: number;
   readonly price: number;
   readonly image_url?: string | null;
+  readonly marketplace_item_id?: string | null;
+  readonly marketplace_variant_id?: string | null;
 }
 
 export type OrderDataIntegrityStatus =
@@ -930,6 +932,41 @@ export class OrderService {
     } catch (_) {
       // Safe fallback if audit table is absent in custom mock
     }
+
+    // Pool runtime cutover hook (active only when inventory_pool_runtime.enabled = 1):
+    // Fulfill an existing RESERVED pool reservation when warehouse handover completes.
+    if (
+      (params.newStatus === 'CHO_GIAO_HANG' || params.newStatus === 'DA_GIAO_HANG') &&
+      String(target.status ?? '').trim().toUpperCase() !== 'CANCELLED'
+    ) {
+      try {
+        const runtimeStmt = db.prepare('SELECT enabled FROM inventory_pool_runtime WHERE singleton = 1') as any;
+        const runtimeRow =
+          runtimeStmt && typeof runtimeStmt.first === 'function'
+            ? await runtimeStmt.first<{ enabled?: number }>()
+            : null;
+        if (Number(runtimeRow?.enabled ?? 0) === 1) {
+          const resRow = await db
+            .prepare("SELECT id FROM inventory_order_reservations WHERE order_id = ? AND state = 'RESERVED' LIMIT 1")
+            .bind(target.id)
+            .first<{ id: string }>();
+          if (resRow?.id) {
+            await db
+              .prepare(
+                "INSERT OR IGNORE INTO inventory_order_reservation_events (id, reservation_id, event_type, created_by, created_at) VALUES (?, ?, 'FULFILL', ?, ?)"
+              )
+              .bind(crypto.randomUUID(), resRow.id, params.operatorId, now)
+              .run();
+          }
+        }
+      } catch (poolErr: unknown) {
+        const msg = String((poolErr as Error)?.message ?? poolErr);
+        if (!/no such table:\s*(?:main\.)?inventory_(?:pool_runtime|order_reservation)/i.test(msg)) {
+          throw poolErr;
+        }
+      }
+    }
+
     invalidateOrderReadCache(db as unknown as object, target.shop_id);
     return true;
   }

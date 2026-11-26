@@ -51,6 +51,8 @@ export interface LazadaOrderTimestampDetail {
 export interface LazadaOrderItemDetail {
   readonly orderItemId: string;
   readonly orderId: string;
+  readonly productId?: string;
+  readonly skuId?: string;
   readonly name: string;
   readonly sku: string;
   readonly shopSku?: string;
@@ -406,9 +408,21 @@ function mapRawLazadaItem(it: any, fallbackOrderId: string, fallbackStatus = '')
     : itemParsed.present
     ? itemParsed.value!
     : 0;
+  const rawProductId = it?.product_id ?? it?.item_id ?? it?.ItemId;
+  const productId =
+    rawProductId !== undefined && rawProductId !== null && String(rawProductId).trim() !== ''
+      ? String(rawProductId).trim()
+      : undefined;
+  const rawSkuId = it?.sku_id ?? it?.SkuId;
+  const skuId =
+    rawSkuId !== undefined && rawSkuId !== null && String(rawSkuId).trim() !== ''
+      ? String(rawSkuId).trim()
+      : undefined;
   return {
     orderItemId: String(it?.order_item_id ?? ''),
     orderId: String(it?.order_id ?? fallbackOrderId),
+    ...(productId ? { productId } : {}),
+    ...(skuId ? { skuId } : {}),
     name: String(it?.name ?? 'Lazada Item'),
     sku: String(it?.sku || it?.shop_sku || it?.order_item_id || 'UNKNOWN_SKU'),
     shopSku: it?.shop_sku ? String(it.shop_sku) : undefined,
@@ -523,9 +537,12 @@ export class LazadaOmsConnector implements IChannelConnector {
         method: params.method,
         headers: { Accept: 'application/json' },
       });
-      const data = (await response.json()) as any;
+      const data = (await response.json().catch(() => ({}))) as any;
       if (!response.ok || (data?.code && data.code !== '0')) {
-        throw new Error(`LAZADA_API_ERROR [${params.apiPath}]: code=${data?.code || response.status} message=${data?.message || 'Unknown error'}`);
+        const err = new Error(`LAZADA_API_ERROR [${params.apiPath}]: code=${data?.code || response.status} message=${data?.message || 'Unknown error'}`);
+        (err as any).httpStatus = response.status;
+        (err as any).lazadaCode = data?.code !== undefined && data?.code !== null ? String(data.code) : undefined;
+        throw err;
       }
       return data;
     }
@@ -544,9 +561,12 @@ export class LazadaOmsConnector implements IChannelConnector {
       headers: { 'Content-Type': 'application/x-www-form-urlencoded;charset=utf-8' },
       body: formBody.toString(),
     });
-    const data = (await response.json()) as any;
+    const data = (await response.json().catch(() => ({}))) as any;
     if (!response.ok || (data?.code && data.code !== '0')) {
-      throw new Error(`LAZADA_API_ERROR [${params.apiPath}]: code=${data?.code || response.status} message=${data?.message || 'Unknown error'}`);
+      const err = new Error(`LAZADA_API_ERROR [${params.apiPath}]: code=${data?.code || response.status} message=${data?.message || 'Unknown error'}`);
+      (err as any).httpStatus = response.status;
+      (err as any).lazadaCode = data?.code !== undefined && data?.code !== null ? String(data.code) : undefined;
+      throw err;
     }
     return data;
   }
@@ -687,7 +707,17 @@ export class LazadaOmsConnector implements IChannelConnector {
     try {
       payload = await this.callSignedLazadaEndpoint({baseUrl:LAZADA_VN_API_BASE_URL,apiPath:'/products/get',method:'GET',
         appKey,appSecret,accessToken,apiParams:{filter:'all',limit,offset}});
-    } catch { throw new Error('LAZADA_CATALOG_READ_FAILED'); }
+    } catch (err: any) {
+      const status = Number(err?.httpStatus);
+      const lazadaCode = String(err?.lazadaCode ?? '').toLowerCase();
+      if (status === 429) throw new Error('LAZADA_CATALOG_READ_FAILED: HTTP_429');
+      if (status === 401) throw new Error('LAZADA_CATALOG_READ_FAILED: HTTP_401');
+      if (status === 403) throw new Error('LAZADA_CATALOG_READ_FAILED: HTTP_403');
+      if (lazadaCode.includes('rate') || lazadaCode.includes('limit') || lazadaCode.includes('throttl')) {
+        throw new Error('LAZADA_CATALOG_READ_FAILED: RATE_LIMITED');
+      }
+      throw new Error('LAZADA_CATALOG_READ_FAILED');
+    }
     if (!payload || String(payload.code) !== '0' || !Array.isArray(payload.data?.products) || payload.data.products.length > limit) {
       throw new Error('LAZADA_CATALOG_PAGE_INVALID');
     }
@@ -699,22 +729,34 @@ export class LazadaOmsConnector implements IChannelConnector {
     const hasMore = total !== null ? nextOffset < total : rows.length === limit;
     const products: CatalogVariant[] = [];
     const seenItems = new Set<string>();
+    const extractSalePropName = (saleProp: unknown): string | null => {
+      if (!saleProp || typeof saleProp !== 'object' || Array.isArray(saleProp)) return null;
+      const parts = Object.values(saleProp as Record<string, unknown>)
+        .map((val) => catalogOptionalText(val))
+        .filter((val): val is string => val !== null);
+      return parts.length > 0 ? parts.join(' / ') : null;
+    };
     for (const item of rows) {
       const id = catalogProviderId(item.item_id);
       if (seenItems.has(id)) throw new Error('LAZADA_CATALOG_DUPLICATE_ITEM');
       seenItems.add(id);
       const title = catalogOptionalText(item.attributes?.name ?? item.name);
       if (!title || !Array.isArray(item.skus) || !item.skus.length) throw new Error('LAZADA_CATALOG_DETAIL_INCOMPLETE');
+      const itemImageUrl = catalogImageUrl(item.images?.[0] ?? item.Images?.[0]);
       const seen = new Set<string>();
       for (const sku of item.skus) {
         const variantId = catalogProviderId(sku.SkuId ?? sku.sku_id);
         if (seen.has(variantId)) throw new Error('LAZADA_CATALOG_DUPLICATE_VARIANT');
         seen.add(variantId);
+        const skuImageUrl = catalogImageUrl(sku.Images?.[0] ?? sku.images?.[0]);
+        const resolvedImage = skuImageUrl ?? itemImageUrl;
         products.push({externalItemId:id,externalVariantId:variantId,
-          externalSku:catalogOptionalText(sku.SellerSku ?? sku.seller_sku),title,variantName:null,
+          externalSku:catalogOptionalText(sku.SellerSku ?? sku.seller_sku),title,
+          variantName:extractSalePropName(sku.saleProp),
           price:catalogNonnegativeNumber(sku.price),stockQuantity:catalogNonnegativeNumber(sku.quantity,true),
           stockSource:'LAZADA_REPORTED',status:catalogOptionalText(sku.Status ?? sku.status ?? item.status),
-          imageUrl:catalogImageUrl(sku.Images?.[0] ?? sku.images?.[0]) ?? catalogImageUrl(item.images?.[0])});
+          ...(resolvedImage ? {imageUrl:resolvedImage} : {}),
+          ...(itemImageUrl ? {itemImageUrl} : {})});
         if (products.length > 500) throw new Error('LAZADA_CATALOG_VARIANT_LIMIT');
       }
     }
@@ -886,7 +928,8 @@ export class LazadaOmsConnector implements IChannelConnector {
         createdAtIso: toAuthoritativeIsoString(o.created_at),
         updatedAtIso: toAuthoritativeIsoString(o.updated_at),
         items: mappedItems.map((it) => ({
-          externalItemId: it.orderItemId,
+          externalItemId: it.productId ?? it.orderItemId,
+          ...(it.skuId ? { externalVariantId: it.skuId } : {}),
           externalSku: it.sku,
           itemName: it.name,
           quantity: 1,
@@ -1417,15 +1460,56 @@ export class LazadaOmsConnector implements IChannelConnector {
       return { successCount: 0, failedCount: 0 };
     }
 
+    const toExactNumericOrStringId = (raw: string): number | string => {
+      const n = Number(raw);
+      return Number.isSafeInteger(n) ? n : raw;
+    };
+
+    const validSkuEntries: Array<Record<string, unknown>> = [];
+    const errors: Array<{ sku: string; error: string }> = [];
+
+    for (const u of updates) {
+      let itemIdVal: number | string | undefined;
+      if (u.externalItemId !== undefined && u.externalItemId !== null && String(u.externalItemId).trim() !== '') {
+        const rawItemId = String(u.externalItemId).trim();
+        if (!/^[1-9][0-9]{0,63}$/.test(rawItemId)) {
+          errors.push({ sku: u.externalSku, error: 'INVALID_LAZADA_ITEM_ID: Numeric externalItemId is required when provided.' });
+          continue;
+        }
+        itemIdVal = toExactNumericOrStringId(rawItemId);
+      }
+
+      let skuIdVal: number | string | undefined;
+      if (u.externalVariantId !== undefined && u.externalVariantId !== null && String(u.externalVariantId).trim() !== '') {
+        const rawSkuId = String(u.externalVariantId).trim();
+        if (!/^[1-9][0-9]{0,63}$/.test(rawSkuId)) {
+          errors.push({ sku: u.externalSku, error: 'INVALID_LAZADA_SKU_ID: Numeric externalVariantId is required when provided.' });
+          continue;
+        }
+        skuIdVal = toExactNumericOrStringId(rawSkuId);
+      }
+
+      validSkuEntries.push({
+        SellerSku: u.externalSku,
+        ...(itemIdVal !== undefined ? { ItemId: itemIdVal } : {}),
+        ...(skuIdVal !== undefined ? { SkuId: skuIdVal } : {}),
+        Quantity: Math.max(0, Math.floor(u.availableQty)),
+      });
+    }
+
+    if (validSkuEntries.length === 0) {
+      return {
+        successCount: 0,
+        failedCount: errors.length,
+        errors,
+      };
+    }
+
     const payload = JSON.stringify({
       Request: {
         Product: {
           Skus: {
-            Sku: updates.map((u) => ({
-              SellerSku: u.externalSku,
-              ...(u.externalItemId ? { ItemId: Number(u.externalItemId) } : {}),
-              Quantity: Math.max(0, Math.floor(u.availableQty)),
-            })),
+            Sku: validSkuEntries,
           },
         },
       },
@@ -1442,8 +1526,9 @@ export class LazadaOmsConnector implements IChannelConnector {
     });
 
     return {
-      successCount: updates.length,
-      failedCount: 0,
+      successCount: validSkuEntries.length,
+      failedCount: errors.length,
+      ...(errors.length > 0 ? { errors } : {}),
     };
   }
 

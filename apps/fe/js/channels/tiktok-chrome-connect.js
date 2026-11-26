@@ -28,6 +28,8 @@
     _launchNoticeByShopId: {},
     _progressByShopId: {},
     _inFlightByShopId: {},
+    _catalogSyncInFlightByShopId: {},
+    _catalogSyncByShopId: {},
     _localBridgeOnline: null,
     _localBridgeMeta: null,
     _pendingCsvText: null,
@@ -594,6 +596,9 @@
           ` : `
             <button type="button" id="r35-btn-bridge-connect" class="r35-btn r35-btn-primary" data-busy="${isBusy ? 'true' : 'false'}" onclick="window.OmiHubTikTokBridge.connect()">
               ${primaryBtnText}
+            </button>
+            <button type="button" id="r35-btn-bridge-sync-catalog" class="r35-btn" onclick="window.OmiHubShopCatalogSync && window.OmiHubShopCatalogSync.syncShopCatalog ? window.OmiHubShopCatalogSync.syncShopCatalog('tiktok', '${escapeHtml(state.shopId)}') : (window.OmiHubWarehouseInventory && window.OmiHubWarehouseInventory.syncShopCatalog ? window.OmiHubWarehouseInventory.syncShopCatalog('tiktok', '${escapeHtml(state.shopId)}') : window.OmiHubTikTokBridge.syncShopCatalog('${escapeHtml(state.shopId)}'))">
+              📦 Đồng bộ sản phẩm
             </button>
             <button type="button" id="r35-btn-bridge-reauth" class="r35-btn" onclick="window.OmiHubTikTokBridge.reauth()">
               Đăng nhập lại
@@ -1186,6 +1191,224 @@
         renderCard();
         return { ok: false, status: 0, data: null, error: errMsg };
       }
+    },
+
+    syncShopCatalog: async function (explicitShopId, opts) {
+      const sid = String(explicitShopId || state.shopId || '').trim();
+      const options = opts || {};
+      if (!sid) {
+        return {
+          ok: false,
+          state: 'ERROR',
+          code: 'INVALID_SHOP_ID',
+          reauthRequired: false,
+          configRequired: false,
+          message: 'Chưa chọn gian hàng TikTok Shop hợp lệ để đồng bộ sản phẩm.',
+        };
+      }
+      if (state._catalogSyncInFlightByShopId[sid]) {
+        return state._catalogSyncInFlightByShopId[sid];
+      }
+
+      const runPromise = (async () => {
+        try {
+          // Endpoint First via local launcher on existing Chrome session (ZERO tab creation/clicking)
+          const payload = { shopId: sid };
+          if (Number.isSafeInteger(options.expectedRevision) && options.expectedRevision >= 0) {
+            payload.expectedRevision = options.expectedRevision;
+          }
+          if (options.restart === true) payload.restart = true;
+          if (options.restart !== true && options.nextCursor !== undefined && options.nextCursor !== null && String(options.nextCursor).trim() !== '') {
+            payload.nextCursor = String(options.nextCursor).trim();
+          }
+          if (Number.isSafeInteger(options.expectedPage) && options.expectedPage >= 1) {
+            payload.expectedPage = options.expectedPage;
+          }
+          if (Number.isInteger(options.maxPages) && options.maxPages > 0) payload.maxPages = options.maxPages;
+
+          const res = await localLauncherRequest(
+            'POST',
+            '/api/local/tiktok/sync-catalog',
+            payload,
+            Number(options.timeoutMs) > 0 ? Number(options.timeoutMs) : 30000
+          );
+
+          if (!res.reachable) {
+            state._localBridgeOnline = false;
+            const out = {
+              ok: false,
+              state: 'DEGRADED',
+              code: 'LOCAL_BRIDGE_OFFLINE',
+              reauthRequired: false,
+              configRequired: false,
+              pages: 0,
+              variants: 0,
+              changed: 0,
+              skipped: 0,
+              completed: false,
+              message: 'Trình kết nối Chrome cục bộ chưa hoạt động trên máy tính. Vui lòng khởi chạy công cụ kết nối cục bộ rồi thử lại.',
+            };
+            state._catalogSyncByShopId[sid] = out;
+            setProgressState(sid, 'warn', 'DEGRADED', '⚠️ ' + out.message);
+            return out;
+          }
+
+          state._localBridgeOnline = true;
+          const json = res.json && typeof res.json === 'object' ? res.json : {};
+          const errObj = json.error && typeof json.error === 'object' ? json.error : {};
+          const dataObj = json.data && typeof json.data === 'object' ? json.data : {};
+          const rawCode = String(
+            errObj.code ||
+              dataObj.code ||
+              dataObj.errorCode ||
+              dataObj.degradedReason ||
+              dataObj.status ||
+              ''
+          ).trim().toUpperCase();
+
+          const isConfigRequired =
+            rawCode === 'CATALOG_COLLECTOR_NOT_CONFIGURED' ||
+            rawCode === 'COLLECTOR_KEY_NOT_CONFIGURED' ||
+            rawCode === 'CONFIG_REQUIRED' ||
+            dataObj.configRequired === true ||
+            dataObj.collectorConfigured === false;
+
+          if (isConfigRequired) {
+            const out = {
+              ok: false,
+              state: 'CONFIG_REQUIRED',
+              code: 'CATALOG_COLLECTOR_NOT_CONFIGURED',
+              reauthRequired: false,
+              configRequired: true,
+              pages: Number(dataObj.pagesSynced ?? dataObj.pagesProcessed ?? dataObj.pages ?? 0) || 0,
+              variants: Number(dataObj.variantsSynced ?? dataObj.variantCount ?? dataObj.variants ?? 0) || 0,
+              changed: Number(dataObj.changedCount ?? dataObj.changed ?? 0) || 0,
+              skipped: Number(dataObj.skippedCount ?? dataObj.skipped ?? 0) || 0,
+              completed: false,
+              message: 'Chưa cấu hình khóa đồng bộ danh mục trên trình kết nối cục bộ. Vui lòng cấu hình khóa đồng bộ trước khi chạy lại.',
+            };
+            state._catalogSyncByShopId[sid] = out;
+            setProgressState(sid, 'warn', 'CONFIG_REQUIRED', '⚠️ ' + out.message);
+            return out;
+          }
+
+          const isReauth =
+            res.status === 401 ||
+            res.status === 403 ||
+            rawCode === 'REAUTH_REQUIRED' ||
+            rawCode === 'CATALOG_SESSION_REAUTH_REQUIRED' ||
+            rawCode === 'SESSION_EXPIRED' ||
+            rawCode === 'LOGIN_REDIRECT' ||
+            rawCode === 'CAPTCHA_REQUIRED' ||
+            rawCode === 'UNAUTHORIZED' ||
+            rawCode === 'FORBIDDEN' ||
+            rawCode === 'SELLER_SESSION_UNVERIFIED' ||
+            rawCode === 'SHOP_IDENTITY_MISMATCH' ||
+            rawCode === 'NO_SELLER_TAB' ||
+            dataObj.reauthRequired === true;
+
+          if (isReauth) {
+            const out = {
+              ok: false,
+              state: 'REAUTH_REQUIRED',
+              code: rawCode || (res.status === 403 ? 'FORBIDDEN' : 'REAUTH_REQUIRED'),
+              reauthRequired: true,
+              configRequired: false,
+              pages: Number(dataObj.pagesSynced ?? dataObj.pagesProcessed ?? dataObj.pages ?? 0) || 0,
+              variants: Number(dataObj.variantsSynced ?? dataObj.variantCount ?? dataObj.variants ?? 0) || 0,
+              changed: Number(dataObj.changedCount ?? dataObj.changed ?? 0) || 0,
+              skipped: Number(dataObj.skippedCount ?? dataObj.skipped ?? 0) || 0,
+              completed: false,
+              message: 'Phiên đăng nhập TikTok Seller Center đã hết hạn hoặc cần xác minh bảo mật. Vui lòng đăng nhập lại Seller Center trên Chrome rồi đồng bộ lại.',
+            };
+            state._catalogSyncByShopId[sid] = out;
+            setProgressState(sid, 'error', 'REAUTH_REQUIRED', '🔐 ' + out.message);
+            return out;
+          }
+
+          const isDegraded =
+            rawCode === 'DEGRADED' ||
+            dataObj.degraded === true ||
+            dataObj.status === 'DEGRADED';
+
+          if (!res.ok || isDegraded) {
+            const out = {
+              ok: false,
+              state: isDegraded ? 'DEGRADED' : 'ERROR',
+              code: rawCode || 'CATALOG_SYNC_FAILED',
+              reauthRequired: false,
+              configRequired: false,
+              pages: Number(dataObj.pagesSynced ?? dataObj.pagesProcessed ?? dataObj.pages ?? 0) || 0,
+              variants: Number(dataObj.variantsSynced ?? dataObj.variantCount ?? dataObj.variants ?? 0) || 0,
+              changed: Number(dataObj.changedCount ?? dataObj.changed ?? 0) || 0,
+              skipped: Number(dataObj.skippedCount ?? dataObj.skipped ?? 0) || 0,
+              completed: false,
+              message: isDegraded
+                ? 'Đồng bộ danh mục TikTok Shop đang ở trạng thái hạn chế, chưa ghi nhận hoàn tất. Vui lòng kiểm tra phiên Seller Center và thử lại.'
+                : 'Không thể đồng bộ danh mục sản phẩm TikTok Shop lúc này. Vui lòng kiểm tra kết nối Seller Center và thử lại.',
+            };
+            state._catalogSyncByShopId[sid] = out;
+            setProgressState(sid, 'error', out.state, '⚠️ ' + out.message);
+            return out;
+          }
+
+          const pages = Number(dataObj.pagesSynced ?? dataObj.pagesProcessed ?? dataObj.pages ?? 0) || 0;
+          const variants = Number(dataObj.variantsSynced ?? dataObj.variantCount ?? dataObj.totalVariants ?? dataObj.variants ?? 0) || 0;
+          const changed = Number(dataObj.changedCount ?? dataObj.upsertedCount ?? dataObj.changed ?? 0) || 0;
+          const skipped = Number(dataObj.skippedCount ?? dataObj.unchangedCount ?? dataObj.skipped ?? 0) || 0;
+          const completed = dataObj.completed !== false;
+          const revision = Number.isFinite(Number(dataObj.revision)) ? Number(dataObj.revision) : null;
+          const out = {
+            ok: true,
+            state: completed ? 'COMPLETED' : 'IN_PROGRESS',
+            code: 'OK',
+            reauthRequired: false,
+            configRequired: false,
+            pages,
+            variants,
+            changed,
+            skipped,
+            completed,
+            revision,
+            updatedAt: Number(dataObj.updatedAt || Date.now()),
+            message: completed
+              ? `Đồng bộ danh mục TikTok Shop hoàn tất (${pages} trang, ${variants} biến thể).`
+              : `Đã đồng bộ tạm ${pages} trang (${variants} biến thể) — bấm tiếp để đọc các trang còn lại.`,
+          };
+          state._catalogSyncByShopId[sid] = out;
+          setProgressState(sid, 'ok', out.state, '🟢 ' + out.message);
+          return out;
+        } catch (_) {
+          const out = {
+            ok: false,
+            state: 'DEGRADED',
+            code: 'LOCAL_BRIDGE_ERROR',
+            reauthRequired: false,
+            configRequired: false,
+            pages: 0,
+            variants: 0,
+            changed: 0,
+            skipped: 0,
+            completed: false,
+            message: 'Mất kết nối tới trình kết nối Chrome cục bộ khi đang đồng bộ danh mục TikTok Shop.',
+          };
+          state._catalogSyncByShopId[sid] = out;
+          setProgressState(sid, 'error', 'DEGRADED', '⚠️ ' + out.message);
+          return out;
+        } finally {
+          delete state._catalogSyncInFlightByShopId[sid];
+          try {
+            window.dispatchEvent(
+              new CustomEvent('omihub:tiktok-catalog-sync-updated', {
+                detail: { shopId: sid, result: state._catalogSyncByShopId[sid] || null },
+              })
+            );
+          } catch (_) {}
+        }
+      })();
+
+      state._catalogSyncInFlightByShopId[sid] = runPromise;
+      return runPromise;
     },
 
     syncReadOnly: async function (explicitShopId) {

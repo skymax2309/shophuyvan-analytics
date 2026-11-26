@@ -10,9 +10,14 @@ import { app } from '../../services/app/src/index.ts';
 import { StaffAuthService } from '../../services/app/src/modules/auth/staff-auth.service.ts';
 import { TikTokBridgeService } from '../../services/app/src/modules/channels/tiktok/tiktok-bridge.service.ts';
 import {
+  TIKTOK_SELLER_STOCK_SKU_LIST,
   buildSellerCenterEndpointAttestation,
   maskSellerCenterIdentity,
 } from '../../services/app/src/modules/channels/tiktok/tiktok-seller-private-readmodel.ts';
+import {
+  buildObservedCatalogEnvelope,
+  observeExistingSellerCenterTabOrders,
+} from '../../services/app/src/modules/channels/tiktok/tiktok-seller-endpoint-reader.mjs';
 import {
   PersistentProfileRegistry,
   createTikTokLocalLauncher,
@@ -1013,6 +1018,464 @@ describe('R39 Slice A — TikTok One-Click Dedicated Chrome Profile & Local Laun
       if (existsSync(profilesRoot)) {
         rmSync(profilesRoot, { recursive: true, force: true });
       }
+    }
+  });
+
+  it('T10: POST /api/local/tiktok/sync-catalog enforces host-only collectorKey, bounded retry/backoff on 429/timeout, immediate REAUTH_REQUIRED on 401/403, and syncs multi-page stock/sku/list to Core D1', async () => {
+    const profilesRoot = makeTempProfilesRoot('sync-catalog');
+    const rawDb = buildDb();
+    const { db } = makeCountingD1(rawDb);
+    const { bucket } = createR2();
+    const now = Date.now();
+    const CATALOG_SECRET = 'r39-catalog-collector-host-secret-48chars-abcdef1234';
+
+    rawDb.exec(`
+      INSERT INTO shops (id, shop_id, channel, shop_name, auth_status, created_at, updated_at)
+      VALUES ('row_cat', '${SHOP_MAIN}', 'tiktok', 'Huy Van Official', 'ACTIVE', ${now}, ${now});
+    `);
+
+    const env = {
+      DB: db,
+      BUCKET: bucket,
+      OMIHUB_JWT_SECRET: JWT_SECRET,
+      OMIHUB_MASTER_ENCRYPTION_KEY: MASTER_KEY,
+      OMIHUB_ENFORCE_AUTH: 'true',
+      TIKTOK_BRIDGE_SECRET: BRIDGE_SECRET,
+      TIKTOK_CATALOG_BRIDGE_SECRET: CATALOG_SECRET,
+      ENVIRONMENT: 'test',
+    } as any;
+
+    const registryPayload = {
+      code: 0,
+      data: {
+        sellers_data: {
+          group: {
+            global_seller: {
+              seller_map: [{ seller_id: SHOP_MAIN, region: 'VN', is_visible: true, shop_name: 'Huy Van Official' }],
+            },
+          },
+        },
+      },
+    };
+    const makeStockRaw = (page: number) => ({
+      code: 0,
+      data: {
+        total_sku_count: 3,
+        skus:
+          page === 1
+            ? [
+                {
+                  sku_id: '71001',
+                  product_id: '61001',
+                  product_title: 'Sản phẩm A',
+                  seller_sku: 'SHV-A1',
+                  properties: [{ id: '1', name: 'Màu', value_id: '10', value_name: 'Đen' }],
+                  images: [{ thumb_url_list: ['https://example.test/a1.png'] }],
+                  warehouse_stock_list: [{ warehouse_id: 'wh1', warehouse_name: 'HCM', total_quantity: 20, in_shop_stock: 18 }],
+                  open_quantity: 18,
+                  warehouse_total_quantity: 20,
+                  status: 2,
+                },
+                {
+                  sku_id: '71002',
+                  product_id: '61001',
+                  product_title: 'Sản phẩm A',
+                  seller_sku: 'SHV-A2',
+                  properties: [{ id: '1', name: 'Màu', value_id: '11', value_name: 'Trắng' }],
+                  images: [{ thumb_url_list: ['https://example.test/a2.png'] }],
+                  warehouse_stock_list: [
+                    { warehouse_id: 'wh1', warehouse_name: 'HCM', total_quantity: 5, in_shop_stock: 5 },
+                    { warehouse_id: 'wh2', warehouse_name: 'HN', total_quantity: 7, in_shop_stock: 7 },
+                  ],
+                  open_quantity: 12,
+                  warehouse_total_quantity: 12,
+                  status: 2,
+                },
+              ]
+            : [
+                {
+                  sku_id: '71003',
+                  product_id: '61002',
+                  product_title: 'Sản phẩm B',
+                  seller_sku: 'SHV-B1',
+                  properties: [],
+                  images: [{ thumb_url_list: ['https://example.test/b1.png'] }],
+                  warehouse_stock_list: [{ warehouse_id: 'wh1', warehouse_name: 'HCM', total_quantity: 9, in_shop_stock: 9 }],
+                  open_quantity: 9,
+                  warehouse_total_quantity: 9,
+                  status: 2,
+                },
+              ],
+      },
+    });
+
+    try {
+      // 1. Unconfigured collector key MUST fail closed 503 with zero Chrome/Core calls
+      let readCallsWhenUnconfigured = 0;
+      const unconfigured = createTikTokLocalLauncher({
+        port: 0,
+        profilesRoot,
+        catalogCollectorKey: '',
+        readCatalogEnvelope: async () => {
+          readCallsWhenUnconfigured++;
+          throw new Error('MUST_NOT_RUN');
+        },
+      });
+      const { port: uPort } = await unconfigured.listen();
+      const uBase = `http://127.0.0.1:${uPort}`;
+      try {
+        const uHealth = (await (await fetch(`${uBase}/health`, { headers: { Origin: ALLOWED_ORIGIN } })).json()) as any;
+        assert.equal(uHealth.data.catalogCollectorConfigured, false);
+        const uRes = await fetch(`${uBase}/api/local/tiktok/sync-catalog`, {
+          method: 'POST',
+          headers: { Origin: ALLOWED_ORIGIN, 'Content-Type': 'application/json' },
+          body: JSON.stringify({ shopId: SHOP_MAIN }),
+        });
+        assert.equal(uRes.status, 503);
+        const uJson = (await uRes.json()) as any;
+        assert.equal(uJson.error.code, 'CATALOG_COLLECTOR_NOT_CONFIGURED');
+        assert.equal(uJson.data.configRequired, true);
+        assert.equal(readCallsWhenUnconfigured, 0);
+      } finally {
+        await unconfigured.close();
+      }
+
+      // 2. Configured launcher syncing against real Hono Core route + retry/backoff + REAUTH_REQUIRED
+      let mode: 'NORMAL' | 'RATE_LIMIT_ONCE' | 'RATE_LIMIT_ALWAYS' | 'TIMEOUT_ALWAYS' | 'REAUTH_403' = 'RATE_LIMIT_ONCE';
+      let readAttempts = 0;
+      const sleepDelays: number[] = [];
+
+      const launcher = createTikTokLocalLauncher({
+        port: 0,
+        profilesRoot,
+        apiBaseUrl: 'http://127.0.0.1:8787',
+        catalogCollectorKey: CATALOG_SECRET,
+        catalogRetryBackoffMs: [5, 10],
+        catalogPageDelayMs: 0,
+        sleepFn: async (ms: number) => {
+          sleepDelays.push(ms);
+        },
+        readCatalogEnvelope: async (opts: any) => {
+          readAttempts++;
+          if (mode === 'REAUTH_403') throw new Error('CATALOG_SESSION_REAUTH_REQUIRED');
+          if (mode === 'RATE_LIMIT_ALWAYS') throw new Error('CATALOG_RATE_LIMITED');
+          if (mode === 'TIMEOUT_ALWAYS') throw new Error('CATALOG_ENDPOINT_TIMEOUT');
+          if (mode === 'RATE_LIMIT_ONCE') {
+            mode = 'NORMAL';
+            throw new Error('CATALOG_RATE_LIMITED');
+          }
+          return buildObservedCatalogEnvelope(makeStockRaw(opts.expectedPage), registryPayload, {
+            shopId: opts.shopId,
+            expectedPage: opts.expectedPage,
+            expectedRevision: opts.expectedRevision,
+            restart: opts.restart,
+            endpoint: opts.endpoint,
+            pageSize: opts.pageSize,
+          });
+        },
+        catalogFetcher: async (url: string, init: any) => {
+          const parsedUrl = new URL(String(url));
+          return app.fetch(
+            new Request(`https://omihub.test${parsedUrl.pathname}${parsedUrl.search}`, {
+              method: init?.method || 'POST',
+              headers: init?.headers,
+              body: init?.body,
+            }),
+            env
+          );
+        },
+      });
+      const { port } = await launcher.listen();
+      const base = `http://127.0.0.1:${port}`;
+      try {
+        // Security: NEVER accept collectorKey or cookie from browser
+        const forbiddenKeyRes = await fetch(`${base}/api/local/tiktok/sync-catalog`, {
+          method: 'POST',
+          headers: { Origin: ALLOWED_ORIGIN, 'Content-Type': 'application/json' },
+          body: JSON.stringify({ shopId: SHOP_MAIN, collectorKey: 'client-injected-secret' }),
+        });
+        assert.equal(forbiddenKeyRes.status, 400);
+
+        // Unregistered shop fails closed 409 without launching Chrome
+        const noTabRes = await fetch(`${base}/api/local/tiktok/sync-catalog`, {
+          method: 'POST',
+          headers: { Origin: ALLOWED_ORIGIN, 'Content-Type': 'application/json' },
+          body: JSON.stringify({ shopId: SHOP_MAIN }),
+        });
+        assert.equal(noTabRes.status, 409);
+        assert.equal(((await noTabRes.json()) as any).error.code, 'CATALOG_SESSION_TAB_REQUIRED');
+
+        // Register shop profile (persists cdpPort without launching Chrome)
+        launcher.registry.ensureEntry(SHOP_MAIN);
+
+        // Multi-page sync with 1 transient 429 retry -> recovers and persists 3 SKUs across 2 pages into D1
+        const syncRes = await fetch(`${base}/api/local/tiktok/sync-catalog`, {
+          method: 'POST',
+          headers: { Origin: ALLOWED_ORIGIN, 'Content-Type': 'application/json' },
+          body: JSON.stringify({ shopId: SHOP_MAIN, pageSize: 2, maxPages: 5, catalogMode: 'stock_sku_list' }),
+        });
+        assert.equal(syncRes.status, 200);
+        const syncText = await syncRes.text();
+        assert.equal(syncText.includes(CATALOG_SECRET), false, 'Collector secret MUST NEVER leak in response');
+        const syncJson = JSON.parse(syncText);
+        assert.equal(syncJson.data.status, 'COMPLETED');
+        assert.equal(syncJson.data.endpoint, TIKTOK_SELLER_STOCK_SKU_LIST);
+        assert.equal(syncJson.data.transport, 'ENDPOINT_FIRST');
+        assert.equal(syncJson.data.completed, true);
+        assert.equal(syncJson.data.revision, 2);
+        assert.equal(syncJson.data.pagesSynced, 2);
+        assert.equal(syncJson.data.variantCount, 3);
+        assert.equal(syncJson.data.retriesUsed, 1);
+        assert.deepEqual(sleepDelays, [5]);
+
+        // Verify D1 persistence + multi-warehouse stockQuantity=null
+        const d1Rows = rawDb
+          .prepare('SELECT variant_id, content_json FROM inventory_catalog_variants ORDER BY variant_id')
+          .all() as Array<{ variant_id: string; content_json: string }>;
+        assert.equal(d1Rows.length, 3);
+        assert.equal(JSON.parse(d1Rows[0].content_json).stockQuantity, 18);
+        assert.equal(JSON.parse(d1Rows[1].content_json).stockQuantity, null);
+        assert.equal(JSON.parse(d1Rows[2].content_json).stockQuantity, 9);
+
+        // /health and /state expose configured boolean & checkpoint, NEVER collector secret
+        const healthText = await (await fetch(`${base}/health`, { headers: { Origin: ALLOWED_ORIGIN } })).text();
+        const stateText = await (await fetch(`${base}/api/local/tiktok/state?shopId=${SHOP_MAIN}`, { headers: { Origin: ALLOWED_ORIGIN } })).text();
+        assert.equal(healthText.includes(CATALOG_SECRET), false);
+        assert.equal(stateText.includes(CATALOG_SECRET), false);
+        assert.equal(JSON.parse(healthText).data.catalogCollectorConfigured, true);
+        assert.equal(JSON.parse(stateText).data.catalogCheckpoint.revision, 2);
+
+        // Immediate 401 REAUTH_REQUIRED on 401/403 with ZERO retries
+        mode = 'REAUTH_403';
+        const attemptsBeforeReauth = readAttempts;
+        const reauthRes = await fetch(`${base}/api/local/tiktok/sync-catalog`, {
+          method: 'POST',
+          headers: { Origin: ALLOWED_ORIGIN, 'Content-Type': 'application/json' },
+          body: JSON.stringify({ shopId: SHOP_MAIN, restart: true, pageSize: 2 }),
+        });
+        assert.equal(reauthRes.status, 401);
+        const reauthJson = (await reauthRes.json()) as any;
+        assert.equal(reauthJson.error.code, 'REAUTH_REQUIRED');
+        assert.equal(reauthJson.data.reauthRequired, true);
+        assert.equal(readAttempts - attemptsBeforeReauth, 1, '401/403 must NOT retry');
+
+        // Exhausted 429 returns 429 CATALOG_RATE_LIMITED after bounded retries
+        mode = 'RATE_LIMIT_ALWAYS';
+        const rlRes = await fetch(`${base}/api/local/tiktok/sync-catalog`, {
+          method: 'POST',
+          headers: { Origin: ALLOWED_ORIGIN, 'Content-Type': 'application/json' },
+          body: JSON.stringify({ shopId: SHOP_MAIN, restart: true, pageSize: 2 }),
+        });
+        assert.equal(rlRes.status, 429);
+        const rlJson = (await rlRes.json()) as any;
+        assert.equal(rlJson.error.code, 'CATALOG_RATE_LIMITED');
+        assert.equal(rlJson.data.retriesUsed, 2);
+
+        // Exhausted timeout returns 504 CATALOG_ENDPOINT_TIMEOUT after bounded retries
+        mode = 'TIMEOUT_ALWAYS';
+        const toRes = await fetch(`${base}/api/local/tiktok/sync-catalog`, {
+          method: 'POST',
+          headers: { Origin: ALLOWED_ORIGIN, 'Content-Type': 'application/json' },
+          body: JSON.stringify({ shopId: SHOP_MAIN, restart: true, pageSize: 2 }),
+        });
+        assert.equal(toRes.status, 504);
+        assert.equal(((await toRes.json()) as any).error.code, 'CATALOG_ENDPOINT_TIMEOUT');
+      } finally {
+        await launcher.close();
+      }
+    } finally {
+      rawDb.close();
+      if (existsSync(profilesRoot)) {
+        rmSync(profilesRoot, { recursive: true, force: true });
+      }
+    }
+  });
+
+  it('T11: observeExistingSellerCenterTabOrders uses Endpoint First same-origin fetch when authorized tab exists with zero Target.createTarget / Page.navigate / clicks', async () => {
+    const cdpCommands: string[] = [];
+    const sockets = new Set<any>();
+    let port = 0;
+
+    const registryPayload = {
+      code: 0,
+      data: {
+        sellers_data: {
+          group: {
+            global_seller: {
+              seller_map: [{ seller_id: SHOP_MAIN, region: 'VN', is_visible: true, shop_name: 'Huy Van Official' }],
+            },
+          },
+        },
+      },
+    };
+    const orderPayload = {
+      code: 0,
+      data: {
+        total_count: 1,
+        has_more: false,
+        main_orders: [
+          {
+            main_order_id: '5879000099887766',
+            trade_order_module: { create_time: '1764000000', update_time: '1764000300', pay_method: 'COD' },
+            order_status_module: [{ order_line_id: 'L1', main_order_status: 103, main_sub_order_status: 0, sku_display_status: 130 }],
+            sku_module: [
+              {
+                sku_id: '173000000000077777',
+                product_id: '172999999999966666',
+                seller_sku_name: 'SHV-EF-ORDER',
+                product_name: 'Kệ gia vị SHV',
+                sku_name: '2 tầng',
+                quantity: 1,
+                sku_unit_price: { price_val: '199000', currency: 'VND' },
+                sku_total_price: { price_val: '199000', currency: 'VND' },
+              },
+            ],
+            fulfillment_module: [{ fulfillment_status_v2: 17000 }],
+            delivery_module: [{ package_sub_status: 17000, last_tracking_no: 'JTVN55443322', shipping_provider_name: 'J&T Express' }],
+            fulfill_unit_id_mapper: [{ package_id: 'PKG-55' }],
+          },
+        ],
+      },
+    };
+
+    const server = http.createServer((req, res) => {
+      if (req.url === '/json/list') {
+        res.setHeader('Content-Type', 'application/json');
+        res.end(
+          JSON.stringify([
+            {
+              id: 'tab_homepage',
+              type: 'page',
+              url: 'https://seller-vn.tiktok.com/homepage?shop_region=VN',
+              webSocketDebuggerUrl: `ws://127.0.0.1:${port}/devtools/page/tab_homepage`,
+            },
+          ])
+        );
+        return;
+      }
+      res.writeHead(404);
+      res.end();
+    });
+
+    server.on('upgrade', (req, socket) => {
+      sockets.add(socket);
+      socket.on('close', () => sockets.delete(socket));
+      const accept = createHash('sha1')
+        .update(`${String(req.headers['sec-websocket-key'] || '')}258EAFA5-E914-47DA-95CA-C5AB0DC85B11`)
+        .digest('base64');
+      socket.write(
+        `HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: ${accept}\r\n\r\n`
+      );
+      let buf = Buffer.alloc(0);
+      socket.on('data', (chunk: Buffer) => {
+        buf = Buffer.concat([buf, chunk]);
+        while (buf.length >= 2) {
+          const opcode = buf[0] & 15;
+          const masked = (buf[1] & 128) !== 0;
+          let len = buf[1] & 127;
+          let offset = 2;
+          if (len === 126) {
+            if (buf.length < 4) return;
+            len = buf.readUInt16BE(2);
+            offset = 4;
+          }
+          if (len === 127) {
+            socket.destroy();
+            return;
+          }
+          const end = offset + (masked ? 4 : 0) + len;
+          if (buf.length < end) return;
+          if (opcode === 8) {
+            socket.end();
+            return;
+          }
+          const mask = masked ? buf.subarray(offset, offset + 4) : null;
+          offset += masked ? 4 : 0;
+          const bytes = Buffer.from(buf.subarray(offset, end));
+          buf = buf.subarray(end);
+          if (mask) for (let i = 0; i < bytes.length; i++) bytes[i] ^= mask[i % 4];
+          if (opcode !== 1) continue;
+          const m = JSON.parse(bytes.toString());
+          cdpCommands.push(m.method);
+          let result: any;
+          if (m.method === 'Runtime.enable') {
+            result = {};
+          } else if (m.method === 'Page.getFrameTree') {
+            result = { frameTree: { frame: { id: 'f_home', url: 'https://seller-vn.tiktok.com/homepage?shop_region=VN' } } };
+          } else if (m.method === 'Page.createIsolatedWorld') {
+            result = { executionContextId: 77 };
+          } else if (m.method === 'Runtime.evaluate' && m.params?.contextId !== 77) {
+            result = {
+              result: {
+                value: {
+                  currentUrl: 'https://seller-vn.tiktok.com/homepage?shop_region=VN',
+                  title: 'TikTok Shop Seller Center',
+                  hasCaptchaDom: false,
+                  hasLoginDom: false,
+                },
+              },
+            };
+          } else if (m.method === 'Runtime.evaluate' && m.params?.contextId === 77) {
+            const expr = String(m.params.expression);
+            const args = JSON.parse(expr.slice(expr.lastIndexOf(')(') + 2, -1));
+            const isReg = args.path === '/api/v1/seller/workbench/get_all_sellers';
+            if (isReg) {
+              assert.equal(args.headers?.['Content-Type'], 'application/json');
+              assert.equal(args.body, '{}');
+            }
+            result = {
+              result: {
+                value: {
+                  status: 200,
+                  origin: 'https://seller-vn.tiktok.com',
+                  path: args.path,
+                  data: isReg ? registryPayload : orderPayload,
+                },
+              },
+            };
+          } else {
+            socket.destroy();
+            return;
+          }
+          const out = Buffer.from(JSON.stringify({ id: m.id, result }));
+          const header = Buffer.alloc(4);
+          header[0] = 129;
+          header[1] = 126;
+          header.writeUInt16BE(out.length, 2);
+          socket.write(out.length < 126 ? Buffer.concat([Buffer.from([129, out.length]), out]) : Buffer.concat([header, out]));
+        }
+      });
+    });
+
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', () => { port = (server.address() as any).port; resolve(); }));
+    try {
+      const obs = (await observeExistingSellerCenterTabOrders({
+        cdpUrl: `http://127.0.0.1:${port}`,
+        targetId: 'tab_homepage',
+        expectedShopId: SHOP_MAIN,
+        maxPages: 1,
+        maxOrders: 10,
+        pageDelayMs: 600,
+        timeoutMs: 7000,
+      })) as any;
+      assert.equal(obs.outcome, 'SYNC_READY');
+      assert.equal(obs.transport, 'ENDPOINT_FIRST');
+      assert.equal(obs.ordersCount, 1);
+      assert.equal(obs.syncBatches.length, 1);
+      assert.equal(cdpCommands.includes('Target.createTarget'), false);
+      assert.equal(cdpCommands.includes('Page.navigate'), false);
+      assert.equal(cdpCommands.includes('Page.reload'), false);
+      assert.deepEqual(cdpCommands, [
+        'Runtime.enable',
+        'Runtime.evaluate',
+        'Page.getFrameTree',
+        'Page.createIsolatedWorld',
+        'Runtime.evaluate',
+        'Runtime.evaluate',
+      ]);
+    } finally {
+      for (const s of sockets) s.destroy();
+      await new Promise<void>((resolve) => server.close(() => resolve()));
     }
   });
 });

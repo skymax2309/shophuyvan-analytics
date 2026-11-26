@@ -92,6 +92,9 @@
       if (window.OmiHubTikTokBridge && window.OmiHubTikTokBridge.ensureLoaded) {
         window.OmiHubTikTokBridge.ensureLoaded();
       }
+      if (window.OmiHubShopCatalogSync && window.OmiHubShopCatalogSync.ensureSection) {
+        window.OmiHubShopCatalogSync.ensureSection();
+      }
       if (window.OmiHubWarehouseInventory && window.OmiHubWarehouseInventory.ensureShopPoolSection) {
         window.OmiHubWarehouseInventory.ensureShopPoolSection();
       }
@@ -248,6 +251,18 @@
         `)
       : '';
 
+    var catalogSyncButton = canonicalShopId
+      ? `
+          <button type="button" class="btn-api-catalog-sync" data-catalog-channel="${escapeHtml(s.channel)}" data-catalog-shopid="${escapeHtml(canonicalShopId)}" onclick="(window.OmiHubShopCatalogSync || window.OmiHubWarehouseInventory) && (window.OmiHubShopCatalogSync || window.OmiHubWarehouseInventory).syncShopCatalog(this.getAttribute('data-catalog-channel') || '', this.getAttribute('data-catalog-shopid') || '')" style="padding:4px 8px; font-size:11px; border-radius:6px; border:1px solid #cbd5e1; background:#f8fafc; color:#0f172a; font-weight:600; cursor:pointer;" title="Đồng bộ danh mục sản phẩm từ gian hàng về kho OmiHub">
+            📦 Đồng bộ sản phẩm
+          </button>
+        `
+      : `
+          <button type="button" class="btn-api-catalog-sync" disabled style="padding:4px 8px; font-size:11px; border-radius:6px; border:1px solid #e2e8f0; background:#f8fafc; color:#94a3b8; font-weight:600; cursor:not-allowed;" title="Thiếu mã gian hàng chuẩn để đồng bộ danh mục">
+            📦 Đồng bộ sản phẩm
+          </button>
+        `;
+
     tr.innerHTML = `
       <td style="font-weight:600; color:#64748b;">${count}</td>
       <td>
@@ -285,11 +300,13 @@
           <span class="toggle-label ${s.syncInventory !== false ? 'active' : 'inactive'}">${s.syncInventory !== false ? 'Tự động' : 'Tắt tồn'}</span>
         </div>
         <div class="shv-shop-pool-badge-slot" data-pool-channel="${escapeHtml(s.channel)}" data-pool-shopid="${escapeHtml(canonicalShopId)}" style="margin-top:4px; font-size:10.5px; color:#475569;"></div>
+        <div class="shv-shop-catalog-status-slot" data-catalog-status-channel="${escapeHtml(s.channel)}" data-catalog-status-shopid="${escapeHtml(canonicalShopId)}" style="margin-top:3px; font-size:10.5px; color:#64748b;"></div>
       </td>
       <td>${expireBadge}</td>
       <td style="text-align:right;">
         <div style="display:inline-flex; align-items:center; gap:6px; flex-wrap:wrap; justify-content:flex-end;">
           ${tiktokActionButtons}
+          ${catalogSyncButton}
           <button class="btn-api-add-app" onclick="openShopApiConfigModal('${s.id}', 'ads')" style="padding:4px 8px; font-size:11px; border-radius:6px; border:1px solid #bfdbfe; background:#eff6ff; color:#1d4ed8; font-weight:600; cursor:pointer;" title="Gắn thêm App Ads hoặc Video vào gian hàng này">
             + Thêm App
           </button>
@@ -517,6 +534,13 @@
           if (window.OmiHubTikTokBridge && window.OmiHubTikTokBridge.syncShops) {
             await window.OmiHubTikTokBridge.syncShops(window.shopList, { authenticated: true });
           }
+          if (window.OmiHubShopCatalogSync) {
+            if (state.activeView === 'view-shop-list' && window.OmiHubShopCatalogSync.ensureSection) {
+              window.OmiHubShopCatalogSync.ensureSection();
+            } else if (window.OmiHubShopCatalogSync.refreshBadges) {
+              window.OmiHubShopCatalogSync.refreshBadges();
+            }
+          }
           if (window.OmiHubWarehouseInventory) {
             if (state.activeView === 'view-shop-list' && window.OmiHubWarehouseInventory.ensureShopPoolSection) {
               window.OmiHubWarehouseInventory.ensureShopPoolSection();
@@ -585,6 +609,552 @@
       }
     } catch (_) {}
   }
+
+  // =========================================================================
+  // Shop List Catalog Sync UI Controller (Spec §7.1 — #view-shop-list)
+  // =========================================================================
+  var CATALOG_ERROR_MAP = {
+    CATALOG_CHECKPOINT_CONFLICT: 'Tiến độ đồng bộ danh mục vừa thay đổi trên máy chủ. Đã tự tải lại tiến độ mới nhất.',
+    CATALOG_RESTART_REQUIRED: 'Lượt quét trước đã hoàn tất — hãy bấm Đồng bộ sản phẩm để bắt đầu lượt quét mới.',
+    CATALOG_CONNECTOR_UNAVAILABLE: 'Kênh bán hàng chưa hỗ trợ hoặc chưa bật kết nối đồng bộ danh mục.',
+    CATALOG_PROVIDER_READ_FAILED: 'Không đọc được danh mục từ sàn lúc này. Vui lòng kiểm tra ủy quyền gian hàng và thử lại.',
+    CATALOG_PROVIDER_IDENTITY_MISMATCH: 'Dữ liệu danh mục trả về không khớp gian hàng đã chọn.',
+    TIKTOK_CATALOG_BRIDGE_REQUIRED: 'TikTok Shop chỉ đồng bộ danh mục qua phiên Seller Center đã xác minh trên trình duyệt cục bộ.',
+    MIGRATION_0016_REQUIRED: 'Hệ thống kho danh mục chưa sẵn sàng nâng cấp cơ sở dữ liệu.',
+  };
+
+  var catalogSyncState = {
+    shops: [],
+    selectedKeys: new Set(),
+    checkpoints: {},
+    progress: {},
+    batchRunning: false,
+    batchSummary: null,
+    globalError: null,
+    loadingCheckpoints: false,
+  };
+
+  function catKey(channel, shopId) {
+    return String(channel || '').trim().toLowerCase() + '::' + String(shopId || '').trim();
+  }
+
+  function isCatEligible(shop) {
+    if (!shop) return false;
+    var ch = String(shop.channel || '').trim().toLowerCase();
+    var sid = String(shop.shop_id || shop.shopId || '').trim();
+    return (ch === 'shopee' || ch === 'lazada' || ch === 'tiktok') && Boolean(sid);
+  }
+
+  function catNum(v, fb) {
+    var n = Number(v);
+    return Number.isFinite(n) ? n : fb;
+  }
+
+  function catFmtTime(ts) {
+    var n = Number(ts);
+    if (!Number.isFinite(n) || n <= 0) return 'Chưa đồng bộ';
+    try { return new Date(n).toLocaleString('vi-VN'); } catch (_) { return 'Đã cập nhật'; }
+  }
+
+  function sanitizeCatText(text, fallback) {
+    var raw = String(text || '').trim();
+    if (!raw) return fallback || 'Thao tác chưa hoàn tất — vui lòng thử lại.';
+    if (/https?:\/\/|\/api\/|bearer\s+|request[_-]?id|trace[_-]?id|\{[\s\S]*":/i.test(raw)) {
+      return fallback || 'Thao tác chưa hoàn tất — vui lòng kiểm tra kết nối gian hàng rồi thử lại.';
+    }
+    return raw.length > 240 ? raw.slice(0, 240) + '…' : raw;
+  }
+
+  async function catalogApiRequest(method, pathname, options) {
+    var opts = options || {};
+    if (gate && typeof gate.apiFetch === 'function') {
+      return gate.apiFetch(apiBaseUrl, method, pathname, opts);
+    }
+    var headers = { Accept: 'application/json' };
+    if (opts.body !== undefined) headers['Content-Type'] = 'application/json';
+    var tk = '';
+    try { tk = (window.localStorage.getItem('omihub_staff_token') || '').trim(); } catch (_) {}
+    if (tk) headers.Authorization = 'Bearer ' + tk;
+    var url = new URL(pathname, apiBaseUrl + '/');
+    var r = await fetch(url.toString(), {
+      method: method,
+      headers: headers,
+      body: opts.body !== undefined ? JSON.stringify(opts.body) : undefined,
+      cache: 'no-store',
+    });
+    var j = await r.json().catch(function () { return null; });
+    return { ok: Boolean(r.ok && j && j.success === true), status: r.status, json: j };
+  }
+
+  function getCatalogShops() {
+    if (Array.isArray(catalogSyncState.shops) && catalogSyncState.shops.length > 0) {
+      return catalogSyncState.shops.filter(isCatEligible);
+    }
+    var live = Array.isArray(window.__OMIHUB_LIVE_STATE__ && window.__OMIHUB_LIVE_STATE__.shops)
+      ? window.__OMIHUB_LIVE_STATE__.shops
+      : (Array.isArray(window.shopList) ? window.shopList : []);
+    return live.filter(isCatEligible);
+  }
+
+  function formatCatBadge(prog, cp) {
+    var st = prog && prog.status ? prog.status : (cp && cp.completed ? 'COMPLETED' : (cp && cp.revision > 0 ? 'IN_PROGRESS' : 'IDLE'));
+    if (st === 'SYNCING') return '<span class="r35-badge r35-badge-pending">⏳ Đang đồng bộ</span>';
+    if (st === 'COMPLETED') return '<span class="r35-badge r35-badge-verified">✅ Hoàn tất</span>';
+    if (st === 'IN_PROGRESS') return '<span class="r35-badge r35-badge-draft">⏸️ Đang quét dở</span>';
+    if (st === 'REAUTH_REQUIRED') return '<span class="r35-badge r35-badge-missing">🔐 Cần đăng nhập lại</span>';
+    if (st === 'CONFIG_REQUIRED') return '<span class="r35-badge r35-badge-warn">⚙️ Thiếu cấu hình</span>';
+    if (st === 'DEGRADED') return '<span class="r35-badge r35-badge-warn">⚠️ Hạn chế</span>';
+    if (st === 'ERROR') return '<span class="r35-badge r35-badge-missing">⚠️ Lỗi đồng bộ</span>';
+    return '<span class="r35-badge r35-badge-neutral">Chưa đồng bộ</span>';
+  }
+
+  function renderShopCatalogBadges() {
+    if (typeof document.querySelectorAll !== 'function') return;
+    document.querySelectorAll('.shv-shop-catalog-status-slot').forEach(function (slot) {
+      var ch = String(slot.getAttribute('data-catalog-status-channel') || '').trim().toLowerCase();
+      var sid = String(slot.getAttribute('data-catalog-status-shopid') || '').trim();
+      if (!ch || !sid) return;
+      var k = catKey(ch, sid);
+      var prog = catalogSyncState.progress[k] || null;
+      var cp = catalogSyncState.checkpoints[k] || null;
+      if (!prog && !cp) {
+        slot.innerHTML = '<span class="r35-muted">Danh mục: chưa kiểm tra</span>';
+        return;
+      }
+      var syncText = prog && prog.status === 'SYNCING'
+        ? 'Đang quét trang ' + (prog.pages + 1) + '...'
+        : prog && prog.status === 'REAUTH_REQUIRED'
+          ? 'Cần đăng nhập lại'
+          : prog && prog.status === 'CONFIG_REQUIRED'
+            ? 'Thiếu cấu hình cầu nối'
+            : prog && prog.status === 'DEGRADED'
+              ? 'Trạng thái hạn chế'
+              : cp && cp.completed
+                ? 'Đã quét (mốc #' + cp.revision + ')'
+                : cp && cp.revision > 0
+                  ? 'Đang dở (mốc #' + cp.revision + ')'
+                  : 'Chưa đồng bộ';
+      slot.innerHTML = '<span style="color:' + (prog && (prog.reauthRequired || prog.status === 'ERROR') ? '#b91c1c' : '#475569') + ';">📦 ' + escapeHtml(syncText) + '</span>';
+    });
+  }
+
+  function renderShopCatalogSyncCard() {
+    var shopView = document.getElementById('view-shop-list');
+    if (!shopView) return;
+    var host = document.getElementById('shv-shop-catalog-sync-card');
+    if (!host) {
+      host = document.createElement('div');
+      host.id = 'shv-shop-catalog-sync-card';
+      host.className = 'r35-catalog-sync-card';
+      var poolCard = document.getElementById('shv-shop-pool-assignment-card');
+      if (poolCard && poolCard.parentNode === shopView && typeof shopView.insertBefore === 'function') {
+        shopView.insertBefore(host, poolCard);
+      } else {
+        shopView.appendChild(host);
+      }
+    }
+
+    var cs = catalogSyncState;
+    var eligible = getCatalogShops();
+    var selectedCount = 0;
+    eligible.forEach(function (s) {
+      if (cs.selectedKeys.has(catKey(s.channel, s.shop_id || s.shopId))) selectedCount += 1;
+    });
+
+    var rowsHtml = eligible.length
+      ? eligible.map(function (s) {
+          var ch = String(s.channel || '').trim().toLowerCase();
+          var sid = String(s.shop_id || s.shopId || '').trim();
+          var k = catKey(ch, sid);
+          var cp = cs.checkpoints[k] || null;
+          var prog = cs.progress[k] || null;
+          var isBusy = Boolean((prog && prog.status === 'SYNCING') || cs.batchRunning);
+          var lastTs = (prog && prog.lastSyncAt) || (cp && cp.updatedAt) || null;
+          var checked = cs.selectedKeys.has(k);
+          var reauthAlert = prog && prog.reauthRequired
+            ? '<div class="r35-reauth-alert" data-reauth-shop="' + escapeHtml(sid) + '">🔐 ' + escapeHtml(prog.message || 'Phiên đăng nhập gian hàng đã hết hạn. Vui lòng đăng nhập lại trên Seller Center hoặc ủy quyền lại OAuth.') + '</div>'
+            : prog && (prog.configRequired || prog.status === 'DEGRADED' || prog.status === 'ERROR')
+              ? '<div class="r35-msg-warn">⚠️ ' + escapeHtml(prog.message || 'Đồng bộ danh mục chưa hoàn tất.') + '</div>'
+              : prog && prog.message && prog.status === 'COMPLETED'
+                ? '<div class="r35-msg-ok">✅ ' + escapeHtml(prog.message) + '</div>'
+                : '';
+
+          return '<div class="r35-catalog-sync-row" data-sync-channel="' + escapeHtml(ch) + '" data-sync-shopid="' + escapeHtml(sid) + '">'
+            + '<div class="r35-flex-wrap" style="flex:1;min-width:210px;">'
+            + '<input type="checkbox" class="shv-catalog-sync-select" data-shop-key="' + escapeHtml(k) + '" ' + (checked ? 'checked' : '') + ' ' + (cs.batchRunning ? 'disabled' : '') + ' onchange="window.OmiHubShopCatalogSync && window.OmiHubShopCatalogSync.toggleShopSelect(this.getAttribute(\'data-shop-key\'), this.checked)" />'
+            + '<div style="min-width:0;flex:1;">'
+            + '<div class="r35-flex-wrap"><strong>' + escapeHtml(s.shop_name || s.name || sid) + '</strong>'
+            + '<span class="r35-badge r35-badge-neutral">' + escapeHtml(ch.toUpperCase()) + '</span>'
+            + formatCatBadge(prog, cp) + '</div>'
+            + '<div class="r35-catalog-metrics">'
+            + '<span>Mốc tiến độ: <strong>#' + (cp ? cp.revision : 0) + '</strong></span>'
+            + '<span>Trang: <strong>' + (prog ? prog.pages : 0) + '</strong></span>'
+            + '<span>Biến thể: <strong>' + (prog ? prog.variants : 0) + '</strong></span>'
+            + '<span>Cập nhật: <strong>' + (prog ? prog.changed : 0) + '</strong></span>'
+            + '<span>Bỏ qua: <strong>' + (prog ? prog.skipped : 0) + '</strong></span>'
+            + '<span>Lần cuối: <strong>' + escapeHtml(catFmtTime(lastTs)) + '</strong></span>'
+            + '</div>' + reauthAlert + '</div></div>'
+            + '<div><button type="button" class="r35-btn r35-btn-sm r35-btn-primary shv-btn-sync-catalog-single" data-channel="' + escapeHtml(ch) + '" data-shopid="' + escapeHtml(sid) + '" ' + (isBusy ? 'disabled' : '') + ' onclick="window.OmiHubShopCatalogSync && window.OmiHubShopCatalogSync.syncShopCatalog(this.getAttribute(\'data-channel\'), this.getAttribute(\'data-shopid\'))">' + (prog && prog.status === 'SYNCING' ? '⏳ Đang đồng bộ...' : '📦 Đồng bộ sản phẩm') + '</button></div>'
+            + '</div>';
+        }).join('')
+      : '<div class="r35-sub" style="padding:8px 0;">Chưa có gian hàng Shopee / Lazada / TikTok đủ điều kiện đồng bộ danh mục.</div>';
+
+    var batchBox = cs.batchSummary
+      ? '<div id="shv-catalog-batch-summary" class="' + (cs.batchSummary.failedShops > 0 ? 'r35-banner-warn' : 'r35-banner-ok') + '">📊 Tiến độ lô: <strong>' + cs.batchSummary.doneShops + '/' + cs.batchSummary.totalShops + '</strong> gian hàng · Trang: <strong>' + cs.batchSummary.pages + '</strong> · Biến thể: <strong>' + cs.batchSummary.variants + '</strong> · Cập nhật: <strong>' + cs.batchSummary.changed + '</strong> · Bỏ qua: <strong>' + cs.batchSummary.skipped + '</strong>' + (cs.batchSummary.failedShops > 0 ? ' · Lỗi/Cần kiểm tra: <strong>' + cs.batchSummary.failedShops + '</strong>' : '') + '</div>'
+      : '';
+
+    host.innerHTML = '<div class="r35-catalog-sync-bar">'
+      + '<div><div style="font-weight:700;font-size:14px;color:#0f172a;">📦 Đồng bộ danh mục sản phẩm từ Sàn về OmiHub</div>'
+      + '<div class="r35-sub" style="margin-top:2px;">Shopee/Lazada đồng bộ từng trang theo mốc tiến độ an toàn · TikTok Shop đọc qua phiên Seller Center đã đăng nhập trên Chrome cục bộ (không mở tab mới, không giả thành công).</div></div>'
+      + '<div class="r35-flex-wrap">'
+      + '<button type="button" id="shv-btn-catalog-check-cp" class="r35-btn r35-btn-sm" ' + (cs.loadingCheckpoints || cs.batchRunning ? 'disabled' : '') + ' onclick="window.OmiHubShopCatalogSync && window.OmiHubShopCatalogSync.loadCheckpoints()">🔄 Tải tiến độ</button>'
+      + '<button type="button" id="shv-btn-catalog-select-all" class="r35-btn r35-btn-sm" ' + (cs.batchRunning || eligible.length === 0 ? 'disabled' : '') + ' onclick="window.OmiHubShopCatalogSync && window.OmiHubShopCatalogSync.toggleSelectAll()">' + (selectedCount === eligible.length && eligible.length > 0 ? 'Bỏ chọn tất cả' : 'Chọn tất cả (' + eligible.length + ')') + '</button>'
+      + '<button type="button" id="shv-btn-catalog-sync-selected" class="r35-btn r35-btn-sm" ' + (cs.batchRunning || selectedCount === 0 ? 'disabled' : '') + ' onclick="window.OmiHubShopCatalogSync && window.OmiHubShopCatalogSync.syncSelectedShopsCatalog()">📦 Đồng bộ shop đã chọn (' + selectedCount + ')</button>'
+      + '<button type="button" id="shv-btn-catalog-sync-all" class="r35-btn r35-btn-sm r35-btn-primary" ' + (cs.batchRunning || eligible.length === 0 ? 'disabled' : '') + ' onclick="window.OmiHubShopCatalogSync && window.OmiHubShopCatalogSync.syncAllEligibleShopsCatalog()">' + (cs.batchRunning ? '⏳ Đang đồng bộ hàng loạt...' : '⚡ Đồng bộ tất cả shop đủ điều kiện') + '</button>'
+      + '</div></div>'
+      + (cs.globalError ? '<div id="shv-catalog-sync-global-error" class="r35-banner-err">⚠️ ' + escapeHtml(cs.globalError) + '</div>' : '')
+      + batchBox
+      + '<div id="shv-catalog-sync-shop-list" style="margin-top:8px;">' + rowsHtml + '</div>';
+
+    renderShopCatalogBadges();
+  }
+
+  async function fetchShopCatalogCheckpoint(channel, shopId) {
+    var ch = String(channel || '').trim().toLowerCase();
+    var sid = String(shopId || '').trim();
+    if (!ch || !sid) return null;
+    var k = catKey(ch, sid);
+    try {
+      var res = await catalogApiRequest(
+        'GET',
+        '/api/v1/inventory/catalog/checkpoint?channel=' + encodeURIComponent(ch) + '&shopId=' + encodeURIComponent(sid)
+      );
+      if (res && res.ok) {
+        var d = (res.json && res.json.data) || {};
+        var cp = {
+          channel: ch,
+          shopId: sid,
+          revision: catNum(d.revision, 0),
+          nextCursor: d.nextCursor === undefined ? null : d.nextCursor,
+          completed: Boolean(d.completed),
+          updatedAt: d.updatedAt ? catNum(d.updatedAt, 0) : null,
+          error: null,
+          reauthRequired: false,
+        };
+        catalogSyncState.checkpoints[k] = cp;
+        if (!catalogSyncState.progress[k]) {
+          catalogSyncState.progress[k] = {
+            status: cp.completed ? 'COMPLETED' : (cp.revision > 0 ? 'IN_PROGRESS' : 'IDLE'),
+            pages: 0, variants: 0, changed: 0, skipped: 0,
+            lastSyncAt: cp.updatedAt, message: null, reauthRequired: false, configRequired: false,
+          };
+        } else if (cp.updatedAt && !catalogSyncState.progress[k].lastSyncAt) {
+          catalogSyncState.progress[k].lastSyncAt = cp.updatedAt;
+        }
+        return cp;
+      }
+      var isReauth = Boolean(res && (res.status === 401 || res.status === 403));
+      var errCode = String(res && res.json && res.json.error && ((res.json.error.details && res.json.error.details.inventoryCode) || res.json.error.code) || '').toUpperCase();
+      catalogSyncState.checkpoints[k] = {
+        channel: ch, shopId: sid, revision: 0, nextCursor: null, completed: false, updatedAt: null,
+        error: isReauth
+          ? 'Phiên làm việc hoặc quyền truy cập gian hàng đã hết hạn. Vui lòng đăng nhập lại.'
+          : sanitizeCatText(CATALOG_ERROR_MAP[errCode] || (res && res.json && res.json.error && res.json.error.message), 'Không đọc được tiến độ đồng bộ danh mục.'),
+        reauthRequired: isReauth,
+      };
+      return null;
+    } catch (_) {
+      catalogSyncState.checkpoints[k] = {
+        channel: ch, shopId: sid, revision: 0, nextCursor: null, completed: false, updatedAt: null,
+        error: 'Mất kết nối máy chủ khi đọc tiến độ danh mục.', reauthRequired: false,
+      };
+      return null;
+    }
+  }
+
+  async function invokeTikTokCatalogSync(shopId, restart, expectedRevision, nextCursor) {
+    var cleanCursor = !restart && nextCursor !== undefined && nextCursor !== null && String(nextCursor).trim() !== ''
+      ? String(nextCursor).trim()
+      : undefined;
+    if (window.OmiHubTikTokBridge && typeof window.OmiHubTikTokBridge.syncShopCatalog === 'function') {
+      return window.OmiHubTikTokBridge.syncShopCatalog(shopId, {
+        restart: Boolean(restart),
+        expectedRevision: Number.isSafeInteger(expectedRevision) ? expectedRevision : undefined,
+        nextCursor: cleanCursor,
+      });
+    }
+    var base = String(window.__OMIHUB_TIKTOK_LOCAL_BRIDGE_BASE__ || 'http://127.0.0.1:19510').replace(/\/+$/, '');
+    var zero = { pages: 0, variants: 0, changed: 0, skipped: 0 };
+    try {
+      var bodyPayload = { shopId: shopId, restart: Boolean(restart) };
+      if (Number.isSafeInteger(expectedRevision) && expectedRevision >= 0) bodyPayload.expectedRevision = expectedRevision;
+      if (cleanCursor !== undefined) bodyPayload.nextCursor = cleanCursor;
+      var res = await fetch(base + '/api/local/tiktok/sync-catalog', {
+        method: 'POST', mode: 'cors', credentials: 'omit',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(bodyPayload),
+      });
+      var json = await res.json().catch(function () { return {}; });
+      var d = (json && json.data) || {};
+      var code = String((json && json.error && json.error.code) || d.code || d.errorCode || d.degradedReason || d.status || '').toUpperCase();
+      if (code === 'CATALOG_COLLECTOR_NOT_CONFIGURED' || code === 'CONFIG_REQUIRED' || d.configRequired === true || d.collectorConfigured === false) {
+        return Object.assign({
+          ok: false, state: 'CONFIG_REQUIRED', code: 'CATALOG_COLLECTOR_NOT_CONFIGURED',
+          reauthRequired: false, configRequired: true,
+          message: 'Chưa cấu hình khóa đồng bộ danh mục trên trình kết nối cục bộ. Vui lòng hoàn tất cấu hình rồi thử lại.',
+        }, zero);
+      }
+      if (
+        res.status === 401 || res.status === 403 || d.reauthRequired === true ||
+        ['REAUTH_REQUIRED', 'CATALOG_SESSION_REAUTH_REQUIRED', 'SESSION_EXPIRED', 'CAPTCHA_REQUIRED', 'LOGIN_REDIRECT', 'SHOP_IDENTITY_MISMATCH', 'NO_SELLER_TAB'].indexOf(code) >= 0
+      ) {
+        return Object.assign({
+          ok: false, state: 'REAUTH_REQUIRED', code: code || 'REAUTH_REQUIRED',
+          reauthRequired: true, configRequired: false,
+          message: 'Phiên đăng nhập TikTok Seller Center đã hết hạn hoặc cần xác minh. Vui lòng đăng nhập lại trên Seller Center rồi thử lại.',
+        }, zero);
+      }
+      if (!res.ok || json.ok === false || json.success === false || d.degraded === true || code === 'DEGRADED') {
+        return Object.assign({
+          ok: false, state: 'DEGRADED', code: code || 'CATALOG_SYNC_FAILED',
+          reauthRequired: false, configRequired: false,
+          message: 'Đồng bộ danh mục TikTok Shop đang bị gián đoạn hoặc chưa xác minh được phiên Seller Center.',
+        }, zero);
+      }
+      return {
+        ok: true, state: d.completed === false ? 'IN_PROGRESS' : 'COMPLETED', code: 'OK',
+        reauthRequired: false, configRequired: false,
+        pages: Number(d.pagesSynced || d.pagesProcessed || d.pages || 0) || 0,
+        variants: Number(d.variantsSynced || d.variantCount || d.variants || 0) || 0,
+        changed: Number(d.changedCount || d.upsertedCount || d.changed || 0) || 0,
+        skipped: Number(d.skippedCount || d.unchangedCount || d.skipped || 0) || 0,
+        completed: d.completed !== false,
+        updatedAt: Number(d.syncedAt || d.updatedAt || Date.now()),
+        message: 'Đồng bộ danh mục TikTok Shop hoàn tất.',
+      };
+    } catch (_) {
+      return Object.assign({
+        ok: false, state: 'DEGRADED', code: 'LOCAL_BRIDGE_OFFLINE',
+        reauthRequired: false, configRequired: false,
+        message: 'Trình kết nối Chrome cục bộ chưa chạy trên máy tính. Vui lòng khởi chạy công cụ kết nối cục bộ rồi thử lại.',
+      }, zero);
+    }
+  }
+
+  async function syncShopCatalogSingle(channel, shopId) {
+    var ch = String(channel || '').trim().toLowerCase();
+    var sid = String(shopId || '').trim();
+    if (!ch || !sid) return { ok: false, pages: 0, variants: 0, changed: 0, skipped: 0 };
+    var k = catKey(ch, sid);
+    var cs = catalogSyncState;
+    var prog = {
+      status: 'SYNCING', pages: 0, variants: 0, changed: 0, skipped: 0,
+      lastSyncAt: (cs.progress[k] && cs.progress[k].lastSyncAt) || (cs.checkpoints[k] && cs.checkpoints[k].updatedAt) || null,
+      message: 'Đang đồng bộ danh mục sản phẩm...',
+      reauthRequired: false, configRequired: false,
+    };
+    cs.progress[k] = prog;
+    cs.globalError = null;
+    renderShopCatalogSyncCard();
+
+    if (ch === 'tiktok') {
+      var cpTt = await fetchShopCatalogCheckpoint('tiktok', sid);
+      var resTt = await invokeTikTokCatalogSync(
+        sid,
+        Boolean(cpTt && cpTt.completed),
+        cpTt ? cpTt.revision : undefined,
+        cpTt && !cpTt.completed ? cpTt.nextCursor : undefined
+      );
+      prog.pages = catNum(resTt.pages, 0);
+      prog.variants = catNum(resTt.variants, 0);
+      prog.changed = catNum(resTt.changed, 0);
+      prog.skipped = catNum(resTt.skipped, 0);
+      prog.reauthRequired = Boolean(resTt.reauthRequired);
+      prog.configRequired = Boolean(resTt.configRequired);
+      prog.status = resTt.ok ? (resTt.completed === false ? 'IN_PROGRESS' : 'COMPLETED') : (resTt.state || 'ERROR');
+      prog.message = sanitizeCatText(resTt.message, resTt.ok ? 'Đồng bộ danh mục hoàn tất.' : 'Đồng bộ danh mục chưa hoàn tất.');
+      if (resTt.ok) {
+        prog.lastSyncAt = resTt.updatedAt || Date.now();
+        await fetchShopCatalogCheckpoint('tiktok', sid);
+      }
+      renderShopCatalogSyncCard();
+      return Object.assign({ ok: Boolean(resTt.ok) }, prog);
+    }
+
+    var MAX_PAGES = 50;
+    var cp = await fetchShopCatalogCheckpoint(ch, sid);
+    if (!cp) {
+      prog.reauthRequired = Boolean(cs.checkpoints[k] && cs.checkpoints[k].reauthRequired);
+      prog.status = prog.reauthRequired ? 'REAUTH_REQUIRED' : 'ERROR';
+      prog.message = (cs.checkpoints[k] && cs.checkpoints[k].error) || 'Không đọc được mốc tiến độ danh mục hiện tại.';
+      renderShopCatalogSyncCard();
+      return Object.assign({ ok: false }, prog);
+    }
+
+    var expectedRevision = catNum(cp.revision, 0);
+    var completed = Boolean(cp.completed);
+    var okAll = false;
+
+    for (var step = 0; step < MAX_PAGES; step++) {
+      var body = { channel: ch, shopId: sid, expectedRevision: expectedRevision };
+      if (completed) body.restart = true;
+      var res;
+      try {
+        res = await catalogApiRequest('POST', '/api/v1/inventory/catalog/sync-page', { body: body });
+      } catch (_) {
+        prog.status = 'ERROR';
+        prog.message = 'Mất kết nối máy chủ trong lúc đồng bộ trang danh mục. Tiến độ trước đó vẫn được lưu.';
+        renderShopCatalogSyncCard();
+        return Object.assign({ ok: false }, prog);
+      }
+      if (!res || !res.ok) {
+        var st = res && typeof res.status === 'number' ? res.status : 0;
+        var errCode = String(res && res.json && res.json.error && ((res.json.error.details && res.json.error.details.inventoryCode) || res.json.error.code) || '').toUpperCase();
+        var isReauth = st === 401 || st === 403 || ['UNAUTHORIZED', 'FORBIDDEN', 'REAUTH_REQUIRED', 'TOKEN_EXPIRED', 'OAUTH_REQUIRED'].indexOf(errCode) >= 0;
+        prog.reauthRequired = isReauth;
+        prog.status = isReauth ? 'REAUTH_REQUIRED' : 'ERROR';
+        prog.message = isReauth
+          ? 'Ủy quyền OAuth của gian hàng đã hết hạn hoặc bị từ chối truy cập. Vui lòng vào Cấu hình để ủy quyền lại gian hàng rồi đồng bộ tiếp.'
+          : sanitizeCatText(CATALOG_ERROR_MAP[errCode] || 'Không thể đọc trang danh mục từ sàn lúc này. Vui lòng kiểm tra kết nối gian hàng rồi thử lại.');
+        if (st === 409) await fetchShopCatalogCheckpoint(ch, sid);
+        renderShopCatalogSyncCard();
+        return Object.assign({ ok: false }, prog);
+      }
+
+      var d = (res.json && res.json.data) || {};
+      var vCount = catNum(d.variantCount, 0);
+      var changedDelta = d.changedCount !== undefined
+        ? catNum(d.changedCount, 0)
+        : (d.upsertedCount !== undefined ? catNum(d.upsertedCount, 0) : (d.replayed ? 0 : vCount));
+      var skippedDelta = d.skippedCount !== undefined
+        ? catNum(d.skippedCount, 0)
+        : (d.unchangedCount !== undefined ? catNum(d.unchangedCount, 0) : (d.replayed ? vCount : Math.max(0, vCount - changedDelta)));
+
+      prog.pages += 1;
+      prog.variants += vCount;
+      prog.changed += changedDelta;
+      prog.skipped += skippedDelta;
+      prog.lastSyncAt = Date.now();
+      expectedRevision = catNum(d.revision, expectedRevision + 1);
+      completed = Boolean(d.completed);
+      var nextCursor = d.nextCursor === undefined ? null : d.nextCursor;
+      cs.checkpoints[k] = {
+        channel: ch, shopId: sid, revision: expectedRevision, nextCursor: nextCursor,
+        completed: completed, updatedAt: prog.lastSyncAt, error: null, reauthRequired: false,
+      };
+      renderShopCatalogSyncCard();
+      if (completed || !nextCursor) {
+        okAll = true;
+        break;
+      }
+    }
+
+    prog.status = okAll ? 'COMPLETED' : 'IN_PROGRESS';
+    prog.message = okAll
+      ? 'Đồng bộ xong ' + prog.pages + ' trang (' + prog.variants + ' biến thể, cập nhật ' + prog.changed + ', bỏ qua ' + prog.skipped + ').'
+      : 'Đã đồng bộ tạm ' + prog.pages + ' trang — bấm Đồng bộ sản phẩm lần nữa để chạy tiếp các trang còn lại.';
+    renderShopCatalogSyncCard();
+    return Object.assign({ ok: true }, prog);
+  }
+
+  async function runBatchCatalogSync(targets) {
+    var cs = catalogSyncState;
+    if (cs.batchRunning) return;
+    if (!targets.length) {
+      cs.globalError = 'Chưa có gian hàng nào phù hợp để đồng bộ danh mục.';
+      renderShopCatalogSyncCard();
+      return;
+    }
+    cs.batchRunning = true;
+    cs.globalError = null;
+    cs.batchSummary = { totalShops: targets.length, doneShops: 0, failedShops: 0, pages: 0, variants: 0, changed: 0, skipped: 0 };
+    renderShopCatalogSyncCard();
+    try {
+      for (var i = 0; i < targets.length; i++) {
+        var r = await syncShopCatalogSingle(targets[i].channel, targets[i].shop_id || targets[i].shopId);
+        cs.batchSummary.doneShops += 1;
+        cs.batchSummary.pages += catNum(r && r.pages, 0);
+        cs.batchSummary.variants += catNum(r && r.variants, 0);
+        cs.batchSummary.changed += catNum(r && r.changed, 0);
+        cs.batchSummary.skipped += catNum(r && r.skipped, 0);
+        if (!r || !r.ok) cs.batchSummary.failedShops += 1;
+        renderShopCatalogSyncCard();
+      }
+    } finally {
+      cs.batchRunning = false;
+      renderShopCatalogSyncCard();
+    }
+  }
+
+  window.OmiHubShopCatalogSync = {
+    setShops: function (shopsList) {
+      catalogSyncState.shops = Array.isArray(shopsList) ? shopsList.filter(isCatEligible) : [];
+      renderShopCatalogSyncCard();
+    },
+    ensureSection: async function (forceRefresh) {
+      var list = getCatalogShops();
+      if (list.length === 0 || forceRefresh) {
+        try {
+          var res = await catalogApiRequest('GET', '/api/v1/shops');
+          if (res && res.ok && res.json && res.json.data) {
+            var arr = Array.isArray(res.json.data) ? res.json.data : (Array.isArray(res.json.data.items) ? res.json.data.items : []);
+            catalogSyncState.shops = arr.filter(isCatEligible);
+          }
+        } catch (_) {}
+      }
+      renderShopCatalogSyncCard();
+      if (forceRefresh || Object.keys(catalogSyncState.checkpoints).length === 0) {
+        await window.OmiHubShopCatalogSync.loadCheckpoints();
+      }
+    },
+    refreshBadges: function () {
+      renderShopCatalogBadges();
+    },
+    loadCheckpoints: async function () {
+      var cs = catalogSyncState;
+      cs.loadingCheckpoints = true;
+      renderShopCatalogSyncCard();
+      try {
+        var eligible = getCatalogShops();
+        await Promise.all(eligible.map(function (s) {
+          return fetchShopCatalogCheckpoint(s.channel, s.shop_id || s.shopId);
+        }));
+      } finally {
+        cs.loadingCheckpoints = false;
+        renderShopCatalogSyncCard();
+      }
+    },
+    toggleShopSelect: function (key, checked) {
+      if (!key) return;
+      if (checked) catalogSyncState.selectedKeys.add(key);
+      else catalogSyncState.selectedKeys.delete(key);
+      renderShopCatalogSyncCard();
+    },
+    toggleSelectAll: function () {
+      var eligible = getCatalogShops();
+      var allSelected = eligible.length > 0 && eligible.every(function (s) {
+        return catalogSyncState.selectedKeys.has(catKey(s.channel, s.shop_id || s.shopId));
+      });
+      if (allSelected) catalogSyncState.selectedKeys.clear();
+      else eligible.forEach(function (s) { catalogSyncState.selectedKeys.add(catKey(s.channel, s.shop_id || s.shopId)); });
+      renderShopCatalogSyncCard();
+    },
+    syncShopCatalog: function (channel, shopId) {
+      return syncShopCatalogSingle(channel, shopId);
+    },
+    syncSelectedShopsCatalog: function () {
+      var targets = getCatalogShops().filter(function (s) {
+        return catalogSyncState.selectedKeys.has(catKey(s.channel, s.shop_id || s.shopId));
+      });
+      return runBatchCatalogSync(targets);
+    },
+    syncAllEligibleShopsCatalog: function () {
+      return runBatchCatalogSync(getCatalogShops());
+    },
+    getState: function () {
+      return Object.assign({}, catalogSyncState);
+    },
+  };
 
   window.hydrateFromLiveApi = hydrateFromLiveApi;
   window.omihubLiveApi = {

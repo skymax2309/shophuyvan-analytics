@@ -154,6 +154,23 @@ function recipeStorageError(err: unknown): never {
 }
 
 
+const STALE_MARKETPLACE_STATUSES = new Set([
+  'DELETED',
+  'SELLER_DELETE',
+  'SHOPEE_DELETE',
+  'BANNED',
+  'SUSPENDED',
+  'INACTIVE',
+  'DEACTIVATED',
+  'RETIRED',
+  'STALE',
+]);
+
+function isStaleMarketplaceStatus(status: unknown): boolean {
+  if (typeof status !== 'string') return false;
+  return STALE_MARKETPLACE_STATUSES.has(status.trim().toUpperCase());
+}
+
 export class SkuMappingService {
   /** Internal trusted-adapter persistence. No public import endpoint; caller must authenticate source and shop. */
   async saveCatalogPage(db: D1Database, page: NormalizedProductPage,
@@ -192,10 +209,16 @@ export class SkuMappingService {
         imageUrl=catalogImageUrl(v.imageUrl)??null;
         if(!imageUrl)invalid();
       }
+      let itemImageUrl:string|undefined=undefined;
+      if(v.itemImageUrl!==undefined){
+        itemImageUrl=catalogImageUrl(v.itemImageUrl);
+        if(!itemImageUrl)invalid();
+      }
       return {externalItemId:v.externalItemId,externalVariantId:v.externalVariantId,
         externalSku:boundedText(v.externalSku,256,true),title:boundedText(v.title,1024,false),
         variantName:boundedText(v.variantName,1024,true),price:number(v.price,false),
-        stockQuantity:number(v.stockQuantity,true),stockSource:source,status:boundedText(v.status,256,true),imageUrl};
+        stockQuantity:number(v.stockQuantity,true),stockSource:source,status:boundedText(v.status,256,true),imageUrl,
+        ...(itemImageUrl?{itemImageUrl}:{})};
     }).sort((a,b)=>a.externalItemId<b.externalItemId?-1:a.externalItemId>b.externalItemId?1:a.externalVariantId<b.externalVariantId?-1:a.externalVariantId>b.externalVariantId?1:0);
     const json=JSON.stringify(products);
     const bytes=new TextEncoder().encode(json);
@@ -227,12 +250,15 @@ export class SkuMappingService {
               AND (SELECT next_cursor FROM inventory_catalog_checkpoints WHERE channel=? AND shop_id=?) IS ?
               THEN ? ELSE NULL END,?,?,?,?,?)`)
             .bind(channel,shopId,operationId,channel,shopId,channel,shopId,revision,channel,shopId,cursor,revision+1,digest,next,done,products.length,now),
-          db.prepare(`INSERT INTO inventory_catalog_variants(channel,shop_id,item_id,variant_id,content_json,changed_at)
-            SELECT ?,?,json_extract(j.value,'$.externalItemId'),json_extract(j.value,'$.externalVariantId'),j.value,?
+          db.prepare(`INSERT INTO inventory_catalog_variants(channel,shop_id,item_id,variant_id,content_json,changed_at,last_seen_revision,retired_at)
+            SELECT ?,?,json_extract(j.value,'$.externalItemId'),json_extract(j.value,'$.externalVariantId'),j.value,?,?,NULL
             FROM json_each(?) j WHERE 1
             ON CONFLICT(channel,shop_id,item_id,variant_id) DO UPDATE SET
-              content_json=excluded.content_json,changed_at=excluded.changed_at
-              WHERE inventory_catalog_variants.content_json<>excluded.content_json`).bind(channel,shopId,now,json),
+              content_json=excluded.content_json,
+              changed_at=CASE WHEN inventory_catalog_variants.content_json<>excluded.content_json THEN excluded.changed_at ELSE inventory_catalog_variants.changed_at END,
+              last_seen_revision=excluded.last_seen_revision,
+              retired_at=NULL
+              WHERE inventory_catalog_variants.content_json<>excluded.content_json OR inventory_catalog_variants.retired_at IS NOT NULL`).bind(channel,shopId,now,revision+1,json),
           db.prepare(`INSERT INTO inventory_catalog_checkpoints(channel,shop_id,revision,next_cursor,completed,updated_at)
             VALUES(?,?,?,?,?,?) ON CONFLICT(channel,shop_id) DO UPDATE SET revision=excluded.revision,
             next_cursor=excluded.next_cursor,completed=excluded.completed,updated_at=excluded.updated_at`)
@@ -271,26 +297,202 @@ export class SkuMappingService {
     }
   }
 
-  /** Bounded keyset read for the mapping UI. A draft never becomes an active recipe automatically. */
-  async listCatalogVariants(db:D1Database,input:{channel:string;shopId:string;afterItemId?:string;afterVariantId?:string;limit?:number}){
+  /** Bounded keyset read for the mapping UI. Surfaces DRAFT, ACTIVE, PENDING_MAPPING and STALE/RETIRED states. */
+  async listCatalogVariants(db:D1Database,input:{channel:string;shopId:string;afterItemId?:string;afterVariantId?:string;limit?:number;includeStale?:boolean}){
     const channel=exactIdentifier(input.channel,'channel'),shopId=exactIdentifier(input.shopId,'shopId');
     const item=input.afterItemId??'',variant=input.afterVariantId??'',limit=input.limit??50;
+    const includeStale=input.includeStale!==false;
     if(!['shopee','lazada','tiktok'].includes(channel)||!Number.isSafeInteger(limit)||limit<1||limit>100||
       ((item===''||variant==='')?(item!==''||variant!==''):(!/^\d{1,64}$/.test(item)||!/^\d{1,64}$/.test(variant))))
       throw new RecipeValidationError('CATALOG_PAGE_INVALID','Invalid catalog list cursor.');
     try{
+      const staleFilter = includeStale ? '' : ' AND c.retired_at IS NULL';
       const rows=(await db.prepare(`
-        SELECT c.item_id,c.variant_id,c.content_json,c.changed_at,
-         (SELECT MAX(r.version) FROM inventory_variant_recipe_versions r WHERE r.channel=c.channel AND r.shop_id=c.shop_id AND r.item_id=c.item_id AND r.variant_id=c.variant_id) AS draft_version
-        FROM inventory_catalog_variants c WHERE c.channel=? AND c.shop_id=? AND (c.item_id,c.variant_id)>(?,?)
+        SELECT c.item_id,c.variant_id,c.content_json,c.changed_at,c.retired_at,
+         (SELECT MAX(r.version) FROM inventory_variant_recipe_versions r WHERE r.channel=c.channel AND r.shop_id=c.shop_id AND r.item_id=c.item_id AND r.variant_id=c.variant_id) AS draft_version,
+         a.recipe_version_id AS active_recipe_version_id,
+         ar.version AS active_version
+        FROM inventory_catalog_variants c
+        LEFT JOIN inventory_active_recipe_versions a ON a.channel=c.channel AND a.shop_id=c.shop_id AND a.item_id=c.item_id AND a.variant_id=c.variant_id
+        LEFT JOIN inventory_variant_recipe_versions ar ON ar.id=a.recipe_version_id
+        WHERE c.channel=? AND c.shop_id=? AND (c.item_id,c.variant_id)>(?,?)${staleFilter}
         ORDER BY c.item_id,c.variant_id LIMIT ?
-      `).bind(channel,shopId,item,variant,limit+1).all<{item_id:string;variant_id:string;content_json:string;changed_at:number;draft_version:number|null}>()).results??[];
+      `).bind(channel,shopId,item,variant,limit+1).all<{
+        item_id:string;variant_id:string;content_json:string;changed_at:number;retired_at:number|null;
+        draft_version:number|null;active_recipe_version_id:string|null;active_version:number|null;
+      }>()).results??[];
       const selected=rows.slice(0,limit),last=selected[selected.length-1];
-      return {channel,shopId,items:selected.map(r=>({...JSON.parse(r.content_json),changedAt:r.changed_at,
-        draftVersion:r.draft_version,mappingState:r.draft_version===null?'PENDING_MAPPING':'DRAFT'})),
+      return {channel,shopId,items:selected.map(r=>{
+        const parsed = JSON.parse(r.content_json);
+        const isRetired = r.retired_at !== null && r.retired_at !== undefined;
+        const isStaleStatus = isStaleMarketplaceStatus(parsed.status);
+        const isStale = isRetired || isStaleStatus;
+        const recipeState = r.active_recipe_version_id ? 'ACTIVE' : r.draft_version !== null ? 'DRAFT' : 'PENDING_MAPPING';
+        const mappingState = isStale ? 'STALE' : recipeState;
+        const listingState = isRetired ? 'RETIRED' : isStaleStatus ? 'STALE' : 'ACTIVE';
+        return {
+          ...parsed,
+          changedAt:r.changed_at,
+          retiredAt:r.retired_at ?? null,
+          isStale,
+          listingState,
+          draftVersion:r.draft_version,
+          activeVersion:r.active_version ?? null,
+          activeRecipeVersionId:r.active_recipe_version_id ?? null,
+          recipeState,
+          mappingState,
+        };
+      }),
         nextCursor:rows.length>limit?{afterItemId:last.item_id,afterVariantId:last.variant_id}:null};
     }catch(err){
       if(/no such table:.*inventory_catalog_/i.test(String(err)))throw new RecipeValidationError('MIGRATION_0016_REQUIRED','Catalog storage not ready.',503);
+      throw err;
+    }
+  }
+
+  /**
+   * Flags deleted/stale marketplace catalog variants as RETIRED/STALE without deleting
+   * physical master inventory SKUs, recipe versions, active recipe snapshots, or order reservations.
+   */
+  async retireStaleCatalogVariants(
+    db: D1Database,
+    input: unknown,
+    operatorId: string
+  ): Promise<{
+    readonly channel: string;
+    readonly shopId: string;
+    readonly retiredCount: number;
+    readonly retiredVariants: ReadonlyArray<{ readonly itemId: string; readonly variantId: string }>;
+  }> {
+    if (!input || typeof input !== 'object' || Array.isArray(input)) {
+      throw new RecipeValidationError('CATALOG_RETIRE_INVALID', 'A JSON object is required.');
+    }
+    const raw = input as Record<string, unknown>;
+    const channel = exactIdentifier(raw.channel, 'channel');
+    const shopId = exactIdentifier(raw.shopId, 'shopId');
+    const actor = exactIdentifier(operatorId, 'operatorId');
+    if (!['shopee', 'lazada', 'tiktok'].includes(channel)) {
+      throw new RecipeValidationError('CATALOG_RETIRE_INVALID', 'Unsupported catalog channel.');
+    }
+    const variantsInput = raw.variants;
+    const olderThanMsRaw = raw.olderThanMs ?? raw.beforeChangedAt;
+    const includeInactiveStatus = raw.includeInactiveStatus === true;
+
+    let explicitVariants: Array<{ itemId: string; variantId: string }> | null = null;
+    if (variantsInput !== undefined) {
+      if (!Array.isArray(variantsInput) || variantsInput.length === 0 || variantsInput.length > 200) {
+        throw new RecipeValidationError('CATALOG_RETIRE_INVALID', 'variants must be a non-empty array of at most 200 items.');
+      }
+      const seen = new Set<string>();
+      explicitVariants = variantsInput.map((entry: unknown) => {
+        if (!entry || typeof entry !== 'object' || Array.isArray(entry)) {
+          throw new RecipeValidationError('CATALOG_RETIRE_INVALID', 'Each variant must have itemId and variantId.');
+        }
+        const e = entry as Record<string, unknown>;
+        const itemId = exactIdentifier(e.itemId ?? e.externalItemId, 'itemId');
+        const variantId = exactIdentifier(e.variantId ?? e.externalVariantId, 'variantId');
+        const k = `${itemId}:${variantId}`;
+        if (seen.has(k)) throw new RecipeValidationError('CATALOG_RETIRE_INVALID', 'Duplicate variant in retire list.');
+        seen.add(k);
+        return { itemId, variantId };
+      });
+    }
+
+    let olderThanMs: number | null = null;
+    if (olderThanMsRaw !== undefined && olderThanMsRaw !== null) {
+      if (typeof olderThanMsRaw !== 'number' || !Number.isSafeInteger(olderThanMsRaw) || olderThanMsRaw < 0) {
+        throw new RecipeValidationError('CATALOG_RETIRE_INVALID', 'olderThanMs must be a nonnegative safe integer.');
+      }
+      olderThanMs = olderThanMsRaw;
+    }
+
+    const retireInactive = includeInactiveStatus || (explicitVariants === null && olderThanMs === null);
+
+    try {
+      if (!await db.prepare('SELECT id FROM shops WHERE channel=? AND shop_id=?').bind(channel, shopId).first()) {
+        throw new RecipeValidationError('CATALOG_SHOP_NOT_FOUND', 'Canonical shop not found.', 404);
+      }
+
+      const toRetireMap = new Map<string, { itemId: string; variantId: string }>();
+
+      if (explicitVariants) {
+        const existingRows = (await db.prepare(`
+          SELECT c.item_id, c.variant_id
+          FROM json_each(?) j
+          JOIN inventory_catalog_variants c
+            ON c.channel = ? AND c.shop_id = ?
+           AND c.item_id = json_extract(j.value, '$.itemId')
+           AND c.variant_id = json_extract(j.value, '$.variantId')
+          WHERE c.retired_at IS NULL
+        `).bind(JSON.stringify(explicitVariants), channel, shopId).all<{ item_id: string; variant_id: string }>()).results ?? [];
+        for (const r of existingRows) {
+          toRetireMap.set(`${r.item_id}:${r.variant_id}`, { itemId: r.item_id, variantId: r.variant_id });
+        }
+      }
+
+      if (olderThanMs !== null) {
+        const oldRows = (await db.prepare(`
+          SELECT item_id, variant_id
+          FROM inventory_catalog_variants
+          WHERE channel = ? AND shop_id = ? AND retired_at IS NULL AND changed_at < ?
+          ORDER BY item_id, variant_id
+          LIMIT 500
+        `).bind(channel, shopId, olderThanMs).all<{ item_id: string; variant_id: string }>()).results ?? [];
+        for (const r of oldRows) {
+          toRetireMap.set(`${r.item_id}:${r.variant_id}`, { itemId: r.item_id, variantId: r.variant_id });
+        }
+      }
+
+      if (retireInactive) {
+        const activeRows = (await db.prepare(`
+          SELECT item_id, variant_id, json_extract(content_json, '$.status') AS status
+          FROM inventory_catalog_variants
+          WHERE channel = ? AND shop_id = ? AND retired_at IS NULL
+          ORDER BY item_id, variant_id
+          LIMIT 500
+        `).bind(channel, shopId).all<{ item_id: string; variant_id: string; status: string | null }>()).results ?? [];
+        for (const r of activeRows) {
+          if (isStaleMarketplaceStatus(r.status)) {
+            toRetireMap.set(`${r.item_id}:${r.variant_id}`, { itemId: r.item_id, variantId: r.variant_id });
+          }
+        }
+      }
+
+      const targets = Array.from(toRetireMap.values());
+      if (targets.length === 0) {
+        return { channel, shopId, retiredCount: 0, retiredVariants: [] };
+      }
+
+      const now = Date.now();
+      await db.batch([
+        db.prepare(`
+          UPDATE inventory_catalog_variants
+          SET retired_at = ?
+          WHERE channel = ? AND shop_id = ? AND retired_at IS NULL
+            AND EXISTS (
+              SELECT 1 FROM json_each(?) j
+              WHERE json_extract(j.value, '$.itemId') = inventory_catalog_variants.item_id
+                AND json_extract(j.value, '$.variantId') = inventory_catalog_variants.variant_id
+            )
+        `).bind(now, channel, shopId, JSON.stringify(targets)),
+        db.prepare(`
+          INSERT INTO audit_logs (id, operator_id, action, target_type, target_id, description, created_at)
+          VALUES (?, ?, 'CATALOG_RETIRE_STALE', 'INVENTORY_CATALOG', ?, ?, ?)
+        `).bind(
+          `aud_cat_retire_${now}_${crypto.randomUUID().slice(0, 6)}`,
+          actor,
+          `${channel}:${shopId}`,
+          `Retired ${targets.length} stale/inactive catalog variant(s)`,
+          now
+        ),
+      ]);
+
+      return { channel, shopId, retiredCount: targets.length, retiredVariants: targets };
+    } catch (err) {
+      if (err instanceof RecipeValidationError) throw err;
+      if (/no such table:.*inventory_catalog_/i.test(String(err))) {
+        throw new RecipeValidationError('MIGRATION_0016_REQUIRED', 'Catalog storage not ready.', 503);
+      }
       throw err;
     }
   }
@@ -334,6 +536,147 @@ export class SkuMappingService {
     const key = recipeKey(identity);
     if (version !== undefined) positiveInteger(version, 'version');
     return this.readDraft(db, key, {version});
+  }
+
+  /** Reads the currently active recipe pointer for an exact marketplace variant, if migration 0016 is applied. */
+  async getActiveVariantRecipe(
+    db: D1Database,
+    identity: unknown
+  ): Promise<{ readonly recipeVersionId: string; readonly version: number } | null> {
+    const key = recipeKey(identity);
+    try {
+      const row = await db.prepare(`
+        SELECT a.recipe_version_id, r.version
+        FROM inventory_active_recipe_versions a
+        JOIN inventory_variant_recipe_versions r ON r.id = a.recipe_version_id
+        WHERE a.channel = ? AND a.shop_id = ? AND a.item_id = ? AND a.variant_id = ?
+      `).bind(...recipeKeyValues(key)).first<{ recipe_version_id: string; version: number }>();
+      return row ? { recipeVersionId: row.recipe_version_id, version: row.version } : null;
+    } catch (err) {
+      if (/no such table:\s*(?:main\.)?inventory_active_recipe_versions\b/i.test(String(err))) {
+        return null;
+      }
+      throw err;
+    }
+  }
+
+  /**
+   * Atomically promotes a saved DRAFT recipe into `inventory_active_recipe_versions`
+   * for `{ channel, shopId, itemId, variantId }` after verifying all physical master SKUs exist.
+   */
+  async activateVariantRecipe(
+    db: D1Database,
+    input: unknown,
+    operatorId: string
+  ): Promise<{
+    readonly recipe: Omit<VariantRecipeDraft, 'activationState'> & { readonly activationState: 'ACTIVE' };
+    readonly activeRecipeVersionId: string;
+    readonly activeVersion: number;
+    readonly replayed: boolean;
+  }> {
+    const key = recipeKey(input);
+    const raw = input as Record<string, unknown>;
+    const actor = exactIdentifier(operatorId, 'operatorId');
+    const explicitVersion = raw.version !== undefined && raw.version !== null
+      ? positiveInteger(raw.version, 'version')
+      : undefined;
+    const explicitRecipeVersionId = raw.recipeVersionId !== undefined && raw.recipeVersionId !== null
+      ? exactIdentifier(raw.recipeVersionId, 'recipeVersionId')
+      : undefined;
+
+    try {
+      const shop = await db.prepare('SELECT id FROM shops WHERE channel = ? AND shop_id = ?')
+        .bind(key.channel, key.shopId).first<{ id: string }>();
+      if (!shop) {
+        throw new RecipeValidationError('RECIPE_SHOP_NOT_FOUND', 'Canonical shop identity not found.', 404);
+      }
+
+      let targetDraft: VariantRecipeDraft | null = null;
+      if (explicitRecipeVersionId !== undefined) {
+        const versionRow = await db.prepare(
+          'SELECT version FROM inventory_variant_recipe_versions WHERE id = ? AND channel = ? AND shop_id = ? AND item_id = ? AND variant_id = ?'
+        ).bind(explicitRecipeVersionId, ...recipeKeyValues(key)).first<{ version: number }>();
+        if (!versionRow) {
+          throw new RecipeValidationError('RECIPE_NOT_FOUND', 'Saved draft recipe version not found for this exact variant.', 404);
+        }
+        targetDraft = await this.readDraft(db, key, { version: versionRow.version });
+      } else {
+        targetDraft = await this.readDraft(db, key, { version: explicitVersion });
+      }
+      if (!targetDraft) {
+        throw new RecipeValidationError('RECIPE_NOT_FOUND', 'No saved draft recipe found for this exact variant.', 404);
+      }
+
+      // Verify all components exist in canonical inventory before activation
+      const preview = await this.previewRecipe(db, targetDraft.components);
+      if (preview.components.some((c) => c.state === 'PENDING_MAPPING')) {
+        throw new RecipeValidationError('RECIPE_COMPONENT_NOT_FOUND', 'One or more physical master SKUs in this recipe do not exist in inventory.', 400);
+      }
+
+      const existingActive = await db.prepare(
+        'SELECT recipe_version_id FROM inventory_active_recipe_versions WHERE channel = ? AND shop_id = ? AND item_id = ? AND variant_id = ?'
+      ).bind(...recipeKeyValues(key)).first<{ recipe_version_id: string }>();
+
+      if (existingActive && existingActive.recipe_version_id === targetDraft.id) {
+        return {
+          recipe: { ...targetDraft, activationState: 'ACTIVE' },
+          activeRecipeVersionId: targetDraft.id,
+          activeVersion: targetDraft.version,
+          replayed: true,
+        };
+      }
+
+      const now = Date.now();
+      await db.batch([
+        db.prepare(`
+          INSERT INTO inventory_active_recipe_versions (channel, shop_id, item_id, variant_id, recipe_version_id)
+          SELECT r.channel, r.shop_id, r.item_id, r.variant_id, r.id
+          FROM inventory_variant_recipe_versions r
+          WHERE r.id = ?
+            AND r.channel = ? AND r.shop_id = ? AND r.item_id = ? AND r.variant_id = ?
+            AND EXISTS (SELECT 1 FROM shops WHERE channel = r.channel AND shop_id = r.shop_id)
+            AND EXISTS (SELECT 1 FROM inventory_variant_recipe_components c WHERE c.recipe_version_id = r.id)
+            AND NOT EXISTS (
+              SELECT 1 FROM inventory_variant_recipe_components c
+              LEFT JOIN inventory i ON i.sku = c.master_sku
+              WHERE c.recipe_version_id = r.id AND i.sku IS NULL
+            )
+          ON CONFLICT(channel, shop_id, item_id, variant_id) DO UPDATE SET
+            recipe_version_id = excluded.recipe_version_id
+        `).bind(targetDraft.id, ...recipeKeyValues(key)),
+        db.prepare(`
+          INSERT INTO audit_logs (id, operator_id, action, target_type, target_id, description, created_at)
+          VALUES (?, ?, 'RECIPE_ACTIVATE', 'INVENTORY_RECIPE', ?, ?, ?)
+        `).bind(
+          `aud_recipe_act_${now}_${crypto.randomUUID().slice(0, 6)}`,
+          actor,
+          `${key.channel}:${key.shopId}:${key.itemId}:${key.variantId}`,
+          `Activated recipe v${targetDraft.version} (${targetDraft.id})`,
+          now
+        ),
+      ]);
+
+      const verified = await db.prepare(
+        'SELECT recipe_version_id FROM inventory_active_recipe_versions WHERE channel = ? AND shop_id = ? AND item_id = ? AND variant_id = ?'
+      ).bind(...recipeKeyValues(key)).first<{ recipe_version_id: string }>();
+
+      if (!verified || verified.recipe_version_id !== targetDraft.id) {
+        throw new RecipeValidationError('RECIPE_COMPONENT_NOT_FOUND', 'Recipe activation failed validation or component check.', 409);
+      }
+
+      return {
+        recipe: { ...targetDraft, activationState: 'ACTIVE' },
+        activeRecipeVersionId: targetDraft.id,
+        activeVersion: targetDraft.version,
+        replayed: false,
+      };
+    } catch (err) {
+      if (err instanceof RecipeValidationError) throw err;
+      if (/no such table:\s*(?:main\.)?inventory_active_recipe_versions\b/i.test(String(err))) {
+        throw new RecipeValidationError('MIGRATION_0016_REQUIRED', 'Active recipe storage is not ready.', 503);
+      }
+      return recipeStorageError(err);
+    }
   }
 
   /**

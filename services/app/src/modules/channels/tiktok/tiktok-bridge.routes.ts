@@ -51,7 +51,9 @@ import {
 import {
   TIKTOK_SELLER_CENTER_PROVIDER_LABEL,
   TIKTOK_SELLER_CATALOG_LIST,
+  TIKTOK_SELLER_STOCK_SKU_LIST,
   parseSellerCenterCatalogPage,
+  parseSellerCenterStockSkuListPage,
   SELLER_CENTER_SYNC_BATCH_CAP,
   mapSellerCenterPageToVerifiedCoreOrders,
   resolveVerifiedSellerCenterOmsStatus,
@@ -1070,9 +1072,10 @@ export function createTikTokInternalBridgeRoutes(deps: TikTokInternalBridgeRoute
     let body:any;
     try{body=JSON.parse(rawBody);}catch{return reject('CATALOG_BODY_INVALID','Invalid catalog page body.',400);}
     const fields=['purpose','shopId','expectedRevision','restart','origin','endpoint','httpStatus','observedAt','seller','catalog'];
+    const allowedCatalogEndpoints=[TIKTOK_SELLER_CATALOG_LIST,TIKTOK_SELLER_STOCK_SKU_LIST];
     if(!body||typeof body!=='object'||Array.isArray(body)||Object.keys(body).some(k=>!fields.includes(k))||
       body.purpose!=='TIKTOK_CATALOG_PAGE_V1'||body.origin!=='https://seller-vn.tiktok.com'||
-      body.endpoint!==TIKTOK_SELLER_CATALOG_LIST||body.httpStatus!==200||
+      !allowedCatalogEndpoints.includes(body.endpoint)||body.httpStatus!==200||
       typeof body.shopId!=='string'||!/^\d{1,64}$/.test(body.shopId)||
       !Number.isSafeInteger(body.expectedRevision)||body.expectedRevision<0||body.expectedRevision>=Number.MAX_SAFE_INTEGER||
       (body.restart!==undefined&&typeof body.restart!=='boolean')||
@@ -1090,8 +1093,16 @@ export function createTikTokInternalBridgeRoutes(deps: TikTokInternalBridgeRoute
       if(checkpoint.revision!==body.expectedRevision||checkpoint.completed!==Boolean(body.restart))
         return reject('CATALOG_CHECKPOINT_CONFLICT','Reload catalog checkpoint before requesting the next page.',409);
       let page;
+      const expectedPage=Number(checkpoint.nextCursor??'1');
+      const sessionSellers=[{sellerId:seller.sellerId,region:'VN',shopName:null,isVisible:true}];
       try{
-        page=parseSellerCenterCatalogPage(body.catalog,body.shopId,[{sellerId:seller.sellerId,region:'VN',shopName:null,isVisible:true}],Number(checkpoint.nextCursor??'1'));
+        if(body.endpoint===TIKTOK_SELLER_STOCK_SKU_LIST){
+          const rawStockSize=body.catalog?.data?.size??body.catalog?.size;
+          const expectedPageSize=rawStockSize===undefined?50:rawStockSize;
+          page=parseSellerCenterStockSkuListPage(body.catalog,body.shopId,sessionSellers,expectedPage,expectedPageSize);
+        }else{
+          page=parseSellerCenterCatalogPage(body.catalog,body.shopId,sessionSellers,expectedPage);
+        }
       }catch{return reject('CATALOG_PAGE_INVALID','Seller Center page is incomplete or does not match shop and checkpoint.',400);}
       // Authenticate the exact envelope first, then consume a scoped nonce with strict write readback.
       // A fresh signed retry may use a new nonce; the catalog revision CAS remains the final guard.

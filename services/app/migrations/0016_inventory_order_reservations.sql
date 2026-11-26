@@ -1,6 +1,8 @@
 -- Local candidate only. Never enable before catalog/ingestion/stock-writer cutover.
 ALTER TABLE order_items ADD COLUMN marketplace_item_id TEXT;
 ALTER TABLE order_items ADD COLUMN marketplace_variant_id TEXT;
+ALTER TABLE stock_movements_ledger ADD COLUMN pool_id TEXT;
+ALTER TABLE inventory_products ADD COLUMN owner_image_url TEXT;
 CREATE TABLE inventory_pool_runtime (
  singleton INTEGER PRIMARY KEY CHECK(singleton=1), enabled INTEGER NOT NULL CHECK(enabled IN(0,1))
 );
@@ -8,7 +10,7 @@ INSERT INTO inventory_pool_runtime VALUES(1,0);
 -- Transaction-local interlock against accidental legacy writers, not a DB-admin security boundary.
 CREATE TABLE inventory_pool_write_scope (
  singleton INTEGER PRIMARY KEY CHECK(singleton=1),
- operation TEXT NOT NULL CHECK(operation IN('RESERVE','TRANSITION','RETURN'))
+ operation TEXT NOT NULL CHECK(operation IN('RESERVE','TRANSITION','RETURN','ADJUST','BULK','IMPORT','POS'))
 );
 CREATE TABLE inventory_active_recipe_versions (
  channel TEXT NOT NULL, shop_id TEXT NOT NULL, item_id TEXT NOT NULL, variant_id TEXT NOT NULL,
@@ -43,6 +45,7 @@ CREATE TABLE inventory_order_reservation_events (
 );
 CREATE INDEX idx_inventory_reservation_pool_state ON inventory_order_reservations(pool_id,state,id);
 CREATE INDEX idx_stock_ledger_shop_order ON stock_movements_ledger(shop_id,order_sn) WHERE order_sn IS NOT NULL;
+CREATE INDEX idx_stock_ledger_pool_time ON stock_movements_ledger(pool_id,created_at DESC) WHERE pool_id IS NOT NULL;
 CREATE TRIGGER trg_reservation_header_immutable BEFORE UPDATE OF id,order_id,channel,shop_id,order_sn,pool_id,assignment_version,created_by,created_at
  ON inventory_order_reservations BEGIN SELECT RAISE(ABORT,'RESERVATION_SNAPSHOT_IMMUTABLE'); END;
 CREATE TRIGGER trg_reservation_line_immutable BEFORE UPDATE ON inventory_order_reservation_lines BEGIN SELECT RAISE(ABORT,'RESERVATION_SNAPSHOT_IMMUTABLE'); END;
@@ -102,8 +105,8 @@ CREATE TRIGGER trg_reservation_apply AFTER INSERT ON inventory_order_reservation
  SELECT 1 FROM inventory_order_reservation_components c WHERE c.reservation_id=NEW.id AND c.master_sku=inventory_pool_draft_balances.master_sku AND c.quantity=inventory_pool_draft_balances.quantity);
  UPDATE inventory_pool_draft_balances SET quantity=quantity-(SELECT quantity FROM inventory_order_reservation_components WHERE reservation_id=NEW.id AND master_sku=inventory_pool_draft_balances.master_sku)
  WHERE pool_id=NEW.pool_id AND master_sku IN(SELECT master_sku FROM inventory_order_reservation_components WHERE reservation_id=NEW.id);
- INSERT INTO stock_movements_ledger(id,idempotency_key,sku,shop_id,order_sn,batch_id,movement_type,delta_physical,delta_reserved,physical_after,reserved_after,operator_id,note,created_at)
- SELECT 'pool-reserve:'||NEW.id||':'||hex(c.master_sku),'pool-reserve:'||NEW.id||':'||hex(c.master_sku),c.master_sku,NEW.shop_id,NEW.order_sn,NEW.id,'RESERVE',0,c.quantity,i.stock_quantity,i.reserved_quantity,NEW.created_by,'Pool reservation',NEW.created_at
+ INSERT INTO stock_movements_ledger(id,idempotency_key,sku,shop_id,order_sn,batch_id,movement_type,delta_physical,delta_reserved,physical_after,reserved_after,operator_id,note,created_at,pool_id)
+ SELECT 'pool-reserve:'||NEW.id||':'||hex(c.master_sku),'pool-reserve:'||NEW.id||':'||hex(c.master_sku),c.master_sku,NEW.shop_id,NEW.order_sn,NEW.id,'RESERVE',0,c.quantity,i.stock_quantity,i.reserved_quantity,NEW.created_by,'Pool reservation',NEW.created_at,NEW.pool_id
  FROM inventory_order_reservation_components c JOIN inventory i ON i.sku=c.master_sku WHERE c.reservation_id=NEW.id;
  DELETE FROM inventory_pool_write_scope WHERE singleton=1;
 END;
@@ -132,10 +135,10 @@ CREATE TRIGGER trg_reservation_event_apply AFTER INSERT ON inventory_order_reser
  SELECT r.pool_id,c.master_sku,c.quantity FROM inventory_order_reservations r JOIN inventory_order_reservation_components c ON c.reservation_id=r.id
  WHERE r.id=NEW.reservation_id AND r.pool_id IS NOT NULL AND NEW.event_type='CANCEL'
  ON CONFLICT(pool_id,master_sku) DO UPDATE SET quantity=quantity+excluded.quantity;
- INSERT INTO stock_movements_ledger(id,idempotency_key,sku,shop_id,order_sn,batch_id,movement_type,delta_physical,delta_reserved,physical_after,reserved_after,operator_id,note,created_at)
+ INSERT INTO stock_movements_ledger(id,idempotency_key,sku,shop_id,order_sn,batch_id,movement_type,delta_physical,delta_reserved,physical_after,reserved_after,operator_id,note,created_at,pool_id)
  SELECT 'pool-event:'||NEW.id||':'||hex(c.master_sku),'pool-event:'||NEW.id||':'||hex(c.master_sku),c.master_sku,r.shop_id,r.order_sn,r.id,
  CASE WHEN NEW.event_type='FULFILL' THEN 'FULFILL_DEDUCT' ELSE 'CANCEL_RELEASE' END,
- CASE WHEN NEW.event_type='FULFILL' THEN -c.quantity ELSE 0 END,-c.quantity,i.stock_quantity,i.reserved_quantity,NEW.created_by,'Pool reservation transition',NEW.created_at
+ CASE WHEN NEW.event_type='FULFILL' THEN -c.quantity ELSE 0 END,-c.quantity,i.stock_quantity,i.reserved_quantity,NEW.created_by,'Pool reservation transition',NEW.created_at,r.pool_id
  FROM inventory_order_reservations r JOIN inventory_order_reservation_components c ON c.reservation_id=r.id JOIN inventory i ON i.sku=c.master_sku WHERE r.id=NEW.reservation_id;
  UPDATE inventory_order_reservations SET state=CASE WHEN NEW.event_type='FULFILL' THEN 'FULFILLED' ELSE 'CANCELLED' END WHERE id=NEW.reservation_id;
  DELETE FROM inventory_pool_write_scope WHERE singleton=1;
@@ -210,9 +213,9 @@ CREATE TRIGGER trg_return_receipt_apply AFTER INSERT ON inventory_order_return_r
  SELECT r.pool_id,c.master_sku,c.sellable FROM inventory_order_reservations r JOIN inventory_order_return_components c ON c.reservation_id=r.id
  WHERE c.receipt_id=NEW.id AND r.pool_id IS NOT NULL AND c.sellable>0
  ON CONFLICT(pool_id,master_sku) DO UPDATE SET quantity=quantity+excluded.quantity;
- INSERT INTO stock_movements_ledger(id,idempotency_key,sku,shop_id,order_sn,batch_id,movement_type,delta_physical,delta_reserved,physical_after,reserved_after,operator_id,note,created_at)
+ INSERT INTO stock_movements_ledger(id,idempotency_key,sku,shop_id,order_sn,batch_id,movement_type,delta_physical,delta_reserved,physical_after,reserved_after,operator_id,note,created_at,pool_id)
  SELECT 'pool-return:'||NEW.id||':'||hex(c.master_sku),'pool-return:'||NEW.id||':'||hex(c.master_sku),c.master_sku,r.shop_id,r.order_sn,r.id,
- 'RETURN_RESTOCK',c.sellable,0,i.stock_quantity,i.reserved_quantity,NEW.created_by,'Inspected sellable return',NEW.created_at
+ 'RETURN_RESTOCK',c.sellable,0,i.stock_quantity,i.reserved_quantity,NEW.created_by,'Inspected sellable return',NEW.created_at,r.pool_id
  FROM inventory_order_reservations r JOIN inventory_order_return_components c ON c.reservation_id=r.id
  JOIN inventory i ON i.sku=c.master_sku WHERE c.receipt_id=NEW.id AND c.sellable>0;
  DELETE FROM inventory_pool_write_scope WHERE singleton=1;
@@ -228,6 +231,7 @@ WHEN (SELECT enabled FROM inventory_pool_runtime WHERE singleton=1)=1
 BEGIN SELECT RAISE(ABORT,'POOL_LEGACY_WRITE_BLOCKED'); END;
 CREATE TRIGGER trg_pool_guard_inventory_insert BEFORE INSERT ON inventory
 WHEN (SELECT enabled FROM inventory_pool_runtime WHERE singleton=1)=1
+ AND NOT EXISTS(SELECT 1 FROM inventory_pool_write_scope WHERE singleton=1)
 BEGIN SELECT RAISE(ABORT,'POOL_LEGACY_WRITE_BLOCKED'); END;
 CREATE TRIGGER trg_pool_guard_inventory_delete BEFORE DELETE ON inventory
 WHEN (SELECT enabled FROM inventory_pool_runtime WHERE singleton=1)=1
@@ -257,6 +261,8 @@ CREATE TABLE inventory_catalog_variants (
  variant_id TEXT NOT NULL,
  content_json TEXT NOT NULL CHECK(json_valid(content_json)),
  changed_at INTEGER NOT NULL,
+ last_seen_revision INTEGER,
+ retired_at INTEGER,
  PRIMARY KEY(channel,shop_id,item_id,variant_id)
 );
 CREATE TABLE inventory_catalog_checkpoints (

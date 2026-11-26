@@ -56,9 +56,10 @@ function ensureLocalTsEsmHook() {
 
 ensureLocalTsEsmHook();
 
-const [bridgeServiceMod, endpointReaderMod] = await Promise.all([
+const [bridgeServiceMod, endpointReaderMod, readmodelMod] = await Promise.all([
   import('./tiktok-bridge.service.ts'),
   import('./tiktok-seller-endpoint-reader.mjs'),
+  import('./tiktok-seller-private-readmodel.ts'),
 ]);
 
 const {
@@ -72,8 +73,15 @@ const {
 const {
   probeSellerCenterTabState,
   observeExistingSellerCenterTabOrders,
+  readSellerCenterCatalogEnvelope,
+  postObservedCatalogEnvelope,
   validateLoopbackCdpUrl,
 } = endpointReaderMod;
+
+const {
+  TIKTOK_SELLER_CATALOG_LIST,
+  TIKTOK_SELLER_STOCK_SKU_LIST,
+} = readmodelMod;
 
 export const DEFAULT_LAUNCHER_HOST = '127.0.0.1';
 export const DEFAULT_LAUNCHER_PORT = 19510;
@@ -83,12 +91,28 @@ export const DEFAULT_PROFILES_ROOT = 'E:\\ShopHuyVan\\runtime\\browser-profiles\
 export const DEFAULT_ALLOWED_ORIGINS = Object.freeze([
   'https://shophuyvan-analytics.nghiemchihuy.workers.dev',
 ]);
+export const DEFAULT_OMIHUB_API_BASE_URL = 'https://huyvan-worker-api.nghiemchihuy.workers.dev';
 
 const ORDER_PAGE_URL = 'https://seller-vn.tiktok.com/order?tab=all&shop_region=VN';
-const EXTRA_FORBIDDEN_AUTH_KEY_RE = /^(authorization|bearer|jwt|cookie|cookies|session_cookie|token|auth_token|password|passwd|secret)$/i;
+const EXTRA_FORBIDDEN_AUTH_KEY_RE =
+  /^(authorization|bearer|jwt|cookie|cookies|session_cookie|token|auth_token|password|passwd|secret|collector_key|collectorkey|catalog_collector_key|catalogcollectorkey|bridge_secret|bridgesecret|catalog_bridge_secret|catalogbridgesecret|tiktok_catalog_bridge_secret)$/i;
 const DEFAULT_WAIT_BACKOFF_MS = [1500, 2000, 2500, 3000, 4000, 5000];
+const DEFAULT_CATALOG_RETRY_BACKOFF_MS = [600, 1200, 2400];
+const DEFAULT_CATALOG_PAGE_DELAY_MS = 350;
 const DEFAULT_COMMIT_PAYLOAD_TTL_MS = 300_000;
 const SELLER_WORKSPACE_HOST_RE = /^seller(-[a-z]+)?\.tiktok(globalshop)?\.com$/i;
+const CATALOG_RETRYABLE_ERROR_CODES = new Set([
+  'CATALOG_RATE_LIMITED',
+  'CATALOG_ENDPOINT_TIMEOUT',
+  'CATALOG_ENDPOINT_UNAVAILABLE',
+  'CATALOG_CORE_UNAVAILABLE',
+  'CDP_COMMAND_TIMEOUT',
+]);
+const CATALOG_REAUTH_ERROR_CODES = new Set([
+  'CATALOG_SESSION_REAUTH_REQUIRED',
+  'SESSION_EXPIRED',
+  'CAPTCHA_REQUIRED',
+]);
 const ACTIVE_JOB_PHASES = new Set([
   'OPENING_PROFILE',
   'CHECKING_SESSION',
@@ -392,6 +416,23 @@ async function sendBrowserCdpCommand(cdpUrl, method, params = {}, timeoutMs = 50
   }
 }
 
+function isAuthorizedSellerCenterWorkspaceUrl(rawUrl) {
+  try {
+    const u = new URL(String(rawUrl || ''));
+    if (u.origin !== 'https://seller-vn.tiktok.com') return false;
+    const lower = u.pathname.toLowerCase();
+    return !(
+      lower.includes('/login') ||
+      lower.includes('/account/login') ||
+      lower.includes('/passport') ||
+      lower.includes('/captcha') ||
+      lower.includes('/verify')
+    );
+  } catch {
+    return false;
+  }
+}
+
 export function selectReusableSellerTab(pageTargets = []) {
   const pages = Array.isArray(pageTargets) ? pageTargets.filter((p) => p && p.type === 'page' && p.id) : [];
   if (pages.length === 0) return null;
@@ -401,6 +442,19 @@ export function selectReusableSellerTab(pageTargets = []) {
     return SELLER_WORKSPACE_HOST_RE.test(host) && String(p.url || '').includes('/order');
   });
   if (orderSellerTab) return orderSellerTab;
+
+  for (const prefix of ['/product', '/homepage', '/message']) {
+    const workspaceTab = pages.find((p) => {
+      if (!isAuthorizedSellerCenterWorkspaceUrl(p.url)) return false;
+      try {
+        const pathname = new URL(String(p.url || '')).pathname.toLowerCase();
+        return pathname === prefix || pathname.startsWith(`${prefix}/`);
+      } catch {
+        return false;
+      }
+    });
+    if (workspaceTab) return workspaceTab;
+  }
 
   const sellerTab = pages.find((p) => {
     const host = parseOriginFromUrl(p.url);
@@ -475,7 +529,10 @@ export function createDefaultChromeController({
           err.code = 'CDP_TARGET_MISSING';
           throw err;
         }
-        await focusTab(cdpUrl, chosen.id);
+        // Endpoint First: avoid stealing user focus when an authorized Seller Center tab is already open.
+        if (!reusedExistingTab || !isAuthorizedSellerCenterWorkspaceUrl(chosen.url)) {
+          await focusTab(cdpUrl, chosen.id);
+        }
         return {
           cdpUrl,
           targetId: chosen.id,
@@ -652,11 +709,39 @@ function toPublicJobView(job) {
     ordersCount: job.ordersCount ?? 0,
     pagesFetched: job.pagesFetched ?? 0,
     sellerReportedTotalCount: job.sellerReportedTotalCount ?? 0,
+    ...(job.transport ? { transport: job.transport } : {}),
   };
   if (job.phase === 'SYNC_READY' && job.commitPayload) {
     out.commitPayload = job.commitPayload;
   }
   return out;
+}
+
+function resolveCatalogModeEndpoint(catalogMode, explicitEndpoint) {
+  if (explicitEndpoint === TIKTOK_SELLER_CATALOG_LIST || catalogMode === 'products_list') {
+    return TIKTOK_SELLER_CATALOG_LIST;
+  }
+  if (
+    explicitEndpoint === undefined ||
+    explicitEndpoint === null ||
+    explicitEndpoint === '' ||
+    explicitEndpoint === TIKTOK_SELLER_STOCK_SKU_LIST
+  ) {
+    if (catalogMode === undefined || catalogMode === null || catalogMode === '' || catalogMode === 'stock_sku_list') {
+      return TIKTOK_SELLER_STOCK_SKU_LIST;
+    }
+  }
+  const err = new Error('CATALOG_COLLECTOR_OPTIONS_INVALID');
+  err.code = 'CATALOG_COLLECTOR_OPTIONS_INVALID';
+  throw err;
+}
+
+function extractCatalogErrorCode(err) {
+  const code = typeof err?.code === 'string' && /^[A-Z][A-Z0-9_]{1,63}$/.test(err.code) ? err.code : '';
+  if (code) return code;
+  const msg = typeof err?.message === 'string' ? err.message.trim() : '';
+  const token = /^([A-Z][A-Z0-9_]{1,63})(?:\b|:)/.exec(msg)?.[1] || '';
+  return token || 'CATALOG_SYNC_FAILED';
 }
 
 export function createTikTokLocalLauncher({
@@ -665,10 +750,17 @@ export function createTikTokLocalLauncher({
   profilesRoot = DEFAULT_PROFILES_ROOT,
   hostLabel = 'OWNER_LOCAL_CHROME_BRIDGE',
   allowedOrigins = DEFAULT_ALLOWED_ORIGINS,
+  apiBaseUrl = process.env.OMIHUB_API_BASE_URL || DEFAULT_OMIHUB_API_BASE_URL,
+  catalogCollectorKey = undefined,
   chromeController = null,
   probeTabState = probeSellerCenterTabState,
   observeTabOrders = observeExistingSellerCenterTabOrders,
+  readCatalogEnvelope = readSellerCenterCatalogEnvelope,
+  postCatalogEnvelope = postObservedCatalogEnvelope,
+  catalogFetcher = undefined,
   backoffScheduleMs = DEFAULT_WAIT_BACKOFF_MS,
+  catalogRetryBackoffMs = DEFAULT_CATALOG_RETRY_BACKOFF_MS,
+  catalogPageDelayMs = DEFAULT_CATALOG_PAGE_DELAY_MS,
   maxWaitMs = 300_000,
   maxAttempts = 80,
   commitPayloadTtlMs = DEFAULT_COMMIT_PAYLOAD_TTL_MS,
@@ -682,12 +774,25 @@ export function createTikTokLocalLauncher({
     throw err;
   }
 
+  const rawCollectorKey =
+    catalogCollectorKey !== undefined
+      ? String(catalogCollectorKey || '')
+      : String(process.env.OMIHUB_TIKTOK_CATALOG_BRIDGE_SECRET || process.env.TIKTOK_CATALOG_BRIDGE_SECRET || '');
+  const bridgeSecretEnv = String(process.env.TIKTOK_BRIDGE_SECRET || '');
+  const effectiveCollectorKey =
+    rawCollectorKey.length >= 32 && (!bridgeSecretEnv || rawCollectorKey !== bridgeSecretEnv)
+      ? rawCollectorKey
+      : '';
+  const effectiveApiBaseUrl = String(apiBaseUrl || DEFAULT_OMIHUB_API_BASE_URL).trim();
+
   const registry = new PersistentProfileRegistry(profilesRoot, [
     RESERVED_OWNER_CHROME_PORT,
     numericPort > 0 ? numericPort : DEFAULT_LAUNCHER_PORT,
   ]);
   const controller = chromeController || createDefaultChromeController();
   const jobsByShopId = new Map();
+  const catalogSyncInFlightByShopId = new Set();
+  const catalogCheckpointByShopId = new Map();
 
   async function runOneClickJob(job, entry, bounds) {
     try {
@@ -715,6 +820,7 @@ export function createTikTokLocalLauncher({
           job.ordersCount = obs.ordersCount;
           job.pagesFetched = obs.pagesFetched;
           job.sellerReportedTotalCount = obs.sellerReportedTotalCount;
+          job.transport = obs.transport || null;
           job.commitPayload = {
             hostLabel: job.hostLabel,
             attestation: obs.attestation,
@@ -723,6 +829,7 @@ export function createTikTokLocalLauncher({
             pagesFetched: obs.pagesFetched,
             sellerReportedTotalCount: obs.sellerReportedTotalCount,
             shopIdMasked: obs.shopIdMasked,
+            ...(obs.transport ? { transport: obs.transport } : {}),
           };
           job.updatedAt = Date.now();
           return 'DONE';
@@ -891,8 +998,14 @@ export function createTikTokLocalLauncher({
     res.end(JSON.stringify(payload));
   }
 
-  function sendError(res, status, code, message, reqOrigin) {
-    sendJson(res, status, { ok: false, success: false, error: { code, message } }, reqOrigin);
+  function sendError(res, status, code, message, reqOrigin, extraData = undefined) {
+    const payload = {
+      ok: false,
+      success: false,
+      error: { code, message },
+      ...(extraData !== undefined ? { data: extraData } : {}),
+    };
+    sendJson(res, status, payload, reqOrigin);
   }
 
   async function readJsonBody(req) {
@@ -975,6 +1088,7 @@ export function createTikTokLocalLauncher({
           port: boundPort,
           profilesRoot: registry.profilesRoot,
           registeredShopCount: registry.listEntries().length,
+          catalogCollectorConfigured: Boolean(effectiveCollectorKey),
         },
       }, reqOrigin);
     }
@@ -1001,6 +1115,9 @@ export function createTikTokLocalLauncher({
           cdpPort: entry?.cdpPort ?? null,
           lastVerifiedAt: entry?.lastVerifiedAt ?? null,
           lastShopIdMasked: entry?.lastShopIdMasked ?? null,
+          catalogCollectorConfigured: Boolean(effectiveCollectorKey),
+          catalogSyncInFlight: catalogSyncInFlightByShopId.has(cleanShopId),
+          catalogCheckpoint: catalogCheckpointByShopId.get(cleanShopId) ?? null,
           job: toPublicJobView(existingJob),
         },
       }, reqOrigin);
@@ -1147,6 +1264,412 @@ export function createTikTokLocalLauncher({
         }, reqOrigin);
       }
 
+      if (url.pathname === '/api/local/tiktok/sync-catalog') {
+        if (!effectiveCollectorKey) {
+          return sendError(
+            res,
+            503,
+            'CATALOG_COLLECTOR_NOT_CONFIGURED',
+            'Dedicated TikTok catalog collector key is not configured in the local launcher host process.',
+            reqOrigin,
+            {
+              configRequired: true,
+              collectorConfigured: false,
+              code: 'CATALOG_COLLECTOR_NOT_CONFIGURED',
+            }
+          );
+        }
+
+        let targetEndpoint;
+        try {
+          targetEndpoint = resolveCatalogModeEndpoint(body?.catalogMode, body?.endpoint);
+        } catch {
+          return sendError(
+            res,
+            400,
+            'CATALOG_COLLECTOR_OPTIONS_INVALID',
+            'Unsupported catalogMode or endpoint. Allowed: stock_sku_list or products_list.',
+            reqOrigin
+          );
+        }
+
+        const priorCheckpoint = catalogCheckpointByShopId.get(cleanShopId) ?? null;
+
+        let expectedRevision;
+        if (body?.expectedRevision !== undefined) {
+          if (
+            !Number.isSafeInteger(body.expectedRevision) ||
+            body.expectedRevision < 0 ||
+            body.expectedRevision >= Number.MAX_SAFE_INTEGER
+          ) {
+            return sendError(res, 400, 'CATALOG_COLLECTOR_OPTIONS_INVALID', 'Invalid expectedRevision.', reqOrigin);
+          }
+          expectedRevision = body.expectedRevision;
+        } else {
+          expectedRevision = priorCheckpoint?.revision ?? 0;
+        }
+
+        let restartFlag;
+        if (body?.restart !== undefined) {
+          if (typeof body.restart !== 'boolean') {
+            return sendError(res, 400, 'CATALOG_COLLECTOR_OPTIONS_INVALID', 'restart must be boolean.', reqOrigin);
+          }
+          restartFlag = body.restart;
+        } else {
+          restartFlag = Boolean(priorCheckpoint?.completed);
+        }
+
+        let startPage;
+        const rawStartPage = body?.expectedPage !== undefined ? body.expectedPage : body?.nextCursor;
+        if (rawStartPage !== undefined && rawStartPage !== null && rawStartPage !== '') {
+          const parsedPage = typeof rawStartPage === 'string' && /^\d+$/.test(rawStartPage.trim())
+            ? Number(rawStartPage.trim())
+            : rawStartPage;
+          if (!Number.isSafeInteger(parsedPage) || parsedPage < 1) {
+            return sendError(res, 400, 'CATALOG_COLLECTOR_OPTIONS_INVALID', 'Invalid expectedPage or nextCursor.', reqOrigin);
+          }
+          startPage = parsedPage;
+        } else if (restartFlag) {
+          startPage = 1;
+        } else {
+          const priorCursorNum = Number(priorCheckpoint?.nextCursor ?? 1);
+          startPage = Number.isSafeInteger(priorCursorNum) && priorCursorNum >= 1 ? priorCursorNum : 1;
+        }
+
+        let pageSize = 50;
+        if (body?.pageSize !== undefined) {
+          if (!Number.isInteger(body.pageSize) || body.pageSize < 1 || body.pageSize > 50) {
+            return sendError(res, 400, 'CATALOG_COLLECTOR_OPTIONS_INVALID', 'pageSize must be an integer between 1 and 50.', reqOrigin);
+          }
+          pageSize = body.pageSize;
+        }
+
+        let maxPages = 5;
+        if (body?.maxPages !== undefined) {
+          if (!Number.isInteger(body.maxPages) || body.maxPages < 1 || body.maxPages > 10) {
+            return sendError(res, 400, 'CATALOG_COLLECTOR_OPTIONS_INVALID', 'maxPages must be an integer between 1 and 10.', reqOrigin);
+          }
+          maxPages = body.maxPages;
+        }
+
+        let timeoutMs = 20000;
+        if (body?.timeoutMs !== undefined) {
+          if (!Number.isInteger(body.timeoutMs) || body.timeoutMs < 7000 || body.timeoutMs > 60000) {
+            return sendError(res, 400, 'CATALOG_COLLECTOR_OPTIONS_INVALID', 'timeoutMs must be an integer between 7000 and 60000.', reqOrigin);
+          }
+          timeoutMs = body.timeoutMs;
+        }
+
+        let tabId;
+        if (body?.tabId !== undefined && body?.tabId !== null && body?.tabId !== '') {
+          if (typeof body.tabId !== 'string' || body.tabId.length > 128 || /[\u0000-\u001f\u007f]/.test(body.tabId)) {
+            return sendError(res, 400, 'CATALOG_COLLECTOR_OPTIONS_INVALID', 'Invalid tabId.', reqOrigin);
+          }
+          tabId = body.tabId;
+        }
+
+        if (catalogSyncInFlightByShopId.has(cleanShopId)) {
+          return sendError(
+            res,
+            409,
+            'CATALOG_SYNC_IN_PROGRESS',
+            `Catalog sync is already running for shop '${cleanShopId}'.`,
+            reqOrigin,
+            {
+              code: 'CATALOG_SYNC_IN_PROGRESS',
+              checkpoint: priorCheckpoint,
+            }
+          );
+        }
+
+        const entry = registry.getEntry(cleanShopId);
+        if (!entry || !Number.isInteger(entry.cdpPort)) {
+          return sendError(
+            res,
+            409,
+            'CATALOG_SESSION_TAB_REQUIRED',
+            `No dedicated Chrome session registered for shop '${cleanShopId}'. Connect Seller Center first.`,
+            reqOrigin,
+            {
+              degraded: true,
+              code: 'CATALOG_SESSION_TAB_REQUIRED',
+              pagesSynced: 0,
+              variantsSynced: 0,
+              checkpoint: priorCheckpoint,
+            }
+          );
+        }
+
+        const cdpUrl = `http://127.0.0.1:${entry.cdpPort}`;
+        const retryBackoff =
+          Array.isArray(catalogRetryBackoffMs) && catalogRetryBackoffMs.length > 0
+            ? catalogRetryBackoffMs.slice(0, 5)
+            : DEFAULT_CATALOG_RETRY_BACKOFF_MS;
+        const maxTotalRetries = 6;
+
+        catalogSyncInFlightByShopId.add(cleanShopId);
+        const pages = [];
+        let totalVariants = 0;
+        let totalRetries = 0;
+        let currentRevision = expectedRevision;
+        let currentPage = startPage;
+        let currentRestart = restartFlag;
+        let lastSaved = null;
+
+        try {
+          for (let pageIdx = 0; pageIdx < maxPages; pageIdx++) {
+            let pageRetries = 0;
+            let cachedEnvelope = null;
+            let saved = null;
+
+            for (let attempt = 0; attempt <= retryBackoff.length; attempt++) {
+              try {
+                if (!cachedEnvelope || Date.now() - Number(cachedEnvelope.observedAt || 0) > 60_000) {
+                  cachedEnvelope = await readCatalogEnvelope({
+                    cdpUrl,
+                    shopId: cleanShopId,
+                    expectedPage: currentPage,
+                    expectedRevision: currentRevision,
+                    restart: currentRestart,
+                    pageSize,
+                    endpoint: targetEndpoint,
+                    ...(tabId ? { tabId } : {}),
+                    timeoutMs,
+                  });
+                }
+                saved = await postCatalogEnvelope(cachedEnvelope, {
+                  apiBaseUrl: effectiveApiBaseUrl,
+                  collectorKey: effectiveCollectorKey,
+                  ...(catalogFetcher ? { fetcher: catalogFetcher } : {}),
+                });
+                break;
+              } catch (err) {
+                const errCode = extractCatalogErrorCode(err);
+
+                if (CATALOG_REAUTH_ERROR_CODES.has(errCode)) {
+                  return sendError(
+                    res,
+                    401,
+                    'REAUTH_REQUIRED',
+                    'Phiên đăng nhập TikTok Seller Center đã hết hạn hoặc bị từ chối (401/403). Vui lòng đăng nhập lại.',
+                    reqOrigin,
+                    {
+                      reauthRequired: true,
+                      code: 'REAUTH_REQUIRED',
+                      providerErrorCode: errCode,
+                      pagesSynced: pages.length,
+                      variantsSynced: totalVariants,
+                      retriesUsed: totalRetries,
+                      checkpoint: catalogCheckpointByShopId.get(cleanShopId) ?? priorCheckpoint,
+                    }
+                  );
+                }
+
+                if (
+                  CATALOG_RETRYABLE_ERROR_CODES.has(errCode) &&
+                  attempt < retryBackoff.length &&
+                  totalRetries < maxTotalRetries
+                ) {
+                  const waitMs = Math.max(0, Number(retryBackoff[attempt]) || 0);
+                  pageRetries++;
+                  totalRetries++;
+                  if (errCode !== 'CATALOG_CORE_UNAVAILABLE') {
+                    cachedEnvelope = null;
+                  }
+                  if (waitMs > 0) {
+                    await sleepFn(waitMs);
+                  }
+                  continue;
+                }
+
+                const checkpointSnapshot = catalogCheckpointByShopId.get(cleanShopId) ?? priorCheckpoint;
+                if (errCode === 'CATALOG_RATE_LIMITED') {
+                  return sendError(
+                    res,
+                    429,
+                    'CATALOG_RATE_LIMITED',
+                    'TikTok Seller Center giới hạn tần suất (429). Đã tạm dừng sau các lần thử lại có giới hạn.',
+                    reqOrigin,
+                    {
+                      degraded: true,
+                      code: 'CATALOG_RATE_LIMITED',
+                      pagesSynced: pages.length,
+                      variantsSynced: totalVariants,
+                      retriesUsed: totalRetries,
+                      checkpoint: checkpointSnapshot,
+                    }
+                  );
+                }
+                if (errCode === 'CATALOG_ENDPOINT_TIMEOUT' || errCode === 'CDP_COMMAND_TIMEOUT') {
+                  return sendError(
+                    res,
+                    504,
+                    'CATALOG_ENDPOINT_TIMEOUT',
+                    'Quá thời gian phản hồi từ TikTok Seller Center khi đọc danh mục.',
+                    reqOrigin,
+                    {
+                      degraded: true,
+                      code: 'CATALOG_ENDPOINT_TIMEOUT',
+                      pagesSynced: pages.length,
+                      variantsSynced: totalVariants,
+                      retriesUsed: totalRetries,
+                      checkpoint: checkpointSnapshot,
+                    }
+                  );
+                }
+                if (errCode === 'CATALOG_COLLECTOR_SELLER_UNVERIFIED' || errCode === 'SHOP_IDENTITY_MISMATCH') {
+                  return sendError(
+                    res,
+                    403,
+                    'SHOP_IDENTITY_MISMATCH',
+                    'Phiên Seller Center hiện tại không khớp với gian hàng đã chọn.',
+                    reqOrigin,
+                    {
+                      reauthRequired: true,
+                      code: 'SHOP_IDENTITY_MISMATCH',
+                      pagesSynced: pages.length,
+                      variantsSynced: totalVariants,
+                      retriesUsed: totalRetries,
+                      checkpoint: checkpointSnapshot,
+                    }
+                  );
+                }
+                if (errCode === 'CATALOG_CHECKPOINT_CONFLICT') {
+                  return sendError(
+                    res,
+                    409,
+                    'CATALOG_CHECKPOINT_CONFLICT',
+                    'Checkpoint danh mục đã thay đổi trên OmiHub Core. Vui lòng tải lại tiến độ trước khi đồng bộ tiếp.',
+                    reqOrigin,
+                    {
+                      code: 'CATALOG_CHECKPOINT_CONFLICT',
+                      pagesSynced: pages.length,
+                      variantsSynced: totalVariants,
+                      retriesUsed: totalRetries,
+                      checkpoint: checkpointSnapshot,
+                    }
+                  );
+                }
+                if (
+                  errCode === 'CATALOG_SESSION_TAB_REQUIRED' ||
+                  errCode === 'CATALOG_SESSION_TAB_AMBIGUOUS' ||
+                  errCode === 'CATALOG_SESSION_ORIGIN_MISMATCH'
+                ) {
+                  return sendError(
+                    res,
+                    409,
+                    errCode,
+                    sanitizeSafeErrorMessage(err),
+                    reqOrigin,
+                    {
+                      degraded: true,
+                      code: errCode,
+                      pagesSynced: pages.length,
+                      variantsSynced: totalVariants,
+                      retriesUsed: totalRetries,
+                      checkpoint: checkpointSnapshot,
+                    }
+                  );
+                }
+                if (errCode === 'CATALOG_COLLECTOR_NOT_CONFIGURED') {
+                  return sendError(
+                    res,
+                    503,
+                    'CATALOG_COLLECTOR_NOT_CONFIGURED',
+                    'Dedicated TikTok catalog collector key is not configured.',
+                    reqOrigin,
+                    {
+                      configRequired: true,
+                      collectorConfigured: false,
+                      code: 'CATALOG_COLLECTOR_NOT_CONFIGURED',
+                    }
+                  );
+                }
+                return sendError(
+                  res,
+                  502,
+                  errCode,
+                  sanitizeSafeErrorMessage(err),
+                  reqOrigin,
+                  {
+                    degraded: true,
+                    code: errCode,
+                    pagesSynced: pages.length,
+                    variantsSynced: totalVariants,
+                    retriesUsed: totalRetries,
+                    checkpoint: checkpointSnapshot,
+                  }
+                );
+              }
+            }
+
+            const pageVariantCount = Number(saved?.variantCount ?? 0);
+            totalVariants += pageVariantCount;
+            currentRevision = Number(saved.revision);
+            currentRestart = false;
+            lastSaved = saved;
+
+            pages.push({
+              page: currentPage,
+              revision: saved.revision,
+              nextCursor: saved.nextCursor ?? null,
+              completed: Boolean(saved.completed),
+              variantCount: pageVariantCount,
+              retries: pageRetries,
+            });
+
+            catalogCheckpointByShopId.set(cleanShopId, {
+              shopId: cleanShopId,
+              channel: 'tiktok',
+              endpoint: targetEndpoint,
+              revision: saved.revision,
+              nextCursor: saved.nextCursor ?? null,
+              completed: Boolean(saved.completed),
+              pagesSynced: pages.length,
+              variantsSynced: totalVariants,
+              updatedAt: Date.now(),
+            });
+
+            if (saved.completed === true || !saved.nextCursor) {
+              break;
+            }
+            const nextPageNum = Number(saved.nextCursor);
+            if (!Number.isSafeInteger(nextPageNum) || nextPageNum <= currentPage) {
+              break;
+            }
+            currentPage = nextPageNum;
+            if (pageIdx < maxPages - 1 && Number(catalogPageDelayMs) > 0) {
+              await sleepFn(Number(catalogPageDelayMs));
+            }
+          }
+
+          const finalCheckpoint = catalogCheckpointByShopId.get(cleanShopId) ?? priorCheckpoint;
+          return sendJson(res, 200, {
+            ok: true,
+            success: true,
+            data: {
+              status: lastSaved?.completed ? 'COMPLETED' : 'PAGE_SYNCED',
+              shopId: cleanShopId,
+              channel: 'tiktok',
+              endpoint: targetEndpoint,
+              transport: 'ENDPOINT_FIRST',
+              revision: lastSaved?.revision ?? expectedRevision,
+              nextCursor: lastSaved?.nextCursor ?? null,
+              completed: Boolean(lastSaved?.completed),
+              pagesSynced: pages.length,
+              variantCount: totalVariants,
+              variantsSynced: totalVariants,
+              retriesUsed: totalRetries,
+              pages,
+              checkpoint: finalCheckpoint,
+              syncedAt: Date.now(),
+            },
+          }, reqOrigin);
+        } finally {
+          catalogSyncInFlightByShopId.delete(cleanShopId);
+        }
+      }
+
       if (url.pathname === '/api/local/tiktok/cancel') {
         const job = jobsByShopId.get(cleanShopId);
         if (job) {
@@ -1201,11 +1724,13 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
   const portRaw = flag('--port') ?? process.env.OMIHUB_TIKTOK_LAUNCHER_PORT ?? String(DEFAULT_LAUNCHER_PORT);
   const profilesRoot = flag('--profiles-root') ?? process.env.OMIHUB_TIKTOK_PROFILES_ROOT ?? DEFAULT_PROFILES_ROOT;
   const host = flag('--host') ?? DEFAULT_LAUNCHER_HOST;
+  const apiBaseUrl = flag('--api-base') ?? process.env.OMIHUB_API_BASE_URL ?? DEFAULT_OMIHUB_API_BASE_URL;
 
   const launcher = createTikTokLocalLauncher({
     host,
     port: Number(portRaw),
     profilesRoot,
+    apiBaseUrl,
   });
   launcher
     .listen()

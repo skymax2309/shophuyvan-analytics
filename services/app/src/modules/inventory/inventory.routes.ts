@@ -200,6 +200,47 @@ export function createInventoryRoutes(deps: InventoryRouteDeps) {
     }
   });
 
+  // PUT /products/:sku/image — Owner product photo override (HTTPS or relative assets/*, or null to clear)
+  routes.put('/products/:sku/image', async (c) => {
+    c.header('Cache-Control', 'no-store');
+    try {
+      const claims = requireClaims(c);
+      if (!claims) return unauthorized(c);
+      deps.enforceRbac(c, { allowedRoles: MUTATE_ROLES });
+      const db = getDb(c);
+      const sku = c.req.param('sku');
+      const body = await c.req.json().catch(() => null);
+      if (!body || typeof body !== 'object' || Array.isArray(body)) {
+        throw new InventoryLedgerError('INVALID_IMAGE_URL', 400, 'Provide a JSON object with imageUrl (HTTPS, relative assets/*, or null).');
+      }
+      const hasExplicitField =
+        Object.prototype.hasOwnProperty.call(body, 'imageUrl') ||
+        Object.prototype.hasOwnProperty.call(body, 'image_url') ||
+        Object.prototype.hasOwnProperty.call(body, 'ownerImageUrl') ||
+        Object.prototype.hasOwnProperty.call(body, 'owner_image_url');
+      if (!hasExplicitField) {
+        throw new InventoryLedgerError('INVALID_IMAGE_URL', 400, 'Explicit imageUrl field (string or null) is required.');
+      }
+      const rawImageUrl =
+        Object.prototype.hasOwnProperty.call(body, 'imageUrl')
+          ? (body as any).imageUrl
+          : Object.prototype.hasOwnProperty.call(body, 'image_url')
+            ? (body as any).image_url
+            : Object.prototype.hasOwnProperty.call(body, 'ownerImageUrl')
+              ? (body as any).ownerImageUrl
+              : (body as any).owner_image_url;
+
+      const result = await deps.ledgerService.setProductOwnerImage(db, {
+        sku,
+        imageUrl: rawImageUrl,
+        operatorId: claims.sub,
+      });
+      return c.json(createSuccessResponse(result));
+    } catch (err) {
+      return fail(c, deps, err);
+    }
+  });
+
   // DELETE /products/:sku — safe delete (refuses if active stock exists)
   routes.delete('/products/:sku', async (c) => {
     try {
@@ -243,6 +284,7 @@ export function createInventoryRoutes(deps: InventoryRouteDeps) {
             operator: body.operator,
             value: body.value,
             shopId: requestedShopId,
+            ...(body.poolId !== undefined ? { poolId: body.poolId } : {}),
             operatorId: claims.sub,
             scopeShopIds,
           };
@@ -293,6 +335,7 @@ export function createInventoryRoutes(deps: InventoryRouteDeps) {
       };
       if (body.batchId !== undefined) whitelistedPayload.batchId = body.batchId;
       if (requestedShopId !== undefined) whitelistedPayload.shopId = requestedShopId;
+      if (body.poolId !== undefined) whitelistedPayload.poolId = body.poolId;
       if (body.note !== undefined) whitelistedPayload.note = body.note;
       if (body.items !== undefined) whitelistedPayload.items = body.items;
       if (body.skus !== undefined) whitelistedPayload.skus = body.skus;
@@ -358,6 +401,7 @@ export function createInventoryRoutes(deps: InventoryRouteDeps) {
         sku: q.sku?.trim() || undefined,
         movementType: q.movementType?.trim() || undefined,
         batchId: q.batchId?.trim() || undefined,
+        poolId: q.poolId?.trim() || undefined,
         limit: q.limit ? parseInt(q.limit, 10) : undefined,
         offset: q.offset ? parseInt(q.offset, 10) : undefined,
       });
@@ -441,6 +485,30 @@ export function createInventoryRoutes(deps: InventoryRouteDeps) {
       const result = await deps.ledgerService.receivePurchaseOrder(db, {
         poId,
         operatorId: claims.sub,
+        poolId: body.poolId,
+        items: body.items,
+      });
+
+      return c.json(createSuccessResponse(result));
+    } catch (err) {
+      return fail(c, deps, err);
+    }
+  });
+
+  // POST /po/receipt — direct PO receipt from modal (creates missing PO idempotently and receives into poolId if given)
+  routes.post('/po/receipt', async (c) => {
+    try {
+      const claims = requireClaims(c);
+      if (!claims) return unauthorized(c);
+      deps.enforceRbac(c, { allowedRoles: MUTATE_ROLES });
+      const db = getDb(c);
+      const body = (await c.req.json().catch(() => ({}))) || {};
+
+      const result = await deps.ledgerService.receiveQuickPoReceipt(db, {
+        poId: body.poId,
+        supplierName: body.supplierName,
+        operatorId: claims.sub,
+        poolId: body.poolId,
         items: body.items,
       });
 
@@ -505,9 +573,13 @@ export function createInventoryRoutes(deps: InventoryRouteDeps) {
     const q=c.req.query();
     return skuMappingService.listCatalogVariants(db,{
       channel:q.channel,shopId:q.shopId,afterItemId:q.afterItemId,afterVariantId:q.afterVariantId,
+      includeStale: q.includeStale === 'false' || q.includeStale === '0' ? false : true,
       limit:q.limit===undefined?undefined:Number(q.limit),
     });
   }));
+  routes.post('/catalog/retire-stale', c=>poolRequest(c,async(db,actor)=>
+    skuMappingService.retireStaleCatalogVariants(db,await c.req.json().catch(()=>null),actor)
+  ));
   routes.get('/catalog/checkpoint', c=>poolRequest(c,db=>{
     const q=c.req.query();
     return skuMappingService.getCatalogCheckpoint(db,{channel:q.channel,shopId:q.shopId});
@@ -557,16 +629,22 @@ export function createInventoryRoutes(deps: InventoryRouteDeps) {
   routes.put('/stock-alerts', c=>poolRequest(c,async db=>deps.ledgerService.updateStockAlertThreshold(db,await c.req.json().catch(()=>null))));
   routes.get('/pools', c=>poolRequest(c,db=>{
     const q=c.req.query();
-    return poolService.listPools(db,{after:q.after,limit:q.limit===undefined?undefined:Number(q.limit)});
+    return poolService.listPools(db,{
+      after:q.after,
+      limit:q.limit===undefined?undefined:Number(q.limit),
+      includeArchived: q.includeArchived === 'true' || q.includeArchived === '1',
+    });
   }));
   routes.post('/pools', c=>poolRequest(c,async(db,actor)=>poolService.createPool(db,await c.req.json().catch(()=>null),actor)));
+  routes.patch('/pools/:poolId', c=>poolRequest(c,async(db,actor)=>poolService.renamePool(db,c.req.param('poolId'),await c.req.json().catch(()=>null),actor)));
+  routes.post('/pools/:poolId/archive', c=>poolRequest(c,async(db,actor)=>poolService.archivePool(db,c.req.param('poolId'),actor)));
   routes.get('/pool-allocations', c=>poolRequest(c,db=>poolService.getAllocation(db,c.req.query('masterSku'))));
   routes.post('/pool-transfers', c=>poolRequest(c,async(db,actor)=>poolService.transfer(db,await c.req.json().catch(()=>null),actor)));
   routes.get('/shop-pool-assignments', c=>poolRequest(c,db=>poolService.getAssignment(db,c.req.query())));
   routes.put('/shop-pool-assignments', c=>poolRequest(c,async(db,actor)=>poolService.assignShop(db,await c.req.json().catch(()=>null),actor)));
 
 
-  // Draft configuration only. The live inventory lifecycle does not consume these versions yet.
+  // Recipe versions & activation (ADMIN-only).
   routes.get('/recipes', async (c) => {
     c.header('Cache-Control', 'no-store');
     try {
@@ -577,9 +655,17 @@ export function createInventoryRoutes(deps: InventoryRouteDeps) {
       if (q.version !== undefined && !/^[1-9][0-9]*$/.test(q.version)) {
         throw new RecipeValidationError('INVALID_RECIPE_VERSION', 'version must be a positive integer.');
       }
-      const recipe = await skuMappingService.getVariantRecipe(getDb(c), q,
+      const db = getDb(c);
+      const recipe = await skuMappingService.getVariantRecipe(db, q,
         q.version === undefined ? undefined : Number(q.version));
-      return c.json(createSuccessResponse({ recipe, state: recipe ? 'DRAFT' : 'PENDING_MAPPING' }));
+      const active = await skuMappingService.getActiveVariantRecipe(db, q).catch(() => null);
+      const isActive = Boolean(recipe && active && active.recipeVersionId === recipe.id);
+      return c.json(createSuccessResponse({
+        recipe,
+        state: isActive ? 'ACTIVE' : recipe ? 'DRAFT' : 'PENDING_MAPPING',
+        activeVersion: active?.version ?? null,
+        activeRecipeVersionId: active?.recipeVersionId ?? null,
+      }));
     } catch (err) { return fail(c, deps, err); }
   });
 
@@ -594,6 +680,10 @@ export function createInventoryRoutes(deps: InventoryRouteDeps) {
       return c.json(createSuccessResponse(result), result.replayed ? 200 : 201);
     } catch (err) { return fail(c, deps, err); }
   });
+
+  routes.post('/recipes/activate', c=>poolRequest(c,async(db,actor)=>
+    skuMappingService.activateVariantRecipe(db,await c.req.json().catch(()=>null),actor)
+  ));
 
 
   // POST /recipes/preview — admin-only read of canonical total stock, never a reservation.

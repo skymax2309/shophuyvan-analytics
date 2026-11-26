@@ -20,6 +20,7 @@ import {
 } from '../../orders/order-metadata.util.ts';
 
 export const TIKTOK_SELLER_CATALOG_LIST = '/api/v1/product/local/products/list' as const;
+export const TIKTOK_SELLER_STOCK_SKU_LIST = '/api/v1/product/stock/sku/list' as const;
 export const TIKTOK_SELLER_ORDER_LIST = '/api/fulfillment/order/list' as const;
 export const TIKTOK_SELLER_REGISTRY = '/api/v1/seller/workbench/get_all_sellers' as const;
 export const TIKTOK_SELLER_LOGISTIC_DETAIL = '/api/v1/fulfillment/logistic_detail/list' as const;
@@ -310,8 +311,141 @@ export function parseSellerCenterSellerRegistry(raw: unknown): SellerCenterIdent
   return [...unique.values()];
 }
 
-/** Parse one observed catalog page, never initiate a request or attest a browser session.
+export interface SellerCenterCatalogVariant extends CatalogVariant {
+  readonly multiSkuIncomplete?: boolean;
+  readonly totalSkuCount?: number;
+  readonly priceRangeMin?: number | null;
+  readonly priceRangeMax?: number | null;
+  readonly openQuantity?: number | null;
+  readonly warehouseTotalQuantity?: number | null;
+  readonly warehouseCount?: number;
+}
+
+export interface SellerCenterCatalogPage extends NormalizedProductPage {
+  readonly products: ReadonlyArray<SellerCenterCatalogVariant>;
+  readonly endpoint: typeof TIKTOK_SELLER_CATALOG_LIST | typeof TIKTOK_SELLER_STOCK_SKU_LIST;
+  readonly multiSkuIncomplete: boolean;
+  readonly incompleteProductCount: number;
+}
+
+function exactCatalogId(value: unknown): string {
+  if (typeof value !== 'string' || !/^\d{1,64}$/.test(value)) {
+    throw new Error('TIKTOK_CATALOG_ID_INVALID');
+  }
+  return value;
+}
+
+function extractCatalogImageFromRecord(value: unknown): string | undefined {
+  const direct = sanitizeSellerHttpsImageUrl(value);
+  if (direct) return direct;
+  const image = record(value);
+  if (!image) return undefined;
+  for (const list of [image.thumb_url_list, image.url_list]) {
+    if (!Array.isArray(list)) continue;
+    for (const url of list.slice(0, 10)) {
+      const clean = sanitizeSellerHttpsImageUrl(url);
+      if (clean) return clean;
+    }
+  }
+  return undefined;
+}
+
+function extractCatalogImageFromList(value: unknown): string | undefined {
+  if (Array.isArray(value)) {
+    for (const entry of value.slice(0, 10)) {
+      const clean = extractCatalogImageFromRecord(entry);
+      if (clean) return clean;
+    }
+    return undefined;
+  }
+  return extractCatalogImageFromRecord(value);
+}
+
+function extractVndPriceScalar(value: unknown): number | null {
+  const r = record(value);
+  if (!r || r.currency !== 'VND') return null;
+  return (
+    catalogNonnegativeNumber(r.sale_price) ??
+    catalogNonnegativeNumber(r.price) ??
+    catalogNonnegativeNumber(r.list_price) ??
+    catalogNonnegativeNumber(r.price_val)
+  );
+}
+
+function extractParentPriceInfo(item: JsonRecord): {
+  readonly basePrice: number | null;
+  readonly priceRangeMin: number | null;
+  readonly priceRangeMax: number | null;
+} {
+  const fromBase = extractVndPriceScalar(item.base_price);
+  const priceRange = record(item.price_range);
+  let rangeMin: number | null = null;
+  let rangeMax: number | null = null;
+
+  if (priceRange) {
+    if (priceRange.currency === 'VND') {
+      rangeMin =
+        catalogNonnegativeNumber(priceRange.min_price) ??
+        catalogNonnegativeNumber(priceRange.min_sale_price);
+      rangeMax =
+        catalogNonnegativeNumber(priceRange.max_price) ??
+        catalogNonnegativeNumber(priceRange.max_sale_price);
+    } else {
+      rangeMin = extractVndPriceScalar(priceRange.min ?? priceRange.min_price);
+      rangeMax = extractVndPriceScalar(priceRange.max ?? priceRange.max_price);
+    }
+  }
+
+  if (rangeMin === null) {
+    rangeMin =
+      extractVndPriceScalar(item.min_price) ??
+      (item.currency === 'VND' ? catalogNonnegativeNumber(item.min_price) : null);
+  }
+  if (rangeMax === null) {
+    rangeMax =
+      extractVndPriceScalar(item.max_price) ??
+      (item.currency === 'VND' ? catalogNonnegativeNumber(item.max_price) : null);
+  }
+
+  const basePrice = fromBase ?? rangeMin ?? null;
+  if (rangeMin === null && basePrice !== null) {
+    rangeMin = basePrice;
+  }
+  if (rangeMax === null && rangeMin !== null) {
+    rangeMax = rangeMin;
+  }
+  return { basePrice, priceRangeMin: rangeMin, priceRangeMax: rangeMax };
+}
+
+function extractSkuVndPrice(sku: JsonRecord, parentBasePrice: number | null): number | null {
+  if (sku.base_price !== undefined && sku.base_price !== null) {
+    const bp = record(sku.base_price);
+    if (bp && typeof bp.currency === 'string' && bp.currency.trim() !== '' && bp.currency !== 'VND') {
+      return null;
+    }
+    const direct = extractVndPriceScalar(sku.base_price);
+    if (direct !== null) return direct;
+  }
+  if (Array.isArray(sku.region_prices)) {
+    for (const rp of sku.region_prices.slice(0, 10)) {
+      const rpRec = record(rp);
+      if (rpRec && (rpRec.region === 'VN' || rpRec.region === undefined) && rpRec.currency === 'VND') {
+        const vnPrice = extractVndPriceScalar(rpRec);
+        if (vnPrice !== null) return vnPrice;
+      }
+    }
+  }
+  if (sku.base_price === undefined || sku.base_price === null) {
+    return parentBasePrice;
+  }
+  return null;
+}
+
+/** Parse one observed catalog page from GET /api/v1/product/local/products/list.
+ * Never initiates a request or attests a browser session.
  * The caller must verify the same authorized VN session and bind its seller to the canonical shop.
+ * Preview truncation (total_sku_count > skus.length when sku_number=1) is surfaced via multiSkuIncomplete
+ * rather than crashing; total_sku_count < skus.length or empty skus still fails closed.
  * No seller SKU fallback, no stock aggregation across unverified warehouse classes.
  */
 export function parseSellerCenterCatalogPage(
@@ -319,7 +453,7 @@ export function parseSellerCenterCatalogPage(
   sellerId: string,
   sessionSellers: readonly SellerCenterIdentity[],
   expectedPage: number,
-): NormalizedProductPage {
+): SellerCenterCatalogPage {
   if (!isSellerId(sellerId) || !sessionSellers.some(s => s.sellerId === sellerId && s.region === 'VN' && s.isVisible !== false)) {
     throw new Error('TIKTOK_CATALOG_IDENTITY_UNVERIFIED');
   }
@@ -335,43 +469,33 @@ export function parseSellerCenterCatalogPage(
   if (!Number.isSafeInteger(offset) || offset > total || data.products.length !== Math.min(size, total - offset)) {
     throw new Error('TIKTOK_CATALOG_PAGE_INCOMPLETE');
   }
-  const products: CatalogVariant[] = [];
+  const products: SellerCenterCatalogVariant[] = [];
   const seenProducts = new Set<string>();
-  const exactId = (value: unknown) => {
-    if (typeof value !== 'string' || !/^\d{1,64}$/.test(value)) throw new Error('TIKTOK_CATALOG_ID_INVALID');
-    return value;
-  };
-  const imageFrom = (value: unknown): string | undefined => {
-    const image = record(value);
-    if (!image) return undefined;
-    for (const list of [image.thumb_url_list, image.url_list]) {
-      if (!Array.isArray(list)) continue;
-      for (const url of list.slice(0, 10)) {
-        const clean = sanitizeSellerHttpsImageUrl(url);
-        if (clean) return clean;
-      }
-    }
-    return undefined;
-  };
+  let incompleteProductCount = 0;
+
   for (const value of data.products) {
     const item = strictRecord(value, 'CATALOG_PRODUCT');
     if (item.seller_id !== sellerId || record(item.region)?.code !== 'VN') throw new Error('TIKTOK_CATALOG_SELLER_MISMATCH');
-    const itemId = exactId(item.product_id);
+    const itemId = exactCatalogId(item.product_id);
     if (seenProducts.has(itemId)) throw new Error('TIKTOK_CATALOG_DUPLICATE_PRODUCT');
     seenProducts.add(itemId);
     const title = catalogOptionalText(item.product_name);
-    if (!title || !Array.isArray(item.skus) || !item.skus.length ||
-        safeCount(item.total_sku_count, 'CATALOG_SKU_COUNT') !== item.skus.length) throw new Error('TIKTOK_CATALOG_SKUS_INCOMPLETE');
+    const totalSkuCount = safeCount(item.total_sku_count, 'CATALOG_SKU_COUNT');
+    if (!title || !Array.isArray(item.skus) || !item.skus.length || totalSkuCount < item.skus.length) {
+      throw new Error('TIKTOK_CATALOG_SKUS_INCOMPLETE');
+    }
+    const isMultiSkuIncomplete = totalSkuCount > item.skus.length;
+    if (isMultiSkuIncomplete) incompleteProductCount++;
     const seenSkus = new Set<string>();
-    const parentImage = imageFrom(item.image);
+    const parentImage = extractCatalogImageFromRecord(item.image);
+    const parentPricing = extractParentPriceInfo(item);
     for (const rawSku of item.skus) {
       const sku = strictRecord(rawSku, 'CATALOG_SKU');
-      const variantId = exactId(sku.id);
+      const variantId = exactCatalogId(sku.id);
       if (seenSkus.has(variantId)) throw new Error('TIKTOK_CATALOG_DUPLICATE_VARIANT');
       seenSkus.add(variantId);
       const properties = records(sku.properties, 'CATALOG_PROPERTIES');
       const names = properties.map(p => catalogOptionalText(p.value_name)).filter((name): name is string => name !== null);
-      const price = record(sku.base_price);
       const quantities = records(sku.quantities, 'CATALOG_QUANTITIES');
       // Only explicit VND scalar price and a single non-multi-warehouse quantity are interpretable.
       // Structured money and multiple warehouse classes remain unknown until verified.
@@ -379,18 +503,159 @@ export function parseSellerCenterCatalogPage(
         ? catalogNonnegativeNumber(quantities[0].available_quantity, true) : null;
       const status = typeof item.product_status === 'number' && Number.isSafeInteger(item.product_status)
         ? String(item.product_status) : catalogOptionalText(item.product_status);
+      const skuImage =
+        extractCatalogImageFromRecord(sku.image) ??
+        extractCatalogImageFromRecord(sku.product_image) ??
+        extractCatalogImageFromList(sku.images);
+      const resolvedImageUrl = skuImage ?? parentImage;
       products.push({
-        externalItemId: itemId, externalVariantId: variantId, externalSku: catalogOptionalText(sku.seller_sku),
-        title, variantName: names.length ? names.join(' / ') : null,
-        price: price?.currency === 'VND' ? catalogNonnegativeNumber(price.sale_price) : null,
-        stockQuantity, stockSource: 'TIKTOK_SELLER_CENTER_REPORTED', status,
-        imageUrl: parentImage,
+        externalItemId: itemId,
+        externalVariantId: variantId,
+        externalSku: catalogOptionalText(sku.seller_sku),
+        title,
+        variantName: names.length ? names.join(' / ') : null,
+        price: extractSkuVndPrice(sku, parentPricing.basePrice),
+        stockQuantity,
+        stockSource: 'TIKTOK_SELLER_CENTER_REPORTED',
+        status,
+        ...(resolvedImageUrl ? { imageUrl: resolvedImageUrl } : {}),
+        ...(parentImage ? { itemImageUrl: parentImage } : {}),
+        multiSkuIncomplete: isMultiSkuIncomplete,
+        totalSkuCount,
+        ...(parentPricing.priceRangeMin !== null ? { priceRangeMin: parentPricing.priceRangeMin } : {}),
+        ...(parentPricing.priceRangeMax !== null ? { priceRangeMax: parentPricing.priceRangeMax } : {}),
       });
       if (products.length > 500) throw new Error('TIKTOK_CATALOG_VARIANT_LIMIT');
     }
   }
   const hasMore = offset + data.products.length < total;
-  return {channelId:'tiktok', shopId:sellerId, products, hasMore, ...(hasMore ? {nextCursor:String(page+1)} : {})};
+  return {
+    channelId: 'tiktok',
+    shopId: sellerId,
+    endpoint: TIKTOK_SELLER_CATALOG_LIST,
+    products,
+    hasMore,
+    ...(hasMore ? { nextCursor: String(page + 1) } : {}),
+    multiSkuIncomplete: incompleteProductCount > 0,
+    incompleteProductCount,
+  };
+}
+
+/** Parse one observed full-variant catalog page from POST /api/v1/product/stock/sku/list.
+ * Supports both `{ code: 0, data: { skus, total_sku_count } }` and root `{ code: 0, skus, total_sku_count }`.
+ * Never invents or sums multi-warehouse stock: when warehouse_stock_list has > 1 warehouse,
+ * `stockQuantity` remains null while reported `openQuantity` / `warehouseTotalQuantity` are preserved as reported.
+ */
+export function parseSellerCenterStockSkuListPage(
+  raw: unknown,
+  sellerId: string,
+  sessionSellers: readonly SellerCenterIdentity[],
+  expectedPage: number,
+  expectedPageSize = 50,
+): SellerCenterCatalogPage {
+  if (!isSellerId(sellerId) || !sessionSellers.some(s => s.sellerId === sellerId && s.region === 'VN' && s.isVisible !== false)) {
+    throw new Error('TIKTOK_CATALOG_IDENTITY_UNVERIFIED');
+  }
+  if (
+    !Number.isSafeInteger(expectedPage) || expectedPage < 1 ||
+    !Number.isSafeInteger(expectedPageSize) || expectedPageSize < 1 || expectedPageSize > 50
+  ) {
+    throw new Error('TIKTOK_CATALOG_PAGE_INVALID');
+  }
+  const envelope = strictRecord(raw, 'STOCK_SKU_CATALOG');
+  if (envelope.code !== 0) throw new Error('TIKTOK_CATALOG_REJECTED');
+  const nestedData = record(envelope.data);
+  const data = nestedData && Array.isArray(nestedData.skus) ? nestedData : envelope;
+  if (!Array.isArray(data.skus)) throw new Error('TIKTOK_CATALOG_PAGE_INVALID');
+  if (data.page !== undefined && safeCount(data.page, 'CATALOG_PAGE') !== expectedPage) {
+    throw new Error('TIKTOK_CATALOG_PAGE_INVALID');
+  }
+  if (data.size !== undefined) {
+    const reportedSize = safeCount(data.size, 'CATALOG_SIZE');
+    if (reportedSize < 1 || reportedSize > 50 || reportedSize !== expectedPageSize) {
+      throw new Error('TIKTOK_CATALOG_PAGE_INVALID');
+    }
+  }
+  const totalSkus = safeCount(data.total_sku_count, 'CATALOG_TOTAL_SKUS');
+  const offset = (expectedPage - 1) * expectedPageSize;
+  if (!Number.isSafeInteger(offset) || offset > totalSkus || data.skus.length !== Math.min(expectedPageSize, totalSkus - offset)) {
+    throw new Error('TIKTOK_CATALOG_PAGE_INCOMPLETE');
+  }
+
+  const products: SellerCenterCatalogVariant[] = [];
+  const seenPairs = new Set<string>();
+  for (const rawRow of data.skus) {
+    const row = strictRecord(rawRow, 'STOCK_SKU_ROW');
+    if (row.seller_id !== undefined && row.seller_id !== null && String(row.seller_id) !== sellerId) {
+      throw new Error('TIKTOK_CATALOG_SELLER_MISMATCH');
+    }
+    const itemId = exactCatalogId(row.product_id);
+    const variantId = exactCatalogId(row.sku_id);
+    const pairKey = `${itemId}:${variantId}`;
+    if (seenPairs.has(pairKey)) throw new Error('TIKTOK_CATALOG_DUPLICATE_VARIANT');
+    seenPairs.add(pairKey);
+
+    const title = catalogOptionalText(row.product_title ?? row.product_name);
+    if (!title) throw new Error('TIKTOK_CATALOG_TITLE_MISSING');
+
+    const properties = records(row.properties, 'CATALOG_PROPERTIES');
+    const names = properties
+      .map(p => catalogOptionalText(p.value_name))
+      .filter((name): name is string => name !== null);
+
+    const variantImage = extractCatalogImageFromList(row.images);
+    const itemImage =
+      extractCatalogImageFromRecord(row.product_image ?? row.item_image) ??
+      variantImage;
+    const resolvedImage = variantImage ?? itemImage;
+
+    const warehouseStockList = records(row.warehouse_stock_list, 'CATALOG_WAREHOUSE_STOCK_LIST');
+    const openQuantity = catalogNonnegativeNumber(row.open_quantity, true);
+    const warehouseTotalQuantity = catalogNonnegativeNumber(row.warehouse_total_quantity, true);
+    // Never invent or guess multi-warehouse stock; expose single-warehouse reported quantity only.
+    const singleWhQty = warehouseStockList.length === 1
+      ? (catalogNonnegativeNumber(warehouseStockList[0].in_shop_stock, true) ??
+          catalogNonnegativeNumber(warehouseStockList[0].total_quantity, true))
+      : null;
+    const stockQuantity = warehouseStockList.length > 1
+      ? null
+      : (openQuantity ?? warehouseTotalQuantity ?? singleWhQty);
+
+    const status = typeof row.status === 'number' && Number.isSafeInteger(row.status)
+      ? String(row.status)
+      : catalogOptionalText(row.status);
+
+    products.push({
+      externalItemId: itemId,
+      externalVariantId: variantId,
+      externalSku: catalogOptionalText(row.seller_sku),
+      title,
+      variantName: names.length ? names.join(' / ') : null,
+      price: extractSkuVndPrice(row, null),
+      stockQuantity,
+      stockSource: 'TIKTOK_SELLER_CENTER_REPORTED',
+      status,
+      ...(resolvedImage ? { imageUrl: resolvedImage } : {}),
+      ...(itemImage ? { itemImageUrl: itemImage } : {}),
+      multiSkuIncomplete: false,
+      openQuantity,
+      warehouseTotalQuantity,
+      warehouseCount: warehouseStockList.length,
+    });
+    if (products.length > 500) throw new Error('TIKTOK_CATALOG_VARIANT_LIMIT');
+  }
+
+  const hasMore = offset + data.skus.length < totalSkus;
+  return {
+    channelId: 'tiktok',
+    shopId: sellerId,
+    endpoint: TIKTOK_SELLER_STOCK_SKU_LIST,
+    products,
+    hasMore,
+    ...(hasMore ? { nextCursor: String(expectedPage + 1) } : {}),
+    multiSkuIncomplete: false,
+    incompleteProductCount: 0,
+  };
 }
 
 /**
@@ -691,6 +956,8 @@ export function resolveVerifiedSellerCenterOmsStatus(
 }
 
 export interface VerifiedCoreIngestOrderItem {
+  readonly externalItemId?: string;
+  readonly externalVariantId?: string;
   readonly sku: string;
   readonly itemName: string;
   readonly quantity: number;
@@ -811,7 +1078,11 @@ export function mapSellerCenterPageToVerifiedCoreOrders(
       if (item.currency) currency = item.currency;
       totalAmount += lineTotal;
       const itemImageUrl = sanitizeSellerHttpsImageUrl(item.imageUrl);
+      const externalItemId = optionalText(item.productId) ?? undefined;
+      const externalVariantId = optionalText(item.skuId) ?? undefined;
       mappedItems.push({
+        ...(externalItemId ? { externalItemId } : {}),
+        ...(externalVariantId ? { externalVariantId } : {}),
         sku: item.sellerSku ?? item.skuId ?? item.productId ?? 'TIKTOK_SKU',
         itemName: item.productName ?? item.skuName ?? 'TikTok Shop Item',
         quantity: item.quantity,

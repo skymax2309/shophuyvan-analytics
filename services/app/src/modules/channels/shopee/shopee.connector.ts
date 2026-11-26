@@ -354,8 +354,19 @@ export class ShopeeConnector implements IChannelConnector {
       }
       const response = await this.fetcher(url.toString(), {method:'GET'});
       if (!response.ok) throw new Error('SHOPEE_CATALOG_HTTP_' + response.status);
-      const payload = await response.json() as any;
-      if (!payload || payload.error || !payload.response || typeof payload.response !== 'object') throw new Error('SHOPEE_CATALOG_PROVIDER_ERROR');
+      const payload = await response.json().catch(() => null) as any;
+      if (!payload || typeof payload !== 'object') throw new Error('SHOPEE_CATALOG_PROVIDER_ERROR');
+      if (payload.error) {
+        const errToken = String(payload.error).toLowerCase();
+        if (errToken.includes('rate_limit') || errToken.includes('too_many_request')) {
+          throw new Error('SHOPEE_CATALOG_RATE_LIMITED');
+        }
+        if (errToken.includes('auth') || errToken.includes('token') || errToken.includes('permission') || errToken.includes('forbidden')) {
+          throw new Error('SHOPEE_CATALOG_AUTH_ERROR');
+        }
+        throw new Error('SHOPEE_CATALOG_PROVIDER_ERROR');
+      }
+      if (!payload.response || typeof payload.response !== 'object') throw new Error('SHOPEE_CATALOG_PROVIDER_ERROR');
       return payload.response;
     };
     const list = await read('/api/v2/product/get_item_list',{offset:String(offset),page_size:String(pageSize),item_status:'NORMAL'});
@@ -364,6 +375,24 @@ export class ShopeeConnector implements IChannelConnector {
     if (new Set(ids).size !== ids.length || (list.has_next_page && !ids.length)) throw new Error('SHOPEE_CATALOG_PAGE_INVALID');
     const nextOffset = list.has_next_page ? catalogNonnegativeNumber(list.next_offset,true) : null;
     if (list.has_next_page && (nextOffset === null || nextOffset <= offset)) throw new Error('SHOPEE_CATALOG_CURSOR_STALLED');
+    const resolveTierImageUrl = (model: any, tierVariations: unknown): string | undefined => {
+      const direct =
+        catalogImageUrl(model?.image?.image_url_list?.[0]) ??
+        catalogImageUrl(model?.image?.image_url) ??
+        catalogImageUrl(model?.image_url);
+      if (direct) return direct;
+      if (!Array.isArray(tierVariations) || !Array.isArray(model?.tier_index)) return undefined;
+      for (let tierIdx = 0; tierIdx < model.tier_index.length; tierIdx++) {
+        const optIdx = model.tier_index[tierIdx];
+        if (typeof optIdx !== 'number' || !Number.isInteger(optIdx) || optIdx < 0) continue;
+        const opt = tierVariations[tierIdx]?.option_list?.[optIdx];
+        const tierImg =
+          catalogImageUrl(opt?.image?.image_url) ??
+          catalogImageUrl(opt?.image?.image_url_list?.[0]);
+        if (tierImg) return tierImg;
+      }
+      return undefined;
+    };
     const products: CatalogVariant[] = [];
     if (ids.length) {
       const base = await read('/api/v2/product/get_item_base_info',{item_id_list:ids.join(',')});
@@ -378,17 +407,19 @@ export class ShopeeConnector implements IChannelConnector {
         const item = byId.get(id);
         const title = catalogOptionalText(item.item_name);
         if (!title) throw new Error('SHOPEE_CATALOG_TITLE_MISSING');
-        const imageUrl = catalogImageUrl(item.image?.image_url_list?.[0]);
-        const add = (variant: any, variantId: string, sku: unknown, variantName: unknown) => {
+        const itemImageUrl = catalogImageUrl(item.image?.image_url_list?.[0]);
+        const add = (variant: any, variantId: string, sku: unknown, variantName: unknown, variantImageUrl?: string) => {
+          const resolvedImage = variantImageUrl ?? itemImageUrl;
           products.push({externalItemId:id,externalVariantId:variantId,externalSku:catalogOptionalText(sku),
             title,variantName:catalogOptionalText(variantName),price:catalogNonnegativeNumber(variant.price_info?.[0]?.current_price),
             stockQuantity:catalogNonnegativeNumber(variant.stock_info_v2?.summary_info?.total_available_stock,true),
             stockSource:'SHOPEE_AVAILABLE',status:catalogOptionalText(item.item_status),
-            imageUrl:catalogImageUrl(variant.image?.image_url_list?.[0]) ?? imageUrl});
+            ...(resolvedImage ? {imageUrl:resolvedImage} : {}),
+            ...(itemImageUrl ? {itemImageUrl} : {})});
           if (products.length > 500) throw new Error('SHOPEE_CATALOG_VARIANT_LIMIT');
         };
         if (item.has_model === false) {
-          add(item,'0',item.item_sku,null);
+          add(item,'0',item.item_sku,null,itemImageUrl);
         } else {
           const detail = await read('/api/v2/product/get_model_list',{item_id:id});
           if (!Array.isArray(detail.model) || !detail.model.length) throw new Error('SHOPEE_CATALOG_MODELS_INCOMPLETE');
@@ -397,7 +428,8 @@ export class ShopeeConnector implements IChannelConnector {
             const variantId = catalogProviderId(model.model_id);
             if (seen.has(variantId)) throw new Error('SHOPEE_CATALOG_DUPLICATE_VARIANT');
             seen.add(variantId);
-            add(model,variantId,model.model_sku,model.model_name);
+            const variantImage = resolveTierImageUrl(model, detail.tier_variation);
+            add(model,variantId,model.model_sku,model.model_name,variantImage);
           }
         }
       }
@@ -606,14 +638,22 @@ export class ShopeeConnector implements IChannelConnector {
         createdAtIso: toAuthoritativeIsoString(o.create_time),
         updatedAtIso: toAuthoritativeIsoString(o.update_time),
         items: Array.isArray(o.item_list)
-          ? o.item_list.map((it: any) => ({
-              externalItemId: String(it.item_id ?? ''),
-              externalSku: String(it.model_sku || it.item_sku || it.item_id),
-              itemName: String(it.item_name ?? 'Shopee Item'),
-              quantity: Number(it.model_quantity_purchased ?? 1),
-              unitPrice: Number(it.model_discounted_price ?? it.model_original_price ?? 0),
-              imageUrl: it.image_info?.image_url ? String(it.image_info.image_url) : undefined,
-            }))
+          ? o.item_list.map((it: any) => {
+              const rawModelId = it.model_id;
+              const externalVariantId =
+                rawModelId !== undefined && rawModelId !== null && String(rawModelId).trim() !== ''
+                  ? String(rawModelId).trim()
+                  : undefined;
+              return {
+                externalItemId: String(it.item_id ?? ''),
+                ...(externalVariantId ? { externalVariantId } : {}),
+                externalSku: String(it.model_sku || it.item_sku || it.item_id),
+                itemName: String(it.item_name ?? 'Shopee Item'),
+                quantity: Number(it.model_quantity_purchased ?? 1),
+                unitPrice: Number(it.model_discounted_price ?? it.model_original_price ?? 0),
+                imageUrl: it.image_info?.image_url ? String(it.image_info.image_url) : undefined,
+              };
+            })
           : [],
       });
     }
@@ -1041,11 +1081,24 @@ export class ShopeeConnector implements IChannelConnector {
     const errors: Array<{ sku: string; error: string }> = [];
 
     for (const item of updates) {
-      const itemId = Number(item.externalItemId);
-      if (!Number.isFinite(itemId) || itemId <= 0) {
+      const rawItemId = String(item.externalItemId ?? '').trim();
+      const itemId = /^[1-9][0-9]*$/.test(rawItemId) ? Number(rawItemId) : Number.NaN;
+      if (!Number.isSafeInteger(itemId) || itemId <= 0) {
         failedCount++;
         errors.push({ sku: item.externalSku, error: 'INVALID_SHOPEE_ITEM_ID: Numeric externalItemId is required.' });
         continue;
+      }
+
+      let modelId = 0;
+      if (item.externalVariantId !== undefined && item.externalVariantId !== null && String(item.externalVariantId).trim() !== '') {
+        const rawModelId = String(item.externalVariantId).trim();
+        const parsedModelId = /^(0|[1-9][0-9]*)$/.test(rawModelId) ? Number(rawModelId) : Number.NaN;
+        if (!Number.isSafeInteger(parsedModelId) || parsedModelId < 0) {
+          failedCount++;
+          errors.push({ sku: item.externalSku, error: 'INVALID_SHOPEE_MODEL_ID: Numeric externalVariantId is required when provided.' });
+          continue;
+        }
+        modelId = parsedModelId;
       }
 
       const timestamp = Math.floor(Date.now() / 1000);
@@ -1064,7 +1117,7 @@ export class ShopeeConnector implements IChannelConnector {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           item_id: itemId,
-          stock_list: [{ model_id: 0, normal_stock: Math.max(0, Math.floor(item.availableQty)) }],
+          stock_list: [{ model_id: modelId, normal_stock: Math.max(0, Math.floor(item.availableQty)) }],
         }),
       });
 
