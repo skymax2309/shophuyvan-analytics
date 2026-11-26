@@ -25,15 +25,14 @@ import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { Hono } from 'hono';
 import {
-  AnalyticsError,
   AnalyticsService,
-  isValidSettlementSourceRef,
 } from '../../services/app/src/modules/analytics/analytics.service.ts';
 import { createAnalyticsRoutes } from '../../services/app/src/modules/analytics/analytics.routes.ts';
 import {
   InventoryLedgerService,
   InventoryLedgerError,
 } from '../../services/app/src/modules/inventory/inventory-ledger.service.ts';
+import { InventoryPoolService } from '../../services/app/src/modules/inventory/inventory-pool.service.ts';
 import { TikTokBridgeService } from '../../services/app/src/modules/channels/tiktok/tiktok-bridge.service.ts';
 import { createD1, createR2 } from '../helpers/d1-r2-fixtures.ts';
 
@@ -51,6 +50,466 @@ function buildTestDb(maxMigrationPrefix?: string): DatabaseSync {
 }
 
 describe('R35 Phase D — Cross-Feature SSOT, D1 Index Plan & Quota Budget', () => {
+  it('R39 Finance 0017: atomic immutable source events, replay, signed adjustments and CAS', async () => {
+    const db = buildTestDb('0016_inventory_order_reservations.sql');
+    try {
+      const now = Date.UTC(2026, 10, 26, 4);
+      db.exec("INSERT INTO shops (id,shop_id,channel,shop_name,auth_status,created_at,updated_at) VALUES ('finance-event-shop','finance-event-shop','shopee','Fixture only','ACTIVE',1000,1000)");
+      const order = db.prepare("INSERT INTO orders (id,order_sn,shop_id,channel,status,warehouse_status,total_amount,currency,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?,?,?)");
+      order.run('f-event-a','A','finance-event-shop','shopee','COMPLETED','DA_GIAO_HANG',200000,'VND',now,now);
+      order.run('f-event-b','B','finance-event-shop','shopee','COMPLETED','DA_GIAO_HANG',50000,'VND',now,now);
+      db.prepare("INSERT INTO order_financials(order_sn,shop_id,channel,settlement_status,gmv_amount,net_payout,updated_at) VALUES ('A','finance-event-shop','shopee','PENDING',200000,0,?)").run(now);
+      const original = db.prepare("SELECT * FROM order_financials WHERE order_sn='A'").get() as any;
+      const service = new AnalyticsService();
+      const d1 = createD1(db);
+      const first = {
+        channel: 'shopee' as const, shopId: 'finance-event-shop', orderSn: 'A',
+        sourceEventId: 'statement-A', sourceDigest: 'a'.repeat(64), sourceRef: 'shopee_payout:statement-A',
+        eventKind: 'INITIAL_SETTLEMENT' as const, amountVnd: 180000, occurredAt: now, expectedRevision: 0,
+        scopeShopIds: ['finance-event-shop'],
+      };
+      const write = (input: Partial<typeof first> = {}) =>
+        service.recordSourceSettlementEvent(d1, { ...first, ...input });
+      await assert.rejects(() => write(), /MIGRATION_0017_REQUIRED/);
+      db.exec(readFileSync(path.join(MIGRATIONS_DIR,'0017_finance_evidence_and_events.sql'),'utf8'));
+      const snapshot = () => db.prepare("SELECT * FROM order_financials WHERE order_sn='A'").get() as any;
+      for (const k of Object.keys(original)) assert.equal(snapshot()[k], original[k]);
+      assert.equal(snapshot().actual_income_vnd,null);
+      await assert.rejects(() => service.recordSourceSettlementEvent(d1,{...first,eventKind:'ADJUSTMENT',amountVnd:-1}), /FINANCE_BASE_REQUIRED/);
+      await assert.rejects(() => write({scopeShopIds:[]}), /SHOP_ACCESS_DENIED/);
+      await assert.rejects(() => write({amountVnd:0.5}), /INVALID_FINANCE_EVENT/);
+      assert.deepEqual(await write(),{applied:true,replayed:false});
+      assert.equal(snapshot().actual_income_vnd,180000);
+      assert.equal(snapshot().finance_revision,1);
+      const q = { scopeShopIds: ['finance-event-shop'], preset: 'today', now };
+      const settledQ = { ...q, tab: 'SETTLED' as const };
+      const firstOv = await service.getSalesOverview(d1, settledQ);
+      const firstCf = await service.getCashflowBreakdown(d1, settledQ);
+      for (const report of [firstOv,firstCf]) {
+        assert.equal(report.totalOrders,1);
+        assert.equal(report.netPayout,180000);
+        assert.equal(report.sourceIncomeSubtotal,180000);
+        assert.equal(report.incomeProvenance,'SOURCE_EVENT');
+        assert.equal(report.coverage.sourceIncomeCount,1);
+        assert.equal(report.estimatedIncomeSubtotal,null);
+        assert.equal(report.netProfit,null);
+      }
+      assert.equal(firstCf.totalFees,null);
+      assert.equal(firstCf.operatingCosts,null);
+      assert.equal(firstOv.byChannel[0].sourceIncomeSubtotal,180000);
+      assert.equal(firstOv.timeSeries[0].sourceIncomeSubtotal,180000);
+      const pending = await service.getSalesOverview(d1,{...q,tab:'PENDING_SETTLEMENT'});
+      assert.equal(pending.totalOrders,1);
+      assert.equal(pending.totalGmv,50000);
+      assert.equal(pending.sourceIncomeSubtotal,null);
+      assert.deepEqual(await write(),{applied:false,replayed:true});
+      await assert.rejects(() => write({amountVnd:180001}), /FINANCE_EVENT_CONFLICT/);
+      await assert.rejects(() => write({sourceEventId:'another',expectedRevision:1}), /FINANCE_INITIAL_EXISTS/);
+      await assert.rejects(() => service.recordSourceSettlementEvent(d1,{...first,channel:'lazada',sourceRef:'lazada_statement:statement-A'}), /FINANCE_ORDER_IDENTITY_MISMATCH/);
+      const adj = {...first,sourceEventId:'refund-1',sourceDigest:'b'.repeat(64),eventKind:'ADJUSTMENT' as const,amountVnd:-50000,expectedRevision:1,occurredAt:now+1};
+      assert.deepEqual(await service.recordSourceSettlementEvent(d1,adj),{applied:true,replayed:false});
+      assert.equal(snapshot().actual_income_vnd,130000);
+      // Same service/cache must reflect committed adjustment, not old payout.
+      assert.equal((await service.getCashflowBreakdown(d1,settledQ)).netPayout,130000);
+      assert.equal((await service.getSalesOverview(d1,settledQ)).netPayout,130000);
+      await assert.rejects(() => service.recordSourceSettlementEvent(d1,{...adj,sourceEventId:'stale',sourceDigest:'c'.repeat(64)}), /FINANCE_STALE_REVISION/);
+      await assert.rejects(() => service.recordSourceSettlementEvent(d1,{...adj,sourceEventId:'older',expectedRevision:2,occurredAt:now-1}), /FINANCE_EVENT_OUT_OF_ORDER/);
+      const last = {...adj,sourceEventId:'refund-2',sourceDigest:'d'.repeat(64),amountVnd:-130000,expectedRevision:2,occurredAt:now+2};
+      await service.recordSourceSettlementEvent(d1,last);
+      assert.equal(snapshot().actual_income_vnd,0);
+      assert.equal(snapshot().finance_revision,3);
+      assert.deepEqual(await service.recordSourceSettlementEvent(d1,last),{applied:false,replayed:true});
+      assert.equal(snapshot().net_payout,0);
+      assert.equal(snapshot().settlement_status,'PENDING');
+      assert.throws(() => db.exec("UPDATE order_financials SET actual_income_vnd=99 WHERE order_sn='A'"), /FINANCE_PROJECTION_WRITE_BLOCKED/);
+      assert.throws(() => db.exec("DELETE FROM order_financials WHERE order_sn='A'"), /FINANCE_PROJECTION_WRITE_BLOCKED/);
+      assert.throws(() => db.exec("INSERT OR REPLACE INTO order_financials(order_sn,shop_id,channel,updated_at) VALUES ('A','finance-event-shop','shopee',1)"), /FINANCE_PROJECTION_WRITE_BLOCKED/);
+      assert.throws(() => db.exec("UPDATE order_financials SET channel='lazada' WHERE order_sn='A'"), /FINANCE_PROJECTION_WRITE_BLOCKED/);
+      assert.throws(() => db.exec("INSERT INTO order_financials(order_sn,shop_id,channel,updated_at,actual_income_vnd) VALUES ('fabricated','finance-event-shop','shopee',1,0)"), /FINANCE_PROJECTION_WRITE_BLOCKED/);
+      const count = () => Number((db.prepare('SELECT COUNT(*) n FROM finance_source_events').get() as any).n);
+      assert.equal(count(),3);
+      db.exec("CREATE TRIGGER fixture_abort_projection BEFORE UPDATE OF actual_income_vnd ON order_financials WHEN NEW.finance_revision=4 BEGIN SELECT RAISE(ABORT,'FIXTURE_ABORT'); END");
+      await assert.rejects(() => service.recordSourceSettlementEvent(d1,{...last,sourceEventId:'rollback',expectedRevision:3,amountVnd:1,occurredAt:now+3}), /FIXTURE_ABORT/);
+      assert.equal(count(),3);
+      assert.equal(snapshot().finance_revision,3);
+      db.exec('DROP TRIGGER fixture_abort_projection');
+      assert.throws(() => db.exec("UPDATE finance_source_events SET amount_vnd=123"), /FINANCE_EVENT_IMMUTABLE/);
+      assert.throws(() => db.exec("DELETE FROM finance_source_events"), /FINANCE_EVENT_IMMUTABLE/);
+      assert.deepEqual(await write({orderSn:'B',sourceEventId:'statement-B',amountVnd:0}),{applied:true,replayed:false});
+      const b = db.prepare("SELECT actual_income_vnd,finance_revision FROM order_financials WHERE order_sn='B'").get() as any;
+      assert.equal(b.actual_income_vnd,0);
+      assert.equal(b.finance_revision,1);
+      const finalOv = await service.getSalesOverview(d1,settledQ);
+      const finalCf = await service.getCashflowBreakdown(d1,settledQ);
+      assert.equal(finalOv.totalOrders,2);
+      assert.equal(finalOv.totalGmv,250000); // event-created projection default zero is not buyer GMV
+      assert.equal(finalCf.gmvAmount,250000);
+      assert.equal(finalOv.netPayout,0);
+      assert.equal(finalCf.netPayout,0);
+      assert.equal(finalOv.byChannel[0].sourceIncomeSubtotal,0);
+      assert.equal(finalOv.timeSeries[0].sourceIncomeSubtotal,0);
+      assert.equal(finalCf.coverage.sourceIncomeCount,2);
+      assert.equal(finalCf.sourcePayout,0);
+      assert.equal(finalCf.gmvSourceStatus,'ORDER_GMV_UNRECONCILED');
+      assert.equal(finalCf.coverage.missingSourceIncomeCount,0);
+      assert.equal(finalCf.netProfit,null);
+      assert.equal(finalCf.totalFees,null);
+      assert.equal((await service.getCashflowBreakdown(d1,{...q,tab:'PENDING_SETTLEMENT'})).totalOrders,0);
+      order.run('f-event-c','C','finance-event-shop','shopee','COMPLETED','DA_GIAO_HANG',100000,'VND',now,now);
+      db.prepare("INSERT INTO order_financials(order_sn,shop_id,channel,settlement_status,gmv_amount,net_payout,source_ref,settled_at,updated_at) VALUES ('C','finance-event-shop','shopee','VERIFIED_SETTLED',100000,90000,'shopee_payout:legacy-C',?,?)").run(now,now);
+      const mixedService = new AnalyticsService();
+      for (const report of [await mixedService.getSalesOverview(d1,settledQ),await mixedService.getCashflowBreakdown(d1,settledQ)]) {
+        assert.equal(report.totalOrders,2);
+        assert.equal(report.sourceIncomeSubtotal,0);
+        assert.equal(report.actualIncomeSubtotal,0);
+        assert.equal(report.netPayout,0);
+        assert.equal(report.sourcePayout,0);
+        assert.equal(report.incomeProvenance,'SOURCE_EVENT');
+        assert.equal(report.coverage.missingSourceIncomeCount,0);
+        assert.equal(report.netProfit,null);
+      }
+      const all=await mixedService.getSalesOverview(d1,q);
+      assert.equal(all.totalOrders,3);
+      assert.equal(all.netPayout,null);
+      assert.equal(all.actualIncomeSubtotal,0);
+      assert.equal(all.coverage.missingSourceIncomeCount,1);
+      const plan = db.prepare('EXPLAIN QUERY PLAN SELECT * FROM finance_source_events WHERE channel=? AND shop_id=? AND order_sn=? ORDER BY occurred_at').all('shopee','finance-event-shop','A');
+      assert.ok(plan.some((r:any)=>String(r.detail).includes('idx_finance_events_order_time')));
+    } finally { db.close(); }
+  });
+
+  it('R39 Finance source breakdown: signed fee tree, explicit zero, missing adjustment and report coverage', async () => {
+    const db=buildTestDb();
+    try {
+      const now=Date.now(), service=new AnalyticsService(), d1=createD1(db);
+      db.exec(`INSERT INTO shops(id,shop_id,channel,shop_name,auth_status,created_at,updated_at) VALUES ('fd','fd','shopee','Fixture','ACTIVE',${now},${now});
+        INSERT INTO orders(id,shop_id,order_sn,channel,status,warehouse_status,total_amount,currency,created_at,updated_at) VALUES
+        ('fd-a','fd','A','shopee','COMPLETED','DA_GIAO_HANG',200000,'VND',${now},${now}),
+        ('fd-b','fd','B','shopee','COMPLETED','DA_GIAO_HANG',100000,'VND',${now},${now});`);
+      const base={channel:'shopee' as const,shopId:'fd',orderSn:'A',sourceEventId:'detail-A',sourceDigest:'a'.repeat(64),sourceRef:'shopee_payout:detail-A',eventKind:'INITIAL_SETTLEMENT' as const,amountVnd:180000,occurredAt:now,expectedRevision:0,scopeShopIds:['fd']};
+      const tree=[{id:'fees',parentId:null,sourceCode:'total',amountVnd:-20000},{id:'commission',parentId:'fees',sourceCode:'commission',amountVnd:-15000},{id:'affiliate',parentId:'fees',sourceCode:'affiliate',amountVnd:-5000}];
+      const details={totalFees:-20000,fixedFee:-15000,affiliateFee:-5000,vat:0,pit:0,taxWithheld:0,shipping:0,shopVoucher:-1000};
+      await assert.rejects(()=>service.recordSourceSettlementEvent(d1,{...base,details:{fixedFee:0.5}}),/INVALID_FINANCE_DETAIL/);
+      await assert.rejects(()=>service.recordSourceSettlementEvent(d1,{...base,feeTree:[{id:'x',parentId:'x',sourceCode:'x',amountVnd:0}]}),/INVALID_FINANCE_DETAIL/);
+      await assert.rejects(()=>service.recordSourceSettlementEvent(d1,{...base,feeTree:[{id:'x',parentId:'missing',sourceCode:'x',amountVnd:0}]}),/INVALID_FINANCE_DETAIL/);
+      assert.deepEqual(await service.recordSourceSettlementEvent(d1,{...base,details,feeTree:tree}),{applied:true,replayed:false});
+      assert.deepEqual(await service.recordSourceSettlementEvent(d1,{...base,details,feeTree:[...tree].reverse()}),{applied:false,replayed:true});
+      await assert.rejects(()=>service.recordSourceSettlementEvent(d1,{...base,details:{...details,vat:-1},feeTree:tree}),/FINANCE_EVENT_CONFLICT/);
+      await assert.rejects(()=>service.recordSourceSettlementEvent(d1,{...base,details,feeTree:tree.map(n=>n.id==='affiliate'?{...n,amountVnd:-5001}:n)}),/FINANCE_EVENT_CONFLICT/);
+      const q={scopeShopIds:['fd'],preset:'today',now,tab:'SETTLED' as const};
+      const first=await service.getCashflowBreakdown(d1,q);
+      assert.equal(first.totalFees,-20000); // parent + children not summed twice
+      assert.equal(first.affiliateFee,-5000);
+      assert.equal(first.vat,0);
+      assert.equal(first.platformVoucher,null);
+      assert.equal(first.feeSignConvention,'SIGNED_SELLER_VND');
+      assert.equal(first.sourceBreakdown.totalFees.knownOrders,1);
+      assert.equal(first.netProfit,null);
+      const stored=db.prepare("SELECT fee_tree_json FROM finance_source_events WHERE source_event_id='detail-A'").get() as any;
+      assert.equal(JSON.parse(stored.fee_tree_json).length,3);
+      const all=await service.getCashflowBreakdown(d1,{...q,tab:'ALL'});
+      assert.equal(all.totalFees,null);
+      assert.equal(all.sourceBreakdown.totalFees.subtotal,-20000);
+      assert.equal(all.sourceBreakdown.totalFees.missingOrders,1);
+      assert.equal(all.feeProvenance,'PARTIAL_SOURCE_EVENT');
+      const adj={...base,sourceEventId:'detail-adjustment',sourceDigest:'b'.repeat(64),eventKind:'ADJUSTMENT' as const,amountVnd:5000,expectedRevision:1,occurredAt:now+1,details:{totalFees:5000,affiliateFee:5000,vat:0,taxWithheld:0,shipping:0}};
+      await service.recordSourceSettlementEvent(d1,adj);
+      const after=await service.getCashflowBreakdown(d1,q);
+      assert.equal(after.netPayout,185000);
+      assert.equal(after.totalFees,-15000);
+      assert.equal(after.affiliateFee,0);
+      assert.equal(after.vat,0);
+      assert.equal(after.pit,null); // missing adjustment is not known zero
+      assert.equal(after.fixedFee,null);
+      assert.equal(after.shopVoucher,null);
+      assert.throws(()=>db.exec("UPDATE order_financials SET source_total_fees_vnd=0 WHERE order_sn='A'"),/FINANCE_PROJECTION_WRITE_BLOCKED/);
+      await service.recordSourceSettlementEvent(d1,{...base,orderSn:'B',sourceEventId:'detail-B',amountVnd:100000,details:{totalFees:0,affiliateFee:0,vat:0}});
+      const final=await service.getCashflowBreakdown(d1,q);
+      assert.equal(final.totalFees,-15000);
+      assert.equal(final.affiliateFee,0);
+      assert.equal(final.sourceBreakdown.totalFees.knownOrders,2);
+      assert.equal(final.netProfit,null);
+    } finally {db.close();}
+  });
+
+  it('R39 Finance drill-down: exact order scope, admin gate, immutable paginated detail and unknown values', async () => {
+    const db=buildTestDb();
+    try {
+      const now=Date.now(),service=new AnalyticsService(),d1=createD1(db);
+      db.exec(`INSERT INTO shops(id,shop_id,channel,shop_name,auth_status,created_at,updated_at) VALUES
+        ('detail-a','detail-a','shopee','Fixture A','ACTIVE',${now},${now}),
+        ('detail-b','detail-b','shopee','Fixture B','ACTIVE',${now},${now});
+        INSERT INTO orders(id,shop_id,order_sn,channel,status,warehouse_status,total_amount,currency,created_at,updated_at) VALUES
+        ('drill-a','detail-a','SAME','shopee','COMPLETED','DA_GIAO_HANG',200000,'VND',${now},${now}),
+        ('drill-b','detail-b','OTHER','shopee','COMPLETED','DA_GIAO_HANG',990000,'VND',${now},${now});`);
+      const input={channel:'shopee' as const,shopId:'detail-a',orderSn:'SAME',sourceEventId:'settle-1',sourceDigest:'a'.repeat(64),sourceRef:'shopee_payout:fixture-detail-1',eventKind:'INITIAL_SETTLEMENT' as const,amountVnd:180000,occurredAt:now,expectedRevision:0,scopeShopIds:['detail-a'],details:{totalFees:-20000,vat:0},feeTree:[{id:'root',parentId:null,sourceCode:'fee',amountVnd:-20000}]};
+      await service.recordSourceSettlementEvent(d1,input);
+      await service.recordSourceSettlementEvent(d1,{...input,sourceEventId:'adjust-2',eventKind:'ADJUSTMENT',amountVnd:-80000,expectedRevision:1,occurredAt:now+1,details:{totalFees:0,vat:0},feeTree:[]});
+      await service.recordSourceSettlementEvent(d1,{...input,sourceEventId:'adjust-3',eventKind:'ADJUSTMENT',amountVnd:-100000,expectedRevision:2,occurredAt:now+2,details:{totalFees:1000,vat:0},feeTree:[]});
+      let role='ADMIN', signedIn=true;
+      const app=new Hono<{Bindings:any;Variables:any}>();
+      app.use('*',async(c,next)=>{c.env={DB:d1};if(signedIn)c.set('staffClaims',{sub:'fixture',role,allowedShopIds:['*'],tenantId:'default'});await next();});
+      app.route('/api/v1/analytics',createAnalyticsRoutes({service,enforceRbac:()=>{},isForbiddenError:()=>false}));
+      const url='/api/v1/analytics/order-finance-detail?channel=shopee&shopId=detail-a&orderSn=SAME';
+      const first=await app.request(url+'&limit=1');
+      assert.equal(first.status,200);
+      const a=(await first.json() as any).data;
+      assert.equal(a.actualIncome,0);
+      assert.equal(a.orderGmv,200000);
+      assert.equal(a.details.totalFees,-19000);
+      assert.equal(a.details.vat,0);
+      assert.equal(a.details.pit,null);
+      assert.equal(a.netProfit,null);
+      assert.equal(a.revision,3);
+      assert.equal(a.events.length,1);
+      assert.equal(a.events[0].revision,3);
+      assert.equal(a.nextBeforeRevision,3);
+      assert.equal('sourceDigest' in a.events[0],false);
+      const next=(await (await app.request(url+'&limit=1&beforeRevision=3')).json() as any).data;
+      assert.equal(next.events[0].revision,2);
+      assert.equal(next.nextBeforeRevision,2);
+      const last=(await (await app.request(url+'&limit=1&beforeRevision=2')).json() as any).data;
+      assert.equal(last.events[0].revision,1);
+      assert.equal(last.events[0].feeTree[0].amountVnd,-20000);
+      assert.equal(last.nextBeforeRevision,null);
+      assert.equal((await app.request(url.replace('detail-a','detail-b'))).status,404);
+      const other=(await (await app.request(url.replace('detail-a','detail-b').replace('orderSn=SAME','orderSn=OTHER'))).json() as any).data;
+      assert.equal(other.orderGmv,990000);
+      assert.equal(other.actualIncome,null);
+      assert.equal(other.incomeProvenance,'MISSING_SOURCE');
+      assert.deepEqual(other.events,[]);
+      assert.equal((await app.request(url.replace('channel=shopee','channel=lazada'))).status,404);
+      for (const query of ['limit=51','limit=0','limit=1.5','beforeRevision=0','beforeRevision=bad']) assert.equal((await app.request(url+'&'+query)).status,400);
+      await assert.rejects(()=>service.getOrderFinanceDetail(d1,{channel:'shopee',shopId:'detail-a',orderSn:'SAME',scopeShopIds:['detail-b']}),/SHOP_ACCESS_DENIED/);
+      role='PACKER';assert.equal((await app.request(url)).status,403);
+      role='OPERATOR';assert.equal((await app.request(url)).status,403);
+      signedIn=false;assert.equal((await app.request(url)).status,401);
+      assert.equal((db.prepare('SELECT COUNT(*) n FROM finance_source_events').get() as any).n,3);
+      const pre=buildTestDb('0016');
+      try {await assert.rejects(()=>service.getOrderFinanceDetail(createD1(pre),{channel:'shopee',shopId:'detail-a',orderSn:'SAME',scopeShopIds:['detail-a']}),/MIGRATION_0017_REQUIRED/);}
+      finally {pre.close();}
+    } finally {db.close();}
+  });
+
+  it('R39 Finance observations: independent buyer/estimate, source replay and pending cohort', async () => {
+    const db=buildTestDb();
+    try {
+      const now=Date.now(), service=new AnalyticsService(),d1=createD1(db);
+      db.exec(`INSERT INTO shops(id,shop_id,channel,shop_name,auth_status,created_at,updated_at) VALUES ('fo','fo','shopee','Fixture','ACTIVE',${now},${now});
+        INSERT INTO orders(id,shop_id,order_sn,channel,status,warehouse_status,total_amount,currency,created_at,updated_at) VALUES
+        ('fo-a','fo','OBS-A','shopee','COMPLETED','DA_GIAO_HANG',200000,'VND',${now},${now}),
+        ('fo-b','fo','OBS-B','shopee','COMPLETED','DA_GIAO_HANG',100000,'VND',${now},${now}),
+        ('fo-c','fo','OBS-C','shopee','CANCELLED','DA_HUY',10000,'VND',${now},${now});`);
+      const base={channel:'shopee' as const,shopId:'fo',orderSn:'OBS-A',observationKind:'BUYER_PAYMENT' as const,sourceEventId:'buyer-a',sourceDigest:'a'.repeat(64),sourceRef:'shopee_order:buyer-a',amountVnd:190000,observedAt:now,expectedRevision:0,scopeShopIds:['fo']};
+      const estimate={...base,observationKind:'SELLER_ESTIMATE' as const,sourceEventId:'estimate-a',sourceRef:'shopee_estimate:estimate-a',amountVnd:175000};
+      await assert.rejects(()=>service.recordSourceFinanceObservation(d1,{...base,amountVnd:-1}),/INVALID_FINANCE_OBSERVATION/);
+      await assert.rejects(()=>service.recordSourceFinanceObservation(d1,{...estimate,sourceRef:'shopee_order:wrong'}),/INVALID_FINANCE_OBSERVATION/);
+      await assert.rejects(()=>service.recordSourceFinanceObservation(d1,{...base,scopeShopIds:['other']}),/SHOP_ACCESS_DENIED/);
+      await assert.rejects(()=>service.recordSourceFinanceObservation(d1,{...base,channel:'lazada',sourceRef:'lazada_order:buyer-a'}),/FINANCE_ORDER_IDENTITY_MISMATCH/);
+      assert.deepEqual(await service.recordSourceFinanceObservation(d1,base),{applied:true,replayed:false});
+      assert.deepEqual(await service.recordSourceFinanceObservation(d1,base),{applied:false,replayed:true});
+      await assert.rejects(()=>service.recordSourceFinanceObservation(d1,{...base,amountVnd:190001}),/FINANCE_OBSERVATION_CONFLICT/);
+      await service.recordSourceFinanceObservation(d1,estimate);
+      const q={scopeShopIds:['fo'],preset:'today',now,tab:'PENDING_SETTLEMENT' as const};
+      const a=await service.getSalesOverview(d1,q);
+      assert.equal(a.totalOrders,2);
+      assert.equal(a.totalGmv,300000);
+      assert.equal(a.buyerPaid,null);
+      assert.equal(a.buyerPaidSubtotal,190000);
+      assert.equal(a.estimatedIncomeSubtotal,175000);
+      assert.equal(a.netPayout,null);
+      assert.equal(a.coverage.estimatedIncomeCount,1);
+      assert.equal(a.coverage.missingBuyerPaidCount,1);
+      assert.equal(a.timeSeries[0].estimatedIncomeSubtotal,175000);
+      assert.equal(a.byChannel[0].buyerPaidSubtotal,190000);
+      await service.recordSourceFinanceObservation(d1,{...base,orderSn:'OBS-B',sourceEventId:'buyer-b',amountVnd:0});
+      await service.recordSourceFinanceObservation(d1,{...estimate,orderSn:'OBS-B',sourceEventId:'estimate-b',amountVnd:0});
+      await service.recordSourceFinanceObservation(d1,{...estimate,orderSn:'OBS-C',sourceEventId:'estimate-c',amountVnd:10000});
+      const cf=await service.getCashflowBreakdown(d1,q);
+      assert.equal(cf.buyerPaid,190000);
+      assert.equal(cf.estimatedIncome,175000);
+      assert.equal(cf.coverage.estimatedIncomeCount,2);
+      assert.equal(cf.actualIncomeSubtotal,null);
+      const estimate2={...estimate,sourceEventId:'estimate-a-v2',amountVnd:170000,observedAt:now+1,expectedRevision:1};
+      await service.recordSourceFinanceObservation(d1,estimate2);
+      await assert.rejects(()=>service.recordSourceFinanceObservation(d1,{...estimate2,sourceEventId:'stale',amountVnd:160000}),/FINANCE_STALE_REVISION/);
+      await assert.rejects(()=>service.recordSourceFinanceObservation(d1,{...estimate2,sourceEventId:'older',expectedRevision:2,observedAt:now}),/FINANCE_OBSERVATION_OUT_OF_ORDER/);
+      assert.deepEqual(await service.recordSourceFinanceObservation(d1,estimate),{applied:false,replayed:true});
+      assert.equal((await service.getSalesOverview(d1,q)).estimatedIncome,170000);
+      const detail=await service.getOrderFinanceDetail(d1,{channel:'shopee',shopId:'fo',orderSn:'OBS-A',scopeShopIds:['fo']});
+      assert.equal(detail.buyerPaid,190000);
+      assert.equal(detail.estimatedIncome,170000);
+      assert.equal(detail.actualIncome,null);
+      assert.equal(detail.estimateObservation?.revision,2);
+      await service.recordSourceSettlementEvent(d1,{channel:'shopee',shopId:'fo',orderSn:'OBS-A',sourceEventId:'settled-a',sourceDigest:'b'.repeat(64),sourceRef:'shopee_payout:settled-a',eventKind:'INITIAL_SETTLEMENT',amountVnd:165000,occurredAt:now+2,expectedRevision:0,scopeShopIds:['fo']});
+      const pending=await service.getSalesOverview(d1,q);
+      assert.equal(pending.totalOrders,1);
+      assert.equal(pending.estimatedIncome,0);
+      const all=await service.getCashflowBreakdown(d1,{...q,tab:'ALL'});
+      assert.equal(all.actualIncomeSubtotal,165000);
+      assert.equal(all.estimatedIncomeSubtotal,0);
+      assert.equal(all.coverage.estimatedIncomeCount,1);
+      assert.equal(all.netPayout,null);
+      const settled=await service.getOrderFinanceDetail(d1,{channel:'shopee',shopId:'fo',orderSn:'OBS-A',scopeShopIds:['fo']});
+      assert.equal(settled.actualIncome,165000);
+      assert.equal(settled.estimatedIncome,null);
+      assert.equal(settled.estimateObservation?.amountVnd,170000);
+      await service.recordSourceFinanceObservation(d1,{...estimate,orderSn:'OBS-B',sourceEventId:'estimate-b-unknown',amountVnd:null,observedAt:now+3,expectedRevision:1});
+      assert.equal((await service.getSalesOverview(d1,q)).estimatedIncome,null);
+      assert.throws(()=>db.exec('UPDATE finance_order_observations SET amount_vnd=1'),/FINANCE_OBSERVATION_IMMUTABLE/);
+      assert.throws(()=>db.exec('DELETE FROM finance_order_observations'),/FINANCE_OBSERVATION_IMMUTABLE/);
+      const plan=db.prepare("EXPLAIN QUERY PLAN SELECT MAX(expected_revision) FROM finance_order_observations WHERE channel=? AND shop_id=? AND order_sn=? AND observation_kind=?").all('shopee','fo','OBS-A','SELLER_ESTIMATE');
+      assert.ok(plan.some((r:any)=>String(r.detail).includes('idx_finance_observation_revision')));
+    } finally {db.close();}
+  });
+
+  it('R39 Finance fulfillment costs: physical recipe evidence and same-order profit coverage', async () => {
+    const db=buildTestDb();
+    try {
+      const now=Date.now(), service=new AnalyticsService(),d1=createD1(db);
+      db.exec(`INSERT INTO shops(id,shop_id,channel,shop_name,auth_status,created_at,updated_at) VALUES ('cost-shop','cost-shop','shopee','Fixture','ACTIVE',${now},${now});
+        INSERT INTO inventory(id,sku,product_name,stock_quantity,cost_price,updated_at) VALUES
+        ('cost-i1','COST-A','Fixture component A',100,999999,${now}),('cost-i2','COST-B','Fixture component B',100,999999,${now});
+        INSERT INTO orders(id,shop_id,order_sn,channel,status,warehouse_status,total_amount,currency,created_at,updated_at) VALUES
+        ('cost-ord-a','cost-shop','COST-ORDER-A','shopee','READY_TO_SHIP','CHO_XAC_NHAN',200000,'VND',${now},${now}),
+        ('cost-ord-b','cost-shop','COST-ORDER-B','shopee','COMPLETED','DA_GIAO_HANG',100000,'VND',${now},${now});
+        INSERT INTO order_items(id,order_id,order_sn,sku,item_name,quantity,price,created_at,marketplace_item_id,marketplace_variant_id)
+        VALUES ('cost-line','cost-ord-a','COST-ORDER-A','COMBO','Fixture bundle',2,100000,${now},'item-cost','var-cost');
+        INSERT INTO inventory_variant_recipe_versions(id,channel,shop_id,item_id,variant_id,version,operation_id,created_by,created_at)
+        VALUES ('cost-recipe','shopee','cost-shop','item-cost','var-cost',1,'cost-recipe-op','fixture-owner',${now});
+        INSERT INTO inventory_variant_recipe_components(recipe_version_id,master_sku,quantity) VALUES ('cost-recipe','COST-A',3),('cost-recipe','COST-B',1);
+        INSERT INTO inventory_active_recipe_versions(channel,shop_id,item_id,variant_id,recipe_version_id) VALUES ('shopee','cost-shop','item-cost','var-cost','cost-recipe');`);
+      const poolSvc = new InventoryPoolService();
+      const pool = (await poolSvc.createPool(d1, { name: 'Cost Fixture Pool', operationId: 'cost-pool-1' }, 'fixture-owner')).pool;
+      await poolSvc.transfer(d1, { masterSku: 'COST-A', fromPoolId: null, toPoolId: pool.id, quantity: 6, operationId: 'cost-xfer-a' }, 'fixture-owner');
+      await poolSvc.transfer(d1, { masterSku: 'COST-B', fromPoolId: null, toPoolId: pool.id, quantity: 2, operationId: 'cost-xfer-b' }, 'fixture-owner');
+      await poolSvc.assignShop(d1, { channel: 'shopee', shopId: 'cost-shop', poolId: pool.id, expectedVersion: 0, operationId: 'cost-asg' }, 'fixture-owner');
+      const readiness = await poolSvc.checkActivationReadiness(d1);
+      assert.equal(readiness.ready, true, 'Unexpected blockers: ' + JSON.stringify(readiness.blockers));
+      await poolSvc.activatePoolRuntime(d1, {
+        confirmed: true,
+        operationId: 'cost-activate',
+        approvalRef: 'r35-phase-d-cost-test',
+        expectedRevision: readiness.revision,
+        expectedReadinessDigest: readiness.readinessDigest,
+      }, 'fixture-owner');
+      db.prepare(`INSERT INTO inventory_order_reservations(id,order_id,channel,shop_id,order_sn,pool_id,assignment_version,state,created_by,created_at)
+        VALUES ('cost-res','cost-ord-a','shopee','cost-shop','COST-ORDER-A',?,1,'RESERVED','fixture-owner',?)`).run(pool.id, now);
+      const base={channel:'shopee' as const,shopId:'cost-shop',orderSn:'COST-ORDER-A',scopeShopIds:['cost-shop']};
+      const components=[{masterSku:'COST-A',quantity:6,unitCostVnd:10000,costEffectiveAt:now,costRef:'cost_evidence:fixture-A'},{masterSku:'COST-B',quantity:2,unitCostVnd:0,costEffectiveAt:now,costRef:'cost_evidence:fixture-free-B'}];
+      const cost={...base,reservationId:'cost-res',fulfillmentEventId:'cost-fulfill',sourceRef:'cost_evidence:fixture-snapshot',sourceDigest:'a'.repeat(64),fulfilledAt:now+1,components};
+      await assert.rejects(()=>service.recordFulfillmentCostSnapshot(d1,cost),/FINANCE_FULFILLMENT_REQUIRED/);
+      db.exec(`UPDATE orders SET warehouse_status='CHO_GIAO_HANG' WHERE id='cost-ord-a';
+        INSERT INTO inventory_order_reservation_events(id,reservation_id,event_type,created_by,created_at) VALUES ('cost-fulfill','cost-res','FULFILL','fixture-owner',${now+1});`);
+      assert.equal((db.prepare("SELECT stock_quantity FROM inventory WHERE sku='COST-A'").get() as any).stock_quantity,94);
+      await assert.rejects(()=>service.recordFulfillmentCostSnapshot(d1,{...cost,components:[components[0]]}),/FINANCE_COST_COMPONENT_MISMATCH/);
+      await assert.rejects(()=>service.recordFulfillmentCostSnapshot(d1,{...cost,components:[{...components[0],quantity:5},components[1]]}),/FINANCE_COST_COMPONENT_MISMATCH/);
+      await assert.rejects(()=>service.recordFulfillmentCostSnapshot(d1,{...cost,components:[{...components[0],costEffectiveAt:now+2},components[1]]}),/INVALID_FINANCE_COST/);
+      await assert.rejects(()=>service.recordFulfillmentCostSnapshot(d1,{...cost,scopeShopIds:['other']}),/SHOP_ACCESS_DENIED/);
+      const falseZero={...d1,prepare(sql:string){const stmt=d1.prepare(sql);return {...stmt,bind(...args:unknown[]){const bound=stmt.bind(...args);return sql.includes('INSERT INTO finance_fulfillment_cost_snapshots')?{...bound,async run(){return {success:true,meta:{changes:0}};}}:bound;}};}};
+      await assert.rejects(()=>service.recordFulfillmentCostSnapshot(falseZero,cost),/FINANCE_WRITE_UNCONFIRMED/);
+      assert.deepEqual(await service.recordFulfillmentCostSnapshot(d1,cost),{applied:true,replayed:false});
+      await assert.rejects(()=>service.recordFulfillmentCostSnapshot(createD1(db,{failBatch:false,failReadWhen:sql=>sql.includes('SELECT 1 FROM finance_fulfillment_cost_snapshots')}),cost),/FINANCE_WRITE_UNCONFIRMED/);
+      assert.deepEqual(await service.recordFulfillmentCostSnapshot(d1,{...cost,components:[...components].reverse()}),{applied:false,replayed:true});
+      await assert.rejects(()=>service.recordFulfillmentCostSnapshot(d1,{...cost,components:[{...components[0],unitCostVnd:11000},components[1]]}),/FINANCE_COST_CONFLICT/);
+      const q={scopeShopIds:['cost-shop'],preset:'today',now};
+      const obs={...base,observationKind:'SELLER_ESTIMATE' as const,sourceEventId:'cost-est',sourceDigest:'b'.repeat(64),sourceRef:'shopee_estimate:cost-est',amountVnd:170000,observedAt:now+2,expectedRevision:0};
+      await service.recordSourceFinanceObservation(d1,obs);
+      const ops={...obs,observationKind:'OPERATING_COST' as const,sourceEventId:'cost-ops',sourceRef:'shopee_operating_cost:fixture-complete',amountVnd:10000};
+      let detail=await service.getOrderFinanceDetail(d1,base);
+      assert.equal(detail.cogsSnapshot,60000);
+      assert.equal(detail.operatingCosts,null);
+      assert.equal(detail.estimatedProfit,null);
+      await service.recordSourceFinanceObservation(d1,ops);
+      detail=await service.getOrderFinanceDetail(d1,base);
+      assert.equal(detail.estimatedProfit,100000);
+      assert.equal(detail.fulfillmentCostSnapshot?.components.length,2);
+      const pending=await service.getSalesOverview(d1,{...q,tab:'PENDING_SETTLEMENT'});
+      assert.equal(pending.estimatedProfitSubtotal,100000);
+      assert.equal(pending.estimatedProfit,null);
+      await service.recordSourceSettlementEvent(d1,{...base,sourceEventId:'cost-settle',sourceDigest:'c'.repeat(64),sourceRef:'shopee_payout:cost-settle',eventKind:'INITIAL_SETTLEMENT',amountVnd:180000,occurredAt:now+3,expectedRevision:0});
+      const settledQ={...q,tab:'SETTLED' as const};
+      const first=await service.getCashflowBreakdown(d1,settledQ);
+      assert.equal(first.netProfit,110000);
+      assert.equal(first.cogsSnapshot,60000);
+      assert.equal(first.operatingCosts,10000);
+      assert.equal(first.estimatedProfitSubtotal,null);
+      const firstOv=await service.getSalesOverview(d1,settledQ);
+      assert.equal(firstOv.byChannel[0].netProfit,110000);
+      assert.equal(firstOv.timeSeries[0].profit,110000);
+      await service.recordSourceSettlementEvent(d1,{...base,orderSn:'COST-ORDER-B',sourceEventId:'cost-settle-b',sourceDigest:'d'.repeat(64),sourceRef:'shopee_payout:cost-settle-b',eventKind:'INITIAL_SETTLEMENT',amountVnd:90000,occurredAt:now+3,expectedRevision:0});
+      await service.recordSourceFinanceObservation(d1,{...ops,orderSn:'COST-ORDER-B',sourceEventId:'cost-ops-b',amountVnd:0});
+      const mixed=await service.getCashflowBreakdown(d1,settledQ);
+      assert.equal(mixed.netPayout,270000);
+      assert.equal(mixed.actualProfitSubtotal,110000);
+      assert.equal(mixed.netProfit,null);
+      assert.equal(mixed.coverage.actualProfitCount,1);
+      assert.equal(mixed.coverage.missingCogsCount,1);
+      // Current inventory price never overwrites the historic snapshot.
+      db.exec("UPDATE inventory SET cost_price=1 WHERE sku='COST-A'");
+      assert.equal((await service.getOrderFinanceDetail(d1,base)).cogsSnapshot,60000);
+      assert.throws(()=>db.exec('UPDATE finance_fulfillment_cost_snapshots SET total_cost_vnd=0'),/FINANCE_COST_IMMUTABLE/);
+      assert.throws(()=>db.exec('DELETE FROM finance_fulfillment_cost_snapshots'),/FINANCE_COST_IMMUTABLE/);
+      db.exec(`UPDATE orders SET status='RETURNED' WHERE id='cost-ord-a';
+        INSERT INTO inventory_order_return_receipts(id,reservation_id,receipt_ref,components_json,created_by,created_at)
+        VALUES ('cost-return','cost-res','fixture-return','[{"masterSku":"COST-A","sellable":1,"damaged":0}]','fixture-owner',${now+4});
+        UPDATE orders SET status='COMPLETED' WHERE id='cost-ord-a';`);
+      const fresh=new AnalyticsService();
+      const returned=await fresh.getOrderFinanceDetail(d1,base);
+      assert.equal(returned.actualIncome,180000);
+      assert.equal(returned.cogsSnapshot,null);
+      assert.equal(returned.fulfillmentCostSnapshot?.originalCostVnd,60000);
+      assert.equal(returned.costProvenance,'RETURN_COST_RECONCILIATION_REQUIRED');
+      assert.equal(returned.netProfit,null);
+      assert.equal((await fresh.getCashflowBreakdown(d1,settledQ)).actualProfitSubtotal,null);
+    } finally {db.close();}
+  });
+
+  it('R39 Finance write confirmation: false zero, ambiguous commit and exact replay readback', async () => {
+    const db=buildTestDb();
+    try {
+      const now=Date.now(),service=new AnalyticsService(),d1=createD1(db);
+      db.exec(`INSERT INTO shops(id,shop_id,channel,shop_name,auth_status,created_at,updated_at) VALUES ('fc-confirm','fc-confirm','shopee','Fixture','ACTIVE',${now},${now});
+        INSERT INTO orders(id,shop_id,order_sn,channel,status,warehouse_status,total_amount,currency,created_at,updated_at)
+        VALUES ('fc-confirm-order','fc-confirm','CONFIRM','shopee','COMPLETED','DA_GIAO_HANG',200000,'VND',${now},${now});`);
+      const base={channel:'shopee' as const,shopId:'fc-confirm',orderSn:'CONFIRM',sourceEventId:'confirm-a',sourceDigest:'a'.repeat(64),sourceRef:'shopee_payout:confirm-a',eventKind:'INITIAL_SETTLEMENT' as const,amountVnd:180000,occurredAt:now,expectedRevision:0,scopeShopIds:['fc-confirm'],details:{vat:0}};
+      const q={scopeShopIds:['fc-confirm'],preset:'today',now};
+      const wrapped=(mode:'zero'|'timeout'|'uncertain'|'failed')=>({
+        ...d1,prepare(sql:string){
+          const stmt=d1.prepare(sql);
+          return {...stmt,bind(...args:unknown[]){
+            const bound=stmt.bind(...args);
+            if(!/^INSERT INTO finance_/i.test(sql.trim()))return bound;
+            return {...bound,async run(){
+              if(mode==='zero')return {success:true,meta:{changes:0}};
+              if(mode==='failed')return {success:false,meta:{changes:1}};
+              await bound.run();
+              if(mode==='timeout')throw new Error('fixture timeout after commit');
+              return {success:true,meta:{}};
+            }};
+          }};
+        }
+      });
+      assert.equal((await service.getSalesOverview(d1,q)).netPayout,null);
+      await assert.rejects(()=>service.recordSourceSettlementEvent(wrapped('zero'),base),/FINANCE_WRITE_UNCONFIRMED/);
+      await assert.rejects(()=>service.recordSourceSettlementEvent(wrapped('failed'),base),/FINANCE_WRITE_UNCONFIRMED/);
+      assert.equal((db.prepare('SELECT COUNT(*) n FROM finance_source_events').get() as any).n,0);
+      await assert.rejects(()=>service.recordSourceSettlementEvent(wrapped('timeout'),base),/fixture timeout after commit/);
+      assert.equal((await service.getSalesOverview(d1,q)).netPayout,180000);
+      assert.deepEqual(await service.recordSourceSettlementEvent(d1,base),{applied:false,replayed:true});
+      await assert.rejects(()=>service.recordSourceSettlementEvent(wrapped('zero'),{...base,details:{vat:1}}),/FINANCE_WRITE_UNCONFIRMED/);
+      await assert.rejects(()=>service.recordSourceSettlementEvent(createD1(db,{failBatch:false,failReadWhen:sql=>sql.includes('SELECT 1 FROM finance_source_events')}),base),/FINANCE_WRITE_UNCONFIRMED/);
+      const obs={channel:base.channel,shopId:base.shopId,orderSn:base.orderSn,sourceEventId:'confirm-buyer',sourceDigest:base.sourceDigest,sourceRef:'shopee_order:confirm-buyer',observationKind:'BUYER_PAYMENT' as const,amountVnd:190000,observedAt:now,expectedRevision:0,scopeShopIds:base.scopeShopIds};
+      await assert.rejects(()=>service.recordSourceFinanceObservation(wrapped('zero'),obs),/FINANCE_WRITE_UNCONFIRMED/);
+      assert.equal((db.prepare('SELECT COUNT(*) n FROM finance_order_observations').get() as any).n,0);
+      await assert.rejects(()=>service.recordSourceFinanceObservation(wrapped('uncertain'),obs),/FINANCE_WRITE_UNCONFIRMED/);
+      assert.deepEqual(await service.recordSourceFinanceObservation(d1,obs),{applied:false,replayed:true});
+      assert.equal((await service.getCashflowBreakdown(d1,q)).buyerPaid,190000);
+      assert.equal((db.prepare('SELECT COUNT(*) n FROM finance_source_events').get() as any).n,1);
+      assert.equal((db.prepare('SELECT COUNT(*) n FROM finance_order_observations').get() as any).n,1);
+    } finally {db.close();}
+  });
+
   // -------------------------------------------------------------------------
   // D01: Cross-Feature Inventory SSOT & Order Lifecycle
   // -------------------------------------------------------------------------
@@ -207,59 +666,28 @@ describe('R35 Phase D — Cross-Feature SSOT, D1 Index Plan & Quota Budget', () 
              ('ord-s3', 'shop-tt-01', 'ORD-PENDING-01', 'tiktok', 'READY_TO_SHIP', 'CHO_DONG_GOI', 300000, ${now}, ${now});
     `);
 
-    // Seed 3 orders across different settlement states
-    // 1. Settled order (Shopee)
-    await analytics.upsertOrderFinancials(d1, {
-      orderSn: 'ORD-SETTLED-01',
-      shopId: 'shop-shopee-01',
-      channel: 'shopee',
-      settlementStatus: 'VERIFIED_SETTLED',
-      gmvAmount: 1000000,
-      otherFees: 120000, // Real platform fee: 120,000 (12%)
-      netPayout: 880000,
-      cogsSnapshot: 600000,
-      sourceRef: 'shopee_payout:PAYOUT-20261122-D02',
-      settledAtEpochMs: now,
-      operatorId: 'accountant-01',
-      scopeShopIds: null,
+    await analytics.recordSourceSettlementEvent(d1, {
+      channel:'shopee',shopId:'shop-shopee-01',orderSn:'ORD-SETTLED-01',
+      sourceEventId:'fixture-D02',sourceDigest:'a'.repeat(64),sourceRef:'shopee_payout:fixture-D02',
+      eventKind:'INITIAL_SETTLEMENT',amountVnd:880000,occurredAt:now,expectedRevision:0,scopeShopIds:['shop-shopee-01']
     });
-
-    // 2. Estimated order (Shopee, in transit)
-    await analytics.upsertOrderFinancials(d1, {
-      orderSn: 'ORD-ESTIMATED-01',
-      shopId: 'shop-shopee-01',
-      channel: 'shopee',
-      settlementStatus: 'ESTIMATED',
-      gmvAmount: 500000,
-      netPayout: 440000,
-      cogsSnapshot: 300000,
-      operatorId: 'system',
-    });
-
-    // 3. Pending order (TikTok)
-    await analytics.upsertOrderFinancials(d1, {
-      orderSn: 'ORD-PENDING-01',
-      shopId: 'shop-tt-01',
-      channel: 'tiktok',
-      settlementStatus: 'PENDING',
-      gmvAmount: 300000,
-      netPayout: null,
-      cogsSnapshot: 180000,
-      operatorId: 'system',
-    });
-
-    // Query sales overview
-    const overview = await analytics.getSalesOverview(d1, { preset: 'today', now });
-    assert.equal(overview.totalGmv, 1800000); // 1.0M + 0.5M + 0.3M
-    assert.equal(overview.totalOrders, 3);
-    assert.equal(overview.netProfit, 420000); // (880k - 600k) + (440k - 300k) = 420k
-    assert.equal(overview.settlementStatus, 'ESTIMATED');
-
-    // Query cashflow breakdown
-    const cashflow = await analytics.getCashflowBreakdown(d1, { preset: 'today', now });
-    assert.equal(cashflow.gmvAmount, 1800000);
-    assert.equal(cashflow.netPayout, 1320000); // 880k + 440k
-    assert.equal(cashflow.cogsSnapshot, 1080000); // 600k + 300k + 180k
+    // Old estimated snapshot is not source-attested.
+    rawDb.prepare("INSERT INTO order_financials(order_sn,shop_id,channel,settlement_status,net_payout,updated_at) VALUES ('ORD-ESTIMATED-01','shop-shopee-01','shopee','ESTIMATED',440000,?)").run(now);
+    const overview = await analytics.getSalesOverview(d1,{preset:'today',now});
+    const cashflow = await analytics.getCashflowBreakdown(d1,{preset:'today',now});
+    assert.equal(overview.totalGmv,1800000);
+    assert.equal(cashflow.gmvAmount,1800000);
+    for (const report of [overview,cashflow]) {
+      assert.equal(report.totalOrders,3);
+      assert.equal(report.actualIncomeSubtotal,880000);
+      assert.equal(report.estimatedIncomeSubtotal,null);
+      assert.equal(report.netPayout,null);
+      assert.equal(report.netProfit,null);
+      assert.equal(report.coverage.sourceIncomeCount,1);
+      assert.equal(report.coverage.missingSourceIncomeCount,2);
+      assert.equal(report.settlementStatus,'PENDING');
+    }
+    assert.equal(cashflow.cogsSnapshot,null);
   });
 
   // -------------------------------------------------------------------------
@@ -499,298 +927,39 @@ describe('R35 Phase D — Cross-Feature SSOT, D1 Index Plan & Quota Budget', () 
   // -------------------------------------------------------------------------
   // D06: Financial Settlement Provenance & Honesty Guard (R36 Lane 3)
   // -------------------------------------------------------------------------
-  it('D06: enforces independent provenance for VERIFIED_SETTLED, isolates MANUALLY_ENTERED_UNVERIFIED, and handles pre-0009 cleanly', async () => {
-    // 1. Helper unit validation
-    assert.equal(isValidSettlementSourceRef('shopee_payout:PAYOUT-20261122-001'), true);
-    assert.equal(isValidSettlementSourceRef('lazada_statement:STMT-20261122-01'), true);
-    assert.equal(isValidSettlementSourceRef('tiktok_settlement:TTS-882910'), true);
-    assert.equal(isValidSettlementSourceRef('bank_tx:VCB-99182736'), true);
-    assert.equal(isValidSettlementSourceRef('csv_payout:shopee_20261122.csv'), true);
-    assert.equal(isValidSettlementSourceRef('r2:payouts/2026/11/payout-01.json'), true);
-
-    for (const bad of [null, undefined, '', '   ', 'manual', 'test', 'none', 'n/a', 'staff', 'payout:test', 'bank_tx:manual', 'r2:none', 'short']) {
-      assert.equal(isValidSettlementSourceRef(bad), false, `Expected sourceRef ${String(bad)} to be rejected`);
-    }
-
+  it('D06: source-only settlement authority, removed manual endpoint and missing schema warning', async () => {
     const rawDb = buildTestDb();
-    const d1 = createD1(rawDb);
-    const analytics = new AnalyticsService();
-    const now = Date.now();
-
-    rawDb.exec(`
-      INSERT INTO shops (id, shop_id, channel, shop_name, auth_status, created_at, updated_at)
-      VALUES ('shop-d06', 'shop-d06', 'shopee', 'Shop D06', 'ACTIVE', ${now}, ${now});
-
-      INSERT INTO orders (id, shop_id, order_sn, channel, status, warehouse_status, total_amount, created_at, updated_at)
-      VALUES ('ord-d06-1', 'shop-d06', 'SN-D06-01', 'shopee', 'DELIVERED', 'DA_GIAO_HANG', 250000, ${now}, ${now}),
-             ('ord-d06-2', 'shop-d06', 'SN-D06-02', 'shopee', 'DELIVERED', 'DA_GIAO_HANG', 300000, ${now}, ${now});
-    `);
-
-    // 2. Reject VERIFIED_SETTLED without sourceRef
-    await assert.rejects(
-      async () =>
-        analytics.upsertOrderFinancials(d1, {
-          shopId: 'shop-d06',
-          orderSn: 'SN-D06-01',
-          settlementStatus: 'VERIFIED_SETTLED',
-          gmvAmount: 250000,
-          fixedFee: 20000,
-          netPayout: 230000,
-          sourceRef: null,
-          settledAtEpochMs: now,
-          operatorId: 'staff-01',
-          scopeShopIds: null,
-        }),
-      (err: any) => err instanceof AnalyticsError && err.code === 'SETTLEMENT_PROVENANCE_REQUIRED' && err.httpStatus === 400
-    );
-
-    // 3. Reject VERIFIED_SETTLED without explicit positive settledAtEpochMs (never auto-populates Date.now())
-    await assert.rejects(
-      async () =>
-        analytics.upsertOrderFinancials(d1, {
-          shopId: 'shop-d06',
-          orderSn: 'SN-D06-01',
-          settlementStatus: 'VERIFIED_SETTLED',
-          gmvAmount: 250000,
-          fixedFee: 20000,
-          netPayout: 230000,
-          sourceRef: 'shopee_payout:PAYOUT-20261122-001',
-          operatorId: 'staff-01',
-          scopeShopIds: null,
-        }),
-      (err: any) => err instanceof AnalyticsError && err.code === 'SETTLEMENT_PROVENANCE_REQUIRED' && err.httpStatus === 400
-    );
-
-    // 4. Reject VERIFIED_SETTLED without explicit numeric netPayout
-    await assert.rejects(
-      async () =>
-        analytics.upsertOrderFinancials(d1, {
-          shopId: 'shop-d06',
-          orderSn: 'SN-D06-01',
-          settlementStatus: 'VERIFIED_SETTLED',
-          gmvAmount: 250000,
-          fixedFee: 20000,
-          sourceRef: 'shopee_payout:PAYOUT-20261122-001',
-          settledAtEpochMs: now,
-          operatorId: 'staff-01',
-          scopeShopIds: null,
-        }),
-      (err: any) => err instanceof AnalyticsError && err.code === 'SETTLEMENT_PROVENANCE_REQUIRED' && err.httpStatus === 400
-    );
-
-    // 5. Reject VERIFIED_SETTLED on payout arithmetic mismatch or out-of-bounds payout
-    await assert.rejects(
-      async () =>
-        analytics.upsertOrderFinancials(d1, {
-          shopId: 'shop-d06',
-          orderSn: 'SN-D06-01',
-          settlementStatus: 'VERIFIED_SETTLED',
-          gmvAmount: 250000,
-          fixedFee: 20000,
-          netPayout: 245000, // Should be 230000
-          sourceRef: 'shopee_payout:PAYOUT-20261122-001',
-          settledAtEpochMs: now,
-          operatorId: 'staff-01',
-          scopeShopIds: null,
-        }),
-      (err: any) => err instanceof AnalyticsError && err.code === 'SETTLEMENT_AMOUNT_MISMATCH' && err.httpStatus === 400
-    );
-    await assert.rejects(
-      async () =>
-        analytics.upsertOrderFinancials(d1, {
-          shopId: 'shop-d06',
-          orderSn: 'SN-D06-01',
-          settlementStatus: 'VERIFIED_SETTLED',
-          gmvAmount: 250000,
-          netPayout: 300000, // > gmv
-          sourceRef: 'shopee_payout:PAYOUT-20261122-001',
-          settledAtEpochMs: now,
-          operatorId: 'staff-01',
-          scopeShopIds: null,
-        }),
-      (err: any) => err instanceof AnalyticsError && err.code === 'SETTLEMENT_AMOUNT_MISMATCH' && err.httpStatus === 400
-    );
-
-    // Zero rows persisted from all rejected VERIFIED_SETTLED calls
-    const countAfterRejects = rawDb.prepare('SELECT COUNT(*) as cnt FROM order_financials').get() as { cnt: number };
-    assert.equal(countAfterRejects.cnt, 0);
-
-    // 6. Save SN-D06-01 as VERIFIED_SETTLED with full provenance
-    await analytics.upsertOrderFinancials(d1, {
-      shopId: 'shop-d06',
-      orderSn: 'SN-D06-01',
-      settlementStatus: 'VERIFIED_SETTLED',
-      gmvAmount: 250000,
-      shopVoucher: 10000,
-      fixedFee: 12000,
-      serviceFee: 8000,
-      netPayout: 220000,
-      cogsSnapshot: 140000,
-      sourceRef: 'shopee_payout:PAYOUT-20261122-D06',
-      settledAtEpochMs: now,
-      operatorId: 'accountant-01',
-      scopeShopIds: null,
-    });
-
-    // 7. Save SN-D06-02 as MANUALLY_ENTERED_UNVERIFIED without platform proof; settled_at must stay null
-    await analytics.upsertOrderFinancials(d1, {
-      shopId: 'shop-d06',
-      orderSn: 'SN-D06-02',
-      settlementStatus: 'MANUALLY_ENTERED_UNVERIFIED',
-      gmvAmount: 300000,
-      otherFees: 30000,
-      netPayout: 270000,
-      cogsSnapshot: 180000,
-      operatorId: 'staff-01',
-      scopeShopIds: null,
-    });
-
-    const manualRow = rawDb
-      .prepare('SELECT settlement_status, source_ref, settled_at FROM order_financials WHERE order_sn = ?')
-      .get('SN-D06-02') as { settlement_status: string; source_ref: string | null; settled_at: number | null };
-    assert.equal(manualRow.settlement_status, 'MANUALLY_ENTERED_UNVERIFIED');
-    assert.equal(manualRow.source_ref, null);
-    assert.equal(manualRow.settled_at, null);
-
-    // 8. Overview & Cashflow aggregate honesty: MANUALLY_ENTERED_UNVERIFIED is NEVER counted as VERIFIED_SETTLED
-    const ov = await analytics.getSalesOverview(d1, { shopId: 'shop-d06', preset: 'today', now, scopeShopIds: null });
-    assert.equal(ov.totalOrders, 2);
-    assert.equal(ov.settledOrdersCount, 1);
-    assert.equal(ov.manuallyEnteredCount, 1);
-    assert.equal(ov.settlementStatus, 'MANUALLY_ENTERED_UNVERIFIED');
-
-    const settledOnlyOv = await analytics.getSalesOverview(d1, {
-      shopId: 'shop-d06',
-      preset: 'today',
-      now,
-      tab: 'SETTLED',
-      scopeShopIds: null,
-    });
-    assert.equal(settledOnlyOv.totalOrders, 1);
-    assert.equal(settledOnlyOv.settlementStatus, 'VERIFIED_SETTLED');
-
-    const cf = await analytics.getCashflowBreakdown(d1, { shopId: 'shop-d06', preset: 'today', now, scopeShopIds: null });
-    assert.equal(cf.verifiedCount, 1);
-    assert.equal(cf.settledOrdersCount, 1);
-    assert.equal(cf.manuallyEnteredCount, 1);
-    assert.equal(cf.settlementStatus, 'MANUALLY_ENTERED_UNVERIFIED');
-
-    // 9. HTTP route tests: 400 on bad VERIFIED_SETTLED, 200 on snake_case provenance + MANUALLY_ENTERED_UNVERIFIED
-    const app = new Hono<{ Bindings: any; Variables: any }>();
-    app.use('*', async (c, next) => {
-      c.env = { DB: d1 };
-      c.set('staffClaims', {
-        sub: 'staff-d06',
-        role: 'ADMIN',
-        allowedShopIds: ['*'],
-        tenantId: 'default',
-      });
-      return next();
-    });
-    app.route(
-      '/api/v1/analytics',
-      createAnalyticsRoutes({
-        service: analytics,
-        enforceRbac: () => {},
-        isForbiddenError: () => false,
-      })
-    );
-
-    const badRouteRes = await app.request('/api/v1/analytics/settlements', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        shop_id: 'shop-d06',
-        order_sn: 'SN-D06-02',
-        settlement_status: 'VERIFIED_SETTLED',
-        gmv_amount: 300000,
-        net_payout: 270000,
-      }),
-    });
-    assert.equal(badRouteRes.status, 400);
-
-    const snakeOkRes = await app.request('/api/v1/analytics/settlements', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        shop_id: 'shop-d06',
-        order_sn: 'SN-D06-02',
-        settlement_status: 'VERIFIED_SETTLED',
-        gmv_amount: 300000,
-        other_fees: 30000,
-        net_payout: 270000,
-        source_ref: 'bank_tx:VCB-20261122-D06',
-        settled_at: now,
-      }),
-    });
-    assert.equal(snakeOkRes.status, 200);
-    const snakeJson = await snakeOkRes.json();
-    assert.equal(snakeJson.success, true);
-    assert.equal(snakeJson.data.settlementStatus, 'VERIFIED_SETTLED');
-
-    // 10. Pre-0009 (0001..0008 only): write fails closed with 503 MIGRATION_0009_REQUIRED, reads stay 200 fallback
-    const pre0009RawDb = buildTestDb('0008');
-    const pre0009D1 = createD1(pre0009RawDb);
-    pre0009RawDb.exec(`
-      INSERT INTO shops (id, shop_id, channel, shop_name, auth_status, created_at, updated_at)
-      VALUES ('shop-pre', 'shop-pre', 'shopee', 'Shop Pre0009', 'ACTIVE', ${now}, ${now});
-      INSERT INTO orders (id, shop_id, order_sn, channel, status, warehouse_status, total_amount, created_at, updated_at)
-      VALUES ('ord-pre', 'shop-pre', 'SN-PRE-01', 'shopee', 'DELIVERED', 'DA_GIAO_HANG', 200000, ${now}, ${now});
-    `);
-
-    const preAnalytics = new AnalyticsService();
-    const preApp = new Hono<{ Bindings: any; Variables: any }>();
-    preApp.use('*', async (c, next) => {
-      c.env = { DB: pre0009D1 };
-      c.set('staffClaims', { sub: 'staff-pre', role: 'ADMIN', allowedShopIds: ['*'], tenantId: 'default' });
-      return next();
-    });
-    preApp.route(
-      '/api/v1/analytics',
-      createAnalyticsRoutes({
-        service: preAnalytics,
-        enforceRbac: () => {},
-        isForbiddenError: () => false,
-      })
-    );
-
-    const preWriteRes = await preApp.request('/api/v1/analytics/settlements', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        shopId: 'shop-pre',
-        orderSn: 'SN-PRE-01',
-        settlementStatus: 'MANUALLY_ENTERED_UNVERIFIED',
-        gmvAmount: 200000,
-        netPayout: 180000,
-      }),
-    });
-    assert.equal(preWriteRes.status, 503);
-    const preWriteJson = await preWriteRes.json();
-    assert.equal(preWriteJson.success, false);
-    assert.equal(preWriteJson.error.code, 'MIGRATION_0009_REQUIRED');
-
-    const preOvRes = await preApp.request('/api/v1/analytics/overview?preset=today');
-    assert.equal(preOvRes.status, 200);
-    const preOvJson = await preOvRes.json();
-    assert.equal(preOvJson.data.settlementStatus, 'MISSING_SOURCE');
-    assert.equal(preOvJson.data.migrationWarning, 'MIGRATION_0009_PENDING_ORDER_FINANCIALS');
-
-    const preCfRes = await preApp.request('/api/v1/analytics/cashflow-breakdown?preset=today');
-    assert.equal(preCfRes.status, 200);
-    const preCfJson = await preCfRes.json();
-    assert.equal(preCfJson.data.settlementStatus, 'MISSING_SOURCE');
-
-    // 11. FE sales-report.js provenance UI contract check
-    const salesReportPath = path.resolve(import.meta.dirname, '../../apps/fe/js/analytics/sales-report.js');
-    const salesReportJs = readFileSync(salesReportPath, 'utf8');
-    assert.ok(salesReportJs.includes('data-settlement-badge="MANUALLY_ENTERED_UNVERIFIED"'));
-    assert.ok(salesReportJs.includes('<option value="MANUALLY_ENTERED_UNVERIFIED" selected>'));
-    assert.ok(salesReportJs.includes('id="r35-settle-source-ref"'));
-    assert.ok(salesReportJs.includes('id="r35-settle-settled-at"'));
-    assert.ok(salesReportJs.includes('id="r35-settle-order-sn"'));
-    assert.ok(salesReportJs.includes('id="r35-settle-shop-id"'));
-    assert.ok(salesReportJs.includes('id="r35-settle-net-payout"'));
-    assert.ok(salesReportJs.includes('id="r35-btn-save-settlement"'));
+    try {
+      const d1 = createD1(rawDb), analytics = new AnalyticsService(), now = Date.now();
+      rawDb.exec(`INSERT INTO shops(id,shop_id,channel,shop_name,auth_status,created_at,updated_at)
+        VALUES ('shop-d06','shop-d06','shopee','Fixture','ACTIVE',${now},${now});
+        INSERT INTO orders(id,shop_id,order_sn,channel,status,warehouse_status,total_amount,currency,created_at,updated_at)
+        VALUES ('ord-d06','shop-d06','SN-D06','shopee','DELIVERED','DA_GIAO_HANG',250000,'VND',${now},${now});
+        INSERT INTO order_financials(order_sn,shop_id,channel,settlement_status,net_payout,source_ref,settled_at,updated_at)
+        VALUES ('SN-D06','shop-d06','shopee','VERIFIED_SETTLED',240000,'shopee_payout:old-ref',${now},${now});`);
+      const q={scopeShopIds:['shop-d06'],preset:'today',now};
+      assert.equal((await analytics.getSalesOverview(d1,q)).actualIncomeSubtotal,null);
+      assert.equal((await analytics.getCashflowBreakdown(d1,{...q,tab:'SETTLED'})).totalOrders,0);
+      const app = new Hono<{Bindings:any;Variables:any}>();
+      app.use('*',async(c,next)=>{c.env={DB:d1};c.set('staffClaims',{sub:'fixture',role:'ADMIN',allowedShopIds:['*'],tenantId:'default'});await next();});
+      app.route('/api/v1/analytics',createAnalyticsRoutes({service:analytics,enforceRbac:()=>{},isForbiddenError:()=>false}));
+      const removed=await app.request('/api/v1/analytics/settlements',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({shopId:'shop-d06',orderSn:'SN-D06',netPayout:1,settlementStatus:'VERIFIED_SETTLED'})});
+      assert.equal(removed.status,404);
+      assert.equal((rawDb.prepare("SELECT net_payout FROM order_financials WHERE order_sn='SN-D06'").get() as any).net_payout,240000);
+      assert.equal(typeof (analytics as any).upsertOrderFinancials,'undefined');
+      await analytics.recordSourceSettlementEvent(d1,{channel:'shopee',shopId:'shop-d06',orderSn:'SN-D06',sourceEventId:'fixture-d06',sourceDigest:'c'.repeat(64),sourceRef:'shopee_payout:fixture-d06',eventKind:'INITIAL_SETTLEMENT',amountVnd:230000,occurredAt:now,expectedRevision:0,scopeShopIds:['shop-d06']});
+      assert.equal((await analytics.getSalesOverview(d1,q)).netPayout,230000);
+      assert.equal((await analytics.getSalesOverview(d1,{...q,channel:'lazada'})).sourceIncomeSubtotal,null);
+      const response=await app.request('/api/v1/analytics/cashflow-breakdown?preset=today&tab=settled');
+      assert.equal(response.status,200);
+      assert.equal((await response.json() as any).data.netPayout,230000);
+      const pre=buildTestDb('0008');
+      try {
+        const preReport=await new AnalyticsService().getSalesOverview(createD1(pre),{scopeShopIds:null,preset:'today',now});
+        assert.equal(preReport.migrationWarning,'MIGRATION_0017_REQUIRED');
+        assert.equal(preReport.settlementStatus,'MISSING_SOURCE');
+        assert.equal(preReport.netPayout,null);
+      }finally{pre.close();}
+    } finally {rawDb.close();}
   });
 });

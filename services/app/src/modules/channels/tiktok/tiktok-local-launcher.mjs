@@ -19,7 +19,7 @@
 import http from 'node:http';
 import { closeSync, existsSync, lstatSync, mkdirSync, openSync, readFileSync, renameSync, statSync, writeFileSync, writeSync } from 'node:fs';
 import { spawn } from 'node:child_process';
-import { randomBytes } from 'node:crypto';
+import { createHmac, randomBytes } from 'node:crypto';
 import { registerHooks } from 'node:module';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -76,6 +76,7 @@ const {
   observeExistingSellerCenterTabOrders,
   readSellerCenterCatalogEnvelope,
   postObservedCatalogEnvelope,
+  readSellerCenterFinanceViaCdp,
   validateLoopbackCdpUrl,
 } = endpointReaderMod;
 
@@ -885,6 +886,7 @@ export function createTikTokLocalLauncher({
   hostLabel = 'OWNER_LOCAL_CHROME_BRIDGE',
   allowedOrigins = DEFAULT_ALLOWED_ORIGINS,
   apiBaseUrl = process.env.OMIHUB_API_BASE_URL || DEFAULT_OMIHUB_API_BASE_URL,
+  financeBridgeSecret = undefined,
   catalogCollectorKey = undefined,
   secretDpapiPath = undefined,
   noDefaultDpapi = false,
@@ -894,7 +896,9 @@ export function createTikTokLocalLauncher({
   observeTabOrders = observeExistingSellerCenterTabOrders,
   readCatalogEnvelope = readSellerCenterCatalogEnvelope,
   postCatalogEnvelope = postObservedCatalogEnvelope,
+  readFinanceViaCdp = readSellerCenterFinanceViaCdp,
   catalogFetcher = undefined,
+  financeFetcher = undefined,
   backoffScheduleMs = DEFAULT_WAIT_BACKOFF_MS,
   catalogRetryBackoffMs = DEFAULT_CATALOG_RETRY_BACKOFF_MS,
   catalogPageDelayMs = DEFAULT_CATALOG_PAGE_DELAY_MS,
@@ -912,6 +916,9 @@ export function createTikTokLocalLauncher({
   }
 
   const bridgeSecretEnv = String(process.env.TIKTOK_BRIDGE_SECRET || '');
+  const effectiveFinanceSecret = String(
+    financeBridgeSecret !== undefined ? financeBridgeSecret || '' : bridgeSecretEnv
+  ).trim();
   const envCollectorKey = String(
     process.env.OMIHUB_TIKTOK_CATALOG_BRIDGE_SECRET || process.env.TIKTOK_CATALOG_BRIDGE_SECRET || ''
   );
@@ -1864,6 +1871,107 @@ export function createTikTokLocalLauncher({
         } finally {
           catalogSyncInFlightByShopId.delete(cleanShopId);
         }
+      }
+
+      if (url.pathname === '/api/local/tiktok/finance/sync') {
+        const rawLimit = body?.limit !== undefined ? Number(body.limit) : 20;
+        const limit = Math.min(20, Math.max(1, Number.isInteger(rawLimit) ? rawLimit : 20));
+        const includeUnsettled = body?.includeUnsettled !== false;
+        const includeBuyerOrders = body?.includeBuyerOrders !== false;
+        const dryRun = body?.dryRun === true;
+
+        const entry = registry.getEntry(cleanShopId);
+        const port = Number.isInteger(entry?.cdpPort) ? entry.cdpPort : DEFAULT_BASE_CDP_PORT;
+        const cdpUrl = validateLoopbackCdpUrl(`http://127.0.0.1:${port}`);
+
+        let financeResult;
+        try {
+          financeResult = await readFinanceViaCdp({
+            cdpUrl,
+            shopId: cleanShopId,
+            limit,
+            includeUnsettled,
+            includeBuyerOrders,
+          });
+        } catch (err) {
+          const msg = err?.message || 'FINANCE_READ_FAILED';
+          return sendError(res, 502, msg, `Failed to read TikTok Seller Center finance data: ${msg}`, reqOrigin);
+        }
+
+        let syncedCount = 0;
+        let replayedCount = 0;
+        let blockers = [];
+
+        if (!dryRun) {
+          const secret = effectiveFinanceSecret;
+          if (!secret || secret.length < 32) {
+            return sendError(
+              res,
+              503,
+              'BRIDGE_SECRET_NOT_CONFIGURED',
+              'TIKTOK_BRIDGE_SECRET (min 32 chars) is required for live Core finance sync.',
+              reqOrigin
+            );
+          }
+
+          const rawPayload = JSON.stringify({
+            shopId: cleanShopId,
+            statementVersion: financeResult.statementVersion,
+            parsedTransactions: financeResult.parsedTransactions,
+            buyerObservations: financeResult.buyerObservations,
+          });
+
+          const timestamp = String(Math.floor(Date.now() / 1000));
+          const nonce = randomBytes(16).toString('hex');
+          const signature = createHmac('sha256', secret)
+            .update(timestamp + '.' + nonce + '.' + rawPayload, 'utf8')
+            .digest('hex');
+
+          let postRes;
+          try {
+            const doFetch = financeFetcher ?? fetch;
+            postRes = await doFetch(effectiveApiBaseUrl + '/api/internal/tiktok-bridge/finance', {
+              method: 'POST',
+              headers: {
+                'Content-Type': 'application/json',
+                'X-OmiHub-Bridge-Timestamp': timestamp,
+                'X-OmiHub-Bridge-Nonce': nonce,
+                'X-OmiHub-Bridge-Signature': signature,
+              },
+              body: rawPayload,
+            });
+          } catch (err) {
+            return sendError(res, 502, 'CORE_POST_FAILED', `Failed to connect to OmiHub Core: ${err?.message}`, reqOrigin);
+          }
+
+          const postJson = await postRes.json().catch(() => ({}));
+          if (!postRes.ok) {
+            return sendError(res, postRes.status, postJson?.error?.code || 'CORE_REJECTED', postJson?.error?.message || 'OmiHub Core rejected finance ingest.', reqOrigin);
+          }
+
+          syncedCount = postJson?.data?.syncedCount ?? 0;
+          replayedCount = postJson?.data?.replayedCount ?? 0;
+          blockers = postJson?.data?.blockers ?? [];
+        }
+
+        return sendJson(res, 200, {
+          ok: true,
+          success: true,
+          data: {
+            shopId: cleanShopId,
+            verifiedSellerId: financeResult.identity?.sellerId ?? cleanShopId,
+            statementVersion: financeResult.statementVersion,
+            scannedRecords: financeResult.scannedRecords,
+            settledCount: financeResult.settledCount,
+            unsettledSkippedCount: financeResult.unsettledSkippedCount,
+            buyerObservationsCount: financeResult.buyerObservationsCount,
+            feeTreesCount: financeResult.feeTreesCount,
+            syncedCount,
+            replayedCount,
+            dryRun,
+            blockers,
+          },
+        }, reqOrigin);
       }
 
       if (url.pathname === '/api/local/tiktok/cancel') {

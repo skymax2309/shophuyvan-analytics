@@ -150,6 +150,25 @@ export function parseLazadaAmount(raw: unknown): { present: boolean; value: numb
   return { present: true, value: Math.round(parsed) };
 }
 
+/**
+ * Signed integer VND parser for Lazada finance transactions (fees, refunds, adjustments may be negative).
+ */
+export function parseLazadaSignedAmount(raw: unknown): { present: boolean; value: number | null } {
+  if (raw === undefined || raw === null) return { present: false, value: null };
+  if (typeof raw === 'number') {
+    if (!Number.isFinite(raw)) return { present: false, value: null };
+    const rounded = Math.round(raw);
+    return Number.isSafeInteger(rounded) ? { present: true, value: rounded === 0 ? 0 : rounded } : { present: false, value: null };
+  }
+  const trimmed = String(raw).trim();
+  if (!trimmed) return { present: false, value: null };
+  const cleaned = trimmed.replace(/,/g, '');
+  const parsed = Number(cleaned);
+  if (!Number.isFinite(parsed)) return { present: false, value: null };
+  const rounded = Math.round(parsed);
+  return Number.isSafeInteger(rounded) ? { present: true, value: rounded === 0 ? 0 : rounded } : { present: false, value: null };
+}
+
 export function normalizeLazadaStatus(raw: unknown): string {
   const s = String(raw ?? '').trim().toUpperCase();
   if (!s) return '';
@@ -492,6 +511,20 @@ export class LazadaOmsConnector implements IChannelConnector {
     }
     if (!accessToken) {
       throw new Error(`LAZADA_CHAT_TOKEN_MISSING: Missing accessToken for shop ${shopId}.`);
+    }
+    return { appKey, appSecret, shopId, accessToken };
+  }
+
+  private requireShopAuth(auth: ChannelAuthContext): {
+    appKey: string;
+    appSecret: string;
+    shopId: string;
+    accessToken: string;
+  } {
+    const { appKey, appSecret, shopId } = this.requireOmsCredentials(auth.credentials);
+    const accessToken = (auth.tokens?.accessToken ?? '').trim();
+    if (!accessToken) {
+      throw new Error(`LAZADA_ACCESS_TOKEN_MISSING: Missing accessToken for shop ${shopId}.`);
     }
     return { appKey, appSecret, shopId, accessToken };
   }
@@ -1648,6 +1681,114 @@ export class LazadaOmsConnector implements IChannelConnector {
       },
     });
     return true;
+  }
+
+  /**
+   * Fetch payout status summary from Lazada Open Platform.
+   * Path: /finance/payout/status/get
+   * Parameter: created_after (ISO string YYYY-MM-DD)
+   */
+  async fetchPayoutStatus(auth: ChannelAuthContext, createdAfterIso: string): Promise<any> {
+    const { appKey, appSecret, accessToken } = this.requireShopAuth(auth);
+    return this.callSignedLazadaEndpoint({
+      baseUrl: LAZADA_VN_API_BASE_URL,
+      apiPath: '/finance/payout/status/get',
+      method: 'GET',
+      appKey,
+      appSecret,
+      accessToken,
+      apiParams: {
+        created_after: createdAfterIso,
+      },
+    });
+  }
+
+  /**
+   * Fetch transaction details from Lazada Open Platform.
+   * Path: /finance/transaction/details/get
+   */
+  async fetchTransactionDetails(
+    auth: ChannelAuthContext,
+    params: {
+      startTime: string;
+      endTime: string;
+      transType?: string;
+      tradeOrderId?: string;
+      limit?: number;
+      offset?: number;
+    }
+  ): Promise<any> {
+    const { appKey, appSecret, accessToken } = this.requireShopAuth(auth);
+    return this.callSignedLazadaEndpoint({
+      baseUrl: LAZADA_VN_API_BASE_URL,
+      apiPath: '/finance/transaction/details/get',
+      method: 'GET',
+      appKey,
+      appSecret,
+      accessToken,
+      apiParams: {
+        start_time: params.startTime,
+        end_time: params.endTime,
+        ...(params.transType ? { trans_type: params.transType } : {}),
+        ...(params.tradeOrderId ? { trade_order_id: params.tradeOrderId } : {}),
+        ...(params.limit ? { limit: params.limit } : {}),
+        ...(params.offset !== undefined ? { offset: params.offset } : {}),
+      },
+    });
+  }
+
+  /**
+   * Probe whether current credentials/tokens have permission for Lazada finance endpoints.
+   * Read-only; checks environment ('test' vs 'live') and surfaces permission or token error.
+   */
+  async probeFinancePermission(
+    auth: ChannelAuthContext
+  ): Promise<{
+    granted: boolean;
+    status: 'GRANTED' | 'PERMISSION_MISSING' | 'TOKEN_REQUIRED' | 'TEST_ENV_UNVERIFIED' | 'PROBE_FAILED' | 'REAUTH_REQUIRED';
+    code?: string;
+    message?: string;
+  }> {
+    if (auth.credentials?.environment === 'test') {
+      return {
+        granted: false,
+        status: 'TEST_ENV_UNVERIFIED',
+        code: 'LAZADA_TEST_ENV',
+        message: 'Lazada shop is in test environment; live finance endpoints are not accessible in test sandbox.',
+      };
+    }
+    try {
+      const nowMs = Date.now();
+      const sevenDaysAgo = new Date(nowMs - 7 * 24 * 60 * 60 * 1000).toISOString().slice(0, 10);
+      const today = new Date(nowMs).toISOString().slice(0, 10);
+      const res = await this.fetchTransactionDetails(auth, {
+        startTime: sevenDaysAgo,
+        endTime: today,
+        limit: 1,
+      });
+      if (res?.code === '0' || Array.isArray(res?.data)) {
+        return { granted: true, status: 'GRANTED' };
+      }
+      return { granted: false, status: 'PROBE_FAILED', code: String(res?.code || 'UNKNOWN'), message: res?.message || 'Unknown response' };
+    } catch (err: any) {
+      const code = String(err.lazadaCode || err.code || '').toLowerCase();
+      const msg = err.message || '';
+      if (
+        code.includes('access') ||
+        code.includes('permission') ||
+        code.includes('scope') ||
+        code.includes('insignifican') ||
+        code.includes('forbidden') ||
+        msg.toLowerCase().includes('permission') ||
+        msg.toLowerCase().includes('scope')
+      ) {
+        return { granted: false, status: 'PERMISSION_MISSING', code: err.lazadaCode || 'ACCESS_DENIED', message: msg };
+      }
+      if (code.includes('token') || code.includes('auth') || code.includes('illegal') || msg.toLowerCase().includes('token')) {
+        return { granted: false, status: 'REAUTH_REQUIRED', code: err.lazadaCode || 'TOKEN_INVALID', message: msg };
+      }
+      return { granted: false, status: 'PROBE_FAILED', code: err.lazadaCode || 'PROBE_FAILED', message: msg };
+    }
   }
 
   async healthCheck(): Promise<ChannelHealthStatus> {

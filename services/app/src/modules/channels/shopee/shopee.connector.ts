@@ -1222,6 +1222,125 @@ export class ShopeeConnector implements IChannelConnector {
     });
   }
 
+  /**
+   * Fetch escrow detail for a single order from Shopee Open Platform V2.
+   * Path: /api/v2/payment/get_escrow_detail
+   */
+  async fetchOrderEscrowDetail(auth: ChannelAuthContext, orderSn: string): Promise<any> {
+    const { partnerId, partnerKey, shopId, accessToken, baseUrl } = this.requireShopAuth(auth);
+    const path = '/api/v2/payment/get_escrow_detail';
+    const timestamp = Math.floor(Date.now() / 1000);
+    const sign = await signShopeeShopApi({
+      partnerId,
+      partnerKey,
+      path,
+      timestamp,
+      accessToken,
+      shopId,
+    });
+
+    const url = new URL(`${baseUrl}${path}`);
+    url.searchParams.set('partner_id', partnerId);
+    url.searchParams.set('timestamp', String(timestamp));
+    url.searchParams.set('access_token', accessToken);
+    url.searchParams.set('shop_id', shopId);
+    url.searchParams.set('sign', sign);
+    url.searchParams.set('order_sn', orderSn);
+
+    const res = await this.fetcher(url.toString(), { method: 'GET' });
+    const json = (await res.json().catch(() => ({}))) as any;
+    if (!res.ok || json?.error) {
+      const err = new Error(`SHOPEE_ESCROW_DETAIL_FAILED: ${json?.error || res.status} - ${json?.message || 'Unknown error'}`);
+      (err as any).shopeeError = json?.error;
+      (err as any).shopeeMessage = json?.message;
+      (err as any).httpStatus = res.status;
+      throw err;
+    }
+    return json.response ?? json;
+  }
+
+  /**
+   * Fetch escrow list (orders with escrow released) from Shopee Open Platform V2.
+   * Path: /api/v2/payment/get_escrow_list
+   */
+  async fetchEscrowList(
+    auth: ChannelAuthContext,
+    params: { releaseTimeFrom: number; releaseTimeTo: number; pageSize?: number; pageNo?: number }
+  ): Promise<any> {
+    const { partnerId, partnerKey, shopId, accessToken, baseUrl } = this.requireShopAuth(auth);
+    const path = '/api/v2/payment/get_escrow_list';
+    const timestamp = Math.floor(Date.now() / 1000);
+    const sign = await signShopeeShopApi({
+      partnerId,
+      partnerKey,
+      path,
+      timestamp,
+      accessToken,
+      shopId,
+    });
+
+    const url = new URL(`${baseUrl}${path}`);
+    url.searchParams.set('partner_id', partnerId);
+    url.searchParams.set('timestamp', String(timestamp));
+    url.searchParams.set('access_token', accessToken);
+    url.searchParams.set('shop_id', shopId);
+    url.searchParams.set('sign', sign);
+    url.searchParams.set('release_time_from', String(params.releaseTimeFrom));
+    url.searchParams.set('release_time_to', String(params.releaseTimeTo));
+    if (params.pageSize) url.searchParams.set('page_size', String(params.pageSize));
+    if (params.pageNo) url.searchParams.set('page_no', String(params.pageNo));
+
+    const res = await this.fetcher(url.toString(), { method: 'GET' });
+    const json = (await res.json().catch(() => ({}))) as any;
+    if (!res.ok || json?.error) {
+      const err = new Error(`SHOPEE_ESCROW_LIST_FAILED: ${json?.error || res.status} - ${json?.message || 'Unknown error'}`);
+      (err as any).shopeeError = json?.error;
+      (err as any).shopeeMessage = json?.message;
+      (err as any).httpStatus = res.status;
+      throw err;
+    }
+    return json.response ?? json;
+  }
+
+  /**
+   * Probe whether current tokens have permission for finance/escrow APIs.
+   * Read-only live test; does not mutate any DB state.
+   */
+  async probeFinancePermission(
+    auth: ChannelAuthContext,
+    sampleOrderSn?: string
+  ): Promise<{
+    granted: boolean;
+    status: 'GRANTED' | 'PERMISSION_MISSING' | 'TOKEN_REQUIRED' | 'PROBE_FAILED' | 'REAUTH_REQUIRED';
+    code?: string;
+    message?: string;
+  }> {
+    try {
+      if (sampleOrderSn) {
+        await this.fetchOrderEscrowDetail(auth, sampleOrderSn);
+      } else {
+        const nowSec = Math.floor(Date.now() / 1000);
+        await this.fetchEscrowList(auth, { releaseTimeFrom: nowSec - 86400, releaseTimeTo: nowSec, pageSize: 1 });
+      }
+      return { granted: true, status: 'GRANTED' };
+    } catch (err: any) {
+      const shopeeError = String(err.shopeeError || err.message || '').toLowerCase();
+      const msg = err.shopeeMessage || err.message || '';
+      if (
+        shopeeError.includes('permission') ||
+        shopeeError.includes('scope') ||
+        shopeeError.includes('forbidden') ||
+        shopeeError.includes('no_access')
+      ) {
+        return { granted: false, status: 'PERMISSION_MISSING', code: err.shopeeError || 'error_permission', message: msg };
+      }
+      if (shopeeError.includes('token') || shopeeError.includes('auth') || shopeeError.includes('expired')) {
+        return { granted: false, status: 'REAUTH_REQUIRED', code: err.shopeeError || 'error_auth', message: msg };
+      }
+      return { granted: false, status: 'PROBE_FAILED', code: err.shopeeError || 'error_probe', message: msg };
+    }
+  }
+
   async healthCheck(): Promise<ChannelHealthStatus> {
     return {
       channelId: this.manifest.channelId,

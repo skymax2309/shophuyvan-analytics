@@ -94,9 +94,18 @@ window.currentOrderSubStatus = window.currentOrderSubStatus || 'chua-xu-ly';
       return new Date(utc + (3600000 * 7));
     }
 
+    function normalizeFilterPreset(filter) {
+      if (filter === '7days' || filter === '7-ngay') return '7d';
+      if (filter === '30days' || filter === '30-ngay') return '30d';
+      if (filter === 'hom-nay') return 'today';
+      if (filter === 'hom-qua') return 'yesterday';
+      return filter || '7d';
+    }
+
     // DATE FILTER (Dynamic real date calculation & delegation to real D1 sales report)
     function setDateFilter(filter, el) {
-      state.activeDateFilter = filter;
+      const normalized = normalizeFilterPreset(filter);
+      state.activeDateFilter = normalized;
       if (el) {
         document.querySelectorAll('.date-pill').forEach(b => b.classList.remove('active'));
         el.classList.add('active');
@@ -106,20 +115,20 @@ window.currentOrderSubStatus = window.currentOrderSubStatus || 'chua-xu-ly';
       const vnNow = getVnNow();
       const todayStr = formatVnDate(vnNow);
 
-      if (filter === 'today') {
+      if (normalized === 'today') {
         if (display) display.innerText = `${todayStr} — ${todayStr}`;
         if (sub) sub.innerText = `Hôm nay (${todayStr})`;
-      } else if (filter === 'yesterday') {
+      } else if (normalized === 'yesterday') {
         const yest = new Date(vnNow.getTime() - 86400000);
         const yestStr = formatVnDate(yest);
         if (display) display.innerText = `${yestStr} — ${yestStr}`;
         if (sub) sub.innerText = `Hôm qua (${yestStr})`;
-      } else if (filter === '7days') {
+      } else if (normalized === '7d') {
         const d7 = new Date(vnNow.getTime() - 6 * 86400000);
         const d7Str = formatVnDate(d7);
         if (display) display.innerText = `${d7Str} — ${todayStr}`;
         if (sub) sub.innerText = `${d7Str} - ${todayStr} (7 ngày)`;
-      } else if (filter === '30days') {
+      } else if (normalized === '30d') {
         const d30 = new Date(vnNow.getTime() - 29 * 86400000);
         const d30Str = formatVnDate(d30);
         if (display) display.innerText = `${d30Str} — ${todayStr}`;
@@ -128,7 +137,7 @@ window.currentOrderSubStatus = window.currentOrderSubStatus || 'chua-xu-ly';
 
       // Delegate to real D1 sales analytics if loaded
       if (window.OmiHubSalesReport && typeof window.OmiHubSalesReport.setPreset === 'function') {
-        window.OmiHubSalesReport.setPreset(filter);
+        window.OmiHubSalesReport.setPreset(normalized);
       } else if (window.__OMIHUB_LIVE_STATE__?.stats) {
         const s = window.__OMIHUB_LIVE_STATE__.stats;
         const ordEl = document.getElementById('metric-orders');
@@ -137,15 +146,22 @@ window.currentOrderSubStatus = window.currentOrderSubStatus || 'chua-xu-ly';
         if (revEl) revEl.innerText = (typeof s.todayGmv === 'number' ? s.todayGmv : 0).toLocaleString('vi-VN') + ' ₫';
       }
 
-      showToast('Đã chọn khoảng thời gian: ' + (el ? el.innerText : filter));
+      showToast('Đã chọn khoảng thời gian: ' + (el ? el.innerText : (normalized === '7d' ? '7 ngày qua' : normalized === '30d' ? '30 ngày qua' : normalized)));
     }
 
     function updateMetrics(rev, prof, ret, ord) {
-      document.getElementById('metric-revenue').innerText = rev.toLocaleString('vi-VN');
-      document.getElementById('metric-profit').innerText = (prof >= 0 ? '+' : '') + prof.toLocaleString('vi-VN');
-      document.getElementById('metric-returns').innerText = ret.toLocaleString('vi-VN');
-      document.getElementById('metric-orders').innerText = ord.toLocaleString('vi-VN');
-      document.getElementById('profit-total-revenue').innerText = rev.toLocaleString('vi-VN') + ' đ';
+      // Do not overwrite real D1 verified analytics metrics if OmiHubSalesReport is active
+      if (window.OmiHubSalesReport && typeof window.OmiHubSalesReport.getState === 'function' && window.OmiHubSalesReport.getState()._loaded) {
+        return;
+      }
+      const revEl = document.getElementById('metric-revenue');
+      if (revEl && rev !== undefined) revEl.innerText = Number(rev || 0).toLocaleString('vi-VN') + ' ₫';
+      const profEl = document.getElementById('metric-profit');
+      if (profEl && prof !== undefined) profEl.innerText = (prof >= 0 ? '+' : '-') + Math.abs(Number(prof || 0)).toLocaleString('vi-VN') + ' ₫';
+      const retEl = document.getElementById('metric-returns');
+      if (retEl && ret !== undefined) retEl.innerText = Number(ret || 0).toLocaleString('vi-VN');
+      const ordEl = document.getElementById('metric-orders');
+      if (ordEl && ord !== undefined) ordEl.innerText = Number(ord || 0).toLocaleString('vi-VN');
     }
 
     // ORDER VIEW FILTERING
@@ -1646,8 +1662,8 @@ window.currentOrderSubStatus = window.currentOrderSubStatus || 'chua-xu-ly';
       setTimeout(() => showToast('Kết nối ' + s + ' thành công!'), 1500);
     }
     function applyCustomDate() {
-      const fInput = document.getElementById('input-date-from');
-      const tInput = document.getElementById('input-date-to');
+      const fInput = document.getElementById('input-date-from') || document.getElementById('r35-sales-from');
+      const tInput = document.getElementById('input-date-to') || document.getElementById('r35-sales-to');
       const f = fInput ? fInput.value : '';
       const t = tInput ? tInput.value : '';
       const activeDateEl = document.getElementById('active-date-display');

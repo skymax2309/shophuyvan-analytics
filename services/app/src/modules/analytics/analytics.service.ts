@@ -28,14 +28,6 @@ export type SettlementStatus =
   | 'ESTIMATED'
   | 'PENDING'
   | 'MISSING_SOURCE';
-export const SETTLEMENT_STATUSES: ReadonlyArray<SettlementStatus> = [
-  'VERIFIED_SETTLED',
-  'MANUALLY_ENTERED_UNVERIFIED',
-  'ESTIMATED',
-  'PENDING',
-  'MISSING_SOURCE',
-];
-
 export type GmvSourceStatus = SettlementStatus | 'ORDER_GMV_UNRECONCILED';
 
 const SETTLEMENT_SOURCE_REF_RE =
@@ -203,43 +195,6 @@ export interface SalesOverviewParams extends ReportParams {
   readonly tab?: SettlementTab;
 }
 
-export interface OrderFinancialsInput {
-  readonly shopId: string;
-  readonly orderSn: string;
-  readonly channel?: string;
-  readonly settlementStatus: SettlementStatus;
-  readonly gmvAmount?: number;
-  readonly productDiscount?: number;
-  readonly shopVoucher?: number;
-  readonly taxWithheld?: number;
-  readonly fixedFee?: number;
-  readonly serviceFee?: number;
-  readonly paymentFee?: number;
-  readonly affiliateFee?: number;
-  readonly otherFees?: number;
-  readonly netPayout?: number | null;
-  readonly cogsSnapshot?: number | null;
-  readonly operatingCosts?: number;
-  readonly sourceRef?: string | null;
-  readonly settledAtEpochMs?: number | null;
-  readonly settledAt?: number | null;
-  readonly operatorId: string;
-  readonly scopeShopIds?: ReadonlyArray<string> | null;
-}
-
-const FINANCIAL_AMOUNT_FIELDS = [
-  ['gmvAmount', 'gmv_amount'],
-  ['productDiscount', 'product_discount'],
-  ['shopVoucher', 'shop_voucher'],
-  ['taxWithheld', 'tax_withheld'],
-  ['fixedFee', 'fixed_fee'],
-  ['serviceFee', 'service_fee'],
-  ['paymentFee', 'payment_fee'],
-  ['affiliateFee', 'affiliate_fee'],
-  ['otherFees', 'other_fees'],
-  ['operatingCosts', 'operating_costs'],
-] as const;
-
 function placeholders(count: number): string {
   return Array.from({ length: count }, () => '?').join(', ');
 }
@@ -248,9 +203,156 @@ function numberOrNull(value: unknown): number | null {
   return value === null || value === undefined ? null : Number(value);
 }
 
-function isMissingOrderFinancialsTable(err: unknown): boolean {
-  const msg = String((err as { message?: unknown })?.message ?? err ?? '');
-  return /no such table:\s*order_financials/i.test(msg);
+export function normalizeSettlementTab(value: unknown): SettlementTab {
+  if (value === undefined || value === null || value === '') return 'ALL';
+  switch (typeof value === 'string' ? value.trim().toUpperCase() : '') {
+    case 'ALL': return 'ALL';
+    case 'PENDING':
+    case 'PENDING_SETTLEMENT': return 'PENDING_SETTLEMENT';
+    case 'SETTLED': return 'SETTLED';
+    case 'CANCELLED':
+    case 'CANCELED': return 'CANCELLED';
+    default: throw new AnalyticsError('INVALID_SETTLEMENT_TAB', 400, 'Unknown settlement tab.');
+  }
+}
+
+/** Same order-created cohort in overview, cashflow, timeline and channel breakdown. */
+// Missing schema is explicit. Never read old financial snapshots.
+async function hasSourceProjection(db: any): Promise<boolean> {
+  const columns = (await db.prepare('PRAGMA table_info(order_financials)').all())?.results ?? [];
+  const names = new Set(columns.map((r: any) => r.name));
+  return ['actual_income_vnd', 'finance_revision', 'finance_event_at', ...SOURCE_DETAIL_ENTRIES.map(([,column])=>'source_'+column+'_vnd')].every(name => names.has(name));
+}
+
+// All amounts are signed contributions in VND from the seller's perspective.
+// Unknown is null. Initial values are absolute; adjustment values are deltas.
+const SOURCE_DETAIL_FIELDS = {
+  "productDiscount": "product_discount",
+  "shopVoucher": "shop_voucher",
+  "platformVoucher": "platform_voucher",
+  "fixedFee": "fixed_fee",
+  "serviceFee": "service_fee",
+  "paymentFee": "payment_fee",
+  "affiliateFee": "affiliate_fee",
+  "otherFees": "other_fees",
+  "totalFees": "total_fees",
+  "vat": "vat",
+  "pit": "pit",
+  "taxWithheld": "tax_withheld",
+  "shipping": "shipping",
+  "refund": "refund"
+} as const;
+type SourceDetailField = keyof typeof SOURCE_DETAIL_FIELDS;
+type SourceSettlementDetails = Partial<Record<SourceDetailField, number | null>>;
+type SourceFeeNode = { id: string; parentId: string | null; sourceCode: string; amountVnd: number | null };
+const SOURCE_DETAIL_ENTRIES = Object.entries(SOURCE_DETAIL_FIELDS) as [SourceDetailField, string][];
+
+function normalizeSourceDetails(details: SourceSettlementDetails | undefined, tree: readonly SourceFeeNode[] | undefined) {
+  const invalid = () => new AnalyticsError('INVALID_FINANCE_DETAIL',400,'Invalid signed settlement breakdown.');
+  if (details !== undefined && (!details || typeof details !== 'object' || Array.isArray(details))) throw invalid();
+  for (const [key,value] of Object.entries(details ?? {})) {
+    if (!Object.hasOwn(SOURCE_DETAIL_FIELDS,key) || (value !== null && !Number.isSafeInteger(value))) throw invalid();
+  }
+  const values = SOURCE_DETAIL_ENTRIES.map(([key]) => details?.[key] ?? null);
+  if (tree === undefined) return { values, treeJson: null };
+  if (!Array.isArray(tree) || tree.length > 128) throw invalid();
+  const validCode = (v:unknown) => typeof v === 'string' && /^[A-Za-z0-9._:/-]{1,128}$/.test(v);
+  const nodes = new Map<string,SourceFeeNode>();
+  for (const node of tree) {
+    if (!node || !validCode(node.id) || !validCode(node.sourceCode) || (node.parentId !== null && !validCode(node.parentId)) ||
+        (node.amountVnd !== null && !Number.isSafeInteger(node.amountVnd)) || nodes.has(node.id)) throw invalid();
+    nodes.set(node.id,{id:node.id,parentId:node.parentId,sourceCode:node.sourceCode,amountVnd:node.amountVnd});
+  }
+  for (const node of nodes.values()) {
+    const visited = new Set([node.id]);
+    let parent = node.parentId;
+    while (parent !== null) {
+      const entry = nodes.get(parent);
+      if (!entry || visited.has(parent)) throw invalid();
+      visited.add(parent); parent=entry.parentId;
+    }
+  }
+  // Keep parent and child nodes for drill-down only; never sum the whole tree.
+  const treeJson = JSON.stringify([...nodes.values()].sort((a,b)=>a.id<b.id?-1:a.id>b.id?1:0));
+  if (treeJson.length>32768) throw invalid();
+  return { values, treeJson };
+}
+
+const SOURCE_INCOME_ROW = '(f.finance_revision > 0 AND f.actual_income_vnd IS NOT NULL)';
+function settlementPredicates(tab: SettlementTab, sourceProjection: boolean): string[] {
+  if (tab === 'CANCELLED') return ["o.status IN ('CANCELLED', 'CANCELED', 'IN_CANCEL')"];
+  if (tab === 'SETTLED') return [sourceProjection ? SOURCE_INCOME_ROW : '1 = 0'];
+  if (tab === 'PENDING_SETTLEMENT') return [
+    "o.status NOT IN ('CANCELLED', 'CANCELED', 'IN_CANCEL', 'RETURNED', 'REFUNDED')",
+    ...(sourceProjection ? [`NOT COALESCE(${SOURCE_INCOME_ROW},0)`] : []),
+  ];
+  return [];
+}
+
+function observationJoin(kind: 'BUYER_PAYMENT' | 'SELLER_ESTIMATE' | 'OPERATING_COST', alias: 'b' | 'e' | 'x') {
+  // Both lookups use idx_finance_observation_revision, no history scan.
+  return `LEFT JOIN finance_order_observations ${alias} ON ${alias}.channel=o.channel AND ${alias}.shop_id=o.shop_id AND ${alias}.order_sn=o.order_sn
+    AND ${alias}.observation_kind='${kind}' AND ${alias}.expected_revision=(
+      SELECT MAX(h.expected_revision) FROM finance_order_observations h
+      WHERE h.channel=o.channel AND h.shop_id=o.shop_id AND h.order_sn=o.order_sn AND h.observation_kind='${kind}'
+    )`;
+}
+
+const COST_JOIN = 'LEFT JOIN finance_fulfillment_cost_snapshots fc ON fc.channel=o.channel AND fc.shop_id=o.shop_id AND fc.order_sn=o.order_sn';
+const COST_VALID_ROW = "(fc.reservation_id IS NOT NULL AND o.status NOT IN ('CANCELLED','CANCELED','IN_CANCEL','RETURNED','REFUNDED','TO_RETURN','REVERSE_ORDER','FAILED_DELIVERY') AND NOT EXISTS(SELECT 1 FROM inventory_order_return_receipts rr WHERE rr.reservation_id=fc.reservation_id))";
+function financeReportSql(sourceProjection: boolean) {
+  const payout = sourceProjection ? `CASE WHEN ${SOURCE_INCOME_ROW} THEN f.actual_income_vnd END` : 'NULL';
+  const buyer=sourceProjection?'b.amount_vnd':'NULL';
+  const estimate=sourceProjection?`CASE WHEN NOT COALESCE(${SOURCE_INCOME_ROW},0) AND o.status NOT IN ('CANCELLED','CANCELED','IN_CANCEL','RETURNED','REFUNDED') THEN e.amount_vnd END`:'NULL';
+  const cogs=sourceProjection?`CASE WHEN ${COST_VALID_ROW} THEN fc.total_cost_vnd END`:'NULL';
+  const ops=sourceProjection?'x.amount_vnd':'NULL';
+  // Arithmetic only on one complete order cohort. Never subtract fees again
+  // from the platform's net payout; returned order cost recovery is unresolved.
+  const profit=(income:string)=>`CASE WHEN (${income})-(${cogs})-(${ops}) BETWEEN -9007199254740991 AND 9007199254740991 THEN (${income})-(${cogs})-(${ops}) END`;
+  const aggregates=(expr:string,name:string)=>`SUM(${expr}) AS ${name}_subtotal, COUNT(${expr}) AS ${name}_count`;
+  return {
+    join: sourceProjection ? `LEFT JOIN order_financials f ON o.shop_id=f.shop_id AND o.order_sn=f.order_sn AND o.channel=f.channel ${observationJoin('BUYER_PAYMENT','b')} ${observationJoin('SELLER_ESTIMATE','e')} ${observationJoin('OPERATING_COST','x')} ${COST_JOIN}` : '',
+    aggregates: [aggregates(payout,'source_income'),aggregates(buyer,'buyer'),aggregates(estimate,'estimate'),aggregates(cogs,'cogs'),aggregates(ops,'ops'),aggregates(profit(payout),'actual_profit'),aggregates(profit(estimate),'estimated_profit')].join(', '),
+    detailAggregates: SOURCE_DETAIL_ENTRIES.map(([,column]) => {
+      const value = sourceProjection ? `CASE WHEN ${SOURCE_INCOME_ROW} THEN f.source_${column}_vnd END` : 'NULL';
+      return `SUM(${value}) AS detail_${column}_subtotal, COUNT(${value}) AS detail_${column}_count`;
+    }).join(', '),
+  };
+}
+
+function sourceBreakdownCoverage(row:any,totalOrders:number) {
+  const breakdown = Object.fromEntries(SOURCE_DETAIL_ENTRIES.map(([key,column]) => {
+    const count=Number(row?.['detail_'+column+'_count'] ?? 0);
+    const subtotal=numberOrNull(row?.['detail_'+column+'_subtotal']);
+    return [key,{amount:totalOrders>0 && count===totalOrders?subtotal:null,subtotal,knownOrders:count,missingOrders:totalOrders-count}];
+  })) as Record<SourceDetailField,{amount:number|null;subtotal:number|null;knownOrders:number;missingOrders:number}>;
+  return breakdown;
+}
+
+function financialCoverage(row: any, totalOrders: number) {
+  const amount=(name:string)=> {
+    const subtotal=numberOrNull(row?.[name+'_subtotal']);
+    const count=Number(row?.[name+'_count']??0);
+    return {subtotal,count,complete:totalOrders>0 && count===totalOrders?subtotal:null};
+  };
+  const actual=amount('source_income'),buyer=amount('buyer'),estimate=amount('estimate'),cogs=amount('cogs'),ops=amount('ops'),actualProfit=amount('actual_profit'),estimatedProfit=amount('estimated_profit');
+  return {
+    netPayout:actual.complete,sourcePayout:actual.complete,netProfit:actualProfit.complete,
+    actualIncomeSubtotal:actual.subtotal,actualProfitSubtotal:actualProfit.subtotal,
+    buyerPaid:buyer.complete,buyerPaidSubtotal:buyer.subtotal,
+    estimatedIncome:estimate.complete,estimatedIncomeSubtotal:estimate.subtotal,estimatedProfit:estimatedProfit.complete,estimatedProfitSubtotal:estimatedProfit.subtotal,
+    cogsSnapshot:cogs.complete,cogsSubtotal:cogs.subtotal,operatingCosts:ops.complete,operatingCostsSubtotal:ops.subtotal,
+    sourceIncomeSubtotal:actual.subtotal,
+    incomeProvenance:actual.count>0?'SOURCE_EVENT':'MISSING_SOURCE',
+    profitProvenance:actualProfit.count>0?(actualProfit.count===totalOrders?'SOURCE_COST_SNAPSHOT':'PARTIAL_SOURCE_COST_SNAPSHOT'):'MISSING_COST_PROVENANCE',
+    coverage:{totalOrders,actualIncomeCount:actual.count,actualProfitCount:actualProfit.count,
+      buyerPaidCount:buyer.count,missingBuyerPaidCount:totalOrders-buyer.count,
+      estimatedIncomeCount:estimate.count,missingEstimatedIncomeCount:totalOrders-estimate.count,
+      estimatedProfitCount:estimatedProfit.count,missingEstimatedProfitCount:totalOrders-estimatedProfit.count,
+      cogsCount:cogs.count,missingCogsCount:totalOrders-cogs.count,operatingCostCount:ops.count,missingOperatingCostCount:totalOrders-ops.count,
+      sourceIncomeCount:actual.count,missingSourceIncomeCount:totalOrders-actual.count,
+      missingActualIncomeCount:totalOrders-actual.count,missingActualProfitCount:totalOrders-actualProfit.count},
+  };
 }
 
 interface ScopeSql {
@@ -289,7 +391,7 @@ interface ReportCacheEntry {
 export interface SalesSummaryKpis {
   readonly totalOrders: number;
   readonly totalGmv: number;
-  readonly netRevenue: number;
+  readonly netRevenue: number | null;
   readonly netPayout: number | null;
   readonly netProfit: number | null;
   readonly cogs: number | null;
@@ -582,414 +684,145 @@ export class AnalyticsService {
    * D1 verified vs estimated settlements, zero hardcoded fee percentages.
    */
   async getSalesOverview(db: any, params: SalesOverviewParams = { scopeShopIds: null }): Promise<any> {
+    const tab = normalizeSettlementTab(params.tab);
     const range = resolveVietnamRange(params, params.now);
     const scopeSql = buildScopeSql('o', params);
-    if (scopeSql.empty) {
-      return {
-        range,
-        totalOrders: 0,
-        totalGmv: 0,
-        netRevenue: 0,
-        netPayout: null,
-        netProfit: null,
-        cancelledOrders: 0,
-        missingPriceOrderCount: 0,
-        unverifiedCreatedAtCount: 0,
-        settlementStatus: 'PENDING',
-        gmvSourceStatus: 'PENDING',
-        timeSeries: [],
-        byChannel: [],
-      };
-    }
-
-    const cacheKey = this.buildReportCacheKey('sales_overview', range, params, params.tab || 'ALL');
-
+    const cacheKey = this.buildReportCacheKey('sales_overview', range, params, tab);
     return this.cachedReport(cacheKey, async () => {
-      const whereClauses = [
-        `o.created_at >= ?`,
-        `o.created_at < ?`,
-        ...scopeSql.clauses,
-      ];
-      const binds: any[] = [range.fromEpochMs, range.toEpochMsExclusive, ...scopeSql.binds];
-
-      if (params.tab === 'PENDING_SETTLEMENT') {
-        whereClauses.push(`(f.settlement_status = 'PENDING' OR f.settlement_status IS NULL)`);
-        whereClauses.push(`o.status NOT IN ('CANCELLED', 'CANCELED', 'IN_CANCEL', 'RETURNED', 'REFUNDED')`);
-      } else if (params.tab === 'SETTLED') {
-        whereClauses.push(`f.settlement_status = 'VERIFIED_SETTLED'`);
-      } else if (params.tab === 'CANCELLED') {
-        whereClauses.push(`o.status IN ('CANCELLED', 'CANCELED', 'IN_CANCEL')`);
-      }
-
-      const whereSql = whereClauses.length > 0 ? `WHERE ${whereClauses.join(' AND ')}` : '';
-
-      const query = `
-        SELECT
-          COUNT(o.id) as total_orders,
-          SUM(COALESCE(f.gmv_amount, o.total_amount, 0)) as total_gmv,
-          SUM(CASE WHEN o.status IN ('CANCELLED', 'CANCELED', 'IN_CANCEL', 'RETURNED', 'REFUNDED') THEN 1 ELSE 0 END) as cancelled_orders,
-          SUM(CASE WHEN (f.gmv_amount IS NULL OR f.gmv_amount = 0) AND (o.total_amount IS NULL OR o.total_amount = 0) THEN 1 ELSE 0 END) as missing_price_count,
-          SUM(f.net_payout) as sum_net_payout,
-          SUM(CASE WHEN f.net_payout IS NOT NULL AND f.cogs_snapshot IS NOT NULL THEN (f.net_payout - f.cogs_snapshot - COALESCE(f.operating_costs, 0)) ELSE NULL END) as sum_net_profit,
-          COUNT(f.order_sn) as financial_rows_count,
-          SUM(CASE WHEN f.settlement_status = 'VERIFIED_SETTLED' THEN 1 ELSE 0 END) as verified_settled_count,
-          SUM(CASE WHEN f.settlement_status = 'MANUALLY_ENTERED_UNVERIFIED' THEN 1 ELSE 0 END) as manually_entered_count,
-          SUM(CASE WHEN f.settlement_status = 'ESTIMATED' THEN 1 ELSE 0 END) as estimated_count
-        FROM orders o
-        LEFT JOIN order_financials f ON (o.shop_id = f.shop_id AND o.order_sn = f.order_sn)
-        ${whereSql};
-      `;
-
-      let agg: any;
-      let missingOrderFinancials = false;
-      try {
-        agg = await db.prepare(query).bind(...binds).first();
-      } catch (err) {
-        if (!isMissingOrderFinancialsTable(err)) throw err;
-        missingOrderFinancials = true;
-        const baseClauses = [`o.created_at >= ?`, `o.created_at < ?`, ...scopeSql.clauses];
-        if (params.tab === 'SETTLED') {
-          baseClauses.push('1 = 0');
-        } else if (params.tab === 'PENDING_SETTLEMENT') {
-          baseClauses.push(`o.status NOT IN ('CANCELLED', 'CANCELED', 'IN_CANCEL', 'RETURNED', 'REFUNDED')`);
-        } else if (params.tab === 'CANCELLED') {
-          baseClauses.push(`o.status IN ('CANCELLED', 'CANCELED', 'IN_CANCEL')`);
-        }
-        const fallbackQuery = `
-          SELECT
-            COUNT(o.id) as total_orders,
-            SUM(COALESCE(o.total_amount, 0)) as total_gmv,
-            SUM(CASE WHEN o.status IN ('CANCELLED', 'CANCELED', 'IN_CANCEL', 'RETURNED', 'REFUNDED') THEN 1 ELSE 0 END) as cancelled_orders,
-            SUM(CASE WHEN o.total_amount IS NULL OR o.total_amount = 0 THEN 1 ELSE 0 END) as missing_price_count
-          FROM orders o
-          WHERE ${baseClauses.join(' AND ')};
-        `;
-        agg = await db.prepare(fallbackQuery).bind(...binds).first();
-      }
-
-      const totalOrders = Number(agg?.total_orders || 0);
-      const totalGmv = Number(agg?.total_gmv || 0);
-      const cancelledOrders = Number(agg?.cancelled_orders || 0);
-      const missingPriceOrderCount = Number(agg?.missing_price_count || 0);
-      const netPayout = !missingOrderFinancials && agg?.sum_net_payout !== null && agg?.sum_net_payout !== undefined ? Number(agg.sum_net_payout) : null;
-      const netProfit = !missingOrderFinancials && agg?.sum_net_profit !== null && agg?.sum_net_profit !== undefined ? Number(agg.sum_net_profit) : null;
-      const verifiedCount = missingOrderFinancials ? 0 : Number(agg?.verified_settled_count || 0);
-      const manuallyEnteredCount = missingOrderFinancials ? 0 : Number(agg?.manually_entered_count || 0);
-      const estimatedCount = missingOrderFinancials ? 0 : Number(agg?.estimated_count || 0);
-
-      const unverifiedWhere = ['o.created_at <= 0', ...scopeSql.clauses].join(' AND ');
-      const unverifiedRow = await db
-        .prepare(`SELECT COUNT(o.id) as cnt FROM orders o WHERE ${unverifiedWhere};`)
-        .bind(...scopeSql.binds)
-        .first<{ cnt: number }>();
-      const unverifiedCreatedAtCount = Number(unverifiedRow?.cnt || 0);
-
-      let settlementStatus: SettlementStatus = 'PENDING';
-      if (missingOrderFinancials) {
-        settlementStatus = 'MISSING_SOURCE';
-      } else if (totalOrders === 0) {
-        settlementStatus = 'VERIFIED_SETTLED';
-      } else if (missingPriceOrderCount > 0) {
-        settlementStatus = 'MISSING_SOURCE';
-      } else if (verifiedCount === totalOrders) {
-        settlementStatus = 'VERIFIED_SETTLED';
-      } else if (manuallyEnteredCount > 0) {
-        settlementStatus = 'MANUALLY_ENTERED_UNVERIFIED';
-      } else if (estimatedCount > 0) {
-        settlementStatus = 'ESTIMATED';
-      }
-
-      const gmvSourceStatus: GmvSourceStatus = missingOrderFinancials
-        ? 'MISSING_SOURCE'
-        : totalOrders === 0
-          ? 'PENDING'
-          : missingPriceOrderCount > 0
-            ? 'ESTIMATED'
-            : verifiedCount === totalOrders
-              ? 'VERIFIED_SETTLED'
-              : 'ORDER_GMV_UNRECONCILED';
-
-      // Time series query by Vietnam date
-      const tsQuery = missingOrderFinancials
-        ? `
-        SELECT
-          ((o.created_at + ${VIETNAM_UTC_OFFSET_MS}) / ${DAY_MS}) as day_bucket,
-          COUNT(o.id) as orders,
-          SUM(COALESCE(o.total_amount, 0)) as gmv,
-          NULL as profit
-        FROM orders o
-        WHERE o.created_at >= ? AND o.created_at < ?${scopeSql.clauses.length ? ' AND ' + scopeSql.clauses.join(' AND ') : ''}
-        GROUP BY day_bucket
-        ORDER BY day_bucket ASC;
-      `
-        : `
-        SELECT
-          ((o.created_at + ${VIETNAM_UTC_OFFSET_MS}) / ${DAY_MS}) as day_bucket,
-          COUNT(o.id) as orders,
-          SUM(COALESCE(f.gmv_amount, o.total_amount, 0)) as gmv,
-          SUM(CASE WHEN f.net_payout IS NOT NULL AND f.cogs_snapshot IS NOT NULL THEN (f.net_payout - f.cogs_snapshot - COALESCE(f.operating_costs, 0)) ELSE NULL END) as profit
-        FROM orders o
-        LEFT JOIN order_financials f ON (o.shop_id = f.shop_id AND o.order_sn = f.order_sn)
-        ${whereSql}
-        GROUP BY day_bucket
-        ORDER BY day_bucket ASC;
-      `;
-      const tsRows = (await db.prepare(tsQuery).bind(...binds).all())?.results || [];
-
-      const timeSeries = tsRows.map((r: any) => {
-        const bucketStartMs = Number(r.day_bucket) * DAY_MS - VIETNAM_UTC_OFFSET_MS;
-        return {
-          date: formatVnDate(bucketStartMs),
-          orders: Number(r.orders || 0),
-          gmv: Number(r.gmv || 0),
-          profit: r.profit !== null && r.profit !== undefined ? Number(r.profit) : null,
-        };
-      });
-
-      // Channel breakdown query
-      const chQuery = missingOrderFinancials
-        ? `
-        SELECT
-          o.channel,
-          COUNT(o.id) as orders,
-          SUM(COALESCE(o.total_amount, 0)) as gmv
-        FROM orders o
-        WHERE o.created_at >= ? AND o.created_at < ?${scopeSql.clauses.length ? ' AND ' + scopeSql.clauses.join(' AND ') : ''}
-        GROUP BY o.channel
-        ORDER BY gmv DESC;
-      `
-        : `
-        SELECT
-          o.channel,
-          COUNT(o.id) as orders,
-          SUM(COALESCE(f.gmv_amount, o.total_amount, 0)) as gmv
-        FROM orders o
-        LEFT JOIN order_financials f ON (o.shop_id = f.shop_id AND o.order_sn = f.order_sn)
-        ${whereSql}
-        GROUP BY o.channel
-        ORDER BY gmv DESC;
-      `;
-      const chRows = (await db.prepare(chQuery).bind(...binds).all())?.results || [];
-      const byChannel = chRows.map((r: any) => ({
-        channel: String(r.channel || 'unknown'),
-        orders: Number(r.orders || 0),
-        gmv: Number(r.gmv || 0),
-      }));
-
-      const overviewResult = {
-        range,
-        totalOrders,
-        totalGmv,
-        netRevenue: totalGmv,
-        netPayout,
-        netProfit,
-        cancelledOrders,
-        missingPriceOrderCount,
-        unverifiedCreatedAtCount,
-        settlementStatus,
-        gmvSourceStatus,
-        settledOrdersCount: verifiedCount,
-        verifiedSettledCount: verifiedCount,
-        manuallyEnteredCount,
-        estimatedCount,
-        ...(missingOrderFinancials ? { migrationWarning: 'MIGRATION_0009_PENDING_ORDER_FINANCIALS' } : {}),
-        timeSeries,
-        byChannel,
-        summary: {
-          totalOrders,
-          totalGmv,
-          netRevenue: totalGmv,
-          netPayout,
-          netProfit,
-          cancelledOrders,
-          missingPriceOrderCount,
-          unverifiedCreatedAtCount,
-          settlementStatus,
-          gmvSourceStatus,
-          settledOrdersCount: verifiedCount,
-          verifiedSettledCount: verifiedCount,
-          manuallyEnteredCount,
-          estimatedCount,
-        },
-        channels: byChannel,
-        timeline: timeSeries,
+      const sourceProjection = !scopeSql.empty && await hasSourceProjection(db);
+      const finance = financeReportSql(sourceProjection);
+      const where = ['o.created_at >= ?', 'o.created_at < ?', ...scopeSql.clauses, ...settlementPredicates(tab, sourceProjection)];
+      const binds = [range.fromEpochMs, range.toEpochMsExclusive, ...scopeSql.binds];
+      const fromSql = `FROM orders o ${finance.join} WHERE ${where.join(' AND ')}`;
+      const agg = scopeSql.empty ? null : await db.prepare(`SELECT COUNT(o.id) total_orders,
+        SUM(o.total_amount) total_gmv,
+        SUM(CASE WHEN o.status IN ('CANCELLED','CANCELED','IN_CANCEL','RETURNED','REFUNDED') THEN 1 ELSE 0 END) cancelled_orders,
+        SUM(CASE WHEN o.total_amount IS NULL OR o.total_amount=0 THEN 1 ELSE 0 END) missing_price_count,
+        ${finance.aggregates} ${fromSql}`).bind(...binds).first();
+      const totalOrders = Number(agg?.total_orders ?? 0);
+      const money = financialCoverage(agg, totalOrders);
+      const verifiedCount = money.coverage.sourceIncomeCount;
+      const unverified = scopeSql.empty ? null : await db.prepare(`SELECT COUNT(o.id) cnt FROM orders o WHERE ${['o.created_at <= 0', ...scopeSql.clauses].join(' AND ')}`).bind(...scopeSql.binds).first();
+      const summary = {
+        totalOrders, totalGmv: Number(agg?.total_gmv ?? 0), tab, netRevenue: null, ...money,
+        cancelledOrders: Number(agg?.cancelled_orders ?? 0),
+        missingPriceOrderCount: Number(agg?.missing_price_count ?? 0),
+        unverifiedCreatedAtCount: Number(unverified?.cnt ?? 0),
+        settlementStatus: !scopeSql.empty && !sourceProjection ? 'MISSING_SOURCE' : totalOrders > 0 && verifiedCount === totalOrders ? 'VERIFIED_SETTLED' : 'PENDING',
+        gmvSourceStatus: totalOrders > 0 ? 'ORDER_GMV_UNRECONCILED' : 'PENDING',
+        settledOrdersCount: verifiedCount, verifiedSettledCount: verifiedCount, manuallyEnteredCount: 0, estimatedCount: money.coverage.estimatedIncomeCount,
+        ...(!scopeSql.empty && !sourceProjection ? { migrationWarning: 'MIGRATION_0017_REQUIRED' } : {}),
       };
-      return overviewResult;
+      const tsRows = scopeSql.empty ? [] : (await db.prepare(`SELECT ((o.created_at + ${VIETNAM_UTC_OFFSET_MS}) / ${DAY_MS}) day_bucket, COUNT(o.id) orders,
+        SUM(o.total_amount) gmv, ${finance.aggregates} ${fromSql} GROUP BY day_bucket ORDER BY day_bucket ASC`).bind(...binds).all())?.results ?? [];
+      const timeSeries = tsRows.map((r:any) => ({ date: formatVnDate(Number(r.day_bucket)*DAY_MS-VIETNAM_UTC_OFFSET_MS), orders:Number(r.orders), gmv:Number(r.gmv ?? 0), profit:financialCoverage(r,Number(r.orders)).netProfit, ...financialCoverage(r, Number(r.orders)) }));
+      const chRows = scopeSql.empty ? [] : (await db.prepare(`SELECT o.channel, COUNT(o.id) orders, SUM(o.total_amount) gmv,
+        ${finance.aggregates} ${fromSql} GROUP BY o.channel ORDER BY gmv DESC`).bind(...binds).all())?.results ?? [];
+      const byChannel = chRows.map((r:any) => ({ channel:String(r.channel ?? 'unknown'),orders:Number(r.orders),gmv:Number(r.gmv ?? 0),...financialCoverage(r, Number(r.orders)) }));
+      return {range,...summary,timeSeries,byChannel,summary,channels:byChannel,timeline:timeSeries};
     });
   }
 
-  /**
-   * Retrieves Cashflow Breakdown (GMV, platform fees, taxes, COGS, net payout).
-   */
-  async getCashflowBreakdown(db: any, params: ReportParams = { scopeShopIds: null }): Promise<any> {
+  /** Bounded, read-only detail from the new source event projection. */
+  async getOrderFinanceDetail(db: any, input: {
+    channel: string; shopId: string; orderSn: string;
+    scopeShopIds: readonly string[] | null;
+    beforeRevision?: number; limit?: number;
+  }) {
+    const id = (v: unknown) => typeof v === 'string' && /^[A-Za-z0-9._:/-]{1,128}$/.test(v);
+    const limit = input.limit ?? 20;
+    if (!['shopee','lazada','tiktok'].includes(input.channel) || !id(input.shopId) || !id(input.orderSn) ||
+        !Number.isSafeInteger(limit) || limit < 1 || limit > 50 ||
+        (input.beforeRevision !== undefined && (!Number.isSafeInteger(input.beforeRevision) || input.beforeRevision < 1))) {
+      throw new AnalyticsError('INVALID_FINANCE_DETAIL_QUERY',400,'Invalid order finance identity or pagination.');
+    }
+    if (input.scopeShopIds !== null && (!Array.isArray(input.scopeShopIds) || !input.scopeShopIds.includes(input.shopId))) {
+      throw new AnalyticsError('SHOP_ACCESS_DENIED',403,'Shop access denied.');
+    }
+    if (!await hasSourceProjection(db)) {
+      throw new AnalyticsError('MIGRATION_0017_REQUIRED',503,'Finance source events require migration 0017.');
+    }
+    const columns = SOURCE_DETAIL_ENTRIES.map(([,c])=>'source_'+c+'_vnd');
+    const row = await db.prepare(`SELECT o.channel,o.shop_id,o.order_sn,o.created_at,o.total_amount,o.status,
+      f.actual_income_vnd,f.finance_revision,f.finance_event_at,${columns.map(c=>'f.'+c).join(',')},
+      b.amount_vnd buyer_amount,b.source_ref buyer_ref,b.observed_at buyer_at,b.expected_revision buyer_revision,
+      e.amount_vnd estimate_amount,e.source_ref estimate_ref,e.observed_at estimate_at,e.expected_revision estimate_revision,
+      x.amount_vnd ops_amount,x.source_ref ops_ref,x.observed_at ops_at,x.expected_revision ops_revision,
+      fc.total_cost_vnd original_cost,fc.source_ref cost_ref,fc.fulfilled_at cost_at,fc.components_json cost_components,
+      CASE WHEN ${COST_VALID_ROW} THEN fc.total_cost_vnd END current_cogs
+      FROM orders o LEFT JOIN order_financials f ON o.channel=f.channel AND o.shop_id=f.shop_id AND o.order_sn=f.order_sn
+      ${observationJoin('BUYER_PAYMENT','b')} ${observationJoin('SELLER_ESTIMATE','e')} ${observationJoin('OPERATING_COST','x')} ${COST_JOIN}
+      WHERE o.channel=? AND o.shop_id=? AND o.order_sn=?`).bind(input.channel,input.shopId,input.orderSn).first();
+    if (!row) throw new AnalyticsError('ORDER_NOT_FOUND',404,'Order not found.');
+    const revision = Number(row.finance_revision ?? 0);
+    const sourceManaged = revision > 0 && row.actual_income_vnd !== null && row.actual_income_vnd !== undefined;
+    const details = Object.fromEntries(SOURCE_DETAIL_ENTRIES.map(([key,c])=>[key,sourceManaged?numberOrNull(row['source_'+c+'_vnd']):null]));
+    // expected_revision is the zero-based immutable event sequence. Limit to
+    // the captured projection revision even if a new event arrives mid-read.
+    const cutoff = Math.min(revision, (input.beforeRevision ?? (revision+1))-1);
+    const rows = sourceManaged && cutoff > 0 ? (await db.prepare(`SELECT source_event_id,source_ref,event_kind,amount_vnd,occurred_at,expected_revision,${columns.join(',')},fee_tree_json
+      FROM finance_source_events WHERE channel=? AND shop_id=? AND order_sn=? AND expected_revision<?
+      ORDER BY expected_revision DESC LIMIT ?`).bind(input.channel,input.shopId,input.orderSn,cutoff,limit+1).all())?.results ?? [] : [];
+    const events = rows.slice(0,limit).map((e:any)=>{
+      let feeTree = null;
+      if (e.fee_tree_json !== null && e.fee_tree_json !== undefined) {
+        try { feeTree=JSON.parse(e.fee_tree_json); if (!Array.isArray(feeTree)) throw Error('invalid'); }
+        catch { throw new AnalyticsError('FINANCE_EVIDENCE_INVALID',503,'Stored fee hierarchy is invalid.'); }
+      }
+      return {revision:Number(e.expected_revision)+1,sourceEventId:e.source_event_id,sourceRef:e.source_ref,
+        eventKind:e.event_kind,amountVnd:numberOrNull(e.amount_vnd),occurredAt:Number(e.occurred_at),
+        details:Object.fromEntries(SOURCE_DETAIL_ENTRIES.map(([key,c])=>[key,numberOrNull(e['source_'+c+'_vnd'])])),feeTree};
+    });
+    const cogs=numberOrNull(row.current_cogs),ops=numberOrNull(row.ops_amount);
+    const actual=sourceManaged?numberOrNull(row.actual_income_vnd):null;
+    const estimate=!sourceManaged&&!['CANCELLED','CANCELED','IN_CANCEL','RETURNED','REFUNDED'].includes(row.status)?numberOrNull(row.estimate_amount):null;
+    const profit=(income:number|null)=>income!==null&&cogs!==null&&ops!==null&&Number.isSafeInteger(income-cogs-ops)?income-cogs-ops:null;
+    return {channel:input.channel,shopId:input.shopId,orderSn:input.orderSn,orderCreatedAt:Number(row.created_at),
+      orderStatus:row.status,orderGmv:numberOrNull(row.total_amount),gmvSourceStatus:'ORDER_GMV_UNRECONCILED',
+      actualIncome:sourceManaged?numberOrNull(row.actual_income_vnd):null,
+      incomeProvenance:sourceManaged?'SOURCE_EVENT':'MISSING_SOURCE',revision,
+      lastSettlementEventAt:sourceManaged?Number(row.finance_event_at):null,
+      details,feeSignConvention:'SIGNED_SELLER_VND',buyerPaid:numberOrNull(row.buyer_amount),
+      estimatedIncome:!sourceManaged && !['CANCELLED','CANCELED','IN_CANCEL','RETURNED','REFUNDED'].includes(row.status)?numberOrNull(row.estimate_amount):null,
+      buyerObservation:row.buyer_ref?{amountVnd:numberOrNull(row.buyer_amount),sourceRef:row.buyer_ref,observedAt:Number(row.buyer_at),revision:Number(row.buyer_revision)+1}:null,
+      estimateObservation:row.estimate_ref?{amountVnd:numberOrNull(row.estimate_amount),sourceRef:row.estimate_ref,observedAt:Number(row.estimate_at),revision:Number(row.estimate_revision)+1}:null,
+      cogsSnapshot:cogs,operatingCosts:ops,netProfit:profit(actual),estimatedProfit:profit(estimate),
+      costProvenance:row.cost_ref?(cogs===null?'RETURN_COST_RECONCILIATION_REQUIRED':'FULFILLMENT_COST_EVIDENCE'):'MISSING_COST_PROVENANCE',
+      fulfillmentCostSnapshot:row.cost_ref?{originalCostVnd:numberOrNull(row.original_cost),sourceRef:row.cost_ref,fulfilledAt:Number(row.cost_at),components:JSON.parse(row.cost_components)}:null,
+      operatingCostObservation:row.ops_ref?{amountVnd:ops,sourceRef:row.ops_ref,observedAt:Number(row.ops_at),revision:Number(row.ops_revision)+1}:null,
+      events,nextBeforeRevision:rows.length>limit?events[events.length-1].revision:null};
+  }
+
+  /** Source-event cashflow; unavailable fee/cost fields remain unknown. */
+  async getCashflowBreakdown(db: any, params: SalesOverviewParams = { scopeShopIds: null }): Promise<any> {
+    const tab = normalizeSettlementTab(params.tab);
     const range = resolveVietnamRange(params, params.now);
     const scopeSql = buildScopeSql('o', params);
-    if (scopeSql.empty) {
-      return {
-        range,
-        gmvAmount: 0,
-        productDiscount: 0,
-        shopVoucher: 0,
-        fixedFee: null,
-        serviceFee: null,
-        paymentFee: null,
-        affiliateFee: null,
-        otherFees: null,
-        totalFees: null,
-        taxWithheld: null,
-        netPayout: null,
-        cogsSnapshot: null,
-        operatingCosts: 0,
-        netProfit: null,
-        settlementStatus: 'PENDING',
-        settledOrdersCount: 0,
-        pendingSettlementCount: 0,
-        missingPriceOrderCount: 0,
-        unverifiedCreatedAtCount: 0,
-      };
-    }
-
-    const cacheKey = this.buildReportCacheKey('cashflow_breakdown', range, params);
-
+    const cacheKey = this.buildReportCacheKey('cashflow_breakdown', range, params, tab);
     return this.cachedReport(cacheKey, async () => {
-      const whereClauses = [
-        `o.created_at >= ?`,
-        `o.created_at < ?`,
-        ...scopeSql.clauses,
-      ];
-      const binds: any[] = [range.fromEpochMs, range.toEpochMsExclusive, ...scopeSql.binds];
-      const whereSql = `WHERE ${whereClauses.join(' AND ')}`;
-
-      const query = `
-        SELECT
-          COUNT(o.id) as total_orders,
-          SUM(COALESCE(f.gmv_amount, o.total_amount, 0)) as gmv_amount,
-          SUM(f.product_discount) as product_discount,
-          SUM(f.shop_voucher) as shop_voucher,
-          SUM(f.fixed_fee) as fixed_fee,
-          SUM(f.service_fee) as service_fee,
-          SUM(f.payment_fee) as payment_fee,
-          SUM(f.affiliate_fee) as affiliate_fee,
-          SUM(f.other_fees) as other_fees,
-          SUM(f.tax_withheld) as tax_withheld,
-          SUM(f.net_payout) as net_payout,
-          SUM(f.cogs_snapshot) as cogs_snapshot,
-          SUM(f.operating_costs) as operating_costs,
-          COUNT(f.order_sn) as financial_rows_count,
-          SUM(CASE WHEN f.settlement_status = 'VERIFIED_SETTLED' THEN 1 ELSE 0 END) as verified_count,
-          SUM(CASE WHEN f.settlement_status = 'MANUALLY_ENTERED_UNVERIFIED' THEN 1 ELSE 0 END) as manually_entered_count,
-          SUM(CASE WHEN f.settlement_status = 'ESTIMATED' THEN 1 ELSE 0 END) as estimated_count,
-          SUM(CASE WHEN (f.gmv_amount IS NULL OR f.gmv_amount = 0) AND (o.total_amount IS NULL OR o.total_amount = 0) THEN 1 ELSE 0 END) as missing_price_count
-        FROM orders o
-        LEFT JOIN order_financials f ON (o.shop_id = f.shop_id AND o.order_sn = f.order_sn)
-        ${whereSql};
-      `;
-
-      let agg: any;
-      let missingOrderFinancials = false;
-      try {
-        agg = await db.prepare(query).bind(...binds).first();
-      } catch (err) {
-        if (!isMissingOrderFinancialsTable(err)) throw err;
-        missingOrderFinancials = true;
-        const fallbackQuery = `
-          SELECT
-            COUNT(o.id) as total_orders,
-            SUM(COALESCE(o.total_amount, 0)) as gmv_amount,
-            SUM(CASE WHEN o.total_amount IS NULL OR o.total_amount = 0 THEN 1 ELSE 0 END) as missing_price_count
-          FROM orders o
-          ${whereSql};
-        `;
-        agg = await db.prepare(fallbackQuery).bind(...binds).first();
-      }
-
-      const totalOrders = Number(agg?.total_orders || 0);
-      const gmvAmount = Number(agg?.gmv_amount || 0);
-      const productDiscount = missingOrderFinancials ? 0 : Number(agg?.product_discount || 0);
-      const shopVoucher = missingOrderFinancials ? 0 : Number(agg?.shop_voucher || 0);
-      const fixedFee = missingOrderFinancials ? null : numberOrNull(agg?.fixed_fee);
-      const serviceFee = missingOrderFinancials ? null : numberOrNull(agg?.service_fee);
-      const paymentFee = missingOrderFinancials ? null : numberOrNull(agg?.payment_fee);
-      const affiliateFee = missingOrderFinancials ? null : numberOrNull(agg?.affiliate_fee);
-      const otherFees = missingOrderFinancials ? null : numberOrNull(agg?.other_fees);
-      const taxWithheld = missingOrderFinancials ? null : numberOrNull(agg?.tax_withheld);
-      const netPayout = missingOrderFinancials ? null : numberOrNull(agg?.net_payout);
-      const cogsSnapshot = missingOrderFinancials ? null : numberOrNull(agg?.cogs_snapshot);
-      const operatingCosts = missingOrderFinancials ? 0 : Number(agg?.operating_costs || 0);
-      const verifiedCount = missingOrderFinancials ? 0 : Number(agg?.verified_count || 0);
-      const manuallyEnteredCount = missingOrderFinancials ? 0 : Number(agg?.manually_entered_count || 0);
-      const estimatedCount = missingOrderFinancials ? 0 : Number(agg?.estimated_count || 0);
-      const missingPriceOrderCount = Number(agg?.missing_price_count || 0);
-
-      const hasFeeData = !missingOrderFinancials && (fixedFee !== null || serviceFee !== null || paymentFee !== null || affiliateFee !== null || otherFees !== null);
-      const totalFees = missingOrderFinancials
-        ? 0
-        : hasFeeData
-          ? Number(fixedFee || 0) + Number(serviceFee || 0) + Number(paymentFee || 0) + Number(affiliateFee || 0) + Number(otherFees || 0)
-          : null;
-
-      const netProfit = !missingOrderFinancials && netPayout !== null && cogsSnapshot !== null
-        ? netPayout - cogsSnapshot - operatingCosts
-        : null;
-
-      const unverifiedWhere = ['o.created_at <= 0', ...scopeSql.clauses].join(' AND ');
-      const unverifiedRow = await db
-        .prepare(`SELECT COUNT(o.id) as cnt FROM orders o WHERE ${unverifiedWhere};`)
-        .bind(...scopeSql.binds)
-        .first<{ cnt: number }>();
-      const unverifiedCreatedAtCount = Number(unverifiedRow?.cnt || 0);
-
-      let settlementStatus: SettlementStatus = 'PENDING';
-      if (missingOrderFinancials) {
-        settlementStatus = 'MISSING_SOURCE';
-      } else if (totalOrders === 0) {
-        settlementStatus = 'VERIFIED_SETTLED';
-      } else if (missingPriceOrderCount > 0) {
-        settlementStatus = 'MISSING_SOURCE';
-      } else if (verifiedCount === totalOrders) {
-        settlementStatus = 'VERIFIED_SETTLED';
-      } else if (manuallyEnteredCount > 0) {
-        settlementStatus = 'MANUALLY_ENTERED_UNVERIFIED';
-      } else if (estimatedCount > 0) {
-        settlementStatus = 'ESTIMATED';
-      }
-
-      const gmvSourceStatus: GmvSourceStatus = missingOrderFinancials
-        ? 'MISSING_SOURCE'
-        : totalOrders === 0
-          ? 'PENDING'
-          : missingPriceOrderCount > 0
-            ? 'ESTIMATED'
-            : verifiedCount === totalOrders
-              ? 'VERIFIED_SETTLED'
-              : 'ORDER_GMV_UNRECONCILED';
-
+      const sourceProjection = !scopeSql.empty && await hasSourceProjection(db);
+      const finance = financeReportSql(sourceProjection);
+      const where = ['o.created_at >= ?', 'o.created_at < ?', ...scopeSql.clauses, ...settlementPredicates(tab, sourceProjection)];
+      const agg = scopeSql.empty ? null : await db.prepare(`SELECT COUNT(o.id) total_orders, SUM(o.total_amount) gmv_amount,
+        SUM(CASE WHEN o.total_amount IS NULL OR o.total_amount=0 THEN 1 ELSE 0 END) missing_price_count,
+        ${finance.aggregates}, ${finance.detailAggregates} FROM orders o ${finance.join} WHERE ${where.join(' AND ')}`).bind(range.fromEpochMs,range.toEpochMsExclusive,...scopeSql.binds).first();
+      const totalOrders = Number(agg?.total_orders ?? 0);
+      const money = financialCoverage(agg,totalOrders);
+      const sourceBreakdown = sourceBreakdownCoverage(agg,totalOrders);
+      const verifiedCount = money.coverage.sourceIncomeCount;
+      const unverified = scopeSql.empty ? null : await db.prepare(`SELECT COUNT(o.id) cnt FROM orders o WHERE ${['o.created_at <= 0', ...scopeSql.clauses].join(' AND ')}`).bind(...scopeSql.binds).first();
       return {
-        range,
-        gmvAmount,
-        productDiscount,
-        shopVoucher,
-        fixedFee,
-        serviceFee,
-        paymentFee,
-        affiliateFee,
-        otherFees,
-        totalFees,
-        taxWithheld,
-        netPayout,
-        cogsSnapshot,
-        operatingCosts,
-        netProfit,
-        settlementStatus,
-        gmvSourceStatus,
-        settledOrdersCount: verifiedCount,
-        verifiedCount,
-        manuallyEnteredCount,
-        estimatedCount,
-        pendingSettlementCount: Math.max(0, totalOrders - verifiedCount),
-        missingPriceOrderCount,
-        unverifiedCreatedAtCount,
-        ...(missingOrderFinancials ? { migrationWarning: 'MIGRATION_0009_PENDING_ORDER_FINANCIALS' } : {}),
+        range,tab,totalOrders,gmvAmount:Number(agg?.gmv_amount ?? 0),
+        ...Object.fromEntries(SOURCE_DETAIL_ENTRIES.map(([key])=>[key,sourceBreakdown[key].amount])),
+        sourceBreakdown, feeSignConvention:'SIGNED_SELLER_VND',
+        feeProvenance: sourceBreakdown.totalFees.knownOrders>0 ? (sourceBreakdown.totalFees.missingOrders===0?'SOURCE_EVENT':'PARTIAL_SOURCE_EVENT') : 'MISSING_SOURCE_FEE_BREAKDOWN',
+        ...money,
+        settlementStatus: !scopeSql.empty && !sourceProjection ? 'MISSING_SOURCE' : totalOrders > 0 && verifiedCount === totalOrders ? 'VERIFIED_SETTLED' : 'PENDING',
+        gmvSourceStatus: totalOrders > 0 ? 'ORDER_GMV_UNRECONCILED' : 'PENDING',
+        settledOrdersCount:verifiedCount,verifiedCount,manuallyEnteredCount:0,estimatedCount:money.coverage.estimatedIncomeCount,
+        pendingSettlementCount:Math.max(0,totalOrders-verifiedCount),missingPriceOrderCount:Number(agg?.missing_price_count ?? 0),
+        unverifiedCreatedAtCount:Number(unverified?.cnt ?? 0),
+        ...(!scopeSql.empty && !sourceProjection ? {migrationWarning:'MIGRATION_0017_REQUIRED'} : {}),
       };
     });
   }
@@ -1114,241 +947,174 @@ export class AnalyticsService {
    * Enforces independent settlement provenance for VERIFIED_SETTLED; manual staff
    * entries without platform/bank proof must use MANUALLY_ENTERED_UNVERIFIED.
    */
-  async upsertOrderFinancials(
-    db: any,
-    input: OrderFinancialsInput
-  ): Promise<{
-    success: boolean;
-    orderSn: string;
-    settlementStatus: SettlementStatus;
-    sourceRef: string | null;
-    settledAt: number | null;
-  }> {
-    const orderSn = input.orderSn?.trim() || '';
-    const shopId = input.shopId?.trim() || '';
-    if (!orderSn || !shopId) {
-      throw new AnalyticsError('INVALID_INPUT', 400, 'orderSn and shopId are required.');
-    }
-    if (!SETTLEMENT_STATUSES.includes(input.settlementStatus)) {
-      throw new AnalyticsError('INVALID_INPUT', 400, `Invalid settlementStatus: ${input.settlementStatus}`);
-    }
-    if (input.scopeShopIds && !input.scopeShopIds.includes('*') && !input.scopeShopIds.includes(shopId)) {
-      throw new AnalyticsError('SHOP_ACCESS_DENIED', 403, `Access denied for shop ${shopId}`);
-    }
-
-    const order = await db
-      .prepare('SELECT channel, total_amount FROM orders WHERE shop_id = ? AND order_sn = ? LIMIT 1')
-      .bind(shopId, orderSn)
-      .first();
-
-    if (!order) {
-      throw new AnalyticsError('ORDER_NOT_FOUND', 404, `Order ${orderSn} not found in shop ${shopId}`);
-    }
-
-    const now = Date.now();
-    const gmv =
-      input.gmvAmount !== undefined && input.gmvAmount !== null
-        ? Number(input.gmvAmount)
-        : Number(order.total_amount ?? 0);
-    const discount = Number(input.productDiscount ?? 0);
-    const voucher = Number(input.shopVoucher ?? 0);
-    const tax = Number(input.taxWithheld ?? 0);
-    const fixedFee = Number(input.fixedFee ?? 0);
-    const serviceFee = Number(input.serviceFee ?? 0);
-    const paymentFee = Number(input.paymentFee ?? 0);
-    const affiliateFee = Number(input.affiliateFee ?? 0);
-    const otherFees = Number(input.otherFees ?? 0);
-    const operatingCosts = Number(input.operatingCosts ?? 0);
-    const fees = fixedFee + serviceFee + paymentFee + affiliateFee + otherFees;
-
-    if (
-      !Number.isFinite(gmv) ||
-      !Number.isFinite(discount) ||
-      !Number.isFinite(voucher) ||
-      !Number.isFinite(tax) ||
-      !Number.isFinite(fixedFee) ||
-      !Number.isFinite(serviceFee) ||
-      !Number.isFinite(paymentFee) ||
-      !Number.isFinite(affiliateFee) ||
-      !Number.isFinite(otherFees) ||
-      !Number.isFinite(operatingCosts)
-    ) {
-      throw new AnalyticsError('INVALID_INPUT', 400, 'Financial amounts must be finite numbers.');
-    }
-    if (
-      gmv < 0 ||
-      discount < 0 ||
-      voucher < 0 ||
-      tax < 0 ||
-      fixedFee < 0 ||
-      serviceFee < 0 ||
-      paymentFee < 0 ||
-      affiliateFee < 0 ||
-      otherFees < 0 ||
-      operatingCosts < 0
-    ) {
-      throw new AnalyticsError('INVALID_INPUT', 400, 'Financial amounts and fees must not be negative.');
-    }
-
-    const rawCogs = input.cogsSnapshot;
-    const hasCogs =
-      rawCogs !== undefined &&
-      rawCogs !== null &&
-      !(typeof rawCogs === 'string' && String(rawCogs).trim() === '') &&
-      typeof rawCogs !== 'boolean';
-    const cogsSnapshot = hasCogs ? Number(rawCogs) : null;
-    if (cogsSnapshot !== null && (!Number.isFinite(cogsSnapshot) || cogsSnapshot < 0)) {
-      throw new AnalyticsError('INVALID_INPUT', 400, 'cogsSnapshot must be a non-negative finite number.');
-    }
-
-    const sourceRef = typeof input.sourceRef === 'string' && input.sourceRef.trim() ? input.sourceRef.trim() : null;
-    const rawSettledAt =
-      input.settledAtEpochMs !== undefined &&
-      input.settledAtEpochMs !== null &&
-      !(typeof input.settledAtEpochMs === 'string' && String(input.settledAtEpochMs).trim() === '')
-        ? input.settledAtEpochMs
-        : (input as { settledAt?: unknown }).settledAt !== undefined &&
-            (input as { settledAt?: unknown }).settledAt !== null &&
-            !(
-              typeof (input as { settledAt?: unknown }).settledAt === 'string' &&
-              String((input as { settledAt?: unknown }).settledAt).trim() === ''
-            )
-          ? (input as { settledAt?: unknown }).settledAt
-          : null;
-    const settledAtEpochMs = rawSettledAt !== null && typeof rawSettledAt !== 'boolean' ? Number(rawSettledAt) : null;
-
-    const rawNetPayout = input.netPayout;
-    const hasExplicitNetPayout =
-      rawNetPayout !== undefined &&
-      rawNetPayout !== null &&
-      !(typeof rawNetPayout === 'string' && String(rawNetPayout).trim() === '') &&
-      typeof rawNetPayout !== 'boolean';
-
-    let netPayout: number | null;
-    if (input.settlementStatus === 'VERIFIED_SETTLED') {
-      if (!isValidSettlementSourceRef(sourceRef)) {
-        throw new AnalyticsError(
-          'SETTLEMENT_PROVENANCE_REQUIRED',
-          400,
-          'VERIFIED_SETTLED requires an independent platform/bank sourceRef (e.g. shopee_payout:..., lazada_statement:..., tiktok_settlement:..., bank_tx:...). Use MANUALLY_ENTERED_UNVERIFIED for manual staff entries.'
-        );
+  /**
+   * Internal persistence boundary for authenticated adapter events.
+   * Callers must first verify platform identity, payment state and source evidence.
+   * A digest is an idempotency check, not authentication. No public route exposes
+   * this method. Signed integer VND settlement/delta only; fee trees follow later.
+   */
+  /** Internal adapter boundary: latest absolute buyer/estimate observations.
+   * Adapter must establish source authorization, identity, amount semantics and
+   * provider timestamp first. A digest is not proof of source authentication.
+   */
+  /** An ignored insert is a replay only when the exact immutable evidence
+   * exists. An ambiguous timeout may have committed before the retry; refresh
+   * report caches even on verified replay or uncertain outcome.
+   */
+  private async confirmFinanceWrite(result:any,shopId:string,readExact:()=>Promise<any>):Promise<{applied:boolean;replayed:boolean}> {
+    this.invalidateCache(shopId);
+    if(result?.success===true && result?.meta?.changes===1) return {applied:true,replayed:false};
+    if(result?.success===true && result?.meta?.changes===0) {
+      try {
+        if(await readExact()) return {applied:false,replayed:true};
+      } catch {
+        // A read failure cannot establish a committed replay.
       }
-      if (settledAtEpochMs === null || !Number.isFinite(settledAtEpochMs) || settledAtEpochMs <= 0) {
-        throw new AnalyticsError(
-          'SETTLEMENT_PROVENANCE_REQUIRED',
-          400,
-          'VERIFIED_SETTLED requires explicit positive settledAtEpochMs; server never auto-populates settled_at.'
-        );
-      }
-      if (!hasExplicitNetPayout || !Number.isFinite(Number(rawNetPayout))) {
-        throw new AnalyticsError(
-          'SETTLEMENT_PROVENANCE_REQUIRED',
-          400,
-          'VERIFIED_SETTLED requires explicit numeric netPayout.'
-        );
-      }
-      const numericPayout = Number(rawNetPayout);
-      if (
-        numericPayout < 0 ||
-        numericPayout > gmv ||
-        (discount + voucher + tax + fees > 0 &&
-          Math.abs(numericPayout - (gmv - discount - voucher - tax - fees)) > 1)
-      ) {
-        throw new AnalyticsError(
-          'SETTLEMENT_AMOUNT_MISMATCH',
-          400,
-          'netPayout does not reconcile with GMV minus discounts, vouchers, tax, and platform fees.'
-        );
-      }
-      netPayout = numericPayout;
-    } else if (hasExplicitNetPayout) {
-      const numericPayout = Number(rawNetPayout);
-      if (!Number.isFinite(numericPayout)) {
-        throw new AnalyticsError('INVALID_INPUT', 400, 'netPayout must be a finite number.');
-      }
-      netPayout = numericPayout;
-    } else if (rawNetPayout === undefined && input.gmvAmount !== undefined) {
-      netPayout = gmv - discount - voucher - tax - fees;
-    } else {
-      netPayout = null;
     }
+    throw new AnalyticsError('FINANCE_WRITE_UNCONFIRMED',503,'Finance write could not be confirmed; retry the same evidence identity.');
+  }
 
-    const persistedSettledAt =
-      input.settlementStatus === 'VERIFIED_SETTLED'
-        ? settledAtEpochMs
-        : settledAtEpochMs !== null && Number.isFinite(settledAtEpochMs) && settledAtEpochMs > 0
-          ? settledAtEpochMs
-          : null;
-
-    const query = `
-      INSERT INTO order_financials (
-        order_sn, shop_id, channel, settlement_status,
-        gmv_amount, product_discount, shop_voucher, tax_withheld,
-        fixed_fee, service_fee, payment_fee, affiliate_fee, other_fees,
-        net_payout, cogs_snapshot, operating_costs, source_ref,
-        settled_at, updated_at
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-      ON CONFLICT(shop_id, order_sn) DO UPDATE SET
-        channel = excluded.channel,
-        settlement_status = excluded.settlement_status,
-        gmv_amount = excluded.gmv_amount,
-        product_discount = excluded.product_discount,
-        shop_voucher = excluded.shop_voucher,
-        tax_withheld = excluded.tax_withheld,
-        fixed_fee = excluded.fixed_fee,
-        service_fee = excluded.service_fee,
-        payment_fee = excluded.payment_fee,
-        affiliate_fee = excluded.affiliate_fee,
-        other_fees = excluded.other_fees,
-        net_payout = excluded.net_payout,
-        cogs_snapshot = excluded.cogs_snapshot,
-        operating_costs = excluded.operating_costs,
-        source_ref = excluded.source_ref,
-        settled_at = excluded.settled_at,
-        updated_at = excluded.updated_at;
-    `;
-
+  async recordSourceFinanceObservation(db:any,input:{
+    channel:'shopee'|'lazada'|'tiktok';shopId:string;orderSn:string;
+    observationKind:'BUYER_PAYMENT'|'SELLER_ESTIMATE'|'OPERATING_COST';sourceEventId:string;
+    sourceDigest:string;sourceRef:string;amountVnd:number|null;observedAt:number;
+    expectedRevision:number;scopeShopIds:readonly string[];
+  }):Promise<{applied:boolean;replayed:boolean}> {
+    const id=(v:unknown,max:number)=>typeof v==='string' && v.length>0 && v.length<=max && /^[A-Za-z0-9._:/-]+$/.test(v);
+    const kind=input.observationKind;
+    const prefix=input.channel+(kind==='BUYER_PAYMENT'?'_order:':kind==='SELLER_ESTIMATE'?'_estimate:':'_operating_cost:');
+    if (!['shopee','lazada','tiktok'].includes(input.channel) || !['BUYER_PAYMENT','SELLER_ESTIMATE','OPERATING_COST'].includes(kind) ||
+        !id(input.shopId,128) || !id(input.orderSn,128) || !id(input.sourceEventId,200) ||
+        !id(input.sourceRef,200) || !input.sourceRef.startsWith(prefix) || input.sourceRef.length<=prefix.length ||
+        !/^[a-f0-9]{64}$/.test(input.sourceDigest) ||
+        (input.amountVnd!==null && (!Number.isSafeInteger(input.amountVnd) || (kind!=='SELLER_ESTIMATE' && input.amountVnd<0))) ||
+        !Number.isSafeInteger(input.observedAt) || input.observedAt<=0 ||
+        !Number.isSafeInteger(input.expectedRevision) || input.expectedRevision<0 || input.expectedRevision>=Number.MAX_SAFE_INTEGER) {
+      throw new AnalyticsError('INVALID_FINANCE_OBSERVATION',400,'Invalid source finance observation.');
+    }
+    if (!Array.isArray(input.scopeShopIds) || !input.scopeShopIds.includes(input.shopId)) {
+      throw new AnalyticsError('SHOP_ACCESS_DENIED',403,'Exact shop scope is required.');
+    }
+    let result;
     try {
-      await db.prepare(query).bind(
-        orderSn,
-        shopId,
-        order.channel,
-        input.settlementStatus,
-        gmv,
-        discount,
-        voucher,
-        tax,
-        fixedFee,
-        serviceFee,
-        paymentFee,
-        affiliateFee,
-        otherFees,
-        netPayout,
-        cogsSnapshot,
-        operatingCosts,
-        sourceRef,
-        persistedSettledAt,
-        now
-      ).run();
-    } catch (err) {
-      if (isMissingOrderFinancialsTable(err)) {
-        throw new AnalyticsError(
-          'MIGRATION_0009_REQUIRED',
-          503,
-          'Migration 0009 (order_financials) is required before saving settlements.'
-        );
-      }
+      result=await db.prepare(`INSERT INTO finance_order_observations
+        (channel,shop_id,order_sn,observation_kind,source_event_id,source_digest,source_ref,amount_vnd,observed_at,expected_revision)
+        VALUES (?,?,?,?,?,?,?,?,?,?)`).bind(input.channel,input.shopId,input.orderSn,kind,input.sourceEventId,input.sourceDigest,
+          input.sourceRef,input.amountVnd,input.observedAt,input.expectedRevision).run();
+    } catch(err) {
+      const msg=err instanceof Error?err.message:String(err);
+      if (/no such table: (?:main\.)?finance_order_observations/i.test(msg)) throw new AnalyticsError('MIGRATION_0017_REQUIRED',503,'Finance observations require migration 0017.');
+      const conflict=msg.match(/FINANCE_(?:OBSERVATION_CONFLICT|ORDER_IDENTITY_MISMATCH|STALE_REVISION|OBSERVATION_OUT_OF_ORDER)/);
+      if(conflict) throw new AnalyticsError(conflict[0],409,'Finance observation conflicts with source history.');
+      this.invalidateCache(input.shopId);
       throw err;
     }
-
-    this.invalidateCache(shopId);
-
-    return {
-      success: true,
-      orderSn,
-      settlementStatus: input.settlementStatus,
-      sourceRef,
-      settledAt: persistedSettledAt,
-    };
+    return this.confirmFinanceWrite(result,input.shopId,()=>db.prepare(`SELECT 1 FROM finance_order_observations WHERE channel=? AND shop_id=? AND order_sn=? AND observation_kind=? AND source_event_id=? AND source_digest=? AND source_ref=? AND amount_vnd IS ? AND observed_at=?`).bind(input.channel,input.shopId,input.orderSn,kind,input.sourceEventId,input.sourceDigest,input.sourceRef,input.amountVnd,input.observedAt).first());
   }
+
+  /** Capture immutable cost evidence for an actual physical fulfillment.
+   * Only trusted internal accounting/inventory integration may call this.
+   * Cost evidence verification and authorization are upstream responsibilities.
+   * The DB validates every component against the fulfilled reservation/ledger.
+   */
+  async recordFulfillmentCostSnapshot(db:any,input:{
+    channel:'shopee'|'lazada'|'tiktok';shopId:string;orderSn:string;reservationId:string;
+    fulfillmentEventId:string;sourceRef:string;sourceDigest:string;fulfilledAt:number;
+    components:readonly {masterSku:string;quantity:number;unitCostVnd:number;costEffectiveAt:number;costRef:string}[];
+    scopeShopIds:readonly string[];
+  }):Promise<{applied:boolean;replayed:boolean}> {
+    const invalid=()=>new AnalyticsError('INVALID_FINANCE_COST',400,'Invalid fulfillment cost evidence.');
+    const id=(v:unknown,max:number)=>typeof v==='string'&&v.length>0&&v.length<=max&&/^[A-Za-z0-9._:/-]+$/.test(v);
+    const ref=(v:unknown)=>id(v,200)&&String(v).startsWith('cost_evidence:')&&String(v).length>14;
+    if (!['shopee','lazada','tiktok'].includes(input.channel)||!id(input.shopId,128)||!id(input.orderSn,128)||
+        !id(input.reservationId,200)||!id(input.fulfillmentEventId,200)||!ref(input.sourceRef)||
+        !/^[a-f0-9]{64}$/.test(input.sourceDigest)||!Number.isSafeInteger(input.fulfilledAt)||input.fulfilledAt<=0||
+        !Array.isArray(input.components)||input.components.length<1||input.components.length>50) throw invalid();
+    if (!Array.isArray(input.scopeShopIds)||!input.scopeShopIds.includes(input.shopId)) throw new AnalyticsError('SHOP_ACCESS_DENIED',403,'Exact shop scope is required.');
+    const seen=new Set<string>();
+    let total=0;
+    const components=input.components.map(c=>{
+      if (!c||typeof c.masterSku!=='string'||c.masterSku.length<1||c.masterSku.length>128||seen.has(c.masterSku)||
+          !Number.isSafeInteger(c.quantity)||c.quantity<=0||!Number.isSafeInteger(c.unitCostVnd)||c.unitCostVnd<0||
+          !Number.isSafeInteger(c.costEffectiveAt)||c.costEffectiveAt<=0||c.costEffectiveAt>input.fulfilledAt||!ref(c.costRef)) throw invalid();
+      const amount=c.quantity*c.unitCostVnd;
+      if(!Number.isSafeInteger(amount)||!Number.isSafeInteger(total+amount)) throw invalid();
+      total+=amount;seen.add(c.masterSku);
+      return {masterSku:c.masterSku,quantity:c.quantity,unitCostVnd:c.unitCostVnd,costEffectiveAt:c.costEffectiveAt,costRef:c.costRef};
+    }).sort((a,b)=>a.masterSku<b.masterSku?-1:a.masterSku>b.masterSku?1:0);
+    const json=JSON.stringify(components);
+    if(json.length>32768)throw invalid();
+    let result;
+    try {
+      result=await db.prepare(`INSERT INTO finance_fulfillment_cost_snapshots
+        (channel,shop_id,order_sn,reservation_id,fulfillment_event_id,source_ref,source_digest,fulfilled_at,total_cost_vnd,components_json)
+        VALUES (?,?,?,?,?,?,?,?,?,?)`).bind(input.channel,input.shopId,input.orderSn,input.reservationId,input.fulfillmentEventId,
+          input.sourceRef,input.sourceDigest,input.fulfilledAt,total,json).run();
+    } catch(err) {
+      const msg=err instanceof Error?err.message:String(err);
+      if(/no such table: (?:main\.)?finance_fulfillment_cost_snapshots/i.test(msg))throw new AnalyticsError('MIGRATION_0017_REQUIRED',503,'Finance cost evidence requires migration 0017.');
+      const conflict=msg.match(/FINANCE_(?:COST_CONFLICT|FULFILLMENT_REQUIRED|COST_COMPONENT_MISMATCH|COST_TOTAL_MISMATCH)/);
+      if(conflict)throw new AnalyticsError(conflict[0],409,'Cost evidence conflicts with physical fulfillment.');
+      this.invalidateCache(input.shopId);
+      throw err;
+    }
+    return this.confirmFinanceWrite(result,input.shopId,()=>db.prepare(`SELECT 1 FROM finance_fulfillment_cost_snapshots WHERE channel=? AND shop_id=? AND order_sn=? AND reservation_id=? AND fulfillment_event_id=? AND source_ref=? AND source_digest=? AND fulfilled_at=? AND total_cost_vnd=? AND components_json=?`).bind(input.channel,input.shopId,input.orderSn,input.reservationId,input.fulfillmentEventId,input.sourceRef,input.sourceDigest,input.fulfilledAt,total,json).first());
+  }
+
+  async recordSourceSettlementEvent(db: any, input: {
+    channel: 'shopee' | 'lazada' | 'tiktok';
+    shopId: string;
+    orderSn: string;
+    sourceEventId: string;
+    sourceDigest: string;
+    sourceRef: string;
+    eventKind: 'INITIAL_SETTLEMENT' | 'ADJUSTMENT';
+    amountVnd: number;
+    occurredAt: number;
+    expectedRevision: number;
+    scopeShopIds: readonly string[];
+    details?: SourceSettlementDetails;
+    feeTree?: readonly SourceFeeNode[];
+  }): Promise<{ applied: boolean; replayed: boolean }> {
+    const validId = (v: unknown, max: number) =>
+      typeof v === 'string' && v.length >= 1 && v.length <= max && /^[A-Za-z0-9._:/-]+$/.test(v);
+    const prefixes = { shopee: 'shopee_payout:', lazada: 'lazada_statement:', tiktok: 'tiktok_settlement:' } as const;
+    if (!Object.hasOwn(prefixes, input.channel) ||
+        !validId(input.shopId, 128) || !validId(input.orderSn, 128) ||
+        !validId(input.sourceEventId, 200) || !/^[a-f0-9]{64}$/.test(input.sourceDigest) ||
+        !validId(input.sourceRef, 200) || !input.sourceRef.startsWith(prefixes[input.channel]) ||
+        !isValidSettlementSourceRef(input.sourceRef) ||
+        !['INITIAL_SETTLEMENT', 'ADJUSTMENT'].includes(input.eventKind) ||
+        !Number.isSafeInteger(input.amountVnd) ||
+        !Number.isSafeInteger(input.occurredAt) || input.occurredAt <= 0 ||
+        !Number.isSafeInteger(input.expectedRevision) || input.expectedRevision < 0 ||
+        input.expectedRevision >= Number.MAX_SAFE_INTEGER) {
+      throw new AnalyticsError('INVALID_FINANCE_EVENT', 400, 'Invalid source settlement event.');
+    }
+    if (!Array.isArray(input.scopeShopIds) || !input.scopeShopIds.includes(input.shopId)) {
+      throw new AnalyticsError('SHOP_ACCESS_DENIED', 403, 'Exact shop scope is required.');
+    }
+    const {values,treeJson} = normalizeSourceDetails(input.details,input.feeTree);
+    const detailColumns = SOURCE_DETAIL_ENTRIES.map(([,column])=>'source_'+column+'_vnd');
+    let result;
+    try {
+      result = await db.prepare(`INSERT INTO finance_source_events
+        (channel,shop_id,order_sn,source_event_id,source_digest,source_ref,event_kind,amount_vnd,occurred_at,expected_revision,${detailColumns.join(',')},fee_tree_json)
+        VALUES (${placeholders(11+detailColumns.length)})`).bind(
+        input.channel,input.shopId,input.orderSn,input.sourceEventId,input.sourceDigest,input.sourceRef,
+        input.eventKind,input.amountVnd,input.occurredAt,input.expectedRevision,...values,treeJson
+      ).run();
+    } catch (err) {
+      const message = err instanceof Error ? err.message : String(err);
+      if (/no such table: (?:main\.)?finance_source_events/i.test(message)) {
+        throw new AnalyticsError('MIGRATION_0017_REQUIRED', 503, 'Finance source events require migration 0017.');
+      }
+      const conflict = message.match(/FINANCE_(?:EVENT_CONFLICT|ORDER_IDENTITY_MISMATCH|STALE_REVISION|INITIAL_EXISTS|BASE_REQUIRED|EVENT_OUT_OF_ORDER|AMOUNT_OVERFLOW|PROJECTION_CONFLICT)/);
+      if (conflict) throw new AnalyticsError(conflict[0], 409, 'Source event conflicts with the canonical finance projection.');
+      this.invalidateCache(input.shopId);
+      throw err;
+    }
+    return this.confirmFinanceWrite(result,input.shopId,()=>db.prepare(`SELECT 1 FROM finance_source_events WHERE channel=? AND shop_id=? AND order_sn=? AND source_event_id=? AND source_digest=? AND source_ref=? AND event_kind=? AND amount_vnd=? AND occurred_at=? AND ${detailColumns.map(c=>c+' IS ?').join(' AND ')} AND fee_tree_json IS ?`).bind(input.channel,input.shopId,input.orderSn,input.sourceEventId,input.sourceDigest,input.sourceRef,input.eventKind,input.amountVnd,input.occurredAt,...values,treeJson).first());
+  }
+
 }

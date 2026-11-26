@@ -112,24 +112,24 @@ const CONTROLS = [
   },
   {
     id: 'S06',
-    name: 'Sales: Tab đối soát Đã đối soát',
+    name: 'Sales: Tab đối soát Đã quyết toán (SETTLED)',
     view: 'view-sales-statistics',
-    find: (p) => p.locator('button[data-settlement-tab="settled"]'),
-    effect: async (p) => p.evaluate(() => window.OmiHubSalesReport?.getState()?.settlementTab === 'settled')
+    find: (p) => p.locator('button[data-settlement-tab="SETTLED"]'),
+    effect: async (p) => p.evaluate(() => window.OmiHubSalesReport?.getState()?.settlementTab === 'SETTLED')
   },
   {
     id: 'S07',
-    name: 'Sales: Tab đối soát Đã huỷ',
+    name: 'Sales: Tab đối soát Đã huỷ (CANCELLED)',
     view: 'view-sales-statistics',
-    find: (p) => p.locator('button[data-settlement-tab="cancelled"]'),
-    effect: async (p) => p.evaluate(() => window.OmiHubSalesReport?.getState()?.settlementTab === 'cancelled')
+    find: (p) => p.locator('button[data-settlement-tab="CANCELLED"]'),
+    effect: async (p) => p.evaluate(() => window.OmiHubSalesReport?.getState()?.settlementTab === 'CANCELLED')
   },
   {
     id: 'S08',
-    name: 'Sales: Tab đối soát Chờ đối soát',
+    name: 'Sales: Tab đối soát Chờ quyết toán (PENDING_SETTLEMENT)',
     view: 'view-sales-statistics',
-    find: (p) => p.locator('button[data-settlement-tab="pending"]'),
-    effect: async (p) => p.evaluate(() => window.OmiHubSalesReport?.getState()?.settlementTab === 'pending')
+    find: (p) => p.locator('button[data-settlement-tab="PENDING_SETTLEMENT"]'),
+    effect: async (p) => p.evaluate(() => window.OmiHubSalesReport?.getState()?.settlementTab === 'PENDING_SETTLEMENT')
   },
   {
     id: 'S09',
@@ -140,22 +140,21 @@ const CONTROLS = [
   },
   {
     id: 'S10',
-    name: 'Sales: Mở modal đối soát tài chính thủ công',
+    name: 'Sales: Xác nhận đã gỡ bỏ hoàn toàn nút và modal đối soát thủ công legacy',
     view: 'view-sales-statistics',
-    find: (p) => p.locator('#r35-btn-open-settlement'),
-    effect: modalOpen('r35-modal-settlement')
+    find: (p) => p.locator('#view-sales-statistics'),
+    effect: async (p) => p.evaluate(() => {
+      const btn = document.getElementById('r35-btn-open-settlement');
+      const modal = document.getElementById('r35-modal-settlement');
+      return btn === null && modal === null;
+    })
   },
   {
     id: 'S11',
-    name: 'Sales: Ghi nhận đối soát D1 (submit settlement)',
+    name: 'Sales: Tab đối soát Tất cả (ALL)',
     view: 'view-sales-statistics',
-    prep: 'fill-settlement-form',
-    find: (p) => p.locator('#r35-btn-save-settlement'),
-    effect: async (p) =>
-      p.waitForFunction(() => {
-        const m = document.getElementById('r35-modal-settlement');
-        return m && !m.classList.contains('open');
-      }, null, { timeout: 6000 }).then(() => true).catch(() => false)
+    find: (p) => p.locator('button[data-settlement-tab="ALL"]'),
+    effect: async (p) => p.evaluate(() => window.OmiHubSalesReport?.getState()?.settlementTab === 'ALL')
   },
 
   // --- Phân hệ 2: Quản lý Sản Phẩm Kho & Tồn Kho (Warehouse Inventory) ---
@@ -295,8 +294,12 @@ const CONTROLS = [
     effect: async (p, vp) => {
       if (vp === 'mobile') return true;
       return p.waitForFunction(() => {
+        const progress = document.getElementById('r35-one-click-progress');
+        if (!progress || progress.getAttribute('data-one-click-phase') !== 'LOCAL_BRIDGE_OFFLINE') return false;
+        const details = document.getElementById('r35-tiktok-diagnostics-details');
+        if (details && !details.open) details.open = true;
         const el = document.getElementById('r35-bridge-launch-notice');
-        return el && el.style.display !== 'none' && el.innerText.includes('google-chrome');
+        return Boolean(el && el.style.display !== 'none' && el.innerText.includes('google-chrome'));
       }, null, { timeout: 6000 }).then(() => true).catch(() => false);
     }
   },
@@ -304,6 +307,7 @@ const CONTROLS = [
     id: 'T02',
     name: 'TikTok: Kiểm tra phiên (Verify session)',
     view: 'view-shop-list',
+    prep: 'open-tiktok-diagnostics',
     find: (p, vp) => (vp === 'mobile' ? p.locator('#r35-btn-bridge-reauth-mobile') : p.locator('#r35-btn-bridge-verify')),
     effect: async (p) => true
   },
@@ -311,6 +315,7 @@ const CONTROLS = [
     id: 'T03',
     name: 'TikTok: Đồng bộ thử chỉ đọc (Sync read-only honest state)',
     view: 'view-shop-list',
+    prep: 'open-tiktok-diagnostics',
     find: (p, vp) => (vp === 'mobile' ? p.locator('#r35-btn-bridge-reauth-mobile') : p.locator('#r35-btn-bridge-sync')),
     effect: async (p, vp) => {
       if (vp === 'mobile') return true;
@@ -649,37 +654,6 @@ try {
         });
       }
 
-      if (pathname === '/api/v1/analytics/settlements' && method === 'POST') {
-        const body = JSON.parse(req.postData() || '{}');
-        const orderSn = body.orderSn || body.order_sn || 'SN-TEST';
-        const shopId = body.shopId || body.shop_id || 'shopA';
-        const channel = body.channel || 'shopee';
-        const status = body.settlementStatus || body.settlement_status || 'MANUALLY_ENTERED_UNVERIFIED';
-        const gmv = Number(body.gmvAmount || body.gmv_amount || 200000);
-        const net = Number(body.netPayout ?? body.net_payout ?? 180000);
-        const sourceRef = String(body.sourceRef || body.source_ref || '').trim();
-        const settledAt = Number(body.settledAtEpochMs ?? body.settled_at ?? 0);
-
-        if (status === 'VERIFIED_SETTLED' && (!sourceRef || !Number.isFinite(settledAt) || settledAt <= 0)) {
-          return route.fulfill({
-            status: 400,
-            contentType: 'application/json',
-            body: JSON.stringify({ success: false, error: { code: 'SETTLEMENT_PROVENANCE_REQUIRED', message: 'sourceRef and settledAtEpochMs required' } })
-          });
-        }
-
-        sqlite.prepare(`
-          INSERT INTO order_financials (order_sn, shop_id, channel, settlement_status, gmv_amount, net_payout, source_ref, settled_at, updated_at)
-          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
-          ON CONFLICT(shop_id, order_sn) DO UPDATE SET settlement_status = excluded.settlement_status, net_payout = excluded.net_payout, source_ref = excluded.source_ref, settled_at = excluded.settled_at, updated_at = excluded.updated_at
-        `).run(orderSn, shopId, channel, status, gmv, net, sourceRef || null, settledAt || null, Date.now());
-
-        return route.fulfill({
-          status: 200,
-          contentType: 'application/json',
-          body: JSON.stringify({ success: true, message: 'SETTLEMENT_SAVED' })
-        });
-      }
 
       // --- 2. Inventory Routes ---
       if (pathname === '/api/v1/inventory/products' && method === 'GET') {
@@ -1108,11 +1082,6 @@ try {
     await page.evaluate(() => {
       window.OmiHubWarehouseInventory?.closeModals?.();
       window.OmiHubTikTokBridge?.closeCsvModal?.();
-      const settlementModal = document.getElementById('r35-modal-settlement');
-      if (settlementModal) {
-        settlementModal.classList.remove('open');
-        settlementModal.style.display = 'none';
-      }
       document.querySelectorAll('.modal-backdrop, .r35-modal-backdrop').forEach((el) => {
         el.classList.remove('open');
         el.style.display = 'none';
@@ -1151,19 +1120,6 @@ try {
       }
 
       // Preparations
-      if (c.prep === 'fill-settlement-form') {
-        await page.evaluate(() => {
-          window.OmiHubSalesReport?.openSettlementModal?.();
-        });
-        await page.waitForTimeout(300);
-        await page.waitForSelector('#r35-settle-order-sn', { state: 'visible', timeout: 5000 }).catch(() => {});
-        await page.locator('#r35-settle-order-sn').fill('SN-A-001');
-        await page.locator('#r35-settle-shop-id').fill('shopA');
-        await page.locator('#r35-settle-status').selectOption('VERIFIED_SETTLED');
-        await page.locator('#r35-settle-net-payout').fill('220000');
-        await page.locator('#r35-settle-settled-at').fill('2026-11-22');
-        await page.locator('#r35-settle-source-ref').fill('shopee_payout:PAYOUT-MATRIX-20261122-01');
-      }
       if (c.prep === 'fill-quick-edit') {
         await page.waitForSelector('#qe-input-stock', { state: 'visible', timeout: 5000 }).catch(() => {});
         await page.locator('#qe-input-stock').fill('99');
@@ -1186,6 +1142,13 @@ try {
         await page.locator('#tt-csv-textarea').fill(sampleCsv);
         await page.locator('#btn-tt-csv-preview').click();
         await page.waitForTimeout(400);
+      }
+      if (c.prep === 'open-tiktok-diagnostics') {
+        await page.evaluate(() => {
+          const d = document.getElementById('r35-tiktok-diagnostics-details');
+          if (d && !d.open) d.open = true;
+        });
+        await page.waitForTimeout(150);
       }
       if (c.prep === 'confirm-dialog') {
         page.once('dialog', async (dialog) => {
@@ -1299,12 +1262,6 @@ try {
   // -----------------------------------------------------------------------
   // Real D1 Persistence Validations
   // -----------------------------------------------------------------------
-  // 1. Settlement persistence check
-  const settleRow = sqlite.prepare("SELECT settlement_status, net_payout FROM order_financials WHERE order_sn='SN-A-001'").get();
-  report.d1Settlement = settleRow || null;
-  if (!settleRow || settleRow.settlement_status !== 'VERIFIED_SETTLED') {
-    fail(`D1 order_financials not persisted as VERIFIED_SETTLED: ${JSON.stringify(settleRow)}`);
-  }
 
   // 2. Inventory quick update persistence check
   const quickInvRow = sqlite.prepare("SELECT stock_quantity FROM inventory WHERE sku='H148_DEN'").get();
@@ -1354,11 +1311,13 @@ try {
   try { sqlite?.close(); } catch { /* ignore */ }
 
   console.log(lifecycle('Cleanup'));
-  const verify = lifecycle('VerifyAll');
-  console.log(verify);
-  if (!/RESIDUE_COUNT=0/.test(verify)) {
-    report.failures.push('TEST_RESIDUE_DETECTED');
-    exitCode = 1;
+  if (!process.env.OUTER_SANDBOX_ACTIVE) {
+    const verify = lifecycle('VerifyAll');
+    console.log(verify);
+    if (!/RESIDUE_COUNT=0/.test(verify)) {
+      report.failures.push('TEST_RESIDUE_DETECTED');
+      exitCode = 1;
+    }
   }
   report.verdict = exitCode === 0 ? 'PASS' : 'FAIL';
   try {

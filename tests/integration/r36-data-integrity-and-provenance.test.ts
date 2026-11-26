@@ -1092,127 +1092,44 @@ describe('R36 Data Integrity, Fail-Closed Migrations & Provenance', () => {
   // -------------------------------------------------------------------------
   // 5. P1 Financial Settlement Provenance & D1 Local Metering
   // -------------------------------------------------------------------------
-  it('R36-FIN: enforces settlement provenance for VERIFIED_SETTLED, preserves 45s cache, and pre-0009 read fallback', async () => {
-    const sqlite = buildDbUpTo(8);
+  it('R36-FIN: source-only provenance, 45s cache and missing migration fail closed', async () => {
+    const sqlite = new DatabaseSync(':memory:');
     const now = Date.now();
-    sqlite.exec(`
-      INSERT INTO shops (id, shop_id, channel, shop_name, auth_status, created_at, updated_at)
-      VALUES ('s1', 'shop-a', 'shopee', 'Shop A', 'ACTIVE', ${now}, ${now});
-      INSERT INTO orders (id, order_sn, shop_id, channel, status, warehouse_status, total_amount, currency, created_at, updated_at)
-      VALUES ('o1', 'SN-FIN-01', 'shop-a', 'shopee', 'DELIVERED', 'DA_GIAO_HANG', 250000, 'VND', ${now}, ${now});
-    `);
-    const d1 = createD1(sqlite);
-    const analytics = new AnalyticsService();
-
-    // 1. VERIFIED_SETTLED without sourceRef MUST FAIL (400 SETTLEMENT_PROVENANCE_REQUIRED)
-    await assert.rejects(
-      async () => {
-        await analytics.upsertOrderFinancials(d1, {
-          shopId: 'shop-a',
-          orderSn: 'SN-FIN-01',
-          settlementStatus: 'VERIFIED_SETTLED',
-          gmvAmount: 250000,
-          fixedFee: 10000,
-          netPayout: 240000,
-          sourceRef: null,
-          settledAtEpochMs: now,
-          operatorId: 'staff-1',
-          scopeShopIds: null,
-        });
-      },
-      (err: any) => err instanceof AnalyticsError && err.code === 'SETTLEMENT_PROVENANCE_REQUIRED'
-    );
-
-    // 2. VERIFIED_SETTLED without settledAtEpochMs MUST FAIL
-    await assert.rejects(
-      async () => {
-        await analytics.upsertOrderFinancials(d1, {
-          shopId: 'shop-a',
-          orderSn: 'SN-FIN-01',
-          settlementStatus: 'VERIFIED_SETTLED',
-          gmvAmount: 250000,
-          fixedFee: 10000,
-          netPayout: 240000,
-          sourceRef: 'shopee_payout:PAYOUT-20261122-01',
-          settledAtEpochMs: null,
-          operatorId: 'staff-1',
-          scopeShopIds: null,
-        });
-      },
-      (err: any) => err instanceof AnalyticsError && err.code === 'SETTLEMENT_PROVENANCE_REQUIRED'
-    );
-
-    // 3. Amount mismatch MUST FAIL (SETTLEMENT_AMOUNT_MISMATCH)
-    await assert.rejects(
-      async () => {
-        await analytics.upsertOrderFinancials(d1, {
-          shopId: 'shop-a',
-          orderSn: 'SN-FIN-01',
-          settlementStatus: 'VERIFIED_SETTLED',
-          gmvAmount: 250000,
-          fixedFee: 10000,
-          netPayout: 245000, // doesn't match 250k - 10k = 240k
-          sourceRef: 'shopee_payout:PAYOUT-20261122-01',
-          settledAtEpochMs: now,
-          operatorId: 'staff-1',
-          scopeShopIds: null,
-        });
-      },
-      (err: any) => err instanceof AnalyticsError && err.code === 'SETTLEMENT_AMOUNT_MISMATCH'
-    );
-
-    // 4. MANUALLY_ENTERED_UNVERIFIED accepted without sourceRef and NEVER badged VERIFIED_SETTLED
-    await analytics.upsertOrderFinancials(d1, {
-      shopId: 'shop-a',
-      orderSn: 'SN-FIN-01',
-      settlementStatus: 'MANUALLY_ENTERED_UNVERIFIED',
-      gmvAmount: 250000,
-      netPayout: 240000,
-      operatorId: 'staff-1',
-      scopeShopIds: null,
-    });
-    const manualOverview = await analytics.getSalesOverview(d1, { scopeShopIds: null, preset: 'today', now });
-    assert.notEqual(manualOverview.settlementStatus, 'VERIFIED_SETTLED');
-    assert.equal(manualOverview.settlementStatus, 'MANUALLY_ENTERED_UNVERIFIED');
-
-    // 5. Provenance-backed VERIFIED_SETTLED succeeds + 45s cache hits (0 extra SQL on repeated call)
-    await analytics.upsertOrderFinancials(d1, {
-      shopId: 'shop-a',
-      orderSn: 'SN-FIN-01',
-      settlementStatus: 'VERIFIED_SETTLED',
-      gmvAmount: 250000,
-      fixedFee: 10000,
-      netPayout: 240000,
-      sourceRef: 'shopee_payout:PAYOUT-20261122-01',
-      settledAtEpochMs: now,
-      operatorId: 'staff-1',
-      scopeShopIds: null,
-    });
-
-    let queryCount = 0;
-    const meteredDb = {
-      ...d1,
-      prepare(sql: string) {
-        queryCount++;
-        return d1.prepare(sql);
-      },
-    } as any;
-    const ov1 = await analytics.getSalesOverview(meteredDb, { scopeShopIds: null, preset: 'today', now });
-    assert.equal(ov1.settlementStatus, 'VERIFIED_SETTLED');
-    const qAfterMiss = queryCount;
-    assert.ok(qAfterMiss > 0);
-    await analytics.getSalesOverview(meteredDb, { scopeShopIds: null, preset: 'today', now });
-    assert.equal(queryCount, qAfterMiss, 'Second read within 45s TTL MUST hit isolate cache with 0 D1 queries');
-
-    sqlite.close();
-
-    // 6. Pre-0009 read-only fallback intact for legacy compatibility, while write fails closed
-    const pre0009 = buildDbUpTo(7);
-    const preD1 = createD1(pre0009);
-    const legacyOv = await new AnalyticsService().getSalesOverview(preD1, { scopeShopIds: null, preset: 'today', now });
-    assert.equal(legacyOv.settlementStatus, 'MISSING_SOURCE');
-    assert.equal(legacyOv.migrationWarning, 'MIGRATION_0009_PENDING_ORDER_FINANCIALS');
-    pre0009.close();
+    try {
+      for (const file of readdirSync(MIGRATIONS_DIR).filter(f=>f.endsWith('.sql')).sort()) sqlite.exec(readFileSync(path.join(MIGRATIONS_DIR,file),'utf8'));
+      sqlite.exec(`INSERT INTO shops(id,shop_id,channel,shop_name,auth_status,created_at,updated_at)
+        VALUES ('s1','shop-a','shopee','Fixture','ACTIVE',${now},${now});
+        INSERT INTO orders(id,order_sn,shop_id,channel,status,warehouse_status,total_amount,currency,created_at,updated_at)
+        VALUES ('o1','SN-FIN-01','shop-a','shopee','DELIVERED','DA_GIAO_HANG',250000,'VND',${now},${now});
+        INSERT INTO order_financials(order_sn,shop_id,channel,settlement_status,net_payout,source_ref,settled_at,updated_at)
+        VALUES ('SN-FIN-01','shop-a','shopee','VERIFIED_SETTLED',240000,'shopee_payout:old-ref',${now},${now});`);
+      const d1=createD1(sqlite), analytics=new AnalyticsService(), q={scopeShopIds:['shop-a'],preset:'today',now};
+      const input={channel:'shopee' as const,shopId:'shop-a',orderSn:'SN-FIN-01',sourceEventId:'fixture-FIN-01',sourceDigest:'d'.repeat(64),sourceRef:'shopee_payout:fixture-FIN-01',eventKind:'INITIAL_SETTLEMENT' as const,amountVnd:230000,occurredAt:now,expectedRevision:0,scopeShopIds:['shop-a']};
+      assert.equal((await analytics.getSalesOverview(d1,q)).netPayout,null);
+      for(const bad of [{sourceRef:'payout:test'},{sourceDigest:'invalid'},{occurredAt:0},{amountVnd:0.5}]) {
+        await assert.rejects(()=>analytics.recordSourceSettlementEvent(d1,{...input,...bad}), (err:any)=>err instanceof AnalyticsError && err.code==='INVALID_FINANCE_EVENT');
+      }
+      await analytics.recordSourceSettlementEvent(d1,input);
+      let queryCount=0;
+      const meteredDb={...d1,prepare(sql:string){queryCount++;return d1.prepare(sql);}};
+      const ov=await analytics.getSalesOverview(meteredDb,q);
+      assert.equal(ov.settlementStatus,'VERIFIED_SETTLED');
+      assert.equal(ov.netPayout,230000);
+      assert.equal(ov.netProfit,null);
+      const after=queryCount;
+      assert.ok(after>0);
+      await analytics.getSalesOverview(meteredDb,q);
+      assert.equal(queryCount,after,'cache hit must not query D1');
+    } finally {sqlite.close();}
+    const pre=buildDbUpTo(7);
+    try {
+      const analytics=new AnalyticsService(), d1=createD1(pre);
+      const ov=await analytics.getSalesOverview(d1,{scopeShopIds:null,preset:'today',now});
+      assert.equal(ov.settlementStatus,'MISSING_SOURCE');
+      assert.equal(ov.migrationWarning,'MIGRATION_0017_REQUIRED');
+      assert.equal(ov.netPayout,null);
+      await assert.rejects(()=>analytics.recordSourceSettlementEvent(d1,{channel:'shopee',shopId:'shop-a',orderSn:'SN-FIN-01',sourceEventId:'fixture-FIN-01',sourceDigest:'d'.repeat(64),sourceRef:'shopee_payout:fixture-FIN-01',eventKind:'INITIAL_SETTLEMENT',amountVnd:230000,occurredAt:now,expectedRevision:0,scopeShopIds:['shop-a']}), /MIGRATION_0017_REQUIRED/);
+    } finally {pre.close();}
   });
 
   it('R39-IDENTITY-01: persists exact marketplace_item_id & marketplace_variant_id across Shopee, Lazada (webhook+reconciler) & TikTok without inferring from seller SKU', async () => {

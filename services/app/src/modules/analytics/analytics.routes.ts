@@ -15,14 +15,19 @@ import {
   createSuccessResponse,
   StandardErrorCodes,
 } from '../../../../../packages/contracts/api-envelope.contract.ts';
-import { AnalyticsError } from './analytics.service.ts';
+import { AnalyticsError, normalizeSettlementTab } from './analytics.service.ts';
 import type { AnalyticsService, SettlementTab, TopProductTab } from './analytics.service.ts';
+import { FinanceSyncService } from '../channels/finance-sync.service.ts';
+import type { ShopCredentialsService } from '../auth/shop-credentials.service.ts';
 
 export type AnalyticsRouteVariables = { staffClaims?: StaffJwtClaims };
 type AnalyticsContext = Context<{ Bindings: CloudflareEnv; Variables: AnalyticsRouteVariables }>;
 
 export interface AnalyticsRouteDeps {
   readonly service: AnalyticsService;
+  readonly financeSyncService?: FinanceSyncService;
+  readonly credentialsService?: ShopCredentialsService;
+  readonly getCredentialsService?: (c: AnalyticsContext) => ShopCredentialsService;
   readonly enforceRbac: (
     c: AnalyticsContext,
     options: { readonly shopId?: string | null; readonly allowedRoles?: ReadonlyArray<StaffRole> }
@@ -31,7 +36,6 @@ export interface AnalyticsRouteDeps {
 }
 
 const VIEW_ROLES: ReadonlyArray<StaffRole> = ['ADMIN', 'WAREHOUSE_LEAD', 'PACKER', 'OPERATOR', 'CSKH'];
-const MUTATE_ROLES: ReadonlyArray<StaffRole> = ['ADMIN', 'WAREHOUSE_LEAD', 'OPERATOR'];
 
 function shopScope(claims: StaffJwtClaims): ReadonlyArray<string> | null {
   if (claims.role === 'ADMIN' || claims.allowedShopIds.includes('*')) return null;
@@ -79,8 +83,12 @@ function fail(c: AnalyticsContext, deps: AnalyticsRouteDeps, err: unknown): Resp
   return c.json(createErrorResponse(StandardErrorCodes.INTERNAL_ERROR, (err as Error)?.message ?? 'Analytics error'), 500);
 }
 
-function pickOpt<T>(primary: T | undefined, fallback: T | undefined): T | undefined {
-  return primary !== undefined ? primary : fallback;
+function readSettlementTab(query: Record<string, string>): SettlementTab {
+  const tab = normalizeSettlementTab(query.tab ?? query.settlement_status);
+  if (query.tab !== undefined && query.settlement_status !== undefined && tab !== normalizeSettlementTab(query.settlement_status)) {
+    throw new AnalyticsError('INVALID_SETTLEMENT_TAB', 400, 'Conflicting settlement tabs.');
+  }
+  return tab;
 }
 
 export function createAnalyticsRoutes(deps: AnalyticsRouteDeps) {
@@ -103,7 +111,7 @@ export function createAnalyticsRoutes(deps: AnalyticsRouteDeps) {
         to: query.to,
         shopId,
         channel: query.channel?.trim() || undefined,
-        tab: (query.tab as SettlementTab) || undefined,
+        tab: readSettlementTab(query),
         scopeShopIds: shopScope(claims),
       });
 
@@ -130,10 +138,113 @@ export function createAnalyticsRoutes(deps: AnalyticsRouteDeps) {
         to: query.to,
         shopId,
         channel: query.channel?.trim() || undefined,
+        tab: readSettlementTab(query),
         scopeShopIds: shopScope(claims),
       });
 
       return c.json(createSuccessResponse(cashflow));
+    } catch (err) {
+      return fail(c, deps, err);
+    }
+  });
+
+  // Owner/admin-only source settlement drill-down. No source calls on render.
+  routes.get('/order-finance-detail', async (c) => {
+    try {
+      const claims = requireClaims(c);
+      if (!claims) return unauthorized(c);
+      if (claims.role !== 'ADMIN') throw new AnalyticsError('FINANCE_ACCESS_DENIED',403,'Finance detail requires an administrator.');
+      const q = c.req.query();
+      deps.enforceRbac(c,{shopId:q.shopId || null,allowedRoles:['ADMIN']});
+      const integer = (v: string | undefined) => v === undefined ? undefined : /^\d+$/.test(v) ? Number(v) : NaN;
+      const detail = await deps.service.getOrderFinanceDetail(getDb(c),{
+        channel:q.channel ?? '',shopId:q.shopId ?? '',orderSn:q.orderSn ?? '',
+        scopeShopIds:shopScope(claims),beforeRevision:integer(q.beforeRevision),limit:integer(q.limit),
+      });
+      return c.json(createSuccessResponse(detail));
+    } catch (err) {
+      return fail(c,deps,err);
+    }
+  });
+
+  // GET /finance-authority — read capability summary (VIEW_ROLES) or live signed probe (ADMIN only with ?probe=1)
+  routes.get('/finance-authority', async (c) => {
+    try {
+      const claims = requireClaims(c);
+      if (!claims) return unauthorized(c);
+      const db = getDb(c);
+      const query = c.req.query();
+      const shopId = query.shopId?.trim() || undefined;
+      const channel = query.channel?.trim() || undefined;
+      const probe = query.probe === '1' || query.probe === 'true';
+
+      if (probe) {
+        if (claims.role !== 'ADMIN') {
+          throw new AnalyticsError('FINANCE_ACCESS_DENIED', 403, 'Live finance authority probe requires an administrator.');
+        }
+        deps.enforceRbac(c, { shopId: shopId || null, allowedRoles: ['ADMIN'] });
+      } else {
+        deps.enforceRbac(c, { shopId: shopId || null, allowedRoles: VIEW_ROLES });
+      }
+
+      const credService = deps.credentialsService ?? (deps.getCredentialsService ? deps.getCredentialsService(c) : undefined);
+      const finService = deps.financeSyncService ?? new FinanceSyncService({
+        analyticsService: deps.service,
+        credentialsService: credService,
+      });
+
+      const result = await finService.checkShopFinanceAuthority(db, shopId, {
+        probe,
+        channel,
+        credentialsService: credService,
+        scopeShopIds: shopScope(claims),
+      });
+
+      return c.json(createSuccessResponse(result));
+    } catch (err) {
+      return fail(c, deps, err);
+    }
+  });
+
+  // POST /sync-finance — bounded finance sync execution (ADMIN only)
+  routes.post('/sync-finance', async (c) => {
+    try {
+      const claims = requireClaims(c);
+      if (!claims) return unauthorized(c);
+      if (claims.role !== 'ADMIN') {
+        throw new AnalyticsError('FINANCE_ACCESS_DENIED', 403, 'Finance synchronization requires an administrator.');
+      }
+
+      let body: any = {};
+      try { body = await c.req.json(); } catch { body = {}; }
+      const shopId = String(body.shopId || body.shop_id || '').trim();
+      if (!shopId) {
+        throw new AnalyticsError('INVALID_SHOP_ID', 400, 'shopId is required.');
+      }
+
+      deps.enforceRbac(c, { shopId, allowedRoles: ['ADMIN'] });
+      const db = getDb(c);
+
+      const credService = deps.credentialsService ?? (deps.getCredentialsService ? deps.getCredentialsService(c) : undefined);
+      const finService = deps.financeSyncService ?? new FinanceSyncService({
+        analyticsService: deps.service,
+        credentialsService: credService,
+      });
+
+      const allowedShops = shopScope(claims) ?? [shopId];
+      const result = await finService.syncShopFinance(db, {
+        shopId,
+        channel: body.channel ? String(body.channel).trim() : undefined,
+        preset: body.preset ? String(body.preset).trim() : undefined,
+        from: body.from ? String(body.from).trim() : undefined,
+        to: body.to ? String(body.to).trim() : undefined,
+        limit: body.limit !== undefined ? Number(body.limit) : undefined,
+        sampleOrderSns: Array.isArray(body.sampleOrderSns) ? body.sampleOrderSns : undefined,
+        scopeShopIds: allowedShops,
+        credentialsService: credService,
+      });
+
+      return c.json(createSuccessResponse(result));
     } catch (err) {
       return fail(c, deps, err);
     }
@@ -157,7 +268,7 @@ export function createAnalyticsRoutes(deps: AnalyticsRouteDeps) {
         to: query.to,
         shopId,
         channel: query.channel?.trim() || undefined,
-        tab: (query.tab as TopProductTab) || undefined,
+        tab: ((query.tab || query.status) as TopProductTab) || undefined,
         limit,
         scopeShopIds: shopScope(claims),
       });
@@ -189,60 +300,6 @@ export function createAnalyticsRoutes(deps: AnalyticsRouteDeps) {
       });
 
       return c.json(createSuccessResponse(packingStats));
-    } catch (err) {
-      return fail(c, deps, err);
-    }
-  });
-
-  // POST /settlements — Manual or backfill financial settlement upsert
-  routes.post('/settlements', async (c) => {
-    try {
-      const claims = requireClaims(c);
-      if (!claims) return unauthorized(c);
-      const db = getDb(c);
-      let body: Record<string, any>;
-      try {
-        body = await c.req.json();
-      } catch {
-        throw new AnalyticsError('INVALID_INPUT', 400, 'Request body must be valid JSON.');
-      }
-      if (!body || typeof body !== 'object' || Array.isArray(body)) {
-        throw new AnalyticsError('INVALID_INPUT', 400, 'Request body must be a JSON object.');
-      }
-
-      const shopId = String(body.shopId ?? body.shop_id ?? '').trim();
-      const orderSn = String(body.orderSn ?? body.order_sn ?? '').trim();
-      const settlementStatus = body.settlementStatus ?? body.settlement_status;
-      if (!shopId) {
-        throw new AnalyticsError('INVALID_INPUT', 400, 'shopId is required.');
-      }
-
-      deps.enforceRbac(c, { shopId, allowedRoles: MUTATE_ROLES });
-
-      const result = await deps.service.upsertOrderFinancials(db, {
-        shopId,
-        orderSn,
-        channel: pickOpt(body.channel, body.platform),
-        settlementStatus,
-        gmvAmount: pickOpt(body.gmvAmount, body.gmv_amount),
-        productDiscount: pickOpt(body.productDiscount, body.product_discount),
-        shopVoucher: pickOpt(body.shopVoucher, body.shop_voucher),
-        taxWithheld: pickOpt(body.taxWithheld, body.tax_withheld),
-        fixedFee: pickOpt(body.fixedFee, body.fixed_fee),
-        serviceFee: pickOpt(body.serviceFee, body.service_fee),
-        paymentFee: pickOpt(body.paymentFee, body.payment_fee),
-        affiliateFee: pickOpt(body.affiliateFee, body.affiliate_fee),
-        otherFees: pickOpt(body.otherFees, body.other_fees),
-        netPayout: pickOpt(body.netPayout, body.net_payout),
-        cogsSnapshot: pickOpt(body.cogsSnapshot, body.cogs_snapshot),
-        operatingCosts: pickOpt(body.operatingCosts, body.operating_costs),
-        sourceRef: body.sourceRef ?? body.source_ref ?? null,
-        settledAtEpochMs: body.settledAtEpochMs ?? body.settled_at ?? body.settledAt ?? null,
-        operatorId: claims.sub,
-        scopeShopIds: shopScope(claims),
-      });
-
-      return c.json(createSuccessResponse(result));
     } catch (err) {
       return fail(c, deps, err);
     }

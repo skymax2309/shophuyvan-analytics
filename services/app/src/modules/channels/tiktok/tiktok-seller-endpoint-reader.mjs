@@ -10,10 +10,12 @@ import {pathToFileURL} from 'node:url';
 import {
   TIKTOK_SELLER_ORDER_LIST, TIKTOK_SELLER_REGISTRY, TIKTOK_SELLER_LOGISTIC_DETAIL, TIKTOK_SELLER_CENTER_PROVIDER_LABEL,
   TIKTOK_SELLER_CATALOG_LIST, TIKTOK_SELLER_STOCK_SKU_LIST,
+  TIKTOK_SELLER_FINANCE_ORDER_LIST, TIKTOK_SELLER_FINANCE_TRANSACTION_DETAIL, TIKTOK_SELLER_FINANCE_SETTINGS, TIKTOK_SELLER_FULFILLMENT_ORDER_GET,
   parseSellerCenterCatalogPage, parseSellerCenterStockSkuListPage,
   SELLER_CENTER_SYNC_BATCH_CAP,
   parseSellerCenterSellerRegistry, parseSellerCenterOrderPage, parseSellerCenterLogisticDetailResponse,
   resolveVerifiedSellerCenterOmsStatus, buildSellerCenterEndpointAttestation, maskSellerCenterIdentity,
+  parseSellerCenterFinanceOrderList, parseSellerCenterFinanceTransactionDetail, parseSellerCenterBuyerPayment,
 } from './tiktok-seller-private-readmodel.ts';
 
 const ORIGIN = 'seller-vn.tiktok.com';
@@ -1704,6 +1706,200 @@ export async function observeExistingSellerCenterTabOrders({
     tab?.close();
   }
 }
+
+/**
+ * Bounded read-only finance extraction over authorized Seller Center session.
+ * Reads:
+ * 1. Workbench seller registry (/api/v1/seller/workbench/get_all_sellers)
+ * 2. Settlement settings (/api/v1/pay/settlement/settings -> statement_version)
+ * 3. Statement orders list (/api/v1/pay/statement/order/list)
+ * 4. Statement transaction details (/api/v1/pay/statement/transaction/detail)
+ * 5. Optional buyer payment grand_total (/api/fulfillment/order/get)
+ */
+export async function readFinanceViaAuthorizedSession(request, {
+  expectedShopId = null,
+  limit = 20,
+  includeUnsettled = true,
+  includeBuyerOrders = true,
+  sleepFn = pause,
+} = {}) {
+  if (typeof request !== 'function') throw Error('FINANCE_ENDPOINT_OPTIONS_INVALID');
+  const maxLimit = Math.min(20, Math.max(1, Number(limit) || 20));
+
+  const isCriticalFinanceReadError = (err) => {
+    const codeOrMsg = `${err?.code ?? ''} ${err?.message ?? ''} ${err?.status ?? ''}`;
+    return /SESSION_EXPIRED|AUTH_REQUIRED|NOT_LOGGED_IN|LOGIN_REQUIRED|UNAUTHORIZED|401|403|429|RATE_LIMIT|FINANCE_ENDPOINT_RATE_LIMITED|CROSS_SHOP_FINANCE_MISMATCH|SHOP_IDENTITY_MISMATCH|SELLER_IDENTITY_NOT_VERIFIED/i.test(codeOrMsg);
+  };
+
+  const readJson = async (path, method = 'GET', headers, body) => {
+    let r;
+    try {
+      r = await request({ path, method, ...(headers ? { headers } : {}), ...(body !== undefined ? { body } : {}) });
+    } catch (err) {
+      if (isCriticalFinanceReadError(err)) throw err;
+      throw Error('FINANCE_ENDPOINT_UNAVAILABLE');
+    }
+    if (r?.status === 401 || r?.status === 403) throw Error('SESSION_EXPIRED');
+    if (r?.status === 429) throw Error('FINANCE_ENDPOINT_RATE_LIMITED');
+    if (r?.status === 408 || r?.status === 504 || r?.timeout === true) throw Error('FINANCE_ENDPOINT_TIMEOUT');
+    if (r?.status !== 200) {
+      throw Error('FINANCE_ENDPOINT_REJECTED');
+    }
+    return r.data;
+  };
+
+  // 1. Verify seller identity
+  const registryPayload = await readJson(TIKTOK_SELLER_REGISTRY, 'POST', { 'Content-Type': 'application/json' }, '{}');
+  if (typeof registryPayload?.code === 'number' && registryPayload.code !== 0) throw Error('SESSION_EXPIRED');
+  const sellers = parseSellerCenterSellerRegistry(registryPayload);
+  const cleanExpected = expectedShopId !== null && expectedShopId !== undefined ? String(expectedShopId).trim() : '';
+  const vnSellers = sellers.filter(s => s.region === 'VN' && s.isVisible !== false);
+  let identity = null;
+  if (cleanExpected) {
+    identity = vnSellers.find(s => s.sellerId === cleanExpected) ?? null;
+    if (!identity) {
+      throw Error('SHOP_IDENTITY_MISMATCH');
+    }
+  } else {
+    if (vnSellers.length !== 1) throw Error('SELLER_IDENTITY_NOT_VERIFIED');
+    identity = vnSellers[0];
+  }
+
+  // 2. Settings: read statement_version
+  let statementVersion = 0;
+  try {
+    const settingsPayload = await readJson(TIKTOK_SELLER_FINANCE_SETTINGS, 'GET');
+    const ver = settingsPayload?.data?.statement_version?.value ?? settingsPayload?.statement_version?.value;
+    if (ver !== undefined && ver !== null && Number.isInteger(Number(ver))) {
+      statementVersion = Number(ver);
+    }
+  } catch (err) {
+    if (isCriticalFinanceReadError(err)) throw err;
+    statementVersion = 0;
+  }
+
+  // 3. Read settled orders list (status=2, page_type=6, terminal_type=1)
+  const settledPath = `${TIKTOK_SELLER_FINANCE_ORDER_LIST}?page_type=6&terminal_type=1&settlement_status=2&statement_version=${statementVersion}&size=${maxLimit}`;
+  const settledPayload = await readJson(settledPath, 'GET');
+  const settledOrders = parseSellerCenterFinanceOrderList(settledPayload).orders;
+
+  // 4. Optionally read unsettled pending orders (status=1, page_type=10, terminal_type=1)
+  let pendingOrders = [];
+  const detailErrors = [];
+  if (includeUnsettled && settledOrders.length < maxLimit) {
+    try {
+      const pendingPath = `${TIKTOK_SELLER_FINANCE_ORDER_LIST}?page_type=10&terminal_type=1&settlement_status=1&statement_version=${statementVersion}&size=${maxLimit - settledOrders.length}`;
+      const pendingPayload = await readJson(pendingPath, 'GET');
+      pendingOrders = parseSellerCenterFinanceOrderList(pendingPayload).orders;
+    } catch (err) {
+      if (isCriticalFinanceReadError(err)) throw err;
+      detailErrors.push({
+        phase: 'pending_order_list',
+        code: err?.code || 'PENDING_ORDER_LIST_ERROR',
+        message: err?.message || String(err),
+      });
+      pendingOrders = [];
+    }
+  }
+
+  const allCandidateOrders = [...settledOrders, ...pendingOrders].slice(0, maxLimit);
+  const parsedTransactions = [];
+  const buyerObservations = [];
+  let unsettledSkippedCount = 0;
+
+  for (const cand of allCandidateOrders) {
+    if (sleepFn && parsedTransactions.length > 0) {
+      await sleepFn(100);
+    }
+
+    try {
+      const detailPath = `${TIKTOK_SELLER_FINANCE_TRANSACTION_DETAIL}?page_type=8&terminal_type=1&statement_version=${statementVersion}&statement_detail_id=${encodeURIComponent(cand.statementDetailId)}`;
+      const detailPayload = await readJson(detailPath, 'GET');
+      const detail = parseSellerCenterFinanceTransactionDetail(detailPayload, identity.sellerId);
+
+      // CRITICAL GUARD: Require positive settled status=2 and finite amount before emitting INITIAL_SETTLEMENT
+      if (cand.settlementStatus !== 2 || detail.settlementStatus !== 2 || detail.settlementAmountVnd === null) {
+        unsettledSkippedCount++;
+      } else {
+        parsedTransactions.push(detail);
+      }
+
+      // Read buyer grand total if requested
+      if (includeBuyerOrders && cand.orderSn) {
+        try {
+          const buyerPayload = await readJson(
+            TIKTOK_SELLER_FULFILLMENT_ORDER_GET,
+            'POST',
+            { 'Content-Type': 'application/json' },
+            JSON.stringify({ main_order_id: [cand.orderSn] })
+          );
+          const buyer = parseSellerCenterBuyerPayment(buyerPayload, cand.orderSn);
+          if (buyer && buyer.grandTotalVnd !== null) {
+            buyerObservations.push(buyer);
+          }
+        } catch (buyerErr) {
+          if (isCriticalFinanceReadError(buyerErr)) throw buyerErr;
+          detailErrors.push({
+            phase: 'buyer_order_detail',
+            orderSn: cand.orderSn,
+            code: buyerErr?.code || 'BUYER_ORDER_DETAIL_ERROR',
+            message: buyerErr?.message || String(buyerErr),
+          });
+        }
+      }
+    } catch (err) {
+      if (isCriticalFinanceReadError(err)) throw err;
+      detailErrors.push({
+        phase: 'transaction_detail',
+        orderSn: cand?.orderSn || null,
+        statementDetailId: cand?.statementDetailId || null,
+        code: err?.code || 'TRANSACTION_DETAIL_ERROR',
+        message: err?.message || String(err),
+      });
+    }
+  }
+
+  return {
+    identity,
+    statementVersion,
+    scannedRecords: allCandidateOrders.length,
+    settledCount: parsedTransactions.length,
+    unsettledSkippedCount,
+    buyerObservationsCount: buyerObservations.length,
+    feeTreesCount: parsedTransactions.filter(t => t.feeTree && t.feeTree.length > 0).length,
+    detailErrors,
+    parsedTransactions,
+    buyerObservations,
+  };
+}
+
+export async function readSellerCenterFinanceViaCdp({
+  cdpUrl,
+  shopId,
+  limit = 20,
+  includeUnsettled = true,
+  includeBuyerOrders = true,
+  tabId,
+  timeoutMs = 24000,
+} = {}) {
+  const base = validateLoopbackCdpUrl(cdpUrl);
+  if (!Number.isInteger(timeoutMs) || timeoutMs < 7000 || timeoutMs > 60000) throw Error('CDP_TIMEOUT_INVALID');
+  const existingTargets = await metadata(base, '/json/list').catch(() => []);
+  const selectedTab = selectPrimarySellerCenterTab(existingTargets, { tabId, preferredKind: 'orders' });
+  const tab = await attach(checkedCdpSocket(base, selectedTab.webSocketDebuggerUrl), timeoutMs + 3000);
+  try {
+    const request = await createIsolatedWorldSameOriginRequester(tab, timeoutMs, 'omihub-finance-read');
+    return await readFinanceViaAuthorizedSession(request, {
+      expectedShopId: shopId,
+      limit,
+      includeUnsettled,
+      includeBuyerOrders,
+    });
+  } finally {
+    tab.close();
+  }
+}
+
 if (process.argv[1]&&import.meta.url===pathToFileURL(process.argv[1]).href) {
   const flag=(name)=>{
     const idx=process.argv.indexOf(name);

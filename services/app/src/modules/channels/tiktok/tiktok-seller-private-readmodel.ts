@@ -24,6 +24,10 @@ export const TIKTOK_SELLER_STOCK_SKU_LIST = '/api/v1/product/stock/sku/list' as 
 export const TIKTOK_SELLER_ORDER_LIST = '/api/fulfillment/order/list' as const;
 export const TIKTOK_SELLER_REGISTRY = '/api/v1/seller/workbench/get_all_sellers' as const;
 export const TIKTOK_SELLER_LOGISTIC_DETAIL = '/api/v1/fulfillment/logistic_detail/list' as const;
+export const TIKTOK_SELLER_FINANCE_ORDER_LIST = '/api/v1/pay/statement/order/list' as const;
+export const TIKTOK_SELLER_FINANCE_TRANSACTION_DETAIL = '/api/v1/pay/statement/transaction/detail' as const;
+export const TIKTOK_SELLER_FINANCE_SETTINGS = '/api/v1/pay/settlement/settings' as const;
+export const TIKTOK_SELLER_FULFILLMENT_ORDER_GET = '/api/fulfillment/order/get' as const;
 export const TIKTOK_SELLER_CENTER_PROVIDER_LABEL = 'TikTok Shop — Seller Center (NO API)' as const;
 
 export interface SellerCenterIdentity {
@@ -1520,5 +1524,371 @@ export function parseSellerCenterLogisticDetailResponse(
     sourceEndpoint: TIKTOK_SELLER_LOGISTIC_DETAIL,
     code: code ?? 0,
     packages,
+  };
+}
+
+// ---------------------------------------------------------------------------
+// R39: TikTok Seller Center Finance Models & Parsers (NO Partner API / NO CSV)
+// ---------------------------------------------------------------------------
+
+export interface SellerCenterFeeNode {
+  readonly id: string;
+  readonly parentId: string | null;
+  readonly sourceCode: string;
+  readonly amountVnd: number | null;
+}
+
+export interface SellerCenterFinanceBreakdown {
+  readonly productDiscount: number | null;
+  readonly shopVoucher: number | null;
+  readonly platformVoucher: number | null;
+  readonly fixedFee: number | null;
+  readonly serviceFee: number | null;
+  readonly paymentFee: number | null;
+  readonly affiliateFee: number | null;
+  readonly otherFees: number | null;
+  readonly totalFees: number | null;
+  readonly vat: number | null;
+  readonly pit: number | null;
+  readonly taxWithheld: number | null;
+  readonly shipping: number | null;
+  readonly refund: number | null;
+}
+
+export interface ParsedSellerCenterTransactionDetail {
+  readonly statementDetailId: string;
+  readonly orderSn: string;
+  readonly settlementStatus: number | null; // 1 = pending, 2 = settled
+  readonly settlementAmountVnd: number | null;
+  readonly earningAmountVnd: number | null;
+  readonly feesVnd: number | null;
+  readonly shippingAmountVnd: number | null;
+  readonly eventKind: 'INITIAL_SETTLEMENT' | 'ADJUSTMENT';
+  readonly occurredAt: number | null;
+  readonly details: SellerCenterFinanceBreakdown;
+  readonly feeTree: readonly SellerCenterFeeNode[];
+  readonly sourceRef: string;
+  readonly sourceEventId: string;
+}
+
+export function parseSellerCenterMoneyVnd(val: unknown): number | null {
+  if (val === undefined || val === null) return null;
+  if (typeof val === 'number') {
+    return Number.isFinite(val) ? Math.round(val) : null;
+  }
+  if (typeof val === 'string') {
+    const trimmed = val.trim();
+    if (!trimmed) return null;
+    const cleaned = trimmed.replace(/,/g, '');
+    const num = Number(cleaned);
+    return Number.isFinite(num) ? Math.round(num) : null;
+  }
+  if (typeof val === 'object') {
+    const obj = val as Record<string, any>;
+    if (obj.amount !== undefined) return parseSellerCenterMoneyVnd(obj.amount);
+    if (obj.price_val !== undefined) return parseSellerCenterMoneyVnd(obj.price_val);
+    if (obj.val !== undefined) return parseSellerCenterMoneyVnd(obj.val);
+  }
+  return null;
+}
+
+export function parseSellerCenterFinanceOrderList(raw: unknown): {
+  readonly orders: ReadonlyArray<{
+    readonly statementDetailId: string;
+    readonly orderSn: string;
+    readonly settlementStatus: number;
+    readonly settlementAmountVnd: number | null;
+    readonly earningAmountVnd: number | null;
+    readonly feesVnd: number | null;
+    readonly shippingAmountVnd: number | null;
+    readonly placedTimeMs: number | null;
+    readonly settlementTimeMs: number | null;
+  }>;
+  readonly totalCount: number;
+  readonly nextCursor?: string;
+  readonly hasMore: boolean;
+} {
+  const data = (raw as any)?.data ?? raw;
+  const rawRecords = Array.isArray(data?.order_records)
+    ? data.order_records
+    : Array.isArray(data?.records)
+      ? data.records
+      : [];
+
+  const orders = rawRecords.map((r: any) => {
+    const statementDetailId = String(r.statement_detail_id ?? r.id ?? '').trim();
+    const orderSn = String(r.reference_id ?? r.trade_order_id ?? r.order_id ?? '').trim();
+    const settlementStatus = Number(r.settlement_status ?? 0);
+    const settlementAmountVnd = parseSellerCenterMoneyVnd(r.settlement_amount);
+    const earningAmountVnd = parseSellerCenterMoneyVnd(r.earning_amount);
+    const feesVnd = parseSellerCenterMoneyVnd(r.fees);
+    const shippingAmountVnd = parseSellerCenterMoneyVnd(r.shipping_amount);
+
+    const parseTs = (val: unknown) => {
+      if (!val) return null;
+      const n = Number(val);
+      if (!Number.isFinite(n) || n <= 0) return null;
+      return n > 9999999999 ? n : n * 1000;
+    };
+
+    return {
+      statementDetailId,
+      orderSn,
+      settlementStatus,
+      settlementAmountVnd,
+      earningAmountVnd,
+      feesVnd,
+      shippingAmountVnd,
+      placedTimeMs: parseTs(r.placed_time),
+      settlementTimeMs: parseTs(r.settlement_time),
+    };
+  }).filter((o: any) => o.statementDetailId && o.orderSn);
+
+  const totalCount = Number(data?.total_record ?? data?.total_count ?? orders.length);
+  const nextCursor = data?.search_next_cursor ? String(data.search_next_cursor) : undefined;
+  const hasMore = Boolean(data?.search_next_has_more ?? data?.has_more ?? false);
+
+  return { orders, totalCount, nextCursor, hasMore };
+}
+
+export function parseSellerCenterFinanceTransactionDetail(
+  raw: unknown,
+  expectedShopId?: string
+): ParsedSellerCenterTransactionDetail {
+  const root = (raw as any)?.data?.order_record ?? (raw as any)?.order_record ?? (raw as any)?.data ?? raw;
+  if (!root || typeof root !== 'object') {
+    throw new Error('INVALID_TRANSACTION_DETAIL: Empty order_record in payload');
+  }
+
+  const statementDetailId = String(root.statement_detail_id ?? root.id ?? '').trim();
+  const orderSn = String(root.reference_id ?? root.trade_order_id ?? root.order_id ?? '').trim();
+  if (!statementDetailId || !orderSn) {
+    throw new Error('INVALID_TRANSACTION_DETAIL: Missing statement_detail_id or orderSn');
+  }
+
+  const rawSellerId = String(root.seller_id ?? root.shop_id ?? '').trim();
+  if (expectedShopId && rawSellerId && rawSellerId !== expectedShopId.trim()) {
+    throw new Error(`CROSS_SHOP_FINANCE_MISMATCH: Expected shop ${expectedShopId} but payload belongs to ${rawSellerId}`);
+  }
+
+  const rawStatus = root.settlement_status;
+  const parsedStatusNum =
+    rawStatus !== undefined && rawStatus !== null && rawStatus !== '' ? Number(rawStatus) : NaN;
+  const settlementStatus = Number.isInteger(parsedStatusNum) ? parsedStatusNum : null;
+  const rawSettlementAmount = parseSellerCenterMoneyVnd(root.settlement_amount);
+  const earningAmountVnd = parseSellerCenterMoneyVnd(root.earning_amount);
+  const feesVnd = parseSellerCenterMoneyVnd(root.fees);
+  const shippingAmountVnd = parseSellerCenterMoneyVnd(root.shipping_amount);
+
+  let settlementAmountVnd = rawSettlementAmount;
+  // CRITICAL REQUIREMENT: Only positively settled transactions (settlement_status === 2)
+  // carry valid settlement payouts. Unsettled/missing status (including status=1 placeholder "0")
+  // must fail closed to null so it is NEVER persisted as INITIAL_SETTLEMENT.
+  if (settlementStatus !== 2) {
+    settlementAmountVnd = null;
+  }
+
+  const parseTs = (val: unknown) => {
+    if (!val) return null;
+    const n = Number(val);
+    if (!Number.isFinite(n) || n <= 0) return null;
+    return n > 9999999999 ? n : n * 1000;
+  };
+  const occurredAt = parseTs(root.settlement_time) ?? parseTs(root.placed_time);
+
+  const feeTree: SellerCenterFeeNode[] = [];
+  let nodeCounter = 1;
+
+  let productDiscount: number | null = null;
+  let shopVoucher: number | null = null;
+  let platformVoucher: number | null = null;
+  let fixedFee: number | null = null;
+  let serviceFee: number | null = null;
+  let paymentFee: number | null = null;
+  let affiliateFee: number | null = null;
+  let otherFees: number | null = null;
+  let totalFees: number | null = feesVnd;
+  let vat: number | null = null;
+  let pit: number | null = null;
+  let taxWithheld: number | null = null;
+  let shipping: number | null = null;
+  let refund: number | null = null;
+
+  const addVnd = (current: number | null, addition: number | null): number | null => {
+    if (addition === null) return current;
+    return (current ?? 0) + addition;
+  };
+
+  const sanitizeFeeCode = (raw: string, fallback: string): string => {
+    const cleaned = raw.replace(/[^A-Za-z0-9._:/-]+/g, '_').replace(/^_+|_+$/g, '').slice(0, 120);
+    return cleaned || fallback;
+  };
+
+  const appendSubFees = (subFees: unknown, parentNodeId: string, depth: number) => {
+    if (!Array.isArray(subFees) || depth > 8) return;
+    for (const sub of subFees) {
+      if (!sub || typeof sub !== 'object' || feeTree.length >= 128) continue;
+      const subObj = sub as Record<string, unknown>;
+      const subType = String(subObj.type ?? subObj.fee_name ?? subObj.statement_item_id ?? '').trim();
+      const subAmt = parseSellerCenterMoneyVnd(subObj.amount);
+      const subNodeId = `node_${nodeCounter++}`;
+      feeTree.push({
+        id: subNodeId,
+        parentId: parentNodeId,
+        sourceCode: sanitizeFeeCode(subType, 'sub_fee'),
+        amountVnd: subAmt,
+      });
+      if (Array.isArray(subObj.sub_fees) && subObj.sub_fees.length > 0) {
+        appendSubFees(subObj.sub_fees, subNodeId, depth + 1);
+      }
+    }
+  };
+
+  const processFeeList = (feeList: unknown[], isIncome: boolean) => {
+    if (!Array.isArray(feeList)) return;
+    for (const item of feeList) {
+      if (!item || typeof item !== 'object') continue;
+      const itemObj = item as Record<string, unknown>;
+      const type = String(itemObj.type ?? itemObj.fee_name ?? itemObj.statement_item_id ?? '').trim();
+      const rawAmt = parseSellerCenterMoneyVnd(itemObj.amount);
+      const amountVnd = rawAmt;
+
+      const nodeId = `node_${nodeCounter++}`;
+      const sourceCode = sanitizeFeeCode(type, isIncome ? 'income_fee' : 'outcome_fee');
+
+      if (feeTree.length < 128) {
+        feeTree.push({
+          id: nodeId,
+          parentId: null,
+          sourceCode,
+          amountVnd,
+        });
+
+        // Recurse sub_fees for feeTree hierarchy drilldown ONLY (do not add to top-level bucket to prevent double-counting!)
+        if (Array.isArray(itemObj.sub_fees) && itemObj.sub_fees.length > 0) {
+          appendSubFees(itemObj.sub_fees, nodeId, 1);
+        }
+      }
+
+      // Map top-level nodes only to 14 signed integer VND fields
+      const lower = type.toLowerCase();
+      if (isIncome) {
+        if (lower.includes('product_discount') || lower.includes('subtotal_discount')) {
+          productDiscount = addVnd(productDiscount, amountVnd);
+        } else if (lower.includes('seller_discount') || lower.includes('shop_voucher')) {
+          shopVoucher = addVnd(shopVoucher, amountVnd);
+        } else if (lower.includes('platform_discount') || lower.includes('platform_voucher')) {
+          platformVoucher = addVnd(platformVoucher, amountVnd);
+        } else if (lower.includes('refund')) {
+          refund = addVnd(refund, amountVnd);
+        }
+      } else {
+        // Outcome
+        if (lower === 'total_transaction_fee' || lower.includes('transaction_fee')) {
+          paymentFee = addVnd(paymentFee, amountVnd);
+        } else if (
+          lower === 'platform_commission' ||
+          (lower.includes('commission') && !lower.includes('affiliate')) ||
+          lower === 'id_order_processing_fee' ||
+          lower.includes('vn_fix_infrastructure_fee') ||
+          lower.includes('order_processing_fee')
+        ) {
+          fixedFee = addVnd(fixedFee, amountVnd);
+        } else if (
+          lower.includes('shipping_fee_guarantee_service_fee') ||
+          lower.includes('service_fee')
+        ) {
+          serviceFee = addVnd(serviceFee, amountVnd);
+        } else if (lower.includes('affiliate_commission') || lower.includes('affiliate')) {
+          affiliateFee = addVnd(affiliateFee, amountVnd);
+        } else if (lower === 'withholding_vat' || lower.includes('vat')) {
+          vat = addVnd(vat, amountVnd);
+        } else if (lower === 'withholding_pit' || lower.includes('pit')) {
+          pit = addVnd(pit, amountVnd);
+        } else if (lower === 'seller_shipping_fee' || lower.includes('shipping_fee')) {
+          shipping = addVnd(shipping, amountVnd);
+        } else if (lower.includes('refund')) {
+          refund = addVnd(refund, amountVnd);
+        } else {
+          otherFees = addVnd(otherFees, amountVnd);
+        }
+      }
+    }
+  };
+
+  const incomeList = Array.isArray(root.in_come?.fee_list) ? root.in_come.fee_list : [];
+  const outcomeList = Array.isArray(root.out_come?.fee_list) ? root.out_come.fee_list : [];
+
+  processFeeList(incomeList, true);
+  processFeeList(outcomeList, false);
+
+  if (vat !== null || pit !== null) {
+    taxWithheld = (vat ?? 0) + (pit ?? 0);
+  }
+
+  const eventKind = (settlementAmountVnd !== null && settlementAmountVnd < 0)
+    ? 'ADJUSTMENT'
+    : 'INITIAL_SETTLEMENT';
+
+  return {
+    statementDetailId,
+    orderSn,
+    settlementStatus,
+    settlementAmountVnd,
+    earningAmountVnd,
+    feesVnd,
+    shippingAmountVnd,
+    eventKind,
+    occurredAt,
+    details: {
+      productDiscount,
+      shopVoucher,
+      platformVoucher,
+      fixedFee,
+      serviceFee,
+      paymentFee,
+      affiliateFee,
+      otherFees,
+      totalFees,
+      vat,
+      pit,
+      taxWithheld,
+      shipping,
+      refund,
+    },
+    feeTree,
+    sourceRef: `tiktok_settlement:${statementDetailId}`,
+    sourceEventId: `tiktok_stmt_${statementDetailId}`,
+  };
+}
+
+export function parseSellerCenterBuyerPayment(raw: unknown, targetOrderSn?: string): {
+  readonly orderSn: string;
+  readonly grandTotalVnd: number | null;
+  readonly currency: string;
+  readonly observedAt: number;
+} | null {
+  const data = (raw as any)?.data ?? raw;
+  const mainOrders = Array.isArray(data?.main_order)
+    ? data.main_order
+    : Array.isArray(data?.orders)
+      ? data.orders
+      : [];
+
+  const order = targetOrderSn
+    ? mainOrders.find((o: any) => String(o.main_order_id ?? o.order_id ?? '') === targetOrderSn)
+    : mainOrders[0];
+
+  if (!order) return null;
+
+  const orderSn = String(order.main_order_id ?? order.order_id ?? targetOrderSn ?? '').trim();
+  const grandTotalVnd = parseSellerCenterMoneyVnd(order.price_module?.grand_total ?? order.grand_total);
+  const currency = String(order.price_module?.grand_total?.currency ?? 'VND');
+
+  return {
+    orderSn,
+    grandTotalVnd,
+    currency,
+    observedAt: Date.now(),
   };
 }

@@ -1,0 +1,1316 @@
+/**
+ * =========================================================================
+ * R39 Finance Authority & Channel Sync Integration Suite
+ *
+ * Verifies:
+ * 1. GET /api/v1/analytics/finance-authority:
+ *    - 401 UNAUTHORIZED when session is missing
+ *    - VIEW_ROLES can read authority summary without probe (probeExecuted=false)
+ *    - Shop scope isolation: non-ADMIN staff sees only allowed shops
+ *    - RBAC: non-ADMIN staff requesting ?probe=1 is rejected with 403 FORBIDDEN
+ *    - ADMIN ?probe=1 live probe: TikTok -> READY_LOCAL_BRIDGE (SESSION_PROBE, granted iff CONNECTED_VERIFIED),
+ *      Lazada test env -> TEST_ENV_UNVERIFIED
+ * 2. POST /api/v1/analytics/sync-finance:
+ *    - 401 UNAUTHORIZED when unauthenticated
+ *    - 403 FORBIDDEN for non-ADMIN roles
+ *    - Cross-shop rejection: SHOP_ACCESS_DENIED when scopeShopIds excludes target shop
+ *    - 404 NOT_FOUND for non-existent shop
+ *    - TikTok: returns USE_LOCAL_BRIDGE with zero mutations
+ *    - Pre-0017 fail-closed: returns 503 MIGRATION_0017_REQUIRED when table is missing
+ *    - Shopee bounded sync: signed VND fee deductions, buyer observation, skips missing D1 order,
+ *      deterministic SHA-256 replay idempotency, and fail-closed permission denial
+ *    - Lazada bounded sync: initial settlement + subsequent negative refund/adjustment + replay idempotency
+ * 3. POST /api/v1/channels/tiktok/bridge/ingest-finance:
+ *    - Staff authenticated (ADMIN/OPERATOR) + cross-shop rejection (403)
+ *    - Rejects secret/cookie/msToken fields (400 BRIDGE_FORBIDDEN_SECRET_FIELD)
+ *    - Ingests verified settlement + negative adjustment + suppresses unsettled status=1 placeholder 0
+ *    - Records buyer payment observation (tiktok_order:<orderSn>)
+ * 4. POST /api/internal/tiktok-bridge/finance:
+ *    - Requires HMAC signature with timestamp and nonce
+ *    - Rejects missing, invalid, or stale signatures
+ *    - Replay protection: re-using the same nonce is rejected (409/401)
+ * 5. Local launcher (:19510) POST /api/local/tiktok/finance/sync:
+ *    - dryRun preview mode (zero Core post, bounded <= 20, zero secrets)
+ *    - live mode signs HMAC payload and posts cleanly to Core /api/internal/tiktok-bridge/finance
+ * =========================================================================
+ */
+
+import { describe, it } from 'node:test';
+import assert from 'node:assert/strict';
+import { DatabaseSync } from 'node:sqlite';
+import { mkdtempSync, readdirSync, readFileSync, rmSync } from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { app } from '../../services/app/src/index.ts';
+import { StaffAuthService } from '../../services/app/src/modules/auth/staff-auth.service.ts';
+import { createD1 } from '../helpers/d1-r2-fixtures.ts';
+import { signBridgeRequest } from '../helpers/tiktok-bridge-test-helpers.mjs';
+import { AnalyticsService } from '../../services/app/src/modules/analytics/analytics.service.ts';
+import { FinanceSyncService } from '../../services/app/src/modules/channels/finance-sync.service.ts';
+import { ShopeeConnector } from '../../services/app/src/modules/channels/shopee/shopee.connector.ts';
+import { LazadaOmsConnector } from '../../services/app/src/modules/channels/lazada/lazada.connector.ts';
+import { TikTokBridgeService } from '../../services/app/src/modules/channels/tiktok/tiktok-bridge.service.ts';
+import { createTikTokLocalLauncher } from '../../services/app/src/modules/channels/tiktok/tiktok-local-launcher.mjs';
+import { ShopCredentialsService } from '../../services/app/src/modules/auth/shop-credentials.service.ts';
+import { encryptSecret } from '../../services/app/src/core/crypto-vault.ts';
+
+const MIGRATIONS_DIR = path.resolve(import.meta.dirname, '../../services/app/migrations');
+const JWT_SECRET = 'r39-fin-jwt-secret-at-least-32-chars-long!!';
+const MASTER_KEY = 'r39-fin-master-key-at-least-32-chars-long!';
+const BRIDGE_SECRET = 'r39-fin-bridge-secret-32-chars-long!!';
+
+function buildTestDb(maxMigrationPrefix?: string): DatabaseSync {
+  const db = new DatabaseSync(':memory:');
+  const files = readdirSync(MIGRATIONS_DIR)
+    .filter((f) => f.endsWith('.sql') && (!maxMigrationPrefix || f <= maxMigrationPrefix))
+    .sort();
+  for (const f of files) {
+    db.exec(readFileSync(path.join(MIGRATIONS_DIR, f), 'utf8'));
+  }
+  return db;
+}
+
+async function issueToken(
+  role: 'ADMIN' | 'WAREHOUSE_LEAD' | 'OPERATOR' | 'CSKH' | 'PACKER',
+  allowedShopIds: string[] = ['*'],
+  sub = 'staff_r39_fin'
+): Promise<string> {
+  const auth = new StaffAuthService(JWT_SECRET);
+  return auth.issueJwt({
+    id: sub,
+    email: `${sub}@omihub.local`,
+    fullName: `Test ${role}`,
+    role,
+    allowedShopIds,
+    status: 'ACTIVE',
+    createdAt: Date.now(),
+  });
+}
+
+describe('R39 Finance Authority & Channel Sync Integration Suite', () => {
+  // -------------------------------------------------------------------------
+  // 1. GET /api/v1/analytics/finance-authority
+  // -------------------------------------------------------------------------
+  describe('1. GET /api/v1/analytics/finance-authority', () => {
+    it('rejects unauthenticated requests with 401 UNAUTHORIZED', async () => {
+      const rawDb = buildTestDb('0017_finance_evidence_and_events.sql');
+      try {
+        const d1 = createD1(rawDb);
+        const res = await app.request('/api/v1/analytics/finance-authority', {
+          headers: {},
+        }, {
+          DB: d1,
+          OMIHUB_JWT_SECRET: JWT_SECRET,
+          OMIHUB_MASTER_ENCRYPTION_KEY: MASTER_KEY,
+        });
+        assert.equal(res.status, 401);
+      } finally {
+        rawDb.close();
+      }
+    });
+
+    it('allows VIEW_ROLES without probe, returning shops within staff scope', async () => {
+      const rawDb = buildTestDb('0017_finance_evidence_and_events.sql');
+      try {
+        const now = Date.now();
+        rawDb.exec(`
+          INSERT INTO shops (id, shop_id, channel, shop_name, auth_status, environment, created_at, updated_at) VALUES
+            ('shop_sp_1', 'shop_sp_1', 'shopee', 'Shopee Store 1', 'ACTIVE', 'live', ${now}, ${now}),
+            ('shop_lzd_1', 'shop_lzd_1', 'lazada', 'Lazada Test', 'ACTIVE', 'test', ${now}, ${now}),
+            ('shop_tt_1', 'shop_tt_1', 'tiktok', 'TikTok VN', 'ACTIVE', 'live', ${now}, ${now});
+        `);
+
+        const d1 = createD1(rawDb);
+
+        // Operator with restricted scope to shop_sp_1 only
+        const operatorToken = await issueToken('OPERATOR', ['shop_sp_1'], 'op_sp_only');
+        const resScoped = await app.request('/api/v1/analytics/finance-authority', {
+          headers: { Authorization: `Bearer ${operatorToken}` },
+        }, {
+          DB: d1,
+          OMIHUB_JWT_SECRET: JWT_SECRET,
+          OMIHUB_MASTER_ENCRYPTION_KEY: MASTER_KEY,
+        });
+
+        assert.equal(resScoped.status, 200);
+        const jsonScoped = (await resScoped.json() as any).data;
+        assert.equal(jsonScoped.probeExecuted, false);
+        assert.equal(jsonScoped.shops.length, 1);
+        assert.equal(jsonScoped.shops[0].shopId, 'shop_sp_1');
+        assert.equal(jsonScoped.shops[0].authorityStatus, 'UNPROBED');
+
+        // Admin sees all shops
+        const adminToken = await issueToken('ADMIN', ['*'], 'admin_all');
+        const resAdmin = await app.request('/api/v1/analytics/finance-authority', {
+          headers: { Authorization: `Bearer ${adminToken}` },
+        }, {
+          DB: d1,
+          OMIHUB_JWT_SECRET: JWT_SECRET,
+          OMIHUB_MASTER_ENCRYPTION_KEY: MASTER_KEY,
+        });
+
+        assert.equal(resAdmin.status, 200);
+        const jsonAdmin = (await resAdmin.json() as any).data;
+        assert.equal(jsonAdmin.probeExecuted, false);
+        assert.equal(jsonAdmin.shops.length, 3);
+      } finally {
+        rawDb.close();
+      }
+    });
+
+    it('rejects ?probe=1 for non-ADMIN staff with 403 FORBIDDEN', async () => {
+      const rawDb = buildTestDb('0017_finance_evidence_and_events.sql');
+      try {
+        const d1 = createD1(rawDb);
+        const operatorToken = await issueToken('OPERATOR', ['*'], 'op_probe_attempt');
+        const res = await app.request('/api/v1/analytics/finance-authority?probe=1', {
+          headers: { Authorization: `Bearer ${operatorToken}` },
+        }, {
+          DB: d1,
+          OMIHUB_JWT_SECRET: JWT_SECRET,
+          OMIHUB_MASTER_ENCRYPTION_KEY: MASTER_KEY,
+        });
+
+        assert.equal(res.status, 403);
+      } finally {
+        rawDb.close();
+      }
+    });
+
+    it('executes live probe for ADMIN: Lazada test is TEST_ENV_UNVERIFIED and TikTok honors bridge session state', async () => {
+      const rawDb = buildTestDb('0017_finance_evidence_and_events.sql');
+      try {
+        const now = Date.now();
+        rawDb.exec(`
+          INSERT INTO shops (id, shop_id, channel, shop_name, auth_status, environment, created_at, updated_at) VALUES
+            ('shop_lzd_test', 'shop_lzd_test', 'lazada', 'Lazada Test Env', 'ACTIVE', 'test', ${now}, ${now}),
+            ('shop_tt_unconnected', 'shop_tt_unconnected', 'tiktok', 'TikTok Unconnected', 'ACTIVE', 'live', ${now}, ${now}),
+            ('shop_tt_connected', 'shop_tt_connected', 'tiktok', 'TikTok Connected', 'ACTIVE', 'live', ${now}, ${now});
+          INSERT INTO tiktok_bridge_sessions
+            (shop_id, profile_key, status, host_label, last_heartbeat_at, last_success_at, updated_at)
+          VALUES
+            ('shop_tt_connected', 'prof_tt_connected', 'CONNECTED_VERIFIED', 'HOST-PC', ${now}, ${now}, ${now});
+        `);
+
+        const d1 = createD1(rawDb);
+        const adminToken = await issueToken('ADMIN', ['*'], 'admin_probe');
+        const res = await app.request('/api/v1/analytics/finance-authority?probe=1', {
+          headers: { Authorization: `Bearer ${adminToken}` },
+        }, {
+          DB: d1,
+          OMIHUB_JWT_SECRET: JWT_SECRET,
+          OMIHUB_MASTER_ENCRYPTION_KEY: MASTER_KEY,
+        });
+
+        assert.equal(res.status, 200);
+        const json = (await res.json() as any).data;
+        assert.equal(json.probeExecuted, true);
+
+        const lzd = json.shops.find((s: any) => s.shopId === 'shop_lzd_test');
+        assert.ok(lzd);
+        assert.equal(lzd.authorityStatus, 'TEST_ENV_UNVERIFIED');
+        assert.equal(lzd.granted, false);
+
+        const ttUnconnected = json.shops.find((s: any) => s.shopId === 'shop_tt_unconnected');
+        assert.ok(ttUnconnected);
+        assert.equal(ttUnconnected.authorityStatus, 'READY_LOCAL_BRIDGE');
+        assert.equal(ttUnconnected.probeMethod, 'SESSION_PROBE');
+        assert.equal(ttUnconnected.granted, false);
+        assert.equal(ttUnconnected.blockerCode, 'BRIDGE_NOT_CONNECTED');
+
+        const ttConnected = json.shops.find((s: any) => s.shopId === 'shop_tt_connected');
+        assert.ok(ttConnected);
+        assert.equal(ttConnected.authorityStatus, 'READY_LOCAL_BRIDGE');
+        assert.equal(ttConnected.probeMethod, 'SESSION_PROBE');
+        assert.equal(ttConnected.granted, true);
+      } finally {
+        rawDb.close();
+      }
+    });
+  });
+
+  // -------------------------------------------------------------------------
+  // 2. POST /api/v1/analytics/sync-finance
+  // -------------------------------------------------------------------------
+  describe('2. POST /api/v1/analytics/sync-finance', () => {
+    it('rejects unauthenticated requests with 401 UNAUTHORIZED', async () => {
+      const rawDb = buildTestDb('0017_finance_evidence_and_events.sql');
+      try {
+        const d1 = createD1(rawDb);
+        const res = await app.request('/api/v1/analytics/sync-finance', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ shopId: 'shop_sp_1' }),
+        }, {
+          DB: d1,
+          OMIHUB_JWT_SECRET: JWT_SECRET,
+          OMIHUB_MASTER_ENCRYPTION_KEY: MASTER_KEY,
+        });
+        assert.equal(res.status, 401);
+      } finally {
+        rawDb.close();
+      }
+    });
+
+    it('rejects non-ADMIN staff with 403 FORBIDDEN', async () => {
+      const rawDb = buildTestDb('0017_finance_evidence_and_events.sql');
+      try {
+        const d1 = createD1(rawDb);
+        const opToken = await issueToken('OPERATOR', ['*'], 'op_sync_attempt');
+        const res = await app.request('/api/v1/analytics/sync-finance', {
+          method: 'POST',
+          headers: {
+            Authorization: `Bearer ${opToken}`,
+            'Content-Type': 'application/json',
+          },
+          body: JSON.stringify({ shopId: 'shop_sp_1' }),
+        }, {
+          DB: d1,
+          OMIHUB_JWT_SECRET: JWT_SECRET,
+          OMIHUB_MASTER_ENCRYPTION_KEY: MASTER_KEY,
+        });
+        assert.equal(res.status, 403);
+      } finally {
+        rawDb.close();
+      }
+    });
+
+    it('enforces cross-shop rejection (SHOP_ACCESS_DENIED) when scopeShopIds excludes target shop', async () => {
+      const rawDb = buildTestDb('0017_finance_evidence_and_events.sql');
+      try {
+        const now = Date.now();
+        rawDb.exec(`
+          INSERT INTO shops (id, shop_id, channel, shop_name, auth_status, created_at, updated_at) VALUES
+            ('shop_sp_1', 'shop_sp_1', 'shopee', 'Store 1', 'ACTIVE', ${now}, ${now}),
+            ('shop_sp_2', 'shop_sp_2', 'shopee', 'Store 2', 'ACTIVE', ${now}, ${now});
+        `);
+
+        const d1 = createD1(rawDb);
+        const svc = new FinanceSyncService();
+        await assert.rejects(
+          () => svc.syncShopFinance(d1, { shopId: 'shop_sp_2', scopeShopIds: ['shop_sp_1'] }),
+          /Access denied for shop 'shop_sp_2'/
+        );
+      } finally {
+        rawDb.close();
+      }
+    });
+
+    it('returns 404 NOT_FOUND when shopId does not exist in shops table', async () => {
+      const rawDb = buildTestDb('0017_finance_evidence_and_events.sql');
+      try {
+        const d1 = createD1(rawDb);
+        const adminToken = await issueToken('ADMIN', ['*'], 'admin_404');
+        const res = await app.request('/api/v1/analytics/sync-finance', {
+          method: 'POST',
+          headers: {
+            Authorization: `Bearer ${adminToken}`,
+            'Content-Type': 'application/json',
+          },
+          body: JSON.stringify({ shopId: 'non_existent_shop' }),
+        }, {
+          DB: d1,
+          OMIHUB_JWT_SECRET: JWT_SECRET,
+          OMIHUB_MASTER_ENCRYPTION_KEY: MASTER_KEY,
+        });
+        assert.equal(res.status, 404);
+      } finally {
+        rawDb.close();
+      }
+    });
+
+    it('returns USE_LOCAL_BRIDGE for TikTok shop without remote API calls', async () => {
+      const rawDb = buildTestDb('0017_finance_evidence_and_events.sql');
+      try {
+        const now = Date.now();
+        rawDb.exec(`
+          INSERT INTO shops (id, shop_id, channel, shop_name, auth_status, created_at, updated_at) VALUES
+            ('shop_tt_bridge', 'shop_tt_bridge', 'tiktok', 'TikTok Test', 'ACTIVE', ${now}, ${now});
+        `);
+
+        const d1 = createD1(rawDb);
+        const adminToken = await issueToken('ADMIN', ['*'], 'admin_tt_sync');
+        const res = await app.request('/api/v1/analytics/sync-finance', {
+          method: 'POST',
+          headers: {
+            Authorization: `Bearer ${adminToken}`,
+            'Content-Type': 'application/json',
+          },
+          body: JSON.stringify({ shopId: 'shop_tt_bridge' }),
+        }, {
+          DB: d1,
+          OMIHUB_JWT_SECRET: JWT_SECRET,
+          OMIHUB_MASTER_ENCRYPTION_KEY: MASTER_KEY,
+        });
+
+        assert.equal(res.status, 200);
+        const json = (await res.json() as any).data;
+        assert.equal(json.syncStatus, 'USE_LOCAL_BRIDGE');
+        assert.equal(json.authority, 'READY_LOCAL_BRIDGE');
+        assert.equal(json.syncedCount, 0);
+        assert.equal(json.replayedCount, 0);
+        assert.ok(json.blockers.some((b: any) => b.code === 'USE_LOCAL_BRIDGE'));
+      } finally {
+        rawDb.close();
+      }
+    });
+
+    it('fails closed with 503 MIGRATION_0017_REQUIRED when finance_source_events table is missing', async () => {
+      const rawDb = buildTestDb('0016_inventory_order_reservations.sql');
+      try {
+        const now = Date.now();
+        rawDb.exec(`
+          INSERT INTO shops (id, shop_id, channel, shop_name, auth_status, created_at, updated_at) VALUES
+            ('shop_sp_pre0017', 'shop_sp_pre0017', 'shopee', 'Shopee Pre', 'ACTIVE', ${now}, ${now});
+        `);
+
+        const d1 = createD1(rawDb);
+        const adminToken = await issueToken('ADMIN', ['*'], 'admin_pre0017');
+        const res = await app.request('/api/v1/analytics/sync-finance', {
+          method: 'POST',
+          headers: {
+            Authorization: `Bearer ${adminToken}`,
+            'Content-Type': 'application/json',
+          },
+          body: JSON.stringify({ shopId: 'shop_sp_pre0017' }),
+        }, {
+          DB: d1,
+          OMIHUB_JWT_SECRET: JWT_SECRET,
+          OMIHUB_MASTER_ENCRYPTION_KEY: MASTER_KEY,
+        });
+
+        assert.equal(res.status, 503);
+        const errJson = await res.json() as any;
+        assert.equal(errJson.error.code, 'MIGRATION_0017_REQUIRED');
+      } finally {
+        rawDb.close();
+      }
+    });
+
+    it('performs bounded Shopee sync: writes signed VND source events, buyer observation, skips missing D1 order, replays idempotently, and fails closed on permission error', async () => {
+      const rawDb = buildTestDb('0017_finance_evidence_and_events.sql');
+      try {
+        const now = Date.now();
+        const encryptedKey = await encryptSecret('mock_partner_key_123', MASTER_KEY);
+        const encryptedToken = await encryptSecret('mock_access_token_456', MASTER_KEY);
+        const encryptedRefresh = await encryptSecret('mock_refresh_token_789', MASTER_KEY);
+
+        rawDb.exec(`
+          INSERT INTO shops (id, shop_id, channel, shop_name, auth_status, partner_id, partner_key, access_token, refresh_token, token_expire_at, created_at, updated_at) VALUES
+            ('shop_sp_sync', 'shop_sp_sync', 'shopee', 'Shopee Test', 'ACTIVE', '123456', '${encryptedKey}', '${encryptedToken}', '${encryptedRefresh}', ${now + 86400000}, ${now}, ${now});
+          INSERT INTO orders (id, shop_id, order_sn, channel, status, warehouse_status, total_amount, currency, created_at, updated_at) VALUES
+            ('ord_1', 'shop_sp_sync', 'SP_ORD_001', 'shopee', 'COMPLETED', 'DA_GIAO_HANG', 250000, 'VND', ${now}, ${now});
+        `);
+
+        const d1 = createD1(rawDb);
+        const credService = new ShopCredentialsService(MASTER_KEY);
+        const analyticsService = new AnalyticsService();
+        const tiktokBridgeService = new TikTokBridgeService();
+
+        // 1. Fail-closed permission denial test
+        const deniedFetcher: typeof fetch = async () =>
+          new Response(JSON.stringify({
+            error: 'error_permission',
+            message: 'Partner does not have permission for payment API',
+          }), { status: 403, headers: { 'Content-Type': 'application/json' } });
+
+        const deniedSyncSvc = new FinanceSyncService({
+          analyticsService,
+          shopeeConnector: new ShopeeConnector(deniedFetcher),
+          tiktokBridgeService,
+          credentialsService: credService,
+        });
+        const deniedRes = await deniedSyncSvc.syncShopFinance(d1, {
+          shopId: 'shop_sp_sync',
+          sampleOrderSns: ['SP_ORD_001'],
+          scopeShopIds: ['shop_sp_sync'],
+          credentialsService: credService,
+        });
+        assert.equal(deniedRes.syncStatus, 'PERMISSION_BLOCKED');
+        assert.equal(deniedRes.authority, 'PERMISSION_MISSING');
+        assert.equal(deniedRes.syncedCount, 0);
+        assert.equal(rawDb.prepare('SELECT COUNT(*) AS n FROM finance_source_events').get()?.n, 0);
+
+        // 2. Successful bounded sync + buyer observation + missing order skip + replay
+        const mockFetcher: typeof fetch = async (url) => {
+          const urlStr = url.toString();
+          if (urlStr.includes('/api/v2/payment/get_escrow_detail')) {
+            return new Response(JSON.stringify({
+              error: '',
+              message: '',
+              response: {
+                order_income: {
+                  escrow_amount: 230000,
+                  buyer_total_amount: 250000,
+                  escrow_release_time: 1732600000,
+                  commission_fee: 10000,
+                  service_fee: 5000,
+                  seller_transaction_fee: 5000,
+                  withholding_vat_tax: 0,
+                  withholding_pit_tax: 0,
+                },
+              },
+            }), { status: 200, headers: { 'Content-Type': 'application/json' } });
+          }
+          return new Response(JSON.stringify({
+            error: '',
+            message: '',
+            response: { escrow_list: [{ order_sn: 'SP_ORD_001' }, { order_sn: 'SP_ORD_MISSING_IN_D1' }] },
+          }), { status: 200, headers: { 'Content-Type': 'application/json' } });
+        };
+
+        const financeSyncService = new FinanceSyncService({
+          analyticsService,
+          shopeeConnector: new ShopeeConnector(mockFetcher),
+          tiktokBridgeService,
+          credentialsService: credService,
+        });
+
+        const syncResult = await financeSyncService.syncShopFinance(d1, {
+          shopId: 'shop_sp_sync',
+          sampleOrderSns: ['SP_ORD_001', 'SP_ORD_MISSING_IN_D1'],
+          scopeShopIds: ['shop_sp_sync'],
+          credentialsService: credService,
+        });
+
+        assert.equal(syncResult.syncStatus, 'OK');
+        assert.equal(syncResult.syncedCount, 1);
+        assert.equal(syncResult.replayedCount, 0);
+        assert.equal(syncResult.observationCount, 1);
+        assert.equal(syncResult.skippedMissingOrderCount, 1);
+        assert.ok(syncResult.blockers.some((b) => b.code === 'ORDER_NOT_FOUND' && b.orderSn === 'SP_ORD_MISSING_IN_D1'));
+
+        // Verify D1 order_financials 0017 projection
+        const finRow = rawDb.prepare(
+          'SELECT actual_income_vnd, finance_revision, source_fixed_fee_vnd, source_total_fees_vnd, source_affiliate_fee_vnd FROM order_financials WHERE shop_id = ? AND order_sn = ?'
+        ).get('shop_sp_sync', 'SP_ORD_001') as any;
+        assert.ok(finRow);
+        assert.equal(finRow.actual_income_vnd, 230000);
+        assert.equal(finRow.finance_revision, 1);
+        assert.equal(finRow.source_fixed_fee_vnd, -10000, 'Shopee deductions must be signed negative from seller perspective');
+        assert.equal(finRow.source_total_fees_vnd, -20000);
+        assert.equal(finRow.source_affiliate_fee_vnd, null, 'Unreported fields must remain null, not 0');
+
+        // Verify buyer observation was recorded
+        const obsRow = rawDb.prepare(
+          "SELECT amount_vnd, source_ref FROM finance_order_observations WHERE channel = 'shopee' AND shop_id = ? AND order_sn = ? AND observation_kind = 'BUYER_PAYMENT'"
+        ).get('shop_sp_sync', 'SP_ORD_001') as any;
+        assert.equal(obsRow.amount_vnd, 250000);
+        assert.equal(obsRow.source_ref, 'shopee_order:SP_ORD_001');
+
+        // REPLAY IDEMPOTENCY TEST: Re-run sync on the same order
+        const replayResult = await financeSyncService.syncShopFinance(d1, {
+          shopId: 'shop_sp_sync',
+          sampleOrderSns: ['SP_ORD_001'],
+          scopeShopIds: ['shop_sp_sync'],
+          credentialsService: credService,
+        });
+
+        assert.equal(replayResult.syncedCount, 0);
+        assert.equal(replayResult.replayedCount, 1);
+        assert.equal(replayResult.syncStatus, 'OK');
+
+        // Revision must stay 1 on exact replay
+        const finRowReplay = rawDb.prepare(
+          'SELECT finance_revision FROM order_financials WHERE shop_id = ? AND order_sn = ?'
+        ).get('shop_sp_sync', 'SP_ORD_001') as any;
+        assert.equal(finRowReplay.finance_revision, 1);
+      } finally {
+        rawDb.close();
+      }
+    });
+
+    it('performs bounded Lazada sync: initial settlement + negative adjustment + replay idempotency', async () => {
+      const rawDb = buildTestDb('0017_finance_evidence_and_events.sql');
+      try {
+        const now = Date.now();
+        const encryptedKey = await encryptSecret('lzd_secret_key_123456', MASTER_KEY);
+        const encryptedToken = await encryptSecret('lzd_access_token_456', MASTER_KEY);
+        const encryptedRefresh = await encryptSecret('lzd_refresh_token_789', MASTER_KEY);
+
+        rawDb.exec(`
+          INSERT INTO shops (id, shop_id, channel, shop_name, auth_status, environment, partner_id, partner_key, access_token, refresh_token, token_expire_at, created_at, updated_at) VALUES
+            ('shop_lzd_live', 'shop_lzd_live', 'lazada', 'Lazada Live', 'ACTIVE', 'live', '135731', '${encryptedKey}', '${encryptedToken}', '${encryptedRefresh}', ${now + 86400000}, ${now}, ${now});
+          INSERT INTO orders (id, shop_id, order_sn, channel, status, warehouse_status, total_amount, currency, created_at, updated_at) VALUES
+            ('ord_lzd_1', 'shop_lzd_live', 'LZD_ORD_100', 'lazada', 'COMPLETED', 'DA_GIAO_HANG', 200000, 'VND', ${now}, ${now});
+        `);
+
+        const d1 = createD1(rawDb);
+        const credService = new ShopCredentialsService(MASTER_KEY);
+        const mockFetcher: typeof fetch = async (url) => {
+          const u = url.toString();
+          if (u.includes('/finance/payout/status/get')) {
+            return new Response(JSON.stringify({ code: '0', data: [{ statement_number: 'STMT_1' }] }), {
+              status: 200,
+              headers: { 'Content-Type': 'application/json' },
+            });
+          }
+          return new Response(JSON.stringify({
+            code: '0',
+            data: [
+              {
+                trade_order_id: 'LZD_ORD_100',
+                transaction_number: 'TX_LZD_001',
+                amount: '185000',
+                fees_total: '-15000',
+                VAT_in_amount: '-1500',
+                WHT_amount: '-500',
+                transaction_date: '2026-11-20T10:00:00Z',
+              },
+              {
+                trade_order_id: 'LZD_ORD_100',
+                transaction_number: 'TX_LZD_002_ADJ',
+                amount: '-25000',
+                fees_total: '0',
+                VAT_in_amount: '0',
+                WHT_amount: '0',
+                transaction_date: '2026-11-21T10:00:00Z',
+              },
+            ],
+          }), { status: 200, headers: { 'Content-Type': 'application/json' } });
+        };
+
+        const svc = new FinanceSyncService({
+          analyticsService: new AnalyticsService(),
+          lazadaConnector: new LazadaOmsConnector(mockFetcher),
+          credentialsService: credService,
+        });
+
+        const firstRun = await svc.syncShopFinance(d1, {
+          shopId: 'shop_lzd_live',
+          scopeShopIds: ['shop_lzd_live'],
+          credentialsService: credService,
+        });
+        assert.equal(firstRun.syncStatus, 'OK');
+        assert.equal(firstRun.syncedCount, 2);
+        assert.equal(firstRun.replayedCount, 0);
+
+        const finRow = rawDb.prepare(
+          'SELECT actual_income_vnd, finance_revision, source_total_fees_vnd, source_tax_withheld_vnd FROM order_financials WHERE shop_id = ? AND order_sn = ?'
+        ).get('shop_lzd_live', 'LZD_ORD_100') as any;
+        assert.equal(finRow.actual_income_vnd, 160000);
+        assert.equal(finRow.finance_revision, 2);
+        assert.equal(finRow.source_total_fees_vnd, -15000);
+        assert.equal(finRow.source_tax_withheld_vnd, -2000);
+
+        // Replay must be idempotent (0 applied, 2 replayed, revision stays 2)
+        const replayRun = await svc.syncShopFinance(d1, {
+          shopId: 'shop_lzd_live',
+          scopeShopIds: ['shop_lzd_live'],
+          credentialsService: credService,
+        });
+        assert.equal(replayRun.syncedCount, 0);
+        assert.equal(replayRun.replayedCount, 2);
+        const finRowAfter = rawDb.prepare(
+          'SELECT actual_income_vnd, finance_revision FROM order_financials WHERE shop_id = ? AND order_sn = ?'
+        ).get('shop_lzd_live', 'LZD_ORD_100') as any;
+        assert.equal(finRowAfter.actual_income_vnd, 160000);
+        assert.equal(finRowAfter.finance_revision, 2);
+      } finally {
+        rawDb.close();
+      }
+    });
+  });
+
+  // -------------------------------------------------------------------------
+  // 3. POST /api/v1/channels/tiktok/bridge/ingest-finance
+  // -------------------------------------------------------------------------
+  describe('3. POST /api/v1/channels/tiktok/bridge/ingest-finance', () => {
+    it('rejects secret fields like cookies or msToken with 400 BRIDGE_FORBIDDEN_SECRET_FIELD', async () => {
+      const rawDb = buildTestDb('0017_finance_evidence_and_events.sql');
+      try {
+        const d1 = createD1(rawDb);
+        const opToken = await issueToken('OPERATOR', ['*'], 'op_ingest_secrets');
+        const res = await app.request('/api/v1/channels/tiktok/bridge/ingest-finance', {
+          method: 'POST',
+          headers: {
+            Authorization: `Bearer ${opToken}`,
+            'Content-Type': 'application/json',
+          },
+          body: JSON.stringify({
+            shopId: 'shop_tt_1',
+            cookies: 'session_cookie=abc',
+          }),
+        }, {
+          DB: d1,
+          OMIHUB_JWT_SECRET: JWT_SECRET,
+          OMIHUB_MASTER_ENCRYPTION_KEY: MASTER_KEY,
+        });
+
+        assert.equal(res.status, 400);
+        const json = await res.json() as any;
+        assert.equal(json.error.code, 'BRIDGE_FORBIDDEN_SECRET_FIELD');
+      } finally {
+        rawDb.close();
+      }
+    });
+
+    it('enforces cross-shop RBAC rejection (403) when OPERATOR posts for an unauthorized shop', async () => {
+      const rawDb = buildTestDb('0017_finance_evidence_and_events.sql');
+      try {
+        const now = Date.now();
+        rawDb.exec(`
+          INSERT INTO shops (id, shop_id, channel, shop_name, auth_status, created_at, updated_at) VALUES
+            ('shop_tt_a', 'shop_tt_a', 'tiktok', 'TikTok A', 'ACTIVE', ${now}, ${now}),
+            ('shop_tt_b', 'shop_tt_b', 'tiktok', 'TikTok B', 'ACTIVE', ${now}, ${now});
+        `);
+        const d1 = createD1(rawDb);
+        const opToken = await issueToken('OPERATOR', ['shop_tt_a'], 'op_scoped_tt');
+        const res = await app.request('/api/v1/channels/tiktok/bridge/ingest-finance', {
+          method: 'POST',
+          headers: {
+            Authorization: `Bearer ${opToken}`,
+            'Content-Type': 'application/json',
+          },
+          body: JSON.stringify({ shopId: 'shop_tt_b', parsedTransactions: [] }),
+        }, {
+          DB: d1,
+          OMIHUB_JWT_SECRET: JWT_SECRET,
+          OMIHUB_MASTER_ENCRYPTION_KEY: MASTER_KEY,
+        });
+        assert.equal(res.status, 403);
+      } finally {
+        rawDb.close();
+      }
+    });
+
+    it('ingests verified TikTok settlement + adjustment, suppresses unsettled status=1 zero, and records buyer observation', async () => {
+      const rawDb = buildTestDb('0017_finance_evidence_and_events.sql');
+      try {
+        const now = Date.now();
+        rawDb.exec(`
+          INSERT INTO shops (id, shop_id, channel, shop_name, auth_status, created_at, updated_at) VALUES
+            ('shop_tt_ingest', 'shop_tt_ingest', 'tiktok', 'TikTok Test', 'ACTIVE', ${now}, ${now});
+          INSERT INTO orders (id, shop_id, order_sn, channel, status, warehouse_status, total_amount, currency, created_at, updated_at) VALUES
+            ('ord_tt_1', 'shop_tt_ingest', 'TT_ORD_101', 'tiktok', 'COMPLETED', 'DA_GIAO_HANG', 300000, 'VND', ${now}, ${now}),
+            ('ord_tt_unsettled', 'shop_tt_ingest', 'TT_ORD_PENDING', 'tiktok', 'SHIPPED', 'DANG_GIAO', 180000, 'VND', ${now}, ${now});
+        `);
+
+        const d1 = createD1(rawDb);
+        const opToken = await issueToken('OPERATOR', ['shop_tt_ingest'], 'op_ingest_valid');
+        const res = await app.request('/api/v1/channels/tiktok/bridge/ingest-finance', {
+          method: 'POST',
+          headers: {
+            Authorization: `Bearer ${opToken}`,
+            'Content-Type': 'application/json',
+          },
+          body: JSON.stringify({
+            shopId: 'shop_tt_ingest',
+            parsedTransactions: [
+              {
+                orderSn: 'TT_ORD_101',
+                statementDetailId: 'stmt_det_101',
+                settlementStatus: 2,
+                settlementAmountVnd: 275000,
+                occurredAt: 1732600000000,
+                details: {
+                  fixedFee: -15000,
+                  serviceFee: -5000,
+                  paymentFee: -5000,
+                  totalFees: -25000,
+                },
+                feeTree: [
+                  { id: 'root_fixed', parentId: null, sourceCode: 'platform_commission', amountVnd: -15000 },
+                ],
+              },
+              {
+                orderSn: 'TT_ORD_101',
+                statementDetailId: 'stmt_det_101_adj',
+                settlementStatus: 2,
+                settlementAmountVnd: -10000,
+                occurredAt: 1732600005000,
+                details: { fixedFee: 0, serviceFee: 0, paymentFee: 0, totalFees: 0, refund: -10000 },
+                feeTree: [],
+              },
+              {
+                orderSn: 'TT_ORD_PENDING',
+                statementDetailId: 'stmt_det_pending_zero',
+                settlementStatus: 1,
+                settlementAmountVnd: 0,
+                occurredAt: 1732600001000,
+              },
+            ],
+            buyerObservations: [
+              {
+                orderSn: 'TT_ORD_101',
+                grandTotalVnd: 300000,
+                observedAt: 1732600000000,
+              },
+            ],
+          }),
+        }, {
+          DB: d1,
+          OMIHUB_JWT_SECRET: JWT_SECRET,
+          OMIHUB_MASTER_ENCRYPTION_KEY: MASTER_KEY,
+        });
+
+        assert.equal(res.status, 200);
+        const data = (await res.json() as any).data;
+        assert.equal(data.syncedCount, 2);
+        assert.equal(data.skippedUnsettledCount, 1);
+        assert.equal(data.observationCount, 1);
+
+        // Verify order_financials 0017 projection (275000 - 10000 = 265000, revision 2)
+        const finRow = rawDb.prepare(
+          'SELECT actual_income_vnd, finance_revision, source_fixed_fee_vnd, source_refund_vnd FROM order_financials WHERE shop_id = ? AND order_sn = ?'
+        ).get('shop_tt_ingest', 'TT_ORD_101') as any;
+        assert.equal(finRow.actual_income_vnd, 265000);
+        assert.equal(finRow.finance_revision, 2);
+        assert.equal(finRow.source_fixed_fee_vnd, -15000);
+
+        // Verify unsettled order has ZERO finance_source_events (never emitted bogus 0)
+        const pendingEvCount = rawDb.prepare(
+          "SELECT COUNT(*) AS n FROM finance_source_events WHERE shop_id = 'shop_tt_ingest' AND order_sn = 'TT_ORD_PENDING'"
+        ).get() as any;
+        assert.equal(pendingEvCount.n, 0);
+
+        // Verify finance_order_observations table
+        const obsRow = rawDb.prepare(
+          'SELECT amount_vnd, observation_kind, source_ref FROM finance_order_observations WHERE shop_id = ? AND order_sn = ?'
+        ).get('shop_tt_ingest', 'TT_ORD_101') as any;
+        assert.equal(obsRow.amount_vnd, 300000);
+        assert.equal(obsRow.observation_kind, 'BUYER_PAYMENT');
+        assert.equal(obsRow.source_ref, 'tiktok_order:TT_ORD_101');
+      } finally {
+        rawDb.close();
+      }
+    });
+  });
+
+  // -------------------------------------------------------------------------
+  // 4. POST /api/internal/tiktok-bridge/finance
+  // -------------------------------------------------------------------------
+  describe('4. POST /api/internal/tiktok-bridge/finance', () => {
+    it('rejects requests missing HMAC signature headers with 401 UNAUTHORIZED', async () => {
+      const rawDb = buildTestDb('0017_finance_evidence_and_events.sql');
+      try {
+        const d1 = createD1(rawDb);
+        const res = await app.request('/api/internal/tiktok-bridge/finance', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ shopId: 'shop_tt_internal' }),
+        }, {
+          DB: d1,
+          TIKTOK_BRIDGE_SECRET: BRIDGE_SECRET,
+        });
+        assert.equal(res.status, 401);
+      } finally {
+        rawDb.close();
+      }
+    });
+
+    it('rejects invalid or tampered HMAC signature with 401 UNAUTHORIZED', async () => {
+      const rawDb = buildTestDb('0017_finance_evidence_and_events.sql');
+      try {
+        const d1 = createD1(rawDb);
+        const rawBody = JSON.stringify({ shopId: 'shop_tt_internal' });
+        const timestamp = String(Math.floor(Date.now() / 1000));
+        const nonce = 'nonce_tamper_001';
+        const signature = signBridgeRequest({
+          secret: 'wrong_secret_key_32_chars_long!!',
+          timestamp,
+          nonce,
+          rawBody,
+        });
+
+        const res = await app.request('/api/internal/tiktok-bridge/finance', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            'X-OmiHub-Bridge-Timestamp': timestamp,
+            'X-OmiHub-Bridge-Nonce': nonce,
+            'X-OmiHub-Bridge-Signature': signature,
+          },
+          body: rawBody,
+        }, {
+          DB: d1,
+          TIKTOK_BRIDGE_SECRET: BRIDGE_SECRET,
+        });
+
+        assert.equal(res.status, 401);
+      } finally {
+        rawDb.close();
+      }
+    });
+
+    it('accepts valid HMAC signature, projects into D1, and rejects nonce replay with 409 / 401', async () => {
+      const rawDb = buildTestDb('0017_finance_evidence_and_events.sql');
+      try {
+        const now = Date.now();
+        rawDb.exec(`
+          INSERT INTO shops (id, shop_id, channel, shop_name, auth_status, created_at, updated_at) VALUES
+            ('shop_tt_int', 'shop_tt_int', 'tiktok', 'TikTok Internal', 'ACTIVE', ${now}, ${now});
+          INSERT INTO orders (id, shop_id, order_sn, channel, status, warehouse_status, total_amount, currency, created_at, updated_at) VALUES
+            ('ord_tt_int', 'shop_tt_int', 'TT_INT_001', 'tiktok', 'COMPLETED', 'DA_GIAO_HANG', 150000, 'VND', ${now}, ${now});
+        `);
+
+        const d1 = createD1(rawDb);
+        const payload = {
+          shopId: 'shop_tt_int',
+          parsedTransactions: [
+            {
+              orderSn: 'TT_INT_001',
+              statementDetailId: 'stmt_int_001',
+              settlementStatus: 2,
+              settlementAmountVnd: 140000,
+              occurredAt: 1732600000000,
+              details: { fixedFee: -10000 },
+              feeTree: [],
+            },
+          ],
+        };
+
+        const rawBody = JSON.stringify(payload);
+        const timestamp = String(Math.floor(Date.now() / 1000));
+        const nonce = 'nonce_single_use_finance_999';
+        const signature = signBridgeRequest({
+          secret: BRIDGE_SECRET,
+          timestamp,
+          nonce,
+          rawBody,
+        });
+
+        // First attempt: succeeds
+        const resFirst = await app.request('/api/internal/tiktok-bridge/finance', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            'X-OmiHub-Bridge-Timestamp': timestamp,
+            'X-OmiHub-Bridge-Nonce': nonce,
+            'X-OmiHub-Bridge-Signature': signature,
+          },
+          body: rawBody,
+        }, {
+          DB: d1,
+          TIKTOK_BRIDGE_SECRET: BRIDGE_SECRET,
+        });
+
+        assert.equal(resFirst.status, 200);
+        const dataFirst = (await resFirst.json() as any).data;
+        assert.equal(dataFirst.syncedCount, 1);
+
+        const finRow = rawDb.prepare(
+          'SELECT actual_income_vnd, finance_revision FROM order_financials WHERE shop_id = ? AND order_sn = ?'
+        ).get('shop_tt_int', 'TT_INT_001') as any;
+        assert.equal(finRow.actual_income_vnd, 140000);
+        assert.equal(finRow.finance_revision, 1);
+
+        // Second attempt with SAME nonce: must be rejected (replay attack prevention)
+        const resReplay = await app.request('/api/internal/tiktok-bridge/finance', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            'X-OmiHub-Bridge-Timestamp': timestamp,
+            'X-OmiHub-Bridge-Nonce': nonce,
+            'X-OmiHub-Bridge-Signature': signature,
+          },
+          body: rawBody,
+        }, {
+          DB: d1,
+          TIKTOK_BRIDGE_SECRET: BRIDGE_SECRET,
+        });
+
+        assert.ok([401, 409].includes(resReplay.status), `Replay must return 401 or 409, got ${resReplay.status}`);
+      } finally {
+        rawDb.close();
+      }
+    });
+  });
+
+  // -------------------------------------------------------------------------
+  // 5. Local Launcher (:19510) POST /api/local/tiktok/finance/sync
+  // -------------------------------------------------------------------------
+  describe('5. Local Launcher POST /api/local/tiktok/finance/sync', () => {
+    it('supports dryRun preview without Core post, and live HMAC-signed post into Core', async () => {
+      const rawDb = buildTestDb('0017_finance_evidence_and_events.sql');
+      const tmpProfilesRoot = mkdtempSync(path.join(os.tmpdir(), 'omihub-tt-fin-launcher-'));
+      let launcher: any = null;
+      try {
+        const now = Date.now();
+        rawDb.exec(`
+          INSERT INTO shops (id, shop_id, channel, shop_name, auth_status, created_at, updated_at) VALUES
+            ('74990123456', '74990123456', 'tiktok', 'TikTok Local', 'ACTIVE', ${now}, ${now});
+          INSERT INTO orders (id, shop_id, order_sn, channel, status, warehouse_status, total_amount, currency, created_at, updated_at) VALUES
+            ('ord_loc_1', '74990123456', 'TT_LOCAL_001', 'tiktok', 'COMPLETED', 'DA_GIAO_HANG', 120000, 'VND', ${now}, ${now});
+        `);
+        const d1 = createD1(rawDb);
+        let corePostCalls = 0;
+
+        const mockReadFinance = async ({ shopId }: any) => ({
+          identity: { sellerId: shopId, region: 'VN' },
+          statementVersion: 0,
+          scannedRecords: 2,
+          settledCount: 1,
+          unsettledSkippedCount: 1,
+          buyerObservationsCount: 1,
+          feeTreesCount: 1,
+          parsedTransactions: [
+            {
+              orderSn: 'TT_LOCAL_001',
+              statementDetailId: 'stmt_local_001',
+              settlementStatus: 2,
+              settlementAmountVnd: 105000,
+              occurredAt: 1732600000000,
+              details: { fixedFee: -10000, paymentFee: -5000, totalFees: -15000 },
+              feeTree: [{ id: 'n1', parentId: null, sourceCode: 'platform_commission', amountVnd: -10000 }],
+            },
+          ],
+          buyerObservations: [
+            { orderSn: 'TT_LOCAL_001', grandTotalVnd: 120000, observedAt: 1732600000000 },
+          ],
+        });
+
+        const coreBridgeFetcher: typeof fetch = async (url, init) => {
+          corePostCalls++;
+          const u = new URL(url.toString());
+          return app.request(u.pathname, init as any, {
+            DB: d1,
+            TIKTOK_BRIDGE_SECRET: BRIDGE_SECRET,
+          });
+        };
+
+        launcher = createTikTokLocalLauncher({
+          host: '127.0.0.1',
+          port: 0,
+          profilesRoot: tmpProfilesRoot,
+          allowedOrigins: ['http://127.0.0.1:5173'],
+          apiBaseUrl: 'https://omihub.local.test',
+          financeBridgeSecret: BRIDGE_SECRET,
+          readFinanceViaCdp: mockReadFinance,
+          financeFetcher: coreBridgeFetcher,
+        });
+        const addr = await launcher.listen();
+        const baseUrl = `http://127.0.0.1:${addr.port}`;
+
+        // 1. dryRun mode: zero Core post
+        const dryRes = await fetch(`${baseUrl}/api/local/tiktok/finance/sync`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', Origin: 'http://127.0.0.1:5173' },
+          body: JSON.stringify({ shopId: '74990123456', limit: 20, dryRun: true }),
+        });
+        assert.equal(dryRes.status, 200);
+        const dryJson = await dryRes.json() as any;
+        assert.equal(dryJson.ok, true);
+        assert.equal(dryJson.data.dryRun, true);
+        assert.equal(dryJson.data.settledCount, 1);
+        assert.equal(dryJson.data.unsettledSkippedCount, 1);
+        assert.equal(dryJson.data.syncedCount, 0);
+        assert.equal(corePostCalls, 0);
+
+        // 2. live mode: posts HMAC-signed payload to Core /api/internal/tiktok-bridge/finance
+        const liveRes = await fetch(`${baseUrl}/api/local/tiktok/finance/sync`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', Origin: 'http://127.0.0.1:5173' },
+          body: JSON.stringify({ shopId: '74990123456', limit: 20, dryRun: false }),
+        });
+        assert.equal(liveRes.status, 200);
+        const liveJson = await liveRes.json() as any;
+        assert.equal(liveJson.ok, true);
+        assert.equal(liveJson.data.dryRun, false);
+        assert.equal(liveJson.data.syncedCount, 1);
+        assert.equal(liveJson.data.replayedCount, 0);
+        assert.equal(corePostCalls, 1);
+
+        const finRow = rawDb.prepare(
+          "SELECT actual_income_vnd, finance_revision FROM order_financials WHERE shop_id = '74990123456' AND order_sn = 'TT_LOCAL_001'"
+        ).get() as any;
+        assert.equal(finRow.actual_income_vnd, 105000);
+        assert.equal(finRow.finance_revision, 1);
+      } finally {
+        if (launcher) await launcher.close().catch(() => {});
+        rmSync(tmpProfilesRoot, { recursive: true, force: true });
+        rawDb.close();
+      }
+    });
+  });
+
+  // -------------------------------------------------------------------------
+  // 6. P0/P1 Remediation Regressions (0017 NULL Preservation, Status=2, Secret Split, Shopee Adj)
+  // -------------------------------------------------------------------------
+  describe('6. P0/P1 Finance Core Integrity & Adapter Regressions', () => {
+    it('P0-1 (Option A): 0017 ADJUSTMENT preserves columns with explicit 0 delta and marks omitted detail columns unknown (null)', async () => {
+      const rawDb = buildTestDb('0017_finance_evidence_and_events.sql');
+      try {
+        const now = Date.now();
+        rawDb.exec(`
+          INSERT INTO shops (id, shop_id, channel, shop_name, auth_status, created_at, updated_at) VALUES
+            ('shop_0017_adj', 'shop_0017_adj', 'shopee', 'Shop 0017 Adj', 'ACTIVE', ${now}, ${now});
+          INSERT INTO orders (id, shop_id, order_sn, channel, status, warehouse_status, total_amount, currency, created_at, updated_at) VALUES
+            ('ord_0017_1', 'shop_0017_adj', 'SP_ADJ_PARTIAL', 'shopee', 'COMPLETED', 'DA_GIAO_HANG', 250000, 'VND', ${now}, ${now});
+        `);
+        const d1 = createD1(rawDb);
+        const svc = new AnalyticsService();
+
+        await svc.recordSourceSettlementEvent(d1, {
+          channel: 'shopee',
+          shopId: 'shop_0017_adj',
+          orderSn: 'SP_ADJ_PARTIAL',
+          sourceEventId: 'ev_init_partial',
+          sourceDigest: 'a'.repeat(64),
+          sourceRef: 'shopee_payout:SP_ADJ_PARTIAL',
+          eventKind: 'INITIAL_SETTLEMENT',
+          amountVnd: 220000,
+          occurredAt: 1732600000000,
+          expectedRevision: 0,
+          scopeShopIds: ['shop_0017_adj'],
+          details: { fixedFee: -12000, serviceFee: -8000, totalFees: -20000, vat: 0 },
+        });
+
+        // Explicit 0 deltas preserve fixedFee and serviceFee while accumulating totalFees and vat
+        await svc.recordSourceSettlementEvent(d1, {
+          channel: 'shopee',
+          shopId: 'shop_0017_adj',
+          orderSn: 'SP_ADJ_PARTIAL',
+          sourceEventId: 'ev_adj_explicit',
+          sourceDigest: 'b'.repeat(64),
+          sourceRef: 'shopee_payout:SP_ADJ_PARTIAL',
+          eventKind: 'ADJUSTMENT',
+          amountVnd: -2000,
+          occurredAt: 1732600100000,
+          expectedRevision: 1,
+          scopeShopIds: ['shop_0017_adj'],
+          details: { fixedFee: 0, serviceFee: 0, totalFees: -2000, vat: -500 },
+        });
+
+        const rowRev2 = rawDb.prepare(
+          `SELECT actual_income_vnd, finance_revision, source_fixed_fee_vnd, source_service_fee_vnd, source_total_fees_vnd, source_vat_vnd, source_affiliate_fee_vnd
+             FROM order_financials WHERE shop_id = 'shop_0017_adj' AND order_sn = 'SP_ADJ_PARTIAL'`
+        ).get() as any;
+
+        assert.equal(rowRev2.actual_income_vnd, 218000);
+        assert.equal(rowRev2.finance_revision, 2);
+        assert.equal(rowRev2.source_fixed_fee_vnd, -12000, 'Explicit 0 delta preserves populated fixedFee');
+        assert.equal(rowRev2.source_service_fee_vnd, -8000, 'Explicit 0 delta preserves populated serviceFee');
+        assert.equal(rowRev2.source_total_fees_vnd, -22000, 'Supplied non-NULL delta accumulates');
+        assert.equal(rowRev2.source_vat_vnd, -500, 'Previously explicit 0 accumulates delta cleanly');
+        assert.equal(rowRev2.source_affiliate_fee_vnd, null, 'Unsupplied previously NULL column remains NULL');
+
+        // Omitted detail bucket on ADJUSTMENT must transition to NULL ("missing adjustment is not known zero")
+        await svc.recordSourceSettlementEvent(d1, {
+          channel: 'shopee',
+          shopId: 'shop_0017_adj',
+          orderSn: 'SP_ADJ_PARTIAL',
+          sourceEventId: 'ev_adj_omitted_bucket',
+          sourceDigest: 'c'.repeat(64),
+          sourceRef: 'shopee_payout:SP_ADJ_PARTIAL',
+          eventKind: 'ADJUSTMENT',
+          amountVnd: -1000,
+          occurredAt: 1732600200000,
+          expectedRevision: 2,
+          scopeShopIds: ['shop_0017_adj'],
+          details: { totalFees: -1000 },
+        });
+        const rowRev3 = rawDb.prepare(
+          `SELECT actual_income_vnd, finance_revision, source_fixed_fee_vnd, source_total_fees_vnd
+             FROM order_financials WHERE shop_id = 'shop_0017_adj' AND order_sn = 'SP_ADJ_PARTIAL'`
+        ).get() as any;
+        assert.equal(rowRev3.actual_income_vnd, 217000);
+        assert.equal(rowRev3.finance_revision, 3);
+        assert.equal(rowRev3.source_total_fees_vnd, -23000);
+        assert.equal(rowRev3.source_fixed_fee_vnd, null, 'Omitted adjustment column must be NULL rather than fabricated 0');
+      } finally {
+        rawDb.close();
+      }
+    });
+
+    it('P0-2 & P1-2: TikTok finance routes enforce settlementStatus === 2, real occurredAt, reject catalog secret fallback, and return 400 on invalid shopId', async () => {
+      const rawDb = buildTestDb('0017_finance_evidence_and_events.sql');
+      try {
+        const now = Date.now();
+        rawDb.exec(`
+          INSERT INTO shops (id, shop_id, channel, shop_name, auth_status, created_at, updated_at) VALUES
+            ('74990123999', '74990123999', 'tiktok', 'TikTok Strict', 'ACTIVE', ${now}, ${now});
+          INSERT INTO orders (id, shop_id, order_sn, channel, status, warehouse_status, total_amount, currency, created_at, updated_at) VALUES
+            ('ord_tt_s1', '74990123999', 'TT_STRICT_UNSETTLED', 'tiktok', 'COMPLETED', 'DA_GIAO_HANG', 100000, 'VND', ${now}, ${now}),
+            ('ord_tt_s2', '74990123999', 'TT_STRICT_NOTS', 'tiktok', 'COMPLETED', 'DA_GIAO_HANG', 100000, 'VND', ${now}, ${now});
+        `);
+        const d1 = createD1(rawDb);
+
+        // Catalog secret MUST NOT authorize /api/internal/tiktok-bridge/finance when TIKTOK_BRIDGE_SECRET is unset
+        const catBody = JSON.stringify({ shopId: '74990123999', parsedTransactions: [] });
+        const ts1 = String(Math.floor(Date.now() / 1000));
+        const catSig = signBridgeRequest({ secret: 'catalog_secret_32_chars_minimum!!', timestamp: ts1, nonce: 'n_cat_reject_01', rawBody: catBody });
+        const catRes = await app.request('/api/internal/tiktok-bridge/finance', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            'X-OmiHub-Bridge-Timestamp': ts1,
+            'X-OmiHub-Bridge-Nonce': 'n_cat_reject_01',
+            'X-OmiHub-Bridge-Signature': catSig,
+          },
+          body: catBody,
+        }, { DB: d1, TIKTOK_CATALOG_BRIDGE_SECRET: 'catalog_secret_32_chars_minimum!!' });
+        assert.equal(catRes.status, 503);
+
+        // Invalid path-traversal shopId returns HTTP 400 INVALID_SHOP_ID instead of 500
+        const badShopBody = JSON.stringify({ shopId: '../bad', parsedTransactions: [] });
+        const ts2 = String(Math.floor(Date.now() / 1000));
+        const badShopSig = signBridgeRequest({ secret: BRIDGE_SECRET, timestamp: ts2, nonce: 'n_bad_shop_001', rawBody: badShopBody });
+        const badShopRes = await app.request('/api/internal/tiktok-bridge/finance', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            'X-OmiHub-Bridge-Timestamp': ts2,
+            'X-OmiHub-Bridge-Nonce': 'n_bad_shop_001',
+            'X-OmiHub-Bridge-Signature': badShopSig,
+          },
+          body: badShopBody,
+        }, { DB: d1, TIKTOK_BRIDGE_SECRET: BRIDGE_SECRET });
+        assert.equal(badShopRes.status, 400);
+        assert.equal((await badShopRes.json() as any).error.code, 'INVALID_SHOP_ID');
+
+        // Unknown valid shopId returns HTTP 404 SHOP_NOT_FOUND cleanly
+        const unknownShopBody = JSON.stringify({ shopId: 'shop_unknown_999', parsedTransactions: [] });
+        const ts2b = String(Math.floor(Date.now() / 1000));
+        const unknownShopSig = signBridgeRequest({ secret: BRIDGE_SECRET, timestamp: ts2b, nonce: 'n_unknown_shop_01', rawBody: unknownShopBody });
+        const unknownShopRes = await app.request('/api/internal/tiktok-bridge/finance', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            'X-OmiHub-Bridge-Timestamp': ts2b,
+            'X-OmiHub-Bridge-Nonce': 'n_unknown_shop_01',
+            'X-OmiHub-Bridge-Signature': unknownShopSig,
+          },
+          body: unknownShopBody,
+        }, { DB: d1, TIKTOK_BRIDGE_SECRET: BRIDGE_SECRET });
+        assert.equal(unknownShopRes.status, 404);
+        assert.equal((await unknownShopRes.json() as any).error.code, 'SHOP_NOT_FOUND');
+
+        // Unsettled status=0 / missing status / status=2 without occurredAt are rejected fail-closed
+        const strictBody = JSON.stringify({
+          shopId: '74990123999',
+          parsedTransactions: [
+            { orderSn: 'TT_STRICT_UNSETTLED', statementDetailId: 'st0', settlementStatus: 0, settlementAmountVnd: 50000, occurredAt: 1732600000000 },
+            { orderSn: 'TT_STRICT_UNSETTLED', statementDetailId: 'st_null', settlementAmountVnd: 50000, occurredAt: 1732600000000 },
+            { orderSn: 'TT_STRICT_NOTS', statementDetailId: 'st_nots', settlementStatus: 2, settlementAmountVnd: 90000 },
+          ],
+        });
+        const ts3 = String(Math.floor(Date.now() / 1000));
+        const strictSig = signBridgeRequest({ secret: BRIDGE_SECRET, timestamp: ts3, nonce: 'n_strict_001', rawBody: strictBody });
+        const strictRes = await app.request('/api/internal/tiktok-bridge/finance', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            'X-OmiHub-Bridge-Timestamp': ts3,
+            'X-OmiHub-Bridge-Nonce': 'n_strict_001',
+            'X-OmiHub-Bridge-Signature': strictSig,
+          },
+          body: strictBody,
+        }, { DB: d1, TIKTOK_BRIDGE_SECRET: BRIDGE_SECRET });
+        assert.equal(strictRes.status, 200);
+        const strictData = (await strictRes.json() as any).data;
+        assert.equal(strictData.syncedCount, 0);
+        assert.equal(strictData.skippedUnsettledCount, 3);
+        assert.ok(strictData.blockers.some((b: any) => b.code === 'MISSING_SOURCE_TIMESTAMP'));
+      } finally {
+        rawDb.close();
+      }
+    });
+
+    it('P1-3: Shopee revised escrow emits ADJUSTMENT delta cleanly without 409 conflict and skips missing timestamps fail-closed', async () => {
+      const rawDb = buildTestDb('0017_finance_evidence_and_events.sql');
+      try {
+        const now = Date.now();
+        const encryptedKey = await encryptSecret('sp_secret_adj_123456', MASTER_KEY);
+        const encryptedToken = await encryptSecret('sp_token_adj_456', MASTER_KEY);
+        const encryptedRefresh = await encryptSecret('sp_ref_adj_789', MASTER_KEY);
+        rawDb.exec(`
+          INSERT INTO shops (id, shop_id, channel, shop_name, auth_status, partner_id, partner_key, access_token, refresh_token, token_expire_at, created_at, updated_at) VALUES
+            ('shop_sp_adj', 'shop_sp_adj', 'shopee', 'Shopee Adj', 'ACTIVE', '123456', '${encryptedKey}', '${encryptedToken}', '${encryptedRefresh}', ${now + 86400000}, ${now}, ${now});
+          INSERT INTO orders (id, shop_id, order_sn, channel, status, warehouse_status, total_amount, currency, created_at, updated_at) VALUES
+            ('ord_sp_a1', 'shop_sp_adj', 'SP_ADJ_ORD', 'shopee', 'COMPLETED', 'DA_GIAO_HANG', 250000, 'VND', ${now}, ${now}),
+            ('ord_sp_a2', 'shop_sp_adj', 'SP_NOTS_ORD', 'shopee', 'COMPLETED', 'DA_GIAO_HANG', 150000, 'VND', ${now}, ${now});
+        `);
+        const d1 = createD1(rawDb);
+        const credService = new ShopCredentialsService(MASTER_KEY);
+        let phase: 'initial' | 'adjusted' | 'missing_ts' = 'initial';
+
+        const mockFetcher: typeof fetch = async (url) => {
+          const urlStr = url.toString();
+          if (urlStr.includes('/api/v2/payment/get_escrow_detail')) {
+            if (phase === 'missing_ts') {
+              return new Response(JSON.stringify({
+                error: '',
+                response: { order_income: { escrow_amount: 140000 } },
+              }), { status: 200, headers: { 'Content-Type': 'application/json' } });
+            }
+            const amount = phase === 'initial' ? 230000 : 215000;
+            const comm = phase === 'initial' ? 10000 : 25000;
+            return new Response(JSON.stringify({
+              error: '',
+              response: {
+                order_income: {
+                  escrow_amount: amount,
+                  escrow_release_time: phase === 'initial' ? 1732600000 : 1732650000,
+                  commission_fee: comm,
+                  service_fee: 10000,
+                },
+              },
+            }), { status: 200, headers: { 'Content-Type': 'application/json' } });
+          }
+          return new Response(JSON.stringify({
+            error: '',
+            response: { escrow_list: [] },
+          }), { status: 200, headers: { 'Content-Type': 'application/json' } });
+        };
+
+        const svc = new FinanceSyncService({
+          analyticsService: new AnalyticsService(),
+          shopeeConnector: new ShopeeConnector(mockFetcher),
+          credentialsService: credService,
+        });
+
+        const initRes = await svc.syncShopFinance(d1, {
+          shopId: 'shop_sp_adj',
+          sampleOrderSns: ['SP_ADJ_ORD'],
+          scopeShopIds: ['shop_sp_adj'],
+          credentialsService: credService,
+        });
+        assert.equal(initRes.syncedCount, 1);
+
+        phase = 'adjusted';
+        const adjRes = await svc.syncShopFinance(d1, {
+          shopId: 'shop_sp_adj',
+          sampleOrderSns: ['SP_ADJ_ORD'],
+          scopeShopIds: ['shop_sp_adj'],
+          credentialsService: credService,
+        });
+        assert.equal(adjRes.syncedCount, 1);
+        assert.equal(adjRes.blockers.length, 0);
+
+        const row = rawDb.prepare(
+          'SELECT actual_income_vnd, finance_revision, source_fixed_fee_vnd, source_service_fee_vnd, source_total_fees_vnd FROM order_financials WHERE shop_id = ? AND order_sn = ?'
+        ).get('shop_sp_adj', 'SP_ADJ_ORD') as any;
+        assert.equal(row.actual_income_vnd, 215000);
+        assert.equal(row.finance_revision, 2);
+        assert.equal(row.source_fixed_fee_vnd, -25000);
+        assert.equal(row.source_service_fee_vnd, -10000);
+        assert.equal(row.source_total_fees_vnd, -35000);
+
+        // Exact repeat after adjustment is idempotently replayed
+        const repeatRes = await svc.syncShopFinance(d1, {
+          shopId: 'shop_sp_adj',
+          sampleOrderSns: ['SP_ADJ_ORD'],
+          scopeShopIds: ['shop_sp_adj'],
+          credentialsService: credService,
+        });
+        assert.equal(repeatRes.syncedCount, 0);
+        assert.equal(repeatRes.replayedCount, 1);
+
+        // Missing timestamp fails closed with MISSING_SOURCE_TIMESTAMP
+        phase = 'missing_ts';
+        const noTsRes = await svc.syncShopFinance(d1, {
+          shopId: 'shop_sp_adj',
+          sampleOrderSns: ['SP_NOTS_ORD'],
+          scopeShopIds: ['shop_sp_adj'],
+          credentialsService: credService,
+        });
+        assert.equal(noTsRes.syncedCount, 0);
+        assert.equal(noTsRes.skippedUnsettledCount, 1);
+        assert.ok(noTsRes.blockers.some((b) => b.code === 'MISSING_SOURCE_TIMESTAMP'));
+      } finally {
+        rawDb.close();
+      }
+    });
+  });
+});

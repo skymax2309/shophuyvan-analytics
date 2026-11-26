@@ -69,23 +69,11 @@ describe('R35 Phase B — Sales Analytics & Warehouse Inventory SSOT Ledger', ()
         ('ord-3', 'SN003', 'shop-01', 'shopee', 'CANCELLED', 'DA_HUY', 100000, 'VND', ${now}, ${now});
     `);
 
-    // Seed financial record for SN001 only (VERIFIED_SETTLED)
-    await analytics.upsertOrderFinancials(d1, {
-      shopId: 'shop-01',
-      orderSn: 'SN001',
-      settlementStatus: 'VERIFIED_SETTLED',
-      gmvAmount: 200000,
-      fixedFee: 6000,
-      serviceFee: 10000,
-      paymentFee: 4000,
-      otherFees: 0,
-      netPayout: 180000,
-      cogsSnapshot: 100000,
-      operatingCosts: 10000,
-      sourceRef: 'shopee_payout:PAYOUT-20261122-SN001',
-      settledAtEpochMs: now,
-      operatorId: 'staff-01',
-      scopeShopIds: null,
+    // Source-event fixture, not an imported or manually claimed settlement.
+    await analytics.recordSourceSettlementEvent(d1, {
+      channel:'shopee',shopId:'shop-01',orderSn:'SN001',sourceEventId:'fixture-sn001',
+      sourceDigest:'a'.repeat(64),sourceRef:'shopee_payout:fixture-sn001',
+      eventKind:'INITIAL_SETTLEMENT',amountVnd:180000,occurredAt:now,expectedRevision:0,scopeShopIds:['shop-01']
     });
 
     // 1. Overview
@@ -93,15 +81,99 @@ describe('R35 Phase B — Sales Analytics & Warehouse Inventory SSOT Ledger', ()
     assert.equal(overview.totalOrders, 3);
     assert.equal(overview.totalGmv, 450000);
     assert.equal(overview.cancelledOrders, 1);
-    assert.equal(overview.netPayout, 180000);
-    assert.equal(overview.netProfit, 70000);
+    assert.equal(overview.netPayout, null);
+    assert.equal(overview.netProfit, null);
+    assert.equal(overview.netRevenue, null);
+    assert.equal(overview.actualIncomeSubtotal, 180000);
+    assert.equal(overview.actualProfitSubtotal, null);
+    assert.equal(overview.coverage.actualProfitCount, 0);
+    assert.equal(overview.coverage.missingActualProfitCount, 3);
     assert.equal(overview.settlementStatus, 'PENDING');
 
     // 2. Cashflow
     const cashflow = await analytics.getCashflowBreakdown(d1, { scopeShopIds: null, preset: 'today', now });
-    assert.equal(cashflow.totalFees, 20000);
+    assert.equal(cashflow.totalFees, null);
     assert.equal(cashflow.settledOrdersCount, 1);
     assert.equal(cashflow.pendingSettlementCount, 2);
+    assert.equal(cashflow.netProfit, null);
+    assert.equal(cashflow.actualProfitSubtotal, null);
+    const settled = await analytics.getCashflowBreakdown(d1, { scopeShopIds: null, preset: 'today', now, tab: 'SETTLED' });
+    assert.equal(settled.totalOrders, 1);
+    assert.equal(settled.gmvAmount, 200000);
+    assert.equal(settled.netProfit, null);
+    assert.equal(settled.netPayout, 180000);
+    const pending = await analytics.getCashflowBreakdown(d1, { scopeShopIds: null, preset: 'today', now, tab: 'PENDING_SETTLEMENT' });
+    assert.equal(pending.totalOrders, 1);
+    assert.equal(pending.gmvAmount, 150000);
+    assert.equal(pending.netPayout, null);
+    assert.equal(pending.productDiscount, null);
+    const cancelled = await analytics.getCashflowBreakdown(d1, { scopeShopIds: null, preset: 'today', now, tab: 'CANCELLED' });
+    assert.equal(cancelled.totalOrders, 1);
+    assert.equal(cancelled.gmvAmount, 100000);
+    assert.equal(cancelled.netProfit, null);
+    await assert.rejects(() => analytics.getCashflowBreakdown(d1, { scopeShopIds: null, preset: 'today', now, tab: 'INVALID' as any }), /INVALID_SETTLEMENT_TAB/);
+
+    const app = new Hono<{ Bindings: any; Variables: any }>();
+    app.use('*', async (c, next) => {
+      c.env = { DB: d1 };
+      c.set('staffClaims', { sub: 'fixture-admin', role: 'ADMIN', allowedShopIds: ['*'], tenantId: 'default' });
+      return next();
+    });
+    app.route('/api/v1/analytics', createAnalyticsRoutes({ service: analytics, enforceRbac: () => {}, isForbiddenError: () => false }));
+    for (const [tab, expectedGmv] of [['pending', 150000], ['settled', 200000], ['cancelled', 100000]] as const) {
+      const cf = await app.request(`/api/v1/analytics/cashflow-breakdown?preset=today&tab=${tab}`);
+      const ov = await app.request(`/api/v1/analytics/overview?preset=today&settlement_status=${tab}`);
+      assert.equal(cf.status, 200);
+      assert.equal(ov.status, 200);
+      const c = (await cf.json() as any).data;
+      const o = (await ov.json() as any).data;
+      assert.equal(c.totalOrders, 1);
+      assert.equal(c.gmvAmount, expectedGmv);
+      assert.equal(o.totalOrders, 1);
+      assert.equal(o.totalGmv, expectedGmv);
+      assert.equal(o.timeSeries.reduce((sum: number, row: any) => sum + row.gmv, 0), expectedGmv);
+      assert.equal(o.byChannel.reduce((sum: number, row: any) => sum + row.gmv, 0), expectedGmv);
+    }
+    for (const endpoint of ['overview', 'cashflow-breakdown']) {
+      for (const query of ['tab=INVALID', 'tab=settled&settlement_status=pending']) {
+        const res = await app.request(`/api/v1/analytics/${endpoint}?preset=today&${query}`);
+        assert.equal(res.status, 400);
+      }
+    }
+  });
+
+  it('B1 finance: never subtracts costs from an unrelated order; genuine zero stays zero', async () => {
+    const rawDb = buildTestDb();
+    try {
+      const d1 = createD1(rawDb);
+      const analytics = new AnalyticsService();
+      const now = Date.UTC(2026, 10, 26, 4);
+      rawDb.exec(`INSERT INTO shops (id, shop_id, channel, shop_name, auth_status, created_at, updated_at) VALUES ('finance-test', 'finance-test', 'shopee', 'Fixture only', 'ACTIVE', 1000, 1000);`);
+      const insert = rawDb.prepare(`INSERT INTO orders (id, order_sn, shop_id, channel, status, warehouse_status, total_amount, currency, created_at, updated_at) VALUES (?, ?, 'finance-test', 'shopee', 'COMPLETED', 'DA_DONG_GOI', ?, 'VND', ?, ?)`);
+      insert.run('finance-a', 'A', 200000, now, now);
+      insert.run('finance-b', 'B', 100000, now, now);
+      const fin = rawDb.prepare(`INSERT INTO order_financials (order_sn, shop_id, channel, settlement_status, gmv_amount, net_payout, cogs_snapshot, operating_costs, source_ref, settled_at, updated_at) VALUES (?, 'finance-test', 'shopee', ?, ?, ?, ?, 0, ?, ?, ?)`);
+      fin.run('A', 'VERIFIED_SETTLED', 200000, 180000, null, 'fixture:statement-a', now, now);
+      fin.run('B', 'PENDING', 100000, null, 70000, null, null, now);
+      // Old snapshot fields, even a VERIFIED_SETTLED claim, cannot feed new reports.
+      const q = { scopeShopIds: ['finance-test'], preset: 'today', now };
+      for (const result of [await analytics.getSalesOverview(d1,q),await analytics.getCashflowBreakdown(d1,q)]) {
+        assert.equal(result.netProfit,null);
+        assert.equal(result.actualIncomeSubtotal,null);
+        assert.equal(result.coverage.sourceIncomeCount,0);
+      }
+      await analytics.recordSourceSettlementEvent(d1,{channel:'shopee',shopId:'finance-test',orderSn:'A',sourceEventId:'fixture-A',sourceDigest:'a'.repeat(64),sourceRef:'shopee_payout:fixture-A',eventKind:'INITIAL_SETTLEMENT',amountVnd:180000,occurredAt:now,expectedRevision:0,scopeShopIds:['finance-test']});
+      const settled = await analytics.getCashflowBreakdown(d1,{...q,tab:'SETTLED'});
+      assert.equal(settled.netPayout,180000);
+      assert.equal(settled.netProfit,null);
+      assert.equal(settled.cogsSnapshot,null);
+      insert.run('finance-zero','ZERO',50000,now,now);
+      await analytics.recordSourceSettlementEvent(d1,{channel:'shopee',shopId:'finance-test',orderSn:'ZERO',sourceEventId:'fixture-ZERO',sourceDigest:'b'.repeat(64),sourceRef:'shopee_payout:fixture-ZERO',eventKind:'INITIAL_SETTLEMENT',amountVnd:0,occurredAt:now,expectedRevision:0,scopeShopIds:['finance-test']});
+      const result = await analytics.getCashflowBreakdown(d1,{...q,tab:'SETTLED'});
+      assert.equal(result.netPayout,180000);
+      assert.equal(result.coverage.sourceIncomeCount,2);
+      assert.equal(result.netProfit,null);
+    } finally { rawDb.close(); }
   });
 
   it('B2: enforces single physical pool invariant and prevents overselling via atomic CAS', async () => {

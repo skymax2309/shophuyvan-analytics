@@ -32,6 +32,7 @@
 
 import { Hono } from 'hono';
 import type { Context } from 'hono';
+import { createHash } from 'node:crypto';
 import type { CloudflareEnv } from '../../../config/env.schema.ts';
 import type { StaffJwtClaims, StaffRole } from '../../auth/staff-auth.service.ts';
 import {
@@ -62,6 +63,7 @@ import {
 } from './tiktok-seller-private-readmodel.ts';
 import type { WebhookIngestionService } from '../webhook-ingestion.service.ts';
 import { SkuMappingService, RecipeValidationError } from '../../inventory/sku-mapping.service.ts';
+import { AnalyticsService, AnalyticsError } from '../../analytics/analytics.service.ts';
 
 // ---------------------------------------------------------------------------
 // Types & Context
@@ -75,6 +77,7 @@ export interface TikTokBridgeRouteDeps {
   readonly bridgeService?: TikTokBridgeService;
   readonly webhookService?: WebhookIngestionService;
   readonly ingestionService?: WebhookIngestionService;
+  readonly analyticsService?: AnalyticsService;
   readonly enforceRbac: (
     c: BridgeContext,
     options: { readonly shopId?: string | null; readonly allowedRoles?: ReadonlyArray<StaffRole> }
@@ -87,6 +90,7 @@ export interface TikTokInternalBridgeRouteDeps {
   readonly bridgeService?: TikTokBridgeService;
   readonly webhookService?: WebhookIngestionService;
   readonly ingestionService?: WebhookIngestionService;
+  readonly analyticsService?: AnalyticsService;
   readonly bridgeSecret?: string;
 }
 
@@ -149,10 +153,191 @@ function fail(c: BridgeContext, deps: TikTokBridgeRouteDeps, err: unknown): Resp
   if (e?.httpStatus === 404 || e?.message?.startsWith('SHOP_NOT_FOUND') || e?.message?.startsWith('SESSION_NOT_FOUND')) {
     return c.json(createErrorResponse(e?.code || StandardErrorCodes.NOT_FOUND, e.message), 404) as unknown as Response;
   }
+  if (e?.httpStatus === 503) {
+    return c.json(createErrorResponse(e?.code || 'SERVICE_UNAVAILABLE', e.message), 503) as unknown as Response;
+  }
   if (e?.httpStatus === 403 || e?.message?.startsWith('WRONG_CHANNEL_SHOP')) {
     return c.json(createErrorResponse(e?.code || StandardErrorCodes.FORBIDDEN, e.message), 403) as unknown as Response;
   }
   return c.json(createErrorResponse(StandardErrorCodes.INTERNAL_ERROR, e?.message ?? 'Internal bridge error'), 500) as unknown as Response;
+}
+
+async function ingestTikTokFinanceBatch(
+  db: any,
+  analyticsSvc: AnalyticsService,
+  shopId: string,
+  parsedTransactions: ReadonlyArray<any>,
+  buyerObservations: ReadonlyArray<any>
+): Promise<{
+  shopId: string;
+  syncedCount: number;
+  replayedCount: number;
+  observationCount: number;
+  skippedUnsettledCount: number;
+  skippedMissingOrderCount: number;
+  blockers: Array<{ code: string; message: string; orderSn?: string }>;
+}> {
+  const shopRow = await db.prepare(
+    "SELECT id, channel FROM shops WHERE shop_id = ? AND channel = 'tiktok' LIMIT 1"
+  ).bind(shopId).first<{ id: string; channel: string }>();
+  if (!shopRow) {
+    throw new AnalyticsError('SHOP_NOT_FOUND', 404, `TikTok shop '${shopId}' not found.`);
+  }
+
+  try {
+    await db.prepare('SELECT 1 FROM finance_source_events LIMIT 1').first();
+  } catch (err: any) {
+    if (/no such table/i.test(err?.message || String(err))) {
+      throw new AnalyticsError('MIGRATION_0017_REQUIRED', 503, 'Finance ingest requires migration 0017.');
+    }
+    throw err;
+  }
+
+  let syncedCount = 0;
+  let replayedCount = 0;
+  let observationCount = 0;
+  let skippedUnsettledCount = 0;
+  let skippedMissingOrderCount = 0;
+  const blockers: Array<{ code: string; message: string; orderSn?: string }> = [];
+
+  for (const tx of parsedTransactions.slice(0, 50)) {
+    try {
+      const orderSn = String(tx?.orderSn ?? '').trim();
+      if (!orderSn) continue;
+
+      if (
+        tx?.settlementStatus !== 2 ||
+        tx.settlementAmountVnd === null ||
+        tx.settlementAmountVnd === undefined ||
+        !Number.isSafeInteger(Number(tx.settlementAmountVnd))
+      ) {
+        skippedUnsettledCount++;
+        continue;
+      }
+
+      const orderExists = await db.prepare(
+        "SELECT 1 FROM orders WHERE channel = 'tiktok' AND shop_id = ? AND order_sn = ? AND currency = 'VND'"
+      ).bind(shopId, orderSn).first();
+      if (!orderExists) {
+        skippedMissingOrderCount++;
+        blockers.push({ code: 'ORDER_NOT_FOUND', message: `Order ${orderSn} not found in D1`, orderSn });
+        continue;
+      }
+
+      const rawOccurredAt = Number(tx.occurredAt);
+      if (!Number.isSafeInteger(rawOccurredAt) || rawOccurredAt <= 0) {
+        skippedUnsettledCount++;
+        blockers.push({ code: 'MISSING_SOURCE_TIMESTAMP', message: `Missing valid occurredAt for TikTok order ${orderSn}`, orderSn });
+        continue;
+      }
+      const statementDetailId = String(tx.statementDetailId ?? '').trim();
+      const sourceEventId = String(tx.sourceEventId || `tiktok_stmt_${statementDetailId || orderSn}`).trim();
+      const sourceRef = String(tx.sourceRef || `tiktok_settlement:${statementDetailId || orderSn}`).trim();
+      const occurredAt = rawOccurredAt;
+
+      const finRow = await db.prepare(
+        'SELECT finance_revision, actual_income_vnd FROM order_financials WHERE shop_id = ? AND order_sn = ?'
+      ).bind(shopId, orderSn).first<{ finance_revision: number; actual_income_vnd: number | null }>();
+      const expectedRevision = finRow ? Number(finRow.finance_revision) : 0;
+      const hasBase = finRow !== null && finRow !== undefined && finRow.actual_income_vnd !== null && finRow.actual_income_vnd !== undefined;
+
+      const existingEv = await db.prepare(
+        "SELECT event_kind FROM finance_source_events WHERE channel = 'tiktok' AND shop_id = ? AND order_sn = ? AND source_event_id = ? LIMIT 1"
+      ).bind(shopId, orderSn, sourceEventId).first<{ event_kind: 'INITIAL_SETTLEMENT' | 'ADJUSTMENT' }>();
+
+      const eventKind: 'INITIAL_SETTLEMENT' | 'ADJUSTMENT' = existingEv
+        ? existingEv.event_kind
+        : hasBase
+          ? 'ADJUSTMENT'
+          : 'INITIAL_SETTLEMENT';
+
+      const digestInput = JSON.stringify({
+        channel: 'tiktok',
+        shopId,
+        orderSn,
+        statementDetailId,
+        amountVnd: tx.settlementAmountVnd,
+        details: tx.details ?? null,
+        occurredAt,
+      });
+      const sourceDigest = createHash('sha256').update(digestInput, 'utf8').digest('hex');
+
+      const writeResult = await analyticsSvc.recordSourceSettlementEvent(db, {
+        channel: 'tiktok',
+        shopId,
+        orderSn,
+        sourceEventId,
+        sourceDigest,
+        sourceRef,
+        eventKind,
+        amountVnd: Number(tx.settlementAmountVnd),
+        occurredAt,
+        expectedRevision,
+        scopeShopIds: [shopId],
+        details: tx.details,
+        feeTree: tx.feeTree,
+      });
+
+      if (writeResult.applied) syncedCount++;
+      if (writeResult.replayed) replayedCount++;
+    } catch (err: any) {
+      if (err instanceof AnalyticsError && err.httpStatus === 503) throw err;
+      blockers.push({ code: err?.code || 'FINANCE_SYNC_ERROR', message: err?.message || 'Finance write error', orderSn: tx?.orderSn });
+    }
+  }
+
+  for (const obs of buyerObservations.slice(0, 50)) {
+    try {
+      const orderSn = String(obs?.orderSn ?? '').trim();
+      if (!orderSn || obs.grandTotalVnd === null || obs.grandTotalVnd === undefined) continue;
+
+      const orderExists = await db.prepare(
+        "SELECT 1 FROM orders WHERE channel = 'tiktok' AND shop_id = ? AND order_sn = ? AND currency = 'VND'"
+      ).bind(shopId, orderSn).first();
+      if (!orderExists) continue;
+
+      const observedAt = Number.isSafeInteger(Number(obs.observedAt)) && Number(obs.observedAt) > 0
+        ? Number(obs.observedAt)
+        : Date.now();
+      const sourceEventId = String(obs.sourceEventId || `tiktok_buyer_${orderSn}_${observedAt}`).trim();
+
+      const revRow = await db.prepare(
+        "SELECT MAX(expected_revision) AS max_rev FROM finance_order_observations WHERE channel = 'tiktok' AND shop_id = ? AND order_sn = ? AND observation_kind = 'BUYER_PAYMENT'"
+      ).bind(shopId, orderSn).first<{ max_rev: number | null }>();
+      const expectedRevision = (revRow?.max_rev ?? -1) + 1;
+
+      const obsDigest = createHash('sha256')
+        .update(`tiktok_buyer:${shopId}:${orderSn}:${obs.grandTotalVnd}:${observedAt}`)
+        .digest('hex');
+
+      const obsWrite = await analyticsSvc.recordSourceFinanceObservation(db, {
+        channel: 'tiktok',
+        shopId,
+        orderSn,
+        observationKind: 'BUYER_PAYMENT',
+        sourceEventId,
+        sourceDigest: obsDigest,
+        sourceRef: `tiktok_order:${orderSn}`,
+        amountVnd: Number(obs.grandTotalVnd),
+        observedAt,
+        expectedRevision,
+        scopeShopIds: [shopId],
+      });
+      if (obsWrite.applied) observationCount++;
+    } catch (err: any) {
+      if (err instanceof AnalyticsError && err.httpStatus === 503) throw err;
+    }
+  }
+
+  return {
+    shopId,
+    syncedCount,
+    replayedCount,
+    observationCount,
+    skippedUnsettledCount,
+    skippedMissingOrderCount,
+    blockers,
+  };
 }
 
 function rejectForbiddenFields(c: BridgeContext, body: unknown): Response | null {
@@ -978,6 +1163,37 @@ export function createTikTokBridgeRoutes(deps: TikTokBridgeRouteDeps) {
     }
   });
 
+  // 11. POST /ingest-finance - staff-authenticated finance sync ingestion into Core D1
+  routes.post('/ingest-finance', async (c) => {
+    try {
+      const claims = requireClaims(c);
+      if (!claims) return unauthorized(c);
+
+      const rawBody = await parseBodyOrEmpty(c);
+      const forbidden = rejectForbiddenFields(c, rawBody);
+      if (forbidden) return forbidden;
+      const override = rejectForbiddenProfileOverride(c, rawBody);
+      if (override) return override;
+
+      const extracted = extractValidatedShopId(c, rawBody);
+      if (extracted.errorResponse) return extracted.errorResponse;
+      const shopId = extracted.shopId!;
+
+      deps.enforceRbac(c, { shopId, allowedRoles: MUTATION_ROLES });
+
+      const db = c.env.DB;
+      const analyticsSvc = deps.analyticsService ?? new AnalyticsService();
+      const body = rawBody as any;
+      const parsedTransactions = Array.isArray(body?.parsedTransactions) ? body.parsedTransactions : [];
+      const buyerObservations = Array.isArray(body?.buyerObservations) ? body.buyerObservations : [];
+
+      const result = await ingestTikTokFinanceBatch(db, analyticsSvc, shopId, parsedTransactions, buyerObservations);
+      return c.json(createSuccessResponse(result));
+    } catch (err) {
+      return fail(c, deps, err);
+    }
+  });
+
   return routes;
 }
 
@@ -1353,6 +1569,55 @@ export function createTikTokInternalBridgeRoutes(deps: TikTokInternalBridgeRoute
         return c.json(createErrorResponse(e?.code || StandardErrorCodes.BAD_REQUEST, e.message), 400);
       }
       return c.json(createErrorResponse(StandardErrorCodes.INTERNAL_ERROR, e?.message ?? 'Internal error'), 500);
+    }
+  });
+
+  // POST /finance - collector-submitted finance sync (HMAC authenticated, no staff JWT)
+  routes.post('/finance', async (c) => {
+    try {
+      const rawBody = await c.req.text();
+      const timestamp = c.req.header('x-omihub-bridge-timestamp') || c.req.header('X-OmiHub-Bridge-Timestamp') || '';
+      const nonce = c.req.header('x-omihub-bridge-nonce') || c.req.header('X-OmiHub-Bridge-Nonce') || '';
+      const signature = c.req.header('x-omihub-bridge-signature') || c.req.header('X-OmiHub-Bridge-Signature') || '';
+
+      const env = c.env;
+      const secret = env?.TIKTOK_BRIDGE_SECRET ?? deps.bridgeSecret;
+      const now = Date.now();
+
+      const auth = await verifyAndConsumeNonce(env.DB, secret, timestamp, nonce, signature, rawBody, now);
+      if (!auth.ok) {
+        return c.json(createErrorResponse(auth.code, auth.message), auth.status as any);
+      }
+
+      let parsedBody: any;
+      try { parsedBody = JSON.parse(rawBody); } catch {
+        return c.json(createErrorResponse(StandardErrorCodes.BAD_REQUEST, 'Invalid JSON body'), 400);
+      }
+
+      const forbidden = containsForbiddenField(parsedBody);
+      if (forbidden !== null) {
+        return c.json(createErrorResponse('BRIDGE_FORBIDDEN_SECRET_FIELD', `Forbidden field: '${forbidden}'`), 400);
+      }
+
+      let shopId: string;
+      try {
+        shopId = validateAndNormalizeShopId(parsedBody.shopId);
+      } catch (shopErr: any) {
+        return c.json(createErrorResponse('INVALID_SHOP_ID', shopErr?.message ?? 'Invalid shopId'), 400);
+      }
+      const db = env.DB;
+      const analyticsSvc = deps.analyticsService ?? new AnalyticsService();
+
+      const parsedTransactions = Array.isArray(parsedBody.parsedTransactions) ? parsedBody.parsedTransactions : [];
+      const buyerObservations = Array.isArray(parsedBody.buyerObservations) ? parsedBody.buyerObservations : [];
+
+      const result = await ingestTikTokFinanceBatch(db, analyticsSvc, shopId, parsedTransactions, buyerObservations);
+      return c.json(createSuccessResponse(result));
+    } catch (err: any) {
+      if (err instanceof AnalyticsError) {
+        return c.json(createErrorResponse(err.code, err.message), err.httpStatus as any);
+      }
+      return c.json(createErrorResponse(StandardErrorCodes.INTERNAL_ERROR, err?.message ?? 'Internal error'), 500);
     }
   });
 

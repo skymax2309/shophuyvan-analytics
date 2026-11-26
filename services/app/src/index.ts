@@ -81,6 +81,7 @@ import { ChatService } from './modules/chat/chat.service.ts';
 import { ShopeeAdsService } from './modules/ads/shopee-ads.service.ts';
 import { BotOrchestratorService } from './modules/ai/bot-orchestrator.service.ts';
 import { AnalyticsService } from './modules/analytics/analytics.service.ts';
+import { FinanceSyncService } from './modules/channels/finance-sync.service.ts';
 import { PosService } from './modules/pos/pos.service.ts';
 import { PackingProofService } from './modules/packing/packing-proof.service.ts';
 import { createPackingRoutes } from './modules/packing/packing-recorder.routes.ts';
@@ -148,6 +149,7 @@ const analyticsService = new AnalyticsService();
 const posService = new PosService(inventoryService);
 const inventoryLedgerService = new InventoryLedgerService(skuMappingService);
 const tiktokBridgeService = new TikTokBridgeService();
+const financeSyncService = new FinanceSyncService({ analyticsService, tiktokBridgeService });
 const packingService = new PackingProofService();
 const cronReconciler = new CronReconcilerService(webhookService);
 
@@ -2610,6 +2612,8 @@ app.route(
   '/api/v1/analytics',
   createAnalyticsRoutes({
     service: analyticsService,
+    financeSyncService,
+    getCredentialsService,
     enforceRbac: (c, options) => enforceStaffRbac(c, options),
     isForbiddenError,
   })
@@ -2634,6 +2638,7 @@ app.route(
   createTikTokBridgeRoutes({
     bridgeService: tiktokBridgeService,
     ingestionService: webhookService,
+    analyticsService,
     enforceRbac: (c, options) => enforceStaffRbac(c, options),
     isForbiddenError,
   })
@@ -2645,6 +2650,7 @@ app.route(
   createTikTokInternalBridgeRoutes({
     bridgeService: tiktokBridgeService,
     ingestionService: webhookService,
+    analyticsService,
   })
 );
 
