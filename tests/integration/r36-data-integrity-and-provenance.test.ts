@@ -1504,8 +1504,26 @@ describe('R36 Data Integrity, Fail-Closed Migrations & Provenance', () => {
         'admin'
       );
 
-      // Explicitly activate pool runtime for cutover test
-      sqlite.exec('UPDATE inventory_pool_runtime SET enabled = 1 WHERE singleton = 1');
+      // Raw runtime enable MUST fail closed under 0018 activation gate
+      assert.throws(
+        () => sqlite.exec('UPDATE inventory_pool_runtime SET enabled = 1 WHERE singleton = 1'),
+        /POOL_ACTIVATION_GATE_REQUIRED/
+      );
+
+      // Explicitly activate pool runtime through sanctioned activation gate for cutover test
+      const readiness = await poolSvc.checkActivationReadiness(d1);
+      assert.equal(readiness.ready, true, 'Unexpected blockers: ' + JSON.stringify(readiness.blockers));
+      await poolSvc.activatePoolRuntime(
+        d1,
+        {
+          confirmed: true,
+          operationId: 'w-act-1',
+          approvalRef: 'r36-writer-cutover-test',
+          expectedRevision: readiness.revision,
+          expectedReadinessDigest: readiness.readinessDigest,
+        },
+        'admin'
+      );
 
       const assertScopeEmpty = () => {
         const cnt = (sqlite.prepare('SELECT COUNT(*) as cnt FROM inventory_pool_write_scope').get() as any).cnt;

@@ -1,3 +1,88 @@
+/* R39 DESKTOP & TABLET SHOP LIST RESPONSIVE LAYOUT (NO CLIPPING / NO PAGE OVERFLOW) */
+    #view-shop-list .data-card {
+      max-width: 100%;
+      overflow-x: auto;
+      overflow-y: hidden;
+      -webkit-overflow-scrolling: touch;
+    }
+    @media (min-width: 769px) {
+      #view-shop-list .data-table {
+        width: 100%;
+        table-layout: auto;
+      }
+      #view-shop-list .data-table thead th {
+        padding: 10px 6px;
+        white-space: normal;
+        line-height: 1.25;
+        vertical-align: middle;
+      }
+      #view-shop-list .data-table tbody td {
+        padding: 10px 6px;
+        vertical-align: middle;
+      }
+      #view-shop-list .data-table thead th:first-child,
+      #view-shop-list #shop-table-tbody tr[data-shopid] td:first-child {
+        padding-left: 10px;
+        width: 40px;
+        text-align: center;
+      }
+      #view-shop-list .data-table thead th:last-child,
+      #view-shop-list #shop-table-tbody tr[data-shopid] td:last-child {
+        padding-right: 10px;
+      }
+      #view-shop-list #shop-table-tbody tr[data-shopid] td:nth-child(2) {
+        min-width: 185px;
+        max-width: 280px;
+        overflow-wrap: anywhere;
+      }
+      #view-shop-list #shop-table-tbody tr[data-shopid] td:nth-child(3) {
+        white-space: nowrap;
+      }
+      #view-shop-list #shop-table-tbody tr[data-shopid] td:nth-child(4) {
+        min-width: 68px;
+        white-space: normal;
+      }
+      #view-shop-list #shop-table-tbody tr[data-shopid] td:nth-child(5) {
+        min-width: 105px;
+        max-width: 150px;
+        overflow-wrap: anywhere;
+      }
+      #view-shop-list #shop-table-tbody tr[data-shopid] td:nth-child(6),
+      #view-shop-list #shop-table-tbody tr[data-shopid] td:nth-child(7) {
+        min-width: 88px;
+        max-width: 135px;
+        overflow-wrap: anywhere;
+      }
+      #view-shop-list #shop-table-tbody tr[data-shopid] td:nth-child(8) {
+        min-width: 82px;
+        white-space: normal;
+      }
+      #view-shop-list .toggle-switch-wrapper {
+        padding: 2px 3px;
+        gap: 4px;
+        white-space: nowrap;
+      }
+      #view-shop-list .data-table thead th:nth-child(9),
+      #view-shop-list #shop-table-tbody tr[data-shopid] td:nth-child(9) {
+        min-width: 215px;
+      }
+      #view-shop-list .shop-row-actions {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 6px;
+        justify-content: flex-end;
+        align-items: center;
+        width: 100%;
+      }
+      #view-shop-list .shop-row-actions button {
+        padding: 4px 8px;
+        font-size: 11px;
+        line-height: 1.3;
+        white-space: nowrap;
+        max-width: 100%;
+      }
+    }
+
 /* R14 RESPONSIVE SHOP CARDS FOR MOBILE */
     @media (max-width: 768px) {
       #view-shop-list .data-card {
@@ -79,6 +164,10 @@
         padding-top: 10px;
         border-top: 1px solid #f1f5f9;
       }
+      #view-shop-list .shop-row-actions {
+        width: 100%;
+        justify-content: stretch;
+      }
       #shop-table-tbody tr td:nth-child(9) button {
         width: 100%;
         padding: 10px 16px;
@@ -123,6 +212,8 @@
       border: none !important;
       font-size: 13px !important;
       width: 100% !important;
+      min-width: 0 !important;
+      max-width: none !important;
       box-sizing: border-box !important;
     }
     .canvas-stage.mobile-frame-active #shop-table-tbody tr td:nth-child(1),
@@ -135,6 +226,10 @@
       margin-top: 10px !important;
       padding-top: 10px !important;
       border-top: 1px solid #f1f5f9 !important;
+    }
+    .canvas-stage.mobile-frame-active #view-shop-list .shop-row-actions {
+      width: 100% !important;
+      justify-content: stretch !important;
     }
     .canvas-stage.mobile-frame-active #shop-table-tbody tr td:nth-child(9) button {
       width: 100% !important;

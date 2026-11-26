@@ -27,7 +27,7 @@ import {
 import { InventoryLedgerError } from './inventory-ledger.service.ts';
 import type { InventoryLedgerService, ProductStatusTab } from './inventory-ledger.service.ts';
 import { InventoryService } from './inventory.service.ts';
-import { InventoryPoolService } from './inventory-pool.service.ts';
+import { InventoryPoolService, type PoolActivationPolicy } from './inventory-pool.service.ts';
 import { RecipeValidationError, SkuMappingService } from './sku-mapping.service.ts';
 
 export type InventoryRouteVariables = { staffClaims?: StaffJwtClaims };
@@ -642,6 +642,53 @@ export function createInventoryRoutes(deps: InventoryRouteDeps) {
   routes.post('/pool-transfers', c=>poolRequest(c,async(db,actor)=>poolService.transfer(db,await c.req.json().catch(()=>null),actor)));
   routes.get('/shop-pool-assignments', c=>poolRequest(c,db=>poolService.getAssignment(db,c.req.query())));
   routes.put('/shop-pool-assignments', c=>poolRequest(c,async(db,actor)=>poolService.assignShop(db,await c.req.json().catch(()=>null),actor)));
+  const parseReadinessPolicy = (c: InventoryContext): PoolActivationPolicy | undefined => {
+    const q = c.req.query();
+    const parseJsonParam = (raw: string, field: string): unknown => {
+      try {
+        return JSON.parse(raw);
+      } catch {
+        throw new InventoryLedgerError('INVALID_POOL_INPUT', 400, `${field} query parameter must be valid JSON.`);
+      }
+    };
+    if (q.policy !== undefined) {
+      return parseJsonParam(q.policy, 'policy') as PoolActivationPolicy;
+    }
+    const ackQueries = c.req.queries('acknowledgedCaseCollisionKeys');
+    const hasAny =
+      q.allowSharedResidual !== undefined ||
+      q.sharedResidualApprovedShops !== undefined ||
+      q.intentionallyDisabledVariants !== undefined ||
+      (ackQueries !== undefined && ackQueries.length > 0);
+    if (!hasAny) return undefined;
+
+    const policy: Record<string, unknown> = {};
+    if (q.allowSharedResidual !== undefined) {
+      if (q.allowSharedResidual === 'true' || q.allowSharedResidual === '1') {
+        policy.allowSharedResidual = true;
+      } else if (q.allowSharedResidual === 'false' || q.allowSharedResidual === '0') {
+        policy.allowSharedResidual = false;
+      } else {
+        throw new InventoryLedgerError('INVALID_POOL_INPUT', 400, 'allowSharedResidual query parameter must be true or false.');
+      }
+    }
+    if (q.sharedResidualApprovedShops !== undefined) {
+      policy.sharedResidualApprovedShops = parseJsonParam(q.sharedResidualApprovedShops, 'sharedResidualApprovedShops');
+    }
+    if (q.intentionallyDisabledVariants !== undefined) {
+      policy.intentionallyDisabledVariants = parseJsonParam(q.intentionallyDisabledVariants, 'intentionallyDisabledVariants');
+    }
+    if (ackQueries !== undefined && ackQueries.length > 0) {
+      if (ackQueries.length === 1 && ackQueries[0].trim().startsWith('[')) {
+        policy.acknowledgedCaseCollisionKeys = parseJsonParam(ackQueries[0], 'acknowledgedCaseCollisionKeys');
+      } else {
+        policy.acknowledgedCaseCollisionKeys = ackQueries;
+      }
+    }
+    return policy as PoolActivationPolicy;
+  };
+  routes.get('/pool-runtime/readiness', c=>poolRequest(c,db=>poolService.checkActivationReadiness(db,parseReadinessPolicy(c))));
+  routes.post('/pool-runtime/activate', c=>poolRequest(c,async(db,actor)=>poolService.activatePoolRuntime(db,await c.req.json().catch(()=>null),actor)));
 
 
   // Recipe versions & activation (ADMIN-only).

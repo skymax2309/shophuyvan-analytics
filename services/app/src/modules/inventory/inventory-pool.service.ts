@@ -58,17 +58,73 @@ function poolView(row: PoolRow) {
 function transferView(row: TransferRow) { return {operationId:row.operation_id,masterSku:row.master_sku,fromPoolId:row.from_pool_id,toPoolId:row.to_pool_id,quantity:row.quantity,createdAt:row.created_at,activationState:DRAFT}; }
 function assignmentView(row: AssignmentRow) { return {channel:row.channel,shopId:row.shop_id,poolId:row.pool_id,version:row.version,operationId:row.operation_id,updatedAt:row.updated_at,activationState:DRAFT}; }
 
+export interface PoolActivationShopKey {
+  readonly channel: string;
+  readonly shopId: string;
+}
+
+export interface PoolActivationVariantKey {
+  readonly channel: string;
+  readonly shopId: string;
+  readonly itemId: string;
+  readonly variantId: string;
+}
+
+export interface PoolActivationPolicy {
+  readonly allowSharedResidual?: boolean;
+  readonly sharedResidualApprovedShops?: ReadonlyArray<PoolActivationShopKey>;
+  readonly intentionallyDisabledVariants?: ReadonlyArray<PoolActivationVariantKey>;
+  readonly acknowledgedCaseCollisionKeys?: ReadonlyArray<string>;
+}
+
+export interface NormalizedPoolActivationPolicy {
+  readonly allowSharedResidual: boolean | null;
+  readonly sharedResidualApprovedShops: ReadonlyArray<PoolActivationShopKey>;
+  readonly intentionallyDisabledVariants: ReadonlyArray<PoolActivationVariantKey>;
+  readonly acknowledgedCaseCollisionKeys: ReadonlyArray<string>;
+}
+
+export interface PoolCaseCollisionGroup {
+  readonly normalizedKey: string;
+  readonly skus: ReadonlyArray<string>;
+  readonly acknowledged: boolean;
+}
+
 export interface PoolActivationBlocker {
   readonly code: string;
   readonly message: string;
   readonly count?: number;
   readonly skus?: ReadonlyArray<string>;
+  readonly shops?: ReadonlyArray<PoolActivationShopKey>;
+  readonly variants?: ReadonlyArray<PoolActivationVariantKey>;
+}
+
+export interface PoolRuntimeActivationCoverage {
+  readonly operationalShopsCount: number;
+  readonly poolAssignedShopsCount: number;
+  readonly sharedResidualShopsCount: number;
+  readonly unassignedShopsCount: number;
+  readonly invalidShopAssignmentsCount: number;
+  readonly openOrderItemsTotal: number;
+  readonly openOrderItemsMapped: number;
+  readonly unmappedOrderVariantsCount: number;
+  readonly sellableCatalogVariantsTotal: number;
+  readonly sellableCatalogVariantsMapped: number;
+  readonly disabledCatalogVariantsCount: number;
+  readonly unmappedCatalogVariantsCount: number;
+  readonly invalidActiveRecipesCount: number;
+  readonly unresolvedCaseCollisionsCount: number;
 }
 
 export interface PoolRuntimeActivationReadiness {
   readonly ready: boolean;
   readonly runtimeEnabled: boolean;
+  readonly revision: number;
+  readonly readinessDigest: string;
+  readonly policy: NormalizedPoolActivationPolicy;
   readonly blockers: ReadonlyArray<PoolActivationBlocker>;
+  readonly caseCollisionGroups: ReadonlyArray<PoolCaseCollisionGroup>;
+  readonly coverage: PoolRuntimeActivationCoverage;
   readonly summary: {
     readonly totalSkus: number;
     readonly totalPhysical: number;
@@ -85,6 +141,182 @@ export interface PoolRuntimeActivationReadiness {
     readonly legacyReservedUnits: number;
     readonly legacyOpenReservedOrdersCount: number;
     readonly staleWriteScopeCount: number;
+  };
+}
+
+export interface PoolRuntimeActivationRecord {
+  readonly id: string;
+  readonly operationId: string;
+  readonly readinessDigest: string;
+  readonly expectedRevision: number;
+  readonly policy: NormalizedPoolActivationPolicy;
+  readonly approvedBy: string;
+  readonly approvalRef: string;
+  readonly activatedAt: number;
+}
+
+export interface ActivatePoolRuntimeResult {
+  readonly activated: true;
+  readonly replayed: boolean;
+  readonly runtimeEnabled: boolean;
+  readonly revision: number;
+  readonly activation: PoolRuntimeActivationRecord;
+}
+
+const REQUIRED_0016_TABLES = [
+  'inventory',
+  'stock_movements_ledger',
+  'orders',
+  'order_items',
+  'shops',
+  'audit_logs',
+  'inventory_pools',
+  'inventory_pool_draft_balances',
+  'inventory_shop_pool_drafts',
+  'inventory_pool_runtime',
+  'inventory_pool_write_scope',
+  'inventory_order_reservations',
+  'inventory_order_reservation_components',
+  'inventory_active_recipe_versions',
+  'inventory_variant_recipe_versions',
+  'inventory_variant_recipe_components',
+  'inventory_catalog_variants',
+] as const;
+
+const REQUIRED_0018_TABLES = [
+  'inventory_pool_activation_scope',
+  'inventory_pool_runtime_activations',
+  'inventory_pool_runtime_state',
+] as const;
+
+const ACTIVATION_TRIGGER_BLOCKER_CODES = new Set([
+  'POOL_ACTIVATION_GATE_REQUIRED',
+  'STALE_WRITE_SCOPE',
+  'INVALID_CANONICAL_BALANCE',
+  'POOL_OVER_ALLOCATED',
+  'LEGACY_OPEN_RESERVED_ORDERS_PRESENT',
+  'LEGACY_RESERVED_UNITS_UNRECONCILED',
+  'NO_OPERATIONAL_SHOPS',
+  'UNASSIGNED_OPERATIONAL_SHOPS',
+  'INVALID_SHOP_POOL_ASSIGNMENT',
+  'INVALID_ACTIVE_RECIPE_COMPONENTS',
+  'UNMAPPED_OPERATIONAL_ORDER_VARIANTS',
+  'UNMAPPED_SELLABLE_CATALOG_VARIANTS',
+  'SKU_CASE_COLLISION_UNRESOLVED',
+]);
+
+function compareLex(a: string, b: string): number {
+  return a < b ? -1 : a > b ? 1 : 0;
+}
+
+function sha256DigestInput(value: unknown, field: string): string {
+  if (typeof value !== 'string' || !/^[0-9a-f]{64}$/.test(value)) {
+    error('INVALID_POOL_INPUT', 400, field + ' must be a 64-character lowercase SHA-256 hex digest.');
+  }
+  return value;
+}
+
+async function computeSha256Hex(payload: unknown): Promise<string> {
+  const bytes = new TextEncoder().encode(JSON.stringify(payload));
+  const digest = await crypto.subtle.digest('SHA-256', bytes);
+  return Array.from(new Uint8Array(digest))
+    .map((b) => b.toString(16).padStart(2, '0'))
+    .join('');
+}
+
+export function normalizePoolActivationPolicy(policyInput?: unknown): NormalizedPoolActivationPolicy {
+  if (policyInput === undefined || policyInput === null) {
+    return {
+      allowSharedResidual: null,
+      sharedResidualApprovedShops: [],
+      intentionallyDisabledVariants: [],
+      acknowledgedCaseCollisionKeys: [],
+    };
+  }
+  const raw = object(policyInput);
+  const allowedKeys = new Set([
+    'allowSharedResidual',
+    'sharedResidualApprovedShops',
+    'intentionallyDisabledVariants',
+    'acknowledgedCaseCollisionKeys',
+  ]);
+  for (const key of Object.keys(raw)) {
+    if (!allowedKeys.has(key)) {
+      error('INVALID_POOL_INPUT', 400, `Unsupported activation policy field: ${key}.`);
+    }
+  }
+  let allowSharedResidual: boolean | null = null;
+  if (raw.allowSharedResidual !== undefined && raw.allowSharedResidual !== null) {
+    if (typeof raw.allowSharedResidual !== 'boolean') {
+      error('INVALID_POOL_INPUT', 400, 'policy.allowSharedResidual must be a boolean.');
+    }
+    allowSharedResidual = raw.allowSharedResidual;
+  }
+
+  const shopMap = new Map<string, PoolActivationShopKey>();
+  if (raw.sharedResidualApprovedShops !== undefined) {
+    if (!Array.isArray(raw.sharedResidualApprovedShops)) {
+      error('INVALID_POOL_INPUT', 400, 'policy.sharedResidualApprovedShops must be an array.');
+    }
+    for (const entry of raw.sharedResidualApprovedShops) {
+      const obj = object(entry);
+      if (Object.keys(obj).some((k) => k !== 'channel' && k !== 'shopId')) {
+        error('INVALID_POOL_INPUT', 400, 'sharedResidualApprovedShops entries may only contain channel and shopId.');
+      }
+      const channel = identifier(obj.channel, 'sharedResidualApprovedShops.channel');
+      const shopId = identifier(obj.shopId, 'sharedResidualApprovedShops.shopId');
+      shopMap.set(`${channel}\0${shopId}`, { channel, shopId });
+    }
+  }
+
+  const variantMap = new Map<string, PoolActivationVariantKey>();
+  if (raw.intentionallyDisabledVariants !== undefined) {
+    if (!Array.isArray(raw.intentionallyDisabledVariants)) {
+      error('INVALID_POOL_INPUT', 400, 'policy.intentionallyDisabledVariants must be an array.');
+    }
+    for (const entry of raw.intentionallyDisabledVariants) {
+      const obj = object(entry);
+      if (Object.keys(obj).some((k) => k !== 'channel' && k !== 'shopId' && k !== 'itemId' && k !== 'variantId')) {
+        error('INVALID_POOL_INPUT', 400, 'intentionallyDisabledVariants entries must contain channel, shopId, itemId, variantId.');
+      }
+      const channel = identifier(obj.channel, 'intentionallyDisabledVariants.channel');
+      const shopId = identifier(obj.shopId, 'intentionallyDisabledVariants.shopId');
+      const itemId = identifier(obj.itemId, 'intentionallyDisabledVariants.itemId');
+      const variantId = identifier(obj.variantId, 'intentionallyDisabledVariants.variantId');
+      variantMap.set(`${channel}\0${shopId}\0${itemId}\0${variantId}`, { channel, shopId, itemId, variantId });
+    }
+  }
+
+  const collisionKeySet = new Set<string>();
+  if (raw.acknowledgedCaseCollisionKeys !== undefined) {
+    if (!Array.isArray(raw.acknowledgedCaseCollisionKeys)) {
+      error('INVALID_POOL_INPUT', 400, 'policy.acknowledgedCaseCollisionKeys must be an array.');
+    }
+    for (const entry of raw.acknowledgedCaseCollisionKeys) {
+      if (typeof entry !== 'string') {
+        error('INVALID_POOL_INPUT', 400, 'policy.acknowledgedCaseCollisionKeys entries must be strings.');
+      }
+      const normalized = entry.trim().toLowerCase();
+      if (!normalized || normalized.length > 256 || /[\u0000-\u001f\u007f]/u.test(normalized)) {
+        error('INVALID_POOL_INPUT', 400, 'policy.acknowledgedCaseCollisionKeys entries must be valid non-empty keys.');
+      }
+      collisionKeySet.add(normalized);
+    }
+  }
+
+  return {
+    allowSharedResidual,
+    sharedResidualApprovedShops: Array.from(shopMap.values()).sort(
+      (a, b) => compareLex(a.channel, b.channel) || compareLex(a.shopId, b.shopId)
+    ),
+    intentionallyDisabledVariants: Array.from(variantMap.values()).sort(
+      (a, b) =>
+        compareLex(a.channel, b.channel) ||
+        compareLex(a.shopId, b.shopId) ||
+        compareLex(a.itemId, b.itemId) ||
+        compareLex(a.variantId, b.variantId)
+    ),
+    acknowledgedCaseCollisionKeys: Array.from(collisionKeySet).sort(compareLex),
   };
 }
 
@@ -125,9 +357,72 @@ export interface ReconcilePreExistingReservationsResult {
   readonly auditLogId: string | null;
 }
 
+async function checkPoolMigrationReadiness(db: D1Database): Promise<{
+  readonly ok: boolean;
+  readonly blockerCode?: 'MIGRATION_0016_REQUIRED' | 'MIGRATION_0018_REQUIRED';
+  readonly message?: string;
+}> {
+  const allRequired = [...REQUIRED_0016_TABLES, ...REQUIRED_0018_TABLES];
+  const tableRows = (
+    await db
+      .prepare(`SELECT name FROM sqlite_master WHERE type='table' AND name IN (${allRequired.map(() => '?').join(',')})`)
+      .bind(...allRequired)
+      .all<{ name: string }>()
+  ).results ?? [];
+  const existingTables = new Set(tableRows.map((r) => r.name));
+  const missing0016 = REQUIRED_0016_TABLES.filter((t) => !existingTables.has(t));
+  if (missing0016.length > 0) {
+    return {
+      ok: false,
+      blockerCode: 'MIGRATION_0016_REQUIRED',
+      message: `Missing required tables: ${missing0016.join(', ')}`,
+    };
+  }
+  const ledgerCols = new Set(
+    ((await db.prepare('PRAGMA table_info(stock_movements_ledger)').all<{ name: string }>()).results ?? []).map((c) => c.name)
+  );
+  const itemCols = new Set(
+    ((await db.prepare('PRAGMA table_info(order_items)').all<{ name: string }>()).results ?? []).map((c) => c.name)
+  );
+  if (!ledgerCols.has('pool_id') || !itemCols.has('marketplace_item_id') || !itemCols.has('marketplace_variant_id')) {
+    return {
+      ok: false,
+      blockerCode: 'MIGRATION_0016_REQUIRED',
+      message: 'Required 0016 columns (stock_movements_ledger.pool_id, order_items.marketplace_item_id/variant_id) are missing.',
+    };
+  }
+  const missing0018 = REQUIRED_0018_TABLES.filter((t) => !existingTables.has(t));
+  if (missing0018.length > 0) {
+    return {
+      ok: false,
+      blockerCode: 'MIGRATION_0018_REQUIRED',
+      message: `Missing required 0018 activation gate tables: ${missing0018.join(', ')}`,
+    };
+  }
+  return { ok: true };
+}
+
 export async function checkPoolRuntimeActivationReadiness(
-  db: D1Database
+  db: D1Database,
+  policyInput?: PoolActivationPolicy
 ): Promise<PoolRuntimeActivationReadiness> {
+  const policy = normalizePoolActivationPolicy(policyInput);
+  const emptyCoverage: PoolRuntimeActivationCoverage = {
+    operationalShopsCount: 0,
+    poolAssignedShopsCount: 0,
+    sharedResidualShopsCount: 0,
+    unassignedShopsCount: 0,
+    invalidShopAssignmentsCount: 0,
+    openOrderItemsTotal: 0,
+    openOrderItemsMapped: 0,
+    unmappedOrderVariantsCount: 0,
+    sellableCatalogVariantsTotal: 0,
+    sellableCatalogVariantsMapped: 0,
+    disabledCatalogVariantsCount: 0,
+    unmappedCatalogVariantsCount: 0,
+    invalidActiveRecipesCount: 0,
+    unresolvedCaseCollisionsCount: 0,
+  };
   const emptySummary = {
     totalSkus: 0,
     totalPhysical: 0,
@@ -145,45 +440,41 @@ export async function checkPoolRuntimeActivationReadiness(
     legacyOpenReservedOrdersCount: 0,
     staleWriteScopeCount: 0,
   };
-  const requiredTables = [
-    'inventory',
-    'stock_movements_ledger',
-    'order_items',
-    'inventory_pools',
-    'inventory_pool_draft_balances',
-    'inventory_shop_pool_drafts',
-    'inventory_pool_runtime',
-    'inventory_pool_write_scope',
-    'inventory_order_reservations',
-    'inventory_order_reservation_components',
-    'inventory_active_recipe_versions',
-  ];
-  const tableRows = (await db.prepare(
-    `SELECT name FROM sqlite_master WHERE type='table' AND name IN (${requiredTables.map(() => '?').join(',')})`
-  ).bind(...requiredTables).all<{ name: string }>()).results ?? [];
-  const existingTables = new Set(tableRows.map(r => r.name));
-  const missingTables = requiredTables.filter(t => !existingTables.has(t));
-  if (missingTables.length > 0) {
+
+  const mig = await checkPoolMigrationReadiness(db);
+  if (!mig.ok) {
+    let runtimeEnabled = false;
+    try {
+      const rt = await db.prepare('SELECT enabled FROM inventory_pool_runtime WHERE singleton=1').first<{ enabled?: number }>();
+      runtimeEnabled = Number(rt?.enabled ?? 0) === 1;
+    } catch {}
+    const blockers: PoolActivationBlocker[] = [
+      { code: mig.blockerCode!, message: mig.message! },
+    ];
+    const readinessDigest = await computeSha256Hex({
+      schema: 'POOL_ACTIVATION_READINESS_V1',
+      runtimeEnabled,
+      revision: 0,
+      policy,
+      blockers,
+    });
     return {
       ready: false,
-      runtimeEnabled: false,
-      blockers: [{ code: 'MIGRATION_0016_REQUIRED', message: `Missing required tables: ${missingTables.join(', ')}` }],
-      summary: emptySummary,
-    };
-  }
-  const ledgerCols = new Set(((await db.prepare('PRAGMA table_info(stock_movements_ledger)').all<{ name: string }>()).results ?? []).map(c => c.name));
-  const itemCols = new Set(((await db.prepare('PRAGMA table_info(order_items)').all<{ name: string }>()).results ?? []).map(c => c.name));
-  if (!ledgerCols.has('pool_id') || !itemCols.has('marketplace_item_id') || !itemCols.has('marketplace_variant_id')) {
-    return {
-      ready: false,
-      runtimeEnabled: false,
-      blockers: [{ code: 'MIGRATION_0016_REQUIRED', message: 'Required 0016 columns (stock_movements_ledger.pool_id, order_items.marketplace_item_id/variant_id) are missing.' }],
+      runtimeEnabled,
+      revision: 0,
+      readinessDigest,
+      policy,
+      blockers,
+      caseCollisionGroups: [],
+      coverage: emptyCoverage,
       summary: emptySummary,
     };
   }
 
   const runtimeRow = await db.prepare('SELECT enabled FROM inventory_pool_runtime WHERE singleton=1').first<{ enabled: number }>();
   const runtimeEnabled = Number(runtimeRow?.enabled ?? 0) === 1;
+  const stateRow = await db.prepare('SELECT revision FROM inventory_pool_runtime_state WHERE singleton=1').first<{ revision: number }>();
+  const revision = Number(stateRow?.revision ?? 0);
   const scopeRow = await db.prepare('SELECT COUNT(*) AS cnt FROM inventory_pool_write_scope').first<{ cnt: number }>();
   const staleWriteScopeCount = Number(scopeRow?.cnt ?? 0);
 
@@ -197,6 +488,92 @@ export async function checkPoolRuntimeActivationReadiness(
   const recipeStats = await db.prepare('SELECT COUNT(*) AS cnt FROM inventory_active_recipe_versions').first<{ cnt: number }>();
   const openResStats = await db.prepare("SELECT COUNT(*) AS cnt FROM inventory_order_reservations WHERE state='RESERVED'").first<{ cnt: number }>();
 
+  const shopTableCols = new Set(
+    ((await db.prepare('PRAGMA table_info(shops)').all<{ name: string }>()).results ?? []).map((c) => c.name)
+  );
+  const shopStatusExpr =
+    shopTableCols.has('status') && shopTableCols.has('auth_status')
+      ? "COALESCE(NULLIF(UPPER(TRIM(s.status)),''), UPPER(TRIM(s.auth_status)), 'ACTIVE')"
+      : shopTableCols.has('auth_status')
+        ? "COALESCE(UPPER(TRIM(s.auth_status)), 'ACTIVE')"
+        : shopTableCols.has('status')
+          ? "COALESCE(UPPER(TRIM(s.status)), 'ACTIVE')"
+          : "'ACTIVE'";
+
+  const opShopRows = (
+    await db
+      .prepare(`
+        SELECT s.channel, s.shop_id, ${shopStatusExpr} AS effective_status,
+               d.channel AS has_assignment, d.pool_id, d.version AS assignment_version,
+               p.id AS pool_exists_id, p.archived_at AS pool_archived_at
+        FROM shops s
+        LEFT JOIN inventory_shop_pool_drafts d ON d.channel = s.channel AND d.shop_id = s.shop_id
+        LEFT JOIN inventory_pools p ON p.id = d.pool_id
+        WHERE ${shopStatusExpr} NOT IN ('DISCONNECTED', 'DISABLED', 'ARCHIVED', 'DELETED')
+        ORDER BY s.channel, s.shop_id
+      `)
+      .all<{
+        channel: string;
+        shop_id: string;
+        effective_status: string;
+        has_assignment: string | null;
+        pool_id: string | null;
+        assignment_version: number | null;
+        pool_exists_id: string | null;
+        pool_archived_at: number | null;
+      }>()
+  ).results ?? [];
+
+  const approvedSharedShopSet = new Set(
+    policy.sharedResidualApprovedShops.map((s) => `${s.channel}\0${s.shopId}`)
+  );
+  const unassignedShops: PoolActivationShopKey[] = [];
+  const invalidShopAssignments: PoolActivationShopKey[] = [];
+  let poolAssignedShopsCount = 0;
+  let sharedResidualShopsCount = 0;
+  const shopFingerprint: Array<{
+    channel: string;
+    shopId: string;
+    status: string;
+    poolId: string | null;
+    assignmentVersion: number;
+    assignmentState: string;
+  }> = [];
+
+  for (const row of opShopRows) {
+    let assignmentState = 'UNASSIGNED';
+    if (row.has_assignment !== null) {
+      if (row.pool_id !== null) {
+        if (!row.pool_exists_id || row.pool_archived_at !== null) {
+          assignmentState = 'INVALID_POOL';
+          invalidShopAssignments.push({ channel: row.channel, shopId: row.shop_id });
+        } else {
+          assignmentState = 'POOL';
+          poolAssignedShopsCount++;
+        }
+      } else if (policy.allowSharedResidual === false) {
+        assignmentState = 'SHARED_RESIDUAL_DISALLOWED';
+        invalidShopAssignments.push({ channel: row.channel, shopId: row.shop_id });
+      } else {
+        assignmentState = 'SHARED_RESIDUAL_DB';
+        sharedResidualShopsCount++;
+      }
+    } else if (policy.allowSharedResidual === true && approvedSharedShopSet.has(`${row.channel}\0${row.shop_id}`)) {
+      assignmentState = 'SHARED_RESIDUAL_POLICY';
+      sharedResidualShopsCount++;
+    } else {
+      unassignedShops.push({ channel: row.channel, shopId: row.shop_id });
+    }
+    shopFingerprint.push({
+      channel: row.channel,
+      shopId: row.shop_id,
+      status: row.effective_status,
+      poolId: row.pool_id ?? null,
+      assignmentVersion: Number(row.assignment_version ?? 0),
+      assignmentState,
+    });
+  }
+
   const invRows = (await db.prepare(`
     SELECT i.sku, i.stock_quantity, i.reserved_quantity,
       COALESCE((SELECT SUM(b.quantity) FROM inventory_pool_draft_balances b WHERE b.master_sku = i.sku), 0) AS allocated,
@@ -206,6 +583,7 @@ export async function checkPoolRuntimeActivationReadiness(
         WHERE c.master_sku = i.sku AND r.state = 'RESERVED'
       ), 0) AS pool_reserved
     FROM inventory i
+    ORDER BY i.sku
   `).all<{ sku: string; stock_quantity: number; reserved_quantity: number; allocated: number; pool_reserved: number }>()).results ?? [];
 
   let totalPhysical = 0;
@@ -214,6 +592,7 @@ export async function checkPoolRuntimeActivationReadiness(
   let legacyReservedUnits = 0;
   const invalidSkus: string[] = [];
   const overAllocatedSkus: string[] = [];
+  const collisionBuckets = new Map<string, string[]>();
 
   for (const r of invRows) {
     const physical = Number(r.stock_quantity);
@@ -223,6 +602,15 @@ export async function checkPoolRuntimeActivationReadiness(
     totalPhysical += Number.isFinite(physical) ? physical : 0;
     totalReserved += Number.isFinite(reserved) ? reserved : 0;
     totalAllocated += Number.isFinite(allocated) ? allocated : 0;
+
+    const normKey = r.sku.trim().toLowerCase();
+    const bucket = collisionBuckets.get(normKey);
+    if (bucket) {
+      bucket.push(r.sku);
+    } else {
+      collisionBuckets.set(normKey, [r.sku]);
+    }
+
     const valid = Number.isSafeInteger(physical) && Number.isSafeInteger(reserved) &&
       physical >= 0 && reserved >= 0 && reserved <= physical;
     if (!valid) {
@@ -237,6 +625,150 @@ export async function checkPoolRuntimeActivationReadiness(
     }
   }
 
+  const acknowledgedCollisionSet = new Set(policy.acknowledgedCaseCollisionKeys);
+  const caseCollisionGroups: PoolCaseCollisionGroup[] = [];
+  const unresolvedCollisionSkus: string[] = [];
+  for (const [normalizedKey, skus] of Array.from(collisionBuckets.entries()).sort((a, b) => compareLex(a[0], b[0]))) {
+    const uniqueExact = Array.from(new Set(skus)).sort(compareLex);
+    if (uniqueExact.length >= 2) {
+      const acknowledged = acknowledgedCollisionSet.has(normalizedKey);
+      caseCollisionGroups.push({ normalizedKey, skus: uniqueExact, acknowledged });
+      if (!acknowledged) {
+        unresolvedCollisionSkus.push(...uniqueExact);
+      }
+    }
+  }
+
+  const activeRecipeRows = (
+    await db
+      .prepare(`
+        SELECT a.channel, a.shop_id, a.item_id, a.variant_id, a.recipe_version_id,
+               r.id AS version_exists_id,
+               COUNT(c.master_sku) AS total_comp_cnt,
+               SUM(CASE WHEN c.master_sku IS NOT NULL AND i.sku IS NULL THEN 1 ELSE 0 END) AS missing_sku_cnt
+        FROM inventory_active_recipe_versions a
+        LEFT JOIN inventory_variant_recipe_versions r
+          ON r.id = a.recipe_version_id
+         AND r.channel = a.channel AND r.shop_id = a.shop_id
+         AND r.item_id = a.item_id AND r.variant_id = a.variant_id
+        LEFT JOIN inventory_variant_recipe_components c ON c.recipe_version_id = r.id
+        LEFT JOIN inventory i ON i.sku = c.master_sku
+        GROUP BY a.channel, a.shop_id, a.item_id, a.variant_id, a.recipe_version_id, r.id
+        ORDER BY a.channel, a.shop_id, a.item_id, a.variant_id
+      `)
+      .all<{
+        channel: string;
+        shop_id: string;
+        item_id: string;
+        variant_id: string;
+        recipe_version_id: string;
+        version_exists_id: string | null;
+        total_comp_cnt: number;
+        missing_sku_cnt: number;
+      }>()
+  ).results ?? [];
+
+  const invalidActiveRecipeVariants: PoolActivationVariantKey[] = [];
+  const validActiveRecipeMap = new Map<string, string>();
+  for (const r of activeRecipeRows) {
+    const valid =
+      r.version_exists_id !== null &&
+      Number(r.total_comp_cnt ?? 0) > 0 &&
+      Number(r.missing_sku_cnt ?? 0) === 0;
+    if (!valid) {
+      invalidActiveRecipeVariants.push({
+        channel: r.channel,
+        shopId: r.shop_id,
+        itemId: r.item_id,
+        variantId: r.variant_id,
+      });
+    } else {
+      validActiveRecipeMap.set(`${r.channel}\0${r.shop_id}\0${r.item_id}\0${r.variant_id}`, r.recipe_version_id);
+    }
+  }
+
+  const openOrderItemRows = (
+    await db
+      .prepare(`
+        SELECT o.id AS order_id, o.channel, o.shop_id,
+               oi.id AS order_item_id, oi.marketplace_item_id, oi.marketplace_variant_id
+        FROM orders o
+        JOIN order_items oi ON oi.order_id = o.id
+        WHERE o.status IN ('READY_TO_SHIP', 'PROCESSED')
+          AND o.warehouse_status IN ('CHO_XAC_NHAN', 'CHO_IN_DON', 'CHO_DONG_GOI')
+        ORDER BY o.channel, o.shop_id, o.id, oi.id
+      `)
+      .all<{
+        order_id: string;
+        channel: string;
+        shop_id: string;
+        order_item_id: string;
+        marketplace_item_id: string | null;
+        marketplace_variant_id: string | null;
+      }>()
+  ).results ?? [];
+
+  const unmappedOrderVariantsMap = new Map<string, PoolActivationVariantKey>();
+  let openOrderItemsMapped = 0;
+  for (const row of openOrderItemRows) {
+    const itemId = typeof row.marketplace_item_id === 'string' ? row.marketplace_item_id : '';
+    const variantId = typeof row.marketplace_variant_id === 'string' ? row.marketplace_variant_id : '';
+    const keyStr = `${row.channel}\0${row.shop_id}\0${itemId}\0${variantId}`;
+    if (itemId.length > 0 && variantId.length > 0 && validActiveRecipeMap.has(keyStr)) {
+      openOrderItemsMapped++;
+    } else {
+      unmappedOrderVariantsMap.set(keyStr, {
+        channel: row.channel,
+        shopId: row.shop_id,
+        itemId,
+        variantId,
+      });
+    }
+  }
+
+  const catalogVariantRows = (
+    await db
+      .prepare(`
+        SELECT c.channel, c.shop_id, c.item_id, c.variant_id, c.changed_at
+        FROM inventory_catalog_variants c
+        JOIN shops s ON s.channel = c.channel AND s.shop_id = c.shop_id
+        WHERE c.retired_at IS NULL
+          AND ${shopStatusExpr} NOT IN ('DISCONNECTED', 'DISABLED', 'ARCHIVED', 'DELETED')
+        ORDER BY c.channel, c.shop_id, c.item_id, c.variant_id
+      `)
+      .all<{
+        channel: string;
+        shop_id: string;
+        item_id: string;
+        variant_id: string;
+        changed_at: number;
+      }>()
+  ).results ?? [];
+
+  const disabledVariantSet = new Set(
+    policy.intentionallyDisabledVariants.map((v) => `${v.channel}\0${v.shopId}\0${v.itemId}\0${v.variantId}`)
+  );
+  const unmappedCatalogVariants: PoolActivationVariantKey[] = [];
+  let sellableCatalogVariantsMapped = 0;
+  let disabledCatalogVariantsCount = 0;
+  for (const row of catalogVariantRows) {
+    const keyStr = `${row.channel}\0${row.shop_id}\0${row.item_id}\0${row.variant_id}`;
+    if (disabledVariantSet.has(keyStr)) {
+      disabledCatalogVariantsCount++;
+      continue;
+    }
+    if (validActiveRecipeMap.has(keyStr)) {
+      sellableCatalogVariantsMapped++;
+    } else {
+      unmappedCatalogVariants.push({
+        channel: row.channel,
+        shopId: row.shop_id,
+        itemId: row.item_id,
+        variantId: row.variant_id,
+      });
+    }
+  }
+
   const legacyOrderRows = (await db.prepare(`
     SELECT DISTINCT o.id
     FROM orders o
@@ -246,6 +778,7 @@ export async function checkPoolRuntimeActivationReadiness(
       AND o.warehouse_status IN ('CHO_XAC_NHAN','CHO_IN_DON','CHO_DONG_GOI')
       AND l.movement_type = 'RESERVE'
       AND r.id IS NULL
+    ORDER BY o.id
   `).all<{ id: string }>()).results ?? [];
   const legacyOpenReservedOrdersCount = legacyOrderRows.length;
 
@@ -255,6 +788,29 @@ export async function checkPoolRuntimeActivationReadiness(
       code: 'STALE_WRITE_SCOPE',
       message: 'Orphan inventory_pool_write_scope lock row detected.',
       count: staleWriteScopeCount,
+    });
+  }
+  if (opShopRows.length === 0) {
+    blockers.push({
+      code: 'NO_OPERATIONAL_SHOPS',
+      message: 'At least one operational shop must exist before activating pool runtime.',
+      count: 0,
+    });
+  }
+  if (invalidShopAssignments.length > 0) {
+    blockers.push({
+      code: 'INVALID_SHOP_POOL_ASSIGNMENT',
+      message: 'One or more operational shops reference a missing, archived, or policy-disallowed pool assignment.',
+      count: invalidShopAssignments.length,
+      shops: invalidShopAssignments.slice(0, 20),
+    });
+  }
+  if (unassignedShops.length > 0) {
+    blockers.push({
+      code: 'UNASSIGNED_OPERATIONAL_SHOPS',
+      message: 'Every operational shop must be assigned to an active pool or explicitly approved for Shared Residual.',
+      count: unassignedShops.length,
+      shops: unassignedShops.slice(0, 20),
     });
   }
   if (invalidSkus.length > 0) {
@@ -273,11 +829,122 @@ export async function checkPoolRuntimeActivationReadiness(
       skus: overAllocatedSkus.slice(0, 20),
     });
   }
+  if (legacyOpenReservedOrdersCount > 0) {
+    blockers.push({
+      code: 'LEGACY_OPEN_RESERVED_ORDERS_PRESENT',
+      message: 'Open reservable orders with legacy RESERVE ledger rows must be reconciled before pool runtime activation.',
+      count: legacyOpenReservedOrdersCount,
+    });
+  }
+  if (legacyReservedUnits > 0) {
+    blockers.push({
+      code: 'LEGACY_RESERVED_UNITS_UNRECONCILED',
+      message: 'Canonical inventory.reserved_quantity includes units not backed by pool order reservations.',
+      count: legacyReservedUnits,
+    });
+  }
+  if (invalidActiveRecipeVariants.length > 0) {
+    blockers.push({
+      code: 'INVALID_ACTIVE_RECIPE_COMPONENTS',
+      message: 'One or more active recipes reference a missing version, empty components, or non-existent inventory SKU.',
+      count: invalidActiveRecipeVariants.length,
+      variants: invalidActiveRecipeVariants.slice(0, 20),
+    });
+  }
+  const unmappedOrderVariants = Array.from(unmappedOrderVariantsMap.values());
+  if (unmappedOrderVariants.length > 0) {
+    blockers.push({
+      code: 'UNMAPPED_OPERATIONAL_ORDER_VARIANTS',
+      message: 'All open reservable order items must map to valid active recipes.',
+      count: unmappedOrderVariants.length,
+      variants: unmappedOrderVariants.slice(0, 20),
+    });
+  }
+  if (unmappedCatalogVariants.length > 0) {
+    blockers.push({
+      code: 'UNMAPPED_SELLABLE_CATALOG_VARIANTS',
+      message: 'All non-retired sellable catalog variants on operational shops must map to active recipes or be explicitly disabled.',
+      count: unmappedCatalogVariants.length,
+      variants: unmappedCatalogVariants.slice(0, 20),
+    });
+  }
+  if (unresolvedCollisionSkus.length > 0) {
+    const unresolvedCount = caseCollisionGroups.filter((g) => !g.acknowledged).length;
+    blockers.push({
+      code: 'SKU_CASE_COLLISION_UNRESOLVED',
+      message: 'Case-insensitive SKU collisions detected in inventory; acknowledge explicitly after stocktake before activating.',
+      count: unresolvedCount,
+      skus: unresolvedCollisionSkus.slice(0, 20),
+    });
+  }
+
+  const coverage: PoolRuntimeActivationCoverage = {
+    operationalShopsCount: opShopRows.length,
+    poolAssignedShopsCount,
+    sharedResidualShopsCount,
+    unassignedShopsCount: unassignedShops.length,
+    invalidShopAssignmentsCount: invalidShopAssignments.length,
+    openOrderItemsTotal: openOrderItemRows.length,
+    openOrderItemsMapped,
+    unmappedOrderVariantsCount: unmappedOrderVariants.length,
+    sellableCatalogVariantsTotal: catalogVariantRows.length - disabledCatalogVariantsCount,
+    sellableCatalogVariantsMapped,
+    disabledCatalogVariantsCount,
+    unmappedCatalogVariantsCount: unmappedCatalogVariants.length,
+    invalidActiveRecipesCount: invalidActiveRecipeVariants.length,
+    unresolvedCaseCollisionsCount: caseCollisionGroups.filter((g) => !g.acknowledged).length,
+  };
+
+  const readinessDigest = await computeSha256Hex({
+    schema: 'POOL_ACTIVATION_READINESS_V1',
+    runtimeEnabled,
+    revision,
+    policy,
+    shops: shopFingerprint,
+    inventory: invRows.map((r) => ({
+      sku: r.sku,
+      physical: r.stock_quantity,
+      reserved: r.reserved_quantity,
+      allocated: r.allocated,
+      poolReserved: r.pool_reserved,
+    })),
+    activeRecipes: activeRecipeRows.map((r) => ({
+      channel: r.channel,
+      shopId: r.shop_id,
+      itemId: r.item_id,
+      variantId: r.variant_id,
+      recipeVersionId: r.recipe_version_id,
+    })),
+    openOrderItems: openOrderItemRows.map((r) => ({
+      orderId: r.order_id,
+      orderItemId: r.order_item_id,
+      channel: r.channel,
+      shopId: r.shop_id,
+      itemId: r.marketplace_item_id,
+      variantId: r.marketplace_variant_id,
+    })),
+    catalogVariants: catalogVariantRows.map((r) => ({
+      channel: r.channel,
+      shopId: r.shop_id,
+      itemId: r.item_id,
+      variantId: r.variant_id,
+      changedAt: r.changed_at,
+    })),
+    legacyOpenOrderIds: legacyOrderRows.map((r) => r.id),
+    staleWriteScopeCount,
+    blockers: blockers.map((b) => ({ code: b.code, count: b.count ?? 0 })),
+    caseCollisionGroups,
+  });
 
   return {
     ready: blockers.length === 0,
     runtimeEnabled,
+    revision,
+    readinessDigest,
+    policy,
     blockers,
+    caseCollisionGroups,
+    coverage,
     summary: {
       totalSkus: invRows.length,
       totalPhysical,
@@ -295,6 +962,212 @@ export async function checkPoolRuntimeActivationReadiness(
       legacyOpenReservedOrdersCount,
       staleWriteScopeCount,
     },
+  };
+}
+
+interface ActivationSqlRow {
+  id: string;
+  operation_id: string;
+  readiness_digest: string;
+  expected_revision: number;
+  policy_json: string;
+  approved_by: string;
+  approval_ref: string;
+  activated_at: number;
+}
+
+function activationRecordView(row: ActivationSqlRow): PoolRuntimeActivationRecord {
+  return {
+    id: row.id,
+    operationId: row.operation_id,
+    readinessDigest: row.readiness_digest,
+    expectedRevision: row.expected_revision,
+    policy: JSON.parse(row.policy_json) as NormalizedPoolActivationPolicy,
+    approvedBy: row.approved_by,
+    approvalRef: row.approval_ref,
+    activatedAt: row.activated_at,
+  };
+}
+
+export async function activatePoolRuntime(
+  db: D1Database,
+  input: unknown,
+  operatorId: string
+): Promise<ActivatePoolRuntimeResult> {
+  const raw = object(input);
+  const actor = identifier(operatorId, 'operatorId');
+  if (raw.confirmed !== true) {
+    error('CONFIRMATION_REQUIRED', 400, 'Pool runtime activation requires explicit confirmation (confirmed: true).');
+  }
+  const operationId = identifier(raw.operationId, 'operationId');
+  const approvalRef = identifier(raw.approvalRef, 'approvalRef');
+  const expectedRevision = integer(raw.expectedRevision, 'expectedRevision', 0);
+  if (expectedRevision >= Number.MAX_SAFE_INTEGER) {
+    error('INVALID_POOL_INPUT', 400, 'expectedRevision overflow.');
+  }
+  const expectedReadinessDigest = sha256DigestInput(raw.expectedReadinessDigest, 'expectedReadinessDigest');
+  const normalizedPolicy = normalizePoolActivationPolicy(raw.policy);
+  const policyJson = JSON.stringify(normalizedPolicy);
+
+  const mig = await checkPoolMigrationReadiness(db);
+  if (!mig.ok) {
+    error(mig.blockerCode!, 503, mig.message!);
+  }
+
+  const readByOp = () =>
+    db
+      .prepare('SELECT * FROM inventory_pool_runtime_activations WHERE operation_id = ?')
+      .bind(operationId)
+      .first<ActivationSqlRow>();
+
+  const readRuntimeState = async () => {
+    const rt = await db.prepare('SELECT enabled FROM inventory_pool_runtime WHERE singleton=1').first<{ enabled: number }>();
+    const st = await db.prepare('SELECT revision FROM inventory_pool_runtime_state WHERE singleton=1').first<{ revision: number }>();
+    return {
+      runtimeEnabled: Number(rt?.enabled ?? 0) === 1,
+      revision: Number(st?.revision ?? 0),
+    };
+  };
+
+  const verifyReplay = async (row: ActivationSqlRow): Promise<ActivatePoolRuntimeResult> => {
+    if (
+      row.readiness_digest !== expectedReadinessDigest ||
+      row.expected_revision !== expectedRevision ||
+      row.policy_json !== policyJson ||
+      row.approval_ref !== approvalRef
+    ) {
+      error('POOL_OPERATION_CONFLICT', 409, 'Operation ID already used with a different activation request.');
+    }
+    const state = await readRuntimeState();
+    return {
+      activated: true,
+      replayed: true,
+      runtimeEnabled: state.runtimeEnabled,
+      revision: state.revision,
+      activation: activationRecordView(row),
+    };
+  };
+
+  const prior = await readByOp();
+  if (prior) {
+    return verifyReplay(prior);
+  }
+
+  const readiness = await checkPoolRuntimeActivationReadiness(db, raw.policy as PoolActivationPolicy | undefined);
+  if (readiness.blockers.some((b) => b.code === 'MIGRATION_0016_REQUIRED')) {
+    error('MIGRATION_0016_REQUIRED', 503, 'Pool runtime activation tables from migration 0016 are missing.');
+  }
+  if (readiness.blockers.some((b) => b.code === 'MIGRATION_0018_REQUIRED')) {
+    error('MIGRATION_0018_REQUIRED', 503, 'Pool runtime activation gate tables from migration 0018 are missing.');
+  }
+  if (readiness.runtimeEnabled || readiness.revision !== expectedRevision || readiness.readinessDigest !== expectedReadinessDigest) {
+    error('POOL_ACTIVATION_STALE', 409, 'Pool activation readiness or revision changed; reload readiness before activating.');
+  }
+  if (!readiness.ready || readiness.blockers.length > 0) {
+    error(
+      'POOL_ACTIVATION_BLOCKED',
+      409,
+      `Pool runtime activation blocked: ${readiness.blockers.map((b) => b.code).join(', ')}`
+    );
+  }
+
+  const activationId = crypto.randomUUID();
+  const now = Date.now();
+  const auditId = `aud_pool_act_${now}_${crypto.randomUUID().slice(0, 6)}`;
+
+  try {
+    await db.batch([
+      db.prepare(`
+        INSERT INTO inventory_pool_activation_scope(singleton, activation_id)
+        SELECT 1, CASE
+          WHEN COALESCE((SELECT enabled FROM inventory_pool_runtime WHERE singleton=1), 0) = 0
+           AND COALESCE((SELECT revision FROM inventory_pool_runtime_state WHERE singleton=1), 0) = ?
+          THEN ?
+          ELSE NULL
+        END
+      `).bind(expectedRevision, activationId),
+      db.prepare(`
+        INSERT INTO inventory_pool_runtime_activations
+          (id, operation_id, readiness_digest, expected_revision, policy_json, approved_by, approval_ref, activated_at)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+      `).bind(
+        activationId,
+        operationId,
+        expectedReadinessDigest,
+        expectedRevision,
+        policyJson,
+        actor,
+        approvalRef,
+        now
+      ),
+      db.prepare('UPDATE inventory_pool_runtime SET enabled = 1 WHERE singleton = 1 AND enabled = 0'),
+      db.prepare(`
+        UPDATE inventory_pool_runtime_state
+        SET revision = revision + 1,
+            last_activation_id = ?,
+            updated_at = ?
+        WHERE singleton = 1 AND revision = ?
+      `).bind(activationId, now, expectedRevision),
+      db.prepare(`
+        INSERT INTO inventory_pool_activation_scope(singleton, activation_id)
+        SELECT 1, CASE
+          WHEN (SELECT last_activation_id FROM inventory_pool_runtime_state WHERE singleton=1) = ?
+           AND (SELECT enabled FROM inventory_pool_runtime WHERE singleton=1) = 1
+          THEN ?
+          ELSE NULL
+        END
+        ON CONFLICT(singleton) DO UPDATE SET activation_id = excluded.activation_id
+      `).bind(activationId, activationId),
+      db.prepare(`
+        INSERT INTO audit_logs (id, operator_id, action, target_type, target_id, description, created_at)
+        VALUES (?, ?, 'POOL_RUNTIME_ACTIVATE', 'INVENTORY_POOL_RUNTIME', 'singleton', ?, ?)
+      `).bind(
+        auditId,
+        actor,
+        JSON.stringify({
+          activationId,
+          operationId,
+          approvalRef,
+          expectedRevision,
+          readinessDigest: expectedReadinessDigest,
+        }),
+        now
+      ),
+      db.prepare('DELETE FROM inventory_pool_activation_scope WHERE singleton = 1'),
+    ]);
+  } catch (err) {
+    const recovered = await readByOp();
+    if (recovered) {
+      return verifyReplay(recovered);
+    }
+    const msg = String(err);
+    const currentState = await readRuntimeState();
+    if (
+      /NOT NULL constraint failed:\s*inventory_pool_activation_scope\.activation_id/i.test(msg) ||
+      currentState.runtimeEnabled ||
+      currentState.revision !== expectedRevision
+    ) {
+      error('POOL_ACTIVATION_STALE', 409, 'Pool runtime activation state changed concurrently; reload readiness.');
+    }
+    for (const blockerCode of ACTIVATION_TRIGGER_BLOCKER_CODES) {
+      if (msg.includes(blockerCode)) {
+        error('POOL_ACTIVATION_BLOCKED', 409, `Pool runtime activation blocked by invariant: ${blockerCode}.`);
+      }
+    }
+    return storageError(err);
+  }
+
+  const saved = await readByOp();
+  const state = await readRuntimeState();
+  if (!saved || !state.runtimeEnabled) {
+    error('POOL_READBACK_FAILED', 503, 'Pool activation commit could not be verified.');
+  }
+  return {
+    activated: true,
+    replayed: false,
+    runtimeEnabled: state.runtimeEnabled,
+    revision: state.revision,
+    activation: activationRecordView(saved),
   };
 }
 
@@ -488,8 +1361,12 @@ export async function reconcilePreExistingReservations(
 }
 
 export class InventoryPoolService {
-  async checkActivationReadiness(db: D1Database) {
-    return checkPoolRuntimeActivationReadiness(db);
+  async checkActivationReadiness(db: D1Database, policy?: PoolActivationPolicy) {
+    return checkPoolRuntimeActivationReadiness(db, policy);
+  }
+
+  async activatePoolRuntime(db: D1Database, input: unknown, operatorId: string) {
+    return activatePoolRuntime(db, input, operatorId);
   }
 
   async reconcilePreExistingReservations(db: D1Database, options?: { readonly operatorId?: string; readonly dryRun?: boolean }) {

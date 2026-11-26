@@ -269,7 +269,7 @@
         <div style="display:flex; align-items:center; gap:10px;">
           <div style="width:34px; height:34px; border-radius:8px; background:#f0fdf4; border:1px solid #bbf7d0; display:flex; align-items:center; justify-content:center; font-weight:700; color:#15803d; font-size:11px;">${channelIcon}</div>
           <div>
-            <div style="display:flex; align-items:center; gap:6px;">
+            <div style="display:flex; align-items:center; gap:6px; flex-wrap:wrap;">
               <strong style="color:#0f172a; font-size:13px;">${escapedName}</strong>
               <span style="font-size:10px; background:${s.status === 'connected' ? '#dcfce7' : '#f1f5f9'}; color:${s.status === 'connected' ? '#15803d' : '#475569'}; font-weight:700; padding:1px 6px; border-radius:4px;">${s.status === 'connected' ? 'Hoạt động' : (s.auth_status || 'Chưa xác thực')}</span>
             </div>
@@ -304,7 +304,7 @@
       </td>
       <td>${expireBadge}</td>
       <td style="text-align:right;">
-        <div style="display:inline-flex; align-items:center; gap:6px; flex-wrap:wrap; justify-content:flex-end;">
+        <div class="shop-row-actions" style="display:flex; align-items:center; gap:6px; flex-wrap:wrap; justify-content:flex-end; width:100%;">
           ${tiktokActionButtons}
           ${catalogSyncButton}
           <button class="btn-api-add-app" onclick="openShopApiConfigModal('${s.id}', 'ads')" style="padding:4px 8px; font-size:11px; border-radius:6px; border:1px solid #bfdbfe; background:#eff6ff; color:#1d4ed8; font-weight:600; cursor:pointer;" title="Gắn thêm App Ads hoặc Video vào gian hàng này">

@@ -35,6 +35,8 @@
     lastPreviewToken: null,
     inlineAlertEdit: null,
     inlineImageEdit: null,
+    stocktakeExporting: false,
+    stocktakeMsg: null,
     catalog: {
       loaded: false,
       loading: false,
@@ -340,6 +342,72 @@
       .replace(/>/g, '&gt;')
       .replace(/"/g, '&quot;')
       .replace(/'/g, '&#39;');
+  }
+
+  function buildSkuCaseCollisionMap(items) {
+    const groups = new Map();
+    for (const it of items || []) {
+      const exact = String((it && (it.sku ?? it.masterSku)) || '').trim();
+      if (!exact) continue;
+      const norm = exact.toLowerCase();
+      let set = groups.get(norm);
+      if (!set) {
+        set = new Set();
+        groups.set(norm, set);
+      }
+      set.add(exact);
+    }
+    const map = Object.create(null);
+    for (const set of groups.values()) {
+      if (set.size >= 2) {
+        const list = Array.from(set).sort();
+        for (const sku of list) {
+          map[sku] = list.filter(v => v !== sku);
+        }
+      }
+    }
+    return map;
+  }
+
+  function renderSkuCaseWarnBadge(sku, collisionMap) {
+    const others = collisionMap && sku ? collisionMap[String(sku).trim()] : null;
+    if (!others || !others.length) return '';
+    return `<span class="r35-badge r35-badge-reconcile" title="SKU khác HOA/thường: ${escapeHtml(others.join(', '))}">⚠️ Trùng HOA/thường — kiểm nhãn, không gộp</span>`;
+  }
+
+  function escapeCsvCell(val) {
+    if (val === null || val === undefined) return '';
+    let s = String(val);
+    if (typeof val !== 'number' && /^[=+\-@\t\r]/.test(s)) {
+      s = "'" + s;
+    }
+    if (/[",\r\n]/.test(s)) {
+      return '"' + s.replace(/"/g, '""') + '"';
+    }
+    return s;
+  }
+
+  const STOCKTAKE_CSV_HEADERS = [
+    'SKU', 'Tên sản phẩm', 'Vị trí kệ', 'Tồn D1 hiện tại', 'Đang giữ', 'Khả dụng',
+    'Cảnh báo trùng HOA/thường', 'Tồn thực tế KHO NHÀ', 'Tồn thực tế KHO 91/16',
+    'Tồn kho chung được duyệt', 'Hư hỏng / Chênh lệch', 'Thời điểm kiểm',
+    'Người kiểm', 'Ghi chú / Minh chứng', 'Đề xuất điều chỉnh', 'Trạng thái duyệt',
+  ];
+
+  function buildStocktakeCsv(items) {
+    const list = (items || []).map(normalizeInventoryProduct).filter(p => p.sku);
+    const collisionMap = buildSkuCaseCollisionMap(list);
+    const lines = [STOCKTAKE_CSV_HEADERS.map(escapeCsvCell).join(',')];
+    for (const p of list) {
+      const others = collisionMap[p.sku];
+      const warn = others && others.length ? `⚠️ Trùng HOA/thường — kiểm nhãn, không gộp (${others.join(', ')})` : '';
+      lines.push([
+        p.sku, p.productName, p.shelfLocation || 'A-01',
+        p.stockQuantity, p.reservedQuantity, p.availableStock, warn,
+        '', '', '', '', '', '', '', '', 'CHỜ KIỂM KÊ',
+      ].map(escapeCsvCell).join(','));
+    }
+    return '\uFEFF' + lines.join('\r\n');
   }
 
   function formatVnd(amount) {
@@ -704,6 +772,7 @@ ${msgBox('r35-inline-image-notice', 'r35-msg-ok', '✅', ed.notice)}
     if (state.products.length === 0) {
       return '<tr data-state="empty"><td colspan="10" class="r35-tc r35-sub" style="padding:40px 20px;"><div style="font-size:32px;margin-bottom:8px;">📦</div><div style="font-weight:700;font-size:14px;color:#0f172a;">Không có sản phẩm nào phù hợp</div><div style="margin-top:4px;">Thử thay đổi bộ lọc hoặc thêm SKU mới vào kho.</div></td></tr>';
     }
+    const collisionMap = buildSkuCaseCollisionMap((state.products || []).concat(state.alerts.items || []));
     return state.products.map(raw => {
       const p = normalizeInventoryProduct(raw);
       const statusBadge = p.status === 'HIDDEN' ? '<span class="r35-badge r35-badge-neutral">Đã ẩn</span>'
@@ -719,7 +788,7 @@ ${msgBox('r35-inline-image-notice', 'r35-msg-ok', '✅', ed.notice)}
 <td><div class="r35-prod-cell">${thumbHtml(safeImg, p.productName)}<div>
 <div style="font-weight:600;color:#0f172a;">${escapeHtml(p.productName)}${p.variantName ? `<span class="r35-badge" style="margin-left:6px;background:#e0f2fe;color:#0369a1;font-size:11px;">${escapeHtml(p.variantName)}</span>` : ''}</div>
 <div class="r35-mono r35-muted">SKU: ${escapeHtml(p.sku)}${p.barcode ? ` · Barcode: ${escapeHtml(p.barcode)}` : ''}</div>
-<div class="r35-flex-wrap r35-muted" style="margin-top:2px;"><span>Ngưỡng cảnh báo: <strong>${escapeHtml(alertLabel)}</strong></span>${safeImg ? `<span class="r35-badge r35-image-source-pill ${imgSrcMeta.badgeClass}" style="font-size:10px;padding:1px 6px;">${escapeHtml(imgSrcMeta.label)}</span>` : ''}</div>
+<div class="r35-flex-wrap r35-muted" style="margin-top:2px;"><span>Ngưỡng cảnh báo: <strong>${escapeHtml(alertLabel)}</strong></span>${safeImg ? `<span class="r35-badge r35-image-source-pill ${imgSrcMeta.badgeClass}" style="font-size:10px;padding:1px 6px;">${escapeHtml(imgSrcMeta.label)}</span>` : ''}${renderSkuCaseWarnBadge(p.sku, collisionMap)}</div>
 </div></div></td>
 <td><span class="r35-badge r35-badge-neutral">${escapeHtml(p.shelfLocation || 'A-01')}</span></td>
 <td class="r35-tr r35-num" style="font-weight:600;">${escapeHtml(formatVnd(p.sellingPrice))}</td>
@@ -751,7 +820,9 @@ ${msgBox('r35-inline-image-notice', 'r35-msg-ok', '✅', ed.notice)}
 <input type="text" id="r35-product-search" class="r35-input" style="flex:1;min-width:200px;" placeholder="🔍 Tìm theo tên sản phẩm, mã SKU, barcode..." value="${escapeHtml(state.search)}" oninput="OmiHubInventory.onSearch(this.value)" onkeyup="if(event.key==='Enter')OmiHubInventory.onSearch(this.value)" />
 <button type="button" class="r35-btn" onclick="OmiHubInventory.onSearch(document.getElementById('r35-product-search').value)">Tìm kiếm</button>
 <select id="r35-category-filter" class="r35-select" onchange="OmiHubInventory.setCategory(this.value)">${renderCategoryOptions()}</select>
+<button type="button" id="r35-btn-stocktake-csv" class="r35-btn" ${state.stocktakeExporting ? 'disabled' : ''} onclick="OmiHubInventory.exportStocktakeCsv()">${state.stocktakeExporting ? '⏳ Đang xuất...' : '📋 Phiếu kiểm kê'}</button>
 </div>
+${state.stocktakeMsg ? msgBox('r35-stocktake-csv-msg', state.stocktakeMsg.cls, state.stocktakeMsg.icon, state.stocktakeMsg.text) : ''}
 ${renderInlineAlertEditor()}${renderInlineImageEditor()}
 <div class="r35-scroll-x" style="margin-top:12px;"><table class="r35-table" id="r35-products-table"><thead><tr>
 <th style="width:36px;"><input type="checkbox" id="r35-select-all" onclick="OmiHubInventory.toggleSelectAll(this.checked)" /></th>
@@ -1031,6 +1102,7 @@ ${previewHtml}
 
   function renderAlertsWorkspace() {
     const al = state.alerts;
+    const collisionMap = buildSkuCaseCollisionMap((state.products || []).concat(al.items || []));
     const rowsHtml = al.loading && al.items.length === 0
       ? '<tr><td colspan="7" class="r35-tc r35-sub" style="padding:28px;">⏳ Đang quét cảnh báo tồn thấp từ Core API...</td></tr>'
       : al.items.length === 0
@@ -1040,7 +1112,7 @@ ${previewHtml}
             const badgeText = item.state === 'OUT_OF_STOCK' ? 'Hết hàng (OUT_OF_STOCK)' : item.state === 'LOW_STOCK' ? 'Sắp hết (LOW_STOCK)' : 'Cần đối soát (RECONCILIATION_REQUIRED)';
             const isEditing = al.editingSku === item.masterSku;
             return `<tr data-alert-sku="${escapeHtml(item.masterSku)}">
-<td><code>${escapeHtml(item.masterSku)}</code><div style="font-size:11.5px;color:#334155;font-weight:600;">${escapeHtml(item.productName || item.masterSku)}</div></td>
+<td><code>${escapeHtml(item.masterSku)}</code><div style="font-size:11.5px;color:#334155;font-weight:600;">${escapeHtml(item.productName || item.masterSku)}</div>${renderSkuCaseWarnBadge(item.masterSku, collisionMap)}</td>
 <td class="r35-tc r35-num">${formatNum(item.physical)}</td>
 <td class="r35-tc r35-num" style="color:#d97706;">${formatNum(item.reserved)}</td>
 <td class="r35-tc r35-num" style="font-weight:700;">${item.available == null ? 'Cần đối soát' : formatNum(item.available)}</td>
@@ -1766,6 +1838,70 @@ ${isDirty ? `<div class="shv-shop-pool-confirm-bar r35-banner-warn r35-flex-betw
     },
     normalizeProduct: normalizeInventoryProduct,
     normalizeSafeImageUrl: normalizeSafeImageUrl,
+    getSkuCaseCollisions: function (items) {
+      return buildSkuCaseCollisionMap(items || state.products);
+    },
+    buildStocktakeCsv: buildStocktakeCsv,
+    exportStocktakeCsv: async function () {
+      if (state.stocktakeExporting) return { ok: false, reason: 'BUSY' };
+      state.stocktakeExporting = true;
+      state.stocktakeMsg = null;
+      renderView();
+      try {
+        let items;
+        if (state._loaded && state.tab === 'all' && !state.search && state.category === 'all' && !state.error && state.products.length >= toFiniteNumber(state.total, 0)) {
+          items = state.products.slice();
+        } else {
+          const bySku = new Map();
+          let offset = 0;
+          let expectedTotal = null;
+          for (let page = 0; page < 50; page++) {
+            const res = await apiRequest('GET', `/api/v1/inventory/products?tab=ALL&limit=100&offset=${offset}`);
+            if (!res || !res.ok || !res.json || !res.json.data) {
+              throw new Error(extractErrorInfo(res, 'Không tải được dữ liệu kiểm kê.').message);
+            }
+            const d = res.json.data;
+            if (expectedTotal === null) expectedTotal = toFiniteNumber(d.total, 0);
+            const rawItems = Array.isArray(d.items) ? d.items : [];
+            if (rawItems.length === 0) break;
+            let added = 0;
+            for (const raw of rawItems) {
+              const p = normalizeInventoryProduct(raw);
+              if (p.sku && !bySku.has(p.sku)) {
+                bySku.set(p.sku, p);
+                added++;
+              }
+            }
+            offset += rawItems.length;
+            if (added === 0 || (expectedTotal > 0 && bySku.size >= expectedTotal)) break;
+          }
+          items = Array.from(bySku.values());
+        }
+        const csv = buildStocktakeCsv(items);
+        const filename = `phieu-kiem-ke-${new Date().toISOString().slice(0, 10)}.csv`;
+        if (typeof Blob === 'function' && typeof URL !== 'undefined' && typeof URL.createObjectURL === 'function' && typeof document.createElement === 'function') {
+          const a = document.createElement('a');
+          const url = URL.createObjectURL(new Blob([csv], { type: 'text/csv;charset=utf-8;' }));
+          a.href = url;
+          a.download = filename;
+          if (a.style) a.style.display = 'none';
+          if (document.body && typeof document.body.appendChild === 'function') document.body.appendChild(a);
+          if (typeof a.click === 'function') a.click();
+          if (typeof a.remove === 'function') a.remove();
+          if (typeof URL.revokeObjectURL === 'function') setTimeout(() => URL.revokeObjectURL(url), 1000);
+        }
+        const collisions = Object.keys(buildSkuCaseCollisionMap(items)).length;
+        state.stocktakeMsg = { cls: 'r35-banner-ok', icon: '✅', text: `Đã xuất phiếu kiểm kê ${formatNum(items.length)} SKU (trống cột kiểm thực tế${collisions ? `, ${collisions} SKU cảnh báo trùng HOA/thường` : ''}).` };
+        return { ok: true, rowCount: items.length, collisionCount: collisions, filename, csv };
+      } catch (err) {
+        const msg = (err && err.message) || 'Xuất phiếu kiểm kê thất bại.';
+        state.stocktakeMsg = { cls: 'r35-banner-err', icon: '⚠️', text: msg };
+        return { ok: false, error: msg };
+      } finally {
+        state.stocktakeExporting = false;
+        renderView();
+      }
+    },
     toggleSelect: function (sku, checked) {
       if (checked) state.selectedSkus.add(sku);
       else state.selectedSkus.delete(sku);

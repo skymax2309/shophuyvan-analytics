@@ -17,7 +17,7 @@
  * ============================================================================
  */
 import http from 'node:http';
-import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
+import { closeSync, existsSync, lstatSync, mkdirSync, openSync, readFileSync, renameSync, statSync, writeFileSync, writeSync } from 'node:fs';
 import { spawn } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
 import { registerHooks } from 'node:module';
@@ -89,6 +89,7 @@ export const DEFAULT_LAUNCHER_PORT = 19510;
 export const RESERVED_OWNER_CHROME_PORT = 19422;
 export const DEFAULT_BASE_CDP_PORT = 19521;
 export const DEFAULT_PROFILES_ROOT = 'E:\\ShopHuyVan\\runtime\\browser-profiles\\tiktok';
+export const DEFAULT_CATALOG_SECRET_DPAPI_PATH = 'E:\\ShopHuyVan\\runtime\\secrets\\tiktok-catalog-bridge-secret.dpapi';
 export const DEFAULT_ALLOWED_ORIGINS = Object.freeze([
   'https://shophuyvan-analytics.nghiemchihuy.workers.dev',
 ]);
@@ -745,6 +746,138 @@ function extractCatalogErrorCode(err) {
   return token || 'CATALOG_SYNC_FAILED';
 }
 
+const DPAPI_UNPROTECT_PS_SCRIPT = [
+  "$ErrorActionPreference='Stop'",
+  '$null = Add-Type -AssemblyName System.Security',
+  '$ms = New-Object System.IO.MemoryStream',
+  '$bytes = $null',
+  '$result = $null',
+  'try {',
+  '  [Console]::OpenStandardInput().CopyTo($ms)',
+  '  $bytes = $ms.ToArray()',
+  "  if ($bytes.Length -eq 0) { throw 'DPAPI_EMPTY_INPUT' }",
+  '  $result = [System.Security.Cryptography.ProtectedData]::Unprotect($bytes, $null, [System.Security.Cryptography.DataProtectionScope]::CurrentUser)',
+  '  $out = [Console]::OpenStandardOutput()',
+  '  $out.Write($result, 0, $result.Length)',
+  '  $out.Flush()',
+  '} finally {',
+  '  if ($bytes) { [Array]::Clear($bytes, 0, $bytes.Length) }',
+  '  if ($result) { [Array]::Clear($result, 0, $result.Length) }',
+  '  $ms.SetLength(0)',
+  '  $ms.Dispose()',
+  '}',
+].join('; ');
+
+export function isValidCatalogCollectorKey(candidate, bridgeSecretEnv = String(process.env.TIKTOK_BRIDGE_SECRET || '')) {
+  return (
+    typeof candidate === 'string' &&
+    candidate.length >= 32 &&
+    !/[\r\n\0]/.test(candidate) &&
+    (!bridgeSecretEnv || candidate !== bridgeSecretEnv)
+  );
+}
+
+/**
+ * Decrypts a Windows DPAPI CurrentUser secret file strictly in memory via stdin/stdout pipes.
+ * Never passes secrets on argv, never writes plaintext temp files, and zeros buffers in finally.
+ */
+export async function unprotectDpapiSecretFile(dpapiPath, { timeoutMs = 10000 } = {}) {
+  if (process.platform !== 'win32') return '';
+  if (typeof dpapiPath !== 'string' || !dpapiPath.trim()) return '';
+  const resolved = path.resolve(dpapiPath.trim());
+  if (!existsSync(resolved)) return '';
+  if (lstatSync(resolved).isSymbolicLink()) {
+    const err = new Error('DPAPI_SECRET_SYMLINK_FORBIDDEN');
+    err.code = 'DPAPI_SECRET_SYMLINK_FORBIDDEN';
+    throw err;
+  }
+  if (!statSync(resolved).isFile()) return '';
+
+  const cipherBuf = readFileSync(resolved);
+  if (cipherBuf.length === 0) return '';
+
+  const psSystem = process.env.SystemRoot
+    ? path.join(process.env.SystemRoot, 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe')
+    : 'powershell.exe';
+
+  return await new Promise((resolve, reject) => {
+    const child = spawn(
+      psSystem,
+      ['-NoLogo', '-NoProfile', '-NonInteractive', '-WindowStyle', 'Hidden', '-Command', DPAPI_UNPROTECT_PS_SCRIPT],
+      {
+        windowsHide: true,
+        stdio: ['pipe', 'pipe', 'pipe'],
+      }
+    );
+    const stdoutChunks = [];
+    let stderr = '';
+    let settled = false;
+
+    const cleanupBuffers = () => {
+      cipherBuf.fill(0);
+      for (const chunk of stdoutChunks) {
+        chunk.fill(0);
+      }
+      stdoutChunks.length = 0;
+    };
+
+    const finish = (err, value = '') => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      cleanupBuffers();
+      if (err) reject(err);
+      else resolve(value);
+    };
+
+    const timer = setTimeout(() => {
+      try { child.kill(); } catch {}
+      const err = new Error('DPAPI_UNPROTECT_TIMEOUT');
+      err.code = 'DPAPI_UNPROTECT_TIMEOUT';
+      finish(err);
+    }, timeoutMs);
+
+    child.stdout?.on('data', (chunk) => {
+      stdoutChunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk));
+    });
+    child.stderr?.on('data', (chunk) => {
+      if (stderr.length < 512) stderr += String(chunk);
+    });
+    child.stdin?.on('error', () => {
+      // Ignore EPIPE if PowerShell exited before consuming stdin.
+    });
+    child.on('error', (spawnErr) => {
+      const err = new Error(`DPAPI_UNPROTECT_SPAWN_FAILED: ${sanitizeSafeErrorMessage(spawnErr)}`);
+      err.code = 'DPAPI_UNPROTECT_SPAWN_FAILED';
+      finish(err);
+    });
+    child.on('close', (code) => {
+      if (settled) return;
+      if (code !== 0) {
+        const detail = sanitizeSafeErrorMessage(stderr.trim() || `exit_code=${code ?? 'unknown'}`);
+        const err = new Error(`DPAPI_UNPROTECT_FAILED: ${detail}`);
+        err.code = 'DPAPI_UNPROTECT_FAILED';
+        finish(err);
+        return;
+      }
+      let plaintextBuf = null;
+      try {
+        plaintextBuf = Buffer.concat(stdoutChunks);
+        const secret = plaintextBuf.toString('utf8').replace(/[\r\n]+$/, '');
+        finish(null, secret);
+      } catch (decodeErr) {
+        const err = new Error(`DPAPI_UNPROTECT_DECODE_FAILED: ${sanitizeSafeErrorMessage(decodeErr)}`);
+        err.code = 'DPAPI_UNPROTECT_DECODE_FAILED';
+        finish(err);
+      } finally {
+        if (plaintextBuf) plaintextBuf.fill(0);
+      }
+    });
+
+    child.stdin?.end(cipherBuf);
+  });
+}
+
 export function createTikTokLocalLauncher({
   host = DEFAULT_LAUNCHER_HOST,
   port = DEFAULT_LAUNCHER_PORT,
@@ -753,6 +886,9 @@ export function createTikTokLocalLauncher({
   allowedOrigins = DEFAULT_ALLOWED_ORIGINS,
   apiBaseUrl = process.env.OMIHUB_API_BASE_URL || DEFAULT_OMIHUB_API_BASE_URL,
   catalogCollectorKey = undefined,
+  secretDpapiPath = undefined,
+  noDefaultDpapi = false,
+  dpapiDecryptFn = unprotectDpapiSecretFile,
   chromeController = null,
   probeTabState = probeSellerCenterTabState,
   observeTabOrders = observeExistingSellerCenterTabOrders,
@@ -775,15 +911,72 @@ export function createTikTokLocalLauncher({
     throw err;
   }
 
-  const rawCollectorKey =
-    catalogCollectorKey !== undefined
-      ? String(catalogCollectorKey || '')
-      : String(process.env.OMIHUB_TIKTOK_CATALOG_BRIDGE_SECRET || process.env.TIKTOK_CATALOG_BRIDGE_SECRET || '');
   const bridgeSecretEnv = String(process.env.TIKTOK_BRIDGE_SECRET || '');
-  const effectiveCollectorKey =
-    rawCollectorKey.length >= 32 && (!bridgeSecretEnv || rawCollectorKey !== bridgeSecretEnv)
-      ? rawCollectorKey
-      : '';
+  const envCollectorKey = String(
+    process.env.OMIHUB_TIKTOK_CATALOG_BRIDGE_SECRET || process.env.TIKTOK_CATALOG_BRIDGE_SECRET || ''
+  );
+
+  let effectiveCollectorKey = '';
+  let secretSource = 'none';
+  let resolvedDpapiPath = '';
+
+  if (catalogCollectorKey !== undefined) {
+    const rawOptKey = String(catalogCollectorKey || '');
+    if (isValidCatalogCollectorKey(rawOptKey, bridgeSecretEnv)) {
+      effectiveCollectorKey = rawOptKey;
+      secretSource = 'env';
+    }
+  } else if (envCollectorKey) {
+    if (isValidCatalogCollectorKey(envCollectorKey, bridgeSecretEnv)) {
+      effectiveCollectorKey = envCollectorKey;
+      secretSource = 'env';
+    }
+  } else {
+    const explicitDpapi = secretDpapiPath !== undefined ? String(secretDpapiPath ?? '').trim() : undefined;
+    const envDpapi =
+      process.env.OMIHUB_TIKTOK_CATALOG_SECRET_DPAPI_PATH !== undefined
+        ? String(process.env.OMIHUB_TIKTOK_CATALOG_SECRET_DPAPI_PATH || '').trim()
+        : undefined;
+    resolvedDpapiPath =
+      explicitDpapi !== undefined
+        ? explicitDpapi
+        : envDpapi !== undefined
+          ? envDpapi
+          : noDefaultDpapi
+            ? ''
+            : DEFAULT_CATALOG_SECRET_DPAPI_PATH;
+  }
+
+  let secretLoadPromise = null;
+  async function ensureCollectorSecretLoaded() {
+    if (effectiveCollectorKey || !resolvedDpapiPath) return;
+    if (!secretLoadPromise) {
+      secretLoadPromise = (async () => {
+        if (!existsSync(resolvedDpapiPath)) return;
+        try {
+          const decrypted = await dpapiDecryptFn(resolvedDpapiPath);
+          if (isValidCatalogCollectorKey(decrypted, bridgeSecretEnv)) {
+            effectiveCollectorKey = decrypted;
+            secretSource = 'dpapi';
+          } else {
+            effectiveCollectorKey = '';
+            secretSource = 'none';
+            process.stderr.write(
+              '[omihub-tiktok-local-launcher] DPAPI collector secret rejected (must be >= 32 chars and distinct from TIKTOK_BRIDGE_SECRET).\n'
+            );
+          }
+        } catch (dpapiErr) {
+          effectiveCollectorKey = '';
+          secretSource = 'none';
+          process.stderr.write(
+            `[omihub-tiktok-local-launcher] DPAPI collector secret load failed: ${sanitizeSafeErrorMessage(dpapiErr)}\n`
+          );
+        }
+      })();
+    }
+    await secretLoadPromise;
+  }
+
   const effectiveApiBaseUrl = String(apiBaseUrl || DEFAULT_OMIHUB_API_BASE_URL).trim();
 
   const registry = new PersistentProfileRegistry(profilesRoot, [
@@ -1087,9 +1280,11 @@ export function createTikTokLocalLauncher({
           loopbackOnly: true,
           bindHost,
           port: boundPort,
+          pid: process.pid,
           profilesRoot: registry.profilesRoot,
           registeredShopCount: registry.listEntries().length,
           catalogCollectorConfigured: Boolean(effectiveCollectorKey),
+          secretSource,
         },
       }, reqOrigin);
     }
@@ -1697,7 +1892,11 @@ export function createTikTokLocalLauncher({
     registry,
     bindHost,
     port: numericPort,
+    get secretSource() {
+      return secretSource;
+    },
     async listen() {
+      await ensureCollectorSecretLoaded();
       await new Promise((resolve, reject) => {
         server.once('error', reject);
         server.listen(numericPort, bindHost, () => {
@@ -1713,35 +1912,83 @@ export function createTikTokLocalLauncher({
         job.commitPayload = null;
       }
       await new Promise((resolve) => server.close(() => resolve()));
+      effectiveCollectorKey = '';
+      secretSource = 'none';
     },
   };
 }
 
-if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
-  const flag = (name) => {
-    const idx = process.argv.indexOf(name);
-    return idx >= 0 ? process.argv[idx + 1] : undefined;
+function attachCliFileLogger(stream, filePath) {
+  if (!filePath || typeof filePath !== 'string' || !filePath.trim()) return;
+  const resolved = path.resolve(filePath.trim());
+  mkdirSync(path.dirname(resolved), { recursive: true });
+  const fd = openSync(resolved, 'a');
+  const origWrite = stream.write.bind(stream);
+  stream.write = (chunk, encoding, cb) => {
+    try {
+      const buf = Buffer.isBuffer(chunk)
+        ? chunk
+        : Buffer.from(String(chunk), typeof encoding === 'string' ? encoding : 'utf8');
+      writeSync(fd, buf);
+    } catch {
+      // Ignore file append errors rather than crashing the local bridge.
+    }
+    return origWrite(chunk, encoding, cb);
   };
+  process.once('exit', () => {
+    try { closeSync(fd); } catch {}
+  });
+}
+
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+  const hasFlag = (name) => process.argv.includes(name);
+  const flag = (name) => {
+    const prefix = `${name}=`;
+    for (let i = 2; i < process.argv.length; i++) {
+      const arg = process.argv[i];
+      if (arg === name) {
+        return i + 1 < process.argv.length ? process.argv[i + 1] : '';
+      }
+      if (arg.startsWith(prefix)) {
+        return arg.slice(prefix.length);
+      }
+    }
+    return undefined;
+  };
+  const logFile = flag('--log-file');
+  const errLogFile = flag('--err-log-file');
+  attachCliFileLogger(process.stdout, logFile);
+  attachCliFileLogger(process.stderr, errLogFile);
+
   const portRaw = flag('--port') ?? process.env.OMIHUB_TIKTOK_LAUNCHER_PORT ?? String(DEFAULT_LAUNCHER_PORT);
   const profilesRoot = flag('--profiles-root') ?? process.env.OMIHUB_TIKTOK_PROFILES_ROOT ?? DEFAULT_PROFILES_ROOT;
   const host = flag('--host') ?? DEFAULT_LAUNCHER_HOST;
   const apiBaseUrl = flag('--api-base') ?? process.env.OMIHUB_API_BASE_URL ?? DEFAULT_OMIHUB_API_BASE_URL;
+  const secretDpapiPath = flag('--secret-dpapi-path');
+  const noDefaultDpapi = hasFlag('--no-default-dpapi');
 
   const launcher = createTikTokLocalLauncher({
     host,
     port: Number(portRaw),
     profilesRoot,
     apiBaseUrl,
+    ...(secretDpapiPath !== undefined ? { secretDpapiPath } : {}),
+    ...(noDefaultDpapi ? { noDefaultDpapi: true } : {}),
   });
+  const shutdown = () => {
+    launcher.close().finally(() => process.exit(0));
+  };
+  process.once('SIGINT', shutdown);
+  process.once('SIGTERM', shutdown);
   launcher
     .listen()
     .then(({ host: h, port: p }) => {
       process.stdout.write(
-        `OMIHUB_TIKTOK_LOCAL_LAUNCHER_READY url=http://${h}:${p} profilesRoot=${launcher.registry.profilesRoot}\n`
+        `OMIHUB_TIKTOK_LOCAL_LAUNCHER_READY url=http://${h}:${p} pid=${process.pid} secretSource=${launcher.secretSource} profilesRoot=${launcher.registry.profilesRoot}\n`
       );
     })
     .catch((err) => {
-      process.stderr.write(`OMIHUB_TIKTOK_LOCAL_LAUNCHER_FAILED: ${err?.message || err}\n`);
+      process.stderr.write(`OMIHUB_TIKTOK_LOCAL_LAUNCHER_FAILED: ${sanitizeSafeErrorMessage(err)}\n`);
       process.exitCode = 1;
     });
 }

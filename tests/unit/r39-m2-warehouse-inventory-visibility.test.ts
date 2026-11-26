@@ -2097,3 +2097,228 @@ test('TC-R39-INV-UI-14: loadRecipe shows ACTIVE label on active recipe & TikTok 
   assert.equal(ttSyncPayloads[0].restart, false);
   assert.equal(ttSyncPayloads[0].nextCursor, '6');
 });
+
+function parseCsvRecords(rawCsv: string): string[][] {
+  const text = rawCsv.startsWith('\uFEFF') ? rawCsv.slice(1) : rawCsv;
+  const rows: string[][] = [];
+  let row: string[] = [];
+  let cell = '';
+  let inQuotes = false;
+  for (let i = 0; i < text.length; i++) {
+    const ch = text[i];
+    if (inQuotes) {
+      if (ch === '"') {
+        if (text[i + 1] === '"') {
+          cell += '"';
+          i++;
+        } else {
+          inQuotes = false;
+        }
+      } else {
+        cell += ch;
+      }
+    } else if (ch === '"') {
+      inQuotes = true;
+    } else if (ch === ',') {
+      row.push(cell);
+      cell = '';
+    } else if (ch === '\r' && text[i + 1] === '\n') {
+      row.push(cell);
+      rows.push(row);
+      row = [];
+      cell = '';
+      i++;
+    } else if (ch === '\n') {
+      row.push(cell);
+      rows.push(row);
+      row = [];
+      cell = '';
+    } else {
+      cell += ch;
+    }
+  }
+  if (cell.length > 0 || row.length > 0) {
+    row.push(cell);
+    rows.push(row);
+  }
+  return rows;
+}
+
+test('TC-R39-INV-UI-15: flags case-insensitive SKU collisions (aBc vs ABC & SHV pairs) in product and alerts tables without merging stock', async () => {
+  const sampleItems = [
+    { sku: 'aBc', product_name: 'SKU chữ hỗn hợp', shelf_location: 'A-01', stock_quantity: 12, reserved_quantity: 2, available_stock: 10, min_stock_alert: 5, status: 'ACTIVE' },
+    { sku: 'ABC', product_name: 'SKU chữ HOA', shelf_location: 'A-02', stock_quantity: -5, reserved_quantity: 0, available_stock: -5, min_stock_alert: 5, status: 'ACTIVE' },
+    { sku: '162114_combo_2_lo_yuhao_268g', product_name: 'Bột thông cống thường', stock_quantity: 0, reserved_quantity: 0, available_stock: 0, min_stock_alert: 5, status: 'ACTIVE' },
+    { sku: '162114_COMBO_2_LO_YUHAO_268G', product_name: 'Bột thông cống HOA', stock_quantity: 378, reserved_quantity: 0, available_stock: 378, min_stock_alert: 5, status: 'ACTIVE' },
+    { sku: '162499_COMBO_2_THANH_NAU_3_6CM_X_1M', product_name: 'Thanh nâu HOA', stock_quantity: 0, reserved_quantity: 0, available_stock: 0, min_stock_alert: 5, status: 'ACTIVE' },
+    { sku: '162499_combo_2_thanh_nau_3_6cm_x_1m', product_name: 'Thanh nâu thường', stock_quantity: 0, reserved_quantity: 0, available_stock: 0, min_stock_alert: 5, status: 'ACTIVE' },
+    { sku: 'K74_UNIQUE', product_name: 'SKU duy nhất', stock_quantity: 50, reserved_quantity: 0, available_stock: 50, min_stock_alert: 5, status: 'ACTIVE' },
+  ];
+
+  const harness = createHarness(async (method, url) => {
+    if (method === 'GET' && url.startsWith('/api/v1/inventory/products')) {
+      return {
+        status: 200,
+        ok: true,
+        json: {
+          success: true,
+          data: {
+            items: sampleItems,
+            total: sampleItems.length,
+            tabCounts: { all: 7, active: 2, lowStock: 0, outOfStock: 5, hidden: 0 },
+          },
+        },
+      };
+    }
+    if (method === 'GET' && url.startsWith('/api/v1/inventory/stock-alerts')) {
+      return {
+        status: 200,
+        ok: true,
+        json: {
+          success: true,
+          data: {
+            scope: 'TOTAL',
+            scanned: 7,
+            nextCursor: null,
+            items: [
+              { masterSku: 'aBc', productName: 'SKU chữ hỗn hợp', physical: 12, reserved: 2, available: 10, threshold: 15, state: 'LOW_STOCK' },
+              { masterSku: 'ABC', productName: 'SKU chữ HOA', physical: -5, reserved: 0, available: -5, threshold: 5, state: 'RECONCILIATION_REQUIRED' },
+              { masterSku: '162499_COMBO_2_THANH_NAU_3_6CM_X_1M', productName: 'Thanh nâu HOA', physical: 0, reserved: 0, available: 0, threshold: 5, state: 'OUT_OF_STOCK' },
+              { masterSku: '162499_combo_2_thanh_nau_3_6cm_x_1m', productName: 'Thanh nâu thường', physical: 0, reserved: 0, available: 0, threshold: 5, state: 'OUT_OF_STOCK' },
+              { masterSku: 'ONLY_ONE', productName: 'SKU không trùng', physical: 1, reserved: 0, available: 1, threshold: 5, state: 'LOW_STOCK' },
+            ],
+          },
+        },
+      };
+    }
+    return { status: 404, ok: false, json: {} };
+  });
+
+  await harness.controller.init();
+  const collisions = harness.controller.getSkuCaseCollisions();
+  assert.deepEqual(Array.from(collisions.aBc), ['ABC']);
+  assert.deepEqual(Array.from(collisions.ABC), ['aBc']);
+  assert.deepEqual(Array.from(collisions['162114_combo_2_lo_yuhao_268g']), ['162114_COMBO_2_LO_YUHAO_268G']);
+  assert.deepEqual(Array.from(collisions['162499_COMBO_2_THANH_NAU_3_6CM_X_1M']), ['162499_combo_2_thanh_nau_3_6cm_x_1m']);
+  assert.equal(collisions.K74_UNIQUE, undefined);
+
+  // Must NEVER auto-merge SKUs or mutate stock quantities
+  const st = harness.controller.getState();
+  assert.equal(st.products.length, 7);
+  assert.equal(st.products.find((p: any) => p.sku === 'aBc').stockQuantity, 12);
+  assert.equal(st.products.find((p: any) => p.sku === 'ABC').stockQuantity, -5);
+  assert.equal(st.products.find((p: any) => p.sku === '162114_COMBO_2_LO_YUHAO_268G').stockQuantity, 378);
+
+  const prodHtml = harness.getRootHtml();
+  assert.ok(prodHtml.includes('id="r35-btn-stocktake-csv"'), 'Must render #r35-btn-stocktake-csv toolbar button');
+  assert.ok(prodHtml.includes('📋 Phiếu kiểm kê'));
+  const prodBadgeCount = prodHtml.split('⚠️ Trùng HOA/thường — kiểm nhãn, không gộp').length - 1;
+  assert.equal(prodBadgeCount, 6, 'Must render collision warning badge on all 6 colliding SKUs only');
+
+  await harness.controller.setWorkspace('alerts');
+  const alertHtml = harness.getRootHtml();
+  const alertBadgeCount = alertHtml.split('⚠️ Trùng HOA/thường — kiểm nhãn, không gộp').length - 1;
+  assert.equal(alertBadgeCount, 4, 'Must render collision warning badge on colliding alerts rows');
+  assert.equal(harness.calls.filter(c => c.method !== 'GET').length, 0, 'Collision detection must emit 0 write calls');
+});
+
+test('TC-R39-INV-UI-16: stocktake CSV export preserves exact-case SKUs, escapes formula/RFC4180 cells, fetches bounded pages, and keeps physical count columns strictly BLANK', async () => {
+  const harness = createHarness(async (method, url) => {
+    if (method === 'GET' && url === '/api/v1/inventory/products?tab=ALL&limit=20&offset=0') {
+      return {
+        status: 200,
+        ok: true,
+        json: {
+          success: true,
+          data: {
+            items: [
+              { sku: 'aBc', product_name: 'SKU thường', shelf_location: 'A-01', stock_quantity: 12, reserved_quantity: 2, available_stock: 10, status: 'ACTIVE' },
+              { sku: 'SAFE_01', product_name: 'Sản phẩm sạch', shelf_location: 'B-02', stock_quantity: 5, reserved_quantity: 0, available_stock: 5, status: 'ACTIVE' },
+            ],
+            total: 3,
+            tabCounts: { all: 3, active: 2, lowStock: 0, outOfStock: 1, hidden: 0 },
+          },
+        },
+      };
+    }
+    if (method === 'GET' && url === '/api/v1/inventory/products?tab=ALL&limit=100&offset=0') {
+      return {
+        status: 200,
+        ok: true,
+        json: {
+          success: true,
+          data: {
+            items: [
+              { sku: 'aBc', product_name: 'SKU thường', shelf_location: 'A-01', stock_quantity: 12, reserved_quantity: 2, available_stock: 10, status: 'ACTIVE' },
+              { sku: 'SAFE_01', product_name: 'Sản phẩm sạch', shelf_location: 'B-02', stock_quantity: 5, reserved_quantity: 0, available_stock: 5, status: 'ACTIVE' },
+            ],
+            total: 3,
+          },
+        },
+      };
+    }
+    if (method === 'GET' && url === '/api/v1/inventory/products?tab=ALL&limit=100&offset=2') {
+      return {
+        status: 200,
+        ok: true,
+        json: {
+          success: true,
+          data: {
+            items: [
+              { sku: 'ABC', product_name: 'SKU HOA', shelf_location: 'A-01', stock_quantity: -5, reserved_quantity: 0, available_stock: -5, status: 'ACTIVE' },
+            ],
+            total: 3,
+          },
+        },
+      };
+    }
+    return { status: 404, ok: false, json: {} };
+  });
+
+  // 1) Direct buildStocktakeCsv unit check: BOM, RFC4180, formula injection safety, BLANK columns
+  const directCsv = harness.controller.buildStocktakeCsv([
+    { sku: 'aBc', product_name: '=CMD|"/C calc"!A0', shelf_location: 'Kệ, "A1"', stock_quantity: 12, reserved_quantity: 2, available_stock: 10 },
+    { sku: 'ABC', product_name: '+1+1\nLine2', shelf_location: '@SUM(1,2)', stock_quantity: -5, reserved_quantity: 0, available_stock: -5 },
+    { sku: '162114_combo_2_lo_yuhao_268g', product_name: '-2+3', shelf_location: 'A-01', stock_quantity: 0, reserved_quantity: 0, available_stock: 0 },
+    { sku: '162114_COMBO_2_LO_YUHAO_268G', product_name: 'Hàng chuẩn', shelf_location: 'A-01', stock_quantity: 378, reserved_quantity: 0, available_stock: 378 },
+  ]);
+  assert.ok(directCsv.startsWith('\uFEFF'), 'CSV must start with UTF-8 BOM');
+  const directRows = parseCsvRecords(directCsv);
+  assert.equal(directRows.length, 5);
+  assert.deepEqual(directRows[0], [
+    'SKU', 'Tên sản phẩm', 'Vị trí kệ', 'Tồn D1 hiện tại', 'Đang giữ', 'Khả dụng',
+    'Cảnh báo trùng HOA/thường', 'Tồn thực tế KHO NHÀ', 'Tồn thực tế KHO 91/16',
+    'Tồn kho chung được duyệt', 'Hư hỏng / Chênh lệch', 'Thời điểm kiểm',
+    'Người kiểm', 'Ghi chú / Minh chứng', 'Đề xuất điều chỉnh', 'Trạng thái duyệt',
+  ]);
+  assert.equal(directRows[1][0], 'aBc');
+  assert.equal(directRows[1][1], '\'=CMD|"/C calc"!A0');
+  assert.equal(directRows[1][2], 'Kệ, "A1"');
+  assert.equal(directRows[2][0], 'ABC');
+  assert.equal(directRows[2][1], '\'+1+1\nLine2');
+  assert.equal(directRows[2][2], '\'@SUM(1,2)');
+  assert.equal(directRows[2][3], '-5');
+  assert.equal(directRows[3][1], '\'-2+3');
+  assert.equal(directRows[4][0], '162114_COMBO_2_LO_YUHAO_268G');
+  for (let r = 1; r < directRows.length; r++) {
+    assert.ok(directRows[r][6].includes('⚠️ Trùng HOA/thường — kiểm nhãn, không gộp'));
+    for (let col = 7; col <= 14; col++) {
+      assert.equal(directRows[r][col], '', `Column ${col} on row ${r} MUST be strictly BLANK (never "0")`);
+    }
+    assert.equal(directRows[r][15], 'CHỜ KIỂM KÊ');
+  }
+
+  // 2) Full bounded-page UI exportStocktakeCsv() flow (page 1 has 2/3, export fetches all 3)
+  await harness.controller.init();
+  const exported = await harness.controller.exportStocktakeCsv();
+  assert.equal(exported.ok, true);
+  assert.equal(exported.rowCount, 3);
+  assert.equal(exported.collisionCount, 2);
+  const parsedExport = parseCsvRecords(exported.csv);
+  assert.equal(parsedExport.length, 4);
+  assert.deepEqual(parsedExport.slice(1).map(r => r[0]), ['aBc', 'SAFE_01', 'ABC']);
+  assert.equal(parsedExport[2][6], '', 'Non-colliding SKU must have empty warning column');
+  assert.equal(parsedExport[2][7], '', 'KHO NHÀ column must stay strictly blank');
+  assert.equal(parsedExport[2][8], '', 'KHO 91/16 column must stay strictly blank');
+  assert.equal(harness.calls.filter(c => c.method !== 'GET').length, 0, 'CSV export must emit 0 write calls');
+});

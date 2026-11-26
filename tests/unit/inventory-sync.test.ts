@@ -9,6 +9,7 @@ import { SkuMappingService } from '../../services/app/src/modules/inventory/sku-
 import { InventoryService } from '../../services/app/src/modules/inventory/inventory.service.ts';
 import {
   InventoryPoolService,
+  activatePoolRuntime,
   checkPoolRuntimeActivationReadiness,
   reconcilePreExistingReservations,
 } from '../../services/app/src/modules/inventory/inventory-pool.service.ts';
@@ -651,12 +652,20 @@ describe('R39 disabled-by-default pool order reservation candidate', () => {
     const secondIdentity={...identity,variantId:'v2'};
     const second=(await mapping.saveVariantRecipe(db,{...secondIdentity,expectedVersion:0,operationId:'recipe2',
       components:[{masterSku:'A',quantity:1}]},'admin')).recipe;
-    // Fixture only: emulate future verified catalog promotion; no production activation path exists.
-    const activate=()=>{
-      const stmt=raw.prepare('INSERT INTO inventory_active_recipe_versions VALUES(?,?,?,?,?)');
+    // Authorized activation through the 0018 activation gate.
+    const activate=async()=>{
+      const stmt=raw.prepare('INSERT OR REPLACE INTO inventory_active_recipe_versions VALUES(?,?,?,?,?)');
       stmt.run('shopee','shop-1','item-1','v1',first.id);
       stmt.run('shopee','shop-1','item-1','v2',second.id);
-      raw.exec('UPDATE inventory_pool_runtime SET enabled=1 WHERE singleton=1');
+      const readiness=await checkPoolRuntimeActivationReadiness(db);
+      assert.equal(readiness.ready,true,`Expected fixture readiness to pass, got blockers: ${JSON.stringify(readiness.blockers)}`);
+      await activatePoolRuntime(db,{
+        confirmed:true,
+        operationId:`fixture-activate-${readiness.revision}`,
+        approvalRef:'TEST-FIXTURE-APPROVAL',
+        expectedRevision:readiness.revision,
+        expectedReadinessDigest:readiness.readinessDigest,
+      },'admin');
     };
     const order=(id:string,qty=2,extra=0,variant:string|null='v1')=>{
       raw.prepare("INSERT INTO orders(id,shop_id,order_sn,channel,status,warehouse_status,created_at,updated_at) VALUES(?,'shop-1',?,'shopee','READY_TO_SHIP','CHO_DONG_GOI',1,1)").run(id,'sn-'+id);
@@ -674,11 +683,15 @@ describe('R39 disabled-by-default pool order reservation candidate', () => {
     try{
       f.order('o1');
       await assert.rejects(f.ledger.reservePoolOrderCandidate(f.db,'o1','admin'),/POOL_RUNTIME_DISABLED/);
-      f.raw.exec('UPDATE inventory_pool_runtime SET enabled=1');
-      await assert.rejects(f.ledger.reservePoolOrderCandidate(f.db,'o1','admin'),/ORDER_RECIPE_MAPPING_REQUIRED/);
-      f.activate();
+      assert.throws(()=>f.raw.exec('UPDATE inventory_pool_runtime SET enabled=1'),/POOL_ACTIVATION_GATE_REQUIRED/);
+      const preReadiness=await checkPoolRuntimeActivationReadiness(f.db);
+      assert.equal(preReadiness.ready,false);
+      assert.ok(preReadiness.blockers.some(b=>b.code==='UNMAPPED_OPERATIONAL_ORDER_VARIANTS'));
+      await f.activate();
       f.order('o2',2,0,null);
       await assert.rejects(f.ledger.reservePoolOrderCandidate(f.db,'o2','admin'),/ORDER_RECIPE_MAPPING_REQUIRED/);
+      f.order('o3',2,0,'v-unmapped');
+      await assert.rejects(f.ledger.reservePoolOrderCandidate(f.db,'o3','admin'),/ORDER_RECIPE_MAPPING_REQUIRED/);
       assert.equal(f.ledgerCount(),0);
       assert.equal(f.raw.prepare('SELECT COUNT(*) AS n FROM inventory_order_reservations').get()?.n,0);
       assert.deepEqual(f.stock(),[['A',1000,0],['B',300,0],['C',600,0]]);
@@ -687,7 +700,7 @@ describe('R39 disabled-by-default pool order reservation candidate', () => {
   it('atomically reserves all components, aggregates overlapping lines, snapshots pool/recipe and fulfills only once after edits',async()=>{
     const f=await fixture();
     try{
-      f.activate();f.order('o1',2,2);
+      await f.activate();f.order('o1',2,2);
       const initial=await f.ledger.reservePoolOrderCandidate(f.db,'o1','admin');
       const snapshot=initial.reservation;
       assert.equal(initial.replayed,false);assert.equal(snapshot.poolId,f.a);assert.equal(snapshot.assignmentVersion,1);
@@ -719,7 +732,7 @@ describe('R39 disabled-by-default pool order reservation candidate', () => {
   it('cancels into the original pool, never changes physical total and does not restore twice',async()=>{
     const f=await fixture();
     try{
-      f.activate();f.order('o1');
+      await f.activate();f.order('o1');
       await f.ledger.reservePoolOrderCandidate(f.db,'o1','admin');
       await f.pool.assignShop(f.db,{channel:'shopee',shopId:'shop-1',poolId:f.b,expectedVersion:1,operationId:'move-shop'},'admin');
       f.raw.exec("UPDATE orders SET status='CANCELLED' WHERE id='o1'");
@@ -734,7 +747,7 @@ describe('R39 disabled-by-default pool order reservation candidate', () => {
   it('rolls back insufficient multi-component stock and SQL failure; competing orders cannot over-reserve',async()=>{
     const f=await fixture();
     try{
-      f.activate();f.order('too-big',101);
+      await f.activate();f.order('too-big',101);
       await assert.rejects(f.ledger.reservePoolOrderCandidate(f.db,'too-big','admin'),/ORDER_POOL_INSUFFICIENT_OR_STALE/);
       assert.deepEqual(f.stock(),[['A',1000,0],['B',300,0],['C',600,0]]);assert.equal(f.ledgerCount(),0);
       assert.equal(await f.ledger.readPoolOrderReservation(f.db,'too-big'),null);
@@ -754,9 +767,9 @@ describe('R39 disabled-by-default pool order reservation candidate', () => {
   it('blocks old ledger overlap and recovers ambiguous committed reserve timeout',async()=>{
     const f=await fixture();
     try{
-      f.order('old');
       f.raw.exec("INSERT INTO stock_movements_ledger(id,idempotency_key,sku,shop_id,order_sn,movement_type,delta_physical,delta_reserved,physical_after,reserved_after,operator_id,created_at) VALUES('old','old','A','shop-1','sn-old','RESERVE',0,1,1000,1,'old',1)");
-      f.activate();
+      await f.activate();
+      f.order('old');
       await assert.rejects(f.ledger.reservePoolOrderCandidate(f.db,'old','admin'),/ORDER_LEGACY_MOVEMENT_EXISTS/);
       f.order('new');
       const wrapped={...f.db,prepare(sql:string){
@@ -773,7 +786,7 @@ describe('R39 disabled-by-default pool order reservation candidate', () => {
   it('receives partial inspected returns into original pool, tracks damage, then completes without over-restock',async()=>{
     const f=await fixture();
     try{
-      f.activate();f.order('ret');
+      await f.activate();f.order('ret');
       await f.ledger.reservePoolOrderCandidate(f.db,'ret','admin');
       f.raw.exec("UPDATE orders SET warehouse_status='CHO_GIAO_HANG' WHERE id='ret'");
       await f.ledger.transitionPoolOrderCandidate(f.db,'ret','FULFILL','admin');
@@ -805,7 +818,7 @@ describe('R39 disabled-by-default pool order reservation candidate', () => {
   it('requires inspection and shipment; rejects wrong SKU, rolls back a mixed receipt on ledger failure, and recovers timeout',async()=>{
     const f=await fixture();
     try{
-      f.activate();f.order('ret');
+      await f.activate();f.order('ret');
       await f.ledger.reservePoolOrderCandidate(f.db,'ret','admin');
       const input={receiptRef:'parcel',inspected:true,components:[{masterSku:'A',sellable:1,damaged:0},{masterSku:'B',sellable:1,damaged:0}]};
       await assert.rejects(f.ledger.receivePoolReturnCandidate(f.db,'ret',{...input,inspected:false},'admin'),/INVALID_RETURN_RECEIPT/);
@@ -835,7 +848,7 @@ describe('R39 disabled-by-default pool order reservation candidate', () => {
   it('serializes competing partial receipts and counts damaged units toward the original shipped cap',async()=>{
     const f=await fixture();
     try{
-      f.activate();f.order('ret');
+      await f.activate();f.order('ret');
       await f.ledger.reservePoolOrderCandidate(f.db,'ret','admin');
       f.raw.exec("UPDATE orders SET warehouse_status='CHO_GIAO_HANG' WHERE id='ret'");
       await f.ledger.transitionPoolOrderCandidate(f.db,'ret','FULFILL','admin');
@@ -855,7 +868,7 @@ describe('R39 disabled-by-default pool order reservation candidate', () => {
     try{
       f.raw.exec("UPDATE inventory SET stock_quantity=1001 WHERE sku='A'");
       f.raw.exec("UPDATE inventory SET stock_quantity=1000 WHERE sku='A'");
-      f.activate();
+      await f.activate();
       const before=f.stock();
       for(const sql of [
         "UPDATE inventory SET stock_quantity=999 WHERE sku='A'",
@@ -880,7 +893,7 @@ describe('R39 disabled-by-default pool order reservation candidate', () => {
   it('rolls back the writer scope on failure and closes it after reserve, fulfill and return',async()=>{
     const f=await fixture();
     try{
-      f.activate();f.order('guard');
+      await f.activate();f.order('guard');
       const scope=()=>f.raw.prepare('SELECT COUNT(*) AS n FROM inventory_pool_write_scope').get()?.n;
       f.raw.exec("CREATE TRIGGER scope_fixture_reject BEFORE INSERT ON stock_movements_ledger WHEN NEW.sku='C' BEGIN SELECT RAISE(ABORT,'scope fixture failure'); END");
       await assert.rejects(f.ledger.reservePoolOrderCandidate(f.db,'guard','admin'),/scope fixture failure/);
@@ -1211,8 +1224,30 @@ describe('R39 pool lifecycle, catalog stale/activation, 4-tier thumbnails, pool 
         { channel: 'shopee', shopId: 'shop-sp-1', itemId: 'item-1', variantId: 'var-1', version: v1.recipe.version },
         'owner-admin'
       );
+      await f.poolService.assignShop(
+        f.db,
+        { channel: 'lazada', shopId: 'shop-lz-1', poolId: null, expectedVersion: 0, operationId: 'asg-lz-null' },
+        'owner-admin'
+      );
+      await f.poolService.assignShop(
+        f.db,
+        { channel: 'tiktok', shopId: 'shop-tt-1', poolId: null, expectedVersion: 0, operationId: 'asg-tt-null' },
+        'owner-admin'
+      );
+      const archReady = await checkPoolRuntimeActivationReadiness(f.db);
+      assert.equal(archReady.ready, true);
+      await activatePoolRuntime(
+        f.db,
+        {
+          confirmed: true,
+          operationId: 'act-arch-test',
+          approvalRef: 'ARCH-TEST-APPROVAL',
+          expectedRevision: archReady.revision,
+          expectedReadinessDigest: archReady.readinessDigest,
+        },
+        'owner-admin'
+      );
       f.raw.exec(`
-        UPDATE inventory_pool_runtime SET enabled = 1 WHERE singleton = 1;
         INSERT INTO orders(id,shop_id,order_sn,channel,status,warehouse_status,total_amount,created_at,updated_at)
         VALUES('ord-arch-1','shop-sp-1','SN-ARCH-1','shopee','READY_TO_SHIP','CHO_XAC_NHAN',10000000,10,10);
         INSERT INTO order_items(id,order_id,order_sn,sku,item_name,quantity,price,created_at,marketplace_item_id,marketplace_variant_id)
@@ -1510,7 +1545,10 @@ describe('R39 pool lifecycle, catalog stale/activation, 4-tier thumbnails, pool 
       assert.equal(reconciled.adjustedSkus[0].excessTrimmed, 50);
       assert.equal(reconciled.verification.totalsPreserved, true);
       const postCheck = await checkPoolRuntimeActivationReadiness(f.db);
-      assert.equal(postCheck.ready, true);
+      assert.equal(postCheck.summary.overAllocatedSkusCount, 0);
+      assert.ok(!postCheck.blockers.some((b) => b.code === 'POOL_OVER_ALLOCATED'));
+      assert.equal(postCheck.ready, false);
+      assert.ok(postCheck.blockers.some((b) => b.code === 'LEGACY_RESERVED_UNITS_UNRECONCILED'));
       const skuARow = f.raw.prepare("SELECT stock_quantity, reserved_quantity FROM inventory WHERE sku='SKU_A'").get() as any;
       assert.equal(skuARow.stock_quantity, 1000);
       assert.equal(skuARow.reserved_quantity, 150);
@@ -1590,8 +1628,23 @@ describe('R39 pool lifecycle, catalog stale/activation, 4-tier thumbnails, pool 
         await f.skuMapping.activateVariantRecipe(f.db, { channel: rec.channel, shopId: rec.shopId, itemId: rec.itemId, variantId: rec.variantId, version: 1 }, 'admin');
       }
 
-      // Explicitly activate pool runtime for test fixture
-      f.raw.exec('UPDATE inventory_pool_runtime SET enabled = 1 WHERE singleton = 1');
+      // Verify full readiness passes and activate pool runtime via the authorized 0018 gate
+      const fullReady = await checkPoolRuntimeActivationReadiness(f.db);
+      assert.equal(fullReady.ready, true, `Expected full readiness, got blockers: ${JSON.stringify(fullReady.blockers)}`);
+      const activated = await activatePoolRuntime(
+        f.db,
+        {
+          confirmed: true,
+          operationId: 'act-full-cutover',
+          approvalRef: 'OWNER-FULL-CUTOVER-01',
+          expectedRevision: fullReady.revision,
+          expectedReadinessDigest: fullReady.readinessDigest,
+        },
+        'owner-admin'
+      );
+      assert.equal(activated.activated, true);
+      assert.equal(activated.runtimeEnabled, true);
+      assert.equal(activated.revision, 1);
 
       // Sale of 20 on Shopee (Pool 1): 1000=600+300+100 -> total 980, pool1 580, pool2 300, unallocated 100
       f.raw.exec(`
@@ -1898,7 +1951,33 @@ describe('R39 pool lifecycle, catalog stale/activation, 4-tier thumbnails, pool 
       f.raw.prepare("INSERT INTO inventory_variant_recipe_versions(id,channel,shop_id,item_id,variant_id,version,operation_id,created_by,created_at) VALUES ('rv-res-1','shopee','shop-sp-1','1001','2001',1,'op-rv-1','owner-admin',1)").run();
       f.raw.prepare("INSERT INTO inventory_variant_recipe_components(recipe_version_id,master_sku,quantity) VALUES ('rv-res-1','SKU_B',12)").run();
       f.raw.prepare("INSERT INTO inventory_active_recipe_versions(channel,shop_id,item_id,variant_id,recipe_version_id) VALUES ('shopee','shop-sp-1','1001','2001','rv-res-1')").run();
-      f.raw.prepare('UPDATE inventory_pool_runtime SET enabled = 1 WHERE singleton = 1').run();
+      await f.poolService.assignShop(f.db, {
+        channel: 'lazada',
+        shopId: 'shop-lz-1',
+        poolId: null,
+        expectedVersion: 0,
+        operationId: 'op-lz-assign-shared',
+      }, 'owner-admin');
+      await f.poolService.assignShop(f.db, {
+        channel: 'tiktok',
+        shopId: 'shop-tt-1',
+        poolId: null,
+        expectedVersion: 0,
+        operationId: 'op-tt-assign-shared',
+      }, 'owner-admin');
+      const poReady = await checkPoolRuntimeActivationReadiness(f.db);
+      assert.equal(poReady.ready, true);
+      await activatePoolRuntime(
+        f.db,
+        {
+          confirmed: true,
+          operationId: 'op-po-act-1',
+          approvalRef: 'PO-TEST-ACT',
+          expectedRevision: poReady.revision,
+          expectedReadinessDigest: poReady.readinessDigest,
+        },
+        'owner-admin'
+      );
       f.raw.prepare("INSERT INTO inventory_order_reservations(id,order_id,channel,shop_id,order_sn,pool_id,assignment_version,state,created_by,created_at) VALUES ('res-1','ord-res-1','shopee','shop-sp-1','SN-RES-1',?,1,'RESERVED','owner-admin',1)").run(poolId);
 
       const alloc = await f.poolService.getAllocation(f.db, 'SKU_B');
@@ -1910,6 +1989,645 @@ describe('R39 pool lifecycle, catalog stale/activation, 4-tier thumbnails, pool 
       assert.equal((alloc.allocations[0] as any).quantity, 60);
       assert.equal((alloc.allocations[0] as any).reserved, 12);
       assert.equal((alloc.allocations[0] as any).available, 48);
+    } finally {
+      f.raw.close();
+    }
+  });
+});
+
+describe('R39 Criterion A: Pool Runtime Activation Gate & Invariant Enforcement', () => {
+  function gateFixture(options: { readonly maxMigration?: string; readonly hooks?: D1Hooks } = {}) {
+    const raw = new DatabaseSync(':memory:');
+    raw.exec('PRAGMA foreign_keys=ON');
+    const dir = new URL('../../services/app/migrations/', import.meta.url);
+    for (const file of readdirSync(dir).filter((f) => f.endsWith('.sql')).sort()) {
+      if (options.maxMigration && file > options.maxMigration) continue;
+      raw.exec(readFileSync(new URL(file, dir), 'utf8'));
+    }
+    const db = createD1(raw, options.hooks);
+    const poolService = new InventoryPoolService();
+    const skuMapping = new SkuMappingService();
+    const ledger = new InventoryLedgerService(skuMapping);
+    const app = new Hono<any>();
+    const forbidden = new Error('FORBIDDEN');
+    app.use('/api/v1/inventory/*', async (c, next) => {
+      const role = c.req.header('X-Test-Role');
+      const sub = c.req.header('X-Test-Sub') || 'owner-admin';
+      if (role) {
+        c.set('staffClaims', { role: role as any, sub, allowedShopIds: ['*'] });
+      }
+      await next();
+    });
+    app.route(
+      '/api/v1/inventory',
+      createInventoryRoutes({
+        ledgerService: ledger,
+        skuMappingService: skuMapping,
+        enforceRbac(c, opts) {
+          if (!opts.allowedRoles?.includes(c.get('staffClaims')!.role)) throw forbidden;
+        },
+        isForbiddenError: (err) => err === forbidden,
+      })
+    );
+    return { raw, db, poolService, skuMapping, ledger, app };
+  }
+
+  async function seedReadyState(f: ReturnType<typeof gateFixture>) {
+    f.raw.exec(`
+      INSERT INTO inventory(id,sku,product_name,stock_quantity,reserved_quantity,min_stock_alert,updated_at)
+      VALUES ('i1','SKU_ONE','Item 1',500,0,10,1),('i2','SKU_TWO','Item 2',200,0,10,1);
+      INSERT INTO shops(id,channel,shop_id,shop_name,auth_status,created_at,updated_at)
+      VALUES ('s1','shopee','sp-1','Shopee 1','ACTIVE',1,1),
+             ('s2','lazada','lz-1','Lazada 1','ACTIVE',1,1),
+             ('s3','tiktok','tt-disc','TikTok Disconnected','DISCONNECTED',1,1);
+    `);
+    const p1 = (await f.poolService.createPool(f.db, { name: 'Kho Nha', operationId: 'g-p1' }, 'admin')).pool.id;
+    await f.poolService.transfer(f.db, { masterSku: 'SKU_ONE', fromPoolId: null, toPoolId: p1, quantity: 300, operationId: 'g-tr1' }, 'admin');
+    await f.poolService.assignShop(f.db, { channel: 'shopee', shopId: 'sp-1', poolId: p1, expectedVersion: 0, operationId: 'g-asg1' }, 'admin');
+    await f.poolService.assignShop(f.db, { channel: 'lazada', shopId: 'lz-1', poolId: p1, expectedVersion: 0, operationId: 'g-asg2' }, 'admin');
+    await f.skuMapping.saveCatalogPage(
+      f.db,
+      {
+        channelId: 'shopee',
+        shopId: 'sp-1',
+        products: [
+          { externalItemId: '1001', externalVariantId: '2001', externalSku: 'SP-1', title: 'Item 1', variantName: null, price: 10000, stockQuantity: 10, stockSource: 'SHOPEE_AVAILABLE', status: 'NORMAL' },
+        ],
+        hasMore: false,
+      },
+      { operationId: 'g-cat1', expectedRevision: 0, cursor: null }
+    );
+    await f.skuMapping.saveVariantRecipe(
+      f.db,
+      { channel: 'shopee', shopId: 'sp-1', itemId: '1001', variantId: '2001', expectedVersion: 0, operationId: 'g-rec1', components: [{ masterSku: 'SKU_ONE', quantity: 1 }] },
+      'admin'
+    );
+    await f.skuMapping.activateVariantRecipe(
+      f.db,
+      { channel: 'shopee', shopId: 'sp-1', itemId: '1001', variantId: '2001', version: 1 },
+      'admin'
+    );
+    return { p1 };
+  }
+
+  it('fails closed on missing 0016 or 0018 migrations across readiness, activation, and routes', async () => {
+    const pre0016 = gateFixture({ maxMigration: '0015_inventory_pool_drafts.sql' });
+    const pre0018 = gateFixture({ maxMigration: '0016_inventory_order_reservations.sql' });
+    try {
+      const r16 = await checkPoolRuntimeActivationReadiness(pre0016.db);
+      assert.equal(r16.ready, false);
+      assert.equal(r16.blockers[0].code, 'MIGRATION_0016_REQUIRED');
+
+      const r18 = await checkPoolRuntimeActivationReadiness(pre0018.db);
+      assert.equal(r18.ready, false);
+      assert.equal(r18.blockers[0].code, 'MIGRATION_0018_REQUIRED');
+
+      await assert.rejects(
+        () =>
+          activatePoolRuntime(
+            pre0018.db,
+            {
+              confirmed: true,
+              operationId: 'op-pre18',
+              approvalRef: 'REF-1',
+              expectedRevision: 0,
+              expectedReadinessDigest: r18.readinessDigest,
+            },
+            'admin'
+          ),
+        /MIGRATION_0018_REQUIRED/
+      );
+
+      const httpRes = await pre0018.app.request(
+        '/api/v1/inventory/pool-runtime/readiness',
+        { headers: { 'X-Test-Role': 'ADMIN' } },
+        { DB: pre0018.db }
+      );
+      assert.equal(httpRes.status, 200);
+      assert.equal(httpRes.headers.get('Cache-Control'), 'no-store');
+      assert.equal(((await httpRes.json()) as any).data.blockers[0].code, 'MIGRATION_0018_REQUIRED');
+
+      const actRes = await pre0018.app.request(
+        '/api/v1/inventory/pool-runtime/activate',
+        {
+          method: 'POST',
+          headers: { 'X-Test-Role': 'ADMIN', 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            confirmed: true,
+            operationId: 'op-pre18-http',
+            approvalRef: 'REF-1',
+            expectedRevision: 0,
+            expectedReadinessDigest: r18.readinessDigest,
+          }),
+        },
+        { DB: pre0018.db }
+      );
+      assert.equal(actRes.status, 503);
+      assert.equal(actRes.headers.get('Cache-Control'), 'no-store');
+      assert.equal(((await actRes.json()) as any).error.code, 'MIGRATION_0018_REQUIRED');
+    } finally {
+      pre0016.raw.close();
+      pre0018.raw.close();
+    }
+  });
+
+  it('blocks activation even with zero negative SKUs on missing shop assignments, unmapped orders/catalog, broken recipes, legacy orders, stale scope, and unresolved case collisions', async () => {
+    const f = gateFixture();
+    try {
+      // 1. Zero operational shops -> NO_OPERATIONAL_SHOPS
+      f.raw.exec(`
+        INSERT INTO inventory(id,sku,product_name,stock_quantity,reserved_quantity,updated_at)
+        VALUES ('i0','SKU_ZERO_NEG','Clean Stock',100,0,1);
+        INSERT INTO shops(id,channel,shop_id,shop_name,auth_status,created_at,updated_at)
+        VALUES ('sd','shopee','sp-disc','Disconnected','DISCONNECTED',1,1);
+      `);
+      let r = await checkPoolRuntimeActivationReadiness(f.db);
+      assert.equal(r.ready, false);
+      assert.ok(r.blockers.some((b) => b.code === 'NO_OPERATIONAL_SHOPS'));
+
+      // 2. Partial shop assignment (1 assigned, 1 unassigned) -> UNASSIGNED_OPERATIONAL_SHOPS (never count > 0!)
+      f.raw.exec(`
+        INSERT INTO shops(id,channel,shop_id,shop_name,auth_status,created_at,updated_at)
+        VALUES ('s1','shopee','sp-1','Shopee 1','ACTIVE',1,1),
+               ('s2','lazada','lz-1','Lazada 1','ACTIVE',1,1);
+      `);
+      const p1 = (await f.poolService.createPool(f.db, { name: 'Pool 1', operationId: 'b-p1' }, 'admin')).pool.id;
+      await f.poolService.assignShop(f.db, { channel: 'shopee', shopId: 'sp-1', poolId: p1, expectedVersion: 0, operationId: 'b-asg1' }, 'admin');
+      r = await checkPoolRuntimeActivationReadiness(f.db);
+      assert.equal(r.ready, false);
+      assert.ok(r.blockers.some((b) => b.code === 'UNASSIGNED_OPERATIONAL_SHOPS'));
+      assert.equal(r.coverage.poolAssignedShopsCount, 1);
+      assert.equal(r.coverage.unassignedShopsCount, 1);
+
+      // Assign second shop -> shop assignments satisfied
+      await f.poolService.assignShop(f.db, { channel: 'lazada', shopId: 'lz-1', poolId: p1, expectedVersion: 0, operationId: 'b-asg2' }, 'admin');
+
+      // 3. Unmapped open order variant (even with DRAFT recipe only) -> UNMAPPED_OPERATIONAL_ORDER_VARIANTS
+      f.raw.exec(`
+        INSERT INTO orders(id,shop_id,order_sn,channel,status,warehouse_status,created_at,updated_at)
+        VALUES ('ord-u1','sp-1','SN-U1','shopee','READY_TO_SHIP','CHO_XAC_NHAN',1,1);
+        INSERT INTO order_items(id,order_id,order_sn,sku,item_name,quantity,created_at,marketplace_item_id,marketplace_variant_id)
+        VALUES ('oi-u1','ord-u1','SN-U1','EXT-1','Item',1,1,'item-ord','var-ord');
+      `);
+      await f.skuMapping.saveVariantRecipe(
+        f.db,
+        { channel: 'shopee', shopId: 'sp-1', itemId: 'item-ord', variantId: 'var-ord', expectedVersion: 0, operationId: 'b-rec-ord', components: [{ masterSku: 'SKU_ZERO_NEG', quantity: 1 }] },
+        'admin'
+      );
+      r = await checkPoolRuntimeActivationReadiness(f.db);
+      assert.equal(r.ready, false);
+      assert.ok(r.blockers.some((b) => b.code === 'UNMAPPED_OPERATIONAL_ORDER_VARIANTS'));
+
+      // Promote order recipe -> cleared
+      await f.skuMapping.activateVariantRecipe(
+        f.db,
+        { channel: 'shopee', shopId: 'sp-1', itemId: 'item-ord', variantId: 'var-ord', version: 1 },
+        'admin'
+      );
+
+      // 4. Non-retired catalog variant on operational shop without active recipe -> UNMAPPED_SELLABLE_CATALOG_VARIANTS
+      //    (Meanwhile a non-retired catalog variant on DISCONNECTED shop does NOT block!)
+      await f.skuMapping.saveCatalogPage(
+        f.db,
+        {
+          channelId: 'lazada',
+          shopId: 'lz-1',
+          products: [
+            { externalItemId: '9001', externalVariantId: '9002', externalSku: 'LZ-UNMAPPED', title: 'Unmapped', variantName: null, price: 50000, stockQuantity: 5, stockSource: 'LAZADA_REPORTED', status: 'NORMAL' },
+            { externalItemId: '9003', externalVariantId: '9004', externalSku: 'LZ-DIS', title: 'Disabled Item', variantName: null, price: 50000, stockQuantity: 0, stockSource: 'LAZADA_REPORTED', status: 'NORMAL' },
+          ],
+          hasMore: false,
+        },
+        { operationId: 'b-cat-lz', expectedRevision: 0, cursor: null }
+      );
+      await f.skuMapping.saveCatalogPage(
+        f.db,
+        {
+          channelId: 'shopee',
+          shopId: 'sp-disc',
+          products: [
+            { externalItemId: '8001', externalVariantId: '8002', externalSku: 'DISC-1', title: 'Disconnected Shop Variant', variantName: null, price: 10000, stockQuantity: 0, stockSource: 'SHOPEE_AVAILABLE', status: 'NORMAL' },
+          ],
+          hasMore: false,
+        },
+        { operationId: 'b-cat-disc', expectedRevision: 0, cursor: null }
+      );
+      r = await checkPoolRuntimeActivationReadiness(f.db);
+      assert.equal(r.ready, false);
+      assert.ok(r.blockers.some((b) => b.code === 'UNMAPPED_SELLABLE_CATALOG_VARIANTS'));
+
+      // Retire 9001/9002 and exclude 9003/9004 via policy.intentionallyDisabledVariants -> catalog blocker cleared!
+      await f.skuMapping.retireStaleCatalogVariants(
+        f.db,
+        { channel: 'lazada', shopId: 'lz-1', variants: [{ itemId: '9001', variantId: '9002' }] },
+        'admin'
+      );
+      const policyWithDisabled: PoolActivationPolicy = {
+        intentionallyDisabledVariants: [{ channel: 'lazada', shopId: 'lz-1', itemId: '9003', variantId: '9004' }],
+      };
+      r = await checkPoolRuntimeActivationReadiness(f.db, policyWithDisabled);
+      assert.equal(r.ready, true, `Expected ready after retire+exclude, got: ${JSON.stringify(r.blockers)}`);
+      assert.equal(r.coverage.disabledCatalogVariantsCount, 1);
+
+      // 5. Legacy open reserved order + legacy reserved units -> LEGACY_OPEN_RESERVED_ORDERS_PRESENT + LEGACY_RESERVED_UNITS_UNRECONCILED
+      f.raw.exec(`
+        INSERT INTO stock_movements_ledger(id,idempotency_key,sku,shop_id,order_sn,movement_type,delta_physical,delta_reserved,physical_after,reserved_after,operator_id,created_at)
+        VALUES ('leg-mov-1','leg-mov-1','SKU_ZERO_NEG','sp-1','SN-U1','RESERVE',0,1,100,1,'sys',1);
+        UPDATE inventory SET reserved_quantity = 1 WHERE sku = 'SKU_ZERO_NEG';
+      `);
+      r = await checkPoolRuntimeActivationReadiness(f.db, policyWithDisabled);
+      assert.equal(r.ready, false);
+      assert.ok(r.blockers.some((b) => b.code === 'LEGACY_OPEN_RESERVED_ORDERS_PRESENT'));
+      assert.ok(r.blockers.some((b) => b.code === 'LEGACY_RESERVED_UNITS_UNRECONCILED'));
+      f.raw.exec("DELETE FROM stock_movements_ledger WHERE id = 'leg-mov-1'; UPDATE inventory SET reserved_quantity = 0 WHERE sku = 'SKU_ZERO_NEG';");
+
+      // 6. Stale write scope -> STALE_WRITE_SCOPE
+      f.raw.exec("INSERT INTO inventory_pool_write_scope(singleton, operation) VALUES (1, 'ADJUST')");
+      r = await checkPoolRuntimeActivationReadiness(f.db, policyWithDisabled);
+      assert.equal(r.ready, false);
+      assert.ok(r.blockers.some((b) => b.code === 'STALE_WRITE_SCOPE'));
+      f.raw.exec('DELETE FROM inventory_pool_write_scope');
+
+      // 7. Invalid active recipe component -> INVALID_ACTIVE_RECIPE_COMPONENTS
+      f.raw.exec(`
+        INSERT INTO inventory(id,sku,product_name,stock_quantity,reserved_quantity,updated_at) VALUES ('i-tmp','TMP_DEL','Temp',10,0,1);
+        INSERT INTO inventory_variant_recipe_versions(id,channel,shop_id,item_id,variant_id,version,operation_id,created_by,created_at)
+        VALUES ('rv-broken','shopee','sp-1','broken-item','broken-var',1,'op-broken','admin',1);
+        INSERT INTO inventory_variant_recipe_components(recipe_version_id,master_sku,quantity) VALUES ('rv-broken','TMP_DEL',1);
+        INSERT INTO inventory_active_recipe_versions(channel,shop_id,item_id,variant_id,recipe_version_id)
+        VALUES ('shopee','sp-1','broken-item','broken-var','rv-broken');
+        DELETE FROM inventory WHERE sku = 'TMP_DEL';
+      `);
+      r = await checkPoolRuntimeActivationReadiness(f.db, policyWithDisabled);
+      assert.equal(r.ready, false);
+      assert.ok(r.blockers.some((b) => b.code === 'INVALID_ACTIVE_RECIPE_COMPONENTS'));
+      f.raw.exec("DELETE FROM inventory_active_recipe_versions WHERE item_id = 'broken-item'");
+
+      // 8. Case-insensitive SKU collision -> SKU_CASE_COLLISION_UNRESOLVED unless acknowledged in policy
+      f.raw.exec(`
+        INSERT INTO inventory(id,sku,product_name,stock_quantity,reserved_quantity,updated_at)
+        VALUES ('i-c1','162114_combo_2_lo_yuhao_268g','Lowercase',10,0,1),
+               ('i-c2','162114_COMBO_2_LO_YUHAO_268G','Uppercase',378,0,1);
+      `);
+      r = await checkPoolRuntimeActivationReadiness(f.db, policyWithDisabled);
+      assert.equal(r.ready, false);
+      assert.equal(r.caseCollisionGroups.length, 1);
+      assert.equal(r.caseCollisionGroups[0].normalizedKey, '162114_combo_2_lo_yuhao_268g');
+      assert.equal(r.caseCollisionGroups[0].acknowledged, false);
+      assert.ok(r.blockers.some((b) => b.code === 'SKU_CASE_COLLISION_UNRESOLVED'));
+
+      // Acknowledge collision -> ready: true (and original SKUs & stock untouched!)
+      const ackPolicy: PoolActivationPolicy = {
+        ...policyWithDisabled,
+        acknowledgedCaseCollisionKeys: ['162114_COMBO_2_LO_YUHAO_268G'],
+      };
+      r = await checkPoolRuntimeActivationReadiness(f.db, ackPolicy);
+      assert.equal(r.ready, true);
+      assert.equal(r.caseCollisionGroups[0].acknowledged, true);
+      assert.equal((f.raw.prepare("SELECT stock_quantity FROM inventory WHERE sku='162114_combo_2_lo_yuhao_268g'").get() as any).stock_quantity, 10);
+      assert.equal((f.raw.prepare("SELECT stock_quantity FROM inventory WHERE sku='162114_COMBO_2_LO_YUHAO_268G'").get() as any).stock_quantity, 378);
+
+      // Failed activation attempt (missing ack) leaves enabled=0 & 0 stock/ledger writes
+      const unackReadiness = await checkPoolRuntimeActivationReadiness(f.db, policyWithDisabled);
+      await assert.rejects(
+        () =>
+          activatePoolRuntime(
+            f.db,
+            {
+              confirmed: true,
+              operationId: 'act-fail-collision',
+              approvalRef: 'REF-COLL',
+              expectedRevision: unackReadiness.revision,
+              expectedReadinessDigest: unackReadiness.readinessDigest,
+              policy: policyWithDisabled,
+            },
+            'admin'
+          ),
+        /POOL_ACTIVATION_BLOCKED.*SKU_CASE_COLLISION_UNRESOLVED/
+      );
+      assert.equal((f.raw.prepare('SELECT enabled FROM inventory_pool_runtime WHERE singleton=1').get() as any).enabled, 0);
+      assert.equal((f.raw.prepare('SELECT COUNT(*) AS n FROM stock_movements_ledger').get() as any).n, 0);
+      assert.equal((f.raw.prepare('SELECT COUNT(*) AS n FROM inventory_pool_runtime_activations').get() as any).n, 0);
+      assert.equal((f.raw.prepare('SELECT COUNT(*) AS n FROM inventory_pool_activation_scope').get() as any).n, 0);
+    } finally {
+      f.raw.close();
+    }
+  });
+
+  it('accepts explicit shared residual selection via DB or policy and rejects disallowed/missing shared residual', async () => {
+    const f = gateFixture();
+    try {
+      f.raw.exec(`
+        INSERT INTO inventory(id,sku,product_name,stock_quantity,reserved_quantity,updated_at) VALUES ('i1','SKU_1','Item 1',100,0,1);
+        INSERT INTO shops(id,channel,shop_id,shop_name,auth_status,created_at,updated_at)
+        VALUES ('s1','shopee','sp-1','Shopee 1','ACTIVE',1,1),
+               ('s2','lazada','lz-1','Lazada 1','ACTIVE',1,1);
+      `);
+      // Case A: explicit DB selection of Shared Residual (poolId: null) for sp-1 + policy approval for lz-1
+      await f.poolService.assignShop(f.db, { channel: 'shopee', shopId: 'sp-1', poolId: null, expectedVersion: 0, operationId: 'sr-db' }, 'admin');
+
+      // Without policy approval for lz-1 -> blocked
+      let r = await checkPoolRuntimeActivationReadiness(f.db);
+      assert.equal(r.ready, false);
+      assert.ok(r.blockers.some((b) => b.code === 'UNASSIGNED_OPERATIONAL_SHOPS'));
+
+      // Explicitly disallowing Shared Residual blocks DB pool_id IS NULL row
+      r = await checkPoolRuntimeActivationReadiness(f.db, { allowSharedResidual: false, sharedResidualApprovedShops: [{ channel: 'lazada', shopId: 'lz-1' }] });
+      assert.equal(r.ready, false);
+      assert.ok(r.blockers.some((b) => b.code === 'INVALID_SHOP_POOL_ASSIGNMENT'));
+      assert.ok(r.blockers.some((b) => b.code === 'UNASSIGNED_OPERATIONAL_SHOPS'));
+
+      // With allowSharedResidual: true and exact lz-1 listed -> READY!
+      const sharedPolicy: PoolActivationPolicy = {
+        allowSharedResidual: true,
+        sharedResidualApprovedShops: [{ channel: 'lazada', shopId: 'lz-1' }],
+      };
+      r = await checkPoolRuntimeActivationReadiness(f.db, sharedPolicy);
+      assert.equal(r.ready, true);
+      assert.equal(r.coverage.sharedResidualShopsCount, 2);
+
+      const act = await activatePoolRuntime(
+        f.db,
+        {
+          confirmed: true,
+          operationId: 'act-shared-ok',
+          approvalRef: 'OWNER-SHARED-RESIDUAL-20261126',
+          expectedRevision: r.revision,
+          expectedReadinessDigest: r.readinessDigest,
+          policy: sharedPolicy,
+        },
+        'owner-admin'
+      );
+      assert.equal(act.activated, true);
+      assert.equal(act.runtimeEnabled, true);
+      assert.equal(act.revision, 1);
+    } finally {
+      f.raw.close();
+    }
+  });
+
+  it('enforces readinessDigest determinism, staleness, idempotent replay, concurrency race, raw SQL trigger gates, and disable rollback guard', async () => {
+    const f = gateFixture();
+    try {
+      const { p1 } = await seedReadyState(f);
+
+      const r1 = await checkPoolRuntimeActivationReadiness(f.db);
+      const r2 = await checkPoolRuntimeActivationReadiness(f.db);
+      assert.equal(r1.ready, true);
+      assert.equal(r1.readinessDigest, r2.readinessDigest);
+      assert.match(r1.readinessDigest, /^[0-9a-f]{64}$/);
+      assert.equal(r1.revision, 0);
+
+      // Raw SQL enable without activation scope MUST fail closed with POOL_ACTIVATION_GATE_REQUIRED
+      assert.throws(() => f.raw.exec('UPDATE inventory_pool_runtime SET enabled = 1 WHERE singleton = 1'), /POOL_ACTIVATION_GATE_REQUIRED/);
+      assert.throws(() => f.raw.exec('INSERT INTO inventory_pool_runtime VALUES (1, 1)'), /POOL_ACTIVATION_GATE_REQUIRED/);
+
+      // Forged scope row without matching inventory_pool_runtime_activations row MUST fail closed
+      f.raw.exec("INSERT INTO inventory_pool_activation_scope(singleton, activation_id) VALUES (1, 'fake-act-id')");
+      assert.throws(() => f.raw.exec('UPDATE inventory_pool_runtime SET enabled = 1 WHERE singleton = 1'), /POOL_ACTIVATION_GATE_REQUIRED/);
+      f.raw.exec('DELETE FROM inventory_pool_activation_scope');
+
+      // Even if scope + activation audit are created in SQL, trg_pool_guard_runtime_enable enforces DB invariants
+      f.raw.exec('BEGIN');
+      try {
+        f.raw.prepare("INSERT INTO inventory_pool_runtime_activations VALUES('forged-act','forged-op',?,0,'{}','sql','REF',1)").run(r1.readinessDigest);
+        f.raw.exec("INSERT INTO inventory_pool_activation_scope VALUES(1,'forged-act')");
+        f.raw.exec("INSERT INTO inventory_pool_write_scope VALUES(1,'ADJUST')");
+        assert.throws(() => f.raw.exec('UPDATE inventory_pool_runtime SET enabled = 1 WHERE singleton = 1'), /STALE_WRITE_SCOPE/);
+        f.raw.exec('DELETE FROM inventory_pool_write_scope');
+        f.raw.exec("UPDATE inventory SET stock_quantity = 100 WHERE sku = 'SKU_ONE'");
+        assert.throws(() => f.raw.exec('UPDATE inventory_pool_runtime SET enabled = 1 WHERE singleton = 1'), /POOL_OVER_ALLOCATED/);
+      } finally {
+        f.raw.exec('ROLLBACK');
+      }
+
+      // Mutating stock after computing r1 changes readinessDigest -> stale activation rejected with 409 POOL_ACTIVATION_STALE
+      await f.ledger.adjustStockAtomic(f.db, {
+        idempotencyKey: 'bump-stock-1',
+        sku: 'SKU_TWO',
+        deltaPhysical: 5,
+        movementType: 'MANUAL_EDIT',
+        operatorId: 'admin',
+      });
+      const rFresh = await checkPoolRuntimeActivationReadiness(f.db);
+      assert.notEqual(rFresh.readinessDigest, r1.readinessDigest);
+
+      await assert.rejects(
+        () =>
+          activatePoolRuntime(
+            f.db,
+            {
+              confirmed: true,
+              operationId: 'act-stale-digest',
+              approvalRef: 'REF-STALE',
+              expectedRevision: 0,
+              expectedReadinessDigest: r1.readinessDigest,
+            },
+            'admin'
+          ),
+        /POOL_ACTIVATION_STALE/
+      );
+      assert.equal((f.raw.prepare('SELECT enabled FROM inventory_pool_runtime WHERE singleton=1').get() as any).enabled, 0);
+
+      // Stale revision rejected
+      await assert.rejects(
+        () =>
+          activatePoolRuntime(
+            f.db,
+            {
+              confirmed: true,
+              operationId: 'act-stale-rev',
+              approvalRef: 'REF-REV',
+              expectedRevision: 1,
+              expectedReadinessDigest: rFresh.readinessDigest,
+            },
+            'admin'
+          ),
+        /POOL_ACTIVATION_STALE/
+      );
+
+      // Concurrent activation race: exactly 1 succeeds, 1 rejects POOL_ACTIVATION_STALE, 0 orphan scope
+      const raceResults = await Promise.allSettled([
+        activatePoolRuntime(
+          f.db,
+          {
+            confirmed: true,
+            operationId: 'act-race-1',
+            approvalRef: 'REF-RACE-1',
+            expectedRevision: rFresh.revision,
+            expectedReadinessDigest: rFresh.readinessDigest,
+          },
+          'admin-a'
+        ),
+        activatePoolRuntime(
+          f.db,
+          {
+            confirmed: true,
+            operationId: 'act-race-2',
+            approvalRef: 'REF-RACE-2',
+            expectedRevision: rFresh.revision,
+            expectedReadinessDigest: rFresh.readinessDigest,
+          },
+          'admin-b'
+        ),
+      ]);
+      assert.equal(raceResults.filter((x) => x.status === 'fulfilled').length, 1);
+      assert.equal(raceResults.filter((x) => x.status === 'rejected').length, 1);
+      const rejectedReason = (raceResults.find((x) => x.status === 'rejected') as PromiseRejectedResult).reason;
+      assert.match(String(rejectedReason), /POOL_ACTIVATION_STALE/);
+      assert.equal((f.raw.prepare('SELECT COUNT(*) AS n FROM inventory_pool_runtime_activations').get() as any).n, 1);
+      assert.equal((f.raw.prepare('SELECT COUNT(*) AS n FROM inventory_pool_activation_scope').get() as any).n, 0);
+      assert.equal((f.raw.prepare('SELECT revision FROM inventory_pool_runtime_state WHERE singleton=1').get() as any).revision, 1);
+
+      const winningOp = (raceResults.find((x) => x.status === 'fulfilled') as PromiseFulfilledResult<any>).value.activation.operationId;
+      // Idempotent replay succeeds with replayed: true, different payload rejects 409 POOL_OPERATION_CONFLICT
+      const replay = await activatePoolRuntime(
+        f.db,
+        {
+          confirmed: true,
+          operationId: winningOp,
+          approvalRef: winningOp === 'act-race-1' ? 'REF-RACE-1' : 'REF-RACE-2',
+          expectedRevision: 0,
+          expectedReadinessDigest: rFresh.readinessDigest,
+        },
+        'admin-a'
+      );
+      assert.equal(replay.replayed, true);
+      await assert.rejects(
+        () =>
+          activatePoolRuntime(
+            f.db,
+            {
+              confirmed: true,
+              operationId: winningOp,
+              approvalRef: 'DIFFERENT-REF',
+              expectedRevision: 0,
+              expectedReadinessDigest: rFresh.readinessDigest,
+            },
+            'admin-a'
+          ),
+        /POOL_OPERATION_CONFLICT/
+      );
+
+      // Audit immutability triggers
+      assert.throws(() => f.raw.exec("UPDATE inventory_pool_runtime_activations SET approval_ref = 'TAMPERED'"), /POOL_ACTIVATION_AUDIT_IMMUTABLE/);
+      assert.throws(() => f.raw.exec('DELETE FROM inventory_pool_runtime_activations'), /POOL_ACTIVATION_AUDIT_IMMUTABLE/);
+
+      // Disable rollback guard BEFORE any reservations: succeeds! Then re-activation requires revision=1!
+      f.raw.exec('UPDATE inventory_pool_runtime SET enabled = 0 WHERE singleton = 1');
+      assert.equal((f.raw.prepare('SELECT enabled FROM inventory_pool_runtime WHERE singleton=1').get() as any).enabled, 0);
+      const rReact = await checkPoolRuntimeActivationReadiness(f.db);
+      assert.equal(rReact.revision, 1);
+      assert.equal(rReact.ready, true);
+      const reactivated = await activatePoolRuntime(
+        f.db,
+        {
+          confirmed: true,
+          operationId: 'act-reactivate-2',
+          approvalRef: 'REF-REACTIVATE',
+          expectedRevision: 1,
+          expectedReadinessDigest: rReact.readinessDigest,
+        },
+        'admin'
+      );
+      assert.equal(reactivated.revision, 2);
+      assert.equal(reactivated.runtimeEnabled, true);
+
+      // Create a pool reservation -> disable MUST now fail closed with POOL_RUNTIME_RECONCILIATION_REQUIRED!
+      f.raw.exec(`
+        INSERT INTO orders(id,shop_id,order_sn,channel,status,warehouse_status,created_at,updated_at)
+        VALUES ('ord-lock','sp-1','SN-LOCK','shopee','READY_TO_SHIP','CHO_XAC_NHAN',1,1);
+        INSERT INTO order_items(id,order_id,order_sn,sku,item_name,quantity,created_at,marketplace_item_id,marketplace_variant_id)
+        VALUES ('oi-lock','ord-lock','SN-LOCK','SP-1','Item 1',1,1,'1001','2001');
+      `);
+      await f.ledger.reservePoolOrderCandidate(f.db, 'ord-lock', 'admin');
+      assert.throws(() => f.raw.exec('UPDATE inventory_pool_runtime SET enabled = 0 WHERE singleton = 1'), /POOL_RUNTIME_RECONCILIATION_REQUIRED/);
+      assert.equal((f.raw.prepare('SELECT pool_id FROM inventory_order_reservations WHERE order_id=?').get('ord-lock') as any).pool_id, p1);
+    } finally {
+      f.raw.close();
+    }
+  });
+
+  it('exposes ADMIN-only no-store HTTP routes GET /pool-runtime/readiness and POST /pool-runtime/activate and recovers ambiguous timeout', async () => {
+    let throwAfterCommit = false;
+    const f = gateFixture({
+      hooks: {
+        failBatch: false,
+        throwAfterCommitWhen: (sqls) => throwAfterCommit && sqls.some((s) => s.includes('inventory_pool_runtime_activations')),
+      },
+    });
+    try {
+      await seedReadyState(f);
+      const req = (method: string, path: string, role?: string, body?: unknown, sub = 'owner-admin') =>
+        f.app.request(
+          '/api/v1/inventory' + path,
+          {
+            method,
+            headers: {
+              ...(role ? { 'X-Test-Role': role, 'X-Test-Sub': sub } : {}),
+              ...(body !== undefined ? { 'Content-Type': 'application/json' } : {}),
+            },
+            ...(body !== undefined ? { body: JSON.stringify(body) } : {}),
+          },
+          { DB: f.db }
+        );
+
+      // 401 & 403 RBAC + Cache-Control: no-store
+      const unauth = await req('GET', '/pool-runtime/readiness');
+      assert.equal(unauth.status, 401);
+      assert.equal(unauth.headers.get('Cache-Control'), 'no-store');
+      assert.equal((await req('GET', '/pool-runtime/readiness', 'WAREHOUSE_LEAD')).status, 403);
+      assert.equal((await req('POST', '/pool-runtime/activate', 'PACKER', {})).status, 403);
+
+      // Valid ADMIN readiness read
+      const readyRes = await req('GET', '/pool-runtime/readiness', 'ADMIN');
+      assert.equal(readyRes.status, 200);
+      assert.equal(readyRes.headers.get('Cache-Control'), 'no-store');
+      const readyData = ((await readyRes.json()) as any).data;
+      assert.equal(readyData.ready, true);
+      assert.equal(readyData.revision, 0);
+      assert.match(readyData.readinessDigest, /^[0-9a-f]{64}$/);
+
+      // Query policy support + invalid query fail-closed
+      assert.equal((await req('GET', '/pool-runtime/readiness?allowSharedResidual=false', 'ADMIN')).status, 200);
+      assert.equal((await req('GET', '/pool-runtime/readiness?policy=bad-json', 'ADMIN')).status, 400);
+
+      // Activate requires confirmed: true
+      const noConfirm = await req('POST', '/pool-runtime/activate', 'ADMIN', {
+        confirmed: false,
+        operationId: 'http-act-1',
+        approvalRef: 'OWNER-REF-1',
+        expectedRevision: 0,
+        expectedReadinessDigest: readyData.readinessDigest,
+      });
+      assert.equal(noConfirm.status, 400);
+      assert.equal(((await noConfirm.json()) as any).error.details.inventoryCode, 'CONFIRMATION_REQUIRED');
+
+      // Ambiguous timeout after commit recovers cleanly via idempotency replay!
+      throwAfterCommit = true;
+      const actRes = await req(
+        'POST',
+        '/pool-runtime/activate',
+        'ADMIN',
+        {
+          confirmed: true,
+          operationId: 'http-act-timeout',
+          approvalRef: 'OWNER-REF-HTTP',
+          expectedRevision: readyData.revision,
+          expectedReadinessDigest: readyData.readinessDigest,
+          approvedBy: 'spoofed-user',
+        },
+        'real-owner-sub'
+      );
+      throwAfterCommit = false;
+      assert.equal(actRes.status, 200);
+      assert.equal(actRes.headers.get('Cache-Control'), 'no-store');
+      const actJson = ((await actRes.json()) as any).data;
+      assert.equal(actJson.activated, true);
+      assert.equal(actJson.replayed, true);
+      assert.equal(actJson.runtimeEnabled, true);
+      assert.equal(actJson.revision, 1);
+      assert.equal(actJson.activation.approvedBy, 'real-owner-sub');
     } finally {
       f.raw.close();
     }

@@ -1,8 +1,10 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
-import { createHash } from 'node:crypto';
+import { spawnSync } from 'node:child_process';
+import { createHash, randomBytes } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import http from 'node:http';
+import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
@@ -436,6 +438,7 @@ describe('R39 Slice A — TikTok One-Click Dedicated Chrome Profile & Local Laun
       const launcher = createTikTokLocalLauncher({
         port: 0,
         profilesRoot,
+        noDefaultDpapi: true,
         backoffScheduleMs: [15, 20, 25],
         maxAttempts: 20,
         sleepFn: (ms) => new Promise((r) => setTimeout(r, ms)),
@@ -751,6 +754,7 @@ describe('R39 Slice A — TikTok One-Click Dedicated Chrome Profile & Local Laun
       const ttlLauncher = createTikTokLocalLauncher({
         port: 0,
         profilesRoot,
+        noDefaultDpapi: true,
         backoffScheduleMs: [15, 20],
         maxAttempts: 10,
         commitPayloadTtlMs: 40,
@@ -981,6 +985,7 @@ describe('R39 Slice A — TikTok One-Click Dedicated Chrome Profile & Local Laun
         const failLauncher = createTikTokLocalLauncher({
           port: 0,
           profilesRoot,
+          noDefaultDpapi: true,
           backoffScheduleMs: [15],
           chromeController: {
             ensureShopChromeTab(entry: any) {
@@ -1116,6 +1121,7 @@ describe('R39 Slice A — TikTok One-Click Dedicated Chrome Profile & Local Laun
         port: 0,
         profilesRoot,
         catalogCollectorKey: '',
+        noDefaultDpapi: true,
         readCatalogEnvelope: async () => {
           readCallsWhenUnconfigured++;
           throw new Error('MUST_NOT_RUN');
@@ -1478,4 +1484,524 @@ describe('R39 Slice A — TikTok One-Click Dedicated Chrome Profile & Local Laun
       await new Promise<void>((resolve) => server.close(() => resolve()));
     }
   });
+
+  it('T12: loads DPAPI secret via in-memory stdin/stdout pipe, exposes pid & secretSource on /health without leaks, and fails closed on invalid secrets', async () => {
+    const lifecycleScript = 'E:\\ShopHuyVan\\tools\\SHV_TEST_ARTIFACT_LIFECYCLE.ps1';
+    const bridgePs1 = path.resolve(import.meta.dirname, '../../ops/dev/start-tiktok-local-bridge.ps1');
+    const runId = `r39-p1-dpapi-${process.pid}-${Date.now().toString(36)}-${randomBytes(3).toString('hex')}`;
+    const psExe = process.env.SystemRoot
+      ? path.join(process.env.SystemRoot, 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe')
+      : 'powershell.exe';
+
+    let runRoot = '';
+    if (process.platform === 'win32' && existsSync(lifecycleScript)) {
+      const createRes = spawnSync(psExe, ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', lifecycleScript, '-Action', 'Create', '-RunId', runId], {
+        encoding: 'utf8',
+      });
+      assert.equal(createRes.status, 0, `Lifecycle Create failed: ${createRes.stderr || createRes.stdout}`);
+      runRoot = `E:\\ShopHuyVan\\output\\test-tmp\\${runId}`;
+    } else {
+      runRoot = makeTempProfilesRoot('dpapi-unit');
+    }
+
+    const rawDb = buildDb();
+    const { db } = makeCountingD1(rawDb);
+    const { bucket } = createR2();
+    const now = Date.now();
+    const DPAPI_SECRET = 'r39-p1-dpapi-catalog-secret-48chars-xyz987654321';
+
+    rawDb.exec(`
+      INSERT INTO shops (id, shop_id, channel, shop_name, auth_status, created_at, updated_at)
+      VALUES ('row_dpapi', '${SHOP_MAIN}', 'tiktok', 'Huy Van Official', 'ACTIVE', ${now}, ${now});
+    `);
+
+    const env = {
+      DB: db,
+      BUCKET: bucket,
+      OMIHUB_JWT_SECRET: JWT_SECRET,
+      OMIHUB_MASTER_ENCRYPTION_KEY: MASTER_KEY,
+      OMIHUB_ENFORCE_AUTH: 'true',
+      TIKTOK_BRIDGE_SECRET: BRIDGE_SECRET,
+      TIKTOK_CATALOG_BRIDGE_SECRET: DPAPI_SECRET,
+      ENVIRONMENT: 'test',
+    } as any;
+
+    const profilesRoot = path.join(runRoot, 'profiles');
+    const dpapiPath = path.join(runRoot, 'secrets', 'catalog-bridge.dpapi');
+    const corruptDpapiPath = path.join(runRoot, 'secrets', 'corrupt.dpapi');
+    mkdirSync(profilesRoot, { recursive: true });
+    mkdirSync(path.dirname(dpapiPath), { recursive: true });
+
+    const prevBridgeSecretEnv = process.env.TIKTOK_BRIDGE_SECRET;
+    const prevCatalogSecretEnv = process.env.OMIHUB_TIKTOK_CATALOG_BRIDGE_SECRET;
+    const prevLegacyCatalogEnv = process.env.TIKTOK_CATALOG_BRIDGE_SECRET;
+    const prevDpapiPathEnv = process.env.OMIHUB_TIKTOK_CATALOG_SECRET_DPAPI_PATH;
+
+    try {
+      process.env.TIKTOK_BRIDGE_SECRET = BRIDGE_SECRET;
+      delete process.env.OMIHUB_TIKTOK_CATALOG_BRIDGE_SECRET;
+      delete process.env.TIKTOK_CATALOG_BRIDGE_SECRET;
+      delete process.env.OMIHUB_TIKTOK_CATALOG_SECRET_DPAPI_PATH;
+
+      // 1. noDefaultDpapi and explicit empty secretDpapiPath -> secretSource='none', pid=process.pid
+      for (const opts of [{ noDefaultDpapi: true }, { secretDpapiPath: '' }]) {
+        const noneLauncher = createTikTokLocalLauncher({ port: 0, profilesRoot, ...opts });
+        const { port: nonePort } = await noneLauncher.listen();
+        try {
+          const health = (await (await fetch(`http://127.0.0.1:${nonePort}/health`, { headers: { Origin: ALLOWED_ORIGIN } })).json()) as any;
+          assert.equal(health.data.ok, true);
+          assert.equal(health.data.pid, process.pid);
+          assert.equal(health.data.secretSource, 'none');
+          assert.equal(health.data.catalogCollectorConfigured, false);
+          assert.equal(health.data.loopbackOnly, true);
+        } finally {
+          await noneLauncher.close();
+        }
+      }
+
+      // 2. Explicit collector key -> secretSource='env' without leaking key
+      const envLauncher = createTikTokLocalLauncher({
+        port: 0,
+        profilesRoot,
+        catalogCollectorKey: DPAPI_SECRET,
+        noDefaultDpapi: true,
+      });
+      const { port: envPort } = await envLauncher.listen();
+      try {
+        const rawHealth = await (await fetch(`http://127.0.0.1:${envPort}/health`, { headers: { Origin: ALLOWED_ORIGIN } })).text();
+        assert.equal(rawHealth.includes(DPAPI_SECRET), false);
+        const parsed = JSON.parse(rawHealth);
+        assert.equal(parsed.data.pid, process.pid);
+        assert.equal(parsed.data.secretSource, 'env');
+        assert.equal(parsed.data.catalogCollectorConfigured, true);
+      } finally {
+        await envLauncher.close();
+      }
+
+      // 3. Reject collector key equal to TIKTOK_BRIDGE_SECRET even from DPAPI decryptor
+      writeFileSync(corruptDpapiPath, Buffer.from('not-valid-dpapi-cipher-bytes'));
+
+      const sameSecretLauncher = createTikTokLocalLauncher({
+        port: 0,
+        profilesRoot,
+        secretDpapiPath: corruptDpapiPath,
+        dpapiDecryptFn: async () => BRIDGE_SECRET,
+      });
+      const { port: samePort } = await sameSecretLauncher.listen();
+      try {
+        const h = (await (await fetch(`http://127.0.0.1:${samePort}/health`, { headers: { Origin: ALLOWED_ORIGIN } })).json()) as any;
+        assert.equal(h.data.secretSource, 'none');
+        assert.equal(h.data.catalogCollectorConfigured, false);
+      } finally {
+        await sameSecretLauncher.close();
+      }
+
+      // Corrupt DPAPI file fails closed cleanly
+      const corruptLauncher = createTikTokLocalLauncher({
+        port: 0,
+        profilesRoot,
+        secretDpapiPath: corruptDpapiPath,
+      });
+      const { port: corruptPort } = await corruptLauncher.listen();
+      try {
+        const h = (await (await fetch(`http://127.0.0.1:${corruptPort}/health`, { headers: { Origin: ALLOWED_ORIGIN } })).json()) as any;
+        assert.equal(h.data.secretSource, 'none');
+        assert.equal(h.data.catalogCollectorConfigured, false);
+      } finally {
+        await corruptLauncher.close();
+      }
+
+      if (process.platform === 'win32') {
+        // 4. Short secret rejected on store
+        const shortStore = spawnSync(
+          psExe,
+          ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', bridgePs1, '-StoreProtectedSecretFromStdin', '-ProtectedSecretPath', dpapiPath],
+          { input: 'too-short-secret', encoding: 'utf8' }
+        );
+        assert.notEqual(shortStore.status, 0);
+        assert.equal((shortStore.stdout + shortStore.stderr).includes('too-short-secret'), false);
+        assert.equal(existsSync(dpapiPath), false);
+
+        // 5. Store valid DPAPI secret via stdin -> load in launcher via secretDpapiPath & authenticate sync-catalog
+        const storeRes = spawnSync(
+          psExe,
+          ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', bridgePs1, '-StoreProtectedSecretFromStdin', '-ProtectedSecretPath', dpapiPath],
+          { input: DPAPI_SECRET, encoding: 'utf8' }
+        );
+        assert.equal(storeRes.status, 0, `Store failed: ${storeRes.stderr || storeRes.stdout}`);
+        assert.match(storeRes.stdout, /TIKTOK_CATALOG_SECRET_PROTECTED=STORED path=/);
+        assert.equal(storeRes.stdout.includes(DPAPI_SECRET), false);
+        assert.equal(readFileSync(dpapiPath).toString('utf8').includes(DPAPI_SECRET), false);
+
+        const registryPayload = {
+          code: 0,
+          data: { sellers_data: { group: { global_seller: { seller_map: [{ seller_id: SHOP_MAIN, region: 'VN', is_visible: true, shop_name: 'Huy Van Official' }] } } } },
+        };
+        const stockPayload = {
+          code: 0,
+          data: {
+            total_sku_count: 1,
+            skus: [
+              {
+                sku_id: '81001',
+                product_id: '71001',
+                product_title: 'Sản phẩm DPAPI',
+                seller_sku: 'SHV-DPAPI-1',
+                properties: [],
+                images: [{ thumb_url_list: ['https://example.test/dpapi.png'] }],
+                warehouse_stock_list: [{ warehouse_id: 'wh1', warehouse_name: 'HCM', total_quantity: 5, in_shop_stock: 5 }],
+                open_quantity: 5,
+                warehouse_total_quantity: 5,
+                status: 2,
+              },
+            ],
+          },
+        };
+
+        const dpapiLauncher = createTikTokLocalLauncher({
+          port: 0,
+          profilesRoot,
+          apiBaseUrl: 'http://127.0.0.1:8787',
+          secretDpapiPath: dpapiPath,
+          readCatalogEnvelope: async (opts: any) =>
+            buildObservedCatalogEnvelope(stockPayload, registryPayload, {
+              shopId: opts.shopId,
+              expectedPage: opts.expectedPage,
+              expectedRevision: opts.expectedRevision,
+              restart: opts.restart,
+              endpoint: opts.endpoint,
+              pageSize: opts.pageSize,
+            }),
+          catalogFetcher: async (url: string, init: any) => {
+            const parsedUrl = new URL(String(url));
+            return app.fetch(
+              new Request(`https://omihub.test${parsedUrl.pathname}${parsedUrl.search}`, {
+                method: init?.method || 'POST',
+                headers: init?.headers,
+                body: init?.body,
+              }),
+              env
+            );
+          },
+        });
+        dpapiLauncher.registry.ensureEntry(SHOP_MAIN);
+        const { port: dpapiPort } = await dpapiLauncher.listen();
+        try {
+          const rawHealth = await (await fetch(`http://127.0.0.1:${dpapiPort}/health`, { headers: { Origin: ALLOWED_ORIGIN } })).text();
+          assert.equal(rawHealth.includes(DPAPI_SECRET), false);
+          const hJson = JSON.parse(rawHealth);
+          assert.equal(hJson.data.pid, process.pid);
+          assert.equal(hJson.data.secretSource, 'dpapi');
+          assert.equal(hJson.data.catalogCollectorConfigured, true);
+          assert.equal(hJson.data.loopbackOnly, true);
+
+          const syncRes = await fetch(`http://127.0.0.1:${dpapiPort}/api/local/tiktok/sync-catalog`, {
+            method: 'POST',
+            headers: { Origin: ALLOWED_ORIGIN, 'Content-Type': 'application/json' },
+            body: JSON.stringify({ shopId: SHOP_MAIN, pageSize: 10, maxPages: 1 }),
+          });
+          assert.equal(syncRes.status, 200);
+          const syncText = await syncRes.text();
+          assert.equal(syncText.includes(DPAPI_SECRET), false);
+          assert.equal(JSON.parse(syncText).data.variantCount, 1);
+        } finally {
+          await dpapiLauncher.close();
+        }
+
+        // 6. Env OMIHUB_TIKTOK_CATALOG_SECRET_DPAPI_PATH works when secret env vars are unset
+        process.env.OMIHUB_TIKTOK_CATALOG_SECRET_DPAPI_PATH = dpapiPath;
+        const envPathLauncher = createTikTokLocalLauncher({ port: 0, profilesRoot });
+        const { port: envPathPort } = await envPathLauncher.listen();
+        try {
+          const eph = (await (await fetch(`http://127.0.0.1:${envPathPort}/health`, { headers: { Origin: ALLOWED_ORIGIN } })).json()) as any;
+          assert.equal(eph.data.secretSource, 'dpapi');
+          assert.equal(eph.data.catalogCollectorConfigured, true);
+        } finally {
+          await envPathLauncher.close();
+        }
+
+        // 7. Env var collector secret overrides DPAPI path
+        process.env.OMIHUB_TIKTOK_CATALOG_BRIDGE_SECRET = 'r39-env-override-secret-32chars-123456';
+        const overrideLauncher = createTikTokLocalLauncher({ port: 0, profilesRoot, secretDpapiPath: dpapiPath });
+        const { port: overridePort } = await overrideLauncher.listen();
+        try {
+          const oh = (await (await fetch(`http://127.0.0.1:${overridePort}/health`, { headers: { Origin: ALLOWED_ORIGIN } })).json()) as any;
+          assert.equal(oh.data.secretSource, 'env');
+          assert.equal(oh.data.catalogCollectorConfigured, true);
+        } finally {
+          await overrideLauncher.close();
+        }
+      }
+    } finally {
+      if (prevBridgeSecretEnv === undefined) delete process.env.TIKTOK_BRIDGE_SECRET;
+      else process.env.TIKTOK_BRIDGE_SECRET = prevBridgeSecretEnv;
+      if (prevCatalogSecretEnv === undefined) delete process.env.OMIHUB_TIKTOK_CATALOG_BRIDGE_SECRET;
+      else process.env.OMIHUB_TIKTOK_CATALOG_BRIDGE_SECRET = prevCatalogSecretEnv;
+      if (prevLegacyCatalogEnv === undefined) delete process.env.TIKTOK_CATALOG_BRIDGE_SECRET;
+      else process.env.TIKTOK_CATALOG_BRIDGE_SECRET = prevLegacyCatalogEnv;
+      if (prevDpapiPathEnv === undefined) delete process.env.OMIHUB_TIKTOK_CATALOG_SECRET_DPAPI_PATH;
+      else process.env.OMIHUB_TIKTOK_CATALOG_SECRET_DPAPI_PATH = prevDpapiPathEnv;
+      rawDb.close();
+      if (process.platform === 'win32' && existsSync(lifecycleScript)) {
+        spawnSync(psExe, ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', lifecycleScript, '-Action', 'Cleanup', '-RunId', runId], {
+          encoding: 'utf8',
+        });
+      } else if (existsSync(runRoot)) {
+        rmSync(runRoot, { recursive: true, force: true });
+      }
+    }
+  });
+
+  if (process.platform === 'win32') {
+    it('T13: start-tiktok-local-bridge.ps1 persists detached node.exe after starter exit, loads DPAPI secret, handles ALREADY_RUNNING/-Status/-Restart/-Stop, and leaks zero secrets', async () => {
+      const lifecycleScript = 'E:\\ShopHuyVan\\tools\\SHV_TEST_ARTIFACT_LIFECYCLE.ps1';
+      const bridgePs1 = path.resolve(import.meta.dirname, '../../ops/dev/start-tiktok-local-bridge.ps1');
+      const runId = `r39-p1-ps1-${process.pid}-${Date.now().toString(36)}-${randomBytes(3).toString('hex')}`;
+      const psExe = process.env.SystemRoot
+        ? path.join(process.env.SystemRoot, 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe')
+        : 'powershell.exe';
+
+      assert.equal(existsSync(lifecycleScript), true, 'SHV_TEST_ARTIFACT_LIFECYCLE.ps1 must exist');
+      const createRes = spawnSync(psExe, ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', lifecycleScript, '-Action', 'Create', '-RunId', runId], {
+        encoding: 'utf8',
+      });
+      assert.equal(createRes.status, 0, `Lifecycle Create failed: ${createRes.stderr || createRes.stdout}`);
+      const runRoot = `E:\\ShopHuyVan\\output\\test-tmp\\${runId}`;
+
+      const allocateFreePort = async (): Promise<number> => {
+        for (let attempt = 0; attempt < 15; attempt++) {
+          const probe = net.createServer();
+          await new Promise<void>((resolve) => probe.listen(0, '127.0.0.1', () => resolve()));
+          const candidate = (probe.address() as any).port as number;
+          await new Promise<void>((resolve) => probe.close(() => resolve()));
+          if (candidate >= 20000 && candidate !== 19510 && candidate !== 19422 && candidate !== 19521) {
+            return candidate;
+          }
+        }
+        throw new Error('Failed to allocate isolated loopback test port');
+      };
+
+      const isolatedPort = await allocateFreePort();
+      const profilesRoot = path.join(runRoot, 'profiles');
+      const logsDir = path.join(runRoot, 'logs');
+      const dpapiPath = path.join(runRoot, 'secrets', 'bridge.dpapi');
+      const pidFile = path.join(logsDir, `tiktok-local-launcher-${isolatedPort}.pid`);
+      const logFile = path.join(logsDir, `tiktok-local-launcher-${isolatedPort}.log`);
+      const errLogFile = path.join(logsDir, `tiktok-local-launcher-${isolatedPort}.err.log`);
+      const SECRET_VAL = `r39-p1-detached-dpapi-secret-${randomBytes(12).toString('hex')}`;
+      const trackedPids = new Set<number>();
+
+      const cleanEnv: NodeJS.ProcessEnv = { ...process.env };
+      delete cleanEnv.OMIHUB_TIKTOK_CATALOG_BRIDGE_SECRET;
+      delete cleanEnv.TIKTOK_CATALOG_BRIDGE_SECRET;
+      delete cleanEnv.OMIHUB_TIKTOK_CATALOG_SECRET_DPAPI_PATH;
+      delete cleanEnv.TIKTOK_BRIDGE_SECRET;
+
+      const runBridgePs1 = (args: string[], input?: string) =>
+        spawnSync(psExe, ['-NoLogo', '-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', bridgePs1, ...args], {
+          encoding: 'utf8',
+          env: cleanEnv,
+          ...(input !== undefined ? { input } : {}),
+        });
+
+      const httpGetHealth = (portNum: number) =>
+        new Promise<{ status: number; text: string; json: any }>((resolve, reject) => {
+          const req = http.request(
+            {
+              hostname: '127.0.0.1',
+              port: portNum,
+              path: '/health',
+              method: 'GET',
+              agent: false,
+              headers: { Origin: ALLOWED_ORIGIN, Connection: 'close' },
+            },
+            (res) => {
+              const chunks: Buffer[] = [];
+              res.on('data', (c) => chunks.push(c));
+              res.on('end', () => {
+                const text = Buffer.concat(chunks).toString('utf8');
+                resolve({ status: res.statusCode || 0, text, json: JSON.parse(text || '{}') });
+              });
+            }
+          );
+          req.setTimeout(3000, () => req.destroy(new Error('HEALTH_TIMEOUT')));
+          req.on('error', reject);
+          req.end();
+        });
+
+      const isPidAlive = (pid: number) => {
+        if (!Number.isInteger(pid) || pid <= 0) return false;
+        try {
+          process.kill(pid, 0);
+          return true;
+        } catch {
+          return false;
+        }
+      };
+
+      try {
+        // 1. Store protected secret via stdin
+        const storeRes = runBridgePs1(['-StoreProtectedSecretFromStdin', '-ProtectedSecretPath', dpapiPath], SECRET_VAL);
+        assert.equal(storeRes.status, 0, `Store failed: ${storeRes.stderr || storeRes.stdout}`);
+        assert.match(storeRes.stdout, /TIKTOK_CATALOG_SECRET_PROTECTED=STORED path=/);
+        assert.equal((storeRes.stdout + storeRes.stderr).includes(SECRET_VAL), false);
+        assert.equal(readFileSync(dpapiPath).toString('utf8').includes(SECRET_VAL), false);
+
+        // 2. Read-only -Status before start
+        const preStatusRes = runBridgePs1(['-Status', '-Port', String(isolatedPort), '-LogsDir', logsDir]);
+        assert.equal(preStatusRes.status, 0, preStatusRes.stderr);
+        const preStatus = JSON.parse(preStatusRes.stdout.trim());
+        assert.equal(preStatus.status, 'STOPPED');
+        assert.equal(preStatus.marker, 'TIKTOK_LOCAL_BRIDGE_STATUS=STOPPED');
+        assert.equal(preStatus.port, isolatedPort);
+
+        // 3. Seed stale PID file before start to confirm cleanup
+        mkdirSync(logsDir, { recursive: true });
+        writeFileSync(pidFile, '999999\n', 'ascii');
+
+        // 4. Start detached; starter PowerShell exits completely before we probe /health
+        const startRes = runBridgePs1([
+          '-Port', String(isolatedPort),
+          '-ProfilesRoot', profilesRoot,
+          '-ProtectedSecretPath', dpapiPath,
+          '-LogsDir', logsDir,
+        ]);
+        assert.equal(startRes.status, 0, `Start failed: ${startRes.stderr || startRes.stdout}`);
+        const startMatch = startRes.stdout.match(
+          new RegExp(`TIKTOK_LOCAL_BRIDGE_STATUS=STARTED port=${isolatedPort} pid=(\\d+) secretSource=dpapi`)
+        );
+        assert.ok(startMatch, `Unexpected start output: ${startRes.stdout}`);
+        trackedPids.add(Number(startMatch[1]));
+        assert.equal((startRes.stdout + startRes.stderr).includes(SECRET_VAL), false);
+
+        const healthRes = await httpGetHealth(isolatedPort);
+        assert.equal(healthRes.status, 200);
+        const healthRaw = healthRes.text;
+        assert.equal(healthRaw.includes(SECRET_VAL), false);
+        const healthJson = healthRes.json;
+        assert.equal(healthJson.data.ok, true);
+        assert.equal(healthJson.data.catalogCollectorConfigured, true);
+        assert.equal(healthJson.data.secretSource, 'dpapi');
+        assert.equal(healthJson.data.loopbackOnly, true);
+        assert.equal(healthJson.data.port, isolatedPort);
+        const firstPid = Number(healthJson.data.pid);
+        assert.ok(Number.isInteger(firstPid) && firstPid > 0);
+        trackedPids.add(firstPid);
+        assert.equal(isPidAlive(firstPid), true, 'Detached node.exe MUST stay alive after starter PowerShell exits');
+        assert.equal(Number(readFileSync(pidFile, 'ascii').trim()), firstPid);
+
+        // Verify CommandLine of detached node.exe has zero secrets
+        const cimCheck = spawnSync(
+          psExe,
+          ['-NoProfile', '-Command', `(Get-CimInstance Win32_Process -Filter "ProcessId=${firstPid}").CommandLine`],
+          { encoding: 'utf8' }
+        );
+        assert.equal(cimCheck.status, 0);
+        assert.ok(cimCheck.stdout.includes(`--port ${isolatedPort}`));
+        assert.equal(cimCheck.stdout.includes(SECRET_VAL), false);
+
+        // 5. -Status while running
+        const runStatusRes = runBridgePs1(['-Status', '-Port', String(isolatedPort), '-LogsDir', logsDir]);
+        assert.equal(runStatusRes.status, 0, runStatusRes.stderr);
+        const runStatus = JSON.parse(runStatusRes.stdout.trim());
+        assert.equal(runStatus.status, 'RUNNING');
+        assert.equal(runStatus.marker, 'TIKTOK_LOCAL_BRIDGE_STATUS=RUNNING');
+        assert.equal(runStatus.pid, firstPid);
+        assert.equal(runStatus.pidAlive, true);
+        assert.equal(runStatus.catalogCollectorConfigured, true);
+        assert.equal(runStatus.secretSource, 'dpapi');
+
+        // 6. Duplicate start returns ALREADY_RUNNING without spawning a second process
+        const dupRes = runBridgePs1([
+          '-Port', String(isolatedPort),
+          '-ProfilesRoot', profilesRoot,
+          '-ProtectedSecretPath', dpapiPath,
+          '-LogsDir', logsDir,
+        ]);
+        assert.equal(dupRes.status, 0, dupRes.stderr);
+        assert.match(dupRes.stdout, new RegExp(`TIKTOK_LOCAL_BRIDGE_STATUS=ALREADY_RUNNING port=${isolatedPort}`));
+        const healthAfterDup = (await httpGetHealth(isolatedPort)).json;
+        assert.equal(healthAfterDup.data.pid, firstPid);
+
+        // 7. -Restart stops old process, spawns a new detached process, and recovers DPAPI secret
+        const restartRes = runBridgePs1([
+          '-Restart',
+          '-Port', String(isolatedPort),
+          '-ProfilesRoot', profilesRoot,
+          '-ProtectedSecretPath', dpapiPath,
+          '-LogsDir', logsDir,
+        ]);
+        assert.equal(restartRes.status, 0, `Restart failed: ${restartRes.stderr || restartRes.stdout}`);
+        const restartMatch = restartRes.stdout.match(
+          new RegExp(`TIKTOK_LOCAL_BRIDGE_STATUS=STARTED port=${isolatedPort} pid=(\\d+) secretSource=dpapi`)
+        );
+        assert.ok(restartMatch, `Unexpected restart output: ${restartRes.stdout}`);
+        trackedPids.add(Number(restartMatch[1]));
+        const healthAfterRestart = (await httpGetHealth(isolatedPort)).json;
+        const restartedPid = Number(healthAfterRestart.data.pid);
+        assert.ok(Number.isInteger(restartedPid) && restartedPid > 0);
+        trackedPids.add(restartedPid);
+        assert.notEqual(restartedPid, firstPid);
+        assert.equal(isPidAlive(firstPid), false, 'Previous process must exit on -Restart');
+        assert.equal(isPidAlive(restartedPid), true, 'Restarted process must stay alive');
+        assert.equal(healthAfterRestart.data.catalogCollectorConfigured, true);
+        assert.equal(healthAfterRestart.data.secretSource, 'dpapi');
+
+        // 8. -Stop cleanly terminates bridge, deletes PID file, and leaves port offline
+        const stopRes = runBridgePs1(['-Stop', '-Port', String(isolatedPort), '-LogsDir', logsDir]);
+        assert.equal(stopRes.status, 0, stopRes.stderr);
+        assert.match(stopRes.stdout, new RegExp(`TIKTOK_LOCAL_BRIDGE_STATUS=STOPPED port=${isolatedPort}`));
+        assert.equal(isPidAlive(restartedPid), false, 'Process must be terminated after -Stop');
+        assert.equal(existsSync(pidFile), false);
+        await assert.rejects(() => httpGetHealth(isolatedPort));
+
+        const postStopStatusRes = runBridgePs1(['-Status', '-Port', String(isolatedPort), '-LogsDir', logsDir]);
+        assert.equal(postStopStatusRes.status, 0);
+        assert.equal(JSON.parse(postStopStatusRes.stdout.trim()).status, 'STOPPED');
+
+        // 9. Empty -ProtectedSecretPath passes --no-default-dpapi -> starts cleanly with secretSource='none'
+        const noDpapiStart = runBridgePs1([
+          '-Port', String(isolatedPort),
+          '-ProfilesRoot', profilesRoot,
+          '-ProtectedSecretPath', '',
+          '-LogsDir', logsDir,
+        ]);
+        assert.equal(noDpapiStart.status, 0, `No-DPAPI start failed: ${noDpapiStart.stderr || noDpapiStart.stdout}`);
+        const noDpapiMatch = noDpapiStart.stdout.match(
+          new RegExp(`TIKTOK_LOCAL_BRIDGE_STATUS=STARTED port=${isolatedPort} pid=(\\d+) secretSource=none`)
+        );
+        assert.ok(noDpapiMatch, `Unexpected no-dpapi output: ${noDpapiStart.stdout}`);
+        trackedPids.add(Number(noDpapiMatch[1]));
+        const noDpapiHealth = (await httpGetHealth(isolatedPort)).json;
+        assert.equal(noDpapiHealth.data.secretSource, 'none');
+        assert.equal(noDpapiHealth.data.catalogCollectorConfigured, false);
+        const noDpapiStop = runBridgePs1(['-Stop', '-Port', String(isolatedPort), '-LogsDir', logsDir]);
+        assert.equal(noDpapiStop.status, 0, noDpapiStop.stderr);
+
+        // 10. Zero plaintext secrets in log files
+        if (existsSync(logFile)) {
+          const logTxt = readFileSync(logFile, 'utf8');
+          assert.ok(logTxt.includes('OMIHUB_TIKTOK_LOCAL_LAUNCHER_READY'));
+          assert.equal(logTxt.includes(SECRET_VAL), false);
+        }
+        if (existsSync(errLogFile)) {
+          assert.equal(readFileSync(errLogFile, 'utf8').includes(SECRET_VAL), false);
+        }
+      } finally {
+        runBridgePs1(['-Stop', '-Port', String(isolatedPort), '-LogsDir', logsDir]);
+        for (const pid of trackedPids) {
+          if (isPidAlive(pid)) {
+            spawnSync(
+              psExe,
+              ['-NoProfile', '-Command', `if ((Get-CimInstance Win32_Process -Filter "ProcessId=${pid}" -ErrorAction SilentlyContinue).CommandLine -match 'tiktok-local-launcher\\.mjs') { Stop-Process -Id ${pid} -Force -ErrorAction SilentlyContinue }`],
+              { encoding: 'utf8' }
+            );
+          }
+        }
+        spawnSync(psExe, ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', lifecycleScript, '-Action', 'Cleanup', '-RunId', runId], {
+          encoding: 'utf8',
+        });
+      }
+    });
+  }
 });
