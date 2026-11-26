@@ -11,9 +11,6 @@ import {
   storePlatformReportFile,
   ensurePlatformReportStorageColumns
 } from '../../core/operations/report-storage-core.js'
-import { listReportLaneCapabilities } from '../../core/operations/report-lane-capability-core.js'
-import { getReportDataLane } from '../../core/operations/report-data-lane-core.js';
-import { normalizeShopeeIncomeReport } from '../../handlers/shopee-income-report.js'
 
 function absoluteReportNumberOrNull(data, key) {
   const value = reportNumberOrNull(data, key)
@@ -172,11 +169,11 @@ async function uploadReport(request, env, cors) {
       return Response.json({ status: 'error', error: 'parsed_json_invalid', message: String(error?.message || error) }, { status: 422, headers: cors })
     }
   } else if (parsedJson && platformKey === 'shopee' && reportTypeKey === 'income' && ext !== 'pdf') {
-    try {
-      parsed = normalizeShopeeIncomeReport(JSON.parse(parsedJson))
-    } catch (error) {
-      return Response.json({ status: 'error', error: 'shopee_income_parser_invalid', message: String(error?.message || error) }, { status: 422, headers: cors })
-    }
+    return Response.json({
+      status: 'error',
+      code: 'shopee_income_parser_retired',
+      error: 'Báo cáo doanh thu Shopee đã được chuyển sang OmiHub Core (#analytics).'
+    }, { status: 410, headers: cors })
   } else if (ext === 'pdf') {
     const clientText = formData.get('pdf_text') || ''
     const text = clientText.length > 50 ? clientText : await extractPdfText(bytes)
@@ -407,12 +404,7 @@ async function getOperationCosts(request, env, cors) {
 }
 
 async function getReportCapabilities(request, env, cors) {
-  const url = new URL(request.url)
-  const result = await listReportLaneCapabilities(env, {
-    platform: url.searchParams.get('platform') || '',
-    limit: 300
-  })
-  return Response.json({ status: 'ok', ...result }, { headers: cors })
+  return Response.json({ status: 'ok', capabilities: [] }, { headers: cors })
 }
 
 async function createReportBackfillRun(request, env, cors) {
@@ -431,29 +423,11 @@ async function getReports(request, env, cors) {
   const url = new URL(request.url)
   const mode = String(url.searchParams.get('mode') || '').trim().toLowerCase()
   if (mode === 'data_lane') {
-    const format = String(url.searchParams.get('format') || '').trim().toLowerCase()
-    if (format === 'csv') {
-      return Response.json({
-        status: 'error',
-        code: 'report_download_retired_to_s2a',
-        error: 'Tinh nang xuat CSV bao cao san (don hang, doanh thu, chi phi) da duoc chuyen han sang du an S2A. ShopHuyVan khong con xuat file bao cao.'
-      }, { status: 410, headers: cors })
-    }
-    const result = await getReportDataLane(env, {
-      platform: url.searchParams.get('platform') || '',
-      report_key: url.searchParams.get('report_key') || '',
-      from: url.searchParams.get('from') || '',
-      to: url.searchParams.get('to') || '',
-      shop: url.searchParams.getAll('shop'),
-      limit: url.searchParams.get('limit') || ''
-    })
-
-    if (result.status !== 'ok') {
-      return Response.json(result, { status: 400, headers: cors })
-    }
-
-
-    return Response.json(result, { headers: cors })
+    return Response.json({
+      status: 'error',
+      code: 'data_lane_retired_to_omihub',
+      error: 'Report data lane has been retired to OmiHub Core'
+    }, { status: 410, headers: cors })
   }
 
   const conds = ['1=1']

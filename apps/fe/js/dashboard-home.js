@@ -1,7 +1,7 @@
 (function () {
   const API = window.SHV_API || 'https://huyvan-worker-api.nghiemchihuy.workers.dev'
   const modules = [
-    { title: 'Báo cáo', sub: 'Lợi nhuận', href: 'pages/profit-dashboard.html', icon: 'chart-no-axes-column-increasing', tone: 'green' },
+    { title: 'Báo cáo', sub: 'Lợi nhuận', href: '/dashboard#analytics', icon: 'chart-no-axes-column-increasing', tone: 'green' },
     { title: 'Đơn bán', sub: 'OMS', href: 'pages/oms-dashboard.html', icon: 'package-check', tone: 'blue' },
     { title: 'Shop', sub: 'Sản phẩm', href: 'pages/admin-products.html', icon: 'store', tone: 'slate' },
     { title: 'Nhập hàng', sub: 'Mua hàng', href: 'pages/admin-purchase.html', icon: 'ship', tone: 'orange' },

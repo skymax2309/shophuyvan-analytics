@@ -2,7 +2,7 @@
 import { getFilters, buildWhere }        from './utils/filters.js'
 import { getCostSettings, calcProfit }   from './utils/db.js'
 import { handleShopsWarehouse } from './routes/shops/index.js'
-import { exportOrders, recalcCost, cleanupOrderFeePhase1, handleTiktokSellerCenterFinance, handleShopeeSellerCenterDetail, handleManualOrderBackfill, handleOffMarketOrderRoutes, importOrdersV2, normalizeOrderWorkflowStatuses, getOrders, getOrderFilterOptions, getOrderChanges, updateOmsStatus, normalizeOmsStatusPair } from './routes/orders/index.js'
+import { exportOrders, recalcCost, cleanupOrderFeePhase1, handleShopeeSellerCenterDetail, handleManualOrderBackfill, handleOffMarketOrderRoutes, importOrdersV2, normalizeOrderWorkflowStatuses, getOrders, getOrderFilterOptions, getOrderChanges, updateOmsStatus, normalizeOmsStatusPair } from './routes/orders/index.js'
 import { dashboard, revenueByDay, profitByDay } from './routes/dashboard/index.js'
 import { uniqueSkus, topSku, topProduct, topShop, topPlatform,
          cancelStats, priceCalc, topSkuFull } from './routes/dashboard/dashboard-aux.js'
@@ -13,14 +13,11 @@ import { handleBotSettings } from './routes/bot/index.js'
 import { getApiShops, handleApiOrderSync, handleApiStatusSync, handleBackfillMissingOrderItems, handleBuyerCancellationDecision, syncApiOrders, syncApiOrderStatuses, syncAdsCampaignSnapshots, syncLazadaReverseOrders, syncShopeeReturns } from './routes/api/index.js'
 import { backfillEligibleLabels, getOrderLabel, getLabelStatus, refreshOrderLabel, recordLabelFile } from './routes/labels/index.js'
 import { listShopeeSellerCenterDetailEligibleOrders, queueShopeeSellerCenterDetailJobs } from './core/orders/shopee-seller-center-detail-core.js'
-import { listTiktokSellerCenterFinanceEligibleOrders, queueTiktokSellerCenterFinanceJobs } from './core/orders/tiktok-seller-center-finance-core.js'
 import { handleShopeeMarketplaceWebhook, handleLazadaMarketplaceWebhook, handleWebhookEventsStatus, handleWebhookSyncQueue } from './routes/marketplace/index.js'
 import { handleAdvancedApiFeatures } from './routes/api/features.js'
 import { handleAdvancedModules } from './routes/api/modules.js'
 import { handleChat } from './routes/marketplace-chat/index.js'
 import { handleAds } from './routes/ads/index.js'
-import { handleIncome } from './routes/finance/income.js'
-import { handleOrderAnalytics } from './routes/order-analytics/index.js'
 import { handleReturns } from './routes/returns/index.js'
 import { handleReviews } from './routes/reviews/index.js'
 import { handleTopPicks } from './routes/top-picks/index.js'
@@ -39,7 +36,6 @@ import { parseInvoiceLocal, saveInvoice, listInvoices, getInvoiceFile,
          updateCostPrices, getSkuMap, getSkuGroups, saveSkuGroup,
          updateGroupPrice, deleteSkuGroup, deleteInvoice } from './routes/finance/invoices.js'
 import { getInvoicesOverview } from './routes/finance/invoice-overview.js'
-import { handleAnnualFinanceSummary } from './routes/finance/annual-summary.js'
 import {
   ACTIVE_PENDING_OPERATIONAL_STATUSES,
   ACTIVE_PENDING_ORDER_WINDOW_DAYS,
@@ -67,7 +63,6 @@ import { handleFileWorkerRoutes } from './worker-router/file-routes.js'
 const WORKER_ROUTE_DEPS = {
   handleShopsWarehouse,
   importOrdersV2,
-  handleTiktokSellerCenterFinance,
   handleShopeeSellerCenterDetail,
   handleManualOrderBackfill,
   handleApiOrderSync,
@@ -78,8 +73,6 @@ const WORKER_ROUTE_DEPS = {
   handleChat,
   handleVideo,
   handleAds,
-  handleIncome,
-  handleOrderAnalytics,
   handleReturns,
   handleReviews,
   handleTopPicks,
@@ -137,7 +130,6 @@ const WORKER_ROUTE_DEPS = {
   handleCustomerRisk,
   handleExternalApi,
   handleOffMarketOrderRoutes,
-  handleAnnualFinanceSummary,
   handleCoreData,
   handleShopeeDiagnostics,
   uploadReport,
@@ -159,8 +151,6 @@ const WORKER_ROUTE_DEPS = {
   recordLabelFile,
   listShopeeSellerCenterDetailEligibleOrders,
   queueShopeeSellerCenterDetailJobs,
-  listTiktokSellerCenterFinanceEligibleOrders,
-  queueTiktokSellerCenterFinanceJobs,
   getAdminUserFromRequest,
   cleanText,
   ensurePackingVideosTable,

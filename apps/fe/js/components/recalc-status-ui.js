@@ -25,9 +25,7 @@
     const id = 'shv-recalc-status-' + context;
     let panel = document.getElementById(id);
     if (panel) return panel;
-    const header = document.querySelector(
-      context === 'dashboard' ? '.profit-dashboard-header' : '.oms-workspace-header'
-    );
+    const header = document.querySelector('.oms-workspace-header') || document.querySelector('.shv-workspace-header');
     if (!header) return null;
     panel = document.createElement('section');
     panel.id = id;
@@ -145,11 +143,9 @@
   root.ShvRecalcStatus = Object.freeze({ mount, update, fromResponse, isServerConfirmed });
   if (document.readyState === 'loading') {
     document.addEventListener('DOMContentLoaded', () => {
-      if (document.querySelector('.profit-dashboard-header')) update({ context: 'dashboard', state: 'idle' });
       if (document.querySelector('.oms-workspace-header')) update({ context: 'oms', state: 'idle' });
     }, { once: true });
   } else {
-    if (document.querySelector('.profit-dashboard-header')) update({ context: 'dashboard', state: 'idle' });
     if (document.querySelector('.oms-workspace-header')) update({ context: 'oms', state: 'idle' });
   }
 })(window);

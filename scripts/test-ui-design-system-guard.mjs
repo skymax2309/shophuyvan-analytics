@@ -216,7 +216,6 @@ assertIncludesAll(
     "product: new Set(['operations', 'product', 'customer'])",
     "growth: new Set(['operations', 'growth', 'customer'])",
     "'oms-dashboard': 'workspace'",
-    "'profit-dashboard': 'workspace'",
     "'dashboard-video': 'growth'",
     "'cctv-packing': 'growth'",
     "'cctv-ghi-hinh': 'growth'",
@@ -263,7 +262,6 @@ assertIncludesAll(
   sidebarPath
 )
 for (const entry of [
-  { page: 'profit-dashboard', href: '/pages/profit-dashboard.html' },
   { page: 'ads', href: '/pages/ads.html' },
   { page: 'promotions', href: '/pages/promotions.html' },
   { page: 'dashboard-video', href: '/pages/dashboard_video.html' },
@@ -282,27 +280,6 @@ for (const entry of [
 }
 
 const migratedShellPages = [
-  {
-    path: 'apps/fe/pages/profit-dashboard.html',
-    required: [
-      'class="shv-workspace-page shv-profit-workspace-page"',
-      'data-shell-page="profit-dashboard"',
-      '/layout/shell-loader.js',
-      'profit-dashboard-structure.css',
-      'profit-dashboard-core.css',
-      'profit-dashboard-desktop.css',
-      'profit-dashboard-mobile.css'
-    ],
-    forbidden: [
-      'dashboard.css',
-      'profit-dashboard-shell.css',
-      'profit-dashboard-inline-2.js',
-      'onclick="toggleSidebar()"',
-      'class="mobile-topbar"',
-      'class="app-layout"',
-      'class="sidebar-overlay"'
-    ]
-  },
   {
     path: 'apps/fe/pages/ads.html',
     required: [
@@ -465,13 +442,6 @@ for (const path of deletedLegacyDashboardCssPaths) {
   assert(!existsSync(path), `Legacy dashboard CSS should stay deleted: ${path}`)
 }
 
-const profitCssPaths = [
-  'apps/fe/css/features/profit-dashboard/profit-dashboard-structure.css',
-  'apps/fe/css/features/profit-dashboard/profit-dashboard-core.css',
-  'apps/fe/css/features/profit-dashboard/profit-dashboard-desktop.css',
-  'apps/fe/css/features/profit-dashboard/profit-dashboard-mobile.css'
-]
-
 const adsCssPaths = [
   'apps/fe/css/ads/ads-core.css',
   'apps/fe/css/ads/ads-desktop.css',
@@ -494,142 +464,13 @@ for (const path of promotionCssPaths) {
   assert(existsSync(path), `Missing canonical promotion CSS lane: ${path}`)
 }
 
-for (const path of profitCssPaths) {
-  assert(existsSync(path), `Missing canonical profit dashboard CSS lane: ${path}`)
-}
-
-assert(
-  !existsSync('apps/fe/css/features/profit-dashboard/profit-dashboard-shell.css'),
-  'Legacy profit dashboard shell CSS should not come back: apps/fe/css/features/profit-dashboard/profit-dashboard-shell.css'
-)
-
-const profitDashboardCssPath = 'apps/fe/css/features/profit-dashboard/profit-dashboard-core.css'
-const profitDashboardDesktopPath = 'apps/fe/css/features/profit-dashboard/profit-dashboard-desktop.css'
-const profitDashboardMobilePath = 'apps/fe/css/features/profit-dashboard/profit-dashboard-mobile.css'
-assert(existsSync(profitDashboardCssPath), `Missing profit dashboard core CSS: ${profitDashboardCssPath}`)
-assert(existsSync(profitDashboardDesktopPath), `Missing profit dashboard desktop CSS: ${profitDashboardDesktopPath}`)
-assert(existsSync(profitDashboardMobilePath), `Missing profit dashboard mobile CSS: ${profitDashboardMobilePath}`)
-const profitDashboardCss = [
-  read(profitDashboardCssPath),
-  read(profitDashboardDesktopPath),
-  read(profitDashboardMobilePath)
-].join('\n')
-assertIncludesAll(
-  profitDashboardCss,
-  [
-    '.shv-profit-workspace-page .income-heading',
-    '.netprofit-panel',
-    '.return-fee-table',
-    '.shv-profit-workspace-page .shv-account-widget.shv-account-floating',
-    '.profit-cancel-stats-body',
-    '.shv-profit-workspace-page .profit-switcher-row',
-    '.shv-profit-workspace-page .profit-filter-bar'
-  ],
-  profitDashboardCssPath
-)
-assertRegexNone(
-  profitDashboardCss,
-  [
-    { label: 'white panel background', test: /background(?:-color)?\s*:\s*(?:#fff(?:fff)?|white)\b/i },
-    { label: 'light gray panel background', test: /background(?:-color)?\s*:\s*#f(?:5f5f5|8fafc|afafa)\b/i }
-  ],
-  profitDashboardCssPath
-)
-
-const profitDashboardHtmlPath = 'apps/fe/pages/profit-dashboard.html'
-const profitDashboardHtml = read(profitDashboardHtmlPath)
-assertExcludesAll(
-  profitDashboardHtml,
-  ['Finance / Profit', 'Lãi ròng API', 'Return / Reverse Core', 'Tải ledger'],
-  profitDashboardHtmlPath
-)
-
-const profitIncomeTemplatePaths = [
-  'apps/fe/js/dashboard/templates/income-template-a.js',
-  'apps/fe/js/dashboard/templates/income-template-b.js',
-  'apps/fe/js/dashboard/income/income-render-overview-shops.js',
-  'apps/fe/js/dashboard/income/income-actions-shopee-main.js',
-  'apps/fe/js/dashboard/income/income-actions-report-statement.js',
-  'apps/fe/js/dashboard/income/income-render-marketplace-docs.js',
-  'apps/fe/js/dashboard/income/income-core-query.js'
-].filter(existsSync)
-for (const path of profitIncomeTemplatePaths) {
-  const js = read(path)
-  assertExcludesAll(
-    js,
-    [
-      'Shopee Payment API',
-      'Tất cả shop Shopee API',
-      'Nguồn API',
-      'endpoint',
-      'Open Platform',
-      'Report ID',
-      'Request',
-      'Statement ID',
-      'Lazada Finance',
-      'Payout Cross',
-      'billing transaction',
-      'payout CB',
-      'payout detail',
-      'billing CB',
-      'Pending:',
-      'To Release:',
-      'Released:',
-      'snapshot',
-      'Shopee chưa release',
-      'Khoản vay seller',
-      'bảng tạo statement',
-      'số dư seller',
-      'API thật',
-      'cost setting',
-      'fallback',
-      'raw escrow',
-      'Shopee Payment API',
-      'Shop API',
-      'API OK',
-      'Lỗi API',
-      'Request ',
-      'income report',
-      'income statement',
-      'Lazada Finance',
-      'shop OK',
-      'Dùng ID',
-      'Đã tạo ID',
-      ...legacyEncodingMarkers
-    ],
-    path
-  )
-}
-
-const profitNetTemplatePath = 'apps/fe/js/dashboard/templates/netprofit-template.js'
-if (existsSync(profitNetTemplatePath)) {
-  const js = read(profitNetTemplatePath)
-  assertExcludesAll(
-    js,
-    ['ORDER + PAYMENT', 'Payment API', 'Ads API', 'CPO Ads API', 'get_income_detail', 'Xuất CSV', 'fallback Ads'],
-    profitNetTemplatePath
-  )
-}
-
-const profitOrderAnalyticsPath = 'apps/fe/js/dashboard/order-analytics.js'
-if (existsSync(profitOrderAnalyticsPath)) {
-  const js = read(profitOrderAnalyticsPath)
-  assertExcludesAll(
-    js,
-    ['chưa có Payment API', 'Payment/Escrow', 'Không dùng fallback Ads', 'CPO Ads API'],
-    profitOrderAnalyticsPath
-  )
-}
-
-const profitCancelPath = 'apps/fe/js/dashboard/cancel.js'
-if (existsSync(profitCancelPath)) {
-  const js = read(profitCancelPath)
-  assertExcludesAll(
-    js,
-    ['Dòng ledger', 'Không tải được ledger', 'Hoàn tiền API', 'Shopee Returns API', 'Lazada Reverse API', '#fafafa', '#f5f5f5', '#fff8f8'],
-    profitCancelPath
-  )
-  assertIncludesAll(js, ['profit-cancel-stats-body', 'profit-cancel-value', 'return-fee-table'], profitCancelPath)
+for (const retiredPath of [
+  'apps/fe/pages/profit-dashboard.html',
+  'apps/fe/pages/finance-legacy-backfill.html',
+  'apps/fe/css/features/profit-dashboard/profit-dashboard-shell.css',
+  'apps/fe/css/features/profit-dashboard/profit-dashboard-core.css'
+]) {
+  assert(!existsSync(retiredPath), `Legacy retired finance UI file should stay deleted: ${retiredPath}`)
 }
 
 const cssFiles = walk(

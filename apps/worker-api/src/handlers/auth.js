@@ -671,7 +671,7 @@ export async function handleAuth(request, env, url) {
     }
 
     const successUrl = url.pathname.includes('/ads/') || url.searchParams.get('target') === 'ads'
-      ? 'https://shophuyvan-analytics.nghiemchihuy.workers.dev/pages/profit-dashboard.html?api_status=success#ads'
+      ? 'https://shophuyvan-analytics.nghiemchihuy.workers.dev/pages/ads.html?api_status=success'
       : OMS_SUCCESS_URL
     return Response.redirect(successUrl, 302)
   }

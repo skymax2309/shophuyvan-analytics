@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { readFileSync } from 'node:fs'
+import { existsSync, readFileSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
 
 import {
@@ -12,7 +12,6 @@ import {
   SHOPEE_SELLER_CENTER_DETAIL_JOB,
   SHOPEE_SELLER_CENTER_DETAIL_SOURCE
 } from '../apps/worker-api/src/core/orders/shopee-seller-center-detail-core.js'
-import { buildOrderFinanceTaxonomy } from '../apps/worker-api/src/core/orders/finance-taxonomy-core.js'
 import {
   resolveOrderDataSource,
   sellerCenterFallbackAllowed
@@ -95,32 +94,8 @@ assert.equal(financeCase.finance.seller_cofunded_voucher_amount, 6534)
 assert.equal(financeCase.finance.actual_income, 70030)
 assert.equal(financeCase.tracking_events.length, 1)
 const financeRaw = buildShopeeSellerCenterRawData(financeCase)
-const financeTaxonomy = buildOrderFinanceTaxonomy({
-  order_id: '260520VPM23704',
-  platform: 'shopee',
-  revenue: 85220,
-  raw_revenue: 99000,
-  buyer_shipping_paid: 8000,
-  fee_source: SHOPEE_SELLER_CENTER_DETAIL_SOURCE,
-  fee_raw_data: JSON.stringify(financeRaw),
-  fee_detail_commission: 12021,
-  fee_detail_service: 3000,
-  fee_detail_payment: 6028,
-  fee_detail_shipping: 8000,
-  fee_detail_tax_vat: 925,
-  fee_detail_tax_pit: 462,
-  fee_detail_settlement: 70030,
-  settlement: 70030
-}, [{ order_id: '260520VPM23704', revenue_line: 99000 }])
-assert.equal(financeTaxonomy.product_revenue_after_shop_discount, 99000)
-assert.equal(financeTaxonomy.buyer_shipping_paid, 8000)
-assert.equal(financeTaxonomy.platform_voucher_total, 21780)
-assert.equal(financeTaxonomy.buyer_total_paid, 85220)
-assert.equal(financeTaxonomy.seller_cofunded_voucher_amount, 6534)
-assert.equal(financeTaxonomy.marketplace_fee_total, 21049)
-assert.equal(financeTaxonomy.tax_total, 1387)
-assert.equal(financeTaxonomy.actual_income, 70030)
-assert.equal(financeTaxonomy.actual_income_available, true)
+assert.equal(financeRaw.source, SHOPEE_SELLER_CENTER_DETAIL_SOURCE)
+assert.equal(financeRaw.order_income.order_selling_price, 99000)
 
 const mismatch = normalizeShopeeSellerCenterDetailPayload({
   order_sn: '260519RWS50TA2',
@@ -145,8 +120,11 @@ const workerRoute = readFileSync(repoFile('apps/worker-api/src/routes/orders/sho
 assert.ok(workerRoute.includes('seller_center_detail_url_not_found'), 'Route phải ghi diagnostic khi Seller Center search không ra URL')
 assert.ok(workerRoute.includes('last_status_sync_error'), 'Route phải ghi lỗi status sync gần nhất')
 
-const pythonParser = readFileSync('E:/shophuyvan-python-automation/oms_python/platforms/shopee/orders/parser_chitiet.py', 'utf8')
-assert.ok(pythonParser.includes('resolve_detail_url_by_search'), 'Parser phải resolve URL bằng search khi chỉ có mã đơn')
-assert.ok(!pythonParser.includes('/portal/sale/order/{order_sn}'), 'Không được tự dựng URL detail từ order_sn')
+const pythonParserPath = 'E:/shophuyvan-python-automation/oms_python/platforms/shopee/orders/parser_chitiet.py'
+if (existsSync(pythonParserPath)) {
+  const pythonParser = readFileSync(pythonParserPath, 'utf8')
+  assert.ok(pythonParser.includes('resolve_detail_url_by_search'), 'Parser phải resolve URL bằng search khi chỉ có mã đơn')
+  assert.ok(!pythonParser.includes('/portal/sale/order/{order_sn}'), 'Không được tự dựng URL detail từ order_sn')
+}
 
 writeLine('shopee seller detail core guard passed')

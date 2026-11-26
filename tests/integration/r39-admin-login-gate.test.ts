@@ -353,7 +353,7 @@ describe('R39 Slice B — Independent OmiHub Admin Login Gate & Server-Enforced 
         .sort()
         .map((name) => `apps/fe/pages/${name}`),
     ];
-    assert.ok(legacyPagesWithGuard.length >= 25);
+    assert.ok(legacyPagesWithGuard.length >= 23);
     for (const rel of legacyPagesWithGuard) {
       const html = readFileSync(path.join(ANALYTICS_ROOT, rel), 'utf8');
       const guardMatch = html.match(/<script\s+src="[^"]*js\/auth\/auth-guard\.js[^"]*"><\/script>/);
@@ -475,17 +475,17 @@ describe('R39 Slice B — Independent OmiHub Admin Login Gate & Server-Enforced 
 
     // 2. P1-1: ADMIN & OPERATOR retain orders.sync permission; REVIEWER has it disabled
     for (const allowedRole of ['ADMIN', 'OPERATOR']) {
-      const okVm = makeVmHarness({ pathname: '/pages/profit-dashboard.html', token: 'tok-valid', meRole: allowedRole });
+      const okVm = makeVmHarness({ pathname: '/pages/ads.html', token: 'tok-valid', meRole: allowedRole });
       await new Promise((r) => setTimeout(r, 20));
       assert.equal(okVm.docElem.style.display, '');
-      assert.equal(okVm.syncBtn.disabled, false, `${allowedRole} must keep orders.sync enabled on profit-dashboard`);
+      assert.equal(okVm.syncBtn.disabled, false, `${allowedRole} must keep orders.sync enabled on ads page`);
     }
-    const revVm = makeVmHarness({ pathname: '/pages/profit-dashboard.html', token: 'tok-rev', meRole: 'REVIEWER' });
+    const revVm = makeVmHarness({ pathname: '/pages/ads.html', token: 'tok-rev', meRole: 'REVIEWER' });
     await new Promise((r) => setTimeout(r, 20));
     assert.equal(revVm.syncBtn.disabled, true, 'REVIEWER must keep orders.sync disabled');
 
     // 3. P1-2: Disallowed role while document.body is null keeps documentElement hidden until DOMContentLoaded & renders denied
-    const deniedNullBody = makeVmHarness({ pathname: '/pages/profit-dashboard.html', token: 'tok-packer', meRole: 'PACKER', hasBody: false });
+    const deniedNullBody = makeVmHarness({ pathname: '/pages/ads.html', token: 'tok-packer', meRole: 'PACKER', hasBody: false });
     await new Promise((r) => setTimeout(r, 20));
     assert.equal(deniedNullBody.docElem.style.display, 'none', 'Disallowed role must never reveal UI while body is still null');
     deniedNullBody.ctxDoc.body = deniedNullBody.bodyObj;
@@ -494,7 +494,7 @@ describe('R39 Slice B — Independent OmiHub Admin Login Gate & Server-Enforced 
     assert.match(deniedNullBody.bodyObj.innerHTML, /Không có quyền truy cập/);
 
     // 4. P2-2: Cross-tab token swap reloads page cleanly WITHOUT removing the new token
-    const swapVm = makeVmHarness({ pathname: '/pages/profit-dashboard.html', token: 'tok-old', meRole: 'ADMIN' });
+    const swapVm = makeVmHarness({ pathname: '/pages/ads.html', token: 'tok-old', meRole: 'ADMIN' });
     await new Promise((r) => setTimeout(r, 20));
     swapVm.store.set('omihub_staff_token', 'tok-new');
     for (const fn of swapVm.winListeners.get('storage') || []) fn({ key: 'omihub_staff_token', newValue: 'tok-new' });

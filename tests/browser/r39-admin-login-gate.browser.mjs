@@ -263,11 +263,11 @@ async function run() {
       '/dashboard#shops',
       '/pages/login.html',
       '/pages/chat-cskh.html',
-      '/pages/finance-legacy-backfill.html',
+      '/pages/promotions.html',
       '/pages/inventory-control.html',
       '/pages/video_dong_goi.html',
       '/pages/oms-dashboard.html',
-      '/pages/profit-dashboard.html',
+      '/pages/ads.html',
       '/settings.html',
     ];
     for (const route of unauthRoutes) {

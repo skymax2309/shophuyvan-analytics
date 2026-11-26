@@ -5,7 +5,6 @@ import { calcProfit, getCostSettings } from '../../utils/db.js'
 import { notifyOrderSubscribers } from '../marketplace-chat/index.js'
 import { backfillEligibleLabels } from '../labels/index.js'
 import { queueShopeeSellerCenterDetailAfterImport } from '../../core/orders/shopee-seller-center-detail-core.js'
-import { queueTiktokSellerCenterFinanceAfterImport } from '../../core/orders/tiktok-seller-center-finance-core.js'
 import {
   guardMarketplaceWorkflowRollback,
   mutateOrderWorkflowState,
@@ -767,18 +766,7 @@ export async function importOrdersV2(request, env, cors) {
     skipped_workflow_orders: statusOnly ? workflowMutationStats.skipped : 0
   }
 
-  let tiktokSellerDetailQueue = statusOnly ? statusOnlyQueueSkipped(importOrderIds.length) : { eligible_count: 0, queued_jobs: 0, queued_orders: 0, orders: [] }
-  if (!statusOnly) {
-    try {
-      tiktokSellerDetailQueue = await queueTiktokSellerCenterFinanceAfterImport(env, processedOrders, {
-        trigger: 'after_order_import',
-        limit: 20
-      })
-    } catch (e) {
-      console.error("[IMPORT_V2] TIKTOK_SELLER_DETAIL_QUEUE:", e.message)
-      tiktokSellerDetailQueue = { eligible_count: 0, queued_jobs: 0, queued_orders: 0, orders: [], error: e.message }
-    }
-  }
+  const tiktokSellerDetailQueue = { eligible_count: 0, queued_jobs: 0, queued_orders: 0, orders: [] }
 
   let shopeeSellerDetailQueue = statusOnly ? statusOnlyQueueSkipped(importOrderIds.length) : { eligible_count: 0, queued_jobs: 0, queued_orders: 0, orders: [] }
   if (!statusOnly) {

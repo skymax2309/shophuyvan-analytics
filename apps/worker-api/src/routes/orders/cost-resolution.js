@@ -1,5 +1,4 @@
 import { listMarketplaceShopCapabilities } from '../../core/marketplace/shop-capability-core.js'
-import { buildOrderFeePhase1Context } from '../../core/orders/fee-phase1-core.js'
 import { getCostSettings } from '../../utils/db.js'
 import { cleanOrderText } from './status-workflow.js'
 
@@ -250,14 +249,6 @@ export async function ensureOrderFeeDetailsReadTable(env) {
       updated_at TEXT DEFAULT (datetime('now', '+7 hours'))
     )
   `).run()
-}
-
-export async function loadOrderFeePhase1Context(env) {
-  const [cfg, capabilities] = await Promise.all([
-    getCostSettings(env),
-    listMarketplaceShopCapabilities(env, { limit: 500 })
-  ])
-  return buildOrderFeePhase1Context(cfg, capabilities)
 }
 
 export function lookupKey(value) {

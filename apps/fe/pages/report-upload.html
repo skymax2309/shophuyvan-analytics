@@ -34,7 +34,7 @@
   <div class="rp-topbar__left">
     <button class="shv-shell-mobile-toggle rp-mobile-nav-btn" type="button" data-shell-toggle aria-label="Mở điều hướng">☰</button>
     <div class="rp-title-group">
-      <a class="rp-back" href="profit-dashboard.html">← Bảng điều khiển</a>
+      <a class="rp-back" href="/dashboard">← Bảng điều khiển</a>
       <h1>Báo cáo sàn</h1>
     </div>
   </div>
@@ -327,65 +327,12 @@
   <!-- ── DỮ LIỆU CHUẨN HÓA ────────────────────────────────── -->
   <details class="rp-collapsible" id="dataPanel">
     <summary>
-      <span>Dữ liệu đã chuẩn hóa</span>
-      <small>Shopee — dữ liệu đã sẵn sàng dùng</small>
+      <span>Dữ liệu báo cáo tài chính</span>
+      <small>Đã chuyển sang OmiHub Core (#analytics)</small>
     </summary>
-    <div class="rp-collapsible__body">
-      <div class="rp-form-grid">
-        <label class="rp-field">
-          <span>Dữ liệu Shopee</span>
-          <select id="dataLaneTaskType" onchange="reportDataOnTaskChange()">
-            <option value="">Đang tải...</option>
-          </select>
-        </label>
-        <label class="rp-field">
-          <span>Năm</span>
-          <select id="dataLaneYear">
-            <option value="2025">2025</option>
-            <option value="2026" selected>2026</option>
-          </select>
-        </label>
-        <div class="rp-field rp-field--span2">
-          <span>Thời gian</span>
-          <div class="rp-timemode">
-            <div class="rp-radio-row">
-              <label><input type="radio" name="dataLaneTimeMode" value="month" checked onchange="reportDataOnTimeModeChange()"> Theo tháng</label>
-              <label><input type="radio" name="dataLaneTimeMode" value="day" onchange="reportDataOnTimeModeChange()"> Theo ngày</label>
-            </div>
-            <div id="dataLaneMonthMode" class="rp-dual-select">
-              <select id="dataLaneMonthStart"><script>for (let i=1;i<=12;i++) document.write(`<option value="${i}">T${i}</option>`)</script></select>
-              <span class="rp-dash">—</span>
-              <select id="dataLaneMonthEnd"><script>for (let i=1;i<=12;i++) document.write(`<option value="${i}">T${i}</option>`)</script></select>
-            </div>
-            <div id="dataLaneDayMode" class="rp-day-range" style="display:none">
-              <label><span>Từ</span><input type="date" id="dataLaneFromDate"></label>
-              <span class="rp-dash">—</span>
-              <label><span>Đến</span><input type="date" id="dataLaneToDate"></label>
-            </div>
-          </div>
-        </div>
-      </div>
-
-      <div class="rp-field">
-        <div class="rp-field__label-row">
-          <span>Shop Shopee</span>
-          <div class="rp-field__label-actions">
-            <button type="button" class="rp-link" onclick="reportDataSelectAll()">Chọn tất cả</button>
-            <button type="button" class="rp-link" onclick="reportDataClearAll()">Bỏ chọn</button>
-          </div>
-        </div>
-        <div id="dataLaneShopCheckboxes" class="rp-shop-box">
-          <span class="rp-muted">Đang tải shop...</span>
-        </div>
-      </div>
-
-      <div class="rp-actions">
-        <button class="rp-btn rp-btn--primary" id="btnPreviewDataLane" onclick="reportDataPreview()">Xem dữ liệu</button>
-      </div>
-      <div id="dataLaneStatus" class="rp-status-log">Chưa xem dữ liệu.</div>
-
-      <div id="dataLaneSummary" class="rp-stats-row" style="margin-top:12px"></div>
-      <div id="dataLanePreview" class="report-data-preview"></div>
+    <div class="rp-collapsible__body" style="padding:16px;color:var(--text-muted, #64748b);">
+      <p>Dữ liệu doanh thu, đối soát và báo cáo tài chính sàn đã được hợp nhất tại <strong>OmiHub Dashboard</strong>.</p>
+      <p style="margin-top:8px;"><a href="/dashboard#analytics" class="rp-link" style="font-weight:600;color:var(--brand-primary, #2563eb);">→ Mở Báo cáo tài chính tại OmiHub Dashboard</a></p>
     </div>
   </details>
 
@@ -452,12 +399,9 @@
 
 <script src="../js/reports/report-bot-helpers.js?v=report-r2-workspace-20260626"></script>
 <script src="../js/reports/report-lanes.js?v=report-lanes-20260626"></script>
-<script src="../js/reports/report-data-lane.js?v=report-data-lane-20260626"></script>
 <script src="../js/reports/report-bot.js?v=report-r2-workspace-20260626"></script>
 <script src="../js/reports/report-status.js?v=report-status-20260703a"></script>
 <script src="../js/reports/report-history.js?v=report-owner-filter-20260708"></script>
-<script src="../js/reports/tiktok-finance-parser.js?v=tiktok-manual-parser-20260704"></script>
-<script src="../js/reports/shopee-income-parser.js?v=shopee-income-summary-20260807a"></script>
 <script src="../js/reports/report-upload.js?v=shopee-income-summary-20260807a"></script>
 <script src="../js/features/report-upload/report-upload-inline-1.js?v=report-delete-all-20260705a"></script>
 <script src="/layout/shell-loader.js?v=workspace-shell-20260702c" defer></script>

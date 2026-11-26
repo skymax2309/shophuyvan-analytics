@@ -5,11 +5,8 @@
 import { getFilters, buildWhere } from '../../utils/filters.js'
 import { ensureReturnReverseLedgerTable } from '../../core/returns/reverse-core.js'
 import { moneyNumber, dashboardStatusAggregate } from '../../core/dashboard/summary-core.js'
-import { applyDashboardFinanceFeeCoreToRow } from '../../core/dashboard/finance-fee-core.js'
 import { resolveAdsDatabase } from '../../core/ads/ads-database-core.js'
-import { loadOrderFinanceCore } from '../../core/orders/finance-core.js'
 import { ensureOrderFeeDetailsReadTable, feeRawNumberSql } from '../orders/cost-resolution.js'
-import { rebuildOrderAnalytics } from '../order-analytics/order-analytics-rebuild-core.js'
 
 function buildAdsSnapshotWhere(filters) {
   const conds = [`COALESCE(spend, 0) > 0`]
@@ -59,22 +56,22 @@ function financeOptionsFromFilters(filters = {}) {
   }
 }
 
-async function loadFreshOrderFinanceCore(env, filters = {}) {
-  const options = financeOptionsFromFilters(filters)
-  let financeCore = await loadOrderFinanceCore(env, options)
-  const staleReasons = financeCore?.snapshot_health?.stale_reasons || []
-  if (financeCore?.status === 'stale' && staleReasons.includes('missing_order_analytics_rows')) {
-    // Khi import/API đã có đơn mới nhưng Finance Core thiếu row, rebuild ngay để dashboard không mất shop.
-    const rebuild = await rebuildOrderAnalytics(env, { ...options, rebuild: true, sync_payment: false })
-    financeCore = await loadOrderFinanceCore(env, options)
-    financeCore.auto_rebuild = {
-      status: rebuild?.status || '',
-      saved: rebuild?.saved || 0,
-      deleted_stale: rebuild?.deleted_stale || 0,
-      warnings: rebuild?.warnings || []
-    }
+function applyDashboardFinanceFeeCoreToRow(dashboardRow = {}, context = {}) {
+  const feeBucketRow = context.feeBucketRow || {}
+  const totalFee = moneyNumber(feeBucketRow.total_fee_from_details || dashboardRow.total_fee)
+  return {
+    ...dashboardRow,
+    finance_fee_core: {
+      totals: {
+        display_total: totalFee
+      }
+    },
+    total_fee: totalFee
   }
-  return financeCore
+}
+
+async function loadFreshOrderFinanceCore(env, filters = {}) {
+  return null
 }
 
 function mapFinanceCoreDay(row = {}) {
@@ -530,19 +527,22 @@ const cancelRow = await env.DB.prepare(`
 // ════════════════════════════════════════════════════════════════════
 async function revenueByDay(request, env, cors) {
   const filters = getFilters(new URL(request.url))
-  const financeCore = await loadFreshOrderFinanceCore(env, filters)
-  const rows = (financeCore.by_day || []).map(row => ({
-    d: row.bucket,
-    platform: row.platform || '',
-    shop: row.shop || '',
-    revenue: moneyNumber(row.gross_revenue),
-    actual_income: moneyNumber(row.actual_income),
-    orders: moneyNumber(row.orders),
-    finance_core_source: 'order_finance_core',
-    source: 'order_analytics'
-  })).sort((a, b) => String(a.d).localeCompare(String(b.d)))
+  const { where, params } = buildWhere(filters, '')
+  const rows = await env.DB.prepare(`
+    SELECT
+      date(order_date) AS d,
+      platform,
+      shop,
+      SUM(COALESCE(revenue, 0)) AS revenue,
+      SUM(COALESCE(revenue, 0) - COALESCE(fee, 0)) AS actual_income,
+      COUNT(DISTINCT order_id) AS orders
+    FROM orders_v2
+    ${where}
+    GROUP BY date(order_date), platform, shop
+    ORDER BY d ASC
+  `).bind(...params).all()
 
-  return Response.json(rows, { headers: cors })
+  return Response.json(rows.results || [], { headers: cors })
 }
 
 
@@ -550,12 +550,26 @@ async function revenueByDay(request, env, cors) {
 // PROFIT BY DAY
 async function profitByDay(request, env, cors) {
   const filters = getFilters(new URL(request.url))
-  const financeCore = await loadFreshOrderFinanceCore(env, filters)
-  const rows = (financeCore.by_day || [])
-    .map(mapFinanceCoreDay)
-    .sort((a, b) => String(a.d).localeCompare(String(b.d)))
+  const { where, params } = buildWhere(filters, '')
+  const rows = await env.DB.prepare(`
+    SELECT
+      date(order_date) AS d,
+      platform,
+      shop,
+      COUNT(DISTINCT order_id) AS orders,
+      SUM(COALESCE(revenue, 0)) AS revenue,
+      SUM(COALESCE(cost_real, 0)) AS cost_real,
+      SUM(COALESCE(cost_invoice, 0)) AS cost_invoice,
+      SUM(COALESCE(fee, 0)) AS fee,
+      SUM(COALESCE(profit_real, 0)) AS profit_real,
+      SUM(COALESCE(profit_invoice, 0)) AS profit_invoice
+    FROM orders_v2
+    ${where}
+    GROUP BY date(order_date), platform, shop
+    ORDER BY d ASC
+  `).bind(...params).all()
 
-  return Response.json(rows, { headers: cors })
+  return Response.json(rows.results || [], { headers: cors })
 }
 
 export { dashboard, revenueByDay, profitByDay, mergeShopBreakdownWithFinanceCore }

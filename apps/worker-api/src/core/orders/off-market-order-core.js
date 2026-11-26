@@ -1,7 +1,6 @@
 import { buildDeductStockStatement, stockDeductionParts } from '../external/inventory-core.js'
 import { cleanExternalText, externalInt, ExternalApiError, EXTERNAL_ERROR_CODES } from '../external/response-core.js'
 import { resolveExternalSku } from '../external/product-core.js'
-import { ensureAnnualFinanceTables } from '../finance/annual-summary-core.js'
 
 const TAX_POLICY = new Set(['none', 'revenue_1_5'])
 const PAYMENT_METHODS = new Set(['cash', 'bank_transfer', 'cod', 'other'])
@@ -46,7 +45,36 @@ export function calculateOffMarketTax(grossRevenue, value) {
 }
 
 async function ensureOffMarketOrderTables(env) {
-  await ensureAnnualFinanceTables(env)
+  await env.DB.prepare(`
+    CREATE TABLE IF NOT EXISTS finance_off_market_entries (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      order_id TEXT UNIQUE,
+      source_kind TEXT NOT NULL DEFAULT 'manual_order',
+      channel TEXT NOT NULL DEFAULT 'off_market',
+      status TEXT NOT NULL DEFAULT 'confirmed',
+      business_date TEXT,
+      period_start TEXT,
+      period_end TEXT,
+      document_number TEXT DEFAULT '',
+      description TEXT DEFAULT '',
+      payment_method TEXT DEFAULT '',
+      shipping_method TEXT DEFAULT '',
+      tracking_number TEXT DEFAULT '',
+      gross_revenue REAL NOT NULL,
+      vat_rate REAL,
+      vat_amount REAL,
+      pit_rate REAL,
+      pit_amount REAL,
+      tax_total REAL,
+      cogs_total REAL,
+      operation_cost REAL,
+      payload_json TEXT DEFAULT '{}',
+      created_by TEXT DEFAULT '',
+      created_at TEXT NOT NULL DEFAULT (datetime('now')),
+      updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+    )
+  `).run()
+  await env.DB.prepare(`CREATE INDEX IF NOT EXISTS idx_finance_off_market_period ON finance_off_market_entries(status, business_date, period_start, period_end)`).run()
   await env.DB.prepare(`
     CREATE TABLE IF NOT EXISTS off_market_order_drafts (
       draft_id TEXT PRIMARY KEY,

@@ -14,17 +14,11 @@ import { trackingSummary } from '../operations/carrier-analytics.js'
 import { installApiSyncCommonFoundationConstants } from '../api-sync/common/foundation-constants.js'
 import { installApiSyncCommonFoundationOrders } from '../api-sync/common/foundation-orders.js'
 import { installApiSyncCommonShopAuth } from '../api-sync/common/shop-auth.js'
-import { installApiSyncShopeeFinanceIncome } from '../api-sync/shopee/finance/income.js'
-import { installApiSyncShopeeFinanceEscrowPayout } from '../api-sync/shopee/finance/escrow-payout.js'
-import { installApiSyncLazadaFinanceTransactions } from '../api-sync/lazada/finance/transactions.js'
-import { installApiSyncShopeeFinanceTransactionsWallet } from '../api-sync/shopee/finance/transactions-wallet.js'
 import { installApiSyncShopeeReturnsList } from '../api-sync/shopee/returns/list.js'
 import { installApiSyncShopeeReturnsDetailTracking } from '../api-sync/shopee/returns/detail-tracking.js'
 import { installApiSyncShopeeReturnsActions } from '../api-sync/shopee/returns/actions.js'
 import { installApiSyncLazadaReturnsReverseOrders } from '../api-sync/lazada/returns/reverse-orders.js'
 import { installApiSyncShopeeReturnsProfitImpact } from '../api-sync/shopee/returns/profit-impact.js'
-import { installApiSyncShopeeFinancePayoutInfo } from '../api-sync/shopee/finance/payout-info.js'
-import { installApiSyncShopeeFinanceIncomeReports } from '../api-sync/shopee/finance/income-reports.js'
 import { installApiSyncShopeeOrdersSync } from '../api-sync/shopee/orders/sync.js'
 import { installApiSyncShopeeOrdersBackfillMissingItems } from '../api-sync/shopee/orders/backfill-missing-items.js'
 import { installApiSyncAdsCommonDatesMetrics } from '../api-sync/ads/common/dates-metrics.js'
@@ -45,17 +39,11 @@ const core = { getShopeeAppFromRow, getShopeeAppFromRowForClient, signHmacHex, l
 installApiSyncCommonFoundationConstants(core)
 installApiSyncCommonFoundationOrders(core)
 installApiSyncCommonShopAuth(core)
-installApiSyncShopeeFinanceIncome(core)
-installApiSyncShopeeFinanceEscrowPayout(core)
-installApiSyncLazadaFinanceTransactions(core)
-installApiSyncShopeeFinanceTransactionsWallet(core)
 installApiSyncShopeeReturnsList(core)
 installApiSyncShopeeReturnsDetailTracking(core)
 installApiSyncShopeeReturnsActions(core)
 installApiSyncLazadaReturnsReverseOrders(core)
 installApiSyncShopeeReturnsProfitImpact(core)
-installApiSyncShopeeFinancePayoutInfo(core)
-installApiSyncShopeeFinanceIncomeReports(core)
 installApiSyncShopeeOrdersSync(core)
 installApiSyncShopeeOrdersBackfillMissingItems(core)
 installApiSyncAdsCommonDatesMetrics(core)

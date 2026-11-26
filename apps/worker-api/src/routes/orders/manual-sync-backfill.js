@@ -3,11 +3,7 @@ import {
   queueShopeeSellerCenterDetailJobs,
   SHOPEE_SELLER_CENTER_DETAIL_SOURCE
 } from '../../core/orders/shopee-seller-center-detail-core.js'
-import {
-  listTiktokSellerCenterFinanceEligibleOrders,
-  queueTiktokSellerCenterFinanceJobs,
-  TIKTOK_SELLER_CENTER_DETAIL_SOURCE
-} from '../../core/orders/tiktok-seller-center-finance-core.js'
+const TIKTOK_SELLER_CENTER_DETAIL_SOURCE = 'tiktok_seller_center_detail'
 import { resolveOrderDataSource } from '../../core/orders/order-data-source-resolver.js'
 import { duplicateJobReference, findActiveDuplicateJob } from '../../core/orders/job-queue-core.js'
 import { evaluateManualDateScanRows, selectedOrderSet, sourceCoreForAction } from './manual-sync-evaluator.js'
@@ -657,32 +653,13 @@ export async function handleManualOrderBackfill(request, env, cors) {
   }
 
   if (options.platform === 'tiktok') {
-    let eligible = await listTiktokSellerCenterFinanceEligibleOrders(env, options)
-    if (!eligible.eligible_count && options.force_runner_smoke && !options.dry_run) {
-      // Khi bấm Web/Radar phải có bằng chứng runner thật, nên lấy 1 đơn mới nhất đúng shop để smoke runner.
-      eligible = await listTiktokSellerCenterFinanceEligibleOrders(env, {
-        ...options,
-        from: '',
-        to: '',
-        order_id: '',
-        order_ids: [],
-        force: true,
-        limit: 1,
-        missing_only: false,
-        pending_settlement_only: false
-      })
-      eligible.runner_smoke_fallback = true
-      eligible.runner_smoke_reason = 'no_eligible_order_in_requested_window'
-    }
-    const queued = options.dry_run
-      ? { queued_jobs: 0, queued_orders: 0, dry_run: true, jobs: [] }
-      : await queueTiktokSellerCenterFinanceJobs(env, eligible.orders || [], {
-        trigger: options.action_type,
-        action_type: options.action_type,
-        scope: options.sync_scope,
-        limit: options.limit
-      })
-    return Response.json(summarize('tiktok', options, eligible, queued), { headers: cors })
+    return Response.json({
+      status: 'retired',
+      platform: 'tiktok',
+      message: 'TikTok sync has been consolidated into OmiHub Core and local bridge (:19510). Legacy runner queue is retired.',
+      eligible_count: 0,
+      queued_jobs: 0
+    }, { headers: cors })
   }
 
   let eligible = await listShopeeSellerCenterDetailEligibleOrders(env, options)

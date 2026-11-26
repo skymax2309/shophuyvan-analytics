@@ -1,5 +1,4 @@
 import { mapMarketplaceOrderStatus } from '../../../core/orders/status-core.js'
-import { ensureOrderFinanceCoreTables, prepareFinanceFeePendingForRow } from '../../../core/orders/finance-core.js'
 import { guardMarketplaceWorkflowRollback, mutateOrderWorkflowState } from '../../../core/orders/status-mutation-core.js'
 
 export function installApiSyncCommonFoundationOrders(core) {
@@ -262,7 +261,6 @@ export function installApiSyncCommonFoundationOrders(core) {
     const rows = (details || []).filter(Boolean)
     if (!rows.length) return 0
     await ensureOrderFeeDetailsTable(env)
-    await ensureOrderFinanceCoreTables(env)
     // Distinguish a legitimate change-only no-op from a cross-shop owner collision.
     const incomingOwners = new Map()
     const ownerConflict = () => {
@@ -361,14 +359,8 @@ export function installApiSyncCommonFoundationOrders(core) {
         row.settlement,
         row.raw_data || null
       ))
-      // Only real financial changes increment a fee_pending marker. D1.batch
-      // keeps each conditional marker + its fee UPSERT in ONE transaction.
-      const feeBatchResults = await env.DB.batch(chunk.flatMap((row, index) => [
-        prepareFinanceFeePendingForRow(env, row),
-        feeStatements[index]
-      ]))
-      const feeBatch = chunk.map((_, index) => feeBatchResults?.[index * 2 + 1])
-      if (!Array.isArray(feeBatchResults) || feeBatchResults.length !== chunk.length * 2 || !Array.isArray(feeBatch) || feeBatch.length !== chunk.length ||
+      const feeBatch = await env.DB.batch(feeStatements)
+      if (!Array.isArray(feeBatch) || feeBatch.length !== chunk.length ||
           feeBatch.some(result => !result?.success || !Number.isInteger(result?.meta?.changes) ||
             result.meta.changes < 0 || result.meta.changes > 1)) throw ownerConflict()
       // The change-only UPSERT returns 0 on a valid unchanged same-owner row,

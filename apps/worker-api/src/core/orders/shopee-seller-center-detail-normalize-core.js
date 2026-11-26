@@ -1,4 +1,4 @@
-import { round2 } from './analytics-shared-core.js'
+const round2 = value => Math.round((Number(value) || 0) * 100) / 100
 import {
   cleanStatusAutomationText as cleanText,
   extractShopeeSellerCenterDetailId,

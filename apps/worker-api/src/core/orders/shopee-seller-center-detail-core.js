@@ -1,6 +1,5 @@
 import { saveOrderTrackingCore } from '../logistics/tracking-core.js'
-import { ensureSourceTables, round2 } from './analytics-shared-core.js'
-import { ensureOrderFinanceCoreTables, prepareFinanceFeePendingForRow } from './finance-core.js'
+const round2 = value => Math.round((Number(value) || 0) * 100) / 100
 import {
   cleanStatusAutomationText as cleanText,
   ensureOrderStatusAutomationColumns
@@ -432,8 +431,6 @@ export async function maybeUpsertShopeeFinance(env, order, detail = {}) {
   const taxPit = Math.abs(finance.tax_pit || 0)
   const taxFallback = !taxVat && !taxPit ? Math.abs(finance.tax_amount || 0) : 0
   const totalFees = round2(feeCommission + feePayment + feeService + feeShipping + taxVat + taxPit + taxFallback)
-  await ensureSourceTables(env)
-  await ensureOrderFinanceCoreTables(env)
   // Preserve finance fields not provided by this Seller Center detail source.
   const hasExistingFee = !!cleanText(order.existing_fee_platform)
   const feeRow = {
@@ -450,7 +447,6 @@ export async function maybeUpsertShopeeFinance(env, order, detail = {}) {
   }
   if (hasExistingFee && (cleanText(order.existing_fee_platform).toLowerCase() !== 'shopee' ||
       cleanText(order.existing_fee_shop) !== feeRow.shop)) throw new Error('ORDER_ID_OWNER_CONFLICT')
-  // The conditional marker and guarded fee UPSERT are one atomic D1 transaction.
   const feeStatement = env.DB.prepare(`
     INSERT INTO order_fee_details (
       order_id, platform, shop, source,
@@ -490,10 +486,9 @@ export async function maybeUpsertShopeeFinance(env, order, detail = {}) {
     feeCommission, feePayment, feeService, feeShipping, feeRow.tax_vat,
     taxPit, totalFees, feeRow.settlement, feeRow.raw_data, feeRow.order_id, feeRow.shop
   )
-  const feeBatch = await env.DB.batch([prepareFinanceFeePendingForRow(env, feeRow), feeStatement])
-  if (!Array.isArray(feeBatch) || feeBatch.length !== 2 ||
-      feeBatch.some(result => result?.success !== true)) throw new Error('FINANCE_SELLER_FEE_BATCH_INVALID')
-  if (Number(feeBatch[1]?.meta?.changes) === 0) {
+  const feeResult = await feeStatement.run()
+  if (feeResult?.success !== true) throw new Error('FINANCE_SELLER_FEE_BATCH_INVALID')
+  if (Number(feeResult?.meta?.changes) === 0) {
     const owner = await env.DB.prepare('SELECT platform, shop FROM order_fee_details WHERE order_id = ?')
       .bind(feeRow.order_id).first()
     if (!owner || cleanText(owner.platform).toLowerCase() !== 'shopee' ||

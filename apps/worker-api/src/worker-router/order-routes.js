@@ -159,8 +159,6 @@ export async function handleOrderWorkerRoutes(request, env, ctx, cors, url, deps
     handleChat,
     handleVideo,
     handleAds,
-    handleIncome,
-    handleOrderAnalytics,
     handleReturns,
     handleReviews,
     handleTopPicks,

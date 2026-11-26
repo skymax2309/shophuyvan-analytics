@@ -18,7 +18,6 @@
     ads: 'growth',
     'admin-purchase': 'product',
     'oms-dashboard': 'workspace',
-    'profit-dashboard': 'workspace',
     promotions: 'growth',
     'site-content': 'growth',
     'dashboard-video': 'growth',

@@ -79,7 +79,6 @@
 
   const PAGE_ROLES = {
     'index.html': ['admin', 'manager', 'warehouse', 'cskh', 'reviewer'],
-    'profit-dashboard.html': ['admin', 'manager', 'cskh', 'reviewer'],
     // Trang ADS tách riêng nhưng vẫn dùng cùng quyền vận hành như dashboard doanh thu.
     'ads.html': ['admin', 'manager', 'cskh', 'reviewer'],
     // Trang Khuyến mãi sàn tách khỏi ADS; reviewer chỉ xem, admin/manager mới thao tác ghi thật.
@@ -105,7 +104,6 @@
     'dashboard_video.html': ['admin', 'manager', 'warehouse', 'reviewer'],
     'video_dong_goi.html': ['admin', 'manager', 'warehouse', 'reviewer'],
     'inventory-control.html': ['admin', 'manager', 'warehouse'],
-    'finance-legacy-backfill.html': ['admin'],
     'admin-users.html': ['admin'],
     'admin-storage.html': ['admin'],
     'settings.html': ['admin', 'manager', 'cskh']
@@ -205,7 +203,7 @@
   }
 
   function dashboardHref() {
-    return isPagesPath() ? 'profit-dashboard.html' : 'pages/profit-dashboard.html'
+    return '/dashboard'
   }
 
   function isApiUrl(input) {

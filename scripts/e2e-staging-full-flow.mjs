@@ -605,15 +605,15 @@ try {
   await page.screenshot({ path: mobileOmsShot, fullPage: false })
   console.log(`   ✓ Mobile screenshot saved: ${mobileOmsShot}`)
 
-  // 3. Visit Profit Dashboard (Finance & Multi-Shop view)
-  console.log('-> Navigating to Profit Dashboard...')
+  // 3. Visit OmiHub Dashboard Analytics view
+  console.log('-> Navigating to OmiHub Dashboard Analytics...')
   await page.setViewportSize({ width: 1280, height: 800 })
-  await page.goto('http://127.0.0.1:8999/pages/profit-dashboard.html', { waitUntil: 'domcontentloaded' })
+  await page.goto('http://127.0.0.1:8999/dashboard#analytics', { waitUntil: 'domcontentloaded' })
   await page.waitForTimeout(1000)
 
   // Verify DOM elements exist
   const profitContent = await page.content()
-  assert.match(profitContent, /profit-monthly-table|monthlySettlementCards|profit/i, 'Profit dashboard must contain finance layout')
+  assert.match(profitContent, /view-sales-statistics|r35-sales-report-root|analytics/i, 'Dashboard analytics view must be present')
 
   const profitShot = path.join(screenshotDir, 'e2e_profit_dashboard.png')
   await page.screenshot({ path: profitShot, fullPage: false })

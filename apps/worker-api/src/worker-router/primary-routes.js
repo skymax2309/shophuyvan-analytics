@@ -2,7 +2,6 @@ import { handleProductCore } from '../routes/product-core/index.js'
 import { handleMaintenance } from '../routes/maintenance/index.js'
 import { handleSiteAdmin } from '../routes/site/index.js'
 import { handleShopSyncSettings } from '../routes/shops/sync-settings.js'
-import { handleFinanceLegacyFeeBackfill } from '../routes/finance/legacy-fee-backfill.js'
 
 async function responseJsonSafe(response) {
   try {
@@ -24,7 +23,6 @@ export async function handlePrimaryWorkerRoutes(request, env, ctx, cors, url, de
   const {
     handleShopsWarehouse,
     importOrdersV2,
-    handleTiktokSellerCenterFinance,
     handleShopeeSellerCenterDetail,
     handleManualOrderBackfill,
     handleApiOrderSync,
@@ -35,8 +33,6 @@ export async function handlePrimaryWorkerRoutes(request, env, ctx, cors, url, de
     handleChat,
     handleVideo,
     handleAds,
-    handleIncome,
-    handleOrderAnalytics,
     handleReturns,
     handleReviews,
     handleTopPicks,
@@ -45,7 +41,6 @@ export async function handlePrimaryWorkerRoutes(request, env, ctx, cors, url, de
     handleLogisticsWatch,
     handleExternalApi,
     handleOffMarketOrderRoutes,
-    handleAnnualFinanceSummary,
     handleCoreData,
     handleShopeeMarketplaceWebhook,
     handleLazadaMarketplaceWebhook,
@@ -112,8 +107,6 @@ export async function handlePrimaryWorkerRoutes(request, env, ctx, cors, url, de
     recordLabelFile,
     listShopeeSellerCenterDetailEligibleOrders,
     queueShopeeSellerCenterDetailJobs,
-    listTiktokSellerCenterFinanceEligibleOrders,
-    queueTiktokSellerCenterFinanceJobs,
     getAdminUserFromRequest,
     cleanText,
     ensurePackingVideosTable,
@@ -133,15 +126,6 @@ export async function handlePrimaryWorkerRoutes(request, env, ctx, cors, url, de
 
   if (url.pathname.startsWith('/api/orders/off-market')) {
     return handleOffMarketOrderRoutes(request, env, cors, getAdminUserFromRequest)
-  }
-
-  if (url.pathname === '/api/finance/legacy-fee-backfill' ||
-      url.pathname === '/api/finance/legacy-fee-backfill/preview') {
-    return handleFinanceLegacyFeeBackfill(request, env, cors, getAdminUserFromRequest)
-  }
-
-  if (url.pathname === '/api/finance/annual-summary' && request.method === 'GET') {
-    return handleAnnualFinanceSummary(request, env, cors, getAdminUserFromRequest)
   }
 
   if (url.pathname === "/api/product-core" || url.pathname.startsWith("/api/product-core/")) {
@@ -200,9 +184,6 @@ export async function handlePrimaryWorkerRoutes(request, env, ctx, cors, url, de
   if (url.pathname === "/api/orders/manual-sync/backfill")
     return handleManualOrderBackfill(request, env, cors)
 
-  if (url.pathname === "/api/orders/tiktok-seller-detail" || url.pathname.startsWith("/api/orders/tiktok-seller-detail/"))
-    return handleTiktokSellerCenterFinance(request, env, cors)
-
   if (url.pathname === "/api/orders/shopee-seller-detail" || url.pathname.startsWith("/api/orders/shopee-seller-detail/"))
     return handleShopeeSellerCenterDetail(request, env, cors)
 
@@ -244,18 +225,6 @@ export async function handlePrimaryWorkerRoutes(request, env, ctx, cors, url, de
       limit: Math.min(limit, 20)
     })
 
-    const tiktokEligible = (platform && platform !== 'tiktok') ? { orders: [], eligible_count: 0, scanned: 0 } : await listTiktokSellerCenterFinanceEligibleOrders(env, {
-      order_id: body.order_id || body.order_no,
-      limit: Math.min(limit, 20),
-      force: body.force === true
-    })
-    const tiktokQueued = dryRun ? { queued_jobs: 0, queued_orders: 0, dry_run: true } : await queueTiktokSellerCenterFinanceJobs(env, tiktokEligible.orders || [], {
-      trigger: 'status_sync',
-      action_type: 'refresh_status',
-      scope: ['status', 'fulfillment', 'tracking', 'timeline', 'items'],
-      limit: Math.min(limit, 20)
-    })
-
     const labelResponse = await backfillEligibleLabels(localJsonRequest('/api/label/backfill-eligible', {
       platform,
       shop,
@@ -277,7 +246,6 @@ export async function handlePrimaryWorkerRoutes(request, env, ctx, cors, url, de
       realtime_active: null,
       api_status_sync: apiSummary,
       shopee_seller_detail: { ...shopeeEligible, ...shopeeQueued },
-      tiktok_seller_detail: { ...tiktokEligible, ...tiktokQueued },
       label_backfill: labelBackfill
     }, { headers: cors })
   }
@@ -301,12 +269,6 @@ export async function handlePrimaryWorkerRoutes(request, env, ctx, cors, url, de
 
   if (url.pathname === "/api/ads" || url.pathname.startsWith("/api/ads/"))
     return handleAds(request, env, cors)
-
-  if (url.pathname === "/api/income" || url.pathname.startsWith("/api/income/"))
-    return handleIncome(request, env, cors)
-
-  if (url.pathname === "/api/order-analytics" || url.pathname.startsWith("/api/order-analytics/"))
-    return handleOrderAnalytics(request, env, cors)
 
   if (url.pathname === "/api/returns" || url.pathname.startsWith("/api/returns/"))
     return handleReturns(request, env, cors)

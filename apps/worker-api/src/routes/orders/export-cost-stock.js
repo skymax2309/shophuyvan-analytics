@@ -1,9 +1,17 @@
 import { calcProfit, getCostSettings } from '../../utils/db.js'
 import { getFilters } from '../../utils/filters.js'
-import { tableExists } from '../../core/orders/analytics-shared-core.js'
 import { normalizeOrderReadModel } from '../../core/orders/read-core.js'
 import { buildProductLookup, loadOrderFeeMap, loadSkuResolutionMaps, resolveItemProduct } from './cost-resolution.js'
 import { cleanOrderText } from './status-workflow.js'
+
+async function tableExists(env, table) {
+  try {
+    const row = await env.DB.prepare(`SELECT name FROM sqlite_master WHERE type='table' AND name=?`).bind(table).first()
+    return !!row
+  } catch {
+    return false
+  }
+}
 
 export async function exportOrders(request, env, cors) {
   const filters = getFilters(new URL(request.url))

@@ -23,11 +23,8 @@ await mirrorRepoFile('../apps/worker-api/src/core/orders/scan-code-core.js')
 await mirrorRepoFile('../apps/worker-api/src/core/orders/status-mutation-core.js')
 await mirrorRepoFile('../apps/worker-api/src/core/orders/order-audit-database-core.js')
 await mirrorRepoFile('../apps/worker-api/src/core/orders/status-core.js')
-await mirrorRepoFile('../apps/worker-api/src/core/orders/analytics-shared-core.js')
 await mirrorRepoFile('../apps/worker-api/src/core/orders/job-queue-core.js')
 await mirrorRepoFile('../apps/worker-api/src/core/orders/time-core.js')
-await mirrorRepoFile('../apps/worker-api/src/core/orders/tiktok-seller-center-finance-payload-core.js')
-await mirrorRepoFile('../apps/worker-api/src/core/orders/tiktok-seller-center-finance-core.js')
 await mirrorRepoFile('../apps/worker-api/src/core/ads/ads-database-core.js')
 await mirrorRepoFile('../apps/worker-api/src/core/logistics/tracking-core.js')
 await mirrorRepoFile('../apps/worker-api/src/core/returns/reverse-core.js')
@@ -49,7 +46,6 @@ const {
   normalizeRequestedWorkflowChange,
   preserveMarketplaceWorkflowProgress
 } = await importWorkerModule('../apps/worker-api/src/core/orders/status-mutation-core.js')
-const { upsertTiktokSellerCenterFinanceDetail } = await importWorkerModule('../apps/worker-api/src/core/orders/tiktok-seller-center-finance-core.js')
 const { installApiSyncCommonFoundationOrders } = await importWorkerModule('../apps/worker-api/src/routes/api-sync/common/foundation-orders.js')
 const { installApiSyncCommonShopAuth } = await importWorkerModule('../apps/worker-api/src/routes/api-sync/common/shop-auth.js')
 const { installApiSyncShopeeReturnsList } = await importWorkerModule('../apps/worker-api/src/routes/api-sync/shopee/returns/list.js')
@@ -391,32 +387,6 @@ function createBuyerCancellationCore() {
   })
   assert.equal(preserved.oms_status, 'PENDING')
   assert.equal(preserved.shipping_status, 'LOGISTICS_PACKAGED')
-}
-
-{
-  const env = createFakeTiktokDetailEnv()
-  const result = await upsertTiktokSellerCenterFinanceDetail(env, {
-    order_no: 'TIKTOK-REGRESSION-1',
-    shop: '0909128999',
-    raw_platform_status: 'LOGISTICS_PENDING_ARRANGE',
-    display_status: 'Cho lay hang',
-    gross_revenue: 120000,
-    product_original_amount: 125000,
-    product_revenue_after_shop_discount: 120000,
-    buyer_shipping_paid: 0,
-    seller_item_discount: 5000,
-    platform_item_discount: 0,
-    actual_income_available: false,
-    actual_income: null,
-    settlement_status: 'pending_settlement',
-    finance_confidence: 'estimated',
-    items: []
-  })
-  assert.equal(result.order_id, 'TIKTOK-REGRESSION-1')
-  assert.ok(result.status === 'ok' || result.status === 'partial_error')
-  if (env.__state.audit.length) {
-    assert.equal(env.__state.audit.at(-1)?.mutation_status, 'applied')
-  }
 }
 
 {

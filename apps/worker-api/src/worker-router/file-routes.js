@@ -178,8 +178,6 @@ export async function handleFileWorkerRoutes(request, env, ctx, cors, url, deps)
     handleChat,
     handleVideo,
     handleAds,
-    handleIncome,
-    handleOrderAnalytics,
     handleReturns,
     handleReviews,
     handleTopPicks,

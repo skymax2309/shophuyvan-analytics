@@ -1,12 +1,11 @@
 import { customerRiskKeySql, customerRiskOrderFilterSql, ensureCustomerRiskTables } from '../../core/customer/risk-core.js'
 import { buildLogisticsWatchFilterCondition } from '../../core/logistics/watch-core.js'
 import { ensureOrderTrackingCore } from '../../core/logistics/tracking-core.js'
-import { applyOrderFeePhase1ToOrderRow } from '../../core/orders/fee-phase1-core.js'
 import { normalizeOrderListRowForCore } from '../../core/orders/read-core.js'
 import { ensureOrderStatusAutomationColumns } from '../../core/orders/status-automation-core.js'
 import { toOmsListRow } from '../../core/orders/oms-list-read-model.js'
 import { activePendingOrderWindowSql } from '../../core/orders/status-core.js'
-import { actualCarrierSql, ensureOrderFeeDetailsReadTable, feeRawNumberSql, loadOrderFeePhase1Context } from './cost-resolution.js'
+import { actualCarrierSql, ensureOrderFeeDetailsReadTable, feeRawNumberSql } from './cost-resolution.js'
 import { comboUnitCostSql, dirtyOrderItemMarkerSql, productCoreUnitCostSql, withItemCostReadModel } from './orders-list-route-helpers.js'
 import { buildOrdersJsonHeaders, ordersRequestId, ordersErrorResponse, cleanYmdParam, addDaysYmd } from './orders-route-shared.js'
 import { addCancelledWorkflowCondition, addReturnWorkflowCondition, cleanOrderText, ensureOrderReturnComplaintColumns, expandOmsStatusFilter, normalizeDisplayItemsForOrder, shouldLimitActivePendingWindow, summarizeOrderItemDataStatus } from './status-workflow.js'
@@ -747,7 +746,6 @@ if (shipping) {
     if (!itemsByOrder[item.order_id]) itemsByOrder[item.order_id] = []
     itemsByOrder[item.order_id].push(item)
   }
-  const phase1Context = await loadOrderFeePhase1Context(env)
   const data = orders.map(o => {
     const rawOrderItems = itemsByOrder[o.order_id] || []
     const normalizedItems = normalizeDisplayItemsForOrder(o, rawOrderItems)
@@ -765,7 +763,7 @@ if (shipping) {
     if (!(Number(orderWithTracking.cost_invoice || 0) > 0) && itemCostInvoiceTotal > 0) {
       orderWithTracking.cost_invoice = itemCostInvoiceTotal
     }
-    const patched = applyOrderFeePhase1ToOrderRow(orderWithTracking, phase1Context)
+    const patched = orderWithTracking
     const fee = o.fee_source ? { source: o.fee_source, updated_at: o.fee_synced_at } : null
     const coreRow = normalizeOrderListRowForCore(patched, {
       fee,

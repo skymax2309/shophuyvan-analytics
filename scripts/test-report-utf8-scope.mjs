@@ -4,7 +4,6 @@ import fs from 'node:fs'
 const scopeFiles = [
   'apps/fe/pages/report-upload.html',
   'apps/fe/js/reports/report-bot.js',
-  'apps/fe/js/reports/report-data-lane.js',
   'apps/fe/js/reports/report-upload.js',
   'apps/fe/js/reports/report-history.js',
   'apps/fe/js/reports/report-bot-helpers.js',
@@ -61,9 +60,9 @@ for (const filePath of scopeFiles) {
 
 const reportUploadHtml = readUtf8('apps/fe/pages/report-upload.html')
 assert.match(reportUploadHtml, /<title>Báo cáo sàn<\/title>/)
-assert.match(reportUploadHtml, /Dữ liệu đã chuẩn hóa/)
+assert.match(reportUploadHtml, /Dữ liệu báo cáo tài chính/)
 assert.match(reportUploadHtml, /Lệnh gần đây/)
-assert.match(reportUploadHtml, /Chưa xem dữ liệu\./)
+assert.match(reportUploadHtml, /OmiHub Dashboard/)
 assert.doesNotMatch(reportUploadHtml, /Lưu file ở R2/)
 assert.doesNotMatch(reportUploadHtml, /Lane API/)
 
@@ -71,10 +70,5 @@ const reportBotJs = readUtf8('apps/fe/js/reports/report-bot.js')
 assert.match(reportBotJs, /Shopee ở mục này chỉ còn phần cần bot để lấy file gốc\./)
 assert.match(reportBotJs, /Lazada trên màn này vẫn lấy file bằng bot trình duyệt\./)
 assert.match(reportBotJs, /TikTok trên màn này vẫn dùng bot hoặc thao tác tay\./)
-
-const reportDataLaneJs = readUtf8('apps/fe/js/reports/report-data-lane.js')
-assert.match(reportDataLaneJs, /Chưa có dữ liệu để xem nhanh\./)
-assert.match(reportDataLaneJs, /Đang tải dữ liệu\.\.\./)
-assert.match(reportDataLaneJs, /Tổng phí sàn đã ghi nhận/)
 
 process.stdout.write('test-report-utf8-scope: ok\n')

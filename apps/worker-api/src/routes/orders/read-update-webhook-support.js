@@ -1,4 +1,3 @@
-import { applyOrderFeePhase1ToOrderRow } from '../../core/orders/fee-phase1-core.js'
 import { normalizeOrderListRowForCore } from '../../core/orders/read-core.js'
 import { ensureOrderStatusAutomationColumns } from '../../core/orders/status-automation-core.js'
 import { buildOrderTransportSummary, ensureOrderTransportColumns } from '../../core/orders/transport-core.js'
@@ -6,7 +5,7 @@ import { ensureExternalApiTables } from '../../core/external/schema-core.js'
 import { externalOrderStatusWebhookPayload } from '../../core/external/order-core.js'
 import { sendFacebookCrmWebhook } from '../../core/external/webhook-core.js'
 import { mutateOrderWorkflowState, shouldPersistNormalizedOrderType } from '../../core/orders/status-mutation-core.js'
-import { actualCarrierSql, ensureOrderFeeDetailsReadTable, feeRawNumberSql, loadOrderFeePhase1Context, normalizeCarrierFromRow } from './cost-resolution.js'
+import { actualCarrierSql, ensureOrderFeeDetailsReadTable, feeRawNumberSql, normalizeCarrierFromRow } from './cost-resolution.js'
 import { refreshInventoryMovementsForOrders } from './export-cost-stock.js'
 import { cleanOrderText, normalizeImportedWorkflowStatus, normalizeOmsStatusPair, normalizePlatform, orderTypeFromWorkflowStatus, keepHigherPendingProgress } from './status-workflow.js'
 import { buildOrdersJsonHeaders, ordersErrorResponse, ordersRequestId } from './orders-route-shared.js'
@@ -115,126 +114,12 @@ export async function normalizeOrderWorkflowStatuses(request, env, cors) {
 }
 
 export async function cleanupOrderFeePhase1(request, env, cors) {
-  const url = new URL(request.url)
-  let body = {}
-  try {
-    body = await request.json()
-  } catch {
-    body = {}
-  }
-
-  const platform = normalizePlatform(body.platform || url.searchParams.get('platform'))
-  const shop = cleanOrderText(body.shop || url.searchParams.get('shop'))
-  const limit = Math.min(Math.max(Number(body.limit || url.searchParams.get('limit') || 50000) || 50000, 1), 100000)
-
-  await ensureOrderFeeDetailsReadTable(env)
-
-  const conds = ['1=1']
-  const params = []
-  if (platform) {
-    conds.push(`LOWER(COALESCE(o.platform, '')) = ?`)
-    params.push(platform)
-  }
-  if (shop) {
-    conds.push(`o.shop = ?`)
-    params.push(shop)
-  }
-
-  const { results } = await env.DB.prepare(`
-    SELECT
-      o.order_id,
-      o.platform,
-      o.shop,
-      o.order_type,
-      o.revenue,
-      o.fee,
-      o.profit_real,
-      o.profit_invoice,
-      o.fee_packaging,
-      o.fee_operation,
-      o.fee_labor,
-      o.return_fee,
-      COALESCE(f.source, '') AS fee_source,
-      COALESCE(f.raw_data, '') AS fee_raw_data,
-      f.settlement AS fee_detail_settlement,
-      f.fee_commission AS fee_detail_commission,
-      f.fee_payment AS fee_detail_payment,
-      f.fee_service AS fee_detail_service,
-      f.fee_affiliate AS fee_detail_affiliate,
-      f.fee_piship AS fee_detail_piship,
-      f.fee_handling AS fee_detail_handling,
-      f.fee_ads AS fee_detail_ads,
-      f.fee_shipping AS fee_detail_shipping,
-      f.tax_vat AS fee_detail_tax_vat,
-      f.tax_pit AS fee_detail_tax_pit,
-      ${feeRawNumberSql('$.order_income.voucher_from_seller')} AS fee_detail_voucher_from_seller,
-      ${feeRawNumberSql('$.order_income.seller_discount')} AS fee_detail_seller_discount,
-      ${feeRawNumberSql('$.order_income.voucher_from_shopee')} AS fee_detail_voucher_from_shopee,
-      ${feeRawNumberSql('$.order_income.shopee_discount')} AS fee_detail_shopee_discount,
-      ${feeRawNumberSql('$.order_income.coins')} AS fee_detail_coins,
-      ${feeRawNumberSql('$.order_income.ads_voucher_discount')} AS fee_detail_ads_voucher_discount
-    FROM orders_v2 o
-    LEFT JOIN order_fee_details f ON f.order_id = o.order_id
-    WHERE ${conds.join(' AND ')}
-    ORDER BY datetime(COALESCE(o.order_date, '1970-01-01 00:00:00')) DESC, o.order_id DESC
-    LIMIT ?
-  `).bind(...params, limit).all()
-
-  const phase1Context = await loadOrderFeePhase1Context(env)
-  const updates = []
-  const preview = []
-  const modeStats = {
-    api: 0,
-    mixed: 0,
-    estimate: 0
-  }
-
-  for (const row of results || []) {
-    const patched = applyOrderFeePhase1ToOrderRow(row, phase1Context)
-    const delta = Math.abs(Number(patched.fee_display_delta || 0))
-    const status = cleanOrderText(patched.fee_display_status)
-    if (status === 'api') modeStats.api += 1
-    else if (status === 'mixed') modeStats.mixed += 1
-    else modeStats.estimate += 1
-    if (delta < 1) continue
-    updates.push(env.DB.prepare(`
-      UPDATE orders_v2
-      SET fee = ?,
-          profit_real = ?,
-          profit_invoice = ?
-      WHERE order_id = ?
-    `).bind(
-      patched.fee_display_total || 0,
-      patched.profit_real || 0,
-      patched.profit_invoice || 0,
-      row.order_id
-    ))
-    if (preview.length < 20) {
-      preview.push({
-        order_id: row.order_id,
-        platform: row.platform,
-        shop: row.shop,
-        fee_cu: Number(row.fee || 0),
-        fee_moi: Number(patched.fee_display_total || 0),
-        chenhlech: Number(patched.fee_display_delta || 0),
-        nhan: patched.fee_display_badge
-      })
-    }
-  }
-
-  for (let i = 0; i < updates.length; i += 50) {
-    await env.DB.batch(updates.slice(i, i + 50))
-  }
-
   return Response.json({
     status: 'ok',
     mode: 'order_fee_phase1_cleanup',
-    platform: platform || 'all',
-    shop: shop || 'all',
-    scanned: results?.length || 0,
-    updated: updates.length,
-    mode_stats: modeStats,
-    preview
+    message: 'cleanupOrderFeePhase1 is retired under OmiHub Core consolidation',
+    scanned: 0,
+    updated: 0
   }, { headers: cors })
 }
 

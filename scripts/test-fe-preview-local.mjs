@@ -21,7 +21,7 @@ after(async () => {
 })
 
 test('OMS and dashboard render real local frontend HTML with visible preview warning', async () => {
-  for (const p of ['/pages/oms-dashboard.html', '/', '/pages/profit-dashboard.html']) {
+  for (const p of ['/pages/oms-dashboard.html', '/', '/pages/ads.html']) {
     const r = await fetch(base + p)
     assert.equal(r.status, 200, p)
     assert.equal(r.headers.get('x-shv-preview'), 'localhost-no-auth-no-api')
