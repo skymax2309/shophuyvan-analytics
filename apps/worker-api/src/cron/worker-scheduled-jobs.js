@@ -3,7 +3,6 @@ import {
   getApiShops,
   syncApiOrders,
   syncApiOrderStatuses,
-  syncApiProducts,
   syncAdsCampaignSnapshots,
   syncLazadaReverseOrders,
   syncShopeeReturns
@@ -176,26 +175,6 @@ async function runRealtimeMarketplaceJobs(event, env, minute, isNightWindow = fa
       suppress_push: true
     })
     logCronProgress('api_status_sync', { platform, checked: synced.checked, updated: synced.updated, status: synced.status })
-  }
-
-  // Inventory/product sync is hourly per platform: Shopee at :00, Lazada at :30 (R13: 30-min cadence).
-  // This keeps product data fresh without running the 30-product pipeline every tick.
-  if (minute === 0 || minute === 30) {
-    const inventoryPlatform = minute === 0 ? 'shopee' : 'lazada'
-    const scheduledInventoryShops = await listScheduledApiShops(env, inventoryPlatform, 'inventory')
-    const inventoryShop = scheduledInventoryShops.length
-      ? scheduledInventoryShops[reviewSlot % scheduledInventoryShops.length]
-      : null
-    if (inventoryShop) {
-      const shopName = inventoryShop.shop_name || inventoryShop.user_name || inventoryShop.api_shop_id || ''
-      const inventory = await syncApiProducts(env, {}, {
-        platform: inventoryPlatform,
-        shop: shopName,
-        limit: 30,
-        suppress_push: true
-      })
-      logCronProgress('api_inventory_sync', { platform: inventoryPlatform, fetched: inventory.fetched_products, synced: inventory.synced_products, status: inventory.status })
-    }
   }
 
   // Label retry is maintenance, not realtime. Bound the scan to recent orders.

@@ -1,4 +1,4 @@
-import { fetchShopeeOpenCampaignAddedProducts, syncApiOrders, syncApiOrderStatuses, syncApiProducts } from './index.js'
+import { fetchShopeeOpenCampaignAddedProducts, syncApiOrders, syncApiOrderStatuses } from './index.js'
 import { requireOperationsDatabase } from '../../core/operations/operations-database-core.js'
 
 function json(data, cors, status = 200) {
@@ -397,7 +397,7 @@ export async function handleAdvancedApiFeatures(request, env, cors) {
     return json(await syncApiOrderStatuses(env, options), cors)
   }
   if (action === 'sync_products') {
-    return json(await syncApiProducts(env, cors, options), cors)
+    return json({ status: 'disabled', error: 'legacy_product_sync_removed_use_omihub_core' }, cors, 410)
   }
   if (action === 'read_open_campaign_products') {
     if (options.platform !== 'shopee') return json({ error: 'Open Campaign trong ảnh là endpoint Shopee AMS.' }, cors, 400)
@@ -413,8 +413,12 @@ export async function handleAdvancedApiFeatures(request, env, cors) {
   if (action === 'sync_all') {
     const orders = await syncApiOrders(env, cors, options)
     const statuses = await syncApiOrderStatuses(env, options)
-    const products = await syncApiProducts(env, cors, options)
-    return json({ status: 'ok', orders, statuses, products }, cors)
+    return json({
+      status: 'ok',
+      orders,
+      statuses,
+      products: { skipped: true, reason: 'legacy_product_sync_removed_use_omihub_core' }
+    }, cors)
   }
 
   return json({ error: 'Chưa hỗ trợ thao tác này.' }, cors, 400)

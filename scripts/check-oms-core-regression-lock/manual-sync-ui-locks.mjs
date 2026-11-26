@@ -317,10 +317,7 @@ export function runManualSyncUiLocks({ pass, tiktokSellerBreakdown584117, tiktok
   assert.ok(!omsRenderSource.includes('Number(item.unit_cost || item.item_cost_total || item.cogs_total || item.cost_real || 0)'))
   pass('cost_button_core_rule', { expected: 'unit_cost/item_cost_total/cogs_total present -> show_update_cost_button=false' })
 
-  const costVariationSource = readFileSync(repoFile('apps/worker-api/src/routes/products/cost-variations-handler.js'), 'utf8')
   const costResolutionSource = readFileSync(repoFile('apps/worker-api/src/routes/orders/cost-resolution.js'), 'utf8')
-  assert.ok(costVariationSource.includes('ON CONFLICT(platform, shop, platform_sku)'))
-  assert.ok(costVariationSource.includes("product_variations.map_status = 'MAPPED'"))
   assert.ok(costResolutionSource.includes('platform, shop, platform_sku, internal_sku, mapped_items'))
   assert.ok(orderListHelpersSource.includes("mapping_status: hasProductCore ? 'mapped' : (hasCost ? 'combo_mapped' : 'unmapped')"))
   pass('combo_map_persistence', { expected: 'saved combo map stays combo_mapped after read-core/F5' })

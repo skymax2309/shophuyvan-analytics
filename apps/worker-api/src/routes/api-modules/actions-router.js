@@ -1,7 +1,7 @@
 import { listMarketplaceShopCapabilities } from '../../core/marketplace/shop-capability-core.js'
 import { cleanupLegacyOrderSourceMeta } from '../../core/orders/transport-core.js'
 import { repairReviewCatalogMapping } from '../../core/reviews/core.js'
-import { fetchShopeeOpenCampaignAddedProducts, syncAdsCampaignSnapshots, syncApiOrders, syncApiOrderStatuses, syncApiProducts, syncLazadaReverseOrders, syncShopeeReturns } from '../api/index.js'
+import { fetchShopeeOpenCampaignAddedProducts, syncAdsCampaignSnapshots, syncApiOrders, syncApiOrderStatuses, syncLazadaReverseOrders, syncShopeeReturns } from '../api/index.js'
 import { runMarketplacePushSyncQueueBatch } from '../marketplace/index.js'
 import { executeShopeeOperation } from '../operations/index.js'
 import { syncLazadaProductReviews, syncMarketplaceReviews } from '../reviews/index.js'
@@ -151,8 +151,10 @@ export async function runModuleAction(action, env, cors, body) {
   }
 
   if (action === 'refresh_products') {
-    const result = await syncApiProducts(env, cors, options)
-    return { status: 'ok', message: 'Đã làm mới bài đăng, giá, tồn và SKU từ shop API.', result }
+    return {
+      status: 'disabled',
+      message: 'Luồng đồng bộ sản phẩm/kho cũ đã gỡ; vui lòng dùng OmiHub Inventory & Catalog Sync Core (/api/v1/inventory/*).'
+    }
   }
 
   if (action === 'refresh_finance') {
@@ -303,17 +305,12 @@ export async function runModuleAction(action, env, cors, body) {
   }
 
   if (action === 'refresh_marketing') {
-    const products = await syncApiProducts(env, cors, {
-      ...options,
-      includeOutOfStock: true,
-      limit: Math.min(options.limit || 80, 120)
-    })
     const ads = await syncAdsCampaignSnapshots(env, {
       ...options,
       days: Math.max(options.days || 7, 7),
       limit: Math.min(options.limit || 80, 150)
     })
-    return { status: 'ok', message: 'Đã làm mới marketing, SKU, tồn kho và campaign ADS.', result: { products, ads } }
+    return { status: 'ok', message: 'Đã làm mới campaign ADS (product sync cũ đã chuyển sang OmiHub Core).', result: { ads } }
   }
 
   if (action === 'read_open_campaign_products') {

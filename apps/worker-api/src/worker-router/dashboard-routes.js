@@ -9,15 +9,10 @@ export function clearPublicShopsCache() {
 
 export async function handleDashboardWorkerRoutes(request, env, ctx, cors, url, deps) {
   const {
-    handlePurchase,
     handleShopsWarehouse,
-    handleProducts,
-    handleVariations,
-    handleCostSettings,
     importOrdersV2,
     handleApiOrderSync,
     handleApiStatusSync,
-    handleApiProductSync,
     handleAdvancedApiFeatures,
     handleAdvancedModules,
     handleChat,

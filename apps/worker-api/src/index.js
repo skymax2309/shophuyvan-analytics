@@ -1,7 +1,6 @@
 
 import { getFilters, buildWhere }        from './utils/filters.js'
 import { getCostSettings, calcProfit }   from './utils/db.js'
-import { handleProducts, handleCostSettings, handleVariations } from './routes/products/index.js'
 import { handleShopsWarehouse } from './routes/shops/index.js'
 import { exportOrders, recalcCost, cleanupOrderFeePhase1, handleTiktokSellerCenterFinance, handleShopeeSellerCenterDetail, handleManualOrderBackfill, handleOffMarketOrderRoutes, importOrdersV2, normalizeOrderWorkflowStatuses, getOrders, getOrderFilterOptions, getOrderChanges, updateOmsStatus, normalizeOmsStatusPair } from './routes/orders/index.js'
 import { dashboard, revenueByDay, profitByDay } from './routes/dashboard/index.js'
@@ -11,7 +10,7 @@ import { uploadReport, getReportSummary, getOperationCosts,
          getReports, getReportFile, getReportCapabilities, createReportBackfillRun }     from './routes/reports/index.js'
 import { createJob, getJobs, updateJob, deleteJob } from './routes/jobs/index.js'
 import { handleBotSettings } from './routes/bot/index.js'
-import { getApiShops, handleApiOrderSync, handleApiStatusSync, handleApiProductSync, handleLazadaPromoAction, handleBackfillMissingOrderItems, handleBuyerCancellationDecision, syncApiOrders, syncApiOrderStatuses, syncAdsCampaignSnapshots, syncLazadaReverseOrders, syncShopeeReturns } from './routes/api/index.js'
+import { getApiShops, handleApiOrderSync, handleApiStatusSync, handleBackfillMissingOrderItems, handleBuyerCancellationDecision, syncApiOrders, syncApiOrderStatuses, syncAdsCampaignSnapshots, syncLazadaReverseOrders, syncShopeeReturns } from './routes/api/index.js'
 import { backfillEligibleLabels, getOrderLabel, getLabelStatus, refreshOrderLabel, recordLabelFile } from './routes/labels/index.js'
 import { listShopeeSellerCenterDetailEligibleOrders, queueShopeeSellerCenterDetailJobs } from './core/orders/shopee-seller-center-detail-core.js'
 import { listTiktokSellerCenterFinanceEligibleOrders, queueTiktokSellerCenterFinanceJobs } from './core/orders/tiktok-seller-center-finance-core.js'
@@ -41,7 +40,6 @@ import { parseInvoiceLocal, saveInvoice, listInvoices, getInvoiceFile,
          updateGroupPrice, deleteSkuGroup, deleteInvoice } from './routes/finance/invoices.js'
 import { getInvoicesOverview } from './routes/finance/invoice-overview.js'
 import { handleAnnualFinanceSummary } from './routes/finance/annual-summary.js'
-import { handlePurchase } from './routes/purchase/index.js'
 import {
   ACTIVE_PENDING_OPERATIONAL_STATUSES,
   ACTIVE_PENDING_ORDER_WINDOW_DAYS,
@@ -67,19 +65,13 @@ import { handleOrderWorkerRoutes } from './worker-router/order-routes.js'
 import { handleFileWorkerRoutes } from './worker-router/file-routes.js'
 
 const WORKER_ROUTE_DEPS = {
-  handlePurchase,
   handleShopsWarehouse,
-  handleProducts,
-  handleVariations,
-  handleCostSettings,
   importOrdersV2,
   handleTiktokSellerCenterFinance,
   handleShopeeSellerCenterDetail,
   handleManualOrderBackfill,
   handleApiOrderSync,
   handleApiStatusSync,
-  handleApiProductSync,
-  handleLazadaPromoAction,
   handleBackfillMissingOrderItems,
   handleAdvancedApiFeatures,
   handleAdvancedModules,

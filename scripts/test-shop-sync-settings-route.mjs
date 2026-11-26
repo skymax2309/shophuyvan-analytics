@@ -19,9 +19,7 @@ assert.match(route, /typeof body\.inventory_enabled !== 'boolean'/);
 
 assert.match(scheduler, /listScheduledShopSyncRows/);
 assert.match(scheduler, /listScheduledApiShops\(env, platform, 'order'\)/);
-assert.match(scheduler, /listScheduledApiShops\(env, platform, 'inventory'\)/);
-assert.match(scheduler, /syncApiProducts\(env, \{\}/);
-assert.match(scheduler, /suppress_push: true/);
+assert.doesNotMatch(scheduler, /syncApiProducts\(env/);
 assert.match(shopCore, /loadShopSyncSettings/);
 assert.match(shopCore, /sync_settings/);
 

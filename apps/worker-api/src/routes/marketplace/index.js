@@ -1,5 +1,5 @@
 import { getShopeeAppFromRow } from '../../utils/shopee-apps.js'
-import { syncApiOrders, syncApiOrderStatuses, syncApiProducts, syncShopeeReturns, syncLazadaReverseOrders } from '../api/index.js'
+import { syncApiOrders, syncApiOrderStatuses, syncShopeeReturns, syncLazadaReverseOrders } from '../api/index.js'
 import { recordChatWebhook } from '../marketplace-chat/index.js'
 import { recordShopWebhookDiagnostic } from '../../modules/api-sync/sync-diagnostics.js'
 import {
@@ -123,15 +123,6 @@ async function syncFromMarketplaceEvent(env, cors, options) {
   return { imported, synced }
 }
 
-async function syncProductsFromMarketplaceEvent(env, cors, options) {
-  return syncApiProducts(env, cors, {
-    platform: cleanText(options.platform).toLowerCase(),
-    shop: cleanText(options.shop),
-    limit: options.limit || 80,
-    includeOutOfStock: false
-  })
-}
-
 async function syncReturnsFromMarketplaceEvent(env, options) {
   const platform = cleanText(options.platform).toLowerCase()
   const shop = cleanText(options.shop)
@@ -196,11 +187,7 @@ async function runShopeePushActions(env, cors, meta, shopName, orderId) {
   }
 
   if (action === 'sync_products') {
-    result.products = await syncProductsFromMarketplaceEvent(env, cors, {
-      platform: 'shopee',
-      shop: shopName,
-      limit: 80
-    })
+    result.products = { skipped: true, reason: 'legacy_product_sync_removed' }
   }
 
   return result
@@ -511,11 +498,7 @@ async function processLazadaWebhook(request, env, cors, bodyText, body, parseErr
     if (queueMeta.action_taken === 'sync_products') {
       result = {
         ...(result || {}),
-        products: await syncProductsFromMarketplaceEvent(env, cors, {
-          platform: 'lazada',
-          shop: shopName,
-          limit: 80
-        })
+        products: { skipped: true, reason: 'legacy_product_sync_removed' }
       }
     }
     if (orderId && /document|label|shipping|logistic/i.test(code)) {
@@ -630,11 +613,7 @@ async function executePushSyncQueueJob(env, cors, job) {
   }
 
   if (action === 'sync_products') {
-    result.products = await syncProductsFromMarketplaceEvent(env, cors, {
-      platform,
-      shop,
-      limit: 80
-    })
+    result.products = { skipped: true, reason: 'legacy_product_sync_removed' }
   }
 
   if (action === 'record_chat_signal') {

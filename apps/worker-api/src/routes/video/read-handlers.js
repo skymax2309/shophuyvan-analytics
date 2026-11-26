@@ -1,5 +1,4 @@
 import { listMarketplaceShopCapabilities, summarizeMarketplaceCapabilities } from '../../core/marketplace/shop-capability-core.js'
-import { ensureProductCatalogTables } from '../../core/products/catalog-core.js'
 import { ensureShopeeVideoAuthColumns, getShopeeVideoAppFromRow, shopeeVideoShopId } from '../../core/shops/shopee-video-auth-core.js'
 import { ensureVideoAnalyticsTables, markMarketplaceVideosDeleted, readMarketplaceVideoDashboard, readMarketplaceVideoDetail, readMarketplaceVideoLibrary, saveMarketplaceVideoActionLog, saveMarketplaceVideoLibrary } from '../../core/video/analytics-core.js'
 import { listVideoCatalogProducts } from '../../core/video/catalog-core.js'
@@ -379,7 +378,6 @@ export async function handleLazadaVideoRemove(request, env, cors) {
 }
 
 export async function handleVideoCatalogItems(request, env, cors) {
-  await ensureProductCatalogTables(env)
   const url = new URL(request.url)
   const rows = await listVideoCatalogProducts(env, {
     platform: url.searchParams.get('platform') || 'shopee',

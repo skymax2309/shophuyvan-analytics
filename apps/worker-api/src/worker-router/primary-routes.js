@@ -1,12 +1,5 @@
 import { handleProductCore } from '../routes/product-core/index.js'
 import { handleMaintenance } from '../routes/maintenance/index.js'
-import { handleShopeeOutletRoutes } from '../routes/products/shopee-outlet-routes.js'
-import { handleStockAdjustmentRoutes } from '../routes/products/stock-adjustment-handler.js'
-import { handleManualProductCreateRoutes } from '../routes/products/manual-product-create-handler.js'
-import { handleManualComboCreateRoutes } from '../routes/products/manual-combo-create-handler.js'
-import { handleSkuListRoutes } from '../routes/products/sku-list-handler.js'
-import { handleSkuCardEditorRoutes } from '../routes/products/sku-card-editor-handler.js'
-import { handleSkuCardEditorMediaRoutes } from '../routes/products/sku-card-editor-media-handler.js'
 import { handleSiteAdmin } from '../routes/site/index.js'
 import { handleShopSyncSettings } from '../routes/shops/sync-settings.js'
 import { handleFinanceLegacyFeeBackfill } from '../routes/finance/legacy-fee-backfill.js'
@@ -29,19 +22,13 @@ function localJsonRequest(path, body = {}) {
 
 export async function handlePrimaryWorkerRoutes(request, env, ctx, cors, url, deps) {
   const {
-    handlePurchase,
     handleShopsWarehouse,
-    handleProducts,
-    handleVariations,
-    handleCostSettings,
     importOrdersV2,
     handleTiktokSellerCenterFinance,
     handleShopeeSellerCenterDetail,
     handleManualOrderBackfill,
     handleApiOrderSync,
     handleApiStatusSync,
-    handleApiProductSync,
-    handleLazadaPromoAction,
     handleBackfillMissingOrderItems,
     handleAdvancedApiFeatures,
     handleAdvancedModules,
@@ -140,10 +127,6 @@ export async function handlePrimaryWorkerRoutes(request, env, ctx, cors, url, de
     orderTypeFromStatus
   } = deps
 
-  if (url.pathname === "/api/purchase" || url.pathname.startsWith("/api/purchase/")) {
-    return handlePurchase(request, env, cors)
-  }
-
   if (url.pathname.startsWith("/api/external/")) {
     return handleExternalApi(request, env, cors, ctx)
   }
@@ -209,81 +192,6 @@ export async function handlePrimaryWorkerRoutes(request, env, ctx, cors, url, de
       url.pathname === "/api/products/update-shop-warehouse" ||
       url.pathname === "/api/shops/force-refresh-token") // 🌟 Đã mở đường cho Web ép làm mới Token
     return handleShopsWarehouse(request, env, cors)
-
-// ── Products ──────────────────────────────────────────────────────
-  const shopeeOutletResponse = await handleShopeeOutletRoutes(request, env, cors)
-  if (shopeeOutletResponse) return shopeeOutletResponse
-
-  const stockAdjustmentResponse = await handleStockAdjustmentRoutes(request, env, cors, url)
-  if (stockAdjustmentResponse) return stockAdjustmentResponse
-
-  const manualProductCreateResponse = await handleManualProductCreateRoutes(request, env, cors, url)
-  if (manualProductCreateResponse) return manualProductCreateResponse
-
-  const manualComboCreateResponse = await handleManualComboCreateRoutes(request, env, cors, url)
-  if (manualComboCreateResponse) return manualComboCreateResponse
-
-  const skuCardEditorResponse = await handleSkuCardEditorRoutes(request, env, cors, url)
-  if (skuCardEditorResponse) return skuCardEditorResponse
-
-  const skuCardEditorMediaResponse = await handleSkuCardEditorMediaRoutes(request, env, cors, url, getAdminUserFromRequest)
-  if (skuCardEditorMediaResponse) return skuCardEditorMediaResponse
-
-  const skuListResponse = await handleSkuListRoutes(request, env, cors, url)
-  if (skuListResponse) return skuListResponse
-
-  if (url.pathname === "/api/products" ||
-url.pathname === "/api/products/marketplace-content" ||
-url.pathname === "/api/products/marketplace-content/draft" ||
-url.pathname === "/api/products/marketplace-content/image" ||
-url.pathname === "/api/products/promo-prices" ||
-url.pathname === "/api/products/update-promo-prices" ||
-url.pathname === "/api/products/promo-upload-results" ||
-url.pathname === "/api/products/catalog-settings" ||
-url.pathname === "/api/products/catalog-overview" ||
-url.pathname === "/api/products/inventory-stock-core" ||
-url.pathname === "/api/products/catalog-write-preview" ||
-url.pathname === "/api/products/catalog-listing-preview" ||
-url.pathname === "/api/products/publish-content-variants" ||
-url.pathname === "/api/products/publish-draft-preview" ||
-url.pathname === "/api/products/publish-draft" ||
-/^\/api\/products\/(?:shopee|lazada)-listing-update-(?:preview|apply)$/.test(url.pathname) ||
-    url.pathname === "/api/products/publish-drafts" ||
-      url.pathname === "/api/products/shopee-import" ||
-      url.pathname === "/api/products/group-parent" ||
-      url.pathname === "/api/products/ungroup-parent" ||
-      url.pathname === "/api/products/bulk-import")
-    return handleProducts(request, env, cors)
-
-  if (url.pathname === "/api/sync-variations/bulk" && request.method === "DELETE")
-    return handleVariations(request, env, cors)
-
-  if (url.pathname === "/api/sync-variations" || url.pathname === "/api/sync-variations/edit")
-    return handleVariations(request, env, cors)
-
-  if (url.pathname === "/api/products/bulk" && request.method === "DELETE") {
-    const { skus } = await request.json()
-    if (!skus || !Array.isArray(skus) || skus.length === 0)
-      return Response.json({ error: "No SKUs" }, { status: 400, headers: cors })
-    // Chia batch 50 SKU mỗi lần để tránh giới hạn bind của D1
-    const BATCH = 50
-    for (let i = 0; i < skus.length; i += BATCH) {
-      const chunk = skus.slice(i, i + BATCH)
-      const placeholders = chunk.map(() => '?').join(',')
-      await env.DB.prepare(`DELETE FROM products WHERE sku IN (${placeholders})`).bind(...chunk).run()
-    }
-    return Response.json({ status: "ok", count: skus.length }, { headers: cors })
-  }
-
-  if (url.pathname.startsWith("/api/products/") && request.method === "DELETE") {
-    const sku = decodeURIComponent(url.pathname.replace("/api/products/", ""))
-    await env.DB.prepare(`DELETE FROM products WHERE sku = ?`).bind(sku).run()
-    return Response.json({ status: "ok" }, { headers: cors })
-  }
-
-  // ── Cost Settings ─────────────────────────────────────────────
-  if (url.pathname === "/api/cost-settings")
-    return handleCostSettings(request, env, cors)
 
   // ── Import Orders ─────────────────────────────────────────────
   if (url.pathname === "/api/import-orders-v2")
@@ -373,12 +281,6 @@ url.pathname === "/api/products/publish-draft" ||
       label_backfill: labelBackfill
     }, { headers: cors })
   }
-
-  if (url.pathname === "/api/products/sync-api-products")
-    return handleApiProductSync(request, env, cors)
-
-  if (url.pathname === "/api/products/lazada-promo-action")
-    return handleLazadaPromoAction(request, env, cors)
 
   // Giữ thêm alias /api/features để các màn hình chat hoặc cache frontend cũ không bị 404 khi gọi sync nền.
   if (url.pathname === "/api/advanced/features" || url.pathname === "/api/advanced/actions" || url.pathname === "/api/features" || url.pathname === "/api/actions")

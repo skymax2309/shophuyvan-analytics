@@ -1,26 +1,11 @@
 import { getShopeeAppFromRow, getShopeeAppFromRowForClient, signHmacHex } from '../../utils/shopee-apps.js'
-import {
-  saveProductCatalogSnapshotsBatch,
-  saveProductCatalogState,
-  saveProductShopLimit,
-  getProductCatalogSettings,
-  saveProductActionLog
-} from '../../core/products/catalog-core.js'
 import { listApiCapableShopCredentials } from '../../core/marketplace/shop-capability-core.js'
 import { ensureReturnReverseLedgerTable, buildShopeeReturnLedgerRows, buildLazadaReverseLedgerRows, loadReturnReverseOrderMap, saveReturnReverseLedgerRows } from '../../core/returns/reverse-core.js'
 import { ORDER_SOURCE_MODES, cleanupLegacyOrderSourceMeta, ensureOrderTransportColumns } from '../../core/orders/transport-core.js'
 import { saveOrderTrackingCore } from '../../core/logistics/tracking-core.js'
 import { normalizeBangkokDateTime, normalizeBangkokDate, nowBangkokText, ymdToBangkokMs } from '../../core/orders/time-core.js'
-import {
-  mergeLazadaStockSources,
-  normalizeLazadaAdvancedStockSource,
-  normalizeLazadaFblStockSource
-} from '../../core/inventory/stock-core.js'
 import { importOrdersV2 } from '../orders/index.js'
-import { handleVariations } from '../products/index.js'
 import { notifyOrderSubscribers } from '../marketplace-chat/index.js'
-import { saveProductKnowledgeBatch } from '../../core/products/product-knowledge-core.js'
-import { saveShopeeCategorySnapshot } from '../../core/products/website-publication/category-core.js'
 import { upsertMarketplaceCustomerContact, marketplaceContactFromLazadaOrder } from '../../core/customer/contacts-core.js'
 import { getCostSettings, calcProfit } from '../../utils/db.js'
 import { refreshLazadaTokenForShop, refreshShopeeTokenForShop } from '../shops/index.js'
@@ -53,11 +38,9 @@ import { installApiSyncAdsShopeeAffiliate } from '../api-sync/ads/shopee/affilia
 import { installApiSyncAdsLazadaCampaignActions } from '../api-sync/ads/lazada/campaign-actions.js'
 import { installApiSyncLazadaOrdersSync } from '../api-sync/lazada/orders/sync.js'
 import { installApiSyncShopeeProductsBase } from '../api-sync/shopee/products/base.js'
-import { installApiSyncShopeeProductsSync } from '../api-sync/shopee/products/sync.js'
-import { installApiSyncLazadaProductsSync } from '../api-sync/lazada/products/sync.js'
 import { installApiSyncCommonHandlers } from '../api-sync/common/handlers.js'
 
-const core = { getShopeeAppFromRow, getShopeeAppFromRowForClient, signHmacHex, saveProductCatalogSnapshotsBatch, saveProductCatalogState, saveProductShopLimit, getProductCatalogSettings, saveProductActionLog, listApiCapableShopCredentials, ensureReturnReverseLedgerTable, buildShopeeReturnLedgerRows, buildLazadaReverseLedgerRows, loadReturnReverseOrderMap, saveReturnReverseLedgerRows, ORDER_SOURCE_MODES, cleanupLegacyOrderSourceMeta, ensureOrderTransportColumns, saveOrderTrackingCore, trackingSummary, normalizeBangkokDateTime, normalizeBangkokDate, nowBangkokText, ymdToBangkokMs, mergeLazadaStockSources, normalizeLazadaAdvancedStockSource, normalizeLazadaFblStockSource, importOrdersV2, handleVariations, notifyOrderSubscribers, saveProductKnowledgeBatch, saveShopeeCategorySnapshot, upsertMarketplaceCustomerContact, marketplaceContactFromLazadaOrder, getCostSettings, calcProfit, refreshLazadaTokenForShop, refreshShopeeTokenForShop, collectShopeePackageStatus, mapShopeeStatus }
+const core = { getShopeeAppFromRow, getShopeeAppFromRowForClient, signHmacHex, listApiCapableShopCredentials, ensureReturnReverseLedgerTable, buildShopeeReturnLedgerRows, buildLazadaReverseLedgerRows, loadReturnReverseOrderMap, saveReturnReverseLedgerRows, ORDER_SOURCE_MODES, cleanupLegacyOrderSourceMeta, ensureOrderTransportColumns, saveOrderTrackingCore, trackingSummary, normalizeBangkokDateTime, normalizeBangkokDate, nowBangkokText, ymdToBangkokMs, importOrdersV2, notifyOrderSubscribers, upsertMarketplaceCustomerContact, marketplaceContactFromLazadaOrder, getCostSettings, calcProfit, refreshLazadaTokenForShop, refreshShopeeTokenForShop, collectShopeePackageStatus, mapShopeeStatus }
 
 installApiSyncCommonFoundationConstants(core)
 installApiSyncCommonFoundationOrders(core)
@@ -86,8 +69,6 @@ installApiSyncAdsShopeeAffiliate(core)
 installApiSyncAdsLazadaCampaignActions(core)
 installApiSyncLazadaOrdersSync(core)
 installApiSyncShopeeProductsBase(core)
-installApiSyncShopeeProductsSync(core)
-installApiSyncLazadaProductsSync(core)
 installApiSyncCommonHandlers(core)
 
 export const ensureShopeeReturnsTable = (...args) => core.ensureShopeeReturnsTable(...args)
@@ -148,7 +129,6 @@ export const fetchLazadaAdsAccountSignInfo = (...args) => core.fetchLazadaAdsAcc
 export const fetchLazadaAdsLatestSignInfo = (...args) => core.fetchLazadaAdsLatestSignInfo(...args)
 export const updateLazadaAdsCampaign = (...args) => core.updateLazadaAdsCampaign(...args)
 export const updateLazadaAdsAdgroupBatch = (...args) => core.updateLazadaAdsAdgroupBatch(...args)
-export const syncApiProducts = (...args) => core.syncApiProducts(...args)
 export const syncApiOrders = (...args) => core.syncApiOrders(...args)
 export const syncApiOrderStatuses = (...args) => core.syncApiOrderStatuses(...args)
 export const syncAdsCampaignSnapshots = (...args) => core.syncAdsCampaignSnapshots(...args)
@@ -156,6 +136,4 @@ export const probeShopeeAdsApi = (...args) => core.probeShopeeAdsApi(...args)
 export const handleApiStatusSync = (...args) => core.handleApiStatusSync(...args)
 export const handleApiOrderSync = (...args) => core.handleApiOrderSync(...args)
 export const handleBackfillMissingOrderItems = (...args) => core.handleBackfillMissingOrderItems(...args)
-export const handleApiProductSync = (...args) => core.handleApiProductSync(...args)
-export const handleLazadaPromoAction = (...args) => core.handleLazadaPromoAction(...args)
 export const __test__ = core.__test__

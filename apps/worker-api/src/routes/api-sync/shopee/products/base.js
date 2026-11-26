@@ -12,7 +12,6 @@ export function installApiSyncShopeeProductsBase(core) {
   const fromUnixSeconds = (...args) => core.fromUnixSeconds(...args)
   const ORDER_SOURCE_MODES = core.ORDER_SOURCE_MODES
   const getShopeeTrackingNumber = (...args) => core.getShopeeTrackingNumber(...args)
-  const handleVariations = core.handleVariations
   const importPayload = (...args) => core.importPayload(...args)
   const listShopeeOrderSns = (...args) => core.listShopeeOrderSns(...args)
   const saveOrderFeeDetails = (...args) => core.saveOrderFeeDetails(...args)
@@ -128,19 +127,6 @@ export function installApiSyncShopeeProductsBase(core) {
   }
   core.importShopeeShop = importShopeeShop
 
-  async function syncVariationPayload(env, cors, payload) {
-    const request = new Request('https://worker.local/api/sync-variations', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(payload)
-    })
-    const response = await handleVariations(request, env, cors)
-    const data = await response.json()
-    if (!response.ok) throw new Error(data.error || JSON.stringify(data))
-    return data
-  }
-  core.syncVariationPayload = syncVariationPayload
-
   function parseBooleanOption(value, defaultValue = false) {
     if (value === undefined || value === null || value === '') return defaultValue
     if (typeof value === 'boolean') return value
@@ -150,51 +136,4 @@ export function installApiSyncShopeeProductsBase(core) {
     return defaultValue
   }
   core.parseBooleanOption = parseBooleanOption
-
-  function preserveProductStockSnapshot(products) {
-    return {
-      products,
-      skippedOutOfStock: 0,
-      skippedZeroStockVariations: 0
-    }
-  }
-  core.preserveProductStockSnapshot = preserveProductStockSnapshot
-
-  async function listShopeeItemIds(buildListUrl, options = {}) {
-    const limit = Math.max(1, Math.min(Number(options.limit || 40) || 40, 50))
-    const warnings = Array.isArray(options.warnings) ? options.warnings : []
-    const ids = []
-    let offset = Math.max(Number(options.offset || 0) || 0, 0)
-    let hasMore = false
-
-    while (ids.length < limit) {
-      const pageSize = Math.min(50, limit - ids.length)
-      let data
-      try {
-        data = await fetchShopeeJson(buildListUrl, {
-          offset,
-          page_size: pageSize,
-          item_status: 'NORMAL'
-        })
-      } catch (error) {
-        warnings.push({ stage: 'product/get_item_list', message: error.message })
-        break
-      }
-      const items = data.response?.item || []
-      for (const item of items) {
-        const itemId = firstText(item.item_id)
-        if (itemId) ids.push(itemId)
-      }
-      hasMore = Boolean(data.response?.has_next_page)
-      if (!hasMore || items.length < pageSize) break
-      offset += items.length
-    }
-
-    return {
-      ids: [...new Set(ids)].slice(0, limit),
-      next_offset: offset,
-      has_more: hasMore
-    }
-  }
-  core.listShopeeItemIds = listShopeeItemIds
 }

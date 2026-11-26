@@ -10,7 +10,6 @@ export function installApiSyncCommonHandlers(core) {
   const cleanupLegacyOrderSourceMeta = core.cleanupLegacyOrderSourceMeta
   const collectShopeePackageStatus = core.collectShopeePackageStatus
   const ensureAdsCampaignSnapshotsTable = (...args) => core.ensureAdsCampaignSnapshotsTable(...args)
-  const executeLazadaPromoAction = (...args) => core.executeLazadaPromoAction(...args)
   const getApiShops = (...args) => core.getApiShops(...args)
   const importLazadaShop = (...args) => core.importLazadaShop(...args)
   const importShopeeShop = (...args) => core.importShopeeShop(...args)
@@ -23,10 +22,8 @@ export function installApiSyncCommonHandlers(core) {
   const parseBooleanOption = (...args) => core.parseBooleanOption(...args)
   const probeShopeeAdsShop = (...args) => core.probeShopeeAdsShop(...args)
   const syncLazadaAdsCampaignsShop = (...args) => core.syncLazadaAdsCampaignsShop(...args)
-  const syncLazadaProductsShop = (...args) => core.syncLazadaProductsShop(...args)
   const syncLazadaShop = (...args) => core.syncLazadaShop(...args)
   const syncShopeeAdsCampaignsShop = (...args) => core.syncShopeeAdsCampaignsShop(...args)
-  const syncShopeeProductsShop = (...args) => core.syncShopeeProductsShop(...args)
   const syncShopeeShop = (...args) => core.syncShopeeShop(...args)
 
   function shopDisplayName(shop = {}) {
@@ -69,40 +66,6 @@ export function installApiSyncCommonHandlers(core) {
     }
     return results.length ? 'error' : 'no_api_shop'
   }
-
-  async function syncApiProducts(env, cors, options = {}) {
-    const platformFilter = cleanText(options.platform || '').toLowerCase()
-    const platforms = platformFilter ? [platformFilter] : ['shopee', 'lazada']
-    const results = []
-
-    for (const platform of platforms) {
-      const shops = await getApiShops(env, platform, options.shop)
-      for (const shop of shops) {
-        if (platform === 'shopee') results.push(await syncShopeeProductsShop(env, cors, shop, options))
-        if (platform === 'lazada') results.push(await syncLazadaProductsShop(env, cors, shop, options))
-      }
-    }
-
-    return {
-      status: 'ok',
-      fetched_products: results.reduce((sum, item) => sum + item.fetched_products, 0),
-      synced_products: results.reduce((sum, item) => sum + (item.synced_products || 0), 0),
-      skipped_out_of_stock: results.reduce((sum, item) => sum + (item.skipped_out_of_stock || 0), 0),
-      skipped_zero_stock_variations: results.reduce((sum, item) => sum + (item.skipped_zero_stock_variations || 0), 0),
-      saved_product_knowledge: results.reduce((sum, item) => sum + (item.saved_product_knowledge || 0), 0),
-      saved_shopee_categories: results.reduce((sum, item) => sum + (item.saved_shopee_categories || 0), 0),
-      saved_product_catalog_snapshots: results.reduce((sum, item) => sum + (item.saved_product_catalog_snapshots || 0), 0),
-      synced_variations: results.reduce((sum, item) => sum + item.synced_variations, 0),
-      auto_mapped: results.reduce((sum, item) => sum + item.auto_mapped, 0),
-      has_more: results.some(item => item.has_more),
-      next_offsets: results
-        .filter(item => item.has_more)
-        .map(item => ({ shop: item.shop, next_offset: item.next_offset, batch_limit: item.batch_limit })),
-      warnings: results.flatMap(item => (item.warnings || []).map(warning => ({ shop: item.shop, ...warning }))),
-      shops: results
-    }
-  }
-  core.syncApiProducts = syncApiProducts
 
   async function syncApiOrders(env, cors, options = {}) {
     const platformFilter = cleanText(options.platform || '').toLowerCase()
@@ -345,49 +308,6 @@ export function installApiSyncCommonHandlers(core) {
     return json(result, cors)
   }
   core.handleApiOrderSync = handleApiOrderSync
-
-  async function handleApiProductSync(request, env, cors) {
-    const url = new URL(request.url)
-    let body = {}
-    if (request.method !== 'GET') {
-      try { body = await request.json() } catch {}
-    }
-    const result = await syncApiProducts(env, cors, {
-      platform: body.platform || url.searchParams.get('platform'),
-      shop: body.shop || url.searchParams.get('shop'),
-      limit: body.limit || url.searchParams.get('limit'),
-      offset: body.offset || url.searchParams.get('offset'),
-      batchLimit: body.batchLimit || body.batch_limit || url.searchParams.get('batch_limit'),
-      includeOutOfStock: body.includeOutOfStock ?? body.include_out_of_stock ?? url.searchParams.get('include_out_of_stock'),
-      includeFblStock: body.includeFblStock ?? body.include_fbl_stock ?? url.searchParams.get('include_fbl_stock'),
-      includeFblChannelStock: body.includeFblChannelStock ?? body.include_fbl_channel_stock ?? url.searchParams.get('include_fbl_channel_stock'),
-      fblLimit: body.fblLimit || body.fbl_limit || url.searchParams.get('fbl_limit'),
-      fblChannelLimit: body.fblChannelLimit || body.fbl_channel_limit || url.searchParams.get('fbl_channel_limit'),
-      marketplace: body.marketplace || url.searchParams.get('marketplace'),
-      sellerId: body.sellerId || body.seller_id || url.searchParams.get('seller_id'),
-      categories_only: body.categories_only === true || body.categoriesOnly === true || url.searchParams.get('categories_only') === '1'
-    })
-    return json(result, cors)
-  }
-  core.handleApiProductSync = handleApiProductSync
-
-  async function handleLazadaPromoAction(request, env, cors) {
-    if (request.method !== 'POST') {
-      return json({ status: 'error', error: 'method_not_allowed' }, cors, 405)
-    }
-    const body = await request.json().catch(() => ({}))
-    try {
-      const result = await executeLazadaPromoAction(env, body || {})
-      return json(result, cors)
-    } catch (error) {
-      return json({
-        status: 'error',
-        platform: 'lazada',
-        error: error?.message || String(error)
-      }, cors, 400)
-    }
-  }
-  core.handleLazadaPromoAction = handleLazadaPromoAction
 
   const __test__ = {
     mapPlatformStatus,
