@@ -5,9 +5,9 @@ import path from 'node:path';
 import vm from 'node:vm';
 
 const WORKTREE_ROOT = path.resolve(import.meta.dirname, '../..');
-const salesJs = readFileSync(path.join(WORKTREE_ROOT, 'apps/fe/js/analytics/sales-report.js'), 'utf8');
-const fulfillJs = readFileSync(path.join(WORKTREE_ROOT, 'apps/fe/js/orders/order-fulfillment.js'), 'utf8');
-const hydrateJs = readFileSync(path.join(WORKTREE_ROOT, 'apps/fe/js/dashboard/omihub-live-hydrate.js'), 'utf8');
+const salesJs = readFileSync(path.join(WORKTREE_ROOT, 'apps/fe/js/analytics/sales-report.js'), 'utf8').replace(/\r\n/g, '\n');
+const fulfillJs = readFileSync(path.join(WORKTREE_ROOT, 'apps/fe/js/orders/order-fulfillment.js'), 'utf8').replace(/\r\n/g, '\n');
+const hydrateJs = readFileSync(path.join(WORKTREE_ROOT, 'apps/fe/js/dashboard/omihub-live-hydrate.js'), 'utf8').replace(/\r\n/g, '\n');
 
 describe('R39 Finance Frontend Contract & Elimination of Obsolete Manual Settlement', () => {
   it('TC-FE-01: sales-report.js completely eliminates manual settlement modal and endpoint', () => {
@@ -208,7 +208,7 @@ describe('R39 Finance Frontend Contract & Elimination of Obsolete Manual Settlem
   });
 
   it('TC-FE-06: aligns FE/BE DTO contracts (tab, totalQty/totalGmv/packedCount, masterSku, multi-shop sync, composite cache)', () => {
-    assert.ok(salesJs.includes("apiRequest('GET', '/api/v1/analytics/top-products', {\n          query: { ...baseQuery, tab: state.topStatus }"), 'top-products must send query.tab');
+    assert.match(salesJs, /apiRequest\('GET',\s*'\/api\/v1\/analytics\/top-products',\s*\{\s*query:\s*\{\s*\.\.\.baseQuery,\s*tab:\s*state\.topStatus\s*\}/, 'top-products must send query.tab');
     assert.ok(salesJs.includes('item.totalQty'), 'top-products must read totalQty');
     assert.ok(salesJs.includes('item.totalGmv'), 'top-products must read totalGmv');
     assert.ok(salesJs.includes('st.packedCount'), 'staff-packing must read packedCount');
