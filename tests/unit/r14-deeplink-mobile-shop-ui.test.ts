@@ -93,7 +93,13 @@ describe('R14 Direct Deep Link & Mobile Responsive Shop UI', () => {
     assert.ok(shellCss.includes('body.shv-keyboard-open .mobile-bottom-tabs'));
     assert.ok(shellCss.includes('.mobile-header button') && shellCss.includes('#btn-mobile-header-logout'));
     assert.ok(shellCss.includes('min-height: 44px !important'));
-    assert.ok(shellCss.includes('top: calc(62px + env(safe-area-inset-top, 0px) + 6px)'));
+    assert.ok(!shellCss.includes('top: calc(62px + env(safe-area-inset-top, 0px) + 6px)'));
+    assert.ok(shellCss.includes('bottom: calc(76px + env(safe-area-inset-bottom, 0px))'));
+    assert.ok(shellCss.includes('margin-left: auto'));
+    assert.ok(shellCss.includes('align-items: flex-end'));
+    assert.ok(shellCss.includes('body.shv-keyboard-open .toast-container'));
+    assert.ok(shellCss.includes('bottom: 16px'));
+    assert.ok(shellCss.includes('.toast button,') && shellCss.includes('.toast [onclick]') && shellCss.includes('pointer-events: auto'));
     assert.ok(shellCss.includes('font-size: 16px !important'));
     assert.ok(shellCss.includes('100dvh'));
   });
