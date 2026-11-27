@@ -15,6 +15,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { buildAuthenticatedAppShell } from '../services/app/src/modules/auth/app-shell.service.ts';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -100,13 +101,27 @@ test('R39-PART-A: Date Presets & Dynamic Asia/Ho_Chi_Minh Timezone', () => {
   assert.ok(js.includes('Asia/Ho_Chi_Minh'), 'Must use Asia/Ho_Chi_Minh timezone');
   assert.ok(js.includes('OmiHubSalesReport.setPreset'), 'Must delegate to OmiHubSalesReport.setPreset');
 
-  // Verify dashboard.html has dynamic "Hôm nay" instead of hardcoded 19/11/2026
+  // Verify unauthenticated entry HTML does not hardcode 19/11/2026 or leak post-auth shell elements
   const htmlFe = fs.readFileSync(path.join(ROOT, 'apps/fe/dashboard.html'), 'utf8');
   const htmlRoot = fs.readFileSync(path.join(ROOT, 'dashboard.html'), 'utf8');
   assert.ok(!htmlFe.includes('<span id="active-date-display">19/11/2026'), 'apps/fe/dashboard.html must not hardcode 19/11/2026');
   assert.ok(!htmlRoot.includes('<span id="active-date-display">19/11/2026'), 'root dashboard.html must not hardcode 19/11/2026');
-  assert.ok(htmlFe.includes('<span id="active-date-display">Hôm nay</span>'), 'apps/fe/dashboard.html must display Hôm nay');
-  assert.ok(htmlRoot.includes('<span id="active-date-display">Hôm nay</span>'), 'root dashboard.html must display Hôm nay');
+  assert.ok(!htmlFe.includes('id="active-date-display"'), 'apps/fe/dashboard.html must not leak #active-date-display pre-auth');
+  assert.ok(!htmlRoot.includes('id="active-date-display"'), 'root dashboard.html must not leak #active-date-display pre-auth');
+
+  // Verify authenticated app-shell renders dynamic "Hôm nay" post-auth
+  const adminShell = buildAuthenticatedAppShell({
+    sub: 'admin_1',
+    email: 'admin@test.local',
+    fullName: 'Admin',
+    role: 'ADMIN',
+    allowedShopIds: ['*'],
+    iat: 1,
+    exp: 9999999999,
+    tokenVersion: 1,
+  }).shellHtml;
+  assert.ok(adminShell.includes('<span id="active-date-display">Hôm nay</span>'), 'Authenticated shell must display Hôm nay');
+  assert.ok(!adminShell.includes('<span id="active-date-display">19/11/2026'), 'Authenticated shell must not hardcode 19/11/2026 in active-date-display');
 });
 
 test('R39-PART-B: Real Camera Scanner JS Module Structure & Workflows', () => {
@@ -145,33 +160,62 @@ test('R39-PART-B: Real Camera Scanner JS Module Structure & Workflows', () => {
 test('R39-PART-D: HTML Viewport & View-Scan-Packing Template Parity', () => {
   const htmlFe = fs.readFileSync(path.join(ROOT, 'apps/fe/dashboard.html'), 'utf8');
   const htmlRoot = fs.readFileSync(path.join(ROOT, 'dashboard.html'), 'utf8');
+  const gateBoot = fs.readFileSync(path.join(ROOT, 'apps/fe/js/dashboard/omihub-gate-boot.js'), 'utf8');
+  const bootstrapJs = fs.readFileSync(path.join(ROOT, 'apps/fe/js/dashboard/omihub-live-bootstrap.js'), 'utf8');
 
-  // Both files must have exact same byte length
+  // Both unauthenticated shell entry files must have exact same byte length
   assert.equal(htmlFe.length, htmlRoot.length, 'apps/fe/dashboard.html and root dashboard.html must be identical in length');
 
-  // Check script tags & viewport
-  assert.ok(htmlFe.includes('omihub-camera-scanner.js'), 'Must include omihub-camera-scanner.js');
+  // Check viewport-fit=cover + server gate bootloader on entry HTML and negative pre-auth non-leak
   assert.ok(htmlFe.includes('viewport-fit=cover'), 'Must include viewport-fit=cover in viewport meta');
+  assert.ok(htmlFe.includes('./js/dashboard/omihub-gate-boot.js'), 'Must include omihub-gate-boot.js bootloader');
+  assert.ok(!htmlFe.includes('omihub-camera-scanner.js'), 'Unauthenticated apps/fe/dashboard.html must not include scanner script pre-auth');
+  assert.ok(!htmlRoot.includes('omihub-camera-scanner.js'), 'Unauthenticated root dashboard.html must not include scanner script pre-auth');
+  assert.ok(!htmlFe.includes('id="view-scan-packing"'), 'Unauthenticated apps/fe/dashboard.html must not leak #view-scan-packing pre-auth');
+  assert.ok(!htmlRoot.includes('id="view-scan-packing"'), 'Unauthenticated root dashboard.html must not leak #view-scan-packing pre-auth');
 
-  // Check scanner elements
-  assert.ok(htmlFe.includes('id="view-scan-packing"'), 'Must have #view-scan-packing');
-  assert.ok(htmlFe.includes('id="scanner-detector-warning-box"'), 'Must have #scanner-detector-warning-box');
-  assert.ok(htmlFe.includes('class="scanner-viewfinder-container"'), 'Must have .scanner-viewfinder-container');
-  assert.ok(htmlFe.includes('id="scanner-camera-video"'), 'Must have #scanner-camera-video');
-  assert.ok(htmlFe.includes('id="btn-scanner-start-camera"'), 'Must have #btn-scanner-start-camera');
-  assert.ok(htmlFe.includes('id="btn-scanner-flip-camera"'), 'Must have #btn-scanner-flip-camera');
-  assert.ok(htmlFe.includes('id="btn-scanner-toggle-torch"'), 'Must have #btn-scanner-toggle-torch');
-  assert.ok(htmlFe.includes('id="scanner-auto-photo-check"'), 'Must have #scanner-auto-photo-check');
-  assert.ok(htmlFe.includes('id="scan-page-input"'), 'Must have #scan-page-input');
-  assert.ok(htmlFe.includes('id="scanner-resolved-order-card"'), 'Must have #scanner-resolved-order-card');
+  // Check bootloader mobile webapp meta + post-auth scanner script order
+  assert.ok(gateBoot.includes('ensureMobileWebAppMeta'), 'Gate bootloader must define ensureMobileWebAppMeta');
+  assert.ok(gateBoot.includes('apple-mobile-web-app-capable'), 'Gate bootloader must set apple-mobile-web-app-capable');
+  assert.ok(gateBoot.includes('theme-color'), 'Gate bootloader must set theme-color');
+  const appShellIdx = gateBoot.indexOf("'/api/v1/auth/app-shell'");
+  const scannerLoadIdx = gateBoot.indexOf('./js/scanner/omihub-camera-scanner.js');
+  assert.ok(appShellIdx >= 0 && gateBoot.indexOf('AUTHENTICATED_SCRIPTS') >= 0 && scannerLoadIdx >= 0, 'Gate bootloader must include omihub-camera-scanner.js in AUTHENTICATED_SCRIPTS');
+
+  // Check authenticated ADMIN shell scanner DOM parity
+  const adminClaims = {
+    sub: 'admin_1',
+    email: 'admin@test.local',
+    fullName: 'Admin',
+    role: 'ADMIN',
+    allowedShopIds: ['*'],
+    iat: 1,
+    exp: 9999999999,
+    tokenVersion: 1,
+  };
+  const shellHtml = buildAuthenticatedAppShell(adminClaims).shellHtml;
+  assert.ok(shellHtml.includes('id="view-scan-packing"'), 'Authenticated shell must have #view-scan-packing');
+  assert.ok(shellHtml.includes('id="scanner-detector-warning-box"'), 'Authenticated shell must have #scanner-detector-warning-box');
+  assert.ok(shellHtml.includes('class="scanner-viewfinder-container"'), 'Authenticated shell must have .scanner-viewfinder-container');
+  assert.ok(shellHtml.includes('id="scanner-camera-video"'), 'Authenticated shell must have #scanner-camera-video');
+  assert.ok(shellHtml.includes('id="btn-scanner-start-camera"'), 'Authenticated shell must have #btn-scanner-start-camera');
+  assert.ok(shellHtml.includes('id="btn-scanner-flip-camera"'), 'Authenticated shell must have #btn-scanner-flip-camera');
+  assert.ok(shellHtml.includes('id="btn-scanner-toggle-torch"'), 'Authenticated shell must have #btn-scanner-toggle-torch');
+  assert.ok(shellHtml.includes('id="scanner-auto-photo-check"'), 'Authenticated shell must have #scanner-auto-photo-check');
+  assert.ok(shellHtml.includes('id="scan-page-input"'), 'Authenticated shell must have #scan-page-input');
+  assert.ok(shellHtml.includes('id="scanner-resolved-order-card"'), 'Authenticated shell must have #scanner-resolved-order-card');
 
   // Check 3 mode tabs
-  assert.ok(htmlFe.includes('data-mode="packing"'), 'Must have packing mode tab');
-  assert.ok(htmlFe.includes('data-mode="view"'), 'Must have view mode tab');
-  assert.ok(htmlFe.includes('data-mode="return"'), 'Must have return mode tab');
+  assert.ok(shellHtml.includes('data-mode="packing"'), 'Must have packing mode tab');
+  assert.ok(shellHtml.includes('data-mode="view"'), 'Must have view mode tab');
+  assert.ok(shellHtml.includes('data-mode="return"'), 'Must have return mode tab');
 
-  // Check router teardown call
-  assert.ok(htmlFe.includes('window.OmiHubScanner.teardown()'), 'Must invoke OmiHubScanner.teardown in switchMainView');
+  // Negative RBAC check: unauthorized role (SHIPPER) must not receive scanner view
+  const shipperShell = buildAuthenticatedAppShell({ ...adminClaims, role: 'SHIPPER', allowedShopIds: ['shopA'] }).shellHtml;
+  assert.ok(!shipperShell.includes('id="view-scan-packing"'), 'SHIPPER authenticated shell must not expose #view-scan-packing');
+
+  // Check post-auth router teardown call in bootstrap module
+  assert.ok(bootstrapJs.includes('window.OmiHubScanner.teardown()'), 'Must invoke OmiHubScanner.teardown in switchMainView');
 });
 
 test('R39-PART-B/D: Scanner Logic Execution, Normalization & Two-Step Confirmation', async () => {
