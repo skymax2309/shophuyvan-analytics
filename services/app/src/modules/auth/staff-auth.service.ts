@@ -584,6 +584,8 @@ export class StaffAuthService {
       throw new Error('INVALID_CREDENTIALS: Email or password is incorrect.');
     }
 
+    const allowedShopIds = parseAuthoritativeAllowedShopIdsStrict(row.allowed_shop_ids_json);
+
     let tokenVersion = 1;
     try {
       const ctrl = await db
@@ -613,7 +615,7 @@ export class StaffAuthService {
       email: row.email,
       fullName: row.full_name,
       role: row.role,
-      allowedShopIds: parseAllowedShopIds(row.allowed_shop_ids_json),
+      allowedShopIds,
       status: row.status,
       createdAt: row.created_at,
     };
@@ -1228,6 +1230,8 @@ export async function changePassword(
     throw new Error('INVALID_CREDENTIALS: Current password is incorrect.');
   }
 
+  const allowedShopIds = parseAuthoritativeAllowedShopIdsStrict(row.allowed_shop_ids_json);
+
   const nextHash = await auth.hashPassword(params.newPassword);
   const nowMs = Date.now();
 
@@ -1258,7 +1262,7 @@ export async function changePassword(
     email: row.email,
     fullName: row.full_name,
     role: row.role,
-    allowedShopIds: parseAllowedShopIds(row.allowed_shop_ids_json),
+    allowedShopIds,
     status: row.status,
     createdAt: row.created_at,
   };

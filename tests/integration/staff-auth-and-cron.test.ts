@@ -1578,4 +1578,114 @@ describe('R39 P1-06 Core Auth: Atomic RBAC Mutation & Immediate Session Invalida
       sqlite.close();
     }
   });
+
+  it('P1-07-04 (Feature 7): loginWithPassword and changePassword fail closed on malformed allowed_shop_ids_json before JWT issue or DB mutation', async () => {
+    const { sqlite, env } = buildAuthTestDb();
+    const auth = new StaffAuthService(JWT_SECRET);
+    const { owner } = await seedOwnerAndStaff(sqlite, env, auth);
+
+    try {
+      const target = await auth.createStaffUser(env.DB, {
+        email: 'f7-scope-guard@shophuyvan.vn',
+        password: 'InitialScopePassword#2026',
+        fullName: 'F7 Scope Guard',
+        role: 'ADMIN',
+        allowedShopIds: ['*'],
+        operatorId: owner.user.id,
+      });
+      const initialRow = sqlite
+        .prepare('SELECT password_hash, updated_at FROM users WHERE id = ?')
+        .get(target.user.id) as { password_hash: string; updated_at: number };
+      const initialAuditCount = (
+        sqlite.prepare('SELECT COUNT(*) AS cnt FROM audit_logs WHERE target_id = ?').get(target.user.id) as { cnt: number }
+      ).cnt;
+
+      for (const badJson of ['[*]', '{corrupt', '{}', '[123]', '[""]']) {
+        sqlite.prepare('UPDATE users SET allowed_shop_ids_json = ? WHERE id = ?').run(badJson, target.user.id);
+
+        const loginRes = await app.fetch(
+          new Request('https://omihub.api/api/v1/auth/login', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ email: 'f7-scope-guard@shophuyvan.vn', password: 'InitialScopePassword#2026' }),
+          }),
+          env
+        );
+        assert.equal(loginRes.status, 401, `login must fail closed 401 for malformed allowed_shop_ids_json=${badJson}`);
+        assert.equal(loginRes.headers.get('cache-control'), 'no-store');
+        const loginBody = (await loginRes.json()) as any;
+        assert.equal(loginBody.success, false);
+        assert.equal(loginBody.data?.token, undefined);
+      }
+
+      // Direct changePassword with malformed allowed_shop_ids_json = '[*]' must reject with 0 DB mutations
+      sqlite.prepare("UPDATE users SET allowed_shop_ids_json = '[*]' WHERE id = ?").run(target.user.id);
+      await assert.rejects(
+        () =>
+          auth.changePassword(env.DB, {
+            userId: target.user.id,
+            currentPassword: 'InitialScopePassword#2026',
+            newPassword: 'RotatedScopePassword#2026',
+          }),
+        /SESSION_REVOKED/
+      );
+
+      const afterFailedPwdRow = sqlite
+        .prepare('SELECT password_hash, updated_at FROM users WHERE id = ?')
+        .get(target.user.id) as { password_hash: string; updated_at: number };
+      assert.equal(afterFailedPwdRow.password_hash, initialRow.password_hash);
+      assert.equal(afterFailedPwdRow.updated_at, initialRow.updated_at);
+      assert.equal(sqlite.prepare('SELECT * FROM staff_session_controls WHERE user_id = ?').get(target.user.id), undefined);
+      const afterFailedAuditCount = (
+        sqlite.prepare('SELECT COUNT(*) AS cnt FROM audit_logs WHERE target_id = ?').get(target.user.id) as { cnt: number }
+      ).cnt;
+      assert.equal(afterFailedAuditCount, initialAuditCount);
+
+      // Repairing to canonical '["*"]' restores login -> /me -> /app-shell -> changePassword
+      sqlite.prepare('UPDATE users SET allowed_shop_ids_json = \'["*"]\' WHERE id = ?').run(target.user.id);
+      const okLoginRes = await app.fetch(
+        new Request('https://omihub.api/api/v1/auth/login', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ email: 'f7-scope-guard@shophuyvan.vn', password: 'InitialScopePassword#2026' }),
+        }),
+        env
+      );
+      assert.equal(okLoginRes.status, 200);
+      const okLoginJson = (await okLoginRes.json()) as any;
+      const loginToken = okLoginJson.data?.token;
+      assert.ok(typeof loginToken === 'string' && loginToken.length > 20);
+      assert.deepEqual(okLoginJson.data?.user?.allowedShopIds, ['*']);
+
+      const meRes = await app.fetch(
+        new Request('https://omihub.api/api/v1/auth/me', { headers: { Authorization: `Bearer ${loginToken}` } }),
+        env
+      );
+      assert.equal(meRes.status, 200);
+      const shellRes = await app.fetch(
+        new Request('https://omihub.api/api/v1/auth/app-shell', { headers: { Authorization: `Bearer ${loginToken}` } }),
+        env
+      );
+      assert.equal(shellRes.status, 200);
+
+      const rotated = await auth.changePassword(env.DB, {
+        userId: target.user.id,
+        currentPassword: 'InitialScopePassword#2026',
+        newPassword: 'RotatedScopePassword#2026',
+      });
+      assert.deepEqual(rotated.user.allowedShopIds, ['*']);
+      const oldMeAfterRotate = await app.fetch(
+        new Request('https://omihub.api/api/v1/auth/me', { headers: { Authorization: `Bearer ${loginToken}` } }),
+        env
+      );
+      assert.equal(oldMeAfterRotate.status, 401);
+      const newMeAfterRotate = await app.fetch(
+        new Request('https://omihub.api/api/v1/auth/me', { headers: { Authorization: `Bearer ${rotated.token}` } }),
+        env
+      );
+      assert.equal(newMeAfterRotate.status, 200);
+    } finally {
+      sqlite.close();
+    }
+  });
 });
