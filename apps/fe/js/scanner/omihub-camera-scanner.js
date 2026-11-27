@@ -90,6 +90,17 @@
     var btnStart = document.getElementById('btn-scanner-start-camera');
     var btnTorch = document.getElementById('btn-scanner-toggle-torch');
 
+    if (!window.__OMIHUB_ENABLE_DEFERRED_CAMERA_SCANNER) {
+      stopCamera();
+      if (statusText) {
+        statusText.innerText = 'Tính năng quét camera đang tạm hoãn để bảo trì. Vui lòng nhập mã thủ công hoặc dùng máy quét mã vạch.';
+      }
+      if (typeof window.showToast === 'function') {
+        window.showToast('ℹ️ Quét camera đang tạm hoãn — vui lòng nhập mã thủ công hoặc dùng súng quét mã vạch.', 'info');
+      }
+      return;
+    }
+
     if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
       if (statusText) statusText.innerText = 'Trình duyệt không hỗ trợ camera HTTPS.';
       if (typeof window.showToast === 'function') window.showToast('⚠️ Thiết bị hoặc trình duyệt không hỗ trợ camera.', 'error');

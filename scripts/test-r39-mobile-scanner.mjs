@@ -537,6 +537,7 @@ test('R39-SUITE-6: P0 & P1 Negative Regression Tests (Fail-Closed Backend Bounda
       getVideoTracks: () => [{ stop() {}, getCapabilities: () => ({ torch: false }), applyConstraints: async () => {} }]
     };
     const mockWindow = {
+      __OMIHUB_ENABLE_DEFERRED_CAMERA_SCANNER: true,
       document: mockDOMWarn,
       navigator: { mediaDevices: { getUserMedia: async () => mockStream } },
       showToast: () => {},
@@ -562,6 +563,44 @@ test('R39-SUITE-6: P0 & P1 Negative Regression Tests (Fail-Closed Backend Bounda
     // Teardown stops camera tracks
     scanner.teardown();
     assert.equal(scanner.getState().stream, null, 'Teardown must release camera stream');
+  }
+
+  // 6.6: Safe deferred camera scanner gate (R39 non-camera default isolation)
+  {
+    const mockDOMGate = createMockDOM();
+    let getUserMediaCalls = 0;
+    const gateToasts = [];
+    const mockWindow = {
+      document: mockDOMGate,
+      navigator: {
+        mediaDevices: {
+          getUserMedia: async () => {
+            getUserMediaCalls += 1;
+            return { getTracks: () => [], getVideoTracks: () => [] };
+          }
+        }
+      },
+      showToast: (msg, type) => gateToasts.push({ msg, type }),
+      setTimeout: (fn, ms) => setTimeout(fn, ms),
+      clearTimeout: (id) => clearTimeout(id),
+      requestAnimationFrame: (fn) => setTimeout(fn, 16),
+      URL: globalThis.URL,
+      Date: globalThis.Date,
+      Math: globalThis.Math,
+      console: globalThis.console
+    };
+    const ctx = vm.createContext(mockWindow);
+    vm.runInContext(code, ctx);
+    const scanner = mockWindow.OmiHubScanner;
+
+    await scanner.startCamera();
+    assert.equal(getUserMediaCalls, 0, 'Deferred camera scanner must NOT call getUserMedia by default');
+    assert.equal(scanner.getState().stream, null, 'Deferred camera scanner must leave stream null');
+    assert.ok(
+      mockDOMGate.getElementById('scanner-camera-status').innerText.includes('tạm hoãn'),
+      'Deferred camera scanner must display maintenance/manual-entry fallback status'
+    );
+    assert.ok(gateToasts.some(t => String(t.msg).includes('tạm hoãn')), 'Deferred camera scanner must notify operator via toast');
   }
 });
 
