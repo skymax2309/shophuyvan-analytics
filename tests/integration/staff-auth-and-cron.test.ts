@@ -809,7 +809,8 @@ describe('R39 P1-06 Core Auth: Atomic RBAC Mutation & Immediate Session Invalida
       sqlite.close();
     }
 
-    // B. Pre-0010 DB (no staff_session_controls table): updateStaffPermissions + verifyActiveSession still fail closed via authoritative users check
+    // B. Pre-0010 DB (no staff_session_controls table): verifyActiveSession keeps legacy read parity,
+    // while updateStaffPermissions FAILS CLOSED so persistent session revocation cannot be bypassed
     const pre0010 = buildAuthTestDb(PRE_0010_MIGRATIONS);
     try {
       const created = await auth.createStaffUser(pre0010.env.DB, {
@@ -824,13 +825,22 @@ describe('R39 P1-06 Core Auth: Atomic RBAC Mutation & Immediate Session Invalida
       const oldClaims = await auth.verifyJwt(oldStatelessJwt);
       await verifyActiveSession(pre0010.env.DB, oldClaims);
 
-      await auth.updateStaffPermissions(pre0010.env.DB, {
-        targetUserId: created.user.id,
-        role: 'OPERATOR',
-        allowedShopIds: ['shopA'],
-        operatorId: 'seed_admin',
-      });
+      // Permission mutation MUST fail closed when staff_session_controls does not exist
+      await assert.rejects(
+        () =>
+          auth.updateStaffPermissions(pre0010.env.DB, {
+            targetUserId: created.user.id,
+            role: 'OPERATOR',
+            allowedShopIds: ['shopA'],
+            operatorId: 'seed_admin',
+          }),
+        /SESSION_CONTROLS_REQUIRED/
+      );
 
+      // External DB scope drift still fails closed in verifyActiveSession on pre-0010 reads
+      pre0010.sqlite
+        .prepare("UPDATE users SET allowed_shop_ids_json = '[\"shopA\"]' WHERE id = ?")
+        .run(created.user.id);
       await assert.rejects(() => verifyActiveSession(pre0010.env.DB, oldClaims), /SESSION_REVOKED/);
     } finally {
       pre0010.sqlite.close();
@@ -1093,6 +1103,476 @@ describe('R39 P1-06 Core Auth: Atomic RBAC Mutation & Immediate Session Invalida
       assert.equal(
         (await app.fetch(new Request('https://omihub.api/api/v1/auth/me', { headers: { Authorization: `Bearer ${afterPwdJwt}` } }), env)).status,
         401
+      );
+    } finally {
+      sqlite.close();
+    }
+  });
+
+  function createPreBatchBarrierEnv(baseEnv: any) {
+    let resolveReached!: () => void;
+    let resolveRelease!: () => void;
+    const reached = new Promise<void>((resolve) => { resolveReached = resolve; });
+    const release = new Promise<void>((resolve) => { resolveRelease = resolve; });
+    let armed = true;
+
+    const baseDb = baseEnv.DB;
+    const wrappedDb = {
+      prepare: (sql: string) => baseDb.prepare(sql),
+      async batch(stmts: any[]) {
+        const firstSql = String(stmts?.[0]?.sql ?? '');
+        if (armed && firstSql.includes('UPDATE users')) {
+          armed = false;
+          resolveReached();
+          await release;
+        }
+        return baseDb.batch(stmts);
+      },
+    };
+
+    return {
+      barrierEnv: { ...baseEnv, DB: wrappedDb },
+      waitUntilPreBatch: () => reached,
+      releaseBatch: () => resolveRelease(),
+    };
+  }
+
+  async function signRawClaimsJwt(claims: Record<string, unknown>, secret = JWT_SECRET): Promise<string> {
+    const toB64Url = (bytes: Uint8Array) => {
+      let bin = '';
+      for (let i = 0; i < bytes.length; i++) bin += String.fromCharCode(bytes[i]);
+      return btoa(bin).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/g, '');
+    };
+    const enc = new TextEncoder();
+    const header = toB64Url(enc.encode(JSON.stringify({ alg: 'HS256', typ: 'JWT' })));
+    const payload = toB64Url(enc.encode(JSON.stringify(claims)));
+    const signingInput = `${header}.${payload}`;
+    const key = await crypto.subtle.importKey(
+      'raw',
+      enc.encode(secret),
+      { name: 'HMAC', hash: 'SHA-256' },
+      false,
+      ['sign']
+    );
+    const sig = await crypto.subtle.sign('HMAC', key, enc.encode(signingInput));
+    return `${signingInput}.${toB64Url(new Uint8Array(sig))}`;
+  }
+
+  it('P1-07-01: prevents concurrent RBAC lost updates via deterministic CAS interleavings (lock vs scope, scope vs status, role vs status, same-payload) with zero false side effects', async () => {
+    const auth = new StaffAuthService(JWT_SECRET);
+
+    // 1. concurrent_lock_vs_scope: Req A paused before batch ({allowedShopIds:['shopA']}), Req B commits ({status:'LOCKED'})
+    {
+      const { sqlite, env } = buildAuthTestDb();
+      try {
+        const { owner, lead } = await seedOwnerAndStaff(sqlite, env, auth);
+        const leadLogin = await loginViaHttp(env, 'lead@shophuyvan.vn', 'LeadStrongPassword#2026');
+        const staleLeadJwt = leadLogin.json.data.token as string;
+        const { barrierEnv, waitUntilPreBatch, releaseBatch } = createPreBatchBarrierEnv(env);
+
+        const reqAPromise = app.fetch(
+          new Request(`https://omihub.api/api/v1/staff/${lead.user.id}/permissions`, {
+            method: 'PUT',
+            headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${owner.token}` },
+            body: JSON.stringify({ allowedShopIds: ['shopA'] }),
+          }),
+          barrierEnv
+        );
+        await waitUntilPreBatch();
+
+        const reqBRes = await app.fetch(
+          new Request(`https://omihub.api/api/v1/staff/${lead.user.id}/permissions`, {
+            method: 'PUT',
+            headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${owner.token}` },
+            body: JSON.stringify({ status: 'LOCKED' }),
+          }),
+          env
+        );
+        assert.equal(reqBRes.status, 200);
+
+        releaseBatch();
+        const reqARes = await reqAPromise;
+        assert.notEqual(reqARes.status, 200, 'Stale CAS request must not emit false 200 success');
+        assert.equal(reqARes.status, 400);
+        const reqAJson = (await reqARes.json()) as any;
+        assert.match(reqAJson.error.message, /RBAC_CONCURRENT_CONFLICT/);
+
+        const userRow = sqlite.prepare('SELECT role, allowed_shop_ids_json, status FROM users WHERE id = ?').get(lead.user.id) as any;
+        assert.equal(userRow.status, 'LOCKED', 'LOCKED status from winner must NOT be overwritten by stale ACTIVE');
+        assert.equal(userRow.role, 'WAREHOUSE_LEAD');
+        const ctrlRow = sqlite.prepare('SELECT token_version FROM staff_session_controls WHERE user_id = ?').get(lead.user.id) as any;
+        assert.equal(ctrlRow.token_version, 2, 'Loser CAS conflict must NOT increment token_version to 3');
+        const auditCount = (sqlite.prepare("SELECT COUNT(*) as c FROM audit_logs WHERE action = 'UPDATE_STAFF_RBAC' AND target_id = ?").get(lead.user.id) as any).c;
+        assert.equal(auditCount, 1, 'Loser CAS conflict must NOT insert false audit row');
+
+        assert.equal((await app.fetch(new Request('https://omihub.api/api/v1/inventory/ledger', { headers: { Authorization: `Bearer ${staleLeadJwt}` } }), env)).status, 401);
+        assert.equal((await loginViaHttp(env, 'lead@shophuyvan.vn', 'LeadStrongPassword#2026')).status, 401);
+      } finally {
+        sqlite.close();
+      }
+    }
+
+    // 2. concurrent_scope_vs_status: Req A ({status:'ACTIVE'}) vs Req B ({allowedShopIds:['shopA']})
+    {
+      const { sqlite, env } = buildAuthTestDb();
+      try {
+        const { owner, lead } = await seedOwnerAndStaff(sqlite, env, auth);
+        const { barrierEnv, waitUntilPreBatch, releaseBatch } = createPreBatchBarrierEnv(env);
+
+        const reqAPromise = app.fetch(
+          new Request(`https://omihub.api/api/v1/staff/${lead.user.id}/permissions`, {
+            method: 'PUT',
+            headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${owner.token}` },
+            body: JSON.stringify({ status: 'ACTIVE' }),
+          }),
+          barrierEnv
+        );
+        await waitUntilPreBatch();
+
+        const reqBRes = await app.fetch(
+          new Request(`https://omihub.api/api/v1/staff/${lead.user.id}/permissions`, {
+            method: 'PUT',
+            headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${owner.token}` },
+            body: JSON.stringify({ allowedShopIds: ['shopA'] }),
+          }),
+          env
+        );
+        assert.equal(reqBRes.status, 200);
+
+        releaseBatch();
+        const reqARes = await reqAPromise;
+        assert.equal(reqARes.status, 400);
+        assert.match(((await reqARes.json()) as any).error.message, /RBAC_CONCURRENT_CONFLICT/);
+
+        const userRow = sqlite.prepare('SELECT role, allowed_shop_ids_json, status FROM users WHERE id = ?').get(lead.user.id) as any;
+        assert.deepEqual(JSON.parse(userRow.allowed_shop_ids_json), ['shopA'], 'Narrowed shopA must NOT revert to wildcard');
+        const ctrlRow = sqlite.prepare('SELECT token_version FROM staff_session_controls WHERE user_id = ?').get(lead.user.id) as any;
+        assert.equal(ctrlRow.token_version, 2);
+        const auditCount = (sqlite.prepare("SELECT COUNT(*) as c FROM audit_logs WHERE action = 'UPDATE_STAFF_RBAC' AND target_id = ?").get(lead.user.id) as any).c;
+        assert.equal(auditCount, 1);
+
+        const freshLogin = await loginViaHttp(env, 'lead@shophuyvan.vn', 'LeadStrongPassword#2026');
+        assert.equal(freshLogin.status, 200);
+        assert.deepEqual(freshLogin.json.data.user.allowedShopIds, ['shopA']);
+      } finally {
+        sqlite.close();
+      }
+    }
+
+    // 3. concurrent_role_vs_status: Req A ({status:'ACTIVE'}) vs Req B ({role:'PACKER', allowedShopIds:['shopA']}) -> fresh login stays PACKER/shopA/REDACTED
+    {
+      const { sqlite, env } = buildAuthTestDb();
+      try {
+        const { owner, lead } = await seedOwnerAndStaff(sqlite, env, auth);
+        const oldLeadJwt = (await loginViaHttp(env, 'lead@shophuyvan.vn', 'LeadStrongPassword#2026')).json.data.token as string;
+        const { barrierEnv, waitUntilPreBatch, releaseBatch } = createPreBatchBarrierEnv(env);
+
+        const reqAPromise = app.fetch(
+          new Request(`https://omihub.api/api/v1/staff/${lead.user.id}/permissions`, {
+            method: 'PUT',
+            headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${owner.token}` },
+            body: JSON.stringify({ status: 'ACTIVE' }),
+          }),
+          barrierEnv
+        );
+        await waitUntilPreBatch();
+
+        const reqBRes = await app.fetch(
+          new Request(`https://omihub.api/api/v1/staff/${lead.user.id}/permissions`, {
+            method: 'PUT',
+            headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${owner.token}` },
+            body: JSON.stringify({ role: 'PACKER', allowedShopIds: ['shopA'] }),
+          }),
+          env
+        );
+        assert.equal(reqBRes.status, 200);
+
+        releaseBatch();
+        const reqARes = await reqAPromise;
+        assert.equal(reqARes.status, 400);
+        assert.match(((await reqARes.json()) as any).error.message, /RBAC_CONCURRENT_CONFLICT/);
+
+        const ctrlRow = sqlite.prepare('SELECT token_version FROM staff_session_controls WHERE user_id = ?').get(lead.user.id) as any;
+        assert.equal(ctrlRow.token_version, 2);
+        assert.equal((sqlite.prepare("SELECT COUNT(*) as c FROM audit_logs WHERE action = 'UPDATE_STAFF_RBAC' AND target_id = ?").get(lead.user.id) as any).c, 1);
+
+        assert.equal((await app.fetch(new Request('https://omihub.api/api/v1/inventory/ledger', { headers: { Authorization: `Bearer ${oldLeadJwt}` } }), env)).status, 401);
+        const freshLogin = await loginViaHttp(env, 'lead@shophuyvan.vn', 'LeadStrongPassword#2026');
+        assert.equal(freshLogin.status, 200);
+        assert.equal(freshLogin.json.data.user.role, 'PACKER');
+        assert.deepEqual(freshLogin.json.data.user.allowedShopIds, ['shopA']);
+        const freshLedger = await app.fetch(
+          new Request('https://omihub.api/api/v1/inventory/ledger', { headers: { Authorization: `Bearer ${freshLogin.json.data.token}` } }),
+          env
+        );
+        assert.equal(freshLedger.status, 200);
+        const ledgerJson = (await freshLedger.json()) as any;
+        assert.equal(ledgerJson.meta.ledgerScope, 'SHOP_SCOPED');
+        assert.equal(ledgerJson.meta.balanceScope, 'REDACTED');
+        assert.equal(
+          (await app.fetch(new Request('https://omihub.api/api/v1/orders?shop_id=shopB', { headers: { Authorization: `Bearer ${freshLogin.json.data.token}` } }), env)).status,
+          403
+        );
+      } finally {
+        sqlite.close();
+      }
+    }
+
+    // 4. identical concurrent payload still rejects stale second writer with zero duplicate version/audit increment
+    {
+      const { sqlite, env } = buildAuthTestDb();
+      try {
+        const { owner, lead } = await seedOwnerAndStaff(sqlite, env, auth);
+        const { barrierEnv, waitUntilPreBatch, releaseBatch } = createPreBatchBarrierEnv(env);
+        const samePayload = JSON.stringify({ role: 'PACKER', allowedShopIds: ['shopA'], status: 'ACTIVE' });
+
+        const reqAPromise = app.fetch(
+          new Request(`https://omihub.api/api/v1/staff/${lead.user.id}/permissions`, {
+            method: 'PUT',
+            headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${owner.token}` },
+            body: samePayload,
+          }),
+          barrierEnv
+        );
+        await waitUntilPreBatch();
+
+        const reqBRes = await app.fetch(
+          new Request(`https://omihub.api/api/v1/staff/${lead.user.id}/permissions`, {
+            method: 'PUT',
+            headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${owner.token}` },
+            body: samePayload,
+          }),
+          env
+        );
+        assert.equal(reqBRes.status, 200);
+
+        releaseBatch();
+        const reqARes = await reqAPromise;
+        assert.equal(reqARes.status, 400);
+        assert.match(((await reqARes.json()) as any).error.message, /RBAC_CONCURRENT_CONFLICT/);
+
+        const ctrlRow = sqlite.prepare('SELECT token_version FROM staff_session_controls WHERE user_id = ?').get(lead.user.id) as any;
+        assert.equal(ctrlRow.token_version, 2);
+        assert.equal((sqlite.prepare("SELECT COUNT(*) as c FROM audit_logs WHERE action = 'UPDATE_STAFF_RBAC' AND target_id = ?").get(lead.user.id) as any).c, 1);
+      } finally {
+        sqlite.close();
+      }
+    }
+  });
+
+  it('P1-07-02: enforces write-time TOCTOU guards for owner promotion, permanent revocation, target deletion, and concurrent control row creation', async () => {
+    const auth = new StaffAuthService(JWT_SECRET);
+
+    // 1. toctou_owner_promotion: promoted to ADMIN/is_owner=1 between precheck read and batch -> 403 OWNER_PROTECTED & zero DB changes
+    {
+      const { sqlite, env } = buildAuthTestDb();
+      try {
+        const { owner, lead } = await seedOwnerAndStaff(sqlite, env, auth);
+        const { barrierEnv, waitUntilPreBatch, releaseBatch } = createPreBatchBarrierEnv(env);
+
+        const reqPromise = app.fetch(
+          new Request(`https://omihub.api/api/v1/staff/${lead.user.id}/permissions`, {
+            method: 'PUT',
+            headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${owner.token}` },
+            body: JSON.stringify({ role: 'PACKER', allowedShopIds: ['shopA'], status: 'LOCKED' }),
+          }),
+          barrierEnv
+        );
+        await waitUntilPreBatch();
+
+        sqlite.prepare("UPDATE users SET role = 'ADMIN', allowed_shop_ids_json = '[\"*\"]', status = 'ACTIVE' WHERE id = ?").run(lead.user.id);
+        sqlite.prepare('UPDATE staff_session_controls SET is_owner = 1 WHERE user_id = ?').run(lead.user.id);
+
+        releaseBatch();
+        const res = await reqPromise;
+        assert.equal(res.status, 403);
+        assert.match(((await res.json()) as any).error.message, /OWNER_PROTECTED/);
+
+        const userAfter = sqlite.prepare('SELECT role, allowed_shop_ids_json, status FROM users WHERE id = ?').get(lead.user.id) as any;
+        assert.equal(userAfter.role, 'ADMIN');
+        assert.equal(userAfter.status, 'ACTIVE');
+        const ctrlAfter = sqlite.prepare('SELECT is_owner, token_version FROM staff_session_controls WHERE user_id = ?').get(lead.user.id) as any;
+        assert.equal(ctrlAfter.is_owner, 1);
+        assert.equal(ctrlAfter.token_version, 1);
+        assert.equal((sqlite.prepare("SELECT COUNT(*) as c FROM audit_logs WHERE action = 'UPDATE_STAFF_RBAC' AND target_id = ?").get(lead.user.id) as any).c, 0);
+      } finally {
+        sqlite.close();
+      }
+    }
+
+    // 2. toctou_permanent_revocation: revoked_permanently set between read and batch even without users.updated_at change -> 403 SESSION_REVOKED_PERMANENTLY
+    {
+      const { sqlite, env } = buildAuthTestDb();
+      try {
+        const { owner, lead } = await seedOwnerAndStaff(sqlite, env, auth);
+        const { barrierEnv, waitUntilPreBatch, releaseBatch } = createPreBatchBarrierEnv(env);
+
+        const reqPromise = app.fetch(
+          new Request(`https://omihub.api/api/v1/staff/${lead.user.id}/permissions`, {
+            method: 'PUT',
+            headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${owner.token}` },
+            body: JSON.stringify({ role: 'OPERATOR', allowedShopIds: ['shopA'], status: 'ACTIVE' }),
+          }),
+          barrierEnv
+        );
+        await waitUntilPreBatch();
+
+        sqlite.prepare('UPDATE staff_session_controls SET revoked_permanently = 1, token_version = 5 WHERE user_id = ?').run(lead.user.id);
+
+        releaseBatch();
+        const res = await reqPromise;
+        assert.equal(res.status, 403);
+        assert.match(((await res.json()) as any).error.message, /SESSION_REVOKED_PERMANENTLY/);
+
+        const userAfter = sqlite.prepare('SELECT role, allowed_shop_ids_json, status FROM users WHERE id = ?').get(lead.user.id) as any;
+        assert.equal(userAfter.role, 'WAREHOUSE_LEAD');
+        const ctrlAfter = sqlite.prepare('SELECT revoked_permanently, token_version FROM staff_session_controls WHERE user_id = ?').get(lead.user.id) as any;
+        assert.equal(ctrlAfter.revoked_permanently, 1);
+        assert.equal(ctrlAfter.token_version, 5);
+        assert.equal((sqlite.prepare("SELECT COUNT(*) as c FROM audit_logs WHERE action = 'UPDATE_STAFF_RBAC' AND target_id = ?").get(lead.user.id) as any).c, 0);
+      } finally {
+        sqlite.close();
+      }
+    }
+
+    // 3. toctou_target_deleted: user deleted before batch -> 400 USER_NOT_FOUND, zero phantom session control or audit
+    {
+      const { sqlite, env } = buildAuthTestDb();
+      try {
+        const { owner, lead } = await seedOwnerAndStaff(sqlite, env, auth);
+        sqlite.prepare('DELETE FROM staff_session_controls WHERE user_id = ?').run(lead.user.id);
+        const { barrierEnv, waitUntilPreBatch, releaseBatch } = createPreBatchBarrierEnv(env);
+
+        const reqPromise = app.fetch(
+          new Request(`https://omihub.api/api/v1/staff/${lead.user.id}/permissions`, {
+            method: 'PUT',
+            headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${owner.token}` },
+            body: JSON.stringify({ status: 'LOCKED' }),
+          }),
+          barrierEnv
+        );
+        await waitUntilPreBatch();
+
+        sqlite.prepare('DELETE FROM users WHERE id = ?').run(lead.user.id);
+
+        releaseBatch();
+        const res = await reqPromise;
+        assert.equal(res.status, 400);
+        assert.match(((await res.json()) as any).error.message, /USER_NOT_FOUND/);
+        assert.equal(sqlite.prepare('SELECT * FROM staff_session_controls WHERE user_id = ?').get(lead.user.id), undefined);
+        assert.equal((sqlite.prepare("SELECT COUNT(*) as c FROM audit_logs WHERE action = 'UPDATE_STAFF_RBAC' AND target_id = ?").get(lead.user.id) as any).c, 0);
+      } finally {
+        sqlite.close();
+      }
+    }
+
+    // 4. concurrent control row creation (logout/revokeUserSessions) between null-ctrl read and batch -> conflict, zero lost session bump
+    {
+      const { sqlite, env } = buildAuthTestDb();
+      try {
+        const { owner } = await seedOwnerAndStaff(sqlite, env, auth);
+        const noCtrlUser = await auth.createStaffUser(env.DB, {
+          email: 'noctrl@shophuyvan.vn',
+          password: 'NoCtrlPassword#2026',
+          fullName: 'No Ctrl User',
+          role: 'OPERATOR',
+          allowedShopIds: ['shopA'],
+          operatorId: owner.user.id,
+        });
+        assert.equal(sqlite.prepare('SELECT * FROM staff_session_controls WHERE user_id = ?').get(noCtrlUser.user.id), undefined);
+
+        const { barrierEnv, waitUntilPreBatch, releaseBatch } = createPreBatchBarrierEnv(env);
+        const reqPromise = app.fetch(
+          new Request(`https://omihub.api/api/v1/staff/${noCtrlUser.user.id}/permissions`, {
+            method: 'PUT',
+            headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${owner.token}` },
+            body: JSON.stringify({ role: 'PACKER', allowedShopIds: ['shopB'] }),
+          }),
+          barrierEnv
+        );
+        await waitUntilPreBatch();
+
+        await auth.revokeUserSessions(env.DB, noCtrlUser.user.id);
+
+        releaseBatch();
+        const res = await reqPromise;
+        assert.equal(res.status, 400);
+        assert.match(((await res.json()) as any).error.message, /RBAC_CONCURRENT_CONFLICT/);
+        const userAfter = sqlite.prepare('SELECT role, allowed_shop_ids_json FROM users WHERE id = ?').get(noCtrlUser.user.id) as any;
+        assert.equal(userAfter.role, 'OPERATOR');
+        assert.deepEqual(JSON.parse(userAfter.allowed_shop_ids_json), ['shopA']);
+        const ctrlAfter = sqlite.prepare('SELECT token_version FROM staff_session_controls WHERE user_id = ?').get(noCtrlUser.user.id) as any;
+        assert.equal(ctrlAfter.token_version, 2);
+      } finally {
+        sqlite.close();
+      }
+    }
+  });
+
+  it('P1-07-03: rejects padded/non-string authority claims, mismatched unknown roles, future tv/iat, and corrupt DB scopes fail-closed while preserving 1 coalesced D1 read & 403 route boundary', async () => {
+    const { sqlite, env, authQueries, resetAuthSpy } = buildAuthTestDb();
+    const auth = new StaffAuthService(JWT_SECRET);
+    const { owner, lead } = await seedOwnerAndStaff(sqlite, env, auth);
+
+    try {
+      const nowSec = Math.floor(Date.now() / 1000);
+      const validExp = nowSec + 3600;
+
+      // 1. Padded role, mismatched unknown role, padded wildcard, non-string array element, future tv=99, future iat, invalid tv -> ALL 401 on /auth/me & /inventory/ledger
+      const badTokens = [
+        await signRawClaimsJwt({ sub: lead.user.id, email: lead.user.email, fullName: lead.user.fullName, role: ' WAREHOUSE_LEAD ', allowedShopIds: ['*'], iat: nowSec, exp: validExp, tv: 1, sv: 1 }),
+        await signRawClaimsJwt({ sub: lead.user.id, email: lead.user.email, fullName: lead.user.fullName, role: 'SUPER_ADMIN', allowedShopIds: ['*'], iat: nowSec, exp: validExp, tv: 1, sv: 1 }),
+        await signRawClaimsJwt({ sub: lead.user.id, email: lead.user.email, fullName: lead.user.fullName, role: 'WAREHOUSE_LEAD', allowedShopIds: [' * '], iat: nowSec, exp: validExp, tv: 1, sv: 1 }),
+        await signRawClaimsJwt({ sub: lead.user.id, email: lead.user.email, fullName: lead.user.fullName, role: 'WAREHOUSE_LEAD', allowedShopIds: [123, '*'], iat: nowSec, exp: validExp, tv: 1, sv: 1 }),
+        await signRawClaimsJwt({ sub: lead.user.id, email: lead.user.email, fullName: lead.user.fullName, role: 'WAREHOUSE_LEAD', allowedShopIds: ['*'], iat: nowSec, exp: validExp, tv: 99, sv: 1 }),
+        await signRawClaimsJwt({ sub: lead.user.id, email: lead.user.email, fullName: lead.user.fullName, role: 'WAREHOUSE_LEAD', allowedShopIds: ['*'], iat: nowSec, exp: validExp, tv: 0, sv: 1 }),
+        await signRawClaimsJwt({ sub: lead.user.id, email: lead.user.email, fullName: lead.user.fullName, role: 'WAREHOUSE_LEAD', allowedShopIds: ['*'], iat: nowSec + 3600, exp: nowSec + 7200, tv: 1, sv: 1 }),
+        await signRawClaimsJwt({ sub: lead.user.id, email: lead.user.email, fullName: lead.user.fullName, role: 'WAREHOUSE_LEAD', allowedShopIds: ['*'], iat: nowSec + 3600, exp: nowSec + 7200 }),
+      ];
+
+      for (const badToken of badTokens) {
+        const meRes = await app.fetch(new Request('https://omihub.api/api/v1/auth/me', { headers: { Authorization: `Bearer ${badToken}` } }), env);
+        assert.equal(meRes.status, 401, 'Malformed/future authority token must fail 401 at /auth/me');
+        const ledgerRes = await app.fetch(new Request('https://omihub.api/api/v1/inventory/ledger', { headers: { Authorization: `Bearer ${badToken}` } }), env);
+        assert.equal(ledgerRes.status, 401, 'Malformed/future authority token must fail 401 at /inventory/ledger');
+      }
+
+      // 2. Valid canonical token succeeds with strictly 1 coalesced D1 read
+      resetAuthSpy();
+      const okMe = await app.fetch(new Request('https://omihub.api/api/v1/auth/me', { headers: { Authorization: `Bearer ${lead.token}` } }), env);
+      assert.equal(okMe.status, 200);
+      assert.equal(authQueries.length, 1);
+
+      // 3. updateStaffPermissions rejects unknown roles cleanly before any DB write
+      const badRoleUpdate = await app.fetch(
+        new Request(`https://omihub.api/api/v1/staff/${lead.user.id}/permissions`, {
+          method: 'PUT',
+          headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${owner.token}` },
+          body: JSON.stringify({ role: 'GOD_MODE' }),
+        }),
+        env
+      );
+      assert.equal(badRoleUpdate.status, 400);
+      assert.match(((await badRoleUpdate.json()) as any).error.message, /INVALID_ROLE/);
+
+      // 4. Corrupt DB allowed_shop_ids_json MUST fail closed 401 even if claim array is empty
+      sqlite.prepare("UPDATE users SET allowed_shop_ids_json = '{corrupt' WHERE id = ?").run(lead.user.id);
+      const corruptShopToken = await signRawClaimsJwt({ sub: lead.user.id, email: lead.user.email, fullName: lead.user.fullName, role: 'WAREHOUSE_LEAD', allowedShopIds: [], iat: nowSec, exp: validExp, tv: 1, sv: 1 });
+      assert.equal(
+        (await app.fetch(new Request('https://omihub.api/api/v1/auth/me', { headers: { Authorization: `Bearer ${corruptShopToken}` } }), env)).status,
+        401
+      );
+
+      // 5. Out-of-band DB unknown role matching signed claim still fails closed 403 on app-shell & inventory/ledger
+      sqlite.prepare("UPDATE users SET role = 'GOD_MODE', allowed_shop_ids_json = '[\"*\"]' WHERE id = ?").run(lead.user.id);
+      const unknownDbRoleToken = await signRawClaimsJwt({ sub: lead.user.id, email: lead.user.email, fullName: lead.user.fullName, role: 'GOD_MODE', allowedShopIds: ['*'], iat: nowSec, exp: validExp, tv: 1, sv: 1 });
+      assert.equal(
+        (await app.fetch(new Request('https://omihub.api/api/v1/auth/app-shell', { headers: { Authorization: `Bearer ${unknownDbRoleToken}` } }), env)).status,
+        403
+      );
+      assert.equal(
+        (await app.fetch(new Request('https://omihub.api/api/v1/inventory/ledger', { headers: { Authorization: `Bearer ${unknownDbRoleToken}` } }), env)).status,
+        403
       );
     } finally {
       sqlite.close();

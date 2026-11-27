@@ -145,13 +145,81 @@ const VALID_STAFF_ROLES: ReadonlySet<StaffRole> = new Set<StaffRole>([
   'OPERATOR',
 ]);
 
-function normalizeScopeSet(shops: ReadonlyArray<string>): string[] {
+const MAX_JWT_CLOCK_SKEW_SECONDS = 60;
+
+function isCanonicalScopeElement(value: unknown): value is string {
+  return typeof value === 'string' && value.length > 0 && value === value.trim();
+}
+
+function normalizeRequestedShopIds(shops: ReadonlyArray<string>): string[] {
   const unique = new Set<string>();
   for (const id of shops) {
     const clean = String(id ?? '').trim();
     if (clean) unique.add(clean);
   }
+  return Array.from(unique);
+}
+
+function parseAuthoritativeAllowedShopIdsStrict(rawJson: string | null | undefined): string[] {
+  if (typeof rawJson !== 'string') {
+    throw new Error('SESSION_REVOKED: Corrupt authoritative staff shop permissions.');
+  }
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(rawJson);
+  } catch {
+    throw new Error('SESSION_REVOKED: Corrupt authoritative staff shop permissions.');
+  }
+  if (!Array.isArray(parsed)) {
+    throw new Error('SESSION_REVOKED: Corrupt authoritative staff shop permissions.');
+  }
+  const unique = new Set<string>();
+  for (const entry of parsed) {
+    if (typeof entry !== 'string') {
+      throw new Error('SESSION_REVOKED: Non-string authoritative shop permission entry.');
+    }
+    const clean = entry.trim();
+    if (!clean) {
+      throw new Error('SESSION_REVOKED: Empty authoritative shop permission entry.');
+    }
+    unique.add(clean);
+  }
   return Array.from(unique).sort();
+}
+
+function normalizeCanonicalClaimScopesStrict(shops: unknown): string[] {
+  if (!Array.isArray(shops)) {
+    throw new Error('SESSION_REVOKED: Staff shop permissions must be a string array.');
+  }
+  const unique = new Set<string>();
+  for (const entry of shops) {
+    if (!isCanonicalScopeElement(entry)) {
+      throw new Error('SESSION_REVOKED: Noncanonical staff shop claim detected.');
+    }
+    unique.add(entry);
+  }
+  return Array.from(unique).sort();
+}
+
+function assertCanonicalJwtClaimsShape(claims: StaffJwtClaims, source: 'JWT' | 'SESSION'): void {
+  const errPrefix = source === 'JWT' ? 'INVALID_JWT_CLAIMS' : 'SESSION_REVOKED';
+  if (
+    !claims ||
+    typeof claims !== 'object' ||
+    typeof claims.sub !== 'string' ||
+    !claims.sub.trim() ||
+    !isCanonicalScopeElement(claims.role) ||
+    !Array.isArray(claims.allowedShopIds) ||
+    !claims.allowedShopIds.every((id) => isCanonicalScopeElement(id))
+  ) {
+    throw new Error(`${errPrefix}: Session token contains unrecognized or noncanonical authority claims.`);
+  }
+  if (!Number.isSafeInteger(claims.iat) || claims.iat <= 0) {
+    throw new Error(`${errPrefix}: Session token issued-at timestamp is invalid.`);
+  }
+  if (claims.tv !== undefined && (!Number.isSafeInteger(claims.tv) || claims.tv < 1)) {
+    throw new Error(`${errPrefix}: Session token version must be a positive safe integer.`);
+  }
 }
 
 function assertClaimsMatchAuthoritativeUser(
@@ -160,19 +228,17 @@ function assertClaimsMatchAuthoritativeUser(
   dbAllowedShopIdsJson: string | null | undefined
 ): void {
   if (dbRole !== undefined) {
-    const normalizedDbRole = typeof dbRole === 'string' ? dbRole.trim() : '';
-    const normalizedClaimRole = typeof claims.role === 'string' ? claims.role.trim() : '';
-    if (!normalizedDbRole || normalizedClaimRole !== normalizedDbRole) {
-      throw new Error('SESSION_REVOKED: Staff role has changed since session token was issued.');
+    if (!isCanonicalScopeElement(dbRole)) {
+      throw new Error('SESSION_REVOKED: Authoritative staff role is malformed.');
+    }
+    if (!isCanonicalScopeElement(claims.role) || claims.role !== dbRole) {
+      throw new Error('SESSION_REVOKED: Staff role has changed or is noncanonical since session token was issued.');
     }
   }
 
   if (dbAllowedShopIdsJson !== undefined) {
-    if (typeof dbAllowedShopIdsJson !== 'string' || !Array.isArray(claims.allowedShopIds)) {
-      throw new Error('SESSION_REVOKED: Staff shop permissions have changed since session token was issued.');
-    }
-    const dbScopes = normalizeScopeSet(parseAllowedShopIds(dbAllowedShopIdsJson));
-    const claimScopes = normalizeScopeSet(claims.allowedShopIds);
+    const claimScopes = normalizeCanonicalClaimScopesStrict(claims.allowedShopIds);
+    const dbScopes = parseAuthoritativeAllowedShopIdsStrict(dbAllowedShopIdsJson);
     if (dbScopes.length !== claimScopes.length) {
       throw new Error('SESSION_REVOKED: Staff shop permissions have changed since session token was issued.');
     }
@@ -341,7 +407,8 @@ export class StaffAuthService {
     const claims = JSON.parse(payloadJson) as StaffJwtClaims;
 
     const nowSec = Math.floor(Date.now() / 1000);
-    if (!claims.exp || claims.exp <= nowSec) {
+    assertCanonicalJwtClaimsShape(claims, 'JWT');
+    if (!Number.isSafeInteger(claims.exp) || claims.exp <= claims.iat || claims.exp <= nowSec) {
       throw new Error('JWT_EXPIRED: Session token has expired.');
     }
 
@@ -427,13 +494,19 @@ export class StaffAuthService {
     if (!normalizedEmail || !normalizedEmail.includes('@')) {
       throw new Error('INVALID_EMAIL: Valid staff email address is required.');
     }
+    if (typeof params.role !== 'string' || !VALID_STAFF_ROLES.has(params.role)) {
+      throw new Error(`INVALID_ROLE: Unsupported staff role "${String(params.role)}".`);
+    }
+    if (!Array.isArray(params.allowedShopIds)) {
+      throw new Error('INVALID_ALLOWED_SHOPS: allowedShopIds must be an array.');
+    }
 
     await this.ensureInhouseWorkspace(db);
 
     const now = Date.now();
     const userId = `usr_${now.toString(36)}_${Math.random().toString(36).slice(2, 7)}`;
     const passwordHash = await this.hashPassword(params.password);
-    const allowedShops = params.role === 'ADMIN' ? ['*'] : Array.from(new Set(params.allowedShopIds));
+    const allowedShops = params.role === 'ADMIN' ? ['*'] : normalizeRequestedShopIds(params.allowedShopIds);
     const allowedShopsJson = JSON.stringify(allowedShops);
 
     const insertUserStmt = db
@@ -569,8 +642,9 @@ export class StaffAuthService {
   }
 
   /**
-   * Updates a staff user's role, allowed shop IDs, or status (ADMIN action) and
-   * atomically invalidates active sessions in the same D1 batch.
+   * Updates a staff user's role, allowed shop IDs, or status (ADMIN action) using an atomic CAS
+   * + write-time protection batch so concurrent RBAC/TOCTOU mutations cannot lose updates or emit
+   * false session/audit side effects, and fails closed if `staff_session_controls` is missing.
    */
   async updateStaffPermissions(
     db: D1Database,
@@ -586,14 +660,39 @@ export class StaffAuthService {
     if (!cleanTargetUserId) {
       throw new Error('USER_NOT_FOUND: Target userId is required.');
     }
-    if (params.role !== undefined && !VALID_STAFF_ROLES.has(params.role)) {
+    if (params.role !== undefined && (typeof params.role !== 'string' || !VALID_STAFF_ROLES.has(params.role))) {
       throw new Error(`INVALID_ROLE: Unsupported staff role "${String(params.role)}".`);
     }
     if (params.status !== undefined && params.status !== 'ACTIVE' && params.status !== 'LOCKED') {
       throw new Error(`INVALID_STATUS: Unsupported staff status "${String(params.status)}".`);
     }
+    if (params.allowedShopIds !== undefined && !Array.isArray(params.allowedShopIds)) {
+      throw new Error('INVALID_ALLOWED_SHOPS: allowedShopIds must be an array.');
+    }
     if (typeof db.batch !== 'function') {
       throw new Error('ATOMIC_BATCH_REQUIRED: D1 batch() is required for atomic RBAC mutation.');
+    }
+
+    let existingCtrl: Pick<
+      StaffSessionControlRecord,
+      'token_version' | 'min_iat_sec' | 'is_owner' | 'revoked_permanently'
+    > | null = null;
+    try {
+      existingCtrl = await db
+        .prepare(
+          'SELECT token_version, min_iat_sec, is_owner, revoked_permanently FROM staff_session_controls WHERE user_id = ? LIMIT 1;'
+        )
+        .bind(cleanTargetUserId)
+        .first<
+          Pick<StaffSessionControlRecord, 'token_version' | 'min_iat_sec' | 'is_owner' | 'revoked_permanently'>
+        >();
+    } catch (err) {
+      if (isMissingTableError(err, 'staff_session_controls')) {
+        throw new Error(
+          'SESSION_CONTROLS_REQUIRED: Cannot update staff permissions when staff_session_controls is unavailable; persistent session revocation is mandatory.'
+        );
+      }
+      throw err;
     }
 
     const existing = await db
@@ -605,72 +704,114 @@ export class StaffAuthService {
       throw new Error(`USER_NOT_FOUND: Staff user "${cleanTargetUserId}" does not exist.`);
     }
 
-    let hasSessionControlsTable = true;
-    let existingCtrl: Pick<StaffSessionControlRecord, 'is_owner' | 'revoked_permanently'> | null = null;
-    try {
-      existingCtrl = await db
-        .prepare('SELECT is_owner, revoked_permanently FROM staff_session_controls WHERE user_id = ? LIMIT 1;')
-        .bind(cleanTargetUserId)
-        .first<Pick<StaffSessionControlRecord, 'is_owner' | 'revoked_permanently'>>();
-    } catch (err) {
-      if (isMissingTableError(err, 'staff_session_controls')) {
-        hasSessionControlsTable = false;
-      } else {
-        throw err;
-      }
-    }
-
     if (existingCtrl && Number(existingCtrl.revoked_permanently) === 1) {
       throw new Error(
         'ROLE_ACCESS_DENIED: SESSION_REVOKED_PERMANENTLY: Cannot modify permissions or unlock a permanently revoked staff account.'
       );
     }
 
+    const requestedShops =
+      params.allowedShopIds !== undefined ? normalizeRequestedShopIds(params.allowedShopIds) : undefined;
     const nextRole = params.role ?? existing.role;
     const nextShops =
       nextRole === 'ADMIN'
         ? ['*']
-        : params.allowedShopIds !== undefined
-          ? Array.from(
-              new Set(
-                params.allowedShopIds
-                  .map((id) => String(id ?? '').trim())
-                  .filter(Boolean)
-              )
-            )
+        : requestedShops !== undefined
+          ? requestedShops
           : Array.from(parseAllowedShopIds(existing.allowed_shop_ids_json));
     const nextStatus = params.status ?? existing.status;
 
-    if (
-      existingCtrl &&
-      Number(existingCtrl.is_owner) === 1 &&
-      (nextRole !== 'ADMIN' ||
-        nextStatus !== 'ACTIVE' ||
-        !nextShops.includes('*') ||
-        (params.allowedShopIds !== undefined &&
-          !params.allowedShopIds.some((id) => String(id ?? '').trim() === '*')))
-    ) {
+    const ownerConstraintViolated =
+      nextRole !== 'ADMIN' ||
+      nextStatus !== 'ACTIVE' ||
+      !nextShops.includes('*') ||
+      (requestedShops !== undefined && !requestedShops.includes('*'));
+
+    if (existingCtrl && Number(existingCtrl.is_owner) === 1 && ownerConstraintViolated) {
       throw new Error(
         'ROLE_ACCESS_DENIED: OWNER_PROTECTED: Cannot downgrade role, lock status, or restrict shops of the verified Owner account.'
       );
     }
 
     const now = Date.now();
+    const nextUpdatedAt = Math.max(now, Number(existing.updated_at || 0) + 1);
     const minIatSec = Math.floor(now / 1000) + 1;
     const auditId = `aud_rbac_${cleanTargetUserId}_${now}_${Math.random().toString(36).slice(2, 7)}`;
+    const hasCtrlSnapshot = existingCtrl ? 1 : 0;
+    const snapTokenVersion = existingCtrl ? Number(existingCtrl.token_version) : -1;
+    const snapIsOwner = existingCtrl ? Number(existingCtrl.is_owner) : 0;
+    const snapRevokedPerm = existingCtrl ? Number(existingCtrl.revoked_permanently) : 0;
+    const allowsOwnerMutationFlag = ownerConstraintViolated ? 0 : 1;
 
     const updateStmt = db
       .prepare(
         `UPDATE users
          SET role = ?, allowed_shop_ids_json = ?, status = ?, updated_at = ?
-         WHERE id = ?;`
+         WHERE id = ?
+           AND role = ?
+           AND allowed_shop_ids_json = ?
+           AND status = ?
+           AND updated_at = ?
+           AND COALESCE((SELECT MAX(revoked_permanently) FROM staff_session_controls WHERE user_id = ?), 0) = 0
+           AND (
+             COALESCE((SELECT MAX(is_owner) FROM staff_session_controls WHERE user_id = ?), 0) = 0
+             OR ? = 1
+           )
+           AND (
+             (? = 0 AND NOT EXISTS (SELECT 1 FROM staff_session_controls WHERE user_id = ?))
+             OR (
+               ? = 1 AND EXISTS (
+                 SELECT 1 FROM staff_session_controls
+                 WHERE user_id = ?
+                   AND token_version = ?
+                   AND is_owner = ?
+                   AND revoked_permanently = ?
+               )
+             )
+           );`
       )
-      .bind(nextRole, JSON.stringify(nextShops), nextStatus, now, cleanTargetUserId);
+      .bind(
+        nextRole,
+        JSON.stringify(nextShops),
+        nextStatus,
+        nextUpdatedAt,
+        cleanTargetUserId,
+        existing.role,
+        existing.allowed_shop_ids_json,
+        existing.status,
+        existing.updated_at,
+        cleanTargetUserId,
+        cleanTargetUserId,
+        allowsOwnerMutationFlag,
+        hasCtrlSnapshot,
+        cleanTargetUserId,
+        hasCtrlSnapshot,
+        cleanTargetUserId,
+        snapTokenVersion,
+        snapIsOwner,
+        snapRevokedPerm
+      );
+
+    const sessionInvalidateStmt = db
+      .prepare(
+        `INSERT INTO staff_session_controls (user_id, token_version, min_iat_sec, is_owner, revoked_permanently, updated_at)
+         SELECT ?, 2, ?, 0, 0, ?
+         FROM (SELECT 1) AS _cas_gate
+         WHERE (SELECT changes()) = 1
+           AND COALESCE((SELECT MAX(revoked_permanently) FROM staff_session_controls WHERE user_id = ?), 0) = 0
+         ON CONFLICT(user_id) DO UPDATE SET
+           token_version = COALESCE(staff_session_controls.token_version, 1) + 1,
+           min_iat_sec = MAX(staff_session_controls.min_iat_sec, excluded.min_iat_sec),
+           updated_at = excluded.updated_at;`
+      )
+      .bind(cleanTargetUserId, minIatSec, now, cleanTargetUserId);
 
     const auditStmt = db
       .prepare(
         `INSERT INTO audit_logs (id, operator_id, action, target_type, target_id, description, created_at)
-         VALUES (?, ?, 'UPDATE_STAFF_RBAC', 'USER', ?, ?, ?);`
+         SELECT ?, ?, 'UPDATE_STAFF_RBAC', 'USER', ?, ?, ?
+         FROM (SELECT 1) AS _cas_gate
+         WHERE (SELECT changes()) = 1;`
       )
       .bind(
         auditId,
@@ -680,23 +821,34 @@ export class StaffAuthService {
         now
       );
 
-    const statements = [updateStmt];
-    if (hasSessionControlsTable) {
-      const sessionInvalidateStmt = db
-        .prepare(
-          `INSERT INTO staff_session_controls (user_id, token_version, min_iat_sec, is_owner, revoked_permanently, updated_at)
-           VALUES (?, 2, ?, 0, 0, ?)
-           ON CONFLICT(user_id) DO UPDATE SET
-             token_version = staff_session_controls.token_version + 1,
-             min_iat_sec = MAX(staff_session_controls.min_iat_sec, excluded.min_iat_sec),
-             updated_at = excluded.updated_at;`
-        )
-        .bind(cleanTargetUserId, minIatSec, now);
-      statements.push(sessionInvalidateStmt);
+    const batchResults = await db.batch([updateStmt, sessionInvalidateStmt, auditStmt]);
+    const updateChanges = Number(batchResults?.[0]?.meta?.changes ?? 0);
+    if (updateChanges !== 1) {
+      const currentUser = await db
+        .prepare('SELECT id FROM users WHERE id = ? LIMIT 1;')
+        .bind(cleanTargetUserId)
+        .first<{ id: string }>();
+      if (!currentUser) {
+        throw new Error(`USER_NOT_FOUND: Staff user "${cleanTargetUserId}" no longer exists.`);
+      }
+      const currentCtrl = await db
+        .prepare('SELECT is_owner, revoked_permanently FROM staff_session_controls WHERE user_id = ? LIMIT 1;')
+        .bind(cleanTargetUserId)
+        .first<Pick<StaffSessionControlRecord, 'is_owner' | 'revoked_permanently'>>();
+      if (currentCtrl && Number(currentCtrl.revoked_permanently) === 1) {
+        throw new Error(
+          'ROLE_ACCESS_DENIED: SESSION_REVOKED_PERMANENTLY: Cannot modify permissions or unlock a permanently revoked staff account.'
+        );
+      }
+      if (currentCtrl && Number(currentCtrl.is_owner) === 1 && ownerConstraintViolated) {
+        throw new Error(
+          'ROLE_ACCESS_DENIED: OWNER_PROTECTED: Cannot downgrade role, lock status, or restrict shops of the verified Owner account.'
+        );
+      }
+      throw new Error(
+        'RBAC_CONCURRENT_CONFLICT: Staff permissions or session state changed concurrently; reload and retry.'
+      );
     }
-    statements.push(auditStmt);
-
-    await db.batch(statements);
   }
 
   /**
@@ -791,6 +943,44 @@ interface CoalescedActiveSessionRow {
   readonly user_allowed_shop_ids_json?: string | null;
 }
 
+function assertSessionControlMatchesClaims(
+  claims: StaffJwtClaims,
+  ctrl: {
+    readonly hasCtrlRow: boolean;
+    readonly tokenVersion?: unknown;
+    readonly minIatSec?: unknown;
+    readonly revokedPermanently?: unknown;
+  }
+): void {
+  const nowSec = Math.floor(Date.now() / 1000);
+  if (
+    (ctrl.hasCtrlRow || claims.tv !== undefined || claims.sv === 1) &&
+    claims.iat > nowSec + MAX_JWT_CLOCK_SKEW_SECONDS
+  ) {
+    throw new Error('SESSION_REVOKED: Session token issued-at timestamp exceeds allowed clock skew.');
+  }
+  if (!ctrl.hasCtrlRow) {
+    if (claims.tv !== undefined && claims.tv !== 1) {
+      throw new Error('SESSION_REVOKED: Session token version does not match active state.');
+    }
+    return;
+  }
+  if (Number(ctrl.revokedPermanently) === 1) {
+    throw new Error('SESSION_REVOKED: This staff session has been permanently revoked.');
+  }
+  const currentVersion = Number(ctrl.tokenVersion);
+  if (!Number.isSafeInteger(currentVersion) || currentVersion < 1) {
+    throw new Error('SESSION_REVOKED: Authoritative session version state is invalid.');
+  }
+  if (claims.tv !== undefined && claims.tv !== currentVersion) {
+    throw new Error('SESSION_REVOKED: Session token version has been superseded or mismatched.');
+  }
+  const minIatSec = Number(ctrl.minIatSec) || 0;
+  if (claims.tv === undefined && minIatSec > 0 && claims.iat < minIatSec) {
+    throw new Error('SESSION_REVOKED: Stateless session token predates revocation boundary.');
+  }
+}
+
 /**
  * Legacy 3-query sequential session verification fallback for partial pre-0010 schemas
  * or minimal unit-test mock DBs that match only single-table SQL statements.
@@ -819,19 +1009,12 @@ async function verifyActiveSessionSequentialFallback(
       .bind(claims.sub)
       .first<StaffSessionControlRecord>();
 
-    if (ctrl) {
-      if (Number(ctrl.revoked_permanently) === 1) {
-        throw new Error('SESSION_REVOKED: This staff session has been permanently revoked.');
-      }
-      const currentVersion = Number(ctrl.token_version) || 1;
-      if (claims.tv !== undefined && claims.tv < currentVersion) {
-        throw new Error('SESSION_REVOKED: Session token version has been superseded or logged out.');
-      }
-      const minIatSec = Number(ctrl.min_iat_sec) || 0;
-      if (claims.tv === undefined && minIatSec > 0 && claims.iat < minIatSec) {
-        throw new Error('SESSION_REVOKED: Stateless session token predates revocation boundary.');
-      }
-    }
+    assertSessionControlMatchesClaims(claims, {
+      hasCtrlRow: Boolean(ctrl),
+      tokenVersion: ctrl?.token_version,
+      minIatSec: ctrl?.min_iat_sec,
+      revokedPermanently: ctrl?.revoked_permanently,
+    });
   } catch (err) {
     if (err instanceof Error && err.message.startsWith('SESSION_REVOKED')) {
       throw err;
@@ -887,9 +1070,7 @@ async function verifyActiveSessionSequentialFallback(
  * falling back to sequential reads only for pre-0010 partial schemas or single-table mock DBs.
  */
 export async function verifyActiveSession(db: D1Database, claims: StaffJwtClaims): Promise<void> {
-  if (!claims || typeof claims.sub !== 'string' || !claims.sub.trim()) {
-    throw new Error('SESSION_REVOKED: Missing subject claim in session token.');
-  }
+  assertCanonicalJwtClaimsShape(claims, 'SESSION');
 
   let row: CoalescedActiveSessionRow | null | undefined;
   try {
@@ -928,19 +1109,12 @@ export async function verifyActiveSession(db: D1Database, claims: StaffJwtClaims
     return verifyActiveSessionSequentialFallback(db, claims);
   }
 
-  if (row.ctrl_user_id) {
-    if (Number(row.ctrl_revoked_permanently) === 1) {
-      throw new Error('SESSION_REVOKED: This staff session has been permanently revoked.');
-    }
-    const currentVersion = Number(row.ctrl_token_version) || 1;
-    if (claims.tv !== undefined && claims.tv < currentVersion) {
-      throw new Error('SESSION_REVOKED: Session token version has been superseded or logged out.');
-    }
-    const minIatSec = Number(row.ctrl_min_iat_sec) || 0;
-    if (claims.tv === undefined && minIatSec > 0 && claims.iat < minIatSec) {
-      throw new Error('SESSION_REVOKED: Stateless session token predates revocation boundary.');
-    }
-  }
+  assertSessionControlMatchesClaims(claims, {
+    hasCtrlRow: Boolean(row.ctrl_user_id),
+    tokenVersion: row.ctrl_token_version,
+    minIatSec: row.ctrl_min_iat_sec,
+    revokedPermanently: row.ctrl_revoked_permanently,
+  });
 
   const strictUserExistence = row.strict_user_existence === 'true';
 
