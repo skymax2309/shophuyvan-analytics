@@ -2014,7 +2014,9 @@ describe('R39 Criterion A: Pool Runtime Activation Gate & Invariant Enforcement'
       const role = c.req.header('X-Test-Role');
       const sub = c.req.header('X-Test-Sub') || 'owner-admin';
       if (role) {
-        c.set('staffClaims', { role: role as any, sub, allowedShopIds: ['*'] });
+        const rawScope = c.req.header('X-Test-Shop-Scope');
+        const allowedShopIds = rawScope === undefined ? ['*'] : rawScope.split(',').filter(Boolean);
+        c.set('staffClaims', { role: role as any, sub, allowedShopIds });
       }
       await next();
     });
@@ -2099,6 +2101,123 @@ describe('R39 Criterion A: Pool Runtime Activation Gate & Invariant Enforcement'
       await assert.rejects(() => ledger.listStockLedger(invalidDb), {
         code: 'LEDGER_READ_UNAVAILABLE', httpStatus: 503,
       });
+    }
+  });
+
+  it('isolates ledger shop history, redacts shared balances and denies cross-shop requests', async () => {
+    const f = gateFixture();
+    try {
+      f.raw.exec(`
+        INSERT INTO shops(id,channel,shop_id,shop_name,auth_status,created_at,updated_at)
+        VALUES ('ledger-s1','shopee','ledger-A','A','ACTIVE',1,1),
+               ('ledger-s2','lazada','ledger-B','B','ACTIVE',1,1),
+               ('ledger-s3','shopee','ledger-collision','C1','ACTIVE',1,1),
+               ('ledger-s4','lazada','ledger-collision','C2','ACTIVE',1,1);
+        INSERT INTO inventory(id,sku,product_name,stock_quantity,reserved_quantity,updated_at)
+        VALUES ('ledger-scope-inv','LEDGER_SCOPE','Scope test',100,0,1);
+        INSERT INTO stock_movements_ledger(id,idempotency_key,sku,shop_id,order_sn,movement_type,delta_physical,delta_reserved,physical_after,reserved_after,operator_id,note,created_at)
+        VALUES ('ledger-a','key-a','LEDGER_SCOPE','ledger-A','order-A','RESERVE',0,1,100,1,'operator-a','private note',1),
+               ('ledger-b','key-b','LEDGER_SCOPE','ledger-B','order-B','RESERVE',0,2,100,3,'operator-b','other shop',2),
+               ('ledger-c','key-c','LEDGER_SCOPE','ledger-collision','order-C','RESERVE',0,1,100,4,'operator-c','ambiguous shop',3),
+               ('ledger-u','key-u','LEDGER_SCOPE',NULL,NULL,'MANUAL_EDIT',1,0,101,4,'owner','global',4),
+               ('ledger-x','key-x','LEDGER_SCOPE','unknown-shop','order-X','RESERVE',0,1,101,5,'operator-x','unknown',5);
+      `);
+      const query = (suffix: string, scope: string, role = 'OPERATOR') =>
+        f.app.request('/api/v1/inventory/ledger?sku=LEDGER_SCOPE' + suffix, {
+          headers: { 'X-Test-Role': role, 'X-Test-Shop-Scope': scope },
+        }, { DB: f.db });
+      const scoped = await query('', 'ledger-A,ledger-collision,unknown-shop');
+      assert.equal(scoped.status, 200);
+      assert.equal(scoped.headers.get('Cache-Control'), 'no-store');
+      const payload = await scoped.json() as any;
+      assert.deepEqual(payload.data.map((r: any) => r.id), ['ledger-a']);
+      assert.equal(payload.data[0].order_sn, 'order-A');
+      assert.equal(payload.data[0].physical_after, null);
+      assert.equal(payload.data[0].reserved_after, null);
+      assert.equal(payload.data[0].note, null);
+      assert.equal(payload.data[0].idempotency_key, null);
+      assert.equal(payload.meta.ledgerScope, 'SHOP_SCOPED');
+      assert.equal(payload.meta.balanceScope, 'REDACTED');
+      const forbidden = await query('&shopId=ledger-B', 'ledger-A');
+      assert.equal(forbidden.status, 403);
+      assert.equal(((await forbidden.json()) as any).error.details.inventoryCode, 'LEDGER_SHOP_FORBIDDEN');
+      const noScope = await query('', '');
+      assert.deepEqual(((await noScope.json()) as any).data, []);
+      const wildcard = await query('', '*');
+      assert.equal(((await wildcard.json()) as any).data.length, 5);
+      const admin = await query('', '', 'ADMIN');
+      const global = await admin.json() as any;
+      assert.equal(global.data.length, 5);
+      assert.equal(global.meta.ledgerScope, 'GLOBAL');
+      assert.equal(global.data.find((r: any) => r.id === 'ledger-a').physical_after, 100);
+      const selected = await query('&shopId=ledger-A', '', 'ADMIN');
+      assert.deepEqual(((await selected.json()) as any).data.map((r: any) => r.id), ['ledger-a']);
+      const unauthorized = await f.app.request('/api/v1/inventory/ledger', {}, { DB: f.db });
+      assert.equal(unauthorized.status, 401);
+      const wrongRole = await query('', '*', 'SHIPPER');
+      assert.equal(wrongRole.status, 403);
+    } finally {
+      f.raw.close();
+    }
+  });
+
+  it('rejects invalid ledger pagination and repeated filters before querying the ledger', async () => {
+    const hooks: D1Hooks = { failBatch: false, failReadWhen: sql => /SELECT .*FROM stock_movements_ledger/i.test(sql) };
+    const f = gateFixture({ hooks });
+    try {
+      for (const q of ['limit=0', 'limit=-1', 'limit=201', 'limit=2x', 'limit=1.5', 'limit=', 'offset=-1', 'offset=10001', 'offset=1e2', 'offset=9007199254740992', 'limit=1&limit=2', 'shopId=A&shopId=B', 'shopId=']) {
+        const r = await f.app.request('/api/v1/inventory/ledger?' + q, {
+          headers: { 'X-Test-Role': 'ADMIN' },
+        }, { DB: f.db });
+        assert.equal(r.status, 400, q);
+      }
+      await assert.rejects(() => f.ledger.listStockLedger(f.db, { limit: 0 }), {
+        code: 'INVALID_LEDGER_PAGINATION', httpStatus: 400,
+      });
+    } finally {
+      f.raw.close();
+    }
+  });
+
+  it('paginates equal-timestamp movements deterministically with one-row lookahead and no full count', async () => {
+    const hooks: D1Hooks = { failBatch: false, failReadWhen: sql => /COUNT\s*\(/i.test(sql) };
+    const f = gateFixture({ hooks });
+    try {
+      f.raw.exec(`
+        INSERT INTO inventory(id,sku,product_name,stock_quantity,reserved_quantity,updated_at)
+        VALUES ('ledger-page-inv','LEDGER_PAGE','Page test',3,0,1);
+        INSERT INTO stock_movements_ledger(id,idempotency_key,sku,movement_type,delta_physical,delta_reserved,physical_after,reserved_after,operator_id,created_at)
+        VALUES ('page-a','page-key-a','LEDGER_PAGE','IMPORT_RECEIPT',1,0,1,0,'admin',1),
+               ('page-b','page-key-b','LEDGER_PAGE','IMPORT_RECEIPT',1,0,2,0,'admin',1),
+               ('page-c','page-key-c','LEDGER_PAGE','IMPORT_RECEIPT',1,0,3,0,'admin',1);
+      `);
+      const query = (offset: number) => f.app.request('/api/v1/inventory/ledger?sku=LEDGER_PAGE&limit=2&offset=' + offset, {
+        headers: { 'X-Test-Role': 'ADMIN' },
+      }, { DB: f.db });
+      const firstResponse = await query(0);
+      assert.equal(firstResponse.status, 200);
+      const first = await firstResponse.json() as any;
+      assert.deepEqual(first.data.map((r: any) => r.id), ['page-c','page-b']);
+      assert.deepEqual(first.meta.ledgerPage, { limit: 2, offset: 0, hasMore: true, nextOffset: 2, limitReached: false });
+      const second = await (await query(2)).json() as any;
+      assert.deepEqual(second.data.map((r: any) => r.id), ['page-a']);
+      assert.deepEqual(second.meta.ledgerPage, { limit: 2, offset: 2, hasMore: false, nextOffset: null, limitReached: false });
+    } finally {
+      f.raw.close();
+    }
+  });
+
+  it('distinguishes temporary schema read failure from a genuinely missing pool column', async () => {
+    const hooks: D1Hooks = { failBatch: false, failReadWhen: sql => /PRAGMA table_info\(stock_movements_ledger\)/i.test(sql) };
+    const f = gateFixture({ hooks });
+    try {
+      await assert.rejects(() => f.ledger.listStockLedger(f.db, { poolId: 'UNALLOCATED' }), {
+        code: 'LEDGER_READ_UNAVAILABLE', httpStatus: 503,
+      });
+      hooks.failReadWhen = undefined;
+      assert.deepEqual(await f.ledger.listStockLedger(f.db, { poolId: 'UNALLOCATED' }), []);
+    } finally {
+      f.raw.close();
     }
   });
 

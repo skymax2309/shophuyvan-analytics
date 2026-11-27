@@ -390,23 +390,59 @@ export function createInventoryRoutes(deps: InventoryRouteDeps) {
 
   // GET /ledger — immutable stock movements audit trail
   routes.get('/ledger', async (c) => {
+    c.header('Cache-Control', 'no-store');
     try {
       const claims = requireClaims(c);
       if (!claims) return unauthorized(c);
       deps.enforceRbac(c, { allowedRoles: VIEW_ROLES });
       const db = getDb(c);
       const q = c.req.query();
+      const query = new URL(c.req.url).searchParams;
+      for (const key of ['sku', 'movementType', 'batchId', 'poolId', 'shopId', 'limit', 'offset']) {
+        if (query.getAll(key).length > 1) {
+          throw new InventoryLedgerError('INVALID_LEDGER_FILTER', 400, 'Ledger filters must not be repeated.');
+        }
+      }
+      const readPageValue = (raw: string | undefined, fallback: number, min: number, max: number) => {
+        if (raw === undefined) return fallback;
+        const value = Number(raw);
+        if (!/^\d+$/.test(raw) || !Number.isSafeInteger(value) || value < min || value > max) {
+          throw new InventoryLedgerError('INVALID_LEDGER_PAGINATION', 400, 'Ledger limit must be 1-200 and offset 0-10000.');
+        }
+        return value;
+      };
+      const limit = readPageValue(q.limit, 50, 1, 200);
+      const offset = readPageValue(q.offset, 0, 0, 10000);
+      const scopeShopIds = shopScope(claims);
+      const shopId = q.shopId?.trim() || undefined;
+      if (q.shopId !== undefined && (!shopId || shopId.length > 256)) {
+        throw new InventoryLedgerError('INVALID_LEDGER_FILTER', 400, 'Provide a valid shop identifier.');
+      }
 
       const rows = await deps.ledgerService.listStockLedger(db, {
         sku: q.sku?.trim() || undefined,
         movementType: q.movementType?.trim() || undefined,
         batchId: q.batchId?.trim() || undefined,
         poolId: q.poolId?.trim() || undefined,
-        limit: q.limit ? parseInt(q.limit, 10) : undefined,
-        offset: q.offset ? parseInt(q.offset, 10) : undefined,
+        shopId,
+        scopeShopIds,
+        limit,
+        offset,
+        includeNextPage: true,
       });
-
-      return c.json(createSuccessResponse(rows));
+      // Read at most one extra row; do not run a global COUNT to populate pagination.
+      const hasMore = rows.length > limit;
+      const nextOffset = hasMore && offset + limit <= 10000 ? offset + limit : null;
+      const response = createSuccessResponse(rows.slice(0, limit));
+      return c.json({
+        ...response,
+        meta: {
+          ...response.meta,
+          ledgerScope: scopeShopIds === null ? 'GLOBAL' : 'SHOP_SCOPED',
+          balanceScope: scopeShopIds === null ? 'GLOBAL_SKU' : 'REDACTED',
+          ledgerPage: { limit, offset, hasMore, nextOffset, limitReached: hasMore && nextOffset === null },
+        },
+      });
     } catch (err) {
       return fail(c, deps, err);
     }

@@ -101,19 +101,27 @@ async function hasTableColumnCached(
   db: D1Database,
   table: string,
   column: string,
-  cache: WeakSet<object>
+  cache: WeakSet<object>,
+  strictRead = false
 ): Promise<boolean> {
   if (!db || typeof db !== 'object' || typeof db.prepare !== 'function') return false;
   if (cache.has(db as unknown as object)) return true;
   try {
     const stmt = db.prepare(`PRAGMA table_info(${table})`) as any;
-    if (!stmt || typeof stmt.all !== 'function') return false;
+    if (!stmt || typeof stmt.all !== 'function') {
+      if (strictRead) throw new Error('Schema read unavailable.');
+      return false;
+    }
     const res = await stmt.all();
+    if (strictRead && (res?.success === false || !Array.isArray(res?.results))) {
+      throw new Error('Invalid schema read result.');
+    }
     const rows = Array.isArray(res?.results) ? res.results : [];
     const found = rows.some((r: any) => String(r?.name ?? '').trim() === column);
     if (found) cache.add(db as unknown as object);
     return found;
   } catch {
+    if (strictRead) throw new InventoryLedgerError('LEDGER_READ_UNAVAILABLE', 503, 'Stock movement history could not be read. Retry later.');
     return false;
   }
 }
@@ -3929,10 +3937,34 @@ export class InventoryLedgerService {
    */
   async listStockLedger(
     db: D1Database,
-    params: { sku?: string; movementType?: string; batchId?: string; poolId?: string; limit?: number; offset?: number } = {}
+    params: { sku?: string; movementType?: string; batchId?: string; poolId?: string; limit?: number; offset?: number; shopId?: string; scopeShopIds?: ReadonlyArray<string> | null; includeNextPage?: boolean } = {}
   ): Promise<any[]> {
+    const limit = params.limit ?? 50;
+    const offset = params.offset ?? 0;
+    if (!Number.isSafeInteger(limit) || limit < 1 || limit > 200 ||
+        !Number.isSafeInteger(offset) || offset < 0 || offset > 10000) {
+      throw new InventoryLedgerError('INVALID_LEDGER_PAGINATION', 400, 'Ledger limit must be 1-200 and offset 0-10000.');
+    }
     const whereClauses: string[] = [];
     const binds: any[] = [];
+    const scoped = params.scopeShopIds !== undefined && params.scopeShopIds !== null;
+    if (scoped) {
+      const allowed = [...new Set(params.scopeShopIds!)];
+      if (allowed.length > 80 || allowed.some(id => typeof id !== 'string' || !id || id !== id.trim() || id === '*')) {
+        throw new InventoryLedgerError('LEDGER_SCOPE_UNAVAILABLE', 403, 'Ledger shop scope could not be verified.');
+      }
+      if (params.shopId && !allowed.includes(params.shopId)) {
+        throw new InventoryLedgerError('LEDGER_SHOP_FORBIDDEN', 403, 'This shop is outside your ledger scope.');
+      }
+      if (allowed.length === 0) return [];
+      // Legacy ledger shop IDs lack a channel namespace. Exclude ambiguous or unknown IDs.
+      whereClauses.push(`shop_id IN (SELECT shop_id FROM shops WHERE shop_id IN (${allowed.map(() => '?').join(', ')}) GROUP BY shop_id HAVING COUNT(*) = 1)`);
+      binds.push(...allowed);
+    }
+    if (params.shopId) {
+      whereClauses.push('shop_id = ?');
+      binds.push(params.shopId);
+    }
     if (params.sku) {
       whereClauses.push('sku = ?');
       binds.push(params.sku);
@@ -3948,7 +3980,7 @@ export class InventoryLedgerService {
     if (params.poolId) {
       const cleanPool = params.poolId.trim();
       if (cleanPool) {
-        const hasPoolCol = await hasTableColumnCached(db, 'stock_movements_ledger', 'pool_id', ledgerPoolColumnCache);
+        const hasPoolCol = await hasTableColumnCached(db, 'stock_movements_ledger', 'pool_id', ledgerPoolColumnCache, true);
         if (!hasPoolCol) {
           throw new InventoryLedgerError('LEDGER_POOL_SCHEMA_UNAVAILABLE', 503, 'Stock movement pool history is unavailable.');
         }
@@ -3961,16 +3993,22 @@ export class InventoryLedgerService {
       }
     }
     const whereSql = whereClauses.length > 0 ? `WHERE ${whereClauses.join(' AND ')}` : '';
-    const limit = Math.max(1, Math.min(params.limit || 50, 200));
-    const offset = Math.max(0, params.offset || 0);
-
-    const query = `SELECT * FROM stock_movements_ledger ${whereSql} ORDER BY created_at DESC LIMIT ? OFFSET ?;`;
+    const query = `SELECT * FROM stock_movements_ledger ${whereSql} ORDER BY created_at DESC, id DESC LIMIT ? OFFSET ?;`;
     try {
-      const res = await db.prepare(query).bind(...binds, limit, offset).all<any>();
+      const res = await db.prepare(query).bind(...binds, limit + (params.includeNextPage ? 1 : 0), offset).all<any>();
       if (res?.success === false || !Array.isArray(res?.results)) {
         throw new Error('Stock movement query returned an invalid result.');
       }
-      return res.results;
+      if (!scoped) return res.results;
+      // The after-balances are GLOBAL SKU balances, not shop balances.
+      // Free text and idempotency keys may contain unrelated shop references.
+      return res.results.map(row => ({
+        id: row.id, sku: row.sku, shop_id: row.shop_id, order_sn: row.order_sn,
+        pool_id: row.pool_id ?? null, batch_id: row.batch_id, movement_type: row.movement_type,
+        delta_physical: row.delta_physical, delta_reserved: row.delta_reserved,
+        physical_after: null, reserved_after: null, operator_id: row.operator_id,
+        note: null, idempotency_key: null, created_at: row.created_at,
+      }));
     } catch {
       throw new InventoryLedgerError('LEDGER_READ_UNAVAILABLE', 503, 'Stock movement history could not be read. Retry later.');
     }
