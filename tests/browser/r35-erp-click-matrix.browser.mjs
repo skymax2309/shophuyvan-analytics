@@ -2879,7 +2879,7 @@ try {
     }
     await page.screenshot({ path: path.join(EVIDENCE_DIR, 'shell-tablet-landscape-1024x768.png'), fullPage: false });
 
-    // QA-R39-005 Regression Guard: 3 stacked toasts on #view-scan-packing must NOT overlap scanner tabs, header, logout, or mobile tabs at 768x1024 or 1024x768
+    // QA-R39-005 + Feature 6 Regression Guard: 3 stacked toasts on #view-scan-packing must NOT overlap and scanner tabs must keep crisp contrast & zero 390px overflow
     const verifyScannerToastNonOverlap = async (w, h, label) => {
       await page.setViewportSize({ width: w, height: h });
       await page.evaluate(() => {
@@ -2894,29 +2894,65 @@ try {
       });
       await page.waitForSelector('#view-scan-packing .scanner-mode-tab', { state: 'visible', timeout: 8000 });
       await page.waitForTimeout(150);
-      const diag = await page.evaluate(() => {
+      const diag = await page.evaluate((vw) => {
         const ov = (a, b) => Boolean(a && b && a.left < b.right && a.right > b.left && a.top < b.bottom && a.bottom > b.top);
         const toasts = Array.from(document.querySelectorAll('#toast-container .toast'));
         const hdr = document.querySelector('.mobile-header') || document.querySelector('.top-bar');
         const logoutBtn = document.getElementById('btn-mobile-header-logout') || document.getElementById('btn-desktop-logout');
         const bottomTabs = document.querySelector('.mobile-bottom-tabs');
         const scannerTabs = Array.from(document.querySelectorAll('#view-scan-packing .scanner-mode-tab'));
+        const activeTab = document.querySelector('#view-scan-packing .scanner-mode-tab.active');
+        const activeStyle = activeTab ? getComputedStyle(activeTab) : null;
+        const tabRects = scannerTabs.map((t) => t.getBoundingClientRect());
+        let scannerTabsOverlapAdjacent = false;
+        for (let i = 0; i < tabRects.length - 1; i++) {
+          if (tabRects[i].right > tabRects[i + 1].left + 0.5) {
+            scannerTabsOverlapAdjacent = true;
+          }
+        }
+        const scannerTabsClippedCount = scannerTabs.filter((t) => t.scrollWidth > t.clientWidth + 1).length;
         const hr = hdr ? hdr.getBoundingClientRect() : null;
         const lr = logoutBtn && getComputedStyle(logoutBtn).display !== 'none' ? logoutBtn.getBoundingClientRect() : null;
         const br = bottomTabs && getComputedStyle(bottomTabs).display !== 'none' ? bottomTabs.getBoundingClientRect() : null;
         const overlapsHeader = toasts.some((t) => ov(t.getBoundingClientRect(), hr));
         const overlapsLogout = toasts.some((t) => ov(t.getBoundingClientRect(), lr));
         const overlapsBottomTabs = toasts.some((t) => ov(t.getBoundingClientRect(), br));
-        const overlapsScannerTabs = toasts.some((t) => scannerTabs.some((tab) => ov(t.getBoundingClientRect(), tab.getBoundingClientRect())));
+        const overlapsScannerTabs = toasts.some((t) => tabRects.some((r) => ov(t.getBoundingClientRect(), r)));
         const tc = document.getElementById('toast-container');
         if (tc) tc.innerHTML = '';
-        return { toastCount: toasts.length, scannerTabCount: scannerTabs.length, overlapsHeader, overlapsLogout, overlapsBottomTabs, overlapsScannerTabs };
-      });
-      if (diag.toastCount < 3 || diag.scannerTabCount < 3 || diag.overlapsHeader || diag.overlapsLogout || diag.overlapsBottomTabs || diag.overlapsScannerTabs) {
-        fail(`QA-R39-005 scanner toast overlap check failed at ${label}: ${JSON.stringify(diag)}`);
+        return {
+          toastCount: toasts.length,
+          scannerTabCount: scannerTabs.length,
+          overlapsHeader,
+          overlapsLogout,
+          overlapsBottomTabs,
+          overlapsScannerTabs,
+          activeTabColor: activeStyle ? activeStyle.color : null,
+          activeTabBg: activeStyle ? activeStyle.backgroundColor : null,
+          scannerTabsOverlapAdjacent,
+          scannerTabsClippedCount,
+          docScrollWidth: document.documentElement.scrollWidth,
+          viewportWidth: vw,
+        };
+      }, w);
+      if (
+        diag.toastCount < 3 ||
+        diag.scannerTabCount < 3 ||
+        diag.overlapsHeader ||
+        diag.overlapsLogout ||
+        diag.overlapsBottomTabs ||
+        diag.overlapsScannerTabs ||
+        diag.activeTabColor !== 'rgb(255, 255, 255)' ||
+        diag.activeTabBg === diag.activeTabColor ||
+        diag.scannerTabsOverlapAdjacent ||
+        diag.scannerTabsClippedCount > 0 ||
+        diag.docScrollWidth > w + 2
+      ) {
+        fail(`QA-R39-005 / Feature 6 scanner check failed at ${label}: ${JSON.stringify(diag)}`);
       }
       return diag;
     };
+    shellChecks.tabletToastDiagnostic.scannerMobile390 = await verifyScannerToastNonOverlap(390, 844, '390x844');
     shellChecks.tabletToastDiagnostic.scannerPortrait768 = await verifyScannerToastNonOverlap(768, 1024, '768x1024');
     shellChecks.tabletToastDiagnostic.scannerLandscape1024 = await verifyScannerToastNonOverlap(1024, 768, '1024x768');
     } finally {

@@ -841,10 +841,18 @@
       margin-bottom: 16px;
       background: #1e293b;
       padding: 4px;
+      border: none;
+      border-bottom: none;
       border-radius: 10px;
       width: 100%;
+      max-width: 100%;
       box-sizing: border-box;
       overflow-x: auto;
+      -webkit-overflow-scrolling: touch;
+      scrollbar-width: none;
+    }
+    .scanner-mode-tabs::-webkit-scrollbar {
+      display: none;
     }
     .scanner-mode-tab {
       flex: 1;
@@ -855,6 +863,7 @@
       color: #94a3b8;
       background: transparent;
       border: none;
+      border-bottom: none;
       border-radius: 8px;
       cursor: pointer;
       display: flex;
@@ -1404,6 +1413,16 @@
       color: var(--primary) !important;
       border-bottom-color: var(--primary) !important;
       font-weight: 700 !important;
+    }
+    .feature-tab-btn.scanner-mode-tab {
+      border: none;
+      border-bottom: none;
+      color: #94a3b8;
+    }
+    .feature-tab-btn.scanner-mode-tab.active {
+      background: var(--primary, #2563eb) !important;
+      color: #ffffff !important;
+      border-bottom-color: transparent !important;
     }
     .date-pill.active {
       background: var(--primary) !important;
@@ -2103,6 +2122,17 @@ body[data-shell-surface="mobile"] .modal-backdrop select {
 @media (max-width: 640px) {
   .form-grid-2 {
     grid-template-columns: 1fr;
+  }
+  .scanner-mode-tabs {
+    justify-content: flex-start;
+    overflow-x: auto;
+    -webkit-overflow-scrolling: touch;
+  }
+  .scanner-mode-tab {
+    flex: 0 0 auto;
+    min-width: max-content;
+    padding: 9px 12px;
+    font-size: 12.5px;
   }
 }
 
