@@ -57,6 +57,14 @@
     ledger: {
       loaded: false,
       loading: false,
+      status: 'idle',
+      stale: false,
+      needsLogin: false,
+      errorCode: null,
+      requestSeq: 0,
+      abortCtrl: null,
+      loadedFilterKey: '',
+      mobileFilterOpen: false,
       poolId: '',
       sku: '',
       movementType: '',
@@ -457,6 +465,7 @@
     if (opts.body !== undefined) {
       init.body = typeof opts.body === 'string' ? opts.body : JSON.stringify(opts.body);
     }
+    if (opts.signal) init.signal = opts.signal;
 
     const res = await fetch(url, init);
     const json = await res.json().catch(() => ({}));
@@ -496,6 +505,12 @@
     CATALOG_COLLECTOR_NOT_CONFIGURED: 'Chưa cấu hình khóa đồng bộ danh mục trên trình kết nối cục bộ.',
     TIKTOK_CATALOG_BRIDGE_REQUIRED: 'TikTok Shop đồng bộ sản phẩm trực tiếp qua phiên Seller Center cục bộ.',
     INVALID_IMAGE_URL: 'Đường dẫn ảnh không hợp lệ — chỉ chấp nhận liên kết HTTPS an toàn hoặc đường dẫn assets/.',
+    LEDGER_POOL_SCHEMA_UNAVAILABLE: 'Thiếu cột phân bổ kho (503).',
+    LEDGER_READ_UNAVAILABLE: 'Không đọc được nhật ký DB (503).',
+    LEDGER_INVALID_PAYLOAD: 'Dữ liệu nhật ký không hợp lệ.',
+    UNAUTHORIZED: 'Hết phiên đăng nhập (401).',
+    FORBIDDEN: 'Không có quyền xem nhật ký (403).',
+    SERVICE_UNAVAILABLE: 'Dịch vụ nhật ký gián đoạn (503).',
   };
 
   function extractErrorInfo(res, fallbackMessage) {
@@ -1198,30 +1213,52 @@ ${msgBox('r35-catalog-notice', 'r35-banner-ok', '✅', cat.notice)}
 </div>`;
   }
 
+  let ledgerLastMob = null;
+  let ledgerResizeBound = false;
+  const ledgerFilterKey = lg => [lg.poolId || '', String(lg.sku || '').trim(), lg.movementType || '', toFiniteNumber(lg.limit, 50), toFiniteNumber(lg.offset, 0)].join('|');
+  function isMobileLedgerViewport() {
+    if (typeof window === 'undefined') return false;
+    if (typeof window.innerWidth === 'number' && window.innerWidth > 0) return window.innerWidth <= 768;
+    return typeof window.matchMedia === 'function' ? !!window.matchMedia('(max-width:768px)').matches : false;
+  }
   function renderLedgerWorkspace() {
     const lg = state.ledger;
-    const poolFilterOpts = [`<option value="" ${!lg.poolId ? 'selected' : ''}>Tất cả kho</option>`, `<option value="UNALLOCATED" ${lg.poolId === 'UNALLOCATED' ? 'selected' : ''}>Kho chung (chưa phân bổ)</option>`]
+    const mob = isMobileLedgerViewport();
+    ledgerLastMob = mob;
+    const has = lg.items.length > 0;
+    const vs = lg.loading && !has ? 'loading' : lg.error && !has ? 'error' : !lg.loaded ? 'idle' : !has ? 'loaded-empty' : lg.stale ? 'stale' : 'loaded';
+    const poolOpts = [`<option value="" ${!lg.poolId ? 'selected' : ''}>Tất cả kho</option>`, `<option value="UNALLOCATED" ${lg.poolId === 'UNALLOCATED' ? 'selected' : ''}>Kho chung (chưa phân bổ)</option>`]
       .concat(getActivePools().map(p => `<option value="${escapeHtml(p.id)}" ${lg.poolId === p.id ? 'selected' : ''}>${escapeHtml(p.name)}</option>`)).join('');
-    const rowsHtml = lg.loading && lg.items.length === 0
-      ? '<tr><td colspan="7" class="r35-tc r35-sub" style="padding:26px;">⏳ Đang tải nhật ký biến động tồn kho...</td></tr>'
-      : lg.items.length === 0
-        ? '<tr><td colspan="7" class="r35-tc r35-sub" style="padding:26px;">Chưa có giao dịch biến động tồn kho phù hợp bộ lọc.</td></tr>'
-        : lg.items.map(row => {
-            const pid = row.pool_id ?? row.poolId ?? null;
-            const dP = toFiniteNumber(row.delta_physical ?? row.deltaPhysical, 0);
-            const dR = toFiniteNumber(row.delta_reserved ?? row.deltaReserved, 0);
-            return `<tr><td class="r35-muted" style="white-space:nowrap;">${escapeHtml(formatDateTimeVn(row.created_at ?? row.createdAt))}</td><td><code>${escapeHtml(row.sku || '')}</code></td><td><span class="r35-badge ${pid ? 'r35-badge-draft' : 'r35-badge-neutral'}">${escapeHtml(getPoolDisplayName(pid))}</span></td><td><span class="r35-badge r35-badge-pending">${escapeHtml(row.movement_type || row.movementType || '')}</span></td><td class="r35-tc r35-num" style="font-weight:700;color:${dP > 0 ? '#15803d' : dP < 0 ? '#dc2626' : '#64748b'};">${dP > 0 ? '+' : ''}${formatNum(dP)}</td><td class="r35-tc r35-num" style="color:${dR !== 0 ? '#d97706' : '#64748b'};">${dR > 0 ? '+' : ''}${formatNum(dR)}</td><td class="r35-sub">${escapeHtml(row.note || row.order_sn || row.batch_id || '—')}</td></tr>`;
-          }).join('');
-    return `<div id="r35-ledger-workspace-panel" style="margin-top:14px;">
-<div class="r35-toolbar r35-ledger-toolbar">
-<select id="r35-ledger-pool-filter" class="r35-select" onchange="OmiHubInventory.setLedgerFilter('poolId', this.value)">${poolFilterOpts}</select>
-<input type="text" id="r35-ledger-sku-filter" class="r35-input" style="min-width:160px;flex:1;" placeholder="Lọc theo mã SKU..." value="${escapeHtml(lg.sku)}" oninput="OmiHubInventory.setLedgerFilter('sku', this.value)" />
-<select id="r35-ledger-type-filter" class="r35-select" onchange="OmiHubInventory.setLedgerFilter('movementType', this.value)"><option value="" ${!lg.movementType ? 'selected' : ''}>Tất cả loại biến động</option><option value="IMPORT_RECEIPT" ${lg.movementType === 'IMPORT_RECEIPT' ? 'selected' : ''}>Nhập hàng PO</option><option value="MANUAL_EDIT" ${lg.movementType === 'MANUAL_EDIT' ? 'selected' : ''}>Điều chỉnh tay</option><option value="BULK_ADJUST" ${lg.movementType === 'BULK_ADJUST' ? 'selected' : ''}>Sửa hàng loạt</option><option value="BULK_ROLLBACK" ${lg.movementType === 'BULK_ROLLBACK' ? 'selected' : ''}>Hoàn tác hàng loạt</option><option value="RESERVE" ${lg.movementType === 'RESERVE' ? 'selected' : ''}>Giữ hàng đơn</option><option value="FULFILL_DEDUCT" ${lg.movementType === 'FULFILL_DEDUCT' ? 'selected' : ''}>Xuất kho đóng hàng</option><option value="CANCEL_RELEASE" ${lg.movementType === 'CANCEL_RELEASE' ? 'selected' : ''}>Hủy giữ hàng</option><option value="RETURN_RESTOCK" ${lg.movementType === 'RETURN_RESTOCK' ? 'selected' : ''}>Hoàn hàng nhập lại</option></select>
-<button type="button" id="r35-btn-ledger-load" class="r35-btn r35-btn-primary" onclick="OmiHubInventory.loadLedger()">🔄 Tải nhật ký</button>
-</div>
-${msgBox('r35-ledger-error', 'r35-banner-err', '⚠️', lg.error)}
-<div class="r35-scroll-x" style="margin-top:12px;"><table class="r35-table" id="r35-ledger-table"><thead><tr><th>Thời gian</th><th>SKU</th><th>Kho</th><th>Loại biến động</th><th class="r35-tc">Δ Vật lý</th><th class="r35-tc">Δ Giữ đơn</th><th>Ghi chú / Chứng từ</th></tr></thead><tbody>${rowsHtml}</tbody></table></div>
-</div>`;
+    const typeOpts = [['', 'Tất cả loại biến động'], ['IMPORT_RECEIPT', 'Nhập hàng PO'], ['MANUAL_EDIT', 'Điều chỉnh tay'], ['BULK_ADJUST', 'Sửa hàng loạt'], ['BULK_ROLLBACK', 'Hoàn tác hàng loạt'], ['RESERVE', 'Giữ hàng đơn'], ['FULFILL_DEDUCT', 'Xuất kho đóng hàng'], ['CANCEL_RELEASE', 'Hủy giữ hàng'], ['RETURN_RESTOCK', 'Hoàn hàng nhập lại']]
+      .map(o => `<option value="${o[0]}" ${lg.movementType === o[0] ? 'selected' : ''}>${o[1]}</option>`).join('');
+    const errBox = lg.error ? `<div id="r35-ledger-error" data-state="error" class="r35-banner r35-banner-err">⚠️ <div style="flex:1">${escapeHtml(lg.error)} <button type="button" id="r35-btn-ledger-retry" class="r35-btn r35-btn-sm r35-btn-primary" style="min-height:44px;margin-left:6px" onclick="OmiHubInventory.retryLedger()">🔄 Thử lại</button>${lg.needsLogin ? ' <a id="r35-btn-ledger-relogin" href="/login.html" class="r35-btn r35-btn-sm" style="min-height:44px">🔐 Đăng nhập</a>' : ''}</div></div>` : '';
+    const staleBox = lg.stale && has ? '<div id="r35-ledger-stale-banner" data-state="stale" class="r35-banner r35-banner-warn">⚠️ Dữ liệu cũ — bấm Tải nhật ký để làm mới.</div>' : '';
+    const emptyMsg = lg.loading ? '⏳ Đang tải nhật ký biến động tồn kho...'
+      : lg.error ? '⚠️ Không thể tải nhật ký tồn kho. Bấm "Thử lại" ở trên.'
+      : !lg.loaded ? 'Nhấn "Tải nhật ký" hoặc chọn bộ lọc để xem biến động tồn kho.'
+      : 'Chưa có giao dịch biến động tồn kho phù hợp bộ lọc.';
+    const listHtml = !has
+      ? (mob ? `<div id="r35-ledger-empty-state" data-state="${vs}" class="r35-card" style="padding:18px;text-align:center">${emptyMsg}</div>`
+             : `<tr id="r35-ledger-empty-state" data-state="${vs}"><td colspan="7" class="r35-tc r35-sub" style="padding:26px">${emptyMsg}</td></tr>`)
+      : lg.items.map(r => {
+          const pid = r.pool_id ?? r.poolId ?? null, dP = toFiniteNumber(r.delta_physical ?? r.deltaPhysical, 0), dR = toFiniteNumber(r.delta_reserved ?? r.deltaReserved, 0);
+          const pTxt = (dP > 0 ? '+' : '') + formatNum(dP), rTxt = (dR > 0 ? '+' : '') + formatNum(dR);
+          const pCol = dP > 0 ? '#15803d' : dP < 0 ? '#dc2626' : '#64748b', rCol = dR !== 0 ? '#d97706' : '#64748b';
+          const poolB = `<span class="r35-badge ${pid ? 'r35-badge-draft' : 'r35-badge-neutral'}">${escapeHtml(getPoolDisplayName(pid))}</span>`;
+          const typeB = `<span class="r35-badge r35-badge-pending">${escapeHtml(r.movement_type || r.movementType || '')}</span>`;
+          const skuE = escapeHtml(r.sku || ''), timeE = escapeHtml(formatDateTimeVn(r.created_at ?? r.createdAt)), noteE = escapeHtml(r.note || r.order_sn || r.batch_id || '—');
+          return mob
+            ? `<div class="r35-card r35-ledger-mcard" style="padding:10px;margin-bottom:8px"><div style="display:flex;justify-content:space-between;gap:8px"><code>${skuE}</code><b style="color:${pCol}">VL ${pTxt}</b></div><div style="display:flex;flex-wrap:wrap;gap:6px;margin:6px 0">${poolB}${typeB}<span class="r35-num" style="font-size:12px;color:${rCol}">Giữ ${rTxt}</span></div><div class="r35-muted" style="font-size:12px">${timeE} · ${noteE}</div></div>`
+            : `<tr><td class="r35-muted" style="white-space:nowrap">${timeE}</td><td><code>${skuE}</code></td><td>${poolB}</td><td>${typeB}</td><td class="r35-tc r35-num" style="font-weight:700;color:${pCol}">${pTxt}</td><td class="r35-tc r35-num" style="color:${rCol}">${rTxt}</td><td class="r35-sub">${noteE}</td></tr>`;
+        }).join('');
+    const mAttr = mob ? ' style="font-size:16px;min-height:44px;width:100%"' : '';
+    const fHtml = `<select id="r35-ledger-pool-filter" class="r35-select"${mAttr} onchange="OmiHubInventory.setLedgerFilter('poolId',this.value)">${poolOpts}</select><input type="text" id="r35-ledger-sku-filter" class="r35-input" style="${mob ? 'font-size:16px;min-height:44px;width:100%' : 'min-width:150px;flex:1'}" placeholder="Lọc mã SKU..." value="${escapeHtml(lg.sku)}" oninput="OmiHubInventory.setLedgerFilter('sku',this.value)"/><select id="r35-ledger-type-filter" class="r35-select"${mAttr} onchange="OmiHubInventory.setLedgerFilter('movementType',this.value)">${typeOpts}</select>`;
+    const rBtn = `<button type="button" id="r35-btn-ledger-reset" class="r35-btn" style="${mob ? 'min-height:44px;flex:1;font-size:15px' : ''}" onclick="OmiHubInventory.resetLedgerFilters()">Đặt lại</button>`;
+    const cnt = (lg.poolId ? 1 : 0) + (String(lg.sku || '').trim() ? 1 : 0) + (lg.movementType ? 1 : 0);
+    const body = mob
+      ? `<div id="r35-ledger-mobile-shell"><div style="display:flex;gap:8px;margin-bottom:8px"><button type="button" id="r35-btn-ledger-mobile-filter" class="r35-btn" style="min-height:44px;flex:1;font-size:15px" onclick="OmiHubInventory.toggleLedgerMobileFilter()">🎛️ Bộ lọc${cnt ? ' (' + cnt + ')' : ''}</button><button type="button" id="r35-btn-ledger-load" class="r35-btn r35-btn-primary" style="min-height:44px;min-width:108px;font-size:15px" onclick="OmiHubInventory.loadLedger()">${lg.loading ? '⏳' : '🔄'} Tải</button></div><div id="r35-ledger-mobile-sheet" style="display:${lg.mobileFilterOpen ? 'flex' : 'none'};flex-direction:column;gap:8px;padding:10px;background:#f8fafc;border:1px solid #cbd5e1;border-radius:10px;margin-bottom:10px">${fHtml}<div style="display:flex;gap:8px">${rBtn}<button type="button" id="r35-btn-ledger-mobile-apply" class="r35-btn r35-btn-primary" style="min-height:44px;flex:1;font-size:15px" onclick="OmiHubInventory.toggleLedgerMobileFilter(false);OmiHubInventory.loadLedger()">Áp dụng</button></div></div>${errBox}${staleBox}<div id="r35-ledger-mobile-cards">${listHtml}</div></div>`
+      : `<div class="r35-toolbar r35-ledger-toolbar" id="r35-ledger-toolbar">${fHtml}<button type="button" id="r35-btn-ledger-load" class="r35-btn r35-btn-primary" onclick="OmiHubInventory.loadLedger()">🔄 Tải nhật ký</button>${rBtn}</div>${errBox}${staleBox}<div class="r35-scroll-x" style="margin-top:12px"><table class="r35-table" id="r35-ledger-table"><thead><tr><th>Thời gian</th><th>SKU</th><th>Kho</th><th>Loại biến động</th><th class="r35-tc">Δ Vật lý</th><th class="r35-tc">Δ Giữ đơn</th><th>Ghi chú</th></tr></thead><tbody>${listHtml}</tbody></table></div>`;
+    return `<div id="r35-ledger-workspace-panel" data-ledger-surface="${mob ? 'mobile' : 'desktop'}" data-state="${vs}" style="margin-top:14px">${body}</div>`;
   }
 
   function renderView() {
@@ -1741,35 +1778,74 @@ ${isDirty ? `<div class="shv-shop-pool-confirm-bar r35-banner-warn r35-flex-betw
 
   async function fetchLedgerEntries() {
     const lg = state.ledger;
-    if (!state.pools.loaded && !state.pools.loading) {
-      await fetchPoolsPage(null);
-    }
+    const reqF = { poolId: String(lg.poolId || '').trim(), sku: String(lg.sku || '').trim(), movementType: String(lg.movementType || '').trim(), limit: toFiniteNumber(lg.limit, 50), offset: toFiniteNumber(lg.offset, 0) };
+    const reqKey = ledgerFilterKey(reqF), seq = (lg.requestSeq = toFiniteNumber(lg.requestSeq, 0) + 1);
+    const setErr = (code, msg, nl) => {
+      lg.errorCode = code || null;
+      lg.needsLogin = !!nl;
+      lg.error = msg;
+      lg.stale = lg.items.length > 0;
+      lg.status = lg.stale ? 'stale' : 'error';
+    };
+    if (lg.abortCtrl && typeof lg.abortCtrl.abort === 'function') { try { lg.abortCtrl.abort(); } catch (_) {} }
+    lg.abortCtrl = typeof AbortController === 'function' ? new AbortController() : null;
     lg.loading = true;
     lg.error = null;
+    lg.errorCode = null;
+    lg.needsLogin = false;
+    lg.status = lg.items.length ? 'stale' : 'loading';
     renderView();
+    if (!state.pools.loaded && !state.pools.loading && !state.pools.error) { try { await fetchPoolsPage(null); } catch (_) {} }
+    if (lg.requestSeq !== seq) return;
     try {
-      const qsParts = [`limit=${toFiniteNumber(lg.limit, 50)}`, `offset=${toFiniteNumber(lg.offset, 0)}`];
-      if (lg.poolId) qsParts.push(`poolId=${encodeURIComponent(lg.poolId)}`);
-      if (lg.sku) qsParts.push(`sku=${encodeURIComponent(lg.sku)}`);
-      if (lg.movementType) qsParts.push(`movementType=${encodeURIComponent(lg.movementType)}`);
-      const res = await apiRequest('GET', `/api/v1/inventory/ledger?${qsParts.join('&')}`);
+      const qs = [`limit=${reqF.limit}`, `offset=${reqF.offset}`];
+      if (reqF.poolId) qs.push(`poolId=${encodeURIComponent(reqF.poolId)}`);
+      if (reqF.sku) qs.push(`sku=${encodeURIComponent(reqF.sku)}`);
+      if (reqF.movementType) qs.push(`movementType=${encodeURIComponent(reqF.movementType)}`);
+      const res = await apiRequest('GET', `/api/v1/inventory/ledger?${qs.join('&')}`, lg.abortCtrl ? { signal: lg.abortCtrl.signal } : {});
+      if (lg.requestSeq !== seq) return;
       if (res && res.ok) {
-        const d = unwrapData(res);
-        lg.items = Array.isArray(d) ? d : Array.isArray(d?.items) ? d.items : [];
-        lg.loaded = true;
+        if (res.json && res.json.success === false) {
+          const info = extractErrorInfo(res, 'Không tải được nhật ký biến động tồn kho.');
+          setErr(info.code, sanitizeOperatorText(info.message, 'Không tải được nhật ký biến động tồn kho.'), res.status === 401);
+        } else {
+          const raw = res.json && typeof res.json === 'object' ? (res.json.data !== undefined ? res.json.data : res.json) : null;
+          const arr = Array.isArray(raw) ? raw : (raw && typeof raw === 'object' && Array.isArray(raw.items)) ? raw.items : null;
+          if (!arr || arr.some(r => !r || typeof r !== 'object' || Array.isArray(r))) {
+            setErr('LEDGER_INVALID_PAYLOAD', INVENTORY_ERROR_MESSAGES.LEDGER_INVALID_PAYLOAD, false);
+          } else {
+            lg.items = arr;
+            lg.loaded = true;
+            lg.loadedFilterKey = reqKey;
+            lg.stale = reqKey !== ledgerFilterKey(lg);
+            lg.error = null;
+            lg.errorCode = null;
+            lg.needsLogin = false;
+            lg.status = lg.stale ? 'stale' : arr.length ? 'loaded' : 'empty';
+          }
+        }
+      } else if (res && res.status === 200 && (!res.json || res.json.success !== false)) {
+        setErr('LEDGER_INVALID_PAYLOAD', INVENTORY_ERROR_MESSAGES.LEDGER_INVALID_PAYLOAD, false);
       } else {
-        lg.error = sanitizeOperatorText(extractErrorInfo(res, 'Không tải được nhật ký biến động tồn kho.').message, 'Không tải được nhật ký biến động tồn kho.');
+        const info = extractErrorInfo(res, 'Không tải được nhật ký biến động tồn kho.');
+        setErr(info.code, sanitizeOperatorText(info.message, 'Không tải được nhật ký biến động tồn kho.'), Boolean(res && res.status === 401));
       }
-    } catch (_) {
-      lg.error = 'Mất kết nối máy chủ khi tải nhật ký kho.';
+    } catch (err) {
+      if (lg.requestSeq !== seq || (err && err.name === 'AbortError')) return;
+      setErr('NETWORK_ERROR', 'Mất kết nối máy chủ khi tải nhật ký kho.', false);
     } finally {
-      lg.loading = false;
-      renderView();
+      if (lg.requestSeq === seq) { lg.loading = false; renderView(); }
     }
   }
 
   window.OmiHubWarehouseInventory = {
     init: function () {
+      if (!ledgerResizeBound && typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
+        ledgerResizeBound = true;
+        window.addEventListener('resize', function () {
+          if (state.workspace === 'ledger' && isMobileLedgerViewport() !== ledgerLastMob) renderView();
+        });
+      }
       renderView();
       const panel = document.getElementById('view-product-list');
       if (panel && panel.style.display !== 'none') {
@@ -2192,6 +2268,7 @@ ${isDirty ? `<div class="shv-shop-pool-confirm-bar r35-banner-warn r35-flex-betw
     openLedgerForPool: function (poolId) {
       state.ledger.poolId = String(poolId || '').trim();
       state.ledger.offset = 0;
+      state.ledger.stale = Boolean(state.ledger.loaded && ledgerFilterKey(state.ledger) !== state.ledger.loadedFilterKey);
       state.workspace = 'ledger';
       renderView();
       return fetchLedgerEntries();
@@ -2312,14 +2389,30 @@ ${isDirty ? `<div class="shv-shop-pool-confirm-bar r35-banner-warn r35-flex-betw
     },
     setLedgerFilter: function (field, val) {
       if (field === 'poolId' || field === 'sku' || field === 'movementType') {
-        state.ledger[field] = String(val ?? '').trim();
+        state.ledger[field] = field === 'sku' ? String(val ?? '') : String(val ?? '').trim();
         state.ledger.offset = 0;
+        state.ledger.stale = Boolean(state.ledger.loaded && ledgerFilterKey(state.ledger) !== state.ledger.loadedFilterKey);
         if (field === 'poolId' || field === 'movementType') {
           return fetchLedgerEntries();
         }
       }
     },
     loadLedger: function () {
+      return fetchLedgerEntries();
+    },
+    retryLedger: function () {
+      return fetchLedgerEntries();
+    },
+    toggleLedgerMobileFilter: function (open) {
+      state.ledger.mobileFilterOpen = typeof open === 'boolean' ? open : !state.ledger.mobileFilterOpen;
+      renderView();
+    },
+    resetLedgerFilters: function () {
+      state.ledger.poolId = '';
+      state.ledger.sku = '';
+      state.ledger.movementType = '';
+      state.ledger.offset = 0;
+      state.ledger.stale = Boolean(state.ledger.loaded && ledgerFilterKey(state.ledger) !== state.ledger.loadedFilterKey);
       return fetchLedgerEntries();
     },
     refreshShopCatalogBadges: function () {

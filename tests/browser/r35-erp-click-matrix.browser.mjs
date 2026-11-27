@@ -899,7 +899,106 @@ try {
       }
 
       if (pathname === '/api/v1/inventory/ledger' && method === 'GET') {
-        const items = sqlite.prepare('SELECT * FROM stock_movements_ledger ORDER BY created_at DESC').all();
+        const skuParam = (u.searchParams.get('sku') || '').trim();
+        const poolIdParam = (u.searchParams.get('poolId') || '').trim();
+        const movementTypeParam = (u.searchParams.get('movementType') || '').trim();
+        const limitVal = Math.max(1, Math.min(200, Number.parseInt(u.searchParams.get('limit') || '50', 10) || 50));
+        const offsetVal = Math.max(0, Number.parseInt(u.searchParams.get('offset') || '0', 10) || 0);
+
+        if (skuParam === '__ERR503_SCHEMA__') {
+          return route.fulfill({
+            status: 503,
+            contentType: 'application/json',
+            body: JSON.stringify({
+              success: false,
+              error: {
+                code: 'SERVICE_UNAVAILABLE',
+                details: { inventoryCode: 'LEDGER_POOL_SCHEMA_UNAVAILABLE' },
+                message: 'Pool ledger column unavailable'
+              }
+            })
+          });
+        }
+        if (skuParam === '__ERR503_READ__') {
+          return route.fulfill({
+            status: 503,
+            contentType: 'application/json',
+            body: JSON.stringify({
+              success: false,
+              error: {
+                code: 'SERVICE_UNAVAILABLE',
+                details: { inventoryCode: 'LEDGER_READ_UNAVAILABLE' },
+                message: 'Ledger DB read failed'
+              }
+            })
+          });
+        }
+        if (skuParam === '__ERR403__') {
+          return route.fulfill({
+            status: 403,
+            contentType: 'application/json',
+            body: JSON.stringify({
+              success: false,
+              error: { code: 'FORBIDDEN', message: 'Forbidden' }
+            })
+          });
+        }
+        if (skuParam === '__MALFORMED200__') {
+          return route.fulfill({
+            status: 200,
+            contentType: 'application/json',
+            body: JSON.stringify({ unexpected: true })
+          });
+        }
+        if (skuParam === '__EMPTY__') {
+          return route.fulfill({
+            status: 200,
+            contentType: 'application/json',
+            body: JSON.stringify({ success: true, data: [] })
+          });
+        }
+        if (skuParam === '__XSS__') {
+          return route.fulfill({
+            status: 200,
+            contentType: 'application/json',
+            body: JSON.stringify({
+              success: true,
+              data: [
+                {
+                  created_at: '2026-11-27T08:00:00Z',
+                  sku: '<img src=x onerror=window.__xss=1>',
+                  pool_id: null,
+                  movement_type: 'MANUAL_EDIT',
+                  delta_physical: -2,
+                  delta_reserved: 0,
+                  note: '<script>window.__xss=2</script>'
+                }
+              ]
+            })
+          });
+        }
+
+        const where = [];
+        const binds = [];
+        const cols = sqlite.prepare('PRAGMA table_info(stock_movements_ledger)').all().map((c) => c.name);
+        if (skuParam) {
+          where.push('sku LIKE ?');
+          binds.push(`%${skuParam}%`);
+        }
+        if (movementTypeParam) {
+          where.push('movement_type = ?');
+          binds.push(movementTypeParam);
+        }
+        if (poolIdParam && cols.includes('pool_id')) {
+          if (poolIdParam === 'UNALLOCATED') {
+            where.push('pool_id IS NULL');
+          } else {
+            where.push('pool_id = ?');
+            binds.push(poolIdParam);
+          }
+        }
+        const sql = `SELECT * FROM stock_movements_ledger${where.length ? ` WHERE ${where.join(' AND ')}` : ''} ORDER BY created_at DESC LIMIT ? OFFSET ?`;
+        const items = sqlite.prepare(sql).all(...binds, limitVal, offsetVal);
         return route.fulfill({
           status: 200,
           contentType: 'application/json',
@@ -1258,6 +1357,235 @@ try {
   // Run Mobile Viewport (Emulated 390x844)
   report.mobileEmulationTag = 'CHROME_MOBILE_EMULATION_NOT_REAL_IPHONE_HARDWARE';
   await runViewport('mobile', { width: 390, height: 844 });
+
+  // -----------------------------------------------------------------------
+  // R39 Slice 1: Inventory Ledger Desktop vs Mobile WebApp Matrix & Fail-Closed E2E
+  // -----------------------------------------------------------------------
+  async function runLedgerViewportMatrix() {
+    const ledgerReport = {
+      desktop1366: null,
+      desktop1920: null,
+      mobile375: null,
+      mobile390: null,
+      mobile430: null,
+      failClosedChecks: {},
+      xssBlocked: false,
+      parityPass: false
+    };
+    report.ledgerMatrix = ledgerReport;
+
+    const page = context.pages()[0] ?? (await context.newPage());
+    const openLedgerAt = async (size) => {
+      await page.setViewportSize(size);
+      await page.waitForTimeout(250);
+      await page.evaluate(async () => {
+        if (typeof switchMainView === 'function') {
+          switchMainView('view-product-list', 'Sản phẩm kho');
+        }
+        if (window.OmiHubWarehouseInventory?.resetLedgerFilters) {
+          await window.OmiHubWarehouseInventory.setWorkspace('ledger');
+          window.OmiHubWarehouseInventory.toggleLedgerMobileFilter?.(false);
+          await window.OmiHubWarehouseInventory.resetLedgerFilters();
+        }
+      });
+      await page.waitForSelector('#r35-ledger-workspace-panel', { state: 'visible', timeout: 8000 });
+      await page.waitForTimeout(300);
+      return page.evaluate((w) => {
+        const panel = document.getElementById('r35-ledger-workspace-panel');
+        return {
+          surface: panel?.getAttribute('data-ledger-surface') || null,
+          state: panel?.getAttribute('data-state') || null,
+          hasDesktopTable: document.querySelectorAll('#r35-ledger-table').length,
+          hasMobileShell: document.querySelectorAll('#r35-ledger-mobile-shell').length,
+          hasMobileCards: document.querySelectorAll('#r35-ledger-mobile-cards').length,
+          scrollWidth: document.documentElement.scrollWidth,
+          viewportWidth: w
+        };
+      }, size.width);
+    };
+
+    const d1366 = await openLedgerAt({ width: 1366, height: 768 });
+    ledgerReport.desktop1366 = d1366;
+    if (d1366.surface !== 'desktop' || d1366.hasDesktopTable !== 1 || d1366.hasMobileCards !== 0 || d1366.scrollWidth > 1368) {
+      fail(`ledger desktop-1366 surface mismatch: ${JSON.stringify(d1366)}`);
+    }
+    await page.screenshot({ path: path.join(EVIDENCE_DIR, 'ledger-desktop-1366.png'), fullPage: false });
+
+    const runSkuProbe = async (token) => {
+      await page.evaluate(async (tok) => {
+        window.OmiHubWarehouseInventory.setLedgerFilter('sku', tok);
+        await window.OmiHubWarehouseInventory.loadLedger();
+      }, token);
+      await page.waitForTimeout(200);
+      return page.evaluate(() => ({
+        state: document.getElementById('r35-ledger-workspace-panel')?.getAttribute('data-state') || null,
+        errText: document.getElementById('r35-ledger-error')?.innerText || '',
+        hasRetry: Boolean(document.getElementById('r35-btn-ledger-retry')),
+        hasStale: Boolean(document.getElementById('r35-ledger-stale-banner')),
+        bodyText: document.getElementById('r35-ledger-workspace-panel')?.innerText || '',
+        xssFlag: window.__xss ?? null,
+        injectedImgCount: document.querySelectorAll('#r35-ledger-workspace-panel img[src="x"]').length
+      }));
+    };
+
+    const probeEmpty = await runSkuProbe('__EMPTY__');
+    ledgerReport.failClosedChecks.empty200 = probeEmpty.state === 'loaded-empty' && !probeEmpty.errText;
+    if (!ledgerReport.failClosedChecks.empty200) fail(`ledger __EMPTY__ check failed: ${JSON.stringify(probeEmpty)}`);
+
+    const probe503Schema = await runSkuProbe('__ERR503_SCHEMA__');
+    ledgerReport.failClosedChecks.err503Schema =
+      probe503Schema.state === 'error' &&
+      probe503Schema.errText.includes('LEDGER_POOL_SCHEMA_UNAVAILABLE') &&
+      probe503Schema.hasRetry &&
+      !probe503Schema.bodyText.includes('Chưa có giao dịch biến động tồn kho phù hợp bộ lọc.');
+    if (!ledgerReport.failClosedChecks.err503Schema) fail(`ledger __ERR503_SCHEMA__ check failed: ${JSON.stringify(probe503Schema)}`);
+
+    const probe503Read = await runSkuProbe('__ERR503_READ__');
+    ledgerReport.failClosedChecks.err503Read =
+      probe503Read.state === 'error' &&
+      probe503Read.errText.includes('LEDGER_READ_UNAVAILABLE') &&
+      probe503Read.hasRetry;
+    if (!ledgerReport.failClosedChecks.err503Read) fail(`ledger __ERR503_READ__ check failed: ${JSON.stringify(probe503Read)}`);
+
+    const probe403 = await runSkuProbe('__ERR403__');
+    ledgerReport.failClosedChecks.err403 =
+      probe403.state === 'error' && probe403.errText.includes('FORBIDDEN') && probe403.hasRetry;
+    if (!ledgerReport.failClosedChecks.err403) fail(`ledger __ERR403__ check failed: ${JSON.stringify(probe403)}`);
+
+    const probeMalformed = await runSkuProbe('__MALFORMED200__');
+    ledgerReport.failClosedChecks.malformed200 =
+      probeMalformed.state === 'error' &&
+      probeMalformed.errText.includes('Dữ liệu nhật ký không hợp lệ') &&
+      probeMalformed.hasRetry;
+    if (!ledgerReport.failClosedChecks.malformed200) fail(`ledger __MALFORMED200__ check failed: ${JSON.stringify(probeMalformed)}`);
+
+    const probeXss = await runSkuProbe('__XSS__');
+    ledgerReport.xssBlocked =
+      probeXss.xssFlag === null &&
+      probeXss.injectedImgCount === 0 &&
+      probeXss.bodyText.includes('<img src=x onerror=window.__xss=1>');
+    if (!ledgerReport.xssBlocked) fail(`ledger __XSS__ escaping check failed: ${JSON.stringify(probeXss)}`);
+
+    await page.locator('#r35-btn-ledger-reset').click();
+    await page.waitForTimeout(300);
+    const probeStale = await runSkuProbe('__ERR503_READ__');
+    ledgerReport.failClosedChecks.staleOnError =
+      probeStale.state === 'stale' && probeStale.hasStale && Boolean(probeStale.errText) && probeStale.hasRetry;
+    if (!ledgerReport.failClosedChecks.staleOnError) fail(`ledger stale-on-error check failed: ${JSON.stringify(probeStale)}`);
+    await page.locator('#r35-btn-ledger-reset').click();
+    await page.waitForTimeout(300);
+    const recoveredDesktop = await page.evaluate(() => ({
+      state: document.getElementById('r35-ledger-workspace-panel')?.getAttribute('data-state') || null,
+      hasErr: Boolean(document.getElementById('r35-ledger-error')),
+      hasStale: Boolean(document.getElementById('r35-ledger-stale-banner')),
+      hasSeedSku: (document.getElementById('r35-ledger-table')?.innerText || '').includes('H148_DEN')
+    }));
+    ledgerReport.failClosedChecks.desktopRecover =
+      recoveredDesktop.state === 'loaded' && !recoveredDesktop.hasErr && !recoveredDesktop.hasStale && recoveredDesktop.hasSeedSku;
+    if (!ledgerReport.failClosedChecks.desktopRecover) fail(`ledger desktop recover failed: ${JSON.stringify(recoveredDesktop)}`);
+
+    const d1920 = await openLedgerAt({ width: 1920, height: 1080 });
+    ledgerReport.desktop1920 = d1920;
+    if (d1920.surface !== 'desktop' || d1920.hasDesktopTable !== 1 || d1920.hasMobileCards !== 0 || d1920.scrollWidth > 1922) {
+      fail(`ledger desktop-1920 check failed: ${JSON.stringify(d1920)}`);
+    }
+    await page.screenshot({ path: path.join(EVIDENCE_DIR, 'ledger-desktop-1920.png'), fullPage: false });
+
+    for (const [key, size, fileName] of [
+      ['mobile375', { width: 375, height: 812 }, 'ledger-mobile-375.png'],
+      ['mobile390', { width: 390, height: 844 }, 'ledger-mobile-390.png'],
+      ['mobile430', { width: 430, height: 932 }, 'ledger-mobile-430.png']
+    ]) {
+      const mInfo = await openLedgerAt(size);
+      if (mInfo.surface !== 'mobile' || mInfo.hasMobileShell !== 1 || mInfo.hasMobileCards !== 1 || mInfo.hasDesktopTable !== 0 || mInfo.scrollWidth > size.width + 2) {
+        fail(`ledger ${key} mobile shell check failed: ${JSON.stringify(mInfo)}`);
+      }
+      await page.screenshot({ path: path.join(EVIDENCE_DIR, fileName), fullPage: false });
+
+      await page.locator('#r35-btn-ledger-mobile-filter').click();
+      await page.waitForTimeout(200);
+      const sheetAudit = await page.evaluate(() => {
+        const sheet = document.getElementById('r35-ledger-mobile-sheet');
+        const inputs = ['#r35-ledger-pool-filter', '#r35-ledger-sku-filter', '#r35-ledger-type-filter']
+          .map((sel) => {
+            const el = document.querySelector(sel);
+            return el ? { sel, fontSize: Number.parseFloat(getComputedStyle(el).fontSize || '0'), h: el.getBoundingClientRect().height } : null;
+          });
+        const btns = ['#r35-btn-ledger-mobile-filter', '#r35-btn-ledger-load', '#r35-btn-ledger-reset', '#r35-btn-ledger-mobile-apply']
+          .map((sel) => {
+            const el = document.querySelector(sel);
+            return el ? { sel, h: el.getBoundingClientRect().height } : null;
+          });
+        return {
+          sheetVisible: Boolean(sheet && getComputedStyle(sheet).display !== 'none'),
+          inputs,
+          btns,
+          scrollWidthWithSheet: document.documentElement.scrollWidth
+        };
+      });
+      mInfo.sheetAudit = sheetAudit;
+      ledgerReport[key] = mInfo;
+
+      if (!sheetAudit.sheetVisible || sheetAudit.scrollWidthWithSheet > size.width + 2) {
+        fail(`ledger ${key} mobile sheet overflow/visibility check failed: ${JSON.stringify(sheetAudit)}`);
+      }
+      for (const inp of sheetAudit.inputs) {
+        if (!inp || inp.fontSize < 16 || inp.h < 44) fail(`ledger ${key} mobile input violation: ${JSON.stringify(inp)}`);
+      }
+      for (const btn of sheetAudit.btns) {
+        if (!btn || btn.h < 44) fail(`ledger ${key} mobile button touch-target <44px: ${JSON.stringify(btn)}`);
+      }
+
+      if (key === 'mobile390') {
+        await page.screenshot({ path: path.join(EVIDENCE_DIR, 'ledger-mobile-390-sheet.png'), fullPage: false });
+        await page.locator('#r35-ledger-sku-filter').fill('__ERR503_READ__');
+        await page.locator('#r35-btn-ledger-mobile-apply').click();
+        await page.waitForTimeout(300);
+        const mobErr = await page.evaluate(() => ({
+          state: document.getElementById('r35-ledger-workspace-panel')?.getAttribute('data-state') || null,
+          hasErr: Boolean(document.getElementById('r35-ledger-error')),
+          hasStale: Boolean(document.getElementById('r35-ledger-stale-banner')),
+          hasRetry: Boolean(document.getElementById('r35-btn-ledger-retry'))
+        }));
+        ledgerReport.failClosedChecks.mobileStaleRetry =
+          mobErr.state === 'stale' && mobErr.hasErr && mobErr.hasStale && mobErr.hasRetry;
+        if (!ledgerReport.failClosedChecks.mobileStaleRetry) fail(`ledger mobile390 stale/retry check failed: ${JSON.stringify(mobErr)}`);
+        await page.locator('#r35-btn-ledger-mobile-filter').click();
+        await page.waitForTimeout(150);
+        await page.locator('#r35-btn-ledger-reset').click();
+        await page.waitForTimeout(300);
+        const mobRec = await page.evaluate(() => ({
+          state: document.getElementById('r35-ledger-workspace-panel')?.getAttribute('data-state') || null,
+          hasErr: Boolean(document.getElementById('r35-ledger-error')),
+          cardsText: document.getElementById('r35-ledger-mobile-cards')?.innerText || ''
+        }));
+        ledgerReport.failClosedChecks.mobileRecover =
+          mobRec.state === 'loaded' && !mobRec.hasErr && mobRec.cardsText.includes('H148_DEN');
+        if (!ledgerReport.failClosedChecks.mobileRecover) fail(`ledger mobile390 recover failed: ${JSON.stringify(mobRec)}`);
+        await page.locator('#r35-btn-ledger-mobile-filter').click();
+        await page.waitForTimeout(150);
+      } else {
+        await page.locator('#r35-btn-ledger-mobile-filter').click();
+        await page.waitForTimeout(150);
+      }
+    }
+
+    ledgerReport.parityPass =
+      Boolean(ledgerReport.desktop1366?.surface === 'desktop') &&
+      Boolean(ledgerReport.desktop1920?.surface === 'desktop') &&
+      Boolean(ledgerReport.mobile375?.surface === 'mobile') &&
+      Boolean(ledgerReport.mobile390?.surface === 'mobile') &&
+      Boolean(ledgerReport.mobile430?.surface === 'mobile') &&
+      Object.values(ledgerReport.failClosedChecks).every(Boolean) &&
+      ledgerReport.xssBlocked;
+
+    await page.evaluate(async () => {
+      if (window.OmiHubWarehouseInventory?.setWorkspace) {
+        await window.OmiHubWarehouseInventory.setWorkspace('products');
+      }
+    });
+  }
+  await runLedgerViewportMatrix();
 
   // -----------------------------------------------------------------------
   // Real D1 Persistence Validations

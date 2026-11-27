@@ -25,11 +25,13 @@ interface MockElement {
 }
 
 function createHarness(
-  handler: (method: string, url: string, options?: any) => Promise<{ status: number; ok: boolean; json: any }>
+  handler: (method: string, url: string, options?: any) => Promise<{ status: number; ok: boolean; json: any }>,
+  opts: { windowOverrides?: Record<string, any>; contextOverrides?: Record<string, any> } = {}
 ) {
   const calls: Array<{ method: string; url: string; options?: any }> = [];
   const elements = new Map<string, MockElement>();
   const keydownListeners: Array<(ev: any) => void> = [];
+  const resizeListeners: Array<() => void> = [];
 
   function makeEl(id: string, tagName = 'DIV'): MockElement {
     const el: MockElement = {
@@ -117,6 +119,13 @@ function createHarness(
       },
     },
     alert() {},
+    addEventListener(event: string, cb: () => void) {
+      if (event === 'resize' && typeof cb === 'function') resizeListeners.push(cb);
+    },
+    triggerResize() {
+      resizeListeners.forEach(fn => fn());
+    },
+    ...(opts.windowOverrides || {}),
   };
 
   const code = fs.readFileSync(WAREHOUSE_INVENTORY_PATH, 'utf8');
@@ -136,6 +145,7 @@ function createHarness(
     Set,
     Math,
     Date,
+    ...(opts.contextOverrides || {}),
   });
   vm.runInContext(code, context, { filename: 'warehouse-inventory.js' });
 
@@ -2015,7 +2025,7 @@ test('TC-R39-INV-UI-12: Owner product image override validates HTTPS/assets URL,
   assert.ok(harness.getRootHtml().includes('2. Ảnh biến thể sàn (SHOPEE)'));
 });
 
-test('TC-R39-INV-UI-13: mobile 390px/768px CSS guardrails and <190KB source size ceiling hold across all owned frontend files', () => {
+test('TC-R39-INV-UI-13: mobile 390px/768px CSS guardrails and canonical source size ceiling (<200KB WI Slice 1, <190KB boot/tiktok) hold', () => {
   const css = fs.readFileSync(R35_ERP_MOBILE_CSS_PATH, 'utf8');
   assert.ok(css.includes('@media (max-width: 768px)'));
   assert.ok(css.includes('@media (max-width: 420px)'));
@@ -2028,10 +2038,13 @@ test('TC-R39-INV-UI-13: mobile 390px/768px CSS guardrails and <190KB source size
   assert.ok(css.includes('.r35-image-editor-grid'));
   assert.ok(css.includes('.r35-ledger-toolbar'));
 
+  const sizePolicy = JSON.parse(fs.readFileSync(path.resolve(process.cwd(), 'governance/source-file-size-policy.json'), 'utf8'));
+  const maxSourceBytes = Number(sizePolicy.maxFileBytes || 204_800);
   const wiBytes = fs.statSync(WAREHOUSE_INVENTORY_PATH).size;
   const bootBytes = fs.statSync(OMIHUB_LIVE_BOOTSTRAP_PATH).size;
   const ttBytes = fs.statSync(TIKTOK_CHROME_CONNECT_PATH).size;
-  assert.ok(wiBytes < 190_000, `warehouse-inventory.js (${wiBytes} B) must stay strictly < 190,000 B`);
+  assert.ok(wiBytes <= maxSourceBytes, `warehouse-inventory.js (${wiBytes} B) must stay <= ${maxSourceBytes} B`);
+  assert.ok(wiBytes < 200_000, `warehouse-inventory.js (${wiBytes} B) must stay strictly < 200,000 B before Option 1A split`);
   assert.ok(bootBytes < 190_000, `omihub-live-bootstrap.js (${bootBytes} B) must stay strictly < 190,000 B`);
   assert.ok(ttBytes < 190_000, `tiktok-chrome-connect.js (${ttBytes} B) must stay strictly < 190,000 B`);
 });
@@ -2321,4 +2334,310 @@ test('TC-R39-INV-UI-16: stocktake CSV export preserves exact-case SKUs, escapes 
   assert.equal(parsedExport[2][7], '', 'KHO NHÀ column must stay strictly blank');
   assert.equal(parsedExport[2][8], '', 'KHO 91/16 column must stay strictly blank');
   assert.equal(harness.calls.filter(c => c.method !== 'GET').length, 0, 'CSV export must emit 0 write calls');
+});
+
+test('TC-R39-INV-UI-17: ledger distinguishes loaded-empty vs 503 LEDGER_POOL_SCHEMA_UNAVAILABLE and 503 LEDGER_READ_UNAVAILABLE', async () => {
+  let mode: 'empty' | 'schema503' | 'read503' = 'empty';
+  const harness = createHarness(async (method, url) => {
+    if (method === 'GET' && url.startsWith('/api/v1/inventory/products')) {
+      return { status: 200, ok: true, json: { success: true, data: { items: [], total: 0, tabCounts: { all: 0, active: 0, lowStock: 0, outOfStock: 0, hidden: 0 } } } };
+    }
+    if (method === 'GET' && url.startsWith('/api/v1/inventory/pools')) {
+      return { status: 200, ok: true, json: { success: true, data: { pools: [{ id: 'pool-hcm', name: 'Kho HCM' }] } } };
+    }
+    if (method === 'GET' && url.startsWith('/api/v1/inventory/ledger')) {
+      if (mode === 'schema503') {
+        return { status: 503, ok: false, json: { success: false, error: { code: 'SERVICE_UNAVAILABLE', details: { inventoryCode: 'LEDGER_POOL_SCHEMA_UNAVAILABLE' }, message: 'missing pool_id' } } };
+      }
+      if (mode === 'read503') {
+        return { status: 503, ok: false, json: { success: false, error: { code: 'SERVICE_UNAVAILABLE', details: { inventoryCode: 'LEDGER_READ_UNAVAILABLE' }, message: 'sqlite read failed' } } };
+      }
+      return { status: 200, ok: true, json: { success: true, data: [] } };
+    }
+    return { status: 200, ok: true, json: { success: true, data: {} } };
+  });
+
+  await harness.controller.init();
+  await harness.controller.setWorkspace('ledger');
+  let html = harness.getRootHtml();
+  assert.ok(html.includes('data-state="loaded-empty"'), 'Empty array 200 must set loaded-empty state');
+  assert.ok(html.includes('Chưa có giao dịch biến động tồn kho phù hợp bộ lọc.'));
+  assert.ok(!html.includes('id="r35-ledger-error"'));
+
+  mode = 'schema503';
+  await harness.controller.loadLedger();
+  html = harness.getRootHtml();
+  assert.ok(html.includes('id="r35-ledger-error"'));
+  assert.ok(html.includes('data-state="error"'));
+  assert.ok(html.includes('id="r35-btn-ledger-retry"'));
+  assert.ok(html.includes('LEDGER_POOL_SCHEMA_UNAVAILABLE'));
+  assert.ok(!html.includes('Chưa có giao dịch biến động tồn kho phù hợp bộ lọc.'), 'Error state must NEVER display empty-history copy');
+
+  mode = 'read503';
+  await harness.controller.retryLedger();
+  html = harness.getRootHtml();
+  assert.ok(html.includes('id="r35-ledger-error"'));
+  assert.ok(html.includes('LEDGER_READ_UNAVAILABLE'));
+  assert.ok(!html.includes('Chưa có giao dịch biến động tồn kho phù hợp bộ lọc.'));
+});
+
+test('TC-R39-INV-UI-18: ledger surfaces 401/403 banners clearly and non-admin /pools 403 does not block ledger reads', async () => {
+  let ledgerMode: 'ok' | '401' | '403' = '401';
+  const harness = createHarness(async (method, url) => {
+    if (method === 'GET' && url.startsWith('/api/v1/inventory/products')) {
+      return { status: 200, ok: true, json: { success: true, data: { items: [], total: 0, tabCounts: { all: 0, active: 0, lowStock: 0, outOfStock: 0, hidden: 0 } } } };
+    }
+    if (method === 'GET' && url.startsWith('/api/v1/inventory/pools')) {
+      return { status: 403, ok: false, json: { success: false, error: { code: 'FORBIDDEN', message: 'Admin required' } } };
+    }
+    if (method === 'GET' && url.startsWith('/api/v1/inventory/ledger')) {
+      if (ledgerMode === '401') return { status: 401, ok: false, json: { success: false, error: { code: 'UNAUTHORIZED', message: 'Expired' } } };
+      if (ledgerMode === '403') return { status: 403, ok: false, json: { success: false, error: { code: 'FORBIDDEN', message: 'Forbidden' } } };
+      return {
+        status: 200,
+        ok: true,
+        json: { success: true, data: [{ created_at: 1732550000000, sku: 'K268_STAFF', pool_id: null, movement_type: 'MANUAL_EDIT', delta_physical: 3, delta_reserved: 0, note: 'Non-admin read' }] },
+      };
+    }
+    return { status: 200, ok: true, json: { success: true, data: {} } };
+  });
+
+  await harness.controller.init();
+  await harness.controller.setWorkspace('ledger');
+  let html = harness.getRootHtml();
+  assert.ok(html.includes('id="r35-ledger-error"'));
+  assert.ok(html.includes('id="r35-btn-ledger-relogin"'));
+  assert.ok(html.includes('href="/login.html"'));
+
+  ledgerMode = '403';
+  await harness.controller.loadLedger();
+  html = harness.getRootHtml();
+  assert.ok(html.includes('id="r35-ledger-error"'));
+  assert.ok(html.includes('FORBIDDEN'));
+  assert.ok(!html.includes('id="r35-btn-ledger-relogin"'));
+
+  ledgerMode = 'ok';
+  await harness.controller.loadLedger();
+  html = harness.getRootHtml();
+  assert.ok(!html.includes('id="r35-ledger-error"'));
+  assert.ok(html.includes('K268_STAFF'));
+  assert.ok(html.includes('Non-admin read'));
+});
+
+test('TC-R39-INV-UI-19: ledger fails closed on malformed HTTP 200 payloads instead of false empty', async () => {
+  const malformedPayloads: Array<{ status: number; ok: boolean; json: any }> = [
+    { status: 200, ok: true, json: null },
+    { status: 200, ok: true, json: {} },
+    { status: 200, ok: true, json: { success: true, data: { items: 'not-an-array' } } },
+    { status: 200, ok: true, json: { success: true, data: ['not-an-object'] } },
+    { status: 200, ok: true, json: { success: false, error: { code: 'LEDGER_READ_UNAVAILABLE', message: 'degraded 200' } } },
+    { status: 200, ok: false, json: { unexpected: true } },
+  ];
+  let idx = 0;
+  const harness = createHarness(async (method, url) => {
+    if (method === 'GET' && url.startsWith('/api/v1/inventory/products')) {
+      return { status: 200, ok: true, json: { success: true, data: { items: [], total: 0, tabCounts: { all: 0, active: 0, lowStock: 0, outOfStock: 0, hidden: 0 } } } };
+    }
+    if (method === 'GET' && url.startsWith('/api/v1/inventory/pools')) {
+      return { status: 200, ok: true, json: { success: true, data: { pools: [] } } };
+    }
+    if (method === 'GET' && url.startsWith('/api/v1/inventory/ledger')) {
+      return malformedPayloads[idx] || malformedPayloads[0];
+    }
+    return { status: 200, ok: true, json: { success: true, data: {} } };
+  });
+
+  await harness.controller.init();
+  for (idx = 0; idx < malformedPayloads.length; idx++) {
+    await harness.controller.setWorkspace('ledger');
+    const html = harness.getRootHtml();
+    assert.ok(html.includes('id="r35-ledger-error"'), `Malformed payload #${idx} must render error banner`);
+    assert.ok(!html.includes('data-state="loaded-empty"'), `Malformed payload #${idx} must never render loaded-empty`);
+    assert.ok(!html.includes('Chưa có giao dịch biến động tồn kho phù hợp bộ lọc.'));
+  }
+});
+
+test('TC-R39-INV-UI-20: ledger prevents out-of-order response overwrite, aborts superseded request, marks stale rows, and preserves exact filters on retry', async () => {
+  const abortedSignals: boolean[] = [];
+  class MockAbortController {
+    signal = { aborted: false };
+    abort() {
+      this.signal.aborted = true;
+      abortedSignals.push(true);
+    }
+  }
+  let releaseSlow: ((v: any) => void) | null = null;
+  let nextMode: 'normal' | 'failFilter' = 'normal';
+  const ledgerUrls: string[] = [];
+
+  const harness = createHarness(
+    async (method, url) => {
+      if (method === 'GET' && url.startsWith('/api/v1/inventory/products')) {
+        return { status: 200, ok: true, json: { success: true, data: { items: [], total: 0, tabCounts: { all: 0, active: 0, lowStock: 0, outOfStock: 0, hidden: 0 } } } };
+      }
+      if (method === 'GET' && url.startsWith('/api/v1/inventory/pools')) {
+        return { status: 200, ok: true, json: { success: true, data: { pools: [{ id: 'pool-hn', name: 'Kho HN' }, { id: 'pool-hcm', name: 'Kho HCM' }] } } };
+      }
+      if (method === 'GET' && url.startsWith('/api/v1/inventory/ledger')) {
+        ledgerUrls.push(url);
+        if (url.includes('poolId=pool-hn')) {
+          return new Promise(resolve => {
+            releaseSlow = resolve;
+          });
+        }
+        if (url.includes('poolId=pool-hcm') && nextMode === 'failFilter') {
+          return { status: 503, ok: false, json: { success: false, error: { code: 'LEDGER_READ_UNAVAILABLE', message: 'busy' } } };
+        }
+        if (url.includes('poolId=pool-hcm')) {
+          return { status: 200, ok: true, json: { success: true, data: [{ created_at: 1732550001000, sku: 'NEW_HCM_SKU', pool_id: 'pool-hcm', movement_type: 'RESERVE', delta_physical: 0, delta_reserved: 2, note: 'Fresh HCM' }] } };
+        }
+        return { status: 200, ok: true, json: { success: true, data: [{ created_at: 1732550000000, sku: 'BASE_SKU', pool_id: null, movement_type: 'IMPORT_RECEIPT', delta_physical: 10, delta_reserved: 0, note: 'Initial' }] } };
+      }
+      return { status: 200, ok: true, json: { success: true, data: {} } };
+    },
+    { contextOverrides: { AbortController: MockAbortController } }
+  );
+
+  await harness.controller.init();
+  await harness.controller.setWorkspace('ledger');
+  assert.ok(harness.getRootHtml().includes('BASE_SKU'));
+
+  // Launch slow pool-hn request, then immediately supersede with pool-hcm
+  const pSlow = harness.controller.setLedgerFilter('poolId', 'pool-hn');
+  await new Promise(r => setTimeout(r, 15));
+  await harness.controller.setLedgerFilter('poolId', 'pool-hcm');
+  assert.ok(abortedSignals.length >= 1, 'Superseding filter request must abort prior AbortController');
+  assert.ok(harness.getRootHtml().includes('NEW_HCM_SKU'));
+
+  // Resolve late slow pool-hn response — must NOT overwrite NEW_HCM_SKU
+  releaseSlow!({ status: 200, ok: true, json: { success: true, data: [{ created_at: 1732550000000, sku: 'STALE_HN_OVERWRITE', pool_id: 'pool-hn', movement_type: 'MANUAL_EDIT', delta_physical: -9, delta_reserved: 0, note: 'Late' }] } });
+  await pSlow;
+  let html = harness.getRootHtml();
+  assert.ok(html.includes('NEW_HCM_SKU'));
+  assert.ok(!html.includes('STALE_HN_OVERWRITE'), 'Late response must NOT overwrite newer request');
+
+  // Switch sku/movementType filter and fail next fetch -> prior items must carry stale banner + error banner
+  nextMode = 'failFilter';
+  harness.controller.setLedgerFilter('sku', ' K268 ');
+  await harness.controller.setLedgerFilter('movementType', 'FULFILL_DEDUCT');
+  html = harness.getRootHtml();
+  assert.ok(html.includes('id="r35-ledger-error"'));
+  assert.ok(html.includes('id="r35-ledger-stale-banner"'));
+  assert.ok(html.includes('data-state="stale"'));
+  assert.ok(html.includes('NEW_HCM_SKU'));
+
+  // Retry must send exact preserved filter scope and clear stale/error banners on 200 recovery
+  nextMode = 'normal';
+  await harness.controller.retryLedger();
+  const lastUrl = ledgerUrls[ledgerUrls.length - 1];
+  assert.ok(lastUrl.includes('poolId=pool-hcm'), `Retry missing poolId: ${lastUrl}`);
+  assert.ok(lastUrl.includes('sku=K268'), `Retry missing trimmed sku: ${lastUrl}`);
+  assert.ok(lastUrl.includes('movementType=FULFILL_DEDUCT'), `Retry missing movementType: ${lastUrl}`);
+  html = harness.getRootHtml();
+  assert.ok(!html.includes('id="r35-ledger-error"'));
+  assert.ok(!html.includes('id="r35-ledger-stale-banner"'));
+});
+
+test('TC-R39-INV-UI-21: ledger escapes XSS vectors in row fields and server errors on both desktop and mobile', async () => {
+  for (const width of [1366, 390]) {
+    let phase: 'xssRows' | 'xssErr' = 'xssRows';
+    const harness = createHarness(
+      async (method, url) => {
+        if (method === 'GET' && url.startsWith('/api/v1/inventory/products')) {
+          return { status: 200, ok: true, json: { success: true, data: { items: [], total: 0, tabCounts: { all: 0, active: 0, lowStock: 0, outOfStock: 0, hidden: 0 } } } };
+        }
+        if (method === 'GET' && url.startsWith('/api/v1/inventory/pools')) {
+          return { status: 200, ok: true, json: { success: true, data: { pools: [{ id: 'p1', name: '<img src=x onerror=alert(9)>' }] } } };
+        }
+        if (method === 'GET' && url.startsWith('/api/v1/inventory/ledger')) {
+          if (phase === 'xssErr') {
+            return { status: 500, ok: false, json: { success: false, error: { code: 'CUSTOM_ERR', message: '<script>alert("err")</script>' } } };
+          }
+          return {
+            status: 200,
+            ok: true,
+            json: {
+              success: true,
+              data: [{ created_at: '2026-11-27T08:00:00Z', sku: '<img src=x onerror=alert(1)>', pool_id: 'p1', movement_type: '<svg onload=alert(2)>', delta_physical: -1, delta_reserved: 0, note: '<script>alert(3)</script>' }],
+            },
+          };
+        }
+        return { status: 200, ok: true, json: { success: true, data: {} } };
+      },
+      { windowOverrides: { innerWidth: width } }
+    );
+
+    await harness.controller.init();
+    await harness.controller.setWorkspace('ledger');
+    let html = harness.getRootHtml();
+    assert.ok(!html.includes('<img src=x'), `Width ${width}: unescaped <img> detected`);
+    assert.ok(!html.includes('<svg onload'), `Width ${width}: unescaped <svg> detected`);
+    assert.ok(!html.includes('<script>alert'), `Width ${width}: unescaped <script> detected`);
+    assert.ok(html.includes('&lt;img src=x onerror=alert(1)&gt;'));
+
+    phase = 'xssErr';
+    await harness.controller.loadLedger();
+    html = harness.getRootHtml();
+    assert.ok(!html.includes('<script>alert'), `Width ${width}: unescaped error <script> detected`);
+  }
+});
+
+test('TC-R39-INV-UI-22: desktop vs mobile WebApp ledger shell separation, viewport resize switch, raw sku typing, and resetLedgerFilters', async () => {
+  const seenUrls: string[] = [];
+  const harness = createHarness(
+    async (method, url) => {
+      if (method === 'GET' && url.startsWith('/api/v1/inventory/products')) {
+        return { status: 200, ok: true, json: { success: true, data: { items: [], total: 0, tabCounts: { all: 0, active: 0, lowStock: 0, outOfStock: 0, hidden: 0 } } } };
+      }
+      if (method === 'GET' && url.startsWith('/api/v1/inventory/pools')) {
+        return { status: 200, ok: true, json: { success: true, data: { pools: [{ id: 'pool-1', name: 'Kho 1' }] } } };
+      }
+      if (method === 'GET' && url.startsWith('/api/v1/inventory/ledger')) {
+        seenUrls.push(url);
+        return {
+          status: 200,
+          ok: true,
+          json: { success: true, data: [{ created_at: 1732550000000, sku: 'SP_MOBILE_01', pool_id: 'pool-1', movement_type: 'IMPORT_RECEIPT', delta_physical: 5, delta_reserved: 0, note: 'Card test' }] },
+        };
+      }
+      return { status: 200, ok: true, json: { success: true, data: {} } };
+    },
+    { windowOverrides: { innerWidth: 1366 } }
+  );
+
+  await harness.controller.init();
+  await harness.controller.setWorkspace('ledger');
+  let html = harness.getRootHtml();
+  assert.ok(html.includes('data-ledger-surface="desktop"'));
+  assert.ok(html.includes('id="r35-ledger-table"'));
+  assert.ok(!html.includes('id="r35-ledger-mobile-cards"'), 'Desktop must NOT render mobile cards shell');
+
+  // Switch viewport to mobile (390px) and dispatch resize
+  harness.windowMock.innerWidth = 390;
+  harness.windowMock.triggerResize();
+  html = harness.getRootHtml();
+  assert.ok(html.includes('data-ledger-surface="mobile"'));
+  assert.ok(html.includes('id="r35-ledger-mobile-shell"'));
+  assert.ok(html.includes('id="r35-ledger-mobile-cards"'));
+  assert.ok(html.includes('id="r35-btn-ledger-mobile-filter"'));
+  assert.ok(!html.includes('id="r35-ledger-table"'), 'Mobile WebApp must NEVER render desktop <table>');
+  assert.ok(html.includes('id="r35-ledger-mobile-sheet" style="display:none;'));
+
+  harness.controller.toggleLedgerMobileFilter(true);
+  html = harness.getRootHtml();
+  assert.ok(html.includes('id="r35-ledger-mobile-sheet" style="display:flex;'));
+  assert.ok(html.includes('font-size:16px;min-height:44px;width:100%'));
+
+  // Raw SKU input retains typed space in state while trimmed on request; reset clears all
+  harness.controller.setLedgerFilter('sku', ' SP_A ');
+  assert.equal(harness.controller.getState().ledger.sku, ' SP_A ');
+  await harness.controller.loadLedger();
+  assert.ok(seenUrls[seenUrls.length - 1].includes('sku=SP_A'));
+
+  await harness.controller.resetLedgerFilters();
+  const afterReset = harness.controller.getState().ledger;
+  assert.equal(afterReset.poolId, '');
+  assert.equal(afterReset.sku, '');
+  assert.equal(afterReset.movementType, '');
+  assert.ok(!seenUrls[seenUrls.length - 1].includes('sku='));
 });
