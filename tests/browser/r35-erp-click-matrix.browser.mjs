@@ -531,6 +531,8 @@ try {
       const injection = `
         <link rel="stylesheet" href="/css/r35-erp-mobile.css">
         <script src="/js/analytics/sales-report.js"></script>
+        <script src="/js/inventory/inventory-core-state.js"></script>
+        <script src="/js/inventory/inventory-ledger.js"></script>
         <script src="/js/inventory/warehouse-inventory.js"></script>
         <script src="/js/channels/tiktok-chrome-connect.js"></script>
       `;
@@ -973,7 +975,100 @@ try {
                   delta_reserved: 0,
                   note: '<script>window.__xss=2</script>'
                 }
-              ]
+              ],
+              meta: {
+                ledgerScope: 'GLOBAL',
+                balanceScope: 'GLOBAL_SKU',
+                ledgerPage: { limit: limitVal, offset: offsetVal, hasMore: false, nextOffset: null, limitReached: false }
+              }
+            })
+          });
+        }
+        if (skuParam === '__REDACTED__') {
+          return route.fulfill({
+            status: 200,
+            contentType: 'application/json',
+            body: JSON.stringify({
+              success: true,
+              data: [
+                {
+                  created_at: 1732550000000,
+                  sku: '__REDACTED__',
+                  pool_id: null,
+                  movement_type: 'FULFILL_DEDUCT',
+                  delta_physical: -1,
+                  delta_reserved: -1,
+                  physical_after: null,
+                  reserved_after: null,
+                  note: null,
+                  idempotency_key: null
+                }
+              ],
+              meta: {
+                ledgerScope: 'SHOP_SCOPED',
+                balanceScope: 'REDACTED',
+                ledgerPage: { limit: limitVal, offset: offsetVal, hasMore: false, nextOffset: null, limitReached: false }
+              }
+            })
+          });
+        }
+        if (skuParam === '__PAGINATED__') {
+          const isPage2 = offsetVal >= limitVal;
+          return route.fulfill({
+            status: 200,
+            contentType: 'application/json',
+            body: JSON.stringify({
+              success: true,
+              data: [
+                {
+                  created_at: 1732550000000 - offsetVal,
+                  sku: isPage2 ? 'PG_PAGE_2_SKU' : 'PG_PAGE_1_SKU',
+                  pool_id: null,
+                  movement_type: 'IMPORT_RECEIPT',
+                  delta_physical: isPage2 ? 7 : 5,
+                  delta_reserved: 0,
+                  physical_after: 0,
+                  reserved_after: 0,
+                  note: isPage2 ? 'Trang 2' : 'Trang 1'
+                }
+              ],
+              meta: {
+                ledgerScope: 'GLOBAL',
+                balanceScope: 'GLOBAL_SKU',
+                ledgerPage: {
+                  limit: limitVal,
+                  offset: offsetVal,
+                  hasMore: !isPage2,
+                  nextOffset: !isPage2 ? offsetVal + limitVal : null,
+                  limitReached: false
+                }
+              }
+            })
+          });
+        }
+        if (skuParam === '__LIMIT_REACHED__') {
+          return route.fulfill({
+            status: 200,
+            contentType: 'application/json',
+            body: JSON.stringify({
+              success: true,
+              data: [{ created_at: 1732550000000, sku: '__LIMIT_REACHED__', pool_id: null, movement_type: 'MANUAL_EDIT', delta_physical: 1, delta_reserved: 0 }],
+              meta: {
+                ledgerScope: 'GLOBAL',
+                balanceScope: 'GLOBAL_SKU',
+                ledgerPage: { limit: limitVal, offset: offsetVal, hasMore: true, nextOffset: null, limitReached: true }
+              }
+            })
+          });
+        }
+        if (skuParam === '__BAD_META__') {
+          return route.fulfill({
+            status: 200,
+            contentType: 'application/json',
+            body: JSON.stringify({
+              success: true,
+              data: [{ created_at: 1732550000000, sku: '__BAD_META__', pool_id: null, movement_type: 'MANUAL_EDIT', delta_physical: 1, delta_reserved: 0 }],
+              meta: { ledgerScope: 'GLOBAL', balanceScope: 'GLOBAL_SKU', ledgerPage: { limit: limitVal, offset: offsetVal, hasMore: 'yes', nextOffset: -1, limitReached: false } }
             })
           });
         }
@@ -998,11 +1093,100 @@ try {
           }
         }
         const sql = `SELECT * FROM stock_movements_ledger${where.length ? ` WHERE ${where.join(' AND ')}` : ''} ORDER BY created_at DESC LIMIT ? OFFSET ?`;
-        const items = sqlite.prepare(sql).all(...binds, limitVal, offsetVal);
+        const lookahead = sqlite.prepare(sql).all(...binds, limitVal + 1, offsetVal);
+        const hasMore = lookahead.length > limitVal;
+        const items = lookahead.slice(0, limitVal);
+        const nextOffset = hasMore && offsetVal + limitVal <= 10000 ? offsetVal + limitVal : null;
+        const limitReached = hasMore && nextOffset === null;
         return route.fulfill({
           status: 200,
           contentType: 'application/json',
-          body: JSON.stringify({ success: true, data: items })
+          body: JSON.stringify({
+            success: true,
+            data: items,
+            meta: {
+              ledgerScope: 'GLOBAL',
+              balanceScope: 'GLOBAL_SKU',
+              ledgerPage: { limit: limitVal, offset: offsetVal, hasMore, nextOffset, limitReached }
+            }
+          })
+        });
+      }
+
+      if (pathname === '/api/v1/inventory/reports/period-movements' && method === 'GET') {
+        const skuParam = (u.searchParams.get('sku') || '').trim();
+        const fromParam = (u.searchParams.get('from') || '').trim();
+        const toParam = (u.searchParams.get('to') || '').trim();
+        if (!skuParam) {
+          return route.fulfill({
+            status: 400,
+            contentType: 'application/json',
+            body: JSON.stringify({ success: false, error: { code: 'INVALID_REPORT_FILTER', message: 'Exact sku required' } })
+          });
+        }
+        if (skuParam === '__FORBIDDEN403__') {
+          return route.fulfill({
+            status: 403,
+            contentType: 'application/json',
+            body: JSON.stringify({ success: false, error: { code: 'FORBIDDEN', message: 'ADMIN required' } })
+          });
+        }
+        if (skuParam === '__DENSE409__') {
+          return route.fulfill({
+            status: 409,
+            contentType: 'application/json',
+            body: JSON.stringify({
+              success: false,
+              error: { code: 'CONFLICT', details: { inventoryCode: 'REPORT_PERIOD_TOO_DENSE' }, message: 'Too many ledger rows (>2000)' }
+            })
+          });
+        }
+        if (skuParam === '__UNREC409__') {
+          return route.fulfill({
+            status: 409,
+            contentType: 'application/json',
+            body: JSON.stringify({
+              success: false,
+              error: { code: 'CONFLICT', details: { inventoryCode: 'REPORT_MOVEMENT_UNRECONCILED' }, message: 'Unreconciled movement' }
+            })
+          });
+        }
+        if (skuParam === '__ERR503__') {
+          return route.fulfill({
+            status: 503,
+            contentType: 'application/json',
+            body: JSON.stringify({
+              success: false,
+              error: { code: 'SERVICE_UNAVAILABLE', details: { inventoryCode: 'LEDGER_READ_UNAVAILABLE' }, message: 'Ledger unavailable' }
+            })
+          });
+        }
+        const isGap = skuParam === '__GAP__';
+        return route.fulfill({
+          status: 200,
+          contentType: 'application/json',
+          body: JSON.stringify({
+            success: true,
+            data: {
+              sku: skuParam,
+              fromEpochMs: 1730394000000,
+              toEpochMs: 1732986000000,
+              period: { from: fromParam || '2026-11-01', toExclusive: toParam || '2026-12-01', timeZone: 'Asia/Ho_Chi_Minh' },
+              scope: 'GLOBAL_SKU',
+              status: 'OBSERVED_MOVEMENTS_ONLY',
+              ledgerRows: isGap ? 3 : 2,
+              openingPhysical: null,
+              closingPhysical: null,
+              openingReserved: null,
+              closingReserved: null,
+              closingAvailable: null,
+              coverageVerified: false,
+              observedBoundary: isGap
+                ? { state: 'LEDGER_GAP', beforeFirstPhysical: null, beforeFirstReserved: null, afterLastPhysical: null, afterLastReserved: null, discontinuities: 2 }
+                : { state: 'RECORDED_CHAIN_CONSISTENT', beforeFirstPhysical: 50, beforeFirstReserved: 0, afterLastPhysical: 60, afterLastReserved: 0, discontinuities: 0 },
+              totals: { receipts: 15, fulfilled: 5, returns: 0, adjustmentIn: 0, adjustmentOut: 0, reservedAdded: 0, reservedReleased: 0, physicalDelta: 10, reservedDelta: 0 }
+            }
+          })
         });
       }
 
@@ -1579,7 +1763,118 @@ try {
       Object.values(ledgerReport.failClosedChecks).every(Boolean) &&
       ledgerReport.xssBlocked;
 
+    // Slice 2A Browser Checks: Pagination, Null-Redaction & Observed Period Movements (Desktop & Mobile)
+    await page.setViewportSize({ width: 1366, height: 768 });
+    const probePag = await runSkuProbe('__PAGINATED__');
+    const canClickNext = await page.locator('#r35-btn-ledger-next').isEnabled();
+    if (!canClickNext || !probePag.bodyText.includes('PG_PAGE_1_SKU')) {
+      fail(`ledger pagination page 1 failed: ${JSON.stringify({ canClickNext, bodyText: probePag.bodyText })}`);
+    }
+    await page.locator('#r35-btn-ledger-next').click();
+    await page.waitForTimeout(250);
+    const page2Check = await page.evaluate(() => ({
+      txt: document.getElementById('r35-ledger-workspace-panel')?.innerText || '',
+      prevDisabled: document.getElementById('r35-btn-ledger-prev')?.disabled,
+      nextDisabled: document.getElementById('r35-btn-ledger-next')?.disabled
+    }));
+    if (!page2Check.txt.includes('PG_PAGE_2_SKU') || page2Check.prevDisabled || !page2Check.nextDisabled) {
+      fail(`ledger pagination page 2 failed: ${JSON.stringify(page2Check)}`);
+    }
+    ledgerReport.failClosedChecks.paginationNextPrev = true;
+
+    const probeRedact = await runSkuProbe('__REDACTED__');
+    if (!probeRedact.bodyText.includes('— (Ẩn theo quyền)') || !probeRedact.bodyText.includes('REDACTED')) {
+      fail(`ledger redacted null display failed: ${JSON.stringify(probeRedact)}`);
+    }
+    ledgerReport.failClosedChecks.redactedNull = true;
+
+    await runSkuProbe('__LIMIT_REACHED__');
+    const nextDisabledAtCap = await page.locator('#r35-btn-ledger-next').isDisabled();
+    const limBannerPresent = await page.locator('#r35-ledger-limit-reached-banner').count();
+    if (!nextDisabledAtCap || limBannerPresent !== 1) {
+      fail(`ledger limitReached check failed: nextDisabledAtCap=${nextDisabledAtCap}, banner=${limBannerPresent}`);
+    }
+    ledgerReport.failClosedChecks.limitReached = true;
+
+    const probeBadMeta = await runSkuProbe('__BAD_META__');
+    const nextDisabledAtBadMeta = await page.locator('#r35-btn-ledger-next').isDisabled();
+    if (!['error', 'stale'].includes(probeBadMeta.state) || !probeBadMeta.errText.includes('LEDGER_INVALID_META') || !nextDisabledAtBadMeta) {
+      fail(`ledger badMeta fail-closed failed: ${JSON.stringify({ probeBadMeta, nextDisabledAtBadMeta })}`);
+    }
+    ledgerReport.failClosedChecks.badMeta = true;
+
+    // Observed Period Movements Sub-tab: Desktop 1366
+    await page.locator('#r35-ledger-subtab-period').click();
+    await page.waitForSelector('#r35-period-toolbar', { state: 'visible', timeout: 5000 });
+    await page.locator('#r35-period-sku-input').fill('H148_DEN');
+    await page.locator('#r35-btn-period-load').click();
+    await page.waitForSelector('#r35-period-report-desktop-table', { state: 'visible', timeout: 5000 });
+    const periodDesktop = await page.evaluate(() => ({
+      surface: document.getElementById('r35-ledger-workspace-panel')?.getAttribute('data-ledger-surface'),
+      state: document.getElementById('r35-ledger-workspace-panel')?.getAttribute('data-state'),
+      txt: document.getElementById('r35-ledger-workspace-panel')?.innerText || '',
+      hasMobileCards: document.querySelectorAll('#r35-period-mobile-cards').length
+    }));
+    if (
+      periodDesktop.surface !== 'desktop' ||
+      periodDesktop.state !== 'loaded' ||
+      periodDesktop.hasMobileCards !== 0 ||
+      !periodDesktop.txt.includes('OBSERVED_MOVEMENTS_ONLY') ||
+      !periodDesktop.txt.includes('Chưa xác nhận (null)') ||
+      !periodDesktop.txt.includes('RECORDED_CHAIN_CONSISTENT')
+    ) {
+      fail(`period desktop check failed: ${JSON.stringify(periodDesktop)}`);
+    }
+    await page.screenshot({ path: path.join(EVIDENCE_DIR, 'period-desktop-1366.png'), fullPage: false });
+
+    // 409 REPORT_PERIOD_TOO_DENSE clears partial totals completely
+    await page.locator('#r35-period-sku-input').fill('__DENSE409__');
+    await page.locator('#r35-btn-period-load').click();
+    await page.waitForSelector('#r35-period-error', { state: 'visible', timeout: 5000 });
+    const denseErrCheck = await page.evaluate(() => ({
+      err: document.getElementById('r35-period-error')?.innerText || '',
+      desktopTable: document.querySelectorAll('#r35-period-report-desktop-table').length
+    }));
+    if (!denseErrCheck.err.includes('REPORT_PERIOD_TOO_DENSE') || denseErrCheck.desktopTable !== 0) {
+      fail(`period 409 dense check failed: ${JSON.stringify(denseErrCheck)}`);
+    }
+
+    // Mobile 390x844 Period Movements card/sheet
+    await page.setViewportSize({ width: 390, height: 844 });
+    await page.waitForTimeout(250);
+    await page.locator('#r35-btn-period-mobile-filter').click();
+    await page.waitForSelector('#r35-period-mobile-sheet', { state: 'visible', timeout: 5000 });
+    await page.locator('#r35-period-sku-input').fill('__GAP__');
+    await page.locator('#r35-btn-period-mobile-apply').click();
+    await page.waitForSelector('#r35-period-mobile-cards', { state: 'visible', timeout: 5000 });
+    const periodMobile = await page.evaluate(() => ({
+      surface: document.getElementById('r35-ledger-workspace-panel')?.getAttribute('data-ledger-surface'),
+      desktopTable: document.querySelectorAll('#r35-period-report-desktop-table').length,
+      txt: document.getElementById('r35-ledger-workspace-panel')?.innerText || '',
+      scrollWidth: document.documentElement.scrollWidth,
+      skuFontSize: Number.parseFloat(getComputedStyle(document.getElementById('r35-period-sku-input')).fontSize || '0'),
+      loadBtnH: document.getElementById('r35-btn-period-load').getBoundingClientRect().height
+    }));
+    if (
+      periodMobile.surface !== 'mobile' ||
+      periodMobile.desktopTable !== 0 ||
+      !periodMobile.txt.includes('LEDGER_GAP') ||
+      !periodMobile.txt.includes('Chưa xác nhận (null)') ||
+      periodMobile.scrollWidth > 392 ||
+      periodMobile.skuFontSize < 16 ||
+      periodMobile.loadBtnH < 44
+    ) {
+      fail(`period mobile check failed: ${JSON.stringify(periodMobile)}`);
+    }
+    await page.screenshot({ path: path.join(EVIDENCE_DIR, 'period-mobile-390.png'), fullPage: false });
+    ledgerReport.periodReportChecks = { desktop: true, dense409: true, mobile390: true };
+
+    await page.setViewportSize({ width: 1366, height: 768 });
     await page.evaluate(async () => {
+      if (window.OmiHubWarehouseInventory?.setLedgerSubTab) {
+        window.OmiHubWarehouseInventory.togglePeriodMobileSheet?.(false);
+        window.OmiHubWarehouseInventory.setLedgerSubTab('entries');
+      }
       if (window.OmiHubWarehouseInventory?.setWorkspace) {
         await window.OmiHubWarehouseInventory.setWorkspace('products');
       }

@@ -28,6 +28,8 @@
     './js/orders/order-fulfillment.js',
     './js/packing-recorder/packing-recorder.js',
     './js/analytics/sales-report.js',
+    './js/inventory/inventory-core-state.js',
+    './js/inventory/inventory-ledger.js',
     './js/inventory/warehouse-inventory.js',
     './js/channels/tiktok-chrome-connect.js',
     './js/auth/owner-access.js',

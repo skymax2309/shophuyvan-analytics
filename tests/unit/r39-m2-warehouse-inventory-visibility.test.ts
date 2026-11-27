@@ -4,6 +4,14 @@ import fs from 'node:fs';
 import path from 'node:path';
 import vm from 'node:vm';
 
+const INVENTORY_CORE_STATE_PATH = path.resolve(
+  process.cwd(),
+  'apps/fe/js/inventory/inventory-core-state.js'
+);
+const INVENTORY_LEDGER_PATH = path.resolve(
+  process.cwd(),
+  'apps/fe/js/inventory/inventory-ledger.js'
+);
 const WAREHOUSE_INVENTORY_PATH = path.resolve(
   process.cwd(),
   'apps/fe/js/inventory/warehouse-inventory.js'
@@ -128,6 +136,8 @@ function createHarness(
     ...(opts.windowOverrides || {}),
   };
 
+  const coreCode = fs.readFileSync(INVENTORY_CORE_STATE_PATH, 'utf8');
+  const ledgerCode = fs.readFileSync(INVENTORY_LEDGER_PATH, 'utf8');
   const code = fs.readFileSync(WAREHOUSE_INVENTORY_PATH, 'utf8');
   const context = vm.createContext({
     window: windowMock,
@@ -143,10 +153,13 @@ function createHarness(
     Array,
     Object,
     Set,
+    Map,
     Math,
     Date,
     ...(opts.contextOverrides || {}),
   });
+  vm.runInContext(coreCode, context, { filename: 'inventory-core-state.js' });
+  vm.runInContext(ledgerCode, context, { filename: 'inventory-ledger.js' });
   vm.runInContext(code, context, { filename: 'warehouse-inventory.js' });
 
   return {
@@ -2025,7 +2038,7 @@ test('TC-R39-INV-UI-12: Owner product image override validates HTTPS/assets URL,
   assert.ok(harness.getRootHtml().includes('2. Ảnh biến thể sàn (SHOPEE)'));
 });
 
-test('TC-R39-INV-UI-13: mobile 390px/768px CSS guardrails and canonical source size ceiling (<200KB WI Slice 1, <190KB boot/tiktok) hold', () => {
+test('TC-R39-INV-UI-13: mobile 390px/768px CSS guardrails and strict modular source size targets (<140KB WI, <65KiB extracted modules)', () => {
   const css = fs.readFileSync(R35_ERP_MOBILE_CSS_PATH, 'utf8');
   assert.ok(css.includes('@media (max-width: 768px)'));
   assert.ok(css.includes('@media (max-width: 420px)'));
@@ -2040,11 +2053,14 @@ test('TC-R39-INV-UI-13: mobile 390px/768px CSS guardrails and canonical source s
 
   const sizePolicy = JSON.parse(fs.readFileSync(path.resolve(process.cwd(), 'governance/source-file-size-policy.json'), 'utf8'));
   const maxSourceBytes = Number(sizePolicy.maxFileBytes || 204_800);
+  const coreBytes = fs.statSync(INVENTORY_CORE_STATE_PATH).size;
+  const ledgerBytes = fs.statSync(INVENTORY_LEDGER_PATH).size;
   const wiBytes = fs.statSync(WAREHOUSE_INVENTORY_PATH).size;
   const bootBytes = fs.statSync(OMIHUB_LIVE_BOOTSTRAP_PATH).size;
   const ttBytes = fs.statSync(TIKTOK_CHROME_CONNECT_PATH).size;
-  assert.ok(wiBytes <= maxSourceBytes, `warehouse-inventory.js (${wiBytes} B) must stay <= ${maxSourceBytes} B`);
-  assert.ok(wiBytes < 200_000, `warehouse-inventory.js (${wiBytes} B) must stay strictly < 200,000 B before Option 1A split`);
+  assert.ok(coreBytes <= maxSourceBytes && coreBytes < 66_560, `inventory-core-state.js (${coreBytes} B) must stay < 65 KiB (66,560 B)`);
+  assert.ok(ledgerBytes <= maxSourceBytes && ledgerBytes < 66_560, `inventory-ledger.js (${ledgerBytes} B) must stay < 65 KiB (66,560 B)`);
+  assert.ok(wiBytes <= maxSourceBytes && wiBytes < 140_000, `warehouse-inventory.js (${wiBytes} B) must stay strictly < 140,000 B after Phase 2A extraction`);
   assert.ok(bootBytes < 190_000, `omihub-live-bootstrap.js (${bootBytes} B) must stay strictly < 190,000 B`);
   assert.ok(ttBytes < 190_000, `tiktok-chrome-connect.js (${ttBytes} B) must stay strictly < 190,000 B`);
 });
@@ -2407,7 +2423,8 @@ test('TC-R39-INV-UI-18: ledger surfaces 401/403 banners clearly and non-admin /p
   let html = harness.getRootHtml();
   assert.ok(html.includes('id="r35-ledger-error"'));
   assert.ok(html.includes('id="r35-btn-ledger-relogin"'));
-  assert.ok(html.includes('href="/login.html"'));
+  assert.ok(html.includes('href="/login"'));
+  assert.ok(!html.includes('/login.html'));
 
   ledgerMode = '403';
   await harness.controller.loadLedger();
@@ -2640,4 +2657,325 @@ test('TC-R39-INV-UI-22: desktop vs mobile WebApp ledger shell separation, viewpo
   assert.equal(afterReset.sku, '');
   assert.equal(afterReset.movementType, '');
   assert.ok(!seenUrls[seenUrls.length - 1].includes('sku='));
+});
+
+
+test('TC-R39-INV-UI-23: fail-closed when core or ledger dependency is missing and enforce post-auth boot load order', async () => {
+  const gateBootPath = path.resolve(process.cwd(), 'apps/fe/js/dashboard/omihub-gate-boot.js');
+  const dashboardHtmlPath = path.resolve(process.cwd(), 'apps/fe/dashboard.html');
+  const gateBootCode = fs.readFileSync(gateBootPath, 'utf8');
+  const dashboardHtml = fs.readFileSync(dashboardHtmlPath, 'utf8');
+
+  const idxCore = gateBootCode.indexOf("'./js/inventory/inventory-core-state.js'");
+  const idxLedger = gateBootCode.indexOf("'./js/inventory/inventory-ledger.js'");
+  const idxMain = gateBootCode.indexOf("'./js/inventory/warehouse-inventory.js'");
+  assert.ok(idxCore > 0 && idxLedger > idxCore && idxMain > idxLedger, 'omihub-gate-boot.js must load core -> ledger -> warehouse-inventory in AUTHENTICATED_SCRIPTS');
+  assert.ok(!dashboardHtml.includes('warehouse-inventory.js') && !dashboardHtml.includes('inventory-core-state.js') && !dashboardHtml.includes('inventory-ledger.js'), 'Static dashboard.html must NEVER pre-load inventory modules before server auth');
+
+  const coreCode = fs.readFileSync(INVENTORY_CORE_STATE_PATH, 'utf8');
+  const wiCode = fs.readFileSync(WAREHOUSE_INVENTORY_PATH, 'utf8');
+
+  for (const mode of ['missingCore', 'missingLedger'] as const) {
+    const elements = new Map<string, any>();
+    const rootEl = { id: 'inventory-dynamic-root', innerHTML: '' };
+    elements.set('inventory-dynamic-root', rootEl);
+    elements.set('view-product-list', { id: 'view-product-list', style: { display: 'block' }, innerHTML: '' });
+    const apiCalls: string[] = [];
+    const windowMock: any = {
+      omihubLiveApi: {
+        async request(m: string, u: string) {
+          apiCalls.push(`${m} ${u}`);
+          return { status: 200, ok: true, json: { success: true } };
+        },
+      },
+    };
+    const documentMock: any = {
+      readyState: 'loading',
+      getElementById: (id: string) => elements.get(id) || null,
+      addEventListener() {},
+    };
+    const ctx = vm.createContext({ window: windowMock, document: documentMock, console, setTimeout, clearTimeout, URLSearchParams, encodeURIComponent, Number, String, Boolean, Array, Object, Set, Map, Math, Date });
+    if (mode === 'missingLedger') vm.runInContext(coreCode, ctx, { filename: 'inventory-core-state.js' });
+    vm.runInContext(wiCode, ctx, { filename: 'warehouse-inventory.js' });
+
+    assert.equal(windowMock.OmiHubWarehouseInventory.dependencyMissing, true, `${mode}: must expose dependencyMissing=true`);
+    await windowMock.OmiHubWarehouseInventory.init();
+    assert.ok(rootEl.innerHTML.includes('id="r35-inventory-dependency-error"') && rootEl.innerHTML.includes('data-state="dependency-error"'));
+    assert.equal(apiCalls.length, 0, `${mode}: must make 0 API calls when failing closed`);
+  }
+});
+
+test('TC-R39-INV-UI-24: ledger meta pagination, filter offset reset, limitReached, invalid meta fail-closed, REDACTED nulls vs real 0, and retry preservation', async () => {
+  const seenUrls: string[] = [];
+  let pageMode: 'page0' | 'page1' | 'limitReached' | 'redacted' | 'staleErr' | 'badMeta' = 'page0';
+
+  const harness = createHarness(async (method, url) => {
+    if (method === 'GET' && url.startsWith('/api/v1/inventory/products')) {
+      return { status: 200, ok: true, json: { success: true, data: { items: [], total: 0, tabCounts: { all: 0, active: 0, lowStock: 0, outOfStock: 0, hidden: 0 } } } };
+    }
+    if (method === 'GET' && url.startsWith('/api/v1/inventory/pools')) {
+      return { status: 200, ok: true, json: { success: true, data: { pools: [{ id: 'pool-hcm', name: 'Kho HCM' }] } } };
+    }
+    if (method === 'GET' && url.startsWith('/api/v1/inventory/ledger')) {
+      seenUrls.push(url);
+      if (pageMode === 'staleErr') {
+        return { status: 503, ok: false, json: { success: false, error: { code: 'SERVICE_UNAVAILABLE', details: { inventoryCode: 'LEDGER_READ_UNAVAILABLE' }, message: 'busy' } } };
+      }
+      if (pageMode === 'badMeta') {
+        return {
+          status: 200,
+          ok: true,
+          json: {
+            success: true,
+            data: [{ created_at: 1732550000000, sku: 'BAD_META', pool_id: null, movement_type: 'MANUAL_EDIT', delta_physical: 1, delta_reserved: 0 }],
+            meta: { ledgerScope: 'GLOBAL', balanceScope: 'GLOBAL_SKU', ledgerPage: { limit: 20, offset: 0, hasMore: 'yes', nextOffset: -5, limitReached: false } },
+          },
+        };
+      }
+      if (pageMode === 'redacted') {
+        return {
+          status: 200,
+          ok: true,
+          json: {
+            success: true,
+            data: [{ created_at: 1732550000000, sku: 'SKU_ZERO_REAL', pool_id: null, movement_type: 'FULFILL_DEDUCT', delta_physical: -1, delta_reserved: 0, physical_after: null, reserved_after: null, note: null, idempotency_key: null }],
+            meta: { ledgerScope: 'SHOP_SCOPED', balanceScope: 'REDACTED', ledgerPage: { limit: 50, offset: 0, hasMore: false, nextOffset: null, limitReached: false } },
+          },
+        };
+      }
+      if (pageMode === 'limitReached') {
+        return {
+          status: 200,
+          ok: true,
+          json: {
+            success: true,
+            data: [{ created_at: 1732550000000, sku: 'SKU_CAP', pool_id: null, movement_type: 'MANUAL_EDIT', delta_physical: 0, delta_reserved: 0, physical_after: 0, reserved_after: 0, note: 'Zero real balance' }],
+            meta: { ledgerScope: 'GLOBAL', balanceScope: 'GLOBAL_SKU', ledgerPage: { limit: 50, offset: 10000, hasMore: true, nextOffset: null, limitReached: true } },
+          },
+        };
+      }
+      if (url.includes('offset=20')) {
+        return {
+          status: 200,
+          ok: true,
+          json: {
+            success: true,
+            data: [{ created_at: 1732550002000, sku: 'SKU_PAGE2', pool_id: 'pool-hcm', movement_type: 'IMPORT_RECEIPT', delta_physical: 5, delta_reserved: 0, physical_after: 0, reserved_after: 0, note: 'Page 2' }],
+            meta: { ledgerScope: 'GLOBAL', balanceScope: 'GLOBAL_SKU', ledgerPage: { limit: 20, offset: 20, hasMore: false, nextOffset: null, limitReached: false } },
+          },
+        };
+      }
+      return {
+        status: 200,
+        ok: true,
+        json: {
+          success: true,
+          data: [{ created_at: 1732550003000, sku: 'SKU_PAGE1', pool_id: 'pool-hcm', movement_type: 'MANUAL_EDIT', delta_physical: -3, delta_reserved: 0, physical_after: 0, reserved_after: 2, note: 'Zero physical after' }],
+          meta: { ledgerScope: 'GLOBAL', balanceScope: 'GLOBAL_SKU', ledgerPage: { limit: 20, offset: 0, hasMore: true, nextOffset: 20, limitReached: false } },
+        },
+      };
+    }
+    return { status: 200, ok: true, json: { success: true, data: {} } };
+  });
+
+  await harness.controller.init();
+  await harness.controller.setWorkspace('ledger');
+  let html = harness.getRootHtml();
+  assert.ok(html.includes('id="r35-ledger-scope-banner"') && html.includes('GLOBAL'));
+  assert.ok(!html.includes('id="r35-btn-ledger-next" class="r35-btn r35-btn-sm r35-btn-primary" disabled'));
+  assert.ok(html.includes('id="r35-btn-ledger-prev" class="r35-btn r35-btn-sm" disabled'));
+  assert.ok(!html.includes('— (Ẩn theo quyền)'), 'Real zero balance with GLOBAL_SKU must render 0, not redacted');
+
+  // Next page uses validated meta.ledgerPage.nextOffset = 20
+  pageMode = 'page1';
+  await harness.controller.setLedgerLimit(20);
+  await harness.controller.nextLedgerPage();
+  assert.ok(seenUrls[seenUrls.length - 1].includes('limit=20&offset=20'));
+  html = harness.getRootHtml();
+  assert.ok(html.includes('SKU_PAGE2'));
+  assert.ok(!html.includes('id="r35-btn-ledger-prev" class="r35-btn r35-btn-sm" disabled'), 'Prev enabled on offset=20');
+  assert.ok(html.includes('id="r35-btn-ledger-next" class="r35-btn r35-btn-sm r35-btn-primary" disabled'), 'Next disabled when hasMore=false');
+
+  // Changing filter resets offset cleanly to 0
+  await harness.controller.setLedgerFilter('poolId', 'pool-hcm');
+  assert.equal(harness.controller.getState().ledger.offset, 0);
+  assert.ok(seenUrls[seenUrls.length - 1].includes('offset=0&poolId=pool-hcm'));
+
+  // limitReached disables Next & shows limit-reached banner
+  pageMode = 'limitReached';
+  await harness.controller.loadLedger();
+  html = harness.getRootHtml();
+  assert.ok(html.includes('id="r35-ledger-limit-reached-banner"'));
+  assert.ok(html.includes('id="r35-btn-ledger-next" class="r35-btn r35-btn-sm r35-btn-primary" disabled'));
+
+  // SHOP_SCOPED + REDACTED nulls must NEVER coerce null to 0; transient stale error retains REDACTED scope
+  pageMode = 'redacted';
+  await harness.controller.loadLedger();
+  html = harness.getRootHtml();
+  assert.ok(html.includes('SHOP_SCOPED') && html.includes('REDACTED'));
+  assert.ok(html.includes('— (Ẩn theo quyền)'));
+
+  pageMode = 'staleErr';
+  harness.controller.setLedgerFilter('sku', 'RETAIN_ME');
+  await harness.controller.loadLedger();
+  html = harness.getRootHtml();
+  assert.ok(html.includes('id="r35-ledger-stale-banner"') && html.includes('SHOP_SCOPED'));
+  assert.ok(html.includes('— (Ẩn theo quyền)'));
+
+  // Retry preserves exact filter & recovers cleanly
+  pageMode = 'redacted';
+  await harness.controller.retryLedger();
+  assert.ok(seenUrls[seenUrls.length - 1].includes('sku=RETAIN_ME') && seenUrls[seenUrls.length - 1].includes('limit=20&offset=0'));
+
+  // Invalid meta types fail closed with LEDGER_INVALID_META and disable Next
+  pageMode = 'badMeta';
+  await harness.controller.loadLedger();
+  html = harness.getRootHtml();
+  assert.ok(html.includes('LEDGER_INVALID_META') && html.includes('id="r35-ledger-error"'));
+});
+
+test('TC-R39-INV-UI-25: observed period-movements report (ADMIN vs restricted, client validation, 400/401/403/409/503, boundary states, null never 0, desktop vs mobile)', async () => {
+  // 1) Known non-ADMIN client role blocked immediately with 0 fetch
+  const nonAdminCalls: string[] = [];
+  const hNonAdmin = createHarness(
+    async (m, u) => { nonAdminCalls.push(`${m} ${u}`); return { status: 200, ok: true, json: { success: true, data: {} } }; },
+    { windowOverrides: { __OMIHUB_AUTH_SHELL__: { user: { role: 'WAREHOUSE_LEAD' } } } }
+  );
+  await hNonAdmin.controller.init();
+  await hNonAdmin.controller.setWorkspace('ledger');
+  hNonAdmin.controller.setLedgerSubTab('period');
+  assert.ok(hNonAdmin.getRootHtml().includes('id="r35-period-role-restricted"'));
+  hNonAdmin.controller.setPeriodFilter('sku', 'H148');
+  await hNonAdmin.controller.loadPeriodMovements();
+  assert.equal(nonAdminCalls.filter(u => u.includes('period-movements')).length, 0);
+
+  // 2) Unknown client role relies on server 403 fail-closed
+  const hUnknownRole = createHarness(async (m, u) => {
+    if (u.startsWith('/api/v1/inventory/reports/period-movements')) {
+      return { status: 403, ok: false, json: { success: false, error: { code: 'FORBIDDEN', message: 'Admin only' } } };
+    }
+    return { status: 200, ok: true, json: { success: true, data: { items: [], total: 0, pools: [], tabCounts: {} } } };
+  });
+  await hUnknownRole.controller.init();
+  await hUnknownRole.controller.setWorkspace('ledger');
+  hUnknownRole.controller.setLedgerSubTab('period');
+  hUnknownRole.controller.setPeriodFilter('sku', 'H148');
+  await hUnknownRole.controller.loadPeriodMovements();
+  assert.ok(hUnknownRole.getRootHtml().includes('id="r35-period-error"') && hUnknownRole.getRootHtml().includes('FORBIDDEN'));
+
+  // 3) ADMIN flows across client validation, 4 boundary states, errors (including 409 dense/unreconciled), XSS & Desktop vs Mobile
+  let scenario: 'okChain' | 'okGap' | 'okAmbig' | 'okNone' | 'err401' | 'err409Dense' | 'err409Unrec' | 'err503' | 'malformed' = 'okChain';
+  const periodUrls: string[] = [];
+  const hAdmin = createHarness(
+    async (m, u) => {
+      if (u.startsWith('/api/v1/inventory/reports/period-movements')) {
+        periodUrls.push(u);
+        if (scenario === 'err401') return { status: 401, ok: false, json: { success: false, error: { code: 'UNAUTHORIZED', message: 'expired' } } };
+        if (scenario === 'err409Dense') return { status: 409, ok: false, json: { success: false, error: { code: 'CONFLICT', details: { inventoryCode: 'REPORT_PERIOD_TOO_DENSE' }, message: 'dense' } } };
+        if (scenario === 'err409Unrec') return { status: 409, ok: false, json: { success: false, error: { code: 'CONFLICT', details: { inventoryCode: 'REPORT_MOVEMENT_UNRECONCILED' }, message: 'bad chain' } } };
+        if (scenario === 'err503') return { status: 503, ok: false, json: { success: false, error: { code: 'SERVICE_UNAVAILABLE', details: { inventoryCode: 'LEDGER_READ_UNAVAILABLE' }, message: 'down' } } };
+        if (scenario === 'malformed') return { status: 200, ok: true, json: { success: true, data: { status: 'COMPLETE_REPORT', totals: {} } } };
+        const boundaryMap = {
+          okChain: { state: 'RECORDED_CHAIN_CONSISTENT', beforeFirstPhysical: 100, beforeFirstReserved: 5, afterLastPhysical: 107, afterLastReserved: 3, discontinuities: 0 },
+          okGap: { state: 'LEDGER_GAP', beforeFirstPhysical: null, beforeFirstReserved: null, afterLastPhysical: null, afterLastReserved: null, discontinuities: 2 },
+          okAmbig: { state: 'AMBIGUOUS_EVENT_ORDER', beforeFirstPhysical: null, beforeFirstReserved: null, afterLastPhysical: null, afterLastReserved: null, discontinuities: 0 },
+          okNone: { state: 'NO_MOVEMENTS', beforeFirstPhysical: null, beforeFirstReserved: null, afterLastPhysical: null, afterLastReserved: null, discontinuities: 0 },
+        };
+        return {
+          status: 200,
+          ok: true,
+          json: {
+            success: true,
+            data: {
+              sku: scenario === 'okGap' ? '<script>alert(1)</script>' : 'K268_REPORT',
+              period: { from: '2026-11-01', toExclusive: '2026-11-28', timeZone: 'Asia/Ho_Chi_Minh' },
+              scope: 'GLOBAL_SKU',
+              status: 'OBSERVED_MOVEMENTS_ONLY',
+              ledgerRows: scenario === 'okNone' ? 0 : 7,
+              openingPhysical: null,
+              closingPhysical: null,
+              openingReserved: null,
+              closingReserved: null,
+              closingAvailable: null,
+              coverageVerified: false,
+              observedBoundary: boundaryMap[scenario],
+              totals: { receipts: 10, fulfilled: 4, returns: 1, adjustmentIn: 2, adjustmentOut: 2, reservedAdded: 3, reservedReleased: 5, physicalDelta: 7, reservedDelta: -2 },
+            },
+          },
+        };
+      }
+      return { status: 200, ok: true, json: { success: true, data: { items: [], total: 0, pools: [], tabCounts: {} } } };
+    },
+    { windowOverrides: { innerWidth: 1366, __OMIHUB_AUTH_SHELL__: { user: { role: 'ADMIN' } } } }
+  );
+
+  await hAdmin.controller.init();
+  await hAdmin.controller.setWorkspace('ledger');
+  hAdmin.controller.setLedgerSubTab('period');
+
+  // Client validation stops invalid requests with 0 fetch
+  hAdmin.controller.setPeriodFilter('sku', '');
+  await hAdmin.controller.loadPeriodMovements();
+  assert.ok(hAdmin.getRootHtml().includes('INVALID_REPORT_FILTER') && periodUrls.length === 0);
+
+  hAdmin.controller.setPeriodFilter('sku', 'K268_REPORT');
+  hAdmin.controller.setPeriodFilter('from', '2026-11-01');
+  hAdmin.controller.setPeriodFilter('to', '');
+  await hAdmin.controller.loadPeriodMovements();
+  assert.ok(hAdmin.getRootHtml().includes('INVALID_REPORT_PERIOD') && periodUrls.length === 0);
+
+  hAdmin.controller.setPeriodFilter('from', '2026-02-29'); // invalid 2026 rollover date
+  hAdmin.controller.setPeriodFilter('to', '2026-03-05');
+  await hAdmin.controller.loadPeriodMovements();
+  assert.ok(hAdmin.getRootHtml().includes('INVALID_REPORT_PERIOD') && periodUrls.length === 0);
+
+  hAdmin.controller.setPeriodFilter('from', '2026-10-01');
+  hAdmin.controller.setPeriodFilter('to', '2026-11-05'); // > 31 days
+  await hAdmin.controller.loadPeriodMovements();
+  assert.ok(hAdmin.getRootHtml().includes('INVALID_REPORT_PERIOD') && periodUrls.length === 0);
+
+  // Omit both dates -> server default current VN month
+  hAdmin.controller.setPeriodFilter('from', '');
+  hAdmin.controller.setPeriodFilter('to', '');
+  await hAdmin.controller.loadPeriodMovements();
+  assert.equal(periodUrls[0], '/api/v1/inventory/reports/period-movements?sku=K268_REPORT');
+  let html = hAdmin.getRootHtml();
+  assert.ok(html.includes('id="r35-period-report-desktop-table"') && !html.includes('id="r35-period-mobile-cards"'));
+  assert.ok(html.includes('OBSERVED_MOVEMENTS_ONLY') && html.includes('coverageVerified: false'));
+  assert.ok(html.includes('Chưa xác nhận (null)') && html.includes('RECORDED_CHAIN_CONSISTENT'));
+  assert.ok(html.includes('receipts') && html.includes('reservedDelta'));
+
+  // Errors MUST wipe partial totals (data=null)
+  for (const sc of ['err409Dense', 'err409Unrec', 'err503', 'malformed', 'err401'] as const) {
+    scenario = sc;
+    await hAdmin.controller.loadPeriodMovements();
+    html = hAdmin.getRootHtml();
+    assert.ok(html.includes('id="r35-period-error"'), `${sc}: error banner required`);
+    assert.ok(!html.includes('id="r35-period-report-desktop-table"'), `${sc}: partial totals must NEVER render`);
+    assert.ok(!html.includes('id="r35-period-mobile-cards"'), `${sc}: partial mobile cards must NEVER render`);
+    if (sc === 'err401') assert.ok(html.includes('id="r35-btn-period-relogin"') && html.includes('href="/login"'));
+    if (sc === 'err409Dense') assert.ok(html.includes('REPORT_PERIOD_TOO_DENSE'));
+    if (sc === 'err409Unrec') assert.ok(html.includes('REPORT_MOVEMENT_UNRECONCILED'));
+  }
+
+  // Test mobile surface + LEDGER_GAP + XSS escaping + AMBIGUOUS + NO_MOVEMENTS
+  hAdmin.windowMock.innerWidth = 390;
+  hAdmin.windowMock.triggerResize();
+  scenario = 'okGap';
+  hAdmin.controller.setPeriodFilter('from', '2026-11-01');
+  hAdmin.controller.setPeriodFilter('to', '2026-11-28');
+  await hAdmin.controller.loadPeriodMovements();
+  html = hAdmin.getRootHtml();
+  assert.ok(html.includes('id="r35-period-mobile-cards"') && !html.includes('id="r35-period-report-desktop-table"'), 'Mobile must render cards and 0 desktop table');
+  assert.ok(!html.includes('<script>alert(1)</script>') && html.includes('&lt;script&gt;alert(1)&lt;/script&gt;'));
+  assert.ok(html.includes('LEDGER_GAP') && html.includes('Số điểm gián đoạn: <strong>2</strong>'));
+  assert.ok(html.includes('font-size:16px;min-height:44px;width:100%'));
+
+  scenario = 'okAmbig';
+  await hAdmin.controller.retryPeriodMovements();
+  assert.ok(hAdmin.getRootHtml().includes('AMBIGUOUS_EVENT_ORDER'));
+
+  scenario = 'okNone';
+  await hAdmin.controller.retryPeriodMovements();
+  assert.ok(hAdmin.getRootHtml().includes('NO_MOVEMENTS'));
 });
