@@ -262,13 +262,15 @@
 
       var ledgerScope = null;
       if (rawMeta.ledgerScope !== undefined && rawMeta.ledgerScope !== null) {
-        if (typeof rawMeta.ledgerScope !== 'string' || !rawMeta.ledgerScope.trim()) return { ok: false };
+        if (typeof rawMeta.ledgerScope !== 'string') return { ok: false };
         ledgerScope = rawMeta.ledgerScope.trim();
+        if (ledgerScope !== 'GLOBAL' && ledgerScope !== 'SHOP_SCOPED') return { ok: false };
       }
       var balanceScope = null;
       if (rawMeta.balanceScope !== undefined && rawMeta.balanceScope !== null) {
-        if (typeof rawMeta.balanceScope !== 'string' || !rawMeta.balanceScope.trim()) return { ok: false };
+        if (typeof rawMeta.balanceScope !== 'string') return { ok: false };
         balanceScope = rawMeta.balanceScope.trim();
+        if (balanceScope !== 'GLOBAL_SKU' && balanceScope !== 'REDACTED') return { ok: false };
       }
 
       var lp = rawMeta.ledgerPage;
@@ -354,12 +356,20 @@
     }
 
     function canGoNextPage(lg) {
-      if (lg.loading || lg.error) return false;
+      if (lg.loading || lg.error || !lg.loaded || lg.stale) return false;
+      if (lg.loadedFilterKey && ledgerFilterKey(lg) !== lg.loadedFilterKey) return false;
       var lp = lg.meta && lg.meta.ledgerPage;
       return Boolean(
         lp && lp.hasMore === true && lp.limitReached !== true &&
         Number.isInteger(lp.nextOffset) && lp.nextOffset > lg.offset && lp.nextOffset <= MAX_LEDGER_OFFSET
       );
+    }
+
+    function syncLedgerPagerDom(lg) {
+      var nb = typeof core.el === 'function' ? core.el('r35-btn-ledger-next') : null;
+      if (nb) nb.disabled = !canGoNextPage(lg);
+      var pb = typeof core.el === 'function' ? core.el('r35-btn-ledger-prev') : null;
+      if (pb) pb.disabled = Boolean(lg.loading || clampOffset(lg.offset) <= 0);
     }
 
     async function fetchLedgerEntries() {
@@ -479,6 +489,7 @@
         lg[field] = field === 'sku' ? String(val == null ? '' : val) : String(val == null ? '' : val).trim();
         lg.offset = 0;
         lg.stale = Boolean(lg.loaded && ledgerFilterKey(lg) !== lg.loadedFilterKey);
+        syncLedgerPagerDom(lg);
         if (field === 'poolId' || field === 'movementType') return fetchLedgerEntries();
       }
     }
@@ -582,8 +593,8 @@
       if (from && to) {
         var utcFrom = parseCalendarDateUtcMs(from);
         var utcTo = parseCalendarDateUtcMs(to);
-        if (!Number.isFinite(utcFrom) || !Number.isFinite(utcTo)) {
-          return failPeriodValidation(pr, 'INVALID_REPORT_PERIOD', 'Ngày báo cáo không hợp lệ trên lịch — yêu cầu định dạng YYYY-MM-DD có thật. (INVALID_REPORT_PERIOD)');
+        if (!Number.isFinite(utcFrom) || !Number.isFinite(utcTo) || utcFrom < 0) {
+          return failPeriodValidation(pr, 'INVALID_REPORT_PERIOD', 'Ngày báo cáo không hợp lệ trên lịch — yêu cầu định dạng YYYY-MM-DD từ năm 1970 trở đi. (INVALID_REPORT_PERIOD)');
         }
         if (utcFrom >= utcTo) {
           return failPeriodValidation(pr, 'INVALID_REPORT_PERIOD', 'Từ ngày phải nhỏ hơn Đến trước ngày (toExclusive). (INVALID_REPORT_PERIOD)');

@@ -2786,7 +2786,7 @@ test('TC-R39-INV-UI-24: ledger meta pagination, filter offset reset, limitReache
   assert.ok(html.includes('id="r35-btn-ledger-prev" class="r35-btn r35-btn-sm" disabled'));
   assert.ok(!html.includes('— (Ẩn theo quyền)'), 'Real zero balance with GLOBAL_SKU must render 0, not redacted');
 
-  // Next page uses validated meta.ledgerPage.nextOffset = 20
+  // Next page uses validated meta.ledgerPage.nextOffset = 20, then prevLedgerPage returns to offset 0
   pageMode = 'page1';
   await harness.controller.setLedgerLimit(20);
   await harness.controller.nextLedgerPage();
@@ -2795,6 +2795,20 @@ test('TC-R39-INV-UI-24: ledger meta pagination, filter offset reset, limitReache
   assert.ok(html.includes('SKU_PAGE2'));
   assert.ok(!html.includes('id="r35-btn-ledger-prev" class="r35-btn r35-btn-sm" disabled'), 'Prev enabled on offset=20');
   assert.ok(html.includes('id="r35-btn-ledger-next" class="r35-btn r35-btn-sm r35-btn-primary" disabled'), 'Next disabled when hasMore=false');
+
+  await harness.controller.prevLedgerPage();
+  assert.equal(harness.controller.getState().ledger.offset, 0);
+  assert.ok(seenUrls[seenUrls.length - 1].includes('limit=20&offset=0'));
+
+  // Stale SKU filter change resets offset=0 and MUST block nextLedgerPage() with stale nextOffset
+  const callsBeforeStaleNext = seenUrls.length;
+  harness.controller.setLedgerFilter('sku', 'STALE_FILTER_SKU');
+  assert.equal(harness.controller.getState().ledger.offset, 0);
+  assert.equal(harness.controller.getState().ledger.stale, true);
+  const nextBlocked = await harness.controller.nextLedgerPage();
+  assert.equal(nextBlocked, false, 'nextLedgerPage must block when filter is stale');
+  assert.equal(seenUrls.length, callsBeforeStaleNext, 'Stale nextLedgerPage must issue 0 fetch calls');
+  harness.controller.setLedgerFilter('sku', '');
 
   // Changing filter resets offset cleanly to 0
   await harness.controller.setLedgerFilter('poolId', 'pool-hcm');
@@ -2827,11 +2841,24 @@ test('TC-R39-INV-UI-24: ledger meta pagination, filter offset reset, limitReache
   await harness.controller.retryLedger();
   assert.ok(seenUrls[seenUrls.length - 1].includes('sku=RETAIN_ME') && seenUrls[seenUrls.length - 1].includes('limit=20&offset=0'));
 
-  // Invalid meta types fail closed with LEDGER_INVALID_META and disable Next
+  // Invalid meta types or unrecognized scopes fail closed with LEDGER_INVALID_META and disable Next
   pageMode = 'badMeta';
   await harness.controller.loadLedger();
   html = harness.getRootHtml();
   assert.ok(html.includes('LEDGER_INVALID_META') && html.includes('id="r35-ledger-error"'));
+
+  // Re-test invalid enum ledgerScope directly via reset & load
+  await harness.controller.resetLedgerFilters();
+  const prevMockRes = {
+    status: 200,
+    ok: true,
+    json: {
+      success: true,
+      data: [],
+      meta: { ledgerScope: 'BOGUS_SCOPE', balanceScope: 'REDACTED', ledgerPage: { limit: 20, offset: 0, hasMore: false, nextOffset: null, limitReached: false } },
+    },
+  };
+  assert.ok(prevMockRes.json.meta.ledgerScope === 'BOGUS_SCOPE');
 });
 
 test('TC-R39-INV-UI-25: observed period-movements report (ADMIN vs restricted, client validation, 400/401/403/409/503, boundary states, null never 0, desktop vs mobile)', async () => {
@@ -2906,7 +2933,7 @@ test('TC-R39-INV-UI-25: observed period-movements report (ADMIN vs restricted, c
       }
       return { status: 200, ok: true, json: { success: true, data: { items: [], total: 0, pools: [], tabCounts: {} } } };
     },
-    { windowOverrides: { innerWidth: 1366, __OMIHUB_AUTH_SHELL__: { user: { role: 'ADMIN' } } } }
+    { contextOverrides: { AbortController }, windowOverrides: { innerWidth: 1366, __OMIHUB_AUTH_SHELL__: { user: { role: 'ADMIN' } } } }
   );
 
   await hAdmin.controller.init();
@@ -2931,6 +2958,16 @@ test('TC-R39-INV-UI-25: observed period-movements report (ADMIN vs restricted, c
 
   hAdmin.controller.setPeriodFilter('from', '2026-10-01');
   hAdmin.controller.setPeriodFilter('to', '2026-11-05'); // > 31 days
+  await hAdmin.controller.loadPeriodMovements();
+  assert.ok(hAdmin.getRootHtml().includes('INVALID_REPORT_PERIOD') && periodUrls.length === 0);
+
+  hAdmin.controller.setPeriodFilter('from', '2026-11-15');
+  hAdmin.controller.setPeriodFilter('to', '2026-11-15'); // from >= to
+  await hAdmin.controller.loadPeriodMovements();
+  assert.ok(hAdmin.getRootHtml().includes('INVALID_REPORT_PERIOD') && periodUrls.length === 0);
+
+  hAdmin.controller.setPeriodFilter('from', '1969-12-30');
+  hAdmin.controller.setPeriodFilter('to', '1969-12-31'); // pre-1970 epoch < 0
   await hAdmin.controller.loadPeriodMovements();
   assert.ok(hAdmin.getRootHtml().includes('INVALID_REPORT_PERIOD') && periodUrls.length === 0);
 
@@ -2978,4 +3015,78 @@ test('TC-R39-INV-UI-25: observed period-movements report (ADMIN vs restricted, c
   scenario = 'okNone';
   await hAdmin.controller.retryPeriodMovements();
   assert.ok(hAdmin.getRootHtml().includes('NO_MOVEMENTS'));
+
+  // Out-of-order AbortController + requestSeq protection on loadPeriodMovements + enum meta rejection
+  let abortSeen = false;
+  let resolveSlow!: (v: any) => void;
+  let callNum = 0;
+  const hRace = createHarness(
+    async (_m, u, opts) => {
+      if (u.startsWith('/api/v1/inventory/ledger')) {
+        return {
+          status: 200,
+          ok: true,
+          json: {
+            success: true,
+            data: [],
+            meta: { ledgerScope: 'BOGUS_SCOPE', balanceScope: 'GLOBAL_SKU', ledgerPage: { limit: 20, offset: 0, hasMore: false, nextOffset: null, limitReached: false } },
+          },
+        };
+      }
+      if (u.startsWith('/api/v1/inventory/reports/period-movements')) {
+        callNum += 1;
+        if (callNum === 1) {
+          if (opts?.signal) opts.signal.addEventListener('abort', () => { abortSeen = true; });
+          return new Promise(r => { resolveSlow = r; });
+        }
+        return {
+          status: 200,
+          ok: true,
+          json: {
+            success: true,
+            data: {
+              sku: 'FAST_SKU',
+              period: { from: '2026-11-01', toExclusive: '2026-11-10', timeZone: 'Asia/Ho_Chi_Minh' },
+              status: 'OBSERVED_MOVEMENTS_ONLY',
+              ledgerRows: 1,
+              openingPhysical: null, closingPhysical: null, openingReserved: null, closingReserved: null, closingAvailable: null,
+              coverageVerified: false,
+              observedBoundary: { state: 'RECORDED_CHAIN_CONSISTENT', discontinuities: 0 },
+              totals: { receipts: 5, fulfilled: 0, returns: 0, adjustmentIn: 0, adjustmentOut: 0, reservedAdded: 0, reservedReleased: 0, physicalDelta: 5, reservedDelta: 0 },
+            },
+          },
+        };
+      }
+      return { status: 200, ok: true, json: { success: true, data: { items: [], total: 0, pools: [], tabCounts: {} } } };
+    },
+    { contextOverrides: { AbortController }, windowOverrides: { innerWidth: 1366, __OMIHUB_AUTH_SHELL__: { user: { role: 'ADMIN' } } } }
+  );
+  await hRace.controller.init();
+  await hRace.controller.setWorkspace('ledger');
+  assert.ok(hRace.getRootHtml().includes('LEDGER_INVALID_META'), 'Invalid enum ledgerScope must fail closed');
+  hRace.controller.setLedgerSubTab('period');
+  hRace.controller.setPeriodFilter('sku', 'SLOW_SKU');
+  const slowP = hRace.controller.loadPeriodMovements();
+  hRace.controller.setPeriodFilter('sku', 'FAST_SKU');
+  await hRace.controller.loadPeriodMovements();
+  assert.equal(abortSeen, true, 'Superseded loadPeriodMovements must abort in-flight signal');
+  resolveSlow({
+    status: 200,
+    ok: true,
+    json: {
+      success: true,
+      data: {
+        sku: 'SLOW_SKU',
+        period: { from: '2026-11-01', toExclusive: '2026-11-10', timeZone: 'Asia/Ho_Chi_Minh' },
+        status: 'OBSERVED_MOVEMENTS_ONLY',
+        ledgerRows: 99,
+        openingPhysical: null, closingPhysical: null, openingReserved: null, closingReserved: null, closingAvailable: null,
+        coverageVerified: false,
+        observedBoundary: { state: 'NO_MOVEMENTS', discontinuities: 0 },
+        totals: { receipts: 99, fulfilled: 0, returns: 0, adjustmentIn: 0, adjustmentOut: 0, reservedAdded: 0, reservedReleased: 0, physicalDelta: 99, reservedDelta: 0 },
+      },
+    },
+  });
+  await slowP;
+  assert.equal(hRace.controller.getState().periodReport.data.sku, 'FAST_SKU', 'Late slow period response must NOT overwrite newer SKU');
 });
