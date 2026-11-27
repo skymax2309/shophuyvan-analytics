@@ -2847,18 +2847,25 @@ test('TC-R39-INV-UI-24: ledger meta pagination, filter offset reset, limitReache
   html = harness.getRootHtml();
   assert.ok(html.includes('LEDGER_INVALID_META') && html.includes('id="r35-ledger-error"'));
 
-  // Re-test invalid enum ledgerScope directly via reset & load
-  await harness.controller.resetLedgerFilters();
-  const prevMockRes = {
-    status: 200,
-    ok: true,
-    json: {
-      success: true,
-      data: [],
-      meta: { ledgerScope: 'BOGUS_SCOPE', balanceScope: 'REDACTED', ledgerPage: { limit: 20, offset: 0, hasMore: false, nextOffset: null, limitReached: false } },
-    },
-  };
-  assert.ok(prevMockRes.json.meta.ledgerScope === 'BOGUS_SCOPE');
+  // Re-test invalid enum balanceScope runtime rejection via validateLedgerMeta (BOGUS_SCOPE tested in TC-R39-INV-UI-25)
+  let balScopeMode: 'badBal' | 'ok' = 'badBal';
+  const hBal = createHarness(async (_m, u) => {
+    if (u.startsWith('/api/v1/inventory/ledger')) {
+      return {
+        status: 200,
+        ok: true,
+        json: {
+          success: true,
+          data: [],
+          meta: { ledgerScope: 'GLOBAL', balanceScope: balScopeMode === 'badBal' ? 'BOGUS_BAL_SCOPE' : 'GLOBAL_SKU', ledgerPage: { limit: 20, offset: 0, hasMore: false, nextOffset: null, limitReached: false } },
+        },
+      };
+    }
+    return { status: 200, ok: true, json: { success: true, data: { items: [], total: 0, pools: [], tabCounts: {} } } };
+  });
+  await hBal.controller.init();
+  await hBal.controller.setWorkspace('ledger');
+  assert.ok(hBal.getRootHtml().includes('LEDGER_INVALID_META'), 'Invalid enum balanceScope must fail closed');
 });
 
 test('TC-R39-INV-UI-25: observed period-movements report (ADMIN vs restricted, client validation, 400/401/403/409/503, boundary states, null never 0, desktop vs mobile)', async () => {
