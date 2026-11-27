@@ -3949,7 +3949,9 @@ export class InventoryLedgerService {
       const cleanPool = params.poolId.trim();
       if (cleanPool) {
         const hasPoolCol = await hasTableColumnCached(db, 'stock_movements_ledger', 'pool_id', ledgerPoolColumnCache);
-        if (!hasPoolCol) return [];
+        if (!hasPoolCol) {
+          throw new InventoryLedgerError('LEDGER_POOL_SCHEMA_UNAVAILABLE', 503, 'Stock movement pool history is unavailable.');
+        }
         if (cleanPool === '__UNALLOCATED__' || cleanPool === 'UNALLOCATED') {
           whereClauses.push('pool_id IS NULL');
         } else {
@@ -3965,9 +3967,12 @@ export class InventoryLedgerService {
     const query = `SELECT * FROM stock_movements_ledger ${whereSql} ORDER BY created_at DESC LIMIT ? OFFSET ?;`;
     try {
       const res = await db.prepare(query).bind(...binds, limit, offset).all<any>();
-      return res.results || [];
+      if (res?.success === false || !Array.isArray(res?.results)) {
+        throw new Error('Stock movement query returned an invalid result.');
+      }
+      return res.results;
     } catch {
-      return [];
+      throw new InventoryLedgerError('LEDGER_READ_UNAVAILABLE', 503, 'Stock movement history could not be read. Retry later.');
     }
   }
 }

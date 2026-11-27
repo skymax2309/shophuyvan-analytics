@@ -2032,6 +2032,76 @@ describe('R39 Criterion A: Pool Runtime Activation Gate & Invariant Enforcement'
     return { raw, db, poolService, skuMapping, ledger, app };
   }
 
+  it('returns an honest empty ledger only after a successful SQLite read', async () => {
+    const f = gateFixture();
+    try {
+      assert.deepEqual(await f.ledger.listStockLedger(f.db, { sku: 'LEDGER_TEST' }), []);
+      f.raw.exec(`
+        INSERT INTO inventory(id,sku,product_name,stock_quantity,reserved_quantity,updated_at)
+        VALUES ('ledger-test-inv','LEDGER_TEST','Ledger test',10,0,1);
+        INSERT INTO stock_movements_ledger(id,idempotency_key,sku,movement_type,delta_physical,delta_reserved,physical_after,reserved_after,operator_id,created_at)
+        VALUES ('ledger-test-row','ledger-test-key','LEDGER_TEST','IMPORT_RECEIPT',10,0,10,0,'admin',1);
+      `);
+      const rows = await f.ledger.listStockLedger(f.db, { sku: 'LEDGER_TEST', poolId: 'UNALLOCATED' });
+      assert.equal(rows.length, 1);
+      assert.equal(rows[0].id, 'ledger-test-row');
+      assert.deepEqual(await f.ledger.listStockLedger(f.db, { sku: 'NO_SUCH_SKU' }), []);
+    } finally {
+      f.raw.close();
+    }
+  });
+
+  it('fails closed when ledger pool schema is unavailable instead of reporting no transactions', async () => {
+    const f = gateFixture({ maxMigration: '0015_inventory_pool_drafts.sql' });
+    try {
+      await assert.rejects(
+        () => f.ledger.listStockLedger(f.db, { poolId: 'UNALLOCATED' }),
+        { code: 'LEDGER_POOL_SCHEMA_UNAVAILABLE', httpStatus: 503 }
+      );
+      const response = await f.app.request('/api/v1/inventory/ledger?poolId=UNALLOCATED', {
+        headers: { 'X-Test-Role': 'ADMIN' },
+      }, { DB: f.db });
+      assert.equal(response.status, 503);
+      assert.equal(((await response.json()) as any).error.details.inventoryCode, 'LEDGER_POOL_SCHEMA_UNAVAILABLE');
+    } finally {
+      f.raw.close();
+    }
+  });
+
+  it('returns HTTP 503 for a D1 ledger read failure and recovers on retry', async () => {
+    const hooks: D1Hooks = { failBatch: false };
+    const f = gateFixture({ hooks });
+    try {
+      hooks.failReadWhen = (sql) => /SELECT .*FROM stock_movements_ledger/i.test(sql);
+      await assert.rejects(
+        () => f.ledger.listStockLedger(f.db),
+        { code: 'LEDGER_READ_UNAVAILABLE', httpStatus: 503 }
+      );
+      const req = () => f.app.request('/api/v1/inventory/ledger', {
+        headers: { 'X-Test-Role': 'ADMIN' },
+      }, { DB: f.db });
+      const failure = await req();
+      assert.equal(failure.status, 503);
+      assert.equal(((await failure.json()) as any).error.details.inventoryCode, 'LEDGER_READ_UNAVAILABLE');
+      hooks.failReadWhen = undefined;
+      const recovered = await req();
+      assert.equal(recovered.status, 200);
+      assert.deepEqual(((await recovered.json()) as any).data, []);
+    } finally {
+      f.raw.close();
+    }
+  });
+
+  it('rejects unsuccessful and malformed D1 result envelopes', async () => {
+    const ledger = new InventoryLedgerService(new SkuMappingService());
+    for (const result of [{ success: false, results: [] }, { success: true }, { results: null }, { results: {} }, null]) {
+      const invalidDb = { prepare: () => ({ bind: () => ({ all: async () => result }) }) } as any;
+      await assert.rejects(() => ledger.listStockLedger(invalidDb), {
+        code: 'LEDGER_READ_UNAVAILABLE', httpStatus: 503,
+      });
+    }
+  });
+
   async function seedReadyState(f: ReturnType<typeof gateFixture>) {
     f.raw.exec(`
       INSERT INTO inventory(id,sku,product_name,stock_quantity,reserved_quantity,min_stock_alert,updated_at)
