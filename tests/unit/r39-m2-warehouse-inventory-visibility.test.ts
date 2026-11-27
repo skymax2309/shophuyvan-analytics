@@ -3097,3 +3097,355 @@ test('TC-R39-INV-UI-25: observed period-movements report (ADMIN vs restricted, c
   await slowP;
   assert.equal(hRace.controller.getState().periodReport.data.sku, 'FAST_SKU', 'Late slow period response must NOT overwrite newer SKU');
 });
+
+test('TC-R39-INV-UI-26: P1-01 clears sensitive ledger and period caches on 401/403/scope-change and prevents delayed restoration while keeping same-scope transient 503 stale', async () => {
+  let tokenVal = 'jwt-admin-1';
+  const authShell: any = { user: { id: 'u_admin', role: 'ADMIN', allowedShopIds: ['shopA', 'shopB'] } };
+  let mode: 'global200' | 'err401' | 'err403' | 'err403Shop' | 'degraded403' | 'err503' | 'slow200' = 'global200';
+  let releaseSlow: ((v: any) => void) | null = null;
+
+  const h = createHarness(
+    async (_m, u) => {
+      if (u.startsWith('/api/v1/inventory/ledger')) {
+        if (mode === 'slow200') {
+          return new Promise(resolve => {
+            releaseSlow = resolve;
+          });
+        }
+        if (mode === 'err401') {
+          return { status: 401, ok: false, json: { success: false, error: { code: 'UNAUTHORIZED', message: 'Revoked' } } };
+        }
+        if (mode === 'err403') {
+          return { status: 403, ok: false, json: { success: false, error: { code: 'FORBIDDEN', message: 'Denied' } } };
+        }
+        if (mode === 'err403Shop') {
+          return { status: 403, ok: false, json: { success: false, error: { code: 'FORBIDDEN', details: { inventoryCode: 'LEDGER_SHOP_FORBIDDEN' }, message: 'Out of shop scope' } } };
+        }
+        if (mode === 'degraded403') {
+          return { status: 200, ok: true, json: { success: false, error: { code: 'FORBIDDEN', message: 'Downgraded 200' } } };
+        }
+        if (mode === 'err503') {
+          return { status: 503, ok: false, json: { success: false, error: { code: 'SERVICE_UNAVAILABLE', details: { inventoryCode: 'LEDGER_READ_UNAVAILABLE' }, message: 'Busy' } } };
+        }
+        return {
+          status: 200,
+          ok: true,
+          json: {
+            success: true,
+            data: [{
+              created_at: 1732550000000,
+              sku: 'SENSITIVE_SENTINEL',
+              pool_id: null,
+              movement_type: 'IMPORT_RECEIPT',
+              delta_physical: 12,
+              delta_reserved: 0,
+              physical_after: 987654,
+              reserved_after: 123456,
+              note: 'PRIVATE_NOTE_SENTINEL',
+            }],
+            meta: { ledgerScope: 'GLOBAL', balanceScope: 'GLOBAL_SKU', ledgerPage: { limit: 50, offset: 0, hasMore: true, nextOffset: 50, limitReached: false } },
+          },
+        };
+      }
+      if (u.startsWith('/api/v1/inventory/reports/period-movements')) {
+        if (mode === 'err401') return { status: 401, ok: false, json: { success: false, error: { code: 'UNAUTHORIZED', message: 'Revoked' } } };
+        return {
+          status: 200,
+          ok: true,
+          json: {
+            success: true,
+            data: {
+              sku: 'SENSITIVE_PERIOD',
+              period: { from: '2026-11-01', toExclusive: '2026-11-28', timeZone: 'Asia/Ho_Chi_Minh' },
+              scope: 'GLOBAL_SKU',
+              status: 'OBSERVED_MOVEMENTS_ONLY',
+              ledgerRows: 2,
+              openingPhysical: null,
+              closingPhysical: null,
+              openingReserved: null,
+              closingReserved: null,
+              closingAvailable: null,
+              coverageVerified: false,
+              observedBoundary: { state: 'NO_MOVEMENTS', discontinuities: 0 },
+              totals: { receipts: 5, fulfilled: 0, returns: 0, adjustmentIn: 0, adjustmentOut: 0, reservedAdded: 0, reservedReleased: 0, physicalDelta: 5, reservedDelta: 0 },
+            },
+          },
+        };
+      }
+      return { status: 200, ok: true, json: { success: true, data: { items: [], total: 0, pools: [], tabCounts: {} } } };
+    },
+    {
+      windowOverrides: {
+        localStorage: { getItem: () => tokenVal },
+        __OMIHUB_AUTH_SHELL__: authShell,
+      },
+    }
+  );
+
+  await h.controller.init();
+  await h.controller.setWorkspace('ledger');
+  assert.ok(h.getRootHtml().includes('SENSITIVE_SENTINEL'));
+  assert.ok(h.getRootHtml().includes('PRIVATE_NOTE_SENTINEL'));
+
+  // 1) GLOBAL 200 -> 401 UNAUTHORIZED wipes rows, notes, balances, stale banner, and shows relogin
+  mode = 'err401';
+  await h.controller.loadLedger();
+  let st = h.controller.getState().ledger;
+  let html = h.getRootHtml();
+  assert.equal(st.items.length, 0, '401 must wipe cached ledger rows');
+  assert.equal(st.stale, false, '401 must NOT retain stale status');
+  assert.equal(st.status, 'error');
+  assert.equal(st.loaded, false);
+  assert.equal(st.loadedScopeLabel, '');
+  assert.equal(st.meta.ledgerScope, null);
+  assert.equal(st.meta.balanceScope, null);
+  assert.ok(!html.includes('SENSITIVE_SENTINEL') && !html.includes('PRIVATE_NOTE_SENTINEL') && !html.includes('987.654'));
+  assert.ok(!html.includes('id="r35-ledger-stale-banner"'));
+  assert.ok(html.includes('id="r35-btn-ledger-relogin"'));
+
+  // 2) Reload GLOBAL 200 + Period report -> 403 FORBIDDEN & LEDGER_SHOP_FORBIDDEN & degraded 200 wipe BOTH caches
+  for (const errMode of ['err403', 'err403Shop', 'degraded403'] as const) {
+    mode = 'global200';
+    await h.controller.loadLedger();
+    h.controller.setPeriodFilter('sku', 'SENSITIVE_PERIOD');
+    await h.controller.loadPeriodMovements();
+    assert.equal(h.controller.getState().periodReport.data.sku, 'SENSITIVE_PERIOD');
+    h.controller.setLedgerSubTab('entries');
+
+    mode = errMode;
+    await h.controller.loadLedger();
+    st = h.controller.getState().ledger;
+    html = h.getRootHtml();
+    assert.equal(st.items.length, 0, `${errMode}: must wipe cached ledger rows`);
+    assert.equal(st.stale, false, `${errMode}: must not mark stale`);
+    assert.equal(h.controller.getState().periodReport.data, null, `${errMode}: must wipe period cache`);
+    assert.ok(!html.includes('SENSITIVE_SENTINEL') && !html.includes('PRIVATE_NOTE_SENTINEL'));
+    assert.ok(!html.includes('id="r35-btn-ledger-relogin"'), `${errMode}: 403 must not show relogin`);
+  }
+
+  // 3) Same-scope transient 503 preserves stale rows, while auth/permission/shop scope change wipes before 503
+  mode = 'global200';
+  await h.controller.loadLedger();
+  mode = 'err503';
+  await h.controller.loadLedger();
+  assert.equal(h.controller.getState().ledger.stale, true, 'Same-scope 503 retains stale fallback');
+  assert.ok(h.getRootHtml().includes('SENSITIVE_SENTINEL'));
+
+  // Scope downgrades (shop list narrows) -> must immediately clear even if subsequent fetch hits 503
+  mode = 'global200';
+  await h.controller.loadLedger();
+  authShell.user = { id: 'u_admin', role: 'ADMIN', allowedShopIds: ['shopA'] };
+  mode = 'err503';
+  await h.controller.loadLedger();
+  assert.equal(h.controller.getState().ledger.items.length, 0, 'Cross-scope 503 must NEVER retain prior scope rows');
+  assert.equal(h.controller.getState().ledger.stale, false);
+  assert.ok(!h.getRootHtml().includes('SENSITIVE_SENTINEL'));
+
+  // 4) Delayed 200 response arriving AFTER 401/403 OR after token change must NOT restore sensitive rows
+  authShell.user = { id: 'u_admin', role: 'ADMIN', allowedShopIds: ['shopA', 'shopB'] };
+  mode = 'slow200';
+  const slowSuperseded = h.controller.loadLedger();
+  mode = 'err401';
+  await h.controller.loadLedger();
+  releaseSlow!({
+    status: 200,
+    ok: true,
+    json: {
+      success: true,
+      data: [{ created_at: 1732550000000, sku: 'ZOMBIE_SLOW_LEAK', pool_id: null, movement_type: 'MANUAL_EDIT', delta_physical: 1, delta_reserved: 0, physical_after: 555, reserved_after: 0, note: 'ZOMBIE_NOTE' }],
+      meta: { ledgerScope: 'GLOBAL', balanceScope: 'GLOBAL_SKU', ledgerPage: { limit: 50, offset: 0, hasMore: false, nextOffset: null, limitReached: false } },
+    },
+  });
+  await slowSuperseded;
+  assert.equal(h.controller.getState().ledger.items.length, 0);
+  assert.ok(!h.getRootHtml().includes('ZOMBIE_SLOW_LEAK'));
+
+  mode = 'slow200';
+  const slowAuthChanged = h.controller.loadLedger();
+  tokenVal = 'jwt-operator-2';
+  authShell.user = { id: 'u_op', role: 'OPERATOR', allowedShopIds: ['shopB'] };
+  releaseSlow!({
+    status: 200,
+    ok: true,
+    json: {
+      success: true,
+      data: [{ created_at: 1732550000000, sku: 'CROSS_USER_LEAK', pool_id: null, movement_type: 'MANUAL_EDIT', delta_physical: 1, delta_reserved: 0, physical_after: 999, reserved_after: 0, note: 'CROSS_USER_NOTE' }],
+      meta: { ledgerScope: 'GLOBAL', balanceScope: 'GLOBAL_SKU', ledgerPage: { limit: 50, offset: 0, hasMore: false, nextOffset: null, limitReached: false } },
+    },
+  });
+  await slowAuthChanged;
+  assert.equal(h.controller.getState().ledger.items.length, 0);
+  assert.ok(!h.getRootHtml().includes('CROSS_USER_LEAK') && !h.getRootHtml().includes('CROSS_USER_NOTE'));
+});
+
+test('TC-R39-INV-UI-27: P1-02 enforces defensive REDACTED masking even on malicious non-null payloads across desktop and mobile while preserving 0 vs null on GLOBAL_SKU', async () => {
+  for (const width of [1366, 390]) {
+    let payloadMode: 'maliciousRedacted' | 'authorizedZeroAndNull' = 'maliciousRedacted';
+    const h = createHarness(
+      async (_m, u) => {
+        if (u.startsWith('/api/v1/inventory/ledger')) {
+          if (payloadMode === 'maliciousRedacted') {
+            return {
+              status: 200,
+              ok: true,
+              json: {
+                success: true,
+                data: [
+                  {
+                    created_at: 1732550000000,
+                    sku: 'SKU_REDACTED_CASE',
+                    pool_id: null,
+                    movement_type: 'FULFILL_DEDUCT',
+                    delta_physical: -2,
+                    delta_reserved: -1,
+                    physical_after: 987654,
+                    reserved_after: 123456,
+                    note: 'PRIVATE_NOTE_SENTINEL',
+                    order_sn: 'ORD_SECRET_99',
+                    batch_id: 'BATCH_SECRET_88',
+                  },
+                  {
+                    created_at: 1732550001000,
+                    sku: 'SKU_REDACTED_ZERO',
+                    pool_id: null,
+                    movement_type: 'MANUAL_EDIT',
+                    delta_physical: 0,
+                    delta_reserved: 0,
+                    physical_after: 0,
+                    reserved_after: 0,
+                    note: 'ZERO_LEAK_NOTE',
+                  },
+                ],
+                meta: { ledgerScope: 'SHOP_SCOPED', balanceScope: 'REDACTED', ledgerPage: { limit: 50, offset: 0, hasMore: false, nextOffset: null, limitReached: false } },
+              },
+            };
+          }
+          return {
+            status: 200,
+            ok: true,
+            json: {
+              success: true,
+              data: [
+                {
+                  created_at: 1732550002000,
+                  sku: 'SKU_GLOBAL_ZERO',
+                  pool_id: null,
+                  movement_type: 'MANUAL_EDIT',
+                  delta_physical: -5,
+                  delta_reserved: 0,
+                  physical_after: 0,
+                  reserved_after: 0,
+                  note: 'AUTHORIZED_ZERO_NOTE',
+                },
+                {
+                  created_at: 1732550003000,
+                  sku: 'SKU_GLOBAL_NULL',
+                  pool_id: null,
+                  movement_type: 'MANUAL_EDIT',
+                  delta_physical: 1,
+                  delta_reserved: 0,
+                  physical_after: null,
+                  reserved_after: null,
+                  note: null,
+                },
+              ],
+              meta: { ledgerScope: 'GLOBAL', balanceScope: 'GLOBAL_SKU', ledgerPage: { limit: 50, offset: 0, hasMore: false, nextOffset: null, limitReached: false } },
+            },
+          };
+        }
+        return { status: 200, ok: true, json: { success: true, data: { items: [], total: 0, pools: [], tabCounts: {} } } };
+      },
+      { windowOverrides: { innerWidth: width } }
+    );
+
+    await h.controller.init();
+    await h.controller.setWorkspace('ledger');
+    let html = h.getRootHtml();
+    assert.ok(html.includes(width <= 768 ? 'data-ledger-surface="mobile"' : 'data-ledger-surface="desktop"'));
+    assert.ok(html.includes('— (Ẩn theo quyền)'), `Width ${width}: REDACTED mask required`);
+    for (const forbiddenLeak of ['987654', '987.654', '987,654', '123456', '123.456', '123,456', 'PRIVATE_NOTE_SENTINEL', 'ORD_SECRET_99', 'BATCH_SECRET_88', 'ZERO_LEAK_NOTE']) {
+      assert.ok(!html.includes(forbiddenLeak), `Width ${width}: REDACTED leaked "${forbiddenLeak}"`);
+    }
+
+    payloadMode = 'authorizedZeroAndNull';
+    await h.controller.loadLedger();
+    html = h.getRootHtml();
+    assert.ok(!html.includes('— (Ẩn theo quyền)'), `Width ${width}: GLOBAL_SKU must not force redacted mask`);
+    assert.ok(html.includes('AUTHORIZED_ZERO_NOTE'), `Width ${width}: GLOBAL_SKU note must render`);
+    assert.ok(html.includes('SKU_GLOBAL_ZERO') && html.includes('SKU_GLOBAL_NULL'));
+    assert.ok(html.includes(width <= 768 ? 'Tồn VL sau: <strong>0</strong>' : '<td class="r35-tc r35-num">0</td>'), `Width ${width}: true 0 balance must render`);
+    assert.ok(html.includes(width <= 768 ? 'Tồn VL sau: <strong>—</strong>' : '<td class="r35-tc r35-num">—</td>'), `Width ${width}: null balance must stay dash`);
+  }
+});
+
+test('TC-R39-INV-UI-28: P1-03 fails closed on uncertified coverageVerified/status or non-null/missing contract balance keys and clears prior period data', async () => {
+  const validReport = () => ({
+    sku: 'K268_PERIOD_CONTRACT',
+    period: { from: '2026-11-01', toExclusive: '2026-11-28', timeZone: 'Asia/Ho_Chi_Minh' },
+    scope: 'GLOBAL_SKU',
+    status: 'OBSERVED_MOVEMENTS_ONLY',
+    ledgerRows: 3,
+    openingPhysical: null,
+    closingPhysical: null,
+    openingReserved: null,
+    closingReserved: null,
+    closingAvailable: null,
+    coverageVerified: false,
+    observedBoundary: { state: 'RECORDED_CHAIN_CONSISTENT', beforeFirstPhysical: 10, beforeFirstReserved: 0, afterLastPhysical: 13, afterLastReserved: 0, discontinuities: 0 },
+    totals: { receipts: 3, fulfilled: 0, returns: 0, adjustmentIn: 0, adjustmentOut: 0, reservedAdded: 0, reservedReleased: 0, physicalDelta: 3, reservedDelta: 0 },
+  });
+
+  let nextPayload: any = validReport();
+  const h = createHarness(
+    async (_m, u) => {
+      if (u.startsWith('/api/v1/inventory/reports/period-movements')) {
+        return { status: 200, ok: true, json: { success: true, data: nextPayload } };
+      }
+      return { status: 200, ok: true, json: { success: true, data: { items: [], total: 0, pools: [], tabCounts: {} } } };
+    },
+    { windowOverrides: { innerWidth: 1366, __OMIHUB_AUTH_SHELL__: { user: { role: 'ADMIN' } } } }
+  );
+
+  await h.controller.init();
+  await h.controller.setWorkspace('ledger');
+  h.controller.setLedgerSubTab('period');
+  h.controller.setPeriodFilter('sku', 'K268_PERIOD_CONTRACT');
+
+  const mutateAndExpectReject = async (label: string, mutator: (d: any) => void) => {
+    nextPayload = validReport();
+    const okRes = await h.controller.loadPeriodMovements();
+    assert.ok(okRes && okRes.sku === 'K268_PERIOD_CONTRACT', `${label}: baseline valid load failed`);
+
+    const bad = validReport();
+    mutator(bad);
+    nextPayload = bad;
+    const rejected = await h.controller.loadPeriodMovements();
+    assert.equal(rejected, null, `${label}: malformed period payload MUST return null`);
+    assert.equal(h.controller.getState().periodReport.data, null, `${label}: prior period data MUST be cleared`);
+    const html = h.getRootHtml();
+    assert.ok(html.includes('PERIOD_REPORT_INVALID_PAYLOAD'), `${label}: must show PERIOD_REPORT_INVALID_PAYLOAD`);
+    assert.ok(!html.includes('id="r35-period-report-desktop-table"'), `${label}: must never render uncertified table`);
+  };
+
+  await mutateAndExpectReject('coverageVerified_true', d => { d.coverageVerified = true; });
+  await mutateAndExpectReject('coverageVerified_string', d => { d.coverageVerified = 'false'; });
+  await mutateAndExpectReject('wrong_status', d => { d.status = 'CERTIFIED'; });
+  await mutateAndExpectReject('wrong_scope', d => { d.scope = 'SHOP_SCOPED'; });
+  await mutateAndExpectReject('non_null_openingPhysical_777', d => { d.openingPhysical = 777; });
+  await mutateAndExpectReject('zero_openingPhysical', d => { d.openingPhysical = 0; });
+  await mutateAndExpectReject('non_null_closingPhysical', d => { d.closingPhysical = 10; });
+  await mutateAndExpectReject('zero_openingReserved', d => { d.openingReserved = 0; });
+  await mutateAndExpectReject('zero_closingReserved', d => { d.closingReserved = 0; });
+  await mutateAndExpectReject('non_null_closingAvailable', d => { d.closingAvailable = 778; });
+
+  for (const k of ['openingPhysical', 'closingPhysical', 'openingReserved', 'closingReserved', 'closingAvailable'] as const) {
+    await mutateAndExpectReject(`missing_${k}`, d => { delete d[k]; });
+    await mutateAndExpectReject(`undefined_${k}`, d => { d[k] = undefined; });
+  }
+
+  // Positive recovery passes cleanly with explicit nulls + coverageVerified=false
+  nextPayload = validReport();
+  const recovered = await h.controller.loadPeriodMovements();
+  assert.ok(recovered && recovered.coverageVerified === false);
+  assert.ok(h.getRootHtml().includes('id="r35-period-report-desktop-table"'));
+});

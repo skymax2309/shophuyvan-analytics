@@ -114,6 +114,15 @@
     return parts.join('&');
   }
 
+  function hashOpaqueString(str) {
+    var h = 0x811c9dc5;
+    for (var i = 0; i < str.length; i++) {
+      h ^= str.charCodeAt(i);
+      h = Math.imul(h, 0x01000193);
+    }
+    return (h >>> 0).toString(16);
+  }
+
   /**
    * Create the inventory ledger and observed period movement module bound to host dependencies.
    */
@@ -157,6 +166,52 @@
       return trimmed || null;
     }
 
+    function getAuthContextSignature() {
+      var role = getCurrentStaffRole() || '';
+      var token = '';
+      if (typeof core.getAuthToken === 'function') {
+        token = String(core.getAuthToken() || '');
+      } else if (typeof window !== 'undefined' && window.localStorage && typeof window.localStorage.getItem === 'function') {
+        try {
+          token = String(window.localStorage.getItem('omihub_staff_token') || window.localStorage.getItem('shv_admin_token') || '');
+        } catch (_) {}
+      }
+      var tokenSig = token ? hashOpaqueString(token) : '';
+      var user = (typeof window !== 'undefined' && isPlainObject(window.__OMIHUB_AUTH_SHELL__) && isPlainObject(window.__OMIHUB_AUTH_SHELL__.user))
+        ? window.__OMIHUB_AUTH_SHELL__.user
+        : null;
+      var uid = user ? String(user.id || user.email || '').trim() : '';
+      var rawShops = user ? (Array.isArray(user.allowedShopIds) ? user.allowedShopIds : (Array.isArray(user.allowed_shop_ids) ? user.allowed_shop_ids : [])) : [];
+      var shopSet = Object.create(null);
+      var shops = [];
+      for (var i = 0; i < rawShops.length; i++) {
+        var s = String(rawShops[i] == null ? '' : rawShops[i]).trim();
+        if (s && !Object.prototype.hasOwnProperty.call(shopSet, s)) {
+          shopSet[s] = true;
+          shops.push(s);
+        }
+      }
+      shops.sort();
+      return [uid, role, shops.join(','), tokenSig].join('|');
+    }
+
+    function isAuthOrScopeError(status, code) {
+      return status === 401 || status === 403 ||
+        code === 'UNAUTHORIZED' || code === 'FORBIDDEN' ||
+        code === 'LEDGER_SHOP_FORBIDDEN' || code === 'LEDGER_SCOPE_UNAVAILABLE' ||
+        code === 'SESSION_REVOKED' || code === 'TOKEN_REVOKED' || code === 'AUTH_REQUIRED';
+    }
+
+    function isSessionExpiredError(status, code) {
+      return status === 401 || code === 'UNAUTHORIZED' || code === 'SESSION_REVOKED' || code === 'TOKEN_REVOKED' || code === 'AUTH_REQUIRED';
+    }
+
+    function isTransientSameScopeError(status, code) {
+      if (isAuthOrScopeError(status, code)) return false;
+      return code === 'NETWORK_ERROR' || status === 503 || status === 502 || status === 504 || status === 429 ||
+        code === 'SERVICE_UNAVAILABLE' || code === 'LEDGER_READ_UNAVAILABLE' || code === 'LEDGER_POOL_SCHEMA_UNAVAILABLE';
+    }
+
     function clampInt(val, fallback, min, max) {
       var i = Math.trunc(toFiniteNumber(val, fallback));
       if (!Number.isSafeInteger(i)) return fallback;
@@ -181,12 +236,13 @@
       var lg = applyDefaults(state.ledger, {
         loaded: false, loading: false, status: 'idle', stale: false, needsLogin: false,
         errorCode: null, requestSeq: 0, abortCtrl: null, loadedFilterKey: '', loadedScopeLabel: '',
-        mobileFilterOpen: false, poolId: '', sku: '', movementType: '', limit: 50, offset: 0,
-        items: [], error: null, subTab: 'entries', meta: null,
+        loadedAuthSig: '', mobileFilterOpen: false, poolId: '', sku: '', movementType: '',
+        limit: 50, offset: 0, items: [], error: null, subTab: 'entries', meta: null,
       });
       lg.poolId = typeof lg.poolId === 'string' ? lg.poolId : '';
       lg.sku = typeof lg.sku === 'string' ? lg.sku : '';
       lg.movementType = typeof lg.movementType === 'string' ? lg.movementType : '';
+      lg.loadedAuthSig = typeof lg.loadedAuthSig === 'string' ? lg.loadedAuthSig : '';
       lg.limit = clampLimit(lg.limit);
       lg.offset = clampOffset(lg.offset);
       if (!Array.isArray(lg.items)) lg.items = [];
@@ -199,12 +255,76 @@
       var pr = applyDefaults(state.periodReport, {
         sku: '', from: '', to: '', loading: false, loaded: false, status: 'idle',
         error: null, errorCode: null, needsLogin: false, requestSeq: 0, abortCtrl: null,
-        mobileFilterOpen: false, data: null, loadedFilterKey: '',
+        mobileFilterOpen: false, data: null, loadedFilterKey: '', loadedAuthSig: '',
       });
       pr.sku = typeof pr.sku === 'string' ? pr.sku : '';
       pr.from = typeof pr.from === 'string' ? pr.from : '';
       pr.to = typeof pr.to === 'string' ? pr.to : '';
+      pr.loadedAuthSig = typeof pr.loadedAuthSig === 'string' ? pr.loadedAuthSig : '';
       return pr;
+    }
+
+    function clearSensitiveLedgerData(lg, limit, offset) {
+      lg.items = [];
+      lg.loaded = false;
+      lg.stale = false;
+      lg.loadedFilterKey = '';
+      lg.loadedScopeLabel = '';
+      lg.loadedAuthSig = '';
+      lg.meta = defaultLedgerMeta(
+        clampLimit(limit !== undefined ? limit : lg.limit),
+        clampOffset(offset !== undefined ? offset : lg.offset)
+      );
+    }
+
+    function clearSensitivePeriodData(pr) {
+      pr.data = null;
+      pr.loaded = false;
+      pr.loadedFilterKey = '';
+      pr.loadedAuthSig = '';
+    }
+
+    function enforceAuthContextFreshness(lg, pr) {
+      var curSig = getAuthContextSignature();
+      if (lg.loadedAuthSig && lg.loadedAuthSig !== curSig) {
+        lg.requestSeq = toFiniteNumber(lg.requestSeq, 0) + 1;
+        abortInFlight(lg);
+        clearSensitiveLedgerData(lg);
+        lg.loading = false;
+        lg.status = lg.error ? 'error' : 'idle';
+      }
+      var role = getCurrentStaffRole();
+      if ((pr.loadedAuthSig && pr.loadedAuthSig !== curSig) || (role !== null && role !== 'ADMIN' && pr.data)) {
+        pr.requestSeq = toFiniteNumber(pr.requestSeq, 0) + 1;
+        abortInFlight(pr);
+        clearSensitivePeriodData(pr);
+        pr.loading = false;
+        pr.status = (role !== null && role !== 'ADMIN') ? 'restricted' : (pr.error ? 'error' : 'idle');
+      }
+      return curSig;
+    }
+
+    function clearSensitiveCache() {
+      var lg = ensureLedgerState();
+      var pr = ensurePeriodState();
+      lg.requestSeq = toFiniteNumber(lg.requestSeq, 0) + 1;
+      abortInFlight(lg);
+      clearSensitiveLedgerData(lg);
+      lg.loading = false;
+      lg.error = null;
+      lg.errorCode = null;
+      lg.needsLogin = false;
+      lg.status = 'idle';
+
+      pr.requestSeq = toFiniteNumber(pr.requestSeq, 0) + 1;
+      abortInFlight(pr);
+      clearSensitivePeriodData(pr);
+      pr.loading = false;
+      pr.error = null;
+      pr.errorCode = null;
+      pr.needsLogin = false;
+      pr.status = 'idle';
+      renderView();
     }
 
     function ledgerFilterKey(src) {
@@ -306,13 +426,14 @@
       if (!res || !res.ok || !isPlainObject(res.json) || res.json.success !== true) return null;
       var d = res.json.data;
       if (!isPlainObject(d) || typeof d.sku !== 'string' || !d.sku.trim()) return null;
-      if (d.status !== 'OBSERVED_MOVEMENTS_ONLY' || typeof d.coverageVerified !== 'boolean') return null;
+      if (d.scope !== undefined && d.scope !== 'GLOBAL_SKU') return null;
+      if (d.status !== 'OBSERVED_MOVEMENTS_ONLY' || d.coverageVerified !== false) return null;
       if (!Number.isSafeInteger(d.ledgerRows) || d.ledgerRows < 0) return null;
 
       var nullableKeys = ['openingPhysical', 'closingPhysical', 'openingReserved', 'closingReserved', 'closingAvailable'];
       for (var i = 0; i < nullableKeys.length; i++) {
-        var nv = d[nullableKeys[i]];
-        if (nv !== null && nv !== undefined && !Number.isSafeInteger(nv)) return null;
+        var k = nullableKeys[i];
+        if (!Object.prototype.hasOwnProperty.call(d, k) || d[k] !== null) return null;
       }
       if (!isPlainObject(d.totals)) return null;
       for (var j = 0; j < PERIOD_TOTAL_FIELDS.length; j++) {
@@ -348,7 +469,16 @@
     }
 
     function formatLedgerAfterBalance(val, balanceScope) {
-      return formatNullableNumber(val, balanceScope === 'REDACTED' ? '— (Ẩn theo quyền)' : '—');
+      if (balanceScope === 'REDACTED') return '— (Ẩn theo quyền)';
+      return formatNullableNumber(val, '—');
+    }
+
+    function formatLedgerNote(r, balanceScope) {
+      if (balanceScope === 'REDACTED') return '— (Ẩn theo quyền)';
+      var rawNote = r.note !== undefined ? r.note : (r.order_sn || r.batch_id || null);
+      return (rawNote === null || rawNote === undefined || rawNote === '')
+        ? (r.order_sn || r.batch_id || '—')
+        : String(rawNote);
     }
 
     function formatNullableBalance(val) {
@@ -374,6 +504,7 @@
 
     async function fetchLedgerEntries() {
       var lg = ensureLedgerState();
+      var pr = ensurePeriodState();
       var reqF = {
         poolId: String(lg.poolId || '').trim(),
         sku: String(lg.sku || '').trim(),
@@ -382,26 +513,43 @@
         offset: clampOffset(lg.offset),
       };
       var reqKey = ledgerFilterKey(reqF);
+      var reqAuthSig = getAuthContextSignature();
       var seq = (lg.requestSeq = toFiniteNumber(lg.requestSeq, 0) + 1);
 
-      var setErr = function (code, msg, nl) {
+      var setErr = function (code, msg, status) {
+        var nl = isSessionExpiredError(status, code);
+        var authDenied = isAuthOrScopeError(status, code);
+        var allowStale = !authDenied && isTransientSameScopeError(status, code) && lg.loadedAuthSig === reqAuthSig;
         lg.errorCode = code || null;
-        lg.needsLogin = !!nl;
+        lg.needsLogin = nl;
         lg.error = msg;
-        lg.stale = lg.items.length > 0;
-        if (lg.stale && isPlainObject(lg.meta)) {
+        lg.stale = Boolean(allowStale && lg.items.length > 0);
+        if (lg.stale) {
+          var prevMeta = isPlainObject(lg.meta) ? lg.meta : {};
           lg.meta = {
-            ledgerScope: lg.meta.ledgerScope || null,
-            balanceScope: lg.meta.balanceScope || null,
+            ledgerScope: prevMeta.ledgerScope || null,
+            balanceScope: prevMeta.balanceScope || null,
             ledgerPage: { limit: reqF.limit, offset: reqF.offset, hasMore: false, nextOffset: null, limitReached: false },
           };
+          lg.status = 'stale';
         } else {
-          lg.meta = defaultLedgerMeta(reqF.limit, reqF.offset);
+          clearSensitiveLedgerData(lg, reqF.limit, reqF.offset);
+          lg.status = 'error';
         }
-        lg.status = lg.stale ? 'stale' : 'error';
+        if (authDenied) {
+          pr.requestSeq = toFiniteNumber(pr.requestSeq, 0) + 1;
+          abortInFlight(pr);
+          clearSensitivePeriodData(pr);
+          pr.loading = false;
+          if (!pr.error) pr.status = 'idle';
+        }
       };
 
       abortInFlight(lg);
+      if (lg.loadedAuthSig && lg.loadedAuthSig !== reqAuthSig) {
+        clearSensitiveLedgerData(lg, reqF.limit, reqF.offset);
+        clearSensitivePeriodData(pr);
+      }
       lg.loading = true;
       lg.error = null;
       lg.errorCode = null;
@@ -413,6 +561,14 @@
         try { await fetchPoolsPage(null); } catch (_) {}
       }
       if (lg.requestSeq !== seq) return;
+      if (getAuthContextSignature() !== reqAuthSig) {
+        clearSensitiveLedgerData(lg, reqF.limit, reqF.offset);
+        clearSensitivePeriodData(pr);
+        lg.status = 'idle';
+        lg.loading = false;
+        renderView();
+        return;
+      }
 
       try {
         var pairs = [['limit', reqF.limit], ['offset', reqF.offset]];
@@ -426,27 +582,34 @@
           lg.abortCtrl ? { signal: lg.abortCtrl.signal } : {}
         );
         if (lg.requestSeq !== seq) return;
+        if (getAuthContextSignature() !== reqAuthSig) {
+          clearSensitiveLedgerData(lg, reqF.limit, reqF.offset);
+          clearSensitivePeriodData(pr);
+          lg.status = 'idle';
+          return;
+        }
 
         if (res && res.ok === true) {
           if (isPlainObject(res.json) && res.json.success === false) {
             var dErr = resolveError(res, 'Không tải được nhật ký biến động tồn kho.');
-            setErr(dErr.code, dErr.message, res.status === 401);
+            setErr(dErr.code, dErr.message, dErr.status);
           } else {
             var validJson = isPlainObject(res.json) && res.json.success === true;
             var raw = validJson ? res.json.data : null;
             var arr = Array.isArray(raw) ? raw : (isPlainObject(raw) && Array.isArray(raw.items) ? raw.items : null);
             if (!validJson || !arr || arr.some(function (r) { return !isPlainObject(r); })) {
-              setErr('LEDGER_INVALID_PAYLOAD', EXTRA_ERROR_MESSAGES.LEDGER_INVALID_PAYLOAD + ' (LEDGER_INVALID_PAYLOAD)', false);
+              setErr('LEDGER_INVALID_PAYLOAD', EXTRA_ERROR_MESSAGES.LEDGER_INVALID_PAYLOAD + ' (LEDGER_INVALID_PAYLOAD)', 200);
             } else {
               var metaCheck = validateLedgerMeta(res.json.meta, reqF.limit, reqF.offset);
               if (!metaCheck.ok) {
-                setErr('LEDGER_INVALID_META', EXTRA_ERROR_MESSAGES.LEDGER_INVALID_META + ' (LEDGER_INVALID_META)', false);
+                setErr('LEDGER_INVALID_META', EXTRA_ERROR_MESSAGES.LEDGER_INVALID_META + ' (LEDGER_INVALID_META)', 200);
               } else {
                 lg.items = arr;
                 lg.meta = metaCheck.meta;
                 lg.loaded = true;
                 lg.loadedFilterKey = reqKey;
                 lg.loadedScopeLabel = buildScopeLabel(reqF, metaCheck.meta);
+                lg.loadedAuthSig = reqAuthSig;
                 lg.stale = reqKey !== ledgerFilterKey(lg);
                 lg.error = null;
                 lg.errorCode = null;
@@ -456,14 +619,20 @@
             }
           }
         } else if (res && res.status === 200 && (!res.json || res.json.success !== false)) {
-          setErr('LEDGER_INVALID_PAYLOAD', EXTRA_ERROR_MESSAGES.LEDGER_INVALID_PAYLOAD + ' (LEDGER_INVALID_PAYLOAD)', false);
+          setErr('LEDGER_INVALID_PAYLOAD', EXTRA_ERROR_MESSAGES.LEDGER_INVALID_PAYLOAD + ' (LEDGER_INVALID_PAYLOAD)', 200);
         } else {
           var errInfo = resolveError(res, 'Không tải được nhật ký biến động tồn kho.');
-          setErr(errInfo.code, errInfo.message, Boolean(res && res.status === 401));
+          setErr(errInfo.code, errInfo.message, errInfo.status);
         }
       } catch (err) {
         if (lg.requestSeq !== seq || (err && err.name === 'AbortError')) return;
-        setErr('NETWORK_ERROR', 'Mất kết nối máy chủ khi tải nhật ký kho (NETWORK_ERROR).', false);
+        if (getAuthContextSignature() !== reqAuthSig) {
+          clearSensitiveLedgerData(lg, reqF.limit, reqF.offset);
+          clearSensitivePeriodData(pr);
+          lg.status = 'idle';
+          return;
+        }
+        setErr('NETWORK_ERROR', 'Mất kết nối máy chủ khi tải nhật ký kho (NETWORK_ERROR).', 0);
       } finally {
         if (lg.requestSeq === seq) {
           lg.loading = false;
@@ -551,25 +720,35 @@
       else if (field === 'from' || field === 'to') pr[field] = String(val == null ? '' : val).trim();
     }
 
-    function setPeriodError(pr, code, msg, statusName, needsLogin) {
+    function setPeriodError(pr, code, msg, statusName, status) {
+      var numStatus = typeof status === 'number' ? status : 0;
       pr.loading = false;
-      pr.data = null;
-      pr.needsLogin = Boolean(needsLogin);
+      clearSensitivePeriodData(pr);
+      pr.needsLogin = isSessionExpiredError(numStatus, code);
       pr.errorCode = code;
       pr.error = msg;
       pr.status = statusName || 'error';
+      if (isAuthOrScopeError(numStatus, code)) {
+        var lg = ensureLedgerState();
+        lg.requestSeq = toFiniteNumber(lg.requestSeq, 0) + 1;
+        abortInFlight(lg);
+        clearSensitiveLedgerData(lg);
+        lg.loading = false;
+        if (!lg.error) lg.status = 'idle';
+      }
     }
 
     function failPeriodValidation(pr, code, msg, statusName) {
       pr.requestSeq = toFiniteNumber(pr.requestSeq, 0) + 1;
       abortInFlight(pr);
-      setPeriodError(pr, code, msg, statusName || 'error', false);
+      setPeriodError(pr, code, msg, statusName || 'error', 0);
       renderView();
       return Promise.resolve(null);
     }
 
     async function loadPeriodMovements() {
       var pr = ensurePeriodState();
+      var lg = ensureLedgerState();
       var role = getCurrentStaffRole();
       if (role !== null && role !== 'ADMIN') {
         return failPeriodValidation(
@@ -604,6 +783,11 @@
         }
       }
 
+      var reqAuthSig = getAuthContextSignature();
+      if (pr.loadedAuthSig && pr.loadedAuthSig !== reqAuthSig) {
+        clearSensitivePeriodData(pr);
+        clearSensitiveLedgerData(lg);
+      }
       var seq = (pr.requestSeq = toFiniteNumber(pr.requestSeq, 0) + 1);
       abortInFlight(pr);
       pr.loading = true;
@@ -625,21 +809,28 @@
           pr.abortCtrl ? { signal: pr.abortCtrl.signal } : {}
         );
         if (pr.requestSeq !== seq) return null;
+        if (getAuthContextSignature() !== reqAuthSig) {
+          clearSensitivePeriodData(pr);
+          clearSensitiveLedgerData(lg);
+          pr.status = 'idle';
+          return null;
+        }
 
         if (res && res.ok === true) {
           if (isPlainObject(res.json) && res.json.success === false) {
             var dErr = resolveError(res, 'Không tải được báo cáo nhập/xuất theo kỳ.');
-            setPeriodError(pr, dErr.code, dErr.message, 'error', res.status === 401);
+            setPeriodError(pr, dErr.code, dErr.message, 'error', dErr.status);
             return null;
           }
           var parsed = validatePeriodPayload(res);
           if (!parsed) {
-            setPeriodError(pr, 'PERIOD_REPORT_INVALID_PAYLOAD', EXTRA_ERROR_MESSAGES.PERIOD_REPORT_INVALID_PAYLOAD + ' (PERIOD_REPORT_INVALID_PAYLOAD)', 'error', false);
+            setPeriodError(pr, 'PERIOD_REPORT_INVALID_PAYLOAD', EXTRA_ERROR_MESSAGES.PERIOD_REPORT_INVALID_PAYLOAD + ' (PERIOD_REPORT_INVALID_PAYLOAD)', 'error', 200);
             return null;
           }
           pr.data = parsed;
           pr.loaded = true;
           pr.loadedFilterKey = [sku, from, to].join('|');
+          pr.loadedAuthSig = reqAuthSig;
           pr.error = null;
           pr.errorCode = null;
           pr.needsLogin = false;
@@ -648,16 +839,22 @@
         }
 
         if (res && res.status === 200 && (!res.json || res.json.success !== false)) {
-          setPeriodError(pr, 'PERIOD_REPORT_INVALID_PAYLOAD', EXTRA_ERROR_MESSAGES.PERIOD_REPORT_INVALID_PAYLOAD + ' (PERIOD_REPORT_INVALID_PAYLOAD)', 'error', false);
+          setPeriodError(pr, 'PERIOD_REPORT_INVALID_PAYLOAD', EXTRA_ERROR_MESSAGES.PERIOD_REPORT_INVALID_PAYLOAD + ' (PERIOD_REPORT_INVALID_PAYLOAD)', 'error', 200);
           return null;
         }
 
         var sErr = resolveError(res, 'Không tải được báo cáo nhập/xuất theo kỳ.');
-        setPeriodError(pr, sErr.code, sErr.message, 'error', Boolean(res && res.status === 401));
+        setPeriodError(pr, sErr.code, sErr.message, 'error', sErr.status);
         return null;
       } catch (err) {
         if (pr.requestSeq !== seq || (err && err.name === 'AbortError')) return null;
-        setPeriodError(pr, 'NETWORK_ERROR', 'Mất kết nối máy chủ khi tải báo cáo kỳ (NETWORK_ERROR).', 'error', false);
+        if (getAuthContextSignature() !== reqAuthSig) {
+          clearSensitivePeriodData(pr);
+          clearSensitiveLedgerData(lg);
+          pr.status = 'idle';
+          return null;
+        }
+        setPeriodError(pr, 'NETWORK_ERROR', 'Mất kết nối máy chủ khi tải báo cáo kỳ (NETWORK_ERROR).', 'error', 0);
         return null;
       } finally {
         if (pr.requestSeq === seq) {
@@ -749,7 +946,7 @@
 
     function renderEntriesBody(lg, mob, vs) {
       var has = lg.items.length > 0;
-      var bScope = lg.meta ? lg.meta.balanceScope : null;
+      var bScope = lg.meta ? (lg.meta.balanceScope || (lg.meta.ledgerScope === 'SHOP_SCOPED' ? 'REDACTED' : null)) : null;
       var poolOpts = [
         '<option value=""' + (!lg.poolId ? ' selected' : '') + '>Tất cả kho</option>',
         '<option value="UNALLOCATED"' + (lg.poolId === 'UNALLOCATED' ? ' selected' : '') + '>Kho chung (chưa phân bổ)</option>',
@@ -792,11 +989,7 @@
             var typeB = '<span class="r35-badge r35-badge-pending">' + escapeHtml(r.movement_type || r.movementType || '') + '</span>';
             var skuE = escapeHtml(r.sku || '');
             var timeE = escapeHtml(formatDateTimeVn(r.created_at !== undefined ? r.created_at : r.createdAt));
-            var rawNote = r.note !== undefined ? r.note : (r.order_sn || r.batch_id || null);
-            var noteText = (rawNote === null || rawNote === undefined || rawNote === '')
-              ? (bScope === 'REDACTED' ? '— (Ẩn theo quyền)' : (r.order_sn || r.batch_id || '—'))
-              : String(rawNote);
-            var noteE = escapeHtml(noteText);
+            var noteE = escapeHtml(formatLedgerNote(r, bScope));
 
             if (mob) {
               return '<div class="r35-card r35-ledger-mcard" style="padding:10px;margin-bottom:8px">' +
@@ -945,6 +1138,7 @@
     function renderLedgerWorkspace() {
       var lg = ensureLedgerState();
       var pr = ensurePeriodState();
+      enforceAuthContextFreshness(lg, pr);
       var mob = isMobileLedgerViewport();
       ledgerLastMob = mob;
 
@@ -983,6 +1177,7 @@
       retryPeriodMovements: retryPeriodMovements,
       resetPeriodFilters: resetPeriodFilters,
       togglePeriodMobileSheet: togglePeriodMobileSheet,
+      clearSensitiveCache: clearSensitiveCache,
     };
   }
 

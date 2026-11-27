@@ -10,8 +10,8 @@
  *  4. Mobile 390x844 responsive layout & touch targets (r35-erp-mobile.css)
  *
  * Hermetic:
- *  - Real SQLite with migrations 0001..0009 applied in order.
- *  - Real Hono Worker app + real SQLite queries for new Phase B/C routes.
+ *  - Real SQLite with canonical production migrations 0001..0006, 0008..0018 (0007 skipped).
+ *  - Real Hono Worker app + real SQLite queries for auth/session controls & Phase B/C routes.
  *  - Real in-memory R2 buckets.
  *  - Isolated Chrome profile inside run-scoped temp dir (tools\SHV_TEST_ARTIFACT_LIFECYCLE.ps1).
  *  - Visible Chrome (headless: false) with DOM programmatic automation only.
@@ -366,15 +366,28 @@ const CONTROLS = [
   }
 ];
 
+const HEAD_REVISION = (() => {
+  const r = spawnSync('git', ['rev-parse', 'HEAD'], { cwd: ANALYTICS, encoding: 'utf8', windowsHide: true });
+  return r.status === 0 ? String(r.stdout || '').trim() : 'UNKNOWN';
+})();
+
 const report = {
   runId: RUN_ID,
+  revision: HEAD_REVISION,
+  surface: 'LOCAL_FIXTURE_CHROME_EMULATION',
+  realHardwareTested: false,
   startedAt: new Date().toISOString(),
   expectedControls: CONTROLS.length,
+  migrationsApplied: [],
+  migrationsSkipped: ['0007_d1_quota_indexes'],
   viewports: {},
   failures: [],
   external: [],
   httpErrors: [],
-  pageErrors: []
+  consoleErrors: [],
+  pageErrors: [],
+  expectedNegativeProbes: [],
+  expectedNegativeConsoleErrors: []
 };
 
 const fail = (msg) => {
@@ -383,6 +396,47 @@ const fail = (msg) => {
 };
 
 let server, context, sqlite;
+let activeNegativeProbe = null;
+let lastLogoutHttp = null;
+const telemetryPages = new WeakSet();
+
+async function withNegativeProbe(tag, fn) {
+  const prev = activeNegativeProbe;
+  activeNegativeProbe = tag;
+  try {
+    return await fn();
+  } finally {
+    activeNegativeProbe = prev;
+  }
+}
+
+function attachPageTelemetry(page, label) {
+  if (!page || telemetryPages.has(page)) return;
+  telemetryPages.add(page);
+  page.on('console', (msg) => {
+    if (msg.type() !== 'error') return;
+    const text = msg.text();
+    const isExpectedHttpNeg = Boolean(
+      activeNegativeProbe &&
+      /Failed to load resource: the server responded with a status of (401|403|409|503)\b/i.test(text)
+    );
+    const isExpectedOfflineLocalBridge = Boolean(
+      activeNegativeProbe === 'tiktok-local-launcher-offline' &&
+      /Failed to load resource: net::ERR_FAILED/i.test(text)
+    );
+    if (isExpectedHttpNeg || isExpectedOfflineLocalBridge) {
+      report.expectedNegativeConsoleErrors.push({ label, probe: activeNegativeProbe, text });
+    } else {
+      report.consoleErrors.push({ label, text });
+      fail(`${label}: CONSOLE_ERROR ${text}`);
+    }
+  });
+  page.on('pageerror', (e) => {
+    report.pageErrors.push(`${label}: ${e}`);
+    fail(`${label}: PAGE_ERROR ${e}`);
+  });
+}
+
 console.log(lifecycle('Create'));
 const tempDir = path.join(PROJECT_ROOT, 'output', 'test-tmp', RUN_ID);
 let exitCode = 1;
@@ -392,7 +446,7 @@ try {
   mkdirSync(EVIDENCE_DIR, { recursive: true });
 
   // -----------------------------------------------------------------------
-  // Real SQLite Setup (Migrations 0001..0009)
+  // Real SQLite Setup (Canonical Migrations 0001..0006, 0008..0018; skip 0007)
   // -----------------------------------------------------------------------
   sqlite = new DatabaseSync(':memory:');
   const migrations = [
@@ -402,20 +456,26 @@ try {
     '0004_oauth_sessions',
     '0005_marketplace_apps',
     '0006_packing_proof_index',
-    '0007_d1_quota_indexes',
     '0008_order_event_sequencing',
-    '0009_sales_inventory_tiktok_bridge'
+    '0009_sales_inventory_tiktok_bridge',
+    '0010_owner_access_and_archive',
+    '0011_order_tracking_payment',
+    '0012_order_logistics_timelines',
+    '0013_d1_perf_indexes',
+    '0014_inventory_variant_recipes',
+    '0015_inventory_pool_drafts',
+    '0016_inventory_order_reservations',
+    '0017_finance_evidence_and_events',
+    '0018_inventory_pool_runtime_activation_gate'
   ];
 
   for (const m of migrations) {
     const f = path.join(ANALYTICS, 'services/app/migrations', `${m}.sql`);
-    if (existsSync(f)) {
-      try {
-        sqlite.exec(readFileSync(f, 'utf8'));
-      } catch (e) {
-        if (m.startsWith('0001') || m.startsWith('0008') || m.startsWith('0009')) throw e;
-      }
+    if (!existsSync(f)) {
+      throw new Error(`Missing canonical migration file: ${f}`);
     }
+    sqlite.exec(readFileSync(f, 'utf8'));
+    report.migrationsApplied.push(m);
   }
 
   // Seed shops
@@ -487,7 +547,32 @@ try {
   `);
   insBridge.run('shopB', 'WAITING_USER_LOGIN', 'hu***@gmail.com', 'tiktok-shop-shopB', 'Máy tính kho HCM', Date.now(), Date.now() - 3600_000, 4, Date.now());
 
-  // Staff JWT
+  // Staff Accounts & Session Controls + Staff JWTs
+  const seedTs = Date.now();
+  sqlite.prepare(`
+    INSERT OR IGNORE INTO tenants (id, name, plan_tier, status, created_at)
+    VALUES ('inhouse_default', 'OmiHub In-House ERP', 'ENTERPRISE', 'ACTIVE', ?)
+  `).run(seedTs);
+
+  const insUser = sqlite.prepare(`
+    INSERT OR IGNORE INTO users (id, tenant_id, email, password_hash, full_name, role, allowed_shop_ids_json, status, created_at, updated_at)
+    VALUES (?, 'inhouse_default', ?, 'pbkdf2_sha256$deadbeef$deadbeef', ?, ?, '["shopA","shopB"]', 'ACTIVE', ?, ?)
+  `);
+  const insCtrl = sqlite.prepare(`
+    INSERT OR IGNORE INTO staff_session_controls (user_id, token_version, min_iat_sec, is_owner, revoked_permanently, updated_at)
+    VALUES (?, 1, 0, ?, 0, ?)
+  `);
+  const seedStaffAccount = (id, email, fullName, role, isOwner = 0) => {
+    insUser.run(id, email, fullName, role, seedTs, seedTs);
+    insCtrl.run(id, isOwner, seedTs);
+  };
+
+  seedStaffAccount('staff_click_matrix', 'matrix@test.local', 'Nhân viên ma trận ERP', 'ADMIN', 1);
+  seedStaffAccount('staff_logout_e2e', 'logout_e2e@test.local', 'Admin Logout E2E', 'ADMIN', 0);
+  for (const rName of ['ADMIN', 'WAREHOUSE_LEAD', 'PACKER', 'SHIPPER', 'CSKH', 'CASHIER', 'OPERATOR']) {
+    seedStaffAccount(`staff_${rName.toLowerCase()}`, `${rName.toLowerCase()}@test.local`, `Staff ${rName}`, rName, 0);
+  }
+
   const evidence = createR2();
   const general = createR2();
   const env = {
@@ -501,15 +586,25 @@ try {
     ENVIRONMENT: 'test'
   };
 
-  const jwt = await new StaffAuthService(JWT_SECRET).issueJwt({
+  const authService = new StaffAuthService(JWT_SECRET);
+  const jwt = await authService.issueJwt({
     id: 'staff_click_matrix',
     email: 'matrix@test.local',
     fullName: 'Nhân viên ma trận ERP',
     role: 'ADMIN',
     allowedShopIds: ['shopA', 'shopB'],
     status: 'ACTIVE',
-    createdAt: Date.now()
-  });
+    createdAt: seedTs
+  }, { tv: 1, sv: 1 });
+  const logoutJwt = await authService.issueJwt({
+    id: 'staff_logout_e2e',
+    email: 'logout_e2e@test.local',
+    fullName: 'Admin Logout E2E',
+    role: 'ADMIN',
+    allowedShopIds: ['shopA', 'shopB'],
+    status: 'ACTIVE',
+    createdAt: seedTs
+  }, { tv: 1, sv: 1 });
 
   // -----------------------------------------------------------------------
   // Local Static HTTP Server
@@ -952,6 +1047,45 @@ try {
             })
           });
         }
+        if (skuParam === '__ERR401__') {
+          return route.fulfill({
+            status: 401,
+            contentType: 'application/json',
+            body: JSON.stringify({
+              success: false,
+              error: { code: 'UNAUTHORIZED', message: 'Session revoked' }
+            })
+          });
+        }
+        if (skuParam === '__REDACTED_MALICIOUS__') {
+          return route.fulfill({
+            status: 200,
+            contentType: 'application/json',
+            body: JSON.stringify({
+              success: true,
+              data: [
+                {
+                  created_at: 1732550000000,
+                  sku: '__REDACTED_MALICIOUS__',
+                  pool_id: null,
+                  movement_type: 'FULFILL_DEDUCT',
+                  delta_physical: -2,
+                  delta_reserved: -1,
+                  physical_after: 987654,
+                  reserved_after: 123456,
+                  note: 'PRIVATE_NOTE_SENTINEL',
+                  order_sn: 'ORD_SECRET_99',
+                  idempotency_key: 'IDEM_SECRET'
+                }
+              ],
+              meta: {
+                ledgerScope: 'SHOP_SCOPED',
+                balanceScope: 'REDACTED',
+                ledgerPage: { limit: limitVal, offset: offsetVal, hasMore: false, nextOffset: null, limitReached: false }
+              }
+            })
+          });
+        }
         if (skuParam === '__MALFORMED200__') {
           return route.fulfill({
             status: 200,
@@ -1168,6 +1302,32 @@ try {
             })
           });
         }
+        if (skuParam === '__MALFORMED_PERIOD__') {
+          return route.fulfill({
+            status: 200,
+            contentType: 'application/json',
+            body: JSON.stringify({
+              success: true,
+              data: {
+                sku: skuParam,
+                fromEpochMs: 1730394000000,
+                toEpochMs: 1732986000000,
+                period: { from: fromParam || '2026-11-01', toExclusive: toParam || '2026-12-01', timeZone: 'Asia/Ho_Chi_Minh' },
+                scope: 'GLOBAL_SKU',
+                status: 'OBSERVED_MOVEMENTS_ONLY',
+                ledgerRows: 2,
+                openingPhysical: 777,
+                closingPhysical: 778,
+                openingReserved: 0,
+                closingReserved: 0,
+                closingAvailable: 778,
+                coverageVerified: true,
+                observedBoundary: { state: 'RECORDED_CHAIN_CONSISTENT', beforeFirstPhysical: 777, beforeFirstReserved: 0, afterLastPhysical: 778, afterLastReserved: 0, discontinuities: 0 },
+                totals: { receipts: 1, fulfilled: 0, returns: 0, adjustmentIn: 0, adjustmentOut: 0, reservedAdded: 0, reservedReleased: 0, physicalDelta: 1, reservedDelta: 0 }
+              }
+            })
+          });
+        }
         const isGap = skuParam === '__GAP__';
         return route.fulfill({
           status: 200,
@@ -1342,13 +1502,19 @@ try {
       response.headers.forEach((v, k) => {
         headers[k] = v;
       });
+      const respBuf = Buffer.from(await response.arrayBuffer());
+      if (pathname === '/api/v1/auth/logout' && method === 'POST') {
+        let parsedLogout = null;
+        try { parsedLogout = JSON.parse(respBuf.toString('utf8')); } catch { parsedLogout = null; }
+        lastLogoutHttp = { status: response.status, body: parsedLogout };
+      }
       if (response.status >= 500) {
-        report.httpErrors.push({ url: req.url(), status: response.status });
+        report.httpErrors.push({ method, url: req.url(), status: response.status });
       }
       return route.fulfill({
         status: response.status,
         headers,
-        body: Buffer.from(await response.arrayBuffer())
+        body: respBuf
       });
     }
 
@@ -1357,6 +1523,9 @@ try {
     }
     if (u.protocol === 'data:' || u.protocol === 'blob:') return route.continue();
 
+    if (u.origin === 'http://127.0.0.1:19510') {
+      report.expectedNegativeProbes.push({ name: 'tiktok-local-launcher-offline', url: req.url() });
+    }
     report.external.push(req.url());
     return route.abort();
   });
@@ -1462,18 +1631,25 @@ try {
 
       const before = await effectsOf(page);
 
-      if (c.action === 'select-shop-A') {
-        await loc.selectOption('shopA');
-      } else if (c.action === 'type-search-inv') {
-        await loc.fill('H148');
-        await loc.dispatchEvent('input');
-      } else if (c.action === 'verify-retired-csv-absent') {
-        // Negative assertion evaluated cleanly in c.effect without clicking a retired modal trigger
-      } else {
-        await loc.click({ timeout: 4000 });
-      }
+      const runClickAndWait = async () => {
+        if (c.action === 'select-shop-A') {
+          await loc.selectOption('shopA');
+        } else if (c.action === 'type-search-inv') {
+          await loc.fill('H148');
+          await loc.dispatchEvent('input');
+        } else if (c.action === 'verify-retired-csv-absent') {
+          // Negative assertion evaluated cleanly in c.effect without clicking a retired modal trigger
+        } else {
+          await loc.click({ timeout: 4000 });
+        }
+        await page.waitForTimeout(400);
+      };
 
-      await page.waitForTimeout(400);
+      if (vp === 'desktop' && (c.id === 'T01' || c.id === 'T04')) {
+        await withNegativeProbe('tiktok-local-launcher-offline', runClickAndWait);
+      } else {
+        await runClickAndWait();
+      }
       const after = await effectsOf(page);
       rec.toast = after.toastText;
 
@@ -1498,18 +1674,14 @@ try {
     const results = [];
     report.viewports[vp] = results;
     const page = context.pages()[0] ?? (await context.newPage());
+    attachPageTelemetry(page, vp);
     await page.setViewportSize(size);
 
     calls = [];
     page.removeAllListeners('request');
-    page.removeAllListeners('pageerror');
     page.on('dialog', async (d) => { await d.accept().catch(() => {}); });
     page.on('request', (r) => {
       if (r.url().startsWith(API_ORIGIN)) calls.push(`${r.method()} ${r.url()}`);
-    });
-    page.on('pageerror', (e) => {
-      report.pageErrors.push(`${vp}: ${e}`);
-      fail(`${vp}: PAGE_ERROR ${e}`);
     });
 
     await page.goto(`${origin}/dashboard.html`, { waitUntil: 'domcontentloaded' });
@@ -1566,6 +1738,7 @@ try {
     report.ledgerMatrix = ledgerReport;
 
     const page = context.pages()[0] ?? (await context.newPage());
+    attachPageTelemetry(page, 'ledgerMatrix');
     const openLedgerAt = async (size) => {
       await page.setViewportSize(size);
       await page.waitForTimeout(250);
@@ -1602,16 +1775,24 @@ try {
     }
     await page.screenshot({ path: path.join(EVIDENCE_DIR, 'ledger-desktop-1366.png'), fullPage: false });
 
-    const runSkuProbe = async (token) => {
-      await page.evaluate(async (tok) => {
-        window.OmiHubWarehouseInventory.setLedgerFilter('sku', tok);
-        await window.OmiHubWarehouseInventory.loadLedger();
-      }, token);
-      await page.waitForTimeout(200);
+    const runSkuProbe = async (token, negativeTag = null) => {
+      const execProbe = async () => {
+        await page.evaluate(async (tok) => {
+          window.OmiHubWarehouseInventory.setLedgerFilter('sku', tok);
+          await window.OmiHubWarehouseInventory.loadLedger();
+        }, token);
+        await page.waitForTimeout(200);
+      };
+      if (negativeTag) {
+        await withNegativeProbe(negativeTag, execProbe);
+      } else {
+        await execProbe();
+      }
       return page.evaluate(() => ({
         state: document.getElementById('r35-ledger-workspace-panel')?.getAttribute('data-state') || null,
         errText: document.getElementById('r35-ledger-error')?.innerText || '',
         hasRetry: Boolean(document.getElementById('r35-btn-ledger-retry')),
+        hasRelogin: Boolean(document.getElementById('r35-btn-ledger-relogin')),
         hasStale: Boolean(document.getElementById('r35-ledger-stale-banner')),
         bodyText: document.getElementById('r35-ledger-workspace-panel')?.innerText || '',
         xssFlag: window.__xss ?? null,
@@ -1623,7 +1804,7 @@ try {
     ledgerReport.failClosedChecks.empty200 = probeEmpty.state === 'loaded-empty' && !probeEmpty.errText;
     if (!ledgerReport.failClosedChecks.empty200) fail(`ledger __EMPTY__ check failed: ${JSON.stringify(probeEmpty)}`);
 
-    const probe503Schema = await runSkuProbe('__ERR503_SCHEMA__');
+    const probe503Schema = await runSkuProbe('__ERR503_SCHEMA__', 'ledger-503-schema');
     ledgerReport.failClosedChecks.err503Schema =
       probe503Schema.state === 'error' &&
       probe503Schema.errText.includes('LEDGER_POOL_SCHEMA_UNAVAILABLE') &&
@@ -1631,16 +1812,16 @@ try {
       !probe503Schema.bodyText.includes('Chưa có giao dịch biến động tồn kho phù hợp bộ lọc.');
     if (!ledgerReport.failClosedChecks.err503Schema) fail(`ledger __ERR503_SCHEMA__ check failed: ${JSON.stringify(probe503Schema)}`);
 
-    const probe503Read = await runSkuProbe('__ERR503_READ__');
+    const probe503Read = await runSkuProbe('__ERR503_READ__', 'ledger-503-read');
     ledgerReport.failClosedChecks.err503Read =
       probe503Read.state === 'error' &&
       probe503Read.errText.includes('LEDGER_READ_UNAVAILABLE') &&
       probe503Read.hasRetry;
     if (!ledgerReport.failClosedChecks.err503Read) fail(`ledger __ERR503_READ__ check failed: ${JSON.stringify(probe503Read)}`);
 
-    const probe403 = await runSkuProbe('__ERR403__');
+    const probe403 = await runSkuProbe('__ERR403__', 'ledger-403-empty');
     ledgerReport.failClosedChecks.err403 =
-      probe403.state === 'error' && probe403.errText.includes('FORBIDDEN') && probe403.hasRetry;
+      probe403.state === 'error' && probe403.errText.includes('FORBIDDEN') && probe403.hasRetry && !probe403.hasRelogin;
     if (!ledgerReport.failClosedChecks.err403) fail(`ledger __ERR403__ check failed: ${JSON.stringify(probe403)}`);
 
     const probeMalformed = await runSkuProbe('__MALFORMED200__');
@@ -1659,7 +1840,7 @@ try {
 
     await page.locator('#r35-btn-ledger-reset').click();
     await page.waitForTimeout(300);
-    const probeStale = await runSkuProbe('__ERR503_READ__');
+    const probeStale = await runSkuProbe('__ERR503_READ__', 'ledger-503-stale');
     ledgerReport.failClosedChecks.staleOnError =
       probeStale.state === 'stale' && probeStale.hasStale && Boolean(probeStale.errText) && probeStale.hasRetry;
     if (!ledgerReport.failClosedChecks.staleOnError) fail(`ledger stale-on-error check failed: ${JSON.stringify(probeStale)}`);
@@ -1674,6 +1855,19 @@ try {
     ledgerReport.failClosedChecks.desktopRecover =
       recoveredDesktop.state === 'loaded' && !recoveredDesktop.hasErr && !recoveredDesktop.hasStale && recoveredDesktop.hasSeedSku;
     if (!ledgerReport.failClosedChecks.desktopRecover) fail(`ledger desktop recover failed: ${JSON.stringify(recoveredDesktop)}`);
+
+    // P1-01 Browser Check (403 wipe on active ledger; 401 session-expiry redirect runs isolated in Section H after shared tabs close)
+    const probe403AfterLoaded = await runSkuProbe('__ERR403__', 'ledger-p101-loaded-to-403');
+    ledgerReport.failClosedChecks.p101WipeOn403 =
+      probe403AfterLoaded.state === 'error' &&
+      !probe403AfterLoaded.hasStale &&
+      !probe403AfterLoaded.hasRelogin &&
+      !probe403AfterLoaded.bodyText.includes('H148_DEN') &&
+      !probe403AfterLoaded.bodyText.includes('Khởi tạo ban đầu');
+    if (!ledgerReport.failClosedChecks.p101WipeOn403) fail(`ledger P1-01 wipe-on-403 failed: ${JSON.stringify(probe403AfterLoaded)}`);
+    await page.locator('#r35-btn-ledger-reset').click();
+    await page.waitForTimeout(300);
+    ledgerReport.failClosedChecks.p101WipeOn401 = false;
 
     const d1920 = await openLedgerAt({ width: 1920, height: 1080 });
     ledgerReport.desktop1920 = d1920;
@@ -1730,8 +1924,10 @@ try {
       if (key === 'mobile390') {
         await page.screenshot({ path: path.join(EVIDENCE_DIR, 'ledger-mobile-390-sheet.png'), fullPage: false });
         await page.locator('#r35-ledger-sku-filter').fill('__ERR503_READ__');
-        await page.locator('#r35-btn-ledger-mobile-apply').click();
-        await page.waitForTimeout(300);
+        await withNegativeProbe('ledger-mobile-503-stale', async () => {
+          await page.locator('#r35-btn-ledger-mobile-apply').click();
+          await page.waitForTimeout(300);
+        });
         const mobErr = await page.evaluate(() => ({
           state: document.getElementById('r35-ledger-workspace-panel')?.getAttribute('data-state') || null,
           hasErr: Boolean(document.getElementById('r35-ledger-error')),
@@ -1795,6 +1991,14 @@ try {
     }
     ledgerReport.failClosedChecks.redactedNull = true;
 
+    const probeRedactMalDesktop = await runSkuProbe('__REDACTED_MALICIOUS__');
+    const redLeakDesk = ['987654', '987.654', '987,654', '123456', 'PRIVATE_NOTE_SENTINEL', 'ORD_SECRET_99']
+      .filter((s) => probeRedactMalDesktop.bodyText.includes(s));
+    if (!probeRedactMalDesktop.bodyText.includes('— (Ẩn theo quyền)') || redLeakDesk.length > 0) {
+      fail(`ledger P1-02 desktop malicious REDACTED leak: ${JSON.stringify({ redLeakDesk, probeRedactMalDesktop })}`);
+    }
+    ledgerReport.failClosedChecks.p102RedactedDesktop = true;
+
     await runSkuProbe('__LIMIT_REACHED__');
     const nextDisabledAtCap = await page.locator('#r35-btn-ledger-next').isDisabled();
     const limBannerPresent = await page.locator('#r35-ledger-limit-reached-banner').count();
@@ -1834,10 +2038,30 @@ try {
     }
     await page.screenshot({ path: path.join(EVIDENCE_DIR, 'period-desktop-1366.png'), fullPage: false });
 
-    // 409 REPORT_PERIOD_TOO_DENSE clears partial totals completely
-    await page.locator('#r35-period-sku-input').fill('__DENSE409__');
+    // P1-03 Browser Check: malformed observed period payload (coverageVerified=true + openingPhysical=777) MUST fail closed & clear table
+    await page.locator('#r35-period-sku-input').fill('__MALFORMED_PERIOD__');
     await page.locator('#r35-btn-period-load').click();
     await page.waitForSelector('#r35-period-error', { state: 'visible', timeout: 5000 });
+    const p103MalformedCheck = await page.evaluate(() => ({
+      err: document.getElementById('r35-period-error')?.innerText || '',
+      desktopTable: document.querySelectorAll('#r35-period-report-desktop-table').length,
+      bodyText: document.getElementById('r35-ledger-workspace-panel')?.innerText || ''
+    }));
+    if (
+      !p103MalformedCheck.err.includes('PERIOD_REPORT_INVALID_PAYLOAD') ||
+      p103MalformedCheck.desktopTable !== 0 ||
+      p103MalformedCheck.bodyText.includes('777')
+    ) {
+      fail(`period P1-03 malformed contract check failed: ${JSON.stringify(p103MalformedCheck)}`);
+    }
+    ledgerReport.failClosedChecks.p103MalformedPeriod = true;
+
+    // 409 REPORT_PERIOD_TOO_DENSE clears partial totals completely
+    await page.locator('#r35-period-sku-input').fill('__DENSE409__');
+    await withNegativeProbe('period-409-dense', async () => {
+      await page.locator('#r35-btn-period-load').click();
+      await page.waitForSelector('#r35-period-error', { state: 'visible', timeout: 5000 });
+    });
     const denseErrCheck = await page.evaluate(() => ({
       err: document.getElementById('r35-period-error')?.innerText || '',
       desktopTable: document.querySelectorAll('#r35-period-report-desktop-table').length
@@ -1874,7 +2098,18 @@ try {
       fail(`period mobile check failed: ${JSON.stringify(periodMobile)}`);
     }
     await page.screenshot({ path: path.join(EVIDENCE_DIR, 'period-mobile-390.png'), fullPage: false });
-    ledgerReport.periodReportChecks = { desktop: true, dense409: true, mobile390: true };
+    ledgerReport.periodReportChecks = { desktop: true, malformedP103: true, dense409: true, mobile390: true };
+
+    // P1-02 Mobile 390x844 malicious REDACTED check
+    await page.evaluate(() => { window.OmiHubWarehouseInventory?.setLedgerSubTab?.('entries'); });
+    await page.waitForTimeout(150);
+    const probeRedactMalMobile = await runSkuProbe('__REDACTED_MALICIOUS__');
+    const redLeakMob = ['987654', '987.654', '987,654', '123456', 'PRIVATE_NOTE_SENTINEL', 'ORD_SECRET_99']
+      .filter((s) => probeRedactMalMobile.bodyText.includes(s));
+    if (!probeRedactMalMobile.bodyText.includes('— (Ẩn theo quyền)') || redLeakMob.length > 0) {
+      fail(`ledger P1-02 mobile malicious REDACTED leak: ${JSON.stringify({ redLeakMob, probeRedactMalMobile })}`);
+    }
+    ledgerReport.failClosedChecks.p102RedactedMobile = true;
 
     await page.setViewportSize({ width: 1366, height: 768 });
     await page.evaluate(async () => {
@@ -1897,11 +2132,15 @@ try {
       keyboard: null,
       deepLinks: null,
       roles: {},
-      logout: null
+      logout: null,
+      tabletPortrait768: null,
+      tabletLandscape1024: null,
+      tabletToastDiagnostic: {}
     };
     report.outerShellChecks = shellChecks;
 
     const page = await context.newPage();
+    attachPageTelemetry(page, 'outerShell');
     try {
       await page.setViewportSize({ width: 1366, height: 768 });
       await page.goto(`${origin}/dashboard`, { waitUntil: 'domcontentloaded' });
@@ -2138,7 +2377,6 @@ try {
     }
 
     // E. All 7 roles server-authenticated shell in Mobile (375) + Desktop (1366)
-    const authService = new StaffAuthService(JWT_SECRET);
     const roleList = ['ADMIN', 'WAREHOUSE_LEAD', 'PACKER', 'SHIPPER', 'CSKH', 'CASHIER', 'OPERATOR'];
     for (const rName of roleList) {
       const rJwt = await authService.issueJwt({
@@ -2148,9 +2386,10 @@ try {
         role: rName,
         allowedShopIds: ['shopA', 'shopB'],
         status: 'ACTIVE',
-        createdAt: Date.now()
-      });
+        createdAt: seedTs
+      }, { tv: 1, sv: 1 });
       const rPage = await context.newPage();
+      attachPageTelemetry(rPage, `role-${rName}`);
       try {
         await rPage.addInitScript((tok) => {
           window.localStorage.setItem('omihub_staff_token', tok);
@@ -2230,28 +2469,229 @@ try {
       }
     }
 
-    // F. Isolated Mobile Logout -> /login
+    // Restore ADMIN token before Tablet checks on `page` (7-role loop ended with OPERATOR in shared localStorage)
+    await page.evaluate((tok) => {
+      window.localStorage.setItem('omihub_staff_token', tok);
+    }, jwt);
+
+    // G. Tablet Portrait (768x1024) & Tablet Landscape (1024x768) + QA-R39-005 Toast Diagnostic
+    const measureToastDiag = async () => {
+      await page.evaluate(() => {
+        const tc = document.getElementById('toast-container');
+        if (tc) tc.innerHTML = '';
+        if (typeof window.showToast === 'function') {
+          window.showToast('Chẩn đoán Toast 1/2 (Tablet)');
+          window.showToast('Chẩn đoán Toast 2/2 (Tablet)');
+        }
+      });
+      await page.waitForTimeout(150);
+      return page.evaluate(() => {
+        const toasts = Array.from(document.querySelectorAll('#toast-container .toast'));
+        const hdr = document.querySelector('.mobile-header') || document.querySelector('.top-bar');
+        const logoutBtn = document.getElementById('btn-mobile-header-logout') || document.getElementById('btn-desktop-logout');
+        const loadBtn = document.getElementById('r35-btn-ledger-load') || document.getElementById('r35-btn-period-load');
+        const ov = (a, b) => Boolean(a && b && a.left < b.right && a.right > b.left && a.top < b.bottom && a.bottom > b.top);
+        const hr = hdr ? hdr.getBoundingClientRect() : null;
+        const lr = logoutBtn && getComputedStyle(logoutBtn).display !== 'none' ? logoutBtn.getBoundingClientRect() : null;
+        const br = loadBtn && getComputedStyle(loadBtn).display !== 'none' ? loadBtn.getBoundingClientRect() : null;
+        const overlapsHeader = toasts.some((t) => ov(t.getBoundingClientRect(), hr));
+        const overlapsLogout = toasts.some((t) => ov(t.getBoundingClientRect(), lr));
+        const overlapsLoadBtn = toasts.some((t) => ov(t.getBoundingClientRect(), br));
+        const tc = document.getElementById('toast-container');
+        if (tc) tc.innerHTML = '';
+        return { toastCount: toasts.length, overlapsHeader, overlapsLogout, overlapsLoadBtn };
+      });
+    };
+
+    // 768x1024 Portrait -> mobile surface
+    await page.setViewportSize({ width: 768, height: 1024 });
+    await page.evaluate(async () => {
+      if (typeof window.switchMainView === 'function') window.switchMainView('view-product-list', 'Sản phẩm kho');
+      if (window.OmiHubWarehouseInventory?.setWorkspace) await window.OmiHubWarehouseInventory.setWorkspace('ledger');
+    });
+    await page.waitForSelector('#r35-ledger-mobile-cards', { state: 'visible', timeout: 8000 });
+    await page.waitForTimeout(200);
+    shellChecks.tabletToastDiagnostic.portrait768 = await measureToastDiag();
+    shellChecks.tabletPortrait768 = await page.evaluate(() => ({
+      vw: window.innerWidth,
+      vh: window.innerHeight,
+      outerSurface: document.body.getAttribute('data-shell-surface'),
+      ledgerSurface: document.getElementById('r35-ledger-workspace-panel')?.getAttribute('data-ledger-surface'),
+      scrollWidth: document.documentElement.scrollWidth,
+      mobileCardsCount: document.querySelectorAll('#r35-ledger-mobile-cards').length,
+      desktopTableCount: document.querySelectorAll('#r35-ledger-table').length,
+      dupIdsCount: (() => {
+        const ids = Array.from(document.querySelectorAll('[id]')).map((n) => n.id);
+        return ids.filter((id, idx) => ids.indexOf(id) !== idx).length;
+      })()
+    }));
+    if (
+      shellChecks.tabletPortrait768.outerSurface !== 'mobile' ||
+      shellChecks.tabletPortrait768.ledgerSurface !== 'mobile' ||
+      shellChecks.tabletPortrait768.scrollWidth > 770 ||
+      shellChecks.tabletPortrait768.mobileCardsCount !== 1 ||
+      shellChecks.tabletPortrait768.desktopTableCount !== 0 ||
+      shellChecks.tabletPortrait768.dupIdsCount > 0
+    ) {
+      fail(`tablet portrait 768x1024 check failed: ${JSON.stringify(shellChecks.tabletPortrait768)}`);
+    }
+    await page.screenshot({ path: path.join(EVIDENCE_DIR, 'shell-tablet-portrait-768x1024.png'), fullPage: false });
+
+    // 1024x768 Landscape -> outer shell uses mobile breakpoint (<=1024) while ledger table uses desktop (>768) per P2-01 accepted by design
+    await page.setViewportSize({ width: 1024, height: 768 });
+    await page.waitForTimeout(250);
+    await page.waitForSelector('#r35-ledger-table', { state: 'visible', timeout: 8000 });
+    shellChecks.tabletToastDiagnostic.landscape1024 = await measureToastDiag();
+    shellChecks.tabletLandscape1024 = await page.evaluate(() => ({
+      vw: window.innerWidth,
+      vh: window.innerHeight,
+      outerSurface: document.body.getAttribute('data-shell-surface'),
+      ledgerSurface: document.getElementById('r35-ledger-workspace-panel')?.getAttribute('data-ledger-surface'),
+      scrollWidth: document.documentElement.scrollWidth,
+      mobileCardsCount: document.querySelectorAll('#r35-ledger-mobile-cards').length,
+      desktopTableCount: document.querySelectorAll('#r35-ledger-table').length,
+      dupIdsCount: (() => {
+        const ids = Array.from(document.querySelectorAll('[id]')).map((n) => n.id);
+        return ids.filter((id, idx) => ids.indexOf(id) !== idx).length;
+      })()
+    }));
+    if (
+      shellChecks.tabletLandscape1024.outerSurface !== 'mobile' ||
+      shellChecks.tabletLandscape1024.ledgerSurface !== 'desktop' ||
+      shellChecks.tabletLandscape1024.scrollWidth > 1026 ||
+      shellChecks.tabletLandscape1024.desktopTableCount !== 1 ||
+      shellChecks.tabletLandscape1024.mobileCardsCount !== 0 ||
+      shellChecks.tabletLandscape1024.dupIdsCount > 0
+    ) {
+      fail(`tablet landscape 1024x768 check failed: ${JSON.stringify(shellChecks.tabletLandscape1024)}`);
+    }
+    await page.screenshot({ path: path.join(EVIDENCE_DIR, 'shell-tablet-landscape-1024x768.png'), fullPage: false });
+    } finally {
+      await page.close();
+    }
+
+    // F. Isolated Mobile Logout -> /login + Real Hono/SQLite Session Revocation (QA-R39-001)
     const loPage = await context.newPage();
+    attachPageTelemetry(loPage, 'logoutE2E');
     try {
+      await loPage.addInitScript((tok) => {
+        if (!window.sessionStorage.getItem('shv_skip_autologin') && !window.location.pathname.startsWith('/login')) {
+          window.localStorage.setItem('omihub_staff_token', tok);
+        }
+      }, logoutJwt);
       await loPage.setViewportSize({ width: 375, height: 812 });
       await loPage.goto(`${origin}/dashboard`, { waitUntil: 'domcontentloaded' });
       await loPage.waitForSelector('body[data-shell-ready="true"]', { timeout: 15000 });
       await loPage.waitForSelector('#btn-mobile-header-logout', { state: 'visible', timeout: 12000 });
+      const tvBefore = sqlite.prepare("SELECT token_version FROM staff_session_controls WHERE user_id='staff_logout_e2e'").get()?.token_version ?? null;
+      lastLogoutHttp = null;
       await loPage.evaluate(() => { window.sessionStorage.setItem('shv_skip_autologin', '1'); });
-      await Promise.all([
-        loPage.waitForURL((u) => new URL(u).pathname === '/login', { timeout: 10000 }),
-        loPage.locator('#btn-mobile-header-logout').click()
-      ]);
+      await withNegativeProbe('post-logout-login-me-401', async () => {
+        await Promise.all([
+          loPage.waitForURL((u) => new URL(u).pathname === '/login', { timeout: 10000 }),
+          loPage.locator('#btn-mobile-header-logout').click()
+        ]);
+        await loPage.waitForTimeout(250);
+      });
       const tokLeft = await loPage.evaluate(() => window.localStorage.getItem('omihub_staff_token'));
-      shellChecks.logout = { url: loPage.url(), tokLeft };
-      if (new URL(loPage.url()).pathname !== '/login' || tokLeft !== null) {
-        fail(`mobile logout redirect check failed: ${JSON.stringify(shellChecks.logout)}`);
+      const tvAfter = sqlite.prepare("SELECT token_version FROM staff_session_controls WHERE user_id='staff_logout_e2e'").get()?.token_version ?? null;
+      const replayAppShell = await app.fetch(
+        new Request(`${API_ORIGIN}/api/v1/auth/app-shell`, { headers: { Authorization: `Bearer ${logoutJwt}` } }),
+        env
+      );
+      const replayLedger = await app.fetch(
+        new Request(`${API_ORIGIN}/api/v1/inventory/ledger?limit=5`, { headers: { Authorization: `Bearer ${logoutJwt}` } }),
+        env
+      );
+      report.expectedNegativeProbes.push(
+        { name: 'revoked-jwt-replay-app-shell', expectedStatus: 401, observedStatus: replayAppShell.status },
+        { name: 'revoked-jwt-replay-ledger', expectedStatus: 401, observedStatus: replayLedger.status }
+      );
+      shellChecks.logout = {
+        url: loPage.url(),
+        tokLeft,
+        logoutHttpStatus: lastLogoutHttp?.status ?? null,
+        loggedOut: lastLogoutHttp?.body?.data?.loggedOut === true,
+        tvBefore,
+        tvAfter,
+        revokedReplayAppShellStatus: replayAppShell.status,
+        revokedReplayLedgerStatus: replayLedger.status
+      };
+      if (
+        new URL(loPage.url()).pathname !== '/login' ||
+        tokLeft !== null ||
+        lastLogoutHttp?.status !== 200 ||
+        lastLogoutHttp?.body?.success !== true ||
+        lastLogoutHttp?.body?.data?.loggedOut !== true ||
+        tvBefore !== 1 ||
+        tvAfter !== 2 ||
+        replayAppShell.status !== 401 ||
+        replayLedger.status !== 401
+      ) {
+        fail(`mobile logout + revocation check failed: ${JSON.stringify(shellChecks.logout)}`);
       }
     } finally {
       await loPage.close();
     }
+
+    // H. Isolated P1-01 200 GLOBAL -> 401 Wipe + Session-Expiry Redirect Check (runs last after shared tabs close)
+    const p401Page = await context.newPage();
+    attachPageTelemetry(p401Page, 'p101-401');
+    try {
+      await p401Page.setViewportSize({ width: 1366, height: 768 });
+      await p401Page.goto(`${origin}/dashboard`, { waitUntil: 'domcontentloaded' });
+      await p401Page.waitForSelector('body[data-shell-ready="true"]', { timeout: 15000 });
+      await p401Page.evaluate(async () => {
+        if (typeof switchMainView === 'function') switchMainView('view-product-list', 'Sản phẩm kho');
+        if (window.OmiHubWarehouseInventory?.setWorkspace) {
+          await window.OmiHubWarehouseInventory.setWorkspace('ledger');
+        }
+      });
+      await p401Page.waitForSelector('#r35-ledger-table', { state: 'visible', timeout: 8000 });
+      await p401Page.waitForFunction(
+        () => (document.getElementById('r35-ledger-table')?.innerText || '').includes('H148_DEN'),
+        null,
+        { timeout: 6000 }
+      );
+      await p401Page.evaluate(() => { window.sessionStorage.setItem('shv_skip_autologin', '1'); });
+      await withNegativeProbe('ledger-p101-loaded-to-401', async () => {
+        await p401Page.evaluate(() => {
+          window.OmiHubWarehouseInventory.setLedgerFilter('sku', '__ERR401__');
+          window.OmiHubWarehouseInventory.loadLedger();
+        });
+        await p401Page.waitForURL((u) => new URL(u).pathname === '/login', { timeout: 10000 });
+        await p401Page.waitForTimeout(250);
+      });
+      const p401Check = await p401Page.evaluate(() => ({
+        pathname: window.location.pathname,
+        tokLeft: window.localStorage.getItem('omihub_staff_token'),
+        bodyText: document.body?.innerText || ''
+      }));
+      const p401Cleared = !p401Check.bodyText.includes('H148_DEN') && !p401Check.bodyText.includes('Khởi tạo ban đầu');
+      if (report.ledgerMatrix) {
+        report.ledgerMatrix.p101RedirectOn401 = {
+          pathname: p401Check.pathname,
+          tokLeft: p401Check.tokLeft,
+          sensitiveCleared: p401Cleared
+        };
+        report.ledgerMatrix.failClosedChecks.p101WipeOn401 =
+          p401Check.pathname === '/login' &&
+          p401Check.tokLeft === null &&
+          p401Cleared;
+        report.ledgerMatrix.parityPass =
+          Boolean(report.ledgerMatrix.desktop1366?.surface === 'desktop') &&
+          Boolean(report.ledgerMatrix.desktop1920?.surface === 'desktop') &&
+          Boolean(report.ledgerMatrix.mobile375?.surface === 'mobile') &&
+          Boolean(report.ledgerMatrix.mobile390?.surface === 'mobile') &&
+          Boolean(report.ledgerMatrix.mobile430?.surface === 'mobile') &&
+          Object.values(report.ledgerMatrix.failClosedChecks).every(Boolean) &&
+          report.ledgerMatrix.xssBlocked;
+      }
+      if (!(p401Check.pathname === '/login' && p401Check.tokLeft === null && p401Cleared)) {
+        fail(`ledger P1-01 wipe-on-401 failed: ${JSON.stringify({ pathname: p401Check.pathname, tokLeft: p401Check.tokLeft, p401Cleared })}`);
+      }
     } finally {
-      await page.close();
+      await p401Page.close();
     }
   }
   await runOuterShellMatrix();
@@ -2296,6 +2736,15 @@ try {
 
   if (report.summary.stubToastOnly > 0 && !ALLOW_TOAST_STUBS) {
     fail(`STUB_TOAST_ONLY detected: ${report.summary.stubToastOnly} (must be 0)`);
+  }
+  if (report.httpErrors.length > 0) {
+    fail(`Unexpected HTTP >=500 errors detected: ${JSON.stringify(report.httpErrors)}`);
+  }
+  if (report.consoleErrors.length > 0) {
+    fail(`Unexpected browser console errors detected: ${report.consoleErrors.length}`);
+  }
+  if (report.pageErrors.length > 0) {
+    fail(`Uncaught browser page errors detected: ${report.pageErrors.length}`);
   }
 
   exitCode = report.failures.length === 0 ? 0 : 1;
