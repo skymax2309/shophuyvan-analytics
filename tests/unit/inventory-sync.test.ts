@@ -2034,6 +2034,61 @@ describe('R39 Criterion A: Pool Runtime Activation Gate & Invariant Enforcement'
     return { raw, db, poolService, skuMapping, ledger, app };
   }
 
+  it('upgrades the production migration baseline without replaying 0007 or activating stock pools', () => {
+    const raw = new DatabaseSync(':memory:');
+    try {
+      raw.exec('PRAGMA foreign_keys=ON');
+      const dir = new URL('../../services/app/migrations/', import.meta.url);
+      const files = readdirSync(dir).filter(f => /^\d{4}_.*\.sql$/.test(f)).sort();
+      const baseline = files.filter(f => Number(f.slice(0,4)) <= 16 && !f.startsWith('0007_'));
+      assert.deepEqual(baseline.map(f => Number(f.slice(0,4))), [1,2,3,4,5,6,8,9,10,11,12,13,14,15,16]);
+      const targets = files.filter(f => /^001[78]_/.test(f));
+      assert.deepEqual(targets, ['0017_finance_evidence_and_events.sql','0018_inventory_pool_runtime_activation_gate.sql']);
+      for (const file of baseline) raw.exec(readFileSync(new URL(file, dir), 'utf8'));
+      raw.exec(`
+        CREATE TABLE d1_migrations(id INTEGER PRIMARY KEY, name TEXT NOT NULL UNIQUE);
+        INSERT INTO inventory(id,sku,product_name,stock_quantity,reserved_quantity,updated_at)
+        VALUES ('migration-fixture','MIGRATION_SKU','Migration fixture',3,0,1);
+        INSERT INTO orders(id,shop_id,order_sn,channel,status,warehouse_status,total_amount,created_at,updated_at)
+        VALUES ('migration-order','fixture-shop','fixture-order','shopee','READY_TO_SHIP','CHO_DONG_GOI',100000,1,1);
+        INSERT INTO order_financials(order_sn,shop_id,channel,settlement_status,updated_at)
+        VALUES ('fixture-order','fixture-shop','shopee','PENDING',1);
+      `);
+      const record = raw.prepare('INSERT INTO d1_migrations(id,name) VALUES(?,?)');
+      for (const file of baseline) record.run(Number(file.slice(0,4)), file);
+      const snapshot = () => raw.prepare('SELECT sku,stock_quantity,reserved_quantity FROM inventory ORDER BY sku').all();
+      const before = snapshot();
+      const ordersBefore = raw.prepare('SELECT * FROM orders').all();
+      const runtimeEnabled = () => (raw.prepare('SELECT enabled FROM inventory_pool_runtime WHERE singleton=1').get() as any).enabled;
+      assert.equal(runtimeEnabled(),0);
+      for (const file of targets) {
+        raw.exec('BEGIN');
+        try {
+          raw.exec(readFileSync(new URL(file, dir), 'utf8'));
+          record.run(Number(file.slice(0,4)),file);
+          assert.deepEqual(snapshot(),before);
+          assert.deepEqual(raw.prepare('SELECT * FROM orders').all(),ordersBefore);
+          assert.equal(runtimeEnabled(),0);
+          raw.exec('COMMIT');
+        } catch (error) {
+          raw.exec('ROLLBACK');
+          throw error;
+        }
+      }
+      assert.deepEqual(raw.prepare('SELECT id FROM d1_migrations ORDER BY id').all().map((r:any)=>r.id),[1,2,3,4,5,6,8,9,10,11,12,13,14,15,16,17,18]);
+      const finance = raw.prepare('SELECT finance_revision,actual_income_vnd,source_total_fees_vnd FROM order_financials WHERE order_sn=?').get('fixture-order') as any;
+      assert.equal(finance.finance_revision,0);
+      assert.equal(finance.actual_income_vnd,null);
+      assert.equal(finance.source_total_fees_vnd,null);
+      assert.equal((raw.prepare('SELECT COUNT(*) AS n FROM finance_source_events').get() as any).n,0);
+      assert.equal((raw.prepare('SELECT revision FROM inventory_pool_runtime_state WHERE singleton=1').get() as any).revision,0);
+      assert.throws(()=>raw.exec('UPDATE inventory_pool_runtime SET enabled=1 WHERE singleton=1'),/POOL_ACTIVATION_GATE_REQUIRED/);
+      assert.equal(runtimeEnabled(),0);
+      assert.deepEqual(raw.prepare('PRAGMA foreign_key_check').all(),[]);
+      assert.equal((raw.prepare('PRAGMA integrity_check').get() as any).integrity_check,'ok');
+    } finally { raw.close(); }
+  });
+
   it('returns an honest empty ledger only after a successful SQLite read', async () => {
     const f = gateFixture();
     try {
