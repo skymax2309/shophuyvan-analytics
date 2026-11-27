@@ -1826,6 +1826,10 @@ try {
         } else if (c.action === 'type-search-inv') {
           await loc.fill('H148');
           await loc.dispatchEvent('input');
+          await page.waitForFunction(() => {
+            const st = window.OmiHubWarehouseInventory?.getState?.();
+            return st && st.search === 'H148' && !st.loading;
+          }, null, { timeout: 4000 }).catch(() => {});
         } else if (c.action === 'verify-retired-csv-absent') {
           // Negative assertion evaluated cleanly in c.effect without clicking a retired modal trigger
         } else {
@@ -2874,6 +2878,47 @@ try {
       fail(`tablet landscape 1024x768 check failed: ${JSON.stringify(shellChecks.tabletLandscape1024)}`);
     }
     await page.screenshot({ path: path.join(EVIDENCE_DIR, 'shell-tablet-landscape-1024x768.png'), fullPage: false });
+
+    // QA-R39-005 Regression Guard: 3 stacked toasts on #view-scan-packing must NOT overlap scanner tabs, header, logout, or mobile tabs at 768x1024 or 1024x768
+    const verifyScannerToastNonOverlap = async (w, h, label) => {
+      await page.setViewportSize({ width: w, height: h });
+      await page.evaluate(() => {
+        if (typeof window.switchMainView === 'function') window.switchMainView('view-scan-packing', 'Quét Mã Vạch');
+        const tc = document.getElementById('toast-container');
+        if (tc) tc.innerHTML = '';
+        if (typeof window.showToast === 'function') {
+          window.showToast('QA-R39-005 Toast 1/3');
+          window.showToast('QA-R39-005 Toast 2/3');
+          window.showToast('QA-R39-005 Toast 3/3');
+        }
+      });
+      await page.waitForSelector('#view-scan-packing .scanner-mode-tab', { state: 'visible', timeout: 8000 });
+      await page.waitForTimeout(150);
+      const diag = await page.evaluate(() => {
+        const ov = (a, b) => Boolean(a && b && a.left < b.right && a.right > b.left && a.top < b.bottom && a.bottom > b.top);
+        const toasts = Array.from(document.querySelectorAll('#toast-container .toast'));
+        const hdr = document.querySelector('.mobile-header') || document.querySelector('.top-bar');
+        const logoutBtn = document.getElementById('btn-mobile-header-logout') || document.getElementById('btn-desktop-logout');
+        const bottomTabs = document.querySelector('.mobile-bottom-tabs');
+        const scannerTabs = Array.from(document.querySelectorAll('#view-scan-packing .scanner-mode-tab'));
+        const hr = hdr ? hdr.getBoundingClientRect() : null;
+        const lr = logoutBtn && getComputedStyle(logoutBtn).display !== 'none' ? logoutBtn.getBoundingClientRect() : null;
+        const br = bottomTabs && getComputedStyle(bottomTabs).display !== 'none' ? bottomTabs.getBoundingClientRect() : null;
+        const overlapsHeader = toasts.some((t) => ov(t.getBoundingClientRect(), hr));
+        const overlapsLogout = toasts.some((t) => ov(t.getBoundingClientRect(), lr));
+        const overlapsBottomTabs = toasts.some((t) => ov(t.getBoundingClientRect(), br));
+        const overlapsScannerTabs = toasts.some((t) => scannerTabs.some((tab) => ov(t.getBoundingClientRect(), tab.getBoundingClientRect())));
+        const tc = document.getElementById('toast-container');
+        if (tc) tc.innerHTML = '';
+        return { toastCount: toasts.length, scannerTabCount: scannerTabs.length, overlapsHeader, overlapsLogout, overlapsBottomTabs, overlapsScannerTabs };
+      });
+      if (diag.toastCount < 3 || diag.scannerTabCount < 3 || diag.overlapsHeader || diag.overlapsLogout || diag.overlapsBottomTabs || diag.overlapsScannerTabs) {
+        fail(`QA-R39-005 scanner toast overlap check failed at ${label}: ${JSON.stringify(diag)}`);
+      }
+      return diag;
+    };
+    shellChecks.tabletToastDiagnostic.scannerPortrait768 = await verifyScannerToastNonOverlap(768, 1024, '768x1024');
+    shellChecks.tabletToastDiagnostic.scannerLandscape1024 = await verifyScannerToastNonOverlap(1024, 768, '1024x768');
     } finally {
       await page.close();
     }

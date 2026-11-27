@@ -1033,6 +1033,11 @@
       background: #1e293b; color: #ffffff; padding: 10px 18px; border-radius: 8px;
       font-size: 12.5px; box-shadow: 0 10px 25px rgba(0,0,0,0.25); border-left: 4px solid var(--primary);
       display: flex; align-items: center; gap: 10px;
+      pointer-events: none;
+    }
+    .toast button,
+    .toast a,
+    .toast [onclick] {
       pointer-events: auto;
     }
 
@@ -1781,13 +1786,15 @@
   }
   .content-topbar { padding: 10px 14px; }
   .toast-container {
-    top: calc(62px + env(safe-area-inset-top, 0px) + 6px);
-    bottom: auto;
-    left: 10px;
-    right: 10px;
-    max-width: none;
+    top: auto;
+    bottom: calc(76px + env(safe-area-inset-bottom, 0px));
+    left: 12px;
+    right: 12px;
+    max-width: min(420px, calc(100vw - 24px));
+    margin-left: auto;
     z-index: 2600;
-    align-items: stretch;
+    pointer-events: none;
+    align-items: flex-end;
   }
   .modal-backdrop,
   .r35-modal-backdrop {
@@ -2018,13 +2025,15 @@ body[data-shell-surface="mobile"] .dashboard-body {
 }
 body[data-shell-surface="mobile"] .content-topbar { padding: 10px 14px; }
 body[data-shell-surface="mobile"] .toast-container {
-  top: calc(62px + env(safe-area-inset-top, 0px) + 6px);
-  bottom: auto;
-  left: 10px;
-  right: 10px;
-  max-width: none;
+  top: auto;
+  bottom: calc(76px + env(safe-area-inset-bottom, 0px));
+  left: 12px;
+  right: 12px;
+  max-width: min(420px, calc(100vw - 24px));
+  margin-left: auto;
   z-index: 2600;
-  align-items: stretch;
+  pointer-events: none;
+  align-items: flex-end;
 }
 body[data-shell-surface="mobile"] .modal-backdrop,
 body[data-shell-surface="mobile"] .r35-modal-backdrop {
@@ -2165,6 +2174,10 @@ body[data-shell-surface="mobile"].shv-keyboard-open .mobile-bottom-tabs {
 body.shv-keyboard-open .dashboard-body,
 body[data-shell-surface="mobile"].shv-keyboard-open .dashboard-body {
   padding-bottom: 16px !important;
+}
+body.shv-keyboard-open .toast-container,
+body[data-shell-surface="mobile"].shv-keyboard-open .toast-container {
+  bottom: 16px;
 }
 
 /* Modal overlay elevation above mobile header (1200), tabs (1150), toast (2600), drawer (2700) */
