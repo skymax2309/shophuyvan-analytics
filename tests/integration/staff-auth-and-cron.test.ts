@@ -1688,4 +1688,115 @@ describe('R39 P1-06 Core Auth: Atomic RBAC Mutation & Immediate Session Invalida
       sqlite.close();
     }
   });
+
+  it('P1-07-05 (Feature 9): updateStaffPermissions fails closed on corrupt non-ADMIN allowed_shop_ids_json when omitted, repairs cleanly when explicit, and /auth/app-shell exposes feature flags', async () => {
+    const { sqlite, env } = buildAuthTestDb();
+    const auth = new StaffAuthService(JWT_SECRET);
+    const { owner } = await seedOwnerAndStaff(sqlite, env, auth);
+
+    try {
+      const target = await auth.createStaffUser(env.DB, {
+        email: 'f9-rbac-scope@shophuyvan.vn',
+        password: 'TargetStrongPassword#2026',
+        fullName: 'F9 RBAC Scope',
+        role: 'PACKER',
+        allowedShopIds: ['shopInit'],
+        operatorId: owner.user.id,
+      });
+
+      const initialRow = sqlite
+        .prepare('SELECT role, allowed_shop_ids_json, updated_at FROM users WHERE id = ?')
+        .get(target.user.id) as { role: string; allowed_shop_ids_json: string; updated_at: number };
+      const initialAuditCount = (
+        sqlite.prepare('SELECT COUNT(*) AS cnt FROM audit_logs WHERE target_id = ?').get(target.user.id) as { cnt: number }
+      ).cnt;
+
+      for (const badJson of ['[*]', '{corrupt', '[123]', '[""]']) {
+        sqlite.prepare('UPDATE users SET allowed_shop_ids_json = ? WHERE id = ?').run(badJson, target.user.id);
+
+        const failedUpdate = await app.fetch(
+          new Request(`https://omihub.api/api/v1/staff/${target.user.id}/permissions`, {
+            method: 'PUT',
+            headers: {
+              'Content-Type': 'application/json',
+              Authorization: `Bearer ${owner.token}`,
+            },
+            body: JSON.stringify({ role: 'WAREHOUSE_LEAD' }),
+          }),
+          env
+        );
+        assert.equal(failedUpdate.status, 400, `Omitting allowedShopIds with corrupt DB JSON=${badJson} must fail 400`);
+        const failedBody = (await failedUpdate.json()) as any;
+        assert.match(failedBody.error?.message || '', /SESSION_REVOKED/);
+
+        const afterFailRow = sqlite
+          .prepare('SELECT role, allowed_shop_ids_json, updated_at FROM users WHERE id = ?')
+          .get(target.user.id) as { role: string; allowed_shop_ids_json: string; updated_at: number };
+        assert.equal(afterFailRow.role, initialRow.role);
+        assert.equal(afterFailRow.allowed_shop_ids_json, badJson);
+        assert.equal(afterFailRow.updated_at, initialRow.updated_at);
+        assert.equal(sqlite.prepare('SELECT * FROM staff_session_controls WHERE user_id = ?').get(target.user.id), undefined);
+        const afterFailAuditCount = (
+          sqlite.prepare('SELECT COUNT(*) AS cnt FROM audit_logs WHERE target_id = ?').get(target.user.id) as { cnt: number }
+        ).cnt;
+        assert.equal(afterFailAuditCount, initialAuditCount);
+      }
+
+      // Explicit valid allowedShopIds repairs corrupted non-ADMIN row and updates role cleanly
+      const repairRes = await app.fetch(
+        new Request(`https://omihub.api/api/v1/staff/${target.user.id}/permissions`, {
+          method: 'PUT',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${owner.token}`,
+          },
+          body: JSON.stringify({ role: 'WAREHOUSE_LEAD', allowedShopIds: ['shopA'] }),
+        }),
+        env
+      );
+      assert.equal(repairRes.status, 200);
+      const repairedRow = sqlite
+        .prepare('SELECT role, allowed_shop_ids_json FROM users WHERE id = ?')
+        .get(target.user.id) as { role: string; allowed_shop_ids_json: string };
+      assert.equal(repairedRow.role, 'WAREHOUSE_LEAD');
+      assert.deepEqual(JSON.parse(repairedRow.allowed_shop_ids_json), ['shopA']);
+
+      // /api/v1/auth/app-shell exposes authoritative runtime feature flags accurately
+      const defaultShellRes = await app.fetch(
+        new Request('https://omihub.api/api/v1/auth/app-shell', {
+          headers: { Authorization: `Bearer ${owner.token}` },
+        }),
+        {
+          ...env,
+          OMIHUB_ENABLE_OWNER_SETUP: 'false',
+          OMIHUB_ENABLE_MONTHLY_ARCHIVE: 'false',
+        }
+      );
+      assert.equal(defaultShellRes.status, 200);
+      const defaultShellBody = (await defaultShellRes.json()) as any;
+      assert.deepEqual(defaultShellBody.data?.features, {
+        ownerSetupEnabled: false,
+        monthlyArchiveEnabled: false,
+      });
+
+      const enabledShellRes = await app.fetch(
+        new Request('https://omihub.api/api/v1/auth/app-shell', {
+          headers: { Authorization: `Bearer ${owner.token}` },
+        }),
+        {
+          ...env,
+          OMIHUB_ENABLE_OWNER_SETUP: ' true ',
+          OMIHUB_ENABLE_MONTHLY_ARCHIVE: 'true',
+        }
+      );
+      assert.equal(enabledShellRes.status, 200);
+      const enabledShellBody = (await enabledShellRes.json()) as any;
+      assert.deepEqual(enabledShellBody.data?.features, {
+        ownerSetupEnabled: true,
+        monthlyArchiveEnabled: true,
+      });
+    } finally {
+      sqlite.close();
+    }
+  });
 });

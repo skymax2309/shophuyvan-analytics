@@ -398,7 +398,16 @@ app.get('/api/v1/auth/app-shell', (c) => {
       403
     );
   }
-  return c.json(createSuccessResponse(buildAuthenticatedAppShell(claims)));
+  const ownerSetupEnabled = c.env?.OMIHUB_ENABLE_OWNER_SETUP?.trim().toLowerCase() === 'true';
+  const monthlyArchiveEnabled = c.env?.OMIHUB_ENABLE_MONTHLY_ARCHIVE?.trim().toLowerCase() === 'true';
+  return c.json(
+    createSuccessResponse(
+      buildAuthenticatedAppShell(claims, {
+        ownerSetupEnabled,
+        monthlyArchiveEnabled,
+      })
+    )
+  );
 });
 
 app.get('/api/v1/staff', async (c) => {

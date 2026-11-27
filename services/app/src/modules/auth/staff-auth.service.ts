@@ -720,7 +720,7 @@ export class StaffAuthService {
         ? ['*']
         : requestedShops !== undefined
           ? requestedShops
-          : Array.from(parseAllowedShopIds(existing.allowed_shop_ids_json));
+          : parseAuthoritativeAllowedShopIdsStrict(existing.allowed_shop_ids_json);
     const nextStatus = params.status ?? existing.status;
 
     const ownerConstraintViolated =

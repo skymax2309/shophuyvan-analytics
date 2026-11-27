@@ -14,7 +14,6 @@
 import {
   StaffAuthService,
   isTrivialPassword,
-  parseAllowedShopIds,
   type SafeStaffProfile,
   type StaffUserRecord,
 } from './staff-auth.service.ts';

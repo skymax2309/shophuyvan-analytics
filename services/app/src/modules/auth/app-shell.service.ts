@@ -178,6 +178,11 @@ function renderFilteredModals(allowed: ReadonlySet<string>): string {
   return SHELL_FOOTER_AND_MODALS;
 }
 
+export interface AuthenticatedAppShellFeatures {
+  readonly ownerSetupEnabled: boolean;
+  readonly monthlyArchiveEnabled: boolean;
+}
+
 export interface AuthenticatedAppShellPayload {
   readonly user: {
     readonly id: string;
@@ -187,11 +192,15 @@ export interface AuthenticatedAppShellPayload {
     readonly allowedShopIds: ReadonlyArray<string>;
   };
   readonly navigation: RoleNavigationPolicy;
+  readonly features: AuthenticatedAppShellFeatures;
   readonly shellVersion: string;
   readonly shellHtml: string;
 }
 
-export function buildAuthenticatedAppShell(claims: StaffJwtClaims): AuthenticatedAppShellPayload {
+export function buildAuthenticatedAppShell(
+  claims: StaffJwtClaims,
+  features?: Partial<AuthenticatedAppShellFeatures>
+): AuthenticatedAppShellPayload {
   const navigation = getNavigationPolicyForRole(claims.role);
   const allowed = new Set<string>(navigation.allowedViews);
 
@@ -244,6 +253,10 @@ export function buildAuthenticatedAppShell(claims: StaffJwtClaims): Authenticate
       allowedShopIds: claims.allowedShopIds,
     },
     navigation,
+    features: {
+      ownerSetupEnabled: Boolean(features?.ownerSetupEnabled),
+      monthlyArchiveEnabled: Boolean(features?.monthlyArchiveEnabled),
+    },
     shellVersion: 'r39-auth-shell-v1',
     shellHtml,
   };
