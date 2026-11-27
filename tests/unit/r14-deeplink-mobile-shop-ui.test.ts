@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import vm from 'node:vm';
-import { buildAuthenticatedAppShell } from '../../services/app/src/modules/auth/app-shell.service.ts';
+import { ALL_DASHBOARD_VIEWS, buildAuthenticatedAppShell } from '../../services/app/src/modules/auth/app-shell.service.ts';
 
 describe('R14 Direct Deep Link & Mobile Responsive Shop UI', () => {
   const bootstrapJs = fs.readFileSync(path.resolve(process.cwd(), 'apps/fe/js/dashboard/omihub-live-bootstrap.js'), 'utf8');
@@ -302,7 +302,7 @@ describe('R14 Direct Deep Link & Mobile Responsive Shop UI', () => {
     }
   });
 
-  it('TC-R39-SHELL-UNIT-04: resolveViewFromHash covers all 19 views and pushState/popstate/hashchange avoid duplicate history entries', async () => {
+  it('TC-R39-SHELL-UNIT-04: resolveViewFromHash covers all 19 canonical ALL_DASHBOARD_VIEWS without ghost views and coalesces popstate+hashchange', async () => {
     const expectedMap: Array<[string, string]> = [
       ['#order-return', 'view-order-return'],
       ['#print-tasks', 'view-print-tasks'],
@@ -310,10 +310,9 @@ describe('R14 Direct Deep Link & Mobile Responsive Shop UI', () => {
       ['#delivery-bills', 'view-delivery-bills'],
       ['#import-orders', 'view-import-orders'],
       ['#customers', 'view-customer-list'],
-      ['#pos-ship-orders', 'view-pos-ship-orders'],
-      ['#auto-bot', 'view-auto-bot'],
+      ['#bot', 'view-auto-bot'],
       ['#stock-warning', 'view-stock-warning'],
-      ['#copy-products', 'view-copy-products'],
+      ['#copy', 'view-copy-products'],
       ['#shops', 'view-shop-list'],
       ['#orders', 'view-order-list'],
       ['#products', 'view-product-list'],
@@ -322,15 +321,17 @@ describe('R14 Direct Deep Link & Mobile Responsive Shop UI', () => {
       ['#chat', 'view-omnichannel-chat'],
       ['#staff', 'view-organization-members'],
       ['#scan', 'view-scan-packing'],
-      ['#recorder', 'view-recorder'],
+      ['#video', 'view-recorder'],
       ['#sales-statistics', 'view-sales-statistics'],
     ];
-    const allViews = expectedMap.map(x => x[1]);
+    assert.deepEqual(expectedMap.map(x => x[1]).sort(), ALL_DASHBOARD_VIEWS.slice().sort(), 'Expected hash map must cover exact 19 ALL_DASHBOARD_VIEWS');
+    const allViews = [...ALL_DASHBOARD_VIEWS];
     const panels = new Map<string, any>();
     for (const v of allViews) {
       panels.set(v, { id: v, innerHTML: '', style: { display: 'none' }, classList: { add: () => {}, remove: () => {}, contains: () => false }, closest: () => null, appendChild: () => {}, insertBefore: () => {}, setAttribute: () => {}, getAttribute: () => null });
     }
     const pushLog: string[] = [];
+    const toasts: string[] = [];
     let currentHash = '';
     const winListeners: Record<string, Function[]> = {};
     const bodyAttrs = new Map<string, string>();
@@ -372,6 +373,7 @@ describe('R14 Direct Deep Link & Mobile Responsive Shop UI', () => {
         redirectToLogin: () => {},
         clearSessionAndRedirectToLogin: () => {},
       },
+      showToast: (msg: string) => { toasts.push(msg); },
       omihubLiveApi: { request: async () => ({ ok: true, status: 200, json: { success: true, data: {} } }) },
       fetch: async () => ({ ok: true, status: 200, text: async () => JSON.stringify({ success: true, data: {} }) }),
       addEventListener: (ev: string, fn: Function) => { (winListeners[ev] ||= []).push(fn); },
@@ -386,26 +388,31 @@ describe('R14 Direct Deep Link & Mobile Responsive Shop UI', () => {
     for (const [hash, expectedView] of expectedMap) {
       const [resolvedView] = windowMock.OmiHubDashboardBootstrap.resolveViewFromHash(hash);
       assert.equal(resolvedView, expectedView, `resolveViewFromHash(${hash}) must resolve ${expectedView}`);
+      assert.ok(ALL_DASHBOARD_VIEWS.includes(resolvedView), `${resolvedView} must be a canonical view in ALL_DASHBOARD_VIEWS`);
     }
+    assert.equal(windowMock.OmiHubDashboardBootstrap.resolveViewFromHash('#pos-ship')[0], 'view-pos-create', '#pos-ship must route to canonical view-pos-create');
 
     const pushBefore = pushLog.length;
     windowMock.switchMainView('view-order-list', 'Đơn bán');
     windowMock.switchMainView('view-product-list', 'Sản phẩm');
-    assert.deepEqual(pushLog.slice(pushBefore), ['#order-list', '#product-list']);
+    assert.deepEqual(pushLog.slice(pushBefore), ['#order-list', '#products']);
     assert.equal(windowMock.state.activeView, 'view-product-list');
 
-    // Simulate Back via popstate -> must switch view WITHOUT pushing a duplicate history entry
+    // Simulate browser Back firing BOTH popstate and hashchange -> switches ONCE with 0 duplicate history or toast
     const countBeforePop = pushLog.length;
+    const toastBeforePop = toasts.length;
     currentHash = '#order-list';
     for (const fn of winListeners['popstate'] || []) fn();
+    for (const fn of winListeners['hashchange'] || []) fn();
     assert.equal(windowMock.state.activeView, 'view-order-list');
-    assert.equal(pushLog.length, countBeforePop, 'popstate must use fromHistory and push 0 new history entries');
+    assert.equal(pushLog.length, countBeforePop, 'popstate/hashchange must push 0 new history entries');
+    assert.equal(toasts.length - toastBeforePop, 1, 'Coalesced popstate + hashchange must trigger switchMainView/showToast ONLY ONCE');
 
-    // Simulate Forward via hashchange -> must switch view WITHOUT pushing duplicate entry
+    // Simulate Forward via hashchange -> switches cleanly without duplicate history entry
     currentHash = '#shops';
     for (const fn of winListeners['hashchange'] || []) fn();
     assert.equal(windowMock.state.activeView, 'view-shop-list');
-    assert.equal(pushLog.length, countBeforePop, 'hashchange must use fromHistory and push 0 new history entries');
+    assert.equal(pushLog.length, countBeforePop, 'hashchange must push 0 new history entries');
     await new Promise(r => setTimeout(r, 25));
   });
 });

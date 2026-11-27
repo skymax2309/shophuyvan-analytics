@@ -2053,7 +2053,32 @@ try {
       fail(`mobile virtual keyboard check failed: ${JSON.stringify(shellChecks.keyboard)}`);
     }
 
-    // D. Deep Links + Back/Forward + Reload persistence
+    // C2. Mobile inventory modal stacking (above mobile-header z-1200 & bottom-tabs z-1150) + >=16px inputs
+    await page.locator('#r35-btn-new-product').click();
+    await page.waitForSelector('#r35-modal-inventory-create', { state: 'visible', timeout: 5000 });
+    await page.waitForTimeout(150);
+    const mobModalSnap = await page.evaluate(() => {
+      const bd = document.getElementById('r35-modal-inventory-create');
+      const box = bd ? bd.querySelector('.r35-modal') : null;
+      const closeBtn = bd ? bd.querySelector('button[aria-label="Đóng hộp thoại tạo sản phẩm"]') : null;
+      const skuInp = document.getElementById('create-sku');
+      const cr = closeBtn ? closeBtn.getBoundingClientRect() : null;
+      const topEl = cr ? document.elementFromPoint(cr.left + cr.width / 2, cr.top + cr.height / 2) : null;
+      return {
+        bdZ: Number(getComputedStyle(bd).zIndex || 0),
+        boxZ: Number(getComputedStyle(box).zIndex || 0),
+        closeHitInModal: Boolean(topEl && bd && bd.contains(topEl)),
+        skuFontSize: skuInp ? Number.parseFloat(getComputedStyle(skuInp).fontSize || '0') : 0
+      };
+    });
+    shellChecks.mobileModal = mobModalSnap;
+    if (mobModalSnap.bdZ < 2800 || mobModalSnap.boxZ < 2810 || !mobModalSnap.closeHitInModal || mobModalSnap.skuFontSize < 16) {
+      fail(`mobile inventory modal stacking/font check failed: ${JSON.stringify(mobModalSnap)}`);
+    }
+    await page.locator('#r35-modal-inventory-create button[aria-label="Đóng hộp thoại tạo sản phẩm"]').click();
+    await page.waitForTimeout(120);
+
+    // D. Deep Links + Back/Forward + Reload persistence + Desktop sidebar link checks
     await page.evaluate(() => {
       window.switchMainView('view-order-list', 'Quản Lý Đơn Bán TMĐT');
       window.switchMainView('view-product-list', 'Sản Phẩm Kho');
@@ -2074,15 +2099,42 @@ try {
       activeView: window.state?.activeView,
       shopVisible: getComputedStyle(document.getElementById('view-shop-list')).display !== 'none'
     }));
-    shellChecks.deepLinks = { backHash, fwdHash, reloadState };
+    await page.setViewportSize({ width: 1366, height: 768 });
+    await page.waitForTimeout(150);
+    // Open POS group in sidebar and click #nav-pos-ship (must land & stay on view-pos-create, NOT redirect!)
+    await page.locator('#sidebar .menu-item', { hasText: 'Đơn Hàng POS' }).click().catch(() => {});
+    await page.waitForTimeout(100);
+    await page.locator('#nav-pos-ship').click();
+    await page.waitForTimeout(200);
+    const posShipSnap = await page.evaluate(() => ({
+      hash: window.location.hash,
+      activeView: window.state?.activeView,
+      posCreateVisible: getComputedStyle(document.getElementById('view-pos-create')).display !== 'none'
+    }));
+    await page.locator('#nav-auto-bot').click();
+    await page.waitForTimeout(150);
+    const botSnap = await page.evaluate(() => ({ hash: window.location.hash, activeView: window.state?.activeView }));
+    await page.locator('#nav-copy-products').click();
+    await page.waitForTimeout(150);
+    const copySnap = await page.evaluate(() => ({ hash: window.location.hash, activeView: window.state?.activeView }));
+    await page.locator('#nav-recorder').click();
+    await page.waitForTimeout(150);
+    const vidSnap = await page.evaluate(() => ({ hash: window.location.hash, activeView: window.state?.activeView }));
+    shellChecks.deepLinks = { backHash, fwdHash, reloadState, posShipSnap, botSnap, copySnap, vidSnap };
     if (
       backHash.activeView !== 'view-product-list' ||
+      backHash.hash !== '#products' ||
       fwdHash.activeView !== 'view-shop-list' ||
       reloadState.hash !== '#shops' ||
       reloadState.activeView !== 'view-shop-list' ||
-      !reloadState.shopVisible
+      !reloadState.shopVisible ||
+      posShipSnap.activeView !== 'view-pos-create' ||
+      !posShipSnap.posCreateVisible ||
+      botSnap.activeView !== 'view-auto-bot' ||
+      copySnap.activeView !== 'view-copy-products' ||
+      vidSnap.activeView !== 'view-recorder'
     ) {
-      fail(`deep link / back / forward / reload check failed: ${JSON.stringify(shellChecks.deepLinks)}`);
+      fail(`deep link / back / forward / reload / sidebar check failed: ${JSON.stringify(shellChecks.deepLinks)}`);
     }
 
     // E. All 7 roles server-authenticated shell in Mobile (375) + Desktop (1366)

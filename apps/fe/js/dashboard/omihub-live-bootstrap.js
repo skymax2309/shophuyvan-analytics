@@ -45,17 +45,16 @@
     'view-delivery-bills': { hash: '#delivery-bills', shortTitle: 'Giao vận', title: 'Giao & Nhận Vận Chuyển', icon: '🚚' },
     'view-pos-create': { hash: '#pos-create', shortTitle: 'Bán quầy', title: 'Bán Hàng Tại Quầy', icon: '🛒' },
     'view-pos-list': { hash: '#pos-list', shortTitle: 'Đơn POS', title: 'Đơn Hàng POS', icon: '🧾' },
-    'view-pos-ship-orders': { hash: '#pos-ship-orders', shortTitle: 'Ship POS', title: 'Đơn Ship Tại Quầy', icon: '🛵' },
     'view-omnichannel-chat': { hash: '#chat', shortTitle: 'Chat', title: 'Chat Đa Kênh', icon: '💬' },
-    'view-product-list': { hash: '#product-list', shortTitle: 'Kho SP', title: 'Sản Phẩm Kho', icon: '🏬' },
+    'view-product-list': { hash: '#products', shortTitle: 'Kho SP', title: 'Sản Phẩm Kho', icon: '🏬' },
     'view-stock-warning': { hash: '#stock-warning', shortTitle: 'Cảnh báo', title: 'Cảnh Báo Tồn Kho', icon: '🔔' },
     'view-import-orders': { hash: '#import-orders', shortTitle: 'Nhập hàng', title: 'Đơn Nhập Hàng PO', icon: '📥' },
     'view-customer-list': { hash: '#customers', shortTitle: 'Khách hàng', title: 'Danh Sách Khách Hàng', icon: '👥' },
     'view-shop-list': { hash: '#shops', shortTitle: 'Gian hàng', title: 'Quản Lý Shop', icon: '🏪' },
     'view-scan-packing': { hash: '#scan', shortTitle: 'Quét mã', title: 'Quét Mã Đóng Gói', icon: '📷' },
-    'view-recorder': { hash: '#recorder', shortTitle: 'Quay video', title: 'Quay Video Đóng Hàng', icon: '🎥' },
-    'view-auto-bot': { hash: '#auto-bot', shortTitle: 'Bot AI', title: 'Trợ Lý AI Tự Động', icon: '🤖' },
-    'view-copy-products': { hash: '#copy-products', shortTitle: 'Copy SP', title: 'Copy Sản Phẩm', icon: '📑' },
+    'view-recorder': { hash: '#video', shortTitle: 'Quay video', title: 'Quay Video Đóng Hàng', icon: '🎥' },
+    'view-auto-bot': { hash: '#bot', shortTitle: 'Bot AI', title: 'Trợ Lý AI Tự Động', icon: '🤖' },
+    'view-copy-products': { hash: '#copy', shortTitle: 'Copy SP', title: 'Copy Sản Phẩm', icon: '📑' },
     'view-organization-members': { hash: '#staff', shortTitle: 'Nhân sự', title: 'Nhân Sự & Phân Quyền', icon: '🛡️' },
   };
 
@@ -76,11 +75,12 @@
     'view-customer-list',
     'view-recorder',
     'view-print-tasks',
-    'view-pos-ship-orders',
     'view-auto-bot',
     'view-copy-products',
     'view-organization-members',
   ];
+
+  var lastRoutedHash = null;
 
   function queryAllSafe(selector) {
     return (document && typeof document.querySelectorAll === 'function')
@@ -383,10 +383,14 @@
       if (resolvedViewId !== viewId && window.history && typeof window.history.replaceState === 'function') {
         try { window.history.replaceState({ viewId: resolvedViewId }, '', meta.hash); } catch (_) {}
       }
+      lastRoutedHash = String(window.location.hash || '');
     } else if (window.location.hash !== meta.hash) {
       if (window.history && typeof window.history.pushState === 'function') {
         try { window.history.pushState({ viewId: resolvedViewId }, '', meta.hash); } catch (_) {}
       }
+      lastRoutedHash = String(window.location.hash || meta.hash);
+    } else {
+      lastRoutedHash = String(window.location.hash || '');
     }
 
     if (resolvedViewId === 'view-sales-statistics' && window.OmiHubSalesReport && window.OmiHubSalesReport.ensureLoaded) {
@@ -431,8 +435,7 @@
     if (clean === '#import-orders' || clean === '#imports' || clean === '#view-import-orders') return ['view-import-orders', 'Đơn Nhập Hàng PO'];
     if (clean === '#customers' || clean === '#customer-list' || clean === '#view-customer-list') return ['view-customer-list', 'Danh Sách Khách Hàng'];
     if (clean === '#pos' || clean === '#pos-list' || clean === '#view-pos-list') return ['view-pos-list', 'Đơn Hàng POS'];
-    if (clean === '#pos-create' || clean === '#view-pos-create') return ['view-pos-create', 'Bán Hàng Tại Quầy'];
-    if (clean === '#pos-ship-orders' || clean === '#pos-ship' || clean === '#view-pos-ship-orders') return ['view-pos-ship-orders', 'Đơn Ship Tại Quầy'];
+    if (clean === '#pos-create' || clean === '#pos-ship' || clean === '#pos-ship-orders' || clean === '#view-pos-create') return ['view-pos-create', 'Bán Hàng Tại Quầy'];
     if (clean === '#chat' || clean === '#omnichannel-chat' || clean === '#view-omnichannel-chat') return ['view-omnichannel-chat', 'Chat Đa Kênh'];
     if (clean === '#staff' || clean === '#organization-members' || clean === '#view-organization-members') return ['view-organization-members', 'Nhân Sự & Phân Quyền'];
     if (clean === '#scan' || clean === '#scan-packing' || clean === '#view-scan-packing') return ['view-scan-packing', 'Quét Mã Đóng Gói'];
@@ -446,7 +449,11 @@
   }
 
   function handleHashRouting() {
-    var resolved = resolveViewFromHash(window.location.hash || '');
+    var curHash = String(window.location.hash || '');
+    var resolved = resolveViewFromHash(curHash);
+    var targetView = isViewAllowed(resolved[0]) ? resolved[0] : (isViewAllowed(defaultViewId) ? defaultViewId : resolved[0]);
+    if (lastRoutedHash === curHash && state.activeView === targetView) return;
+    lastRoutedHash = curHash;
     switchMainView(resolved[0], resolved[1], null, { fromHistory: true });
   }
 
@@ -1517,6 +1524,7 @@
     }
     syncRoleFilteredMobileNav();
     bindShellSurfaceLifecycle();
+    lastRoutedHash = null;
     handleHashRouting();
     if (document.body && typeof document.body.setAttribute === 'function') {
       document.body.setAttribute('data-shell-ready', 'true');

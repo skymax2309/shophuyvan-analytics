@@ -1789,15 +1789,26 @@
     z-index: 2600;
     align-items: stretch;
   }
-  .modal-backdrop {
+  .modal-backdrop,
+  .r35-modal-backdrop {
+    z-index: 2800 !important;
     padding: calc(12px + env(safe-area-inset-top, 0px)) 12px calc(12px + env(safe-area-inset-bottom, 0px));
   }
   .modal-box,
-  .modal-box-lg {
+  .modal-box-lg,
+  .r35-modal,
+  .r35-modal-box {
+    z-index: 2810 !important;
+  }
+  .r35-modal-backdrop .r35-modal,
+  .r35-modal-backdrop .r35-modal-box,
+  .modal-backdrop .modal-box,
+  .modal-backdrop .modal-box-lg {
     display: flex;
     flex-direction: column;
     max-width: 100% !important;
     max-height: calc(100dvh - env(safe-area-inset-top, 0px) - env(safe-area-inset-bottom, 0px) - 24px);
+    overflow-y: auto;
   }
   .modal-box .modal-header,
   .modal-box .modal-footer {
@@ -1820,11 +1831,21 @@
   }
   #omihub-app-host input:not([type="checkbox"]):not([type="radio"]):not([type="hidden"]):not([type="range"]):not([type="file"]),
   #omihub-app-host select,
-  #omihub-app-host textarea {
+  #omihub-app-host textarea,
+  .r35-modal-backdrop input:not([type="checkbox"]):not([type="radio"]):not([type="hidden"]):not([type="range"]):not([type="file"]),
+  .r35-modal-backdrop select,
+  .r35-modal-backdrop textarea,
+  .modal-backdrop input:not([type="checkbox"]):not([type="radio"]):not([type="hidden"]):not([type="range"]):not([type="file"]),
+  .modal-backdrop select,
+  .modal-backdrop textarea {
     font-size: 16px !important;
   }
   #omihub-app-host input:not([type="checkbox"]):not([type="radio"]):not([type="hidden"]):not([type="range"]):not([type="file"]):not([type="color"]),
-  #omihub-app-host select {
+  #omihub-app-host select,
+  .r35-modal-backdrop input:not([type="checkbox"]):not([type="radio"]):not([type="hidden"]):not([type="range"]):not([type="file"]):not([type="color"]),
+  .r35-modal-backdrop select,
+  .modal-backdrop input:not([type="checkbox"]):not([type="radio"]):not([type="hidden"]):not([type="range"]):not([type="file"]):not([type="color"]),
+  .modal-backdrop select {
     min-height: 44px;
     line-height: 1.35;
     padding-top: 8px;
@@ -2005,15 +2026,26 @@ body[data-shell-surface="mobile"] .toast-container {
   z-index: 2600;
   align-items: stretch;
 }
-body[data-shell-surface="mobile"] .modal-backdrop {
+body[data-shell-surface="mobile"] .modal-backdrop,
+body[data-shell-surface="mobile"] .r35-modal-backdrop {
+  z-index: 2800 !important;
   padding: calc(12px + env(safe-area-inset-top, 0px)) 12px calc(12px + env(safe-area-inset-bottom, 0px));
 }
 body[data-shell-surface="mobile"] .modal-box,
-body[data-shell-surface="mobile"] .modal-box-lg {
+body[data-shell-surface="mobile"] .modal-box-lg,
+body[data-shell-surface="mobile"] .r35-modal,
+body[data-shell-surface="mobile"] .r35-modal-box {
+  z-index: 2810 !important;
+}
+body[data-shell-surface="mobile"] .r35-modal-backdrop .r35-modal,
+body[data-shell-surface="mobile"] .r35-modal-backdrop .r35-modal-box,
+body[data-shell-surface="mobile"] .modal-backdrop .modal-box,
+body[data-shell-surface="mobile"] .modal-backdrop .modal-box-lg {
   display: flex;
   flex-direction: column;
   max-width: 100% !important;
   max-height: calc(100dvh - env(safe-area-inset-top, 0px) - env(safe-area-inset-bottom, 0px) - 24px);
+  overflow-y: auto;
 }
 body[data-shell-surface="mobile"] .modal-box .modal-header,
 body[data-shell-surface="mobile"] .modal-box .modal-footer {
@@ -2036,11 +2068,21 @@ body[data-shell-surface="mobile"] .modal-box .modal-close-btn {
 }
 body[data-shell-surface="mobile"] #omihub-app-host input:not([type="checkbox"]):not([type="radio"]):not([type="hidden"]):not([type="range"]):not([type="file"]),
 body[data-shell-surface="mobile"] #omihub-app-host select,
-body[data-shell-surface="mobile"] #omihub-app-host textarea {
+body[data-shell-surface="mobile"] #omihub-app-host textarea,
+body[data-shell-surface="mobile"] .r35-modal-backdrop input:not([type="checkbox"]):not([type="radio"]):not([type="hidden"]):not([type="range"]):not([type="file"]),
+body[data-shell-surface="mobile"] .r35-modal-backdrop select,
+body[data-shell-surface="mobile"] .r35-modal-backdrop textarea,
+body[data-shell-surface="mobile"] .modal-backdrop input:not([type="checkbox"]):not([type="radio"]):not([type="hidden"]):not([type="range"]):not([type="file"]),
+body[data-shell-surface="mobile"] .modal-backdrop select,
+body[data-shell-surface="mobile"] .modal-backdrop textarea {
   font-size: 16px !important;
 }
 body[data-shell-surface="mobile"] #omihub-app-host input:not([type="checkbox"]):not([type="radio"]):not([type="hidden"]):not([type="range"]):not([type="file"]):not([type="color"]),
-body[data-shell-surface="mobile"] #omihub-app-host select {
+body[data-shell-surface="mobile"] #omihub-app-host select,
+body[data-shell-surface="mobile"] .r35-modal-backdrop input:not([type="checkbox"]):not([type="radio"]):not([type="hidden"]):not([type="range"]):not([type="file"]):not([type="color"]),
+body[data-shell-surface="mobile"] .r35-modal-backdrop select,
+body[data-shell-surface="mobile"] .modal-backdrop input:not([type="checkbox"]):not([type="radio"]):not([type="hidden"]):not([type="range"]):not([type="file"]):not([type="color"]),
+body[data-shell-surface="mobile"] .modal-backdrop select {
   min-height: 44px;
   line-height: 1.35;
   padding-top: 8px;
@@ -2123,4 +2165,16 @@ body[data-shell-surface="mobile"].shv-keyboard-open .mobile-bottom-tabs {
 body.shv-keyboard-open .dashboard-body,
 body[data-shell-surface="mobile"].shv-keyboard-open .dashboard-body {
   padding-bottom: 16px !important;
+}
+
+/* Modal overlay elevation above mobile header (1200), tabs (1150), toast (2600), drawer (2700) */
+.modal-backdrop,
+.r35-modal-backdrop {
+  z-index: 2800 !important;
+}
+.modal-box,
+.modal-box-lg,
+.r35-modal,
+.r35-modal-box {
+  z-index: 2810 !important;
 }
