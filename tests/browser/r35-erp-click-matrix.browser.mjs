@@ -556,19 +556,21 @@ try {
 
   const insUser = sqlite.prepare(`
     INSERT OR IGNORE INTO users (id, tenant_id, email, password_hash, full_name, role, allowed_shop_ids_json, status, created_at, updated_at)
-    VALUES (?, 'inhouse_default', ?, 'pbkdf2_sha256$deadbeef$deadbeef', ?, ?, '["shopA","shopB"]', 'ACTIVE', ?, ?)
+    VALUES (?, 'inhouse_default', ?, 'pbkdf2_sha256$deadbeef$deadbeef', ?, ?, ?, 'ACTIVE', ?, ?)
   `);
   const insCtrl = sqlite.prepare(`
     INSERT OR IGNORE INTO staff_session_controls (user_id, token_version, min_iat_sec, is_owner, revoked_permanently, updated_at)
     VALUES (?, 1, 0, ?, 0, ?)
   `);
-  const seedStaffAccount = (id, email, fullName, role, isOwner = 0) => {
-    insUser.run(id, email, fullName, role, seedTs, seedTs);
+  const seedStaffAccount = (id, email, fullName, role, isOwner = 0, allowedShopsJson = '["shopA","shopB"]') => {
+    insUser.run(id, email, fullName, role, allowedShopsJson, seedTs, seedTs);
     insCtrl.run(id, isOwner, seedTs);
   };
 
   seedStaffAccount('staff_click_matrix', 'matrix@test.local', 'Nhân viên ma trận ERP', 'ADMIN', 1);
   seedStaffAccount('staff_logout_e2e', 'logout_e2e@test.local', 'Admin Logout E2E', 'ADMIN', 0);
+  seedStaffAccount('staff_p105_packer', 'p105_packer@test.local', 'P105 PACKER', 'PACKER', 0, '["shopA"]');
+  seedStaffAccount('staff_p105_warehouse_lead', 'p105_warehouse_lead@test.local', 'P105 WAREHOUSE_LEAD', 'WAREHOUSE_LEAD', 0, '["*"]');
   for (const rName of ['ADMIN', 'WAREHOUSE_LEAD', 'PACKER', 'SHIPPER', 'CSKH', 'CASHIER', 'OPERATOR']) {
     seedStaffAccount(`staff_${rName.toLowerCase()}`, `${rName.toLowerCase()}@test.local`, `Staff ${rName}`, rName, 0);
   }
@@ -1093,11 +1095,182 @@ try {
             body: JSON.stringify({ unexpected: true })
           });
         }
-        if (skuParam === '__EMPTY__') {
+        if (skuParam === '__CONTRADICTORY_SCOPE__') {
+          return route.fulfill({
+            status: 200,
+            contentType: 'application/json',
+            body: JSON.stringify({
+              success: true,
+              data: [
+                {
+                  created_at: 1732550000000,
+                  sku: '__CONTRADICTORY_SCOPE__',
+                  pool_id: null,
+                  movement_type: 'MANUAL_EDIT',
+                  delta_physical: -2,
+                  delta_reserved: 0,
+                  physical_after: 777777,
+                  reserved_after: 111111,
+                  note: 'CONTRADICTORY_NOTE_SENTINEL'
+                }
+              ],
+              meta: {
+                ledgerScope: 'SHOP_SCOPED',
+                balanceScope: 'GLOBAL_SKU',
+                ledgerPage: { limit: limitVal, offset: offsetVal, hasMore: false, nextOffset: null, limitReached: false }
+              }
+            })
+          });
+        }
+        if (skuParam === '__MISSING_META_NONEMPTY__') {
+          return route.fulfill({
+            status: 200,
+            contentType: 'application/json',
+            body: JSON.stringify({
+              success: true,
+              data: [
+                {
+                  created_at: 1732550000000,
+                  sku: '__MISSING_META_NONEMPTY__',
+                  pool_id: null,
+                  movement_type: 'MANUAL_EDIT',
+                  delta_physical: -2,
+                  delta_reserved: 0,
+                  physical_after: 888888,
+                  reserved_after: 222222,
+                  note: 'MISSING_META_NOTE_SENTINEL'
+                }
+              ]
+            })
+          });
+        }
+        if (skuParam === '__MISSING_META_EMPTY__') {
           return route.fulfill({
             status: 200,
             contentType: 'application/json',
             body: JSON.stringify({ success: true, data: [] })
+          });
+        }
+        if (skuParam === '__PARTIAL_META__') {
+          return route.fulfill({
+            status: 200,
+            contentType: 'application/json',
+            body: JSON.stringify({
+              success: true,
+              data: [
+                {
+                  created_at: 1732550000000,
+                  sku: '__PARTIAL_META__',
+                  pool_id: null,
+                  movement_type: 'MANUAL_EDIT',
+                  delta_physical: -1,
+                  delta_reserved: 0,
+                  physical_after: 666666,
+                  reserved_after: 0,
+                  note: 'PARTIAL_META_NOTE_SENTINEL'
+                }
+              ],
+              meta: {
+                ledgerScope: 'SHOP_SCOPED',
+                ledgerPage: { limit: limitVal, offset: offsetVal, hasMore: false, nextOffset: null, limitReached: false }
+              }
+            })
+          });
+        }
+        if (skuParam === '__NULL_META__') {
+          return route.fulfill({
+            status: 200,
+            contentType: 'application/json',
+            body: JSON.stringify({
+              success: true,
+              data: [
+                {
+                  created_at: 1732550000000,
+                  sku: '__NULL_META__',
+                  pool_id: null,
+                  movement_type: 'MANUAL_EDIT',
+                  delta_physical: -1,
+                  delta_reserved: 0,
+                  physical_after: 555555,
+                  reserved_after: 0,
+                  note: 'NULL_META_NOTE_SENTINEL'
+                }
+              ],
+              meta: {
+                ledgerScope: null,
+                balanceScope: 'REDACTED',
+                ledgerPage: { limit: limitVal, offset: offsetVal, hasMore: false, nextOffset: null, limitReached: false }
+              }
+            })
+          });
+        }
+        if (skuParam === '__PACKER_SCOPED_OK__') {
+          return route.fulfill({
+            status: 200,
+            contentType: 'application/json',
+            body: JSON.stringify({
+              success: true,
+              data: [
+                {
+                  created_at: 1732550000000,
+                  sku: '__PACKER_SCOPED_OK__',
+                  pool_id: null,
+                  movement_type: 'FULFILL_DEDUCT',
+                  delta_physical: -1,
+                  delta_reserved: 0,
+                  physical_after: 333333,
+                  reserved_after: 44444,
+                  note: 'PACKER_SCOPED_SECRET_NOTE'
+                }
+              ],
+              meta: {
+                ledgerScope: 'SHOP_SCOPED',
+                balanceScope: 'REDACTED',
+                ledgerPage: { limit: limitVal, offset: offsetVal, hasMore: false, nextOffset: null, limitReached: false }
+              }
+            })
+          });
+        }
+        if (skuParam === '__OVERBROAD_GLOBAL__') {
+          return route.fulfill({
+            status: 200,
+            contentType: 'application/json',
+            body: JSON.stringify({
+              success: true,
+              data: [
+                {
+                  created_at: 1732550000000,
+                  sku: '__OVERBROAD_GLOBAL__',
+                  pool_id: null,
+                  movement_type: 'MANUAL_EDIT',
+                  delta_physical: -3,
+                  delta_reserved: 0,
+                  physical_after: 444444,
+                  reserved_after: 55555,
+                  note: 'OVERBROAD_GLOBAL_SECRET_NOTE'
+                }
+              ],
+              meta: {
+                ledgerScope: 'GLOBAL',
+                balanceScope: 'GLOBAL_SKU',
+                ledgerPage: { limit: limitVal, offset: offsetVal, hasMore: false, nextOffset: null, limitReached: false }
+              }
+            })
+          });
+        }
+        if (skuParam === '__EMPTY__') {
+          return route.fulfill({
+            status: 200,
+            contentType: 'application/json',
+            body: JSON.stringify({
+              success: true,
+              data: [],
+              meta: {
+                ledgerScope: 'GLOBAL',
+                balanceScope: 'GLOBAL_SKU',
+                ledgerPage: { limit: limitVal, offset: offsetVal, hasMore: false, nextOffset: null, limitReached: false }
+              }
+            })
           });
         }
         if (skuParam === '__XSS__') {
@@ -1239,15 +1412,31 @@ try {
         const items = lookahead.slice(0, limitVal);
         const nextOffset = hasMore && offsetVal + limitVal <= 10000 ? offsetVal + limitVal : null;
         const limitReached = hasMore && nextOffset === null;
+        let callerGlobal = true;
+        try {
+          const authHdr = String(req.headers()['authorization'] || req.headers()['Authorization'] || '');
+          const tok = authHdr.startsWith('Bearer ') ? authHdr.slice(7).trim() : '';
+          const parts = tok.split('.');
+          if (parts.length === 3) {
+            const claims = JSON.parse(Buffer.from(parts[1], 'base64url').toString('utf8'));
+            const allowed = Array.isArray(claims.allowedShopIds) ? claims.allowedShopIds : [];
+            callerGlobal = claims.role === 'ADMIN' || allowed.includes('*');
+          }
+        } catch {
+          callerGlobal = true;
+        }
+        const outItems = callerGlobal
+          ? items
+          : items.map((row) => ({ ...row, physical_after: null, reserved_after: null, note: null, idempotency_key: null }));
         return route.fulfill({
           status: 200,
           contentType: 'application/json',
           body: JSON.stringify({
             success: true,
-            data: items,
+            data: outItems,
             meta: {
-              ledgerScope: 'GLOBAL',
-              balanceScope: 'GLOBAL_SKU',
+              ledgerScope: callerGlobal ? 'GLOBAL' : 'SHOP_SCOPED',
+              balanceScope: callerGlobal ? 'GLOBAL_SKU' : 'REDACTED',
               ledgerPage: { limit: limitVal, offset: offsetVal, hasMore, nextOffset, limitReached }
             }
           })
@@ -2014,6 +2203,23 @@ try {
     }
     ledgerReport.failClosedChecks.badMeta = true;
 
+    // P1-05 Desktop Browser Checks: malformed/contradictory/missing/partial/null meta must purge baseline cache and fail closed
+    for (const [tok, leaks] of [
+      ['__CONTRADICTORY_SCOPE__', ['777777', '777.777', 'CONTRADICTORY_NOTE_SENTINEL', 'H148_DEN']],
+      ['__MISSING_META_NONEMPTY__', ['888888', '888.888', 'MISSING_META_NOTE_SENTINEL', 'H148_DEN']],
+      ['__MISSING_META_EMPTY__', ['H148_DEN']],
+      ['__PARTIAL_META__', ['666666', '666.666', 'PARTIAL_META_NOTE_SENTINEL', 'H148_DEN']],
+      ['__NULL_META__', ['555555', '555.555', 'NULL_META_NOTE_SENTINEL', 'H148_DEN']]
+    ]) {
+      await runSkuProbe('H148_DEN');
+      const p105Res = await runSkuProbe(tok);
+      const foundLeaks = leaks.filter((s) => p105Res.bodyText.includes(s));
+      if (p105Res.state !== 'error' || p105Res.hasStale || !p105Res.errText.includes('LEDGER_INVALID_META') || foundLeaks.length > 0) {
+        fail(`ledger P1-05 desktop ${tok} failed: ${JSON.stringify({ foundLeaks, p105Res })}`);
+      }
+    }
+    ledgerReport.failClosedChecks.p105MalformedDesktop = true;
+
     // Observed Period Movements Sub-tab: Desktop 1366
     await page.locator('#r35-ledger-subtab-period').click();
     await page.waitForSelector('#r35-period-toolbar', { state: 'visible', timeout: 5000 });
@@ -2110,6 +2316,18 @@ try {
       fail(`ledger P1-02 mobile malicious REDACTED leak: ${JSON.stringify({ redLeakMob, probeRedactMalMobile })}`);
     }
     ledgerReport.failClosedChecks.p102RedactedMobile = true;
+
+    for (const [tok, leaks] of [
+      ['__CONTRADICTORY_SCOPE__', ['777777', '777.777', 'CONTRADICTORY_NOTE_SENTINEL']],
+      ['__MISSING_META_EMPTY__', ['__REDACTED_MALICIOUS__']]
+    ]) {
+      const p105MobRes = await runSkuProbe(tok);
+      const mobLeaks = leaks.filter((s) => p105MobRes.bodyText.includes(s));
+      if (p105MobRes.state !== 'error' || p105MobRes.hasStale || !p105MobRes.errText.includes('LEDGER_INVALID_META') || mobLeaks.length > 0) {
+        fail(`ledger P1-05 mobile ${tok} failed: ${JSON.stringify({ mobLeaks, p105MobRes })}`);
+      }
+    }
+    ledgerReport.failClosedChecks.p105MalformedMobile = true;
 
     await page.setViewportSize({ width: 1366, height: 768 });
     await page.evaluate(async () => {
@@ -2468,6 +2686,96 @@ try {
         await rPage.close();
       }
     }
+
+    // P1-05 Headed Role Authority Checks: restricted PACKER (SHOP_SCOPED allowed, overbroad GLOBAL rejected) vs wildcard WAREHOUSE_LEAD (GLOBAL allowed)
+    const p105RoleResults = {};
+    for (const roleCfg of [
+      { role: 'PACKER', allowedShopIds: ['shopA'], desktopWidth: 1366, mobileWidth: 390 },
+      { role: 'WAREHOUSE_LEAD', allowedShopIds: ['*'], desktopWidth: 1366, mobileWidth: 390 }
+    ]) {
+      const roleJwt = await authService.issueJwt({
+        id: `staff_p105_${roleCfg.role.toLowerCase()}`,
+        email: `p105_${roleCfg.role.toLowerCase()}@test.local`,
+        fullName: `P105 ${roleCfg.role}`,
+        role: roleCfg.role,
+        allowedShopIds: roleCfg.allowedShopIds,
+        status: 'ACTIVE',
+        createdAt: seedTs
+      }, { tv: 1, sv: 1 });
+      const rolePage = await context.newPage();
+      attachPageTelemetry(rolePage, `p105-${roleCfg.role}`);
+      try {
+        await rolePage.addInitScript((tok) => {
+          window.localStorage.setItem('omihub_staff_token', tok);
+        }, roleJwt);
+        for (const vw of [roleCfg.desktopWidth, roleCfg.mobileWidth]) {
+          await rolePage.setViewportSize({ width: vw, height: vw <= 768 ? 844 : 768 });
+          await rolePage.goto(`${origin}/dashboard#products`, { waitUntil: 'domcontentloaded' });
+          await rolePage.waitForSelector('body[data-shell-ready="true"]', { timeout: 15000 });
+          await rolePage.waitForFunction(() => Boolean(window.OmiHubWarehouseInventory?.setWorkspace), { timeout: 10000 });
+          await rolePage.evaluate(async () => {
+            if (typeof window.switchMainView === 'function') {
+              window.switchMainView('view-product-list', 'Sản phẩm kho');
+            }
+            if (window.OmiHubWarehouseInventory?.setWorkspace) {
+              await window.OmiHubWarehouseInventory.setWorkspace('ledger');
+            }
+          });
+          await rolePage.waitForSelector('#r35-ledger-workspace-panel', { timeout: 8000 });
+          await rolePage.waitForTimeout(150);
+
+          if (roleCfg.role === 'PACKER') {
+            await rolePage.evaluate(async () => {
+              window.OmiHubWarehouseInventory.setLedgerFilter('sku', '__PACKER_SCOPED_OK__');
+              await window.OmiHubWarehouseInventory.loadLedger();
+            });
+            await rolePage.waitForTimeout(180);
+            const scopedSnap = await rolePage.evaluate(() => ({
+              state: document.getElementById('r35-ledger-workspace-panel')?.getAttribute('data-state') || null,
+              txt: document.getElementById('r35-ledger-workspace-panel')?.innerText || ''
+            }));
+            const scopedLeaks = ['333333', '333.333', '44444', '44.444', 'PACKER_SCOPED_SECRET_NOTE'].filter((s) => scopedSnap.txt.includes(s));
+            if (scopedSnap.state !== 'loaded' || !scopedSnap.txt.includes('__PACKER_SCOPED_OK__') || !scopedSnap.txt.includes('— (Ẩn theo quyền)') || scopedLeaks.length > 0) {
+              fail(`P1-05 PACKER scoped check failed at ${vw}: ${JSON.stringify({ scopedLeaks, scopedSnap })}`);
+            }
+
+            await rolePage.evaluate(async () => {
+              window.OmiHubWarehouseInventory.setLedgerFilter('sku', '__OVERBROAD_GLOBAL__');
+              await window.OmiHubWarehouseInventory.loadLedger();
+            });
+            await rolePage.waitForTimeout(180);
+            const overbroadSnap = await rolePage.evaluate(() => ({
+              state: document.getElementById('r35-ledger-workspace-panel')?.getAttribute('data-state') || null,
+              hasStale: Boolean(document.getElementById('r35-ledger-stale-banner')),
+              errTxt: document.getElementById('r35-ledger-error')?.innerText || '',
+              txt: document.getElementById('r35-ledger-workspace-panel')?.innerText || ''
+            }));
+            const overbroadLeaks = ['444444', '444.444', 'OVERBROAD_GLOBAL_SECRET_NOTE', '__PACKER_SCOPED_OK__'].filter((s) => overbroadSnap.txt.includes(s));
+            if (overbroadSnap.state !== 'error' || overbroadSnap.hasStale || !overbroadSnap.errTxt.includes('LEDGER_SCOPE_UNAVAILABLE') || overbroadLeaks.length > 0) {
+              fail(`P1-05 PACKER overbroad fail-closed failed at ${vw}: ${JSON.stringify({ overbroadLeaks, overbroadSnap })}`);
+            }
+            p105RoleResults[`PACKER_${vw}`] = { scoped: true, overbroadRejected: true };
+          } else {
+            await rolePage.evaluate(async () => {
+              window.OmiHubWarehouseInventory.setLedgerFilter('sku', '__OVERBROAD_GLOBAL__');
+              await window.OmiHubWarehouseInventory.loadLedger();
+            });
+            await rolePage.waitForTimeout(180);
+            const wildcardSnap = await rolePage.evaluate(() => ({
+              state: document.getElementById('r35-ledger-workspace-panel')?.getAttribute('data-state') || null,
+              txt: document.getElementById('r35-ledger-workspace-panel')?.innerText || ''
+            }));
+            if (wildcardSnap.state !== 'loaded' || !wildcardSnap.txt.includes('OVERBROAD_GLOBAL_SECRET_NOTE')) {
+              fail(`P1-05 wildcard WAREHOUSE_LEAD global check failed at ${vw}: ${JSON.stringify(wildcardSnap)}`);
+            }
+            p105RoleResults[`WAREHOUSE_LEAD_${vw}`] = { globalAllowed: true };
+          }
+        }
+      } finally {
+        await rolePage.close();
+      }
+    }
+    shellChecks.p105RoleAuthority = p105RoleResults;
 
     // Restore ADMIN token before Tablet checks on `page` (7-role loop ended with OPERATOR in shared localStorage)
     await page.evaluate((tok) => {

@@ -1902,11 +1902,12 @@ test('TC-R39-INV-UI-11: PO receipt, Quick Edit, Bulk Adjust send selected poolId
           data: [
             { created_at: 1732550000000, sku: 'K268', pool_id: 'pool-hcm', movement_type: 'IMPORT_RECEIPT', delta_physical: 20, delta_reserved: 0, note: 'PO-01' },
           ],
+          meta: { ledgerScope: 'GLOBAL', balanceScope: 'GLOBAL_SKU', ledgerPage: { limit: 50, offset: 0, hasMore: false, nextOffset: null, limitReached: false } },
         },
       };
     }
     return { status: 200, ok: true, json: { success: true, data: {} } };
-  });
+  }, { windowOverrides: { __OMIHUB_AUTH_SHELL__: { user: { id: 'u_admin', role: 'ADMIN', allowedShopIds: ['*'] } } } });
 
   await harness.controller.init();
   await harness.controller.setWorkspace('pools');
@@ -2368,10 +2369,18 @@ test('TC-R39-INV-UI-17: ledger distinguishes loaded-empty vs 503 LEDGER_POOL_SCH
       if (mode === 'read503') {
         return { status: 503, ok: false, json: { success: false, error: { code: 'SERVICE_UNAVAILABLE', details: { inventoryCode: 'LEDGER_READ_UNAVAILABLE' }, message: 'sqlite read failed' } } };
       }
-      return { status: 200, ok: true, json: { success: true, data: [] } };
+      return {
+        status: 200,
+        ok: true,
+        json: {
+          success: true,
+          data: [],
+          meta: { ledgerScope: 'GLOBAL', balanceScope: 'GLOBAL_SKU', ledgerPage: { limit: 50, offset: 0, hasMore: false, nextOffset: null, limitReached: false } },
+        },
+      };
     }
     return { status: 200, ok: true, json: { success: true, data: {} } };
-  });
+  }, { windowOverrides: { __OMIHUB_AUTH_SHELL__: { user: { id: 'u_admin', role: 'ADMIN', allowedShopIds: ['*'] } } } });
 
   await harness.controller.init();
   await harness.controller.setWorkspace('ledger');
@@ -2412,11 +2421,15 @@ test('TC-R39-INV-UI-18: ledger surfaces 401/403 banners clearly and non-admin /p
       return {
         status: 200,
         ok: true,
-        json: { success: true, data: [{ created_at: 1732550000000, sku: 'K268_STAFF', pool_id: null, movement_type: 'MANUAL_EDIT', delta_physical: 3, delta_reserved: 0, note: 'Non-admin read' }] },
+        json: {
+          success: true,
+          data: [{ created_at: 1732550000000, sku: 'K268_STAFF', pool_id: null, movement_type: 'MANUAL_EDIT', delta_physical: 3, delta_reserved: 0, note: 'Non-admin read' }],
+          meta: { ledgerScope: 'GLOBAL', balanceScope: 'GLOBAL_SKU', ledgerPage: { limit: 50, offset: 0, hasMore: false, nextOffset: null, limitReached: false } },
+        },
       };
     }
     return { status: 200, ok: true, json: { success: true, data: {} } };
-  });
+  }, { windowOverrides: { __OMIHUB_AUTH_SHELL__: { user: { id: 'u_lead', role: 'WAREHOUSE_LEAD', allowedShopIds: ['*'] } } } });
 
   await harness.controller.init();
   await harness.controller.setWorkspace('ledger');
@@ -2462,7 +2475,7 @@ test('TC-R39-INV-UI-19: ledger fails closed on malformed HTTP 200 payloads inste
       return malformedPayloads[idx] || malformedPayloads[0];
     }
     return { status: 200, ok: true, json: { success: true, data: {} } };
-  });
+  }, { windowOverrides: { __OMIHUB_AUTH_SHELL__: { user: { id: 'u_admin', role: 'ADMIN', allowedShopIds: ['*'] } } } });
 
   await harness.controller.init();
   for (idx = 0; idx < malformedPayloads.length; idx++) {
@@ -2506,13 +2519,32 @@ test('TC-R39-INV-UI-20: ledger prevents out-of-order response overwrite, aborts 
           return { status: 503, ok: false, json: { success: false, error: { code: 'LEDGER_READ_UNAVAILABLE', message: 'busy' } } };
         }
         if (url.includes('poolId=pool-hcm')) {
-          return { status: 200, ok: true, json: { success: true, data: [{ created_at: 1732550001000, sku: 'NEW_HCM_SKU', pool_id: 'pool-hcm', movement_type: 'RESERVE', delta_physical: 0, delta_reserved: 2, note: 'Fresh HCM' }] } };
+          return {
+            status: 200,
+            ok: true,
+            json: {
+              success: true,
+              data: [{ created_at: 1732550001000, sku: 'NEW_HCM_SKU', pool_id: 'pool-hcm', movement_type: 'RESERVE', delta_physical: 0, delta_reserved: 2, note: 'Fresh HCM' }],
+              meta: { ledgerScope: 'GLOBAL', balanceScope: 'GLOBAL_SKU', ledgerPage: { limit: 50, offset: 0, hasMore: false, nextOffset: null, limitReached: false } },
+            },
+          };
         }
-        return { status: 200, ok: true, json: { success: true, data: [{ created_at: 1732550000000, sku: 'BASE_SKU', pool_id: null, movement_type: 'IMPORT_RECEIPT', delta_physical: 10, delta_reserved: 0, note: 'Initial' }] } };
+        return {
+          status: 200,
+          ok: true,
+          json: {
+            success: true,
+            data: [{ created_at: 1732550000000, sku: 'BASE_SKU', pool_id: null, movement_type: 'IMPORT_RECEIPT', delta_physical: 10, delta_reserved: 0, note: 'Initial' }],
+            meta: { ledgerScope: 'GLOBAL', balanceScope: 'GLOBAL_SKU', ledgerPage: { limit: 50, offset: 0, hasMore: false, nextOffset: null, limitReached: false } },
+          },
+        };
       }
       return { status: 200, ok: true, json: { success: true, data: {} } };
     },
-    { contextOverrides: { AbortController: MockAbortController } }
+    {
+      contextOverrides: { AbortController: MockAbortController },
+      windowOverrides: { __OMIHUB_AUTH_SHELL__: { user: { id: 'u_admin', role: 'ADMIN', allowedShopIds: ['*'] } } },
+    }
   );
 
   await harness.controller.init();
@@ -2527,7 +2559,15 @@ test('TC-R39-INV-UI-20: ledger prevents out-of-order response overwrite, aborts 
   assert.ok(harness.getRootHtml().includes('NEW_HCM_SKU'));
 
   // Resolve late slow pool-hn response — must NOT overwrite NEW_HCM_SKU
-  releaseSlow!({ status: 200, ok: true, json: { success: true, data: [{ created_at: 1732550000000, sku: 'STALE_HN_OVERWRITE', pool_id: 'pool-hn', movement_type: 'MANUAL_EDIT', delta_physical: -9, delta_reserved: 0, note: 'Late' }] } });
+  releaseSlow!({
+    status: 200,
+    ok: true,
+    json: {
+      success: true,
+      data: [{ created_at: 1732550000000, sku: 'STALE_HN_OVERWRITE', pool_id: 'pool-hn', movement_type: 'MANUAL_EDIT', delta_physical: -9, delta_reserved: 0, note: 'Late' }],
+      meta: { ledgerScope: 'GLOBAL', balanceScope: 'GLOBAL_SKU', ledgerPage: { limit: 50, offset: 0, hasMore: false, nextOffset: null, limitReached: false } },
+    },
+  });
   await pSlow;
   let html = harness.getRootHtml();
   assert.ok(html.includes('NEW_HCM_SKU'));
@@ -2576,12 +2616,13 @@ test('TC-R39-INV-UI-21: ledger escapes XSS vectors in row fields and server erro
             json: {
               success: true,
               data: [{ created_at: '2026-11-27T08:00:00Z', sku: '<img src=x onerror=alert(1)>', pool_id: 'p1', movement_type: '<svg onload=alert(2)>', delta_physical: -1, delta_reserved: 0, note: '<script>alert(3)</script>' }],
+              meta: { ledgerScope: 'GLOBAL', balanceScope: 'GLOBAL_SKU', ledgerPage: { limit: 50, offset: 0, hasMore: false, nextOffset: null, limitReached: false } },
             },
           };
         }
         return { status: 200, ok: true, json: { success: true, data: {} } };
       },
-      { windowOverrides: { innerWidth: width } }
+      { windowOverrides: { innerWidth: width, __OMIHUB_AUTH_SHELL__: { user: { id: 'u_admin', role: 'ADMIN', allowedShopIds: ['*'] } } } }
     );
 
     await harness.controller.init();
@@ -2614,12 +2655,16 @@ test('TC-R39-INV-UI-22: desktop vs mobile WebApp ledger shell separation, viewpo
         return {
           status: 200,
           ok: true,
-          json: { success: true, data: [{ created_at: 1732550000000, sku: 'SP_MOBILE_01', pool_id: 'pool-1', movement_type: 'IMPORT_RECEIPT', delta_physical: 5, delta_reserved: 0, note: 'Card test' }] },
+          json: {
+            success: true,
+            data: [{ created_at: 1732550000000, sku: 'SP_MOBILE_01', pool_id: 'pool-1', movement_type: 'IMPORT_RECEIPT', delta_physical: 5, delta_reserved: 0, note: 'Card test' }],
+            meta: { ledgerScope: 'GLOBAL', balanceScope: 'GLOBAL_SKU', ledgerPage: { limit: 50, offset: 0, hasMore: false, nextOffset: null, limitReached: false } },
+          },
         };
       }
       return { status: 200, ok: true, json: { success: true, data: {} } };
     },
-    { windowOverrides: { innerWidth: 1366 } }
+    { windowOverrides: { innerWidth: 1366, __OMIHUB_AUTH_SHELL__: { user: { id: 'u_admin', role: 'ADMIN', allowedShopIds: ['*'] } } } }
   );
 
   await harness.controller.init();
@@ -2776,7 +2821,7 @@ test('TC-R39-INV-UI-24: ledger meta pagination, filter offset reset, limitReache
       };
     }
     return { status: 200, ok: true, json: { success: true, data: {} } };
-  });
+  }, { windowOverrides: { __OMIHUB_AUTH_SHELL__: { user: { id: 'u_admin', role: 'ADMIN', allowedShopIds: ['*'] } } } });
 
   await harness.controller.init();
   await harness.controller.setWorkspace('ledger');
@@ -2862,7 +2907,7 @@ test('TC-R39-INV-UI-24: ledger meta pagination, filter offset reset, limitReache
       };
     }
     return { status: 200, ok: true, json: { success: true, data: { items: [], total: 0, pools: [], tabCounts: {} } } };
-  });
+  }, { windowOverrides: { __OMIHUB_AUTH_SHELL__: { user: { id: 'u_admin', role: 'ADMIN', allowedShopIds: ['*'] } } } });
   await hBal.controller.init();
   await hBal.controller.setWorkspace('ledger');
   assert.ok(hBal.getRootHtml().includes('LEDGER_INVALID_META'), 'Invalid enum balanceScope must fail closed');
@@ -3355,7 +3400,7 @@ test('TC-R39-INV-UI-27: P1-02 enforces defensive REDACTED masking even on malici
         }
         return { status: 200, ok: true, json: { success: true, data: { items: [], total: 0, pools: [], tabCounts: {} } } };
       },
-      { windowOverrides: { innerWidth: width } }
+      { windowOverrides: { innerWidth: width, __OMIHUB_AUTH_SHELL__: { user: { id: 'u_admin', role: 'ADMIN', allowedShopIds: ['*'] } } } }
     );
 
     await h.controller.init();
@@ -3448,4 +3493,269 @@ test('TC-R39-INV-UI-28: P1-03 fails closed on uncertified coverageVerified/statu
   const recovered = await h.controller.loadPeriodMovements();
   assert.ok(recovered && recovered.coverageVerified === false);
   assert.ok(h.getRootHtml().includes('id="r35-period-report-desktop-table"'));
+});
+
+test('TC-R39-INV-UI-29: P1-05 enforces strict paired scope and current auth authority, purges invalid caches, rejects overbroad/unknown contexts, and prevents delayed bypass across desktop and mobile', async () => {
+  const defaultPageMeta = { limit: 50, offset: 0, hasMore: false, nextOffset: null, limitReached: false };
+  const sampleRow = (sku: string, physAfter: number | null = 987654, resAfter: number | null = 123456, note: string | null = 'P105_SECRET_NOTE') => ({
+    created_at: 1732550000000,
+    sku,
+    pool_id: null,
+    movement_type: 'MANUAL_EDIT',
+    delta_physical: -2,
+    delta_reserved: 0,
+    physical_after: physAfter,
+    reserved_after: resAfter,
+    note,
+  });
+
+  for (const width of [1366, 390]) {
+    const authShell: any = { user: { id: 'u_packer', role: 'PACKER', allowedShopIds: ['shopA'] } };
+    let ledgerCalls = 0;
+    let mode: string = 'scopedValid';
+    let releaseDelayed: ((v: any) => void) | null = null;
+
+    const h = createHarness(
+      async (_m, u) => {
+        if (u.startsWith('/api/v1/inventory/ledger')) {
+          ledgerCalls += 1;
+          if (mode === 'delayedGlobal') {
+            return new Promise(resolve => { releaseDelayed = resolve; });
+          }
+          if (mode === 'err503') {
+            return { status: 503, ok: false, json: { success: false, error: { code: 'SERVICE_UNAVAILABLE', details: { inventoryCode: 'LEDGER_READ_UNAVAILABLE' }, message: 'Busy' } } };
+          }
+          if (mode === 'scopedValid') {
+            return {
+              status: 200,
+              ok: true,
+              json: {
+                success: true,
+                data: [sampleRow('SKU_SCOPED_OK')],
+                meta: { ledgerScope: 'SHOP_SCOPED', balanceScope: 'REDACTED', ledgerPage: defaultPageMeta },
+              },
+            };
+          }
+          if (mode === 'scopedEmptyValid') {
+            return {
+              status: 200,
+              ok: true,
+              json: {
+                success: true,
+                data: [],
+                meta: { ledgerScope: 'SHOP_SCOPED', balanceScope: 'REDACTED', ledgerPage: defaultPageMeta },
+              },
+            };
+          }
+          if (mode === 'globalValid') {
+            return {
+              status: 200,
+              ok: true,
+              json: {
+                success: true,
+                data: [sampleRow('SKU_GLOBAL_ZERO', 0, 0, 'P105_GLOBAL_NOTE'), sampleRow('SKU_GLOBAL_NULL', null, null, null)],
+                meta: { ledgerScope: 'GLOBAL', balanceScope: 'GLOBAL_SKU', ledgerPage: defaultPageMeta },
+              },
+            };
+          }
+          if (mode === 'globalLeak') {
+            return {
+              status: 200,
+              ok: true,
+              json: {
+                success: true,
+                data: [sampleRow('SKU_OVERBROAD')],
+                meta: { ledgerScope: 'GLOBAL', balanceScope: 'GLOBAL_SKU', ledgerPage: defaultPageMeta },
+              },
+            };
+          }
+          if (mode === 'contradictoryScopedGlobalSku') {
+            return {
+              status: 200,
+              ok: true,
+              json: {
+                success: true,
+                data: [sampleRow('SKU_CONTRADICTORY_1')],
+                meta: { ledgerScope: 'SHOP_SCOPED', balanceScope: 'GLOBAL_SKU', ledgerPage: defaultPageMeta },
+              },
+            };
+          }
+          if (mode === 'contradictoryGlobalRedacted') {
+            return {
+              status: 200,
+              ok: true,
+              json: {
+                success: true,
+                data: [sampleRow('SKU_CONTRADICTORY_2')],
+                meta: { ledgerScope: 'GLOBAL', balanceScope: 'REDACTED', ledgerPage: defaultPageMeta },
+              },
+            };
+          }
+          if (mode === 'absentMetaNonEmpty') {
+            return { status: 200, ok: true, json: { success: true, data: [sampleRow('SKU_ABSENT_META')] } };
+          }
+          if (mode === 'absentMetaEmpty') {
+            return { status: 200, ok: true, json: { success: true, data: [] } };
+          }
+          if (mode === 'partialMissingBalanceScope') {
+            return {
+              status: 200,
+              ok: true,
+              json: {
+                success: true,
+                data: [sampleRow('SKU_PARTIAL_1')],
+                meta: { ledgerScope: 'SHOP_SCOPED', ledgerPage: defaultPageMeta },
+              },
+            };
+          }
+          if (mode === 'partialMissingLedgerScope') {
+            return {
+              status: 200,
+              ok: true,
+              json: {
+                success: true,
+                data: [sampleRow('SKU_PARTIAL_2')],
+                meta: { balanceScope: 'REDACTED', ledgerPage: defaultPageMeta },
+              },
+            };
+          }
+          if (mode === 'nullLedgerScope') {
+            return {
+              status: 200,
+              ok: true,
+              json: {
+                success: true,
+                data: [sampleRow('SKU_NULL_1')],
+                meta: { ledgerScope: null, balanceScope: 'REDACTED', ledgerPage: defaultPageMeta },
+              },
+            };
+          }
+          if (mode === 'nullBalanceScope') {
+            return {
+              status: 200,
+              ok: true,
+              json: {
+                success: true,
+                data: [sampleRow('SKU_NULL_2')],
+                meta: { ledgerScope: 'SHOP_SCOPED', balanceScope: null, ledgerPage: defaultPageMeta },
+              },
+            };
+          }
+        }
+        return { status: 200, ok: true, json: { success: true, data: { items: [], total: 0, pools: [], tabCounts: {} } } };
+      },
+      { windowOverrides: { innerWidth: width, __OMIHUB_AUTH_SHELL__: authShell } }
+    );
+
+    await h.controller.init();
+    await h.controller.setWorkspace('ledger');
+    let html = h.getRootHtml();
+    assert.ok(html.includes(width <= 768 ? 'data-ledger-surface="mobile"' : 'data-ledger-surface="desktop"'));
+    assert.ok(html.includes('SKU_SCOPED_OK') && html.includes('— (Ẩn theo quyền)'), `Width ${width}: valid SHOP_SCOPED/REDACTED must render masked row`);
+    for (const leak of ['987654', '987.654', '987,654', '123456', '123.456', '123,456', 'P105_SECRET_NOTE']) {
+      assert.ok(!html.includes(leak), `Width ${width}: valid REDACTED leaked "${leak}"`);
+    }
+
+    // Same-scope transient 503 preserves stale masked fallback without revealing sensitive values
+    mode = 'err503';
+    await h.controller.loadLedger();
+    html = h.getRootHtml();
+    assert.equal(h.controller.getState().ledger.stale, true, `Width ${width}: same-scope 503 should keep stale fallback`);
+    assert.ok(html.includes('SKU_SCOPED_OK') && !html.includes('P105_SECRET_NOTE') && !html.includes('987.654'));
+
+    // Valid empty canonical SHOP_SCOPED/REDACTED renders loaded-empty
+    mode = 'scopedEmptyValid';
+    await h.controller.loadLedger();
+    assert.equal(h.controller.getState().ledger.status, 'loaded-empty');
+
+    // Every malformed metadata variant MUST fail closed with LEDGER_INVALID_META, wipe cached rows, and leak nothing
+    const malformedModes = [
+      'contradictoryScopedGlobalSku',
+      'contradictoryGlobalRedacted',
+      'absentMetaNonEmpty',
+      'absentMetaEmpty',
+      'partialMissingBalanceScope',
+      'partialMissingLedgerScope',
+      'nullLedgerScope',
+      'nullBalanceScope',
+    ];
+    for (const badMode of malformedModes) {
+      mode = 'scopedValid';
+      await h.controller.loadLedger();
+      assert.equal(h.controller.getState().ledger.items.length, 1);
+
+      mode = badMode;
+      await h.controller.loadLedger();
+      const st = h.controller.getState().ledger;
+      html = h.getRootHtml();
+      assert.equal(st.items.length, 0, `${badMode} (${width}): must wipe cached rows`);
+      assert.equal(st.stale, false, `${badMode} (${width}): must never stay stale`);
+      assert.equal(st.loaded, false, `${badMode} (${width}): must clear loaded flag`);
+      assert.equal(st.status, 'error', `${badMode} (${width}): status must be error, not loaded-empty`);
+      assert.ok(html.includes('LEDGER_INVALID_META'), `${badMode} (${width}): must report LEDGER_INVALID_META`);
+      for (const leak of ['SKU_SCOPED_OK', '987654', '987.654', '987,654', '123456', 'P105_SECRET_NOTE']) {
+        assert.ok(!html.includes(leak), `${badMode} (${width}): leaked "${leak}"`);
+      }
+    }
+
+    // Overbroad GLOBAL/GLOBAL_SKU for restricted PACKER MUST fail closed with LEDGER_SCOPE_UNAVAILABLE
+    mode = 'scopedValid';
+    await h.controller.loadLedger();
+    mode = 'globalLeak';
+    await h.controller.loadLedger();
+    assert.equal(h.controller.getState().ledger.items.length, 0, `Width ${width}: overbroad GLOBAL must wipe rows`);
+    assert.equal(h.controller.getState().ledger.errorCode, 'LEDGER_SCOPE_UNAVAILABLE');
+    html = h.getRootHtml();
+    assert.ok(html.includes('LEDGER_SCOPE_UNAVAILABLE'));
+    for (const leak of ['SKU_OVERBROAD', 'SKU_SCOPED_OK', '987654', '987.654', 'P105_SECRET_NOTE']) {
+      assert.ok(!html.includes(leak), `Width ${width}: overbroad GLOBAL leaked "${leak}"`);
+    }
+
+    // Non-ADMIN wildcard allowedShopIds=['*'] and ADMIN can read GLOBAL/GLOBAL_SKU with real 0 vs null preserved
+    authShell.user = { id: 'u_lead', role: 'WAREHOUSE_LEAD', allowedShopIds: ['*'] };
+    mode = 'globalValid';
+    await h.controller.loadLedger();
+    html = h.getRootHtml();
+    assert.ok(html.includes('SKU_GLOBAL_ZERO') && html.includes('SKU_GLOBAL_NULL') && html.includes('P105_GLOBAL_NOTE'), `Width ${width}: wildcard WAREHOUSE_LEAD allowed GLOBAL/GLOBAL_SKU`);
+    assert.ok(html.includes(width <= 768 ? 'Tồn VL sau: <strong>0</strong>' : '<td class="r35-tc r35-num">0</td>'));
+    assert.ok(html.includes(width <= 768 ? 'Tồn VL sau: <strong>—</strong>' : '<td class="r35-tc r35-num">—</td>'));
+
+    authShell.user = { id: 'u_admin', role: 'ADMIN', allowedShopIds: ['shopA'] };
+    await h.controller.loadLedger();
+    assert.ok(h.getRootHtml().includes('P105_GLOBAL_NOTE'), `Width ${width}: ADMIN role allowed GLOBAL/GLOBAL_SKU even without wildcard shop`);
+
+    // Delayed GLOBAL response initiated as ADMIN arrives AFTER downgrade to restricted PACKER -> MUST reject and stay empty
+    mode = 'delayedGlobal';
+    const slowGlobal = h.controller.loadLedger();
+    authShell.user = { id: 'u_packer', role: 'PACKER', allowedShopIds: ['shopA'] };
+    releaseDelayed!({
+      status: 200,
+      ok: true,
+      json: {
+        success: true,
+        data: [sampleRow('SKU_DELAYED_LEAK', 654321, 0, 'DELAYED_SECRET')],
+        meta: { ledgerScope: 'GLOBAL', balanceScope: 'GLOBAL_SKU', ledgerPage: defaultPageMeta },
+      },
+    });
+    await slowGlobal;
+    html = h.getRootHtml();
+    assert.equal(h.controller.getState().ledger.items.length, 0);
+    assert.ok(!html.includes('SKU_DELAYED_LEAK') && !html.includes('DELAYED_SECRET') && !html.includes('654.321'));
+
+    // Unknown auth context MUST fail closed with 0 ledger fetches & wipe any previously cached rows
+    for (const badUser of [undefined, { id: 'no_role' }, { id: 'packer_no_shops', role: 'PACKER' }]) {
+      authShell.user = { id: 'u_packer', role: 'PACKER', allowedShopIds: ['shopA'] };
+      mode = 'scopedValid';
+      await h.controller.loadLedger();
+      assert.equal(h.controller.getState().ledger.items.length, 1);
+
+      const callsBefore = ledgerCalls;
+      authShell.user = badUser;
+      await h.controller.loadLedger();
+      assert.equal(ledgerCalls, callsBefore, `Width ${width}: unknown auth context must not fetch /ledger`);
+      assert.equal(h.controller.getState().ledger.items.length, 0, `Width ${width}: unknown auth context must wipe rows`);
+      assert.equal(h.controller.getState().ledger.errorCode, 'LEDGER_SCOPE_UNAVAILABLE');
+      assert.ok(!h.getRootHtml().includes('SKU_SCOPED_OK'));
+    }
+  }
 });

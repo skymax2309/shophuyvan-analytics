@@ -166,8 +166,50 @@
       return trimmed || null;
     }
 
+    function getCurrentAuthUser() {
+      if (typeof window === 'undefined') return null;
+      if (isPlainObject(window.__OMIHUB_AUTH_SHELL__) && isPlainObject(window.__OMIHUB_AUTH_SHELL__.user)) {
+        return window.__OMIHUB_AUTH_SHELL__.user;
+      }
+      if (window.OmiHubOwnerAccess && typeof window.OmiHubOwnerAccess.getCurrentProfile === 'function') {
+        try {
+          var profile = window.OmiHubOwnerAccess.getCurrentProfile();
+          if (isPlainObject(profile)) return profile;
+        } catch (_) {}
+      }
+      return null;
+    }
+
+    function resolveKnownAuthScope() {
+      var user = getCurrentAuthUser();
+      var shellRole = user && typeof user.role === 'string' ? user.role.trim().toUpperCase() : '';
+      var role = shellRole || getCurrentStaffRole();
+      if (!user || !role) {
+        return { known: false, canReadGlobal: false, role: role || null };
+      }
+      if (role === 'ADMIN') {
+        return { known: true, canReadGlobal: true, role: role };
+      }
+      var rawShops = Array.isArray(user.allowedShopIds)
+        ? user.allowedShopIds
+        : (Array.isArray(user.allowed_shop_ids) ? user.allowed_shop_ids : null);
+      if (!rawShops) {
+        return { known: false, canReadGlobal: false, role: role };
+      }
+      var hasWildcard = false;
+      for (var i = 0; i < rawShops.length; i++) {
+        if (typeof rawShops[i] === 'string' && rawShops[i].trim() === '*') {
+          hasWildcard = true;
+          break;
+        }
+      }
+      return { known: true, canReadGlobal: hasWildcard, role: role };
+    }
+
     function getAuthContextSignature() {
-      var role = getCurrentStaffRole() || '';
+      var user = getCurrentAuthUser();
+      var shellRole = user && typeof user.role === 'string' ? user.role.trim().toUpperCase() : '';
+      var role = shellRole || getCurrentStaffRole() || '';
       var token = '';
       if (typeof core.getAuthToken === 'function') {
         token = String(core.getAuthToken() || '');
@@ -177,22 +219,25 @@
         } catch (_) {}
       }
       var tokenSig = token ? hashOpaqueString(token) : '';
-      var user = (typeof window !== 'undefined' && isPlainObject(window.__OMIHUB_AUTH_SHELL__) && isPlainObject(window.__OMIHUB_AUTH_SHELL__.user))
-        ? window.__OMIHUB_AUTH_SHELL__.user
-        : null;
       var uid = user ? String(user.id || user.email || '').trim() : '';
-      var rawShops = user ? (Array.isArray(user.allowedShopIds) ? user.allowedShopIds : (Array.isArray(user.allowed_shop_ids) ? user.allowed_shop_ids : [])) : [];
-      var shopSet = Object.create(null);
-      var shops = [];
-      for (var i = 0; i < rawShops.length; i++) {
-        var s = String(rawShops[i] == null ? '' : rawShops[i]).trim();
-        if (s && !Object.prototype.hasOwnProperty.call(shopSet, s)) {
-          shopSet[s] = true;
-          shops.push(s);
+      var rawShops = user
+        ? (Array.isArray(user.allowedShopIds) ? user.allowedShopIds : (Array.isArray(user.allowed_shop_ids) ? user.allowed_shop_ids : null))
+        : null;
+      var shopsSig = '?';
+      if (rawShops) {
+        var shopSet = Object.create(null);
+        var shops = [];
+        for (var i = 0; i < rawShops.length; i++) {
+          var s = String(rawShops[i] == null ? '' : rawShops[i]).trim();
+          if (s && !Object.prototype.hasOwnProperty.call(shopSet, s)) {
+            shopSet[s] = true;
+            shops.push(s);
+          }
         }
+        shops.sort();
+        shopsSig = '[' + shops.join(',') + ']';
       }
-      shops.sort();
-      return [uid, role, shops.join(','), tokenSig].join('|');
+      return [uid, role, shopsSig, tokenSig].join('|');
     }
 
     function isAuthOrScopeError(status, code) {
@@ -286,7 +331,11 @@
 
     function enforceAuthContextFreshness(lg, pr) {
       var curSig = getAuthContextSignature();
-      if (lg.loadedAuthSig && lg.loadedAuthSig !== curSig) {
+      var authScope = resolveKnownAuthScope();
+      if (
+        (lg.loadedAuthSig && lg.loadedAuthSig !== curSig) ||
+        ((lg.loaded || lg.items.length > 0) && !validateLedgerMeta(lg.meta, lg.limit, lg.offset, authScope).ok)
+      ) {
         lg.requestSeq = toFiniteNumber(lg.requestSeq, 0) + 1;
         abortInFlight(lg);
         clearSensitiveLedgerData(lg);
@@ -374,39 +423,42 @@
       target.abortCtrl = typeof AbortController === 'function' ? new AbortController() : null;
     }
 
-    function validateLedgerMeta(rawMeta, reqLimit, reqOffset) {
-      if (rawMeta === undefined || rawMeta === null) {
-        return { ok: true, meta: defaultLedgerMeta(reqLimit, reqOffset) };
+    function validateLedgerMeta(rawMeta, reqLimit, reqOffset, authScope) {
+      if (!authScope || authScope.known !== true) {
+        return { ok: false, code: 'LEDGER_SCOPE_UNAVAILABLE' };
       }
-      if (!isPlainObject(rawMeta)) return { ok: false };
+      if (!isPlainObject(rawMeta)) {
+        return { ok: false, code: 'LEDGER_INVALID_META' };
+      }
 
-      var ledgerScope = null;
-      if (rawMeta.ledgerScope !== undefined && rawMeta.ledgerScope !== null) {
-        if (typeof rawMeta.ledgerScope !== 'string') return { ok: false };
-        ledgerScope = rawMeta.ledgerScope.trim();
-        if (ledgerScope !== 'GLOBAL' && ledgerScope !== 'SHOP_SCOPED') return { ok: false };
+      if (typeof rawMeta.ledgerScope !== 'string' || typeof rawMeta.balanceScope !== 'string') {
+        return { ok: false, code: 'LEDGER_INVALID_META' };
       }
-      var balanceScope = null;
-      if (rawMeta.balanceScope !== undefined && rawMeta.balanceScope !== null) {
-        if (typeof rawMeta.balanceScope !== 'string') return { ok: false };
-        balanceScope = rawMeta.balanceScope.trim();
-        if (balanceScope !== 'GLOBAL_SKU' && balanceScope !== 'REDACTED') return { ok: false };
+      var ledgerScope = rawMeta.ledgerScope.trim();
+      var balanceScope = rawMeta.balanceScope.trim();
+      var isGlobalPair = ledgerScope === 'GLOBAL' && balanceScope === 'GLOBAL_SKU';
+      var isScopedPair = ledgerScope === 'SHOP_SCOPED' && balanceScope === 'REDACTED';
+      if (!isGlobalPair && !isScopedPair) {
+        return { ok: false, code: 'LEDGER_INVALID_META' };
+      }
+      if (isGlobalPair && !authScope.canReadGlobal) {
+        return { ok: false, code: 'LEDGER_SCOPE_UNAVAILABLE' };
       }
 
       var lp = rawMeta.ledgerPage;
-      if (!isPlainObject(lp)) return { ok: false };
-      if (typeof lp.hasMore !== 'boolean' || typeof lp.limitReached !== 'boolean') return { ok: false };
-      if (!Number.isSafeInteger(lp.limit) || lp.limit < 1 || lp.limit > MAX_LEDGER_LIMIT) return { ok: false };
-      if (!Number.isSafeInteger(lp.offset) || lp.offset < 0 || lp.offset > MAX_LEDGER_OFFSET) return { ok: false };
+      if (!isPlainObject(lp)) return { ok: false, code: 'LEDGER_INVALID_META' };
+      if (typeof lp.hasMore !== 'boolean' || typeof lp.limitReached !== 'boolean') return { ok: false, code: 'LEDGER_INVALID_META' };
+      if (!Number.isSafeInteger(lp.limit) || lp.limit < 1 || lp.limit > MAX_LEDGER_LIMIT) return { ok: false, code: 'LEDGER_INVALID_META' };
+      if (!Number.isSafeInteger(lp.offset) || lp.offset < 0 || lp.offset > MAX_LEDGER_OFFSET) return { ok: false, code: 'LEDGER_INVALID_META' };
 
       var nextOffset = null;
       if (lp.hasMore && !lp.limitReached) {
         if (!Number.isSafeInteger(lp.nextOffset) || lp.nextOffset <= lp.offset || lp.nextOffset > MAX_LEDGER_OFFSET) {
-          return { ok: false };
+          return { ok: false, code: 'LEDGER_INVALID_META' };
         }
         nextOffset = lp.nextOffset;
       } else if (lp.nextOffset !== null && lp.nextOffset !== undefined) {
-        return { ok: false };
+        return { ok: false, code: 'LEDGER_INVALID_META' };
       }
 
       return {
@@ -514,6 +566,7 @@
       };
       var reqKey = ledgerFilterKey(reqF);
       var reqAuthSig = getAuthContextSignature();
+      var reqAuthScope = resolveKnownAuthScope();
       var seq = (lg.requestSeq = toFiniteNumber(lg.requestSeq, 0) + 1);
 
       var setErr = function (code, msg, status) {
@@ -550,6 +603,12 @@
         clearSensitiveLedgerData(lg, reqF.limit, reqF.offset);
         clearSensitivePeriodData(pr);
       }
+      if (!reqAuthScope.known) {
+        setErr('LEDGER_SCOPE_UNAVAILABLE', EXTRA_ERROR_MESSAGES.LEDGER_SCOPE_UNAVAILABLE + ' (LEDGER_SCOPE_UNAVAILABLE)', 0);
+        lg.loading = false;
+        renderView();
+        return;
+      }
       lg.loading = true;
       lg.error = null;
       lg.errorCode = null;
@@ -557,11 +616,12 @@
       lg.status = lg.items.length ? 'stale' : 'loading';
       renderView();
 
-      if (fetchPoolsPage && state.pools && !state.pools.loaded && !state.pools.loading && !state.pools.error) {
+      if (reqAuthScope.role === 'ADMIN' && fetchPoolsPage && state.pools && !state.pools.loaded && !state.pools.loading && !state.pools.error) {
         try { await fetchPoolsPage(null); } catch (_) {}
       }
       if (lg.requestSeq !== seq) return;
-      if (getAuthContextSignature() !== reqAuthSig) {
+      var poolAfterScope = resolveKnownAuthScope();
+      if (getAuthContextSignature() !== reqAuthSig || !poolAfterScope.known) {
         clearSensitiveLedgerData(lg, reqF.limit, reqF.offset);
         clearSensitivePeriodData(pr);
         lg.status = 'idle';
@@ -582,7 +642,8 @@
           lg.abortCtrl ? { signal: lg.abortCtrl.signal } : {}
         );
         if (lg.requestSeq !== seq) return;
-        if (getAuthContextSignature() !== reqAuthSig) {
+        var curAuthScope = resolveKnownAuthScope();
+        if (getAuthContextSignature() !== reqAuthSig || !curAuthScope.known) {
           clearSensitiveLedgerData(lg, reqF.limit, reqF.offset);
           clearSensitivePeriodData(pr);
           lg.status = 'idle';
@@ -600,9 +661,11 @@
             if (!validJson || !arr || arr.some(function (r) { return !isPlainObject(r); })) {
               setErr('LEDGER_INVALID_PAYLOAD', EXTRA_ERROR_MESSAGES.LEDGER_INVALID_PAYLOAD + ' (LEDGER_INVALID_PAYLOAD)', 200);
             } else {
-              var metaCheck = validateLedgerMeta(res.json.meta, reqF.limit, reqF.offset);
+              var metaCheck = validateLedgerMeta(res.json.meta, reqF.limit, reqF.offset, curAuthScope);
               if (!metaCheck.ok) {
-                setErr('LEDGER_INVALID_META', EXTRA_ERROR_MESSAGES.LEDGER_INVALID_META + ' (LEDGER_INVALID_META)', 200);
+                var metaErrCode = metaCheck.code || 'LEDGER_INVALID_META';
+                var metaErrMsg = EXTRA_ERROR_MESSAGES[metaErrCode] || EXTRA_ERROR_MESSAGES.LEDGER_INVALID_META;
+                setErr(metaErrCode, metaErrMsg + ' (' + metaErrCode + ')', 200);
               } else {
                 lg.items = arr;
                 lg.meta = metaCheck.meta;
@@ -946,7 +1009,14 @@
 
     function renderEntriesBody(lg, mob, vs) {
       var has = lg.items.length > 0;
-      var bScope = lg.meta ? (lg.meta.balanceScope || (lg.meta.ledgerScope === 'SHOP_SCOPED' ? 'REDACTED' : null)) : null;
+      var renderAuthScope = resolveKnownAuthScope();
+      var bScope = (
+        renderAuthScope.known &&
+        renderAuthScope.canReadGlobal &&
+        lg.meta &&
+        lg.meta.ledgerScope === 'GLOBAL' &&
+        lg.meta.balanceScope === 'GLOBAL_SKU'
+      ) ? 'GLOBAL_SKU' : 'REDACTED';
       var poolOpts = [
         '<option value=""' + (!lg.poolId ? ' selected' : '') + '>Tất cả kho</option>',
         '<option value="UNALLOCATED"' + (lg.poolId === 'UNALLOCATED' ? ' selected' : '') + '>Kho chung (chưa phân bổ)</option>',
