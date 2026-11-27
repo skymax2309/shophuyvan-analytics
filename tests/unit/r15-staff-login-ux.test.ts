@@ -49,4 +49,19 @@ describe('R15 / R39 Standalone Staff Login UX & Contract Validation', () => {
       'owner-access.js must capture one-time setup token in memory, scrub URL, verify, and complete password setup'
     );
   });
+
+  it('TC-R15-UNIT-05: forwards app-shell features, skips /owner-setup/status when disabled or memoized 404, and renders gated notice cleanly', () => {
+    assert.ok(
+      gateBootJs.includes('features: payload.features || null'),
+      'omihub-gate-boot.js must forward payload.features into window.__OMIHUB_AUTH_SHELL__'
+    );
+    assert.ok(
+      ownerAccessJs.includes('getOwnerSetupFlag') &&
+        ownerAccessJs.includes('ownerSetupEndpointUnavailable') &&
+        ownerAccessJs.includes('ownerSetupFlag !== false') &&
+        ownerAccessJs.includes('status === 404') &&
+        ownerAccessJs.includes('owner-setup-gated-notice'),
+      'owner-access.js must avoid 404 probes when ownerSetupEnabled is false or unavailable and render clean gated notice'
+    );
+  });
 });

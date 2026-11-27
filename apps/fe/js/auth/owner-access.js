@@ -14,6 +14,15 @@
   var isProcessingSetupToken = false;
   var currentProfile = null;
   var currentOwnerStatus = null;
+  var ownerSetupEndpointUnavailable = false;
+
+  function getOwnerSetupFlag() {
+    var shell = typeof window !== 'undefined' ? window.__OMIHUB_AUTH_SHELL__ : null;
+    if (shell && shell.features && typeof shell.features.ownerSetupEnabled === 'boolean') {
+      return shell.features.ownerSetupEnabled;
+    }
+    return null;
+  }
 
   function esc(str) {
     if (str === undefined || str === null) return '';
@@ -350,6 +359,7 @@
   function syncUnauthenticatedState() {
     currentProfile = null;
     currentOwnerStatus = null;
+    ownerSetupEndpointUnavailable = false;
 
     var sidebarEmail = document.getElementById('sidebar-staff-email');
     if (sidebarEmail) sidebarEmail.textContent = 'Chưa đăng nhập phiên nhân viên';
@@ -366,12 +376,13 @@
     renderUnauthenticatedStaffView();
   }
 
-  function renderAdminSecurityPanel(profile, statusData) {
+  function renderAdminSecurityPanel(profile, statusData, ownerSetupDisabled) {
     var container = document.getElementById('owner-access-admin-panel');
     if (!container) return;
     container.style.display = 'block';
 
     var isAdmin = profile && profile.role === 'ADMIN';
+    var isSetupDisabled = Boolean(ownerSetupDisabled);
     var legacyCount = statusData ? Number(statusData.legacyStaffCount || 0) : 0;
     var ownerEnrolled = statusData ? Boolean(statusData.ownerEnrolled) : false;
 
@@ -399,16 +410,25 @@
             '<div id="change-password-status" style="font-size:12px; margin-top:8px;"></div>' +
           '</form>' +
           (isAdmin ? (
-            '<div style="padding:12px; border:1px solid #fed7aa; border-radius:10px; background:#fff7ed;">' +
-              '<div style="font-weight:700; font-size:13px; color:#9a3412; margin-bottom:6px;">🧹 Quyền Chủ Sở Hữu & Thu Hồi Tài Khoản Nhân Sự Cũ</div>' +
-              '<div style="font-size:12px; color:#7c2d12; line-height:1.5; margin-bottom:10px;">' +
-                '• Chủ sở hữu xác thực: <strong>' + (ownerEnrolled ? esc(statusData.ownerMaskedEmail || profile.email) : 'Chưa kích hoạt') + '</strong><br>' +
-                '• Tài khoản nhân sự cũ còn trong bảng users: <strong id="owner-legacy-staff-count">' + legacyCount + '</strong><br>' +
-                '• Khóa bootstrap công khai: <strong>' + (statusData && statusData.publicBootstrapDisabled ? 'Đã khóa' : 'Chưa khóa') + '</strong>' +
-              '</div>' +
-              '<button type="button" class="btn btn-danger" id="btn-purge-legacy-staff">🗑️ Xóa toàn bộ tài khoản nhân sự cũ</button>' +
-              '<div id="owner-purge-result" style="font-size:12px; margin-top:8px; color:#0f172a;"></div>' +
-            '</div>'
+            isSetupDisabled ? (
+              '<div id="owner-setup-gated-notice" style="padding:12px; border:1px solid #e2e8f0; border-radius:10px; background:#f8fafc;">' +
+                '<div style="font-weight:700; font-size:13px; color:#0f172a; margin-bottom:6px;">🔒 Thiết lập Chủ sở hữu & Thu hồi Nhân sự Cũ</div>' +
+                '<div style="font-size:12px; color:#475569; line-height:1.5;">' +
+                  'Tính năng đang khóa theo cấu hình an toàn production (<code>OMIHUB_ENABLE_OWNER_SETUP=false</code>). Tài khoản quản trị hiện hành hoạt động bình thường.' +
+                '</div>' +
+              '</div>'
+            ) : (
+              '<div style="padding:12px; border:1px solid #fed7aa; border-radius:10px; background:#fff7ed;">' +
+                '<div style="font-weight:700; font-size:13px; color:#9a3412; margin-bottom:6px;">🧹 Quyền Chủ Sở Hữu & Thu Hồi Tài Khoản Nhân Sự Cũ</div>' +
+                '<div style="font-size:12px; color:#7c2d12; line-height:1.5; margin-bottom:10px;">' +
+                  '• Chủ sở hữu xác thực: <strong>' + (ownerEnrolled ? esc(statusData.ownerMaskedEmail || profile.email) : 'Chưa kích hoạt') + '</strong><br>' +
+                  '• Tài khoản nhân sự cũ còn trong bảng users: <strong id="owner-legacy-staff-count">' + legacyCount + '</strong><br>' +
+                  '• Khóa bootstrap công khai: <strong>' + (statusData && statusData.publicBootstrapDisabled ? 'Đã khóa' : 'Chưa khóa') + '</strong>' +
+                '</div>' +
+                '<button type="button" class="btn btn-danger" id="btn-purge-legacy-staff">🗑️ Xóa toàn bộ tài khoản nhân sự cũ</button>' +
+                '<div id="owner-purge-result" style="font-size:12px; margin-top:8px; color:#0f172a;"></div>' +
+              '</div>'
+            )
           ) : '') +
         '</div>' +
       '</div>';
@@ -581,12 +601,21 @@
       var inStaffView =
         (window.state && window.state.activeView === 'view-organization-members') ||
         (window.location.hash || '').toLowerCase() === '#staff';
-      if (claims.role === 'ADMIN' && inStaffView) {
+      var ownerSetupFlag = getOwnerSetupFlag();
+      var shouldProbeOwnerStatus =
+        claims.role === 'ADMIN' &&
+        inStaffView &&
+        ownerSetupFlag !== false &&
+        !ownerSetupEndpointUnavailable;
+      if (shouldProbeOwnerStatus) {
         var extra = await Promise.all([
           reqFn('GET', '/api/v1/auth/owner-setup/status').catch(function () { return { ok: false }; }),
           reqFn('GET', '/api/v1/staff').catch(function () { return { ok: false }; }),
         ]);
-        if (extra[0] && extra[0].ok && extra[0].json && extra[0].json.data) {
+        if (extra[0] && extra[0].status === 404) {
+          ownerSetupEndpointUnavailable = true;
+          currentOwnerStatus = null;
+        } else if (extra[0] && extra[0].ok && extra[0].json && extra[0].json.data) {
           statusData = extra[0].json.data;
           currentOwnerStatus = statusData;
         }
@@ -600,7 +629,8 @@
         }
       }
 
-      renderAdminSecurityPanel(claims, statusData);
+      var ownerSetupDisabled = ownerSetupFlag === false || ownerSetupEndpointUnavailable;
+      renderAdminSecurityPanel(claims, statusData, ownerSetupDisabled);
       renderStaffTable(staffUsers, claims.sub);
       return claims;
     } catch (_) {

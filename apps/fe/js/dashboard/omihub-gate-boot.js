@@ -126,6 +126,7 @@
     window.__OMIHUB_AUTH_SHELL__ = {
       user: payload.user || null,
       navigation: payload.navigation || null,
+      features: payload.features || null,
       shellVersion: payload.shellVersion || 'r39-auth-shell-v1',
     };
 
