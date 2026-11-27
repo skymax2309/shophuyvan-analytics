@@ -10,6 +10,24 @@
 
   gate.installLogoutLifecycleGuards({ allowUnauthenticated: false });
 
+  function ensureMobileWebAppMeta() {
+    if (!document || !document.head || typeof document.createElement !== 'function') return;
+    var tags = [
+      { name: 'apple-mobile-web-app-capable', content: 'yes' },
+      { name: 'theme-color', content: '#0B1A33' },
+    ];
+    for (var i = 0; i < tags.length; i++) {
+      var selector = 'meta[name="' + tags[i].name + '"]';
+      if (!document.head.querySelector || !document.head.querySelector(selector)) {
+        var meta = document.createElement('meta');
+        meta.setAttribute('name', tags[i].name);
+        meta.setAttribute('content', tags[i].content);
+        document.head.appendChild(meta);
+      }
+    }
+  }
+  ensureMobileWebAppMeta();
+
   var apiBaseUrl = gate.resolveApiBaseUrl();
   window.__OMIHUB_API_BASE__ = apiBaseUrl;
   window.SHV_API = apiBaseUrl;
@@ -117,6 +135,9 @@
       return;
     }
 
+    if (document.body && typeof document.body.setAttribute === 'function') {
+      document.body.setAttribute('data-shell-surface', window.innerWidth <= 1024 ? 'mobile' : 'desktop');
+    }
     host.innerHTML = payload.shellHtml;
 
     var bootScreen = document.getElementById('omihub-auth-boot-screen');

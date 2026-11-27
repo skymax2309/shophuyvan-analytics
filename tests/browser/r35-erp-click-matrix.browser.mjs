@@ -519,6 +519,7 @@ try {
     const url = new URL(req.url, 'http://127.0.0.1');
     let rel = decodeURIComponent(url.pathname);
     if (rel === '/' || rel === '/dashboard') rel = '/dashboard.html';
+    if (rel === '/login') rel = '/login.html';
 
     const file = path.join(FE_ROOT, rel);
     if (!file.startsWith(FE_ROOT) || !existsSync(file) || !statSync(file).isFile()) {
@@ -562,7 +563,13 @@ try {
   });
 
   await context.addInitScript((params) => {
-    window.localStorage.setItem('omihub_staff_token', params.token);
+    if (
+      !window.localStorage.getItem('omihub_staff_token') &&
+      !window.sessionStorage.getItem('shv_skip_autologin') &&
+      !window.location.pathname.startsWith('/login')
+    ) {
+      window.localStorage.setItem('omihub_staff_token', params.token);
+    }
     window.__OMIHUB_API_BASE__ = params.apiOrigin;
   }, { token: jwt, apiOrigin: API_ORIGIN });
 
@@ -1881,6 +1888,321 @@ try {
     });
   }
   await runLedgerViewportMatrix();
+
+  async function runOuterShellMatrix() {
+    const shellChecks = {
+      resizes: [],
+      mobile375: null,
+      mobile390Drawer: null,
+      keyboard: null,
+      deepLinks: null,
+      roles: {},
+      logout: null
+    };
+    report.outerShellChecks = shellChecks;
+
+    const page = await context.newPage();
+    try {
+      await page.setViewportSize({ width: 1366, height: 768 });
+      await page.goto(`${origin}/dashboard`, { waitUntil: 'domcontentloaded' });
+      await page.waitForSelector('body[data-shell-ready="true"]', { timeout: 15000 });
+      await page.waitForSelector('#btn-mobile-header-logout', { state: 'attached', timeout: 10000 });
+      await page.waitForTimeout(150);
+
+      // A. Live viewport resize sequence + zero phone bezel + zero duplicate IDs
+      const sizes = [
+        { w: 1366, h: 768, expected: 'desktop' },
+        { w: 375, h: 812, expected: 'mobile' },
+        { w: 1920, h: 1080, expected: 'desktop' },
+        { w: 390, h: 844, expected: 'mobile' },
+        { w: 430, h: 932, expected: 'mobile' }
+      ];
+    for (const s of sizes) {
+      await page.setViewportSize({ width: s.w, height: s.h });
+      await page.waitForTimeout(180);
+      const snap = await page.evaluate((vw) => {
+        const surface = document.body.getAttribute('data-shell-surface');
+        const stage = document.getElementById('canvas-stage');
+        const appRoot = document.getElementById('app-root');
+        const csRoot = appRoot ? getComputedStyle(appRoot) : null;
+        const ids = Array.from(document.querySelectorAll('[id]')).map((n) => n.id);
+        const dupIds = ids.filter((id, idx) => ids.indexOf(id) !== idx);
+        return {
+          vw,
+          surface,
+          hasDeviceSwitcher: document.querySelectorAll('.device-switcher, #btn-mode-mobile').length,
+          hasFrameClass: Boolean(stage && stage.classList.contains('mobile-frame-active')),
+          borderRadius: csRoot ? csRoot.borderRadius : null,
+          boxShadow: csRoot ? csRoot.boxShadow : null,
+          scrollWidth: document.documentElement.scrollWidth,
+          dupIds
+        };
+      }, s.w);
+      shellChecks.resizes.push(snap);
+      if (
+        snap.surface !== s.expected ||
+        snap.hasDeviceSwitcher !== 0 ||
+        snap.hasFrameClass ||
+        snap.borderRadius !== '0px' ||
+        snap.boxShadow !== 'none' ||
+        snap.scrollWidth > s.w + 2 ||
+        snap.dupIds.length > 0
+      ) {
+        fail(`outer shell resize check failed at ${s.w}: ${JSON.stringify(snap)}`);
+      }
+      if (s.w === 1366) {
+        await page.screenshot({ path: path.join(EVIDENCE_DIR, 'shell-desktop-1366.png'), fullPage: false });
+      }
+    }
+
+    // B. 375px header/logout visibility + zero-overlap toast
+    await page.setViewportSize({ width: 375, height: 812 });
+    await page.waitForTimeout(200);
+    await page.evaluate(() => {
+      if (typeof window.switchMainView === 'function') {
+        window.switchMainView('view-sales-statistics', 'Báo Cáo Hiệu Suất');
+      }
+      if (typeof window.showToast === 'function') {
+        window.showToast('Kiểm tra toast mobile 375px — không đè Thoát và Bottom Tabs');
+      }
+    });
+    await page.waitForTimeout(200);
+    const m375 = await page.evaluate(() => {
+      const logoutBtn = document.getElementById('btn-mobile-header-logout');
+      const drawerBtn = document.getElementById('btn-mobile-drawer-open');
+      const hdr = document.querySelector('.mobile-header');
+      const tabs = document.querySelector('.mobile-bottom-tabs');
+      const toast = document.querySelector('#toast-container .toast:last-child');
+      const lr = logoutBtn ? logoutBtn.getBoundingClientRect() : null;
+      const dr = drawerBtn ? drawerBtn.getBoundingClientRect() : null;
+      const hr = hdr ? hdr.getBoundingClientRect() : null;
+      const br = tabs ? tabs.getBoundingClientRect() : null;
+      const tr = toast ? toast.getBoundingClientRect() : null;
+      const overlaps = (a, b) => Boolean(a && b && a.left < b.right && a.right > b.left && a.top < b.bottom && a.bottom > b.top);
+      return {
+        logoutVisible: Boolean(logoutBtn && getComputedStyle(logoutBtn).display !== 'none'),
+        logoutRect: lr ? { l: lr.left, r: lr.right, w: lr.width, h: lr.height } : null,
+        drawerBtnH: dr ? dr.height : 0,
+        scrollWidth: document.documentElement.scrollWidth,
+        hasToast: Boolean(tr),
+        toastOverlapsHeader: overlaps(tr, hr),
+        toastOverlapsTabs: overlaps(tr, br),
+        toastOverlapsLogout: overlaps(tr, lr)
+      };
+    });
+    shellChecks.mobile375 = m375;
+    if (
+      !m375.logoutVisible ||
+      !m375.logoutRect ||
+      m375.logoutRect.l < 0 ||
+      m375.logoutRect.r > 375 ||
+      m375.logoutRect.h < 44 ||
+      m375.logoutRect.w < 44 ||
+      m375.drawerBtnH < 44 ||
+      m375.scrollWidth > 377 ||
+      !m375.hasToast ||
+      m375.toastOverlapsHeader ||
+      m375.toastOverlapsTabs ||
+      m375.toastOverlapsLogout
+    ) {
+      fail(`375px header/toast check failed: ${JSON.stringify(m375)}`);
+    }
+    await page.screenshot({ path: path.join(EVIDENCE_DIR, 'shell-mobile-375-header-toast.png'), fullPage: false });
+
+    // C. 390px Drawer & Virtual Keyboard (`shv-keyboard-open`)
+    await page.setViewportSize({ width: 390, height: 844 });
+    await page.waitForTimeout(180);
+    await page.locator('#btn-mobile-drawer-open').click();
+    await page.waitForTimeout(250);
+    const m390 = await page.evaluate(() => {
+      const drawer = document.getElementById('mobile-drawer');
+      const dLogout = document.getElementById('btn-mobile-drawer-logout');
+      const links = document.querySelectorAll('#mobile-drawer [data-mobile-drawer-view]');
+      return {
+        drawerActive: Boolean(drawer && drawer.classList.contains('active')),
+        drawerLogoutH: dLogout ? dLogout.getBoundingClientRect().height : 0,
+        linkCount: links.length
+      };
+    });
+    shellChecks.mobile390Drawer = m390;
+    if (!m390.drawerActive || m390.drawerLogoutH < 44 || m390.linkCount < 1) {
+      fail(`390px mobile drawer check failed: ${JSON.stringify(m390)}`);
+    }
+    await page.screenshot({ path: path.join(EVIDENCE_DIR, 'shell-mobile-390-drawer.png'), fullPage: false });
+    await page.locator('#mobile-drawer .sidebar-collapse-btn').click();
+    await page.waitForTimeout(180);
+
+    // Focus visible input in product workspace to verify virtual keyboard class hides mobile bottom tabs cleanly
+    await page.evaluate(() => {
+      if (typeof window.switchMainView === 'function') window.switchMainView('view-product-list', 'Sản Phẩm Kho');
+    });
+    await page.waitForSelector('#r35-search', { state: 'visible', timeout: 5000 }).catch(() => {});
+    const kbState = await page.evaluate(() => {
+      const inp = document.querySelector('#view-product-list input[type="text"], #omihub-app-host input[type="text"]');
+      if (!inp) return { skipped: true };
+      inp.focus();
+      const openCls = document.body.classList.contains('shv-keyboard-open');
+      const tabsHidden = getComputedStyle(document.querySelector('.mobile-bottom-tabs')).display === 'none';
+      inp.blur();
+      return { skipped: false, openCls, tabsHidden };
+    });
+    await page.waitForTimeout(150);
+    const kbCleared = await page.evaluate(() => !document.body.classList.contains('shv-keyboard-open'));
+    shellChecks.keyboard = { ...kbState, kbCleared };
+    if (kbState.skipped || !kbState.openCls || !kbState.tabsHidden || !kbCleared) {
+      fail(`mobile virtual keyboard check failed: ${JSON.stringify(shellChecks.keyboard)}`);
+    }
+
+    // D. Deep Links + Back/Forward + Reload persistence
+    await page.evaluate(() => {
+      window.switchMainView('view-order-list', 'Quản Lý Đơn Bán TMĐT');
+      window.switchMainView('view-product-list', 'Sản Phẩm Kho');
+      window.switchMainView('view-shop-list', 'Quản Lý Shop');
+    });
+    await page.waitForTimeout(150);
+    await page.goBack();
+    await page.waitForTimeout(150);
+    const backHash = await page.evaluate(() => ({ hash: window.location.hash, activeView: window.state?.activeView }));
+    await page.goForward();
+    await page.waitForTimeout(150);
+    const fwdHash = await page.evaluate(() => ({ hash: window.location.hash, activeView: window.state?.activeView }));
+    await page.reload({ waitUntil: 'domcontentloaded' });
+    await page.waitForSelector('body[data-shell-ready="true"]', { timeout: 15000 });
+    await page.waitForTimeout(150);
+    const reloadState = await page.evaluate(() => ({
+      hash: window.location.hash,
+      activeView: window.state?.activeView,
+      shopVisible: getComputedStyle(document.getElementById('view-shop-list')).display !== 'none'
+    }));
+    shellChecks.deepLinks = { backHash, fwdHash, reloadState };
+    if (
+      backHash.activeView !== 'view-product-list' ||
+      fwdHash.activeView !== 'view-shop-list' ||
+      reloadState.hash !== '#shops' ||
+      reloadState.activeView !== 'view-shop-list' ||
+      !reloadState.shopVisible
+    ) {
+      fail(`deep link / back / forward / reload check failed: ${JSON.stringify(shellChecks.deepLinks)}`);
+    }
+
+    // E. All 7 roles server-authenticated shell in Mobile (375) + Desktop (1366)
+    const authService = new StaffAuthService(JWT_SECRET);
+    const roleList = ['ADMIN', 'WAREHOUSE_LEAD', 'PACKER', 'SHIPPER', 'CSKH', 'CASHIER', 'OPERATOR'];
+    for (const rName of roleList) {
+      const rJwt = await authService.issueJwt({
+        id: `staff_${rName.toLowerCase()}`,
+        email: `${rName.toLowerCase()}@test.local`,
+        fullName: `Staff ${rName}`,
+        role: rName,
+        allowedShopIds: ['shopA', 'shopB'],
+        status: 'ACTIVE',
+        createdAt: Date.now()
+      });
+      const rPage = await context.newPage();
+      try {
+        await rPage.addInitScript((tok) => {
+          window.localStorage.setItem('omihub_staff_token', tok);
+        }, rJwt);
+        await rPage.setViewportSize({ width: 375, height: 812 });
+        await rPage.goto(`${origin}/dashboard`, { waitUntil: 'domcontentloaded' });
+        await rPage.waitForSelector('body[data-shell-ready="true"]', { timeout: 15000 });
+        await rPage.waitForSelector('.mobile-bottom-tabs [data-mobile-nav-view]', { timeout: 10000 });
+        await rPage.waitForTimeout(200);
+
+        const mSnap = await rPage.evaluate(() => {
+          const auth = window.__OMIHUB_AUTH_SHELL__;
+          const allowed = auth?.navigation?.allowedViews || [];
+          const defView = auth?.navigation?.defaultView || '';
+          const tabs = Array.from(document.querySelectorAll('.mobile-bottom-tabs [data-mobile-nav-view]')).map((el) => el.getAttribute('data-mobile-nav-view'));
+          const drawerLinks = Array.from(document.querySelectorAll('#mobile-drawer [data-mobile-drawer-view]')).map((el) => el.getAttribute('data-mobile-drawer-view'));
+          const ids = Array.from(document.querySelectorAll('[id]')).map((el) => el.id);
+          const dupIds = ids.filter((id, idx) => ids.indexOf(id) !== idx);
+          return {
+            surface: document.body.getAttribute('data-shell-surface'),
+            allowed,
+            defView,
+            tabs,
+            drawerLinks,
+            dupIds,
+            hasLogout: Boolean(document.getElementById('btn-mobile-header-logout'))
+          };
+        });
+
+        // Verify clicking another mobile view works & non-ADMIN #staff fails closed
+        let switchedOk = true;
+        if (mSnap.drawerLinks.length > 1) {
+          const secondView = mSnap.drawerLinks.find((v) => v !== mSnap.defView) || mSnap.drawerLinks[0];
+          await rPage.locator('#btn-mobile-drawer-open').click();
+          await rPage.waitForTimeout(120);
+          await rPage.locator(`#mobile-drawer [data-mobile-drawer-view="${secondView}"]`).click();
+          await rPage.waitForTimeout(150);
+          switchedOk = await rPage.evaluate((exp) => window.state?.activeView === exp, secondView);
+        }
+
+        let rbacBlockedOk = true;
+        if (rName !== 'ADMIN') {
+          rbacBlockedOk = await rPage.evaluate((expDef) => {
+            window.switchMainView('view-organization-members', 'Nhân Sự');
+            const mem = document.getElementById('view-organization-members');
+            return window.state?.activeView === expDef && (!mem || getComputedStyle(mem).display === 'none');
+          }, mSnap.defView);
+        }
+
+        await rPage.setViewportSize({ width: 1366, height: 768 });
+        await rPage.waitForTimeout(180);
+        const dSnap = await rPage.evaluate(() => ({
+          surface: document.body.getAttribute('data-shell-surface'),
+          mobHdrDisplay: getComputedStyle(document.querySelector('.mobile-header')).display,
+          sidebarDisplay: getComputedStyle(document.getElementById('sidebar')).display
+        }));
+
+        const validTabs = mSnap.tabs.length >= 1 && mSnap.tabs.every((v) => mSnap.allowed.includes(v));
+        const validDrawer = mSnap.drawerLinks.length === mSnap.allowed.length && mSnap.drawerLinks.every((v) => mSnap.allowed.includes(v));
+        shellChecks.roles[rName] = { mSnap, switchedOk, rbacBlockedOk, dSnap, validTabs, validDrawer };
+        if (
+          mSnap.surface !== 'mobile' ||
+          mSnap.dupIds.length > 0 ||
+          !mSnap.hasLogout ||
+          !validTabs ||
+          !validDrawer ||
+          !switchedOk ||
+          !rbacBlockedOk ||
+          dSnap.surface !== 'desktop' ||
+          dSnap.mobHdrDisplay !== 'none' ||
+          dSnap.sidebarDisplay === 'none'
+        ) {
+          fail(`7-role matrix failed for ${rName}: ${JSON.stringify(shellChecks.roles[rName])}`);
+        }
+      } finally {
+        await rPage.close();
+      }
+    }
+
+    // F. Isolated Mobile Logout -> /login
+    const loPage = await context.newPage();
+    try {
+      await loPage.setViewportSize({ width: 375, height: 812 });
+      await loPage.goto(`${origin}/dashboard`, { waitUntil: 'domcontentloaded' });
+      await loPage.waitForSelector('body[data-shell-ready="true"]', { timeout: 15000 });
+      await loPage.waitForSelector('#btn-mobile-header-logout', { state: 'visible', timeout: 12000 });
+      await loPage.evaluate(() => { window.sessionStorage.setItem('shv_skip_autologin', '1'); });
+      await Promise.all([
+        loPage.waitForURL((u) => new URL(u).pathname === '/login', { timeout: 10000 }),
+        loPage.locator('#btn-mobile-header-logout').click()
+      ]);
+      const tokLeft = await loPage.evaluate(() => window.localStorage.getItem('omihub_staff_token'));
+      shellChecks.logout = { url: loPage.url(), tokLeft };
+      if (new URL(loPage.url()).pathname !== '/login' || tokLeft !== null) {
+        fail(`mobile logout redirect check failed: ${JSON.stringify(shellChecks.logout)}`);
+      }
+    } finally {
+      await loPage.close();
+    }
+    } finally {
+      await page.close();
+    }
+  }
+  await runOuterShellMatrix();
 
   // -----------------------------------------------------------------------
   // Real D1 Persistence Validations

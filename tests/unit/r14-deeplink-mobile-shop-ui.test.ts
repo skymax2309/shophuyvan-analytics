@@ -2,9 +2,14 @@ import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
+import vm from 'node:vm';
+import { buildAuthenticatedAppShell } from '../../services/app/src/modules/auth/app-shell.service.ts';
 
 describe('R14 Direct Deep Link & Mobile Responsive Shop UI', () => {
   const bootstrapJs = fs.readFileSync(path.resolve(process.cwd(), 'apps/fe/js/dashboard/omihub-live-bootstrap.js'), 'utf8');
+  const gateBootJs = fs.readFileSync(path.resolve(process.cwd(), 'apps/fe/js/dashboard/omihub-gate-boot.js'), 'utf8');
+  const dashboardHtml = fs.readFileSync(path.resolve(process.cwd(), 'apps/fe/dashboard.html'), 'utf8');
+  const part1Ts = fs.readFileSync(path.resolve(process.cwd(), 'services/app/src/modules/auth/shell/dashboard-shell-part1.ts'), 'utf8');
   const gateCss = fs.readFileSync(path.resolve(process.cwd(), 'apps/fe/css/dashboard-gate-shell.css'), 'utf8');
   const shellCss = fs.readFileSync(path.resolve(process.cwd(), 'apps/fe/css/omihub-dashboard-shell.css'), 'utf8');
 
@@ -65,5 +70,342 @@ describe('R14 Direct Deep Link & Mobile Responsive Shop UI', () => {
     assert.ok(frameSection.includes('.canvas-stage.mobile-frame-active #view-shop-list .data-table thead'), 'Mobile preview frame must hide thead');
     assert.ok(frameSection.includes('.canvas-stage.mobile-frame-active #shop-table-tbody tr'), 'Mobile preview frame must style stacked row cards');
     assert.ok(frameSection.includes('.canvas-stage.mobile-frame-active #shop-table-tbody tr td:nth-child(9) button'), 'Mobile preview frame must style full-width row buttons');
+  });
+
+  it('TC-R39-SHELL-UNIT-01: eliminates desktop phone bezel/device switcher and enforces 375px header, toast non-overlap, 100dvh, and keyboard rules', () => {
+    assert.ok(dashboardHtml.includes('viewport-fit=cover'));
+    assert.ok(!dashboardHtml.includes('omihub-live-bootstrap.js'));
+
+    assert.ok(part1Ts.includes('data-surface=\\"desktop\\"'));
+    assert.ok(part1Ts.includes('data-surface=\\"mobile\\"'));
+    assert.ok(part1Ts.includes('mobile-active-view-title'));
+    assert.ok(part1Ts.includes('mobile-header-actions'));
+    assert.ok(!part1Ts.includes('device-switcher'));
+    assert.ok(!part1Ts.includes('btn-mode-mobile'));
+    assert.ok(!part1Ts.includes('Mobile iPhone (390px)'));
+
+    assert.ok(shellCss.includes('border-radius: 0 !important'));
+    assert.ok(shellCss.includes('box-shadow: none !important'));
+    assert.ok(!shellCss.includes('max-width: 390px !important'));
+    assert.ok(!shellCss.includes('border-radius: 44px'));
+    assert.ok(shellCss.includes('body[data-shell-surface="desktop"]'));
+    assert.ok(shellCss.includes('body[data-shell-surface="mobile"]'));
+    assert.ok(shellCss.includes('body.shv-keyboard-open .mobile-bottom-tabs'));
+    assert.ok(shellCss.includes('.mobile-header button') && shellCss.includes('#btn-mobile-header-logout'));
+    assert.ok(shellCss.includes('min-height: 44px !important'));
+    assert.ok(shellCss.includes('top: calc(62px + env(safe-area-inset-top, 0px) + 6px)'));
+    assert.ok(shellCss.includes('font-size: 16px !important'));
+    assert.ok(shellCss.includes('100dvh'));
+  });
+
+  it('TC-R39-SHELL-UNIT-02: gate bootloader sets data-shell-surface before mounting shellHtml, injects mobile meta tags, and loads scripts post-auth', () => {
+    assert.ok(gateBootJs.includes('apple-mobile-web-app-capable'));
+    assert.ok(gateBootJs.includes('theme-color'));
+    assert.ok(gateBootJs.includes("document.body.setAttribute('data-shell-surface'"));
+    assert.ok(gateBootJs.indexOf("document.body.setAttribute('data-shell-surface'") < gateBootJs.indexOf('host.innerHTML = payload.shellHtml'));
+  });
+
+  it('TC-R39-SHELL-UNIT-03: live VM bootstrap separates Desktop vs Mobile WebApp, syncs role-filtered nav across ALL 7 roles with 0 duplicate IDs, and fails closed', async () => {
+    const allRoles = ['ADMIN', 'WAREHOUSE_LEAD', 'PACKER', 'SHIPPER', 'CSKH', 'CASHIER', 'OPERATOR'] as const;
+    for (const role of allRoles) {
+      const built = buildAuthenticatedAppShell({
+        sub: `staff_${role.toLowerCase()}`,
+        role,
+        fullName: `Staff ${role}`,
+        email: `${role.toLowerCase()}@shophuyvan.vn`,
+        allowedShopIds: ['shopA'],
+      } as any);
+      const allowedViews = [...built.navigation.allowedViews];
+      const defaultView = built.navigation.defaultView;
+      const idMatches = Array.from(built.shellHtml.matchAll(/\sid="([^"]+)"/g)).map(m => m[1]);
+      assert.equal(idMatches.length, new Set(idMatches).size, `${role}: server shellHtml must already have 0 duplicate DOM IDs`);
+
+      const domElements = new Map<string, any>();
+      const makeNode = (id: string, extra: Record<string, any> = {}) => {
+        const cls = new Set<string>(extra.classes || []);
+        const attrs = new Map<string, string>(extra.attrs || []);
+        const node: any = {
+          id,
+          innerHTML: '',
+          textContent: '',
+          style: { display: '', setProperty: () => {} },
+          children: extra.children || [],
+          classList: {
+            add: (c: string) => cls.add(c),
+            remove: (c: string) => cls.delete(c),
+            contains: (c: string) => cls.has(c),
+          },
+          setAttribute: (k: string, v: string) => attrs.set(k, String(v)),
+          getAttribute: (k: string) => (attrs.has(k) ? attrs.get(k)! : null),
+          closest: () => null,
+        };
+        return node;
+      };
+
+      for (const vid of allowedViews) {
+        domElements.set(vid, makeNode(vid, { classes: ['view-panel'] }));
+      }
+      const controlBar = makeNode('control-bar-proxy');
+      const sidebarEl = makeNode('sidebar');
+      const stageEl = makeNode('canvas-stage', { classes: ['mobile-frame-active'] });
+      const mobHeader = makeNode('mob-header-proxy');
+      const mobTitle = makeNode('mobile-active-view-title');
+      const mobTabs = makeNode('mob-tabs-proxy');
+      const drawerHeader = makeNode('drawer-hdr');
+      const drawerBody = makeNode('drawer-body');
+      const drawerFooter = makeNode('drawer-ftr', { classes: ['sidebar-footer'] });
+      const drawerEl = makeNode('mobile-drawer', { children: [drawerHeader, drawerBody, drawerFooter] });
+      const drawerOverlay = makeNode('mobile-drawer-overlay');
+      domElements.set('canvas-stage', stageEl);
+      domElements.set('sidebar', sidebarEl);
+      domElements.set('mobile-active-view-title', mobTitle);
+      domElements.set('mobile-drawer', drawerEl);
+      domElements.set('mobile-drawer-overlay', drawerOverlay);
+
+      const bodyNode = makeNode('body-proxy');
+      const docListeners: Record<string, Function[]> = {};
+      const winListeners: Record<string, Function[]> = {};
+      const historyLog: Array<{ url: string; state: any }> = [];
+      let currentHash = '';
+
+      const documentMock: any = {
+        body: bodyNode,
+        activeElement: null,
+        getElementById: (id: string) => domElements.get(id) || null,
+        querySelector: (sel: string) => {
+          if (sel === '.view-control-bar') return controlBar;
+          if (sel === '.mobile-header') return mobHeader;
+          if (sel === '.mobile-bottom-tabs') return mobTabs;
+          if (sel === '#mobile-drawer [data-mobile-drawer-list]') return drawerBody;
+          return null;
+        },
+        querySelectorAll: (sel: string) => {
+          if (sel === '.view-panel') return allowedViews.map(v => domElements.get(v));
+          return [];
+        },
+        addEventListener: (ev: string, fn: Function) => {
+          (docListeners[ev] ||= []).push(fn);
+        },
+        createElement: () => makeNode('dyn-created'),
+      };
+
+      const windowMock: any = {
+        innerWidth: 1366,
+        innerHeight: 900,
+        location: {
+          get hash() { return currentHash; },
+          set hash(v: string) { currentHash = v; },
+          search: '',
+          href: '/dashboard',
+          pathname: '/dashboard',
+        },
+        history: {
+          pushState: (st: any, _t: string, url: string) => {
+            currentHash = url;
+            historyLog.push({ state: st, url });
+          },
+          replaceState: (st: any, _t: string, url: string) => {
+            currentHash = url;
+            historyLog.push({ state: st, url });
+          },
+        },
+        visualViewport: {
+          height: 900,
+          addEventListener: (ev: string, fn: Function) => { (winListeners[`vv:${ev}`] ||= []).push(fn); },
+        },
+        OmiHubAdminGate: {
+          resolveApiBaseUrl: () => 'http://127.0.0.1:8787',
+          getStaffToken: () => 'jwt-token-mock',
+          clearAllSessionData: () => {},
+          redirectToLogin: () => {},
+          clearSessionAndRedirectToLogin: () => {},
+        },
+        omihubLiveApi: {
+          request: async () => ({ ok: true, status: 200, json: { success: true, data: {} } }),
+        },
+        fetch: async () => ({
+          ok: true,
+          status: 200,
+          text: async () => JSON.stringify({ success: true, data: {} }),
+        }),
+        addEventListener: (ev: string, fn: Function) => {
+          (winListeners[ev] ||= []).push(fn);
+        },
+        scrollTo: () => {},
+        __OMIHUB_AUTH_SHELL__: { user: { role }, navigation: { allowedViews, defaultView } },
+      };
+      windowMock.document = documentMock;
+
+      const ctx = vm.createContext({
+        window: windowMock,
+        document: documentMock,
+        console,
+        setTimeout,
+        clearTimeout,
+        Set,
+        Map,
+        Array,
+        Object,
+        String,
+        Number,
+        Boolean,
+        URLSearchParams,
+      });
+      vm.runInContext(bootstrapJs, ctx, { filename: 'omihub-live-bootstrap.js' });
+      await windowMock.OmiHubDashboardBootstrap.mountAndStart({
+        user: { role },
+        navigation: { allowedViews, defaultView },
+      });
+
+      assert.equal(bodyNode.getAttribute('data-shell-surface'), 'desktop', `${role}: 1366px must select desktop surface`);
+      assert.equal(stageEl.classList.contains('mobile-frame-active'), false, `${role}: bezel class must never remain active`);
+      windowMock.setDeviceMode('mobile');
+      assert.equal(stageEl.classList.contains('mobile-frame-active'), false, `${role}: legacy setDeviceMode("mobile") must be neutralized`);
+
+      // Check zero duplicate nav IDs & exact allowedViews inside rebuilt mobile tabs + drawer
+      const tabViews = Array.from(mobTabs.innerHTML.matchAll(/data-mobile-nav-view="([^"]+)"/g)).map(m => m[1]);
+      const drawerViews = Array.from(drawerBody.innerHTML.matchAll(/data-mobile-drawer-view="([^"]+)"/g)).map(m => m[1]);
+      assert.ok(tabViews.length >= 1 && tabViews.every(v => allowedViews.includes(v)), `${role}: mobile bottom tabs strictly limited to allowedViews`);
+      assert.deepEqual(drawerViews.sort(), allowedViews.slice().sort(), `${role}: mobile drawer must match ALL and ONLY allowedViews`);
+      assert.ok(!mobTabs.innerHTML.includes('id="nav-') && !drawerBody.innerHTML.includes('id="nav-'), `${role}: mobile nav must not duplicate desktop nav-* IDs`);
+
+      // Resize desktop -> mobile -> keyboard -> desktop
+      windowMock.innerWidth = 375;
+      for (const fn of winListeners['resize'] || []) fn();
+      assert.equal(bodyNode.getAttribute('data-shell-surface'), 'mobile', `${role}: 375px resize must switch to mobile surface`);
+
+      // Keyboard open hides bottom tabs class on body
+      windowMock.visualViewport.height = 500;
+      for (const fn of winListeners['vv:resize'] || []) fn();
+      assert.equal(bodyNode.classList.contains('shv-keyboard-open'), true, `${role}: shrunk visualViewport must add shv-keyboard-open`);
+
+      windowMock.innerWidth = 1440;
+      windowMock.visualViewport.height = 900;
+      for (const fn of winListeners['resize'] || []) fn();
+      assert.equal(bodyNode.getAttribute('data-shell-surface'), 'desktop');
+      assert.equal(bodyNode.classList.contains('shv-keyboard-open'), false);
+
+      // Role enforcement on restricted view when non-ADMIN
+      if (role !== 'ADMIN') {
+        windowMock.switchMainView('view-organization-members', 'Nhân Sự');
+        assert.equal(windowMock.state.activeView, defaultView, `${role}: unauthorized view must fail closed to defaultView`);
+      }
+
+      // Idempotent listener binding on repeated mountAndStart call
+      const resizeCountBefore = (winListeners['resize'] || []).length;
+      await windowMock.OmiHubDashboardBootstrap.mountAndStart({
+        user: { role },
+        navigation: { allowedViews, defaultView },
+      });
+      assert.equal((winListeners['resize'] || []).length, resizeCountBefore, `${role}: repeated mountAndStart must not duplicate resize listeners`);
+      await new Promise(r => setTimeout(r, 15));
+    }
+  });
+
+  it('TC-R39-SHELL-UNIT-04: resolveViewFromHash covers all 19 views and pushState/popstate/hashchange avoid duplicate history entries', async () => {
+    const expectedMap: Array<[string, string]> = [
+      ['#order-return', 'view-order-return'],
+      ['#print-tasks', 'view-print-tasks'],
+      ['#pick-list', 'view-pick-list'],
+      ['#delivery-bills', 'view-delivery-bills'],
+      ['#import-orders', 'view-import-orders'],
+      ['#customers', 'view-customer-list'],
+      ['#pos-ship-orders', 'view-pos-ship-orders'],
+      ['#auto-bot', 'view-auto-bot'],
+      ['#stock-warning', 'view-stock-warning'],
+      ['#copy-products', 'view-copy-products'],
+      ['#shops', 'view-shop-list'],
+      ['#orders', 'view-order-list'],
+      ['#products', 'view-product-list'],
+      ['#pos', 'view-pos-list'],
+      ['#pos-create', 'view-pos-create'],
+      ['#chat', 'view-omnichannel-chat'],
+      ['#staff', 'view-organization-members'],
+      ['#scan', 'view-scan-packing'],
+      ['#recorder', 'view-recorder'],
+      ['#sales-statistics', 'view-sales-statistics'],
+    ];
+    const allViews = expectedMap.map(x => x[1]);
+    const panels = new Map<string, any>();
+    for (const v of allViews) {
+      panels.set(v, { id: v, innerHTML: '', style: { display: 'none' }, classList: { add: () => {}, remove: () => {}, contains: () => false }, closest: () => null, appendChild: () => {}, insertBefore: () => {}, setAttribute: () => {}, getAttribute: () => null });
+    }
+    const pushLog: string[] = [];
+    let currentHash = '';
+    const winListeners: Record<string, Function[]> = {};
+    const bodyAttrs = new Map<string, string>();
+    const documentMock: any = {
+      body: {
+        setAttribute: (k: string, v: string) => bodyAttrs.set(k, v),
+        getAttribute: (k: string) => bodyAttrs.get(k) || null,
+        classList: { add: () => {}, remove: () => {}, contains: () => false },
+      },
+      activeElement: null,
+      getElementById: (id: string) => panels.get(id) || null,
+      querySelector: () => null,
+      querySelectorAll: (sel: string) => (sel === '.view-panel' ? [...panels.values()] : []),
+      addEventListener: () => {},
+      createElement: () => ({ id: '', innerHTML: '', style: {}, setAttribute: () => {}, appendChild: () => {}, classList: { add: () => {}, remove: () => {}, contains: () => false } }),
+    };
+    const windowMock: any = {
+      innerWidth: 1366,
+      innerHeight: 900,
+      location: {
+        get hash() { return currentHash; },
+        set hash(v: string) { currentHash = v; },
+        search: '',
+        href: '/dashboard',
+      },
+      history: {
+        pushState: (_s: any, _t: string, url: string) => {
+          currentHash = url;
+          pushLog.push(url);
+        },
+        replaceState: (_s: any, _t: string, url: string) => {
+          currentHash = url;
+        },
+      },
+      OmiHubAdminGate: {
+        resolveApiBaseUrl: () => 'http://127.0.0.1:8787',
+        getStaffToken: () => 'jwt',
+        clearAllSessionData: () => {},
+        redirectToLogin: () => {},
+        clearSessionAndRedirectToLogin: () => {},
+      },
+      omihubLiveApi: { request: async () => ({ ok: true, status: 200, json: { success: true, data: {} } }) },
+      fetch: async () => ({ ok: true, status: 200, text: async () => JSON.stringify({ success: true, data: {} }) }),
+      addEventListener: (ev: string, fn: Function) => { (winListeners[ev] ||= []).push(fn); },
+      scrollTo: () => {},
+      __OMIHUB_AUTH_SHELL__: { user: { role: 'ADMIN' }, navigation: { allowedViews: allViews, defaultView: 'view-sales-statistics' } },
+    };
+    windowMock.document = documentMock;
+    const ctx = vm.createContext({ window: windowMock, document: documentMock, console, setTimeout, clearTimeout, Set, Map, Array, Object, String, Number, Boolean, URLSearchParams });
+    vm.runInContext(bootstrapJs, ctx, { filename: 'omihub-live-bootstrap.js' });
+    await windowMock.OmiHubDashboardBootstrap.mountAndStart(windowMock.__OMIHUB_AUTH_SHELL__);
+
+    for (const [hash, expectedView] of expectedMap) {
+      const [resolvedView] = windowMock.OmiHubDashboardBootstrap.resolveViewFromHash(hash);
+      assert.equal(resolvedView, expectedView, `resolveViewFromHash(${hash}) must resolve ${expectedView}`);
+    }
+
+    const pushBefore = pushLog.length;
+    windowMock.switchMainView('view-order-list', 'Đơn bán');
+    windowMock.switchMainView('view-product-list', 'Sản phẩm');
+    assert.deepEqual(pushLog.slice(pushBefore), ['#order-list', '#product-list']);
+    assert.equal(windowMock.state.activeView, 'view-product-list');
+
+    // Simulate Back via popstate -> must switch view WITHOUT pushing a duplicate history entry
+    const countBeforePop = pushLog.length;
+    currentHash = '#order-list';
+    for (const fn of winListeners['popstate'] || []) fn();
+    assert.equal(windowMock.state.activeView, 'view-order-list');
+    assert.equal(pushLog.length, countBeforePop, 'popstate must use fromHistory and push 0 new history entries');
+
+    // Simulate Forward via hashchange -> must switch view WITHOUT pushing duplicate entry
+    currentHash = '#shops';
+    for (const fn of winListeners['hashchange'] || []) fn();
+    assert.equal(windowMock.state.activeView, 'view-shop-list');
+    assert.equal(pushLog.length, countBeforePop, 'hashchange must use fromHistory and push 0 new history entries');
+    await new Promise(r => setTimeout(r, 25));
   });
 });

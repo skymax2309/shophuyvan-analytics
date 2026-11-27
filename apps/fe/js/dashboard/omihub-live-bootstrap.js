@@ -36,16 +36,292 @@
   };
   window.state = state;
 
+  var SHELL_VIEW_META = {
+    'view-sales-statistics': { hash: '#sales-statistics', shortTitle: 'Báo cáo', title: 'Báo Cáo Hiệu Suất', icon: '📊' },
+    'view-order-list': { hash: '#order-list', shortTitle: 'Đơn hàng', title: 'Quản Lý Đơn Bán TMĐT', icon: '📦' },
+    'view-order-return': { hash: '#order-return', shortTitle: 'Trả hàng', title: 'Quản Lý Trả Hàng', icon: '↩️' },
+    'view-print-tasks': { hash: '#print-tasks', shortTitle: 'In đơn', title: 'Lịch Sử In Đơn', icon: '🖨️' },
+    'view-pick-list': { hash: '#pick-list', shortTitle: 'Nhặt hàng', title: 'Nhặt Hàng Kho', icon: '🧺' },
+    'view-delivery-bills': { hash: '#delivery-bills', shortTitle: 'Giao vận', title: 'Giao & Nhận Vận Chuyển', icon: '🚚' },
+    'view-pos-create': { hash: '#pos-create', shortTitle: 'Bán quầy', title: 'Bán Hàng Tại Quầy', icon: '🛒' },
+    'view-pos-list': { hash: '#pos-list', shortTitle: 'Đơn POS', title: 'Đơn Hàng POS', icon: '🧾' },
+    'view-pos-ship-orders': { hash: '#pos-ship-orders', shortTitle: 'Ship POS', title: 'Đơn Ship Tại Quầy', icon: '🛵' },
+    'view-omnichannel-chat': { hash: '#chat', shortTitle: 'Chat', title: 'Chat Đa Kênh', icon: '💬' },
+    'view-product-list': { hash: '#product-list', shortTitle: 'Kho SP', title: 'Sản Phẩm Kho', icon: '🏬' },
+    'view-stock-warning': { hash: '#stock-warning', shortTitle: 'Cảnh báo', title: 'Cảnh Báo Tồn Kho', icon: '🔔' },
+    'view-import-orders': { hash: '#import-orders', shortTitle: 'Nhập hàng', title: 'Đơn Nhập Hàng PO', icon: '📥' },
+    'view-customer-list': { hash: '#customers', shortTitle: 'Khách hàng', title: 'Danh Sách Khách Hàng', icon: '👥' },
+    'view-shop-list': { hash: '#shops', shortTitle: 'Gian hàng', title: 'Quản Lý Shop', icon: '🏪' },
+    'view-scan-packing': { hash: '#scan', shortTitle: 'Quét mã', title: 'Quét Mã Đóng Gói', icon: '📷' },
+    'view-recorder': { hash: '#recorder', shortTitle: 'Quay video', title: 'Quay Video Đóng Hàng', icon: '🎥' },
+    'view-auto-bot': { hash: '#auto-bot', shortTitle: 'Bot AI', title: 'Trợ Lý AI Tự Động', icon: '🤖' },
+    'view-copy-products': { hash: '#copy-products', shortTitle: 'Copy SP', title: 'Copy Sản Phẩm', icon: '📑' },
+    'view-organization-members': { hash: '#staff', shortTitle: 'Nhân sự', title: 'Nhân Sự & Phân Quyền', icon: '🛡️' },
+  };
+
+  var MOBILE_TAB_PRIORITY = [
+    'view-sales-statistics',
+    'view-pos-create',
+    'view-omnichannel-chat',
+    'view-order-list',
+    'view-scan-packing',
+    'view-product-list',
+    'view-stock-warning',
+    'view-delivery-bills',
+    'view-pick-list',
+    'view-import-orders',
+    'view-order-return',
+    'view-pos-list',
+    'view-shop-list',
+    'view-customer-list',
+    'view-recorder',
+    'view-print-tasks',
+    'view-pos-ship-orders',
+    'view-auto-bot',
+    'view-copy-products',
+    'view-organization-members',
+  ];
+
+  function queryAllSafe(selector) {
+    return (document && typeof document.querySelectorAll === 'function')
+      ? document.querySelectorAll(selector)
+      : [];
+  }
+
+  function queryOneSafe(selector) {
+    return (document && typeof document.querySelector === 'function')
+      ? document.querySelector(selector)
+      : null;
+  }
+
+  function getElSafe(id) {
+    return (document && typeof document.getElementById === 'function')
+      ? document.getElementById(id)
+      : null;
+  }
+
+  function escapeShellHtml(value) {
+    return String(value == null ? '' : value)
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;')
+      .replace(/'/g, '&#39;');
+  }
+
+  function computeShellSurface() {
+    var w = Number(window && window.innerWidth ? window.innerWidth : 0);
+    return (w > 0 && w <= 1024) ? 'mobile' : 'desktop';
+  }
+
+  function toggleMobileDrawerSurface(forceState) {
+    var surface = computeShellSurface();
+    var drawer = getElSafe('mobile-drawer');
+    var overlay = getElSafe('mobile-drawer-overlay');
+    if (!drawer) return false;
+    var nextOpen = surface === 'mobile'
+      ? (typeof forceState === 'boolean' ? forceState : !(drawer.classList && drawer.classList.contains('active')))
+      : false;
+    if (drawer.classList) {
+      if (nextOpen) drawer.classList.add('active');
+      else drawer.classList.remove('active');
+    }
+    if (typeof drawer.setAttribute === 'function') {
+      drawer.setAttribute('aria-hidden', nextOpen ? 'false' : 'true');
+    }
+    if (overlay && overlay.classList) {
+      if (nextOpen) overlay.classList.add('active');
+      else overlay.classList.remove('active');
+    }
+    if (document.body && document.body.classList) {
+      if (nextOpen) document.body.classList.add('shv-drawer-open');
+      else document.body.classList.remove('shv-drawer-open');
+    }
+    return nextOpen;
+  }
+
+  function syncShellSurface() {
+    var surface = computeShellSurface();
+    state.deviceMode = surface;
+    if (document.body && typeof document.body.setAttribute === 'function') {
+      document.body.setAttribute('data-shell-surface', surface);
+    }
+    var stage = getElSafe('canvas-stage');
+    if (stage && stage.classList) {
+      stage.classList.remove('mobile-frame-active');
+      stage.classList.remove('fluid-mode');
+    }
+    var desktopNodes = [queryOneSafe('.view-control-bar'), getElSafe('sidebar')];
+    for (var i = 0; i < desktopNodes.length; i++) {
+      var dn = desktopNodes[i];
+      if (dn && typeof dn.setAttribute === 'function') {
+        dn.setAttribute('data-surface', 'desktop');
+        dn.setAttribute('aria-hidden', surface === 'desktop' ? 'false' : 'true');
+      }
+    }
+    var mobileNodes = [queryOneSafe('.mobile-header'), queryOneSafe('.mobile-bottom-tabs')];
+    for (var j = 0; j < mobileNodes.length; j++) {
+      var mn = mobileNodes[j];
+      if (mn && typeof mn.setAttribute === 'function') {
+        mn.setAttribute('data-surface', 'mobile');
+        mn.setAttribute('aria-hidden', surface === 'mobile' ? 'false' : 'true');
+      }
+    }
+    if (surface !== 'mobile') {
+      toggleMobileDrawerSurface(false);
+      if (document.body && document.body.classList) {
+        document.body.classList.remove('shv-keyboard-open');
+      }
+    }
+    return surface;
+  }
+
+  function getAllowedRenderedViews() {
+    var result = [];
+    var seen = Object.create(null);
+    var sourceList = Array.isArray(allowedViewsList) ? allowedViewsList : [];
+    for (var i = 0; i < sourceList.length; i++) {
+      var vid = String(sourceList[i] || '').trim();
+      if (vid && !seen[vid] && getElSafe(vid)) {
+        seen[vid] = true;
+        result.push(vid);
+      }
+    }
+    if (result.length === 0) {
+      var links = queryAllSafe('#sidebar-menu-nav [onclick*="switchMainView"]');
+      for (var k = 0; k < links.length; k++) {
+        var oc = String(links[k].getAttribute ? (links[k].getAttribute('onclick') || '') : '');
+        var m = oc.match(/switchMainView\(\s*['"]([^'"]+)['"]/);
+        if (m && m[1] && !seen[m[1]] && (!allowedViewsSet || allowedViewsSet.has(m[1])) && getElSafe(m[1])) {
+          seen[m[1]] = true;
+          result.push(m[1]);
+        }
+      }
+    }
+    return result;
+  }
+
+  function resolveShellMeta(viewId) {
+    if (SHELL_VIEW_META[viewId]) return SHELL_VIEW_META[viewId];
+    return { hash: '#' + viewId, shortTitle: viewId.replace(/^view-/, ''), title: viewId, icon: '📌' };
+  }
+
+  function syncRoleFilteredMobileNav() {
+    var allowedRendered = getAllowedRenderedViews();
+    if (allowedRendered.length === 0) return;
+
+    var tabViews = [];
+    for (var i = 0; i < MOBILE_TAB_PRIORITY.length && tabViews.length < 4; i++) {
+      var candidate = MOBILE_TAB_PRIORITY[i];
+      if (allowedRendered.indexOf(candidate) !== -1) {
+        tabViews.push(candidate);
+      }
+    }
+    for (var j = 0; j < allowedRendered.length && tabViews.length < 4; j++) {
+      if (tabViews.indexOf(allowedRendered[j]) === -1) {
+        tabViews.push(allowedRendered[j]);
+      }
+    }
+
+    var bottomTabs = queryOneSafe('.mobile-bottom-tabs');
+    if (bottomTabs) {
+      var colCount = tabViews.length + 1;
+      if (bottomTabs.style && typeof bottomTabs.style.setProperty === 'function') {
+        bottomTabs.style.setProperty('--shv-mobile-tab-cols', String(colCount));
+      }
+      var tabHtml = tabViews.map(function (vid) {
+        var meta = resolveShellMeta(vid);
+        var activeCls = state.activeView === vid ? ' active' : '';
+        return '<button type="button" class="mobile-tab-item mobile-tab-btn' + activeCls + '" data-mobile-nav-view="' + escapeShellHtml(vid) + '" aria-label="' + escapeShellHtml(meta.title) + '" onclick="switchMainView(\'' + escapeShellHtml(vid) + '\',\'' + escapeShellHtml(meta.title) + '\');return false;">' +
+          '<span class="mobile-tab-icon">' + meta.icon + '</span>' +
+          '<span class="mobile-tab-label">' + escapeShellHtml(meta.shortTitle) + '</span>' +
+          '</button>';
+      }).join('');
+      tabHtml += '<button type="button" class="mobile-tab-item mobile-tab-btn" id="btn-mobile-tab-menu" data-mobile-nav-action="drawer" aria-label="Menu" onclick="toggleMobileDrawer();return false;">' +
+        '<span class="mobile-tab-icon">☰</span><span class="mobile-tab-label">Menu</span></button>';
+      bottomTabs.innerHTML = tabHtml;
+    }
+
+    var drawer = getElSafe('mobile-drawer');
+    if (drawer) {
+      var drawerBody = queryOneSafe('#mobile-drawer [data-mobile-drawer-list]');
+      if (!drawerBody && drawer.children && drawer.children.length >= 2) {
+        for (var dc = 1; dc < drawer.children.length; dc++) {
+          var child = drawer.children[dc];
+          if (child && child.classList && !child.classList.contains('sidebar-footer')) {
+            drawerBody = child;
+            break;
+          }
+        }
+      }
+      if (drawerBody) {
+        drawerBody.setAttribute('data-mobile-drawer-list', 'true');
+        drawerBody.innerHTML = allowedRendered.map(function (vid) {
+          var meta = resolveShellMeta(vid);
+          var activeCls = state.activeView === vid ? ' active' : '';
+          return '<button type="button" class="mobile-drawer-link menu-item' + activeCls + '" data-mobile-drawer-view="' + escapeShellHtml(vid) + '" onclick="switchMainView(\'' + escapeShellHtml(vid) + '\',\'' + escapeShellHtml(meta.title) + '\');if(typeof toggleMobileDrawer===\'function\')toggleMobileDrawer(false);return false;" style="width:100%;text-align:left;background:transparent;border:none;cursor:pointer;display:flex;align-items:center;gap:10px;padding:10px 12px;border-radius:8px;min-height:44px;color:#0f172a;font-size:14px;font-weight:600;">' +
+            '<span class="menu-icon">' + meta.icon + '</span>' +
+            '<span class="menu-title">' + escapeShellHtml(meta.title) + '</span>' +
+            '</button>';
+        }).join('');
+      }
+    }
+  }
+
+  function updateKeyboardViewportState() {
+    if (!document.body || !document.body.classList) return;
+    if (computeShellSurface() !== 'mobile') {
+      document.body.classList.remove('shv-keyboard-open');
+      return;
+    }
+    var ae = document.activeElement;
+    var tag = ae && ae.tagName ? String(ae.tagName).toUpperCase() : '';
+    var inputType = ae && ae.type ? String(ae.type).toLowerCase() : '';
+    var isTextInput = (tag === 'TEXTAREA') || (tag === 'INPUT' && inputType !== 'checkbox' && inputType !== 'radio' && inputType !== 'button' && inputType !== 'submit' && inputType !== 'hidden' && inputType !== 'file');
+    var vv = window && window.visualViewport;
+    var vvCompressed = Boolean(vv && Number(window.innerHeight) > 0 && (Number(window.innerHeight) - Number(vv.height)) > 140);
+    if (isTextInput || vvCompressed) {
+      document.body.classList.add('shv-keyboard-open');
+    } else {
+      document.body.classList.remove('shv-keyboard-open');
+    }
+  }
+
+  function bindShellSurfaceLifecycle() {
+    syncShellSurface();
+    window.setDeviceMode = function () { return syncShellSurface(); };
+    window.toggleMobileDrawer = toggleMobileDrawerSurface;
+    if (window.__OMIHUB_SHELL_SURFACE_BOUND__) return;
+    window.__OMIHUB_SHELL_SURFACE_BOUND__ = true;
+
+    if (typeof window.addEventListener === 'function') {
+      window.addEventListener('resize', function () {
+        syncShellSurface();
+        updateKeyboardViewportState();
+      });
+      window.addEventListener('popstate', handleHashRouting);
+    }
+    if (window && window.visualViewport && typeof window.visualViewport.addEventListener === 'function') {
+      window.visualViewport.addEventListener('resize', updateKeyboardViewportState);
+    }
+    if (document && typeof document.addEventListener === 'function') {
+      document.addEventListener('focusin', updateKeyboardViewportState);
+      document.addEventListener('focusout', function () {
+        setTimeout(updateKeyboardViewportState, 60);
+      });
+    }
+  }
+
   function isViewAllowed(viewId) {
     if (!viewId) return false;
     if (allowedViewsSet && !allowedViewsSet.has(viewId)) return false;
-    return Boolean(document.getElementById(viewId));
+    return Boolean(getElSafe(viewId));
   }
 
-  function switchMainView(viewId, title, navEl) {
+  function switchMainView(viewId, title, navEl, routeOpts) {
     var resolvedViewId = isViewAllowed(viewId) ? viewId : (isViewAllowed(defaultViewId) ? defaultViewId : null);
     if (!resolvedViewId) {
-      if (allowedViewsList && allowedViewsList.length > 0 && document.getElementById(allowedViewsList[0])) {
+      if (allowedViewsList && allowedViewsList.length > 0 && getElSafe(allowedViewsList[0])) {
         resolvedViewId = allowedViewsList[0];
       } else {
         return;
@@ -55,33 +331,62 @@
     if (resolvedViewId !== 'view-scan-packing' && window.OmiHubScanner && typeof window.OmiHubScanner.teardown === 'function') {
       window.OmiHubScanner.teardown();
     }
-    document.querySelectorAll('.view-panel').forEach(function (v) { v.style.display = 'none'; });
-    var target = document.getElementById(resolvedViewId);
+    queryAllSafe('.view-panel').forEach(function (v) { v.style.display = 'none'; });
+    var target = getElSafe(resolvedViewId);
     if (target) {
       target.style.display = 'block';
       state.activeView = resolvedViewId;
     }
 
-    document.querySelectorAll('.menu-item, .submenu-item').forEach(function (el) { el.classList.remove('active'); });
-    if (navEl && resolvedViewId === viewId) {
+    var meta = resolveShellMeta(resolvedViewId);
+    var headerTitleEl = getElSafe('mobile-active-view-title');
+    if (headerTitleEl) {
+      headerTitleEl.textContent = meta.shortTitle || title || meta.title;
+    }
+
+    queryAllSafe('.menu-item, .submenu-item, .mobile-drawer-link').forEach(function (el) {
+      if (el.classList) el.classList.remove('active');
+    });
+    if (navEl && resolvedViewId === viewId && navEl.classList) {
       navEl.classList.add('active');
-      var parentGroup = navEl.closest('.menu-group');
-      if (parentGroup) parentGroup.classList.add('open');
+      var parentGroup = typeof navEl.closest === 'function' ? navEl.closest('.menu-group') : null;
+      if (parentGroup && parentGroup.classList) parentGroup.classList.add('open');
     } else {
-      var matchingLink = document.querySelector('#sidebar [onclick*="' + resolvedViewId + '"]');
-      if (matchingLink) {
+      var matchingLink = queryOneSafe('#sidebar [onclick*="' + resolvedViewId + '"]');
+      if (matchingLink && matchingLink.classList) {
         matchingLink.classList.add('active');
-        var pg = matchingLink.closest('.menu-group');
-        if (pg) pg.classList.add('open');
+        var pg = typeof matchingLink.closest === 'function' ? matchingLink.closest('.menu-group') : null;
+        if (pg && pg.classList) pg.classList.add('open');
       }
     }
 
-    document.querySelectorAll('.mobile-tab-btn, .mobile-tab-item').forEach(function (b) { b.classList.remove('active'); });
-    var mobBtn = document.querySelector('.mobile-bottom-tabs [onclick*="' + resolvedViewId + '"]');
-    if (mobBtn) mobBtn.classList.add('active');
+    queryAllSafe('#mobile-drawer [data-mobile-drawer-view]').forEach(function (dl) {
+      var dv = dl.getAttribute && dl.getAttribute('data-mobile-drawer-view');
+      if (dl.classList) {
+        if (dv === resolvedViewId) dl.classList.add('active');
+        else dl.classList.remove('active');
+      }
+    });
 
-    if (resolvedViewId === 'view-shop-list' && window.location.hash !== '#shops') {
-      try { window.history.replaceState(null, '', '#shops'); } catch (_) {}
+    queryAllSafe('.mobile-tab-btn, .mobile-tab-item').forEach(function (b) {
+      var mv = b.getAttribute && b.getAttribute('data-mobile-nav-view');
+      var matchFallback = !mv && b.getAttribute && String(b.getAttribute('onclick') || '').indexOf(resolvedViewId) !== -1;
+      if (b.classList) {
+        if (mv === resolvedViewId || matchFallback) b.classList.add('active');
+        else b.classList.remove('active');
+      }
+    });
+
+    toggleMobileDrawerSurface(false);
+
+    if (routeOpts && routeOpts.fromHistory) {
+      if (resolvedViewId !== viewId && window.history && typeof window.history.replaceState === 'function') {
+        try { window.history.replaceState({ viewId: resolvedViewId }, '', meta.hash); } catch (_) {}
+      }
+    } else if (window.location.hash !== meta.hash) {
+      if (window.history && typeof window.history.pushState === 'function') {
+        try { window.history.pushState({ viewId: resolvedViewId }, '', meta.hash); } catch (_) {}
+      }
     }
 
     if (resolvedViewId === 'view-sales-statistics' && window.OmiHubSalesReport && window.OmiHubSalesReport.ensureLoaded) {
@@ -107,34 +412,72 @@
       window.OmiHubOwnerAccess.refreshProfile();
     }
     if (typeof window.showToast === 'function' && resolvedViewId === viewId) {
-      window.showToast('Đang mở: ' + (title || resolvedViewId));
+      window.showToast('Đang mở: ' + (title || meta.title || resolvedViewId));
     }
-    try { window.scrollTo({ top: 0, behavior: 'smooth' }); } catch (_) {}
+    try { if (typeof window.scrollTo === 'function') window.scrollTo({ top: 0, behavior: 'smooth' }); } catch (_) {}
   }
   window.switchMainView = switchMainView;
 
   function resolveViewFromHash(hash) {
     var clean = String(hash || '').toLowerCase();
-    if (clean === '#shops' || clean === '#view-shop-list' || clean === '#gian-hang') return ['view-shop-list', 'Quản Lý Shop'];
+    if (clean === '#shops' || clean === '#shop-list' || clean === '#view-shop-list' || clean === '#gian-hang') return ['view-shop-list', 'Quản Lý Shop'];
     if (clean === '#order-list' || clean === '#orders' || clean === '#view-order-list' || clean === '#don-hang') return ['view-order-list', 'Quản Lý Đơn Bán TMĐT'];
+    if (clean === '#order-return' || clean === '#returns' || clean === '#view-order-return') return ['view-order-return', 'Quản Lý Trả Hàng'];
+    if (clean === '#print-tasks' || clean === '#print' || clean === '#view-print-tasks') return ['view-print-tasks', 'Lịch Sử In Đơn'];
+    if (clean === '#pick-list' || clean === '#pick' || clean === '#view-pick-list') return ['view-pick-list', 'Nhặt Hàng Kho'];
+    if (clean === '#delivery-bills' || clean === '#delivery' || clean === '#view-delivery-bills') return ['view-delivery-bills', 'Giao & Nhận Vận Chuyển'];
     if (clean === '#product-list' || clean === '#products' || clean === '#view-product-list' || clean === '#san-pham') return ['view-product-list', 'Sản Phẩm Kho'];
+    if (clean === '#stock-warning' || clean === '#view-stock-warning') return ['view-stock-warning', 'Cảnh Báo Tồn Kho'];
+    if (clean === '#import-orders' || clean === '#imports' || clean === '#view-import-orders') return ['view-import-orders', 'Đơn Nhập Hàng PO'];
+    if (clean === '#customers' || clean === '#customer-list' || clean === '#view-customer-list') return ['view-customer-list', 'Danh Sách Khách Hàng'];
     if (clean === '#pos' || clean === '#pos-list' || clean === '#view-pos-list') return ['view-pos-list', 'Đơn Hàng POS'];
     if (clean === '#pos-create' || clean === '#view-pos-create') return ['view-pos-create', 'Bán Hàng Tại Quầy'];
-    if (clean === '#chat' || clean === '#view-omnichannel-chat') return ['view-omnichannel-chat', 'Chat Đa Kênh'];
-    if (clean === '#staff' || clean === '#view-organization-members') return ['view-organization-members', 'Nhân Sự & Phân Quyền'];
-    if (clean === '#scan' || clean === '#view-scan-packing') return ['view-scan-packing', 'Quét Mã Đóng Gói'];
+    if (clean === '#pos-ship-orders' || clean === '#pos-ship' || clean === '#view-pos-ship-orders') return ['view-pos-ship-orders', 'Đơn Ship Tại Quầy'];
+    if (clean === '#chat' || clean === '#omnichannel-chat' || clean === '#view-omnichannel-chat') return ['view-omnichannel-chat', 'Chat Đa Kênh'];
+    if (clean === '#staff' || clean === '#organization-members' || clean === '#view-organization-members') return ['view-organization-members', 'Nhân Sự & Phân Quyền'];
+    if (clean === '#scan' || clean === '#scan-packing' || clean === '#view-scan-packing') return ['view-scan-packing', 'Quét Mã Đóng Gói'];
     if (clean === '#video' || clean === '#recorder' || clean === '#view-recorder') return ['view-recorder', 'Quay Video Đóng Hàng'];
-    if (clean === '#sales-statistics' || clean === '#view-sales-statistics') return ['view-sales-statistics', 'Báo Cáo Tổng Quan'];
+    if (clean === '#auto-bot' || clean === '#fb-bot' || clean === '#bot' || clean === '#view-auto-bot') return ['view-auto-bot', 'Trợ Lý AI Tự Động'];
+    if (clean === '#copy-products' || clean === '#copy' || clean === '#view-copy-products') return ['view-copy-products', 'Copy Sản Phẩm'];
+    if (clean === '#sales-statistics' || clean === '#view-sales-statistics') return ['view-sales-statistics', 'Báo Cáo Hiệu Suất'];
     if (clean.startsWith('#view-')) return [clean.slice(1), clean.slice(1)];
-    return [defaultViewId, 'Tổng Quan'];
+    var defMeta = resolveShellMeta(defaultViewId);
+    return [defaultViewId, defMeta.title || 'Tổng Quan'];
   }
 
   function handleHashRouting() {
     var resolved = resolveViewFromHash(window.location.hash || '');
-    switchMainView(resolved[0], resolved[1]);
+    switchMainView(resolved[0], resolved[1], null, { fromHistory: true });
   }
+
+  function applyInitialShellFromHash() {
+    syncShellSurface();
+    syncRoleFilteredMobileNav();
+    var resolved = resolveViewFromHash(window.location.hash || '');
+    var initialView = isViewAllowed(resolved[0]) ? resolved[0] : (isViewAllowed(defaultViewId) ? defaultViewId : null);
+    if (initialView) {
+      queryAllSafe('.view-panel').forEach(function (v) { v.style.display = 'none'; });
+      var panel = getElSafe(initialView);
+      if (panel) {
+        panel.style.display = 'block';
+        state.activeView = initialView;
+      }
+      var titleEl = getElSafe('mobile-active-view-title');
+      if (titleEl) {
+        var m = resolveShellMeta(initialView);
+        titleEl.textContent = m.shortTitle || resolved[1] || m.title;
+      }
+    }
+  }
+  applyInitialShellFromHash();
+
   window.handleHashRouting = handleHashRouting;
-  window.addEventListener('hashchange', handleHashRouting);
+  window.setDeviceMode = function () { return syncShellSurface(); };
+  window.toggleMobileDrawer = toggleMobileDrawerSurface;
+  if (!window.__OMIHUB_HASHCHANGE_BOUND__ && typeof window.addEventListener === 'function') {
+    window.__OMIHUB_HASHCHANGE_BOUND__ = true;
+    window.addEventListener('hashchange', handleHashRouting);
+  }
 
   async function quickSyncShop(shopId) {
     var list = Array.isArray(window.shopList) ? window.shopList : [];
@@ -1172,7 +1515,12 @@
       allowedViewsSet = allowedViewsList ? new Set(allowedViewsList) : null;
       defaultViewId = (shellMeta.navigation && shellMeta.navigation.defaultView) || 'view-sales-statistics';
     }
+    syncRoleFilteredMobileNav();
+    bindShellSurfaceLifecycle();
     handleHashRouting();
+    if (document.body && typeof document.body.setAttribute === 'function') {
+      document.body.setAttribute('data-shell-ready', 'true');
+    }
     checkOAuthReturnToast();
     if (window.OmiHubOrderPeriodHistory && window.OmiHubOrderPeriodHistory.init) {
       window.OmiHubOrderPeriodHistory.init();
@@ -1182,5 +1530,9 @@
 
   window.OmiHubDashboardBootstrap = {
     mountAndStart: mountAndStart,
+    syncShellSurface: syncShellSurface,
+    syncRoleFilteredMobileNav: syncRoleFilteredMobileNav,
+    resolveViewFromHash: resolveViewFromHash,
+    toggleMobileDrawerSurface: toggleMobileDrawerSurface,
   };
 })(window, document);
