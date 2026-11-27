@@ -388,6 +388,43 @@ export function createInventoryRoutes(deps: InventoryRouteDeps) {
   // Ledger & ROP Warnings Endpoints
   // ==============================================================================
 
+  // Read-only company-wide observed movements. No pool attribution or certified balance.
+  routes.get('/reports/period-movements', async (c) => {
+    c.header('Cache-Control', 'no-store');
+    try {
+      const claims = requireClaims(c);
+      if (!claims) return unauthorized(c);
+      deps.enforceRbac(c, { allowedRoles: ['ADMIN'] });
+      const q = c.req.query();
+      const keys = Object.keys(q);
+      if (keys.some(k => !['sku', 'from', 'to'].includes(k)) ||
+          keys.some(k => (c.req.queries(k)?.length ?? 0) !== 1)) {
+        throw new InventoryLedgerError('INVALID_REPORT_FILTER', 400, 'Only one exact SKU and one date range are supported.');
+      }
+      const sku = q.sku ?? '';
+      const parseDate = (value: string): number => {
+        if (!/^\d{4}-\d{2}-\d{2}$/.test(value)) return NaN;
+        const t = Date.parse(value + 'T00:00:00+07:00');
+        if (!Number.isFinite(t) || new Date(t + 7 * 3600000).toISOString().slice(0, 10) !== value) return NaN;
+        return t;
+      };
+      const vn = new Date(Date.now() + 7 * 3600000);
+      const defaultFrom = new Date(Date.UTC(vn.getUTCFullYear(), vn.getUTCMonth(), 1)).toISOString().slice(0, 10);
+      const defaultTo = new Date(Date.UTC(vn.getUTCFullYear(), vn.getUTCMonth() + 1, 1)).toISOString().slice(0, 10);
+      if ((q.from === undefined) !== (q.to === undefined)) {
+        throw new InventoryLedgerError('INVALID_REPORT_PERIOD', 400, 'Supply both dates or omit both.');
+      }
+      const from = q.from ?? defaultFrom;
+      const to = q.to ?? defaultTo;
+      const result = await deps.ledgerService.summarizeObservedPeriod(getDb(c), {
+        sku, fromEpochMs: parseDate(from), toEpochMs: parseDate(to),
+      });
+      return c.json(createSuccessResponse({ ...result, period: { from, toExclusive: to, timeZone: 'Asia/Ho_Chi_Minh' } }));
+    } catch (err) {
+      return fail(c, deps, err);
+    }
+  });
+
   // GET /ledger — immutable stock movements audit trail
   routes.get('/ledger', async (c) => {
     c.header('Cache-Control', 'no-store');

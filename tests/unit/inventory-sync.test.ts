@@ -2221,6 +2221,108 @@ describe('R39 Criterion A: Pool Runtime Activation Gate & Invariant Enforcement'
     }
   });
 
+  it('reports bounded observed inventory movements by Vietnam dates without inventing opening or closing balances', async () => {
+    const f = gateFixture();
+    try {
+      const from = Date.parse('2026-11-01T00:00:00+07:00');
+      const to = Date.parse('2026-12-01T00:00:00+07:00');
+      f.raw.exec("INSERT INTO inventory(id,sku,product_name,stock_quantity,reserved_quantity,updated_at) VALUES ('period-inv','PERIOD_SKU','Period test',13,0,1)");
+      const insert = f.raw.prepare('INSERT INTO stock_movements_ledger(id,idempotency_key,sku,movement_type,delta_physical,delta_reserved,physical_after,reserved_after,operator_id,created_at) VALUES (?,?,?,?,?,?,?,?,?,?)');
+      const add = (id: string, movement: string, p: number, q: number, after: number, reserved: number, time: number) =>
+        insert.run(id, 'key-'+id, 'PERIOD_SKU', movement, p, q, after, reserved, 'admin', time);
+      add('before', 'IMPORT_RECEIPT', 5, 0, 5, 0, from-1);
+      add('receipt', 'IMPORT_RECEIPT', 10, 0, 15, 0, from);
+      add('reserve', 'RESERVE', 0, 2, 15, 2, from+1);
+      add('fulfill', 'FULFILL_DEDUCT', -2, -2, 13, 0, from+2);
+      add('unreserved', 'FULFILL_DEDUCT', -1, 0, 12, 0, from+3);
+      add('return', 'RETURN_RESTOCK', 1, 0, 13, 0, from+4);
+      add('adjust', 'BULK_ADJUST', 2, 0, 15, 0, from+5);
+      add('rollback', 'BULK_ROLLBACK', -2, 0, 13, 0, from+6);
+      add('after', 'IMPORT_RECEIPT', 9, 0, 22, 0, to);
+      const req = (q: string, role = 'ADMIN') => f.app.request('/api/v1/inventory/reports/period-movements?' + q, {
+        headers: { 'X-Test-Role': role },
+      }, { DB: f.db });
+      const r = await req('sku=PERIOD_SKU&from=2026-11-01&to=2026-12-01');
+      assert.equal(r.status, 200);
+      assert.equal(r.headers.get('Cache-Control'), 'no-store');
+      const { data } = await r.json() as any;
+      assert.equal(data.ledgerRows, 7);
+      assert.equal(data.fromEpochMs, from);
+      assert.equal(data.toEpochMs, to);
+      assert.equal(data.status, 'OBSERVED_MOVEMENTS_ONLY');
+      assert.equal(data.coverageVerified, false);
+      assert.equal(data.openingPhysical, null);
+      assert.equal(data.closingPhysical, null);
+      assert.equal(data.closingAvailable, null);
+      assert.deepEqual(data.totals, { receipts:10, fulfilled:3, returns:1, adjustmentIn:2, adjustmentOut:2, reservedAdded:2, reservedReleased:2, physicalDelta:8, reservedDelta:0 });
+      assert.equal(data.observedBoundary.state, 'RECORDED_CHAIN_CONSISTENT');
+      assert.equal(data.observedBoundary.beforeFirstPhysical, 5);
+      assert.equal(data.observedBoundary.afterLastPhysical, 13);
+      const plan = f.raw.prepare('EXPLAIN QUERY PLAN SELECT id, movement_type, delta_physical, delta_reserved, physical_after, reserved_after, created_at FROM stock_movements_ledger WHERE sku = ? AND created_at >= ? AND created_at < ? ORDER BY created_at ASC LIMIT ?').all('PERIOD_SKU', from, to, 2001);
+      assert.ok(plan.some((row: any) => String(row.detail).includes('idx_stock_ledger_sku_time')));
+      assert.equal((await req('sku=PERIOD_SKU', 'OPERATOR')).status, 403);
+      assert.equal((await f.app.request('/api/v1/inventory/reports/period-movements?sku=PERIOD_SKU', {}, { DB: f.db })).status, 401);
+      for (const q of ['sku=PERIOD_SKU&from=2026-11-31&to=2026-12-01', 'sku=PERIOD_SKU&from=2026-11-01', 'sku=PERIOD_SKU&from=2026-11-01&to=2027-01-01', 'sku=PERIOD_SKU&sku=OTHER', 'sku=PERIOD_SKU&poolId=p1', 'sku=']) {
+        assert.equal((await req(q)).status, 400, q);
+      }
+      const empty = await (await req('sku=EMPTY&from=2026-11-01&to=2026-12-01')).json() as any;
+      assert.equal(empty.data.observedBoundary.state, 'NO_MOVEMENTS');
+      assert.equal(empty.data.closingPhysical, null);
+      assert.equal(empty.data.totals.physicalDelta, 0);
+      const nowVN = new Date(Date.now()+7*3600000);
+      const month = nowVN.toISOString().slice(0,7)+'-01';
+      const defaults = await (await req('sku=EMPTY')).json() as any;
+      assert.equal(defaults.data.period.from, month);
+    } finally {
+      f.raw.close();
+    }
+  });
+
+  it('does not certify balances when ledger chain is discontinuous or timestamps are tied', async () => {
+    const f = gateFixture();
+    try {
+      f.raw.exec(`
+        INSERT INTO inventory(id,sku,product_name,stock_quantity,reserved_quantity,updated_at)
+        VALUES ('period-gap','GAP_SKU','Gap',9,0,1);
+        INSERT INTO stock_movements_ledger(id,idempotency_key,sku,movement_type,delta_physical,delta_reserved,physical_after,reserved_after,operator_id,created_at)
+        VALUES ('gap-a','gap-key-a','GAP_SKU','IMPORT_RECEIPT',1,0,1,0,'admin',1),
+               ('gap-b','gap-key-b','GAP_SKU','IMPORT_RECEIPT',1,0,9,0,'admin',2);
+      `);
+      const query = () => f.ledger.summarizeObservedPeriod(f.db, { sku: 'GAP_SKU', fromEpochMs: 0, toEpochMs: 10 });
+      const gap = await query();
+      assert.equal(gap.observedBoundary.state, 'LEDGER_GAP');
+      assert.equal(gap.observedBoundary.discontinuities, 1);
+      assert.equal(gap.observedBoundary.beforeFirstPhysical, null);
+      f.raw.exec("INSERT INTO stock_movements_ledger(id,idempotency_key,sku,movement_type,delta_physical,delta_reserved,physical_after,reserved_after,operator_id,created_at) VALUES ('gap-c','gap-key-c','GAP_SKU','IMPORT_RECEIPT',1,0,10,0,'admin',2)");
+      const tie = await query();
+      assert.equal(tie.observedBoundary.state, 'AMBIGUOUS_EVENT_ORDER');
+      assert.equal(tie.observedBoundary.afterLastPhysical, null);
+      assert.equal(tie.closingPhysical, null);
+      assert.equal(tie.totals.receipts, 3);
+    } finally {
+      f.raw.close();
+    }
+  });
+
+  it('fails closed on period read errors, invalid movements and excessive rows', async () => {
+    const hooks: D1Hooks = { failBatch: false };
+    const f = gateFixture({ hooks });
+    try {
+      const params = { sku: 'DENSE_SKU', fromEpochMs: 0, toEpochMs: 3000 };
+      hooks.failReadWhen = sql => /FROM stock_movements_ledger WHERE sku =/i.test(sql);
+      await assert.rejects(() => f.ledger.summarizeObservedPeriod(f.db, params), { code:'LEDGER_READ_UNAVAILABLE', httpStatus:503 });
+      hooks.failReadWhen = undefined;
+      f.raw.exec("INSERT INTO inventory(id,sku,product_name,stock_quantity,reserved_quantity,updated_at) VALUES ('dense-inv','DENSE_SKU','Dense',2001,0,1)");
+      const insert = f.raw.prepare('INSERT INTO stock_movements_ledger(id,idempotency_key,sku,movement_type,delta_physical,delta_reserved,physical_after,reserved_after,operator_id,created_at) VALUES (?,?,?,?,?,?,?,?,?,?)');
+      insert.run('bad','bad-key','DENSE_SKU','RESERVE',1,1,1,1,'admin',0);
+      await assert.rejects(() => f.ledger.summarizeObservedPeriod(f.db, params), { code:'REPORT_MOVEMENT_UNRECONCILED', httpStatus:409 });
+      for (let i=1;i<=2000;i++) insert.run('dense-'+i,'dense-key-'+i,'DENSE_SKU','IMPORT_RECEIPT',1,0,i,0,'admin',i);
+      await assert.rejects(() => f.ledger.summarizeObservedPeriod(f.db, params), { code:'REPORT_PERIOD_TOO_DENSE', httpStatus:409 });
+    } finally {
+      f.raw.close();
+    }
+  });
+
   async function seedReadyState(f: ReturnType<typeof gateFixture>) {
     f.raw.exec(`
       INSERT INTO inventory(id,sku,product_name,stock_quantity,reserved_quantity,min_stock_alert,updated_at)

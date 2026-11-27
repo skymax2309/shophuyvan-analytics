@@ -3933,6 +3933,105 @@ export class InventoryLedgerService {
   }
 
   /**
+   * Bounded company-wide observed movement totals for one exact master SKU.
+   * Ledger coverage before/within the period is not certified by this read.
+   * Never derive opening/closing or per-pool balances from global after-values.
+   */
+  async summarizeObservedPeriod(
+    db: D1Database,
+    params: { sku: string; fromEpochMs: number; toEpochMs: number }
+  ) {
+    const { sku, fromEpochMs: from, toEpochMs: to } = params;
+    const day = 86_400_000;
+    if (typeof sku !== 'string' || !sku.trim() || sku !== sku.trim() || sku.length > 256 ||
+        /[\u0000-\u001f\u007f]/.test(sku) ||
+        !Number.isSafeInteger(from) || !Number.isSafeInteger(to) || from < 0 ||
+        to <= from || to - from > 31 * day) {
+      throw new InventoryLedgerError('INVALID_REPORT_PERIOD', 400, 'Exact SKU and a period of at most 31 days are required.');
+    }
+    const maxRows = 2000;
+    let rows: any[];
+    try {
+      const result = await db.prepare(
+        'SELECT id, movement_type, delta_physical, delta_reserved, physical_after, reserved_after, created_at FROM stock_movements_ledger WHERE sku = ? AND created_at >= ? AND created_at < ? ORDER BY created_at ASC LIMIT ?'
+      ).bind(sku, from, to, maxRows + 1).all<any>();
+      if (result?.success === false || !Array.isArray(result?.results)) throw new Error('Unconfirmed ledger read');
+      rows = result.results;
+    } catch {
+      throw new InventoryLedgerError('LEDGER_READ_UNAVAILABLE', 503, 'Period movements could not be read.');
+    }
+    if (rows.length > maxRows) {
+      throw new InventoryLedgerError('REPORT_PERIOD_TOO_DENSE', 409, 'Reduce the period; no partial totals are returned.');
+    }
+    const totals = { receipts: 0, fulfilled: 0, returns: 0, adjustmentIn: 0, adjustmentOut: 0,
+      reservedAdded: 0, reservedReleased: 0, physicalDelta: 0, reservedDelta: 0 };
+    const ids = new Set<string>();
+    const invalid = () => new InventoryLedgerError('REPORT_MOVEMENT_UNRECONCILED', 409, 'Unrecognized or inconsistent stock movement.');
+    for (const r of rows) {
+      const p = r.delta_physical, q = r.delta_reserved;
+      if (typeof r.id !== 'string' || !r.id || ids.has(r.id) || !Number.isSafeInteger(p) || !Number.isSafeInteger(q)) throw invalid();
+      ids.add(r.id);
+      switch (r.movement_type) {
+        case 'IMPORT_RECEIPT': if (p <= 0 || q !== 0) throw invalid(); totals.receipts += p; break;
+        case 'FULFILL_DEDUCT': if (p >= 0 || (q !== p && q !== 0)) throw invalid(); totals.fulfilled -= p; break;
+        case 'RETURN_RESTOCK': if (p <= 0 || q !== 0) throw invalid(); totals.returns += p; break;
+        case 'RESERVE': if (p !== 0 || q <= 0) throw invalid(); break;
+        case 'CANCEL_RELEASE': if (p !== 0 || q >= 0) throw invalid(); break;
+        case 'MANUAL_EDIT': case 'BULK_ADJUST': case 'BULK_ROLLBACK':
+          if (q !== 0) throw invalid();
+          if (p > 0) totals.adjustmentIn += p;
+          else totals.adjustmentOut -= p;
+          break;
+        default: throw invalid();
+      }
+      totals.physicalDelta += p;
+      totals.reservedDelta += q;
+      if (q > 0) totals.reservedAdded += q;
+      else totals.reservedReleased -= q;
+      if (Object.values(totals).some(v => !Number.isSafeInteger(v))) throw invalid();
+    }
+    // These are recorded movement boundaries, NOT certified period balances.
+    // Disabled runtime permits legacy stock writes outside this ledger.
+    const boundary = { state: 'NO_MOVEMENTS', beforeFirstPhysical: null as number | null,
+      beforeFirstReserved: null as number | null, afterLastPhysical: null as number | null,
+      afterLastReserved: null as number | null, discontinuities: 0 };
+    if (rows.length) {
+      let previous: any = null;
+      let ambiguous = false;
+      for (const row of rows) {
+        if (!Number.isSafeInteger(row.created_at) || row.created_at < from || row.created_at >= to ||
+            !Number.isSafeInteger(row.physical_after) || !Number.isSafeInteger(row.reserved_after) ||
+            row.reserved_after < 0 || !Number.isSafeInteger(row.physical_after - row.delta_physical) ||
+            !Number.isSafeInteger(row.reserved_after - row.delta_reserved) ||
+            row.reserved_after - row.delta_reserved < 0) throw invalid();
+        if (previous) {
+          if (row.created_at < previous.created_at) throw invalid();
+          if (row.created_at === previous.created_at) ambiguous = true;
+          else if (row.physical_after - row.delta_physical !== previous.physical_after ||
+                   row.reserved_after - row.delta_reserved !== previous.reserved_after) boundary.discontinuities++;
+        }
+        previous = row;
+      }
+      if (ambiguous) {
+        boundary.state = 'AMBIGUOUS_EVENT_ORDER';
+        boundary.discontinuities = 0; // order is not proven, so no gap count is asserted
+      } else if (boundary.discontinuities) boundary.state = 'LEDGER_GAP';
+      else {
+        boundary.state = 'RECORDED_CHAIN_CONSISTENT';
+        const first = rows[0], last = rows[rows.length - 1];
+        boundary.beforeFirstPhysical = first.physical_after - first.delta_physical;
+        boundary.beforeFirstReserved = first.reserved_after - first.delta_reserved;
+        boundary.afterLastPhysical = last.physical_after;
+        boundary.afterLastReserved = last.reserved_after;
+      }
+    }
+    return { sku, fromEpochMs: from, toEpochMs: to, scope: 'GLOBAL_SKU' as const,
+      status: 'OBSERVED_MOVEMENTS_ONLY' as const, ledgerRows: rows.length,
+      openingPhysical: null, closingPhysical: null, openingReserved: null, closingReserved: null,
+      closingAvailable: null, coverageVerified: false, observedBoundary: boundary, totals };
+  }
+
+  /**
    * Lists stock movements ledger for audit trail (supports optional poolId filter using partial index idx_stock_ledger_pool_time).
    */
   async listStockLedger(
