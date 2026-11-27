@@ -75,7 +75,7 @@
         <button class="btn btn-outline" style="height:34px; padding:0 12px; font-size:12px;" onclick="openModalViewItems()">
           👁️ Xem hàng
         </button>
-        <button class="btn btn-outline" style="height:34px; padding:0 12px; font-size:12px;" onclick="switchMainView('view-recorder-list', 'Tra Cứu Video Đóng Gói')">
+        <button class="btn btn-outline" style="height:34px; padding:0 12px; font-size:12px;" onclick="switchMainView('view-recorder', 'Tra Cứu Video Đóng Gói')">
           🎥 Xem video đóng gói
         </button>
         <button class="btn btn-outline" style="height:34px; padding:0 10px; font-size:12px;" onclick="openModalThermalConfig()">
@@ -2608,7 +2608,7 @@
           </div>
           <div class="modal-footer" style="padding:12px 20px; border-top:1px solid #f1f5f9; display:flex; justify-content:space-between; align-items:center; background:#f8fafc;">
             <div style="display:flex; gap:14px; font-size:12px;">
-              <a href="javascript:void(0)" onclick="window.closeModal('modal-print-shipping-label'); if(typeof switchMainView==='function') switchMainView('view-print-history', 'Lịch Sử In Đơn');" style="color:var(--primary); text-decoration:none; font-weight:600;">📜 Lịch sử in</a>
+              <a href="javascript:void(0)" onclick="window.closeModal('modal-print-shipping-label'); if(typeof switchMainView==='function') switchMainView('view-print-tasks', 'Lịch Sử In Đơn');" style="color:var(--primary); text-decoration:none; font-weight:600;">📜 Lịch sử in</a>
               <a href="javascript:void(0)" onclick="window.showToast('⚡ Chế độ in tự động: Đang kích hoạt')" style="color:#64748b; text-decoration:none;">⚡ In tự động</a>
               <a href="javascript:void(0)" onclick="window.closeModal('modal-print-shipping-label'); openDrawerWatermark();" style="color:#0284c7; text-decoration:none; font-weight:700;">🎨 Tuỳ chỉnh phiếu giao hàng</a>
             </div>

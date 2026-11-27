@@ -421,4 +421,28 @@ describe('R14 Direct Deep Link & Mobile Responsive Shop UI', () => {
     assert.equal(pushLog.length, countBeforePop, 'hashchange must push 0 new history entries');
     await new Promise(r => setTimeout(r, 25));
   });
+
+  it('TC-R39-SHELL-UNIT-05: all switchMainView literals in BE shell and FE modules target canonical ALL_DASHBOARD_VIEWS (no view-recorder-list / view-print-history)', () => {
+    const part2Ts = fs.readFileSync(path.resolve(process.cwd(), 'services/app/src/modules/auth/shell/dashboard-shell-part2.ts'), 'utf8');
+    const orderFulfillmentJs = fs.readFileSync(path.resolve(process.cwd(), 'apps/fe/js/orders/order-fulfillment.js'), 'utf8');
+    const canonicalSet = new Set(ALL_DASHBOARD_VIEWS);
+    const sourcesToAudit: Array<[string, string]> = [
+      ['dashboard-shell-part1.ts', part1Ts],
+      ['dashboard-shell-part2.ts', part2Ts],
+      ['order-fulfillment.js', orderFulfillmentJs],
+      ['omihub-live-bootstrap.js', bootstrapJs],
+    ];
+    for (const [label, content] of sourcesToAudit) {
+      for (const m of content.matchAll(/switchMainView\(\s*(['"])([^'"]+)\1/g)) {
+        const targetViewId = m[2];
+        assert.ok(
+          canonicalSet.has(targetViewId),
+          `${label}: switchMainView('${targetViewId}') targets a non-canonical/missing view`
+        );
+      }
+    }
+    assert.ok(part1Ts.includes("switchMainView('view-recorder', 'Tra Cứu Video Đóng Gói R2')"));
+    assert.ok(orderFulfillmentJs.includes("switchMainView('view-recorder', 'Tra Cứu Video Đóng Gói')"));
+    assert.ok(orderFulfillmentJs.includes("switchMainView('view-print-tasks', 'Lịch Sử In Đơn')"));
+  });
 });
