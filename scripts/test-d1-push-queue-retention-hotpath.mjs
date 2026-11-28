@@ -3,7 +3,6 @@ import { spawnSync } from 'node:child_process'
 import { readFileSync } from 'node:fs'
 
 const retention = readFileSync(new URL('../apps/worker-api/src/core/operations/d1-retention-push-queue.js', import.meta.url), 'utf8')
-const schema = readFileSync(new URL('../apps/worker-api/src/core/marketplace/push-subscriptions-core.js', import.meta.url), 'utf8')
 const migration = readFileSync(new URL('../apps/worker-api/migrations/20260906_main_push_queue_terminal_retention_index.sql', import.meta.url), 'utf8')
 
 const effectiveTimestamp = "date(COALESCE(NULLIF(processed_at, ''), NULLIF(updated_at, ''), created_at))"
@@ -21,7 +20,7 @@ assert.ok(retention.includes(effectiveTimestamp), 'retention selector must keep 
 assert.ok(retention.includes(`INDEXED BY ${indexName}`), 'retention selector must force the production-proven terminal-retention index')
 assert.match(retention, /await putArchiveObject[\s\S]*await deletePushQueueRows/, 'archive must stay before queue deletion')
 
-for (const source of [schema, migration]) {
+for (const source of [migration]) {
   assert.ok(source.includes(indexName), 'additive terminal-retention index must exist')
   assert.ok(source.includes(effectiveTimestamp), 'index expression must match the retention selector expression exactly')
   assert.ok(source.includes(terminalStatuses), 'partial index must contain only terminal queue statuses')

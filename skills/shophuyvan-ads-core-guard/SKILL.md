@@ -178,8 +178,8 @@ thiếu mapping | thiếu quyền | chưa preview (thủ công) | chưa confirm 
 
 ### Code
 - [ ] `node --check` tất cả file JS đã sửa
-- [ ] `node scripts/check-oms-core-regression-lock.mjs`
-- [ ] `node scripts/test-ads-operations-ui.mjs`
+- [ ] `npm test`
+- [ ] `npm run guard:ads-archive:scope`
 - [ ] `node scripts/test-ui-design-system-guard.mjs`
 - [ ] `git diff --check`
 

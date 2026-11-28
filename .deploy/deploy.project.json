@@ -43,7 +43,7 @@
           "target": "huyvan-worker-api",
           "accountId": "efe50fab1dd644088d681fb14a4838ae",
           "runner": "wrangler-worker",
-          "configFile": "apps/worker-api/wrangler.toml",
+          "configFile": "services/app/wrangler.toml",
           "runtimeVersion": "4.71.0",
           "allowMissingConfigAccountId": true
         },

@@ -46,15 +46,14 @@ function sizeLabel(filePath) {
 
 function groupLabel(relPath) {
   const normalized = relPath.replace(/\\/g, '/');
-  if (normalized.startsWith('apps/worker-api/src/core/')) return 'Core';
-  if (normalized.startsWith('apps/worker-api/src/routes/')) return 'Backend route/tính năng';
-  if (normalized.startsWith('apps/worker-api/src/platforms/')) return 'Backend theo sàn';
+  if (normalized.startsWith('services/app/src/core/')) return 'Core';
+  if (normalized.startsWith('services/app/src/modules/')) return 'Backend module/tính năng';
+  if (normalized.startsWith('services/app/src/shared/')) return 'Backend shared';
   if (normalized.startsWith('apps/fe/js/dashboard/')) return 'Frontend dashboard/tính năng';
   if (normalized.startsWith('apps/fe/js/admin/shops/')) return 'Frontend shop/API';
   if (normalized.startsWith('apps/fe/js/admin/variations/')) return 'Frontend SKU đa sàn';
   if (normalized.startsWith('apps/fe/js/admin/sku')) return 'Frontend sản phẩm kho';
   if (normalized.startsWith('apps/fe/css/sku/')) return 'CSS sản phẩm kho';
-  if (normalized.startsWith('apps/worker-api/src/shared/')) return 'Backend shared';
   if (normalized.startsWith('apps/fe/js/shared/')) return 'Frontend shared';
   return 'Khác';
 }

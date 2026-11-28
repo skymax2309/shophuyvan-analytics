@@ -121,7 +121,7 @@ const report = [
   '',
   '- Chưa chạy mutation live nếu thiếu `SHOPEE_AUDIT_SHOP` và allowlist object an toàn.',
   '- Không module nào được ghi là "đã kết nối Shopee thật" nếu chưa có live response + `request_id` + refetch verify.',
-  '- Để chạy live an toàn: đặt `SHOPEE_AUDIT_SHOP`, cung cấp `SHOPEE_LIVE_ALLOWLIST`, đặt `SHOPEE_LIVE_TEST=1`, rồi chạy `npm run shopee:test:live` trong `apps/worker-api`.',
+  '- Để kiểm tra dry-run OmiHub Core Shopee module (`services/app`): giữ nguyên `SHOPEE_LIVE_TEST=0` (mặc định chỉ đọc) và chạy `node scripts/shopee-live-api-audit.mjs`; chỉ ghi khi có `SHOPEE_AUDIT_SHOP` + `SHOPEE_LIVE_ALLOWLIST` + `SHOPEE_LIVE_TEST=1`.',
   '',
   '| Module | Endpoint | Action | HTTP | Status | Verified | Request ID | Message |',
   '| --- | --- | --- | ---: | --- | --- | --- | --- |',

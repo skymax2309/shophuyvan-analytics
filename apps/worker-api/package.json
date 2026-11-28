@@ -3,7 +3,7 @@
   "type": "module",
   "version": "1.0.0",
   "description": "",
-  "main": "index.js",
+  "main": "src/maintenance/push-retention-worker.js",
   "scripts": {
     "test": "node --check src/maintenance/push-retention-worker.js && node --check src/core/operations/d1-retention-push-queue.js && node --check src/core/operations/archive-resource-bindings.js && node --check src/core/operations/verified-r2-archive-core.js && node ../../scripts/test-push-retention-worker-isolation.mjs && node ../../scripts/test-d1-push-queue-retention-hotpath.mjs"
   },

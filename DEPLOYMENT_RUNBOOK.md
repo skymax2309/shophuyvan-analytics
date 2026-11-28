@@ -13,7 +13,7 @@
 
 ### Cloudflare lanes
 - frontend: worker `shophuyvan-analytics` trên account `efe50fab1dd644088d681fb14a4838ae` (config `apps/fe/wrangler.jsonc`)
-- main-api: worker `huyvan-worker-api` trên account `efe50fab1dd644088d681fb14a4838ae` (config `apps/worker-api/wrangler.toml`)
+- main-api: worker `huyvan-worker-api` trên account `efe50fab1dd644088d681fb14a4838ae` (config `services/app/wrangler.toml`)
 - push-retention: worker `huyvan-push-retention-worker` trên account `efe50fab1dd644088d681fb14a4838ae` (config `apps/worker-api/wrangler.push-retention.toml`)
 - chat-api: worker `shophuyvan-chat-api` trên account `39cf0fe9b3eda88bda53e369770cabeb` (config `apps/chat-worker-api/wrangler.toml`)
 - ads-archive: worker `shv-ads-archive-api` trên account `0af62f8ed73f84c95453102139345d6f` (config `apps/ads-archive-worker/wrangler.toml`)
