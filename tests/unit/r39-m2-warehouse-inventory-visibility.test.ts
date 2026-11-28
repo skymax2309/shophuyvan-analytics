@@ -3759,3 +3759,72 @@ test('TC-R39-INV-UI-29: P1-05 enforces strict paired scope and current auth auth
     }
   }
 });
+
+test('TC-R39-INV-SLICE1-01: ShipXanh product grid default, table toggle, collapsed advanced tools, and Mobile WebApp card separation', async () => {
+  const sampleItems = [
+    {
+      sku: 'K268_300W',
+      product_name: 'Đèn Pha Năng Lượng Mặt Trời 300W',
+      shelf_location: 'A-02',
+      stock_quantity: 85,
+      reserved_quantity: 4,
+      available_stock: 81,
+      min_stock_alert: 10,
+      cost_price: 110000,
+      selling_price: 249000,
+      status: 'ACTIVE',
+      variant_name: '300W Trắng',
+    },
+  ];
+  const apiHandler = async () => ({
+    status: 200,
+    ok: true,
+    json: {
+      success: true,
+      data: {
+        items: sampleItems,
+        total: 1,
+        tabCounts: { all: 1, active: 1, warning: 0, out: 0, hidden: 0 },
+      },
+    },
+  });
+
+  // 1) Desktop default -> clean header, ShipXanh grid cards, collapsed advanced bar
+  const desk = createHarness(apiHandler, { windowOverrides: { innerWidth: 1366 } });
+  await desk.controller.init();
+  let html = desk.getRootHtml();
+  assert.ok(html.includes('Sản Phẩm Kho'), 'Must render plain-Vietnamese header');
+  assert.ok(!html.includes('Single Pool SSOT'), 'Must NOT show developer jargon Single Pool SSOT');
+  assert.ok(!html.includes('Khóa CAS'), 'Must NOT show developer jargon Khóa CAS');
+  assert.ok(html.includes('id="r35-products-grid"'), 'Desktop default must render ShipXanh product card grid');
+  assert.ok(html.includes('class="shv-sx-card"'), 'Desktop default must render .shv-sx-card items');
+  assert.ok(html.includes('>Sửa</button>') && html.includes('>Giá / Tồn</button>'), 'Cards must render ShipXanh Sửa & Giá / Tồn actions');
+  assert.ok(!html.includes('id="r35-products-table"'), 'Desktop grid mode must not render desktop table simultaneously');
+  assert.ok(!html.includes('id="r35-advanced-tools-bar"'), 'Advanced tools bar must be collapsed by default');
+  assert.ok(!html.includes('id="r35-btn-sync-status"'), 'Sync button must be tucked inside Nâng cao by default');
+
+  // Toggle Desktop Grid <-> Table
+  desk.controller.setViewMode('table');
+  html = desk.getRootHtml();
+  assert.ok(html.includes('id="r35-products-table"'), 'setViewMode(table) must render desktop table');
+  assert.ok(!html.includes('id="r35-products-grid"'), 'Table mode must replace grid');
+  desk.controller.setViewMode('grid');
+  assert.ok(desk.getRootHtml().includes('id="r35-products-grid"'), 'setViewMode(grid) must restore ShipXanh cards');
+
+  // Toggle Nâng cao opens advanced tools & draft tabs
+  desk.controller.toggleAdvancedTools(true);
+  html = desk.getRootHtml();
+  assert.ok(html.includes('id="r35-advanced-tools-bar"'));
+  assert.ok(html.includes('id="r35-ws-catalog"') && html.includes('id="r35-ws-pools"') && html.includes('id="r35-ws-recipes"') && html.includes('id="r35-btn-sync-status"'));
+  desk.controller.toggleAdvancedTools(false);
+  assert.ok(!desk.getRootHtml().includes('id="r35-advanced-tools-bar"'));
+
+  // 2) Mobile 390px WebApp -> dedicated #r35-products-mobile-list with 0 <table>
+  const mob = createHarness(apiHandler, { windowOverrides: { innerWidth: 390 } });
+  await mob.controller.init();
+  const mobHtml = mob.getRootHtml();
+  assert.ok(mobHtml.includes('id="r35-products-mobile-list"'), 'Mobile 390px must render dedicated mobile list');
+  assert.ok(mobHtml.includes('class="shv-sx-mobile-card"'), 'Mobile must render mobile cards');
+  assert.ok(mobHtml.includes('shv-sx-touch-btn'), 'Mobile buttons must include >=44px touch class');
+  assert.ok(!mobHtml.includes('<table'), 'Mobile WebApp product surface must NEVER render desktop <table>');
+});

@@ -205,7 +205,7 @@ const CONTROLS = [
     id: 'I07',
     name: 'Inventory: Mở popup Sửa Nhanh Giá/Tồn',
     view: 'view-product-list',
-    find: (p) => p.locator('tr[data-sku="H148_DEN"] button:has-text("Sửa nhanh")').first(),
+    find: (p) => p.locator('[data-sku="H148_DEN"] button[data-action="quick-edit"]').first(),
     effect: modalOpen('r35-modal-inventory-quick-edit')
   },
   {
@@ -277,6 +277,7 @@ const CONTROLS = [
     id: 'I16',
     name: 'Inventory: Đồng bộ tồn sàn & Hiển thị TikTok UNSUPPORTED',
     view: 'view-product-list',
+    prep: 'open-inventory-advanced',
     find: (p) => p.locator('#r35-btn-sync-status'),
     effect: async (p) =>
       p.waitForFunction(() => {
@@ -1790,6 +1791,13 @@ try {
         await page.locator('#tt-csv-textarea').fill(sampleCsv);
         await page.locator('#btn-tt-csv-preview').click();
         await page.waitForTimeout(400);
+      }
+      if (c.prep === 'open-inventory-advanced') {
+        const advBar = await page.locator('#r35-advanced-tools-bar').count();
+        if (advBar === 0) {
+          await page.locator('#r35-btn-toggle-advanced').click();
+          await page.waitForSelector('#r35-btn-sync-status', { state: 'visible', timeout: 5000 }).catch(() => {});
+        }
       }
       if (c.prep === 'open-tiktok-diagnostics') {
         await page.evaluate(() => {

@@ -17,6 +17,8 @@
   function createInitialState() {
     return {
       workspace: 'products',
+      viewMode: 'grid',
+      advancedOpen: false,
       tab: 'all',
       search: '',
       category: 'all',
