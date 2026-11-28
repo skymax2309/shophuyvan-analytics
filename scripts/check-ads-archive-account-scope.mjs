@@ -102,7 +102,7 @@ async function main() {
     const infraState = await response.json()
     const result = assessAdsArchiveBoundary({
       adsWrangler: read(path.join(REPO, 'apps/ads-archive-worker/wrangler.toml')),
-      mainWrangler: read(path.join(REPO, 'apps/worker-api/wrangler.toml')),
+      mainWrangler: read(path.join(REPO, 'services/app/wrangler.toml')),
       s2aBinding: JSON.parse(read(process.env.S2A_BINDING_PATH
         || 'D:\\S2A-HKD\\.deploy\\project-binding.json')),
       shopDeployment: JSON.parse(read(path.join(REPO, '.deploy/deploy.project.json'))),
