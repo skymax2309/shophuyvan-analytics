@@ -42,13 +42,7 @@ const IG_STATUS_THRESHOLDS = {
 
 export const NONESSENTIAL_CRON_GROUPS = [
   'monthly_archive',
-  'ads_automation',
-  'ads_snapshot',
-  'review_coverage',
-  'top_picks',
-  'discounts',
   'analytics_rebuild',
-  'video_upload',
 ] as const;
 
 export type D1QuotaLevel = 'NORMAL' | 'WARNING' | 'THROTTLE' | 'SHED' | 'EXCEEDED' | 'UNKNOWN';
@@ -102,6 +96,8 @@ interface VerifiedSnapshot {
   readonly source: string;
   readonly day: string;
   readonly observedAt: string;
+  readonly observedMs: number;
+  readonly ttlMs: number;
   readonly rowsRead: number;
   readonly rowsWritten: number;
   readonly readLimit: number;
@@ -125,22 +121,42 @@ interface TrustedSimulationState {
   simulatedReadPercent: number | null;
   simulatedWritePercent: number | null;
   testUtcDayOverride: string;
+  testNowMsOverride: number | null;
 }
 
 let trustedState: TrustedSimulationState = {
   simulatedReadPercent: null,
   simulatedWritePercent: null,
   testUtcDayOverride: '',
+  testNowMsOverride: null,
 };
 
 let signedContractState: CachedSignedContract | null = null;
-let inflightContractFetch: { readonly cacheKey: string; readonly promise: Promise<void> } | null = null;
+let inflightContractFetch: {
+  readonly bindingRef: D1QuotaContractBucketLike;
+  readonly cacheKey: string;
+  readonly promise: Promise<void>;
+} | null = null;
+
+function nowMs(): number {
+  return trustedState.testNowMsOverride ?? Date.now();
+}
+
+export function setTestNowMsForTest(timestampMs: number | null): void {
+  if (timestampMs === null || timestampMs === undefined) {
+    trustedState.testNowMsOverride = null;
+    return;
+  }
+  const n = Number(timestampMs);
+  trustedState.testNowMsOverride = Number.isFinite(n) ? Math.trunc(n) : null;
+}
 
 export function resetQuotaStateForTest(utcDay = ''): void {
   trustedState = {
     simulatedReadPercent: null,
     simulatedWritePercent: null,
     testUtcDayOverride: utcDay || '',
+    testNowMsOverride: null,
   };
   signedContractState = null;
   inflightContractFetch = null;
@@ -159,15 +175,15 @@ export function setSimulatedQuotaLevel(readPercent: number | null, writePercent:
 
 export function getCurrentUtcDay(): string {
   if (trustedState.testUtcDayOverride) return trustedState.testUtcDayOverride;
-  return new Date().toISOString().slice(0, 10);
+  return new Date(nowMs()).toISOString().slice(0, 10);
 }
 
 function getRealUtcDay(): string {
-  return new Date().toISOString().slice(0, 10);
+  return new Date(nowMs()).toISOString().slice(0, 10);
 }
 
 export function getSecondsUntilUtcMidnight(): number {
-  const now = new Date();
+  const now = new Date(nowMs());
   const nextMidnight = new Date(
     Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate() + 1, 0, 0, 0, 0)
   );
@@ -180,13 +196,12 @@ export function isQuotaExemptPath(pathname = '', method = 'GET'): boolean {
   const path = String(pathname || '/').replace(/\/+/g, '/').toLowerCase();
   if (path === '/' || path === '/health' || path === '/favicon.ico') return true;
   if (path === '/api/v1/auth' || path.startsWith('/api/v1/auth/')) return true;
-  if (path.startsWith('/api/auth/')) return true;
   if (/^\/channels\/[^/]+\/callback$/.test(path)) return true;
   return false;
 }
 
 /**
- * Classify OmiHub Core & compatible route priority for graduated D1 quota shedding:
+ * Classify OmiHub Core route priority for graduated D1 quota shedding:
  * - 'essential': live order ingestion/webhooks, auth/callbacks, packing labels/POS checkout
  * - 'non_critical': heavy analytics reports, reconciliation triggers, bulk ad/sync operations
  * - 'standard': normal operational endpoints (orders list, shops, inventory, staff)
@@ -199,7 +214,6 @@ export function getRequestPriority(pathname = '', method = 'GET', headers: unkno
   if (
     path === '/api/webhooks' ||
     path.startsWith('/api/webhooks/') ||
-    path.startsWith('/api/marketplace/webhook') ||
     path.includes('/webhook') ||
     path === '/api/v1/auth' ||
     path.startsWith('/api/v1/auth/') ||
@@ -208,15 +222,7 @@ export function getRequestPriority(pathname = '', method = 'GET', headers: unkno
     path === '/api/v1/orders/arrange-shipment' ||
     path === '/api/v1/pos/checkout' ||
     path.startsWith('/api/v1/packing') ||
-    /^\/api\/v1\/shops\/[^/]+\/refresh-token$/.test(path) ||
-    path.startsWith('/api/label') ||
-    path.startsWith('/api/labels') ||
-    path === '/api/import-orders-v2' ||
-    path === '/api/orders/import-v2' ||
-    path === '/api/orders/sync' ||
-    path === '/api/orders/status' ||
-    path.startsWith('/api/admin') ||
-    path.startsWith('/api/auth/')
+    /^\/api\/v1\/shops\/[^/]+\/refresh-token$/.test(path)
   ) {
     return 'essential';
   }
@@ -230,15 +236,7 @@ export function getRequestPriority(pathname = '', method = 'GET', headers: unkno
     path.startsWith('/api/v1/ops/') ||
     path.startsWith('/api/v1/orders/reconcile-') ||
     /^\/api\/v1\/shops\/[^/]+\/sync-orders$/.test(path) ||
-    (path === '/api/v1/channels/tiktok/import-csv' && m === 'POST') ||
-    (path === '/api/jobs' && m === 'POST') ||
-    path.startsWith('/api/reports') ||
-    path.startsWith('/api/order-analytics') ||
-    path.startsWith('/api/ads') ||
-    path.startsWith('/api/video') ||
-    path.startsWith('/api/reviews') ||
-    path.startsWith('/api/top-picks') ||
-    path.startsWith('/api/purchase')
+    (path === '/api/v1/channels/tiktok/import-csv' && m === 'POST')
   ) {
     return 'non_critical';
   }
@@ -246,35 +244,12 @@ export function getRequestPriority(pathname = '', method = 'GET', headers: unkno
   return 'standard';
 }
 
-export function getJobPriority(taskType = ''): D1RequestPriority {
-  const task = String(taskType || '').toLowerCase().trim();
-  if (
-    task === 'print_label' ||
-    task === 'retry_label' ||
-    task === 'refresh_label' ||
-    task === 'refresh_status' ||
-    task === 'refresh_tracking'
-  ) {
-    return 'essential';
-  }
-
-  if (task === 'pull_orders' || task === 'push_inventory' || task === 'don_hang') {
-    return 'standard';
-  }
-
-  return 'non_critical';
-}
-
 export function resolveCronDeferral(quotaStatus: Pick<D1QuotaStatus, 'level'> | null | undefined): {
   readonly skipAll: boolean;
   readonly deferred: ReadonlyArray<string>;
 } {
   if (quotaStatus?.level === 'EXCEEDED') return { skipAll: true, deferred: [] };
-  if (
-    quotaStatus?.level === 'UNKNOWN' ||
-    quotaStatus?.level === 'THROTTLE' ||
-    quotaStatus?.level === 'SHED'
-  ) {
+  if (quotaStatus?.level === 'THROTTLE' || quotaStatus?.level === 'SHED') {
     return { skipAll: false, deferred: [...NONESSENTIAL_CRON_GROUPS] };
   }
   return { skipAll: false, deferred: [] };
@@ -347,10 +322,8 @@ export function parseInfraGuardSnapshot(env: D1QuotaEnvLike = {}): {
   if (!snap || typeof snap !== 'object' || Array.isArray(snap)) return { error: 'MALFORMED' };
 
   const obj = snap as Record<string, any>;
-  for (const key of Object.keys(obj)) {
-    if (/token|secret|authorization|cookie|password|api[-_]?key/i.test(key)) {
-      return { error: 'FORBIDDEN_FIELD' };
-    }
+  if (hasForbiddenKeyDeep(obj)) {
+    return { error: 'FORBIDDEN_FIELD' };
   }
   if (obj.error_reason || obj.metricsKind === 'unavailable' || obj.status === 'UNKNOWN') {
     return { error: 'UNAVAILABLE' };
@@ -368,7 +341,7 @@ export function parseInfraGuardSnapshot(env: D1QuotaEnvLike = {}): {
 
   const ttlRaw = Number(env?.D1_QUOTA_SNAPSHOT_TTL_MS);
   const ttlMs = Number.isFinite(ttlRaw) && ttlRaw > 0 ? ttlRaw : IG_SNAPSHOT_MAX_AGE_MS;
-  const ageMs = Date.now() - observedMs;
+  const ageMs = nowMs() - observedMs;
   if (ageMs < -60_000 || ageMs > ttlMs) {
     return { error: 'STALE', accountId, observedAt: String(observedRaw) };
   }
@@ -405,6 +378,8 @@ export function parseInfraGuardSnapshot(env: D1QuotaEnvLike = {}): {
       source: typeof obj.source === 'string' ? obj.source : 'INFRA_GUARD',
       day,
       observedAt: String(observedRaw),
+      observedMs,
+      ttlMs,
       rowsRead,
       rowsWritten,
       readLimit,
@@ -542,7 +517,7 @@ export async function verifySignedContract(
   if (!Number.isFinite(observedMs)) return { error: 'NO_OBSERVED_AT', accountId };
   const ttlSecRaw = Number(c.freshness?.ttlSeconds);
   const ttlMs = (Number.isFinite(ttlSecRaw) && ttlSecRaw > 0 ? ttlSecRaw : 1800) * 1000;
-  const ageMs = Date.now() - observedMs;
+  const ageMs = nowMs() - observedMs;
   if (ageMs < -60_000 || ageMs > ttlMs || c.freshness?.isFresh === false) {
     return { error: 'STALE', accountId, observedAt: String(observedRaw) };
   }
@@ -559,6 +534,8 @@ export async function verifySignedContract(
       source: 'INFRA_GUARD_SIGNED_CONTRACT',
       day,
       observedAt: String(observedRaw),
+      observedMs,
+      ttlMs,
       rowsRead,
       rowsWritten,
       readLimit,
@@ -589,26 +566,48 @@ function signedContractConfigured(env: D1QuotaEnvLike): boolean {
   );
 }
 
+function validateCachedSnapshotFreshness(
+  snapshot: VerifiedSnapshot
+): { readonly ok: true } | { readonly ok: false; readonly error: 'DAY_MISMATCH' | 'STALE' } {
+  if (snapshot.day !== getRealUtcDay()) {
+    return { ok: false, error: 'DAY_MISMATCH' };
+  }
+  const ageMs = nowMs() - snapshot.observedMs;
+  if (ageMs < -60_000 || ageMs > snapshot.ttlMs) {
+    return { ok: false, error: 'STALE' };
+  }
+  return { ok: true };
+}
+
 export async function resolveQuotaStatus(env: D1QuotaEnvLike = {}): Promise<D1QuotaStatus> {
   if (signedContractConfigured(env)) {
     const binding = quotaContractBinding(env)!;
     const objectKey = String(env.D1_QUOTA_CONTRACT_KEY || IG_SIGNED_CONTRACT_OBJECT_KEY);
     const cacheKey = `${objectKey}|${String(env.D1_QUOTA_HMAC_KEY_ID || IG_SIGNED_CONTRACT_KEY_ID)}|${String(env.D1_QUOTA_HMAC_KEY?.length || 0)}`;
+    const cachedSnapshotFresh =
+      !signedContractState?.snapshot ||
+      validateCachedSnapshotFreshness(signedContractState.snapshot).ok;
     const fresh =
       signedContractState &&
       signedContractState.bindingRef === binding &&
       signedContractState.cacheKey === cacheKey &&
-      Date.now() - signedContractState.fetchedAtMs < SIGNED_CONTRACT_REFRESH_MS;
+      cachedSnapshotFresh &&
+      nowMs() - signedContractState.fetchedAtMs < SIGNED_CONTRACT_REFRESH_MS;
 
     if (!fresh) {
-      if (inflightContractFetch && inflightContractFetch.cacheKey === cacheKey) {
+      if (
+        inflightContractFetch &&
+        inflightContractFetch.bindingRef === binding &&
+        inflightContractFetch.cacheKey === cacheKey
+      ) {
         await inflightContractFetch.promise;
       } else {
         const fetchTask = (async () => {
+          const fetchedAtMs = nowMs();
           let next: CachedSignedContract = {
             cacheKey,
             bindingRef: binding,
-            fetchedAtMs: Date.now(),
+            fetchedAtMs,
             error: 'UNAVAILABLE',
           };
           try {
@@ -617,7 +616,7 @@ export async function resolveQuotaStatus(env: D1QuotaEnvLike = {}): Promise<D1Qu
               next = {
                 cacheKey,
                 bindingRef: binding,
-                fetchedAtMs: Date.now(),
+                fetchedAtMs,
                 error: 'MISSING_OBJECT',
               };
             } else {
@@ -626,7 +625,7 @@ export async function resolveQuotaStatus(env: D1QuotaEnvLike = {}): Promise<D1Qu
               next = {
                 cacheKey,
                 bindingRef: binding,
-                fetchedAtMs: Date.now(),
+                fetchedAtMs,
                 ...verified,
               };
             }
@@ -634,18 +633,20 @@ export async function resolveQuotaStatus(env: D1QuotaEnvLike = {}): Promise<D1Qu
             next = {
               cacheKey,
               bindingRef: binding,
-              fetchedAtMs: Date.now(),
+              fetchedAtMs,
               error: 'FETCH_FAILED',
             };
           }
           signedContractState = next;
         })();
 
-        inflightContractFetch = { cacheKey, promise: fetchTask };
+        inflightContractFetch = { bindingRef: binding, cacheKey, promise: fetchTask };
         try {
           await fetchTask;
         } finally {
-          inflightContractFetch = null;
+          if (inflightContractFetch?.promise === fetchTask) {
+            inflightContractFetch = null;
+          }
         }
       }
     }
@@ -703,6 +704,18 @@ export function getQuotaStatus(env: D1QuotaEnvLike = {}, _request: unknown = nul
     const binding = quotaContractBinding(env);
     if (signedContractState && signedContractState.bindingRef === binding && signedContractState.snapshot) {
       const s = signedContractState.snapshot;
+      const freshness = validateCachedSnapshotFreshness(s);
+      if (!freshness.ok) {
+        return buildStatus({
+          level: 'UNKNOWN',
+          provenance: 'INFRA_GUARD_SIGNED_CONTRACT_INVALID',
+          telemetryStatus: 'STALE',
+          accountMetricsStatus: 'STALE',
+          accountId: s.accountId,
+          observedAt: s.observedAt,
+          snapshotError: freshness.error,
+        });
+      }
       const maxPercent = Math.max(s.readPercent, s.writePercent);
       return buildStatus({
         readPercent: s.readPercent,
@@ -762,22 +775,20 @@ export function getQuotaStatus(env: D1QuotaEnvLike = {}, _request: unknown = nul
     });
   }
 
-  if (
-    env &&
-    (env.D1_QUOTA_SIMULATED_LEVEL ||
-      env.D1_QUOTA_SIMULATED_READ_PERCENT !== undefined ||
-      env.D1_QUOTA_SIMULATED_WRITE_PERCENT !== undefined)
-  ) {
+  const parseOptionalPercent = (raw: string | number | undefined): number | null => {
+    if (raw === undefined || raw === null) return null;
+    if (typeof raw === 'string' && raw.trim() === '') return null;
+    const n = Number(raw);
+    return Number.isFinite(n) ? Math.max(0, Math.min(100, n)) : null;
+  };
+
+  if (env) {
     let readPercent = parseLevelToken(env.D1_QUOTA_SIMULATED_LEVEL);
     let writePercent: number | null = null;
-    if (env.D1_QUOTA_SIMULATED_READ_PERCENT !== undefined) {
-      const n = Number(env.D1_QUOTA_SIMULATED_READ_PERCENT);
-      if (Number.isFinite(n)) readPercent = Math.max(0, Math.min(100, n));
-    }
-    if (env.D1_QUOTA_SIMULATED_WRITE_PERCENT !== undefined) {
-      const n = Number(env.D1_QUOTA_SIMULATED_WRITE_PERCENT);
-      if (Number.isFinite(n)) writePercent = Math.max(0, Math.min(100, n));
-    }
+    const parsedRead = parseOptionalPercent(env.D1_QUOTA_SIMULATED_READ_PERCENT);
+    const parsedWrite = parseOptionalPercent(env.D1_QUOTA_SIMULATED_WRITE_PERCENT);
+    if (parsedRead !== null) readPercent = parsedRead;
+    if (parsedWrite !== null) writePercent = parsedWrite;
     if (readPercent !== null || writePercent !== null) {
       const rp = readPercent ?? 0;
       const wp = writePercent ?? 0;
@@ -819,7 +830,7 @@ export function createQuotaExceededResponse(
   quotaStatus: D1QuotaStatus | null = null
 ): Response {
   const secondsUntilReset = quotaStatus?.secondsUntilReset ?? getSecondsUntilUtcMidnight();
-  const resetIso = new Date(Date.now() + secondsUntilReset * 1000).toISOString();
+  const resetIso = new Date(nowMs() + secondsUntilReset * 1000).toISOString();
   const provenance = quotaStatus?.provenance || 'UNKNOWN';
   const msg = `${reason}. Non-essential requests suspended until 00:00 UTC.`;
 
