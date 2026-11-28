@@ -10,12 +10,12 @@ import { spawnSync } from 'node:child_process'
 import { fileURLToPath } from 'node:url'
 
 const ROOT=path.resolve(path.dirname(fileURLToPath(import.meta.url)),'..')
-const API=path.join(ROOT,'apps','worker-api','src')
+const API=path.join(ROOT,'services','app','src')
 const files={
- guard:'core/operations/d1-quota-guard.js',
- worker:'index.js',
- job:'routes/jobs/index.js',
- cron:'cron/worker-scheduled-jobs.js'
+ guard:'core/d1-quota-guard.ts',
+ worker:'index.ts',
+ job:'modules/ops/cron-reconciler.service.ts',
+ cron:'index.ts'
 }
 const mode = process.argv.includes('--release') ? 'release' : 'source'
 export function evaluateSourceContract(parts) {
@@ -39,11 +39,12 @@ export function evaluateSourceContract(parts) {
   return {ok:reasons.length===0,reasons}
 }
 function findProductionAccountQuotaMonitor(directory) {
+  if(!fs.existsSync(directory)) return ''
   let content=''
   for(const entry of fs.readdirSync(directory,{withFileTypes:true})) {
     const full=path.join(directory,entry.name)
     if(entry.isDirectory()) content+=findProductionAccountQuotaMonitor(full)
-    else if(entry.isFile() && /\.(?:m?js)$/.test(entry.name)) {
+    else if(entry.isFile() && /\.(?:m?js|ts)$/.test(entry.name)) {
       const source=fs.readFileSync(full,'utf8')
       if(/d1AnalyticsAdaptiveGroups|api\.cloudflare\.com\/client\/v4\/graphql/.test(source)) content+=source
     }
@@ -52,11 +53,17 @@ function findProductionAccountQuotaMonitor(directory) {
 }
 export function checkProjectSource(root=ROOT) {
   const parts={}
+  const coreDir=path.join(root,'services','app','src')
   for(const [key,rel] of Object.entries(files)) {
-    try {parts[key]=fs.readFileSync(path.join(root,'apps','worker-api','src',rel),'utf8')}
+    try {parts[key]=fs.readFileSync(path.join(coreDir,rel),'utf8')}
     catch {parts[key]=''}
   }
-  try {parts.extra=findProductionAccountQuotaMonitor(path.join(root,'apps','worker-api','src'))}
+  try {
+    let extra=findProductionAccountQuotaMonitor(coreDir)
+    const legacyDir=path.join(root,'apps','worker-api','src')
+    if(fs.existsSync(legacyDir)) extra+=findProductionAccountQuotaMonitor(legacyDir)
+    parts.extra=extra
+  }
   catch {return {ok:false,reasons:['D1_SOURCE_MONITOR_SCAN_FAILED']}}
   return evaluateSourceContract(parts)
 }

@@ -1,332 +1,390 @@
 import assert from 'node:assert/strict'
-import worker from '../apps/worker-api/src/index.js'
+import { createHmac } from 'node:crypto'
+import worker, { app } from '../services/app/src/index.ts'
 import {
+  IG_SIGNED_CONTRACT_KEY_ID,
+  IG_SIGNED_CONTRACT_OBJECT_KEY,
   resetQuotaStateForTest,
-  setSimulatedQuotaLevel,
-  getQuotaStatus,
-  getRequestPriority,
-  getJobPriority,
-  D1_LIMITS,
-  ACCOUNT_METRICS_STATUS
-} from '../apps/worker-api/src/core/operations/d1-quota-guard.js'
-import { createJob } from '../apps/worker-api/src/routes/jobs/index.js'
-import { ensureOrderReadSchema, resetOrderReadSchemaEnsuredForTest } from '../apps/worker-api/src/routes/orders/read-update-webhook.js'
+} from '../services/app/src/core/d1-quota-guard.ts'
+import { ConnectorRegistry } from '../services/app/src/core/connector-registry.ts'
+import { CronReconcilerService } from '../services/app/src/modules/ops/cron-reconciler.service.ts'
 
-console.log('=== TEST SUITE: D1 Quota Guard Live Integration ===\n')
+console.log('=== RUNNING OMIHUB CORE D1 QUOTA GUARD INTEGRATION SUITE (10 TESTS) ===')
 
-// Mock environment
-function createMockEnv() {
-  const jobs = []
+function stableSerialize(value) {
+  if (value === null || typeof value !== 'object') return JSON.stringify(value)
+  if (Array.isArray(value)) return '[' + value.map(stableSerialize).join(',') + ']'
+  return (
+    '{' +
+    Object.keys(value)
+      .sort()
+      .map((k) => JSON.stringify(k) + ':' + stableSerialize(value[k]))
+      .join(',') +
+    '}'
+  )
+}
+
+function buildSignedContract({
+  hmacKey,
+  accountId = '0123456789abcdef0123456789abcdef',
+  rowsRead = 110891,
+  rowsWritten = 118,
+  readLimit = 5_000_000,
+  writeLimit = 100_000,
+  status = 'NORMAL',
+  observedAt = new Date().toISOString(),
+  ttlSeconds = 1800,
+}) {
+  const percent = (val, lim) => {
+    const b = (BigInt(val) * 10000n + BigInt(lim) / 2n) / BigInt(lim)
+    return `${b / 100n}.${String(b % 100n).padStart(2, '0')}`
+  }
+  const readPct = percent(rowsRead, readLimit)
+  const writePct = percent(rowsWritten, writeLimit)
+  const maxPct = Math.max(Number(readPct), Number(writePct)).toFixed(2)
+  const unsigned = {
+    schema_version: 1,
+    kind: 'infraguard-d1-quota-status',
+    projectId: 'shophuyvan-analytics',
+    accountId,
+    plan: 'paid',
+    metricsKind: 'account-wide-observed',
+    dayUTC: new Date().toISOString().slice(0, 10),
+    observed_at: observedAt,
+    rowsRead,
+    rowsWritten,
+    limits: { rowsRead: readLimit, rowsWritten: writeLimit },
+    percentages: { rowsRead: readPct, rowsWritten: writePct, max: maxPct },
+    status,
+    freshness: { ttlSeconds, isFresh: true },
+    coverage: { complete: true },
+  }
   return {
-    DB: {
-      prepare(sql) {
-        return {
-          bind(...args) {
-            return {
-              async all() {
-                if (sql.includes('review_sync_coverage_cursor')) return { results: [] }
-                return { results: [] }
-              },
-              async run() {
-                if (sql.includes('INSERT INTO jobs')) {
-                  const id = jobs.length + 1
-                  jobs.push({ id, sql, args })
-                  return { success: true, meta: { last_row_id: id, changes: 1 } }
-                }
-                return { success: true, meta: { changes: 1 } }
-              }
-            }
-          },
-          async run() { return { success: true } },
-          async all() { return { results: [] } }
-        }
-      }
+    ...unsigned,
+    signature: {
+      alg: 'HMAC-SHA256',
+      keyId: IG_SIGNED_CONTRACT_KEY_ID,
+      value: createHmac('sha256', hmacKey).update(stableSerialize(unsigned)).digest('hex'),
     },
-    STORAGE: {
-      async get() { return null }
-    }
   }
 }
 
-const cors = {
-  'Access-Control-Allow-Origin': '*',
-  'Access-Control-Allow-Methods': 'GET,POST'
+const baseAuthEnv = {
+  ENVIRONMENT: 'production',
+  OMIHUB_ENFORCE_AUTH: 'true',
 }
 
-let passCount = 0
-
-// TEST 1: Route Priority Classification
-console.log('Test 1: Route Priority Classification')
-assert.equal(getRequestPriority('/api/marketplace/webhook'), 'essential')
-assert.equal(getRequestPriority('/api/label/ORD-123.pdf'), 'essential')
-assert.equal(getRequestPriority('/api/orders/import-v2', 'POST'), 'essential')
-assert.equal(getRequestPriority('/api/admin/login', 'POST'), 'essential')
-assert.equal(getRequestPriority('/api/orders', 'GET'), 'standard')
-assert.equal(getRequestPriority('/api/dashboard', 'GET'), 'standard')
-assert.equal(getRequestPriority('/api/shops', 'GET'), 'standard')
-assert.equal(getRequestPriority('/api/jobs', 'POST'), 'non_critical')
-assert.equal(getRequestPriority('/api/order-analytics', 'GET'), 'non_critical')
-assert.equal(getRequestPriority('/api/ads/campaigns', 'GET'), 'non_critical')
-console.log('  PASS: Request priority correctly classified across essential, standard, and non-critical')
-passCount++
-
-// TEST 2: Job Priority Classification
-console.log('\nTest 2: Job Priority Classification')
-assert.equal(getJobPriority('print_label'), 'essential')
-assert.equal(getJobPriority('refresh_status'), 'essential')
-assert.equal(getJobPriority('pull_orders'), 'standard')
-assert.equal(getJobPriority('push_inventory'), 'standard')
-assert.equal(getJobPriority('sync_finance'), 'non_critical')
-assert.equal(getJobPriority('promotion_prices'), 'non_critical')
-console.log('  PASS: Job priorities correctly classified')
-passCount++
-
-// TEST 3: Live Worker Fetch Routing - Unknown (no telemetry) & Warning (60%)
-// Quota simulation is injected ONLY through server-side env bindings controlled
-// by the test harness. Client request headers must never influence quota state.
-console.log('Test 3: Live Worker Fetch Routing - Unknown (no telemetry) & Warning (60%)')
+// Test 1: UNKNOWN fail-safe allows health and reaches auth boundary without shedding
 {
   resetQuotaStateForTest()
-  const env = createMockEnv()
+  try {
+    const healthRes = await app.request('http://localhost/health', { method: 'GET' }, baseAuthEnv)
+    assert.equal(healthRes.status, 200)
+    assert.equal(healthRes.headers.get('X-D1-Quota-Level'), 'UNKNOWN')
+    const healthBody = await healthRes.json()
+    assert.equal(healthBody.data.status, 'ONLINE')
+    assert.equal(healthBody.data.d1Quota.level, 'UNKNOWN')
 
-  // No trusted telemetry -> honest UNKNOWN, request still served
-  const reqNormal = new Request('https://worker.local/api/orders', {
-    method: 'GET',
-    headers: { 'Origin': 'https://shophuyvan.vn' }
-  })
-  const resNormal = await worker.fetch(reqNormal, env, {})
-  assert.equal(resNormal.headers.get('X-D1-Quota-Level'), 'UNKNOWN')
-  assert.equal(resNormal.headers.get('X-D1-Quota-Metrics-Status'), 'BLOCKED_ACCOUNT_METRICS')
-
-  // 60% Warning via trusted env simulation
-  env.D1_QUOTA_SIMULATED_LEVEL = 'WARNING'
-  const reqWarn = new Request('https://worker.local/api/orders', {
-    method: 'GET',
-    headers: { 'Origin': 'https://shophuyvan.vn' }
-  })
-  const resWarn = await worker.fetch(reqWarn, env, {})
-  assert.equal(resWarn.headers.get('X-D1-Quota-Level'), 'WARNING')
-  assert.equal(resWarn.headers.get('X-D1-Quota-Warning'), 'WARNING_60_PERCENT_REACHED')
-  console.log('  PASS: No-telemetry UNKNOWN is honest; 60% Warning via trusted env handled with warning headers')
-  passCount++
-}
-
-// TEST 4: Live Worker Fetch Routing - Throttle (80%)
-console.log('\nTest 4: Live Worker Fetch Routing - Throttle (80%)')
-{
-  resetQuotaStateForTest()
-  const env = createMockEnv()
-  env.D1_QUOTA_SIMULATED_LEVEL = 'THROTTLE'
-
-  // Standard route (e.g. /api/orders) -> ALLOWED at 80%
-  const reqStandard = new Request('https://worker.local/api/orders', {
-    method: 'GET',
-    headers: { 'Origin': 'https://shophuyvan.vn' }
-  })
-  const resStandard = await worker.fetch(reqStandard, env, {})
-  assert.notEqual(resStandard.status, 429)
-  assert.notEqual(resStandard.status, 507)
-
-  // Non-critical route (e.g. POST /api/jobs) -> THROTTLED (HTTP 429)
-  const reqNonCritical = new Request('https://worker.local/api/jobs', {
-    method: 'POST',
-    headers: {
-      'Origin': 'https://shophuyvan.vn',
-      'Content-Type': 'application/json'
-    },
-    body: JSON.stringify({ task_type: 'sync_finance' })
-  })
-  const resNonCritical = await worker.fetch(reqNonCritical, env, {})
-  assert.equal(resNonCritical.status, 429)
-  const body = await resNonCritical.json()
-  assert.equal(body.error, 'D1_QUOTA_THROTTLED')
-  assert.equal(resNonCritical.headers.get('Retry-After'), '300')
-  console.log('  PASS: Throttle (80%) selectively defers non-critical routes, permits standard routes')
-  passCount++
-}
-
-// TEST 5: Live Worker Fetch Routing - Shedding (90%)
-console.log('\nTest 5: Live Worker Fetch Routing - Shedding (90%)')
-{
-  resetQuotaStateForTest()
-  const env = createMockEnv()
-  env.D1_QUOTA_SIMULATED_LEVEL = 'SHED'
-
-  // Standard route -> SHEDDED (HTTP 429)
-  const reqStandard = new Request('https://worker.local/api/orders', {
-    method: 'GET',
-    headers: { 'Origin': 'https://shophuyvan.vn' }
-  })
-  const resStandard = await worker.fetch(reqStandard, env, {})
-  assert.equal(resStandard.status, 429)
-  const body = await resStandard.json()
-  assert.equal(body.error, 'D1_QUOTA_SHED')
-
-  // Essential route (e.g. webhook) -> PROTECTED & ALLOWED at 90%!
-  const reqEssential = new Request('https://worker.local/api/marketplace/webhook', {
-    method: 'POST',
-    headers: {
-      'Origin': 'https://shophuyvan.vn',
-      'Content-Type': 'application/json'
-    },
-    body: JSON.stringify({ event: 'order_status_update' })
-  })
-  const resEssential = await worker.fetch(reqEssential, env, {})
-  assert.notEqual(resEssential.status, 429)
-  assert.notEqual(resEssential.status, 507)
-  console.log('  PASS: Shedding (90%) suspends standard routes but preserves essential live webhook/order traffic')
-  passCount++
-}
-
-// TEST 6: Live Worker Fetch Routing - Exceeded (100%)
-console.log('\nTest 6: Live Worker Fetch Routing - Exceeded (100%)')
-{
-  resetQuotaStateForTest()
-  const env = createMockEnv()
-  env.D1_QUOTA_SIMULATED_LEVEL = 'EXCEEDED'
-
-  // All non-exempt routes return explicit HTTP 507 with Retry-After until 00:00 UTC
-  const reqExceeded = new Request('https://worker.local/api/orders', {
-    method: 'GET',
-    headers: { 'Origin': 'https://shophuyvan.vn' }
-  })
-  const resExceeded = await worker.fetch(reqExceeded, env, {})
-  assert.equal(resExceeded.status, 507)
-  assert.equal(resExceeded.headers.get('X-D1-Quota-Status'), 'EXCEEDED')
-  assert.ok(Number(resExceeded.headers.get('Retry-After')) > 0)
-  const body = await resExceeded.json()
-  assert.equal(body.error, 'D1_QUOTA_EXCEEDED')
-  assert.equal(body.quota.account_metrics_status, ACCOUNT_METRICS_STATUS)
-  console.log('  PASS: Exceeded (100%) returns HTTP 507 with Retry-After header, never fake 200 OK')
-  passCount++
-}
-
-// TEST 7: Job Creation Quota Guard Integration
-console.log('\nTest 7: Job Creation Quota Guard Integration')
-{
-  resetQuotaStateForTest()
-  const env = createMockEnv()
-
-  // 1. Create essential job (print_label) under 90% SHED -> ALLOWED
-  env.D1_QUOTA_SIMULATED_LEVEL = 'SHED'
-  const reqLabelShed = new Request('https://worker.local/api/jobs', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ task_type: 'print_label', shop_name: 'ShopA' })
-  })
-  const resLabelShed = await createJob(reqLabelShed, env, cors)
-  assert.equal(resLabelShed.status, 200)
-
-  // 2. Create non-critical job (sync_finance) under 80% THROTTLE -> DEFERRED (429)
-  env.D1_QUOTA_SIMULATED_LEVEL = 'THROTTLE'
-  const reqFinanceThrottle = new Request('https://worker.local/api/jobs', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ task_type: 'sync_finance', shop_name: 'ShopA' })
-  })
-  const resFinanceThrottle = await createJob(reqFinanceThrottle, env, cors)
-  assert.equal(resFinanceThrottle.status, 429)
-  const bodyThrottle = await resFinanceThrottle.json()
-  assert.equal(bodyThrottle.error, 'D1_QUOTA_THROTTLED')
-
-  // 3. Create any job under 100% EXCEEDED -> REJECTED (507)
-  env.D1_QUOTA_SIMULATED_LEVEL = 'EXCEEDED'
-  const reqAnyExceeded = new Request('https://worker.local/api/jobs', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ task_type: 'print_label', shop_name: 'ShopA' })
-  })
-  const resAnyExceeded = await createJob(reqAnyExceeded, env, cors)
-  assert.equal(resAnyExceeded.status, 507)
-  const bodyExceeded = await resAnyExceeded.json()
-  assert.equal(bodyExceeded.error, 'D1_QUOTA_EXCEEDED')
-  console.log('  PASS: Job queue enforces priority tiers across 80% throttle, 90% shed, 100% exceeded')
-  passCount++
-}
-
-// TEST 8: Singleflight Schema Check Concurrency Guard (P2-04)
-console.log('\nTest 8: Singleflight Schema Check Concurrency Guard (P2-04)')
-{
-  resetOrderReadSchemaEnsuredForTest()
-  let ddlCount = 0
-  const env = {
-    DB: {
-      prepare(sql) {
-        return {
-          async run() {
-            ddlCount++
-            // Simulate slight I/O delay
-            await new Promise(r => setTimeout(r, 10))
-            return { success: true }
-          },
-          bind() { return this },
-          async all() {
-            ddlCount++
-            await new Promise(r => setTimeout(r, 10))
-            return { results: [] }
-          }
-        }
-      }
-    }
+    const ordersRes = await app.request('http://localhost/api/v1/orders', { method: 'GET' }, baseAuthEnv)
+    assert.equal(ordersRes.status, 401)
+    assert.equal(ordersRes.headers.get('X-D1-Quota-Level'), 'UNKNOWN')
+  } finally {
+    resetQuotaStateForTest()
   }
-
-  // Fire 10 simultaneous schema check calls
-  const promises = Array.from({ length: 10 }, () => ensureOrderReadSchema(env))
-  await Promise.all(promises)
-
-  // Verify singleflight: schema was executed exactly once (not 10x!)
-  const firstBatchDdl = ddlCount
-  assert.ok(firstBatchDdl > 0, 'Schema queries were executed')
-
-  // Subsequent call on warm isolate: 0 queries
-  await ensureOrderReadSchema(env)
-  assert.equal(ddlCount, firstBatchDdl, 'Warm isolate executed 0 additional queries')
-
-  console.log(`  PASS: Singleflight promise resolved 10 concurrent requests with exactly 1 execution (${firstBatchDdl} queries, 0 duplicate stampede)`)
-  passCount++
 }
+console.log('Test 1 (UNKNOWN fail-safe keeps health 200 and does not shed): PASS')
 
-
-// TEST 9: NEGATIVE - Client quota simulation headers cannot spoof server state
-console.log('\nTest 9: NEGATIVE - Client Simulated-Quota Headers Are Ignored')
+// Test 2: WARNING (65%) sets X-D1-Quota-Warning header and passes traffic
 {
   resetQuotaStateForTest()
-
-  // Server state EXCEEDED (trusted env) + client header NORMAL -> still 507
-  const envExceeded = createMockEnv()
-  envExceeded.D1_QUOTA_SIMULATED_LEVEL = 'EXCEEDED'
-  const reqSpoofDown = new Request('https://worker.local/api/orders', {
-    method: 'GET',
-    headers: { 'Origin': 'https://shophuyvan.vn', 'X-D1-Simulated-Level': 'NORMAL', 'X-D1-Simulated-Read-Percent': '0', 'X-D1-Simulated-Write-Percent': '0' }
-  })
-  const resSpoofDown = await worker.fetch(reqSpoofDown, envExceeded, {})
-  assert.equal(resSpoofDown.status, 507)
-
-  // Server state NORMAL (trusted env) + client header EXCEEDED -> still served as NORMAL
-  const envNormal = createMockEnv()
-  envNormal.D1_QUOTA_SIMULATED_LEVEL = 'NORMAL'
-  const reqSpoofUp = new Request('https://worker.local/api/orders', {
-    method: 'GET',
-    headers: { 'Origin': 'https://shophuyvan.vn', 'X-D1-Simulated-Level': 'EXCEEDED', 'X-D1-Simulated-Read-Percent': '100' }
-  })
-  const resSpoofUp = await worker.fetch(reqSpoofUp, envNormal, {})
-  assert.notEqual(resSpoofUp.status, 507)
-  assert.equal(resSpoofUp.headers.get('X-D1-Quota-Level'), 'NORMAL')
-
-  // No trusted telemetry + client header EXCEEDED -> UNKNOWN, not blocked, not faked
-  const envNone = createMockEnv()
-  const reqSpoofOnly = new Request('https://worker.local/api/orders', {
-    method: 'GET',
-    headers: { 'Origin': 'https://shophuyvan.vn', 'X-D1-Simulated-Level': 'EXCEEDED' }
-  })
-  const resSpoofOnly = await worker.fetch(reqSpoofOnly, envNone, {})
-  assert.notEqual(resSpoofOnly.status, 507)
-  assert.equal(resSpoofOnly.headers.get('X-D1-Quota-Level'), 'UNKNOWN')
-  console.log('  PASS: Client headers cannot lower, raise, or fabricate quota state')
-  passCount++
+  try {
+    const env = { ...baseAuthEnv, D1_QUOTA_SIMULATED_READ_PERCENT: '65' }
+    const res = await app.request('http://localhost/api/v1/orders', { method: 'GET' }, env)
+    assert.equal(res.status, 401)
+    assert.equal(res.headers.get('X-D1-Quota-Level'), 'WARNING')
+    assert.equal(res.headers.get('X-D1-Quota-Warning'), 'WARNING_60_PERCENT_REACHED')
+  } finally {
+    resetQuotaStateForTest()
+  }
 }
+console.log('Test 2 (WARNING 65% sets warning header and allows traffic): PASS')
 
-console.log(`\n========================================`)
-console.log(`ALL ${passCount}/${passCount} INTEGRATION TESTS PASSED!`)
-console.log(`========================================`)
+// Test 3: THROTTLE (82%) rejects non_critical with 429 while allowing standard & essential
+{
+  resetQuotaStateForTest()
+  try {
+    const env = { ...baseAuthEnv, D1_QUOTA_SIMULATED_READ_PERCENT: '82' }
+    const analyticsRes = await app.request('http://localhost/api/v1/analytics/overview', { method: 'GET' }, env)
+    assert.equal(analyticsRes.status, 429)
+    assert.equal(analyticsRes.headers.get('Retry-After'), '300')
+    const analyticsBody = await analyticsRes.json()
+    assert.equal(analyticsBody.error, 'D1_QUOTA_THROTTLED')
 
+    const ordersRes = await app.request('http://localhost/api/v1/orders', { method: 'GET' }, env)
+    assert.equal(ordersRes.status, 401)
+
+    const webhookRes = await app.request('http://localhost/api/webhooks/shopee', { method: 'POST' }, env)
+    assert.notEqual(webhookRes.status, 429)
+    assert.notEqual(webhookRes.status, 507)
+  } finally {
+    resetQuotaStateForTest()
+  }
+}
+console.log('Test 3 (THROTTLE 82% blocks non_critical 429, keeps standard & essential): PASS')
+
+// Test 4: SHED (92%) rejects standard & non_critical with 429, preserves essential webhooks & auth
+{
+  resetQuotaStateForTest()
+  try {
+    const env = { ...baseAuthEnv, D1_QUOTA_SIMULATED_READ_PERCENT: '92' }
+    const ordersRes = await app.request('http://localhost/api/v1/orders', { method: 'GET' }, env)
+    assert.equal(ordersRes.status, 429)
+    const ordersBody = await ordersRes.json()
+    assert.equal(ordersBody.error, 'D1_QUOTA_SHED')
+
+    const loginRes = await app.request('http://localhost/api/v1/auth/login', { method: 'POST' }, env)
+    assert.notEqual(loginRes.status, 429)
+    assert.notEqual(loginRes.status, 507)
+
+    const webhookRes = await app.request('http://localhost/api/webhooks/tiktok', { method: 'POST' }, env)
+    assert.notEqual(webhookRes.status, 429)
+    assert.notEqual(webhookRes.status, 507)
+  } finally {
+    resetQuotaStateForTest()
+  }
+}
+console.log('Test 4 (SHED 92% blocks standard 429, preserves essential auth & webhooks): PASS')
+
+// Test 5: EXCEEDED (100%) returns 507 with Retry-After on non-exempt routes, keeps /health & /auth exempt
+{
+  resetQuotaStateForTest()
+  try {
+    const env = { ...baseAuthEnv, D1_QUOTA_SIMULATED_LEVEL: 'EXCEEDED' }
+    const ordersRes = await app.request('http://localhost/api/v1/orders', { method: 'GET' }, env)
+    assert.equal(ordersRes.status, 507)
+    assert.equal(ordersRes.headers.get('X-D1-Quota-Status'), 'EXCEEDED')
+    assert.ok(Number(ordersRes.headers.get('Retry-After')) >= 1)
+
+    const webhookRes = await app.request('http://localhost/api/webhooks/lazada', { method: 'POST' }, env)
+    assert.equal(webhookRes.status, 507)
+
+    const healthRes = await app.request('http://localhost/health', { method: 'GET' }, env)
+    assert.equal(healthRes.status, 200)
+    const loginRes = await app.request('http://localhost/api/v1/auth/login', { method: 'POST' }, env)
+    assert.notEqual(loginRes.status, 507)
+  } finally {
+    resetQuotaStateForTest()
+  }
+}
+console.log('Test 5 (EXCEEDED 100% returns 507 + Retry-After, keeps /health & auth exempt): PASS')
+
+// Test 6: Untrusted client x-d1-simulated-* headers are strictly ignored
+{
+  resetQuotaStateForTest()
+  try {
+    const res = await app.request(
+      'http://localhost/api/v1/orders',
+      {
+        method: 'GET',
+        headers: {
+          'x-d1-simulated-level': 'EXCEEDED',
+          'x-d1-simulated-read-percent': '100',
+        },
+      },
+      baseAuthEnv
+    )
+    assert.equal(res.status, 401)
+    assert.equal(res.headers.get('X-D1-Quota-Level'), 'UNKNOWN')
+  } finally {
+    resetQuotaStateForTest()
+  }
+}
+console.log('Test 6 (Untrusted x-d1-simulated-* request headers ignored): PASS')
+
+// Test 7: Valid HMAC-SHA256 CP116 signed contract in EVIDENCE_BUCKET resolves signed telemetry headers
+{
+  resetQuotaStateForTest()
+  try {
+    const hmacKey = 'integration-script-key-32-bytes!'
+    const accountId = '0123456789abcdef0123456789abcdef'
+    const contract = buildSignedContract({ hmacKey, accountId })
+    const env = {
+      ...baseAuthEnv,
+      D1_QUOTA_HMAC_KEY: hmacKey,
+      D1_QUOTA_ACCOUNT_ID: accountId,
+      EVIDENCE_BUCKET: {
+        async get(key) {
+          if (key !== IG_SIGNED_CONTRACT_OBJECT_KEY) return null
+          return { async json() { return contract } }
+        },
+      },
+    }
+    const res = await app.request('http://localhost/health', { method: 'GET' }, env)
+    assert.equal(res.status, 200)
+    assert.equal(res.headers.get('X-D1-Quota-Level'), 'NORMAL')
+    assert.equal(res.headers.get('X-D1-Quota-Provenance'), 'INFRA_GUARD_SIGNED_CONTRACT')
+    assert.equal(res.headers.get('X-D1-Quota-Metrics-Status'), 'VERIFIED_IG_SIGNED_CONTRACT')
+    assert.equal(res.headers.get('X-D1-Quota-Read-Percent'), '2.22')
+    assert.equal(res.headers.get('X-D1-Quota-Write-Percent'), '0.12')
+  } finally {
+    resetQuotaStateForTest()
+  }
+}
+console.log('Test 7 (Verified CP116 signed contract in EVIDENCE_BUCKET): PASS')
+
+// Test 8: Tampered or stale signed contract fails closed to UNKNOWN without shedding
+{
+  resetQuotaStateForTest()
+  try {
+    const hmacKey = 'integration-script-key-32-bytes!'
+    const accountId = '0123456789abcdef0123456789abcdef'
+    const valid = buildSignedContract({ hmacKey, accountId })
+    const tampered = { ...valid, rowsRead: 4_900_000 }
+    const envTampered = {
+      ...baseAuthEnv,
+      D1_QUOTA_HMAC_KEY: hmacKey,
+      D1_QUOTA_ACCOUNT_ID: accountId,
+      EVIDENCE_BUCKET: {
+        async get() {
+          return { async json() { return tampered } }
+        },
+      },
+    }
+    const tamperedHealth = await app.request('http://localhost/health', { method: 'GET' }, envTampered)
+    assert.equal(tamperedHealth.status, 200)
+    assert.equal(tamperedHealth.headers.get('X-D1-Quota-Level'), 'UNKNOWN')
+    assert.equal(tamperedHealth.headers.get('X-D1-Quota-Provenance'), 'INFRA_GUARD_SIGNED_CONTRACT_INVALID')
+    const ordersAfterTamper = await app.request('http://localhost/api/v1/orders', { method: 'GET' }, envTampered)
+    assert.equal(ordersAfterTamper.status, 401)
+
+    resetQuotaStateForTest()
+    const stale = buildSignedContract({
+      hmacKey,
+      accountId,
+      observedAt: new Date(Date.now() - 3600_000).toISOString(),
+      ttlSeconds: 60,
+    })
+    const envStale = {
+      ...baseAuthEnv,
+      D1_QUOTA_HMAC_KEY: hmacKey,
+      D1_QUOTA_ACCOUNT_ID: accountId,
+      EVIDENCE_BUCKET: {
+        async get() {
+          return { async json() { return stale } }
+        },
+      },
+    }
+    const staleHealth = await app.request('http://localhost/health', { method: 'GET' }, envStale)
+    const staleBody = await staleHealth.json()
+    assert.equal(staleBody.data.d1Quota.level, 'UNKNOWN')
+    assert.equal(staleBody.data.d1Quota.telemetryStatus, 'STALE')
+  } finally {
+    resetQuotaStateForTest()
+  }
+}
+console.log('Test 8 (Tampered & stale signed contracts fail closed to UNKNOWN): PASS')
+
+// Test 9: CronReconcilerService.runCycle skips with 0 D1 calls under SHED and EXCEEDED
+{
+  resetQuotaStateForTest()
+  try {
+    let dbQueries = 0
+    const spyDb = {
+      prepare() {
+        dbQueries += 1
+        throw new Error('D1 should not be called under SHED/EXCEEDED')
+      },
+    }
+    const service = new CronReconcilerService()
+    const registry = new ConnectorRegistry()
+
+    const shedReport = await service.runCycle({
+      db: spyDb,
+      bucket: {},
+      registry,
+      masterEncryptionKey: '0123456789abcdef0123456789abcdef',
+      quotaEnv: { D1_QUOTA_SIMULATED_READ_PERCENT: '93' },
+    })
+    assert.equal(shedReport.skippedByQuotaGuard, true)
+    assert.equal(shedReport.quotaLevel, 'SHED')
+    assert.equal(shedReport.totalShopsProcessed, 0)
+
+    const exceededReport = await service.runCycle({
+      db: spyDb,
+      bucket: {},
+      registry,
+      masterEncryptionKey: '0123456789abcdef0123456789abcdef',
+      quotaEnv: { D1_QUOTA_SIMULATED_LEVEL: 'EXCEEDED' },
+    })
+    assert.equal(exceededReport.skippedByQuotaGuard, true)
+    assert.equal(exceededReport.quotaLevel, 'EXCEEDED')
+    assert.equal(dbQueries, 0)
+  } finally {
+    resetQuotaStateForTest()
+  }
+}
+console.log('Test 9 (CronReconcilerService skips safely with 0 D1 calls under SHED/EXCEEDED): PASS')
+
+// Test 10: worker.scheduled defers monthly archive under THROTTLE and skips 10m cron under SHED
+{
+  resetQuotaStateForTest()
+  try {
+    let dbQueries = 0
+    let evidenceReads = 0
+    const waitUntilPromises = []
+    const ctx = {
+      waitUntil(p) {
+        waitUntilPromises.push(p)
+      },
+    }
+    const spyDb = {
+      prepare() {
+        dbQueries += 1
+        throw new Error('Unexpected D1 call during deferred/skipped cron')
+      },
+    }
+    const envBase = {
+      DB: spyDb,
+      BUCKET: {},
+      OMIHUB_MASTER_ENCRYPTION_KEY: '0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef',
+      OMIHUB_JWT_SECRET: 'jwt-secret-for-integration-test-check',
+    }
+
+    await worker.scheduled(
+      { cron: '0 3 1 * *' },
+      { ...envBase, OMIHUB_ENABLE_MONTHLY_ARCHIVE: 'true', D1_QUOTA_SIMULATED_READ_PERCENT: '85' },
+      ctx
+    )
+    await worker.scheduled(
+      { cron: '*/10 * * * *' },
+      { ...envBase, D1_QUOTA_SIMULATED_READ_PERCENT: '92' },
+      ctx
+    )
+    await worker.scheduled(
+      { cron: '0 3 1 * *' },
+      {
+        ...envBase,
+        OMIHUB_ENABLE_MONTHLY_ARCHIVE: 'false',
+        D1_QUOTA_HMAC_KEY: 'must-not-read-r2-when-disabled',
+        EVIDENCE_BUCKET: {
+          async get() {
+            evidenceReads += 1
+            return null
+          },
+        },
+      },
+      ctx
+    )
+    await Promise.all(waitUntilPromises)
+    assert.equal(dbQueries, 0)
+    assert.equal(evidenceReads, 0)
+    assert.equal(waitUntilPromises.length, 0)
+  } finally {
+    resetQuotaStateForTest()
+  }
+}
+console.log('Test 10 (worker.scheduled cron deferral/skip & zero R2/D1 when archive disabled): PASS')
+
+console.log('\n========================================')
+console.log('ALL 10 OMIHUB CORE D1 QUOTA INTEGRATION TESTS PASSED!')
+console.log('========================================')
