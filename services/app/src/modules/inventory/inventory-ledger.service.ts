@@ -2146,12 +2146,12 @@ export class InventoryLedgerService {
         .prepare(
           `SELECT 1 AS hit FROM inventory_order_reservation_components c
            JOIN inventory_order_reservations r ON r.id = c.reservation_id
-           WHERE c.master_sku = ? AND r.state = 'RESERVED' LIMIT 1`
+           WHERE c.master_sku = ? AND r.state IN ('RESERVED', 'FULFILLED') LIMIT 1`
         )
         .bind(oldSku)
         .first<{ hit?: number }>();
       if (resRow) {
-        throw new InventoryLedgerError('SKU_HAS_ACTIVE_RESERVATION', 409, `Cannot rename SKU ${oldSku} with active order reservations.`);
+        throw new InventoryLedgerError('SKU_HAS_ACTIVE_RESERVATION', 409, `Cannot rename SKU ${oldSku} referenced by active or fulfilled order reservations.`);
       }
     } catch (err: unknown) {
       if (err instanceof InventoryLedgerError) throw err;
@@ -2166,19 +2166,18 @@ export class InventoryLedgerService {
     }
   }
 
-  private async renameSkuAtomically(db: D1Database, oldSku: string, newSku: string, now: number): Promise<void> {
+  private async buildRenameDependentStatements(db: D1Database, oldSku: string, newSku: string, now: number): Promise<D1PreparedStatement[]> {
     const tblRes = await db
       .prepare(
         `SELECT name FROM sqlite_master WHERE type = 'table' AND name IN (
           'sku_channel_mappings', 'inventory_pool_draft_balances',
-          'inventory_pool_draft_transfers', 'inventory_variant_recipe_components'
+          'inventory_pool_draft_transfers', 'inventory_variant_recipe_components',
+          'purchase_order_items'
         )`
       )
       .all<{ name: string }>();
     const existingTables = new Set((tblRes.results ?? []).map((r) => r.name));
     const stmts: D1PreparedStatement[] = [
-      db.prepare('UPDATE inventory SET sku = ?, updated_at = ? WHERE sku = ?').bind(newSku, now, oldSku),
-      db.prepare('UPDATE inventory_products SET sku = ?, updated_at = ? WHERE sku = ?').bind(newSku, now, oldSku),
       db.prepare('UPDATE inventory_products SET parent_sku = ?, updated_at = ? WHERE parent_sku = ?').bind(newSku, now, oldSku),
     ];
     if (existingTables.has('sku_channel_mappings')) {
@@ -2193,7 +2192,10 @@ export class InventoryLedgerService {
     if (existingTables.has('inventory_variant_recipe_components')) {
       stmts.push(db.prepare('UPDATE inventory_variant_recipe_components SET master_sku = ? WHERE master_sku = ?').bind(newSku, oldSku));
     }
-    await db.batch(stmts);
+    if (existingTables.has('purchase_order_items')) {
+      stmts.push(db.prepare('UPDATE purchase_order_items SET sku = ? WHERE sku = ?').bind(newSku, oldSku));
+    }
+    return stmts;
   }
 
   private mapPoolEditError(err: unknown): never {
@@ -2202,7 +2204,10 @@ export class InventoryLedgerService {
       throw new InventoryLedgerError('POOL_SCHEMA_UNAVAILABLE', 503, 'Pool draft tables (Migration 0015) are required.');
     }
     const msg = getErrorMessage(err);
-    const match = msg.match(/\b(POOL_INSUFFICIENT_UNALLOCATED|POOL_INSUFFICIENT_BALANCE|POOL_ARCHIVED|POOL_INVALID_CANONICAL_BALANCE)\b/);
+    if (/\bPOOL_NOT_FOUND\b/.test(msg)) {
+      throw new InventoryLedgerError('POOL_NOT_FOUND', 404, msg);
+    }
+    const match = msg.match(/\b(POOL_INSUFFICIENT_SOURCE|POOL_ALLOCATION_STALE|POOL_ALLOCATION_LIMIT|POOL_ARCHIVED|POOL_INVALID_CANONICAL_BALANCE)\b/);
     if (match) {
       throw new InventoryLedgerError(match[1], 409, msg);
     }
@@ -2213,6 +2218,11 @@ export class InventoryLedgerService {
     db: D1Database,
     poolBalances: ReadonlyArray<{ readonly poolId: string; readonly quantity: number }>
   ): Promise<Array<{ poolId: string; quantity: number }>> {
+    try {
+      await db.prepare('SELECT 1 FROM inventory_pool_draft_balances LIMIT 1').first();
+    } catch (err: unknown) {
+      this.mapPoolEditError(err);
+    }
     const seenPools = new Set<string>();
     const cleanEntries: Array<{ poolId: string; quantity: number }> = [];
     for (const entry of poolBalances) {
@@ -2286,6 +2296,17 @@ export class InventoryLedgerService {
     let seq = 0;
     const releaseStmts = releases.map((rel) => buildTransferStmt(rel.poolId, null, rel.qty, ++seq));
     const allocStmts = allocations.map((alloc) => buildTransferStmt(null, alloc.poolId, alloc.qty, ++seq));
+    if (deltaPhysical === 0) {
+      const combined = [...releaseStmts, ...allocStmts];
+      if (combined.length > 0) {
+        try {
+          await db.batch(combined);
+        } catch (err: unknown) {
+          this.mapPoolEditError(err);
+        }
+      }
+      return;
+    }
     if (deltaPhysical > 0) {
       await this.adjustStockAtomic(db, {
         idempotencyKey: `manual:${opts.sku}:${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
@@ -2429,16 +2450,11 @@ export class InventoryLedgerService {
       throw new InventoryLedgerError('INVALID_INPUT', 400, 'sellingPrice and costPrice must be non-negative numbers.');
     }
 
-    const now = Date.now();
-    let effectiveSku = cleanSku;
-    if (isRename && cleanNewSku) {
-      await this.renameSkuAtomically(db, cleanSku, cleanNewSku, now);
-      effectiveSku = cleanNewSku;
-    }
+    const targetSku = isRename && cleanNewSku ? cleanNewSku : cleanSku;
 
     if (cleanPoolBalances) {
       await this.applyMultiPoolStockEdit(db, {
-        sku: effectiveSku,
+        sku: cleanSku,
         currentPhysical: Number(current.stock_quantity ?? 0),
         currentReserved: Number(current.reserved_quantity ?? 0),
         cleanEntries: cleanPoolBalances,
@@ -2447,10 +2463,10 @@ export class InventoryLedgerService {
         note: params.note,
       });
     } else if (parsedDelta !== null && parsedDelta !== 0) {
-      const idempotencyKey = `manual:${effectiveSku}:${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+      const idempotencyKey = `manual:${cleanSku}:${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
       await this.adjustStockAtomic(db, {
         idempotencyKey,
-        sku: effectiveSku,
+        sku: cleanSku,
         deltaPhysical: parsedDelta,
         deltaReserved: 0,
         movementType: 'MANUAL_EDIT',
@@ -2461,10 +2477,10 @@ export class InventoryLedgerService {
       });
     } else if (parsedStock !== null && parsedStock !== current.stock_quantity) {
       const deltaPhysical = parsedStock - current.stock_quantity;
-      const idempotencyKey = `manual:${effectiveSku}:${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+      const idempotencyKey = `manual:${cleanSku}:${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
       await this.adjustStockAtomic(db, {
         idempotencyKey,
-        sku: effectiveSku,
+        sku: cleanSku,
         deltaPhysical,
         deltaReserved: 0,
         movementType: 'MANUAL_EDIT',
@@ -2480,15 +2496,21 @@ export class InventoryLedgerService {
     const newAlert = params.minStockAlert !== undefined ? (parseFiniteInteger(params.minStockAlert) ?? current.min_stock_alert) : current.min_stock_alert;
 
     const metaStamp = Date.now();
-    const invMetaStmt = db
-      .prepare('UPDATE inventory SET product_name = ?, shelf_location = ?, min_stock_alert = ?, selling_price = ?, cost_price = ?, updated_at = ? WHERE sku = ?')
-      .bind(newName, newShelf, newAlert, newSelling, newCost, metaStamp, effectiveSku);
-    const prodPriceStmt = db
-      .prepare('UPDATE inventory_products SET unit_price = ?, cost_price = ?, updated_at = ? WHERE sku = ?')
-      .bind(newSelling, newCost, metaStamp, effectiveSku);
+    const batchStmts: D1PreparedStatement[] = [
+      db
+        .prepare('UPDATE inventory SET sku = ?, product_name = ?, shelf_location = ?, min_stock_alert = ?, selling_price = ?, cost_price = ?, updated_at = ? WHERE sku = ?')
+        .bind(targetSku, newName, newShelf, newAlert, newSelling, newCost, metaStamp, cleanSku),
+      db
+        .prepare('UPDATE inventory_products SET sku = ?, unit_price = ?, cost_price = ?, updated_at = ? WHERE sku = ?')
+        .bind(targetSku, newSelling, newCost, metaStamp, cleanSku),
+    ];
+    if (isRename && cleanNewSku) {
+      const depStmts = await this.buildRenameDependentStatements(db, cleanSku, cleanNewSku, metaStamp);
+      batchStmts.push(...depStmts);
+    }
 
     try {
-      await db.batch([invMetaStmt, prodPriceStmt]);
+      await db.batch(batchStmts);
     } catch (err: unknown) {
       if (isMissingTableError(err)) {
         throw new InventoryLedgerError(
@@ -2502,7 +2524,7 @@ export class InventoryLedgerService {
 
     return {
       success: true,
-      sku: effectiveSku,
+      sku: targetSku,
       ...(isRename ? { previousSku: cleanSku, renamed: true } : {}),
       ...(targetPoolId !== undefined ? { poolId: targetPoolId } : {}),
     };

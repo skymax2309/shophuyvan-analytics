@@ -1422,6 +1422,7 @@
     const sum = entries.reduce((a, e) => a + e.quantity, 0), stEl = el('qe-input-stock'), shEl = el('r35-edit-shared-stock');
     if (src === 'pool') { qa.touchedPools = true; if (stEl) stEl.value = String(sum + shared + reserved); }
     else if (src === 'total' && stEl) {
+      qa.touchedPools = true;
       const next = Math.max(0, Math.trunc(toFiniteNumber(stEl.value, 0)) - reserved - sum);
       qa.shared = next;
       if (shEl) shEl.value = String(next);
@@ -1431,7 +1432,8 @@
   function buildQuickEditPayload(s) {
     const v = id => { const n = el(id); return n ? n.value : ''; };
     const origSku = String(v('r35-edit-orig-sku') || v('r35-edit-sku')).trim();
-    const typedSku = String(v('r35-edit-sku')).trim(), poolId = String(v('r35-edit-pool-id')).trim(), nm = String(v('r35-edit-name')).trim();
+    const typedSku = String(v('r35-edit-sku')).trim(), poolId = String(v('r35-edit-pool-id')).trim(), nmEl = el('r35-edit-name'), nm = nmEl ? String(nmEl.value || '').trim() : '';
+    if (nmEl && !nm) return { origSku, error: 'Tên sản phẩm không được để trống.' };
     const stockVal = Number(v('qe-input-stock') || 0);
     const payload = {
       shelfLocation: String(v('r35-edit-location') || ''),
@@ -1448,9 +1450,11 @@
     if (poolId && !qa.touchedPools) payload.poolId = poolId;
     else if (hasUi && (qa.touchedPools || stockChanged)) {
       const rd = readQuickEditPoolInputs(s);
+      const minTot = rd.entries.reduce((a, e) => a + e.quantity, 0) + rd.reserved;
+      if (!Number.isFinite(stockVal) || stockVal < minTot) return { origSku, error: `Tổng tồn nhỏ hơn tổng đã chia các kho + giữ đơn (${minTot}). Vui lòng giảm từng kho trước.` };
       payload.poolBalances = rd.entries;
       payload.sharedQuantity = rd.shared;
-      payload.stockQuantity = rd.entries.reduce((a, e) => a + e.quantity, 0) + rd.shared + rd.reserved;
+      payload.stockQuantity = minTot + rd.shared;
     } else if (!qa.touchedPools && !stockChanged && hasOrig && Number(qa.origStock) < 0) delete payload.stockQuantity;
     return { origSku, payload };
   }

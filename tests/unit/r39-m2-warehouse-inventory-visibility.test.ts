@@ -3961,4 +3961,79 @@ test('TC-R39-INV-SLICE1B-01: clean mobile header, unlocked Name/SKU, Cách A poo
   assert.equal(negPatchBody.productName, 'SP Âm Kho Đã Sửa Tên');
   assert.equal(negPatchBody.poolBalances, undefined);
   assert.equal(negPatchBody.stockQuantity, undefined);
+
+  // P1-02 + P2-02: syncQuickEditTotal('total') prevents async overwrite; total < allocated sum & empty name block save cleanly
+  const alerts: string[] = [];
+  let blockedPatchCount = 0;
+  let resolveAlloc!: (v: any) => void;
+  const hGuard = createHarness(async (method, url) => {
+    if (method === 'GET' && url.includes('/pool-allocations')) {
+      return new Promise(r => { resolveAlloc = r; });
+    }
+    if (method === 'PATCH') {
+      blockedPatchCount++;
+      return { status: 200, ok: true, json: { success: true, data: { success: true } } };
+    }
+    return {
+      status: 200,
+      ok: true,
+      json: {
+        success: true,
+        data: {
+          activePools: [
+            { id: 'pool-nha', name: 'KHO NHÀ' },
+            { id: 'pool-91', name: 'KHO 91/16' },
+          ],
+          items: [{
+            id: 'inv-SKU-G',
+            sku: 'SKU-G',
+            product_name: 'SP Guard',
+            shelf_location: 'A-01',
+            stock_quantity: 17,
+            reserved_quantity: 0,
+            available_stock: 17,
+            min_stock_alert: 5,
+            cost_price: 10000,
+            selling_price: 50000,
+            pool_balances: [
+              { poolId: 'pool-nha', poolName: 'KHO NHÀ', quantity: 10 },
+              { poolId: 'pool-91', poolName: 'KHO 91/16', quantity: 5 },
+            ],
+            status: 'ACTIVE',
+          }],
+          total: 1,
+          tabCounts: { all: 1, active: 1, warning: 0, out: 0, hidden: 0 },
+        },
+      },
+    };
+  }, { windowOverrides: { innerWidth: 390 }, contextOverrides: { alert(msg: string) { alerts.push(String(msg)); } } });
+
+  await hGuard.controller.init();
+  hGuard.controller.openQuickEdit('SKU-G');
+  for (const [id, v] of [['r35-edit-pool-qty-0', '10'], ['r35-edit-pool-qty-1', '5'], ['r35-edit-shared-stock', '2']] as const) {
+    hGuard.elements.set(id, { id, tagName: 'INPUT', innerHTML: '', value: v, style: { display: 'block' }, children: [], focus() {}, appendChild(c: any) { return c; } });
+  }
+  hGuard.elements.get('qe-input-stock')!.value = '19';
+  hGuard.controller.syncQuickEditTotal('total');
+  assert.equal(String(hGuard.elements.get('r35-edit-shared-stock')?.value), '4');
+  resolveAlloc({
+    status: 200,
+    ok: true,
+    json: { success: true, data: { physical: 17, reserved: 0, unallocatedAvailable: 2, allocations: [{ poolId: 'pool-nha', quantity: 10 }, { poolId: 'pool-91', quantity: 5 }] } },
+  });
+  await Promise.resolve();
+  await Promise.resolve();
+  assert.equal(String(hGuard.elements.get('qe-input-stock')?.value), '19', 'Async pool-allocations resolve must NOT overwrite edited total');
+
+  hGuard.elements.get('qe-input-stock')!.value = '12';
+  hGuard.controller.syncQuickEditTotal('total');
+  await hGuard.controller.saveQuickEdit();
+  assert.equal(blockedPatchCount, 0, 'Lowering #qe-input-stock below allocated sum (15) must block save');
+  assert.ok(alerts[0]?.includes('15'));
+
+  hGuard.elements.get('qe-input-stock')!.value = '15';
+  hGuard.elements.get('r35-edit-name')!.value = '   ';
+  await hGuard.controller.saveQuickEdit();
+  assert.equal(blockedPatchCount, 0, 'Blank product name must block save');
+  assert.ok(alerts[1]?.includes('Tên sản phẩm'));
 });

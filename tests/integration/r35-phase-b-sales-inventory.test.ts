@@ -1216,6 +1216,8 @@ describe('R35 Phase B — Sales Analytics & Warehouse Inventory SSOT Ledger', ()
       VALUES ('shop-1', 'shop-1', 'shopee', 'Shop 1', 'ACTIVE', ${now}, ${now});
       INSERT INTO sku_channel_mappings (id, tenant_id, master_sku, shop_id, channel, external_item_id, external_sku, updated_at)
       VALUES ('map-1', 't-1', 'OLD-SKU-1', 'shop-1', 'shopee', 'item-1', 'EXT-1', ${now});
+      INSERT INTO purchase_order_items (id, po_id, sku, quantity, unit_cost, received_quantity, created_at)
+      VALUES ('poi-1', 'po-1', 'OLD-SKU-1', 20, 19000, 0, ${now});
     `);
 
     await ledger.upsertProduct(d1, {
@@ -1271,6 +1273,7 @@ describe('R35 Phase B — Sales Analytics & Warehouse Inventory SSOT Ledger', ()
     assert.equal(invRow.cost_price, 22000);
     assert.equal(invRow.stock_quantity, 17);
     assert.equal(rawDb.prepare("SELECT master_sku FROM sku_channel_mappings WHERE id = 'map-1'").get().master_sku, 'NEW-SKU-1');
+    assert.equal(rawDb.prepare("SELECT sku FROM purchase_order_items WHERE id = 'poi-1'").get().sku, 'NEW-SKU-1');
 
     const listed = await ledger.listProducts(d1, { search: 'NEW-SKU-1' });
     assert.equal(listed.activePools?.length, 2);
@@ -1298,7 +1301,7 @@ describe('R35 Phase B — Sales Analytics & Warehouse Inventory SSOT Ledger', ()
       /SKU_HAS_ACTIVE_RESERVATION/
     );
 
-    // Invalid poolBalances rejects BEFORE renameSkuAtomically runs (no partial rename)
+    // Invalid poolBalances rejects BEFORE rename/stock mutation (no partial rename)
     rawDb.exec("UPDATE inventory SET reserved_quantity = 0 WHERE sku = 'NEW-SKU-1'");
     await assert.rejects(
       () => ledger.quickEditSku(d1, {
@@ -1311,5 +1314,65 @@ describe('R35 Phase B — Sales Analytics & Warehouse Inventory SSOT Ledger', ()
     );
     assert.ok(rawDb.prepare("SELECT sku FROM inventory WHERE sku = 'NEW-SKU-1'").get());
     assert.equal(rawDb.prepare("SELECT sku FROM inventory WHERE sku = 'SHOULD-NOT-RENAME'").get(), undefined);
+
+    // P1-01 + P1-03: Migration 0015 trigger abort (POOL_ALLOCATION_STALE) maps to HTTP 409 and never partially renames SKU
+    rawDb.exec("INSERT INTO inventory_pool_draft_balances (pool_id, master_sku, quantity) VALUES ('pool-nha', 'NEW-SKU-1', 10)");
+    await assert.rejects(
+      () => ledger.quickEditSku(d1, {
+        sku: 'NEW-SKU-1',
+        newSku: 'NO-RENAME-ON-409',
+        poolBalances: [
+          { poolId: 'pool-nha', quantity: 5 },
+          { poolId: 'pool-91', quantity: 0 },
+        ],
+        sharedQuantity: 3,
+        operatorId: 'u_admin',
+      }),
+      (err: any) => err?.httpStatus === 409 && err?.code === 'POOL_ALLOCATION_STALE'
+    );
+    assert.ok(rawDb.prepare("SELECT sku FROM inventory WHERE sku = 'NEW-SKU-1'").get());
+    assert.equal(rawDb.prepare("SELECT sku FROM inventory WHERE sku = 'NO-RENAME-ON-409'").get(), undefined);
+
+    // P1-03: Missing pool draft balance schema returns 503 POOL_SCHEMA_UNAVAILABLE before rename
+    rawDb.exec('DROP TABLE inventory_pool_draft_balances');
+    await assert.rejects(
+      () => ledger.quickEditSku(d1, {
+        sku: 'NEW-SKU-1',
+        newSku: 'NO-RENAME-ON-503',
+        poolBalances: [{ poolId: 'pool-nha', quantity: 1 }],
+        operatorId: 'u_admin',
+      }),
+      (err: any) => err?.httpStatus === 503 && err?.code === 'POOL_SCHEMA_UNAVAILABLE'
+    );
+    assert.ok(rawDb.prepare("SELECT sku FROM inventory WHERE sku = 'NEW-SKU-1'").get());
+    assert.equal(rawDb.prepare("SELECT sku FROM inventory WHERE sku = 'NO-RENAME-ON-503'").get(), undefined);
+
+    // P1-03: FULFILLED order reservation components block SKU rename (409 SKU_HAS_ACTIVE_RESERVATION)
+    const fulDb = buildTestDb('0015_inventory_pool_drafts.sql');
+    try {
+      const fulD1 = createD1(fulDb);
+      await ledger.upsertProduct(fulD1, {
+        sku: 'FULFILLED-SKU',
+        productName: 'SP Đã Xuất Kho',
+        shelfLocation: 'A-02',
+        stockQuantity: 10,
+        minStockAlert: 2,
+        sellingPrice: 50000,
+        costPrice: 10000,
+      });
+      fulDb.exec(`
+        CREATE TABLE inventory_order_reservations (id TEXT PRIMARY KEY, state TEXT);
+        CREATE TABLE inventory_order_reservation_components (reservation_id TEXT, master_sku TEXT);
+        INSERT INTO inventory_order_reservations (id, state) VALUES ('res-ful-1', 'FULFILLED');
+        INSERT INTO inventory_order_reservation_components (reservation_id, master_sku) VALUES ('res-ful-1', 'FULFILLED-SKU');
+      `);
+      await assert.rejects(
+        () => ledger.quickEditSku(fulD1, { sku: 'FULFILLED-SKU', newSku: 'RENAMED-FUL', operatorId: 'u_admin' }),
+        (err: any) => err?.httpStatus === 409 && err?.code === 'SKU_HAS_ACTIVE_RESERVATION'
+      );
+      assert.ok(fulDb.prepare("SELECT sku FROM inventory WHERE sku = 'FULFILLED-SKU'").get());
+    } finally {
+      fulDb.close();
+    }
   });
 });

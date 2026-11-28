@@ -1845,9 +1845,13 @@ ${isDirty ? `<div class="shv-shop-pool-confirm-bar r35-banner-warn r35-flex-betw
       focusModalElement('r35-edit-name');
     },
     saveQuickEdit: async function () {
-      const { origSku, payload } = Core.buildQuickEditPayload(state);
-      const res = await apiRequest('PATCH', `/api/v1/inventory/products/${encodeURIComponent(origSku)}`, {
-        body: payload,
+      const built = Core.buildQuickEditPayload(state);
+      if (built.error) {
+        alert(built.error);
+        return;
+      }
+      const res = await apiRequest('PATCH', `/api/v1/inventory/products/${encodeURIComponent(built.origSku)}`, {
+        body: built.payload,
       });
       if (res.ok) {
         window.OmiHubWarehouseInventory.closeModals();
