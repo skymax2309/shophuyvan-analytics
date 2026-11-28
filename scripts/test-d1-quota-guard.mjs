@@ -1,13 +1,18 @@
 import assert from 'node:assert/strict'
+import { createHmac } from 'node:crypto'
 import {
   D1_LIMITS,
+  IG_SIGNED_CONTRACT_KEY_ID,
   getQuotaStatus,
+  getRequestPriority,
+  isQuotaExemptPath,
+  verifySignedContract,
   resetQuotaStateForTest,
   setSimulatedQuotaLevel,
   createQuotaExceededResponse,
   createQuotaThrottledResponse,
   getSecondsUntilUtcMidnight
-} from '../apps/worker-api/src/core/operations/d1-quota-guard.js'
+} from '../services/app/src/core/d1-quota-guard.ts'
 
 console.log('=== RUNNING D1 QUOTA GUARD & SHEDDING TEST SUITE ===')
 
@@ -103,6 +108,87 @@ assert.equal(status.writePercent, 10)
 assert.equal(status.provenance, 'INFRA_GUARD_SNAPSHOT')
 assert.equal(status.accountMetricsStatus, 'VERIFIED_IG_SNAPSHOT')
 console.log('Test 8 (UTC rollover: stale-day snapshot -> UNKNOWN; fresh snapshot -> real level): PASS')
+
+// 9. OmiHub route exemptions
+assert.equal(isQuotaExemptPath('/', 'GET'), true)
+assert.equal(isQuotaExemptPath('/health', 'GET'), true)
+assert.equal(isQuotaExemptPath('/favicon.ico', 'GET'), true)
+assert.equal(isQuotaExemptPath('/api/v1/auth/login', 'POST'), true)
+assert.equal(isQuotaExemptPath('/channels/shopee/callback', 'GET'), true)
+assert.equal(isQuotaExemptPath('/api/v1/orders', 'OPTIONS'), true)
+assert.equal(isQuotaExemptPath('/api/v1/orders', 'GET'), false)
+assert.equal(isQuotaExemptPath('/api/v1/analytics/overview', 'GET'), false)
+console.log('Test 9 (OmiHub route exemptions): PASS')
+
+// 10. OmiHub route priorities
+assert.equal(getRequestPriority('/api/v1/auth/login', 'POST'), 'essential')
+assert.equal(getRequestPriority('/api/webhooks/shopee', 'POST'), 'essential')
+assert.equal(getRequestPriority('/api/v1/orders/ord-123/label', 'POST'), 'essential')
+assert.equal(getRequestPriority('/api/v1/analytics/overview', 'GET'), 'non_critical')
+assert.equal(getRequestPriority('/api/v1/ops/reconcile-now', 'POST'), 'non_critical')
+assert.equal(getRequestPriority('/api/v1/orders', 'GET'), 'standard')
+console.log('Test 10 (OmiHub route priorities): PASS')
+
+// 11. Cryptographic signed contract verification (valid, tampered, stale)
+const stableSerialize = (val) => {
+  if (val === null || typeof val !== 'object') return JSON.stringify(val)
+  if (Array.isArray(val)) return '[' + val.map(stableSerialize).join(',') + ']'
+  return '{' + Object.keys(val).sort().map((k) => JSON.stringify(k) + ':' + stableSerialize(val[k])).join(',') + '}'
+}
+const signContract = (unsigned, key) => ({
+  ...unsigned,
+  signature: {
+    alg: 'HMAC-SHA256',
+    keyId: IG_SIGNED_CONTRACT_KEY_ID,
+    value: createHmac('sha256', key).update(stableSerialize(unsigned)).digest('hex'),
+  },
+})
+const hmacKey = 'test-signing-key-32-bytes-minimum'
+const accountId = '0123456789abcdef0123456789abcdef'
+const baseUnsigned = {
+  schema_version: 1,
+  kind: 'infraguard-d1-quota-status',
+  projectId: 'shophuyvan-analytics',
+  accountId,
+  plan: 'paid',
+  metricsKind: 'account-wide-observed',
+  dayUTC: today,
+  observed_at: new Date().toISOString(),
+  rowsRead: 100_000,
+  rowsWritten: 500,
+  limits: { rowsRead: 5_000_000, rowsWritten: 50_000 },
+  percentages: { rowsRead: '2.00', rowsWritten: '1.00', max: '2.00' },
+  status: 'NORMAL',
+  freshness: { ttlSeconds: 1800, isFresh: true },
+  coverage: { complete: true },
+}
+const validRes = await verifySignedContract(signContract(baseUnsigned, hmacKey), {
+  D1_QUOTA_HMAC_KEY: hmacKey,
+  D1_QUOTA_ACCOUNT_ID: accountId,
+})
+assert.ok(validRes.snapshot)
+assert.equal(validRes.snapshot.readPercent, 2)
+assert.equal(validRes.snapshot.writePercent, 1)
+
+const tamperedContract = signContract(baseUnsigned, hmacKey)
+tamperedContract.rowsRead = 999_999
+const tamperedRes = await verifySignedContract(tamperedContract, {
+  D1_QUOTA_HMAC_KEY: hmacKey,
+  D1_QUOTA_ACCOUNT_ID: accountId,
+})
+assert.equal(tamperedRes.error, 'SIGNATURE_INVALID')
+
+const staleUnsigned = {
+  ...baseUnsigned,
+  observed_at: new Date(Date.now() - 3600_000).toISOString(),
+  freshness: { ttlSeconds: 60, isFresh: true },
+}
+const staleRes = await verifySignedContract(signContract(staleUnsigned, hmacKey), {
+  D1_QUOTA_HMAC_KEY: hmacKey,
+  D1_QUOTA_ACCOUNT_ID: accountId,
+})
+assert.equal(staleRes.error, 'STALE')
+console.log('Test 11 (Signed contract HMAC-SHA256 valid/tampered/stale): PASS')
 
 console.log('\n========================================')
 console.log('ALL D1 QUOTA GUARD TESTS PASSED!')
