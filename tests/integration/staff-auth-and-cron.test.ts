@@ -1800,3 +1800,338 @@ describe('R39 P1-06 Core Auth: Atomic RBAC Mutation & Immediate Session Invalida
     }
   });
 });
+
+await (async () => {
+  const [
+    { describe: d1QuotaDescribe, it: d1QuotaIt },
+    { default: d1QuotaAssert },
+    { createHmac: d1CreateHmac },
+    { default: d1WorkerEntry, app: d1WorkerApp },
+    d1QuotaGuardMod,
+  ] = await Promise.all([
+    import('node:test'),
+    import('node:assert/strict'),
+    import('node:crypto'),
+    import('../../services/app/src/index.ts'),
+    import('../../services/app/src/core/d1-quota-guard.ts'),
+  ]);
+
+  const stableSerializeD1Contract = (val: unknown): string => {
+    if (val === null || typeof val !== 'object') return JSON.stringify(val);
+    if (Array.isArray(val)) return '[' + val.map(stableSerializeD1Contract).join(',') + ']';
+    const rec = val as Record<string, unknown>;
+    return (
+      '{' +
+      Object.keys(rec)
+        .sort()
+        .map((k) => JSON.stringify(k) + ':' + stableSerializeD1Contract(rec[k]))
+        .join(',') +
+      '}'
+    );
+  };
+
+  const signD1Contract = (unsigned: Record<string, unknown>, key: string) => ({
+    ...unsigned,
+    signature: {
+      alg: 'HMAC-SHA256',
+      keyId: d1QuotaGuardMod.IG_SIGNED_CONTRACT_KEY_ID,
+      value: d1CreateHmac('sha256', key)
+        .update(stableSerializeD1Contract(unsigned))
+        .digest('hex'),
+    },
+  });
+
+  d1QuotaDescribe('OmiHub Core CP116 D1 Quota Guard Integration (D1-QUOTA-01..06)', () => {
+    d1QuotaIt('D1-QUOTA-01: GET /health remains 200 ONLINE with d1Quota summary and X-D1-Quota-Level under EXCEEDED', async () => {
+      d1QuotaGuardMod.resetQuotaStateForTest();
+      try {
+        const res = await d1WorkerApp.request(
+          'http://localhost/health',
+          { method: 'GET' },
+          { D1_QUOTA_SIMULATED_LEVEL: 'EXCEEDED' } as never
+        );
+        d1QuotaAssert.equal(res.status, 200);
+        d1QuotaAssert.equal(res.headers.get('X-D1-Quota-Level'), 'EXCEEDED');
+        const body = (await res.json()) as {
+          success: boolean;
+          data: { status: string; d1Quota: { level: string; provenance: string; readPercent: number | null } };
+        };
+        d1QuotaAssert.equal(body.success, true);
+        d1QuotaAssert.equal(body.data.status, 'ONLINE');
+        d1QuotaAssert.equal(body.data.d1Quota.level, 'EXCEEDED');
+        d1QuotaAssert.equal(body.data.d1Quota.readPercent, 100);
+      } finally {
+        d1QuotaGuardMod.resetQuotaStateForTest();
+      }
+    });
+
+    d1QuotaIt('D1-QUOTA-02: THROTTLE (82%) rejects non_critical with 429 while allowing standard & essential routes', async () => {
+      d1QuotaGuardMod.resetQuotaStateForTest();
+      try {
+        const env = {
+          ENVIRONMENT: 'production',
+          OMIHUB_ENFORCE_AUTH: 'true',
+          D1_QUOTA_SIMULATED_READ_PERCENT: '82',
+        } as never;
+
+        const analyticsRes = await d1WorkerApp.request(
+          'http://localhost/api/v1/analytics/overview',
+          { method: 'GET' },
+          env
+        );
+        d1QuotaAssert.equal(analyticsRes.status, 429);
+        d1QuotaAssert.equal(analyticsRes.headers.get('Retry-After'), '300');
+        const analyticsBody = (await analyticsRes.json()) as { error: string; level: string };
+        d1QuotaAssert.equal(analyticsBody.error, 'D1_QUOTA_THROTTLED');
+        d1QuotaAssert.equal(analyticsBody.level, 'THROTTLE');
+
+        const reconcileRes = await d1WorkerApp.request(
+          'http://localhost/api/v1/ops/reconcile-now',
+          { method: 'POST' },
+          env
+        );
+        d1QuotaAssert.equal(reconcileRes.status, 429);
+
+        const ordersRes = await d1WorkerApp.request(
+          'http://localhost/api/v1/orders',
+          { method: 'GET' },
+          env
+        );
+        d1QuotaAssert.equal(ordersRes.status, 401);
+        d1QuotaAssert.equal(ordersRes.headers.get('X-D1-Quota-Level'), 'THROTTLE');
+
+        const loginRes = await d1WorkerApp.request(
+          'http://localhost/api/v1/auth/login',
+          { method: 'POST' },
+          env
+        );
+        d1QuotaAssert.notEqual(loginRes.status, 429);
+        d1QuotaAssert.notEqual(loginRes.status, 507);
+
+        const webhookRes = await d1WorkerApp.request(
+          'http://localhost/api/webhooks/shopee',
+          { method: 'POST' },
+          env
+        );
+        d1QuotaAssert.notEqual(webhookRes.status, 429);
+        d1QuotaAssert.notEqual(webhookRes.status, 507);
+      } finally {
+        d1QuotaGuardMod.resetQuotaStateForTest();
+      }
+    });
+
+    d1QuotaIt('D1-QUOTA-03: SHED (92%) blocks standard/non_critical with 429 while preserving essential routes', async () => {
+      d1QuotaGuardMod.resetQuotaStateForTest();
+      try {
+        const env = {
+          ENVIRONMENT: 'production',
+          OMIHUB_ENFORCE_AUTH: 'true',
+          D1_QUOTA_SIMULATED_READ_PERCENT: '92',
+        } as never;
+
+        const ordersRes = await d1WorkerApp.request(
+          'http://localhost/api/v1/orders',
+          { method: 'GET' },
+          env
+        );
+        d1QuotaAssert.equal(ordersRes.status, 429);
+        const ordersBody = (await ordersRes.json()) as { error: string; level: string };
+        d1QuotaAssert.equal(ordersBody.error, 'D1_QUOTA_SHED');
+        d1QuotaAssert.equal(ordersBody.level, 'SHED');
+
+        const loginRes = await d1WorkerApp.request(
+          'http://localhost/api/v1/auth/login',
+          { method: 'POST' },
+          env
+        );
+        d1QuotaAssert.notEqual(loginRes.status, 429);
+        d1QuotaAssert.notEqual(loginRes.status, 507);
+
+        const webhookRes = await d1WorkerApp.request(
+          'http://localhost/api/webhooks/shopee',
+          { method: 'POST' },
+          env
+        );
+        d1QuotaAssert.notEqual(webhookRes.status, 429);
+        d1QuotaAssert.notEqual(webhookRes.status, 507);
+      } finally {
+        d1QuotaGuardMod.resetQuotaStateForTest();
+      }
+    });
+
+    d1QuotaIt('D1-QUOTA-04: EXCEEDED (100%) returns 507 with Retry-After on non-exempt routes while keeping auth exempt', async () => {
+      d1QuotaGuardMod.resetQuotaStateForTest();
+      try {
+        const env = { D1_QUOTA_SIMULATED_LEVEL: 'EXCEEDED' } as never;
+
+        const ordersRes = await d1WorkerApp.request(
+          'http://localhost/api/v1/orders',
+          { method: 'GET' },
+          env
+        );
+        d1QuotaAssert.equal(ordersRes.status, 507);
+        d1QuotaAssert.equal(ordersRes.headers.get('X-D1-Quota-Status'), 'EXCEEDED');
+        d1QuotaAssert.ok(Number(ordersRes.headers.get('Retry-After')) >= 1);
+        const ordersBody = (await ordersRes.json()) as { error: string; status: number };
+        d1QuotaAssert.equal(ordersBody.error, 'D1_QUOTA_EXCEEDED');
+
+        const webhookRes = await d1WorkerApp.request(
+          'http://localhost/api/webhooks/shopee',
+          { method: 'POST' },
+          env
+        );
+        d1QuotaAssert.equal(webhookRes.status, 507);
+
+        const loginRes = await d1WorkerApp.request(
+          'http://localhost/api/v1/auth/login',
+          { method: 'POST' },
+          env
+        );
+        d1QuotaAssert.notEqual(loginRes.status, 429);
+        d1QuotaAssert.notEqual(loginRes.status, 507);
+      } finally {
+        d1QuotaGuardMod.resetQuotaStateForTest();
+      }
+    });
+
+    d1QuotaIt('D1-QUOTA-05: Verified CP116 signed contract in EVIDENCE_BUCKET sets provenance headers; tampered fails closed to UNKNOWN', async () => {
+      d1QuotaGuardMod.resetQuotaStateForTest();
+      try {
+        const hmacKey = 'integration-test-hmac-key-32-bytes';
+        const accountId = 'fedcba9876543210fedcba9876543210';
+        const unsignedContract = {
+          schema_version: 1,
+          kind: 'infraguard-d1-quota-status',
+          projectId: 'shophuyvan-analytics',
+          accountId,
+          plan: 'paid',
+          metricsKind: 'account-wide-observed',
+          dayUTC: new Date().toISOString().slice(0, 10),
+          observed_at: new Date().toISOString(),
+          rowsRead: 110891,
+          rowsWritten: 118,
+          limits: { rowsRead: 5_000_000, rowsWritten: 100_000 },
+          percentages: { rowsRead: '2.22', rowsWritten: '0.12', max: '2.22' },
+          status: 'NORMAL',
+          freshness: { ttlSeconds: 1800, isFresh: true },
+          coverage: { complete: true },
+        };
+        const validContract = signD1Contract(unsignedContract, hmacKey);
+        const validEnv = {
+          ENVIRONMENT: 'production',
+          OMIHUB_ENFORCE_AUTH: 'true',
+          D1_QUOTA_HMAC_KEY: hmacKey,
+          D1_QUOTA_ACCOUNT_ID: accountId,
+          EVIDENCE_BUCKET: {
+            async get(key: string) {
+              if (key !== d1QuotaGuardMod.IG_SIGNED_CONTRACT_OBJECT_KEY) return null;
+              return { async json() { return validContract; } };
+            },
+          },
+        } as never;
+
+        const healthRes = await d1WorkerApp.request('http://localhost/health', { method: 'GET' }, validEnv);
+        d1QuotaAssert.equal(healthRes.status, 200);
+        d1QuotaAssert.equal(healthRes.headers.get('X-D1-Quota-Level'), 'NORMAL');
+        d1QuotaAssert.equal(healthRes.headers.get('X-D1-Quota-Provenance'), 'INFRA_GUARD_SIGNED_CONTRACT');
+        d1QuotaAssert.equal(healthRes.headers.get('X-D1-Quota-Metrics-Status'), 'VERIFIED_IG_SIGNED_CONTRACT');
+
+        const healthBody = (await healthRes.json()) as {
+          data: { d1Quota: { level: string; provenance: string; readPercent: number } };
+        };
+        d1QuotaAssert.equal(healthBody.data.d1Quota.level, 'NORMAL');
+        d1QuotaAssert.equal(healthBody.data.d1Quota.provenance, 'INFRA_GUARD_SIGNED_CONTRACT');
+        d1QuotaAssert.equal(healthBody.data.d1Quota.readPercent, 2.22);
+
+        d1QuotaGuardMod.resetQuotaStateForTest();
+        const tamperedContract = { ...validContract, rowsRead: 4_999_999 };
+        const tamperedEnv = {
+          ENVIRONMENT: 'production',
+          OMIHUB_ENFORCE_AUTH: 'true',
+          D1_QUOTA_HMAC_KEY: hmacKey,
+          D1_QUOTA_ACCOUNT_ID: accountId,
+          EVIDENCE_BUCKET: {
+            async get() {
+              return { async json() { return tamperedContract; } };
+            },
+          },
+        } as never;
+
+        const badHealthRes = await d1WorkerApp.request('http://localhost/health', { method: 'GET' }, tamperedEnv);
+        d1QuotaAssert.equal(badHealthRes.status, 200);
+        d1QuotaAssert.equal(badHealthRes.headers.get('X-D1-Quota-Level'), 'UNKNOWN');
+        d1QuotaAssert.equal(badHealthRes.headers.get('X-D1-Quota-Provenance'), 'INFRA_GUARD_SIGNED_CONTRACT_INVALID');
+
+        const ordersUnderInvalidRes = await d1WorkerApp.request('http://localhost/api/v1/orders', { method: 'GET' }, tamperedEnv);
+        d1QuotaAssert.equal(ordersUnderInvalidRes.status, 401);
+      } finally {
+        d1QuotaGuardMod.resetQuotaStateForTest();
+      }
+    });
+
+    d1QuotaIt('D1-QUOTA-06: scheduled() defers monthly archive under THROTTLE and skips 10m cron under SHED/EXCEEDED with zero D1/R2 calls when disabled', async () => {
+      d1QuotaGuardMod.resetQuotaStateForTest();
+      try {
+        let dbPrepareCalls = 0;
+        let evidenceGetCalls = 0;
+        const waitUntilPromises: Array<Promise<unknown>> = [];
+        const ctx = {
+          waitUntil(p: Promise<unknown>) {
+            waitUntilPromises.push(p);
+          },
+        };
+        const spyDb = {
+          prepare() {
+            dbPrepareCalls += 1;
+            throw new Error('D1 should not be queried when skipped/deferred/disabled');
+          },
+        };
+        const spyBucket = {};
+        const baseEnv = {
+          DB: spyDb,
+          BUCKET: spyBucket,
+          OMIHUB_MASTER_ENCRYPTION_KEY: '0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef',
+          OMIHUB_JWT_SECRET: 'jwt-secret-for-test-minimum-length-check',
+        };
+
+        await d1WorkerEntry.scheduled(
+          { cron: '0 3 1 * *' },
+          { ...baseEnv, OMIHUB_ENABLE_MONTHLY_ARCHIVE: 'true', D1_QUOTA_SIMULATED_READ_PERCENT: '85' } as never,
+          ctx
+        );
+        await d1WorkerEntry.scheduled(
+          { cron: '*/10 * * * *' },
+          { ...baseEnv, D1_QUOTA_SIMULATED_READ_PERCENT: '92' } as never,
+          ctx
+        );
+        await d1WorkerEntry.scheduled(
+          { cron: '*/10 * * * *' },
+          { ...baseEnv, D1_QUOTA_SIMULATED_LEVEL: 'EXCEEDED' } as never,
+          ctx
+        );
+        await d1WorkerEntry.scheduled(
+          { cron: '0 3 1 * *' },
+          {
+            ...baseEnv,
+            OMIHUB_ENABLE_MONTHLY_ARCHIVE: 'false',
+            D1_QUOTA_HMAC_KEY: 'key-should-not-trigger-r2',
+            EVIDENCE_BUCKET: {
+              async get() {
+                evidenceGetCalls += 1;
+                return null;
+              },
+            },
+          } as never,
+          ctx
+        );
+        await Promise.all(waitUntilPromises);
+
+        d1QuotaAssert.equal(dbPrepareCalls, 0);
+        d1QuotaAssert.equal(evidenceGetCalls, 0);
+        d1QuotaAssert.equal(waitUntilPromises.length, 0);
+      } finally {
+        d1QuotaGuardMod.resetQuotaStateForTest();
+      }
+    });
+  });
+})();

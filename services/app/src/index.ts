@@ -103,9 +103,21 @@ import {
   createErrorResponse,
   StandardErrorCodes,
 } from '../../../packages/contracts/api-envelope.contract.ts';
+import {
+  resolveQuotaStatus,
+  isQuotaExemptPath,
+  getRequestPriority,
+  resolveCronDeferral,
+  createQuotaExceededResponse,
+  createQuotaThrottledResponse,
+  applyQuotaHeaders,
+  formatQuotaHealthSummary,
+  type D1QuotaStatus,
+} from './core/d1-quota-guard.ts';
 
 type AppVariables = {
   staffClaims?: StaffJwtClaims;
+  d1QuotaStatus?: D1QuotaStatus;
 };
 
 export const app = new Hono<{ Bindings: CloudflareEnv; Variables: AppVariables }>();
@@ -124,8 +136,67 @@ app.use('*', cors({
     return 'https://shophuyvan-analytics.nghiemchihuy.workers.dev';
   },
   allowHeaders: ['Content-Type', 'Authorization', 'X-Requested-With', 'X-Owner-Setup-Provision-Key'],
+  exposeHeaders: [
+    'X-D1-Quota-Level',
+    'X-D1-Quota-Provenance',
+    'X-D1-Quota-Metrics-Status',
+    'X-D1-Quota-Read-Percent',
+    'X-D1-Quota-Write-Percent',
+    'X-D1-Quota-Status',
+    'X-D1-Quota-Warning',
+    'Retry-After',
+  ],
   allowMethods: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'],
 }));
+
+function isDisabledFeatureRoute(normalizedPath: string, env?: Partial<CloudflareEnv>): boolean {
+  if (
+    (normalizedPath === '/api/v1/auth/owner-setup' ||
+      normalizedPath.startsWith('/api/v1/auth/owner-setup/')) &&
+    env?.OMIHUB_ENABLE_OWNER_SETUP?.trim().toLowerCase() !== 'true'
+  ) {
+    return true;
+  }
+  if (
+    (normalizedPath === '/api/v1/ops/archive' ||
+      normalizedPath.startsWith('/api/v1/ops/archive/') ||
+      normalizedPath === '/api/v1/ops/monthly-archive' ||
+      normalizedPath.startsWith('/api/v1/ops/monthly-archive/')) &&
+    env?.OMIHUB_ENABLE_MONTHLY_ARCHIVE?.trim().toLowerCase() !== 'true'
+  ) {
+    return true;
+  }
+  return false;
+}
+
+// Global CP116 D1 Quota Guard & Graduated Traffic Controller
+app.use('*', async (c, next) => {
+  if (c.req.method === 'OPTIONS') {
+    return next();
+  }
+  const normalizedPath = new URL(c.req.url).pathname.replace(/\/+/g, '/').toLowerCase();
+  if (isDisabledFeatureRoute(normalizedPath, c.env)) {
+    return next();
+  }
+  const quotaStatus = await resolveQuotaStatus(c.env ?? {});
+  c.set('d1QuotaStatus', quotaStatus);
+
+  if (!isQuotaExemptPath(normalizedPath, c.req.method)) {
+    const priority = getRequestPriority(normalizedPath, c.req.method);
+    if (!quotaStatus.canExecute(priority)) {
+      if (quotaStatus.level === 'EXCEEDED') {
+        return createQuotaExceededResponse({}, { quotaStatus });
+      }
+      return createQuotaThrottledResponse({}, normalizedPath, {
+        level: quotaStatus.level,
+        quotaStatus,
+      });
+    }
+  }
+
+  await next();
+  applyQuotaHeaders(c.res, quotaStatus);
+});
 
 // Initialize Singletons
 const registry = new ConnectorRegistry();
@@ -314,13 +385,15 @@ app.use('/api/v1/*', async (c, next) => {
 });
 
 // 1. Health Check
-app.get('/health', (c) => {
+app.get('/health', async (c) => {
+  const quotaStatus = c.get('d1QuotaStatus') ?? (await resolveQuotaStatus(c.env ?? {}));
   return c.json(createSuccessResponse({
     status: 'ONLINE',
     version: '1.0.0',
     region: 'APAC',
     channels: registry.listManifests().map((m) => m.channelId),
     cronSchedule: '*/10 * * * *',
+    d1Quota: formatQuotaHealthSummary(quotaStatus),
     timestamp: new Date().toISOString(),
   }));
 });
@@ -3374,6 +3447,7 @@ app.post('/api/v1/ops/reconcile-now', async (c) => {
       registry,
       masterEncryptionKey: resolveMasterKey(validatedEnv),
       cronExpression: 'manual-trigger',
+      quotaEnv: validatedEnv,
     });
     if (report.totalOrdersSynced > 0) {
       invalidateOrderReadCache(validatedEnv.DB);
@@ -3402,6 +3476,14 @@ export default {
     // 1. Monthly 60-day closed-orders archive schedule (`0 3 1 * *`) — fail-closed unless explicitly enabled
     if (cronExpr === '0 3 1 * *') {
       if (env?.OMIHUB_ENABLE_MONTHLY_ARCHIVE?.trim().toLowerCase() !== 'true') {
+        return;
+      }
+      const monthlyQuotaStatus = await resolveQuotaStatus(env ?? {});
+      const deferral = resolveCronDeferral(monthlyQuotaStatus);
+      if (
+        deferral.skipAll ||
+        (monthlyQuotaStatus.level !== 'UNKNOWN' && deferral.deferred.includes('monthly_archive'))
+      ) {
         return;
       }
       const validatedEnv = validateCloudflareEnv(env);
@@ -3449,6 +3531,11 @@ export default {
       return;
     }
 
+    const cronQuotaStatus = await resolveQuotaStatus(env ?? {});
+    if (!cronQuotaStatus.canExecute('standard')) {
+      return;
+    }
+
     const validatedEnv = validateCloudflareEnv(env);
 
     // 2. Regular 10-minute order & channel reconciliation cycle
@@ -3458,6 +3545,7 @@ export default {
       registry,
       masterEncryptionKey: resolveMasterKey(validatedEnv),
       cronExpression: cronExpr,
+      quotaEnv: validatedEnv,
     }).then((report) => {
       if (report.totalOrdersSynced > 0) {
         invalidateOrderReadCache(validatedEnv.DB);

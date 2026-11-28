@@ -8,6 +8,11 @@
  */
 
 import type { ConnectorRegistry } from '../../core/connector-registry.ts';
+import {
+  resolveQuotaStatus,
+  type D1QuotaEnvLike,
+  type D1QuotaLevel,
+} from '../../core/d1-quota-guard.ts';
 import type { ShopRecord } from '../auth/shop-credentials.service.ts';
 import { TokenManagerService } from '../auth/token-manager.service.ts';
 import { WebhookIngestionService } from '../channels/webhook-ingestion.service.ts';
@@ -39,6 +44,9 @@ export interface CronReconciliationReport {
   readonly totalOrdersSkippedMissingTimestamp?: number;
   readonly totalOrdersConflictSkipped?: number;
   readonly deduplicatedSingleFlight?: boolean;
+  readonly skippedByQuotaGuard?: boolean;
+  readonly quotaLevel?: D1QuotaLevel;
+  readonly quotaProvenance?: string;
   readonly errorCount: number;
   readonly outcomes: ReadonlyArray<ShopReconcileOutcome>;
 }
@@ -64,7 +72,24 @@ export class CronReconcilerService {
     readonly masterEncryptionKey: string;
     readonly cronExpression?: string;
     readonly catchupWindowMs?: number;
+    readonly quotaEnv?: D1QuotaEnvLike;
   }): Promise<CronReconciliationReport> {
+    const quotaStatus = await resolveQuotaStatus(params.quotaEnv ?? {});
+    if (!quotaStatus.canExecute('standard')) {
+      const nowIso = new Date().toISOString();
+      return {
+        cronExpression: params.cronExpression ?? '*/10 * * * *',
+        startedAtIso: nowIso,
+        finishedAtIso: nowIso,
+        totalShopsProcessed: 0,
+        totalOrdersSynced: 0,
+        skippedByQuotaGuard: true,
+        quotaLevel: quotaStatus.level,
+        quotaProvenance: quotaStatus.provenance,
+        errorCount: 0,
+        outcomes: [],
+      };
+    }
     if (this.activeCyclePromise) {
       const joined = await this.activeCyclePromise;
       return {

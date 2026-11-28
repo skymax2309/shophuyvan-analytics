@@ -31,6 +31,17 @@ export interface CloudflareEnv {
   readonly OMIHUB_DRIVE_OAUTH_CLIENT_SECRET?: string;
   readonly OMIHUB_DRIVE_OAUTH_REFRESH_TOKEN?: string;
   readonly OMIHUB_DRIVE_FOLDER_ID?: string;
+  readonly D1_QUOTA_CONTRACT_R2?: R2Bucket;
+  readonly D1_QUOTA_HMAC_KEY?: string;
+  readonly D1_QUOTA_HMAC_KEY_ID?: string;
+  readonly D1_QUOTA_CONTRACT_KEY?: string;
+  readonly D1_QUOTA_ACCOUNT_ID?: string;
+  readonly CLOUDFLARE_ACCOUNT_ID?: string;
+  readonly D1_QUOTA_IG_SNAPSHOT_JSON?: string;
+  readonly D1_QUOTA_SNAPSHOT_TTL_MS?: string;
+  readonly D1_QUOTA_SIMULATED_LEVEL?: string;
+  readonly D1_QUOTA_SIMULATED_READ_PERCENT?: string;
+  readonly D1_QUOTA_SIMULATED_WRITE_PERCENT?: string;
 }
 
 export type DefaultOrdersScope = 'current_month' | 'all';
