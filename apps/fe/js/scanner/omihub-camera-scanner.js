@@ -38,9 +38,57 @@
     scanLoopToken: 0,
     cameraSessionId: 0,
     cameraStarting: false,
+    resolveToken: 0,
     activeRequestToken: 0,
     currentAbortController: null
   };
+
+  var activeScanLoopToken = 0;
+  var resolveCooldownPending = false;
+  var resolveResumeTimerId = null;
+  var currentResolveAbortController = null;
+
+  function createRequestAbortSignal(isResolve) {
+    var prev = isResolve ? currentResolveAbortController : state.currentAbortController;
+    if (prev && typeof prev.abort === 'function') {
+      try { prev.abort(); } catch (_) {}
+    }
+    var AC = (typeof AbortController !== 'undefined'
+      ? AbortController
+      : (typeof window !== 'undefined' && window.AbortController
+        ? window.AbortController
+        : (typeof globalThis !== 'undefined' && globalThis.AbortController ? globalThis.AbortController : null)));
+    var ctrl = AC ? new AC() : null;
+    if (isResolve) {
+      currentResolveAbortController = ctrl;
+    } else {
+      state.currentAbortController = ctrl;
+    }
+    return ctrl ? ctrl.signal : undefined;
+  }
+
+  function clearPendingResolveResumeTimer() {
+    resolveCooldownPending = false;
+    if (resolveResumeTimerId !== null) {
+      try { clearTimeout(resolveResumeTimerId); } catch (_) {}
+      resolveResumeTimerId = null;
+    }
+  }
+
+  function ensureScanLoopResumed(expectedSessionId) {
+    var targetSessionId = expectedSessionId !== undefined ? expectedSessionId : state.cameraSessionId;
+    if (
+      state.scanning &&
+      !state.mutating &&
+      !state.resolving &&
+      state.stream &&
+      activeScanLoopToken === 0 &&
+      state.cameraSessionId === targetSessionId &&
+      isCameraSessionCurrent(targetSessionId)
+    ) {
+      startScanLoop(targetSessionId);
+    }
+  }
 
   // Audio Context for scan beep
   var audioCtx = null;
@@ -265,6 +313,7 @@
   function stopCamera() {
     state.cameraSessionId = (state.cameraSessionId || 0) + 1;
     state.cameraStarting = false;
+    clearPendingResolveResumeTimer();
     stopScanLoop();
     if (state.stream) {
       stopMediaStreamTracks(state.stream);
@@ -424,6 +473,7 @@
 
     async function checkFrame() {
       if (!isLoopAlive()) {
+        if (activeScanLoopToken === myLoopToken) activeScanLoopToken = 0;
         if (state.scanning && state.scanLoopToken === myLoopToken && isScannerViewInactive()) {
           stopCamera();
         }
@@ -433,6 +483,8 @@
       if (!video || !video.videoWidth) {
         if (isLoopAlive()) {
           requestAnimationFrame(checkFrame);
+        } else if (activeScanLoopToken === myLoopToken) {
+          activeScanLoopToken = 0;
         }
         return;
       }
@@ -441,6 +493,8 @@
       if (state.resolving || state.mutating) {
         if (isLoopAlive()) {
           requestAnimationFrame(checkFrame);
+        } else if (activeScanLoopToken === myLoopToken) {
+          activeScanLoopToken = 0;
         }
         return;
       }
@@ -448,19 +502,29 @@
       if (state.detector) {
         try {
           var codes = await state.detector.detect(video);
-          if (!isLoopAlive()) return;
-          if (codes && codes.length > 0 && codes[0].rawValue) {
-            handleScanCode(codes[0].rawValue, codes[0].format || 'barcode');
+          if (!isLoopAlive()) {
+            if (activeScanLoopToken === myLoopToken) activeScanLoopToken = 0;
             return;
+          }
+          if (codes && codes.length > 0 && codes[0].rawValue) {
+            if (handleScanCode(codes[0].rawValue, codes[0].format || 'barcode')) {
+              if (activeScanLoopToken === myLoopToken) activeScanLoopToken = 0;
+              return;
+            }
           }
           // Try cropped reticle
           var cCanvas = getReticleCropCanvas(video);
           if (cCanvas) {
             var cropCodes = await state.detector.detect(cCanvas);
-            if (!isLoopAlive()) return;
-            if (cropCodes && cropCodes.length > 0 && cropCodes[0].rawValue) {
-              handleScanCode(cropCodes[0].rawValue, cropCodes[0].format || 'barcode');
+            if (!isLoopAlive()) {
+              if (activeScanLoopToken === myLoopToken) activeScanLoopToken = 0;
               return;
+            }
+            if (cropCodes && cropCodes.length > 0 && cropCodes[0].rawValue) {
+              if (handleScanCode(cropCodes[0].rawValue, cropCodes[0].format || 'barcode')) {
+                if (activeScanLoopToken === myLoopToken) activeScanLoopToken = 0;
+                return;
+              }
             }
           }
         } catch (_) {}
@@ -468,13 +532,17 @@
 
       if (isLoopAlive()) {
         requestAnimationFrame(checkFrame);
+      } else if (activeScanLoopToken === myLoopToken) {
+        activeScanLoopToken = 0;
       }
     }
 
+    activeScanLoopToken = myLoopToken;
     requestAnimationFrame(checkFrame);
   }
 
   function stopScanLoop() {
+    activeScanLoopToken = 0;
     state.scanning = false;
     state.scanLoopToken = (state.scanLoopToken || 0) + 1;
   }
@@ -512,14 +580,15 @@
     return str;
   }
 
-  // Scan Processing
+  // Scan Processing — returns true iff resolveAndExecute was dispatched (P1-F16-01 loop survival)
   function handleScanCode(rawValue, symbology) {
+    if (state.resolving || state.mutating) return false;
     var code = normalizeScanValue(rawValue);
-    if (!code) return;
+    if (!code) return false;
 
     var now = Date.now();
     if (code === state.lastScannedCode && (now - state.lastScannedAt) < state.scanCooldownMs) {
-      return; // Debounce rapid multi-scan of identical barcode
+      return false; // Debounce rapid multi-scan of identical barcode without halting scan loop
     }
     state.lastScannedCode = code;
     state.lastScannedAt = now;
@@ -527,6 +596,7 @@
     playScanBeep('ok');
     var photoThumb = capturePhotoThumbnail();
     resolveAndExecute(code, symbology, photoThumb);
+    return true;
   }
 
   // Order Resolution from Live Memory or API — EXACT MATCHING ONLY (P1-1 Fix)
@@ -561,6 +631,8 @@
     state.resolving = true;
     state.pendingAction = null;
     var sessionAtResolve = state.cameraSessionId;
+    var myResolveToken = (state.resolveToken = (state.resolveToken || 0) + 1);
+    var resolveSignal = createRequestAbortSignal(true);
 
     try {
       var order = resolveOrderLocally(code);
@@ -568,7 +640,13 @@
       // If not found locally, probe API with exact match verification
       if (!order && window.apiRequest) {
         try {
-          var res = await window.apiRequest('GET', '/api/v1/orders', { query: { search: code, limit: 10 } });
+          var res = await window.apiRequest('GET', '/api/v1/orders', {
+            query: { search: code, limit: 10 },
+            signal: resolveSignal
+          });
+          if (state.resolveToken !== myResolveToken || isScannerViewInactive()) {
+            return;
+          }
           if (res && res.ok && res.json && Array.isArray(res.json.data)) {
             var cleanCode = String(code).trim().toUpperCase();
             var remoteMatches = res.json.data.filter(function (o) {
@@ -588,6 +666,10 @@
         } catch (_) {}
       }
 
+      if (state.resolveToken !== myResolveToken || isScannerViewInactive()) {
+        return;
+      }
+
       state.currentResolvedOrder = order || null;
 
       if (state.mode === 'packing') {
@@ -598,19 +680,22 @@
         executeReturnWorkflow(code, symbology, order, photoThumb);
       }
     } finally {
-      state.resolving = false;
+      if (currentResolveAbortController && currentResolveAbortController.signal === resolveSignal) {
+        currentResolveAbortController = null;
+      }
+      if (state.resolveToken === myResolveToken) {
+        state.resolving = false;
+      }
       // Resume scanning loop after short pause only for the owning camera session
-      setTimeout(function () {
-        if (
-          state.scanning &&
-          !state.mutating &&
-          state.stream &&
-          state.cameraSessionId === sessionAtResolve &&
-          isCameraSessionCurrent(sessionAtResolve)
-        ) {
-          startScanLoop(sessionAtResolve);
-        }
-      }, 1500);
+      if (state.scanning && state.stream && state.resolveToken === myResolveToken && isCameraSessionCurrent(sessionAtResolve)) {
+        clearPendingResolveResumeTimer();
+        resolveCooldownPending = true;
+        resolveResumeTimerId = setTimeout(function () {
+          resolveResumeTimerId = null;
+          resolveCooldownPending = false;
+          ensureScanLoopResumed(sessionAtResolve);
+        }, 1500);
+      }
     }
   }
 
@@ -984,17 +1069,8 @@
 
     state.activeRequestToken = (state.activeRequestToken || 0) + 1;
     var currentToken = state.activeRequestToken;
-
-    if (state.currentAbortController && typeof state.currentAbortController.abort === 'function') {
-      try { state.currentAbortController.abort(); } catch (e) {}
-    }
-    var AC = (typeof AbortController !== 'undefined' ? AbortController : (typeof window !== 'undefined' && window.AbortController ? window.AbortController : (typeof globalThis !== 'undefined' && globalThis.AbortController ? globalThis.AbortController : null)));
-    if (AC) {
-      state.currentAbortController = new AC();
-    } else {
-      state.currentAbortController = null;
-    }
-    var requestSignal = state.currentAbortController ? state.currentAbortController.signal : undefined;
+    var sessionAtConfirm = state.cameraSessionId;
+    var requestSignal = createRequestAbortSignal(false);
 
     try {
       // Canonical Warehouse Packing Mutation:
@@ -1128,7 +1204,12 @@
       }
       renderMutationError(order, catchErr);
     } finally {
-      state.mutating = false;
+      if (state.activeRequestToken === currentToken) {
+        state.mutating = false;
+        if (!resolveCooldownPending && !isScannerViewInactive()) {
+          ensureScanLoopResumed(sessionAtConfirm);
+        }
+      }
     }
   }
 
@@ -1160,17 +1241,8 @@
 
     state.activeRequestToken = (state.activeRequestToken || 0) + 1;
     var currentToken = state.activeRequestToken;
-
-    if (state.currentAbortController && typeof state.currentAbortController.abort === 'function') {
-      try { state.currentAbortController.abort(); } catch (e) {}
-    }
-    var AC = (typeof AbortController !== 'undefined' ? AbortController : (typeof window !== 'undefined' && window.AbortController ? window.AbortController : (typeof globalThis !== 'undefined' && globalThis.AbortController ? globalThis.AbortController : null)));
-    if (AC) {
-      state.currentAbortController = new AC();
-    } else {
-      state.currentAbortController = null;
-    }
-    var returnSignal = state.currentAbortController ? state.currentAbortController.signal : undefined;
+    var sessionAtConfirm = state.cameraSessionId;
+    var returnSignal = createRequestAbortSignal(false);
 
     try {
       var staffName = (window.localStorage && typeof window.localStorage.getItem === 'function' ? (window.localStorage.getItem('omihub_staff_name') || '') : '').trim() || 'Kho Huy Vân';
@@ -1312,7 +1384,12 @@
       }
       renderMutationError(order, catchErr);
     } finally {
-      state.mutating = false;
+      if (state.activeRequestToken === currentToken) {
+        state.mutating = false;
+        if (!resolveCooldownPending && !isScannerViewInactive()) {
+          ensureScanLoopResumed(sessionAtConfirm);
+        }
+      }
     }
   }
 
@@ -1604,13 +1681,21 @@
   function teardownOnViewSwitch() {
     stopCamera();
     stopScanLoop();
+    clearPendingResolveResumeTimer();
     state.cameraStarting = false;
+    state.resolveToken = (state.resolveToken || 0) + 1;
     state.activeRequestToken = (state.activeRequestToken || 0) + 1;
     if (state.currentAbortController) {
       try {
         state.currentAbortController.abort();
       } catch (_) {}
       state.currentAbortController = null;
+    }
+    if (currentResolveAbortController) {
+      try {
+        currentResolveAbortController.abort();
+      } catch (_) {}
+      currentResolveAbortController = null;
     }
     state.resolving = false;
     state.mutating = false;

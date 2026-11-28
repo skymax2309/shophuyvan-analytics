@@ -3035,9 +3035,23 @@ try {
       });
       await page.waitForTimeout(50);
       const raceDiag = await page.evaluate(async () => {
-        const startPromise = window.OmiHubScanner.startCamera();
-        window.switchMainView('view-order-list', 'Quản Lý Đơn Bán TMĐT');
-        const startedResult = await startPromise;
+        const raceTracks = [];
+        const origGetUserMedia = navigator.mediaDevices.getUserMedia.bind(navigator.mediaDevices);
+        navigator.mediaDevices.getUserMedia = async (...args) => {
+          const stream = await origGetUserMedia(...args);
+          if (stream && typeof stream.getTracks === 'function') {
+            raceTracks.push(...stream.getTracks());
+          }
+          return stream;
+        };
+        let startedResult = null;
+        try {
+          const startPromise = window.OmiHubScanner.startCamera();
+          window.switchMainView('view-order-list', 'Quản Lý Đơn Bán TMĐT');
+          startedResult = await startPromise;
+        } finally {
+          navigator.mediaDevices.getUserMedia = origGetUserMedia;
+        }
         const st = window.OmiHubScanner.getState();
         const v = document.getElementById('scanner-camera-video');
         return {
@@ -3046,6 +3060,8 @@ try {
           scanning: Boolean(st.scanning),
           cameraStarting: Boolean(st.cameraStarting),
           videoSrcNull: v ? v.srcObject === null : false,
+          acquiredTrackCount: raceTracks.length,
+          allRaceTracksEnded: raceTracks.length > 0 && raceTracks.every((t) => t.readyState === 'ended'),
         };
       });
       await page.waitForTimeout(120);
@@ -3054,7 +3070,9 @@ try {
         raceDiag.stream !== null ||
         raceDiag.scanning ||
         raceDiag.cameraStarting ||
-        !raceDiag.videoSrcNull
+        !raceDiag.videoSrcNull ||
+        raceDiag.acquiredTrackCount < 1 ||
+        !raceDiag.allRaceTracksEnded
       ) {
         fail(`QA-R39-006 headed camera nav-race failed at ${label}: ${JSON.stringify(raceDiag)}`);
       }

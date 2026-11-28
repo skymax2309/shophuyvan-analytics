@@ -404,6 +404,7 @@ test('R39-SUITE-6: P0 & P1 Negative Regression Tests (Fail-Closed Backend Bounda
       setTimeout: (fn, ms) => setTimeout(fn, ms),
       clearTimeout: (id) => clearTimeout(id),
       URL: globalThis.URL,
+      AbortController: globalThis.AbortController,
       Date: globalThis.Date,
       Math: globalThis.Math,
       console: globalThis.console,
@@ -439,6 +440,7 @@ test('R39-SUITE-6: P0 & P1 Negative Regression Tests (Fail-Closed Backend Bounda
       setTimeout: (fn, ms) => setTimeout(fn, ms),
       clearTimeout: (id) => clearTimeout(id),
       URL: globalThis.URL,
+      AbortController: globalThis.AbortController,
       Date: globalThis.Date,
       Math: globalThis.Math,
       console: globalThis.console,
@@ -477,6 +479,7 @@ test('R39-SUITE-6: P0 & P1 Negative Regression Tests (Fail-Closed Backend Bounda
       setTimeout: (fn, ms) => setTimeout(fn, ms),
       clearTimeout: (id) => clearTimeout(id),
       URL: globalThis.URL,
+      AbortController: globalThis.AbortController,
       Date: globalThis.Date,
       Math: globalThis.Math,
       console: globalThis.console,
@@ -512,6 +515,7 @@ test('R39-SUITE-6: P0 & P1 Negative Regression Tests (Fail-Closed Backend Bounda
       clearTimeout: (id) => clearTimeout(id),
       requestAnimationFrame: (fn) => setTimeout(fn, 16),
       URL: globalThis.URL,
+      AbortController: globalThis.AbortController,
       Date: globalThis.Date,
       Math: globalThis.Math,
       console: globalThis.console,
@@ -549,6 +553,7 @@ test('R39-SUITE-6: P0 & P1 Negative Regression Tests (Fail-Closed Backend Bounda
       clearTimeout: (id) => clearTimeout(id),
       requestAnimationFrame: (fn) => setTimeout(fn, 16),
       URL: globalThis.URL,
+      AbortController: globalThis.AbortController,
       Date: globalThis.Date,
       Math: globalThis.Math,
       console: globalThis.console
@@ -596,6 +601,7 @@ test('R39-SUITE-6: P0 & P1 Negative Regression Tests (Fail-Closed Backend Bounda
       clearTimeout: (id) => clearTimeout(id),
       requestAnimationFrame: (fn) => setTimeout(fn, 16),
       URL: globalThis.URL,
+      AbortController: globalThis.AbortController,
       Date: globalThis.Date,
       Math: globalThis.Math,
       console: globalThis.console
@@ -634,6 +640,7 @@ test('R39-SUITE-7: Real Backend Contract & Mutation Semantics (P0-1, P0-2, P0-3,
       setTimeout: (fn, ms) => setTimeout(fn, ms),
       clearTimeout: (id) => clearTimeout(id),
       URL: globalThis.URL,
+      AbortController: globalThis.AbortController,
       Date: globalThis.Date,
       Math: globalThis.Math,
       console: globalThis.console,
@@ -689,6 +696,7 @@ test('R39-SUITE-7: Real Backend Contract & Mutation Semantics (P0-1, P0-2, P0-3,
       setTimeout: (fn, ms) => setTimeout(fn, ms),
       clearTimeout: (id) => clearTimeout(id),
       URL: globalThis.URL,
+      AbortController: globalThis.AbortController,
       Date: globalThis.Date,
       Math: globalThis.Math,
       console: globalThis.console,
@@ -734,6 +742,7 @@ test('R39-SUITE-7: Real Backend Contract & Mutation Semantics (P0-1, P0-2, P0-3,
       setTimeout: (fn, ms) => setTimeout(fn, ms),
       clearTimeout: (id) => clearTimeout(id),
       URL: globalThis.URL,
+      AbortController: globalThis.AbortController,
       Date: globalThis.Date,
       Math: globalThis.Math,
       console: globalThis.console,
@@ -773,6 +782,7 @@ test('R39-SUITE-7: Real Backend Contract & Mutation Semantics (P0-1, P0-2, P0-3,
       setTimeout: (fn, ms) => setTimeout(fn, ms),
       clearTimeout: (id) => clearTimeout(id),
       URL: globalThis.URL,
+      AbortController: globalThis.AbortController,
       Date: globalThis.Date,
       Math: globalThis.Math,
       console: globalThis.console,
@@ -825,6 +835,7 @@ test('R39-SUITE-7: Real Backend Contract & Mutation Semantics (P0-1, P0-2, P0-3,
       setTimeout: (fn, ms) => setTimeout(fn, ms),
       clearTimeout: (id) => clearTimeout(id),
       URL: globalThis.URL,
+      AbortController: globalThis.AbortController,
       Date: globalThis.Date,
       Math: globalThis.Math,
       console: globalThis.console,
@@ -869,6 +880,7 @@ test('R39-SUITE-7: Real Backend Contract & Mutation Semantics (P0-1, P0-2, P0-3,
       setTimeout: (fn, ms) => setTimeout(fn, ms),
       clearTimeout: (id) => clearTimeout(id),
       URL: globalThis.URL,
+      AbortController: globalThis.AbortController,
       Date: globalThis.Date,
       Math: globalThis.Math,
       console: globalThis.console,
@@ -922,6 +934,7 @@ test('R39-SUITE-8: Per-Order Server ACK & Cross-Shop Return Guard (GPT-6 Watchdo
       setTimeout: (fn, ms) => setTimeout(fn, ms),
       clearTimeout: (id) => clearTimeout(id),
       URL: globalThis.URL,
+      AbortController: globalThis.AbortController,
       Date: globalThis.Date,
       Math: globalThis.Math,
       console: globalThis.console,
@@ -973,6 +986,7 @@ test('R39-SUITE-8: Per-Order Server ACK & Cross-Shop Return Guard (GPT-6 Watchdo
       setTimeout: (fn, ms) => setTimeout(fn, ms),
       clearTimeout: (id) => clearTimeout(id),
       URL: globalThis.URL,
+      AbortController: globalThis.AbortController,
       Date: globalThis.Date,
       Math: globalThis.Math,
       console: globalThis.console,
@@ -1024,6 +1038,7 @@ test('R39-SUITE-8: Per-Order Server ACK & Cross-Shop Return Guard (GPT-6 Watchdo
       setTimeout: (fn, ms) => setTimeout(fn, ms),
       clearTimeout: (id) => clearTimeout(id),
       URL: globalThis.URL,
+      AbortController: globalThis.AbortController,
       Date: globalThis.Date,
       Math: globalThis.Math,
       console: globalThis.console,
@@ -1069,6 +1084,7 @@ test('R39-SUITE-8: Per-Order Server ACK & Cross-Shop Return Guard (GPT-6 Watchdo
       setTimeout: (fn, ms) => setTimeout(fn, ms),
       clearTimeout: (id) => clearTimeout(id),
       URL: globalThis.URL,
+      AbortController: globalThis.AbortController,
       Date: globalThis.Date,
       Math: globalThis.Math,
       console: globalThis.console,
@@ -1113,6 +1129,7 @@ test('R39-SUITE-8: Per-Order Server ACK & Cross-Shop Return Guard (GPT-6 Watchdo
       setTimeout: (fn, ms) => setTimeout(fn, ms),
       clearTimeout: (id) => clearTimeout(id),
       URL: globalThis.URL,
+      AbortController: globalThis.AbortController,
       Date: globalThis.Date,
       Math: globalThis.Math,
       console: globalThis.console,
@@ -1156,6 +1173,7 @@ test('R39-SUITE-8: Per-Order Server ACK & Cross-Shop Return Guard (GPT-6 Watchdo
       setTimeout: (fn, ms) => setTimeout(fn, ms),
       clearTimeout: (id) => clearTimeout(id),
       URL: globalThis.URL,
+      AbortController: globalThis.AbortController,
       Date: globalThis.Date,
       Math: globalThis.Math,
       console: globalThis.console,
@@ -1206,6 +1224,7 @@ test('R39-SUITE-9: Shift Scan Idempotency Deduplication & Authoritative Server D
       setTimeout: (fn, ms) => setTimeout(fn, ms),
       clearTimeout: (id) => clearTimeout(id),
       URL: globalThis.URL,
+      AbortController: globalThis.AbortController,
       Date: globalThis.Date,
       Math: globalThis.Math,
       console: globalThis.console,
@@ -1284,6 +1303,7 @@ test('R39-SUITE-9: Shift Scan Idempotency Deduplication & Authoritative Server D
       setTimeout: (fn, ms) => setTimeout(fn, ms),
       clearTimeout: (id) => clearTimeout(id),
       URL: globalThis.URL,
+      AbortController: globalThis.AbortController,
       Date: globalThis.Date,
       Math: globalThis.Math,
       console: globalThis.console,
@@ -1369,6 +1389,7 @@ test('R39-SUITE-10: Typed Poststate Verification, Adversarial HTTP 200 Readback 
       setTimeout: (fn, ms) => setTimeout(fn, ms),
       clearTimeout: (id) => clearTimeout(id),
       URL: globalThis.URL,
+      AbortController: globalThis.AbortController,
       Date: globalThis.Date,
       Math: globalThis.Math,
       console: globalThis.console,
@@ -1441,6 +1462,7 @@ test('R39-SUITE-10: Typed Poststate Verification, Adversarial HTTP 200 Readback 
       setTimeout: (fn, ms) => setTimeout(fn, ms),
       clearTimeout: (id) => clearTimeout(id),
       URL: globalThis.URL,
+      AbortController: globalThis.AbortController,
       Date: globalThis.Date,
       Math: globalThis.Math,
       console: globalThis.console,
@@ -1483,6 +1505,7 @@ test('R39-SUITE-10: Typed Poststate Verification, Adversarial HTTP 200 Readback 
       setTimeout: (fn, ms) => setTimeout(fn, ms),
       clearTimeout: (id) => clearTimeout(id),
       URL: globalThis.URL,
+      AbortController: globalThis.AbortController,
       Date: globalThis.Date,
       Math: globalThis.Math,
       console: globalThis.console,
@@ -1601,6 +1624,7 @@ test('R39-SUITE-11: Camera Lifecycle Race & Async Cancellation (QA-R39-006)', as
         winListeners[evt].push(fn);
       },
       URL: globalThis.URL,
+      AbortController: globalThis.AbortController,
       Date: globalThis.Date,
       Math: globalThis.Math,
       console: globalThis.console,
@@ -1780,7 +1804,7 @@ test('R39-SUITE-11: Camera Lifecycle Race & Async Cancellation (QA-R39-006)', as
     assert.equal(h.scanner.getState().stream, null);
   }
 
-  // 11.8: Stale resolveAndExecute 1500ms resume timer does NOT restart old or stopped camera session
+  // 11.8: Stale resolveAndExecute 1500ms resume timer does NOT restart stopped session OR hijack newer active session s2 (P2-F16-02)
   {
     const s1 = makeTrackedStream('s1-11.8');
     const s2 = makeTrackedStream('s2-11.8');
@@ -1798,12 +1822,25 @@ test('R39-SUITE-11: Camera Lifecycle Race & Async Cancellation (QA-R39-006)', as
     const resumeTimer = h.scheduledTimers.find((t) => t.ms === 1500);
     assert.ok(resumeTimer, 'resolveAndExecute must schedule 1500ms loop resume timer');
 
-    // Stop camera before timer fires: stale timer must NOT restart scan loop
+    // Part A: Stop camera -> clearTimeout cancels timer AND direct callback invocation stays stopped
     h.scanner.stopCamera();
-    const rafCountBefore = h.rafCallbacks.length;
+    assert.equal(resumeTimer.cleared, true, 'stopCamera must clear pending 1500ms resume timer');
+    const rafCountStopped = h.rafCallbacks.length;
     resumeTimer.fn();
     assert.equal(h.scanner.getState().scanning, false, 'Stale timer must never restart stopped scanner');
-    assert.equal(h.rafCallbacks.length, rafCountBefore, 'Stale timer must not enqueue RAF');
+    assert.equal(h.rafCallbacks.length, rafCountStopped, 'Stale timer must not enqueue RAF while stopped');
+
+    // Part B: Start session 2 (s2 active + scanning) -> stale session-1 timer must NOT spawn duplicate loop or swap stream
+    await h.scanner.startCamera();
+    assert.equal(h.scanner.getState().stream, s2.stream);
+    assert.equal(h.scanner.getState().scanning, true);
+    const s2SessionId = h.scanner.getState().cameraSessionId;
+    const rafCountS2 = h.rafCallbacks.length;
+    resumeTimer.fn();
+    assert.equal(h.scanner.getState().stream, s2.stream, 'Stale timer must keep active session s2 stream');
+    assert.equal(s2SessionId, 5, 'Camera session count reflects s1 start (stop=1,start=2), explicit stop (3), s2 start (stop=4,start=5)');
+    assert.equal(h.rafCallbacks.length, rafCountS2, 'Stale session-1 timer must not hijack/duplicate session-2 RAF loop');
+    assert.equal(h.scanner.getState().cameraSessionId, s2SessionId);
   }
 
   // 11.9: getUserMedia rejection after teardown does not overwrite stopped UI or emit error toast
@@ -1844,6 +1881,170 @@ test('R39-SUITE-11: Camera Lifecycle Race & Async Cancellation (QA-R39-006)', as
     for (const fn of (h.winListeners.pagehide || [])) fn();
     assert.equal(h.scanner.getState().stream, null, 'pagehide must stop active stream');
     assert.ok(s2.getStoppedCount() >= 1);
+  }
+
+  // 11.11: Continuous scan loop survives empty rawValue AND 1500ms < 2500ms cooldown debounce (P1-F16-01)
+  {
+    let fakeNow = 10000;
+    class ControlledDate extends Date {
+      static now() { return fakeNow; }
+    }
+    const detectedQueue = [
+      [{ rawValue: '   ', format: 'qr_code' }],
+      [],
+      [{ rawValue: 'SN_LOOP_1', format: 'code_128' }],
+      [{ rawValue: 'SN_LOOP_1', format: 'code_128' }],
+      [{ rawValue: 'SN_LOOP_1', format: 'code_128' }],
+      [{ rawValue: 'SN_LOOP_2', format: 'code_128' }]
+    ];
+    class SequenceDetector {
+      static async getSupportedFormats() { return ['qr_code', 'code_128']; }
+      async detect() { return detectedQueue.shift() || []; }
+    }
+    const s1 = makeTrackedStream('cooldown-11.11');
+    const h = makeHarness({
+      Date: ControlledDate,
+      BarcodeDetector: SequenceDetector,
+      navigator: { mediaDevices: { getUserMedia: async () => s1.stream } },
+      __OMIHUB_LIVE_STATE__: {
+        orders: [
+          { id: 'ord_l1', order_sn: 'SN_LOOP_1', shop: 'Shop_A', warehouse_status: 'CHO_XAC_NHAN' },
+          { id: 'ord_l2', order_sn: 'SN_LOOP_2', shop: 'Shop_A', warehouse_status: 'CHO_XAC_NHAN' }
+        ]
+      }
+    });
+    const vid = h.mockDOM.getElementById('scanner-camera-video');
+    vid.videoWidth = 640;
+    vid.videoHeight = 480;
+
+    await h.scanner.startCamera();
+    // Frame 1: whitespace-only code must NOT stall loop
+    await h.rafCallbacks.shift()();
+    assert.equal(h.rafCallbacks.length, 1, 'Whitespace barcode read must reschedule RAF loop');
+
+    // Frame 2: real SN_LOOP_1 resolves and schedules 1500ms resume timer
+    await h.rafCallbacks.shift()();
+    await Promise.resolve();
+    assert.equal(h.scanner.getState().currentResolvedOrder.order_sn, 'SN_LOOP_1');
+    const resumeTimer = h.scheduledTimers.filter((t) => t.ms === 1500).pop();
+    assert.ok(resumeTimer, 'First barcode resolution must schedule 1500ms timer');
+
+    // Advance time 1500ms (< scanCooldownMs 2500ms), fire timer, run Frame 3 seeing same SN_LOOP_1
+    fakeNow += 1500;
+    resumeTimer.fn();
+    assert.equal(h.rafCallbacks.length, 1, '1500ms timer must resume RAF');
+    await h.rafCallbacks.shift()();
+    assert.equal(h.rafCallbacks.length, 1, 'Cooldown debounce (1500ms < 2500ms) MUST keep RAF alive instead of stalling scanner');
+
+    // Advance past 2500ms cooldown and scan second parcel SN_LOOP_2 on same continuous camera session
+    fakeNow += 1200;
+    await h.rafCallbacks.shift()();
+    await Promise.resolve();
+    assert.equal(h.scanner.getState().currentResolvedOrder.order_sn, 'SN_LOOP_2', 'Second parcel must scan cleanly after cooldown');
+  }
+
+  // 11.12: Mutation overlap resumes scan loop when confirmPack & confirmReturn finish after 1500ms cooldown elapsed (P1-F16-01)
+  for (const scenario of ['packing', 'return']) {
+    const isReturn = scenario === 'return';
+    const orderSn = isReturn ? 'SN_RET_MUT_1' : 'SN_PACK_MUT_1';
+    const orderId = isReturn ? 'ord_rm1' : 'ord_pm1';
+    const s1 = makeTrackedStream(`mut-${scenario}-11.12`);
+    let serverMutDef = null;
+    let firstFrame = true;
+    class MutDetector {
+      static async getSupportedFormats() { return ['code_128']; }
+      async detect() {
+        if (firstFrame) {
+          firstFrame = false;
+          return [{ rawValue: orderSn, format: 'code_128' }];
+        }
+        return [];
+      }
+    }
+    const h = makeHarness({
+      BarcodeDetector: MutDetector,
+      navigator: { mediaDevices: { getUserMedia: async () => s1.stream } },
+      apiRequest: () => serverMutDef.promise,
+      __OMIHUB_LIVE_STATE__: {
+        orders: [{ id: orderId, order_sn: orderSn, shop: 'Shop_A', warehouse_status: 'CHO_XAC_NHAN', oms_status: isReturn ? 'RETURN' : 'PENDING', shipping_status: isReturn ? 'TO_RETURN' : 'READY_TO_SHIP' }]
+      }
+    });
+    const vid = h.mockDOM.getElementById('scanner-camera-video');
+    vid.videoWidth = 640;
+    vid.videoHeight = 480;
+    if (isReturn) h.scanner.setScannerMode('return');
+
+    await h.scanner.startCamera();
+    assert.equal(h.rafCallbacks.length, 1);
+    // Tick RAF frame: BarcodeDetector detects order -> exits checkFrame cleanly and pauses RAF
+    await h.rafCallbacks.shift()();
+    await Promise.resolve();
+    assert.equal(h.rafCallbacks.length, 0, 'RAF loop pauses while waiting post-scan 1500ms cooldown');
+    const resumeTimer = h.scheduledTimers.filter((t) => t.ms === 1500).pop();
+    assert.ok(resumeTimer);
+
+    serverMutDef = createDeferredPromise();
+    const confirmP = isReturn ? h.scanner.confirmReturnCurrentOrder() : h.scanner.confirmPackCurrentOrder();
+    assert.equal(h.scanner.getState().mutating, true);
+
+    // 1500ms timer fires while state.mutating === true -> skips RAF cleanly
+    resumeTimer.fn();
+    assert.equal(h.rafCallbacks.length, 0, 'Must not resume loop while mutation is in flight');
+
+    serverMutDef.resolve({
+      ok: true,
+      status: 200,
+      json: {
+        status: 'ok',
+        changed: true,
+        order: {
+          order_id: orderId,
+          shop: 'Shop_A',
+          oms_status: isReturn ? 'RETURN' : 'PENDING',
+          shipping_status: isReturn ? 'LOGISTICS_RETURN_PACKAGE_RECEIVED' : 'LOGISTICS_PACKAGED'
+        }
+      }
+    });
+    await confirmP;
+    assert.equal(h.scanner.getState().mutating, false);
+    assert.equal(h.rafCallbacks.length, 1, `${scenario} mutation completion after cooldown MUST resume live camera RAF loop`);
+  }
+
+  // 11.13: Remote lookup AbortSignal + resolveToken isolation across view teardown/re-entry (P2-F16-01)
+  {
+    const lookupDef = createDeferredPromise();
+    const s1 = makeTrackedStream('abort-11.13');
+    let capturedSignal = null;
+    const h = makeHarness({
+      navigator: { mediaDevices: { getUserMedia: async () => s1.stream } },
+      apiRequest: async (method, reqPath, opts) => {
+        if (method === 'GET' && reqPath === '/api/v1/orders') {
+          capturedSignal = opts && opts.signal;
+          return lookupDef.promise;
+        }
+        return { ok: false, status: 404, json: {} };
+      }
+    });
+    await h.scanner.startCamera();
+    h.mockDOM.getElementById('scan-page-input').value = 'SN_REMOTE_ABORT';
+    h.scanner.manualSubmit();
+    assert.ok(capturedSignal, 'resolveAndExecute remote GET probe must pass AbortSignal');
+    assert.equal(capturedSignal.aborted, false);
+
+    h.viewEl.style.display = 'none';
+    h.mockWindow.state.activeView = 'view-order-list';
+    h.scanner.teardown();
+    assert.equal(capturedSignal.aborted, true, 'teardownOnViewSwitch must abort pending resolve GET probe');
+
+    lookupDef.resolve({
+      ok: true,
+      status: 200,
+      json: { data: [{ order_id: 'ord_stale', order_sn: 'SN_REMOTE_ABORT', shop: 'Shop_A', oms_status: 'PENDING', shipping_status: 'READY_TO_SHIP' }] }
+    });
+    await Promise.resolve();
+    await Promise.resolve();
+    assert.equal(h.scanner.getState().currentResolvedOrder, null, 'Stale remote resolve after teardown must not populate resolved order');
+    assert.equal(h.scanner.getState().pendingAction, null, 'Stale remote resolve after teardown must not arm pendingAction');
   }
 });
 
@@ -2018,6 +2219,7 @@ test('R39-SUITE-12: Executable P1-04 Auth Boot, Teardown Wiring, Byte Parity & 5
       requestAnimationFrame: () => 1,
       navigator: { mediaDevices: { getUserMedia: async () => tracked.stream } },
       URL: globalThis.URL,
+      AbortController: globalThis.AbortController,
       Date: globalThis.Date,
       Math: globalThis.Math,
       console: globalThis.console,
