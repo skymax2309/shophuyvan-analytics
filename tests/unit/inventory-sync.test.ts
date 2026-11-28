@@ -3047,4 +3047,79 @@ describe('R39 Criterion A: Pool Runtime Activation Gate & Invariant Enforcement'
       raw.close();
     }
   });
+
+  it('Slice 1C Round 2: excludes/retires all 6 stale statuses, handles >60 D1 batch statements, counts retired explicit variants & enforces CAS against concurrent combo v2', async () => {
+    const raw = new DatabaseSync(':memory:');
+    const dir = new URL('../../services/app/migrations/', import.meta.url);
+    for (const file of readdirSync(dir).filter(f => f.endsWith('.sql')).sort()) raw.exec(readFileSync(new URL(file, dir), 'utf8'));
+    raw.exec(`INSERT INTO shops(id, channel, shop_id, shop_name, created_at, updated_at) VALUES ('s2', 'shopee', 'sp-r2', 'Shopee R2', 1, 1);`);
+    const insInv = raw.prepare("INSERT INTO inventory(id, sku, product_name, stock_quantity, reserved_quantity, updated_at) VALUES (?, ?, ?, 10, 0, 1)");
+    for (let i = 1; i <= 25; i++) insInv.run(`ib${i}`, `SKU_B_${i}`, `Batch ${i}`);
+    insInv.run('i-race', 'SKU_RACE', 'Race Master');
+    insInv.run('i-combo', 'SKU_COMBO_R2', 'Combo Master');
+
+    const db = createD1(raw);
+    const service = new SkuMappingService();
+    try {
+      const products: any[] = [];
+      for (let i = 1; i <= 25; i++) {
+        products.push({ externalItemId: String(1000 + i), externalVariantId: '1', externalSku: `SKU_B_${i}`, title: `B ${i}`, variantName: null, price: 10000, stockQuantity: 5, stockSource: 'SHOPEE_AVAILABLE', status: 'NORMAL' });
+      }
+      const staleStatuses = ['DELETED', 'REMOVED', 'BANNED', 'STOPPED', 'UNLISTED', 'ARCHIVED'];
+      staleStatuses.forEach((st, idx) => {
+        products.push({ externalItemId: String(2000 + idx), externalVariantId: '1', externalSku: 'SKU_B_1', title: `Stale ${st}`, variantName: null, price: 10000, stockQuantity: 0, stockSource: 'SHOPEE_AVAILABLE', status: st });
+      });
+      products.push({ externalItemId: '3001', externalVariantId: '1', externalSku: 'SKU_B_1', title: 'Retired Row', variantName: null, price: 10000, stockQuantity: 0, stockSource: 'SHOPEE_AVAILABLE', status: 'NORMAL' });
+
+      await service.saveCatalogPage(db, { channelId: 'shopee', shopId: 'sp-r2', hasMore: false, products }, { operationId: 'r2-seed', expectedRevision: 0, cursor: null });
+      raw.prepare("UPDATE inventory_catalog_variants SET retired_at = 5000 WHERE channel = 'shopee' AND shop_id = 'sp-r2' AND item_id = '3001'").run();
+
+      const res = await service.autoActivateExactCatalogMappings(db, { channel: 'shopee', shopId: 'sp-r2' }, 'owner-r2');
+      assert.equal(res.activatedCount, 25, '75 statements (>60 CHUNK_STMTS) must flush cleanly across D1 batches');
+      assert.equal(res.skippedStaleCount, 6);
+
+      const listed = await service.listCatalogVariants(db, { channel: 'shopee', shopId: 'sp-r2', limit: 50 });
+      for (const [idx, st] of staleStatuses.entries()) {
+        const found = listed.items.find((x: any) => x.externalItemId === String(2000 + idx));
+        assert.equal(found?.mappingState, 'STALE', `${st} must map to STALE`);
+        assert.equal(found?.isStale, true);
+      }
+      const retiredRes = await service.retireStaleCatalogVariants(db, { channel: 'shopee', shopId: 'sp-r2', includeInactiveStatus: true }, 'owner-r2');
+      assert.equal(retiredRes.retiredCount, 6);
+
+      const expRet = await service.autoActivateExactCatalogMappings(db, { channel: 'shopee', shopId: 'sp-r2', variants: [{ itemId: '3001', variantId: '1' }] }, 'owner-r2');
+      assert.equal(expRet.activatedCount, 0);
+      assert.equal(expRet.skippedStaleCount, 1);
+
+      // CAS race test: draft v1 read, then concurrent v2 combo saved before db.batch executes
+      await service.saveCatalogPage(db, {
+        channelId: 'shopee', shopId: 'sp-r2', hasMore: false,
+        products: [{ externalItemId: '4001', externalVariantId: '1', externalSku: 'SKU_RACE', title: 'Race Item', variantName: null, price: 20000, stockQuantity: 3, stockSource: 'SHOPEE_AVAILABLE', status: 'NORMAL' }],
+      }, { operationId: 'r2-race', expectedRevision: 1, cursor: null });
+      await service.saveVariantRecipe(db, {
+        channel: 'shopee', shopId: 'sp-r2', itemId: '4001', variantId: '1', expectedVersion: 0, operationId: 'v1-race', components: [{ masterSku: 'SKU_RACE', quantity: 1 }],
+      }, 'admin');
+
+      let injected = false;
+      const raceDb: D1Database = {
+        prepare: (sql: string) => db.prepare(sql),
+        dump: () => db.dump(),
+        exec: (sql: string) => db.exec(sql),
+        batch: async (stmts: D1PreparedStatement[]) => {
+          if (!injected) {
+            injected = true;
+            await service.saveVariantRecipe(db, {
+              channel: 'shopee', shopId: 'sp-r2', itemId: '4001', variantId: '1', expectedVersion: 1, operationId: 'v2-combo-concurrent', components: [{ masterSku: 'SKU_COMBO_R2', quantity: 2 }],
+            }, 'admin');
+          }
+          return db.batch(stmts);
+        },
+      };
+      const raceRes = await service.autoActivateExactCatalogMappings(raceDb, { channel: 'shopee', shopId: 'sp-r2', variants: [{ itemId: '4001', variantId: '1' }] }, 'owner-r2');
+      assert.equal(raceRes.activatedCount, 0, 'SQL CAS must block stale v1 promotion after concurrent combo v2 save');
+      assert.equal(raw.prepare("SELECT 1 FROM inventory_active_recipe_versions WHERE item_id = '4001'").get(), undefined);
+    } finally {
+      raw.close();
+    }
+  });
 });

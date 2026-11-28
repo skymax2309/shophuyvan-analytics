@@ -1578,6 +1578,50 @@ try {
         });
       }
 
+      if (pathname === '/api/v1/inventory/recipes/auto-activate-exact' && method === 'POST') {
+        return route.fulfill({
+          status: 200,
+          contentType: 'application/json',
+          body: JSON.stringify({
+            success: true,
+            data: { activatedCount: 1, unmatchedCount: 0, skippedDraftComboCount: 0, skippedStaleCount: 0, hasMore: false }
+          })
+        });
+      }
+
+      if (pathname === '/api/v1/inventory/pools' && method === 'GET') {
+        return route.fulfill({
+          status: 200,
+          contentType: 'application/json',
+          body: JSON.stringify({
+            success: true,
+            data: { items: [{ id: 'pool-nha', name: 'KHO NHÀ', activationState: 'DRAFT' }], nextCursor: null }
+          })
+        });
+      }
+
+      if (pathname === '/api/v1/inventory/pool-allocations' && method === 'GET') {
+        return route.fulfill({
+          status: 200,
+          contentType: 'application/json',
+          body: JSON.stringify({
+            success: true,
+            data: { physical: 10, reserved: 1, allocated: 6, unallocatedPhysical: 4, unallocatedReserved: 1, unallocatedAvailable: 3, allocations: [{ poolId: 'pool-nha', quantity: 6, reserved: 0 }] }
+          })
+        });
+      }
+
+      if (pathname === '/api/v1/inventory/recipes/preview' && method === 'POST') {
+        return route.fulfill({
+          status: 200,
+          contentType: 'application/json',
+          body: JSON.stringify({
+            success: true,
+            data: { scope: 'TOTAL', state: 'READY', requestedSets: 1, sellableSets: 5, canFulfillFromTotal: true, components: [{ masterSku: 'H148_DEN', productName: 'Giày Đen', quantity: 1, requiredQuantity: 1, available: 5, sellableSets: 5, state: 'READY' }] }
+          })
+        });
+      }
+
       // --- 3. TikTok Bridge Routes ---
       const mapSession = (s) => {
         if (!s) return { status: 'NOT_CONNECTED', storedStatus: 'NOT_CONNECTED', effectiveStatus: 'NOT_CONNECTED' };
@@ -2374,6 +2418,46 @@ try {
     }));
     if (mobCatalog.listCount !== 1 || mobCatalog.autoBtnCount !== 1 || mobCatalog.tableCount !== 0 || mobCatalog.scrollWidth > 392) {
       fail(`mobile catalog 390px subtab check failed: ${JSON.stringify(mobCatalog)}`);
+    }
+
+    await page.click('#r35-btn-catalog-auto-activate');
+    await page.waitForSelector('#r35-catalog-notice', { timeout: 5000 });
+    const autoBtnNotice = await page.textContent('#r35-catalog-notice');
+    if (!String(autoBtnNotice || '').includes('Đã tự động khớp')) {
+      fail(`mobile auto-activate button click did not show expected notice: ${autoBtnNotice}`);
+    }
+
+    await page.evaluate(async () => {
+      if (window.OmiHubWarehouseInventory?.setWorkspace) {
+        await window.OmiHubWarehouseInventory.setWorkspace('pools');
+        await window.OmiHubWarehouseInventory.loadPoolAllocations?.('H148_DEN');
+      }
+    });
+    await page.waitForSelector('#r35-pool-allocations-mobile-list', { state: 'attached', timeout: 5000 });
+    const mobPools = await page.evaluate(() => ({
+      listCount: document.querySelectorAll('#r35-pool-allocations-mobile-list').length,
+      tableCount: document.querySelectorAll('#r35-pools-workspace-panel table').length,
+      scrollWidth: document.documentElement.scrollWidth,
+    }));
+    if (mobPools.listCount !== 1 || mobPools.tableCount !== 0 || mobPools.scrollWidth > 392) {
+      fail(`mobile pools 390px subtab check failed: ${JSON.stringify(mobPools)}`);
+    }
+
+    await page.evaluate(async () => {
+      if (window.OmiHubWarehouseInventory?.setWorkspace) {
+        await window.OmiHubWarehouseInventory.setWorkspace('recipes');
+        window.OmiHubWarehouseInventory.updateRecipeRow?.(0, 'masterSku', 'H148_DEN');
+        await window.OmiHubWarehouseInventory.previewRecipe?.();
+      }
+    });
+    await page.waitForSelector('#r35-recipe-picklist-mobile-list', { state: 'attached', timeout: 5000 });
+    const mobRecipes = await page.evaluate(() => ({
+      listCount: document.querySelectorAll('#r35-recipe-picklist-mobile-list').length,
+      tableCount: document.querySelectorAll('#r35-recipes-workspace-panel table').length,
+      scrollWidth: document.documentElement.scrollWidth,
+    }));
+    if (mobRecipes.listCount !== 1 || mobRecipes.tableCount !== 0 || mobRecipes.scrollWidth > 392) {
+      fail(`mobile recipes 390px subtab check failed: ${JSON.stringify(mobRecipes)}`);
     }
 
     await page.setViewportSize({ width: 1366, height: 768 });

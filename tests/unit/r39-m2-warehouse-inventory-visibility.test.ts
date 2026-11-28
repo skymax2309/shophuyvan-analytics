@@ -4161,4 +4161,27 @@ test('TC-R39-INV-SLICE1C: mobile 390px renders 0 <table> across catalog/alerts/p
   const recipeHtml = hMob.getRootHtml();
   assert.ok(recipeHtml.includes('id="r35-recipe-picklist-mobile-list"'));
   assert.ok(!recipeHtml.includes('<table'), 'Mobile recipes picklist must render 0 <table>');
+
+  // Round 2 checks: desktop hides activate on STALE drafts, quickCreate sends createOnly & CSS covers 1024px tablet
+  assert.ok(apiCalls.some(c => c.method === 'POST' && c.url === '/api/v1/inventory/products' && c.body?.createOnly === true));
+  const hDesk = createHarness(async (method, url) => {
+    if (method === 'GET' && url === '/api/v1/shops') return { status: 200, ok: true, json: { success: true, data: [{ channel: 'tiktok', shop_id: 'tt-shop-1', shop_name: 'TikTok Huy Vân' }] } };
+    if (method === 'GET' && url.startsWith('/api/v1/inventory/catalog?')) return { status: 200, ok: true, json: { success: true, data: { items: [{ externalItemId: '909', externalVariantId: '9', externalSku: 'SKU-OK', mappingState: 'STALE', isStale: true, draftVersion: 2, title: 'Ngừng bán', changedAt: 1700000000000 }], nextCursor: null } } };
+    return { status: 200, ok: true, json: { success: true, data: { items: [], total: 0, tabCounts: { all: 0, active: 0, warning: 0, out: 0, hidden: 0 } } } };
+  }, { windowOverrides: { innerWidth: 1366 } });
+  await hDesk.controller.init();
+  await hDesk.controller.setWorkspace('catalog');
+  assert.ok(!hDesk.getRootHtml().includes('data-action="activate-recipe"'));
+  const cssSrc = fs.readFileSync(new URL('../../apps/fe/css/r35-erp-mobile.css', import.meta.url), 'utf8');
+  assert.ok(/@media \(max-width: 1024px\)[\s\S]*\.shv-sub-mobile-list/.test(cssSrc));
+
+  const hConflict = createHarness(async (method, url) => {
+    if (method === 'POST' && url === '/api/v1/inventory/products') return { status: 409, ok: false, json: { success: false, error: { code: 'CONFLICT' } } };
+    if (method === 'POST' && url === '/api/v1/inventory/recipes/auto-activate-exact') return { status: 200, ok: true, json: { success: true, data: { activatedCount: 1 } } };
+    return { status: 200, ok: true, json: { success: true, data: { items: [], total: 0, tabCounts: { all: 0, active: 0, warning: 0, out: 0, hidden: 0 } } } };
+  }, { windowOverrides: { innerWidth: 390 } });
+  await hConflict.controller.init();
+  await hConflict.controller.setWorkspace('catalog');
+  await hConflict.controller.quickCreateCatalogSku('tiktok', 'tt-shop-1', '902', '2', 'SKU-EXISTS', 'Existed', 10000);
+  assert.ok(hConflict.getRootHtml().includes('giữ nguyên tồn kho hiện tại'));
 });

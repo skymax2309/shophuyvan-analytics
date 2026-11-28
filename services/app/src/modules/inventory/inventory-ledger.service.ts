@@ -355,6 +355,7 @@ export interface UpsertProductInput {
   readonly weightG?: number;
   readonly leadTimeDays?: number;
   readonly safetyBuffer?: number;
+  readonly createOnly?: boolean;
   readonly operatorId: string;
 }
 
@@ -2039,6 +2040,84 @@ export class InventoryLedgerService {
     const now = Date.now();
     const invId = `inv_${cleanSku}`;
     const prodId = `prod_${cleanSku}`;
+
+    if (input.createOnly === true) {
+      const existing = await db
+        .prepare('SELECT sku FROM inventory WHERE sku = ?')
+        .bind(cleanSku)
+        .first<{ sku: string }>();
+      if (existing) {
+        throw new InventoryLedgerError('SKU_ALREADY_EXISTS', 409, `SKU ${cleanSku} already exists in physical inventory.`);
+      }
+
+      const createInvStmt = db.prepare(`
+        INSERT OR IGNORE INTO inventory (
+          id, sku, barcode, product_name, shelf_location,
+          stock_quantity, reserved_quantity, min_stock_alert,
+          cost_price, selling_price, updated_at
+        ) VALUES (?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?)
+      `).bind(
+        invId,
+        cleanSku,
+        input.barcode ?? null,
+        cleanName,
+        input.shelfLocation || 'A-01',
+        input.stockQuantity ?? 0,
+        input.minStockAlert ?? 10,
+        input.costPrice ?? 0,
+        input.sellingPrice ?? 0,
+        now
+      );
+
+      const createProdStmt = db.prepare(`
+        INSERT OR IGNORE INTO inventory_products (
+          id, sku, parent_sku, variant_name, category_tag,
+          status, unit_price, cost_price, weight_g,
+          lead_time_days, safety_buffer, updated_at
+        )
+        SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
+        WHERE EXISTS (
+          SELECT 1 FROM inventory i
+          WHERE i.sku = ? AND i.id = ? AND i.updated_at = ?
+        )
+      `).bind(
+        prodId,
+        cleanSku,
+        input.parentSku ?? null,
+        input.variantName ?? null,
+        input.categoryTag ?? null,
+        input.status || 'ACTIVE',
+        input.sellingPrice ?? 0,
+        input.costPrice ?? 0,
+        input.weightG ?? 0,
+        input.leadTimeDays ?? 7,
+        input.safetyBuffer ?? 5,
+        now,
+        cleanSku,
+        invId,
+        now
+      );
+
+      try {
+        const results = await db.batch([createInvStmt, createProdStmt]);
+        const insertedInv = Number((results[0] as any)?.meta?.changes ?? 0);
+        if (insertedInv === 0) {
+          throw new InventoryLedgerError('SKU_ALREADY_EXISTS', 409, `SKU ${cleanSku} already exists in physical inventory.`);
+        }
+      } catch (err: unknown) {
+        if (err instanceof InventoryLedgerError) throw err;
+        if (isMissingTableError(err)) {
+          throw new InventoryLedgerError(
+            'MIGRATION_0009_REQUIRED',
+            503,
+            'Migration 0009 (stock_movements_ledger & inventory_products) is required before any inventory write operation.'
+          );
+        }
+        throw err;
+      }
+
+      return { success: true, sku: cleanSku };
+    }
 
     const invQuery = `
       INSERT INTO inventory (

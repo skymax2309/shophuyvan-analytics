@@ -1330,20 +1330,17 @@ export function createTikTokInternalBridgeRoutes(deps: TikTokInternalBridgeRoute
       const saved=await catalogService.saveCatalogPage(db,page,{
         operationId:'catalog-page:'+String(checkpoint.revision+1),expectedRevision:checkpoint.revision,cursor:checkpoint.nextCursor,
       });
-      let autoActivated:Awaited<ReturnType<typeof catalogService.autoActivateExactCatalogMappings>>|null=null;
-      if(!saved.replayed&&page.products.length>0){
-        try{
-          autoActivated=await catalogService.autoActivateExactCatalogMappings(
+      let autoActivated: Awaited<ReturnType<typeof catalogService.autoActivateCatalogPageMappings>> | null = null;
+      if (!saved.replayed && page.products.length > 0) {
+        try {
+          autoActivated = await catalogService.autoActivateCatalogPageMappings(
             db,
-            {
-              channel:'tiktok',
-              shopId:body.shopId,
-              variants:page.products.map(p=>({itemId:p.externalItemId,variantId:p.externalVariantId})),
-              limit:Math.min(200,Math.max(1,page.products.length)),
-            },
+            'tiktok',
+            body.shopId,
+            page.products,
             'tiktok_catalog_collector'
           );
-        }catch{
+        } catch {
           // Auto-activation is additive; never fail a committed catalog page save.
         }
       }

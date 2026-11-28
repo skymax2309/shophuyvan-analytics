@@ -1474,4 +1474,89 @@ describe('R35 Phase B — Sales Analytics & Warehouse Inventory SSOT Ledger', ()
       rawDb.close();
     }
   });
+
+  it('Slice 1C Round 2: POST /catalog/sync-page chunks >200 variants & POST /products createOnly prevents stock reset on conflict', async () => {
+    const rawDb = buildTestDb();
+    const d1 = createD1(rawDb);
+    const ledger = new InventoryLedgerService();
+    const mappingSvc = new SkuMappingService();
+    const invSvc = new InventoryService(ledger, mappingSvc);
+
+    rawDb.exec(`
+      INSERT INTO shops (id, shop_id, channel, shop_name, auth_status, created_at, updated_at)
+      VALUES ('s-sp2', 'sp-205', 'shopee', 'Shopee 205', 'ACTIVE', 1000, 1000);
+      INSERT INTO inventory (id, sku, product_name, shelf_location, stock_quantity, reserved_quantity, cost_price, min_stock_alert, updated_at)
+      VALUES
+        ('inv-c1', 'SKU_CHUNK_1', 'Chunk First', 'A-01', 42, 0, 15000, 5, 1000),
+        ('inv-c2', 'SKU_CHUNK_205', 'Chunk Tail', 'A-02', 18, 0, 12000, 5, 1000);
+    `);
+
+    const bigProducts = Array.from({ length: 205 }, (_, idx) => {
+      const n = idx + 1;
+      const extSku = n === 1 ? 'SKU_CHUNK_1' : n === 205 ? 'SKU_CHUNK_205' : `SKU_MISS_${n}`;
+      return {
+        externalItemId: String(50000 + n),
+        externalVariantId: '1',
+        externalSku: extSku,
+        title: `Variant ${n}`,
+        variantName: null,
+        price: 55000,
+        stockQuantity: 10,
+        stockSource: 'SHOPEE_AVAILABLE',
+        status: 'NORMAL',
+      };
+    });
+
+    const app = new Hono<any>();
+    app.use('*', async (c, next) => {
+      c.set('staffClaims', { sub: 'owner-1', role: 'ADMIN', allowedShopIds: ['*'] });
+      await next();
+    });
+    app.route('/api/v1/inventory', createInventoryRoutes({
+      ledgerService: ledger,
+      inventoryService: invSvc,
+      skuMappingService: mappingSvc,
+      connectorRegistry: {
+        has: (ch: string) => ch === 'shopee',
+        resolve: () => ({ fetchProducts: async () => ({ channelId: 'shopee', shopId: 'sp-205', hasMore: false, products: bigProducts }) }),
+      } as any,
+      resolveCatalogAuth: async (_c, q) => ({ channelId: q.channel, shopId: q.shopId, credentials: { channelId: q.channel, shopId: q.shopId } } as any),
+      enforceRbac: () => {},
+      isForbiddenError: () => false,
+    }));
+
+    try {
+      const syncRes = await app.request('/api/v1/inventory/catalog/sync-page', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ channel: 'shopee', shopId: 'sp-205', expectedRevision: 0 }),
+      }, { DB: d1 });
+      assert.equal(syncRes.status, 200);
+      const syncJson = (await syncRes.json() as any).data;
+      assert.equal(syncJson.autoActivated.scannedCount, 205);
+      assert.equal(syncJson.autoActivated.activatedCount, 2, 'Both chunk 1 (1) and chunk 2 (205) must activate');
+
+      // P1-04: createOnly: true returns 409 SKU_ALREADY_EXISTS and preserves existing stock_quantity & cost_price
+      const conflictRes = await app.request('/api/v1/inventory/products', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          sku: 'SKU_CHUNK_1',
+          productName: 'Attempt Reset',
+          stockQuantity: 0,
+          costPrice: 0,
+          minStockAlert: 5,
+          createOnly: true,
+        }),
+      }, { DB: d1 });
+      assert.equal(conflictRes.status, 409);
+      const errBody = await conflictRes.json() as any;
+      assert.equal(errBody?.error?.details?.inventoryCode, 'SKU_ALREADY_EXISTS');
+      const rowAfter = rawDb.prepare("SELECT stock_quantity, cost_price FROM inventory WHERE sku = 'SKU_CHUNK_1'").get() as any;
+      assert.equal(rowAfter.stock_quantity, 42);
+      assert.equal(rowAfter.cost_price, 15000);
+    } finally {
+      rawDb.close();
+    }
+  });
 });

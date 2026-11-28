@@ -693,19 +693,10 @@ export function createInventoryRoutes(deps: InventoryRouteDeps) {
     const saved=await skuMappingService.saveCatalogPage(db,page,{
       operationId:'catalog-page:'+String(expectedRevision+1),expectedRevision,cursor:checkpoint.nextCursor,
     });
-    let autoActivated:Awaited<ReturnType<typeof skuMappingService.autoActivateExactCatalogMappings>>|null=null;
+    let autoActivated:Awaited<ReturnType<typeof skuMappingService.autoActivateCatalogPageMappings>>|null=null;
     if(!saved.replayed&&page.products.length>0){
       try{
-        autoActivated=await skuMappingService.autoActivateExactCatalogMappings(
-          db,
-          {
-            channel,
-            shopId,
-            variants:page.products.map(p=>({itemId:p.externalItemId,variantId:p.externalVariantId})),
-            limit:Math.min(200,Math.max(1,page.products.length)),
-          },
-          actor
-        );
+        autoActivated=await skuMappingService.autoActivateCatalogPageMappings(db,channel,shopId,page.products,actor);
       }catch{
         // Auto-activation is additive; never fail a committed catalog page save.
       }

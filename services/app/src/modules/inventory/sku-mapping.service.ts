@@ -156,12 +156,16 @@ function recipeStorageError(err: unknown): never {
 
 const STALE_MARKETPLACE_STATUSES = new Set([
   'DELETED',
+  'REMOVED',
   'SELLER_DELETE',
   'SHOPEE_DELETE',
   'BANNED',
+  'STOPPED',
   'SUSPENDED',
   'INACTIVE',
   'DEACTIVATED',
+  'UNLISTED',
+  'ARCHIVED',
   'RETIRED',
   'STALE',
 ]);
@@ -169,6 +173,11 @@ const STALE_MARKETPLACE_STATUSES = new Set([
 function isStaleMarketplaceStatus(status: unknown): boolean {
   if (typeof status !== 'string') return false;
   return STALE_MARKETPLACE_STATUSES.has(status.trim().toUpperCase());
+}
+
+function buildStaleCatalogStatusExclusionSql(alias: string): string {
+  const list = Array.from(STALE_MARKETPLACE_STATUSES).map((s) => `'${s}'`).join(',');
+  return `UPPER(TRIM(COALESCE(json_extract(${alias}.content_json, '$.status'), ''))) NOT IN (${list})`;
 }
 
 export class SkuMappingService {
@@ -480,8 +489,8 @@ export class SkuMappingService {
       `).bind(...scopeBinds).first<{ cnt: number }>();
       const baseAlreadyActiveCount = Number(activeCountRow?.cnt ?? 0);
 
-      const staleSqlList = Array.from(STALE_MARKETPLACE_STATUSES).map(s => `'${s}'`).join(',');
-      const staleSqlExclusion = `UPPER(TRIM(COALESCE(json_extract(c.content_json, '$.status'), ''))) NOT IN (${staleSqlList})`;
+      const staleSqlExclusion = buildStaleCatalogStatusExclusionSql('c');
+      const scopeLabel = channel && shopId ? `${channel}:${shopId}` : (channel || 'ALL');
       const skuTrimExpr = "CASE WHEN json_type(c.content_json, '$.externalSku') = 'text' THEN TRIM(json_extract(c.content_json, '$.externalSku')) ELSE NULL END";
 
       let unmatchedCount = 0;
@@ -498,7 +507,7 @@ export class SkuMappingService {
 
       if (explicitVariants) {
         const explicitRows = (await db.prepare(`
-          SELECT c.channel, c.shop_id, c.item_id, c.variant_id, c.content_json,
+          SELECT c.channel, c.shop_id, c.item_id, c.variant_id, c.content_json, c.retired_at,
                  mi.sku AS matched_master_sku,
                  a.recipe_version_id AS active_recipe_version_id,
                  (SELECT MAX(r.version) FROM inventory_variant_recipe_versions r
@@ -512,14 +521,13 @@ export class SkuMappingService {
           LEFT JOIN inventory mi ON mi.sku = ${skuTrimExpr}
           LEFT JOIN inventory_active_recipe_versions a
             ON a.channel = c.channel AND a.shop_id = c.shop_id AND a.item_id = c.item_id AND a.variant_id = c.variant_id
-          WHERE c.retired_at IS NULL
           ORDER BY c.item_id, c.variant_id
         `).bind(JSON.stringify(explicitVariants), channel, shopId).all<{
-          channel: string; shop_id: string; item_id: string; variant_id: string; content_json: string;
+          channel: string; shop_id: string; item_id: string; variant_id: string; content_json: string; retired_at: number | null;
           matched_master_sku: string | null; active_recipe_version_id: string | null; max_ver: number | null;
         }>()).results ?? [];
 
-        const actionRes = await this.executeExactMatchBatch(db, explicitRows, actor);
+        const actionRes = await this.executeExactMatchBatch(db, explicitRows, actor, scopeLabel);
         return {
           channel,
           shopId,
@@ -607,7 +615,7 @@ export class SkuMappingService {
       skippedDraftComboCount = Number(customDraftRow?.cnt ?? 0);
 
       const actionableRows = (await db.prepare(`
-        SELECT c.channel, c.shop_id, c.item_id, c.variant_id, c.content_json,
+        SELECT c.channel, c.shop_id, c.item_id, c.variant_id, c.content_json, c.retired_at,
                mi.sku AS matched_master_sku,
                a.recipe_version_id AS active_recipe_version_id,
                (SELECT MAX(r.version) FROM inventory_variant_recipe_versions r
@@ -621,13 +629,13 @@ export class SkuMappingService {
         ORDER BY c.channel, c.shop_id, c.item_id, c.variant_id
         LIMIT ?
       `).bind(...scopeBinds, limit + 1).all<{
-        channel: string; shop_id: string; item_id: string; variant_id: string; content_json: string;
+        channel: string; shop_id: string; item_id: string; variant_id: string; content_json: string; retired_at: number | null;
         matched_master_sku: string | null; active_recipe_version_id: string | null; max_ver: number | null;
       }>()).results ?? [];
 
       const hasMore = actionableRows.length > limit;
       const slice = actionableRows.slice(0, limit);
-      const actionRes = await this.executeExactMatchBatch(db, slice, actor);
+      const actionRes = await this.executeExactMatchBatch(db, slice, actor, scopeLabel);
 
       return {
         channel,
@@ -650,13 +658,94 @@ export class SkuMappingService {
     }
   }
 
+  /**
+   * Runs 1:1 auto-activation across a synced catalog page (up to 500 variants)
+   * in chunks of at most 200 unique (itemId, variantId) pairs.
+   */
+  async autoActivateCatalogPageMappings(
+    db: D1Database,
+    channel: string,
+    shopId: string,
+    products: ReadonlyArray<{ externalItemId: string; externalVariantId: string }>,
+    actor: string
+  ) {
+    const ch = exactIdentifier(channel, 'channel');
+    const sid = exactIdentifier(shopId, 'shopId');
+    const deduped: Array<{ itemId: string; variantId: string }> = [];
+    const seen = new Set<string>();
+    for (const p of Array.isArray(products) ? products : []) {
+      const itemId = typeof p?.externalItemId === 'string' ? p.externalItemId.trim() : '';
+      const variantId = typeof p?.externalVariantId === 'string' ? p.externalVariantId.trim() : '';
+      if (!itemId || !variantId) continue;
+      const k = `${itemId}\u0000${variantId}`;
+      if (seen.has(k)) continue;
+      seen.add(k);
+      deduped.push({ itemId, variantId });
+    }
+    if (deduped.length === 0) {
+      return {
+        channel: ch,
+        shopId: sid,
+        scannedCount: 0,
+        activatedCount: 0,
+        alreadyActiveCount: 0,
+        unmatchedCount: 0,
+        skippedDraftComboCount: 0,
+        skippedStaleCount: 0,
+        hasMore: false,
+        unmatchedSample: [] as Array<{ channel: string; shopId: string; itemId: string; variantId: string; externalSku: string | null; title: string }>,
+      };
+    }
+
+    let scannedCount = 0;
+    let activatedCount = 0;
+    let alreadyActiveCount = 0;
+    let unmatchedCount = 0;
+    let skippedDraftComboCount = 0;
+    let skippedStaleCount = 0;
+    const unmatchedSample: Array<{ channel: string; shopId: string; itemId: string; variantId: string; externalSku: string | null; title: string }> = [];
+
+    for (let offset = 0; offset < deduped.length; offset += 200) {
+      const chunk = deduped.slice(offset, offset + 200);
+      const res = await this.autoActivateExactCatalogMappings(
+        db,
+        { channel: ch, shopId: sid, variants: chunk },
+        actor
+      );
+      scannedCount += res.scannedCount;
+      activatedCount += res.activatedCount;
+      alreadyActiveCount = res.alreadyActiveCount;
+      unmatchedCount += res.unmatchedCount;
+      skippedDraftComboCount += res.skippedDraftComboCount;
+      skippedStaleCount += res.skippedStaleCount;
+      for (const s of res.unmatchedSample) {
+        if (unmatchedSample.length >= 20) break;
+        unmatchedSample.push(s);
+      }
+    }
+
+    return {
+      channel: ch,
+      shopId: sid,
+      scannedCount,
+      activatedCount,
+      alreadyActiveCount,
+      unmatchedCount,
+      skippedDraftComboCount,
+      skippedStaleCount,
+      hasMore: false,
+      unmatchedSample,
+    };
+  }
+
   private async executeExactMatchBatch(
     db: D1Database,
     rows: ReadonlyArray<{
-      channel: string; shop_id: string; item_id: string; variant_id: string; content_json: string;
+      channel: string; shop_id: string; item_id: string; variant_id: string; content_json: string; retired_at?: number | null;
       matched_master_sku: string | null; active_recipe_version_id: string | null; max_ver: number | null;
     }>,
-    actor: string
+    actor: string,
+    scopeLabel: string = 'ALL'
   ): Promise<{
     activatedCount: number;
     unmatchedCount: number;
@@ -670,16 +759,19 @@ export class SkuMappingService {
     let skippedStaleCount = 0;
     const unmatchedSample: Array<{ channel: string; shopId: string; itemId: string; variantId: string; externalSku: string | null; title: string }> = [];
 
+    const candidateRows: Array<typeof rows[number]> = [];
     const variantUnits: Array<Array<{ stmt: D1PreparedStatement; tracksActivation: boolean }>> = [];
     const now = Date.now();
+    const staleCatSqlExclusion = buildStaleCatalogStatusExclusionSql('cat');
 
     for (const row of rows) {
-      if (row.active_recipe_version_id) continue;
       const parsed = JSON.parse(row.content_json);
-      if (isStaleMarketplaceStatus(parsed.status)) {
+      const isRetired = row.retired_at !== null && row.retired_at !== undefined;
+      if (isRetired || isStaleMarketplaceStatus(parsed.status)) {
         skippedStaleCount++;
         continue;
       }
+      if (row.active_recipe_version_id) continue;
       const extSku = typeof parsed.externalSku === 'string' ? parsed.externalSku.trim() : '';
       if (!extSku || !row.matched_master_sku) {
         unmatchedCount++;
@@ -695,16 +787,57 @@ export class SkuMappingService {
         }
         continue;
       }
+      candidateRows.push(row);
+    }
 
-      const key: VariantRecipeKey = {
-        channel: row.channel,
-        shopId: row.shop_id,
-        itemId: row.item_id,
-        variantId: row.variant_id,
-      };
+    const draftsByKey = new Map<string, { id: string; version: number; components: Array<{ masterSku: string; quantity: number }> }>();
+    const rowsWithDraft = candidateRows.filter((r) => r.max_ver !== null);
+    if (rowsWithDraft.length > 0) {
+      const draftLookup = rowsWithDraft.map((r) => ({
+        channel: r.channel,
+        shopId: r.shop_id,
+        itemId: r.item_id,
+        variantId: r.variant_id,
+        version: r.max_ver,
+      }));
+      const compRows = (await db.prepare(`
+        SELECT rv.id AS recipe_version_id, rv.channel, rv.shop_id, rv.item_id, rv.variant_id, rv.version,
+               rc.master_sku, rc.quantity
+        FROM json_each(?) j
+        JOIN inventory_variant_recipe_versions rv
+          ON rv.channel = json_extract(j.value, '$.channel')
+         AND rv.shop_id = json_extract(j.value, '$.shopId')
+         AND rv.item_id = json_extract(j.value, '$.itemId')
+         AND rv.variant_id = json_extract(j.value, '$.variantId')
+         AND rv.version = CAST(json_extract(j.value, '$.version') AS INTEGER)
+        LEFT JOIN inventory_variant_recipe_components rc ON rc.recipe_version_id = rv.id
+      `).bind(JSON.stringify(draftLookup)).all<{
+        recipe_version_id: string;
+        channel: string;
+        shop_id: string;
+        item_id: string;
+        variant_id: string;
+        version: number;
+        master_sku: string | null;
+        quantity: number | null;
+      }>()).results ?? [];
+      for (const cr of compRows) {
+        const k = `${cr.channel}\u0000${cr.shop_id}\u0000${cr.item_id}\u0000${cr.variant_id}`;
+        let entry = draftsByKey.get(k);
+        if (!entry) {
+          entry = { id: cr.recipe_version_id, version: Number(cr.version), components: [] };
+          draftsByKey.set(k, entry);
+        }
+        if (cr.master_sku !== null && cr.quantity !== null) {
+          entry.components.push({ masterSku: cr.master_sku, quantity: Number(cr.quantity) });
+        }
+      }
+    }
 
+    for (const row of candidateRows) {
       if (row.max_ver !== null) {
-        const draft = await this.readDraft(db, key, { version: row.max_ver });
+        const k = `${row.channel}\u0000${row.shop_id}\u0000${row.item_id}\u0000${row.variant_id}`;
+        const draft = draftsByKey.get(k);
         if (
           draft &&
           draft.components.length === 1 &&
@@ -717,8 +850,16 @@ export class SkuMappingService {
               INSERT OR IGNORE INTO inventory_active_recipe_versions (channel, shop_id, item_id, variant_id, recipe_version_id)
               SELECT r.channel, r.shop_id, r.item_id, r.variant_id, r.id
               FROM inventory_variant_recipe_versions r
+              JOIN inventory_catalog_variants cat
+                ON cat.channel = r.channel AND cat.shop_id = r.shop_id AND cat.item_id = r.item_id AND cat.variant_id = r.variant_id
               WHERE r.id = ?
                 AND r.channel = ? AND r.shop_id = ? AND r.item_id = ? AND r.variant_id = ?
+                AND cat.retired_at IS NULL
+                AND ${staleCatSqlExclusion}
+                AND r.version = (
+                  SELECT MAX(r2.version) FROM inventory_variant_recipe_versions r2
+                  WHERE r2.channel = r.channel AND r2.shop_id = r.shop_id AND r2.item_id = r.item_id AND r2.variant_id = r.variant_id
+                )
                 AND EXISTS (SELECT 1 FROM inventory_variant_recipe_components c JOIN inventory i ON i.sku = c.master_sku WHERE c.recipe_version_id = r.id)
             `).bind(draft.id, row.channel, row.shop_id, row.item_id, row.variant_id),
           }]);
@@ -741,9 +882,15 @@ export class SkuMappingService {
               SELECT 1 FROM inventory_variant_recipe_versions
               WHERE channel = ? AND shop_id = ? AND item_id = ? AND variant_id = ?
             )
+            AND EXISTS (
+              SELECT 1 FROM inventory_catalog_variants cat
+              WHERE cat.channel = ? AND cat.shop_id = ? AND cat.item_id = ? AND cat.variant_id = ?
+                AND cat.retired_at IS NULL AND ${staleCatSqlExclusion}
+            )
             AND EXISTS (SELECT 1 FROM inventory WHERE sku = ?)
           `).bind(
             recipeId, row.channel, row.shop_id, row.item_id, row.variant_id, opId, actor, now,
+            row.channel, row.shop_id, row.item_id, row.variant_id,
             row.channel, row.shop_id, row.item_id, row.variant_id,
             row.matched_master_sku
           ),
@@ -790,14 +937,13 @@ export class SkuMappingService {
     await flushPending();
 
     if (activatedCount > 0) {
-      const targetScope = rows[0] ? `${rows[0].channel}:${rows[0].shop_id}` : 'ALL';
       await db.prepare(`
         INSERT INTO audit_logs (id, operator_id, action, target_type, target_id, description, created_at)
         VALUES (?, ?, 'RECIPE_AUTO_ACTIVATE_EXACT', 'INVENTORY_RECIPE', ?, ?, ?)
       `).bind(
         `aud_recipe_auto_${now}_${crypto.randomUUID().slice(0, 6)}`,
         actor,
-        targetScope,
+        scopeLabel || 'ALL',
         `Auto-activated ${activatedCount} exact 1:1 SKU recipe(s)`,
         now
       ).run();
