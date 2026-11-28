@@ -268,7 +268,13 @@
     }
   }
 
-  function updateKeyboardViewportState() {
+  var keyboardCloseTimer = null;
+
+  function updateKeyboardViewportState(deferClose) {
+    if (keyboardCloseTimer) {
+      clearTimeout(keyboardCloseTimer);
+      keyboardCloseTimer = null;
+    }
     if (!document.body || !document.body.classList) return;
     if (computeShellSurface() !== 'mobile') {
       document.body.classList.remove('shv-keyboard-open');
@@ -282,6 +288,11 @@
     var vvCompressed = Boolean(vv && Number(window.innerHeight) > 0 && (Number(window.innerHeight) - Number(vv.height)) > 140);
     if (isTextInput || vvCompressed) {
       document.body.classList.add('shv-keyboard-open');
+    } else if (deferClose && document.body.classList.contains('shv-keyboard-open')) {
+      keyboardCloseTimer = setTimeout(function () {
+        keyboardCloseTimer = null;
+        updateKeyboardViewportState(false);
+      }, 120);
     } else {
       document.body.classList.remove('shv-keyboard-open');
     }
@@ -297,17 +308,21 @@
     if (typeof window.addEventListener === 'function') {
       window.addEventListener('resize', function () {
         syncShellSurface();
-        updateKeyboardViewportState();
+        updateKeyboardViewportState(false);
       });
       window.addEventListener('popstate', handleHashRouting);
     }
     if (window && window.visualViewport && typeof window.visualViewport.addEventListener === 'function') {
-      window.visualViewport.addEventListener('resize', updateKeyboardViewportState);
+      window.visualViewport.addEventListener('resize', function () {
+        updateKeyboardViewportState(false);
+      });
     }
     if (document && typeof document.addEventListener === 'function') {
-      document.addEventListener('focusin', updateKeyboardViewportState);
+      document.addEventListener('focusin', function () {
+        updateKeyboardViewportState(true);
+      });
       document.addEventListener('focusout', function () {
-        setTimeout(updateKeyboardViewportState, 60);
+        updateKeyboardViewportState(true);
       });
     }
   }
@@ -336,6 +351,9 @@
     if (target) {
       target.style.display = 'block';
       state.activeView = resolvedViewId;
+      if (document.body && typeof document.body.setAttribute === 'function') {
+        document.body.setAttribute('data-active-view', resolvedViewId);
+      }
     }
 
     var meta = resolveShellMeta(resolvedViewId);
@@ -468,6 +486,9 @@
       if (panel) {
         panel.style.display = 'block';
         state.activeView = initialView;
+        if (document.body && typeof document.body.setAttribute === 'function') {
+          document.body.setAttribute('data-active-view', initialView);
+        }
       }
       var titleEl = getElSafe('mobile-active-view-title');
       if (titleEl) {

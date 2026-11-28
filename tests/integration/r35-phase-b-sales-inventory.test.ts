@@ -1200,4 +1200,116 @@ describe('R35 Phase B — Sales Analytics & Warehouse Inventory SSOT Ledger', ()
     assert.equal((rawDb.prepare("SELECT stock_quantity FROM inventory WHERE sku = 'SKU-A1'").get() as any).stock_quantity, 20);
     assert.equal((rawDb.prepare("SELECT stock_quantity FROM inventory WHERE sku = 'SKU-A2'").get() as any).stock_quantity, 15);
   });
+
+  it('B5-SLICE1B: listProducts returns activePools + pool_balances; quickEditSku updates metadata, safe SKU rename, and Cach A multi-pool stock', async () => {
+    const rawDb = buildTestDb();
+    const d1 = createD1(rawDb);
+    const ledger = new InventoryLedgerService();
+    const now = Date.now();
+
+    rawDb.exec(`
+      INSERT INTO inventory_pools (id, name, operation_id, created_by, created_at)
+      VALUES
+        ('pool-nha', 'KHO NHÀ', 'op_p1', 'u_admin', ${now}),
+        ('pool-91', 'KHO 91/16', 'op_p2', 'u_admin', ${now + 1});
+      INSERT INTO shops (id, shop_id, channel, shop_name, auth_status, created_at, updated_at)
+      VALUES ('shop-1', 'shop-1', 'shopee', 'Shop 1', 'ACTIVE', ${now}, ${now});
+      INSERT INTO sku_channel_mappings (id, tenant_id, master_sku, shop_id, channel, external_item_id, external_sku, updated_at)
+      VALUES ('map-1', 't-1', 'OLD-SKU-1', 'shop-1', 'shopee', 'item-1', 'EXT-1', ${now});
+    `);
+
+    await ledger.upsertProduct(d1, {
+      sku: 'OLD-SKU-1',
+      productName: 'Tên cũ SP',
+      shelfLocation: 'A-01',
+      stockQuantity: 0,
+      minStockAlert: 5,
+      sellingPrice: 85000,
+      costPrice: 19000,
+    });
+    await ledger.upsertProduct(d1, {
+      sku: 'TAKEN-SKU',
+      productName: 'Đã tồn tại',
+      shelfLocation: 'B-01',
+      stockQuantity: 1,
+      minStockAlert: 2,
+      sellingPrice: 50000,
+      costPrice: 10000,
+    });
+
+    // Duplicate newSku rejected 409
+    await assert.rejects(
+      () => ledger.quickEditSku(d1, { sku: 'OLD-SKU-1', newSku: 'TAKEN-SKU', operatorId: 'u_admin' }),
+      /SKU_ALREADY_EXISTS/
+    );
+
+    // Increase + rename + update metadata & Cách A multi-pool: KHO 1 = 10, KHO 2 = 5, shared = 2 => total = 17
+    const r1 = await ledger.quickEditSku(d1, {
+      sku: 'OLD-SKU-1',
+      newSku: 'NEW-SKU-1',
+      productName: 'Tên mới SP 1',
+      shelfLocation: 'Kệ C-09',
+      minStockAlert: 8,
+      sellingPrice: 99000,
+      costPrice: 22000,
+      poolBalances: [
+        { poolId: 'pool-nha', quantity: 10 },
+        { poolId: 'pool-91', quantity: 5 },
+      ],
+      sharedQuantity: 2,
+      operatorId: 'u_admin',
+    });
+    assert.equal(r1.success, true);
+    assert.equal(r1.sku, 'NEW-SKU-1');
+    assert.equal(r1.renamed, true);
+
+    const invRow = rawDb.prepare("SELECT * FROM inventory WHERE sku = 'NEW-SKU-1'").get() as any;
+    assert.equal(invRow.product_name, 'Tên mới SP 1');
+    assert.equal(invRow.shelf_location, 'Kệ C-09');
+    assert.equal(invRow.min_stock_alert, 8);
+    assert.equal(invRow.selling_price, 99000);
+    assert.equal(invRow.cost_price, 22000);
+    assert.equal(invRow.stock_quantity, 17);
+    assert.equal(rawDb.prepare("SELECT master_sku FROM sku_channel_mappings WHERE id = 'map-1'").get().master_sku, 'NEW-SKU-1');
+
+    const listed = await ledger.listProducts(d1, { search: 'NEW-SKU-1' });
+    assert.equal(listed.activePools?.length, 2);
+    assert.equal(listed.items[0].pool_balances?.length, 2);
+
+    // Rebalance + zero pool-nha: KHO 1 = 0, KHO 2 = 8, shared = 0 => total = 8
+    const r2 = await ledger.quickEditSku(d1, {
+      sku: 'NEW-SKU-1',
+      poolBalances: [
+        { poolId: 'pool-nha', quantity: 0 },
+        { poolId: 'pool-91', quantity: 8 },
+      ],
+      sharedQuantity: 0,
+      operatorId: 'u_admin',
+    });
+    assert.equal(r2.sku, 'NEW-SKU-1');
+    assert.equal((rawDb.prepare("SELECT stock_quantity FROM inventory WHERE sku = 'NEW-SKU-1'").get() as any).stock_quantity, 8);
+    assert.equal(rawDb.prepare("SELECT quantity FROM inventory_pool_draft_balances WHERE master_sku = 'NEW-SKU-1' AND pool_id = 'pool-nha'").get(), undefined);
+    assert.equal((rawDb.prepare("SELECT quantity FROM inventory_pool_draft_balances WHERE master_sku = 'NEW-SKU-1' AND pool_id = 'pool-91'").get() as any).quantity, 8);
+
+    // Active reservation blocks rename (409 SKU_HAS_ACTIVE_RESERVATION)
+    rawDb.exec("UPDATE inventory SET reserved_quantity = 1 WHERE sku = 'NEW-SKU-1'");
+    await assert.rejects(
+      () => ledger.quickEditSku(d1, { sku: 'NEW-SKU-1', newSku: 'FAIL-RENAME', operatorId: 'u_admin' }),
+      /SKU_HAS_ACTIVE_RESERVATION/
+    );
+
+    // Invalid poolBalances rejects BEFORE renameSkuAtomically runs (no partial rename)
+    rawDb.exec("UPDATE inventory SET reserved_quantity = 0 WHERE sku = 'NEW-SKU-1'");
+    await assert.rejects(
+      () => ledger.quickEditSku(d1, {
+        sku: 'NEW-SKU-1',
+        newSku: 'SHOULD-NOT-RENAME',
+        poolBalances: [{ poolId: 'pool-nha', quantity: -1 }],
+        operatorId: 'u_admin',
+      }),
+      /INVALID_POOL_INPUT/
+    );
+    assert.ok(rawDb.prepare("SELECT sku FROM inventory WHERE sku = 'NEW-SKU-1'").get());
+    assert.equal(rawDb.prepare("SELECT sku FROM inventory WHERE sku = 'SHOULD-NOT-RENAME'").get(), undefined);
+  });
 });

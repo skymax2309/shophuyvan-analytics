@@ -19,6 +19,8 @@
       workspace: 'products',
       viewMode: 'grid',
       advancedOpen: false,
+      activePools: [],
+      quickEditAlloc: { sku: '', reserved: 0, pools: [], shared: 0, touchedPools: false },
       tab: 'all',
       search: '',
       category: 'all',
@@ -279,6 +281,7 @@
       owner_image_url: ownerImageUrl || null,
       imageSource: imageSource,
       image_source: imageSource,
+      poolBalances: Array.isArray(src.pool_balances) ? src.pool_balances : (Array.isArray(src.poolBalances) ? src.poolBalances : []),
     };
   }
 
@@ -636,6 +639,7 @@
         if (res && res.ok && res.json && res.json.data) {
           const data = res.json.data;
           const rawItems = Array.isArray(data.items) ? data.items : [];
+          if (Array.isArray(data.activePools)) state.activePools = data.activePools;
           state.products = rawItems.map(normalizeInventoryProduct);
           state.total = toFiniteNumber(data.total, state.products.length);
           const tc = data.tabCounts || {};
@@ -1346,6 +1350,111 @@
     };
   }
 
+  function hydrateQuickEditPools(s, p, req) {
+    const box = el('r35-edit-pools-box'), stEl = el('qe-input-stock');
+    const phys = toFiniteNumber(p.stockQuantity ?? p.stock_quantity, 0);
+    const resv = Math.max(0, toFiniteNumber(p.reservedQuantity ?? p.reserved_quantity, 0));
+    s.quickEditAlloc = { sku: p.sku, origStock: phys, reserved: resv, pools: [], shared: 0, touchedPools: false };
+    if (!box) return;
+    const map0 = {};
+    let sum0 = 0;
+    (p.poolBalances || []).forEach(b => { const q = Number(b.quantity || 0); map0[b.poolId] = q; sum0 += q; });
+    const draw = (m, sh, rv, tot) => {
+      if (tot !== undefined) s.quickEditAlloc.origStock = tot;
+      const has = getQuickEditPoolList(s).length > 0;
+      box.style.display = has ? 'block' : 'none';
+      box.innerHTML = has ? renderQuickEditPoolsHtml(s, m, sh, rv) : '';
+      if (has && stEl && tot !== undefined) stEl.value = tot;
+    };
+    draw(map0, Math.max(0, phys - resv - sum0), resv);
+    if (typeof req !== 'function') return;
+    req('GET', `/api/v1/inventory/pool-allocations?masterSku=${encodeURIComponent(p.sku)}`).then(r => {
+      const m = el('r35-modal-inventory-quick-edit'), o = el('r35-edit-orig-sku');
+      if (!r || !r.ok || !r.json || !r.json.data || !m || m.style.display === 'none' || (o && o.value) !== p.sku || s.quickEditAlloc.touchedPools) return;
+      const d = r.json.data, lm = {};
+      let lsum = 0;
+      (d.allocations || []).forEach(a => { const q = Number(a.quantity || 0); lm[a.poolId] = q; lsum += q; });
+      const lr = toFiniteNumber(d.reserved, resv), lp = toFiniteNumber(d.physical, phys);
+      draw(lm, Math.max(0, toFiniteNumber(d.unallocatedAvailable, lp - lr - lsum)), lr, lp);
+    }).catch(() => {});
+  }
+
+  function formatCardPoolChips(p) {
+    const pos = (Array.isArray(p && p.poolBalances) ? p.poolBalances : []).filter(b => b && Number(b.quantity) > 0);
+    return pos.length ? pos.map(b => `<span class="shv-sx-pool-chip">${escapeHtml(b.poolName || b.poolId)}: ${formatNum(b.quantity)}</span>`).join('') : '';
+  }
+
+  function getQuickEditPoolList(s) {
+    return Array.isArray(s.activePools) && s.activePools.length > 0 ? s.activePools : getActivePools(s);
+  }
+
+  function renderQuickEditPoolsHtml(s, allocMap, sharedQty, reservedQty) {
+    const mp = getQuickEditPoolList(s).map((p, i) => ({
+      id: p.id, name: p.name, inputId: `r35-edit-pool-qty-${i}`,
+      quantity: Math.max(0, toFiniteNumber(allocMap && allocMap[p.id], 0)),
+    }));
+    const prev = s.quickEditAlloc || {};
+    s.quickEditAlloc = {
+      sku: prev.sku || '', origStock: prev.origStock,
+      reserved: Math.max(0, toFiniteNumber(reservedQty, 0)),
+      pools: mp, shared: Math.max(0, toFiniteNumber(sharedQty, 0)), touchedPools: false,
+    };
+    const cells = mp.map((x, i) => `<div class="r35-form-group"><label class="r35-label" for="${x.inputId}">Kho ${i + 1} (${escapeHtml(x.name)})</label><input type="number" id="${x.inputId}" data-pool-id="${escapeHtml(x.id)}" class="r35-input shv-qe-pool-input" min="0" value="${x.quantity}" oninput="OmiHubInventory.syncQuickEditTotal('pool')" /></div>`);
+    cells.push(`<div class="r35-form-group"><label class="r35-label" for="r35-edit-shared-stock">Kho chung (chưa chia)</label><input type="number" id="r35-edit-shared-stock" class="r35-input" min="0" value="${s.quickEditAlloc.shared}" oninput="OmiHubInventory.syncQuickEditTotal('pool')" /></div>`);
+    const note = s.quickEditAlloc.reserved > 0 ? `<span>Đang giữ đơn: <strong>${formatNum(s.quickEditAlloc.reserved)}</strong></span>` : '<span>Cộng thẳng từng kho → Tổng tồn</span>';
+    return `<div class="shv-qe-pool-title"><span>🏬 Tồn kho theo từng kho</span>${note}</div><div class="shv-qe-grid-2">${cells.join('')}</div>`;
+  }
+
+  function readQuickEditPoolInputs(s) {
+    const qa = s.quickEditAlloc || { pools: [], reserved: 0, shared: 0 };
+    const entries = (qa.pools || []).map(mp => {
+      const inp = el(mp.inputId);
+      return { poolId: mp.id, quantity: inp ? Math.max(0, Math.trunc(toFiniteNumber(inp.value, mp.quantity))) : mp.quantity };
+    });
+    const shEl = el('r35-edit-shared-stock');
+    const shared = shEl ? Math.max(0, Math.trunc(toFiniteNumber(shEl.value, qa.shared))) : Math.max(0, toFiniteNumber(qa.shared, 0));
+    return { entries, shared, reserved: Math.max(0, toFiniteNumber(qa.reserved, 0)) };
+  }
+
+  function syncQuickEditTotal(s, src) {
+    const qa = s.quickEditAlloc || { pools: [], reserved: 0, shared: 0, touchedPools: false };
+    const { entries, shared, reserved } = readQuickEditPoolInputs(s);
+    const sum = entries.reduce((a, e) => a + e.quantity, 0), stEl = el('qe-input-stock'), shEl = el('r35-edit-shared-stock');
+    if (src === 'pool') { qa.touchedPools = true; if (stEl) stEl.value = String(sum + shared + reserved); }
+    else if (src === 'total' && stEl) {
+      const next = Math.max(0, Math.trunc(toFiniteNumber(stEl.value, 0)) - reserved - sum);
+      qa.shared = next;
+      if (shEl) shEl.value = String(next);
+    }
+  }
+
+  function buildQuickEditPayload(s) {
+    const v = id => { const n = el(id); return n ? n.value : ''; };
+    const origSku = String(v('r35-edit-orig-sku') || v('r35-edit-sku')).trim();
+    const typedSku = String(v('r35-edit-sku')).trim(), poolId = String(v('r35-edit-pool-id')).trim(), nm = String(v('r35-edit-name')).trim();
+    const stockVal = Number(v('qe-input-stock') || 0);
+    const payload = {
+      shelfLocation: String(v('r35-edit-location') || ''),
+      stockQuantity: stockVal,
+      sellingPrice: Number(v('r35-edit-price') || 0),
+      costPrice: Number(v('r35-edit-cost') || 0),
+      minStockAlert: Number(v('r35-edit-alert') || 0),
+    };
+    if (nm) payload.productName = nm;
+    if (typedSku && typedSku !== origSku) payload.newSku = typedSku;
+    const qa = s.quickEditAlloc || {}, hasUi = Array.isArray(qa.pools) && qa.pools.length > 0 && Boolean(el('r35-edit-shared-stock'));
+    const hasOrig = qa.origStock !== undefined && qa.origStock !== null;
+    const stockChanged = !hasOrig || stockVal !== Number(qa.origStock);
+    if (poolId && !qa.touchedPools) payload.poolId = poolId;
+    else if (hasUi && (qa.touchedPools || stockChanged)) {
+      const rd = readQuickEditPoolInputs(s);
+      payload.poolBalances = rd.entries;
+      payload.sharedQuantity = rd.shared;
+      payload.stockQuantity = rd.entries.reduce((a, e) => a + e.quantity, 0) + rd.shared + rd.reserved;
+    } else if (!qa.touchedPools && !stockChanged && hasOrig && Number(qa.origStock) < 0) delete payload.stockQuantity;
+    return { origSku, payload };
+  }
+
   window.OmiHubInventoryCoreState = {
     createInitialState,
     makeOperationId,
@@ -1380,6 +1489,13 @@
     resetRecipeTargetDraft,
     isCatalogEligibleShop,
     getShopCatalogKey,
+    formatCardPoolChips,
+    hydrateQuickEditPools,
+    getQuickEditPoolList,
+    renderQuickEditPoolsHtml,
+    readQuickEditPoolInputs,
+    syncQuickEditTotal,
+    buildQuickEditPayload,
     createApiActions,
   };
 })(typeof window !== 'undefined' ? window : globalThis);

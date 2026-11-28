@@ -291,10 +291,22 @@ export type ProductImageSource =
       readonly variantId?: string | null;
     };
 
+export interface ProductPoolBalanceItem {
+  readonly poolId: string;
+  readonly poolName: string;
+  readonly quantity: number;
+}
+
+export interface ActivePoolOption {
+  readonly id: string;
+  readonly name: string;
+}
+
 export interface ProductViewItem extends InventoryEntity {
   readonly owner_image_url?: string | null;
   readonly image_url?: string | null;
   readonly image_source?: ProductImageSource | null;
+  readonly pool_balances?: ReadonlyArray<ProductPoolBalanceItem>;
   readonly available_stock: number;
   readonly parent_sku?: string | null;
   readonly variant_name?: string | null;
@@ -316,6 +328,7 @@ export interface ListProductsParams {
 
 export interface ListProductsResult {
   readonly items: ReadonlyArray<ProductViewItem>;
+  readonly activePools?: ReadonlyArray<ActivePoolOption>;
   readonly total: number;
   readonly tabCounts: {
     readonly all: number;
@@ -1829,12 +1842,47 @@ export class InventoryLedgerService {
       }
     }
 
+    let activePools: ActivePoolOption[] = [];
+    const poolBalancesBySku = new Map<string, ProductPoolBalanceItem[]>();
+    try {
+      const poolRes = await db
+        .prepare('SELECT id, name FROM inventory_pools WHERE archived_at IS NULL ORDER BY created_at ASC, id ASC LIMIT 20')
+        .all<{ id: string; name: string }>();
+      activePools = (poolRes.results ?? [])
+        .filter((p) => p && typeof p.id === 'string' && typeof p.name === 'string')
+        .map((p) => ({ id: p.id, name: p.name }));
+      if (rawPageRows.length > 0 && activePools.length > 0) {
+        const skuKeys = JSON.stringify(rawPageRows.map((r) => r.sku));
+        const balRes = await db
+          .prepare(
+            `SELECT b.master_sku, b.pool_id, p.name AS pool_name, b.quantity
+             FROM json_each(?) k
+             JOIN inventory_pool_draft_balances b ON b.master_sku = k.value
+             JOIN inventory_pools p ON p.id = b.pool_id
+             WHERE p.archived_at IS NULL
+             ORDER BY p.created_at ASC, p.id ASC`
+          )
+          .bind(skuKeys)
+          .all<{ master_sku: string; pool_id: string; pool_name: string; quantity: number }>();
+        for (const b of balRes.results ?? []) {
+          const arr = poolBalancesBySku.get(b.master_sku) ?? [];
+          arr.push({ poolId: b.pool_id, poolName: b.pool_name, quantity: Number(b.quantity || 0) });
+          poolBalancesBySku.set(b.master_sku, arr);
+        }
+      }
+    } catch (err: unknown) {
+      if (!isMissingTableError(err) && !/no such column:\s*archived_at/i.test(getErrorMessage(err))) {
+        throw err;
+      }
+    }
+
     const items: ProductViewItem[] = rawPageRows.map((r) => ({
       id: r.id,
       sku: r.sku,
       owner_image_url: ownerOverrides.get(r.sku) ?? null,
       image_url: resolvedImages.get(r.sku)?.url ?? null,
       image_source: resolvedImages.get(r.sku)?.source ?? null,
+      pool_balances: poolBalancesBySku.get(r.sku) ?? [],
       barcode: r.barcode ?? null,
       product_name: r.product_name,
       shelf_location: r.shelf_location || 'A-01',
@@ -1858,6 +1906,7 @@ export class InventoryLedgerService {
 
     return {
       items,
+      activePools,
       total: Number(countRes?.total || 0),
       tabCounts: {
         all: Number(tabCountsRes?.count_all || 0),
@@ -2072,13 +2121,226 @@ export class InventoryLedgerService {
     return { success: true, sku: cleanSku };
   }
 
+  private validateNewSkuFormat(raw: unknown): string {
+    if (typeof raw !== 'string') {
+      throw new InventoryLedgerError('INVALID_INPUT', 400, 'newSku must be a string.');
+    }
+    const clean = raw.trim();
+    if (!clean || clean.length > 128 || /[\u0000-\u001f\u007f]/.test(clean)) {
+      throw new InventoryLedgerError('INVALID_INPUT', 400, 'newSku must be 1-128 valid characters.');
+    }
+    return clean;
+  }
+
+  private async validateSkuRenamePreconditions(
+    db: D1Database,
+    oldSku: string,
+    newSku: string,
+    reservedQty: number
+  ): Promise<void> {
+    if (reservedQty > 0) {
+      throw new InventoryLedgerError('SKU_HAS_ACTIVE_RESERVATION', 409, `Cannot rename SKU ${oldSku} while reserved stock (${reservedQty}) exists.`);
+    }
+    try {
+      const resRow = await db
+        .prepare(
+          `SELECT 1 AS hit FROM inventory_order_reservation_components c
+           JOIN inventory_order_reservations r ON r.id = c.reservation_id
+           WHERE c.master_sku = ? AND r.state = 'RESERVED' LIMIT 1`
+        )
+        .bind(oldSku)
+        .first<{ hit?: number }>();
+      if (resRow) {
+        throw new InventoryLedgerError('SKU_HAS_ACTIVE_RESERVATION', 409, `Cannot rename SKU ${oldSku} with active order reservations.`);
+      }
+    } catch (err: unknown) {
+      if (err instanceof InventoryLedgerError) throw err;
+      if (!isMissingTableError(err)) throw err;
+    }
+    const [dupInv, dupProd] = await Promise.all([
+      db.prepare('SELECT 1 AS hit FROM inventory WHERE sku = ? LIMIT 1').bind(newSku).first<{ hit?: number }>(),
+      db.prepare('SELECT 1 AS hit FROM inventory_products WHERE sku = ? LIMIT 1').bind(newSku).first<{ hit?: number }>(),
+    ]);
+    if (dupInv || dupProd) {
+      throw new InventoryLedgerError('SKU_ALREADY_EXISTS', 409, `SKU ${newSku} already exists.`);
+    }
+  }
+
+  private async renameSkuAtomically(db: D1Database, oldSku: string, newSku: string, now: number): Promise<void> {
+    const tblRes = await db
+      .prepare(
+        `SELECT name FROM sqlite_master WHERE type = 'table' AND name IN (
+          'sku_channel_mappings', 'inventory_pool_draft_balances',
+          'inventory_pool_draft_transfers', 'inventory_variant_recipe_components'
+        )`
+      )
+      .all<{ name: string }>();
+    const existingTables = new Set((tblRes.results ?? []).map((r) => r.name));
+    const stmts: D1PreparedStatement[] = [
+      db.prepare('UPDATE inventory SET sku = ?, updated_at = ? WHERE sku = ?').bind(newSku, now, oldSku),
+      db.prepare('UPDATE inventory_products SET sku = ?, updated_at = ? WHERE sku = ?').bind(newSku, now, oldSku),
+      db.prepare('UPDATE inventory_products SET parent_sku = ?, updated_at = ? WHERE parent_sku = ?').bind(newSku, now, oldSku),
+    ];
+    if (existingTables.has('sku_channel_mappings')) {
+      stmts.push(db.prepare('UPDATE sku_channel_mappings SET master_sku = ? WHERE master_sku = ?').bind(newSku, oldSku));
+    }
+    if (existingTables.has('inventory_pool_draft_balances')) {
+      stmts.push(db.prepare('UPDATE inventory_pool_draft_balances SET master_sku = ? WHERE master_sku = ?').bind(newSku, oldSku));
+    }
+    if (existingTables.has('inventory_pool_draft_transfers')) {
+      stmts.push(db.prepare('UPDATE inventory_pool_draft_transfers SET master_sku = ? WHERE master_sku = ?').bind(newSku, oldSku));
+    }
+    if (existingTables.has('inventory_variant_recipe_components')) {
+      stmts.push(db.prepare('UPDATE inventory_variant_recipe_components SET master_sku = ? WHERE master_sku = ?').bind(newSku, oldSku));
+    }
+    await db.batch(stmts);
+  }
+
+  private mapPoolEditError(err: unknown): never {
+    if (err instanceof InventoryLedgerError) throw err;
+    if (isMissingTableError(err)) {
+      throw new InventoryLedgerError('POOL_SCHEMA_UNAVAILABLE', 503, 'Pool draft tables (Migration 0015) are required.');
+    }
+    const msg = getErrorMessage(err);
+    const match = msg.match(/\b(POOL_INSUFFICIENT_UNALLOCATED|POOL_INSUFFICIENT_BALANCE|POOL_ARCHIVED|POOL_INVALID_CANONICAL_BALANCE)\b/);
+    if (match) {
+      throw new InventoryLedgerError(match[1], 409, msg);
+    }
+    throw err;
+  }
+
+  private async validateMultiPoolBalances(
+    db: D1Database,
+    poolBalances: ReadonlyArray<{ readonly poolId: string; readonly quantity: number }>
+  ): Promise<Array<{ poolId: string; quantity: number }>> {
+    const seenPools = new Set<string>();
+    const cleanEntries: Array<{ poolId: string; quantity: number }> = [];
+    for (const entry of poolBalances) {
+      const pid = normalizeTargetPoolId(entry?.poolId);
+      if (typeof pid !== 'string' || seenPools.has(pid)) {
+        throw new InventoryLedgerError('INVALID_POOL_INPUT', 400, 'Each poolBalances entry must specify a unique poolId.');
+      }
+      const qty = parseFiniteInteger(entry?.quantity);
+      if (qty === null || qty < 0) {
+        throw new InventoryLedgerError('INVALID_POOL_INPUT', 400, 'Pool stock quantity must be a non-negative integer.');
+      }
+      seenPools.add(pid);
+      await this.assertPoolWritable(db, pid);
+      cleanEntries.push({ poolId: pid, quantity: qty });
+    }
+    return cleanEntries;
+  }
+
+  private async applyMultiPoolStockEdit(
+    db: D1Database,
+    opts: {
+      readonly sku: string;
+      readonly currentPhysical: number;
+      readonly currentReserved: number;
+      readonly cleanEntries: ReadonlyArray<{ readonly poolId: string; readonly quantity: number }>;
+      readonly sharedQuantity: number;
+      readonly operatorId: string;
+      readonly note?: string;
+    }
+  ): Promise<void> {
+    const seenPools = new Set(opts.cleanEntries.map((e) => e.poolId));
+    let existingRows: Array<{ pool_id: string; quantity: number }> = [];
+    try {
+      existingRows =
+        (
+          await db
+            .prepare('SELECT pool_id, quantity FROM inventory_pool_draft_balances WHERE master_sku = ?')
+            .bind(opts.sku)
+            .all<{ pool_id: string; quantity: number }>()
+        ).results ?? [];
+    } catch (err: unknown) {
+      this.mapPoolEditError(err);
+    }
+    const oldMap = new Map<string, number>();
+    let untouchedSum = 0;
+    for (const r of existingRows) {
+      const q = Math.max(0, Number(r.quantity || 0));
+      oldMap.set(r.pool_id, q);
+      if (!seenPools.has(r.pool_id)) untouchedSum += q;
+    }
+    const suppliedSum = opts.cleanEntries.reduce((s, e) => s + e.quantity, 0);
+    const targetPhysical = suppliedSum + untouchedSum + opts.sharedQuantity + opts.currentReserved;
+    const deltaPhysical = targetPhysical - opts.currentPhysical;
+    const releases: Array<{ poolId: string; qty: number }> = [];
+    const allocations: Array<{ poolId: string; qty: number }> = [];
+    for (const e of opts.cleanEntries) {
+      const oldQty = oldMap.get(e.poolId) ?? 0;
+      if (oldQty > e.quantity) releases.push({ poolId: e.poolId, qty: oldQty - e.quantity });
+      else if (e.quantity > oldQty) allocations.push({ poolId: e.poolId, qty: e.quantity - oldQty });
+    }
+    const now = Date.now();
+    const stamp = now.toString(36);
+    const buildTransferStmt = (fromPoolId: string | null, toPoolId: string | null, qty: number, idx: number) => {
+      const opId = `qe_${stamp}_${idx}_${Math.random().toString(36).slice(2, 8)}`;
+      return db
+        .prepare(
+          'INSERT INTO inventory_pool_draft_transfers(operation_id, master_sku, from_pool_id, to_pool_id, quantity, created_by, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)'
+        )
+        .bind(opId, opts.sku, fromPoolId, toPoolId, qty, opts.operatorId, now);
+    };
+    let seq = 0;
+    const releaseStmts = releases.map((rel) => buildTransferStmt(rel.poolId, null, rel.qty, ++seq));
+    const allocStmts = allocations.map((alloc) => buildTransferStmt(null, alloc.poolId, alloc.qty, ++seq));
+    if (deltaPhysical > 0) {
+      await this.adjustStockAtomic(db, {
+        idempotencyKey: `manual:${opts.sku}:${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+        sku: opts.sku,
+        deltaPhysical,
+        deltaReserved: 0,
+        movementType: 'MANUAL_EDIT',
+        poolId: null,
+        writeScopeOperation: 'ADJUST',
+        operatorId: opts.operatorId,
+        note: opts.note || `Quick multi-pool stock edit +${deltaPhysical}`,
+      });
+    }
+    if (releaseStmts.length > 0) {
+      try {
+        await db.batch(releaseStmts);
+      } catch (err: unknown) {
+        this.mapPoolEditError(err);
+      }
+    }
+    if (deltaPhysical < 0) {
+      await this.adjustStockAtomic(db, {
+        idempotencyKey: `manual:${opts.sku}:${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+        sku: opts.sku,
+        deltaPhysical,
+        deltaReserved: 0,
+        movementType: 'MANUAL_EDIT',
+        poolId: null,
+        writeScopeOperation: 'ADJUST',
+        operatorId: opts.operatorId,
+        note: opts.note || `Quick multi-pool stock edit ${deltaPhysical}`,
+      });
+    }
+    if (allocStmts.length > 0) {
+      try {
+        await db.batch(allocStmts);
+      } catch (err: unknown) {
+        this.mapPoolEditError(err);
+      }
+    }
+  }
+
   /**
-   * Quick in-place editor for SKU stock, selling price, and/or cost price.
+   * Quick in-place editor for SKU name, code rename, shelf/alert, multi-pool stock, and selling/cost prices.
    */
   async quickEditSku(
     db: D1Database,
     params: {
       readonly sku: string;
+      readonly newSku?: string;
+      readonly productName?: string;
+      readonly shelfLocation?: string;
+      readonly minStockAlert?: number;
+      readonly poolBalances?: ReadonlyArray<{ readonly poolId: string; readonly quantity: number }>;
+      readonly sharedQuantity?: number;
       readonly stockQuantity?: number;
       readonly deltaPhysical?: number;
       readonly deltaStock?: number;
@@ -2088,13 +2350,33 @@ export class InventoryLedgerService {
       readonly operatorId: string;
       readonly note?: string;
     }
-  ): Promise<{ success: boolean; sku: string; poolId?: string | null }> {
+  ): Promise<{ success: boolean; sku: string; previousSku?: string; renamed?: boolean; poolId?: string | null }> {
     const cleanSku = typeof params?.sku === 'string' ? params.sku.trim() : '';
     if (!cleanSku) {
       throw new InventoryLedgerError('INVALID_INPUT', 400, 'SKU is required.');
     }
 
     await this.assertMigration0009Ready(db);
+
+    if (params.productName !== undefined) {
+      if (typeof params.productName !== 'string' || !params.productName.trim() || params.productName.trim().length > 255) {
+        throw new InventoryLedgerError('INVALID_INPUT', 400, 'productName must be 1-255 characters.');
+      }
+    }
+    if (params.shelfLocation !== undefined) {
+      if (typeof params.shelfLocation !== 'string' || params.shelfLocation.trim().length > 64) {
+        throw new InventoryLedgerError('INVALID_INPUT', 400, 'shelfLocation must be at most 64 characters.');
+      }
+    }
+    if (params.minStockAlert !== undefined) {
+      const parsedAlert = parseFiniteInteger(params.minStockAlert);
+      if (parsedAlert === null || parsedAlert < 0) {
+        throw new InventoryLedgerError('INVALID_STOCK_ALERT_THRESHOLD', 400, 'Threshold must be a nonnegative integer.');
+      }
+    }
+
+    const cleanNewSku = params.newSku !== undefined ? this.validateNewSkuFormat(params.newSku) : undefined;
+    const isRename = Boolean(cleanNewSku && cleanNewSku !== cleanSku);
 
     const targetPoolId = normalizeTargetPoolId(params.poolId);
     const current = await db
@@ -2106,51 +2388,41 @@ export class InventoryLedgerService {
       throw new InventoryLedgerError('SKU_NOT_FOUND', 404, `SKU ${cleanSku} not found.`);
     }
 
-    const rawDelta = params.deltaPhysical !== undefined ? params.deltaPhysical : params.deltaStock;
-    if (rawDelta !== undefined) {
-      const parsedDelta = parseFiniteInteger(rawDelta);
-      if (parsedDelta === null) {
-        throw new InventoryLedgerError('INVALID_INPUT', 400, 'deltaPhysical must be a finite integer.');
+    if (isRename && cleanNewSku) {
+      await this.validateSkuRenamePreconditions(db, cleanSku, cleanNewSku, Number(current.reserved_quantity ?? 0));
+    }
+
+    const isMultiPool = Array.isArray(params.poolBalances);
+    let sharedQuantityValue = 0;
+    let cleanPoolBalances: Array<{ poolId: string; quantity: number }> | undefined;
+    let parsedDelta: number | null = null;
+    let parsedStock: number | null = null;
+
+    if (isMultiPool) {
+      if (targetPoolId !== undefined) {
+        throw new InventoryLedgerError('INVALID_POOL_INPUT', 400, 'Cannot combine poolId with multi-pool poolBalances.');
       }
-      if (parsedDelta !== 0) {
-        const now = Date.now();
-        const idempotencyKey = `manual:${cleanSku}:${now}_${Math.random().toString(36).slice(2, 6)}`;
-        await this.adjustStockAtomic(db, {
-          idempotencyKey,
-          sku: cleanSku,
-          deltaPhysical: parsedDelta,
-          deltaReserved: 0,
-          movementType: 'MANUAL_EDIT',
-          poolId: targetPoolId,
-          writeScopeOperation: 'ADJUST',
-          operatorId: params.operatorId,
-          note: params.note || `Quick stock delta ${parsedDelta > 0 ? `+${parsedDelta}` : parsedDelta}`,
-        });
+      const rawShared = params.sharedQuantity === undefined ? 0 : parseFiniteInteger(params.sharedQuantity);
+      if (rawShared === null || rawShared < 0) {
+        throw new InventoryLedgerError('INVALID_INPUT', 400, 'sharedQuantity must be a non-negative integer.');
       }
-    } else if (params.stockQuantity !== undefined) {
-      const parsedStock = parseFiniteInteger(params.stockQuantity);
-      if (parsedStock === null || parsedStock < 0) {
-        throw new InventoryLedgerError('INVALID_INPUT', 400, 'stockQuantity must be a non-negative integer.');
-      }
-      if (parsedStock !== current.stock_quantity) {
-        const deltaPhysical = parsedStock - current.stock_quantity;
-        const now = Date.now();
-        const idempotencyKey = `manual:${cleanSku}:${now}_${Math.random().toString(36).slice(2, 6)}`;
-        await this.adjustStockAtomic(db, {
-          idempotencyKey,
-          sku: cleanSku,
-          deltaPhysical,
-          deltaReserved: 0,
-          movementType: 'MANUAL_EDIT',
-          poolId: targetPoolId,
-          writeScopeOperation: 'ADJUST',
-          operatorId: params.operatorId,
-          note: params.note || `Quick stock edit to ${parsedStock}`,
-        });
+      sharedQuantityValue = rawShared;
+      cleanPoolBalances = await this.validateMultiPoolBalances(db, params.poolBalances!);
+    } else {
+      const rawDelta = params.deltaPhysical !== undefined ? params.deltaPhysical : params.deltaStock;
+      if (rawDelta !== undefined) {
+        parsedDelta = parseFiniteInteger(rawDelta);
+        if (parsedDelta === null) {
+          throw new InventoryLedgerError('INVALID_INPUT', 400, 'deltaPhysical must be a finite integer.');
+        }
+      } else if (params.stockQuantity !== undefined) {
+        parsedStock = parseFiniteInteger(params.stockQuantity);
+        if (parsedStock === null || parsedStock < 0) {
+          throw new InventoryLedgerError('INVALID_INPUT', 400, 'stockQuantity must be a non-negative integer.');
+        }
       }
     }
 
-    // 2. Update prices atomically in inventory and inventory_products
     const newSelling = params.sellingPrice !== undefined ? parseFiniteNumber(params.sellingPrice) : current.selling_price;
     const newCost = params.costPrice !== undefined ? parseFiniteNumber(params.costPrice) : current.cost_price;
     if (newSelling === null || newSelling < 0 || newCost === null || newCost < 0) {
@@ -2158,15 +2430,65 @@ export class InventoryLedgerService {
     }
 
     const now = Date.now();
-    const invPriceStmt = db
-      .prepare('UPDATE inventory SET selling_price = ?, cost_price = ?, updated_at = ? WHERE sku = ?')
-      .bind(newSelling, newCost, now, cleanSku);
+    let effectiveSku = cleanSku;
+    if (isRename && cleanNewSku) {
+      await this.renameSkuAtomically(db, cleanSku, cleanNewSku, now);
+      effectiveSku = cleanNewSku;
+    }
+
+    if (cleanPoolBalances) {
+      await this.applyMultiPoolStockEdit(db, {
+        sku: effectiveSku,
+        currentPhysical: Number(current.stock_quantity ?? 0),
+        currentReserved: Number(current.reserved_quantity ?? 0),
+        cleanEntries: cleanPoolBalances,
+        sharedQuantity: sharedQuantityValue,
+        operatorId: params.operatorId,
+        note: params.note,
+      });
+    } else if (parsedDelta !== null && parsedDelta !== 0) {
+      const idempotencyKey = `manual:${effectiveSku}:${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+      await this.adjustStockAtomic(db, {
+        idempotencyKey,
+        sku: effectiveSku,
+        deltaPhysical: parsedDelta,
+        deltaReserved: 0,
+        movementType: 'MANUAL_EDIT',
+        poolId: targetPoolId,
+        writeScopeOperation: 'ADJUST',
+        operatorId: params.operatorId,
+        note: params.note || `Quick stock delta ${parsedDelta > 0 ? `+${parsedDelta}` : parsedDelta}`,
+      });
+    } else if (parsedStock !== null && parsedStock !== current.stock_quantity) {
+      const deltaPhysical = parsedStock - current.stock_quantity;
+      const idempotencyKey = `manual:${effectiveSku}:${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+      await this.adjustStockAtomic(db, {
+        idempotencyKey,
+        sku: effectiveSku,
+        deltaPhysical,
+        deltaReserved: 0,
+        movementType: 'MANUAL_EDIT',
+        poolId: targetPoolId,
+        writeScopeOperation: 'ADJUST',
+        operatorId: params.operatorId,
+        note: params.note || `Quick stock edit to ${parsedStock}`,
+      });
+    }
+
+    const newName = params.productName !== undefined ? params.productName.trim() : current.product_name;
+    const newShelf = params.shelfLocation !== undefined ? (params.shelfLocation.trim() || 'A-01') : current.shelf_location;
+    const newAlert = params.minStockAlert !== undefined ? (parseFiniteInteger(params.minStockAlert) ?? current.min_stock_alert) : current.min_stock_alert;
+
+    const metaStamp = Date.now();
+    const invMetaStmt = db
+      .prepare('UPDATE inventory SET product_name = ?, shelf_location = ?, min_stock_alert = ?, selling_price = ?, cost_price = ?, updated_at = ? WHERE sku = ?')
+      .bind(newName, newShelf, newAlert, newSelling, newCost, metaStamp, effectiveSku);
     const prodPriceStmt = db
       .prepare('UPDATE inventory_products SET unit_price = ?, cost_price = ?, updated_at = ? WHERE sku = ?')
-      .bind(newSelling, newCost, now, cleanSku);
+      .bind(newSelling, newCost, metaStamp, effectiveSku);
 
     try {
-      await db.batch([invPriceStmt, prodPriceStmt]);
+      await db.batch([invMetaStmt, prodPriceStmt]);
     } catch (err: unknown) {
       if (isMissingTableError(err)) {
         throw new InventoryLedgerError(
@@ -2178,7 +2500,12 @@ export class InventoryLedgerService {
       throw err;
     }
 
-    return { success: true, sku: cleanSku, ...(targetPoolId !== undefined ? { poolId: targetPoolId } : {}) };
+    return {
+      success: true,
+      sku: effectiveSku,
+      ...(isRename ? { previousSku: cleanSku, renamed: true } : {}),
+      ...(targetPoolId !== undefined ? { poolId: targetPoolId } : {}),
+    };
   }
 
   /**

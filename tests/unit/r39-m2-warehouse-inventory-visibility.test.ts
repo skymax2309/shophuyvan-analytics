@@ -3828,3 +3828,137 @@ test('TC-R39-INV-SLICE1-01: ShipXanh product grid default, table toggle, collaps
   assert.ok(mobHtml.includes('shv-sx-touch-btn'), 'Mobile buttons must include >=44px touch class');
   assert.ok(!mobHtml.includes('<table'), 'Mobile WebApp product surface must NEVER render desktop <table>');
 });
+
+test('TC-R39-INV-SLICE1B-01: clean mobile header, unlocked Name/SKU, Cách A pool sum, and topbar CSS hiding', async () => {
+  const cssCode = fs.readFileSync(R35_ERP_MOBILE_CSS_PATH, 'utf8');
+  assert.ok(cssCode.includes('body[data-active-view="view-product-list"] .content-topbar'), 'CSS must hide date/shop topbar on view-product-list');
+
+  let patchUrl = '';
+  let patchBody: any = null;
+  const h = createHarness(async (method, url, opts) => {
+    if (method === 'PATCH') {
+      patchUrl = url;
+      patchBody = opts?.body;
+      return { status: 200, ok: true, json: { success: true, data: { success: true, sku: patchBody.newSku || 'SKU-A' } } };
+    }
+    return {
+      status: 200,
+      ok: true,
+      json: {
+        success: true,
+        data: {
+          activePools: [
+            { id: 'pool-nha', name: 'KHO NHÀ' },
+            { id: 'pool-91', name: 'KHO 91/16' },
+          ],
+          items: [{
+            id: 'inv-SKU-A',
+            sku: 'SKU-A',
+            product_name: 'Tên ban đầu',
+            shelf_location: 'A-01',
+            stock_quantity: 0,
+            reserved_quantity: 0,
+            available_stock: 0,
+            min_stock_alert: 5,
+            cost_price: 19000,
+            selling_price: 85000,
+            pool_balances: [],
+            status: 'ACTIVE',
+          }],
+          total: 1,
+          tabCounts: { all: 1, active: 0, warning: 0, out: 1, hidden: 0 },
+        },
+      },
+    };
+  }, { windowOverrides: { innerWidth: 390 } });
+
+  await h.controller.init();
+  const mobHtml = h.getRootHtml();
+  assert.ok(mobHtml.includes('id="r35-ws-products"') && mobHtml.includes('📦 Sản phẩm'), 'Mobile tab 1 must use compact single-row label');
+  assert.ok(mobHtml.includes('📜 Lịch sử') && mobHtml.includes('🔔 Cảnh báo'), 'Mobile tabs 2-3 must use compact single-row labels');
+
+  const modalHtml = String(h.elements.get('r35-inventory-modals-host')?.innerHTML || '');
+  assert.ok(!modalHtml.includes('id="r35-edit-sku" class="r35-input" readonly'), 'SKU field in Quick Edit modal must be unlocked (editable)');
+  assert.ok(modalHtml.includes('id="r35-edit-name"'), 'Quick Edit modal must include product name input');
+
+  // Populate Cách A mock inputs when openQuickEdit renders #r35-edit-pools-box
+  const regEl = (id: string, val = '0') => {
+    const el = h.elements.get(id) || { id, tagName: 'INPUT', innerHTML: '', value: val, style: { display: 'block' }, children: [], focus() {}, appendChild(c: any) { return c; } };
+    el.value = val;
+    h.elements.set(id, el);
+    return el;
+  };
+  h.controller.openQuickEdit('SKU-A');
+  regEl('r35-edit-pool-qty-0', '10');
+  regEl('r35-edit-pool-qty-1', '5');
+  regEl('r35-edit-shared-stock', '2');
+  h.controller.syncQuickEditTotal('pool');
+  assert.equal(String(h.elements.get('qe-input-stock')?.value), '17', 'Cách A pool inputs must auto-sum into #qe-input-stock');
+
+  h.elements.get('r35-edit-name')!.value = 'Tên SP mới';
+  h.elements.get('r35-edit-sku')!.value = 'SKU-A-NEW';
+  h.elements.get('r35-edit-location')!.value = 'Kệ B-02';
+  h.elements.get('r35-edit-alert')!.value = '9';
+  await h.controller.saveQuickEdit();
+
+  assert.equal(patchUrl, '/api/v1/inventory/products/SKU-A');
+  assert.equal(patchBody.productName, 'Tên SP mới');
+  assert.equal(patchBody.newSku, 'SKU-A-NEW');
+  assert.equal(patchBody.shelfLocation, 'Kệ B-02');
+  assert.equal(patchBody.minStockAlert, 9);
+  assert.equal(patchBody.stockQuantity, 17);
+  assert.equal(patchBody.sharedQuantity, 2);
+  assert.strictEqual(
+    JSON.stringify(patchBody.poolBalances),
+    JSON.stringify([
+      { poolId: 'pool-nha', quantity: 10 },
+      { poolId: 'pool-91', quantity: 5 },
+    ])
+  );
+
+  // Editing metadata only on negative-stock SKU with active pools must NOT reset stock or send poolBalances
+  let negPatchBody: any = null;
+  const hNeg = createHarness(async (method, _url, opts) => {
+    if (method === 'PATCH') {
+      negPatchBody = opts?.body;
+      return { status: 200, ok: true, json: { success: true, data: { success: true, sku: 'SKU-NEG' } } };
+    }
+    return {
+      status: 200,
+      ok: true,
+      json: {
+        success: true,
+        data: {
+          activePools: [{ id: 'pool-nha', name: 'KHO NHÀ' }],
+          items: [{
+            id: 'inv-SKU-NEG',
+            sku: 'SKU-NEG',
+            product_name: 'SP Âm Kho',
+            shelf_location: 'A-01',
+            stock_quantity: -3,
+            reserved_quantity: 0,
+            available_stock: -3,
+            min_stock_alert: 5,
+            cost_price: 10000,
+            selling_price: 50000,
+            pool_balances: [],
+            status: 'OUT_OF_STOCK',
+          }],
+          total: 1,
+          tabCounts: { all: 1, active: 0, warning: 0, out: 1, hidden: 0 },
+        },
+      },
+    };
+  }, { windowOverrides: { innerWidth: 390 } });
+  await hNeg.controller.init();
+  hNeg.controller.openQuickEdit('SKU-NEG');
+  for (const [id, v] of [['r35-edit-pool-qty-0', '0'], ['r35-edit-shared-stock', '0']] as const) {
+    const el = { id, tagName: 'INPUT', innerHTML: '', value: v, style: { display: 'block' }, children: [], focus() {}, appendChild(c: any) { return c; } };
+    hNeg.elements.set(id, el);
+  }
+  hNeg.elements.get('r35-edit-name')!.value = 'SP Âm Kho Đã Sửa Tên';
+  await hNeg.controller.saveQuickEdit();
+  assert.equal(negPatchBody.productName, 'SP Âm Kho Đã Sửa Tên');
+  assert.equal(negPatchBody.poolBalances, undefined);
+  assert.equal(negPatchBody.stockQuantity, undefined);
+});

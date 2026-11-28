@@ -1106,3 +1106,177 @@
   border-color: #fecaca;
   color: #991b1b;
 }
+
+/* R39 Inventory Slice 1B — Hide date/shop bar on inventory views & clean Mobile/Modal layout */
+body[data-active-view="view-product-list"] .content-topbar,
+body[data-active-view="view-stock-warning"] .content-topbar,
+body[data-active-view="view-import-orders"] .content-topbar {
+  display: none !important;
+}
+
+.shv-inv-search-row,
+.shv-inv-filter-row {
+  display: contents;
+}
+
+.shv-inv-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.shv-sx-status-tabs {
+  scrollbar-width: none;
+  -ms-overflow-style: none;
+}
+
+.shv-sx-status-tabs::-webkit-scrollbar {
+  display: none;
+}
+
+.shv-sx-pool-chip {
+  display: inline-block;
+  font-size: 11px;
+  color: #334155;
+  background: #f1f5f9;
+  border: 1px solid #e2e8f0;
+  border-radius: 999px;
+  padding: 1px 7px;
+  margin-left: 4px;
+}
+
+.shv-qe-grid-2 {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+  margin-bottom: 10px;
+}
+
+.shv-qe-grid-2 .r35-form-group {
+  margin-bottom: 0;
+}
+
+.shv-qe-pools-box {
+  background: #f8fafc;
+  border: 1px solid #cbd5e1;
+  border-radius: 10px;
+  padding: 10px 12px;
+  margin: 10px 0 12px;
+}
+
+.shv-qe-pool-title {
+  font-size: 12.5px;
+  font-weight: 700;
+  color: var(--r35-slate-900);
+  margin-bottom: 8px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.shv-qe-hint {
+  font-size: 11.5px;
+  color: var(--r35-slate-500);
+  line-height: 1.45;
+  margin-top: 8px;
+}
+
+@media (max-width: 768px) {
+  .shv-inv-title-block {
+    display: none;
+  }
+
+  .shv-inv-card-top {
+    padding: 10px;
+  }
+
+  .shv-inv-card-top .r35-header-bar {
+    margin-bottom: 8px;
+  }
+
+  .shv-inv-actions {
+    display: grid;
+    grid-template-columns: 1.2fr 1fr 1fr auto;
+    gap: 6px;
+    width: 100%;
+  }
+
+  .shv-inv-actions .r35-btn {
+    min-height: 38px;
+    padding: 6px 6px;
+    font-size: 11.5px;
+    width: 100%;
+    white-space: nowrap;
+  }
+
+  .shv-inv-actions #r35-btn-toggle-advanced {
+    min-width: 38px;
+    padding: 6px 8px;
+  }
+
+  .shv-inv-ws-tabs {
+    display: grid !important;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 4px !important;
+    padding: 4px !important;
+    margin-top: 8px !important;
+    width: 100%;
+  }
+
+  .shv-inv-ws-tabs .r35-workspace-tab {
+    flex: initial !important;
+    min-height: 36px;
+    padding: 6px 4px;
+    font-size: 11.5px;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  .shv-sx-status-tabs {
+    margin-top: 8px !important;
+    margin-bottom: 8px !important;
+  }
+
+  .shv-inv-search-row {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    width: 100%;
+  }
+
+  .shv-inv-search-row .r35-input {
+    flex: 1 1 auto;
+    min-width: 0 !important;
+    min-height: 40px;
+  }
+
+  .shv-inv-search-row .r35-btn {
+    width: auto !important;
+    flex: 0 0 auto;
+    min-height: 40px;
+    padding: 6px 12px;
+  }
+
+  .shv-inv-filter-row {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+    gap: 6px;
+    width: 100%;
+  }
+
+  .shv-inv-filter-row .r35-select,
+  .shv-inv-filter-row .r35-btn {
+    width: 100%;
+    min-width: 0 !important;
+    min-height: 40px;
+    font-size: 12px;
+    padding: 6px 8px;
+    white-space: nowrap;
+  }
+
+  .shv-qe-grid-2 {
+    gap: 8px;
+  }
+}
