@@ -36,6 +36,8 @@
     shiftScans: [],
     lastError: null,
     scanLoopToken: 0,
+    cameraSessionId: 0,
+    cameraStarting: false,
     activeRequestToken: 0,
     currentAbortController: null
   };
@@ -82,6 +84,85 @@
     } catch (_) {}
   }
 
+  function stopMediaStreamTracks(stream) {
+    if (!stream || typeof stream.getTracks !== 'function') return;
+    try {
+      var tracks = stream.getTracks() || [];
+      for (var i = 0; i < tracks.length; i++) {
+        try {
+          if (tracks[i] && typeof tracks[i].stop === 'function') tracks[i].stop();
+        } catch (_) {}
+      }
+    } catch (_) {}
+  }
+
+  function isScannerViewInactive() {
+    var viewEl = (typeof document !== 'undefined' && document && typeof document.getElementById === 'function')
+      ? document.getElementById('view-scan-packing')
+      : null;
+    if (viewEl) {
+      if (viewEl.hidden === true) return true;
+      if (viewEl.style && viewEl.style.display === 'none') return true;
+      if (viewEl.isConnected === false) return true;
+    }
+    if (typeof window !== 'undefined' && window && window.state && typeof window.state.activeView === 'string' && window.state.activeView && window.state.activeView !== 'view-scan-packing') {
+      return true;
+    }
+    return false;
+  }
+
+  function isCameraSessionCurrent(sessionId) {
+    return sessionId === state.cameraSessionId && !isScannerViewInactive();
+  }
+
+  function resetCameraUiToStopped() {
+    var video = document.getElementById('scanner-camera-video');
+    var placeholder = document.getElementById('scanner-camera-placeholder');
+    var statusText = document.getElementById('scanner-camera-status');
+    var btnStart = document.getElementById('btn-scanner-start-camera');
+    var btnTorch = document.getElementById('btn-scanner-toggle-torch');
+
+    if (video) {
+      try {
+        if (typeof video.pause === 'function') video.pause();
+      } catch (_) {}
+      video.srcObject = null;
+      if (video.style) video.style.display = 'none';
+    }
+    if (placeholder && placeholder.style) placeholder.style.display = 'flex';
+    if (statusText) statusText.innerText = 'Camera đang tắt. Bấm "Bật Camera" hoặc nhập mã thủ công.';
+    if (btnStart) {
+      btnStart.innerHTML = '▶️ Bật Camera';
+      if (btnStart.classList && typeof btnStart.classList.remove === 'function') {
+        btnStart.classList.remove('active');
+      }
+    }
+    if (btnTorch) {
+      btnTorch.disabled = true;
+      state.torchOn = false;
+      if (btnTorch.classList && typeof btnTorch.classList.remove === 'function') {
+        btnTorch.classList.remove('active');
+      }
+    }
+  }
+
+  function releaseOrphanStream(localStream, mySessionId, video) {
+    stopMediaStreamTracks(localStream);
+    if (localStream && state.stream === localStream) {
+      state.stream = null;
+    }
+    if (video && localStream && video.srcObject === localStream) {
+      try {
+        if (typeof video.pause === 'function') video.pause();
+      } catch (_) {}
+      video.srcObject = null;
+      if (video.style) video.style.display = 'none';
+    }
+    if (state.cameraSessionId === mySessionId) {
+      stopCamera();
+    }
+  }
+
   // Camera Management
   async function startCamera() {
     var video = document.getElementById('scanner-camera-video');
@@ -90,24 +171,20 @@
     var btnStart = document.getElementById('btn-scanner-start-camera');
     var btnTorch = document.getElementById('btn-scanner-toggle-torch');
 
-    if (!window.__OMIHUB_ENABLE_DEFERRED_CAMERA_SCANNER) {
-      stopCamera();
-      if (statusText) {
-        statusText.innerText = 'Tính năng quét camera đang tạm hoãn để bảo trì. Vui lòng nhập mã thủ công hoặc dùng máy quét mã vạch.';
-      }
-      if (typeof window.showToast === 'function') {
-        window.showToast('ℹ️ Quét camera đang tạm hoãn — vui lòng nhập mã thủ công hoặc dùng súng quét mã vạch.', 'info');
-      }
-      return;
+    if (isScannerViewInactive()) {
+      return false;
     }
 
     if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
       if (statusText) statusText.innerText = 'Trình duyệt không hỗ trợ camera HTTPS.';
       if (typeof window.showToast === 'function') window.showToast('⚠️ Thiết bị hoặc trình duyệt không hỗ trợ camera.', 'error');
-      return;
+      return false;
     }
 
     stopCamera();
+    var mySessionId = ++state.cameraSessionId;
+    state.cameraStarting = true;
+    var localStream = null;
 
     try {
       if (statusText) statusText.innerText = 'Đang khởi động camera...';
@@ -120,67 +197,85 @@
         }
       };
 
-      state.stream = await navigator.mediaDevices.getUserMedia(constraints);
-      if (video) {
-        video.srcObject = state.stream;
-        await video.play();
-        if (placeholder) placeholder.style.display = 'none';
-        video.style.display = 'block';
+      localStream = await navigator.mediaDevices.getUserMedia(constraints);
+      if (!isCameraSessionCurrent(mySessionId)) {
+        releaseOrphanStream(localStream, mySessionId, video);
+        return false;
       }
 
-      var track = state.stream.getVideoTracks()[0];
+      state.stream = localStream;
+      if (video) {
+        video.srcObject = localStream;
+        await video.play();
+        if (!isCameraSessionCurrent(mySessionId)) {
+          releaseOrphanStream(localStream, mySessionId, video);
+          return false;
+        }
+        if (placeholder && placeholder.style) placeholder.style.display = 'none';
+        if (video.style) video.style.display = 'block';
+      }
+
+      var videoTracks = (localStream && typeof localStream.getVideoTracks === 'function') ? localStream.getVideoTracks() : [];
+      var track = videoTracks[0];
       if (track && btnTorch) {
         var caps = track.getCapabilities ? track.getCapabilities() : {};
         btnTorch.disabled = !caps.torch;
       }
 
+      await initBarcodeDetector(mySessionId);
+      if (!isCameraSessionCurrent(mySessionId)) {
+        releaseOrphanStream(localStream, mySessionId, video);
+        return false;
+      }
+
       if (btnStart) {
         btnStart.innerHTML = '⏸️ Tắt Camera';
-        btnStart.classList.add('active');
+        if (btnStart.classList && typeof btnStart.classList.add === 'function') {
+          btnStart.classList.add('active');
+        }
       }
       if (statusText) statusText.innerText = 'Camera đang hoạt động (Đưa mã vào khung)';
 
-      await initBarcodeDetector();
-      startScanLoop();
+      state.cameraStarting = false;
+      startScanLoop(mySessionId);
       if (typeof window.showToast === 'function') window.showToast('📷 Đã bật camera quét mã.');
+      return true;
     } catch (err) {
-      console.warn('[OmiHubScanner] Camera start error:', err);
-      if (statusText) statusText.innerText = 'Lỗi truy cập camera: ' + (err.message || 'Bị từ chối quyền');
-      if (typeof window.showToast === 'function') window.showToast('❌ Không thể mở camera: ' + (err.message || 'Bị từ chối quyền'), 'error');
+      stopMediaStreamTracks(localStream);
+      if (mySessionId !== state.cameraSessionId) {
+        return false;
+      }
+      if (localStream && state.stream === localStream) {
+        state.stream = null;
+      }
+      state.cameraStarting = false;
+      stopScanLoop();
+      state.detector = null;
+      resetCameraUiToStopped();
+      if (!isScannerViewInactive()) {
+        console.warn('[OmiHubScanner] Camera start error:', err);
+        var errMsg = (err && err.message) ? err.message : 'Bị từ chối quyền';
+        if (statusText) statusText.innerText = 'Lỗi truy cập camera: ' + errMsg;
+        if (typeof window.showToast === 'function') window.showToast('❌ Không thể mở camera: ' + errMsg, 'error');
+      }
+      return false;
     }
   }
 
   function stopCamera() {
+    state.cameraSessionId = (state.cameraSessionId || 0) + 1;
+    state.cameraStarting = false;
     stopScanLoop();
     if (state.stream) {
-      state.stream.getTracks().forEach(function (t) { t.stop(); });
+      stopMediaStreamTracks(state.stream);
       state.stream = null;
     }
-    var video = document.getElementById('scanner-camera-video');
-    var placeholder = document.getElementById('scanner-camera-placeholder');
-    var statusText = document.getElementById('scanner-camera-status');
-    var btnStart = document.getElementById('btn-scanner-start-camera');
-    var btnTorch = document.getElementById('btn-scanner-toggle-torch');
-
-    if (video) {
-      video.srcObject = null;
-      video.style.display = 'none';
-    }
-    if (placeholder) placeholder.style.display = 'flex';
-    if (statusText) statusText.innerText = 'Camera đang tắt. Bấm "Bật Camera" hoặc nhập mã thủ công.';
-    if (btnStart) {
-      btnStart.innerHTML = '▶️ Bật Camera';
-      btnStart.classList.remove('active');
-    }
-    if (btnTorch) {
-      btnTorch.disabled = true;
-      state.torchOn = false;
-      btnTorch.classList.remove('active');
-    }
+    state.detector = null;
+    resetCameraUiToStopped();
   }
 
   function toggleCamera() {
-    if (state.stream && state.scanning) {
+    if (state.cameraStarting || state.stream || state.scanning) {
       stopCamera();
     } else {
       startCamera();
@@ -188,41 +283,53 @@
   }
 
   async function flipCamera() {
+    var shouldRestart = Boolean(state.cameraStarting || state.stream || state.scanning);
     state.facingMode = (state.facingMode === 'environment') ? 'user' : 'environment';
-    if (state.stream) {
-      await startCamera();
-      if (typeof window.showToast === 'function') {
-        window.showToast('Đã chuyển sang camera: ' + (state.facingMode === 'environment' ? 'Sau' : 'Trước'));
+    var targetFacing = state.facingMode;
+    if (shouldRestart) {
+      var started = await startCamera();
+      if (started && state.facingMode === targetFacing && !isScannerViewInactive() && typeof window.showToast === 'function') {
+        window.showToast('Đã chuyển sang camera: ' + (targetFacing === 'environment' ? 'Sau' : 'Trước'));
       }
     }
   }
 
   async function toggleTorch() {
-    if (!state.stream) return;
-    var track = state.stream.getVideoTracks()[0];
+    if (!state.stream || !isCameraSessionCurrent(state.cameraSessionId)) return;
+    var track = typeof state.stream.getVideoTracks === 'function' ? state.stream.getVideoTracks()[0] : null;
     if (!track) return;
+    var mySessionId = state.cameraSessionId;
+    var nextTorch = !state.torchOn;
     try {
-      state.torchOn = !state.torchOn;
       await track.applyConstraints({
-        advanced: [{ torch: state.torchOn }]
+        advanced: [{ torch: nextTorch }]
       });
+      if (!isCameraSessionCurrent(mySessionId)) return;
+      state.torchOn = nextTorch;
       var btnTorch = document.getElementById('btn-scanner-toggle-torch');
       if (btnTorch) {
         if (state.torchOn) btnTorch.classList.add('active');
         else btnTorch.classList.remove('active');
       }
     } catch (e) {
-      console.warn('[OmiHubScanner] Torch error:', e);
+      if (isCameraSessionCurrent(mySessionId)) {
+        console.warn('[OmiHubScanner] Torch error:', e);
+      }
     }
   }
 
   // Detection Engine
-  async function initBarcodeDetector() {
+  async function initBarcodeDetector(expectedSessionId) {
+    var hasExpected = expectedSessionId !== undefined;
+    if (hasExpected && !isCameraSessionCurrent(expectedSessionId)) {
+      return false;
+    }
     if (typeof window.BarcodeDetector === 'undefined') {
+      if (hasExpected && !isCameraSessionCurrent(expectedSessionId)) return false;
       state.detector = null;
       state.barcodeDetectorSupported = false;
       renderBarcodeDetectorWarning(false, 'Thiết bị/trình duyệt chưa hỗ trợ BarcodeDetector phần cứng.');
-      return;
+      return true;
     }
     try {
       var requestedFormats = ['qr_code', 'code_128', 'code_39', 'ean_13', 'ean_8', 'itf', 'codabar', 'upc_a', 'upc_e'];
@@ -230,19 +337,34 @@
       if (typeof window.BarcodeDetector.getSupportedFormats === 'function') {
         try {
           var supported = await window.BarcodeDetector.getSupportedFormats();
+          if (hasExpected && !isCameraSessionCurrent(expectedSessionId)) {
+            return false;
+          }
           if (Array.isArray(supported) && supported.length > 0) {
             formatsToUse = requestedFormats.filter(function (f) { return supported.includes(f); });
             if (formatsToUse.length === 0) formatsToUse = supported;
           }
-        } catch (_) {}
+        } catch (_) {
+          if (hasExpected && !isCameraSessionCurrent(expectedSessionId)) {
+            return false;
+          }
+        }
+      }
+      if (hasExpected && !isCameraSessionCurrent(expectedSessionId)) {
+        return false;
       }
       state.detector = new window.BarcodeDetector({ formats: formatsToUse });
       state.barcodeDetectorSupported = true;
       renderBarcodeDetectorWarning(true);
+      return true;
     } catch (e) {
+      if (hasExpected && !isCameraSessionCurrent(expectedSessionId)) {
+        return false;
+      }
       state.detector = null;
       state.barcodeDetectorSupported = false;
-      renderBarcodeDetectorWarning(false, e.message || 'Lỗi khởi tạo BarcodeDetector.');
+      renderBarcodeDetectorWarning(false, (e && e.message) ? e.message : 'Lỗi khởi tạo BarcodeDetector.');
+      return false;
     }
   }
 
@@ -281,15 +403,35 @@
     return cropCanvas;
   }
 
-  function startScanLoop() {
+  function startScanLoop(expectedSessionId) {
+    var mySessionId = expectedSessionId !== undefined ? expectedSessionId : state.cameraSessionId;
+    if (!state.stream || !isCameraSessionCurrent(mySessionId)) {
+      stopScanLoop();
+      return;
+    }
+
     state.scanning = true;
     state.scanLoopToken = (state.scanLoopToken || 0) + 1;
     var myLoopToken = state.scanLoopToken;
     var video = document.getElementById('scanner-camera-video');
 
+    function isLoopAlive() {
+      return state.scanning &&
+        state.scanLoopToken === myLoopToken &&
+        Boolean(state.stream) &&
+        isCameraSessionCurrent(mySessionId);
+    }
+
     async function checkFrame() {
-      if (!state.scanning || state.scanLoopToken !== myLoopToken || !video || !video.videoWidth) {
-        if (state.scanning && state.scanLoopToken === myLoopToken) {
+      if (!isLoopAlive()) {
+        if (state.scanning && state.scanLoopToken === myLoopToken && isScannerViewInactive()) {
+          stopCamera();
+        }
+        return;
+      }
+
+      if (!video || !video.videoWidth) {
+        if (isLoopAlive()) {
           requestAnimationFrame(checkFrame);
         }
         return;
@@ -297,7 +439,7 @@
 
       // Mutex: Do not scan frame if another resolution or mutation is in flight
       if (state.resolving || state.mutating) {
-        if (state.scanning && state.scanLoopToken === myLoopToken) {
+        if (isLoopAlive()) {
           requestAnimationFrame(checkFrame);
         }
         return;
@@ -306,7 +448,8 @@
       if (state.detector) {
         try {
           var codes = await state.detector.detect(video);
-          if (codes && codes.length > 0 && codes[0].rawValue && state.scanLoopToken === myLoopToken) {
+          if (!isLoopAlive()) return;
+          if (codes && codes.length > 0 && codes[0].rawValue) {
             handleScanCode(codes[0].rawValue, codes[0].format || 'barcode');
             return;
           }
@@ -314,7 +457,8 @@
           var cCanvas = getReticleCropCanvas(video);
           if (cCanvas) {
             var cropCodes = await state.detector.detect(cCanvas);
-            if (cropCodes && cropCodes.length > 0 && cropCodes[0].rawValue && state.scanLoopToken === myLoopToken) {
+            if (!isLoopAlive()) return;
+            if (cropCodes && cropCodes.length > 0 && cropCodes[0].rawValue) {
               handleScanCode(cropCodes[0].rawValue, cropCodes[0].format || 'barcode');
               return;
             }
@@ -322,7 +466,7 @@
         } catch (_) {}
       }
 
-      if (state.scanning && state.scanLoopToken === myLoopToken) {
+      if (isLoopAlive()) {
         requestAnimationFrame(checkFrame);
       }
     }
@@ -416,6 +560,7 @@
     if (state.resolving) return;
     state.resolving = true;
     state.pendingAction = null;
+    var sessionAtResolve = state.cameraSessionId;
 
     try {
       var order = resolveOrderLocally(code);
@@ -454,9 +599,17 @@
       }
     } finally {
       state.resolving = false;
-      // Resume scanning loop after short pause
+      // Resume scanning loop after short pause only for the owning camera session
       setTimeout(function () {
-        if (state.scanning && !state.mutating) startScanLoop();
+        if (
+          state.scanning &&
+          !state.mutating &&
+          state.stream &&
+          state.cameraSessionId === sessionAtResolve &&
+          isCameraSessionCurrent(sessionAtResolve)
+        ) {
+          startScanLoop(sessionAtResolve);
+        }
       }, 1500);
     }
   }
@@ -1451,6 +1604,7 @@
   function teardownOnViewSwitch() {
     stopCamera();
     stopScanLoop();
+    state.cameraStarting = false;
     state.activeRequestToken = (state.activeRequestToken || 0) + 1;
     if (state.currentAbortController) {
       try {
@@ -1460,6 +1614,23 @@
     }
     state.resolving = false;
     state.mutating = false;
+  }
+
+  function setupVisibilityLifecycleListeners() {
+    if (typeof document !== 'undefined' && document && typeof document.addEventListener === 'function') {
+      document.addEventListener('visibilitychange', function () {
+        if (document.hidden && (state.cameraStarting || state.stream || state.scanning)) {
+          stopCamera();
+        }
+      });
+    }
+    if (typeof window !== 'undefined' && window && typeof window.addEventListener === 'function') {
+      window.addEventListener('pagehide', function () {
+        if (state.cameraStarting || state.stream || state.scanning) {
+          stopCamera();
+        }
+      });
+    }
   }
 
   // Public API
@@ -1484,6 +1655,8 @@
         detector: state.detector,
         barcodeDetectorSupported: state.barcodeDetectorSupported,
         scanning: state.scanning,
+        cameraStarting: Boolean(state.cameraStarting),
+        cameraSessionId: state.cameraSessionId,
         resolving: state.resolving,
         mutating: state.mutating,
         facingMode: state.facingMode,
@@ -1507,4 +1680,5 @@
   } else {
     setupPhysicalScannerListener();
   }
+  setupVisibilityLifecycleListeners();
 })(typeof window !== 'undefined' ? window : globalThis);

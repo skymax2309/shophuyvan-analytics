@@ -163,8 +163,13 @@ test('R39-PART-D: HTML Viewport & View-Scan-Packing Template Parity', () => {
   const gateBoot = fs.readFileSync(path.join(ROOT, 'apps/fe/js/dashboard/omihub-gate-boot.js'), 'utf8');
   const bootstrapJs = fs.readFileSync(path.join(ROOT, 'apps/fe/js/dashboard/omihub-live-bootstrap.js'), 'utf8');
 
-  // Both unauthenticated shell entry files must have exact same byte length
+  // Both unauthenticated shell entry files must be byte-for-byte identical
   assert.equal(htmlFe.length, htmlRoot.length, 'apps/fe/dashboard.html and root dashboard.html must be identical in length');
+  assert.equal(
+    Buffer.compare(Buffer.from(htmlFe, 'utf8'), Buffer.from(htmlRoot, 'utf8')),
+    0,
+    'apps/fe/dashboard.html and root dashboard.html must be byte-for-byte identical'
+  );
 
   // Check viewport-fit=cover + server gate bootloader on entry HTML and negative pre-auth non-leak
   assert.ok(htmlFe.includes('viewport-fit=cover'), 'Must include viewport-fit=cover in viewport meta');
@@ -537,7 +542,6 @@ test('R39-SUITE-6: P0 & P1 Negative Regression Tests (Fail-Closed Backend Bounda
       getVideoTracks: () => [{ stop() {}, getCapabilities: () => ({ torch: false }), applyConstraints: async () => {} }]
     };
     const mockWindow = {
-      __OMIHUB_ENABLE_DEFERRED_CAMERA_SCANNER: true,
       document: mockDOMWarn,
       navigator: { mediaDevices: { getUserMedia: async () => mockStream } },
       showToast: () => {},
@@ -554,8 +558,10 @@ test('R39-SUITE-6: P0 & P1 Negative Regression Tests (Fail-Closed Backend Bounda
     vm.runInContext(code, ctx);
     const scanner = mockWindow.OmiHubScanner;
 
-    await scanner.startCamera();
+    const started = await scanner.startCamera();
+    assert.equal(started, true, 'Camera must start directly without a deferred enable flag');
     const st = scanner.getState();
+    assert.ok(st.stream !== null, 'Active stream must be attached when view is open');
     assert.equal(st.barcodeDetectorSupported, false, 'Must detect unsupported BarcodeDetector');
     const warningBox = mockDOMWarn.getElementById('scanner-detector-warning-box');
     assert.ok(warningBox.innerHTML.includes('CAMERA_DECODE_UNSUPPORTED'), 'Must render CAMERA_DECODE_UNSUPPORTED warning badge');
@@ -565,18 +571,23 @@ test('R39-SUITE-6: P0 & P1 Negative Regression Tests (Fail-Closed Backend Bounda
     assert.equal(scanner.getState().stream, null, 'Teardown must release camera stream');
   }
 
-  // 6.6: Safe deferred camera scanner gate (R39 non-camera default isolation)
+  // 6.6: Direct camera scanner activation when view is active & clean stop on teardown (QA-R39-006)
   {
-    const mockDOMGate = createMockDOM();
+    const mockDOMDirect = createMockDOM();
     let getUserMediaCalls = 0;
+    let trackStoppedCount = 0;
     const gateToasts = [];
+    const mockStream = {
+      getTracks: () => [{ stop() { trackStoppedCount += 1; } }],
+      getVideoTracks: () => [{ stop() { trackStoppedCount += 1; }, getCapabilities: () => ({ torch: true }), applyConstraints: async () => {} }]
+    };
     const mockWindow = {
-      document: mockDOMGate,
+      document: mockDOMDirect,
       navigator: {
         mediaDevices: {
           getUserMedia: async () => {
             getUserMediaCalls += 1;
-            return { getTracks: () => [], getVideoTracks: () => [] };
+            return mockStream;
           }
         }
       },
@@ -593,14 +604,16 @@ test('R39-SUITE-6: P0 & P1 Negative Regression Tests (Fail-Closed Backend Bounda
     vm.runInContext(code, ctx);
     const scanner = mockWindow.OmiHubScanner;
 
-    await scanner.startCamera();
-    assert.equal(getUserMediaCalls, 0, 'Deferred camera scanner must NOT call getUserMedia by default');
-    assert.equal(scanner.getState().stream, null, 'Deferred camera scanner must leave stream null');
-    assert.ok(
-      mockDOMGate.getElementById('scanner-camera-status').innerText.includes('tạm hoãn'),
-      'Deferred camera scanner must display maintenance/manual-entry fallback status'
-    );
-    assert.ok(gateToasts.some(t => String(t.msg).includes('tạm hoãn')), 'Deferred camera scanner must notify operator via toast');
+    const started = await scanner.startCamera();
+    assert.equal(started, true, 'Direct startCamera must succeed on active scanner view');
+    assert.equal(getUserMediaCalls, 1, 'Direct startCamera must call getUserMedia once without deferred flag');
+    assert.ok(scanner.getState().stream !== null, 'Direct startCamera must retain active stream');
+    assert.ok(gateToasts.some(t => String(t.msg).includes('Đã bật camera')), 'Direct startCamera must notify operator');
+
+    scanner.teardown();
+    assert.equal(scanner.getState().stream, null, 'Teardown must clear stream');
+    assert.equal(scanner.getState().scanning, false, 'Teardown must stop scan loop');
+    assert.ok(trackStoppedCount >= 1, 'Teardown must stop acquired media track');
   }
 });
 
@@ -1514,4 +1527,604 @@ test('R39-SUITE-10: Typed Poststate Verification, Adversarial HTTP 200 Readback 
     assert.equal(st.pendingAction, null, 'Must clear pendingAction after successful D1 reconciliation');
     assert.equal(st.shiftScans.length, 1, 'Must record 1 reconciled shift scan');
   }
+});
+
+function createDeferredPromise() {
+  let resolve;
+  let reject;
+  const promise = new Promise((res, rej) => {
+    resolve = res;
+    reject = rej;
+  });
+  return { promise, resolve, reject };
+}
+
+function makeTrackedStream(label) {
+  let stopped = 0;
+  const track = {
+    label,
+    stop() { stopped += 1; },
+    getCapabilities: () => ({ torch: true }),
+    applyConstraints: async () => {}
+  };
+  return {
+    stream: {
+      label,
+      getTracks: () => [track],
+      getVideoTracks: () => [track]
+    },
+    getStoppedCount: () => stopped
+  };
+}
+
+test('R39-SUITE-11: Camera Lifecycle Race & Async Cancellation (QA-R39-006)', async () => {
+  const scannerPath = path.join(ROOT, 'apps/fe/js/scanner/omihub-camera-scanner.js');
+  const code = fs.readFileSync(scannerPath, 'utf8');
+  const vm = await import('node:vm');
+
+  function makeHarness(extra = {}) {
+    const mockDOM = createMockDOM();
+    const docListeners = {};
+    const winListeners = {};
+    mockDOM.hidden = false;
+    mockDOM.addEventListener = (evt, fn) => {
+      docListeners[evt] = docListeners[evt] || [];
+      docListeners[evt].push(fn);
+    };
+    const viewEl = mockDOM.getElementById('view-scan-packing');
+    viewEl.hidden = false;
+    viewEl.style.display = 'block';
+    viewEl.isConnected = true;
+
+    const toasts = [];
+    const scheduledTimers = [];
+    const rafCallbacks = [];
+    const mockWindow = {
+      document: mockDOM,
+      state: { activeView: 'view-scan-packing' },
+      showToast: (msg, type) => toasts.push({ msg, type }),
+      setTimeout: (fn, ms) => {
+        const entry = { id: scheduledTimers.length + 1, fn, ms, cleared: false };
+        scheduledTimers.push(entry);
+        return entry.id;
+      },
+      clearTimeout: (id) => {
+        const entry = scheduledTimers.find((t) => t.id === id);
+        if (entry) entry.cleared = true;
+      },
+      requestAnimationFrame: (fn) => {
+        rafCallbacks.push(fn);
+        return rafCallbacks.length;
+      },
+      addEventListener: (evt, fn) => {
+        winListeners[evt] = winListeners[evt] || [];
+        winListeners[evt].push(fn);
+      },
+      URL: globalThis.URL,
+      Date: globalThis.Date,
+      Math: globalThis.Math,
+      console: globalThis.console,
+      navigator: extra.navigator || { mediaDevices: { getUserMedia: async () => makeTrackedStream('default').stream } },
+      ...extra
+    };
+    if (!mockWindow.document) mockWindow.document = mockDOM;
+    const ctx = vm.createContext(mockWindow);
+    vm.runInContext(code, ctx);
+    return { scanner: mockWindow.OmiHubScanner, mockDOM, mockWindow, viewEl, toasts, scheduledTimers, rafCallbacks, docListeners, winListeners };
+  }
+
+  // 11.1: teardown() while getUserMedia is pending releases late-resolved stream cleanly
+  {
+    const d1 = createDeferredPromise();
+    const s1 = makeTrackedStream('late-11.1');
+    const h = makeHarness({
+      navigator: { mediaDevices: { getUserMedia: () => d1.promise } }
+    });
+    const startP = h.scanner.startCamera();
+    assert.equal(h.scanner.getState().cameraStarting, true);
+    h.scanner.teardown();
+    assert.equal(h.scanner.getState().cameraStarting, false);
+
+    d1.resolve(s1.stream);
+    const res = await startP;
+    assert.equal(res, false, 'Aborted startCamera must return false');
+    assert.ok(s1.getStoppedCount() >= 1, 'Orphan stream track must be stopped immediately');
+    assert.equal(h.scanner.getState().stream, null, 'State stream must remain null');
+    assert.equal(h.mockDOM.getElementById('scanner-camera-video').srcObject, null, 'Video srcObject must be cleared');
+  }
+
+  // 11.2: Navigation away (#view-scan-packing display:none + activeView switched) while getUserMedia pending
+  {
+    const d1 = createDeferredPromise();
+    const s1 = makeTrackedStream('nav-11.2');
+    const h = makeHarness({
+      navigator: { mediaDevices: { getUserMedia: () => d1.promise } }
+    });
+    const startP = h.scanner.startCamera();
+    h.viewEl.style.display = 'none';
+    h.mockWindow.state.activeView = 'view-order-list';
+
+    d1.resolve(s1.stream);
+    const res = await startP;
+    assert.equal(res, false, 'View-switched startCamera must abort with false');
+    assert.ok(s1.getStoppedCount() >= 1, 'Late stream resolved after view switch must be stopped');
+    assert.equal(h.scanner.getState().stream, null);
+  }
+
+  // 11.3: Inactive view BEFORE startCamera() skips getUserMedia completely
+  {
+    let calls = 0;
+    const h = makeHarness({
+      navigator: {
+        mediaDevices: {
+          getUserMedia: async () => {
+            calls += 1;
+            return makeTrackedStream('never-11.3').stream;
+          }
+        }
+      }
+    });
+    h.viewEl.style.display = 'none';
+    const res = await h.scanner.startCamera();
+    assert.equal(res, false);
+    assert.equal(calls, 0, 'Inactive scanner view must never acquire hardware camera');
+  }
+
+  // 11.4: Rapid flipCamera() race stops stale first stream and keeps latest stream active
+  {
+    const d1 = createDeferredPromise();
+    const d2 = createDeferredPromise();
+    const d3 = createDeferredPromise();
+    const s1 = makeTrackedStream('flip-1');
+    const s2 = makeTrackedStream('flip-2');
+    const s3 = makeTrackedStream('flip-3');
+    const queue = [d1.promise, d2.promise, d3.promise];
+    const h = makeHarness({
+      navigator: { mediaDevices: { getUserMedia: () => queue.shift() } }
+    });
+    const p1 = h.scanner.startCamera();
+    const p2 = h.scanner.flipCamera();
+    const p3 = h.scanner.flipCamera();
+
+    d2.resolve(s2.stream);
+    d1.resolve(s1.stream);
+    d3.resolve(s3.stream);
+    await Promise.all([p1, p2, p3]);
+
+    assert.ok(s1.getStoppedCount() >= 1, 'First stale flip stream must be stopped');
+    assert.ok(s2.getStoppedCount() >= 1, 'Second stale flip stream must be stopped');
+    assert.equal(s3.getStoppedCount(), 0, 'Winning third stream must remain active');
+    assert.equal(h.scanner.getState().stream, s3.stream, 'Winning stream must be stored on state.stream');
+    assert.equal(h.scanner.getState().facingMode, 'environment', 'Double flip returns to environment facingMode');
+  }
+
+  // 11.5: stopCamera() during pending video.play() stops acquired tracks
+  {
+    const playDef = createDeferredPromise();
+    const s1 = makeTrackedStream('play-11.5');
+    const h = makeHarness({
+      navigator: { mediaDevices: { getUserMedia: async () => s1.stream } }
+    });
+    const vid = h.mockDOM.getElementById('scanner-camera-video');
+    vid.play = () => playDef.promise;
+
+    const startP = h.scanner.startCamera();
+    await Promise.resolve();
+    h.scanner.stopCamera();
+    playDef.resolve();
+
+    const res = await startP;
+    assert.equal(res, false);
+    assert.ok(s1.getStoppedCount() >= 1, 'Stream stopped during pending video.play()');
+    assert.equal(h.scanner.getState().stream, null);
+    assert.equal(vid.srcObject, null);
+  }
+
+  // 11.6: stopCamera() during pending BarcodeDetector.getSupportedFormats() cancels startup
+  {
+    const fmtDef = createDeferredPromise();
+    const s1 = makeTrackedStream('fmt-11.6');
+    class MockDetector {
+      constructor() {}
+      static getSupportedFormats() { return fmtDef.promise; }
+      async detect() { return []; }
+    }
+    const h = makeHarness({
+      BarcodeDetector: MockDetector,
+      navigator: { mediaDevices: { getUserMedia: async () => s1.stream } }
+    });
+    const startP = h.scanner.startCamera();
+    await Promise.resolve();
+    await Promise.resolve();
+    h.scanner.stopCamera();
+    fmtDef.resolve(['qr_code']);
+
+    const res = await startP;
+    assert.equal(res, false);
+    assert.ok(s1.getStoppedCount() >= 1, 'Stream must stop when canceled during getSupportedFormats()');
+    assert.equal(h.scanner.getState().detector, null);
+    assert.equal(h.scanner.getState().scanning, false);
+  }
+
+  // 11.7: teardown() while BarcodeDetector.detect() is awaiting suppresses handleScanCode & RAF respawn
+  {
+    const detectDef = createDeferredPromise();
+    const s1 = makeTrackedStream('detect-11.7');
+    let apiCalls = 0;
+    class MockDetector {
+      constructor() {}
+      static async getSupportedFormats() { return ['qr_code']; }
+      detect() { return detectDef.promise; }
+    }
+    const h = makeHarness({
+      BarcodeDetector: MockDetector,
+      navigator: { mediaDevices: { getUserMedia: async () => s1.stream } },
+      apiRequest: async () => { apiCalls += 1; return { ok: false, status: 404, json: {} }; }
+    });
+    const vid = h.mockDOM.getElementById('scanner-camera-video');
+    vid.videoWidth = 640;
+    vid.videoHeight = 480;
+
+    const ok = await h.scanner.startCamera();
+    assert.equal(ok, true);
+    assert.equal(h.rafCallbacks.length, 1);
+
+    const framePromise = h.rafCallbacks.shift()();
+    h.scanner.teardown();
+    detectDef.resolve([{ rawValue: 'SN_SHOULD_IGNORE', format: 'qr_code' }]);
+    await framePromise;
+
+    assert.equal(apiCalls, 0, 'Late detect resolution after teardown must not resolve or execute scans');
+    assert.equal(h.rafCallbacks.length, 0, 'Canceled loop must not schedule new animation frame');
+    assert.equal(h.scanner.getState().scanning, false);
+    assert.equal(h.scanner.getState().stream, null);
+  }
+
+  // 11.8: Stale resolveAndExecute 1500ms resume timer does NOT restart old or stopped camera session
+  {
+    const s1 = makeTrackedStream('s1-11.8');
+    const s2 = makeTrackedStream('s2-11.8');
+    const streams = [s1.stream, s2.stream];
+    const h = makeHarness({
+      navigator: { mediaDevices: { getUserMedia: async () => streams.shift() } },
+      __OMIHUB_LIVE_STATE__: {
+        orders: [{ id: 'ord_t', order_sn: 'SN_TIMER', shop: 'Shop_A', tracking_number: 'TRK_T', warehouse_status: 'CHO_XAC_NHAN' }]
+      }
+    });
+    await h.scanner.startCamera();
+    h.mockDOM.getElementById('scan-page-input').value = 'SN_TIMER';
+    h.scanner.manualSubmit();
+    await Promise.resolve();
+    const resumeTimer = h.scheduledTimers.find((t) => t.ms === 1500);
+    assert.ok(resumeTimer, 'resolveAndExecute must schedule 1500ms loop resume timer');
+
+    // Stop camera before timer fires: stale timer must NOT restart scan loop
+    h.scanner.stopCamera();
+    const rafCountBefore = h.rafCallbacks.length;
+    resumeTimer.fn();
+    assert.equal(h.scanner.getState().scanning, false, 'Stale timer must never restart stopped scanner');
+    assert.equal(h.rafCallbacks.length, rafCountBefore, 'Stale timer must not enqueue RAF');
+  }
+
+  // 11.9: getUserMedia rejection after teardown does not overwrite stopped UI or emit error toast
+  {
+    const d1 = createDeferredPromise();
+    const h = makeHarness({
+      navigator: { mediaDevices: { getUserMedia: () => d1.promise } }
+    });
+    const startP = h.scanner.startCamera();
+    h.viewEl.style.display = 'none';
+    h.scanner.teardown();
+    d1.reject(new Error('late permission error'));
+    const res = await startP;
+
+    assert.equal(res, false);
+    assert.equal(h.toasts.filter((t) => t.type === 'error').length, 0, 'Inactive view rejection must suppress stale error toast');
+    assert.ok(h.mockDOM.getElementById('scanner-camera-status').innerText.includes('Camera đang tắt'));
+  }
+
+  // 11.10: visibilitychange (hidden=true) and pagehide auto-stop active camera streams
+  {
+    const s1 = makeTrackedStream('vis-11.10');
+    const s2 = makeTrackedStream('hide-11.10');
+    const streams = [s1.stream, s2.stream];
+    const h = makeHarness({
+      navigator: { mediaDevices: { getUserMedia: async () => streams.shift() } }
+    });
+    await h.scanner.startCamera();
+    assert.equal(h.scanner.getState().stream, s1.stream);
+    h.mockDOM.hidden = true;
+    for (const fn of (h.docListeners.visibilitychange || [])) fn();
+    assert.equal(h.scanner.getState().stream, null, 'visibilitychange hidden=true must stop stream');
+    assert.ok(s1.getStoppedCount() >= 1);
+
+    h.mockDOM.hidden = false;
+    await h.scanner.startCamera();
+    assert.equal(h.scanner.getState().stream, s2.stream);
+    for (const fn of (h.winListeners.pagehide || [])) fn();
+    assert.equal(h.scanner.getState().stream, null, 'pagehide must stop active stream');
+    assert.ok(s2.getStoppedCount() >= 1);
+  }
+});
+
+test('R39-SUITE-12: Executable P1-04 Auth Boot, Teardown Wiring, Byte Parity & 5/5 Mutation Self-Test', async () => {
+  const vm = await import('node:vm');
+  const htmlFe = fs.readFileSync(path.join(ROOT, 'apps/fe/dashboard.html'), 'utf8');
+  const htmlRoot = fs.readFileSync(path.join(ROOT, 'dashboard.html'), 'utf8');
+  const gateBootCode = fs.readFileSync(path.join(ROOT, 'apps/fe/js/dashboard/omihub-gate-boot.js'), 'utf8');
+  const bootstrapCode = fs.readFileSync(path.join(ROOT, 'apps/fe/js/dashboard/omihub-live-bootstrap.js'), 'utf8');
+  const scannerCode = fs.readFileSync(path.join(ROOT, 'apps/fe/js/scanner/omihub-camera-scanner.js'), 'utf8');
+
+  const adminClaims = {
+    sub: 'admin_1',
+    email: 'admin@test.local',
+    fullName: 'Admin',
+    role: 'ADMIN',
+    allowedShopIds: ['*'],
+    iat: 1,
+    exp: 9999999999,
+    tokenVersion: 1,
+  };
+  const realShellHtml = buildAuthenticatedAppShell(adminClaims).shellHtml;
+
+  async function verifyP104Contracts({ feHtml, rootHtml, gateBoot, bootstrap, scanner }) {
+    // 1. Strict byte-for-byte pre-auth entry parity (catches SAME_LENGTH_PARITY)
+    assert.equal(feHtml.length, rootHtml.length, 'Entry dashboard HTML byte length mismatch');
+    assert.equal(
+      Buffer.compare(Buffer.from(feHtml, 'utf8'), Buffer.from(rootHtml, 'utf8')),
+      0,
+      'Entry dashboard HTML files must be byte-for-byte identical'
+    );
+
+    // 2. DOM-aware & quote-agnostic pre-auth non-leak checks (catches SINGLE_QUOTE_PREAUTH & EARLY_LOAD)
+    const scriptSrcRegex = /<script\b[^>]*\bsrc\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))/gi;
+    for (const [label, html] of [['apps/fe/dashboard.html', feHtml], ['dashboard.html', rootHtml]]) {
+      const preAuthSrcs = [];
+      for (const m of html.matchAll(scriptSrcRegex)) {
+        preAuthSrcs.push(String(m[1] || m[2] || m[3] || '').trim());
+      }
+      assert.ok(
+        !preAuthSrcs.some((s) => s.includes('omihub-camera-scanner.js')),
+        `${label} must NOT pre-load omihub-camera-scanner.js in pre-auth HTML (quote-agnostic)`
+      );
+      assert.ok(
+        !/\bid\s*=\s*["']?view-scan-packing["']?/i.test(html),
+        `${label} must NOT expose #view-scan-packing pre-auth`
+      );
+      assert.ok(
+        preAuthSrcs.some((s) => s.includes('omihub-gate-boot.js')),
+        `${label} must boot via omihub-gate-boot.js`
+      );
+    }
+
+    // 3. Real execution of omihub-gate-boot.js in node:vm (catches EARLY_LOAD & SCANNER_REMOVED)
+    for (const scenario of ['unauthenticated', 'authenticated']) {
+      const loadedScripts = [];
+      let redirectedReason = null;
+      let mounted = false;
+      const appHostEl = { id: 'omihub-app-host', hidden: true, innerHTML: '' };
+      const bootScreenEl = {
+        id: 'omihub-auth-boot-screen',
+        removed: false,
+        remove() { this.removed = true; },
+        querySelector: () => null
+      };
+      const dom = {
+        readyState: 'complete',
+        head: { querySelector: () => null, appendChild() {} },
+        body: {
+          setAttribute() {},
+          appendChild(el) {
+            if (el && el.tagName === 'SCRIPT') {
+              loadedScripts.push(el.src);
+              if (typeof el.onload === 'function') el.onload();
+            }
+          }
+        },
+        createElement(tag) {
+          return {
+            tagName: String(tag).toUpperCase(),
+            src: '',
+            async: true,
+            style: {},
+            setAttribute() {},
+            addEventListener() {}
+          };
+        },
+        getElementById(id) {
+          if (id === 'omihub-app-host') return appHostEl;
+          if (id === 'omihub-auth-boot-screen') return bootScreenEl;
+          return null;
+        }
+      };
+      const win = {
+        innerWidth: 1366,
+        location: { search: '', hash: '', replace() {}, reload() {} },
+        OmiHubAdminGate: {
+          installLogoutLifecycleGuards() {},
+          resolveApiBaseUrl: () => 'https://api.test.local',
+          getStaffToken: () => (scenario === 'authenticated' ? 'jwt-ok' : ''),
+          clearAllSessionData() {},
+          redirectToLogin: (opts) => { redirectedReason = opts && opts.reason; },
+          clearSessionAndRedirectToLogin: (opts) => { redirectedReason = opts && opts.reason; },
+          apiFetch: async () => ({
+            ok: true,
+            status: 200,
+            json: {
+              data: {
+                user: { role: 'ADMIN' },
+                navigation: { defaultView: 'view-sales-statistics', allowedViews: ['view-sales-statistics', 'view-scan-packing', 'view-order-list'] },
+                features: {},
+                shellHtml: realShellHtml
+              }
+            }
+          })
+        },
+        OmiHubDashboardBootstrap: {
+          mountAndStart: async () => { mounted = true; }
+        }
+      };
+      win.window = win;
+      win.document = dom;
+      const ctx = vm.createContext(win);
+      vm.runInContext(gateBoot, ctx);
+      await new Promise((r) => setTimeout(r, 15));
+
+      if (scenario === 'unauthenticated') {
+        assert.equal(redirectedReason, 'session_required', 'Missing token must redirect to login');
+        assert.equal(loadedScripts.length, 0, 'Unauthenticated boot must load ZERO authenticated scripts');
+      } else {
+        assert.equal(mounted, true, 'Authenticated boot must call mountAndStart');
+        assert.ok(appHostEl.innerHTML.includes('id="view-scan-packing"'), 'Authenticated boot must mount scanner DOM');
+        const bootIdx = loadedScripts.indexOf('./js/dashboard/omihub-live-bootstrap.js');
+        const scanIdx = loadedScripts.indexOf('./js/scanner/omihub-camera-scanner.js');
+        assert.ok(bootIdx >= 0, 'Gate boot must load omihub-live-bootstrap.js');
+        assert.ok(scanIdx > bootIdx, 'Gate boot must load omihub-camera-scanner.js AFTER omihub-live-bootstrap.js');
+      }
+    }
+
+    // 4. Real execution of omihub-live-bootstrap.js + omihub-camera-scanner.js teardown wiring in node:vm (catches TEARDOWN_DISABLED)
+    const tracked = makeTrackedStream('p1-04-teardown');
+    const dom = createMockDOM();
+    const elSales = dom.getElementById('view-sales-statistics');
+    const elScan = dom.getElementById('view-scan-packing');
+    const elOrders = dom.getElementById('view-order-list');
+    elScan.hidden = false;
+    elScan.isConnected = true;
+    const viewPanels = [elSales, elScan, elOrders];
+    dom.readyState = 'complete';
+    dom.body = {
+      classList: { classes: new Set(), add(c) { this.classes.add(c); }, remove(c) { this.classes.delete(c); }, contains(c) { return this.classes.has(c); } },
+      setAttribute() {},
+      querySelectorAll: () => []
+    };
+    dom.querySelector = () => null;
+    dom.querySelectorAll = (sel) => (sel === '.view-panel' ? viewPanels : []);
+    dom.addEventListener = () => {};
+
+    const bootWin = {
+      document: dom,
+      innerWidth: 1366,
+      location: { hash: '#sales-statistics', search: '', pathname: '/dashboard' },
+      history: { pushState() {}, replaceState() {} },
+      localStorage: { getItem: () => '', setItem() {}, removeItem() {} },
+      sessionStorage: { getItem: () => '', setItem() {}, removeItem() {} },
+      addEventListener() {},
+      removeEventListener() {},
+      scrollTo() {},
+      showToast() {},
+      setTimeout: (fn, ms) => setTimeout(fn, ms),
+      clearTimeout: (id) => clearTimeout(id),
+      requestAnimationFrame: () => 1,
+      navigator: { mediaDevices: { getUserMedia: async () => tracked.stream } },
+      URL: globalThis.URL,
+      Date: globalThis.Date,
+      Math: globalThis.Math,
+      console: globalThis.console,
+      OmiHubAdminGate: {
+        resolveApiBaseUrl: () => 'https://api.test.local',
+        getStaffToken: () => 'jwt-ok',
+        installLogoutLifecycleGuards() {},
+        clearSessionAndRedirectToLogin() {},
+        apiFetch: async () => ({ ok: true, status: 200, json: { data: {} } })
+      },
+      __OMIHUB_AUTH_SHELL__: {
+        user: { role: 'ADMIN' },
+        navigation: {
+          defaultView: 'view-sales-statistics',
+          allowedViews: ['view-sales-statistics', 'view-scan-packing', 'view-order-list']
+        }
+      }
+    };
+    bootWin.window = bootWin;
+    const bootCtx = vm.createContext(bootWin);
+    vm.runInContext(bootstrap, bootCtx);
+    vm.runInContext(scanner, bootCtx);
+
+    bootWin.switchMainView('view-scan-packing', 'Quét Mã');
+    const camStarted = await bootWin.OmiHubScanner.startCamera();
+    assert.equal(camStarted, true, 'Scanner camera must start inside active view-scan-packing');
+    assert.equal(bootWin.OmiHubScanner.getState().stream, tracked.stream);
+
+    bootWin.switchMainView('view-order-list', 'Đơn Hàng');
+    assert.equal(bootWin.OmiHubScanner.getState().stream, null, 'switchMainView away from scanner must tear down active stream');
+    assert.equal(bootWin.OmiHubScanner.getState().scanning, false, 'switchMainView away from scanner must stop scan loop');
+    assert.ok(tracked.getStoppedCount() >= 1, 'switchMainView must invoke track.stop() via OmiHubScanner.teardown()');
+  }
+
+  // Verify real untouched source files PASS every executable P1-04 contract
+  await verifyP104Contracts({
+    feHtml: htmlFe,
+    rootHtml: htmlRoot,
+    gateBoot: gateBootCode,
+    bootstrap: bootstrapCode,
+    scanner: scannerCode
+  });
+
+  // In-memory 5/5 P1-04 mutation self-test
+  const mutants = [
+    {
+      name: 'EARLY_LOAD',
+      input: {
+        feHtml: htmlFe.replace('</body>', '<script src="./js/scanner/omihub-camera-scanner.js"></script>\n</body>'),
+        rootHtml: htmlRoot.replace('</body>', '<script src="./js/scanner/omihub-camera-scanner.js"></script>\n</body>'),
+        gateBoot: gateBootCode,
+        bootstrap: bootstrapCode,
+        scanner: scannerCode
+      }
+    },
+    {
+      name: 'SCANNER_REMOVED',
+      input: {
+        feHtml: htmlFe,
+        rootHtml: htmlRoot,
+        gateBoot: gateBootCode.replace("    './js/scanner/omihub-camera-scanner.js',\r\n", '').replace("    './js/scanner/omihub-camera-scanner.js',\n", ''),
+        bootstrap: bootstrapCode,
+        scanner: scannerCode
+      }
+    },
+    {
+      name: 'TEARDOWN_DISABLED',
+      input: {
+        feHtml: htmlFe,
+        rootHtml: htmlRoot,
+        gateBoot: gateBootCode,
+        bootstrap: bootstrapCode.replace('window.OmiHubScanner.teardown();', '/* disabled by mutant */ void 0;'),
+        scanner: scannerCode
+      }
+    },
+    {
+      name: 'SAME_LENGTH_PARITY',
+      input: {
+        feHtml: htmlFe,
+        rootHtml: htmlRoot.replace('omihub-gate-boot.js', 'omihub-gate-bo0t.js'),
+        gateBoot: gateBootCode,
+        bootstrap: bootstrapCode,
+        scanner: scannerCode
+      }
+    },
+    {
+      name: 'SINGLE_QUOTE_PREAUTH',
+      input: {
+        feHtml: htmlFe.replace('</body>', "<script src='./js/scanner/omihub-camera-scanner.js'></script>\n</body>"),
+        rootHtml: htmlRoot.replace('</body>', "<script src='./js/scanner/omihub-camera-scanner.js'></script>\n</body>"),
+        gateBoot: gateBootCode,
+        bootstrap: bootstrapCode,
+        scanner: scannerCode
+      }
+    }
+  ];
+
+  const mutationResults = [];
+  for (const m of mutants) {
+    let killed = false;
+    try {
+      await verifyP104Contracts(m.input);
+    } catch (_) {
+      killed = true;
+    }
+    assert.equal(killed, true, `P1-04 mutation self-test FAILED to catch mutant: ${m.name}`);
+    mutationResults.push(`${m.name}:KILLED`);
+  }
+  assert.equal(mutationResults.length, 5, 'Must verify all 5 P1-04 mutants killed');
 });

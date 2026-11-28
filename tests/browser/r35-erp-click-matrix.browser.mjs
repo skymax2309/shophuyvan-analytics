@@ -2955,6 +2955,116 @@ try {
     shellChecks.tabletToastDiagnostic.scannerMobile390 = await verifyScannerToastNonOverlap(390, 844, '390x844');
     shellChecks.tabletToastDiagnostic.scannerPortrait768 = await verifyScannerToastNonOverlap(768, 1024, '768x1024');
     shellChecks.tabletToastDiagnostic.scannerLandscape1024 = await verifyScannerToastNonOverlap(1024, 768, '1024x768');
+
+    // QA-R39-006 Headed Chrome Real Camera Lifecycle: start camera, verify live tracks, switch view away -> tracks ended & stream null
+    const verifyScannerCameraLifecycle = async (w, h, label) => {
+      await page.setViewportSize({ width: w, height: h });
+      await page.evaluate(() => {
+        window.__qaTrackedTracks = [];
+        if (typeof window.switchMainView === 'function') window.switchMainView('view-scan-packing', 'Quét Mã Vạch');
+      });
+      await page.waitForSelector('#btn-scanner-start-camera', { state: 'visible', timeout: 8000 });
+      await page.locator('#btn-scanner-start-camera').click();
+      await page.waitForFunction(
+        () => {
+          const st = window.OmiHubScanner && window.OmiHubScanner.getState();
+          const v = document.getElementById('scanner-camera-video');
+          return Boolean(st && st.stream && st.scanning && !st.cameraStarting && v && v.srcObject);
+        },
+        null,
+        { timeout: 10000 }
+      );
+      const startedDiag = await page.evaluate(() => {
+        const st = window.OmiHubScanner.getState();
+        const v = document.getElementById('scanner-camera-video');
+        const tracks = st.stream && typeof st.stream.getTracks === 'function' ? st.stream.getTracks() : [];
+        window.__qaTrackedTracks = tracks;
+        const btn = document.getElementById('btn-scanner-start-camera');
+        return {
+          hasStream: Boolean(st.stream),
+          scanning: Boolean(st.scanning),
+          cameraStarting: Boolean(st.cameraStarting),
+          trackCount: tracks.length,
+          liveTracksCount: tracks.filter((t) => t.readyState === 'live').length,
+          videoDisplay: v ? v.style.display : null,
+          btnActive: Boolean(btn && btn.classList.contains('active')),
+        };
+      });
+      if (
+        !startedDiag.hasStream ||
+        !startedDiag.scanning ||
+        startedDiag.cameraStarting ||
+        startedDiag.trackCount < 1 ||
+        startedDiag.liveTracksCount < 1 ||
+        startedDiag.videoDisplay !== 'block' ||
+        !startedDiag.btnActive
+      ) {
+        fail(`QA-R39-006 headed camera start failed at ${label}: ${JSON.stringify(startedDiag)}`);
+      }
+
+      await page.evaluate(() => {
+        if (typeof window.switchMainView === 'function') window.switchMainView('view-order-list', 'Quản Lý Đơn Bán TMĐT');
+      });
+      await page.waitForTimeout(150);
+      const stoppedDiag = await page.evaluate(() => {
+        const st = window.OmiHubScanner.getState();
+        const v = document.getElementById('scanner-camera-video');
+        const tracks = Array.isArray(window.__qaTrackedTracks) ? window.__qaTrackedTracks : [];
+        return {
+          stream: st.stream,
+          scanning: Boolean(st.scanning),
+          cameraStarting: Boolean(st.cameraStarting),
+          videoSrcNull: v ? v.srcObject === null : false,
+          videoDisplay: v ? v.style.display : null,
+          allTracksEnded: tracks.length > 0 && tracks.every((t) => t.readyState === 'ended'),
+        };
+      });
+      if (
+        stoppedDiag.stream !== null ||
+        stoppedDiag.scanning ||
+        stoppedDiag.cameraStarting ||
+        !stoppedDiag.videoSrcNull ||
+        !stoppedDiag.allTracksEnded
+      ) {
+        fail(`QA-R39-006 headed camera teardown failed at ${label}: ${JSON.stringify(stoppedDiag)}`);
+      }
+
+      // Race check: startCamera() followed immediately by switchMainView() before getUserMedia settles
+      await page.evaluate(() => {
+        if (typeof window.switchMainView === 'function') window.switchMainView('view-scan-packing', 'Quét Mã Vạch');
+      });
+      await page.waitForTimeout(50);
+      const raceDiag = await page.evaluate(async () => {
+        const startPromise = window.OmiHubScanner.startCamera();
+        window.switchMainView('view-order-list', 'Quản Lý Đơn Bán TMĐT');
+        const startedResult = await startPromise;
+        const st = window.OmiHubScanner.getState();
+        const v = document.getElementById('scanner-camera-video');
+        return {
+          startedResult,
+          stream: st.stream,
+          scanning: Boolean(st.scanning),
+          cameraStarting: Boolean(st.cameraStarting),
+          videoSrcNull: v ? v.srcObject === null : false,
+        };
+      });
+      await page.waitForTimeout(120);
+      if (
+        raceDiag.startedResult !== false ||
+        raceDiag.stream !== null ||
+        raceDiag.scanning ||
+        raceDiag.cameraStarting ||
+        !raceDiag.videoSrcNull
+      ) {
+        fail(`QA-R39-006 headed camera nav-race failed at ${label}: ${JSON.stringify(raceDiag)}`);
+      }
+      return { startedDiag, stoppedDiag, raceDiag };
+    };
+    shellChecks.tabletToastDiagnostic.scannerCameraLifecycle = {
+      desktop1366: await verifyScannerCameraLifecycle(1366, 768, '1366x768'),
+      tablet768: await verifyScannerCameraLifecycle(768, 1024, '768x1024'),
+      mobile390: await verifyScannerCameraLifecycle(390, 844, '390x844'),
+    };
     } finally {
       await page.close();
     }
