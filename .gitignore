@@ -27,8 +27,6 @@ __pycache__/
 # Runtime / generated files
 runtime/
 logs/
-!apps/worker-api/src/features/shopee/logs/
-!apps/worker-api/src/features/shopee/logs/shopeeLogMask.js
 cache/
 temp/
 tmp/
