@@ -1375,4 +1375,103 @@ describe('R35 Phase B — Sales Analytics & Warehouse Inventory SSOT Ledger', ()
       fulDb.close();
     }
   });
+
+  it('Slice 1C: POST /recipes/auto-activate-exact and POST /catalog/sync-page auto-link exact 1:1 SKUs', async () => {
+    const rawDb = buildTestDb();
+    const d1 = createD1(rawDb);
+    const ledger = new InventoryLedgerService();
+    const mappingSvc = new SkuMappingService();
+    const invSvc = new InventoryService(ledger, mappingSvc);
+
+    rawDb.exec(`
+      INSERT INTO shops (id, shop_id, channel, shop_name, auth_status, created_at, updated_at)
+      VALUES ('s-sp', 'sp-101', 'shopee', 'Shopee 101', 'ACTIVE', 1000, 1000);
+      INSERT INTO inventory (id, sku, product_name, shelf_location, stock_quantity, reserved_quantity, min_stock_alert, updated_at)
+      VALUES ('inv-k1', 'SP-MATCHED', 'Khớp Sẵn', 'A-01', 25, 0, 5, 1000);
+    `);
+
+    const mockRegistry = {
+      has: (ch: string) => ch === 'shopee',
+      resolve: () => ({
+        fetchProducts: async () => ({
+          channelId: 'shopee',
+          shopId: 'sp-101',
+          hasMore: false,
+          products: [
+            { externalItemId: '9001', externalVariantId: '1', externalSku: 'SP-MATCHED', title: 'SP Trùng Mã', variantName: null, price: 45000, stockQuantity: 9, stockSource: 'SHOPEE_AVAILABLE', status: 'NORMAL' },
+            { externalItemId: '9002', externalVariantId: '2', externalSku: 'SP-UNMATCHED', title: 'SP Chưa Có', variantName: null, price: 30000, stockQuantity: 3, stockSource: 'SHOPEE_AVAILABLE', status: 'NORMAL' },
+          ],
+        }),
+      }),
+    } as any;
+
+    let currentRole = 'ADMIN';
+    const app = new Hono<any>();
+    app.use('*', async (c, next) => {
+      c.set('staffClaims', { sub: 'owner-1', role: currentRole, allowedShopIds: ['*'] });
+      await next();
+    });
+    app.route('/api/v1/inventory', createInventoryRoutes({
+      ledgerService: ledger,
+      inventoryService: invSvc,
+      skuMappingService: mappingSvc,
+      connectorRegistry: mockRegistry,
+      resolveCatalogAuth: async (_c, q) => ({ channelId: q.channel, shopId: q.shopId, credentials: { channelId: q.channel, shopId: q.shopId } } as any),
+      enforceRbac: (_c, { allowedRoles }) => {
+        if (!allowedRoles.includes(currentRole)) {
+          const err: any = new Error('Forbidden');
+          err.status = 403;
+          throw err;
+        }
+      },
+      isForbiddenError: (err: any) => err?.status === 403,
+    }));
+
+    try {
+      // Non-ADMIN 403
+      currentRole = 'STAFF';
+      const forbiddenRes = await app.request('/api/v1/inventory/recipes/auto-activate-exact', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({}),
+      }, { DB: d1 });
+      assert.equal(forbiddenRes.status, 403);
+
+      // Sync page auto-activates SP-MATCHED cleanly
+      currentRole = 'ADMIN';
+      const syncRes = await app.request('/api/v1/inventory/catalog/sync-page', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ channel: 'shopee', shopId: 'sp-101', expectedRevision: 0 }),
+      }, { DB: d1 });
+      assert.equal(syncRes.status, 200);
+      const syncData = (await syncRes.json() as any).data;
+      assert.equal(syncData.autoActivated.activatedCount, 1);
+      assert.equal(syncData.autoActivated.unmatchedCount, 1);
+
+      const catAfter = await mappingSvc.listCatalogVariants(d1, { channel: 'shopee', shopId: 'sp-101', limit: 10 });
+      assert.equal(catAfter.items[0].mappingState, 'ACTIVE');
+      assert.equal(catAfter.items[1].mappingState, 'PENDING_MAPPING');
+
+      // Explicit POST /recipes/auto-activate-exact after creating SP-UNMATCHED links the second item
+      rawDb.exec("INSERT INTO inventory (id, sku, product_name, stock_quantity, reserved_quantity, min_stock_alert, updated_at) VALUES ('inv-k2', 'SP-UNMATCHED', 'Vừa Tạo', 0, 0, 5, 2000)");
+      const actRes = await app.request('/api/v1/inventory/recipes/auto-activate-exact', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ channel: 'shopee', shopId: 'sp-101' }),
+      }, { DB: d1 });
+      assert.equal(actRes.status, 200);
+      assert.equal((await actRes.json() as any).data.activatedCount, 1);
+
+      // Unknown shop returns 404
+      const missingRes = await app.request('/api/v1/inventory/recipes/auto-activate-exact', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ channel: 'shopee', shopId: 'no-such-shop' }),
+      }, { DB: d1 });
+      assert.equal(missingRes.status, 404);
+    } finally {
+      rawDb.close();
+    }
+  });
 });

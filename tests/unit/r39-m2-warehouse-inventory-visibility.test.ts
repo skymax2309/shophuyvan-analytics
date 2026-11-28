@@ -12,6 +12,10 @@ const INVENTORY_LEDGER_PATH = path.resolve(
   process.cwd(),
   'apps/fe/js/inventory/inventory-ledger.js'
 );
+const INVENTORY_SUBTABS_MOBILE_PATH = path.resolve(
+  process.cwd(),
+  'apps/fe/js/inventory/inventory-subtabs-mobile.js'
+);
 const WAREHOUSE_INVENTORY_PATH = path.resolve(
   process.cwd(),
   'apps/fe/js/inventory/warehouse-inventory.js'
@@ -138,6 +142,7 @@ function createHarness(
 
   const coreCode = fs.readFileSync(INVENTORY_CORE_STATE_PATH, 'utf8');
   const ledgerCode = fs.readFileSync(INVENTORY_LEDGER_PATH, 'utf8');
+  const subtabsMobCode = fs.readFileSync(INVENTORY_SUBTABS_MOBILE_PATH, 'utf8');
   const code = fs.readFileSync(WAREHOUSE_INVENTORY_PATH, 'utf8');
   const context = vm.createContext({
     window: windowMock,
@@ -160,6 +165,7 @@ function createHarness(
   });
   vm.runInContext(coreCode, context, { filename: 'inventory-core-state.js' });
   vm.runInContext(ledgerCode, context, { filename: 'inventory-ledger.js' });
+  vm.runInContext(subtabsMobCode, context, { filename: 'inventory-subtabs-mobile.js' });
   vm.runInContext(code, context, { filename: 'warehouse-inventory.js' });
 
   return {
@@ -2713,9 +2719,10 @@ test('TC-R39-INV-UI-23: fail-closed when core or ledger dependency is missing an
 
   const idxCore = gateBootCode.indexOf("'./js/inventory/inventory-core-state.js'");
   const idxLedger = gateBootCode.indexOf("'./js/inventory/inventory-ledger.js'");
+  const idxSubtabs = gateBootCode.indexOf("'./js/inventory/inventory-subtabs-mobile.js'");
   const idxMain = gateBootCode.indexOf("'./js/inventory/warehouse-inventory.js'");
-  assert.ok(idxCore > 0 && idxLedger > idxCore && idxMain > idxLedger, 'omihub-gate-boot.js must load core -> ledger -> warehouse-inventory in AUTHENTICATED_SCRIPTS');
-  assert.ok(!dashboardHtml.includes('warehouse-inventory.js') && !dashboardHtml.includes('inventory-core-state.js') && !dashboardHtml.includes('inventory-ledger.js'), 'Static dashboard.html must NEVER pre-load inventory modules before server auth');
+  assert.ok(idxCore > 0 && idxLedger > idxCore && idxSubtabs > idxLedger && idxMain > idxSubtabs, 'omihub-gate-boot.js must load core -> ledger -> subtabs-mobile -> warehouse-inventory in AUTHENTICATED_SCRIPTS');
+  assert.ok(!dashboardHtml.includes('warehouse-inventory.js') && !dashboardHtml.includes('inventory-core-state.js') && !dashboardHtml.includes('inventory-ledger.js') && !dashboardHtml.includes('inventory-subtabs-mobile.js'), 'Static dashboard.html must NEVER pre-load inventory modules before server auth');
 
   const coreCode = fs.readFileSync(INVENTORY_CORE_STATE_PATH, 'utf8');
   const wiCode = fs.readFileSync(WAREHOUSE_INVENTORY_PATH, 'utf8');
@@ -4036,4 +4043,122 @@ test('TC-R39-INV-SLICE1B-01: clean mobile header, unlocked Name/SKU, Cách A poo
   await hGuard.controller.saveQuickEdit();
   assert.equal(blockedPatchCount, 0, 'Blank product name must block save');
   assert.ok(alerts[1]?.includes('Tên sản phẩm'));
+});
+
+test('TC-R39-INV-SLICE1C: mobile 390px renders 0 <table> across catalog/alerts/pools/recipes and wires 1:1 auto-match + quick create SKU', async () => {
+  const apiCalls: Array<{ method: string; url: string; body: any }> = [];
+  const hMob = createHarness(async (method, url, options) => {
+    const body = options?.body ? options.body : null;
+    apiCalls.push({ method, url, body });
+    if (method === 'GET' && url === '/api/v1/shops') {
+      return { status: 200, ok: true, json: { success: true, data: [{ channel: 'tiktok', shop_id: 'tt-shop-1', shop_name: 'TikTok Huy Vân' }] } };
+    }
+    if (method === 'GET' && url.startsWith('/api/v1/inventory/catalog?')) {
+      return {
+        status: 200,
+        ok: true,
+        json: {
+          success: true,
+          data: {
+            items: [
+              {
+                externalItemId: '901', externalVariantId: '1', externalSku: 'SKU-OK', matchedMasterSku: 'SKU-OK',
+                title: 'SP Trùng Mã', variantName: 'Trắng', price: 45000, stockQuantity: 12,
+                mappingState: 'ACTIVE', activeVersion: 1, activeComponents: [{ masterSku: 'SKU-OK', quantity: 1 }], changedAt: 1700000000000,
+              },
+              {
+                externalItemId: '902', externalVariantId: '2', externalSku: 'SKU-NEW', matchedMasterSku: null,
+                title: 'SP Chưa Có Kho', variantName: 'Đen', price: 29000, stockQuantity: 8,
+                mappingState: 'PENDING_MAPPING', changedAt: 1700000000000,
+              },
+            ],
+            nextCursor: null,
+          },
+        },
+      };
+    }
+    if (method === 'GET' && url.startsWith('/api/v1/inventory/stock-alerts?')) {
+      return {
+        status: 200,
+        ok: true,
+        json: {
+          success: true,
+          data: {
+            scanned: 10,
+            items: [{ masterSku: 'SKU-LOW', productName: 'Hàng sắp hết', physical: 2, reserved: 0, available: 2, threshold: 5, state: 'LOW_STOCK' }],
+            nextCursor: null,
+          },
+        },
+      };
+    }
+    if (method === 'GET' && url.startsWith('/api/v1/inventory/pools?')) {
+      return { status: 200, ok: true, json: { success: true, data: { items: [{ id: 'pool-nha', name: 'KHO NHÀ', activationState: 'DRAFT' }], nextCursor: null } } };
+    }
+    if (method === 'GET' && url.startsWith('/api/v1/inventory/pool-allocations?')) {
+      return {
+        status: 200,
+        ok: true,
+        json: { success: true, data: { physical: 10, reserved: 1, allocated: 6, unallocatedPhysical: 4, unallocatedReserved: 1, unallocatedAvailable: 3, allocations: [{ poolId: 'pool-nha', quantity: 6, reserved: 0 }] } },
+      };
+    }
+    if (method === 'POST' && url === '/api/v1/inventory/recipes/preview') {
+      return {
+        status: 200,
+        ok: true,
+        json: {
+          success: true,
+          data: { scope: 'TOTAL', state: 'READY', requestedSets: 2, sellableSets: 5, canFulfillFromTotal: true, components: [{ masterSku: 'SKU-OK', productName: 'SP Trùng Mã', quantity: 2, requiredQuantity: 4, available: 10, sellableSets: 5, state: 'READY' }] },
+        },
+      };
+    }
+    if (method === 'POST' && url === '/api/v1/inventory/recipes/auto-activate-exact') {
+      return { status: 200, ok: true, json: { success: true, data: { activatedCount: 1, unmatchedCount: 1, skippedDraftComboCount: 0, hasMore: false } } };
+    }
+    if (method === 'POST' && url === '/api/v1/inventory/products') {
+      return { status: 201, ok: true, json: { success: true, data: { sku: 'SKU-NEW' } } };
+    }
+    return {
+      status: 200,
+      ok: true,
+      json: { success: true, data: { items: [{ id: 'i1', sku: 'SKU-OK', product_name: 'SP Trùng Mã', stock_quantity: 10, reserved_quantity: 0, available_stock: 10, min_stock_alert: 5, status: 'ACTIVE' }], total: 1, tabCounts: { all: 1, active: 1, warning: 0, out: 0, hidden: 0 } } },
+    };
+  }, { windowOverrides: { innerWidth: 390 } });
+
+  await hMob.controller.init();
+
+  // 1. Catalog workspace mobile cards + 0 <table> + auto-match & quick-create
+  await hMob.controller.setWorkspace('catalog');
+  const catHtml = hMob.getRootHtml();
+  assert.ok(catHtml.includes('id="r35-catalog-mobile-list"'));
+  assert.ok(catHtml.includes('id="r35-btn-catalog-auto-activate"'));
+  assert.ok(catHtml.includes('Đã khớp: SKU-OK'));
+  assert.ok(!catHtml.includes('<table'), 'Mobile catalog must render 0 <table>');
+
+  await hMob.controller.autoActivateCatalogExact();
+  assert.ok(apiCalls.some(c => c.method === 'POST' && c.url === '/api/v1/inventory/recipes/auto-activate-exact' && c.body?.channel === 'tiktok'));
+
+  await hMob.controller.quickCreateCatalogSku('tiktok', 'tt-shop-1', '902', '2', 'SKU-NEW', 'SP Chưa Có Kho', 29000);
+  assert.ok(apiCalls.some(c => c.method === 'POST' && c.url === '/api/v1/inventory/products' && c.body?.sku === 'SKU-NEW' && c.body?.stockQuantity === 0));
+  assert.ok(apiCalls.some(c => c.method === 'POST' && c.url === '/api/v1/inventory/recipes/auto-activate-exact' && Array.isArray(c.body?.variants) && c.body.variants[0]?.variantId === '2'));
+
+  // 2. Alerts workspace mobile cards + 0 <table>
+  await hMob.controller.setWorkspace('alerts');
+  const alertHtml = hMob.getRootHtml();
+  assert.ok(alertHtml.includes('id="r35-alerts-mobile-list"'));
+  assert.ok(!alertHtml.includes('<table'), 'Mobile alerts must render 0 <table>');
+
+  // 3. Pools allocations mobile cards + 0 <table>
+  await hMob.controller.setWorkspace('pools');
+  await hMob.controller.loadPoolAllocations('SKU-OK');
+  const poolHtml = hMob.getRootHtml();
+  assert.ok(poolHtml.includes('id="r35-pool-allocations-mobile-list"'));
+  assert.ok(!poolHtml.includes('<table'), 'Mobile pools allocations must render 0 <table>');
+
+  // 4. Recipes picklist mobile cards + 0 <table>
+  await hMob.controller.setWorkspace('recipes');
+  hMob.controller.updateRecipeRow(0, 'masterSku', 'SKU-OK');
+  await hMob.controller.previewRecipe();
+  const recipeHtml = hMob.getRootHtml();
+  assert.ok(recipeHtml.includes('id="r35-recipe-picklist-mobile-list"'));
+  assert.ok(!recipeHtml.includes('<table'), 'Mobile recipes picklist must render 0 <table>');
 });

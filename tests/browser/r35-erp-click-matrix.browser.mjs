@@ -632,6 +632,7 @@ try {
         <script src="/js/analytics/sales-report.js"></script>
         <script src="/js/inventory/inventory-core-state.js"></script>
         <script src="/js/inventory/inventory-ledger.js"></script>
+        <script src="/js/inventory/inventory-subtabs-mobile.js"></script>
         <script src="/js/inventory/warehouse-inventory.js"></script>
         <script src="/js/channels/tiktok-chrome-connect.js"></script>
       `;
@@ -2340,6 +2341,40 @@ try {
       }
     }
     ledgerReport.failClosedChecks.p105MalformedMobile = true;
+
+    // Slice 1C Mobile 390x844 Subtabs (Alerts + Catalog): zero visible <table> & clean mobile cards
+    await page.evaluate(async () => {
+      if (window.OmiHubWarehouseInventory?.setWorkspace) {
+        await window.OmiHubWarehouseInventory.setWorkspace('alerts');
+      }
+    });
+    await page.waitForSelector('#r35-alerts-mobile-list', { state: 'attached', timeout: 5000 });
+    await page.waitForTimeout(150);
+    const mobAlerts = await page.evaluate(() => ({
+      listCount: document.querySelectorAll('#r35-alerts-mobile-list').length,
+      tableCount: document.querySelectorAll('#r35-alerts-workspace-panel table').length,
+      scrollWidth: document.documentElement.scrollWidth,
+    }));
+    if (mobAlerts.listCount !== 1 || mobAlerts.tableCount !== 0 || mobAlerts.scrollWidth > 392) {
+      fail(`mobile alerts 390px subtab check failed: ${JSON.stringify(mobAlerts)}`);
+    }
+
+    await page.evaluate(async () => {
+      if (window.OmiHubWarehouseInventory?.setWorkspace) {
+        await window.OmiHubWarehouseInventory.setWorkspace('catalog');
+      }
+    });
+    await page.waitForSelector('#r35-catalog-mobile-list', { state: 'attached', timeout: 5000 });
+    await page.waitForTimeout(150);
+    const mobCatalog = await page.evaluate(() => ({
+      listCount: document.querySelectorAll('#r35-catalog-mobile-list').length,
+      autoBtnCount: document.querySelectorAll('#r35-btn-catalog-auto-activate').length,
+      tableCount: document.querySelectorAll('#r35-catalog-workspace-panel table').length,
+      scrollWidth: document.documentElement.scrollWidth,
+    }));
+    if (mobCatalog.listCount !== 1 || mobCatalog.autoBtnCount !== 1 || mobCatalog.tableCount !== 0 || mobCatalog.scrollWidth > 392) {
+      fail(`mobile catalog 390px subtab check failed: ${JSON.stringify(mobCatalog)}`);
+    }
 
     await page.setViewportSize({ width: 1366, height: 768 });
     await page.evaluate(async () => {

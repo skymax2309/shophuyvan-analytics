@@ -311,17 +311,33 @@ export class SkuMappingService {
         SELECT c.item_id,c.variant_id,c.content_json,c.changed_at,c.retired_at,
          (SELECT MAX(r.version) FROM inventory_variant_recipe_versions r WHERE r.channel=c.channel AND r.shop_id=c.shop_id AND r.item_id=c.item_id AND r.variant_id=c.variant_id) AS draft_version,
          a.recipe_version_id AS active_recipe_version_id,
-         ar.version AS active_version
+         ar.version AS active_version,
+         mi.sku AS matched_master_sku
         FROM inventory_catalog_variants c
         LEFT JOIN inventory_active_recipe_versions a ON a.channel=c.channel AND a.shop_id=c.shop_id AND a.item_id=c.item_id AND a.variant_id=c.variant_id
         LEFT JOIN inventory_variant_recipe_versions ar ON ar.id=a.recipe_version_id
+        LEFT JOIN inventory mi ON mi.sku = CASE WHEN json_type(c.content_json, '$.externalSku') = 'text' THEN TRIM(json_extract(c.content_json, '$.externalSku')) ELSE NULL END
         WHERE c.channel=? AND c.shop_id=? AND (c.item_id,c.variant_id)>(?,?)${staleFilter}
         ORDER BY c.item_id,c.variant_id LIMIT ?
       `).bind(channel,shopId,item,variant,limit+1).all<{
         item_id:string;variant_id:string;content_json:string;changed_at:number;retired_at:number|null;
         draft_version:number|null;active_recipe_version_id:string|null;active_version:number|null;
+        matched_master_sku:string|null;
       }>()).results??[];
       const selected=rows.slice(0,limit),last=selected[selected.length-1];
+      const activeIds=Array.from(new Set(selected.map(r=>r.active_recipe_version_id).filter((id):id is string=>Boolean(id))));
+      const componentsByRecipeId=new Map<string,Array<{masterSku:string;quantity:number}>>();
+      if(activeIds.length>0){
+        const ph=activeIds.map(()=>'?').join(',');
+        const compRows=(await db.prepare(
+          `SELECT recipe_version_id,master_sku,quantity FROM inventory_variant_recipe_components WHERE recipe_version_id IN (${ph}) ORDER BY master_sku`
+        ).bind(...activeIds).all<{recipe_version_id:string;master_sku:string;quantity:number}>()).results??[];
+        for(const cr of compRows){
+          const list=componentsByRecipeId.get(cr.recipe_version_id)??[];
+          list.push({masterSku:cr.master_sku,quantity:Number(cr.quantity)});
+          componentsByRecipeId.set(cr.recipe_version_id,list);
+        }
+      }
       return {channel,shopId,items:selected.map(r=>{
         const parsed = JSON.parse(r.content_json);
         const isRetired = r.retired_at !== null && r.retired_at !== undefined;
@@ -339,6 +355,8 @@ export class SkuMappingService {
           draftVersion:r.draft_version,
           activeVersion:r.active_version ?? null,
           activeRecipeVersionId:r.active_recipe_version_id ?? null,
+          activeComponents:r.active_recipe_version_id?(componentsByRecipeId.get(r.active_recipe_version_id)??[]):[],
+          matchedMasterSku:r.matched_master_sku ?? null,
           recipeState,
           mappingState,
         };
@@ -348,6 +366,444 @@ export class SkuMappingService {
       if(/no such table:.*inventory_catalog_/i.test(String(err)))throw new RecipeValidationError('MIGRATION_0016_REQUIRED','Catalog storage not ready.',503);
       throw err;
     }
+  }
+
+  /**
+   * Auto-matches synced marketplace variants 1:1 against existing physical `inventory.sku`
+   * and atomically activates them into `inventory_active_recipe_versions` without creating
+   * phantom physical SKUs or overwriting custom/combo drafts.
+   */
+  async autoActivateExactCatalogMappings(
+    db: D1Database,
+    input: unknown,
+    operatorId: string
+  ): Promise<{
+    readonly channel: string | null;
+    readonly shopId: string | null;
+    readonly scannedCount: number;
+    readonly activatedCount: number;
+    readonly alreadyActiveCount: number;
+    readonly unmatchedCount: number;
+    readonly skippedDraftComboCount: number;
+    readonly skippedStaleCount: number;
+    readonly hasMore: boolean;
+    readonly unmatchedSample: ReadonlyArray<{
+      readonly channel: string;
+      readonly shopId: string;
+      readonly itemId: string;
+      readonly variantId: string;
+      readonly externalSku: string | null;
+      readonly title: string;
+    }>;
+  }> {
+    if (input !== undefined && input !== null && (typeof input !== 'object' || Array.isArray(input))) {
+      throw new RecipeValidationError('AUTO_ACTIVATE_INVALID', 'A JSON object is required.');
+    }
+    const raw = (input && typeof input === 'object' ? input : {}) as Record<string, unknown>;
+    const allowedKeys = new Set(['channel', 'shopId', 'limit', 'variants']);
+    for (const k of Object.keys(raw)) {
+      if (!allowedKeys.has(k)) {
+        throw new RecipeValidationError('AUTO_ACTIVATE_INVALID', `Unsupported field: ${k}`);
+      }
+    }
+    const actor = exactIdentifier(operatorId, 'operatorId');
+    const channel = raw.channel !== undefined && raw.channel !== null && raw.channel !== ''
+      ? exactIdentifier(raw.channel, 'channel')
+      : null;
+    if (channel !== null && !['shopee', 'lazada', 'tiktok'].includes(channel)) {
+      throw new RecipeValidationError('AUTO_ACTIVATE_INVALID', 'Unsupported catalog channel.');
+    }
+    const shopId = raw.shopId !== undefined && raw.shopId !== null && raw.shopId !== ''
+      ? exactIdentifier(raw.shopId, 'shopId')
+      : null;
+    if (shopId !== null && channel === null) {
+      throw new RecipeValidationError('AUTO_ACTIVATE_INVALID', 'channel is required when shopId is specified.');
+    }
+    let limit = 100;
+    if (raw.limit !== undefined && raw.limit !== null) {
+      if (typeof raw.limit !== 'number' || !Number.isSafeInteger(raw.limit) || raw.limit < 1 || raw.limit > 200) {
+        throw new RecipeValidationError('AUTO_ACTIVATE_INVALID', 'limit must be an integer between 1 and 200.');
+      }
+      limit = raw.limit;
+    }
+    let explicitVariants: Array<{ itemId: string; variantId: string }> | null = null;
+    if (raw.variants !== undefined && raw.variants !== null) {
+      if (!channel || !shopId) {
+        throw new RecipeValidationError('AUTO_ACTIVATE_INVALID', 'channel and shopId are required when variants are specified.');
+      }
+      if (!Array.isArray(raw.variants) || raw.variants.length === 0 || raw.variants.length > 200) {
+        throw new RecipeValidationError('AUTO_ACTIVATE_INVALID', 'variants must be a non-empty array of at most 200 items.');
+      }
+      const seen = new Set<string>();
+      explicitVariants = [];
+      for (const entry of raw.variants) {
+        if (!entry || typeof entry !== 'object' || Array.isArray(entry)) {
+          throw new RecipeValidationError('AUTO_ACTIVATE_INVALID', 'Each variant must provide itemId and variantId.');
+        }
+        const e = entry as Record<string, unknown>;
+        const itemId = exactIdentifier(e.itemId ?? e.externalItemId, 'itemId');
+        const variantId = exactIdentifier(e.variantId ?? e.externalVariantId, 'variantId');
+        const k = `${itemId}:${variantId}`;
+        if (seen.has(k)) continue;
+        seen.add(k);
+        explicitVariants.push({ itemId, variantId });
+      }
+    }
+
+    try {
+      if (channel && shopId) {
+        const shopRow = await db.prepare('SELECT id FROM shops WHERE channel = ? AND shop_id = ?')
+          .bind(channel, shopId).first<{ id: string }>();
+        if (!shopRow) {
+          throw new RecipeValidationError('CATALOG_SHOP_NOT_FOUND', 'Canonical shop not found.', 404);
+        }
+      }
+
+      const scopeClauses: string[] = ['c.retired_at IS NULL'];
+      const scopeBinds: unknown[] = [];
+      if (channel) {
+        scopeClauses.push('c.channel = ?');
+        scopeBinds.push(channel);
+      }
+      if (shopId) {
+        scopeClauses.push('c.shop_id = ?');
+        scopeBinds.push(shopId);
+      }
+      const scopeWhere = scopeClauses.join(' AND ');
+
+      const activeCountRow = await db.prepare(`
+        SELECT COUNT(*) AS cnt
+        FROM inventory_active_recipe_versions a
+        JOIN inventory_catalog_variants c
+          ON c.channel = a.channel AND c.shop_id = a.shop_id AND c.item_id = a.item_id AND c.variant_id = a.variant_id
+        WHERE ${scopeWhere}
+      `).bind(...scopeBinds).first<{ cnt: number }>();
+      const baseAlreadyActiveCount = Number(activeCountRow?.cnt ?? 0);
+
+      const staleSqlList = Array.from(STALE_MARKETPLACE_STATUSES).map(s => `'${s}'`).join(',');
+      const staleSqlExclusion = `UPPER(TRIM(COALESCE(json_extract(c.content_json, '$.status'), ''))) NOT IN (${staleSqlList})`;
+      const skuTrimExpr = "CASE WHEN json_type(c.content_json, '$.externalSku') = 'text' THEN TRIM(json_extract(c.content_json, '$.externalSku')) ELSE NULL END";
+
+      let unmatchedCount = 0;
+      let skippedDraftComboCount = 0;
+      let skippedStaleCount = 0;
+      const unmatchedSample: Array<{
+        channel: string;
+        shopId: string;
+        itemId: string;
+        variantId: string;
+        externalSku: string | null;
+        title: string;
+      }> = [];
+
+      if (explicitVariants) {
+        const explicitRows = (await db.prepare(`
+          SELECT c.channel, c.shop_id, c.item_id, c.variant_id, c.content_json,
+                 mi.sku AS matched_master_sku,
+                 a.recipe_version_id AS active_recipe_version_id,
+                 (SELECT MAX(r.version) FROM inventory_variant_recipe_versions r
+                  WHERE r.channel = c.channel AND r.shop_id = c.shop_id AND r.item_id = c.item_id AND r.variant_id = c.variant_id) AS max_ver
+          FROM json_each(?) j
+          JOIN inventory_catalog_variants c
+            ON c.channel = ? AND c.shop_id = ?
+           AND c.item_id = json_extract(j.value, '$.itemId')
+           AND c.variant_id = json_extract(j.value, '$.variantId')
+          JOIN shops s ON s.channel = c.channel AND s.shop_id = c.shop_id
+          LEFT JOIN inventory mi ON mi.sku = ${skuTrimExpr}
+          LEFT JOIN inventory_active_recipe_versions a
+            ON a.channel = c.channel AND a.shop_id = c.shop_id AND a.item_id = c.item_id AND a.variant_id = c.variant_id
+          WHERE c.retired_at IS NULL
+          ORDER BY c.item_id, c.variant_id
+        `).bind(JSON.stringify(explicitVariants), channel, shopId).all<{
+          channel: string; shop_id: string; item_id: string; variant_id: string; content_json: string;
+          matched_master_sku: string | null; active_recipe_version_id: string | null; max_ver: number | null;
+        }>()).results ?? [];
+
+        const actionRes = await this.executeExactMatchBatch(db, explicitRows, actor);
+        return {
+          channel,
+          shopId,
+          scannedCount: explicitRows.length,
+          activatedCount: actionRes.activatedCount,
+          alreadyActiveCount: baseAlreadyActiveCount + actionRes.activatedCount,
+          unmatchedCount: actionRes.unmatchedCount,
+          skippedDraftComboCount: actionRes.skippedDraftComboCount,
+          skippedStaleCount: actionRes.skippedStaleCount,
+          hasMore: false,
+          unmatchedSample: actionRes.unmatchedSample,
+        };
+      }
+
+      const staleRow = await db.prepare(`
+        SELECT COUNT(*) AS cnt
+        FROM inventory_catalog_variants c
+        LEFT JOIN inventory_active_recipe_versions a
+          ON a.channel = c.channel AND a.shop_id = c.shop_id AND a.item_id = c.item_id AND a.variant_id = c.variant_id
+        WHERE ${scopeWhere} AND a.recipe_version_id IS NULL AND NOT (${staleSqlExclusion})
+      `).bind(...scopeBinds).first<{ cnt: number }>();
+      skippedStaleCount = Number(staleRow?.cnt ?? 0);
+
+      const unmatchedRow = await db.prepare(`
+        SELECT COUNT(*) AS cnt
+        FROM inventory_catalog_variants c
+        JOIN shops s ON s.channel = c.channel AND s.shop_id = c.shop_id
+        LEFT JOIN inventory mi ON mi.sku = ${skuTrimExpr}
+        LEFT JOIN inventory_active_recipe_versions a
+          ON a.channel = c.channel AND a.shop_id = c.shop_id AND a.item_id = c.item_id AND a.variant_id = c.variant_id
+        WHERE ${scopeWhere} AND a.recipe_version_id IS NULL AND ${staleSqlExclusion} AND mi.sku IS NULL
+      `).bind(...scopeBinds).first<{ cnt: number }>();
+      unmatchedCount = Number(unmatchedRow?.cnt ?? 0);
+
+      if (unmatchedCount > 0) {
+        const sampleRows = (await db.prepare(`
+          SELECT c.channel, c.shop_id, c.item_id, c.variant_id, c.content_json
+          FROM inventory_catalog_variants c
+          JOIN shops s ON s.channel = c.channel AND s.shop_id = c.shop_id
+          LEFT JOIN inventory mi ON mi.sku = ${skuTrimExpr}
+          LEFT JOIN inventory_active_recipe_versions a
+            ON a.channel = c.channel AND a.shop_id = c.shop_id AND a.item_id = c.item_id AND a.variant_id = c.variant_id
+          WHERE ${scopeWhere} AND a.recipe_version_id IS NULL AND ${staleSqlExclusion} AND mi.sku IS NULL
+          ORDER BY c.channel, c.shop_id, c.item_id, c.variant_id
+          LIMIT 20
+        `).bind(...scopeBinds).all<{
+          channel: string; shop_id: string; item_id: string; variant_id: string; content_json: string;
+        }>()).results ?? [];
+        for (const sr of sampleRows) {
+          const parsed = JSON.parse(sr.content_json);
+          const extSku = typeof parsed.externalSku === 'string' && parsed.externalSku.trim() ? parsed.externalSku.trim() : null;
+          unmatchedSample.push({
+            channel: sr.channel,
+            shopId: sr.shop_id,
+            itemId: sr.item_id,
+            variantId: sr.variant_id,
+            externalSku: extSku,
+            title: String(parsed.title || sr.item_id),
+          });
+        }
+      }
+
+      const customDraftCondition = `EXISTS (
+        SELECT 1
+        FROM inventory_variant_recipe_versions rv
+        JOIN inventory_variant_recipe_components rc ON rc.recipe_version_id = rv.id
+        WHERE rv.channel = c.channel AND rv.shop_id = c.shop_id AND rv.item_id = c.item_id AND rv.variant_id = c.variant_id
+          AND rv.version = (
+            SELECT MAX(rv2.version) FROM inventory_variant_recipe_versions rv2
+            WHERE rv2.channel = c.channel AND rv2.shop_id = c.shop_id AND rv2.item_id = c.item_id AND rv2.variant_id = c.variant_id
+          )
+        GROUP BY rv.id
+        HAVING COUNT(*) <> 1 OR MAX(rc.quantity) <> 1 OR MAX(rc.master_sku) <> mi.sku
+      )`;
+
+      const customDraftRow = await db.prepare(`
+        SELECT COUNT(*) AS cnt
+        FROM inventory_catalog_variants c
+        JOIN shops s ON s.channel = c.channel AND s.shop_id = c.shop_id
+        JOIN inventory mi ON mi.sku = ${skuTrimExpr}
+        LEFT JOIN inventory_active_recipe_versions a
+          ON a.channel = c.channel AND a.shop_id = c.shop_id AND a.item_id = c.item_id AND a.variant_id = c.variant_id
+        WHERE ${scopeWhere} AND a.recipe_version_id IS NULL AND ${staleSqlExclusion} AND ${customDraftCondition}
+      `).bind(...scopeBinds).first<{ cnt: number }>();
+      skippedDraftComboCount = Number(customDraftRow?.cnt ?? 0);
+
+      const actionableRows = (await db.prepare(`
+        SELECT c.channel, c.shop_id, c.item_id, c.variant_id, c.content_json,
+               mi.sku AS matched_master_sku,
+               a.recipe_version_id AS active_recipe_version_id,
+               (SELECT MAX(r.version) FROM inventory_variant_recipe_versions r
+                WHERE r.channel = c.channel AND r.shop_id = c.shop_id AND r.item_id = c.item_id AND r.variant_id = c.variant_id) AS max_ver
+        FROM inventory_catalog_variants c
+        JOIN shops s ON s.channel = c.channel AND s.shop_id = c.shop_id
+        JOIN inventory mi ON mi.sku = ${skuTrimExpr}
+        LEFT JOIN inventory_active_recipe_versions a
+          ON a.channel = c.channel AND a.shop_id = c.shop_id AND a.item_id = c.item_id AND a.variant_id = c.variant_id
+        WHERE ${scopeWhere} AND a.recipe_version_id IS NULL AND ${staleSqlExclusion} AND NOT (${customDraftCondition})
+        ORDER BY c.channel, c.shop_id, c.item_id, c.variant_id
+        LIMIT ?
+      `).bind(...scopeBinds, limit + 1).all<{
+        channel: string; shop_id: string; item_id: string; variant_id: string; content_json: string;
+        matched_master_sku: string | null; active_recipe_version_id: string | null; max_ver: number | null;
+      }>()).results ?? [];
+
+      const hasMore = actionableRows.length > limit;
+      const slice = actionableRows.slice(0, limit);
+      const actionRes = await this.executeExactMatchBatch(db, slice, actor);
+
+      return {
+        channel,
+        shopId,
+        scannedCount: slice.length + unmatchedCount + skippedDraftComboCount + skippedStaleCount,
+        activatedCount: actionRes.activatedCount,
+        alreadyActiveCount: baseAlreadyActiveCount + actionRes.activatedCount,
+        unmatchedCount: unmatchedCount + actionRes.unmatchedCount,
+        skippedDraftComboCount: skippedDraftComboCount + actionRes.skippedDraftComboCount,
+        skippedStaleCount: skippedStaleCount + actionRes.skippedStaleCount,
+        hasMore,
+        unmatchedSample: unmatchedSample.length > 0 ? unmatchedSample : actionRes.unmatchedSample,
+      };
+    } catch (err) {
+      if (err instanceof RecipeValidationError) throw err;
+      if (/no such table:.*inventory_(?:catalog_|variant_recipe_|active_recipe_)/i.test(String(err))) {
+        throw new RecipeValidationError('MIGRATION_0016_REQUIRED', 'Catalog storage not ready.', 503);
+      }
+      throw err;
+    }
+  }
+
+  private async executeExactMatchBatch(
+    db: D1Database,
+    rows: ReadonlyArray<{
+      channel: string; shop_id: string; item_id: string; variant_id: string; content_json: string;
+      matched_master_sku: string | null; active_recipe_version_id: string | null; max_ver: number | null;
+    }>,
+    actor: string
+  ): Promise<{
+    activatedCount: number;
+    unmatchedCount: number;
+    skippedDraftComboCount: number;
+    skippedStaleCount: number;
+    unmatchedSample: Array<{ channel: string; shopId: string; itemId: string; variantId: string; externalSku: string | null; title: string }>;
+  }> {
+    let activatedCount = 0;
+    let unmatchedCount = 0;
+    let skippedDraftComboCount = 0;
+    let skippedStaleCount = 0;
+    const unmatchedSample: Array<{ channel: string; shopId: string; itemId: string; variantId: string; externalSku: string | null; title: string }> = [];
+
+    const variantUnits: Array<Array<{ stmt: D1PreparedStatement; tracksActivation: boolean }>> = [];
+    const now = Date.now();
+
+    for (const row of rows) {
+      if (row.active_recipe_version_id) continue;
+      const parsed = JSON.parse(row.content_json);
+      if (isStaleMarketplaceStatus(parsed.status)) {
+        skippedStaleCount++;
+        continue;
+      }
+      const extSku = typeof parsed.externalSku === 'string' ? parsed.externalSku.trim() : '';
+      if (!extSku || !row.matched_master_sku) {
+        unmatchedCount++;
+        if (unmatchedSample.length < 20) {
+          unmatchedSample.push({
+            channel: row.channel,
+            shopId: row.shop_id,
+            itemId: row.item_id,
+            variantId: row.variant_id,
+            externalSku: extSku || null,
+            title: String(parsed.title || row.item_id),
+          });
+        }
+        continue;
+      }
+
+      const key: VariantRecipeKey = {
+        channel: row.channel,
+        shopId: row.shop_id,
+        itemId: row.item_id,
+        variantId: row.variant_id,
+      };
+
+      if (row.max_ver !== null) {
+        const draft = await this.readDraft(db, key, { version: row.max_ver });
+        if (
+          draft &&
+          draft.components.length === 1 &&
+          draft.components[0].masterSku === row.matched_master_sku &&
+          draft.components[0].quantity === 1
+        ) {
+          variantUnits.push([{
+            tracksActivation: true,
+            stmt: db.prepare(`
+              INSERT OR IGNORE INTO inventory_active_recipe_versions (channel, shop_id, item_id, variant_id, recipe_version_id)
+              SELECT r.channel, r.shop_id, r.item_id, r.variant_id, r.id
+              FROM inventory_variant_recipe_versions r
+              WHERE r.id = ?
+                AND r.channel = ? AND r.shop_id = ? AND r.item_id = ? AND r.variant_id = ?
+                AND EXISTS (SELECT 1 FROM inventory_variant_recipe_components c JOIN inventory i ON i.sku = c.master_sku WHERE c.recipe_version_id = r.id)
+            `).bind(draft.id, row.channel, row.shop_id, row.item_id, row.variant_id),
+          }]);
+        } else {
+          skippedDraftComboCount++;
+        }
+        continue;
+      }
+
+      const recipeId = crypto.randomUUID();
+      const opId = `auto_exact_${crypto.randomUUID()}`;
+      variantUnits.push([
+        {
+          tracksActivation: false,
+          stmt: db.prepare(`
+            INSERT INTO inventory_variant_recipe_versions
+              (id, channel, shop_id, item_id, variant_id, version, operation_id, created_by, created_at)
+            SELECT ?, ?, ?, ?, ?, 1, ?, ?, ?
+            WHERE NOT EXISTS (
+              SELECT 1 FROM inventory_variant_recipe_versions
+              WHERE channel = ? AND shop_id = ? AND item_id = ? AND variant_id = ?
+            )
+            AND EXISTS (SELECT 1 FROM inventory WHERE sku = ?)
+          `).bind(
+            recipeId, row.channel, row.shop_id, row.item_id, row.variant_id, opId, actor, now,
+            row.channel, row.shop_id, row.item_id, row.variant_id,
+            row.matched_master_sku
+          ),
+        },
+        {
+          tracksActivation: false,
+          stmt: db.prepare(`
+            INSERT INTO inventory_variant_recipe_components (recipe_version_id, master_sku, quantity)
+            SELECT r.id, ?, 1
+            FROM inventory_variant_recipe_versions r
+            WHERE r.id = ? AND EXISTS (SELECT 1 FROM inventory WHERE sku = ?)
+          `).bind(row.matched_master_sku, recipeId, row.matched_master_sku),
+        },
+        {
+          tracksActivation: true,
+          stmt: db.prepare(`
+            INSERT OR IGNORE INTO inventory_active_recipe_versions (channel, shop_id, item_id, variant_id, recipe_version_id)
+            SELECT r.channel, r.shop_id, r.item_id, r.variant_id, r.id
+            FROM inventory_variant_recipe_versions r
+            WHERE r.id = ? AND EXISTS (SELECT 1 FROM inventory_variant_recipe_components c WHERE c.recipe_version_id = r.id)
+          `).bind(recipeId),
+        },
+      ]);
+    }
+
+    const CHUNK_STMTS = 60;
+    let pending: Array<{ stmt: D1PreparedStatement; tracksActivation: boolean }> = [];
+    const flushPending = async () => {
+      if (pending.length === 0) return;
+      const results = await db.batch(pending.map((item) => item.stmt));
+      for (let j = 0; j < pending.length; j++) {
+        if (pending[j].tracksActivation) {
+          activatedCount += Number((results[j] as any)?.meta?.changes ?? 0);
+        }
+      }
+      pending = [];
+    };
+    for (const unit of variantUnits) {
+      if (pending.length > 0 && pending.length + unit.length > CHUNK_STMTS) {
+        await flushPending();
+      }
+      pending.push(...unit);
+    }
+    await flushPending();
+
+    if (activatedCount > 0) {
+      const targetScope = rows[0] ? `${rows[0].channel}:${rows[0].shop_id}` : 'ALL';
+      await db.prepare(`
+        INSERT INTO audit_logs (id, operator_id, action, target_type, target_id, description, created_at)
+        VALUES (?, ?, 'RECIPE_AUTO_ACTIVATE_EXACT', 'INVENTORY_RECIPE', ?, ?, ?)
+      `).bind(
+        `aud_recipe_auto_${now}_${crypto.randomUUID().slice(0, 6)}`,
+        actor,
+        targetScope,
+        `Auto-activated ${activatedCount} exact 1:1 SKU recipe(s)`,
+        now
+      ).run();
+    }
+
+    return { activatedCount, unmatchedCount, skippedDraftComboCount, skippedStaleCount, unmatchedSample };
   }
 
   /**

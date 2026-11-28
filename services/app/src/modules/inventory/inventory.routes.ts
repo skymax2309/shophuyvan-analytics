@@ -657,7 +657,7 @@ export function createInventoryRoutes(deps: InventoryRouteDeps) {
     const q=c.req.query();
     return skuMappingService.getCatalogCheckpoint(db,{channel:q.channel,shopId:q.shopId});
   }));
-  routes.post('/catalog/sync-page', c=>poolRequest(c,async db=>{
+  routes.post('/catalog/sync-page', c=>poolRequest(c,async (db,actor)=>{
     const raw=await c.req.json().catch(()=>null);
     const invalid=()=>{throw new RecipeValidationError('CATALOG_SYNC_INVALID','Provide channel, shopId, expectedRevision and optional restart.');};
     if(!raw||typeof raw!=='object'||Array.isArray(raw)||
@@ -690,9 +690,27 @@ export function createInventoryRoutes(deps: InventoryRouteDeps) {
     }
     if(page?.channelId!==channel||page?.shopId!==shopId)
       throw new RecipeValidationError('CATALOG_PROVIDER_IDENTITY_MISMATCH','Catalog response does not match the selected shop.',409);
-    return skuMappingService.saveCatalogPage(db,page,{
+    const saved=await skuMappingService.saveCatalogPage(db,page,{
       operationId:'catalog-page:'+String(expectedRevision+1),expectedRevision,cursor:checkpoint.nextCursor,
     });
+    let autoActivated:Awaited<ReturnType<typeof skuMappingService.autoActivateExactCatalogMappings>>|null=null;
+    if(!saved.replayed&&page.products.length>0){
+      try{
+        autoActivated=await skuMappingService.autoActivateExactCatalogMappings(
+          db,
+          {
+            channel,
+            shopId,
+            variants:page.products.map(p=>({itemId:p.externalItemId,variantId:p.externalVariantId})),
+            limit:Math.min(200,Math.max(1,page.products.length)),
+          },
+          actor
+        );
+      }catch{
+        // Auto-activation is additive; never fail a committed catalog page save.
+      }
+    }
+    return {...saved,autoActivated};
   }));
   routes.post('/pool-recipes/preview', c=>poolRequest(c,async db=>poolService.previewRecipeForPool(db,await c.req.json().catch(()=>null))));
   routes.get('/stock-alerts', c=>poolRequest(c,db=>{
@@ -803,6 +821,10 @@ export function createInventoryRoutes(deps: InventoryRouteDeps) {
 
   routes.post('/recipes/activate', c=>poolRequest(c,async(db,actor)=>
     skuMappingService.activateVariantRecipe(db,await c.req.json().catch(()=>null),actor)
+  ));
+
+  routes.post('/recipes/auto-activate-exact', c=>poolRequest(c,async(db,actor)=>
+    skuMappingService.autoActivateExactCatalogMappings(db,await c.req.json().catch(()=>({})),actor)
   ));
 
 

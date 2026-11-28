@@ -2978,4 +2978,73 @@ describe('R39 Criterion A: Pool Runtime Activation Gate & Invariant Enforcement'
       f.raw.close();
     }
   });
+
+  it('autoActivateExactCatalogMappings links 1:1 matching SKUs, promotes exact drafts, preserves custom combos & skips stale/unmatched without creating phantom SKUs', async () => {
+    const raw = new DatabaseSync(':memory:');
+    const dir = new URL('../../services/app/migrations/', import.meta.url);
+    for (const file of readdirSync(dir).filter(f => f.endsWith('.sql')).sort()) raw.exec(readFileSync(new URL(file, dir), 'utf8'));
+    raw.exec(`
+      INSERT INTO shops(id, channel, shop_id, shop_name, created_at, updated_at)
+      VALUES ('s1', 'tiktok', 'tt-1', 'TikTok Huy Vân', 1, 1);
+      INSERT INTO inventory(id, sku, product_name, stock_quantity, reserved_quantity, updated_at)
+      VALUES ('i1', 'SKU_MATCHED_1', 'Khớp 1', 15, 0, 1), ('i2', 'SKU_COMBO_A', 'Thành phần Combo', 30, 0, 1), ('i3', 'SKU_DRAFT_1', 'Nháp 1:1', 20, 0, 1);
+    `);
+    const db = createD1(raw);
+    const service = new SkuMappingService();
+    try {
+      await service.saveCatalogPage(db, {
+        channelId: 'tiktok',
+        shopId: 'tt-1',
+        hasMore: false,
+        products: [
+          { externalItemId: '1001', externalVariantId: '1', externalSku: 'SKU_MATCHED_1', title: 'SP Khớp Mới', variantName: null, price: 45000, stockQuantity: 10, stockSource: 'TIKTOK_SELLER_CENTER_REPORTED', status: 'NORMAL' },
+          { externalItemId: '1002', externalVariantId: '2', externalSku: 'SKU_DRAFT_1', title: 'SP Có Nháp 1:1', variantName: null, price: 50000, stockQuantity: 5, stockSource: 'TIKTOK_SELLER_CENTER_REPORTED', status: 'NORMAL' },
+          { externalItemId: '1003', externalVariantId: '3', externalSku: 'SKU_MATCHED_1', title: 'SP Combo Riêng', variantName: null, price: 99000, stockQuantity: 2, stockSource: 'TIKTOK_SELLER_CENTER_REPORTED', status: 'NORMAL' },
+          { externalItemId: '1004', externalVariantId: '4', externalSku: 'SKU_MISSING_IN_INV', title: 'SP Chưa Có Trong Kho', variantName: null, price: 30000, stockQuantity: 1, stockSource: 'TIKTOK_SELLER_CENTER_REPORTED', status: 'NORMAL' },
+          { externalItemId: '1005', externalVariantId: '5', externalSku: 'SKU_MATCHED_1', title: 'SP Đã Xóa Trên Sàn', variantName: null, price: 10000, stockQuantity: 0, stockSource: 'TIKTOK_SELLER_CENTER_REPORTED', status: 'SELLER_DELETE' },
+        ],
+      }, { operationId: 'tt-seed', expectedRevision: 0, cursor: null });
+
+      // Existing 1:1 draft for 1002/2 and custom 2-unit draft for 1003/3
+      await service.saveVariantRecipe(db, {
+        channel: 'tiktok', shopId: 'tt-1', itemId: '1002', variantId: '2',
+        expectedVersion: 0, operationId: 'draft-1to1', components: [{ masterSku: 'SKU_DRAFT_1', quantity: 1 }],
+      }, 'admin');
+      await service.saveVariantRecipe(db, {
+        channel: 'tiktok', shopId: 'tt-1', itemId: '1003', variantId: '3',
+        expectedVersion: 0, operationId: 'draft-combo', components: [{ masterSku: 'SKU_COMBO_A', quantity: 2 }],
+      }, 'admin');
+
+      const first = await service.autoActivateExactCatalogMappings(db, { channel: 'tiktok', shopId: 'tt-1' }, 'owner-1');
+      assert.equal(first.activatedCount, 2, '1001/1 + 1002/2 exact matches must activate');
+      assert.equal(first.alreadyActiveCount, 2);
+      assert.equal(first.unmatchedCount, 1);
+      assert.equal(first.skippedDraftComboCount, 1);
+      assert.equal(first.skippedStaleCount, 1);
+      assert.equal(first.hasMore, false);
+      assert.equal(first.unmatchedSample.length, 1);
+      assert.equal(first.unmatchedSample[0].externalSku, 'SKU_MISSING_IN_INV');
+      // Phương án 1: never auto-create missing physical SKU
+      assert.equal(raw.prepare("SELECT sku FROM inventory WHERE sku = 'SKU_MISSING_IN_INV'").get(), undefined);
+
+      // Replay idempotency: repeated run makes 0 new activations
+      const second = await service.autoActivateExactCatalogMappings(db, { channel: 'tiktok', shopId: 'tt-1' }, 'owner-1');
+      assert.equal(second.activatedCount, 0);
+      assert.equal(second.alreadyActiveCount, 2);
+
+      // listCatalogVariants exposes matchedMasterSku and activeComponents cleanly
+      const listed = await service.listCatalogVariants(db, { channel: 'tiktok', shopId: 'tt-1', limit: 10 });
+      const byItem = new Map(listed.items.map((x: any) => [x.externalItemId, x]));
+      assert.equal(byItem.get('1001').mappingState, 'ACTIVE');
+      assert.deepEqual(byItem.get('1001').activeComponents, [{ masterSku: 'SKU_MATCHED_1', quantity: 1 }]);
+      assert.equal(byItem.get('1001').matchedMasterSku, 'SKU_MATCHED_1');
+      assert.equal(byItem.get('1002').mappingState, 'ACTIVE');
+      assert.equal(byItem.get('1003').mappingState, 'DRAFT');
+      assert.equal(byItem.get('1004').mappingState, 'PENDING_MAPPING');
+      assert.equal(byItem.get('1004').matchedMasterSku, null);
+      assert.equal(byItem.get('1005').mappingState, 'STALE');
+    } finally {
+      raw.close();
+    }
+  });
 });

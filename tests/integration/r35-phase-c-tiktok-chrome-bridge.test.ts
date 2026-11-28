@@ -717,7 +717,7 @@ describe('R39 dedicated TikTok catalog collector ingress',()=>{
   const shopId='1234567890123456789';
   const fixtureKey='catalog-test-fixture-'+ 'x'.repeat(40);
   const endpoint='/api/internal/tiktok-bridge/catalog-page';
-  it('requires dedicated authentication and exact seller, rejects replay and saves only reference catalog',async()=>{
+  it('requires dedicated authentication and exact seller, rejects replay, preserves physical stock and auto-activates exact 1:1 SKU matches',async()=>{
     const raw=buildTestDb();
     try{
       raw.prepare("INSERT INTO shops(id,shop_id,channel,shop_name,auth_status,created_at,updated_at) VALUES(?,?,'tiktok','Fixture','ACTIVE',1,1)").run('catalog-shop',shopId);
@@ -766,7 +766,7 @@ describe('R39 dedicated TikTok catalog collector ingress',()=>{
       assert.equal(raw.prepare('SELECT COUNT(*) n FROM inventory_catalog_variants').get()?.n,2);
       assert.equal(raw.prepare("SELECT COUNT(*) n FROM audit_logs WHERE action='TIKTOK_CATALOG_NONCE'").get()?.n,2);
       assert.equal(raw.prepare("SELECT stock_quantity FROM inventory WHERE sku='A'").get()?.stock_quantity,600);
-      assert.equal(raw.prepare('SELECT COUNT(*) n FROM inventory_active_recipe_versions').get()?.n,0);
+      assert.equal(raw.prepare('SELECT COUNT(*) n FROM inventory_active_recipe_versions').get()?.n,2);
     }finally{raw.close();}
   });
 });
