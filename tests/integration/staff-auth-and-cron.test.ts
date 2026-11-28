@@ -1881,6 +1881,8 @@ await (async () => {
         );
         d1QuotaAssert.equal(analyticsRes.status, 429);
         d1QuotaAssert.equal(analyticsRes.headers.get('Retry-After'), '300');
+        d1QuotaAssert.equal(analyticsRes.headers.get('X-D1-Quota-Metrics-Status'), 'BLOCKED_ACCOUNT_METRICS');
+        d1QuotaAssert.equal(analyticsRes.headers.get('X-D1-Quota-Read-Percent'), '82');
         const analyticsBody = (await analyticsRes.json()) as { error: string; level: string };
         d1QuotaAssert.equal(analyticsBody.error, 'D1_QUOTA_THROTTLED');
         d1QuotaAssert.equal(analyticsBody.level, 'THROTTLE');
@@ -1935,6 +1937,8 @@ await (async () => {
           env
         );
         d1QuotaAssert.equal(ordersRes.status, 429);
+        d1QuotaAssert.equal(ordersRes.headers.get('X-D1-Quota-Metrics-Status'), 'BLOCKED_ACCOUNT_METRICS');
+        d1QuotaAssert.equal(ordersRes.headers.get('X-D1-Quota-Read-Percent'), '92');
         const ordersBody = (await ordersRes.json()) as { error: string; level: string };
         d1QuotaAssert.equal(ordersBody.error, 'D1_QUOTA_SHED');
         d1QuotaAssert.equal(ordersBody.level, 'SHED');
@@ -1971,9 +1975,23 @@ await (async () => {
         );
         d1QuotaAssert.equal(ordersRes.status, 507);
         d1QuotaAssert.equal(ordersRes.headers.get('X-D1-Quota-Status'), 'EXCEEDED');
+        d1QuotaAssert.equal(ordersRes.headers.get('X-D1-Quota-Provenance'), 'ENV_SIMULATED');
+        d1QuotaAssert.equal(ordersRes.headers.get('X-D1-Quota-Read-Percent'), '100');
+        d1QuotaAssert.equal(ordersRes.headers.get('X-D1-Quota-Metrics-Status'), 'BLOCKED_ACCOUNT_METRICS');
         d1QuotaAssert.ok(Number(ordersRes.headers.get('Retry-After')) >= 1);
-        const ordersBody = (await ordersRes.json()) as { error: string; status: number };
+        const ordersBody = (await ordersRes.json()) as {
+          error: string;
+          status: number;
+          message: string;
+          quota: { provenance: string; account_metrics_status: string };
+        };
         d1QuotaAssert.equal(ordersBody.error, 'D1_QUOTA_EXCEEDED');
+        d1QuotaAssert.equal(
+          ordersBody.message,
+          'D1 daily quota exceeded on /api/v1/orders. Non-essential requests suspended until 00:00 UTC.'
+        );
+        d1QuotaAssert.equal(ordersBody.message.includes('[object Object]'), false);
+        d1QuotaAssert.equal(ordersBody.quota.provenance, 'ENV_SIMULATED');
 
         const webhookRes = await d1WorkerApp.request(
           'http://localhost/api/webhooks/shopee',
@@ -2064,6 +2082,61 @@ await (async () => {
 
         const ordersUnderInvalidRes = await d1WorkerApp.request('http://localhost/api/v1/orders', { method: 'GET' }, tamperedEnv);
         d1QuotaAssert.equal(ordersUnderInvalidRes.status, 401);
+
+        d1QuotaGuardMod.resetQuotaStateForTest();
+        const exhaustedUnsigned = {
+          ...unsignedContract,
+          rowsRead: 5_000_000,
+          rowsWritten: 100,
+          percentages: { rowsRead: '100.00', rowsWritten: '0.10', max: '100.00' },
+          status: 'EXHAUSTED',
+        };
+        const exhaustedSigned = signD1Contract(exhaustedUnsigned, hmacKey);
+        const exhaustedEnv = {
+          ENVIRONMENT: 'production',
+          OMIHUB_ENFORCE_AUTH: 'true',
+          D1_QUOTA_HMAC_KEY: hmacKey,
+          D1_QUOTA_ACCOUNT_ID: accountId,
+          EVIDENCE_BUCKET: {
+            async get(key: string) {
+              if (key !== d1QuotaGuardMod.IG_SIGNED_CONTRACT_OBJECT_KEY) return null;
+              return { async json() { return exhaustedSigned; } };
+            },
+          },
+        } as never;
+        const ordersExceededRes = await d1WorkerApp.request('http://localhost/api/v1/orders', { method: 'GET' }, exhaustedEnv);
+        d1QuotaAssert.equal(ordersExceededRes.status, 507);
+        d1QuotaAssert.equal(ordersExceededRes.headers.get('X-D1-Quota-Provenance'), 'INFRA_GUARD_SIGNED_CONTRACT');
+        d1QuotaAssert.equal(ordersExceededRes.headers.get('X-D1-Quota-Metrics-Status'), 'VERIFIED_IG_SIGNED_CONTRACT');
+        d1QuotaAssert.equal(ordersExceededRes.headers.get('X-D1-Quota-Read-Percent'), '100');
+        const ordersExceededBody = (await ordersExceededRes.json()) as {
+          message: string;
+          quota: { provenance: string; account_metrics_status: string };
+        };
+        d1QuotaAssert.equal(
+          ordersExceededBody.message,
+          'D1 daily quota exceeded on /api/v1/orders. Non-essential requests suspended until 00:00 UTC.'
+        );
+        d1QuotaAssert.equal(ordersExceededBody.quota.provenance, 'INFRA_GUARD_SIGNED_CONTRACT');
+        d1QuotaAssert.equal(ordersExceededBody.quota.account_metrics_status, 'VERIFIED_IG_SIGNED_CONTRACT');
+
+        let disabledRouteR2Calls = 0;
+        const disabledRouteRes = await d1WorkerApp.request(
+          'http://localhost/api/v1/ops/archive',
+          { method: 'GET' },
+          {
+            OMIHUB_ENABLE_MONTHLY_ARCHIVE: 'false',
+            D1_QUOTA_HMAC_KEY: hmacKey,
+            EVIDENCE_BUCKET: {
+              async get() {
+                disabledRouteR2Calls += 1;
+                return null;
+              },
+            },
+          } as never
+        );
+        d1QuotaAssert.equal(disabledRouteRes.status, 404);
+        d1QuotaAssert.equal(disabledRouteR2Calls, 0);
       } finally {
         d1QuotaGuardMod.resetQuotaStateForTest();
       }
@@ -2107,6 +2180,11 @@ await (async () => {
         await d1WorkerEntry.scheduled(
           { cron: '*/10 * * * *' },
           { ...baseEnv, D1_QUOTA_SIMULATED_LEVEL: 'EXCEEDED' } as never,
+          ctx
+        );
+        await d1WorkerEntry.scheduled(
+          { cron: '0 3 1 * *' },
+          { ...baseEnv, OMIHUB_ENABLE_MONTHLY_ARCHIVE: 'true', D1_QUOTA_SIMULATED_LEVEL: 'EXCEEDED' } as never,
           ctx
         );
         await d1WorkerEntry.scheduled(

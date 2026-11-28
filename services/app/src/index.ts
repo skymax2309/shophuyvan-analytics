@@ -185,12 +185,20 @@ app.use('*', async (c, next) => {
     const priority = getRequestPriority(normalizedPath, c.req.method);
     if (!quotaStatus.canExecute(priority)) {
       if (quotaStatus.level === 'EXCEEDED') {
-        return createQuotaExceededResponse({}, { quotaStatus });
+        const exceededRes = createQuotaExceededResponse(
+          {},
+          `D1 daily quota exceeded on ${normalizedPath}`,
+          quotaStatus
+        );
+        applyQuotaHeaders(exceededRes, quotaStatus);
+        return exceededRes;
       }
-      return createQuotaThrottledResponse({}, normalizedPath, {
+      const throttledRes = createQuotaThrottledResponse({}, normalizedPath, {
         level: quotaStatus.level,
         quotaStatus,
       });
+      applyQuotaHeaders(throttledRes, quotaStatus);
+      return throttledRes;
     }
   }
 
