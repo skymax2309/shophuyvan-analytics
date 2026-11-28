@@ -963,8 +963,16 @@ export class AnalyticsService {
    */
   private async confirmFinanceWrite(result:any,shopId:string,readExact:()=>Promise<any>):Promise<{applied:boolean;replayed:boolean}> {
     this.invalidateCache(shopId);
-    if(result?.success===true && result?.meta?.changes===1) return {applied:true,replayed:false};
-    if(result?.success===true && result?.meta?.changes===0) {
+    const changes = result?.meta?.changes;
+    if(result?.success===true && changes===1) return {applied:true,replayed:false};
+    if(result?.success===true && typeof changes==='number' && Number.isSafeInteger(changes) && changes>1) {
+      try {
+        if(await readExact()) return {applied:true,replayed:false};
+      } catch {
+        // A read failure cannot establish a committed trigger-augmented write.
+      }
+    }
+    if(result?.success===true && changes===0) {
       try {
         if(await readExact()) return {applied:false,replayed:true};
       } catch {

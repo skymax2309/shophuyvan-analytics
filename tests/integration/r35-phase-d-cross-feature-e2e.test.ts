@@ -474,7 +474,7 @@ describe('R35 Phase D — Cross-Feature SSOT, D1 Index Plan & Quota Budget', () 
         VALUES ('fc-confirm-order','fc-confirm','CONFIRM','shopee','COMPLETED','DA_GIAO_HANG',200000,'VND',${now},${now});`);
       const base={channel:'shopee' as const,shopId:'fc-confirm',orderSn:'CONFIRM',sourceEventId:'confirm-a',sourceDigest:'a'.repeat(64),sourceRef:'shopee_payout:confirm-a',eventKind:'INITIAL_SETTLEMENT' as const,amountVnd:180000,occurredAt:now,expectedRevision:0,scopeShopIds:['fc-confirm'],details:{vat:0}};
       const q={scopeShopIds:['fc-confirm'],preset:'today',now};
-      const wrapped=(mode:'zero'|'timeout'|'uncertain'|'failed')=>({
+      const wrapped=(mode:'zero'|'timeout'|'uncertain'|'failed'|'trigger2'|'fake2')=>({
         ...d1,prepare(sql:string){
           const stmt=d1.prepare(sql);
           return {...stmt,bind(...args:unknown[]){
@@ -482,8 +482,10 @@ describe('R35 Phase D — Cross-Feature SSOT, D1 Index Plan & Quota Budget', () 
             if(!/^INSERT INTO finance_/i.test(sql.trim()))return bound;
             return {...bound,async run(){
               if(mode==='zero')return {success:true,meta:{changes:0}};
+              if(mode==='fake2')return {success:true,meta:{changes:2}};
               if(mode==='failed')return {success:false,meta:{changes:1}};
               await bound.run();
+              if(mode==='trigger2')return {success:true,meta:{changes:2}};
               if(mode==='timeout')throw new Error('fixture timeout after commit');
               return {success:true,meta:{}};
             }};
@@ -492,6 +494,7 @@ describe('R35 Phase D — Cross-Feature SSOT, D1 Index Plan & Quota Budget', () 
       });
       assert.equal((await service.getSalesOverview(d1,q)).netPayout,null);
       await assert.rejects(()=>service.recordSourceSettlementEvent(wrapped('zero'),base),/FINANCE_WRITE_UNCONFIRMED/);
+      await assert.rejects(()=>service.recordSourceSettlementEvent(wrapped('fake2'),base),/FINANCE_WRITE_UNCONFIRMED/);
       await assert.rejects(()=>service.recordSourceSettlementEvent(wrapped('failed'),base),/FINANCE_WRITE_UNCONFIRMED/);
       assert.equal((db.prepare('SELECT COUNT(*) n FROM finance_source_events').get() as any).n,0);
       await assert.rejects(()=>service.recordSourceSettlementEvent(wrapped('timeout'),base),/fixture timeout after commit/);
@@ -507,6 +510,19 @@ describe('R35 Phase D — Cross-Feature SSOT, D1 Index Plan & Quota Budget', () 
       assert.equal((await service.getCashflowBreakdown(d1,q)).buyerPaid,190000);
       assert.equal((db.prepare('SELECT COUNT(*) n FROM finance_source_events').get() as any).n,1);
       assert.equal((db.prepare('SELECT COUNT(*) n FROM finance_order_observations').get() as any).n,1);
+      db.exec(`INSERT INTO shops(id,shop_id,channel,shop_name,auth_status,created_at,updated_at) VALUES ('fc-confirm-trig','fc-confirm-trig','shopee','TrigFix','ACTIVE',${now},${now});
+        INSERT INTO orders(id,shop_id,order_sn,channel,status,warehouse_status,total_amount,currency,created_at,updated_at)
+        VALUES ('fc-confirm-order-trig','fc-confirm-trig','CONFIRM_D1_TRIG','shopee','COMPLETED','DA_GIAO_HANG',150000,'VND',${now},${now});`);
+      const trigBase={...base,shopId:'fc-confirm-trig',orderSn:'CONFIRM_D1_TRIG',sourceEventId:'confirm-trig',sourceDigest:'b'.repeat(64),sourceRef:'shopee_payout:confirm-trig',amountVnd:120000,scopeShopIds:['fc-confirm-trig']};
+      const trigQ={scopeShopIds:['fc-confirm-trig'],preset:'today',now};
+      assert.deepEqual(await service.recordSourceSettlementEvent(wrapped('trigger2'),trigBase),{applied:true,replayed:false});
+      assert.equal((await service.getSalesOverview(d1,trigQ)).netPayout,120000);
+      const readFailTrigger2={...wrapped('trigger2'),prepare(sql:string){
+        const st=wrapped('trigger2').prepare(sql);
+        if(sql.includes('SELECT 1 FROM finance_source_events'))return {...st,bind(...a:unknown[]){return {...st.bind(...a),async first(){throw new Error('read failed');}};}};
+        return st;
+      }};
+      await assert.rejects(()=>service.recordSourceSettlementEvent(readFailTrigger2,{...trigBase,sourceEventId:'confirm-trig-adj',eventKind:'ADJUSTMENT',expectedRevision:1,amountVnd:5000,occurredAt:now+1}),/FINANCE_WRITE_UNCONFIRMED/);
     } finally {db.close();}
   });
 
