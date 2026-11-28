@@ -11,7 +11,7 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with:
-          node-version: 20
+          node-version: 24
       - name: Enforce canonical source-file-size-policy.json (first-party code)
         run: node scripts/check-code-size.mjs
       - name: D1 ownership and trusted-quota security gate

@@ -18,7 +18,7 @@ jobs:
       - name: Node runtime
         uses: actions/setup-node@v4
         with:
-          node-version: '20'
+          node-version: '24'
       - name: Verify each new commit WorkId and path ownership
         env:
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
