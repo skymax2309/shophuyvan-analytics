@@ -336,4 +336,157 @@ describe('R39 Finance Frontend Contract & Elimination of Obsolete Manual Settlem
     assert.ok(fulfillJs.includes('getOrderFinanceCacheKey'), 'orderFinanceCache must use composite channel:shopId:orderSn key');
     assert.ok(fulfillJs.includes('data-fin-action'), 'order finance actions must use data-* attributes and delegated listener');
   });
+
+  it('TC-FE-07: skips Lazada test shop in bulk sync, surfaces explicit test sandbox notice, and gives immediate + live inline progress for TikTok sync', async () => {
+    const rootEl = { id: 'sales-report-dynamic-root', className: '', innerHTML: '' };
+    const statusEl: any = {
+      id: 'r35-finance-sync-status',
+      attrs: {} as Record<string, string>,
+      style: {} as Record<string, string>,
+      innerHTML: '',
+      setAttribute(k: string, v: string) { this.attrs[k] = v; },
+    };
+    const btnMarket: any = { id: 'r35-btn-sync-finance', disabled: false, style: {}, textContent: '' };
+    const btnTikTok: any = { id: 'r35-btn-sync-tiktok-finance', disabled: false, style: {}, textContent: '' };
+    const toasts: Array<{ msg: string; dur?: number }> = [];
+    const calls: Array<{ method: string; path: string; body?: any }> = [];
+    const statusSnapshots: Array<{ tone?: string; html: string }> = [];
+
+    let resolvePostCmd: ((val: any) => void) | null = null;
+    let pollStep = 0;
+
+    const win: any = {
+      innerWidth: 400,
+      localStorage: { getItem: () => 'fake-token' },
+      showToast: (msg: string, dur?: number) => toasts.push({ msg, dur }),
+      __OMIHUB_LIVE_STATE__: {
+        shops: [
+          { shop_id: '200166591213', channel: 'lazada', shop_name: 'Lazada Test', environment: 'test' },
+          { shop_id: '166563639', channel: 'shopee', shop_name: 'chihuy2309', environment: 'live' },
+          { shop_id: '7494533412491856679', channel: 'tiktok', shop_name: 'Shop Huy Vân', environment: 'live' },
+        ],
+      },
+      omihubLiveApi: {
+        async request(m: string, reqPath: string, opts?: any) {
+          calls.push({ method: m, path: reqPath, body: opts?.body });
+          if (reqPath === '/api/v1/analytics/sync-finance') {
+            return {
+              ok: true,
+              status: 200,
+              json: {
+                success: true,
+                data: {
+                  syncStatus: 'OK',
+                  syncedCount: 2,
+                  replayedCount: 67,
+                  skippedAlreadySettledCount: 5,
+                  observationCount: 0,
+                  hasMore: false,
+                  nextCursor: null,
+                },
+              },
+            };
+          }
+          if (reqPath === '/api/v1/channels/tiktok/bridge/commands' && m === 'POST') {
+            return new Promise((resolve) => {
+              resolvePostCmd = resolve;
+            });
+          }
+          if (reqPath.startsWith('/api/v1/channels/tiktok/bridge/commands/')) {
+            pollStep++;
+            statusSnapshots.push({ tone: statusEl.attrs['data-tone'], html: statusEl.innerHTML });
+            if (pollStep === 1) {
+              return { ok: true, status: 200, json: { success: true, data: { command: { id: 'cmd_tt_1', status: 'QUEUED' } } } };
+            }
+            if (pollStep === 2) {
+              return { ok: true, status: 200, json: { success: true, data: { command: { id: 'cmd_tt_1', status: 'RUNNING' } } } };
+            }
+            return {
+              ok: true,
+              status: 200,
+              json: {
+                success: true,
+                data: {
+                  command: {
+                    id: 'cmd_tt_1',
+                    status: 'COMPLETED',
+                    result: { syncedCount: 20, settledCount: 20, replayedCount: 0 },
+                  },
+                },
+              },
+            };
+          }
+          return { ok: true, status: 200, json: { success: true, data: {} } };
+        },
+      },
+    };
+    win.window = win;
+    vm.runInNewContext(salesJs, {
+      window: win,
+      globalThis: win,
+      document: {
+        readyState: 'complete',
+        getElementById: (id: string) => {
+          if (id === 'sales-report-dynamic-root') return rootEl;
+          if (id === 'r35-finance-sync-status') return statusEl;
+          if (id === 'r35-btn-sync-finance') return btnMarket;
+          if (id === 'r35-btn-sync-tiktok-finance') return btnTikTok;
+          return null;
+        },
+        createElement: () => ({ id: '', className: '', innerHTML: '', querySelectorAll: () => [], appendChild: () => {} }),
+        body: { appendChild: () => {} },
+        addEventListener: () => {},
+      },
+      URL,
+      URLSearchParams,
+      setTimeout,
+      clearTimeout,
+    });
+
+    // 1. Bulk sync ('all' channel & 'all' shop) must skip Lazada 'test' shop and succeed cleanly for Shopee
+    await win.OmiHubSalesReport.syncFinanceData();
+    const bulkSyncCalls = calls.filter((c) => c.path === '/api/v1/analytics/sync-finance');
+    assert.equal(bulkSyncCalls.length, 1, 'Bulk sync must call /sync-finance ONLY for live Shopee shop, skipping Lazada test shop');
+    assert.equal(bulkSyncCalls[0].body.shopId, '166563639');
+    assert.equal(toasts.some((t) => t.msg.includes('test sandbox') || t.msg.includes('Đồng bộ một phần')), false);
+    assert.ok(toasts.some((t) => t.msg.startsWith('✅ Đồng bộ xong:') && t.msg.includes('chế độ Test: LAZADA')));
+    assert.equal(statusEl.attrs['data-tone'], 'success');
+    assert.ok(statusEl.innerHTML.includes('Bỏ qua 1 shop chế độ Test: LAZADA'));
+
+    // 2. Explicit Lazada channel on 'test' shop must surface clean Vietnamese notice without calling /sync-finance
+    calls.length = 0;
+    toasts.length = 0;
+    await win.OmiHubSalesReport.setChannelFilter('lazada');
+    await win.OmiHubSalesReport.syncFinanceData();
+    assert.equal(calls.some((c) => c.path === '/api/v1/analytics/sync-finance'), false);
+    assert.equal(statusEl.attrs['data-tone'], 'warn');
+    assert.ok(toasts.some((t) => t.msg.includes('chế độ Test (sandbox)')));
+
+    // 3. TikTok sync gives immediate UI feedback BEFORE POST resolves, warns on double-click, transitions QUEUED -> RUNNING -> COMPLETED
+    await win.OmiHubSalesReport.setChannelFilter('all');
+    toasts.length = 0;
+    const pendingTikTok = win.OmiHubSalesReport.syncTikTokLocalFinance({ pollIntervalMs: 0, maxPolls: 5 });
+    assert.equal(btnTikTok.disabled, true, 'TikTok button must be disabled immediately on click');
+    assert.equal(btnMarket.disabled, true, 'Marketplace button must also lock during active sync');
+    assert.equal(statusEl.attrs['data-tone'], 'loading');
+    assert.ok(statusEl.innerHTML.includes('Đang gửi lệnh đồng bộ tài chính TikTok'), 'Inline banner must update BEFORE POST resolves');
+    assert.ok(toasts.some((t) => t.msg.includes('Đang gửi lệnh đồng bộ tài chính TikTok')));
+
+    // Calling again while in-flight must emit a visible toast instead of returning silently
+    await win.OmiHubSalesReport.syncTikTokLocalFinance({ pollIntervalMs: 0, maxPolls: 1 });
+    assert.ok(toasts.some((t) => t.msg.includes('Đang có tiến trình đồng bộ khác đang chạy')));
+
+    resolvePostCmd!({
+      ok: true,
+      status: 201,
+      json: { success: true, data: { command: { id: 'cmd_tt_1', status: 'QUEUED', type: 'SYNC_FINANCE' } } },
+    });
+    await pendingTikTok;
+
+    assert.equal(btnTikTok.disabled, false, 'Buttons must re-enable after completion');
+    assert.equal(statusEl.attrs['data-tone'], 'success');
+    assert.ok(statusEl.innerHTML.includes('✅ TikTok: +20 sự kiện mới, 20 đơn đã quyết toán, 0 đã khớp trước đó.'));
+    assert.ok(toasts.some((t) => t.msg.includes('✅ TikTok: +20 sự kiện mới, 20 đơn đã quyết toán') && (t.dur ?? 0) >= 5000));
+    assert.ok(statusSnapshots.length >= 2);
+  });
 });

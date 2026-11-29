@@ -24,10 +24,98 @@
     authority: null,
     authorityLoading: false,
     syncLoading: false,
+    activeSyncKind: null,
+    syncStatusBanner: null,
     loading: false,
     _loaded: false,
     lastUpdatedAt: null
   };
+
+  const SYNC_BANNER_STYLES = {
+    loading: { bg: '#eff6ff', border: '#93c5fd', color: '#1e3a8a' },
+    success: { bg: '#dcfce7', border: '#86efac', color: '#14532d' },
+    warn: { bg: '#fef3c7', border: '#fcd34d', color: '#78350f' },
+    error: { bg: '#fee2e2', border: '#fca5a5', color: '#991b1b' },
+    info: { bg: '#f1f5f9', border: '#cbd5e1', color: '#334155' }
+  };
+
+  function notifyToast(msg, durationMs) {
+    if (typeof window.showToast === 'function') {
+      window.showToast(msg, durationMs);
+    }
+  }
+
+  function applySyncStatusDom(banner) {
+    const el = typeof document !== 'undefined' && typeof document.getElementById === 'function'
+      ? document.getElementById('r35-finance-sync-status')
+      : null;
+    if (!el) return;
+    if (!banner || !banner.text) {
+      if (typeof el.setAttribute === 'function') el.setAttribute('data-tone', '');
+      if (el.style) el.style.display = 'none';
+      el.innerHTML = '';
+      return;
+    }
+    const tone = SYNC_BANNER_STYLES[banner.tone] ? banner.tone : 'info';
+    const palette = SYNC_BANNER_STYLES[tone];
+    if (typeof el.setAttribute === 'function') el.setAttribute('data-tone', tone);
+    if (el.style) {
+      el.style.display = 'flex';
+      el.style.background = palette.bg;
+      el.style.borderColor = palette.border;
+      el.style.color = palette.color;
+    }
+    el.innerHTML = `<span id="r35-finance-sync-status-text" style="flex:1;word-break:break-word;">${escapeHtml(banner.text)}</span><button type="button" aria-label="Đóng thông báo đồng bộ" onclick="window.OmiHubSalesReport.clearSyncStatus()" style="background:transparent;border:none;color:inherit;cursor:pointer;font-size:13px;padding:2px 6px;opacity:0.75;flex-shrink:0;">✕</button>`;
+  }
+
+  function setSyncStatusBanner(tone, text) {
+    state.syncStatusBanner = text ? { tone: tone || 'info', text: String(text), updatedAt: Date.now() } : null;
+    applySyncStatusDom(state.syncStatusBanner);
+  }
+
+  function clearSyncStatus() {
+    state.syncStatusBanner = null;
+    applySyncStatusDom(null);
+  }
+
+  function updateSyncButtonsUi() {
+    if (typeof document === 'undefined' || typeof document.getElementById !== 'function') return;
+    const busy = Boolean(state.syncLoading);
+    const configs = [
+      {
+        id: 'r35-btn-sync-finance',
+        activeKind: 'marketplace',
+        busyLabel: '⏳ Đang đồng bộ Shopee/Lazada...',
+        idleLabel: '🔄 Đồng bộ đối soát Shopee/Lazada'
+      },
+      {
+        id: 'r35-btn-sync-tiktok-finance',
+        activeKind: 'tiktok',
+        busyLabel: '⏳ Đang đồng bộ TikTok...',
+        idleLabel: '🎵 Đồng bộ TikTok (từ xa / PC)'
+      }
+    ];
+    for (const cfg of configs) {
+      const btn = document.getElementById(cfg.id);
+      if (!btn) continue;
+      btn.disabled = busy;
+      if (btn.style) {
+        btn.style.opacity = busy ? '0.72' : '1';
+        btn.style.cursor = busy ? 'not-allowed' : 'pointer';
+      }
+      btn.textContent = busy && state.activeSyncKind === cfg.activeKind ? cfg.busyLabel : cfg.idleLabel;
+    }
+  }
+
+  function renderSyncStatusBannerHtml() {
+    const banner = state.syncStatusBanner;
+    if (!banner || !banner.text) {
+      return '<div id="r35-finance-sync-status" data-tone="" role="status" aria-live="polite" style="display:none;flex:1 1 100%;align-items:center;justify-content:space-between;gap:8px;padding:8px 12px;border-radius:6px;border:1px solid #cbd5e1;font-size:12.5px;line-height:1.4;font-weight:600;"></div>';
+    }
+    const tone = SYNC_BANNER_STYLES[banner.tone] ? banner.tone : 'info';
+    const palette = SYNC_BANNER_STYLES[tone];
+    return `<div id="r35-finance-sync-status" data-tone="${escapeHtml(tone)}" role="status" aria-live="polite" style="flex:1 1 100%;display:flex;align-items:center;justify-content:space-between;gap:8px;padding:8px 12px;border-radius:6px;background:${palette.bg};border:1px solid ${palette.border};color:${palette.color};font-size:12.5px;line-height:1.4;font-weight:600;"><span id="r35-finance-sync-status-text" style="flex:1;word-break:break-word;">${escapeHtml(banner.text)}</span><button type="button" aria-label="Đóng thông báo đồng bộ" onclick="window.OmiHubSalesReport.clearSyncStatus()" style="background:transparent;border:none;color:inherit;cursor:pointer;font-size:13px;padding:2px 6px;opacity:0.75;flex-shrink:0;">✕</button></div>`;
+  }
 
   function escapeHtml(val) {
     if (val === null || val === undefined) return '';
@@ -368,13 +456,14 @@
             <button type="button" id="r35-btn-finance-authority" class="r35-btn r35-btn-sm" style="background:#fff;border:1px solid #cbd5e1;" onclick="window.OmiHubSalesReport.openFinanceAuthorityPanel()">
               🔎 Kiểm tra quyền đối soát
             </button>
-            <button type="button" id="r35-btn-sync-finance" class="r35-btn r35-btn-sm r35-btn-primary" onclick="window.OmiHubSalesReport.syncFinanceData()">
-              🔄 Đồng bộ đối soát Shopee/Lazada
+            <button type="button" id="r35-btn-sync-finance" class="r35-btn r35-btn-sm r35-btn-primary" ${state.syncLoading ? 'disabled' : ''} style="${state.syncLoading ? 'opacity:0.72;cursor:not-allowed;' : ''}" onclick="window.OmiHubSalesReport.syncFinanceData()">
+              ${state.syncLoading && state.activeSyncKind === 'marketplace' ? '⏳ Đang đồng bộ Shopee/Lazada...' : '🔄 Đồng bộ đối soát Shopee/Lazada'}
             </button>
-            <button type="button" id="r35-btn-sync-tiktok-finance" class="r35-btn r35-btn-sm" style="background:#000;color:#fff;border:none;" onclick="window.OmiHubSalesReport.syncTikTokLocalFinance()">
-              🎵 Đồng bộ TikTok (từ xa / PC)
+            <button type="button" id="r35-btn-sync-tiktok-finance" class="r35-btn r35-btn-sm" ${state.syncLoading ? 'disabled' : ''} style="background:#000;color:#fff;border:none;${state.syncLoading ? 'opacity:0.72;cursor:not-allowed;' : ''}" onclick="window.OmiHubSalesReport.syncTikTokLocalFinance()">
+              ${state.syncLoading && state.activeSyncKind === 'tiktok' ? '⏳ Đang đồng bộ TikTok...' : '🎵 Đồng bộ TikTok (từ xa / PC)'}
             </button>
           </div>
+          ${renderSyncStatusBannerHtml()}
         </div>
 
         <!-- Lưới 8 Card Tài Chính Độc Lập -->
@@ -848,7 +937,12 @@
     if (state.shopId && state.shopId !== 'all') {
       const found = liveShops.find(s => String(s.shop_id || s.shopId || s.id || '').trim() === state.shopId);
       const foundCh = String(found?.channel || (state.channel !== 'all' ? state.channel : '')).trim().toLowerCase();
-      return [{ shopId: state.shopId, channel: foundCh || undefined }];
+      return [{
+        shopId: state.shopId,
+        channel: foundCh || undefined,
+        environment: String(found?.environment || 'live').trim().toLowerCase(),
+        shopName: String(found?.shop_name || found?.shopName || found?.name || state.shopId).trim(),
+      }];
     }
     const matched = [];
     const seen = new Set();
@@ -859,32 +953,54 @@
       if (allowedSet.size > 0 && ch && !allowedSet.has(ch)) continue;
       if (state.channel !== 'all' && ch && ch !== String(state.channel).toLowerCase()) continue;
       seen.add(sid);
-      matched.push({ shopId: sid, channel: ch || undefined });
+      matched.push({
+        shopId: sid,
+        channel: ch || undefined,
+        environment: String(s.environment || 'live').trim().toLowerCase(),
+        shopName: String(s.shop_name || s.shopName || s.name || sid).trim(),
+      });
     }
     return matched;
   }
 
   async function syncFinanceData() {
-    if (state.syncLoading) return;
+    if (state.syncLoading) {
+      notifyToast('⏳ Đang có tiến trình đồng bộ khác đang chạy, vui lòng đợi xong...', 3500);
+      return;
+    }
     if (state.channel === 'tiktok') {
-      if (typeof window.showToast === 'function') {
-        window.showToast('🎵 Kênh TikTok dùng nút "Đồng bộ TikTok (từ xa / PC)".');
-      }
+      const tipMsg = '🎵 Kênh TikTok dùng nút "Đồng bộ TikTok (từ xa / PC)".';
+      setSyncStatusBanner('info', tipMsg);
+      notifyToast(tipMsg, 4000);
       return;
     }
     const allowedChannels = state.channel !== 'all' ? [state.channel] : ['shopee', 'lazada'];
     const targetShops = resolveTargetShops(allowedChannels);
     if (targetShops.length === 0) {
-      if (typeof window.showToast === 'function') {
-        window.showToast('⚠️ Vui lòng chọn một gian hàng Shopee/Lazada cụ thể để đồng bộ đối soát.');
-      }
+      const emptyMsg = '⚠️ Vui lòng chọn một gian hàng Shopee/Lazada cụ thể để đồng bộ đối soát.';
+      setSyncStatusBanner('warn', emptyMsg);
+      notifyToast(emptyMsg, 4500);
+      return;
+    }
+
+    const liveTargets = targetShops.filter(t => t.environment !== 'test');
+    const skippedTestShops = targetShops.filter(t => t.environment === 'test');
+    if (liveTargets.length === 0 && skippedTestShops.length > 0) {
+      const label = skippedTestShops
+        .map(s => `${s.shopName || s.shopId} (${String(s.channel || '').toUpperCase()})`)
+        .join(', ');
+      const sandboxMsg = `ℹ️ Gian hàng ${label} đang ở chế độ Test (sandbox) nên chưa đồng bộ quyết toán thật.`;
+      setSyncStatusBanner('warn', sandboxMsg);
+      notifyToast(sandboxMsg, 5000);
       return;
     }
 
     state.syncLoading = true;
-    if (typeof window.showToast === 'function') {
-      window.showToast(`🔄 Đang đồng bộ đối soát Shopee/Lazada cho ${targetShops.length} gian hàng...`);
-    }
+    state.activeSyncKind = 'marketplace';
+    updateSyncButtonsUi();
+    const startMsg = `🔄 Đang đồng bộ đối soát Shopee/Lazada cho ${liveTargets.length} gian hàng...`;
+    setSyncStatusBanner('loading', startMsg);
+    notifyToast(startMsg, 4000);
 
     try {
       let totalSynced = 0;
@@ -898,7 +1014,7 @@
       let lastStatus = 'OK';
       let lastError = '';
 
-      for (const target of targetShops) {
+      for (const target of liveTargets) {
         let cursor = null;
         let batchCount = 0;
         const maxBatches = 25;
@@ -930,9 +1046,9 @@
 
             if (d.hasMore === true && d.nextCursor) {
               cursor = d.nextCursor;
-              if (typeof window.showToast === 'function') {
-                window.showToast(`🔄 ${target.shopId}: xong đợt ${batchCount} (+${totalSynced} mới, ${totalReplayed} đã khớp)...`);
-              }
+              const batchMsg = `🔄 ${target.shopName || target.shopId}: xong đợt ${batchCount} (+${totalSynced} mới, ${totalReplayed} đã khớp)...`;
+              setSyncStatusBanner('loading', batchMsg);
+              notifyToast(batchMsg, 3500);
             } else {
               shopMore = false;
             }
@@ -947,44 +1063,53 @@
         }
       }
 
+      const testSkipNote = skippedTestShops.length > 0
+        ? ` (Bỏ qua ${skippedTestShops.length} shop chế độ Test: ${skippedTestShops.map(s => String(s.channel || s.shopId).toUpperCase()).join(', ')})`
+        : '';
+
       if (!hadFailure && lastStatus === 'OK') {
-        if (typeof window.showToast === 'function') {
-          const skipSuffix = totalSkippedAlreadySettled > 0 ? ` (${totalSkippedAlreadySettled} đã có sẵn)` : '';
-          const moreSuffix = hadMoreLeft ? ' — bấm lại để chạy tiếp các đơn cũ hơn.' : '.';
-          const obsSuffix = totalObservations > 0 ? `, ${totalObservations} thanh toán KH` : '';
-          window.showToast(`✅ Đồng bộ xong: +${totalSynced} mới, ${totalReplayed} phát lại${obsSuffix}${skipSuffix}${moreSuffix}`);
-        }
+        const skipSuffix = totalSkippedAlreadySettled > 0 ? ` (${totalSkippedAlreadySettled} đã có sẵn)` : '';
+        const moreSuffix = hadMoreLeft ? ' — bấm lại để chạy tiếp các đơn cũ hơn.' : '.';
+        const obsSuffix = totalObservations > 0 ? `, ${totalObservations} thanh toán KH` : '';
+        const okMsg = `✅ Đồng bộ xong: +${totalSynced} mới, ${totalReplayed} phát lại${obsSuffix}${skipSuffix}${testSkipNote}${moreSuffix}`;
+        setSyncStatusBanner('success', okMsg);
+        notifyToast(okMsg, 5500);
       } else if (totalSynced > 0 || totalReplayed > 0 || lastStatus === 'PARTIAL') {
-        if (typeof window.showToast === 'function') {
-          window.showToast(`⚠️ Đồng bộ một phần (+${totalSynced} mới, ${totalReplayed} đã khớp). ${lastError || allBlockers[0]?.message || 'Một số đơn/shop cần kiểm tra quyền.'}`);
-        }
+        const partialMsg = `⚠️ Đồng bộ một phần (+${totalSynced} mới, ${totalReplayed} đã khớp)${testSkipNote}. ${lastError || allBlockers[0]?.message || 'Một số đơn/shop cần kiểm tra quyền.'}`;
+        setSyncStatusBanner('warn', partialMsg);
+        notifyToast(partialMsg, 6000);
       } else if (hadFailure) {
-        if (typeof window.showToast === 'function') {
-          window.showToast(`❌ Đồng bộ thất bại: ${lastError}`);
-        }
+        const errMsg = `❌ Đồng bộ thất bại: ${lastError}`;
+        setSyncStatusBanner('error', errMsg);
+        notifyToast(errMsg, 6000);
       } else {
         const blockerMsg = allBlockers[0]?.message || allMissingPerms.join(', ') || lastStatus;
-        if (typeof window.showToast === 'function') {
-          window.showToast(`ℹ️ Trạng thái đồng bộ: ${lastStatus} — ${blockerMsg}`);
-        }
+        const infoMsg = `ℹ️ Trạng thái đồng bộ: ${lastStatus} — ${blockerMsg}${testSkipNote}`;
+        setSyncStatusBanner('info', infoMsg);
+        notifyToast(infoMsg, 5500);
       }
       await refresh();
     } catch (err) {
-      if (typeof window.showToast === 'function') {
-        window.showToast(`❌ Lỗi đồng bộ: ${err.message || String(err)}`);
-      }
+      const errMsg = `❌ Lỗi đồng bộ: ${err.message || String(err)}`;
+      setSyncStatusBanner('error', errMsg);
+      notifyToast(errMsg, 6000);
     } finally {
       state.syncLoading = false;
+      state.activeSyncKind = null;
+      updateSyncButtonsUi();
     }
   }
 
   async function syncTikTokLocalFinance(opts) {
-    if (state.syncLoading) return;
+    if (state.syncLoading) {
+      notifyToast('⏳ Đang có tiến trình đồng bộ khác đang chạy, vui lòng đợi xong...', 3500);
+      return;
+    }
     const targetShops = resolveTargetShops(['tiktok']);
     if (targetShops.length === 0) {
-      if (typeof window.showToast === 'function') {
-        window.showToast('⚠️ Vui lòng chọn một gian hàng TikTok cụ thể để đồng bộ từ xa / PC.');
-      }
+      const noShopMsg = '⚠️ Vui lòng chọn một gian hàng TikTok cụ thể để đồng bộ từ xa / PC (hiện bộ lọc đang chọn sàn khác hoặc chưa có shop TikTok).';
+      setSyncStatusBanner('warn', noShopMsg);
+      notifyToast(noShopMsg, 4500);
       return;
     }
 
@@ -996,6 +1121,12 @@
         : 'desktop_web';
 
     state.syncLoading = true;
+    state.activeSyncKind = 'tiktok';
+    updateSyncButtonsUi();
+    const initialMsg = '⏳ Đang gửi lệnh đồng bộ tài chính TikTok lên máy chủ...';
+    setSyncStatusBanner('loading', initialMsg);
+    notifyToast(initialMsg, 4000);
+
     try {
       let totalSynced = 0;
       let totalReplayed = 0;
@@ -1019,9 +1150,10 @@
           continue;
         }
 
-        if (typeof window.showToast === 'function') {
-          window.showToast(`⏳ Đã gửi lệnh đồng bộ tài chính TikTok (${target.shopId}) — chờ PC xử lý...`);
-        }
+        const cmdStartMs = Date.now();
+        const shopDisplay = target.shopName || target.shopId;
+        setSyncStatusBanner('loading', `⏳ Đã gửi lệnh TikTok (${shopDisplay}) — đang chờ máy tính (:19510) nhận lệnh...`);
+        notifyToast(`⏳ Đã gửi lệnh đồng bộ tài chính TikTok (${target.shopId}) — chờ PC xử lý...`, 4500);
 
         let terminalCmd = null;
         for (let attempt = 0; attempt < maxPolls; attempt++) {
@@ -1035,7 +1167,12 @@
           );
           const cur = pollRes.ok ? (pollRes.json?.data?.command || null) : null;
           if (!cur) continue;
-          if (cur.status === 'COMPLETED' || cur.status === 'FAILED' || cur.status === 'REAUTH_REQUIRED') {
+          const elapsedSec = Math.max(1, Math.round((Date.now() - cmdStartMs) / 1000));
+          if (cur.status === 'QUEUED') {
+            setSyncStatusBanner('loading', `⏳ Lệnh TikTok đang chờ PC nhận (${elapsedSec}s) — đảm bảo máy tính bật bridge :19510...`);
+          } else if (cur.status === 'RUNNING') {
+            setSyncStatusBanner('loading', `🔄 Máy tính đang đọc dữ liệu tài chính TikTok Seller Center (${elapsedSec}s)...`);
+          } else if (cur.status === 'COMPLETED' || cur.status === 'FAILED' || cur.status === 'REAUTH_REQUIRED') {
             terminalCmd = cur;
             break;
           }
@@ -1059,24 +1196,32 @@
         totalSettled += Number(r.settledCount ?? 0);
       }
 
-      if (typeof window.showToast === 'function') {
-        if (hadReauth) {
-          window.showToast('⚠️ Phiên TikTok Seller Center trên Chrome máy tính cần đăng nhập lại hoặc vượt CAPTCHA.');
-        } else if (errorMsg) {
-          window.showToast(`❌ Đồng bộ TikTok chưa xong: ${errorMsg}`);
-        } else if (hadTimeout) {
-          window.showToast('⏳ Đã gửi lệnh TikTok nhưng máy tính chưa phản hồi trong 90s — kiểm tra PC đang bật bridge :19510.');
-        } else {
-          window.showToast(`✅ TikTok: +${totalSynced} sự kiện mới, ${totalSettled} đơn đã quyết toán, ${totalReplayed} đã khớp trước đó.`);
-        }
+      if (hadReauth) {
+        const reauthMsg = '⚠️ Phiên TikTok Seller Center trên Chrome máy tính cần đăng nhập lại hoặc vượt CAPTCHA.';
+        setSyncStatusBanner('warn', reauthMsg);
+        notifyToast(reauthMsg, 6000);
+      } else if (errorMsg) {
+        const failMsg = `❌ Đồng bộ TikTok chưa xong: ${errorMsg}`;
+        setSyncStatusBanner('error', failMsg);
+        notifyToast(failMsg, 6000);
+      } else if (hadTimeout) {
+        const timeoutMsg = '⏳ Đã gửi lệnh TikTok nhưng máy tính chưa phản hồi trong 90s — kiểm tra PC đang bật bridge :19510.';
+        setSyncStatusBanner('warn', timeoutMsg);
+        notifyToast(timeoutMsg, 6000);
+      } else {
+        const okMsg = `✅ TikTok: +${totalSynced} sự kiện mới, ${totalSettled} đơn đã quyết toán, ${totalReplayed} đã khớp trước đó.`;
+        setSyncStatusBanner('success', okMsg);
+        notifyToast(okMsg, 6000);
       }
       await refresh();
     } catch (err) {
-      if (typeof window.showToast === 'function') {
-        window.showToast(`❌ Lỗi gửi lệnh đồng bộ TikTok: ${err.message || String(err)}`);
-      }
+      const catchMsg = `❌ Lỗi gửi lệnh đồng bộ TikTok: ${err.message || String(err)}`;
+      setSyncStatusBanner('error', catchMsg);
+      notifyToast(catchMsg, 6000);
     } finally {
       state.syncLoading = false;
+      state.activeSyncKind = null;
+      updateSyncButtonsUi();
     }
   }
 
@@ -1130,6 +1275,7 @@
     closeFinanceAuthorityModal,
     syncFinanceData,
     syncTikTokLocalFinance,
+    clearSyncStatus,
     getState: () => ({ ...state })
   };
 
