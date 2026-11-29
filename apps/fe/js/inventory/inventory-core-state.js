@@ -104,6 +104,7 @@
       alerts: {
         loaded: false,
         loading: false,
+        filter: 'ALL',
         items: [],
         scanned: 0,
         nextCursor: null,

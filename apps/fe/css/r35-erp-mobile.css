@@ -1420,12 +1420,139 @@ body[data-active-view="view-import-orders"] .content-topbar {
   }
 
   #view-shop-list,
-  #view-product-list {
+  #view-product-list,
+  #view-stock-warning {
     padding-bottom: calc(96px + env(safe-area-inset-bottom, 0px));
     scroll-padding-bottom: calc(108px + env(safe-area-inset-bottom, 0px));
   }
 
   #r35-tiktok-bridge-card {
     margin-bottom: 18px;
+  }
+}
+
+/* R39 Inventory Slice 2: Stock Warning Standalone View (Desktop & Mobile WebApp) */
+.shv-sw-kpi-grid {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 10px;
+  margin-top: 12px;
+}
+
+.shv-sw-kpi-card {
+  border: 1px solid var(--r35-slate-200);
+  border-radius: 10px;
+  padding: 10px 12px;
+  background: #ffffff;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
+}
+
+.shv-sw-kpi-card.is-red {
+  border-color: #fecaca;
+  background: #fef2f2;
+}
+
+.shv-sw-kpi-card.is-amber {
+  border-color: #fde68a;
+  background: #fffbeb;
+}
+
+.shv-sw-kpi-card.is-blue {
+  border-color: #bfdbfe;
+  background: #eff6ff;
+}
+
+.shv-sw-kpi-card.is-slate {
+  border-color: var(--r35-slate-200);
+  background: var(--r35-slate-50);
+}
+
+.shv-sw-kpi-label {
+  font-size: 11.5px;
+  color: var(--r35-slate-500);
+  font-weight: 600;
+}
+
+.shv-sw-kpi-value {
+  font-size: 18px;
+  font-weight: 800;
+  color: var(--r35-slate-900);
+  font-variant-numeric: tabular-nums;
+}
+
+.shv-sw-kpi-sub {
+  font-size: 11px;
+  color: var(--r35-slate-500);
+}
+
+.shv-sw-filter-bar {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 12px;
+}
+
+@media (max-width: 768px) {
+  #stock-warning-dynamic-root {
+    max-width: 100%;
+    overflow-x: hidden;
+  }
+
+  .shv-sw-header {
+    align-items: stretch;
+  }
+
+  .shv-sw-actions {
+    width: 100%;
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 6px;
+  }
+
+  .shv-sw-actions .r35-btn {
+    width: 100%;
+    min-width: 0 !important;
+    min-height: 44px;
+    padding: 8px 6px;
+    font-size: 12px;
+    justify-content: center;
+    white-space: nowrap;
+  }
+
+  .shv-sw-kpi-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 8px;
+  }
+
+  .shv-sw-kpi-card {
+    padding: 9px 10px;
+  }
+
+  .shv-sw-kpi-value {
+    font-size: 16px;
+  }
+
+  .shv-sw-filter-bar {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 6px;
+  }
+
+  .shv-sw-filter-bar .r35-workspace-tab {
+    width: 100%;
+    min-height: 44px;
+    justify-content: center;
+    font-size: 12px;
+    padding: 8px 6px;
+    white-space: nowrap;
+  }
+
+  #shv-sw-btn-more {
+    width: 100%;
+    min-height: 44px;
+    justify-content: center;
   }
 }

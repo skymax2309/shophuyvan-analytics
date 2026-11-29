@@ -729,6 +729,8 @@ describe('R39 Inventory Slice 1D — TikTok Remote Queue, Outbound Stock Push & 
       ).json()) as any;
       assert.equal(syncDone.data.command.status, 'COMPLETED', `SYNC_CATALOG result: ${JSON.stringify(syncDone.data.command)}`);
       assert.equal(syncDone.data.command.result.variantsSynced, 1);
+      assert.equal(syncDone.data.command.result.changedCount, 1);
+      assert.equal(syncDone.data.command.result.skippedCount, 0);
       assert.deepEqual(observedCatalogTabIds, ['tab_remote_1']);
 
       // P0 #1: removed unauthenticated localhost /api/local/tiktok/push-stock returns 404
@@ -1163,5 +1165,62 @@ describe('R39 Inventory Slice 1D — TikTok Remote Queue, Outbound Stock Push & 
     );
     assert.equal(readerSrc.includes('pageDelayMs: 800'), true);
     assert.equal(readerSrc.includes('pageDelayMs: 500'), false);
+  });
+
+  it('Slice 2 D1 hotfix: TikTok remote queue uses prefix range seek without table/index full scan and Chrome bridge reads real changedCount/skippedCount', async () => {
+    const raw = new DatabaseSync(':memory:');
+    for (const f of readdirSync(MIGRATIONS_DIR).filter((x) => x.endsWith('.sql')).sort()) {
+      raw.exec(readFileSync(path.join(MIGRATIONS_DIR, f), 'utf8'));
+    }
+    const baseDb = createD1(raw);
+    const seenSqls: string[] = [];
+    const trackedDb: D1Database = {
+      prepare(sql: string) {
+        seenSqls.push(sql);
+        const stmt = baseDb.prepare(sql);
+        const origBind = stmt.bind.bind(stmt);
+        stmt.bind = (...args: unknown[]) => origBind(...args);
+        return stmt;
+      },
+      dump: () => baseDb.dump(),
+      exec: (sql: string) => baseDb.exec(sql),
+      batch: (stmts: D1PreparedStatement[]) => baseDb.batch(stmts),
+    };
+    const SHOP_A = '7494533412491856679';
+    const SHOP_PREFIX_NEIGHBOR = '74945334124918566790';
+    raw.exec(`
+      INSERT INTO shops (id, channel, shop_id, shop_name, auth_status, app_category, environment, sync_orders, sync_inventory, created_at, updated_at)
+      VALUES ('s-a', 'tiktok', '${SHOP_A}', 'Shop A', 'ACTIVE', 'seller_center', 'live', 1, 0, 1, 1),
+             ('s-b', 'tiktok', '${SHOP_PREFIX_NEIGHBOR}', 'Shop Neighbor', 'ACTIVE', 'seller_center', 'live', 1, 0, 1, 1);
+    `);
+
+    try {
+      const queue = new TikTokRemoteQueueService();
+      await queue.enqueueCommand(trackedDb, { shopId: SHOP_A, type: 'VERIFY_SESSION', requestedBy: 'admin' });
+      await queue.enqueueCommand(trackedDb, { shopId: SHOP_PREFIX_NEIGHBOR, type: 'VERIFY_SESSION', requestedBy: 'admin' });
+
+      seenSqls.length = 0;
+      const cmdsA = await queue.listCommands(trackedDb, SHOP_A, 10);
+      assert.equal(cmdsA.length, 1);
+      assert.equal(cmdsA[0].shopId, SHOP_A);
+      assert.ok(seenSqls.some((s) => /key >= \? AND key < \?/i.test(s)), 'Expected range seek query on system_auth_settings');
+      assert.equal(seenSqls.some((s) => /key LIKE \?/i.test(s)), false, 'Full index scan LIKE query must not be used');
+
+      const eqp = raw
+        .prepare('EXPLAIN QUERY PLAN SELECT key, value, updated_at FROM system_auth_settings WHERE key >= ? AND key < ? ORDER BY key ASC LIMIT 100')
+        .all(`tiktok_remote_cmd::${SHOP_A}::`, `tiktok_remote_cmd::${SHOP_A}:;`) as Array<{ detail: string }>;
+      assert.ok(eqp.some((r) => /SEARCH system_auth_settings USING INDEX/i.test(r.detail)), `Expected index range SEARCH, got ${JSON.stringify(eqp)}`);
+      assert.equal(eqp.some((r) => /\bSCAN\b/i.test(r.detail)), false, `Must not full-scan system_auth_settings: ${JSON.stringify(eqp)}`);
+
+      // Verify FE tiktok-chrome-connect.js reads real changedCount/skippedCount (never autoActivatedCount)
+      const bridgeJs = readFileSync(
+        path.resolve(import.meta.dirname, '../../apps/fe/js/channels/tiktok-chrome-connect.js'),
+        'utf8'
+      );
+      assert.ok(bridgeJs.includes('const changedVal = Number(resObj.changedCount ?? resObj.upsertedCount ?? resObj.changed ?? 0) || 0;'));
+      assert.ok(bridgeJs.includes('const skippedVal = Number(resObj.skippedCount ?? resObj.unchangedCount ?? resObj.skipped ?? 0) || 0;'));
+    } finally {
+      raw.close();
+    }
   });
 });

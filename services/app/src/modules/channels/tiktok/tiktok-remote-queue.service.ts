@@ -164,6 +164,8 @@ function sanitizeResultSummary(raw: unknown): Record<string, unknown> | null {
   for (const key of [
     'pagesSynced',
     'variantsSynced',
+    'changedCount',
+    'skippedCount',
     'autoActivatedCount',
     'pushedCount',
     'skippedUnchangedCount',
@@ -437,15 +439,16 @@ export class TikTokRemoteQueueService {
     pruneTerminal: boolean
   ): Promise<Array<{ row: StoredRow; command: TikTokRemoteCommand }>> {
     const prefix = `${TIKTOK_CMD_KEY_PREFIX}${cleanShopId}::`;
+    const prefixUpper = `${TIKTOK_CMD_KEY_PREFIX}${cleanShopId}:;`;
     const res = await db
       .prepare(
         `SELECT key, value, updated_at
          FROM system_auth_settings
-         WHERE key LIKE ?
+         WHERE key >= ? AND key < ?
          ORDER BY key ASC
          LIMIT 100`
       )
-      .bind(`${prefix}%`)
+      .bind(prefix, prefixUpper)
       .all<StoredRow>();
 
     const rawRows = res.results ?? [];

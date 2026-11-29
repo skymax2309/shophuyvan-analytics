@@ -4185,3 +4185,91 @@ test('TC-R39-INV-SLICE1C: mobile 390px renders 0 <table> across catalog/alerts/p
   await hConflict.controller.quickCreateCatalogSku('tiktok', 'tt-shop-1', '902', '2', 'SKU-EXISTS', 'Existed', 10000);
   assert.ok(hConflict.getRootHtml().includes('giữ nguyên tồn kho hiện tại'));
 });
+
+test('Slice 2 standalone #view-stock-warning wires real D1 stock-alerts on desktop & mobile (0 tables on mobile, filter pills, inline threshold save, zero AI mocks)', async () => {
+  const shellPart2Src = fs.readFileSync(
+    path.resolve(process.cwd(), 'services/app/src/modules/auth/shell/dashboard-shell-part2.ts'),
+    'utf8'
+  );
+  const swMatch = shellPart2Src.match(/"viewId":\s*"view-stock-warning"[\s\S]*?\n\s*\},/);
+  assert.ok(swMatch, 'view-stock-warning panel entry must exist in dashboard-shell-part2.ts');
+  assert.ok(swMatch[0].includes('id=\\"stock-warning-dynamic-root\\"'));
+  assert.equal(swMatch[0].includes('18.450.000'), false, 'Static mock PO capital must be removed');
+  assert.equal(swMatch[0].includes('AI tự động'), false, 'Static fake AI text must be removed');
+  assert.equal(swMatch[0].includes('Tất Cả Cảnh Báo (12)'), false, 'Static fake badge count must be removed');
+
+  let currentThreshold = 10;
+  const runStandalone = async (width: number) => {
+    const calls: Array<{ method: string; url: string; body: any }> = [];
+    const h = createHarness(async (method, url, options) => {
+      calls.push({ method, url, body: options?.body ?? null });
+      if (method === 'GET' && url.startsWith('/api/v1/inventory/stock-alerts')) {
+        return {
+          status: 200,
+          ok: true,
+          json: {
+            success: true,
+            data: {
+              scope: 'TOTAL',
+              scanned: 45,
+              nextCursor: 'SKU-045',
+              items: [
+                { masterSku: 'SKU-ZERO', productName: 'Hết hàng hoàn toàn', physical: 0, reserved: 0, available: 0, threshold: 5, state: 'OUT_OF_STOCK' },
+                { masterSku: 'SKU-LOW', productName: 'Sắp hết hàng', physical: 3, reserved: 1, available: 2, threshold: currentThreshold, state: 'LOW_STOCK' },
+                { masterSku: 'SKU-RECON', productName: 'Lệch đối soát', physical: 2, reserved: 5, available: null, threshold: 5, state: 'RECONCILIATION_REQUIRED' },
+              ],
+            },
+          },
+        };
+      }
+      if (method === 'PUT' && url === '/api/v1/inventory/stock-alerts') {
+        currentThreshold = Number(options?.body?.threshold ?? currentThreshold);
+        return { status: 200, ok: true, json: { success: true, data: { masterSku: options?.body?.masterSku, threshold: currentThreshold } } };
+      }
+      return { status: 200, ok: true, json: { success: true, data: { items: [], total: 0, tabCounts: { all: 0, active: 0, warning: 0, out: 0, hidden: 0 } } } };
+    }, { windowOverrides: { innerWidth: width } });
+
+    const swPanel = h.windowMock.document.createElement('DIV');
+    swPanel.id = 'view-stock-warning';
+    swPanel.style = { display: 'block' };
+    const swRoot = h.windowMock.document.createElement('DIV');
+    swRoot.id = 'stock-warning-dynamic-root';
+    h.elements.set('view-stock-warning', swPanel);
+    h.elements.set('stock-warning-dynamic-root', swRoot);
+
+    await h.controller.ensureStockWarningLoaded();
+    return { controller: h.controller, calls, getSwHtml: () => swRoot.innerHTML };
+  };
+
+  // Mobile 390px: zero <table>, vertical #sw-alerts-mobile-list cards, filter pills, inline edit save
+  const mob = await runStandalone(390);
+  const mobHtml = mob.getSwHtml();
+  assert.ok(mobHtml.includes('id="sw-alerts-mobile-list"'));
+  assert.ok(!mobHtml.includes('<table'), 'Mobile #view-stock-warning must render 0 <table>');
+  assert.ok(mobHtml.includes('SKU-ZERO') && mobHtml.includes('SKU-LOW') && mobHtml.includes('SKU-RECON'));
+  assert.ok(mobHtml.includes('id="shv-sw-btn-more"'));
+
+  mob.controller.setStockWarningFilter('OUT_OF_STOCK');
+  const outOnlyHtml = mob.getSwHtml();
+  assert.ok(outOnlyHtml.includes('SKU-ZERO'));
+  assert.equal(outOnlyHtml.includes('SKU-LOW'), false);
+
+  mob.controller.setStockWarningFilter('LOW_STOCK');
+  mob.controller.startAlertTabEdit('SKU-LOW', 10);
+  assert.ok(mob.getSwHtml().includes('id="sw-alert-row-input"'));
+  mob.controller.updateAlertTabEditValue('15');
+  await mob.controller.saveAlertTabThreshold('SKU-LOW');
+  const putCall = mob.calls.find(c => c.method === 'PUT' && c.url === '/api/v1/inventory/stock-alerts');
+  assert.deepEqual(JSON.parse(JSON.stringify(putCall?.body)), { masterSku: 'SKU-LOW', threshold: 15, expectedThreshold: 10 });
+  assert.ok(mob.getSwHtml().includes('id="sw-alerts-notice"'), 'Success notice must stay visible after refreshing alerts');
+
+  // Desktop 1366px: renders real #sw-stock-alerts-table and exports real CSV without mock strings
+  const desk = await runStandalone(1366);
+  const deskHtml = desk.getSwHtml();
+  assert.ok(deskHtml.includes('id="sw-stock-alerts-table"'));
+  assert.ok(deskHtml.includes('SKU-ZERO'));
+  const csvOut = desk.controller.exportStockAlertsCsv();
+  assert.equal(csvOut.ok, true);
+  assert.equal(csvOut.rowCount, 3);
+  assert.ok(csvOut.csv.includes('SKU-ZERO') && csvOut.csv.includes('15'));
+});

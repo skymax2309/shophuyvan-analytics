@@ -236,9 +236,11 @@ export class SkuMappingService {
       new TextEncoder().encode(JSON.stringify({cursor,next,revision,products}))))).map(b=>b.toString(16).padStart(2,'0')).join('');
     const receipt=()=>db.prepare('SELECT revision,payload_sha256,next_cursor,completed,variant_count FROM inventory_catalog_page_receipts WHERE channel=? AND shop_id=? AND operation_id=?')
       .bind(channel,shopId,operationId).first<{revision:number;payload_sha256:string;next_cursor:string|null;completed:number;variant_count:number}>();
-    const verify=(r:NonNullable<Awaited<ReturnType<typeof receipt>>>,replayed:boolean)=>{
+    const verify=(r:NonNullable<Awaited<ReturnType<typeof receipt>>>,replayed:boolean,diff?:{changedCount:number;skippedCount:number})=>{
       if(r.payload_sha256!==digest)throw new RecipeValidationError('CATALOG_OPERATION_CONFLICT','Operation already used for a different page.',409);
-      return {channel,shopId,revision:r.revision,nextCursor:r.next_cursor,completed:r.completed===1,variantCount:r.variant_count,replayed};
+      const changedCount=replayed?0:(diff?diff.changedCount:r.variant_count);
+      const skippedCount=replayed?r.variant_count:(diff?diff.skippedCount:0);
+      return {channel,shopId,revision:r.revision,nextCursor:r.next_cursor,completed:r.completed===1,variantCount:r.variant_count,changedCount,skippedCount,replayed};
     };
     const checkpoint=()=>db.prepare('SELECT revision,next_cursor,completed FROM inventory_catalog_checkpoints WHERE channel=? AND shop_id=?')
       .bind(channel,shopId).first<{revision:number;next_cursor:string|null;completed:number}>();
@@ -250,9 +252,10 @@ export class SkuMappingService {
       if((current?.revision??0)!==revision||(current?.next_cursor??null)!==cursor)
         throw new RecipeValidationError('CATALOG_CHECKPOINT_CONFLICT','Reload the shop catalog checkpoint.',409);
       const now=Date.now(), done=page.hasMore?0:1;
+      let batchResults: any[] = [];
       try{
         // CAS guard and upsert are in one D1 batch. NOT NULL forces rollback on a stale cursor.
-        await db.batch([
+        batchResults = await db.batch([
           db.prepare(`INSERT INTO inventory_catalog_page_receipts(channel,shop_id,operation_id,revision,payload_sha256,next_cursor,completed,variant_count,created_at)
             VALUES(?,?,?,CASE WHEN EXISTS(SELECT 1 FROM shops WHERE channel=? AND shop_id=?)
               AND COALESCE((SELECT revision FROM inventory_catalog_checkpoints WHERE channel=? AND shop_id=?),0)=?
@@ -280,9 +283,14 @@ export class SkuMappingService {
           throw new RecipeValidationError('CATALOG_CHECKPOINT_CONFLICT','Reload the shop catalog checkpoint.',409);
         throw err;
       }
+      const rawChanges = (batchResults?.[1] as any)?.meta?.changes;
+      const changedCount = typeof rawChanges === 'number' && Number.isFinite(rawChanges)
+        ? Math.max(0, Math.min(products.length, Math.trunc(rawChanges)))
+        : products.length;
+      const skippedCount = Math.max(0, products.length - changedCount);
       const saved=await receipt();
       if(!saved)throw new RecipeValidationError('CATALOG_READBACK_FAILED','Catalog page commit could not be verified.',503);
-      return verify(saved,false);
+      return verify(saved,false,{changedCount,skippedCount});
     }catch(err){
       if(/no such table:.*inventory_catalog_/i.test(String(err)))throw new RecipeValidationError('MIGRATION_0016_REQUIRED','Catalog storage not ready.',503);
       throw err;
@@ -480,15 +488,6 @@ export class SkuMappingService {
       }
       const scopeWhere = scopeClauses.join(' AND ');
 
-      const activeCountRow = await db.prepare(`
-        SELECT COUNT(*) AS cnt
-        FROM inventory_active_recipe_versions a
-        JOIN inventory_catalog_variants c
-          ON c.channel = a.channel AND c.shop_id = a.shop_id AND c.item_id = a.item_id AND c.variant_id = a.variant_id
-        WHERE ${scopeWhere}
-      `).bind(...scopeBinds).first<{ cnt: number }>();
-      const baseAlreadyActiveCount = Number(activeCountRow?.cnt ?? 0);
-
       const staleSqlExclusion = buildStaleCatalogStatusExclusionSql('c');
       const scopeLabel = channel && shopId ? `${channel}:${shopId}` : (channel || 'ALL');
       const skuTrimExpr = "CASE WHEN json_type(c.content_json, '$.externalSku') = 'text' THEN TRIM(json_extract(c.content_json, '$.externalSku')) ELSE NULL END";
@@ -513,7 +512,7 @@ export class SkuMappingService {
                  (SELECT MAX(r.version) FROM inventory_variant_recipe_versions r
                   WHERE r.channel = c.channel AND r.shop_id = c.shop_id AND r.item_id = c.item_id AND r.variant_id = c.variant_id) AS max_ver
           FROM json_each(?) j
-          JOIN inventory_catalog_variants c
+          CROSS JOIN inventory_catalog_variants c
             ON c.channel = ? AND c.shop_id = ?
            AND c.item_id = json_extract(j.value, '$.itemId')
            AND c.variant_id = json_extract(j.value, '$.variantId')
@@ -527,13 +526,16 @@ export class SkuMappingService {
           matched_master_sku: string | null; active_recipe_version_id: string | null; max_ver: number | null;
         }>()).results ?? [];
 
+        const batchAlreadyActive = explicitRows.filter(
+          (r) => Boolean(r.active_recipe_version_id) && (r.retired_at === null || r.retired_at === undefined)
+        ).length;
         const actionRes = await this.executeExactMatchBatch(db, explicitRows, actor, scopeLabel);
         return {
           channel,
           shopId,
           scannedCount: explicitRows.length,
           activatedCount: actionRes.activatedCount,
-          alreadyActiveCount: baseAlreadyActiveCount + actionRes.activatedCount,
+          alreadyActiveCount: batchAlreadyActive + actionRes.activatedCount,
           unmatchedCount: actionRes.unmatchedCount,
           skippedDraftComboCount: actionRes.skippedDraftComboCount,
           skippedStaleCount: actionRes.skippedStaleCount,
@@ -541,6 +543,15 @@ export class SkuMappingService {
           unmatchedSample: actionRes.unmatchedSample,
         };
       }
+
+      const activeCountRow = await db.prepare(`
+        SELECT COUNT(*) AS cnt
+        FROM inventory_active_recipe_versions a
+        JOIN inventory_catalog_variants c
+          ON c.channel = a.channel AND c.shop_id = a.shop_id AND c.item_id = a.item_id AND c.variant_id = a.variant_id
+        WHERE ${scopeWhere}
+      `).bind(...scopeBinds).first<{ cnt: number }>();
+      const baseAlreadyActiveCount = Number(activeCountRow?.cnt ?? 0);
 
       const staleRow = await db.prepare(`
         SELECT COUNT(*) AS cnt

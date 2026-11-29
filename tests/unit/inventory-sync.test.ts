@@ -3122,4 +3122,67 @@ describe('R39 Criterion A: Pool Runtime Activation Gate & Invariant Enforcement'
       raw.close();
     }
   });
+
+  it('Slice 2 D1 hotfix: saveCatalogPage returns real changedCount/skippedCount and explicit autoActivate uses CROSS JOIN index seek without shop COUNT(*)', async () => {
+    const raw = new DatabaseSync(':memory:');
+    const dir = new URL('../../services/app/migrations/', import.meta.url);
+    for (const file of readdirSync(dir).filter(f => f.endsWith('.sql')).sort()) raw.exec(readFileSync(new URL(file, dir), 'utf8'));
+    raw.exec(`INSERT INTO shops(id, channel, shop_id, shop_name, created_at, updated_at) VALUES ('s-sl2', 'shopee', 'sp-sl2', 'Shop Slice 2', 1, 1);`);
+    raw.exec(`INSERT INTO inventory(id, sku, product_name, stock_quantity, reserved_quantity, updated_at) VALUES ('i-sl2-1', 'SKU_SL2_1', 'Item 1', 10, 0, 1), ('i-sl2-2', 'SKU_SL2_2', 'Item 2', 20, 0, 1);`);
+    const baseDb = createD1(raw);
+    const executedSqls: string[] = [];
+    const trackedDb: D1Database = {
+      prepare(sql: string) {
+        executedSqls.push(sql);
+        const stmt = baseDb.prepare(sql);
+        const origBind = stmt.bind.bind(stmt);
+        stmt.bind = (...args: unknown[]) => origBind(...args);
+        return stmt;
+      },
+      dump: () => baseDb.dump(),
+      exec: (sql: string) => baseDb.exec(sql),
+      batch: (stmts: D1PreparedStatement[]) => baseDb.batch(stmts),
+    };
+    const service = new SkuMappingService();
+    try {
+      const v1 = { externalItemId: '5001', externalVariantId: '1', externalSku: 'SKU_SL2_1', title: 'Item 1', variantName: null, price: 15000, stockQuantity: 10, stockSource: 'SHOPEE_AVAILABLE' as const, status: 'NORMAL' };
+      const v2 = { externalItemId: '5002', externalVariantId: '1', externalSku: 'SKU_SL2_2', title: 'Item 2', variantName: null, price: 25000, stockQuantity: 20, stockSource: 'SHOPEE_AVAILABLE' as const, status: 'NORMAL' };
+
+      const first = await service.saveCatalogPage(trackedDb, { channelId: 'shopee', shopId: 'sp-sl2', hasMore: false, products: [v1, v2] }, { operationId: 'sl2-1', expectedRevision: 0, cursor: null });
+      assert.equal(first.changedCount, 2);
+      assert.equal(first.skippedCount, 0);
+
+      const repeat = await service.saveCatalogPage(trackedDb, { channelId: 'shopee', shopId: 'sp-sl2', hasMore: false, products: [v1, v2] }, { operationId: 'sl2-2', expectedRevision: 1, cursor: null });
+      assert.equal(repeat.replayed, false);
+      assert.equal(repeat.changedCount, 0);
+      assert.equal(repeat.skippedCount, 2);
+
+      const partial = await service.saveCatalogPage(trackedDb, { channelId: 'shopee', shopId: 'sp-sl2', hasMore: false, products: [{ ...v1, stockQuantity: 18 }, v2] }, { operationId: 'sl2-3', expectedRevision: 2, cursor: null });
+      assert.equal(partial.changedCount, 1);
+      assert.equal(partial.skippedCount, 1);
+
+      const replay = await service.saveCatalogPage(trackedDb, { channelId: 'shopee', shopId: 'sp-sl2', hasMore: false, products: [{ ...v1, stockQuantity: 18 }, v2] }, { operationId: 'sl2-3', expectedRevision: 2, cursor: null });
+      assert.equal(replay.replayed, true);
+      assert.equal(replay.changedCount, 0);
+      assert.equal(replay.skippedCount, 2);
+
+      executedSqls.length = 0;
+      const autoRes = await service.autoActivateCatalogPageMappings(trackedDb, 'shopee', 'sp-sl2', [v1, v2], 'owner-sl2');
+      assert.equal(autoRes.activatedCount, 2);
+      assert.equal(autoRes.alreadyActiveCount, 2);
+      assert.equal(executedSqls.some(s => /SELECT COUNT\(\*\)/i.test(s)), false, 'Per-page explicit autoActivate must skip full-shop COUNT(*)');
+
+      const eqp = raw.prepare(`EXPLAIN QUERY PLAN
+        SELECT c.channel, c.shop_id, c.item_id, c.variant_id
+        FROM json_each('[{"itemId":"5001","variantId":"1"}]') j
+        CROSS JOIN inventory_catalog_variants c
+          ON c.channel = 'shopee' AND c.shop_id = 'sp-sl2'
+         AND c.item_id = json_extract(j.value, '$.itemId')
+         AND c.variant_id = json_extract(j.value, '$.variantId')`).all() as Array<{ detail: string }>;
+      assert.ok(eqp[0]?.detail?.includes('SCAN j'), `Expected json_each driving loop first: ${JSON.stringify(eqp)}`);
+      assert.ok(eqp.some(r => /SEARCH c USING.*(item_id=\? AND variant_id=\?)/i.test(r.detail)), `Expected exact PK lookup on c: ${JSON.stringify(eqp)}`);
+    } finally {
+      raw.close();
+    }
+  });
 });

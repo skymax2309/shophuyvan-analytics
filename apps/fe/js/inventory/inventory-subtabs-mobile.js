@@ -153,21 +153,27 @@ ${item.variantName ? `<div class="shv-sub-card-variant">Phân loại: ${esc(item
     return `<div id="r35-catalog-mobile-list" class="shv-sub-mobile-list">${cards}</div>`;
   }
 
-  function renderAlertsMobileCards(al, collisionMap) {
+  function renderAlertsMobileCards(al, collisionMap, opts) {
     const core = getCore();
     const renderWarn = typeof core.renderSkuCaseWarnBadge === 'function' ? core.renderSkuCaseWarnBadge : function () { return ''; };
+    const prefix = opts && opts.idPrefix ? String(opts.idPrefix) : 'r35-';
     if (al.loading && (!al.items || al.items.length === 0)) {
-      return '<div id="r35-alerts-mobile-list" class="shv-sub-mobile-list"><div class="shv-sub-card r35-tc r35-sub">⏳ Đang quét cảnh báo tồn thấp từ Core API...</div></div>';
+      return `<div id="${prefix}alerts-mobile-list" class="shv-sub-mobile-list"><div class="shv-sub-card r35-tc r35-sub">⏳ Đang quét cảnh báo tồn thấp từ Core API...</div></div>`;
     }
     if (!al.items || al.items.length === 0) {
-      return `<div id="r35-alerts-mobile-list" class="shv-sub-mobile-list"><div class="shv-sub-card r35-tc r35-sub">${al.nextCursor ? 'Trang vừa rồi không có SKU cảnh báo — bấm "Tải thêm trang tiếp theo" bên dưới.' : 'Không có sản phẩm nào dưới ngưỡng hoặc hết hàng.'}</div></div>`;
+      const emptyMsg = al.filter && al.filter !== 'ALL'
+        ? 'Không có SKU nào khớp bộ lọc trạng thái trong các trang đã quét.'
+        : al.nextCursor
+          ? 'Trang vừa rồi không có SKU cảnh báo — bấm "Tải thêm trang tiếp theo" bên dưới.'
+          : 'Không có sản phẩm nào dưới ngưỡng hoặc hết hàng.';
+      return `<div id="${prefix}alerts-mobile-list" class="shv-sub-mobile-list"><div class="shv-sub-card r35-tc r35-sub">${emptyMsg}</div></div>`;
     }
     const cards = al.items.map(function (item) {
       const badgeCls = item.state === 'OUT_OF_STOCK' ? 'r35-badge-missing' : item.state === 'LOW_STOCK' ? 'r35-badge-low' : 'r35-badge-reconcile';
       const badgeText = item.state === 'OUT_OF_STOCK' ? '🔴 Hết hàng' : item.state === 'LOW_STOCK' ? '🟡 Sắp hết' : '⚠️ Cần đối soát';
       const isEditing = al.editingSku === item.masterSku;
       const editControls = isEditing
-        ? `<div class="shv-sub-card-edit-row"><label class="r35-label" for="r35-alert-row-input">Ngưỡng cảnh báo mới</label><input type="number" id="r35-alert-row-input" class="r35-input" min="0" step="1" value="${esc(al.editValue)}" oninput="OmiHubInventory.updateAlertTabEditValue(this.value)" /></div><div class="shv-sub-card-actions"><button type="button" class="r35-btn r35-btn-sm r35-btn-primary" ${al.savingSku === item.masterSku ? 'disabled' : ''} data-sku="${esc(item.masterSku)}" onclick="OmiHubInventory.saveAlertTabThreshold(this.getAttribute('data-sku'))">Lưu ngưỡng</button><button type="button" class="r35-btn r35-btn-sm" onclick="OmiHubInventory.cancelAlertTabEdit()">Hủy</button></div>`
+        ? `<div class="shv-sub-card-edit-row"><label class="r35-label" for="${prefix}alert-row-input">Ngưỡng cảnh báo mới</label><input type="number" id="${prefix}alert-row-input" class="r35-input" min="0" step="1" value="${esc(al.editValue)}" oninput="OmiHubInventory.updateAlertTabEditValue(this.value)" /></div><div class="shv-sub-card-actions"><button type="button" class="r35-btn r35-btn-sm r35-btn-primary" ${al.savingSku === item.masterSku ? 'disabled' : ''} data-sku="${esc(item.masterSku)}" onclick="OmiHubInventory.saveAlertTabThreshold(this.getAttribute('data-sku'))">Lưu ngưỡng</button><button type="button" class="r35-btn r35-btn-sm" onclick="OmiHubInventory.cancelAlertTabEdit()">Hủy</button></div>`
         : `<div class="shv-sub-card-actions"><button type="button" class="r35-btn r35-btn-sm" data-sku="${esc(item.masterSku)}" data-threshold="${esc(String(item.threshold))}" onclick="OmiHubInventory.startAlertTabEdit(this.getAttribute('data-sku'),Number(this.getAttribute('data-threshold')))">✏️ Sửa ngưỡng</button></div>`;
       return `<div class="shv-sub-card" data-alert-sku="${esc(item.masterSku)}">
 <div class="r35-flex-between" style="gap:8px;align-items:flex-start;">
@@ -183,7 +189,7 @@ ${item.variantName ? `<div class="shv-sub-card-variant">Phân loại: ${esc(item
 ${editControls}
 </div>`;
     }).join('');
-    return `<div id="r35-alerts-mobile-list" class="shv-sub-mobile-list">${cards}</div>`;
+    return `<div id="${prefix}alerts-mobile-list" class="shv-sub-mobile-list">${cards}</div>`;
   }
 
   function renderPoolsAllocMobileCards(alloc, scopeFilter, getPoolDisplayName) {
@@ -436,13 +442,19 @@ ${canRetire ? `<button type="button" class="r35-btn r35-btn-sm r35-btn-danger" d
       : renderCatalogDesktopTable(cat, activeChannel, activeShopId, visibleItems);
   }
 
-  function renderAlertsDesktopTable(al, collisionMap) {
+  function renderAlertsDesktopTable(al, collisionMap, opts) {
     const core = getCore();
     const renderWarn = typeof core.renderSkuCaseWarnBadge === 'function' ? core.renderSkuCaseWarnBadge : function () { return ''; };
+    const prefix = opts && opts.idPrefix ? String(opts.idPrefix) : 'r35-';
+    const emptyMsg = al.filter && al.filter !== 'ALL'
+      ? 'Không có SKU nào khớp bộ lọc trạng thái trong các trang đã quét.'
+      : al.nextCursor
+        ? 'Trang quét vừa rồi không có SKU cần cảnh báo — bấm <strong>"Tải thêm trang tiếp theo"</strong> để quét lô tiếp theo.'
+        : 'Không có SKU nào dưới ngưỡng hoặc hết hàng trong kho.';
     const rowsHtml = al.loading && (!al.items || al.items.length === 0)
       ? '<tr><td colspan="7" class="r35-tc r35-sub" style="padding:28px;">⏳ Đang quét cảnh báo tồn thấp từ Core API...</td></tr>'
       : !al.items || al.items.length === 0
-        ? `<tr><td colspan="7" class="r35-tc r35-sub" style="padding:26px;">${al.nextCursor ? 'Trang quét vừa rồi không có SKU cần cảnh báo — bấm <strong>"Tải thêm trang tiếp theo"</strong> để quét lô tiếp theo.' : 'Không có SKU nào dưới ngưỡng hoặc hết hàng trong kho.'}</td></tr>`
+        ? `<tr><td colspan="7" class="r35-tc r35-sub" style="padding:26px;">${emptyMsg}</td></tr>`
         : al.items.map(function (item) {
             const badgeCls = item.state === 'OUT_OF_STOCK' ? 'r35-badge-missing' : item.state === 'LOW_STOCK' ? 'r35-badge-low' : 'r35-badge-reconcile';
             const badgeText = item.state === 'OUT_OF_STOCK' ? 'Hết hàng (OUT_OF_STOCK)' : item.state === 'LOW_STOCK' ? 'Sắp hết (LOW_STOCK)' : 'Cần đối soát (RECONCILIATION_REQUIRED)';
@@ -452,15 +464,78 @@ ${canRetire ? `<button type="button" class="r35-btn r35-btn-sm r35-btn-danger" d
 <td class="r35-tc r35-num">${fNum(item.physical)}</td>
 <td class="r35-tc r35-num" style="color:#d97706;">${fNum(item.reserved)}</td>
 <td class="r35-tc r35-num" style="font-weight:700;">${item.available == null ? 'Cần đối soát' : fNum(item.available)}</td>
-<td class="r35-tc r35-num">${isEditing ? `<input type="number" id="r35-alert-row-input" class="r35-input" style="width:88px;min-height:34px;" min="0" step="1" value="${esc(al.editValue)}" oninput="OmiHubInventory.updateAlertTabEditValue(this.value)" />` : `<strong>${item.threshold === 0 ? '0 (tắt cảnh báo thấp)' : fNum(item.threshold)}</strong>`}</td>
+<td class="r35-tc r35-num">${isEditing ? `<input type="number" id="${prefix}alert-row-input" class="r35-input" style="width:88px;min-height:34px;" min="0" step="1" value="${esc(al.editValue)}" oninput="OmiHubInventory.updateAlertTabEditValue(this.value)" />` : `<strong>${item.threshold === 0 ? '0 (tắt cảnh báo thấp)' : fNum(item.threshold)}</strong>`}</td>
 <td class="r35-tc"><span class="r35-badge ${badgeCls}">${esc(badgeText)}</span></td>
 <td class="r35-tr">${isEditing ? `<div class="r35-flex-wrap" style="justify-content:flex-end;"><button type="button" class="r35-btn r35-btn-sm r35-btn-primary" ${al.savingSku === item.masterSku ? 'disabled' : ''} data-sku="${esc(item.masterSku)}" onclick="OmiHubInventory.saveAlertTabThreshold(this.getAttribute('data-sku'))">Lưu</button><button type="button" class="r35-btn r35-btn-sm" onclick="OmiHubInventory.cancelAlertTabEdit()">Hủy</button></div>` : `<button type="button" class="r35-btn r35-btn-sm" data-sku="${esc(item.masterSku)}" data-threshold="${esc(String(item.threshold))}" onclick="OmiHubInventory.startAlertTabEdit(this.getAttribute('data-sku'),Number(this.getAttribute('data-threshold')))">Sửa ngưỡng</button>`}</td></tr>`;
           }).join('');
-    return `<div class="r35-scroll-x" style="margin-top:12px;"><table class="r35-table" id="r35-stock-alerts-table"><thead><tr><th>SKU / Tên sản phẩm</th><th class="r35-tc">Vật lý</th><th class="r35-tc">Đang giữ</th><th class="r35-tc">Khả dụng</th><th class="r35-tc">Ngưỡng</th><th class="r35-tc">Trạng thái</th><th class="r35-tr">Thao tác</th></tr></thead><tbody>${rowsHtml}</tbody></table></div>`;
+    return `<div class="r35-scroll-x" style="margin-top:12px;"><table class="r35-table" id="${prefix}stock-alerts-table"><thead><tr><th>SKU / Tên sản phẩm</th><th class="r35-tc">Vật lý</th><th class="r35-tc">Đang giữ</th><th class="r35-tc">Khả dụng</th><th class="r35-tc">Ngưỡng</th><th class="r35-tc">Trạng thái</th><th class="r35-tr">Thao tác</th></tr></thead><tbody>${rowsHtml}</tbody></table></div>`;
   }
 
-  function renderAlertsBody(al, collisionMap, isMob) {
-    return isMob ? renderAlertsMobileCards(al, collisionMap) : renderAlertsDesktopTable(al, collisionMap);
+  function renderAlertsBody(al, collisionMap, isMob, opts) {
+    return isMob ? renderAlertsMobileCards(al, collisionMap, opts) : renderAlertsDesktopTable(al, collisionMap, opts);
+  }
+
+  function swBanner(id, cls, icon, text) {
+    if (!text) return '';
+    return `<div id="${id}" class="${cls}">${icon} ${esc(text)}</div>`;
+  }
+
+  function renderStockWarningPage(al, collisionMap, isMob) {
+    const safeAl = al && typeof al === 'object' ? al : {};
+    const items = Array.isArray(safeAl.items) ? safeAl.items : [];
+    const outCount = items.filter(x => x && x.state === 'OUT_OF_STOCK').length;
+    const lowCount = items.filter(x => x && x.state === 'LOW_STOCK').length;
+    const reconcileCount = items.filter(x => x && x.state === 'RECONCILIATION_REQUIRED').length;
+    const rawFilter = String(safeAl.filter || 'ALL').toUpperCase();
+    const filterKey = ['ALL', 'OUT_OF_STOCK', 'LOW_STOCK', 'RECONCILIATION_REQUIRED'].includes(rawFilter) ? rawFilter : 'ALL';
+    const filteredItems = filterKey === 'ALL' ? items : items.filter(x => x && x.state === filterKey);
+
+    const kpis = [
+      { cls: 'is-red', label: 'Hết hàng gấp', val: `${fNum(outCount)} SKU`, sub: 'Khả dụng = 0' },
+      { cls: 'is-amber', label: 'Sắp hết hàng', val: `${fNum(lowCount)} SKU`, sub: 'Dưới hoặc bằng ngưỡng' },
+      { cls: 'is-blue', label: 'Cần đối soát', val: `${fNum(reconcileCount)} SKU`, sub: 'Lệch giữ đơn / tồn' },
+      { cls: 'is-slate', label: 'Đã quét D1', val: `${fNum(safeAl.scanned || 0)} SKU`, sub: safeAl.nextCursor ? 'Còn trang tiếp theo' : 'Đã quét hết' },
+    ];
+    const kpiHtml = kpis.map(k =>
+      `<div class="shv-sw-kpi-card ${k.cls}"><div class="shv-sw-kpi-label">${esc(k.label)}</div><div class="shv-sw-kpi-value">${esc(k.val)}</div><div class="shv-sw-kpi-sub">${esc(k.sub)}</div></div>`
+    ).join('');
+
+    const filters = [
+      { key: 'ALL', label: `Tất cả (${fNum(items.length)})` },
+      { key: 'OUT_OF_STOCK', label: `🔴 Hết hàng (${fNum(outCount)})` },
+      { key: 'LOW_STOCK', label: `🟡 Sắp hết (${fNum(lowCount)})` },
+      { key: 'RECONCILIATION_REQUIRED', label: `⚠️ Đối soát (${fNum(reconcileCount)})` },
+    ];
+    const filterHtml = filters.map(f =>
+      `<button type="button" data-sw-filter="${esc(f.key)}" class="r35-workspace-tab${filterKey === f.key ? ' active' : ''}" onclick="OmiHubInventory.setStockWarningFilter('${esc(f.key)}')">${esc(f.label)}</button>`
+    ).join('');
+
+    const filteredAl = Object.assign({}, safeAl, { items: filteredItems, filter: filterKey });
+    const bodyHtml = renderAlertsBody(filteredAl, collisionMap, isMob, { idPrefix: 'sw-' });
+    const moreBtn = safeAl.nextCursor
+      ? `<button type="button" id="shv-sw-btn-more" class="r35-btn r35-btn-sm r35-btn-primary" ${safeAl.loading ? 'disabled' : ''} onclick="OmiHubInventory.loadMoreStockAlerts()">${safeAl.loading ? 'Đang tải...' : 'Tải thêm trang tiếp theo →'}</button>`
+      : '<span class="r35-muted">Đã quét hết danh sách SKU.</span>';
+
+    return `<div id="shv-sw-card" class="r35-card">
+<div class="r35-header-bar shv-sw-header">
+<div><h2 style="margin:0;font-size:18px;color:#0f172a;">🔔 Cảnh Báo Hết Hàng</h2><div class="r35-sub" style="margin-top:2px;">Đọc trực tiếp từ Core D1 theo Tổng kho (tải theo trang, không polling nền). Đặt ngưỡng <code>0</code> để tắt cảnh báo sắp hết nhưng vẫn cảnh báo đỏ khi hết hàng.</div></div>
+<div class="r35-flex-wrap shv-sw-actions">
+<button type="button" id="shv-sw-btn-refresh" class="r35-btn" ${safeAl.loading ? 'disabled' : ''} onclick="OmiHubInventory.loadStockAlerts()">${safeAl.loading ? '⏳ Đang quét...' : '🔄 Quét lại'}</button>
+<button type="button" id="shv-sw-btn-po" class="r35-btn r35-btn-primary" onclick="OmiHubInventory.openPoModal()">📥 Nhập hàng</button>
+<button type="button" id="shv-sw-btn-export" class="r35-btn" onclick="OmiHubInventory.exportStockAlertsCsv()">📊 Xuất CSV</button>
+</div>
+</div>
+<div class="shv-sw-kpi-grid">${kpiHtml}</div>
+<div class="shv-sw-filter-bar" role="tablist" aria-label="Lọc trạng thái cảnh báo">${filterHtml}</div>
+${swBanner('sw-alerts-error', 'r35-banner-err', '⚠️', safeAl.error)}
+${swBanner('sw-alerts-op-error', 'r35-banner-err', '⚠️', safeAl.opError)}
+${swBanner('sw-alerts-notice', 'r35-banner-ok', '✅', safeAl.notice)}
+${bodyHtml}
+<div id="sw-alerts-footer" class="r35-flex-between r35-sub" style="margin-top:12px;">
+<div>Đã quét: <strong id="sw-alerts-scanned-count">${fNum(safeAl.scanned || 0)}</strong> SKU · Đang hiển thị <strong>${fNum(filteredItems.length)}</strong>/${fNum(items.length)} cảnh báo</div>
+<div>${moreBtn}</div>
+</div>
+</div>`;
   }
 
   function renderPoolsAllocDesktopTable(alloc, scopeFilter, getPoolDisplayName) {
@@ -506,6 +581,7 @@ ${canRetire ? `<button type="button" class="r35-btn r35-btn-sm r35-btn-danger" d
     renderAlertsMobileCards,
     renderAlertsDesktopTable,
     renderAlertsBody,
+    renderStockWarningPage,
     renderPoolsAllocMobileCards,
     renderPoolsAllocDesktopTable,
     renderPoolsAllocBody,

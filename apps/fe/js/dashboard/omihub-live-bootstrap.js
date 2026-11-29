@@ -415,6 +415,8 @@
       window.OmiHubSalesReport.ensureLoaded();
     } else if (resolvedViewId === 'view-product-list' && window.OmiHubWarehouseInventory && window.OmiHubWarehouseInventory.ensureLoaded) {
       window.OmiHubWarehouseInventory.ensureLoaded();
+    } else if (resolvedViewId === 'view-stock-warning' && window.OmiHubWarehouseInventory && window.OmiHubWarehouseInventory.ensureStockWarningLoaded) {
+      window.OmiHubWarehouseInventory.ensureStockWarningLoaded();
     } else if (resolvedViewId === 'view-shop-list') {
       if (window.OmiHubTikTokBridge && window.OmiHubTikTokBridge.ensureLoaded) {
         window.OmiHubTikTokBridge.ensureLoaded();

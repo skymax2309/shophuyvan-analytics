@@ -870,12 +870,14 @@
       };
     }
 
+    const changedVal = Number(resObj.changedCount ?? resObj.upsertedCount ?? resObj.changed ?? 0) || 0;
+    const skippedVal = Number(resObj.skippedCount ?? resObj.unchangedCount ?? resObj.skipped ?? 0) || 0;
     const okMsg =
       resObj.message ||
       (isPush
         ? `🟢 Đã đẩy tồn TikTok xong (${Number(resObj.pushedCount || 0)} cập nhật, ${Number(resObj.skippedUnchangedCount || 0)} khớp sẵn).`
         : type === 'SYNC_CATALOG'
-          ? `🟢 Đồng bộ danh mục TikTok hoàn tất (${Number(resObj.variantsSynced || 0)} biến thể).`
+          ? `🟢 Đồng bộ danh mục TikTok hoàn tất (${Number(resObj.variantsSynced || 0)} biến thể, cập nhật ${changedVal}, bỏ qua ${skippedVal}).`
           : '🟢 Đã xác minh phiên TikTok Seller Center trên máy tính.');
     setProgressState(sid, 'ok', 'COMPLETED', okMsg);
     notifyToast(okMsg);
@@ -887,8 +889,8 @@
       configRequired: false,
       pages: Number(resObj.pagesSynced || 0) || 0,
       variants: Number(resObj.variantsSynced || 0) || 0,
-      changed: Number(resObj.autoActivatedCount || 0) || 0,
-      skipped: 0,
+      changed: changedVal,
+      skipped: skippedVal,
       completed: resObj.completed !== false,
       revision: Number.isFinite(Number(resObj.revision)) ? Number(resObj.revision) : null,
       updatedAt: Number(cmd.completedAt || Date.now()),
@@ -1604,8 +1606,8 @@
             revision,
             updatedAt: Number(dataObj.updatedAt || Date.now()),
             message: completed
-              ? `Đồng bộ danh mục TikTok Shop hoàn tất (${pages} trang, ${variants} biến thể).`
-              : `Đã đồng bộ tạm ${pages} trang (${variants} biến thể) — bấm tiếp để đọc các trang còn lại.`,
+              ? `Đồng bộ danh mục TikTok Shop hoàn tất (${pages} trang, ${variants} biến thể, cập nhật ${changed}, bỏ qua ${skipped}).`
+              : `Đã đồng bộ tạm ${pages} trang (${variants} biến thể, cập nhật ${changed}, bỏ qua ${skipped}) — bấm tiếp để đọc các trang còn lại.`,
           };
           state._catalogSyncByShopId[sid] = out;
           setProgressState(sid, 'ok', out.state, '🟢 ' + out.message);

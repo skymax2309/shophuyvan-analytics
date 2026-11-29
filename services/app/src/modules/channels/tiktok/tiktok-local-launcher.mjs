@@ -1113,6 +1113,8 @@ export function createTikTokLocalLauncher({
     catalogSyncInFlightByShopId.add(cleanShopId);
     const pages = [];
     let totalVariants = 0;
+    let totalChanged = 0;
+    let totalSkipped = 0;
     let totalAutoActivated = 0;
     let totalRetries = 0;
     let currentRevision = expectedRevision;
@@ -1221,8 +1223,16 @@ export function createTikTokLocalLauncher({
         }
 
         const pageVariantCount = Number(saved?.variantCount ?? 0);
+        const pageChanged = Number.isFinite(Number(saved?.changedCount))
+          ? Math.max(0, Math.trunc(Number(saved.changedCount)))
+          : (saved?.replayed ? 0 : pageVariantCount);
+        const pageSkipped = Number.isFinite(Number(saved?.skippedCount))
+          ? Math.max(0, Math.trunc(Number(saved.skippedCount)))
+          : Math.max(0, pageVariantCount - pageChanged);
         const pageAutoActivated = Number(saved?.autoActivated?.activatedCount ?? 0);
         totalVariants += pageVariantCount;
+        totalChanged += pageChanged;
+        totalSkipped += pageSkipped;
         totalAutoActivated += pageAutoActivated;
         currentRevision = Number(saved.revision);
         currentRestart = false;
@@ -1234,6 +1244,8 @@ export function createTikTokLocalLauncher({
           nextCursor: saved.nextCursor ?? null,
           completed: Boolean(saved.completed),
           variantCount: pageVariantCount,
+          changedCount: pageChanged,
+          skippedCount: pageSkipped,
           autoActivatedCount: pageAutoActivated,
           retries: pageRetries,
         });
@@ -1247,6 +1259,8 @@ export function createTikTokLocalLauncher({
           completed: Boolean(saved.completed),
           pagesSynced: pages.length,
           variantsSynced: totalVariants,
+          changedCount: totalChanged,
+          skippedCount: totalSkipped,
           updatedAt: Date.now(),
         });
 
@@ -1278,6 +1292,8 @@ export function createTikTokLocalLauncher({
           pagesSynced: pages.length,
           variantCount: totalVariants,
           variantsSynced: totalVariants,
+          changedCount: totalChanged,
+          skippedCount: totalSkipped,
           autoActivatedCount: totalAutoActivated,
           retriesUsed: totalRetries,
           pages,
@@ -1393,10 +1409,12 @@ export function createTikTokLocalLauncher({
             result: {
               pagesSynced: d.pagesSynced,
               variantsSynced: d.variantsSynced,
+              changedCount: d.changedCount || 0,
+              skippedCount: d.skippedCount || 0,
               autoActivatedCount: d.autoActivatedCount || 0,
               completed: d.completed,
               revision: d.revision,
-              message: `Đồng bộ xong ${d.variantsSynced} biến thể (${d.autoActivatedCount || 0} SKU tự khớp).`,
+              message: `Đồng bộ xong ${d.variantsSynced} biến thể (cập nhật ${d.changedCount || 0}, bỏ qua ${d.skippedCount || 0}, tự khớp ${d.autoActivatedCount || 0} SKU).`,
             },
           });
           return;
