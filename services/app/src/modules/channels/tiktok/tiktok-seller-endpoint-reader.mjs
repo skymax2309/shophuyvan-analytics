@@ -10,6 +10,7 @@ import {pathToFileURL} from 'node:url';
 import {
   TIKTOK_SELLER_ORDER_LIST, TIKTOK_SELLER_REGISTRY, TIKTOK_SELLER_LOGISTIC_DETAIL, TIKTOK_SELLER_CENTER_PROVIDER_LABEL,
   TIKTOK_SELLER_CATALOG_LIST, TIKTOK_SELLER_STOCK_SKU_LIST,
+  TIKTOK_SELLER_STOCK_QUERY_SKU, TIKTOK_SELLER_STOCK_SET_IN_SHOP,
   TIKTOK_SELLER_FINANCE_ORDER_LIST, TIKTOK_SELLER_FINANCE_TRANSACTION_DETAIL, TIKTOK_SELLER_FINANCE_SETTINGS, TIKTOK_SELLER_FULFILLMENT_ORDER_GET,
   parseSellerCenterCatalogPage, parseSellerCenterStockSkuListPage,
   SELLER_CENTER_SYNC_BATCH_CAP,
@@ -665,7 +666,13 @@ export async function postObservedCatalogEnvelope(envelope,{apiBaseUrl,collector
   const saved=body?.data;
   if(saved?.shopId!==envelope.shopId||saved?.channel!=='tiktok'||saved?.revision!==envelope.expectedRevision+1||typeof saved?.completed!=='boolean')
     throw Error('CATALOG_CORE_READBACK_MISMATCH');
-  return {revision:saved.revision,completed:saved.completed,nextCursor:saved.nextCursor,variantCount:saved.variantCount};
+  return {
+    revision:saved.revision,
+    completed:saved.completed,
+    nextCursor:saved.nextCursor,
+    variantCount:saved.variantCount,
+    ...(saved.autoActivated!==undefined?{autoActivated:saved.autoActivated}:{}),
+  };
 }
 
 export async function syncSellerCenterCatalogViaCdp(options){
@@ -1895,6 +1902,371 @@ export async function readSellerCenterFinanceViaCdp({
       includeUnsettled,
       includeBuyerOrders,
     });
+  } finally {
+    tab.close();
+  }
+}
+
+/**
+ * Outbound Seller Center stock push over an existing authorized same-origin transport.
+ * Reads QuerySKUStock BEFORE writing because SetInShopStock expects a SIGNED DELTA
+ * (`targetTotalQuantity - currentWarehouseTotal`), enforces single editable warehouse &
+ * withheld/campaign floor bounds, skips delta === 0 cleanly, and verifies final qty via readback.
+ */
+export async function pushStockUpdatesViaAuthorizedSession(request, {
+  shopId,
+  updates,
+  delayMs = 350,
+  sleepFn = pause,
+} = {}) {
+  if (typeof request !== 'function' || typeof shopId !== 'string' || !/^\d{1,64}$/.test(shopId.trim())) {
+    throw Error('STOCK_PUSH_OPTIONS_INVALID');
+  }
+  const cleanShopId = shopId.trim();
+  if (!Array.isArray(updates) || updates.length === 0 || updates.length > 50) {
+    throw Error('STOCK_PUSH_OPTIONS_INVALID');
+  }
+  if (!Number.isInteger(delayMs) || delayMs < 0 || delayMs > 10000) {
+    throw Error('STOCK_PUSH_OPTIONS_INVALID');
+  }
+
+  const seenSkus = new Set();
+  const normalizedUpdates = updates.map((item) => {
+    const productId = typeof item?.productId === 'string' ? item.productId.trim() : '';
+    const skuId = typeof item?.skuId === 'string' ? item.skuId.trim() : '';
+    const targetQty = Number(item?.targetQty);
+    if (!/^\d{1,64}$/.test(productId) || !/^\d{1,64}$/.test(skuId)) {
+      throw Error('STOCK_PUSH_OPTIONS_INVALID');
+    }
+    if (!Number.isSafeInteger(targetQty) || targetQty < 0 || targetQty > 999999) {
+      throw Error('STOCK_PUSH_OPTIONS_INVALID');
+    }
+    if (seenSkus.has(skuId)) {
+      throw Error('STOCK_PUSH_OPTIONS_INVALID');
+    }
+    seenSkus.add(skuId);
+    return { productId, skuId, targetQty };
+  });
+
+  const callJson = async (path, method = 'GET', headers, body) => {
+    let r;
+    try {
+      r = await request({ path, method, ...(headers ? { headers } : {}), ...(body !== undefined ? { body } : {}) });
+    } catch (err) {
+      if (err?.message === 'STOCK_PUSH_TIMEOUT') throw err;
+      throw Error('STOCK_PUSH_ENDPOINT_UNAVAILABLE');
+    }
+    if (r?.status === 401 || r?.status === 403) throw Error('REAUTH_REQUIRED');
+    if (r?.status === 429) throw Error('STOCK_PUSH_RATE_LIMITED');
+    if (r?.status === 408 || r?.status === 504 || r?.timeout === true) throw Error('STOCK_PUSH_TIMEOUT');
+    if (r?.status !== 200 || (r?.origin && r.origin !== 'https://' + ORIGIN)) {
+      throw Error('STOCK_PUSH_ENDPOINT_REJECTED');
+    }
+    return r.data;
+  };
+
+  // 1. Verify active Seller Center identity matches target TikTok shopId
+  const registryPayload = await callJson(TIKTOK_SELLER_REGISTRY, 'POST', { 'Content-Type': 'application/json' }, '{}');
+  if (typeof registryPayload?.code === 'number' && registryPayload.code !== 0) {
+    throw Error('REAUTH_REQUIRED');
+  }
+  const sellers = parseSellerCenterSellerRegistry(registryPayload);
+  const vnSellers = sellers.filter((s) => s.region === 'VN' && s.isVisible !== false);
+  const matched = vnSellers.find((s) => s.sellerId === cleanShopId) ?? null;
+  if (!matched) {
+    if (vnSellers.length > 0) throw Error('SHOP_IDENTITY_MISMATCH');
+    throw Error('REAUTH_REQUIRED');
+  }
+
+  // 2. Read current SKU stock quantities first (SetInShopStock takes signed delta)
+  const sellerQs = new URLSearchParams({ oec_seller_id: cleanShopId }).toString();
+  const queryPath = `${TIKTOK_SELLER_STOCK_QUERY_SKU}?${sellerQs}`;
+  const setPath = `${TIKTOK_SELLER_STOCK_SET_IN_SHOP}?${sellerQs}`;
+  const queryPayload = await callJson(
+    queryPath,
+    'POST',
+    { 'Content-Type': 'application/json' },
+    JSON.stringify({ sku_ids: normalizedUpdates.map((u) => u.skuId) })
+  );
+  if (queryPayload?.code !== 0) {
+    if (queryPayload?.code === 401 || queryPayload?.code === 403) throw Error('REAUTH_REQUIRED');
+    throw Error('STOCK_QUERY_REJECTED');
+  }
+  const rawSkus = Array.isArray(queryPayload?.data?.skus)
+    ? queryPayload.data.skus
+    : Array.isArray(queryPayload?.skus)
+      ? queryPayload.skus
+      : null;
+  if (!Array.isArray(rawSkus)) {
+    throw Error('STOCK_QUERY_INVALID');
+  }
+  const bySkuId = new Map();
+  for (const s of rawSkus) {
+    if (s && s.sku_id !== undefined && s.sku_id !== null) {
+      bySkuId.set(String(s.sku_id), s);
+    }
+  }
+
+  const details = [];
+  const pushedSkuIds = [];
+  let pushedCount = 0;
+  let skippedUnchangedCount = 0;
+  let failedCount = 0;
+  let writeOpsCount = 0;
+
+  for (const item of normalizedUpdates) {
+    const curSku = bySkuId.get(item.skuId);
+    if (!curSku || String(curSku.product_id ?? '') !== item.productId) {
+      failedCount++;
+      details.push({
+        skuId: item.skuId,
+        productId: item.productId,
+        status: 'FAILED',
+        errorCode: 'SKU_NOT_FOUND_ON_SELLER_CENTER',
+      });
+      continue;
+    }
+
+    const whList = curSku.warehouse_stock_list;
+    if (!Array.isArray(whList) || whList.length !== 1) {
+      failedCount++;
+      details.push({
+        skuId: item.skuId,
+        productId: item.productId,
+        status: 'MULTI_WAREHOUSE_BLOCKED',
+        errorCode: 'MULTI_WAREHOUSE_BLOCKED',
+      });
+      continue;
+    }
+
+    const wh = whList[0];
+    const warehouseId = wh?.warehouse_id !== undefined && wh?.warehouse_id !== null ? String(wh.warehouse_id).trim() : '';
+    if (!warehouseId) {
+      failedCount++;
+      details.push({
+        skuId: item.skuId,
+        productId: item.productId,
+        status: 'FAILED',
+        errorCode: 'WAREHOUSE_ID_MISSING',
+      });
+      continue;
+    }
+
+    if (wh.is_stock_edit_prohibited === true) {
+      failedCount++;
+      details.push({
+        skuId: item.skuId,
+        productId: item.productId,
+        status: 'PROHIBITED',
+        errorCode: 'STOCK_EDIT_PROHIBITED',
+      });
+      continue;
+    }
+
+    if (Array.isArray(wh.unit_inventories) && wh.unit_inventories.length > 0) {
+      failedCount++;
+      details.push({
+        skuId: item.skuId,
+        productId: item.productId,
+        status: 'PROHIBITED',
+        errorCode: 'UNIT_INVENTORIES_UNSUPPORTED',
+      });
+      continue;
+    }
+
+    const currentTotal = Number(wh.total_quantity);
+    if (!Number.isSafeInteger(currentTotal) || currentTotal < 0) {
+      failedCount++;
+      details.push({
+        skuId: item.skuId,
+        productId: item.productId,
+        status: 'FAILED',
+        errorCode: 'STOCK_TOTAL_QUANTITY_INVALID',
+      });
+      continue;
+    }
+
+    const withholdingQty = Number.isFinite(Number(curSku.withholding_quantity)) ? Math.max(0, Math.trunc(Number(curSku.withholding_quantity))) : 0;
+    const campaignQty = Number.isFinite(Number(curSku.campaign_quantity)) ? Math.max(0, Math.trunc(Number(curSku.campaign_quantity))) : 0;
+    const creatorQty = Number.isFinite(Number(curSku.creator_quantity)) ? Math.max(0, Math.trunc(Number(curSku.creator_quantity))) : 0;
+    const reservedFloor = withholdingQty + campaignQty + creatorQty;
+    const desiredTotal = Math.max(reservedFloor, item.targetQty);
+    const delta = desiredTotal - currentTotal;
+
+    if (delta === 0) {
+      skippedUnchangedCount++;
+      details.push({
+        skuId: item.skuId,
+        productId: item.productId,
+        status: 'UNCHANGED',
+        previousQty: currentTotal,
+        targetQty: desiredTotal,
+        finalQty: currentTotal,
+        deltaApplied: 0,
+      });
+      continue;
+    }
+
+    if (writeOpsCount > 0 && delayMs > 0) {
+      await sleepFn(delayMs);
+    }
+    writeOpsCount++;
+
+    const setPayload = await callJson(
+      setPath,
+      'POST',
+      { 'Content-Type': 'application/json' },
+      JSON.stringify({
+        product_id: item.productId,
+        sku_id: item.skuId,
+        warehouse_quantity_list: [{ warehouse_id: warehouseId, quantity: delta }],
+      })
+    );
+
+    if (setPayload?.code !== 0) {
+      failedCount++;
+      details.push({
+        skuId: item.skuId,
+        productId: item.productId,
+        status: 'FAILED',
+        previousQty: currentTotal,
+        targetQty: desiredTotal,
+        deltaApplied: delta,
+        errorCode: `SELLER_SET_STOCK_CODE_${setPayload?.code ?? 'ERR'}`,
+      });
+      continue;
+    }
+
+    pushedCount++;
+    pushedSkuIds.push(item.skuId);
+    details.push({
+      skuId: item.skuId,
+      productId: item.productId,
+      status: 'PUSHED',
+      previousQty: currentTotal,
+      targetQty: desiredTotal,
+      finalQty: desiredTotal,
+      deltaApplied: delta,
+    });
+  }
+
+  // 3. Post-write readback verification for pushed SKUs
+  if (pushedSkuIds.length > 0) {
+    try {
+      const verifyPayload = await callJson(
+        queryPath,
+        'POST',
+        { 'Content-Type': 'application/json' },
+        JSON.stringify({ sku_ids: pushedSkuIds })
+      );
+      const verifySkus = Array.isArray(verifyPayload?.data?.skus)
+        ? verifyPayload.data.skus
+        : Array.isArray(verifyPayload?.skus)
+          ? verifyPayload.skus
+          : [];
+      const readbackMap = new Map();
+      for (const vs of verifySkus) {
+        const wl = vs?.warehouse_stock_list;
+        if (vs?.sku_id !== undefined && Array.isArray(wl) && wl.length === 1 && Number.isSafeInteger(Number(wl[0].total_quantity))) {
+          readbackMap.set(String(vs.sku_id), Number(wl[0].total_quantity));
+        }
+      }
+      for (const d of details) {
+        if (d.status === 'PUSHED' && readbackMap.has(d.skuId)) {
+          d.finalQty = readbackMap.get(d.skuId);
+        }
+      }
+    } catch {
+      // Readback failure must not hide already-committed Seller Center writes.
+    }
+  }
+
+  return {
+    shopId: cleanShopId,
+    pushedCount,
+    skippedUnchangedCount,
+    failedCount,
+    details,
+  };
+}
+
+export async function pushSellerCenterStockUpdates({
+  cdpUrl,
+  shopId,
+  updates,
+  tabId,
+  timeoutMs = 25000,
+  delayMs = 350,
+} = {}) {
+  const base = validateLoopbackCdpUrl(cdpUrl);
+  if (!Number.isInteger(timeoutMs) || timeoutMs < 7000 || timeoutMs > 60000) throw Error('CDP_TIMEOUT_INVALID');
+  const existingTargets = await metadata(base, '/json/list').catch(() => []);
+  const selectedTab = selectPrimarySellerCenterTab(existingTargets, { tabId, preferredKind: 'catalog' });
+  const tab = await attach(checkedCdpSocket(base, selectedTab.webSocketDebuggerUrl), timeoutMs + 3000);
+  try {
+    const request = await createIsolatedWorldSameOriginRequester(tab, timeoutMs, 'omihub-stock-push');
+    return await pushStockUpdatesViaAuthorizedSession(request, { shopId, updates, delayMs });
+  } finally {
+    tab.close();
+  }
+}
+
+/**
+ * Passive read-only Seller Center session check & attestation over an ALREADY OPEN
+ * tab on https://seller-vn.tiktok.com (never opens/focuses/clicks tabs).
+ */
+export async function buildFreshSellerCenterAttestation({
+  cdpUrl,
+  shopId,
+  tabId,
+  timeoutMs = 15000,
+} = {}) {
+  const base = validateLoopbackCdpUrl(cdpUrl);
+  if (typeof shopId !== 'string' || !/^\d{1,64}$/.test(shopId.trim())) {
+    return { verified: false, reason: 'INVALID_SHOP_ID' };
+  }
+  const cleanShopId = shopId.trim();
+  const targets = await metadata(base, '/json/list').catch(() => null);
+  if (!Array.isArray(targets)) {
+    return { verified: false, reason: 'CDP_UNAVAILABLE' };
+  }
+  let selectedTab;
+  try {
+    selectedTab = selectPrimarySellerCenterTab(targets, { tabId, preferredKind: 'orders' });
+  } catch (err) {
+    const msg = err?.message || '';
+    if (msg === 'CATALOG_SESSION_REAUTH_REQUIRED') return { verified: false, reason: 'REAUTH_REQUIRED' };
+    return { verified: false, reason: 'NO_SELLER_TAB' };
+  }
+  const tab = await attach(checkedCdpSocket(base, selectedTab.webSocketDebuggerUrl), timeoutMs + 3000).catch(() => null);
+  if (!tab) return { verified: false, reason: 'CDP_ATTACH_FAILED' };
+  try {
+    const request = await createIsolatedWorldSameOriginRequester(tab, timeoutMs, 'omihub-attest-read');
+    const batch = await readOrdersViaAuthorizedSession(request, {
+      expectedShopId: cleanShopId,
+      maxPages: 1,
+      maxOrders: 5,
+      pageDelayMs: 500,
+    });
+    const attestation = buildSellerCenterEndpointAttestation({
+      identity: batch.identity,
+      page: batch.firstParsed,
+      verifiedAtEpochMs: Date.now(),
+      nonce: randomBytes(16).toString('hex'),
+    });
+    return {
+      verified: true,
+      sellerId: batch.identity.sellerId,
+      maskedAccountIdentity: maskSellerCenterIdentity(batch.identity),
+      attestation,
+    };
+  } catch (err) {
+    const code = err?.message || 'ATTEST_FAILED';
+    if (code === 'CAPTCHA_REQUIRED') return { verified: false, reason: 'CAPTCHA_REQUIRED' };
+    if (code === 'SESSION_EXPIRED' || code === 'CATALOG_SESSION_REAUTH_REQUIRED') {
+      return { verified: false, reason: 'REAUTH_REQUIRED' };
+    }
+    return { verified: false, reason: code };
   } finally {
     tab.close();
   }

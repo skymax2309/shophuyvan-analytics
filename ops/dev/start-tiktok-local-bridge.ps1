@@ -5,6 +5,10 @@ param(
   [string]$ProfilesRoot = "E:\ShopHuyVan\runtime\browser-profiles\tiktok",
   [string]$ProtectedSecretPath = "E:\ShopHuyVan\runtime\secrets\tiktok-catalog-bridge-secret.dpapi",
   [string]$LogsDir = "",
+  [int]$PollIntervalMs = 20000,
+  [switch]$DisableRemotePoller,
+  [switch]$InstallAutoStart,
+  [switch]$UninstallAutoStart,
   [switch]$Stop,
   [switch]$Status,
   [switch]$Restart,
@@ -13,10 +17,36 @@ param(
 
 $ErrorActionPreference = 'Stop'
 
-$activeModes = @($Stop, $Status, $Restart, $StoreProtectedSecretFromStdin | Where-Object { $_ }).Count
+$activeModes = @($Stop, $Status, $Restart, $StoreProtectedSecretFromStdin, $InstallAutoStart, $UninstallAutoStart | Where-Object { $_ }).Count
 if ($activeModes -gt 1) {
-  Write-Error "Specify at most one action switch (-Stop, -Status, -Restart, or -StoreProtectedSecretFromStdin)."
+  Write-Error "Specify at most one action switch (-Stop, -Status, -Restart, -InstallAutoStart, -UninstallAutoStart, or -StoreProtectedSecretFromStdin)."
   exit 1
+}
+
+$startupDir = Join-Path $env:APPDATA "Microsoft\Windows\Start Menu\Programs\Startup"
+$startupVbs = Join-Path $startupDir "OmiHub-TikTok-Local-Bridge.vbs"
+
+if ($UninstallAutoStart) {
+  if (Test-Path -LiteralPath $startupVbs) {
+    Remove-Item -LiteralPath $startupVbs -Force
+  }
+  Write-Output "TIKTOK_LOCAL_BRIDGE_AUTOSTART=REMOVED path=$startupVbs"
+  exit 0
+}
+
+if ($InstallAutoStart) {
+  if (-not (Test-Path -LiteralPath $startupDir)) {
+    New-Item -ItemType Directory -Path $startupDir -Force | Out-Null
+  }
+  $resolvedSelf = [System.IO.Path]::GetFullPath($PSCommandPath)
+  $psExePath = if ($env:SystemRoot) { Join-Path $env:SystemRoot "System32\WindowsPowerShell\v1.0\powershell.exe" } else { "powershell.exe" }
+  $cmdInner = "`"$psExePath`" -NoProfile -WindowStyle Hidden -ExecutionPolicy Bypass -File `"$resolvedSelf`""
+  $escapedCmd = $cmdInner.Replace('"', '""')
+  $vbsBody = "Set sh = CreateObject(`"WScript.Shell`")`r`nsh.Run `"$escapedCmd`", 0, False`r`n"
+  $utf8NoBom = New-Object System.Text.UTF8Encoding($false)
+  [System.IO.File]::WriteAllText($startupVbs, $vbsBody, $utf8NoBom)
+  Write-Output "TIKTOK_LOCAL_BRIDGE_AUTOSTART=INSTALLED path=$startupVbs"
+  exit 0
 }
 
 if ($Port -eq 19422 -or $Port -lt 1024 -or $Port -gt 65535) {
@@ -301,6 +331,11 @@ $argsList = @(
   "--log-file", $logFile,
   "--err-log-file", $errLogFile
 )
+
+if (-not $DisableRemotePoller) {
+  $clampedPollMs = [Math]::Max(5000, [Math]::Min(300000, $PollIntervalMs))
+  $argsList += @("--enable-remote-poller", "--poll-interval-ms", "$clampedPollMs")
+}
 
 if ([string]::IsNullOrWhiteSpace($ProtectedSecretPath)) {
   $argsList += "--no-default-dpapi"

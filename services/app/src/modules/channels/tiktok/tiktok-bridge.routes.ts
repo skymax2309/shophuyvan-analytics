@@ -64,6 +64,7 @@ import {
 import type { WebhookIngestionService } from '../webhook-ingestion.service.ts';
 import { SkuMappingService, RecipeValidationError } from '../../inventory/sku-mapping.service.ts';
 import { AnalyticsService, AnalyticsError } from '../../analytics/analytics.service.ts';
+import { TikTokRemoteQueueService } from './tiktok-remote-queue.service.ts';
 
 // ---------------------------------------------------------------------------
 // Types & Context
@@ -1194,6 +1195,185 @@ export function createTikTokBridgeRoutes(deps: TikTokBridgeRouteDeps) {
     }
   });
 
+  // 12. POST /commands - queue SYNC_CATALOG or VERIFY_SESSION command for PC Chrome bridge
+  const queueService = new TikTokRemoteQueueService();
+  routes.post('/commands', async (c) => {
+    c.header('Cache-Control', 'no-store');
+    try {
+      const claims = requireClaims(c);
+      if (!claims) return unauthorized(c);
+
+      const rawBody = await parseBodyOrEmpty(c);
+      const forbidden = rejectForbiddenFields(c, rawBody);
+      if (forbidden) return forbidden;
+      const override = rejectForbiddenProfileOverride(c, rawBody);
+      if (override) return override;
+
+      const body = rawBody as Record<string, any>;
+      const extracted = extractValidatedShopId(c, body);
+      if (extracted.errorResponse) return extracted.errorResponse;
+      const shopId = extracted.shopId!;
+
+      deps.enforceRbac(c, { shopId, allowedRoles: MUTATION_ROLES });
+
+      const rawType = typeof body?.type === 'string' ? body.type.trim().toUpperCase() : '';
+      if (rawType === 'PUSH_STOCK') {
+        return c.json(
+          createErrorResponse('USE_PUSH_STOCK_ENDPOINT', 'Use POST /api/v1/channels/tiktok/bridge/commands/push-stock for authoritative stock push.'),
+          400
+        );
+      }
+      if (rawType !== 'SYNC_CATALOG' && rawType !== 'VERIFY_SESSION') {
+        return c.json(
+          createErrorResponse('INVALID_COMMAND_TYPE', 'Command type must be SYNC_CATALOG or VERIFY_SESSION.'),
+          400
+        );
+      }
+      if (body?.items !== undefined || body?.targetQty !== undefined) {
+        return c.json(
+          createErrorResponse('INVALID_COMMAND_OPTIONS', 'Client-supplied stock targets are not allowed on /commands.'),
+          400
+        );
+      }
+
+      const enqueued = await queueService.enqueueCommand(c.env.DB, {
+        shopId,
+        type: rawType,
+        requestedBy: claims.sub,
+        requestedFrom: typeof body?.requestedFrom === 'string' ? body.requestedFrom : 'web',
+        restart: Boolean(body?.restart),
+        maxPages: body?.maxPages !== undefined ? Number(body.maxPages) : undefined,
+      });
+      const bridgeStatus = await service.getStatus(c.env.DB, shopId);
+      return c.json(
+        createSuccessResponse({
+          command: enqueued.command,
+          deduplicated: enqueued.deduplicated,
+          bridgeStatus,
+        }),
+        enqueued.deduplicated ? 200 : 201
+      );
+    } catch (err) {
+      return fail(c, deps, err);
+    }
+  });
+
+  // 13. POST /commands/push-stock - enqueue authoritative D1->TikTok stock push batch
+  routes.post('/commands/push-stock', async (c) => {
+    c.header('Cache-Control', 'no-store');
+    try {
+      const claims = requireClaims(c);
+      if (!claims) return unauthorized(c);
+
+      const rawBody = await parseBodyOrEmpty(c);
+      const forbidden = rejectForbiddenFields(c, rawBody);
+      if (forbidden) return forbidden;
+      const override = rejectForbiddenProfileOverride(c, rawBody);
+      if (override) return override;
+
+      const body = rawBody as Record<string, any>;
+      const allowedKeys = new Set(['shopId', 'shop_id', 'masterSkus', 'limit', 'requestedFrom']);
+      if (Object.keys(body).some((k) => !allowedKeys.has(k))) {
+        return c.json(
+          createErrorResponse('INVALID_STOCK_PUSH_OPTIONS', 'Unsupported fields in push-stock request; quantities are computed server-side.'),
+          400
+        );
+      }
+
+      const extracted = extractValidatedShopId(c, body);
+      if (extracted.errorResponse) return extracted.errorResponse;
+      const shopId = extracted.shopId!;
+
+      deps.enforceRbac(c, { shopId, allowedRoles: MUTATION_ROLES });
+
+      const enqueued = await queueService.enqueueAuthoritativeStockPush(c.env.DB, {
+        shopId,
+        requestedBy: claims.sub,
+        requestedFrom: typeof body?.requestedFrom === 'string' ? body.requestedFrom : 'web',
+        masterSkus: body?.masterSkus,
+        limit: body?.limit !== undefined ? Number(body.limit) : undefined,
+      });
+      const bridgeStatus = await service.getStatus(c.env.DB, shopId);
+      if (!enqueued.command || enqueued.targetCount === 0) {
+        return c.json(
+          createSuccessResponse({
+            command: null,
+            deduplicated: false,
+            targetCount: 0,
+            bridgeStatus,
+            message: 'Chưa có SKU TikTok nào được kích hoạt liên kết để đẩy tồn kho.',
+          }),
+          200
+        );
+      }
+
+      return c.json(
+        createSuccessResponse({
+          command: enqueued.command,
+          deduplicated: enqueued.deduplicated,
+          targetCount: enqueued.targetCount,
+          bridgeStatus,
+        }),
+        enqueued.deduplicated ? 200 : 201
+      );
+    } catch (err) {
+      return fail(c, deps, err);
+    }
+  });
+
+  // 14. GET /commands - list recent remote commands for a shop
+  routes.get('/commands', async (c) => {
+    c.header('Cache-Control', 'no-store');
+    try {
+      const claims = requireClaims(c);
+      if (!claims) return unauthorized(c);
+      const override = rejectForbiddenProfileOverride(c);
+      if (override) return override;
+
+      const rawShopId = c.req.query('shop_id') || c.req.query('shopId') || '';
+      if (!rawShopId) {
+        return c.json(createErrorResponse(StandardErrorCodes.BAD_REQUEST, 'shopId query parameter is required.'), 400);
+      }
+      const shopId = validateAndNormalizeShopId(rawShopId);
+      deps.enforceRbac(c, { shopId, allowedRoles: VIEW_ROLES });
+
+      const rawLimit = c.req.query('limit');
+      const limit = rawLimit !== undefined ? parseInt(rawLimit, 10) : 10;
+      const commands = await queueService.listCommands(c.env.DB, shopId, limit);
+      const bridgeStatus = await service.getStatus(c.env.DB, shopId);
+      return c.json(createSuccessResponse({ shopId, commands, bridgeStatus }));
+    } catch (err) {
+      return fail(c, deps, err);
+    }
+  });
+
+  // 15. GET /commands/:id - read single remote command status
+  routes.get('/commands/:id', async (c) => {
+    c.header('Cache-Control', 'no-store');
+    try {
+      const claims = requireClaims(c);
+      if (!claims) return unauthorized(c);
+      const override = rejectForbiddenProfileOverride(c);
+      if (override) return override;
+
+      const rawShopId = c.req.query('shop_id') || c.req.query('shopId') || '';
+      if (!rawShopId) {
+        return c.json(createErrorResponse(StandardErrorCodes.BAD_REQUEST, 'shopId query parameter is required.'), 400);
+      }
+      const shopId = validateAndNormalizeShopId(rawShopId);
+      deps.enforceRbac(c, { shopId, allowedRoles: VIEW_ROLES });
+
+      const command = await queueService.getCommand(c.env.DB, shopId, c.req.param('id'));
+      if (!command) {
+        return c.json(createErrorResponse(StandardErrorCodes.NOT_FOUND, 'Remote command not found.'), 404);
+      }
+      const bridgeStatus = await service.getStatus(c.env.DB, shopId);
+      return c.json(createSuccessResponse({ command, bridgeStatus }));
+    } catch (err) {
+      return fail(c, deps, err);
+    }
+  });
+
   return routes;
 }
 
@@ -1632,6 +1812,326 @@ export function createTikTokInternalBridgeRoutes(deps: TikTokInternalBridgeRoute
         return c.json(createErrorResponse(err.code, err.message), err.httpStatus as any);
       }
       return c.json(createErrorResponse(StandardErrorCodes.INTERNAL_ERROR, err?.message ?? 'Internal error'), 500);
+    }
+  });
+
+  const remoteQueue = new TikTokRemoteQueueService();
+
+  async function authenticateCatalogCollectorJson(
+    c: any,
+    maximumBytes: number,
+    noncePrefix: string,
+    nonceAction: string
+  ): Promise<{ ok: true; body: Record<string, any>; now: number } | { ok: false; response: Response }> {
+    const reject = (code: string, message: string, status: 400 | 401 | 403 | 404 | 409 | 413 | 503) =>
+      c.json(createErrorResponse(code, message), status);
+    const key = c.env.TIKTOK_CATALOG_BRIDGE_SECRET;
+    if (!key || key.length < 32 || key === c.env.TIKTOK_BRIDGE_SECRET || key === deps.bridgeSecret) {
+      return {
+        ok: false,
+        response: reject('CATALOG_COLLECTOR_NOT_CONFIGURED', 'Dedicated catalog collector is not configured.', 503),
+      };
+    }
+    const timestamp = c.req.header('x-omihub-bridge-timestamp') ?? '';
+    const nonce = c.req.header('x-omihub-bridge-nonce') ?? '';
+    const signature = c.req.header('x-omihub-bridge-signature') ?? '';
+    if (
+      !/^[1-9][0-9]{0,11}$/.test(timestamp) ||
+      !Number.isSafeInteger(Number(timestamp)) ||
+      !/^[a-f0-9]{32,64}$/.test(nonce) ||
+      !/^[a-f0-9]{64}$/.test(signature)
+    ) {
+      return { ok: false, response: reject('CATALOG_COLLECTOR_AUTH_INVALID', 'Invalid collector authentication.', 401) };
+    }
+    if (Number(c.req.header('content-length') ?? 0) > maximumBytes) {
+      return { ok: false, response: reject('CATALOG_BODY_TOO_LARGE', 'Request body exceeds size limit.', 413) };
+    }
+    let rawBody: string;
+    try {
+      const reader = c.req.raw.body?.getReader();
+      if (!reader) return { ok: false, response: reject('CATALOG_BODY_INVALID', 'Request body required.', 400) };
+      const decoder = new TextDecoder('utf-8', { fatal: true });
+      let size = 0;
+      let text = '';
+      while (true) {
+        const chunk = await reader.read();
+        if (chunk.done) break;
+        size += chunk.value.byteLength;
+        if (size > maximumBytes) {
+          await reader.cancel();
+          return { ok: false, response: reject('CATALOG_BODY_TOO_LARGE', 'Request body exceeds size limit.', 413) };
+        }
+        text += decoder.decode(chunk.value, { stream: true });
+      }
+      rawBody = text + decoder.decode();
+    } catch {
+      return { ok: false, response: reject('CATALOG_BODY_INVALID', 'Invalid JSON body.', 400) };
+    }
+    const now = Date.now();
+    if (!verifyBridgeSignature({ secret: key, timestamp, nonce, signature, rawBody, now }).valid) {
+      return {
+        ok: false,
+        response: reject('CATALOG_COLLECTOR_AUTH_INVALID', 'Invalid or expired collector authentication.', 401),
+      };
+    }
+    let parsed: any;
+    try {
+      parsed = JSON.parse(rawBody);
+    } catch {
+      return { ok: false, response: reject('CATALOG_BODY_INVALID', 'Invalid JSON body.', 400) };
+    }
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+      return { ok: false, response: reject('CATALOG_BODY_INVALID', 'Payload must be a JSON object.', 400) };
+    }
+    const stripped = stripUntrustedCollectorAuth(parsed) as Record<string, any>;
+    const forbidden = containsForbiddenField(stripped);
+    if (forbidden !== null) {
+      return {
+        ok: false,
+        response: reject('BRIDGE_FORBIDDEN_SECRET_FIELD', `Forbidden field '${forbidden}' in payload.`, 400),
+      };
+    }
+    if (containsForbiddenProfileOverride(stripped) !== null) {
+      return {
+        ok: false,
+        response: reject('BRIDGE_FORBIDDEN_PROFILE_OVERRIDE', 'Profile path override is forbidden.', 400),
+      };
+    }
+    let shopId: string;
+    try {
+      shopId = validateAndNormalizeShopId(stripped.shopId ?? stripped.shop_id);
+    } catch (err: any) {
+      return {
+        ok: false,
+        response: reject('INVALID_SHOP_ID', err?.message ?? 'Invalid shopId.', 400),
+      };
+    }
+    const shopRow = await (
+      c.env.DB.prepare('SELECT channel FROM shops WHERE shop_id = ? LIMIT 1').bind(shopId) as any
+    ).first<{ channel: string } | null>();
+    if (!shopRow) {
+      return { ok: false, response: reject('NOT_FOUND', `Shop '${shopId}' not found.`, 404) };
+    }
+    if (shopRow.channel !== 'tiktok') {
+      return {
+        ok: false,
+        response: reject('FORBIDDEN', `Shop '${shopId}' is channel '${shopRow.channel}', not 'tiktok'.`, 403),
+      };
+    }
+    const nonceInsert = await c.env.DB.prepare(
+      `INSERT OR IGNORE INTO audit_logs (id, operator_id, action, target_type, target_id, description, created_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?)`
+    ).bind(
+      noncePrefix + nonce,
+      'tiktok_catalog_collector',
+      nonceAction,
+      'BRIDGE',
+      shopId,
+      'Authenticated collector command request',
+      Math.floor(now / 1000)
+    ).run();
+    if ((nonceInsert as any)?.meta?.changes !== 1) {
+      return {
+        ok: false,
+        response: reject('CATALOG_COLLECTOR_REPLAY', 'Collector nonce was already used or could not be confirmed.', 401),
+      };
+    }
+    return { ok: true, body: { ...stripped, shopId }, now };
+  }
+
+  async function applyVerifiedAttestationHeartbeat(
+    db: any,
+    cleanShopId: string,
+    attRaw: unknown,
+    hostLabel: string,
+    now: number
+  ): Promise<{ ok: true } | { ok: false; code: string; message: string; status: 400 | 401 | 403 }> {
+    const attCheck = verifySellerCenterEndpointAttestation(attRaw, cleanShopId, now, OFFICIAL_SELLER_CENTER_ORIGINS);
+    if (!attCheck.ok) {
+      return {
+        ok: false,
+        code: attCheck.code,
+        message: attCheck.message,
+        status: attCheck.code === 'SHOP_IDENTITY_MISMATCH' ? 403 : 400,
+      };
+    }
+    const att = attCheck.attestation;
+    const attInsert = await db.prepare(
+      `INSERT OR IGNORE INTO audit_logs (id, operator_id, action, target_type, target_id, description, created_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?)`
+    ).bind(
+      `tts_attest_nonce_${att.nonce}`,
+      'tiktok_catalog_collector',
+      'TIKTOK_SELLER_CENTER_ATTEST_NONCE',
+      'BRIDGE',
+      cleanShopId,
+      `Attested collector command poll nonce at ${att.verifiedAtEpochMs}`,
+      Math.floor(now / 1000)
+    ).run();
+    if ((attInsert as any)?.meta?.changes !== 1) {
+      return { ok: false, code: 'BRIDGE_REPLAY', message: 'Attestation nonce has already been consumed.', status: 401 };
+    }
+    await service.recordHeartbeat(db, cleanShopId, {
+      sourceMode: 'TIKTOK_SELLER_CENTER_PRIVATE_ENDPOINT',
+      maskedAccountIdentity: att.maskedAccountIdentity,
+      hostLabel,
+      now,
+      allowStickyBlockRecovery: true,
+      sellerVerificationProof: {
+        proofType: 'SELLER_CENTER_SESSION_VERIFIED',
+        verifiedShopId: cleanShopId,
+        verifiedSellerOrigin: att.verifiedSellerOrigin,
+        maskedAccountIdentity: att.maskedAccountIdentity,
+        verifiedAtEpochMs: att.verifiedAtEpochMs,
+        proofDigest: att.proofDigest,
+        collectorAuthenticated: true,
+        vendorAttestedByServer: true,
+      },
+    });
+    return { ok: true };
+  }
+
+  // POST /commands/poll - authenticated PC bridge poll + optional Seller Center attestation + claim next command
+  routes.post('/commands/poll', async (c) => {
+    c.header('Cache-Control', 'no-store');
+    try {
+      const auth = await authenticateCatalogCollectorJson(c, 128 * 1024, 'tts_cmd_nonce_', 'TIKTOK_COMMAND_POLL');
+      if (!auth.ok) return auth.response;
+
+      const { body, now } = auth;
+      const cleanShopId = body.shopId as string;
+      const db = c.env.DB;
+      const hostLabel =
+        typeof body.hostLabel === 'string' && body.hostLabel.trim()
+          ? body.hostLabel.trim().slice(0, 80)
+          : 'OWNER_LOCAL_CHROME_BRIDGE';
+
+      if (body.sellerCenterEndpointAttestation !== undefined && body.sellerCenterEndpointAttestation !== null) {
+        const attRes = await applyVerifiedAttestationHeartbeat(
+          db,
+          cleanShopId,
+          body.sellerCenterEndpointAttestation,
+          hostLabel,
+          now
+        );
+        if (!attRes.ok) {
+          return c.json(createErrorResponse(attRes.code, attRes.message), attRes.status);
+        }
+      } else if (body.sessionState === 'WAITING_USER_LOGIN' || body.sessionState === 'CAPTCHA_REQUIRED') {
+        const currentStatus = await service.getStatus(db, cleanShopId, now);
+        if (body.sessionState === 'CAPTCHA_REQUIRED') {
+          if (currentStatus?.effectiveStatus !== 'REAUTH_REQUIRED' || !currentStatus.lastError?.includes('CAPTCHA')) {
+            await service.markSessionBlocked(db, cleanShopId, {
+              reason: 'CAPTCHA_REQUIRED',
+              hostLabel,
+              now,
+            });
+          }
+        } else {
+          const heartbeatAge = currentStatus?.lastHeartbeatAt ? now - currentStatus.lastHeartbeatAt : Number.POSITIVE_INFINITY;
+          if (!currentStatus || heartbeatAge >= 240_000) {
+            await service.recordHeartbeat(db, cleanShopId, {
+              sourceMode: 'TIKTOK_SELLER_CENTER_PRIVATE_ENDPOINT',
+              hostLabel,
+              now,
+            });
+          }
+        }
+      }
+
+      const command = await remoteQueue.claimNextCommand(db, cleanShopId, hostLabel, now);
+      let catalogCheckpoint: Awaited<ReturnType<typeof catalogService.getCatalogCheckpoint>> | null = null;
+      if (command?.type === 'SYNC_CATALOG') {
+        try {
+          catalogCheckpoint = await catalogService.getCatalogCheckpoint(db, { channel: 'tiktok', shopId: cleanShopId });
+        } catch {
+          catalogCheckpoint = null;
+        }
+      }
+      const sessionStatus = await service.getStatus(db, cleanShopId, now);
+      return c.json(
+        createSuccessResponse({
+          shopId: cleanShopId,
+          command,
+          catalogCheckpoint,
+          sessionStatus,
+          serverTime: now,
+        })
+      );
+    } catch (err: any) {
+      const code = err?.code || StandardErrorCodes.INTERNAL_ERROR;
+      const status = err?.httpStatus === 400 || err?.httpStatus === 403 || err?.httpStatus === 404 || err?.httpStatus === 409 ? err.httpStatus : 500;
+      return c.json(createErrorResponse(code, err?.message ?? 'Command poll failed.'), status);
+    }
+  });
+
+  // POST /commands/complete - authenticated PC bridge reports command completion/failure
+  routes.post('/commands/complete', async (c) => {
+    c.header('Cache-Control', 'no-store');
+    try {
+      const auth = await authenticateCatalogCollectorJson(c, 256 * 1024, 'tts_cmd_nonce_', 'TIKTOK_COMMAND_COMPLETE');
+      if (!auth.ok) return auth.response;
+
+      const { body, now } = auth;
+      const cleanShopId = body.shopId as string;
+      const db = c.env.DB;
+      const commandId = typeof body.commandId === 'string' ? body.commandId.trim() : '';
+      const statusRaw = typeof body.status === 'string' ? body.status.trim().toUpperCase() : '';
+      if (statusRaw !== 'COMPLETED' && statusRaw !== 'FAILED' && statusRaw !== 'REAUTH_REQUIRED') {
+        return c.json(createErrorResponse('INVALID_COMMAND_STATUS', 'status must be COMPLETED, FAILED, or REAUTH_REQUIRED.'), 400);
+      }
+      const hostLabel =
+        typeof body.hostLabel === 'string' && body.hostLabel.trim()
+          ? body.hostLabel.trim().slice(0, 80)
+          : 'OWNER_LOCAL_CHROME_BRIDGE';
+
+      if (statusRaw === 'COMPLETED' && body.sellerCenterEndpointAttestation !== undefined && body.sellerCenterEndpointAttestation !== null) {
+        const attRes = await applyVerifiedAttestationHeartbeat(
+          db,
+          cleanShopId,
+          body.sellerCenterEndpointAttestation,
+          hostLabel,
+          now
+        );
+        if (!attRes.ok) {
+          return c.json(createErrorResponse(attRes.code, attRes.message), attRes.status);
+        }
+      }
+
+      const completed = await remoteQueue.completeCommand(db, {
+        shopId: cleanShopId,
+        commandId,
+        status: statusRaw,
+        result: body.result ?? null,
+        errorCode: typeof body.errorCode === 'string' ? body.errorCode : null,
+        errorMessage: typeof body.errorMessage === 'string' ? body.errorMessage : null,
+        now,
+      });
+
+      if (statusRaw === 'REAUTH_REQUIRED') {
+        const rawCode = String(completed.errorCode || '').toUpperCase();
+        const blockedReason =
+          rawCode === 'CAPTCHA_REQUIRED'
+            ? 'CAPTCHA_REQUIRED'
+            : rawCode === 'LOGIN_REDIRECT'
+              ? 'LOGIN_REDIRECT'
+              : rawCode === 'SHOP_IDENTITY_MISMATCH'
+                ? 'SHOP_IDENTITY_MISMATCH'
+                : rawCode === 'SESSION_EXPIRED'
+                  ? 'SESSION_EXPIRED'
+                  : 'SELLER_VERIFICATION_FAILED';
+        await service.markSessionBlocked(db, cleanShopId, {
+          reason: blockedReason,
+          hostLabel,
+          now,
+        });
+      }
+
+      return c.json(createSuccessResponse({ command: completed }));
+    } catch (err: any) {
+      const code = err?.code || StandardErrorCodes.INTERNAL_ERROR;
+      const status = err?.httpStatus === 400 || err?.httpStatus === 403 || err?.httpStatus === 404 || err?.httpStatus === 409 ? err.httpStatus : 500;
+      return c.json(createErrorResponse(code, err?.message ?? 'Command completion failed.'), status);
     }
   });
 

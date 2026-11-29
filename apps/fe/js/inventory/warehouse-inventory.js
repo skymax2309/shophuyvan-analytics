@@ -161,9 +161,9 @@
       ),
       mWrap(
         'r35-modal-channel-sync', 'r35-title-modal-sync', 'Đồng bộ tồn kho đa kênh', 'Đóng hộp thoại đồng bộ tồn kho',
-        '<div style="font-size:13px;line-height:1.6;color:#334155;"><p>Trạng thái đồng bộ tự động theo kênh:</p><ul style="padding-left:20px;margin:8px 0;"><li><strong>Shopee:</strong> Đang hoạt động qua Open API.</li><li><strong>Lazada:</strong> Đang hoạt động qua Open API.</li><li><strong>TikTok Shop:</strong> <span class="r35-badge r35-badge-warn">UNSUPPORTED</span> Chế độ Seller Center Bridge không hỗ trợ đẩy tồn kho tự động; đồng bộ danh mục được thực hiện riêng tại Quản lý Shop.</li></ul></div>',
-        '<button type="button" class="r35-btn" onclick="OmiHubInventory.closeModals()">Đóng</button>',
-        '', 'r35-btn-sync-close'
+        '<div style="font-size:13px;line-height:1.6;color:#334155;"><p>Trạng thái đồng bộ tự động theo kênh:</p><ul style="padding-left:20px;margin:8px 0;"><li><strong>Shopee:</strong> Đang hoạt động qua Open API.</li><li><strong>Lazada:</strong> Đang hoạt động qua Open API.</li><li><strong>TikTok Shop:</strong> <span class="r35-badge r35-badge-verified" id="r35-tiktok-sync-cap-badge">BRIDGE READY</span> Hỗ trợ đồng bộ danh mục &amp; đẩy tồn kho qua trình kết nối Seller Center trên máy tính (chạy được từ cả điện thoại &amp; máy tính).</li></ul><div id="r35-modal-tiktok-sync-result" style="margin-top:10px;font-size:12.5px;"></div></div>',
+        '<button type="button" id="r35-btn-tiktok-sync-catalog" class="r35-btn" onclick="OmiHubInventory.triggerTikTokCatalogSync()">📦 Đồng bộ SP TikTok</button><button type="button" id="r35-btn-tiktok-push-stock" class="r35-btn r35-btn-primary" onclick="OmiHubInventory.triggerTikTokStockPush()">🚀 Đẩy tồn kho TikTok</button><button type="button" id="r35-btn-sync-close" class="r35-btn" onclick="OmiHubInventory.closeModals()">Đóng</button>',
+        ''
       ),
     ].join('');
 
@@ -1988,8 +1988,44 @@ ${isDirty ? `<div class="shv-shop-pool-confirm-bar r35-banner-warn r35-flex-betw
     },
     openSyncModal: function () {
       ensureModals();
+      const box = document.getElementById('r35-modal-tiktok-sync-result');
+      if (box) box.innerHTML = '';
       document.getElementById('r35-modal-channel-sync').style.display = 'flex';
       focusModalElement('r35-btn-sync-close');
+    },
+    triggerTikTokCatalogSync: async function () {
+      const box = document.getElementById('r35-modal-tiktok-sync-result');
+      const bridge = typeof window !== 'undefined' ? window.OmiHubTikTokBridge : null;
+      const shopId = (bridge && typeof bridge.getState === 'function' ? bridge.getState().shopId : null) || '7494533412491856679';
+      if (box) box.innerHTML = '<span style="color:#1e40af;font-weight:600;">⏳ Đang đồng bộ danh mục sản phẩm TikTok...</span>';
+      if (!bridge || typeof bridge.syncShopCatalog !== 'function') {
+        if (box) box.innerHTML = '<span style="color:#b91c1c;">⚠️ Module TikTok Bridge chưa sẵn sàng.</span>';
+        return { ok: false };
+      }
+      const res = await bridge.syncShopCatalog(shopId, { restart: true });
+      if (box) {
+        box.innerHTML = res && res.ok
+          ? `<span style="color:#15803d;font-weight:600;">✓ ${escapeHtml(res.message || 'Đồng bộ danh mục TikTok xong.')}</span>`
+          : `<span style="color:#b45309;font-weight:600;">⚠️ ${escapeHtml((res && res.message) || 'Đồng bộ danh mục chưa hoàn tất.')}</span>`;
+      }
+      return res;
+    },
+    triggerTikTokStockPush: async function () {
+      const box = document.getElementById('r35-modal-tiktok-sync-result');
+      const bridge = typeof window !== 'undefined' ? window.OmiHubTikTokBridge : null;
+      const shopId = (bridge && typeof bridge.getState === 'function' ? bridge.getState().shopId : null) || '7494533412491856679';
+      if (box) box.innerHTML = '<span style="color:#1e40af;font-weight:600;">⏳ Đang gửi lệnh đẩy tồn kho sang TikTok Seller Center trên máy tính...</span>';
+      if (!bridge || typeof bridge.pushStockRemote !== 'function') {
+        if (box) box.innerHTML = '<span style="color:#b91c1c;">⚠️ Module TikTok Bridge chưa sẵn sàng.</span>';
+        return { ok: false };
+      }
+      const res = await bridge.pushStockRemote(shopId, {});
+      if (box) {
+        box.innerHTML = res && res.ok
+          ? `<span style="color:#15803d;font-weight:600;">✓ ${escapeHtml(res.message || 'Đã đẩy tồn kho TikTok thành công.')}</span>`
+          : `<span style="color:#b45309;font-weight:600;">⚠️ ${escapeHtml((res && res.message) || 'Chưa đẩy được tồn kho TikTok.')}</span>`;
+      }
+      return res;
     },
     getState: function () {
       return Object.assign({}, state);

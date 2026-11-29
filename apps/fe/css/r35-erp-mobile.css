@@ -1418,4 +1418,14 @@ body[data-active-view="view-import-orders"] .content-topbar {
     font-size: 12.5px;
     padding: 8px 10px;
   }
+
+  #view-shop-list,
+  #view-product-list {
+    padding-bottom: calc(96px + env(safe-area-inset-bottom, 0px));
+    scroll-padding-bottom: calc(108px + env(safe-area-inset-bottom, 0px));
+  }
+
+  #r35-tiktok-bridge-card {
+    margin-bottom: 18px;
+  }
 }

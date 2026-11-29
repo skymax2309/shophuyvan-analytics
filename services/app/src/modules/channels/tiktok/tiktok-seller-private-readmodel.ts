@@ -21,6 +21,8 @@ import {
 
 export const TIKTOK_SELLER_CATALOG_LIST = '/api/v1/product/local/products/list' as const;
 export const TIKTOK_SELLER_STOCK_SKU_LIST = '/api/v1/product/stock/sku/list' as const;
+export const TIKTOK_SELLER_STOCK_QUERY_SKU = '/api/v1/product/stock/query/sku' as const;
+export const TIKTOK_SELLER_STOCK_SET_IN_SHOP = '/api/v1/product/stock/alert/set_stock' as const;
 export const TIKTOK_SELLER_ORDER_LIST = '/api/fulfillment/order/list' as const;
 export const TIKTOK_SELLER_REGISTRY = '/api/v1/seller/workbench/get_all_sellers' as const;
 export const TIKTOK_SELLER_LOGISTIC_DETAIL = '/api/v1/fulfillment/logistic_detail/list' as const;

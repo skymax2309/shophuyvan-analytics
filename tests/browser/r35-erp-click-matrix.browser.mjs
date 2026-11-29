@@ -275,14 +275,22 @@ const CONTROLS = [
   },
   {
     id: 'I16',
-    name: 'Inventory: Đồng bộ tồn sàn & Hiển thị TikTok UNSUPPORTED',
+    name: 'Inventory: Đồng bộ tồn sàn & Hiển thị TikTok BRIDGE READY',
     view: 'view-product-list',
     prep: 'open-inventory-advanced',
     find: (p) => p.locator('#r35-btn-sync-status'),
     effect: async (p) =>
       p.waitForFunction(() => {
         const m = document.getElementById('r35-modal-channel-sync');
-        return m?.style.display === 'flex' && m.innerText.includes('UNSUPPORTED');
+        const badge = document.getElementById('r35-tiktok-sync-cap-badge');
+        const syncBtn = document.getElementById('r35-btn-tiktok-sync-catalog');
+        const pushBtn = document.getElementById('r35-btn-tiktok-push-stock');
+        return Boolean(
+          m?.style.display === 'flex' &&
+          !m.innerText.includes('UNSUPPORTED') &&
+          badge && badge.innerText.includes('BRIDGE READY') &&
+          syncBtn && pushBtn
+        );
       }, null, { timeout: 6000 }).then(() => true).catch(() => false)
   },
 
@@ -2687,6 +2695,38 @@ try {
       activeView: window.state?.activeView,
       shopVisible: getComputedStyle(document.getElementById('view-shop-list')).display !== 'none'
     }));
+    // Mobile 390x844 clearance & TikTok bridge mobile actions on #view-shop-list
+    await page.waitForFunction(() => window.__OMIHUB_LIVE_STATE__?.connected === true, null, { timeout: 12000 }).catch(() => {});
+    await page.evaluate(() => {
+      window.OmiHubTikTokBridge?.refresh?.();
+    });
+    await page.waitForSelector('#r35-tiktok-bridge-card', { state: 'visible', timeout: 8000 });
+    await page.waitForSelector('#r35-btn-bridge-sync-catalog-mobile', { state: 'visible', timeout: 5000 });
+    const mobShopCheck = await page.evaluate(() => {
+      const viewEl = document.getElementById('view-shop-list');
+      const card = document.getElementById('r35-tiktok-bridge-card');
+      const syncBtn = document.getElementById('r35-btn-bridge-sync-catalog-mobile');
+      const pushBtn = document.getElementById('r35-btn-bridge-push-stock-mobile');
+      const verifyBtn = document.getElementById('r35-btn-bridge-verify-mobile');
+      return {
+        scrollWidth: document.documentElement.scrollWidth,
+        paddingBottom: viewEl ? Number.parseFloat(getComputedStyle(viewEl).paddingBottom || '0') : 0,
+        cardMarginBottom: card ? Number.parseFloat(getComputedStyle(card).marginBottom || '0') : 0,
+        syncVisible: Boolean(syncBtn && syncBtn.offsetParent !== null),
+        pushVisible: Boolean(pushBtn && pushBtn.offsetParent !== null),
+        verifyVisible: Boolean(verifyBtn && verifyBtn.offsetParent !== null)
+      };
+    });
+    shellChecks.mobile390ShopList = mobShopCheck;
+    if (
+      mobShopCheck.scrollWidth > 392 ||
+      mobShopCheck.paddingBottom < 88 ||
+      !mobShopCheck.syncVisible ||
+      !mobShopCheck.pushVisible ||
+      !mobShopCheck.verifyVisible
+    ) {
+      fail(`390px mobile #view-shop-list clearance/action check failed: ${JSON.stringify(mobShopCheck)}`);
+    }
     await page.setViewportSize({ width: 1366, height: 768 });
     await page.waitForTimeout(150);
     // Open POS group in sidebar and click #nav-pos-ship (must land & stay on view-pos-create, NOT redirect!)
