@@ -23,6 +23,7 @@ import {
 import {
   buildObservedCatalogEnvelope,
   pushStockUpdatesViaAuthorizedSession,
+  readOrdersViaAuthorizedSession,
 } from '../../services/app/src/modules/channels/tiktok/tiktok-seller-endpoint-reader.mjs';
 import { createTikTokLocalLauncher } from '../../services/app/src/modules/channels/tiktok/tiktok-local-launcher.mjs';
 import {
@@ -1110,5 +1111,49 @@ describe('R39 Inventory Slice 1D — TikTok Remote Queue, Outbound Stock Push & 
     );
     assert.equal(validCompResp.status, 200);
     assert.equal((await bridgeSvc.getStatus(db, SHOP_ID)).effectiveStatus, 'CONNECTED_VERIFIED');
+
+    // Verify P2 edge cases: masterSkus: [] throws 400 INVALID_MASTER_SKUS; non-string cursor returns 400 INVALID_STOCK_PUSH_CURSOR
+    await assert.rejects(
+      () => buildTikTokStockPushBatch(db, SHOP_ID, { masterSkus: [] }),
+      (err: any) => err instanceof TikTokRemoteQueueError && err.code === 'INVALID_MASTER_SKUS' && err.httpStatus === 400
+    );
+    const badCursorResp = await app.fetch(
+      new Request('https://omihub.test/api/v1/channels/tiktok/bridge/commands/push-stock', {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${adminToken}`, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ shopId: SHOP_ID, afterItemId: 123 }),
+      }),
+      env
+    );
+    assert.equal(badCursorResp.status, 400);
+    assert.equal(((await badCursorResp.json()) as any).error.code, 'INVALID_STOCK_PUSH_CURSOR');
+
+    // Verify P1 #1 fix: readOrdersViaAuthorizedSession with buildFreshSellerCenterAttestation bounds (pageDelayMs: 800 >= 600) succeeds
+    const attestBatch = await readOrdersViaAuthorizedSession(
+      async ({ path: reqPath }) => {
+        if (reqPath.startsWith(TIKTOK_SELLER_REGISTRY)) {
+          return {
+            status: 200,
+            origin: 'https://seller-vn.tiktok.com',
+            path: reqPath,
+            data: { code: 0, data: { sellers_data: { group: { global_seller: { seller_map: [{ seller_id: SHOP_ID, region: 'VN', is_visible: true, shop_name: 'Shop Huy Van' }] } } } } },
+          };
+        }
+        return {
+          status: 200,
+          origin: 'https://seller-vn.tiktok.com',
+          path: reqPath,
+          data: { code: 0, data: { main_orders: [], has_more: false, total_count: 0 } },
+        };
+      },
+      { expectedShopId: SHOP_ID, maxPages: 1, maxOrders: 5, pageDelayMs: 800 }
+    );
+    assert.equal(attestBatch.identity.sellerId, SHOP_ID);
+    const readerSrc = readFileSync(
+      path.resolve(import.meta.dirname, '../../services/app/src/modules/channels/tiktok/tiktok-seller-endpoint-reader.mjs'),
+      'utf8'
+    );
+    assert.equal(readerSrc.includes('pageDelayMs: 800'), true);
+    assert.equal(readerSrc.includes('pageDelayMs: 500'), false);
   });
 });

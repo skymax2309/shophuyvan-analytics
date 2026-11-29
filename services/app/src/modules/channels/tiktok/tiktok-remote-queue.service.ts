@@ -301,9 +301,14 @@ export async function buildTikTokStockPushBatch(
       throw new TikTokRemoteQueueError('INVALID_MASTER_SKUS', 400, 'masterSkus must be an array of SKU strings.');
     }
     const cleaned = opts.masterSkus.map((s) => (typeof s === 'string' ? s.trim() : '')).filter(Boolean);
-    if (cleaned.length > 0) {
-      skuFilterSet = new Set(cleaned);
+    if (cleaned.length === 0) {
+      throw new TikTokRemoteQueueError(
+        'INVALID_MASTER_SKUS',
+        400,
+        'masterSkus must contain at least one non-empty SKU when provided.'
+      );
     }
+    skuFilterSet = new Set(cleaned);
   }
 
   let rows: Array<{

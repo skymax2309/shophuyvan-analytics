@@ -2275,7 +2275,7 @@ export async function buildFreshSellerCenterAttestation({
       expectedShopId: cleanShopId,
       maxPages: 1,
       maxOrders: 5,
-      pageDelayMs: 500,
+      pageDelayMs: 800,
     });
     const attestation = buildSellerCenterEndpointAttestation({
       identity: batch.identity,

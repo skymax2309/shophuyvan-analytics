@@ -23,6 +23,11 @@ if ($activeModes -gt 1) {
   exit 1
 }
 
+if ($Port -eq 19422 -or $Port -lt 1024 -or $Port -gt 65535) {
+  Write-Error "Invalid loopback port $Port (19422 is reserved for existing Chrome session)."
+  exit 1
+}
+
 $startupDir = Join-Path $env:APPDATA "Microsoft\Windows\Start Menu\Programs\Startup"
 $startupVbs = Join-Path $startupDir "OmiHub-TikTok-Local-Bridge.vbs"
 
@@ -55,11 +60,6 @@ if ($InstallAutoStart) {
   [System.IO.File]::WriteAllText($startupVbs, $vbsBody, $utf8NoBom)
   Write-Output "TIKTOK_LOCAL_BRIDGE_AUTOSTART=INSTALLED path=$startupVbs"
   exit 0
-}
-
-if ($Port -eq 19422 -or $Port -lt 1024 -or $Port -gt 65535) {
-  Write-Error "Invalid loopback port $Port (19422 is reserved for existing Chrome session)."
-  exit 1
 }
 
 if ($StoreProtectedSecretFromStdin) {

@@ -1286,14 +1286,24 @@ export function createTikTokBridgeRoutes(deps: TikTokBridgeRouteDeps) {
 
       deps.enforceRbac(c, { shopId, allowedRoles: MUTATION_ROLES });
 
+      if (
+        (body?.afterItemId !== undefined && typeof body.afterItemId !== 'string') ||
+        (body?.afterVariantId !== undefined && typeof body.afterVariantId !== 'string')
+      ) {
+        return c.json(
+          createErrorResponse('INVALID_STOCK_PUSH_CURSOR', 'afterItemId and afterVariantId must be strings.'),
+          400
+        );
+      }
+
       const enqueued = await queueService.enqueueAuthoritativeStockPush(c.env.DB, {
         shopId,
         requestedBy: claims.sub,
         requestedFrom: typeof body?.requestedFrom === 'string' ? body.requestedFrom : 'web',
         masterSkus: body?.masterSkus,
         limit: body?.limit !== undefined ? Number(body.limit) : undefined,
-        afterItemId: typeof body?.afterItemId === 'string' ? body.afterItemId : undefined,
-        afterVariantId: typeof body?.afterVariantId === 'string' ? body.afterVariantId : undefined,
+        afterItemId: body?.afterItemId,
+        afterVariantId: body?.afterVariantId,
       });
       const bridgeStatus = await service.getStatus(c.env.DB, shopId);
       if (!enqueued.command || enqueued.targetCount === 0) {
