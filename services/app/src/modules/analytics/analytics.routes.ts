@@ -167,6 +167,35 @@ export function createAnalyticsRoutes(deps: AnalyticsRouteDeps) {
     }
   });
 
+  // GET /order-settlements — Paginated per-order settlement + estimate + catalog COGS list
+  routes.get('/order-settlements', async (c) => {
+    try {
+      const claims = requireClaims(c);
+      if (!claims) return unauthorized(c);
+      const db = getDb(c);
+      const query = c.req.query();
+      const shopId = query.shopId?.trim() || undefined;
+      deps.enforceRbac(c, { shopId: shopId || null, allowedRoles: VIEW_ROLES });
+
+      const parseOptInt = (v: string | undefined) => (v !== undefined && /^\d+$/.test(v) ? Number(v) : undefined);
+      const result = await deps.service.getOrderSettlementsList(db, {
+        preset: query.preset,
+        from: query.from,
+        to: query.to,
+        shopId,
+        channel: query.channel?.trim() || undefined,
+        tab: readSettlementTab(query),
+        limit: parseOptInt(query.limit),
+        offset: parseOptInt(query.offset),
+        search: query.search?.trim() || undefined,
+        scopeShopIds: shopScope(claims),
+      });
+      return c.json(createSuccessResponse(result));
+    } catch (err) {
+      return fail(c, deps, err);
+    }
+  });
+
   // GET /finance-authority — read capability summary (VIEW_ROLES) or live signed probe (ADMIN only with ?probe=1)
   routes.get('/finance-authority', async (c) => {
     try {
@@ -243,6 +272,7 @@ export function createAnalyticsRoutes(deps: AnalyticsRouteDeps) {
         cursor: body.cursor ?? undefined,
         skipExistingSettled: body.skipExistingSettled !== undefined ? Boolean(body.skipExistingSettled) : undefined,
         forceResync: body.forceResync === true,
+        includePendingEstimates: body.includePendingEstimates === true,
         scopeShopIds: allowedShops,
         credentialsService: credService,
       });

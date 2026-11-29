@@ -65,6 +65,7 @@ import type { WebhookIngestionService } from '../webhook-ingestion.service.ts';
 import { SkuMappingService, RecipeValidationError } from '../../inventory/sku-mapping.service.ts';
 import { AnalyticsService, AnalyticsError } from '../../analytics/analytics.service.ts';
 import { TikTokRemoteQueueService } from './tiktok-remote-queue.service.ts';
+import { resolveQuotaStatus } from '../../../core/d1-quota-guard.ts';
 
 // ---------------------------------------------------------------------------
 // Types & Context
@@ -168,11 +169,13 @@ async function ingestTikTokFinanceBatch(
   analyticsSvc: AnalyticsService,
   shopId: string,
   parsedTransactions: ReadonlyArray<any>,
-  buyerObservations: ReadonlyArray<any>
+  buyerObservations: ReadonlyArray<any>,
+  pendingEstimates: ReadonlyArray<any> = []
 ): Promise<{
   shopId: string;
   syncedCount: number;
   replayedCount: number;
+  estimatedSyncedCount: number;
   observationCount: number;
   skippedUnsettledCount: number;
   skippedMissingOrderCount: number;
@@ -330,10 +333,67 @@ async function ingestTikTokFinanceBatch(
     }
   }
 
+  let estimatedSyncedCount = 0;
+  for (const est of pendingEstimates.slice(0, 50)) {
+    try {
+      const orderSn = String(est?.orderSn ?? '').trim();
+      const estAmount = Number(est?.estimatedAmountVnd);
+      if (!orderSn || !Number.isSafeInteger(estAmount) || estAmount === 0) continue;
+
+      const orderRow = await db.prepare(
+        `SELECT f.actual_income_vnd
+           FROM orders o
+           LEFT JOIN order_financials f ON f.channel = o.channel AND f.shop_id = o.shop_id AND f.order_sn = o.order_sn
+          WHERE o.channel = 'tiktok' AND o.shop_id = ? AND o.order_sn = ? AND o.currency = 'VND' LIMIT 1`
+      ).bind(shopId, orderSn).first<{ actual_income_vnd: number | null }>();
+      if (!orderRow) continue;
+      if (orderRow.actual_income_vnd !== null && orderRow.actual_income_vnd !== undefined) continue;
+
+      const estRow = await db.prepare(
+        "SELECT amount_vnd, observed_at, expected_revision FROM finance_order_observations WHERE channel = 'tiktok' AND shop_id = ? AND order_sn = ? AND observation_kind = 'SELLER_ESTIMATE' ORDER BY expected_revision DESC LIMIT 1"
+      ).bind(shopId, orderSn).first<{ amount_vnd: number | null; observed_at: number; expected_revision: number }>();
+      if (estRow && estRow.amount_vnd === estAmount) continue;
+
+      const expectedRevision = (estRow?.expected_revision ?? -1) + 1;
+      const observedAt = Math.max(
+        1,
+        Number.isSafeInteger(Number(est?.observedAt)) ? Number(est.observedAt) : 0,
+        (estRow?.observed_at ?? 0) + 1,
+        Date.now()
+      );
+      const sourceEventId = `tiktok_est_${orderSn}_r${expectedRevision}`;
+      const sourceDigest = createHash('sha256')
+        .update(`tiktok_est:${shopId}:${orderSn}:${estAmount}:${expectedRevision}`)
+        .digest('hex');
+      const safeRefId =
+        String(est?.statementDetailId || orderSn)
+          .replace(/[^A-Za-z0-9._:/-]+/g, '_')
+          .slice(0, 120) || orderSn;
+
+      const estWrite = await analyticsSvc.recordSourceFinanceObservation(db, {
+        channel: 'tiktok',
+        shopId,
+        orderSn,
+        observationKind: 'SELLER_ESTIMATE',
+        sourceEventId,
+        sourceDigest,
+        sourceRef: `tiktok_estimate:${safeRefId}`,
+        amountVnd: estAmount,
+        observedAt,
+        expectedRevision,
+        scopeShopIds: [shopId],
+      });
+      if (estWrite.applied) estimatedSyncedCount++;
+    } catch (err: any) {
+      if (err instanceof AnalyticsError && err.httpStatus === 503) throw err;
+    }
+  }
+
   return {
     shopId,
     syncedCount,
     replayedCount,
+    estimatedSyncedCount,
     observationCount,
     skippedUnsettledCount,
     skippedMissingOrderCount,
@@ -1826,9 +1886,10 @@ export function createTikTokInternalBridgeRoutes(deps: TikTokInternalBridgeRoute
       const analyticsSvc = deps.analyticsService ?? new AnalyticsService();
 
       const parsedTransactions = Array.isArray(parsedBody.parsedTransactions) ? parsedBody.parsedTransactions : [];
+      const pendingEstimates = Array.isArray(parsedBody.pendingEstimates) ? parsedBody.pendingEstimates : [];
       const buyerObservations = Array.isArray(parsedBody.buyerObservations) ? parsedBody.buyerObservations : [];
 
-      const result = await ingestTikTokFinanceBatch(db, analyticsSvc, shopId, parsedTransactions, buyerObservations);
+      const result = await ingestTikTokFinanceBatch(db, analyticsSvc, shopId, parsedTransactions, buyerObservations, pendingEstimates);
       return c.json(createSuccessResponse(result));
     } catch (err: any) {
       if (err instanceof AnalyticsError) {
@@ -1839,6 +1900,8 @@ export function createTikTokInternalBridgeRoutes(deps: TikTokInternalBridgeRoute
   });
 
   const remoteQueue = new TikTokRemoteQueueService();
+  const AUTO_FINANCE_COOLDOWN_MS = 15 * 60 * 1000;
+  const lastAutoFinanceCheckByShop = new Map<string, number>();
 
   async function authenticateCatalogCollectorJson(
     c: any,
@@ -2062,7 +2125,7 @@ export function createTikTokInternalBridgeRoutes(deps: TikTokInternalBridgeRoute
         }
       }
 
-      const command = await remoteQueue.claimNextCommand(db, cleanShopId, hostLabel, now);
+      let command = await remoteQueue.claimNextCommand(db, cleanShopId, hostLabel, now);
       let catalogCheckpoint: Awaited<ReturnType<typeof catalogService.getCatalogCheckpoint>> | null = null;
       if (command?.type === 'SYNC_CATALOG') {
         try {
@@ -2072,6 +2135,53 @@ export function createTikTokInternalBridgeRoutes(deps: TikTokInternalBridgeRoute
         }
       }
       const sessionStatus = await service.getStatus(db, cleanShopId, now);
+
+      if (!command && body.enableAutoFinance === true && sessionStatus?.effectiveStatus === 'CONNECTED_VERIFIED') {
+        const lastMemAt = lastAutoFinanceCheckByShop.get(cleanShopId) ?? 0;
+        if (now - lastMemAt >= AUTO_FINANCE_COOLDOWN_MS) {
+          const quotaStatus = await resolveQuotaStatus(c.env ?? {});
+          if (quotaStatus.canExecute('standard')) {
+            const autoFinKey = `tiktok_auto_finance_last::${cleanShopId}`;
+            let lastDbAt = 0;
+            try {
+              const row = await db
+                .prepare('SELECT value FROM system_auth_settings WHERE key = ? LIMIT 1')
+                .bind(autoFinKey)
+                .first<{ value?: string }>();
+              lastDbAt = Number(row?.value ?? 0) || 0;
+            } catch {
+              lastDbAt = 0;
+            }
+            if (now - lastDbAt >= AUTO_FINANCE_COOLDOWN_MS) {
+              lastAutoFinanceCheckByShop.set(cleanShopId, now);
+              try {
+                await db
+                  .prepare(
+                    `INSERT INTO system_auth_settings (key, value, updated_at)
+                     VALUES (?, ?, ?)
+                     ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at;`
+                  )
+                  .bind(autoFinKey, String(now), now)
+                  .run();
+                await remoteQueue.enqueueCommand(db, {
+                  shopId: cleanShopId,
+                  type: 'SYNC_FINANCE',
+                  requestedBy: 'system_auto_finance',
+                  requestedFrom: 'auto_poller',
+                  limit: 50,
+                  now,
+                });
+                command = await remoteQueue.claimNextCommand(db, cleanShopId, hostLabel, now);
+              } catch {
+                // Non-fatal: active command conflicts or transient D1 issues must not break /commands/poll
+              }
+            } else {
+              lastAutoFinanceCheckByShop.set(cleanShopId, lastDbAt);
+            }
+          }
+        }
+      }
+
       return c.json(
         createSuccessResponse({
           shopId: cleanShopId,
@@ -2212,9 +2322,31 @@ export function createTikTokInternalBridgeRoutes(deps: TikTokInternalBridgeRoute
 
       const analyticsSvc = deps.analyticsService ?? new AnalyticsService();
       const parsedTransactions = Array.isArray(body.parsedTransactions) ? body.parsedTransactions : [];
+      const pendingEstimates = Array.isArray(body.pendingEstimates) ? body.pendingEstimates : [];
       const buyerObservations = Array.isArray(body.buyerObservations) ? body.buyerObservations : [];
 
-      const result = await ingestTikTokFinanceBatch(db, analyticsSvc, cleanShopId, parsedTransactions, buyerObservations);
+      const result = await ingestTikTokFinanceBatch(
+        db,
+        analyticsSvc,
+        cleanShopId,
+        parsedTransactions,
+        buyerObservations,
+        pendingEstimates
+      );
+      if (result.syncedCount > 0 || result.estimatedSyncedCount > 0 || result.replayedCount > 0) {
+        try {
+          await db
+            .prepare(
+              `INSERT INTO system_auth_settings (key, value, updated_at)
+               VALUES ('finance_auto_sync_last', ?, ?)
+               ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at;`
+            )
+            .bind(String(now), now)
+            .run();
+        } catch {
+          // Minimal test fixtures may omit system_auth_settings
+        }
+      }
       return c.json(createSuccessResponse(result));
     } catch (err: any) {
       if (err instanceof AnalyticsError) {

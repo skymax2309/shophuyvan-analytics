@@ -2876,6 +2876,25 @@ app.post('/api/webhooks/shopee', async (c) => {
 
     if (!res.skippedUnchanged && !res.skippedStale) {
       invalidateOrderReadCache(validatedEnv.DB, shopId);
+      const webhookStatus = String(parsed.data?.status || '').toUpperCase();
+      if (!['CANCELLED', 'CANCELED', 'IN_CANCEL', 'RETURNED', 'REFUNDED'].includes(webhookStatus)) {
+        try {
+          if (c.executionCtx && typeof c.executionCtx.waitUntil === 'function') {
+            c.executionCtx.waitUntil(
+              financeSyncService
+                .syncSingleShopeeOrderFinance(
+                  validatedEnv.DB,
+                  shopId,
+                  String(orderSn),
+                  getCredentialsService({ env: validatedEnv })
+                )
+                .catch(() => null)
+            );
+          }
+        } catch {
+          // ExecutionContext unavailable in bare app.fetch unit tests; worker runtime runs waitUntil cleanly
+        }
+      }
     }
     return c.json(createSuccessResponse(res));
   } catch (err: any) {
@@ -3456,6 +3475,8 @@ app.post('/api/v1/ops/reconcile-now', async (c) => {
       masterEncryptionKey: resolveMasterKey(validatedEnv),
       cronExpression: 'manual-trigger',
       quotaEnv: validatedEnv,
+      financeSyncService,
+      credentialsService: getCredentialsService({ env: validatedEnv }),
     });
     if (report.totalOrdersSynced > 0) {
       invalidateOrderReadCache(validatedEnv.DB);
@@ -3554,6 +3575,8 @@ export default {
       masterEncryptionKey: resolveMasterKey(validatedEnv),
       cronExpression: cronExpr,
       quotaEnv: validatedEnv,
+      financeSyncService,
+      credentialsService: getCredentialsService({ env: validatedEnv }),
     }).then((report) => {
       if (report.totalOrdersSynced > 0) {
         invalidateOrderReadCache(validatedEnv.DB);

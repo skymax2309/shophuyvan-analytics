@@ -1734,7 +1734,7 @@ export async function readFinanceViaAuthorizedSession(request, {
   sleepFn = pause,
 } = {}) {
   if (typeof request !== 'function') throw Error('FINANCE_ENDPOINT_OPTIONS_INVALID');
-  const maxLimit = Math.min(20, Math.max(1, Number(limit) || 20));
+  const maxLimit = Math.min(50, Math.max(1, Number(limit) || 50));
 
   const isCriticalFinanceReadError = (err) => {
     const codeOrMsg = `${err?.code ?? ''} ${err?.message ?? ''} ${err?.status ?? ''}`;
@@ -1814,6 +1814,7 @@ export async function readFinanceViaAuthorizedSession(request, {
 
   const allCandidateOrders = [...settledOrders, ...pendingOrders].slice(0, maxLimit);
   const parsedTransactions = [];
+  const pendingEstimates = [];
   const buyerObservations = [];
   let unsettledSkippedCount = 0;
 
@@ -1830,6 +1831,29 @@ export async function readFinanceViaAuthorizedSession(request, {
       // CRITICAL GUARD: Require positive settled status=2 and finite amount before emitting INITIAL_SETTLEMENT
       if (cand.settlementStatus !== 2 || detail.settlementStatus !== 2 || detail.settlementAmountVnd === null) {
         unsettledSkippedCount++;
+        const estRaw =
+          detail.earningAmountVnd !== null && detail.earningAmountVnd !== undefined && detail.earningAmountVnd !== 0
+            ? detail.earningAmountVnd
+            : cand.earningAmountVnd !== null && cand.earningAmountVnd !== undefined && cand.earningAmountVnd !== 0
+              ? cand.earningAmountVnd
+              : cand.settlementAmountVnd !== null && cand.settlementAmountVnd !== undefined && cand.settlementAmountVnd > 0
+                ? cand.settlementAmountVnd
+                : null;
+        if (estRaw !== null && Number.isSafeInteger(estRaw) && estRaw !== 0) {
+          const estOrderSn = String(detail.orderSn || cand.orderSn || '').trim();
+          const estDetailId = String(detail.statementDetailId || cand.statementDetailId || estOrderSn).trim();
+          if (estOrderSn) {
+            pendingEstimates.push({
+              orderSn: estOrderSn,
+              statementDetailId: estDetailId,
+              settlementStatus: detail.settlementStatus ?? cand.settlementStatus,
+              estimatedAmountVnd: estRaw,
+              observedAt: detail.occurredAt || cand.placedTimeMs || Date.now(),
+              sourceEventId: `tiktok_est_${estOrderSn}_${estRaw}`,
+              sourceRef: `tiktok_estimate:${estDetailId || estOrderSn}`,
+            });
+          }
+        }
       } else {
         parsedTransactions.push(detail);
       }
@@ -1875,10 +1899,12 @@ export async function readFinanceViaAuthorizedSession(request, {
     scannedRecords: allCandidateOrders.length,
     settledCount: parsedTransactions.length,
     unsettledSkippedCount,
+    pendingEstimatesCount: pendingEstimates.length,
     buyerObservationsCount: buyerObservations.length,
     feeTreesCount: parsedTransactions.filter(t => t.feeTree && t.feeTree.length > 0).length,
     detailErrors,
     parsedTransactions,
+    pendingEstimates,
     buyerObservations,
   };
 }

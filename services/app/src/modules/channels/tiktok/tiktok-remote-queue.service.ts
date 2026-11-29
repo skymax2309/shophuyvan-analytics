@@ -176,10 +176,12 @@ function sanitizeResultSummary(raw: unknown): Record<string, unknown> | null {
     'revision',
     'syncedCount',
     'replayedCount',
+    'estimatedSyncedCount',
     'observationCount',
     'settledCount',
     'scannedRecords',
     'unsettledSkippedCount',
+    'pendingEstimatesCount',
     'skippedMissingOrderCount',
   ]) {
     const val = src[key];

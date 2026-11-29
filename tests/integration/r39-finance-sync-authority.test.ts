@@ -43,7 +43,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { app } from '../../services/app/src/index.ts';
 import { StaffAuthService } from '../../services/app/src/modules/auth/staff-auth.service.ts';
-import { createD1 } from '../helpers/d1-r2-fixtures.ts';
+import { createD1, createR2 } from '../helpers/d1-r2-fixtures.ts';
 import { signBridgeRequest } from '../helpers/tiktok-bridge-test-helpers.mjs';
 import { AnalyticsService } from '../../services/app/src/modules/analytics/analytics.service.ts';
 import { FinanceSyncService } from '../../services/app/src/modules/channels/finance-sync.service.ts';
@@ -53,6 +53,8 @@ import { TikTokBridgeService } from '../../services/app/src/modules/channels/tik
 import { createTikTokLocalLauncher } from '../../services/app/src/modules/channels/tiktok/tiktok-local-launcher.mjs';
 import { ShopCredentialsService } from '../../services/app/src/modules/auth/shop-credentials.service.ts';
 import { encryptSecret } from '../../services/app/src/core/crypto-vault.ts';
+import { CronReconcilerService } from '../../services/app/src/modules/ops/cron-reconciler.service.ts';
+import { ConnectorRegistry } from '../../services/app/src/core/connector-registry.ts';
 
 const MIGRATIONS_DIR = path.resolve(import.meta.dirname, '../../services/app/migrations');
 const JWT_SECRET = 'r39-fin-jwt-secret-at-least-32-chars-long!!';
@@ -1542,6 +1544,271 @@ describe('R39 Finance Authority & Channel Sync Integration Suite', () => {
 
         const row = rawDb.prepare('SELECT actual_income_vnd FROM order_financials WHERE shop_id = ? AND order_sn = ?').get('74990123888', 'TT_QF_001') as any;
         assert.equal(row.actual_income_vnd, 108000);
+      } finally {
+        rawDb.close();
+      }
+    });
+
+    it('Finance Slice TC-2A: overview computes catalog COGS (direct + mapped ratio), combinedIncome, estimatedNetProfit, lastAutoSyncAt & /order-settlements paginates', async () => {
+      const rawDb = buildTestDb();
+      try {
+        const now = Date.now();
+        rawDb.exec(`
+          INSERT INTO shops (id, shop_id, channel, shop_name, auth_status, environment, created_at, updated_at) VALUES
+            ('shop_tc2a', 'shop_tc2a', 'shopee', 'Shop TC2A', 'ACTIVE', 'live', ${now}, ${now}),
+            ('shop_tc2a_other', 'shop_tc2a_other', 'shopee', 'Other Shop', 'ACTIVE', 'live', ${now}, ${now});
+          INSERT INTO inventory (id, sku, barcode, product_name, shelf_location, stock_quantity, reserved_quantity, min_stock_alert, cost_price, selling_price, updated_at) VALUES
+            ('inv_tc1', 'SKU_A', NULL, 'San pham A', 'A1', 50, 0, 5, 45000, 100000, ${now}),
+            ('inv_tc2', 'SKU_B', NULL, 'San pham B', 'A2', 50, 0, 5, 25000, 70000, ${now});
+          INSERT INTO sku_channel_mappings (id, tenant_id, master_sku, shop_id, channel, external_item_id, external_sku, auto_sync_stock, ratio, updated_at) VALUES
+            ('map_tc1', 'default', 'SKU_B', 'shop_tc2a', 'shopee', 'item_ext_b', 'EXT_B_2X', 1, 2, ${now});
+          INSERT INTO orders (id, shop_id, order_sn, channel, status, warehouse_status, total_amount, currency, created_at, updated_at) VALUES
+            ('ord_tc_s1', 'shop_tc2a', 'SP_SETTLED_1', 'shopee', 'COMPLETED', 'DA_GIAO_HANG', 200000, 'VND', ${now - 3000}, ${now - 3000}),
+            ('ord_tc_e1', 'shop_tc2a', 'SP_EST_1', 'shopee', 'IN_TRANSIT', 'DA_GUI_HANG', 140000, 'VND', ${now - 2000}, ${now - 2000}),
+            ('ord_tc_c1', 'shop_tc2a', 'SP_CAN_1', 'shopee', 'CANCELLED', 'HUY', 90000, 'VND', ${now - 1000}, ${now - 1000});
+          INSERT INTO order_items (id, order_id, order_sn, sku, item_name, quantity, price, created_at) VALUES
+            ('oi_tc1', 'ord_tc_s1', 'SP_SETTLED_1', 'SKU_A', 'San pham A', 2, 100000, ${now - 3000}),
+            ('oi_tc2', 'ord_tc_e1', 'SP_EST_1', 'EXT_B_2X', 'Combo 2x B', 1, 140000, ${now - 2000});
+          INSERT INTO system_auth_settings (key, value, updated_at) VALUES
+            ('finance_auto_sync_last', '${now}', ${now});
+        `);
+        const d1 = createD1(rawDb);
+        const analyticsSvc = new AnalyticsService();
+        await analyticsSvc.recordSourceSettlementEvent(d1, {
+          channel: 'shopee',
+          shopId: 'shop_tc2a',
+          orderSn: 'SP_SETTLED_1',
+          sourceEventId: 'ev_tc_s1',
+          sourceDigest: 'a'.repeat(64),
+          sourceRef: 'shopee_payout:sp_settled_1',
+          eventKind: 'INITIAL_SETTLEMENT',
+          amountVnd: 180000,
+          occurredAt: now - 1000,
+          expectedRevision: 0,
+          scopeShopIds: ['shop_tc2a'],
+          details: { fixedFee: -12000, totalFees: -12000 },
+        });
+        await analyticsSvc.recordSourceFinanceObservation(d1, {
+          channel: 'shopee',
+          shopId: 'shop_tc2a',
+          orderSn: 'SP_EST_1',
+          observationKind: 'SELLER_ESTIMATE',
+          sourceEventId: 'obs_tc_e1',
+          sourceDigest: 'b'.repeat(64),
+          sourceRef: 'shopee_estimate:SP_EST_1',
+          amountVnd: 120000,
+          observedAt: now - 500,
+          expectedRevision: 0,
+          scopeShopIds: ['shop_tc2a'],
+        });
+
+        const adminToken = await issueToken('ADMIN', ['*'], 'adm_tc2a');
+        const scopedToken = await issueToken('OPERATOR', ['shop_tc2a_other'], 'op_tc2a_other');
+        const env = { DB: d1, OMIHUB_JWT_SECRET: JWT_SECRET, OMIHUB_MASTER_ENCRYPTION_KEY: MASTER_KEY };
+
+        const ovRes = await app.request('/api/v1/analytics/overview?preset=7d&shopId=shop_tc2a', {
+          headers: { Authorization: `Bearer ${adminToken}` },
+        }, env);
+        assert.equal(ovRes.status, 200);
+        const ovSummary = (await ovRes.json() as any).data.summary;
+        assert.equal(ovSummary.cogsSubtotal, null, 'Strict snapshot COGS must remain null without fulfillment cost snapshots');
+        assert.equal(ovSummary.netProfit, null, 'Strict netProfit must remain null without fulfillment cost snapshots');
+        assert.equal(ovSummary.catalogCogsSubtotal, 140000);
+        assert.equal(ovSummary.catalogCogsCount, 2);
+        assert.equal(ovSummary.activeNonCancelledOrdersCount, 2);
+        assert.equal(ovSummary.missingCatalogCogsCount, 0);
+        assert.equal(ovSummary.combinedIncomeSubtotal, 300000);
+        assert.equal(ovSummary.estimatedNetProfitSubtotal, 160000);
+        assert.equal(ovSummary.lastAutoSyncAt, now);
+
+        const listPage1 = await app.request('/api/v1/analytics/order-settlements?preset=7d&shopId=shop_tc2a&limit=2&offset=0', {
+          headers: { Authorization: `Bearer ${adminToken}` },
+        }, env);
+        assert.equal(listPage1.status, 200);
+        const p1Json = (await listPage1.json() as any).data;
+        assert.equal(p1Json.total, 3);
+        assert.equal(p1Json.items.length, 2);
+        assert.equal(p1Json.hasMore, true);
+        assert.equal(p1Json.nextOffset, 2);
+
+        const listPage2 = await app.request('/api/v1/analytics/order-settlements?preset=7d&shopId=shop_tc2a&limit=2&offset=2', {
+          headers: { Authorization: `Bearer ${adminToken}` },
+        }, env);
+        assert.equal(listPage2.status, 200);
+        const p2Json = (await listPage2.json() as any).data;
+        assert.equal(p2Json.items.length, 1);
+        assert.equal(p2Json.hasMore, false);
+        assert.equal(p2Json.nextOffset, null);
+
+        const searchRes = await app.request('/api/v1/analytics/order-settlements?preset=7d&shopId=shop_tc2a&search=SP_EST_1', {
+          headers: { Authorization: `Bearer ${adminToken}` },
+        }, env);
+        assert.equal(searchRes.status, 200);
+        const sJson = (await searchRes.json() as any).data;
+        assert.equal(sJson.items.length, 1);
+        assert.equal(sJson.items[0].settlementState, 'ESTIMATED');
+        assert.equal(sJson.items[0].catalogCogs, 50000);
+        assert.equal(sJson.items[0].estimatedProfit, 70000);
+
+        const settledRes = await app.request('/api/v1/analytics/order-settlements?preset=7d&shopId=shop_tc2a&tab=SETTLED', {
+          headers: { Authorization: `Bearer ${adminToken}` },
+        }, env);
+        assert.equal(settledRes.status, 200);
+        const stJson = (await settledRes.json() as any).data;
+        assert.equal(stJson.items.length, 1);
+        assert.equal(stJson.items[0].orderSn, 'SP_SETTLED_1');
+
+        const forbiddenRes = await app.request('/api/v1/analytics/order-settlements?preset=7d&shopId=shop_tc2a', {
+          headers: { Authorization: `Bearer ${scopedToken}` },
+        }, env);
+        assert.equal(forbiddenRes.status, 403);
+      } finally {
+        rawDb.close();
+      }
+    });
+
+    it('Finance Slice TC-2A: Shopee includePendingEstimates + productDiscount/otherFees + syncSingleShopeeOrderFinance + CronReconcilerService auto-sync', async () => {
+      const rawDb = buildTestDb('0017_finance_evidence_and_events.sql');
+      try {
+        const now = Date.now();
+        const encryptedKey = await encryptSecret('sp_secret_tc2a_12345', MASTER_KEY);
+        const encryptedToken = await encryptSecret('sp_token_tc2a_456', MASTER_KEY);
+        const encryptedRefresh = await encryptSecret('sp_ref_tc2a_789', MASTER_KEY);
+        rawDb.exec(`
+          INSERT INTO shops (id, shop_id, channel, shop_name, auth_status, environment, partner_id, partner_key, access_token, refresh_token, token_expire_at, created_at, updated_at) VALUES
+            ('shop_sp_live', 'shop_sp_live', 'shopee', 'Shopee Live TC2A', 'ACTIVE', 'live', '123456', '${encryptedKey}', '${encryptedToken}', '${encryptedRefresh}', ${now + 86400000}, ${now}, ${now}),
+            ('shop_laz_test', 'shop_laz_test', 'lazada', 'Lazada Test TC2A', 'ACTIVE', 'test', '999', '${encryptedKey}', '${encryptedToken}', '${encryptedRefresh}', ${now + 86400000}, ${now}, ${now});
+          INSERT INTO orders (id, shop_id, order_sn, channel, status, warehouse_status, total_amount, currency, created_at, updated_at) VALUES
+            ('ord_d2', 'shop_sp_live', 'SP_DONE_2', 'shopee', 'COMPLETED', 'DA_GIAO_HANG', 220000, 'VND', ${now - 2000}, ${now - 2000}),
+            ('ord_w2', 'shop_sp_live', 'SP_WAIT_2', 'shopee', 'IN_TRANSIT', 'DA_GUI_HANG', 110000, 'VND', ${now - 1000}, ${now - 1000}),
+            ('ord_c2', 'shop_sp_live', 'SP_CAN_2', 'shopee', 'CANCELLED', 'HUY', 80000, 'VND', ${now - 1000}, ${now - 1000});
+        `);
+        const d1 = createD1(rawDb);
+        const { bucket } = createR2();
+        const credService = new ShopCredentialsService(MASTER_KEY);
+        const detailFetches: string[] = [];
+        let waitEstimateVnd = 95000;
+
+        const mockFetcher: typeof fetch = async (url) => {
+          const u = new URL(url.toString());
+          if (u.pathname.includes('/api/v2/payment/get_escrow_list')) {
+            const relFrom = Number(u.searchParams.get('release_time_from'));
+            if (relFrom >= Math.floor(now / 1000) - 14 * 86400) {
+              return new Response(JSON.stringify({
+                error: '',
+                response: { more: false, escrow_list: [{ order_sn: 'SP_DONE_2', escrow_release_time: Math.floor(now / 1000) }] },
+              }), { status: 200 });
+            }
+            return new Response(JSON.stringify({ error: '', response: { more: false, escrow_list: [] } }), { status: 200 });
+          }
+          if (u.pathname.includes('/api/v2/payment/get_escrow_detail')) {
+            const sn = u.searchParams.get('order_sn') || '';
+            detailFetches.push(sn);
+            if (sn === 'SP_DONE_2') {
+              return new Response(JSON.stringify({
+                error: '',
+                response: {
+                  order_income: {
+                    escrow_amount: 190000,
+                    escrow_release_time: Math.floor(now / 1000),
+                    commission_fee: 10000,
+                    seller_discount: 5000,
+                    reverse_shipping_fee: 3000,
+                    seller_coin_cash_back: 1000,
+                    buyer_total_amount: 215000,
+                  },
+                },
+              }), { status: 200 });
+            }
+            if (sn === 'SP_WAIT_2') {
+              return new Response(JSON.stringify({
+                error: '',
+                response: {
+                  order_income: {
+                    escrow_amount: waitEstimateVnd,
+                    buyer_total_amount: 105000,
+                  },
+                },
+              }), { status: 200 });
+            }
+          }
+          return new Response(JSON.stringify({ error: '', response: {} }), { status: 200 });
+        };
+
+        const finSvc = new FinanceSyncService({
+          analyticsService: new AnalyticsService(),
+          shopeeConnector: new ShopeeConnector(mockFetcher),
+          credentialsService: credService,
+        });
+
+        const syncRes = await finSvc.syncShopFinance(d1, {
+          shopId: 'shop_sp_live',
+          channel: 'shopee',
+          preset: '7d',
+          limit: 15,
+          skipExistingSettled: true,
+          skipPermissionProbe: true,
+          includePendingEstimates: true,
+          scopeShopIds: ['shop_sp_live'],
+          credentialsService: credService,
+        });
+        assert.equal(syncRes.syncedCount, 1);
+        assert.equal(syncRes.estimatedSyncedCount, 1);
+
+        const doneFin = rawDb.prepare(
+          'SELECT actual_income_vnd, source_product_discount_vnd, source_other_fees_vnd FROM order_financials WHERE shop_id = ? AND order_sn = ?'
+        ).get('shop_sp_live', 'SP_DONE_2') as any;
+        assert.equal(doneFin.actual_income_vnd, 190000);
+        assert.equal(doneFin.source_product_discount_vnd, -5000);
+        assert.equal(doneFin.source_other_fees_vnd, -4000);
+
+        const waitEst = rawDb.prepare(
+          "SELECT amount_vnd FROM finance_order_observations WHERE shop_id = ? AND order_sn = ? AND observation_kind = 'SELLER_ESTIMATE'"
+        ).get('shop_sp_live', 'SP_WAIT_2') as any;
+        assert.equal(waitEst.amount_vnd, 95000);
+
+        // Webhook helper skips cancelled & already-settled, updates changed estimate cleanly
+        const canHook = await finSvc.syncSingleShopeeOrderFinance(d1, 'shop_sp_live', 'SP_CAN_2', credService);
+        assert.equal(canHook.skipped, true);
+        const settledHook = await finSvc.syncSingleShopeeOrderFinance(d1, 'shop_sp_live', 'SP_DONE_2', credService);
+        assert.equal(settledHook.skipped, true);
+
+        waitEstimateVnd = 97000;
+        const waitHook = await finSvc.syncSingleShopeeOrderFinance(d1, 'shop_sp_live', 'SP_WAIT_2', credService);
+        assert.equal(waitHook.estimated, true);
+        const updatedEst = rawDb.prepare(
+          "SELECT amount_vnd, expected_revision FROM finance_order_observations WHERE shop_id = ? AND order_sn = ? AND observation_kind = 'SELLER_ESTIMATE' ORDER BY expected_revision DESC LIMIT 1"
+        ).get('shop_sp_live', 'SP_WAIT_2') as any;
+        assert.equal(updatedEst.amount_vnd, 97000);
+        assert.equal(updatedEst.expected_revision, 1);
+
+        // CronReconcilerService syncs live Shopee shop, skips Lazada test shop, updates finance_auto_sync_last
+        const registry = new ConnectorRegistry();
+        for (const ch of ['shopee', 'lazada'] as const) {
+          registry.register({
+            manifest: { channelId: ch, displayName: ch, category: 'marketplace', supportsWebhook: true, supportsInventoryPush: true, enabledByDefault: true },
+            async fetchOrders() { return { orders: [], hasMore: false }; },
+            async arrangeShipment() { return { success: true, orderSn: 'x', trackingNumber: '', carrier: '', labelAvailable: false }; },
+            async pushInventory() { return { successCount: 0, failedCount: 0 }; },
+            async healthCheck() { return { channelId: ch, healthy: true, checkedAtIso: new Date().toISOString() }; },
+          } as any);
+        }
+        waitEstimateVnd = 98000;
+        rawDb.exec(`UPDATE orders SET updated_at = ${Date.now() + 120_000} WHERE order_sn = 'SP_WAIT_2'`);
+        const cron = new CronReconcilerService();
+        const cronReport = await cron.runCycle({
+          db: d1,
+          bucket,
+          registry,
+          masterEncryptionKey: MASTER_KEY,
+          financeSyncService: finSvc,
+          credentialsService: credService,
+        });
+        assert.equal(cronReport.errorCount, 0);
+        const shopeeOutcome = cronReport.outcomes.find((o) => o.shopId === 'shop_sp_live');
+        assert.equal(shopeeOutcome?.financeEstimatesCount, 1);
+        const cronAutoLast = rawDb.prepare("SELECT value FROM system_auth_settings WHERE key = 'finance_auto_sync_last'").get() as any;
+        assert.ok(Number(cronAutoLast?.value) > 0, 'Cron reconciler must persist finance_auto_sync_last');
       } finally {
         rawDb.close();
       }

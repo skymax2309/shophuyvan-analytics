@@ -13,7 +13,8 @@ import {
   type D1QuotaEnvLike,
   type D1QuotaLevel,
 } from '../../core/d1-quota-guard.ts';
-import type { ShopRecord } from '../auth/shop-credentials.service.ts';
+import { ShopCredentialsService, type ShopRecord } from '../auth/shop-credentials.service.ts';
+import type { FinanceSyncService } from '../channels/finance-sync.service.ts';
 import { TokenManagerService } from '../auth/token-manager.service.ts';
 import { WebhookIngestionService } from '../channels/webhook-ingestion.service.ts';
 import { sanitizeTrackingNumber } from '../orders/order-metadata.util.ts';
@@ -29,6 +30,8 @@ export interface ShopReconcileOutcome {
   readonly ordersSkippedMissingTimestampCount?: number;
   readonly ordersConflictSkippedCount?: number;
   readonly ordersFailedCount?: number;
+  readonly financeSyncedCount?: number;
+  readonly financeEstimatesCount?: number;
   readonly status: 'OK' | 'SKIPPED' | 'ERROR';
   readonly error?: string;
 }
@@ -43,6 +46,8 @@ export interface CronReconciliationReport {
   readonly totalOrdersSkippedStale?: number;
   readonly totalOrdersSkippedMissingTimestamp?: number;
   readonly totalOrdersConflictSkipped?: number;
+  readonly totalFinanceSynced?: number;
+  readonly totalFinanceEstimates?: number;
   readonly deduplicatedSingleFlight?: boolean;
   readonly skippedByQuotaGuard?: boolean;
   readonly quotaLevel?: D1QuotaLevel;
@@ -73,6 +78,8 @@ export class CronReconcilerService {
     readonly cronExpression?: string;
     readonly catchupWindowMs?: number;
     readonly quotaEnv?: D1QuotaEnvLike;
+    readonly financeSyncService?: FinanceSyncService;
+    readonly credentialsService?: ShopCredentialsService;
   }): Promise<CronReconciliationReport> {
     const quotaStatus = await resolveQuotaStatus(params.quotaEnv ?? {});
     if (!quotaStatus.canExecute('standard')) {
@@ -114,6 +121,8 @@ export class CronReconcilerService {
     readonly masterEncryptionKey: string;
     readonly cronExpression?: string;
     readonly catchupWindowMs?: number;
+    readonly financeSyncService?: FinanceSyncService;
+    readonly credentialsService?: ShopCredentialsService;
   }): Promise<CronReconciliationReport> {
     const startedAt = Date.now();
     const tokenManager = new TokenManagerService(params.masterEncryptionKey);
@@ -131,6 +140,8 @@ export class CronReconcilerService {
     let totalOrdersSkippedStale = 0;
     let totalOrdersSkippedMissingTimestamp = 0;
     let totalOrdersConflictSkipped = 0;
+    let totalFinanceSynced = 0;
+    let totalFinanceEstimates = 0;
     let errorCount = 0;
 
     for (const shop of activeShops) {
@@ -325,6 +336,35 @@ export class CronReconcilerService {
           errorCount++;
         }
 
+        let financeSyncedForShop = 0;
+        let financeEstimatesForShop = 0;
+        if (
+          params.financeSyncService &&
+          (shop.channel || '').toLowerCase() === 'shopee' &&
+          (shop.environment || 'live').toLowerCase() !== 'test'
+        ) {
+          try {
+            const finCreds = params.credentialsService ?? new ShopCredentialsService(params.masterEncryptionKey);
+            const finRes = await params.financeSyncService.syncShopFinance(params.db, {
+              shopId: shop.shop_id,
+              channel: 'shopee',
+              preset: '7d',
+              limit: 15,
+              skipExistingSettled: true,
+              skipPermissionProbe: true,
+              includePendingEstimates: true,
+              scopeShopIds: [shop.shop_id],
+              credentialsService: finCreds,
+            });
+            financeSyncedForShop = Number(finRes.syncedCount || 0);
+            financeEstimatesForShop = Number(finRes.estimatedSyncedCount || 0);
+            totalFinanceSynced += financeSyncedForShop;
+            totalFinanceEstimates += financeEstimatesForShop;
+          } catch {
+            // Non-fatal: order cron reconciliation remains resilient if Shopee finance sync transiently fails
+          }
+        }
+
         outcomes.push({
           channel: shop.channel,
           shopId: shop.shop_id,
@@ -336,6 +376,12 @@ export class CronReconcilerService {
           ordersSkippedMissingTimestampCount: skippedMissingTsForShop,
           ordersConflictSkippedCount: conflictSkippedForShop,
           ordersFailedCount: failedOrdersForShop,
+          ...(params.financeSyncService
+            ? {
+                financeSyncedCount: financeSyncedForShop,
+                financeEstimatesCount: financeEstimatesForShop,
+              }
+            : {}),
           status: failedOrdersForShop > 0 ? 'ERROR' : 'OK',
           ...(failedOrdersForShop > 0
             ? { error: `${failedOrdersForShop} order(s) failed during reconciliation: ${firstOrderError}` }
@@ -363,6 +409,21 @@ export class CronReconcilerService {
     const finishedAt = Date.now();
     const cronExpr = params.cronExpression || '*/10 * * * *';
 
+    if (params.financeSyncService) {
+      try {
+        await params.db
+          .prepare(
+            `INSERT INTO system_auth_settings (key, value, updated_at)
+             VALUES ('finance_auto_sync_last', ?, ?)
+             ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at;`
+          )
+          .bind(String(finishedAt), finishedAt)
+          .run();
+      } catch {
+        // Minimal mock DBs in unit tests may omit system_auth_settings
+      }
+    }
+
     await params.db
       .prepare(
         `INSERT INTO audit_logs (id, operator_id, action, target_type, target_id, description, created_at)
@@ -386,6 +447,7 @@ export class CronReconcilerService {
       totalOrdersSkippedStale,
       totalOrdersSkippedMissingTimestamp,
       totalOrdersConflictSkipped,
+      ...(params.financeSyncService ? { totalFinanceSynced, totalFinanceEstimates } : {}),
       deduplicatedSingleFlight: false,
       errorCount,
       outcomes,

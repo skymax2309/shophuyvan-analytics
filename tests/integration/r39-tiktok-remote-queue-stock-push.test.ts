@@ -23,6 +23,7 @@ import {
 import {
   buildObservedCatalogEnvelope,
   pushStockUpdatesViaAuthorizedSession,
+  readFinanceViaAuthorizedSession,
   readOrdersViaAuthorizedSession,
 } from '../../services/app/src/modules/channels/tiktok/tiktok-seller-endpoint-reader.mjs';
 import { createTikTokLocalLauncher } from '../../services/app/src/modules/channels/tiktok/tiktok-local-launcher.mjs';
@@ -1349,6 +1350,230 @@ describe('R39 Inventory Slice 1D — TikTok Remote Queue, Outbound Stock Push & 
         await launcher.close();
         rmSync(profilesRoot, { recursive: true, force: true });
       }
+    } finally {
+      raw.close();
+    }
+  });
+
+  it('Finance Slice TC-2A: readFinanceViaAuthorizedSession supports limit 50 and captures non-zero pendingEstimates while skipping placeholder 0', async () => {
+    const requestedUrls: string[] = [];
+    const mockRequest = async ({ path: urlPath }: { path: string }) => {
+      requestedUrls.push(urlPath);
+      if (urlPath.includes('/api/v1/seller/workbench/get_all_sellers')) {
+        return {
+          status: 200,
+          data: {
+            code: 0,
+            data: {
+              sellers_data: {
+                [SHOP_ID]: {
+                  global_seller: {
+                    seller_map: [{ seller_id: SHOP_ID, region: 'VN', is_visible: true, seller_name: 'Shop Huy Van' }],
+                  },
+                },
+              },
+            },
+          },
+        };
+      }
+      if (urlPath.includes('/api/v1/pay/settlement/settings')) {
+        return { status: 200, data: { code: 0, data: { statement_version: { value: 2 } } } };
+      }
+      if (urlPath.includes('settlement_status=2')) {
+        return { status: 200, data: { code: 0, data: { order_records: [], total_record: 0, search_next_has_more: false } } };
+      }
+      if (urlPath.includes('settlement_status=1')) {
+        return {
+          status: 200,
+          data: {
+            code: 0,
+            data: {
+              order_records: [
+                { statement_detail_id: 'det_est_1', reference_id: 'TT_EST_VALID', settlement_status: 1, settlement_amount: '0', earning_amount: '92500', placed_time: 1795900000 },
+                { statement_detail_id: 'det_est_zero', reference_id: 'TT_EST_ZERO', settlement_status: 1, settlement_amount: '0', earning_amount: '0', placed_time: 1795900001 },
+              ],
+            },
+          },
+        };
+      }
+      if (urlPath.includes('statement_detail_id=det_est_1')) {
+        return {
+          status: 200,
+          data: {
+            code: 0,
+            data: {
+              order_record: {
+                statement_detail_id: 'det_est_1',
+                reference_id: 'TT_EST_VALID',
+                seller_id: SHOP_ID,
+                settlement_status: 1,
+                settlement_amount: '0',
+                earning_amount: '92500',
+                placed_time: 1795900000,
+                income_list: [],
+                outcome_list: [],
+              },
+            },
+          },
+        };
+      }
+      if (urlPath.includes('statement_detail_id=det_est_zero')) {
+        return {
+          status: 200,
+          data: {
+            code: 0,
+            data: {
+              order_record: {
+                statement_detail_id: 'det_est_zero',
+                reference_id: 'TT_EST_ZERO',
+                seller_id: SHOP_ID,
+                settlement_status: 1,
+                settlement_amount: '0',
+                earning_amount: '0',
+                placed_time: 1795900001,
+                income_list: [],
+                outcome_list: [],
+              },
+            },
+          },
+        };
+      }
+      if (urlPath.includes('/api/fulfillment/order/get')) {
+        return { status: 200, data: { code: 0, data: { main_order: [] } } };
+      }
+      return { status: 404, data: {} };
+    };
+
+    const res = await readFinanceViaAuthorizedSession(mockRequest, {
+      expectedShopId: SHOP_ID,
+      limit: 50,
+      includeUnsettled: true,
+      includeBuyerOrders: false,
+      sleepFn: async () => {},
+    });
+
+    assert.ok(requestedUrls.some((u) => u.includes('settlement_status=2') && u.includes('size=50')), 'Settled list query must accept size=50');
+    assert.equal(res.settledCount, 0);
+    assert.equal(res.unsettledSkippedCount, 2, 'Both pending orders remain skipped for INITIAL_SETTLEMENT');
+    assert.equal(res.pendingEstimatesCount, 1, 'Only non-zero pending estimate is captured');
+    assert.equal(res.pendingEstimates[0].orderSn, 'TT_EST_VALID');
+    assert.equal(res.pendingEstimates[0].estimatedAmountVnd, 92500);
+  });
+
+  it('Finance Slice TC-2A: /commands/poll with enableAutoFinance auto-enqueues SYNC_FINANCE once per 15m cooldown and /finance-batch writes SELLER_ESTIMATE', async () => {
+    const raw = buildDb();
+    try {
+      const now = Date.now();
+      seedShopAndCatalogRecipes(raw, now);
+      raw.exec(`
+        INSERT INTO orders (id, shop_id, order_sn, channel, status, warehouse_status, total_amount, currency, created_at, updated_at)
+        VALUES ('ord_tt_pend_tc2a', '${SHOP_ID}', 'TT_PEND_01', 'tiktok', 'IN_TRANSIT', 'DA_GUI_HANG', 150000, 'VND', ${now}, ${now});
+      `);
+      const d1 = createD1(raw);
+      const env = {
+        DB: d1,
+        OMIHUB_JWT_SECRET: JWT_SECRET,
+        OMIHUB_MASTER_ENCRYPTION_KEY: MASTER_KEY,
+        TIKTOK_BRIDGE_SECRET: BRIDGE_SECRET,
+        TIKTOK_CATALOG_BRIDGE_SECRET: CATALOG_SECRET,
+      };
+
+      // Poll #1 with enableAutoFinance=true + verified attestation -> recovers CONNECTED_VERIFIED & auto-enqueues SYNC_FINANCE (limit=50)
+      const att1 = makeSellerAttestation(SHOP_ID, 'Shop Huy Van', now);
+      const poll1 = signCollectorHeaders(CATALOG_SECRET, {
+        shopId: SHOP_ID,
+        hostLabel: 'TEST_PC',
+        enableAutoFinance: true,
+        sellerCenterEndpointAttestation: att1.attestation,
+      });
+      const pollRes1 = await app.fetch(
+        new Request('https://omihub.test/api/internal/tiktok-bridge/commands/poll', {
+          method: 'POST',
+          headers: poll1.headers,
+          body: poll1.rawBody,
+        }),
+        env
+      );
+      assert.equal(pollRes1.status, 200);
+      const pollJson1 = (await pollRes1.json()) as any;
+      assert.equal(pollJson1.data.sessionStatus.effectiveStatus, 'CONNECTED_VERIFIED');
+      assert.ok(pollJson1.data.command, 'First CONNECTED_VERIFIED poll should auto-claim SYNC_FINANCE');
+      assert.equal(pollJson1.data.command.type, 'SYNC_FINANCE');
+      assert.equal(pollJson1.data.command.status, 'RUNNING');
+      assert.equal(pollJson1.data.command.limit, 50);
+      assert.equal(pollJson1.data.command.requestedBy, 'system_auto_finance');
+
+      // Ingest pending estimate via /finance-batch
+      const batchSigned = signCollectorHeaders(CATALOG_SECRET, {
+        shopId: SHOP_ID,
+        commandId: pollJson1.data.command.id,
+        parsedTransactions: [],
+        pendingEstimates: [
+          {
+            orderSn: 'TT_PEND_01',
+            statementDetailId: 'st_tt_est_1',
+            settlementStatus: 1,
+            estimatedAmountVnd: 118000,
+            observedAt: now,
+          },
+        ],
+        buyerObservations: [],
+      });
+      const batchRes = await app.fetch(
+        new Request('https://omihub.test/api/internal/tiktok-bridge/finance-batch', {
+          method: 'POST',
+          headers: batchSigned.headers,
+          body: batchSigned.rawBody,
+        }),
+        env
+      );
+      assert.equal(batchRes.status, 200);
+      const batchJson = (await batchRes.json()) as any;
+      assert.equal(batchJson.data.estimatedSyncedCount, 1);
+
+      const estRow = raw
+        .prepare("SELECT amount_vnd, observation_kind, source_ref FROM finance_order_observations WHERE shop_id = ? AND order_sn = ? AND observation_kind = 'SELLER_ESTIMATE'")
+        .get(SHOP_ID, 'TT_PEND_01') as any;
+      assert.equal(estRow.amount_vnd, 118000);
+      assert.equal(estRow.source_ref, 'tiktok_estimate:st_tt_est_1');
+
+      const autoLast = raw.prepare("SELECT value FROM system_auth_settings WHERE key = 'finance_auto_sync_last'").get() as any;
+      assert.ok(Number(autoLast?.value) > 0, 'finance_auto_sync_last must update after TikTok /finance-batch');
+
+      // Complete SYNC_FINANCE then poll again immediately -> 15m cooldown skips second enqueue
+      const completeSigned = signCollectorHeaders(CATALOG_SECRET, {
+        shopId: SHOP_ID,
+        commandId: pollJson1.data.command.id,
+        status: 'COMPLETED',
+        hostLabel: 'TEST_PC',
+        result: { syncedCount: 0, estimatedSyncedCount: 1, pendingEstimatesCount: 1 },
+      });
+      const compRes = await app.fetch(
+        new Request('https://omihub.test/api/internal/tiktok-bridge/commands/complete', {
+          method: 'POST',
+          headers: completeSigned.headers,
+          body: completeSigned.rawBody,
+        }),
+        env
+      );
+      assert.equal(compRes.status, 200);
+
+      const poll2 = signCollectorHeaders(CATALOG_SECRET, {
+        shopId: SHOP_ID,
+        hostLabel: 'TEST_PC',
+        enableAutoFinance: true,
+      });
+      const pollRes2 = await app.fetch(
+        new Request('https://omihub.test/api/internal/tiktok-bridge/commands/poll', {
+          method: 'POST',
+          headers: poll2.headers,
+          body: poll2.rawBody,
+        }),
+        env
+      );
+      assert.equal(pollRes2.status, 200);
+      const pollJson2 = (await pollRes2.json()) as any;
+      assert.equal(pollJson2.data.command, null, '15-minute auto-finance cooldown must prevent immediate re-enqueue');
     } finally {
       raw.close();
     }

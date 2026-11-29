@@ -195,6 +195,23 @@ export interface SalesOverviewParams extends ReportParams {
   readonly tab?: SettlementTab;
 }
 
+export interface OrderSettlementsListParams extends SalesOverviewParams {
+  readonly limit?: number;
+  readonly offset?: number;
+  readonly search?: string;
+}
+
+const NON_FULFILLMENT_STATUSES = new Set([
+  'CANCELLED',
+  'CANCELED',
+  'IN_CANCEL',
+  'RETURNED',
+  'REFUNDED',
+  'TO_RETURN',
+  'REVERSE_ORDER',
+  'FAILED_DELIVERY',
+]);
+
 function placeholders(count: number): string {
   return Array.from({ length: count }, () => '?').join(', ');
 }
@@ -687,6 +704,263 @@ export class AnalyticsService {
     return promise;
   }
 
+  private async readLastAutoSyncAt(db: any): Promise<number | null> {
+    try {
+      const row = await db
+        .prepare("SELECT value, updated_at FROM system_auth_settings WHERE key = 'finance_auto_sync_last' LIMIT 1")
+        .first<{ value?: string; updated_at?: number }>();
+      if (!row) return null;
+      const valNum = Number(row.value ?? row.updated_at);
+      return Number.isSafeInteger(valNum) && valNum > 0 ? valNum : null;
+    } catch {
+      return null;
+    }
+  }
+
+  private async computeCatalogCogsSummary(
+    db: any,
+    cohortRows: ReadonlyArray<{
+      id: string;
+      channel: string;
+      shop_id: string;
+      order_sn: string;
+      status: string;
+      actual_income_vnd: unknown;
+      est_income_vnd: unknown;
+      snapshot_cogs_vnd: unknown;
+      ops_vnd?: unknown;
+    }>
+  ): Promise<{
+    byOrderKey: Map<string, { cogsVnd: number | null; source: 'SNAPSHOT' | 'CATALOG' | 'MISSING' }>;
+    catalogCogsSubtotal: number | null;
+    catalogCogsCount: number;
+    activeNonCancelledOrdersCount: number;
+    missingCatalogCogsCount: number;
+    combinedIncomeSubtotal: number | null;
+    combinedIncomeCount: number;
+    estimatedNetProfitSubtotal: number | null;
+    estimatedNetProfitCount: number;
+    byChannelCatalog: Record<
+      string,
+      {
+        catalogCogsSubtotal: number | null;
+        catalogCogsCount: number;
+        combinedIncomeSubtotal: number | null;
+        combinedIncomeCount: number;
+        estimatedNetProfitSubtotal: number | null;
+        estimatedNetProfitCount: number;
+      }
+    >;
+  }> {
+    const byOrderKey = new Map<string, { cogsVnd: number | null; source: 'SNAPSHOT' | 'CATALOG' | 'MISSING' }>();
+    const channelStats: Record<
+      string,
+      {
+        cogsSum: number;
+        cogsCount: number;
+        combSum: number;
+        combCount: number;
+        profitSum: number;
+        profitCount: number;
+      }
+    > = {};
+    const ensureCh = (ch: string) => {
+      if (!channelStats[ch]) {
+        channelStats[ch] = { cogsSum: 0, cogsCount: 0, combSum: 0, combCount: 0, profitSum: 0, profitCount: 0 };
+      }
+      return channelStats[ch];
+    };
+
+    const activeOrdersNeedingCatalog: Array<{ key: string; id: string; shopId: string; status: string }> = [];
+    for (const r of cohortRows) {
+      const status = String(r.status || '').toUpperCase();
+      const key = `${r.channel}:${r.shop_id}:${r.order_sn}`;
+      if (NON_FULFILLMENT_STATUSES.has(status)) continue;
+      const snap = numberOrNull(r.snapshot_cogs_vnd);
+      if (snap !== null) {
+        byOrderKey.set(key, { cogsVnd: snap, source: 'SNAPSHOT' });
+      } else {
+        activeOrdersNeedingCatalog.push({ key, id: String(r.id || ''), shopId: String(r.shop_id || ''), status });
+      }
+    }
+
+    if (activeOrdersNeedingCatalog.length > 0) {
+      try {
+        const orderIds = Array.from(new Set(activeOrdersNeedingCatalog.map((o) => o.id).filter(Boolean)));
+        const itemsByOrderId = new Map<string, Array<{ sku: string; qty: number }>>();
+        const allNormSkus = new Set<string>();
+
+        for (let i = 0; i < orderIds.length; i += 250) {
+          const chunk = orderIds.slice(i, i + 250);
+          const itemRows =
+            (
+              await db
+                .prepare(
+                  `SELECT order_id, sku, quantity FROM order_items WHERE order_id IN (SELECT value FROM json_each(?))`
+                )
+                .bind(JSON.stringify(chunk))
+                .all()
+            )?.results ?? [];
+          for (const it of itemRows) {
+            const oid = String(it?.order_id || '');
+            const rawSku = String(it?.sku || '').trim();
+            if (!oid || !rawSku) continue;
+            const normSku = rawSku.toUpperCase();
+            allNormSkus.add(normSku);
+            const list = itemsByOrderId.get(oid) ?? [];
+            list.push({ sku: normSku, qty: Math.max(1, Math.round(Number(it?.quantity) || 1)) });
+            itemsByOrderId.set(oid, list);
+          }
+        }
+
+        const invRows =
+          (await db.prepare('SELECT sku, cost_price FROM inventory WHERE cost_price > 0').all())?.results ?? [];
+        const invCostByNormSku = new Map<string, number>();
+        for (const inv of invRows) {
+          const k = String(inv?.sku || '').trim().toUpperCase();
+          const cp = Math.round(Number(inv?.cost_price));
+          if (k && Number.isSafeInteger(cp) && cp > 0) {
+            invCostByNormSku.set(k, cp);
+          }
+        }
+
+        const mapByShopExt = new Map<string, { masterSku: string; ratio: number }>();
+        const hasUnmappedDirect = [...allNormSkus].some((s) => !invCostByNormSku.has(s));
+        if (hasUnmappedDirect) {
+          try {
+            const shopIds = Array.from(new Set(activeOrdersNeedingCatalog.map((o) => o.shopId).filter(Boolean)));
+            if (shopIds.length > 0) {
+              const mapRows =
+                (
+                  await db
+                    .prepare(
+                      `SELECT shop_id, external_sku, master_sku, ratio FROM sku_channel_mappings WHERE shop_id IN (SELECT value FROM json_each(?))`
+                    )
+                    .bind(JSON.stringify(shopIds))
+                    .all()
+                )?.results ?? [];
+              for (const m of mapRows) {
+                const sid = String(m?.shop_id || '').trim();
+                const ext = String(m?.external_sku || '').trim().toUpperCase();
+                const master = String(m?.master_sku || '').trim().toUpperCase();
+                const ratio = Math.max(1, Math.round(Number(m?.ratio) || 1));
+                if (sid && ext && master) {
+                  mapByShopExt.set(`${sid}::${ext}`, { masterSku: master, ratio });
+                }
+              }
+            }
+          } catch {
+            // Mock DB fixtures may omit sku_channel_mappings
+          }
+        }
+
+        for (const ord of activeOrdersNeedingCatalog) {
+          const items = itemsByOrderId.get(ord.id) ?? [];
+          if (items.length === 0) {
+            byOrderKey.set(ord.key, { cogsVnd: null, source: 'MISSING' });
+            continue;
+          }
+          let totalCogs = 0;
+          let allResolved = true;
+          for (const it of items) {
+            const mapped = mapByShopExt.get(`${ord.shopId}::${it.sku}`);
+            const mappedCost = mapped ? invCostByNormSku.get(mapped.masterSku) : undefined;
+            if (mapped && mappedCost && mappedCost > 0) {
+              totalCogs += it.qty * mapped.ratio * mappedCost;
+              continue;
+            }
+            const directCost = invCostByNormSku.get(it.sku);
+            if (directCost && directCost > 0) {
+              totalCogs += it.qty * directCost;
+              continue;
+            }
+            allResolved = false;
+            break;
+          }
+          byOrderKey.set(
+            ord.key,
+            allResolved && Number.isSafeInteger(Math.round(totalCogs))
+              ? { cogsVnd: Math.round(totalCogs), source: 'CATALOG' }
+              : { cogsVnd: null, source: 'MISSING' }
+          );
+        }
+      } catch {
+        // Minimal test fixtures lacking inventory/order_items fall back cleanly without breaking report queries
+      }
+    }
+
+    let cogsSum = 0;
+    let cogsCount = 0;
+    let activeCount = 0;
+    let combSum = 0;
+    let combCount = 0;
+    let profitSum = 0;
+    let profitCount = 0;
+
+    for (const r of cohortRows) {
+      const ch = String(r.channel || 'unknown');
+      const cs = ensureCh(ch);
+      const status = String(r.status || '').toUpperCase();
+      const key = `${r.channel}:${r.shop_id}:${r.order_sn}`;
+      const actual = numberOrNull(r.actual_income_vnd);
+      const est = !NON_FULFILLMENT_STATUSES.has(status) ? numberOrNull(r.est_income_vnd) : null;
+      const effectiveIncome = actual !== null ? actual : est;
+      if (effectiveIncome !== null) {
+        combSum += effectiveIncome;
+        combCount++;
+        cs.combSum += effectiveIncome;
+        cs.combCount++;
+      }
+
+      if (!NON_FULFILLMENT_STATUSES.has(status)) {
+        activeCount++;
+        const cogsEntry = byOrderKey.get(key);
+        if (cogsEntry && cogsEntry.cogsVnd !== null) {
+          cogsSum += cogsEntry.cogsVnd;
+          cogsCount++;
+          cs.cogsSum += cogsEntry.cogsVnd;
+          cs.cogsCount++;
+
+          if (effectiveIncome !== null) {
+            const ops = numberOrNull(r.ops_vnd) ?? 0;
+            const p = effectiveIncome - cogsEntry.cogsVnd - ops;
+            profitSum += p;
+            profitCount++;
+            cs.profitSum += p;
+            cs.profitCount++;
+          }
+        }
+      }
+    }
+
+    const byChannelCatalog = Object.fromEntries(
+      Object.entries(channelStats).map(([ch, s]) => [
+        ch,
+        {
+          catalogCogsSubtotal: s.cogsCount > 0 ? s.cogsSum : null,
+          catalogCogsCount: s.cogsCount,
+          combinedIncomeSubtotal: s.combCount > 0 ? s.combSum : null,
+          combinedIncomeCount: s.combCount,
+          estimatedNetProfitSubtotal: s.profitCount > 0 ? s.profitSum : null,
+          estimatedNetProfitCount: s.profitCount,
+        },
+      ])
+    );
+
+    return {
+      byOrderKey,
+      catalogCogsSubtotal: cogsCount > 0 ? cogsSum : null,
+      catalogCogsCount: cogsCount,
+      activeNonCancelledOrdersCount: activeCount,
+      missingCatalogCogsCount: Math.max(0, activeCount - cogsCount),
+      combinedIncomeSubtotal: combCount > 0 ? combSum : null,
+      combinedIncomeCount: combCount,
+      estimatedNetProfitSubtotal: profitCount > 0 ? profitSum : null,
+      estimatedNetProfitCount: profitCount,
+      byChannelCatalog,
+    };
+  }
+
   /**
    * Retrieves Sales Overview KPI & time-series with UTC+7 date boundaries.
    * D1 verified vs estimated settlements, zero hardcoded fee percentages.
@@ -711,8 +985,27 @@ export class AnalyticsService {
       const money = financialCoverage(agg, totalOrders);
       const verifiedCount = money.coverage.sourceIncomeCount;
       const unverified = scopeSql.empty ? null : await db.prepare(`SELECT COUNT(o.id) cnt FROM orders o WHERE ${['o.created_at <= 0', ...scopeSql.clauses].join(' AND ')}`).bind(...scopeSql.binds).first();
+      const cohortRows = sourceProjection && totalOrders > 0
+        ? (await db.prepare(`SELECT o.id, o.channel, o.shop_id, o.order_sn, o.status,
+            CASE WHEN ${SOURCE_INCOME_ROW} THEN f.actual_income_vnd END AS actual_income_vnd,
+            CASE WHEN NOT COALESCE(${SOURCE_INCOME_ROW},0) AND o.status NOT IN ('CANCELLED','CANCELED','IN_CANCEL','RETURNED','REFUNDED') THEN e.amount_vnd END AS est_income_vnd,
+            CASE WHEN ${COST_VALID_ROW} THEN fc.total_cost_vnd END AS snapshot_cogs_vnd,
+            x.amount_vnd AS ops_vnd
+            ${fromSql} ORDER BY o.created_at DESC LIMIT 2000`).bind(...binds).all())?.results ?? []
+        : [];
+      const catalogSummary = await this.computeCatalogCogsSummary(db, cohortRows);
+      const lastAutoSyncAt = sourceProjection ? await this.readLastAutoSyncAt(db) : null;
       const summary = {
         totalOrders, totalGmv: Number(agg?.total_gmv ?? 0), tab, netRevenue: null, ...money,
+        catalogCogsSubtotal: catalogSummary.catalogCogsSubtotal,
+        catalogCogsCount: catalogSummary.catalogCogsCount,
+        activeNonCancelledOrdersCount: catalogSummary.activeNonCancelledOrdersCount,
+        missingCatalogCogsCount: catalogSummary.missingCatalogCogsCount,
+        combinedIncomeSubtotal: catalogSummary.combinedIncomeSubtotal,
+        combinedIncomeCount: catalogSummary.combinedIncomeCount,
+        estimatedNetProfitSubtotal: catalogSummary.estimatedNetProfitSubtotal,
+        estimatedNetProfitCount: catalogSummary.estimatedNetProfitCount,
+        lastAutoSyncAt,
         cancelledOrders: Number(agg?.cancelled_orders ?? 0),
         missingPriceOrderCount: Number(agg?.missing_price_count ?? 0),
         unverifiedCreatedAtCount: Number(unverified?.cnt ?? 0),
@@ -726,8 +1019,122 @@ export class AnalyticsService {
       const timeSeries = tsRows.map((r:any) => ({ date: formatVnDate(Number(r.day_bucket)*DAY_MS-VIETNAM_UTC_OFFSET_MS), orders:Number(r.orders), gmv:Number(r.gmv ?? 0), profit:financialCoverage(r,Number(r.orders)).netProfit, ...financialCoverage(r, Number(r.orders)) }));
       const chRows = scopeSql.empty ? [] : (await db.prepare(`SELECT o.channel, COUNT(o.id) orders, SUM(o.total_amount) gmv,
         ${finance.aggregates} ${fromSql} GROUP BY o.channel ORDER BY gmv DESC`).bind(...binds).all())?.results ?? [];
-      const byChannel = chRows.map((r:any) => ({ channel:String(r.channel ?? 'unknown'),orders:Number(r.orders),gmv:Number(r.gmv ?? 0),...financialCoverage(r, Number(r.orders)) }));
+      const byChannel = chRows.map((r:any) => {
+        const chName = String(r.channel ?? 'unknown');
+        const catCh = catalogSummary.byChannelCatalog[chName] ?? {
+          catalogCogsSubtotal: null,
+          catalogCogsCount: 0,
+          combinedIncomeSubtotal: null,
+          combinedIncomeCount: 0,
+          estimatedNetProfitSubtotal: null,
+          estimatedNetProfitCount: 0,
+        };
+        return { channel: chName, orders: Number(r.orders), gmv: Number(r.gmv ?? 0), ...financialCoverage(r, Number(r.orders)), ...catCh };
+      });
       return {range,...summary,timeSeries,byChannel,summary,channels:byChannel,timeline:timeSeries};
+    });
+  }
+
+  /** Paginated per-order finance list for drill-down UI (read-only). */
+  async getOrderSettlementsList(db: any, params: OrderSettlementsListParams = { scopeShopIds: null }): Promise<any> {
+    const tab = normalizeSettlementTab(params.tab);
+    const range = resolveVietnamRange(params, params.now);
+    const scopeSql = buildScopeSql('o', params);
+    const limit = Math.min(50, Math.max(1, Number.isInteger(params.limit) ? Number(params.limit) : 25));
+    const offset = Math.max(0, Number.isInteger(params.offset) ? Number(params.offset) : 0);
+    const search = typeof params.search === 'string' ? params.search.trim().slice(0, 64) : '';
+    const cacheKey = this.buildReportCacheKey('order_settlements', range, params, `${tab}:${limit}:${offset}:${search}`);
+
+    return this.cachedReport(cacheKey, async () => {
+      if (scopeSql.empty) {
+        return { range, tab, total: 0, limit, offset, hasMore: false, nextOffset: null, items: [] };
+      }
+      const sourceProjection = await hasSourceProjection(db);
+      if (!sourceProjection) {
+        return {
+          range, tab, total: 0, limit, offset, hasMore: false, nextOffset: null,
+          migrationWarning: 'MIGRATION_0017_REQUIRED',
+          items: [],
+        };
+      }
+      const finance = financeReportSql(sourceProjection);
+      const where = ['o.created_at >= ?', 'o.created_at < ?', ...scopeSql.clauses, ...settlementPredicates(tab, sourceProjection)];
+      const binds: unknown[] = [range.fromEpochMs, range.toEpochMsExclusive, ...scopeSql.binds];
+      if (search) {
+        where.push('UPPER(o.order_sn) LIKE ?');
+        binds.push(`%${search.toUpperCase()}%`);
+      }
+      const fromSql = `FROM orders o ${finance.join} WHERE ${where.join(' AND ')}`;
+      const countRow = await db.prepare(`SELECT COUNT(o.id) AS total ${fromSql}`).bind(...binds).first();
+      const total = Number(countRow?.total ?? 0);
+      const rows = (
+        await db
+          .prepare(
+            `SELECT o.id, o.order_sn, o.shop_id, o.channel, o.status, o.created_at, o.total_amount,
+                    CASE WHEN ${SOURCE_INCOME_ROW} THEN f.actual_income_vnd END AS actual_income_vnd,
+                    f.finance_event_at,
+                    f.source_total_fees_vnd, f.source_tax_withheld_vnd, f.source_shipping_vnd,
+                    f.source_shop_voucher_vnd, f.source_platform_voucher_vnd,
+                    b.amount_vnd AS buyer_paid_vnd,
+                    CASE WHEN NOT COALESCE(${SOURCE_INCOME_ROW},0) AND o.status NOT IN ('CANCELLED','CANCELED','IN_CANCEL','RETURNED','REFUNDED') THEN e.amount_vnd END AS est_income_vnd,
+                    CASE WHEN ${COST_VALID_ROW} THEN fc.total_cost_vnd END AS snapshot_cogs_vnd,
+                    x.amount_vnd AS ops_vnd
+               ${fromSql}
+               ORDER BY o.created_at DESC
+               LIMIT ? OFFSET ?`
+          )
+          .bind(...binds, limit, offset)
+          .all()
+      )?.results ?? [];
+
+      const cogsSummary = await this.computeCatalogCogsSummary(db, rows);
+      const items = rows.map((r: any) => {
+        const status = String(r.status || '').toUpperCase();
+        const actualIncome = numberOrNull(r.actual_income_vnd);
+        const estimatedIncome = !NON_FULFILLMENT_STATUSES.has(status) ? numberOrNull(r.est_income_vnd) : null;
+        const cogsEntry = cogsSummary.byOrderKey.get(`${r.channel}:${r.shop_id}:${r.order_sn}`);
+        const catalogCogs = cogsEntry?.cogsVnd ?? null;
+        const effectiveIncome = actualIncome !== null ? actualIncome : estimatedIncome;
+        const estimatedProfit = effectiveIncome !== null && catalogCogs !== null ? effectiveIncome - catalogCogs - (numberOrNull(r.ops_vnd) ?? 0) : null;
+        let settlementState: 'CANCELLED' | 'SETTLED' | 'ESTIMATED' | 'PENDING' = 'PENDING';
+        if (NON_FULFILLMENT_STATUSES.has(status)) settlementState = 'CANCELLED';
+        else if (actualIncome !== null) settlementState = 'SETTLED';
+        else if (estimatedIncome !== null) settlementState = 'ESTIMATED';
+
+        return {
+          orderSn: String(r.order_sn || ''),
+          shopId: String(r.shop_id || ''),
+          channel: String(r.channel || ''),
+          status,
+          createdAt: Number(r.created_at || 0),
+          gmv: numberOrNull(r.total_amount),
+          actualIncome,
+          estimatedIncome,
+          buyerPaid: numberOrNull(r.buyer_paid_vnd),
+          totalFees: actualIncome !== null ? numberOrNull(r.source_total_fees_vnd) : null,
+          taxWithheld: actualIncome !== null ? numberOrNull(r.source_tax_withheld_vnd) : null,
+          shipping: actualIncome !== null ? numberOrNull(r.source_shipping_vnd) : null,
+          shopVoucher: actualIncome !== null ? numberOrNull(r.source_shop_voucher_vnd) : null,
+          platformVoucher: actualIncome !== null ? numberOrNull(r.source_platform_voucher_vnd) : null,
+          catalogCogs,
+          cogsSource: cogsEntry?.source ?? 'MISSING',
+          estimatedProfit,
+          settlementState,
+          financeEventAt: actualIncome !== null && r.finance_event_at ? Number(r.finance_event_at) : null,
+        };
+      });
+
+      const hasMore = offset + items.length < total;
+      return {
+        range,
+        tab,
+        total,
+        limit,
+        offset,
+        hasMore,
+        nextOffset: hasMore ? offset + items.length : null,
+        items,
+      };
     });
   }
 
@@ -819,12 +1226,32 @@ export class AnalyticsService {
       const sourceBreakdown = sourceBreakdownCoverage(agg,totalOrders);
       const verifiedCount = money.coverage.sourceIncomeCount;
       const unverified = scopeSql.empty ? null : await db.prepare(`SELECT COUNT(o.id) cnt FROM orders o WHERE ${['o.created_at <= 0', ...scopeSql.clauses].join(' AND ')}`).bind(...scopeSql.binds).first();
+      const cohortRows = sourceProjection && totalOrders > 0
+        ? (await db.prepare(`SELECT o.id, o.channel, o.shop_id, o.order_sn, o.status,
+            CASE WHEN ${SOURCE_INCOME_ROW} THEN f.actual_income_vnd END AS actual_income_vnd,
+            CASE WHEN NOT COALESCE(${SOURCE_INCOME_ROW},0) AND o.status NOT IN ('CANCELLED','CANCELED','IN_CANCEL','RETURNED','REFUNDED') THEN e.amount_vnd END AS est_income_vnd,
+            CASE WHEN ${COST_VALID_ROW} THEN fc.total_cost_vnd END AS snapshot_cogs_vnd,
+            x.amount_vnd AS ops_vnd
+            FROM orders o ${finance.join} WHERE ${where.join(' AND ')} ORDER BY o.created_at DESC LIMIT 2000`)
+            .bind(range.fromEpochMs, range.toEpochMsExclusive, ...scopeSql.binds).all())?.results ?? []
+        : [];
+      const catalogSummary = await this.computeCatalogCogsSummary(db, cohortRows);
+      const lastAutoSyncAt = sourceProjection ? await this.readLastAutoSyncAt(db) : null;
       return {
         range,tab,totalOrders,gmvAmount:Number(agg?.gmv_amount ?? 0),
         ...Object.fromEntries(SOURCE_DETAIL_ENTRIES.map(([key])=>[key,sourceBreakdown[key].amount])),
         sourceBreakdown, feeSignConvention:'SIGNED_SELLER_VND',
         feeProvenance: sourceBreakdown.totalFees.knownOrders>0 ? (sourceBreakdown.totalFees.missingOrders===0?'SOURCE_EVENT':'PARTIAL_SOURCE_EVENT') : 'MISSING_SOURCE_FEE_BREAKDOWN',
         ...money,
+        catalogCogsSubtotal: catalogSummary.catalogCogsSubtotal,
+        catalogCogsCount: catalogSummary.catalogCogsCount,
+        activeNonCancelledOrdersCount: catalogSummary.activeNonCancelledOrdersCount,
+        missingCatalogCogsCount: catalogSummary.missingCatalogCogsCount,
+        combinedIncomeSubtotal: catalogSummary.combinedIncomeSubtotal,
+        combinedIncomeCount: catalogSummary.combinedIncomeCount,
+        estimatedNetProfitSubtotal: catalogSummary.estimatedNetProfitSubtotal,
+        estimatedNetProfitCount: catalogSummary.estimatedNetProfitCount,
+        lastAutoSyncAt,
         settlementStatus: !scopeSql.empty && !sourceProjection ? 'MISSING_SOURCE' : totalOrders > 0 && verifiedCount === totalOrders ? 'VERIFIED_SETTLED' : 'PENDING',
         gmvSourceStatus: totalOrders > 0 ? 'ORDER_GMV_UNRECONCILED' : 'PENDING',
         settledOrdersCount:verifiedCount,verifiedCount,manuallyEnteredCount:0,estimatedCount:money.coverage.estimatedIncomeCount,

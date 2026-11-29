@@ -93,6 +93,7 @@ export interface SyncShopFinanceResult {
   readonly nextCursor?: FinanceSyncCursor | null;
   readonly windowsTotal?: number;
   readonly detailFetchedCount?: number;
+  readonly estimatedSyncedCount?: number;
   readonly missingPermissions: ReadonlyArray<string>;
   readonly blockers: ReadonlyArray<SyncFinanceBlocker>;
 }
@@ -420,6 +421,8 @@ export class FinanceSyncService {
       readonly cursor?: { readonly windowIndex?: number; readonly pageNo?: number; readonly offsetInPage?: number } | null;
       readonly skipExistingSettled?: boolean;
       readonly forceResync?: boolean;
+      readonly includePendingEstimates?: boolean;
+      readonly skipPermissionProbe?: boolean;
       readonly scopeShopIds: ReadonlyArray<string>;
       readonly credentialsService?: ShopCredentialsService;
     }
@@ -492,6 +495,7 @@ export class FinanceSyncService {
     let skippedMissingOrderCount = 0;
     let skippedAlreadySettledCount = 0;
     let detailFetchedCount = 0;
+    let estimatedSyncedCount = 0;
 
     // -------------------------------------------------------------------------
     // 1. TIKTOK
@@ -557,8 +561,8 @@ export class FinanceSyncService {
           (normalizedCursor.windowIndex > 0 || normalizedCursor.pageNo > 1 || normalizedCursor.offsetInPage > 0)
       );
 
-      // Probe permission once at start of paginated sync
-      if (!isContinuation) {
+      // Probe permission once at start of paginated manual sync (cron may skip upfront probe to save 1 API call)
+      if (!isContinuation && params.skipPermissionProbe !== true) {
         const probe = await this.shopeeConnector.probeFinancePermission(authCtx);
         if (!probe.granted) {
           return {
@@ -632,10 +636,11 @@ export class FinanceSyncService {
         finRow: Record<string, number | null> | null,
         obsMaxRev: number | null,
         finByOrderSn: Map<string, Record<string, number | null>>,
-        obsMaxRevByOrderSn: Map<string, number | null>
+        obsMaxRevByOrderSn: Map<string, number | null>,
+        prefetchedDetail?: any
       ) => {
         try {
-          const detail = await this.shopeeConnector.fetchOrderEscrowDetail(authCtx, orderSn);
+          const detail = prefetchedDetail ?? (await this.shopeeConnector.fetchOrderEscrowDetail(authCtx, orderSn));
           const income = detail?.order_income ?? detail;
           if (income?.escrow_amount === undefined || income?.escrow_amount === null || income?.escrow_amount === '') {
             skippedUnsettledCount++;
@@ -692,10 +697,38 @@ export class FinanceSyncService {
           const shopVoucher = toSignedDeduction(income?.voucher_from_seller);
           const platformVoucher = toSignedRaw(income?.voucher_from_shopee ?? income?.shopee_discount);
           const refund = toSignedDeduction(income?.seller_return_refund);
-          const feeParts = [fixedFee, serviceFee, paymentFee, affiliateFee, taxWithheld, shipping].filter((v): v is number => v !== null);
+          const productDiscount =
+            income?.seller_discount !== undefined && income?.seller_discount !== null && income?.seller_discount !== ''
+              ? toSignedDeduction(income.seller_discount)
+              : undefined;
+          const otherFeeKeys = [
+            'reverse_shipping_fee',
+            'drc_adjustable_refund',
+            'seller_coin_cash_back',
+            'seller_lost_compensation',
+            'cross_border_tax',
+          ] as const;
+          const hasAnyOtherFee = otherFeeKeys.some(
+            (k) => income?.[k] !== undefined && income?.[k] !== null && income?.[k] !== ''
+          );
+          const otherFees = hasAnyOtherFee
+            ? otherFeeKeys.reduce((acc, k) => {
+                const v = k === 'seller_lost_compensation' ? toSignedRaw(income?.[k]) : toSignedDeduction(income?.[k]);
+                return acc + (v ?? 0);
+              }, 0)
+            : undefined;
+          const feeParts = [
+            fixedFee,
+            serviceFee,
+            paymentFee,
+            affiliateFee,
+            taxWithheld,
+            shipping,
+            ...(otherFees !== undefined ? [otherFees] : []),
+          ].filter((v): v is number => v !== null);
           const totalFees = feeParts.length > 0 ? feeParts.reduce((a, b) => a + b, 0) : null;
 
-          const details = {
+          const details: Record<string, number | null | undefined> = {
             fixedFee,
             serviceFee,
             paymentFee,
@@ -708,6 +741,8 @@ export class FinanceSyncService {
             platformVoucher,
             refund,
             totalFees,
+            ...(productDiscount !== undefined ? { productDiscount } : {}),
+            ...(otherFees !== undefined ? { otherFees } : {}),
           };
 
           const feeTree: Array<{ id: string; parentId: string | null; sourceCode: string; amountVnd: number | null }> = [];
@@ -718,6 +753,9 @@ export class FinanceSyncService {
           if (vat !== null) feeTree.push({ id: 'fee_vat', parentId: null, sourceCode: 'withholding_vat_tax', amountVnd: vat });
           if (pit !== null) feeTree.push({ id: 'fee_pit', parentId: null, sourceCode: 'withholding_pit_tax', amountVnd: pit });
           if (shipping !== null) feeTree.push({ id: 'fee_shipping', parentId: null, sourceCode: 'shipping_fee', amountVnd: shipping });
+          if (otherFees !== undefined && otherFees !== null) {
+            feeTree.push({ id: 'fee_other', parentId: null, sourceCode: 'other_marketplace_fees', amountVnd: otherFees });
+          }
 
           const digestInput = JSON.stringify({
             channel: 'shopee',
@@ -741,13 +779,13 @@ export class FinanceSyncService {
               "SELECT source_event_id FROM finance_source_events WHERE channel = 'shopee' AND shop_id = ? AND order_sn = ? AND source_digest = ? LIMIT 1"
             ).bind(cleanShopId, orderSn, sourceDigest).first<{ source_event_id: string }>();
 
-            const diffCol = (nextVal: number | null, prevVal: unknown): number | null => {
-              if (nextVal === null) return null;
+            const diffCol = (nextVal: number | null | undefined, prevVal: unknown): number | null => {
+              if (nextVal === undefined || nextVal === null) return null;
               const prevNum = prevVal !== null && prevVal !== undefined ? Number(prevVal) : 0;
               return nextVal - prevNum;
             };
             const deltaAmount = escrowAmount - Number(finRow.actual_income_vnd);
-            const deltaDetails = {
+            const deltaDetails: Record<string, number | null | undefined> = {
               fixedFee: diffCol(fixedFee, finRow.source_fixed_fee_vnd),
               serviceFee: diffCol(serviceFee, finRow.source_service_fee_vnd),
               paymentFee: diffCol(paymentFee, finRow.source_payment_fee_vnd),
@@ -760,6 +798,8 @@ export class FinanceSyncService {
               platformVoucher: diffCol(platformVoucher, finRow.source_platform_voucher_vnd),
               refund: diffCol(refund, finRow.source_refund_vnd),
               totalFees: diffCol(totalFees, finRow.source_total_fees_vnd),
+              ...(productDiscount !== undefined ? { productDiscount: diffCol(productDiscount, finRow.source_product_discount_vnd) } : {}),
+              ...(otherFees !== undefined ? { otherFees: diffCol(otherFees, finRow.source_other_fees_vnd) } : {}),
             };
             const hasColDelta =
               deltaAmount !== 0 ||
@@ -774,7 +814,9 @@ export class FinanceSyncService {
               (shopVoucher !== null && (deltaDetails.shopVoucher !== 0 || finRow.source_shop_voucher_vnd === null)) ||
               (platformVoucher !== null && (deltaDetails.platformVoucher !== 0 || finRow.source_platform_voucher_vnd === null)) ||
               (refund !== null && (deltaDetails.refund !== 0 || finRow.source_refund_vnd === null)) ||
-              (totalFees !== null && (deltaDetails.totalFees !== 0 || finRow.source_total_fees_vnd === null));
+              (totalFees !== null && (deltaDetails.totalFees !== 0 || finRow.source_total_fees_vnd === null)) ||
+              (productDiscount !== undefined && productDiscount !== null && (deltaDetails.productDiscount !== 0 || finRow.source_product_discount_vnd === null)) ||
+              (otherFees !== undefined && otherFees !== null && (deltaDetails.otherFees !== 0 || finRow.source_other_fees_vnd === null));
 
             if (existingSameDigest || !hasColDelta) {
               replayedCount++;
@@ -823,6 +865,8 @@ export class FinanceSyncService {
                 source_platform_voucher_vnd: platformVoucher,
                 source_refund_vnd: refund,
                 source_total_fees_vnd: totalFees,
+                source_product_discount_vnd: productDiscount ?? finRow?.source_product_discount_vnd ?? null,
+                source_other_fees_vnd: otherFees ?? finRow?.source_other_fees_vnd ?? null,
               });
             }
             if (res.replayed) replayedCount++;
@@ -1091,10 +1135,37 @@ export class FinanceSyncService {
         }
       }
 
+      if (params.includePendingEstimates === true && !hasMore && !(params.sampleOrderSns && params.sampleOrderSns.length > 0)) {
+        const remainingBudget = Math.max(0, Math.min(12, Math.min(25, maxLimit) - detailFetchedCount));
+        if (remainingBudget > 0) {
+          const estRes = await this.syncPendingShopeeEstimatesInternal(db, authCtx, cleanShopId, {
+            fromEpochMs: range.fromEpochMs,
+            toEpochMsExclusive: range.toEpochMsExclusive,
+            limit: remainingBudget,
+          });
+          detailFetchedCount += estRes.fetchedCount;
+          estimatedSyncedCount += estRes.estimateCount;
+          observationCount += estRes.observationCount;
+          if (estRes.settledDetails.length > 0) {
+            const settledState = await loadShopeeOrderFinanceState(estRes.settledDetails.map((d) => d.orderSn));
+            for (const sItem of estRes.settledDetails) {
+              await processShopeeEscrowOrder(
+                sItem.orderSn,
+                settledState.finByOrderSn.get(sItem.orderSn) ?? null,
+                settledState.obsMaxRevByOrderSn.get(sItem.orderSn) ?? null,
+                settledState.finByOrderSn,
+                settledState.obsMaxRevByOrderSn,
+                sItem.detail
+              );
+            }
+          }
+        }
+      }
+
       return {
         shopId: cleanShopId,
         channel: 'shopee',
-        syncStatus: blockers.length > 0 && syncedCount === 0 && replayedCount === 0 ? 'PARTIAL' : 'OK',
+        syncStatus: blockers.length > 0 && syncedCount === 0 && replayedCount === 0 && estimatedSyncedCount === 0 ? 'PARTIAL' : 'OK',
         authority: 'GRANTED',
         syncedCount,
         replayedCount,
@@ -1106,6 +1177,7 @@ export class FinanceSyncService {
         nextCursor,
         windowsTotal,
         detailFetchedCount,
+        estimatedSyncedCount,
         missingPermissions,
         blockers,
       };
@@ -1315,5 +1387,268 @@ export class FinanceSyncService {
     }
 
     throw new AnalyticsError('UNSUPPORTED_CHANNEL', 400, `Unsupported finance sync channel '${channel}'`);
+  }
+
+  private async recordShopeeOrderObservationsFromIncome(
+    db: any,
+    cleanShopId: string,
+    orderSn: string,
+    income: any,
+    baseObservedAt: number,
+    prev: {
+      estAmount?: number | null;
+      estObservedAt?: number | null;
+      estMaxRev?: number | null;
+      buyerAmount?: number | null;
+      buyerObservedAt?: number | null;
+      buyerMaxRev?: number | null;
+    }
+  ): Promise<{ estimateRecorded: boolean; buyerRecorded: boolean }> {
+    let estimateRecorded = false;
+    let buyerRecorded = false;
+    const rawEst = income?.escrow_amount ?? income?.estimated_escrow_amount;
+    if (rawEst !== undefined && rawEst !== null && rawEst !== '') {
+      const estAmount = Math.round(Number(rawEst));
+      const hasPrevEst = prev.estMaxRev !== null && prev.estMaxRev !== undefined;
+      if (Number.isSafeInteger(estAmount) && (!hasPrevEst || prev.estAmount !== estAmount)) {
+        const nextRev = (prev.estMaxRev ?? -1) + 1;
+        const obsAt = Math.max(1, baseObservedAt, (prev.estObservedAt ?? 0) + 1, Date.now());
+        const sourceEventId = `shopee_est_${orderSn}_r${nextRev}`;
+        const sourceDigest = createHash('sha256')
+          .update(`shopee_est:${cleanShopId}:${orderSn}:${estAmount}:${nextRev}`)
+          .digest('hex');
+        const res = await this.analyticsService.recordSourceFinanceObservation(db, {
+          channel: 'shopee',
+          shopId: cleanShopId,
+          orderSn,
+          observationKind: 'SELLER_ESTIMATE',
+          sourceEventId,
+          sourceDigest,
+          sourceRef: `shopee_estimate:${orderSn}`,
+          amountVnd: estAmount,
+          observedAt: obsAt,
+          expectedRevision: nextRev,
+          scopeShopIds: [cleanShopId],
+        });
+        if (res.applied) estimateRecorded = true;
+      }
+    }
+
+    const rawBuyer = income?.buyer_total_amount;
+    if (rawBuyer !== undefined && rawBuyer !== null && rawBuyer !== '') {
+      const buyerAmount = Math.round(Number(rawBuyer));
+      const hasPrevBuyer = prev.buyerMaxRev !== null && prev.buyerMaxRev !== undefined;
+      if (Number.isSafeInteger(buyerAmount) && buyerAmount >= 0 && (!hasPrevBuyer || prev.buyerAmount !== buyerAmount)) {
+        const nextRev = (prev.buyerMaxRev ?? -1) + 1;
+        const obsAt = Math.max(1, baseObservedAt, (prev.buyerObservedAt ?? 0) + 1, Date.now());
+        const sourceEventId = `shopee_buyer_${orderSn}_r${nextRev}`;
+        const sourceDigest = createHash('sha256')
+          .update(`shopee_buyer:${cleanShopId}:${orderSn}:${buyerAmount}:${nextRev}`)
+          .digest('hex');
+        const res = await this.analyticsService.recordSourceFinanceObservation(db, {
+          channel: 'shopee',
+          shopId: cleanShopId,
+          orderSn,
+          observationKind: 'BUYER_PAYMENT',
+          sourceEventId,
+          sourceDigest,
+          sourceRef: `shopee_order:${orderSn}`,
+          amountVnd: buyerAmount,
+          observedAt: obsAt,
+          expectedRevision: nextRev,
+          scopeShopIds: [cleanShopId],
+        });
+        if (res.applied) buyerRecorded = true;
+      }
+    }
+    return { estimateRecorded, buyerRecorded };
+  }
+
+  private async syncPendingShopeeEstimatesInternal(
+    db: any,
+    authCtx: ChannelAuthContext,
+    cleanShopId: string,
+    opts: { readonly fromEpochMs: number; readonly toEpochMsExclusive: number; readonly limit: number }
+  ): Promise<{
+    fetchedCount: number;
+    estimateCount: number;
+    observationCount: number;
+    settledDetails: Array<{ orderSn: string; detail: any }>;
+  }> {
+    const scanLimit = Math.min(40, Math.max(opts.limit * 2, opts.limit));
+    const candidates = (
+      await db
+        .prepare(
+          `SELECT o.order_sn, o.status, o.updated_at,
+                  (SELECT e.amount_vnd FROM finance_order_observations e
+                    WHERE e.channel = 'shopee' AND e.shop_id = o.shop_id AND e.order_sn = o.order_sn
+                      AND e.observation_kind = 'SELLER_ESTIMATE'
+                    ORDER BY e.expected_revision DESC LIMIT 1) AS est_amount_vnd,
+                  (SELECT MAX(e.observed_at) FROM finance_order_observations e
+                    WHERE e.channel = 'shopee' AND e.shop_id = o.shop_id AND e.order_sn = o.order_sn
+                      AND e.observation_kind = 'SELLER_ESTIMATE') AS est_observed_at,
+                  (SELECT MAX(e.expected_revision) FROM finance_order_observations e
+                    WHERE e.channel = 'shopee' AND e.shop_id = o.shop_id AND e.order_sn = o.order_sn
+                      AND e.observation_kind = 'SELLER_ESTIMATE') AS est_max_rev,
+                  (SELECT b.amount_vnd FROM finance_order_observations b
+                    WHERE b.channel = 'shopee' AND b.shop_id = o.shop_id AND b.order_sn = o.order_sn
+                      AND b.observation_kind = 'BUYER_PAYMENT'
+                    ORDER BY b.expected_revision DESC LIMIT 1) AS buyer_amount_vnd,
+                  (SELECT MAX(b.observed_at) FROM finance_order_observations b
+                    WHERE b.channel = 'shopee' AND b.shop_id = o.shop_id AND b.order_sn = o.order_sn
+                      AND b.observation_kind = 'BUYER_PAYMENT') AS buyer_observed_at,
+                  (SELECT MAX(b.expected_revision) FROM finance_order_observations b
+                    WHERE b.channel = 'shopee' AND b.shop_id = o.shop_id AND b.order_sn = o.order_sn
+                      AND b.observation_kind = 'BUYER_PAYMENT') AS buyer_max_rev
+             FROM orders o
+             LEFT JOIN order_financials f ON f.channel = o.channel AND f.shop_id = o.shop_id AND f.order_sn = o.order_sn
+            WHERE o.channel = 'shopee' AND o.shop_id = ? AND o.currency = 'VND'
+              AND o.created_at >= ? AND o.created_at < ?
+              AND o.status NOT IN ('CANCELLED', 'CANCELED', 'IN_CANCEL', 'RETURNED', 'REFUNDED')
+              AND (f.finance_revision IS NULL OR f.finance_revision = 0 OR f.actual_income_vnd IS NULL)
+            ORDER BY CASE WHEN est_max_rev IS NULL THEN 0 ELSE 1 END ASC, o.created_at DESC
+            LIMIT ?`
+        )
+        .bind(cleanShopId, opts.fromEpochMs, opts.toEpochMsExclusive, scanLimit)
+        .all()
+    )?.results ?? [];
+
+    let fetchedCount = 0;
+    let estimateCount = 0;
+    let observationCount = 0;
+    const settledDetails: Array<{ orderSn: string; detail: any }> = [];
+
+    for (const row of candidates) {
+      if (fetchedCount >= opts.limit) break;
+      const orderSn = String(row?.order_sn || '').trim();
+      if (!orderSn) continue;
+      const hasEstimate = row.est_max_rev !== null && row.est_max_rev !== undefined;
+      const status = String(row?.status || '').toUpperCase();
+      const updatedMs = Number(row?.updated_at || 0);
+      const lastEstMs = Number(row?.est_observed_at || 0);
+      if (hasEstimate && status !== 'COMPLETED' && updatedMs <= lastEstMs + 60_000) {
+        continue;
+      }
+
+      fetchedCount++;
+      try {
+        const detail = await this.shopeeConnector.fetchOrderEscrowDetail(authCtx, orderSn);
+        const income = detail?.order_income ?? detail;
+        const relRaw = Number(income?.escrow_release_time ?? income?.occurred_at);
+        const hasValidRelease = Number.isFinite(relRaw) && relRaw > 0;
+        const estRaw = income?.escrow_amount;
+        const hasValidEscrow = estRaw !== undefined && estRaw !== null && estRaw !== '' && Number.isSafeInteger(Math.round(Number(estRaw)));
+
+        if (status === 'COMPLETED' && hasValidRelease && hasValidEscrow) {
+          settledDetails.push({ orderSn, detail });
+          continue;
+        }
+
+        const obsRes = await this.recordShopeeOrderObservationsFromIncome(db, cleanShopId, orderSn, income, updatedMs || Date.now(), {
+          estAmount: row.est_amount_vnd ?? null,
+          estObservedAt: row.est_observed_at ?? null,
+          estMaxRev: row.est_max_rev ?? null,
+          buyerAmount: row.buyer_amount_vnd ?? null,
+          buyerObservedAt: row.buyer_observed_at ?? null,
+          buyerMaxRev: row.buyer_max_rev ?? null,
+        });
+        if (obsRes.estimateRecorded) estimateCount++;
+        if (obsRes.buyerRecorded) observationCount++;
+      } catch {
+        // Non-fatal per-order estimate failure: do not fail batch or cron cycle
+      }
+    }
+
+    return { fetchedCount, estimateCount, observationCount, settledDetails };
+  }
+
+  /** Event-driven single-order Shopee finance sync (webhook handler via waitUntil). */
+  async syncSingleShopeeOrderFinance(
+    db: any,
+    shopId: string,
+    orderSn: string,
+    credentialsService?: ShopCredentialsService
+  ): Promise<{ settled: boolean; estimated: boolean; skipped: boolean }> {
+    const cleanShopId = String(shopId || '').trim();
+    const cleanOrderSn = String(orderSn || '').trim();
+    const credSvc = credentialsService ?? this.credentialsService;
+    if (!cleanShopId || !cleanOrderSn || !credSvc) {
+      return { settled: false, estimated: false, skipped: true };
+    }
+    const shopRow = await db
+      .prepare("SELECT channel, environment, auth_status FROM shops WHERE shop_id = ? AND channel = 'shopee' LIMIT 1")
+      .bind(cleanShopId)
+      .first<{ channel: string; environment: string; auth_status: string }>();
+    if (!shopRow || shopRow.environment === 'test' || shopRow.auth_status !== 'ACTIVE') {
+      return { settled: false, estimated: false, skipped: true };
+    }
+    const ord = await db
+      .prepare(
+        `SELECT o.status, o.updated_at, f.finance_revision, f.actual_income_vnd
+           FROM orders o
+           LEFT JOIN order_financials f ON f.channel = o.channel AND f.shop_id = o.shop_id AND f.order_sn = o.order_sn
+          WHERE o.channel = 'shopee' AND o.shop_id = ? AND o.order_sn = ? AND o.currency = 'VND' LIMIT 1`
+      )
+      .bind(cleanShopId, cleanOrderSn)
+      .first<{ status: string; updated_at: number; finance_revision: number | null; actual_income_vnd: number | null }>();
+    if (!ord) return { settled: false, estimated: false, skipped: true };
+
+    const st = String(ord.status || '').toUpperCase();
+    if (['CANCELLED', 'CANCELED', 'IN_CANCEL', 'RETURNED', 'REFUNDED'].includes(st)) {
+      return { settled: false, estimated: false, skipped: true };
+    }
+    const alreadySettled = Number(ord.finance_revision || 0) > 0 && ord.actual_income_vnd !== null && ord.actual_income_vnd !== undefined;
+    if (alreadySettled) {
+      return { settled: false, estimated: false, skipped: true };
+    }
+
+    const decrypted = await credSvc.getDecryptedShop(db, 'shopee', cleanShopId);
+    if (!decrypted || !decrypted.credentials.partnerKey) {
+      return { settled: false, estimated: false, skipped: true };
+    }
+    const authCtx: ChannelAuthContext = {
+      channelId: 'shopee',
+      shopId: cleanShopId,
+      credentials: decrypted.credentials,
+      tokens: decrypted.tokens,
+    };
+
+    try {
+      const detail = await this.shopeeConnector.fetchOrderEscrowDetail(authCtx, cleanOrderSn);
+      const income = detail?.order_income ?? detail;
+      const relRaw = Number(income?.escrow_release_time ?? income?.occurred_at);
+      const hasRelease = Number.isFinite(relRaw) && relRaw > 0;
+      if (st === 'COMPLETED' && hasRelease) {
+        const res = await this.syncShopFinance(db, {
+          shopId: cleanShopId,
+          channel: 'shopee',
+          sampleOrderSns: [cleanOrderSn],
+          scopeShopIds: [cleanShopId],
+          credentialsService: credSvc,
+          skipPermissionProbe: true,
+        });
+        return { settled: res.syncedCount > 0, estimated: false, skipped: res.syncedCount === 0 };
+      }
+
+      const [estRow, buyerRow] = await Promise.all([
+        db.prepare(
+          "SELECT amount_vnd, observed_at, expected_revision FROM finance_order_observations WHERE channel = 'shopee' AND shop_id = ? AND order_sn = ? AND observation_kind = 'SELLER_ESTIMATE' ORDER BY expected_revision DESC LIMIT 1"
+        ).bind(cleanShopId, cleanOrderSn).first<{ amount_vnd: number | null; observed_at: number; expected_revision: number }>(),
+        db.prepare(
+          "SELECT amount_vnd, observed_at, expected_revision FROM finance_order_observations WHERE channel = 'shopee' AND shop_id = ? AND order_sn = ? AND observation_kind = 'BUYER_PAYMENT' ORDER BY expected_revision DESC LIMIT 1"
+        ).bind(cleanShopId, cleanOrderSn).first<{ amount_vnd: number | null; observed_at: number; expected_revision: number }>(),
+      ]);
+      const obsRes = await this.recordShopeeOrderObservationsFromIncome(db, cleanShopId, cleanOrderSn, income, Number(ord.updated_at || Date.now()), {
+        estAmount: estRow?.amount_vnd ?? null,
+        estObservedAt: estRow?.observed_at ?? null,
+        estMaxRev: estRow?.expected_revision ?? null,
+        buyerAmount: buyerRow?.amount_vnd ?? null,
+        buyerObservedAt: buyerRow?.observed_at ?? null,
+        buyerMaxRev: buyerRow?.expected_revision ?? null,
+      });
+      return { settled: false, estimated: obsRes.estimateRecorded, skipped: !obsRes.estimateRecorded && !obsRes.buyerRecorded };
+    } catch {
+      return { settled: false, estimated: false, skipped: true };
+    }
   }
 }

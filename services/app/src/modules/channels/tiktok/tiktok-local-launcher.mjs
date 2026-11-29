@@ -905,6 +905,7 @@ export function createTikTokLocalLauncher({
   pushStockUpdates = pushSellerCenterStockUpdates,
   buildAttestation = buildFreshSellerCenterAttestation,
   enableRemotePoller = false,
+  enableAutoFinanceSync = false,
   pollIntervalMs = DEFAULT_REMOTE_POLL_INTERVAL_MS,
   catalogFetcher = undefined,
   financeFetcher = undefined,
@@ -1055,6 +1056,7 @@ export function createTikTokLocalLauncher({
         commandId,
         statementVersion: financeResult?.statementVersion ?? null,
         parsedTransactions: Array.isArray(financeResult?.parsedTransactions) ? financeResult.parsedTransactions : [],
+        pendingEstimates: Array.isArray(financeResult?.pendingEstimates) ? financeResult.pendingEstimates : [],
         buyerObservations: Array.isArray(financeResult?.buyerObservations) ? financeResult.buyerObservations : [],
       },
       financeFetcher ?? catalogFetcher ?? fetch
@@ -1499,8 +1501,8 @@ export function createTikTokLocalLauncher({
 
       if (cmd.type === 'SYNC_FINANCE') {
         const tabSession = await ensureOpenTab();
-        const rawLimit = Number(cmd.limit || 20);
-        const financeLimit = Math.min(50, Math.max(1, Number.isInteger(rawLimit) ? rawLimit : 20));
+        const rawLimit = Number(cmd.limit || 50);
+        const financeLimit = Math.min(50, Math.max(1, Number.isInteger(rawLimit) ? rawLimit : 50));
         let financeResult;
         try {
           financeResult = await readFinanceViaCdp({
@@ -1530,10 +1532,12 @@ export function createTikTokLocalLauncher({
         }
         const syncedCount = Number(postData.syncedCount ?? 0);
         const replayedCount = Number(postData.replayedCount ?? 0);
+        const estimatedSyncedCount = Number(postData.estimatedSyncedCount ?? 0);
         const observationCount = Number(postData.observationCount ?? 0);
         const settledCount = Number(financeResult?.settledCount ?? 0);
         const scannedRecords = Number(financeResult?.scannedRecords ?? 0);
         const unsettledSkippedCount = Number(financeResult?.unsettledSkippedCount ?? 0);
+        const pendingEstimatesCount = Number(financeResult?.pendingEstimatesCount ?? 0);
         const skippedMissingOrderCount = Number(postData.skippedMissingOrderCount ?? 0);
         await reportCommandCompletion({
           shopId,
@@ -1544,12 +1548,14 @@ export function createTikTokLocalLauncher({
           result: {
             syncedCount,
             replayedCount,
+            estimatedSyncedCount,
             observationCount,
             settledCount,
             scannedRecords,
             unsettledSkippedCount,
+            pendingEstimatesCount,
             skippedMissingOrderCount,
-            message: `TikTok tài chính: đồng bộ ${syncedCount} mới, ${replayedCount} đã khớp, ${settledCount} đơn đã quyết toán.`,
+            message: `TikTok tài chính: đồng bộ ${syncedCount} quyết toán mới, ${estimatedSyncedCount} ước tính, ${replayedCount} đã khớp, ${settledCount} đơn đã quyết toán.`,
           },
         });
       }
@@ -1623,6 +1629,7 @@ export function createTikTokLocalLauncher({
         const pollRes = await signAndPostCollectorInternal('/api/internal/tiktok-bridge/commands/poll', {
           shopId,
           hostLabel,
+          ...(enableAutoFinanceSync ? { enableAutoFinance: true } : {}),
           ...(freshAtt?.verified && freshAtt.attestation ? { sellerCenterEndpointAttestation: freshAtt.attestation } : {}),
           ...(sessionState ? { sessionState } : {}),
         });
@@ -2483,6 +2490,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
   const secretDpapiPath = flag('--secret-dpapi-path');
   const noDefaultDpapi = hasFlag('--no-default-dpapi');
   const enableRemotePoller = hasFlag('--enable-remote-poller');
+  const enableAutoFinanceSync = enableRemotePoller && !hasFlag('--disable-auto-finance');
   const pollIntervalRaw = flag('--poll-interval-ms');
 
   const launcher = createTikTokLocalLauncher({
@@ -2491,6 +2499,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
     profilesRoot,
     apiBaseUrl,
     enableRemotePoller,
+    enableAutoFinanceSync,
     ...(pollIntervalRaw !== undefined ? { pollIntervalMs: Number(pollIntervalRaw) } : {}),
     ...(secretDpapiPath !== undefined ? { secretDpapiPath } : {}),
     ...(noDefaultDpapi ? { noDefaultDpapi: true } : {}),
