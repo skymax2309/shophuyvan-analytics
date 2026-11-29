@@ -1128,9 +1128,9 @@ describe('R39 Inventory Slice 1D — TikTok Remote Queue, Outbound Stock Push & 
     assert.equal(badCursorResp.status, 400);
     assert.equal(((await badCursorResp.json()) as any).error.code, 'INVALID_STOCK_PUSH_CURSOR');
 
-    // Verify P1 #1 fix: readOrdersViaAuthorizedSession with buildFreshSellerCenterAttestation bounds (pageDelayMs: 800 >= 600) succeeds
+    // Verify P1 #1 + live order/list contract: readOrdersViaAuthorizedSession with buildFreshSellerCenterAttestation bounds (pageDelayMs: 800 >= 600) succeeds
     const attestBatch = await readOrdersViaAuthorizedSession(
-      async ({ path: reqPath }) => {
+      async ({ path: reqPath, body: reqBody }) => {
         if (reqPath.startsWith(TIKTOK_SELLER_REGISTRY)) {
           return {
             status: 200,
@@ -1139,6 +1139,14 @@ describe('R39 Inventory Slice 1D — TikTok Remote Queue, Outbound Stock Push & 
             data: { code: 0, data: { sellers_data: { group: { global_seller: { seller_map: [{ seller_id: SHOP_ID, region: 'VN', is_visible: true, shop_name: 'Shop Huy Van' }] } } } } },
           };
         }
+        const orderUrl = new URL(reqPath, 'https://seller-vn.tiktok.com');
+        assert.equal(orderUrl.searchParams.get('aid'), '4068');
+        assert.equal(orderUrl.searchParams.get('locale'), 'vi-VN');
+        const parsedOrderBody = JSON.parse(String(reqBody || '{}'));
+        assert.equal(parsedOrderBody.pagination_type, 0);
+        assert.equal(parsedOrderBody.sort_info, '6');
+        assert.deepEqual(parsedOrderBody.search_condition, { condition_list: {} });
+        assert.equal(parsedOrderBody.search_cursor, '');
         return {
           status: 200,
           origin: 'https://seller-vn.tiktok.com',

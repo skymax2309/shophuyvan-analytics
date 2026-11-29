@@ -528,12 +528,15 @@ export async function readOrdersViaAuthorizedSession(request,{
 
   while(pagesFetched<bounds.maxPages&&collectedOrders.length<bounds.maxOrders){
     if(pagesFetched>0)await sleepFn(bounds.pageDelayMs);
-    const qs=new URLSearchParams({oec_seller_id:identity.sellerId,seller_id:identity.sellerId});
+    const qs=new URLSearchParams({aid:'4068',locale:'vi-VN',oec_seller_id:identity.sellerId,seller_id:identity.sellerId});
     const orderPath=TIKTOK_SELLER_ORDER_LIST+'?'+qs.toString();
     const reqBody={
-      offset:pagesFetched*pageCountLimit,
       count:pageCountLimit,
-      search_condition:{},
+      offset:pagesFetched*pageCountLimit,
+      pagination_type:0,
+      sort_info:'6',
+      search_condition:{condition_list:{}},
+      search_cursor:cursorToken||'',
       ...(cursorToken?{cursor_token:cursorToken}:{}),
     };
     let rawOrderPage;
