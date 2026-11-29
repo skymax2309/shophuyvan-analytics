@@ -489,4 +489,208 @@ describe('R39 Finance Frontend Contract & Elimination of Obsolete Manual Settlem
     assert.ok(toasts.some((t) => t.msg.includes('✅ TikTok: +20 sự kiện mới, 20 đơn đã quyết toán') && (t.dur ?? 0) >= 5000));
     assert.ok(statusSnapshots.length >= 2);
   });
+
+  it('TC-FE-08: separates Mobile (390px, 0-<table> across all 4 sections, bottom sheet) and Clean Desktop (1366px, catalog COGS + order-settlements)', async () => {
+    const fourteenFields = [
+      'productDiscount', 'shopVoucher', 'platformVoucher', 'fixedFee',
+      'serviceFee', 'paymentFee', 'affiliateFee', 'otherFees',
+      'totalFees', 'vat', 'pit', 'taxWithheld', 'shipping', 'refund'
+    ];
+    const nowTs = Date.now();
+    const orderCalls: string[] = [];
+
+    const runHarness = async (viewportWidth: number, withOrderApi = true) => {
+      const rootEl = { id: 'sales-report-dynamic-root', className: '', innerHTML: '' };
+      const win: any = {
+        innerWidth: viewportWidth,
+        localStorage: { getItem: () => 'fake-token' },
+        __OMIHUB_LIVE_STATE__: {
+          shops: [
+            { shop_id: 'sp_1', channel: 'shopee', shop_name: 'Shopee VN' },
+            { shop_id: 'tt_1', channel: 'tiktok', shop_name: 'TikTok VN' },
+          ],
+        },
+        omihubLiveApi: {
+          async request(_m: string, reqPath: string, opts?: any) {
+            if (reqPath.includes('/overview')) {
+              return {
+                ok: true,
+                status: 200,
+                json: {
+                  success: true,
+                  data: {
+                    totalOrders: 100,
+                    totalGmv: 11345506,
+                    settlementStatus: 'PENDING',
+                    gmvSourceStatus: 'ORDER_GMV_UNRECONCILED',
+                    netPayout: null,
+                    actualIncomeSubtotal: 2500000,
+                    estimatedIncomeSubtotal: 5100000,
+                    cogsSubtotal: null,
+                    catalogCogsSubtotal: withOrderApi ? 4100000 : undefined,
+                    catalogCogsCount: withOrderApi ? 95 : undefined,
+                    activeNonCancelledOrdersCount: withOrderApi ? 98 : undefined,
+                    combinedIncomeSubtotal: withOrderApi ? 7600000 : undefined,
+                    combinedIncomeCount: withOrderApi ? 92 : undefined,
+                    estimatedNetProfitSubtotal: withOrderApi ? 3500000 : undefined,
+                    lastAutoSyncAt: withOrderApi ? nowTs - 120_000 : undefined,
+                    operatingCostsSubtotal: null,
+                    actualProfitSubtotal: null,
+                    estimatedProfitSubtotal: null,
+                    settledOrdersCount: 28,
+                    coverage: { totalOrders: 100, actualIncomeCount: 28, estimatedIncomeCount: 64, missingActualIncomeCount: 72, missingCogsCount: 100 },
+                    timeSeries: [{ date: '2026-11-28', orders: 18, gmv: 2100000 }],
+                    byChannel: [
+                      { channel: 'shopee', orders: 83, gmv: 9200000, actualIncomeSubtotal: 2000000, estimatedNetProfitSubtotal: 2900000 },
+                      { channel: 'tiktok', orders: 17, gmv: 2145506, actualIncomeSubtotal: 500000, estimatedNetProfitSubtotal: 600000 },
+                    ],
+                  },
+                },
+              };
+            }
+            if (reqPath.includes('/cashflow')) {
+              return {
+                ok: true,
+                status: 200,
+                json: {
+                  success: true,
+                  data: {
+                    totalOrders: 100,
+                    gmvAmount: 11345506,
+                    actualIncomeSubtotal: 2500000,
+                    settlementStatus: 'PENDING',
+                    sourceBreakdown: {
+                      productDiscount: { amount: null, subtotal: null, knownOrders: 0, missingOrders: 100 },
+                      shopVoucher: { amount: -32000, subtotal: -32000, knownOrders: 28, missingOrders: 72 },
+                      platformVoucher: { amount: 272493, subtotal: 272493, knownOrders: 28, missingOrders: 72 },
+                      fixedFee: { amount: -465099, subtotal: -465099, knownOrders: 28, missingOrders: 72 },
+                      serviceFee: { amount: -69000, subtotal: -69000, knownOrders: 28, missingOrders: 72 },
+                      paymentFee: { amount: -196410, subtotal: -196410, knownOrders: 28, missingOrders: 72 },
+                      affiliateFee: { amount: -26879, subtotal: -26879, knownOrders: 28, missingOrders: 72 },
+                      otherFees: { amount: null, subtotal: null, knownOrders: 0, missingOrders: 100 },
+                      totalFees: { amount: -851801, subtotal: -851801, knownOrders: 28, missingOrders: 72 },
+                      vat: { amount: -32275, subtotal: -32275, knownOrders: 28, missingOrders: 72 },
+                      pit: { amount: -16138, subtotal: -16138, knownOrders: 28, missingOrders: 72 },
+                      taxWithheld: { amount: -48413, subtotal: -48413, knownOrders: 28, missingOrders: 72 },
+                      shipping: { amount: -46000, subtotal: -46000, knownOrders: 28, missingOrders: 72 },
+                      refund: { amount: 0, subtotal: 0, knownOrders: 28, missingOrders: 72 },
+                    },
+                    coverage: { totalOrders: 100, actualIncomeCount: 28, missingActualIncomeCount: 72, missingCogsCount: 100 },
+                  },
+                },
+              };
+            }
+            if (reqPath === '/api/v1/analytics/order-settlements') {
+              orderCalls.push(JSON.stringify(opts?.query || {}));
+              return {
+                ok: true,
+                status: 200,
+                json: {
+                  success: true,
+                  data: {
+                    total: 2,
+                    limit: 15,
+                    offset: 0,
+                    hasMore: false,
+                    nextOffset: null,
+                    items: [
+                      {
+                        orderSn: 'SP_TC2B_001',
+                        channel: 'shopee',
+                        status: 'COMPLETED',
+                        settlementState: 'SETTLED',
+                        gmv: 220000,
+                        actualIncome: 192000,
+                        estimatedIncome: null,
+                        catalogCogs: 90000,
+                        estimatedProfit: 102000,
+                      },
+                      {
+                        orderSn: 'TT_TC2B_002',
+                        channel: 'tiktok',
+                        status: 'IN_TRANSIT',
+                        settlementState: 'ESTIMATED',
+                        gmv: 150000,
+                        actualIncome: null,
+                        estimatedIncome: 125000,
+                        catalogCogs: 60000,
+                        estimatedProfit: 65000,
+                      },
+                    ],
+                  },
+                },
+              };
+            }
+            return { ok: true, status: 200, json: { success: true, data: [] } };
+          },
+        },
+      };
+      win.window = win;
+      vm.runInNewContext(salesJs, {
+        window: win,
+        globalThis: win,
+        document: {
+          readyState: 'complete',
+          getElementById: (id: string) => (id === 'sales-report-dynamic-root' ? rootEl : null),
+          createElement: () => ({ id: '', className: '', innerHTML: '', querySelectorAll: () => [], appendChild: () => {} }),
+          body: { appendChild: () => {} },
+          addEventListener: () => {},
+        },
+        URL,
+        URLSearchParams,
+        setTimeout,
+        clearTimeout,
+      });
+      await win.OmiHubSalesReport.refresh();
+      return { win, rootEl };
+    };
+
+    // 1. Mobile WebApp (390px): 0 <table> across all 4 sections + bottom sheet + clean cashflow rows
+    const mob = await runHarness(390, true);
+    assert.ok(mob.rootEl.innerHTML.includes('data-viewport-mode="mobile"'));
+    assert.equal(/<table\b/i.test(mob.rootEl.innerHTML), false, 'Mobile overview must have 0 <table> elements');
+    assert.ok(mob.rootEl.innerHTML.includes('Tự động · 2p trước'));
+    assert.ok(mob.rootEl.innerHTML.includes('4.100.000'));
+    assert.ok(mob.rootEl.innerHTML.includes('3.500.000'));
+
+    mob.win.OmiHubSalesReport.toggleFilterSheet(true);
+    assert.ok(mob.rootEl.innerHTML.includes('r35-mobile-filter-sheet') && mob.rootEl.innerHTML.includes('is-open'));
+    assert.equal(/<table\b/i.test(mob.rootEl.innerHTML), false);
+
+    await mob.win.OmiHubSalesReport.setMobileSection('cashflow');
+    assert.equal(/<table\b/i.test(mob.rootEl.innerHTML), false, 'Mobile cashflow must have 0 <table> elements');
+    assert.equal(mob.rootEl.innerHTML.includes('đơn thiếu nguồn'), false, 'Per-row missing-source clutter must be eliminated');
+    for (const f of fourteenFields) {
+      assert.ok(mob.rootEl.innerHTML.includes(`cf-${f}`), `Mobile cashflow missing cf-${f}`);
+    }
+
+    await mob.win.OmiHubSalesReport.setMobileSection('orders');
+    assert.equal(/<table\b/i.test(mob.rootEl.innerHTML), false, 'Mobile orders must have 0 <table> elements');
+    assert.ok(mob.rootEl.innerHTML.includes('SP_TC2B_001'));
+    assert.ok(mob.rootEl.innerHTML.includes('TT_TC2B_002'));
+
+    await mob.win.OmiHubSalesReport.setMobileSection('more');
+    assert.equal(/<table\b/i.test(mob.rootEl.innerHTML), false, 'Mobile Sàn & SP must have 0 <table> elements');
+    assert.ok(mob.rootEl.innerHTML.includes('SHOPEE'));
+    assert.ok(mob.rootEl.innerHTML.includes('TIKTOK'));
+
+    // 2. Graceful pre-TC-2A fallback on mobile orders when backend lacks catalog/order-settlements fields (0 API errors)
+    const callsBeforePre = orderCalls.length;
+    const preMob = await runHarness(390, false);
+    await preMob.win.OmiHubSalesReport.setMobileSection('orders');
+    assert.equal(orderCalls.length, callsBeforePre, 'Must not fire 404 request when backend lacks TC-2A fields');
+    assert.ok(preMob.rootEl.innerHTML.includes('/api/v1/analytics/order-settlements'));
+
+    // 3. Desktop WebApp (1366px): separate desktop layout + tabbed bottom card + clean cashflow
+    const desk = await runHarness(1366, true);
+    assert.ok(desk.rootEl.innerHTML.includes('data-viewport-mode="desktop"'));
+    assert.ok(desk.rootEl.innerHTML.includes('id="metric-cogs"'));
+    assert.ok(desk.rootEl.innerHTML.includes('4.100.000'));
+    assert.ok(desk.rootEl.innerHTML.includes('SP_TC2B_001'));
+    assert.equal(desk.rootEl.innerHTML.includes('đơn thiếu nguồn'), false, 'Desktop cashflow must avoid per-row clutter');
+    await desk.win.OmiHubSalesReport.setDesktopBottomTab('products');
+    assert.ok(desk.rootEl.innerHTML.includes('id="r35-top-products-tbody"'));
+    await desk.win.OmiHubSalesReport.setDesktopBottomTab('packing');
+    assert.ok(desk.rootEl.innerHTML.includes('id="r35-staff-packing-tbody"'));
+  });
 });
