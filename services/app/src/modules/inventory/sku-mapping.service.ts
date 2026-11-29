@@ -544,34 +544,42 @@ export class SkuMappingService {
         };
       }
 
-      const activeCountRow = await db.prepare(`
-        SELECT COUNT(*) AS cnt
-        FROM inventory_active_recipe_versions a
-        JOIN inventory_catalog_variants c
-          ON c.channel = a.channel AND c.shop_id = a.shop_id AND c.item_id = a.item_id AND c.variant_id = a.variant_id
-        WHERE ${scopeWhere}
-      `).bind(...scopeBinds).first<{ cnt: number }>();
-      const baseAlreadyActiveCount = Number(activeCountRow?.cnt ?? 0);
+      const customDraftCondition = `EXISTS (
+        SELECT 1
+        FROM inventory_variant_recipe_versions rv
+        JOIN inventory_variant_recipe_components rc ON rc.recipe_version_id = rv.id
+        WHERE rv.channel = c.channel AND rv.shop_id = c.shop_id AND rv.item_id = c.item_id AND rv.variant_id = c.variant_id
+          AND rv.version = (
+            SELECT MAX(rv2.version) FROM inventory_variant_recipe_versions rv2
+            WHERE rv2.channel = c.channel AND rv2.shop_id = c.shop_id AND rv2.item_id = c.item_id AND rv2.variant_id = c.variant_id
+          )
+        GROUP BY rv.id
+        HAVING COUNT(*) <> 1 OR MAX(rc.quantity) <> 1 OR MAX(rc.master_sku) <> mi.sku
+      )`;
 
-      const staleRow = await db.prepare(`
-        SELECT COUNT(*) AS cnt
+      const summaryCountsRow = await db.prepare(`
+        SELECT
+          COALESCE(SUM(CASE WHEN a.recipe_version_id IS NOT NULL THEN 1 ELSE 0 END), 0) AS active_cnt,
+          COALESCE(SUM(CASE WHEN a.recipe_version_id IS NULL AND NOT (${staleSqlExclusion}) THEN 1 ELSE 0 END), 0) AS stale_cnt,
+          COALESCE(SUM(CASE WHEN s.shop_id IS NOT NULL AND a.recipe_version_id IS NULL AND ${staleSqlExclusion} AND mi.sku IS NULL THEN 1 ELSE 0 END), 0) AS unmatched_cnt,
+          COALESCE(SUM(CASE WHEN s.shop_id IS NOT NULL AND a.recipe_version_id IS NULL AND ${staleSqlExclusion} AND mi.sku IS NOT NULL AND ${customDraftCondition} THEN 1 ELSE 0 END), 0) AS custom_draft_cnt
         FROM inventory_catalog_variants c
-        LEFT JOIN inventory_active_recipe_versions a
-          ON a.channel = c.channel AND a.shop_id = c.shop_id AND a.item_id = c.item_id AND a.variant_id = c.variant_id
-        WHERE ${scopeWhere} AND a.recipe_version_id IS NULL AND NOT (${staleSqlExclusion})
-      `).bind(...scopeBinds).first<{ cnt: number }>();
-      skippedStaleCount = Number(staleRow?.cnt ?? 0);
-
-      const unmatchedRow = await db.prepare(`
-        SELECT COUNT(*) AS cnt
-        FROM inventory_catalog_variants c
-        JOIN shops s ON s.channel = c.channel AND s.shop_id = c.shop_id
+        LEFT JOIN shops s ON s.channel = c.channel AND s.shop_id = c.shop_id
         LEFT JOIN inventory mi ON mi.sku = ${skuTrimExpr}
         LEFT JOIN inventory_active_recipe_versions a
           ON a.channel = c.channel AND a.shop_id = c.shop_id AND a.item_id = c.item_id AND a.variant_id = c.variant_id
-        WHERE ${scopeWhere} AND a.recipe_version_id IS NULL AND ${staleSqlExclusion} AND mi.sku IS NULL
-      `).bind(...scopeBinds).first<{ cnt: number }>();
-      unmatchedCount = Number(unmatchedRow?.cnt ?? 0);
+        WHERE ${scopeWhere}
+      `).bind(...scopeBinds).first<{
+        active_cnt: number;
+        stale_cnt: number;
+        unmatched_cnt: number;
+        custom_draft_cnt: number;
+      }>();
+
+      const baseAlreadyActiveCount = Number(summaryCountsRow?.active_cnt ?? 0);
+      skippedStaleCount = Number(summaryCountsRow?.stale_cnt ?? 0);
+      unmatchedCount = Number(summaryCountsRow?.unmatched_cnt ?? 0);
+      skippedDraftComboCount = Number(summaryCountsRow?.custom_draft_cnt ?? 0);
 
       if (unmatchedCount > 0) {
         const sampleRows = (await db.prepare(`
@@ -600,30 +608,6 @@ export class SkuMappingService {
           });
         }
       }
-
-      const customDraftCondition = `EXISTS (
-        SELECT 1
-        FROM inventory_variant_recipe_versions rv
-        JOIN inventory_variant_recipe_components rc ON rc.recipe_version_id = rv.id
-        WHERE rv.channel = c.channel AND rv.shop_id = c.shop_id AND rv.item_id = c.item_id AND rv.variant_id = c.variant_id
-          AND rv.version = (
-            SELECT MAX(rv2.version) FROM inventory_variant_recipe_versions rv2
-            WHERE rv2.channel = c.channel AND rv2.shop_id = c.shop_id AND rv2.item_id = c.item_id AND rv2.variant_id = c.variant_id
-          )
-        GROUP BY rv.id
-        HAVING COUNT(*) <> 1 OR MAX(rc.quantity) <> 1 OR MAX(rc.master_sku) <> mi.sku
-      )`;
-
-      const customDraftRow = await db.prepare(`
-        SELECT COUNT(*) AS cnt
-        FROM inventory_catalog_variants c
-        JOIN shops s ON s.channel = c.channel AND s.shop_id = c.shop_id
-        JOIN inventory mi ON mi.sku = ${skuTrimExpr}
-        LEFT JOIN inventory_active_recipe_versions a
-          ON a.channel = c.channel AND a.shop_id = c.shop_id AND a.item_id = c.item_id AND a.variant_id = c.variant_id
-        WHERE ${scopeWhere} AND a.recipe_version_id IS NULL AND ${staleSqlExclusion} AND ${customDraftCondition}
-      `).bind(...scopeBinds).first<{ cnt: number }>();
-      skippedDraftComboCount = Number(customDraftRow?.cnt ?? 0);
 
       const actionableRows = (await db.prepare(`
         SELECT c.channel, c.shop_id, c.item_id, c.variant_id, c.content_json, c.retired_at,

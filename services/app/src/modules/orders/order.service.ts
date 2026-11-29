@@ -214,6 +214,7 @@ const ARRANGED_WAREHOUSE_STATUSES: ReadonlySet<string> = new Set([
 
 export class OrderService {
   private readonly inFlightArrangements = new Set<string>();
+  private readonly periodSummaryInFlight = new WeakMap<object, Map<string, Promise<OrderPeriodSummary>>>();
   private readonly logisticsTimelineService = new OrderLogisticsTimelineService();
 
   /**
@@ -671,14 +672,21 @@ export class OrderService {
       if (cachedSummary) {
         return cachedSummary;
       }
+      const dbFlightMap = this.periodSummaryInFlight.get(db as unknown as object);
+      const existingFlight = dbFlightMap?.get(summaryCacheKey);
+      if (existingFlight) {
+        return existingFlight;
+      }
     }
 
     const baseClauses: string[] = [
       "(order_sn NOT LIKE 'SHP_%' AND order_sn NOT LIKE 'LZD_%')",
     ];
     const baseBinds: unknown[] = [];
+    let isShopScoped = false;
 
     if (requestedShopId) {
+      isShopScoped = true;
       baseClauses.push('shop_id = ?');
       baseBinds.push(requestedShopId);
     } else if (
@@ -686,60 +694,90 @@ export class OrderService {
       filter.allowedShopIds.length > 0 &&
       !filter.allowedShopIds.includes('*')
     ) {
+      isShopScoped = true;
       const ph = filter.allowedShopIds.map(() => '?').join(',');
       baseClauses.push(`shop_id IN (${ph})`);
       baseBinds.push(...filter.allowedShopIds);
     }
 
     const baseWhere = baseClauses.join(' AND ');
+    const complaintsQuerySql = isShopScoped
+      ? `SELECT COUNT(*) as total FROM orders WHERE ${baseWhere} AND created_at > 0 AND created_at < ? AND warehouse_status = 'KHIEU_NAI';`
+      : `WITH RECURSIVE distinct_shops(s) AS (
+          SELECT MIN(shop_id) FROM orders
+          UNION ALL
+          SELECT (SELECT MIN(shop_id) FROM orders WHERE shop_id > s)
+          FROM distinct_shops
+          WHERE s IS NOT NULL
+        )
+        SELECT COUNT(*) as total FROM orders WHERE ${baseWhere} AND shop_id IN (SELECT s FROM distinct_shops WHERE s IS NOT NULL) AND created_at > 0 AND created_at < ? AND warehouse_status = 'KHIEU_NAI';`;
 
-    const [currentRes, historyRes, pendingRes, complaintsRes] = await Promise.all([
-      db
-        .prepare(
-          `SELECT COUNT(*) as total FROM orders WHERE ${baseWhere} AND created_at >= ? AND created_at < ?;`
-        )
-        .bind(...baseBinds, range.startMs, range.endMs)
-        .first<{ total: number }>(),
-      db
-        .prepare(`SELECT COUNT(*) as total FROM orders WHERE ${baseWhere} AND created_at > 0 AND created_at < ?;`)
-        .bind(...baseBinds, range.startMs)
-        .first<{ total: number }>(),
-      db
-        .prepare(
-          `SELECT COUNT(*) as total FROM orders WHERE ${baseWhere} AND created_at > 0 AND created_at < ? AND warehouse_status IN ('CHO_XAC_NHAN', 'CHO_IN_DON', 'CHO_DONG_GOI', 'CHO_GIAO_HANG');`
-        )
-        .bind(...baseBinds, range.startMs)
-        .first<{ total: number }>(),
-      db
-        .prepare(
-          `SELECT COUNT(*) as total FROM orders WHERE ${baseWhere} AND created_at > 0 AND created_at < ? AND warehouse_status = 'KHIEU_NAI';`
-        )
-        .bind(...baseBinds, range.startMs)
-        .first<{ total: number }>(),
-    ]);
+    const runSummaryQueries = async (): Promise<OrderPeriodSummary> => {
+      const [currentRes, historyRes, pendingRes, complaintsRes] = await Promise.all([
+        db
+          .prepare(
+            `SELECT COUNT(*) as total FROM orders WHERE ${baseWhere} AND created_at >= ? AND created_at < ?;`
+          )
+          .bind(...baseBinds, range.startMs, range.endMs)
+          .first<{ total: number }>(),
+        db
+          .prepare(`SELECT COUNT(*) as total FROM orders WHERE ${baseWhere} AND created_at > 0 AND created_at < ?;`)
+          .bind(...baseBinds, range.startMs)
+          .first<{ total: number }>(),
+        db
+          .prepare(
+            `SELECT COUNT(*) as total FROM orders WHERE ${baseWhere} AND created_at > 0 AND created_at < ? AND warehouse_status IN ('CHO_XAC_NHAN', 'CHO_IN_DON', 'CHO_DONG_GOI', 'CHO_GIAO_HANG');`
+          )
+          .bind(...baseBinds, range.startMs)
+          .first<{ total: number }>(),
+        db
+          .prepare(complaintsQuerySql)
+          .bind(...baseBinds, range.startMs)
+          .first<{ total: number }>(),
+      ]);
 
-    const summary: OrderPeriodSummary = {
-      currentMonth,
-      startMs: range.startMs,
-      endMs: range.endMs,
-      currentMonthOrders: Number(currentRes?.total ?? 0),
-      historyOrders: Number(historyRes?.total ?? 0),
-      oldPendingCount: Number(pendingRes?.total ?? 0),
-      oldComplaintsCount: Number(complaintsRes?.total ?? 0),
+      const summary: OrderPeriodSummary = {
+        currentMonth,
+        startMs: range.startMs,
+        endMs: range.endMs,
+        currentMonthOrders: Number(currentRes?.total ?? 0),
+        historyOrders: Number(historyRes?.total ?? 0),
+        oldPendingCount: Number(pendingRes?.total ?? 0),
+        oldComplaintsCount: Number(complaintsRes?.total ?? 0),
+      };
+
+      if (summaryCacheTtlMs > 0) {
+        setCachedOrderPeriodSummary(
+          db as unknown as object,
+          cacheScope,
+          summaryCacheKey,
+          summary,
+          summaryCacheTtlMs,
+          epochBefore
+        );
+      }
+
+      return summary;
     };
 
-    if (summaryCacheTtlMs > 0) {
-      setCachedOrderPeriodSummary(
-        db as unknown as object,
-        cacheScope,
-        summaryCacheKey,
-        summary,
-        summaryCacheTtlMs,
-        epochBefore
-      );
+    if (summaryCacheTtlMs > 0 && db && typeof db === 'object') {
+      const dbKey = db as unknown as object;
+      let dbFlightMap = this.periodSummaryInFlight.get(dbKey);
+      if (!dbFlightMap) {
+        dbFlightMap = new Map<string, Promise<OrderPeriodSummary>>();
+        this.periodSummaryInFlight.set(dbKey, dbFlightMap);
+      }
+      const inflightPromise = runSummaryQueries().finally(() => {
+        const currentMap = this.periodSummaryInFlight.get(dbKey);
+        if (currentMap && currentMap.get(summaryCacheKey) === inflightPromise) {
+          currentMap.delete(summaryCacheKey);
+        }
+      });
+      dbFlightMap.set(summaryCacheKey, inflightPromise);
+      return inflightPromise;
     }
 
-    return summary;
+    return runSummaryQueries();
   }
 
   /**

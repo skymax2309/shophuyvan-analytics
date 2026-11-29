@@ -57,6 +57,9 @@ import { CronReconcilerService } from '../../services/app/src/modules/ops/cron-r
 import { ConnectorRegistry } from '../../services/app/src/core/connector-registry.ts';
 import { OrderEventCursorService } from '../../services/app/src/modules/channels/order-event-cursor.service.ts';
 import { TikTokRemoteQueueService } from '../../services/app/src/modules/channels/tiktok/tiktok-remote-queue.service.ts';
+import { OrderService } from '../../services/app/src/modules/orders/order.service.ts';
+import { SkuMappingService } from '../../services/app/src/modules/inventory/sku-mapping.service.ts';
+import { getVietnamCurrentMonthKey, resolveVietnamMonthRange } from '../../services/app/src/modules/orders/order-period.util.ts';
 
 const MIGRATIONS_DIR = path.resolve(import.meta.dirname, '../../services/app/migrations');
 const JWT_SECRET = 'r39-fin-jwt-secret-at-least-32-chars-long!!';
@@ -67,6 +70,17 @@ function buildTestDb(maxMigrationPrefix?: string): DatabaseSync {
   const db = new DatabaseSync(':memory:');
   const files = readdirSync(MIGRATIONS_DIR)
     .filter((f) => f.endsWith('.sql') && (!maxMigrationPrefix || f <= maxMigrationPrefix))
+    .sort();
+  for (const f of files) {
+    db.exec(readFileSync(path.join(MIGRATIONS_DIR, f), 'utf8'));
+  }
+  return db;
+}
+
+function buildProductionNo0007Db(): DatabaseSync {
+  const db = new DatabaseSync(':memory:');
+  const files = readdirSync(MIGRATIONS_DIR)
+    .filter((f) => f.endsWith('.sql') && !f.startsWith('0007_'))
     .sort();
   for (const f of files) {
     db.exec(readFileSync(path.join(MIGRATIONS_DIR, f), 'utf8'));
@@ -1823,16 +1837,17 @@ describe('R39 Finance Authority & Channel Sync Integration Suite', () => {
           .prepare(
             `EXPLAIN QUERY PLAN
              SELECT order_sn, tracking_number FROM orders
-             WHERE shop_id = 'shop_sp_1' AND updated_at >= 1700000000000 AND channel = 'shopee'
+             WHERE shop_id = 'shop_sp_1' AND created_at >= 1700000000000 AND (+channel) = 'shopee'
                AND tracking_number IS NOT NULL AND TRIM(tracking_number) != ''
                AND UPPER(TRIM(tracking_number)) NOT LIKE 'OFG%'
-             ORDER BY updated_at DESC LIMIT 200`
+             ORDER BY created_at DESC LIMIT 200`
           )
           .all()
           .map((r: any) => String(r.detail || ''))
           .join(' | ');
-        assert.match(cronDetails, /idx_orders_shop_updated_at/i);
-        assert.match(cronDetails, /updated_at>/i);
+        assert.match(cronDetails, /idx_orders_shop_created_amount/i);
+        assert.match(cronDetails, /created_at>/i);
+        assert.doesNotMatch(cronDetails, /USE TEMP B-TREE FOR ORDER BY/i);
 
         const topProductsPlan = (shopClause: string) =>
           rawDb
@@ -1935,6 +1950,242 @@ describe('R39 Finance Authority & Channel Sync Integration Suite', () => {
         assert.equal(shopLookupHits, 1, 'assertTikTokShopExists must cache verified TikTok shop channel across repeated calls');
       } finally {
         rawDb.close();
+      }
+    });
+
+    it('D1 Read Quota Optimization Phase 2 (no-0007 production parity): dashboard stats, top products, cron, period summary loose index & catalog aggregate', async () => {
+      const no0007Db = buildProductionNo0007Db();
+      try {
+        const refNow = 1795500000000;
+        const monthKey = getVietnamCurrentMonthKey(refNow);
+        const monthRange = resolveVietnamMonthRange(monthKey);
+
+        // Intentionally leave `shops` empty initially for orders tests to prove loose index scan works without `shops` rows,
+        // and seed 520 skewed orders across multiple statuses and shops before ANALYZE.
+        no0007Db.exec('PRAGMA foreign_keys = OFF;');
+        no0007Db.exec('BEGIN');
+        const insOrder = no0007Db.prepare(`
+          INSERT INTO orders (id, shop_id, order_sn, channel, status, warehouse_status, total_amount, currency, created_at, updated_at)
+          VALUES (?, ?, ?, ?, ?, ?, ?, 'VND', ?, ?)
+        `);
+        const insItem = no0007Db.prepare(`
+          INSERT INTO order_items (id, order_id, order_sn, sku, item_name, quantity, price, created_at)
+          VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+        `);
+
+        // 500 historical delivered/completed orders
+        for (let i = 0; i < 500; i++) {
+          const shop = `shop_p2_${i % 4}`;
+          const ts = monthRange.startMs - (i + 1) * 60_000;
+          insOrder.run(`hist_${i}`, shop, `SN_HIST_${i}`, 'shopee', 'DELIVERED', 'DA_GIAO_HANG', 120000, ts, ts);
+          insItem.run(`hi_${i}`, `hist_${i}`, `SN_HIST_${i}`, `SKU_HIST_${i % 10}`, `Hist ${i % 10}`, 1, 120000, ts);
+        }
+        // Historical pending, shipping (CHO_GIAO_HANG — counted in oldPendingCount, excluded from dashboard pending_count), and KHIEU_NAI
+        insOrder.run('old_p1', 'shop_p2_0', 'SN_OP1', 'shopee', 'READY_TO_SHIP', 'CHO_XAC_NHAN', 150000, monthRange.startMs - 5_000, monthRange.startMs - 5_000);
+        insOrder.run('old_p2', 'shop_p2_1', 'SN_OP2', 'shopee', 'READY_TO_SHIP', 'CHO_IN_DON', 150000, monthRange.startMs - 4_000, monthRange.startMs - 4_000);
+        insOrder.run('old_p3', 'shop_p2_2', 'SN_OP3', 'tiktok', 'READY_TO_SHIP', 'CHO_DONG_GOI', 150000, monthRange.startMs - 3_000, monthRange.startMs - 3_000);
+        insOrder.run('old_ship', 'shop_p2_3', 'SN_OSHIP', 'tiktok', 'SHIPPED', 'CHO_GIAO_HANG', 150000, monthRange.startMs - 2_000, monthRange.startMs - 2_000);
+        insOrder.run('old_cmp1', 'shop_p2_0', 'SN_OC1', 'shopee', 'RETURNED', 'KHIEU_NAI', 100000, monthRange.startMs - 1_500, monthRange.startMs - 1_500);
+        insOrder.run('old_cmp2', 'shop_p2_2', 'SN_OC2', 'tiktok', 'RETURNED', 'KHIEU_NAI', 100000, monthRange.startMs - 1_000, monthRange.startMs - 1_000);
+        // Synthetic placeholder rows must be filtered by (SHP_/LZD_ NOT LIKE)
+        insOrder.run('old_syn', 'shop_p2_0', 'SHP_SYN_1', 'shopee', 'RETURNED', 'KHIEU_NAI', 50000, monthRange.startMs - 900, monthRange.startMs - 900);
+
+        // Current month orders (today = refNow inside monthRange)
+        insOrder.run('cur_1', 'shop_p2_0', 'SN_CUR1', 'shopee', 'DELIVERED', 'DA_GIAO_HANG', 250000, refNow - 10_000, refNow - 10_000);
+        insItem.run('ci_1', 'cur_1', 'SN_CUR1', 'SKU_P2_A', 'San Pham P2 A', 3, 250000, refNow - 10_000);
+        insOrder.run('cur_2', 'shop_p2_1', 'SN_CUR2', 'tiktok', 'COMPLETED', 'CHO_XAC_NHAN', 300000, refNow - 5_000, refNow - 5_000);
+        insItem.run('ci_2', 'cur_2', 'SN_CUR2', 'SKU_P2_A', 'San Pham P2 A', 2, 150000, refNow - 5_000);
+        no0007Db.exec('COMMIT; ANALYZE;');
+
+        // 1. Cron query plan on no-0007 uses idx_orders_shop_created_amount with zero TEMP B-TREE
+        const no0007CronPlan = no0007Db
+          .prepare(
+            `EXPLAIN QUERY PLAN
+             SELECT order_sn, tracking_number FROM orders
+             WHERE shop_id = 'shop_p2_0' AND created_at >= 1700000000000 AND (+channel) = 'shopee'
+               AND tracking_number IS NOT NULL AND TRIM(tracking_number) != ''
+               AND UPPER(TRIM(tracking_number)) NOT LIKE 'OFG%'
+             ORDER BY created_at DESC LIMIT 200`
+          )
+          .all()
+          .map((r: any) => String(r.detail || ''))
+          .join(' | ');
+        assert.match(no0007CronPlan, /idx_orders_shop_created_amount/i);
+        assert.doesNotMatch(no0007CronPlan, /USE TEMP B-TREE FOR ORDER BY/i);
+
+        // Spy executed SQL on no0007Db
+        const rawD1 = createD1(no0007Db);
+        const capturedSql: string[] = [];
+        const wrapStmt = (stmt: any, sql: string): any => ({
+          bind(...args: unknown[]) {
+            return wrapStmt(stmt.bind(...args), sql);
+          },
+          async first() {
+            capturedSql.push(sql);
+            return stmt.first();
+          },
+          async all() {
+            capturedSql.push(sql);
+            return stmt.all();
+          },
+          async run() {
+            capturedSql.push(sql);
+            return stmt.run();
+          },
+        });
+        const spiedD1: any = {
+          prepare(sql: string) {
+            return wrapStmt(rawD1.prepare(sql), sql);
+          },
+          ...(typeof (rawD1 as any).batch === 'function' ? { batch: (rawD1 as any).batch.bind(rawD1) } : {}),
+          ...(typeof (rawD1 as any).exec === 'function' ? { exec: (rawD1 as any).exec.bind(rawD1) } : {}),
+        };
+
+        const analyticsSvc = new AnalyticsService();
+
+        // 2. getDashboardStats global pending_count uses covering partial index idx_orders_wh_created and excludes CHO_GIAO_HANG
+        capturedSql.length = 0;
+        const dashSnap = await analyticsSvc.getDashboardStats(spiedD1);
+        assert.equal(dashSnap.pendingFulfillment, 4, 'Must count 3 historical + 1 current (CHO_XAC_NHAN/CHO_IN_DON/CHO_DONG_GOI) and exclude CHO_GIAO_HANG & DA_GIAO_HANG');
+        const globalPendingSql = capturedSql.find((q) => q.includes('as pending_count'));
+        assert.ok(globalPendingSql);
+        const pendingPlan = no0007Db
+          .prepare(`EXPLAIN QUERY PLAN ${globalPendingSql}`)
+          .all()
+          .map((r: any) => String(r.detail || ''))
+          .join(' | ');
+        assert.match(pendingPlan, /USING COVERING INDEX idx_orders_wh_created/i, `no-0007 pending plan: ${pendingPlan}`);
+
+        // 3. getTopProducts on no-0007 probes idx_order_items_order_sn once and skips AUTOMATIC partial index scan
+        capturedSql.length = 0;
+        const topP2Today = await analyticsSvc.getTopProducts(spiedD1, { scopeShopIds: null, tab: 'DELIVERED', preset: 'today', now: refNow });
+        assert.equal(topP2Today.length, 1);
+        assert.equal(topP2Today[0].sku, 'SKU_P2_A');
+        assert.equal(topP2Today[0].totalQty, 5);
+        assert.equal(topP2Today[0].totalGmv, 1050000);
+
+        const topSql = capturedSql.find((q) => q.includes('WITH scoped_orders AS MATERIALIZED'));
+        assert.ok(topSql);
+        const topBindCount = (topSql.match(/\?/g) || []).length;
+        const topPlan = no0007Db
+          .prepare(`EXPLAIN QUERY PLAN ${topSql}`)
+          .all(...Array(topBindCount).fill(1))
+          .map((r: any) => String(r.detail || ''))
+          .join(' | ');
+        assert.match(topPlan, /idx_order_items_order/i, `no-0007 getTopProducts plan: ${topPlan}`);
+        assert.doesNotMatch(topPlan, /AUTOMATIC/i, `Must NOT trigger AUTOMATIC partial covering index scan: ${topPlan}`);
+        assert.doesNotMatch(topPlan, /SCAN oi\b/i, `Must NOT scan order_items: ${topPlan}`);
+        assert.doesNotMatch(topPlan, /idx_orders_status_updated/i);
+
+        // Second call with different preset must reuse WeakMap index probe (0 extra sqlite_master probes)
+        await analyticsSvc.getTopProducts(spiedD1, { scopeShopIds: null, tab: 'DELIVERED', preset: '7d', now: refNow });
+        const idxProbeCount = capturedSql.filter((q) => q.includes("name = 'idx_order_items_order_sn'")).length;
+        assert.equal(idxProbeCount, 1, 'idx_order_items_order_sn check must be cached per DB instance');
+
+        // 4. OrderService.getOrderPeriodSummary on no-0007 uses loose index scan -> idx_orders_shop_wh_created for KHIEU_NAI + single-flight
+        const orderSvc = new OrderService();
+        let resolveFirstFirstCall!: () => void;
+        let pauseSummaryBarrier = false;
+        const barrierPromise = new Promise<void>((resolve) => {
+          resolveFirstFirstCall = resolve;
+        });
+        const barrierD1: any = {
+          prepare(sql: string) {
+            const inner = spiedD1.prepare(sql);
+            return {
+              bind(...args: unknown[]) {
+                const bound = inner.bind(...args);
+                return {
+                  async first() {
+                    if (pauseSummaryBarrier && sql.includes('SELECT COUNT(*) as total FROM orders')) {
+                      pauseSummaryBarrier = false;
+                      setTimeout(() => resolveFirstFirstCall(), 20);
+                      await barrierPromise;
+                    }
+                    return bound.first();
+                  },
+                  all: () => bound.all(),
+                  run: () => bound.run(),
+                };
+              },
+            };
+          },
+          ...(typeof (rawD1 as any).batch === 'function' ? { batch: (rawD1 as any).batch.bind(rawD1) } : {}),
+          ...(typeof (rawD1 as any).exec === 'function' ? { exec: (rawD1 as any).exec.bind(rawD1) } : {}),
+        };
+
+        capturedSql.length = 0;
+        pauseSummaryBarrier = true;
+        const [sum1, sum2] = await Promise.all([
+          orderSvc.getOrderPeriodSummary(barrierD1, { referenceNowMs: refNow, summaryCacheTtlMs: 120_000 }),
+          orderSvc.getOrderPeriodSummary(barrierD1, { referenceNowMs: refNow, summaryCacheTtlMs: 120_000 }),
+        ]);
+        assert.deepEqual(sum1, sum2);
+        assert.deepEqual(sum1, {
+          currentMonth: monthKey,
+          startMs: monthRange.startMs,
+          endMs: monthRange.endMs,
+          currentMonthOrders: 2,
+          historyOrders: 506,
+          oldPendingCount: 4,
+          oldComplaintsCount: 2,
+        });
+        const periodSqlExecuted = capturedSql.filter((q) => q.includes('SELECT COUNT(*) as total FROM orders'));
+        assert.equal(periodSqlExecuted.length, 4, 'Concurrent identical getOrderPeriodSummary calls must coalesce via single-flight to 4 SQL queries');
+
+        const complaintsSql = periodSqlExecuted.find((q) => q.includes("warehouse_status = 'KHIEU_NAI'"));
+        assert.ok(complaintsSql);
+        const cmpBindCount = (complaintsSql.match(/\?/g) || []).length;
+        const cmpPlan = no0007Db
+          .prepare(`EXPLAIN QUERY PLAN ${complaintsSql}`)
+          .all(...Array(cmpBindCount).fill(1))
+          .map((r: any) => String(r.detail || ''));
+        const cmpJoined = cmpPlan.join(' | ');
+        assert.match(cmpJoined, /idx_orders_shop_wh_created/i, `no-0007 Q6 KHIEU_NAI plan: ${cmpJoined}`);
+        assert.equal(cmpPlan.some((d) => /^SCAN orders\b/i.test(d)), false, `Must NOT table-scan orders: ${cmpJoined}`);
+
+        // 5. SkuMappingService.autoActivateExactCatalogMappings single-pass aggregate parity + 1 summary query
+        no0007Db.exec(`
+          INSERT INTO shops(id, channel, shop_id, shop_name, created_at, updated_at)
+          VALUES ('s_p2', 'tiktok', 'tt-p2', 'TikTok P2', 1, 1);
+          INSERT INTO inventory(id, sku, product_name, stock_quantity, reserved_quantity, updated_at)
+          VALUES ('i_p2_1', 'SKU_P2_MATCH', 'Khop P2', 15, 0, 1), ('i_p2_2', 'SKU_P2_COMBO', 'Combo P2', 30, 0, 1), ('i_p2_3', 'SKU_P2_DRAFT', 'Nhap P2', 20, 0, 1);
+        `);
+        const skuMapSvc = new SkuMappingService();
+        await skuMapSvc.saveCatalogPage(rawD1, {
+          channelId: 'tiktok',
+          shopId: 'tt-p2',
+          hasMore: false,
+          products: [
+            { externalItemId: '2001', externalVariantId: '1', externalSku: 'SKU_P2_MATCH', title: 'P2 Match', variantName: null, price: 45000, stockQuantity: 10, stockSource: 'TIKTOK_SELLER_CENTER_REPORTED', status: 'NORMAL' },
+            { externalItemId: '2002', externalVariantId: '2', externalSku: 'SKU_P2_DRAFT', title: 'P2 Draft 1:1', variantName: null, price: 50000, stockQuantity: 5, stockSource: 'TIKTOK_SELLER_CENTER_REPORTED', status: 'NORMAL' },
+            { externalItemId: '2003', externalVariantId: '3', externalSku: 'SKU_P2_MATCH', title: 'P2 Combo', variantName: null, price: 99000, stockQuantity: 2, stockSource: 'TIKTOK_SELLER_CENTER_REPORTED', status: 'NORMAL' },
+            { externalItemId: '2004', externalVariantId: '4', externalSku: 'SKU_P2_MISSING', title: 'P2 Unmatched', variantName: null, price: 30000, stockQuantity: 1, stockSource: 'TIKTOK_SELLER_CENTER_REPORTED', status: 'NORMAL' },
+            { externalItemId: '2005', externalVariantId: '5', externalSku: 'SKU_P2_MATCH', title: 'P2 Stale', variantName: null, price: 10000, stockQuantity: 0, stockSource: 'TIKTOK_SELLER_CENTER_REPORTED', status: 'SELLER_DELETE' },
+          ],
+        }, { operationId: 'p2-seed', expectedRevision: 0, cursor: null });
+        await skuMapSvc.saveVariantRecipe(rawD1, {
+          channel: 'tiktok', shopId: 'tt-p2', itemId: '2002', variantId: '2',
+          expectedVersion: 0, operationId: 'p2-draft-1', components: [{ masterSku: 'SKU_P2_DRAFT', quantity: 1 }],
+        }, 'admin');
+        await skuMapSvc.saveVariantRecipe(rawD1, {
+          channel: 'tiktok', shopId: 'tt-p2', itemId: '2003', variantId: '3',
+          expectedVersion: 0, operationId: 'p2-draft-c', components: [{ masterSku: 'SKU_P2_COMBO', quantity: 2 }],
+        }, 'admin');
+
+        capturedSql.length = 0;
+        const autoRes = await skuMapSvc.autoActivateExactCatalogMappings(spiedD1, { channel: 'tiktok', shopId: 'tt-p2' }, 'owner-p2');
+        assert.equal(autoRes.activatedCount, 2);
+        assert.equal(autoRes.alreadyActiveCount, 2);
+        assert.equal(autoRes.unmatchedCount, 1);
+        assert.equal(autoRes.skippedDraftComboCount, 1);
+        assert.equal(autoRes.skippedStaleCount, 1);
+        const aggregateCountQueries = capturedSql.filter((q) => q.includes('AS active_cnt') && q.includes('AS custom_draft_cnt')).length;
+        const legacySeparateCounts = capturedSql.filter((q) => q.includes('SELECT COUNT(*) AS cnt')).length;
+        assert.equal(aggregateCountQueries, 1, 'Expected 1 consolidated catalog aggregate count query');
+        assert.equal(legacySeparateCounts, 0, 'Expected 0 legacy separate COUNT(*) queries');
+      } finally {
+        no0007Db.close();
       }
     });
   });

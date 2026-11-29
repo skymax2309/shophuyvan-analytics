@@ -194,10 +194,10 @@ export class CronReconcilerService {
               const trackRows = await params.db
                 .prepare(
                   `SELECT order_sn, tracking_number FROM orders
-                   WHERE shop_id = ? AND updated_at >= ? AND channel = 'shopee'
+                   WHERE shop_id = ? AND created_at >= ? AND (+channel) = 'shopee'
                      AND tracking_number IS NOT NULL AND TRIM(tracking_number) != ''
                      AND UPPER(TRIM(tracking_number)) NOT LIKE 'OFG%'
-                   ORDER BY updated_at DESC LIMIT 200`
+                   ORDER BY created_at DESC LIMIT 200`
                 )
                 .bind(shop.shop_id, trackingLookbackCutoff)
                 .all();

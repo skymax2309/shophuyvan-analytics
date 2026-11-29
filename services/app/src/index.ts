@@ -2106,7 +2106,7 @@ app.get('/api/v1/orders/period-summary', async (c) => {
       shopId,
       allowedShopIds: isRestrictedStaff && !shopId ? claims!.allowedShopIds : undefined,
       referenceNowMs,
-      summaryCacheTtlMs: noCache ? 0 : 15_000,
+      summaryCacheTtlMs: noCache ? 0 : 120_000,
     });
     return c.json(createSuccessResponse(summary));
   } catch (err: any) {

@@ -529,6 +529,28 @@ export interface StaffPackingRow {
   readonly lastPackedAt: number | null;
 }
 
+const orderItemsOrderSnIndexCache = new WeakMap<object, boolean>();
+
+async function hasOrderItemsOrderSnIndex(db: any): Promise<boolean> {
+  if (!db || typeof db !== 'object' || typeof db.prepare !== 'function') {
+    return false;
+  }
+  const cached = orderItemsOrderSnIndexCache.get(db);
+  if (cached !== undefined) {
+    return cached;
+  }
+  try {
+    const row = await db
+      .prepare(`SELECT 1 AS ok FROM sqlite_master WHERE type = 'index' AND name = 'idx_order_items_order_sn' LIMIT 1`)
+      .first();
+    const exists = Number(row?.ok ?? 0) === 1;
+    orderItemsOrderSnIndexCache.set(db, exists);
+    return exists;
+  } catch {
+    return false;
+  }
+}
+
 export class AnalyticsService {
   private readonly defaultCacheTtlSeconds: number;
   private readonly memoryCache = new Map<string, MemoryCacheEntry>();
@@ -619,13 +641,13 @@ export class AnalyticsService {
       const orderStatsQuery = `SELECT COUNT(*) as total_orders, COALESCE(SUM(total_amount), 0) as total_gmv FROM orders ${whereClause};`;
       const orderStats = await db.prepare(orderStatsQuery).bind(...bindArgs).first<{ total_orders: number; total_gmv: number }>();
 
-      // Pending fulfillment (uses idx_orders_warehouse_status when shop-scoped, or idx_orders_wh_status_updated globally)
+      // Pending fulfillment (shop-scoped uses idx_orders_shop_wh_created; global matches 0013 partial covering index idx_orders_wh_created)
       let pendingStats: { pending_count: number } | null = null;
       if (normalizedShop) {
         const scopedPendingQuery = `SELECT COUNT(*) as pending_count FROM orders WHERE shop_id = ? AND warehouse_status IN ('CHO_XAC_NHAN', 'CHO_IN_DON', 'CHO_DONG_GOI');`;
         pendingStats = await db.prepare(scopedPendingQuery).bind(normalizedShop).first<{ pending_count: number }>();
       } else {
-        const globalPendingQuery = `SELECT COUNT(*) as pending_count FROM orders WHERE warehouse_status IN ('CHO_XAC_NHAN', 'CHO_IN_DON', 'CHO_DONG_GOI');`;
+        const globalPendingQuery = `SELECT COALESCE(SUM(CASE WHEN warehouse_status != 'CHO_GIAO_HANG' THEN 1 ELSE 0 END), 0) as pending_count FROM orders WHERE warehouse_status IN ('CHO_XAC_NHAN', 'CHO_IN_DON', 'CHO_DONG_GOI', 'CHO_GIAO_HANG');`;
         pendingStats = await db.prepare(globalPendingQuery).first<{ pending_count: number }>();
       }
 
@@ -1282,11 +1304,14 @@ export class AnalyticsService {
       const statusPlaceholders = placeholders(allowedStatuses.length);
       const scopeWhere = scopeSql.clauses.length > 0 ? ` AND ${scopeSql.clauses.join(' AND ')}` : '';
       const filterBinds: any[] = [range.fromEpochMs, range.toEpochMsExclusive, ...allowedStatuses, ...scopeSql.binds];
+      const useOrderSnFallback = await hasOrderItemsOrderSnIndex(db);
 
       // Materialized date-scoped CTE keeps SQLite on idx_orders_created_amount / idx_orders_shop_created_amount
-      // instead of scanning historical DELIVERED orders via idx_orders_status_updated, while disjoint
-      // CROSS JOIN branches hit idx_order_items_order and idx_order_items_order_sn cleanly.
-      const query = `
+      // instead of scanning historical DELIVERED orders via idx_orders_status_updated.
+      // When idx_order_items_order_sn is absent (production no-0007 schema where order_items.order_id is NOT NULL),
+      // avoid the fallback branch so SQLite never builds an AUTOMATIC PARTIAL COVERING INDEX across all order_items.
+      const query = useOrderSnFallback
+        ? `
         WITH scoped_orders AS MATERIALIZED (
           SELECT o.id, o.order_sn
           FROM orders o
@@ -1314,6 +1339,25 @@ export class AnalyticsService {
           )
         ) matched_items
         GROUP BY sku, item_name
+        ORDER BY total_qty DESC
+        LIMIT ?;
+      `
+        : `
+        WITH scoped_orders AS MATERIALIZED (
+          SELECT o.id, o.order_sn
+          FROM orders o
+          WHERE o.created_at >= ?
+            AND o.created_at < ?
+            AND (+o.status) IN (${statusPlaceholders})${scopeWhere}
+        )
+        SELECT
+          oi.sku AS sku,
+          oi.item_name AS item_name,
+          SUM(oi.quantity) as total_qty,
+          SUM(oi.price * oi.quantity) as total_gmv
+        FROM scoped_orders o
+        CROSS JOIN order_items oi ON oi.order_id = o.id
+        GROUP BY oi.sku, oi.item_name
         ORDER BY total_qty DESC
         LIMIT ?;
       `;
