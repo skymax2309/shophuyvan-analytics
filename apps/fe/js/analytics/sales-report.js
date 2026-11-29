@@ -39,7 +39,8 @@
     syncStatusBanner: null,
     loading: false,
     _loaded: false,
-    lastUpdatedAt: null
+    lastUpdatedAt: null,
+    apiError: null
   };
 
   let lastRenderedMode = null;
@@ -142,6 +143,36 @@
     const tone = SYNC_BANNER_STYLES[banner.tone] ? banner.tone : 'info';
     const palette = SYNC_BANNER_STYLES[tone];
     return `<div id="${idAttr}" data-tone="${escapeHtml(tone)}" role="status" aria-live="polite" style="flex:1 1 100%;display:flex;align-items:center;justify-content:space-between;gap:8px;padding:8px 12px;border-radius:8px;background:${palette.bg};border:1px solid ${palette.border};color:${palette.color};font-size:12.5px;line-height:1.4;font-weight:600;"><span id="${idAttr}-text" style="flex:1;word-break:break-word;">${escapeHtml(banner.text)}</span><button type="button" aria-label="Đóng thông báo đồng bộ" onclick="window.OmiHubSalesReport.clearSyncStatus()" style="background:transparent;border:none;color:inherit;cursor:pointer;font-size:13px;padding:2px 6px;opacity:0.75;flex-shrink:0;">✕</button></div>`;
+  }
+
+  function extractApiError(res) {
+    if (!res || res.ok) return null;
+    const status = Number(res.status || 0);
+    const code = String((res.json && (res.json.error || res.json.code)) || '');
+    const level = String((res.json && res.json.level) || '');
+    if (status === 429 || code === 'D1_QUOTA_THROTTLED' || code === 'D1_QUOTA_SHED' || code === 'D1_QUOTA_EXCEEDED') {
+      return {
+        kind: 'd1_quota',
+        status: status || 429,
+        code: code || 'D1_QUOTA_THROTTLED',
+        level: level || 'THROTTLE',
+        message: 'Hệ thống đang tạm giới hạn truy vấn báo cáo do hạn mức đọc D1 miễn phí trong ngày (>80%), ưu tiên giữ ổn định đơn hàng & tồn kho. Báo cáo tự mở lại lúc 07:00 VN hoặc ngay khi nâng cấp Cloudflare Workers Paid ($5/tháng).'
+      };
+    }
+    const rawMsg = res.json && (res.json.message || (res.json.error && res.json.error.message));
+    return {
+      kind: 'http_error',
+      status,
+      code,
+      message: String(rawMsg || ('Không tải được dữ liệu báo cáo (HTTP ' + status + ')'))
+    };
+  }
+
+  function renderApiErrorBannerHtml() {
+    if (!state.apiError) return '';
+    const isQuota = state.apiError.kind === 'd1_quota';
+    const title = isQuota ? '⏳ Tạm giới hạn đọc dữ liệu D1' : '⚠️ Không tải được báo cáo tài chính';
+    return `<div id="r35-finance-api-error-banner" role="alert" data-error-kind="${escapeHtml(state.apiError.kind)}" style="display:flex;align-items:flex-start;justify-content:space-between;gap:10px;padding:10px 12px;margin:0 0 12px 0;border-radius:10px;background:#fffbeb;border:1px solid #f59e0b;color:#78350f;font-size:12.5px;line-height:1.45;"><div style="flex:1;min-width:0;"><div style="font-weight:700;margin-bottom:2px;">${title}</div><div>${escapeHtml(state.apiError.message)}</div></div><button type="button" class="r35-btn r35-btn-sm" style="flex-shrink:0;background:#fff;border:1px solid #d97706;color:#92400e;" onclick="window.OmiHubSalesReport.refresh()">↻ Thử lại</button></div>`;
   }
 
   function escapeHtml(val) {
@@ -930,6 +961,7 @@
         </div>
 
         ${renderSyncStatusBannerHtml('r35-finance-sync-status')}
+        ${renderApiErrorBannerHtml()}
 
         <div class="shv-fin-segmented" role="tablist" aria-label="Phân mục tài chính mobile">
           <button type="button" class="shv-fin-seg-btn ${state.mobileSection === 'overview' ? 'is-active' : ''}" data-mobile-section="overview" onclick="window.OmiHubSalesReport.setMobileSection('overview')">Tổng quan</button>
@@ -1095,6 +1127,8 @@
           </div>
           ${renderSyncStatusBannerHtml('r35-finance-sync-status')}
         </div>
+
+        ${renderApiErrorBannerHtml()}
 
         <div class="r35-kpi-grid" style="grid-template-columns:repeat(4, minmax(0, 1fr));gap:12px;margin-bottom:16px;">
           <div class="r35-kpi-box">
@@ -1315,6 +1349,9 @@
 
       if (ovRes.ok && ovRes.json) {
         state.overview = ovRes.json.data || ovRes.json;
+        state.apiError = null;
+      } else {
+        state.apiError = extractApiError(ovRes) || extractApiError(cfRes);
       }
       if (cfRes.ok && cfRes.json) {
         state.cashflow = cfRes.json.data || cfRes.json;

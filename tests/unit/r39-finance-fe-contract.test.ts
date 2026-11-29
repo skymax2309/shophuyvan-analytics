@@ -693,4 +693,74 @@ describe('R39 Finance Frontend Contract & Elimination of Obsolete Manual Settlem
     await desk.win.OmiHubSalesReport.setDesktopBottomTab('packing');
     assert.ok(desk.rootEl.innerHTML.includes('id="r35-staff-packing-tbody"'));
   });
+
+  it('TC-FE-09: surfaces honest D1_QUOTA_THROTTLED alert banner on HTTP 429 and clears on subsequent HTTP 200', async () => {
+    let return429 = true;
+    const runQuotaHarness = async (viewportWidth: number) => {
+      const rootEl = { id: 'sales-report-dynamic-root', className: '', innerHTML: '' };
+      const win: any = {
+        innerWidth: viewportWidth,
+        localStorage: { getItem: () => 'fake-token' },
+        __OMIHUB_LIVE_STATE__: { shops: [] },
+        omihubLiveApi: {
+          async request() {
+            if (return429) {
+              return {
+                ok: false,
+                status: 429,
+                json: { ok: false, success: false, error: 'D1_QUOTA_THROTTLED', level: 'THROTTLE' },
+              };
+            }
+            return {
+              ok: true,
+              status: 200,
+              json: {
+                success: true,
+                data: {
+                  totalOrders: 5,
+                  totalGmv: 500000,
+                  settledOrdersCount: 5,
+                  coverage: { totalOrders: 5, actualIncomeCount: 5, missingActualIncomeCount: 0, missingCogsCount: 0 },
+                  sourceBreakdown: {},
+                  items: [],
+                },
+              },
+            };
+          },
+        },
+      };
+      win.window = win;
+      vm.runInNewContext(salesJs, {
+        window: win,
+        globalThis: win,
+        document: {
+          readyState: 'complete',
+          getElementById: (id: string) => (id === 'sales-report-dynamic-root' ? rootEl : null),
+          createElement: () => ({ id: '', className: '', innerHTML: '', querySelectorAll: () => [], appendChild: () => {} }),
+          body: { appendChild: () => {} },
+          addEventListener: () => {},
+        },
+        URL,
+        URLSearchParams,
+        setTimeout,
+        clearTimeout,
+      });
+      await win.OmiHubSalesReport.refresh();
+      return { win, rootEl };
+    };
+
+    const mob = await runQuotaHarness(390);
+    assert.ok(mob.rootEl.innerHTML.includes('id="r35-finance-api-error-banner"'));
+    assert.ok(mob.rootEl.innerHTML.includes('data-error-kind="d1_quota"'));
+    assert.ok(mob.rootEl.innerHTML.includes('07:00 VN'));
+    assert.equal(/<table\b/i.test(mob.rootEl.innerHTML), false, 'Mobile throttled banner view must keep 0 <table> elements');
+
+    const desk = await runQuotaHarness(1366);
+    assert.ok(desk.rootEl.innerHTML.includes('id="r35-finance-api-error-banner"'));
+    assert.ok(desk.rootEl.innerHTML.includes('data-error-kind="d1_quota"'));
+
+    return429 = false;
+    await desk.win.OmiHubSalesReport.refresh();
+    assert.equal(desk.rootEl.innerHTML.includes('id="r35-finance-api-error-banner"'), false, 'Banner must clear after HTTP 200');
+  });
 });
