@@ -882,4 +882,233 @@ describe('R39 Finance Frontend Contract & Elimination of Obsolete Manual Settlem
     await desk.win.OmiHubSalesReport.setDesktopBottomTab('packing');
     assert.equal(desk.calls.filter((c) => c.startsWith('/api/v1/analytics/staff-packing?')).length, 1);
   });
+
+  it('TC-FE-11: renders cost settings modal on demand with 0 boot overhead, 0-table mobile layout, save/refresh wiring, and 404/429 graceful fallback', async () => {
+    const createRichHarness = (viewportWidth: number, mode: 'ok' | '404' | '429' = 'ok') => {
+      const rootEl = { id: 'sales-report-dynamic-root', className: '', innerHTML: '' };
+      const elementsById = new Map<string, any>([['sales-report-dynamic-root', rootEl]]);
+      const createdModalEls: any[] = [];
+      const calls: Array<{ method: string; path: string; body?: any }> = [];
+      let opConfiguredTotal: number | null = null;
+      let missingCogsCount = 2;
+
+      const makeEl = (tag: string) => {
+        const classes = new Set<string>();
+        const obj: any = {
+          tagName: String(tag || 'DIV').toUpperCase(),
+          id: '',
+          className: '',
+          style: {},
+          _innerHTML: '',
+          listeners: new Map<string, Function[]>(),
+          classList: {
+            add: (c: string) => classes.add(c),
+            remove: (c: string) => classes.delete(c),
+            contains: (c: string) => classes.has(c),
+          },
+          addEventListener: (ev: string, fn: Function) => {
+            const arr = obj.listeners.get(ev) || [];
+            arr.push(fn);
+            obj.listeners.set(ev, arr);
+          },
+          appendChild: (child: any) => {
+            if (child && child.id) elementsById.set(child.id, child);
+          },
+          querySelectorAll: () => [],
+          set innerHTML(html: string) {
+            obj._innerHTML = html;
+            const modalBodyMatch = html.match(/id="r35-cost-settings-modal-body"/);
+            if (modalBodyMatch && !elementsById.has('r35-cost-settings-modal-body')) {
+              elementsById.set('r35-cost-settings-modal-body', makeEl('div'));
+            }
+          },
+          get innerHTML() {
+            return obj._innerHTML;
+          },
+        };
+        createdModalEls.push(obj);
+        return obj;
+      };
+
+      const win: any = {
+        innerWidth: viewportWidth,
+        localStorage: { getItem: () => 'fake-token' },
+        __OMIHUB_LIVE_STATE__: { shops: [{ shop_id: 'sp_1', channel: 'shopee', shop_name: 'Shopee 1' }] },
+        omihubLiveApi: {
+          async request(method: string, reqPath: string, opts?: any) {
+            calls.push({ method, path: reqPath, body: opts?.body });
+            if (reqPath.includes('/overview')) {
+              return {
+                ok: true,
+                status: 200,
+                json: {
+                  success: true,
+                  data: {
+                    totalOrders: 5,
+                    totalGmv: 1000000,
+                    catalogCogsSubtotal: 300000,
+                    catalogCogsCount: missingCogsCount === 0 ? 5 : 3,
+                    activeNonCancelledOrdersCount: 5,
+                    combinedIncomeSubtotal: 850000,
+                    combinedIncomeCount: 5,
+                    configuredOperatingCostsSubtotal: opConfiguredTotal,
+                    effectiveOperatingCostsSubtotal: opConfiguredTotal,
+                    configuredOperatingCosts: opConfiguredTotal !== null ? { periodDays: 7, activeOrdersCount: 5, totalVnd: opConfiguredTotal } : { periodDays: 7, activeOrdersCount: 5, totalVnd: 0 },
+                    estimatedNetProfitSubtotal: 550000 - (opConfiguredTotal || 0),
+                    settledOrdersCount: 4,
+                    coverage: { totalOrders: 5, actualIncomeCount: 4, missingActualIncomeCount: 1, missingCogsCount },
+                  },
+                },
+              };
+            }
+            if (reqPath.includes('/cashflow-breakdown')) {
+              return {
+                ok: true,
+                status: 200,
+                json: {
+                  success: true,
+                  data: {
+                    totalOrders: 5,
+                    gmvAmount: 1000000,
+                    actualIncomeSubtotal: 700000,
+                    configuredOperatingCostsSubtotal: opConfiguredTotal,
+                    effectiveOperatingCostsSubtotal: opConfiguredTotal,
+                    sourceBreakdown: { totalFees: { amount: -80000, subtotal: -80000, knownOrders: 4, missingOrders: 1 } },
+                    coverage: { totalOrders: 5, actualIncomeCount: 4, missingActualIncomeCount: 1, missingCogsCount },
+                  },
+                },
+              };
+            }
+            if (reqPath.includes('/missing-cogs-skus') || reqPath.includes('/operating-costs') || reqPath.includes('/sku-costs')) {
+              if (mode === '404') {
+                return { ok: false, status: 404, json: { error: 'Not Found' } };
+              }
+              if (mode === '429') {
+                return { ok: false, status: 429, json: { error: 'D1_QUOTA_SHED', level: 'SHED' } };
+              }
+            }
+            if (reqPath.includes('/missing-cogs-skus')) {
+              return {
+                ok: true,
+                status: 200,
+                json: {
+                  success: true,
+                  data: {
+                    summary: { totalDistinctSkus: 2, missingCostSkusCount: 2, inInventoryMissingCount: 1, unlinkedOrderSkusCount: 1 },
+                    items: [
+                      { targetSku: 'SKU_MISS_1', productName: 'Binh nuoc', inventoryExists: true, costPrice: 0, sellingPrice: 120000, stockQuantity: 25, orderCount: 4, totalQty: 6, channels: ['shopee'], sampleOrderSkus: ['SKU_MISS_1'] },
+                      { targetSku: 'SKU_UNLINKED', productName: 'Chua lien ket', inventoryExists: false, costPrice: null, sellingPrice: null, stockQuantity: null, orderCount: 1, totalQty: 1, channels: ['tiktok'], sampleOrderSkus: ['SKU_UNLINKED'] },
+                    ],
+                  },
+                },
+              };
+            }
+            if (reqPath.includes('/sku-costs') && method === 'PUT') {
+              missingCogsCount = 0;
+              return { ok: true, status: 200, json: { success: true, data: { updatedCount: 1, skippedNotInInventory: [], items: [{ sku: 'SKU_MISS_1', previousCostPrice: 0, costPrice: 45000, updatedAt: Date.now() }] } } };
+            }
+            if (reqPath.includes('/operating-costs') && method === 'GET') {
+              return {
+                ok: true,
+                status: 200,
+                json: {
+                  success: true,
+                  data: { packagingPerOrderVnd: 2000, handlingPerOrderVnd: 1000, monthlyFixedCostVnd: 3000000, monthlyAdsBudgetVnd: 0, otherDailyCostVnd: 0, updatedAt: null, updatedBy: null },
+                },
+              };
+            }
+            if (reqPath.includes('/operating-costs') && method === 'PUT') {
+              opConfiguredTotal = 715000;
+              return {
+                ok: true,
+                status: 200,
+                json: {
+                  success: true,
+                  data: { ...opts.body, updatedAt: Date.now(), updatedBy: 'admin' },
+                },
+              };
+            }
+            return { ok: true, status: 200, json: { success: true, data: [] } };
+          },
+        },
+      };
+      win.window = win;
+      vm.runInNewContext(salesJs, {
+        window: win,
+        globalThis: win,
+        document: {
+          readyState: 'complete',
+          getElementById: (id: string) => elementsById.get(id) || null,
+          createElement: makeEl,
+          querySelectorAll: () => [],
+          body: {
+            appendChild: (child: any) => {
+              if (child && child.id) elementsById.set(child.id, child);
+            },
+          },
+          addEventListener: () => {},
+        },
+        URL,
+        URLSearchParams,
+        setTimeout,
+        clearTimeout,
+      });
+      return { win, rootEl, elementsById, calls };
+    };
+
+    // 1. Mobile boot fires 1 call only, 0 calls to missing-cogs or operating-costs
+    const mob = createRichHarness(390, 'ok');
+    await mob.win.OmiHubSalesReport.refresh();
+    assert.equal(mob.calls.length, 1);
+    assert.equal(mob.calls.some((c) => c.path.includes('missing-cogs-skus') || c.path.includes('operating-costs')), false);
+    assert.ok(mob.rootEl.innerHTML.includes('id="r35-btn-mobile-cost-settings"'));
+
+    // 2. Open modal on mobile: lazy-loads missing-cogs-skus, 0 <table>, displays unlinked SKU warning
+    await mob.win.OmiHubSalesReport.openCostSettingsModal('missing-cogs');
+    const modalBody = mob.elementsById.get('r35-cost-settings-modal-body');
+    assert.ok(modalBody);
+    assert.equal(/<table\b/i.test(modalBody.innerHTML), false, 'Cost settings modal MUST keep 0 <table> elements');
+    assert.ok(modalBody.innerHTML.includes('SKU_MISS_1'));
+    assert.ok(modalBody.innerHTML.includes('SKU_UNLINKED'));
+
+    // Save SKU cost draft -> PUT /sku-costs -> refresh({ force: true })
+    mob.win.OmiHubSalesReport.setSkuCostDraft('SKU_MISS_1', '45000');
+    const skuSave = await mob.win.OmiHubSalesReport.saveMissingSkuCosts();
+    assert.equal(skuSave.ok, true);
+    const putSkuCall = mob.calls.find((c) => c.method === 'PUT' && c.path.includes('/sku-costs'));
+    assert.ok(putSkuCall);
+    assert.deepEqual(JSON.parse(JSON.stringify(putSkuCall!.body)), { items: [{ sku: 'SKU_MISS_1', costPrice: 45000 }] });
+
+    // Switch tab -> load operating-costs -> save -> refresh updates metric-ops-cost & cf-operating-costs
+    await mob.win.OmiHubSalesReport.setCostModalTab('operating-costs');
+    assert.ok(modalBody.innerHTML.includes('id="r35-op-packaging"'));
+    const opSave = await mob.win.OmiHubSalesReport.saveOperatingCostSettings({
+      packagingPerOrderVnd: 5000,
+      handlingPerOrderVnd: 0,
+      monthlyFixedCostVnd: 3000000,
+      monthlyAdsBudgetVnd: 0,
+      otherDailyCostVnd: 0,
+    });
+    assert.equal(opSave.ok, true);
+    assert.ok(mob.rootEl.innerHTML.includes('id="metric-ops-cost"'));
+    assert.ok(mob.rootEl.innerHTML.includes('715.000'));
+    await mob.win.OmiHubSalesReport.setMobileSection('cashflow');
+    assert.ok(mob.rootEl.innerHTML.includes('id="cf-operating-costs"'));
+    assert.ok(mob.rootEl.innerHTML.includes('715.000'));
+
+    // 3. Desktop renders #r35-btn-cost-settings and #profit-item-ops
+    const desk = createRichHarness(1366, 'ok');
+    await desk.win.OmiHubSalesReport.refresh();
+    assert.ok(desk.rootEl.innerHTML.includes('id="r35-btn-cost-settings"'));
+    assert.ok(desk.rootEl.innerHTML.includes('id="profit-item-ops"'));
+
+    // 4. Graceful fallback on pre-BE-deploy 404 and D1 quota 429
+    for (const errMode of ['404', '429'] as const) {
+      const fb = createRichHarness(390, errMode);
+      await fb.win.OmiHubSalesReport.refresh();
+      await fb.win.OmiHubSalesReport.openCostSettingsModal('missing-cogs');
+      const fbBody = fb.elementsById.get('r35-cost-settings-modal-body');
+      assert.ok(fbBody.innerHTML.includes('shv-fin-cost-notice is-warn'), `Fallback notice required on ${errMode}`);
+    }
+  });
 });

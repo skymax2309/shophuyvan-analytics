@@ -2189,4 +2189,367 @@ describe('R39 Finance Authority & Channel Sync Integration Suite', () => {
       }
     });
   });
+
+  // -------------------------------------------------------------------------
+  // 6. TC-3: Missing-COGS SKU Cost Entry & Operating Cost Settings
+  // -------------------------------------------------------------------------
+  describe('6. TC-3: Missing-COGS SKU Cost Entry & Operating Cost Settings', () => {
+    it('enforces RBAC (401/403), strict integer validation (400), and shop scope across TC-3 routes', async () => {
+      const rawDb = buildProductionNo0007Db();
+      try {
+        const d1 = createD1(rawDb);
+        const now = Date.now();
+        rawDb.exec(`
+          INSERT INTO shops(id, shop_id, channel, shop_name, auth_status, environment, created_at, updated_at) VALUES
+            ('sp_tc3_a', 'sp_tc3_a', 'shopee', 'Shop A', 'ACTIVE', 'live', ${now}, ${now}),
+            ('sp_tc3_b', 'sp_tc3_b', 'shopee', 'Shop B', 'ACTIVE', 'live', ${now}, ${now});
+          INSERT INTO orders(id, shop_id, order_sn, channel, status, warehouse_status, total_amount, currency, created_at, updated_at) VALUES
+            ('o_tc3_a', 'sp_tc3_a', 'SN_TC3_A', 'shopee', 'COMPLETED', 'DA_GIAO_HANG', 200000, 'VND', ${now}, ${now}),
+            ('o_tc3_b', 'sp_tc3_b', 'SN_TC3_B', 'shopee', 'COMPLETED', 'DA_GIAO_HANG', 300000, 'VND', ${now}, ${now});
+          INSERT INTO order_items(id, order_id, order_sn, sku, item_name, quantity, price, created_at) VALUES
+            ('oi_a', 'o_tc3_a', 'SN_TC3_A', 'SKU_SCOPE_A', 'Item A', 1, 200000, ${now}),
+            ('oi_b', 'o_tc3_b', 'SN_TC3_B', 'SKU_SCOPE_B', 'Item B', 1, 300000, ${now});
+        `);
+
+        const opToken = await issueToken('OPERATOR', ['sp_tc3_a'], 'op_tc3');
+        const adminToken = await issueToken('ADMIN', ['*'], 'admin_tc3');
+        const env = { DB: d1, OMIHUB_JWT_SECRET: JWT_SECRET, OMIHUB_MASTER_ENCRYPTION_KEY: MASTER_KEY };
+
+        // 401 unauthenticated
+        for (const [method, url] of [
+          ['GET', '/api/v1/analytics/operating-costs'],
+          ['PUT', '/api/v1/analytics/operating-costs'],
+          ['GET', '/api/v1/analytics/missing-cogs-skus?preset=7d'],
+          ['PUT', '/api/v1/analytics/sku-costs'],
+        ] as const) {
+          const r = await app.request(url, { method }, env);
+          assert.equal(r.status, 401, `${method} ${url} must require auth`);
+        }
+
+        // OPERATOR can read GET routes within allowedShopIds, but PUT routes return 403
+        const opGetOps = await app.request('/api/v1/analytics/operating-costs', {
+          headers: { Authorization: `Bearer ${opToken}` },
+        }, env);
+        assert.equal(opGetOps.status, 200);
+
+        const opMissing = await app.request('/api/v1/analytics/missing-cogs-skus?preset=7d', {
+          headers: { Authorization: `Bearer ${opToken}` },
+        }, env);
+        assert.equal(opMissing.status, 200);
+        const opMissingSkus = ((await opMissing.json()) as any).data.items.map((x: any) => x.targetSku);
+        assert.deepEqual(opMissingSkus, ['SKU_SCOPE_A'], 'OPERATOR must see only allowed shop SKUs');
+
+        const opPutOps = await app.request('/api/v1/analytics/operating-costs', {
+          method: 'PUT',
+          headers: { Authorization: `Bearer ${opToken}`, 'Content-Type': 'application/json' },
+          body: JSON.stringify({ packagingPerOrderVnd: 5000 }),
+        }, env);
+        assert.equal(opPutOps.status, 403);
+
+        const opPutSku = await app.request('/api/v1/analytics/sku-costs', {
+          method: 'PUT',
+          headers: { Authorization: `Bearer ${opToken}`, 'Content-Type': 'application/json' },
+          body: JSON.stringify({ items: [{ sku: 'SKU_SCOPE_A', costPrice: 10000 }] }),
+        }, env);
+        assert.equal(opPutSku.status, 403);
+
+        // ADMIN validation checks (malformed JSON, negative/float, empty/duplicate items)
+        const badJson = await app.request('/api/v1/analytics/operating-costs', {
+          method: 'PUT',
+          headers: { Authorization: `Bearer ${adminToken}`, 'Content-Type': 'application/json' },
+          body: '{bad',
+        }, env);
+        assert.equal(badJson.status, 400);
+
+        const negOp = await app.request('/api/v1/analytics/operating-costs', {
+          method: 'PUT',
+          headers: { Authorization: `Bearer ${adminToken}`, 'Content-Type': 'application/json' },
+          body: JSON.stringify({ packagingPerOrderVnd: -500 }),
+        }, env);
+        assert.equal(negOp.status, 400);
+
+        const floatOp = await app.request('/api/v1/analytics/operating-costs', {
+          method: 'PUT',
+          headers: { Authorization: `Bearer ${adminToken}`, 'Content-Type': 'application/json' },
+          body: JSON.stringify({ monthlyFixedCostVnd: 1234.5 }),
+        }, env);
+        assert.equal(floatOp.status, 400);
+
+        const emptySkus = await app.request('/api/v1/analytics/sku-costs', {
+          method: 'PUT',
+          headers: { Authorization: `Bearer ${adminToken}`, 'Content-Type': 'application/json' },
+          body: JSON.stringify({ items: [] }),
+        }, env);
+        assert.equal(emptySkus.status, 400);
+
+        const dupSkus = await app.request('/api/v1/analytics/sku-costs', {
+          method: 'PUT',
+          headers: { Authorization: `Bearer ${adminToken}`, 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            items: [
+              { sku: 'sku_dup', costPrice: 1000 },
+              { sku: 'SKU_DUP', costPrice: 2000 },
+            ],
+          }),
+        }, env);
+        assert.equal(dupSkus.status, 400);
+      } finally {
+        rawDb.close();
+      }
+    });
+
+    it('persists operating costs, deducts prorated operating total from estimatedNetProfitSubtotal, and preserves 0017 source strictness', async () => {
+      const rawDb = buildProductionNo0007Db();
+      try {
+        const d1 = createD1(rawDb);
+        const now = Date.now();
+        rawDb.exec(`
+          INSERT INTO shops(id, shop_id, channel, shop_name, auth_status, environment, created_at, updated_at)
+          VALUES ('sp_ops_1', 'sp_ops_1', 'shopee', 'Shop Ops', 'ACTIVE', 'live', ${now}, ${now});
+          INSERT INTO inventory(id, sku, product_name, stock_quantity, reserved_quantity, cost_price, selling_price, updated_at)
+          VALUES ('inv_ops_1', 'SKU_OPS_1', 'San pham Ops 1', 20, 0, 50000, 300000, ${now});
+          INSERT INTO orders(id, shop_id, order_sn, channel, status, warehouse_status, total_amount, currency, created_at, updated_at)
+          VALUES ('ord_ops_1', 'sp_ops_1', 'SN_OPS_1', 'shopee', 'COMPLETED', 'DA_GIAO_HANG', 300000, 'VND', ${now}, ${now});
+          INSERT INTO order_items(id, order_id, order_sn, sku, item_name, quantity, price, created_at)
+          VALUES ('oi_ops_1', 'ord_ops_1', 'SN_OPS_1', 'SKU_OPS_1', 'San pham Ops 1', 1, 300000, ${now});
+        `);
+
+        const analyticsSvc = new AnalyticsService();
+        await analyticsSvc.recordSourceFinanceObservation(d1, {
+          channel: 'shopee',
+          shopId: 'sp_ops_1',
+          orderSn: 'SN_OPS_1',
+          observationKind: 'SELLER_ESTIMATE',
+          sourceEventId: 'est_ops_1',
+          sourceDigest: 'c'.repeat(64),
+          sourceRef: 'shopee_estimate:sn_ops_1',
+          amountVnd: 250000,
+          observedAt: now,
+          expectedRevision: 0,
+          scopeShopIds: ['sp_ops_1'],
+        });
+
+        const adminToken = await issueToken('ADMIN', ['*'], 'owner_ops');
+        const env = { DB: d1, OMIHUB_JWT_SECRET: JWT_SECRET, OMIHUB_MASTER_ENCRYPTION_KEY: MASTER_KEY };
+
+        // Baseline before configuring operating costs: estimatedNetProfitSubtotal = 250,000 - 50,000 = 200,000
+        const ovBeforeRes = await app.request('/api/v1/analytics/overview?preset=7d', {
+          headers: { Authorization: `Bearer ${adminToken}` },
+        }, env);
+        assert.equal(ovBeforeRes.status, 200);
+        const ovBefore = ((await ovBeforeRes.json()) as any).data;
+        assert.equal(ovBefore.estimatedNetProfitSubtotal, 200000);
+        assert.equal(ovBefore.configuredOperatingCostsSubtotal, null);
+        assert.equal(ovBefore.effectiveOperatingCostsSubtotal, null);
+        assert.equal(ovBefore.operatingCosts, null);
+
+        // Save configured operating costs via PUT
+        const putRes = await app.request('/api/v1/analytics/operating-costs', {
+          method: 'PUT',
+          headers: { Authorization: `Bearer ${adminToken}`, 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            packagingPerOrderVnd: 5000,
+            handlingPerOrderVnd: 3000,
+            monthlyFixedCostVnd: 3000000,
+            monthlyAdsBudgetVnd: 1500000,
+            otherDailyCostVnd: 20000,
+          }),
+        }, env);
+        assert.equal(putRes.status, 200);
+        const putData = ((await putRes.json()) as any).data;
+        assert.equal(putData.packagingPerOrderVnd, 5000);
+        assert.equal(putData.monthlyFixedCostVnd, 3000000);
+        assert.equal(putData.updatedBy, 'owner_ops');
+
+        // Confirm audit_logs entry
+        const auditRow = rawDb
+          .prepare("SELECT action, operator_id FROM audit_logs WHERE action = 'FINANCE_OPERATING_COSTS_UPDATED' LIMIT 1")
+          .get() as any;
+        assert.ok(auditRow);
+        assert.equal(auditRow.operator_id, 'owner_ops');
+
+        // Readback GET /operating-costs
+        const getOpsRes = await app.request('/api/v1/analytics/operating-costs', {
+          headers: { Authorization: `Bearer ${adminToken}` },
+        }, env);
+        assert.equal(getOpsRes.status, 200);
+        const getOps = ((await getOpsRes.json()) as any).data;
+        assert.equal(getOps.handlingPerOrderVnd, 3000);
+        assert.equal(getOps.monthlyAdsBudgetVnd, 1500000);
+        assert.equal(getOps.otherDailyCostVnd, 20000);
+
+        // Overview + Cashflow reflect identical prorated 7d calculation:
+        // perOrder = (5000+3000)*1 = 8,000; fixed = round((4,500,000*7)/30) = 1,050,000; daily = 20,000*7 = 140,000; total = 1,198,000
+        const [ovAfterRes, cfAfterRes] = await Promise.all([
+          app.request('/api/v1/analytics/overview?preset=7d', { headers: { Authorization: `Bearer ${adminToken}` } }, env),
+          app.request('/api/v1/analytics/cashflow-breakdown?preset=7d', { headers: { Authorization: `Bearer ${adminToken}` } }, env),
+        ]);
+        assert.equal(ovAfterRes.status, 200);
+        assert.equal(cfAfterRes.status, 200);
+        const ovAfter = ((await ovAfterRes.json()) as any).data;
+        const cfAfter = ((await cfAfterRes.json()) as any).data;
+        for (const payload of [ovAfter, cfAfter]) {
+          assert.equal(payload.configuredOperatingCosts.periodDays, 7);
+          assert.equal(payload.configuredOperatingCosts.activeOrdersCount, 1);
+          assert.equal(payload.configuredOperatingCosts.perOrderVnd, 8000);
+          assert.equal(payload.configuredOperatingCosts.fixedAllocatedVnd, 1050000);
+          assert.equal(payload.configuredOperatingCosts.dailyOtherVnd, 140000);
+          assert.equal(payload.configuredOperatingCostsSubtotal, 1198000);
+          assert.equal(payload.effectiveOperatingCostsSubtotal, 1198000);
+          assert.equal(payload.estimatedNetProfitSubtotal, 200000 - 1198000);
+          // Strict 0017 source fields untouched
+          assert.equal(payload.operatingCosts, null);
+          assert.equal(payload.operatingCostsSubtotal, null);
+          assert.equal(payload.actualProfitSubtotal, null);
+          assert.equal(payload.netProfit, null);
+        }
+      } finally {
+        rawDb.close();
+      }
+    });
+
+    it('no-0007 missing-cogs-skus uses idx_order_items_order, resolves mappings, and PUT /sku-costs updates only cost_price without phantom SKUs or stock mutations', async () => {
+      const no0007Db = buildProductionNo0007Db();
+      try {
+        const now = Date.now();
+        no0007Db.exec(`
+          INSERT INTO shops(id, shop_id, channel, shop_name, auth_status, environment, created_at, updated_at) VALUES
+            ('sp_c1', 'sp_c1', 'shopee', 'Shopee C1', 'ACTIVE', 'live', ${now}, ${now}),
+            ('tt_c1', 'tt_c1', 'tiktok', 'TikTok C1', 'ACTIVE', 'live', ${now}, ${now});
+          INSERT INTO inventory(id, sku, product_name, stock_quantity, reserved_quantity, cost_price, selling_price, updated_at) VALUES
+            ('inv_c_mapped', 'MASTER_COST_0', 'Hop dung my pham', 55, 4, 0, 120000, ${now - 10000}),
+            ('inv_c_direct', 'SKU_ZERO_COST', 'Chao chong dinh', 32, 2, 0, 220000, ${now - 10000}),
+            ('inv_c_priced', 'SKU_HAS_COST', 'Ke de do', 10, 0, 35000, 90000, ${now - 10000});
+          INSERT INTO inventory_products(id, sku, variant_name, status, unit_price, cost_price, updated_at) VALUES
+            ('ip_mapped', 'MASTER_COST_0', 'Hop dung my pham', 'ACTIVE', 120000, 0, ${now - 10000}),
+            ('ip_direct', 'SKU_ZERO_COST', 'Chao chong dinh', 'ACTIVE', 220000, 0, ${now - 10000});
+          INSERT INTO sku_channel_mappings(id, tenant_id, master_sku, shop_id, channel, external_item_id, external_sku, auto_sync_stock, ratio, updated_at)
+          VALUES ('map_tt_1', 'default', 'MASTER_COST_0', 'tt_c1', 'tiktok', 'item_tt_1', 'EXT_TT_MAPPED', 1, 1, ${now});
+          INSERT INTO orders(id, shop_id, order_sn, channel, status, warehouse_status, total_amount, currency, created_at, updated_at) VALUES
+            ('o_m1', 'tt_c1', 'TT_M1', 'tiktok', 'COMPLETED', 'DA_GIAO_HANG', 240000, 'VND', ${now}, ${now}),
+            ('o_m2', 'tt_c1', 'TT_M2', 'tiktok', 'READY_TO_SHIP', 'CHO_DONG_GOI', 120000, 'VND', ${now}, ${now}),
+            ('o_d1', 'sp_c1', 'SP_D1', 'shopee', 'COMPLETED', 'DA_GIAO_HANG', 220000, 'VND', ${now}, ${now}),
+            ('o_p1', 'sp_c1', 'SP_P1', 'shopee', 'COMPLETED', 'DA_GIAO_HANG', 90000, 'VND', ${now}, ${now}),
+            ('o_u1', 'sp_c1', 'SP_U1', 'shopee', 'READY_TO_SHIP', 'CHO_DONG_GOI', 150000, 'VND', ${now}, ${now});
+          INSERT INTO order_items(id, order_id, order_sn, sku, item_name, quantity, price, created_at) VALUES
+            ('oi_m1', 'o_m1', 'TT_M1', 'EXT_TT_MAPPED', 'Hop My Pham TT', 2, 120000, ${now}),
+            ('oi_m2', 'o_m2', 'TT_M2', 'EXT_TT_MAPPED', 'Hop My Pham TT', 1, 120000, ${now}),
+            ('oi_d1', 'o_d1', 'SP_D1', 'SKU_ZERO_COST', 'Chao SP', 1, 220000, ${now}),
+            ('oi_p1', 'o_p1', 'SP_P1', 'SKU_HAS_COST', 'Ke SP', 1, 90000, ${now}),
+            ('oi_u1', 'o_u1', 'SP_U1', 'SKU_UNLINKED_EXT', 'Chua lien ket kho', 4, 37500, ${now});
+        `);
+        no0007Db.exec('ANALYZE;');
+
+        const rawD1 = createD1(no0007Db);
+        const capturedSql: string[] = [];
+        const wrapStmt = (stmt: any, sql: string): any => ({
+          bind(...args: unknown[]) {
+            return wrapStmt(stmt.bind(...args), sql);
+          },
+          first: () => {
+            capturedSql.push(sql);
+            return stmt.first();
+          },
+          all: () => {
+            capturedSql.push(sql);
+            return stmt.all();
+          },
+          run: () => {
+            capturedSql.push(sql);
+            return stmt.run();
+          },
+        });
+        const spiedD1: any = {
+          prepare: (sql: string) => wrapStmt(rawD1.prepare(sql), sql),
+          batch: (rawD1 as any).batch.bind(rawD1),
+        };
+
+        const adminToken = await issueToken('ADMIN', ['*'], 'owner_sku_costs');
+        const env = { DB: spiedD1, OMIHUB_JWT_SECRET: JWT_SECRET, OMIHUB_MASTER_ENCRYPTION_KEY: MASTER_KEY };
+
+        // 1. Missing COGS list resolves mapping + ranks in-inventory missing SKUs by orderCount DESC
+        const missRes = await app.request('/api/v1/analytics/missing-cogs-skus?preset=7d', {
+          headers: { Authorization: `Bearer ${adminToken}` },
+        }, env);
+        assert.equal(missRes.status, 200);
+        const missData = ((await missRes.json()) as any).data;
+        assert.equal(missData.summary.totalDistinctSkus, 4);
+        assert.equal(missData.summary.missingCostSkusCount, 3);
+        assert.equal(missData.summary.inInventoryMissingCount, 2);
+        assert.equal(missData.summary.unlinkedOrderSkusCount, 1);
+        assert.deepEqual(
+          missData.items.map((x: any) => x.targetSku),
+          ['MASTER_COST_0', 'SKU_ZERO_COST', 'SKU_UNLINKED_EXT']
+        );
+        assert.equal(missData.items[0].orderCount, 2);
+        assert.equal(missData.items[0].totalQty, 3);
+        assert.equal(missData.items[0].inventoryExists, true);
+        assert.equal(missData.items[2].inventoryExists, false);
+
+        // Verify EXPLAIN QUERY PLAN on no-0007 DB uses idx_order_items_order with zero SCAN oi / AUTOMATIC
+        const missSql = capturedSql.find((q) => q.includes('WITH scoped_orders AS MATERIALIZED'));
+        assert.ok(missSql);
+        const bindCount = (missSql.match(/\?/g) || []).length;
+        const planText = no0007Db
+          .prepare(`EXPLAIN QUERY PLAN ${missSql}`)
+          .all(...Array(bindCount).fill(1))
+          .map((r: any) => String(r.detail || ''))
+          .join(' | ');
+        assert.match(planText, /idx_order_items_order/i, `no-0007 missing-cogs plan: ${planText}`);
+        assert.doesNotMatch(planText, /SCAN oi\b/i, `Must NOT scan order_items: ${planText}`);
+        assert.doesNotMatch(planText, /AUTOMATIC/i, `Must NOT trigger AUTOMATIC partial index: ${planText}`);
+
+        // 2. Batch update cost_price via PUT /sku-costs (includes 1 phantom SKU to verify no phantom creation)
+        const putSkuRes = await app.request('/api/v1/analytics/sku-costs', {
+          method: 'PUT',
+          headers: { Authorization: `Bearer ${adminToken}`, 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            items: [
+              { sku: 'master_cost_0', costPrice: 40000 },
+              { sku: 'SKU_ZERO_COST', costPrice: 110000 },
+              { sku: 'SKU_UNLINKED_EXT', costPrice: 15000 },
+            ],
+          }),
+        }, env);
+        assert.equal(putSkuRes.status, 200);
+        const putSkuData = ((await putSkuRes.json()) as any).data;
+        assert.equal(putSkuData.updatedCount, 2);
+        assert.deepEqual(putSkuData.skippedNotInInventory, ['SKU_UNLINKED_EXT']);
+
+        // Stock/reserved MUST stay intact; phantom SKU MUST NOT exist; cost_price synced to inventory & inventory_products
+        const invCount = (no0007Db.prepare('SELECT COUNT(*) AS cnt FROM inventory').get() as any).cnt;
+        assert.equal(invCount, 3, 'PUT /sku-costs must never insert phantom inventory SKUs');
+        const invMapped = no0007Db
+          .prepare("SELECT cost_price, stock_quantity, reserved_quantity FROM inventory WHERE sku = 'MASTER_COST_0'")
+          .get() as any;
+        assert.equal(invMapped.cost_price, 40000);
+        assert.equal(invMapped.stock_quantity, 55);
+        assert.equal(invMapped.reserved_quantity, 4);
+        const ipMapped = no0007Db
+          .prepare("SELECT cost_price FROM inventory_products WHERE sku = 'MASTER_COST_0'")
+          .get() as any;
+        assert.equal(ipMapped.cost_price, 40000);
+
+        // 3. Re-querying missing-cogs-skus & overview reflects newly saved catalog COGS immediately
+        const missAfter = ((await (await app.request('/api/v1/analytics/missing-cogs-skus?preset=7d', {
+          headers: { Authorization: `Bearer ${adminToken}` },
+        }, env)).json()) as any).data;
+        assert.equal(missAfter.summary.missingCostSkusCount, 1);
+        assert.equal(missAfter.summary.inInventoryMissingCount, 0);
+        assert.deepEqual(missAfter.items.map((x: any) => x.targetSku), ['SKU_UNLINKED_EXT']);
+
+        const ovRes = await app.request('/api/v1/analytics/overview?preset=7d', {
+          headers: { Authorization: `Bearer ${adminToken}` },
+        }, env);
+        assert.equal(ovRes.status, 200);
+        const ovData = ((await ovRes.json()) as any).data;
+        // 3*40,000 + 1*110,000 + 1*35,000 = 265,000 across 4 of 5 orders
+        assert.equal(ovData.catalogCogsSubtotal, 265000);
+        assert.equal(ovData.catalogCogsCount, 4);
+        assert.equal(ovData.missingCatalogCogsCount, 1);
+      } finally {
+        no0007Db.close();
+      }
+    });
+  });
 });

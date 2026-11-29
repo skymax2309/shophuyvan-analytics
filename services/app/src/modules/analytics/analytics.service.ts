@@ -529,6 +529,136 @@ export interface StaffPackingRow {
   readonly lastPackedAt: number | null;
 }
 
+export interface FinanceOperatingCostConfig {
+  readonly packagingPerOrderVnd: number;
+  readonly handlingPerOrderVnd: number;
+  readonly monthlyFixedCostVnd: number;
+  readonly monthlyAdsBudgetVnd: number;
+  readonly otherDailyCostVnd: number;
+  readonly updatedAt: number | null;
+  readonly updatedBy: string | null;
+}
+
+export interface ComputedOperatingCostsSummary {
+  readonly config: FinanceOperatingCostConfig;
+  readonly hasConfiguredCosts: boolean;
+  readonly periodDays: number;
+  readonly activeOrdersCount: number;
+  readonly perOrderVnd: number;
+  readonly fixedAllocatedVnd: number;
+  readonly dailyOtherVnd: number;
+  readonly totalVnd: number;
+}
+
+export interface MissingCogsSkuItem {
+  readonly targetSku: string;
+  readonly productName: string;
+  readonly inventoryExists: boolean;
+  readonly costPrice: number | null;
+  readonly sellingPrice: number | null;
+  readonly stockQuantity: number | null;
+  readonly orderCount: number;
+  readonly totalQty: number;
+  readonly channels: ReadonlyArray<string>;
+  readonly sampleOrderSkus: ReadonlyArray<string>;
+}
+
+export interface MissingCogsSkusResult {
+  readonly range: ResolvedRange;
+  readonly includeAll: boolean;
+  readonly search: string;
+  readonly summary: {
+    readonly totalDistinctSkus: number;
+    readonly missingCostSkusCount: number;
+    readonly inInventoryMissingCount: number;
+    readonly unlinkedOrderSkusCount: number;
+  };
+  readonly items: ReadonlyArray<MissingCogsSkuItem>;
+}
+
+export interface SkuCostUpdateInput {
+  readonly sku: string;
+  readonly costPrice: number;
+}
+
+export interface SkuCostUpdateResult {
+  readonly updatedCount: number;
+  readonly skippedNotInInventory: ReadonlyArray<string>;
+  readonly items: ReadonlyArray<{
+    readonly sku: string;
+    readonly previousCostPrice: number;
+    readonly costPrice: number;
+    readonly updatedAt: number;
+  }>;
+}
+
+const OPERATING_COSTS_SETTING_KEY = 'finance_operating_costs_config_v1';
+const MAX_OPERATING_COST_VND = 10_000_000_000;
+const MAX_SKU_COST_VND = 1_000_000_000;
+const OPERATING_COST_CACHE_TTL_MS = 60_000;
+let operatingCostCacheVersion = 0;
+const operatingCostConfigCache = new WeakMap<
+  object,
+  { version: number; config: FinanceOperatingCostConfig; expiresAt: number }
+>();
+
+function defaultOperatingCostConfig(): FinanceOperatingCostConfig {
+  return {
+    packagingPerOrderVnd: 0,
+    handlingPerOrderVnd: 0,
+    monthlyFixedCostVnd: 0,
+    monthlyAdsBudgetVnd: 0,
+    otherDailyCostVnd: 0,
+    updatedAt: null,
+    updatedBy: null,
+  };
+}
+
+function parseOperatingCostField(raw: unknown, field: string): number {
+  if (raw === undefined || raw === null || raw === '') return 0;
+  const num = typeof raw === 'number' ? raw : typeof raw === 'string' ? Number(raw.trim()) : NaN;
+  if (!Number.isSafeInteger(num) || num < 0 || num > MAX_OPERATING_COST_VND) {
+    throw new AnalyticsError(
+      'INVALID_OPERATING_COST_CONFIG',
+      400,
+      `${field} must be an integer between 0 and ${MAX_OPERATING_COST_VND}.`
+    );
+  }
+  return num;
+}
+
+function computeConfiguredOperatingCosts(
+  config: FinanceOperatingCostConfig,
+  range: ResolvedRange,
+  activeOrdersCount: number,
+  tab: SettlementTab
+): ComputedOperatingCostsSummary {
+  const periodDays = Math.max(1, Math.round((range.toEpochMsExclusive - range.fromEpochMs) / DAY_MS));
+  const hasConfiguredCosts =
+    config.packagingPerOrderVnd > 0 ||
+    config.handlingPerOrderVnd > 0 ||
+    config.monthlyFixedCostVnd > 0 ||
+    config.monthlyAdsBudgetVnd > 0 ||
+    config.otherDailyCostVnd > 0;
+  const active = tab === 'CANCELLED' ? 0 : Math.max(0, activeOrdersCount);
+  const includeOverhead = tab !== 'CANCELLED';
+  const perOrderVnd = (config.packagingPerOrderVnd + config.handlingPerOrderVnd) * active;
+  const fixedAllocatedVnd = includeOverhead
+    ? Math.round(((config.monthlyFixedCostVnd + config.monthlyAdsBudgetVnd) * periodDays) / 30)
+    : 0;
+  const dailyOtherVnd = includeOverhead ? config.otherDailyCostVnd * periodDays : 0;
+  return {
+    config,
+    hasConfiguredCosts,
+    periodDays,
+    activeOrdersCount: active,
+    perOrderVnd,
+    fixedAllocatedVnd,
+    dailyOtherVnd,
+    totalVnd: perOrderVnd + fixedAllocatedVnd + dailyOtherVnd,
+  };
+}
+
 const orderItemsOrderSnIndexCache = new WeakMap<object, boolean>();
 
 async function hasOrderItemsOrderSnIndex(db: any): Promise<boolean> {
@@ -580,6 +710,7 @@ export class AnalyticsService {
       this.memoryCache.delete(this.buildCacheKey(shopId));
     }
     this.reportCache.clear();
+    operatingCostCacheVersion++;
   }
 
   /**
@@ -737,6 +868,460 @@ export class AnalyticsService {
     } catch {
       return null;
     }
+  }
+
+  /** Reads Owner-configured packaging, fixed, ads & daily operating cost settings with 60s isolate cache. */
+  async getOperatingCostConfig(
+    db: any,
+    opts: { readonly bypassCache?: boolean } = {}
+  ): Promise<FinanceOperatingCostConfig> {
+    const canCache = Boolean(db && typeof db === 'object');
+    const now = Date.now();
+    if (canCache && !opts.bypassCache) {
+      const hit = operatingCostConfigCache.get(db);
+      if (hit && hit.version === operatingCostCacheVersion && hit.expiresAt > now) {
+        return { ...hit.config };
+      }
+    }
+    let config = defaultOperatingCostConfig();
+    try {
+      const row = await db
+        .prepare('SELECT value, updated_at FROM system_auth_settings WHERE key = ? LIMIT 1')
+        .bind(OPERATING_COSTS_SETTING_KEY)
+        .first<{ value?: string; updated_at?: number }>();
+      if (row && typeof row.value === 'string' && row.value.trim()) {
+        const parsed = JSON.parse(row.value) as Record<string, unknown>;
+        const safeNonNeg = (v: unknown) => {
+          const n = Number(v);
+          return Number.isSafeInteger(n) && n >= 0 && n <= MAX_OPERATING_COST_VND ? n : 0;
+        };
+        config = {
+          packagingPerOrderVnd: safeNonNeg(parsed.packagingPerOrderVnd),
+          handlingPerOrderVnd: safeNonNeg(parsed.handlingPerOrderVnd),
+          monthlyFixedCostVnd: safeNonNeg(parsed.monthlyFixedCostVnd),
+          monthlyAdsBudgetVnd: safeNonNeg(parsed.monthlyAdsBudgetVnd),
+          otherDailyCostVnd: safeNonNeg(parsed.otherDailyCostVnd),
+          updatedAt: Number.isSafeInteger(Number(row.updated_at)) ? Number(row.updated_at) : null,
+          updatedBy: typeof parsed.updatedBy === 'string' && parsed.updatedBy.trim() ? parsed.updatedBy.trim() : null,
+        };
+      }
+    } catch {
+      return config;
+    }
+    if (canCache) {
+      operatingCostConfigCache.set(db, {
+        version: operatingCostCacheVersion,
+        config,
+        expiresAt: now + OPERATING_COST_CACHE_TTL_MS,
+      });
+    }
+    return { ...config };
+  }
+
+  /** Persists validated integer-VND operating cost settings in system_auth_settings and clears caches. */
+  async saveOperatingCostConfig(
+    db: any,
+    input: Record<string, unknown>,
+    actorId: string
+  ): Promise<FinanceOperatingCostConfig> {
+    if (!input || typeof input !== 'object' || Array.isArray(input)) {
+      throw new AnalyticsError('INVALID_OPERATING_COST_CONFIG', 400, 'Operating cost payload must be an object.');
+    }
+    const now = Date.now();
+    const actor = typeof actorId === 'string' && actorId.trim() ? actorId.trim().slice(0, 128) : 'admin';
+    const saved: FinanceOperatingCostConfig = {
+      packagingPerOrderVnd: parseOperatingCostField(input.packagingPerOrderVnd, 'packagingPerOrderVnd'),
+      handlingPerOrderVnd: parseOperatingCostField(input.handlingPerOrderVnd, 'handlingPerOrderVnd'),
+      monthlyFixedCostVnd: parseOperatingCostField(input.monthlyFixedCostVnd, 'monthlyFixedCostVnd'),
+      monthlyAdsBudgetVnd: parseOperatingCostField(input.monthlyAdsBudgetVnd, 'monthlyAdsBudgetVnd'),
+      otherDailyCostVnd: parseOperatingCostField(input.otherDailyCostVnd, 'otherDailyCostVnd'),
+      updatedAt: now,
+      updatedBy: actor,
+    };
+    const payload = JSON.stringify({
+      packagingPerOrderVnd: saved.packagingPerOrderVnd,
+      handlingPerOrderVnd: saved.handlingPerOrderVnd,
+      monthlyFixedCostVnd: saved.monthlyFixedCostVnd,
+      monthlyAdsBudgetVnd: saved.monthlyAdsBudgetVnd,
+      otherDailyCostVnd: saved.otherDailyCostVnd,
+      updatedBy: actor,
+    });
+    try {
+      await db
+        .prepare(
+          `INSERT INTO system_auth_settings (key, value, updated_at)
+           VALUES (?, ?, ?)
+           ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at`
+        )
+        .bind(OPERATING_COSTS_SETTING_KEY, payload, now)
+        .run();
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      if (/no such table: (?:main\.)?system_auth_settings/i.test(msg)) {
+        throw new AnalyticsError('MIGRATION_0010_REQUIRED', 503, 'system_auth_settings requires migration 0010.');
+      }
+      throw err;
+    }
+    try {
+      await db
+        .prepare(
+          `INSERT INTO audit_logs (id, operator_id, action, target_type, target_id, description, created_at)
+           VALUES (?, ?, 'FINANCE_OPERATING_COSTS_UPDATED', 'FINANCE_CONFIG', ?, ?, ?)`
+        )
+        .bind(
+          `fin_ops_${now}_${Math.random().toString(36).slice(2, 8)}`,
+          actor,
+          OPERATING_COSTS_SETTING_KEY,
+          payload,
+          now
+        )
+        .run();
+    } catch {
+      // Audit table may be absent in minimal fixtures
+    }
+    if (db && typeof db === 'object') {
+      operatingCostConfigCache.delete(db);
+    }
+    this.invalidateCache();
+    return saved;
+  }
+
+  /** Lists order-cohort SKUs missing inventory cost_price (no-0007 indexed CTE + catalog mapping resolution). */
+  async getMissingCogsSkus(
+    db: any,
+    params: ReportParams & { readonly search?: string; readonly includeAll?: boolean; readonly limit?: number } = {
+      scopeShopIds: null,
+    }
+  ): Promise<MissingCogsSkusResult> {
+    const range = resolveVietnamRange(params, params.now);
+    const scopeSql = buildScopeSql('o', params);
+    const includeAll = Boolean(params.includeAll);
+    const search = typeof params.search === 'string' ? params.search.trim().slice(0, 64) : '';
+    const searchNorm = search.toUpperCase();
+    const limit = Math.min(100, Math.max(1, Number.isInteger(params.limit) ? Number(params.limit) : 50));
+
+    if (scopeSql.empty) {
+      return {
+        range,
+        includeAll,
+        search,
+        summary: {
+          totalDistinctSkus: 0,
+          missingCostSkusCount: 0,
+          inInventoryMissingCount: 0,
+          unlinkedOrderSkusCount: 0,
+        },
+        items: [],
+      };
+    }
+
+    const excludedStatuses = Array.from(NON_FULFILLMENT_STATUSES);
+    const scopeWhere = scopeSql.clauses.length > 0 ? ` AND ${scopeSql.clauses.join(' AND ')}` : '';
+    const aggRows =
+      (
+        await db
+          .prepare(
+            `WITH scoped_orders AS MATERIALIZED (
+               SELECT o.id, o.shop_id, o.channel
+               FROM orders o
+               WHERE o.created_at >= ? AND o.created_at < ?
+                 AND o.status NOT IN (${placeholders(excludedStatuses.length)})${scopeWhere}
+               ORDER BY o.created_at DESC
+               LIMIT 2000
+             )
+             SELECT o.shop_id, o.channel, oi.sku, MAX(oi.item_name) AS item_name,
+                    COUNT(DISTINCT o.id) AS order_count,
+                    SUM(CASE WHEN oi.quantity > 0 THEN oi.quantity ELSE 1 END) AS total_qty
+             FROM scoped_orders o
+             CROSS JOIN order_items oi ON oi.order_id = o.id
+             WHERE oi.sku IS NOT NULL AND TRIM(oi.sku) != ''
+             GROUP BY o.shop_id, o.channel, oi.sku`
+          )
+          .bind(range.fromEpochMs, range.toEpochMsExclusive, ...excludedStatuses, ...scopeSql.binds)
+          .all()
+      )?.results ?? [];
+
+    const invRows =
+      (await db.prepare('SELECT sku, product_name, cost_price, selling_price, stock_quantity FROM inventory').all())
+        ?.results ?? [];
+    const invByNormSku = new Map<
+      string,
+      { sku: string; productName: string; costPrice: number; sellingPrice: number; stockQuantity: number }
+    >();
+    for (const inv of invRows) {
+      const rawSku = String(inv?.sku || '').trim();
+      const norm = rawSku.toUpperCase();
+      if (!norm) continue;
+      invByNormSku.set(norm, {
+        sku: rawSku,
+        productName: String(inv?.product_name || rawSku),
+        costPrice: Math.max(0, Math.round(Number(inv?.cost_price ?? 0))),
+        sellingPrice: Math.max(0, Math.round(Number(inv?.selling_price ?? 0))),
+        stockQuantity: Math.round(Number(inv?.stock_quantity ?? 0)),
+      });
+    }
+
+    const shopIds = Array.from(new Set(aggRows.map((r: any) => String(r?.shop_id || '').trim()).filter(Boolean)));
+    const mapByShopExt = new Map<string, string>();
+    if (shopIds.length > 0) {
+      try {
+        const mapRows =
+          (
+            await db
+              .prepare(
+                'SELECT shop_id, external_sku, master_sku FROM sku_channel_mappings WHERE shop_id IN (SELECT value FROM json_each(?))'
+              )
+              .bind(JSON.stringify(shopIds))
+              .all()
+          )?.results ?? [];
+        for (const m of mapRows) {
+          const sid = String(m?.shop_id || '').trim();
+          const ext = String(m?.external_sku || '').trim().toUpperCase();
+          const master = String(m?.master_sku || '').trim().toUpperCase();
+          if (sid && ext && master) {
+            mapByShopExt.set(`${sid}::${ext}`, master);
+          }
+        }
+      } catch {
+        // Optional table in minimal fixtures
+      }
+    }
+
+    const grouped = new Map<
+      string,
+      {
+        targetSku: string;
+        productName: string;
+        inventoryExists: boolean;
+        costPrice: number | null;
+        sellingPrice: number | null;
+        stockQuantity: number | null;
+        orderCount: number;
+        totalQty: number;
+        channels: Set<string>;
+        sampleOrderSkus: Set<string>;
+      }
+    >();
+
+    for (const row of aggRows) {
+      const shopId = String(row?.shop_id || '').trim();
+      const channel = String(row?.channel || '').trim().toLowerCase();
+      const rawOrderSku = String(row?.sku || '').trim();
+      const normOrderSku = rawOrderSku.toUpperCase();
+      if (!normOrderSku) continue;
+      const mappedMaster = mapByShopExt.get(`${shopId}::${normOrderSku}`);
+      const resolvedNorm =
+        mappedMaster && invByNormSku.has(mappedMaster)
+          ? mappedMaster
+          : invByNormSku.has(normOrderSku)
+            ? normOrderSku
+            : mappedMaster || normOrderSku;
+      const inv = invByNormSku.get(resolvedNorm);
+      const groupKey = inv ? inv.sku.toUpperCase() : resolvedNorm;
+      const existing = grouped.get(groupKey);
+      const orderCount = Math.max(0, Math.round(Number(row?.order_count ?? 0)));
+      const totalQty = Math.max(0, Math.round(Number(row?.total_qty ?? 0)));
+      const itemName = String(row?.item_name || '').trim();
+
+      if (existing) {
+        existing.orderCount += orderCount;
+        existing.totalQty += totalQty;
+        if (channel) existing.channels.add(channel);
+        if (rawOrderSku) existing.sampleOrderSkus.add(rawOrderSku);
+        if (!existing.inventoryExists && itemName && existing.productName === existing.targetSku) {
+          existing.productName = itemName;
+        }
+      } else {
+        grouped.set(groupKey, {
+          targetSku: inv ? inv.sku : resolvedNorm,
+          productName: inv ? inv.productName : itemName || rawOrderSku,
+          inventoryExists: Boolean(inv),
+          costPrice: inv ? inv.costPrice : null,
+          sellingPrice: inv ? inv.sellingPrice : null,
+          stockQuantity: inv ? inv.stockQuantity : null,
+          orderCount,
+          totalQty,
+          channels: new Set(channel ? [channel] : []),
+          sampleOrderSkus: new Set(rawOrderSku ? [rawOrderSku] : []),
+        });
+      }
+    }
+
+    const allEntries: MissingCogsSkuItem[] = [...grouped.values()].map((g) => ({
+      targetSku: g.targetSku,
+      productName: g.productName,
+      inventoryExists: g.inventoryExists,
+      costPrice: g.costPrice,
+      sellingPrice: g.sellingPrice,
+      stockQuantity: g.stockQuantity,
+      orderCount: g.orderCount,
+      totalQty: g.totalQty,
+      channels: [...g.channels].sort(),
+      sampleOrderSkus: [...g.sampleOrderSkus].slice(0, 5),
+    }));
+
+    const missingEntries = allEntries.filter((it) => !it.inventoryExists || !it.costPrice || it.costPrice <= 0);
+    const inInventoryMissingCount = missingEntries.filter((it) => it.inventoryExists).length;
+    const unlinkedOrderSkusCount = missingEntries.filter((it) => !it.inventoryExists).length;
+
+    let visible = includeAll ? allEntries : missingEntries;
+    if (searchNorm) {
+      visible = visible.filter(
+        (it) =>
+          it.targetSku.toUpperCase().includes(searchNorm) ||
+          it.productName.toUpperCase().includes(searchNorm) ||
+          it.sampleOrderSkus.some((s) => s.toUpperCase().includes(searchNorm))
+      );
+    }
+    visible.sort((a, b) => {
+      if (a.inventoryExists !== b.inventoryExists) return a.inventoryExists ? -1 : 1;
+      if (b.orderCount !== a.orderCount) return b.orderCount - a.orderCount;
+      if (b.totalQty !== a.totalQty) return b.totalQty - a.totalQty;
+      return a.targetSku.localeCompare(b.targetSku);
+    });
+
+    return {
+      range,
+      includeAll,
+      search,
+      summary: {
+        totalDistinctSkus: allEntries.length,
+        missingCostSkusCount: missingEntries.length,
+        inInventoryMissingCount,
+        unlinkedOrderSkusCount,
+      },
+      items: visible.slice(0, limit),
+    };
+  }
+
+  /** Updates cost_price on existing inventory rows only (never creates phantom SKUs or mutates stock). */
+  async batchUpdateSkuCostPrices(
+    db: any,
+    rawItems: unknown,
+    actorId: string
+  ): Promise<SkuCostUpdateResult> {
+    if (!Array.isArray(rawItems) || rawItems.length === 0 || rawItems.length > 50) {
+      throw new AnalyticsError('INVALID_SKU_COST_PAYLOAD', 400, 'items must contain between 1 and 50 SKU entries.');
+    }
+    const seen = new Set<string>();
+    const normalized: Array<{ normSku: string; rawSku: string; costPrice: number }> = [];
+    for (const entry of rawItems) {
+      if (!entry || typeof entry !== 'object') {
+        throw new AnalyticsError('INVALID_SKU_COST_PAYLOAD', 400, 'Each SKU cost item must be an object.');
+      }
+      const rawSku = typeof (entry as any).sku === 'string' ? (entry as any).sku.trim() : '';
+      if (!rawSku || rawSku.length > 128 || /[\x00-\x1f]/.test(rawSku)) {
+        throw new AnalyticsError('INVALID_SKU_COST_PAYLOAD', 400, 'Invalid SKU string.');
+      }
+      const normSku = rawSku.toUpperCase();
+      if (seen.has(normSku)) {
+        throw new AnalyticsError('INVALID_SKU_COST_PAYLOAD', 400, `Duplicate SKU in request: ${rawSku}`);
+      }
+      const cp = Number((entry as any).costPrice);
+      if (!Number.isSafeInteger(cp) || cp < 0 || cp > MAX_SKU_COST_VND) {
+        throw new AnalyticsError(
+          'INVALID_SKU_COST_PAYLOAD',
+          400,
+          `costPrice for ${rawSku} must be an integer between 0 and ${MAX_SKU_COST_VND}.`
+        );
+      }
+      seen.add(normSku);
+      normalized.push({ normSku, rawSku, costPrice: cp });
+    }
+
+    const existingRows =
+      (
+        await db
+          .prepare('SELECT id, sku, cost_price FROM inventory WHERE UPPER(TRIM(sku)) IN (SELECT value FROM json_each(?))')
+          .bind(JSON.stringify(normalized.map((n) => n.normSku)))
+          .all()
+      )?.results ?? [];
+    const byNorm = new Map<string, { id: string; sku: string; previousCostPrice: number }>();
+    for (const r of existingRows) {
+      const sku = String(r?.sku || '').trim();
+      const norm = sku.toUpperCase();
+      if (norm && r?.id) {
+        byNorm.set(norm, {
+          id: String(r.id),
+          sku,
+          previousCostPrice: Math.max(0, Math.round(Number(r?.cost_price ?? 0))),
+        });
+      }
+    }
+
+    const now = Date.now();
+    const actor = typeof actorId === 'string' && actorId.trim() ? actorId.trim().slice(0, 128) : 'admin';
+    const skippedNotInInventory: string[] = [];
+    const updates: Array<{ id: string; sku: string; previousCostPrice: number; costPrice: number; updatedAt: number }> = [];
+
+    for (const item of normalized) {
+      const match = byNorm.get(item.normSku);
+      if (!match) {
+        skippedNotInInventory.push(item.rawSku);
+        continue;
+      }
+      updates.push({
+        id: match.id,
+        sku: match.sku,
+        previousCostPrice: match.previousCostPrice,
+        costPrice: item.costPrice,
+        updatedAt: now,
+      });
+    }
+
+    if (updates.length > 0) {
+      const stmts = updates.map((u) =>
+        db.prepare('UPDATE inventory SET cost_price = ?, updated_at = ? WHERE id = ?').bind(u.costPrice, u.updatedAt, u.id)
+      );
+      if (typeof db.batch === 'function') {
+        await db.batch(stmts);
+      } else {
+        for (const s of stmts) await s.run();
+      }
+      try {
+        const prodStmts = updates.map((u) =>
+          db
+            .prepare('UPDATE inventory_products SET cost_price = ?, updated_at = ? WHERE UPPER(TRIM(sku)) = ?')
+            .bind(u.costPrice, u.updatedAt, u.sku.toUpperCase())
+        );
+        if (typeof db.batch === 'function') {
+          await db.batch(prodStmts);
+        } else {
+          for (const ps of prodStmts) await ps.run();
+        }
+      } catch {
+        // Optional companion table in minimal test DBs
+      }
+      try {
+        await db
+          .prepare(
+            `INSERT INTO audit_logs (id, operator_id, action, target_type, target_id, description, created_at)
+             VALUES (?, ?, 'FINANCE_SKU_COST_UPDATED', 'INVENTORY', ?, ?, ?)`
+          )
+          .bind(
+            `fin_cogs_${now}_${Math.random().toString(36).slice(2, 8)}`,
+            actor,
+            updates.map((u) => u.sku).slice(0, 5).join(','),
+            JSON.stringify(updates.map((u) => ({ sku: u.sku, costPrice: u.costPrice }))),
+            now
+          )
+          .run();
+      } catch {
+        // Audit table may be absent in minimal fixtures
+      }
+      this.invalidateCache();
+    }
+
+    return {
+      updatedCount: updates.length,
+      skippedNotInInventory,
+      items: updates.map((u) => ({
+        sku: u.sku,
+        previousCostPrice: u.previousCostPrice,
+        costPrice: u.costPrice,
+        updatedAt: u.updatedAt,
+      })),
+    };
   }
 
   private async computeCatalogCogsSummary(
@@ -983,6 +1568,37 @@ export class AnalyticsService {
     };
   }
 
+  private async buildOperatingCostOverlay(
+    db: any,
+    scopeEmpty: boolean,
+    range: ResolvedRange,
+    activeOrdersCount: number,
+    tab: SettlementTab,
+    operatingCostsSubtotal0017: number | null,
+    catalogEstimatedProfit: number | null
+  ) {
+    const opCostConfig = scopeEmpty ? defaultOperatingCostConfig() : await this.getOperatingCostConfig(db);
+    const configuredOperatingCosts = computeConfiguredOperatingCosts(opCostConfig, range, activeOrdersCount, tab);
+    const configuredOperatingCostsSubtotal = configuredOperatingCosts.hasConfiguredCosts
+      ? configuredOperatingCosts.totalVnd
+      : null;
+    const effectiveOperatingCostsSubtotal =
+      operatingCostsSubtotal0017 !== null ? operatingCostsSubtotal0017 : configuredOperatingCostsSubtotal;
+    const extraConfiguredOpsVnd = configuredOperatingCosts.hasConfiguredCosts
+      ? operatingCostsSubtotal0017 !== null
+        ? Math.max(0, configuredOperatingCosts.totalVnd - operatingCostsSubtotal0017)
+        : configuredOperatingCosts.totalVnd
+      : 0;
+    const estimatedNetProfitSubtotal =
+      catalogEstimatedProfit !== null ? catalogEstimatedProfit - extraConfiguredOpsVnd : null;
+    return {
+      configuredOperatingCosts,
+      configuredOperatingCostsSubtotal,
+      effectiveOperatingCostsSubtotal,
+      estimatedNetProfitSubtotal,
+    };
+  }
+
   /**
    * Retrieves Sales Overview KPI & time-series with UTC+7 date boundaries.
    * D1 verified vs estimated settlements, zero hardcoded fee percentages.
@@ -1017,6 +1633,15 @@ export class AnalyticsService {
         : [];
       const catalogSummary = await this.computeCatalogCogsSummary(db, cohortRows);
       const lastAutoSyncAt = sourceProjection ? await this.readLastAutoSyncAt(db) : null;
+      const opsOverlay = await this.buildOperatingCostOverlay(
+        db,
+        scopeSql.empty,
+        range,
+        catalogSummary.activeNonCancelledOrdersCount,
+        tab,
+        money.operatingCostsSubtotal,
+        catalogSummary.estimatedNetProfitSubtotal
+      );
       const summary = {
         totalOrders, totalGmv: Number(agg?.total_gmv ?? 0), tab, netRevenue: null, ...money,
         catalogCogsSubtotal: catalogSummary.catalogCogsSubtotal,
@@ -1025,8 +1650,11 @@ export class AnalyticsService {
         missingCatalogCogsCount: catalogSummary.missingCatalogCogsCount,
         combinedIncomeSubtotal: catalogSummary.combinedIncomeSubtotal,
         combinedIncomeCount: catalogSummary.combinedIncomeCount,
-        estimatedNetProfitSubtotal: catalogSummary.estimatedNetProfitSubtotal,
+        estimatedNetProfitSubtotal: opsOverlay.estimatedNetProfitSubtotal,
         estimatedNetProfitCount: catalogSummary.estimatedNetProfitCount,
+        configuredOperatingCosts: opsOverlay.configuredOperatingCosts,
+        configuredOperatingCostsSubtotal: opsOverlay.configuredOperatingCostsSubtotal,
+        effectiveOperatingCostsSubtotal: opsOverlay.effectiveOperatingCostsSubtotal,
         lastAutoSyncAt,
         cancelledOrders: Number(agg?.cancelled_orders ?? 0),
         missingPriceOrderCount: Number(agg?.missing_price_count ?? 0),
@@ -1259,6 +1887,15 @@ export class AnalyticsService {
         : [];
       const catalogSummary = await this.computeCatalogCogsSummary(db, cohortRows);
       const lastAutoSyncAt = sourceProjection ? await this.readLastAutoSyncAt(db) : null;
+      const opsOverlay = await this.buildOperatingCostOverlay(
+        db,
+        scopeSql.empty,
+        range,
+        catalogSummary.activeNonCancelledOrdersCount,
+        tab,
+        money.operatingCostsSubtotal,
+        catalogSummary.estimatedNetProfitSubtotal
+      );
       return {
         range,tab,totalOrders,gmvAmount:Number(agg?.gmv_amount ?? 0),
         ...Object.fromEntries(SOURCE_DETAIL_ENTRIES.map(([key])=>[key,sourceBreakdown[key].amount])),
@@ -1271,8 +1908,11 @@ export class AnalyticsService {
         missingCatalogCogsCount: catalogSummary.missingCatalogCogsCount,
         combinedIncomeSubtotal: catalogSummary.combinedIncomeSubtotal,
         combinedIncomeCount: catalogSummary.combinedIncomeCount,
-        estimatedNetProfitSubtotal: catalogSummary.estimatedNetProfitSubtotal,
+        estimatedNetProfitSubtotal: opsOverlay.estimatedNetProfitSubtotal,
         estimatedNetProfitCount: catalogSummary.estimatedNetProfitCount,
+        configuredOperatingCosts: opsOverlay.configuredOperatingCosts,
+        configuredOperatingCostsSubtotal: opsOverlay.configuredOperatingCostsSubtotal,
+        effectiveOperatingCostsSubtotal: opsOverlay.effectiveOperatingCostsSubtotal,
         lastAutoSyncAt,
         settlementStatus: !scopeSql.empty && !sourceProjection ? 'MISSING_SOURCE' : totalOrders > 0 && verifiedCount === totalOrders ? 'VERIFIED_SETTLED' : 'PENDING',
         gmvSourceStatus: totalOrders > 0 ? 'ORDER_GMV_UNRECONCILED' : 'PENDING',

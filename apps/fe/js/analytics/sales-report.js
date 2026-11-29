@@ -34,6 +34,27 @@
     orderLoadedOnce: false,
     authority: null,
     authorityLoading: false,
+    costModal: {
+      open: false,
+      tab: 'missing-cogs',
+      loading: false,
+      saving: false,
+      error: null,
+      saveNotice: null,
+      search: '',
+      includeAll: false,
+      missingSummary: null,
+      missingItems: [],
+      draftSkuCosts: {},
+      opConfig: null,
+      opDraft: {
+        packagingPerOrderVnd: 0,
+        handlingPerOrderVnd: 0,
+        monthlyFixedCostVnd: 0,
+        monthlyAdsBudgetVnd: 0,
+        otherDailyCostVnd: 0
+      }
+    },
     syncLoading: false,
     activeSyncKind: null,
     syncStatusBanner: null,
@@ -425,6 +446,32 @@
     }
   }
 
+  function ensureCostSettingsModal() {
+    if (typeof document === 'undefined' || typeof document.getElementById !== 'function') return null;
+    let modal = document.getElementById('r35-modal-cost-settings');
+    if (!modal && typeof document.createElement === 'function' && document.body) {
+      modal = document.createElement('div');
+      modal.id = 'r35-modal-cost-settings';
+      modal.className = 'modal-backdrop r35-modal-backdrop shv-fin-cost-backdrop';
+      modal.innerHTML = `
+        <div class="modal-box r35-modal-box shv-fin-cost-dialog" role="dialog" aria-modal="true" aria-label="Cấu hình giá vốn SKU và chi phí vận hành">
+          <div class="modal-header r35-modal-header shv-fin-cost-head">
+            <div>⚙️ Giá Vốn SKU & Chi Phí Vận Hành</div>
+            <button type="button" class="r35-btn r35-btn-sm modal-close shv-fin-cost-close" aria-label="Đóng hộp thoại giá vốn" onclick="window.OmiHubSalesReport.closeCostSettingsModal()">✕</button>
+          </div>
+          <div id="r35-cost-settings-modal-body" class="modal-body r35-modal-body shv-fin-cost-body"></div>
+        </div>
+      `;
+      if (typeof modal.addEventListener === 'function') {
+        modal.addEventListener('click', (e) => {
+          if (e && e.target === modal) closeCostSettingsModal();
+        });
+      }
+      document.body.appendChild(modal);
+    }
+    return modal;
+  }
+
   function renderSvgChart(series, chartHeightPx) {
     const items = Array.isArray(series) ? series : [];
     const hPx = Number(chartHeightPx) > 0 ? Number(chartHeightPx) : 240;
@@ -510,7 +557,10 @@
     const actualIncomeVal = cf.actualIncomeSubtotal ?? cf.netPayout ?? ov.actualIncomeSubtotal ?? ov.netPayout ?? null;
     const estimatedIncomeVal = cf.estimatedIncomeSubtotal ?? cf.estimatedIncome ?? ov.estimatedIncomeSubtotal ?? ov.estimatedIncome ?? null;
     const cogsVal = cf.cogsSubtotal ?? cf.cogsSnapshot ?? ov.cogsSubtotal ?? ov.cogsSnapshot ?? null;
-    const opsVal = cf.operatingCostsSubtotal ?? cf.operatingCosts ?? ov.operatingCostsSubtotal ?? ov.operatingCosts ?? null;
+    const sourceOpsVal = cf.operatingCostsSubtotal ?? cf.operatingCosts ?? ov.operatingCostsSubtotal ?? ov.operatingCosts ?? null;
+    const configuredOpsVal = cf.configuredOperatingCostsSubtotal ?? ov.configuredOperatingCostsSubtotal ?? null;
+    const configuredOpsMeta = cf.configuredOperatingCosts ?? ov.configuredOperatingCosts ?? null;
+    const opsVal = cf.effectiveOperatingCostsSubtotal ?? ov.effectiveOperatingCostsSubtotal ?? sourceOpsVal ?? configuredOpsVal ?? null;
     const actualProfitVal = cf.actualProfitSubtotal ?? cf.netProfit ?? ov.actualProfitSubtotal ?? ov.netProfit ?? null;
     const estimatedProfitVal = cf.estimatedProfitSubtotal ?? cf.estimatedProfit ?? ov.estimatedProfitSubtotal ?? ov.estimatedProfit ?? ov.estimatedNetProfitSubtotal ?? cf.estimatedNetProfitSubtotal ?? null;
 
@@ -532,7 +582,7 @@
     return {
       ov, cf, totalOrders, missingPriceCount, unverifiedDateCount, dataQualityStatus,
       timeSeries, byChannel, gmvVal, buyerPaidVal, actualIncomeVal, estimatedIncomeVal,
-      cogsVal, opsVal, actualProfitVal, estimatedProfitVal,
+      cogsVal, sourceOpsVal, configuredOpsVal, configuredOpsMeta, opsVal, actualProfitVal, estimatedProfitVal,
       catalogCogsVal, catalogCogsCount, activeOrdersCount, combinedIncomeVal, combinedIncomeCount,
       lastAutoSyncAt, cov, actualIncomeCount, estimatedIncomeCount,
       missingActualIncomeCount, missingCogsCount, migrationWarning, sb
@@ -738,6 +788,7 @@
         ${row('🚚', 'Phí vận chuyển điều chỉnh', 'cf-shipping', formatSignedVndClean(sb.shipping))}
         ${row('↩️', 'Hoàn tiền / Trả hàng', 'cf-refund', formatSignedVndClean(sb.refund))}
         ${row('📦', 'Giá vốn hàng bán (COGS)', 'profit-item-cogs', escapeHtml(cogsDisplay))}
+        ${row('⚙️', 'Chi phí vận hành & Ads', 'cf-operating-costs', escapeHtml(vm.opsVal !== null ? formatVnd(vm.opsVal) : 'Chưa cấu hình'))}
         ${row('💵', 'Thực nhận sàn (Net Payout)', 'profit-total-revenue', escapeHtml(vm.actualIncomeVal !== null ? formatVnd(vm.actualIncomeVal) : 'Chờ quyết toán'), 'is-highlight-blue')}
         ${row('📈', 'Lợi nhuận ròng thực', 'profit-net-profit', escapeHtml(netProfitDisplay), 'is-highlight-green')}
       </div>
@@ -803,7 +854,8 @@
       <div class="shv-fin-mini-strip">
         <span class="r35-badge r35-badge-pending" id="r35-coverage-badge">🎯 Đối soát: ${formatNum(vm.actualIncomeCount)}/${formatNum(vm.totalOrders)} đơn</span>
         ${vm.unverifiedDateCount > 0 ? `<span class="r35-badge r35-badge-missing" id="r35-unverified-date-badge">🕒 ${formatNum(vm.unverifiedDateCount)} chờ ngày nguồn</span>` : ''}
-        ${vm.missingCogsCount > 0 ? `<span class="r35-badge r35-badge-missing" id="r35-missing-cogs-badge">📦 ${formatNum(vm.missingCogsCount)} thiếu giá vốn</span>` : ''}
+        ${vm.missingCogsCount > 0 ? `<button type="button" class="r35-badge r35-badge-missing shv-fin-badge-btn" id="r35-missing-cogs-badge" onclick="window.OmiHubSalesReport.openCostSettingsModal('missing-cogs')">📦 ${formatNum(vm.missingCogsCount)} thiếu giá vốn ✎</button>` : ''}
+        <button type="button" id="r35-btn-mobile-cost-settings" class="r35-btn r35-btn-sm shv-fin-cost-trigger" onclick="window.OmiHubSalesReport.openCostSettingsModal('missing-cogs')">⚙️ Giá vốn & Chi phí</button>
       </div>
 
       <div class="shv-fin-group-card">
@@ -960,6 +1012,9 @@
                 </button>
                 <button type="button" id="r35-btn-finance-authority" class="r35-btn" onclick="window.OmiHubSalesReport.openFinanceAuthorityPanel()">
                   🔎 Kiểm tra quyền đối soát
+                </button>
+                <button type="button" id="r35-btn-sheet-cost-settings" class="r35-btn" onclick="window.OmiHubSalesReport.toggleFilterSheet(false); window.OmiHubSalesReport.openCostSettingsModal('missing-cogs');">
+                  ⚙️ Nhập giá vốn & Chi phí vận hành
                 </button>
               </div>
               <div style="margin-top:8px;">${renderSyncStatusBannerHtml('r35-finance-sync-status-sheet')}</div>
@@ -1141,7 +1196,7 @@
             ${vm.unverifiedDateCount > 0 ? `<span class="r35-badge r35-badge-missing" id="r35-unverified-date-badge">🕒 ${formatNum(vm.unverifiedDateCount)} đơn chờ xác minh ngày nguồn</span>` : ''}
             ${vm.totalOrders > 0 ? `<span class="r35-badge r35-badge-info" id="r35-coverage-badge">🎯 Tiến độ đối soát: ${formatNum(vm.actualIncomeCount)}/${formatNum(vm.totalOrders)} đơn</span>` : ''}
             ${vm.missingActualIncomeCount > 0 && vm.totalOrders > 0 ? `<span class="r35-badge r35-badge-missing" id="r35-missing-income-badge">⏳ ${formatNum(vm.missingActualIncomeCount)} đơn chưa có quyết toán sàn</span>` : ''}
-            ${vm.missingCogsCount > 0 ? `<span class="r35-badge r35-badge-missing" id="r35-missing-cogs-badge">📦 ${formatNum(vm.missingCogsCount)} đơn thiếu giá vốn SKU</span>` : ''}
+            ${vm.missingCogsCount > 0 ? `<button type="button" class="r35-badge r35-badge-missing shv-fin-badge-btn" id="r35-missing-cogs-badge" onclick="window.OmiHubSalesReport.openCostSettingsModal('missing-cogs')">📦 ${formatNum(vm.missingCogsCount)} đơn thiếu giá vốn SKU ✎</button>` : ''}
             ${vm.migrationWarning ? `<span class="r35-badge r35-badge-missing" id="r35-migration-warning-badge">⚠️ ${escapeHtml(vm.migrationWarning)}</span>` : ''}
           </div>
         </div>
@@ -1174,6 +1229,7 @@
             </div>
           </div>
           <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
+            <button type="button" id="r35-btn-cost-settings" class="r35-btn r35-btn-sm" style="background:#fff;border:1px solid #cbd5e1;" onclick="window.OmiHubSalesReport.openCostSettingsModal('missing-cogs')">⚙️ Giá vốn & Chi phí</button>
             <button type="button" id="r35-btn-finance-authority" class="r35-btn r35-btn-sm" style="background:#fff;border:1px solid #cbd5e1;" onclick="window.OmiHubSalesReport.openFinanceAuthorityPanel()">🔎 Kiểm tra quyền đối soát</button>
             <button type="button" id="r35-btn-sync-finance" class="r35-btn r35-btn-sm r35-btn-primary" ${state.syncLoading ? 'disabled' : ''} style="${state.syncLoading ? 'opacity:0.72;cursor:not-allowed;' : ''}" onclick="window.OmiHubSalesReport.syncFinanceData()">
               ${state.syncLoading && state.activeSyncKind === 'marketplace' ? '⏳ Đang đồng bộ Shopee/Lazada...' : '🔄 Đồng bộ đối soát Shopee/Lazada'}
@@ -1216,7 +1272,7 @@
           <div class="r35-kpi-box">
             <div class="r35-kpi-label"><span>Chi phí vận hành</span></div>
             <div class="r35-kpi-val" id="metric-ops-cost">${escapeHtml(opsVal !== null ? formatVnd(opsVal) : 'Chưa có dữ liệu')}</div>
-            <div class="r35-kpi-sub">Đóng gói, bao bì, xử lý</div>
+            <div class="r35-kpi-sub">${vm.configuredOpsMeta && vm.configuredOpsVal !== null ? escapeHtml(`Cấu hình (${formatNum(vm.configuredOpsMeta.periodDays)} ngày · ${formatNum(vm.configuredOpsMeta.activeOrdersCount)} đơn)`) : 'Đóng gói, bao bì, xử lý'}</div>
           </div>
           <div class="r35-kpi-box">
             <div class="r35-kpi-label"><span>Lợi nhuận ròng thực</span>${(vm.cf.netProfit === null || vm.ov.netProfit === null) && vm.actualProfitVal !== null && Number(vm.cov.missingActualProfitCount ?? 0) > 0 ? `<span class="r35-badge r35-badge-pending" style="font-size:10px;">Một phần (${formatNum(Number(vm.cov.actualProfitCount ?? 0))}/${formatNum(vm.totalOrders)})</span>` : ''}</div>
@@ -1264,6 +1320,7 @@
                 <tr><td>🚚 Phí vận chuyển điều chỉnh (shipping)</td><td style="text-align:right;" id="cf-shipping">${formatSignedVndClean(vm.sb.shipping)}</td></tr>
                 <tr><td>↩️ Hoàn tiền / Trả hàng (refund)</td><td style="text-align:right;" id="cf-refund">${formatSignedVndClean(vm.sb.refund)}</td></tr>
                 <tr><td>📦 Giá vốn hàng bán (COGS)</td><td style="text-align:right;" id="profit-item-cogs">${escapeHtml(displayCogs)}</td></tr>
+                <tr><td>⚙️ Chi phí vận hành & Ads</td><td style="text-align:right;" id="profit-item-ops">${escapeHtml(opsVal !== null ? formatVnd(opsVal) : 'Chưa cấu hình')}</td></tr>
                 <tr style="background:#eff6ff;border-top:2px solid #bfdbfe;"><td><strong>💵 THỰC NHẬN SÀN (NET PAYOUT)</strong></td><td style="text-align:right;font-weight:800;color:#2563eb;" id="profit-total-revenue">${escapeHtml(vm.actualIncomeVal !== null ? formatVnd(vm.actualIncomeVal) : 'Chờ quyết toán')}</td></tr>
                 <tr style="background:#f0fdf4;"><td><strong>📈 LỢI NHUẬN RÒNG THỰC</strong></td><td style="text-align:right;font-weight:800;color:#16a34a;" id="profit-net-profit">${escapeHtml(vm.actualProfitVal !== null ? formatSignedVnd(vm.actualProfitVal) : 'Chưa đủ căn cứ đối soát')}</td></tr>
               </tbody>
@@ -1614,6 +1671,426 @@
     if (modal) {
       modal.classList.remove('open');
       modal.style.display = 'none';
+    }
+  }
+
+  function formatCostError(res, fallbackMsg) {
+    if (!res) return fallbackMsg || 'Không kết nối được máy chủ.';
+    if (Number(res.status) === 404) {
+      return 'API cấu hình giá vốn & chi phí vừa được bổ sung ở bản cập nhật backend mới, đang chờ kích hoạt sau khi mở khoá hạn mức đọc D1.';
+    }
+    const apiErr = extractApiError(res);
+    if (apiErr && apiErr.kind === 'd1_quota') {
+      return apiErr.message;
+    }
+    return (res.json && res.json.error && res.json.error.message) || (apiErr && apiErr.message) || fallbackMsg || ('Lỗi HTTP ' + res.status);
+  }
+
+  function estimateModalPeriodDays(vm) {
+    if (vm.configuredOpsMeta && Number(vm.configuredOpsMeta.periodDays) > 0) {
+      return Number(vm.configuredOpsMeta.periodDays);
+    }
+    if (state.preset === 'today' || state.preset === 'yesterday') return 1;
+    if (state.preset === '30d') return 30;
+    if (state.preset === 'custom' && state.from && state.to) {
+      const fMs = Date.parse(state.from + 'T00:00:00Z');
+      const tMs = Date.parse(state.to + 'T00:00:00Z');
+      if (Number.isFinite(fMs) && Number.isFinite(tMs) && tMs >= fMs) {
+        return Math.max(1, Math.round((tMs - fMs) / 86400000) + 1);
+      }
+    }
+    return 7;
+  }
+
+  function computeOperatingPreviewHtml() {
+    const vm = collectViewModel();
+    const d = state.costModal.opDraft || {};
+    const n = (v) => (Number.isFinite(Number(v)) && Number(v) >= 0 ? Math.round(Number(v)) : 0);
+    const periodDays = estimateModalPeriodDays(vm);
+    const activeOrders = Math.max(0, Number(vm.activeOrdersCount || vm.totalOrders || 0));
+    const perOrderVnd = (n(d.packagingPerOrderVnd) + n(d.handlingPerOrderVnd)) * activeOrders;
+    const fixedAllocatedVnd = Math.round(((n(d.monthlyFixedCostVnd) + n(d.monthlyAdsBudgetVnd)) * periodDays) / 30);
+    const dailyOtherVnd = n(d.otherDailyCostVnd) * periodDays;
+    const totalVnd = perOrderVnd + fixedAllocatedVnd + dailyOtherVnd;
+    return `
+      <div class="shv-fin-cost-preview-title">📐 Dự kiến phân bổ cho kỳ đang xem (${formatNum(periodDays)} ngày · ${formatNum(activeOrders)} đơn hợp lệ)</div>
+      <div class="shv-fin-cost-preview-grid">
+        <div><span>Theo đơn (đóng gói + xử lý):</span> <strong>${escapeHtml(formatVnd(perOrderVnd))}</strong></div>
+        <div><span>Cố định & Ads (${formatNum(periodDays)}/30 tháng):</span> <strong>${escapeHtml(formatVnd(fixedAllocatedVnd))}</strong></div>
+        <div><span>Phát sinh (${formatNum(periodDays)} ngày):</span> <strong>${escapeHtml(formatVnd(dailyOtherVnd))}</strong></div>
+        <div class="is-total"><span>Tổng chi phí vận hành trừ vào Lãi ƯT:</span> <strong>${escapeHtml(formatVnd(totalVnd))}</strong></div>
+      </div>
+    `;
+  }
+
+  function renderCostSettingsModalBody() {
+    const bodyEl = typeof document !== 'undefined' && typeof document.getElementById === 'function'
+      ? document.getElementById('r35-cost-settings-modal-body')
+      : null;
+    if (!bodyEl) return;
+    const cm = state.costModal;
+    const noticeHtml = cm.saveNotice
+      ? `<div class="shv-fin-cost-notice is-success" role="status">${escapeHtml(cm.saveNotice)}</div>`
+      : '';
+    const errHtml = cm.error
+      ? `<div class="shv-fin-cost-notice is-warn" role="alert">⚠️ ${escapeHtml(cm.error)}</div>`
+      : '';
+    const tabBar = `
+      <div class="shv-fin-cost-tabs" role="tablist" aria-label="Phân mục giá vốn và chi phí">
+        <button type="button" class="shv-fin-seg-btn ${cm.tab === 'missing-cogs' ? 'is-active' : ''}" data-cost-tab="missing-cogs" onclick="window.OmiHubSalesReport.setCostModalTab('missing-cogs')">📦 Nhập giá vốn SKU</button>
+        <button type="button" class="shv-fin-seg-btn ${cm.tab === 'operating-costs' ? 'is-active' : ''}" data-cost-tab="operating-costs" onclick="window.OmiHubSalesReport.setCostModalTab('operating-costs')">🏭 Chi phí vận hành & Ads</button>
+      </div>
+    `;
+
+    let innerHtml = '';
+    if (cm.loading) {
+      innerHtml = '<div class="shv-fin-cost-loading">⏳ Đang tải dữ liệu cấu hình từ hệ thống...</div>';
+    } else if (cm.tab === 'operating-costs') {
+      const d = cm.opDraft || {};
+      const val = (k) => String(Number(d[k] || 0));
+      innerHtml = `
+        <div class="shv-fin-cost-form-grid">
+          <div class="r35-form-group shv-fin-cost-field">
+            <label class="r35-label" for="r35-op-packaging">📦 Bao bì / đóng gói mỗi đơn (₫/đơn)</label>
+            <input id="r35-op-packaging" type="number" min="0" step="500" class="r35-input shv-fin-cost-input" value="${escapeHtml(val('packagingPerOrderVnd'))}" oninput="window.OmiHubSalesReport.setOperatingCostDraft('packagingPerOrderVnd', this.value)" />
+          </div>
+          <div class="r35-form-group shv-fin-cost-field">
+            <label class="r35-label" for="r35-op-handling">🏭 Nhân công xử lý mỗi đơn (₫/đơn)</label>
+            <input id="r35-op-handling" type="number" min="0" step="500" class="r35-input shv-fin-cost-input" value="${escapeHtml(val('handlingPerOrderVnd'))}" oninput="window.OmiHubSalesReport.setOperatingCostDraft('handlingPerOrderVnd', this.value)" />
+          </div>
+          <div class="r35-form-group shv-fin-cost-field">
+            <label class="r35-label" for="r35-op-monthly-fixed">🏢 Chi phí cố định / tháng (mặt bằng, điện nước, lương)</label>
+            <input id="r35-op-monthly-fixed" type="number" min="0" step="100000" class="r35-input shv-fin-cost-input" value="${escapeHtml(val('monthlyFixedCostVnd'))}" oninput="window.OmiHubSalesReport.setOperatingCostDraft('monthlyFixedCostVnd', this.value)" />
+          </div>
+          <div class="r35-form-group shv-fin-cost-field">
+            <label class="r35-label" for="r35-op-monthly-ads">📣 Ngân sách Ads / Marketing mỗi tháng (₫)</label>
+            <input id="r35-op-monthly-ads" type="number" min="0" step="100000" class="r35-input shv-fin-cost-input" value="${escapeHtml(val('monthlyAdsBudgetVnd'))}" oninput="window.OmiHubSalesReport.setOperatingCostDraft('monthlyAdsBudgetVnd', this.value)" />
+          </div>
+          <div class="r35-form-group shv-fin-cost-field">
+            <label class="r35-label" for="r35-op-other-daily">📋 Chi phí phát sinh khác mỗi ngày (₫/ngày)</label>
+            <input id="r35-op-other-daily" type="number" min="0" step="10000" class="r35-input shv-fin-cost-input" value="${escapeHtml(val('otherDailyCostVnd'))}" oninput="window.OmiHubSalesReport.setOperatingCostDraft('otherDailyCostVnd', this.value)" />
+          </div>
+        </div>
+        <div id="r35-op-preview" class="shv-fin-cost-preview">${computeOperatingPreviewHtml()}</div>
+        <div class="shv-fin-cost-footer">
+          <button type="button" class="r35-btn" onclick="window.OmiHubSalesReport.closeCostSettingsModal()">Đóng</button>
+          <button type="button" id="r35-btn-save-op-costs" class="r35-btn r35-btn-primary" ${cm.saving ? 'disabled' : ''} onclick="window.OmiHubSalesReport.saveOperatingCostSettings()">
+            ${cm.saving ? '⏳ Đang lưu...' : '💾 Lưu chi phí vận hành'}
+          </button>
+        </div>
+      `;
+    } else {
+      const sum = cm.missingSummary || {
+        totalDistinctSkus: 0,
+        missingCostSkusCount: 0,
+        inInventoryMissingCount: 0,
+        unlinkedOrderSkusCount: 0
+      };
+      const items = Array.isArray(cm.missingItems) ? cm.missingItems : [];
+      const cardsHtml = items.length > 0
+        ? items.map(it => {
+          const sku = String(it.targetSku || '');
+          const draftVal = Object.prototype.hasOwnProperty.call(cm.draftSkuCosts, sku)
+            ? cm.draftSkuCosts[sku]
+            : (it.inventoryExists && Number(it.costPrice) > 0 ? String(it.costPrice) : '');
+          const chBadges = (Array.isArray(it.channels) ? it.channels : [])
+            .map(ch => `<span class="shv-fin-ch-pill">${escapeHtml(String(ch).toUpperCase())}</span>`)
+            .join('');
+          const controlHtml = it.inventoryExists
+            ? `
+              <div class="shv-fin-cost-input-row">
+                <label class="shv-fin-mini-label" style="min-width:86px;">Giá vốn (₫/SP):</label>
+                <input type="number" min="0" step="1000" class="r35-input shv-fin-cost-input" data-cost-sku="${escapeHtml(sku)}" placeholder="Nhập giá nhập..." value="${escapeHtml(draftVal)}" oninput="window.OmiHubSalesReport.setSkuCostDraft('${escapeHtml(sku).replace(/'/g, '&#39;')}', this.value)" />
+              </div>
+              ${Number(it.sellingPrice) > 0 ? `<div class="shv-fin-mini-label" style="margin-top:4px;">Giá bán tham chiếu kho: ${escapeHtml(formatVnd(it.sellingPrice))}</div>` : ''}
+            `
+            : `<div class="shv-fin-cost-unlinked">⚠️ Chưa có / chưa liên kết SKU <code>${escapeHtml(sku)}</code> trong Kho — tạo hoặc khớp SKU tại tab <strong>Tồn kho</strong> trước khi nhập giá vốn.</div>`;
+          return `
+            <div class="shv-fin-cost-card" data-inventory-exists="${it.inventoryExists ? '1' : '0'}">
+              <div class="shv-fin-cost-card-top">
+                <div class="shv-fin-order-id-wrap">
+                  <code class="shv-fin-order-sn">${escapeHtml(sku)}</code>
+                  ${chBadges}
+                </div>
+                <span class="r35-badge ${it.inventoryExists ? (Number(it.costPrice) > 0 ? 'r35-badge-verified' : 'r35-badge-pending') : 'r35-badge-missing'}">
+                  ${escapeHtml(`${formatNum(it.orderCount)} đơn · SL ${formatNum(it.totalQty)}`)}
+                </span>
+              </div>
+              <div class="shv-fin-prod-title">${escapeHtml(it.productName || sku)}</div>
+              ${controlHtml}
+            </div>
+          `;
+        }).join('')
+        : '<div class="shv-fin-empty-card"><div class="shv-fin-empty-sub">🎉 Tất cả SKU có đơn trong kỳ lọc hiện đều đã có giá vốn, hoặc chưa có đơn phát sinh.</div></div>';
+
+      innerHtml = `
+        <div class="shv-fin-cost-toolbar">
+          <input type="search" id="r35-cost-sku-search" class="r35-input" style="flex:1;min-width:0;min-height:44px;" placeholder="Tìm mã SKU hoặc tên sản phẩm..." value="${escapeHtml(cm.search)}" oninput="window.OmiHubSalesReport.setCostModalSearch(this.value)" />
+          <button type="button" id="r35-cost-toggle-all" class="r35-btn" style="min-height:44px;" onclick="window.OmiHubSalesReport.toggleCostModalIncludeAll()">
+            ${cm.includeAll ? '🔎 Chỉ hiện SKU thiếu giá vốn' : '📋 Xem cả SKU đã có giá vốn'}
+          </button>
+        </div>
+        <div class="shv-fin-cov-strip" style="margin-bottom:10px;">
+          Có <strong>${formatNum(sum.inInventoryMissingCount)}</strong> SKU kho cần nhập giá vốn · <strong>${formatNum(sum.unlinkedOrderSkusCount)}</strong> SKU đơn chưa liên kết kho (tổng ${formatNum(sum.totalDistinctSkus)} SKU kỳ này)
+        </div>
+        <div class="shv-fin-cost-list">${cardsHtml}</div>
+        <div class="shv-fin-cost-footer">
+          <button type="button" class="r35-btn" onclick="window.OmiHubSalesReport.closeCostSettingsModal()">Đóng</button>
+          <button type="button" id="r35-btn-save-sku-costs" class="r35-btn r35-btn-primary" ${cm.saving ? 'disabled' : ''} onclick="window.OmiHubSalesReport.saveMissingSkuCosts()">
+            ${cm.saving ? '⏳ Đang lưu...' : '💾 Lưu giá vốn SKU'}
+          </button>
+        </div>
+      `;
+    }
+    bodyEl.innerHTML = `${tabBar}${noticeHtml}${errHtml}${innerHtml}`;
+  }
+
+  async function loadCostSettingsTabData() {
+    const cm = state.costModal;
+    cm.loading = true;
+    cm.error = null;
+    renderCostSettingsModalBody();
+    try {
+      if (cm.tab === 'operating-costs') {
+        const res = await apiRequest('GET', '/api/v1/analytics/operating-costs');
+        if (res.ok && res.json && res.json.data) {
+          const d = res.json.data;
+          cm.opConfig = d;
+          cm.opDraft = {
+            packagingPerOrderVnd: Number(d.packagingPerOrderVnd || 0),
+            handlingPerOrderVnd: Number(d.handlingPerOrderVnd || 0),
+            monthlyFixedCostVnd: Number(d.monthlyFixedCostVnd || 0),
+            monthlyAdsBudgetVnd: Number(d.monthlyAdsBudgetVnd || 0),
+            otherDailyCostVnd: Number(d.otherDailyCostVnd || 0)
+          };
+        } else {
+          cm.error = formatCostError(res, 'Không tải được cấu hình chi phí vận hành.');
+        }
+      } else {
+        const q = {
+          ...buildBaseQuery(),
+          limit: 50,
+          includeAll: cm.includeAll ? '1' : undefined,
+          search: cm.search || undefined
+        };
+        const res = await apiRequest('GET', '/api/v1/analytics/missing-cogs-skus', { query: q });
+        if (res.ok && res.json && res.json.data) {
+          const d = res.json.data;
+          cm.missingSummary = d.summary || null;
+          cm.missingItems = Array.isArray(d.items) ? d.items : [];
+        } else {
+          cm.error = formatCostError(res, 'Không tải được danh sách SKU thiếu giá vốn.');
+        }
+      }
+    } catch (err) {
+      cm.error = err && err.message ? err.message : 'Lỗi kết nối máy chủ.';
+    } finally {
+      cm.loading = false;
+      renderCostSettingsModalBody();
+    }
+  }
+
+  async function openCostSettingsModal(tab) {
+    ensureCostSettingsModal();
+    state.costModal.open = true;
+    state.costModal.tab = tab === 'operating-costs' ? 'operating-costs' : 'missing-cogs';
+    state.costModal.error = null;
+    state.costModal.saveNotice = null;
+    const modal = typeof document !== 'undefined' && typeof document.getElementById === 'function'
+      ? document.getElementById('r35-modal-cost-settings')
+      : null;
+    if (modal) {
+      if (modal.classList && typeof modal.classList.add === 'function') modal.classList.add('open');
+      if (modal.style) modal.style.display = 'flex';
+    }
+    return loadCostSettingsTabData();
+  }
+
+  function closeCostSettingsModal() {
+    state.costModal.open = false;
+    const modal = typeof document !== 'undefined' && typeof document.getElementById === 'function'
+      ? document.getElementById('r35-modal-cost-settings')
+      : null;
+    if (modal) {
+      if (modal.classList && typeof modal.classList.remove === 'function') modal.classList.remove('open');
+      if (modal.style) modal.style.display = 'none';
+    }
+  }
+
+  async function setCostModalTab(tab) {
+    state.costModal.tab = tab === 'operating-costs' ? 'operating-costs' : 'missing-cogs';
+    state.costModal.error = null;
+    state.costModal.saveNotice = null;
+    return loadCostSettingsTabData();
+  }
+
+  let costSearchTimer = null;
+  function setCostModalSearch(val) {
+    state.costModal.search = String(val || '').trim();
+    if (costSearchTimer) clearTimeout(costSearchTimer);
+    costSearchTimer = setTimeout(() => {
+      if (state.costModal.open && state.costModal.tab === 'missing-cogs') {
+        loadCostSettingsTabData();
+      }
+    }, 220);
+  }
+
+  async function toggleCostModalIncludeAll() {
+    state.costModal.includeAll = !state.costModal.includeAll;
+    return loadCostSettingsTabData();
+  }
+
+  function setSkuCostDraft(sku, valueStr) {
+    if (!sku) return;
+    state.costModal.draftSkuCosts[String(sku)] = String(valueStr ?? '');
+  }
+
+  function setOperatingCostDraft(field, valueStr) {
+    if (!state.costModal.opDraft) state.costModal.opDraft = {};
+    const num = valueStr === '' || valueStr === null || valueStr === undefined ? 0 : Math.max(0, Math.round(Number(valueStr) || 0));
+    state.costModal.opDraft[field] = num;
+    const previewEl = typeof document !== 'undefined' && typeof document.getElementById === 'function'
+      ? document.getElementById('r35-op-preview')
+      : null;
+    if (previewEl) {
+      previewEl.innerHTML = computeOperatingPreviewHtml();
+    }
+  }
+
+  async function saveMissingSkuCosts(itemsOverride) {
+    const cm = state.costModal;
+    let payloadItems = [];
+    if (Array.isArray(itemsOverride)) {
+      payloadItems = itemsOverride.map(it => ({
+        sku: String(it.sku || '').trim(),
+        costPrice: Math.round(Number(it.costPrice))
+      }));
+    } else {
+      const merged = { ...(cm.draftSkuCosts || {}) };
+      if (typeof document !== 'undefined' && typeof document.querySelectorAll === 'function') {
+        const inputs = document.querySelectorAll('#r35-cost-settings-modal-body [data-cost-sku]');
+        for (const el of inputs) {
+          const skuAttr = el.getAttribute ? el.getAttribute('data-cost-sku') : '';
+          if (skuAttr && el.value !== undefined) {
+            merged[skuAttr] = String(el.value);
+          }
+        }
+      }
+      const existingBySku = new Map((cm.missingItems || []).map(it => [String(it.targetSku || ''), it]));
+      for (const [sku, rawVal] of Object.entries(merged)) {
+        const trimmed = String(rawVal ?? '').trim();
+        if (trimmed === '') continue;
+        const cp = Number(trimmed);
+        if (!Number.isSafeInteger(cp) || cp < 0) {
+          cm.error = `Giá vốn SKU ${sku} phải là số nguyên VNĐ >= 0.`;
+          renderCostSettingsModalBody();
+          return { ok: false, error: cm.error };
+        }
+        const cur = existingBySku.get(sku);
+        if (cur && !cur.inventoryExists) continue;
+        if (cur && Number(cur.costPrice || 0) === cp) continue;
+        payloadItems.push({ sku, costPrice: cp });
+      }
+    }
+
+    if (payloadItems.length === 0) {
+      cm.error = 'Chưa có SKU nào được nhập hoặc thay đổi giá vốn.';
+      renderCostSettingsModalBody();
+      return { ok: false, error: cm.error };
+    }
+
+    cm.saving = true;
+    cm.error = null;
+    cm.saveNotice = null;
+    renderCostSettingsModalBody();
+    try {
+      const res = await apiRequest('PUT', '/api/v1/analytics/sku-costs', { body: { items: payloadItems } });
+      if (res.ok && res.json && res.json.data) {
+        const d = res.json.data;
+        for (const it of payloadItems) delete cm.draftSkuCosts[it.sku];
+        const skippedCount = Array.isArray(d.skippedNotInInventory) ? d.skippedNotInInventory.length : 0;
+        const msg = `✅ Đã cập nhật giá vốn cho ${formatNum(d.updatedCount ?? payloadItems.length)} SKU` + (skippedCount > 0 ? ` (bỏ qua ${skippedCount} SKU chưa có trong kho).` : '.');
+        cm.saveNotice = msg;
+        notifyToast(msg, 4500);
+        await refresh({ force: true });
+        await loadCostSettingsTabData();
+        return { ok: true, data: d };
+      }
+      cm.error = formatCostError(res, 'Lưu giá vốn SKU thất bại.');
+      renderCostSettingsModalBody();
+      return { ok: false, error: cm.error };
+    } catch (err) {
+      cm.error = err && err.message ? err.message : 'Lỗi kết nối khi lưu giá vốn.';
+      renderCostSettingsModalBody();
+      return { ok: false, error: cm.error };
+    } finally {
+      cm.saving = false;
+      renderCostSettingsModalBody();
+    }
+  }
+
+  async function saveOperatingCostSettings(payloadOverride) {
+    const cm = state.costModal;
+    const readInputNum = (id, fallbackVal) => {
+      const el = typeof document !== 'undefined' && typeof document.getElementById === 'function' ? document.getElementById(id) : null;
+      const raw = el && el.value !== undefined && String(el.value).trim() !== '' ? Number(String(el.value).trim()) : Number(fallbackVal || 0);
+      return Number.isSafeInteger(raw) && raw >= 0 ? raw : NaN;
+    };
+    const body = payloadOverride && typeof payloadOverride === 'object'
+      ? {
+          packagingPerOrderVnd: Math.round(Number(payloadOverride.packagingPerOrderVnd ?? 0)),
+          handlingPerOrderVnd: Math.round(Number(payloadOverride.handlingPerOrderVnd ?? 0)),
+          monthlyFixedCostVnd: Math.round(Number(payloadOverride.monthlyFixedCostVnd ?? 0)),
+          monthlyAdsBudgetVnd: Math.round(Number(payloadOverride.monthlyAdsBudgetVnd ?? 0)),
+          otherDailyCostVnd: Math.round(Number(payloadOverride.otherDailyCostVnd ?? 0))
+        }
+      : {
+          packagingPerOrderVnd: readInputNum('r35-op-packaging', cm.opDraft?.packagingPerOrderVnd),
+          handlingPerOrderVnd: readInputNum('r35-op-handling', cm.opDraft?.handlingPerOrderVnd),
+          monthlyFixedCostVnd: readInputNum('r35-op-monthly-fixed', cm.opDraft?.monthlyFixedCostVnd),
+          monthlyAdsBudgetVnd: readInputNum('r35-op-monthly-ads', cm.opDraft?.monthlyAdsBudgetVnd),
+          otherDailyCostVnd: readInputNum('r35-op-other-daily', cm.opDraft?.otherDailyCostVnd)
+        };
+    for (const [k, v] of Object.entries(body)) {
+      if (!Number.isSafeInteger(v) || v < 0) {
+        cm.error = `Trường ${k} phải là số nguyên VNĐ >= 0.`;
+        renderCostSettingsModalBody();
+        return { ok: false, error: cm.error };
+      }
+    }
+    cm.opDraft = { ...body };
+    cm.saving = true;
+    cm.error = null;
+    cm.saveNotice = null;
+    renderCostSettingsModalBody();
+    try {
+      const res = await apiRequest('PUT', '/api/v1/analytics/operating-costs', { body });
+      if (res.ok && res.json && res.json.data) {
+        cm.opConfig = res.json.data;
+        cm.opDraft = {
+          packagingPerOrderVnd: Number(res.json.data.packagingPerOrderVnd || 0),
+          handlingPerOrderVnd: Number(res.json.data.handlingPerOrderVnd || 0),
+          monthlyFixedCostVnd: Number(res.json.data.monthlyFixedCostVnd || 0),
+          monthlyAdsBudgetVnd: Number(res.json.data.monthlyAdsBudgetVnd || 0),
+          otherDailyCostVnd: Number(res.json.data.otherDailyCostVnd || 0)
+        };
+        const msg = '✅ Đã lưu cấu hình chi phí vận hành & Ads — Lợi nhuận đã được cập nhật.';
+        cm.saveNotice = msg;
+        notifyToast(msg, 4500);
+        await refresh({ force: true });
+        renderCostSettingsModalBody();
+        return { ok: true, data: res.json.data };
+      }
+      cm.error = formatCostError(res, 'Lưu cấu hình chi phí vận hành thất bại.');
+      renderCostSettingsModalBody();
+      return { ok: false, error: cm.error };
+    } catch (err) {
+      cm.error = err && err.message ? err.message : 'Lỗi kết nối khi lưu chi phí vận hành.';
+      renderCostSettingsModalBody();
+      return { ok: false, error: cm.error };
+    } finally {
+      cm.saving = false;
+      renderCostSettingsModalBody();
     }
   }
 
@@ -2023,6 +2500,15 @@
     setOrderSearch,
     openFinanceAuthorityPanel,
     closeFinanceAuthorityModal,
+    openCostSettingsModal,
+    closeCostSettingsModal,
+    setCostModalTab,
+    setCostModalSearch,
+    toggleCostModalIncludeAll,
+    setSkuCostDraft,
+    setOperatingCostDraft,
+    saveMissingSkuCosts,
+    saveOperatingCostSettings,
     syncFinanceData,
     syncTikTokLocalFinance,
     clearSyncStatus,

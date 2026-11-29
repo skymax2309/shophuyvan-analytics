@@ -338,5 +338,89 @@ export function createAnalyticsRoutes(deps: AnalyticsRouteDeps) {
     }
   });
 
+  // GET /operating-costs — Read Owner-configured packaging / fixed / ads / daily operating cost settings
+  routes.get('/operating-costs', async (c) => {
+    try {
+      const claims = requireClaims(c);
+      if (!claims) return unauthorized(c);
+      deps.enforceRbac(c, { shopId: null, allowedRoles: VIEW_ROLES });
+      const config = await deps.service.getOperatingCostConfig(getDb(c), { bypassCache: true });
+      return c.json(createSuccessResponse(config));
+    } catch (err) {
+      return fail(c, deps, err);
+    }
+  });
+
+  // PUT /operating-costs — Persist Owner-configured operating cost settings (ADMIN only)
+  routes.put('/operating-costs', async (c) => {
+    try {
+      const claims = requireClaims(c);
+      if (!claims) return unauthorized(c);
+      if (claims.role !== 'ADMIN') {
+        throw new AnalyticsError('FINANCE_ACCESS_DENIED', 403, 'Updating operating cost settings requires an administrator.');
+      }
+      deps.enforceRbac(c, { shopId: null, allowedRoles: ['ADMIN'] });
+      let body: any;
+      try {
+        body = await c.req.json();
+      } catch {
+        throw new AnalyticsError('INVALID_JSON_BODY', 400, 'Request body must be valid JSON.');
+      }
+      const saved = await deps.service.saveOperatingCostConfig(getDb(c), body, claims.sub);
+      return c.json(createSuccessResponse(saved));
+    } catch (err) {
+      return fail(c, deps, err);
+    }
+  });
+
+  // GET /missing-cogs-skus — Cohort SKU cost gaps sorted by order volume (no-0007 indexed query)
+  routes.get('/missing-cogs-skus', async (c) => {
+    try {
+      const claims = requireClaims(c);
+      if (!claims) return unauthorized(c);
+      const db = getDb(c);
+      const query = c.req.query();
+      const shopId = query.shopId?.trim() || undefined;
+      deps.enforceRbac(c, { shopId: shopId || null, allowedRoles: VIEW_ROLES });
+      const parseOptInt = (v: string | undefined) => (v !== undefined && /^\d+$/.test(v) ? Number(v) : undefined);
+      const result = await deps.service.getMissingCogsSkus(db, {
+        preset: query.preset,
+        from: query.from,
+        to: query.to,
+        shopId,
+        channel: query.channel?.trim() || undefined,
+        search: query.search?.trim() || undefined,
+        includeAll: query.includeAll === '1' || query.includeAll === 'true',
+        limit: parseOptInt(query.limit),
+        scopeShopIds: shopScope(claims),
+      });
+      return c.json(createSuccessResponse(result));
+    } catch (err) {
+      return fail(c, deps, err);
+    }
+  });
+
+  // PUT /sku-costs — Batch-update inventory.cost_price on existing warehouse SKUs only (ADMIN only)
+  routes.put('/sku-costs', async (c) => {
+    try {
+      const claims = requireClaims(c);
+      if (!claims) return unauthorized(c);
+      if (claims.role !== 'ADMIN') {
+        throw new AnalyticsError('FINANCE_ACCESS_DENIED', 403, 'Updating SKU cost prices requires an administrator.');
+      }
+      deps.enforceRbac(c, { shopId: null, allowedRoles: ['ADMIN'] });
+      let body: any;
+      try {
+        body = await c.req.json();
+      } catch {
+        throw new AnalyticsError('INVALID_JSON_BODY', 400, 'Request body must be valid JSON.');
+      }
+      const result = await deps.service.batchUpdateSkuCostPrices(getDb(c), body?.items, claims.sub);
+      return c.json(createSuccessResponse(result));
+    } catch (err) {
+      return fail(c, deps, err);
+    }
+  });
+
   return routes;
 }
