@@ -218,10 +218,18 @@ export function normalizeSettlementTab(value: unknown): SettlementTab {
 
 /** Same order-created cohort in overview, cashflow, timeline and channel breakdown. */
 // Missing schema is explicit. Never read old financial snapshots.
+const sourceProjectionVerifiedCache = new WeakMap<object, true>();
 async function hasSourceProjection(db: any): Promise<boolean> {
+  if (db && typeof db === 'object' && sourceProjectionVerifiedCache.has(db)) {
+    return true;
+  }
   const columns = (await db.prepare('PRAGMA table_info(order_financials)').all())?.results ?? [];
   const names = new Set(columns.map((r: any) => r.name));
-  return ['actual_income_vnd', 'finance_revision', 'finance_event_at', ...SOURCE_DETAIL_ENTRIES.map(([,column])=>'source_'+column+'_vnd')].every(name => names.has(name));
+  const verified = ['actual_income_vnd', 'finance_revision', 'finance_event_at', ...SOURCE_DETAIL_ENTRIES.map(([,column])=>'source_'+column+'_vnd')].every(name => names.has(name));
+  if (verified && db && typeof db === 'object') {
+    sourceProjectionVerifiedCache.set(db, true);
+  }
+  return verified;
 }
 
 // All amounts are signed contributions in VND from the seller's perspective.

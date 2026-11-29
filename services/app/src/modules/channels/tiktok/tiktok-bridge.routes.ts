@@ -1223,10 +1223,16 @@ export function createTikTokBridgeRoutes(deps: TikTokBridgeRouteDeps) {
           400
         );
       }
-      if (rawType !== 'SYNC_CATALOG' && rawType !== 'VERIFY_SESSION') {
+      if (rawType !== 'SYNC_CATALOG' && rawType !== 'VERIFY_SESSION' && rawType !== 'SYNC_FINANCE') {
         return c.json(
-          createErrorResponse('INVALID_COMMAND_TYPE', 'Command type must be SYNC_CATALOG or VERIFY_SESSION.'),
+          createErrorResponse('INVALID_COMMAND_TYPE', 'Command type must be SYNC_CATALOG, VERIFY_SESSION, or SYNC_FINANCE.'),
           400
+        );
+      }
+      if (rawType === 'SYNC_FINANCE' && claims.role !== 'ADMIN') {
+        return c.json(
+          createErrorResponse(StandardErrorCodes.FORBIDDEN, 'TikTok finance sync requires an administrator.'),
+          403
         );
       }
       if (body?.items !== undefined || body?.targetQty !== undefined) {
@@ -1243,6 +1249,7 @@ export function createTikTokBridgeRoutes(deps: TikTokBridgeRouteDeps) {
         requestedFrom: typeof body?.requestedFrom === 'string' ? body.requestedFrom : 'web',
         restart: Boolean(body?.restart),
         maxPages: body?.maxPages !== undefined ? Number(body.maxPages) : undefined,
+        limit: body?.limit !== undefined ? Number(body.limit) : undefined,
       });
       const bridgeStatus = await service.getStatus(c.env.DB, shopId);
       return c.json(
@@ -2171,6 +2178,49 @@ export function createTikTokInternalBridgeRoutes(deps: TikTokInternalBridgeRoute
       const code = err?.code || StandardErrorCodes.INTERNAL_ERROR;
       const status = err?.httpStatus === 400 || err?.httpStatus === 403 || err?.httpStatus === 404 || err?.httpStatus === 409 ? err.httpStatus : 500;
       return c.json(createErrorResponse(code, err?.message ?? 'Command completion failed.'), status);
+    }
+  });
+
+  // POST /finance-batch - authenticated collector finance batch bound to an active RUNNING SYNC_FINANCE command
+  routes.post('/finance-batch', async (c) => {
+    c.header('Cache-Control', 'no-store');
+    try {
+      const auth = await authenticateCatalogCollectorJson(c, 512 * 1024, 'tts_fin_col_nonce_', 'TIKTOK_FINANCE_COLLECTOR_SYNC');
+      if (!auth.ok) return auth.response;
+
+      const { body, now } = auth;
+      const cleanShopId = body.shopId as string;
+      const db = c.env.DB;
+      const commandId = typeof body.commandId === 'string' ? body.commandId.trim() : '';
+      if (!commandId) {
+        return c.json(
+          createErrorResponse('COMMAND_NOT_RUNNING', 'Active RUNNING SYNC_FINANCE commandId is required.'),
+          409
+        );
+      }
+
+      const activeCmd = await remoteQueue.getCommand(db, cleanShopId, commandId, now).catch((err: any) => {
+        if (err?.code === 'INVALID_COMMAND_ID') return null;
+        throw err;
+      });
+      if (!activeCmd || activeCmd.type !== 'SYNC_FINANCE' || activeCmd.status !== 'RUNNING') {
+        return c.json(
+          createErrorResponse('COMMAND_NOT_RUNNING', `Command '${commandId}' is not an active RUNNING SYNC_FINANCE command.`),
+          409
+        );
+      }
+
+      const analyticsSvc = deps.analyticsService ?? new AnalyticsService();
+      const parsedTransactions = Array.isArray(body.parsedTransactions) ? body.parsedTransactions : [];
+      const buyerObservations = Array.isArray(body.buyerObservations) ? body.buyerObservations : [];
+
+      const result = await ingestTikTokFinanceBatch(db, analyticsSvc, cleanShopId, parsedTransactions, buyerObservations);
+      return c.json(createSuccessResponse(result));
+    } catch (err: any) {
+      if (err instanceof AnalyticsError) {
+        return c.json(createErrorResponse(err.code, err.message), err.httpStatus as any);
+      }
+      return c.json(createErrorResponse(StandardErrorCodes.INTERNAL_ERROR, err?.message ?? 'Internal error'), 500);
     }
   });
 

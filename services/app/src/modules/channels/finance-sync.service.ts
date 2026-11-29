@@ -72,6 +72,12 @@ export interface SyncFinanceBlocker {
   readonly missingPermission?: string;
 }
 
+export interface FinanceSyncCursor {
+  readonly windowIndex: number;
+  readonly pageNo: number;
+  readonly offsetInPage: number;
+}
+
 export interface SyncShopFinanceResult {
   readonly shopId: string;
   readonly channel: string;
@@ -82,6 +88,11 @@ export interface SyncShopFinanceResult {
   readonly observationCount: number;
   readonly skippedUnsettledCount: number;
   readonly skippedMissingOrderCount: number;
+  readonly skippedAlreadySettledCount?: number;
+  readonly hasMore?: boolean;
+  readonly nextCursor?: FinanceSyncCursor | null;
+  readonly windowsTotal?: number;
+  readonly detailFetchedCount?: number;
   readonly missingPermissions: ReadonlyArray<string>;
   readonly blockers: ReadonlyArray<SyncFinanceBlocker>;
 }
@@ -406,6 +417,9 @@ export class FinanceSyncService {
       readonly to?: string;
       readonly limit?: number;
       readonly sampleOrderSns?: ReadonlyArray<string>;
+      readonly cursor?: { readonly windowIndex?: number; readonly pageNo?: number; readonly offsetInPage?: number } | null;
+      readonly skipExistingSettled?: boolean;
+      readonly forceResync?: boolean;
       readonly scopeShopIds: ReadonlyArray<string>;
       readonly credentialsService?: ShopCredentialsService;
     }
@@ -413,6 +427,24 @@ export class FinanceSyncService {
     const cleanShopId = String(params.shopId || '').trim();
     if (!cleanShopId) {
       throw new AnalyticsError('INVALID_SHOP_ID', 400, 'shopId is required');
+    }
+
+    let normalizedCursor: FinanceSyncCursor | null = null;
+    if (params.cursor !== undefined && params.cursor !== null) {
+      if (typeof params.cursor !== 'object' || Array.isArray(params.cursor)) {
+        throw new AnalyticsError('INVALID_FINANCE_CURSOR', 400, 'Invalid finance sync cursor.');
+      }
+      const wIdx = params.cursor.windowIndex ?? 0;
+      const pageNo = params.cursor.pageNo ?? 1;
+      const offsetInPage = params.cursor.offsetInPage ?? 0;
+      if (
+        !Number.isInteger(wIdx) || wIdx < 0 || wIdx > 30 ||
+        !Number.isInteger(pageNo) || pageNo < 1 || pageNo > 200 ||
+        !Number.isInteger(offsetInPage) || offsetInPage < 0 || offsetInPage > 100
+      ) {
+        throw new AnalyticsError('INVALID_FINANCE_CURSOR', 400, 'Invalid finance sync cursor.');
+      }
+      normalizedCursor = { windowIndex: wIdx, pageNo, offsetInPage };
     }
 
     if (!params.scopeShopIds.includes('*') && !params.scopeShopIds.includes(cleanShopId)) {
@@ -458,6 +490,8 @@ export class FinanceSyncService {
     let observationCount = 0;
     let skippedUnsettledCount = 0;
     let skippedMissingOrderCount = 0;
+    let skippedAlreadySettledCount = 0;
+    let detailFetchedCount = 0;
 
     // -------------------------------------------------------------------------
     // 1. TIKTOK
@@ -501,6 +535,11 @@ export class FinanceSyncService {
           observationCount: 0,
           skippedUnsettledCount: 0,
           skippedMissingOrderCount: 0,
+          skippedAlreadySettledCount: 0,
+          hasMore: false,
+          nextCursor: null,
+          windowsTotal: 0,
+          detailFetchedCount: 0,
           missingPermissions: ['PARTNER_KEY_MISSING'],
           blockers: [{ code: 'CREDENTIALS_MISSING', message: 'Shopee partner key not configured', shopId: cleanShopId }],
         };
@@ -513,87 +552,99 @@ export class FinanceSyncService {
         tokens: decrypted.tokens,
       };
 
-      // Probe permission first
-      const probe = await this.shopeeConnector.probeFinancePermission(authCtx);
-      if (!probe.granted) {
-        return {
-          shopId: cleanShopId,
-          channel: 'shopee',
-          syncStatus: 'PERMISSION_BLOCKED',
-          authority: probe.status,
-          syncedCount: 0,
-          replayedCount: 0,
-          observationCount: 0,
-          skippedUnsettledCount: 0,
-          skippedMissingOrderCount: 0,
-          missingPermissions: [probe.code || 'error_permission'],
-          blockers: [
-            {
-              code: 'PERMISSION_BLOCKED',
-              message: probe.message || 'Shopee payment escrow API permission not granted to this partner app.',
-              shopId: cleanShopId,
-              missingPermission: probe.code,
-            },
-          ],
-        };
-      }
+      const isContinuation = Boolean(
+        normalizedCursor &&
+          (normalizedCursor.windowIndex > 0 || normalizedCursor.pageNo > 1 || normalizedCursor.offsetInPage > 0)
+      );
 
-      // Collect order SNs & release timestamps to sync
-      let candidateOrderSns: string[] = [];
-      const releaseTimeByOrderSn = new Map<string, number>();
-      if (params.sampleOrderSns && params.sampleOrderSns.length > 0) {
-        candidateOrderSns = [...params.sampleOrderSns].slice(0, maxLimit);
-      } else {
-        try {
-          const listRes = await this.shopeeConnector.fetchEscrowList(authCtx, {
-            releaseTimeFrom: Math.floor(range.fromEpochMs / 1000),
-            releaseTimeTo: Math.floor(range.toEpochMsExclusive / 1000),
-            pageSize: maxLimit,
-          });
-          const escrowList = Array.isArray(listRes?.escrow_list) ? listRes.escrow_list : [];
-          for (const entry of escrowList) {
-            const sn = String(entry?.order_sn || '').trim();
-            if (!sn) continue;
-            candidateOrderSns.push(sn);
-            const tsRaw = Number(entry?.escrow_release_time ?? entry?.payout_time);
-            if (Number.isFinite(tsRaw) && tsRaw > 0) {
-              releaseTimeByOrderSn.set(sn, Math.trunc(tsRaw * (tsRaw < 1e11 ? 1000 : 1)));
-            }
-          }
-        } catch (err: any) {
-          blockers.push({ code: 'ESCROW_LIST_FAILED', message: err.message, shopId: cleanShopId });
+      // Probe permission once at start of paginated sync
+      if (!isContinuation) {
+        const probe = await this.shopeeConnector.probeFinancePermission(authCtx);
+        if (!probe.granted) {
+          return {
+            shopId: cleanShopId,
+            channel: 'shopee',
+            syncStatus: 'PERMISSION_BLOCKED',
+            authority: probe.status,
+            syncedCount: 0,
+            replayedCount: 0,
+            observationCount: 0,
+            skippedUnsettledCount: 0,
+            skippedMissingOrderCount: 0,
+            skippedAlreadySettledCount: 0,
+            hasMore: false,
+            nextCursor: null,
+            windowsTotal: 0,
+            detailFetchedCount: 0,
+            missingPermissions: [probe.code || 'error_permission'],
+            blockers: [
+              {
+                code: 'PERMISSION_BLOCKED',
+                message: probe.message || 'Shopee payment escrow API permission not granted to this partner app.',
+                shopId: cleanShopId,
+                missingPermission: probe.code,
+              },
+            ],
+          };
         }
       }
 
-      for (const orderSn of candidateOrderSns) {
+      const loadShopeeOrderFinanceState = async (batchOrderSns: ReadonlyArray<string>) => {
+        const unique = Array.from(new Set(batchOrderSns.map((s) => s.trim()).filter(Boolean)));
+        const existingOrders = new Set<string>();
+        const finByOrderSn = new Map<string, Record<string, number | null>>();
+        const obsMaxRevByOrderSn = new Map<string, number | null>();
+        if (unique.length === 0) return { existingOrders, finByOrderSn, obsMaxRevByOrderSn };
+        const jsonList = JSON.stringify(unique);
+        const [ordRes, finRes, obsRes] = await Promise.all([
+          db.prepare(
+            "SELECT order_sn FROM orders WHERE channel = 'shopee' AND shop_id = ? AND currency = 'VND' AND order_sn IN (SELECT value FROM json_each(?))"
+          ).bind(cleanShopId, jsonList).all<{ order_sn: string }>(),
+          db.prepare(
+            `SELECT order_sn, finance_revision, actual_income_vnd, finance_event_at,
+                    source_product_discount_vnd, source_shop_voucher_vnd, source_platform_voucher_vnd,
+                    source_fixed_fee_vnd, source_service_fee_vnd, source_payment_fee_vnd,
+                    source_affiliate_fee_vnd, source_other_fees_vnd, source_total_fees_vnd,
+                    source_vat_vnd, source_pit_vnd, source_tax_withheld_vnd,
+                    source_shipping_vnd, source_refund_vnd
+               FROM order_financials
+              WHERE shop_id = ? AND order_sn IN (SELECT value FROM json_each(?))`
+          ).bind(cleanShopId, jsonList).all<Record<string, any>>(),
+          db.prepare(
+            "SELECT order_sn, MAX(expected_revision) AS max_rev FROM finance_order_observations WHERE channel = 'shopee' AND shop_id = ? AND observation_kind = 'BUYER_PAYMENT' AND order_sn IN (SELECT value FROM json_each(?)) GROUP BY order_sn"
+          ).bind(cleanShopId, jsonList).all<{ order_sn: string; max_rev: number | null }>(),
+        ]);
+        for (const r of (ordRes?.results ?? [])) {
+          if (r?.order_sn) existingOrders.add(String(r.order_sn));
+        }
+        for (const r of (finRes?.results ?? [])) {
+          if (r?.order_sn) finByOrderSn.set(String(r.order_sn), r);
+        }
+        for (const r of (obsRes?.results ?? [])) {
+          if (r?.order_sn) obsMaxRevByOrderSn.set(String(r.order_sn), r.max_rev ?? null);
+        }
+        return { existingOrders, finByOrderSn, obsMaxRevByOrderSn };
+      };
+
+      const releaseTimeByOrderSn = new Map<string, number>();
+      const processShopeeEscrowOrder = async (
+        orderSn: string,
+        finRow: Record<string, number | null> | null,
+        obsMaxRev: number | null,
+        finByOrderSn: Map<string, Record<string, number | null>>,
+        obsMaxRevByOrderSn: Map<string, number | null>
+      ) => {
         try {
-          // Check if order exists in D1
-          const d1Order = await db.prepare(
-            "SELECT 1 FROM orders WHERE channel = 'shopee' AND shop_id = ? AND order_sn = ? AND currency = 'VND'"
-          ).bind(cleanShopId, orderSn).first();
-
-          if (!d1Order) {
-            skippedMissingOrderCount++;
-            blockers.push({
-              code: 'ORDER_NOT_FOUND',
-              message: `Order ${orderSn} not found in D1 orders table; skipped to avoid batch failure.`,
-              orderSn,
-              shopId: cleanShopId,
-            });
-            continue;
-          }
-
-          // Fetch escrow detail
           const detail = await this.shopeeConnector.fetchOrderEscrowDetail(authCtx, orderSn);
           const income = detail?.order_income ?? detail;
           if (income?.escrow_amount === undefined || income?.escrow_amount === null || income?.escrow_amount === '') {
             skippedUnsettledCount++;
-            continue;
+            return;
           }
           const escrowAmount = Math.round(Number(income.escrow_amount));
           if (!Number.isSafeInteger(escrowAmount)) {
             skippedUnsettledCount++;
-            continue;
+            return;
           }
 
           const toSignedDeduction = (v: unknown): number | null => {
@@ -622,19 +673,9 @@ export class FinanceSyncService {
               orderSn,
               shopId: cleanShopId,
             });
-            continue;
+            return;
           }
 
-          // Get current projection from order_financials for accurate initial vs adjustment delta computation
-          const finRow = await db.prepare(
-            `SELECT finance_revision, actual_income_vnd, finance_event_at,
-                    source_product_discount_vnd, source_shop_voucher_vnd, source_platform_voucher_vnd,
-                    source_fixed_fee_vnd, source_service_fee_vnd, source_payment_fee_vnd,
-                    source_affiliate_fee_vnd, source_other_fees_vnd, source_total_fees_vnd,
-                    source_vat_vnd, source_pit_vnd, source_tax_withheld_vnd,
-                    source_shipping_vnd, source_refund_vnd
-               FROM order_financials WHERE shop_id = ? AND order_sn = ?`
-          ).bind(cleanShopId, orderSn).first<Record<string, number | null>>();
           const expectedRevision = finRow ? Number(finRow.finance_revision) : 0;
           const hasBase = finRow !== null && finRow !== undefined && finRow.actual_income_vnd !== null && finRow.actual_income_vnd !== undefined;
 
@@ -764,17 +805,33 @@ export class FinanceSyncService {
               feeTree,
             });
 
-            if (res.applied) syncedCount++;
+            if (res.applied) {
+              syncedCount++;
+              finByOrderSn.set(orderSn, {
+                finance_revision: expectedRevision + 1,
+                actual_income_vnd: escrowAmount,
+                finance_event_at: eventOccurredAt,
+                source_fixed_fee_vnd: fixedFee,
+                source_service_fee_vnd: serviceFee,
+                source_payment_fee_vnd: paymentFee,
+                source_affiliate_fee_vnd: affiliateFee,
+                source_vat_vnd: vat,
+                source_pit_vnd: pit,
+                source_tax_withheld_vnd: taxWithheld,
+                source_shipping_vnd: shipping,
+                source_shop_voucher_vnd: shopVoucher,
+                source_platform_voucher_vnd: platformVoucher,
+                source_refund_vnd: refund,
+                source_total_fees_vnd: totalFees,
+              });
+            }
             if (res.replayed) replayedCount++;
           }
 
           const buyerTotal = toSignedRaw(income?.buyer_total_amount);
           if (buyerTotal !== null && buyerTotal >= 0) {
             try {
-              const revRow = await db.prepare(
-                "SELECT MAX(expected_revision) AS max_rev FROM finance_order_observations WHERE channel = 'shopee' AND shop_id = ? AND order_sn = ? AND observation_kind = 'BUYER_PAYMENT'"
-              ).bind(cleanShopId, orderSn).first<{ max_rev: number | null }>();
-              const obsRev = (revRow?.max_rev ?? -1) + 1;
+              const obsRev = (obsMaxRev ?? -1) + 1;
               const obsEventId = `shopee_buyer_${orderSn}_${parsedOccurredAt}`;
               const obsDigest = createHash('sha256')
                 .update(`shopee_buyer:${cleanShopId}:${orderSn}:${buyerTotal}:${parsedOccurredAt}`)
@@ -792,7 +849,10 @@ export class FinanceSyncService {
                 expectedRevision: obsRev,
                 scopeShopIds: [cleanShopId],
               });
-              if (obsRes.applied) observationCount++;
+              if (obsRes.applied) {
+                observationCount++;
+                obsMaxRevByOrderSn.set(orderSn, obsRev);
+              }
             } catch (obsErr: any) {
               if (obsErr instanceof AnalyticsError && obsErr.httpStatus === 503) throw obsErr;
               blockers.push({
@@ -812,6 +872,223 @@ export class FinanceSyncService {
             shopId: cleanShopId,
           });
         }
+      };
+
+      const skipExistingSettled =
+        params.sampleOrderSns && params.sampleOrderSns.length > 0
+          ? false
+          : params.forceResync === true
+            ? false
+            : params.skipExistingSettled !== false;
+
+      let hasMore = false;
+      let nextCursor: FinanceSyncCursor | null = null;
+      let windowsTotal = 0;
+
+      if (params.sampleOrderSns && params.sampleOrderSns.length > 0) {
+        const candidateOrderSns = [...params.sampleOrderSns]
+          .map((s) => String(s || '').trim())
+          .filter(Boolean)
+          .slice(0, maxLimit);
+        const state = await loadShopeeOrderFinanceState(candidateOrderSns);
+        for (const orderSn of candidateOrderSns) {
+          if (!state.existingOrders.has(orderSn)) {
+            skippedMissingOrderCount++;
+            blockers.push({
+              code: 'ORDER_NOT_FOUND',
+              message: `Order ${orderSn} not found in D1 orders table; skipped to avoid batch failure.`,
+              orderSn,
+              shopId: cleanShopId,
+            });
+            continue;
+          }
+          detailFetchedCount++;
+          await processShopeeEscrowOrder(
+            orderSn,
+            state.finByOrderSn.get(orderSn) ?? null,
+            state.obsMaxRevByOrderSn.get(orderSn) ?? null,
+            state.finByOrderSn,
+            state.obsMaxRevByOrderSn
+          );
+        }
+      } else {
+        const SHOPEE_WINDOW_SEC = 14 * 24 * 60 * 60;
+        const rangeFromSec = Math.floor(range.fromEpochMs / 1000);
+        const rangeToSec = Math.floor(range.toEpochMsExclusive / 1000);
+        const windows: Array<{ from: number; to: number }> = [];
+        let curTo = rangeToSec;
+        while (curTo > rangeFromSec && windows.length < 30) {
+          const curFrom = Math.max(rangeFromSec, curTo - SHOPEE_WINDOW_SEC);
+          windows.push({ from: curFrom, to: curTo });
+          curTo = curFrom;
+        }
+        if (windows.length === 0) {
+          windows.push({ from: rangeFromSec, to: rangeToSec });
+        }
+        windowsTotal = windows.length;
+
+        const detailBudgetMax = Math.min(25, maxLimit);
+        let wIdx = normalizedCursor?.windowIndex ?? 0;
+        let pageNo = normalizedCursor?.pageNo ?? 1;
+        let offsetInPage = normalizedCursor?.offsetInPage ?? 0;
+        let listCallsUsed = 0;
+        let stoppedByBudget = false;
+
+        while (wIdx < windows.length) {
+          if (listCallsUsed >= 4) {
+            hasMore = true;
+            nextCursor = { windowIndex: wIdx, pageNo, offsetInPage };
+            break;
+          }
+
+          let listRes: any;
+          try {
+            listCallsUsed++;
+            listRes = await this.shopeeConnector.fetchEscrowList(authCtx, {
+              releaseTimeFrom: windows[wIdx].from,
+              releaseTimeTo: windows[wIdx].to,
+              pageSize: 100,
+              pageNo,
+            });
+          } catch (err: any) {
+            if (isContinuation) {
+              const errStr = String(err?.shopeeError || err?.message || '').toLowerCase();
+              const msg = err?.shopeeMessage || err?.message || '';
+              if (errStr.includes('permission') || errStr.includes('scope') || errStr.includes('forbidden') || errStr.includes('no_access')) {
+                return {
+                  shopId: cleanShopId,
+                  channel: 'shopee',
+                  syncStatus: 'PERMISSION_BLOCKED',
+                  authority: 'PERMISSION_MISSING',
+                  syncedCount,
+                  replayedCount,
+                  observationCount,
+                  skippedUnsettledCount,
+                  skippedMissingOrderCount,
+                  skippedAlreadySettledCount,
+                  hasMore: false,
+                  nextCursor: null,
+                  windowsTotal,
+                  detailFetchedCount,
+                  missingPermissions: [err?.shopeeError || 'error_permission'],
+                  blockers: [
+                    {
+                      code: 'PERMISSION_BLOCKED',
+                      message: msg || 'Shopee payment escrow API permission not granted to this partner app.',
+                      shopId: cleanShopId,
+                      missingPermission: err?.shopeeError,
+                    },
+                  ],
+                };
+              }
+              if (errStr.includes('token') || errStr.includes('auth') || errStr.includes('expired')) {
+                return {
+                  shopId: cleanShopId,
+                  channel: 'shopee',
+                  syncStatus: 'REAUTH_REQUIRED',
+                  authority: 'REAUTH_REQUIRED',
+                  syncedCount,
+                  replayedCount,
+                  observationCount,
+                  skippedUnsettledCount,
+                  skippedMissingOrderCount,
+                  skippedAlreadySettledCount,
+                  hasMore: false,
+                  nextCursor: null,
+                  windowsTotal,
+                  detailFetchedCount,
+                  missingPermissions: [err?.shopeeError || 'error_auth'],
+                  blockers: [
+                    {
+                      code: 'REAUTH_REQUIRED',
+                      message: msg || 'Shopee token expired or unauthorized.',
+                      shopId: cleanShopId,
+                    },
+                  ],
+                };
+              }
+            }
+            blockers.push({ code: 'ESCROW_LIST_FAILED', message: err.message, shopId: cleanShopId });
+            hasMore = false;
+            nextCursor = null;
+            break;
+          }
+
+          const escrowList = Array.isArray(listRes?.escrow_list) ? listRes.escrow_list : [];
+          const moreInWindow = Boolean(listRes?.more);
+          const pageOrderSns: string[] = [];
+          for (let j = 0; j < escrowList.length; j++) {
+            const entry = escrowList[j];
+            const sn = String(entry?.order_sn || '').trim();
+            if (!sn) continue;
+            const tsRaw = Number(entry?.escrow_release_time ?? entry?.payout_time);
+            if (Number.isFinite(tsRaw) && tsRaw > 0) {
+              releaseTimeByOrderSn.set(sn, Math.trunc(tsRaw * (tsRaw < 1e11 ? 1000 : 1)));
+            }
+            if (j >= offsetInPage) {
+              pageOrderSns.push(sn);
+            }
+          }
+
+          const state = await loadShopeeOrderFinanceState(pageOrderSns);
+
+          for (let i = offsetInPage; i < escrowList.length; i++) {
+            const orderSn = String(escrowList[i]?.order_sn || '').trim();
+            if (!orderSn) continue;
+            if (!state.existingOrders.has(orderSn)) {
+              skippedMissingOrderCount++;
+              blockers.push({
+                code: 'ORDER_NOT_FOUND',
+                message: `Order ${orderSn} not found in D1 orders table; skipped to avoid batch failure.`,
+                orderSn,
+                shopId: cleanShopId,
+              });
+              continue;
+            }
+            const finRow = state.finByOrderSn.get(orderSn) ?? null;
+            const isSettled = Boolean(
+              finRow &&
+                Number(finRow.finance_revision) > 0 &&
+                finRow.actual_income_vnd !== null &&
+                finRow.actual_income_vnd !== undefined
+            );
+            if (skipExistingSettled && isSettled) {
+              skippedAlreadySettledCount++;
+              replayedCount++;
+              continue;
+            }
+            if (detailFetchedCount >= detailBudgetMax) {
+              hasMore = true;
+              nextCursor = { windowIndex: wIdx, pageNo, offsetInPage: i };
+              stoppedByBudget = true;
+              break;
+            }
+            detailFetchedCount++;
+            await processShopeeEscrowOrder(
+              orderSn,
+              finRow,
+              state.obsMaxRevByOrderSn.get(orderSn) ?? null,
+              state.finByOrderSn,
+              state.obsMaxRevByOrderSn
+            );
+          }
+
+          if (stoppedByBudget) break;
+
+          offsetInPage = 0;
+          if (moreInWindow && escrowList.length > 0 && pageNo < 200) {
+            pageNo++;
+          } else {
+            wIdx++;
+            pageNo = 1;
+          }
+
+          if (wIdx < windows.length && listCallsUsed >= 4) {
+            hasMore = true;
+            nextCursor = { windowIndex: wIdx, pageNo, offsetInPage: 0 };
+            break;
+          }
+        }
       }
 
       return {
@@ -824,6 +1101,11 @@ export class FinanceSyncService {
         observationCount,
         skippedUnsettledCount,
         skippedMissingOrderCount,
+        skippedAlreadySettledCount,
+        hasMore,
+        nextCursor,
+        windowsTotal,
+        detailFetchedCount,
         missingPermissions,
         blockers,
       };

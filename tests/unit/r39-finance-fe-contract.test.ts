@@ -18,16 +18,131 @@ describe('R39 Finance Frontend Contract & Elimination of Obsolete Manual Settlem
     assert.equal(salesJs.includes('/api/v1/analytics/settlements'), false, 'Must not contain POST /api/v1/analytics/settlements');
   });
 
-  it('TC-FE-02: sales-report.js exposes locked finance authority and sync APIs', () => {
+  it('TC-FE-02: sales-report.js exposes locked finance authority, paginated Shopee sync, and remote TikTok SYNC_FINANCE APIs', async () => {
     assert.ok(salesJs.includes('openFinanceAuthorityPanel'));
     assert.ok(salesJs.includes('syncFinanceData'));
     assert.ok(salesJs.includes('syncTikTokLocalFinance'));
     assert.ok(salesJs.includes('r35-btn-finance-authority'));
     assert.ok(salesJs.includes('r35-btn-sync-finance'));
     assert.ok(salesJs.includes('r35-btn-sync-tiktok-finance'));
-    assert.ok(salesJs.includes('/api/local/tiktok/finance/sync'));
     assert.ok(salesJs.includes('/api/v1/analytics/finance-authority'));
     assert.ok(salesJs.includes('/api/v1/analytics/sync-finance'));
+    assert.ok(salesJs.includes('/api/v1/channels/tiktok/bridge/commands'));
+    assert.ok(salesJs.includes("type: 'SYNC_FINANCE'"));
+    assert.ok(salesJs.includes('d.hasMore === true && d.nextCursor'));
+    assert.equal(salesJs.includes('127.0.0.1:19510/api/local/tiktok/finance/sync'), false, 'FE must queue remote SYNC_FINANCE command rather than calling localhost :19510 directly');
+
+    // Runtime VM verification of paginated Shopee loop & remote TikTok SYNC_FINANCE polling
+    const rootEl = { id: 'sales-report-dynamic-root', className: '', innerHTML: '' };
+    const calls: Array<{ method: string; path: string; body?: any }> = [];
+    const toasts: string[] = [];
+    const win: any = {
+      innerWidth: 390,
+      localStorage: { getItem: () => 'fake-token' },
+      showToast: (m: string) => toasts.push(m),
+      __OMIHUB_LIVE_STATE__: {
+        shops: [
+          { shop_id: 'sp_1', channel: 'shopee', shop_name: 'Shopee 1' },
+          { shop_id: 'tt_1', channel: 'tiktok', shop_name: 'TikTok 1' },
+        ],
+      },
+      omihubLiveApi: {
+        async request(m: string, reqPath: string, opts?: any) {
+          calls.push({ method: m, path: reqPath, body: opts?.body });
+          if (reqPath === '/api/v1/analytics/sync-finance') {
+            if (!opts?.body?.cursor) {
+              return {
+                ok: true,
+                status: 200,
+                json: {
+                  success: true,
+                  data: {
+                    syncStatus: 'OK',
+                    syncedCount: 20,
+                    replayedCount: 0,
+                    skippedAlreadySettledCount: 2,
+                    observationCount: 20,
+                    hasMore: true,
+                    nextCursor: { windowIndex: 0, pageNo: 1, offsetInPage: 20 },
+                  },
+                },
+              };
+            }
+            return {
+              ok: true,
+              status: 200,
+              json: {
+                success: true,
+                data: {
+                  syncStatus: 'OK',
+                  syncedCount: 5,
+                  replayedCount: 1,
+                  skippedAlreadySettledCount: 3,
+                  observationCount: 5,
+                  hasMore: false,
+                  nextCursor: null,
+                },
+              },
+            };
+          }
+          if (reqPath === '/api/v1/channels/tiktok/bridge/commands' && m === 'POST') {
+            return {
+              ok: true,
+              status: 201,
+              json: { success: true, data: { command: { id: '1795940000000_abcd1234', status: 'QUEUED', type: 'SYNC_FINANCE' } } },
+            };
+          }
+          if (reqPath.startsWith('/api/v1/channels/tiktok/bridge/commands/')) {
+            return {
+              ok: true,
+              status: 200,
+              json: {
+                success: true,
+                data: {
+                  command: {
+                    id: '1795940000000_abcd1234',
+                    status: 'COMPLETED',
+                    result: { syncedCount: 4, settledCount: 4, replayedCount: 2 },
+                  },
+                },
+              },
+            };
+          }
+          return { ok: true, status: 200, json: { success: true, data: {} } };
+        },
+      },
+    };
+    win.window = win;
+    vm.runInNewContext(salesJs, {
+      window: win,
+      globalThis: win,
+      document: {
+        readyState: 'complete',
+        getElementById: (id: string) => (id === 'sales-report-dynamic-root' ? rootEl : null),
+        createElement: () => ({ id: '', className: '', innerHTML: '', querySelectorAll: () => [], appendChild: () => {} }),
+        body: { appendChild: () => {} },
+        addEventListener: () => {},
+      },
+      URL,
+      URLSearchParams,
+      setTimeout,
+      clearTimeout,
+    });
+
+    await win.OmiHubSalesReport.setChannelFilter('shopee');
+    await win.OmiHubSalesReport.syncFinanceData();
+    const syncCalls = calls.filter((c) => c.path === '/api/v1/analytics/sync-finance');
+    assert.equal(syncCalls.length, 2, 'Should loop pagination until hasMore is false');
+    assert.equal(syncCalls[0].body.cursor, undefined);
+    assert.deepEqual(syncCalls[1].body.cursor, { windowIndex: 0, pageNo: 1, offsetInPage: 20 });
+
+    await win.OmiHubSalesReport.setChannelFilter('tiktok');
+    await win.OmiHubSalesReport.syncTikTokLocalFinance({ pollIntervalMs: 0, maxPolls: 3 });
+    const postCmd = calls.find((c) => c.method === 'POST' && c.path === '/api/v1/channels/tiktok/bridge/commands');
+    assert.ok(postCmd);
+    assert.equal(postCmd.body.type, 'SYNC_FINANCE');
+    assert.equal(postCmd.body.requestedFrom, 'mobile_web');
+    assert.ok(toasts.some((t) => t.includes('+4 sự kiện mới, 4 đơn đã quyết toán, 2 đã khớp')));
   });
 
   it('TC-FE-03: sales-report.js renders 4 normalized settlement tabs and all 14 cashflow fields without double negative', async () => {

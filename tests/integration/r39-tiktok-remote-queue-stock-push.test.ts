@@ -1223,4 +1223,134 @@ describe('R39 Inventory Slice 1D — TikTok Remote Queue, Outbound Stock Push & 
       raw.close();
     }
   });
+
+  it('Finance Slice TC-1: ADMIN enqueues remote SYNC_FINANCE -> poller executes readFinanceViaCdp -> /finance-batch updates D1 order_financials', async () => {
+    const raw = buildDb();
+    const db = createD1(raw);
+    try {
+      const now = Date.now();
+      raw.exec(`
+        INSERT INTO shops (id, channel, shop_id, shop_name, auth_status, app_category, environment, sync_orders, sync_inventory, created_at, updated_at)
+        VALUES ('shop_rf_1', 'tiktok', '${SHOP_ID}', 'Shop Huy Van', 'VERIFIED', 'seller_center', 'live', 1, 0, ${now}, ${now});
+        INSERT INTO orders (id, shop_id, order_sn, channel, status, warehouse_status, total_amount, currency, created_at, updated_at)
+        VALUES ('ord_tt_rf1', '${SHOP_ID}', 'TT_REMOTE_FIN_01', 'tiktok', 'COMPLETED', 'DA_GIAO_HANG', 150000, 'VND', ${now}, ${now});
+      `);
+
+      const env = {
+        DB: db,
+        OMIHUB_JWT_SECRET: JWT_SECRET,
+        OMIHUB_MASTER_ENCRYPTION_KEY: MASTER_KEY,
+        OMIHUB_ENFORCE_AUTH: 'true',
+        TIKTOK_BRIDGE_SECRET: BRIDGE_SECRET,
+        TIKTOK_CATALOG_BRIDGE_SECRET: CATALOG_SECRET,
+        ENVIRONMENT: 'test',
+      } as any;
+      const adminToken = await issueStaffJwt('ADMIN');
+      const observedFinanceOpts: any[] = [];
+      const profilesRoot = mkdtempSync(path.join(os.tmpdir(), 'shv-tc1-fin-poller-'));
+      const launcher = createTikTokLocalLauncher({
+        port: 0,
+        profilesRoot,
+        noDefaultDpapi: true,
+        catalogCollectorKey: CATALOG_SECRET,
+        apiBaseUrl: 'http://127.0.0.1:8787',
+        enableRemotePoller: true,
+        pollIntervalMs: 600_000,
+        commandCompleteRetryDelayMs: 0,
+        chromeController: {
+          ensureShopChromeTab: async () => ({
+            targetId: 'tab_fin_1',
+            cdpUrl: 'http://127.0.0.1:19521',
+            launched: false,
+            tabCount: 1,
+          }),
+          focusShopTab: async () => {},
+        },
+        buildAttestation: async ({ shopId }: any) => {
+          const a = makeSellerAttestation(shopId, 'Shop Huy Van');
+          return { verified: true, sellerId: shopId, maskedAccountIdentity: a.maskedAccountIdentity, attestation: a.attestation };
+        },
+        readFinanceViaCdp: async (opts: any) => {
+          observedFinanceOpts.push(opts);
+          return {
+            identity: { sellerId: opts.shopId },
+            statementVersion: '2026-11-29T09:00Z',
+            scannedRecords: 1,
+            settledCount: 1,
+            unsettledSkippedCount: 0,
+            buyerObservationsCount: 1,
+            feeTreesCount: 1,
+            parsedTransactions: [
+              {
+                orderSn: 'TT_REMOTE_FIN_01',
+                statementDetailId: 'stmt_tt_rf1',
+                settlementStatus: 2,
+                settlementAmountVnd: 136500,
+                occurredAt: now,
+                details: { fixedFee: -6000, paymentFee: -3000, shipping: -4500, totalFees: -13500 },
+              },
+            ],
+            buyerObservations: [{ orderSn: 'TT_REMOTE_FIN_01', grandTotalVnd: 150000, observedAt: now }],
+          };
+        },
+        catalogFetcher: async (url: string, init: any) => {
+          const parsed = new URL(String(url));
+          return app.fetch(
+            new Request(`https://omihub.test${parsed.pathname}${parsed.search}`, {
+              method: init?.method || 'POST',
+              headers: init?.headers,
+              body: init?.body,
+            }),
+            env
+          );
+        },
+      });
+
+      launcher.registry.ensureEntry(SHOP_ID, 'Shop Huy Van');
+      await launcher.listen();
+      try {
+        const enqRes = await app.fetch(
+          new Request('https://omihub.test/api/v1/channels/tiktok/bridge/commands', {
+            method: 'POST',
+            headers: { Authorization: `Bearer ${adminToken}`, 'Content-Type': 'application/json' },
+            body: JSON.stringify({ shopId: SHOP_ID, type: 'SYNC_FINANCE', limit: 25, requestedFrom: 'mobile_web' }),
+          }),
+          env
+        );
+        assert.equal(enqRes.status, 201);
+        const enqJson = (await enqRes.json()) as any;
+        const cmdId = enqJson.data.command.id;
+
+        const tick = await launcher.runRemotePollerTick();
+        assert.equal(tick.processed, 1);
+
+        const doneJson = (await (
+          await app.fetch(
+            new Request(`https://omihub.test/api/v1/channels/tiktok/bridge/commands/${cmdId}?shopId=${SHOP_ID}`, {
+              headers: { Authorization: `Bearer ${adminToken}` },
+            }),
+            env
+          )
+        ).json()) as any;
+        assert.equal(doneJson.data.command.status, 'COMPLETED');
+        assert.equal(doneJson.data.command.result.syncedCount, 1);
+        assert.equal(doneJson.data.command.result.settledCount, 1);
+        assert.equal(observedFinanceOpts.length, 1);
+        assert.equal(observedFinanceOpts[0].limit, 25);
+        assert.equal(observedFinanceOpts[0].tabId, 'tab_fin_1');
+
+        const finRow = raw
+          .prepare('SELECT actual_income_vnd, finance_revision, source_total_fees_vnd FROM order_financials WHERE shop_id = ? AND order_sn = ?')
+          .get(SHOP_ID, 'TT_REMOTE_FIN_01') as any;
+        assert.equal(finRow.actual_income_vnd, 136500);
+        assert.equal(finRow.finance_revision, 1);
+        assert.equal(finRow.source_total_fees_vnd, -13500);
+      } finally {
+        await launcher.close();
+        rmSync(profilesRoot, { recursive: true, force: true });
+      }
+    } finally {
+      raw.close();
+    }
+  });
 });

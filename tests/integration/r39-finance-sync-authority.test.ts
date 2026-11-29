@@ -1312,5 +1312,239 @@ describe('R39 Finance Authority & Channel Sync Integration Suite', () => {
         rawDb.close();
       }
     });
+
+    it('Finance Slice TC-1: chunks Shopee 30d window into <=14d windows, paginates via nextCursor, and skips already-settled orders without detail refetches', async () => {
+      const rawDb = buildTestDb('0017_finance_evidence_and_events.sql');
+      try {
+        const now = Date.now();
+        const encryptedKey = await encryptSecret('sp_secret_pag_123456', MASTER_KEY);
+        const encryptedToken = await encryptSecret('sp_token_pag_456', MASTER_KEY);
+        const encryptedRefresh = await encryptSecret('sp_ref_pag_789', MASTER_KEY);
+        rawDb.exec(`
+          INSERT INTO shops (id, shop_id, channel, shop_name, auth_status, environment, partner_id, partner_key, access_token, refresh_token, token_expire_at, created_at, updated_at) VALUES
+            ('shop_sp_pag', 'shop_sp_pag', 'shopee', 'Shopee Paginated', 'ACTIVE', 'live', '123456', '${encryptedKey}', '${encryptedToken}', '${encryptedRefresh}', ${now + 86400000}, ${now}, ${now});
+          INSERT INTO orders (id, shop_id, order_sn, channel, status, warehouse_status, total_amount, currency, created_at, updated_at) VALUES
+            ('ord_p1', 'shop_sp_pag', 'SP_PAG_1', 'shopee', 'COMPLETED', 'DA_GIAO_HANG', 150000, 'VND', ${now}, ${now}),
+            ('ord_p2', 'shop_sp_pag', 'SP_PAG_2', 'shopee', 'COMPLETED', 'DA_GIAO_HANG', 180000, 'VND', ${now}, ${now}),
+            ('ord_p3', 'shop_sp_pag', 'SP_PAG_3', 'shopee', 'COMPLETED', 'DA_GIAO_HANG', 210000, 'VND', ${now}, ${now});
+        `);
+        const d1 = createD1(rawDb);
+        const credService = new ShopCredentialsService(MASTER_KEY);
+        const observedWindows: Array<{ from: number; to: number; pageSize: string | null; pageNo: string | null }> = [];
+        const detailCalls: string[] = [];
+
+        const newestFromSec = Math.floor(now / 1000) - 14 * 86400;
+        const mockFetcher: typeof fetch = async (url) => {
+          const u = new URL(url.toString());
+          if (u.pathname.includes('/api/v2/payment/get_escrow_list')) {
+            const pSize = u.searchParams.get('page_size');
+            if (pSize === '1') {
+              return new Response(JSON.stringify({ error: '', response: { escrow_list: [] } }), { status: 200 });
+            }
+            const rFrom = Number(u.searchParams.get('release_time_from'));
+            const rTo = Number(u.searchParams.get('release_time_to'));
+            const pNo = Number(u.searchParams.get('page_no') || '1');
+            observedWindows.push({ from: rFrom, to: rTo, pageSize: pSize, pageNo: String(pNo) });
+            assert.ok(rTo - rFrom <= 14 * 86400, `Shopee escrow window ${rTo - rFrom}s must not exceed 14d (${14 * 86400}s)`);
+            if (rFrom >= newestFromSec - 86400) {
+              return new Response(JSON.stringify({
+                error: '',
+                response: {
+                  more: false,
+                  escrow_list: [
+                    { order_sn: 'SP_PAG_1', escrow_release_time: 1795900000 },
+                    { order_sn: 'SP_PAG_2', escrow_release_time: 1795900100 },
+                    { order_sn: 'SP_PAG_3', escrow_release_time: 1795900200 },
+                  ],
+                },
+              }), { status: 200 });
+            }
+            return new Response(JSON.stringify({ error: '', response: { more: false, escrow_list: [] } }), { status: 200 });
+          }
+          if (u.pathname.includes('/api/v2/payment/get_escrow_detail')) {
+            const sn = u.searchParams.get('order_sn') || '';
+            detailCalls.push(sn);
+            return new Response(JSON.stringify({
+              error: '',
+              response: {
+                order_income: {
+                  escrow_amount: 140000,
+                  buyer_total_amount: 150000,
+                  escrow_release_time: 1795900000,
+                  commission_fee: 5000,
+                  service_fee: 5000,
+                },
+              },
+            }), { status: 200 });
+          }
+          throw new Error(`Unexpected Shopee URL: ${u.toString()}`);
+        };
+
+        const svc = new FinanceSyncService({
+          analyticsService: new AnalyticsService(),
+          shopeeConnector: new ShopeeConnector(mockFetcher),
+          credentialsService: credService,
+        });
+
+        // Batch 1 (limit=2): syncs SP_PAG_1 & SP_PAG_2, returns nextCursor at offsetInPage=2
+        const batch1 = await svc.syncShopFinance(d1, {
+          shopId: 'shop_sp_pag',
+          preset: '30d',
+          limit: 2,
+          scopeShopIds: ['shop_sp_pag'],
+          credentialsService: credService,
+        });
+        assert.equal(batch1.syncedCount, 2);
+        assert.equal(batch1.windowsTotal, 3, '30d range should split into three <=14d windows');
+        assert.equal(batch1.hasMore, true);
+        assert.deepEqual(batch1.nextCursor, { windowIndex: 0, pageNo: 1, offsetInPage: 2 });
+
+        // Batch 2 (continuation with cursor): resumes at offsetInPage=2 -> finishes SP_PAG_3 across remaining windows
+        const batch2 = await svc.syncShopFinance(d1, {
+          shopId: 'shop_sp_pag',
+          preset: '30d',
+          limit: 2,
+          cursor: batch1.nextCursor,
+          scopeShopIds: ['shop_sp_pag'],
+          credentialsService: credService,
+        });
+        assert.equal(batch2.syncedCount, 1);
+        assert.equal(batch2.hasMore, false);
+        assert.equal(batch2.nextCursor, null);
+        assert.deepEqual(detailCalls, ['SP_PAG_1', 'SP_PAG_2', 'SP_PAG_3']);
+
+        // Batch 3 (re-run 30d with skipExistingSettled=true): fetches escrow list only, skips all 3, 0 detail HTTP calls!
+        detailCalls.length = 0;
+        const batch3 = await svc.syncShopFinance(d1, {
+          shopId: 'shop_sp_pag',
+          preset: '30d',
+          limit: 20,
+          skipExistingSettled: true,
+          scopeShopIds: ['shop_sp_pag'],
+          credentialsService: credService,
+        });
+        assert.equal(batch3.syncedCount, 0);
+        assert.equal(batch3.skippedAlreadySettledCount, 3);
+        assert.equal(batch3.detailFetchedCount, 0);
+        assert.equal(detailCalls.length, 0, 'Already-settled orders must not trigger extra get_escrow_detail calls');
+      } finally {
+        rawDb.close();
+      }
+    });
+
+    it('Finance Slice TC-1: TikTok SYNC_FINANCE RBAC + /finance-batch requires active RUNNING SYNC_FINANCE command and CATALOG_BRIDGE_SECRET', async () => {
+      const rawDb = buildTestDb('0017_finance_evidence_and_events.sql');
+      try {
+        const now = Date.now();
+        rawDb.exec(`
+          INSERT INTO shops (id, shop_id, channel, shop_name, auth_status, environment, created_at, updated_at) VALUES
+            ('74990123888', '74990123888', 'tiktok', 'TikTok Queue Finance', 'ACTIVE', 'live', ${now}, ${now});
+          INSERT INTO orders (id, shop_id, order_sn, channel, status, warehouse_status, total_amount, currency, created_at, updated_at) VALUES
+            ('ord_tt_qf1', '74990123888', 'TT_QF_001', 'tiktok', 'COMPLETED', 'DA_GIAO_HANG', 120000, 'VND', ${now}, ${now});
+        `);
+        const d1 = createD1(rawDb);
+        const opToken = await issueToken('OPERATOR', ['74990123888'], 'op_tt_fin');
+        const adminToken = await issueToken('ADMIN', ['*'], 'admin_tt_fin');
+        const CATALOG_SECRET = 'catalog_fin_secret_at_least_32_chars!!';
+        const env = {
+          DB: d1,
+          OMIHUB_JWT_SECRET: JWT_SECRET,
+          OMIHUB_MASTER_ENCRYPTION_KEY: MASTER_KEY,
+          TIKTOK_BRIDGE_SECRET: BRIDGE_SECRET,
+          TIKTOK_CATALOG_BRIDGE_SECRET: CATALOG_SECRET,
+        };
+
+        // Non-ADMIN staff cannot enqueue SYNC_FINANCE
+        const opCmdRes = await app.request('/api/v1/channels/tiktok/bridge/commands', {
+          method: 'POST',
+          headers: { Authorization: `Bearer ${opToken}`, 'Content-Type': 'application/json' },
+          body: JSON.stringify({ shopId: '74990123888', type: 'SYNC_FINANCE', limit: 25 }),
+        }, env);
+        assert.equal(opCmdRes.status, 403);
+
+        // ADMIN enqueues SYNC_FINANCE
+        const admCmdRes = await app.request('/api/v1/channels/tiktok/bridge/commands', {
+          method: 'POST',
+          headers: { Authorization: `Bearer ${adminToken}`, 'Content-Type': 'application/json' },
+          body: JSON.stringify({ shopId: '74990123888', type: 'SYNC_FINANCE', limit: 25 }),
+        }, env);
+        assert.equal(admCmdRes.status, 201);
+        const queued = (await admCmdRes.json() as any).data.command;
+        assert.equal(queued.type, 'SYNC_FINANCE');
+        assert.equal(queued.status, 'QUEUED');
+        assert.equal(queued.limit, 25);
+
+        // Unauthenticated /finance-batch is rejected (401)
+        const unauthBatch = await app.request('/api/internal/tiktok-bridge/finance-batch', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ shopId: '74990123888', commandId: queued.id }),
+        }, env);
+        assert.equal(unauthBatch.status, 401);
+
+        // Calling /finance-batch while command is still QUEUED (not RUNNING) fails 409 COMMAND_NOT_RUNNING
+        const queuedBody = JSON.stringify({
+          shopId: '74990123888',
+          commandId: queued.id,
+          parsedTransactions: [{ orderSn: 'TT_QF_001', statementDetailId: 'st_qf1', settlementStatus: 2, settlementAmountVnd: 108000, occurredAt: now }],
+        });
+        const tsQ = String(Math.floor(Date.now() / 1000));
+        const sigQ = signBridgeRequest({ secret: CATALOG_SECRET, timestamp: tsQ, nonce: 'abcdef1234567890abcdef1234567890', rawBody: queuedBody });
+        const notRunningRes = await app.request('/api/internal/tiktok-bridge/finance-batch', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            'X-OmiHub-Bridge-Timestamp': tsQ,
+            'X-OmiHub-Bridge-Nonce': 'abcdef1234567890abcdef1234567890',
+            'X-OmiHub-Bridge-Signature': sigQ,
+          },
+          body: queuedBody,
+        }, env);
+        assert.equal(notRunningRes.status, 409);
+        assert.equal((await notRunningRes.json() as any).error.code, 'COMMAND_NOT_RUNNING');
+
+        // Bridge polls -> claims command -> RUNNING
+        const pollBody = JSON.stringify({ shopId: '74990123888', hostLabel: 'TEST_PC' });
+        const tsP = String(Math.floor(Date.now() / 1000));
+        const nonceP = '1234567890abcdef1234567890abcdef';
+        const sigP = signBridgeRequest({ secret: CATALOG_SECRET, timestamp: tsP, nonce: nonceP, rawBody: pollBody });
+        const pollRes = await app.request('/api/internal/tiktok-bridge/commands/poll', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            'X-OmiHub-Bridge-Timestamp': tsP,
+            'X-OmiHub-Bridge-Nonce': nonceP,
+            'X-OmiHub-Bridge-Signature': sigP,
+          },
+          body: pollBody,
+        }, env);
+        assert.equal(pollRes.status, 200);
+        const claimed = (await pollRes.json() as any).data.command;
+        assert.equal(claimed.id, queued.id);
+        assert.equal(claimed.status, 'RUNNING');
+
+        // Now /finance-batch with CATALOG_SECRET writes into D1 cleanly
+        const okTs = String(Math.floor(Date.now() / 1000));
+        const okNonce = 'fedcba9876543210fedcba9876543210';
+        const okSig = signBridgeRequest({ secret: CATALOG_SECRET, timestamp: okTs, nonce: okNonce, rawBody: queuedBody });
+        const batchOk = await app.request('/api/internal/tiktok-bridge/finance-batch', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            'X-OmiHub-Bridge-Timestamp': okTs,
+            'X-OmiHub-Bridge-Nonce': okNonce,
+            'X-OmiHub-Bridge-Signature': okSig,
+          },
+          body: queuedBody,
+        }, env);
+        assert.equal(batchOk.status, 200);
+        assert.equal((await batchOk.json() as any).data.syncedCount, 1);
+
+        const row = rawDb.prepare('SELECT actual_income_vnd FROM order_financials WHERE shop_id = ? AND order_sn = ?').get('74990123888', 'TT_QF_001') as any;
+        assert.equal(row.actual_income_vnd, 108000);
+      } finally {
+        rawDb.close();
+      }
+    });
   });
 });

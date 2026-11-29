@@ -240,6 +240,9 @@ export function createAnalyticsRoutes(deps: AnalyticsRouteDeps) {
         to: body.to ? String(body.to).trim() : undefined,
         limit: body.limit !== undefined ? Number(body.limit) : undefined,
         sampleOrderSns: Array.isArray(body.sampleOrderSns) ? body.sampleOrderSns : undefined,
+        cursor: body.cursor ?? undefined,
+        skipExistingSettled: body.skipExistingSettled !== undefined ? Boolean(body.skipExistingSettled) : undefined,
+        forceResync: body.forceResync === true,
         scopeShopIds: allowedShops,
         credentialsService: credService,
       });

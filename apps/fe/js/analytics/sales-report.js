@@ -361,7 +361,7 @@
             <span style="font-size:14px;">🏛️</span>
             <div>
               <strong style="font-size:13px;color:#0f172a;">Đối Soát Nguồn Sàn (D1 Authority & Sync)</strong>
-              <div style="font-size:11.5px;color:#64748b;">Nguồn D1 chính thức: Shopee, Lazada & TikTok Bridge local (:19510)</div>
+              <div style="font-size:11.5px;color:#64748b;">Nguồn D1 chính thức: Shopee (phân trang), Lazada & TikTok từ xa (Bridge :19510)</div>
             </div>
           </div>
           <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
@@ -372,7 +372,7 @@
               🔄 Đồng bộ đối soát Shopee/Lazada
             </button>
             <button type="button" id="r35-btn-sync-tiktok-finance" class="r35-btn r35-btn-sm" style="background:#000;color:#fff;border:none;" onclick="window.OmiHubSalesReport.syncTikTokLocalFinance()">
-              🎵 Đồng bộ TikTok (:19510)
+              🎵 Đồng bộ TikTok (từ xa / PC)
             </button>
           </div>
         </div>
@@ -868,7 +868,7 @@
     if (state.syncLoading) return;
     if (state.channel === 'tiktok') {
       if (typeof window.showToast === 'function') {
-        window.showToast('🎵 Kênh TikTok dùng nút "Đồng bộ TikTok (:19510)".');
+        window.showToast('🎵 Kênh TikTok dùng nút "Đồng bộ TikTok (từ xa / PC)".');
       }
       return;
     }
@@ -889,43 +889,74 @@
     try {
       let totalSynced = 0;
       let totalReplayed = 0;
+      let totalSkippedAlreadySettled = 0;
+      let totalObservations = 0;
       const allBlockers = [];
       const allMissingPerms = [];
       let hadFailure = false;
+      let hadMoreLeft = false;
       let lastStatus = 'OK';
       let lastError = '';
 
       for (const target of targetShops) {
-        const body = {
-          shopId: target.shopId,
-          channel: target.channel || (state.channel !== 'all' ? state.channel : undefined),
-          preset: state.preset,
-          from: state.from || undefined,
-          to: state.to || undefined,
-          limit: 50
-        };
+        let cursor = null;
+        let batchCount = 0;
+        const maxBatches = 25;
+        let shopMore = true;
 
-        const res = await apiRequest('POST', '/api/v1/analytics/sync-finance', { body });
-        if (res.ok && res.json && res.json.data) {
-          const d = res.json.data;
-          totalSynced += Number(d.syncedCount ?? 0);
-          totalReplayed += Number(d.replayedCount ?? 0);
-          if (Array.isArray(d.blockers)) allBlockers.push(...d.blockers);
-          if (Array.isArray(d.missingPermissions)) allMissingPerms.push(...d.missingPermissions);
-          if (d.syncStatus && d.syncStatus !== 'OK') lastStatus = d.syncStatus;
-        } else {
-          hadFailure = true;
-          lastError = (res.json && res.json.error?.message) || ('Lỗi HTTP ' + res.status);
+        while (shopMore && batchCount < maxBatches) {
+          batchCount++;
+          const body = {
+            shopId: target.shopId,
+            channel: target.channel || (state.channel !== 'all' ? state.channel : undefined),
+            preset: state.preset,
+            from: state.from || undefined,
+            to: state.to || undefined,
+            limit: 20,
+            skipExistingSettled: true,
+            ...(cursor ? { cursor } : {}),
+          };
+
+          const res = await apiRequest('POST', '/api/v1/analytics/sync-finance', { body });
+          if (res.ok && res.json && res.json.data) {
+            const d = res.json.data;
+            totalSynced += Number(d.syncedCount ?? 0);
+            totalReplayed += Number(d.replayedCount ?? 0);
+            totalSkippedAlreadySettled += Number(d.skippedAlreadySettledCount ?? 0);
+            totalObservations += Number(d.observationCount ?? 0);
+            if (Array.isArray(d.blockers)) allBlockers.push(...d.blockers);
+            if (Array.isArray(d.missingPermissions)) allMissingPerms.push(...d.missingPermissions);
+            if (d.syncStatus && d.syncStatus !== 'OK') lastStatus = d.syncStatus;
+
+            if (d.hasMore === true && d.nextCursor) {
+              cursor = d.nextCursor;
+              if (typeof window.showToast === 'function') {
+                window.showToast(`🔄 ${target.shopId}: xong đợt ${batchCount} (+${totalSynced} mới, ${totalReplayed} đã khớp)...`);
+              }
+            } else {
+              shopMore = false;
+            }
+          } else {
+            hadFailure = true;
+            lastError = (res.json && res.json.error?.message) || ('Lỗi HTTP ' + res.status);
+            shopMore = false;
+          }
+        }
+        if (shopMore) {
+          hadMoreLeft = true;
         }
       }
 
       if (!hadFailure && lastStatus === 'OK') {
         if (typeof window.showToast === 'function') {
-          window.showToast(`✅ Đồng bộ thành công: ${totalSynced} sự kiện mới, ${totalReplayed} phát lại.`);
+          const skipSuffix = totalSkippedAlreadySettled > 0 ? ` (${totalSkippedAlreadySettled} đã có sẵn)` : '';
+          const moreSuffix = hadMoreLeft ? ' — bấm lại để chạy tiếp các đơn cũ hơn.' : '.';
+          const obsSuffix = totalObservations > 0 ? `, ${totalObservations} thanh toán KH` : '';
+          window.showToast(`✅ Đồng bộ xong: +${totalSynced} mới, ${totalReplayed} phát lại${obsSuffix}${skipSuffix}${moreSuffix}`);
         }
       } else if (totalSynced > 0 || totalReplayed > 0 || lastStatus === 'PARTIAL') {
         if (typeof window.showToast === 'function') {
-          window.showToast(`⚠️ Đồng bộ một phần (${totalSynced} sự kiện). ${lastError || allBlockers[0]?.message || 'Một số đơn/shop cần kiểm tra quyền.'}`);
+          window.showToast(`⚠️ Đồng bộ một phần (+${totalSynced} mới, ${totalReplayed} đã khớp). ${lastError || allBlockers[0]?.message || 'Một số đơn/shop cần kiểm tra quyền.'}`);
         }
       } else if (hadFailure) {
         if (typeof window.showToast === 'function') {
@@ -947,51 +978,105 @@
     }
   }
 
-  async function syncTikTokLocalFinance() {
+  async function syncTikTokLocalFinance(opts) {
+    if (state.syncLoading) return;
     const targetShops = resolveTargetShops(['tiktok']);
     if (targetShops.length === 0) {
       if (typeof window.showToast === 'function') {
-        window.showToast('⚠️ Vui lòng chọn một gian hàng TikTok cụ thể để đồng bộ bridge :19510.');
+        window.showToast('⚠️ Vui lòng chọn một gian hàng TikTok cụ thể để đồng bộ từ xa / PC.');
       }
       return;
     }
-    if (typeof window.showToast === 'function') {
-      window.showToast(`🎵 Đang gọi TikTok Local Bridge (:19510) cho ${targetShops.length} gian hàng...`);
-    }
+
+    const pollIntervalMs = Number.isInteger(opts?.pollIntervalMs) && opts.pollIntervalMs >= 0 ? opts.pollIntervalMs : 2500;
+    const maxPolls = Number.isInteger(opts?.maxPolls) && opts.maxPolls > 0 ? opts.maxPolls : 36;
+    const requestedFrom =
+      typeof window !== 'undefined' && typeof window.innerWidth === 'number' && window.innerWidth <= 768
+        ? 'mobile_web'
+        : 'desktop_web';
+
+    state.syncLoading = true;
     try {
       let totalSynced = 0;
+      let totalReplayed = 0;
       let totalSettled = 0;
+      let hadReauth = false;
+      let hadTimeout = false;
+      let errorMsg = '';
+
       for (const target of targetShops) {
-        const res = await fetch('http://127.0.0.1:19510/api/local/tiktok/finance/sync', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
+        const enqRes = await apiRequest('POST', '/api/v1/channels/tiktok/bridge/commands', {
+          body: {
             shopId: target.shopId,
-            limit: 20
-          })
+            type: 'SYNC_FINANCE',
+            limit: 30,
+            requestedFrom,
+          },
         });
-        const json = await res.json().catch(() => null);
-        if (res.ok && json && json.ok) {
-          const d = json.data || {};
-          totalSynced += Number(d.syncedCount ?? 0);
-          totalSettled += Number(d.settledCount ?? 0);
-        } else {
-          const err = (json && (json.error?.message || json.error)) || ('Lỗi HTTP ' + res.status);
-          if (typeof window.showToast === 'function') {
-            window.showToast(`⚠️ TikTok Bridge không phản hồi (${target.shopId}): ${err}`);
-          }
-          await refresh();
-          return;
+        const cmd = enqRes.ok ? (enqRes.json?.data?.command || null) : null;
+        if (!enqRes.ok || !cmd || !cmd.id) {
+          errorMsg = (enqRes.json && (enqRes.json.error?.message || enqRes.json.error?.code)) || ('Lỗi HTTP ' + enqRes.status);
+          continue;
         }
+
+        if (typeof window.showToast === 'function') {
+          window.showToast(`⏳ Đã gửi lệnh đồng bộ tài chính TikTok (${target.shopId}) — chờ PC xử lý...`);
+        }
+
+        let terminalCmd = null;
+        for (let attempt = 0; attempt < maxPolls; attempt++) {
+          if (pollIntervalMs > 0) {
+            await new Promise((r) => setTimeout(r, pollIntervalMs));
+          }
+          const pollRes = await apiRequest(
+            'GET',
+            `/api/v1/channels/tiktok/bridge/commands/${encodeURIComponent(cmd.id)}`,
+            { query: { shopId: target.shopId } }
+          );
+          const cur = pollRes.ok ? (pollRes.json?.data?.command || null) : null;
+          if (!cur) continue;
+          if (cur.status === 'COMPLETED' || cur.status === 'FAILED' || cur.status === 'REAUTH_REQUIRED') {
+            terminalCmd = cur;
+            break;
+          }
+        }
+
+        if (!terminalCmd) {
+          hadTimeout = true;
+          continue;
+        }
+        if (terminalCmd.status === 'REAUTH_REQUIRED') {
+          hadReauth = true;
+          continue;
+        }
+        if (terminalCmd.status === 'FAILED') {
+          errorMsg = terminalCmd.errorMessage || terminalCmd.errorCode || 'Lệnh TikTok thất bại';
+          continue;
+        }
+        const r = terminalCmd.result || {};
+        totalSynced += Number(r.syncedCount ?? 0);
+        totalReplayed += Number(r.replayedCount ?? 0);
+        totalSettled += Number(r.settledCount ?? 0);
       }
+
       if (typeof window.showToast === 'function') {
-        window.showToast(`✅ TikTok Bridge: ${totalSynced} sự kiện đối soát, ${totalSettled} đơn đã quyết toán.`);
+        if (hadReauth) {
+          window.showToast('⚠️ Phiên TikTok Seller Center trên Chrome máy tính cần đăng nhập lại hoặc vượt CAPTCHA.');
+        } else if (errorMsg) {
+          window.showToast(`❌ Đồng bộ TikTok chưa xong: ${errorMsg}`);
+        } else if (hadTimeout) {
+          window.showToast('⏳ Đã gửi lệnh TikTok nhưng máy tính chưa phản hồi trong 90s — kiểm tra PC đang bật bridge :19510.');
+        } else {
+          window.showToast(`✅ TikTok: +${totalSynced} sự kiện mới, ${totalSettled} đơn đã quyết toán, ${totalReplayed} đã khớp trước đó.`);
+        }
       }
       await refresh();
     } catch (err) {
       if (typeof window.showToast === 'function') {
-        window.showToast(`⚠️ Không kết nối được TikTok Bridge local (:19510) — kiểm tra runner Windows.`);
+        window.showToast(`❌ Lỗi gửi lệnh đồng bộ TikTok: ${err.message || String(err)}`);
       }
+    } finally {
+      state.syncLoading = false;
     }
   }
 

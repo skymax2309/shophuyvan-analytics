@@ -1018,7 +1018,7 @@ export function createTikTokLocalLauncher({
   let lastRemotePollOk = null;
   let lastRemotePollError = null;
 
-  async function signAndPostCollectorInternal(pathname, payloadObj) {
+  async function signAndPostCollectorInternal(pathname, payloadObj, customFetcher = null) {
     if (!effectiveCollectorKey) {
       const err = new Error('CATALOG_COLLECTOR_NOT_CONFIGURED');
       err.code = 'CATALOG_COLLECTOR_NOT_CONFIGURED';
@@ -1030,7 +1030,7 @@ export function createTikTokLocalLauncher({
     const signature = createHmac('sha256', effectiveCollectorKey)
       .update(timestamp + '.' + nonce + '.' + rawBody, 'utf8')
       .digest('hex');
-    const doFetch = catalogFetcher ?? fetch;
+    const doFetch = customFetcher ?? catalogFetcher ?? fetch;
     const response = await doFetch(effectiveApiBaseUrl + pathname, {
       method: 'POST',
       redirect: 'error',
@@ -1045,6 +1045,27 @@ export function createTikTokLocalLauncher({
     });
     const json = await response.json().catch(() => ({}));
     return { ok: Boolean(response.ok && json?.success !== false), status: response.status, json };
+  }
+
+  async function postFinanceBatchToCore({ shopId, commandId, financeResult }) {
+    const res = await signAndPostCollectorInternal(
+      '/api/internal/tiktok-bridge/finance-batch',
+      {
+        shopId,
+        commandId,
+        statementVersion: financeResult?.statementVersion ?? null,
+        parsedTransactions: Array.isArray(financeResult?.parsedTransactions) ? financeResult.parsedTransactions : [],
+        buyerObservations: Array.isArray(financeResult?.buyerObservations) ? financeResult.buyerObservations : [],
+      },
+      financeFetcher ?? catalogFetcher ?? fetch
+    );
+    if (!res.ok) {
+      const err = new Error(res.json?.error?.message || `CORE_FINANCE_BATCH_FAILED_${res.status}`);
+      err.code = res.json?.error?.code || `HTTP_${res.status || 502}`;
+      err.httpStatus = res.status;
+      throw err;
+    }
+    return res.json?.data || {};
   }
 
   async function reportCommandCompletion(payloadObj) {
@@ -1471,6 +1492,64 @@ export function createTikTokLocalLauncher({
             failedCount: pushRes.failedCount,
             details: pushRes.details,
             message: `Đẩy tồn TikTok xong: ${pushRes.pushedCount} cập nhật, ${pushRes.skippedUnchangedCount} đã khớp sẵn, ${pushRes.failedCount} lỗi.`,
+          },
+        });
+        return;
+      }
+
+      if (cmd.type === 'SYNC_FINANCE') {
+        const tabSession = await ensureOpenTab();
+        const rawLimit = Number(cmd.limit || 20);
+        const financeLimit = Math.min(50, Math.max(1, Number.isInteger(rawLimit) ? rawLimit : 20));
+        let financeResult;
+        try {
+          financeResult = await readFinanceViaCdp({
+            cdpUrl: tabSession.cdpUrl,
+            shopId,
+            limit: financeLimit,
+            includeUnsettled: true,
+            includeBuyerOrders: true,
+            ...(tabSession.targetId ? { tabId: tabSession.targetId } : {}),
+          });
+        } catch (finErr) {
+          const finCode = extractCatalogErrorCode(finErr);
+          if (finCode === 'REAUTH_REQUIRED' || finCode === 'CAPTCHA_REQUIRED' || finCode === 'CATALOG_SESSION_REAUTH_REQUIRED') {
+            await controller.focusShopTab?.(entry, tabSession.targetId).catch(() => {});
+          }
+          throw finErr;
+        }
+        const postData = await postFinanceBatchToCore({
+          shopId,
+          commandId: cmd.id,
+          financeResult,
+        });
+        const freshAtt = await buildAttestation({ cdpUrl: tabSession.cdpUrl, shopId, tabId: tabSession.targetId }).catch(() => null);
+        if (freshAtt?.verified) {
+          registry.recordVerified(shopId, freshAtt.maskedAccountIdentity);
+          lastAttestedByShopId.set(shopId, Date.now());
+        }
+        const syncedCount = Number(postData.syncedCount ?? 0);
+        const replayedCount = Number(postData.replayedCount ?? 0);
+        const observationCount = Number(postData.observationCount ?? 0);
+        const settledCount = Number(financeResult?.settledCount ?? 0);
+        const scannedRecords = Number(financeResult?.scannedRecords ?? 0);
+        const unsettledSkippedCount = Number(financeResult?.unsettledSkippedCount ?? 0);
+        const skippedMissingOrderCount = Number(postData.skippedMissingOrderCount ?? 0);
+        await reportCommandCompletion({
+          shopId,
+          commandId: cmd.id,
+          status: 'COMPLETED',
+          hostLabel,
+          ...(freshAtt?.verified && freshAtt.attestation ? { sellerCenterEndpointAttestation: freshAtt.attestation } : {}),
+          result: {
+            syncedCount,
+            replayedCount,
+            observationCount,
+            settledCount,
+            scannedRecords,
+            unsettledSkippedCount,
+            skippedMissingOrderCount,
+            message: `TikTok tài chính: đồng bộ ${syncedCount} mới, ${replayedCount} đã khớp, ${settledCount} đơn đã quyết toán.`,
           },
         });
       }

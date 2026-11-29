@@ -21,7 +21,7 @@ import {
   validateAndNormalizeShopId,
 } from './tiktok-bridge.service.ts';
 
-export type TikTokRemoteCommandType = 'SYNC_CATALOG' | 'PUSH_STOCK' | 'VERIFY_SESSION';
+export type TikTokRemoteCommandType = 'SYNC_CATALOG' | 'PUSH_STOCK' | 'VERIFY_SESSION' | 'SYNC_FINANCE';
 export type TikTokRemoteCommandStatus =
   | 'QUEUED'
   | 'RUNNING'
@@ -46,6 +46,7 @@ export interface TikTokRemoteCommand {
   readonly requestedFrom: string;
   readonly restart?: boolean;
   readonly maxPages?: number;
+  readonly limit?: number;
   readonly items?: ReadonlyArray<TikTokStockPushTarget>;
   readonly claimedBy?: string | null;
   readonly claimedAt?: number | null;
@@ -66,7 +67,7 @@ export const MAX_COMMANDS_PER_SHOP = 30;
 
 const COMMAND_ID_RE = /^\d{13,16}_[a-f0-9]{8,16}$/;
 const NUMERIC_ID_RE = /^\d{1,64}$/;
-const VALID_TYPES = new Set<TikTokRemoteCommandType>(['SYNC_CATALOG', 'PUSH_STOCK', 'VERIFY_SESSION']);
+const VALID_TYPES = new Set<TikTokRemoteCommandType>(['SYNC_CATALOG', 'PUSH_STOCK', 'VERIFY_SESSION', 'SYNC_FINANCE']);
 const VALID_TERMINAL_STATUSES = new Set<TikTokRemoteCommandStatus>(['COMPLETED', 'FAILED', 'REAUTH_REQUIRED']);
 
 export class TikTokRemoteQueueError extends Error {
@@ -173,6 +174,13 @@ function sanitizeResultSummary(raw: unknown): Record<string, unknown> | null {
     'targetCount',
     'completed',
     'revision',
+    'syncedCount',
+    'replayedCount',
+    'observationCount',
+    'settledCount',
+    'scannedRecords',
+    'unsettledSkippedCount',
+    'skippedMissingOrderCount',
   ]) {
     const val = src[key];
     if (typeof val === 'number' && Number.isFinite(val)) {
@@ -526,6 +534,7 @@ export class TikTokRemoteQueueService {
       readonly requestedFrom?: string;
       readonly restart?: boolean;
       readonly maxPages?: number;
+      readonly limit?: number;
       readonly items?: ReadonlyArray<TikTokStockPushTarget>;
       readonly now?: number;
     }
@@ -560,8 +569,21 @@ export class TikTokRemoteQueueService {
       cleanMaxPages = n;
     }
 
+    let cleanFinanceLimit: number | undefined;
+    if (params.type === 'SYNC_FINANCE') {
+      if (params.limit !== undefined) {
+        const n = Number(params.limit);
+        if (!Number.isInteger(n) || n < 1 || n > 50) {
+          throw new TikTokRemoteQueueError('INVALID_COMMAND_OPTIONS', 400, 'limit must be an integer between 1 and 50.');
+        }
+        cleanFinanceLimit = n;
+      } else {
+        cleanFinanceLimit = 20;
+      }
+    }
+
     // Deduplicate active commands cleanly
-    if (params.type === 'SYNC_CATALOG' || params.type === 'VERIFY_SESSION') {
+    if (params.type === 'SYNC_CATALOG' || params.type === 'VERIFY_SESSION' || params.type === 'SYNC_FINANCE') {
       const existing = entries.find(
         (e) => e.command.type === params.type && (e.command.status === 'QUEUED' || e.command.status === 'RUNNING')
       );
@@ -590,6 +612,7 @@ export class TikTokRemoteQueueService {
       requestedBy: sanitizeSafeText(params.requestedBy, 'staff', 64),
       requestedFrom: sanitizeSafeText(params.requestedFrom, 'web', 48),
       ...(params.type === 'SYNC_CATALOG' ? { restart: Boolean(params.restart), ...(cleanMaxPages ? { maxPages: cleanMaxPages } : {}) } : {}),
+      ...(params.type === 'SYNC_FINANCE' && cleanFinanceLimit ? { limit: cleanFinanceLimit } : {}),
       ...(params.type === 'PUSH_STOCK' && validatedItems ? { items: validatedItems } : {}),
       claimedBy: null,
       claimedAt: null,
