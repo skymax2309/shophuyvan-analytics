@@ -2013,6 +2013,7 @@ export async function pushStockUpdatesViaAuthorizedSession(request, {
   let skippedUnchangedCount = 0;
   let failedCount = 0;
   let writeOpsCount = 0;
+  const isStrictNonNegInt = (v) => typeof v === 'number' && Number.isSafeInteger(v) && v >= 0;
 
   for (const item of normalizedUpdates) {
     const curSku = bySkuId.get(item.skuId);
@@ -2074,8 +2075,7 @@ export async function pushStockUpdatesViaAuthorizedSession(request, {
       continue;
     }
 
-    const currentTotal = Number(wh.total_quantity);
-    if (!Number.isSafeInteger(currentTotal) || currentTotal < 0) {
+    if (!isStrictNonNegInt(wh.total_quantity)) {
       failedCount++;
       details.push({
         skuId: item.skuId,
@@ -2085,10 +2085,11 @@ export async function pushStockUpdatesViaAuthorizedSession(request, {
       });
       continue;
     }
+    const currentTotal = wh.total_quantity;
 
-    const withholdingQty = Number.isFinite(Number(curSku.withholding_quantity)) ? Math.max(0, Math.trunc(Number(curSku.withholding_quantity))) : 0;
-    const campaignQty = Number.isFinite(Number(curSku.campaign_quantity)) ? Math.max(0, Math.trunc(Number(curSku.campaign_quantity))) : 0;
-    const creatorQty = Number.isFinite(Number(curSku.creator_quantity)) ? Math.max(0, Math.trunc(Number(curSku.creator_quantity))) : 0;
+    const withholdingQty = isStrictNonNegInt(curSku.withholding_quantity) ? curSku.withholding_quantity : 0;
+    const campaignQty = isStrictNonNegInt(curSku.campaign_quantity) ? curSku.campaign_quantity : 0;
+    const creatorQty = isStrictNonNegInt(curSku.creator_quantity) ? curSku.creator_quantity : 0;
     const reservedFloor = withholdingQty + campaignQty + creatorQty;
     const desiredTotal = Math.max(reservedFloor, item.targetQty);
     const delta = desiredTotal - currentTotal;
@@ -2150,7 +2151,7 @@ export async function pushStockUpdatesViaAuthorizedSession(request, {
     });
   }
 
-  // 3. Post-write readback verification for pushed SKUs
+  // 3. Post-write readback verification for pushed SKUs (fail-closed)
   if (pushedSkuIds.length > 0) {
     try {
       const verifyPayload = await callJson(
@@ -2159,25 +2160,53 @@ export async function pushStockUpdatesViaAuthorizedSession(request, {
         { 'Content-Type': 'application/json' },
         JSON.stringify({ sku_ids: pushedSkuIds })
       );
+      if (verifyPayload?.code !== 0) {
+        throw Error('STOCK_READBACK_REJECTED');
+      }
       const verifySkus = Array.isArray(verifyPayload?.data?.skus)
         ? verifyPayload.data.skus
         : Array.isArray(verifyPayload?.skus)
           ? verifyPayload.skus
-          : [];
+          : null;
+      if (!Array.isArray(verifySkus)) {
+        throw Error('STOCK_READBACK_INVALID');
+      }
       const readbackMap = new Map();
       for (const vs of verifySkus) {
         const wl = vs?.warehouse_stock_list;
-        if (vs?.sku_id !== undefined && Array.isArray(wl) && wl.length === 1 && Number.isSafeInteger(Number(wl[0].total_quantity))) {
-          readbackMap.set(String(vs.sku_id), Number(wl[0].total_quantity));
+        const qtyVal = Array.isArray(wl) && wl.length === 1 ? wl[0]?.total_quantity : null;
+        if (vs?.sku_id !== undefined && isStrictNonNegInt(qtyVal)) {
+          readbackMap.set(String(vs.sku_id), qtyVal);
         }
       }
       for (const d of details) {
-        if (d.status === 'PUSHED' && readbackMap.has(d.skuId)) {
-          d.finalQty = readbackMap.get(d.skuId);
+        if (d.status !== 'PUSHED') continue;
+        if (!readbackMap.has(d.skuId)) {
+          d.status = 'READBACK_UNVERIFIED';
+          d.finalQty = null;
+          d.errorCode = 'STOCK_READBACK_MISSING';
+          pushedCount = Math.max(0, pushedCount - 1);
+          failedCount++;
+          continue;
+        }
+        const verifiedQty = readbackMap.get(d.skuId);
+        d.finalQty = verifiedQty;
+        if (verifiedQty !== d.targetQty) {
+          d.status = 'READBACK_MISMATCH';
+          d.errorCode = 'STOCK_READBACK_MISMATCH';
+          pushedCount = Math.max(0, pushedCount - 1);
+          failedCount++;
         }
       }
     } catch {
-      // Readback failure must not hide already-committed Seller Center writes.
+      for (const d of details) {
+        if (d.status !== 'PUSHED') continue;
+        d.status = 'READBACK_UNVERIFIED';
+        d.finalQty = null;
+        d.errorCode = 'STOCK_READBACK_FAILED';
+        pushedCount = Math.max(0, pushedCount - 1);
+        failedCount++;
+      }
     }
   }
 

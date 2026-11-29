@@ -1272,7 +1272,7 @@ export function createTikTokBridgeRoutes(deps: TikTokBridgeRouteDeps) {
       if (override) return override;
 
       const body = rawBody as Record<string, any>;
-      const allowedKeys = new Set(['shopId', 'shop_id', 'masterSkus', 'limit', 'requestedFrom']);
+      const allowedKeys = new Set(['shopId', 'shop_id', 'masterSkus', 'limit', 'afterItemId', 'afterVariantId', 'requestedFrom']);
       if (Object.keys(body).some((k) => !allowedKeys.has(k))) {
         return c.json(
           createErrorResponse('INVALID_STOCK_PUSH_OPTIONS', 'Unsupported fields in push-stock request; quantities are computed server-side.'),
@@ -1292,6 +1292,8 @@ export function createTikTokBridgeRoutes(deps: TikTokBridgeRouteDeps) {
         requestedFrom: typeof body?.requestedFrom === 'string' ? body.requestedFrom : 'web',
         masterSkus: body?.masterSkus,
         limit: body?.limit !== undefined ? Number(body.limit) : undefined,
+        afterItemId: typeof body?.afterItemId === 'string' ? body.afterItemId : undefined,
+        afterVariantId: typeof body?.afterVariantId === 'string' ? body.afterVariantId : undefined,
       });
       const bridgeStatus = await service.getStatus(c.env.DB, shopId);
       if (!enqueued.command || enqueued.targetCount === 0) {
@@ -1300,6 +1302,8 @@ export function createTikTokBridgeRoutes(deps: TikTokBridgeRouteDeps) {
             command: null,
             deduplicated: false,
             targetCount: 0,
+            hasMore: enqueued.hasMore,
+            nextCursor: enqueued.nextCursor,
             bridgeStatus,
             message: 'Chưa có SKU TikTok nào được kích hoạt liên kết để đẩy tồn kho.',
           }),
@@ -1312,6 +1316,8 @@ export function createTikTokBridgeRoutes(deps: TikTokBridgeRouteDeps) {
           command: enqueued.command,
           deduplicated: enqueued.deduplicated,
           targetCount: enqueued.targetCount,
+          hasMore: enqueued.hasMore,
+          nextCursor: enqueued.nextCursor,
           bridgeStatus,
         }),
         enqueued.deduplicated ? 200 : 201
@@ -2085,7 +2091,40 @@ export function createTikTokInternalBridgeRoutes(deps: TikTokInternalBridgeRoute
           ? body.hostLabel.trim().slice(0, 80)
           : 'OWNER_LOCAL_CHROME_BRIDGE';
 
-      if (statusRaw === 'COMPLETED' && body.sellerCenterEndpointAttestation !== undefined && body.sellerCenterEndpointAttestation !== null) {
+      const hasAttestation =
+        statusRaw === 'COMPLETED' &&
+        body.sellerCenterEndpointAttestation !== undefined &&
+        body.sellerCenterEndpointAttestation !== null;
+      if (hasAttestation) {
+        // Validate attestation structure/origin/identity read-only BEFORE completing or touching nonce/session state.
+        const attPreCheck = verifySellerCenterEndpointAttestation(
+          body.sellerCenterEndpointAttestation,
+          cleanShopId,
+          now,
+          OFFICIAL_SELLER_CENTER_ORIGINS
+        );
+        if (!attPreCheck.ok) {
+          return c.json(
+            createErrorResponse(attPreCheck.code, attPreCheck.message),
+            attPreCheck.code === 'SHOP_IDENTITY_MISMATCH' ? 403 : 400
+          );
+        }
+      }
+
+      // Transition RUNNING -> terminal FIRST so 404/409/already-expired commands never mutate session or consume nonces.
+      const completed = await remoteQueue.completeCommand(db, {
+        shopId: cleanShopId,
+        commandId,
+        status: statusRaw,
+        result: body.result ?? null,
+        errorCode: typeof body.errorCode === 'string' ? body.errorCode : null,
+        errorMessage: typeof body.errorMessage === 'string' ? body.errorMessage : null,
+        now,
+      });
+
+      const transitionedNow = completed.completedAt === now && completed.status === statusRaw;
+
+      if (transitionedNow && hasAttestation) {
         const attRes = await applyVerifiedAttestationHeartbeat(
           db,
           cleanShopId,
@@ -2098,17 +2137,7 @@ export function createTikTokInternalBridgeRoutes(deps: TikTokInternalBridgeRoute
         }
       }
 
-      const completed = await remoteQueue.completeCommand(db, {
-        shopId: cleanShopId,
-        commandId,
-        status: statusRaw,
-        result: body.result ?? null,
-        errorCode: typeof body.errorCode === 'string' ? body.errorCode : null,
-        errorMessage: typeof body.errorMessage === 'string' ? body.errorMessage : null,
-        now,
-      });
-
-      if (statusRaw === 'REAUTH_REQUIRED') {
+      if (transitionedNow && statusRaw === 'REAUTH_REQUIRED') {
         const rawCode = String(completed.errorCode || '').toUpperCase();
         const blockedReason =
           rawCode === 'CAPTCHA_REQUIRED'

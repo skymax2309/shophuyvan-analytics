@@ -1996,7 +1996,18 @@ ${isDirty ? `<div class="shv-shop-pool-confirm-bar r35-banner-warn r35-flex-betw
     triggerTikTokCatalogSync: async function () {
       const box = document.getElementById('r35-modal-tiktok-sync-result');
       const bridge = typeof window !== 'undefined' ? window.OmiHubTikTokBridge : null;
-      const shopId = (bridge && typeof bridge.getState === 'function' ? bridge.getState().shopId : null) || '7494533412491856679';
+      const st = bridge && typeof bridge.getState === 'function' ? bridge.getState() : null;
+      const explicitShopId = st && typeof st.shopId === 'string' && st.shopId.trim() ? st.shopId.trim() : '';
+      const singleShopId = (!explicitShopId && st && Array.isArray(st.tiktokShops) && st.tiktokShops.length === 1 && st.tiktokShops[0] && st.tiktokShops[0].shopId)
+        ? String(st.tiktokShops[0].shopId).trim()
+        : '';
+      const shopId = explicitShopId || singleShopId;
+      if (!shopId) {
+        const msg = 'Chưa chọn gian hàng TikTok Shop. Vui lòng mở mục Quản Lý Shop để chọn gian hàng trước.';
+        if (box) box.innerHTML = `<span style="color:#b91c1c;font-weight:600;">⚠️ ${escapeHtml(msg)}</span>`;
+        if (typeof notify === 'function') notify('err', msg);
+        return { ok: false, state: 'ERROR', code: 'INVALID_SHOP_ID', message: msg };
+      }
       if (box) box.innerHTML = '<span style="color:#1e40af;font-weight:600;">⏳ Đang đồng bộ danh mục sản phẩm TikTok...</span>';
       if (!bridge || typeof bridge.syncShopCatalog !== 'function') {
         if (box) box.innerHTML = '<span style="color:#b91c1c;">⚠️ Module TikTok Bridge chưa sẵn sàng.</span>';
@@ -2013,7 +2024,18 @@ ${isDirty ? `<div class="shv-shop-pool-confirm-bar r35-banner-warn r35-flex-betw
     triggerTikTokStockPush: async function () {
       const box = document.getElementById('r35-modal-tiktok-sync-result');
       const bridge = typeof window !== 'undefined' ? window.OmiHubTikTokBridge : null;
-      const shopId = (bridge && typeof bridge.getState === 'function' ? bridge.getState().shopId : null) || '7494533412491856679';
+      const st = bridge && typeof bridge.getState === 'function' ? bridge.getState() : null;
+      const explicitShopId = st && typeof st.shopId === 'string' && st.shopId.trim() ? st.shopId.trim() : '';
+      const singleShopId = (!explicitShopId && st && Array.isArray(st.tiktokShops) && st.tiktokShops.length === 1 && st.tiktokShops[0] && st.tiktokShops[0].shopId)
+        ? String(st.tiktokShops[0].shopId).trim()
+        : '';
+      const shopId = explicitShopId || singleShopId;
+      if (!shopId) {
+        const msg = 'Chưa chọn gian hàng TikTok Shop. Vui lòng mở mục Quản Lý Shop để chọn gian hàng trước.';
+        if (box) box.innerHTML = `<span style="color:#b91c1c;font-weight:600;">⚠️ ${escapeHtml(msg)}</span>`;
+        if (typeof notify === 'function') notify('err', msg);
+        return { ok: false, state: 'ERROR', code: 'INVALID_SHOP_ID', message: msg };
+      }
       if (box) box.innerHTML = '<span style="color:#1e40af;font-weight:600;">⏳ Đang gửi lệnh đẩy tồn kho sang TikTok Seller Center trên máy tính...</span>';
       if (!bridge || typeof bridge.pushStockRemote !== 'function') {
         if (box) box.innerHTML = '<span style="color:#b91c1c;">⚠️ Module TikTok Bridge chưa sẵn sàng.</span>';

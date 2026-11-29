@@ -31,6 +31,7 @@ import {
   TERMINAL_COMMAND_RETENTION_MS,
   TikTokRemoteQueueError,
   TikTokRemoteQueueService,
+  buildTikTokStockPushBatch,
   buildTikTokStockPushItems,
 } from '../../services/app/src/modules/channels/tiktok/tiktok-remote-queue.service.ts';
 import { createD1, createR2 } from '../helpers/d1-r2-fixtures.ts';
@@ -617,6 +618,9 @@ describe('R39 Inventory Slice 1D — TikTok Remote Queue, Outbound Stock Push & 
     };
 
     let throwEnsureTab = false;
+    let failNextCompleteOnce = false;
+    const observedCatalogTabIds: Array<string | undefined> = [];
+    const observedPushTabIds: Array<string | undefined> = [];
     const profilesRoot = mkdtempSync(path.join(os.tmpdir(), 'shv-1d-poller-'));
     const launcher = createTikTokLocalLauncher({
       port: 0,
@@ -626,6 +630,7 @@ describe('R39 Inventory Slice 1D — TikTok Remote Queue, Outbound Stock Push & 
       apiBaseUrl: 'http://127.0.0.1:8787',
       enableRemotePoller: true,
       pollIntervalMs: 600_000,
+      commandCompleteRetryDelayMs: 0,
       chromeController: {
         ensureShopChromeTab: async () => {
           if (throwEnsureTab) throw new Error('CDP_CRASHED');
@@ -637,24 +642,36 @@ describe('R39 Inventory Slice 1D — TikTok Remote Queue, Outbound Stock Push & 
         const a = makeSellerAttestation(shopId, 'Shop Huy Van');
         return { verified: true, sellerId: shopId, maskedAccountIdentity: a.maskedAccountIdentity, attestation: a.attestation };
       },
-      readCatalogEnvelope: async (opts: any) =>
-        buildObservedCatalogEnvelope(stockPayload, registryPayload, {
+      readCatalogEnvelope: async (opts: any) => {
+        observedCatalogTabIds.push(opts.tabId);
+        return buildObservedCatalogEnvelope(stockPayload, registryPayload, {
           shopId: opts.shopId,
           expectedPage: opts.expectedPage,
           expectedRevision: opts.expectedRevision,
           restart: opts.restart,
           endpoint: opts.endpoint || TIKTOK_SELLER_CATALOG_LIST,
           pageSize: opts.pageSize,
-        }),
-      pushStockUpdates: async ({ shopId, updates }: any) => ({
-        shopId,
-        pushedCount: updates.length,
-        skippedUnchangedCount: 0,
-        failedCount: 0,
-        details: updates.map((u: any) => ({ skuId: u.skuId, status: 'PUSHED', previousQty: 5, targetQty: u.targetQty, finalQty: u.targetQty, deltaApplied: u.targetQty - 5 })),
-      }),
+        });
+      },
+      pushStockUpdates: async ({ shopId, updates, tabId }: any) => {
+        observedPushTabIds.push(tabId);
+        return {
+          shopId,
+          pushedCount: updates.length,
+          skippedUnchangedCount: 0,
+          failedCount: 0,
+          details: updates.map((u: any) => ({ skuId: u.skuId, status: 'PUSHED', previousQty: 5, targetQty: u.targetQty, finalQty: u.targetQty, deltaApplied: u.targetQty - 5 })),
+        };
+      },
       catalogFetcher: async (url: string, init: any) => {
         const parsed = new URL(String(url));
+        if (parsed.pathname === '/api/internal/tiktok-bridge/commands/complete' && failNextCompleteOnce) {
+          failNextCompleteOnce = false;
+          return new Response(JSON.stringify({ success: false, error: { code: 'TRANSIENT_500' } }), {
+            status: 500,
+            headers: { 'Content-Type': 'application/json' },
+          });
+        }
         return app.fetch(
           new Request(`https://omihub.test${parsed.pathname}${parsed.search}`, {
             method: init?.method || 'POST',
@@ -711,8 +728,18 @@ describe('R39 Inventory Slice 1D — TikTok Remote Queue, Outbound Stock Push & 
       ).json()) as any;
       assert.equal(syncDone.data.command.status, 'COMPLETED', `SYNC_CATALOG result: ${JSON.stringify(syncDone.data.command)}`);
       assert.equal(syncDone.data.command.result.variantsSynced, 1);
+      assert.deepEqual(observedCatalogTabIds, ['tab_remote_1']);
 
-      // 3. Remote PUSH_STOCK
+      // P0 #1: removed unauthenticated localhost /api/local/tiktok/push-stock returns 404
+      const removedLocalPush = await fetch(`http://127.0.0.1:${port}/api/local/tiktok/push-stock`, {
+        method: 'POST',
+        headers: { Origin: ALLOWED_ORIGIN, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ shopId: SHOP_ID, updates: [{ productId: '1729981965804145447', skuId: '1731432131200256807', targetQty: 99 }] }),
+      });
+      assert.equal(removedLocalPush.status, 404);
+
+      // 3. Remote PUSH_STOCK (also verifies transient 500 on /commands/complete retries once & passes tabId)
+      failNextCompleteOnce = true;
       const enqPush = (await (
         await app.fetch(
           new Request('https://omihub.test/api/v1/channels/tiktok/bridge/commands/push-stock', {
@@ -734,6 +761,7 @@ describe('R39 Inventory Slice 1D — TikTok Remote Queue, Outbound Stock Push & 
       ).json()) as any;
       assert.equal(pushDone.data.command.status, 'COMPLETED');
       assert.equal(pushDone.data.command.result.pushedCount, 2);
+      assert.deepEqual(observedPushTabIds, ['tab_remote_1']);
 
       // 4. Remote VERIFY_SESSION
       const enqVer = (await (
@@ -783,5 +811,304 @@ describe('R39 Inventory Slice 1D — TikTok Remote Queue, Outbound Stock Push & 
       await launcher.close();
       rmSync(profilesRoot, { recursive: true, force: true });
     }
+  });
+
+  it('Q5: rejects null/string quantities, fails closed on post-write readback mismatch/failure, and removes hardcoded shopId fallback from warehouse-inventory.js', async () => {
+    const registryData = {
+      code: 0,
+      data: { sellers_data: { group: { global_seller: { seller_map: [{ seller_id: SHOP_ID, region: 'VN', is_visible: true, shop_name: 'Shop Huy Van' }] } } } },
+    };
+
+    // 1. null and string total_quantity MUST NOT coerce to 0; set_stock never called
+    let setCalledCount = 0;
+    const nullTransport = async ({ path: reqPath, body }: { path: string; body?: string }) => {
+      if (reqPath.startsWith(TIKTOK_SELLER_REGISTRY)) {
+        return { status: 200, origin: 'https://seller-vn.tiktok.com', data: registryData };
+      }
+      if (reqPath.startsWith(TIKTOK_SELLER_STOCK_QUERY_SKU)) {
+        const parsed = JSON.parse(body || '{}');
+        return {
+          status: 200,
+          origin: 'https://seller-vn.tiktok.com',
+          data: {
+            code: 0,
+            data: {
+              skus: (parsed.sku_ids || []).map((sid: string) => ({
+                product_id: sid === '2001' ? '8001' : '8002',
+                sku_id: sid,
+                warehouse_stock_list: [
+                  { warehouse_id: '7069451191066937093', total_quantity: sid === '2001' ? null : '5', is_stock_edit_prohibited: false },
+                ],
+              })),
+            },
+          },
+        };
+      }
+      if (reqPath.startsWith(TIKTOK_SELLER_STOCK_SET_IN_SHOP)) {
+        setCalledCount++;
+        return { status: 200, origin: 'https://seller-vn.tiktok.com', data: { code: 0 } };
+      }
+      throw new Error(`Unexpected path: ${reqPath}`);
+    };
+    const nullRes = await pushStockUpdatesViaAuthorizedSession(nullTransport, {
+      shopId: SHOP_ID,
+      delayMs: 0,
+      updates: [
+        { productId: '8001', skuId: '2001', targetQty: 10 },
+        { productId: '8002', skuId: '2002', targetQty: 10 },
+      ],
+    });
+    assert.equal(setCalledCount, 0);
+    assert.equal(nullRes.pushedCount, 0);
+    assert.equal(nullRes.failedCount, 2);
+    assert.ok(nullRes.details.every((d: any) => d.errorCode === 'STOCK_TOTAL_QUANTITY_INVALID'));
+
+    // 2. Post-write readback mismatch -> READBACK_MISMATCH (pushedCount: 0, failedCount: 1)
+    let queryCallNum = 0;
+    const mismatchTransport = async ({ path: reqPath }: { path: string }) => {
+      if (reqPath.startsWith(TIKTOK_SELLER_REGISTRY)) {
+        return { status: 200, origin: 'https://seller-vn.tiktok.com', data: registryData };
+      }
+      if (reqPath.startsWith(TIKTOK_SELLER_STOCK_QUERY_SKU)) {
+        queryCallNum++;
+        return {
+          status: 200,
+          origin: 'https://seller-vn.tiktok.com',
+          data: {
+            code: 0,
+            data: {
+              skus: [
+                {
+                  product_id: '8003',
+                  sku_id: '2003',
+                  warehouse_stock_list: [
+                    { warehouse_id: '7069451191066937093', total_quantity: queryCallNum === 1 ? 5 : 12, is_stock_edit_prohibited: false },
+                  ],
+                },
+              ],
+            },
+          },
+        };
+      }
+      if (reqPath.startsWith(TIKTOK_SELLER_STOCK_SET_IN_SHOP)) {
+        return { status: 200, origin: 'https://seller-vn.tiktok.com', data: { code: 0 } };
+      }
+      throw new Error(`Unexpected path: ${reqPath}`);
+    };
+    const mmRes = await pushStockUpdatesViaAuthorizedSession(mismatchTransport, {
+      shopId: SHOP_ID,
+      delayMs: 0,
+      updates: [{ productId: '8003', skuId: '2003', targetQty: 15 }],
+    });
+    assert.equal(mmRes.pushedCount, 0);
+    assert.equal(mmRes.failedCount, 1);
+    assert.equal(mmRes.details[0].status, 'READBACK_MISMATCH');
+    assert.equal(mmRes.details[0].finalQty, 12);
+
+    // 3. Post-write readback failure (code != 0) -> READBACK_UNVERIFIED (pushedCount: 0, failedCount: 1)
+    let queryFailNum = 0;
+    const readbackErrTransport = async ({ path: reqPath }: { path: string }) => {
+      if (reqPath.startsWith(TIKTOK_SELLER_REGISTRY)) {
+        return { status: 200, origin: 'https://seller-vn.tiktok.com', data: registryData };
+      }
+      if (reqPath.startsWith(TIKTOK_SELLER_STOCK_QUERY_SKU)) {
+        queryFailNum++;
+        if (queryFailNum > 1) return { status: 200, origin: 'https://seller-vn.tiktok.com', data: { code: 50001 } };
+        return {
+          status: 200,
+          origin: 'https://seller-vn.tiktok.com',
+          data: {
+            code: 0,
+            data: { skus: [{ product_id: '8004', sku_id: '2004', warehouse_stock_list: [{ warehouse_id: 'w1', total_quantity: 5, is_stock_edit_prohibited: false }] }] },
+          },
+        };
+      }
+      if (reqPath.startsWith(TIKTOK_SELLER_STOCK_SET_IN_SHOP)) {
+        return { status: 200, origin: 'https://seller-vn.tiktok.com', data: { code: 0 } };
+      }
+      throw new Error(`Unexpected path: ${reqPath}`);
+    };
+    const rbfRes = await pushStockUpdatesViaAuthorizedSession(readbackErrTransport, {
+      shopId: SHOP_ID,
+      delayMs: 0,
+      updates: [{ productId: '8004', skuId: '2004', targetQty: 10 }],
+    });
+    assert.equal(rbfRes.pushedCount, 0);
+    assert.equal(rbfRes.failedCount, 1);
+    assert.equal(rbfRes.details[0].status, 'READBACK_UNVERIFIED');
+    assert.equal(rbfRes.details[0].errorCode, 'STOCK_READBACK_FAILED');
+
+    // 4. Verify warehouse-inventory.js has NO hardcoded shop ID fallback literal
+    const wiPath = path.resolve(import.meta.dirname, '../../apps/fe/js/inventory/warehouse-inventory.js');
+    const wiSrc = readFileSync(wiPath, 'utf8');
+    assert.equal(wiSrc.includes('7494533412491856679'), false);
+  });
+
+  it('Q6: excludes stale marketplace statuses, paginates >50 SKUs with cursor, and rejects QUEUED/404 /commands/complete before touching attestation', async () => {
+    const rawDb = buildDb();
+    const db = createD1(rawDb);
+    const { bucket } = createR2();
+    const now = Date.now();
+
+    rawDb.exec(`
+      INSERT INTO shops (id, shop_id, channel, shop_name, auth_status, created_at, updated_at)
+      VALUES ('row_tt_pag', '${SHOP_ID}', 'tiktok', 'Shop Huy Van', 'ACTIVE', ${now}, ${now});
+      INSERT INTO inventory (id, sku, barcode, product_name, shelf_location, stock_quantity, reserved_quantity, min_stock_alert, cost_price, selling_price, updated_at)
+      VALUES ('inv_pag', 'SKU-PAG-1', NULL, 'San pham pag', 'A-01', 33, 3, 5, 10000, 25000, ${now});
+    `);
+
+    const insVar = rawDb.prepare(
+      `INSERT INTO inventory_catalog_variants (channel, shop_id, item_id, variant_id, content_json, changed_at, last_seen_revision, retired_at)
+       VALUES ('tiktok', '${SHOP_ID}', ?, ?, ?, ${now}, 1, NULL)`
+    );
+    const insVer = rawDb.prepare(
+      `INSERT INTO inventory_variant_recipe_versions (id, channel, shop_id, item_id, variant_id, version, operation_id, created_by, created_at)
+       VALUES (?, 'tiktok', '${SHOP_ID}', ?, ?, 1, ?, 'admin', ${now})`
+    );
+    const insComp = rawDb.prepare(
+      `INSERT INTO inventory_variant_recipe_components (recipe_version_id, master_sku, quantity) VALUES (?, 'SKU-PAG-1', 1)`
+    );
+    const insAct = rawDb.prepare(
+      `INSERT INTO inventory_active_recipe_versions (channel, shop_id, item_id, variant_id, recipe_version_id)
+       VALUES ('tiktok', '${SHOP_ID}', ?, ?, ?)`
+    );
+
+    // Insert 52 active variants + 3 stale variants (DELETED, BANNED, INACTIVE)
+    for (let i = 1; i <= 55; i++) {
+      const itemId = String(900000 + i);
+      const varId = String(800000 + i);
+      const stale = i === 10 ? 'DELETED' : i === 20 ? 'BANNED' : i === 30 ? 'INACTIVE' : 'ACTIVE';
+      const rvId = `rv_pag_${i}`;
+      insVar.run(itemId, varId, JSON.stringify({ externalSku: `EXT-${i}`, status: stale }));
+      insVer.run(rvId, itemId, varId, `op_pag_${i}`);
+      insComp.run(rvId);
+      insAct.run(itemId, varId, rvId);
+    }
+
+    // Batch 1 -> 50 items, hasMore: true, nextCursor
+    const b1 = await buildTikTokStockPushBatch(db, SHOP_ID, { limit: 50 });
+    assert.equal(b1.items.length, 50);
+    assert.equal(b1.hasMore, true);
+    assert.ok(b1.nextCursor);
+
+    // Batch 2 -> remaining 2 items (55 - 3 stale - 50 = 2), hasMore: false
+    const b2 = await buildTikTokStockPushBatch(db, SHOP_ID, {
+      limit: 50,
+      afterItemId: b1.nextCursor!.afterItemId,
+      afterVariantId: b1.nextCursor!.afterVariantId,
+    });
+    assert.equal(b2.items.length, 2);
+    assert.equal(b2.hasMore, false);
+    assert.equal(b2.nextCursor, null);
+
+    // Combined unique SKUs strictly exclude stale variants (900010/900020/900030)
+    const allIds = [...b1.items, ...b2.items].map((x) => x.productId);
+    assert.equal(new Set(allIds).size, 52);
+    assert.equal(allIds.includes('900010'), false);
+    assert.equal(allIds.includes('900020'), false);
+    assert.equal(allIds.includes('900030'), false);
+
+    // /commands/complete rejects QUEUED (409 COMMAND_NOT_RUNNING) and missing 404 BEFORE consuming attestation nonce or clearing REAUTH_REQUIRED
+    const bridgeSvc = new TikTokBridgeService();
+    await bridgeSvc.markSessionBlocked(db, SHOP_ID, {
+      reason: 'SELLER_VERIFICATION_FAILED',
+      hostLabel: 'iphone_safari',
+      now: now - 5000,
+    });
+    const env = {
+      DB: db,
+      BUCKET: bucket,
+      OMIHUB_JWT_SECRET: JWT_SECRET,
+      OMIHUB_MASTER_ENCRYPTION_KEY: MASTER_KEY,
+      OMIHUB_ENFORCE_AUTH: 'true',
+      TIKTOK_BRIDGE_SECRET: BRIDGE_SECRET,
+      TIKTOK_CATALOG_BRIDGE_SECRET: CATALOG_SECRET,
+      ENVIRONMENT: 'test',
+    } as any;
+    const adminToken = await issueStaffJwt('ADMIN');
+
+    // Enqueue batch 1 via HTTP route (verifies cursor + hasMore fields on /commands/push-stock)
+    const enq1Res = await app.fetch(
+      new Request('https://omihub.test/api/v1/channels/tiktok/bridge/commands/push-stock', {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${adminToken}`, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ shopId: SHOP_ID }),
+      }),
+      env
+    );
+    assert.equal(enq1Res.status, 201);
+    const enq1Json = (await enq1Res.json()) as any;
+    assert.equal(enq1Json.data.targetCount, 50);
+    assert.equal(enq1Json.data.hasMore, true);
+    assert.ok(enq1Json.data.nextCursor);
+
+    // Attempt /commands/complete directly on QUEUED command with valid attestation -> 409 COMMAND_NOT_RUNNING, nonce NOT consumed, status stays REAUTH_REQUIRED
+    const att = makeSellerAttestation(SHOP_ID, 'Shop Huy Van');
+    const badCompleteQueued = signCollectorHeaders(CATALOG_SECRET, {
+      shopId: SHOP_ID,
+      commandId: enq1Json.data.command.id,
+      status: 'COMPLETED',
+      sellerCenterEndpointAttestation: att.attestation,
+    });
+    const queuedResp = await app.fetch(
+      new Request('https://omihub.test/api/internal/tiktok-bridge/commands/complete', {
+        method: 'POST',
+        headers: badCompleteQueued.headers,
+        body: badCompleteQueued.rawBody,
+      }),
+      env
+    );
+    assert.equal(queuedResp.status, 409);
+    assert.equal(((await queuedResp.json()) as any).error.code, 'COMMAND_NOT_RUNNING');
+
+    // Attempt /commands/complete on non-existent command with same attestation -> 404 COMMAND_NOT_FOUND
+    const badCompleteMissing = signCollectorHeaders(CATALOG_SECRET, {
+      shopId: SHOP_ID,
+      commandId: '1765000000000_deadbeef',
+      status: 'COMPLETED',
+      sellerCenterEndpointAttestation: att.attestation,
+    });
+    const missingResp = await app.fetch(
+      new Request('https://omihub.test/api/internal/tiktok-bridge/commands/complete', {
+        method: 'POST',
+        headers: badCompleteMissing.headers,
+        body: badCompleteMissing.rawBody,
+      }),
+      env
+    );
+    assert.equal(missingResp.status, 404);
+
+    // Bridge status MUST remain REAUTH_REQUIRED, and the exact same attestation MUST still work once claimed!
+    const statusStillBlocked = await bridgeSvc.getStatus(db, SHOP_ID);
+    assert.equal(statusStillBlocked.effectiveStatus, 'REAUTH_REQUIRED');
+
+    const pollClaim = signCollectorHeaders(CATALOG_SECRET, { shopId: SHOP_ID, hostLabel: 'OWNER_LOCAL_CHROME_BRIDGE' });
+    const pollRes = await app.fetch(
+      new Request('https://omihub.test/api/internal/tiktok-bridge/commands/poll', {
+        method: 'POST',
+        headers: pollClaim.headers,
+        body: pollClaim.rawBody,
+      }),
+      env
+    );
+    assert.equal(pollRes.status, 200);
+    assert.equal(((await pollRes.json()) as any).data.command.status, 'RUNNING');
+
+    const validComplete = signCollectorHeaders(CATALOG_SECRET, {
+      shopId: SHOP_ID,
+      commandId: enq1Json.data.command.id,
+      status: 'COMPLETED',
+      sellerCenterEndpointAttestation: att.attestation,
+    });
+    const validCompResp = await app.fetch(
+      new Request('https://omihub.test/api/internal/tiktok-bridge/commands/complete', {
+        method: 'POST',
+        headers: validComplete.headers,
+        body: validComplete.rawBody,
+      }),
+      env
+    );
+    assert.equal(validCompResp.status, 200);
+    assert.equal((await bridgeSvc.getStatus(db, SHOP_ID)).effectiveStatus, 'CONNECTED_VERIFIED');
   });
 });

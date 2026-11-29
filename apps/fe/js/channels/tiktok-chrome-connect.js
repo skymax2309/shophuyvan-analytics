@@ -587,13 +587,13 @@
                 : 'Máy tính đang trực tuyến — có thể <strong>Đồng bộ SP</strong> &amp; <strong>Đẩy tồn kho TikTok</strong> trực tiếp từ iPhone.'}
               <br/>• Heartbeat máy tính gần nhất: <strong>${escapeHtml(heartbeatTimeText)}</strong>${offlineWarning ? ' · ⚠️ <strong>Cảnh báo máy tính đang offline hoặc cần xác minh phiên.</strong>' : ' · 🟢 <strong>Sẵn sàng nhận lệnh từ xa</strong>'}
             </div>
-            <button type="button" id="r35-btn-bridge-sync-catalog-mobile" class="r35-btn r35-btn-primary" onclick="window.OmiHubTikTokBridge.syncShopCatalog('${escapeHtml(state.shopId)}')">
+            <button type="button" id="r35-btn-bridge-sync-catalog-mobile" data-shop-id="${escapeHtml(state.shopId)}" class="r35-btn r35-btn-primary" onclick="window.OmiHubTikTokBridge.syncShopCatalog(this.getAttribute('data-shop-id'))">
               📦 Đồng bộ SP TikTok
             </button>
-            <button type="button" id="r35-btn-bridge-push-stock-mobile" class="r35-btn r35-btn-primary" onclick="window.OmiHubTikTokBridge.pushStockRemote('${escapeHtml(state.shopId)}')">
+            <button type="button" id="r35-btn-bridge-push-stock-mobile" data-shop-id="${escapeHtml(state.shopId)}" class="r35-btn r35-btn-primary" onclick="window.OmiHubTikTokBridge.pushStockRemote(this.getAttribute('data-shop-id'))">
               🚀 Đẩy tồn kho TikTok
             </button>
-            <button type="button" id="r35-btn-bridge-verify-mobile" class="r35-btn" onclick="window.OmiHubTikTokBridge.verifySessionRemote('${escapeHtml(state.shopId)}')">
+            <button type="button" id="r35-btn-bridge-verify-mobile" data-shop-id="${escapeHtml(state.shopId)}" class="r35-btn" onclick="window.OmiHubTikTokBridge.verifySessionRemote(this.getAttribute('data-shop-id'))">
               🔍 Kiểm tra phiên PC
             </button>
             <a href="${OFFICIAL_SELLER_CENTER_URL}" id="r35-link-official-seller-center-mobile" target="_blank" rel="noopener noreferrer" class="r35-btn" style="text-decoration:none;display:inline-flex;align-items:center;">
@@ -609,10 +609,10 @@
             <button type="button" id="r35-btn-bridge-connect" class="r35-btn r35-btn-primary" data-busy="${isBusy ? 'true' : 'false'}" onclick="window.OmiHubTikTokBridge.connect()">
               ${primaryBtnText}
             </button>
-            <button type="button" id="r35-btn-bridge-sync-catalog" class="r35-btn" onclick="window.OmiHubShopCatalogSync && window.OmiHubShopCatalogSync.syncShopCatalog ? window.OmiHubShopCatalogSync.syncShopCatalog('tiktok', '${escapeHtml(state.shopId)}') : (window.OmiHubWarehouseInventory && window.OmiHubWarehouseInventory.syncShopCatalog ? window.OmiHubWarehouseInventory.syncShopCatalog('tiktok', '${escapeHtml(state.shopId)}') : window.OmiHubTikTokBridge.syncShopCatalog('${escapeHtml(state.shopId)}'))">
+            <button type="button" id="r35-btn-bridge-sync-catalog" data-shop-id="${escapeHtml(state.shopId)}" class="r35-btn" onclick="(function(sid){ if(window.OmiHubShopCatalogSync&&window.OmiHubShopCatalogSync.syncShopCatalog){window.OmiHubShopCatalogSync.syncShopCatalog('tiktok',sid);}else if(window.OmiHubWarehouseInventory&&window.OmiHubWarehouseInventory.syncShopCatalog){window.OmiHubWarehouseInventory.syncShopCatalog('tiktok',sid);}else{window.OmiHubTikTokBridge.syncShopCatalog(sid);} })(this.getAttribute('data-shop-id'))">
               📦 Đồng bộ sản phẩm
             </button>
-            <button type="button" id="r35-btn-bridge-push-stock" class="r35-btn" onclick="window.OmiHubTikTokBridge.pushStockRemote('${escapeHtml(state.shopId)}')">
+            <button type="button" id="r35-btn-bridge-push-stock" data-shop-id="${escapeHtml(state.shopId)}" class="r35-btn" onclick="window.OmiHubTikTokBridge.pushStockRemote(this.getAttribute('data-shop-id'))">
               🚀 Đẩy tồn kho TikTok
             </button>
             <button type="button" id="r35-btn-bridge-reauth" class="r35-btn" onclick="window.OmiHubTikTokBridge.reauth()">
@@ -737,6 +737,8 @@
           requestedFrom: opts.requestedFrom || (isMobileIos() ? 'iphone_safari' : 'web_desktop'),
           ...(Array.isArray(opts.masterSkus) ? { masterSkus: opts.masterSkus } : {}),
           ...(Number.isInteger(opts.limit) ? { limit: opts.limit } : {}),
+          ...(typeof opts.afterItemId === 'string' && opts.afterItemId ? { afterItemId: opts.afterItemId } : {}),
+          ...(typeof opts.afterVariantId === 'string' && opts.afterVariantId ? { afterVariantId: opts.afterVariantId } : {}),
         }
       : {
           shopId: sid,
@@ -894,6 +896,8 @@
       skippedUnchangedCount: Number(resObj.skippedUnchangedCount || 0) || 0,
       failedCount: Number(resObj.failedCount || 0) || 0,
       details: Array.isArray(resObj.details) ? resObj.details : [],
+      hasMore: Boolean(d.hasMore),
+      nextCursor: d.nextCursor || null,
       message: okMsg,
     };
   }
@@ -1433,6 +1437,23 @@
           if (isMobileIos() || options.forceRemote === true) {
             const remoteOut = await executeRemoteQueueSync();
             if (remoteOut) return remoteOut;
+            const enqErr = {
+              ok: false,
+              state: 'DEGRADED',
+              code: 'REMOTE_ENQUEUE_FAILED',
+              reauthRequired: false,
+              configRequired: false,
+              pages: 0,
+              variants: 0,
+              changed: 0,
+              skipped: 0,
+              completed: false,
+              message: 'Không thể gửi lệnh đồng bộ qua Cloud Worker. Vui lòng thử lại.',
+            };
+            state._catalogSyncByShopId[sid] = enqErr;
+            setProgressState(sid, 'warn', 'DEGRADED', '⚠️ ' + enqErr.message);
+            notifyToast(enqErr.message);
+            return enqErr;
           }
 
           const res = await localLauncherRequest(
@@ -1751,7 +1772,56 @@
       if (state._remoteCmdInFlightByShopId[sid]) {
         return state._remoteCmdInFlightByShopId[sid];
       }
-      const p = executeRemoteCommandInternal(sid, 'PUSH_STOCK', options).finally(function () {
+      const p = (async function () {
+        let totalPushed = 0;
+        let totalUnchanged = 0;
+        let totalFailed = 0;
+        const allDetails = [];
+        let cursor = (typeof options.afterItemId === 'string' && typeof options.afterVariantId === 'string')
+          ? { afterItemId: options.afterItemId, afterVariantId: options.afterVariantId }
+          : null;
+        let lastRes = null;
+        const maxBatches = 20;
+        for (let batchIdx = 1; batchIdx <= maxBatches; batchIdx++) {
+          if (batchIdx > 1) {
+            setProgressState(sid, 'info', 'REMOTE_QUEUED', `🚀 Đang đẩy tồn kho TikTok đợt ${batchIdx}...`);
+          }
+          const batchOpts = Object.assign({}, options, cursor ? { afterItemId: cursor.afterItemId, afterVariantId: cursor.afterVariantId } : {});
+          lastRes = await executeRemoteCommandInternal(sid, 'PUSH_STOCK', batchOpts);
+          if (!lastRes) {
+            return { ok: false, state: 'ERROR', code: 'REMOTE_ENQUEUE_FAILED', pushedCount: totalPushed, skippedUnchangedCount: totalUnchanged, failedCount: totalFailed, details: allDetails, message: 'Không gửi được lệnh đẩy tồn kho TikTok.' };
+          }
+          totalPushed += Number(lastRes.pushedCount || 0);
+          totalUnchanged += Number(lastRes.skippedUnchangedCount || 0);
+          totalFailed += Number(lastRes.failedCount || 0);
+          if (Array.isArray(lastRes.details)) {
+            for (let k = 0; k < lastRes.details.length; k++) allDetails.push(lastRes.details[k]);
+          }
+          if (!lastRes.ok) {
+            return Object.assign({}, lastRes, {
+              pushedCount: totalPushed,
+              skippedUnchangedCount: totalUnchanged,
+              failedCount: totalFailed,
+              details: allDetails,
+            });
+          }
+          if (!lastRes.hasMore || !lastRes.nextCursor || typeof options.afterItemId === 'string') {
+            break;
+          }
+          cursor = lastRes.nextCursor;
+        }
+        const aggMsg = `🟢 Đã đẩy tồn TikTok xong (${totalPushed} cập nhật, ${totalUnchanged} đã khớp sẵn${totalFailed > 0 ? `, ${totalFailed} lỗi` : ''}).`;
+        setProgressState(sid, 'ok', 'COMPLETED', aggMsg);
+        notifyToast(aggMsg);
+        return Object.assign({}, lastRes || {}, {
+          ok: true,
+          pushedCount: totalPushed,
+          skippedUnchangedCount: totalUnchanged,
+          failedCount: totalFailed,
+          details: allDetails,
+          message: aggMsg,
+        });
+      })().finally(function () {
         delete state._remoteCmdInFlightByShopId[sid];
       });
       state._remoteCmdInFlightByShopId[sid] = p;

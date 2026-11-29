@@ -914,6 +914,7 @@ export function createTikTokLocalLauncher({
   maxWaitMs = 300_000,
   maxAttempts = 80,
   commitPayloadTtlMs = DEFAULT_COMMIT_PAYLOAD_TTL_MS,
+  commandCompleteRetryDelayMs = 1500,
   sleepFn = pause,
 } = {}) {
   const bindHost = validateLauncherBindHost(host);
@@ -1002,6 +1003,7 @@ export function createTikTokLocalLauncher({
   const controller = chromeController || createDefaultChromeController();
   const jobsByShopId = new Map();
   const catalogSyncInFlightByShopId = new Set();
+  const pushStockInFlightByShopId = new Set();
   const catalogCheckpointByShopId = new Map();
   const lastAttestedByShopId = new Map();
   const effectiveRemotePollerEnabled = enableRemotePoller === true;
@@ -1045,6 +1047,29 @@ export function createTikTokLocalLauncher({
     return { ok: Boolean(response.ok && json?.success !== false), status: response.status, json };
   }
 
+  async function reportCommandCompletion(payloadObj) {
+    const retryWaitMs = Math.max(0, Math.min(1500, Number(commandCompleteRetryDelayMs) || 0));
+    let lastRes = null;
+    for (let attempt = 0; attempt < 2; attempt++) {
+      try {
+        lastRes = await signAndPostCollectorInternal('/api/internal/tiktok-bridge/commands/complete', payloadObj);
+        if (lastRes?.ok) {
+          return lastRes;
+        }
+      } catch (err) {
+        lastRes = { ok: false, status: 0, json: { error: { code: extractCatalogErrorCode(err), message: sanitizeSafeErrorMessage(err) } } };
+      }
+      if (attempt === 0 && retryWaitMs > 0) {
+        await sleepFn(retryWaitMs);
+      }
+    }
+    const errCode = lastRes?.json?.error?.code || (lastRes?.status ? `HTTP_${lastRes.status}` : 'COMMAND_COMPLETE_FAILED');
+    lastRemotePollOk = false;
+    lastRemotePollError = String(errCode).slice(0, 64);
+    console.warn(`[omihub-tiktok-local-launcher] failed to report remote command completion (${errCode}).`);
+    return lastRes;
+  }
+
   async function executeCatalogSyncLoop(cleanShopId, opts) {
     const {
       expectedRevision,
@@ -1074,6 +1099,16 @@ export function createTikTokLocalLauncher({
         ? catalogRetryBackoffMs.slice(0, 5)
         : DEFAULT_CATALOG_RETRY_BACKOFF_MS;
     const maxTotalRetries = 6;
+
+    if (catalogSyncInFlightByShopId.has(cleanShopId) || pushStockInFlightByShopId.has(cleanShopId)) {
+      return {
+        ok: false,
+        httpStatus: 409,
+        code: 'SHOP_COMMAND_IN_FLIGHT',
+        message: `Another catalog sync or stock push is already running for shop '${cleanShopId}'.`,
+        extraData: { degraded: true, code: 'SHOP_COMMAND_IN_FLIGHT', pagesSynced: 0, variantsSynced: 0, checkpoint: priorCheckpoint },
+      };
+    }
 
     catalogSyncInFlightByShopId.add(cleanShopId);
     const pages = [];
@@ -1256,6 +1291,12 @@ export function createTikTokLocalLauncher({
   }
 
   async function executePushStockForShop(cleanShopId, updates, opts = {}) {
+    if (catalogSyncInFlightByShopId.has(cleanShopId) || pushStockInFlightByShopId.has(cleanShopId)) {
+      const err = new Error(`Catalog or stock push already in flight for shop '${cleanShopId}'.`);
+      err.code = 'SHOP_COMMAND_IN_FLIGHT';
+      err.httpStatus = 409;
+      throw err;
+    }
     const entry = registry.getEntry(cleanShopId);
     if (!entry || !Number.isInteger(entry.cdpPort)) {
       const err = new Error(`No dedicated Chrome session registered for shop '${cleanShopId}'.`);
@@ -1264,14 +1305,19 @@ export function createTikTokLocalLauncher({
       throw err;
     }
     const cdpUrl = `http://127.0.0.1:${entry.cdpPort}`;
-    return await pushStockUpdates({
-      cdpUrl,
-      shopId: cleanShopId,
-      updates,
-      ...(opts.tabId ? { tabId: opts.tabId } : {}),
-      ...(opts.delayMs !== undefined ? { delayMs: opts.delayMs } : {}),
-      ...(opts.timeoutMs !== undefined ? { timeoutMs: opts.timeoutMs } : {}),
-    });
+    pushStockInFlightByShopId.add(cleanShopId);
+    try {
+      return await pushStockUpdates({
+        cdpUrl,
+        shopId: cleanShopId,
+        updates,
+        ...(opts.tabId ? { tabId: opts.tabId } : {}),
+        ...(opts.delayMs !== undefined ? { delayMs: opts.delayMs } : {}),
+        ...(opts.timeoutMs !== undefined ? { timeoutMs: opts.timeoutMs } : {}),
+      });
+    } finally {
+      pushStockInFlightByShopId.delete(cleanShopId);
+    }
   }
 
   async function runSingleRemoteCommand(entry, cmd, serverCheckpoint) {
@@ -1288,7 +1334,7 @@ export function createTikTokLocalLauncher({
         if (att.verified && att.attestation) {
           registry.recordVerified(shopId, att.maskedAccountIdentity);
           lastAttestedByShopId.set(shopId, Date.now());
-          await signAndPostCollectorInternal('/api/internal/tiktok-bridge/commands/complete', {
+          await reportCommandCompletion({
             shopId,
             commandId: cmd.id,
             status: 'COMPLETED',
@@ -1299,7 +1345,7 @@ export function createTikTokLocalLauncher({
           return;
         }
         await controller.focusShopTab?.(entry, tabSession.targetId).catch(() => {});
-        await signAndPostCollectorInternal('/api/internal/tiktok-bridge/commands/complete', {
+        await reportCommandCompletion({
           shopId,
           commandId: cmd.id,
           status: 'REAUTH_REQUIRED',
@@ -1327,6 +1373,7 @@ export function createTikTokLocalLauncher({
           maxPages,
           timeoutMs: 25000,
           targetEndpoint: TIKTOK_SELLER_STOCK_SKU_LIST,
+          tabId: tabSession.targetId,
           priorCheckpoint: serverCheckpoint ?? null,
         });
 
@@ -1337,7 +1384,7 @@ export function createTikTokLocalLauncher({
             registry.recordVerified(shopId, freshAtt.maskedAccountIdentity);
             lastAttestedByShopId.set(shopId, Date.now());
           }
-          await signAndPostCollectorInternal('/api/internal/tiktok-bridge/commands/complete', {
+          await reportCommandCompletion({
             shopId,
             commandId: cmd.id,
             status: 'COMPLETED',
@@ -1360,7 +1407,7 @@ export function createTikTokLocalLauncher({
         if (terminalStatus === 'REAUTH_REQUIRED') {
           await controller.focusShopTab?.(entry, tabSession.targetId).catch(() => {});
         }
-        await signAndPostCollectorInternal('/api/internal/tiktok-bridge/commands/complete', {
+        await reportCommandCompletion({
           shopId,
           commandId: cmd.id,
           status: terminalStatus,
@@ -1379,14 +1426,18 @@ export function createTikTokLocalLauncher({
 
       if (cmd.type === 'PUSH_STOCK') {
         const tabSession = await ensureOpenTab();
-        const pushRes = await executePushStockForShop(shopId, cmd.items || [], { delayMs: 350, timeoutMs: 25000 });
+        const pushRes = await executePushStockForShop(shopId, cmd.items || [], {
+          tabId: tabSession.targetId,
+          delayMs: 350,
+          timeoutMs: 25000,
+        });
         const freshAtt = await buildAttestation({ cdpUrl: tabSession.cdpUrl, shopId, tabId: tabSession.targetId }).catch(() => null);
         if (freshAtt?.verified) {
           registry.recordVerified(shopId, freshAtt.maskedAccountIdentity);
           lastAttestedByShopId.set(shopId, Date.now());
         }
         const allFailed = pushRes.pushedCount === 0 && pushRes.skippedUnchangedCount === 0 && pushRes.failedCount > 0;
-        await signAndPostCollectorInternal('/api/internal/tiktok-bridge/commands/complete', {
+        await reportCommandCompletion({
           shopId,
           commandId: cmd.id,
           status: allFailed ? 'FAILED' : 'COMPLETED',
@@ -1412,7 +1463,7 @@ export function createTikTokLocalLauncher({
           ? 'REAUTH_REQUIRED'
           : 'FAILED';
       const safeMsg = sanitizeSafeErrorMessage(err);
-      await signAndPostCollectorInternal('/api/internal/tiktok-bridge/commands/complete', {
+      await reportCommandCompletion({
         shopId,
         commandId: cmd.id,
         status: terminalStatus,
@@ -1455,7 +1506,7 @@ export function createTikTokLocalLauncher({
         if (activeJob && ACTIVE_JOB_PHASES.has(activeJob.phase) && !activeJob.cancelled) {
           continue;
         }
-        if (catalogSyncInFlightByShopId.has(shopId)) {
+        if (catalogSyncInFlightByShopId.has(shopId) || pushStockInFlightByShopId.has(shopId)) {
           continue;
         }
 
@@ -2089,12 +2140,12 @@ export function createTikTokLocalLauncher({
           tabId = body.tabId;
         }
 
-        if (catalogSyncInFlightByShopId.has(cleanShopId)) {
+        if (catalogSyncInFlightByShopId.has(cleanShopId) || pushStockInFlightByShopId.has(cleanShopId)) {
           return sendError(
             res,
             409,
             'CATALOG_SYNC_IN_PROGRESS',
-            `Catalog sync is already running for shop '${cleanShopId}'.`,
+            `Catalog sync or stock push is already running for shop '${cleanShopId}'.`,
             reqOrigin,
             {
               code: 'CATALOG_SYNC_IN_PROGRESS',
@@ -2122,59 +2173,6 @@ export function createTikTokLocalLauncher({
           success: true,
           data: syncOut.data,
         }, reqOrigin);
-      }
-
-      if (url.pathname === '/api/local/tiktok/push-stock') {
-        if (!Array.isArray(body?.updates) || body.updates.length === 0 || body.updates.length > 50) {
-          return sendError(
-            res,
-            400,
-            'STOCK_PUSH_OPTIONS_INVALID',
-            'updates must be a non-empty array of 1..50 { productId, skuId, targetQty } items.',
-            reqOrigin
-          );
-        }
-        let delayMs;
-        if (body?.delayMs !== undefined) {
-          if (!Number.isInteger(body.delayMs) || body.delayMs < 0 || body.delayMs > 10000) {
-            return sendError(res, 400, 'STOCK_PUSH_OPTIONS_INVALID', 'delayMs must be an integer 0..10000.', reqOrigin);
-          }
-          delayMs = body.delayMs;
-        }
-        let timeoutMs;
-        if (body?.timeoutMs !== undefined) {
-          if (!Number.isInteger(body.timeoutMs) || body.timeoutMs < 7000 || body.timeoutMs > 60000) {
-            return sendError(res, 400, 'STOCK_PUSH_OPTIONS_INVALID', 'timeoutMs must be an integer 7000..60000.', reqOrigin);
-          }
-          timeoutMs = body.timeoutMs;
-        }
-        const tabId = typeof body?.tabId === 'string' && body.tabId.trim() ? body.tabId.trim() : undefined;
-
-        try {
-          const pushRes = await executePushStockForShop(cleanShopId, body.updates, { delayMs, timeoutMs, tabId });
-          return sendJson(res, 200, { ok: true, success: true, data: pushRes }, reqOrigin);
-        } catch (err) {
-          const errCode = extractCatalogErrorCode(err);
-          const status =
-            err?.httpStatus ||
-            (errCode === 'REAUTH_REQUIRED' || errCode === 'CATALOG_SESSION_REAUTH_REQUIRED' || errCode === 'SESSION_EXPIRED' || errCode === 'CAPTCHA_REQUIRED'
-              ? 401
-              : errCode === 'SHOP_IDENTITY_MISMATCH'
-                ? 403
-                : errCode === 'STOCK_PUSH_RATE_LIMITED'
-                  ? 429
-                  : errCode === 'STOCK_PUSH_TIMEOUT' || errCode === 'CDP_COMMAND_TIMEOUT'
-                    ? 504
-                    : errCode === 'CATALOG_SESSION_TAB_REQUIRED' || errCode === 'CATALOG_SESSION_TAB_AMBIGUOUS'
-                      ? 409
-                      : errCode === 'STOCK_PUSH_OPTIONS_INVALID'
-                        ? 400
-                        : 502);
-          return sendError(res, status, errCode, sanitizeSafeErrorMessage(err), reqOrigin, {
-            code: errCode,
-            reauthRequired: status === 401,
-          });
-        }
       }
 
       if (url.pathname === '/api/local/tiktok/finance/sync') {

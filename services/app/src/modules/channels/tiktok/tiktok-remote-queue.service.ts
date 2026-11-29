@@ -230,15 +230,50 @@ async function assertTikTokShopExists(db: D1Database, cleanShopId: string): Prom
   }
 }
 
+const STALE_MARKETPLACE_STATUSES = [
+  'DELETED',
+  'REMOVED',
+  'SELLER_DELETE',
+  'SHOPEE_DELETE',
+  'BANNED',
+  'STOPPED',
+  'SUSPENDED',
+  'INACTIVE',
+  'DEACTIVATED',
+  'UNLISTED',
+  'ARCHIVED',
+  'RETIRED',
+  'STALE',
+] as const;
+
+const STALE_MARKETPLACE_STATUS_SQL = STALE_MARKETPLACE_STATUSES.map((s) => `'${s}'`).join(',');
+
+export interface TikTokStockPushCursor {
+  readonly afterItemId: string;
+  readonly afterVariantId: string;
+}
+
+export interface TikTokStockPushBatchResult {
+  readonly items: ReadonlyArray<TikTokStockPushTarget>;
+  readonly hasMore: boolean;
+  readonly nextCursor: TikTokStockPushCursor | null;
+}
+
 /**
- * Computes authoritative TikTok outbound stock targets from D1 active recipes and
- * `inventory` (`stock_quantity - reserved_quantity`), applying combo minimum ratios.
+ * Computes bounded batch of authoritative TikTok outbound stock targets from D1 active recipes
+ * (`stock_quantity - reserved_quantity`), excluding retired/stale variants and supporting keyset
+ * pagination (`afterItemId`, `afterVariantId`) across >50 mapped SKUs.
  */
-export async function buildTikTokStockPushItems(
+export async function buildTikTokStockPushBatch(
   db: D1Database,
   shopId: string,
-  opts?: { readonly masterSkus?: ReadonlyArray<string>; readonly limit?: number }
-): Promise<ReadonlyArray<TikTokStockPushTarget>> {
+  opts?: {
+    readonly masterSkus?: ReadonlyArray<string>;
+    readonly limit?: number;
+    readonly afterItemId?: string;
+    readonly afterVariantId?: string;
+  }
+): Promise<TikTokStockPushBatchResult> {
   const cleanShopId = validateAndNormalizeShopId(shopId);
   const rawLimit = opts?.limit !== undefined ? Number(opts.limit) : MAX_STOCK_PUSH_ITEMS;
   if (!Number.isInteger(rawLimit) || rawLimit < 1 || rawLimit > MAX_STOCK_PUSH_ITEMS) {
@@ -246,6 +281,17 @@ export async function buildTikTokStockPushItems(
       'INVALID_STOCK_PUSH_LIMIT',
       400,
       `limit must be an integer between 1 and ${MAX_STOCK_PUSH_ITEMS}.`
+    );
+  }
+
+  const afterItemRaw = typeof opts?.afterItemId === 'string' ? opts.afterItemId.trim() : '';
+  const afterVarRaw = typeof opts?.afterVariantId === 'string' ? opts.afterVariantId.trim() : '';
+  const hasAnyCursor = Boolean(afterItemRaw || afterVarRaw);
+  if (hasAnyCursor && (!NUMERIC_ID_RE.test(afterItemRaw) || !NUMERIC_ID_RE.test(afterVarRaw))) {
+    throw new TikTokRemoteQueueError(
+      'INVALID_STOCK_PUSH_CURSOR',
+      400,
+      'afterItemId and afterVariantId must both be numeric identifiers when provided.'
     );
   }
 
@@ -271,32 +317,33 @@ export async function buildTikTokStockPushItems(
   }> = [];
 
   try {
-    const res = await db
-      .prepare(
-        `SELECT
-          a.item_id,
-          a.variant_id,
-          json_extract(c.content_json, '$.externalSku') AS external_sku,
-          rc.master_sku,
-          rc.quantity AS ratio,
-          i.stock_quantity,
-          i.reserved_quantity
-         FROM inventory_active_recipe_versions a
-         JOIN inventory_variant_recipe_versions r ON r.id = a.recipe_version_id
-         JOIN inventory_variant_recipe_components rc ON rc.recipe_version_id = r.id
-         JOIN inventory_catalog_variants c
-           ON c.channel = a.channel AND c.shop_id = a.shop_id
-          AND c.item_id = a.item_id AND c.variant_id = a.variant_id
-         JOIN inventory i ON i.sku = rc.master_sku
-         WHERE a.channel = 'tiktok' AND a.shop_id = ? AND c.retired_at IS NULL
-         ORDER BY a.item_id ASC, a.variant_id ASC, rc.master_sku ASC`
-      )
-      .bind(cleanShopId)
-      .all<any>();
+    const cursorSql = hasAnyCursor ? ' AND (a.item_id > ? OR (a.item_id = ? AND a.variant_id > ?))' : '';
+    const sql = `SELECT
+        a.item_id,
+        a.variant_id,
+        json_extract(c.content_json, '$.externalSku') AS external_sku,
+        rc.master_sku,
+        rc.quantity AS ratio,
+        i.stock_quantity,
+        i.reserved_quantity
+       FROM inventory_active_recipe_versions a
+       JOIN inventory_variant_recipe_versions r ON r.id = a.recipe_version_id
+       JOIN inventory_variant_recipe_components rc ON rc.recipe_version_id = r.id
+       JOIN inventory_catalog_variants c
+         ON c.channel = a.channel AND c.shop_id = a.shop_id
+        AND c.item_id = a.item_id AND c.variant_id = a.variant_id
+       JOIN inventory i ON i.sku = rc.master_sku
+       WHERE a.channel = 'tiktok' AND a.shop_id = ? AND c.retired_at IS NULL
+         AND UPPER(TRIM(COALESCE(json_extract(c.content_json, '$.status'), ''))) NOT IN (${STALE_MARKETPLACE_STATUS_SQL})${cursorSql}
+       ORDER BY a.item_id ASC, a.variant_id ASC, rc.master_sku ASC`;
+    const stmt = hasAnyCursor
+      ? db.prepare(sql).bind(cleanShopId, afterItemRaw, afterItemRaw, afterVarRaw)
+      : db.prepare(sql).bind(cleanShopId);
+    const res = await stmt.all<any>();
     rows = res.results ?? [];
   } catch (err) {
     if (/no such table/i.test(String(err))) {
-      return [];
+      return { items: [], hasMore: false, nextCursor: null };
     }
     throw err;
   }
@@ -332,10 +379,15 @@ export async function buildTikTokStockPushItems(
   }
 
   const out: TikTokStockPushTarget[] = [];
+  let hasMore = false;
   for (const g of groups.values()) {
     if (g.components.length === 0) continue;
     if (skuFilterSet && !g.components.some((c) => skuFilterSet!.has(c.masterSku))) {
       continue;
+    }
+    if (out.length >= rawLimit) {
+      hasMore = true;
+      break;
     }
     let minSets = MAX_STOCK_TARGET_QTY;
     for (const comp of g.components) {
@@ -350,10 +402,26 @@ export async function buildTikTokStockPushItems(
       externalSku: g.externalSku,
       targetQty,
     });
-    if (out.length >= rawLimit) break;
   }
 
-  return out;
+  const last = out.length > 0 ? out[out.length - 1] : null;
+  return {
+    items: out,
+    hasMore,
+    nextCursor: hasMore && last ? { afterItemId: last.productId, afterVariantId: last.skuId } : null,
+  };
+}
+
+/**
+ * Backward-compatible single-batch wrapper returning authoritative TikTok stock push items.
+ */
+export async function buildTikTokStockPushItems(
+  db: D1Database,
+  shopId: string,
+  opts?: { readonly masterSkus?: ReadonlyArray<string>; readonly limit?: number }
+): Promise<ReadonlyArray<TikTokStockPushTarget>> {
+  const batch = await buildTikTokStockPushBatch(db, shopId, opts);
+  return batch.items;
 }
 
 export class TikTokRemoteQueueService {
@@ -545,6 +613,8 @@ export class TikTokRemoteQueueService {
       readonly requestedFrom?: string;
       readonly masterSkus?: ReadonlyArray<string>;
       readonly limit?: number;
+      readonly afterItemId?: string;
+      readonly afterVariantId?: string;
       readonly now?: number;
     }
   ): Promise<{
@@ -552,19 +622,25 @@ export class TikTokRemoteQueueService {
     readonly deduplicated: boolean;
     readonly targetCount: number;
     readonly items: ReadonlyArray<TikTokStockPushTarget>;
+    readonly hasMore: boolean;
+    readonly nextCursor: TikTokStockPushCursor | null;
   }> {
     const cleanShopId = validateAndNormalizeShopId(params.shopId);
     await assertTikTokShopExists(db, cleanShopId);
-    const items = await buildTikTokStockPushItems(db, cleanShopId, {
+    const batch = await buildTikTokStockPushBatch(db, cleanShopId, {
       masterSkus: params.masterSkus,
       limit: params.limit,
+      afterItemId: params.afterItemId,
+      afterVariantId: params.afterVariantId,
     });
-    if (items.length === 0) {
+    if (batch.items.length === 0) {
       return {
         command: null,
         deduplicated: false,
         targetCount: 0,
         items: [],
+        hasMore: false,
+        nextCursor: null,
       };
     }
     const enq = await this.enqueueCommand(db, {
@@ -572,14 +648,16 @@ export class TikTokRemoteQueueService {
       type: 'PUSH_STOCK',
       requestedBy: params.requestedBy,
       requestedFrom: params.requestedFrom,
-      items,
+      items: batch.items,
       now: params.now,
     });
     return {
       command: enq.command,
       deduplicated: enq.deduplicated,
-      targetCount: items.length,
-      items,
+      targetCount: batch.items.length,
+      items: batch.items,
+      hasMore: batch.hasMore,
+      nextCursor: batch.nextCursor,
     };
   }
 
@@ -697,6 +775,13 @@ export class TikTokRemoteQueueService {
     if (VALID_TERMINAL_STATUSES.has(cur.status)) {
       // Idempotent retry protection
       return cur;
+    }
+    if (cur.status !== 'RUNNING') {
+      throw new TikTokRemoteQueueError(
+        'COMMAND_NOT_RUNNING',
+        409,
+        `Cannot complete command '${cleanId}' in state '${cur.status}'; must be RUNNING.`
+      );
     }
 
     const now = params.now ?? Date.now();

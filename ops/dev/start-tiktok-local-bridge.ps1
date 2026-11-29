@@ -40,7 +40,15 @@ if ($InstallAutoStart) {
   }
   $resolvedSelf = [System.IO.Path]::GetFullPath($PSCommandPath)
   $psExePath = if ($env:SystemRoot) { Join-Path $env:SystemRoot "System32\WindowsPowerShell\v1.0\powershell.exe" } else { "powershell.exe" }
-  $cmdInner = "`"$psExePath`" -NoProfile -WindowStyle Hidden -ExecutionPolicy Bypass -File `"$resolvedSelf`""
+  $argTokens = [System.Collections.Generic.List[string]]::new()
+  [void]$argTokens.Add("-Port $Port")
+  if (-not [string]::IsNullOrWhiteSpace($ProfilesRoot)) { [void]$argTokens.Add("-ProfilesRoot `"$ProfilesRoot`"") }
+  if (-not [string]::IsNullOrWhiteSpace($ProtectedSecretPath)) { [void]$argTokens.Add("-ProtectedSecretPath `"$ProtectedSecretPath`"") }
+  if (-not [string]::IsNullOrWhiteSpace($LogsDir)) { [void]$argTokens.Add("-LogsDir `"$LogsDir`"") }
+  [void]$argTokens.Add("-PollIntervalMs $PollIntervalMs")
+  if ($DisableRemotePoller) { [void]$argTokens.Add("-DisableRemotePoller") }
+  $forwardedArgs = [string]::Join(' ', $argTokens)
+  $cmdInner = "`"$psExePath`" -NoProfile -WindowStyle Hidden -ExecutionPolicy Bypass -File `"$resolvedSelf`" $forwardedArgs"
   $escapedCmd = $cmdInner.Replace('"', '""')
   $vbsBody = "Set sh = CreateObject(`"WScript.Shell`")`r`nsh.Run `"$escapedCmd`", 0, False`r`n"
   $utf8NoBom = New-Object System.Text.UTF8Encoding($false)
