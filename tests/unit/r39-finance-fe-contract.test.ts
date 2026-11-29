@@ -763,4 +763,123 @@ describe('R39 Finance Frontend Contract & Elimination of Obsolete Manual Settlem
     await desk.win.OmiHubSalesReport.refresh();
     assert.equal(desk.rootEl.innerHTML.includes('id="r35-finance-api-error-banner"'), false, 'Banner must clear after HTTP 200');
   });
+
+  it('TC-FE-10: lazy-loads analytics sections per active mobile/desktop tab and reuses filter cache until forced refresh', async () => {
+    const runLazyHarness = async (viewportWidth: number) => {
+      const calls: string[] = [];
+      const rootEl = { id: 'sales-report-dynamic-root', className: '', innerHTML: '' };
+      const win: any = {
+        innerWidth: viewportWidth,
+        localStorage: { getItem: () => 'fake-token' },
+        __OMIHUB_LIVE_STATE__: { shops: [{ shop_id: 'sp_1', channel: 'shopee', shop_name: 'Shopee 1' }] },
+        omihubLiveApi: {
+          async request(_m: string, reqPath: string, opts?: any) {
+            calls.push(`${reqPath}?${new URLSearchParams(opts?.query || {}).toString()}`);
+            if (reqPath.includes('/overview')) {
+              return {
+                ok: true,
+                status: 200,
+                json: {
+                  success: true,
+                  data: {
+                    totalOrders: 12,
+                    totalGmv: 1200000,
+                    catalogCogsSubtotal: 500000,
+                    catalogCogsCount: 12,
+                    activeNonCancelledOrdersCount: 12,
+                    combinedIncomeSubtotal: 1000000,
+                    combinedIncomeCount: 12,
+                    estimatedNetProfitSubtotal: 500000,
+                    settledOrdersCount: 8,
+                    coverage: { totalOrders: 12, actualIncomeCount: 8, missingActualIncomeCount: 4, missingCogsCount: 0 },
+                  },
+                },
+              };
+            }
+            if (reqPath.includes('/cashflow-breakdown')) {
+              return {
+                ok: true,
+                status: 200,
+                json: {
+                  success: true,
+                  data: {
+                    totalOrders: 12,
+                    gmvAmount: 1200000,
+                    actualIncomeSubtotal: 800000,
+                    sourceBreakdown: { totalFees: { amount: -90000, subtotal: -90000, knownOrders: 8, missingOrders: 4 } },
+                    coverage: { totalOrders: 12, actualIncomeCount: 8, missingActualIncomeCount: 4, missingCogsCount: 0 },
+                  },
+                },
+              };
+            }
+            if (reqPath.includes('/order-settlements')) {
+              return { ok: true, status: 200, json: { success: true, data: { total: 0, limit: 15, offset: 0, hasMore: false, items: [] } } };
+            }
+            if (reqPath.includes('/top-products')) {
+              return { ok: true, status: 200, json: { success: true, data: { items: [{ sku: 'SKU_1', totalQty: 5, totalGmv: 250000 }] } } };
+            }
+            if (reqPath.includes('/staff-packing')) {
+              return { ok: true, status: 200, json: { success: true, data: { items: [{ staffName: 'Kho', packedCount: 10 }] } } };
+            }
+            return { ok: true, status: 200, json: { success: true, data: [] } };
+          },
+        },
+      };
+      win.window = win;
+      vm.runInNewContext(salesJs, {
+        window: win,
+        globalThis: win,
+        document: {
+          readyState: 'complete',
+          getElementById: (id: string) => (id === 'sales-report-dynamic-root' ? rootEl : null),
+          createElement: () => ({ id: '', className: '', innerHTML: '', querySelectorAll: () => [], appendChild: () => {} }),
+          body: { appendChild: () => {} },
+          addEventListener: () => {},
+        },
+        URL,
+        URLSearchParams,
+        setTimeout,
+        clearTimeout,
+      });
+      await win.OmiHubSalesReport.refresh();
+      return { win, calls };
+    };
+
+    // 1. Mobile boot -> ONLY 1 call (/overview)
+    const mob = await runLazyHarness(390);
+    assert.equal(mob.calls.length, 1, 'Mobile boot must fire exactly 1 analytics call (/overview)');
+    assert.ok(mob.calls[0].startsWith('/api/v1/analytics/overview?'));
+
+    // Switching to cashflow -> ONLY /cashflow-breakdown
+    await mob.win.OmiHubSalesReport.setMobileSection('cashflow');
+    assert.equal(mob.calls.length, 2);
+    assert.ok(mob.calls[1].startsWith('/api/v1/analytics/cashflow-breakdown?'));
+
+    // Switching to more -> ONLY /top-products + /staff-packing
+    await mob.win.OmiHubSalesReport.setMobileSection('more');
+    assert.equal(mob.calls.length, 4);
+    assert.ok(mob.calls.slice(2).some((c) => c.startsWith('/api/v1/analytics/top-products?')));
+    assert.ok(mob.calls.slice(2).some((c) => c.startsWith('/api/v1/analytics/staff-packing?')));
+
+    // Returning to overview or cashflow -> 0 new calls (cache hit)
+    await mob.win.OmiHubSalesReport.setMobileSection('overview');
+    await mob.win.OmiHubSalesReport.setMobileSection('cashflow');
+    assert.equal(mob.calls.length, 4, 'Returning to already loaded sections must reuse cached data with 0 calls');
+
+    // Forced refresh clears cache & reloads active sections
+    await mob.win.OmiHubSalesReport.refresh({ force: true });
+    assert.equal(mob.calls.length, 6, 'Forced refresh must bypass cache for active overview + cashflow');
+
+    // 2. Desktop boot -> ONLY 2 analytics calls (/overview + /cashflow-breakdown) before clicking bottom tabs
+    const desk = await runLazyHarness(1366);
+    assert.equal(desk.calls.filter((c) => c.startsWith('/api/v1/analytics/overview?')).length, 1);
+    assert.equal(desk.calls.filter((c) => c.startsWith('/api/v1/analytics/cashflow-breakdown?')).length, 1);
+    assert.equal(desk.calls.some((c) => c.startsWith('/api/v1/analytics/top-products?')), false);
+    assert.equal(desk.calls.some((c) => c.startsWith('/api/v1/analytics/staff-packing?')), false);
+
+    await desk.win.OmiHubSalesReport.setDesktopBottomTab('products');
+    assert.equal(desk.calls.filter((c) => c.startsWith('/api/v1/analytics/top-products?')).length, 1);
+    await desk.win.OmiHubSalesReport.setDesktopBottomTab('packing');
+    assert.equal(desk.calls.filter((c) => c.startsWith('/api/v1/analytics/staff-packing?')).length, 1);
+  });
 });

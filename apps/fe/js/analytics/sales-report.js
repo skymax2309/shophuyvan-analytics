@@ -40,11 +40,68 @@
     loading: false,
     _loaded: false,
     lastUpdatedAt: null,
-    apiError: null
+    apiError: null,
+    loadedKeys: {
+      overview: '',
+      cashflow: '',
+      topProducts: '',
+      staffPacking: ''
+    }
   };
 
   let lastRenderedMode = null;
   let resizeTimer = null;
+
+  const SECTION_CACHE_TTL_MS = 45000;
+  const MAX_SECTION_CACHE_ENTRIES = 32;
+  const sectionCache = new Map();
+
+  function sectionFilterKey(kind, baseQuery) {
+    const q = baseQuery || buildBaseQuery();
+    const tabPart =
+      kind === 'topProducts'
+        ? state.topStatus
+        : kind === 'overview' || kind === 'cashflow'
+          ? state.settlementTab
+          : '';
+    return [
+      kind,
+      q.preset || '7d',
+      q.from || '',
+      q.to || '',
+      q.shopId || 'all',
+      q.channel || 'all',
+      tabPart
+    ].join('|');
+  }
+
+  function getValidSectionCacheEntry(cacheKey) {
+    const hit = sectionCache.get(cacheKey);
+    if (!hit) return null;
+    if (Date.now() - hit.cachedAt >= SECTION_CACHE_TTL_MS) {
+      sectionCache.delete(cacheKey);
+      return null;
+    }
+    return hit;
+  }
+
+  async function fetchSectionCached(cacheKey, requestFn, force) {
+    if (!force) {
+      const hit = getValidSectionCacheEntry(cacheKey);
+      if (hit) {
+        return { ok: true, status: 200, json: hit.json, _fromCache: true };
+      }
+    }
+    const res = await requestFn();
+    if (res && res.ok && res.json) {
+      if (sectionCache.size >= MAX_SECTION_CACHE_ENTRIES) {
+        const oldestKey = sectionCache.keys().next().value;
+        if (oldestKey !== undefined) sectionCache.delete(oldestKey);
+      }
+      sectionCache.set(cacheKey, { json: res.json, cachedAt: Date.now() });
+    }
+    return res;
+  }
 
   const SYNC_BANNER_STYLES = {
     loading: { bg: '#eff6ff', border: '#93c5fd', color: '#1e3a8a' },
@@ -172,7 +229,7 @@
     if (!state.apiError) return '';
     const isQuota = state.apiError.kind === 'd1_quota';
     const title = isQuota ? '⏳ Tạm giới hạn đọc dữ liệu D1' : '⚠️ Không tải được báo cáo tài chính';
-    return `<div id="r35-finance-api-error-banner" role="alert" data-error-kind="${escapeHtml(state.apiError.kind)}" style="display:flex;align-items:flex-start;justify-content:space-between;gap:10px;padding:10px 12px;margin:0 0 12px 0;border-radius:10px;background:#fffbeb;border:1px solid #f59e0b;color:#78350f;font-size:12.5px;line-height:1.45;"><div style="flex:1;min-width:0;"><div style="font-weight:700;margin-bottom:2px;">${title}</div><div>${escapeHtml(state.apiError.message)}</div></div><button type="button" class="r35-btn r35-btn-sm" style="flex-shrink:0;background:#fff;border:1px solid #d97706;color:#92400e;" onclick="window.OmiHubSalesReport.refresh()">↻ Thử lại</button></div>`;
+    return `<div id="r35-finance-api-error-banner" role="alert" data-error-kind="${escapeHtml(state.apiError.kind)}" style="display:flex;align-items:flex-start;justify-content:space-between;gap:10px;padding:10px 12px;margin:0 0 12px 0;border-radius:10px;background:#fffbeb;border:1px solid #f59e0b;color:#78350f;font-size:12.5px;line-height:1.45;"><div style="flex:1;min-width:0;"><div style="font-weight:700;margin-bottom:2px;">${title}</div><div>${escapeHtml(state.apiError.message)}</div></div><button type="button" class="r35-btn r35-btn-sm" style="flex-shrink:0;background:#fff;border:1px solid #d97706;color:#92400e;" onclick="window.OmiHubSalesReport.refresh({ force: true })">↻ Thử lại</button></div>`;
   }
 
   function escapeHtml(val) {
@@ -949,7 +1006,7 @@
             <button type="button" id="r35-btn-mobile-filter" class="r35-btn r35-btn-sm shv-fin-icon-btn" onclick="window.OmiHubSalesReport.toggleFilterSheet()">
               ⚙️ Lọc${activeExtra > 0 ? `<span class="shv-fin-filter-dot">${activeExtra}</span>` : ''}
             </button>
-            <button type="button" id="r35-btn-mobile-refresh" class="r35-btn r35-btn-sm shv-fin-icon-btn" aria-label="Làm mới số liệu" onclick="window.OmiHubSalesReport.refresh()">↻</button>
+            <button type="button" id="r35-btn-mobile-refresh" class="r35-btn r35-btn-sm shv-fin-icon-btn" aria-label="Làm mới số liệu" onclick="window.OmiHubSalesReport.refresh({ force: true })">↻</button>
           </div>
         </div>
 
@@ -1330,39 +1387,80 @@
     return state.orderItems;
   }
 
-  async function refresh() {
+  async function refresh(opts) {
+    const force = Boolean(opts && opts.force);
+    if (force) {
+      sectionCache.clear();
+      state.loadedKeys = {
+        overview: '',
+        cashflow: '',
+        topProducts: '',
+        staffPacking: ''
+      };
+    }
     state._loaded = true;
     state.loading = true;
     const baseQuery = buildBaseQuery();
+    const mobile = isMobileViewport();
+
+    const needOverview = true;
+    const needCashflow = !mobile || state.mobileSection === 'cashflow';
+    const needTopProducts = (mobile && state.mobileSection === 'more') || (!mobile && state.desktopBottomTab === 'products');
+    const needStaffPacking = (mobile && state.mobileSection === 'more') || (!mobile && state.desktopBottomTab === 'packing');
+
+    const ovKey = sectionFilterKey('overview', baseQuery);
+    const cfKey = sectionFilterKey('cashflow', baseQuery);
+    const topKey = sectionFilterKey('topProducts', baseQuery);
+    const staffKey = sectionFilterKey('staffPacking', baseQuery);
+
+    const isFresh = (slot, key) => !force && state.loadedKeys[slot] === key && getValidSectionCacheEntry(key) !== null;
 
     try {
       const [ovRes, cfRes, topRes, staffRes] = await Promise.all([
-        apiRequest('GET', '/api/v1/analytics/overview', { query: { ...baseQuery, tab: state.settlementTab } }),
-        apiRequest('GET', '/api/v1/analytics/cashflow-breakdown', {
-          query: { ...baseQuery, tab: state.settlementTab, settlement_status: state.settlementTab }
-        }),
-        apiRequest('GET', '/api/v1/analytics/top-products', {
-          query: { ...baseQuery, tab: state.topStatus }
-        }),
-        apiRequest('GET', '/api/v1/analytics/staff-packing', { query: baseQuery })
+        needOverview && !isFresh('overview', ovKey)
+          ? fetchSectionCached(ovKey, () => apiRequest('GET', '/api/v1/analytics/overview', { query: { ...baseQuery, tab: state.settlementTab } }), force)
+          : Promise.resolve(null),
+        needCashflow && !isFresh('cashflow', cfKey)
+          ? fetchSectionCached(cfKey, () => apiRequest('GET', '/api/v1/analytics/cashflow-breakdown', {
+              query: { ...baseQuery, tab: state.settlementTab, settlement_status: state.settlementTab }
+            }), force)
+          : Promise.resolve(null),
+        needTopProducts && !isFresh('topProducts', topKey)
+          ? fetchSectionCached(topKey, () => apiRequest('GET', '/api/v1/analytics/top-products', { query: { ...baseQuery, tab: state.topStatus } }), force)
+          : Promise.resolve(null),
+        needStaffPacking && !isFresh('staffPacking', staffKey)
+          ? fetchSectionCached(staffKey, () => apiRequest('GET', '/api/v1/analytics/staff-packing', { query: baseQuery }), force)
+          : Promise.resolve(null)
       ]);
 
-      if (ovRes.ok && ovRes.json) {
+      if (ovRes && ovRes.ok && ovRes.json) {
         state.overview = ovRes.json.data || ovRes.json;
-        state.apiError = null;
-      } else {
-        state.apiError = extractApiError(ovRes) || extractApiError(cfRes);
+        state.loadedKeys.overview = ovKey;
       }
-      if (cfRes.ok && cfRes.json) {
+      if (cfRes && cfRes.ok && cfRes.json) {
         state.cashflow = cfRes.json.data || cfRes.json;
+        state.loadedKeys.cashflow = cfKey;
       }
-      if (topRes.ok && topRes.json) {
+      if (topRes && topRes.ok && topRes.json) {
         const d = topRes.json.data || topRes.json;
         state.topProducts = Array.isArray(d) ? d : (Array.isArray(d.items) ? d.items : (Array.isArray(d.products) ? d.products : []));
+        state.loadedKeys.topProducts = topKey;
       }
-      if (staffRes.ok && staffRes.json) {
+      if (staffRes && staffRes.ok && staffRes.json) {
         const s = staffRes.json.data || staffRes.json;
         state.staffPacking = Array.isArray(s) ? s : (Array.isArray(s.items) ? s.items : (Array.isArray(s.staff) ? s.staff : []));
+        state.loadedKeys.staffPacking = staffKey;
+      }
+
+      const failedError =
+        (ovRes && !ovRes.ok ? extractApiError(ovRes) : null) ||
+        (cfRes && !cfRes.ok ? extractApiError(cfRes) : null) ||
+        (topRes && !topRes.ok ? extractApiError(topRes) : null) ||
+        (staffRes && !staffRes.ok ? extractApiError(staffRes) : null);
+      if (failedError) {
+        state.apiError = failedError;
+      } else if ((ovRes && ovRes.ok) || (cfRes && cfRes.ok) || (topRes && topRes.ok) || (staffRes && staffRes.ok) || state.loadedKeys.overview === ovKey) {
+        state.apiError = null;
       }
       state.lastUpdatedAt = Date.now();
     } catch (err) {
@@ -1451,20 +1549,14 @@
     const allowed = new Set(['overview', 'cashflow', 'orders', 'more']);
     state.mobileSection = allowed.has(section) ? section : 'overview';
     renderView();
-    if (state.mobileSection === 'orders') {
-      await loadOrderSettlements({ append: false });
-    }
-    return state;
+    return refresh();
   }
 
   async function setDesktopBottomTab(tab) {
     const allowed = new Set(['orders', 'products', 'packing']);
     state.desktopBottomTab = allowed.has(tab) ? tab : 'orders';
     renderView();
-    if (state.desktopBottomTab === 'orders' && (!state.orderLoadedOnce || supportsOrderSettlementsEndpoint())) {
-      await loadOrderSettlements({ append: false });
-    }
-    return state;
+    return refresh();
   }
 
   function toggleFilterSheet(forceOpen) {
@@ -1726,7 +1818,7 @@
         notifyToast(infoMsg, 5500);
       }
       state.filterSheetOpen = false;
-      await refresh();
+      await refresh({ force: true });
     } catch (err) {
       const errMsg = `❌ Lỗi đồng bộ: ${err.message || String(err)}`;
       setSyncStatusBanner('error', errMsg);
@@ -1855,7 +1947,7 @@
         notifyToast(okMsg, 6000);
       }
       state.filterSheetOpen = false;
-      await refresh();
+      await refresh({ force: true });
     } catch (err) {
       const catchMsg = `❌ Lỗi gửi lệnh đồng bộ TikTok: ${err.message || String(err)}`;
       setSyncStatusBanner('error', catchMsg);
@@ -1894,6 +1986,7 @@
           const nextMode = isMobileViewport() ? 'mobile' : 'desktop';
           if (nextMode !== lastRenderedMode) {
             renderView();
+            refresh();
           }
         }, 120);
       });
