@@ -536,7 +536,7 @@ export class AnalyticsService {
   private readonly reportCache = new Map<string, ReportCacheEntry>();
   private readonly reportInFlight = new Map<string, Promise<unknown>>();
 
-  constructor(cacheTtlSeconds = 60) {
+  constructor(cacheTtlSeconds = 120) {
     this.defaultCacheTtlSeconds = cacheTtlSeconds;
   }
 
@@ -1280,19 +1280,20 @@ export class AnalyticsService {
     return this.cachedReport(cacheKey, async () => {
       const allowedStatuses = TOP_PRODUCT_STATUSES[tab] || TOP_PRODUCT_STATUSES.DELIVERED;
       const statusPlaceholders = placeholders(allowedStatuses.length);
-
-      const whereClauses = [
-        `o.created_at >= ?`,
-        `o.created_at < ?`,
-        `o.status IN (${statusPlaceholders})`,
-        ...scopeSql.clauses,
-      ];
+      const scopeWhere = scopeSql.clauses.length > 0 ? ` AND ${scopeSql.clauses.join(' AND ')}` : '';
       const filterBinds: any[] = [range.fromEpochMs, range.toEpochMsExclusive, ...allowedStatuses, ...scopeSql.binds];
-      const whereSql = `WHERE ${whereClauses.join(' AND ')}`;
 
-      // Disjoint indexed branches eliminate SQLite MULTI-INDEX OR while preserving legacy
-      // items lacking a valid order_id and preventing cross-shop colliding order_sn leaks.
+      // Materialized date-scoped CTE keeps SQLite on idx_orders_created_amount / idx_orders_shop_created_amount
+      // instead of scanning historical DELIVERED orders via idx_orders_status_updated, while disjoint
+      // CROSS JOIN branches hit idx_order_items_order and idx_order_items_order_sn cleanly.
       const query = `
+        WITH scoped_orders AS MATERIALIZED (
+          SELECT o.id, o.order_sn
+          FROM orders o
+          WHERE o.created_at >= ?
+            AND o.created_at < ?
+            AND (+o.status) IN (${statusPlaceholders})${scopeWhere}
+        )
         SELECT
           sku,
           item_name,
@@ -1300,25 +1301,23 @@ export class AnalyticsService {
           SUM(price * quantity) as total_gmv
         FROM (
           SELECT oi.sku AS sku, oi.item_name AS item_name, oi.quantity AS quantity, oi.price AS price
-          FROM orders o
-          INNER JOIN order_items oi ON oi.order_id = o.id
-          ${whereSql}
+          FROM scoped_orders o
+          CROSS JOIN order_items oi ON oi.order_id = o.id
           UNION ALL
           SELECT oi.sku AS sku, oi.item_name AS item_name, oi.quantity AS quantity, oi.price AS price
-          FROM orders o
-          INNER JOIN order_items oi ON oi.order_sn = o.order_sn
-          ${whereSql}
-            AND (
-              oi.order_id IS NULL
-              OR oi.order_id = ''
-              OR (oi.order_id != o.id AND NOT EXISTS (SELECT 1 FROM orders o_owner WHERE o_owner.id = oi.order_id))
-            )
+          FROM scoped_orders o
+          CROSS JOIN order_items oi ON oi.order_sn = o.order_sn
+          WHERE (
+            oi.order_id IS NULL
+            OR oi.order_id = ''
+            OR (oi.order_id != o.id AND NOT EXISTS (SELECT 1 FROM orders o_owner WHERE o_owner.id = oi.order_id))
+          )
         ) matched_items
         GROUP BY sku, item_name
         ORDER BY total_qty DESC
         LIMIT ?;
       `;
-      const binds: any[] = [...filterBinds, ...filterBinds, limit];
+      const binds: any[] = [...filterBinds, limit];
 
       const rows = (await db.prepare(query).bind(...binds).all())?.results || [];
       return rows.map((r: any) => ({

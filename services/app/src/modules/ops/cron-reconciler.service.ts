@@ -190,15 +190,16 @@ export class CronReconcilerService {
           let existingTrackingByOrderSn: Record<string, string> | undefined;
           if (shop.channel === 'shopee') {
             try {
+              const trackingLookbackCutoff = startedAt - Math.max(catchupMs * 2, 14 * 24 * 60 * 60 * 1000);
               const trackRows = await params.db
                 .prepare(
                   `SELECT order_sn, tracking_number FROM orders
-                   WHERE shop_id = ? AND channel = 'shopee'
+                   WHERE shop_id = ? AND updated_at >= ? AND channel = 'shopee'
                      AND tracking_number IS NOT NULL AND TRIM(tracking_number) != ''
                      AND UPPER(TRIM(tracking_number)) NOT LIKE 'OFG%'
                    ORDER BY updated_at DESC LIMIT 200`
                 )
-                .bind(shop.shop_id)
+                .bind(shop.shop_id, trackingLookbackCutoff)
                 .all();
               const cachedMap: Record<string, string> = {};
               for (const row of trackRows?.results ?? []) {

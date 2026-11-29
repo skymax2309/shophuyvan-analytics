@@ -300,6 +300,9 @@ export class OrderEventCursorService {
    */
   async ensureSchema(db: D1Database): Promise<boolean> {
     if (!db || typeof (db as any).prepare !== 'function') return false;
+    if (ensuredDbInstances.has(db as unknown as object)) {
+      return true;
+    }
     let probe: any;
     try {
       probe = db.prepare(
@@ -310,10 +313,6 @@ export class OrderEventCursorService {
     }
     if (typeof probe?.first !== 'function' || typeof probe?.run !== 'function') {
       return false;
-    }
-
-    if (ensuredDbInstances.has(db as unknown as object)) {
-      return true;
     }
 
     let row: { sql_ok?: number; tbl_cnt?: number } | null = null;

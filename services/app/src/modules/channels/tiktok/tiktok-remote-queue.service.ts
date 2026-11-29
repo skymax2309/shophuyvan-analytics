@@ -226,7 +226,19 @@ function parseStoredCommand(row: StoredRow): { row: StoredRow; command: TikTokRe
   }
 }
 
+const VERIFIED_TIKTOK_SHOP_TTL_MS = 5 * 60 * 1000;
+const MAX_VERIFIED_TIKTOK_SHOPS_PER_DB = 64;
+const verifiedTikTokShopCache = new WeakMap<object, Map<string, { channel: string; expiresAt: number }>>();
+
 async function assertTikTokShopExists(db: D1Database, cleanShopId: string): Promise<void> {
+  const now = Date.now();
+  const dbKey = db as unknown as object;
+  let dbCache = verifiedTikTokShopCache.get(dbKey);
+  const cached = dbCache?.get(cleanShopId);
+  if (cached && cached.expiresAt > now && cached.channel === 'tiktok') {
+    return;
+  }
+
   const shopRow = await (
     db.prepare('SELECT channel FROM shops WHERE shop_id = ? LIMIT 1').bind(cleanShopId) as any
   ).first<{ channel: string } | null>();
@@ -240,6 +252,15 @@ async function assertTikTokShopExists(db: D1Database, cleanShopId: string): Prom
       `Shop '${cleanShopId}' has channel '${shopRow.channel}', expected 'tiktok'.`
     );
   }
+  if (!dbCache) {
+    dbCache = new Map();
+    verifiedTikTokShopCache.set(dbKey, dbCache);
+  }
+  if (dbCache.size >= MAX_VERIFIED_TIKTOK_SHOPS_PER_DB) {
+    const oldestKey = dbCache.keys().next().value;
+    if (oldestKey !== undefined) dbCache.delete(oldestKey);
+  }
+  dbCache.set(cleanShopId, { channel: 'tiktok', expiresAt: now + VERIFIED_TIKTOK_SHOP_TTL_MS });
 }
 
 const STALE_MARKETPLACE_STATUSES = [

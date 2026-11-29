@@ -55,6 +55,8 @@ import { ShopCredentialsService } from '../../services/app/src/modules/auth/shop
 import { encryptSecret } from '../../services/app/src/core/crypto-vault.ts';
 import { CronReconcilerService } from '../../services/app/src/modules/ops/cron-reconciler.service.ts';
 import { ConnectorRegistry } from '../../services/app/src/core/connector-registry.ts';
+import { OrderEventCursorService } from '../../services/app/src/modules/channels/order-event-cursor.service.ts';
+import { TikTokRemoteQueueService } from '../../services/app/src/modules/channels/tiktok/tiktok-remote-queue.service.ts';
 
 const MIGRATIONS_DIR = path.resolve(import.meta.dirname, '../../services/app/migrations');
 const JWT_SECRET = 'r39-fin-jwt-secret-at-least-32-chars-long!!';
@@ -1809,6 +1811,128 @@ describe('R39 Finance Authority & Channel Sync Integration Suite', () => {
         assert.equal(shopeeOutcome?.financeEstimatesCount, 1);
         const cronAutoLast = rawDb.prepare("SELECT value FROM system_auth_settings WHERE key = 'finance_auto_sync_last'").get() as any;
         assert.ok(Number(cronAutoLast?.value) > 0, 'Cron reconciler must persist finance_auto_sync_last');
+      } finally {
+        rawDb.close();
+      }
+    });
+
+    it('D1 Read Quota Optimization: EXPLAIN QUERY PLAN, getTopProducts CTE totals, ensureSchema & TikTok shop WeakMap cache', async () => {
+      const rawDb = buildTestDb('0017_finance_evidence_and_events.sql');
+      try {
+        const cronDetails = rawDb
+          .prepare(
+            `EXPLAIN QUERY PLAN
+             SELECT order_sn, tracking_number FROM orders
+             WHERE shop_id = 'shop_sp_1' AND updated_at >= 1700000000000 AND channel = 'shopee'
+               AND tracking_number IS NOT NULL AND TRIM(tracking_number) != ''
+               AND UPPER(TRIM(tracking_number)) NOT LIKE 'OFG%'
+             ORDER BY updated_at DESC LIMIT 200`
+          )
+          .all()
+          .map((r: any) => String(r.detail || ''))
+          .join(' | ');
+        assert.match(cronDetails, /idx_orders_shop_updated_at/i);
+        assert.match(cronDetails, /updated_at>/i);
+
+        const topProductsPlan = (shopClause: string) =>
+          rawDb
+            .prepare(
+              `EXPLAIN QUERY PLAN
+               WITH scoped_orders AS MATERIALIZED (
+                 SELECT o.id, o.order_sn FROM orders o
+                 WHERE o.created_at >= 1 AND o.created_at < 2 AND (+o.status) IN ('DELIVERED','COMPLETED')${shopClause}
+               )
+               SELECT sku, item_name, SUM(quantity) as total_qty, SUM(price * quantity) as total_gmv FROM (
+                 SELECT oi.sku AS sku, oi.item_name AS item_name, oi.quantity AS quantity, oi.price AS price
+                 FROM scoped_orders o CROSS JOIN order_items oi ON oi.order_id = o.id
+                 UNION ALL
+                 SELECT oi.sku AS sku, oi.item_name AS item_name, oi.quantity AS quantity, oi.price AS price
+                 FROM scoped_orders o CROSS JOIN order_items oi ON oi.order_sn = o.order_sn
+                 WHERE (oi.order_id IS NULL OR oi.order_id = '' OR (oi.order_id != o.id AND NOT EXISTS (SELECT 1 FROM orders o_owner WHERE o_owner.id = oi.order_id)))
+               ) GROUP BY sku, item_name ORDER BY total_qty DESC LIMIT 10`
+            )
+            .all()
+            .map((r: any) => String(r.detail || ''));
+
+        const globalPlan = topProductsPlan('');
+        assert.ok(globalPlan.some((d) => d.includes('idx_orders_created_amount')));
+        assert.ok(globalPlan.some((d) => d.includes('idx_order_items_order')));
+        assert.ok(globalPlan.some((d) => d.includes('idx_order_items_order_sn')));
+        assert.equal(globalPlan.some((d) => d.includes('idx_orders_status_updated')), false);
+        assert.equal(globalPlan.some((d) => /^SCAN oi\b/i.test(d)), false);
+
+        const shopPlan = topProductsPlan(" AND o.shop_id = 'shop_sp_1'");
+        assert.ok(shopPlan.some((d) => d.includes('idx_orders_shop_created_amount')));
+
+        const finSyncPlan = rawDb
+          .prepare(
+            `EXPLAIN QUERY PLAN
+             SELECT o.order_sn
+             FROM json_each('["A","B"]') AS j
+             CROSS JOIN orders o ON o.order_sn = j.value
+             WHERE o.channel = 'shopee' AND o.shop_id = 'shop_sp_1' AND o.currency = 'VND'`
+          )
+          .all()
+          .map((r: any) => String(r.detail || ''))
+          .join(' | ');
+        assert.match(finSyncPlan, /idx_orders_scope_identity/i);
+
+        // Verify getTopProducts CTE totals across modern order_id + legacy order_sn-only fallback rows
+        const now = Date.now();
+        rawDb.exec('PRAGMA foreign_keys = OFF;');
+        rawDb.exec(`
+          INSERT INTO shops (id, shop_id, channel, shop_name, auth_status, environment, created_at, updated_at) VALUES
+            ('shop_opt_sp', 'shop_opt_sp', 'shopee', 'Shopee Opt', 'ACTIVE', 'live', ${now}, ${now}),
+            ('shop_opt_tt', 'shop_opt_tt', 'tiktok', 'TikTok Opt', 'ACTIVE', 'live', ${now}, ${now});
+          INSERT INTO orders (id, shop_id, order_sn, channel, status, warehouse_status, total_amount, currency, created_at, updated_at) VALUES
+            ('ord_top_1', 'shop_opt_sp', 'SN_TOP_1', 'shopee', 'COMPLETED', 'DA_GIAO_HANG', 200000, 'VND', ${now - 60000}, ${now - 60000}),
+            ('ord_top_2', 'shop_opt_tt', 'SN_TOP_2', 'tiktok', 'DELIVERED', 'DA_GIAO_HANG', 100000, 'VND', ${now - 30000}, ${now - 30000});
+          INSERT INTO order_items (id, order_id, order_sn, sku, item_name, quantity, price, created_at) VALUES
+            ('oi_1', 'ord_top_1', 'SN_TOP_1', 'SKU_OPT', 'Bang Keo Opt', 2, 100000, ${now - 60000}),
+            ('oi_2', '', 'SN_TOP_2', 'SKU_OPT', 'Bang Keo Opt', 1, 100000, ${now - 30000});
+        `);
+
+        const d1 = createD1(rawDb);
+        const analyticsSvc = new AnalyticsService();
+        const topRows = await analyticsSvc.getTopProducts(d1, { scopeShopIds: null, tab: 'DELIVERED', preset: '30d', now });
+        assert.equal(topRows.length, 1);
+        assert.equal(topRows[0].sku, 'SKU_OPT');
+        assert.equal(topRows[0].totalQty, 3);
+        assert.equal(topRows[0].totalGmv, 300000);
+
+        // Verify ensureSchema & assertTikTokShopExists cache per D1 instance
+        let sqliteMasterHits = 0;
+        let shopLookupHits = 0;
+        const origPrepare = d1.prepare.bind(d1);
+        const spiedDb: any = {
+          prepare(sql: string) {
+            if (sql.includes('sqlite_master')) sqliteMasterHits++;
+            if (sql.includes('SELECT channel FROM shops WHERE shop_id = ?')) shopLookupHits++;
+            return origPrepare(sql);
+          },
+          ...(typeof (d1 as any).batch === 'function' ? { batch: (d1 as any).batch.bind(d1) } : {}),
+          ...(typeof (d1 as any).exec === 'function' ? { exec: (d1 as any).exec.bind(d1) } : {}),
+        };
+
+        const cursorSvc = new OrderEventCursorService();
+        assert.equal(await cursorSvc.ensureSchema(spiedDb), true);
+        assert.equal(await cursorSvc.ensureSchema(spiedDb), true);
+        assert.equal(sqliteMasterHits, 1, 'OrderEventCursorService.ensureSchema must query sqlite_master at most once per DB instance');
+
+        const queueSvc = new TikTokRemoteQueueService();
+        await queueSvc.enqueueCommand(spiedDb, {
+          shopId: 'shop_opt_tt',
+          type: 'VERIFY_SESSION',
+          requestedBy: 'staff_opt',
+          now,
+        });
+        await queueSvc.enqueueCommand(spiedDb, {
+          shopId: 'shop_opt_tt',
+          type: 'SYNC_FINANCE',
+          requestedBy: 'staff_opt',
+          now: now + 1000,
+        });
+        assert.equal(shopLookupHits, 1, 'assertTikTokShopExists must cache verified TikTok shop channel across repeated calls');
       } finally {
         rawDb.close();
       }

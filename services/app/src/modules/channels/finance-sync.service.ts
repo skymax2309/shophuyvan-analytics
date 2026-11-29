@@ -602,8 +602,8 @@ export class FinanceSyncService {
         const jsonList = JSON.stringify(unique);
         const [ordRes, finRes, obsRes] = await Promise.all([
           db.prepare(
-            "SELECT order_sn FROM orders WHERE channel = 'shopee' AND shop_id = ? AND currency = 'VND' AND order_sn IN (SELECT value FROM json_each(?))"
-          ).bind(cleanShopId, jsonList).all<{ order_sn: string }>(),
+            "SELECT o.order_sn FROM json_each(?) AS j CROSS JOIN orders o ON o.order_sn = j.value WHERE o.channel = 'shopee' AND o.shop_id = ? AND o.currency = 'VND'"
+          ).bind(jsonList, cleanShopId).all<{ order_sn: string }>(),
           db.prepare(
             `SELECT order_sn, finance_revision, actual_income_vnd, finance_event_at,
                     source_product_discount_vnd, source_shop_voucher_vnd, source_platform_voucher_vnd,
