@@ -726,11 +726,18 @@ function createOrderMobileHarness(options: { innerWidth?: number; orders?: any[]
       if (sel === '.feature-tabs-bar') return null;
       if (sel === '.data-card') return null;
       if (sel === '#modal-view-items-list .order-detail-timeline-card') return null;
+      if (sel.includes('.shv-ord-sheet-backdrop.is-open')) {
+        const fs = byIdMap.get('shv-ord-filter-sheet');
+        const as = byIdMap.get('shv-ord-actions-sheet');
+        if (fs && fs.classList?.contains('is-open')) return fs;
+        if (as && as.classList?.contains('is-open')) return as;
+        return null;
+      }
       return null;
     },
     querySelectorAll: (sel: string) => {
       if (sel === '#orders-table-tbody tr') return tbodyRows.slice();
-      if (sel === '.order-cb:checked') {
+      if (sel === '.order-cb:checked' || sel === '.order-cb:checked, .shv-ord-mob-cb:checked') {
         return tbodyRows
           .filter((r) => Boolean(r.__checked))
           .map((r) => ({
@@ -739,7 +746,7 @@ function createOrderMobileHarness(options: { innerWidth?: number; orders?: any[]
             closest: () => r,
           }));
       }
-      if (sel === '#orders-table-tbody .order-cb') {
+      if (sel === '#orders-table-tbody .order-cb' || sel === 'input.order-cb') {
         return tbodyRows.map((r) => ({
           get checked() {
             return Boolean(r.__checked);
@@ -1138,5 +1145,200 @@ describe('R39 Orders Mobile WebApp (Rule 0F, Zero-Table)', () => {
     mobRoot.dispatchEvent({ type: 'click', target: applyFilterBtn, stopPropagation: () => {} });
     assert.equal(h.win.OmiHubOrdersMobile.getFilteredOrders().length, 1);
     assert.equal(h.win.OmiHubOrdersMobile.getFilteredOrders()[0].order_sn, '261130EVT02');
+  });
+
+  it('TC-ORD-MOB-07: modal detail removes duplicate Kho: prefix and triggers live timeline refresh button cleanly', async () => {
+    const order = {
+      id: 'o_tl_1',
+      order_sn: '261130TL99',
+      channel: 'shopee',
+      shop_id: '178449745',
+      status: 'SHIPPED',
+      warehouse_status: 'DA_XUAT_KHO',
+      total_amount: 320000,
+      payment_method: 'COD',
+      tracking_number: 'OFG261130999',
+      shipping_carrier: 'SPX Express',
+      created_at: 1796000000000,
+      items: [{ item_name: 'Kệ bếp đa năng', sku: 'KBDN-1', quantity: 1, price: 320000 }],
+      logistics_timeline: { syncStatus: 'MISSING', eventsCount: 0, events: [] },
+    };
+    const h = createOrderMobileHarness({
+      innerWidth: 390,
+      orders: [order],
+      shops: [{ shop_id: '178449745', shop_name: 'phambich2312' }],
+    });
+    const apiCalls: Array<{ method: string; url: string; body?: any }> = [];
+    h.win.apiRequest = async (method: string, url: string, opts?: any) => {
+      apiCalls.push({ method, url, body: opts?.body });
+      if (url === '/api/v1/orders/reconcile-logistics-timeline') {
+        return { ok: true, status: 200, json: { success: true, data: { updatedCount: 1 } } };
+      }
+      if (url.startsWith('/api/v1/orders/261130TL99/logistics-timeline')) {
+        return {
+          ok: true,
+          status: 200,
+          json: {
+            success: true,
+            data: {
+              trackingNumber: 'SPXVN261130REAL',
+              shippingCarrier: 'SPX Express',
+              timeline: {
+                syncStatus: 'OK',
+                lastSyncedAt: 1796018000000,
+                eventsCount: 1,
+                events: [{ timestampMs: 1796017900000, title: 'Đang giao hàng', description: 'Bưu tá đang giao', location: 'Q.12, TP.HCM' }],
+              },
+            },
+          },
+        };
+      }
+      return { ok: false, status: 404, json: {} };
+    };
+
+    h.win.viewOrderDetail('261130TL99');
+    const initialHtml = String(h.quickViewList.innerHTML || '');
+    assert.ok(!initialHtml.includes('Trạng thái kho:</strong> <span style="background:#f1f5f9; padding:2px 6px; border-radius:4px; font-weight:600;">Kho:'), 'Modal meta strip must NOT duplicate Kho: prefix');
+    assert.ok(initialHtml.includes('order-timeline-refresh-btn'), 'Modal timeline card must include manual refresh button');
+
+    const mockCard: any = {
+      outerHTML: '',
+      getAttribute: (k: string) => (k === 'data-order-sn' ? '261130TL99' : null),
+    };
+    h.quickViewList.querySelector = (sel: string) => (sel === '.order-detail-timeline-card' ? mockCard : null);
+    const mockBtn: any = {
+      isConnected: true,
+      disabled: false,
+      innerHTML: '🔄 Cập nhật',
+      getAttribute: (k: string) =>
+        k === 'data-order-sn' ? '261130TL99' : k === 'data-shop-id' ? '178449745' : k === 'data-channel' ? 'shopee' : null,
+    };
+
+    // Seed checked desktop checkbox on table row so we prove targeted timeline update does NOT wipe .order-cb selection
+    const timelineCellMock: any = { innerHTML: '' };
+    const desktopRowMock: any = {
+      __checked: true,
+      getAttribute: (k: string) => (k === 'data-ordersn' ? '261130TL99' : null),
+      querySelector: (sel: string) => (sel === '.order-timeline-cell' ? timelineCellMock : null),
+    };
+    h.tbodyRows.push(desktopRowMock);
+
+    const res = await h.win.refreshOrderDetailTimeline(mockBtn);
+    assert.equal(res.ok, true);
+    assert.ok(apiCalls.some((c) => c.method === 'POST' && c.url === '/api/v1/orders/reconcile-logistics-timeline'));
+    assert.ok(apiCalls.some((c) => c.method === 'GET' && c.url.includes('/api/v1/orders/261130TL99/logistics-timeline')));
+    assert.ok(mockCard.outerHTML.includes('Bưu tá đang giao'));
+    assert.equal(order.tracking_number, 'SPXVN261130REAL', 'Placeholder OFG tracking should upgrade to real SPXVN tracking');
+    assert.equal(desktopRowMock.__checked, true, 'Targeted timeline update must NOT wipe checked desktop .order-cb selections');
+
+    // TikTok refresh sends targeted orderSns and breaks immediately when bridge status returns 507
+    const ttOrder = {
+      id: 'o_tt_99',
+      order_sn: '261130TT99',
+      channel: 'tiktok',
+      shop_id: '7494533412491856679',
+      status: 'SHIPPED',
+      warehouse_status: 'DA_XUAT_KHO',
+      total_amount: 199000,
+      items: [{ item_name: 'Kệ bếp', sku: 'KB-99', quantity: 1, price: 199000 }],
+      logistics_timeline: { syncStatus: 'MISSING', eventsCount: 0, events: [] },
+    };
+    h.win.__OMIHUB_LIVE_STATE__.orders.push(ttOrder);
+    h.win.viewOrderDetail('261130TT99');
+    mockCard.getAttribute = (k: string) => (k === 'data-order-sn' ? '261130TT99' : null);
+
+    const ttCalls: any[] = [];
+    let pollCalls = 0;
+    h.win.apiRequest = async (method: string, url: string, opts?: any) => {
+      ttCalls.push({ method, url, body: opts?.body });
+      if (url === '/api/v1/channels/tiktok/bridge/commands') {
+        return { ok: true, status: 201, json: { success: true, data: { command: { id: '1700_aa11bb22', status: 'QUEUED' } } } };
+      }
+      pollCalls++;
+      return { ok: false, status: 507, json: { error: { message: 'D1 quota exceeded' } } };
+    };
+    h.win.setTimeout = ((fn: any) => {
+      if (typeof fn === 'function') fn();
+      return 0;
+    }) as any;
+    const ttBtn: any = {
+      isConnected: true,
+      disabled: false,
+      innerHTML: '🔄 Cập nhật',
+      getAttribute: (k: string) =>
+        k === 'data-order-sn' ? '261130TT99' : k === 'data-shop-id' ? '7494533412491856679' : k === 'data-channel' ? 'tiktok' : null,
+    };
+    const ttAbortRes = await h.win.refreshOrderDetailTimeline(ttBtn);
+    assert.equal(ttAbortRes.ok, false);
+    assert.equal(pollCalls, 1, 'Must abort TikTok polling immediately on 507 without 26 retries');
+    assert.deepEqual(Array.from(ttCalls[0].body.orderSns), ['261130TT99']);
+  });
+
+  it('TC-ORD-MOB-08: silentRefreshCurrentPeriod respects guards/cooldown/429 backoff and preserves active status tab', async () => {
+    const h = createOrderMobileHarness({
+      innerWidth: 390,
+      orders: [
+        { id: 'o1', order_sn: '261130A', channel: 'shopee', shop_id: 'sp_1', status: 'SHIPPED', warehouse_status: 'DA_XUAT_KHO', total_amount: 100000 },
+      ],
+    });
+    h.doc.visibilityState = 'visible';
+    h.doc.body.setAttribute('data-active-view', 'view-order-list');
+    h.win.currentOrderMainStatus = 'dang-giao';
+
+    let fetchCount = 0;
+    let nextStatus = 200;
+    h.win.apiRequest = async () => {
+      fetchCount++;
+      if (nextStatus === 429 || nextStatus === 507) {
+        return { ok: false, status: nextStatus, json: {} };
+      }
+      return {
+        ok: true,
+        status: 200,
+        json: {
+          success: true,
+          data: [
+            { id: 'o1', order_sn: '261130A', channel: 'shopee', shop_id: 'sp_1', status: 'SHIPPED', warehouse_status: 'DA_XUAT_KHO', total_amount: 100000 },
+            { id: 'o2', order_sn: '261130B', channel: 'shopee', shop_id: 'sp_1', status: 'SHIPPED', warehouse_status: 'DA_XUAT_KHO', total_amount: 200000 },
+          ],
+          meta: { pagination: { page: 1, limit: 200, hasNext: false, totalServer: 2 } },
+        },
+      };
+    };
+
+    // Skips when checkbox is checked
+    h.tbodyRows.push({ __checked: true, getAttribute: () => '261130A' });
+    const skippedCheck = await h.win.OmiHubOrderPeriodHistory.silentRefreshCurrentPeriod({ minIntervalMs: 0 });
+    assert.equal(skippedCheck.ok, false);
+    assert.equal(skippedCheck.skipped, 'INTERACTION_OPEN');
+    h.tbodyRows.pop();
+
+    // Skips when mobile Filter sheet (.shv-ord-sheet-backdrop.is-open) is open
+    h.win.OmiHubOrdersMobile.openFilterSheet();
+    const sheetEl = h.byIdMap.get('shv-ord-filter-sheet');
+    if (sheetEl?.classList) sheetEl.classList.add('is-open');
+    const skippedSheet = await h.win.OmiHubOrderPeriodHistory.silentRefreshCurrentPeriod({ minIntervalMs: 0 });
+    assert.equal(skippedSheet.skipped, 'INTERACTION_OPEN');
+    if (sheetEl?.classList) sheetEl.classList.remove('is-open');
+
+    // Succeeds when eligible & preserves active tab 'dang-giao'
+    const okRefresh = await h.win.OmiHubOrderPeriodHistory.silentRefreshCurrentPeriod({ minIntervalMs: 0 });
+    assert.equal(okRefresh.ok, true);
+    assert.equal(fetchCount, 1);
+    assert.equal(h.win.currentOrderMainStatus, 'dang-giao', 'Silent refresh must NEVER reset user active tab');
+    assert.ok(h.win.OmiHubOrderPeriodHistory.getLastSyncAt() > 0);
+
+    // Cooldown skips immediate repeat
+    const cooldownSkip = await h.win.OmiHubOrderPeriodHistory.silentRefreshCurrentPeriod({ minIntervalMs: 90000 });
+    assert.equal(cooldownSkip.skipped, 'COOLDOWN');
+    assert.equal(fetchCount, 1);
+
+    // HTTP 507 triggers backoff
+    nextStatus = 507;
+    const quotaLimited = await h.win.OmiHubOrderPeriodHistory.silentRefreshCurrentPeriod({ minIntervalMs: 0 });
+    assert.equal(quotaLimited.skipped, 'HTTP_507');
+    nextStatus = 200;
+    const backedOff = await h.win.OmiHubOrderPeriodHistory.silentRefreshCurrentPeriod({ minIntervalMs: 0 });
+    assert.equal(backedOff.skipped, 'BACKOFF');
   });
 });

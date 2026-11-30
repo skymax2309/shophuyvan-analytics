@@ -79,6 +79,7 @@ export interface ReconcileOrderTimelineInput {
   readonly authContext?: ChannelAuthContext | null;
   readonly orderSns?: ReadonlyArray<string>;
   readonly limit?: number;
+  readonly lookbackWindowMs?: number;
   readonly dryRun?: boolean;
   readonly forceRefresh?: boolean;
   readonly sellerCenterAttestation?: SellerCenterEndpointAttestation;
@@ -461,6 +462,17 @@ export class OrderLogisticsTimelineService {
       ? Array.from(new Set(input.orderSns.map((s) => String(s || '').trim()).filter(Boolean))).slice(0, 25)
       : [];
 
+    const defaultLookbackMs = 30 * 24 * 60 * 60 * 1000;
+    const maxLookbackMs = 90 * 24 * 60 * 60 * 1000;
+    const rawLookbackMs =
+      typeof input.lookbackWindowMs === 'number' &&
+      Number.isFinite(input.lookbackWindowMs) &&
+      input.lookbackWindowMs > 0
+        ? Math.trunc(input.lookbackWindowMs)
+        : defaultLookbackMs;
+    const effectiveLookbackMs = Math.min(maxLookbackMs, Math.max(1, rawLookbackMs));
+    const createdCutoffMs = Math.max(0, nowMs - effectiveLookbackMs);
+
     let targetOrders: Array<Record<string, any>> = [];
     if (requestedOrderSns.length > 0) {
       const ph = requestedOrderSns.map(() => '?').join(', ');
@@ -477,38 +489,35 @@ export class OrderLogisticsTimelineService {
         .all<Record<string, any>>();
       targetOrders = qRes?.results ?? [];
     } else if (schema.hasTable && !forceRefresh) {
-      // Indexed due-order selection: uses idx_olt_sync_due + uq(channel, shop_id, order_sn) so batches rotate without starvation
+      // Mandatory bounded lookback: ALWAYS uses production idx_orders_shop_created_amount (no 0007 or full-shop scan).
+      const dueSql = `SELECT o.id, o.shop_id, o.order_sn, o.channel, o.status, o.warehouse_status, o.total_amount,
+                    o.tracking_number, o.package_number, o.shipping_carrier, o.created_at
+             FROM orders o
+             LEFT JOIN order_logistics_timelines olt
+               ON olt.channel = o.channel AND olt.shop_id = o.shop_id AND olt.order_sn = o.order_sn
+             WHERE o.shop_id = ? AND o.created_at >= ? AND (+o.channel) = ?
+               AND SUBSTR(o.order_sn, 1, 4) NOT IN ('SHP_', 'LZD_')
+               AND UPPER(o.status) NOT IN ('COMPLETED', 'DELIVERED', 'CANCELLED', 'CANCELED', 'RETURNED', 'REFUNDED')
+               AND (olt.id IS NULL OR (olt.is_terminal = 0 AND olt.next_retry_after <= ?))
+             ORDER BY COALESCE(olt.next_retry_after, 0) ASC, o.created_at DESC
+             LIMIT ?`;
       const qRes = await db
-        .prepare(
-          `SELECT o.id, o.shop_id, o.order_sn, o.channel, o.status, o.warehouse_status, o.total_amount,
-                  o.tracking_number, o.package_number, o.shipping_carrier, o.created_at
-           FROM orders o
-           LEFT JOIN order_logistics_timelines olt
-             ON olt.channel = o.channel AND olt.shop_id = o.shop_id AND olt.order_sn = o.order_sn
-           WHERE o.shop_id = ? AND o.channel = ?
-             AND o.updated_at >= 0
-             AND SUBSTR(o.order_sn, 1, 4) NOT IN ('SHP_', 'LZD_')
-             AND UPPER(o.status) NOT IN ('COMPLETED', 'DELIVERED', 'CANCELLED', 'CANCELED', 'RETURNED', 'REFUNDED')
-             AND (olt.id IS NULL OR (olt.is_terminal = 0 AND olt.next_retry_after <= ?))
-           ORDER BY COALESCE(olt.next_retry_after, 0) ASC, o.updated_at DESC
-           LIMIT ?`
-        )
-        .bind(shopId, channel, nowMs, limit)
+        .prepare(dueSql)
+        .bind(shopId, createdCutoffMs, channel, nowMs, limit)
         .all<Record<string, any>>();
       targetOrders = qRes?.results ?? [];
     } else {
+      const fallbackSql = `SELECT id, shop_id, order_sn, channel, status, warehouse_status, total_amount,
+                    tracking_number, package_number, shipping_carrier, created_at
+             FROM orders
+             WHERE shop_id = ? AND created_at >= ? AND (+channel) = ?
+               AND SUBSTR(order_sn, 1, 4) NOT IN ('SHP_', 'LZD_')
+               AND UPPER(status) NOT IN ('COMPLETED', 'DELIVERED', 'CANCELLED', 'CANCELED', 'RETURNED', 'REFUNDED')
+             ORDER BY created_at DESC
+             LIMIT ?`;
       const qRes = await db
-        .prepare(
-          `SELECT id, shop_id, order_sn, channel, status, warehouse_status, total_amount,
-                  tracking_number, package_number, shipping_carrier, created_at
-           FROM orders
-           WHERE shop_id = ? AND channel = ?
-             AND SUBSTR(order_sn, 1, 4) NOT IN ('SHP_', 'LZD_')
-             AND UPPER(status) NOT IN ('COMPLETED', 'DELIVERED', 'CANCELLED', 'CANCELED', 'RETURNED', 'REFUNDED')
-           ORDER BY updated_at DESC
-           LIMIT ?`
-        )
-        .bind(shopId, channel, limit)
+        .prepare(fallbackSql)
+        .bind(shopId, createdCutoffMs, channel, limit)
         .all<Record<string, any>>();
       targetOrders = qRes?.results ?? [];
     }

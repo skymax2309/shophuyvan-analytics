@@ -322,6 +322,7 @@ export class ShopeeConnector implements IChannelConnector {
       webhookUrl,
       headers['x-request-url'],
       config.redirectUrl,
+      'https://huyvan-worker-api.nghiemchihuy.workers.dev/api/webhooks/shopee',
       'https://omihub.api/api/webhooks/shopee',
       'https://huyvan-worker-api.nghiemchihuy.workers.dev/api/v1/webhooks/shopee',
     ].filter((u): u is string => Boolean(u && u.trim()));
@@ -814,7 +815,33 @@ export class ShopeeConnector implements IChannelConnector {
         }
 
         const trackRes = await this.fetcher(trackUrl.toString(), { method: 'GET' });
-        const trackJson = (await trackRes.json().catch(() => ({}))) as any;
+        let trackJson: any = null;
+        try {
+          trackJson = await trackRes.json();
+        } catch {
+          return {
+            ok: false,
+            orderSn: cleanOrderSn,
+            ...(cleanPackageNumber ? { packageNumber: cleanPackageNumber } : {}),
+            trackingInfo: [],
+            errorCode: 'INVALID_JSON_RESPONSE',
+            errorMessage: `Shopee get_tracking_info returned invalid JSON body (HTTP ${trackRes.status})`,
+            httpStatus: trackRes.status,
+            rateLimited: trackRes.status === 429,
+          };
+        }
+        if (!trackJson || typeof trackJson !== 'object' || Array.isArray(trackJson)) {
+          return {
+            ok: false,
+            orderSn: cleanOrderSn,
+            ...(cleanPackageNumber ? { packageNumber: cleanPackageNumber } : {}),
+            trackingInfo: [],
+            errorCode: 'INVALID_JSON_RESPONSE',
+            errorMessage: `Shopee get_tracking_info returned non-object JSON payload (HTTP ${trackRes.status})`,
+            httpStatus: trackRes.status,
+            rateLimited: trackRes.status === 429,
+          };
+        }
         const errCode = String(trackJson?.error ?? '').trim();
         const errCodeLower = errCode.toLowerCase();
         const isRateLimited =

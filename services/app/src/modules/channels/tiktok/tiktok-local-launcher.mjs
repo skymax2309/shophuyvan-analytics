@@ -77,6 +77,8 @@ const {
   readSellerCenterCatalogEnvelope,
   postObservedCatalogEnvelope,
   readSellerCenterFinanceViaCdp,
+  readSellerCenterOrdersBounded,
+  readSellerCenterLogisticDetailsBounded,
   pushSellerCenterStockUpdates,
   buildFreshSellerCenterAttestation,
   validateLoopbackCdpUrl,
@@ -85,6 +87,10 @@ const {
 const {
   TIKTOK_SELLER_CATALOG_LIST,
   TIKTOK_SELLER_STOCK_SKU_LIST,
+  TIKTOK_SELLER_ORDER_LIST,
+  TIKTOK_SELLER_CENTER_PROVIDER_LABEL,
+  buildSellerCenterEndpointAttestation,
+  resolveVerifiedSellerCenterOmsStatus,
 } = readmodelMod;
 
 export const DEFAULT_LAUNCHER_HOST = '127.0.0.1';
@@ -116,10 +122,14 @@ const CATALOG_RETRYABLE_ERROR_CODES = new Set([
   'CATALOG_CORE_UNAVAILABLE',
   'CDP_COMMAND_TIMEOUT',
 ]);
-const CATALOG_REAUTH_ERROR_CODES = new Set([
+const REMOTE_COMMAND_REAUTH_ERROR_CODES = new Set([
+  'REAUTH_REQUIRED',
+  'CAPTCHA_REQUIRED',
   'CATALOG_SESSION_REAUTH_REQUIRED',
   'SESSION_EXPIRED',
-  'CAPTCHA_REQUIRED',
+  'LOGIN_REDIRECT',
+  'SHOP_IDENTITY_MISMATCH',
+  'SELLER_IDENTITY_MISMATCH',
 ]);
 const ACTIVE_JOB_PHASES = new Set([
   'OPENING_PROFILE',
@@ -902,13 +912,17 @@ export function createTikTokLocalLauncher({
   readCatalogEnvelope = readSellerCenterCatalogEnvelope,
   postCatalogEnvelope = postObservedCatalogEnvelope,
   readFinanceViaCdp = readSellerCenterFinanceViaCdp,
+  readOrdersBounded = readSellerCenterOrdersBounded,
+  readLogisticDetailsBounded = readSellerCenterLogisticDetailsBounded,
   pushStockUpdates = pushSellerCenterStockUpdates,
   buildAttestation = buildFreshSellerCenterAttestation,
   enableRemotePoller = false,
+  enableAutoOrdersSync = false,
   enableAutoFinanceSync = false,
   pollIntervalMs = DEFAULT_REMOTE_POLL_INTERVAL_MS,
   catalogFetcher = undefined,
   financeFetcher = undefined,
+  ordersFetcher = undefined,
   backoffScheduleMs = DEFAULT_WAIT_BACKOFF_MS,
   catalogRetryBackoffMs = DEFAULT_CATALOG_RETRY_BACKOFF_MS,
   catalogPageDelayMs = DEFAULT_CATALOG_PAGE_DELAY_MS,
@@ -1070,6 +1084,36 @@ export function createTikTokLocalLauncher({
     return res.json?.data || {};
   }
 
+  async function postOrdersBatchToCore({
+    shopId,
+    commandId,
+    rawPage,
+    sellerCenterEndpointAttestation,
+    rawSellerCenterLogisticDetails = [],
+  }) {
+    const res = await signAndPostCollectorInternal(
+      '/api/internal/tiktok-bridge/orders-batch',
+      {
+        shopId,
+        commandId,
+        providerLabel: TIKTOK_SELLER_CENTER_PROVIDER_LABEL,
+        rawPage,
+        sellerCenterEndpointAttestation,
+        ...(Array.isArray(rawSellerCenterLogisticDetails) && rawSellerCenterLogisticDetails.length > 0
+          ? { rawSellerCenterLogisticDetails }
+          : {}),
+      },
+      ordersFetcher ?? catalogFetcher ?? fetch
+    );
+    if (!res.ok) {
+      const err = new Error(res.json?.error?.message || `CORE_ORDERS_BATCH_FAILED_${res.status}`);
+      err.code = res.json?.error?.code || `HTTP_${res.status || 502}`;
+      err.httpStatus = res.status;
+      throw err;
+    }
+    return res.json?.data || {};
+  }
+
   async function reportCommandCompletion(payloadObj) {
     const retryWaitMs = Math.max(0, Math.min(1500, Number(commandCompleteRetryDelayMs) || 0));
     let lastRes = null;
@@ -1175,7 +1219,7 @@ export function createTikTokLocalLauncher({
           } catch (err) {
             const errCode = extractCatalogErrorCode(err);
 
-            if (CATALOG_REAUTH_ERROR_CODES.has(errCode)) {
+            if (REMOTE_COMMAND_REAUTH_ERROR_CODES.has(errCode)) {
               return {
                 ok: false,
                 httpStatus: 401,
@@ -1558,13 +1602,132 @@ export function createTikTokLocalLauncher({
             message: `TikTok tài chính: đồng bộ ${syncedCount} quyết toán mới, ${estimatedSyncedCount} ước tính, ${replayedCount} đã khớp, ${settledCount} đơn đã quyết toán.`,
           },
         });
+        return;
+      }
+
+      if (cmd.type === 'SYNC_ORDERS') {
+        const tabSession = await ensureOpenTab();
+        const maxPages = Math.min(3, Math.max(1, Number(cmd.maxPages || 2)));
+        const maxOrders = Math.min(50, Math.max(1, Number(cmd.limit || 20)));
+        const batch = await readOrdersBounded({
+          cdpUrl: tabSession.cdpUrl,
+          expectedShopId: shopId,
+          maxPages,
+          maxOrders,
+          pageDelayMs: 800,
+          ...(tabSession.targetId ? { tabId: tabSession.targetId } : {}),
+        });
+        const orders = Array.isArray(batch?.orders) ? batch.orders : [];
+        const rawPage = {
+          source: 'TIKTOK_SELLER_CENTER_PRIVATE_ENDPOINT',
+          sellerId: batch?.identity?.sellerId || shopId,
+          endpoint: TIKTOK_SELLER_ORDER_LIST,
+          totalCount: Number.isFinite(Number(batch?.sellerReportedTotalCount))
+            ? Number(batch.sellerReportedTotalCount)
+            : orders.length,
+          pageCount: orders.length,
+          hasMore: Boolean(batch?.hasMore),
+          nextCursorToken: null,
+          orders,
+        };
+        const orderAttestation = buildSellerCenterEndpointAttestation({
+          identity: batch?.identity || { sellerId: shopId, region: 'VN', shopName: null, isVisible: true },
+          page: rawPage,
+          verifiedAtEpochMs: Date.now(),
+          nonce: randomBytes(16).toString('hex'),
+        });
+
+        const activeOrderIds = [];
+        const seenActiveOrderIds = new Set();
+        const requestedOrderSns = Array.isArray(cmd.orderSns) ? cmd.orderSns : [];
+        for (const rawSn of requestedOrderSns) {
+          const cleanSn = String(rawSn || '').trim();
+          if (!cleanSn || seenActiveOrderIds.has(cleanSn)) continue;
+          seenActiveOrderIds.add(cleanSn);
+          activeOrderIds.push(cleanSn);
+          if (activeOrderIds.length >= 5) break;
+        }
+        if (activeOrderIds.length < 5) {
+          for (const o of orders) {
+            const oid = String(o?.orderId || '').trim();
+            if (!oid || seenActiveOrderIds.has(oid)) continue;
+            const oms = resolveVerifiedSellerCenterOmsStatus(o);
+            if (!oms || oms.verified !== true) continue;
+            const omsUpper = String(oms.omsStatus || '').toUpperCase();
+            if (!['COMPLETED', 'DELIVERED', 'CANCELLED', 'CANCELED', 'RETURNED', 'REFUNDED'].includes(omsUpper)) {
+              seenActiveOrderIds.add(oid);
+              activeOrderIds.push(oid);
+              if (activeOrderIds.length >= 5) break;
+            }
+          }
+        }
+        let rawSellerCenterLogisticDetails = [];
+        if (activeOrderIds.length > 0) {
+          try {
+            const logRes = await readLogisticDetailsBounded({
+              cdpUrl: tabSession.cdpUrl,
+              orderIds: activeOrderIds,
+              shopIdHint: shopId,
+              maxOrders: 5,
+              delayMs: 600,
+              ...(tabSession.targetId ? { tabId: tabSession.targetId } : {}),
+            });
+            rawSellerCenterLogisticDetails = Array.isArray(logRes?.details)
+              ? logRes.details.filter((d) => d && d.observed && d.payload)
+              : [];
+          } catch (logErr) {
+            const logErrCode = extractCatalogErrorCode(logErr);
+            if (REMOTE_COMMAND_REAUTH_ERROR_CODES.has(logErrCode)) {
+              throw logErr;
+            }
+            // Non-fatal transient detail lookup error: orders still ingest cleanly
+          }
+        }
+
+        const postData = await postOrdersBatchToCore({
+          shopId,
+          commandId: cmd.id,
+          rawPage,
+          sellerCenterEndpointAttestation: orderAttestation,
+          rawSellerCenterLogisticDetails,
+        });
+        registry.recordVerified(shopId, orderAttestation.maskedAccountIdentity);
+        lastAttestedByShopId.set(shopId, Date.now());
+
+        const syncedOrdersCount = Number(postData.syncedOrdersCount ?? 0);
+        const skippedUnchangedCount = Number(postData.skippedUnchangedCount ?? 0);
+        const verifiedOrdersCount = Number(postData.verifiedOrdersCount ?? orders.length);
+        const timelinesRefreshedCount = Number(postData.timelinesRefreshedCount ?? 0);
+        const timelinesUpdatedCount = Number(postData.timelinesUpdatedCount ?? 0);
+
+        const completeAttestation = buildSellerCenterEndpointAttestation({
+          identity: batch?.identity || { sellerId: shopId, region: 'VN', shopName: null, isVisible: true },
+          page: rawPage,
+          verifiedAtEpochMs: Date.now(),
+          nonce: randomBytes(16).toString('hex'),
+        });
+
+        await reportCommandCompletion({
+          shopId,
+          commandId: cmd.id,
+          status: 'COMPLETED',
+          hostLabel,
+          sellerCenterEndpointAttestation: completeAttestation,
+          result: {
+            verifiedOrdersCount,
+            syncedOrdersCount,
+            skippedUnchangedCount,
+            timelinesRefreshedCount,
+            timelinesUpdatedCount,
+            message: `TikTok đơn hàng: ${verifiedOrdersCount} đơn đọc được (${syncedOrdersCount} mới/cập nhật, ${timelinesUpdatedCount} hành trình mới).`,
+          },
+        });
       }
     } catch (err) {
       const errCode = extractCatalogErrorCode(err);
-      const terminalStatus =
-        errCode === 'REAUTH_REQUIRED' || errCode === 'CAPTCHA_REQUIRED' || errCode === 'CATALOG_SESSION_REAUTH_REQUIRED'
-          ? 'REAUTH_REQUIRED'
-          : 'FAILED';
+      const terminalStatus = REMOTE_COMMAND_REAUTH_ERROR_CODES.has(errCode)
+        ? 'REAUTH_REQUIRED'
+        : 'FAILED';
       const safeMsg = sanitizeSafeErrorMessage(err);
       await reportCommandCompletion({
         shopId,
@@ -1629,6 +1792,7 @@ export function createTikTokLocalLauncher({
         const pollRes = await signAndPostCollectorInternal('/api/internal/tiktok-bridge/commands/poll', {
           shopId,
           hostLabel,
+          ...(enableAutoOrdersSync ? { enableAutoOrders: true } : {}),
           ...(enableAutoFinanceSync ? { enableAutoFinance: true } : {}),
           ...(freshAtt?.verified && freshAtt.attestation ? { sellerCenterEndpointAttestation: freshAtt.attestation } : {}),
           ...(sessionState ? { sessionState } : {}),
@@ -2490,6 +2654,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
   const secretDpapiPath = flag('--secret-dpapi-path');
   const noDefaultDpapi = hasFlag('--no-default-dpapi');
   const enableRemotePoller = hasFlag('--enable-remote-poller');
+  const enableAutoOrdersSync = enableRemotePoller && !hasFlag('--disable-auto-orders');
   const enableAutoFinanceSync = enableRemotePoller && !hasFlag('--disable-auto-finance');
   const pollIntervalRaw = flag('--poll-interval-ms');
 
@@ -2499,6 +2664,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
     profilesRoot,
     apiBaseUrl,
     enableRemotePoller,
+    enableAutoOrdersSync,
     enableAutoFinanceSync,
     ...(pollIntervalRaw !== undefined ? { pollIntervalMs: Number(pollIntervalRaw) } : {}),
     ...(secretDpapiPath !== undefined ? { secretDpapiPath } : {}),

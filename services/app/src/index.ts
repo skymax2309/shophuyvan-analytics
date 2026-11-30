@@ -2543,10 +2543,39 @@ app.post('/api/v1/orders/reconcile-logistics-timeline', async (c) => {
     const dryRun = (body as any).dryRun !== false;
     const forceRefresh = (body as any).forceRefresh === true;
     const orderSns = Array.isArray((body as any).orderSns) ? (body as any).orderSns : undefined;
+    const rawLookbackMs = (body as any).lookbackWindowMs;
+    const maxLookbackMs = 90 * 24 * 60 * 60 * 1000;
+    let lookbackWindowMs: number | undefined;
+    if (rawLookbackMs !== undefined && rawLookbackMs !== null) {
+      const parsedLookback = Number(rawLookbackMs);
+      if (!Number.isFinite(parsedLookback) || parsedLookback <= 0 || parsedLookback > maxLookbackMs) {
+        return c.json(
+          createErrorResponse(
+            StandardErrorCodes.BAD_REQUEST,
+            `lookbackWindowMs must be a positive number <= ${maxLookbackMs}.`
+          ),
+          400
+        );
+      }
+      lookbackWindowMs = Math.trunc(parsedLookback);
+    }
     const limit =
       typeof (body as any).limit === 'number' && Number.isFinite((body as any).limit)
         ? (body as any).limit
         : undefined;
+    const hasRawTikTokDetails =
+      Array.isArray((body as any).rawSellerCenterLogisticDetails) &&
+      (body as any).rawSellerCenterLogisticDetails.length > 0;
+
+    if (channel === 'tiktok' && (!dryRun || hasRawTikTokDetails)) {
+      return c.json(
+        createErrorResponse(
+          'TIKTOK_COLLECTOR_BRIDGE_REQUIRED',
+          'TikTok logistics timeline writes are restricted to the HMAC-authenticated Local Chrome Bridge (/api/internal/tiktok-bridge/orders-batch).'
+        ),
+        403
+      );
+    }
 
     let connector: any = null;
     let authCtx: any = null;
@@ -2585,15 +2614,10 @@ app.post('/api/v1/orders/reconcile-logistics-timeline', async (c) => {
       connector,
       authContext: authCtx,
       orderSns,
+      lookbackWindowMs,
       limit,
       dryRun,
       forceRefresh,
-      sellerCenterAttestation: (body as any).attestation,
-      rawSellerCenterLogisticDetails: Array.isArray((body as any).rawSellerCenterLogisticDetails)
-        ? (body as any).rawSellerCenterLogisticDetails
-        : undefined,
-      sellerCenterProviderLabel:
-        typeof (body as any).providerLabel === 'string' ? (body as any).providerLabel : undefined,
       nowMs: Date.now(),
     });
 
@@ -2741,6 +2765,7 @@ app.route(
     bridgeService: tiktokBridgeService,
     ingestionService: webhookService,
     analyticsService,
+    orderLogisticsTimelineService,
   })
 );
 
@@ -2834,10 +2859,34 @@ app.post('/api/webhooks/shopee', async (c) => {
     const providerEventTimestamp =
       parsed.data?.update_time ?? parsed.update_time ?? parsed.timestamp;
 
-    const rawShopeeTracking = parsed.data?.tracking_number;
+    const rawShopeeTracking = parsed.data?.tracking_number ?? parsed.data?.tracking_no;
     const rawShopeePackage =
       parsed.data?.package_number ??
       (isShopeePackageNumber(rawShopeeTracking) ? rawShopeeTracking : undefined);
+    const incomingRawStatus =
+      typeof parsed.data?.status === 'string' && parsed.data.status.trim()
+        ? parsed.data.status.trim()
+        : '';
+    let resolvedIncomingStatus = incomingRawStatus;
+    if (!resolvedIncomingStatus) {
+      const existingOrderRow = await validatedEnv.DB
+        .prepare("SELECT status FROM orders WHERE shop_id = ? AND channel = 'shopee' AND order_sn = ? LIMIT 1")
+        .bind(shopId, String(orderSn))
+        .first<{ status?: string }>();
+      if (!existingOrderRow || typeof existingOrderRow.status !== 'string' || !existingOrderRow.status.trim()) {
+        return c.json(
+          createSuccessResponse({
+            orderSn: String(orderSn),
+            shopId,
+            channel: 'shopee',
+            skippedUnknownOrder: true,
+            action: 'DEFERRED_UNKNOWN_ORDER',
+          })
+        );
+      }
+      resolvedIncomingStatus = existingOrderRow.status.trim();
+    }
+
     const hasShopeePaymentHint =
       parsed.data?.payment_method !== undefined ||
       typeof parsed.data?.cod === 'boolean' ||
@@ -2847,7 +2896,7 @@ app.post('/api/webhooks/shopee', async (c) => {
           paymentMethodRaw: parsed.data?.payment_method,
           codFlag: typeof parsed.data?.cod === 'boolean' ? parsed.data.cod : null,
           payTimeRaw: parsed.data?.pay_time,
-          orderStatus: parsed.data?.status,
+          orderStatus: resolvedIncomingStatus,
         })
       : undefined;
 
@@ -2859,7 +2908,7 @@ app.post('/api/webhooks/shopee', async (c) => {
         orderSn: String(orderSn),
         channel: 'shopee',
         shopId,
-        status: parsed.data?.status || 'READY_TO_SHIP',
+        status: resolvedIncomingStatus,
         warehouseStatus: 'CHO_XAC_NHAN',
         totalAmount: hasShopeeAmount ? Number(rawShopeeAmount) : undefined,
         trackingNumber: rawShopeeTracking,
@@ -2874,22 +2923,54 @@ app.post('/api/webhooks/shopee', async (c) => {
       { skipIfUnchanged: true }
     );
 
-    if (!res.skippedUnchanged && !res.skippedStale) {
+    const shopeePushCode = Number(parsed.code);
+    const hasTrackingHint = Boolean(rawShopeeTracking || rawShopeePackage);
+    const wasAccepted = !res.skippedStale && res.action !== 'ACK_CONFLICT_SKIPPED';
+    const shouldRefreshLogisticsTimeline =
+      wasAccepted && (!res.skippedUnchanged || (shopeePushCode === 4 && hasTrackingHint));
+
+    if (shouldRefreshLogisticsTimeline) {
       invalidateOrderReadCache(validatedEnv.DB, shopId);
-      const webhookStatus = String(parsed.data?.status || '').toUpperCase();
+      const webhookStatus = resolvedIncomingStatus.toUpperCase();
       if (!['CANCELLED', 'CANCELED', 'IN_CANCEL', 'RETURNED', 'REFUNDED'].includes(webhookStatus)) {
         try {
           if (c.executionCtx && typeof c.executionCtx.waitUntil === 'function') {
-            c.executionCtx.waitUntil(
-              financeSyncService
-                .syncSingleShopeeOrderFinance(
-                  validatedEnv.DB,
-                  shopId,
-                  String(orderSn),
-                  getCredentialsService({ env: validatedEnv })
-                )
-                .catch(() => null)
-            );
+            if (!res.skippedUnchanged && !res.skippedStale) {
+              c.executionCtx.waitUntil(
+                financeSyncService
+                  .syncSingleShopeeOrderFinance(
+                    validatedEnv.DB,
+                    shopId,
+                    String(orderSn),
+                    getCredentialsService({ env: validatedEnv })
+                  )
+                  .catch(() => null)
+              );
+            }
+            if (webhookStatus !== 'UNPAID') {
+              c.executionCtx.waitUntil(
+                (async () => {
+                  const quotaStatus = await resolveQuotaStatus(validatedEnv);
+                  if (!quotaStatus.canExecute('standard')) return;
+                  const tokenManager = getTokenManagerService({ env: validatedEnv });
+                  const authCtx = await tokenManager.ensureValidShopAuth(validatedEnv.DB, registry, {
+                    channel: 'shopee',
+                    shopId,
+                  });
+                  await orderLogisticsTimelineService.reconcileTimelines(validatedEnv.DB, {
+                    shopId,
+                    channel: 'shopee',
+                    connector: shopeeConnector,
+                    authContext: authCtx,
+                    orderSns: [String(orderSn)],
+                    limit: 1,
+                    dryRun: false,
+                    forceRefresh: true,
+                    nowMs: Date.now(),
+                  });
+                })().catch(() => null)
+              );
+            }
           }
         } catch {
           // ExecutionContext unavailable in bare app.fetch unit tests; worker runtime runs waitUntil cleanly
@@ -3087,8 +3168,39 @@ app.post('/api/webhooks/lazada', async (c) => {
       { skipIfUnchanged: true }
     );
 
-    if (!res.skippedUnchanged && !res.skippedStale) {
+    if (!res.skippedUnchanged && !res.skippedStale && res.action !== 'ACK_CONFLICT_SKIPPED') {
       invalidateOrderReadCache(validatedEnv.DB, shopId);
+      const lazadaStatusUpper = normalizedStatus.toUpperCase();
+      if (!['UNPAID', 'CANCELLED', 'CANCELED', 'IN_CANCEL', 'RETURNED', 'REFUNDED'].includes(lazadaStatusUpper)) {
+        try {
+          if (c.executionCtx && typeof c.executionCtx.waitUntil === 'function') {
+            c.executionCtx.waitUntil(
+              (async () => {
+                const quotaStatus = await resolveQuotaStatus(validatedEnv);
+                if (!quotaStatus.canExecute('standard')) return;
+                const tokenManager = getTokenManagerService({ env: validatedEnv });
+                const authCtx = await tokenManager.ensureValidShopAuth(validatedEnv.DB, registry, {
+                  channel: 'lazada',
+                  shopId,
+                });
+                await orderLogisticsTimelineService.reconcileTimelines(validatedEnv.DB, {
+                  shopId,
+                  channel: 'lazada',
+                  connector: lazadaConnector,
+                  authContext: authCtx,
+                  orderSns: [String(orderSn)],
+                  limit: 1,
+                  dryRun: false,
+                  forceRefresh: true,
+                  nowMs: Date.now(),
+                });
+              })().catch(() => null)
+            );
+          }
+        } catch {
+          // ExecutionContext unavailable in bare app.fetch unit tests; worker runtime runs waitUntil cleanly
+        }
+      }
     }
     return c.json(createSuccessResponse(res));
   } catch (err: any) {
@@ -3476,9 +3588,10 @@ app.post('/api/v1/ops/reconcile-now', async (c) => {
       cronExpression: 'manual-trigger',
       quotaEnv: validatedEnv,
       financeSyncService,
+      orderLogisticsTimelineService,
       credentialsService: getCredentialsService({ env: validatedEnv }),
     });
-    if (report.totalOrdersSynced > 0) {
+    if (report.totalOrdersSynced > 0 || (report.totalTimelinesUpdated ?? 0) > 0) {
       invalidateOrderReadCache(validatedEnv.DB);
     }
     return c.json(createSuccessResponse(report));
@@ -3576,9 +3689,10 @@ export default {
       cronExpression: cronExpr,
       quotaEnv: validatedEnv,
       financeSyncService,
+      orderLogisticsTimelineService,
       credentialsService: getCredentialsService({ env: validatedEnv }),
     }).then((report) => {
-      if (report.totalOrdersSynced > 0) {
+      if (report.totalOrdersSynced > 0 || (report.totalTimelinesUpdated ?? 0) > 0) {
         invalidateOrderReadCache(validatedEnv.DB);
       }
       return report;

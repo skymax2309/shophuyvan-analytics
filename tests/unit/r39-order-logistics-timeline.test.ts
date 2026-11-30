@@ -2,8 +2,16 @@ import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
+import { createHmac } from 'node:crypto';
+import { DatabaseSync } from 'node:sqlite';
 import { ShopeeConnector } from '../../services/app/src/modules/channels/shopee/shopee.connector.ts';
 import { LazadaOmsConnector } from '../../services/app/src/modules/channels/lazada/lazada.connector.ts';
+import { CronReconcilerService } from '../../services/app/src/modules/ops/cron-reconciler.service.ts';
+import { OrderLogisticsTimelineService } from '../../services/app/src/modules/orders/order-logistics-timeline.service.ts';
+import { ConnectorRegistry } from '../../services/app/src/core/connector-registry.ts';
+import { encryptSecret } from '../../services/app/src/core/crypto-vault.ts';
+import { app } from '../../services/app/src/index.ts';
+import { createD1, createR2 } from '../helpers/d1-r2-fixtures.ts';
 import {
   TIKTOK_SELLER_LOGISTIC_DETAIL,
   parseSellerCenterLogisticDetailResponse,
@@ -531,5 +539,320 @@ describe('R39 Order Logistics Timeline Unit Suite', () => {
     });
     await new Promise((r) => setTimeout(r, 15));
     assert.equal(currentCard.outerHTML, savedBHtml, 'Stale ORD-A callback MUST NOT overwrite active ORD-B card');
+  });
+
+  it('TC-R39-TL-U04: lookbackWindowMs defaults bounded 30d and uses production no-0007 index idx_orders_shop_created_amount without full SCAN orders', async () => {
+    const sqlite = new DatabaseSync(':memory:');
+    try {
+      const migrationsDir = path.resolve(import.meta.dirname, '../../services/app/migrations');
+      const files = fs
+        .readdirSync(migrationsDir)
+        .filter((f) => f.endsWith('.sql') && !f.startsWith('0007_'))
+        .sort();
+      for (const f of files) {
+        sqlite.exec(fs.readFileSync(path.join(migrationsDir, f), 'utf8'));
+      }
+      const nowMs = Date.now();
+      const cutoff = nowMs - 30 * 24 * 60 * 60 * 1000;
+      const duePlanRows = sqlite
+        .prepare(
+          `EXPLAIN QUERY PLAN
+           SELECT o.id, o.shop_id, o.order_sn, o.channel, o.status, o.warehouse_status, o.total_amount,
+                  o.tracking_number, o.package_number, o.shipping_carrier, o.created_at
+           FROM orders o
+           LEFT JOIN order_logistics_timelines olt
+             ON olt.channel = o.channel AND olt.shop_id = o.shop_id AND olt.order_sn = o.order_sn
+           WHERE o.shop_id = ? AND o.created_at >= ? AND (+o.channel) = ?
+             AND SUBSTR(o.order_sn, 1, 4) NOT IN ('SHP_', 'LZD_')
+             AND UPPER(o.status) NOT IN ('COMPLETED', 'DELIVERED', 'CANCELLED', 'CANCELED', 'RETURNED', 'REFUNDED')
+             AND (olt.id IS NULL OR (olt.is_terminal = 0 AND olt.next_retry_after <= ?))
+           ORDER BY COALESCE(olt.next_retry_after, 0) ASC, o.created_at DESC
+           LIMIT ?`
+        )
+        .all('178449745', cutoff, 'shopee', nowMs, 4) as Array<{ detail?: string }>;
+      const duePlanText = duePlanRows.map((r) => String(r.detail || '')).join(' | ');
+      assert.ok(duePlanText.includes('idx_orders_shop_created_amount'), `Expected idx_orders_shop_created_amount in duePlan: ${duePlanText}`);
+      assert.ok(!duePlanText.includes('idx_orders_payment_status'), `Must NOT scan idx_orders_payment_status: ${duePlanText}`);
+      assert.ok(!/SCAN (?:o\b|orders\b)/i.test(duePlanText), `Must NOT full-scan orders in duePlan: ${duePlanText}`);
+
+      const forcePlanRows = sqlite
+        .prepare(
+          `EXPLAIN QUERY PLAN
+           SELECT id, shop_id, order_sn, channel, status, warehouse_status, total_amount,
+                  tracking_number, package_number, shipping_carrier, created_at
+           FROM orders
+           WHERE shop_id = ? AND created_at >= ? AND (+channel) = ?
+             AND SUBSTR(order_sn, 1, 4) NOT IN ('SHP_', 'LZD_')
+             AND UPPER(status) NOT IN ('COMPLETED', 'DELIVERED', 'CANCELLED', 'CANCELED', 'RETURNED', 'REFUNDED')
+           ORDER BY created_at DESC
+           LIMIT ?`
+        )
+        .all('178449745', cutoff, 'shopee', 10) as Array<{ detail?: string }>;
+      const forcePlanText = forcePlanRows.map((r) => String(r.detail || '')).join(' | ');
+      assert.ok(forcePlanText.includes('idx_orders_shop_created_amount'), `Expected idx_orders_shop_created_amount in forcePlan: ${forcePlanText}`);
+      assert.ok(!/SCAN (?:o\b|orders\b)/i.test(forcePlanText), `Must NOT full-scan orders in forcePlan: ${forcePlanText}`);
+
+      sqlite.exec(`
+        INSERT INTO orders (id, shop_id, order_sn, channel, status, warehouse_status, total_amount, currency, tracking_number, shipping_carrier, created_at, updated_at)
+        VALUES ('o_old', '178449745', '260101OLD', 'shopee', 'SHIPPED', 'DA_XUAT_KHO', 100000, 'VND', 'SPXOLD1', 'SPX Express', ${nowMs - 60 * 24 * 60 * 60 * 1000}, ${nowMs - 60 * 24 * 60 * 60 * 1000}),
+               ('o_recent', '178449745', '261130REC', 'shopee', 'SHIPPED', 'DA_XUAT_KHO', 100000, 'VND', 'SPXREC1', 'SPX Express', ${nowMs - 10000}, ${nowMs - 10000});
+      `);
+      const svc = new OrderLogisticsTimelineService();
+      const dryRes = await svc.reconcileTimelines(createD1(sqlite), {
+        shopId: '178449745',
+        channel: 'shopee',
+        connector: { channelId: 'shopee' } as any,
+        authContext: { shopId: '178449745', channelId: 'shopee' } as any,
+        dryRun: true,
+        nowMs,
+      });
+      assert.deepEqual(
+        dryRes.items.map((i) => i.orderSn),
+        ['261130REC'],
+        'Omitting lookbackWindowMs must apply bounded 30d default and skip >30d orders'
+      );
+    } finally {
+      sqlite.close();
+    }
+  });
+
+  it('TC-R39-TL-U05: CronReconcilerService runs bounded logistics timeline sync for active live shops and isolates transient errors', async () => {
+    const sqlite = new DatabaseSync(':memory:');
+    try {
+      const migrationsDir = path.resolve(import.meta.dirname, '../../services/app/migrations');
+      const files = fs.readdirSync(migrationsDir).filter((f) => f.endsWith('.sql')).sort();
+      for (const f of files) {
+        sqlite.exec(fs.readFileSync(path.join(migrationsDir, f), 'utf8'));
+      }
+      const now = Date.now();
+      const masterKey = '0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef';
+      const tokenEnc = await encryptSecret('tok_sp_live', masterKey);
+      const refEnc = await encryptSecret('ref_sp_live', masterKey);
+      const secEnc = await encryptSecret('sec_sp_test', masterKey);
+      const tokenEncTest = await encryptSecret('tok_lzd_test', masterKey);
+      const refEncTest = await encryptSecret('ref_lzd_test', masterKey);
+      const secEncTest = await encryptSecret('sec_lzd', masterKey);
+
+      sqlite
+        .prepare(
+          `INSERT INTO shops (id, channel, shop_id, shop_name, auth_status, sync_orders, environment, partner_id, partner_key, access_token, refresh_token, token_expire_at, created_at, updated_at)
+           VALUES ('s_sp', 'shopee', '178449745', 'Shopee Live', 'ACTIVE', 1, 'live', '2032909', ?, ?, ?, ?, ?, ?),
+                  ('s_lzd_test', 'lazada', '200166591213', 'Lazada Test', 'ACTIVE', 1, 'test', '111', ?, ?, ?, ?, ?, ?)`
+        )
+        .run(
+          secEnc,
+          tokenEnc,
+          refEnc,
+          now + 3600_000,
+          now,
+          now,
+          secEncTest,
+          tokenEncTest,
+          refEncTest,
+          now + 3600_000,
+          now,
+          now
+        );
+
+      sqlite.exec(`
+        INSERT INTO orders (id, shop_id, order_sn, channel, status, warehouse_status, total_amount, currency, tracking_number, shipping_carrier, created_at, updated_at)
+        VALUES ('ord_tl_cron_1', '178449745', '261130CRON01', 'shopee', 'SHIPPED', 'DA_XUAT_KHO', 150000, 'VND', 'SPXVN88888', 'SPX Express', ${now - 60000}, ${now - 60000}),
+               ('ord_tl_cron_2', '200166591213', 'LZDTEST01', 'lazada', 'SHIPPED', 'DA_XUAT_KHO', 120000, 'VND', 'LEX01', 'LEX', ${now - 60000}, ${now - 60000});
+      `);
+
+      const shopeeStub: any = {
+        manifest: { channelId: 'shopee' },
+        channelId: 'shopee',
+        fetchOrders: async () => ({ orders: [], hasMore: false }),
+        getTrackingInfo: async () => ({
+          ok: true,
+          trackingInfo: [
+            {
+              update_time: Math.floor((now - 10_000) / 1000),
+              description: 'Kiện hàng đang trên đường giao tới người nhận',
+              logistics_status: 'IN_TRANSIT',
+              current_location: 'Kho Quận Tân Bình, TP.HCM',
+            },
+          ],
+        }),
+      };
+      const lazadaStub: any = {
+        manifest: { channelId: 'lazada' },
+        channelId: 'lazada',
+        fetchOrders: async () => ({ orders: [], hasMore: false }),
+        fetchOrderTraceWithStatus: async () => {
+          throw new Error('Must NOT call Lazada test shop timeline sync');
+        },
+      };
+      const reg = new ConnectorRegistry();
+      reg.register(shopeeStub);
+      reg.register(lazadaStub);
+
+      const d1 = createD1(sqlite);
+      const r2 = createR2();
+      const cron = new CronReconcilerService();
+      const tlSvc = new OrderLogisticsTimelineService();
+
+      const report = await cron.runCycle({
+        db: d1,
+        bucket: r2.bucket,
+        registry: reg,
+        masterEncryptionKey: masterKey,
+        orderLogisticsTimelineService: tlSvc,
+        timelineLimitPerShop: 4,
+        maxTimelinesPerCycle: 12,
+      });
+
+      assert.equal(report.errorCount, 0, JSON.stringify(report.outcomes));
+      assert.equal(report.totalTimelinesRefreshed, 1);
+      assert.equal(report.totalTimelinesUpdated, 1);
+
+      const savedRow = sqlite
+        .prepare("SELECT sync_status, events_count, latest_event_description FROM order_logistics_timelines WHERE order_sn = '261130CRON01'")
+        .get() as any;
+      assert.equal(savedRow.sync_status, 'OK');
+      assert.equal(savedRow.events_count, 1);
+      assert.ok(String(savedRow.latest_event_description).includes('trên đường giao'));
+    } finally {
+      sqlite.close();
+    }
+  });
+
+  it('TC-R39-TL-U06: Shopee verifyWebhookSignature accepts live /api/webhooks/shopee URL & Push Code 4 tracking_no preserves D1 status', async () => {
+    const partnerKey = 'shpk_test_secret_1234567890';
+    const rawBody = JSON.stringify({
+      shop_id: 178449745,
+      code: 4,
+      timestamp: 1796018000,
+      data: { ordersn: '261130PUSH4', tracking_no: 'SPXVN261130999' },
+    });
+    const liveWebhookUrl = 'https://huyvan-worker-api.nghiemchihuy.workers.dev/api/webhooks/shopee';
+    const validSig = createHmac('sha256', partnerKey).update(`${liveWebhookUrl}|${rawBody}`, 'utf8').digest('hex');
+
+    const connector = new ShopeeConnector();
+    const okSig = await connector.verifyWebhookSignature(
+      { channelId: 'shopee', shopId: '178449745', environment: 'live', partnerId: '2032909', partnerKey },
+      rawBody,
+      { authorization: validSig },
+      'https://worker.internal/other-url'
+    );
+    assert.equal(okSig, true, 'Must verify HMAC against live worker /api/webhooks/shopee URL');
+
+    const sqlite = new DatabaseSync(':memory:');
+    try {
+      const migrationsDir = path.resolve(import.meta.dirname, '../../services/app/migrations');
+      const files = fs.readdirSync(migrationsDir).filter((f) => f.endsWith('.sql')).sort();
+      for (const f of files) {
+        sqlite.exec(fs.readFileSync(path.join(migrationsDir, f), 'utf8'));
+      }
+      const now = Date.now();
+      const masterKey = '0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef';
+      const secEnc = await encryptSecret(partnerKey, masterKey);
+      const tokEnc = await encryptSecret('t', masterKey);
+      const refEnc = await encryptSecret('r', masterKey);
+
+      sqlite
+        .prepare(
+          `INSERT INTO shops (id, channel, shop_id, shop_name, auth_status, sync_orders, environment, partner_id, partner_key, access_token, refresh_token, token_expire_at, created_at, updated_at)
+           VALUES ('s_sp_wh', 'shopee', '178449745', 'Shopee WH', 'ACTIVE', 1, 'live', '2032909', ?, ?, ?, ?, ?, ?)`
+        )
+        .run(secEnc, tokEnc, refEnc, now + 3600_000, now, now);
+
+      sqlite.exec(`
+        INSERT INTO orders (id, shop_id, order_sn, channel, status, warehouse_status, total_amount, currency, created_at, updated_at)
+        VALUES ('ord_wh_1', '178449745', '261130PUSH4', 'shopee', 'SHIPPED', 'DA_XUAT_KHO', 210000, 'VND', ${now - 60_000}, ${now - 60_000});
+      `);
+
+      const r2 = createR2();
+      const env: any = {
+        DB: createD1(sqlite),
+        BUCKET: r2.bucket,
+        OMIHUB_MASTER_ENCRYPTION_KEY: masterKey,
+        OMIHUB_JWT_SECRET: masterKey,
+        OMIHUB_ENFORCE_AUTH: 'true',
+      };
+      const res = await app.fetch(
+        new Request(liveWebhookUrl, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', Authorization: validSig },
+          body: rawBody,
+        }),
+        env
+      );
+      assert.equal(res.status, 200);
+      const after = sqlite
+        .prepare("SELECT status, tracking_number FROM orders WHERE shop_id = '178449745' AND order_sn = '261130PUSH4'")
+        .get() as any;
+      assert.equal(after.status, 'SHIPPED', 'Push Code 4 without data.status must preserve D1 SHIPPED status');
+      assert.equal(after.tracking_number, 'SPXVN261130999');
+
+      // Statusless Push Code 4 for an unknown order MUST NOT fabricate a READY_TO_SHIP row
+      const unknownBody = JSON.stringify({
+        shop_id: 178449745,
+        code: 4,
+        timestamp: 1796018100,
+        data: { ordersn: '261130UNKNOWN4', tracking_no: 'SPXVN261130NEW' },
+      });
+      const unknownSig = createHmac('sha256', partnerKey).update(`${liveWebhookUrl}|${unknownBody}`, 'utf8').digest('hex');
+      const unknownRes = await app.fetch(
+        new Request(liveWebhookUrl, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', Authorization: unknownSig },
+          body: unknownBody,
+        }),
+        env
+      );
+      assert.equal(unknownRes.status, 200);
+      const unknownJson = (await unknownRes.json()) as any;
+      assert.equal(unknownJson.data.action, 'DEFERRED_UNKNOWN_ORDER');
+      const unknownRow = sqlite
+        .prepare("SELECT id FROM orders WHERE order_sn = '261130UNKNOWN4'")
+        .get();
+      assert.equal(unknownRow, undefined, 'Unknown statusless Push Code 4 order must NOT fabricate READY_TO_SHIP row');
+
+      // ShopeeConnector.getTrackingInfo must fail closed on malformed 200 JSON (never report ok:true empty)
+      const badJsonConnector = new ShopeeConnector(
+        (async () => new Response('<html>bad-gateway</html>', { status: 200, headers: { 'Content-Type': 'text/html' } })) as any
+      );
+      const badJsonRes = await badJsonConnector.getTrackingInfo(
+        {
+          tenantId: 'inhouse',
+          channelId: 'shopee',
+          shopId: '178449745',
+          credentials: { channelId: 'shopee', shopId: '178449745', environment: 'live', partnerId: '2032909', partnerKey },
+          tokens: { accessToken: 'tok', refreshToken: 'ref', expireAtEpochMs: now + 3600_000 },
+        },
+        '261130PUSH4'
+      );
+      assert.equal(badJsonRes.ok, false);
+      assert.equal(badJsonRes.errorCode, 'INVALID_JSON_RESPONSE');
+
+      // Cron THROTTLE (82%) defers non-critical background timeline backfill
+      const regThrottle = new ConnectorRegistry();
+      let timelineCallsUnderThrottle = 0;
+      regThrottle.register({
+        manifest: { channelId: 'shopee' },
+        channelId: 'shopee',
+        fetchOrders: async () => ({ orders: [], hasMore: false }),
+        getTrackingInfo: async () => {
+          timelineCallsUnderThrottle++;
+          return { ok: true, trackingInfo: [] };
+        },
+      } as any);
+      const cronThrottle = new CronReconcilerService();
+      const throttleReport = await cronThrottle.runCycle({
+        db: createD1(sqlite),
+        bucket: r2.bucket,
+        registry: regThrottle,
+        masterEncryptionKey: masterKey,
+        quotaEnv: { ENVIRONMENT: 'production', D1_QUOTA_SIMULATED_READ_PERCENT: '82' },
+        orderLogisticsTimelineService: new OrderLogisticsTimelineService(),
+        timelineLimitPerShop: 4,
+      });
+      assert.equal(throttleReport.totalTimelinesRefreshed ?? 0, 0);
+      assert.equal(timelineCallsUnderThrottle, 0, 'THROTTLE must defer cron timeline backfill');
+    } finally {
+      sqlite.close();
+    }
   });
 });

@@ -64,6 +64,11 @@ import {
 import type { WebhookIngestionService } from '../webhook-ingestion.service.ts';
 import { SkuMappingService, RecipeValidationError } from '../../inventory/sku-mapping.service.ts';
 import { AnalyticsService, AnalyticsError } from '../../analytics/analytics.service.ts';
+import {
+  OrderLogisticsTimelineError,
+  OrderLogisticsTimelineService,
+} from '../../orders/order-logistics-timeline.service.ts';
+import { invalidateOrderReadCache } from '../../orders/order-read-cache.util.ts';
 import { TikTokRemoteQueueService } from './tiktok-remote-queue.service.ts';
 import { resolveQuotaStatus } from '../../../core/d1-quota-guard.ts';
 
@@ -93,6 +98,7 @@ export interface TikTokInternalBridgeRouteDeps {
   readonly webhookService?: WebhookIngestionService;
   readonly ingestionService?: WebhookIngestionService;
   readonly analyticsService?: AnalyticsService;
+  readonly orderLogisticsTimelineService?: OrderLogisticsTimelineService;
   readonly bridgeSecret?: string;
 }
 
@@ -1283,9 +1289,17 @@ export function createTikTokBridgeRoutes(deps: TikTokBridgeRouteDeps) {
           400
         );
       }
-      if (rawType !== 'SYNC_CATALOG' && rawType !== 'VERIFY_SESSION' && rawType !== 'SYNC_FINANCE') {
+      if (
+        rawType !== 'SYNC_CATALOG' &&
+        rawType !== 'VERIFY_SESSION' &&
+        rawType !== 'SYNC_FINANCE' &&
+        rawType !== 'SYNC_ORDERS'
+      ) {
         return c.json(
-          createErrorResponse('INVALID_COMMAND_TYPE', 'Command type must be SYNC_CATALOG, VERIFY_SESSION, or SYNC_FINANCE.'),
+          createErrorResponse(
+            'INVALID_COMMAND_TYPE',
+            'Command type must be SYNC_CATALOG, VERIFY_SESSION, SYNC_FINANCE, or SYNC_ORDERS.'
+          ),
           400
         );
       }
@@ -1310,6 +1324,7 @@ export function createTikTokBridgeRoutes(deps: TikTokBridgeRouteDeps) {
         restart: Boolean(body?.restart),
         maxPages: body?.maxPages !== undefined ? Number(body.maxPages) : undefined,
         limit: body?.limit !== undefined ? Number(body.limit) : undefined,
+        ...(body?.orderSns !== undefined ? { orderSns: body.orderSns } : {}),
       });
       const bridgeStatus = await service.getStatus(c.env.DB, shopId);
       return c.json(
@@ -1901,7 +1916,9 @@ export function createTikTokInternalBridgeRoutes(deps: TikTokInternalBridgeRoute
 
   const remoteQueue = new TikTokRemoteQueueService();
   const AUTO_FINANCE_COOLDOWN_MS = 15 * 60 * 1000;
+  const AUTO_ORDERS_COOLDOWN_MS = 15 * 60 * 1000;
   const lastAutoFinanceCheckByShop = new Map<string, number>();
+  const lastAutoOrdersCheckByShop = new Map<string, number>();
 
   async function authenticateCatalogCollectorJson(
     c: any,
@@ -2136,6 +2153,53 @@ export function createTikTokInternalBridgeRoutes(deps: TikTokInternalBridgeRoute
       }
       const sessionStatus = await service.getStatus(db, cleanShopId, now);
 
+      if (!command && body.enableAutoOrders === true && sessionStatus?.effectiveStatus === 'CONNECTED_VERIFIED') {
+        const lastMemOrdAt = lastAutoOrdersCheckByShop.get(cleanShopId) ?? 0;
+        if (now - lastMemOrdAt >= AUTO_ORDERS_COOLDOWN_MS) {
+          const quotaStatus = await resolveQuotaStatus(c.env ?? {});
+          if (quotaStatus.canExecute('standard')) {
+            const autoOrdKey = `tiktok_auto_orders_last::${cleanShopId}`;
+            let lastDbOrdAt = 0;
+            try {
+              const row = await db
+                .prepare('SELECT value FROM system_auth_settings WHERE key = ? LIMIT 1')
+                .bind(autoOrdKey)
+                .first<{ value?: string }>();
+              lastDbOrdAt = Number(row?.value ?? 0) || 0;
+            } catch {
+              lastDbOrdAt = 0;
+            }
+            if (now - lastDbOrdAt >= AUTO_ORDERS_COOLDOWN_MS) {
+              lastAutoOrdersCheckByShop.set(cleanShopId, now);
+              try {
+                await db
+                  .prepare(
+                    `INSERT INTO system_auth_settings (key, value, updated_at)
+                     VALUES (?, ?, ?)
+                     ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at;`
+                  )
+                  .bind(autoOrdKey, String(now), now)
+                  .run();
+                await remoteQueue.enqueueCommand(db, {
+                  shopId: cleanShopId,
+                  type: 'SYNC_ORDERS',
+                  requestedBy: 'system_auto_orders',
+                  requestedFrom: 'auto_poller',
+                  maxPages: 2,
+                  limit: 20,
+                  now,
+                });
+                command = await remoteQueue.claimNextCommand(db, cleanShopId, hostLabel, now);
+              } catch {
+                // Non-fatal: active command conflicts or transient D1 issues must not break /commands/poll
+              }
+            } else {
+              lastAutoOrdersCheckByShop.set(cleanShopId, lastDbOrdAt);
+            }
+          }
+        }
+      }
+
       if (!command && body.enableAutoFinance === true && sessionStatus?.effectiveStatus === 'CONNECTED_VERIFIED') {
         const lastMemAt = lastAutoFinanceCheckByShop.get(cleanShopId) ?? 0;
         if (now - lastMemAt >= AUTO_FINANCE_COOLDOWN_MS) {
@@ -2350,6 +2414,190 @@ export function createTikTokInternalBridgeRoutes(deps: TikTokInternalBridgeRoute
       return c.json(createSuccessResponse(result));
     } catch (err: any) {
       if (err instanceof AnalyticsError) {
+        return c.json(createErrorResponse(err.code, err.message), err.httpStatus as any);
+      }
+      return c.json(createErrorResponse(StandardErrorCodes.INTERNAL_ERROR, err?.message ?? 'Internal error'), 500);
+    }
+  });
+
+  // POST /orders-batch - authenticated collector Seller Center order + logistics batch bound to an active RUNNING SYNC_ORDERS command
+  routes.post('/orders-batch', async (c) => {
+    c.header('Cache-Control', 'no-store');
+    try {
+      const auth = await authenticateCatalogCollectorJson(c, 512 * 1024, 'tts_ord_col_nonce_', 'TIKTOK_ORDERS_COLLECTOR_SYNC');
+      if (!auth.ok) return auth.response;
+
+      const { body, now } = auth;
+      const cleanShopId = body.shopId as string;
+      const db = c.env.DB;
+      const commandId = typeof body.commandId === 'string' ? body.commandId.trim() : '';
+      if (!commandId) {
+        return c.json(
+          createErrorResponse('COMMAND_NOT_RUNNING', 'Active RUNNING SYNC_ORDERS commandId is required.'),
+          409
+        );
+      }
+
+      const activeCmd = await remoteQueue.getCommand(db, cleanShopId, commandId, now).catch((err: any) => {
+        if (err?.code === 'INVALID_COMMAND_ID') return null;
+        throw err;
+      });
+      if (!activeCmd || activeCmd.type !== 'SYNC_ORDERS' || activeCmd.status !== 'RUNNING') {
+        return c.json(
+          createErrorResponse('COMMAND_NOT_RUNNING', `Command '${commandId}' is not an active RUNNING SYNC_ORDERS command.`),
+          409
+        );
+      }
+
+      if (body.providerLabel !== undefined && body.providerLabel !== TIKTOK_SELLER_CENTER_PROVIDER_LABEL) {
+        return c.json(
+          createErrorResponse('FORBIDDEN_TIKTOK_PROVIDER', 'Only verified TikTok Seller Center private endpoint snapshots are permitted.'),
+          403
+        );
+      }
+
+      const attCheck = verifySellerCenterEndpointAttestation(
+        body.sellerCenterEndpointAttestation,
+        cleanShopId,
+        now,
+        OFFICIAL_SELLER_CENTER_ORIGINS
+      );
+      if (!attCheck.ok) {
+        return c.json(
+          createErrorResponse(attCheck.code, attCheck.message),
+          attCheck.code === 'SHOP_IDENTITY_MISMATCH' ? 403 : 400
+        );
+      }
+      const att = attCheck.attestation;
+
+      const rawPage = body.rawPage as any;
+      if (!rawPage || typeof rawPage !== 'object' || !Array.isArray(rawPage.orders)) {
+        return c.json(
+          createErrorResponse('INVALID_SELLER_ORDER_PAGE', 'Valid SellerCenterOrderPage rawPage payload is required.'),
+          400
+        );
+      }
+      if (rawPage.orders.length > SELLER_CENTER_SYNC_BATCH_CAP) {
+        return c.json(
+          createErrorResponse('BATCH_SIZE_EXCEEDED', `Seller Center sync batch cannot exceed ${SELLER_CENTER_SYNC_BATCH_CAP} orders per request.`),
+          400
+        );
+      }
+      const pageVerifiedCount = rawPage.orders.reduce(
+        (n: number, o: any) =>
+          n +
+          (o && typeof o === 'object' && Array.isArray(o.lineStatuses) && resolveVerifiedSellerCenterOmsStatus(o).verified
+            ? 1
+            : 0),
+        0
+      );
+      if (
+        rawPage.sellerId !== att.verifiedShopId ||
+        rawPage.pageCount !== att.pageCount ||
+        rawPage.totalCount !== att.totalCount ||
+        rawPage.orders.length !== att.pageCount ||
+        Boolean(rawPage.hasMore) !== att.hasMore ||
+        pageVerifiedCount !== att.verifiedStatusCount
+      ) {
+        return c.json(
+          createErrorResponse('ATTESTATION_PAGE_MISMATCH', 'SellerCenterOrderPage metadata does not match verified endpoint attestation.'),
+          400
+        );
+      }
+
+      const attNonceInsert = await db.prepare(
+        `INSERT OR IGNORE INTO audit_logs (id, operator_id, action, target_type, target_id, description, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?)`
+      ).bind(
+        `tts_attest_nonce_${att.nonce}`,
+        'tiktok_catalog_collector',
+        'TIKTOK_ORDERS_BATCH_ATTEST_NONCE',
+        'BRIDGE',
+        cleanShopId,
+        `Attested orders batch nonce at ${att.verifiedAtEpochMs}`,
+        Math.floor(now / 1000)
+      ).run();
+      if ((attNonceInsert as any)?.meta?.changes !== 1) {
+        return c.json(
+          createErrorResponse('ATTESTATION_NONCE_REPLAYED', 'Seller Center endpoint attestation nonce has already been consumed.'),
+          409
+        );
+      }
+
+      const mapped = mapSellerCenterPageToVerifiedCoreOrders(rawPage as SellerCenterOrderPage, cleanShopId);
+      const ingestResult =
+        mapped.verifiedOrders.length > 0
+          ? await service.ingestSnapshot(
+              db,
+              c.env.BUCKET,
+              cleanShopId,
+              mapped.verifiedOrders,
+              webhookService,
+              now,
+              { allowSessionVerification: true }
+            )
+          : { success: true, ingested: 0, duplicate: 0, skipped: 0, rejected: 0, errors: [] };
+
+      if (ingestResult.ingested > 0) {
+        invalidateOrderReadCache(db, cleanShopId);
+      }
+
+      let timelinesRefreshedCount = 0;
+      let timelinesUpdatedCount = 0;
+      const rawLogistics = Array.isArray(body.rawSellerCenterLogisticDetails)
+        ? body.rawSellerCenterLogisticDetails.slice(0, 10)
+        : [];
+      const observedOrderSns = Array.from(
+        new Set(
+          rawLogistics
+            .filter((d: any) => d && typeof d === 'object' && d.observed !== false && d.payload !== null && d.payload !== undefined)
+            .map((d: any) => String(d.mainOrderId ?? d.orderSn ?? d.main_order_id ?? '').trim())
+            .filter(Boolean)
+        )
+      ).slice(0, 10);
+      if (observedOrderSns.length > 0) {
+        try {
+          const timelineSvc = deps.orderLogisticsTimelineService ?? new OrderLogisticsTimelineService();
+          const tlRes = await timelineSvc.reconcileTimelines(db, {
+            shopId: cleanShopId,
+            channel: 'tiktok',
+            orderSns: observedOrderSns,
+            dryRun: false,
+            forceRefresh: true,
+            limit: observedOrderSns.length,
+            sellerCenterAttestation: att,
+            rawSellerCenterLogisticDetails: rawLogistics,
+            sellerCenterProviderLabel: TIKTOK_SELLER_CENTER_PROVIDER_LABEL,
+            nowMs: now,
+          });
+          timelinesRefreshedCount = Number(tlRes.refreshedCount || 0);
+          timelinesUpdatedCount = Number(tlRes.updatedCount || 0);
+          if (timelinesUpdatedCount > 0) {
+            invalidateOrderReadCache(db, cleanShopId);
+          }
+        } catch (tlErr: any) {
+          if (tlErr instanceof OrderLogisticsTimelineError && tlErr.code === 'INVALID_TIKTOK_ATTESTATION') {
+            throw tlErr;
+          }
+          // Non-fatal if migration 0012 is pending or one detail lookup had transient parse failure
+        }
+      }
+
+      return c.json(
+        createSuccessResponse({
+          ok: true,
+          shopId: cleanShopId,
+          commandId,
+          verifiedOrdersCount: mapped.verifiedOrders.length,
+          blockedOrdersCount: mapped.blockedOrders.length,
+          syncedOrdersCount: ingestResult.ingested,
+          skippedUnchangedCount: ingestResult.duplicate,
+          timelinesRefreshedCount,
+          timelinesUpdatedCount,
+        })
+      );
+    } catch (err: any) {
+      if (err instanceof OrderLogisticsTimelineError) {
         return c.json(createErrorResponse(err.code, err.message), err.httpStatus as any);
       }
       return c.json(createErrorResponse(StandardErrorCodes.INTERNAL_ERROR, err?.message ?? 'Internal error'), 500);

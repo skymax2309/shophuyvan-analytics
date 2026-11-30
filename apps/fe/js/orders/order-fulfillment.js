@@ -1229,11 +1229,12 @@
         : channel === 'tiktok'
         ? 'TikTok Shop'
         : (channel ? channel.toUpperCase() : 'Chưa rõ sàn');
+      const modalWhLabel = String(cls.warehouseLabel || '').replace(/^Kho:\s*/i, '') || cls.warehouseLabel;
       metaHtml = `
         <div class="order-detail-meta-strip" style="background:#f8fafc; border:1px solid #e2e8f0; border-radius:8px; padding:10px 14px; margin-bottom:12px; display:flex; flex-wrap:wrap; gap:10px 18px; font-size:12px; color:#334155;">
           <div><strong>Đơn:</strong> <span style="font-family:monospace;">#${escapeHtml(singleOrder.order_sn || singleOrder.id || '')}</span></div>
           <div><strong>Trạng thái sàn:</strong> ${cls.statusBadge}</div>
-          <div><strong>Trạng thái kho:</strong> <span style="background:#f1f5f9; padding:2px 6px; border-radius:4px; font-weight:600;">${escapeHtml(cls.warehouseLabel)}</span></div>
+          <div><strong>Trạng thái kho:</strong> <span style="background:#f1f5f9; padding:2px 6px; border-radius:4px; font-weight:600;">${escapeHtml(modalWhLabel)}</span></div>
           <div><strong>Doanh thu đơn:</strong> ${totalAmountHtml}</div>
           <div><strong>Sàn &amp; Shop:</strong> ${escapeHtml(channelLabel)} · ${escapeHtml(shopName)}</div>
           <div><strong>Khách hàng:</strong> ${buyerNameRaw ? escapeHtml(buyerNameRaw) : '<span style="color:#94a3b8;">Chưa có tên khách</span>'}</div>
@@ -2226,11 +2227,29 @@
       ? `Cập nhật lúc ${escapeHtml(formatVietnamTimelineTime(tl.lastSyncedAt))}`
       : 'Tách biệt với trạng thái kho nội bộ';
 
+    const orderSn = String(order?.order_sn || order?.id || '').trim();
+    const shopId =
+      order?.shop_id != null
+        ? String(order.shop_id).trim()
+        : order?.shopId != null
+          ? String(order.shopId).trim()
+          : '';
+    const channel = order?.channel ? String(order.channel).trim().toLowerCase() : '';
+    const canManualRefresh = Boolean(
+      orderSn && shopId && (channel === 'shopee' || channel === 'lazada' || channel === 'tiktok')
+    );
+    const refreshBtnHtml = canManualRefresh
+      ? `<button type="button" class="order-timeline-refresh-btn" data-order-sn="${escapeHtml(orderSn)}" data-shop-id="${escapeHtml(shopId)}" data-channel="${escapeHtml(channel)}" onclick="window.refreshOrderDetailTimeline && window.refreshOrderDetailTimeline(this); return false;">🔄 Cập nhật</button>`
+      : '';
+
     return `
-      <div class="order-detail-timeline-card" data-order-sn="${escapeHtml(order?.order_sn || order?.id || '')}">
+      <div class="order-detail-timeline-card" data-order-sn="${escapeHtml(orderSn)}">
         <div class="order-timeline-detail-header">
           <div class="order-timeline-detail-title">🚚 Hành Trình Vận Chuyển Thực Tế</div>
-          ${statusBadgeHtml}
+          <div class="order-timeline-detail-actions">
+            ${statusBadgeHtml}
+            ${refreshBtnHtml}
+          </div>
         </div>
         ${bodyHtml}
         <div class="order-timeline-detail-foot">${lastSyncText}</div>
@@ -2239,6 +2258,256 @@
   }
 
   let orderDetailTimelineRequestSeq = 0;
+  const refreshingTimelineKeys = new Set();
+
+  function waitTimelineMs(ms) {
+    return new Promise((resolve) => setTimeout(resolve, ms));
+  }
+
+  function isOrderDetailModalStillActive(expectedOrderSn) {
+    if (document.body && typeof document.body.getAttribute === 'function') {
+      const activeView = document.body.getAttribute('data-active-view');
+      if (activeView && activeView !== 'view-order-list') {
+        return false;
+      }
+    }
+    const modal = typeof document.getElementById === 'function' ? document.getElementById('modal-view-items') : null;
+    if (modal) {
+      const inlineDisp = modal.style && modal.style.display;
+      const hasOpenClass = Boolean(modal.classList && typeof modal.classList.contains === 'function' && modal.classList.contains('open'));
+      if (inlineDisp === 'none' && !hasOpenClass) return false;
+      if (inlineDisp !== 'flex' && inlineDisp !== 'block' && !hasOpenClass && typeof window.getComputedStyle === 'function') {
+        const compDisp = window.getComputedStyle(modal).display;
+        if (compDisp === 'none') return false;
+      }
+    }
+    const listEl = typeof document.getElementById === 'function' ? document.getElementById('modal-view-items-list') : null;
+    const existingCard =
+      listEl && typeof listEl.querySelector === 'function'
+        ? listEl.querySelector('.order-detail-timeline-card')
+        : null;
+    if (existingCard && expectedOrderSn) {
+      const cardOrderSn = existingCard.getAttribute('data-order-sn');
+      if (cardOrderSn && cardOrderSn !== expectedOrderSn) {
+        return false;
+      }
+    }
+    return true;
+  }
+
+  function updateDesktopOrderTimelineRow(orderSn, orderObj) {
+    const tbody = typeof document.getElementById === 'function' ? document.getElementById('orders-table-tbody') : null;
+    if (!tbody || typeof tbody.querySelectorAll !== 'function') return;
+    const checkboxes = tbody.querySelectorAll('input.order-cb');
+    for (const cb of checkboxes) {
+      if (!cb || typeof cb.getAttribute !== 'function') continue;
+      if (cb.getAttribute('data-ordersn') !== orderSn) continue;
+      const row = typeof cb.closest === 'function' ? cb.closest('tr') : null;
+      const cell = row && typeof row.querySelector === 'function' ? row.querySelector('.order-timeline-cell') : null;
+      if (cell) {
+        cell.innerHTML = renderOrderTimelinePreviewCell(orderObj);
+      }
+      break;
+    }
+  }
+
+  async function refreshOrderDetailTimeline(triggerEl) {
+    const isDomBtn = Boolean(triggerEl && typeof triggerEl.getAttribute === 'function');
+    const orderSn = String(
+      (isDomBtn ? triggerEl.getAttribute('data-order-sn') : triggerEl?.orderSn || triggerEl?.order_sn) || ''
+    ).trim();
+    const shopId = String(
+      (isDomBtn ? triggerEl.getAttribute('data-shop-id') : triggerEl?.shopId || triggerEl?.shop_id) || ''
+    ).trim();
+    const channel = String(
+      (isDomBtn ? triggerEl.getAttribute('data-channel') : triggerEl?.channel) || ''
+    )
+      .trim()
+      .toLowerCase();
+    if (!orderSn || !shopId || !channel) {
+      return { ok: false, error: 'MISSING_ORDER_IDENTITY' };
+    }
+    const requester = getApiRequester();
+    if (!requester) {
+      return { ok: false, error: 'NO_REQUESTER' };
+    }
+    const lockKey = `${channel}:${shopId}:${orderSn}`;
+    if (refreshingTimelineKeys.has(lockKey)) {
+      return { ok: false, skipped: 'IN_FLIGHT' };
+    }
+    refreshingTimelineKeys.add(lockKey);
+    const reqSeq = ++orderDetailTimelineRequestSeq;
+    const prevBtnHtml = isDomBtn ? triggerEl.innerHTML : '';
+    if (isDomBtn) {
+      triggerEl.disabled = true;
+      triggerEl.innerHTML = '⏳ Đang cập nhật...';
+    }
+    try {
+      if (channel === 'tiktok') {
+        const cmdRes = await requester('POST', '/api/v1/channels/tiktok/bridge/commands', {
+          body: {
+            shopId,
+            type: 'SYNC_ORDERS',
+            orderSns: [orderSn],
+            maxPages: 1,
+            limit: 20,
+            requestedFrom: 'order_detail_timeline',
+          },
+        });
+        const cmdId = cmdRes?.json?.data?.command?.id;
+        if (!cmdRes || !cmdRes.ok || !cmdId) {
+          const errMsg = cmdRes?.json?.error?.message || `HTTP ${cmdRes?.status || 0}`;
+          if (typeof window.showToast === 'function' && (!isDomBtn || isOrderDetailModalStillActive(orderSn))) {
+            window.showToast(`❌ Không gửi được lệnh đồng bộ TikTok: ${errMsg}`, 'error');
+          }
+          return { ok: false, error: errMsg };
+        }
+        if (typeof window.showToast === 'function' && (!isDomBtn || isOrderDetailModalStillActive(orderSn))) {
+          window.showToast('⏳ Đã gửi lệnh đồng bộ hành trình TikTok tới cầu nối PC...', 'info', 4000);
+        }
+        let finalCmd = cmdRes.json.data.command;
+        for (let attempt = 0; attempt < 26; attempt++) {
+          if (reqSeq !== orderDetailTimelineRequestSeq || (isDomBtn && !isOrderDetailModalStillActive(orderSn))) {
+            return { ok: false, skipped: 'MODAL_CLOSED_OR_SUPERSEDED' };
+          }
+          if (finalCmd && (finalCmd.status === 'COMPLETED' || finalCmd.status === 'FAILED' || finalCmd.status === 'REAUTH_REQUIRED')) {
+            break;
+          }
+          await waitTimelineMs(1500);
+          if (reqSeq !== orderDetailTimelineRequestSeq || (isDomBtn && !isOrderDetailModalStillActive(orderSn))) {
+            return { ok: false, skipped: 'MODAL_CLOSED_OR_SUPERSEDED' };
+          }
+          const pollRes = await requester(
+            'GET',
+            `/api/v1/channels/tiktok/bridge/commands/${encodeURIComponent(cmdId)}?shopId=${encodeURIComponent(shopId)}`
+          );
+          if (!pollRes) {
+            return { ok: false, error: 'NETWORK_ERROR' };
+          }
+          const pollStatus = Number(pollRes.status || 0);
+          if (pollStatus === 401 || pollStatus === 403 || pollStatus === 404 || pollStatus === 429 || pollStatus === 507) {
+            const abortMsg = pollRes?.json?.error?.message || `HTTP ${pollStatus}`;
+            if (typeof window.showToast === 'function' && (!isDomBtn || isOrderDetailModalStillActive(orderSn))) {
+              window.showToast(`⚠️ Dừng chờ đồng bộ TikTok: ${abortMsg}`, 'warning', 4500);
+            }
+            return { ok: false, error: abortMsg, httpStatus: pollStatus };
+          }
+          if (pollRes.ok && pollRes.json?.data?.command) {
+            finalCmd = pollRes.json.data.command;
+          }
+        }
+        if (reqSeq !== orderDetailTimelineRequestSeq || (isDomBtn && !isOrderDetailModalStillActive(orderSn))) {
+          return { ok: false, skipped: 'MODAL_CLOSED_OR_SUPERSEDED' };
+        }
+        if (!finalCmd || finalCmd.status !== 'COMPLETED') {
+          const errMsg =
+            finalCmd?.status === 'REAUTH_REQUIRED'
+              ? 'Phiên TikTok Seller Center trên PC cần đăng nhập lại hoặc xử lý CAPTCHA.'
+              : finalCmd?.errorMessage || 'Cầu nối PC chưa hoàn tất đồng bộ TikTok trong thời gian chờ.';
+          if (typeof window.showToast === 'function') {
+            window.showToast(`⚠️ ${errMsg}`, 'warning', 5000);
+          }
+          return { ok: false, error: errMsg };
+        }
+      } else {
+        const recRes = await requester('POST', '/api/v1/orders/reconcile-logistics-timeline', {
+          body: {
+            shopId,
+            channel,
+            orderSns: [orderSn],
+            limit: 1,
+            dryRun: false,
+            forceRefresh: true,
+          },
+        });
+        if (!recRes || !recRes.ok) {
+          const errMsg = recRes?.json?.error?.message || `HTTP ${recRes?.status || 0}`;
+          if (typeof window.showToast === 'function' && (!isDomBtn || isOrderDetailModalStillActive(orderSn))) {
+            window.showToast(`❌ Lỗi cập nhật hành trình: ${errMsg}`, 'error');
+          }
+          return { ok: false, error: errMsg };
+        }
+      }
+
+      if (reqSeq !== orderDetailTimelineRequestSeq) {
+        return { ok: false, skipped: 'SUPERSEDED' };
+      }
+      const qs = `?shop_id=${encodeURIComponent(shopId)}&channel=${encodeURIComponent(channel)}`;
+      const detailRes = await requester('GET', `/api/v1/orders/${encodeURIComponent(orderSn)}/logistics-timeline${qs}`);
+      if (!detailRes || !detailRes.ok || !detailRes.json?.data?.timeline) {
+        const errMsg = detailRes?.json?.error?.message || `HTTP ${detailRes?.status || 0}`;
+        if (typeof window.showToast === 'function' && (!isDomBtn || isOrderDetailModalStillActive(orderSn))) {
+          window.showToast(`⚠️ Chưa đọc được hành trình mới: ${errMsg}`, 'warning');
+        }
+        return { ok: false, error: errMsg };
+      }
+
+      const nextData = detailRes.json.data;
+      const nextTimeline = nextData.timeline;
+      const updateOrderObj = (ord) => {
+        if (!ord) return;
+        const ordSn = String(ord.order_sn || ord.id || '').trim();
+        if (ordSn !== orderSn) return;
+        ord.logistics_timeline = nextTimeline;
+        if (
+          nextData.trackingNumber &&
+          (!ord.tracking_number ||
+            /^OFG\d{8,}$/i.test(String(ord.tracking_number || '').trim()) ||
+            !classifyOrderDisplayState(ord).hasRealTracking)
+        ) {
+          ord.tracking_number = nextData.trackingNumber;
+        }
+        if (nextData.shippingCarrier && !ord.shipping_carrier) {
+          ord.shipping_carrier = nextData.shippingCarrier;
+        }
+      };
+      const baseOrders = Array.isArray(window.__OMIHUB_LIVE_STATE__?.orders) ? window.__OMIHUB_LIVE_STATE__.orders : [];
+      baseOrders.forEach(updateOrderObj);
+      getActiveOrdersPool().forEach(updateOrderObj);
+      const matched =
+        getActiveOrdersPool().find((o) => String(o?.order_sn || o?.id || '').trim() === orderSn) ||
+        baseOrders.find((o) => String(o?.order_sn || o?.id || '').trim() === orderSn) ||
+        { order_sn: orderSn, shop_id: shopId, channel, logistics_timeline: nextTimeline };
+
+      updateDesktopOrderTimelineRow(orderSn, matched);
+      notifyOrdersMobile('sync');
+
+      const stillActive = reqSeq === orderDetailTimelineRequestSeq && (!isDomBtn || isOrderDetailModalStillActive(orderSn));
+      if (!stillActive) {
+        return { ok: true, timeline: nextTimeline, skippedUiUpdate: true };
+      }
+
+      const listEl = document.getElementById('modal-view-items-list');
+      const existingCard =
+        listEl && typeof listEl.querySelector === 'function'
+          ? listEl.querySelector('.order-detail-timeline-card')
+          : null;
+      if (existingCard && existingCard.getAttribute('data-order-sn') === orderSn) {
+        existingCard.outerHTML = renderOrderDetailTimelineCard(matched);
+      }
+
+      if (typeof window.showToast === 'function') {
+        if (Number(nextTimeline.eventsCount || 0) > 0) {
+          window.showToast(`✅ Đã cập nhật hành trình (${Number(nextTimeline.eventsCount)} mốc)`, 'success', 3500);
+        } else {
+          window.showToast('ℹ️ Đã kiểm tra ĐVVC — chưa có mốc hành trình mới', 'info', 3500);
+        }
+      }
+      return { ok: true, timeline: nextTimeline };
+    } catch (err) {
+      const msg = err?.message || 'Lỗi không xác định';
+      if (typeof window.showToast === 'function' && (!isDomBtn || isOrderDetailModalStillActive(orderSn))) {
+        window.showToast(`❌ Lỗi cập nhật hành trình: ${msg}`, 'error');
+      }
+      return { ok: false, error: msg };
+    } finally {
+      refreshingTimelineKeys.delete(lockKey);
+      if (isDomBtn && triggerEl.isConnected) {
+        triggerEl.disabled = false;
+        triggerEl.innerHTML = prevBtnHtml || '🔄 Cập nhật';
+      }
+    }
+  }
 
   function viewOrderDetail(orderId) {
     const orders = getActiveOrdersPool();
@@ -3101,6 +3370,7 @@
   window.openModalPrepareOrders = openModalPrepareOrders;
   window.openSingleOrderPrint = openSingleOrderPrint;
   window.viewOrderDetail = viewOrderDetail;
+  window.refreshOrderDetailTimeline = refreshOrderDetailTimeline;
   window.toggleOrderFinancePanel = toggleOrderFinancePanel;
   window.loadOrderFinanceDetail = loadOrderFinanceDetail;
   window.switchOrderFinanceTab = switchOrderFinanceTab;
@@ -3123,6 +3393,7 @@
     buildOrderShopNameMap,
     resolveOrderPresentation,
     getPartialPageSelectionSummary,
+    refreshOrderDetailTimeline,
   };
 
 })(typeof window !== 'undefined' ? window : globalThis);

@@ -21,7 +21,7 @@ import {
   validateAndNormalizeShopId,
 } from './tiktok-bridge.service.ts';
 
-export type TikTokRemoteCommandType = 'SYNC_CATALOG' | 'PUSH_STOCK' | 'VERIFY_SESSION' | 'SYNC_FINANCE';
+export type TikTokRemoteCommandType = 'SYNC_CATALOG' | 'PUSH_STOCK' | 'VERIFY_SESSION' | 'SYNC_FINANCE' | 'SYNC_ORDERS';
 export type TikTokRemoteCommandStatus =
   | 'QUEUED'
   | 'RUNNING'
@@ -47,6 +47,7 @@ export interface TikTokRemoteCommand {
   readonly restart?: boolean;
   readonly maxPages?: number;
   readonly limit?: number;
+  readonly orderSns?: ReadonlyArray<string>;
   readonly items?: ReadonlyArray<TikTokStockPushTarget>;
   readonly claimedBy?: string | null;
   readonly claimedAt?: number | null;
@@ -67,7 +68,7 @@ export const MAX_COMMANDS_PER_SHOP = 30;
 
 const COMMAND_ID_RE = /^\d{13,16}_[a-f0-9]{8,16}$/;
 const NUMERIC_ID_RE = /^\d{1,64}$/;
-const VALID_TYPES = new Set<TikTokRemoteCommandType>(['SYNC_CATALOG', 'PUSH_STOCK', 'VERIFY_SESSION', 'SYNC_FINANCE']);
+const VALID_TYPES = new Set<TikTokRemoteCommandType>(['SYNC_CATALOG', 'PUSH_STOCK', 'VERIFY_SESSION', 'SYNC_FINANCE', 'SYNC_ORDERS']);
 const VALID_TERMINAL_STATUSES = new Set<TikTokRemoteCommandStatus>(['COMPLETED', 'FAILED', 'REAUTH_REQUIRED']);
 
 export class TikTokRemoteQueueError extends Error {
@@ -183,6 +184,10 @@ function sanitizeResultSummary(raw: unknown): Record<string, unknown> | null {
     'unsettledSkippedCount',
     'pendingEstimatesCount',
     'skippedMissingOrderCount',
+    'verifiedOrdersCount',
+    'syncedOrdersCount',
+    'timelinesRefreshedCount',
+    'timelinesUpdatedCount',
   ]) {
     const val = src[key];
     if (typeof val === 'number' && Number.isFinite(val)) {
@@ -558,6 +563,7 @@ export class TikTokRemoteQueueService {
       readonly restart?: boolean;
       readonly maxPages?: number;
       readonly limit?: number;
+      readonly orderSns?: ReadonlyArray<string>;
       readonly items?: ReadonlyArray<TikTokStockPushTarget>;
       readonly now?: number;
     }
@@ -583,6 +589,32 @@ export class TikTokRemoteQueueService {
       validatedItems = validateStockItems(params.items ?? []);
     }
 
+    let cleanOrderSns: ReadonlyArray<string> | undefined;
+    if (params.orderSns !== undefined) {
+      if (params.type !== 'SYNC_ORDERS') {
+        throw new TikTokRemoteQueueError('INVALID_COMMAND_OPTIONS', 400, 'orderSns is only supported on SYNC_ORDERS commands.');
+      }
+      if (!Array.isArray(params.orderSns)) {
+        throw new TikTokRemoteQueueError('INVALID_COMMAND_OPTIONS', 400, 'orderSns must be an array of 1 to 5 order IDs.');
+      }
+      const dedupedOrderSns: string[] = [];
+      const seenOrderSns = new Set<string>();
+      for (const rawSn of params.orderSns) {
+        const cleanSn = typeof rawSn === 'string' ? rawSn.trim() : '';
+        if (!/^[A-Za-z0-9_-]{6,64}$/.test(cleanSn)) {
+          throw new TikTokRemoteQueueError('INVALID_COMMAND_OPTIONS', 400, 'Each orderSns entry must be 6..64 chars [A-Za-z0-9_-].');
+        }
+        if (!seenOrderSns.has(cleanSn)) {
+          seenOrderSns.add(cleanSn);
+          dedupedOrderSns.push(cleanSn);
+        }
+      }
+      if (dedupedOrderSns.length === 0 || dedupedOrderSns.length > 5) {
+        throw new TikTokRemoteQueueError('INVALID_COMMAND_OPTIONS', 400, 'orderSns for SYNC_ORDERS must contain between 1 and 5 order IDs.');
+      }
+      cleanOrderSns = dedupedOrderSns;
+    }
+
     let cleanMaxPages: number | undefined;
     if (params.type === 'SYNC_CATALOG' && params.maxPages !== undefined) {
       const n = Number(params.maxPages);
@@ -590,10 +622,20 @@ export class TikTokRemoteQueueService {
         throw new TikTokRemoteQueueError('INVALID_COMMAND_OPTIONS', 400, 'maxPages must be an integer between 1 and 10.');
       }
       cleanMaxPages = n;
+    } else if (params.type === 'SYNC_ORDERS') {
+      if (params.maxPages !== undefined) {
+        const n = Number(params.maxPages);
+        if (!Number.isInteger(n) || n < 1 || n > 3) {
+          throw new TikTokRemoteQueueError('INVALID_COMMAND_OPTIONS', 400, 'maxPages for SYNC_ORDERS must be an integer between 1 and 3.');
+        }
+        cleanMaxPages = n;
+      } else {
+        cleanMaxPages = 2;
+      }
     }
 
     let cleanFinanceLimit: number | undefined;
-    if (params.type === 'SYNC_FINANCE') {
+    if (params.type === 'SYNC_FINANCE' || params.type === 'SYNC_ORDERS') {
       if (params.limit !== undefined) {
         const n = Number(params.limit);
         if (!Number.isInteger(n) || n < 1 || n > 50) {
@@ -606,10 +648,21 @@ export class TikTokRemoteQueueService {
     }
 
     // Deduplicate active commands cleanly
-    if (params.type === 'SYNC_CATALOG' || params.type === 'VERIFY_SESSION' || params.type === 'SYNC_FINANCE') {
-      const existing = entries.find(
-        (e) => e.command.type === params.type && (e.command.status === 'QUEUED' || e.command.status === 'RUNNING')
-      );
+    if (
+      params.type === 'SYNC_CATALOG' ||
+      params.type === 'VERIFY_SESSION' ||
+      params.type === 'SYNC_FINANCE' ||
+      params.type === 'SYNC_ORDERS'
+    ) {
+      const existing = entries.find((e) => {
+        if (e.command.type !== params.type) return false;
+        if (e.command.status !== 'QUEUED' && e.command.status !== 'RUNNING') return false;
+        if (params.type === 'SYNC_ORDERS' && cleanOrderSns && cleanOrderSns.length > 0) {
+          const existingSns = new Set(Array.isArray(e.command.orderSns) ? e.command.orderSns : []);
+          return cleanOrderSns.every((sn) => existingSns.has(sn));
+        }
+        return true;
+      });
       if (existing) {
         return { command: existing.command, deduplicated: true };
       }
@@ -635,6 +688,13 @@ export class TikTokRemoteQueueService {
       requestedBy: sanitizeSafeText(params.requestedBy, 'staff', 64),
       requestedFrom: sanitizeSafeText(params.requestedFrom, 'web', 48),
       ...(params.type === 'SYNC_CATALOG' ? { restart: Boolean(params.restart), ...(cleanMaxPages ? { maxPages: cleanMaxPages } : {}) } : {}),
+      ...(params.type === 'SYNC_ORDERS'
+        ? {
+            ...(cleanMaxPages ? { maxPages: cleanMaxPages } : {}),
+            ...(cleanFinanceLimit ? { limit: cleanFinanceLimit } : {}),
+            ...(cleanOrderSns && cleanOrderSns.length > 0 ? { orderSns: cleanOrderSns } : {}),
+          }
+        : {}),
       ...(params.type === 'SYNC_FINANCE' && cleanFinanceLimit ? { limit: cleanFinanceLimit } : {}),
       ...(params.type === 'PUSH_STOCK' && validatedItems ? { items: validatedItems } : {}),
       claimedBy: null,

@@ -10,6 +10,7 @@
 import type { ConnectorRegistry } from '../../core/connector-registry.ts';
 import {
   resolveQuotaStatus,
+  resolveCronDeferral,
   type D1QuotaEnvLike,
   type D1QuotaLevel,
 } from '../../core/d1-quota-guard.ts';
@@ -17,6 +18,7 @@ import { ShopCredentialsService, type ShopRecord } from '../auth/shop-credential
 import type { FinanceSyncService } from '../channels/finance-sync.service.ts';
 import { TokenManagerService } from '../auth/token-manager.service.ts';
 import { WebhookIngestionService } from '../channels/webhook-ingestion.service.ts';
+import type { OrderLogisticsTimelineService } from '../orders/order-logistics-timeline.service.ts';
 import { sanitizeTrackingNumber } from '../orders/order-metadata.util.ts';
 
 export interface ShopReconcileOutcome {
@@ -32,6 +34,8 @@ export interface ShopReconcileOutcome {
   readonly ordersFailedCount?: number;
   readonly financeSyncedCount?: number;
   readonly financeEstimatesCount?: number;
+  readonly timelinesRefreshedCount?: number;
+  readonly timelinesUpdatedCount?: number;
   readonly status: 'OK' | 'SKIPPED' | 'ERROR';
   readonly error?: string;
 }
@@ -48,6 +52,8 @@ export interface CronReconciliationReport {
   readonly totalOrdersConflictSkipped?: number;
   readonly totalFinanceSynced?: number;
   readonly totalFinanceEstimates?: number;
+  readonly totalTimelinesRefreshed?: number;
+  readonly totalTimelinesUpdated?: number;
   readonly deduplicatedSingleFlight?: boolean;
   readonly skippedByQuotaGuard?: boolean;
   readonly quotaLevel?: D1QuotaLevel;
@@ -57,6 +63,9 @@ export interface CronReconciliationReport {
 }
 
 const DEFAULT_CATCHUP_WINDOW_MS = 24 * 60 * 60 * 1000; // 24 hours rolling catch-up
+const DEFAULT_TIMELINE_LOOKBACK_MS = 30 * 24 * 60 * 60 * 1000;
+const DEFAULT_TIMELINE_LIMIT_PER_SHOP = 4;
+const DEFAULT_MAX_TIMELINES_PER_CYCLE = 12;
 
 export class CronReconcilerService {
   private readonly webhookService: WebhookIngestionService;
@@ -80,9 +89,13 @@ export class CronReconcilerService {
     readonly quotaEnv?: D1QuotaEnvLike;
     readonly financeSyncService?: FinanceSyncService;
     readonly credentialsService?: ShopCredentialsService;
+    readonly orderLogisticsTimelineService?: OrderLogisticsTimelineService;
+    readonly timelineLimitPerShop?: number;
+    readonly maxTimelinesPerCycle?: number;
   }): Promise<CronReconciliationReport> {
     const quotaStatus = await resolveQuotaStatus(params.quotaEnv ?? {});
-    if (!quotaStatus.canExecute('standard')) {
+    const cronDeferral = resolveCronDeferral(quotaStatus);
+    if (!quotaStatus.canExecute('standard') || cronDeferral.skipAll) {
       const nowIso = new Date().toISOString();
       return {
         cronExpression: params.cronExpression ?? '*/10 * * * *',
@@ -105,7 +118,7 @@ export class CronReconcilerService {
       };
     }
 
-    const cycleTask = this.executeCycleInternal(params);
+    const cycleTask = this.executeCycleInternal(params, cronDeferral);
     this.activeCyclePromise = cycleTask;
     try {
       return await cycleTask;
@@ -114,16 +127,22 @@ export class CronReconcilerService {
     }
   }
 
-  private async executeCycleInternal(params: {
-    readonly db: D1Database;
-    readonly bucket: R2Bucket;
-    readonly registry: ConnectorRegistry;
-    readonly masterEncryptionKey: string;
-    readonly cronExpression?: string;
-    readonly catchupWindowMs?: number;
-    readonly financeSyncService?: FinanceSyncService;
-    readonly credentialsService?: ShopCredentialsService;
-  }): Promise<CronReconciliationReport> {
+  private async executeCycleInternal(
+    params: {
+      readonly db: D1Database;
+      readonly bucket: R2Bucket;
+      readonly registry: ConnectorRegistry;
+      readonly masterEncryptionKey: string;
+      readonly cronExpression?: string;
+      readonly catchupWindowMs?: number;
+      readonly financeSyncService?: FinanceSyncService;
+      readonly credentialsService?: ShopCredentialsService;
+      readonly orderLogisticsTimelineService?: OrderLogisticsTimelineService;
+      readonly timelineLimitPerShop?: number;
+      readonly maxTimelinesPerCycle?: number;
+    },
+    cronDeferral: ReturnType<typeof resolveCronDeferral>
+  ): Promise<CronReconciliationReport> {
     const startedAt = Date.now();
     const tokenManager = new TokenManagerService(params.masterEncryptionKey);
     const catchupMs = params.catchupWindowMs ?? DEFAULT_CATCHUP_WINDOW_MS;
@@ -142,7 +161,17 @@ export class CronReconcilerService {
     let totalOrdersConflictSkipped = 0;
     let totalFinanceSynced = 0;
     let totalFinanceEstimates = 0;
+    let totalTimelinesRefreshed = 0;
+    let totalTimelinesUpdated = 0;
     let errorCount = 0;
+    const timelineLimitPerShop = Math.min(
+      25,
+      Math.max(1, Math.trunc(params.timelineLimitPerShop ?? DEFAULT_TIMELINE_LIMIT_PER_SHOP))
+    );
+    const maxTimelinesPerCycle = Math.min(
+      50,
+      Math.max(1, Math.trunc(params.maxTimelinesPerCycle ?? DEFAULT_MAX_TIMELINES_PER_CYCLE))
+    );
 
     for (const shop of activeShops) {
       if (!params.registry.has(shop.channel)) {
@@ -366,6 +395,42 @@ export class CronReconcilerService {
           }
         }
 
+        let timelinesRefreshedForShop = 0;
+        let timelinesUpdatedForShop = 0;
+        const lowerChannel = String(shop.channel || '').toLowerCase();
+        const remainingTimelineBudget = maxTimelinesPerCycle - totalTimelinesRefreshed;
+        if (
+          !cronDeferral.skipAll &&
+          cronDeferral.deferred.length === 0 &&
+          params.orderLogisticsTimelineService &&
+          remainingTimelineBudget > 0 &&
+          shop.sync_orders === 1 &&
+          (lowerChannel === 'shopee' || lowerChannel === 'lazada') &&
+          (shop.environment || 'live').toLowerCase() !== 'test'
+        ) {
+          try {
+            const tlConnector = params.registry.resolve(shop.channel);
+            const shopTimelineLimit = Math.min(timelineLimitPerShop, remainingTimelineBudget);
+            const tlRes = await params.orderLogisticsTimelineService.reconcileTimelines(params.db, {
+              shopId: shop.shop_id,
+              channel: lowerChannel,
+              connector: tlConnector,
+              authContext: authCtx,
+              limit: shopTimelineLimit,
+              lookbackWindowMs: DEFAULT_TIMELINE_LOOKBACK_MS,
+              dryRun: false,
+              forceRefresh: false,
+              nowMs: Date.now(),
+            });
+            timelinesRefreshedForShop = Number(tlRes.refreshedCount || 0);
+            timelinesUpdatedForShop = Number(tlRes.updatedCount || 0);
+            totalTimelinesRefreshed += timelinesRefreshedForShop;
+            totalTimelinesUpdated += timelinesUpdatedForShop;
+          } catch {
+            // Non-fatal: cron order reconciliation stays resilient if logistics timeline lookup transiently fails or 0012 is pending
+          }
+        }
+
         outcomes.push({
           channel: shop.channel,
           shopId: shop.shop_id,
@@ -381,6 +446,12 @@ export class CronReconcilerService {
             ? {
                 financeSyncedCount: financeSyncedForShop,
                 financeEstimatesCount: financeEstimatesForShop,
+              }
+            : {}),
+          ...(params.orderLogisticsTimelineService
+            ? {
+                timelinesRefreshedCount: timelinesRefreshedForShop,
+                timelinesUpdatedCount: timelinesUpdatedForShop,
               }
             : {}),
           status: failedOrdersForShop > 0 ? 'ERROR' : 'OK',
@@ -433,7 +504,7 @@ export class CronReconcilerService {
       .bind(
         `aud_cron_${finishedAt}_${crypto.randomUUID().slice(0, 8)}`,
         cronExpr,
-        `Processed ${activeShops.length} active shops, synced ${totalOrdersSynced} orders, skippedUnchanged=${totalOrdersSkippedUnchanged}, skippedStale=${totalOrdersSkippedStale}, skippedMissingTs=${totalOrdersSkippedMissingTimestamp}, conflicts=${totalOrdersConflictSkipped}, errors=${errorCount}`,
+        `Processed ${activeShops.length} active shops, synced ${totalOrdersSynced} orders, skippedUnchanged=${totalOrdersSkippedUnchanged}, skippedStale=${totalOrdersSkippedStale}, skippedMissingTs=${totalOrdersSkippedMissingTimestamp}, conflicts=${totalOrdersConflictSkipped}, timelinesRefreshed=${totalTimelinesRefreshed}, timelinesUpdated=${totalTimelinesUpdated}, errors=${errorCount}`,
         finishedAt
       )
       .run();
@@ -449,6 +520,7 @@ export class CronReconcilerService {
       totalOrdersSkippedMissingTimestamp,
       totalOrdersConflictSkipped,
       ...(params.financeSyncService ? { totalFinanceSynced, totalFinanceEstimates } : {}),
+      ...(params.orderLogisticsTimelineService ? { totalTimelinesRefreshed, totalTimelinesUpdated } : {}),
       deduplicatedSingleFlight: false,
       errorCount,
       outcomes,

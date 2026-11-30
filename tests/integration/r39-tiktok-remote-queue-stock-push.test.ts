@@ -1578,4 +1578,457 @@ describe('R39 Inventory Slice 1D — TikTok Remote Queue, Outbound Stock Push & 
       raw.close();
     }
   });
+
+  it('Slice 2 ĐH-2: SYNC_ORDERS remote command RBAC, 15m enableAutoOrders cooldown, and /orders-batch attestation + timeline ingest', async () => {
+    const raw = buildDb();
+    try {
+      const now = Date.now();
+      seedShopAndCatalogRecipes(raw, now);
+      const d1 = createD1(raw);
+      const r2 = createR2();
+      const env: any = {
+        DB: d1,
+        BUCKET: r2.bucket,
+        OMIHUB_JWT_SECRET: JWT_SECRET,
+        OMIHUB_MASTER_ENCRYPTION_KEY: MASTER_KEY,
+        TIKTOK_BRIDGE_SECRET: BRIDGE_SECRET,
+        TIKTOK_CATALOG_BRIDGE_SECRET: CATALOG_SECRET,
+      };
+
+      const opJwt = await issueStaffJwt('OPERATOR', ['*']);
+      const packerJwt = await issueStaffJwt('PACKER', ['*']);
+
+      // 1. PACKER cannot enqueue SYNC_ORDERS (403); OPERATOR can (201)
+      const denyRes = await app.fetch(
+        new Request('https://omihub.test/api/v1/channels/tiktok/bridge/commands', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${packerJwt}` },
+          body: JSON.stringify({ shopId: SHOP_ID, type: 'SYNC_ORDERS' }),
+        }),
+        env
+      );
+      assert.equal(denyRes.status, 403);
+
+      const enqueueRes = await app.fetch(
+        new Request('https://omihub.test/api/v1/channels/tiktok/bridge/commands', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${opJwt}` },
+          body: JSON.stringify({ shopId: SHOP_ID, type: 'SYNC_ORDERS', maxPages: 2, limit: 15, orderSns: ['577112233445566778'] }),
+        }),
+        env
+      );
+      assert.equal(enqueueRes.status, 201);
+      const enqueueJson = (await enqueueRes.json()) as any;
+      assert.equal(enqueueJson.data.command.type, 'SYNC_ORDERS');
+      assert.deepEqual(enqueueJson.data.command.orderSns, ['577112233445566778']);
+
+      // Reject >5 orderSns with 400
+      const tooManyRes = await app.fetch(
+        new Request('https://omihub.test/api/v1/channels/tiktok/bridge/commands', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${opJwt}` },
+          body: JSON.stringify({
+            shopId: SHOP_ID,
+            type: 'SYNC_ORDERS',
+            orderSns: ['5771100001', '5771100002', '5771100003', '5771100004', '5771100005', '5771100006'],
+          }),
+        }),
+        env
+      );
+      assert.equal(tooManyRes.status, 400);
+
+      // Cancel active command before testing auto-enqueue via poll
+      raw.prepare("DELETE FROM system_auth_settings WHERE key LIKE 'tiktok_cmd::%'").run();
+
+      // Seed an older unsynced TikTok order AND active backoff for target order to prove /orders-batch uses observed orderSns + forceRefresh
+      raw.exec(`
+        INSERT INTO orders (id, shop_id, order_sn, channel, status, warehouse_status, total_amount, currency, tracking_number, shipping_carrier, created_at, updated_at)
+        VALUES ('ord_tt_old_backlog', '${SHOP_ID}', '577112233445500001', 'tiktok', 'SHIPPED', 'DA_XUAT_KHO', 55000, 'VND', 'JT000001', 'J&T Express', ${now - 86400_000}, ${now - 86400_000}),
+               ('ord_tt_backoff_target', '${SHOP_ID}', '577112233445566778', 'tiktok', 'SHIPPED', 'DA_XUAT_KHO', 99000, 'VND', 'JT8899776655', 'J&T Express', ${now - 3600_000}, ${now - 120_000});
+        INSERT INTO order_logistics_timelines (
+          id, order_id, channel, shop_id, order_sn, tracking_number, shipping_carrier, source_endpoint, sync_status,
+          latest_event_time_ms, latest_event_title, latest_event_description, latest_event_location,
+          events_json, events_count, is_terminal, last_synced_at, next_retry_after,
+          consecutive_errors, last_error, updated_at
+        ) VALUES (
+          'tl_tt_backoff', 'ord_tt_backoff_target', 'tiktok', '${SHOP_ID}', '577112233445566778', 'JT8899776655', 'J&T Express', '/api/v1/fulfillment/logistic_detail/list', 'STALE',
+          0, '', '', '',
+          '[]', 0, 0, ${now - 120_000}, ${now + 600_000},
+          1, 'Transient', ${now - 120_000}
+        );
+      `);
+
+      const rawOrders = [
+        {
+          orderId: '577112233445566778',
+          createTimeRaw: String(Math.floor((now - 3600_000) / 1000)),
+          updateTimeRaw: String(Math.floor((now - 120_000) / 1000)),
+          lineStatuses: [{ orderLineId: 'ol_1', mainOrderStatus: 102, mainSubOrderStatus: 305, skuDisplayStatus: 121 }],
+          fulfillmentStatuses: [15000],
+          packageStatuses: [15000],
+          items: [
+            {
+              skuId: '1731432131200256807',
+              productId: '1729981965804145447',
+              sellerSku: 'SKU-SINGLE-A',
+              productName: 'San pham don A',
+              skuName: 'Mac dinh',
+              quantity: 1,
+              itemPriceValue: '99000',
+              itemTotalValue: '99000',
+              currency: 'VND',
+            },
+          ],
+          trackingNumbers: ['JT8899776655'],
+          deliveryPackages: [
+            { fulfillUnitId: 'fu_1', trackingNumber: 'JT8899776655', shippingCarrier: 'J&T Express', packageSubStatus: 15000 },
+          ],
+          shippingCarrier: 'J&T Express',
+          packageIds: ['fu_1'],
+          statusComplete: true,
+          warnings: [],
+        },
+      ];
+      const pageObj: any = {
+        source: 'TIKTOK_SELLER_CENTER_PRIVATE_ENDPOINT',
+        sellerId: SHOP_ID,
+        endpoint: TIKTOK_SELLER_ORDER_LIST,
+        totalCount: 1,
+        pageCount: 1,
+        hasMore: false,
+        nextCursorToken: null,
+        orders: rawOrders,
+      };
+      const identity = { sellerId: SHOP_ID, region: 'VN', shopName: 'Shop Huy Van', isVisible: true };
+      const orderAtt = buildSellerCenterEndpointAttestation({
+        identity,
+        page: pageObj,
+        verifiedAtEpochMs: now,
+        nonce: `ord_${randomBytes(12).toString('hex')}`,
+      });
+
+      // 2. Poll with enableAutoOrders=true + attestation claims SYNC_ORDERS
+      const att0 = makeSellerAttestation(SHOP_ID, 'Shop Huy Van', now);
+      const poll1 = signCollectorHeaders(CATALOG_SECRET, {
+        shopId: SHOP_ID,
+        hostLabel: 'TEST_PC',
+        enableAutoOrders: true,
+        sellerCenterEndpointAttestation: att0.attestation,
+      });
+      const pollRes1 = await app.fetch(
+        new Request('https://omihub.test/api/internal/tiktok-bridge/commands/poll', {
+          method: 'POST',
+          headers: poll1.headers,
+          body: poll1.rawBody,
+        }),
+        env
+      );
+      assert.equal(pollRes1.status, 200);
+      const pollJson1 = (await pollRes1.json()) as any;
+      assert.equal(pollJson1.data.command.type, 'SYNC_ORDERS');
+      const runningCmdId = pollJson1.data.command.id;
+
+      // 3. Reject wrong commandId on /orders-batch (409)
+      const wrongBatch = signCollectorHeaders(CATALOG_SECRET, {
+        shopId: SHOP_ID,
+        commandId: '1700000000000_deadbeef',
+        rawPage: pageObj,
+        sellerCenterEndpointAttestation: orderAtt,
+      });
+      const wrongRes = await app.fetch(
+        new Request('https://omihub.test/api/internal/tiktok-bridge/orders-batch', {
+          method: 'POST',
+          headers: wrongBatch.headers,
+          body: wrongBatch.rawBody,
+        }),
+        env
+      );
+      assert.equal(wrongRes.status, 409);
+
+      // 4. Valid /orders-batch ingests order + logistics timeline
+      const okBatch = signCollectorHeaders(CATALOG_SECRET, {
+        shopId: SHOP_ID,
+        commandId: runningCmdId,
+        rawPage: pageObj,
+        sellerCenterEndpointAttestation: orderAtt,
+        rawSellerCenterLogisticDetails: [
+          {
+            mainOrderId: '577112233445566778',
+            observed: true,
+            payload: {
+              code: 0,
+              data: {
+                package_list: [
+                  {
+                    main_order_id: '577112233445566778',
+                    package_id: 'fu_1',
+                    tracking_no: 'JT8899776655',
+                    logistic_supplier: { supplier_id: 'jt_vn', supplier_name: 'J&T Express' },
+                    logistic_detail: {
+                      track_list: [
+                        {
+                          time: Math.floor((now - 30_000) / 1000),
+                          title: 'Đã lấy hàng',
+                          content: 'Buu cuc HCM da lay hang',
+                          track_status: 2,
+                        },
+                      ],
+                    },
+                  },
+                ],
+              },
+            },
+          },
+        ],
+      });
+      const okRes = await app.fetch(
+        new Request('https://omihub.test/api/internal/tiktok-bridge/orders-batch', {
+          method: 'POST',
+          headers: okBatch.headers,
+          body: okBatch.rawBody,
+        }),
+        env
+      );
+      assert.equal(okRes.status, 200);
+      const okJson = (await okRes.json()) as any;
+      assert.equal(okJson.data.syncedOrdersCount, 1);
+      assert.equal(okJson.data.timelinesUpdatedCount, 1);
+
+      const savedOrd = raw.prepare("SELECT order_sn, status, tracking_number FROM orders WHERE order_sn = '577112233445566778'").get() as any;
+      assert.equal(savedOrd.order_sn, '577112233445566778');
+      assert.equal(savedOrd.tracking_number, 'JT8899776655');
+
+      const savedTl = raw.prepare("SELECT sync_status, events_count FROM order_logistics_timelines WHERE order_sn = '577112233445566778'").get() as any;
+      assert.equal(savedTl.sync_status, 'OK');
+      assert.equal(savedTl.events_count, 1);
+
+      // 4b. Replaying same attestation nonce on /orders-batch MUST return 409 ATTESTATION_NONCE_REPLAYED
+      const replayBatch = signCollectorHeaders(CATALOG_SECRET, {
+        shopId: SHOP_ID,
+        commandId: runningCmdId,
+        rawPage: pageObj,
+        sellerCenterEndpointAttestation: orderAtt,
+      });
+      const replayRes = await app.fetch(
+        new Request('https://omihub.test/api/internal/tiktok-bridge/orders-batch', {
+          method: 'POST',
+          headers: replayBatch.headers,
+          body: replayBatch.rawBody,
+        }),
+        env
+      );
+      assert.equal(replayRes.status, 409);
+      const replayJson = (await replayRes.json()) as any;
+      assert.equal(replayJson.error.code, 'ATTESTATION_NONCE_REPLAYED');
+
+      // 5. Complete command with fresh attestation nonce and verify 15m enableAutoOrders cooldown
+      const completeAtt = buildSellerCenterEndpointAttestation({
+        identity,
+        page: pageObj,
+        verifiedAtEpochMs: Date.now(),
+        nonce: `cmp_${randomBytes(12).toString('hex')}`,
+      });
+      const compSigned = signCollectorHeaders(CATALOG_SECRET, {
+        shopId: SHOP_ID,
+        commandId: runningCmdId,
+        status: 'COMPLETED',
+        hostLabel: 'TEST_PC',
+        sellerCenterEndpointAttestation: completeAtt,
+        result: { syncedOrdersCount: 1, timelinesUpdatedCount: 1 },
+      });
+      const compRes = await app.fetch(
+        new Request('https://omihub.test/api/internal/tiktok-bridge/commands/complete', {
+          method: 'POST',
+          headers: compSigned.headers,
+          body: compSigned.rawBody,
+        }),
+        env
+      );
+      assert.equal(compRes.status, 200);
+
+      const poll2 = signCollectorHeaders(CATALOG_SECRET, {
+        shopId: SHOP_ID,
+        hostLabel: 'TEST_PC',
+        enableAutoOrders: true,
+      });
+      const pollRes2 = await app.fetch(
+        new Request('https://omihub.test/api/internal/tiktok-bridge/commands/poll', {
+          method: 'POST',
+          headers: poll2.headers,
+          body: poll2.rawBody,
+        }),
+        env
+      );
+      assert.equal(pollRes2.status, 200);
+      const pollJson2 = (await pollRes2.json()) as any;
+      assert.equal(pollJson2.data.command, null, '15-minute enableAutoOrders cooldown must prevent immediate re-enqueue');
+
+      // 6. Exercise real createTikTokLocalLauncher SYNC_ORDERS handler: cmd.orderSns priority, distinct completeAttestation nonce, and REAUTH_REQUIRED propagation
+      const observedLauncherDetailCalls: string[][] = [];
+      const observedBatchAttNonces: string[] = [];
+      const observedCompleteAttNonces: string[] = [];
+      let logisticErrorToThrow: { code: string; message: string } | null = null;
+      const syncProfilesRoot = mkdtempSync(path.join(os.tmpdir(), 'shv-dh2-orders-'));
+      const launcherFetcher = async (url: string, init: any) => {
+        const parsed = new URL(String(url));
+        if (parsed.pathname === '/api/internal/tiktok-bridge/orders-batch' && typeof init?.body === 'string') {
+          const parsedBody = JSON.parse(init.body);
+          if (parsedBody?.sellerCenterEndpointAttestation?.nonce) {
+            observedBatchAttNonces.push(parsedBody.sellerCenterEndpointAttestation.nonce);
+          }
+        }
+        if (parsed.pathname === '/api/internal/tiktok-bridge/commands/complete' && typeof init?.body === 'string') {
+          const parsedBody = JSON.parse(init.body);
+          if (parsedBody?.sellerCenterEndpointAttestation?.nonce) {
+            observedCompleteAttNonces.push(parsedBody.sellerCenterEndpointAttestation.nonce);
+          }
+        }
+        return app.fetch(
+          new Request(`https://omihub.test${parsed.pathname}${parsed.search}`, {
+            method: init?.method || 'POST',
+            headers: init?.headers,
+            body: init?.body,
+          }),
+          env
+        );
+      };
+      const syncLauncher = createTikTokLocalLauncher({
+        port: 0,
+        profilesRoot: syncProfilesRoot,
+        noDefaultDpapi: true,
+        catalogCollectorKey: CATALOG_SECRET,
+        hostLabel: 'TEST_PC_ORDERS',
+        apiBaseUrl: 'https://omihub.test',
+        enableRemotePoller: true,
+        pollIntervalMs: 600_000,
+        commandCompleteRetryDelayMs: 0,
+        chromeController: {
+          ensureShopChromeTab: async () => ({ targetId: 'tab_orders_1', cdpUrl: 'http://127.0.0.1:19521', launched: false, tabCount: 1 }),
+          focusShopTab: async () => {},
+        },
+        buildAttestation: async ({ shopId }: any) => {
+          const a = makeSellerAttestation(shopId, 'Shop Huy Van');
+          return { verified: true, sellerId: shopId, maskedAccountIdentity: a.maskedAccountIdentity, attestation: a.attestation };
+        },
+        readOrdersBounded: async ({ expectedShopId }: any) => ({
+          identity: { sellerId: expectedShopId, region: 'VN', shopName: 'Shop Huy Van', isVisible: true },
+          sellerReportedTotalCount: 2,
+          hasMore: false,
+          orders: [
+            {
+              ...rawOrders[0],
+              orderId: '577112233445599001',
+              trackingNumbers: ['JT990001'],
+              deliveryPackages: [{ fulfillUnitId: 'fu_a', trackingNumber: 'JT990001', shippingCarrier: 'J&T Express', packageSubStatus: 15000 }],
+              packageIds: ['fu_a'],
+            },
+            {
+              ...rawOrders[0],
+              orderId: '577112233445599002',
+              trackingNumbers: ['JT990002'],
+              deliveryPackages: [{ fulfillUnitId: 'fu_b', trackingNumber: 'JT990002', shippingCarrier: 'J&T Express', packageSubStatus: 15000 }],
+              packageIds: ['fu_b'],
+            },
+          ],
+        }),
+        readLogisticDetailsBounded: async ({ orderIds }: any) => {
+          observedLauncherDetailCalls.push([...orderIds]);
+          if (logisticErrorToThrow) {
+            const e: any = new Error(logisticErrorToThrow.message);
+            e.code = logisticErrorToThrow.code;
+            throw e;
+          }
+          return {
+            details: [
+              {
+                mainOrderId: '577112233445599002',
+                observed: true,
+                payload: {
+                  code: 0,
+                  data: {
+                    package_list: [
+                      {
+                        main_order_id: '577112233445599002',
+                        package_id: 'fu_b',
+                        tracking_no: 'JT990002',
+                        logistic_supplier: { supplier_id: 'jt_vn', supplier_name: 'J&T Express' },
+                        logistic_detail: {
+                          track_list: [{ time: Math.floor((Date.now() - 20_000) / 1000), title: 'Đang giao', content: 'Đang giao bưu cục B', track_status: 2 }],
+                        },
+                      },
+                    ],
+                  },
+                },
+              },
+            ],
+          };
+        },
+        catalogFetcher: launcherFetcher,
+        ordersFetcher: launcherFetcher,
+      });
+      syncLauncher.registry.ensureEntry(SHOP_ID, 'Shop Huy Van');
+      await syncLauncher.listen();
+      try {
+        const enqTargeted = (await (
+          await app.fetch(
+            new Request('https://omihub.test/api/v1/channels/tiktok/bridge/commands', {
+              method: 'POST',
+              headers: { Authorization: `Bearer ${opJwt}`, 'Content-Type': 'application/json' },
+              body: JSON.stringify({ shopId: SHOP_ID, type: 'SYNC_ORDERS', orderSns: ['577112233445599002'], maxPages: 1, limit: 10 }),
+            }),
+            env
+          )
+        ).json()) as any;
+        const tickRes = await syncLauncher.runRemotePollerTick();
+        assert.equal(tickRes.processed, 1);
+        const doneTargeted = (await (
+          await app.fetch(
+            new Request(`https://omihub.test/api/v1/channels/tiktok/bridge/commands/${enqTargeted.data.command.id}?shopId=${SHOP_ID}`, {
+              headers: { Authorization: `Bearer ${opJwt}` },
+            }),
+            env
+          )
+        ).json()) as any;
+        assert.equal(doneTargeted.data.command.status, 'COMPLETED');
+        assert.equal(observedLauncherDetailCalls[0][0], '577112233445599002', 'Requested cmd.orderSns must be queried FIRST');
+        assert.equal(observedBatchAttNonces.length, 1);
+        assert.equal(observedCompleteAttNonces.length, 1);
+        assert.notEqual(observedBatchAttNonces[0], observedCompleteAttNonces[0], '/commands/complete must use a distinct nonce from /orders-batch');
+
+        // Verify SELLER_IDENTITY_MISMATCH and LOGIN_REDIRECT propagate -> REAUTH_REQUIRED (never swallowed as COMPLETED/FAILED)
+        for (const errCase of [
+          { code: 'SELLER_IDENTITY_MISMATCH', message: 'Seller shop mismatch' },
+          { code: 'LOGIN_REDIRECT', message: 'Redirected to Seller Center login' },
+        ]) {
+          logisticErrorToThrow = errCase;
+          const enqReauth = (await (
+            await app.fetch(
+              new Request('https://omihub.test/api/v1/channels/tiktok/bridge/commands', {
+                method: 'POST',
+                headers: { Authorization: `Bearer ${opJwt}`, 'Content-Type': 'application/json' },
+                body: JSON.stringify({ shopId: SHOP_ID, type: 'SYNC_ORDERS', orderSns: ['577112233445599002'], maxPages: 1, limit: 10 }),
+              }),
+              env
+            )
+          ).json()) as any;
+          await syncLauncher.runRemotePollerTick();
+          const doneReauth = (await (
+            await app.fetch(
+              new Request(`https://omihub.test/api/v1/channels/tiktok/bridge/commands/${enqReauth.data.command.id}?shopId=${SHOP_ID}`, {
+                headers: { Authorization: `Bearer ${opJwt}` },
+              }),
+              env
+            )
+          ).json()) as any;
+          assert.equal(doneReauth.data.command.status, 'REAUTH_REQUIRED', `${errCase.code} must transition command to REAUTH_REQUIRED`);
+          assert.equal(doneReauth.data.command.errorCode, errCase.code);
+        }
+      } finally {
+        await syncLauncher.close();
+        rmSync(syncProfilesRoot, { recursive: true, force: true });
+      }
+    } finally {
+      raw.close();
+    }
+  });
 });

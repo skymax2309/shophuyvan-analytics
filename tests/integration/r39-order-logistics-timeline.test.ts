@@ -66,15 +66,24 @@ describe('R39 Order Logistics Timeline Integration Suite', () => {
     const now = Date.now();
     sqlite.exec(`
       INSERT INTO shops (id, channel, shop_id, shop_name, auth_status, created_at, updated_at)
-      VALUES ('s_tt', 'tiktok', '${TIKTOK_SHOP}', 'TT Pre0012', 'ACTIVE', ${now}, ${now});
+      VALUES ('s_tt', 'tiktok', '${TIKTOK_SHOP}', 'TT Pre0012', 'ACTIVE', ${now}, ${now}),
+             ('s_sp_pre', 'shopee', '${SHOPEE_SHOP}', 'SP Pre0012', 'ACTIVE', ${now}, ${now});
       INSERT INTO orders (
         id, shop_id, order_sn, channel, status, warehouse_status, total_amount, currency,
         tracking_number, shipping_carrier, created_at, updated_at
       ) VALUES (
         'ord_pre_1', '${TIKTOK_SHOP}', 'TT-PRE-0012', 'tiktok', 'SHIPPED', 'CHO_GIAO_HANG',
         125000, 'VND', '860499112233', 'J&T Express', ${now}, ${now}
+      ), (
+        'ord_pre_2', '${SHOPEE_SHOP}', 'SP-PRE-0012', 'shopee', 'SHIPPED', 'DA_XUAT_KHO',
+        155000, 'VND', 'SPXPRE0012', 'SPX Express', ${now}, ${now}
       );
     `);
+    const encPartnerKey = await encryptSecret('partner-key-32-chars-minimum-sec', MASTER_KEY);
+    const encAccessTok = await encryptSecret('access-tok-32-chars-minimum-sec', MASTER_KEY);
+    sqlite.prepare(
+      "UPDATE shops SET partner_id = '2032909', partner_key = ?, access_token = ?, refresh_token = ?, token_expire_at = ? WHERE shop_id = ?"
+    ).run(encPartnerKey, encAccessTok, encAccessTok, now + 3600_000, SHOPEE_SHOP);
 
     const env = createEnv(sqlite);
     const adminToken = await issueToken('ADMIN', ['*']);
@@ -100,11 +109,23 @@ describe('R39 Order Logistics Timeline Integration Suite', () => {
     assert.equal(detailJson.data.schemaMigrationPending, true);
     assert.equal(detailJson.data.timeline.syncStatus, 'SCHEMA_PENDING');
 
-    const writeRes = await app.fetch(
+    const ttWriteBlockedRes = await app.fetch(
       new Request('https://omihub.api/api/v1/orders/reconcile-logistics-timeline', {
         method: 'POST',
         headers: { Authorization: `Bearer ${adminToken}`, 'Content-Type': 'application/json' },
         body: JSON.stringify({ shopId: TIKTOK_SHOP, channel: 'tiktok', dryRun: false, orderSns: ['TT-PRE-0012'] }),
+      }),
+      env as any
+    );
+    assert.equal(ttWriteBlockedRes.status, 403);
+    const ttBlockedJson = (await ttWriteBlockedRes.json()) as any;
+    assert.equal(ttBlockedJson.error.code, 'TIKTOK_COLLECTOR_BRIDGE_REQUIRED');
+
+    const writeRes = await app.fetch(
+      new Request('https://omihub.api/api/v1/orders/reconcile-logistics-timeline', {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${adminToken}`, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ shopId: SHOPEE_SHOP, channel: 'shopee', dryRun: false, orderSns: ['SP-PRE-0012'] }),
       }),
       env as any
     );
@@ -230,7 +251,7 @@ describe('R39 Order Logistics Timeline Integration Suite', () => {
     });
     const env = createEnv(sqlite);
     const adminToken = await issueToken('ADMIN', ['*']);
-    const ttHttpSync = await app.fetch(
+    const ttHttpBlockedSync = await app.fetch(
       new Request('https://omihub.api/api/v1/orders/reconcile-logistics-timeline', {
         method: 'POST',
         headers: { Authorization: `Bearer ${adminToken}`, 'Content-Type': 'application/json' },
@@ -268,9 +289,44 @@ describe('R39 Order Logistics Timeline Integration Suite', () => {
       }),
       env as any
     );
-    assert.equal(ttHttpSync.status, 200);
-    const ttSyncJson = (await ttHttpSync.json()) as any;
-    assert.equal(ttSyncJson.data.updatedCount, 1);
+    assert.equal(ttHttpBlockedSync.status, 403, 'JWT route must block TikTok client-supplied timeline writes (HMAC bridge only)');
+    const ttBlockedJson = (await ttHttpBlockedSync.json()) as any;
+    assert.equal(ttBlockedJson.error.code, 'TIKTOK_COLLECTOR_BRIDGE_REQUIRED');
+
+    const ttSync = await svc.reconcileTimelines(createD1(sqlite), {
+      shopId: TIKTOK_SHOP,
+      channel: 'tiktok',
+      orderSns: ['581224100'],
+      dryRun: false,
+      forceRefresh: true,
+      sellerCenterAttestation: ttAttestation,
+      rawSellerCenterLogisticDetails: [
+        {
+          mainOrderId: '581224100',
+          payload: {
+            code: 0,
+            data: {
+              package_list: [
+                {
+                  main_order_id: '581224100',
+                  package_id: '115300100',
+                  tracking_no: '860499880100',
+                  logistic_supplier: { supplier_id: 'jt', supplier_name: 'J&T Express' },
+                  logistic_detail: {
+                    track_list: [
+                      { time: 1795483364, title: 'Đã rời trung tâm phân loại', content: 'Rời trung tâm Củ Chi.' },
+                      { time: 1795480000, title: 'Đã lấy hàng', content: 'Bưu tá đã lấy hàng.' },
+                    ],
+                  },
+                },
+              ],
+            },
+          },
+        },
+      ],
+      nowMs: now,
+    });
+    assert.equal(ttSync.updatedCount, 1);
 
     // Count SQL queries hitting order_logistics_timelines during listOrders -> MUST be <= 1 (0 N+1)
     let timelineSqlCount = 0;

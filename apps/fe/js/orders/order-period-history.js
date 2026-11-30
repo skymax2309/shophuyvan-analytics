@@ -29,7 +29,10 @@
     lastSummaryScopeKey: '',
     lastSummaryToken: '',
     lastPeriodMeta: null,
+    lastSilentRefreshAt: 0,
   };
+  var silentRefreshInFlight = false;
+  var silentRefreshBackoffUntil = 0;
 
   function esc(str) {
     if (str === undefined || str === null) return '';
@@ -484,7 +487,142 @@
       if (activeState.requestSeq === reqSeq) {
         activeState.loading = false;
       }
+      activeState.lastSilentRefreshAt = Date.now();
       if (window.OmiHubOrdersMobile && typeof window.OmiHubOrdersMobile.sync === 'function') {
+        window.OmiHubOrdersMobile.sync();
+      }
+    }
+  }
+
+  function isDomElementVisibleOpen(el) {
+    if (!el) return false;
+    var inlineDisp = el.style && el.style.display;
+    if (inlineDisp === 'flex' || inlineDisp === 'block') return true;
+    if (el.classList && typeof el.classList.contains === 'function' && (el.classList.contains('open') || el.classList.contains('is-open'))) {
+      return true;
+    }
+    if (inlineDisp !== 'none' && typeof window.getComputedStyle === 'function') {
+      var compDisp = window.getComputedStyle(el).display;
+      if (compDisp && compDisp !== 'none') return true;
+    }
+    return false;
+  }
+
+  function isBlockingOrderInteractionOpen() {
+    var modalIds = [
+      'modal-view-items',
+      'modal-prepare-orders',
+      'modal-print-shipping-label',
+      'modal-assign-picking',
+      'modal-thermal-barcode-config',
+      'modal-order-advanced-filter',
+    ];
+    if (typeof document.getElementById === 'function') {
+      for (var i = 0; i < modalIds.length; i++) {
+        if (isDomElementVisibleOpen(document.getElementById(modalIds[i]))) {
+          return true;
+        }
+      }
+    }
+    if (typeof document.querySelector === 'function') {
+      if (
+        document.querySelector(
+          '.shv-ord-sheet-backdrop.is-open, .shv-fin-sheet-backdrop.is-open, #shv-ord-filter-sheet.is-open, #shv-ord-actions-sheet.is-open, .shv-ord-sheet.open, #shv-ord-filter-sheet.open, #shv-ord-actions-sheet.open, .drawer-backdrop.active, .modal.open, .modal-overlay.open, .modal-backdrop.open'
+        )
+      ) {
+        return true;
+      }
+      var activeEl = document.activeElement;
+      if (activeEl && (activeEl.id === 'order-search-input' || activeEl.id === 'shv-ord-mob-search-input')) {
+        return true;
+      }
+    }
+    if (typeof document.querySelectorAll === 'function') {
+      var checked = document.querySelectorAll('.order-cb:checked, .shv-ord-mob-cb:checked');
+      if (checked && checked.length > 0) return true;
+    }
+    return false;
+  }
+
+  async function silentRefreshCurrentPeriod(options) {
+    var opts = options && typeof options === 'object' ? options : {};
+    var force = opts.force === true;
+    var minIntervalMs = typeof opts.minIntervalMs === 'number' && opts.minIntervalMs >= 0 ? opts.minIntervalMs : 90000;
+    if (activeState.scope !== 'current_month' || activeState.loadedPage !== INITIAL_AUTO_PAGES) {
+      return { ok: false, skipped: 'NOT_FIRST_CURRENT_MONTH_PAGE' };
+    }
+    if (activeState.loading || activeState.loadingMore || silentRefreshInFlight) {
+      return { ok: false, skipped: 'BUSY' };
+    }
+    var now = Date.now();
+    if (!force) {
+      if (document.body && typeof document.body.getAttribute === 'function') {
+        var activeView = document.body.getAttribute('data-active-view');
+        if (activeView && activeView !== 'view-order-list') {
+          return { ok: false, skipped: 'VIEW_INACTIVE' };
+        }
+      }
+      if (typeof document.visibilityState === 'string' && document.visibilityState !== 'visible') {
+        return { ok: false, skipped: 'HIDDEN' };
+      }
+      if (now < silentRefreshBackoffUntil) {
+        return { ok: false, skipped: 'BACKOFF' };
+      }
+      if (now - activeState.lastSilentRefreshAt < minIntervalMs) {
+        return { ok: false, skipped: 'COOLDOWN' };
+      }
+      if (isBlockingOrderInteractionOpen()) {
+        return { ok: false, skipped: 'INTERACTION_OPEN' };
+      }
+    }
+    var reqFn = requester();
+    if (!reqFn) return { ok: false, skipped: 'NO_REQUESTER' };
+
+    silentRefreshInFlight = true;
+    var startScope = activeState.scope;
+    var didUpdate = false;
+    try {
+      var res = await reqFn('GET', '/api/v1/orders', { query: getActiveQuery() });
+      var failedAt = Date.now();
+      if (res && (res.status === 429 || res.status === 401 || res.status === 507)) {
+        activeState.lastSilentRefreshAt = failedAt;
+        silentRefreshBackoffUntil = failedAt + 300000;
+        return { ok: false, skipped: 'HTTP_' + res.status };
+      }
+      if (!res || !res.ok || !res.json || !Array.isArray(res.json.data)) {
+        activeState.lastSilentRefreshAt = failedAt;
+        silentRefreshBackoffUntil = failedAt + 120000;
+        return { ok: false, skipped: res && res.status ? ('HTTP_' + res.status) : 'HTTP_ERROR' };
+      }
+      if (activeState.scope !== startScope || activeState.loading) {
+        return { ok: false, skipped: 'SCOPE_CHANGED' };
+      }
+      var orders = mergeOrdersByKey([], [res.json.data]);
+      if (!window.__OMIHUB_LIVE_STATE__) window.__OMIHUB_LIVE_STATE__ = {};
+      window.__OMIHUB_LIVE_STATE__.orders = orders;
+
+      var meta = res.json.meta || {};
+      syncPaginationFromMeta(meta, true, orders.length);
+      activeState.lastSilentRefreshAt = Date.now();
+
+      if (typeof window.renderOrdersTable === 'function') {
+        window.renderOrdersTable(orders);
+      }
+      if (typeof window.updateOrderTabCounters === 'function') {
+        window.updateOrderTabCounters(orders);
+      }
+      updateActivePeriodLabel(meta.period || activeState.lastPeriodMeta, orders.length, activeState.totalServer);
+      renderLoadMoreBar();
+      didUpdate = true;
+      return { ok: true, count: orders.length, updatedAt: activeState.lastSilentRefreshAt };
+    } catch (_) {
+      var errAt = Date.now();
+      activeState.lastSilentRefreshAt = errAt;
+      silentRefreshBackoffUntil = errAt + 120000;
+      return { ok: false, skipped: 'EXCEPTION' };
+    } finally {
+      silentRefreshInFlight = false;
+      if (didUpdate && window.OmiHubOrdersMobile && typeof window.OmiHubOrdersMobile.sync === 'function') {
         window.OmiHubOrdersMobile.sync();
       }
     }
@@ -880,8 +1018,27 @@
     invalidateSummaryCache: invalidateSummaryCache,
     getSummary: function () { return activeState.summary; },
     getLastPeriodMeta: function () { return activeState.lastPeriodMeta; },
+    silentRefreshCurrentPeriod: silentRefreshCurrentPeriod,
+    getLastSyncAt: function () { return activeState.lastSilentRefreshAt || 0; },
     toggleArchivePanel: toggleArchivePanel,
   };
+
+  if (typeof document.addEventListener === 'function' && typeof window !== 'undefined' && !window.__OMIHUB_ORDERS_AUTOREFRESH_BOUND__) {
+    window.__OMIHUB_ORDERS_AUTOREFRESH_BOUND__ = true;
+    document.addEventListener('visibilitychange', function () {
+      if (document.visibilityState === 'visible') {
+        silentRefreshCurrentPeriod({ minIntervalMs: 45000 });
+      }
+    });
+    if (typeof window.setInterval === 'function') {
+      var autoRefreshTimer = window.setInterval(function () {
+        silentRefreshCurrentPeriod({ minIntervalMs: 90000 });
+      }, 120000);
+      if (autoRefreshTimer && typeof autoRefreshTimer.unref === 'function') {
+        autoRefreshTimer.unref();
+      }
+    }
+  }
 })(window, document);
 
 /**
@@ -1580,8 +1737,21 @@
       gmv += p.effectiveTotal;
     });
     var activeFilters = countActiveFilters();
+    var pApi = periodApi();
+    var lastSyncMs = pApi && typeof pApi.getLastSyncAt === 'function' ? Number(pApi.getLastSyncAt() || 0) : 0;
+    var syncText = '';
+    if (lastSyncMs > 0) {
+      try {
+        var hhmm = new Date(lastSyncMs).toLocaleTimeString('vi-VN', {
+          hour: '2-digit',
+          minute: '2-digit',
+          timeZone: 'Asia/Ho_Chi_Minh',
+        });
+        syncText = ' · Đồng bộ ' + hhmm;
+      } catch (_) {}
+    }
     bar.innerHTML =
-      '<div class="shv-ord-kpi-text">Hiển thị <strong>' + filteredOrders.length + '</strong> đơn · Doanh thu <strong>' + gmv.toLocaleString('vi-VN') + ' ₫</strong></div>' +
+      '<div class="shv-ord-kpi-text">Hiển thị <strong>' + filteredOrders.length + '</strong> đơn · Doanh thu <strong>' + gmv.toLocaleString('vi-VN') + ' ₫</strong>' + esc(syncText) + '</div>' +
       (activeFilters > 0 ? '<button type="button" class="shv-ord-kpi-reset" data-mob-action="reset-filters">Xóa lọc (' + activeFilters + ')</button>' : '');
   }
 
