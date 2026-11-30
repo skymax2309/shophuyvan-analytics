@@ -1111,4 +1111,145 @@ describe('R39 Finance Frontend Contract & Elimination of Obsolete Manual Settlem
       assert.ok(fbBody.innerHTML.includes('shv-fin-cost-notice is-warn'), `Fallback notice required on ${errMode}`);
     }
   });
+
+  it('TC-FE-12: bootstrap stats never clobber #metric-revenue/#metric-profit and COGS badge prioritizes missingCatalogCogsCount', async () => {
+    const bootstrapJs = readFileSync(
+      path.join(WORKTREE_ROOT, 'apps/fe/js/dashboard/omihub-live-bootstrap.js'),
+      'utf8'
+    ).replace(/\r\n/g, '\n');
+    const latestSalesJs = readFileSync(
+      path.join(WORKTREE_ROOT, 'apps/fe/js/analytics/sales-report.js'),
+      'utf8'
+    ).replace(/\r\n/g, '\n');
+
+    assert.ok(
+      bootstrapJs.includes('salesReportOwned') &&
+      bootstrapJs.includes('window.OmiHubSalesReport') &&
+      bootstrapJs.includes("document.getElementById('r35-sales-report-root')"),
+      'omihub-live-bootstrap.js must guard #metric-revenue/#metric-profit writes when OmiHubSalesReport owns the UI'
+    );
+
+    // 1. Runtime test on omihub-live-bootstrap.js: hydrateFromLiveApi() must NOT overwrite #metric-revenue when OmiHubSalesReport is present
+    const metricRevenueEl = { id: 'metric-revenue', innerText: '10.468.275 ₫' };
+    const metricProfitEl = { id: 'metric-profit', innerText: 'Chưa đủ dữ liệu đối soát' };
+    const metricOrdersEl = { id: 'metric-orders', innerText: '95' };
+    const salesRootEl = { id: 'r35-sales-report-root', getAttribute: () => 'mobile', setAttribute() {} };
+    const bootElements = new Map<string, any>([
+      ['metric-revenue', metricRevenueEl],
+      ['metric-profit', metricProfitEl],
+      ['metric-orders', metricOrdersEl],
+      ['r35-sales-report-root', salesRootEl],
+    ]);
+    const bootWin: any = {
+      location: { hash: '#sales-statistics', search: '', pathname: '/dashboard' },
+      history: { replaceState() {} },
+      localStorage: { getItem: () => 'staff-jwt-token', setItem() {}, removeItem() {} },
+      addEventListener() {},
+      scrollTo() {},
+      showToast() {},
+      OmiHubSalesReport: { getState: () => ({ _loaded: true }) },
+      OmiHubAdminGate: {
+        resolveApiBaseUrl: () => 'https://api.omihub.test',
+        getStaffToken: () => 'staff-jwt-token',
+        clearSessionAndRedirectToLogin() {},
+        async apiFetch(_base: string, _method: string, pathname: string) {
+          if (pathname === '/api/v1/dashboard/stats') {
+            return { ok: true, status: 200, json: { success: true, data: { todayOrders: 2, todayGmv: 79200 } } };
+          }
+          if (pathname === '/api/v1/orders' || pathname === '/api/v1/bots' || pathname === '/api/v1/shops') {
+            return { ok: true, status: 200, json: { success: true, data: [] } };
+          }
+          return { ok: true, status: 200, json: { success: true, data: {} } };
+        },
+      },
+      document: {
+        readyState: 'loading',
+        title: 'OmiHub',
+        getElementById: (id: string) => bootElements.get(id) || null,
+        createElement: () => ({ id: '', style: {}, classList: { add() {}, remove() {} }, setAttribute() {}, appendChild() {} }),
+        querySelector: () => null,
+        querySelectorAll: () => [],
+        addEventListener() {},
+      },
+    };
+    bootWin.window = bootWin;
+    vm.runInNewContext(bootstrapJs, { window: bootWin, document: bootWin.document, localStorage: bootWin.localStorage, URL, URLSearchParams, setTimeout, clearTimeout, console });
+    await bootWin.hydrateFromLiveApi();
+    assert.equal(metricRevenueEl.innerText, '10.468.275 ₫', 'Bootstrap todayGmv must NOT clobber 7d sales-report GMV');
+    assert.equal(metricProfitEl.innerText, 'Chưa đủ dữ liệu đối soát', 'Bootstrap must NOT clobber #metric-profit with 0 ₫');
+    assert.equal(metricOrdersEl.innerText, '95');
+
+    // 2. Runtime test on sales-report.js: badge prioritizes missingCatalogCogsCount (7 vs 95, and omits when 0)
+    const runMissingBadgeCheck = async (missingCatalogCogsCount: number) => {
+      const rootEl = { id: 'sales-report-dynamic-root', className: '', innerHTML: '' };
+      const win: any = {
+        innerWidth: 390,
+        localStorage: { getItem: () => 'fake-token' },
+        showToast() {},
+        __OMIHUB_LIVE_STATE__: { shops: [] },
+        omihubLiveApi: {
+          async request(_m: string, p: string) {
+            if (String(p).includes('/overview')) {
+              return {
+                ok: true,
+                status: 200,
+                json: {
+                  success: true,
+                  data: {
+                    range: { preset: '7d', from: '2026-11-24', to: '2026-11-30' },
+                    totalOrders: 95,
+                    totalGmv: 10468275,
+                    actualIncomeSubtotal: 1588092,
+                    combinedIncomeSubtotal: 3059232,
+                    combinedIncomeCount: 44,
+                    catalogCogsSubtotal: 2514900,
+                    catalogCogsCount: 74,
+                    activeNonCancelledOrdersCount: 81,
+                    missingCatalogCogsCount,
+                    estimatedNetProfitSubtotal: 1985392,
+                    settledOrdersCount: 19,
+                    coverage: { totalOrders: 95, actualIncomeCount: 19, missingActualIncomeCount: 76, missingCogsCount: 95 },
+                    timeSeries: [],
+                    byChannel: [],
+                  },
+                },
+              };
+            }
+            return { ok: true, status: 200, json: { success: true, data: {} } };
+          },
+        },
+        OmiHubAdminGate: {
+          resolveApiBaseUrl: () => 'https://api.omihub.test',
+          getStaffToken: () => 'fake-token',
+          clearSessionAndRedirectToLogin() {},
+        },
+      };
+      win.window = win;
+      vm.runInNewContext(latestSalesJs, {
+        window: win,
+        document: {
+          readyState: 'loading',
+          getElementById: (id: string) => (id === 'sales-report-dynamic-root' ? rootEl : null),
+          createElement: () => ({ id: '', className: '', innerHTML: '', style: {}, setAttribute() {}, classList: { add() {}, remove() {}, toggle() {} }, appendChild() {} }),
+          querySelectorAll: () => [],
+          body: { appendChild() {} },
+          addEventListener() {},
+        },
+        URL,
+        URLSearchParams,
+        setTimeout,
+        clearTimeout,
+      });
+      await win.OmiHubSalesReport.refresh();
+      return rootEl.innerHTML;
+    };
+
+    const htmlWith7 = await runMissingBadgeCheck(7);
+    assert.ok(htmlWith7.includes('10.468.275'), 'Mobile overview must render formatted totalGmv 10.468.275');
+    assert.ok(htmlWith7.includes('7 thiếu giá vốn'), 'Badge must prioritize missingCatalogCogsCount (7), not strict 0017 (95)');
+    assert.equal(htmlWith7.includes('95 thiếu giá vốn'), false);
+
+    const htmlWith0 = await runMissingBadgeCheck(0);
+    assert.equal(htmlWith0.includes('id="r35-missing-cogs-badge"'), false, 'Badge must be omitted when missingCatalogCogsCount is 0 even if coverage.missingCogsCount is 95');
+  });
 });

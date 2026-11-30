@@ -814,13 +814,19 @@
 
       if (statsRes.ok && statsRes.json && statsRes.json.data) {
         window.__OMIHUB_LIVE_STATE__.stats = statsRes.json.data;
-        var s = statsRes.json.data;
-        var ordEl = document.getElementById('metric-orders');
-        if (ordEl) ordEl.innerText = (typeof s.todayOrders === 'number' ? s.todayOrders : 0).toLocaleString('vi-VN');
-        var revEl = document.getElementById('metric-revenue');
-        if (revEl) revEl.innerText = (typeof s.todayGmv === 'number' ? s.todayGmv : 0).toLocaleString('vi-VN') + ' ₫';
-        var profEl = document.getElementById('metric-profit');
-        if (profEl) profEl.innerText = '0 ₫';
+        var salesReportOwned = Boolean(
+          window.OmiHubSalesReport ||
+          document.getElementById('r35-sales-report-root')
+        );
+        if (!salesReportOwned) {
+          var s = statsRes.json.data;
+          var ordEl = document.getElementById('metric-orders');
+          if (ordEl) ordEl.innerText = (typeof s.todayOrders === 'number' ? s.todayOrders : 0).toLocaleString('vi-VN');
+          var revEl = document.getElementById('metric-revenue');
+          if (revEl) revEl.innerText = (typeof s.todayGmv === 'number' ? s.todayGmv : 0).toLocaleString('vi-VN') + ' ₫';
+          var profEl = document.getElementById('metric-profit');
+          if (profEl) profEl.innerText = '0 ₫';
+        }
       }
 
       var tbody = document.getElementById('shop-table-tbody');

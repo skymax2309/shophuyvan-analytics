@@ -575,7 +575,12 @@
     const actualIncomeCount = cov.actualIncomeCount ?? ov.settledOrdersCount ?? 0;
     const estimatedIncomeCount = cov.estimatedIncomeCount ?? 0;
     const missingActualIncomeCount = cov.missingActualIncomeCount ?? Math.max(0, totalOrders - actualIncomeCount);
-    const missingCogsCount = cov.missingCogsCount ?? Number(ov.missingCatalogCogsCount ?? 0);
+    const missingCogsCount =
+      (ov.missingCatalogCogsCount !== null && ov.missingCatalogCogsCount !== undefined && Number.isFinite(Number(ov.missingCatalogCogsCount)))
+        ? Number(ov.missingCatalogCogsCount)
+        : ((cf.missingCatalogCogsCount !== null && cf.missingCatalogCogsCount !== undefined && Number.isFinite(Number(cf.missingCatalogCogsCount)))
+          ? Number(cf.missingCatalogCogsCount)
+          : (cov.missingCogsCount ?? 0));
     const migrationWarning = ov.migrationWarning || cf.migrationWarning;
     const sb = cf.sourceBreakdown || {};
 
