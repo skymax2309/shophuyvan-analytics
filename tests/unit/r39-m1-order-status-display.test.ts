@@ -2,6 +2,7 @@ import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
+import vm from 'node:vm';
 
 function createOrderDomMock(tbodyRowsCapture: any[] = []) {
   const counters: Record<string, { innerText: string; innerHTML: string; style: Record<string, string> }> = {
@@ -466,5 +467,676 @@ describe('R39-M1 Order Status Classification, 8-Column Alignment & Period Pagina
     }
     await pSlow;
     assert.notEqual(win.__OMIHUB_LIVE_STATE__.orders[0].order_sn, 'STALE_SLOW_ORDER', 'Stale request must be dropped by requestSeq');
+  });
+});
+
+const MOBILE_TEST_ROOT = path.resolve(import.meta.dirname, '../..');
+const fulfillmentJs = fs.readFileSync(path.join(MOBILE_TEST_ROOT, 'apps/fe/js/orders/order-fulfillment.js'), 'utf8');
+const periodHistoryJs = fs.readFileSync(path.join(MOBILE_TEST_ROOT, 'apps/fe/js/orders/order-period-history.js'), 'utf8');
+const gateBootJs = fs.readFileSync(path.join(MOBILE_TEST_ROOT, 'apps/fe/js/dashboard/omihub-gate-boot.js'), 'utf8');
+const mobileCss = fs.readFileSync(path.join(MOBILE_TEST_ROOT, 'apps/fe/css/r35-erp-mobile.css'), 'utf8');
+
+function createMockElement(tagName: string, id = ''): any {
+  const attrs: Record<string, string> = {};
+  const classSet = new Set<string>();
+  const children: any[] = [];
+  let innerHtmlVal = '';
+  let textVal = '';
+  const listeners: Record<string, Array<(ev: any) => void>> = {};
+
+  const el: any = {
+    tagName: tagName.toUpperCase(),
+    id,
+    value: '',
+    checked: false,
+    disabled: false,
+    scrollLeft: 0,
+    style: {},
+    parentNode: null,
+    parentElement: null,
+    get firstChild() {
+      return children[0] || null;
+    },
+    get children() {
+      return children;
+    },
+    get className() {
+      return Array.from(classSet).join(' ');
+    },
+    set className(val: string) {
+      classSet.clear();
+      String(val || '')
+        .split(/\s+/)
+        .filter(Boolean)
+        .forEach((c) => classSet.add(c));
+    },
+    classList: {
+      add: (...cls: string[]) => cls.forEach((c) => c && classSet.add(c)),
+      remove: (...cls: string[]) => cls.forEach((c) => classSet.delete(c)),
+      toggle: (c: string, force?: boolean) => {
+        if (force === true) {
+          classSet.add(c);
+          return true;
+        }
+        if (force === false) {
+          classSet.delete(c);
+          return false;
+        }
+        if (classSet.has(c)) {
+          classSet.delete(c);
+          return false;
+        }
+        classSet.add(c);
+        return true;
+      },
+      contains: (c: string) => classSet.has(c),
+    },
+    set innerHTML(val: string) {
+      innerHtmlVal = String(val ?? '');
+    },
+    get innerHTML() {
+      return innerHtmlVal;
+    },
+    set innerText(val: string) {
+      textVal = String(val ?? '');
+    },
+    get innerText() {
+      return textVal;
+    },
+    set textContent(val: string) {
+      textVal = String(val ?? '');
+    },
+    get textContent() {
+      return textVal;
+    },
+    setAttribute(k: string, v: string) {
+      attrs[k] = String(v);
+      if (k === 'id') el.id = String(v);
+      if (k === 'class') el.className = String(v);
+    },
+    getAttribute(k: string) {
+      if (k === 'id') return el.id || null;
+      return attrs[k] !== undefined ? attrs[k] : null;
+    },
+    appendChild(child: any) {
+      children.push(child);
+      child.parentNode = el;
+      child.parentElement = el;
+      return child;
+    },
+    insertBefore(newNode: any, refNode: any) {
+      const idx = refNode ? children.indexOf(refNode) : -1;
+      if (idx >= 0) {
+        children.splice(idx, 0, newNode);
+      } else {
+        children.unshift(newNode);
+      }
+      newNode.parentNode = el;
+      newNode.parentElement = el;
+      return newNode;
+    },
+    remove() {
+      if (el.parentNode && Array.isArray(el.parentNode.children)) {
+        const idx = el.parentNode.children.indexOf(el);
+        if (idx >= 0) el.parentNode.children.splice(idx, 1);
+      }
+      el.parentNode = null;
+      el.parentElement = null;
+    },
+    addEventListener(type: string, fn: (ev: any) => void) {
+      if (!listeners[type]) listeners[type] = [];
+      listeners[type].push(fn);
+    },
+    dispatchEvent(ev: any) {
+      const list = listeners[ev?.type] || [];
+      list.forEach((fn) => fn(ev));
+    },
+    querySelector: () => null,
+    querySelectorAll: () => [],
+    closest: () => null,
+  };
+  return el;
+}
+
+function createOrderMobileHarness(options: { innerWidth?: number; orders?: any[]; shops?: any[] } = {}) {
+  const byIdMap = new Map<string, any>();
+  const tbodyRows: any[] = [];
+  const toastCalls: string[] = [];
+  const modalOpens: string[] = [];
+
+  const viewOrderList = createMockElement('div', 'view-order-list');
+  const tbody = createMockElement('tbody', 'orders-table-tbody');
+  const emptyRow = createMockElement('tr', 'empty-orders-row');
+  const filterEmptyRow = createMockElement('tr', 'filter-empty-orders-row');
+  const searchInput = createMockElement('input', 'order-search-input');
+  const instantCb = createMockElement('input', 'cb-filter-instant');
+  const selCountSpan = createMockElement('strong', 'selected-orders-count');
+  const selParent = createMockElement('span', '');
+  selParent.appendChild(selCountSpan);
+  const quickViewList = createMockElement('div', 'modal-view-items-list');
+  const quickSearchInput = createMockElement('input', 'modal-view-search-input');
+
+  const counterIds = [
+    'order-tab-cnt-all',
+    'order-tab-cnt-ready',
+    'order-tab-cnt-shipping',
+    'order-tab-cnt-delivered',
+    'order-tab-cnt-completed',
+    'order-tab-cnt-cancelled',
+    'order-tab-cnt-return',
+    'sub-cnt-unpaid',
+    'sub-cnt-pending',
+    'sub-cnt-processed',
+    'sub-cnt-packed',
+    'btn-sub-unpaid',
+    'order-sub-tabs-bar',
+    'label-period-current-month',
+    'badge-current-month-count',
+    'badge-history-count',
+    'badge-old-pending-count',
+    'badge-old-complaints-count',
+    'order-period-active-label',
+  ];
+
+  [
+    viewOrderList,
+    tbody,
+    emptyRow,
+    filterEmptyRow,
+    searchInput,
+    instantCb,
+    selCountSpan,
+    quickViewList,
+    quickSearchInput,
+  ].forEach((node) => {
+    if (node.id) byIdMap.set(node.id, node);
+  });
+  counterIds.forEach((id) => byIdMap.set(id, createMockElement('div', id)));
+
+  tbody.appendChild = (tr: any) => {
+    tbodyRows.push(tr);
+    return tr;
+  };
+  tbody.querySelectorAll = (sel: string) => {
+    if (sel.includes(':not(')) {
+      return tbodyRows.filter(
+        (r) => !['empty-orders-row', 'filter-empty-orders-row', 'orders-auth-error-row'].includes(r.id)
+      );
+    }
+    return tbodyRows.slice();
+  };
+
+  function wrapInnerHtmlObserver(node: any) {
+    const origSetInner = Object.getOwnPropertyDescriptor(node, 'innerHTML')?.set;
+    Object.defineProperty(node, 'innerHTML', {
+      configurable: true,
+      get: () => node.__htmlVal || '',
+      set: (v: string) => {
+        node.__htmlVal = String(v ?? '');
+        if (origSetInner) origSetInner.call(node, v);
+        collectSubContainersFromHtml(node);
+      },
+    });
+  }
+
+  function collectSubContainersFromHtml(root: any): Record<string, any> {
+    const out: Record<string, any> = {};
+    const idMatches = Array.from(String(root.innerHTML || '').matchAll(/id="([^"]+)"/g));
+    for (const m of idMatches) {
+      const id = m[1];
+      if (!byIdMap.has(id)) {
+        const tag = id.includes('input') ? 'input' : (id.includes('sel') ? 'select' : 'div');
+        const stub = createMockElement(tag, id);
+        if (id === 'shv-ord-mob-list') {
+          stub.querySelectorAll = (sel: string) => {
+            if (sel === 'table') {
+              const matches = String(stub.innerHTML || '').match(/<table\b/gi);
+              return matches ? matches.map(() => ({ tagName: 'TABLE' })) : [];
+            }
+            return [];
+          };
+        }
+        wrapInnerHtmlObserver(stub);
+        byIdMap.set(id, stub);
+        out[id] = stub;
+      }
+    }
+    return out;
+  }
+
+  const origViewInsert = viewOrderList.insertBefore.bind(viewOrderList);
+  viewOrderList.insertBefore = (node: any, ref: any) => {
+    if (node.id) byIdMap.set(node.id, node);
+    wrapInnerHtmlObserver(node);
+    return origViewInsert(node, ref);
+  };
+
+  const doc: any = {
+    readyState: 'complete',
+    activeElement: null,
+    body: createMockElement('body', 'body'),
+    head: createMockElement('head', 'head'),
+    addEventListener: () => {},
+    getElementById: (id: string) => {
+      if (byIdMap.has(id)) return byIdMap.get(id);
+      if (id === 'shv-orders-mobile-root') return null;
+      return null;
+    },
+    querySelector: (sel: string) => {
+      if (sel === '.feature-tabs-bar') return null;
+      if (sel === '.data-card') return null;
+      if (sel === '#modal-view-items-list .order-detail-timeline-card') return null;
+      return null;
+    },
+    querySelectorAll: (sel: string) => {
+      if (sel === '#orders-table-tbody tr') return tbodyRows.slice();
+      if (sel === '.order-cb:checked') {
+        return tbodyRows
+          .filter((r) => Boolean(r.__checked))
+          .map((r) => ({
+            checked: true,
+            getAttribute: (k: string) => (k === 'data-ordersn' ? r.getAttribute('data-ordersn') : null),
+            closest: () => r,
+          }));
+      }
+      if (sel === '#orders-table-tbody .order-cb') {
+        return tbodyRows.map((r) => ({
+          get checked() {
+            return Boolean(r.__checked);
+          },
+          set checked(v: boolean) {
+            r.__checked = Boolean(v);
+          },
+          getAttribute: (k: string) => (k === 'data-ordersn' ? r.getAttribute('data-ordersn') : null),
+          closest: () => r,
+        }));
+      }
+      if (sel === '#shv-orders-mobile-root table') {
+        const list = byIdMap.get('shv-ord-mob-list');
+        const root = byIdMap.get('shv-orders-mobile-root');
+        const combined = String(root?.innerHTML || '') + String(list?.innerHTML || '');
+        const matches = combined.match(/<table\b/gi);
+        return matches ? matches.map(() => ({ tagName: 'TABLE' })) : [];
+      }
+      return [];
+    },
+    createElement: (tag: string) => createMockElement(tag),
+  };
+
+  const win: any = {
+    innerWidth: options.innerWidth ?? 390,
+    currentOrderMainStatus: 'all',
+    currentOrderSubStatus: 'all',
+    __OMIHUB_LIVE_STATE__: {
+      orders: options.orders || [],
+      shops: options.shops || [],
+    },
+    localStorage: { getItem: () => 'staff-token-test' },
+    showToast: (msg: string) => toastCalls.push(msg),
+    openModal: (id: string) => modalOpens.push(id),
+    closeModal: () => {},
+    updateSelectedOrdersCount: () => {
+      const checkedCount = tbodyRows.filter((r) => Boolean(r.__checked)).length;
+      selCountSpan.innerText = String(checkedCount);
+    },
+    addEventListener: () => {},
+  };
+  win.window = win;
+  win.document = doc;
+
+  const ctx = vm.createContext({
+    window: win,
+    document: doc,
+    globalThis: win,
+    Map,
+    Set,
+    URL,
+    URLSearchParams,
+    Date,
+    Number,
+    String,
+    Array,
+    Math,
+    JSON,
+    setTimeout,
+    clearTimeout,
+    Promise,
+  });
+
+  vm.runInContext(fulfillmentJs, ctx);
+  vm.runInContext(periodHistoryJs, ctx);
+
+  return { win, doc, byIdMap, tbodyRows, quickViewList, modalOpens, toastCalls };
+}
+
+describe('R39 Orders Mobile WebApp (Rule 0F, Zero-Table)', () => {
+  it('TC-ORD-MOB-01: loads order-period-history.js (hosting OmiHubOrdersMobile) in gate-boot with 0-<table> and Rule 0F mobile CSS', () => {
+    assert.ok(gateBootJs.includes('./js/orders/order-period-history.js'), 'Boot loader must load order-period-history.js');
+    assert.ok(periodHistoryJs.includes('window.OmiHubOrdersMobile'), 'order-period-history.js must expose OmiHubOrdersMobile');
+    const mobileIdx = periodHistoryJs.indexOf('OMIHUB ERP — ORDERS MOBILE WEBAPP');
+    assert.ok(mobileIdx > 0, 'Mobile orders section marker must exist');
+    const mobileSection = periodHistoryJs.slice(mobileIdx);
+    assert.ok(!/<table\b/i.test(mobileSection), 'Mobile orders section must contain zero <table> tags');
+    assert.ok(mobileCss.includes('body[data-active-view="view-order-list"] .content-topbar'), 'Mobile CSS must hide duplicate topbar on #view-order-list');
+    assert.ok(mobileCss.includes('#shv-orders-mobile-root {\n  display: none;\n}') || mobileCss.includes('#shv-orders-mobile-root {\r\n  display: none;\r\n}'), 'Mobile orders root must stay hidden by default on desktop');
+    assert.ok(mobileCss.includes('.order-detail-meta-strip'), 'Mobile CSS must format order detail metadata cleanly');
+  });
+
+  it('TC-ORD-MOB-02: renders 0-<table> vertical cards with marketplace status, warehouse status, revenue, tracking, timeline, and actions', () => {
+    const sampleOrders = [
+      {
+        id: 'o1',
+        order_sn: '261130SHP001',
+        channel: 'shopee',
+        shop_id: 'sp_1',
+        status: 'SHIPPED',
+        warehouse_status: 'CHO_XAC_NHAN',
+        total_amount: 159000,
+        payment_method: 'COD',
+        payment_status: 'COD',
+        tracking_number: 'SPXVN06999888',
+        shipping_carrier: 'SPX Express - Hỏa Tốc',
+        buyer_username: 'nguyenvana',
+        created_at: 1796000000000,
+        items: [{ item_name: 'Gioăng Bồn Cầu Chống Mùi H168', sku: 'H168', quantity: 1, price: 159000 }],
+        logistics_timeline: {
+          syncStatus: 'OK',
+          eventsCount: 2,
+          events: [
+            {
+              title: 'Đang giao hàng',
+              description: 'Shipper đang giao tại Quận Bình Thạnh',
+              location: 'TP.HCM',
+              timestampMs: 1796005000000,
+              isWarehouseEvent: false,
+            },
+          ],
+        },
+      },
+      {
+        id: 'o2',
+        order_sn: '531159400417600',
+        channel: 'tiktok',
+        shop_id: 'tt_1',
+        status: 'AWAITING_SHIPMENT',
+        warehouse_status: 'CHO_XAC_NHAN',
+        total_amount: 41400,
+        payment_method: 'Online',
+        payment_status: 'PAID',
+        tracking_number: '',
+        shipping_carrier: 'J&T Express',
+        created_at: 1796001000000,
+        items: [{ item_name: 'Đầu vòi tăng áp K189', sku: 'K189', quantity: 1, price: 41400 }],
+        logistics_timeline: { syncStatus: 'MISSING', eventsCount: 0, events: [] },
+      },
+      {
+        id: 'o3',
+        order_sn: 'LZD99887766',
+        channel: 'lazada',
+        shop_id: 'lz_1',
+        status: 'READY_TO_SHIP',
+        warehouse_status: 'DA_DONG_GOI',
+        total_amount: 250000,
+        tracking_number: 'LEXVN001122',
+        shipping_carrier: 'LEX VN',
+        created_at: 1796002000000,
+        items: [{ item_name: 'Set 50 Túi Lưới Lọc Rác', sku: 'K98', quantity: 2, price: 125000 }],
+        logistics_timeline: { syncStatus: 'ERROR', eventsCount: 0, events: [] },
+      },
+    ];
+
+    const h = createOrderMobileHarness({
+      innerWidth: 390,
+      orders: sampleOrders,
+      shops: [
+        { shop_id: 'sp_1', shop_name: 'Shop Huy Vân Shopee' },
+        { shop_id: 'tt_1', shop_name: 'Gia Dụng Huy Vân TT' },
+        { shop_id: 'lz_1', shop_name: 'Huy Vân Lazada' },
+      ],
+    });
+
+    h.win.renderOrdersTable(sampleOrders);
+    h.win.updateOrderTabCounters(sampleOrders);
+
+    assert.equal(h.doc.querySelectorAll('#shv-orders-mobile-root table').length, 0, 'Mobile Orders root must render 0 <table> elements');
+
+    const listEl = h.byIdMap.get('shv-ord-mob-list');
+    const html = String(listEl.innerHTML || '');
+    assert.ok(!/<table\b/i.test(html), 'Mobile card list HTML must not contain <table>');
+    assert.ok(html.includes('#261130SHP001'));
+    assert.ok(html.includes('159.000 đ'));
+    assert.ok(html.includes('COD'));
+    assert.ok(html.includes('SPXVN06999888'));
+    assert.ok(html.includes('⚡ HỎA TỐC'));
+    assert.ok(html.includes('Đang giao hàng'));
+    assert.ok(html.includes('Shipper đang giao tại Quận Bình Thạnh'));
+    assert.ok(html.includes('>Kho: Đã xuất kho<'));
+    assert.ok(!html.includes('Kho: Kho:'), 'Warehouse badge must not duplicate Kho: prefix');
+
+    assert.ok(html.includes('#531159400417600'));
+    assert.ok(html.includes('🟠 Chưa xử lý'));
+    assert.ok(html.includes('Kho: Chờ xác nhận'));
+    assert.ok(html.includes('41.400 đ'));
+    assert.ok(html.includes('Chưa có hành trình vận chuyển'));
+    assert.ok(html.includes('📦 Chuẩn bị'));
+
+    assert.ok(html.includes('Lỗi đồng bộ hành trình'));
+    assert.ok(html.includes('🖨️ In'));
+    assert.ok(html.includes('Chi tiết &amp; Tài chính'));
+  });
+
+  it('TC-ORD-MOB-03: filters by status, search, express, and advanced filters cleanly and syncs checkboxes without double counting', () => {
+    const sampleOrders = [
+      {
+        id: 'o1',
+        order_sn: '261130EXP01',
+        channel: 'shopee',
+        shop_id: 'sp_1',
+        status: 'READY_TO_SHIP',
+        warehouse_status: 'CHO_XAC_NHAN',
+        total_amount: 120000,
+        shipping_carrier: 'SPX Instant - Hỏa Tốc',
+        items: [{ item_name: 'Kệ bếp', sku: 'KB01', quantity: 1, price: 120000 }],
+      },
+      {
+        id: 'o2',
+        order_sn: '261130STD02',
+        channel: 'tiktok',
+        shop_id: 'tt_1',
+        status: 'SHIPPED',
+        warehouse_status: 'CHO_XAC_NHAN',
+        total_amount: 80000,
+        shipping_carrier: 'J&T Express',
+        tracking_number: 'JT123456',
+        items: [{ item_name: 'Vòi sen', sku: 'VS02', quantity: 1, price: 80000 }],
+      },
+    ];
+
+    const h = createOrderMobileHarness({ innerWidth: 390, orders: sampleOrders });
+    h.win.renderOrdersTable(sampleOrders);
+
+    assert.equal(h.win.OmiHubOrdersMobile.getFilteredOrders().length, 2);
+
+    h.win.currentOrderMainStatus = 'cho-lay-hang';
+    h.win.applyOrderFilters();
+    assert.equal(h.win.OmiHubOrdersMobile.getFilteredOrders().length, 1);
+    assert.equal(h.win.OmiHubOrdersMobile.getFilteredOrders()[0].order_sn, '261130EXP01');
+
+    h.win.currentOrderMainStatus = 'all';
+    h.byIdMap.get('order-search-input').value = 'JT123456';
+    h.win.applyOrderFilters();
+    assert.equal(h.win.OmiHubOrdersMobile.getFilteredOrders().length, 1);
+    assert.equal(h.win.OmiHubOrdersMobile.getFilteredOrders()[0].order_sn, '261130STD02');
+
+    // Verify checkbox sync deduplicates and keeps getSelectedOrders() at 1
+    h.byIdMap.get('order-search-input').value = '';
+    h.win.applyOrderFilters();
+    h.tbodyRows[0].__checked = true;
+    h.win.updateSelectedOrdersCount();
+    h.win.OmiHubOrderFulfillmentCore.syncSelectionScopeTransparency();
+    assert.equal(h.win.getSelectedOrders().length, 1);
+    const selBarHtml = String(h.byIdMap.get('shv-ord-mob-selection-bar').innerHTML || '');
+    assert.ok(selBarHtml.includes('Đã chọn <strong>1</strong> đơn'));
+  });
+
+  it('TC-ORD-MOB-04: renderItemsInQuickView displays enriched metadata, timeline card, and finance card + auth notice card renders on 401', () => {
+    const order = {
+      id: 'o1',
+      order_sn: '261130DETAIL1',
+      channel: 'shopee',
+      shop_id: 'sp_1',
+      status: 'READY_TO_SHIP',
+      warehouse_status: 'CHO_XAC_NHAN',
+      total_amount: 199000,
+      payment_method: 'COD',
+      tracking_number: 'SPXVN123456',
+      shipping_carrier: 'SPX Express',
+      buyer_username: 'khach_vip',
+      created_at: 1796000000000,
+      items: [{ item_name: 'Kệ gia vị', sku: 'KGV1', quantity: 1, price: 199000 }],
+    };
+    const h = createOrderMobileHarness({
+      innerWidth: 390,
+      orders: [order],
+      shops: [{ shop_id: 'sp_1', shop_name: 'Huy Vân Official' }],
+    });
+
+    h.win.viewOrderDetail('261130DETAIL1');
+    const detailHtml = String(h.quickViewList.innerHTML || '');
+    assert.ok(h.modalOpens.includes('modal-view-items'));
+    assert.ok(detailHtml.includes('Trạng thái sàn:'));
+    assert.ok(detailHtml.includes('Trạng thái kho:'));
+    assert.ok(detailHtml.includes('Doanh thu đơn:'));
+    assert.ok(detailHtml.includes('199.000 đ'));
+    assert.ok(detailHtml.includes('Shopee · Huy Vân Official'));
+    assert.ok(detailHtml.includes('khach_vip'));
+    assert.ok(detailHtml.includes('order-detail-timeline-card'));
+    assert.ok(detailHtml.includes('order-detail-finance-card'));
+
+    h.win.renderOrdersAuthNotice();
+    const mobHtml = String(h.byIdMap.get('shv-ord-mob-list').innerHTML || '');
+    assert.ok(mobHtml.includes('Chưa xác thực phiên nhân viên OmiHub'));
+    assert.ok(mobHtml.includes('Đăng Nhập Nhân Viên OmiHub'));
+  });
+
+  it('TC-ORD-MOB-05: Filter and Actions bottom sheets open/close cleanly without <table> tags', () => {
+    const h = createOrderMobileHarness({
+      innerWidth: 390,
+      orders: [],
+      shops: [{ shop_id: 'sp_1', shop_name: 'Shop 1', channel: 'shopee' }],
+    });
+
+    h.win.OmiHubOrdersMobile.openFilterSheet();
+    let sheetsHtml = String(h.byIdMap.get('shv-ord-mob-sheets').innerHTML || '');
+    assert.ok(sheetsHtml.includes('id="shv-ord-filter-sheet" class="shv-fin-sheet-backdrop shv-ord-sheet-backdrop is-open"'));
+    assert.ok(!/<table\b/i.test(sheetsHtml));
+
+    h.win.OmiHubOrdersMobile.openActionsSheet();
+    sheetsHtml = String(h.byIdMap.get('shv-ord-mob-sheets').innerHTML || '');
+    assert.ok(sheetsHtml.includes('id="shv-ord-actions-sheet" class="shv-fin-sheet-backdrop shv-ord-sheet-backdrop is-open"'));
+    assert.ok(sheetsHtml.includes('Chuẩn bị hàng loạt'));
+    assert.ok(sheetsHtml.includes('Xuất Excel (CSV)'));
+
+    h.win.OmiHubOrdersMobile.closeActionsSheet();
+    sheetsHtml = String(h.byIdMap.get('shv-ord-mob-sheets').innerHTML || '');
+    assert.ok(!sheetsHtml.includes('shv-ord-actions-sheet" class="shv-fin-sheet-backdrop shv-ord-sheet-backdrop is-open"'));
+  });
+
+  it('TC-ORD-MOB-06: real DOM input/change/click events sync search, checkbox selection, filters sheet, and card detail open', () => {
+    const sampleOrders = [
+      {
+        id: 'o1',
+        order_sn: '261130EVT01',
+        channel: 'shopee',
+        shop_id: 'sp_1',
+        status: 'READY_TO_SHIP',
+        warehouse_status: 'CHO_XAC_NHAN',
+        total_amount: 99000,
+        shipping_carrier: 'SPX Express',
+        items: [{ item_name: 'Kệ nhà tắm', sku: 'KNT01', quantity: 1, price: 99000 }],
+      },
+      {
+        id: 'o2',
+        order_sn: '261130EVT02',
+        channel: 'tiktok',
+        shop_id: 'tt_1',
+        status: 'SHIPPED',
+        warehouse_status: 'CHO_XAC_NHAN',
+        total_amount: 145000,
+        shipping_carrier: 'J&T Express',
+        items: [{ item_name: 'Móc treo', sku: 'MT02', quantity: 1, price: 145000 }],
+      },
+    ];
+
+    const h = createOrderMobileHarness({
+      innerWidth: 390,
+      orders: sampleOrders,
+      shops: [
+        { shop_id: 'sp_1', shop_name: 'Shopee 1', channel: 'shopee' },
+        { shop_id: 'tt_1', shop_name: 'TikTok 1', channel: 'tiktok' },
+      ],
+    });
+    h.win.renderOrdersTable(sampleOrders);
+
+    const mobRoot = h.byIdMap.get('shv-orders-mobile-root');
+    const mobSearch = h.byIdMap.get('shv-ord-mob-search-input');
+
+    // 1. Real input event syncs desktop #order-search-input and filters mobile list
+    mobSearch.value = '261130EVT02';
+    mobRoot.dispatchEvent({ type: 'input', target: mobSearch });
+    assert.equal(h.byIdMap.get('order-search-input').value, '261130EVT02');
+    assert.equal(h.win.OmiHubOrdersMobile.getFilteredOrders().length, 1);
+    assert.equal(h.win.OmiHubOrdersMobile.getFilteredOrders()[0].order_sn, '261130EVT02');
+
+    // Clear search via real click on clear button
+    const clearBtn: any = {
+      closest: (sel: string) =>
+        sel === '[data-mob-action]' ? { getAttribute: () => 'clear-search' } : null,
+      classList: { contains: () => false },
+    };
+    mobRoot.dispatchEvent({ type: 'click', target: clearBtn, stopPropagation: () => {} });
+    assert.equal(h.win.OmiHubOrdersMobile.getFilteredOrders().length, 2);
+
+    // 2. Real change event on .shv-ord-mob-cb syncs .order-cb without double counting
+    const mobCb: any = {
+      checked: true,
+      classList: { contains: (c: string) => c === 'shv-ord-mob-cb' },
+      getAttribute: (k: string) => (k === 'data-mob-ordersn' ? '261130EVT01' : null),
+    };
+    mobRoot.dispatchEvent({ type: 'change', target: mobCb });
+    assert.equal(h.win.getSelectedOrders().length, 1);
+    assert.equal(h.win.getSelectedOrders()[0].order_sn, '261130EVT01');
+    assert.ok(String(h.byIdMap.get('shv-ord-mob-selection-bar').innerHTML || '').includes('Đã chọn <strong>1</strong> đơn'));
+
+    // 3. Real click on card opens modal-view-items via viewOrderDetail
+    const cardTarget: any = {
+      classList: { contains: () => false },
+      closest: (sel: string) => (sel === '.shv-ord-card' ? { getAttribute: () => '261130EVT02' } : null),
+    };
+    mobRoot.dispatchEvent({ type: 'click', target: cardTarget });
+    assert.ok(h.modalOpens.includes('modal-view-items'));
+    assert.ok(String(h.quickViewList.innerHTML || '').includes('#261130EVT02'));
+
+    // 4. Real click on apply-filters-sheet applies shop/channel filters from sheet selects
+    h.win.OmiHubOrdersMobile.openFilterSheet();
+    const shopSel = h.byIdMap.get('shv-ord-mob-shop-sel');
+    const chSel = h.byIdMap.get('shv-ord-mob-ch-sel');
+    const crSel = h.byIdMap.get('shv-ord-mob-carrier-sel');
+    const vdSel = h.byIdMap.get('shv-ord-mob-video-sel');
+    const instCb = h.byIdMap.get('shv-ord-mob-instant-cb');
+    assert.ok(shopSel && chSel && crSel && vdSel && instCb, 'Filter sheet inputs must be mounted in DOM');
+    shopSel.value = 'tt_1';
+    chSel.value = 'tiktok';
+    crSel.value = 'all';
+    vdSel.value = 'all';
+    instCb.checked = false;
+    const applyFilterBtn: any = {
+      classList: { contains: () => false },
+      closest: (sel: string) =>
+        sel === '[data-mob-action]' ? { getAttribute: () => 'apply-filters-sheet' } : null,
+    };
+    mobRoot.dispatchEvent({ type: 'click', target: applyFilterBtn, stopPropagation: () => {} });
+    assert.equal(h.win.OmiHubOrdersMobile.getFilteredOrders().length, 1);
+    assert.equal(h.win.OmiHubOrdersMobile.getFilteredOrders()[0].order_sn, '261130EVT02');
   });
 });

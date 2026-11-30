@@ -35,6 +35,72 @@
     return window.apiRequest || (window.omihubLiveApi && window.omihubLiveApi.request) || null;
   }
 
+  function notifyOrdersMobile(mode) {
+    const api = window.OmiHubOrdersMobile;
+    if (!api) return;
+    if (mode === 'auth' && typeof api.renderAuthNotice === 'function') {
+      api.renderAuthNotice();
+    } else if (typeof api.sync === 'function') {
+      api.sync();
+    }
+  }
+
+  function buildOrderShopNameMap() {
+    const shopMap = new Map();
+    const shops = window.__OMIHUB_LIVE_STATE__?.shops;
+    if (Array.isArray(shops)) {
+      shops.forEach(s => {
+        const sid = s?.shop_id ?? s?.shopId;
+        if (sid !== undefined && sid !== null && String(sid).trim() !== '') {
+          shopMap.set(String(sid).trim(), s.shop_name || s.name || String(sid));
+        }
+      });
+    }
+    return shopMap;
+  }
+
+  function resolveOrderPresentation(order, shopMap) {
+    const cls = classifyOrderDisplayState(order);
+    const pay = formatOrderPaymentDisplay(order);
+    const channel = order?.channel ? String(order.channel).trim().toLowerCase() : '';
+    const shopIdKey = order?.shop_id != null ? String(order.shop_id).trim() : (order?.shopId != null ? String(order.shopId).trim() : '');
+    const mapToUse = shopMap || buildOrderShopNameMap();
+    const shopName = (shopIdKey && mapToUse.get(shopIdKey)) || order?.shop_name || (shopIdKey ? `Shop #${shopIdKey}` : 'Chưa rõ shop');
+    const itemsArray = Array.isArray(order?.items) ? order.items : [];
+    const calcItemsTotal = itemsArray.reduce((sum, it) => sum + (Number(it?.price ?? it?.item_price ?? 0) * Number(it?.quantity || 1)), 0);
+    const rawOrderTotal = Number(order?.total_amount ?? 0);
+    const effectiveTotal = rawOrderTotal > 0 ? rawOrderTotal : calcItemsTotal;
+    const totalAmountHtml = (cls.isIncomplete && rawOrderTotal <= 0 && itemsArray.length === 0)
+      ? `<div style="font-weight:700; font-size:12px; color:#b45309;">Chưa xác minh giá</div>`
+      : (cls.isIncomplete && rawOrderTotal <= 0 && calcItemsTotal > 0)
+      ? `<div style="font-weight:700; font-size:12px; color:#b45309;">0 đ <span style="font-size:10px; font-weight:600;">(SP: ${calcItemsTotal.toLocaleString('vi-VN')} đ)</span></div>`
+      : `<div style="font-weight:700; font-size:12.5px; color:#0f172a;">${effectiveTotal.toLocaleString('vi-VN')} đ</div>`;
+    const createdMs = Number(order?.created_at || 0);
+    const isPendingSourceDate =
+      createdMs <= 0 || String(order?.source_created_at_status || '') === 'PENDING_SOURCE_VERIFICATION';
+    const createdDateObj = !isPendingSourceDate ? new Date(createdMs) : null;
+    const isValidCreatedDate = Boolean(createdDateObj && !Number.isNaN(createdDateObj.getTime()));
+    const createdDisplay = isValidCreatedDate
+      ? `${createdDateObj.toLocaleTimeString('vi-VN', { hour: '2-digit', minute: '2-digit', timeZone: 'Asia/Ho_Chi_Minh' })} - ${createdDateObj.toLocaleDateString('vi-VN', { timeZone: 'Asia/Ho_Chi_Minh' })}`
+      : 'Chờ xác minh ngày nguồn';
+    const relAge = isValidCreatedDate ? formatRelativeOrderAge(createdMs) : '';
+    return {
+      cls,
+      pay,
+      channel,
+      shopIdKey,
+      shopName,
+      itemsArray,
+      calcItemsTotal,
+      rawOrderTotal,
+      effectiveTotal,
+      totalAmountHtml,
+      createdMs,
+      createdDisplay,
+      relAge,
+    };
+  }
+
   // 1. DYNAMIC TOOLBAR RENDERING BASED ON SUBSTATUS
   function renderOrderFulfillmentToolbar(subStatus) {
     const container = document.getElementById('order-subtab-dynamic-buttons');
@@ -126,7 +192,9 @@
   function getSelectedOrders() {
     const orders = getActiveOrdersPool();
     const cbs = Array.from(document.querySelectorAll('.order-cb:checked'));
-    const selectedSns = cbs.map(cb => cb.closest('tr')?.getAttribute('data-ordersn')).filter(Boolean);
+    const selectedSns = Array.from(new Set(
+      cbs.map(cb => (typeof cb?.getAttribute === 'function' ? cb.getAttribute('data-ordersn') : null) || cb?.closest?.('tr')?.getAttribute?.('data-ordersn')).filter(Boolean)
+    ));
     return orders.filter(o => selectedSns.includes(o.order_sn));
   }
 
@@ -1147,18 +1215,32 @@
     let metaHtml = '';
     if (orders.length === 1) {
       const singleOrder = orders[0];
-      const cls = classifyOrderDisplayState(singleOrder);
-      const pay = formatOrderPaymentDisplay(singleOrder);
+      const pres = resolveOrderPresentation(singleOrder);
+      const { cls, pay, channel, shopName, totalAmountHtml, createdDisplay, relAge } = pres;
+      const buyerNameRaw = singleOrder.buyer_username || singleOrder.buyer_name || '';
       const rawMethodSuffix =
         pay.rawMethod && pay.rawMethod.toLowerCase() !== pay.label.toLowerCase()
           ? ` (${escapeHtml(pay.rawMethod)})`
           : '';
+      const channelLabel = channel === 'shopee'
+        ? 'Shopee'
+        : channel === 'lazada'
+        ? 'Lazada'
+        : channel === 'tiktok'
+        ? 'TikTok Shop'
+        : (channel ? channel.toUpperCase() : 'Chưa rõ sàn');
       metaHtml = `
         <div class="order-detail-meta-strip" style="background:#f8fafc; border:1px solid #e2e8f0; border-radius:8px; padding:10px 14px; margin-bottom:12px; display:flex; flex-wrap:wrap; gap:10px 18px; font-size:12px; color:#334155;">
           <div><strong>Đơn:</strong> <span style="font-family:monospace;">#${escapeHtml(singleOrder.order_sn || singleOrder.id || '')}</span></div>
+          <div><strong>Trạng thái sàn:</strong> ${cls.statusBadge}</div>
+          <div><strong>Trạng thái kho:</strong> <span style="background:#f1f5f9; padding:2px 6px; border-radius:4px; font-weight:600;">${escapeHtml(cls.warehouseLabel)}</span></div>
+          <div><strong>Doanh thu đơn:</strong> ${totalAmountHtml}</div>
+          <div><strong>Sàn &amp; Shop:</strong> ${escapeHtml(channelLabel)} · ${escapeHtml(shopName)}</div>
+          <div><strong>Khách hàng:</strong> ${buyerNameRaw ? escapeHtml(buyerNameRaw) : '<span style="color:#94a3b8;">Chưa có tên khách</span>'}</div>
+          <div><strong>Thời gian đặt:</strong> ${escapeHtml(createdDisplay)}${relAge ? ` (${escapeHtml(relAge)})` : ''}</div>
           <div><strong>MVĐ:</strong> <span style="font-family:monospace; font-weight:700; color:${cls.hasRealTracking ? '#0f172a' : '#94a3b8'};">${cls.hasRealTracking ? escapeHtml(cls.tracking) : 'Chưa có MVĐ'}</span></div>
           ${cls.packageNumber ? `<div><strong>Mã kiện sàn:</strong> <span style="font-family:monospace;">${escapeHtml(cls.packageNumber)}</span></div>` : ''}
-          <div><strong>ĐVVC:</strong> ${singleOrder.shipping_carrier && String(singleOrder.shipping_carrier).trim() ? escapeHtml(String(singleOrder.shipping_carrier).trim()) : 'Chưa gán đơn vị VC'}</div>
+          <div><strong>Đơn vị vận chuyển:</strong> ${singleOrder.shipping_carrier && String(singleOrder.shipping_carrier).trim() ? escapeHtml(String(singleOrder.shipping_carrier).trim()) : 'Chưa gán đơn vị VC'}</div>
           <div><strong>Thanh toán:</strong> ${escapeHtml(pay.label)}${rawMethodSuffix}</div>
         </div>
         ${renderOrderDetailTimelineCard(singleOrder)}
@@ -1869,6 +1951,7 @@
         warnEl.style.display = 'none';
       }
     });
+    notifyOrdersMobile('sync');
   }
 
   function applyOrderFilters() {
@@ -1895,13 +1978,17 @@
     const emptyRow = document.getElementById('empty-orders-row');
     const filterEmptyRow = document.getElementById('filter-empty-orders-row');
     const authRow = document.getElementById('orders-auth-error-row');
-    if (authRow) return;
+    if (authRow) {
+      notifyOrdersMobile('auth');
+      return;
+    }
 
     const hasOrders = (window.__OMIHUB_LIVE_STATE__?.orders || []).length > 0;
     if (!hasOrders) {
       if (emptyRow) emptyRow.style.display = 'table-row';
       if (filterEmptyRow) filterEmptyRow.style.display = 'none';
       cancelPendingServerSearch();
+      notifyOrdersMobile('sync');
       return;
     }
     if (emptyRow) emptyRow.style.display = 'none';
@@ -1963,6 +2050,7 @@
       filterEmptyRow.style.display = visibleCount === 0 ? 'table-row' : 'none';
     }
     maybeScheduleOrderServerSearch(rawSearchQuery, visibleCount);
+    notifyOrdersMobile('sync');
   }
 
   function openSingleOrderPrint(orderId) {
@@ -2231,20 +2319,12 @@
     if (validOrders.length === 0) {
       if (emptyRow) emptyRow.style.display = 'table-row';
       if (filterEmptyRow) filterEmptyRow.style.display = 'none';
+      notifyOrdersMobile('sync');
       return;
     }
     if (emptyRow) emptyRow.style.display = 'none';
 
-    const shopMap = new Map();
-    const shops = window.__OMIHUB_LIVE_STATE__?.shops;
-    if (Array.isArray(shops)) {
-      shops.forEach(s => {
-        const sid = s?.shop_id ?? s?.shopId;
-        if (sid !== undefined && sid !== null && String(sid).trim() !== '') {
-          shopMap.set(String(sid).trim(), s.shop_name || s.name || String(sid));
-        }
-      });
-    }
+    const shopMap = buildOrderShopNameMap();
 
     validOrders.forEach((order, idx) => {
       const tr = document.createElement('tr');
@@ -2485,13 +2565,14 @@
     if (btnUnpaid) {
       btnUnpaid.style.display = 'inline-flex';
     }
+    notifyOrdersMobile('sync');
   }
 
   function renderOrdersAuthNotice() {
     const tbody = document.getElementById('orders-table-tbody');
-    if (!tbody) return;
-    ensureOrdersTimelineColumnHeader(tbody);
-    tbody.innerHTML = `
+    if (tbody) {
+      ensureOrdersTimelineColumnHeader(tbody);
+      tbody.innerHTML = `
       <tr id="orders-auth-error-row">
         <td colspan="9" style="text-align:center; padding:36px 20px; background:rgba(239, 68, 68, 0.05); border:1px dashed #ef4444; border-radius:8px;">
           <div style="font-size:32px; margin-bottom:8px;">🔒</div>
@@ -2501,6 +2582,8 @@
         </td>
       </tr>
     `;
+    }
+    notifyOrdersMobile('auth');
   }
 
   // 14. DYNAMIC MODAL MOUNTER (EXTRACTS 7 MODALS OUT OF DASHBOARD.HTML)
@@ -3022,5 +3105,24 @@
   window.loadOrderFinanceDetail = loadOrderFinanceDetail;
   window.switchOrderFinanceTab = switchOrderFinanceTab;
   window.renderOrderDetailFinanceCard = renderOrderDetailFinanceCard;
+  window.OmiHubOrderFulfillmentCore = {
+    getActiveOrdersPool,
+    getActiveAdvancedFilters: () => ({ ...activeAdvancedFilters }),
+    setActiveAdvancedFilters: (next) => {
+      activeAdvancedFilters = {
+        channel: (next && next.channel) || 'all',
+        carrier: (next && next.carrier) || 'all',
+        videoStatus: (next && next.videoStatus) || 'all',
+      };
+      applyOrderFilters();
+    },
+    resetOrderAdvancedFilter,
+    formatRelativeOrderAge,
+    escapeHtml,
+    syncSelectionScopeTransparency,
+    buildOrderShopNameMap,
+    resolveOrderPresentation,
+    getPartialPageSelectionSummary,
+  };
 
 })(typeof window !== 'undefined' ? window : globalThis);
